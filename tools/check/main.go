@@ -17,7 +17,9 @@ var allowedMyGoPackages = map[string]bool{
 	"trace.invalid/trace/internal/shell":  true,
 	"trace.invalid/trace/internal/ui":     true,
 	"trace.invalid/trace/internal/player": true,
-	"trace.invalid/trace/tools/uishots":   true,
+	// The Chinese catalogs of MyGo's own strings and of the installer.
+	"trace.invalid/trace/internal/locales": true,
+	"trace.invalid/trace/tools/uishots":    true,
 }
 
 var forbiddenBilibiliDeps = []string{
