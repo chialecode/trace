@@ -32,6 +32,7 @@ import (
 	"trace.invalid/trace/internal/site/weibo"
 	"trace.invalid/trace/internal/site/x"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/subscription"
 )
 
 const (
@@ -2286,4 +2287,18 @@ func prunePreviewDir(dir, keepPath string, maxBytes int64, maxFiles int) {
 			remaining--
 		}
 	}
+}
+
+// OpenExternalLink validates rawURL strictly as an HTTP/HTTPS URL without
+// credentials or control characters and opens it via the Desktop shell adapter
+// (recorded in memory without launching external processes under MockDesktop / TRACE_QUIET).
+func (b *Backend) OpenExternalLink(rawURL string) error {
+	clean, err := subscription.ValidateCustomLinkURL(rawURL)
+	if err != nil {
+		return err
+	}
+	if b.desktop == nil {
+		return fmt.Errorf("desktop handler unavailable")
+	}
+	return b.desktop.OpenExternalURL(clean)
 }
