@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/live"
@@ -479,6 +480,7 @@ func (a *App) refreshSubscriptions() {
 	}
 	a.Subscriptions = subs
 	a.subsRev++
+	a.checkPlanAt = time.Time{}
 	a.refreshAccountWorks()
 }
 
