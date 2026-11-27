@@ -629,6 +629,57 @@ func TestXDependencyDirectionRules(t *testing.T) {
 			record:    "trace.invalid/trace/cmd/trace-server|trace.invalid/trace/internal/remoteserver|trace.invalid/trace/internal/site/x,github.com/egoist/mygo/ui",
 			wantError: "INV-05 violation",
 		},
+
+		// cmd/trace-mobile and internal/companionclient boundary (design §7.1, INV-05)
+		{
+			name:   "trace-mobile using mygo and companionclient accepted",
+			record: "trace.invalid/trace/cmd/trace-mobile|github.com/egoist/mygo,trace.invalid/trace/internal/companionclient|github.com/egoist/mygo,trace.invalid/trace/internal/companionclient",
+		},
+		{
+			name:      "companionclient depending on mygo rejected",
+			record:    "trace.invalid/trace/internal/companionclient|github.com/egoist/mygo",
+			wantError: "INV-05 violation",
+		},
+		{
+			name:      "trace-mobile depending on site rejected",
+			record:    "trace.invalid/trace/cmd/trace-mobile|trace.invalid/trace/internal/site/bilibili",
+			wantError: "mobile boundary violation",
+		},
+		{
+			name:      "trace-mobile subpackage depending on service rejected",
+			record:    "trace.invalid/trace/cmd/trace-mobile/internal/app|trace.invalid/trace/internal/service",
+			wantError: "mobile boundary violation",
+		},
+		{
+			name:      "trace-mobile depending on credential rejected",
+			record:    "trace.invalid/trace/cmd/trace-mobile|trace.invalid/trace/internal/credential",
+			wantError: "mobile boundary violation",
+		},
+		{
+			name:      "trace-mobile depending on download rejected",
+			record:    "trace.invalid/trace/cmd/trace-mobile|trace.invalid/trace/internal/download",
+			wantError: "mobile boundary violation",
+		},
+		{
+			name:      "trace-mobile depending on live rejected",
+			record:    "trace.invalid/trace/cmd/trace-mobile|trace.invalid/trace/internal/live",
+			wantError: "mobile boundary violation",
+		},
+		{
+			name:      "trace-mobile depending on subscription rejected",
+			record:    "trace.invalid/trace/cmd/trace-mobile|trace.invalid/trace/internal/subscription",
+			wantError: "mobile boundary violation",
+		},
+		{
+			name:      "trace-mobile depending on library rejected",
+			record:    "trace.invalid/trace/cmd/trace-mobile|trace.invalid/trace/internal/library",
+			wantError: "mobile boundary violation",
+		},
+		{
+			name:      "trace-mobile depending on companion server rejected",
+			record:    "trace.invalid/trace/cmd/trace-mobile|trace.invalid/trace/internal/companion",
+			wantError: "mobile boundary violation",
+		},
 	}
 
 	for _, tc := range cases {
