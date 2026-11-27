@@ -21,6 +21,11 @@ func TestDependencyDirectionRulesSynthetic(t *testing.T) {
 			record:    "trace.invalid/trace/internal/service|github.com/egoist/mygo",
 			wantError: "INV-05 violation",
 		},
+		{
+			name:      "mygo rejected in internal/companion",
+			record:    "trace.invalid/trace/internal/companion|github.com/egoist/mygo/ui",
+			wantError: "INV-05 violation",
+		},
 
 		// Rule 2: internal/site stdlib-only
 		{
@@ -195,6 +200,11 @@ func TestDependencyDirectionRulesSynthetic(t *testing.T) {
 		{
 			name:      "trace-server depending on the player rejected",
 			record:    "trace.invalid/trace/cmd/trace-server|trace.invalid/trace/internal/remoteserver|trace.invalid/trace/internal/player",
+			wantError: "server size violation",
+		},
+		{
+			name:      "trace-server depending on companion rejected",
+			record:    "trace.invalid/trace/cmd/trace-server|trace.invalid/trace/internal/remoteserver|trace.invalid/trace/internal/companion",
 			wantError: "server size violation",
 		},
 	}
