@@ -28,6 +28,7 @@ import (
 	"trace.invalid/trace/internal/storage"
 	"trace.invalid/trace/internal/subscription"
 	"trace.invalid/trace/internal/ui"
+	"trace.invalid/trace/internal/uistate"
 	"trace.invalid/trace/internal/update"
 )
 
@@ -1427,11 +1428,14 @@ func seedFixtures() (env *fixtureEnv, err error) {
 }
 
 func (e *fixtureEnv) seedRecentAndLive(app *ui.App) {
+	app.SubSort = uistate.SubSortDefault
 	for i := range app.Subscriptions {
 		if i == 0 {
 			app.Subscriptions[i].LatestUpdateTs = time.Now().Add(-15 * time.Minute).Unix()
 		} else if i == 1 {
 			app.Subscriptions[i].LatestUpdateTs = time.Now().Add(-2 * time.Hour).Unix()
+		} else {
+			app.Subscriptions[i].LatestUpdateTs = 0
 		}
 	}
 	app.LiveRooms = []live.RoomState{
