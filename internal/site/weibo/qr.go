@@ -103,6 +103,7 @@ func newQRHTTPClient(opts ClientOptions, timeout time.Duration, noRedirect func(
 		tr = &http.Transport{
 			Proxy:                 guard.Proxy,
 			DialContext:           guard.DialContext,
+			ForceAttemptHTTP2:     true,
 			MaxIdleConns:          8,
 			MaxIdleConnsPerHost:   2,
 			IdleConnTimeout:       30 * time.Second,
@@ -758,9 +759,7 @@ func (c *Client) doSSOGetAllowRedirect(ctx context.Context, rawEndpoint string, 
 	req.Header.Set("Accept", "*/*")
 	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
 	req.Header.Set("Referer", DefaultReferer)
-	req.Header.Set("Sec-Ch-Ua", c.profile.SecCHUA)
-	req.Header.Set("Sec-Ch-Ua-Mobile", c.profile.SecCHUAMobile)
-	req.Header.Set("Sec-Ch-Ua-Platform", c.profile.SecCHUAPlatform)
+	c.profile.ApplyClientHints(req.Header)
 	if cookieHeader != "" {
 		req.Header.Set("Cookie", cookieHeader)
 	} else {

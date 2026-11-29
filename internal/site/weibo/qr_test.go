@@ -330,14 +330,14 @@ func TestWeiboQREndToEndFlowCrossDomainAllowlistAndVerification(t *testing.T) {
 	if _, leaked := saved["SINAGLOBAL"]; leaked {
 		t.Fatal("SINAGLOBAL stat cookie must not be saved")
 	}
-	if !strings.Contains(basicInfoCookie, "SUB="+synthSUB) {
-		t.Fatalf("getBasicInfo did not receive collected SUB cookie: %q", basicInfoCookie)
-	}
 	if evilHits.Load() != 0 {
 		t.Fatalf("evil server received %d requests, want 0", evilHits.Load())
 	}
 	mu.Lock()
 	defer mu.Unlock()
+	if !strings.Contains(basicInfoCookie, "SUB="+synthSUB) {
+		t.Fatalf("getBasicInfo did not receive collected SUB cookie: %q", basicInfoCookie)
+	}
 	if imageReqs != 1 || wbssoHits != 1 || sinaCrossHits != 1 {
 		t.Fatalf("unexpected hit counts: image=%d wbsso=%d sinaCross=%d", imageReqs, wbssoHits, sinaCrossHits)
 	}
