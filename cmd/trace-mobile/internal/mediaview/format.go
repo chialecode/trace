@@ -131,7 +131,8 @@ func ExtractLinks(text string, explicit []companionapi.TextLink) []companionapi.
 }
 
 // ExtractLinksForSite extends ExtractLinks with site-specific safe jump links
-// (currently X @handle mentions -> https://x.com/<handle>).
+// (currently X @handle mentions -> https://x.com/<handle> and X #hashtag topics
+// -> https://x.com/hashtag/<escaped>).
 func ExtractLinksForSite(siteID, text string, explicit []companionapi.TextLink) []companionapi.TextLink {
 	seen := make(map[string]bool)
 	seenBase := make(map[string]bool)
@@ -164,6 +165,9 @@ func ExtractLinksForSite(siteID, text string, explicit []companionapi.TextLink) 
 	if strings.EqualFold(strings.TrimSpace(siteID), "x") {
 		for _, m := range scanMobileXMentions(text, inlineSpans) {
 			add(m.Label, m.URL, false)
+		}
+		for _, h := range scanMobileXHashtags(text, inlineSpans) {
+			add(h.Label, h.URL, false)
 		}
 	}
 	return out
@@ -439,6 +443,124 @@ func scanMobileXMentions(text string, urlSpans []mobileURLSpan) []companionapi.T
 		out = append(out, companionapi.TextLink{
 			Label: "@" + handle,
 			URL:   "https://x.com/" + handle,
+		})
+		i = end
+	}
+	return out
+}
+
+func isMobileXHashtagBodyRune(r rune) bool {
+	if r == '\uFE0E' || r == '\uFE0F' || r == '\u20E3' {
+		return false
+	}
+	return unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsDigit(r) || r == '_'
+}
+
+func isMobileXHashtagDisallowedLeftRune(prev rune) bool {
+	if prev == '\uFE0E' || prev == '\uFE0F' {
+		return false
+	}
+	switch prev {
+	case '_', '#', '＃', '&':
+		return true
+	}
+	return unicode.IsLetter(prev) || unicode.IsMark(prev) || unicode.IsDigit(prev)
+}
+
+func isMobileASCIILetter(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+func looksLikeMobileURLPrefixBeforeSlash(text string, slashIdx int) bool {
+	j := slashIdx
+	for j > 0 {
+		r, w := utf8.DecodeLastRuneInString(text[:j])
+		if w <= 0 || r <= 0x20 || unicode.IsSpace(r) || (r > 0x7e && ((r >= 0xFF00 && r <= 0xFFEF) || unicode.IsPunct(r) || unicode.IsSymbol(r))) {
+			break
+		}
+		j -= w
+	}
+	tok := text[j:slashIdx]
+	if tok == "" {
+		return false
+	}
+	if strings.Contains(tok, "://") {
+		return true
+	}
+	for k := 1; k+2 < len(tok); k++ {
+		if tok[k] != '.' {
+			continue
+		}
+		if isMobileASCIIAlnum(tok[k-1]) && isMobileASCIILetter(tok[k+1]) && isMobileASCIILetter(tok[k+2]) {
+			return true
+		}
+	}
+	return false
+}
+
+func scanMobileXHashtags(text string, urlSpans []mobileURLSpan) []companionapi.TextLink {
+	var out []companionapi.TextLink
+	overlapsURL := func(s, e int) bool {
+		for _, sp := range urlSpans {
+			if s < sp.end && e > sp.start {
+				return true
+			}
+		}
+		return false
+	}
+	for i := 0; i < len(text); {
+		r, w := utf8.DecodeRuneInString(text[i:])
+		if w <= 0 {
+			break
+		}
+		if r != '#' && r != '＃' {
+			i += w
+			continue
+		}
+		tagStart := i + w
+		if i > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(text[:i])
+			if isMobileXHashtagDisallowedLeftRune(prev) {
+				i = tagStart
+				continue
+			}
+			if prev == '/' && looksLikeMobileURLPrefixBeforeSlash(text, i-1) {
+				i = tagStart
+				continue
+			}
+		}
+		end := tagStart
+		hasLetter := false
+		for end < len(text) {
+			br, bw := utf8.DecodeRuneInString(text[end:])
+			if bw <= 0 || !isMobileXHashtagBodyRune(br) {
+				break
+			}
+			if unicode.IsLetter(br) {
+				hasLetter = true
+			}
+			end += bw
+		}
+		if end == tagStart || !hasLetter {
+			if end > tagStart {
+				i = end
+			} else {
+				i = tagStart
+			}
+			continue
+		}
+		if strings.HasPrefix(text[end:], "://") {
+			i = end
+			continue
+		}
+		if overlapsURL(i, end) {
+			i = end
+			continue
+		}
+		tag := text[tagStart:end]
+		out = append(out, companionapi.TextLink{
+			Label: "#" + tag,
+			URL:   "https://x.com/hashtag/" + url.PathEscape(tag),
 		})
 		i = end
 	}

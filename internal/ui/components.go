@@ -579,7 +579,7 @@ func (a *App) renderExpandableTextWithLinks(
 	fontSize float32,
 	textColor ui.Color,
 	highlightHashtags bool,
-	linkifyXMentions bool,
+	linkifyXEntities bool,
 ) {
 	a.renderRichText(c, text, links, richTextOptions{
 		ClampKey:          key,
@@ -587,7 +587,7 @@ func (a *App) renderExpandableTextWithLinks(
 		LineHeight:        LineHeightBody,
 		TextColor:         textColor,
 		HighlightHashtags: highlightHashtags,
-		LinkifyXMentions:  linkifyXMentions,
+		LinkifyXEntities:  linkifyXEntities,
 	})
 }
 
@@ -765,7 +765,7 @@ func (a *App) renderPostCard(c *ui.Context, post PostCardData) {
 							LineHeight:        LineHeightCompact,
 							TextColor:         ColorTextMain,
 							HighlightHashtags: isDouyinSite,
-							LinkifyXMentions:  isXSite,
+							LinkifyXEntities:  isXSite,
 						})
 					} else {
 						ui.Text(c, titleText).FontSize(15).LineHeight(LineHeightCompact).FontWeight(600).TextColor(ColorTextMain).MaxLines(2)
@@ -1458,7 +1458,7 @@ func (a *App) renderPostOriginBoxDepth(c *ui.Context, post PostCardData, depth i
 							LineHeight:        LineHeightCompact,
 							TextColor:         ColorTextMain,
 							HighlightHashtags: origIsDouyin,
-							LinkifyXMentions:  origIsX,
+							LinkifyXEntities:  origIsX,
 						})
 					} else {
 						ui.Text(c, origTitle).FontSize(13).LineHeight(LineHeightCompact).FontWeight(600).TextColor(ColorTextMain).MaxLines(2)
@@ -1475,7 +1475,7 @@ func (a *App) renderPostOriginBoxDepth(c *ui.Context, post PostCardData, depth i
 						LineHeight:        LineHeightCompact,
 						TextColor:         ColorTextMain,
 						HighlightHashtags: origIsDouyin,
-						LinkifyXMentions:  origIsX,
+						LinkifyXEntities:  origIsX,
 					})
 				} else {
 					a.renderExpandableTextWithLinks(c, post.Key+":orig", origBody, orig.Links, 14, ColorTextMain, origIsDouyin, origIsX)

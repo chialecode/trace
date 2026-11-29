@@ -1454,7 +1454,7 @@ func (a *App) renderMineXPostRow(c *ui.Context, it service.AccountItem) {
 						FontSize:         14,
 						LineHeight:       LineHeightBody,
 						TextColor:        ColorTextMain,
-						LinkifyXMentions: true,
+						LinkifyXEntities: true,
 					})
 				})
 				if bodyBtn.Clicked() && !bodyLinkClicked {
@@ -1534,7 +1534,7 @@ func (a *App) renderMineXPostRow(c *ui.Context, it service.AccountItem) {
 										FontSize:         13,
 										LineHeight:       LineHeightBody,
 										TextColor:        ColorTextMain,
-										LinkifyXMentions: true,
+										LinkifyXEntities: true,
 									})
 								})
 								if origTextBtn.Clicked() && !origLinkClicked {

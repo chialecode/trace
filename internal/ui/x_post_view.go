@@ -1440,7 +1440,7 @@ func (a *App) renderXPostDetail(c *ui.Context, post *service.XPostDTO) {
 					FontSize:         15,
 					LineHeight:       LineHeightBody,
 					TextColor:        ColorTextMain,
-					LinkifyXMentions: true,
+					LinkifyXEntities: true,
 				})
 			}
 		}
@@ -1560,7 +1560,7 @@ func (a *App) renderXPostDetail(c *ui.Context, post *service.XPostDTO) {
 						FontSize:         15,
 						LineHeight:       LineHeightBody,
 						TextColor:        ColorTextMain,
-						LinkifyXMentions: true,
+						LinkifyXEntities: true,
 					})
 				}
 				if len(tp.Media) == 1 && (tp.Media[0].Kind == "video" || tp.Media[0].Kind == "gif" || tp.Media[0].GIF) && !tp.Media[0].HLSOnly {
@@ -1888,14 +1888,14 @@ func (a *App) renderXOriginCardDepth(c *ui.Context, orig *service.XPostDTO, isQu
 						FontSize:         13,
 						LineHeight:       LineHeightCompact,
 						TextColor:        ColorTextMain,
-						LinkifyXMentions: true,
+						LinkifyXEntities: true,
 					})
 				} else {
 					a.renderRichText(c, origText, origLinks, richTextOptions{
 						FontSize:         14,
 						LineHeight:       LineHeightBody,
 						TextColor:        ColorTextMain,
-						LinkifyXMentions: true,
+						LinkifyXEntities: true,
 					})
 				}
 			}
@@ -2114,7 +2114,7 @@ func (a *App) renderXOfflineDetail(c *ui.Context, item library.ItemMetadata) {
 										FontSize:         15,
 										LineHeight:       LineHeightBody,
 										TextColor:        ColorTextMain,
-										LinkifyXMentions: true,
+										LinkifyXEntities: true,
 									})
 								}
 
@@ -2190,7 +2190,7 @@ func (a *App) renderXOfflineDetail(c *ui.Context, item library.ItemMetadata) {
 						FontSize:         15,
 						LineHeight:       LineHeightBody,
 						TextColor:        ColorTextMain,
-						LinkifyXMentions: true,
+						LinkifyXEntities: true,
 					})
 				}
 
@@ -2309,14 +2309,14 @@ func (a *App) renderXOfflineOriginBoxDepth(
 						FontSize:         13,
 						LineHeight:       LineHeightCompact,
 						TextColor:        ColorTextMain,
-						LinkifyXMentions: true,
+						LinkifyXEntities: true,
 					})
 				} else {
 					a.renderRichText(c, orig.Text, service.MapItemLinksToDTO(orig.Links), richTextOptions{
 						FontSize:         14,
 						LineHeight:       LineHeightBody,
 						TextColor:        ColorTextMain,
-						LinkifyXMentions: true,
+						LinkifyXEntities: true,
 					})
 				}
 			}

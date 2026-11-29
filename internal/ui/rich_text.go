@@ -39,7 +39,7 @@ type richTextOptions struct {
 	LineHeight        float32
 	TextColor         ui.Color
 	HighlightHashtags bool
-	LinkifyXMentions  bool
+	LinkifyXEntities  bool
 }
 
 // ValidateSafeJumpURL validates an external jump URL strictly at the UI boundary:
@@ -232,12 +232,12 @@ func hasControlOrSpace(s string) bool {
 //  1. Structured links (e.g. Weibo <a href> / url_struct labels, X display_url entities)
 //  2. Legacy cached "标题 (https://...)" / "标题（https://...）" patterns
 //  3. Inline http:// and https:// URLs across all sites and already-cached items
-//  4. Inline X @handle mentions when linkifyXMentions is enabled
+//  4. Inline X @handle mentions and #hashtag topics when linkifyXEntities is enabled
 func parseRichTextParagraphs(text string, links []service.TextLinkDTO, highlightHashtags bool) ([]richParagraph, bool) {
 	return parseRichTextParagraphsWithOptions(text, links, highlightHashtags, false)
 }
 
-func parseRichTextParagraphsWithOptions(text string, links []service.TextLinkDTO, highlightHashtags, linkifyXMentions bool) ([]richParagraph, bool) {
+func parseRichTextParagraphsWithOptions(text string, links []service.TextLinkDTO, highlightHashtags, linkifyXEntities bool) ([]richParagraph, bool) {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
 		return nil, false
@@ -305,7 +305,7 @@ func parseRichTextParagraphsWithOptions(text string, links []service.TextLinkDTO
 			paragraphs = append(paragraphs, richParagraph{})
 			continue
 		}
-		spans := tokenizeRichLine(line, validLinks, usedLinks, explicitlyPresent, urlToLabel, highlightHashtags, linkifyXMentions)
+		spans := tokenizeRichLine(line, validLinks, usedLinks, explicitlyPresent, urlToLabel, highlightHashtags, linkifyXEntities)
 		for _, sp := range spans {
 			if sp.Kind != richSpanPlain {
 				hasRich = true
@@ -332,7 +332,7 @@ func tokenizeRichLine(
 	explicitlyPresent []bool,
 	urlToLabel map[string]string,
 	highlightHashtags bool,
-	linkifyXMentions bool,
+	linkifyXEntities bool,
 ) []richSpan {
 	var matches []lineLinkMatch
 
@@ -463,10 +463,11 @@ func tokenizeRichLine(
 	// containing "github.com/org/repo" or "www.example.com/docs" when item.Links is empty).
 	matches = appendBareDomainMatches(line, matches)
 
-	// 4. Detect inline X @handle mentions (both online and historical cached X posts, quotes,
-	// retweets, threads, articles, bios, and list descriptions).
-	if linkifyXMentions {
+	// 4. Detect inline X @handle mentions and #hashtag topics (both online and historical
+	// cached X posts, quotes, retweets, threads, articles, bios, and list descriptions).
+	if linkifyXEntities {
 		matches = appendXMentionMatches(line, matches)
+		matches = appendXHashtagMatches(line, matches)
 	}
 
 	if len(matches) == 0 {
@@ -1088,7 +1089,7 @@ func appendBareDomainMatches(line string, matches []lineLinkMatch) []lineLinkMat
 		if i > 0 {
 			prev, _ := utf8.DecodeLastRuneInString(line[:i])
 			if (prev >= 'A' && prev <= 'Z') || (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9') ||
-				prev == '@' || prev == '.' || prev == '/' || prev == ':' || prev == '_' || prev == '-' || prev == '#' {
+				prev == '@' || prev == '＠' || prev == '.' || prev == '/' || prev == ':' || prev == '_' || prev == '-' || prev == '#' || prev == '＃' {
 				i += w
 				continue
 			}
@@ -1376,6 +1377,159 @@ func appendXMentionMatches(line string, matches []lineLinkMatch) []lineLinkMatch
 	return matches
 }
 
+func isXHashtagBodyRune(r rune) bool {
+	if r == '\uFE0E' || r == '\uFE0F' || r == '\u20E3' {
+		return false
+	}
+	return unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsDigit(r) || r == '_'
+}
+
+func isXHashtagDisallowedLeftRune(prev rune) bool {
+	if prev == '\uFE0E' || prev == '\uFE0F' {
+		return false
+	}
+	switch prev {
+	case '_', '#', '＃', '&':
+		return true
+	}
+	return unicode.IsLetter(prev) || unicode.IsMark(prev) || unicode.IsDigit(prev)
+}
+
+func looksLikeURLPrefixBeforeSlash(line string, slashIdx int) bool {
+	j := slashIdx
+	for j > 0 {
+		r, w := utf8.DecodeLastRuneInString(line[:j])
+		if w <= 0 || r <= 0x20 || unicode.IsSpace(r) || isNonASCIIURLDelimiter(r) {
+			break
+		}
+		j -= w
+	}
+	tok := line[j:slashIdx]
+	if tok == "" {
+		return false
+	}
+	if strings.Contains(tok, "://") {
+		return true
+	}
+	for k := 1; k+2 < len(tok); k++ {
+		if tok[k] != '.' {
+			continue
+		}
+		if (isASCIILetterByte(tok[k-1]) || isASCIIDigitByte(tok[k-1])) &&
+			isASCIILetterByte(tok[k+1]) && isASCIILetterByte(tok[k+2]) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsValidXHashtag reports whether raw (with or without a leading '#' or '＃') is
+// a valid X hashtag: contiguous Unicode letters, marks, digits, or underscores
+// containing at least one Unicode letter (excluding emoji presentation/keycap marks).
+func IsValidXHashtag(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(s, "#")
+	s = strings.TrimPrefix(s, "＃")
+	if s == "" {
+		return "", false
+	}
+	hasLetter := false
+	for _, r := range s {
+		if !isXHashtagBodyRune(r) {
+			return "", false
+		}
+		if unicode.IsLetter(r) {
+			hasLetter = true
+		}
+	}
+	if !hasLetter {
+		return "", false
+	}
+	return s, true
+}
+
+// xHashtagURLFromTag returns a validated https://x.com/hashtag/<escaped> URL
+// for rawTag, or ("", false) when the hashtag is invalid.
+func xHashtagURLFromTag(rawTag string) (string, bool) {
+	tag, ok := IsValidXHashtag(rawTag)
+	if !ok {
+		return "", false
+	}
+	return ValidateSafeJumpURL("https://x.com/hashtag/" + url.PathEscape(tag))
+}
+
+func appendXHashtagMatches(line string, matches []lineLinkMatch) []lineLinkMatch {
+	for i := 0; i < len(line); {
+		r, w := utf8.DecodeRuneInString(line[i:])
+		if w <= 0 {
+			break
+		}
+		if r != '#' && r != '＃' {
+			i += w
+			continue
+		}
+		tagStart := i + w
+		// Left boundary check: must be start of line or not preceded by a Unicode letter,
+		// mark (other than emoji presentation selectors), digit, '_', '#', '＃', '&',
+		// or a URL slash boundary (so foo#bar, C#, &#39;, ##double, and URL #fragments stay plain/URL).
+		if i > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(line[:i])
+			if isXHashtagDisallowedLeftRune(prev) {
+				i = tagStart
+				continue
+			}
+			if prev == '/' && (endsAtClaimedMatch(i, matches) || looksLikeURLPrefixBeforeSlash(line, i-1)) {
+				i = tagStart
+				continue
+			}
+		}
+
+		end := tagStart
+		hasLetter := false
+		for end < len(line) {
+			br, bw := utf8.DecodeRuneInString(line[end:])
+			if bw <= 0 || !isXHashtagBodyRune(br) {
+				break
+			}
+			if unicode.IsLetter(br) {
+				hasLetter = true
+			}
+			end += bw
+		}
+		if end == tagStart || !hasLetter {
+			if end > tagStart {
+				i = end
+			} else {
+				i = tagStart
+			}
+			continue
+		}
+		if strings.HasPrefix(line[end:], "://") {
+			i = end
+			continue
+		}
+		if spanOverlapsClaimed(i, end, matches) {
+			i = end
+			continue
+		}
+		tag := line[tagStart:end]
+		cleanURL, ok := ValidateSafeJumpURL("https://x.com/hashtag/" + url.PathEscape(tag))
+		if !ok {
+			i = end
+			continue
+		}
+		matches = append(matches, lineLinkMatch{
+			Start:    i,
+			End:      end,
+			Label:    line[i:end],
+			URL:      cleanURL,
+			LinkSlot: -1,
+		})
+		i = end
+	}
+	return matches
+}
+
 // clampRichParagraphs truncates tokenized paragraphs by visible line count and
 // visible rune count without ever splitting a hyperlink URL in half.
 func clampRichParagraphs(paras []richParagraph, maxParas, maxRunes int) ([]richParagraph, bool) {
@@ -1503,7 +1657,7 @@ func shouldShowInlineLinkIcon(label string) bool {
 	if trimmed == "" {
 		return false
 	}
-	if strings.HasPrefix(trimmed, "@") || strings.HasPrefix(trimmed, "＠") || strings.HasPrefix(trimmed, "#") {
+	if strings.HasPrefix(trimmed, "@") || strings.HasPrefix(trimmed, "＠") || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "＃") {
 		return false
 	}
 	return true
@@ -1560,7 +1714,7 @@ func (a *App) renderRichText(c *ui.Context, text string, links []service.TextLin
 		textColor = ColorTextMain
 	}
 
-	paragraphs, hasRich := parseRichTextParagraphsWithOptions(text, links, opts.HighlightHashtags, opts.LinkifyXMentions)
+	paragraphs, hasRich := parseRichTextParagraphsWithOptions(text, links, opts.HighlightHashtags, opts.LinkifyXEntities)
 	if !hasRich {
 		return a.renderPlainFastPath(c, text, fontSize, lineHeight, textColor, opts)
 	}

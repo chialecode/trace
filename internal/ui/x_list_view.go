@@ -416,7 +416,7 @@ func (a *App) renderXListHeader(c *ui.Context, ls *service.XListDTO, activeTab s
 					FontSize:         13,
 					LineHeight:       LineHeightCompact,
 					TextColor:        ColorTextMuted,
-					LinkifyXMentions: true,
+					LinkifyXEntities: true,
 				})
 			}
 
