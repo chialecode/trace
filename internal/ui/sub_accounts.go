@@ -1,15 +1,127 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/subscription"
 	"github.com/egoist/mygo/ui"
 )
+
+// sanitizeXHandleUI normalizes a stored X handle/screen_name and accepts only
+// valid 1..15 ASCII [A-Za-z0-9_] handles outside reserved x.com root paths.
+func sanitizeXHandleUI(raw string) string {
+	handle := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
+	if handle == "" || len(handle) > 15 {
+		return ""
+	}
+	for i := 0; i < len(handle); i++ {
+		ch := handle[i]
+		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_') {
+			return ""
+		}
+	}
+	switch strings.ToLower(handle) {
+	case "home", "explore", "notifications", "messages", "i", "settings", "search",
+		"compose", "intent", "tos", "privacy", "login", "logout", "signup",
+		"hashtag", "share", "download", "about", "jobs", "communities", "lists",
+		"bookmarks", "grok", "premium", "articles", "article", "spaces",
+		"broadcasts", "account", "oauth", "oauth2", "sessions", "who_to_follow":
+		return ""
+	}
+	return handle
+}
+
+// xAccountBrowserURL builds a canonical https://x.com profile URL from a cached
+// screen_name (if valid) or falls back to https://x.com/i/user/<rest_id>.
+func xAccountBrowserURL(screenName, restID string) string {
+	if handle := sanitizeXHandleUI(screenName); handle != "" {
+		return "https://x.com/" + handle
+	}
+	if uid, err := site.NormalizeUID(site.X, restID); err == nil {
+		return "https://x.com/i/user/" + uid
+	}
+	return ""
+}
+
+// subscriptionAccountBrowserURL constructs a strictly validated https://
+// profile URL for a subscribed account purely from locally stored metadata
+// (zero live site API requests). Returns "" when the account lacks a usable
+// site/identifier so callers can cleanly omit the menu item.
+func subscriptionAccountBrowserURL(acc subscription.AccountRef) string {
+	rawSite := strings.TrimSpace(acc.Site)
+	var siteID site.ID
+	if rawSite == "" {
+		siteID = site.Bilibili
+	} else {
+		parsed, ok := site.ParseID(rawSite)
+		if !ok {
+			return ""
+		}
+		siteID = parsed
+	}
+
+	var candidate string
+	switch siteID {
+	case site.Bilibili:
+		uid, err := site.NormalizeUID(site.Bilibili, acc.UID)
+		if err != nil {
+			return ""
+		}
+		candidate = "https://space.bilibili.com/" + uid
+
+	case site.Douyin:
+		uid, err := site.NormalizeUID(site.Douyin, acc.UID)
+		if err != nil || uid == "." || uid == ".." || strings.ContainsAny(uid, "#%@&") {
+			return ""
+		}
+		candidate = "https://www.douyin.com/user/" + uid
+
+	case site.Weibo:
+		uid, err := site.NormalizeUID(site.Weibo, acc.UID)
+		if err != nil {
+			return ""
+		}
+		candidate = "https://weibo.com/u/" + uid
+
+	case site.X:
+		candidate = xAccountBrowserURL(acc.UniqueID, acc.UID)
+		if candidate == "" {
+			return ""
+		}
+
+	default:
+		return ""
+	}
+
+	clean, ok := ValidateSafeJumpURL(candidate)
+	if !ok || !strings.HasPrefix(clean, "https://") {
+		return ""
+	}
+	return clean
+}
+
+// openSubscriptionAccountInBrowser opens a subscribed account's canonical
+// profile URL directly in the external browser without triggering any in-app
+// parse or site API request.
+func (a *App) openSubscriptionAccountInBrowser(acc subscription.AccountRef) {
+	targetURL := subscriptionAccountBrowserURL(acc)
+	if targetURL == "" {
+		a.showError(errors.New("该账号缺少有效的站点标识，无法在浏览器中打开"))
+		return
+	}
+	if a.backend == nil {
+		return
+	}
+	if err := a.backend.OpenExternalLink(targetURL); err != nil {
+		a.showError(err)
+	}
+}
 
 // subAccountRow is one subscribed account and the subscription it belongs to
 // (订阅 › 全部账号, DEC-057).
@@ -231,6 +343,7 @@ func (a *App) renderSubscriptionAccountRow(c *ui.Context, r subAccountRow) {
 				a.OpenSubscriptionDetail(r.Sub)
 			}
 
+			browserURL := subscriptionAccountBrowserURL(r.Acct)
 			open := a.SubAccountMenuKey == menuKey
 			MoreMenuButton(c, "全部账号更多："+r.Site+":"+r.UID, 30, &open, func(m *ui.Menu) {
 				if m.Item("更改关联订阅").Chosen() {
@@ -241,6 +354,9 @@ func (a *App) renderSubscriptionAccountRow(c *ui.Context, r subAccountRow) {
 				}
 				if m.Item("打开账号主页").Chosen() {
 					a.openAccountUserPage(r.Site, firstNonEmptyStrUI(r.UID, r.UniqueID), r.Name)
+				}
+				if browserURL != "" && m.Item("在浏览器中打开").Chosen() {
+					a.openSubscriptionAccountInBrowser(r.Acct)
 				}
 			})
 			keyedMenuOpen(&a.SubAccountMenuKey, menuKey, open)
