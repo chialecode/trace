@@ -2102,24 +2102,6 @@ func isWeiboOSLargeURL(rawURL string) bool {
 	return len(segs) >= 2 && strings.EqualFold(segs[0], "oslarge")
 }
 
-func findMediaFileByPath(media []library.MediaFile, relPath string) (library.MediaFile, bool) {
-	for _, mf := range media {
-		if mf.Path == relPath {
-			return mf, true
-		}
-	}
-	return library.MediaFile{}, false
-}
-
-func firstPositiveInt(vals ...int) int {
-	for _, v := range vals {
-		if v > 0 {
-			return v
-		}
-	}
-	return 0
-}
-
 func hasWeiboGIFCandidateURL(urls []string) bool {
 	for _, raw := range urls {
 		u, err := url.Parse(strings.TrimSpace(raw))

@@ -134,12 +134,13 @@ func canReuseXPostPlan(post *x.Post, fromDetail bool) bool {
 	if post.IsPreviewDisplay {
 		return false
 	}
-	// Degraded article stubs from timeline endpoints need TweetDetail with
-	// withArticleRichContentState/withArticlePlainText to fetch full blocks.
-	if post.Card != nil && post.Card.Kind == x.CardKindArticle && (post.Article == nil || !post.Article.HasFullContent()) {
+	// Degraded article stubs from timeline endpoints (direct, retweeted, or quoted)
+	// need TweetDetail with withArticleRichContentState/withArticlePlainText to fetch full blocks.
+	effArt, _ := post.EffectiveArticle()
+	if effArt == nil && xPostHasDegradedArticleStub(post, 0) {
 		return false
 	}
-	if post.Article != nil && post.Article.HasFullContent() && !xArticleImagesComplete(post.Article) {
+	if effArt != nil && (!xArticleImagesComplete(effArt) || !xMediaListComplete(effArt.Videos)) {
 		return false
 	}
 	// Self-reply threads seen on UserTweets need TweetDetail to stitch full parts.
@@ -161,13 +162,28 @@ func canReuseXPostPlan(post *x.Post, fromDetail bool) bool {
 	if !xMediaListComplete(post.Media) {
 		return false
 	}
-	if post.Retweeted != nil && !post.Retweeted.Unavailable && !xMediaListComplete(post.Retweeted.Media) {
-		return false
+	if post.Retweeted != nil && !post.Retweeted.Unavailable {
+		if !xMediaListComplete(post.Retweeted.Media) {
+			return false
+		}
+		if post.Retweeted.Quoted != nil && !post.Retweeted.Quoted.Unavailable && !xMediaListComplete(post.Retweeted.Quoted.Media) {
+			return false
+		}
 	}
 	if post.Quoted != nil && !post.Quoted.Unavailable && !xMediaListComplete(post.Quoted.Media) {
 		return false
 	}
 	return true
+}
+
+func xPostHasDegradedArticleStub(p *x.Post, depth int) bool {
+	if p == nil || depth > 3 {
+		return false
+	}
+	if p.Card != nil && p.Card.Kind == x.CardKindArticle && (p.Article == nil || !p.Article.HasFullContent()) {
+		return true
+	}
+	return xPostHasDegradedArticleStub(p.Retweeted, depth+1) || xPostHasDegradedArticleStub(p.Quoted, depth+1)
 }
 
 func xArticleImagesComplete(art *x.Article) bool {
@@ -187,13 +203,16 @@ func xArticleImagesComplete(art *x.Article) bool {
 
 func xMediaListComplete(items []x.MediaItem) bool {
 	for _, m := range items {
+		if m.Unavailable {
+			continue
+		}
 		switch m.Kind {
 		case x.MediaKindPhoto:
 			if strings.TrimSpace(m.ImageURL) == "" && strings.TrimSpace(m.PublicPreviewURL) == "" {
 				return false
 			}
 		case x.MediaKindGIF:
-			if strings.TrimSpace(m.VideoURL) == "" {
+			if !m.HLSOnly && strings.TrimSpace(m.VideoURL) == "" {
 				return false
 			}
 		case x.MediaKindVideo:
@@ -298,14 +317,14 @@ func (b *Backend) buildXWorkPlanFromPost(post *x.Post) (download.WorkDownloadPla
 	hasThreadParts := len(post.ThreadAncestors) > 0 || len(post.Thread) > 0
 	hasThreadExtraMedia := false
 	for i := range post.ThreadAncestors {
-		if len(post.ThreadAncestors[i].Media) > 0 {
+		if len(collectXThreadPartMedia(&post.ThreadAncestors[i])) > 0 {
 			hasThreadExtraMedia = true
 			break
 		}
 	}
 	if !hasThreadExtraMedia {
 		for i := range post.Thread {
-			if len(post.Thread[i].Media) > 0 {
+			if len(collectXThreadPartMedia(&post.Thread[i])) > 0 {
 				hasThreadExtraMedia = true
 				break
 			}
@@ -324,7 +343,7 @@ func (b *Backend) buildXWorkPlanFromPost(post *x.Post) (download.WorkDownloadPla
 		}
 	case singleVideo != nil && hasThreadExtraMedia:
 		// Convert focal single video into a page so thread media can download in order.
-		plan.Kind = "image_note"
+		plan.Kind = "dynamic"
 		plan.Pages = []download.PlannedNotePage{buildXPlannedPageFromMedia(*singleVideo, 1)}
 		plan.VideoURLs = nil
 	case len(mediaItems) == 1 && mediaItems[0].Kind == x.MediaKindVideo && !mediaItems[0].GIF && mediaItems[0].HLSOnly && !hasThreadExtraMedia:
@@ -387,8 +406,9 @@ func (b *Backend) buildXWorkPlanFromPost(post *x.Post) (download.WorkDownloadPla
 
 		for i := range post.ThreadAncestors {
 			a := &post.ThreadAncestors[i]
-			aPages := make([]download.PlannedNotePage, 0, len(a.Media))
-			for j, m := range a.Media {
+			aMedia := collectXThreadPartMedia(a)
+			aPages := make([]download.PlannedNotePage, 0, len(aMedia))
+			for j, m := range aMedia {
 				aPages = append(aPages, buildXPlannedPageFromMedia(m, j+1))
 			}
 			appendThreadPost(a, aPages, false)
@@ -398,8 +418,9 @@ func (b *Backend) buildXWorkPlanFromPost(post *x.Post) (download.WorkDownloadPla
 
 		for i := range post.Thread {
 			r := &post.Thread[i]
-			rPages := make([]download.PlannedNotePage, 0, len(r.Media))
-			for j, m := range r.Media {
+			rMedia := collectXThreadPartMedia(r)
+			rPages := make([]download.PlannedNotePage, 0, len(rMedia))
+			for j, m := range rMedia {
 				rPages = append(rPages, buildXPlannedPageFromMedia(m, j+1))
 			}
 			appendThreadPost(r, rPages, false)
@@ -411,13 +432,19 @@ func (b *Backend) buildXWorkPlanFromPost(post *x.Post) (download.WorkDownloadPla
 		}
 	}
 
-	if post.Article != nil && post.Article.HasFullContent() {
-		plan.Article = buildXPlannedArticle(post.Article)
-		if t := strings.TrimSpace(post.Article.Title); t != "" {
-			plan.Title = t
-		}
-		if plain := strings.TrimSpace(post.Article.FullPlainText()); plain != "" {
-			plan.Desc = plain
+	if effArt, artFromOrigin := post.EffectiveArticle(); effArt != nil {
+		plan.Article = buildXPlannedArticle(effArt)
+		if !artFromOrigin {
+			if t := strings.TrimSpace(effArt.Title); t != "" {
+				plan.Title = t
+			}
+			if plain := strings.TrimSpace(effArt.FullPlainText()); plain != "" {
+				plan.Desc = plain
+			}
+		} else if post.IsRetweet {
+			if t := strings.TrimSpace(effArt.Title); t != "" && strings.TrimSpace(plan.Title) == "" {
+				plan.Title = t
+			}
 		}
 		if len(plan.CoverURLs) == 0 && plan.Article != nil && len(plan.Article.CoverURLs) > 0 {
 			plan.CoverURLs = append([]string(nil), plan.Article.CoverURLs...)
@@ -504,6 +531,12 @@ func buildXPlannedArticle(art *x.Article) *download.PlannedArticle {
 				pb.Height = blk.Image.Height
 				pb.MediaID = library.SanitizeMediaToken(firstNonEmpty(blk.Image.MediaID, blk.Image.MediaKey))
 			}
+			// Embedded article videos/GIFs are downloaded via plan.Pages (NotePages); skip
+			// pure video-only or empty atomic blocks so PlannedArticle.Blocks matches persisted
+			// library.SanitizeItemArticle and never shifts subsequent block slots.
+			if len(pb.ImageURLs) == 0 && pb.Text == "" && len(pb.Links) == 0 && pb.TweetID == "" {
+				continue
+			}
 			planned.Blocks = append(planned.Blocks, pb)
 		}
 	}
@@ -569,16 +602,50 @@ func buildXPlannedThreadOrigin(tp *x.Post) *download.PlannedOrigin {
 	return nil
 }
 
+func collectXThreadPartMedia(tp *x.Post) []x.MediaItem {
+	if tp == nil {
+		return nil
+	}
+	var out []x.MediaItem
+	seenKeys := make(map[string]bool)
+	appendItems := func(src []x.MediaItem, fromOrigin bool) {
+		for _, m := range src {
+			if mk := strings.TrimSpace(m.MediaKey); mk != "" {
+				if seenKeys[mk] {
+					continue
+				}
+				seenKeys[mk] = true
+			}
+			cp := m
+			cp.FromOrigin = fromOrigin
+			out = append(out, cp)
+		}
+	}
+	appendItems(tp.Media, false)
+	if tp.Quoted != nil && !tp.Quoted.Unavailable && len(tp.Quoted.Media) > 0 {
+		appendItems(tp.Quoted.Media, true)
+	}
+	return out
+}
+
 func buildXPlannedPageFromMedia(m x.MediaItem, index int) download.PlannedNotePage {
 	kind := "image"
 	codec := ""
 	switch {
 	case m.GIF || m.Kind == x.MediaKindGIF:
 		kind = "gif"
-		codec = "avc"
+		if m.HLSOnly {
+			codec = "hls"
+		} else {
+			codec = firstNonEmpty(m.VideoCodec, x.ParseVideoCodecFromURL(m.VideoURL))
+		}
 	case m.Kind == x.MediaKindVideo:
 		kind = "video"
-		codec = "avc"
+		if m.HLSOnly {
+			codec = "hls"
+		} else {
+			codec = firstNonEmpty(m.VideoCodec, x.ParseVideoCodecFromURL(m.VideoURL))
+		}
 	}
 	var imgURLs []string
 	seenImg := make(map[string]bool, 3)
@@ -596,28 +663,25 @@ func buildXPlannedPageFromMedia(m x.MediaItem, index int) download.PlannedNotePa
 	addImg(m.PublicPreviewURL)
 
 	var vidURLs []string
+	// Mirror contract: only include the single top progressive MP4 URL.
 	if !m.HLSOnly && strings.TrimSpace(m.VideoURL) != "" {
-		vidURLs = append(vidURLs, strings.TrimSpace(m.VideoURL))
-		for _, fb := range m.VideoFallbackURLs {
-			if fb = strings.TrimSpace(fb); fb != "" {
-				vidURLs = append(vidURLs, fb)
-			}
-		}
+		vidURLs = []string{strings.TrimSpace(m.VideoURL)}
 	}
 	return download.PlannedNotePage{
-		Index:       index,
-		Kind:        kind,
-		MediaID:     library.SanitizeMediaToken(m.MediaKey),
-		FromOrigin:  m.FromOrigin,
-		HLSOnly:     m.HLSOnly,
-		ImageURLs:   imgURLs,
-		VideoURLs:   vidURLs,
-		Width:       m.Width,
-		Height:      m.Height,
-		DurationSec: m.DurationSec,
-		Codec:       codec,
-		QualityName: formatXMediaQualityLabel(m.Width, m.Height, m.VideoBitrate),
-		Bitrate:     m.VideoBitrate,
+		Index:             index,
+		Kind:              kind,
+		MediaID:           library.SanitizeMediaToken(m.MediaKey),
+		FromOrigin:        m.FromOrigin,
+		HLSOnly:           m.HLSOnly,
+		UnavailableReason: m.UnavailableReason,
+		ImageURLs:         imgURLs,
+		VideoURLs:         vidURLs,
+		Width:             m.Width,
+		Height:            m.Height,
+		DurationSec:       m.DurationSec,
+		Codec:             codec,
+		QualityName:       formatXMediaQualityLabel(m.Width, m.Height, m.VideoBitrate),
+		Bitrate:           m.VideoBitrate,
 	}
 }
 

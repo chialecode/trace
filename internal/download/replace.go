@@ -1811,7 +1811,7 @@ func planHasAnyMediaURLs(plan WorkDownloadPlan) bool {
 		return true
 	}
 	for _, p := range plan.Pages {
-		if len(p.ImageURLs) > 0 || len(p.VideoURLs) > 0 {
+		if len(p.ImageURLs) > 0 || len(p.VideoURLs) > 0 || len(p.OriginalURLs) > 0 {
 			return true
 		}
 	}
@@ -1969,8 +1969,10 @@ func planUpgradesSingleVideo(local library.ItemMetadata, plan WorkDownloadPlan) 
 		return true
 	}
 	dv := local.DouyinVideo
+	if strings.EqualFold(dv.Gear, douyinOriginalGear) || strings.Contains(dv.QualityName, douyinOriginalQuality) {
+		return false
+	}
 	if plan.Site == site.Douyin && len(plan.OriginalURLs) > 0 &&
-		!strings.EqualFold(dv.Gear, douyinOriginalGear) &&
 		!strings.EqualFold(dv.OriginalState, "unavailable") {
 		return true
 	}
@@ -1984,9 +1986,17 @@ func notePageVideoNeedsUpgrade(local *library.DouyinVideoInfo, remote PlannedNot
 	if local == nil {
 		return false
 	}
+	if strings.EqualFold(local.Gear, douyinOriginalGear) || strings.Contains(local.QualityName, douyinOriginalQuality) {
+		return false
+	}
+	if len(remote.OriginalURLs) > 0 &&
+		!strings.EqualFold(local.OriginalState, "unavailable") {
+		return true
+	}
+	remoteW, remoteH := remote.effectiveVideoDims()
 	return videoStreamSpecsNeedUpgrade(
 		local.Width, local.Height, local.FPS, local.Bitrate, local.QualityName, local.Gear,
-		remote.Width, remote.Height, remote.FPS, remote.Bitrate, remote.QualityName, remote.Gear,
+		remoteW, remoteH, remote.FPS, remote.Bitrate, remote.QualityName, remote.Gear,
 	)
 }
 
@@ -2028,11 +2038,12 @@ func videoPageDowngradesLocalInfo(siteID site.ID, local *library.DouyinVideoInfo
 		return false
 	}
 	if siteID == site.Douyin && strings.EqualFold(local.Gear, douyinOriginalGear) &&
-		!strings.EqualFold(page.Gear, douyinOriginalGear) {
+		len(page.OriginalURLs) == 0 && !strings.EqualFold(page.Gear, douyinOriginalGear) {
 		return true
 	}
+	pageW, pageH := page.effectiveVideoDims()
 	localPixels := int64(local.Width) * int64(local.Height)
-	pagePixels := int64(page.Width) * int64(page.Height)
+	pagePixels := int64(pageW) * int64(pageH)
 	if localPixels > 0 && pagePixels > 0 && pagePixels < localPixels {
 		return true
 	}
@@ -2064,10 +2075,15 @@ func checkWorkPlanDegradedVsLocal(local library.ItemMetadata, plan WorkDownloadP
 			pageIdx = i + 1
 		}
 		lp, matched := findReusableLocalPage(local, plan, p, pageIdx, false)
-		if !matched || lp.Video == "" || !mediaIsValid(local, lp.Video) {
+		if !matched {
 			continue
 		}
-		if plan.Site == site.X && (p.HLSOnly || isXPageHLSOnly(p)) {
+		hasLocalVid := lp.Video != "" && mediaIsValid(local, lp.Video)
+		hasLocalMotion := lp.Motion != "" && mediaIsValid(local, lp.Motion)
+		if !hasLocalVid && !hasLocalMotion {
+			continue
+		}
+		if hasLocalVid && plan.Site == site.X && (p.HLSOnly || isXPageHLSOnly(p)) {
 			return wrapRemoteDegradedMsg("源站媒体降级为 HLS 分段流，已保留本地 MP4")
 		}
 		if lp.VideoInfo != nil && !durationChangedSubstantively(lp.Duration, p.DurationSec) &&
@@ -2309,8 +2325,10 @@ func isSafeSupersetMediaEnrichment(local library.ItemMetadata, plan WorkDownload
 	planIsSingleVideo := len(plan.Pages) == 0 && (len(plan.VideoURLs) > 0 || len(plan.OriginalURLs) > 0)
 	localIsSingleVideo := len(local.NotePages) == 0 && ((local.DouyinVideo != nil && local.DouyinVideo.File != "") || local.Kind == "video")
 
-	// Case 1: local had zero media pages and no single video; plan now extracts media.
-	if !localIsSingleVideo && len(local.NotePages) == 0 && !localHasValidMedia(local) {
+	// Case 1: local had zero media pages and no single video (or an X Article
+	// whose only local files were article images with 0 NotePages); plan now extracts media.
+	if !localIsSingleVideo && len(local.NotePages) == 0 &&
+		(!localHasValidMedia(local) || (plan.Site == site.X && local.Article != nil && plan.Article != nil)) {
 		return len(plan.Pages) > 0 || planIsSingleVideo
 	}
 
@@ -2429,7 +2447,8 @@ func isSafeXArticleUpgrade(local library.ItemMetadata, plan WorkDownloadPlan) bo
 	if originHasArticleUpgradeSignal(local.Origin, belowStd, 0) {
 		return true
 	}
-	if belowStd && strings.EqualFold(strings.TrimSpace(local.DynamicType), "DYNAMIC_TYPE_FORWARD") {
+	if belowStd && (strings.EqualFold(strings.TrimSpace(local.DynamicType), "forward") ||
+		strings.EqualFold(strings.TrimSpace(local.DynamicType), "DYNAMIC_TYPE_FORWARD")) {
 		return true
 	}
 	return isDegradedXArticleStubText(extractLocalRootText(local))

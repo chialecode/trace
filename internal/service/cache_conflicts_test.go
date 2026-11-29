@@ -303,11 +303,11 @@ func TestDouyinWorkPlanCacheAndFourSiteListDiffZeroExtraRequests(t *testing.T) {
 					"duration":    2000,
 					"author":      map[string]any{"uid": "9901", "sec_uid": dySecUID, "nickname": "作者A"},
 					"video": map[string]any{
-						"width": 1080, "height": 1920, "duration": 2000,
-						"play_addr": map[string]any{"uri": "v0200fg10000samevid001", "width": 1080, "height": 1920, "url_list": []string{dySrv.URL + "/vod/v1.mp4"}},
+						"width": 640, "height": 360, "duration": 2000,
+						"play_addr": map[string]any{"uri": "v0200fg10000samevid001", "width": 640, "height": 360, "url_list": []string{dySrv.URL + "/vod/v1.mp4"}},
 					},
 				},
-				// 2. Same URI video where local was 720p transcoded and OriginalURLs (原画) is now available -> (b) safe upgrade!
+				// 2. Same URI video where local was transcoded and OriginalURLs (原画) is now available -> (b) safe upgrade!
 				{
 					"aweme_id":    "7500000000000000002",
 					"aweme_type":  0,
@@ -316,8 +316,8 @@ func TestDouyinWorkPlanCacheAndFourSiteListDiffZeroExtraRequests(t *testing.T) {
 					"duration":    2000,
 					"author":      map[string]any{"uid": "9901", "sec_uid": dySecUID, "nickname": "作者A"},
 					"video": map[string]any{
-						"width": 1080, "height": 1920, "duration": 2000,
-						"play_addr": map[string]any{"uri": "v0200fg10000upgrvid002", "width": 1080, "height": 1920, "url_list": []string{dySrv.URL + "/vod/v2.mp4"}},
+						"width": 640, "height": 360, "duration": 2000,
+						"play_addr": map[string]any{"uri": "v0200fg10000upgrvid002", "width": 640, "height": 360, "url_list": []string{dySrv.URL + "/vod/v2.mp4"}},
 					},
 				},
 				// 3. Paid / uncacheable remote work when local V1 is valid -> (c) skip keeping V1 untouched!
@@ -330,8 +330,8 @@ func TestDouyinWorkPlanCacheAndFourSiteListDiffZeroExtraRequests(t *testing.T) {
 					"author":      map[string]any{"uid": "9901", "sec_uid": dySecUID, "nickname": "作者A"},
 					"charge_info": map[string]any{"is_charge_content": true, "has_paid": false},
 					"video": map[string]any{
-						"width": 1080, "height": 1920, "duration": 2000,
-						"play_addr": map[string]any{"uri": "v0200fg10000paidvid003", "width": 1080, "height": 1920, "url_list": []string{dySrv.URL + "/vod/v3.mp4"}},
+						"width": 640, "height": 360, "duration": 2000,
+						"play_addr": map[string]any{"uri": "v0200fg10000paidvid003", "width": 640, "height": 360, "url_list": []string{dySrv.URL + "/vod/v3.mp4"}},
 					},
 				},
 				// 4. V2 conflict: video URI replaced -> (d) record conflict with 0 detail calls, V1 untouched!
@@ -343,8 +343,8 @@ func TestDouyinWorkPlanCacheAndFourSiteListDiffZeroExtraRequests(t *testing.T) {
 					"duration":    2000,
 					"author":      map[string]any{"uid": "9901", "sec_uid": dySecUID, "nickname": "作者A"},
 					"video": map[string]any{
-						"width": 1080, "height": 1920, "duration": 2000,
-						"play_addr": map[string]any{"uri": "v0200fg10000newvidv204", "width": 1080, "height": 1920, "url_list": []string{dySrv.URL + "/vod/v4_v2.mp4"}},
+						"width": 640, "height": 360, "duration": 2000,
+						"play_addr": map[string]any{"uri": "v0200fg10000newvidv204", "width": 640, "height": 360, "url_list": []string{dySrv.URL + "/vod/v4_v2.mp4"}},
 					},
 				},
 				// 5. Uncached video -> plans directly from ListUserPosts (douyinWorkPlanCache + OriginalURLs) with 0 detail calls!
@@ -356,8 +356,8 @@ func TestDouyinWorkPlanCacheAndFourSiteListDiffZeroExtraRequests(t *testing.T) {
 					"duration":    2000,
 					"author":      map[string]any{"uid": "9901", "sec_uid": dySecUID, "nickname": "作者A"},
 					"video": map[string]any{
-						"width": 1080, "height": 1920, "duration": 2000,
-						"play_addr": map[string]any{"uri": "v0200fg10000freshvid05", "width": 1080, "height": 1920, "url_list": []string{dySrv.URL + "/vod/v5.mp4"}},
+						"width": 640, "height": 360, "duration": 2000,
+						"play_addr": map[string]any{"uri": "v0200fg10000freshvid05", "width": 640, "height": 360, "url_list": []string{dySrv.URL + "/vod/v5.mp4"}},
 					},
 				},
 			}
@@ -414,11 +414,11 @@ func TestDouyinWorkPlanCacheAndFourSiteListDiffZeroExtraRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Seed 4 local V1 Douyin video items.
+	// Seed 4 local V1 Douyin video items (matching synthWeiboMP4Bytes 640x360).
 	seedDyVideo := func(id, desc, gear, mediaID string) string {
 		dir := filepath.Join(b.lib.CacheDir(), "douyin", "dy_author", "works", id)
 		v1Bytes := []byte("LOCAL_V1_PROTECTED_" + id)
-		mf := writeVerifiedLocalFile(t, dir, "video.mp4", v1Bytes, "video", 1080, 1920, 2)
+		mf := writeVerifiedLocalFile(t, dir, "video.mp4", v1Bytes, "video", 640, 360, 2)
 		meta := library.ItemMetadata{
 			Version:              1,
 			ID:                   "video:" + id,
@@ -436,9 +436,9 @@ func TestDouyinWorkPlanCacheAndFourSiteListDiffZeroExtraRequests(t *testing.T) {
 				MediaID:     mediaID,
 				File:        "video.mp4",
 				Gear:        gear,
-				QualityName: "1080P",
-				Width:       1080,
-				Height:      1920,
+				QualityName: "360P",
+				Width:       640,
+				Height:      360,
 			},
 		}
 		if _, sErr := b.lib.SaveItem(dir, meta); sErr != nil {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/chialecode/trace/internal/library"
@@ -231,6 +232,7 @@ func (m *Manager) consumeInitialOrFetchXPlan(ctx context.Context, taskID, target
 		plan.ForceOverwrite = true
 	}
 	plan.Site = site.X
+	plan.Kind = "dynamic"
 	plan.Transport = normalizeXMediaTransport(plan.Transport)
 	return plan, planner, nil
 }
@@ -503,7 +505,7 @@ func (m *Manager) executeXSingleVideoTask(
 				mp4s, _ := filterProgressiveXVideoURLs(fresh.VideoURLs)
 				return mp4s, nil
 			})
-			vidMedia, vErr := m.cacheXSingleMP4(ctx, &stageSub, stageDir, previous, false, videoRel, progressiveURLs, plan.DurationSec, plan.Width, plan.Height, false, plan.Transport, refreshVideoURLs)
+			vidMedia, detectedCodec, vErr := m.cacheXSingleMP4(ctx, &stageSub, stageDir, previous, false, videoRel, progressiveURLs, plan.DurationSec, plan.Width, plan.Height, false, plan.Transport, refreshVideoURLs)
 			if vErr != nil {
 				if !forceOverwrite && (!isConflict || sameMediaID) && mediaIsValid(previous, videoRel) && ctx.Err() == nil && !isStorageError(vErr) {
 					if copied, cErr := copyLocalMediaToStageAs(previous, videoRel, videoRel, "video", stageDir); cErr == nil {
@@ -533,7 +535,7 @@ func (m *Manager) executeXSingleVideoTask(
 					File:           videoRel,
 					Gear:           plan.VideoGear,
 					QualityName:    plan.QualityName,
-					Codec:          plan.Codec,
+					Codec:          firstNonEmptyStr(detectedCodec, plan.Codec),
 					Width:          vidMedia.Width,
 					Height:         vidMedia.Height,
 					FPS:            plan.FPS,
@@ -771,7 +773,7 @@ func (m *Manager) executeXSingleVideoTask(
 			File:           videoRel,
 			Gear:           plan.VideoGear,
 			QualityName:    plan.QualityName,
-			Codec:          firstNonEmptyStr(plan.Codec, summaryPrimaryVideoCodec(summary)),
+			Codec:          firstNonEmptyStr(summaryPrimaryVideoCodec(summary), plan.Codec),
 			Width:          width,
 			Height:         height,
 			FPS:            plan.FPS,
@@ -850,7 +852,7 @@ func (m *Manager) executeXPostTask(
 	editAdvanced := (plan.EditCount > 0 && plan.EditCount > previous.EditCount) ||
 		(plan.EditTs > 0 && previous.EditTs > 0 && plan.EditTs > previous.EditTs)
 	fullText, threadParts := buildXTextAndThread(rawID, plan, previous, isConflict, forceOverwrite)
-	if plan.Article != nil {
+	if plan.Article != nil && (!plan.IsQuote || strings.TrimSpace(fullText) == "" || isOnlyHTTPURLs(fullText)) {
 		fullText = mergeXArticleFallbackText(fullText, plan.Article)
 	}
 	if hasProtectedLocal && !isConflict && !forceOverwrite {
@@ -860,7 +862,12 @@ func (m *Manager) executeXPostTask(
 	if plan.Article != nil {
 		articleTitle = strings.TrimSpace(plan.Article.Title)
 	}
-	title := firstNonEmptyStr(articleTitle, plan.Title, plan.Desc, fullText, t.Title, "X 帖子 "+rawID)
+	var title string
+	if plan.IsQuote && strings.TrimSpace(plan.Title) != "" {
+		title = firstNonEmptyStr(plan.Title, articleTitle, plan.Desc, fullText, t.Title, "X 帖子 "+rawID)
+	} else {
+		title = firstNonEmptyStr(articleTitle, plan.Title, plan.Desc, fullText, t.Title, "X 帖子 "+rawID)
+	}
 	canonicalURL := firstNonEmptyStr(sanitizeXCanonicalPageURL(plan.CanonicalURL), xFallbackCanonicalURL(rawID))
 	t.Title = title
 	t.AuthorName = firstNonEmptyStr(plan.AuthorName, t.AuthorName)
@@ -975,31 +982,94 @@ func (m *Manager) executeXPostTask(
 
 	if plan.Article == nil && cfg.SaveCover && len(plan.CoverURLs) > 0 && len(plan.Pages) == 0 {
 		reusedCover := false
+		var prevCoverMF library.MediaFile
+		hasPrevCover := false
 		if hasProtectedLocal && !isConflict && !forceOverwrite {
 			for _, mf := range previous.Media {
 				if mf.Role == "cover" && mediaIsValid(previous, mf.Path) {
-					if copied, rErr := copyLocalMediaToStageAs(previous, mf.Path, mf.Path, "cover", workDir); rErr == nil {
-						mediaFiles = append(mediaFiles, *copied)
-						reusedCover = true
-					}
+					prevCoverMF = mf
+					hasPrevCover = true
 					break
 				}
 			}
 		}
+		coverCandidates := buildXImageCandidateURLs(plan.CoverURLs)
+		if hasPrevCover {
+			prevCoverFull, _ := library.ResolveItemPath(itemDir, prevCoverMF.Path)
+			shouldUpgradeCover := ShouldUpgradeLocalImageSlot(
+				prevCoverFull, prevCoverMF.Path, prevCoverMF.Source,
+				prevCoverMF.Width, prevCoverMF.Height,
+				coverCandidates, 0, 0,
+				ImageSlotUpgradeOptions{
+					LocalCacheStandardVersion:  previous.CacheStandardVersion,
+					TargetCacheStandardVersion: library.XCacheStandardVersion,
+					UpgradeCandidate: func(localPath, localSource string) bool {
+						return xCardCoverNeedsUpgrade(localSource, coverCandidates)
+					},
+				},
+			)
+			if !shouldUpgradeCover {
+				if copied, rErr := copyLocalMediaToStageAs(previous, prevCoverMF.Path, prevCoverMF.Path, "cover", workDir); rErr == nil {
+					mediaFiles = append(mediaFiles, *copied)
+					reusedCover = true
+				}
+			}
+		}
 		if !reusedCover {
-			coverCandidates := buildXImageCandidateURLs(plan.CoverURLs)
 			refreshCover := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
 				return buildXImageCandidateURLs(fresh.CoverURLs), nil
 			})
-			if coverMedia, cErr := m.cacheDouyinSniffedImage(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, "cover", "cover", coverCandidates, 0, 0, plan.Transport, refreshCover); cErr != nil {
+			coverMedia, cErr := m.cacheDouyinSniffedImage(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, "cover", "cover", coverCandidates, 0, 0, plan.Transport, refreshCover)
+			if cErr == nil && coverMedia != nil && hasPrevCover {
+				prevCoverFull, _ := library.ResolveItemPath(itemDir, prevCoverMF.Path)
+				var newCoverFull string
+				if isSwapStageDir(workDir) {
+					newCoverFull, _ = stagedFullPath(workDir, coverMedia.Path)
+				} else {
+					newCoverFull, _ = library.ResolveItemPath(workDir, coverMedia.Path)
+				}
+				firstCand := ""
+				if len(coverCandidates) > 0 {
+					firstCand = coverCandidates[0]
+				}
+				if _, _, _, nw, nh, ok := VerifyUpgradedImageNotDowngraded(
+					prevCoverFull, prevCoverMF.Width, prevCoverMF.Height,
+					newCoverFull, firstNonEmptyStr(coverMedia.Source, firstCand),
+					0, 0, false,
+				); !ok {
+					if newCoverFull != "" {
+						_ = os.Remove(newCoverFull)
+					}
+					if copied, rErr := copyLocalMediaToStageAs(previous, prevCoverMF.Path, prevCoverMF.Path, "cover", workDir); rErr == nil {
+						coverMedia = copied
+					} else {
+						coverMedia = nil
+						cErr = &site.Error{Site: site.X, Kind: site.ErrKindUnavailable, Message: "卡片封面升级校验未通过"}
+					}
+				} else if nw > 0 && nh > 0 {
+					coverMedia.Width = nw
+					coverMedia.Height = nh
+				}
+			}
+			if cErr != nil {
 				if isSiteStopError(cErr) || isStorageError(cErr) || ctx.Err() != nil {
 					return cErr
 				}
-				missing = append(missing, library.MissingRecord{
-					Item:   "cover",
-					Reason: "封面保存失败 (" + classifyDownloadError(cErr) + ")",
-				})
-			} else if coverMedia != nil {
+				if hasPrevCover && !isStorageError(cErr) {
+					if copied, rErr := copyLocalMediaToStageAs(previous, prevCoverMF.Path, prevCoverMF.Path, "cover", workDir); rErr == nil {
+						mediaFiles = append(mediaFiles, *copied)
+						coverMedia = nil
+						cErr = nil
+					}
+				}
+				if cErr != nil {
+					missing = append(missing, library.MissingRecord{
+						Item:   "cover",
+						Reason: "封面保存失败 (" + classifyDownloadError(cErr) + ")",
+					})
+				}
+			}
+			if coverMedia != nil {
 				if plan.Card == nil && plan.OriginCard != nil {
 					coverMedia.FromOrigin = true
 				}
@@ -1057,6 +1127,15 @@ func (m *Manager) executeXPostTask(
 		case "image":
 			var imgMedia *library.MediaFile
 			var imgErr error
+			if len(page.ImageURLs) == 0 && strings.TrimSpace(page.UnavailableReason) != "" {
+				if hasProtectedLocal && canReuseLocal && reusableLP.Image != "" && mediaIsValid(previous, reusableLP.Image) {
+					return wrapRemoteDegradedMsg(page.UnavailableReason)
+				}
+				missing = append(missing, library.MissingRecord{Item: fmt.Sprintf("page_%02d", pageIdx), Reason: page.UnavailableReason})
+				partialErrors = append(partialErrors, page.UnavailableReason)
+				notePages = append(notePages, library.NotePageRecord{Index: pageIdx, Kind: "image", MediaID: cleanPageMediaID, FromOrigin: page.FromOrigin, Width: page.Width, Height: page.Height})
+				continue
+			}
 			if hasProtectedLocal && !isConflict && canReuseLocal && reusableLP.Image != "" {
 				imgMedia, _ = copyLocalMediaToStageAs(previous, reusableLP.Image, prefix, "image", workDir)
 			}
@@ -1139,31 +1218,6 @@ func (m *Manager) executeXPostTask(
 			}
 
 			videoRel := fmt.Sprintf("images/%02d.mp4", pageIdx)
-			var vidMedia *library.MediaFile
-			var vErr error
-			if hasProtectedLocal && !isConflict && canReuseLocal && reusableLP.Video != "" {
-				if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
-					copied.GIF = true
-					vidMedia = copied
-				}
-			}
-			if vidMedia == nil {
-				gifURLs, _ := filterProgressiveXVideoURLs(page.VideoURLs)
-				refreshGIFVideo := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-					if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
-						mp4s, _ := filterProgressiveXVideoURLs(p.VideoURLs)
-						return mp4s, nil
-					}
-					return nil, nil
-				})
-				vidMedia, vErr = m.cacheXSingleMP4(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, videoRel, gifURLs, page.DurationSec, page.Width, page.Height, true, plan.Transport, refreshGIFVideo)
-				if vErr != nil && hasProtectedLocal && canReuseLocal && reusableLP.Video != "" && ctx.Err() == nil && !isStorageError(vErr) {
-					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
-						copied.GIF = true
-						vidMedia, vErr = copied, nil
-					}
-				}
-			}
 			rec := library.NotePageRecord{
 				Index:      pageIdx,
 				Kind:       "video",
@@ -1174,6 +1228,57 @@ func (m *Manager) executeXPostTask(
 				Width:      page.Width,
 				Height:     page.Height,
 				Duration:   page.DurationSec,
+			}
+			gifURLs, sawHLS := filterProgressiveXVideoURLs(page.VideoURLs)
+			if len(gifURLs) == 0 && (page.HLSOnly || sawHLS || isXPageHLSOnly(page)) {
+				if hasProtectedLocal && canReuseLocal && reusableLP.Video != "" && mediaIsValid(previous, reusableLP.Video) {
+					return wrapRemoteDegradedMsg("源站媒体降级为 HLS 分段流，已保留本地 MP4")
+				}
+				missing = append(missing, library.MissingRecord{Item: videoRel, Reason: XHLSOnlyMissingReason})
+				partialErrors = append(partialErrors, XHLSOnlyMissingReason)
+				notePages = append(notePages, rec)
+				continue
+			}
+			if len(gifURLs) == 0 && strings.TrimSpace(page.UnavailableReason) != "" {
+				if hasProtectedLocal && canReuseLocal && reusableLP.Video != "" && mediaIsValid(previous, reusableLP.Video) {
+					return wrapRemoteDegradedMsg(page.UnavailableReason)
+				}
+				missing = append(missing, library.MissingRecord{Item: videoRel, Reason: page.UnavailableReason})
+				partialErrors = append(partialErrors, page.UnavailableReason)
+				notePages = append(notePages, rec)
+				continue
+			}
+
+			var vidMedia *library.MediaFile
+			var detectedCodec string
+			var vErr error
+			if hasProtectedLocal && !isConflict && canReuseLocal && reusableLP.Video != "" {
+				if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
+					copied.GIF = true
+					vidMedia = copied
+					if reusableLP.VideoInfo != nil {
+						detectedCodec = reusableLP.VideoInfo.Codec
+					}
+				}
+			}
+			if vidMedia == nil {
+				refreshGIFVideo := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
+					if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
+						mp4s, _ := filterProgressiveXVideoURLs(p.VideoURLs)
+						return mp4s, nil
+					}
+					return nil, nil
+				})
+				vidMedia, detectedCodec, vErr = m.cacheXSingleMP4(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, videoRel, gifURLs, page.DurationSec, page.Width, page.Height, true, plan.Transport, refreshGIFVideo)
+				if vErr != nil && hasProtectedLocal && canReuseLocal && reusableLP.Video != "" && ctx.Err() == nil && !isStorageError(vErr) {
+					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
+						copied.GIF = true
+						vidMedia, vErr = copied, nil
+						if reusableLP.VideoInfo != nil {
+							detectedCodec = reusableLP.VideoInfo.Codec
+						}
+					}
+				}
 			}
 			if vErr != nil {
 				if isSiteStopError(vErr) || isStorageError(vErr) || ctx.Err() != nil {
@@ -1203,7 +1308,7 @@ func (m *Manager) executeXPostTask(
 					File:        vidMedia.Path,
 					Gear:        page.Gear,
 					QualityName: page.QualityName,
-					Codec:       page.Codec,
+					Codec:       firstNonEmptyStr(detectedCodec, page.Codec),
 					Width:       rec.Width,
 					Height:      rec.Height,
 					FPS:         page.FPS,
@@ -1271,8 +1376,18 @@ func (m *Manager) executeXPostTask(
 				notePages = append(notePages, rec)
 				continue
 			}
+			if len(progressiveURLs) == 0 && strings.TrimSpace(page.UnavailableReason) != "" {
+				if hasProtectedLocal && canReuseLocal && reusableLP.Video != "" && mediaIsValid(previous, reusableLP.Video) {
+					return wrapRemoteDegradedMsg(page.UnavailableReason)
+				}
+				missing = append(missing, library.MissingRecord{Item: videoRel, Reason: page.UnavailableReason})
+				partialErrors = append(partialErrors, page.UnavailableReason)
+				notePages = append(notePages, rec)
+				continue
+			}
 
 			var vidMedia *library.MediaFile
+			var detectedCodec string
 			var vErr error
 			reusedLocalVideo := false
 			pageUpgradesLocal := reusableLP.VideoInfo == nil || notePageVideoNeedsUpgrade(reusableLP.VideoInfo, page)
@@ -1290,7 +1405,7 @@ func (m *Manager) executeXPostTask(
 					}
 					return nil, nil
 				})
-				vidMedia, vErr = m.cacheXSingleMP4(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, videoRel, progressiveURLs, page.DurationSec, page.Width, page.Height, false, plan.Transport, refreshPageVideo)
+				vidMedia, detectedCodec, vErr = m.cacheXSingleMP4(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, videoRel, progressiveURLs, page.DurationSec, page.Width, page.Height, false, plan.Transport, refreshPageVideo)
 				if vErr != nil && hasProtectedLocal && canReuseLocal && reusableLP.Video != "" && ctx.Err() == nil && !isStorageError(vErr) {
 					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
 						vidMedia, vErr = copied, nil
@@ -1339,7 +1454,7 @@ func (m *Manager) executeXPostTask(
 						File:        vidMedia.Path,
 						Gear:        page.Gear,
 						QualityName: page.QualityName,
-						Codec:       page.Codec,
+						Codec:       firstNonEmptyStr(detectedCodec, page.Codec),
 						Width:       rec.Width,
 						Height:      rec.Height,
 						FPS:         page.FPS,
@@ -1386,8 +1501,9 @@ func (m *Manager) executeXPostTask(
 		}
 	}
 
+	var relocatedPrevArtRels map[string]bool
 	if plan.Article != nil {
-		artMeta, artMedia, artMissing, artPartialErrs, artErr := m.downloadXArticleAssets(
+		artMeta, artMedia, artMissing, artPartialErrs, relocatedRels, artErr := m.downloadXArticleAssets(
 			ctx, workTask, workDir, previous, exists, hasProtectedLocal, isConflict, forceOverwrite,
 			plan, title, fullText, len(plan.Pages), refreshOncePlan,
 		)
@@ -1398,6 +1514,7 @@ func (m *Manager) executeXPostTask(
 		mediaFiles = append(mediaFiles, artMedia...)
 		missing = append(missing, artMissing...)
 		partialErrors = append(partialErrors, artPartialErrs...)
+		relocatedPrevArtRels = relocatedRels
 	} else if previous.Article != nil && !isConflict && !forceOverwrite {
 		articleMeta = library.SanitizeItemArticle(previous.Article, string(site.X))
 		if hasProtectedLocal && articleMeta != nil {
@@ -1432,7 +1549,18 @@ func (m *Manager) executeXPostTask(
 		t.ErrorMessage = summarizeMissingReasons(missing)
 	}
 
-	mediaFiles, notePages = preserveValidPreviousImagesForStage(itemDir, workDir, previous, exists && !isConflict && !forceOverwrite, mediaFiles, notePages)
+	previousForPreserve := previous
+	if len(relocatedPrevArtRels) > 0 && len(previous.Media) > 0 {
+		filtered := make([]library.MediaFile, 0, len(previous.Media))
+		for _, mf := range previous.Media {
+			if relocatedPrevArtRels[mf.Path] {
+				continue
+			}
+			filtered = append(filtered, mf)
+		}
+		previousForPreserve.Media = filtered
+	}
+	mediaFiles, notePages = preserveValidPreviousImagesForStage(itemDir, workDir, previousForPreserve, exists && !isConflict && !forceOverwrite, mediaFiles, notePages)
 
 	meta := library.ItemMetadata{
 		Version:     1,
@@ -1538,9 +1666,9 @@ func (m *Manager) downloadXArticleAssets(
 	fallbackPlainText string,
 	imageIndexOffset int,
 	refreshOncePlan func() (WorkDownloadPlan, error),
-) (*library.ItemArticle, []library.MediaFile, []library.MissingRecord, []string, error) {
+) (*library.ItemArticle, []library.MediaFile, []library.MissingRecord, []string, map[string]bool, error) {
 	if plan.Article == nil {
-		return nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil
 	}
 	art := &library.ItemArticle{
 		Title:     firstNonEmptyStr(strings.TrimSpace(plan.Article.Title), fallbackTitle),
@@ -1561,13 +1689,44 @@ func (m *Manager) downloadXArticleAssets(
 		}
 		return ""
 	}
-	findPrevBlockImgRel := func(blockIdx int) string {
-		if previous.Article == nil || blockIdx < 0 || blockIdx >= len(previous.Article.Blocks) {
+	// Map previous valid inline article images by their 0-based image ordinal
+	// (derived from saved slot index minus len(previous.NotePages)) instead of raw
+	// block index so prepended/removed non-image blocks (e.g. embedded video captions)
+	// or partial-download gaps never shift local image reuse across slots.
+	prevArtImgByOrd := make(map[int]string)
+	var prevArtImgSeq []string
+	allPrevNumbered := true
+	if previous.Article != nil && len(previous.Article.Blocks) > 0 {
+		prevOffset := len(previous.NotePages)
+		for _, pblk := range previous.Article.Blocks {
+			rel := strings.TrimSpace(pblk.MediaRel)
+			if rel == "" || !mediaIsValid(previous, rel) {
+				continue
+			}
+			prevArtImgSeq = append(prevArtImgSeq, rel)
+			if slotIdx, ok := parseXArticleImageSlotIndex(rel); ok && slotIdx > prevOffset {
+				ord := slotIdx - prevOffset - 1
+				if _, seen := prevArtImgByOrd[ord]; !seen {
+					prevArtImgByOrd[ord] = rel
+				}
+			} else {
+				allPrevNumbered = false
+			}
+		}
+	}
+	usedPrevArtRels := make(map[string]bool)
+	relocatedPrevArtRels := make(map[string]bool)
+	findPrevBlockImgRel := func(imgOrd int) string {
+		if imgOrd < 0 {
 			return ""
 		}
-		rel := strings.TrimSpace(previous.Article.Blocks[blockIdx].MediaRel)
-		if rel != "" && mediaIsValid(previous, rel) {
+		if rel, ok := prevArtImgByOrd[imgOrd]; ok && !usedPrevArtRels[rel] {
 			return rel
+		}
+		if !allPrevNumbered && imgOrd < len(prevArtImgSeq) {
+			if rel := prevArtImgSeq[imgOrd]; rel != "" && !usedPrevArtRels[rel] {
+				return rel
+			}
 		}
 		return ""
 	}
@@ -1592,7 +1751,7 @@ func (m *Manager) downloadXArticleAssets(
 				return buildXImageCandidateURLs(fresh.CoverURLs), nil
 			})
 			coverMedia, cErr = m.cacheDouyinSniffedImage(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, "cover", "cover", coverCandidates, plan.Article.CoverWidth, plan.Article.CoverHeight, plan.Transport, refreshCover)
-			if cErr != nil && hasProtectedLocal && !forceOverwrite && prevCover != "" && ctx.Err() == nil && !isStorageError(cErr) {
+			if cErr != nil && hasProtectedLocal && !forceOverwrite && prevCover != "" && ctx.Err() == nil && !isSiteStopError(cErr) && !isStorageError(cErr) {
 				if copied, rErr := copyLocalMediaToStageAs(previous, prevCover, "cover", "cover", workDir); rErr == nil {
 					coverMedia, cErr = copied, nil
 				}
@@ -1600,10 +1759,10 @@ func (m *Manager) downloadXArticleAssets(
 		}
 		if cErr != nil {
 			if isSiteStopError(cErr) || isStorageError(cErr) || ctx.Err() != nil {
-				return nil, nil, nil, nil, cErr
+				return nil, nil, nil, nil, nil, cErr
 			}
 			if hasProtectedLocal && (isConflict || forceOverwrite) && isDegradedSiteError(cErr) {
-				return nil, nil, nil, nil, wrapRemoteDegraded(cErr)
+				return nil, nil, nil, nil, nil, wrapRemoteDegraded(cErr)
 			}
 			reason := "文章封面下载失败 (" + classifyDownloadError(cErr) + ")"
 			missing = append(missing, library.MissingRecord{Item: "cover", Reason: reason})
@@ -1615,9 +1774,10 @@ func (m *Manager) downloadXArticleAssets(
 	}
 
 	nextImgIdx := imageIndexOffset
+	articleImgOrd := 0
 	if len(plan.Article.Blocks) > 0 {
 		art.Blocks = make([]library.ItemArticleBlock, 0, len(plan.Article.Blocks))
-		for bi, blk := range plan.Article.Blocks {
+		for _, blk := range plan.Article.Blocks {
 			itemBlk := library.ItemArticleBlock{
 				Type:    blk.Type,
 				Text:    strings.TrimSpace(blk.Text),
@@ -1625,42 +1785,63 @@ func (m *Manager) downloadXArticleAssets(
 				TweetID: strings.TrimSpace(blk.TweetID),
 			}
 			if len(blk.ImageURLs) > 0 {
+				imgOrd := articleImgOrd
+				articleImgOrd++
 				nextImgIdx++
 				imgIdx := nextImgIdx
-				blockIdx := bi
 				prefix := fmt.Sprintf("images/%02d", imgIdx)
 				var imgMedia *library.MediaFile
 				var imgErr error
-				prevRel := findPrevBlockImgRel(blockIdx)
+				reusedFromPrev := ""
+				prevRel := findPrevBlockImgRel(imgOrd)
 				if hasProtectedLocal && !isConflict && !forceOverwrite && prevRel != "" {
-					imgMedia, _ = copyLocalMediaToStageAs(previous, prevRel, prefix, "image", workDir)
+					if copied, cErr := copyLocalMediaToStageAs(previous, prevRel, prefix, "image", workDir); cErr == nil && copied != nil {
+						imgMedia = copied
+						reusedFromPrev = prevRel
+					}
 				}
 				if imgMedia == nil {
 					imgCandidates := buildXImageCandidateURLs(blk.ImageURLs)
 					refreshImg := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-						if fresh.Article != nil && blockIdx < len(fresh.Article.Blocks) {
-							return buildXImageCandidateURLs(fresh.Article.Blocks[blockIdx].ImageURLs), nil
+						if fresh.Article != nil {
+							freshOrd := 0
+							for _, fblk := range fresh.Article.Blocks {
+								if len(fblk.ImageURLs) == 0 {
+									continue
+								}
+								if freshOrd == imgOrd {
+									return buildXImageCandidateURLs(fblk.ImageURLs), nil
+								}
+								freshOrd++
+							}
 						}
 						return nil, nil
 					})
 					imgMedia, imgErr = m.cacheDouyinSniffedImage(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, "image", prefix, imgCandidates, blk.Width, blk.Height, plan.Transport, refreshImg)
-					if imgErr != nil && hasProtectedLocal && !forceOverwrite && prevRel != "" && ctx.Err() == nil && !isStorageError(imgErr) {
-						if copied, rErr := copyLocalMediaToStageAs(previous, prevRel, prefix, "image", workDir); rErr == nil {
+					if imgErr != nil && hasProtectedLocal && !forceOverwrite && prevRel != "" && ctx.Err() == nil && !isSiteStopError(imgErr) && !isStorageError(imgErr) {
+						if copied, rErr := copyLocalMediaToStageAs(previous, prevRel, prefix, "image", workDir); rErr == nil && copied != nil {
 							imgMedia, imgErr = copied, nil
+							reusedFromPrev = prevRel
 						}
 					}
 				}
 				if imgErr != nil {
 					if isSiteStopError(imgErr) || isStorageError(imgErr) || ctx.Err() != nil {
-						return nil, nil, nil, nil, imgErr
+						return nil, nil, nil, nil, nil, imgErr
 					}
 					if hasProtectedLocal && (isConflict || forceOverwrite) && isDegradedSiteError(imgErr) {
-						return nil, nil, nil, nil, wrapRemoteDegraded(imgErr)
+						return nil, nil, nil, nil, nil, wrapRemoteDegraded(imgErr)
 					}
 					reason := fmt.Sprintf("文章第 %02d 张内嵌图下载失败 (%s)", imgIdx, classifyDownloadError(imgErr))
 					missing = append(missing, library.MissingRecord{Item: fmt.Sprintf("article_image_%02d", imgIdx), Reason: reason})
 					partialErrors = append(partialErrors, reason)
 				} else if imgMedia != nil {
+					if reusedFromPrev != "" {
+						usedPrevArtRels[reusedFromPrev] = true
+						if imgMedia.Path != reusedFromPrev {
+							relocatedPrevArtRels[reusedFromPrev] = true
+						}
+					}
 					itemBlk.MediaRel = imgMedia.Path
 					mediaFiles = append(mediaFiles, *imgMedia)
 				}
@@ -1669,7 +1850,43 @@ func (m *Manager) downloadXArticleAssets(
 		}
 	}
 
-	return library.SanitizeItemArticle(art, string(site.X)), mediaFiles, missing, partialErrors, nil
+	return library.SanitizeItemArticle(art, string(site.X)), mediaFiles, missing, partialErrors, relocatedPrevArtRels, nil
+}
+
+func parseXArticleImageSlotIndex(rel string) (int, bool) {
+	clean := strings.TrimSpace(rel)
+	if !strings.HasPrefix(clean, "images/") {
+		return 0, false
+	}
+	base := strings.TrimPrefix(clean, "images/")
+	if strings.Contains(base, "/") {
+		return 0, false
+	}
+	stem := strings.TrimSuffix(base, path.Ext(base))
+	if stem == "" {
+		return 0, false
+	}
+	for i := 0; i < len(stem); i++ {
+		if stem[i] < '0' || stem[i] > '9' {
+			return 0, false
+		}
+	}
+	idx, err := strconv.Atoi(stem)
+	if err != nil || idx <= 0 {
+		return 0, false
+	}
+	return idx, true
+}
+
+func xCardCoverNeedsUpgrade(localSource string, coverCandidates []string) bool {
+	if len(coverCandidates) == 0 {
+		return false
+	}
+	src := strings.TrimSpace(localSource)
+	if src == "" {
+		return true
+	}
+	return src != strings.TrimSpace(coverCandidates[0])
 }
 
 func (m *Manager) cacheXSingleMP4(
@@ -1685,7 +1902,7 @@ func (m *Manager) cacheXSingleMP4(
 	isGIF bool,
 	transport site.MediaTransportSpec,
 	refreshURLs func() ([]string, error),
-) (*library.MediaFile, error) {
+) (*library.MediaFile, string, error) {
 	inSwapStage := isSwapStageDir(itemDir)
 	if exists && !inSwapStage && mediaIsValid(previous, relPath) {
 		for _, mf := range previous.Media {
@@ -1695,7 +1912,7 @@ func (m *Manager) cacheXSingleMP4(
 				}
 				m.setFileProgress(t, "video", relPath, "completed", mf.Bytes, mf.Bytes, 0)
 				cp := mf
-				return &cp, nil
+				return &cp, "", nil
 			}
 		}
 	}
@@ -1705,14 +1922,14 @@ func (m *Manager) cacheXSingleMP4(
 	}
 	fullPath, err := library.ResolveItemPath(itemDir, targetRel)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if !inSwapStage {
 		if err := m.claimTaskFile(t, itemDir, relPath, fullPath); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 	} else if err := os.MkdirAll(filepath.Dir(fullPath), 0o700); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	m.setFileProgress(t, "video", relPath, "downloading", 0, 0, 0)
 	rawRel := targetRel + stageSuffix
@@ -1722,7 +1939,7 @@ func (m *Manager) cacheXSingleMP4(
 			m.removeTempTaskProgress(t, rawRel)
 		}
 		m.setFileProgress(t, "video", relPath, "failed", 0, 0, 0)
-		return nil, err
+		return nil, "", err
 	}
 	m.setFileProgress(t, "video", relPath, "verifying", 0, 0, 0)
 	summary, vErr := EnsureSingleMP4Context(ctx, stagingPath, float64(expectedDuration))
@@ -1732,13 +1949,13 @@ func (m *Manager) cacheXSingleMP4(
 			m.removeTempTaskProgress(t, rawRel)
 			m.setFileProgress(t, "video", relPath, "failed", 0, 0, 0)
 		}
-		return nil, vErr
+		return nil, "", vErr
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if err := os.Rename(stagingPath, fullPath); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	m.removeTempTaskProgress(t, rawRel)
 	dur := int(math.Round(summary.DurationSec))
@@ -1762,7 +1979,7 @@ func (m *Manager) cacheXSingleMP4(
 		Width:    w,
 		Height:   h,
 		Duration: dur,
-	}, nil
+	}, summaryPrimaryVideoCodec(summary), nil
 }
 
 func resolveXIdentity(planItemKey, targetID string) (itemKind, rawID, itemKey, plannerTarget string, err error) {
