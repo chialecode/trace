@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -444,8 +445,8 @@ func TestXListRouteTabsMemberSubscribeBatchImportAndResponsiveLayout(t *testing.
 	if impSite != string(site.X) || impCnt != 1 {
 		t.Fatalf("ImportFollowingCreators called with site=%q cnt=%d, want x/1", impSite, impCnt)
 	}
-	if !impRules.ScheduledCheck || !impRules.FullCache || !impRules.AutoCache.Enabled {
-		t.Fatalf("imported rules do not match DEC-080 PresetFullArchive: %+v", impRules)
+	if !impRules.ScheduledCheck || !impRules.FullCache || !impRules.AutoCache.Enabled || !impRules.AutoRecord {
+		t.Fatalf("imported rules do not match DEC-100 PresetFullArchive (all 7 tags): %+v", impRules)
 	}
 	subs, err := stub.raw.ListSubscriptions()
 	if err != nil {
@@ -463,9 +464,9 @@ func TestXListRouteTabsMemberSubscribeBatchImportAndResponsiveLayout(t *testing.
 	if foundNew == nil {
 		t.Fatalf("batch import did not create subscription for unsubscribed list member; subs=%+v", subs)
 	}
-	presetID, _ := subscription.MatchTrackingPreset(foundNew.Tags)
-	if presetID != subscription.PresetFullArchive {
-		t.Fatalf("imported list member preset = %q, want %q (DEC-080)", presetID, subscription.PresetFullArchive)
+	presetID := subscription.MatchTrackingPreset(foundNew.Tags)
+	if presetID != subscription.PresetFullArchive || !slices.Equal(foundNew.Tags, subscription.DefaultNewSubTags()) {
+		t.Fatalf("imported list member preset = %q tags=%v, want %q / %v (DEC-100)", presetID, foundNew.Tags, subscription.PresetFullArchive, subscription.DefaultNewSubTags())
 	}
 	// Verify UI state flipped member_two to subscribed as well.
 	if !app.XList.Members[1].Subscribed {

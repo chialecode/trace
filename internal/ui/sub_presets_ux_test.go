@@ -70,7 +70,7 @@ func TestNewSubscriptionEntryPointsDefaultFullArchiveAndPresetSelection(t *testi
 
 	tt := ui.NewTester(app.View, 1280, 860)
 
-	// 1. 添加订阅 dialog: defaults to 完整存档 and supports preset switch, 录直播 overlay, and custom warning.
+	// 1. 添加订阅 dialog: defaults to 完整存档 (all 7 tags incl. auto_record), removes standalone 录直播 overlay, and supports custom 7-tag expansion & warning.
 	app.Navigate(RouteSubscriptions)
 	app.AddSubDialogOpen = true
 	app.AddSubName = "默认完整存档"
@@ -78,23 +78,31 @@ func TestNewSubscriptionEntryPointsDefaultFullArchiveAndPresetSelection(t *testi
 	if !hasLabel(tt, "新订阅追踪模式选择区") || !tt.HasText("完整存档（默认）") {
 		t.Fatalf("add sub dialog missing default full-archive preset UI; texts=%v", tt.Texts())
 	}
+	if hasLabel(tt, "新订阅录直播") {
+		t.Fatal("standalone 录直播 overlay chip should be removed from add sub dialog (DEC-100)")
+	}
 	if err := tt.Click("确认添加订阅"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	createdDefault := findSubByName(t, app, "默认完整存档")
-	if !slices.Equal(createdDefault.Tags, subscription.DefaultNewSubTags()) || !createdDefault.Rules.FullCache || createdDefault.Rules.AutoCache.Since == "" || createdDefault.LiveAutoRecord {
-		t.Fatalf("add sub default did not create full_archive: tags=%v rules=%+v", createdDefault.Tags, createdDefault.Rules)
+	if !slices.Equal(createdDefault.Tags, subscription.DefaultNewSubTags()) || !createdDefault.Rules.FullCache || createdDefault.Rules.AutoCache.Since == "" || !createdDefault.LiveAutoRecord || len(createdDefault.Tags) != 7 {
+		t.Fatalf("add sub default did not create 7-tag full_archive: tags=%v rules=%+v", createdDefault.Tags, createdDefault.Rules)
 	}
 
-	// Open again: choose 追更并保存 + 录直播.
+	// Open again: choose 追更并保存 then expand 自定义 to add 开播录制 -> custom combination.
 	app.AddSubDialogOpen = true
 	app.AddSubName = "追更录播"
 	tt.Frame()
 	if err := tt.Click("新订阅预设：" + subscription.PresetFollowCache); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.Click("新订阅录直播"); err != nil {
+	tt.Frame()
+	if err := tt.Click("新订阅自定义"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("新订阅原子标签：" + subscription.TagAutoRecord); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -104,8 +112,8 @@ func TestNewSubscriptionEntryPointsDefaultFullArchiveAndPresetSelection(t *testi
 	tt.Frame()
 	createdFollow := findSubByName(t, app, "追更录播")
 	wantFollow := []string{subscription.TagScheduledCheck, subscription.TagCacheVideo, subscription.TagCacheDraw, subscription.TagAutoRecord}
-	if !slices.Equal(createdFollow.Tags, wantFollow) || !createdFollow.LiveAutoRecord {
-		t.Fatalf("add sub follow+live mismatch: got=%v want=%v", createdFollow.Tags, wantFollow)
+	if !slices.Equal(createdFollow.Tags, wantFollow) || !createdFollow.LiveAutoRecord || subscription.MatchTrackingPreset(createdFollow.Tags) != subscription.PresetCustom {
+		t.Fatalf("add sub follow+auto_record custom mismatch: got=%v want=%v preset=%q", createdFollow.Tags, wantFollow, subscription.MatchTrackingPreset(createdFollow.Tags))
 	}
 
 	// Open again: expand 自定义 and toggle off scheduled_check -> amber dependency warning must appear.
@@ -321,29 +329,25 @@ func TestSubscriptionDetailPresetDropdownDependencyWarningAndEmptyStates(t *test
 		t.Fatal("dependency warning should NOT show when scheduled_check is enabled")
 	}
 
-	// Open preset menu, switch to 追更并保存, toggle 录直播, then expand atomic tags and turn off scheduled_check.
+	// Open preset menu, verify no standalone 录直播 item, switch to 追更并保存 (drops auto_record),
+	// then expand atomic tags, toggle 开播录制 (becomes 自定义 showing 开播录制 chip), then turn off scheduled_check.
 	if err := tt.Click("订阅缓存标签菜单"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	if tt.HasText("录直播") {
+		t.Fatal("standalone 录直播 menu item should be removed from Subscription Detail dropdown (DEC-100)")
+	}
 	if err := tt.Click("追更并保存"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("追踪：追更并保存") {
-		t.Fatalf("expected 追踪：追更并保存 after preset switch; texts=%v", tt.Texts())
+	if !tt.HasText("追踪：追更并保存") || hasLabel(tt, "订阅缓存标签：开播录制") {
+		t.Fatalf("expected 追踪：追更并保存 without standalone live chip after preset switch; texts=%v", tt.Texts())
 	}
-
-	if err := tt.Click("订阅缓存标签菜单"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if err := tt.Click("录直播"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if !hasLabel(tt, "订阅缓存标签：开播录制") {
-		t.Fatal("expected 录直播 chip after toggling auto_record on")
+	afterFollow := findSubByName(t, app, sub.Name)
+	if subscription.HasTag(afterFollow.Tags, subscription.TagAutoRecord) {
+		t.Fatalf("switching preset to 追更并保存 must drop auto_record, got %v", afterFollow.Tags)
 	}
 
 	if err := tt.Click("订阅缓存标签菜单"); err != nil {
@@ -356,6 +360,13 @@ func TestSubscriptionDetailPresetDropdownDependencyWarningAndEmptyStates(t *test
 	tt.Frame()
 	if !hasLabel(tt, "订阅详情自定义原子标签栏") {
 		t.Fatal("expected inline custom atomic tag panel")
+	}
+	if err := tt.Click("订阅原子标签：开播录制"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("追踪：自定义") || !hasLabel(tt, "订阅缓存标签：开播录制") {
+		t.Fatalf("toggling auto_record on follow_cache should enter 自定义 and display 开播录制 chip; texts=%v", tt.Texts())
 	}
 	if err := tt.Click("订阅原子标签：定时检查"); err != nil {
 		t.Fatal(err)
@@ -378,8 +389,21 @@ func TestSubscriptionDetailPresetDropdownDependencyWarningAndEmptyStates(t *test
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if hasLabel(tt, "自动缓存缺少定时检查提示") || !tt.HasText("追踪：追更并保存") {
+	// Still has auto_record + follow_cache -> stays 自定义 (warning cleared); switching to 仅手动 clears all 7 tags incl. auto_record!
+	if hasLabel(tt, "自动缓存缺少定时检查提示") || !tt.HasText("追踪：自定义") {
 		t.Fatalf("one-click enable in detail header should restore scheduled_check and clear warning; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("订阅缓存标签菜单"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("仅手动"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	afterManual := findSubByName(t, app, sub.Name)
+	if len(afterManual.Tags) != 0 || afterManual.LiveAutoRecord {
+		t.Fatalf("switching preset to 仅手动 must clear all 7 tags including auto_record, got %v", afterManual.Tags)
 	}
 }
 

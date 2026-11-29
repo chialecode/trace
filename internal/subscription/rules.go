@@ -22,8 +22,9 @@ const (
 	TagAutoRecord     = "auto_record"
 )
 
-// Intent-based tracking preset IDs built on top of the 7 atomic tags (DEC-080).
-// Auto-recording (TagAutoRecord / "录直播") is an independent overlay toggle on any preset.
+// Intent-based tracking preset IDs built on top of all 7 atomic tags (DEC-080, DEC-100).
+// Each concrete preset specifies an exact 7-tag set (with TagAutoRecord included in
+// PresetFullArchive); any other combination classifies as PresetCustom.
 const (
 	PresetFullArchive = "full_archive"
 	PresetFollowCache = "follow_cache"
@@ -32,7 +33,7 @@ const (
 	PresetCustom      = "custom"
 )
 
-// TrackingPreset describes a named intent-based combination of non-live capability tags.
+// TrackingPreset describes a named intent-based combination of all 7 atomic capability tags.
 type TrackingPreset struct {
 	ID          string   `json:"id"`
 	Name        string   `json:"name"`
@@ -189,7 +190,7 @@ func EmptySubRules() SubRules {
 }
 
 // DefaultNewSubTags returns the default capability tags for newly created subscriptions:
-// "完整存档" (DEC-080): scheduled_check + all 4 auto-cache types + full_cache.
+// "完整存档" (DEC-080, DEC-100): all 7 atomic tags including auto_record.
 func DefaultNewSubTags() []string {
 	return []string{
 		TagScheduledCheck,
@@ -198,11 +199,12 @@ func DefaultNewSubTags() []string {
 		TagCacheWord,
 		TagCacheForward,
 		TagFullCache,
+		TagAutoRecord,
 	}
 }
 
 // DefaultSubRules returns the default automation rules for newly created subscriptions:
-// "完整存档" (DEC-080). Existing saved subscriptions are never altered retroactively.
+// "完整存档" (DEC-080, DEC-100). Existing saved subscriptions are never altered retroactively.
 func DefaultSubRules() SubRules {
 	return TagsToSubRules(DefaultNewSubTags())
 }
@@ -211,7 +213,7 @@ var trackingPresetCatalog = []TrackingPreset{
 	{
 		ID:          PresetFullArchive,
 		Name:        "完整存档",
-		Description: "定时检查新内容，自动缓存全部类型，并定期补齐历史作品",
+		Description: "定时检查新内容，自动缓存全部类型、定期补齐历史作品并自动录制开播（B 站 / 抖音）",
 		Tags: []string{
 			TagScheduledCheck,
 			TagCacheVideo,
@@ -219,6 +221,7 @@ var trackingPresetCatalog = []TrackingPreset{
 			TagCacheWord,
 			TagCacheForward,
 			TagFullCache,
+			TagAutoRecord,
 		},
 	},
 	{
@@ -234,7 +237,7 @@ var trackingPresetCatalog = []TrackingPreset{
 	{
 		ID:          PresetCheckOnly,
 		Name:        "只看新动态",
-		Description: "仅定时检查新动态与开播状态，不自动缓存",
+		Description: "仅定时检查新动态与开播状态，不自动缓存与录制",
 		Tags: []string{
 			TagScheduledCheck,
 		},
@@ -242,7 +245,7 @@ var trackingPresetCatalog = []TrackingPreset{
 	{
 		ID:          PresetManual,
 		Name:        "仅手动",
-		Description: "关闭定时检查与自动缓存，需要时手动检查和缓存",
+		Description: "关闭定时检查、自动缓存与开播录制，需要时手动操作",
 		Tags:        []string{},
 	},
 }
@@ -280,22 +283,18 @@ func TrackingPresetName(presetID string) string {
 	return "自定义"
 }
 
-// PresetTags returns the normalized atomic tags for presetID plus optional TagAutoRecord.
-func PresetTags(presetID string, autoRecord bool) ([]string, error) {
+// PresetTags returns the normalized atomic tags defined by presetID.
+func PresetTags(presetID string) ([]string, error) {
 	p, ok := TrackingPresetByID(presetID)
 	if !ok {
 		return nil, fmt.Errorf("%w: %q", ErrPresetNotFound, presetID)
 	}
-	tags := slices.Clone(p.Tags)
-	if autoRecord {
-		tags = append(tags, TagAutoRecord)
-	}
-	return NormalizeTags(tags), nil
+	return NormalizeTags(slices.Clone(p.Tags)), nil
 }
 
-// PresetSubRules returns SubRules for presetID plus optional AutoRecord.
-func PresetSubRules(presetID string, autoRecord bool) (SubRules, error) {
-	tags, err := PresetTags(presetID, autoRecord)
+// PresetSubRules returns SubRules for presetID.
+func PresetSubRules(presetID string) (SubRules, error) {
+	tags, err := PresetTags(presetID)
 	if err != nil {
 		return SubRules{}, err
 	}
@@ -303,34 +302,21 @@ func PresetSubRules(presetID string, autoRecord bool) (SubRules, error) {
 }
 
 // MatchTrackingPreset classifies a tag set into one of the 4 concrete presets
-// (or PresetCustom) plus whether the overlayable TagAutoRecord is enabled.
-func MatchTrackingPreset(tags []string) (presetID string, autoRecord bool) {
+// by exact 7-tag match, or PresetCustom for any other combination.
+func MatchTrackingPreset(tags []string) string {
 	norm := NormalizeTags(tags)
-	base := make([]string, 0, len(norm))
-	for _, id := range norm {
-		if id == TagAutoRecord {
-			autoRecord = true
-			continue
-		}
-		base = append(base, id)
-	}
 	for _, p := range trackingPresetCatalog {
-		if slices.Equal(base, p.Tags) {
-			return p.ID, autoRecord
+		if slices.Equal(norm, p.Tags) {
+			return p.ID
 		}
 	}
-	return PresetCustom, autoRecord
+	return PresetCustom
 }
 
 // TrackingModeLabel returns a concise human-readable label for a tag set,
-// such as "完整存档", "完整存档 + 录直播", "仅手动", or "自定义".
+// such as "完整存档", "追更并保存", "只看新动态", "仅手动", or "自定义".
 func TrackingModeLabel(tags []string) string {
-	presetID, autoRecord := MatchTrackingPreset(tags)
-	label := TrackingPresetName(presetID)
-	if autoRecord {
-		return label + " + 录直播"
-	}
-	return label
+	return TrackingPresetName(MatchTrackingPreset(tags))
 }
 
 // HasAnyAutoCacheTag reports whether tags contains at least one auto-cache dynamic tag.

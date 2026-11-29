@@ -600,15 +600,19 @@ func TestSettingsAccountThreeGroupsRemoteAndCheckPlanWeibo(t *testing.T) {
 		t.Fatal("expected Settings › Remote to display 微博 login status row")
 	}
 
-	// 订阅 › 检查计划 lists Weibo account & displays LiveNote when rule enables auto-record.
+	// 订阅 › 检查计划 lists Weibo account, keeps Weibo/X unsupported note in top summary,
+	// and omits redundant per-card gray LiveNote lines (DEC-100).
 	app.OpenSubscriptionChecks()
 	app.checkPlanAt = time.Time{}
 	tt.Frame()
 	if _, ok := tt.Find("检查计划行 weibo:500000001"); !ok {
 		t.Fatal("expected Weibo account row in 订阅 › 检查计划")
 	}
-	if _, ok := tt.Find("检查计划直播说明：weibo:500000001"); !ok || !tt.HasText("微博直播暂不支持录制") {
-		t.Fatal("expected Weibo LiveNote (微博直播暂不支持录制) in 订阅 › 检查计划")
+	if !tt.HasText("微博与 X 暂不支持直播录制") {
+		t.Fatal("expected top summary in 订阅 › 检查计划 to retain Weibo/X unsupported note")
+	}
+	if _, ok := tt.Find("检查计划直播说明：weibo:500000001"); ok || tt.HasText("微博直播暂不支持录制") {
+		t.Fatal("per-card Weibo LiveNote should be omitted in 订阅 › 检查计划 (DEC-100)")
 	}
 }
 

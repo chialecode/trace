@@ -32,8 +32,7 @@ func (a *App) tagUseCount(tagID string) int {
 func (a *App) presetUseCount(presetID string) int {
 	n := 0
 	for _, sub := range a.Subscriptions {
-		matched, _ := subscription.MatchTrackingPreset(effectiveSubTags(sub))
-		if matched == presetID {
+		if subscription.MatchTrackingPreset(effectiveSubTags(sub)) == presetID {
 			n++
 		}
 	}
@@ -44,8 +43,7 @@ func (a *App) applySubscriptionPreset(sub *subscription.Subscription, presetID s
 	if sub == nil || a.backend == nil {
 		return
 	}
-	_, autoRec := subscription.MatchTrackingPreset(effectiveSubTags(*sub))
-	next, err := subscription.PresetTags(presetID, autoRec)
+	next, err := subscription.PresetTags(presetID)
 	if err != nil {
 		a.showError(err)
 		return
@@ -97,12 +95,14 @@ func (a *App) toggleSubscriptionTag(sub *subscription.Subscription, tagID string
 }
 
 // renderCacheRulesSettings renders Settings → 缓存标签: a top row with quick
-// tracking preset triggers and the right-aligned batch-set button, followed by
-// each capability tag's name, subscription count, and per-tag "管理订阅…" dialog
-// trigger without verbose explanatory subtitles (DEC-038 ⑤, DEC-070, DEC-080).
+// tracking preset triggers (including 自定义 · K) and the right-aligned batch-set
+// button, followed by each capability tag's name, enabled/missing counts,
+// compact "看未开启 (Y)" shortcut, and per-tag "管理订阅…" dialog trigger
+// without verbose explanatory subtitles (DEC-038 ⑤, DEC-070, DEC-080, DEC-100).
 func (a *App) renderCacheRulesSettings(c *ui.Context) {
 	tags := a.backend.ListCapabilityTags()
 	presets := subscription.AllTrackingPresets()
+	totalSubs := len(a.Subscriptions)
 	ui.Column(c).FillWidth().Gap(0).ClipX().Children(func() {
 		ui.Row(c).
 			FillWidth().
@@ -136,11 +136,28 @@ func (a *App) renderCacheRulesSettings(c *ui.Context) {
 						a.openMultiTagBatchDialogWithPreset(p.ID)
 					}
 				}
+				if customCount := a.presetUseCount(subscription.PresetCustom); customCount > 0 {
+					btnText := fmt.Sprintf("自定义 · %d", customCount)
+					if OutlinePillButton(c, btnText, "查看自定义预设订阅").
+						Tooltip("在订阅列表中筛选使用自定义 7 项标签组合的订阅").
+						Clicked() {
+						a.openSubscriptionsWithPolicyPreset(subscription.PresetCustom)
+					}
+				}
 			})
 
 		for _, item := range tags {
 			tag := item
-			count := a.tagUseCount(tag.ID)
+			enabled := a.tagUseCount(tag.ID)
+			missing := max(0, totalSubs-enabled)
+			countText := "0 个订阅"
+			if totalSubs > 0 {
+				if missing == 0 {
+					countText = fmt.Sprintf("全部 %d 个订阅已开启", enabled)
+				} else {
+					countText = fmt.Sprintf("已开启 %d · 未开启 %d", enabled, missing)
+				}
+			}
 			ui.Row(c).
 				Label("缓存标签行："+tag.ID).
 				FillWidth().
@@ -149,18 +166,24 @@ func (a *App) renderCacheRulesSettings(c *ui.Context) {
 				BorderColor(ColorBorder).
 				AlignItems(ui.Center).
 				Justify(ui.SpaceBetween).
-				Gap(12).
+				Gap(10).
 				ClipX().
 				Children(func() {
-					ui.Row(c).Grow(1).AlignItems(ui.Center).Gap(8).ClipX().Children(func() {
+					ui.Row(c).Grow(1).Shrink(1).AlignItems(ui.Center).Gap(8).Wrap().ClipX().Children(func() {
 						ui.Text(c, tag.Name).FontSize(14).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-						ui.Text(c, fmt.Sprintf("%d 个订阅", count)).
-							Label("标签订阅数：" + tag.ID).
-							FontSize(12).
-							TextColor(ColorTextMuted).
-							SingleLine()
+						ui.Row(c).Label("标签订阅数：" + tag.ID).AlignItems(ui.Center).Shrink(0).Children(func() {
+							ui.Text(c, countText).
+								FontSize(12).
+								TextColor(ColorTextMuted).
+								SingleLine()
+						})
 					})
-					ui.Row(c).Shrink(0).Children(func() {
+					ui.Row(c).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
+						if missing > 0 {
+							if OutlinePillButton(c, fmt.Sprintf("看未开启 (%d)", missing), "查看未开启标签订阅："+tag.ID).Clicked() {
+								a.openRuleBatchDialogWithFilter(tag.ID, tag.Name, tag.Description, ruleBatchFilterUnchecked)
+							}
+						}
 						if OutlinePillButton(c, "管理订阅…", "管理标签订阅："+tag.ID).Clicked() {
 							a.openRuleBatchDialog(tag.ID, tag.Name, tag.Description)
 						}
@@ -196,16 +219,16 @@ func toggleChipSized(c *ui.Context, text, label string, on bool, padV, padH, fon
 }
 
 // renderSubscriptionTagChipsBar renders the subscription's current tracking mode
-// (preset name or "自定义") plus "录直播" when enabled, a dropdown to switch
-// presets / toggle 录直播 / expand the 7 atomic tags / clear / batch-manage,
-// optional expanded atomic tag toggles, and a calm dependency gap warning when
-// auto-cache is enabled without scheduled_check (DEC-070, DEC-080).
+// (preset name or "自定义"), a dropdown to switch presets / expand all 7 atomic
+// tags / clear / batch-manage, optional expanded atomic tag toggles, and a calm
+// dependency gap warning when auto-cache is enabled without scheduled_check
+// (DEC-070, DEC-080, DEC-100).
 func (a *App) renderSubscriptionTagChipsBar(c *ui.Context, sub *subscription.Subscription) {
 	if sub == nil {
 		return
 	}
 	activeTags := effectiveSubTags(*sub)
-	presetID, autoRec := subscription.MatchTrackingPreset(activeTags)
+	presetID := subscription.MatchTrackingPreset(activeTags)
 	expanded := a.SubCustomTagsSubID == sub.ID
 
 	ui.Column(c).
@@ -221,19 +244,9 @@ func (a *App) renderSubscriptionTagChipsBar(c *ui.Context, sub *subscription.Sub
 				Wrap().
 				ClipX().
 				Children(func() {
-					a.renderSubscriptionRuleButton(c, sub, activeTags, presetID, autoRec, expanded)
-					if autoRec {
-						liveChip := toggleChipSized(c, "录直播", "订阅缓存标签：开播录制", true, 4, 10, 12).
-							Tooltip("已开启开播录制，点击关闭")
-						if liveChip.Clicked() {
-							a.toggleSubscriptionTag(sub, subscription.TagAutoRecord)
-						}
-					}
+					a.renderSubscriptionRuleButton(c, sub, activeTags, presetID, expanded)
 					if presetID == subscription.PresetCustom {
 						for _, tagID := range activeTags {
-							if tagID == subscription.TagAutoRecord {
-								continue
-							}
 							id := tagID
 							tagDef, _ := subscription.CapabilityTagByID(id)
 							tagName := firstNonEmptyStrUI(tagDef.Name, id)
@@ -300,9 +313,9 @@ func (a *App) renderSubscriptionTagChipsBar(c *ui.Context, sub *subscription.Sub
 }
 
 // renderSubscriptionRuleButton renders the tracking mode dropdown button in
-// Subscription Detail: one-click preset switch, overlayable 录直播 toggle,
+// Subscription Detail: one-click preset switch (exact 7-tag replacement),
 // expandable 7 atomic tags, clear all tags, and jump to Settings → 缓存标签.
-func (a *App) renderSubscriptionRuleButton(c *ui.Context, sub *subscription.Subscription, activeTags []string, presetID string, autoRec, expanded bool) {
+func (a *App) renderSubscriptionRuleButton(c *ui.Context, sub *subscription.Subscription, activeTags []string, presetID string, expanded bool) {
 	presets := subscription.AllTrackingPresets()
 	hasAny := len(activeTags) > 0
 	buttonText := "追踪：" + subscription.TrackingPresetName(presetID)
@@ -342,9 +355,6 @@ func (a *App) renderSubscriptionRuleButton(c *ui.Context, sub *subscription.Subs
 			}
 		}
 		m.Separator()
-		if m.Item("录直播").Subtitle("发现哔哩哔哩或抖音账号正在直播时自动开始录制").Checked(autoRec).Chosen() {
-			a.toggleSubscriptionTag(sub, subscription.TagAutoRecord)
-		}
 		expandTitle := "自定义原子标签"
 		if expanded {
 			expandTitle = "收起原子标签"

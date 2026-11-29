@@ -549,12 +549,17 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 	assertNoForbiddenEntries(t, tt)
 	saveShotIfRequested(t, tt, "subs-accounts-412x915")
 
-	// 3. 检查计划 segment: schedule, "检查全部", per-row "检查", WS subs:check progress banner + "取消".
+	// 3. 检查计划 segment: schedule, "检查全部", per-row "检查", top summary states Weibo/X unsupported without repeating per-card notices (DEC-100).
 	pg.activeSeg = segCheckPlan
 	tt.Frame()
-	for _, want := range []string{"检查全部", "微博直播暂不支持录制", "X 直播与 Spaces 暂不支持录制", "退避后"} {
+	for _, want := range []string{"检查全部", "微博与 X 暂不支持直播录制", "退避后"} {
 		if !tt.HasText(want) {
 			t.Fatalf("检查计划 missing %q; got %v", want, tt.Texts())
+		}
+	}
+	for _, redundant := range []string{"微博直播暂不支持录制", "X 直播与 Spaces 暂不支持录制"} {
+		if tt.HasText(redundant) {
+			t.Fatalf("检查计划 should not repeat per-card %q (DEC-100); got %v", redundant, tt.Texts())
 		}
 	}
 	assertNoHorizontalOverflow(t, tt, 412)
@@ -1075,34 +1080,43 @@ func TestSubscriptionTagsEditorPresetsDependencyWarningAndSave(t *testing.T) {
 	pumpUntil(func() bool { return pg.detailSub != nil })
 	settleAnim(tt)
 
-	// Open tags editor sheet.
+	// Open tags editor sheet (DEC-100: no standalone 开播录制 overlay toggle; full_archive includes auto_record).
 	if err := tt.Click("编辑订阅缓存标签"); err != nil {
 		t.Fatalf("click edit tags: %v", err)
 	}
 	settleAnim(tt)
-	for _, want := range []string{"编辑缓存标签", "完整存档", "追更并保存", "只看新动态", "仅手动", "开播录制"} {
+	for _, want := range []string{"编辑缓存标签", "完整存档", "追更并保存", "只看新动态", "仅手动"} {
 		if !tt.HasText(want) {
 			t.Fatalf("tags sheet missing %q; texts=%v", want, tt.Texts())
 		}
 	}
+	if _, ok := tt.Find("开关开播录制"); ok {
+		t.Fatal("standalone 开播录制 overlay switch should be removed (DEC-100)")
+	}
 	assertNoHorizontalOverflow(t, tt, 412)
 	assertNoForbiddenEntries(t, tt)
 
-	// Switch preset to 追更并保存 (preserving auto_record) then toggle auto_record off.
+	// Switching preset to 追更并保存 replaces all 7 tags cleanly (auto_record off).
 	if err := tt.Click("选择追踪预设：追更并保存"); err != nil {
 		t.Fatalf("click follow_cache preset: %v", err)
 	}
 	tt.Frame()
-	if !hasMobileTag(pg.tagsDraft, tagAutoRecord) {
-		t.Fatalf("switching preset must preserve auto_record, got %v", pg.tagsDraft)
+	if hasMobileTag(pg.tagsDraft, tagAutoRecord) {
+		t.Fatalf("switching preset to follow_cache must drop auto_record (DEC-100), got %v", pg.tagsDraft)
 	}
-	if err := tt.Click("开关开播录制"); err != nil {
-		t.Fatalf("toggle auto_record: %v", err)
+
+	// Expanding the 7 atomic tags exposes 开播录制 alongside all other capability tags.
+	if err := tt.Click("展开或收起缓存能力细调"); err != nil {
+		t.Fatalf("expand atomic tags: %v", err)
 	}
 	tt.Frame()
-	if hasMobileTag(pg.tagsDraft, tagAutoRecord) {
-		t.Fatalf("expected auto_record disabled, got %v", pg.tagsDraft)
+	if _, ok := tt.Find("切换标签：开播录制"); !ok {
+		t.Fatal("expected 开播录制 toggle inside expanded 7 atomic tags")
 	}
+	if err := tt.Click("展开或收起缓存能力细调"); err != nil {
+		t.Fatalf("collapse atomic tags: %v", err)
+	}
+	tt.Frame()
 
 	// Simulate turning off scheduled_check while auto-cache is on -> gentle dependency warning + 1-tap fix!
 	pg.tagsDraft = setMobileTag(pg.tagsDraft, tagScheduledCheck, false)

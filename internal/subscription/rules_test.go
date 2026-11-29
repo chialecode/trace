@@ -149,11 +149,17 @@ func TestNewSubscriptionsDefaultToFullArchiveAndExistingEmptyPreserved(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Seed a legacy 6-tag subscription (old full_archive without auto_record) to verify zero retroactive migration.
+	legacySixTags := []string{TagScheduledCheck, TagCacheVideo, TagCacheDraw, TagCacheWord, TagCacheForward, TagFullCache}
+	legacySub, err := m.Create("既有六标签订阅", "", []AccountRef{{Site: "bilibili", UID: "3006"}}, TagsToSubRules(legacySixTags))
+	if err != nil {
+		t.Fatal(err)
+	}
 	_ = cSub
 
 	subs, err := m.List()
-	if err != nil || len(subs) != 5 {
-		t.Fatalf("want 5 subscriptions, got %d (err=%v)", len(subs), err)
+	if err != nil || len(subs) != 6 {
+		t.Fatalf("want 6 subscriptions, got %d (err=%v)", len(subs), err)
 	}
 	wantDefault := DefaultNewSubTags()
 	for _, s := range subs {
@@ -163,8 +169,14 @@ func TestNewSubscriptionsDefaultToFullArchiveAndExistingEmptyPreserved(t *testin
 			}
 			continue
 		}
-		if !slices.Equal(s.Tags, wantDefault) || !s.Enabled || !s.Rules.ScheduledCheck || !s.Rules.AutoCache.Enabled || s.Rules.AutoCache.Since == "" || !s.Rules.FullCache || s.Rules.AutoRecord || s.LiveAutoRecord {
-			t.Fatalf("new subscription %s did not default to 完整存档: tags=%v rules=%+v enabled=%v rec=%v",
+		if s.ID == legacySub.ID {
+			if !slices.Equal(s.Tags, legacySixTags) || s.Rules.AutoRecord || s.LiveAutoRecord || MatchTrackingPreset(s.Tags) != PresetCustom {
+				t.Fatalf("legacy 6-tag subscription %s was altered: tags=%v rules=%+v preset=%q", s.Name, s.Tags, s.Rules, MatchTrackingPreset(s.Tags))
+			}
+			continue
+		}
+		if !slices.Equal(s.Tags, wantDefault) || !s.Enabled || !s.Rules.ScheduledCheck || !s.Rules.AutoCache.Enabled || s.Rules.AutoCache.Since == "" || !s.Rules.FullCache || !s.Rules.AutoRecord || !s.LiveAutoRecord {
+			t.Fatalf("new subscription %s did not default to 完整存档 (7 tags incl. auto_record): tags=%v rules=%+v enabled=%v rec=%v",
 				s.Name, s.Tags, s.Rules, s.Enabled, s.LiveAutoRecord)
 		}
 	}
@@ -177,11 +189,15 @@ func TestNewSubscriptionsDefaultToFullArchiveAndExistingEmptyPreserved(t *testin
 		t.Fatalf("unexpected v5 subscriptions.json payload:\n%s", raw)
 	}
 
-	// Reloading from disk MUST preserve existing empty-tag subscriptions untouched.
+	// Reloading from disk MUST preserve existing empty-tag and legacy 6-tag subscriptions untouched.
 	reloaded := openRuleTestManager(t, tmp)
 	gotEmpty := subByID(t, reloaded, emptySub.ID)
-	if len(gotEmpty.Tags) != 0 || gotEmpty.Rules.ScheduledCheck || gotEmpty.Rules.AutoCache.Enabled || gotEmpty.Rules.FullCache {
+	if len(gotEmpty.Tags) != 0 || gotEmpty.Rules.ScheduledCheck || gotEmpty.Rules.AutoCache.Enabled || gotEmpty.Rules.FullCache || gotEmpty.LiveAutoRecord {
 		t.Fatalf("existing empty subscription was altered retroactively on reload: tags=%v rules=%+v", gotEmpty.Tags, gotEmpty.Rules)
+	}
+	gotLegacy := subByID(t, reloaded, legacySub.ID)
+	if !slices.Equal(gotLegacy.Tags, legacySixTags) || gotLegacy.Rules.AutoRecord || gotLegacy.LiveAutoRecord {
+		t.Fatalf("existing 6-tag subscription was altered retroactively on reload: tags=%v rules=%+v", gotLegacy.Tags, gotLegacy.Rules)
 	}
 }
 
@@ -723,7 +739,10 @@ func TestTrackingPresetsRoundTripAndMatching(t *testing.T) {
 	if !slices.Equal(DefaultNewSubTags(), presets[0].Tags) {
 		t.Fatalf("DefaultNewSubTags()=%v want full_archive %v", DefaultNewSubTags(), presets[0].Tags)
 	}
-	if !slices.Equal(SubRulesToTags(DefaultSubRules()), DefaultNewSubTags()) {
+	if !HasTag(DefaultNewSubTags(), TagAutoRecord) || len(DefaultNewSubTags()) != 7 {
+		t.Fatalf("DefaultNewSubTags()=%v want all 7 atomic tags including auto_record (DEC-100)", DefaultNewSubTags())
+	}
+	if !slices.Equal(SubRulesToTags(DefaultSubRules()), DefaultNewSubTags()) || !DefaultSubRules().AutoRecord {
 		t.Fatalf("DefaultSubRules() tags=%v want %v", SubRulesToTags(DefaultSubRules()), DefaultNewSubTags())
 	}
 	if got := SubRulesToTags(EmptySubRules()); len(got) != 0 {
@@ -731,49 +750,44 @@ func TestTrackingPresetsRoundTripAndMatching(t *testing.T) {
 	}
 
 	for _, p := range presets {
-		for _, autoRec := range []bool{false, true} {
-			tags, err := PresetTags(p.ID, autoRec)
-			if err != nil {
-				t.Fatalf("PresetTags(%q, %v): %v", p.ID, autoRec, err)
-			}
-			gotID, gotRec := MatchTrackingPreset(tags)
-			if gotID != p.ID || gotRec != autoRec {
-				t.Fatalf("MatchTrackingPreset(%v) = (%q, %v), want (%q, %v)", tags, gotID, gotRec, p.ID, autoRec)
-			}
-			rules, err := PresetSubRules(p.ID, autoRec)
-			if err != nil {
-				t.Fatalf("PresetSubRules(%q, %v): %v", p.ID, autoRec, err)
-			}
-			if !slices.Equal(SubRulesToTags(rules), tags) {
-				t.Fatalf("PresetSubRules round-trip mismatch: got %v want %v", SubRulesToTags(rules), tags)
-			}
-			label := TrackingModeLabel(tags)
-			if autoRec && !strings.HasSuffix(label, " + 录直播") {
-				t.Fatalf("TrackingModeLabel(%v) = %q, want suffix + 录直播", tags, label)
-			}
-			if !autoRec && label != p.Name {
-				t.Fatalf("TrackingModeLabel(%v) = %q, want %q", tags, label, p.Name)
-			}
+		tags, err := PresetTags(p.ID)
+		if err != nil {
+			t.Fatalf("PresetTags(%q): %v", p.ID, err)
+		}
+		if gotID := MatchTrackingPreset(tags); gotID != p.ID {
+			t.Fatalf("MatchTrackingPreset(%v) = %q, want %q", tags, gotID, p.ID)
+		}
+		rules, err := PresetSubRules(p.ID)
+		if err != nil {
+			t.Fatalf("PresetSubRules(%q): %v", p.ID, err)
+		}
+		if !slices.Equal(SubRulesToTags(rules), tags) {
+			t.Fatalf("PresetSubRules round-trip mismatch: got %v want %v", SubRulesToTags(rules), tags)
+		}
+		if label := TrackingModeLabel(tags); label != p.Name {
+			t.Fatalf("TrackingModeLabel(%v) = %q, want %q", tags, label, p.Name)
 		}
 	}
 
-	// Custom combinations match PresetCustom while preserving autoRecord flag.
+	// Non-preset combinations (including legacy 6-tag full_archive without auto_record
+	// or follow_cache/manual with auto_record) classify strictly as PresetCustom (DEC-100).
 	customCases := []struct {
 		tags      []string
-		wantRec   bool
 		wantLabel string
 		wantGap   bool
 	}{
-		{[]string{TagScheduledCheck, TagCacheVideo}, false, "自定义", false},
-		{[]string{TagScheduledCheck, TagCacheVideo, TagAutoRecord}, true, "自定义 + 录直播", false},
-		{[]string{TagCacheVideo}, false, "自定义", true},
-		{[]string{TagCacheDraw, TagFullCache, TagAutoRecord}, true, "自定义 + 录直播", true},
-		{[]string{TagFullCache}, false, "自定义", false},
+		{[]string{TagScheduledCheck, TagCacheVideo, TagCacheDraw, TagCacheWord, TagCacheForward, TagFullCache}, "自定义", false},
+		{[]string{TagScheduledCheck, TagCacheVideo, TagCacheDraw, TagAutoRecord}, "自定义", false},
+		{[]string{TagAutoRecord}, "自定义", false},
+		{[]string{TagScheduledCheck, TagCacheVideo}, "自定义", false},
+		{[]string{TagScheduledCheck, TagCacheVideo, TagAutoRecord}, "自定义", false},
+		{[]string{TagCacheVideo}, "自定义", true},
+		{[]string{TagCacheDraw, TagFullCache, TagAutoRecord}, "自定义", true},
+		{[]string{TagFullCache}, "自定义", false},
 	}
 	for _, tc := range customCases {
-		gotID, gotRec := MatchTrackingPreset(tc.tags)
-		if gotID != PresetCustom || gotRec != tc.wantRec {
-			t.Fatalf("MatchTrackingPreset(%v) = (%q, %v), want (%q, %v)", tc.tags, gotID, gotRec, PresetCustom, tc.wantRec)
+		if gotID := MatchTrackingPreset(tc.tags); gotID != PresetCustom {
+			t.Fatalf("MatchTrackingPreset(%v) = %q, want %q", tc.tags, gotID, PresetCustom)
 		}
 		if gotLabel := TrackingModeLabel(tc.tags); gotLabel != tc.wantLabel {
 			t.Fatalf("TrackingModeLabel(%v) = %q, want %q", tc.tags, gotLabel, tc.wantLabel)
@@ -783,7 +797,7 @@ func TestTrackingPresetsRoundTripAndMatching(t *testing.T) {
 		}
 	}
 
-	if _, err := PresetTags("unknown_preset", false); !errors.Is(err, ErrPresetNotFound) {
+	if _, err := PresetTags("unknown_preset"); !errors.Is(err, ErrPresetNotFound) {
 		t.Fatalf("PresetTags(unknown) err=%v want ErrPresetNotFound", err)
 	}
 }

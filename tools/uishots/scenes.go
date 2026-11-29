@@ -270,6 +270,38 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			},
 		},
 		{
+			Name: "subscriptions-policy-filter",
+			Setup: func() {
+				seedRecentAndLive()
+				app.SubDetailOpen = false
+				app.SubAccountsOpen = false
+				app.SubChecksOpen = false
+				app.SubSearchQuery = ""
+				app.Navigate(ui.RouteSubscriptions)
+				openTester := mygoui.NewTester(app.View, 1280, 860)
+				_ = openTester.Click("订阅策略筛选开关")
+				_ = openTester.Click("策略筛选标签：auto_record")
+			},
+			RequiredLabels: []string{
+				"订阅搜索与排序栏",
+				"订阅策略筛选开关",
+				"订阅策略筛选栏",
+				"策略筛选模式：未开启",
+				"策略筛选模式：已开启",
+				"策略筛选模式：按预设",
+				"策略筛选标签：auto_record",
+				"策略筛选结果动作条",
+				"策略筛选批量操作",
+				"重置策略筛选",
+			},
+			RequiredTexts: []string{
+				"未开启",
+				"已开启",
+				"按预设",
+				"批量开启所选策略…",
+			},
+		},
+		{
 			Name: "add-sub-preset-modal",
 			Setup: func() {
 				seedRecentAndLive()
@@ -293,11 +325,11 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"新订阅预设：follow_cache",
 				"新订阅预设：check_only",
 				"新订阅预设：manual",
-				"新订阅录直播",
 				"新订阅自定义",
 				"新订阅自定义原子标签区",
 				"新订阅原子标签：scheduled_check",
 				"新订阅原子标签：full_cache",
+				"新订阅原子标签：auto_record",
 				"确认添加订阅",
 			},
 			RequiredTexts: []string{
@@ -305,6 +337,12 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"追更并保存",
 				"只看新动态",
 				"仅手动",
+				"开播录制",
+			},
+			ForbiddenLabels: []string{
+				"新订阅录直播",
+			},
+			ForbiddenTexts: []string{
 				"录直播",
 			},
 		},
@@ -387,6 +425,17 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"检查计划行 douyin:" + douyinSecUID,
 				"检查计划行 weibo:" + weiboUID,
 				"检查计划行 x:" + xUID,
+			},
+			RequiredTexts: []string{
+				"微博与 X 暂不支持直播录制",
+			},
+			ForbiddenLabels: []string{
+				"检查计划直播说明：weibo:" + weiboUID,
+				"检查计划直播说明：x:" + xUID,
+			},
+			ForbiddenTexts: []string{
+				"微博直播暂不支持录制",
+				"X 直播与 Spaces 暂不支持录制",
 			},
 			PanelRequiredLabels: []string{
 				"订阅侧栏：全部订阅",
@@ -714,6 +763,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"打开批量设置订阅标签",
 				"缓存标签快速预设栏",
 				"快速应用预设：full_archive",
+				"查看自定义预设订阅",
 				"缓存标签行：scheduled_check",
 				"缓存标签行：cache_video",
 				"缓存标签行：cache_draw",
@@ -721,6 +771,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"缓存标签行：cache_forward",
 				"缓存标签行：full_cache",
 				"缓存标签行：auto_record",
+				"查看未开启标签订阅：auto_record",
 				"管理标签订阅：cache_draw",
 			},
 			ForbiddenTexts: []string{
@@ -748,6 +799,10 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			RequiredLabels: []string{
 				"选择订阅对话框",
 				"规则订阅搜索框",
+				"单标签状态筛选栏",
+				"单标签筛选：全部",
+				"单标签筛选：未开启",
+				"单标签筛选：已开启",
 				"全选",
 				"全不选",
 				"勾选规则订阅：技术频道_Alpha",
@@ -796,6 +851,9 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"批量模式：replace",
 				"批量选择标签：自动缓存视频",
 				"批量订阅搜索框",
+				"批量订阅状态筛选栏",
+				"批量订阅筛选：全部",
+				"批量订阅筛选：情境",
 				"批量订阅全选",
 				"批量订阅全不选",
 				"勾选批量订阅：技术频道_Alpha",

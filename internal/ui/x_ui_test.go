@@ -1292,8 +1292,11 @@ func TestXMineSubscriptionsNoLiveCheckPlanAndFollowImport(t *testing.T) {
 	if !tt.HasText(wantCap) {
 		t.Fatalf("Check Plan head missing %q", wantCap)
 	}
-	if !tt.HasText("X 直播与 Spaces 暂不支持录制") {
-		t.Fatal("Check Plan row missing X LiveNote")
+	if !tt.HasText("微博与 X 暂不支持直播录制") {
+		t.Fatal("Check Plan top summary missing Weibo/X live unsupported note")
+	}
+	if _, ok := tt.Find("检查计划直播说明：x:900007007"); ok || tt.HasText("X 直播与 Spaces 暂不支持录制") {
+		t.Fatal("Check Plan row should omit redundant per-card X LiveNote (DEC-100)")
 	}
 
 	// 5d. X Follow Import (cursor pagination, no groups, already-subscribed disabled)

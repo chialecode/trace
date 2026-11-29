@@ -71,23 +71,15 @@ func (m *Manager) CheckPlan() []AccountCheckPlan {
 				siteName := normalizeLegacyAccountSite(acc.Site)
 				st := accStates[siteName+":"+acc.UID]
 				autoRecord := ruleAutoRecord
-				liveNote := ""
 				switch siteName {
-				case string(site.Weibo):
+				case string(site.Weibo), string(site.X):
+					// Weibo and X do not support live polling or recording (0 live requests);
+					// the 检查计划 header already states this globally, so keep per-card LiveNote empty (DEC-100).
 					autoRecord = false
-					if ruleAutoRecord {
-						liveNote = WeiboLiveUnsupportedMessage
-					}
-				case string(site.X):
-					autoRecord = false
-					if ruleAutoRecord {
-						liveNote = XLiveUnsupportedMessage
-					}
 				}
 				p := AccountCheckPlan{
 					SubID: sub.ID, SubName: sub.Name, Site: siteName, UID: acc.UID, Name: acc.Name,
 					AutoRecord:    autoRecord,
-					LiveNote:      liveNote,
 					LastCheckedAt: st.LastCheckedAt, LastKind: st.LastKind, Note: st.Note,
 					Plan: PlanScheduled,
 				}

@@ -5,13 +5,12 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// TrackingPresetPickerState holds the user's tracking preset + overlayable
-// auto-record + optional custom atomic tags selection when creating or
-// importing new subscriptions (DEC-080). Its zero value defaults to "完整存档".
+// TrackingPresetPickerState holds the user's tracking preset + optional custom
+// 7-tag selection when creating or importing new subscriptions (DEC-080, DEC-100).
+// Its zero value defaults to "完整存档" (all 7 atomic tags, including auto_record).
 type TrackingPresetPickerState struct {
 	Initialized    bool
 	PresetID       string
-	AutoRecord     bool
 	CustomExpanded bool
 	CustomTags     map[string]bool
 }
@@ -26,17 +25,16 @@ func (s *TrackingPresetPickerState) ensureInit() {
 	s.ResetDefault()
 }
 
-// ResetDefault sets the picker to the default "完整存档" preset with auto-record off.
+// ResetDefault sets the picker to the default "完整存档" preset (all 7 atomic tags).
 func (s *TrackingPresetPickerState) ResetDefault() {
 	s.Initialized = true
 	s.PresetID = subscription.PresetFullArchive
-	s.AutoRecord = false
 	s.CustomExpanded = false
 	s.syncCustomTagsFromPreset()
 }
 
 func (s *TrackingPresetPickerState) syncCustomTagsFromPreset() {
-	tags, err := subscription.PresetTags(s.PresetID, s.AutoRecord)
+	tags, err := subscription.PresetTags(s.PresetID)
 	if err != nil {
 		tags = subscription.DefaultNewSubTags()
 	}
@@ -47,7 +45,7 @@ func (s *TrackingPresetPickerState) syncCustomTagsFromPreset() {
 	s.CustomTags = m
 }
 
-// SelectPreset switches to one of the 4 concrete presets while preserving AutoRecord.
+// SelectPreset switches to one of the 4 concrete presets (exact 7-tag set).
 func (s *TrackingPresetPickerState) SelectPreset(presetID string) {
 	s.ensureInit()
 	if _, ok := subscription.TrackingPresetByID(presetID); !ok {
@@ -58,23 +56,15 @@ func (s *TrackingPresetPickerState) SelectPreset(presetID string) {
 	s.syncCustomTagsFromPreset()
 }
 
-// ToggleAutoRecord flips the overlayable "录直播" toggle.
-func (s *TrackingPresetPickerState) ToggleAutoRecord() {
-	s.ensureInit()
-	s.AutoRecord = !s.AutoRecord
-	s.CustomTags[subscription.TagAutoRecord] = s.AutoRecord
-}
-
 // ToggleCustomTag toggles one of the 7 atomic tags inside the expanded custom view
-// and keeps PresetID / AutoRecord synchronized with the resulting tag set.
+// and keeps PresetID synchronized with the exact resulting tag set.
 func (s *TrackingPresetPickerState) ToggleCustomTag(tagID string) {
 	s.ensureInit()
 	if !subscription.IsValidTag(tagID) {
 		return
 	}
 	s.CustomTags[tagID] = !s.CustomTags[tagID]
-	tags := s.collectCustomTags()
-	s.PresetID, s.AutoRecord = subscription.MatchTrackingPreset(tags)
+	s.PresetID = subscription.MatchTrackingPreset(s.collectCustomTags())
 }
 
 func (s *TrackingPresetPickerState) collectCustomTags() []string {
@@ -95,7 +85,7 @@ func (s *TrackingPresetPickerState) SelectedTags() []string {
 	if s.PresetID == subscription.PresetCustom || s.CustomExpanded {
 		return s.collectCustomTags()
 	}
-	tags, err := subscription.PresetTags(s.PresetID, s.AutoRecord)
+	tags, err := subscription.PresetTags(s.PresetID)
 	if err != nil {
 		return subscription.DefaultNewSubTags()
 	}
@@ -108,8 +98,8 @@ func (s *TrackingPresetPickerState) SelectedRules() subscription.SubRules {
 }
 
 // renderTrackingPresetPicker draws the compact intent-based preset selector
-// with overlayable "录直播" toggle, expandable 7 atomic tags ("自定义"), and
-// automatic-cache dependency gap warning (DEC-080).
+// with expandable 7 atomic tags ("自定义", unified with 开播录制) and
+// automatic-cache dependency gap warning (DEC-080, DEC-100).
 func renderTrackingPresetPicker(c *ui.Context, st *TrackingPresetPickerState, prefix, title string, compact bool) {
 	st.ensureInit()
 	selectedTags := st.SelectedTags()
@@ -134,11 +124,6 @@ func renderTrackingPresetPicker(c *ui.Context, st *TrackingPresetPickerState, pr
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().ClipX().Children(func() {
 				ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-				liveChip := toggleChipSized(c, "录直播", prefix+"录直播", st.AutoRecord, 3, 9, 12).
-					Tooltip("发现哔哩哔哩或抖音账号正在直播时自动开始录制（可叠加在任意追踪模式上）")
-				if liveChip.Clicked() {
-					st.ToggleAutoRecord()
-				}
 			})
 
 			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().ClipX().Children(func() {
@@ -175,11 +160,10 @@ func renderTrackingPresetPicker(c *ui.Context, st *TrackingPresetPickerState, pr
 				desc := subscription.TagsSummary(selectedTags)
 				if p, ok := subscription.TrackingPresetByID(st.PresetID); ok {
 					desc = p.Description
-					if st.AutoRecord {
-						desc += "；同时开启开播自动录制"
-					}
 				}
 				ui.Text(c, desc).FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(2)
+			} else if !st.CustomExpanded && st.PresetID == subscription.PresetFullArchive {
+				ui.Text(c, "完整存档含开播自动录制（B 站 / 抖音）").FontSize(11).TextColor(ColorTextMuted).SingleLine()
 			}
 
 			if st.CustomExpanded {

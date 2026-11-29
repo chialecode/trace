@@ -47,6 +47,11 @@ func (a *App) subscriptionsAccountsFingerprint() uint64 {
 			fnvWriteStr(h, lnk.Label)
 			fnvWriteStr(h, lnk.URL)
 		}
+		tags := effectiveSubTags(*sub)
+		fnvWriteInt64(h, int64(len(tags)))
+		for _, tid := range tags {
+			fnvWriteStr(h, tid)
+		}
 	}
 	return h.Sum64()
 }

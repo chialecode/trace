@@ -347,19 +347,21 @@ func (a *App) renderCheckPlanRow(c *ui.Context, row service.AccountCheckRow, now
 			} else {
 				t.TextColor(ColorError)
 			}
-			if row.LiveNote != "" {
-				ui.Box(c).Label("检查计划直播说明：" + key).FillWidth().Children(func() {
-					ui.Text(c, row.LiveNote).FontSize(12).TextColor(ColorTextMuted).SingleLine()
-				})
-			} else if row.AutoRecord && row.Site != "weibo" && row.Site != "x" {
-				live := "开播检查：本次运行还没有查过"
-				if row.LiveCheckedAt != "" {
-					live = "开播检查：上次 " + formatPlanTime(row.LiveCheckedAt, now)
+			if row.Site != "weibo" && row.Site != "x" {
+				if row.LiveNote != "" {
+					ui.Box(c).Label("检查计划直播说明：" + key).FillWidth().Children(func() {
+						ui.Text(c, row.LiveNote).FontSize(12).TextColor(ColorTextMuted).SingleLine()
+					})
+				} else if row.AutoRecord {
+					live := "开播检查：本次运行还没有查过"
+					if row.LiveCheckedAt != "" {
+						live = "开播检查：上次 " + formatPlanTime(row.LiveCheckedAt, now)
+					}
+					if every := formatEvery(row.LiveEverySec); every != "" {
+						live += " · " + every
+					}
+					ui.Text(c, live).FontSize(12).TextColor(ColorTextMuted).SingleLine()
 				}
-				if every := formatEvery(row.LiveEverySec); every != "" {
-					live += " · " + every
-				}
-				ui.Text(c, live).FontSize(12).TextColor(ColorTextMuted).SingleLine()
 			}
 		})
 		text, scheduled := checkPlanNextText(row, now)

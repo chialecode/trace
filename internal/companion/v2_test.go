@@ -990,17 +990,42 @@ func TestV2LoopbackClientAndProxyEndToEnd(t *testing.T) {
 		t.Fatalf("ParseAndCache(unauth douyin) err = %+v, want code=%q site=douyin", err, companionapi.CodeAuthRequired)
 	}
 
-	// 3. Subscription tags update + WS subs:changed.
-	autoRec := true
+	// 3. Subscription tags update + WS subs:changed (DEC-100: full_archive includes auto_record by default;
+	// explicit AutoRecord override stays backward-compatible for legacy mobile clients).
 	subDet, err := cli.UpdateSubscriptionTags(ctx, sub.ID, companionapi.UpdateSubscriptionTagsRequest{
-		Preset:     companionapi.PresetFullArchive,
-		AutoRecord: &autoRec,
+		Preset: companionapi.PresetFullArchive,
 	})
 	if err != nil {
-		t.Fatalf("UpdateSubscriptionTags(preset): %v", err)
+		t.Fatalf("UpdateSubscriptionTags(preset full_archive): %v", err)
 	}
-	if subDet.Subscription.PresetID != companionapi.PresetFullArchive || !slices.Contains(subDet.Subscription.Tags, companionapi.TagAutoRecord) {
-		t.Fatalf("unexpected updated sub: %+v", subDet.Subscription)
+	if subDet.Subscription.PresetID != companionapi.PresetFullArchive || !slices.Contains(subDet.Subscription.Tags, companionapi.TagAutoRecord) || len(subDet.Subscription.Tags) != 7 {
+		t.Fatalf("unexpected updated full_archive sub: %+v", subDet.Subscription)
+	}
+	waitForEvent(companionapi.EventSubsChanged)
+
+	// Legacy client explicit AutoRecord=false override on full_archive produces 6 tags (custom).
+	autoRecOff := false
+	subLegacy, err := cli.UpdateSubscriptionTags(ctx, sub.ID, companionapi.UpdateSubscriptionTagsRequest{
+		Preset:     companionapi.PresetFullArchive,
+		AutoRecord: &autoRecOff,
+	})
+	if err != nil {
+		t.Fatalf("UpdateSubscriptionTags(legacy autoRecord=false): %v", err)
+	}
+	if subLegacy.Subscription.PresetID != companionapi.PresetCustom || slices.Contains(subLegacy.Subscription.Tags, companionapi.TagAutoRecord) || len(subLegacy.Subscription.Tags) != 6 {
+		t.Fatalf("unexpected legacy autoRecord=false override result: %+v", subLegacy.Subscription)
+	}
+	waitForEvent(companionapi.EventSubsChanged)
+
+	// Switching to preset manual with AutoRecord=nil clears all 7 tags including auto_record.
+	subManPreset, err := cli.UpdateSubscriptionTags(ctx, sub.ID, companionapi.UpdateSubscriptionTagsRequest{
+		Preset: companionapi.PresetManual,
+	})
+	if err != nil {
+		t.Fatalf("UpdateSubscriptionTags(preset manual): %v", err)
+	}
+	if subManPreset.Subscription.PresetID != companionapi.PresetManual || len(subManPreset.Subscription.Tags) != 0 {
+		t.Fatalf("expected manual preset to clear all tags, got %+v", subManPreset.Subscription)
 	}
 	waitForEvent(companionapi.EventSubsChanged)
 
