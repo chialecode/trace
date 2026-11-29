@@ -46,10 +46,14 @@ const (
 	// cleanup) plus DEC-094 editHistory backfill, EditCount sync, structured
 	// Links/Origin.Links, and uniform stamping across text/video/GIF/image posts.
 	WeiboCacheStandardVersion = 4
-	// XCacheStandardVersion = 3 covers DEC-093 CardKindArticle -> ItemArticle
-	// upgrades, DEC-091 metadata backfill (InReplyTo/Origin/Thread/TypeLabel/Links),
-	// note_tweet expansion, and SelfThreadID self-reply thread completion.
-	XCacheStandardVersion = 3
+	// XCacheStandardVersion = 4 covers v3 (DEC-093 CardKindArticle -> ItemArticle,
+	// DEC-091 metadata backfill, note_tweet expansion, SelfThreadID threads) plus
+	// Issue #215 media quality & completeness upgrades: mirror-safe top-variant MP4s,
+	// bitrate-less resolution sort, real video codec parsing, video-s.twimg.com host
+	// support, _original card covers, RT/Quote X Articles, RT-of-Quote / thread-quoted /
+	// unified_card / note_tweet.media.inline_media / Article extra & video/GIF media,
+	// and non-/media/ thumbnail path preservation.
+	XCacheStandardVersion = 4
 )
 
 // SiteCacheStandardVersion returns the active cache completeness and metadata

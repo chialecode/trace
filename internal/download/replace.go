@@ -2234,8 +2234,10 @@ func isSafeSupersetMediaEnrichment(local library.ItemMetadata, plan WorkDownload
 	planIsSingleVideo := len(plan.Pages) == 0 && (len(plan.VideoURLs) > 0 || len(plan.OriginalURLs) > 0)
 	localIsSingleVideo := len(local.NotePages) == 0 && ((local.DouyinVideo != nil && local.DouyinVideo.File != "") || local.Kind == "video")
 
-	// Case 1: local had zero media pages and no single video; plan now extracts media.
-	if !localIsSingleVideo && len(local.NotePages) == 0 && !localHasValidMedia(local) {
+	// Case 1: local had zero media pages and no single video (or an X Article
+	// whose only local files were article images with 0 NotePages); plan now extracts media.
+	if !localIsSingleVideo && len(local.NotePages) == 0 &&
+		(!localHasValidMedia(local) || (plan.Site == site.X && local.Article != nil && plan.Article != nil)) {
 		return len(plan.Pages) > 0 || planIsSingleVideo
 	}
 
@@ -2354,7 +2356,8 @@ func isSafeXArticleUpgrade(local library.ItemMetadata, plan WorkDownloadPlan) bo
 	if originHasArticleUpgradeSignal(local.Origin, belowStd, 0) {
 		return true
 	}
-	if belowStd && strings.EqualFold(strings.TrimSpace(local.DynamicType), "DYNAMIC_TYPE_FORWARD") {
+	if belowStd && (strings.EqualFold(strings.TrimSpace(local.DynamicType), "forward") ||
+		strings.EqualFold(strings.TrimSpace(local.DynamicType), "DYNAMIC_TYPE_FORWARD")) {
 		return true
 	}
 	return isDegradedXArticleStubText(extractLocalRootText(local))

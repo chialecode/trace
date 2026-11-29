@@ -185,9 +185,9 @@ func (a *Adapter) PlanDownloadFromPost(post *Post) (site.DownloadPlan, error) {
 
 	// Single progressive MP4 video (NOT GIF, NOT HLS-only) -> Kind "single_mp4" (x.md §15.1 #9).
 	if singleVideo != nil {
-		videoURLs := make([]string, 0, 1+len(singleVideo.VideoFallbackURLs))
-		videoURLs = append(videoURLs, singleVideo.VideoURL)
-		videoURLs = append(videoURLs, singleVideo.VideoFallbackURLs...)
+		// Mirror contract: only pass the single top variant URL so downloadRange never
+		// rotates to a lower-bitrate/lower-resolution variant on transient errors.
+		videoURLs := []string{singleVideo.VideoURL}
 
 		coverURLs := buildImageCandidateURLs(*singleVideo)
 		return site.DownloadPlan{
@@ -204,8 +204,8 @@ func (a *Adapter) PlanDownloadFromPost(post *Post) (site.DownloadPlan, error) {
 			Links:                   outerLinks,
 			PubTs:                   post.CreatedAt,
 			DurationSec:             singleVideo.DurationSec,
-			VideoCodec:              "avc",
-			QualityLabel:            formatVideoQualityLabel(singleVideo.Width, singleVideo.Height, singleVideo.VideoBitrate),
+			VideoCodec:              firstNonEmpty(singleVideo.VideoCodec, ParseVideoCodecFromURL(singleVideo.VideoURL)),
+			QualityLabel:            FormatVideoQualityLabel(singleVideo.Width, singleVideo.Height, singleVideo.VideoBitrate),
 			Width:                   singleVideo.Width,
 			Height:                  singleVideo.Height,
 			Bitrate:                 singleVideo.VideoBitrate,
@@ -249,16 +249,20 @@ func (a *Adapter) PlanDownloadFromPost(post *Post) (site.DownloadPlan, error) {
 		}
 
 		var vidURLs []string
-		// Never put .m3u8 URL into VideoURLs when HLSOnly == true (x.md §15.1 #15).
+		// Never put .m3u8 URL into VideoURLs when HLSOnly == true (x.md §15.1 #15),
+		// and never append lower-bitrate VideoFallbackURLs (mirror contract).
 		if !m.HLSOnly && m.VideoURL != "" {
-			vidURLs = append(vidURLs, m.VideoURL)
-			vidURLs = append(vidURLs, m.VideoFallbackURLs...)
+			vidURLs = []string{m.VideoURL}
 		}
 
 		role := "image"
 		switch m.Kind {
 		case MediaKindGIF:
-			role = "gif"
+			if m.HLSOnly {
+				role = "hls_only"
+			} else {
+				role = "gif"
+			}
 		case MediaKindVideo:
 			if m.HLSOnly {
 				role = "hls_only"
@@ -268,21 +272,22 @@ func (a *Adapter) PlanDownloadFromPost(post *Post) (site.DownloadPlan, error) {
 		}
 
 		asset := site.MediaImageAsset{
-			Index:        idx,
-			MediaRole:    role,
-			FromOrigin:   m.FromOrigin,
-			Width:        m.Width,
-			Height:       m.Height,
-			DurationSec:  m.DurationSec,
-			QualityLabel: formatVideoQualityLabel(m.Width, m.Height, m.VideoBitrate),
-			Bitrate:      m.VideoBitrate,
-			ImageURLs:    imgURLs,
-			VideoURLs:    vidURLs,
+			Index:             idx,
+			MediaRole:         role,
+			FromOrigin:        m.FromOrigin,
+			UnavailableReason: m.UnavailableReason,
+			Width:             m.Width,
+			Height:            m.Height,
+			DurationSec:       m.DurationSec,
+			QualityLabel:      FormatVideoQualityLabel(m.Width, m.Height, m.VideoBitrate),
+			Bitrate:           m.VideoBitrate,
+			ImageURLs:         imgURLs,
+			VideoURLs:         vidURLs,
 		}
-		if role == "hls_only" {
+		if role == "hls_only" || m.HLSOnly {
 			asset.VideoCodec = "hls"
 		} else if role == "video" || role == "gif" {
-			asset.VideoCodec = "avc"
+			asset.VideoCodec = firstNonEmpty(m.VideoCodec, ParseVideoCodecFromURL(m.VideoURL))
 		}
 		assets = append(assets, asset)
 	}
@@ -585,13 +590,29 @@ func formatAuthorDisplayName(a AuthorSummary) string {
 	return firstNonEmpty(a.Name, a.ScreenName, a.RestID)
 }
 
-func formatVideoQualityLabel(w, h int, bitrate int64) string {
+// FormatVideoQualityLabel formats an X video resolution/bitrate into a canonical
+// uppercase quality tier label (short-edge based, matching Douyin/Weibo conventions
+// so portrait 1080x1920 maps to "1080P" rather than "1440P").
+func FormatVideoQualityLabel(w, h int, bitrate int64) string {
 	if w > 0 && h > 0 {
-		shortEdge := w
+		shortEdge, longEdge := w, h
 		if h < shortEdge {
-			shortEdge = h
+			shortEdge, longEdge = h, w
 		}
-		return fmt.Sprintf("%dp", shortEdge)
+		switch {
+		case shortEdge >= 2160 || (longEdge >= 3840 && shortEdge >= 1600):
+			return "2160P"
+		case shortEdge >= 1440 || (longEdge >= 2560 && shortEdge >= 1080):
+			return "1440P"
+		case shortEdge >= 1080 || (longEdge >= 1920 && shortEdge >= 800):
+			return "1080P"
+		case shortEdge >= 720 || (longEdge >= 1280 && shortEdge >= 540):
+			return "720P"
+		case shortEdge >= 480 || (longEdge >= 854 && shortEdge >= 360):
+			return "480P"
+		default:
+			return fmt.Sprintf("%dP", shortEdge)
+		}
 	}
 	if bitrate > 0 {
 		return fmt.Sprintf("%dkbps", bitrate/1000)
