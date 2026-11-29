@@ -371,3 +371,313 @@ func addProgressiveEdits(ctx context.Context, path string) error {
 	}
 	return os.Rename(out.Name(), path)
 }
+
+func checkAudioMP4NotEncrypted(parsed *mp4.File, moov *mp4.MoovBox) error {
+	for _, ch := range parsed.Children {
+		if ch.Type() == "pssh" {
+			return &EncryptedMediaError{BoxType: "pssh", Reason: "顶层包含 CENC pssh 加密信息"}
+		}
+	}
+	if moov != nil {
+		for _, ch := range moov.Children {
+			if ch.Type() == "pssh" {
+				return &EncryptedMediaError{BoxType: "pssh", Reason: "moov 包含 CENC pssh 加密信息"}
+			}
+		}
+		for _, trak := range moov.Traks {
+			if trak == nil {
+				continue
+			}
+			var trackID uint32
+			if trak.Tkhd != nil {
+				trackID = trak.Tkhd.TrackID
+			}
+			if err := checkTrackNotEncrypted(moov, trak, trackID); err != nil {
+				return err
+			}
+		}
+	}
+	for _, seg := range parsed.Segments {
+		for _, frag := range seg.Fragments {
+			if frag.Moof == nil {
+				continue
+			}
+			for _, traf := range frag.Moof.Trafs {
+				var trackID uint32
+				if traf.Tfhd != nil {
+					trackID = traf.Tfhd.TrackID
+				}
+				for _, ch := range traf.Children {
+					switch ch.Type() {
+					case "senc", "saiz", "saio":
+						return &EncryptedMediaError{
+							TrackID: trackID,
+							BoxType: ch.Type(),
+							Reason:  "音频分片包含 CENC 加密索引",
+						}
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func hasAudioHandler(handlers []string) bool {
+	for _, h := range handlers {
+		if h == "soun" {
+			return true
+		}
+	}
+	return false
+}
+
+func moovHasAudioTrack(moov *mp4.MoovBox) bool {
+	if moov == nil {
+		return false
+	}
+	for _, trak := range moov.Traks {
+		if trak != nil && trak.Mdia != nil && trak.Mdia.Hdlr != nil && trak.Mdia.Hdlr.HandlerType == "soun" {
+			return true
+		}
+	}
+	return false
+}
+
+// NeedsAudioM4SDefragment lazily inspects an audio MP4/M4A file on disk and
+// reports whether it is still fragmented (contains moof/segments) and therefore
+// needs lossless defragmentation via DefragmentAudioM4SContext.
+func NeedsAudioM4SDefragment(path string) (bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	if info.Size() <= 0 {
+		return false, fmt.Errorf("download: 音频文件为空")
+	}
+	parsed, err := mp4.DecodeFile(f, mp4.WithDecodeMode(mp4.DecModeLazyMdat), mp4.WithDecodeFlags(mp4.DecStartOnMoof))
+	if err != nil || parsed == nil {
+		return false, fmt.Errorf("download: 解析音频 MP4 失败: %w", err)
+	}
+	var declared uint64
+	moovIdx, mdatIdx := -1, -1
+	hasMoof := false
+	for idx, ch := range parsed.Children {
+		declared += ch.Size()
+		switch ch.Type() {
+		case "moov":
+			if moovIdx == -1 {
+				moovIdx = idx
+			}
+		case "mdat":
+			if mdatIdx == -1 {
+				mdatIdx = idx
+			}
+		case "moof":
+			hasMoof = true
+		}
+	}
+	if declared != uint64(info.Size()) {
+		return false, fmt.Errorf("download: 音频 MP4 box 长度与文件大小不一致")
+	}
+	moov := parsed.Moov
+	if moov == nil && parsed.Init != nil {
+		moov = parsed.Init.Moov
+	}
+	if err := checkAudioMP4NotEncrypted(parsed, moov); err != nil {
+		return false, err
+	}
+	if !moovHasAudioTrack(moov) {
+		return false, fmt.Errorf("download: 音频 MP4 缺少有效的 soun 轨道")
+	}
+	if parsed.IsFragmented() || hasMoof || len(parsed.Segments) > 0 {
+		return true, nil
+	}
+	if moovIdx >= 0 && mdatIdx > moovIdx {
+		return false, nil
+	}
+	return false, fmt.Errorf("download: 非分片音频 MP4 缺少前置 moov/mdat 结构")
+}
+
+// DefragmentAudioM4SContext losslessly converts a fragmented DASH audio .m4s
+// file (such as Bilibili Hi-Res FLAC 30251 or Dolby Audio 30250 sidecars) into
+// a standard progressive moov-before-mdat .m4a file at outPath using pure-Go
+// mp4.Defragment, then verifies at least one soun track, MoovBeforeMdat, and
+// positive duration before atomically replacing outPath. Safe for in-place
+// conversion (srcPath == outPath) on Windows and idempotent for already
+// progressive audio files.
+func DefragmentAudioM4SContext(ctx context.Context, srcPath, outPath string) (MuxTrackSummary, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return MuxTrackSummary{}, err
+	}
+	source, err := os.Open(srcPath)
+	if err != nil {
+		return MuxTrackSummary{}, err
+	}
+	sourceClosed := false
+	closeSource := func() error {
+		if sourceClosed {
+			return nil
+		}
+		sourceClosed = true
+		return source.Close()
+	}
+	defer func() {
+		_ = closeSource()
+	}()
+
+	info, err := source.Stat()
+	if err != nil {
+		return MuxTrackSummary{}, err
+	}
+	if info.Size() <= 0 {
+		return MuxTrackSummary{}, fmt.Errorf("download: 音频文件为空")
+	}
+
+	reader := contextIO{File: source, ctx: ctx}
+	parsed, err := mp4.DecodeFile(reader, mp4.WithDecodeMode(mp4.DecModeLazyMdat), mp4.WithDecodeFlags(mp4.DecStartOnMoof))
+	if err != nil || parsed == nil {
+		return MuxTrackSummary{}, fmt.Errorf("download: 解析音频 MP4 失败: %w", err)
+	}
+
+	var declared uint64
+	moovIdx, mdatIdx := -1, -1
+	hasMoof := false
+	for idx, ch := range parsed.Children {
+		declared += ch.Size()
+		switch ch.Type() {
+		case "moov":
+			if moovIdx == -1 {
+				moovIdx = idx
+			}
+		case "mdat":
+			if mdatIdx == -1 {
+				mdatIdx = idx
+			}
+		case "moof":
+			hasMoof = true
+		}
+	}
+	if declared != uint64(info.Size()) {
+		return MuxTrackSummary{}, fmt.Errorf("download: 音频 MP4 box 长度与文件大小不一致")
+	}
+	moov := parsed.Moov
+	if moov == nil && parsed.Init != nil {
+		moov = parsed.Init.Moov
+	}
+	if err := checkAudioMP4NotEncrypted(parsed, moov); err != nil {
+		return MuxTrackSummary{}, err
+	}
+	if !moovHasAudioTrack(moov) {
+		return MuxTrackSummary{}, fmt.Errorf("download: 音频 MP4 缺少有效的 soun 轨道")
+	}
+
+	isFragmented := parsed.IsFragmented() || hasMoof || len(parsed.Segments) > 0
+	if !isFragmented {
+		if moovIdx < 0 || mdatIdx <= moovIdx {
+			return MuxTrackSummary{}, fmt.Errorf("download: 非分片音频 MP4 缺少前置 moov/mdat 结构")
+		}
+		if filepath.Clean(srcPath) == filepath.Clean(outPath) {
+			if err := closeSource(); err != nil {
+				return MuxTrackSummary{}, err
+			}
+			summary, err := InspectMP4FileContext(ctx, outPath)
+			if err != nil {
+				return summary, err
+			}
+			if !summary.MoovBeforeMdat || !hasAudioHandler(summary.Handlers) || summary.DurationSec <= 0 {
+				return summary, fmt.Errorf("download: 音频 MP4 校验失败")
+			}
+			return summary, nil
+		}
+		if err := os.MkdirAll(filepath.Dir(outPath), 0o700); err != nil {
+			return MuxTrackSummary{}, err
+		}
+		if _, err := source.Seek(0, io.SeekStart); err != nil {
+			return MuxTrackSummary{}, err
+		}
+		out, err := os.CreateTemp(filepath.Dir(outPath), ".trace-audio-defrag-*.part")
+		if err != nil {
+			return MuxTrackSummary{}, err
+		}
+		tmpPath := out.Name()
+		defer os.Remove(tmpPath)
+		if _, err := io.CopyBuffer(contextIO{File: out, ctx: ctx}, reader, make([]byte, 256*1024)); err != nil {
+			_ = out.Close()
+			return MuxTrackSummary{}, err
+		}
+		if err := out.Sync(); err != nil {
+			_ = out.Close()
+			return MuxTrackSummary{}, err
+		}
+		if err := out.Close(); err != nil {
+			return MuxTrackSummary{}, err
+		}
+		if err := closeSource(); err != nil {
+			return MuxTrackSummary{}, err
+		}
+		summary, err := InspectMP4FileContext(ctx, tmpPath)
+		if err != nil {
+			return summary, err
+		}
+		if !summary.MoovBeforeMdat || !hasAudioHandler(summary.Handlers) || summary.DurationSec <= 0 {
+			return summary, fmt.Errorf("download: 音频 MP4 校验失败")
+		}
+		if err := os.Rename(tmpPath, outPath); err != nil {
+			return summary, err
+		}
+		return summary, nil
+	}
+
+	if parsed.Init == nil || parsed.Init.Moov == nil || len(parsed.Segments) == 0 {
+		return MuxTrackSummary{}, fmt.Errorf("download: 音频分片缺少初始化段或媒体片段")
+	}
+	if err := os.MkdirAll(filepath.Dir(outPath), 0o700); err != nil {
+		return MuxTrackSummary{}, err
+	}
+	out, err := os.CreateTemp(filepath.Dir(outPath), ".trace-audio-defrag-*.part")
+	if err != nil {
+		return MuxTrackSummary{}, err
+	}
+	tmpPath := out.Name()
+	defer os.Remove(tmpPath)
+
+	if err := mp4.Defragment(parsed, reader, contextIO{File: out, ctx: ctx}); err != nil {
+		_ = out.Close()
+		return MuxTrackSummary{}, fmt.Errorf("download: 音频反分片失败: %w", err)
+	}
+	if err := out.Sync(); err != nil {
+		_ = out.Close()
+		return MuxTrackSummary{}, err
+	}
+	if err := out.Close(); err != nil {
+		return MuxTrackSummary{}, err
+	}
+	// Close source before rename so in-place defragmentation (srcPath == outPath)
+	// never fails with a file lock on Windows.
+	if err := closeSource(); err != nil {
+		return MuxTrackSummary{}, err
+	}
+	if err := addProgressiveEdits(ctx, tmpPath); err != nil {
+		return MuxTrackSummary{}, err
+	}
+	summary, err := InspectMP4FileContext(ctx, tmpPath)
+	if err != nil {
+		return summary, err
+	}
+	if !summary.MoovBeforeMdat || !hasAudioHandler(summary.Handlers) || summary.DurationSec <= 0 {
+		return summary, fmt.Errorf("download: 音频反分片后布局、音轨或时长校验失败")
+	}
+	if err := os.Rename(tmpPath, outPath); err != nil {
+		return summary, err
+	}
+	return summary, nil
+}

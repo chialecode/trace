@@ -148,6 +148,9 @@ func formatBackfillSummaryBreakdown(sum service.BackfillSummaryDTO) string {
 	if sum.WeiboMissingEditHistory > 0 {
 		parts = append(parts, fmt.Sprintf("微博缺编辑历史 %d 条", sum.WeiboMissingEditHistory))
 	}
+	if sum.WeiboQualityItems > 0 {
+		parts = append(parts, fmt.Sprintf("微博画质与完整度 %d 条", sum.WeiboQualityItems))
+	}
 	if sum.XItems > 0 {
 		parts = append(parts, fmt.Sprintf("X %d 条", sum.XItems))
 	}

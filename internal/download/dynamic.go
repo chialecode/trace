@@ -199,6 +199,7 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 
 	for idx, img := range dyn.Images {
 		ext := guessImageExt(img.URL)
+		isGIFSlot := strings.EqualFold(ext, ".gif")
 		relStem := fmt.Sprintf("images/%02d", idx+1)
 		relName := relStem + ext
 		// Existing manifests retain their registered names and location.
@@ -211,7 +212,7 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 			}
 		}
 
-		savedStill, dlErr := m.downloadBilibiliImageStaged(ctx, t, itemDir, previous, exists, "image", relName, img.URL, img.Width, img.Height)
+		savedStill, dlErr := m.downloadBilibiliImageStaged(ctx, t, itemDir, previous, exists, "image", relName, img.URL, img.Width, img.Height, isGIFSlot)
 		if dlErr != nil {
 			if isStopError(dlErr) || isStorageError(dlErr) || ctx.Err() != nil {
 				return dlErr
@@ -453,9 +454,13 @@ func (m *Manager) cacheLiveMotion(ctx context.Context, t *Task, itemDir string, 
 func guessImageExt(rawURL string) string {
 	u, err := url.Parse(rawURL)
 	if err == nil && u.Path != "" {
-		ext := strings.ToLower(path.Ext(u.Path))
+		cleanPath := u.Path
+		if at := strings.IndexByte(cleanPath, '@'); at >= 0 {
+			cleanPath = cleanPath[:at]
+		}
+		ext := strings.ToLower(path.Ext(cleanPath))
 		switch ext {
-		case ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif":
+		case ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".heic":
 			return ext
 		}
 	}

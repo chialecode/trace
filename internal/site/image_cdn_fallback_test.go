@@ -87,7 +87,7 @@ func TestPublicImageCDNFallbackEligibilityAndBuilders(t *testing.T) {
 			name:      "Weibo unsigned static gif",
 			rawURL:    "https://wx3.sinaimg.cn/large/001SynthAnim02.gif",
 			wantClean: "https://wx3.sinaimg.cn/large/001SynthAnim02.gif",
-			wantPhot:  "https://i0.wp.com/wx3.sinaimg.cn/large/001SynthAnim02.gif?ssl=1",
+			wantPhot:  "", // Photon skipped on GIF to avoid stripping animation
 		},
 		{
 			name:      "X unsigned pbs.twimg.com with format and name=orig",
@@ -127,7 +127,7 @@ func TestPublicImageCDNFallbackEligibilityAndBuilders(t *testing.T) {
 				t.Fatalf("BuildPhotonCacheURL(%q) = (%q, %v), want (%q, true)", clean, phot, photOK, tc.wantPhot)
 			}
 			wsrv, wsrvOK := BuildWsrvCacheURL(parsed, clean)
-			if !wsrvOK || wsrv != "https://wsrv.nl/?url="+url.QueryEscape(clean)+"&n=-1" {
+			if !wsrvOK || wsrv != "https://wsrv.nl/?url="+url.QueryEscape(clean)+"&n=-1&q=100" {
 				t.Fatalf("BuildWsrvCacheURL(%q) = (%q, %v)", clean, wsrv, wsrvOK)
 			}
 			wb, wbOK := BuildWaybackRawEarliestURL(parsed, clean)
@@ -352,5 +352,86 @@ func TestFetchPublicImageCDNFallbackRecoversViaWaybackAndStripsHeaders(t *testin
 	if p1Hits.Load() != 1 || p2Hits.Load() != 1 || p3InitHits.Load() != 1 || p3SnapHits.Load() != 1 {
 		t.Fatalf("unexpected provider hit counts: p1=%d p2=%d p3Init=%d p3Snap=%d",
 			p1Hits.Load(), p2Hits.Load(), p3InitHits.Load(), p3SnapHits.Load())
+	}
+}
+
+func TestDefaultPublicImageCDNProvidersOrderLosslessFirst(t *testing.T) {
+	provs := DefaultPublicImageCDNProviders()
+	want := []string{"wayback", "wsrv", "photon"}
+	if len(provs) != len(want) {
+		t.Fatalf("len(DefaultPublicImageCDNProviders()) = %d, want %d", len(provs), len(want))
+	}
+	for i, w := range want {
+		if provs[i].Name != w {
+			t.Fatalf("provider[%d].Name = %q, want %q", i, provs[i].Name, w)
+		}
+	}
+}
+
+func TestFetchPublicImageCDNFallbackSkipsPhotonForGIFSlots(t *testing.T) {
+	animGIF := buildSyntheticGrayPlaceholderGIF480x360(t, 2)
+	var photonHits, wsrvHits atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/photon":
+			photonHits.Add(1)
+			w.Header().Set("Content-Type", "image/gif")
+			_, _ = w.Write(animGIF)
+		case "/wsrv":
+			wsrvHits.Add(1)
+			w.Header().Set("Content-Type", "image/gif")
+			_, _ = w.Write(animGIF)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	providers := []PublicImageCDNProvider{
+		{
+			Name:           "photon",
+			AllowedDomains: []string{"127.0.0.1"},
+			MaxRedirects:   1,
+			BuildURL: func(_ *url.URL, _ string) (string, bool) {
+				return srv.URL + "/photon", true
+			},
+		},
+		{
+			Name:           "wsrv",
+			AllowedDomains: []string{"127.0.0.1"},
+			MaxRedirects:   1,
+			BuildURL: func(_ *url.URL, _ string) (string, bool) {
+				return srv.URL + "/wsrv", true
+			},
+		},
+	}
+
+	// Case 1: isGIFSlot == true on non-.gif URL must skip photon.
+	got, ct, prov, ok := FetchPublicImageCDNFallback(
+		context.Background(),
+		PublicImageCDNFallbackConfig{Providers: providers, AllowLocalhost: true},
+		"https://wx1.sinaimg.cn/large/001SynthAnimSlot.png",
+		DefaultMaxImageBytes, 480, 360, true,
+	)
+	if !ok || prov != "wsrv" || ct != "image/gif" || !bytes.Equal(got, animGIF) {
+		t.Fatalf("case 1 got (ok=%v prov=%q ct=%q len=%d), want wsrv image/gif", ok, prov, ct, len(got))
+	}
+	if photonHits.Load() != 0 || wsrvHits.Load() != 1 {
+		t.Fatalf("case 1 hits: photon=%d wsrv=%d, want 0 and 1", photonHits.Load(), wsrvHits.Load())
+	}
+
+	// Case 2: .gif URL even with isGIFSlot == false must skip photon.
+	got, ct, prov, ok = FetchPublicImageCDNFallback(
+		context.Background(),
+		PublicImageCDNFallbackConfig{Providers: providers, AllowLocalhost: true},
+		"https://wx1.sinaimg.cn/large/001SynthAnimExt.gif",
+		DefaultMaxImageBytes, 480, 360, false,
+	)
+	if !ok || prov != "wsrv" || ct != "image/gif" || !bytes.Equal(got, animGIF) {
+		t.Fatalf("case 2 got (ok=%v prov=%q ct=%q len=%d), want wsrv image/gif", ok, prov, ct, len(got))
+	}
+	if photonHits.Load() != 0 || wsrvHits.Load() != 2 {
+		t.Fatalf("case 2 hits: photon=%d wsrv=%d, want 0 and 2", photonHits.Load(), wsrvHits.Load())
 	}
 }

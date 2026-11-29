@@ -200,6 +200,7 @@ type BackfillSummaryDTO struct {
 	WeiboSubscribedCount     int `json:"weiboSubscribedCount"`
 	WeiboFallbackDetailCount int `json:"weiboFallbackDetailCount"`
 	WeiboMissingEditHistory  int `json:"weiboMissingEditHistory,omitempty"`
+	WeiboQualityItems        int `json:"weiboQualityItems,omitempty"`
 	BilibiliItems            int `json:"bilibiliItems,omitempty"`
 	DouyinItems              int `json:"douyinItems,omitempty"`
 	XItems                   int `json:"xItems,omitempty"`

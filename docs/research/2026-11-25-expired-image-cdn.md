@@ -24,11 +24,11 @@
 | 维度 | Jetpack Photon（`i0.wp.com`） | `wsrv.nl`（`weserv/images`） | Internet Archive Wayback Machine（`web.archive.org`） | Google AMP Cache / DuckDuckGo Proxy（不采用） |
 | --- | --- | --- | --- | --- |
 | **来源与许可证** | Automattic 官方图片加速 CDN（[Photon API 文档](https://developer.wordpress.com/docs/photon/)）；服务端托管，客户端仅拼装标准 HTTPS URL | 开源项目 [`weserv/images`](https://github.com/weserv/images)（Nginx + `libvips` C++ 模块，**BSD-3-Clause**），托管于 Cloudflare 全球边缘 CDN（[`wsrv.nl`](https://wsrv.nl/)） | 非营利互联网档案馆官方网页归档服务（[`web.archive.org`](https://web.archive.org/)） | 闭源专用代理（AMP 需特定域名映射或签名，DuckDuckGo `external-content.duckduckgo.com` 仅供自身搜索结果页使用） |
-| **请求格式** | `https://i0.wp.com/<host><escapedPath>?ssl=1` | `https://wsrv.nl/?url=<url-encoded>&n=-1` | `https://web.archive.org/web/0id_/<cleanOriginURL>` | 不适用 |
+| **请求格式** | `https://i0.wp.com/<host><escapedPath>?ssl=1` | `https://wsrv.nl/?url=<url-encoded>&n=-1&q=100` | `https://web.archive.org/web/0id_/<cleanOriginURL>` | 不适用 |
 | **缓存留存特性** | 边缘缓存长期保留（官方文档说明不主动按短 TTL 清空，除非源文件名变更）；源站刚删图时命中率高 | 依赖 Cloudflare 全球边缘缓存；曾在社区网页/阅读器中加载过的热图命中率高，未缓存时回源失败返回 JSON 404 | 历史归档快照永久保存；即使源站数月或数年前已删图，只要曾被归档即可取回原始字节 | 服务条款或防盗链限制不适合作为通用回退 |
-| **查询参数与动图支持** | 顶层查询串会被 Photon 解释为缩放指令，因此**仅适用于无查询串的 HTTPS 静态地址**（如 `wx1.sinaimg.cn/large/*.jpg`、`i0.hdslb.com/bfs/album/*.png`）；单图上限约 `50 MiB`；支持 JPG/PNG/GIF/WebP | `url` 参数整体百分号编码，**完整支持带公开格式参数的地址**（如 `pbs.twimg.com/media/<id>?format=jpg&name=orig`）；必须传 `n=-1` 保留多帧 GIF/WebP 全部帧 | 完整保留原始 URL；时间戳 `0` 选取**最早一次抓取快照**（避免取到删图后才抓取的占位图），修饰符 `id_` 禁用 HTML 工具栏改写、原样返回二进制响应（常经 `302` 跳转至 `/web/<14位时间戳>id_/<url>`） | 不适用 |
+| **查询参数与动图支持** | 顶层查询串会被 Photon 解释为缩放指令且可能剥离动图帧，因此**仅适用于无查询串的非 GIF 静态地址**（如 `wx1.sinaimg.cn/large/*.jpg`、`i0.hdslb.com/bfs/album/*.png`，动图/GIF 槽位显式跳过）；单图上限约 `50 MiB` | `url` 参数整体百分号编码，**完整支持带公开格式参数的地址**（如 `pbs.twimg.com/media/<id>?format=jpg&name=orig`）；传 `n=-1` 保留多帧 GIF/WebP 全部帧，并附加 `q=100` 尽量降低重编码损失 | 完整保留原始 URL；时间戳 `0` 选取**最早一次抓取快照**（避免取到删图后才抓取的占位图），修饰符 `id_` 禁用 HTML 工具栏改写、原样返回未重编码二进制响应（常经 `302` 跳转至 `/web/<14位时间戳>id_/<url>`） | 不适用 |
 | **未命中/错误响应** | HTTP `400`/`404`/`502`/`504` 纯文本错误体 | HTTP `404`（或 `400`/`502`）+ `application/json`（`{"status":"error","code":404,...}`） | 未收录时返回 HTTP `404` HTML 页 | 不适用 |
-| **结论** | **采用（顺位 1，仅无查询串地址）** | **采用（顺位 2，含 `?format=&name=orig` 地址与多帧动图）** | **采用（顺位 3，历史快照兜底，允许 `archive.org` 域内最多 3 跳 `302`）** | **排除** |
+| **结论** | **采用（顺位 3，仅无查询串非 GIF 静态图）** | **采用（顺位 2，含 `?format=&name=orig`、多帧动图与 `q=100`）** | **采用（顺位 1，无损原始字节优先，允许 `archive.org` 域内最多 3 跳 `302`）** | **排除** |
 
 ---
 

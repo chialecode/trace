@@ -1037,7 +1037,7 @@ func (m *Manager) executeXPostTask(
 		}
 		prefix := fmt.Sprintf("images/%02d", pageIdx)
 		cleanPageMediaID := library.SanitizeMediaToken(page.MediaID)
-		reusableLP, canReuseLocal := findReusableLocalPage(previous, page, pageIdx, isConflict)
+		reusableLP, canReuseLocal := findReusableLocalPage(previous, plan, page, pageIdx, isConflict)
 		if forceOverwrite {
 			canReuseLocal = false
 		}
@@ -1274,11 +1274,13 @@ func (m *Manager) executeXPostTask(
 
 			var vidMedia *library.MediaFile
 			var vErr error
-			pageUpgradesLocal := reusableLP.VideoInfo == nil ||
-				(page.Width*page.Height > reusableLP.VideoInfo.Width*reusableLP.VideoInfo.Height) ||
-				(page.Bitrate > reusableLP.VideoInfo.Bitrate && reusableLP.VideoInfo.Bitrate > 0)
+			reusedLocalVideo := false
+			pageUpgradesLocal := reusableLP.VideoInfo == nil || notePageVideoNeedsUpgrade(reusableLP.VideoInfo, page)
 			if hasProtectedLocal && !isConflict && canReuseLocal && reusableLP.Video != "" && !pageUpgradesLocal {
 				vidMedia, _ = copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir)
+				if vidMedia != nil {
+					reusedLocalVideo = true
+				}
 			}
 			if vidMedia == nil {
 				refreshPageVideo := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
@@ -1292,6 +1294,7 @@ func (m *Manager) executeXPostTask(
 				if vErr != nil && hasProtectedLocal && canReuseLocal && reusableLP.Video != "" && ctx.Err() == nil && !isStorageError(vErr) {
 					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
 						vidMedia, vErr = copied, nil
+						reusedLocalVideo = true
 					}
 				}
 			}
@@ -1317,16 +1320,31 @@ func (m *Manager) executeXPostTask(
 				if vidMedia.Height > 0 {
 					rec.Height = vidMedia.Height
 				}
-				rec.VideoInfo = &library.DouyinVideoInfo{
-					MediaID:     cleanPageMediaID,
-					File:        vidMedia.Path,
-					Gear:        page.Gear,
-					QualityName: page.QualityName,
-					Codec:       page.Codec,
-					Width:       rec.Width,
-					Height:      rec.Height,
-					FPS:         page.FPS,
-					Bitrate:     page.Bitrate,
+				if reusedLocalVideo && reusableLP.VideoInfo != nil {
+					cp := *reusableLP.VideoInfo
+					cp.File = vidMedia.Path
+					if cleanPageMediaID != "" {
+						cp.MediaID = cleanPageMediaID
+					}
+					if cp.Width > 0 {
+						rec.Width = cp.Width
+					}
+					if cp.Height > 0 {
+						rec.Height = cp.Height
+					}
+					rec.VideoInfo = &cp
+				} else {
+					rec.VideoInfo = &library.DouyinVideoInfo{
+						MediaID:     cleanPageMediaID,
+						File:        vidMedia.Path,
+						Gear:        page.Gear,
+						QualityName: page.QualityName,
+						Codec:       page.Codec,
+						Width:       rec.Width,
+						Height:      rec.Height,
+						FPS:         page.FPS,
+						Bitrate:     page.Bitrate,
+					}
 				}
 				mediaFiles = append(mediaFiles, *vidMedia)
 			}

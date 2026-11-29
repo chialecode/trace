@@ -759,19 +759,59 @@ func normalizeQuickTimeMoov(moov *mp4.MoovBox) {
 
 func buildISOBMFFFtyp(moov *mp4.MoovBox) *mp4.FtypBox {
 	codecBrand := "avc1"
+	extraBrands := make([]string, 0, 2)
+	addExtra := func(brand string) {
+		for _, existing := range extraBrands {
+			if existing == brand {
+				return
+			}
+		}
+		extraBrands = append(extraBrands, brand)
+	}
 	if moov != nil {
 		for _, trak := range moov.Traks {
 			if trak == nil || trak.Mdia == nil || trak.Mdia.Minf == nil || trak.Mdia.Minf.Stbl == nil || trak.Mdia.Minf.Stbl.Stsd == nil {
 				continue
 			}
 			for _, ch := range trak.Mdia.Minf.Stbl.Stsd.Children {
-				if ch.Type() == "hvc1" || ch.Type() == "hev1" {
-					codecBrand = "hvc1"
+				switch ch.Type() {
+				case "hvc1", "hev1":
+					if codecBrand != "dvh1" && codecBrand != "dvhe" {
+						codecBrand = "hvc1"
+					} else {
+						addExtra("hvc1")
+					}
+				case "av01":
+					codecBrand = "av01"
+				case "dvh1":
+					codecBrand = "dvh1"
+					addExtra("dby1")
+					addExtra("hvc1")
+				case "dvhe":
+					codecBrand = "dvhe"
+					addExtra("dby1")
+					addExtra("hvc1")
 				}
 			}
 		}
 	}
-	return mp4.NewFtyp("mp42", 0, []string{"mp42", "isom", codecBrand, "mp41"})
+	brands := make([]string, 0, 4+len(extraBrands))
+	appendUnique := func(b string) {
+		for _, existing := range brands {
+			if existing == b {
+				return
+			}
+		}
+		brands = append(brands, b)
+	}
+	appendUnique("mp42")
+	appendUnique("isom")
+	appendUnique(codecBrand)
+	for _, b := range extraBrands {
+		appendUnique(b)
+	}
+	appendUnique("mp41")
+	return mp4.NewFtyp("mp42", 0, brands)
 }
 
 // repackageProgressiveOnDisk rewrites a validated progressive MP4/QuickTime file into a

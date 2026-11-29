@@ -1005,6 +1005,7 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 		return dec
 	}
 
+	needSupersetEnrichment := false
 	if hasValidLocalCache(meta) {
 		if remoteKind != meta.Kind {
 			remoteLabel := "视频作品"
@@ -1026,23 +1027,27 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 				return makeConflict(ConflictReasonText, "源站作品文案已修改")
 			}
 		} else {
-			if len(meta.NotePages) > 0 && len(detail.Pages) != len(meta.NotePages) {
-				return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站图文页数变更为 %d 页", len(detail.Pages)))
-			}
-			for i := 0; i < len(meta.NotePages) && i < len(detail.Pages); i++ {
-				localKind := normalizeStoredNotePageKind(meta.NotePages[i].Kind, meta.NotePages[i].GIF)
-				remotePageKind := normalizeStoredNotePageKind(detail.Pages[i].Kind, false)
-				remotePageID := douyinPageMediaID(detail.Pages[i])
-				if meta.NotePages[i].MediaID != "" && remotePageID != "" && meta.NotePages[i].MediaID != remotePageID {
-					return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 页媒体内容已替换", i+1))
+			if isSafeDouyinSupersetEnrichment(meta, detail) {
+				needSupersetEnrichment = true
+			} else {
+				if len(meta.NotePages) > 0 && len(detail.Pages) != len(meta.NotePages) {
+					return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站图文页数变更为 %d 页", len(detail.Pages)))
 				}
-				if localKind != remotePageKind && localKind != "unknown" && remotePageKind != "unknown" {
-					// Static image gaining LivePhoto motion clip on same URI is safe enrichment;
-					// LivePhoto losing motion clip is degradation; video <-> image/motion is conflict.
-					if (localKind == "image" && remotePageKind == "motion") || (localKind == "motion" && remotePageKind == "image") {
-						continue
+				for i := 0; i < len(meta.NotePages) && i < len(detail.Pages); i++ {
+					localKind := normalizeStoredNotePageKind(meta.NotePages[i].Kind, meta.NotePages[i].GIF)
+					remotePageKind := normalizeStoredNotePageKind(detail.Pages[i].Kind, false)
+					remotePageID := douyinPageMediaID(detail.Pages[i])
+					if meta.NotePages[i].MediaID != "" && remotePageID != "" && meta.NotePages[i].MediaID != remotePageID {
+						return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 页媒体内容已替换", i+1))
 					}
-					return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 页媒体类型变更为 %s", i+1, remotePageKind))
+					if localKind != remotePageKind && localKind != "unknown" && remotePageKind != "unknown" {
+						// Static image gaining LivePhoto motion clip on same URI is safe enrichment;
+						// LivePhoto losing motion clip is degradation; video <-> image/motion is conflict.
+						if (localKind == "image" && remotePageKind == "motion") || (localKind == "motion" && remotePageKind == "image") {
+							continue
+						}
+						return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 页媒体类型变更为 %s", i+1, remotePageKind))
+					}
 				}
 			}
 			if substantiveTextChanged(meta.Desc, detail.Desc) {
@@ -1070,7 +1075,7 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 				return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
 			}
 		}
-	} else {
+	} else if !needSupersetEnrichment {
 		for i := 0; i < len(meta.NotePages) && i < len(detail.Pages); i++ {
 			if meta.NotePages[i].Motion != "" && detail.Pages[i].Kind == douyin.NotePageImage {
 				return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
@@ -1079,6 +1084,9 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 	}
 
 	// (b) Safe non-destructive upgrade / enrichment / completion.
+	if needSupersetEnrichment {
+		return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+	}
 	if library.NeedsCompletion(meta) {
 		if !allMissingAreDouyinPermanent(meta.Missing, detail) {
 			return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
@@ -1381,34 +1389,39 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 	localPages := len(meta.NotePages)
 	mediaAbbreviated := post.MediaIncomplete || post.OriginIncomplete || (post.Retweeted != nil && post.Retweeted.MediaIncomplete)
 	removeWM := b.weiboRemoveWatermarkEnabled()
+	needSupersetEnrichment := false
 
 	if hasValidLocalCache(meta) {
 		if !mediaAbbreviated {
-			if remoteSingleVid != localSingleVid {
-				return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站媒体结构已变更（图片 %d 项，单视频 %v）", len(images), remoteSingleVid))
-			}
-			if len(images) != localPages {
-				return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站媒体数量变更为 %d 项", len(images)))
-			}
-			if remoteSingleVid {
-				remoteOID := library.SanitizeMediaToken(singleVideo.ObjectID)
-				localOID := metaVideoMediaID(meta)
-				if localOID != "" && remoteOID != "" && localOID != remoteOID {
-					return makeConflict(ConflictReasonMedia, "源站微博视频对象已替换")
+			if isSafeWeiboSupersetEnrichment(meta, post, images, singleVideo, remoteSingleVid) {
+				needSupersetEnrichment = true
+			} else {
+				if remoteSingleVid != localSingleVid {
+					return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站媒体结构已变更（图片 %d 项，单视频 %v）", len(images), remoteSingleVid))
 				}
-				if meta.Duration > 0 && singleVideo.DurationSec > 0 && durationDiffExceeds(meta.Duration, singleVideo.DurationSec) {
-					return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站微博视频时长变更为 %d 秒", singleVideo.DurationSec))
+				if len(images) != localPages {
+					return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站媒体数量变更为 %d 项", len(images)))
 				}
-			}
-			for i := 0; i < localPages && i < len(images); i++ {
-				remoteID := weiboImageMediaID(images[i])
-				if meta.NotePages[i].MediaID != "" && remoteID != "" && meta.NotePages[i].MediaID != remoteID {
-					return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 项微博媒体已替换", i+1))
+				if remoteSingleVid {
+					remoteOID := library.SanitizeMediaToken(singleVideo.ObjectID)
+					localOID := metaVideoMediaID(meta)
+					if localOID != "" && remoteOID != "" && localOID != remoteOID {
+						return makeConflict(ConflictReasonMedia, "源站微博视频对象已替换")
+					}
+					if meta.Duration > 0 && singleVideo.DurationSec > 0 && durationDiffExceeds(meta.Duration, singleVideo.DurationSec) {
+						return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站微博视频时长变更为 %d 秒", singleVideo.DurationSec))
+					}
 				}
-				localIsVid := normalizeStoredNotePageKind(meta.NotePages[i].Kind, meta.NotePages[i].GIF) == "video"
-				remoteIsVid := images[i].Kind == weibo.MediaKindVideo
-				if localIsVid != remoteIsVid {
-					return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 项微博媒体类型已变更", i+1))
+				for i := 0; i < localPages && i < len(images); i++ {
+					remoteID := weiboImageMediaID(images[i])
+					if meta.NotePages[i].MediaID != "" && remoteID != "" && meta.NotePages[i].MediaID != remoteID {
+						return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 项微博媒体已替换", i+1))
+					}
+					localIsVid := normalizeStoredNotePageKind(meta.NotePages[i].Kind, meta.NotePages[i].GIF) == "video"
+					remoteIsVid := images[i].Kind == weibo.MediaKindVideo
+					if localIsVid != remoteIsVid {
+						return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 项微博媒体类型已变更", i+1))
+					}
 				}
 			}
 		}
@@ -1491,6 +1504,9 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 	}
 
 	// (b) Safe upgrade / completion.
+	if needSupersetEnrichment {
+		return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+	}
 	if library.NeedsCompletion(meta) {
 		// Avoid re-downloading when every missing item is a permanently unavailable Sina placeholder GIF and media IDs are unchanged.
 		if !allMissingAreWeiboUnavailable(meta.Missing) {
@@ -1796,13 +1812,13 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 		return dec
 	}
 
-	// DEC-093 / DEC-096: Detect older X article posts stored only as a degraded
-	// CardKindArticle stub (no ItemArticle) so they upgrade via TweetDetail
-	// without tripping false text/media conflicts.
+	// DEC-093 / DEC-096: Detect older X article posts (direct, retweeted, or
+	// quoted) stored only as a degraded CardKindArticle stub (no ItemArticle)
+	// so they upgrade via TweetDetail without tripping false text/media conflicts.
 	localDegradedArticle := meta.Article == nil &&
-		((post.Card != nil && post.Card.Kind == x.CardKindArticle) ||
+		(xPostHasArticleSignal(&post, 0) ||
 			(meta.Card != nil && strings.EqualFold(strings.TrimSpace(meta.Card.Kind), "article")) ||
-			(post.Article != nil && post.Article.HasFullContent()))
+			metaOriginHasArticleCard(meta.Origin, 0))
 	if localDegradedArticle && meta.CacheStandardVersion < library.XCacheStandardVersion {
 		return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 	}
@@ -1831,6 +1847,7 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 	remoteSingleVid := (singleVideo != nil || (len(mediaItems) == 1 && mediaItems[0].Kind == x.MediaKindVideo && !mediaItems[0].GIF)) && !unstitchedThreadOnList
 	localSingleVid := (meta.DouyinVideo != nil || hasMissingItem(meta.Missing, "video.mp4")) && len(meta.NotePages) == 0
 	needNoteTweetUpgrade := false
+	needSupersetEnrichment := false
 
 	if hasValidLocalCache(meta) {
 		// Check X edit revision history (edit_tweet_ids).
@@ -1846,36 +1863,40 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 			}
 		}
 
-		if !unstitchedThreadOnList && remoteSingleVid != localSingleVid {
-			return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站帖子媒体结构已变更（当前 %d 项媒体）", len(mediaItems)))
-		}
-		if remoteSingleVid && singleVideo != nil {
-			remoteKey := library.SanitizeMediaToken(singleVideo.MediaKey)
-			localKey := metaVideoMediaID(meta)
-			if localKey != "" && remoteKey != "" && localKey != remoteKey {
-				return makeConflict(ConflictReasonMedia, "源站帖子视频已替换")
+		if !unstitchedThreadOnList && isSafeXSupersetEnrichment(meta, localComparePages, localSingleVid, mediaItems, singleVideo, remoteSingleVid) {
+			needSupersetEnrichment = true
+		} else {
+			if !unstitchedThreadOnList && remoteSingleVid != localSingleVid {
+				return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站帖子媒体结构已变更（当前 %d 项媒体）", len(mediaItems)))
 			}
-			if meta.Duration > 0 && singleVideo.DurationSec > 0 && durationDiffExceeds(meta.Duration, singleVideo.DurationSec) {
-				return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站帖子视频时长变更为 %d 秒", singleVideo.DurationSec))
-			}
-		} else if !remoteSingleVid {
-			if len(mediaItems) != len(localComparePages) {
-				return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站帖子媒体数量变更为 %d 项", len(mediaItems)))
-			}
-			for i := 0; i < len(localComparePages) && i < len(mediaItems); i++ {
-				remoteKey := library.SanitizeMediaToken(mediaItems[i].MediaKey)
-				if localComparePages[i].MediaID != "" && remoteKey != "" && localComparePages[i].MediaID != remoteKey {
-					return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 项帖子媒体已替换", i+1))
+			if remoteSingleVid && singleVideo != nil {
+				remoteKey := library.SanitizeMediaToken(singleVideo.MediaKey)
+				localKey := metaVideoMediaID(meta)
+				if localKey != "" && remoteKey != "" && localKey != remoteKey {
+					return makeConflict(ConflictReasonMedia, "源站帖子视频已替换")
 				}
-				localKind := normalizeStoredNotePageKind(localComparePages[i].Kind, localComparePages[i].GIF)
-				remoteKind := "image"
-				if mediaItems[i].GIF || mediaItems[i].Kind == x.MediaKindGIF {
-					remoteKind = "gif"
-				} else if mediaItems[i].Kind == x.MediaKindVideo {
-					remoteKind = "video"
+				if meta.Duration > 0 && singleVideo.DurationSec > 0 && durationDiffExceeds(meta.Duration, singleVideo.DurationSec) {
+					return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站帖子视频时长变更为 %d 秒", singleVideo.DurationSec))
 				}
-				if localKind != remoteKind {
-					return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 项帖子媒体类型变更为 %s", i+1, remoteKind))
+			} else if !remoteSingleVid {
+				if len(mediaItems) != len(localComparePages) {
+					return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站帖子媒体数量变更为 %d 项", len(mediaItems)))
+				}
+				for i := 0; i < len(localComparePages) && i < len(mediaItems); i++ {
+					remoteKey := library.SanitizeMediaToken(mediaItems[i].MediaKey)
+					if localComparePages[i].MediaID != "" && remoteKey != "" && localComparePages[i].MediaID != remoteKey {
+						return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 项帖子媒体已替换", i+1))
+					}
+					localKind := normalizeStoredNotePageKind(localComparePages[i].Kind, localComparePages[i].GIF)
+					remoteKind := "image"
+					if mediaItems[i].GIF || mediaItems[i].Kind == x.MediaKindGIF {
+						remoteKind = "gif"
+					} else if mediaItems[i].Kind == x.MediaKindVideo {
+						remoteKind = "video"
+					}
+					if localKind != remoteKind {
+						return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 项帖子媒体类型变更为 %s", i+1, remoteKind))
+					}
 				}
 			}
 		}
@@ -1923,7 +1944,7 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 	}
 
 	// (b) Safe upgrade / completion.
-	if needNoteTweetUpgrade {
+	if needSupersetEnrichment || needNoteTweetUpgrade {
 		return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 	}
 	if library.NeedsCompletion(meta) {
@@ -2324,20 +2345,25 @@ func (b *Backend) inspectBilibiliCachedDynamicDeferred(d bilibili.DynamicItem, m
 			}
 		}
 
-		if len(effImgs) != len(localImgs) {
-			return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站动态图片数量变更为 %d 张", len(effImgs)))
-		}
-		for i := range localImgs {
-			if localImgs[i].Source != "" {
-				lp := urlCleanPath(localImgs[i].Source)
-				rp := urlCleanPath(effImgs[i].URL)
-				if lp != "" && rp != "" && lp != rp {
-					return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站动态第 %02d 张图片已替换", i+1))
+		needSupersetEnrichment := false
+		if isSafeBilibiliDynamicSupersetEnrichmentService(meta, localImgs, effImgs, remoteBVIDs) {
+			needSupersetEnrichment = true
+		} else {
+			if len(effImgs) != len(localImgs) {
+				return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站动态图片数量变更为 %d 张", len(effImgs)))
+			}
+			for i := range localImgs {
+				if localImgs[i].Source != "" {
+					lp := urlCleanPath(localImgs[i].Source)
+					rp := urlCleanPath(effImgs[i].URL)
+					if lp != "" && rp != "" && lp != rp {
+						return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站动态第 %02d 张图片已替换", i+1))
+					}
 				}
 			}
-		}
-		if !slices.Equal(meta.Videos, remoteBVIDs) && (len(meta.Videos) > 0 || len(remoteBVIDs) > 0) {
-			return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站动态关联视频变更为 %d 个", len(remoteBVIDs)))
+			if !slices.Equal(meta.Videos, remoteBVIDs) && (len(meta.Videos) > 0 || len(remoteBVIDs) > 0) {
+				return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站动态关联视频变更为 %d 个", len(remoteBVIDs)))
+			}
 		}
 		if substantiveTextChanged(meta.Title, d.Title) || substantiveTextChanged(meta.Text, d.Text) {
 			return makeConflict(ConflictReasonText, "源站动态标题或正文已修改")
@@ -2348,6 +2374,9 @@ func (b *Backend) inspectBilibiliCachedDynamicDeferred(d bilibili.DynamicItem, m
 			appendPostInspect(func() {
 				b.reconcileLiveLegacyTextConflict(itemKeyCopy, remoteLinks)
 			})
+		}
+		if needSupersetEnrichment {
+			return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 		}
 
 		// (b) Missing orig.json snapshot on forward dynamic (DEC-096).
@@ -2592,12 +2621,270 @@ func urlCleanPath(rawURL string) string {
 		return ""
 	}
 	if u, err := url.Parse(trimmed); err == nil && u.Path != "" {
+		if at := strings.IndexByte(u.Path, '@'); at >= 0 {
+			return u.Path[:at]
+		}
 		return u.Path
 	}
 	if idx := strings.IndexAny(trimmed, "?#"); idx >= 0 {
 		trimmed = trimmed[:idx]
 	}
+	if at := strings.IndexByte(trimmed, '@'); at >= 0 {
+		trimmed = trimmed[:at]
+	}
 	return trimmed
+}
+
+func xPostHasArticleSignal(p *x.Post, depth int) bool {
+	if p == nil || depth > 3 {
+		return false
+	}
+	if (p.Card != nil && p.Card.Kind == x.CardKindArticle) ||
+		(p.Article != nil && p.Article.HasFullContent()) {
+		return true
+	}
+	return xPostHasArticleSignal(p.Retweeted, depth+1) || xPostHasArticleSignal(p.Quoted, depth+1)
+}
+
+func metaOriginHasArticleCard(orig *library.ItemOrigin, depth int) bool {
+	if orig == nil || depth > 4 {
+		return false
+	}
+	if orig.Card != nil && strings.EqualFold(strings.TrimSpace(orig.Card.Kind), "article") {
+		return true
+	}
+	return metaOriginHasArticleCard(orig.Origin, depth+1)
+}
+
+func isSafeDouyinSupersetEnrichment(meta library.ItemMetadata, detail douyin.WorkDetail) bool {
+	if meta.CacheStandardVersion >= library.DouyinCacheStandardVersion {
+		return false
+	}
+	if len(meta.NotePages) == 0 {
+		return !hasValidLocalMedia(meta) && len(detail.Pages) > 0
+	}
+	if len(detail.Pages) <= len(meta.NotePages) {
+		return false
+	}
+	rIdx := 0
+	for i, lp := range meta.NotePages {
+		lID := library.SanitizeMediaToken(lp.MediaID)
+		if lID == "" && i < len(meta.AssetIDs) {
+			lID = library.SanitizeMediaToken(meta.AssetIDs[i])
+		}
+		localKind := normalizeStoredNotePageKind(lp.Kind, lp.GIF)
+		matched := false
+		for rIdx < len(detail.Pages) {
+			dp := detail.Pages[rIdx]
+			rIdx++
+			remoteKind := normalizeStoredNotePageKind(dp.Kind, false)
+			kindOK := localKind == remoteKind || localKind == "unknown" || remoteKind == "unknown" ||
+				(localKind == "image" && remoteKind == "motion")
+			if !kindOK {
+				continue
+			}
+			rID := douyinPageMediaID(dp)
+			if lID != "" && rID != "" {
+				if lID == rID {
+					matched = true
+					break
+				}
+				continue
+			}
+			if localKind == "video" && lp.Duration > 0 && dp.VideoStream != nil && dp.VideoStream.DurationSec > 0 && !durationDiffExceeds(lp.Duration, dp.VideoStream.DurationSec) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeWeiboSupersetEnrichment(meta library.ItemMetadata, post weibo.Post, images []weibo.ImageAsset, singleVideo *weibo.VideoAsset, remoteSingleVid bool) bool {
+	if meta.CacheStandardVersion >= library.WeiboCacheStandardVersion {
+		return false
+	}
+	if post.EditCount > 0 && post.EditCount > meta.EditCount {
+		return false
+	}
+	localSingleVid := meta.DouyinVideo != nil && len(meta.NotePages) == 0
+	if !localSingleVid && len(meta.NotePages) == 0 && !hasValidLocalMedia(meta) {
+		return remoteSingleVid || len(images) > 0
+	}
+	if localSingleVid && !remoteSingleVid && len(images) > 1 {
+		localOID := metaVideoMediaID(meta)
+		for _, img := range images {
+			if img.Kind != weibo.MediaKindVideo {
+				continue
+			}
+			remoteID := weiboImageMediaID(img)
+			if localOID != "" && remoteID != "" {
+				if localOID == remoteID {
+					return true
+				}
+				continue
+			}
+			if meta.Duration > 0 && img.VideoStream != nil && img.VideoStream.DurationSec > 0 && !durationDiffExceeds(meta.Duration, img.VideoStream.DurationSec) {
+				return true
+			}
+		}
+		return false
+	}
+	if localSingleVid || remoteSingleVid || len(meta.NotePages) == 0 || len(images) <= len(meta.NotePages) {
+		return false
+	}
+	rIdx := 0
+	for i, lp := range meta.NotePages {
+		lID := library.SanitizeMediaToken(lp.MediaID)
+		if lID == "" && i < len(meta.AssetIDs) {
+			lID = library.SanitizeMediaToken(meta.AssetIDs[i])
+		}
+		localIsVid := normalizeStoredNotePageKind(lp.Kind, lp.GIF) == "video"
+		matched := false
+		for rIdx < len(images) {
+			img := images[rIdx]
+			rIdx++
+			remoteIsVid := img.Kind == weibo.MediaKindVideo
+			if localIsVid != remoteIsVid {
+				continue
+			}
+			rID := weiboImageMediaID(img)
+			if lID != "" && rID != "" {
+				if lID == rID {
+					matched = true
+					break
+				}
+				continue
+			}
+			if localIsVid && lp.Duration > 0 && img.VideoStream != nil && img.VideoStream.DurationSec > 0 && !durationDiffExceeds(lp.Duration, img.VideoStream.DurationSec) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeXSupersetEnrichment(meta library.ItemMetadata, localComparePages []library.NotePageRecord, localSingleVid bool, mediaItems []x.MediaItem, singleVideo *x.MediaItem, remoteSingleVid bool) bool {
+	if meta.CacheStandardVersion >= library.XCacheStandardVersion {
+		return false
+	}
+	if !localSingleVid && len(localComparePages) == 0 && !hasValidLocalMedia(meta) {
+		return remoteSingleVid || len(mediaItems) > 0
+	}
+	if localSingleVid && !remoteSingleVid && len(mediaItems) > 1 {
+		localKey := metaVideoMediaID(meta)
+		for _, rm := range mediaItems {
+			if rm.Kind != x.MediaKindVideo || rm.GIF {
+				continue
+			}
+			remoteKey := library.SanitizeMediaToken(rm.MediaKey)
+			if localKey != "" && remoteKey != "" {
+				if localKey == remoteKey {
+					return true
+				}
+				continue
+			}
+			if meta.Duration > 0 && rm.DurationSec > 0 && !durationDiffExceeds(meta.Duration, rm.DurationSec) {
+				return true
+			}
+		}
+		return false
+	}
+	if localSingleVid || remoteSingleVid || len(localComparePages) == 0 || len(mediaItems) <= len(localComparePages) {
+		return false
+	}
+	rIdx := 0
+	for i, lp := range localComparePages {
+		lID := library.SanitizeMediaToken(lp.MediaID)
+		if lID == "" && i < len(meta.AssetIDs) {
+			lID = library.SanitizeMediaToken(meta.AssetIDs[i])
+		}
+		localKind := normalizeStoredNotePageKind(lp.Kind, lp.GIF)
+		matched := false
+		for rIdx < len(mediaItems) {
+			rm := mediaItems[rIdx]
+			rIdx++
+			remoteKind := "image"
+			if rm.GIF || rm.Kind == x.MediaKindGIF {
+				remoteKind = "gif"
+			} else if rm.Kind == x.MediaKindVideo {
+				remoteKind = "video"
+			}
+			if localKind != remoteKind {
+				continue
+			}
+			rID := library.SanitizeMediaToken(rm.MediaKey)
+			if lID != "" && rID != "" {
+				if lID == rID {
+					matched = true
+					break
+				}
+				continue
+			}
+			if localKind == "video" && lp.Duration > 0 && rm.DurationSec > 0 && !durationDiffExceeds(lp.Duration, rm.DurationSec) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeBilibiliDynamicSupersetEnrichmentService(meta library.ItemMetadata, localImgs []library.MediaFile, effImgs []bilibili.DynamicMedia, remoteBVIDs []string) bool {
+	if meta.CacheStandardVersion >= library.BilibiliDynamicStandardVersion {
+		return false
+	}
+	if len(effImgs) < len(localImgs) || len(remoteBVIDs) < len(meta.Videos) {
+		return false
+	}
+	if len(effImgs) == len(localImgs) && len(remoteBVIDs) == len(meta.Videos) {
+		return false
+	}
+	rIdx := 0
+	for _, li := range localImgs {
+		lp := urlCleanPath(li.Source)
+		if lp == "" {
+			return false
+		}
+		matched := false
+		for rIdx < len(effImgs) {
+			rp := urlCleanPath(effImgs[rIdx].URL)
+			rIdx++
+			if rp != "" && rp == lp {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	vIdx := 0
+	for _, lv := range meta.Videos {
+		matched := false
+		for vIdx < len(remoteBVIDs) {
+			rv := remoteBVIDs[vIdx]
+			vIdx++
+			if rv == lv {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
 }
 
 func strconvFormatPosInt64(v int64) string {
@@ -3093,7 +3380,7 @@ func (b *Backend) probeBilibiliCachedVideo(
 		videoDowngraded := bilibili.QualityRank(playPlan.Video.Quality) < bilibili.QualityRank(lp.Video.Quality)
 		audioDowngraded := playPlan.Audio != nil && lp.Audio.Quality > 0 && biliAudioPriority(playPlan.Audio.Quality) < biliAudioPriority(lp.Audio.Quality)
 
-		if (videoDowngraded && !audioBetter) || (audioDowngraded && !videoBetter) {
+		if videoDowngraded || audioDowngraded {
 			anyDowngraded = true
 			continue
 		}

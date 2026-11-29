@@ -655,10 +655,16 @@ func cleanDynamicURLPathForFingerprint(rawURL string) string {
 		return ""
 	}
 	if u, err := url.Parse(trimmed); err == nil && u.Path != "" {
+		if at := strings.IndexByte(u.Path, '@'); at >= 0 {
+			return u.Path[:at]
+		}
 		return u.Path
 	}
 	if idx := strings.IndexAny(trimmed, "?#"); idx >= 0 {
 		trimmed = trimmed[:idx]
+	}
+	if at := strings.IndexByte(trimmed, '@'); at >= 0 {
+		trimmed = trimmed[:at]
 	}
 	return trimmed
 }
