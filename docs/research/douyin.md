@@ -335,14 +335,20 @@ TRACE 登录确认判定式（缺一不可；精确未登录错误码在 [ACT-01
 | 字段路径 | 含义与无水印/格式规则 |
 | --- | --- |
 | `images[i].uri` | 图床资源唯一键 |
-| `images[i].width` / `images[i].height` | 单张图片像素宽高 |
-| **`images[i].url_list[]`** 与无水印备选字段（`watermark_free_download_url_list`、`origin_image`、`bitrate_images`、`display_image`） | **无水印原图 CDN 镜像列表**（通常给出 2～4 个 `*.douyinpic.com` / `*.byteimg.com` 地址）。数组元素常混有不同编码后缀与 ImageX 模板（如 `~tplv-dy-aweme-images:q75.webp` 与 `~tplv-dy-aweme-images-ds-rs-v1:1440:2614:q80.jpeg`、`~noop.jpeg`、`:0:0`、`.heic`）：TRACE 按像素面积优先，并在同尺寸内按 **`.jpeg`/`.jpg`/`.png` > `.webp`/`.avif`/`.image` > `.heic`** 以及模板质量（`noop`/`:0:0`/无损 > 更高 `qNN` > 更大 `:W:H` 上限，跳过小尺寸缩略图模板）排序，下载落盘仍以文件魔数决定最终扩展名 |
+| `images[i].width` / `images[i].height` | 单张图片 API 声明宽高（**注意实况图虚报陷阱**：`实测（DEC-077 有界只读探针，2026-11-30）` 证实部分 `live_photo_type == 1` 实况图在 `images[i].width/height` 返回预览/视频尺寸如 `1080×1920`，而 CDN 实际下发的 `.webp` 与 `.jpeg` 静图均为 `2160×3840`；因此命中格式/模板升级候选时不得仅因 API 声明像素小于本地磁盘像素就提前拒绝升级，而应放行下载并按落盘真实解码像素校验 `newPixels >= localPixels`，同时将真实解码宽高写入 `item.json`） |
+| **`images[i].url_list[]`** 与无水印备选字段（`watermark_free_download_url_list`、`origin_image`、`bitrate_images`、`display_image`） | **无水印原图 CDN 镜像列表**（通常给出 2～4 个 `*.douyinpic.com` / `*.byteimg.com` 地址）。数组元素常混有不同编码后缀与 ImageX 模板（如 `~tplv-dy-aweme-images:q75.webp` 与 `:q75.jpeg`、`~tplv-dy-aweme-images-ds-rs-v1:1440:2614:q80.jpeg`、`~noop.jpeg`、`:0:0`、`.heic`）：TRACE 按分辨率来源优先，并在 `CompareDouyinImageURLQuality` 中依次按 **非缩略图（无上限或 `>= 720px`）> 缩略图（`< 720px`）**、**无上限（`:0:0` 或无 `:W:H`）> 更大显式 `:W:H` 上限 > 更小显式 `:W:H` 上限**、同档/无上限下 **`.jpeg`/`.jpg`/`.png` > `.webp`/`.avif`/`.image` > `.heic`** 以及模板质量（原图/`~noop` > 更高显式 `qNN`（如 `q95 > q80`）> 隐式无 `qNN` 的 `:0:0` > `q75`）排序，下载落盘仍以文件魔数决定最终扩展名 |
 | `images[i].download_url_list[]` | **带抖音水印图地址**（URL 模板常含 `tplv-dy-water` 或 `watermark` 字样），TRACE 选流时**严格跳过不用** |
 | **`images[i].live_photo_type`** 与 **`images[i].clip_type`** | **实况照片（Live Photo）标识**：普通静态图无 `video`（或 `video: null`）；实况照片单页携带 `live_photo_type == 1`（常见伴随 `clip_type == 5`，其他循环模式可能有不同非零 `clip_type`），且同级带非空 `images[i].video` 对象（仅在 PC Web `aid=6383` 接口完整返回，移动端分享 HTML 常缺失该字段） |
 | **`images[i].video.play_addr.url_list[]`**（及 `images[i].video.bit_rate[]`） | **实况照片对应的无水印动态短片**（通常为 3～5 秒、带声音的 H.264/H.265 MP4 单文件，含 `width`、`height`、`duration`、`data_size`；若封装为 QuickTime `.mov` 经 `EnsureLivePhotoMP4Context` 无损改封装为 ISO BMFF `.mp4`）。若声明 `live_photo_type == 1` 但缺失 `video.play_addr.url_list`，应视为结构异常而非静默退化为静态图 |
 | `music.play_url.url_list[]`、`music.extra` 与 `music.is_original_sound` | 图集配乐/原声地址（可能为空——部分受版权保护曲目 `play_url` 下无 `url_list`）。注意：**判断是否为作者原声应读布尔值 `music.is_original_sound`（而非 `music.is_original`，后者表示音乐人发行曲目）**。`play_url.url_list` 为空时 TRACE 依次回退直链形式的 `play_url.uri`、`music.extra` 中的 `original_song_url`/`original_sound_url` 以及顶层 `video.play_addr`（图文上它装的就是配乐），并按 `.flac`/`.wav` > `.m4a`/`.aac` > `.ogg`/`.opus`/`.mp3` 排序，下载后仍按字节魔数校验音频格式；2026-11-21 实测确认部分空 `play_url` 图文的顶层 `video.play_addr` 指向字节静态域 `*.bytednsdoc.com`（返回有效 MP3 音频），已将 `bytednsdoc.com` 加入抖音媒体域名白名单，且配乐跳转与直播一样允许任意公网 HTTPS 443 域名（IP、本地主机名与 HTTP 仍拦截），失败原因写出具体错误分类与说明 |
 | **视频页（图文里混排的视频，`实测（ACT-010 V-04，2026-11-13）`）** | 抖音图文支持把静态图、实况照片、独立视频页与配乐混排在同一条 `images[]` 作品中：单页含非空 `images[i].video.play_addr`（或 `bit_rate[]`）且 `live_photo_type != 1` 时，按**视频页**解析（按 §6.5 同等规则选无水印单文件 MP4 流，以 `images[i].url_list` 作该页封面；实测混排样本在 `aweme/detail` 与无 Cookie CDN 拉取/容器校验中一次通过）。未知形态单页不报错，保底保存 `images[i].url_list` 图片并标记 `unknownKind` |
 | **外层 `aweme.video.play_addr`（必防陷阱！）** | 在图文作品上，顶层 `aweme.video.play_addr` 依然存在，但它里面装的是**背景音乐音频文件**（如 `.mp3` / 音频流），**绝不是视频画面**！解析器必须先判 `len(images) > 0` 走图文分支，绝不能先看 `video.play_addr != nil` 把图文误当成普通视频下载 |
+
+**高清静图与实况图画质实测结论**（`实测（DEC-077 有界只读探针，2026-11-30）`）：
+1. PC Web `aweme/detail`（`aid=6383`）当前在 `images[i]` 仅返回 `url_list`（含带签名 `:q75.webp` 与 `:q75.jpeg`，无 `origin_image` / `display_image` / `bitrate_images` / `watermark_free_download_url_list`）与 `download_url_list`（100% 携带 `tplv-dy-water-v2` 水印且与 `url_list` 同分辨率、同 IJG `Q=75`），验证了严格跳过 `download_url_list` 的必要性。
+2. 同分辨率下 `:q75.jpeg` 显著优于 `:q75.webp`：静态图样本实测 PSNR 高约 `+12.78 dB`、拉普拉斯锐度高约 `+39.5%`；`2160×3840` 实况静图样本中 `.jpeg` 拉普拉斯锐度较 `.webp` 高约 `+44.1%`。
+3. 实况图（`live_photo_type == 1`、`clip_type == 5`）的 `images[i].width/height` 仅反映预览/视频尺寸（如 `1080×1920`），实际 CDN 下发的 `.webp` 与 `.jpeg` 静图均可解码为完整 `2160×3840`。
+4. 未登录移动端 H5 `/share/note/<id>/` 未在页面路由数据中内嵌目标图文的 `images[]`，未登录移动端信息流 `amemv.com/aweme/v1/feed/?aid=1128` 亦不返回 `aweme_type == 68` 图文作品；且 CDN 链接签名（`x-signature`）覆盖模板与后缀不可改写，因此 PC Web `url_list` 中的 `:q75.jpeg` 即为当前 Web 端可获得的最高画质无水印静图。
 
 <a id="playurl"></a>
 ### 6.5 视频清晰度列表与选流规则（DEC-043）

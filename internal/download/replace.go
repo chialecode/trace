@@ -2888,6 +2888,17 @@ func copyLocalMediaToStageAs(localMeta library.ItemMetadata, srcRel, dstStem, ro
 	out.Path = dstRel
 	out.Bytes = n
 	out.SHA256 = sha
+	if localMeta.Site == string(site.Douyin) {
+		switch out.Role {
+		case "image", "cover", "image_nowm", "edit_image":
+			if srcFull, rErr := library.ResolveItemPath(localMeta.ItemDir, srcRel); rErr == nil {
+				if dw, dh, ok := DecodeImageDimensions(srcFull); ok {
+					out.Width = dw
+					out.Height = dh
+				}
+			}
+		}
+	}
 	return &out, nil
 }
 

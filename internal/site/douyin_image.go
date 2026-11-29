@@ -34,52 +34,33 @@ func DouyinImageFormatRank(rawURL string) int {
 }
 
 type douyinImageScore struct {
-	formatRank     int
-	isThumbCap     bool
-	isUncompressed bool
-	quality        int
-	uncappedRank   int // 2 = explicit :0:0, 1 = no explicit :W:H cap, 0 = explicit :W:H cap
-	capArea        int64
+	isThumbCap       bool
+	isUncapped       bool
+	capArea          int64
+	formatRank       int  // 0: .jpeg/.jpg/.png, 1: .webp/.avif/.image/unknown, 2: .heic/.heif
+	isLosslessNoop   bool // true for raw object URL without transform or explicit ~noop
+	effectiveQuality int  // explicit qNN -> NN*2 (e.g. q80=160, q75=150); implicit :0:0 without qNN -> 159; else 0
+	explicitZeroZero bool // tie-breaker: explicit :0:0 > implicit no-:W:H at identical cap/format/quality
 }
 
 // CompareDouyinImageURLQuality compares two Douyin image URLs. It returns +1 if
 // a is strictly higher quality than b, -1 if lower, and 0 on a tie:
 //
-//	format (.jpeg/.jpg/.png > .webp/.avif/.image > .heic)
-//	  > non-thumbnail cap (>= 720px or uncapped > small thumb cap)
-//	  > uncompressed / noop / :0:0 without lossy qNN
-//	  > higher explicit qNN / autoq-NN (e.g. q80 > q75)
-//	  > uncapped (:0:0 > no explicit :W:H > explicit :W:H)
-//	  > larger explicit :W:H cap area
+//  1. non-thumbnail cap (>= 720px or uncapped) > small thumbnail cap (< 720px)
+//  2. explicit resolution ceiling: uncapped (:0:0 or no :W:H cap) > larger explicit :W:H cap > smaller explicit :W:H cap
+//  3. format at equal/uncapped resolution: .jpeg/.jpg/.png > .webp/.avif/.image > .heic/.heif
+//  4. template quality: raw / ~noop > explicit qNN (higher qNN wins, e.g. q95 > q80) > implicit :0:0 without qNN > q75 > other no-qNN
 func CompareDouyinImageURLQuality(a, b string) int {
 	sa := scoreDouyinImageURL(a)
 	sb := scoreDouyinImageURL(b)
-	if sa.formatRank != sb.formatRank {
-		if sa.formatRank < sb.formatRank {
-			return 1
-		}
-		return -1
-	}
 	if sa.isThumbCap != sb.isThumbCap {
 		if !sa.isThumbCap {
 			return 1
 		}
 		return -1
 	}
-	if sa.isUncompressed != sb.isUncompressed {
-		if sa.isUncompressed {
-			return 1
-		}
-		return -1
-	}
-	if sa.quality != sb.quality {
-		if sa.quality > sb.quality {
-			return 1
-		}
-		return -1
-	}
-	if sa.uncappedRank != sb.uncappedRank {
-		if sa.uncappedRank > sb.uncappedRank {
+	if sa.isUncapped != sb.isUncapped {
+		if sa.isUncapped {
 			return 1
 		}
 		return -1
@@ -90,12 +71,36 @@ func CompareDouyinImageURLQuality(a, b string) int {
 		}
 		return -1
 	}
+	if sa.formatRank != sb.formatRank {
+		if sa.formatRank < sb.formatRank {
+			return 1
+		}
+		return -1
+	}
+	if sa.isLosslessNoop != sb.isLosslessNoop {
+		if sa.isLosslessNoop {
+			return 1
+		}
+		return -1
+	}
+	if sa.effectiveQuality != sb.effectiveQuality {
+		if sa.effectiveQuality > sb.effectiveQuality {
+			return 1
+		}
+		return -1
+	}
+	if sa.explicitZeroZero != sb.explicitZeroZero {
+		if sa.explicitZeroZero {
+			return 1
+		}
+		return -1
+	}
 	return 0
 }
 
 // DouyinImageSlotHasUpgrade reports whether a local Douyin image/cover file can
 // be upgraded to a better format (e.g. local .webp/.heic/.avif -> remote
-// .jpeg/.png) or a higher-quality ImageX template relative to localSource.
+// non-thumbnail .jpeg/.png) or a higher-quality ImageX template relative to localSource.
 func DouyinImageSlotHasUpgrade(localPath, localSource string, candidateURLs []string) bool {
 	best := ""
 	for _, raw := range candidateURLs {
@@ -110,16 +115,18 @@ func DouyinImageSlotHasUpgrade(localPath, localSource string, candidateURLs []st
 	if best == "" {
 		return false
 	}
+	bestScore := scoreDouyinImageURL(best)
 	localExt := strings.ToLower(path.Ext(strings.TrimSpace(localPath)))
-	bestRank := DouyinImageFormatRank(best)
-	switch localExt {
-	case ".webp", ".avif":
-		if bestRank == 0 {
-			return true
-		}
-	case ".heic", ".heif":
-		if bestRank <= 1 {
-			return true
+	if !bestScore.isThumbCap {
+		switch localExt {
+		case ".webp", ".avif":
+			if bestScore.formatRank == 0 {
+				return true
+			}
+		case ".heic", ".heif":
+			if bestScore.formatRank <= 1 {
+				return true
+			}
 		}
 	}
 	if src := strings.TrimSpace(localSource); src != "" {
@@ -146,23 +153,23 @@ func douyinImagePathLower(rawURL string) string {
 func scoreDouyinImageURL(rawURL string) douyinImageScore {
 	p := douyinImagePathLower(rawURL)
 	score := douyinImageScore{
-		formatRank:   DouyinImageFormatRank(rawURL),
-		uncappedRank: 1,
+		isUncapped: true,
+		formatRank: DouyinImageFormatRank(rawURL),
 	}
 	tilde := strings.IndexByte(p, '~')
 	if tilde < 0 {
 		// No ImageX transform template: raw object URL (check /WxH/ avatar segments).
 		capW, capH := extractPathDimCap(p)
 		if capW > 0 || capH > 0 {
-			score.uncappedRank = 0
+			score.isUncapped = false
 			score.capArea = dimCapArea(capW, capH)
 			if max(capW, capH) < 720 {
 				score.isThumbCap = true
 			}
 		}
 		if !score.isThumbCap {
-			score.isUncompressed = true
-			score.quality = 100
+			score.isLosslessNoop = true
+			score.effectiveQuality = 200
 		}
 		return score
 	}
@@ -199,22 +206,27 @@ func scoreDouyinImageURL(rawURL string) douyinImageScore {
 
 	switch {
 	case isZeroZero:
-		score.uncappedRank = 2
+		score.isUncapped = true
+		score.explicitZeroZero = true
 	case capW > 0 || capH > 0:
-		score.uncappedRank = 0
+		score.isUncapped = false
 		score.capArea = dimCapArea(capW, capH)
 		if max(capW, capH) < 720 {
 			score.isThumbCap = true
 		}
 	default:
-		score.uncappedRank = 1
+		score.isUncapped = true
 	}
 
-	if isNoop || (isZeroZero && quality == 0 && !hasResizeToken) {
-		score.isUncompressed = true
-		score.quality = 100
-	} else {
-		score.quality = quality
+	switch {
+	case isNoop && !score.isThumbCap:
+		score.isLosslessNoop = true
+		score.effectiveQuality = 200
+	case quality > 0:
+		score.effectiveQuality = quality * 2
+	case isZeroZero && !hasResizeToken:
+		// Implicit :0:0 without explicit qNN ranks above q75 (150) but below explicit q80+ (160+) and ~noop.
+		score.effectiveQuality = 159
 	}
 	return score
 }
