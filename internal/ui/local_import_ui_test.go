@@ -57,12 +57,56 @@ func writeUITestFile(t *testing.T, path string, data []byte) {
 	}
 }
 
-func waitLocalImportJobStatus(t *testing.T, app *App, jobID, want string) service.TransferJob {
+func bindTestUIQueue(app *App) (chan func(), func(), func()) {
+	queue := make(chan func(), 256)
+	app.BindEventLoop(func(fn func()) {
+		if fn == nil {
+			return
+		}
+		select {
+		case queue <- fn:
+		default:
+		}
+	})
+	drain := func() {
+		for {
+			select {
+			case fn := <-queue:
+				fn()
+			default:
+				return
+			}
+		}
+	}
+	waitIdle := func() {
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			drain()
+			app.bgRefreshMu.Lock()
+			busy := app.bgRefreshRunning || app.bgRefreshPending || app.bgRefreshApplyQueued
+			app.bgRefreshMu.Unlock()
+			if !busy {
+				drain()
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	return queue, drain, waitIdle
+}
+
+func waitLocalImportJobStatus(t *testing.T, app *App, drain func(), jobID, want string) service.TransferJob {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
+		if drain != nil {
+			drain()
+		}
 		app.refreshTransferJobs()
 		if job, ok := app.transferJob(jobID); ok && !job.Active() {
+			if drain != nil {
+				drain()
+			}
 			app.onLocalImportTransferUpdated(jobID)
 			if job.Status != want {
 				t.Fatalf("local import job %s: status=%q want %q, err=%q", jobID, job.Status, want, job.Error)
@@ -105,13 +149,18 @@ func TestLocalImportedItemUICompatibility(t *testing.T) {
 	writeUITestFile(t, filepath.Join(srcRoot, "纯本地测试UP", "2024-08-15 离线合成视频", "1 正片.mp4"), mp4Bytes)
 	writeUITestFile(t, filepath.Join(srcRoot, "真实UID作者", "2024-08-16 真实BV视频 BV1xx411c7mD", "1 正片.mp4"), mp4RealBV)
 
+	// Bind a buffered UI dispatch queue before starting async background jobs so
+	// all App event mutations execute strictly on the test goroutine (race-safe).
+	_, drainUI, waitIdle := bindTestUIQueue(app)
+	defer waitIdle()
+
 	scanJob, err := app.backend.StartLocalBilibiliScan(srcRoot, service.LocalBilibiliScanOptions{
 		AuthorUIDOverrides: map[string]string{"真实UID作者": "8888"},
 	})
 	if err != nil {
 		t.Fatalf("StartLocalBilibiliScan: %v", err)
 	}
-	waitLocalImportJobStatus(t, app, scanJob.ID, service.TransferReady)
+	waitLocalImportJobStatus(t, app, drainUI, scanJob.ID, service.TransferReady)
 	plan, ok := app.backend.LocalBilibiliScanPlan(scanJob.ID)
 	if !ok || len(plan.Candidates) != 2 {
 		t.Fatalf("unexpected scan plan: ok=%v len=%d", ok, len(plan.Candidates))
@@ -136,7 +185,8 @@ func TestLocalImportedItemUICompatibility(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("StartLocalBilibiliImport: %v", err)
 	}
-	waitLocalImportJobStatus(t, app, scanJob.ID, service.TransferDone)
+	waitLocalImportJobStatus(t, app, drainUI, scanJob.ID, service.TransferDone)
+	drainUI()
 
 	// 2. Desktop library filtering with bilibili:local_* must populate AuthorRefs & find ONLY the local_* item.
 	app.Navigate(RouteLibrary)
@@ -292,11 +342,13 @@ func TestLocalImportModalEndToEndAndPendingAutoCache(t *testing.T) {
 	if app.LocalImport.Path != srcRoot || !strings.Contains(app.LocalImport.Err, "picker mock error") {
 		t.Fatalf("picker error: path=%q err=%q", app.LocalImport.Path, app.LocalImport.Err)
 	}
-	// Stale generation discard: bind an async event loop, start picker, close & reopen modal before result returns.
-	posted := make(chan func(), 8)
+	// Stale generation discard: bind a buffered UI dispatch queue (and keep it bound
+	// for all subsequent async scan/import jobs so App mutations stay serialized on
+	// the test goroutine under -race), start picker, close & reopen modal before result returns.
+	uiQueue, drainUI, waitIdle := bindTestUIQueue(app)
+	defer waitIdle()
 	started := make(chan struct{}, 1)
 	ch := make(chan struct{})
-	app.BindEventLoop(func(fn func()) { posted <- fn })
 	app.BindFileDialog(func(opts FileDialogOptions) (string, error) {
 		started <- struct{}{}
 		<-ch
@@ -307,24 +359,28 @@ func TestLocalImportModalEndToEndAndPendingAutoCache(t *testing.T) {
 	app.closeLocalImportDialog()
 	app.openLocalImportDialog()
 	close(ch)
-	select {
-	case fn := <-posted:
-		fn()
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for stale picker callback")
+	pickerDeadline := time.After(2 * time.Second)
+	for app.fileDialogBusy() {
+		select {
+		case fn := <-uiQueue:
+			fn()
+		case <-pickerDeadline:
+			t.Fatal("timed out waiting for stale picker callback")
+		}
 	}
+	drainUI()
 	if app.LocalImport.Path != srcRoot {
 		t.Fatalf("stale picker result overwrote path: got %q, want %q", app.LocalImport.Path, srcRoot)
 	}
-	app.BindEventLoop(nil)
 	tt.Frame()
 
 	// 3. Scan directory & verify preview state across 720, 1000, 1280 widths!
 	clickMust(t, tt, "扫描本地视频文件夹")
+	drainUI()
 	if app.LocalImport.JobID == "" {
 		t.Fatal("expected scan JobID to be assigned")
 	}
-	waitLocalImportJobStatus(t, app, app.LocalImport.JobID, service.TransferReady)
+	waitLocalImportJobStatus(t, app, drainUI, app.LocalImport.JobID, service.TransferReady)
 	if app.LocalImport.Plan == nil {
 		t.Fatal("expected LocalImport.Plan to be loaded")
 	}
@@ -378,7 +434,9 @@ func TestLocalImportModalEndToEndAndPendingAutoCache(t *testing.T) {
 
 	// 4. Start import -> verify completion summary & library refresh.
 	clickMust(t, tt, "开始导入本地视频")
-	waitLocalImportJobStatus(t, app, app.LocalImport.JobID, service.TransferDone)
+	drainUI()
+	waitLocalImportJobStatus(t, app, drainUI, app.LocalImport.JobID, service.TransferDone)
+	drainUI()
 	tt.Frame()
 	if _, ok := tt.Find("本地导入完成摘要"); !ok {
 		t.Fatal("expected 本地导入完成摘要 after completion")
@@ -387,6 +445,7 @@ func TestLocalImportModalEndToEndAndPendingAutoCache(t *testing.T) {
 		t.Fatalf("unexpected completion texts: %v", tt.Texts())
 	}
 	clickMust(t, tt, "导入后查看媒体库")
+	drainUI()
 	if app.LocalImport.Open {
 		t.Fatal("expected modal to close after clicking 查看媒体库")
 	}
@@ -399,7 +458,9 @@ func TestLocalImportModalEndToEndAndPendingAutoCache(t *testing.T) {
 	app.LocalImport.Path = t.TempDir()
 	tt.Frame()
 	clickMust(t, tt, "扫描本地视频文件夹")
-	waitLocalImportJobStatus(t, app, app.LocalImport.JobID, service.TransferReady)
+	drainUI()
+	waitLocalImportJobStatus(t, app, drainUI, app.LocalImport.JobID, service.TransferReady)
+	drainUI()
 	tt.Frame()
 	if _, ok := tt.Find("本地导入空结果"); !ok || !tt.HasText("未发现可导入的本地视频目录") {
 		t.Fatalf("expected empty-dir preview message; texts=%v", tt.Texts())
@@ -408,7 +469,9 @@ func TestLocalImportModalEndToEndAndPendingAutoCache(t *testing.T) {
 	app.LocalImport.Path = filepath.Join(t.TempDir(), "does-not-exist")
 	tt.Frame()
 	clickMust(t, tt, "扫描本地视频文件夹")
-	waitLocalImportJobStatus(t, app, app.LocalImport.JobID, service.TransferFailed)
+	drainUI()
+	waitLocalImportJobStatus(t, app, drainUI, app.LocalImport.JobID, service.TransferFailed)
+	drainUI()
 	tt.Frame()
 	if _, ok := tt.Find("本地导入错误"); !ok {
 		t.Fatalf("expected inline error for non-existent directory; texts=%v", tt.Texts())
