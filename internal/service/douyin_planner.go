@@ -51,6 +51,7 @@ func cloneDouyinWorkDetail(d *douyin.WorkDetail) douyin.WorkDetail {
 	cp.CoverURLs = append([]string(nil), d.CoverURLs...)
 	cp.OriginalURLs = append([]string(nil), d.OriginalURLs...)
 	cp.Hashtags = append([]string(nil), d.Hashtags...)
+	cp.Links = append([]site.TextLink(nil), d.Links...)
 	if d.Video != nil {
 		v := *d.Video
 		v.URLs = append([]string(nil), d.Video.URLs...)
@@ -318,6 +319,7 @@ func (b *Backend) buildDouyinWorkPlanFromDetail(ctx context.Context, detail *dou
 		TargetID:           detail.ID,
 		Title:              detail.Title,
 		Desc:               detail.Desc,
+		Links:              append([]site.TextLink(nil), detail.Links...),
 		CanonicalURL:       detail.CanonicalURL,
 		PubTs:              detail.CreateTime,
 		DurationSec:        detail.DurationSec,

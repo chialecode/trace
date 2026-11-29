@@ -3,6 +3,7 @@ package bilibili
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -39,12 +40,16 @@ func (b *flexBool) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// AuthorInfo holds basic creator metadata.
+// AuthorInfo holds basic creator metadata (and optional role Title for collaboration staff).
 type AuthorInfo struct {
-	Mid  int64  `json:"mid"`
-	Name string `json:"name"`
-	Face string `json:"face"`
+	Mid   int64  `json:"mid"`
+	Name  string `json:"name"`
+	Face  string `json:"face"`
+	Title string `json:"title,omitempty"`
 }
+
+// VideoStaffMember aliases AuthorInfo for collaboration members parsed from data.staff[].
+type VideoStaffMember = AuthorInfo
 
 // VideoPage describes a single P (part) of a Bilibili video.
 type VideoPage struct {
@@ -69,22 +74,23 @@ type VideoStat struct {
 
 // VideoDetail holds metadata and part list for a Bilibili video.
 type VideoDetail struct {
-	BVID              string       `json:"bvid"`
-	AID               int64        `json:"aid"`
-	Title             string       `json:"title"`
-	Desc              string       `json:"desc"`
-	Cover             string       `json:"cover"`
-	PubTs             int64        `json:"pubTs"`
-	Duration          int          `json:"duration"`
-	TName             string       `json:"tname,omitempty"`
-	Stat              VideoStat    `json:"stat"`
-	Author            AuthorInfo   `json:"author"`
-	Staff             []AuthorInfo `json:"staff,omitempty"` // collaboration members (联合投稿), uploader included; empty for single-author videos
-	Pages             []VideoPage  `json:"pages"`
-	IsUpowerExclusive bool         `json:"isUpowerExclusive,omitempty"`
-	IsUpowerPlay      bool         `json:"isUpowerPlay,omitempty"`
-	IsUpowerPreview   bool         `json:"isUpowerPreview,omitempty"`
-	CanonicalURL      string       `json:"canonicalUrl"`
+	BVID              string             `json:"bvid"`
+	AID               int64              `json:"aid"`
+	Title             string             `json:"title"`
+	Desc              string             `json:"desc"`
+	Links             []site.TextLink    `json:"links,omitempty"`
+	Cover             string             `json:"cover"`
+	PubTs             int64              `json:"pubTs"`
+	Duration          int                `json:"duration"`
+	TName             string             `json:"tname,omitempty"`
+	Stat              VideoStat          `json:"stat"`
+	Author            AuthorInfo         `json:"author"`
+	Staff             []VideoStaffMember `json:"staff,omitempty"` // collaboration members (联合投稿), uploader included; empty for single-author videos
+	Pages             []VideoPage        `json:"pages"`
+	IsUpowerExclusive bool               `json:"isUpowerExclusive,omitempty"`
+	IsUpowerPlay      bool               `json:"isUpowerPlay,omitempty"`
+	IsUpowerPreview   bool               `json:"isUpowerPreview,omitempty"`
+	CanonicalURL      string             `json:"canonicalUrl"`
 }
 
 // IsUpowerLocked reports whether this video is charging-exclusive and the signed-in account lacks full playback access.
@@ -116,15 +122,16 @@ func (c *Client) VideoDetail(ctx context.Context, bvidOrAid string) (VideoDetail
 	}
 
 	var raw struct {
-		BVID     string `json:"bvid"`
-		AID      int64  `json:"aid"`
-		Title    string `json:"title"`
-		Desc     string `json:"desc"`
-		Pic      string `json:"pic"`
-		PubDate  int64  `json:"pubdate"`
-		Duration int    `json:"duration"`
-		TName    string `json:"tname"`
-		CID      int64  `json:"cid"`
+		BVID     string           `json:"bvid"`
+		AID      int64            `json:"aid"`
+		Title    string           `json:"title"`
+		Desc     string           `json:"desc"`
+		DescV2   []rawVideoDescV2 `json:"desc_v2"`
+		Pic      string           `json:"pic"`
+		PubDate  int64            `json:"pubdate"`
+		Duration int              `json:"duration"`
+		TName    string           `json:"tname"`
+		CID      int64            `json:"cid"`
 		Stat     struct {
 			View     int64 `json:"view"`
 			Danmaku  int64 `json:"danmaku"`
@@ -199,11 +206,18 @@ func (c *Client) VideoDetail(ctx context.Context, bvidOrAid string) (VideoDetail
 		})
 	}
 
+	descText := raw.Desc
+	if strings.TrimSpace(descText) == "" && len(raw.DescV2) > 0 {
+		descText = buildDescFromDescV2(raw.DescV2)
+	}
+	descLinks := extractVideoDescV2Links(descText, raw.DescV2)
+
 	return VideoDetail{
 		BVID:     raw.BVID,
 		AID:      raw.AID,
 		Title:    raw.Title,
-		Desc:     raw.Desc,
+		Desc:     descText,
+		Links:    descLinks,
 		Cover:    NormalizeImageURL(raw.Pic),
 		PubTs:    raw.PubDate,
 		Duration: raw.Duration,
@@ -231,19 +245,81 @@ func (c *Client) VideoDetail(ctx context.Context, bvidOrAid string) (VideoDetail
 	}, nil
 }
 
-type rawVideoStaff struct {
-	Mid  int64  `json:"mid"`
-	Name string `json:"name"`
-	Face string `json:"face"`
+type rawVideoDescV2 struct {
+	RawText string          `json:"raw_text"`
+	Type    int             `json:"type"`
+	BizID   json.RawMessage `json:"biz_id"`
 }
 
-func staffInfos(raw []rawVideoStaff) []AuthorInfo {
-	var out []AuthorInfo
+func buildDescFromDescV2(nodes []rawVideoDescV2) string {
+	var sb strings.Builder
+	for _, n := range nodes {
+		if n.Type == 2 {
+			name := strings.TrimSpace(n.RawText)
+			if name == "" {
+				continue
+			}
+			if !strings.HasPrefix(name, "@") && !strings.HasPrefix(name, "＠") {
+				sb.WriteByte('@')
+			}
+			sb.WriteString(name)
+			continue
+		}
+		sb.WriteString(n.RawText)
+	}
+	return strings.TrimSpace(sb.String())
+}
+
+func extractVideoDescV2Links(desc string, nodes []rawVideoDescV2) []site.TextLink {
+	if len(nodes) == 0 {
+		return nil
+	}
+	var links []site.TextLink
+	seen := make(map[string]bool)
+	for _, n := range nodes {
+		if n.Type != 2 {
+			continue
+		}
+		bizID := rawDynamicIDString(n.BizID)
+		if !rePureNum.MatchString(bizID) {
+			continue
+		}
+		name := cleanBilibiliLinkLabel(n.RawText)
+		if name == "" {
+			continue
+		}
+		atLabel := name
+		if !strings.HasPrefix(atLabel, "@") && !strings.HasPrefix(atLabel, "＠") {
+			atLabel = "@" + atLabel
+		}
+		label := atLabel
+		if desc != "" && !strings.Contains(desc, atLabel) && strings.Contains(desc, name) {
+			label = name
+		}
+		links = appendUniqueBilibiliLink(links, seen, label, "https://space.bilibili.com/"+bizID)
+	}
+	return links
+}
+
+type rawVideoStaff struct {
+	Mid   int64  `json:"mid"`
+	Title string `json:"title"`
+	Name  string `json:"name"`
+	Face  string `json:"face"`
+}
+
+func staffInfos(raw []rawVideoStaff) []VideoStaffMember {
+	var out []VideoStaffMember
 	for _, m := range raw {
 		if m.Mid <= 0 {
 			continue
 		}
-		out = append(out, AuthorInfo{Mid: m.Mid, Name: m.Name, Face: NormalizeImageURL(m.Face)})
+		out = append(out, VideoStaffMember{
+			Mid:   m.Mid,
+			Name:  m.Name,
+			Face:  NormalizeImageURL(m.Face),
+			Title: strings.TrimSpace(m.Title),
+		})
 	}
 	return out
 }

@@ -77,6 +77,7 @@ func (m *Manager) executeDouyinVideoTask(ctx context.Context, t *Task, plan Work
 		Status:   "partial",
 		Title:    title,
 		Desc:     desc,
+		Links:    buildSiteItemLinks(plan.Links, previous.Links),
 		URL:      canonicalURL,
 		PubTs:    plan.PubTs,
 		CachedAt: previous.CachedAt,
@@ -780,6 +781,10 @@ commitVideoSwap:
 		t.Status = "partial"
 		t.ErrorMessage = summarizeMissingReasons(v2Missing)
 	}
+	var prevLinks []library.ItemLink
+	if !isConflict && !forceOverwrite {
+		prevLinks = previous.Links
+	}
 	v2Meta := library.ItemMetadata{
 		Version:  1,
 		ID:       "video:" + t.TargetID,
@@ -788,6 +793,7 @@ commitVideoSwap:
 		Status:   status,
 		Title:    title,
 		Desc:     desc,
+		Links:    buildSiteItemLinks(plan.Links, prevLinks),
 		URL:      canonicalURL,
 		PubTs:    plan.PubTs,
 		CachedAt: previous.CachedAt,

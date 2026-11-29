@@ -2983,7 +2983,7 @@ func buildWeiboItemOrigin(plan WorkDownloadPlan, previous library.ItemMetadata) 
 	}
 }
 
-func buildWeiboItemLinks(links []site.TextLink, prev []library.ItemLink) []library.ItemLink {
+func buildSiteItemLinks(links []site.TextLink, prev []library.ItemLink) []library.ItemLink {
 	if len(links) == 0 {
 		if len(prev) == 0 {
 			return nil
@@ -3003,12 +3003,19 @@ func buildWeiboItemLinks(links []site.TextLink, prev []library.ItemLink) []libra
 		})
 	}
 	if len(out) == 0 {
-		return nil
+		if len(prev) == 0 {
+			return nil
+		}
+		return append([]library.ItemLink(nil), prev...)
 	}
 	return out
 }
 
-func buildWeiboItemRichCard(card *site.RichCardSummary, prev *library.ItemRichCard) *library.ItemRichCard {
+func buildWeiboItemLinks(links []site.TextLink, prev []library.ItemLink) []library.ItemLink {
+	return buildSiteItemLinks(links, prev)
+}
+
+func buildSiteItemRichCard(card *site.RichCardSummary, prev *library.ItemRichCard) *library.ItemRichCard {
 	if card == nil {
 		if prev == nil {
 			return nil
@@ -3027,6 +3034,10 @@ func buildWeiboItemRichCard(card *site.RichCardSummary, prev *library.ItemRichCa
 		return nil
 	}
 	return out
+}
+
+func buildWeiboItemRichCard(card *site.RichCardSummary, prev *library.ItemRichCard) *library.ItemRichCard {
+	return buildSiteItemRichCard(card, prev)
 }
 
 func normalizeWeiboMediaTransport(in site.MediaTransportSpec) site.MediaTransportSpec {

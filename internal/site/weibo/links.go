@@ -1,6 +1,8 @@
 package weibo
 
 import (
+	"bytes"
+	"encoding/json"
 	"html"
 	"net/url"
 	"regexp"
@@ -49,6 +51,7 @@ type positionedLink struct {
 // RewriteSafeSinaWeiboAppURL converts strictly allowlisted Weibo mobile deep links
 // into canonical desktop HTTPS URLs:
 //   - sinaweibo://pageinfo?containerid=<cid>... -> https://weibo.com/p/<cid>
+//   - sinaweibo://cardlist?containerid=<cid>... -> https://weibo.com/p/<cid>
 //   - sinaweibo://userinfo?uid=<5..19 digits>   -> https://weibo.com/u/<uid>
 //
 // Any other sinaweibo:// path, non-sinaweibo scheme, userinfo credentials,
@@ -86,7 +89,7 @@ func RewriteSafeSinaWeiboAppURL(raw string) string {
 		}
 	}
 	switch strings.ToLower(u.Host) {
-	case "pageinfo":
+	case "pageinfo", "cardlist":
 		cids := q["containerid"]
 		if len(cids) != 1 {
 			return ""
@@ -258,7 +261,7 @@ func NormalizeWeiboJumpURL(rawHref string, allowLocalhost bool) string {
 		return ""
 	}
 	finalStr := u.String()
-	if HasSignedQueryMarker(finalStr) {
+	if HasSignedQueryMarker(finalStr) || hasUnsafeWeiboCredentialQueryMarker(finalStr) {
 		return ""
 	}
 	return finalStr
@@ -420,10 +423,226 @@ func normalizeShortURLKey(raw string) string {
 	return s
 }
 
+type rawWeiboActionLog struct {
+	OID string `json:"oid"`
+}
+
+type rawTopicStruct struct {
+	Title       string             `json:"title"`
+	TopicTitle  string             `json:"topic_title"`
+	TopicURL    string             `json:"topic_url"`
+	URL         string             `json:"url"`
+	ContainerID string             `json:"containerid"`
+	OID         string             `json:"oid"`
+	ActionLog   *rawWeiboActionLog `json:"actionlog"`
+}
+
+type rawTagStruct struct {
+	TagName     string             `json:"tag_name"`
+	TagScheme   string             `json:"tag_scheme"`
+	URL         string             `json:"url"`
+	PageURL     string             `json:"page_url"`
+	ContainerID string             `json:"containerid"`
+	OID         string             `json:"oid"`
+	ActionLog   *rawWeiboActionLog `json:"actionlog"`
+	TagHidden   json.RawMessage    `json:"tag_hidden"`
+}
+
+type weiboTopicCandidate struct {
+	Link   site.TextLink
+	Hidden bool
+}
+
+func hasForbiddenWeiboRawScheme(raw string) bool {
+	s := strings.ToLower(strings.TrimSpace(html.UnescapeString(strings.TrimSpace(raw))))
+	return strings.HasPrefix(s, "javascript:") ||
+		strings.HasPrefix(s, "data:") ||
+		strings.HasPrefix(s, "file:") ||
+		strings.HasPrefix(s, "vbscript:")
+}
+
+func hasUnsafeWeiboRawURL(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	return HasSignedQueryMarker(s) || hasUnsafeWeiboCredentialQueryMarker(s) || hasForbiddenWeiboRawScheme(s)
+}
+
+// extractWeiboPageContainerID validates a Weibo page/supertopic containerid (e.g.
+// "100808<hex>" or "1022:100808<hex>" or "231522<hash>") and rejects bare 6-digit
+// type prefixes like "231522" or any signed/unsafe marker.
+func extractWeiboPageContainerID(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, "1022:") {
+		s = strings.TrimSpace(strings.TrimPrefix(s, "1022:"))
+	}
+	if len(s) < 8 || !reSafeContainerID.MatchString(s) || HasSignedQueryMarker(s) || hasUnsafeWeiboCredentialQueryMarker(s) {
+		return ""
+	}
+	return s
+}
+
+func parseWeiboTopicAndTagStructs(topicRaw, tagRaw json.RawMessage, allowLocalhost bool) []weiboTopicCandidate {
+	var out []weiboTopicCandidate
+	seen := make(map[string]bool)
+	addCand := func(lbl, target string, hidden bool) {
+		lbl = cleanWeiboLinkLabel(lbl)
+		target = strings.TrimSpace(target)
+		if lbl == "" || target == "" {
+			return
+		}
+		key := lbl + "\x00" + target
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, weiboTopicCandidate{
+			Link:   site.TextLink{Label: lbl, URL: target},
+			Hidden: hidden,
+		})
+	}
+
+	if trimmed := bytes.TrimSpace(topicRaw); len(trimmed) > 0 && trimmed[0] == '[' {
+		var items []rawTopicStruct
+		if err := json.Unmarshal(trimmed, &items); err == nil {
+			for _, it := range items {
+				if hasUnsafeWeiboRawURL(it.TopicURL) || hasUnsafeWeiboRawURL(it.URL) {
+					continue
+				}
+				rawLabel := cleanWeiboLinkLabel(firstNonEmptyWeibo(it.TopicTitle, it.Title))
+				if rawLabel == "" {
+					continue
+				}
+				target := NormalizeWeiboJumpURL(it.TopicURL, allowLocalhost)
+				if target == "" {
+					target = NormalizeWeiboJumpURL(it.URL, allowLocalhost)
+				}
+				if target == "" {
+					actionOID := ""
+					if it.ActionLog != nil {
+						actionOID = it.ActionLog.OID
+					}
+					if cid := extractWeiboPageContainerID(firstNonEmptyWeibo(it.ContainerID, it.OID, actionOID)); cid != "" {
+						target = "https://weibo.com/p/" + cid
+					}
+				}
+				if target == "" {
+					continue
+				}
+				lbl := normalizeSuperTopicLabel(rawLabel)
+				isSuper := strings.HasSuffix(lbl, "超话") || strings.Contains(strings.ToLower(target), "/p/100808")
+				if isSuper {
+					core := strings.TrimSpace(strings.Trim(lbl, "#"))
+					core = strings.TrimSpace(strings.TrimSuffix(core, "[超话]"))
+					if !strings.HasSuffix(core, "超话") {
+						core += "超话"
+					}
+					lbl = core
+				} else if !strings.HasPrefix(lbl, "#") || !strings.HasSuffix(lbl, "#") {
+					core := strings.TrimSpace(strings.Trim(lbl, "#"))
+					if core != "" {
+						lbl = "#" + core + "#"
+					}
+				}
+				addCand(lbl, target, false)
+			}
+		}
+	}
+
+	if trimmed := bytes.TrimSpace(tagRaw); len(trimmed) > 0 && trimmed[0] == '[' {
+		var items []rawTagStruct
+		if err := json.Unmarshal(trimmed, &items); err == nil {
+			for _, it := range items {
+				if hasUnsafeWeiboRawURL(it.TagScheme) || hasUnsafeWeiboRawURL(it.PageURL) || hasUnsafeWeiboRawURL(it.URL) {
+					continue
+				}
+				rawLabel := cleanWeiboLinkLabel(it.TagName)
+				if rawLabel == "" {
+					continue
+				}
+				target := NormalizeWeiboJumpURL(it.TagScheme, allowLocalhost)
+				if target == "" {
+					target = NormalizeWeiboJumpURL(it.PageURL, allowLocalhost)
+				}
+				if target == "" {
+					target = NormalizeWeiboJumpURL(it.URL, allowLocalhost)
+				}
+				if target == "" {
+					actionOID := ""
+					if it.ActionLog != nil {
+						actionOID = it.ActionLog.OID
+					}
+					if cid := extractWeiboPageContainerID(firstNonEmptyWeibo(it.ContainerID, it.OID, actionOID)); cid != "" {
+						target = "https://weibo.com/p/" + cid
+					}
+				}
+				if target == "" {
+					continue
+				}
+				lbl := normalizeSuperTopicLabel(rawLabel)
+				if strings.Contains(strings.ToLower(target), "/p/100808") {
+					core := strings.TrimSpace(strings.Trim(lbl, "#"))
+					core = strings.TrimSpace(strings.TrimSuffix(core, "[超话]"))
+					if core != "" && !strings.HasSuffix(core, "超话") {
+						core += "超话"
+					}
+					if core != "" {
+						lbl = core
+					}
+				}
+				hidden := parseJSONBoolOrInt(it.TagHidden)
+				addCand(lbl, target, hidden)
+			}
+		}
+	}
+
+	return out
+}
+
+func mergeWeiboTopicCandidates(base, extra []weiboTopicCandidate) []weiboTopicCandidate {
+	if len(extra) == 0 {
+		return base
+	}
+	out := make([]weiboTopicCandidate, 0, len(base)+len(extra))
+	seen := make(map[string]bool, len(base)+len(extra))
+	for _, c := range base {
+		key := c.Link.Label + "\x00" + c.Link.URL
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, c)
+		}
+	}
+	for _, c := range extra {
+		key := c.Link.Label + "\x00" + c.Link.URL
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func firstNonEmptyWeibo(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
 // extractWeiboTextAndLinks builds clean human-readable post text (replacing raw t.cn
 // short links and Weibo super-topic markup with readable labels rather than raw URLs)
 // alongside an ordered list of safe HTTP(S) hyperlinks from HTML <a href> and url_struct.
 func extractWeiboTextAndLinks(rawHTML, rawText string, urlMappings []URLStructItem, allowLocalhost bool) (string, []site.TextLink) {
+	return extractWeiboTextAndLinksWithTopics(rawHTML, rawText, urlMappings, nil, allowLocalhost)
+}
+
+func extractWeiboTextAndLinksWithTopics(rawHTML, rawText string, urlMappings []URLStructItem, topicCandidates []weiboTopicCandidate, allowLocalhost bool) (string, []site.TextLink) {
 	shortMap := make(map[string]*shortURLResolution, len(urlMappings))
 	shortOrder := make([]string, 0, len(urlMappings))
 
@@ -553,7 +772,24 @@ func extractWeiboTextAndLinks(rawHTML, rawText string, urlMappings []URLStructIt
 	}
 	baseText = scrubSignedURLTokensInText(baseText)
 	if baseText == "" {
-		return "", nil
+		if len(topicCandidates) == 0 {
+			return "", nil
+		}
+		var out []site.TextLink
+		seenURL := make(map[string]bool, len(topicCandidates))
+		seenLabel := make(map[string]bool, len(topicCandidates))
+		for _, tc := range topicCandidates {
+			if tc.Hidden || tc.Link.Label == "" || tc.Link.URL == "" {
+				continue
+			}
+			if seenURL[tc.Link.URL] || seenLabel[tc.Link.Label] {
+				continue
+			}
+			seenURL[tc.Link.URL] = true
+			seenLabel[tc.Link.Label] = true
+			out = append(out, tc.Link)
+		}
+		return "", out
 	}
 
 	// Replace t.cn short URLs left-to-right while tracking exact byte spans of emitted link labels.
@@ -596,6 +832,12 @@ func extractWeiboTextAndLinks(rawHTML, rawText string, urlMappings []URLStructIt
 		}
 		appendDirect(cand)
 	}
+	for _, tc := range topicCandidates {
+		if seenDirectKey[tc.Link.Label+"\x00"+tc.Link.URL] {
+			continue
+		}
+		appendDirect(directAnchorCandidate{Link: tc.Link})
+	}
 
 	// Normalize Weibo super-topic markup "#名称[超话]#" -> "名称超话" when matching a super-topic anchor.
 	cleanText, positioned = normalizeSuperTopicMarkup(cleanText, positioned, directAnchors)
@@ -622,9 +864,6 @@ func extractWeiboTextAndLinks(rawHTML, rawText string, urlMappings []URLStructIt
 		searchFrom = end
 	}
 
-	if len(positioned) == 0 {
-		return cleanText, nil
-	}
 	sort.SliceStable(positioned, func(i, j int) bool {
 		if positioned[i].Start != positioned[j].Start {
 			return positioned[i].Start < positioned[j].Start
@@ -632,7 +871,9 @@ func extractWeiboTextAndLinks(rawHTML, rawText string, urlMappings []URLStructIt
 		return positioned[i].End > positioned[j].End
 	})
 
-	links := make([]site.TextLink, 0, len(positioned))
+	links := make([]site.TextLink, 0, len(positioned)+len(topicCandidates))
+	seenURL := make(map[string]bool, len(positioned)+len(topicCandidates))
+	seenLabel := make(map[string]bool, len(positioned)+len(topicCandidates))
 	lastEnd := -1
 	for _, pl := range positioned {
 		if pl.Start < lastEnd {
@@ -640,8 +881,23 @@ func extractWeiboTextAndLinks(rawHTML, rawText string, urlMappings []URLStructIt
 		}
 		if pl.Link.Label != "" && pl.Link.URL != "" {
 			links = append(links, pl.Link)
+			seenURL[pl.Link.URL] = true
+			seenLabel[pl.Link.Label] = true
 			lastEnd = pl.End
 		}
+	}
+	// Append non-hidden structured topic_struct/tag_struct links (e.g. bottom supertopic
+	// tags not duplicated verbatim inside text_raw), deduplicated by URL and label.
+	for _, tc := range topicCandidates {
+		if tc.Hidden || tc.Link.Label == "" || tc.Link.URL == "" {
+			continue
+		}
+		if seenURL[tc.Link.URL] || seenLabel[tc.Link.Label] {
+			continue
+		}
+		seenURL[tc.Link.URL] = true
+		seenLabel[tc.Link.Label] = true
+		links = append(links, tc.Link)
 	}
 	if len(links) == 0 {
 		return cleanText, nil

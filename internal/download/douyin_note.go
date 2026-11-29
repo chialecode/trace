@@ -98,6 +98,7 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 			Title:       title,
 			Desc:        plan.Desc,
 			Text:        firstNonEmptyStr(plan.Desc, plan.Title),
+			Links:       buildSiteItemLinks(plan.Links, previous.Links),
 			DynamicType: "draw",
 			TypeLabel:   "图文",
 			URL:         canonicalURL,
@@ -476,6 +477,10 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 
 	mediaFiles, notePages = preserveValidPreviousImagesForStage(itemDir, workDir, previous, exists && !isConflict && !forceOverwrite, mediaFiles, notePages)
 
+	var prevLinks []library.ItemLink
+	if exists && !isConflict && !forceOverwrite {
+		prevLinks = previous.Links
+	}
 	meta := library.ItemMetadata{
 		Version:     1,
 		ID:          "dynamic:" + t.TargetID,
@@ -485,6 +490,7 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 		Title:       title,
 		Desc:        desc,
 		Text:        firstNonEmptyStr(desc, title),
+		Links:       buildSiteItemLinks(plan.Links, prevLinks),
 		DynamicType: "draw",
 		TypeLabel:   "图文",
 		URL:         canonicalURL,
