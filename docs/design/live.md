@@ -77,7 +77,7 @@
 微博直播暂不纳入开播巡检与录制（[Q-023](https://github.com/chialecode/trace/issues/22) 第 2 条，FR-WB-010）：
 
 - **零请求排除**：`internal/live`、`internal/subscription` 与 `internal/service` 明确将 `site.Weibo` 排除在开播轮询、批量状态查询（`LiveStatuses` / `StatusByAccountKeys`）、检查更新后的开播查询、自动录制账号筛选（`ListAutoRecordAccounts`）以及 `LiveCheckEvery`（返回 0）之外，不对微博发出任何直播相关请求。
-- **明确拒绝与文案**：对任意 `weibo:*` 账号键或微博直播间调用开播查询、开始录制或停止录制，一律拒绝（不回落到哔哩哔哩）并返回 `live.WeiboLiveUnsupportedMessage`（“微博直播暂不支持录制”）。订阅规则开启“开播自动录制”时，任务页“检查计划”对微博账号标明“微博直播暂不支持录制”，订阅详情“账号”行不显示开播状态与录制按钮。解析微博直播链接或浏览微博内嵌直播卡片时提示“微博直播暂不支持录制，可以在浏览器中打开”（0 请求），`OpenLiveInBrowser` 直接打开微博直播网页。
+- **明确拒绝与文案**：对任意 `weibo:*` 账号键或微博直播间调用开播查询、开始录制或停止录制，一律拒绝（不回落到哔哩哔哩）并返回 `live.WeiboLiveUnsupportedMessage`（“微博直播暂不支持录制”）。订阅标签包含 `auto_record` 时对微博仍保持零直播请求：订阅详情“账号”行不显示开播状态与录制按钮，订阅 › “检查计划”仅在顶部规则摘要统一说明微博与 X 暂不支持直播录制，不在每个微博账号卡片下重复渲染逐行提示（[DEC-100](../decisions.md#dec-100)）。解析微博直播链接或浏览微博内嵌直播卡片时提示“微博直播暂不支持录制，可以在浏览器中打开”（0 请求），`OpenLiveInBrowser` 直接打开微博直播网页。
 
 <a id="x"></a>
 ## 7. X（暂不支持开播巡检与录制，DEC-066）
@@ -85,4 +85,4 @@
 X 视频直播（Broadcasts）与 Spaces 语音暂不纳入开播巡检与录制（[Q-024](https://github.com/chialecode/trace/issues/21) 第 5 条，FR-X-010）：
 
 - **零请求排除**：`internal/live`、`internal/subscription` 与 `internal/service` 明确将 `site.X` 排除在开播轮询、批量与缓存状态查询（`LiveStatuses` / `StatusByAccountKeys` / `CachedAccountState`）、检查更新后的开播查询、自动录制账号筛选（`ListAutoRecordAccounts`）、实时预览以及 `LiveCheckEvery`（返回 0）之外，不对 X 发出任何直播相关请求。
-- **明确拒绝与文案**：对任意 `x:*` 账号键调用开播查询、开始录制、停止录制或实时预览，一律拒绝（不回落到哔哩哔哩）并返回 `live.XLiveUnsupportedMessage`（“X 直播与 Spaces 暂不支持录制”）。订阅规则开启“开播自动录制”时，任务页“检查计划”对 X 账号标明“X 直播与 Spaces 暂不支持录制”，订阅详情“账号”行不显示开播状态与录制按钮。解析 X 直播/Spaces 链接或浏览帖内直播/Spaces 卡片时提示“X 直播与 Spaces 暂不支持录制，可以在浏览器中打开”（0 请求），`OpenLiveInBrowser` 直接打开对应 X 网页。
+- **明确拒绝与文案**：对任意 `x:*` 账号键调用开播查询、开始录制、停止录制或实时预览，一律拒绝（不回落到哔哩哔哩）并返回 `live.XLiveUnsupportedMessage`（“X 直播与 Spaces 暂不支持录制”）。订阅标签包含 `auto_record` 时对 X 仍保持零直播请求：订阅详情“账号”行不显示开播状态与录制按钮，订阅 › “检查计划”仅在顶部规则摘要统一说明微博与 X 暂不支持直播录制，不在每个 X 账号卡片下重复渲染逐行提示（[DEC-100](../decisions.md#dec-100)）。解析 X 直播/Spaces 链接或浏览帖内直播/Spaces 卡片时提示“X 直播与 Spaces 暂不支持录制，可以在浏览器中打开”（0 请求），`OpenLiveInBrowser` 直接打开对应 X 网页。

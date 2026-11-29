@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -9,13 +10,24 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+const (
+	ruleBatchFilterAll       = "all"
+	ruleBatchFilterUnchecked = "unchecked"
+	ruleBatchFilterChecked   = "checked"
+
+	multiBatchFilterAll     = "all"
+	multiBatchFilterContext = "context"
+)
+
 // RuleBatchDialogState holds UI state for the per-tag "管理订阅…" batch
-// subscription assignment modal (DEC-051 ⑧, DEC-070).
+// subscription assignment modal (DEC-051 ⑧, DEC-070, DEC-100).
 type RuleBatchDialogState struct {
 	Open            bool
 	TagID           string
 	TagName         string
 	TagDescription  string
+	Filter          string // "all" | "unchecked" | "checked" (strictly by saved on-disk state)
+	SavedEnabled    map[string]bool
 	SearchInput     string
 	CommittedQuery  string
 	SearchComposing bool
@@ -26,10 +38,12 @@ type RuleBatchDialogState struct {
 
 // MultiTagBatchDialogState holds UI state for the cross-subscription multi-tag
 // batch setup modal ("批量设置缓存标签": add / remove / replace tags across
-// multiple selected subscriptions at once, DEC-070).
+// multiple selected subscriptions at once, DEC-070, DEC-100).
 type MultiTagBatchDialogState struct {
 	Open            bool
 	Mode            string // "add" | "remove" | "replace"
+	Filter          string // "all" | "context" (strictly by saved on-disk state)
+	SavedTags       map[string][]string
 	SelectedTags    map[string]bool
 	SearchInput     string
 	CommittedQuery  string
@@ -43,7 +57,27 @@ func ruleBatchSubKey(sub subscription.Subscription) string {
 	return firstNonEmptyStrUI(sub.ID, sub.SubID)
 }
 
+func normalizeRuleBatchFilter(filter string) string {
+	switch filter {
+	case ruleBatchFilterUnchecked, ruleBatchFilterChecked:
+		return filter
+	default:
+		return ruleBatchFilterAll
+	}
+}
+
+func normalizeMultiBatchFilter(filter string) string {
+	if filter == multiBatchFilterContext {
+		return multiBatchFilterContext
+	}
+	return multiBatchFilterAll
+}
+
 func (a *App) openRuleBatchDialog(tagID, tagName, tagDesc string) {
+	a.openRuleBatchDialogWithFilter(tagID, tagName, tagDesc, ruleBatchFilterAll)
+}
+
+func (a *App) openRuleBatchDialogWithFilter(tagID, tagName, tagDesc, filter string) {
 	if subs, err := a.backend.ListSubscriptions(); err == nil {
 		a.Subscriptions = subs
 		a.subsRev++
@@ -56,10 +90,12 @@ func (a *App) openRuleBatchDialog(tagID, tagName, tagDesc string) {
 			tagDesc = tagDef.Description
 		}
 	}
+	savedEnabled := make(map[string]bool, len(a.Subscriptions))
 	selected := make(map[string]bool, len(a.Subscriptions))
 	for _, sub := range a.Subscriptions {
 		key := ruleBatchSubKey(sub)
 		if key != "" && subscription.HasTag(effectiveSubTags(sub), tagID) {
+			savedEnabled[key] = true
 			selected[key] = true
 		}
 	}
@@ -68,14 +104,34 @@ func (a *App) openRuleBatchDialog(tagID, tagName, tagDesc string) {
 		TagID:          tagID,
 		TagName:        firstNonEmptyStrUI(tagName, tagID),
 		TagDescription: tagDesc,
+		Filter:         normalizeRuleBatchFilter(filter),
+		SavedEnabled:   savedEnabled,
 		Selected:       selected,
 	}
+}
+
+func (a *App) ruleBatchSubSavedEnabled(sub subscription.Subscription) bool {
+	key := ruleBatchSubKey(sub)
+	if a.RuleBatch.SavedEnabled != nil {
+		return key != "" && a.RuleBatch.SavedEnabled[key]
+	}
+	return subscription.HasTag(effectiveSubTags(sub), a.RuleBatch.TagID)
 }
 
 func (a *App) closeRuleBatchDialog() {
 	a.RuleBatch.Open = false
 	a.RuleBatch.Error = ""
 	a.RuleBatch.SearchComposing = false
+}
+
+func (a *App) snapshotSavedTagsMap() map[string][]string {
+	saved := make(map[string][]string, len(a.Subscriptions))
+	for _, sub := range a.Subscriptions {
+		if key := ruleBatchSubKey(sub); key != "" {
+			saved[key] = effectiveSubTags(sub)
+		}
+	}
+	return saved
 }
 
 func (a *App) openMultiTagBatchDialog() {
@@ -86,6 +142,8 @@ func (a *App) openMultiTagBatchDialog() {
 	a.MultiTagBatch = MultiTagBatchDialogState{
 		Open:         true,
 		Mode:         subscription.TagBatchAdd,
+		Filter:       multiBatchFilterAll,
+		SavedTags:    a.snapshotSavedTagsMap(),
 		SelectedTags: make(map[string]bool),
 		SelectedSubs: make(map[string]bool, len(a.Subscriptions)),
 	}
@@ -94,10 +152,66 @@ func (a *App) openMultiTagBatchDialog() {
 func (a *App) openMultiTagBatchDialogWithPreset(presetID string) {
 	a.openMultiTagBatchDialog()
 	a.MultiTagBatch.Mode = subscription.TagBatchReplace
-	if tags, err := subscription.PresetTags(presetID, false); err == nil {
+	if tags, err := subscription.PresetTags(presetID); err == nil {
 		for _, id := range tags {
 			a.MultiTagBatch.SelectedTags[id] = true
 		}
+	}
+}
+
+func (a *App) openMultiTagBatchDialogPrefilled(mode string, tags []string, preselectedSubIDs []string, filter string) {
+	a.openMultiTagBatchDialog()
+	switch mode {
+	case subscription.TagBatchAdd, subscription.TagBatchRemove, subscription.TagBatchReplace:
+		a.MultiTagBatch.Mode = mode
+	default:
+		a.MultiTagBatch.Mode = subscription.TagBatchAdd
+	}
+	a.MultiTagBatch.Filter = normalizeMultiBatchFilter(filter)
+	for _, id := range subscription.NormalizeTags(tags) {
+		a.MultiTagBatch.SelectedTags[id] = true
+	}
+	for _, subID := range preselectedSubIDs {
+		if subID != "" {
+			a.MultiTagBatch.SelectedSubs[subID] = true
+		}
+	}
+}
+
+func (a *App) multiBatchSubSavedTags(sub subscription.Subscription) []string {
+	key := ruleBatchSubKey(sub)
+	if a.MultiTagBatch.SavedTags != nil {
+		if saved, ok := a.MultiTagBatch.SavedTags[key]; ok {
+			return saved
+		}
+	}
+	return effectiveSubTags(sub)
+}
+
+func multiBatchSavedMatchesContext(savedTags []string, mode string, selectedTags []string) bool {
+	switch mode {
+	case subscription.TagBatchRemove:
+		if len(selectedTags) == 0 {
+			return false
+		}
+		for _, tid := range selectedTags {
+			if subscription.HasTag(savedTags, tid) {
+				return true
+			}
+		}
+		return false
+	case subscription.TagBatchReplace:
+		return !slices.Equal(subscription.NormalizeTags(savedTags), subscription.NormalizeTags(selectedTags))
+	default: // TagBatchAdd
+		if len(selectedTags) == 0 {
+			return false
+		}
+		for _, tid := range selectedTags {
+			if !subscription.HasTag(savedTags, tid) {
+				return true
+			}
+		}
+		return false
 	}
 }
 
@@ -165,6 +279,10 @@ func (a *App) renderRuleBatchDialogBody(c *ui.Context) {
 		}
 	})
 
+	filterMode := normalizeRuleBatchFilter(a.RuleBatch.Filter)
+	totalQ := 0
+	uncheckedQ := 0
+	checkedQ := 0
 	filtered := make([]subscription.Subscription, 0, len(a.Subscriptions))
 	selectedCount := 0
 	for _, sub := range a.Subscriptions {
@@ -172,10 +290,39 @@ func (a *App) renderRuleBatchDialogBody(c *ui.Context) {
 		if key != "" && a.RuleBatch.Selected[key] {
 			selectedCount++
 		}
-		if ruleBatchMatchesQuery(sub, a.RuleBatch.CommittedQuery) {
-			filtered = append(filtered, sub)
+		if !ruleBatchMatchesQuery(sub, a.RuleBatch.CommittedQuery) {
+			continue
 		}
+		totalQ++
+		savedHas := a.ruleBatchSubSavedEnabled(sub)
+		if savedHas {
+			checkedQ++
+		} else {
+			uncheckedQ++
+		}
+		switch filterMode {
+		case ruleBatchFilterUnchecked:
+			if savedHas {
+				continue
+			}
+		case ruleBatchFilterChecked:
+			if !savedHas {
+				continue
+			}
+		}
+		filtered = append(filtered, sub)
 	}
+
+	ui.Row(c).Label("单标签状态筛选栏").FillWidth().AlignItems(ui.Center).Wrap().ClipX().Children(func() {
+		renderSegmentedPills(c, filterMode, []segmentedChoice{
+			{Key: ruleBatchFilterAll, Text: fmt.Sprintf("全部 (%d)", totalQ), Label: "单标签筛选：全部"},
+			{Key: ruleBatchFilterUnchecked, Text: fmt.Sprintf("当前未开启 (%d)", uncheckedQ), Label: "单标签筛选：未开启"},
+			{Key: ruleBatchFilterChecked, Text: fmt.Sprintf("当前已开启 (%d)", checkedQ), Label: "单标签筛选：已开启"},
+		}, func(next string) {
+			a.RuleBatch.Filter = normalizeRuleBatchFilter(next)
+			a.RuleBatch.ListState = ui.ListState{}
+		})
+	})
 
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -197,7 +344,7 @@ func (a *App) renderRuleBatchDialogBody(c *ui.Context) {
 			}
 		})
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			if strings.TrimSpace(a.RuleBatch.CommittedQuery) != "" {
+			if strings.TrimSpace(a.RuleBatch.CommittedQuery) != "" || filterMode != ruleBatchFilterAll {
 				ui.Text(c, fmt.Sprintf("匹配 %d 个", len(filtered))).FontSize(12).TextColor(ColorTextMuted).SingleLine()
 			}
 			ui.Text(c, fmt.Sprintf("已选 %d 个", selectedCount)).FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
@@ -211,8 +358,16 @@ func (a *App) renderRuleBatchDialogBody(c *ui.Context) {
 				ui.Text(c, "还没有订阅").FontSize(13).TextColor(ColorTextMuted).SingleLine()
 			})
 		case len(filtered) == 0:
+			emptyMsg := "没有匹配的订阅"
+			if strings.TrimSpace(a.RuleBatch.CommittedQuery) == "" {
+				if filterMode == ruleBatchFilterUnchecked {
+					emptyMsg = "全部订阅均已开启该标签"
+				} else if filterMode == ruleBatchFilterChecked {
+					emptyMsg = "还没有订阅开启该标签"
+				}
+			}
 			ui.Column(c).Grow(1).FillWidth().Center().Padding(24).Children(func() {
-				ui.Text(c, "没有匹配的订阅").FontSize(13).TextColor(ColorTextMuted).SingleLine()
+				ui.Text(c, emptyMsg).FontSize(13).TextColor(ColorTextMuted).SingleLine()
 			})
 		default:
 			a.RuleBatch.ListState.Key = func(idx int) any {
@@ -320,20 +475,23 @@ func (a *App) renderMultiTagBatchDialogBody(c *ui.Context) {
 				})
 				if seg.Clicked() && a.MultiTagBatch.Mode != opt.mode {
 					a.MultiTagBatch.Mode = opt.mode
+					a.MultiTagBatch.ListState = ui.ListState{}
 					a.MultiTagBatch.Error = ""
 				}
 			}
 		})
 
-	selectedTagCount := 0
-	selectedTagsSlice := make([]string, 0, len(allTags))
-	for _, t := range allTags {
-		if a.MultiTagBatch.SelectedTags[t.ID] {
-			selectedTagCount++
-			selectedTagsSlice = append(selectedTagsSlice, t.ID)
+	collectSelectedTags := func() []string {
+		out := make([]string, 0, len(allTags))
+		for _, t := range allTags {
+			if a.MultiTagBatch.SelectedTags[t.ID] {
+				out = append(out, t.ID)
+			}
 		}
+		return out
 	}
-	matchedPreset, _ := subscription.MatchTrackingPreset(selectedTagsSlice)
+	selectedTagsSlice := collectSelectedTags()
+	matchedPreset := subscription.MatchTrackingPreset(selectedTagsSlice)
 
 	ui.Row(c).Label("批量快速预设栏").FillWidth().Gap(6).AlignItems(ui.Center).Wrap().ClipX().Children(func() {
 		ui.Text(c, "快速预设：").FontSize(12).TextColor(ColorTextMuted).SingleLine()
@@ -342,17 +500,14 @@ func (a *App) renderMultiTagBatchDialogBody(c *ui.Context) {
 			on := matchedPreset == p.ID && (p.ID != subscription.PresetManual || a.MultiTagBatch.Mode == subscription.TagBatchReplace)
 			chip := toggleChipSized(c, p.Name, "批量选择预设："+p.ID, on, 3, 9, 12).Tooltip(p.Description)
 			if chip.Clicked() {
-				keepAutoRec := a.MultiTagBatch.SelectedTags[subscription.TagAutoRecord]
-				a.MultiTagBatch.SelectedTags = make(map[string]bool, len(p.Tags)+1)
+				a.MultiTagBatch.SelectedTags = make(map[string]bool, len(p.Tags))
 				for _, tid := range p.Tags {
 					a.MultiTagBatch.SelectedTags[tid] = true
-				}
-				if keepAutoRec {
-					a.MultiTagBatch.SelectedTags[subscription.TagAutoRecord] = true
 				}
 				if p.ID == subscription.PresetManual && a.MultiTagBatch.Mode != subscription.TagBatchReplace {
 					a.MultiTagBatch.Mode = subscription.TagBatchReplace
 				}
+				a.MultiTagBatch.ListState = ui.ListState{}
 				a.MultiTagBatch.Error = ""
 			}
 		}
@@ -365,16 +520,24 @@ func (a *App) renderMultiTagBatchDialogBody(c *ui.Context) {
 			chip := toggleChipSized(c, tag.Name, "批量选择标签："+tag.Name, on, 4, 10, 12).Tooltip(tag.Description)
 			if chip.Clicked() {
 				a.MultiTagBatch.SelectedTags[tag.ID] = !on
+				if a.MultiTagBatch.Filter == multiBatchFilterContext {
+					a.MultiTagBatch.ListState = ui.ListState{}
+				}
 				a.MultiTagBatch.Error = ""
 			}
 		}
 	})
+
+	selectedTagsSlice = collectSelectedTags()
+	selectedTagCount := len(selectedTagsSlice)
 
 	if a.MultiTagBatch.Mode != subscription.TagBatchRemove && subscription.HasAutoCacheWithoutScheduledCheck(selectedTagsSlice) {
 		renderAutoCacheDependencyWarning(c, "批量设置自动缓存缺少定时检查提示", "", func() {
 			if OutlinePillButton(c, "开启定时检查", "批量一键开启定时检查").Clicked() {
 				a.MultiTagBatch.SelectedTags[subscription.TagScheduledCheck] = true
 				a.MultiTagBatch.Error = ""
+				selectedTagsSlice = collectSelectedTags()
+				selectedTagCount = len(selectedTagsSlice)
 			}
 		})
 	} else if a.MultiTagBatch.Mode == subscription.TagBatchRemove && a.MultiTagBatch.SelectedTags[subscription.TagScheduledCheck] {
@@ -400,6 +563,8 @@ func (a *App) renderMultiTagBatchDialogBody(c *ui.Context) {
 				if OutlinePillButton(c, "保留定时检查", "批量保留定时检查").Clicked() {
 					a.MultiTagBatch.SelectedTags[subscription.TagScheduledCheck] = false
 					a.MultiTagBatch.Error = ""
+					selectedTagsSlice = collectSelectedTags()
+					selectedTagCount = len(selectedTagsSlice)
 				}
 			})
 		}
@@ -425,6 +590,9 @@ func (a *App) renderMultiTagBatchDialogBody(c *ui.Context) {
 		}
 	})
 
+	filterMode := normalizeMultiBatchFilter(a.MultiTagBatch.Filter)
+	totalQ := 0
+	contextQ := 0
 	filtered := make([]subscription.Subscription, 0, len(a.Subscriptions))
 	selectedSubCount := 0
 	for _, sub := range a.Subscriptions {
@@ -432,10 +600,37 @@ func (a *App) renderMultiTagBatchDialogBody(c *ui.Context) {
 		if key != "" && a.MultiTagBatch.SelectedSubs[key] {
 			selectedSubCount++
 		}
-		if ruleBatchMatchesQuery(sub, a.MultiTagBatch.CommittedQuery) {
-			filtered = append(filtered, sub)
+		if !ruleBatchMatchesQuery(sub, a.MultiTagBatch.CommittedQuery) {
+			continue
 		}
+		totalQ++
+		savedTags := a.multiBatchSubSavedTags(sub)
+		matchesCtx := multiBatchSavedMatchesContext(savedTags, a.MultiTagBatch.Mode, selectedTagsSlice)
+		if matchesCtx {
+			contextQ++
+		}
+		if filterMode == multiBatchFilterContext && !matchesCtx {
+			continue
+		}
+		filtered = append(filtered, sub)
 	}
+
+	contextFilterTitle := fmt.Sprintf("仅看缺少所选 (%d)", contextQ)
+	switch a.MultiTagBatch.Mode {
+	case subscription.TagBatchRemove:
+		contextFilterTitle = fmt.Sprintf("仅看已含所选 (%d)", contextQ)
+	case subscription.TagBatchReplace:
+		contextFilterTitle = fmt.Sprintf("仅看与目标不同 (%d)", contextQ)
+	}
+	ui.Row(c).Label("批量订阅状态筛选栏").FillWidth().AlignItems(ui.Center).Wrap().ClipX().Children(func() {
+		renderSegmentedPills(c, filterMode, []segmentedChoice{
+			{Key: multiBatchFilterAll, Text: fmt.Sprintf("全部 (%d)", totalQ), Label: "批量订阅筛选：全部"},
+			{Key: multiBatchFilterContext, Text: contextFilterTitle, Label: "批量订阅筛选：情境"},
+		}, func(next string) {
+			a.MultiTagBatch.Filter = normalizeMultiBatchFilter(next)
+			a.MultiTagBatch.ListState = ui.ListState{}
+		})
+	})
 
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -457,7 +652,7 @@ func (a *App) renderMultiTagBatchDialogBody(c *ui.Context) {
 			}
 		})
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			if strings.TrimSpace(a.MultiTagBatch.CommittedQuery) != "" {
+			if strings.TrimSpace(a.MultiTagBatch.CommittedQuery) != "" || filterMode != multiBatchFilterAll {
 				ui.Text(c, fmt.Sprintf("匹配 %d 个", len(filtered))).FontSize(12).TextColor(ColorTextMuted).SingleLine()
 			}
 			ui.Text(c, fmt.Sprintf("已选 %d 个订阅", selectedSubCount)).FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
@@ -471,8 +666,23 @@ func (a *App) renderMultiTagBatchDialogBody(c *ui.Context) {
 				ui.Text(c, "还没有订阅").FontSize(13).TextColor(ColorTextMuted).SingleLine()
 			})
 		case len(filtered) == 0:
+			emptyMsg := "没有匹配的订阅"
+			if strings.TrimSpace(a.MultiTagBatch.CommittedQuery) == "" && filterMode == multiBatchFilterContext {
+				if a.MultiTagBatch.Mode != subscription.TagBatchReplace && selectedTagCount == 0 {
+					emptyMsg = "请先在上方选择至少一个缓存标签"
+				} else {
+					switch a.MultiTagBatch.Mode {
+					case subscription.TagBatchRemove:
+						emptyMsg = "没有订阅包含所选标签"
+					case subscription.TagBatchReplace:
+						emptyMsg = "全部订阅均已与目标标签一致"
+					default:
+						emptyMsg = "全部订阅均已开启所选标签"
+					}
+				}
+			}
 			ui.Column(c).Grow(1).FillWidth().Center().Padding(24).Children(func() {
-				ui.Text(c, "没有匹配的订阅").FontSize(13).TextColor(ColorTextMuted).SingleLine()
+				ui.Text(c, emptyMsg).FontSize(13).TextColor(ColorTextMuted).SingleLine()
 			})
 		default:
 			a.MultiTagBatch.ListState.Key = func(idx int) any {

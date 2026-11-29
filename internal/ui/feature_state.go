@@ -68,6 +68,13 @@ type featureState struct {
 	subGridSig   subGridItemsSig
 	subGridItems []subGridItem
 	subGridSubs  []subscription.Subscription
+
+	// Session-only policy filter state for /subscriptions (not persisted to ui-state.json, DEC-100).
+	subPolicyOpen     bool
+	subPolicyMode     string // "missing" (default) | "has" | "preset"
+	subPolicyTags     map[string]bool
+	subPolicyPreset   string
+	subListPolicyHash uint64
 }
 
 type subGridItem struct {
@@ -106,6 +113,7 @@ type subGridItemsSig struct {
 	search       string
 	sort         string
 	hash         uint64
+	policyHash   uint64
 }
 
 var (

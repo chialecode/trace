@@ -453,7 +453,7 @@ func (p *Page) renderCheckPlanSegment(c *ui.Context, h pagekit.Host) {
 						summary = fmt.Sprintf("共 %d 个订阅账号排程", len(p.plan))
 					}
 					ui.Text(c, summary).FontSize(13).FontWeight(600).TextColor(theme.ColorTextMain).MaxLines(2)
-					ui.Text(c, "仅查看电脑端检查排程；手动触发按电脑端规则与额度执行").
+					ui.Text(c, "仅查看电脑端检查排程；微博与 X 暂不支持直播录制，手动触发按电脑端规则与额度执行").
 						FontSize(11).TextColor(theme.ColorTextMuted).MaxLines(2)
 				})
 				btnText := "检查全部"
@@ -580,23 +580,25 @@ func (p *Page) renderCheckPlanCard(c *ui.Context, h pagekit.Host, row companiona
 				ui.Text(c, nextText).FontSize(12).TextColor(nextCol).SingleLine()
 			}
 
-			// Live check info (for B站/抖音 auto-record or Weibo/X unsupported note).
-			if row.LiveNote != "" {
-				ui.Text(c, row.LiveNote).FontSize(12).TextColor(theme.ColorTextMuted).MaxLines(2)
-			} else if row.AutoRecord && isLiveRecordableSite(row.Site) {
-				liveLine := "开播检查：已开启开播录制"
-				if row.LiveCheckedAt != "" {
-					liveLine = "开播检查：上次 " + formatTimeShort(row.LiveCheckedAt)
-				}
-				if row.LiveEverySec > 0 {
-					mins := row.LiveEverySec / 60
-					if mins > 0 {
-						liveLine += fmt.Sprintf(" · 约每 %d 分钟", mins)
-					} else {
-						liveLine += fmt.Sprintf(" · 约每 %d 秒", row.LiveEverySec)
+			// Live check info (for B站/抖音 auto-record; Weibo/X unsupported note lives in the top summary).
+			if isLiveRecordableSite(row.Site) {
+				if row.LiveNote != "" {
+					ui.Text(c, row.LiveNote).FontSize(12).TextColor(theme.ColorTextMuted).MaxLines(2)
+				} else if row.AutoRecord {
+					liveLine := "开播检查：已开启开播录制"
+					if row.LiveCheckedAt != "" {
+						liveLine = "开播检查：上次 " + formatTimeShort(row.LiveCheckedAt)
 					}
+					if row.LiveEverySec > 0 {
+						mins := row.LiveEverySec / 60
+						if mins > 0 {
+							liveLine += fmt.Sprintf(" · 约每 %d 分钟", mins)
+						} else {
+							liveLine += fmt.Sprintf(" · 约每 %d 秒", row.LiveEverySec)
+						}
+					}
+					ui.Text(c, liveLine).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
 				}
-				ui.Text(c, liveLine).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
 			}
 		})
 }
