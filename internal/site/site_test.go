@@ -1014,8 +1014,8 @@ func TestXRegistryDispatchAndShareTextPriority(t *testing.T) {
 
 func TestXMediaTransportPolicy(t *testing.T) {
 	hosts := DefaultXMediaHosts()
-	if len(hosts) != 2 || hosts[0] != "pbs.twimg.com" || hosts[1] != "video.twimg.com" {
-		t.Fatalf("DefaultXMediaHosts() = %v, want [pbs.twimg.com video.twimg.com]", hosts)
+	if len(hosts) != 3 || hosts[0] != "pbs.twimg.com" || hosts[1] != "video.twimg.com" || hosts[2] != "video-s.twimg.com" {
+		t.Fatalf("DefaultXMediaHosts() = %v, want [pbs.twimg.com video.twimg.com video-s.twimg.com]", hosts)
 	}
 
 	spec := XMediaTransport("", false)
@@ -1027,6 +1027,7 @@ func TestXMediaTransportPolicy(t *testing.T) {
 		"https://pbs.twimg.com/media/SyntheticMedia01?format=jpg&name=orig",
 		"https://pbs.twimg.com/profile_images/1000000000000000001/synth_400x400.jpg",
 		"https://video.twimg.com/ext_tw_video/1000000000000000009/pu/vid/avc1/1280x720/synth.mp4?tag=12",
+		"https://video-s.twimg.com/ext_tw_video/1000000000000000009/pu/vid/hevc/1920x1080/synth.mp4?tag=21",
 		"https://video.twimg.com/tweet_video/SyntheticGif01.mp4",
 	} {
 		if err := spec.ValidateURL(okURL); err != nil {

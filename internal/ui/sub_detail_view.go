@@ -1203,10 +1203,14 @@ func (a *App) renderSubscriptionAccountsTab(c *ui.Context, sub *subscription.Sub
 								}
 							}
 
+							browserURL := subscriptionAccountBrowserURL(acc)
 							open := a.SubAccountMenuKey == menuKey
 							MoreMenuButton(c, "订阅账号更多："+accSite+":"+acc.UID, 30, &open, func(m *ui.Menu) {
 								if m.Item("打开账号主页").Chosen() {
 									openAccountPage()
+								}
+								if browserURL != "" && m.Item("在浏览器中打开").Chosen() {
+									a.openSubscriptionAccountInBrowser(acc)
 								}
 								if !isNoLive && lv.hasRoom {
 									if m.Item("在浏览器中观看").Chosen() {

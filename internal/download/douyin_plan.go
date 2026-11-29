@@ -22,25 +22,46 @@ type WorkPlanOptions struct {
 
 // PlannedNotePage describes one 1-based page in a Douyin/Weibo/X image or mixed note.
 type PlannedNotePage struct {
-	Index            int
-	Kind             string // "image", "gif", "live_photo", "video", "unknown"
-	MediaID          string `json:"mediaId,omitempty"`
-	FromOrigin       bool
-	HLSOnly          bool
-	UnknownKind      string
-	UnknownReason    string
-	Width            int
-	Height           int
-	DurationSec      int
-	ImageURLs        []string
-	WatermarkFreeURL string `json:"-"`
-	VideoURLs        []string
-	NeedSetToken     bool
-	Gear             string
-	QualityName      string
-	Codec            string
-	FPS              int
-	Bitrate          int64
+	Index             int
+	Kind              string // "image", "gif", "live_photo", "video", "unknown"
+	MediaID           string `json:"mediaId,omitempty"`
+	FromOrigin        bool
+	HLSOnly           bool
+	UnavailableReason string
+	UnknownKind       string
+	UnknownReason     string
+	Width             int
+	Height            int
+	VideoWidth        int
+	VideoHeight       int
+	DurationSec       int
+	ImageURLs         []string
+	WatermarkFreeURL  string `json:"-"`
+	VideoURLs         []string
+	OriginalURLs      []string // untranscoded source (原画), tried before VideoURLs
+	NeedSetToken      bool
+	Gear              string
+	QualityName       string
+	Codec             string
+	FPS               int
+	Bitrate           int64
+	ExpectedSize      int64
+}
+
+// effectiveVideoDims returns the video/motion stream dimensions for a page.
+// When VideoWidth/VideoHeight are set they take precedence so Live Photos and
+// mixed-note video pages never conflate still/cover image dimensions with the
+// video/motion stream. For Live Photo pages where VideoWidth/VideoHeight are
+// unset, return (0, 0) instead of falling back to still-photo dimensions.
+func (p PlannedNotePage) effectiveVideoDims() (int, int) {
+	if p.VideoWidth > 0 && p.VideoHeight > 0 {
+		return p.VideoWidth, p.VideoHeight
+	}
+	kind := strings.ToLower(strings.TrimSpace(p.Kind))
+	if kind == "live_photo" || kind == "motion" {
+		return 0, 0
+	}
+	return p.Width, p.Height
 }
 
 // PlannedOrigin records an embedded quoted/origin post snapshot (e.g. on a
@@ -155,6 +176,7 @@ type WorkDownloadPlan struct {
 	Height                  int
 	FPS                     int
 	Bitrate                 int64
+	ExpectedSize            int64
 	AvailableGears          []string
 	DowngradeHint           string
 	IsForward               bool
@@ -362,20 +384,25 @@ func convertSiteDownloadPlan(p site.DownloadPlan) WorkDownloadPlan {
 			}
 		}
 		pages = append(pages, PlannedNotePage{
-			Index:            idx,
-			Kind:             pageKind,
-			FromOrigin:       img.FromOrigin,
-			HLSOnly:          pageHLSOnly,
-			Width:            img.Width,
-			Height:           img.Height,
-			DurationSec:      img.DurationSec,
-			ImageURLs:        append([]string(nil), img.ImageURLs...),
-			WatermarkFreeURL: img.WatermarkFreeURL,
-			VideoURLs:        append([]string(nil), img.VideoURLs...),
-			QualityName:      img.QualityLabel,
-			Codec:            img.VideoCodec,
-			FPS:              img.FPS,
-			Bitrate:          img.Bitrate,
+			Index:             idx,
+			Kind:              pageKind,
+			FromOrigin:        img.FromOrigin,
+			HLSOnly:           pageHLSOnly,
+			UnavailableReason: img.UnavailableReason,
+			Width:             img.Width,
+			Height:            img.Height,
+			VideoWidth:        img.VideoWidth,
+			VideoHeight:       img.VideoHeight,
+			DurationSec:       img.DurationSec,
+			ImageURLs:         append([]string(nil), img.ImageURLs...),
+			WatermarkFreeURL:  img.WatermarkFreeURL,
+			VideoURLs:         append([]string(nil), img.VideoURLs...),
+			OriginalURLs:      append([]string(nil), img.OriginalURLs...),
+			QualityName:       img.QualityLabel,
+			Codec:             img.VideoCodec,
+			FPS:               img.FPS,
+			Bitrate:           img.Bitrate,
+			ExpectedSize:      img.ExpectedSize,
 		})
 	}
 	var music *PlannedMusic
@@ -453,6 +480,7 @@ func convertSiteDownloadPlan(p site.DownloadPlan) WorkDownloadPlan {
 		Height:                  p.Height,
 		FPS:                     p.FPS,
 		Bitrate:                 p.Bitrate,
+		ExpectedSize:            p.ExpectedSize,
 		IsForward:               p.IsForward,
 		IsQuote:                 p.IsQuote,
 		IsFastRetweet:           p.IsFastRetweet,

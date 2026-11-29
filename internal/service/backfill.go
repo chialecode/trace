@@ -92,7 +92,8 @@ func (b *Backend) scanWeiboBackfillBuckets(excludeKeys map[string]bool) (weiboBa
 		authorUID, uErr := site.NormalizeUID(site.Weibo, itemAuthorUIDString(meta))
 		isSubscribed := uErr == nil && subUIDs[authorUID]
 		historicalOther := weiboNeedsHistoricalOtherBackfill(meta, isSubscribed, removeWM)
-		if !missingNoWM && !legacyLinks && !missingEditHistory && !historicalOther {
+		qualityBackfill := weiboNeedsQualityBackfill(meta, removeWM)
+		if !missingNoWM && !legacyLinks && !missingEditHistory && !historicalOther && !qualityBackfill {
 			continue
 		}
 		out.summary.TotalItems++
@@ -105,17 +106,20 @@ func (b *Backend) scanWeiboBackfillBuckets(excludeKeys map[string]bool) (weiboBa
 		if missingEditHistory {
 			out.summary.WeiboMissingEditHistory++
 		}
+		if qualityBackfill {
+			out.summary.WeiboQualityItems++
+		}
 
-		if !missingNoWM && !missingEditHistory && !historicalOther {
+		if !missingNoWM && !missingEditHistory && !historicalOther && !qualityBackfill {
 			out.offlineLinkOnly = append(out.offlineLinkOnly, meta)
 			continue
 		}
-		if missingNoWM && !missingEditHistory && !historicalOther && library.WeiboHasAllFastCDNPicIDs(meta) {
+		if missingNoWM && !missingEditHistory && !historicalOther && !qualityBackfill && library.WeiboHasAllFastCDNPicIDs(meta) {
 			out.summary.WeiboFastCDNCandidates++
 			out.fastCDN = append(out.fastCDN, meta)
 			continue
 		}
-		if missingNoWM && !missingEditHistory && !historicalOther && !library.WeiboIsForwardItem(meta) && isSubscribed {
+		if missingNoWM && !missingEditHistory && !historicalOther && !qualityBackfill && !library.WeiboIsForwardItem(meta) && isSubscribed {
 			out.summary.WeiboSubscribedCount++
 			out.subscribedByUID[authorUID] = append(out.subscribedByUID[authorUID], meta)
 		} else {
@@ -164,6 +168,177 @@ func weiboNeedsHistoricalOtherBackfill(meta library.ItemMetadata, isSubscribed b
 			return true
 		}
 		return removeWM || len(library.WeiboStaticImageSlotsMissingNoWM(meta)) == 0
+	}
+	return false
+}
+
+// weiboNeedsQualityBackfill detects cached Weibo items below WeiboCacheStandardVersion (v5)
+// affected by v5 media quality / completeness fixes (including subscribed non-forward posts):
+// videos (FPS/bitrate/HDR/component/mirror contract), GIFs missing GIF:true or saved as
+// non-.gif without video, card covers, low-res/dim-less static images, and inline-pic candidates.
+func weiboNeedsQualityBackfill(meta library.ItemMetadata, removeWM bool) bool {
+	if !strings.EqualFold(strings.TrimSpace(meta.Site), string(site.Weibo)) || meta.IsArchivedSnapshot() || meta.SkipAutoRecheck {
+		return false
+	}
+	if meta.Status != "complete" && meta.Status != "partial" {
+		return false
+	}
+	if meta.CacheStandardVersion >= library.WeiboCacheStandardVersion {
+		return false
+	}
+	// Observable self-clearing GIF flag defect (repaired via Tier-0 even when removeWM == false).
+	if weiboHasSelfClearingGIFFlagDefect(meta) {
+		return true
+	}
+	// Guard non-self-clearing v5 probes against infinite loops when removeWM == false
+	// prevents stamping v5 on posts with un-evaluated static-image NoWM slots.
+	if !removeWM && len(library.WeiboStaticImageSlotsMissingNoWM(meta)) > 0 {
+		return false
+	}
+	if weiboHasNonGIFFormatInGIFSlot(meta) {
+		return true
+	}
+	if weiboHasVideoMedia(meta) {
+		return true
+	}
+	if weiboHasCardCover(meta) {
+		return true
+	}
+	if weiboHasLowResStaticImageCandidate(meta) {
+		return true
+	}
+	if weiboHasInlinePicCandidate(meta) {
+		return true
+	}
+	return false
+}
+
+func weiboHasSelfClearingGIFFlagDefect(meta library.ItemMetadata) bool {
+	if len(meta.NotePages) > 0 {
+		for _, pg := range meta.NotePages {
+			if strings.HasSuffix(strings.ToLower(strings.TrimSpace(pg.Image)), ".gif") && !pg.GIF {
+				return true
+			}
+		}
+		return false
+	}
+	for _, mf := range meta.Media {
+		if strings.HasSuffix(strings.ToLower(strings.TrimSpace(mf.Path)), ".gif") && !mf.GIF {
+			return true
+		}
+	}
+	return false
+}
+
+func weiboHasNonGIFFormatInGIFSlot(meta library.ItemMetadata) bool {
+	for _, pg := range meta.NotePages {
+		imgLower := strings.ToLower(strings.TrimSpace(pg.Image))
+		isGIFKind := pg.GIF || strings.EqualFold(strings.TrimSpace(pg.Kind), "gif")
+		if isGIFKind && strings.TrimSpace(pg.Video) == "" && !strings.HasSuffix(imgLower, ".gif") {
+			return true
+		}
+	}
+	return false
+}
+
+func weiboHasVideoMedia(meta library.ItemMetadata) bool {
+	if meta.DouyinVideo != nil || strings.EqualFold(strings.TrimSpace(meta.Kind), "video") {
+		return true
+	}
+	for _, pg := range meta.NotePages {
+		if strings.EqualFold(strings.TrimSpace(pg.Kind), "video") && !pg.GIF {
+			return true
+		}
+	}
+	return false
+}
+
+func weiboHasCardCover(meta library.ItemMetadata) bool {
+	hasCard := meta.Card != nil || (meta.Origin != nil && meta.Origin.Card != nil)
+	return hasCard && hasMediaRole(meta.Media, "cover")
+}
+
+func weiboHasLowResStaticImageCandidate(meta library.ItemMetadata) bool {
+	if len(meta.NotePages) == 0 {
+		return false
+	}
+	for _, pg := range meta.NotePages {
+		if pg.GIF || strings.EqualFold(strings.TrimSpace(pg.Kind), "video") || strings.EqualFold(strings.TrimSpace(pg.Kind), "gif") {
+			continue
+		}
+		imgPath := strings.TrimSpace(pg.Image)
+		if imgPath == "" || strings.HasSuffix(strings.ToLower(imgPath), ".gif") {
+			continue
+		}
+		mw, mh := weiboLocalMediaDimsByPath(meta.Media, imgPath)
+		w := firstPositiveInt(pg.Width, mw)
+		h := firstPositiveInt(pg.Height, mh)
+		if w == 0 || h == 0 {
+			return true
+		}
+		switch w {
+		case 440, 690, 960, 1080:
+			return true
+		}
+	}
+	return false
+}
+
+func weiboHasInlinePicCandidate(meta library.ItemMetadata) bool {
+	checkText := func(s string) bool {
+		return strings.Contains(s, "查看图片") || strings.Contains(strings.ToLower(s), "photo.weibo.com")
+	}
+	if checkText(meta.Text) || checkText(meta.Desc) {
+		return true
+	}
+	if meta.Origin != nil && checkText(meta.Origin.Text) {
+		return true
+	}
+	checkLinks := func(links []library.ItemLink) bool {
+		for _, l := range links {
+			if strings.Contains(l.Label, "查看图片") {
+				return true
+			}
+			lowerURL := strings.ToLower(strings.TrimSpace(l.URL))
+			if strings.Contains(lowerURL, "photo.weibo.com") || strings.Contains(lowerURL, "sinaimg.cn") {
+				return true
+			}
+		}
+		return false
+	}
+	if checkLinks(meta.Links) {
+		return true
+	}
+	if meta.Origin != nil && checkLinks(meta.Origin.Links) {
+		return true
+	}
+	return false
+}
+
+func weiboTierC2NeedsFullReenqueue(
+	item library.ItemMetadata,
+	post weibo.Post,
+	images []weibo.ImageAsset,
+	singleVideo *weibo.VideoAsset,
+	remoteSingleVid bool,
+) bool {
+	if post.EditCount > 0 && len(item.EditHistory) == 0 && item.CacheStandardVersion < library.WeiboCacheStandardVersion {
+		return true
+	}
+	if library.NeedsCompletion(item) && !allMissingAreWeiboUnavailable(item.Missing) {
+		return true
+	}
+	if localBody := strings.TrimSpace(firstNonEmpty(item.Text, item.Desc)); localBody != "" {
+		if (post.IsLongText && weiboTextLooksTruncated(localBody, post.Text, post.LongTextFetched)) ||
+			(!post.IsLongText && weiboTextLooksTruncated(localBody, post.Text, true)) {
+			return true
+		}
+	}
+	if isSafeWeiboSupersetEnrichment(item, post, images, singleVideo, remoteSingleVid) {
+		return true
+	}
+	if upgrade, _ := weiboInspectNeedsQualityUpgrade(item, post, images, singleVideo, remoteSingleVid); upgrade {
+		return true
 	}
 	return false
 }
@@ -1216,53 +1391,8 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 	var didCache bool
 	removeWM := m.b.weiboRemoveWatermarkEnabled()
 	if getErr == nil && post != nil && !post.Unavailable {
-		needEditHist := post.EditCount > 0 && len(item.EditHistory) == 0 && item.CacheStandardVersion < library.WeiboCacheStandardVersion
-		needFullReenqueue := needEditHist ||
-			(library.NeedsCompletion(item) && !allMissingAreWeiboUnavailable(item.Missing)) ||
-			(post.IsLongText && weiboTextLooksTruncated(firstNonEmpty(item.Text, item.Desc), post.Text, post.LongTextFetched))
-		if needFullReenqueue {
-			built, bErr := m.b.buildWeiboWorkPlanFromPost(post)
-			if bErr == nil {
-				_, _, stopErr := m.b.attachWeiboEditHistoryBestEffort(stepCtx, post, &built)
-				if stopErr != nil {
-					getErr = stopErr
-				} else {
-					if m.b != nil {
-						if isProbe {
-							m.b.onManualSiteRequestSuccess(site.Weibo)
-						} else {
-							m.recordQueueAutomaticSuccess(site.Weibo)
-						}
-					}
-					var viaCopy *library.ItemVia
-					if item.Via != nil {
-						cp := *item.Via
-						viaCopy = &cp
-					}
-					dlTask, _, eErr := m.b.enqueueWeiboPostWithSourceInfo(stepCtx, item.RawID, "queue", viaCopy, &built)
-					if eErr != nil {
-						backfillErr = eErr
-					} else {
-						if wErr := m.b.dl.WaitTasks(stepCtx, dlTask.TaskID); wErr != nil {
-							if !errors.Is(wErr, download.ErrConflictDetected) && !errors.Is(wErr, download.ErrRemoteDegradedRefused) {
-								backfillErr = wErr
-							}
-						} else {
-							didCache = true
-						}
-					}
-				}
-			} else {
-				if m.b != nil {
-					if isProbe {
-						m.b.onManualSiteRequestSuccess(site.Weibo)
-					} else {
-						m.recordQueueAutomaticSuccess(site.Weibo)
-					}
-				}
-				backfillErr = bErr
-			}
-		} else {
+		dec := m.b.inspectWeiboCachedPostDeferred(*post, item, "backfill")
+		recordAPISuccess := func() {
 			if m.b != nil {
 				if isProbe {
 					m.b.onManualSiteRequestSuccess(site.Weibo)
@@ -1270,37 +1400,106 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 					m.recordQueueAutomaticSuccess(site.Weibo)
 				}
 			}
+		}
+		runNoWMCompanionBackfill := func() {
 			overrides, remoteLinks := buildWeiboOverridesFromPost(*post)
-			if removeWM && library.WeiboNeedsNoWMBackfill(item, true) {
-				backfillRes, backfillErr = m.b.dl.BackfillWeiboNoWMCompanions(
-					stepCtx,
-					item.ItemKey,
-					m.b.weibo.MediaTransport(),
-					overrides,
-					func(meta library.ItemMetadata) (library.ItemMetadata, bool) {
-						cleaned, hadLegacy := cleanLegacyInlineLinksInItem(meta, remoteLinks)
-						changed := hadLegacy
-						if len(cleaned.Links) == 0 && len(post.Links) > 0 {
-							cleaned.Links = siteLinksToLibraryLinks(post.Links)
-							changed = true
-						}
-						if cleaned.Origin != nil && post.Retweeted != nil && len(cleaned.Origin.Links) == 0 && len(post.Retweeted.Links) > 0 {
-							cleaned.Origin.Links = siteLinksToLibraryLinks(post.Retweeted.Links)
-							changed = true
-						}
-						if post.EditCount > 0 && cleaned.EditCount == 0 {
-							cleaned.EditCount = post.EditCount
-							changed = true
-						}
-						return cleaned, changed
-					},
-				)
-				if backfillErr == nil && (backfillRes.AddedCompanions > 0 || backfillRes.LinksCleaned || backfillRes.StampedStandard) {
-					didCache = true
+			backfillRes, backfillErr = m.b.dl.BackfillWeiboNoWMCompanions(
+				stepCtx,
+				item.ItemKey,
+				m.b.weibo.MediaTransport(),
+				overrides,
+				func(meta library.ItemMetadata) (library.ItemMetadata, bool) {
+					cleaned, hadLegacy := cleanLegacyInlineLinksInItem(meta, remoteLinks)
+					changed := hadLegacy
+					if len(cleaned.Links) == 0 && len(post.Links) > 0 {
+						cleaned.Links = siteLinksToLibraryLinks(post.Links)
+						changed = true
+					}
+					if cleaned.Origin != nil && post.Retweeted != nil && len(cleaned.Origin.Links) == 0 && len(post.Retweeted.Links) > 0 {
+						cleaned.Origin.Links = siteLinksToLibraryLinks(post.Retweeted.Links)
+						changed = true
+					}
+					if post.EditCount > 0 && cleaned.EditCount == 0 {
+						cleaned.EditCount = post.EditCount
+						changed = true
+					}
+					if repairWeiboGIFFlagsInMeta(&cleaned) {
+						changed = true
+					}
+					return cleaned, changed
+				},
+			)
+			if backfillErr == nil && (backfillRes.AddedCompanions > 0 || backfillRes.LinksCleaned || backfillRes.StampedStandard) {
+				didCache = true
+			}
+		}
+		switch dec.action {
+		case inspectConflict:
+			recordAPISuccess()
+			if m.b != nil && m.b.conflicts != nil {
+				if saved, changed, cErr := m.b.conflicts.recordOrUpdate(dec.conflict); cErr == nil && changed && m.b.events != nil {
+					m.b.events.PublishSite(EventCacheConflictsChanged, saved.Site, saved.ItemKey)
 				}
+			}
+			// Additive /oslarge/ companion backfill never modifies local V1 text or primary images,
+			// so a text-only conflict still allows completing missing NoWM companions safely.
+			if dec.conflict.ReasonKind == ConflictReasonText && removeWM && library.WeiboNeedsNoWMBackfill(item, true) {
+				runNoWMCompanionBackfill()
+			}
+		case inspectEnqueue:
+			images, singleVideo := post.EffectiveMedia()
+			remoteSingleVid := singleVideo != nil && len(images) == 0
+			mediaAbbreviated := post.MediaIncomplete || post.OriginIncomplete || (post.Retweeted != nil && post.Retweeted.MediaIncomplete)
+			if weiboTierC2NeedsFullReenqueue(item, *post, images, singleVideo, remoteSingleVid) {
+				built, bErr := m.b.buildWeiboWorkPlanFromPost(post)
+				if bErr == nil {
+					_, _, stopErr := m.b.attachWeiboEditHistoryBestEffort(stepCtx, post, &built)
+					if stopErr != nil {
+						getErr = stopErr
+					} else {
+						recordAPISuccess()
+						var viaCopy *library.ItemVia
+						if item.Via != nil {
+							cp := *item.Via
+							viaCopy = &cp
+						}
+						dlTask, _, eErr := m.b.enqueueWeiboPostWithSourceInfo(stepCtx, item.RawID, "queue", viaCopy, &built)
+						if eErr != nil {
+							backfillErr = eErr
+						} else {
+							if wErr := m.b.dl.WaitTasks(stepCtx, dlTask.TaskID); wErr != nil {
+								if !errors.Is(wErr, download.ErrConflictDetected) && !errors.Is(wErr, download.ErrRemoteDegradedRefused) {
+									backfillErr = wErr
+								}
+							} else {
+								didCache = true
+							}
+						}
+					}
+				} else {
+					recordAPISuccess()
+					backfillErr = bErr
+				}
+			} else if removeWM && !mediaAbbreviated && library.WeiboNeedsNoWMBackfill(item, true) {
+				// Pure NoWM companion backfill (complete payload, watermark removal enabled,
+				// no full re-cache / quality upgrade needed): reuse fast BackfillWeiboNoWMCompanions.
+				recordAPISuccess()
+				runNoWMCompanionBackfill()
+			} else {
+				// Abbreviated payload or watermark removal disabled: do not download /oslarge/
+				// and do not falsely stamp v5.
+				recordAPISuccess()
+			}
+		default: // inspectSkipNoOp
+			recordAPISuccess()
+			_, remoteLinks := buildWeiboOverridesFromPost(*post)
+			if removeWM && library.WeiboNeedsNoWMBackfill(item, true) {
+				runNoWMCompanionBackfill()
+			} else if dec.postInspect != nil {
+				dec.postInspect()
+				didCache = true
 			} else if m.b != nil && m.b.lib != nil {
-				// Watermark removal is disabled (or item needs no /oslarge/ companions):
-				// update metadata only via SaveItemMetadataOnly without downloading /oslarge/.
+				// Fallback metadata-only check when postInspect was nil.
 				if fresh, ok, gErr := m.b.lib.GetItem(item.ItemKey); gErr == nil && ok && strings.TrimSpace(fresh.ItemDir) != "" {
 					cleaned, hadLegacy := cleanLegacyInlineLinksInItem(fresh, remoteLinks)
 					changed := hadLegacy
@@ -1314,6 +1513,9 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 					}
 					if post.EditCount > 0 && cleaned.EditCount == 0 {
 						cleaned.EditCount = post.EditCount
+						changed = true
+					}
+					if repairWeiboGIFFlagsInMeta(&cleaned) {
 						changed = true
 					}
 					if weiboCanStampV4Tier0(cleaned, removeWM, post.EditCount) {

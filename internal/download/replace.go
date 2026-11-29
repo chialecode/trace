@@ -1836,7 +1836,7 @@ func planHasAnyMediaURLs(plan WorkDownloadPlan) bool {
 		return true
 	}
 	for _, p := range plan.Pages {
-		if len(p.ImageURLs) > 0 || len(p.VideoURLs) > 0 {
+		if len(p.ImageURLs) > 0 || len(p.VideoURLs) > 0 || len(p.OriginalURLs) > 0 {
 			return true
 		}
 	}
@@ -1867,8 +1867,13 @@ func normalizeComparablePageKind(siteID site.ID, rawKind string, isGIF bool) str
 		}
 		return "gif"
 	case "video":
-		if isGIF && siteID == site.X {
-			return "video_gif"
+		if isGIF {
+			if siteID == site.X {
+				return "video_gif"
+			}
+			if siteID == site.Weibo {
+				return "image"
+			}
 		}
 		return "video"
 	case "unknown":
@@ -1878,50 +1883,146 @@ func normalizeComparablePageKind(siteID site.ID, rawKind string, isGIF bool) str
 	}
 }
 
-func planUpgradesSingleVideo(local library.ItemMetadata, plan WorkDownloadPlan) bool {
-	if !mediaIsValid(local, "video.mp4") || local.DouyinVideo == nil {
-		return true
+func normalizedVideoResolutionTier(w, h int, labels ...string) int {
+	if w > 0 && h > 0 {
+		shortEdge, longEdge := w, h
+		if h < w {
+			shortEdge, longEdge = h, w
+		}
+		switch {
+		case shortEdge >= 2100 || (longEdge >= 3800 && shortEdge >= 1500):
+			return 2160
+		case shortEdge >= 1400 || (longEdge >= 2560 && shortEdge >= 1050):
+			return 1440
+		case shortEdge >= 1000 || (longEdge >= 1900 && shortEdge >= 720):
+			return 1080
+		case shortEdge >= 700 || (longEdge >= 1260 && shortEdge >= 480):
+			return 720
+		case shortEdge >= 460 || (longEdge >= 840 && shortEdge >= 320):
+			return 480
+		case shortEdge >= 320 || (longEdge >= 620 && shortEdge >= 240):
+			return 360
+		default:
+			return shortEdge
+		}
 	}
-	dv := local.DouyinVideo
-	if plan.Site == site.Douyin && len(plan.OriginalURLs) > 0 &&
-		!strings.EqualFold(dv.Gear, douyinOriginalGear) &&
-		!strings.EqualFold(dv.OriginalState, "unavailable") {
-		return true
+	best := 0
+	for _, raw := range labels {
+		lower := strings.ToLower(strings.TrimSpace(raw))
+		if lower == "" {
+			continue
+		}
+		tier := 0
+		switch {
+		case strings.Contains(lower, "4k") || strings.Contains(lower, "2160"):
+			tier = 2160
+		case strings.Contains(lower, "2k") || strings.Contains(lower, "1440"):
+			tier = 1440
+		case strings.Contains(lower, "1080") || strings.Contains(lower, "原画") || strings.Contains(lower, "蓝光") || strings.Contains(lower, "fhd"):
+			tier = 1080
+		case strings.Contains(lower, "720") || strings.Contains(lower, "_hd") || strings.Contains(lower, "超清") || strings.Contains(lower, "高清"):
+			tier = 720
+		case strings.Contains(lower, "480") || strings.Contains(lower, "_sd") || strings.Contains(lower, "标清"):
+			tier = 480
+		case strings.Contains(lower, "360") || strings.Contains(lower, "_ld") || strings.Contains(lower, "流畅"):
+			tier = 360
+		}
+		if tier > best {
+			best = tier
+		}
 	}
-	localPixels := dv.Width * dv.Height
-	planPixels := plan.Width * plan.Height
-	if localPixels > 0 && planPixels > localPixels {
-		return true
-	}
-	if localPixels == 0 || planPixels >= localPixels {
-		if dv.Bitrate > 0 && plan.Bitrate > dv.Bitrate {
+	return best
+}
+
+func videoStreamSpecsNeedUpgrade(
+	localW, localH, localFPS int,
+	localBitrate int64,
+	localQuality, localGear string,
+	remoteW, remoteH, remoteFPS int,
+	remoteBitrate int64,
+	remoteQuality, remoteGear string,
+) bool {
+	localPixels := int64(localW) * int64(localH)
+	remotePixels := int64(remoteW) * int64(remoteH)
+	if localPixels > 0 && remotePixels > 0 {
+		if remotePixels > localPixels {
 			return true
 		}
-		if dv.FPS > 0 && plan.FPS > dv.FPS {
+		if remotePixels < localPixels {
+			return false
+		}
+		if localFPS > 0 && remoteFPS > localFPS {
+			return true
+		}
+		if (localFPS == 0 || remoteFPS == 0 || remoteFPS >= localFPS) && localBitrate > 0 && remoteBitrate > localBitrate {
+			return true
+		}
+		return false
+	}
+	// Dimension-less stream (e.g. Weibo /tv/api/component or page_info.urls without template=WxH):
+	// compare normalized resolution tier first, then FPS and bitrate within the same tier.
+	localTier := normalizedVideoResolutionTier(localW, localH, localQuality, localGear)
+	remoteTier := normalizedVideoResolutionTier(remoteW, remoteH, remoteQuality, remoteGear)
+	if localTier > 0 && remoteTier > 0 {
+		if remoteTier > localTier {
+			return true
+		}
+		if remoteTier < localTier {
+			return false
+		}
+		if localFPS > 0 && remoteFPS > localFPS {
+			return true
+		}
+		if (localFPS == 0 || remoteFPS == 0 || remoteFPS >= localFPS) && localBitrate > 0 && remoteBitrate > localBitrate {
+			return true
+		}
+		return false
+	}
+	if localPixels == 0 {
+		if localFPS > 0 && remoteFPS > localFPS {
+			return true
+		}
+		if localBitrate > 0 && remoteBitrate > localBitrate {
 			return true
 		}
 	}
 	return false
 }
 
+func planUpgradesSingleVideo(local library.ItemMetadata, plan WorkDownloadPlan) bool {
+	if !mediaIsValid(local, "video.mp4") || local.DouyinVideo == nil {
+		return true
+	}
+	dv := local.DouyinVideo
+	if strings.EqualFold(dv.Gear, douyinOriginalGear) || strings.Contains(dv.QualityName, douyinOriginalQuality) {
+		return false
+	}
+	if plan.Site == site.Douyin && len(plan.OriginalURLs) > 0 &&
+		!strings.EqualFold(dv.OriginalState, "unavailable") {
+		return true
+	}
+	return videoStreamSpecsNeedUpgrade(
+		dv.Width, dv.Height, dv.FPS, dv.Bitrate, dv.QualityName, dv.Gear,
+		plan.Width, plan.Height, plan.FPS, plan.Bitrate, plan.QualityName, plan.VideoGear,
+	)
+}
+
 func notePageVideoNeedsUpgrade(local *library.DouyinVideoInfo, remote PlannedNotePage) bool {
 	if local == nil {
 		return false
 	}
-	localPixels := local.Width * local.Height
-	remotePixels := remote.Width * remote.Height
-	if localPixels > 0 && remotePixels > localPixels {
+	if strings.EqualFold(local.Gear, douyinOriginalGear) || strings.Contains(local.QualityName, douyinOriginalQuality) {
+		return false
+	}
+	if len(remote.OriginalURLs) > 0 &&
+		!strings.EqualFold(local.OriginalState, "unavailable") {
 		return true
 	}
-	if localPixels == 0 || remotePixels >= localPixels {
-		if local.Bitrate > 0 && remote.Bitrate > local.Bitrate {
-			return true
-		}
-		if local.FPS > 0 && remote.FPS > local.FPS {
-			return true
-		}
-	}
-	return false
+	remoteW, remoteH := remote.effectiveVideoDims()
+	return videoStreamSpecsNeedUpgrade(
+		local.Width, local.Height, local.FPS, local.Bitrate, local.QualityName, local.Gear,
+		remoteW, remoteH, remote.FPS, remote.Bitrate, remote.QualityName, remote.Gear,
+	)
 }
 
 func singleVideoIsDowngraded(local library.ItemMetadata, plan WorkDownloadPlan) bool {
@@ -1962,11 +2063,12 @@ func videoPageDowngradesLocalInfo(siteID site.ID, local *library.DouyinVideoInfo
 		return false
 	}
 	if siteID == site.Douyin && strings.EqualFold(local.Gear, douyinOriginalGear) &&
-		!strings.EqualFold(page.Gear, douyinOriginalGear) {
+		len(page.OriginalURLs) == 0 && !strings.EqualFold(page.Gear, douyinOriginalGear) {
 		return true
 	}
+	pageW, pageH := page.effectiveVideoDims()
 	localPixels := int64(local.Width) * int64(local.Height)
-	pagePixels := int64(page.Width) * int64(page.Height)
+	pagePixels := int64(pageW) * int64(pageH)
 	if localPixels > 0 && pagePixels > 0 && pagePixels < localPixels {
 		return true
 	}
@@ -1998,10 +2100,15 @@ func checkWorkPlanDegradedVsLocal(local library.ItemMetadata, plan WorkDownloadP
 			pageIdx = i + 1
 		}
 		lp, matched := findReusableLocalPage(local, plan, p, pageIdx, false)
-		if !matched || lp.Video == "" || !mediaIsValid(local, lp.Video) {
+		if !matched {
 			continue
 		}
-		if plan.Site == site.X && (p.HLSOnly || isXPageHLSOnly(p)) {
+		hasLocalVid := lp.Video != "" && mediaIsValid(local, lp.Video)
+		hasLocalMotion := lp.Motion != "" && mediaIsValid(local, lp.Motion)
+		if !hasLocalVid && !hasLocalMotion {
+			continue
+		}
+		if hasLocalVid && plan.Site == site.X && (p.HLSOnly || isXPageHLSOnly(p)) {
 			return wrapRemoteDegradedMsg("源站媒体降级为 HLS 分段流，已保留本地 MP4")
 		}
 		if lp.VideoInfo != nil && !durationChangedSubstantively(lp.Duration, p.DurationSec) &&
@@ -2243,8 +2350,10 @@ func isSafeSupersetMediaEnrichment(local library.ItemMetadata, plan WorkDownload
 	planIsSingleVideo := len(plan.Pages) == 0 && (len(plan.VideoURLs) > 0 || len(plan.OriginalURLs) > 0)
 	localIsSingleVideo := len(local.NotePages) == 0 && ((local.DouyinVideo != nil && local.DouyinVideo.File != "") || local.Kind == "video")
 
-	// Case 1: local had zero media pages and no single video; plan now extracts media.
-	if !localIsSingleVideo && len(local.NotePages) == 0 && !localHasValidMedia(local) {
+	// Case 1: local had zero media pages and no single video (or an X Article
+	// whose only local files were article images with 0 NotePages); plan now extracts media.
+	if !localIsSingleVideo && len(local.NotePages) == 0 &&
+		(!localHasValidMedia(local) || (plan.Site == site.X && local.Article != nil && plan.Article != nil)) {
 		return len(plan.Pages) > 0 || planIsSingleVideo
 	}
 
@@ -2363,7 +2472,8 @@ func isSafeXArticleUpgrade(local library.ItemMetadata, plan WorkDownloadPlan) bo
 	if originHasArticleUpgradeSignal(local.Origin, belowStd, 0) {
 		return true
 	}
-	if belowStd && strings.EqualFold(strings.TrimSpace(local.DynamicType), "DYNAMIC_TYPE_FORWARD") {
+	if belowStd && (strings.EqualFold(strings.TrimSpace(local.DynamicType), "forward") ||
+		strings.EqualFold(strings.TrimSpace(local.DynamicType), "DYNAMIC_TYPE_FORWARD")) {
 		return true
 	}
 	return isDegradedXArticleStubText(extractLocalRootText(local))

@@ -2,6 +2,8 @@ package ui
 
 import (
 	"fmt"
+	"path"
+	"strconv"
 	"strings"
 
 	"github.com/chialecode/trace/internal/library"
@@ -158,9 +160,31 @@ func (a *App) renderXOnlineArticle(c *ui.Context, post *service.XPostDTO, itemKe
 	if cachedItem != nil && cachedItem.Article != nil && cachedItem.Article.CoverRel != "" {
 		doc.CoverRel = cachedItem.Article.CoverRel
 	}
+	cachedImgByOrd := make(map[int]string)
+	var cachedImgSeq []string
+	allCachedNumbered := true
+	if cachedItem != nil && cachedItem.Article != nil {
+		cachedOffset := len(cachedItem.NotePages)
+		for _, cblk := range cachedItem.Article.Blocks {
+			rel := strings.TrimSpace(cblk.MediaRel)
+			if rel == "" {
+				continue
+			}
+			cachedImgSeq = append(cachedImgSeq, rel)
+			if slotIdx, ok := parseUIArticleImageSlotIndex(rel); ok && slotIdx > cachedOffset {
+				ord := slotIdx - cachedOffset - 1
+				if _, seen := cachedImgByOrd[ord]; !seen {
+					cachedImgByOrd[ord] = rel
+				}
+			} else {
+				allCachedNumbered = false
+			}
+		}
+	}
 	if len(art.Blocks) > 0 {
 		doc.Blocks = make([]articleRenderBlock, 0, len(art.Blocks))
-		for i, blk := range art.Blocks {
+		imgOrd := 0
+		for _, blk := range art.Blocks {
 			rb := articleRenderBlock{
 				Type:    blk.Type,
 				Text:    blk.Text,
@@ -171,14 +195,42 @@ func (a *App) renderXOnlineArticle(c *ui.Context, post *service.XPostDTO, itemKe
 				rb.ImageURL = firstNonEmptyStrUI(blk.Image.PublicPreviewURL, blk.Image.ImageURL)
 				rb.Width = blk.Image.Width
 				rb.Height = blk.Image.Height
-			}
-			if cachedItem != nil && cachedItem.Article != nil && i < len(cachedItem.Article.Blocks) {
-				rb.MediaRel = strings.TrimSpace(cachedItem.Article.Blocks[i].MediaRel)
+				if rel, ok := cachedImgByOrd[imgOrd]; ok {
+					rb.MediaRel = rel
+				} else if !allCachedNumbered && imgOrd < len(cachedImgSeq) {
+					rb.MediaRel = cachedImgSeq[imgOrd]
+				}
+				imgOrd++
 			}
 			doc.Blocks = append(doc.Blocks, rb)
 		}
 	}
 	a.renderXArticleDocument(c, doc)
+}
+
+func parseUIArticleImageSlotIndex(rel string) (int, bool) {
+	clean := strings.TrimSpace(rel)
+	if !strings.HasPrefix(clean, "images/") {
+		return 0, false
+	}
+	base := strings.TrimPrefix(clean, "images/")
+	if strings.Contains(base, "/") {
+		return 0, false
+	}
+	stem := strings.TrimSuffix(base, path.Ext(base))
+	if stem == "" {
+		return 0, false
+	}
+	for i := 0; i < len(stem); i++ {
+		if stem[i] < '0' || stem[i] > '9' {
+			return 0, false
+		}
+	}
+	idx, err := strconv.Atoi(stem)
+	if err != nil || idx <= 0 {
+		return 0, false
+	}
+	return idx, true
 }
 
 // renderXOfflineArticle renders a cached X Article on /library/item with
@@ -323,10 +375,11 @@ func (a *App) renderXArticleDocument(c *ui.Context, doc articleRenderDoc) {
 		if len(doc.Blocks) == 0 {
 			if doc.PlainText != "" && doc.PlainText != doc.Title {
 				a.renderRichText(c, doc.PlainText, nil, richTextOptions{
-					Label:      "X文章正文",
-					FontSize:   15,
-					LineHeight: LineHeightBody,
-					TextColor:  ColorTextMain,
+					Label:            "X文章正文",
+					FontSize:         15,
+					LineHeight:       LineHeightBody,
+					TextColor:        ColorTextMain,
+					LinkifyXMentions: true,
 				})
 			}
 			return
@@ -342,11 +395,12 @@ func (a *App) renderXArticleDocument(c *ui.Context, doc articleRenderDoc) {
 			case "header-one":
 				if txt := strings.TrimSpace(blk.Text); txt != "" {
 					ui.Box(c).FillWidth().Padding(6, 0, 0, 0).ClipX().Children(func() {
-						if _, hasRich := parseRichTextParagraphs(txt, blk.Links, false); hasRich {
+						if _, hasRich := parseRichTextParagraphsWithOptions(txt, blk.Links, false, true); hasRich {
 							a.renderRichText(c, txt, blk.Links, richTextOptions{
-								FontSize:   18,
-								LineHeight: LineHeightHeading,
-								TextColor:  ColorTextMain,
+								FontSize:         18,
+								LineHeight:       LineHeightHeading,
+								TextColor:        ColorTextMain,
+								LinkifyXMentions: true,
 							})
 						} else {
 							ui.Text(c, txt).FontSize(18).FontWeight(700).LineHeight(LineHeightHeading).TextColor(ColorTextMain)
@@ -357,11 +411,12 @@ func (a *App) renderXArticleDocument(c *ui.Context, doc articleRenderDoc) {
 			case "header-two":
 				if txt := strings.TrimSpace(blk.Text); txt != "" {
 					ui.Box(c).FillWidth().Padding(4, 0, 0, 0).ClipX().Children(func() {
-						if _, hasRich := parseRichTextParagraphs(txt, blk.Links, false); hasRich {
+						if _, hasRich := parseRichTextParagraphsWithOptions(txt, blk.Links, false, true); hasRich {
 							a.renderRichText(c, txt, blk.Links, richTextOptions{
-								FontSize:   16,
-								LineHeight: LineHeightHeading,
-								TextColor:  ColorTextMain,
+								FontSize:         16,
+								LineHeight:       LineHeightHeading,
+								TextColor:        ColorTextMain,
+								LinkifyXMentions: true,
 							})
 						} else {
 							ui.Text(c, txt).FontSize(16).FontWeight(600).LineHeight(LineHeightHeading).TextColor(ColorTextMain)
@@ -382,9 +437,10 @@ func (a *App) renderXArticleDocument(c *ui.Context, doc articleRenderDoc) {
 						Children(func() {
 							ui.Column(c).Grow(1).Basis(0).ClipX().Children(func() {
 								a.renderRichText(c, txt, blk.Links, richTextOptions{
-									FontSize:   14,
-									LineHeight: LineHeightBody,
-									TextColor:  ColorTextMuted,
+									FontSize:         14,
+									LineHeight:       LineHeightBody,
+									TextColor:        ColorTextMuted,
+									LinkifyXMentions: true,
 								})
 							})
 						})
@@ -398,9 +454,10 @@ func (a *App) renderXArticleDocument(c *ui.Context, doc articleRenderDoc) {
 						ui.Text(c, prefix).FontSize(15).FontWeight(600).LineHeight(LineHeightBody).TextColor(ColorTextMuted).SingleLine().Shrink(0)
 						ui.Column(c).Grow(1).Basis(0).ClipX().Children(func() {
 							a.renderRichText(c, txt, blk.Links, richTextOptions{
-								FontSize:   15,
-								LineHeight: LineHeightBody,
-								TextColor:  ColorTextMain,
+								FontSize:         15,
+								LineHeight:       LineHeightBody,
+								TextColor:        ColorTextMain,
+								LinkifyXMentions: true,
 							})
 						})
 					})
@@ -412,9 +469,10 @@ func (a *App) renderXArticleDocument(c *ui.Context, doc articleRenderDoc) {
 						ui.Text(c, "•").FontSize(15).FontWeight(700).LineHeight(LineHeightBody).TextColor(ColorTextMuted).SingleLine().Shrink(0)
 						ui.Column(c).Grow(1).Basis(0).ClipX().Children(func() {
 							a.renderRichText(c, txt, blk.Links, richTextOptions{
-								FontSize:   15,
-								LineHeight: LineHeightBody,
-								TextColor:  ColorTextMain,
+								FontSize:         15,
+								LineHeight:       LineHeightBody,
+								TextColor:        ColorTextMain,
+								LinkifyXMentions: true,
 							})
 						})
 					})
@@ -448,6 +506,14 @@ func (a *App) renderXArticleDocument(c *ui.Context, doc articleRenderDoc) {
 						a.openPostImageViewer(doc.ItemKey, "x", galleryURLs, galleryRels, nil, idxCopy)
 					}
 				}
+				if txt := strings.TrimSpace(blk.Text); txt != "" {
+					a.renderRichText(c, txt, blk.Links, richTextOptions{
+						FontSize:         13,
+						LineHeight:       LineHeightBody,
+						TextColor:        ColorTextMuted,
+						LinkifyXMentions: true,
+					})
+				}
 				if blk.TweetID != "" {
 					tid := blk.TweetID
 					ui.Row(c).
@@ -479,9 +545,10 @@ func (a *App) renderXArticleDocument(c *ui.Context, doc articleRenderDoc) {
 			default:
 				if txt := strings.TrimSpace(blk.Text); txt != "" {
 					a.renderRichText(c, txt, blk.Links, richTextOptions{
-						FontSize:   15,
-						LineHeight: LineHeightBody,
-						TextColor:  ColorTextMain,
+						FontSize:         15,
+						LineHeight:       LineHeightBody,
+						TextColor:        ColorTextMain,
+						LinkifyXMentions: true,
 					})
 				}
 			}

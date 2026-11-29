@@ -843,8 +843,12 @@ func extractDouyinRemoteDiffMedia(detail *douyin.WorkDetail) []ConflictMediaSide
 				label = fmt.Sprintf("实况 %d", n)
 				specs = append(specs, "实况")
 			}
-			if pg.Width > 0 && pg.Height > 0 {
-				specs = append(specs, fmt.Sprintf("%d×%d", pg.Width, pg.Height))
+			pageW, pageH := pg.Width, pg.Height
+			if pg.Kind == douyin.NotePageVideo && pg.VideoStream != nil && pg.VideoStream.Width > 0 && pg.VideoStream.Height > 0 {
+				pageW, pageH = pg.VideoStream.Width, pg.VideoStream.Height
+			}
+			if pageW > 0 && pageH > 0 {
+				specs = append(specs, fmt.Sprintf("%d×%d", pageW, pageH))
 			}
 			if pg.VideoStream != nil && strings.TrimSpace(pg.VideoStream.QualityLabel) != "" {
 				specs = append(specs, pg.VideoStream.QualityLabel)
@@ -854,8 +858,8 @@ func extractDouyinRemoteDiffMedia(detail *douyin.WorkDetail) []ConflictMediaSide
 				Label:     label,
 				Sublabel:  strings.Join(specs, " · "),
 				RemoteURL: previewURL,
-				Width:     pg.Width,
-				Height:    pg.Height,
+				Width:     pageW,
+				Height:    pageH,
 				MediaID:   douyinPageMediaID(pg),
 				LivePhoto: pg.Kind == douyin.NotePageLivePhoto,
 			})

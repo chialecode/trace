@@ -33,21 +33,32 @@ const (
 	// inline link cleanup) and adds @-stripped/magic-sniffed dynamic image
 	// upgrades, rich_text_nodes[].pics, MAJOR_TYPE_UGC_SEASON, and card covers.
 	BilibiliDynamicStandardVersion = 4
-	// DouyinCacheStandardVersion = 3 covers OriginalState anti-loop tracking,
+	// DouyinCacheStandardVersion = 4 covers v3 (OriginalState anti-loop tracking,
 	// same-resolution higher-bitrate & mixed-note video upgrades, cover backfill,
-	// and AssetIDs/MediaID completion.
-	DouyinCacheStandardVersion = 3
+	// and AssetIDs/MediaID completion) plus .jpeg/.png & ImageX template image/cover
+	// upgrades over .webp/.heic, pixel-first resolution tier & Tier>HDR>FPS>Codec
+	// video selection, OriginalURLs regression guard / >=2160 cap / note-video &
+	// LivePhoto OriginalURLs, LivePhoto VideoInfo & ISO MP4 repackage, and
+	// music.extra BGM recovery.
+	DouyinCacheStandardVersion = 4
 	// WeiboNoWMStandardVersion = 3 is the historical baseline that introduced
 	// dual-save watermark-free (/oslarge/) companion images (DEC-078/DEC-079).
 	WeiboNoWMStandardVersion = 3
-	// WeiboCacheStandardVersion = 4 covers v3 (/oslarge/ companions + legacy link
-	// cleanup) plus DEC-094 editHistory backfill, EditCount sync, structured
-	// Links/Origin.Links, and uniform stamping across text/video/GIF/image posts.
-	WeiboCacheStandardVersion = 4
-	// XCacheStandardVersion = 3 covers DEC-093 CardKindArticle -> ItemArticle
-	// upgrades, DEC-091 metadata backfill (InReplyTo/Origin/Thread/TypeLabel/Links),
-	// note_tweet expansion, and SelfThreadID self-reply thread completion.
-	XCacheStandardVersion = 3
+	// WeiboCacheStandardVersion = 5 covers v3 (/oslarge/ companions + legacy link
+	// cleanup), v4 (DEC-094 editHistory backfill, EditCount sync, structured
+	// Links/Origin.Links, uniform stamping), and v5 (top-stream-only video mirror
+	// contract, HDR/FPS/bitrate/component video selection, full-res static/card
+	// cover promotion, InlinePicURL & outer mix_media_info LivePhoto extraction,
+	// GIF:true metadata & GIFVideoURL MP4 fallback).
+	WeiboCacheStandardVersion = 5
+	// XCacheStandardVersion = 4 covers v3 (DEC-093 CardKindArticle -> ItemArticle,
+	// DEC-091 metadata backfill, note_tweet expansion, SelfThreadID threads) plus
+	// Issue #215 media quality & completeness upgrades: mirror-safe top-variant MP4s,
+	// bitrate-less resolution sort, real video codec parsing, video-s.twimg.com host
+	// support, _original card covers, RT/Quote X Articles, RT-of-Quote / thread-quoted /
+	// unified_card / note_tweet.media.inline_media / Article extra & video/GIF media,
+	// and non-/media/ thumbnail path preservation.
+	XCacheStandardVersion = 4
 )
 
 // SiteCacheStandardVersion returns the active cache completeness and metadata

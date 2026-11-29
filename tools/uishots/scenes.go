@@ -413,6 +413,31 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			NarrowRequiredLabels: []string{"订阅页全部订阅", "订阅页全部账号", "订阅页检查计划"},
 		},
 		{
+			Name: "subscriptions-all-accounts-menu",
+			Setup: func() {
+				seedRecentAndLive()
+				app.SubscribePicker.Open = false
+				app.Navigate(ui.RouteSubscriptions)
+				app.SubDetailOpen = false
+				app.SubAccountsOpen = true
+				app.SubChecksOpen = false
+				app.SubAccountsSite = "all"
+				app.SubAccountMenuKey = "allacct:bilibili:20001"
+			},
+			RequiredLabels: []string{
+				"订阅账号列表",
+				"全部账号更多：bilibili:20001",
+			},
+			RequiredTexts: []string{
+				"更改关联订阅",
+				"打开订阅",
+				"打开账号主页",
+				"在浏览器中打开",
+			},
+			PanelRequiredLabels:  []string{"订阅侧栏：全部账号", "订阅侧栏：检查计划"},
+			NarrowRequiredLabels: []string{"订阅页全部订阅", "订阅页全部账号", "订阅页检查计划"},
+		},
+		{
 			Name: "subscriptions-checks",
 			Setup: func() {
 				seedRecentAndLive()
@@ -635,6 +660,29 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"停止录制 weibo:" + weiboUID,
 				"开始录制 x:" + xUID,
 				"停止录制 x:" + xUID,
+			},
+		},
+		{
+			Name: "subscription-accounts-menu",
+			Setup: func() {
+				seedRecentAndLive()
+				app.SubCustomTagsSubID = ""
+				if primarySub.ID != "" {
+					app.OpenSubscriptionDetail(primarySub)
+					app.SubDetailTab = "accounts"
+					app.SubAccountMenuKey = "acct:x:" + xUID
+				}
+			},
+			RequiredLabels: []string{
+				"订阅标签：账号",
+				"订阅账号更多：x:" + xUID,
+			},
+			RequiredTexts: []string{
+				"打开账号主页",
+				"在浏览器中打开",
+				"用作头像",
+				"更改关联订阅",
+				"解除关联",
 			},
 		},
 		{
@@ -2331,13 +2379,13 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 					CreatedAt:           1710005100,
 					InReplyToStatusID:   "1000000000000000002",
 					InReplyToScreenName: "synth_x_reviewer",
-					Text:                "引用评论：这套纯标准库 MP4 重排与零 Cookie 媒体白名单设计非常克制，适合长期本地归档。",
+					Text:                "引用评论：与 @synth_x_partner 讨论后，这套纯标准库 MP4 重排与零 Cookie 媒体白名单设计非常克制，适合长期本地归档。",
 					IsQuote:             true,
 					Quoted: &service.XPostDTO{
 						ID:           "1000000000000000088",
 						Author:       service.XAuthorDTO{RestID: "1000000000000000004", ScreenName: "synth_x_dev", Name: "合成X开发者"},
 						CreatedAt:    1710004100,
-						Text:         "被引用的原帖正文：支持原图、静音循环 GIF 与最高码率 MP4，本地离线随时回看。",
+						Text:         "被引用的原帖正文：感谢 @synth_x_core 协作，支持原图、静音循环 GIF 与最高码率 MP4，本地离线随时回看。",
 						CanonicalURL: "https://x.com/synth_x_dev/status/1000000000000000088",
 						IsQuote:      true,
 						Quoted: &service.XPostDTO{
@@ -2362,7 +2410,9 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"缓存当前X帖子",
 				"X回复提示",
 				"X帖子正文",
+				"打开链接：@synth_x_partner",
 				"X原帖卡片",
+				"打开链接：@synth_x_core",
 				"X内层引用卡片",
 				"打开X原帖：1000000000000000088",
 				"X在线统计",

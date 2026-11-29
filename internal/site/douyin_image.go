@@ -1,0 +1,294 @@
+package site
+
+import (
+	"net/url"
+	"path"
+	"strconv"
+	"strings"
+)
+
+// IsDouyinWatermarkedImageURL reports whether a Douyin image URL carries a
+// known watermark template marker that TRACE must exclude.
+func IsDouyinWatermarkedImageURL(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	return strings.Contains(lower, "tplv-dy-water") || strings.Contains(lower, "watermark")
+}
+
+// DouyinImageFormatRank ranks Douyin image container extensions so standard
+// lossless/high-compatibility formats win over WebP/AVIF/.image and HEIC:
+//
+//	0: .jpeg, .jpg, .png
+//	1: .webp, .avif, .image, or unknown
+//	2: .heic, .heif
+func DouyinImageFormatRank(rawURL string) int {
+	p := douyinImagePathLower(rawURL)
+	switch {
+	case strings.HasSuffix(p, ".heic") || strings.Contains(p, ".heic~") ||
+		strings.HasSuffix(p, ".heif") || strings.Contains(p, ".heif~"):
+		return 2
+	case strings.HasSuffix(p, ".jpeg") || strings.HasSuffix(p, ".jpg") || strings.HasSuffix(p, ".png"):
+		return 0
+	default:
+		return 1
+	}
+}
+
+type douyinImageScore struct {
+	formatRank     int
+	isThumbCap     bool
+	isUncompressed bool
+	quality        int
+	uncappedRank   int // 2 = explicit :0:0, 1 = no explicit :W:H cap, 0 = explicit :W:H cap
+	capArea        int64
+}
+
+// CompareDouyinImageURLQuality compares two Douyin image URLs. It returns +1 if
+// a is strictly higher quality than b, -1 if lower, and 0 on a tie:
+//
+//	format (.jpeg/.jpg/.png > .webp/.avif/.image > .heic)
+//	  > non-thumbnail cap (>= 720px or uncapped > small thumb cap)
+//	  > uncompressed / noop / :0:0 without lossy qNN
+//	  > higher explicit qNN / autoq-NN (e.g. q80 > q75)
+//	  > uncapped (:0:0 > no explicit :W:H > explicit :W:H)
+//	  > larger explicit :W:H cap area
+func CompareDouyinImageURLQuality(a, b string) int {
+	sa := scoreDouyinImageURL(a)
+	sb := scoreDouyinImageURL(b)
+	if sa.formatRank != sb.formatRank {
+		if sa.formatRank < sb.formatRank {
+			return 1
+		}
+		return -1
+	}
+	if sa.isThumbCap != sb.isThumbCap {
+		if !sa.isThumbCap {
+			return 1
+		}
+		return -1
+	}
+	if sa.isUncompressed != sb.isUncompressed {
+		if sa.isUncompressed {
+			return 1
+		}
+		return -1
+	}
+	if sa.quality != sb.quality {
+		if sa.quality > sb.quality {
+			return 1
+		}
+		return -1
+	}
+	if sa.uncappedRank != sb.uncappedRank {
+		if sa.uncappedRank > sb.uncappedRank {
+			return 1
+		}
+		return -1
+	}
+	if sa.capArea != sb.capArea {
+		if sa.capArea > sb.capArea {
+			return 1
+		}
+		return -1
+	}
+	return 0
+}
+
+// DouyinImageSlotHasUpgrade reports whether a local Douyin image/cover file can
+// be upgraded to a better format (e.g. local .webp/.heic/.avif -> remote
+// .jpeg/.png) or a higher-quality ImageX template relative to localSource.
+func DouyinImageSlotHasUpgrade(localPath, localSource string, candidateURLs []string) bool {
+	best := ""
+	for _, raw := range candidateURLs {
+		u := strings.TrimSpace(raw)
+		if u == "" || IsDouyinWatermarkedImageURL(u) {
+			continue
+		}
+		if best == "" || CompareDouyinImageURLQuality(u, best) > 0 {
+			best = u
+		}
+	}
+	if best == "" {
+		return false
+	}
+	localExt := strings.ToLower(path.Ext(strings.TrimSpace(localPath)))
+	bestRank := DouyinImageFormatRank(best)
+	switch localExt {
+	case ".webp", ".avif":
+		if bestRank == 0 {
+			return true
+		}
+	case ".heic", ".heif":
+		if bestRank <= 1 {
+			return true
+		}
+	}
+	if src := strings.TrimSpace(localSource); src != "" {
+		if CompareDouyinImageURLQuality(best, src) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func douyinImagePathLower(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	if u, err := url.Parse(trimmed); err == nil && u.Path != "" {
+		return strings.ToLower(u.Path)
+	}
+	noQuery, _, _ := strings.Cut(trimmed, "?")
+	noQuery, _, _ = strings.Cut(noQuery, "#")
+	return strings.ToLower(noQuery)
+}
+
+func scoreDouyinImageURL(rawURL string) douyinImageScore {
+	p := douyinImagePathLower(rawURL)
+	score := douyinImageScore{
+		formatRank:   DouyinImageFormatRank(rawURL),
+		uncappedRank: 1,
+	}
+	tilde := strings.IndexByte(p, '~')
+	if tilde < 0 {
+		// No ImageX transform template: raw object URL (check /WxH/ avatar segments).
+		capW, capH := extractPathDimCap(p)
+		if capW > 0 || capH > 0 {
+			score.uncappedRank = 0
+			score.capArea = dimCapArea(capW, capH)
+			if max(capW, capH) < 720 {
+				score.isThumbCap = true
+			}
+		}
+		if !score.isThumbCap {
+			score.isUncompressed = true
+			score.quality = 100
+		}
+		return score
+	}
+
+	tpl := stripImageExtSuffix(p[tilde+1:])
+	isNoop := tpl == "noop" || strings.HasPrefix(tpl, "noop:") || strings.HasPrefix(tpl, "tplv-noop")
+	hasResizeToken := strings.Contains(tpl, "resize") || strings.Contains(tpl, "shrink") || strings.Contains(tpl, "crop")
+
+	segs := strings.Split(tpl, ":")
+	var (
+		quality    int
+		isZeroZero bool
+		capW       int
+		capH       int
+	)
+	for i, seg := range segs {
+		if q := parseImageXQualityToken(seg); q > quality {
+			quality = q
+		}
+		if i+1 < len(segs) {
+			if a, okA := parseImageXDim(segs[i]); okA {
+				if b, okB := parseImageXDim(segs[i+1]); okB {
+					if a == 0 && b == 0 {
+						isZeroZero = true
+					} else if a > 0 || b > 0 {
+						if dimCapArea(a, b) > dimCapArea(capW, capH) {
+							capW, capH = a, b
+						}
+					}
+				}
+			}
+		}
+	}
+
+	switch {
+	case isZeroZero:
+		score.uncappedRank = 2
+	case capW > 0 || capH > 0:
+		score.uncappedRank = 0
+		score.capArea = dimCapArea(capW, capH)
+		if max(capW, capH) < 720 {
+			score.isThumbCap = true
+		}
+	default:
+		score.uncappedRank = 1
+	}
+
+	if isNoop || (isZeroZero && quality == 0 && !hasResizeToken) {
+		score.isUncompressed = true
+		score.quality = 100
+	} else {
+		score.quality = quality
+	}
+	return score
+}
+
+func stripImageExtSuffix(s string) string {
+	for _, ext := range []string{".jpeg", ".jpg", ".png", ".webp", ".avif", ".image", ".heic", ".heif"} {
+		if strings.HasSuffix(s, ext) {
+			return s[:len(s)-len(ext)]
+		}
+	}
+	return s
+}
+
+func parseImageXQualityToken(seg string) int {
+	seg = strings.TrimSpace(seg)
+	if len(seg) >= 2 && seg[0] == 'q' {
+		if v, err := strconv.Atoi(seg[1:]); err == nil && v >= 1 && v <= 100 {
+			return v
+		}
+	}
+	parts := strings.Split(seg, "-")
+	for i, part := range parts {
+		if part == "autoq" && i+1 < len(parts) {
+			if v, err := strconv.Atoi(parts[i+1]); err == nil && v >= 1 && v <= 100 {
+				return v
+			}
+		}
+		if len(part) >= 2 && part[0] == 'q' {
+			if v, err := strconv.Atoi(part[1:]); err == nil && v >= 1 && v <= 100 {
+				return v
+			}
+		}
+	}
+	return 0
+}
+
+func parseImageXDim(seg string) (int, bool) {
+	if seg == "" || len(seg) > 5 {
+		return 0, false
+	}
+	for i := 0; i < len(seg); i++ {
+		if seg[i] < '0' || seg[i] > '9' {
+			return 0, false
+		}
+	}
+	v, err := strconv.Atoi(seg)
+	if err != nil || v < 0 || v > 65536 {
+		return 0, false
+	}
+	return v, true
+}
+
+func extractPathDimCap(pathLower string) (int, int) {
+	for _, seg := range strings.Split(pathLower, "/") {
+		left, right, ok := strings.Cut(seg, "x")
+		if !ok {
+			continue
+		}
+		w, okW := parseImageXDim(left)
+		h, okH := parseImageXDim(right)
+		if okW && okH && w > 0 && h > 0 {
+			return w, h
+		}
+	}
+	return 0, 0
+}
+
+func dimCapArea(w, h int) int64 {
+	if w > 0 && h > 0 {
+		return int64(w) * int64(h)
+	}
+	m := max(w, h)
+	if m > 0 {
+		return int64(m) * int64(m)
+	}
+	return 0
+}
