@@ -178,7 +178,7 @@ func TestStagePreviewMediaCacheHitReuseAndStartupSweep(t *testing.T) {
 
 func TestStagePreviewMediaStreamingLimitCancelAndVideoFriendlyErrors(t *testing.T) {
 	cancelGate := make(chan struct{})
-	chunkSent := make(chan struct{})
+	chunkSent := make(chan struct{}, 1)
 	var closeOnce sync.Once
 	closeGate := func() { closeOnce.Do(func() { close(cancelGate) }) }
 
