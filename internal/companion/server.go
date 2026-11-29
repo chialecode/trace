@@ -2659,6 +2659,7 @@ func mapMusic(in *library.MusicInfo) *companionapi.MusicDTO {
 		return nil
 	}
 	return &companionapi.MusicDTO{
+		ID:       in.ID,
 		Title:    in.Title,
 		Author:   in.Author,
 		Duration: in.Duration,

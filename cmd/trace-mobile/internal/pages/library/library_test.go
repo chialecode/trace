@@ -55,6 +55,7 @@ type libTestHost struct {
 	router     *ui.Router
 	onUpdate   func()
 	postUpdate func(func())
+	openedURLs []string
 	samplePNG  []byte
 }
 
@@ -72,9 +73,14 @@ func (h *libTestHost) Back()                                             { h.rou
 func (h *libTestHost) PushWindow(string, func(*ui.Context)) *mygo.Window { return nil }
 func (h *libTestHost) SetTasksBadge(int)                                 {}
 func (h *libTestHost) SelectTab(pagekit.TabID)                           {}
-func (h *libTestHost) OpenExternal(string) error                         { return nil }
-func (h *libTestHost) RefreshStatus()                                    {}
-func (h *libTestHost) Unpair()                                           {}
+func (h *libTestHost) OpenExternal(rawURL string) error {
+	h.mu.Lock()
+	h.openedURLs = append(h.openedURLs, rawURL)
+	h.mu.Unlock()
+	return nil
+}
+func (h *libTestHost) RefreshStatus() {}
+func (h *libTestHost) Unpair()        {}
 
 func (h *libTestHost) Update(fn func()) {
 	h.mu.Lock()

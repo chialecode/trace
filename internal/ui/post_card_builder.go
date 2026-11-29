@@ -482,9 +482,15 @@ func buildCachedOriginCard(
 	if depth < 1 && orig.Origin != nil {
 		nestedOrigin, nestedUnavailable = buildCachedOriginCard(entryItemKey, origSite, orig.Origin, nil, nil, nil, depth+1)
 	}
+	origMid := orig.Author.Mid
+	if origMid <= 0 {
+		origMid = parseBilibiliMidUI(origSite, orig.Author.UID)
+	}
 	return &PostCardData{
 		ItemKey:           entryItemKey,
 		Site:              origSite,
+		RawID:             orig.ID,
+		Mid:               origMid,
 		AuthorUID:         orig.Author.UID,
 		AuthorName:        firstNonEmptyStrUI(orig.Author.Name, orig.Author.UniqueID, defaultOrigAuthor),
 		AuthorHandle:      orig.Author.UniqueID,

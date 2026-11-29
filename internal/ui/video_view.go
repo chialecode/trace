@@ -85,29 +85,46 @@ func (a *App) renderVideoRoute(c *ui.Context) {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).ClipX().Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(10).Grow(1).ClipX().Children(func() {
 						var openAuthor func()
+						authorLabel := "进入空间"
+						authorTooltip := ""
 						if !offline {
+							if vd.Author.Mid > 0 {
+								openAuthor = func() {
+									a.OpenUser(vd.Author.Mid, vd.Author.Name)
+								}
+							}
+						} else if spaceURL, ok := bilibiliSpaceURL(vd.Author.Mid); ok {
+							authorLabel = "在浏览器打开UP主空间"
+							authorTooltip = spaceURL
 							openAuthor = func() {
-								a.OpenUser(vd.Author.Mid, vd.Author.Name)
+								a.openExternalURL(spaceURL)
 							}
 						}
 						a.renderAvatar(c, vd.Author.Name, vd.Author.Mid, 42, false, "", openAuthor)
-						authorBody := func() {
+						authorBody := func(nameCol ui.Color) {
 							ui.Column(c).Gap(2).Grow(1).ClipX().Children(func() {
-								ui.Text(c, vd.Author.Name).FontSize(15).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+								ui.Text(c, vd.Author.Name).FontSize(15).FontWeight(600).TextColor(nameCol).SingleLine()
 								ui.Row(c).AlignItems(ui.Center).Gap(4).ClipX().Children(func() {
 									renderSiteSmallBadge(c, "bilibili", "视频详情站点标记")
 									ui.Text(c, fmt.Sprintf("· UID %d", vd.Author.Mid)).FontSize(12).TextColor(ColorTextMuted).SingleLine()
 								})
 							})
 						}
-						if !offline {
-							author := ui.ButtonBase(c).Label("进入空间").Grow(1).Padding(0).ClipX()
-							author.Children(authorBody)
+						if openAuthor != nil {
+							author := ui.ButtonBase(c).Label(authorLabel).Grow(1).Padding(0).ClipX()
+							if authorTooltip != "" {
+								author.Tooltip(authorTooltip)
+							}
+							nameCol := ColorTextMain
+							if author.Hovered() {
+								nameCol = ColorAccent
+							}
+							author.Children(func() { authorBody(nameCol) })
 							if author.Clicked() {
-								a.OpenUser(vd.Author.Mid, vd.Author.Name)
+								openAuthor()
 							}
 						} else {
-							authorBody()
+							authorBody(ColorTextMain)
 						}
 					})
 
@@ -170,9 +187,7 @@ func (a *App) renderVideoRoute(c *ui.Context) {
 										a.notifyInfo("已复制链接")
 									}
 									if m.Item("在浏览器中打开").Chosen() {
-										if err := a.backend.Desktop().OpenExternalURL(targetURL); err != nil {
-											a.showError(err)
-										}
+										a.openExternalURL(targetURL)
 									}
 								}
 								if m.Item("打开文件夹").Chosen() {
@@ -183,6 +198,56 @@ func (a *App) renderVideoRoute(c *ui.Context) {
 						}
 					})
 				})
+
+				// 1b. Collaboration co-creators (联合投稿) chips
+				if len(vd.Staff) > 1 || (len(vd.Staff) == 1 && vd.Staff[0].Mid > 0 && vd.Staff[0].Mid != vd.Author.Mid) {
+					seenStaff := make(map[int64]bool, len(vd.Staff))
+					ui.Row(c).Label("联合投稿成员列表").FillWidth().AlignItems(ui.Center).Gap(6).Wrap().ClipX().Children(func() {
+						ui.Text(c, "联合投稿").FontSize(12).FontWeight(600).TextColor(ColorTextMuted).SingleLine().Shrink(0)
+						for _, member := range vd.Staff {
+							m := member
+							if m.Mid <= 0 || seenStaff[m.Mid] {
+								continue
+							}
+							seenStaff[m.Mid] = true
+							mName := firstNonEmptyStrUI(m.Name, fmt.Sprintf("UID %d", m.Mid))
+							chipLabel := fmt.Sprintf("联合投稿成员：%d", m.Mid)
+							chipTip := fmt.Sprintf("进入 %s 的空间 (UID %d)", mName, m.Mid)
+							var onClick func()
+							if !offline {
+								midCopy, nameCopy := m.Mid, mName
+								onClick = func() { a.OpenUser(midCopy, nameCopy) }
+							} else if spaceURL, ok := bilibiliSpaceURL(m.Mid); ok {
+								chipTip = spaceURL
+								onClick = func() { a.openExternalURL(spaceURL) }
+							}
+							if onClick != nil {
+								chip := ui.ButtonBase(c).
+									Label(chipLabel).
+									Tooltip(chipTip).
+									Padding(3, 9).
+									Radius(999).
+									Background(ColorBgSecondary).
+									Border(1, ColorBorder)
+								txtCol := ColorTextMain
+								if chip.Hovered() {
+									chip.Background(ColorAccentBg).Border(1, ColorAccent)
+									txtCol = ColorAccent
+								}
+								chip.Children(func() {
+									ui.Text(c, mName).FontSize(12).FontWeight(500).TextColor(txtCol).SingleLine()
+								})
+								if chip.Clicked() {
+									onClick()
+								}
+							} else {
+								ui.Box(c).Padding(3, 9).Radius(999).Background(ColorBgSecondary).Border(1, ColorBorder).Children(func() {
+									ui.Text(c, mName).FontSize(12).FontWeight(500).TextColor(ColorTextMain).SingleLine()
+								})
+							}
+						}
+					})
+				}
 
 				// 2. Quality Upgrade Banner (docs/ui.md §3.4)
 				if !offline && (a.UpgradeAvailable || (cachedItem != nil && cachedItem.UpgradeAvailable)) {
@@ -345,9 +410,7 @@ func (a *App) renderVideoRoute(c *ui.Context) {
 								targetURL = "https://www.bilibili.com/video/" + vd.BVID
 							}
 							if OutlinePillButton(c, "在浏览器中打开", "浏览器打开视频").Clicked() {
-								if err := a.backend.Desktop().OpenExternalURL(targetURL); err != nil {
-									a.showError(err)
-								}
+								a.openExternalURL(targetURL)
 							}
 						})
 					}
@@ -614,9 +677,7 @@ func (a *App) renderCompactVideoRow(c *ui.Context, r compactVideoRow) {
 					a.notifyInfo("已复制链接")
 				}
 				if browser != "" && m.Item("在浏览器中打开").Chosen() {
-					if err := a.backend.Desktop().OpenExternalURL(browser); err != nil {
-						a.showError(err)
-					}
+					a.openExternalURL(browser)
 				}
 				if r.Extra != nil {
 					r.Extra(m)

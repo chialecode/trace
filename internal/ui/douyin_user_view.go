@@ -188,7 +188,7 @@ func (a *App) renderDouyinUserHeader(c *ui.Context, u *service.DouyinUserView) {
 								a.cacheOlderMenu(m, "douyin")
 							}
 							if m.Item("在浏览器中打开").Chosen() {
-								a.showError(a.backend.Desktop().OpenExternalURL(targetURL))
+								a.openExternalURL(targetURL)
 							}
 							if liveState != nil {
 								roomOrWebRID := firstNonEmptyStrUI(liveState.WebRID, u.WebRID, liveState.RoomID, u.RoomID)
@@ -234,16 +234,42 @@ func (a *App) renderDouyinUserHeader(c *ui.Context, u *service.DouyinUserView) {
 						Gap(8).
 						ClipX().
 						Children(func() {
-							ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).ClipX().Children(func() {
+							roomOrWebRID := firstNonEmptyStrUI(st.WebRID, u.WebRID, st.RoomID, u.RoomID)
+							liveURL, hasLiveURL := douyinLiveRoomURL(roomOrWebRID)
+							title := firstNonEmptyStrUI(st.Title, u.Nickname+"的直播间")
+							renderBannerInfo := func(titleCol ui.Color) {
 								ui.Box(c).Shrink(0).Padding(2, 8).Radius(999).Background(ColorLive).Children(func() {
 									ui.Text(c, "直播中").FontSize(11).FontWeight(600).TextColor(ColorWhite).SingleLine()
 								})
-								title := firstNonEmptyStrUI(st.Title, u.Nickname+"的直播间")
-								ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine().Shrink(1)
+								ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(titleCol).SingleLine().Shrink(1)
 								if qualSpec != "" {
 									ui.Text(c, "· "+qualSpec).Shrink(0).FontSize(12).FontWeight(600).TextColor(ColorLive).SingleLine()
 								}
-							})
+							}
+							if hasLiveURL {
+								bannerBtn := ui.ButtonBase(c).
+									Label("抖音主页直播横幅跳转").
+									Tooltip(liveURL).
+									Grow(1).
+									Basis(0).
+									Padding(0).
+									Gap(8).
+									AlignItems(ui.Center).
+									Justify(ui.Start).
+									ClipX()
+								titleCol := ColorTextMain
+								if bannerBtn.Hovered() {
+									titleCol = ColorAccent
+								}
+								bannerBtn.Children(func() { renderBannerInfo(titleCol) })
+								if bannerBtn.Clicked() {
+									a.openExternalURL(liveURL)
+								}
+							} else {
+								ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Basis(0).ClipX().Children(func() {
+									renderBannerInfo(ColorTextMain)
+								})
+							}
 							if st.Recording {
 								recKey := firstNonEmptyStrUI(st.RecordingKey, "douyin:"+u.SecUID)
 								if DangerOutlinePillButton(c, "停止录制", "抖音主页停止录制").Clicked() {
@@ -424,7 +450,7 @@ func (a *App) renderDouyinWorkGridCard(c *ui.Context, authorName, authorSecUID s
 						a.notifyInfo("已复制链接")
 					}
 					if m.Item("在浏览器中打开").Chosen() {
-						a.showError(a.backend.Desktop().OpenExternalURL(canonURL))
+						a.openExternalURL(canonURL)
 					}
 				})
 			})

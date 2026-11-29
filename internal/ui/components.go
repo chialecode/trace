@@ -535,12 +535,27 @@ func (a *App) renderExpandableTextStyled(c *ui.Context, key string, text string,
 	a.renderExpandableTextWithLinks(c, key, text, nil, fontSize, textColor, false, false)
 }
 
-func (a *App) renderReplyContextHintLine(c *ui.Context, hint, label string, fontSize float32) {
-	trimmed := strings.TrimSpace(hint)
+func (a *App) renderReplyContextHint(c *ui.Context, target *library.ItemReplyTarget, excludeIDs []string, label string, fontSize float32, allowInApp bool) {
+	trimmed := strings.TrimSpace(formatReplyContextHint(target, excludeIDs))
 	if trimmed == "" {
 		return
 	}
-	row := ui.Row(c).FillWidth().ClipX()
+	sid := ""
+	if target != nil {
+		sid = strings.TrimSpace(target.StatusID)
+	}
+	statusURL, hasStatusURL := xReplyStatusURL(target)
+	openParentTweet := func() {
+		if allowInApp && sid != "" {
+			a.OpenXPost(sid, "", "", "", "", statusURL)
+			return
+		}
+		if hasStatusURL {
+			a.openExternalURL(statusURL)
+		}
+	}
+
+	row := ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).ClipX()
 	if label != "" {
 		row.Label(label)
 	}
@@ -564,8 +579,47 @@ func (a *App) renderReplyContextHintLine(c *ui.Context, hint, label string, font
 				if btn.Clicked() {
 					a.openExternalURL(profURL)
 				}
-				return
+			} else {
+				ui.Text(c, trimmed).FontSize(fontSize).TextColor(ColorTextMuted).SingleLine().Shrink(1)
 			}
+			if hasStatusURL {
+				ui.Text(c, "·").FontSize(fontSize).TextColor(ColorTextMuted).SingleLine().Shrink(0)
+				parentBtn := ui.ButtonBase(c).
+					Label("回复原帖：" + sid).
+					Tooltip(statusURL).
+					Padding(0).
+					Shrink(0)
+				pCol := ColorTextMuted
+				if parentBtn.Hovered() {
+					pCol = ColorAccent
+				}
+				parentBtn.Children(func() {
+					ui.Text(c, "原帖").FontSize(fontSize).TextColor(pCol).SingleLine()
+				})
+				if parentBtn.Clicked() {
+					openParentTweet()
+				}
+			}
+			return
+		}
+		if hasStatusURL {
+			parentBtn := ui.ButtonBase(c).
+				Label("回复原帖：" + sid).
+				Tooltip(statusURL).
+				Padding(0).
+				Shrink(1).
+				ClipX()
+			pCol := ColorTextMuted
+			if parentBtn.Hovered() {
+				pCol = ColorAccent
+			}
+			parentBtn.Children(func() {
+				ui.Text(c, trimmed).FontSize(fontSize).TextColor(pCol).SingleLine()
+			})
+			if parentBtn.Clicked() {
+				openParentTweet()
+			}
+			return
 		}
 		ui.Text(c, trimmed).FontSize(fontSize).TextColor(ColorTextMuted).SingleLine()
 	})
@@ -762,9 +816,8 @@ func (a *App) renderPostCard(c *ui.Context, post PostCardData) {
 			// 2. Title & Body Text
 			postSite := normalizeSiteIDUI(post.Site)
 			titleText := post.Title
-			if hint := formatReplyContextHint(post.InReplyTo, nil); hint != "" {
-				a.renderReplyContextHintLine(c, hint, "回复提示："+post.Key, 12)
-			}
+			allowReplyInApp := !post.Offline && !post.InHomeFeed && !post.LocalManage
+			a.renderReplyContextHint(c, post.InReplyTo, nil, "回复提示："+post.Key, 12, allowReplyInApp)
 			bodyText := post.Text
 			if titleText != "" && bodyText != "" && post.Kind == "dynamic" {
 				if titleText == bodyText || textStartsWithTitleSummary(bodyText, titleText) {
@@ -820,7 +873,7 @@ func (a *App) renderPostCard(c *ui.Context, post PostCardData) {
 					if m.File == "" {
 						hint = "本机配乐文件缺失"
 					}
-					a.renderBGMBar(c, "feed-bgm:"+post.Key, m.Title, m.Author, m.Original, m.Duration, post.ItemKey, m.File, "", hint)
+					a.renderBGMBar(c, "feed-bgm:"+post.Key, m.ID, m.Title, m.Author, m.Original, m.Duration, post.ItemKey, m.File, "", hint)
 				}
 			} else if len(post.Images) > 0 {
 				a.renderPostImageGrid(c, post)
@@ -834,14 +887,18 @@ func (a *App) renderPostCard(c *ui.Context, post PostCardData) {
 			if post.XArticle != nil || post.LibArticle != nil {
 				a.renderXArticlePreviewCard(c, post)
 			}
+			xFallbackURL := post.URL
+			if xFallbackURL == "" && postSite == "x" {
+				xFallbackURL, _ = xStatusURL("", post.AuthorHandle, firstNonEmptyStrUI(post.XStatusID, post.RawID))
+			}
 			if post.XPoll != nil {
-				a.renderXPollCard(c, post.XPoll, post.URL, post.Offline || post.LocalManage)
+				a.renderXPollCard(c, post.XPoll, xFallbackURL, post.Offline || post.LocalManage)
 			}
 			if post.XCard != nil {
-				a.renderXRichCard(c, post.XCard, post.URL, post.Offline || post.LocalManage)
+				a.renderXRichCard(c, post.XCard, xFallbackURL, post.Offline || post.LocalManage)
 			}
 			if post.HLSOnlyNotice != "" {
-				a.renderXHLSOnlyNotice(c, post.HLSOnlyNotice, post.URL, post.Offline || post.LocalManage)
+				a.renderXHLSOnlyNotice(c, post.HLSOnlyNotice, xFallbackURL, post.Offline || post.LocalManage)
 			}
 			if post.ThreadCount > 0 {
 				threadHint := fmt.Sprintf("含 %d 条作者自回复串", post.ThreadCount)
@@ -905,6 +962,8 @@ func (a *App) resolvePostCardNavigation(post PostCardData, homeSub subscription.
 				a.OpenUser(mid, post.AuthorName)
 			}
 		}
+	} else if authorURL, ok := offlineAuthorBrowserURL(post.Site, post.AuthorUID, post.AuthorHandle, post.Mid); ok {
+		openCreator = func() { a.openExternalURL(authorURL) }
 	}
 	openAvatar := openCreator
 	if avatar.isCollab {
@@ -914,6 +973,12 @@ func (a *App) resolvePostCardNavigation(post PostCardData, homeSub subscription.
 		} else if !post.Offline && a.CurrentRoute != RouteSubscriptions {
 			viaSite, viaUID, viaName := avatar.viaSite, avatar.viaUID, avatar.viaName
 			openAvatar = func() { a.openAccountUserPage(viaSite, viaUID, viaName) }
+		} else if post.Offline {
+			if viaURL, ok := offlineAuthorBrowserURL(avatar.viaSite, avatar.viaUID, "", avatar.mid); ok {
+				openAvatar = func() { a.openExternalURL(viaURL) }
+			} else {
+				openAvatar = nil
+			}
 		} else {
 			openAvatar = nil
 		}
@@ -1216,9 +1281,8 @@ func (a *App) renderPostCardThread(c *ui.Context, post PostCardData) {
 							if replyTarget == nil {
 								replyTarget = post.InReplyTo
 							}
-							if hint := formatReplyContextHint(replyTarget, threadIDs); hint != "" {
-								a.renderReplyContextHintLine(c, hint, "回复提示："+post.Key, 12)
-							}
+							allowReplyInApp := !post.Offline && !post.InHomeFeed && !post.LocalManage
+							a.renderReplyContextHint(c, replyTarget, threadIDs, "回复提示："+post.Key, 12, allowReplyInApp)
 						}
 						if strings.TrimSpace(tp.Text) != "" {
 							a.renderExpandableTextForSite(c, fmt.Sprintf("%s:part:%d", post.Key, idx), normalizeSiteIDUI(post.Site), tp.Text, tp.Links, 15, ColorTextMain)
@@ -1356,23 +1420,102 @@ func (a *App) renderPostOriginBoxDepth(c *ui.Context, post PostCardData, depth i
 			origAuthorName = firstNonEmptyStrUI(orig.AuthorName, orig.AuthorHandle, "原帖作者")
 		}
 		origItemKey := firstNonEmptyStrUI(orig.ItemKey, post.ItemKey)
+		origMid := orig.Mid
+		if origMid <= 0 {
+			origMid = parseBilibiliMidUI(origSite, orig.AuthorUID)
+		}
+		isOnlineInApp := !post.Offline && !post.InHomeFeed && !post.LocalManage
 		var openOrigAuthor func()
+		origAuthorTip := ""
 		if !post.Offline {
 			if post.InHomeFeed && a.CurrentRoute == RouteHome {
-				if sub, ok := a.subscriptionForAuthor(origSite, orig.AuthorUID, orig.Mid); ok {
+				if sub, ok := a.subscriptionForAuthor(origSite, orig.AuthorUID, origMid); ok {
 					subCopy := sub
 					openOrigAuthor = func() { a.OpenSubscriptionDetail(subCopy) }
 				}
 			}
 			if openOrigAuthor == nil {
-				if origSite == "weibo" && strings.TrimSpace(orig.AuthorUID) != "" {
-					origUID := strings.TrimSpace(orig.AuthorUID)
-					openOrigAuthor = func() { a.OpenWeiboUser(origUID, origAuthorName) }
-				} else if origSite == "x" && (strings.TrimSpace(orig.AuthorUID) != "" || strings.TrimSpace(orig.AuthorHandle) != "") {
-					origTarget := firstNonEmptyStrUI(orig.AuthorUID, orig.AuthorHandle)
-					openOrigAuthor = func() { a.OpenXUser(origTarget, origAuthorName) }
+				switch origSite {
+				case "bilibili":
+					if isOnlineInApp && origMid > 0 {
+						openOrigAuthor = func() { a.OpenUser(origMid, origAuthorName) }
+					} else if spaceURL, ok := bilibiliSpaceURL(origMid); ok {
+						origAuthorTip = spaceURL
+						openOrigAuthor = func() { a.openExternalURL(spaceURL) }
+					}
+				case "weibo":
+					if origUID := strings.TrimSpace(orig.AuthorUID); origUID != "" {
+						openOrigAuthor = func() { a.OpenWeiboUser(origUID, origAuthorName) }
+					}
+				case "x":
+					if strings.TrimSpace(orig.AuthorUID) != "" || strings.TrimSpace(orig.AuthorHandle) != "" {
+						origTarget := firstNonEmptyStrUI(orig.AuthorUID, orig.AuthorHandle)
+						openOrigAuthor = func() { a.OpenXUser(origTarget, origAuthorName) }
+					}
+				case "douyin":
+					if origUID := strings.TrimSpace(orig.AuthorUID); origUID != "" {
+						if isOnlineInApp {
+							openOrigAuthor = func() { a.OpenDouyinUser(origUID, origAuthorName) }
+						} else if u, ok := douyinUserURL(origUID); ok {
+							origAuthorTip = u
+							openOrigAuthor = func() { a.openExternalURL(u) }
+						}
+					}
 				}
 			}
+		} else if authorURL, ok := offlineAuthorBrowserURL(origSite, orig.AuthorUID, orig.AuthorHandle, origMid); ok {
+			origAuthorTip = authorURL
+			openOrigAuthor = func() { a.openExternalURL(authorURL) }
+		}
+
+		origPostID := firstNonEmptyStrUI(orig.XStatusID, orig.WeiboMid, orig.RawID)
+		var openOrigPost func()
+		origPostText, origPostLabel, origPostTip := "", "", ""
+		if isOnlineInApp {
+			switch origSite {
+			case "x":
+				if origPostID != "" {
+					origURL, _ := xStatusURL(orig.URL, orig.AuthorHandle, origPostID)
+					origPostText = "打开原帖"
+					origPostLabel = "打开原帖：" + post.Key
+					if depth > 0 {
+						origPostLabel = "打开内层原帖：" + post.Key
+					}
+					openOrigPost = func() {
+						a.OpenXPost(origPostID, clampRunes(firstNonEmptyStrUI(orig.Text, orig.Title), 40), origAuthorName, orig.AuthorUID, "", origURL)
+					}
+				}
+			case "weibo":
+				if origPostID != "" {
+					origURL, _ := weiboPostURL(orig.URL, origPostID)
+					origPostText = "打开原帖"
+					origPostLabel = "打开原帖：" + post.Key
+					if depth > 0 {
+						origPostLabel = "打开内层原帖：" + post.Key
+					}
+					openOrigPost = func() {
+						a.OpenWeiboPost(origPostID, clampRunes(firstNonEmptyStrUI(orig.Text, orig.Title), 40), origAuthorName, orig.AuthorUID, "", origURL)
+					}
+				}
+			default:
+				if origURL, ok := originPostBrowserURL(origSite, orig.URL, origPostID, orig.AuthorHandle); ok {
+					origPostText = "原内容"
+					origPostLabel = "打开原内容：" + post.Key
+					if depth > 0 {
+						origPostLabel = "打开内层原内容：" + post.Key
+					}
+					origPostTip = origURL
+					openOrigPost = func() { a.openExternalURL(origURL) }
+				}
+			}
+		} else if origURL, ok := originPostBrowserURL(origSite, orig.URL, origPostID, orig.AuthorHandle); ok {
+			origPostText = "原内容"
+			origPostLabel = "打开原内容：" + post.Key
+			if depth > 0 {
+				origPostLabel = "打开内层原内容：" + post.Key
+			}
+			origPostTip = origURL
+			openOrigPost = func() { a.openExternalURL(origURL) }
 		}
 
 		bg := ColorBgMain
@@ -1399,61 +1542,91 @@ func (a *App) renderPostOriginBoxDepth(c *ui.Context, post PostCardData, depth i
 			}
 		}
 		box.Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).ClipX().Children(func() {
-				avatarSize := float32(20)
-				if depth > 0 {
-					avatarSize = 18
-				}
-				a.renderAccountAvatar(c, origSite, origAuthorName, orig.AuthorUID, orig.Mid, avatarSize, false, "", openOrigAuthor, origFace)
-				if openOrigAuthor != nil {
-					btn := ui.ButtonBase(c).Padding(0).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).ClipX().Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Grow(1).Basis(0).ClipX().Children(func() {
+					avatarSize := float32(20)
+					if depth > 0 {
+						avatarSize = 18
+					}
+					a.renderAccountAvatar(c, origSite, origAuthorName, orig.AuthorUID, origMid, avatarSize, false, "", openOrigAuthor, origFace)
+					origAuthorLabel := "原帖作者：" + post.Key
+					if depth > 0 {
+						origAuthorLabel = "内层原帖作者：" + post.Key
+					}
+					if openOrigAuthor != nil {
+						btn := ui.ButtonBase(c).Label(origAuthorLabel).Padding(0).Shrink(1).ClipX()
+						if origAuthorTip != "" {
+							btn.Tooltip(origAuthorTip)
+						}
+						col := ColorTextMain
+						if btn.Hovered() {
+							col = ColorAccent
+						}
+						btn.Children(func() {
+							display := "@" + origAuthorName
+							if origSite == "x" {
+								display = origAuthorName
+							}
+							ui.Text(c, display).FontSize(13).FontWeight(600).TextColor(col).SingleLine()
+						})
+						if btn.Clicked() {
+							openOrigAuthor()
+						}
+					} else {
 						display := "@" + origAuthorName
 						if origSite == "x" {
 							display = origAuthorName
 						}
 						ui.Text(c, display).FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-					})
-					if btn.Clicked() {
-						openOrigAuthor()
 					}
-				} else {
-					display := "@" + origAuthorName
 					if origSite == "x" {
-						display = origAuthorName
-					}
-					ui.Text(c, display).FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-				}
-				if origSite == "x" {
-					if h := strings.TrimPrefix(strings.TrimSpace(orig.AuthorHandle), "@"); h != "" {
-						origHandleClick := openOrigAuthor
-						origHandleTip := ""
-						if origHandleClick == nil {
-							if profURL, ok := xProfileURLFromHandle(h); ok {
-								origHandleTip = profURL
-								origHandleClick = func() { a.openExternalURL(profURL) }
+						if h := strings.TrimPrefix(strings.TrimSpace(orig.AuthorHandle), "@"); h != "" {
+							origHandleClick := openOrigAuthor
+							origHandleTip := origAuthorTip
+							if origHandleClick == nil {
+								if profURL, ok := xProfileURLFromHandle(h); ok {
+									origHandleTip = profURL
+									origHandleClick = func() { a.openExternalURL(profURL) }
+								}
 							}
+							origHandleLabel := "原帖用户名：" + post.Key
+							if depth > 0 {
+								origHandleLabel = "内层原帖用户名：" + post.Key
+							}
+							a.renderXHeaderHandleButton(c, h, 12, origHandleLabel, origHandleTip, origHandleClick)
 						}
-						origHandleLabel := "原帖用户名：" + post.Key
-						if depth > 0 {
-							origHandleLabel = "内层原帖用户名：" + post.Key
-						}
-						a.renderXHeaderHandleButton(c, h, 12, origHandleLabel, origHandleTip, origHandleClick)
 					}
-				}
-				if depth == 0 && orig.TypeLabel != "" {
-					ui.Text(c, "· "+orig.TypeLabel).FontSize(12).TextColor(ColorTextMuted).SingleLine()
-				}
-				if orig.PubTs > 0 {
-					ui.Text(c, "· "+FormatRelativeTime(orig.PubTs)).
-						FontSize(12).
-						TextColor(ColorTextMuted).
-						Tooltip(FormatTimestamp(orig.PubTs)).
-						SingleLine()
+					if depth == 0 && orig.TypeLabel != "" {
+						ui.Text(c, "· "+orig.TypeLabel).FontSize(12).TextColor(ColorTextMuted).SingleLine().Shrink(0)
+					}
+					if orig.PubTs > 0 {
+						ui.Text(c, "· "+FormatRelativeTime(orig.PubTs)).
+							FontSize(12).
+							TextColor(ColorTextMuted).
+							Tooltip(FormatTimestamp(orig.PubTs)).
+							SingleLine().
+							Shrink(0)
+					}
+				})
+				if openOrigPost != nil {
+					jumpBtn := ui.ButtonBase(c).Label(origPostLabel).Padding(2, 6).Radius(6).Shrink(0)
+					if origPostTip != "" {
+						jumpBtn.Tooltip(origPostTip)
+					}
+					jCol := ColorTextMuted
+					if jumpBtn.Hovered() {
+						jumpBtn.Background(ColorHover)
+						jCol = ColorAccent
+					}
+					jumpBtn.Children(func() {
+						ui.Text(c, origPostText).FontSize(12).FontWeight(500).TextColor(jCol).SingleLine()
+					})
+					if jumpBtn.Clicked() {
+						openOrigPost()
+					}
 				}
 			})
-			if replyHint := formatReplyContextHint(orig.InReplyTo, nil); replyHint != "" {
-				a.renderReplyContextHintLine(c, replyHint, "", 11)
-			}
+			a.renderReplyContextHint(c, orig.InReplyTo, nil, "", 11, isOnlineInApp)
 			origTitle := orig.Title
 			origBody := orig.Text
 			if origTitle != "" && origBody != "" {
@@ -1510,14 +1683,18 @@ func (a *App) renderPostOriginBoxDepth(c *ui.Context, post PostCardData, depth i
 				if orig.WeiboCard != nil {
 					a.renderWeiboRichCard(c, orig.WeiboCard, origMediaOffline)
 				}
+				origFallbackURL := orig.URL
+				if origFallbackURL == "" && origSite == "x" {
+					origFallbackURL, _ = xStatusURL("", orig.AuthorHandle, firstNonEmptyStrUI(orig.XStatusID, orig.RawID))
+				}
 				if orig.XPoll != nil {
-					a.renderXPollCard(c, orig.XPoll, orig.URL, origMediaOffline)
+					a.renderXPollCard(c, orig.XPoll, origFallbackURL, origMediaOffline)
 				}
 				if orig.XCard != nil {
-					a.renderXRichCard(c, orig.XCard, orig.URL, origMediaOffline)
+					a.renderXRichCard(c, orig.XCard, origFallbackURL, origMediaOffline)
 				}
 				if orig.HLSOnlyNotice != "" {
-					a.renderXHLSOnlyNotice(c, orig.HLSOnlyNotice, orig.URL, origMediaOffline)
+					a.renderXHLSOnlyNotice(c, orig.HLSOnlyNotice, origFallbackURL, origMediaOffline)
 				}
 				// Strictly cap nested origin display at 1 level (DEC-091).
 				if orig.Origin != nil || orig.OriginUnavailable != "" {
