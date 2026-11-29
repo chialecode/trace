@@ -91,6 +91,7 @@ type DouyinWorkView struct {
 	Title             string                `json:"title"`
 	Desc              string                `json:"desc"`
 	Hashtags          []string              `json:"hashtags,omitempty"`
+	Links             []TextLinkDTO         `json:"links,omitempty"`
 	CreateTime        int64                 `json:"createTime"`
 	DurationSec       int                   `json:"durationSec,omitempty"`
 	IsTop             bool                  `json:"isTop,omitempty"`
@@ -592,24 +593,26 @@ type XUserListsPageDTO struct {
 
 // XUserDTO holds an X creator's profile header fields and local subscription status.
 type XUserDTO struct {
-	RestID         string   `json:"restId"`
-	ScreenName     string   `json:"screenName"`
-	Name           string   `json:"name"`
-	Description    string   `json:"description,omitempty"`
-	AvatarURL      string   `json:"avatarUrl,omitempty"`
-	BannerURL      string   `json:"bannerUrl,omitempty"`
-	Verified       bool     `json:"verified,omitempty"`
-	IsBlueVerified bool     `json:"isBlueVerified,omitempty"`
-	FollowersCount int64    `json:"followersCount"`
-	FriendsCount   int64    `json:"friendsCount"`
-	StatusesCount  int      `json:"statusesCount"`
-	MediaCount     int      `json:"mediaCount,omitempty"`
-	Protected      bool     `json:"protected,omitempty"`
-	PinnedTweetIDs []string `json:"pinnedTweetIds,omitempty"`
-	CanonicalURL   string   `json:"canonicalUrl"`
-	Subscribed     bool     `json:"subscribed,omitempty"`
-	OwnerSubID     string   `json:"ownerSubId,omitempty"`
-	OwnerSubName   string   `json:"ownerSubName,omitempty"`
+	RestID            string   `json:"restId"`
+	ScreenName        string   `json:"screenName"`
+	Name              string   `json:"name"`
+	Description       string   `json:"description,omitempty"`
+	WebsiteURL        string   `json:"websiteUrl,omitempty"`
+	WebsiteDisplayURL string   `json:"websiteDisplayUrl,omitempty"`
+	AvatarURL         string   `json:"avatarUrl,omitempty"`
+	BannerURL         string   `json:"bannerUrl,omitempty"`
+	Verified          bool     `json:"verified,omitempty"`
+	IsBlueVerified    bool     `json:"isBlueVerified,omitempty"`
+	FollowersCount    int64    `json:"followersCount"`
+	FriendsCount      int64    `json:"friendsCount"`
+	StatusesCount     int      `json:"statusesCount"`
+	MediaCount        int      `json:"mediaCount,omitempty"`
+	Protected         bool     `json:"protected,omitempty"`
+	PinnedTweetIDs    []string `json:"pinnedTweetIds,omitempty"`
+	CanonicalURL      string   `json:"canonicalUrl"`
+	Subscribed        bool     `json:"subscribed,omitempty"`
+	OwnerSubID        string   `json:"ownerSubId,omitempty"`
+	OwnerSubName      string   `json:"ownerSubName,omitempty"`
 }
 
 // XUserPostsPageDTO holds one paginated page of an X creator's timeline.
@@ -809,12 +812,17 @@ func mapDouyinWorkView(w *douyin.WorkDetail, cached *library.ItemMetadata) *Douy
 	if len(w.CoverURLs) > 0 {
 		coverURL = w.CoverURLs[0]
 	}
+	links := MapSiteTextLinks(w.Links)
+	if len(links) == 0 && cached != nil {
+		links = MapItemLinksToDTO(cached.Links)
+	}
 	out := &DouyinWorkView{
 		ID:                w.ID,
 		Kind:              w.Kind,
 		Title:             w.Title,
 		Desc:              w.Desc,
 		Hashtags:          append([]string(nil), w.Hashtags...),
+		Links:             links,
 		CreateTime:        w.CreateTime,
 		DurationSec:       w.DurationSec,
 		IsTop:             w.IsTop,
@@ -1487,24 +1495,26 @@ func mapXUserDTO(u *x.UserProfile, ownerSubID, ownerSubName string) *XUserDTO {
 		return nil
 	}
 	return &XUserDTO{
-		RestID:         u.RestID,
-		ScreenName:     u.ScreenName,
-		Name:           u.Name,
-		Description:    u.Description,
-		AvatarURL:      u.AvatarURL,
-		BannerURL:      u.BannerURL,
-		Verified:       u.Verified,
-		IsBlueVerified: u.IsBlueVerified,
-		FollowersCount: u.FollowersCount,
-		FriendsCount:   u.FriendsCount,
-		StatusesCount:  u.StatusesCount,
-		MediaCount:     u.MediaCount,
-		Protected:      u.Protected,
-		PinnedTweetIDs: append([]string(nil), u.PinnedTweetIDs...),
-		CanonicalURL:   u.CanonicalURL,
-		Subscribed:     strings.TrimSpace(ownerSubID) != "",
-		OwnerSubID:     ownerSubID,
-		OwnerSubName:   ownerSubName,
+		RestID:            u.RestID,
+		ScreenName:        u.ScreenName,
+		Name:              u.Name,
+		Description:       u.Description,
+		WebsiteURL:        u.WebsiteURL,
+		WebsiteDisplayURL: u.WebsiteDisplayURL,
+		AvatarURL:         u.AvatarURL,
+		BannerURL:         u.BannerURL,
+		Verified:          u.Verified,
+		IsBlueVerified:    u.IsBlueVerified,
+		FollowersCount:    u.FollowersCount,
+		FriendsCount:      u.FriendsCount,
+		StatusesCount:     u.StatusesCount,
+		MediaCount:        u.MediaCount,
+		Protected:         u.Protected,
+		PinnedTweetIDs:    append([]string(nil), u.PinnedTweetIDs...),
+		CanonicalURL:      u.CanonicalURL,
+		Subscribed:        strings.TrimSpace(ownerSubID) != "",
+		OwnerSubID:        ownerSubID,
+		OwnerSubName:      ownerSubName,
 	}
 }
 

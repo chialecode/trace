@@ -166,6 +166,7 @@ func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade, allowSta
 	// before media is verified when local item already has valid cached media!
 	if !hasProtectedLocal {
 		meta.Title, meta.Desc, meta.URL, meta.PubTs, meta.Duration = detail.Title, detail.Desc, detail.CanonicalURL, detail.PubTs, detail.Duration
+		meta.Links = buildSiteItemLinks(detail.Links, meta.Links)
 		meta.RemotePartCount = len(detail.Pages)
 		meta.Author = library.ItemAuthor{Mid: detail.Author.Mid, Name: detail.Author.Name, Face: detail.Author.Face}
 		meta.DirectCached = meta.DirectCached || !t.LinkedVideo
@@ -199,6 +200,7 @@ func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade, allowSta
 	applyVerifiedHeaderUpdates := func() {
 		meta.Title = preserveMonotonicText(meta.Title, detail.Title, false)
 		meta.Desc = preserveMonotonicText(meta.Desc, detail.Desc, false)
+		meta.Links = buildSiteItemLinks(detail.Links, meta.Links)
 		meta.URL, meta.PubTs, meta.Duration = detail.CanonicalURL, detail.PubTs, detail.Duration
 		meta.RemotePartCount = len(detail.Pages)
 		meta.Author = library.ItemAuthor{Mid: detail.Author.Mid, Name: detail.Author.Name, Face: detail.Author.Face}
@@ -977,6 +979,9 @@ func (m *Manager) executeSupplementTask(ctx context.Context, t *Task) error {
 	if preDetail, hasPre := m.takeSupplementDetail(t.TaskID); hasPre && len(preDetail.Pages) > 0 {
 		meta.RemotePartCount = len(preDetail.Pages)
 		detailCover = preDetail.Cover
+		if len(preDetail.Links) > 0 {
+			meta.Links = buildSiteItemLinks(preDetail.Links, meta.Links)
+		}
 	} else if detail, dErr := m.client.VideoDetail(ctx, meta.RawID); dErr != nil {
 		if localHasProtectedContent(meta) && isDegradedSiteError(dErr) {
 			return wrapRemoteDegraded(dErr)
@@ -987,6 +992,9 @@ func (m *Manager) executeSupplementTask(ctx context.Context, t *Task) error {
 	} else {
 		if len(detail.Pages) > 0 {
 			meta.RemotePartCount = len(detail.Pages)
+		}
+		if len(detail.Links) > 0 {
+			meta.Links = buildSiteItemLinks(detail.Links, meta.Links)
 		}
 		detailCover = detail.Cover
 		if localHasProtectedContent(meta) {

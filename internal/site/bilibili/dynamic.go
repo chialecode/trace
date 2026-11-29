@@ -36,22 +36,24 @@ type DynamicVideoRef struct {
 
 // DynamicItem represents a parsed Bilibili dynamic post.
 type DynamicItem struct {
-	ID           string            `json:"id"`
-	Type         string            `json:"type"`
-	TypeLabel    string            `json:"typeLabel"`
-	Author       AuthorInfo        `json:"author"`
-	PubTs        int64             `json:"pubTs"`
-	Title        string            `json:"title"`
-	Text         string            `json:"text"`
-	Images       []DynamicMedia    `json:"images,omitempty"`
-	Videos       []DynamicVideoRef `json:"videos,omitempty"`
-	Origin       *DynamicItem      `json:"origin,omitempty"`
-	Pinned       bool              `json:"pinned,omitempty"`
-	IsOnlyFans   bool              `json:"isOnlyFans,omitempty"`
-	Blocked      bool              `json:"blocked,omitempty"`
-	BlockedHint  string            `json:"blockedHint,omitempty"`
-	Degraded     bool              `json:"degraded,omitempty"`
-	CanonicalURL string            `json:"canonicalUrl"`
+	ID           string                `json:"id"`
+	Type         string                `json:"type"`
+	TypeLabel    string                `json:"typeLabel"`
+	Author       AuthorInfo            `json:"author"`
+	PubTs        int64                 `json:"pubTs"`
+	Title        string                `json:"title"`
+	Text         string                `json:"text"`
+	Links        []site.TextLink       `json:"links,omitempty"`
+	Card         *site.RichCardSummary `json:"card,omitempty"`
+	Images       []DynamicMedia        `json:"images,omitempty"`
+	Videos       []DynamicVideoRef     `json:"videos,omitempty"`
+	Origin       *DynamicItem          `json:"origin,omitempty"`
+	Pinned       bool                  `json:"pinned,omitempty"`
+	IsOnlyFans   bool                  `json:"isOnlyFans,omitempty"`
+	Blocked      bool                  `json:"blocked,omitempty"`
+	BlockedHint  string                `json:"blockedHint,omitempty"`
+	Degraded     bool                  `json:"degraded,omitempty"`
+	CanonicalURL string                `json:"canonicalUrl"`
 }
 
 // UserDynamicsPage represents a page of user space dynamics.
@@ -139,9 +141,12 @@ func (c *Client) DynamicDetail(ctx context.Context, dynID string) (DynamicItem, 
 }
 
 type rawDynamicRichTextNode struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
-	Pics []struct {
+	Type     string          `json:"type"`
+	Text     string          `json:"text"`
+	OrigText string          `json:"orig_text"`
+	RID      json.RawMessage `json:"rid"`
+	JumpURL  string          `json:"jump_url"`
+	Pics     []struct {
 		Src     string  `json:"src"`
 		URL     string  `json:"url"`
 		Width   int     `json:"width"`
@@ -149,6 +154,47 @@ type rawDynamicRichTextNode struct {
 		Size    float64 `json:"size"`
 		LiveURL string  `json:"live_url"`
 	} `json:"pics"`
+}
+
+type rawDynamicAdditional struct {
+	Type   string `json:"type"`
+	Common *struct {
+		HeadText string `json:"head_text"`
+		Title    string `json:"title"`
+		Desc1    string `json:"desc1"`
+		Desc2    string `json:"desc2"`
+		JumpURL  string `json:"jump_url"`
+	} `json:"common"`
+	UGC *struct {
+		HeadText   string `json:"head_text"`
+		Title      string `json:"title"`
+		DescSecond string `json:"desc_second"`
+		JumpURL    string `json:"jump_url"`
+		IDStr      string `json:"id_str"`
+	} `json:"ugc"`
+	Vote *struct {
+		Desc    string          `json:"desc"`
+		JumpURL string          `json:"jump_url"`
+		VoteID  json.RawMessage `json:"vote_id"`
+	} `json:"vote"`
+	Reserve *struct {
+		Title string `json:"title"`
+		Desc1 *struct {
+			Text string `json:"text"`
+		} `json:"desc1"`
+		JumpURL string `json:"jump_url"`
+	} `json:"reserve"`
+	Goods *struct {
+		HeadText string `json:"head_text"`
+		Items    []struct {
+			Name    string `json:"name"`
+			JumpURL string `json:"jump_url"`
+		} `json:"items"`
+	} `json:"goods"`
+	Match *struct {
+		HeadText string `json:"head_text"`
+		JumpURL  string `json:"jump_url"`
+	} `json:"match"`
 }
 
 type rawDynamicEntry struct {
@@ -169,6 +215,11 @@ type rawDynamicEntry struct {
 			PubTs json.Number `json:"pub_ts"`
 		} `json:"module_author"`
 		ModuleDynamic struct {
+			Topic *struct {
+				ID      json.RawMessage `json:"id"`
+				Name    string          `json:"name"`
+				JumpURL string          `json:"jump_url"`
+			} `json:"topic"`
 			Desc *struct {
 				Text          string                   `json:"text"`
 				RichTextNodes []rawDynamicRichTextNode `json:"rich_text_nodes"`
@@ -177,6 +228,7 @@ type rawDynamicEntry struct {
 				Type string `json:"type"`
 				Opus *struct {
 					Title   string `json:"title"`
+					JumpURL string `json:"jump_url"`
 					Summary struct {
 						Text          string                   `json:"text"`
 						RichTextNodes []rawDynamicRichTextNode `json:"rich_text_nodes"`
@@ -216,36 +268,47 @@ type rawDynamicEntry struct {
 					JumpURL      string      `json:"jump_url"`
 				} `json:"ugc_season"`
 				Article *struct {
-					ID     int64    `json:"id"`
-					Title  string   `json:"title"`
-					Desc   string   `json:"desc"`
-					Covers []string `json:"covers"`
+					ID      int64    `json:"id"`
+					Title   string   `json:"title"`
+					Desc    string   `json:"desc"`
+					Covers  []string `json:"covers"`
+					JumpURL string   `json:"jump_url"`
 				} `json:"article"`
 				Common *struct {
-					Title string `json:"title"`
-					Desc  string `json:"desc"`
-					Cover string `json:"cover"`
+					Title   string `json:"title"`
+					Desc    string `json:"desc"`
+					Cover   string `json:"cover"`
+					JumpURL string `json:"jump_url"`
+					Badge   *struct {
+						Text string `json:"text"`
+					} `json:"badge"`
 				} `json:"common"`
 				Music *struct {
-					ID    json.Number `json:"id"`
-					Title string      `json:"title"`
-					Label string      `json:"label"`
-					Cover string      `json:"cover"`
+					ID      json.Number `json:"id"`
+					Title   string      `json:"title"`
+					Label   string      `json:"label"`
+					Cover   string      `json:"cover"`
+					JumpURL string      `json:"jump_url"`
 				} `json:"music"`
 				PGC *struct {
-					Title string `json:"title"`
-					Cover string `json:"cover"`
+					Title    string      `json:"title"`
+					Cover    string      `json:"cover"`
+					JumpURL  string      `json:"jump_url"`
+					Epid     json.Number `json:"epid"`
+					SeasonID json.Number `json:"season_id"`
 				} `json:"pgc"`
 				Courses *struct {
-					ID    json.Number `json:"id"`
-					Title string      `json:"title"`
-					Desc  string      `json:"desc"`
-					Cover string      `json:"cover"`
+					ID      json.Number `json:"id"`
+					Title   string      `json:"title"`
+					Desc    string      `json:"desc"`
+					Cover   string      `json:"cover"`
+					JumpURL string      `json:"jump_url"`
 				} `json:"courses"`
 				Live *struct {
-					ID    json.Number `json:"id"`
-					Title string      `json:"title"`
-					Cover string      `json:"cover"`
+					ID      json.Number `json:"id"`
+					Title   string      `json:"title"`
+					Cover   string      `json:"cover"`
+					JumpURL string      `json:"jump_url"`
 				} `json:"live"`
 				LiveRcmd *struct {
 					Content string `json:"content"`
@@ -254,6 +317,7 @@ type rawDynamicEntry struct {
 					HintMessage string `json:"hint_message"`
 				} `json:"blocked"`
 			} `json:"major"`
+			Additional *rawDynamicAdditional `json:"additional"`
 		} `json:"module_dynamic"`
 	} `json:"modules"`
 }
@@ -331,6 +395,102 @@ func resolveUGCSeasonBVID(bvid string, aid int64, jumpURL string) (string, int64
 	return "", aid
 }
 
+func resolveBilibiliMajorJumpURL(rawJump string, fallback func() string) string {
+	if strings.TrimSpace(rawJump) != "" {
+		return normalizeBilibiliSafeWebURL(rawJump)
+	}
+	if fallback != nil {
+		return normalizeBilibiliSafeWebURL(fallback())
+	}
+	return ""
+}
+
+func appendRichTextNodeLinks(links []site.TextLink, seen map[string]bool, nodes []rawDynamicRichTextNode) []site.TextLink {
+	for _, node := range nodes {
+		typ := strings.ToUpper(strings.TrimSpace(node.Type))
+		rid := rawDynamicIDString(node.RID)
+		rawJump := strings.TrimSpace(node.JumpURL)
+		lbl := cleanBilibiliLinkLabel(firstNonEmptyBili(node.Text, node.OrigText))
+
+		switch typ {
+		case "RICH_TEXT_NODE_TYPE_AT":
+			if !rePureNum.MatchString(rid) || lbl == "" {
+				continue
+			}
+			links = appendUniqueBilibiliLink(links, seen, lbl, "https://space.bilibili.com/"+rid)
+
+		case "RICH_TEXT_NODE_TYPE_WEB":
+			target := ""
+			if rawJump != "" {
+				target = normalizeBilibiliSafeWebURL(rawJump)
+			} else if orig := strings.TrimSpace(node.OrigText); orig != "" {
+				target = normalizeBilibiliSafeWebURL(orig)
+			}
+			if target == "" {
+				continue
+			}
+			links = appendUniqueBilibiliLink(links, seen, lbl, target)
+
+		case "RICH_TEXT_NODE_TYPE_BV":
+			target := resolveBilibiliMajorJumpURL(rawJump, func() string {
+				if m := reBV.FindStringSubmatch(rid); len(m) == 2 {
+					return "https://www.bilibili.com/video/" + normalizeBVID(m[1])
+				}
+				if strings.HasPrefix(strings.ToLower(rid), "bv1") {
+					return "https://www.bilibili.com/video/" + normalizeBVID(rid)
+				}
+				if rePureNum.MatchString(rid) {
+					return "https://www.bilibili.com/video/av" + rid
+				}
+				return ""
+			})
+			if target == "" {
+				continue
+			}
+			if lbl == "" {
+				lbl = rid
+			}
+			links = appendUniqueBilibiliLink(links, seen, lbl, target)
+
+		case "RICH_TEXT_NODE_TYPE_AV":
+			target := resolveBilibiliMajorJumpURL(rawJump, func() string {
+				if rePureNum.MatchString(rid) {
+					return "https://www.bilibili.com/video/av" + rid
+				}
+				return ""
+			})
+			if target == "" {
+				continue
+			}
+			links = appendUniqueBilibiliLink(links, seen, lbl, target)
+
+		case "RICH_TEXT_NODE_TYPE_CV":
+			target := resolveBilibiliMajorJumpURL(rawJump, func() string {
+				if rePureNum.MatchString(rid) {
+					return "https://www.bilibili.com/read/cv" + rid
+				}
+				return ""
+			})
+			if target == "" {
+				continue
+			}
+			links = appendUniqueBilibiliLink(links, seen, lbl, target)
+
+		case "RICH_TEXT_NODE_TYPE_TOPIC",
+			"RICH_TEXT_NODE_TYPE_VOTE",
+			"RICH_TEXT_NODE_TYPE_OGV_SEASON",
+			"RICH_TEXT_NODE_TYPE_LOTTERY",
+			"RICH_TEXT_NODE_TYPE_GOODS":
+			target := normalizeBilibiliSafeWebURL(rawJump)
+			if target == "" {
+				continue
+			}
+			links = appendUniqueBilibiliLink(links, seen, lbl, target)
+		}
+	}
+	return links
+}
+
 func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 	pubTs, _ := raw.Modules.ModuleAuthor.PubTs.Int64()
 	item := DynamicItem{
@@ -347,8 +507,32 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 		CanonicalURL: fmt.Sprintf("https://t.bilibili.com/%s", raw.IDStr),
 	}
 
+	seenLinks := make(map[string]bool)
+	setCard := func(kind, label, title, desc, rawURL string) {
+		cleanURL := normalizeBilibiliSafeWebURL(rawURL)
+		cleanTitle := strings.TrimSpace(title)
+		cleanDesc := strings.TrimSpace(desc)
+		cleanLabel := strings.TrimSpace(label)
+		if cleanURL != "" {
+			linkLbl := firstNonEmptyBili(cleanTitle, cleanLabel)
+			item.Links = appendUniqueBilibiliLink(item.Links, seenLinks, linkLbl, cleanURL)
+		}
+		if item.Card == nil && (cleanURL != "" || cleanTitle != "") {
+			item.Card = &site.RichCardSummary{
+				Kind:  kind,
+				Label: cleanLabel,
+				Title: cleanTitle,
+				Desc:  cleanDesc,
+				URL:   cleanURL,
+			}
+		}
+	}
+
 	if raw.Modules.ModuleDynamic.Desc != nil {
 		item.Text = strings.TrimSpace(raw.Modules.ModuleDynamic.Desc.Text)
+		if len(raw.Modules.ModuleDynamic.Desc.RichTextNodes) > 0 {
+			item.Links = appendRichTextNodeLinks(item.Links, seenLinks, raw.Modules.ModuleDynamic.Desc.RichTextNodes)
+		}
 	}
 
 	major := raw.Modules.ModuleDynamic.Major
@@ -359,6 +543,9 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 			}
 			if item.Text == "" && major.Opus.Summary.Text != "" {
 				item.Text = strings.TrimSpace(major.Opus.Summary.Text)
+			}
+			if len(major.Opus.Summary.RichTextNodes) > 0 {
+				item.Links = appendRichTextNodeLinks(item.Links, seenLinks, major.Opus.Summary.RichTextNodes)
 			}
 			for _, p := range major.Opus.Pics {
 				if p.URL != "" {
@@ -423,6 +610,8 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 					DurationText: major.UGCSeason.DurationText,
 					DurationSec:  parseDurationText(major.UGCSeason.DurationText),
 				})
+			} else if seasonURL := normalizeBilibiliSafeWebURL(major.UGCSeason.JumpURL); seasonURL != "" {
+				setCard("webpage", "合集", major.UGCSeason.Title, major.UGCSeason.Desc, seasonURL)
 			}
 		}
 		if major.Article != nil {
@@ -437,6 +626,13 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 					item.Images = appendDynamicImageDedup(item.Images, DynamicMedia{URL: cov})
 				}
 			}
+			artURL := resolveBilibiliMajorJumpURL(major.Article.JumpURL, func() string {
+				if major.Article.ID > 0 {
+					return fmt.Sprintf("https://www.bilibili.com/read/cv%d", major.Article.ID)
+				}
+				return ""
+			})
+			setCard("article", "专栏", major.Article.Title, major.Article.Desc, artURL)
 		}
 		if major.Common != nil {
 			if item.Title == "" {
@@ -448,6 +644,11 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 			if major.Common.Cover != "" {
 				item.Images = appendDynamicImageDedup(item.Images, DynamicMedia{URL: major.Common.Cover})
 			}
+			badgeText := ""
+			if major.Common.Badge != nil {
+				badgeText = strings.TrimSpace(major.Common.Badge.Text)
+			}
+			setCard("webpage", firstNonEmptyBili(badgeText, "网页链接"), major.Common.Title, major.Common.Desc, major.Common.JumpURL)
 		}
 		if major.Music != nil {
 			if item.Title == "" {
@@ -459,6 +660,14 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 			if major.Music.Cover != "" {
 				item.Images = appendDynamicImageDedup(item.Images, DynamicMedia{URL: major.Music.Cover})
 			}
+			musicID, _ := major.Music.ID.Int64()
+			musicURL := resolveBilibiliMajorJumpURL(major.Music.JumpURL, func() string {
+				if musicID > 0 {
+					return fmt.Sprintf("https://www.bilibili.com/audio/au%d", musicID)
+				}
+				return ""
+			})
+			setCard("music", "音频", major.Music.Title, major.Music.Label, musicURL)
 		}
 		if major.PGC != nil {
 			if item.Title == "" {
@@ -467,6 +676,18 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 			if major.PGC.Cover != "" {
 				item.Images = appendDynamicImageDedup(item.Images, DynamicMedia{URL: major.PGC.Cover})
 			}
+			epid, _ := major.PGC.Epid.Int64()
+			seasonID, _ := major.PGC.SeasonID.Int64()
+			pgcURL := resolveBilibiliMajorJumpURL(major.PGC.JumpURL, func() string {
+				if epid > 0 {
+					return fmt.Sprintf("https://www.bilibili.com/bangumi/play/ep%d", epid)
+				}
+				if seasonID > 0 {
+					return fmt.Sprintf("https://www.bilibili.com/bangumi/play/ss%d", seasonID)
+				}
+				return ""
+			})
+			setCard("webpage", "番剧/影视", major.PGC.Title, "", pgcURL)
 		}
 		if major.Courses != nil {
 			if item.Title == "" {
@@ -478,6 +699,14 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 			if major.Courses.Cover != "" {
 				item.Images = appendDynamicImageDedup(item.Images, DynamicMedia{URL: major.Courses.Cover})
 			}
+			courseID, _ := major.Courses.ID.Int64()
+			courseURL := resolveBilibiliMajorJumpURL(major.Courses.JumpURL, func() string {
+				if courseID > 0 {
+					return fmt.Sprintf("https://www.bilibili.com/cheese/play/ss%d", courseID)
+				}
+				return ""
+			})
+			setCard("webpage", "课程", major.Courses.Title, major.Courses.Desc, courseURL)
 		}
 		if major.Live != nil {
 			if item.Title == "" {
@@ -486,12 +715,22 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 			if major.Live.Cover != "" {
 				item.Images = appendDynamicImageDedup(item.Images, DynamicMedia{URL: major.Live.Cover})
 			}
+			roomID, _ := major.Live.ID.Int64()
+			liveURL := resolveBilibiliMajorJumpURL(major.Live.JumpURL, func() string {
+				if roomID > 0 {
+					return fmt.Sprintf("https://live.bilibili.com/%d", roomID)
+				}
+				return ""
+			})
+			setCard("live", "直播", major.Live.Title, "", liveURL)
 		}
 		if major.LiveRcmd != nil && strings.TrimSpace(major.LiveRcmd.Content) != "" {
 			var rcmd struct {
 				LivePlayInfo struct {
-					Title string `json:"title"`
-					Cover string `json:"cover"`
+					RoomID json.Number `json:"room_id"`
+					Title  string      `json:"title"`
+					Cover  string      `json:"cover"`
+					Link   string      `json:"link"`
 				} `json:"live_play_info"`
 			}
 			if err := json.Unmarshal([]byte(major.LiveRcmd.Content), &rcmd); err == nil {
@@ -501,6 +740,14 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 				if rcmd.LivePlayInfo.Cover != "" {
 					item.Images = appendDynamicImageDedup(item.Images, DynamicMedia{URL: rcmd.LivePlayInfo.Cover})
 				}
+				roomID, _ := rcmd.LivePlayInfo.RoomID.Int64()
+				liveURL := resolveBilibiliMajorJumpURL(rcmd.LivePlayInfo.Link, func() string {
+					if roomID > 0 {
+						return fmt.Sprintf("https://live.bilibili.com/%d", roomID)
+					}
+					return ""
+				})
+				setCard("live", "直播", rcmd.LivePlayInfo.Title, "", liveURL)
 			}
 		}
 		if major.Opus != nil && len(major.Opus.Summary.RichTextNodes) > 0 {
@@ -518,6 +765,70 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 	}
 	if raw.Modules.ModuleDynamic.Desc != nil && len(raw.Modules.ModuleDynamic.Desc.RichTextNodes) > 0 {
 		item.Images = appendRichTextNodePics(item.Images, raw.Modules.ModuleDynamic.Desc.RichTextNodes)
+	}
+
+	if topic := raw.Modules.ModuleDynamic.Topic; topic != nil {
+		topicURL := resolveBilibiliMajorJumpURL(topic.JumpURL, func() string {
+			if tid := rawDynamicIDString(topic.ID); rePureNum.MatchString(tid) {
+				return "https://www.bilibili.com/v/topic/detail/?topic_id=" + tid
+			}
+			return ""
+		})
+		if topicURL != "" {
+			topicLabel := cleanBilibiliLinkLabel(topic.Name)
+			if topicLabel != "" && (!strings.HasPrefix(topicLabel, "#") || !strings.HasSuffix(topicLabel, "#")) {
+				core := strings.TrimSpace(strings.Trim(topicLabel, "#"))
+				if core != "" {
+					topicLabel = "#" + core + "#"
+				}
+			}
+			item.Links = appendUniqueBilibiliLink(item.Links, seenLinks, firstNonEmptyBili(topicLabel, "话题"), topicURL)
+		}
+	}
+
+	if add := raw.Modules.ModuleDynamic.Additional; add != nil {
+		if add.Common != nil {
+			setCard("webpage", firstNonEmptyBili(add.Common.HeadText, "相关链接"), add.Common.Title, firstNonEmptyBili(add.Common.Desc1, add.Common.Desc2), add.Common.JumpURL)
+		}
+		if add.UGC != nil {
+			ugcURL := resolveBilibiliMajorJumpURL(add.UGC.JumpURL, func() string {
+				if m := reBV.FindStringSubmatch(add.UGC.IDStr); len(m) == 2 {
+					return "https://www.bilibili.com/video/" + normalizeBVID(m[1])
+				}
+				if rePureNum.MatchString(strings.TrimSpace(add.UGC.IDStr)) {
+					return "https://www.bilibili.com/video/av" + strings.TrimSpace(add.UGC.IDStr)
+				}
+				return ""
+			})
+			setCard("webpage", firstNonEmptyBili(add.UGC.HeadText, "相关视频"), add.UGC.Title, add.UGC.DescSecond, ugcURL)
+		}
+		if add.Vote != nil {
+			setCard("vote", "投票", add.Vote.Desc, "", add.Vote.JumpURL)
+		}
+		if add.Reserve != nil {
+			desc := ""
+			if add.Reserve.Desc1 != nil {
+				desc = add.Reserve.Desc1.Text
+			}
+			setCard("webpage", "预约", add.Reserve.Title, desc, add.Reserve.JumpURL)
+		}
+		if add.Goods != nil {
+			head := firstNonEmptyBili(add.Goods.HeadText, "相关商品")
+			for _, g := range add.Goods.Items {
+				gURL := normalizeBilibiliSafeWebURL(g.JumpURL)
+				if gURL == "" {
+					continue
+				}
+				if item.Card == nil {
+					setCard("webpage", head, g.Name, "", gURL)
+				} else {
+					item.Links = appendUniqueBilibiliLink(item.Links, seenLinks, firstNonEmptyBili(g.Name, head), gURL)
+				}
+			}
+		}
+		if add.Match != nil {
+			setCard("webpage", firstNonEmptyBili(add.Match.HeadText, "赛事"), add.Match.HeadText, "", add.Match.JumpURL)
+		}
 	}
 
 	switch raw.Type {

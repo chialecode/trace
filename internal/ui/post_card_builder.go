@@ -576,11 +576,13 @@ func (a *App) buildDynamicPostCard(d bilibili.DynamicItem, openLabel, cacheLabel
 	dotStatus := ""
 	itemKey := library.CanonicalItemKey("bilibili", "dynamic", d.ID)
 	var hasItem bool
-	var dynLinks []service.TextLinkDTO
+	dynLinks := service.MapSiteTextLinks(d.Links)
 	if it, ok, err := a.backend.GetLibraryItemMetaOnly(itemKey); err == nil && ok {
 		hasItem = true
 		dotStatus = library.ComputeDotState(it).Dot
-		dynLinks = service.MapItemLinksToDTO(it.Links)
+		if len(dynLinks) == 0 {
+			dynLinks = service.MapItemLinksToDTO(it.Links)
+		}
 	}
 	if st, ok := a.backend.States([]string{itemKey})[itemKey]; ok && st.Dot != "" && st.Dot != "none" {
 		dotStatus = st.Dot
