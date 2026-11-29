@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -416,6 +418,7 @@ func TestDouyinLivePhotoDimensionSeparationOriginalGuardAndDegradeCheck(t *testi
 	origMotion := buildProgressiveWithoutElst(t, true, false, 32768) // 640x360 MP4
 
 	var origHits, fallbackHits atomic.Int32
+	var origBytesServed atomic.Int64
 	mux := http.NewServeMux()
 	mux.HandleFunc("/img/still_large.jpeg", func(w http.ResponseWriter, r *http.Request) {
 		serveRangeBytes(w, r, largeStill, "image/jpeg", 0, nil)
@@ -425,7 +428,8 @@ func TestDouyinLivePhotoDimensionSeparationOriginalGuardAndDegradeCheck(t *testi
 	})
 	mux.HandleFunc("/orig/lp_motion.mp4", func(w http.ResponseWriter, r *http.Request) {
 		origHits.Add(1)
-		serveRangeBytes(w, r, origMotion, "video/mp4", 0, nil)
+		cw := &countingResponseWriter{ResponseWriter: w, count: &origBytesServed}
+		serveRangeBytes(cw, r, origMotion, "video/mp4", 0, nil)
 	})
 	mux.HandleFunc("/cdn/lp_motion_fallback.mp4", func(w http.ResponseWriter, r *http.Request) {
 		fallbackHits.Add(1)
@@ -491,8 +495,10 @@ func TestDouyinLivePhotoDimensionSeparationOriginalGuardAndDegradeCheck(t *testi
 	if got1.NotePages[0].Width != 1024 || got1.NotePages[0].Height != 768 {
 		t.Fatalf("expected NotePageRecord still dims 1024x768 preserved, got %dx%d", got1.NotePages[0].Width, got1.NotePages[0].Height)
 	}
-	if origHits.Load() != 1 || fallbackHits.Load() != 0 {
-		t.Fatalf("expected 1 original fetch and 0 fallback fetches, got orig=%d fallback=%d", origHits.Load(), fallbackHits.Load())
+	// origMotion is >64 KiB, so 64 KiB Range pre-probe + remainder Range chunk = 2 requests with zero duplicate bytes.
+	firstOrigHits := origHits.Load()
+	if firstOrigHits != 2 || fallbackHits.Load() != 0 || origBytesServed.Load() != int64(len(origMotion)) {
+		t.Fatalf("expected 2 original Range fetches (pre-probe + remainder, exact %d bytes) and 0 fallback fetches, got orig=%d bytes=%d fallback=%d", len(origMotion), firstOrigHits, origBytesServed.Load(), fallbackHits.Load())
 	}
 
 	// Re-cache exact same LivePhoto -> must reuse local motion with ZERO extra fetches (no re-download loop).
@@ -502,8 +508,8 @@ func TestDouyinLivePhotoDimensionSeparationOriginalGuardAndDegradeCheck(t *testi
 		t.Fatalf("EnqueueDouyinWork large-still LivePhoto re-cache: %v", err)
 	}
 	waitForTaskStatus(t, mgr, tk2.TaskID, "completed", 8*time.Second)
-	if origHits.Load() != 1 || fallbackHits.Load() != 0 {
-		t.Fatalf("expected local motion reused on re-cache without loop, got orig=%d fallback=%d", origHits.Load(), fallbackHits.Load())
+	if origHits.Load() != firstOrigHits || fallbackHits.Load() != 0 {
+		t.Fatalf("expected local motion reused on re-cache without loop, got orig=%d (want %d) fallback=%d", origHits.Load(), firstOrigHits, fallbackHits.Load())
 	}
 
 	// 2. Smaller still (160x120) + larger motion (640x360):
@@ -780,5 +786,431 @@ func TestDouyinLivePhotoLyingAPIDimsWebPToJPEGUpgradeAndDowngradeGuard(t *testin
 	waitForTaskStatus(t, mgr, tk2Again.TaskID, "completed", 8*time.Second)
 	if p2Hits.Load() != beforeP2+1 {
 		t.Fatalf("expected 0 extra fetches at v5 after rejected downgrade, got %d (want %d)", p2Hits.Load(), beforeP2+1)
+	}
+}
+
+type countingResponseWriter struct {
+	http.ResponseWriter
+	count *atomic.Int64
+}
+
+func (w *countingResponseWriter) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	if n > 0 && w.count != nil {
+		w.count.Add(int64(n))
+	}
+	return n, err
+}
+
+// buildDouyinMP4WithDims builds a valid synthetic progressive MP4 with exact
+// tkhd & visual stsd dimensions (e.g. 720x1280, 1080x1920, 2160x3840) in either
+// fast-start (moov before mdat) or moov-at-EOF (mdat before moov) layout.
+func buildDouyinMP4WithDims(t *testing.T, width, height int, mdatBeforeMoov bool, extraMdatPad int) []byte {
+	t.Helper()
+	base := buildProgressiveWithoutElst(t, true, mdatBeforeMoov, extraMdatPad)
+	parsed, err := mp4.DecodeFile(bytes.NewReader(base))
+	if err != nil || parsed == nil || parsed.Moov == nil {
+		t.Fatalf("DecodeFile base MP4: %v", err)
+	}
+	origMoovSize := parsed.Moov.Size()
+	for _, trak := range parsed.Moov.Traks {
+		if trak == nil || trak.Mdia == nil || trak.Mdia.Hdlr == nil || trak.Mdia.Hdlr.HandlerType != "vide" {
+			continue
+		}
+		if trak.Tkhd != nil {
+			trak.Tkhd.Width = mp4.Fixed32(uint32(width) << 16)
+			trak.Tkhd.Height = mp4.Fixed32(uint32(height) << 16)
+		}
+		if trak.Mdia.Minf != nil && trak.Mdia.Minf.Stbl != nil && trak.Mdia.Minf.Stbl.Stsd != nil {
+			for _, ch := range trak.Mdia.Minf.Stbl.Stsd.Children {
+				if vse, ok := ch.(*mp4.VisualSampleEntryBox); ok {
+					vse.Width = uint16(width)
+					vse.Height = uint16(height)
+				}
+			}
+		}
+	}
+	if parsed.Moov.Size() != origMoovSize {
+		t.Fatalf("moov size changed after rewriting dims: %d -> %d", origMoovSize, parsed.Moov.Size())
+	}
+	var out bytes.Buffer
+	if err := parsed.Encode(&out); err != nil {
+		t.Fatalf("Encode rewritten MP4: %v", err)
+	}
+	return out.Bytes()
+}
+
+func TestDouyinOriginalUpgradeAndDowngradeGuards(t *testing.T) {
+	dir := t.TempDir()
+	vidPath := filepath.Join(dir, "video.mp4")
+	vidBytes := []byte("synth-local-video-payload")
+	if err := os.WriteFile(vidPath, vidBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(vidBytes)
+	shaHex := hex.EncodeToString(sum[:])
+
+	makeLocalMeta := func(gear, qualityName string, w, h, fps int, br int64, origState string) library.ItemMetadata {
+		return library.ItemMetadata{
+			Version: 1,
+			ID:      "video:7620000000000000401",
+			Site:    "douyin",
+			Kind:    "video",
+			Status:  "complete",
+			ItemDir: dir,
+			Media: []library.MediaFile{
+				{Role: "video", Path: "video.mp4", Bytes: int64(len(vidBytes)), SHA256: shaHex, Width: w, Height: h, Duration: 10},
+			},
+			DouyinVideo: &library.DouyinVideoInfo{
+				MediaID:       "v_orig_guard_01",
+				File:          "video.mp4",
+				Gear:          gear,
+				QualityName:   qualityName,
+				Width:         w,
+				Height:        h,
+				FPS:           fps,
+				Bitrate:       br,
+				OriginalState: origState,
+			},
+		}
+	}
+
+	local720Orig := makeLocalMeta(douyinOriginalGear, douyinOriginalQuality, 720, 1280, 0, 3300000, "")
+	local1080Orig := makeLocalMeta(douyinOriginalGear, douyinOriginalQuality, 1080, 1920, 0, 3800000, "")
+	local4KOrig := makeLocalMeta(douyinOriginalGear, douyinOriginalQuality, 2160, 3840, 0, 28000000, "")
+	local1080Upgraded := makeLocalMeta("normal_1080_0", "1080P", 1080, 1920, 30, 3900000, "unavailable")
+
+	plan1080WithOrig := WorkDownloadPlan{
+		Site:         site.Douyin,
+		Kind:         "video",
+		MediaID:      "v_orig_guard_01",
+		VideoGear:    "normal_1080_0",
+		QualityName:  "1080P",
+		Width:        1080,
+		Height:       1920,
+		FPS:          30,
+		Bitrate:      3900000,
+		OriginalURLs: []string{"https://aweme.snssdk.com/aweme/v1/play/?video_id=v_orig_guard_01&ratio=default&watermark=0"},
+		VideoURLs:    []string{"https://v26-web.douyinvod.com/synth/1080p.mp4"},
+	}
+	plan1080NoOrig := plan1080WithOrig
+	plan1080NoOrig.OriginalURLs = nil
+
+	// 1. Historical 720P "original" MUST upgrade to 1080P (with or without OriginalURLs) and MUST NOT be blocked as downgrade!
+	if !planUpgradesSingleVideo(local720Orig, plan1080WithOrig) {
+		t.Fatal("planUpgradesSingleVideo must return true for local 720x1280 original vs remote 1080x1920")
+	}
+	if !planUpgradesSingleVideo(local720Orig, plan1080NoOrig) {
+		t.Fatal("planUpgradesSingleVideo must return true for local 720x1280 original vs remote 1080x1920 even without OriginalURLs")
+	}
+	if singleVideoIsDowngraded(local720Orig, plan1080NoOrig) {
+		t.Fatal("singleVideoIsDowngraded must NOT classify strictly higher-pixel 1080x1920 stream as downgrade of 720x1280 original")
+	}
+	if err := checkWorkPlanDegradedVsLocal(local720Orig, plan1080NoOrig); err != nil {
+		t.Fatalf("checkWorkPlanDegradedVsLocal falsely refused 720x1280 original -> 1080x1920 upgrade: %v", err)
+	}
+
+	// 2. Genuine 1080P & 4K "original" MUST NOT upgrade/loop against equal-or-lower resolution bit_rate[] metadata,
+	//    and MUST still be protected as downgrade when OriginalURLs is absent or remote pixels are lower!
+	if planUpgradesSingleVideo(local1080Orig, plan1080WithOrig) {
+		t.Fatal("genuine 1080x1920 original must NOT loop against nominal 1080x1920 bit_rate[] FPS/bitrate")
+	}
+	if planUpgradesSingleVideo(local4KOrig, plan1080WithOrig) {
+		t.Fatal("genuine 4K original must NOT trigger upgrade against 1080x1920 bit_rate[]")
+	}
+	if !singleVideoIsDowngraded(local1080Orig, plan1080NoOrig) {
+		t.Fatal("same-res transcoded stream without OriginalURLs must still be classified as downgrade of genuine 1080P original")
+	}
+	if !singleVideoIsDowngraded(local4KOrig, plan1080WithOrig) {
+		t.Fatal("lower-res 1080P stream must still be classified as downgrade of genuine 4K original")
+	}
+	if err := checkWorkPlanDegradedVsLocal(local4KOrig, plan1080WithOrig); !errors.Is(err, ErrRemoteDegradedRefused) {
+		t.Fatalf("expected ErrRemoteDegradedRefused for 4K original -> 1080P, got %v", err)
+	}
+
+	// 3. Convergence after 720P original upgrades to 1080P with OriginalState="unavailable".
+	if planUpgradesSingleVideo(local1080Upgraded, plan1080WithOrig) {
+		t.Fatal("upgraded 1080P with OriginalState=unavailable must converge to planUpgradesSingleVideo=false")
+	}
+
+	// 4. Note video / LivePhoto motion equivalents (notePageVideoNeedsUpgrade & videoPageDowngradesLocalInfo).
+	page1080NoOrig := PlannedNotePage{
+		Index:       1,
+		Kind:        "video",
+		VideoWidth:  1080,
+		VideoHeight: 1920,
+		Gear:        "normal_1080_0",
+		QualityName: "1080P",
+		FPS:         30,
+		Bitrate:     3900000,
+	}
+	if !notePageVideoNeedsUpgrade(local720Orig.DouyinVideo, page1080NoOrig) {
+		t.Fatal("notePageVideoNeedsUpgrade must return true for 720x1280 original vs 1080x1920 page")
+	}
+	if videoPageDowngradesLocalInfo(site.Douyin, local720Orig.DouyinVideo, page1080NoOrig) {
+		t.Fatal("videoPageDowngradesLocalInfo must NOT classify 1080x1920 as downgrade of 720x1280 original")
+	}
+	if notePageVideoNeedsUpgrade(local1080Orig.DouyinVideo, page1080NoOrig) {
+		t.Fatal("notePageVideoNeedsUpgrade must return false for genuine 1080x1920 original vs 1080x1920 page")
+	}
+	if !videoPageDowngradesLocalInfo(site.Douyin, local1080Orig.DouyinVideo, page1080NoOrig) {
+		t.Fatal("videoPageDowngradesLocalInfo must protect genuine 1080x1920 original when OriginalURLs is absent")
+	}
+	if notePageVideoNeedsUpgrade(local4KOrig.DouyinVideo, page1080NoOrig) {
+		t.Fatal("notePageVideoNeedsUpgrade must return false for genuine 4K original vs 1080x1920 page")
+	}
+	if !videoPageDowngradesLocalInfo(site.Douyin, local4KOrig.DouyinVideo, page1080NoOrig) {
+		t.Fatal("videoPageDowngradesLocalInfo must classify 1080x1920 as downgrade of genuine 4K original")
+	}
+}
+
+func TestDouyinOriginal64KiBRangePreProbeEarlyAbortAndMoovAtEOF(t *testing.T) {
+	// Multi-hundred-KiB synthetic progressive MP4 fixtures (> 64 KiB pre-probe window):
+	//   - regressed720: fast-start 720x1280 (~320 KiB)
+	//   - best1080: fast-start 1080x1920 (~420 KiB)
+	//   - sameResSmaller1080: fast-start 1080x1920 (~260 KiB <= best1080)
+	//   - moovAtEOF4K: mdat-before-moov 2160x3840 (~220 KiB < best1080, simulating 4K HEVC < 1080P AVC!)
+	regressed720 := buildDouyinMP4WithDims(t, 720, 1280, false, 220<<10)
+	best1080 := buildDouyinMP4WithDims(t, 1080, 1920, false, 320<<10)
+	sameResSmaller1080 := buildDouyinMP4WithDims(t, 1080, 1920, false, 160<<10)
+	moovAtEOF4K := buildDouyinMP4WithDims(t, 2160, 3840, true, 120<<10)
+	if len(regressed720) <= 200<<10 || len(moovAtEOF4K) >= len(best1080) {
+		t.Fatalf("unexpected fixture sizes: reg720=%d best1080=%d eof4k=%d", len(regressed720), len(best1080), len(moovAtEOF4K))
+	}
+
+	var mu sync.Mutex
+	rangesByPath := make(map[string][]string)
+	bytesByPath := make(map[string]int64)
+	recordReq := func(path string, r *http.Request) *atomic.Int64 {
+		mu.Lock()
+		rangesByPath[path] = append(rangesByPath[path], r.Header.Get("Range"))
+		mu.Unlock()
+		return &atomic.Int64{}
+	}
+	addBytes := func(path string, n int64) {
+		mu.Lock()
+		bytesByPath[path] += n
+		mu.Unlock()
+	}
+
+	var fallbackHits atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/orig/regressed-720p.mp4", func(w http.ResponseWriter, r *http.Request) {
+		c := recordReq(r.URL.Path, r)
+		cw := &countingResponseWriter{ResponseWriter: w, count: c}
+		serveRangeBytes(cw, r, regressed720, "video/mp4", 0, nil)
+		addBytes(r.URL.Path, c.Load())
+	})
+	mux.HandleFunc("/orig/regressed-same-res.mp4", func(w http.ResponseWriter, r *http.Request) {
+		c := recordReq(r.URL.Path, r)
+		cw := &countingResponseWriter{ResponseWriter: w, count: c}
+		serveRangeBytes(cw, r, sameResSmaller1080, "video/mp4", 0, nil)
+		addBytes(r.URL.Path, c.Load())
+	})
+	mux.HandleFunc("/orig/eof-4k-hevc.mp4", func(w http.ResponseWriter, r *http.Request) {
+		c := recordReq(r.URL.Path, r)
+		cw := &countingResponseWriter{ResponseWriter: w, count: c}
+		serveRangeBytes(cw, r, moovAtEOF4K, "video/mp4", 0, nil)
+		addBytes(r.URL.Path, c.Load())
+	})
+	mux.HandleFunc("/orig/forbidden-403.mp4", func(w http.ResponseWriter, r *http.Request) {
+		_ = recordReq(r.URL.Path, r)
+		w.WriteHeader(http.StatusForbidden)
+	})
+	mux.HandleFunc("/orig/html-200.mp4", func(w http.ResponseWriter, r *http.Request) {
+		_ = recordReq(r.URL.Path, r)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte("<!DOCTYPE html><html><body>blocked</body></html>"))
+	})
+	mux.HandleFunc("/orig/challenge-bdturing.mp4", func(w http.ResponseWriter, r *http.Request) {
+		_ = recordReq(r.URL.Path, r)
+		w.Header().Set("x-vc-bdturing-parameters", `{"code":"10000","type":"verify"}`)
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("/orig/rate-limit-429.mp4", func(w http.ResponseWriter, r *http.Request) {
+		_ = recordReq(r.URL.Path, r)
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+	mux.HandleFunc("/cdn/best-1080p.mp4", func(w http.ResponseWriter, r *http.Request) {
+		fallbackHits.Add(1)
+		serveRangeBytes(w, r, best1080, "video/mp4", 0, nil)
+	})
+
+	mgr, libStore, srv, _, _ := setupDouyinDownloadTestEnv(t, mux, 1)
+	const secUID = "MS4wLjABAAAA_SYNTH_DY_PREPROBE01"
+	transport := site.DouyinVODTransport("Mozilla/5.0 Test", true)
+
+	makePlan := func(id, origPath string) WorkDownloadPlan {
+		return WorkDownloadPlan{
+			Site:         site.Douyin,
+			Kind:         "video",
+			TargetID:     id,
+			Title:        "预检测试 " + id,
+			DurationSec:  2,
+			AuthorUID:    secUID,
+			AuthorName:   "合成作者",
+			MediaID:      "v_preprobe_" + id,
+			OriginalURLs: []string{srv.URL + origPath},
+			VideoURLs:    []string{srv.URL + "/cdn/best-1080p.mp4"},
+			VideoGear:    "normal_1080_0",
+			QualityName:  "1080P",
+			Codec:        "avc",
+			Width:        1080,
+			Height:       1920,
+			ExpectedSize: int64(len(best1080)),
+			Transport:    transport,
+		}
+	}
+
+	// 1. Fast-start regressed 720P OriginalURLs (~320 KiB) MUST abort after ONLY Range: bytes=0-65535
+	//    and download bit_rate[0] (1080x1920) directly with OriginalState="unavailable".
+	id1 := "7620000000000000501"
+	p1 := makePlan(id1, "/orig/regressed-720p.mp4")
+	tk1, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: id1, Plan: &p1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForTaskStatus(t, mgr, tk1.TaskID, "completed", 8*time.Second)
+
+	mu.Lock()
+	r1 := append([]string(nil), rangesByPath["/orig/regressed-720p.mp4"]...)
+	b1 := bytesByPath["/orig/regressed-720p.mp4"]
+	mu.Unlock()
+	if len(r1) != 1 || r1[0] != "bytes=0-65535" {
+		t.Fatalf("expected exactly 1 pre-probe Range=bytes=0-65535 request on regressed 720P, got %v", r1)
+	}
+	if b1 != douyinOriginalPreProbeBytes {
+		t.Fatalf("expected exactly %d bytes served before early abort, got %d (full file=%d)", douyinOriginalPreProbeBytes, b1, len(regressed720))
+	}
+	got1, ok, err := libStore.GetItem("douyin:video:" + id1)
+	if err != nil || !ok || got1.DouyinVideo == nil {
+		t.Fatalf("GetItem(id1): ok=%v err=%v", ok, err)
+	}
+	if got1.DouyinVideo.Gear != "normal_1080_0" || got1.DouyinVideo.Width != 1080 || got1.DouyinVideo.Height != 1920 || got1.DouyinVideo.OriginalState != "unavailable" {
+		t.Fatalf("expected fallback 1080x1920 + OriginalState=unavailable, got %+v", got1.DouyinVideo)
+	}
+
+	// 2. Fast-start same-resolution smaller OriginalURLs (~260 KiB <= 420 KiB bit_rate[0]) also aborts in <=64 KiB!
+	id2 := "7620000000000000502"
+	p2 := makePlan(id2, "/orig/regressed-same-res.mp4")
+	tk2, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: id2, Plan: &p2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForTaskStatus(t, mgr, tk2.TaskID, "completed", 8*time.Second)
+
+	mu.Lock()
+	r2 := append([]string(nil), rangesByPath["/orig/regressed-same-res.mp4"]...)
+	b2 := bytesByPath["/orig/regressed-same-res.mp4"]
+	mu.Unlock()
+	if len(r2) != 1 || r2[0] != "bytes=0-65535" || b2 != douyinOriginalPreProbeBytes {
+		t.Fatalf("same-res smaller original must abort in 1 pre-probe request (%d B), got ranges=%v bytes=%d", douyinOriginalPreProbeBytes, r2, b2)
+	}
+	got2, ok, err := libStore.GetItem("douyin:video:" + id2)
+	if err != nil || !ok || got2.DouyinVideo == nil || got2.DouyinVideo.OriginalState != "unavailable" || got2.DouyinVideo.Gear != "normal_1080_0" {
+		t.Fatalf("expected same-res regression fallback + OriginalState=unavailable, got ok=%v err=%v video=%+v", ok, err, got2.DouyinVideo)
+	}
+
+	// 3. moov-at-EOF 4K HEVC OriginalURLs (~220 KiB < 420 KiB 1080P AVC bit_rate[0]):
+	//    pre-probe MUST NOT falsely abort on smaller totalBytes when moov is at EOF;
+	//    it resumes seamlessly from byte 65536, relocates moov, detects 2160x3840, and keeps "original"!
+	beforeFallback := fallbackHits.Load()
+	id3 := "7620000000000000503"
+	p3 := makePlan(id3, "/orig/eof-4k-hevc.mp4")
+	tk3, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: id3, Plan: &p3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForTaskStatus(t, mgr, tk3.TaskID, "completed", 8*time.Second)
+
+	mu.Lock()
+	r3 := append([]string(nil), rangesByPath["/orig/eof-4k-hevc.mp4"]...)
+	b3 := bytesByPath["/orig/eof-4k-hevc.mp4"]
+	mu.Unlock()
+	if len(r3) != 2 || r3[0] != "bytes=0-65535" || !strings.HasPrefix(r3[1], "bytes=65536-") {
+		t.Fatalf("expected moov-at-EOF 4K pre-probe + seamless remainder resume from 65536, got ranges=%v", r3)
+	}
+	if b3 != int64(len(moovAtEOF4K)) {
+		t.Fatalf("expected exact %d bytes served with zero duplicate transfer, got %d", len(moovAtEOF4K), b3)
+	}
+	if fallbackHits.Load() != beforeFallback {
+		t.Fatalf("moov-at-EOF 4K HEVC must NOT fall back to 1080P AVC, fallbackHits=%d->%d", beforeFallback, fallbackHits.Load())
+	}
+	got3, ok, err := libStore.GetItem("douyin:video:" + id3)
+	if err != nil || !ok || got3.DouyinVideo == nil {
+		t.Fatalf("GetItem(id3): ok=%v err=%v", ok, err)
+	}
+	if got3.DouyinVideo.Gear != douyinOriginalGear || got3.DouyinVideo.Width != 2160 || got3.DouyinVideo.Height != 3840 || got3.DouyinVideo.OriginalState != "" {
+		t.Fatalf("expected 4K moov-at-EOF original preserved, got %+v", got3.DouyinVideo)
+	}
+
+	// 4. Zero retries on HTTP 403 and HTML 200 -> immediate fallback + OriginalState="unavailable".
+	for _, tc := range []struct {
+		id   string
+		path string
+	}{
+		{"7620000000000000504", "/orig/forbidden-403.mp4"},
+		{"7620000000000000505", "/orig/html-200.mp4"},
+	} {
+		pl := makePlan(tc.id, tc.path)
+		tk, eErr := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: tc.id, Plan: &pl})
+		if eErr != nil {
+			t.Fatal(eErr)
+		}
+		waitForTaskStatus(t, mgr, tk.TaskID, "completed", 8*time.Second)
+		mu.Lock()
+		reqs := append([]string(nil), rangesByPath[tc.path]...)
+		mu.Unlock()
+		if len(reqs) != 1 {
+			t.Fatalf("%s expected 0 retries (exactly 1 pre-probe request), got %d: %v", tc.path, len(reqs), reqs)
+		}
+		item, ok, gErr := libStore.GetItem("douyin:video:" + tc.id)
+		if gErr != nil || !ok || item.DouyinVideo == nil || item.DouyinVideo.Gear != "normal_1080_0" || item.DouyinVideo.OriginalState != "unavailable" {
+			t.Fatalf("%s expected fallback + OriginalState=unavailable, got ok=%v err=%v video=%+v", tc.path, ok, gErr, item.DouyinVideo)
+		}
+	}
+
+	// 5. Challenge header (x-vc-bdturing-parameters) stops immediately with 0 retries, does NOT touch fallback.
+	beforeChallengeFB := fallbackHits.Load()
+	id6 := "7620000000000000506"
+	p6 := makePlan(id6, "/orig/challenge-bdturing.mp4")
+	tk6, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: id6, Plan: &p6})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paused := waitForTaskStatus(t, mgr, tk6.TaskID, "paused", 8*time.Second)
+	if paused.ErrorKind != string(site.ErrKindRiskControl) {
+		t.Fatalf("expected risk_control pause on bdturing challenge header, got %+v", paused)
+	}
+	mu.Lock()
+	r6 := append([]string(nil), rangesByPath["/orig/challenge-bdturing.mp4"]...)
+	mu.Unlock()
+	if len(r6) != 1 {
+		t.Fatalf("challenge header must abort with 0 retries (1 request), got %d", len(r6))
+	}
+	if fallbackHits.Load() != beforeChallengeFB {
+		t.Fatalf("challenge stop must not continue to fallback VideoURLs: %d -> %d", beforeChallengeFB, fallbackHits.Load())
+	}
+
+	// 6. HTTP 429 stops immediately with 0 retries, pauses as rate_limited, and does NOT touch fallback.
+	before429FB := fallbackHits.Load()
+	id7 := "7620000000000000507"
+	p7 := makePlan(id7, "/orig/rate-limit-429.mp4")
+	tk7, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: id7, Plan: &p7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paused429 := waitForTaskStatus(t, mgr, tk7.TaskID, "paused", 8*time.Second)
+	if paused429.ErrorKind != string(site.ErrKindRateLimited) {
+		t.Fatalf("expected rate_limited pause on HTTP 429, got %+v", paused429)
+	}
+	mu.Lock()
+	r7 := append([]string(nil), rangesByPath["/orig/rate-limit-429.mp4"]...)
+	mu.Unlock()
+	if len(r7) != 1 {
+		t.Fatalf("HTTP 429 must abort with 0 retries (1 request), got %d", len(r7))
+	}
+	if fallbackHits.Load() != before429FB {
+		t.Fatalf("HTTP 429 stop must not continue to fallback VideoURLs: %d -> %d", before429FB, fallbackHits.Load())
 	}
 }
