@@ -713,10 +713,39 @@ const (
 )
 
 type cachedInspectDecision struct {
-	action      cachedInspectAction
-	conflict    cacheConflictRecord
-	enqueue     func(ctx context.Context) (queueEnqueued, error)
-	postInspect func()
+	action                  cachedInspectAction
+	conflict                cacheConflictRecord
+	enqueue                 func(ctx context.Context) (queueEnqueued, error)
+	postInspect             func()
+	postInspectRefreezeOnly bool
+}
+
+// finalizeVersionReleasedInspectDecision ensures that when a version-released
+// item (SkipAutoRecheck == true && SkipAutoRecheckVersion < targetStd) finishes
+// inspection as a no-op or conflict, its SkipAutoRecheckVersion is silently
+// advanced to the active SiteCacheStandardVersion in postInspect (keeping
+// SkipAutoRecheck = true and IgnoredMissing intact) so subsequent sweeps never
+// re-probe it in an infinite loop.
+func (b *Backend) finalizeVersionReleasedInspectDecision(meta library.ItemMetadata, dec cachedInspectDecision) cachedInspectDecision {
+	if b == nil || !library.IsAutoRecheckVersionReleased(meta) {
+		return dec
+	}
+	if dec.action != inspectSkipNoOp && dec.action != inspectConflict {
+		return dec
+	}
+	itemKey := strings.TrimSpace(meta.ItemKey)
+	if itemKey == "" {
+		return dec
+	}
+	origPost := dec.postInspect
+	dec.postInspectRefreezeOnly = (origPost == nil)
+	dec.postInspect = func() {
+		if origPost != nil {
+			origPost()
+		}
+		b.advanceVersionReleasedSkipAutoRecheck(itemKey)
+	}
+	return dec
 }
 
 func hasValidLocalCache(meta library.ItemMetadata) bool {
@@ -899,10 +928,13 @@ func (b *Backend) inspectDouyinCachedWork(detail douyin.WorkDetail, meta library
 	return dec
 }
 
-func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta library.ItemMetadata, queueOrigin, forUID, forName string) cachedInspectDecision {
-	if meta.IsArchivedSnapshot() || meta.SkipAutoRecheck {
+func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta library.ItemMetadata, queueOrigin, forUID, forName string) (result cachedInspectDecision) {
+	if meta.IsArchivedSnapshot() || library.IsAutoRecheckSkipped(meta) {
 		return cachedInspectDecision{action: inspectSkipNoOp}
 	}
+	defer func() {
+		result = b.finalizeVersionReleasedInspectDecision(meta, result)
+	}()
 	if detail.Uncacheable || detail.Kind == douyin.WorkKindUnsupported {
 		return cachedInspectDecision{action: inspectSkipNoOp}
 	}
@@ -1442,10 +1474,13 @@ func (b *Backend) inspectWeiboCachedPost(post weibo.Post, meta library.ItemMetad
 // cached Weibo item while deferring any metadata write / synchronous event
 // publication into dec.postInspect so callers holding cacheQueueManager.mu
 // never perform disk/SQLite writes or publish events under the queue lock.
-func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.ItemMetadata, queueOrigin string) cachedInspectDecision {
-	if meta.IsArchivedSnapshot() || meta.SkipAutoRecheck {
+func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.ItemMetadata, queueOrigin string) (result cachedInspectDecision) {
+	if meta.IsArchivedSnapshot() || library.IsAutoRecheckSkipped(meta) {
 		return cachedInspectDecision{action: inspectSkipNoOp}
 	}
+	defer func() {
+		result = b.finalizeVersionReleasedInspectDecision(meta, result)
+	}()
 	if post.Unavailable {
 		return cachedInspectDecision{action: inspectSkipNoOp}
 	}
@@ -2386,10 +2421,13 @@ func (b *Backend) inspectXCachedPost(post x.Post, meta library.ItemMetadata, que
 	return dec
 }
 
-func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetadata, queueOrigin string) cachedInspectDecision {
-	if meta.IsArchivedSnapshot() || meta.SkipAutoRecheck {
+func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetadata, queueOrigin string) (result cachedInspectDecision) {
+	if meta.IsArchivedSnapshot() || library.IsAutoRecheckSkipped(meta) {
 		return cachedInspectDecision{action: inspectSkipNoOp}
 	}
+	defer func() {
+		result = b.finalizeVersionReleasedInspectDecision(meta, result)
+	}()
 	if post.Unavailable || post.IsPreviewDisplay {
 		return cachedInspectDecision{action: inspectSkipNoOp}
 	}
@@ -3286,10 +3324,13 @@ func (b *Backend) inspectBilibiliCachedDynamic(d bilibili.DynamicItem, meta libr
 	return dec
 }
 
-func (b *Backend) inspectBilibiliCachedDynamicDeferred(d bilibili.DynamicItem, meta library.ItemMetadata, queueOrigin string) cachedInspectDecision {
-	if meta.IsArchivedSnapshot() || meta.SkipAutoRecheck {
+func (b *Backend) inspectBilibiliCachedDynamicDeferred(d bilibili.DynamicItem, meta library.ItemMetadata, queueOrigin string) (result cachedInspectDecision) {
+	if meta.IsArchivedSnapshot() || library.IsAutoRecheckSkipped(meta) {
 		return cachedInspectDecision{action: inspectSkipNoOp}
 	}
+	defer func() {
+		result = b.finalizeVersionReleasedInspectDecision(meta, result)
+	}()
 	if d.Degraded {
 		return cachedInspectDecision{action: inspectSkipNoOp}
 	}
@@ -3964,10 +4005,13 @@ func firstPositiveInt(vals ...int) int {
 }
 
 // 5. Bilibili videos 3-Gate Filter (Gate A list diff, Gate B standard/ceiling skip, Gate C 7d cooldown + paced probe).
-func (b *Backend) inspectBilibiliCachedVideo(v bilibili.UserVideoItem, meta library.ItemMetadata, queueOrigin string, forMid int64) cachedInspectDecision {
-	if meta.IsArchivedSnapshot() || meta.SkipAutoRecheck {
+func (b *Backend) inspectBilibiliCachedVideo(v bilibili.UserVideoItem, meta library.ItemMetadata, queueOrigin string, forMid int64) (result cachedInspectDecision) {
+	if meta.IsArchivedSnapshot() || library.IsAutoRecheckSkipped(meta) {
 		return cachedInspectDecision{action: inspectSkipNoOp}
 	}
+	defer func() {
+		result = b.finalizeVersionReleasedInspectDecision(meta, result)
+	}()
 	now := time.Now().UTC()
 	if b != nil && b.queue != nil && b.queue.clock != nil {
 		now = b.queue.clock.Now().UTC()
@@ -4185,7 +4229,7 @@ func (b *Backend) probeBilibiliCachedVideo(
 ) (queueEnqueued, error) {
 	bvid := strings.TrimSpace(firstNonEmpty(v.BVID, meta.RawID))
 	itemKey := firstNonEmpty(meta.ItemKey, library.CanonicalItemKey("bilibili", "video", bvid))
-	if meta.IsArchivedSnapshot() || meta.SkipAutoRecheck {
+	if meta.IsArchivedSnapshot() || library.IsAutoRecheckSkipped(meta) {
 		return queueEnqueued{itemKey: itemKey, probedNoTask: true}, nil
 	}
 	probeCtx := ctx
@@ -4214,6 +4258,9 @@ func (b *Backend) probeBilibiliCachedVideo(
 		fresh.UpgradeCheckedAt = nowStr
 		if fresh.RecheckedStandardVersion < library.BilibiliVideoStandardVersion {
 			fresh.RecheckedStandardVersion = library.BilibiliVideoStandardVersion
+		}
+		if library.IsAutoRecheckVersionReleased(fresh) && fresh.SkipAutoRecheckVersion < library.BilibiliVideoStandardVersion {
+			fresh.SkipAutoRecheckVersion = library.BilibiliVideoStandardVersion
 		}
 		_, _ = b.lib.SaveItemMetadataOnly(fresh.ItemDir, fresh)
 	}
@@ -4303,6 +4350,7 @@ func (b *Backend) probeBilibiliCachedVideo(
 				b.events.PublishSite(EventCacheConflictsChanged, saved.Site, saved.ItemKey)
 			}
 		}
+		b.advanceVersionReleasedSkipAutoRecheck(itemKey)
 		return queueEnqueued{itemKey: itemKey, probedNoTask: true}, nil
 	}
 
@@ -4427,6 +4475,9 @@ func (b *Backend) probeBilibiliCachedVideo(
 		freshMeta.UpgradeHint = ""
 		if !hasPendingSidecarDefrag && bilibiliVideoCanStampStandardMeta(freshMeta) && freshMeta.CacheStandardVersion < library.BilibiliVideoStandardVersion {
 			freshMeta.CacheStandardVersion = library.BilibiliVideoStandardVersion
+		}
+		if library.IsAutoRecheckVersionReleased(freshMeta) && freshMeta.SkipAutoRecheckVersion < library.BilibiliVideoStandardVersion {
+			freshMeta.SkipAutoRecheckVersion = library.BilibiliVideoStandardVersion
 		}
 		if freshMeta.ItemDir != "" {
 			_, _ = b.lib.SaveItemMetadataOnly(freshMeta.ItemDir, freshMeta)
@@ -4574,6 +4625,9 @@ func (b *Backend) probeBilibiliCachedVideo(
 	freshMeta.UpgradeHint = ""
 	if !hasPendingSidecarDefrag && bilibiliVideoCanStampStandardMeta(freshMeta) && freshMeta.CacheStandardVersion < library.BilibiliVideoStandardVersion {
 		freshMeta.CacheStandardVersion = library.BilibiliVideoStandardVersion
+	}
+	if library.IsAutoRecheckVersionReleased(freshMeta) && freshMeta.SkipAutoRecheckVersion < library.BilibiliVideoStandardVersion {
+		freshMeta.SkipAutoRecheckVersion = library.BilibiliVideoStandardVersion
 	}
 	if freshMeta.ItemDir != "" {
 		_, _ = b.lib.SaveItem(freshMeta.ItemDir, freshMeta)

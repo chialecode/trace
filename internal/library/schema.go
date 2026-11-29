@@ -157,11 +157,17 @@ type ItemMetadata struct {
 	// SkipAutoRecheck suppresses automatic full-cache sweeps, historical
 	// backfill scans, and background upgrade checks for this item while still
 	// allowing explicit manual recache/upgrade actions (item.json stays v1).
-	SkipAutoRecheck  bool   `json:"skipAutoRecheck,omitempty"`
-	DirectCached     bool   `json:"directCached,omitempty"`
-	UpgradeCheckedAt string `json:"upgradeCheckedAt,omitempty"`
-	UpgradeAvailable bool   `json:"upgradeAvailable,omitempty"`
-	UpgradeHint      string `json:"upgradeHint,omitempty"`
+	SkipAutoRecheck bool `json:"skipAutoRecheck,omitempty"`
+	// SkipAutoRecheckVersion records the SiteCacheStandardVersion active when
+	// SkipAutoRecheck was set (0 for legacy manifests). Automatic recheck stays
+	// paused while SkipAutoRecheck && SkipAutoRecheckVersion >= targetStd; when
+	// a site's standard version bumps above SkipAutoRecheckVersion, the item is
+	// automatically released for one standard-upgrade recheck (item.json stays v1).
+	SkipAutoRecheckVersion int    `json:"skipAutoRecheckVersion,omitempty"`
+	DirectCached           bool   `json:"directCached,omitempty"`
+	UpgradeCheckedAt       string `json:"upgradeCheckedAt,omitempty"`
+	UpgradeAvailable       bool   `json:"upgradeAvailable,omitempty"`
+	UpgradeHint            string `json:"upgradeHint,omitempty"`
 	// Via is set when the item is stored under another creator's folder
 	// than its author's (a forwarded post's content, or a collaboration video
 	// cached for a member who is not the uploader; DEC-056). Optional; older
@@ -654,23 +660,54 @@ type FeedEntry struct {
 	UpgradeHint      string `json:"upgradeHint,omitempty"`
 }
 
+// IsAutoRecheckSkippedForStandard reports whether automatic recheck / backfill
+// is actively paused for meta at targetStd. When targetStd > 0, pause applies
+// only while SkipAutoRecheck && SkipAutoRecheckVersion >= targetStd, so bumping
+// a site's standard version (or reading a legacy manifest with version 0)
+// automatically releases the item for one recheck.
+func IsAutoRecheckSkippedForStandard(meta ItemMetadata, targetStd int) bool {
+	if !meta.SkipAutoRecheck {
+		return false
+	}
+	if targetStd <= 0 {
+		return true
+	}
+	return meta.SkipAutoRecheckVersion >= targetStd
+}
+
+// IsAutoRecheckSkipped reports whether automatic recheck / backfill is actively
+// paused for meta under its current SiteCacheStandardVersion.
+func IsAutoRecheckSkipped(meta ItemMetadata) bool {
+	return IsAutoRecheckSkippedForStandard(meta, SiteCacheStandardVersion(meta.Site, meta.Kind))
+}
+
+// IsAutoRecheckVersionReleased reports whether meta was paused under an older
+// standard version (including legacy 0) and is now released for a one-time
+// standard-upgrade recheck under the active SiteCacheStandardVersion.
+func IsAutoRecheckVersionReleased(meta ItemMetadata) bool {
+	return meta.SkipAutoRecheck && !IsAutoRecheckSkipped(meta)
+}
+
 // FeedFilter specifies filtering criteria for querying the unified feed or local library.
 type FeedFilter struct {
 	Site string `json:"site,omitempty"` // "all"/"", "bilibili", "douyin", "weibo", "x"
 	Kind string `json:"kind"`           // "all", "video", "dynamic", "live", "image", "forward"
 	// ExcludeForward drops forwarded content from kind-specific lists (the
 	// media library's 图片/视频 tabs; "转发" lists it separately, DEC-056).
-	ExcludeForward bool        `json:"excludeForward,omitempty"`
-	Mid            int64       `json:"mid"` // 0 means all creators
-	AuthorUID      string      `json:"authorUid,omitempty"`
-	Authors        []int64     `json:"authors,omitempty"`
-	AuthorRefs     []AuthorRef `json:"authorRefs,omitempty"`
-	ItemKeys       []string    `json:"itemKeys,omitempty"`
-	CachedOnly     bool        `json:"cachedOnly"` // true = local library view
-	Keyword        string      `json:"keyword"`
-	Sort           string      `json:"sort,omitempty"` // "newest", "oldest"
-	Limit          int         `json:"limit"`
-	Offset         int         `json:"offset"`
+	ExcludeForward bool `json:"excludeForward,omitempty"`
+	// PausedAutoRecheckOnly restricts results to non-archived items whose
+	// automatic recheck is currently paused (IsAutoRecheckSkipped(meta)).
+	PausedAutoRecheckOnly bool        `json:"pausedAutoRecheckOnly,omitempty"`
+	Mid                   int64       `json:"mid"` // 0 means all creators
+	AuthorUID             string      `json:"authorUid,omitempty"`
+	Authors               []int64     `json:"authors,omitempty"`
+	AuthorRefs            []AuthorRef `json:"authorRefs,omitempty"`
+	ItemKeys              []string    `json:"itemKeys,omitempty"`
+	CachedOnly            bool        `json:"cachedOnly"` // true = local library view
+	Keyword               string      `json:"keyword"`
+	Sort                  string      `json:"sort,omitempty"` // "newest", "oldest"
+	Limit                 int         `json:"limit"`
+	Offset                int         `json:"offset"`
 }
 
 // NormalizeAuthorUID resolves canonical (site, author_uid) from site, uid, and legacy mid.
@@ -1015,6 +1052,12 @@ func sanitizeManifestConflictFields(meta *ItemMetadata) {
 	}
 	if meta.RecheckedStandardVersion < 0 {
 		meta.RecheckedStandardVersion = 0
+	}
+	if meta.SkipAutoRecheckVersion < 0 {
+		meta.SkipAutoRecheckVersion = 0
+	}
+	if !meta.SkipAutoRecheck {
+		meta.SkipAutoRecheckVersion = 0
 	}
 	if meta.RemotePartCount < 0 {
 		meta.RemotePartCount = 0
@@ -2488,7 +2531,7 @@ func stripFileExt(rel string) string {
 // already evaluated /oslarge/ for every static slot and are skipped even if some
 // images had no /oslarge/ variant or matched primary SHA-256.
 func WeiboNeedsNoWMBackfill(meta ItemMetadata, removeWatermark bool) bool {
-	if !removeWatermark || meta.SkipAutoRecheck || meta.CacheStandardVersion >= WeiboNoWMStandardVersion {
+	if !removeWatermark || IsAutoRecheckSkipped(meta) || meta.CacheStandardVersion >= WeiboNoWMStandardVersion {
 		return false
 	}
 	return len(WeiboStaticImageSlotsMissingNoWM(meta)) > 0
@@ -2501,7 +2544,7 @@ func WeiboNeedsEditHistoryBackfill(meta ItemMetadata) bool {
 	if !strings.EqualFold(strings.TrimSpace(meta.Site), "weibo") {
 		return false
 	}
-	if meta.IsArchivedSnapshot() || meta.SkipAutoRecheck || meta.Status != "complete" {
+	if meta.IsArchivedSnapshot() || IsAutoRecheckSkipped(meta) || meta.Status != "complete" {
 		return false
 	}
 	if meta.CacheStandardVersion >= WeiboCacheStandardVersion {

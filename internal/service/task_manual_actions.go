@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"path"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
+	"github.com/chialecode/trace/internal/site/bilibili"
 )
 
 func (b *Backend) currentUTCRFC3339() string {
@@ -185,6 +187,137 @@ func (b *Backend) consumeExplicitManualRecacheTask(taskID string) bool {
 	return ok
 }
 
+func (b *Backend) markSilentDismissTask(taskID string) {
+	taskID = strings.TrimSpace(taskID)
+	if b == nil || taskID == "" {
+		return
+	}
+	b.manualRecacheMu.Lock()
+	if b.silentDismissTasks == nil {
+		b.silentDismissTasks = make(map[string]bool)
+	}
+	b.silentDismissTasks[taskID] = true
+	b.manualRecacheMu.Unlock()
+}
+
+func (b *Backend) consumeSilentDismissTask(taskID string) bool {
+	taskID = strings.TrimSpace(taskID)
+	if b == nil || taskID == "" {
+		return false
+	}
+	b.manualRecacheMu.Lock()
+	defer b.manualRecacheMu.Unlock()
+	if b.silentDismissTasks == nil {
+		return false
+	}
+	ok := b.silentDismissTasks[taskID]
+	if ok {
+		delete(b.silentDismissTasks, taskID)
+	}
+	return ok
+}
+
+func isRemoteDegradedOrUnavailableTaskErrorKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "degraded", "conflict", site.ErrKindUnavailable, site.ErrKindForbidden, site.ErrKindBlocked:
+		return true
+	default:
+		return false
+	}
+}
+
+func isRemoteDegradedOrUnavailableError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, download.ErrRemoteDegradedRefused) || errors.Is(err, download.ErrConflictDetected) {
+		return true
+	}
+	if bilibili.IsKind(err, bilibili.ErrKindUnavailable) || bilibili.IsKind(err, bilibili.ErrKindForbidden) {
+		return true
+	}
+	switch site.KindOf(err) {
+	case site.ErrKindUnavailable, site.ErrKindForbidden, site.ErrKindBlocked:
+		return true
+	default:
+		return false
+	}
+}
+
+func allMissingCoveredByIgnored(missing, ignored []library.MissingRecord) bool {
+	if len(missing) == 0 || len(ignored) == 0 {
+		return false
+	}
+	ignoredItems := make(map[string]bool, len(ignored))
+	for _, rec := range ignored {
+		if k := strings.ToLower(strings.TrimSpace(rec.Item)); k != "" {
+			ignoredItems[k] = true
+		}
+	}
+	for _, rec := range missing {
+		k := strings.ToLower(strings.TrimSpace(rec.Item))
+		if k == "" || !ignoredItems[k] {
+			return false
+		}
+	}
+	return true
+}
+
+// advanceVersionReleasedSkipAutoRecheck silently advances SkipAutoRecheckVersion
+// to the active SiteCacheStandardVersion for a version-released item
+// (SkipAutoRecheck == true && SkipAutoRecheckVersion < targetStd) without
+// modifying IgnoredMissing, media files, or CacheStandardVersion. This ensures
+// a standard-upgrade recheck that finds no upgrade or hits remote unavailability,
+// conflict, or degradation re-freezes cleanly with zero infinite loop.
+func (b *Backend) advanceVersionReleasedSkipAutoRecheck(itemKey string) bool {
+	if b == nil || b.lib == nil || strings.TrimSpace(itemKey) == "" {
+		return false
+	}
+	fresh, ok, err := b.lib.GetItem(itemKey)
+	if err != nil || !ok || strings.TrimSpace(fresh.ItemDir) == "" {
+		return false
+	}
+	if !library.IsAutoRecheckVersionReleased(fresh) {
+		return false
+	}
+	targetStd := library.SiteCacheStandardVersion(fresh.Site, fresh.Kind)
+	if targetStd <= 0 || fresh.SkipAutoRecheckVersion >= targetStd {
+		return false
+	}
+	fresh.SkipAutoRecheck = true
+	fresh.SkipAutoRecheckVersion = targetStd
+	fresh.RecheckedAt = b.currentUTCRFC3339()
+	if _, sErr := b.lib.SaveItemMetadataOnly(fresh.ItemDir, fresh); sErr != nil {
+		b.logError("advanceVersionReleasedSkipAutoRecheck", sErr)
+		return false
+	}
+	return true
+}
+
+// clearVersionReleasedSkipAutoRecheck clears a version-released SkipAutoRecheck
+// pause and prunes recovered IgnoredMissing entries when an automatic standard-
+// upgrade backfill/recache succeeds without touching same-version pauses.
+func (b *Backend) clearVersionReleasedSkipAutoRecheck(itemKey string) bool {
+	if b == nil || b.lib == nil || strings.TrimSpace(itemKey) == "" {
+		return false
+	}
+	fresh, ok, err := b.lib.GetItem(itemKey)
+	if err != nil || !ok || strings.TrimSpace(fresh.ItemDir) == "" {
+		return false
+	}
+	if !library.IsAutoRecheckVersionReleased(fresh) {
+		return false
+	}
+	fresh.SkipAutoRecheck = false
+	fresh.SkipAutoRecheckVersion = 0
+	fresh.IgnoredMissing = pruneRecoveredIgnoredMissing(fresh)
+	if _, sErr := b.lib.SaveItemMetadataOnly(fresh.ItemDir, fresh); sErr != nil {
+		b.logError("clearVersionReleasedSkipAutoRecheck", sErr)
+		return false
+	}
+	return true
+}
+
 func cleanRelForMatch(rel string) string {
 	trimmed := strings.TrimSpace(strings.ReplaceAll(rel, "\\", "/"))
 	trimmed = strings.TrimPrefix(trimmed, "./")
@@ -269,8 +402,11 @@ func pruneRecoveredIgnoredMissing(meta library.ItemMetadata) []library.MissingRe
 }
 
 // reconcileManualTaskCompletion clears cache exclusions and resets
-// SkipAutoRecheck (while pruning recovered IgnoredMissing records) when an
-// explicitly manual cache/recache/retry task finishes successfully.
+// SkipAutoRecheck / SkipAutoRecheckVersion (while pruning recovered
+// IgnoredMissing records) when an explicitly manual task or a version-released
+// automatic standard-upgrade task succeeds, and silently re-freezes a
+// version-released item at targetStd when a background recheck fails with
+// degradation/unavailability/conflict (without clearing same-version pauses).
 func (b *Backend) reconcileManualTaskCompletion(t download.Task) {
 	if b == nil {
 		return
@@ -281,15 +417,36 @@ func (b *Backend) reconcileManualTaskCompletion(t download.Task) {
 		return
 	}
 	wasExplicitManual := b.consumeExplicitManualRecacheTask(t.TaskID)
-	if t.Status != "completed" {
-		return
-	}
-	if !isManualTaskSource(t.Source) && !wasExplicitManual {
-		return
-	}
-	canonKey := canonicalTaskItemKey(t)
-	b.clearCacheExclusion(t.ItemKey, canonKey)
+	isManual := isManualTaskSource(t.Source) || wasExplicitManual
 
+	if isManual {
+		if t.Status != "completed" {
+			return
+		}
+		canonKey := canonicalTaskItemKey(t)
+		b.clearCacheExclusion(t.ItemKey, canonKey)
+
+		if b.lib == nil {
+			return
+		}
+		fresh, ok, err := lookupLocalItemForTask(b.lib, t)
+		if err != nil || !ok || strings.TrimSpace(fresh.ItemDir) == "" {
+			return
+		}
+		if !fresh.SkipAutoRecheck && fresh.SkipAutoRecheckVersion == 0 && len(fresh.IgnoredMissing) == 0 {
+			return
+		}
+		fresh.SkipAutoRecheck = false
+		fresh.SkipAutoRecheckVersion = 0
+		fresh.IgnoredMissing = pruneRecoveredIgnoredMissing(fresh)
+		if _, err := b.lib.SaveItemMetadataOnly(fresh.ItemDir, fresh); err != nil {
+			b.logError("reconcileManualTaskCompletion", err)
+		}
+		return
+	}
+
+	// Non-manual (queue / auto) task outcome on a version-released item:
+	// never touch same-version paused items (IsAutoRecheckSkipped == true).
 	if b.lib == nil {
 		return
 	}
@@ -297,13 +454,49 @@ func (b *Backend) reconcileManualTaskCompletion(t download.Task) {
 	if err != nil || !ok || strings.TrimSpace(fresh.ItemDir) == "" {
 		return
 	}
-	if !fresh.SkipAutoRecheck && len(fresh.IgnoredMissing) == 0 {
+	if !library.IsAutoRecheckVersionReleased(fresh) {
 		return
 	}
-	fresh.SkipAutoRecheck = false
-	fresh.IgnoredMissing = pruneRecoveredIgnoredMissing(fresh)
-	if _, err := b.lib.SaveItemMetadataOnly(fresh.ItemDir, fresh); err != nil {
-		b.logError("reconcileManualTaskCompletion", err)
+	targetStd := library.SiteCacheStandardVersion(fresh.Site, fresh.Kind)
+	switch t.Status {
+	case "completed":
+		fresh.SkipAutoRecheck = false
+		fresh.SkipAutoRecheckVersion = 0
+		fresh.IgnoredMissing = pruneRecoveredIgnoredMissing(fresh)
+		if _, err := b.lib.SaveItemMetadataOnly(fresh.ItemDir, fresh); err != nil {
+			b.logError("reconcileManualTaskCompletion.versionReleasedComplete", err)
+		}
+	case "failed":
+		if isRemoteDegradedOrUnavailableTaskErrorKind(t.ErrorKind) && targetStd > 0 {
+			fresh.SkipAutoRecheck = true
+			fresh.SkipAutoRecheckVersion = targetStd
+			fresh.RecheckedAt = b.currentUTCRFC3339()
+			if _, err := b.lib.SaveItemMetadataOnly(fresh.ItemDir, fresh); err != nil {
+				b.logError("reconcileManualTaskCompletion.versionReleasedRefreeze", err)
+				return
+			}
+			b.markSilentDismissTask(t.TaskID)
+		}
+	case "partial":
+		if targetStd > 0 {
+			allAlreadyIgnored := len(fresh.Missing) > 0 && allMissingCoveredByIgnored(fresh.Missing, fresh.IgnoredMissing)
+			if allAlreadyIgnored {
+				fresh.IgnoredMissing = library.MergeMissingRecords(fresh.IgnoredMissing, fresh.Missing)
+				fresh.Missing = nil
+				fresh.Status = "complete"
+				fresh.IgnoredMissing = pruneRecoveredIgnoredMissing(fresh)
+			}
+			fresh.SkipAutoRecheck = true
+			fresh.SkipAutoRecheckVersion = targetStd
+			fresh.RecheckedAt = b.currentUTCRFC3339()
+			if _, err := b.lib.SaveItemMetadataOnly(fresh.ItemDir, fresh); err != nil {
+				b.logError("reconcileManualTaskCompletion.versionReleasedPartial", err)
+				return
+			}
+			if allAlreadyIgnored {
+				b.markSilentDismissTask(t.TaskID)
+			}
+		}
 	}
 }
 
@@ -331,6 +524,7 @@ func missingExpectedPageRecords(meta library.ItemMetadata) []library.MissingReco
 
 func applyKeepLocalToMeta(meta *library.ItemMetadata, nowRFC3339 string) {
 	meta.SkipAutoRecheck = true
+	meta.SkipAutoRecheckVersion = library.SiteCacheStandardVersion(meta.Site, meta.Kind)
 	meta.RecheckedAt = nowRFC3339
 	extraMissing := missingExpectedPageRecords(*meta)
 	if meta.Status == "partial" || len(meta.Missing) > 0 || len(extraMissing) > 0 {
@@ -568,9 +762,129 @@ func (b *Backend) IgnoreTaskAndExcludeAutoCache(taskID string) error {
 	if err := b.subs.AddCacheExclusion(itemKey, task.Site, reason); err != nil {
 		return err
 	}
+	var savedLocal *library.ItemMetadata
+	if b.lib != nil {
+		meta, found, lErr := lookupLocalItemForTask(b.lib, task)
+		if lErr != nil {
+			return lErr
+		}
+		if found && strings.TrimSpace(meta.ItemDir) != "" {
+			applyKeepLocalToMeta(&meta, b.currentUTCRFC3339())
+			saved, sErr := b.lib.SaveItemMetadataOnly(meta.ItemDir, meta)
+			if sErr != nil {
+				return sErr
+			}
+			savedLocal = &saved
+		}
+	}
 	if err := b.dl.Remove(cleanID); err != nil {
 		return err
 	}
+	if savedLocal != nil {
+		b.events.PublishSite(EventLibraryChanged, savedLocal.Site, savedLocal.ItemKey)
+	}
 	b.events.PublishSite(EventTaskUpdated, task.Site, "excluded:"+cleanID)
 	return nil
+}
+
+// ResumeItemAutoRecheck clears SkipAutoRecheck and SkipAutoRecheckVersion on a
+// cached library item (plus any matching cache_exclusions entry), saves via
+// SaveItemMetadataOnly, and emits EventLibraryChanged.
+func (b *Backend) ResumeItemAutoRecheck(itemKey string) (library.ItemMetadata, error) {
+	if err := b.requireAnyLogin(); err != nil {
+		return library.ItemMetadata{}, err
+	}
+	if b.lib == nil {
+		return library.ItemMetadata{}, &site.Error{Kind: site.ErrKindUnavailable, Message: "媒体库服务尚未初始化"}
+	}
+	cleanKey := strings.TrimSpace(itemKey)
+	if cleanKey == "" {
+		return library.ItemMetadata{}, &site.Error{Kind: site.ErrKindBadRequest, Message: "条目键不能为空"}
+	}
+	meta, ok, err := b.lib.GetItem(cleanKey)
+	if err != nil {
+		return library.ItemMetadata{}, err
+	}
+	if !ok || strings.TrimSpace(meta.ItemDir) == "" {
+		return library.ItemMetadata{}, &site.Error{Kind: site.ErrKindUnavailable, Message: "未找到该已缓存条目"}
+	}
+	b.clearCacheExclusion(meta.ItemKey, cleanKey)
+	if !meta.SkipAutoRecheck && meta.SkipAutoRecheckVersion == 0 {
+		return meta, nil
+	}
+	meta.SkipAutoRecheck = false
+	meta.SkipAutoRecheckVersion = 0
+	saved, err := b.lib.SaveItemMetadataOnly(meta.ItemDir, meta)
+	if err != nil {
+		return library.ItemMetadata{}, err
+	}
+	b.events.PublishSite(EventLibraryChanged, saved.Site, "resume_auto_recheck:"+saved.ItemKey)
+	return saved, nil
+}
+
+// ResumeAllAutoRecheck clears SkipAutoRecheck and SkipAutoRecheckVersion on
+// every non-archived cached item where library.IsAutoRecheckSkipped(meta) is
+// true across all 4 sites, emits at most one coalesced EventLibraryChanged,
+// and returns the count of resumed items.
+func (b *Backend) ResumeAllAutoRecheck() (int, error) {
+	if err := b.requireAnyLogin(); err != nil {
+		return 0, err
+	}
+	if b.lib == nil {
+		return 0, &site.Error{Kind: site.ErrKindUnavailable, Message: "媒体库服务尚未初始化"}
+	}
+	resumed := 0
+	var firstErr error
+	var singleSite string
+	multiSite := false
+
+	for _, sid := range site.All() {
+		items, err := b.lib.ListItemsMetaOnlyBySite(string(sid))
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		for _, meta := range items {
+			if meta.IsArchivedSnapshot() || !library.IsAutoRecheckSkipped(meta) {
+				continue
+			}
+			fresh, ok, gErr := b.lib.GetItem(meta.ItemKey)
+			if gErr != nil {
+				if firstErr == nil {
+					firstErr = gErr
+				}
+				continue
+			}
+			if !ok || strings.TrimSpace(fresh.ItemDir) == "" || fresh.IsArchivedSnapshot() || !library.IsAutoRecheckSkipped(fresh) {
+				continue
+			}
+			fresh.SkipAutoRecheck = false
+			fresh.SkipAutoRecheckVersion = 0
+			saved, sErr := b.lib.SaveItemMetadataOnly(fresh.ItemDir, fresh)
+			if sErr != nil {
+				if firstErr == nil {
+					firstErr = sErr
+				}
+				continue
+			}
+			b.clearCacheExclusion(saved.ItemKey)
+			resumed++
+			s := firstNonEmpty(saved.Site, string(sid))
+			if singleSite == "" {
+				singleSite = s
+			} else if singleSite != s {
+				multiSite = true
+			}
+		}
+	}
+	if resumed > 0 {
+		evSite := singleSite
+		if multiSite {
+			evSite = ""
+		}
+		b.events.PublishSite(EventLibraryChanged, evSite, fmt.Sprintf("resume_auto_recheck_batch:%d", resumed))
+	}
+	return resumed, firstErr
 }

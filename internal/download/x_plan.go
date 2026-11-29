@@ -664,6 +664,7 @@ func (m *Manager) executeXSingleVideoTask(
 		Thread:       threadParts,
 		Links:        buildWeiboItemLinks(plan.Links, previous.Links),
 	}
+	preserveUserRecheckDecisions(&meta, previous, exists, mode)
 
 	finalSaved := false
 	defer func() {
@@ -1599,6 +1600,7 @@ func (m *Manager) executeXPostTask(
 		Links:        buildWeiboItemLinks(plan.Links, previous.Links),
 	}
 	stampCacheStandardAndAssets(&meta, plan.EditTs, plan.EditCount, buildPlanAssetIDs(plan))
+	preserveUserRecheckDecisions(&meta, previous, exists, mode)
 
 	if hasProtectedLocal {
 		saved, swapErr := m.commitStagedItemSwap(itemDir, previous, true, meta, workDir, mode)

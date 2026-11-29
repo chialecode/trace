@@ -702,6 +702,7 @@ func (m *Manager) executeWeiboSingleVideoTask(
 		Links:        buildWeiboItemLinks(plan.Links, previous.Links),
 		EditHistory:  library.SanitizeItemEditHistory(previous.EditHistory),
 	}
+	preserveUserRecheckDecisions(&meta, previous, exists, mode)
 
 	finalSaved := false
 	defer func() {
@@ -1827,6 +1828,7 @@ func (m *Manager) executeWeiboPostTask(
 	if meta.Status == "complete" && len(meta.Missing) == 0 && weiboQualifiesForStandardV4(plan, anyNoWMDeferred) {
 		meta.CacheStandardVersion = library.WeiboCacheStandardVersion
 	}
+	preserveUserRecheckDecisions(&meta, previous, exists, mode)
 
 	if hasProtectedLocal {
 		saved, sErr := m.commitStagedItemSwap(itemDir, previous, true, meta, workDir, mode)

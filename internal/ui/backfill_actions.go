@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/service"
 )
 
@@ -167,4 +168,91 @@ func formatBackfillSummaryDetail(sum service.BackfillSummaryDTO) string {
 		return headline
 	}
 	return fmt.Sprintf("%s（%s）", headline, detail)
+}
+
+func (a *App) refreshBackfillSummaryAfterRecheckMutation() {
+	a.markBackfillSummaryDirty()
+	if !a.hasDispatcher() {
+		a.refreshBackfillSummary()
+		return
+	}
+	a.backfillSummaryRequestedGen = a.backfillSummaryDirtyGen
+	a.scheduleAsyncRefresh(bgRefreshSpec{
+		wantBackfill:     true,
+		backfillDirtyGen: a.backfillSummaryDirtyGen,
+	})
+}
+
+func (a *App) resumeItemAutoRecheck(itemKey string) {
+	if a.backend == nil {
+		return
+	}
+	itemKey = strings.TrimSpace(itemKey)
+	if itemKey == "" {
+		return
+	}
+	backend := a.backend
+	requestGuarded(a, "resume-recheck:"+itemKey, nil, func(context.Context) (library.ItemMetadata, error) {
+		return backend.ResumeItemAutoRecheck(itemKey)
+	}, func(updated library.ItemMetadata) {
+		if a.CurrentLibraryDetail != nil && a.CurrentLibraryDetail.ItemKey == updated.ItemKey {
+			cp := updated
+			a.CurrentLibraryDetail = &cp
+		}
+		a.libraryRev++
+		a.cacheStateRev++
+		a.postCards = nil
+		a.compactLibCacheRev = -1
+		if a.CurrentRoute == RouteLibrary {
+			a.libraryItemsDirty = false
+			a.reloadLibraryItemsInPlace()
+		} else {
+			for i := range a.LibraryItems {
+				if a.LibraryItems[i].ItemKey == updated.ItemKey {
+					a.LibraryItems[i] = updated
+					break
+				}
+			}
+			a.libraryItemsDirty = true
+		}
+		a.refreshBackfillSummaryAfterRecheckMutation()
+		a.notifyInfo("已恢复该条目的自动补全")
+	}, func(err error) {
+		a.showError(err)
+	})
+}
+
+func (a *App) resumeAllAutoRecheck() {
+	if a.backend == nil {
+		return
+	}
+	backend := a.backend
+	requestGuarded(a, "resume-all-recheck", nil, func(context.Context) (int, error) {
+		return backend.ResumeAllAutoRecheck()
+	}, func(resumed int) {
+		if a.CurrentLibraryDetail != nil && library.IsAutoRecheckSkipped(*a.CurrentLibraryDetail) {
+			if fresh, ok, err := a.backend.GetLibraryItem(a.CurrentLibraryDetail.ItemKey); err == nil && ok {
+				cp := fresh
+				a.CurrentLibraryDetail = &cp
+			}
+		}
+		a.libraryRev++
+		a.cacheStateRev++
+		a.postCards = nil
+		a.compactLibCacheRev = -1
+		if a.CurrentRoute == RouteLibrary {
+			a.libraryItemsDirty = false
+			a.reloadLibraryItems()
+		} else {
+			a.libraryItemsDirty = true
+		}
+		a.refreshBackfillSummaryAfterRecheckMutation()
+		if resumed > 0 {
+			a.notifyInfo(fmt.Sprintf("已恢复 %d 条内容的自动补全", resumed))
+		} else {
+			a.notifyInfo("当前没有已暂停自动补全的条目")
+		}
+	}, func(err error) {
+		a.showError(err)
+	})
 }

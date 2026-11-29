@@ -242,10 +242,76 @@ func (a *App) renderTasksQueueView(c *ui.Context) {
 				renderErrorBanner(c, "", a.TaskActionError, nil)
 			}
 			_, hasActiveBackfill := a.activeBackfillQueue()
+			resumingAll := a.isPending("resume-all-recheck")
 			if !hasActiveBackfill && a.BackfillSummary.TotalItems > 0 {
 				startingBackfill := a.isPending("start-backfill")
-				ui.Row(c).
+				ui.Column(c).
 					Label("历史缓存补全提示条").
+					FillWidth().
+					Padding(10, 14).
+					Radius(12).
+					Background(ColorBgSecondary).
+					Border(1, ColorBorder).
+					Gap(8).
+					ClipX().
+					Children(func() {
+						ui.Row(c).
+							FillWidth().
+							AlignItems(ui.Center).
+							Justify(ui.SpaceBetween).
+							Gap(10).
+							Wrap().
+							ClipX().
+							Children(func() {
+								ui.Column(c).Grow(1).Shrink(1).Gap(2).ClipX().Children(func() {
+									ui.Text(c, formatBackfillSummaryHeadline(a.BackfillSummary)).
+										FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+									if detail := formatBackfillSummaryBreakdown(a.BackfillSummary); detail != "" {
+										ui.Text(c, detail).
+											FontSize(12).TextColor(ColorTextMuted).MaxLines(2)
+									}
+								})
+								btnText := "一键补全"
+								if startingBackfill {
+									btnText = "正在启动…"
+								}
+								if AccentPillButton(c, btnText, "一键补全历史缓存").Disabled(startingBackfill).Clicked() && !startingBackfill {
+									a.startBackfill()
+								}
+							})
+						if a.BackfillSummary.PausedAutoRecheckItems > 0 {
+							ui.Row(c).
+								Label("已暂停自动补全提示行").
+								FillWidth().
+								Padding(8, 0, 0, 0).
+								BorderWidth(1, 0, 0, 0).
+								BorderColor(ColorBorder).
+								AlignItems(ui.Center).
+								Justify(ui.SpaceBetween).
+								Gap(8).
+								Wrap().
+								ClipX().
+								Children(func() {
+									ui.Text(c, fmt.Sprintf("另有 %d 条已暂停自动补全（当前标准下跳过，标准升级时自动复查一次）", a.BackfillSummary.PausedAutoRecheckItems)).
+										FontSize(12).TextColor(ColorTextMuted).MaxLines(2).Grow(1).Shrink(1)
+									ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Shrink(0).Children(func() {
+										if OutlinePillButton(c, "查看", "查看已暂停自动补全条目").Clicked() {
+											a.OpenLibraryPausedAutoRecheck()
+										}
+										resumeText := "全部恢复"
+										if resumingAll {
+											resumeText = "正在恢复…"
+										}
+										if OutlinePillButton(c, resumeText, "全部恢复自动补全").Disabled(resumingAll).Clicked() && !resumingAll {
+											a.resumeAllAutoRecheck()
+										}
+									})
+								})
+						}
+					})
+			} else if a.BackfillSummary.PausedAutoRecheckItems > 0 {
+				ui.Row(c).
+					Label("已暂停自动补全提示条").
 					FillWidth().
 					Padding(10, 14).
 					Radius(12).
@@ -254,23 +320,27 @@ func (a *App) renderTasksQueueView(c *ui.Context) {
 					AlignItems(ui.Center).
 					Justify(ui.SpaceBetween).
 					Gap(10).
+					Wrap().
 					ClipX().
 					Children(func() {
-						ui.Column(c).Grow(1).Gap(2).ClipX().Children(func() {
-							ui.Text(c, formatBackfillSummaryHeadline(a.BackfillSummary)).
+						ui.Column(c).Grow(1).Shrink(1).Gap(2).ClipX().Children(func() {
+							ui.Text(c, fmt.Sprintf("已暂停自动补全 %d 条", a.BackfillSummary.PausedAutoRecheckItems)).
 								FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-							if detail := formatBackfillSummaryBreakdown(a.BackfillSummary); detail != "" {
-								ui.Text(c, detail).
-									FontSize(12).TextColor(ColorTextMuted).SingleLine()
+							ui.Text(c, "当前缓存标准下已暂停自动复查；新标准发布后会自动复查一次，也可在此查看或恢复。").
+								FontSize(12).TextColor(ColorTextMuted).MaxLines(2)
+						})
+						ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Shrink(0).Children(func() {
+							if OutlinePillButton(c, "查看", "查看已暂停自动补全条目").Clicked() {
+								a.OpenLibraryPausedAutoRecheck()
+							}
+							resumeText := "全部恢复"
+							if resumingAll {
+								resumeText = "正在恢复…"
+							}
+							if OutlinePillButton(c, resumeText, "全部恢复自动补全").Disabled(resumingAll).Clicked() && !resumingAll {
+								a.resumeAllAutoRecheck()
 							}
 						})
-						btnText := "一键补全"
-						if startingBackfill {
-							btnText = "正在启动…"
-						}
-						if AccentPillButton(c, btnText, "一键补全历史缓存").Disabled(startingBackfill).Clicked() && !startingBackfill {
-							a.startBackfill()
-						}
 					})
 			}
 			if len(a.CacheQueue) == 0 {

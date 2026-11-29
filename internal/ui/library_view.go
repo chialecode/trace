@@ -12,10 +12,11 @@ import (
 )
 
 type libraryTile struct {
-	item  library.ItemMetadata
-	file  library.MediaFile
-	index int
-	video bool
+	item     library.ItemMetadata
+	file     library.MediaFile
+	index    int
+	video    bool
+	textOnly bool
 }
 
 func (a *App) libraryTilesFingerprint() uint64 {
@@ -25,6 +26,12 @@ func (a *App) libraryTilesFingerprint() uint64 {
 		fnvWriteStr(h, it.ItemKey)
 		fnvWriteStr(h, it.Title)
 		fnvWriteStr(h, it.Author.Name)
+		if it.SkipAutoRecheck {
+			fnvWriteInt64(h, 1)
+		} else {
+			fnvWriteInt64(h, 0)
+		}
+		fnvWriteInt64(h, int64(it.SkipAutoRecheckVersion))
 		fnvWriteInt64(h, int64(len(it.Media)))
 		for j := range it.Media {
 			m := &it.Media[j]
@@ -38,10 +45,11 @@ func (a *App) libraryTilesFingerprint() uint64 {
 
 func (a *App) libraryTiles() []libraryTile {
 	sig := libraryTilesSig{
-		rev:  a.cacheStateRev,
-		n:    len(a.LibraryItems),
-		kind: a.LibraryKindFilter,
-		hash: a.libraryTilesFingerprint(),
+		rev:        a.cacheStateRev,
+		n:          len(a.LibraryItems),
+		kind:       a.LibraryKindFilter,
+		pausedOnly: a.LibraryPausedRecheckOnly,
+		hash:       a.libraryTilesFingerprint(),
 	}
 	st := a.fs()
 	if st.libTiles != nil && st.libTilesSig == sig {
@@ -49,6 +57,9 @@ func (a *App) libraryTiles() []libraryTile {
 	}
 	tiles := make([]libraryTile, 0, len(a.LibraryItems))
 	for _, item := range a.LibraryItems {
+		if a.LibraryPausedRecheckOnly && !library.IsAutoRecheckSkipped(item) {
+			continue
+		}
 		index := 0
 		for _, media := range item.Media {
 			if media.Role == "image" && a.LibraryKindFilter != "video" && a.LibraryKindFilter != "live" {
@@ -59,6 +70,11 @@ func (a *App) libraryTiles() []libraryTile {
 				tiles = append(tiles, libraryTile{item: item, file: media, index: index, video: true})
 				index++
 			}
+		}
+		// Keep paused items without local image/video tiles (e.g., text-only posts or
+		// zero-media items accepted via AcceptPartialTask) visible and resumable.
+		if index == 0 && a.LibraryPausedRecheckOnly {
+			tiles = append(tiles, libraryTile{item: item, textOnly: true})
 		}
 	}
 	st.libTilesSig = sig
@@ -253,6 +269,36 @@ func (a *App) renderLibraryRoute(c *ui.Context) {
 				a.selectLibraryFilter()
 			})
 		})
+		ui.Row(c).FillWidth().Padding(6, 16, 0, 16).Gap(6).AlignItems(ui.Center).Wrap().ClipX().Children(func() {
+			pausedBtn := ui.ButtonBase(c).
+				Label("筛选：已暂停自动补全").
+				Padding(4, 10).
+				Radius(999).
+				AlignItems(ui.Center).
+				Center().
+				Shrink(0)
+			if a.LibraryPausedRecheckOnly {
+				pausedBtn.Background(ColorAccentBg).Border(1, ColorAccent)
+			} else {
+				pausedBtn.Background(ColorBgSecondary).Border(1, ColorBorder)
+				if pausedBtn.Hovered() {
+					pausedBtn.Background(ColorHover)
+				}
+			}
+			pausedBtn.Children(func() {
+				col := ColorTextMuted
+				weight := 500
+				if a.LibraryPausedRecheckOnly {
+					col = ColorAccent
+					weight = 600
+				}
+				ui.Text(c, "已暂停自动补全").FontSize(12).FontWeight(weight).TextColor(col).SingleLine()
+			})
+			if pausedBtn.Clicked() {
+				a.LibraryPausedRecheckOnly = !a.LibraryPausedRecheckOnly
+				a.selectLibraryFilter()
+			}
+		})
 	}
 	stats := a.libraryStatistics
 	ui.Column(c).FillWidth().Padding(10, 16).Gap(8).Shrink(0).BorderWidth(0, 0, 1, 0).BorderColor(ColorBorder).Children(func() {
@@ -358,6 +404,42 @@ func (a *App) renderLibraryRoute(c *ui.Context) {
 		}
 	})
 	tiles := a.libraryTiles()
+	if a.LibraryPausedRecheckOnly {
+		resumingAll := a.isPending("resume-all-recheck")
+		pausedCount := len(a.libraryVisibleItemKeys(tiles))
+		ui.Row(c).
+			Label("媒体库已暂停自动补全筛选栏").
+			FillWidth().
+			Padding(8, 16).
+			Gap(8).
+			Wrap().
+			Shrink(0).
+			AlignItems(ui.Center).
+			Justify(ui.SpaceBetween).
+			Background(ColorBgPanel).
+			BorderWidth(0, 0, 1, 0).
+			BorderColor(ColorBorder).
+			ClipX().
+			Children(func() {
+				ui.Text(c, fmt.Sprintf("正在查看已暂停自动补全的内容（当前加载 %d 项）", pausedCount)).
+					FontSize(12).FontWeight(500).TextColor(ColorTextMuted).MaxLines(2).Grow(1).Shrink(1)
+				ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Shrink(0).Children(func() {
+					if pausedCount > 0 {
+						btnText := "全部恢复"
+						if resumingAll {
+							btnText = "正在恢复…"
+						}
+						if OutlinePillButton(c, btnText, "媒体库全部恢复自动补全").Disabled(resumingAll).Clicked() && !resumingAll {
+							a.resumeAllAutoRecheck()
+						}
+					}
+					if OutlinePillButton(c, "退出筛选", "退出已暂停自动补全筛选").Clicked() {
+						a.LibraryPausedRecheckOnly = false
+						a.selectLibraryFilter()
+					}
+				})
+			})
+	}
 	if a.LibrarySelectMode {
 		a.renderLibraryBatchBar(c, tiles)
 	}
@@ -372,8 +454,13 @@ func (a *App) renderLibraryRoute(c *ui.Context) {
 	}
 	if len(tiles) == 0 {
 		ui.Column(c).FillWidth().Grow(1).Padding(40, 16).Gap(10).Center().Children(func() {
-			ui.Text(c, "还没有符合筛选的媒体").FontSize(16).FontWeight(600).TextColor(ColorTextMain)
-			ui.Text(c, "缓存图片、视频或直播录像后，它们会出现在这里。").FontSize(13).TextColor(ColorTextMuted)
+			if a.LibraryPausedRecheckOnly {
+				ui.Text(c, "当前没有已暂停自动补全的内容").FontSize(16).FontWeight(600).TextColor(ColorTextMain)
+				ui.Text(c, "所有已缓存条目均已启用自动补全，或正在等待新版缓存标准自动复查。").FontSize(13).TextColor(ColorTextMuted).MaxLines(2)
+			} else {
+				ui.Text(c, "还没有符合筛选的媒体").FontSize(16).FontWeight(600).TextColor(ColorTextMain)
+				ui.Text(c, "缓存图片、视频或直播录像后，它们会出现在这里。").FontSize(13).TextColor(ColorTextMuted)
+			}
 			if a.LibraryHasMore && OutlinePillButton(c, "继续加载", "媒体库继续加载").Clicked() {
 				a.loadLibraryPage(false)
 			}
@@ -418,7 +505,7 @@ func (a *App) renderLibraryRoute(c *ui.Context) {
 }
 
 func libraryTileCoverRel(tile libraryTile) string {
-	if !tile.video {
+	if !tile.video && !tile.textOnly {
 		return tile.file.Path
 	}
 	for _, media := range tile.item.Media {
@@ -439,6 +526,7 @@ func (a *App) renderLibraryTile(c *ui.Context, tile libraryTile, thumbSize float
 	}
 	menuOpen := a.ExpandedItemKey == tileKey || (tile.index == 0 && a.ExpandedItemKey == item.ItemKey)
 	selected := a.LibrarySelectMode && a.LibrarySelectedKeys[item.ItemKey]
+	displayTitle := firstNonEmptyStrUI(item.Title, item.Text, item.Desc, itemKindLabel(item.Kind))
 
 	ui.Column(c).Grow(1).Basis(0).Gap(8).ClipX().Children(func() {
 		label := "媒体缩略图 " + tileKey
@@ -446,7 +534,7 @@ func (a *App) renderLibraryTile(c *ui.Context, tile libraryTile, thumbSize float
 		button := ui.ButtonBase(c).Label(label).Tooltip(tipLine).FillWidth().Height(thumbSize).Radius(14).Clip()
 		button.Children(func() {
 			// Everything in the library is cached: no status dot (DEC-039).
-			a.renderMediaThumb(c, item.ItemKey, rel, item.Title, FormatDuration(tile.file.Duration), "", tile.video, 0, thumbSize)
+			a.renderMediaThumb(c, item.ItemKey, rel, displayTitle, FormatDuration(tile.file.Duration), "", tile.video, 0, thumbSize)
 			if a.LibrarySelectMode {
 				if selected {
 					ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Radius(12).
@@ -495,7 +583,7 @@ func (a *App) renderLibraryTile(c *ui.Context, tile libraryTile, thumbSize float
 					if selected {
 						titleCol = ColorAccent
 					}
-					ui.Text(c, item.Title).FontSize(14).LineHeight(LineHeightHeading).FontWeight(600).MaxLines(2).TextColor(titleCol)
+					ui.Text(c, displayTitle).FontSize(14).LineHeight(LineHeightHeading).FontWeight(600).MaxLines(2).TextColor(titleCol)
 				})
 				if title.Clicked() {
 					if a.LibrarySelectMode {
@@ -514,6 +602,11 @@ func (a *App) renderLibraryTile(c *ui.Context, tile libraryTile, thumbSize float
 				MoreMenuButton(c, "媒体更多："+tileKey, 28, &open, func(m *ui.Menu) {
 					if m.Item("详情").Chosen() {
 						a.OpenLibraryItemDetail(item)
+					}
+					if library.IsAutoRecheckSkipped(item) {
+						if m.Item("恢复自动补全").Chosen() {
+							a.resumeItemAutoRecheck(item.ItemKey)
+						}
 					}
 					if m.Item("在资源管理器中显示").Chosen() {
 						a.showError(a.backend.OpenItemFolder(item.ItemKey))
@@ -629,6 +722,10 @@ func deleteConfirmTitle(item library.ItemMetadata) string {
 }
 
 func (a *App) openLibraryTile(tile libraryTile) {
+	if tile.textOnly {
+		a.OpenLibraryItemDetail(tile.item)
+		return
+	}
 	if len(tile.item.NotePages) > 0 {
 		pages := buildDouyinNoteRenderPages(nil, &tile.item)
 		selected := 0
@@ -876,28 +973,45 @@ func (a *App) renderLibraryItemMoreMenu(c *ui.Context, item library.ItemMetadata
 
 // renderOfflineCacheDecisionStrip renders a quiet, muted info strip on offline
 // /library/item pages when the user has accepted partial missing items or
-// pinned local-cache retention (SkipAutoRecheck). Never rendered on Home feed.
+// actively paused automatic recheck for the current cache standard. Never
+// rendered on Home feed.
 func (a *App) renderOfflineCacheDecisionStrip(c *ui.Context, item library.ItemMetadata) {
 	if a.CurrentRoute != RouteLibraryItem {
 		return
 	}
-	if len(item.IgnoredMissing) == 0 && !item.SkipAutoRecheck {
+	isPaused := library.IsAutoRecheckSkipped(item)
+	isVersionReleased := library.IsAutoRecheckVersionReleased(item)
+	hasIgnored := len(item.IgnoredMissing) > 0
+	if !hasIgnored && !isPaused {
 		return
 	}
 
 	var headline string
 	switch {
-	case len(item.IgnoredMissing) > 0 && item.SkipAutoRecheck:
+	case hasIgnored && isPaused:
 		headline = fmt.Sprintf("已忽略 %d 项失效/受限附件 · 已暂停自动补全", len(item.IgnoredMissing))
-	case len(item.IgnoredMissing) > 0:
-		headline = fmt.Sprintf("已忽略 %d 项失效/受限附件", len(item.IgnoredMissing))
-	default:
+	case isPaused:
 		headline = "已保留本地缓存 · 已暂停自动补全"
+	case hasIgnored && isVersionReleased:
+		headline = fmt.Sprintf("已忽略 %d 项失效/受限附件 · 等待新标准复查", len(item.IgnoredMissing))
+	default:
+		headline = fmt.Sprintf("已忽略 %d 项失效/受限附件", len(item.IgnoredMissing))
+	}
+
+	var subtitle string
+	switch {
+	case isPaused:
+		subtitle = "当前缓存标准下将跳过自动补全；若后续缓存标准升级会自动复查一次，也可随时在此恢复自动补全。"
+	case isVersionReleased:
+		subtitle = "缓存标准已更新，此条目会在下次自动检查或历史缓存补全时自动复查一次；仍不可用的附件不会被重复报错。"
+	default:
+		subtitle = "已忽略的失效/受限附件不会再次触发异常；在解析页手动执行「重新缓存」或「强制重新下载」可重新尝试获取。"
 	}
 
 	st := a.fs()
 	itemKey := firstNonEmptyStrUI(item.ItemKey, item.RawID, item.ID)
 	expanded := st.ignoredMissingExpanded != nil && st.ignoredMissingExpanded[itemKey]
+	resuming := a.isPending("resume-recheck:" + itemKey)
 
 	ui.Column(c).
 		Label("离线缓存忽略与自动补全提示").
@@ -924,20 +1038,33 @@ func (a *App) renderOfflineCacheDecisionStrip(c *ui.Context, item library.ItemMe
 						MaxLines(2).
 						Grow(1).
 						Shrink(1)
-					if len(item.IgnoredMissing) > 0 {
-						toggleText := fmt.Sprintf("查看明细（%d）", len(item.IgnoredMissing))
-						if expanded {
-							toggleText = "收起明细"
-						}
-						if OutlinePillButton(c, toggleText, "展开已忽略缺失明细："+itemKey).Clicked() {
-							if st.ignoredMissingExpanded == nil {
-								st.ignoredMissingExpanded = make(map[string]bool)
+					if isPaused || hasIgnored {
+						ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Shrink(0).Children(func() {
+							if isPaused {
+								btnText := "恢复自动补全"
+								if resuming {
+									btnText = "正在恢复…"
+								}
+								if OutlinePillButton(c, btnText, "恢复自动补全："+itemKey).Disabled(resuming).Clicked() && !resuming {
+									a.resumeItemAutoRecheck(itemKey)
+								}
 							}
-							st.ignoredMissingExpanded[itemKey] = !expanded
-						}
+							if hasIgnored {
+								toggleText := fmt.Sprintf("查看明细（%d）", len(item.IgnoredMissing))
+								if expanded {
+									toggleText = "收起明细"
+								}
+								if OutlinePillButton(c, toggleText, "展开已忽略缺失明细："+itemKey).Clicked() {
+									if st.ignoredMissingExpanded == nil {
+										st.ignoredMissingExpanded = make(map[string]bool)
+									}
+									st.ignoredMissingExpanded[itemKey] = !expanded
+								}
+							}
+						})
 					}
 				})
-			ui.Text(c, "后续自动定时与全部缓存将跳过此条目；在解析页手动执行「重新缓存」或「强制重新下载」可重新启用。").
+			ui.Text(c, subtitle).
 				FontSize(12).
 				LineHeight(LineHeightCompact).
 				TextColor(ColorTextMuted).
