@@ -365,8 +365,14 @@ func TestStatisticsAuthorItemCountAndBytesWithViaAnd5000Items(t *testing.T) {
 			t.Fatalf("author %s = (%d, %d), want (%d, %d)", k, au.ItemCount, au.TotalBytes, wantAuthorCounts[k], wantAuthorBytes[k])
 		}
 	}
-	if elapsed > 2*time.Second {
-		t.Fatalf("Statistics() on 5,000 items too slow: %v", elapsed)
+	budget := 2 * time.Second
+	if raceDetectorEnabled {
+		// Go's race detector adds 5-10x overhead to pure-Go SQLite queries;
+		// the strict 2 s budget is enforced by the non-race quality gate run.
+		budget = 10 * time.Second
+	}
+	if elapsed > budget {
+		t.Fatalf("Statistics() on 5,000 items too slow: %v (budget %v)", elapsed, budget)
 	}
 }
 

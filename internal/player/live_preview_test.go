@@ -239,8 +239,8 @@ func TestOpenLivePreviewGrowingHLSAndFLVFMP4AndDanmakuSuppressed(t *testing.T) {
 			}
 
 			sink := NewNullAudioSink()
-			now := time.Now()
-			sink.NowFunc = func() time.Time { return now }
+			clock := newSyncTestClock(time.Now())
+			sink.NowFunc = clock.Now
 
 			ctrl := NewController(Options{
 				AudioSink:      sink,
@@ -277,7 +277,7 @@ func TestOpenLivePreviewGrowingHLSAndFLVFMP4AndDanmakuSuppressed(t *testing.T) {
 			// Start playback and advance into chunk 0.
 			ctrl.Play()
 			for step := 0; step < 6; step++ {
-				now = now.Add(100 * time.Millisecond)
+				clock.Advance(100 * time.Millisecond)
 				ctrl.Advance(0)
 				time.Sleep(15 * time.Millisecond)
 			}
@@ -303,7 +303,7 @@ func TestOpenLivePreviewGrowingHLSAndFLVFMP4AndDanmakuSuppressed(t *testing.T) {
 
 			// Advance playback past 2.6s (well beyond chunk 0's 1.0s boundary!).
 			for step := 0; step < 22; step++ {
-				now = now.Add(100 * time.Millisecond)
+				clock.Advance(100 * time.Millisecond)
 				ctrl.Advance(0)
 				time.Sleep(15 * time.Millisecond)
 			}
@@ -332,7 +332,7 @@ func TestOpenLivePreviewGrowingHLSAndFLVFMP4AndDanmakuSuppressed(t *testing.T) {
 			for time.Now().Before(deadline) && !ld.LiveEnded() {
 				time.Sleep(15 * time.Millisecond)
 			}
-			now = now.Add(3 * time.Second)
+			clock.Advance(3 * time.Second)
 			ctrl.Advance(0)
 			snapEnd := ctrl.Snapshot(1280, 720)
 			if !snapEnd.LiveEnded || snapEnd.Playing {
@@ -655,8 +655,8 @@ func TestEndToEndLiveRecorderAndPlayerPreviewFinalizeWithoutHandleConflict(t *te
 	}
 
 	sink := NewNullAudioSink()
-	now := time.Now()
-	sink.NowFunc = func() time.Time { return now }
+	clock := newSyncTestClock(time.Now())
+	sink.NowFunc = clock.Now
 	ctrl := NewController(Options{AudioSink: sink})
 	if err := ctrl.LoadLiveDecoder(pv.PartPath, dec); err != nil {
 		t.Fatalf("LoadLiveDecoder: %v", err)
@@ -667,7 +667,7 @@ func TestEndToEndLiveRecorderAndPlayerPreviewFinalizeWithoutHandleConflict(t *te
 	ld := dec.(LiveDecoder)
 	deadline = time.Now().Add(6 * time.Second)
 	for time.Now().Before(deadline) {
-		now = now.Add(80 * time.Millisecond)
+		clock.Advance(80 * time.Millisecond)
 		ctrl.Advance(0)
 		if ld.AvailableDuration() >= 2800*time.Millisecond && ctrl.Snapshot(1280, 720).PositionSec >= 2.2 {
 			break
