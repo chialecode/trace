@@ -468,8 +468,15 @@ func (m *Manager) executeWeiboSingleVideoTask(
 		var prevCoverMF library.MediaFile
 		var hasPrevCover bool
 		if !isConflict && !forceOverwrite {
+			firstCoverURL := ""
+			if len(plan.CoverURLs) > 0 {
+				firstCoverURL = plan.CoverURLs[0]
+			}
 			for _, mf := range previous.Media {
 				if mf.Role == "cover" && mediaIsValid(previous, mf.Path) {
+					if IsWeiboLocalPlaceholderImage(previous.ItemDir, mf.Path, firstNonEmptyStr(firstCoverURL, mf.Source), 0, 0, false) {
+						break
+					}
 					prevCoverMF = mf
 					hasPrevCover = true
 					localFull, _ := library.ResolveItemPath(previous.ItemDir, mf.Path)
@@ -480,7 +487,7 @@ func (m *Manager) executeWeiboSingleVideoTask(
 							ImageSlotUpgradeOptions{
 								LocalCacheStandardVersion:  previous.CacheStandardVersion,
 								TargetCacheStandardVersion: library.WeiboCacheStandardVersion,
-								UpgradeCandidate:           weiboCoverUpgradeCandidate,
+								UpgradeCandidate:           weiboCoverUpgradeCandidateForLocal(previous.ItemDir, plan.Width, plan.Height),
 							},
 						)
 					if !wantUpgrade {
@@ -520,8 +527,9 @@ func (m *Manager) executeWeiboSingleVideoTask(
 		durSec := plan.DurationSec
 		sameMediaID := previous.DouyinVideo != nil && previous.DouyinVideo.MediaID != "" && plan.MediaID != "" &&
 			library.SanitizeMediaToken(previous.DouyinVideo.MediaID) == library.SanitizeMediaToken(plan.MediaID)
+		respectChecked := t.Source != "manual"
 
-		if !isConflict && !forceOverwrite && (!planUpgradesSingleVideo(previous, plan) || len(plan.VideoURLs) == 0) && mediaIsValid(previous, videoRel) {
+		if !isConflict && !forceOverwrite && (!planUpgradesSingleVideoOpts(previous, plan, respectChecked) || len(plan.VideoURLs) == 0) && mediaIsValid(previous, videoRel) {
 			copied, cErr := copyLocalMediaToStageAs(previous, videoRel, videoRel, "video", stageDir)
 			if cErr != nil {
 				return cErr
@@ -533,6 +541,7 @@ func (m *Manager) executeWeiboSingleVideoTask(
 				if cp.MediaID == "" {
 					cp.MediaID = library.SanitizeMediaToken(plan.MediaID)
 				}
+				syncWeiboVideoInfoFromDisk(previous.ItemDir, &cp)
 				dvInfo = &cp
 			}
 			if previous.Duration > 0 {
@@ -542,13 +551,14 @@ func (m *Manager) executeWeiboSingleVideoTask(
 			refreshVideoURLs := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
 				return fresh.VideoURLs, nil
 			})
-			vidMedia, vErr := m.cacheWeiboSingleMP4(ctx, &stageSub, stageDir, previous, false, "video", videoRel, plan.VideoURLs, plan.DurationSec, plan.Width, plan.Height, plan.Transport, refreshVideoURLs, false)
+			vidMedia, vidSummary, vErr := m.cacheWeiboSingleMP4WithSummary(ctx, &stageSub, stageDir, previous, false, "video", videoRel, plan.VideoURLs, plan.DurationSec, plan.Width, plan.Height, plan.Transport, refreshVideoURLs, false)
 			if vErr != nil {
 				if !forceOverwrite && (!isConflict || sameMediaID) && mediaIsValid(previous, videoRel) && ctx.Err() == nil && !isStorageError(vErr) && !isSiteStopError(vErr) {
 					if copied, cErr := copyLocalMediaToStageAs(previous, videoRel, videoRel, "video", stageDir); cErr == nil {
 						v2Media = append(v2Media, *copied)
 						if previous.DouyinVideo != nil {
 							cp := *previous.DouyinVideo
+							syncWeiboVideoInfoFromDisk(previous.ItemDir, &cp)
 							dvInfo = &cp
 						}
 						if previous.Duration > 0 {
@@ -563,44 +573,47 @@ func (m *Manager) executeWeiboSingleVideoTask(
 					}
 					return vErr
 				}
-			} else if !isConflict && !forceOverwrite && previous.DouyinVideo != nil &&
-				previous.DouyinVideo.Width > 0 && previous.DouyinVideo.Height > 0 &&
-				vidMedia.Width > 0 && vidMedia.Height > 0 &&
-				int64(vidMedia.Width)*int64(vidMedia.Height) < int64(previous.DouyinVideo.Width)*int64(previous.DouyinVideo.Height) &&
-				mediaIsValid(previous, videoRel) {
-				// Post-download pixel non-downgrade guard (prevents inflated component labels from downgrading local V1).
-				if stagedNewFull, rErr := resolveStageOrItemPath(stageDir, videoRel); rErr == nil {
-					_ = os.Remove(stagedNewFull)
-				}
-				copied, cErr := copyLocalMediaToStageAs(previous, videoRel, videoRel, "video", stageDir)
-				if cErr != nil {
-					return cErr
-				}
-				m.setFileProgress(&stageSub, "video", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
-				v2Media = append(v2Media, *copied)
-				cp := *previous.DouyinVideo
-				if cp.MediaID == "" {
-					cp.MediaID = library.SanitizeMediaToken(plan.MediaID)
-				}
-				dvInfo = &cp
-				if previous.Duration > 0 {
-					durSec = previous.Duration
-				}
 			} else {
-				vidMedia.FromOrigin = plan.VideoFromOrigin
-				v2Media = append(v2Media, *vidMedia)
-				durSec = vidMedia.Duration
-				dvInfo = &library.DouyinVideoInfo{
-					MediaID:        library.SanitizeMediaToken(plan.MediaID),
-					File:           videoRel,
-					Gear:           plan.VideoGear,
-					QualityName:    plan.QualityName,
-					Codec:          plan.Codec,
-					Width:          vidMedia.Width,
-					Height:         vidMedia.Height,
-					FPS:            plan.FPS,
-					Bitrate:        plan.Bitrate,
-					AvailableGears: append([]string(nil), plan.AvailableGears...),
+				planDR := firstNonEmptyStr(DetectVideoDynamicRange(plan.DynamicRange), DetectVideoDynamicRange(plan.VideoGear+" "+plan.QualityName))
+				newW := firstPositiveInt(vidSummary.Width, vidMedia.Width, plan.Width)
+				newH := firstPositiveInt(vidSummary.Height, vidMedia.Height, plan.Height)
+				newFPS := firstPositiveInt(vidSummary.FPS, plan.FPS)
+				newBitrate := firstPositiveInt64(vidSummary.Bitrate, plan.Bitrate)
+				downgraded := false
+				var effPrev library.DouyinVideoInfo
+				if !isConflict && !forceOverwrite && previous.DouyinVideo != nil && mediaIsValid(previous, videoRel) {
+					effPrev, _, _ = ProbeWeiboLocalVideoInfo(previous.ItemDir, *previous.DouyinVideo)
+					downgraded = weiboDownloadedVideoIsDowngraded(effPrev, newW, newH, planDR, newFPS, newBitrate)
+				}
+				if downgraded {
+					// Post-download non-downgrade guard (prevents inflated component labels / FPS / bitrate from downgrading local V1).
+					if stagedNewFull, rErr := resolveStageOrItemPath(stageDir, videoRel); rErr == nil {
+						_ = os.Remove(stagedNewFull)
+					}
+					copied, cErr := copyLocalMediaToStageAs(previous, videoRel, videoRel, "video", stageDir)
+					if cErr != nil {
+						return cErr
+					}
+					m.setFileProgress(&stageSub, "video", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
+					v2Media = append(v2Media, *copied)
+					cp := effPrev
+					if cp.MediaID == "" {
+						cp.MediaID = library.SanitizeMediaToken(plan.MediaID)
+					}
+					applyWeiboVideoCheckedCeiling(&cp, plan.Width, plan.Height, normalizedVideoResolutionTier(plan.Width, plan.Height, plan.QualityName, plan.VideoGear), plan.FPS, plan.Bitrate, planDR)
+					dvInfo = &cp
+					if previous.Duration > 0 {
+						durSec = previous.Duration
+					}
+				} else {
+					vidMedia.FromOrigin = plan.VideoFromOrigin
+					v2Media = append(v2Media, *vidMedia)
+					durSec = vidMedia.Duration
+					dvInfo = buildWeiboVideoInfoFromProbe(
+						plan.MediaID, videoRel, plan.VideoGear, plan.QualityName, plan.Codec, plan.DynamicRange,
+						plan.Width, plan.Height, plan.FPS, plan.Bitrate, plan.AvailableGears,
+						vidSummary, vidMedia.Width, vidMedia.Height,
+					)
 				}
 			}
 		}
@@ -818,18 +831,11 @@ func (m *Manager) executeWeiboSingleVideoTask(
 		m.setFileProgress(t, "video", videoRel, "completed", summary.FileBytes, summary.FileBytes, 0)
 		meta.Media = mergeMediaFiles(meta.Media, []library.MediaFile{videoMedia})
 		clearMissing(&meta, videoRel)
-		meta.DouyinVideo = &library.DouyinVideoInfo{
-			MediaID:        library.SanitizeMediaToken(plan.MediaID),
-			File:           videoRel,
-			Gear:           plan.VideoGear,
-			QualityName:    plan.QualityName,
-			Codec:          firstNonEmptyStr(plan.Codec, summaryPrimaryVideoCodec(summary)),
-			Width:          width,
-			Height:         height,
-			FPS:            plan.FPS,
-			Bitrate:        plan.Bitrate,
-			AvailableGears: append([]string(nil), plan.AvailableGears...),
-		}
+		meta.DouyinVideo = buildWeiboVideoInfoFromProbe(
+			plan.MediaID, videoRel, plan.VideoGear, plan.QualityName, plan.Codec, plan.DynamicRange,
+			plan.Width, plan.Height, plan.FPS, plan.Bitrate, plan.AvailableGears,
+			summary, width, height,
+		)
 	}
 
 	if meta.DouyinVideo == nil && previous.DouyinVideo != nil {
@@ -837,6 +843,7 @@ func (m *Manager) executeWeiboSingleVideoTask(
 		if cp.MediaID == "" {
 			cp.MediaID = library.SanitizeMediaToken(plan.MediaID)
 		}
+		syncWeiboVideoInfoFromDisk(previous.ItemDir, &cp)
 		meta.DouyinVideo = &cp
 	}
 
@@ -1022,8 +1029,15 @@ func (m *Manager) executeWeiboPostTask(
 		var prevCoverMF library.MediaFile
 		var hasPrevCover bool
 		if hasProtectedLocal && !isConflict && !forceOverwrite {
+			firstCoverURL := ""
+			if len(plan.CoverURLs) > 0 {
+				firstCoverURL = plan.CoverURLs[0]
+			}
 			for _, mf := range previous.Media {
 				if mf.Role == "cover" && mediaIsValid(previous, mf.Path) {
+					if IsWeiboLocalPlaceholderImage(previous.ItemDir, mf.Path, firstNonEmptyStr(firstCoverURL, mf.Source), 0, 0, false) {
+						break
+					}
 					prevCoverMF = mf
 					hasPrevCover = true
 					localFull, _ := library.ResolveItemPath(previous.ItemDir, mf.Path)
@@ -1032,7 +1046,7 @@ func (m *Manager) executeWeiboPostTask(
 						ImageSlotUpgradeOptions{
 							LocalCacheStandardVersion:  previous.CacheStandardVersion,
 							TargetCacheStandardVersion: library.WeiboCacheStandardVersion,
-							UpgradeCandidate:           weiboCoverUpgradeCandidate,
+							UpgradeCandidate:           weiboCoverUpgradeCandidateForLocal(previous.ItemDir, 0, 0),
 						},
 					)
 					if !wantUpgrade {
@@ -1104,19 +1118,13 @@ func (m *Manager) executeWeiboPostTask(
 	}
 
 	isLegacyLocalPlaceholderImage := func(rel string, urls []string, width, height int, isGIFSlot bool) bool {
-		if !strings.EqualFold(filepath.Ext(rel), ".gif") {
-			return false
-		}
-		full, rErr := library.ResolveItemPath(previous.ItemDir, rel)
-		if rErr != nil {
-			return false
-		}
 		firstURL := ""
 		if len(urls) > 0 {
 			firstURL = urls[0]
 		}
-		return site.LooksLikeExpiredPlaceholderImageFile(full, firstURL, width, height, isGIFSlot)
+		return IsWeiboLocalPlaceholderImage(previous.ItemDir, rel, firstURL, width, height, isGIFSlot)
 	}
+	respectChecked := t.Source != "manual"
 
 	anyNoWMDeferred := false
 	for i, page := range plan.Pages {
@@ -1148,9 +1156,10 @@ func (m *Manager) executeWeiboPostTask(
 			var prevGIFImgMF library.MediaFile
 			hasPrevGIFImg := false
 			wantGIFImgUpgrade := false
+			fetchedFreshGIF := false
 			isLegacyPlaceholder := false
 			if hasProtectedLocal && canReuseLocal && reusableLP.Image != "" {
-				// Never reuse a legacy 480x360 single-frame Sina placeholder GIF
+				// Never reuse a legacy 480x360 or 360x480 single-frame Sina placeholder GIF
 				// while always preserving genuine multi-frame GIFs.
 				isLegacyPlaceholder = isLegacyLocalPlaceholderImage(reusableLP.Image, page.ImageURLs, page.Width, page.Height, true)
 			}
@@ -1158,7 +1167,7 @@ func (m *Manager) executeWeiboPostTask(
 			if hasProtectedLocal && !isConflict && canReuseLocal {
 				if hasValidLocalSlot && strings.EqualFold(filepath.Ext(reusableLP.Image), ".gif") {
 					prevGIFImgMF, hasPrevGIFImg = findMediaFileByPath(previous.Media, reusableLP.Image)
-					wantGIFImgUpgrade = weiboImageSlotShouldAttemptUpgrade(previous, prevGIFImgMF, reusableLP.Image, reusableLP.Width, reusableLP.Height, page.ImageURLs, page.Width, page.Height, false)
+					wantGIFImgUpgrade = weiboImageSlotShouldAttemptUpgradeOpts(previous, prevGIFImgMF, reusableLP.Image, reusableLP.Width, reusableLP.Height, reusableLP.CheckedWidth, reusableLP.CheckedHeight, page.ImageURLs, page.Width, page.Height, false, respectChecked)
 					if !wantGIFImgUpgrade {
 						if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Image, prefix, "image", workDir); rErr == nil {
 							m.setFileProgress(workTask, "image", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
@@ -1180,6 +1189,7 @@ func (m *Manager) executeWeiboPostTask(
 				}
 			}
 			if imgMedia == nil && gifVidMedia == nil {
+				fetchedFreshGIF = true
 				if len(page.ImageURLs) > 0 {
 					refreshImg := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
 						if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
@@ -1293,15 +1303,20 @@ func (m *Manager) executeWeiboPostTask(
 			imgMedia.FromOrigin = page.FromOrigin
 			imgMedia.GIF = true
 			mediaFiles = append(mediaFiles, *imgMedia)
+			gifRecW := firstPositiveInt(imgMedia.Width, page.Width)
+			gifRecH := firstPositiveInt(imgMedia.Height, page.Height)
+			gifCheckedW, gifCheckedH := resolveWeiboCheckedImageDims(fetchedFreshGIF, canReuseLocal, reusableLP.CheckedWidth, reusableLP.CheckedHeight, gifRecW, gifRecH, page.Width, page.Height)
 			notePages = append(notePages, library.NotePageRecord{
-				Index:      pageIdx,
-				Kind:       "image",
-				GIF:        true,
-				MediaID:    cleanPageMediaID,
-				FromOrigin: page.FromOrigin,
-				Image:      imgMedia.Path,
-				Width:      firstPositiveInt(imgMedia.Width, page.Width),
-				Height:     firstPositiveInt(imgMedia.Height, page.Height),
+				Index:         pageIdx,
+				Kind:          "image",
+				GIF:           true,
+				MediaID:       cleanPageMediaID,
+				FromOrigin:    page.FromOrigin,
+				Image:         imgMedia.Path,
+				Width:         gifRecW,
+				Height:        gifRecH,
+				CheckedWidth:  gifCheckedW,
+				CheckedHeight: gifCheckedH,
 			})
 
 		case "image":
@@ -1310,6 +1325,7 @@ func (m *Manager) executeWeiboPostTask(
 			var prevImgMF library.MediaFile
 			hasPrevImg := false
 			wantImgUpgrade := false
+			fetchedFreshImg := false
 			isLegacyPlaceholder := false
 			if hasProtectedLocal && canReuseLocal && reusableLP.Image != "" {
 				// Never reuse a legacy placeholder GIF that slipped into an old build!
@@ -1318,7 +1334,7 @@ func (m *Manager) executeWeiboPostTask(
 			hasValidLocalSlot := hasProtectedLocal && canReuseLocal && reusableLP.Image != "" && !isLegacyPlaceholder
 			if hasValidLocalSlot && !isConflict {
 				prevImgMF, hasPrevImg = findMediaFileByPath(previous.Media, reusableLP.Image)
-				wantImgUpgrade = weiboImageSlotShouldAttemptUpgrade(previous, prevImgMF, reusableLP.Image, reusableLP.Width, reusableLP.Height, page.ImageURLs, page.Width, page.Height, false)
+				wantImgUpgrade = weiboImageSlotShouldAttemptUpgradeOpts(previous, prevImgMF, reusableLP.Image, reusableLP.Width, reusableLP.Height, reusableLP.CheckedWidth, reusableLP.CheckedHeight, page.ImageURLs, page.Width, page.Height, false, respectChecked)
 				if !wantImgUpgrade {
 					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Image, prefix, "image", workDir); rErr == nil {
 						m.setFileProgress(workTask, "image", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
@@ -1327,6 +1343,7 @@ func (m *Manager) executeWeiboPostTask(
 				}
 			}
 			if imgMedia == nil {
+				fetchedFreshImg = true
 				refreshImg := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
 					if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
 						return p.ImageURLs, nil
@@ -1380,15 +1397,20 @@ func (m *Manager) executeWeiboPostTask(
 				noWMPath = nowmMedia.Path
 				mediaFiles = append(mediaFiles, *nowmMedia)
 			}
+			imgRecW := firstPositiveInt(imgMedia.Width, page.Width)
+			imgRecH := firstPositiveInt(imgMedia.Height, page.Height)
+			imgCheckedW, imgCheckedH := resolveWeiboCheckedImageDims(fetchedFreshImg, canReuseLocal, reusableLP.CheckedWidth, reusableLP.CheckedHeight, imgRecW, imgRecH, page.Width, page.Height)
 			notePages = append(notePages, library.NotePageRecord{
-				Index:       pageIdx,
-				Kind:        "image",
-				MediaID:     cleanPageMediaID,
-				FromOrigin:  page.FromOrigin,
-				Image:       imgMedia.Path,
-				NoWatermark: noWMPath,
-				Width:       firstPositiveInt(imgMedia.Width, page.Width),
-				Height:      firstPositiveInt(imgMedia.Height, page.Height),
+				Index:         pageIdx,
+				Kind:          "image",
+				MediaID:       cleanPageMediaID,
+				FromOrigin:    page.FromOrigin,
+				Image:         imgMedia.Path,
+				NoWatermark:   noWMPath,
+				Width:         imgRecW,
+				Height:        imgRecH,
+				CheckedWidth:  imgCheckedW,
+				CheckedHeight: imgCheckedH,
 			})
 
 		case "live_photo", "motion":
@@ -1397,6 +1419,7 @@ func (m *Manager) executeWeiboPostTask(
 			var prevLPImgMF library.MediaFile
 			hasPrevLPImg := false
 			wantLPImgUpgrade := false
+			fetchedFreshLPImg := false
 			isLegacyPlaceholder := false
 			if hasProtectedLocal && canReuseLocal && reusableLP.Image != "" {
 				isLegacyPlaceholder = isLegacyLocalPlaceholderImage(reusableLP.Image, page.ImageURLs, page.Width, page.Height, false)
@@ -1404,7 +1427,7 @@ func (m *Manager) executeWeiboPostTask(
 			hasValidLocalSlot := hasProtectedLocal && canReuseLocal && reusableLP.Image != "" && !isLegacyPlaceholder
 			if hasValidLocalSlot && !isConflict {
 				prevLPImgMF, hasPrevLPImg = findMediaFileByPath(previous.Media, reusableLP.Image)
-				wantLPImgUpgrade = weiboImageSlotShouldAttemptUpgrade(previous, prevLPImgMF, reusableLP.Image, reusableLP.Width, reusableLP.Height, page.ImageURLs, page.Width, page.Height, false)
+				wantLPImgUpgrade = weiboImageSlotShouldAttemptUpgradeOpts(previous, prevLPImgMF, reusableLP.Image, reusableLP.Width, reusableLP.Height, reusableLP.CheckedWidth, reusableLP.CheckedHeight, page.ImageURLs, page.Width, page.Height, false, respectChecked)
 				if !wantLPImgUpgrade {
 					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Image, prefix, "image", workDir); rErr == nil {
 						m.setFileProgress(workTask, "image", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
@@ -1413,6 +1436,7 @@ func (m *Manager) executeWeiboPostTask(
 				}
 			}
 			if imgMedia == nil {
+				fetchedFreshLPImg = true
 				refreshImg := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
 					if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
 						return p.ImageURLs, nil
@@ -1483,6 +1507,7 @@ func (m *Manager) executeWeiboPostTask(
 				rec.Image = imgMedia.Path
 				rec.Width = firstPositiveInt(imgMedia.Width, page.Width)
 				rec.Height = firstPositiveInt(imgMedia.Height, page.Height)
+				rec.CheckedWidth, rec.CheckedHeight = resolveWeiboCheckedImageDims(fetchedFreshLPImg, canReuseLocal, reusableLP.CheckedWidth, reusableLP.CheckedHeight, rec.Width, rec.Height, page.Width, page.Height)
 				nowmMedia, nowmDeferred, nowmErr := m.cacheWeiboWatermarkFreeCompanion(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, hasProtectedLocal, isConflict, canReuseLocal, reusableLP, pageIdx, page, imgMedia, plan.Transport)
 				if nowmErr != nil {
 					return nowmErr
@@ -1529,7 +1554,12 @@ func (m *Manager) executeWeiboPostTask(
 				var prevPageCoverMF library.MediaFile
 				hasPrevPageCover := false
 				wantPageCoverUpgrade := false
-				if hasProtectedLocal && !isConflict && canReuseLocal && reusableLP.Cover != "" {
+				isLegacyCoverPlaceholder := false
+				if hasProtectedLocal && canReuseLocal && reusableLP.Cover != "" {
+					isLegacyCoverPlaceholder = isLegacyLocalPlaceholderImage(reusableLP.Cover, page.ImageURLs, 0, 0, false)
+				}
+				hasValidLocalCover := hasProtectedLocal && canReuseLocal && reusableLP.Cover != "" && !isLegacyCoverPlaceholder
+				if hasValidLocalCover && !isConflict {
 					prevPageCoverMF, hasPrevPageCover = findMediaFileByPath(previous.Media, reusableLP.Cover)
 					localFull, _ := library.ResolveItemPath(previous.ItemDir, reusableLP.Cover)
 					wantPageCoverUpgrade = !weiboSamePrimaryImageURL(prevPageCoverMF.Source, page.ImageURLs) && ShouldUpgradeLocalImageSlot(
@@ -1537,7 +1567,7 @@ func (m *Manager) executeWeiboPostTask(
 						ImageSlotUpgradeOptions{
 							LocalCacheStandardVersion:  previous.CacheStandardVersion,
 							TargetCacheStandardVersion: library.WeiboCacheStandardVersion,
-							UpgradeCandidate:           weiboCoverUpgradeCandidate,
+							UpgradeCandidate:           weiboCoverUpgradeCandidateForLocal(previous.ItemDir, page.Width, page.Height),
 						},
 					)
 					if !wantPageCoverUpgrade {
@@ -1554,11 +1584,11 @@ func (m *Manager) executeWeiboPostTask(
 						}
 						return nil, nil
 					})
-					coverMedia, cErr = m.cacheWeiboStillImage(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, "cover", prefix, page.ImageURLs, page.Width, page.Height, plan.Transport, refreshPageCover)
+					coverMedia, cErr = m.cacheWeiboStillImage(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, "cover", prefix, page.ImageURLs, 0, 0, plan.Transport, refreshPageCover)
 					if cErr == nil && coverMedia != nil && wantPageCoverUpgrade && hasPrevPageCover {
 						coverMedia = m.verifyOrFallbackWeiboUpgradedImage(previous, prevPageCoverMF, prefix, "cover", workDir, coverMedia, page.ImageURLs, 0, 0, false)
 					}
-					if cErr != nil && hasProtectedLocal && canReuseLocal && reusableLP.Cover != "" && ctx.Err() == nil && !isStorageError(cErr) && !isSiteStopError(cErr) {
+					if cErr != nil && hasValidLocalCover && ctx.Err() == nil && !isStorageError(cErr) && !isSiteStopError(cErr) {
 						if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Cover, prefix, "cover", workDir); rErr == nil {
 							m.setFileProgress(workTask, "cover", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 							coverMedia, cErr = copied, nil
@@ -1585,10 +1615,13 @@ func (m *Manager) executeWeiboPostTask(
 
 			videoRel := fmt.Sprintf("images/%02d.mp4", pageIdx)
 			var vidMedia *library.MediaFile
+			var vidSummary MuxTrackSummary
 			var vErr error
 			reusedLocalVideo := false
+			rejectedVideoUpgrade := false
+			var rejectedPrevDV library.DouyinVideoInfo
 			if hasProtectedLocal && !isConflict && canReuseLocal && reusableLP.Video != "" &&
-				!notePageVideoNeedsUpgrade(reusableLP.VideoInfo, page) {
+				!notePageVideoNeedsUpgradeOpts(site.Weibo, previous.ItemDir, reusableLP.VideoInfo, page, respectChecked) {
 				if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
 					m.setFileProgress(workTask, "video", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 					vidMedia = copied
@@ -1602,20 +1635,27 @@ func (m *Manager) executeWeiboPostTask(
 					}
 					return nil, nil
 				})
-				vidMedia, vErr = m.cacheWeiboSingleMP4(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, "video", videoRel, page.VideoURLs, page.DurationSec, page.Width, page.Height, plan.Transport, refreshPageVideo, false)
+				vidMedia, vidSummary, vErr = m.cacheWeiboSingleMP4WithSummary(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, "video", videoRel, page.VideoURLs, page.DurationSec, page.Width, page.Height, plan.Transport, refreshPageVideo, false)
 				if vErr == nil && vidMedia != nil && hasProtectedLocal && !isConflict && !forceOverwrite && canReuseLocal &&
-					reusableLP.Video != "" && reusableLP.VideoInfo != nil &&
-					reusableLP.VideoInfo.Width > 0 && reusableLP.VideoInfo.Height > 0 &&
-					vidMedia.Width > 0 && vidMedia.Height > 0 &&
-					int64(vidMedia.Width)*int64(vidMedia.Height) < int64(reusableLP.VideoInfo.Width)*int64(reusableLP.VideoInfo.Height) {
-					// Post-download pixel non-downgrade guard for mixed-post video page upgrades.
-					if stagedNewFull, rErr := resolveStageOrItemPath(workDir, videoRel); rErr == nil {
-						_ = os.Remove(stagedNewFull)
-					}
-					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
-						m.setFileProgress(workTask, "video", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
-						vidMedia = copied
-						reusedLocalVideo = true
+					reusableLP.Video != "" && reusableLP.VideoInfo != nil {
+					effPrev, _, _ := ProbeWeiboLocalVideoInfo(previous.ItemDir, *reusableLP.VideoInfo)
+					pageDR := firstNonEmptyStr(DetectVideoDynamicRange(page.DynamicRange), DetectVideoDynamicRange(page.Gear+" "+page.QualityName))
+					newW := firstPositiveInt(vidSummary.Width, vidMedia.Width, page.Width)
+					newH := firstPositiveInt(vidSummary.Height, vidMedia.Height, page.Height)
+					newFPS := firstPositiveInt(vidSummary.FPS, page.FPS)
+					newBitrate := firstPositiveInt64(vidSummary.Bitrate, page.Bitrate)
+					if weiboDownloadedVideoIsDowngraded(effPrev, newW, newH, pageDR, newFPS, newBitrate) {
+						// Post-download non-downgrade guard for mixed-post video page upgrades.
+						if stagedNewFull, rErr := resolveStageOrItemPath(workDir, videoRel); rErr == nil {
+							_ = os.Remove(stagedNewFull)
+						}
+						if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
+							m.setFileProgress(workTask, "video", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
+							vidMedia = copied
+							reusedLocalVideo = true
+							rejectedVideoUpgrade = true
+							rejectedPrevDV = effPrev
+						}
 					}
 				}
 				if vErr != nil && hasProtectedLocal && canReuseLocal && reusableLP.Video != "" && ctx.Err() == nil && !isStorageError(vErr) && !isSiteStopError(vErr) {
@@ -1660,7 +1700,16 @@ func (m *Manager) executeWeiboPostTask(
 					rec.Height = vidMedia.Height
 				}
 				if reusedLocalVideo && reusableLP.VideoInfo != nil {
-					cp := *reusableLP.VideoInfo
+					var cp library.DouyinVideoInfo
+					if rejectedVideoUpgrade {
+						cp = rejectedPrevDV
+						pageW, pageH := page.effectiveVideoDims()
+						pageDR := firstNonEmptyStr(DetectVideoDynamicRange(page.DynamicRange), DetectVideoDynamicRange(page.Gear+" "+page.QualityName))
+						applyWeiboVideoCheckedCeiling(&cp, pageW, pageH, normalizedVideoResolutionTier(pageW, pageH, page.QualityName, page.Gear), page.FPS, page.Bitrate, pageDR)
+					} else {
+						cp = *reusableLP.VideoInfo
+						syncWeiboVideoInfoFromDisk(previous.ItemDir, &cp)
+					}
 					cp.File = vidMedia.Path
 					if cleanPageMediaID != "" {
 						cp.MediaID = cleanPageMediaID
@@ -1673,16 +1722,17 @@ func (m *Manager) executeWeiboPostTask(
 					}
 					rec.VideoInfo = &cp
 				} else {
-					rec.VideoInfo = &library.DouyinVideoInfo{
-						MediaID:     cleanPageMediaID,
-						File:        vidMedia.Path,
-						Gear:        page.Gear,
-						QualityName: page.QualityName,
-						Codec:       page.Codec,
-						Width:       rec.Width,
-						Height:      rec.Height,
-						FPS:         page.FPS,
-						Bitrate:     page.Bitrate,
+					pageW, pageH := page.effectiveVideoDims()
+					rec.VideoInfo = buildWeiboVideoInfoFromProbe(
+						cleanPageMediaID, vidMedia.Path, page.Gear, page.QualityName, page.Codec, page.DynamicRange,
+						pageW, pageH, page.FPS, page.Bitrate, nil,
+						vidSummary, rec.Width, rec.Height,
+					)
+					if rec.VideoInfo.Width > 0 {
+						rec.Width = rec.VideoInfo.Width
+					}
+					if rec.VideoInfo.Height > 0 {
+						rec.Height = rec.VideoInfo.Height
 					}
 				}
 				mediaFiles = append(mediaFiles, *vidMedia)
@@ -2014,15 +2064,11 @@ func (m *Manager) cacheWeiboStillImageOpts(
 		}
 		return nil, err
 	}
-	if width == 0 || height == 0 {
-		if dw, dh, dOK := DecodeImageDimensions(finalFull); dOK {
-			if width == 0 {
-				width = dw
-			}
-			if height == 0 {
-				height = dh
-			}
-		}
+	if dw, dh, dOK := DecodeImageDimensions(finalFull); dOK {
+		// Always persist actual decoded on-disk pixels so inflated API dimensions
+		// never mask a degraded preview (WB-1) or video cover dimensions (WB-3).
+		width = dw
+		height = dh
 	}
 	m.removeTempTaskProgress(t, tempRel)
 	m.setFileProgress(t, role, finalRel, "completed", n, n, 0)
@@ -2159,20 +2205,43 @@ func weiboImageSlotShouldAttemptUpgrade(
 	plannedW, plannedH int,
 	isCardCover bool,
 ) bool {
-	if weiboSamePrimaryImageURL(prevMF.Source, candidateURLs) {
-		return false
-	}
+	return weiboImageSlotShouldAttemptUpgradeOpts(previous, prevMF, localRel, pageW, pageH, 0, 0, candidateURLs, plannedW, plannedH, isCardCover, true)
+}
+
+func weiboImageSlotShouldAttemptUpgradeOpts(
+	previous library.ItemMetadata,
+	prevMF library.MediaFile,
+	localRel string,
+	pageW, pageH int,
+	checkedW, checkedH int,
+	candidateURLs []string,
+	plannedW, plannedH int,
+	isCardCover bool,
+	respectChecked bool,
+) bool {
 	manifestW := firstPositiveInt(prevMF.Width, pageW)
 	manifestH := firstPositiveInt(prevMF.Height, pageH)
-	if !isCardCover && !weiboImageSourceLooksCompressed(prevMF.Source) &&
-		manifestW > 0 && manifestH > 0 && plannedW > 0 && plannedH > 0 &&
-		int64(plannedW)*int64(plannedH) <= int64(manifestW)*int64(manifestH) {
+	localFull, _ := library.ResolveItemPath(previous.ItemDir, localRel)
+	diskW, diskH, diskDecoded := DecodeImageDimensions(localFull)
+
+	diskSmallerThanPlanned := false
+	if plannedW > 0 && plannedH > 0 {
+		if !weiboImageSourceLooksCompressed(prevMF.Source) &&
+			checkedW > 0 && checkedH > 0 &&
+			int64(checkedW)*int64(checkedH) >= int64(plannedW)*int64(plannedH) {
+			return false
+		}
+		if diskDecoded && int64(diskW)*int64(diskH) < int64(plannedW)*int64(plannedH) {
+			diskSmallerThanPlanned = true
+		}
+	}
+	_ = respectChecked
+	if !diskSmallerThanPlanned && weiboSamePrimaryImageURL(prevMF.Source, candidateURLs) {
 		return false
 	}
-	localFull, _ := library.ResolveItemPath(previous.ItemDir, localRel)
 	upgradeCand := func(_, src string) bool { return weiboImageSourceLooksCompressed(src) }
 	if isCardCover {
-		upgradeCand = weiboCoverUpgradeCandidate
+		upgradeCand = weiboCoverUpgradeCandidateForLocal(previous.ItemDir, 0, 0)
 	}
 	return ShouldUpgradeLocalImageSlot(
 		localFull, localRel, prevMF.Source, manifestW, manifestH, candidateURLs, plannedW, plannedH,
@@ -2184,11 +2253,74 @@ func weiboImageSlotShouldAttemptUpgrade(
 	)
 }
 
+func resolveWeiboCheckedImageDims(
+	fetchedFresh, canReuseLocal bool,
+	prevCheckedW, prevCheckedH int,
+	actualW, actualH int,
+	plannedW, plannedH int,
+) (int, int) {
+	if fetchedFresh {
+		if actualW > 0 && actualH > 0 && plannedW > 0 && plannedH > 0 &&
+			int64(actualW)*int64(actualH) < int64(plannedW)*int64(plannedH) {
+			if int64(prevCheckedW)*int64(prevCheckedH) > int64(plannedW)*int64(plannedH) {
+				return prevCheckedW, prevCheckedH
+			}
+			return plannedW, plannedH
+		}
+		return 0, 0
+	}
+	if canReuseLocal && prevCheckedW > 0 && prevCheckedH > 0 {
+		if actualW > 0 && actualH > 0 && int64(actualW)*int64(actualH) >= int64(prevCheckedW)*int64(prevCheckedH) {
+			return 0, 0
+		}
+		return prevCheckedW, prevCheckedH
+	}
+	return 0, 0
+}
+
 func weiboCoverUpgradeCandidate(_, localSource string) bool {
 	if strings.TrimSpace(localSource) == "" {
 		return true
 	}
 	return weiboImageSourceLooksCompressed(localSource)
+}
+
+func weiboCoverUpgradeCandidateForLocal(itemDir string, videoW, videoH int) func(localRel, localSource string) bool {
+	videoShort := minPositiveInt(videoW, videoH)
+	return func(localRel, localSource string) bool {
+		if weiboCoverUpgradeCandidate(localRel, localSource) {
+			return true
+		}
+		if strings.TrimSpace(itemDir) == "" || strings.TrimSpace(localRel) == "" {
+			return false
+		}
+		full, err := library.ResolveItemPath(itemDir, localRel)
+		if err != nil {
+			return false
+		}
+		dw, dh, ok := DecodeImageDimensions(full)
+		if !ok {
+			return true
+		}
+		coverShort := minPositiveInt(dw, dh)
+		if coverShort <= 480 {
+			return true
+		}
+		if videoShort > 0 && coverShort < videoShort {
+			return true
+		}
+		return false
+	}
+}
+
+func minPositiveInt(a, b int) int {
+	if a <= 0 {
+		return b
+	}
+	if b <= 0 || a < b {
+		return a
+	}
+	return b
 }
 
 func resolveStageOrItemPath(workDir, rel string) (string, error) {
@@ -2220,7 +2352,7 @@ func (m *Manager) verifyOrFallbackWeiboUpgradedImage(
 	}
 	if lErr == nil && nErr == nil {
 		if _, _, _, nw, nh, ok := VerifyUpgradedImageNotDowngraded(localFull, prevMF.Width, prevMF.Height, newFull, candURL, expectedW, expectedH, isGIFSlot); ok {
-			if nw > 0 && nh > 0 && (newMedia.Width == 0 || newMedia.Height == 0 || int64(nw)*int64(nh) > int64(newMedia.Width)*int64(newMedia.Height)) {
+			if nw > 0 && nh > 0 {
 				newMedia.Width = nw
 				newMedia.Height = nh
 			}
@@ -2744,6 +2876,110 @@ func (m *Manager) cacheWeiboLivePhotoClip(
 	return m.cacheWeiboSingleMP4(ctx, t, itemDir, previous, exists, "motion", relPath, urls, expectedDuration, fallbackW, fallbackH, transport, refreshURLs, true)
 }
 
+func firstPositiveInt64(vals ...int64) int64 {
+	for _, v := range vals {
+		if v > 0 {
+			return v
+		}
+	}
+	return 0
+}
+
+func weiboDownloadedVideoIsDowngraded(
+	local library.DouyinVideoInfo,
+	newW, newH int,
+	newDR string,
+	newFPS int,
+	newBitrate int64,
+) bool {
+	return weiboVideoSpecDowngrades(local, newW, newH, newFPS, newBitrate, "", "", newDR)
+}
+
+func applyWeiboVideoCheckedCeiling(
+	dst *library.DouyinVideoInfo,
+	planW, planH, planTier, planFPS int,
+	planBitrate int64,
+	planDR string,
+) {
+	if dst == nil {
+		return
+	}
+	actualPixels := int64(dst.Width) * int64(dst.Height)
+	planPixels := int64(planW) * int64(planH)
+	if planPixels > actualPixels && planPixels > int64(dst.CheckedWidth)*int64(dst.CheckedHeight) {
+		dst.CheckedWidth = planW
+		dst.CheckedHeight = planH
+	}
+	actualTier := normalizedVideoResolutionTier(dst.Width, dst.Height, dst.QualityName, dst.Gear)
+	if planTier > actualTier && planTier > dst.CheckedTier {
+		dst.CheckedTier = planTier
+	}
+	if planFPS > dst.FPS && planFPS > dst.CheckedFPS {
+		dst.CheckedFPS = planFPS
+	}
+	if planBitrate > dst.Bitrate && planBitrate > dst.CheckedBitrate {
+		dst.CheckedBitrate = planBitrate
+	}
+	normDR := DetectVideoDynamicRange(planDR)
+	if normDR != "" && VideoDynamicRangeRank(normDR) > VideoDynamicRangeRank(dst.DynamicRange, dst.Gear, dst.QualityName) &&
+		VideoDynamicRangeRank(normDR) > VideoDynamicRangeRank(dst.CheckedDynamicRange) {
+		dst.CheckedDynamicRange = normDR
+	}
+}
+
+func buildWeiboVideoInfoFromProbe(
+	mediaID, fileRel, gear, qualityName, planCodec, planDR string,
+	planW, planH, planFPS int,
+	planBitrate int64,
+	availGears []string,
+	summary MuxTrackSummary,
+	mediaW, mediaH int,
+) *library.DouyinVideoInfo {
+	w := firstPositiveInt(summary.Width, mediaW, planW)
+	h := firstPositiveInt(summary.Height, mediaH, planH)
+	fps := firstPositiveInt(summary.FPS, planFPS)
+	br := firstPositiveInt64(summary.Bitrate, planBitrate)
+	codec := firstNonEmptyStr(summaryPrimaryVideoCodec(summary), planCodec)
+	dr := firstNonEmptyStr(DetectVideoDynamicRange(planDR), DetectVideoDynamicRange(gear+" "+qualityName))
+	info := &library.DouyinVideoInfo{
+		MediaID:        library.SanitizeMediaToken(mediaID),
+		File:           fileRel,
+		Gear:           gear,
+		QualityName:    qualityName,
+		Codec:          codec,
+		DynamicRange:   dr,
+		Width:          w,
+		Height:         h,
+		FPS:            fps,
+		Bitrate:        br,
+		AvailableGears: append([]string(nil), availGears...),
+	}
+	if videoStreamSpecsNeedUpgrade(
+		info.Width, info.Height, info.FPS, info.Bitrate, info.QualityName, info.Gear, info.DynamicRange,
+		planW, planH, planFPS, planBitrate, qualityName, gear, dr,
+		true,
+	) {
+		applyWeiboVideoCheckedCeiling(
+			info,
+			planW, planH,
+			normalizedVideoResolutionTier(planW, planH, qualityName, gear),
+			planFPS, planBitrate, dr,
+		)
+	}
+	return info
+}
+
+func syncWeiboVideoInfoFromDisk(itemDir string, dv *library.DouyinVideoInfo) {
+	if dv == nil || strings.TrimSpace(itemDir) == "" {
+		return
+	}
+	eff, _, probed := ProbeWeiboLocalVideoInfo(itemDir, *dv)
+	if !probed {
+		return
+	}
+	*dv = eff
+}
+
 func (m *Manager) cacheWeiboSingleMP4(
 	ctx context.Context,
 	t *Task,
@@ -2759,13 +2995,38 @@ func (m *Manager) cacheWeiboSingleMP4(
 	refreshURLs func() ([]string, error),
 	allowQuickTimeRepackage bool,
 ) (*library.MediaFile, error) {
+	mf, _, err := m.cacheWeiboSingleMP4WithSummary(ctx, t, itemDir, previous, exists, role, relPath, urls, expectedDuration, fallbackW, fallbackH, transport, refreshURLs, allowQuickTimeRepackage)
+	return mf, err
+}
+
+func (m *Manager) cacheWeiboSingleMP4WithSummary(
+	ctx context.Context,
+	t *Task,
+	itemDir string,
+	previous library.ItemMetadata,
+	exists bool,
+	role string,
+	relPath string,
+	urls []string,
+	expectedDuration int,
+	fallbackW, fallbackH int,
+	transport site.MediaTransportSpec,
+	refreshURLs func() ([]string, error),
+	allowQuickTimeRepackage bool,
+) (*library.MediaFile, MuxTrackSummary, error) {
 	inSwapStage := isSwapStageDir(itemDir)
 	if !inSwapStage && exists && mediaIsValid(previous, relPath) {
 		for _, mf := range previous.Media {
 			if mf.Path == relPath {
 				m.setFileProgress(t, role, relPath, "completed", mf.Bytes, mf.Bytes, 0)
 				cp := mf
-				return &cp, nil
+				var sum MuxTrackSummary
+				if full, rErr := library.ResolveItemPath(previous.ItemDir, relPath); rErr == nil {
+					if probed, pErr := InspectMP4StructureContext(ctx, full); pErr == nil {
+						sum = probed
+					}
+				}
+				return &cp, sum, nil
 			}
 		}
 	}
@@ -2775,10 +3036,10 @@ func (m *Manager) cacheWeiboSingleMP4(
 	}
 	fullPath, err := library.ResolveItemPath(itemDir, writeRel)
 	if err != nil {
-		return nil, err
+		return nil, MuxTrackSummary{}, err
 	}
 	if err := m.claimTaskFile(t, itemDir, writeRel, fullPath); err != nil {
-		return nil, err
+		return nil, MuxTrackSummary{}, err
 	}
 	m.setFileProgress(t, role, relPath, "downloading", 0, 0, 0)
 	rawRel := writeRel + stageSuffix
@@ -2788,7 +3049,7 @@ func (m *Manager) cacheWeiboSingleMP4(
 			m.removeTempTaskProgress(t, rawRel)
 		}
 		m.setFileError(t, role, relPath, classifyDownloadError(err))
-		return nil, err
+		return nil, MuxTrackSummary{}, err
 	}
 	m.setFileProgress(t, role, relPath, "verifying", 0, 0, 0)
 	var summary MuxTrackSummary
@@ -2804,13 +3065,13 @@ func (m *Manager) cacheWeiboSingleMP4(
 			m.removeTempTaskProgress(t, rawRel)
 			m.setFileError(t, role, relPath, vErr.Error())
 		}
-		return nil, vErr
+		return nil, MuxTrackSummary{}, vErr
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, MuxTrackSummary{}, err
 	}
 	if err := os.Rename(stagingPath, fullPath); err != nil {
-		return nil, err
+		return nil, MuxTrackSummary{}, err
 	}
 	m.removeTempTaskProgress(t, rawRel)
 	dur := int(math.Round(summary.DurationSec))
@@ -2833,7 +3094,7 @@ func (m *Manager) cacheWeiboSingleMP4(
 		Width:    w,
 		Height:   h,
 		Duration: dur,
-	}, nil
+	}, summary, nil
 }
 
 func resolveWeiboIdentity(reqKind, planItemKey, targetID string) (itemKind, rawID, itemKey, plannerTarget string, err error) {

@@ -255,10 +255,10 @@ func canReuseWeiboPostPlan(post *weibo.Post) bool {
 	if post.Retweeted != nil && post.Retweeted.IsLongText && !post.Retweeted.LongTextFetched {
 		return false
 	}
-	if post.Video != nil && (post.Video.Selected == nil || strings.TrimSpace(post.Video.Selected.URL) == "") {
+	if post.Video != nil && (post.Video.Selected == nil || strings.TrimSpace(post.Video.Selected.URL) == "" || post.Video.LegacyFallback) {
 		return false
 	}
-	if post.Retweeted != nil && post.Retweeted.Video != nil && (post.Retweeted.Video.Selected == nil || strings.TrimSpace(post.Retweeted.Video.Selected.URL) == "") {
+	if post.Retweeted != nil && post.Retweeted.Video != nil && (post.Retweeted.Video.Selected == nil || strings.TrimSpace(post.Retweeted.Video.Selected.URL) == "" || post.Retweeted.Video.LegacyFallback) {
 		return false
 	}
 	return true
@@ -536,6 +536,9 @@ func (b *Backend) buildWeiboWorkPlanFromPost(post *weibo.Post) (download.WorkDow
 		if video.Selected != nil && plan.VideoGear == "" {
 			plan.VideoGear = firstNonEmpty(video.Selected.Label, video.Selected.QualityLabel)
 		}
+		if video.Selected != nil && plan.DynamicRange == "" {
+			plan.DynamicRange = video.Selected.DynamicRange
+		}
 		if len(plan.Pages) == 0 {
 			if oid := library.SanitizeMediaToken(video.ObjectID); oid != "" {
 				plan.MediaID = oid
@@ -560,6 +563,9 @@ func (b *Backend) buildWeiboWorkPlanFromPost(post *weibo.Post) (download.WorkDow
 				}
 				if plan.Pages[i].FPS == 0 {
 					plan.Pages[i].FPS = images[i].VideoStream.FPS
+				}
+				if plan.Pages[i].DynamicRange == "" {
+					plan.Pages[i].DynamicRange = images[i].VideoStream.DynamicRange
 				}
 			}
 		}
@@ -607,6 +613,7 @@ func (b *Backend) buildWeiboWorkPlanFromStandaloneVideo(vr *weibo.VideoPageResul
 		DurationSec:  vr.Video.DurationSec,
 		VideoCodec:   sel.Codec,
 		QualityLabel: sel.QualityLabel,
+		DynamicRange: sel.DynamicRange,
 		Width:        sel.Width,
 		Height:       sel.Height,
 		FPS:          sel.FPS,

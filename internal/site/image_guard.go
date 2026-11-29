@@ -132,9 +132,9 @@ func LooksLikeDisguisedImageText(head []byte) bool {
 
 // LooksLikeExpiredPlaceholderImageBytes reports whether raw matches a known site
 // CDN "image deleted / expired" static placeholder response (such as Sina CDN's
-// HTTP-200 single-frame 480x360 grayscale placeholder GIF, or a tiny single-frame
-// static GIF served for a non-GIF image URL). Genuine multi-frame animated GIFs
-// always return false.
+// HTTP-200 single-frame 480x360 landscape or 360x480 portrait grayscale placeholder
+// GIF, or a tiny single-frame static GIF served for a non-GIF image URL). Genuine
+// multi-frame animated GIFs always return false.
 func LooksLikeExpiredPlaceholderImageBytes(raw []byte, requestedURL string, expectedW, expectedH int, isGIFSlot bool) bool {
 	if len(raw) == 0 || len(raw) > 128*1024 {
 		return false
@@ -169,9 +169,11 @@ func LooksLikeExpiredPlaceholderImageBytes(raw []byte, requestedURL string, expe
 		return true
 	}
 
-	// Signal 3: Canonical 480x360 small static grayscale Sina deleted-image placeholder GIF
-	// (applies even when expected dimensions are unknown or the slot was a deleted Weibo GIF).
-	if gifW == 480 && gifH == 360 && len(raw) <= 32*1024 && isGrayscaleGIFPalette(decoded) {
+	// Signal 3: Canonical 480x360 (landscape) or 360x480 (portrait) small static
+	// grayscale Sina deleted-image placeholder GIF (applies even when expected
+	// dimensions are unknown or the slot was a deleted Weibo GIF).
+	isCanonicalSinaPlaceholderDim := (gifW == 480 && gifH == 360) || (gifW == 360 && gifH == 480)
+	if isCanonicalSinaPlaceholderDim && len(raw) <= 32*1024 && isGrayscaleGIFPalette(decoded) {
 		return true
 	}
 
