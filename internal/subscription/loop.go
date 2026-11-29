@@ -204,8 +204,9 @@ func (m *Manager) scheduleLoop(ctx context.Context, checkOnStartup bool) {
 
 // RunScheduledRound executes a scheduled check round across enabled sites whenever at least one
 // subscription has scheduled_check enabled (DEC-080), respecting per-site backoff,
-// per-site account caps (Bilibili <=30, Douyin <=20, Weibo <=20, X <=15), per-site hourly token buckets
-// (Bilibili 200/hr, Douyin 120/hr, Weibo 100/hr, X 60/hr), and rule-based auto-cache.
+// configurable per-site account caps (defaults: Bilibili 30, Douyin 20, Weibo 25, X 15),
+// configurable per-site hourly token buckets (defaults: Bilibili 200/hr, Douyin 120/hr, Weibo 180/hr, X 150/hr),
+// and rule-based auto-cache.
 func (m *Manager) RunScheduledRound(ctx context.Context) (CheckSummary, error) {
 	m.mu.Lock()
 	mode := strings.ToLower(strings.TrimSpace(m.subSettings.Mode))

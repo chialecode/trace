@@ -61,6 +61,8 @@ func (a *App) renderNetworkSettings(c *ui.Context) {
 				ui.Text(c, "填好地址后点“保存”才会改用自定义代理。").FontSize(12).TextColor(ColorTextMuted).MaxLines(2)
 			}
 		}
+
+		a.renderSitePolicySettings(c)
 	})
 }
 

@@ -193,6 +193,7 @@ type Manager struct {
 	sleepFunc              func(ctx context.Context, d time.Duration) error
 	rateLimitJitterFunc    func() time.Duration
 	siteIntervals          map[string]time.Duration
+	sitePolicies           map[string]settings.SiteRequestPolicy
 	accountIntervalTouched bool
 
 	accountInterval      time.Duration
@@ -260,6 +261,7 @@ func NewManagerWithUpdatesDB(
 		sleepFunc:           defaultSubscriptionSleep,
 		rateLimitJitterFunc: defaultRateLimitJitter,
 		siteIntervals:       make(map[string]time.Duration),
+		sitePolicies:        settings.DefaultSitePolicies(),
 		accountInterval:     DefaultBilibiliAccountInterval,
 		schedWake:           make(chan struct{}, 1),
 	}

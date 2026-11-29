@@ -762,15 +762,18 @@ type LiveRecordingPreviewInfo struct {
 // SiteSchedulerStatus reports per-site scheduled subscription check timing and risk-control backoff
 // for the Settings -> 订阅与直播 view.
 type SiteSchedulerStatus struct {
-	Site            string `json:"site"`
-	DisplayName     string `json:"displayName"`
-	LastCheckAt     string `json:"lastCheckAt,omitempty"`
-	NextCheckAt     string `json:"nextCheckAt,omitempty"`
-	BackingOff      bool   `json:"backingOff"`
-	CurrentInterval string `json:"currentInterval,omitempty"`
-	BackoffUntil    string `json:"backoffUntil,omitempty"`
-	BackoffSummary  string `json:"backoffSummary,omitempty"`
-	LastError       string `json:"lastError,omitempty"`
+	Site             string `json:"site"`
+	DisplayName      string `json:"displayName"`
+	LastCheckAt      string `json:"lastCheckAt,omitempty"`
+	NextCheckAt      string `json:"nextCheckAt,omitempty"`
+	BackingOff       bool   `json:"backingOff"`
+	CurrentInterval  string `json:"currentInterval,omitempty"`
+	BackoffUntil     string `json:"backoffUntil,omitempty"`
+	BackoffSummary   string `json:"backoffSummary,omitempty"`
+	LastError        string `json:"lastError,omitempty"`
+	HourlyQuotaUsed  int    `json:"hourlyQuotaUsed,omitempty"`
+	HourlyQuotaLimit int    `json:"hourlyQuotaLimit,omitempty"`
+	RoundAccountCap  int    `json:"roundAccountCap,omitempty"`
 }
 
 func douyinCacheKeyForKind(kind, id string) string {

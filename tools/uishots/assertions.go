@@ -199,6 +199,12 @@ func evaluateSceneWithCheck(tt *mygoui.Tester, sc sceneSpec, width, height int, 
 
 	leftRect, okL := tt.Find("左栏导航")
 	centerRect, okC := tt.Find("中栏内容")
+	if okC && sc.InitialScrollY != 0 {
+		tt.Scroll(centerRect.X+centerRect.W/2, centerRect.Y+300, 0, sc.InitialScrollY)
+		tt.Frame()
+		leftRect, okL = tt.Find("左栏导航")
+		centerRect, okC = tt.Find("中栏内容")
+	}
 	var panelPtr *mygoui.Rect
 	noOverflow := okL && okC && leftRect.X >= -0.5 && (centerRect.X+centerRect.W) <= float32(width)+0.5
 
