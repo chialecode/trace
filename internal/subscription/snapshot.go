@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -81,17 +82,18 @@ type SnapshotAccount struct {
 // subscriptions to the remote. Proxy, save location, window
 // and player settings are never included.
 type SnapshotSettings struct {
-	VideoQuality         string   `json:"videoQuality,omitempty"`
-	CodecOrder           []string `json:"codecOrder,omitempty"`
-	AudioQuality         string   `json:"audioQuality,omitempty"`
-	MultiPart            string   `json:"multiPart,omitempty"`
-	Concurrency          int      `json:"concurrency,omitempty"`
-	Danmaku              bool     `json:"danmaku"`
-	Subtitles            bool     `json:"subtitles"`
-	AISubtitles          bool     `json:"aiSubtitles"`
-	WeiboRemoveWatermark *bool    `json:"weiboRemoveWatermark,omitempty"`
-	CheckIntervalMin     int      `json:"checkIntervalMin,omitempty"`
-	LiveCheckIntervalMin int      `json:"liveCheckIntervalMin,omitempty"`
+	VideoQuality         string                                `json:"videoQuality,omitempty"`
+	CodecOrder           []string                              `json:"codecOrder,omitempty"`
+	AudioQuality         string                                `json:"audioQuality,omitempty"`
+	MultiPart            string                                `json:"multiPart,omitempty"`
+	Concurrency          int                                   `json:"concurrency,omitempty"`
+	Danmaku              bool                                  `json:"danmaku"`
+	Subtitles            bool                                  `json:"subtitles"`
+	AISubtitles          bool                                  `json:"aiSubtitles"`
+	WeiboRemoveWatermark *bool                                 `json:"weiboRemoveWatermark,omitempty"`
+	CheckIntervalMin     int                                   `json:"checkIntervalMin,omitempty"`
+	LiveCheckIntervalMin int                                   `json:"liveCheckIntervalMin,omitempty"`
+	SitePolicies         map[string]settings.SiteRequestPolicy `json:"sitePolicies,omitempty"`
 }
 
 // ErrBadSnapshot reports a file that is not a subscription snapshot of this

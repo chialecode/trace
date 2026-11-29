@@ -344,7 +344,7 @@ func TestXPerSiteBranchesValidationAndFourWayIsolation(t *testing.T) {
 		{"douyin", "douyin", DefaultDouyinHourlyQuota, DefaultDouyinRoundAccountCap, DefaultDouyinAccountInterval},
 		{"weibo", "weibo", DefaultWeiboHourlyQuota, DefaultWeiboRoundAccountCap, DefaultWeiboAccountInterval},
 		{"x", "x", DefaultXHourlyQuota, DefaultXRoundAccountCap, DefaultXAccountInterval},
-		{"X", "x", 60, 15, 5 * time.Second},
+		{"X", "x", DefaultXHourlyQuota, DefaultXRoundAccountCap, DefaultXAccountInterval},
 		{"", "", 0, 0, 0},
 		{"unknown", "", 0, 0, 0},
 		{"twitter", "", 0, 0, 0},
@@ -1136,10 +1136,11 @@ func TestXSchedulerQuotaRoundCapPacingResetBackoffAndManualCheckRules(t *testing
 		}
 	}
 
-	// 2. Pre-flight requiredTokens = 2*15 = 30 against 60/hr bucket.
-	// Using 31 tokens leaves 29 (< 30) -> scheduled round must defer X with 0 calls.
-	if !mgr.ConsumeSiteQuotaTokens("x", 31) {
-		t.Fatalf("consume 31 tokens failed")
+	// 2. Pre-flight requiredTokens = 2*15 = 30 against DefaultXHourlyQuota bucket.
+	// Leaving 29 tokens (< 30) -> scheduled round must defer X with 0 calls.
+	consumeToDefer := DefaultXHourlyQuota - 2*DefaultXRoundAccountCap + 1
+	if !mgr.ConsumeSiteQuotaTokens("x", consumeToDefer) {
+		t.Fatalf("consume %d tokens failed", consumeToDefer)
 	}
 	xFetcher.resetCalls()
 	sumQuota, err := mgr.RunScheduledRound(ctx)
@@ -1150,12 +1151,12 @@ func TestXSchedulerQuotaRoundCapPacingResetBackoffAndManualCheckRules(t *testing
 		t.Fatalf("expected X deferred by quota with 0 calls, got sum=%+v calls=%v", sumQuota, xFetcher.callSnapshot())
 	}
 
-	// Fill bucket completely to 60/60 -> manual check still succeeds and adds 0 quota tokens!
-	if !mgr.ConsumeSiteQuotaTokens("x", DefaultXHourlyQuota-31) {
+	// Fill bucket completely to DefaultXHourlyQuota -> manual check still succeeds and adds 0 quota tokens!
+	if !mgr.ConsumeSiteQuotaTokens("x", DefaultXHourlyQuota-consumeToDefer) {
 		t.Fatalf("fill remaining X tokens failed")
 	}
 	if mgr.CanUseSiteQuotaTokens("x", 1) {
-		t.Fatalf("expected X bucket full at 60/60")
+		t.Fatalf("expected X bucket full at %d/%d", DefaultXHourlyQuota, DefaultXHourlyQuota)
 	}
 	owner0, ok := mgr.OwnerOf("x", xUID(0))
 	if !ok {

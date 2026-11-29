@@ -701,11 +701,13 @@ type App struct {
 	companion CompanionAPI
 	Mobile    MobileUIState
 	// Settings → 网络: the custom proxy address being typed and why it was refused.
-	ProxyDraftURL          string
-	ProxyError             string
-	proxyEditing           bool
-	proxyDraftLoaded       bool
-	proxyComposing         bool
+	ProxyDraftURL    string
+	ProxyError       string
+	proxyEditing     bool
+	proxyDraftLoaded bool
+	proxyComposing   bool
+	// Settings → 网络: per-site request quota & pacing policy editor.
+	SitePolicy             SitePolicyDraftState
 	CacheDirInput          string
 	AddLibraryRootInput    string
 	MoveExistingFiles      bool

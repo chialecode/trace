@@ -54,6 +54,47 @@ func (m *cacheQueueManager) onSiteBackoffCleared(siteID site.ID) {
 	m.wakeSite(siteID)
 }
 
+func (m *cacheQueueManager) onSiteQuotaAvailable(siteID site.ID) {
+	if m == nil || !siteID.Valid() || m.b == nil || m.b.subs == nil {
+		return
+	}
+	if active, _ := m.b.subs.IsSiteInBackoff(string(siteID)); active {
+		return
+	}
+	if !m.b.subs.CanUseSiteQuotaTokens(string(siteID), 1) {
+		return
+	}
+	m.mu.Lock()
+	now := m.nowRFC3339()
+	quotaReason := backoffReasonText(site.ErrKindQuota)
+	var notify []cacheQueueRecord
+	changed := false
+	for _, e := range m.tasks {
+		if e.rec.Site != string(siteID) || e.rec.Status != CacheQueueWaitingBackoff {
+			continue
+		}
+		if e.rec.StopReason != quotaReason {
+			continue
+		}
+		e.rec.Status = CacheQueueQueued
+		e.rec.PauseReason = ""
+		e.rec.StopReason = ""
+		e.rec.NextRunAt = ""
+		e.rec.UpdatedAt = now
+		e.rt.resumePendingDownloads = len(e.rec.ActiveDownloadIDs) > 0
+		changed = true
+		notify = append(notify, e.rec)
+	}
+	if changed {
+		m.saveLoggedLocked("quota_increased")
+	}
+	m.mu.Unlock()
+	if changed {
+		m.notifyStates(notify)
+		m.wakeSite(siteID)
+	}
+}
+
 func (m *cacheQueueManager) onDownloadUpdated(siteName string) {
 	if sid, err := normalizeSiteID(siteName); err == nil {
 		m.wakeSite(sid)
@@ -309,17 +350,11 @@ func (m *cacheQueueManager) siteBackoffAndQuotaEnds(siteID site.ID, now time.Tim
 	}
 	if !m.b.subs.CanUseSiteQuotaTokens(string(siteID), 1) {
 		quotaExhausted = true
-		st := m.b.subs.GetSiteSchedulerState(string(siteID))
-		cutoff := nowUTC.Add(-time.Hour).Unix()
-		var oldest int64
-		for _, ts := range st.TokenTimestamps {
-			if ts > cutoff && (oldest == 0 || ts < oldest) {
-				oldest = ts
-			}
-		}
-		quotaEnd = nowUTC.Add(time.Hour)
-		if oldest > 0 {
-			quotaEnd = time.Unix(oldest+3600, 0).UTC()
+		_, _, recoverAt := m.b.subs.SiteQuotaUsage(string(siteID))
+		if !recoverAt.IsZero() {
+			quotaEnd = recoverAt.UTC()
+		} else {
+			quotaEnd = nowUTC.Add(time.Hour)
 		}
 	}
 	return inBackoff, backoffEnd, quotaExhausted, quotaEnd
@@ -1029,8 +1064,8 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 		if err == nil && m.b != nil {
 			if isProbe {
 				m.b.onManualSiteRequestSuccess(siteID)
-			} else if siteID == site.Weibo && m.b.subs != nil {
-				m.b.subs.RecordSiteAutomaticSuccess(string(site.Weibo))
+			} else {
+				m.recordQueueAutomaticSuccess(siteID)
 			}
 		}
 
@@ -1276,8 +1311,8 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 		if err == nil && m.b != nil {
 			if isProbe && !enq.probeRejected && (!enq.reusedListPlan || len(enq.taskIDs) == 0) {
 				m.b.onManualSiteRequestSuccess(siteID)
-			} else if !isProbe && siteID == site.Weibo && !enq.reusedListPlan && m.b.subs != nil {
-				m.b.subs.RecordSiteAutomaticSuccess(string(site.Weibo))
+			} else if !isProbe && !enq.reusedListPlan {
+				m.recordQueueAutomaticSuccess(siteID)
 			}
 		}
 
@@ -1371,6 +1406,12 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 	publishConflicts()
 	if notify != nil {
 		m.notifyState(*notify)
+	}
+}
+
+func (m *cacheQueueManager) recordQueueAutomaticSuccess(siteID site.ID) {
+	if m.b != nil && m.b.subs != nil {
+		m.b.subs.RecordSiteAutomaticSuccessByPolicy(string(siteID))
 	}
 }
 

@@ -405,8 +405,7 @@ func (b *Backend) CheckAccount(ctx context.Context, subID, siteName, uid string)
 // CancelSubscriptionCheck cancels an in-progress subscription update check.
 func (b *Backend) CancelSubscriptionCheck() { b.subs.CancelCheck() }
 
-func formatBackoffDurationText(siteID string, level int, intervalMinutes int) string {
-	d := subscription.SiteBackoffDuration(siteID, level, intervalMinutes)
+func formatBackoffDurationValue(d time.Duration) string {
 	if d < time.Hour {
 		mins := int(d / time.Minute)
 		if mins < 1 {
@@ -418,15 +417,14 @@ func formatBackoffDurationText(siteID string, level int, intervalMinutes int) st
 	return fmt.Sprintf("%d 小时", hours)
 }
 
-// SchedulerStatuses returns per-site scheduled check timing and backoff state for Settings -> 订阅与直播.
+// SchedulerStatuses returns per-site scheduled check timing, hourly quota usage, and backoff state for Settings.
 func (b *Backend) SchedulerStatuses() map[string]SiteSchedulerStatus {
 	allSites := site.All()
 	out := make(map[string]SiteSchedulerStatus, len(allSites))
-	var states map[string]subscription.SchedulerState
+	var summaries map[string]subscription.SiteSchedulerSummary
 	if b.subs != nil {
-		states = b.subs.ListSiteSchedulerStates()
+		summaries = b.subs.ListSiteSchedulerSummaries()
 	}
-	intervalMinutes := b.GetSettings().Subscription.IntervalMinutes
 	for _, id := range allSites {
 		key := string(id)
 		var label string
@@ -447,17 +445,21 @@ func (b *Backend) SchedulerStatuses() map[string]SiteSchedulerStatus {
 			DisplayName: label,
 		}
 		if b.subs != nil {
-			raw := states[key]
+			sum := summaries[key]
+			raw := sum.State
 			st.LastError = raw.LastStopReason
-			if inBackoff, until := b.subs.IsSiteInBackoff(key); inBackoff {
-				lvlText := formatBackoffDurationText(key, raw.BackoffLevel, intervalMinutes)
+			st.HourlyQuotaUsed = sum.HourlyQuotaUsed
+			st.HourlyQuotaLimit = sum.HourlyQuotaLimit
+			st.RoundAccountCap = sum.RoundAccountCap
+			if sum.BackingOff {
+				lvlText := formatBackoffDurationValue(sum.BackoffDuration)
 				st.BackingOff = true
 				st.CurrentInterval = lvlText
-				st.BackoffUntil = until.UTC().Format("2006-01-02T15:04:05Z07:00")
+				st.BackoffUntil = sum.BackoffUntil.UTC().Format("2006-01-02T15:04:05Z07:00")
 				if id == site.X && raw.LastStopReason == site.ErrKindRateLimited {
-					st.BackoffSummary = fmt.Sprintf("%s：触发限流暂停，%s 恢复", label, until.Local().Format("1 月 2 日 15:04"))
+					st.BackoffSummary = fmt.Sprintf("%s：触发限流暂停，%s 恢复", label, sum.BackoffUntil.Local().Format("1 月 2 日 15:04"))
 				} else {
-					st.BackoffSummary = fmt.Sprintf("%s：因风控放慢到 %s，%s 恢复", label, lvlText, until.Local().Format("1 月 2 日 15:04"))
+					st.BackoffSummary = fmt.Sprintf("%s：因风控放慢到 %s，%s 恢复", label, lvlText, sum.BackoffUntil.Local().Format("1 月 2 日 15:04"))
 				}
 			}
 		}
