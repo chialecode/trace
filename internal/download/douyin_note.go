@@ -68,7 +68,7 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 		stageSub = cloneStageSubtask(t, workDir)
 		workTask = &stageSub
 		defer func() {
-			t.Attempts = stageSub.Attempts
+			syncStageSubtaskToOwner(t, &stageSub, result)
 		}()
 	}
 

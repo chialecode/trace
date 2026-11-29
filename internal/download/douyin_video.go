@@ -463,7 +463,7 @@ func (m *Manager) executeDouyinVideoStaged(
 	title, desc, canonicalURL string,
 	mode string,
 	isConflict bool,
-) error {
+) (result error) {
 	stageDir := filepath.Join(itemDir, library.SwapStageDirPrefix+newSwapToken())
 	if err := os.MkdirAll(stageDir, 0o700); err != nil {
 		return err
@@ -474,7 +474,7 @@ func (m *Manager) executeDouyinVideoStaged(
 
 	subTask := cloneStageSubtask(t, stageDir)
 	defer func() {
-		t.Attempts = subTask.Attempts
+		syncStageSubtaskToOwner(t, &subTask, result)
 	}()
 
 	forceOverwrite := effectiveForceOverwrite(ctx, t.Source, t.ForceOverwrite, plan.ForceOverwrite)

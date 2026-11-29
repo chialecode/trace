@@ -710,6 +710,10 @@ func seedFixtures() (env *fixtureEnv, err error) {
 		Author: library.ItemAuthor{Mid: 20001, Name: "技术频道_Alpha"}, PubTs: 1710000000, CachedAt: "2026-03-01T12:00:00Z",
 		Media: []library.MediaFile{{Role: "video", Path: "P01.mp4"}, {Role: "cover", Path: "cover.png"}},
 		Parts: []library.VideoPartRecord{{Page: 1, CID: 101, File: "P01.mp4", Title: "第一部分", Duration: 120}}, ExpectedPages: []int{1, 2},
+		Missing: []library.MissingRecord{
+			{Item: "P02.mp4", Reason: "分P 2 源站暂不可用 (unavailable)"},
+			{Item: "images/03_live.mp4", Reason: "第 3 张实况片段源站失效 (unavailable)"},
+		},
 	})
 	if err != nil {
 		return nil, err

@@ -270,6 +270,11 @@ func (p *Page) renderDetailBody(c *ui.Context, h pagekit.Host, det companionapi.
 				p.renderDetailMissingBox(c, det.Missing)
 			}
 
+			// Quiet muted notice when user accepted partial cache or kept local cache.
+			if len(det.IgnoredMissing) > 0 || det.SkipAutoRecheck {
+				p.renderDetailAutoRecheckNotice(c, det)
+			}
+
 			// Bottom read-only footer note (FR-MOB-025).
 			ui.Text(c, "本机只读详情 · 删除或管理文件请在电脑端 TRACE 中操作").
 				FontSize(12).TextColor(theme.ColorTextFaint).TextAlign(ui.Center).FillWidth()
@@ -446,6 +451,10 @@ func (p *Page) renderDetailThreadBody(
 						})
 				}
 			})
+
+			if len(det.IgnoredMissing) > 0 || det.SkipAutoRecheck {
+				p.renderDetailAutoRecheckNotice(c, det)
+			}
 
 			// Bottom read-only footer note (FR-MOB-025).
 			ui.Text(c, "本机只读详情 · 删除或管理文件请在电脑端 TRACE 中操作").
@@ -977,6 +986,42 @@ func (p *Page) renderDetailMissingBox(c *ui.Context, missing []companionapi.Miss
 			ui.Text(c.Key(i), fmt.Sprintf("• %s：%s", m.Item, m.Reason)).FontSize(12).TextColor(theme.ColorWarnText)
 		}
 	})
+}
+
+func formatDetailAutoRecheckNotice(det companionapi.LibraryItemDetail) string {
+	switch {
+	case len(det.IgnoredMissing) > 0 && det.SkipAutoRecheck:
+		return fmt.Sprintf("已忽略 %d 项失效/受限附件 · 已暂停自动补全", len(det.IgnoredMissing))
+	case len(det.IgnoredMissing) > 0:
+		return fmt.Sprintf("已忽略 %d 项失效/受限附件", len(det.IgnoredMissing))
+	case det.SkipAutoRecheck:
+		return "已保留本地缓存 · 已暂停自动补全"
+	default:
+		return ""
+	}
+}
+
+func (p *Page) renderDetailAutoRecheckNotice(c *ui.Context, det companionapi.LibraryItemDetail) {
+	msg := formatDetailAutoRecheckNotice(det)
+	if msg == "" {
+		return
+	}
+	ui.Row(c).
+		Label("离线自动补全状态提示").
+		FillWidth().
+		Padding(8, 12).
+		Radius(8).
+		Background(theme.ColorBgPanel).
+		Border(1, theme.ColorBorder).
+		ClipX().
+		Children(func() {
+			ui.Text(c, msg).
+				FontSize(12).
+				LineHeight(theme.LineHeightCompact).
+				TextColor(theme.ColorTextMuted).
+				Grow(1).
+				Shrink(1)
+		})
 }
 
 func (p *Page) renderDetailAvatar(c *ui.Context, h pagekit.Host, avatarPath, name, seed string) {

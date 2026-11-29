@@ -92,9 +92,10 @@ const (
 	PathSubscriptionsPrefix   = APIPrefix + "subscriptions/"
 	PathSubscriptionsAccounts = APIPrefix + "subscriptions/accounts"
 
-	PathTasksDownloads              = APIPrefix + "tasks/downloads"
-	PathTasksDownloadsPrefix        = APIPrefix + "tasks/downloads/"
-	PathTasksDownloadsClearFinished = APIPrefix + "tasks/downloads/clear-finished"
+	PathTasksDownloads                  = APIPrefix + "tasks/downloads"
+	PathTasksDownloadsPrefix            = APIPrefix + "tasks/downloads/"
+	PathTasksDownloadsClearFinished     = APIPrefix + "tasks/downloads/clear-finished"
+	PathTasksDownloadsKeepLocalDegraded = APIPrefix + "tasks/downloads/keep-local-degraded"
 
 	PathTasksQueues       = APIPrefix + "tasks/queues"
 	PathTasksQueuesPrefix = APIPrefix + "tasks/queues/"
@@ -178,6 +179,18 @@ const (
 	ConflictKeepBoth  = "keep_both"
 	ConflictKeepLocal = "keep_local"
 	ConflictUseRemote = "use_remote"
+)
+
+// Download task action names for POST /api/v1/tasks/downloads/{id}/{action}.
+const (
+	TaskActionPause         = "pause"
+	TaskActionResume        = "resume"
+	TaskActionCancel        = "cancel"
+	TaskActionRetry         = "retry"
+	TaskActionRemove        = "remove"
+	TaskActionKeepLocal     = "keep-local"
+	TaskActionAcceptPartial = "accept-partial"
+	TaskActionExclude       = "exclude"
 )
 
 // Path builder helpers escape path segments consistently across server and client.
