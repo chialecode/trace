@@ -1025,11 +1025,35 @@ func (m *Manager) adoptLegacyName(t *Task, itemDir, oldRel, newRel string) {
 }
 
 func (m *Manager) removeTempTaskProgress(t *Task, tempRel string) {
+	if t == nil {
+		return
+	}
+	targetID := taskFileIdentity(tempRel)
 	filtered := t.Files[:0]
 	for _, f := range t.Files {
-		if taskFileIdentity(f.Path) != taskFileIdentity(tempRel) {
+		if taskFileIdentity(f.Path) != targetID {
 			filtered = append(filtered, f)
 		}
 	}
 	t.Files = filtered
+	if t.ProgressOwner != nil {
+		ownerTargetID := taskFileIdentity(t.ProgressPrefix + tempRel)
+		ownerFiltered := t.ProgressOwner.Files[:0]
+		for _, f := range t.ProgressOwner.Files {
+			if taskFileIdentity(f.Path) == ownerTargetID {
+				continue
+			}
+			if isSwapStageDir(f.ItemDir) || isStageSubpath(f.Path) {
+				continue
+			}
+			ownerFiltered = append(ownerFiltered, f)
+		}
+		t.ProgressOwner.Files = ownerFiltered
+	}
+	recalculateTaskProgress(t)
+	if t.ProgressOwner != nil && isSwapStageDir(t.ItemDir) {
+		t.ProgressOwner.BytesDownloaded = t.BytesDownloaded
+		t.ProgressOwner.TotalBytes = t.TotalBytes
+		t.ProgressOwner.Progress = t.Progress
+	}
 }
