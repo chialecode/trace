@@ -1,6 +1,7 @@
 package download
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -500,5 +501,356 @@ func TestXMediaQualityUnavailableReasonHLSOnlyGIFAndArticleUpgrade(t *testing.T)
 	}
 	if item3.Article == nil || item3.Article.Title != "Quoted Essay Title" || item3.Article.CoverRel != "cover.png" || len(item3.Article.Blocks) != 2 || item3.Article.Blocks[1].MediaRel != "images/01.png" {
 		t.Fatalf("quote-article saved article = %+v", item3.Article)
+	}
+}
+
+func TestXArticleVideoBeforeImagesUpgradeAndRecachePreservesExactImageIdentity(t *testing.T) {
+	mp4Bytes := buildSynthProgressiveMP4Bytes(t)
+	coverBytes := buildSynthPNG(t, 120, 68)
+	img1Bytes := buildSynthPNG(t, 40, 30)
+	img2Bytes := buildSynthPNG(t, 64, 48)
+	img3Bytes := buildSynthPNG(t, 96, 72)
+
+	if bytes.Equal(img1Bytes, img2Bytes) || bytes.Equal(img2Bytes, img3Bytes) || bytes.Equal(img1Bytes, img3Bytes) {
+		t.Fatal("synthetic test images must have distinct byte payloads")
+	}
+
+	var img1Hits, img2Hits, img3Hits atomic.Int32
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "SynthArtVid"):
+			serveRangeBytes(w, r, mp4Bytes, "video/mp4", 0, nil)
+		case strings.Contains(r.URL.Path, "SynthArtCov"):
+			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("Content-Length", strconv.Itoa(len(coverBytes)))
+			_, _ = w.Write(coverBytes)
+		case strings.Contains(r.URL.Path, "SynthArtImg1"):
+			img1Hits.Add(1)
+			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("Content-Length", strconv.Itoa(len(img1Bytes)))
+			_, _ = w.Write(img1Bytes)
+		case strings.Contains(r.URL.Path, "SynthArtImg2"):
+			img2Hits.Add(1)
+			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("Content-Length", strconv.Itoa(len(img2Bytes)))
+			_, _ = w.Write(img2Bytes)
+		case strings.Contains(r.URL.Path, "SynthArtImg3"):
+			img3Hits.Add(1)
+			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("Content-Length", strconv.Itoa(len(img3Bytes)))
+			_, _ = w.Write(img3Bytes)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	mgr, libStore, _, _, _ := setupDouyinDownloadTestEnv(t, http.NotFoundHandler(), 1)
+	mgr.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
+		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			resp := rec.Result()
+			resp.Request = req
+			return resp, nil
+		})
+	})
+	planner := newFakeXSitePlanner()
+	mgr.RegisterWorkPlanner(planner)
+
+	readSaved := func(itemDir, rel string) []byte {
+		t.Helper()
+		full, err := library.ResolveItemPath(itemDir, rel)
+		if err != nil {
+			t.Fatalf("ResolveItemPath(%q): %v", rel, err)
+		}
+		data, err := os.ReadFile(full)
+		if err != nil {
+			t.Fatalf("ReadFile(%q): %v", rel, err)
+		}
+		return data
+	}
+
+	seedV3ArticleTwoImages := func(postID string) {
+		t.Helper()
+		dir := filepath.Join(libStore.CacheDir(), "x", "900010", "posts", postID)
+		if err := os.MkdirAll(filepath.Join(dir, "images"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "cover.png"), coverBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "images", "01.png"), img1Bytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "images", "02.png"), img2Bytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := libStore.SaveItem(dir, library.ItemMetadata{
+			Version: 1, ID: "dynamic:" + postID, Site: "x", Kind: "dynamic", Status: "complete",
+			Title: "Video Before Images Essay", Desc: "Essay body.", Text: "Essay body.",
+			DynamicType: "article", TypeLabel: "文章",
+			URL: "https://x.com/synth_u/status/" + postID, PubTs: 1763800400,
+			CacheStandardVersion: 3,
+			Author:               library.ItemAuthor{Site: "x", UID: "900010", UniqueID: "synth_u", Name: "Synth"},
+			Media: []library.MediaFile{
+				{Role: "cover", Path: "cover.png", Width: 120, Height: 68},
+				{Role: "image", Path: "images/01.png", Width: 40, Height: 30},
+				{Role: "image", Path: "images/02.png", Width: 64, Height: 48},
+			},
+			Article: &library.ItemArticle{
+				Title: "Video Before Images Essay", CoverRel: "cover.png", PlainText: "Essay body.",
+				Blocks: []library.ItemArticleBlock{
+					{Type: "atomic", MediaRel: "images/01.png"},
+					{Type: "atomic", MediaRel: "images/02.png"},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Case A: v3 -> v4 upgrade & v4 -> v4 re-cache when Video1 (no caption, no poster) precedes [Img1, Img2].
+	// buildXPlannedArticle omits the pure video-only block, so plan.Article.Blocks has [Img1, Img2].
+	const idNoCaption = "1791257321273791031"
+	seedV3ArticleTwoImages(idNoCaption)
+	planner.setWorkPlan(idNoCaption, func(_ int) (WorkDownloadPlan, error) {
+		return WorkDownloadPlan{
+			Site: site.X, ItemKey: "x:dynamic:" + idNoCaption, TargetID: idNoCaption, Kind: "dynamic",
+			CanonicalURL: "https://x.com/synth_u/status/" + idNoCaption,
+			AuthorUID:    "900010", AuthorName: "Synth",
+			Title: "Video Before Images Essay", Desc: "Essay body.", PubTs: 1763800400,
+			Pages: []PlannedNotePage{{
+				Index: 1, Kind: "video", MediaID: "7_art_vid_nocap",
+				VideoURLs: []string{"https://video.twimg.com/ext_tw_video/31/pu/vid/avc1/1280x720/SynthArtVid.mp4"},
+				Codec:     "avc", Width: 1280, Height: 720, Bitrate: 2176000, DurationSec: 1,
+			}},
+			Article: &PlannedArticle{
+				Title: "Video Before Images Essay", PlainText: "Essay body.",
+				CoverURLs: []string{"https://pbs.twimg.com/media/SynthArtCov?format=png&name=orig"},
+				Blocks: []PlannedArticleBlock{
+					{Type: "atomic", ImageURLs: []string{"https://pbs.twimg.com/media/SynthArtImg1?format=png&name=orig"}, MediaID: "img1", Width: 40, Height: 30},
+					{Type: "atomic", ImageURLs: []string{"https://pbs.twimg.com/media/SynthArtImg2?format=png&name=orig"}, MediaID: "img2", Width: 64, Height: 48},
+				},
+			},
+			Transport: site.XMediaTransport("", false),
+		}, nil
+	})
+
+	img1Hits.Store(0)
+	img2Hits.Store(0)
+	tkA1, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idNoCaption, Source: "queue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitForTaskTerminal(t, mgr, tkA1.TaskID, 10*time.Second); got.Status != "completed" {
+		t.Fatalf("case A v3->v4 status=%q err=%q", got.Status, got.ErrorMessage)
+	}
+	itemA, ok, _ := libStore.GetItem("x:dynamic:" + idNoCaption)
+	if !ok || itemA.CacheStandardVersion != library.XCacheStandardVersion || len(itemA.NotePages) != 1 || itemA.NotePages[0].Video != "images/01.mp4" {
+		t.Fatalf("case A upgraded item = %+v", itemA)
+	}
+	if itemA.Article == nil || len(itemA.Article.Blocks) != 2 || itemA.Article.Blocks[0].MediaRel != "images/02.png" || itemA.Article.Blocks[1].MediaRel != "images/03.png" {
+		t.Fatalf("case A article blocks = %+v", itemA.Article)
+	}
+	if !bytes.Equal(readSaved(itemA.ItemDir, "images/02.png"), img1Bytes) {
+		t.Fatal("case A v3->v4: images/02.png must match Img1 bytes (no shift/swap)")
+	}
+	if !bytes.Equal(readSaved(itemA.ItemDir, "images/03.png"), img2Bytes) {
+		t.Fatal("case A v3->v4: images/03.png must match Img2 bytes (no shift/swap)")
+	}
+	if img1Hits.Load() != 0 || img2Hits.Load() != 0 {
+		t.Fatalf("case A v3->v4 must reuse local Img1/Img2 without re-downloading, hits=(%d,%d)", img1Hits.Load(), img2Hits.Load())
+	}
+	for _, mf := range itemA.Media {
+		if mf.Path == "images/01.png" {
+			t.Fatalf("case A left stale relocated images/01.png in manifest: %+v", itemA.Media)
+		}
+	}
+
+	// Re-cache Case A at v4: must remain idempotent and keep exact Img1/Img2 bytes with 0 image CDN hits.
+	tkA2, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idNoCaption, Source: "queue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitForTaskTerminal(t, mgr, tkA2.TaskID, 10*time.Second); got.Status != "completed" {
+		t.Fatalf("case A v4->v4 recache status=%q err=%q", got.Status, got.ErrorMessage)
+	}
+	itemA2, ok, _ := libStore.GetItem("x:dynamic:" + idNoCaption)
+	if !ok || itemA2.Article == nil || len(itemA2.Article.Blocks) != 2 || itemA2.Article.Blocks[0].MediaRel != "images/02.png" || itemA2.Article.Blocks[1].MediaRel != "images/03.png" {
+		t.Fatalf("case A v4->v4 blocks = %+v", itemA2.Article)
+	}
+	if !bytes.Equal(readSaved(itemA2.ItemDir, "images/02.png"), img1Bytes) || !bytes.Equal(readSaved(itemA2.ItemDir, "images/03.png"), img2Bytes) {
+		t.Fatal("case A v4->v4 recache corrupted Img1/Img2 bytes")
+	}
+	if img1Hits.Load() != 0 || img2Hits.Load() != 0 {
+		t.Fatalf("case A v4->v4 recache unexpectedly fetched images, hits=(%d,%d)", img1Hits.Load(), img2Hits.Load())
+	}
+
+	// Case B: v3 -> v4 upgrade & v4 -> v4 re-cache when Video1 WITH caption precedes [Img1, Img2].
+	// Notice v3 had 2 blocks [Img1, Img2] while v4 has 3 blocks [VideoCaption, Img1, Img2] —
+	// raw block index matching would have overwritten Img1 with Img2!
+	const idWithCaption = "1791257321273791032"
+	seedV3ArticleTwoImages(idWithCaption)
+	planner.setWorkPlan(idWithCaption, func(_ int) (WorkDownloadPlan, error) {
+		return WorkDownloadPlan{
+			Site: site.X, ItemKey: "x:dynamic:" + idWithCaption, TargetID: idWithCaption, Kind: "dynamic",
+			CanonicalURL: "https://x.com/synth_u/status/" + idWithCaption,
+			AuthorUID:    "900010", AuthorName: "Synth",
+			Title: "Video Before Images Essay", Desc: "Essay body.", PubTs: 1763800400,
+			Pages: []PlannedNotePage{{
+				Index: 1, Kind: "video", MediaID: "7_art_vid_cap",
+				VideoURLs: []string{"https://video.twimg.com/ext_tw_video/32/pu/vid/avc1/1280x720/SynthArtVid.mp4"},
+				Codec:     "avc", Width: 1280, Height: 720, Bitrate: 2176000, DurationSec: 1,
+			}},
+			Article: &PlannedArticle{
+				Title: "Video Before Images Essay", PlainText: "Essay body.",
+				CoverURLs: []string{"https://pbs.twimg.com/media/SynthArtCov?format=png&name=orig"},
+				Blocks: []PlannedArticleBlock{
+					{Type: "atomic", Text: "Embedded clip caption"},
+					{Type: "atomic", ImageURLs: []string{"https://pbs.twimg.com/media/SynthArtImg1?format=png&name=orig"}, MediaID: "img1", Width: 40, Height: 30},
+					{Type: "atomic", ImageURLs: []string{"https://pbs.twimg.com/media/SynthArtImg2?format=png&name=orig"}, MediaID: "img2", Width: 64, Height: 48},
+				},
+			},
+			Transport: site.XMediaTransport("", false),
+		}, nil
+	})
+
+	img1Hits.Store(0)
+	img2Hits.Store(0)
+	tkB1, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idWithCaption, Source: "queue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitForTaskTerminal(t, mgr, tkB1.TaskID, 10*time.Second); got.Status != "completed" {
+		t.Fatalf("case B v3->v4 status=%q err=%q", got.Status, got.ErrorMessage)
+	}
+	itemB, ok, _ := libStore.GetItem("x:dynamic:" + idWithCaption)
+	if !ok || itemB.Article == nil || len(itemB.Article.Blocks) != 3 {
+		t.Fatalf("case B upgraded article = %+v", itemB.Article)
+	}
+	if itemB.Article.Blocks[0].Text != "Embedded clip caption" || itemB.Article.Blocks[0].MediaRel != "" ||
+		itemB.Article.Blocks[1].MediaRel != "images/02.png" || itemB.Article.Blocks[2].MediaRel != "images/03.png" {
+		t.Fatalf("case B upgraded blocks = %+v", itemB.Article.Blocks)
+	}
+	if !bytes.Equal(readSaved(itemB.ItemDir, "images/02.png"), img1Bytes) {
+		t.Fatal("case B v3->v4: images/02.png was shifted/overwritten — must match Img1 bytes")
+	}
+	if !bytes.Equal(readSaved(itemB.ItemDir, "images/03.png"), img2Bytes) {
+		t.Fatal("case B v3->v4: images/03.png must match Img2 bytes")
+	}
+	if img1Hits.Load() != 0 || img2Hits.Load() != 0 {
+		t.Fatalf("case B v3->v4 must reuse local Img1/Img2, hits=(%d,%d)", img1Hits.Load(), img2Hits.Load())
+	}
+
+	// Re-cache Case B at v4.
+	tkB2, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idWithCaption, Source: "queue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitForTaskTerminal(t, mgr, tkB2.TaskID, 10*time.Second); got.Status != "completed" {
+		t.Fatalf("case B v4->v4 recache status=%q err=%q", got.Status, got.ErrorMessage)
+	}
+	itemB2, ok, _ := libStore.GetItem("x:dynamic:" + idWithCaption)
+	if !ok || itemB2.Article == nil || len(itemB2.Article.Blocks) != 3 ||
+		itemB2.Article.Blocks[1].MediaRel != "images/02.png" || itemB2.Article.Blocks[2].MediaRel != "images/03.png" {
+		t.Fatalf("case B v4->v4 blocks = %+v", itemB2.Article)
+	}
+	if !bytes.Equal(readSaved(itemB2.ItemDir, "images/02.png"), img1Bytes) || !bytes.Equal(readSaved(itemB2.ItemDir, "images/03.png"), img2Bytes) {
+		t.Fatal("case B v4->v4 recache corrupted Img1/Img2 bytes")
+	}
+
+	// Case C: Partial v4 cache where middle inline image (images/03.png) was missing while
+	// images/02.png (Img1) and images/04.png (Img3) succeeded — retry must NOT copy Img3 into Img2!
+	const idPartialGap = "1791257321273791033"
+	gapDir := filepath.Join(libStore.CacheDir(), "x", "900010", "posts", idPartialGap)
+	if err := os.MkdirAll(filepath.Join(gapDir, "images"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(gapDir, "cover.png"), coverBytes, 0o600)
+	_ = os.WriteFile(filepath.Join(gapDir, "images", "01.mp4"), mp4Bytes, 0o600)
+	_ = os.WriteFile(filepath.Join(gapDir, "images", "02.png"), img1Bytes, 0o600)
+	_ = os.WriteFile(filepath.Join(gapDir, "images", "04.png"), img3Bytes, 0o600)
+	_, err = libStore.SaveItem(gapDir, library.ItemMetadata{
+		Version: 1, ID: "dynamic:" + idPartialGap, Site: "x", Kind: "dynamic", Status: "partial",
+		Title: "Partial Gap Essay", Desc: "Gap body.", Text: "Gap body.",
+		DynamicType: "article", TypeLabel: "文章",
+		URL: "https://x.com/synth_u/status/" + idPartialGap, PubTs: 1763800401,
+		CacheStandardVersion: library.XCacheStandardVersion,
+		Author:               library.ItemAuthor{Site: "x", UID: "900010", UniqueID: "synth_u", Name: "Synth"},
+		NotePages: []library.NotePageRecord{{
+			Index: 1, Kind: "video", MediaID: "7_art_vid_gap", Video: "images/01.mp4",
+			Width: 1280, Height: 720, Duration: 1,
+			VideoInfo: &library.DouyinVideoInfo{MediaID: "7_art_vid_gap", File: "images/01.mp4", Codec: "avc", Width: 1280, Height: 720, Bitrate: 2176000},
+		}},
+		Media: []library.MediaFile{
+			{Role: "video", Path: "images/01.mp4", Width: 1280, Height: 720, Duration: 1},
+			{Role: "cover", Path: "cover.png", Width: 120, Height: 68},
+			{Role: "image", Path: "images/02.png", Width: 40, Height: 30},
+			{Role: "image", Path: "images/04.png", Width: 96, Height: 72},
+		},
+		Article: &library.ItemArticle{
+			Title: "Partial Gap Essay", CoverRel: "cover.png", PlainText: "Gap body.",
+			Blocks: []library.ItemArticleBlock{
+				{Type: "atomic", MediaRel: "images/02.png"},
+				{Type: "atomic", MediaRel: "images/04.png"},
+			},
+		},
+		Missing: []library.MissingRecord{{Item: "article_image_03", Reason: "timeout"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	planner.setWorkPlan(idPartialGap, func(_ int) (WorkDownloadPlan, error) {
+		return WorkDownloadPlan{
+			Site: site.X, ItemKey: "x:dynamic:" + idPartialGap, TargetID: idPartialGap, Kind: "dynamic",
+			CanonicalURL: "https://x.com/synth_u/status/" + idPartialGap,
+			AuthorUID:    "900010", AuthorName: "Synth",
+			Title: "Partial Gap Essay", Desc: "Gap body.", PubTs: 1763800401,
+			Pages: []PlannedNotePage{{
+				Index: 1, Kind: "video", MediaID: "7_art_vid_gap",
+				VideoURLs: []string{"https://video.twimg.com/ext_tw_video/33/pu/vid/avc1/1280x720/SynthArtVid.mp4"},
+				Codec:     "avc", Width: 1280, Height: 720, Bitrate: 2176000, DurationSec: 1,
+			}},
+			Article: &PlannedArticle{
+				Title: "Partial Gap Essay", PlainText: "Gap body.",
+				CoverURLs: []string{"https://pbs.twimg.com/media/SynthArtCov?format=png&name=orig"},
+				Blocks: []PlannedArticleBlock{
+					{Type: "atomic", ImageURLs: []string{"https://pbs.twimg.com/media/SynthArtImg1?format=png&name=orig"}, MediaID: "img1", Width: 40, Height: 30},
+					{Type: "atomic", ImageURLs: []string{"https://pbs.twimg.com/media/SynthArtImg2?format=png&name=orig"}, MediaID: "img2", Width: 64, Height: 48},
+					{Type: "atomic", ImageURLs: []string{"https://pbs.twimg.com/media/SynthArtImg3?format=png&name=orig"}, MediaID: "img3", Width: 96, Height: 72},
+				},
+			},
+			Transport: site.XMediaTransport("", false),
+		}, nil
+	})
+	img1Hits.Store(0)
+	img2Hits.Store(0)
+	img3Hits.Store(0)
+	tkC, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idPartialGap, Source: "queue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitForTaskTerminal(t, mgr, tkC.TaskID, 10*time.Second); got.Status != "completed" {
+		t.Fatalf("case C partial gap retry status=%q err=%q", got.Status, got.ErrorMessage)
+	}
+	itemC, ok, _ := libStore.GetItem("x:dynamic:" + idPartialGap)
+	if !ok || itemC.Article == nil || len(itemC.Article.Blocks) != 3 ||
+		itemC.Article.Blocks[0].MediaRel != "images/02.png" ||
+		itemC.Article.Blocks[1].MediaRel != "images/03.png" ||
+		itemC.Article.Blocks[2].MediaRel != "images/04.png" {
+		t.Fatalf("case C retried blocks = %+v", itemC.Article)
+	}
+	if !bytes.Equal(readSaved(itemC.ItemDir, "images/02.png"), img1Bytes) {
+		t.Fatal("case C: images/02.png must match Img1 bytes")
+	}
+	if !bytes.Equal(readSaved(itemC.ItemDir, "images/03.png"), img2Bytes) {
+		t.Fatal("case C: images/03.png must match freshly downloaded Img2 bytes (not shifted Img3)")
+	}
+	if !bytes.Equal(readSaved(itemC.ItemDir, "images/04.png"), img3Bytes) {
+		t.Fatal("case C: images/04.png must match Img3 bytes")
+	}
+	if img1Hits.Load() != 0 || img2Hits.Load() != 1 || img3Hits.Load() != 0 {
+		t.Fatalf("case C expected hits=(0,1,0) [reuse Img1+Img3, fetch missing Img2], got (%d,%d,%d)", img1Hits.Load(), img2Hits.Load(), img3Hits.Load())
 	}
 }

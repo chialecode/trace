@@ -3,6 +3,7 @@ package service
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/chialecode/trace/internal/library"
@@ -430,5 +431,103 @@ func TestXMediaQualityV4BackfillDetectionAndNoFalseConflicts(t *testing.T) {
 	afterV4, ok, _ := b.lib.GetItem(metaV3.ItemKey)
 	if !ok || afterV4.CacheStandardVersion != library.XCacheStandardVersion {
 		t.Fatalf("Tier 0 postInspect did not stamp v4: std=%d", afterV4.CacheStandardVersion)
+	}
+}
+
+func TestXArticlePlannerAndDTOSkipEmptyVideoBlocksAndPreserveCaptions(t *testing.T) {
+	loc := testLocations(t)
+	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+
+	vid1 := x.MediaItem{
+		MediaKey:     "7_art_vid_1",
+		Kind:         x.MediaKindVideo,
+		VideoURL:     "https://video.twimg.com/ext_tw_video/1/pu/vid/avc1/1280x720/a.mp4",
+		Width:        1280,
+		Height:       720,
+		VideoBitrate: 2176000,
+		VideoCodec:   "avc",
+	}
+	vid2 := x.MediaItem{
+		MediaKey:     "7_art_vid_2",
+		Kind:         x.MediaKindVideo,
+		VideoURL:     "https://video.twimg.com/ext_tw_video/2/pu/vid/avc1/1280x720/b.mp4",
+		Width:        1280,
+		Height:       720,
+		VideoBitrate: 2176000,
+		VideoCodec:   "avc",
+	}
+	img1 := x.ArticleImage{
+		MediaID:          "art_img_1",
+		ImageURL:         "https://pbs.twimg.com/media/SynthArtImg1?format=png&name=orig",
+		PublicPreviewURL: "https://pbs.twimg.com/media/SynthArtImg1?format=png&name=orig",
+		Width:            800,
+		Height:           600,
+	}
+	img2 := x.ArticleImage{
+		MediaID:          "art_img_2",
+		ImageURL:         "https://pbs.twimg.com/media/SynthArtImg2?format=png&name=orig",
+		PublicPreviewURL: "https://pbs.twimg.com/media/SynthArtImg2?format=png&name=orig",
+		Width:            1024,
+		Height:           768,
+	}
+	art := &x.Article{
+		Title:     "Article With Embedded Video Before Images",
+		PlainText: "Body text.",
+		Images:    []x.ArticleImage{img1, img2},
+		Videos:    []x.MediaItem{vid1, vid2},
+		Blocks: []x.ArticleBlock{
+			{Type: x.ArticleBlockAtomic, Video: &vid1},
+			{Type: x.ArticleBlockAtomic, Text: "Embedded demo clip caption", Video: &vid2},
+			{Type: x.ArticleBlockAtomic, Image: &img1},
+			{Type: x.ArticleBlockAtomic, Image: &img2},
+		},
+	}
+
+	planned := buildXPlannedArticle(art)
+	if planned == nil {
+		t.Fatal("buildXPlannedArticle returned nil")
+	}
+	if len(planned.Blocks) != 3 {
+		t.Fatalf("buildXPlannedArticle blocks len = %d, want 3 (pure video-only block skipped): %+v", len(planned.Blocks), planned.Blocks)
+	}
+	if planned.Blocks[0].Text != "Embedded demo clip caption" || len(planned.Blocks[0].ImageURLs) != 0 {
+		t.Fatalf("planned block[0] = %+v, want video caption block", planned.Blocks[0])
+	}
+	if planned.Blocks[1].MediaID != "art_img_1" || planned.Blocks[2].MediaID != "art_img_2" {
+		t.Fatalf("planned image blocks = %+v, %+v", planned.Blocks[1], planned.Blocks[2])
+	}
+
+	dto := mapXArticleDTO(art)
+	if dto == nil {
+		t.Fatal("mapXArticleDTO returned nil")
+	}
+	if len(dto.Blocks) != 3 {
+		t.Fatalf("mapXArticleDTO blocks len = %d, want 3 (pure video-only block skipped): %+v", len(dto.Blocks), dto.Blocks)
+	}
+	if dto.Blocks[0].Text != "Embedded demo clip caption" || dto.Blocks[0].Image != nil {
+		t.Fatalf("dto block[0] = %+v, want caption-only block", dto.Blocks[0])
+	}
+	if dto.Blocks[1].Image == nil || !strings.Contains(dto.Blocks[1].Image.ImageURL, "SynthArtImg1") ||
+		dto.Blocks[2].Image == nil || !strings.Contains(dto.Blocks[2].Image.ImageURL, "SynthArtImg2") {
+		t.Fatalf("dto image blocks = %+v", dto.Blocks)
+	}
+
+	plan, err := b.buildXWorkPlanFromPost(&x.Post{
+		ID:      "1909800000000000099",
+		Author:  x.AuthorSummary{RestID: "9299", ScreenName: "art_vid_u", Name: "ArtVid"},
+		Article: art,
+	})
+	if err != nil {
+		t.Fatalf("buildXWorkPlanFromPost: %v", err)
+	}
+	if len(plan.Pages) != 2 || plan.Pages[0].Kind != "video" || plan.Pages[1].Kind != "video" {
+		t.Fatalf("expected 2 embedded video pages in plan.Pages, got %+v", plan.Pages)
+	}
+	if plan.Article == nil || len(plan.Article.Blocks) != 3 || plan.Article.Blocks[1].MediaID != "art_img_1" || plan.Article.Blocks[2].MediaID != "art_img_2" {
+		t.Fatalf("plan.Article.Blocks = %+v", plan.Article)
 	}
 }

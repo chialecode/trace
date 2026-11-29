@@ -2,6 +2,8 @@ package ui
 
 import (
 	"fmt"
+	"path"
+	"strconv"
 	"strings"
 
 	"github.com/chialecode/trace/internal/library"
@@ -158,9 +160,31 @@ func (a *App) renderXOnlineArticle(c *ui.Context, post *service.XPostDTO, itemKe
 	if cachedItem != nil && cachedItem.Article != nil && cachedItem.Article.CoverRel != "" {
 		doc.CoverRel = cachedItem.Article.CoverRel
 	}
+	cachedImgByOrd := make(map[int]string)
+	var cachedImgSeq []string
+	allCachedNumbered := true
+	if cachedItem != nil && cachedItem.Article != nil {
+		cachedOffset := len(cachedItem.NotePages)
+		for _, cblk := range cachedItem.Article.Blocks {
+			rel := strings.TrimSpace(cblk.MediaRel)
+			if rel == "" {
+				continue
+			}
+			cachedImgSeq = append(cachedImgSeq, rel)
+			if slotIdx, ok := parseUIArticleImageSlotIndex(rel); ok && slotIdx > cachedOffset {
+				ord := slotIdx - cachedOffset - 1
+				if _, seen := cachedImgByOrd[ord]; !seen {
+					cachedImgByOrd[ord] = rel
+				}
+			} else {
+				allCachedNumbered = false
+			}
+		}
+	}
 	if len(art.Blocks) > 0 {
 		doc.Blocks = make([]articleRenderBlock, 0, len(art.Blocks))
-		for i, blk := range art.Blocks {
+		imgOrd := 0
+		for _, blk := range art.Blocks {
 			rb := articleRenderBlock{
 				Type:    blk.Type,
 				Text:    blk.Text,
@@ -171,14 +195,42 @@ func (a *App) renderXOnlineArticle(c *ui.Context, post *service.XPostDTO, itemKe
 				rb.ImageURL = firstNonEmptyStrUI(blk.Image.PublicPreviewURL, blk.Image.ImageURL)
 				rb.Width = blk.Image.Width
 				rb.Height = blk.Image.Height
-			}
-			if cachedItem != nil && cachedItem.Article != nil && i < len(cachedItem.Article.Blocks) {
-				rb.MediaRel = strings.TrimSpace(cachedItem.Article.Blocks[i].MediaRel)
+				if rel, ok := cachedImgByOrd[imgOrd]; ok {
+					rb.MediaRel = rel
+				} else if !allCachedNumbered && imgOrd < len(cachedImgSeq) {
+					rb.MediaRel = cachedImgSeq[imgOrd]
+				}
+				imgOrd++
 			}
 			doc.Blocks = append(doc.Blocks, rb)
 		}
 	}
 	a.renderXArticleDocument(c, doc)
+}
+
+func parseUIArticleImageSlotIndex(rel string) (int, bool) {
+	clean := strings.TrimSpace(rel)
+	if !strings.HasPrefix(clean, "images/") {
+		return 0, false
+	}
+	base := strings.TrimPrefix(clean, "images/")
+	if strings.Contains(base, "/") {
+		return 0, false
+	}
+	stem := strings.TrimSuffix(base, path.Ext(base))
+	if stem == "" {
+		return 0, false
+	}
+	for i := 0; i < len(stem); i++ {
+		if stem[i] < '0' || stem[i] > '9' {
+			return 0, false
+		}
+	}
+	idx, err := strconv.Atoi(stem)
+	if err != nil || idx <= 0 {
+		return 0, false
+	}
+	return idx, true
 }
 
 // renderXOfflineArticle renders a cached X Article on /library/item with
@@ -447,6 +499,13 @@ func (a *App) renderXArticleDocument(c *ui.Context, doc articleRenderDoc) {
 					if imgBtn.Clicked() {
 						a.openPostImageViewer(doc.ItemKey, "x", galleryURLs, galleryRels, nil, idxCopy)
 					}
+				}
+				if txt := strings.TrimSpace(blk.Text); txt != "" {
+					a.renderRichText(c, txt, blk.Links, richTextOptions{
+						FontSize:   13,
+						LineHeight: LineHeightBody,
+						TextColor:  ColorTextMuted,
+					})
 				}
 				if blk.TweetID != "" {
 					tid := blk.TweetID

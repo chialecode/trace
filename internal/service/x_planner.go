@@ -531,6 +531,12 @@ func buildXPlannedArticle(art *x.Article) *download.PlannedArticle {
 				pb.Height = blk.Image.Height
 				pb.MediaID = library.SanitizeMediaToken(firstNonEmpty(blk.Image.MediaID, blk.Image.MediaKey))
 			}
+			// Embedded article videos/GIFs are downloaded via plan.Pages (NotePages); skip
+			// pure video-only or empty atomic blocks so PlannedArticle.Blocks matches persisted
+			// library.SanitizeItemArticle and never shifts subsequent block slots.
+			if len(pb.ImageURLs) == 0 && pb.Text == "" && len(pb.Links) == 0 && pb.TweetID == "" {
+				continue
+			}
 			planned.Blocks = append(planned.Blocks, pb)
 		}
 	}

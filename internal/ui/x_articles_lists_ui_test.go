@@ -481,3 +481,89 @@ func TestXListRouteTabsMemberSubscribeBatchImportAndResponsiveLayout(t *testing.
 		t.Fatal("expected deleted subscription member to no longer report owned despite stale DTO Subscribed=true")
 	}
 }
+
+func TestXArticleOnlineViewAlignsCachedImagesBySlotWhenVideoCaptionPrecedesImages(t *testing.T) {
+	app, stub, cleanup := newXUITestHarness(t)
+	defer cleanup()
+
+	const postID = "1900000000000008199"
+	postDir := filepath.Join(stub.raw.LibraryStore().CacheDir(), "x", "1000000000000000101", "posts", postID)
+	if err := os.MkdirAll(filepath.Join(postDir, "images"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(postDir, "cover.png"), makeSynthArticlePNGBytes(320, 180, color.RGBA{R: 30, G: 90, B: 180, A: 255}), 0o600)
+	_ = os.WriteFile(filepath.Join(postDir, "images", "01.png"), makeSynthArticlePNGBytes(240, 160, color.RGBA{R: 200, G: 50, B: 50, A: 255}), 0o600)
+	_ = os.WriteFile(filepath.Join(postDir, "images", "02.png"), makeSynthArticlePNGBytes(280, 200, color.RGBA{R: 50, G: 180, B: 90, A: 255}), 0o600)
+
+	// Pre-seed a v3 cached article (0 NotePages, 2 image blocks: images/01.png and images/02.png).
+	_, err := stub.raw.LibraryStore().SaveItem(postDir, library.ItemMetadata{
+		Version:              1,
+		ID:                   "dynamic:" + postID,
+		Site:                 "x",
+		Kind:                 "dynamic",
+		DynamicType:          "article",
+		TypeLabel:            "文章",
+		Status:               "complete",
+		Title:                "在线文章叠加本地图对齐测试",
+		Text:                 "正文",
+		PubTs:                1710006400,
+		CacheStandardVersion: 3,
+		Author:               library.ItemAuthor{Site: "x", UID: "1000000000000000101", UniqueID: "synth_writer", Name: "专栏作者"},
+		Media: []library.MediaFile{
+			{Role: "cover", Path: "cover.png", Width: 320, Height: 180},
+			{Role: "image", Path: "images/01.png", Width: 240, Height: 160},
+			{Role: "image", Path: "images/02.png", Width: 280, Height: 200},
+		},
+		Article: &library.ItemArticle{
+			Title:     "在线文章叠加本地图对齐测试",
+			CoverRel:  "cover.png",
+			PlainText: "正文",
+			Blocks: []library.ItemArticleBlock{
+				{Type: "atomic", MediaRel: "images/01.png"},
+				{Type: "atomic", MediaRel: "images/02.png"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveItem v3 article: %v", err)
+	}
+	app.RefreshData()
+
+	// Online v4 DTO has a caption-bearing video block ahead of the 2 inline images (3 blocks total).
+	app.CurrentXPost = &service.XPostDTO{
+		ID:           postID,
+		Author:       service.XAuthorDTO{RestID: "1000000000000000101", ScreenName: "synth_writer", Name: "专栏作者"},
+		CreatedAt:    1710006400,
+		CanonicalURL: "https://x.com/synth_writer/status/" + postID,
+		CacheKey:     "x:dynamic:" + postID,
+		Article: &service.XArticleDTO{
+			Title:     "在线文章叠加本地图对齐测试",
+			PlainText: "正文",
+			Cover:     &service.XArticleImageDTO{PublicPreviewURL: "https://pbs.twimg.com/media/SynthCov.png", Width: 320, Height: 180},
+			Blocks: []service.XArticleBlockDTO{
+				{Type: "atomic", Text: "前置视频说明文案"},
+				{Type: "atomic", Image: &service.XArticleImageDTO{PublicPreviewURL: "https://pbs.twimg.com/media/SynthImg1.png", Width: 240, Height: 160}},
+				{Type: "atomic", Image: &service.XArticleImageDTO{PublicPreviewURL: "https://pbs.twimg.com/media/SynthImg2.png", Width: 280, Height: 200}},
+			},
+		},
+	}
+	app.CurrentRoute = RouteXPost
+
+	tt := ui.NewTester(app.View, 1000, 1200)
+	tt.Frame()
+	if !tt.HasText("前置视频说明文案") {
+		t.Fatal("online article did not render video caption block")
+	}
+	tt.Click("查看文章图片 1")
+	tt.Frame()
+	if !app.ImageViewer.Open {
+		t.Fatal("clicking 查看文章图片 1 did not open ImageViewer")
+	}
+	wantRels := []string{"cover.png", "images/01.png", "images/02.png"}
+	if !slices.Equal(app.ImageViewer.RelPaths, wantRels) {
+		t.Fatalf("online article ImageViewer.RelPaths = %v, want %v (must align by image slot, not raw block index)", app.ImageViewer.RelPaths, wantRels)
+	}
+	if app.ImageViewer.Index != 1 {
+		t.Fatalf("clicking 查看文章图片 1 opened index %d, want 1 (images/01.png)", app.ImageViewer.Index)
+	}
+}

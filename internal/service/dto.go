@@ -1258,11 +1258,15 @@ func mapXArticleDTO(art *x.Article) *XArticleDTO {
 					}
 				}
 			}
+			imgDTO := mapXArticleImageDTO(blk.Image)
+			if imgDTO == nil && strings.TrimSpace(blk.Text) == "" && len(links) == 0 && strings.TrimSpace(blk.TweetID) == "" {
+				continue
+			}
 			out.Blocks = append(out.Blocks, XArticleBlockDTO{
 				Type:    blk.Type,
 				Text:    blk.Text,
 				Links:   links,
-				Image:   mapXArticleImageDTO(blk.Image),
+				Image:   imgDTO,
 				TweetID: blk.TweetID,
 			})
 		}

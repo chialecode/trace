@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/chialecode/trace/internal/library"
@@ -1500,8 +1501,9 @@ func (m *Manager) executeXPostTask(
 		}
 	}
 
+	var relocatedPrevArtRels map[string]bool
 	if plan.Article != nil {
-		artMeta, artMedia, artMissing, artPartialErrs, artErr := m.downloadXArticleAssets(
+		artMeta, artMedia, artMissing, artPartialErrs, relocatedRels, artErr := m.downloadXArticleAssets(
 			ctx, workTask, workDir, previous, exists, hasProtectedLocal, isConflict, forceOverwrite,
 			plan, title, fullText, len(plan.Pages), refreshOncePlan,
 		)
@@ -1512,6 +1514,7 @@ func (m *Manager) executeXPostTask(
 		mediaFiles = append(mediaFiles, artMedia...)
 		missing = append(missing, artMissing...)
 		partialErrors = append(partialErrors, artPartialErrs...)
+		relocatedPrevArtRels = relocatedRels
 	} else if previous.Article != nil && !isConflict && !forceOverwrite {
 		articleMeta = library.SanitizeItemArticle(previous.Article, string(site.X))
 		if hasProtectedLocal && articleMeta != nil {
@@ -1546,7 +1549,18 @@ func (m *Manager) executeXPostTask(
 		t.ErrorMessage = summarizeMissingReasons(missing)
 	}
 
-	mediaFiles, notePages = preserveValidPreviousImagesForStage(itemDir, workDir, previous, exists && !isConflict && !forceOverwrite, mediaFiles, notePages)
+	previousForPreserve := previous
+	if len(relocatedPrevArtRels) > 0 && len(previous.Media) > 0 {
+		filtered := make([]library.MediaFile, 0, len(previous.Media))
+		for _, mf := range previous.Media {
+			if relocatedPrevArtRels[mf.Path] {
+				continue
+			}
+			filtered = append(filtered, mf)
+		}
+		previousForPreserve.Media = filtered
+	}
+	mediaFiles, notePages = preserveValidPreviousImagesForStage(itemDir, workDir, previousForPreserve, exists && !isConflict && !forceOverwrite, mediaFiles, notePages)
 
 	meta := library.ItemMetadata{
 		Version:     1,
@@ -1652,9 +1666,9 @@ func (m *Manager) downloadXArticleAssets(
 	fallbackPlainText string,
 	imageIndexOffset int,
 	refreshOncePlan func() (WorkDownloadPlan, error),
-) (*library.ItemArticle, []library.MediaFile, []library.MissingRecord, []string, error) {
+) (*library.ItemArticle, []library.MediaFile, []library.MissingRecord, []string, map[string]bool, error) {
 	if plan.Article == nil {
-		return nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil
 	}
 	art := &library.ItemArticle{
 		Title:     firstNonEmptyStr(strings.TrimSpace(plan.Article.Title), fallbackTitle),
@@ -1675,13 +1689,44 @@ func (m *Manager) downloadXArticleAssets(
 		}
 		return ""
 	}
-	findPrevBlockImgRel := func(blockIdx int) string {
-		if previous.Article == nil || blockIdx < 0 || blockIdx >= len(previous.Article.Blocks) {
+	// Map previous valid inline article images by their 0-based image ordinal
+	// (derived from saved slot index minus len(previous.NotePages)) instead of raw
+	// block index so prepended/removed non-image blocks (e.g. embedded video captions)
+	// or partial-download gaps never shift local image reuse across slots.
+	prevArtImgByOrd := make(map[int]string)
+	var prevArtImgSeq []string
+	allPrevNumbered := true
+	if previous.Article != nil && len(previous.Article.Blocks) > 0 {
+		prevOffset := len(previous.NotePages)
+		for _, pblk := range previous.Article.Blocks {
+			rel := strings.TrimSpace(pblk.MediaRel)
+			if rel == "" || !mediaIsValid(previous, rel) {
+				continue
+			}
+			prevArtImgSeq = append(prevArtImgSeq, rel)
+			if slotIdx, ok := parseXArticleImageSlotIndex(rel); ok && slotIdx > prevOffset {
+				ord := slotIdx - prevOffset - 1
+				if _, seen := prevArtImgByOrd[ord]; !seen {
+					prevArtImgByOrd[ord] = rel
+				}
+			} else {
+				allPrevNumbered = false
+			}
+		}
+	}
+	usedPrevArtRels := make(map[string]bool)
+	relocatedPrevArtRels := make(map[string]bool)
+	findPrevBlockImgRel := func(imgOrd int) string {
+		if imgOrd < 0 {
 			return ""
 		}
-		rel := strings.TrimSpace(previous.Article.Blocks[blockIdx].MediaRel)
-		if rel != "" && mediaIsValid(previous, rel) {
+		if rel, ok := prevArtImgByOrd[imgOrd]; ok && !usedPrevArtRels[rel] {
 			return rel
+		}
+		if !allPrevNumbered && imgOrd < len(prevArtImgSeq) {
+			if rel := prevArtImgSeq[imgOrd]; rel != "" && !usedPrevArtRels[rel] {
+				return rel
+			}
 		}
 		return ""
 	}
@@ -1706,7 +1751,7 @@ func (m *Manager) downloadXArticleAssets(
 				return buildXImageCandidateURLs(fresh.CoverURLs), nil
 			})
 			coverMedia, cErr = m.cacheDouyinSniffedImage(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, "cover", "cover", coverCandidates, plan.Article.CoverWidth, plan.Article.CoverHeight, plan.Transport, refreshCover)
-			if cErr != nil && hasProtectedLocal && !forceOverwrite && prevCover != "" && ctx.Err() == nil && !isStorageError(cErr) {
+			if cErr != nil && hasProtectedLocal && !forceOverwrite && prevCover != "" && ctx.Err() == nil && !isSiteStopError(cErr) && !isStorageError(cErr) {
 				if copied, rErr := copyLocalMediaToStageAs(previous, prevCover, "cover", "cover", workDir); rErr == nil {
 					coverMedia, cErr = copied, nil
 				}
@@ -1714,10 +1759,10 @@ func (m *Manager) downloadXArticleAssets(
 		}
 		if cErr != nil {
 			if isSiteStopError(cErr) || isStorageError(cErr) || ctx.Err() != nil {
-				return nil, nil, nil, nil, cErr
+				return nil, nil, nil, nil, nil, cErr
 			}
 			if hasProtectedLocal && (isConflict || forceOverwrite) && isDegradedSiteError(cErr) {
-				return nil, nil, nil, nil, wrapRemoteDegraded(cErr)
+				return nil, nil, nil, nil, nil, wrapRemoteDegraded(cErr)
 			}
 			reason := "文章封面下载失败 (" + classifyDownloadError(cErr) + ")"
 			missing = append(missing, library.MissingRecord{Item: "cover", Reason: reason})
@@ -1729,9 +1774,10 @@ func (m *Manager) downloadXArticleAssets(
 	}
 
 	nextImgIdx := imageIndexOffset
+	articleImgOrd := 0
 	if len(plan.Article.Blocks) > 0 {
 		art.Blocks = make([]library.ItemArticleBlock, 0, len(plan.Article.Blocks))
-		for bi, blk := range plan.Article.Blocks {
+		for _, blk := range plan.Article.Blocks {
 			itemBlk := library.ItemArticleBlock{
 				Type:    blk.Type,
 				Text:    strings.TrimSpace(blk.Text),
@@ -1739,42 +1785,63 @@ func (m *Manager) downloadXArticleAssets(
 				TweetID: strings.TrimSpace(blk.TweetID),
 			}
 			if len(blk.ImageURLs) > 0 {
+				imgOrd := articleImgOrd
+				articleImgOrd++
 				nextImgIdx++
 				imgIdx := nextImgIdx
-				blockIdx := bi
 				prefix := fmt.Sprintf("images/%02d", imgIdx)
 				var imgMedia *library.MediaFile
 				var imgErr error
-				prevRel := findPrevBlockImgRel(blockIdx)
+				reusedFromPrev := ""
+				prevRel := findPrevBlockImgRel(imgOrd)
 				if hasProtectedLocal && !isConflict && !forceOverwrite && prevRel != "" {
-					imgMedia, _ = copyLocalMediaToStageAs(previous, prevRel, prefix, "image", workDir)
+					if copied, cErr := copyLocalMediaToStageAs(previous, prevRel, prefix, "image", workDir); cErr == nil && copied != nil {
+						imgMedia = copied
+						reusedFromPrev = prevRel
+					}
 				}
 				if imgMedia == nil {
 					imgCandidates := buildXImageCandidateURLs(blk.ImageURLs)
 					refreshImg := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-						if fresh.Article != nil && blockIdx < len(fresh.Article.Blocks) {
-							return buildXImageCandidateURLs(fresh.Article.Blocks[blockIdx].ImageURLs), nil
+						if fresh.Article != nil {
+							freshOrd := 0
+							for _, fblk := range fresh.Article.Blocks {
+								if len(fblk.ImageURLs) == 0 {
+									continue
+								}
+								if freshOrd == imgOrd {
+									return buildXImageCandidateURLs(fblk.ImageURLs), nil
+								}
+								freshOrd++
+							}
 						}
 						return nil, nil
 					})
 					imgMedia, imgErr = m.cacheDouyinSniffedImage(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, "image", prefix, imgCandidates, blk.Width, blk.Height, plan.Transport, refreshImg)
-					if imgErr != nil && hasProtectedLocal && !forceOverwrite && prevRel != "" && ctx.Err() == nil && !isStorageError(imgErr) {
-						if copied, rErr := copyLocalMediaToStageAs(previous, prevRel, prefix, "image", workDir); rErr == nil {
+					if imgErr != nil && hasProtectedLocal && !forceOverwrite && prevRel != "" && ctx.Err() == nil && !isSiteStopError(imgErr) && !isStorageError(imgErr) {
+						if copied, rErr := copyLocalMediaToStageAs(previous, prevRel, prefix, "image", workDir); rErr == nil && copied != nil {
 							imgMedia, imgErr = copied, nil
+							reusedFromPrev = prevRel
 						}
 					}
 				}
 				if imgErr != nil {
 					if isSiteStopError(imgErr) || isStorageError(imgErr) || ctx.Err() != nil {
-						return nil, nil, nil, nil, imgErr
+						return nil, nil, nil, nil, nil, imgErr
 					}
 					if hasProtectedLocal && (isConflict || forceOverwrite) && isDegradedSiteError(imgErr) {
-						return nil, nil, nil, nil, wrapRemoteDegraded(imgErr)
+						return nil, nil, nil, nil, nil, wrapRemoteDegraded(imgErr)
 					}
 					reason := fmt.Sprintf("文章第 %02d 张内嵌图下载失败 (%s)", imgIdx, classifyDownloadError(imgErr))
 					missing = append(missing, library.MissingRecord{Item: fmt.Sprintf("article_image_%02d", imgIdx), Reason: reason})
 					partialErrors = append(partialErrors, reason)
 				} else if imgMedia != nil {
+					if reusedFromPrev != "" {
+						usedPrevArtRels[reusedFromPrev] = true
+						if imgMedia.Path != reusedFromPrev {
+							relocatedPrevArtRels[reusedFromPrev] = true
+						}
+					}
 					itemBlk.MediaRel = imgMedia.Path
 					mediaFiles = append(mediaFiles, *imgMedia)
 				}
@@ -1783,7 +1850,32 @@ func (m *Manager) downloadXArticleAssets(
 		}
 	}
 
-	return library.SanitizeItemArticle(art, string(site.X)), mediaFiles, missing, partialErrors, nil
+	return library.SanitizeItemArticle(art, string(site.X)), mediaFiles, missing, partialErrors, relocatedPrevArtRels, nil
+}
+
+func parseXArticleImageSlotIndex(rel string) (int, bool) {
+	clean := strings.TrimSpace(rel)
+	if !strings.HasPrefix(clean, "images/") {
+		return 0, false
+	}
+	base := strings.TrimPrefix(clean, "images/")
+	if strings.Contains(base, "/") {
+		return 0, false
+	}
+	stem := strings.TrimSuffix(base, path.Ext(base))
+	if stem == "" {
+		return 0, false
+	}
+	for i := 0; i < len(stem); i++ {
+		if stem[i] < '0' || stem[i] > '9' {
+			return 0, false
+		}
+	}
+	idx, err := strconv.Atoi(stem)
+	if err != nil || idx <= 0 {
+		return 0, false
+	}
+	return idx, true
 }
 
 func xCardCoverNeedsUpgrade(localSource string, coverCandidates []string) bool {
