@@ -379,7 +379,7 @@ func (a *App) renderXArticleDocument(c *ui.Context, doc articleRenderDoc) {
 					FontSize:         15,
 					LineHeight:       LineHeightBody,
 					TextColor:        ColorTextMain,
-					LinkifyXMentions: true,
+					LinkifyXEntities: true,
 				})
 			}
 			return
@@ -400,7 +400,7 @@ func (a *App) renderXArticleDocument(c *ui.Context, doc articleRenderDoc) {
 								FontSize:         18,
 								LineHeight:       LineHeightHeading,
 								TextColor:        ColorTextMain,
-								LinkifyXMentions: true,
+								LinkifyXEntities: true,
 							})
 						} else {
 							ui.Text(c, txt).FontSize(18).FontWeight(700).LineHeight(LineHeightHeading).TextColor(ColorTextMain)
@@ -416,7 +416,7 @@ func (a *App) renderXArticleDocument(c *ui.Context, doc articleRenderDoc) {
 								FontSize:         16,
 								LineHeight:       LineHeightHeading,
 								TextColor:        ColorTextMain,
-								LinkifyXMentions: true,
+								LinkifyXEntities: true,
 							})
 						} else {
 							ui.Text(c, txt).FontSize(16).FontWeight(600).LineHeight(LineHeightHeading).TextColor(ColorTextMain)
@@ -440,7 +440,7 @@ func (a *App) renderXArticleDocument(c *ui.Context, doc articleRenderDoc) {
 									FontSize:         14,
 									LineHeight:       LineHeightBody,
 									TextColor:        ColorTextMuted,
-									LinkifyXMentions: true,
+									LinkifyXEntities: true,
 								})
 							})
 						})
@@ -457,7 +457,7 @@ func (a *App) renderXArticleDocument(c *ui.Context, doc articleRenderDoc) {
 								FontSize:         15,
 								LineHeight:       LineHeightBody,
 								TextColor:        ColorTextMain,
-								LinkifyXMentions: true,
+								LinkifyXEntities: true,
 							})
 						})
 					})
@@ -472,7 +472,7 @@ func (a *App) renderXArticleDocument(c *ui.Context, doc articleRenderDoc) {
 								FontSize:         15,
 								LineHeight:       LineHeightBody,
 								TextColor:        ColorTextMain,
-								LinkifyXMentions: true,
+								LinkifyXEntities: true,
 							})
 						})
 					})
@@ -511,7 +511,7 @@ func (a *App) renderXArticleDocument(c *ui.Context, doc articleRenderDoc) {
 						FontSize:         13,
 						LineHeight:       LineHeightBody,
 						TextColor:        ColorTextMuted,
-						LinkifyXMentions: true,
+						LinkifyXEntities: true,
 					})
 				}
 				if blk.TweetID != "" {
@@ -548,7 +548,7 @@ func (a *App) renderXArticleDocument(c *ui.Context, doc articleRenderDoc) {
 						FontSize:         15,
 						LineHeight:       LineHeightBody,
 						TextColor:        ColorTextMain,
-						LinkifyXMentions: true,
+						LinkifyXEntities: true,
 					})
 				}
 			}

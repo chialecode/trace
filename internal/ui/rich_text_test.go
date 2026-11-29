@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/chialecode/trace/internal/credential"
 	"github.com/chialecode/trace/internal/library"
@@ -1341,4 +1342,484 @@ func TestXMentionAndHeaderHyperlinksAcrossAllViews(t *testing.T) {
 		}
 	}
 	_ = savedReg
+}
+
+func TestXHashtagParsingAndBoundaryRules(t *testing.T) {
+	// Verify Japanese katakana prolonged sound mark 'ー' (U+30FC, category Lm) counts as a letter
+	// while katakana middle dot '・' (U+30FB, category Po) terminates hashtags cleanly.
+	if !unicode.IsLetter('ー') {
+		t.Fatal("expected unicode.IsLetter('ー') == true")
+	}
+	if isXHashtagBodyRune('・') {
+		t.Fatal("expected katakana middle dot '・' to stop hashtags")
+	}
+
+	// 1. IsValidXHashtag & xHashtagURLFromTag validation and percent-encoding.
+	for _, tc := range []struct {
+		raw     string
+		wantTag string
+		wantURL string
+	}{
+		{raw: "#ExampleTag", wantTag: "ExampleTag", wantURL: "https://x.com/hashtag/ExampleTag"},
+		{raw: "ExampleTag", wantTag: "ExampleTag", wantURL: "https://x.com/hashtag/ExampleTag"},
+		{raw: "#tag_2026", wantTag: "tag_2026", wantURL: "https://x.com/hashtag/tag_2026"},
+		{raw: "#2026_tag", wantTag: "2026_tag", wantURL: "https://x.com/hashtag/2026_tag"},
+		{raw: "#_tag", wantTag: "_tag", wantURL: "https://x.com/hashtag/_tag"},
+		{raw: "#C", wantTag: "C", wantURL: "https://x.com/hashtag/C"},
+		{raw: "#コスプレ", wantTag: "コスプレ", wantURL: "https://x.com/hashtag/%E3%82%B3%E3%82%B9%E3%83%97%E3%83%AC"},
+		{raw: "#アニメー", wantTag: "アニメー", wantURL: "https://x.com/hashtag/%E3%82%A2%E3%83%8B%E3%83%A1%E3%83%BC"},
+		{raw: "#中文话题", wantTag: "中文话题", wantURL: "https://x.com/hashtag/%E4%B8%AD%E6%96%87%E8%AF%9D%E9%A2%98"},
+		{raw: "＃话题", wantTag: "话题", wantURL: "https://x.com/hashtag/%E8%AF%9D%E9%A2%98"},
+		{raw: "#한국어", wantTag: "한국어", wantURL: "https://x.com/hashtag/%ED%95%9C%EA%B5%AD%EC%96%B4"},
+		{raw: "#cafe\u0301", wantTag: "cafe\u0301", wantURL: "https://x.com/hashtag/cafe%CC%81"},
+	} {
+		gotTag, ok := IsValidXHashtag(tc.raw)
+		if !ok || gotTag != tc.wantTag {
+			t.Fatalf("IsValidXHashtag(%q) = (%q, %v), want (%q, true)", tc.raw, gotTag, ok, tc.wantTag)
+		}
+		gotURL, ok := xHashtagURLFromTag(tc.raw)
+		if !ok || gotURL != tc.wantURL {
+			t.Fatalf("xHashtagURLFromTag(%q) = (%q, %v), want (%q, true)", tc.raw, gotURL, ok, tc.wantURL)
+		}
+	}
+	for _, invalid := range []string{"", "#", "＃", "#123", "#2026", "#___", "#1_2", "#a-b", "#a.b", "#a/b", "#a b", "#\uFE0F\u20E3", "#\uFE0F\u20E3tag"} {
+		if tag, ok := IsValidXHashtag(invalid); ok {
+			t.Fatalf("IsValidXHashtag(%q) = (%q, true), want invalid", invalid, tag)
+		}
+	}
+
+	// Verify inline link icon is suppressed for both ASCII '#' and fullwidth '＃' hashtags.
+	for _, noIcon := range []string{"#ExampleTag", "＃话题", "@synth_u", "＠synth_u"} {
+		if shouldShowInlineLinkIcon(noIcon) {
+			t.Fatalf("shouldShowInlineLinkIcon(%q) = true, want false", noIcon)
+		}
+	}
+	if !shouldShowInlineLinkIcon("example.com/docs") {
+		t.Fatal("shouldShowInlineLinkIcon(example.com/docs) = false, want true")
+	}
+
+	// 2. Full rich-line parsing: ASCII, Japanese, Chinese, fullwidth, mixed @handle + URLs, and strict boundaries.
+	text := strings.Join([]string{
+		"#ExampleTag #tag_2026 (#_lead) （#2026_event） 【#中文话题】 ＃全角话题",
+		"日文：#コスプレ #アニメー #アニメ・漫画 および #ひらがな #漢字話題。",
+		"相邻：#tag1 #tag2 以及 #slash1/#slash2 和 #comma1、#comma2 与 #first#second ❤️#heart_tag #tail_emoji😀",
+		"混排：#MixTag 感谢 @synth_partner 查阅 https://docs.example.dev/p#section 与 example.com/a#bare_frag 结束",
+		"负例：#123 #2026 #___ #1_2 foo#bar 中文#紧邻 C# F# cafe\u0301#accent &#39; &#x27; ##double ###triple ＃＃full #\uFE0F\u20E3tag #ftp://bad @user_ok#not_tag https://example.com/#top example.com/#root https://video.twimg.com/a/#blocked_frag",
+	}, "\n")
+
+	paras, hasRich := parseRichTextParagraphsWithOptions(text, nil, false, true)
+	if !hasRich || len(paras) != 5 {
+		t.Fatalf("unexpected rich paragraphs: hasRich=%v len=%d", hasRich, len(paras))
+	}
+	var gotLabels, gotURLs []string
+	for _, p := range paras {
+		for _, sp := range p.Spans {
+			if sp.Kind == richSpanLink {
+				gotLabels = append(gotLabels, sp.Label)
+				gotURLs = append(gotURLs, sp.URL)
+			}
+		}
+	}
+	wantLabels := []string{
+		"#ExampleTag", "#tag_2026", "#_lead", "#2026_event", "#中文话题", "＃全角话题",
+		"#コスプレ", "#アニメー", "#アニメ", "#ひらがな", "#漢字話題",
+		"#tag1", "#tag2", "#slash1", "#slash2", "#comma1", "#comma2", "#first", "#heart_tag", "#tail_emoji",
+		"#MixTag", "@synth_partner", "docs.example.dev/p", "example.com/a#bare_frag",
+		"@user_ok", "example.com", "example.com/#root",
+	}
+	wantURLs := []string{
+		"https://x.com/hashtag/ExampleTag",
+		"https://x.com/hashtag/tag_2026",
+		"https://x.com/hashtag/_lead",
+		"https://x.com/hashtag/2026_event",
+		"https://x.com/hashtag/%E4%B8%AD%E6%96%87%E8%AF%9D%E9%A2%98",
+		"https://x.com/hashtag/%E5%85%A8%E8%A7%92%E8%AF%9D%E9%A2%98",
+		"https://x.com/hashtag/%E3%82%B3%E3%82%B9%E3%83%97%E3%83%AC",
+		"https://x.com/hashtag/%E3%82%A2%E3%83%8B%E3%83%A1%E3%83%BC",
+		"https://x.com/hashtag/%E3%82%A2%E3%83%8B%E3%83%A1",
+		"https://x.com/hashtag/%E3%81%B2%E3%82%89%E3%81%8C%E3%81%AA",
+		"https://x.com/hashtag/%E6%BC%A2%E5%AD%97%E8%A9%B1%E9%A1%8C",
+		"https://x.com/hashtag/tag1",
+		"https://x.com/hashtag/tag2",
+		"https://x.com/hashtag/slash1",
+		"https://x.com/hashtag/slash2",
+		"https://x.com/hashtag/comma1",
+		"https://x.com/hashtag/comma2",
+		"https://x.com/hashtag/first",
+		"https://x.com/hashtag/heart_tag",
+		"https://x.com/hashtag/tail_emoji",
+		"https://x.com/hashtag/MixTag",
+		"https://x.com/synth_partner",
+		"https://docs.example.dev/p#section",
+		"https://example.com/a#bare_frag",
+		"https://x.com/user_ok",
+		"https://example.com/#top",
+		"https://example.com/#root",
+	}
+	if !slices.Equal(gotLabels, wantLabels) || !slices.Equal(gotURLs, wantURLs) {
+		t.Fatalf("X hashtag links mismatch:\ngotLabels = %q\nwantLabels= %q\ngotURLs   = %q\nwantURLs  = %q", gotLabels, wantLabels, gotURLs, wantURLs)
+	}
+	for _, u := range gotURLs {
+		for _, forbidden := range []string{"123", "2026", "___", "1_2", "bar", "second", "accent", "x27", "double", "triple", "full", "ftp", "not_tag", "section", "bare_frag", "top", "root", "blocked_frag"} {
+			if u == "https://x.com/hashtag/"+forbidden {
+				t.Fatalf("false-positive X hashtag URL %q generated", u)
+			}
+		}
+	}
+
+	// 3. Non-X sites MUST NOT be affected (Bilibili plain, Douyin highlight-only, Weibo structured link).
+	biliParas, biliRich := parseRichTextParagraphsWithOptions("B站动态 #ExampleTag #中文话题 ＃全角话题", nil, false, false)
+	if biliRich || len(biliParas) != 1 || len(biliParas[0].Spans) != 1 || biliParas[0].Spans[0].Kind != richSpanPlain {
+		t.Fatalf("non-X Bilibili text must not auto-linkify hashtags: rich=%v paras=%+v", biliRich, biliParas)
+	}
+
+	dyParas, dyRich := parseRichTextParagraphsWithOptions("抖音图文 #风光 #ExampleTag 结束", nil, true, false)
+	if !dyRich {
+		t.Fatal("expected Douyin highlightHashtags to keep highlighting #hashtags")
+	}
+	for _, sp := range dyParas[0].Spans {
+		if sp.Kind == richSpanLink {
+			t.Fatalf("Douyin #hashtag must stay non-clickable highlight, got link span: %+v", sp)
+		}
+	}
+
+	wbParas, wbRich := parseRichTextParagraphsWithOptions(
+		"微博正文 #系统工程# 与未标话题 #ExampleTag 结束",
+		[]service.TextLinkDTO{{Label: "#系统工程#", URL: "https://s.weibo.com/weibo?q=%23%E7%B3%BB%E7%BB%9F%E5%B7%A5%E7%A8%8B%23"}},
+		false,
+		false,
+	)
+	if !wbRich {
+		t.Fatal("expected Weibo structured hashtag link to remain active")
+	}
+	for _, sp := range wbParas[0].Spans {
+		if sp.Kind == richSpanLink && strings.HasPrefix(sp.URL, "https://x.com/hashtag/") {
+			t.Fatalf("Weibo post must NEVER generate X hashtag URL: %+v", sp)
+		}
+	}
+}
+
+func TestXHashtagHyperlinksAcrossRegularAndQuotedPosts(t *testing.T) {
+	app, stub, cleanup := newXUITestHarness(t)
+	defer cleanup()
+
+	desk := stub.raw.Desktop().(*service.MockDesktop)
+	const (
+		outerUID    = "900061001"
+		outerHandle = "hash_outer_x"
+		quotedUID   = "900061002"
+		quotedHdl   = "hash_quoted_x"
+		innerUID    = "900061003"
+		innerHdl    = "hash_inner_x"
+	)
+
+	if _, err := stub.raw.CreateSubscription("话题外层订阅", "", []subscription.AccountRef{
+		{Site: "x", UID: outerUID, UniqueID: outerHandle, Name: "话题外层作者"},
+	}, subscription.SubRules{ScheduledCheck: true}); err != nil {
+		t.Fatalf("CreateSubscription: %v", err)
+	}
+
+	cacheDir := stub.raw.LibraryStore().CacheDir()
+
+	// 1. Regular cached X post with ASCII, Japanese, Chinese, fullwidth hashtags + negative cases.
+	regDir := filepath.Join(cacheDir, "x", outerUID, "posts", "1900000000000099901")
+	savedReg, err := stub.raw.LibraryStore().SaveItem(regDir, library.ItemMetadata{
+		Version:   1,
+		ID:        "1900000000000099901",
+		RawID:     "1900000000000099901",
+		Site:      "x",
+		Kind:      "dynamic",
+		TypeLabel: "帖子",
+		Status:    "complete",
+		Title:     "常规帖 #ExampleTag #tag_2026",
+		Text:      "常规帖 #ExampleTag #tag_2026 #コスプレ #アニメー #中文话题 ＃全角话题，忽略 #123 foo#bar C# &#39; ##double 与 https://docs.example.dev/p#frag",
+		URL:       "https://x.com/" + outerHandle + "/status/1900000000000099901",
+		PubTs:     1710040100,
+		CachedAt:  "2026-03-07T10:00:00Z",
+		Author:    library.ItemAuthor{Site: "x", UID: outerUID, UniqueID: outerHandle, Name: "话题外层作者"},
+	})
+	if err != nil {
+		t.Fatalf("SaveItem(regular X hashtags): %v", err)
+	}
+
+	// 2. Quoted cached X post with outer, depth-0 quoted, and depth-1 nested quote hashtags.
+	quoteDir := filepath.Join(cacheDir, "x", outerUID, "forwards", "1900000000000099902")
+	savedQuote, err := stub.raw.LibraryStore().SaveItem(quoteDir, library.ItemMetadata{
+		Version:     1,
+		ID:          "1900000000000099902",
+		RawID:       "1900000000000099902",
+		Site:        "x",
+		Kind:        "dynamic",
+		DynamicType: "forward",
+		TypeLabel:   "引用帖子",
+		Status:      "complete",
+		Title:       "外层引用 #OuterTag",
+		Text:        "外层引用 #OuterTag 与 ＃外层全角",
+		URL:         "https://x.com/" + outerHandle + "/status/1900000000000099902",
+		PubTs:       1710040200,
+		CachedAt:    "2026-03-07T10:05:00Z",
+		Author:      library.ItemAuthor{Site: "x", UID: outerUID, UniqueID: outerHandle, Name: "话题外层作者"},
+		Origin: &library.ItemOrigin{
+			Site:   "x",
+			ID:     "1900000000000099900",
+			Author: library.ItemAuthor{Site: "x", UID: quotedUID, UniqueID: quotedHdl, Name: "引用原作者"},
+			PubTs:  1710039000,
+			Text:   "引用原帖 #QuoteASCII #引用话题 #コスプレ撮影 @synth_partner",
+			Origin: &library.ItemOrigin{
+				Site:   "x",
+				ID:     "1900000000000099899",
+				Author: library.ItemAuthor{Site: "x", UID: innerUID, UniqueID: innerHdl, Name: "内层作者"},
+				PubTs:  1710038000,
+				Title:  "内层引用 #InnerTag",
+				Text:   "内层引用 #InnerTag",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveItem(quote X hashtags): %v", err)
+	}
+
+	app.CompleteLogin()
+	app.Navigate(RouteHome)
+	tt := ui.NewTester(app.View, 1280, 1600)
+	tt.Frame()
+
+	// A. Home feed: regular X post & quoted X post hashtags clickable, negative cases NOT links, zero API calls!
+	callsBefore := stub.xCalls.Load()
+	for _, forbiddenLbl := range []string{
+		"打开链接：#123",
+		"打开链接：#bar",
+		"打开链接：#39",
+		"打开链接：#double",
+		"打开链接：#frag",
+	} {
+		if _, ok := tt.Find(forbiddenLbl); ok {
+			t.Fatalf("Home feed must NOT render negative boundary case %q as clickable link", forbiddenLbl)
+		}
+	}
+	for _, lbl := range []string{
+		"打开链接：#ExampleTag",
+		"打开链接：#tag_2026",
+		"打开链接：#コスプレ",
+		"打开链接：#アニメー",
+		"打开链接：#中文话题",
+		"打开链接：＃全角话题",
+		"打开链接：#OuterTag",
+		"打开链接：＃外层全角",
+		"打开链接：#QuoteASCII",
+		"打开链接：#引用话题",
+		"打开链接：#コスプレ撮影",
+		"打开链接：#InnerTag",
+	} {
+		if err := tt.Click(lbl); err != nil {
+			t.Fatalf("Home feed Click(%q) failed: %v", lbl, err)
+		}
+	}
+	if stub.xCalls.Load() != callsBefore {
+		t.Fatalf("Home feed hashtag clicks issued %d unexpected API calls", stub.xCalls.Load()-callsBefore)
+	}
+
+	// Verify 720 / 1000 / 1280 widths have zero horizontal overflow on Home with X hashtags.
+	for _, w := range []int{720, 1000, 1280} {
+		tt.SetSize(w, 1600)
+		tt.Frame()
+		assertDesktopNoHorizontalOverflow(t, tt, w, "home-x-hashtags")
+	}
+
+	// B. Offline /library/item: regular post, quoted post, thread, and X Article hashtags with zero API calls.
+	tt.SetSize(1280, 1400)
+	callsBeforeOffline := stub.xCalls.Load()
+	app.OpenLibraryItemDetail(savedReg)
+	tt.Frame()
+	for _, lbl := range []string{"打开链接：#ExampleTag", "打开链接：#コスプレ", "打开链接：#中文话题", "打开链接：＃全角话题"} {
+		if err := tt.Click(lbl); err != nil {
+			t.Fatalf("Offline regular X Click(%q) failed: %v", lbl, err)
+		}
+	}
+
+	app.OpenLibraryItemDetail(savedQuote)
+	tt.Frame()
+	for _, lbl := range []string{"打开链接：#OuterTag", "打开链接：#QuoteASCII", "打开链接：#引用话题", "打开链接：#InnerTag"} {
+		if err := tt.Click(lbl); err != nil {
+			t.Fatalf("Offline quote X Click(%q) failed: %v", lbl, err)
+		}
+	}
+
+	app.OpenLibraryItemDetail(library.ItemMetadata{
+		ItemKey: "x:dynamic:1900000000000099905",
+		Site:    "x",
+		Kind:    "dynamic",
+		ID:      "1900000000000099905",
+		RawID:   "1900000000000099905",
+		PubTs:   1710040500,
+		Author:  library.ItemAuthor{Site: "x", UID: outerUID, UniqueID: outerHandle, Name: "话题外层作者"},
+		Article: &library.ItemArticle{
+			Title: "离线文章话题测试",
+			Blocks: []library.ItemArticleBlock{
+				{Type: "header-one", Text: "章节 #ArtHeaderTag"},
+				{Type: "unstyled", Text: "正文 #文章话题 完成。"},
+			},
+		},
+	})
+	tt.Frame()
+	for _, lbl := range []string{"打开链接：#ArtHeaderTag", "打开链接：#文章话题"} {
+		if err := tt.Click(lbl); err != nil {
+			t.Fatalf("Offline X Article Click(%q) failed: %v", lbl, err)
+		}
+	}
+	if stub.xCalls.Load() != callsBeforeOffline {
+		t.Fatalf("offline /library/item X hashtag clicks issued %d unexpected API calls", stub.xCalls.Load()-callsBeforeOffline)
+	}
+
+	// C. Online X Post Detail: main body, quoted body, nested quote body, and thread continuation (zero API calls).
+	callsBeforeOnline := stub.xCalls.Load()
+	app.CurrentLibraryDetail = nil
+	app.CurrentXPost = &service.XPostDTO{
+		ID:        "1900000000000099910",
+		Author:    service.XAuthorDTO{RestID: outerUID, ScreenName: outerHandle, Name: "话题外层作者"},
+		CreatedAt: 1710041000,
+		Text:      "在线主帖 #OnlineMain #主帖中文",
+		IsQuote:   true,
+		Quoted: &service.XPostDTO{
+			ID:        "1900000000000099911",
+			Author:    service.XAuthorDTO{RestID: quotedUID, ScreenName: quotedHdl, Name: "引用原作者"},
+			CreatedAt: 1710040900,
+			Text:      "在线引用 #OnlineQuote #オンライン",
+			Quoted: &service.XPostDTO{
+				ID:        "1900000000000099912",
+				Author:    service.XAuthorDTO{RestID: innerUID, ScreenName: innerHdl, Name: "内层作者"},
+				CreatedAt: 1710040800,
+				Text:      "在线内层 #OnlineInner",
+			},
+		},
+		Thread: []service.XPostDTO{{
+			ID:        "1900000000000099913",
+			Author:    service.XAuthorDTO{RestID: outerUID, ScreenName: outerHandle, Name: "话题外层作者"},
+			CreatedAt: 1710041060,
+			Text:      "在线续帖 #ThreadTopic",
+		}},
+		CanonicalURL: "https://x.com/" + outerHandle + "/status/1900000000000099910",
+	}
+	app.CurrentRoute = RouteXPost
+	tt.Frame()
+	for _, lbl := range []string{
+		"打开链接：#OnlineMain",
+		"打开链接：#主帖中文",
+		"打开链接：#OnlineQuote",
+		"打开链接：#オンライン",
+		"打开链接：#OnlineInner",
+		"打开链接：#ThreadTopic",
+	} {
+		if err := tt.Click(lbl); err != nil {
+			t.Fatalf("Online X Post Detail Click(%q) failed: %v", lbl, err)
+		}
+	}
+	if stub.xCalls.Load() != callsBeforeOnline {
+		t.Fatalf("Online X Post Detail hashtag clicks issued %d unexpected API calls", stub.xCalls.Load()-callsBeforeOnline)
+	}
+
+	// D. X User bio + X List description hashtags.
+	app.CurrentXUser = &service.XUserDTO{
+		RestID:      quotedUID,
+		ScreenName:  quotedHdl,
+		Name:        "引用原作者",
+		Description: "关注 #BioTopic 分享",
+	}
+	app.CurrentXPosts = nil
+	app.CurrentRoute = RouteXUser
+	tt.Frame()
+	if err := tt.Click("打开链接：#BioTopic"); err != nil {
+		t.Fatalf("X User bio Click(#BioTopic) failed: %v", err)
+	}
+
+	app.XList.List = &service.XListDTO{
+		ID:           "18000000102",
+		Name:         "合成话题列表",
+		Description:  "整理 #ListTopic 归档",
+		CanonicalURL: "https://x.com/i/lists/18000000102",
+	}
+	app.XList.Tab = "posts"
+	app.XList.Posts = nil
+	app.CurrentRoute = RouteXList
+	tt.Frame()
+	if err := tt.Click("打开链接：#ListTopic"); err != nil {
+		t.Fatalf("X List description Click(#ListTopic) failed: %v", err)
+	}
+
+	// E. Mine › X Bookmarks: outer & quoted hashtags open external URL WITHOUT click-swallowing or leaving RouteMine.
+	stub.mu.Lock()
+	stub.xStatus = credential.Status{Site: string(site.X), LoggedIn: true, State: "logged_in", UID: "900001001", UniqueID: "me_x", Uname: "我的X号"}
+	stub.mineSections["x"] = []service.AccountSection{{Site: "x", Kind: service.AccountBookmarks, Label: "书签", Available: true}}
+	stub.minePages["x/bookmarks|"] = service.AccountPage{
+		Items: []service.AccountItem{{
+			Kind:   service.AccountItemPost,
+			Site:   "x",
+			ID:     "1900000000000099920",
+			Author: "话题外层作者",
+			XPost: &service.XPostDTO{
+				ID:        "1900000000000099920",
+				Author:    service.XAuthorDTO{RestID: outerUID, ScreenName: outerHandle, Name: "话题外层作者"},
+				CreatedAt: 1710042000,
+				Text:      "书签外层 #MineBodyTag",
+				IsQuote:   true,
+				Quoted: &service.XPostDTO{
+					ID:        "1900000000000099921",
+					Author:    service.XAuthorDTO{RestID: quotedUID, ScreenName: quotedHdl, Name: "引用原作者"},
+					CreatedAt: 1710041900,
+					Text:      "书签引用 #MineQuoteTag #書籤話題",
+				},
+				CanonicalURL: "https://x.com/" + outerHandle + "/status/1900000000000099920",
+			},
+		}},
+	}
+	stub.mu.Unlock()
+	app.OpenMine("x", service.AccountBookmarks)
+	tt.Frame()
+	tt.Frame()
+	callsBeforeMineClicks := stub.xCalls.Load()
+	for _, lbl := range []string{"打开链接：#MineBodyTag", "打开链接：#MineQuoteTag", "打开链接：#書籤話題"} {
+		if err := tt.Click(lbl); err != nil {
+			t.Fatalf("Mine X Click(%q) failed: %v", lbl, err)
+		}
+		if app.CurrentRoute != RouteMine {
+			t.Fatalf("clicking %q inside Mine X row navigated away to %v", lbl, app.CurrentRoute)
+		}
+	}
+	if stub.xCalls.Load() != callsBeforeMineClicks {
+		t.Fatalf("Mine X hashtag clicks issued %d unexpected API calls", stub.xCalls.Load()-callsBeforeMineClicks)
+	}
+
+	// Verify MockDesktop recorded every single exact https://x.com/hashtag/... URL!
+	actions := desk.Actions()
+	for _, wantURL := range []string{
+		"https://x.com/hashtag/ExampleTag",
+		"https://x.com/hashtag/tag_2026",
+		"https://x.com/hashtag/%E3%82%B3%E3%82%B9%E3%83%97%E3%83%AC",
+		"https://x.com/hashtag/%E3%82%A2%E3%83%8B%E3%83%A1%E3%83%BC",
+		"https://x.com/hashtag/%E4%B8%AD%E6%96%87%E8%AF%9D%E9%A2%98",
+		"https://x.com/hashtag/%E5%85%A8%E8%A7%92%E8%AF%9D%E9%A2%98",
+		"https://x.com/hashtag/OuterTag",
+		"https://x.com/hashtag/%E5%A4%96%E5%B1%82%E5%85%A8%E8%A7%92",
+		"https://x.com/hashtag/QuoteASCII",
+		"https://x.com/hashtag/%E5%BC%95%E7%94%A8%E8%AF%9D%E9%A2%98",
+		"https://x.com/hashtag/%E3%82%B3%E3%82%B9%E3%83%97%E3%83%AC%E6%92%AE%E5%BD%B1",
+		"https://x.com/hashtag/InnerTag",
+		"https://x.com/hashtag/ArtHeaderTag",
+		"https://x.com/hashtag/%E6%96%87%E7%AB%A0%E8%AF%9D%E9%A2%98",
+		"https://x.com/hashtag/OnlineMain",
+		"https://x.com/hashtag/%E4%B8%BB%E5%B8%96%E4%B8%AD%E6%96%87",
+		"https://x.com/hashtag/OnlineQuote",
+		"https://x.com/hashtag/%E3%82%AA%E3%83%B3%E3%83%A9%E3%82%A4%E3%83%B3",
+		"https://x.com/hashtag/OnlineInner",
+		"https://x.com/hashtag/ThreadTopic",
+		"https://x.com/hashtag/BioTopic",
+		"https://x.com/hashtag/ListTopic",
+		"https://x.com/hashtag/MineBodyTag",
+		"https://x.com/hashtag/MineQuoteTag",
+		"https://x.com/hashtag/%E6%9B%B8%E7%B1%A4%E8%A9%B1%E9%A1%8C",
+	} {
+		if !slices.Contains(actions, service.RecordedAction{Kind: "url", Target: wantURL}) {
+			t.Fatalf("expected MockDesktop url %q, got %+v", wantURL, actions)
+		}
+	}
 }

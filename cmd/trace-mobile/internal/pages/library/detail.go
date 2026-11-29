@@ -158,8 +158,12 @@ func (p *Page) renderDetailBody(c *ui.Context, h pagekit.Host, det companionapi.
 					ui.Text(c, desc).FontSize(13).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMuted)
 				}
 
-				// Clickable http(s) links (plus X @handle mentions).
-				if links := mediaview.ExtractLinksForSite(det.Site, body+"\n"+det.Desc, det.Links); len(links) > 0 {
+				// Clickable http(s) links (plus X @handle mentions and #hashtag topics).
+				linkSource := body + "\n" + det.Desc
+				if body == "" && strings.TrimSpace(det.Desc) == "" {
+					linkSource = det.Title
+				}
+				if links := mediaview.ExtractLinksForSite(det.Site, linkSource, det.Links); len(links) > 0 {
 					p.renderDetailLinks(c, h, links)
 				}
 			}
