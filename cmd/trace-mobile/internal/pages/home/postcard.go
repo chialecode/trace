@@ -54,9 +54,7 @@ func (p *Page) renderPostCard(c *ui.Context, h pagekit.Host, item companionapi.F
 			p.renderPostAuthorRow(c, h, item, inSubView)
 
 			// 1b. Concise reply context hint above body when replying to another post (DEC-091).
-			if hint := formatMobileReplyHint(item.InReplyTo, nil); hint != "" {
-				ui.Text(c, hint).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
-			}
+			p.renderMobileReplyHint(c, h, item.InReplyTo, nil, 12)
 
 			// 2. Title (when distinct from body text) and body text with expand/collapse + clickable links.
 			p.renderPostText(c, h, item)
@@ -74,7 +72,7 @@ func (p *Page) renderPostCard(c *ui.Context, h pagekit.Host, item companionapi.F
 
 			// 5. Douyin note music strip.
 			if item.Music != nil && (item.Music.Title != "" || item.Music.Author != "") {
-				p.renderMusicBar(c, item.Music)
+				p.renderMusicBar(c, h, item.Music)
 			}
 
 			// 6. Forward / Quoted Origin box.
@@ -124,7 +122,6 @@ func (p *Page) renderThreadPostCard(
 			threadIDs = append(threadIDs, id)
 		}
 	}
-	rootReplyHint := formatMobileReplyHint(item.InReplyTo, threadIDs)
 
 	ui.Column(c).
 		Label("X自回复串卡片 "+key).
@@ -181,12 +178,15 @@ func (p *Page) renderThreadPostCard(
 								if pubTs <= 0 {
 									pubTs = item.PubTs
 								}
+								handleClicked := false
 								header := ui.Column(c).FillWidth().Gap(2).ClipX()
 								header.Children(func() {
 									ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).ClipX().Children(func() {
 										ui.Text(c, authorName).FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine()
 										if authorHandle != "" {
-											ui.Text(c, "@"+authorHandle).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
+											if p.renderMobileXHandleLink(c, h, authorHandle, 12, "打开X主页 @"+authorHandle) {
+												handleClicked = true
+											}
 										}
 										if item.SubName != "" && item.SubName != authorName {
 											ui.Text(c, item.SubName).FontSize(12).FontWeight(500).TextColor(theme.ColorAccent).SingleLine().Shrink(1)
@@ -206,14 +206,14 @@ func (p *Page) renderThreadPostCard(
 										ui.Text(c, strings.Join(metaParts, " · ")).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
 									}
 								})
-								if canOpenSub && header.Clicked() {
+								if canOpenSub && header.Clicked() && !handleClicked {
 									p.openSubscription(h, item.SubID, firstNonEmpty(item.SubName, authorName), item.AuthorAvatarPath, item.PubTs)
 								}
 							} else {
 								ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).ClipX().Children(func() {
 									ui.Text(c, authorName).FontSize(13).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine()
 									if authorHandle != "" {
-										ui.Text(c, "@"+authorHandle).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
+										p.renderMobileXHandleLink(c, h, authorHandle, 12, fmt.Sprintf("打开X串主页 %d @%s", idx+1, authorHandle))
 									}
 									if t := mediaview.FormatPubTime(tp.PubTs, now); t != "" {
 										ui.Text(c, "· "+t).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine().Shrink(0)
@@ -221,8 +221,8 @@ func (p *Page) renderThreadPostCard(
 								})
 							}
 
-							if isFirst && rootReplyHint != "" {
-								ui.Text(c, rootReplyHint).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
+							if isFirst {
+								p.renderMobileReplyHint(c, h, item.InReplyTo, threadIDs, 12)
 							}
 							if body := strings.TrimSpace(tp.Text); body != "" {
 								p.renderSegmentText(c, h, item.Site, fmt.Sprintf("%s:part:%d", key, idx), body, tp.Links)
@@ -772,19 +772,27 @@ func (p *Page) renderPostAuthorRow(c *ui.Context, h pagekit.Host, item companion
 	}
 
 	canOpenSub := !inSubView && item.SubID != ""
-	row := ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center)
+	handleClicked := false
+	row := ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).ClipX()
 	row.Children(func() {
 		p.renderCircleAvatar(c, h, item.AuthorAvatarPath, item.AuthorName, item.AuthorUID+item.AuthorName, 36)
 
-		ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Column(c).Grow(1).Basis(0).Gap(2).ClipX().Children(func() {
+			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).ClipX().Children(func() {
 				name := item.AuthorName
 				if name == "" {
 					name = item.AuthorUID
 				}
 				ui.Text(c, name).FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine()
+				if strings.EqualFold(strings.TrimSpace(item.Site), "x") {
+					if handle := strings.TrimPrefix(strings.TrimSpace(item.AuthorUniqueID), "@"); handle != "" {
+						if p.renderMobileXHandleLink(c, h, handle, 12, "打开X主页 @"+handle) {
+							handleClicked = true
+						}
+					}
+				}
 				if item.SubName != "" && item.SubName != item.AuthorName {
-					ui.Text(c, item.SubName).FontSize(12).FontWeight(500).TextColor(theme.ColorAccent).SingleLine()
+					ui.Text(c, item.SubName).FontSize(12).FontWeight(500).TextColor(theme.ColorAccent).SingleLine().Shrink(1)
 				}
 			})
 			if len(metaParts) > 0 {
@@ -794,7 +802,7 @@ func (p *Page) renderPostAuthorRow(c *ui.Context, h pagekit.Host, item companion
 	})
 	if canOpenSub {
 		row.Label("打开订阅 " + firstNonEmpty(item.SubName, item.AuthorName))
-		if row.Clicked() {
+		if row.Clicked() && !handleClicked {
 			p.openSubscription(h, item.SubID, firstNonEmpty(item.SubName, item.AuthorName), item.AuthorAvatarPath, item.PubTs)
 		}
 	}
@@ -1090,7 +1098,196 @@ func (p *Page) renderPostVideoCard(c *ui.Context, h pagekit.Host, item companion
 	}
 }
 
-func (p *Page) renderMusicBar(c *ui.Context, m *companionapi.MusicDTO) {
+func mobileSafePathSegment(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 256 || s == "." || s == ".." {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func mobileValidXHandle(raw string) (string, bool) {
+	s := strings.TrimPrefix(strings.TrimSpace(raw), "@")
+	if len(s) == 0 || len(s) > 15 {
+		return "", false
+	}
+	hasAlnum := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') {
+			hasAlnum = true
+		} else if ch != '_' {
+			return "", false
+		}
+	}
+	if !hasAlnum {
+		return "", false
+	}
+	return s, true
+}
+
+func mobileXProfileURL(handle string) (string, bool) {
+	h, ok := mobileValidXHandle(handle)
+	if !ok {
+		return "", false
+	}
+	u := "https://x.com/" + h
+	return u, mediaview.IsSafeExternalURL(u)
+}
+
+func mobileXStatusURL(canonicalURL, handle, statusID string) (string, bool) {
+	if c := strings.TrimSpace(canonicalURL); mediaview.IsSafeExternalURL(c) {
+		return c, true
+	}
+	sid := strings.TrimSpace(statusID)
+	if !mobileSafePathSegment(sid) {
+		return "", false
+	}
+	if h, ok := mobileValidXHandle(handle); ok {
+		u := "https://x.com/" + h + "/status/" + sid
+		return u, mediaview.IsSafeExternalURL(u)
+	}
+	u := "https://x.com/i/web/status/" + sid
+	return u, mediaview.IsSafeExternalURL(u)
+}
+
+func mobileDouyinMusicURL(id string) (string, bool) {
+	seg := strings.TrimSpace(id)
+	if !mobileSafePathSegment(seg) {
+		return "", false
+	}
+	u := "https://www.douyin.com/music/" + seg
+	return u, mediaview.IsSafeExternalURL(u)
+}
+
+func mobileOriginPostURL(siteID, canonicalURL, postID, handle string) (string, bool) {
+	if c := strings.TrimSpace(canonicalURL); mediaview.IsSafeExternalURL(c) {
+		return c, true
+	}
+	seg := strings.TrimSpace(postID)
+	if !mobileSafePathSegment(seg) {
+		return "", false
+	}
+	switch strings.ToLower(strings.TrimSpace(siteID)) {
+	case "x":
+		return mobileXStatusURL("", handle, seg)
+	case "weibo":
+		u := "https://weibo.com/detail/" + seg
+		return u, mediaview.IsSafeExternalURL(u)
+	case "bilibili":
+		u := "https://t.bilibili.com/" + seg
+		if strings.HasPrefix(strings.ToUpper(seg), "BV1") {
+			u = "https://www.bilibili.com/video/" + seg
+		}
+		return u, mediaview.IsSafeExternalURL(u)
+	case "douyin":
+		u := "https://www.douyin.com/video/" + seg
+		return u, mediaview.IsSafeExternalURL(u)
+	default:
+		return "", false
+	}
+}
+
+func (p *Page) renderMobileXHandleLink(c *ui.Context, h pagekit.Host, rawHandle string, fontSize float32, label string) bool {
+	trimmed := strings.TrimPrefix(strings.TrimSpace(rawHandle), "@")
+	if trimmed == "" {
+		return false
+	}
+	profURL, ok := mobileXProfileURL(trimmed)
+	if !ok {
+		ui.Text(c, "@"+trimmed).FontSize(fontSize).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
+		return false
+	}
+	btn := ui.Button(c, "").
+		Label(label).
+		Background(ui.Color{}).
+		Padding(0).
+		Shrink(1).
+		ClipX()
+	btn.Children(func() {
+		ui.Text(c, "@"+trimmed).FontSize(fontSize).TextColor(theme.ColorAccent).SingleLine().Shrink(1)
+	})
+	if btn.Clicked() {
+		_ = h.OpenExternal(profURL)
+		return true
+	}
+	return false
+}
+
+func (p *Page) renderMobileReplyHint(c *ui.Context, h pagekit.Host, target *companionapi.ItemReplyTargetDTO, threadIDs []string, fontSize float32) {
+	hint := formatMobileReplyHint(target, threadIDs)
+	if hint == "" {
+		return
+	}
+	sid := ""
+	handle := ""
+	if target != nil {
+		sid = strings.TrimSpace(target.StatusID)
+		handle = strings.TrimPrefix(strings.TrimSpace(target.ScreenName), "@")
+	}
+	statusURL, hasStatusURL := mobileXStatusURL("", handle, sid)
+
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).ClipX().Children(func() {
+		if strings.HasPrefix(hint, "回复 @") {
+			if profURL, ok := mobileXProfileURL(handle); ok {
+				btn := ui.Button(c, "").
+					Label("回复目标 @" + handle).
+					Background(ui.Color{}).
+					Padding(0).
+					Shrink(1).
+					ClipX()
+				btn.Children(func() {
+					ui.Text(c, hint).FontSize(fontSize).TextColor(theme.ColorAccent).SingleLine().Shrink(1)
+				})
+				if btn.Clicked() {
+					_ = h.OpenExternal(profURL)
+				}
+			} else {
+				ui.Text(c, hint).FontSize(fontSize).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
+			}
+			if hasStatusURL {
+				ui.Text(c, "·").FontSize(fontSize).TextColor(theme.ColorTextMuted).SingleLine().Shrink(0)
+				stBtn := ui.Button(c, "").
+					Label("回复原帖 " + sid).
+					Background(ui.Color{}).
+					Padding(0).
+					Shrink(0)
+				stBtn.Children(func() {
+					ui.Text(c, "原帖").FontSize(fontSize).TextColor(theme.ColorAccent).SingleLine()
+				})
+				if stBtn.Clicked() {
+					_ = h.OpenExternal(statusURL)
+				}
+			}
+			return
+		}
+		if hasStatusURL {
+			stBtn := ui.Button(c, "").
+				Label("回复原帖 " + sid).
+				Background(ui.Color{}).
+				Padding(0).
+				Shrink(1).
+				ClipX()
+			stBtn.Children(func() {
+				ui.Text(c, hint).FontSize(fontSize).TextColor(theme.ColorAccent).SingleLine().Shrink(1)
+			})
+			if stBtn.Clicked() {
+				_ = h.OpenExternal(statusURL)
+			}
+			return
+		}
+		ui.Text(c, hint).FontSize(fontSize).TextColor(theme.ColorTextMuted).SingleLine()
+	})
+}
+
+func (p *Page) renderMusicBar(c *ui.Context, h pagekit.Host, m *companionapi.MusicDTO) {
 	label := "♪ " + m.Title
 	if m.Author != "" {
 		if m.Title != "" {
@@ -1098,6 +1295,26 @@ func (p *Page) renderMusicBar(c *ui.Context, m *companionapi.MusicDTO) {
 		} else {
 			label = "♪ " + m.Author
 		}
+	}
+	if musicURL, ok := mobileDouyinMusicURL(m.ID); ok {
+		btn := ui.Button(c, "").
+			Label("打开抖音配乐 "+strings.TrimSpace(m.ID)).
+			FillWidth().
+			Padding(6, 10).
+			Radius(8).
+			Background(theme.ColorBgSecondary).
+			Justify(ui.SpaceBetween).
+			AlignItems(ui.Center).
+			Gap(6).
+			ClipX()
+		btn.Children(func() {
+			ui.Text(c, label).FontSize(12).TextColor(theme.ColorAccent).SingleLine().Grow(1).Basis(0)
+			mediaview.DrawIcon(c, "external-link", 12, theme.ColorAccent, 1.8)
+		})
+		if btn.Clicked() {
+			_ = h.OpenExternal(musicURL)
+		}
+		return
 	}
 	ui.Row(c).FillWidth().Padding(6, 10).Radius(8).Background(theme.ColorBgSecondary).Children(func() {
 		ui.Text(c, label).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
@@ -1163,23 +1380,44 @@ func (p *Page) renderOriginBoxDepth(c *ui.Context, h pagekit.Host, fallbackSite 
 				ui.Text(c, reason).FontSize(13).TextColor(theme.ColorTextMuted)
 				return
 			}
-			authorMeta := strings.TrimSpace(orig.AuthorName)
-			if handle := strings.TrimPrefix(strings.TrimSpace(orig.AuthorUniqueID), "@"); handle != "" {
-				if authorMeta != "" {
-					authorMeta += " @" + handle
-				} else {
-					authorMeta = "@" + handle
-				}
+			origSite := firstNonEmpty(orig.Site, fallbackSite)
+			origIsX := strings.EqualFold(strings.TrimSpace(origSite), "x")
+			origAuthorName := strings.TrimSpace(orig.AuthorName)
+			origHandle := strings.TrimPrefix(strings.TrimSpace(orig.AuthorUniqueID), "@")
+			origPostURL, hasOrigPostURL := mobileOriginPostURL(origSite, orig.CanonicalURL, orig.ID, origHandle)
+			if origAuthorName != "" || origHandle != "" || hasOrigPostURL {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).ClipX().Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(4).Grow(1).Basis(0).ClipX().Children(func() {
+						if origAuthorName != "" {
+							ui.Text(c, origAuthorName).FontSize(12).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
+						}
+						if origHandle != "" {
+							if origIsX {
+								p.renderMobileXHandleLink(c, h, origHandle, 12, "打开X原帖主页 @"+origHandle)
+							} else {
+								ui.Text(c, "@"+origHandle).FontSize(12).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
+							}
+						}
+						if orig.Site != "" && depth == 0 {
+							ui.Text(c, "· "+mediaview.SiteLabel(orig.Site)).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine().Shrink(0)
+						}
+					})
+					if hasOrigPostURL {
+						origBtn := ui.Button(c, "").
+							Label("打开原内容 "+firstNonEmpty(orig.ID, origHandle, "origin")).
+							Background(ui.Color{}).
+							Padding(2, 4).
+							Shrink(0)
+						origBtn.Children(func() {
+							ui.Text(c, "原内容").FontSize(12).FontWeight(500).TextColor(theme.ColorAccent).SingleLine()
+						})
+						if origBtn.Clicked() {
+							_ = h.OpenExternal(origPostURL)
+						}
+					}
+				})
 			}
-			if authorMeta != "" {
-				if orig.Site != "" && depth == 0 {
-					authorMeta += " · " + mediaview.SiteLabel(orig.Site)
-				}
-				ui.Text(c, authorMeta).FontSize(12).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine()
-			}
-			if replyHint := formatMobileReplyHint(orig.InReplyTo, nil); replyHint != "" {
-				ui.Text(c, replyHint).FontSize(11).TextColor(theme.ColorTextMuted).SingleLine()
-			}
+			p.renderMobileReplyHint(c, h, orig.InReplyTo, nil, 11)
 			if orig.Title != "" && orig.Title != orig.Text {
 				ui.Text(c, orig.Title).FontSize(13).FontWeight(600).TextColor(theme.ColorTextMain).MaxLines(2)
 			}
@@ -1190,7 +1428,6 @@ func (p *Page) renderOriginBoxDepth(c *ui.Context, h pagekit.Host, fallbackSite 
 				}
 				ui.Text(c, orig.Text).FontSize(13).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain).MaxLines(maxLines)
 			}
-			origSite := firstNonEmpty(orig.Site, fallbackSite)
 			if links := mediaview.ExtractLinksForSite(origSite, orig.Text, orig.Links); len(links) > 0 {
 				p.renderExternalLinks(c, h, links)
 			}

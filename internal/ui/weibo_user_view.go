@@ -158,9 +158,7 @@ func (a *App) renderWeiboUserHeader(c *ui.Context, u *service.WeiboUserView) {
 					MoreMenuButton(c, "微博主页更多", 32, &open, func(m *ui.Menu) {
 						a.cacheOlderMenu(m, "weibo")
 						if m.Item("在浏览器中打开").Chosen() {
-							if err := a.backend.Desktop().OpenExternalURL(targetURL); err != nil {
-								a.showError(err)
-							}
+							a.openExternalURL(targetURL)
 						}
 					})
 					a.WeiboUserSubMenuOpen = open

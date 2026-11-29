@@ -177,12 +177,19 @@ func (a *App) renderDouyinWorkRoute(c *ui.Context, viewportHeight float32) {
 				ui.Row(c).AlignItems(ui.Center).Gap(10).Grow(1).ClipX().Children(func() {
 					var openAuthor func()
 					avatarLabel := ""
+					authorTooltip := ""
 					if !offline {
-						avatarLabel = "打开抖音作者主页"
-						openAuthor = func() {
-							if authorSecUID != "" {
+						if authorSecUID != "" {
+							avatarLabel = "打开抖音作者主页"
+							openAuthor = func() {
 								a.OpenDouyinUser(authorSecUID, authorName)
 							}
+						}
+					} else if userURL, ok := douyinUserURL(authorSecUID); ok {
+						avatarLabel = "在浏览器打开抖音作者主页"
+						authorTooltip = userURL
+						openAuthor = func() {
+							a.openExternalURL(userURL)
 						}
 					}
 					a.renderAccountAvatar(c, "douyin", firstNonEmptyStrUI(authorName, "抖音作者"), authorSecUID, 0, 42, false, avatarLabel, openAuthor, authorFace)
@@ -190,8 +197,16 @@ func (a *App) renderDouyinWorkRoute(c *ui.Context, viewportHeight float32) {
 						ui.Row(c).AlignItems(ui.Center).Gap(6).ClipX().Children(func() {
 							displayAuthor := firstNonEmptyStrUI(authorName, "抖音作者")
 							if openAuthor != nil {
-								nameBtn := ui.ButtonBase(c).Padding(0).Children(func() {
-									ui.Text(c, displayAuthor).FontSize(15).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+								nameBtn := ui.ButtonBase(c).Label(avatarLabel).Padding(0)
+								if authorTooltip != "" {
+									nameBtn.Tooltip(authorTooltip)
+								}
+								nameCol := ColorTextMain
+								if nameBtn.Hovered() {
+									nameCol = ColorAccent
+								}
+								nameBtn.Children(func() {
+									ui.Text(c, displayAuthor).FontSize(15).FontWeight(600).TextColor(nameCol).SingleLine()
 								})
 								if nameBtn.Clicked() {
 									openAuthor()
@@ -242,7 +257,7 @@ func (a *App) renderDouyinWorkRoute(c *ui.Context, viewportHeight float32) {
 							a.notifyInfo("已复制链接")
 						}
 						if m.Item("在浏览器中打开").Chosen() {
-							a.showError(a.backend.Desktop().OpenExternalURL(canonicalURL))
+							a.openExternalURL(canonicalURL)
 						}
 						if cachedItem != nil && itemKey != "" {
 							if !cachedItem.IsArchivedSnapshot() {
@@ -295,12 +310,13 @@ func (a *App) renderDouyinWorkRoute(c *ui.Context, viewportHeight float32) {
 				a.renderDouyinNotePagesGrid(c, itemKey, pages)
 
 				// BGM Bar right below note pages (docs/ui.md §3.4)
-				var bgmTitle, bgmAuthor, localBGMRel, onlineBGMURL, unavailableHint string
+				var bgmID, bgmTitle, bgmAuthor, localBGMRel, onlineBGMURL, unavailableHint string
 				var bgmDur int
 				var bgmOriginal bool
 				hasMusicMeta := false
 				if cachedItem != nil && cachedItem.Music != nil {
 					hasMusicMeta = true
+					bgmID = cachedItem.Music.ID
 					bgmTitle = cachedItem.Music.Title
 					bgmAuthor = cachedItem.Music.Author
 					bgmDur = cachedItem.Music.Duration
@@ -312,6 +328,9 @@ func (a *App) renderDouyinWorkRoute(c *ui.Context, viewportHeight float32) {
 				}
 				if work != nil && work.Music != nil {
 					hasMusicMeta = true
+					if bgmID == "" {
+						bgmID = work.Music.ID
+					}
 					if bgmTitle == "" {
 						bgmTitle = work.Music.Title
 					}
@@ -340,7 +359,7 @@ func (a *App) renderDouyinWorkRoute(c *ui.Context, viewportHeight float32) {
 					onlineBGMURL = ""
 				}
 				if hasMusicMeta {
-					a.renderBGMBar(c, "douyin-note:"+awemeID, bgmTitle, bgmAuthor, bgmOriginal, bgmDur, itemKey, localBGMRel, onlineBGMURL, unavailableHint)
+					a.renderBGMBar(c, "douyin-note:"+awemeID, bgmID, bgmTitle, bgmAuthor, bgmOriginal, bgmDur, itemKey, localBGMRel, onlineBGMURL, unavailableHint)
 				}
 			} else {
 				// Video cover preserving original aspect ratio, capped at <= 70% of visible viewport height (docs/ui.md §3.4).
@@ -431,15 +450,42 @@ func (a *App) renderDouyinWorkRoute(c *ui.Context, viewportHeight float32) {
 			}
 
 			if kind != "note" {
-				var mTitle, mAuthor string
+				var mID, mTitle, mAuthor string
 				var mOrig bool
-				if work != nil && work.Music != nil && (work.Music.Title != "" || work.Music.Author != "" || work.Music.IsOriginalSound) {
-					mTitle, mAuthor, mOrig = work.Music.Title, work.Music.Author, work.Music.IsOriginalSound
-				} else if cachedItem != nil && cachedItem.Music != nil {
-					mTitle, mAuthor, mOrig = cachedItem.Music.Title, cachedItem.Music.Author, cachedItem.Music.Original
+				if work != nil && work.Music != nil && (work.Music.Title != "" || work.Music.Author != "" || work.Music.IsOriginalSound || work.Music.ID != "") {
+					mID, mTitle, mAuthor, mOrig = work.Music.ID, work.Music.Title, work.Music.Author, work.Music.IsOriginalSound
+				}
+				if cachedItem != nil && cachedItem.Music != nil {
+					if mID == "" {
+						mID = cachedItem.Music.ID
+					}
+					if mTitle == "" && mAuthor == "" && !mOrig {
+						mTitle, mAuthor, mOrig = cachedItem.Music.Title, cachedItem.Music.Author, cachedItem.Music.Original
+					}
 				}
 				if mTitle != "" || mAuthor != "" || mOrig {
-					ui.Text(c, formatMusicLine(mTitle, mAuthor, mOrig)).FontSize(13).TextColor(ColorTextMuted).SingleLine()
+					musicLine := formatMusicLine(mTitle, mAuthor, mOrig)
+					if musicURL, ok := douyinMusicURL(mID); ok {
+						btn := ui.ButtonBase(c).
+							Label("打开抖音音乐：" + strings.TrimSpace(mID)).
+							Tooltip(musicURL).
+							Padding(0).
+							Justify(ui.Start).
+							AlignItems(ui.Center).
+							ClipX()
+						col := ColorTextMuted
+						if btn.Hovered() {
+							col = ColorAccent
+						}
+						btn.Children(func() {
+							ui.Text(c, musicLine).FontSize(13).TextColor(col).SingleLine()
+						})
+						if btn.Clicked() {
+							a.openExternalURL(musicURL)
+						}
+					} else {
+						ui.Text(c, musicLine).FontSize(13).TextColor(ColorTextMuted).SingleLine()
+					}
 				}
 			}
 

@@ -938,8 +938,8 @@ func TestHomePostsUpdatedRowParseHistoryAndLibraryMenus(t *testing.T) {
 			t.Fatalf("offline /library/item detail must hide network action %q", netOnly)
 		}
 	}
-	if got := menuItems(t, tt, "本机详情更多"); strings.Join(got, ",") != "在解析页打开" {
-		t.Fatalf("expected only 在解析页打开 in /library/item menu, got %v", got)
+	if got := menuItems(t, tt, "本机详情更多"); strings.Join(got, ",") != "在解析页打开,在浏览器中打开,复制链接" {
+		t.Fatalf("expected offline /library/item menu items [在解析页打开 在浏览器中打开 复制链接], got %v", got)
 	}
 	app.CurrentRoute = RouteVideo
 	tt.Frame()

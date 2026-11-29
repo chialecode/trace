@@ -311,6 +311,7 @@ type NotePageDTO struct {
 
 // MusicDTO describes background audio attached to a note.
 type MusicDTO struct {
+	ID       string `json:"id,omitempty"`
 	Title    string `json:"title,omitempty"`
 	Author   string `json:"author,omitempty"`
 	Duration int    `json:"duration,omitempty"`

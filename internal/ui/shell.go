@@ -920,9 +920,7 @@ func (a *App) renderHistoryPanel(c *ui.Context) {
 						})
 						moreBtn.PopoverMenuButton(func(m *ui.Menu) {
 							if entry.CanonicalURL != "" && m.Item("在浏览器中打开").Chosen() {
-								if err := a.backend.Desktop().OpenExternalURL(entry.CanonicalURL); err != nil {
-									a.showError(err)
-								}
+								a.openExternalURL(entry.CanonicalURL)
 							}
 							if m.Item("删除").Danger().Chosen() {
 								a.showError(a.backend.RemoveHistoryForSite(entrySite, entry.Kind, entry.ID))

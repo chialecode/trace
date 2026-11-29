@@ -538,6 +538,10 @@ func (a *App) renderXArticleDocument(c *ui.Context, doc articleRenderDoc) {
 								if OutlinePillButton(c, "查看帖子", "打开文章引用帖子："+tid).Clicked() {
 									a.OpenXPost(tid, "", "", "", "", "https://x.com/i/web/status/"+tid)
 								}
+							} else if tweetURL, ok := xStatusURL("", "", tid); ok {
+								if OutlinePillButton(c, "在浏览器中打开", "浏览器打开文章引用帖子："+tid).Clicked() {
+									a.openExternalURL(tweetURL)
+								}
 							}
 						})
 				}

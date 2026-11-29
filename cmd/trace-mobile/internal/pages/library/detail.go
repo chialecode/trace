@@ -112,9 +112,11 @@ func (p *Page) renderDetailBody(c *ui.Context, h pagekit.Host, det companionapi.
 							ui.Text(c, det.SubName).FontSize(12).FontWeight(500).TextColor(theme.ColorAccent).SingleLine()
 						}
 					})
+					isXSite := strings.EqualFold(strings.TrimSpace(det.Site), "x")
+					detHandle := strings.TrimPrefix(strings.TrimSpace(det.AuthorUniqueID), "@")
 					meta := make([]string, 0, 4)
-					if det.AuthorUniqueID != "" {
-						meta = append(meta, "@"+det.AuthorUniqueID)
+					if detHandle != "" && !isXSite {
+						meta = append(meta, "@"+detHandle)
 					}
 					if s := mediaview.SiteLabel(det.Site); s != "" {
 						meta = append(meta, s)
@@ -128,16 +130,21 @@ func (p *Page) renderDetailBody(c *ui.Context, h pagekit.Host, det companionapi.
 					if sz := mediaview.FormatBytes(det.TotalBytes); sz != "" {
 						meta = append(meta, sz)
 					}
-					if len(meta) > 0 {
+					if isXSite && detHandle != "" {
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).ClipX().Children(func() {
+							p.renderDetailXHandleLink(c, h, detHandle, 12, "打开X主页 @"+detHandle)
+							if len(meta) > 0 {
+								ui.Text(c, "· "+strings.Join(meta, " · ")).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
+							}
+						})
+					} else if len(meta) > 0 {
 						ui.Text(c, strings.Join(meta, " · ")).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
 					}
 				})
 			})
 
 			// Concise reply context hint above body when replying to another post (DEC-091).
-			if hint := formatDetailReplyHint(det.InReplyTo, nil); hint != "" {
-				ui.Text(c, hint).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
-			}
+			p.renderDetailReplyHint(c, h, det.InReplyTo, nil, 12)
 
 			// Full offline X Article rendering (DEC-093): strictly zero network requests.
 			hasArticle := det.Article != nil && (strings.TrimSpace(det.Article.Title) != "" || len(det.Article.Blocks) > 0 || strings.TrimSpace(det.Article.PlainText) != "")
@@ -249,9 +256,29 @@ func (p *Page) renderDetailBody(c *ui.Context, h pagekit.Host, det companionapi.
 						lbl = "♪ " + det.Music.Author
 					}
 				}
-				ui.Row(c).FillWidth().Padding(8, 12).Radius(8).Background(theme.ColorBgSecondary).Children(func() {
-					ui.Text(c, lbl).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
-				})
+				if musicURL, ok := detailDouyinMusicURL(det.Music.ID); ok {
+					btn := ui.Button(c, "").
+						Label("打开抖音配乐 "+strings.TrimSpace(det.Music.ID)).
+						FillWidth().
+						Padding(8, 12).
+						Radius(8).
+						Background(theme.ColorBgSecondary).
+						Justify(ui.SpaceBetween).
+						AlignItems(ui.Center).
+						Gap(6).
+						ClipX()
+					btn.Children(func() {
+						ui.Text(c, lbl).FontSize(12).TextColor(theme.ColorAccent).SingleLine().Grow(1).Basis(0)
+						mediaview.DrawIcon(c, "external-link", 12, theme.ColorAccent, 1.8)
+					})
+					if btn.Clicked() {
+						_ = h.OpenExternal(musicURL)
+					}
+				} else {
+					ui.Row(c).FillWidth().Padding(8, 12).Radius(8).Background(theme.ColorBgSecondary).Children(func() {
+						ui.Text(c, lbl).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
+					})
+				}
 			}
 
 			// Origin quoted post.
@@ -329,7 +356,6 @@ func (p *Page) renderDetailThreadBody(
 			threadIDs = append(threadIDs, id)
 		}
 	}
-	rootReplyHint := formatDetailReplyHint(det.InReplyTo, threadIDs)
 
 	ui.Scroll(c).Grow(1).Basis(0).FillWidth().Children(func() {
 		ui.Column(c).FillWidth().Padding(14, 14).Gap(12).ClipX().Children(func() {
@@ -386,7 +412,7 @@ func (p *Page) renderDetailThreadBody(
 										ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).ClipX().Children(func() {
 											ui.Text(c, authorName).FontSize(15).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine()
 											if authorHandle != "" {
-												ui.Text(c, "@"+authorHandle).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
+												p.renderDetailXHandleLink(c, h, authorHandle, 12, "打开X主页 @"+authorHandle)
 											}
 											if det.SubName != "" && det.SubName != authorName {
 												ui.Text(c, det.SubName).FontSize(12).FontWeight(500).TextColor(theme.ColorAccent).SingleLine().Shrink(1)
@@ -414,7 +440,7 @@ func (p *Page) renderDetailThreadBody(
 									ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).ClipX().Children(func() {
 										ui.Text(c, authorName).FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine()
 										if authorHandle != "" {
-											ui.Text(c, "@"+authorHandle).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
+											p.renderDetailXHandleLink(c, h, authorHandle, 12, fmt.Sprintf("打开X串主页 %d @%s", idx+1, authorHandle))
 										}
 										if t := mediaview.FormatPubTime(tp.PubTs, now); t != "" {
 											ui.Text(c, "· "+t).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine().Shrink(0)
@@ -422,8 +448,8 @@ func (p *Page) renderDetailThreadBody(
 									})
 								}
 
-								if isFirst && rootReplyHint != "" {
-									ui.Text(c, rootReplyHint).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
+								if isFirst {
+									p.renderDetailReplyHint(c, h, det.InReplyTo, threadIDs, 12)
 								}
 								if body := strings.TrimSpace(tp.Text); body != "" {
 									ui.Text(c, body).FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
@@ -606,8 +632,18 @@ func (p *Page) renderDetailArticleSection(c *ui.Context, h pagekit.Host, det com
 					renderArtImage(fmt.Sprintf("art-img-%d", bi), fmt.Sprintf("查看文章图片 %d", imgSeq), strings.TrimSpace(blk.MediaRel), gIdx)
 				}
 				if tid := strings.TrimSpace(blk.TweetID); tid != "" {
-					ui.Row(c).FillWidth().Padding(8, 10).Radius(8).Background(theme.ColorBgPanel).Border(1, theme.ColorBorder).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "引用帖子 · ID "+tid).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
+					tweetURL, hasTweetURL := detailXStatusURL("", "", tid)
+					ui.Row(c).FillWidth().Padding(8, 10).Radius(8).Background(theme.ColorBgPanel).Border(1, theme.ColorBorder).Gap(6).AlignItems(ui.Center).Justify(ui.SpaceBetween).ClipX().Children(func() {
+						ui.Text(c, "引用帖子 · ID "+tid).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine().Grow(1).Basis(0)
+						if hasTweetURL {
+							btn := ui.Button(c, "").Label("打开文章引用帖子 "+tid).Background(ui.Color{}).Padding(2, 6).Shrink(0)
+							btn.Children(func() {
+								ui.Text(c, "在浏览器中打开").FontSize(12).FontWeight(500).TextColor(theme.ColorAccent).SingleLine()
+							})
+							if btn.Clicked() {
+								_ = h.OpenExternal(tweetURL)
+							}
+						}
 					})
 				}
 			default:
@@ -751,6 +787,217 @@ func (p *Page) renderDetailThreadVideoCard(c *ui.Context, h pagekit.Host, itemKe
 	}
 }
 
+func detailSafePathSegment(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 256 || s == "." || s == ".." {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func detailValidXHandle(raw string) (string, bool) {
+	s := strings.TrimPrefix(strings.TrimSpace(raw), "@")
+	if len(s) == 0 || len(s) > 15 {
+		return "", false
+	}
+	hasAlnum := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') {
+			hasAlnum = true
+		} else if ch != '_' {
+			return "", false
+		}
+	}
+	if !hasAlnum {
+		return "", false
+	}
+	return s, true
+}
+
+func detailXProfileURL(handle string) (string, bool) {
+	h, ok := detailValidXHandle(handle)
+	if !ok {
+		return "", false
+	}
+	u := "https://x.com/" + h
+	return u, mediaview.IsSafeExternalURL(u)
+}
+
+func detailXStatusURL(canonicalURL, handle, statusID string) (string, bool) {
+	if c := strings.TrimSpace(canonicalURL); mediaview.IsSafeExternalURL(c) {
+		return c, true
+	}
+	sid := strings.TrimSpace(statusID)
+	if !detailSafePathSegment(sid) {
+		return "", false
+	}
+	if h, ok := detailValidXHandle(handle); ok {
+		u := "https://x.com/" + h + "/status/" + sid
+		return u, mediaview.IsSafeExternalURL(u)
+	}
+	u := "https://x.com/i/web/status/" + sid
+	return u, mediaview.IsSafeExternalURL(u)
+}
+
+func detailDouyinMusicURL(id string) (string, bool) {
+	seg := strings.TrimSpace(id)
+	if !detailSafePathSegment(seg) {
+		return "", false
+	}
+	u := "https://www.douyin.com/music/" + seg
+	return u, mediaview.IsSafeExternalURL(u)
+}
+
+func detailOriginPostURL(siteID, canonicalURL, postID, handle string) (string, bool) {
+	if c := strings.TrimSpace(canonicalURL); mediaview.IsSafeExternalURL(c) {
+		return c, true
+	}
+	seg := strings.TrimSpace(postID)
+	if !detailSafePathSegment(seg) {
+		return "", false
+	}
+	switch strings.ToLower(strings.TrimSpace(siteID)) {
+	case "x":
+		return detailXStatusURL("", handle, seg)
+	case "weibo":
+		u := "https://weibo.com/detail/" + seg
+		return u, mediaview.IsSafeExternalURL(u)
+	case "bilibili":
+		u := "https://t.bilibili.com/" + seg
+		if strings.HasPrefix(strings.ToUpper(seg), "BV1") {
+			u = "https://www.bilibili.com/video/" + seg
+		}
+		return u, mediaview.IsSafeExternalURL(u)
+	case "douyin":
+		u := "https://www.douyin.com/video/" + seg
+		return u, mediaview.IsSafeExternalURL(u)
+	default:
+		return "", false
+	}
+}
+
+func detailLiveRoomURL(siteID string, lv *companionapi.LiveInfoDTO) (string, string, bool) {
+	if lv == nil {
+		return "", "", false
+	}
+	switch strings.ToLower(strings.TrimSpace(siteID)) {
+	case "douyin":
+		rid := firstNonEmptyDetail(lv.WebRID, lv.RoomID)
+		if !detailSafePathSegment(rid) {
+			return rid, "", false
+		}
+		u := "https://live.douyin.com/" + rid
+		return rid, u, mediaview.IsSafeExternalURL(u)
+	case "bilibili":
+		rid := strings.TrimSpace(lv.RoomID)
+		if !detailSafePathSegment(rid) {
+			return rid, "", false
+		}
+		u := "https://live.bilibili.com/" + rid
+		return rid, u, mediaview.IsSafeExternalURL(u)
+	default:
+		return firstNonEmptyDetail(lv.WebRID, lv.RoomID), "", false
+	}
+}
+
+func (p *Page) renderDetailXHandleLink(c *ui.Context, h pagekit.Host, rawHandle string, fontSize float32, label string) {
+	trimmed := strings.TrimPrefix(strings.TrimSpace(rawHandle), "@")
+	if trimmed == "" {
+		return
+	}
+	profURL, ok := detailXProfileURL(trimmed)
+	if !ok {
+		ui.Text(c, "@"+trimmed).FontSize(fontSize).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
+		return
+	}
+	btn := ui.Button(c, "").
+		Label(label).
+		Background(ui.Color{}).
+		Padding(0).
+		Shrink(1).
+		ClipX()
+	btn.Children(func() {
+		ui.Text(c, "@"+trimmed).FontSize(fontSize).TextColor(theme.ColorAccent).SingleLine().Shrink(1)
+	})
+	if btn.Clicked() {
+		_ = h.OpenExternal(profURL)
+	}
+}
+
+func (p *Page) renderDetailReplyHint(c *ui.Context, h pagekit.Host, target *companionapi.ItemReplyTargetDTO, threadIDs []string, fontSize float32) {
+	hint := formatDetailReplyHint(target, threadIDs)
+	if hint == "" {
+		return
+	}
+	sid := ""
+	handle := ""
+	if target != nil {
+		sid = strings.TrimSpace(target.StatusID)
+		handle = strings.TrimPrefix(strings.TrimSpace(target.ScreenName), "@")
+	}
+	statusURL, hasStatusURL := detailXStatusURL("", handle, sid)
+
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).ClipX().Children(func() {
+		if strings.HasPrefix(hint, "回复 @") {
+			if profURL, ok := detailXProfileURL(handle); ok {
+				btn := ui.Button(c, "").
+					Label("回复目标 @" + handle).
+					Background(ui.Color{}).
+					Padding(0).
+					Shrink(1).
+					ClipX()
+				btn.Children(func() {
+					ui.Text(c, hint).FontSize(fontSize).TextColor(theme.ColorAccent).SingleLine().Shrink(1)
+				})
+				if btn.Clicked() {
+					_ = h.OpenExternal(profURL)
+				}
+			} else {
+				ui.Text(c, hint).FontSize(fontSize).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
+			}
+			if hasStatusURL {
+				ui.Text(c, "·").FontSize(fontSize).TextColor(theme.ColorTextMuted).SingleLine().Shrink(0)
+				stBtn := ui.Button(c, "").
+					Label("回复原帖 " + sid).
+					Background(ui.Color{}).
+					Padding(0).
+					Shrink(0)
+				stBtn.Children(func() {
+					ui.Text(c, "原帖").FontSize(fontSize).TextColor(theme.ColorAccent).SingleLine()
+				})
+				if stBtn.Clicked() {
+					_ = h.OpenExternal(statusURL)
+				}
+			}
+			return
+		}
+		if hasStatusURL {
+			stBtn := ui.Button(c, "").
+				Label("回复原帖 " + sid).
+				Background(ui.Color{}).
+				Padding(0).
+				Shrink(1).
+				ClipX()
+			stBtn.Children(func() {
+				ui.Text(c, hint).FontSize(fontSize).TextColor(theme.ColorAccent).SingleLine().Shrink(1)
+			})
+			if stBtn.Clicked() {
+				_ = h.OpenExternal(statusURL)
+			}
+			return
+		}
+		ui.Text(c, hint).FontSize(fontSize).TextColor(theme.ColorTextMuted).SingleLine()
+	})
+}
+
 func formatDetailReplyHint(target *companionapi.ItemReplyTargetDTO, threadIDs []string) string {
 	if target == nil {
 		return ""
@@ -804,29 +1051,49 @@ func (p *Page) renderDetailOriginBoxDepth(c *ui.Context, h pagekit.Host, fallbac
 			}
 			ui.Text(c, msg).FontSize(13).TextColor(theme.ColorTextMuted)
 		} else {
-			authorMeta := strings.TrimSpace(orig.AuthorName)
-			if handle := strings.TrimPrefix(strings.TrimSpace(orig.AuthorUniqueID), "@"); handle != "" {
-				if authorMeta != "" {
-					authorMeta += " @" + handle
-				} else {
-					authorMeta = "@" + handle
-				}
+			origSite := strings.TrimSpace(orig.Site)
+			if origSite == "" {
+				origSite = fallbackSite
 			}
-			if authorMeta != "" {
-				ui.Text(c, authorMeta).FontSize(13).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine()
+			origIsX := strings.EqualFold(origSite, "x")
+			origAuthorName := strings.TrimSpace(orig.AuthorName)
+			origHandle := strings.TrimPrefix(strings.TrimSpace(orig.AuthorUniqueID), "@")
+			origPostURL, hasOrigPostURL := detailOriginPostURL(origSite, orig.CanonicalURL, orig.ID, origHandle)
+			if origAuthorName != "" || origHandle != "" || hasOrigPostURL {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).ClipX().Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(4).Grow(1).Basis(0).ClipX().Children(func() {
+						if origAuthorName != "" {
+							ui.Text(c, origAuthorName).FontSize(13).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
+						}
+						if origHandle != "" {
+							if origIsX {
+								p.renderDetailXHandleLink(c, h, origHandle, 12, "打开X原帖主页 @"+origHandle)
+							} else {
+								ui.Text(c, "@"+origHandle).FontSize(13).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
+							}
+						}
+					})
+					if hasOrigPostURL {
+						origBtn := ui.Button(c, "").
+							Label("打开原内容 "+firstNonEmptyDetail(orig.ID, origHandle, "origin")).
+							Background(ui.Color{}).
+							Padding(2, 4).
+							Shrink(0)
+						origBtn.Children(func() {
+							ui.Text(c, "原内容").FontSize(12).FontWeight(500).TextColor(theme.ColorAccent).SingleLine()
+						})
+						if origBtn.Clicked() {
+							_ = h.OpenExternal(origPostURL)
+						}
+					}
+				})
 			}
-			if replyHint := formatDetailReplyHint(orig.InReplyTo, nil); replyHint != "" {
-				ui.Text(c, replyHint).FontSize(11).TextColor(theme.ColorTextMuted).SingleLine()
-			}
+			p.renderDetailReplyHint(c, h, orig.InReplyTo, nil, 11)
 			if orig.Text != "" {
 				el := ui.Text(c, orig.Text).FontSize(13).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
 				if depth > 0 {
 					el.MaxLines(4)
 				}
-			}
-			origSite := strings.TrimSpace(orig.Site)
-			if origSite == "" {
-				origSite = fallbackSite
 			}
 			if origLinks := mediaview.ExtractLinksForSite(origSite, orig.Text, orig.Links); len(origLinks) > 0 {
 				p.renderDetailLinks(c, h, origLinks)
@@ -1459,18 +1726,36 @@ func (p *Page) renderDetailVideoCard(c *ui.Context, h pagekit.Host, det companio
 func (p *Page) renderDetailLiveSection(c *ui.Context, h pagekit.Host, det companionapi.LibraryItemDetail, req mediaview.VideoRequest, indexMap map[int]int, hasVideo bool) {
 	lv := det.Live
 	ui.Column(c).FillWidth().Gap(8).Children(func() {
-		meta := make([]string, 0, 3)
-		if lv.RoomID != "" {
-			meta = append(meta, "直播间 "+lv.RoomID)
-		}
+		roomDisp, roomURL, hasRoomURL := detailLiveRoomURL(det.Site, lv)
+		specParts := make([]string, 0, 2)
 		if lv.QualityName != "" {
-			meta = append(meta, lv.QualityName)
+			specParts = append(specParts, lv.QualityName)
 		}
 		if lv.Codec != "" {
-			meta = append(meta, lv.Codec)
+			specParts = append(specParts, lv.Codec)
 		}
-		if len(meta) > 0 {
-			ui.Text(c, strings.Join(meta, " · ")).FontSize(13).TextColor(theme.ColorTextMuted)
+		if hasRoomURL && roomDisp != "" {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().ClipX().Children(func() {
+				roomBtn := ui.Button(c, "").Label("打开直播间 " + roomDisp).Background(ui.Color{}).Padding(0).Shrink(1).ClipX()
+				roomBtn.Children(func() {
+					ui.Text(c, "直播间 "+roomDisp).FontSize(13).TextColor(theme.ColorAccent).SingleLine()
+				})
+				if roomBtn.Clicked() {
+					_ = h.OpenExternal(roomURL)
+				}
+				if len(specParts) > 0 {
+					ui.Text(c, "· "+strings.Join(specParts, " · ")).FontSize(13).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
+				}
+			})
+		} else {
+			meta := make([]string, 0, 3)
+			if roomDisp != "" {
+				meta = append(meta, "直播间 "+roomDisp)
+			}
+			meta = append(meta, specParts...)
+			if len(meta) > 0 {
+				ui.Text(c, strings.Join(meta, " · ")).FontSize(13).TextColor(theme.ColorTextMuted)
+			}
 		}
 		if len(lv.Segments) > 0 {
 			ui.Text(c, fmt.Sprintf("录像分段（%d）", len(lv.Segments))).FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain)
