@@ -334,6 +334,7 @@ func TestUIShotsScenesAndStructuredAssertions(t *testing.T) {
 		"home",
 		"subscriptions",
 		"subscriptions-sort-recent",
+		"subscriptions-policy-filter",
 		"subscribe-picker",
 		"move-account-picker",
 		"subscriptions-all-accounts",

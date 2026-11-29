@@ -153,9 +153,9 @@ func TestPlayerFloatsOverTheAppAndAutoplays(t *testing.T) {
 	}
 }
 
-// DEC-070 & DEC-080: new subscriptions default to "完整存档" ("追踪：完整存档");
-// presets, overlayable "录直播", and expandable 7 atomic tags can be toggled directly
-// in subscription detail, and Settings → 缓存标签 reflects per-tag counts immediately.
+// DEC-070, DEC-080 & DEC-100: new subscriptions default to "完整存档" ("追踪：完整存档", all 7 tags);
+// presets and expandable 7 atomic tags can be toggled directly in subscription detail,
+// and Settings → 缓存标签 reflects per-tag counts immediately.
 func TestCapabilityTagsToggleInSubscriptionDetailAndCountInSettings(t *testing.T) {
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()

@@ -89,6 +89,345 @@ func (a *App) libraryAuthorsLatestFingerprint() uint64 {
 	return h.Sum64()
 }
 
+const (
+	subPolicyFilterMissing = "missing"
+	subPolicyFilterHas     = "has"
+	subPolicyFilterPreset  = "preset"
+)
+
+func (a *App) subPolicyMode() string {
+	switch a.fs().subPolicyMode {
+	case subPolicyFilterHas, subPolicyFilterPreset:
+		return a.fs().subPolicyMode
+	default:
+		return subPolicyFilterMissing
+	}
+}
+
+func (a *App) subPolicySelectedTags() []string {
+	st := a.fs()
+	if len(st.subPolicyTags) == 0 {
+		return nil
+	}
+	var out []string
+	for _, def := range subscription.AllCapabilityTags() {
+		if st.subPolicyTags[def.ID] {
+			out = append(out, def.ID)
+		}
+	}
+	return out
+}
+
+func (a *App) subPolicyFilterActive() bool {
+	st := a.fs()
+	switch a.subPolicyMode() {
+	case subPolicyFilterPreset:
+		return strings.TrimSpace(st.subPolicyPreset) != ""
+	default:
+		return len(a.subPolicySelectedTags()) > 0
+	}
+}
+
+func (a *App) subPolicyMatches(sub subscription.Subscription) bool {
+	if !a.subPolicyFilterActive() {
+		return true
+	}
+	tags := effectiveSubTags(sub)
+	switch a.subPolicyMode() {
+	case subPolicyFilterHas:
+		for _, tid := range a.subPolicySelectedTags() {
+			if !subscription.HasTag(tags, tid) {
+				return false
+			}
+		}
+		return true
+	case subPolicyFilterPreset:
+		return subscription.MatchTrackingPreset(tags) == strings.TrimSpace(a.fs().subPolicyPreset)
+	default: // subPolicyFilterMissing: missing ANY selected tag
+		for _, tid := range a.subPolicySelectedTags() {
+			if !subscription.HasTag(tags, tid) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+func (a *App) subPolicyFilterFingerprint() uint64 {
+	if !a.subPolicyFilterActive() {
+		return 0
+	}
+	st := a.fs()
+	h := newFNV64a()
+	mode := a.subPolicyMode()
+	fnvWriteStr(h, mode)
+	if mode == subPolicyFilterPreset {
+		fnvWriteStr(h, strings.TrimSpace(st.subPolicyPreset))
+	} else {
+		for _, tid := range a.subPolicySelectedTags() {
+			fnvWriteStr(h, tid)
+		}
+	}
+	return h.Sum64()
+}
+
+func (a *App) resetSubPolicyFilter() {
+	st := a.fs()
+	st.subPolicyTags = nil
+	st.subPolicyPreset = ""
+}
+
+// ResetSubPolicyFilter clears and collapses the session-only /subscriptions
+// policy filter (used by tests and uishots scene setup).
+func (a *App) ResetSubPolicyFilter() {
+	st := a.fs()
+	st.subPolicyOpen = false
+	st.subPolicyMode = subPolicyFilterMissing
+	st.subPolicyTags = nil
+	st.subPolicyPreset = ""
+}
+
+func (a *App) openSubscriptionsWithPolicyPreset(presetID string) {
+	st := a.fs()
+	a.SubSearchQuery = ""
+	st.subSearchApplied = ""
+	st.subPolicyOpen = true
+	st.subPolicyMode = subPolicyFilterPreset
+	st.subPolicyTags = nil
+	st.subPolicyPreset = strings.TrimSpace(presetID)
+	a.SubDetailOpen = false
+	a.SubAccountsOpen = false
+	a.SubChecksOpen = false
+	a.SubManageMenuOpen = false
+	a.SubManageModalMode = ""
+	a.Navigate(RouteSubscriptions)
+}
+
+func formatQuotedTagNames(tagIDs []string) string {
+	names := make([]string, 0, len(tagIDs))
+	for _, id := range tagIDs {
+		if def, ok := subscription.CapabilityTagByID(id); ok {
+			names = append(names, "「"+def.Name+"」")
+		} else {
+			names = append(names, "「"+id+"」")
+		}
+	}
+	return strings.Join(names, "")
+}
+
+func (a *App) subPolicyToggleButtonText(matchedCount int) string {
+	if !a.subPolicyFilterActive() {
+		return "策略筛选"
+	}
+	switch a.subPolicyMode() {
+	case subPolicyFilterPreset:
+		return fmt.Sprintf("策略：%s · %d", subscription.TrackingPresetName(a.fs().subPolicyPreset), matchedCount)
+	case subPolicyFilterHas:
+		sel := a.subPolicySelectedTags()
+		if len(sel) == 1 {
+			def, _ := subscription.CapabilityTagByID(sel[0])
+			return fmt.Sprintf("策略：含 %s · %d", firstNonEmptyStrUI(def.Name, sel[0]), matchedCount)
+		}
+		return fmt.Sprintf("策略：含 %d 项 · %d", len(sel), matchedCount)
+	default:
+		sel := a.subPolicySelectedTags()
+		if len(sel) == 1 {
+			def, _ := subscription.CapabilityTagByID(sel[0])
+			return fmt.Sprintf("策略：缺 %s · %d", firstNonEmptyStrUI(def.Name, sel[0]), matchedCount)
+		}
+		return fmt.Sprintf("策略：缺 %d 项 · %d", len(sel), matchedCount)
+	}
+}
+
+func (a *App) renderSubPolicyFilterPanel(c *ui.Context, searchBase []subscription.Subscription) {
+	st := a.fs()
+	mode := a.subPolicyMode()
+	active := a.subPolicyFilterActive()
+	allTags := subscription.AllCapabilityTags()
+	presets := subscription.AllTrackingPresets()
+
+	ui.Column(c).
+		Label("订阅策略筛选栏").
+		FillWidth().
+		Padding(10, 12).
+		Radius(12).
+		Background(ColorBgMain).
+		Border(1, ColorBorder).
+		Gap(8).
+		Shrink(0).
+		ClipX().
+		Children(func() {
+			ui.Row(c).
+				FillWidth().
+				AlignItems(ui.Center).
+				Justify(ui.SpaceBetween).
+				Gap(8).
+				Wrap().
+				ClipX().
+				Children(func() {
+					renderSegmentedPills(c, mode, []segmentedChoice{
+						{Key: subPolicyFilterMissing, Text: "未开启", Label: "策略筛选模式：未开启"},
+						{Key: subPolicyFilterHas, Text: "已开启", Label: "策略筛选模式：已开启"},
+						{Key: subPolicyFilterPreset, Text: "按预设", Label: "策略筛选模式：按预设"},
+					}, func(next string) {
+						st.subPolicyMode = next
+						if next == subPolicyFilterPreset {
+							st.subPolicyTags = nil
+						} else {
+							st.subPolicyPreset = ""
+						}
+					})
+					ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+						if active {
+							if OutlinePillButton(c, "重置", "重置策略筛选").Clicked() {
+								a.resetSubPolicyFilter()
+							}
+						}
+						if OutlinePillButton(c, "收起", "收起策略筛选").Clicked() {
+							st.subPolicyOpen = false
+						}
+					})
+				})
+
+			ui.Row(c).
+				Label("策略筛选条件选项行").
+				FillWidth().
+				Gap(6).
+				AlignItems(ui.Center).
+				Wrap().
+				ClipX().
+				Children(func() {
+					if mode == subPolicyFilterPreset {
+						presetCounts := make(map[string]int, len(presets)+1)
+						for _, sub := range searchBase {
+							presetCounts[subscription.MatchTrackingPreset(effectiveSubTags(sub))]++
+						}
+						for _, item := range presets {
+							p := item
+							on := st.subPolicyPreset == p.ID
+							text := fmt.Sprintf("%s · %d", p.Name, presetCounts[p.ID])
+							if toggleChipSized(c, text, "策略筛选预设："+p.ID, on, 4, 10, 12).Tooltip(p.Description).Clicked() {
+								if on {
+									st.subPolicyPreset = ""
+								} else {
+									st.subPolicyPreset = p.ID
+								}
+							}
+						}
+						customOn := st.subPolicyPreset == subscription.PresetCustom
+						customText := fmt.Sprintf("自定义 · %d", presetCounts[subscription.PresetCustom])
+						if toggleChipSized(c, customText, "策略筛选预设："+subscription.PresetCustom, customOn, 4, 10, 12).
+							Tooltip("使用非内置预设的任意 7 项标签组合").Clicked() {
+							if customOn {
+								st.subPolicyPreset = ""
+							} else {
+								st.subPolicyPreset = subscription.PresetCustom
+							}
+						}
+						return
+					}
+
+					tagHasCount := make(map[string]int, len(allTags))
+					for _, sub := range searchBase {
+						tags := effectiveSubTags(sub)
+						for _, tid := range tags {
+							tagHasCount[tid]++
+						}
+					}
+					totalBase := len(searchBase)
+					for _, item := range allTags {
+						tag := item
+						on := st.subPolicyTags[tag.ID]
+						cnt := tagHasCount[tag.ID]
+						if mode == subPolicyFilterMissing {
+							cnt = max(0, totalBase-cnt)
+						}
+						text := fmt.Sprintf("%s · %d", tag.Name, cnt)
+						if toggleChipSized(c, text, "策略筛选标签："+tag.ID, on, 4, 10, 12).Tooltip(tag.Description).Clicked() {
+							if st.subPolicyTags == nil {
+								st.subPolicyTags = make(map[string]bool)
+							}
+							if on {
+								delete(st.subPolicyTags, tag.ID)
+							} else {
+								st.subPolicyTags[tag.ID] = true
+							}
+						}
+					}
+				})
+		})
+}
+
+func (a *App) renderSubPolicyActionBar(c *ui.Context, matched []subscription.Subscription) {
+	if !a.subPolicyFilterActive() || len(matched) == 0 {
+		return
+	}
+	st := a.fs()
+	mode := a.subPolicyMode()
+	selTags := a.subPolicySelectedTags()
+
+	var summary, actionText string
+	switch mode {
+	case subPolicyFilterHas:
+		if len(selTags) == 1 {
+			summary = fmt.Sprintf("共 %d 个订阅已开启%s", len(matched), formatQuotedTagNames(selTags))
+		} else {
+			summary = fmt.Sprintf("共 %d 个订阅已同时开启%s", len(matched), formatQuotedTagNames(selTags))
+		}
+		actionText = "批量移除所选策略…"
+	case subPolicyFilterPreset:
+		summary = fmt.Sprintf("共 %d 个订阅处于「%s」模式", len(matched), subscription.TrackingPresetName(st.subPolicyPreset))
+		actionText = fmt.Sprintf("批量修改这 %d 个订阅…", len(matched))
+	default:
+		if len(selTags) == 1 {
+			summary = fmt.Sprintf("共 %d 个订阅未开启%s", len(matched), formatQuotedTagNames(selTags))
+		} else {
+			summary = fmt.Sprintf("共 %d 个订阅未开启%s（缺任一项）", len(matched), formatQuotedTagNames(selTags))
+		}
+		actionText = "批量开启所选策略…"
+	}
+
+	ui.Row(c).
+		Label("策略筛选结果动作条").
+		FillWidth().
+		Padding(8, 12).
+		Radius(10).
+		Background(ColorBgSecondary).
+		Border(1, ColorBorder).
+		AlignItems(ui.Center).
+		Justify(ui.SpaceBetween).
+		Gap(8).
+		Wrap().
+		Shrink(0).
+		ClipX().
+		Children(func() {
+			ui.Text(c, summary).FontSize(12).FontWeight(500).TextColor(ColorTextMain).MaxLines(2).Shrink(1)
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+				if !st.subPolicyOpen {
+					if OutlinePillButton(c, "重置", "动作条重置策略筛选").Clicked() {
+						a.resetSubPolicyFilter()
+					}
+				}
+				if AccentOutlinePillButton(c, actionText, "策略筛选批量操作").Clicked() {
+					subIDs := make([]string, 0, len(matched))
+					for _, sub := range matched {
+						if key := ruleBatchSubKey(sub); key != "" {
+							subIDs = append(subIDs, key)
+						}
+					}
+					switch mode {
+					case subPolicyFilterHas:
+						a.openMultiTagBatchDialogPrefilled(subscription.TagBatchRemove, selTags, subIDs, multiBatchFilterContext)
+					case subPolicyFilterPreset:
+						a.openMultiTagBatchDialogPrefilled(subscription.TagBatchAdd, nil, subIDs, multiBatchFilterAll)
+					default:
+						a.openMultiTagBatchDialogPrefilled(subscription.TagBatchAdd, selTags, subIDs, multiBatchFilterContext)
+					}
+				}
+			})
+		})
+}
+
 func (a *App) filteredSubscriptionItems(query, sortMode string) ([]subGridItem, []subscription.Subscription) {
 	sortMode = uistate.NormalizeSubSort(sortMode)
 	authors := a.libraryStatistics.Authors
@@ -96,6 +435,7 @@ func (a *App) filteredSubscriptionItems(query, sortMode string) ([]subGridItem, 
 	if len(authors) > 0 {
 		authorsFirst = &authors[0]
 	}
+	policyHash := a.subPolicyFilterFingerprint()
 	sig := subGridItemsSig{
 		subsRev:      a.subsRev,
 		subsN:        len(a.Subscriptions),
@@ -106,6 +446,7 @@ func (a *App) filteredSubscriptionItems(query, sortMode string) ([]subGridItem, 
 		search:       query,
 		sort:         sortMode,
 		hash:         a.subscriptionsAccountsFingerprint(),
+		policyHash:   policyHash,
 	}
 	st := a.fs()
 	if st.subGridItems != nil && st.subGridSubs != nil && st.subGridSig == sig {
@@ -125,8 +466,12 @@ func (a *App) filteredSubscriptionItems(query, sortMode string) ([]subGridItem, 
 	}
 
 	base := a.filteredSubscriptions(query)
-	items := make([]subGridItem, len(base))
-	for i, s := range base {
+	policyActive := a.subPolicyFilterActive()
+	items := make([]subGridItem, 0, len(base))
+	for _, s := range base {
+		if policyActive && !a.subPolicyMatches(s) {
+			continue
+		}
 		latestTs := s.LatestUpdateTs
 		if latestTs < 0 {
 			latestTs = 0
@@ -136,10 +481,10 @@ func (a *App) filteredSubscriptionItems(query, sortMode string) ([]subGridItem, 
 				latestTs = ts
 			}
 		}
-		items[i] = subGridItem{
+		items = append(items, subGridItem{
 			sub:      s,
 			latestTs: latestTs,
-		}
+		})
 	}
 
 	if sortMode == uistate.SubSortRecent && len(items) > 1 {
@@ -300,12 +645,12 @@ func (a *App) renderSubscriptionsRoute(c *ui.Context) {
 	ui.Column(c).Grow(1).FillWidth().Padding(16).Gap(14).ClipX().Children(func() {
 		st := a.fs()
 		sortMode := a.effectiveSubSort()
-		// Search filter bar + sort selector (docs/ui.md §3.9)
+		// Search filter bar + policy filter toggle + sort selector (docs/ui.md §3.9)
 		ui.Row(c).
 			Label("订阅搜索与排序栏").
 			FillWidth().
 			AlignItems(ui.Center).
-			Gap(10).
+			Gap(8).
 			Shrink(0).
 			ClipX().
 			Children(func() {
@@ -338,6 +683,44 @@ func (a *App) renderSubscriptionsRoute(c *ui.Context) {
 						}
 					})
 
+				policyActive := len(a.Subscriptions) > 0 && a.subPolicyFilterActive()
+				filterBtnText := "策略筛选"
+				if policyActive {
+					previewQuery := strings.ToLower(strings.TrimSpace(st.subSearchApplied))
+					_, previewMatched := a.filteredSubscriptionItems(previewQuery, sortMode)
+					filterBtnText = a.subPolicyToggleButtonText(len(previewMatched))
+				}
+				filterBtn := ui.ButtonBase(c).
+					Label("订阅策略筛选开关").
+					Tooltip("按未开启/已开启缓存标签或追踪预设筛选订阅").
+					Padding(7, 12).
+					Radius(999).
+					AlignItems(ui.Center).
+					Shrink(0).
+					Disabled(len(a.Subscriptions) == 0)
+				if policyActive {
+					filterBtn.Background(ColorAccentBg).Border(1, ColorAccent)
+				} else if len(a.Subscriptions) > 0 && st.subPolicyOpen {
+					filterBtn.Background(ColorBgSecondary).Border(1, ColorBorderStrong)
+				} else {
+					filterBtn.Background(ColorBgMain).Border(1, ColorBorderStrong)
+					if filterBtn.Hovered() {
+						filterBtn.Background(ColorHover)
+					}
+				}
+				filterBtn.Children(func() {
+					col := ColorTextMain
+					weight := 500
+					if policyActive {
+						col = ColorAccent
+						weight = 600
+					}
+					ui.Text(c, filterBtnText).FontSize(12).FontWeight(weight).TextColor(col).SingleLine()
+				})
+				if filterBtn.Clicked() && len(a.Subscriptions) > 0 {
+					st.subPolicyOpen = !st.subPolicyOpen
+				}
+
 				shown := subSortOptionName(sortMode)
 				if ui.Select(c, &shown, subSortOptionLabels).Label("订阅排序方式").Shrink(0).Changed() {
 					a.setSubSort(subSortOptionValue(shown))
@@ -359,17 +742,34 @@ func (a *App) renderSubscriptionsRoute(c *ui.Context) {
 		}
 
 		query := strings.ToLower(strings.TrimSpace(st.subSearchApplied))
-		if query != a.subListQuery || sortMode != a.subListSort {
+		searchBase := a.filteredSubscriptions(query)
+		if st.subPolicyOpen {
+			a.renderSubPolicyFilterPanel(c, searchBase)
+		}
+
+		policyHash := a.subPolicyFilterFingerprint()
+		if query != a.subListQuery || sortMode != a.subListSort || policyHash != st.subListPolicyHash {
 			a.SubListState.ScrollTo(0, ui.Start)
 			a.subListQuery = query
 			a.subListSort = sortMode
+			st.subListPolicyHash = policyHash
 		}
 		items, filtered := a.filteredSubscriptionItems(query, sortMode)
 
+		a.renderSubPolicyActionBar(c, filtered)
+
 		if len(items) == 0 {
-			ui.Column(c).FillWidth().Padding(28, 16).Radius(16).Background(ColorBgMain).Border(1, ColorBorder).AlignItems(ui.Center).Gap(6).Children(func() {
-				ui.Text(c, "没有匹配的订阅").FontSize(14).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-				ui.Text(c, "请尝试其他关键词或清除搜索条件。").FontSize(12).TextColor(ColorTextMuted).SingleLine()
+			ui.Column(c).FillWidth().Padding(28, 16).Radius(16).Background(ColorBgMain).Border(1, ColorBorder).AlignItems(ui.Center).Gap(8).Children(func() {
+				if a.subPolicyFilterActive() {
+					ui.Text(c, "没有符合当前筛选条件的订阅").FontSize(14).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+					ui.Text(c, "所有订阅均已满足条件，或可调整关键词与策略筛选。").FontSize(12).TextColor(ColorTextMuted).SingleLine()
+					if OutlinePillButton(c, "重置策略筛选", "空态重置策略筛选").Clicked() {
+						a.resetSubPolicyFilter()
+					}
+				} else {
+					ui.Text(c, "没有匹配的订阅").FontSize(14).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+					ui.Text(c, "请尝试其他关键词或清除搜索条件。").FontSize(12).TextColor(ColorTextMuted).SingleLine()
+				}
 			})
 			return
 		}

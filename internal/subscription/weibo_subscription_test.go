@@ -990,7 +990,7 @@ func TestWeiboHourlyQuotaRoundCapPacingMaxPagesManualBypassAndCheckPlan(t *testi
 	}
 
 	// 1. CheckPlan lists Weibo accounts with round-cap 25 estimates (DEC-089), NO live-check cadence (AutoRecord=false),
-	// and LiveNote="微博直播暂不支持录制" ONLY when rule has AutoRecord enabled!
+	// and empty per-card LiveNote (top summary carries the global Weibo/X unsupported note, DEC-100).
 	plans := mgr.CheckPlan()
 	planByUID := make(map[string]AccountCheckPlan, len(plans))
 	for _, p := range plans {
@@ -1010,8 +1010,8 @@ func TestWeiboHourlyQuotaRoundCapPacingMaxPagesManualBypassAndCheckPlan(t *testi
 		if p.AutoRecord {
 			t.Fatalf("Weibo CheckPlan[%d] must have AutoRecord=false (no live cadence), got %+v", i, p)
 		}
-		if p.LiveNote != WeiboLiveUnsupportedMessage {
-			t.Fatalf("Weibo CheckPlan[%d] LiveNote = %q, want %q", i, p.LiveNote, WeiboLiveUnsupportedMessage)
+		if p.LiveNote != "" {
+			t.Fatalf("Weibo CheckPlan[%d] LiveNote = %q, want empty (top summary states unsupported)", i, p.LiveNote)
 		}
 	}
 	if p := planByUID["1000000999"]; p.Plan != PlanManual || p.AutoRecord || p.LiveNote != "" {
@@ -1193,8 +1193,8 @@ func TestWeiboFollowingImportPreservesExistingAndExcludesAutoRecord(t *testing.T
 	}
 
 	sub1, acc1, ok := mgr.GetAccount("weibo", "1000000001")
-	if !ok || sub1.Name != "合成博主甲" || acc1.Face != "https://wx1.sinaimg.cn/large/face1.jpg" || !slices.Equal(sub1.Tags, DefaultNewSubTags()) || sub1.Rules.AutoRecord {
-		t.Fatalf("unexpected imported Weibo sub1: sub=%+v acc=%+v ok=%v", sub1, acc1, ok)
+	if !ok || sub1.Name != "合成博主甲" || acc1.Face != "https://wx1.sinaimg.cn/large/face1.jpg" || !slices.Equal(sub1.Tags, DefaultNewSubTags()) || !sub1.Rules.AutoRecord {
+		t.Fatalf("unexpected imported Weibo sub1 (cross-site full_archive includes auto_record tag with 0 Weibo live requests): sub=%+v acc=%+v ok=%v", sub1, acc1, ok)
 	}
 	sub2, acc2, ok := mgr.GetAccount("weibo", "1000000002")
 	if !ok || sub2.Name == "UID 0" || !strings.Contains(sub2.Name, "1000000002") || acc2.Face != "" {

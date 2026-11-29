@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// Pure mobile presentation catalog mirroring desktop DEC-070 / DEC-080
+// Pure mobile presentation catalog mirroring desktop DEC-070 / DEC-080 / DEC-100
 // capability tags and tracking presets without importing internal/subscription
 // (enforced by tools/check mobile dependency boundary rule #10).
 const (
@@ -51,8 +51,8 @@ var mobileTrackingPresets = []trackingPresetDef{
 	{
 		ID:          presetFullArchive,
 		Name:        "完整存档",
-		Description: "定时检查新内容，自动缓存全部类型，并定期补齐历史作品",
-		Tags:        []string{tagScheduledCheck, tagCacheVideo, tagCacheDraw, tagCacheWord, tagCacheForward, tagFullCache},
+		Description: "定时检查新内容，自动缓存全部类型、定期补齐历史作品并自动录制开播（B 站 / 抖音）",
+		Tags:        []string{tagScheduledCheck, tagCacheVideo, tagCacheDraw, tagCacheWord, tagCacheForward, tagFullCache, tagAutoRecord},
 	},
 	{
 		ID:          presetFollowCache,
@@ -63,13 +63,13 @@ var mobileTrackingPresets = []trackingPresetDef{
 	{
 		ID:          presetCheckOnly,
 		Name:        "只看新动态",
-		Description: "仅定时检查新动态与开播状态，不自动缓存",
+		Description: "仅定时检查新动态与开播状态，不自动缓存与录制",
 		Tags:        []string{tagScheduledCheck},
 	},
 	{
 		ID:          presetManual,
 		Name:        "仅手动",
-		Description: "关闭定时检查与自动缓存，需要时手动检查和缓存",
+		Description: "关闭定时检查、自动缓存与开播录制，需要时手动操作",
 		Tags:        []string{},
 	},
 }
@@ -109,35 +109,23 @@ func toggleMobileTag(tags []string, id string) []string {
 	return normalizeMobileTags(append(slices.Clone(tags), id))
 }
 
-func applyMobilePreset(presetID string, autoRecord bool) []string {
+func applyMobilePreset(presetID string) []string {
 	for _, p := range mobileTrackingPresets {
 		if p.ID == presetID {
-			tags := slices.Clone(p.Tags)
-			if autoRecord {
-				tags = append(tags, tagAutoRecord)
-			}
-			return normalizeMobileTags(tags)
+			return normalizeMobileTags(slices.Clone(p.Tags))
 		}
 	}
 	return normalizeMobileTags(nil)
 }
 
-func matchMobileTrackingPreset(tags []string) (presetID string, autoRecord bool) {
+func matchMobileTrackingPreset(tags []string) string {
 	norm := normalizeMobileTags(tags)
-	base := make([]string, 0, len(norm))
-	for _, id := range norm {
-		if id == tagAutoRecord {
-			autoRecord = true
-			continue
-		}
-		base = append(base, id)
-	}
 	for _, p := range mobileTrackingPresets {
-		if slices.Equal(base, p.Tags) {
-			return p.ID, autoRecord
+		if slices.Equal(norm, p.Tags) {
+			return p.ID
 		}
 	}
-	return presetCustom, autoRecord
+	return presetCustom
 }
 
 func hasAutoCacheWithoutScheduledCheck(tags []string) bool {

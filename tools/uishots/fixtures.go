@@ -1514,6 +1514,7 @@ func seedFixtures() (env *fixtureEnv, err error) {
 
 func (e *fixtureEnv) seedRecentAndLive(app *ui.App) {
 	app.SubSort = uistate.SubSortDefault
+	app.ResetSubPolicyFilter()
 	for i := range app.Subscriptions {
 		if i == 0 {
 			app.Subscriptions[i].LatestUpdateTs = time.Now().Add(-15 * time.Minute).Unix()
