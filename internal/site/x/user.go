@@ -69,21 +69,23 @@ func ProfileTabOperation(tab string) string {
 
 // UserProfile holds an X user's normalized profile from UserByRestId or UserByScreenName.
 type UserProfile struct {
-	RestID         string   `json:"restId"`
-	ScreenName     string   `json:"screenName"`
-	Name           string   `json:"name"`
-	Description    string   `json:"description,omitempty"`
-	AvatarURL      string   `json:"avatarUrl,omitempty"`
-	BannerURL      string   `json:"bannerUrl,omitempty"`
-	Verified       bool     `json:"verified,omitempty"`
-	IsBlueVerified bool     `json:"isBlueVerified,omitempty"`
-	FollowersCount int64    `json:"followersCount"`
-	FriendsCount   int64    `json:"friendsCount"`
-	StatusesCount  int      `json:"statusesCount"`
-	MediaCount     int      `json:"mediaCount,omitempty"`
-	Protected      bool     `json:"protected,omitempty"`
-	PinnedTweetIDs []string `json:"pinnedTweetIds,omitempty"`
-	CanonicalURL   string   `json:"canonicalUrl"`
+	RestID            string   `json:"restId"`
+	ScreenName        string   `json:"screenName"`
+	Name              string   `json:"name"`
+	Description       string   `json:"description,omitempty"`
+	WebsiteURL        string   `json:"websiteUrl,omitempty"`
+	WebsiteDisplayURL string   `json:"websiteDisplayUrl,omitempty"`
+	AvatarURL         string   `json:"avatarUrl,omitempty"`
+	BannerURL         string   `json:"bannerUrl,omitempty"`
+	Verified          bool     `json:"verified,omitempty"`
+	IsBlueVerified    bool     `json:"isBlueVerified,omitempty"`
+	FollowersCount    int64    `json:"followersCount"`
+	FriendsCount      int64    `json:"friendsCount"`
+	StatusesCount     int      `json:"statusesCount"`
+	MediaCount        int      `json:"mediaCount,omitempty"`
+	Protected         bool     `json:"protected,omitempty"`
+	PinnedTweetIDs    []string `json:"pinnedTweetIds,omitempty"`
+	CanonicalURL      string   `json:"canonicalUrl"`
 }
 
 // UserTweetsRequest configures one paginated call to an X user profile timeline
@@ -858,6 +860,7 @@ type rawUserResult struct {
 	} `json:"avatar"`
 	ProfileBio *struct {
 		Description string           `json:"description"`
+		URL         string           `json:"url"`
 		Entities    *rawUserEntities `json:"entities"`
 	} `json:"profile_bio"`
 	Privacy *struct {
@@ -869,6 +872,7 @@ type rawUserResult struct {
 		Name                 string           `json:"name"`
 		ScreenName           string           `json:"screen_name"`
 		Description          string           `json:"description"`
+		URL                  string           `json:"url"`
 		Entities             *rawUserEntities `json:"entities"`
 		ProfileImageURLHTTPS string           `json:"profile_image_url_https"`
 		ProfileBannerURL     string           `json:"profile_banner_url"`
@@ -997,6 +1001,7 @@ func parseRawUserResult(raw json.RawMessage, allowLocalhost bool) (*AuthorSummar
 	if desc != "" && len(bioURLEntities) > 0 {
 		desc = hydrateTweetText(desc, "", bioURLEntities, nil)
 	}
+	websiteURL, websiteDisplayURL := extractProfileWebsite(&u)
 	avatarURL := upgradeAvatarURL(avatarRaw, allowLocalhost)
 	bannerURL := normalizeXMediaURL(bannerRaw, allowLocalhost)
 
@@ -1019,23 +1024,92 @@ func parseRawUserResult(raw json.RawMessage, allowLocalhost bool) (*AuthorSummar
 		FriendsCount:   friends,
 	}
 	prof := &UserProfile{
-		RestID:         normID,
-		ScreenName:     screenName,
-		Name:           firstNonEmpty(name, screenName),
-		Description:    desc,
-		AvatarURL:      avatarURL,
-		BannerURL:      bannerURL,
-		Verified:       combinedVerified,
-		IsBlueVerified: isBlue,
-		FollowersCount: followers,
-		FriendsCount:   friends,
-		StatusesCount:  statuses,
-		MediaCount:     media,
-		Protected:      protected,
-		PinnedTweetIDs: pinned,
-		CanonicalURL:   "https://x.com/i/user/" + normID,
+		RestID:            normID,
+		ScreenName:        screenName,
+		Name:              firstNonEmpty(name, screenName),
+		Description:       desc,
+		WebsiteURL:        websiteURL,
+		WebsiteDisplayURL: websiteDisplayURL,
+		AvatarURL:         avatarURL,
+		BannerURL:         bannerURL,
+		Verified:          combinedVerified,
+		IsBlueVerified:    isBlue,
+		FollowersCount:    followers,
+		FriendsCount:      friends,
+		StatusesCount:     statuses,
+		MediaCount:        media,
+		Protected:         protected,
+		PinnedTweetIDs:    pinned,
+		CanonicalURL:      "https://x.com/i/user/" + normID,
 	}
 	return summary, prof, nil
+}
+
+// extractProfileWebsite hydrates a user's profile website from profile_bio.entities.url
+// and legacy.entities.url, preferring safe expanded non-t.co HTTP(S) destinations and
+// never falling back to a t.co short URL when an expanded destination was explicitly rejected.
+func extractProfileWebsite(u *rawUserResult) (websiteURL, displayURL string) {
+	if u == nil {
+		return "", ""
+	}
+	var urlProfileSet, urlLegacySet *rawEntitiesSet
+	if u.ProfileBio != nil && u.ProfileBio.Entities != nil {
+		urlProfileSet = u.ProfileBio.Entities.URL
+	}
+	if u.Legacy != nil && u.Legacy.Entities != nil {
+		urlLegacySet = u.Legacy.Entities.URL
+	}
+	if urlProfileSet != nil || urlLegacySet != nil {
+		var tmpLeg *rawTweetLegacy
+		if urlLegacySet != nil {
+			tmpLeg = &rawTweetLegacy{Entities: urlLegacySet}
+		}
+		entities := collectURLEntities(urlProfileSet, tmpLeg)
+		var fallbackURL, fallbackDisplay string
+		for _, ue := range entities {
+			exp := strings.TrimSpace(ue.ExpandedURL)
+			if exp != "" {
+				clean := SafePublicWebURL(exp)
+				if clean == "" {
+					// Expanded URL is unsafe (non-HTTP(S), credentials, signed, or forbidden CDN);
+					// never fall back to ShortURL (which would redirect to the rejected target).
+					continue
+				}
+				disp := cleanXDisplayLabel(ue.DisplayURL, clean)
+				if !isTCoURL(clean) {
+					return clean, disp
+				}
+				if fallbackURL == "" {
+					fallbackURL, fallbackDisplay = clean, disp
+				}
+				continue
+			}
+			if shortU := strings.TrimSpace(ue.ShortURL); shortU != "" {
+				if clean := SafePublicWebURL(shortU); clean != "" && fallbackURL == "" {
+					fallbackURL = clean
+					fallbackDisplay = cleanXDisplayLabel(ue.DisplayURL, clean)
+				}
+			}
+		}
+		if fallbackURL != "" {
+			return fallbackURL, fallbackDisplay
+		}
+		// entities.url existed (e.g. only unsafe URLs); do not fall back to raw legacy.url t.co.
+		if len(entities) > 0 {
+			return "", ""
+		}
+	}
+	var rawURL string
+	if u.ProfileBio != nil {
+		rawURL = strings.TrimSpace(u.ProfileBio.URL)
+	}
+	if rawURL == "" && u.Legacy != nil {
+		rawURL = strings.TrimSpace(u.Legacy.URL)
+	}
+	if clean := SafePublicWebURL(rawURL); clean != "" {
+		return clean, cleanXDisplayLabel("", clean)
+	}
+	return "", ""
 }
 
 func classifyUserUnavailableError(reason, endpoint string) *site.Error {

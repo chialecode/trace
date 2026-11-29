@@ -170,37 +170,38 @@ type RichCard struct {
 
 // Post represents a normalized Weibo post (weibo.md §4).
 type Post struct {
-	Mid               string          `json:"mid"`
-	MblogID           string          `json:"mblogid"`
-	Author            AuthorSummary   `json:"author"`
-	CreatedAt         int64           `json:"createdAt"`
-	CreatedAtRaw      string          `json:"createdAtRaw,omitempty"`
-	Text              string          `json:"text"`
-	TextRaw           string          `json:"textRaw,omitempty"`
-	IsLongText        bool            `json:"isLongText,omitempty"`
-	LongTextFetched   bool            `json:"longTextFetched,omitempty"`
-	Source            string          `json:"source,omitempty"`
-	RegionName        string          `json:"regionName,omitempty"`
-	EditCount         int             `json:"editCount,omitempty"`
-	IsTop             bool            `json:"isTop,omitempty"`
-	IsRetweet         bool            `json:"isRetweet,omitempty"`
-	IsFastRetweet     bool            `json:"isFastRetweet,omitempty"`
-	OriMid            string          `json:"oriMid,omitempty"`
-	Retweeted         *Post           `json:"retweeted,omitempty"`
-	MediaIncomplete   bool            `json:"mediaIncomplete,omitempty"`
-	OriginIncomplete  bool            `json:"originIncomplete,omitempty"`
-	RuleType          string          `json:"ruleType"` // RuleTypeForward, RuleTypeVideo, RuleTypeDraw, RuleTypeWord
-	Visible           VisibilityInfo  `json:"visible"`
-	Images            []ImageAsset    `json:"images,omitempty"`
-	Video             *VideoAsset     `json:"video,omitempty"`
-	Card              *RichCard       `json:"card,omitempty"`
-	Stats             PostStats       `json:"stats"`
-	Links             []site.TextLink `json:"links,omitempty"`
-	URLMappings       []URLStructItem `json:"urlMappings,omitempty"`
-	CanonicalURL      string          `json:"canonicalUrl"`
-	Unavailable       bool            `json:"unavailable,omitempty"`
-	UnavailableReason string          `json:"unavailableReason,omitempty"`
-	rawHTML           string          `json:"-"`
+	Mid               string                `json:"mid"`
+	MblogID           string                `json:"mblogid"`
+	Author            AuthorSummary         `json:"author"`
+	CreatedAt         int64                 `json:"createdAt"`
+	CreatedAtRaw      string                `json:"createdAtRaw,omitempty"`
+	Text              string                `json:"text"`
+	TextRaw           string                `json:"textRaw,omitempty"`
+	IsLongText        bool                  `json:"isLongText,omitempty"`
+	LongTextFetched   bool                  `json:"longTextFetched,omitempty"`
+	Source            string                `json:"source,omitempty"`
+	RegionName        string                `json:"regionName,omitempty"`
+	EditCount         int                   `json:"editCount,omitempty"`
+	IsTop             bool                  `json:"isTop,omitempty"`
+	IsRetweet         bool                  `json:"isRetweet,omitempty"`
+	IsFastRetweet     bool                  `json:"isFastRetweet,omitempty"`
+	OriMid            string                `json:"oriMid,omitempty"`
+	Retweeted         *Post                 `json:"retweeted,omitempty"`
+	MediaIncomplete   bool                  `json:"mediaIncomplete,omitempty"`
+	OriginIncomplete  bool                  `json:"originIncomplete,omitempty"`
+	RuleType          string                `json:"ruleType"` // RuleTypeForward, RuleTypeVideo, RuleTypeDraw, RuleTypeWord
+	Visible           VisibilityInfo        `json:"visible"`
+	Images            []ImageAsset          `json:"images,omitempty"`
+	Video             *VideoAsset           `json:"video,omitempty"`
+	Card              *RichCard             `json:"card,omitempty"`
+	Stats             PostStats             `json:"stats"`
+	Links             []site.TextLink       `json:"links,omitempty"`
+	URLMappings       []URLStructItem       `json:"urlMappings,omitempty"`
+	CanonicalURL      string                `json:"canonicalUrl"`
+	Unavailable       bool                  `json:"unavailable,omitempty"`
+	UnavailableReason string                `json:"unavailableReason,omitempty"`
+	rawHTML           string                `json:"-"`
+	topicCandidates   []weiboTopicCandidate `json:"-"`
 }
 
 // VideoPageResult holds the result of resolving a standalone 1034:<oid> video page via /tv/api/component.
@@ -420,6 +421,7 @@ type rawLongText struct {
 	LongTextContent string          `json:"longTextContent"`
 	URLStruct       []rawURLStruct  `json:"url_struct"`
 	TopicStruct     json.RawMessage `json:"topic_struct"`
+	TagStruct       json.RawMessage `json:"tag_struct"`
 }
 
 type rawPost struct {
@@ -462,6 +464,8 @@ type rawPost struct {
 	MixMediaInfo    *rawMixMediaInfo       `json:"mix_media_info"`
 	PageInfo        *rawPageInfo           `json:"page_info"`
 	URLStruct       []rawURLStruct         `json:"url_struct"`
+	TopicStruct     json.RawMessage        `json:"topic_struct"`
+	TagStruct       json.RawMessage        `json:"tag_struct"`
 	Visible         *struct {
 		Type   json.RawMessage `json:"type"`
 		ListID json.RawMessage `json:"list_id"`
@@ -677,6 +681,7 @@ type LongTextData struct {
 	LongTextContent string
 	URLMappings     []URLStructItem
 	rawURLStruct    []rawURLStruct
+	topicCandidates []weiboTopicCandidate
 }
 
 // GetLongText fetches full text for a long Weibo post via GET /ajax/statuses/longtext?id=<mblogid>.
@@ -734,6 +739,7 @@ func (c *Client) GetLongText(ctx context.Context, mblogIDOrMid string) (*LongTex
 		LongTextContent: strings.TrimSpace(env.Data.LongTextContent),
 		URLMappings:     parseURLStruct(env.Data.URLStruct, c.allowLocalhost),
 		rawURLStruct:    env.Data.URLStruct,
+		topicCandidates: parseWeiboTopicAndTagStructs(env.Data.TopicStruct, env.Data.TagStruct, c.allowLocalhost),
 	}, nil
 }
 
@@ -977,6 +983,7 @@ func (c *Client) parseRawPostInternal(rp *rawPost, opt PostOptions, isRetweetChi
 
 	isLongText := parseJSONBoolOrInt(rp.IsLongText)
 	urlMappings := parseURLStruct(rp.URLStruct, c.allowLocalhost)
+	topicCandidates := parseWeiboTopicAndTagStructs(rp.TopicStruct, rp.TagStruct, c.allowLocalhost)
 	textRaw := strings.TrimSpace(rp.TextRaw)
 	longTextFetched := false
 	if rp.LongText != nil && strings.TrimSpace(rp.LongText.LongTextContent) != "" {
@@ -985,11 +992,12 @@ func (c *Client) parseRawPostInternal(rp *rawPost, opt PostOptions, isRetweetChi
 		if len(rp.LongText.URLStruct) > 0 {
 			urlMappings = mergeURLMappings(urlMappings, parseURLStruct(rp.LongText.URLStruct, c.allowLocalhost))
 		}
+		topicCandidates = mergeWeiboTopicCandidates(topicCandidates, parseWeiboTopicAndTagStructs(rp.LongText.TopicStruct, rp.LongText.TagStruct, c.allowLocalhost))
 	}
 	if textRaw == "" && strings.TrimSpace(rp.Text) != "" {
 		textRaw = stripHTMLText(rp.Text)
 	}
-	displayText, postLinks := extractWeiboTextAndLinks(rp.Text, textRaw, urlMappings, c.allowLocalhost)
+	displayText, postLinks := extractWeiboTextAndLinksWithTopics(rp.Text, textRaw, urlMappings, topicCandidates, c.allowLocalhost)
 
 	oriMid := strings.TrimSpace(rawNumberOrString(rp.OriMid))
 	isFastRetweet := oriMid != "" && oriMid != "0"
@@ -1097,10 +1105,11 @@ func (c *Client) parseRawPostInternal(rp *rawPost, opt PostOptions, isRetweetChi
 			CommentsCount:  parseJSONInt64(rp.CommentsCount),
 			AttitudesCount: parseJSONInt64(rp.AttitudesCount),
 		},
-		Links:        postLinks,
-		URLMappings:  urlMappings,
-		CanonicalURL: canonicalPostURL(author.UID, mid, mblogID),
-		rawHTML:      rp.Text,
+		Links:           postLinks,
+		URLMappings:     urlMappings,
+		CanonicalURL:    canonicalPostURL(author.UID, mid, mblogID),
+		rawHTML:         rp.Text,
+		topicCandidates: topicCandidates,
 	}
 	post.RuleType = classifyPostRuleType(post)
 	return post, nil
@@ -1397,7 +1406,8 @@ func (c *Client) applyLongText(post *Post, lt *LongTextData, rewriter func(picID
 	}
 	post.TextRaw = lt.LongTextContent
 	post.URLMappings = mergeURLMappings(post.URLMappings, lt.URLMappings)
-	post.Text, post.Links = extractWeiboTextAndLinks(post.rawHTML, post.TextRaw, post.URLMappings, c.allowLocalhost)
+	post.topicCandidates = mergeWeiboTopicCandidates(post.topicCandidates, lt.topicCandidates)
+	post.Text, post.Links = extractWeiboTextAndLinksWithTopics(post.rawHTML, post.TextRaw, post.URLMappings, post.topicCandidates, c.allowLocalhost)
 	post.LongTextFetched = true
 	if len(lt.rawURLStruct) > 0 {
 		if inlineImgs := c.extractURLStructInlineImages(lt.rawURLStruct, rewriter); len(inlineImgs) > 0 {
@@ -1895,7 +1905,9 @@ func (c *Client) parsePageInfo(pi *rawPageInfo, opts StreamSelectOptions) (*Vide
 	objType := strings.ToLower(strings.TrimSpace(pi.ObjectType))
 	pageType := strings.ToLower(strings.TrimSpace(rawNumberOrString(pi.Type)))
 	pageURL := strings.TrimSpace(pi.PageURL)
+	resolvedCardURL := NormalizeWeiboJumpURL(pageURL, c.allowLocalhost)
 	lowerURL := strings.ToLower(pageURL)
+	lowerResolvedURL := strings.ToLower(resolvedCardURL)
 	title := strings.TrimSpace(pi.PageTitle)
 	desc := strings.TrimSpace(pi.PageDesc)
 	if desc == "" {
@@ -1910,7 +1922,7 @@ func (c *Client) parsePageInfo(pi *rawPageInfo, opts StreamSelectOptions) (*Vide
 			Label:       "直播（暂不支持录制）",
 			Title:       title,
 			Desc:        desc,
-			URL:         safeCardWebURL(pageURL),
+			URL:         resolvedCardURL,
 			CoverURL:    SafePublicImageURL(cover),
 			ObjectID:    strings.TrimSpace(pi.ObjectID),
 			Unsupported: true,
@@ -1924,21 +1936,22 @@ func (c *Client) parsePageInfo(pi *rawPageInfo, opts StreamSelectOptions) (*Vide
 			Label:       "影视词条",
 			Title:       title,
 			Desc:        desc,
-			URL:         safeCardWebURL(pageURL),
+			URL:         resolvedCardURL,
 			Unsupported: true,
 		}
 	}
 
 	// 3. Article card (§4.6).
 	if objType == "article" || pageType == "article" || pageType == "24" ||
-		strings.Contains(lowerURL, "card.weibo.com/article/") || strings.Contains(lowerURL, "/ttarticle/") {
+		strings.Contains(lowerURL, "card.weibo.com/article/") || strings.Contains(lowerURL, "/ttarticle/") ||
+		strings.Contains(lowerResolvedURL, "card.weibo.com/article/") || strings.Contains(lowerResolvedURL, "/ttarticle/") {
 		cover := promoteSinaimgPreviewToLarge(extractPagePicURL(pi.PagePic, nil, c.allowLocalhost), c.allowLocalhost)
 		return nil, &RichCard{
 			Kind:        CardKindArticle,
 			Label:       "头条文章",
 			Title:       title,
 			Desc:        desc,
-			URL:         safeCardWebURL(pageURL),
+			URL:         resolvedCardURL,
 			CoverURL:    SafePublicImageURL(cover),
 			ObjectID:    strings.TrimSpace(pi.ObjectID),
 			Unsupported: true,
@@ -1946,13 +1959,13 @@ func (c *Client) parsePageInfo(pi *rawPageInfo, opts StreamSelectOptions) (*Vide
 	}
 
 	// 4. Vote card (§4.6).
-	if objType == "vote" || pageType == "vote" || strings.Contains(lowerURL, "vote.weibo.com") {
+	if objType == "vote" || pageType == "vote" || strings.Contains(lowerURL, "vote.weibo.com") || strings.Contains(lowerResolvedURL, "vote.weibo.com") {
 		return nil, &RichCard{
 			Kind:        CardKindVote,
 			Label:       "投票（暂不支持）",
 			Title:       title,
 			Desc:        desc,
-			URL:         safeCardWebURL(pageURL),
+			URL:         resolvedCardURL,
 			ObjectID:    strings.TrimSpace(pi.ObjectID),
 			Unsupported: true,
 		}
@@ -1966,7 +1979,7 @@ func (c *Client) parsePageInfo(pi *rawPageInfo, opts StreamSelectOptions) (*Vide
 			Label:       "音乐",
 			Title:       title,
 			Desc:        desc,
-			URL:         safeCardWebURL(pageURL),
+			URL:         resolvedCardURL,
 			CoverURL:    SafePublicImageURL(cover),
 			ObjectID:    strings.TrimSpace(pi.ObjectID),
 			Unsupported: true,
@@ -2042,7 +2055,7 @@ func (c *Client) parsePageInfo(pi *rawPageInfo, opts StreamSelectOptions) (*Vide
 			Label:       label,
 			Title:       title,
 			Desc:        desc,
-			URL:         safeCardWebURL(pageURL),
+			URL:         resolvedCardURL,
 			CoverURL:    cover,
 			ObjectID:    strings.TrimSpace(pi.ObjectID),
 			Unsupported: true,
@@ -2828,18 +2841,7 @@ func extractPagePicURL(rawPagePic json.RawMessage, mi *rawMediaInfo, allowLocalh
 }
 
 func safeCardWebURL(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	u, err := url.Parse(s)
-	if err != nil || u.Host == "" || u.User != nil {
-		return ""
-	}
-	if !strings.EqualFold(u.Scheme, "https") && !strings.EqualFold(u.Scheme, "http") {
-		return ""
-	}
-	return u.String()
+	return NormalizeWeiboJumpURL(raw, false)
 }
 
 // HasSignedQueryMarker reports whether raw contains Weibo ephemeral media signature parameters

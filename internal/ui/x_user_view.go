@@ -310,6 +310,33 @@ func (a *App) renderXUserHeader(c *ui.Context, u *service.XUserDTO, activeTab st
 					LinkifyXEntities: true,
 				})
 			}
+			if websiteURL, ok := ValidateSafeJumpURL(u.WebsiteURL); ok {
+				display := strings.TrimSpace(u.WebsiteDisplayURL)
+				if display == "" {
+					display = FormatConciseLinkLabel(websiteURL)
+				}
+				ui.Row(c).FillWidth().AlignItems(ui.Center).ClipX().Children(func() {
+					linkBtn := ui.ButtonBase(c).
+						Label("X用户个人网站："+display).
+						Tooltip(websiteURL).
+						Padding(2, 6).
+						Radius(6).
+						Gap(5).
+						AlignItems(ui.Center).
+						Shrink(1).
+						ClipX()
+					if linkBtn.Hovered() {
+						linkBtn.Background(ColorAccentBg)
+					}
+					linkBtn.Children(func() {
+						DrawIcon(c, "link", 13, ColorAccent, 1.8)
+						ui.Text(c, display).FontSize(13).FontWeight(500).TextColor(ColorAccent).SingleLine().Shrink(1)
+					})
+					if linkBtn.Clicked() {
+						a.openExternalURL(websiteURL)
+					}
+				})
+			}
 			if u.Protected {
 				ui.Row(c).Label("X受保护账号提示").FillWidth().Padding(8, 12).Radius(8).Background(ColorWarnBg).Border(1, ColorDotYellow).AlignItems(ui.Center).Gap(8).ClipX().Children(func() {
 					DrawIcon(c, "alert-circle", 15, ColorDotYellow, 1.8)

@@ -1102,6 +1102,7 @@ func (m *Manager) executeBilibiliVideoConflictReplace(
 		Status:          status,
 		Title:           detail.Title,
 		Desc:            detail.Desc,
+		Links:           buildSiteItemLinks(detail.Links, nil),
 		URL:             detail.CanonicalURL,
 		PubTs:           detail.PubTs,
 		CachedAt:        localMeta.CachedAt,
