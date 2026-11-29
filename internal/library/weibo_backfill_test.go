@@ -16,8 +16,8 @@ func TestWeiboCacheStandardVersionAndOfflineHelpers(t *testing.T) {
 	if WeiboNoWMStandardVersion != 3 {
 		t.Fatalf("WeiboNoWMStandardVersion = %d, want 3", WeiboNoWMStandardVersion)
 	}
-	if WeiboCacheStandardVersion != 4 {
-		t.Fatalf("WeiboCacheStandardVersion = %d, want 4", WeiboCacheStandardVersion)
+	if WeiboCacheStandardVersion != 5 {
+		t.Fatalf("WeiboCacheStandardVersion = %d, want 5", WeiboCacheStandardVersion)
 	}
 	wantSiteStandards := []struct {
 		site string
