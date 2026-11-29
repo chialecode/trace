@@ -97,7 +97,8 @@ func TestXMediaQualityMirrorContractVariantSortCodecAndAvailability(t *testing.T
 			t.Fatalf("VideoFallbackURLs = %v, want empty", item.VideoFallbackURLs)
 		}
 
-		// When all variants have bitrate and some lack /WxH/, higher bitrate still wins.
+		// When all dimensioned variants have bitrates and a dimensionless variant has
+		// strictly higher bitrate than EVERY dimensioned variant, the dimensionless variant wins.
 		itemNoDims := MediaItem{Kind: MediaKindVideo}
 		populateVideoVariants(&itemNoDims, &rawVideoInfo{
 			Variants: []rawVideoVariant{
@@ -107,6 +108,62 @@ func TestXMediaQualityMirrorContractVariantSortCodecAndAvailability(t *testing.T
 		}, false)
 		if itemNoDims.VideoBitrate != 10368000 || itemNoDims.VideoCodec != "" {
 			t.Fatalf("dimensionless high-bitrate pick = bitrate=%d codec=%q", itemNoDims.VideoBitrate, itemNoDims.VideoCodec)
+		}
+
+		// X-5: A single low-bitrate dimensionless variant must NOT flip dimensioned
+		// variants to bitrate-first and let high-bitrate 720p AVC beat lower-bitrate 1080p HEVC.
+		itemMixedNoDim := MediaItem{Kind: MediaKindVideo}
+		populateVideoVariants(&itemMixedNoDim, &rawVideoInfo{
+			Variants: []rawVideoVariant{
+				{Bitrate: json.RawMessage(`432000`), ContentType: "video/mp4", URL: "https://video.twimg.com/ext_tw_video/3/pu/vid/nodim_low.mp4"},
+				{Bitrate: json.RawMessage(`4000000`), ContentType: "video/mp4", URL: "https://video.twimg.com/ext_tw_video/3/pu/vid/avc1/1280x720/avc720.mp4"},
+				{Bitrate: json.RawMessage(`2800000`), ContentType: "video/mp4", URL: "https://video.twimg.com/ext_tw_video/3/pu/vid/hevc/1920x1080/hevc1080.mp4"},
+			},
+		}, false)
+		if itemMixedNoDim.Width != 1920 || itemMixedNoDim.Height != 1080 || itemMixedNoDim.VideoCodec != "hevc" || itemMixedNoDim.VideoBitrate != 2800000 {
+			t.Fatalf("dimensionless low-res poisoned sort: got %dx%d codec=%q br=%d url=%q, want 1920x1080 hevc 2800000",
+				itemMixedNoDim.Width, itemMixedNoDim.Height, itemMixedNoDim.VideoCodec, itemMixedNoDim.VideoBitrate, itemMixedNoDim.VideoURL)
+		}
+
+		// X-5: A mid-bitrate dimensionless variant (3M, above 1080p HEVC 2.8M but below 720p AVC 4M)
+		// must NOT beat the highest-resolution 1080p HEVC dimensioned variant either.
+		itemMidNoDim := MediaItem{Kind: MediaKindVideo}
+		populateVideoVariants(&itemMidNoDim, &rawVideoInfo{
+			Variants: []rawVideoVariant{
+				{Bitrate: json.RawMessage(`3000000`), ContentType: "video/mp4", URL: "https://video.twimg.com/ext_tw_video/4/pu/vid/nodim_mid.mp4"},
+				{Bitrate: json.RawMessage(`4000000`), ContentType: "video/mp4", URL: "https://video.twimg.com/ext_tw_video/4/pu/vid/avc1/1280x720/avc720.mp4"},
+				{Bitrate: json.RawMessage(`2800000`), ContentType: "video/mp4", URL: "https://video.twimg.com/ext_tw_video/4/pu/vid/hevc/1920x1080/hevc1080.mp4"},
+			},
+		}, false)
+		if itemMidNoDim.Width != 1920 || itemMidNoDim.Height != 1080 || itemMidNoDim.VideoCodec != "hevc" {
+			t.Fatalf("mid-bitrate dimensionless beat 1080p HEVC: got %dx%d codec=%q br=%d",
+				itemMidNoDim.Width, itemMidNoDim.Height, itemMidNoDim.VideoCodec, itemMidNoDim.VideoBitrate)
+		}
+
+		// X-5: A dimensionless high-bitrate variant must NOT shadow a bitrate-less 4K AV1 dimensioned variant.
+		itemNoDimVsBitrateless4K := MediaItem{Kind: MediaKindVideo}
+		populateVideoVariants(&itemNoDimVsBitrateless4K, &rawVideoInfo{
+			Variants: []rawVideoVariant{
+				{Bitrate: json.RawMessage(`10368000`), ContentType: "video/mp4", URL: "https://video.twimg.com/ext_tw_video/5/pu/vid/nodim_hi.mp4"},
+				{Bitrate: json.RawMessage(`2176000`), ContentType: "video/mp4", URL: "https://video.twimg.com/ext_tw_video/5/pu/vid/avc1/1280x720/mid.mp4"},
+				{ContentType: "video/mp4", URL: "https://video.twimg.com/ext_tw_video/5/pu/vid/av01/3840x2160/uhd.mp4"},
+			},
+		}, false)
+		if itemNoDimVsBitrateless4K.Width != 3840 || itemNoDimVsBitrateless4K.Height != 2160 || itemNoDimVsBitrateless4K.VideoCodec != "av1" {
+			t.Fatalf("dimensionless shadowed bitrate-less 4K: got %dx%d codec=%q br=%d",
+				itemNoDimVsBitrateless4K.Width, itemNoDimVsBitrateless4K.Height, itemNoDimVsBitrateless4K.VideoCodec, itemNoDimVsBitrateless4K.VideoBitrate)
+		}
+
+		// X-5: Pure dimensionless variants still rank by bitrate descending.
+		itemAllNoDim := MediaItem{Kind: MediaKindVideo}
+		populateVideoVariants(&itemAllNoDim, &rawVideoInfo{
+			Variants: []rawVideoVariant{
+				{Bitrate: json.RawMessage(`832000`), ContentType: "video/mp4", URL: "https://video.twimg.com/ext_tw_video/6/pu/vid/low.mp4"},
+				{Bitrate: json.RawMessage(`2176000`), ContentType: "video/mp4", URL: "https://video.twimg.com/ext_tw_video/6/pu/vid/hi.mp4"},
+			},
+		}, false)
+		if itemAllNoDim.VideoBitrate != 2176000 {
+			t.Fatalf("all-dimensionless pick = %d, want 2176000", itemAllNoDim.VideoBitrate)
 		}
 	})
 

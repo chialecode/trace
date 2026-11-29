@@ -2016,10 +2016,10 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 
 	focalMediaItems, focalSingleVideo, _ := post.EffectiveMediaWithOrigin()
 	hasRemoteThreadParts := len(post.ThreadAncestors) > 0 || len(post.Thread) > 0
+	hasThreadExtraMedia := false
 	mediaItems := focalMediaItems
 	singleVideo := focalSingleVideo
 	if hasRemoteThreadParts {
-		hasThreadExtraMedia := false
 		for i := range post.ThreadAncestors {
 			if len(collectXThreadPartMedia(&post.ThreadAncestors[i])) > 0 {
 				hasThreadExtraMedia = true
@@ -2182,8 +2182,17 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 		}
 	}
 
-	remoteSingleVid := (singleVideo != nil || (len(mediaItems) == 1 && mediaItems[0].Kind == x.MediaKindVideo && !mediaItems[0].GIF)) && !unstitchedThreadOnList
 	localSingleVid := (meta.DouyinVideo != nil || hasMissingItem(meta.Missing, "video.mp4")) && len(meta.NotePages) == 0
+	var remoteSingleVidItem *x.MediaItem
+	if !unstitchedThreadOnList && effArt == nil && !hasThreadExtraMedia {
+		if singleVideo != nil {
+			remoteSingleVidItem = singleVideo
+		} else if len(mediaItems) == 1 && mediaItems[0].Kind == x.MediaKindVideo && !mediaItems[0].GIF &&
+			(mediaItems[0].HLSOnly || strings.TrimSpace(mediaItems[0].VideoURL) != "" || localSingleVid) {
+			remoteSingleVidItem = &mediaItems[0]
+		}
+	}
+	remoteSingleVid := remoteSingleVidItem != nil
 	needNoteTweetUpgrade := false
 	needSupersetEnrichment := false
 
@@ -2201,20 +2210,20 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 			}
 		}
 
-		if !unstitchedThreadOnList && isSafeXSupersetEnrichment(meta, localComparePages, localSingleVid, mediaItems, singleVideo, remoteSingleVid, effArt != nil) {
+		if !unstitchedThreadOnList && isSafeXSupersetEnrichment(meta, localComparePages, localSingleVid, mediaItems, remoteSingleVidItem, remoteSingleVid, effArt != nil) {
 			needSupersetEnrichment = true
 		} else {
 			if !unstitchedThreadOnList && remoteSingleVid != localSingleVid {
 				return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站帖子媒体结构已变更（当前 %d 项媒体）", len(mediaItems)))
 			}
-			if remoteSingleVid && singleVideo != nil {
-				remoteKey := library.SanitizeMediaToken(singleVideo.MediaKey)
+			if remoteSingleVid && remoteSingleVidItem != nil {
+				remoteKey := library.SanitizeMediaToken(remoteSingleVidItem.MediaKey)
 				localKey := metaVideoMediaID(meta)
 				if localKey != "" && remoteKey != "" && localKey != remoteKey {
 					return makeConflict(ConflictReasonMedia, "源站帖子视频已替换")
 				}
-				if meta.Duration > 0 && singleVideo.DurationSec > 0 && durationDiffExceeds(meta.Duration, singleVideo.DurationSec) {
-					return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站帖子视频时长变更为 %d 秒", singleVideo.DurationSec))
+				if meta.Duration > 0 && remoteSingleVidItem.DurationSec > 0 && durationDiffExceeds(meta.Duration, remoteSingleVidItem.DurationSec) {
+					return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站帖子视频时长变更为 %d 秒", remoteSingleVidItem.DurationSec))
 				}
 			} else if !remoteSingleVid {
 				if len(mediaItems) != len(localComparePages) {
@@ -2259,13 +2268,8 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 	}
 
 	// (c) Degraded / HLS-only / quality downgrade -> keep V1 untouched.
-	if remoteSingleVid {
-		var vidItem x.MediaItem
-		if singleVideo != nil {
-			vidItem = *singleVideo
-		} else if len(mediaItems) == 1 {
-			vidItem = mediaItems[0]
-		}
+	if remoteSingleVid && remoteSingleVidItem != nil {
+		vidItem := *remoteSingleVidItem
 		if (vidItem.HLSOnly || strings.TrimSpace(vidItem.VideoURL) == "") && meta.DouyinVideo != nil && meta.DouyinVideo.File != "" {
 			return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
 		}
@@ -2279,6 +2283,27 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 				return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
 			}
 		}
+	} else if !remoteSingleVid && !needSupersetEnrichment {
+		for i := 0; i < len(localComparePages) && i < len(mediaItems); i++ {
+			rm := mediaItems[i]
+			lp := localComparePages[i]
+			if rm.Kind != x.MediaKindVideo || rm.GIF || lp.Video == "" {
+				continue
+			}
+			if rm.HLSOnly || strings.TrimSpace(rm.VideoURL) == "" {
+				return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
+			}
+			if lp.VideoInfo != nil {
+				localShort := shortEdgePixels(lp.VideoInfo.Width, lp.VideoInfo.Height)
+				remoteShort := shortEdgePixels(rm.Width, rm.Height)
+				if localShort > 0 && remoteShort > 0 && remoteShort < localShort {
+					return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
+				}
+				if localShort == remoteShort && lp.VideoInfo.Bitrate > 0 && rm.VideoBitrate > 0 && rm.VideoBitrate < lp.VideoInfo.Bitrate {
+					return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
+				}
+			}
+		}
 	}
 
 	// (b) Safe upgrade / completion.
@@ -2290,26 +2315,95 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 			return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 		}
 	}
-	if remoteSingleVid && singleVideo != nil && !singleVideo.HLSOnly && strings.TrimSpace(singleVideo.VideoURL) != "" {
-		if meta.DouyinVideo == nil || meta.DouyinVideo.File == "" {
-			return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+	saveCover := b == nil || b.GetSettings().Download.SaveCover
+	if remoteSingleVid && remoteSingleVidItem != nil {
+		if !remoteSingleVidItem.HLSOnly && strings.TrimSpace(remoteSingleVidItem.VideoURL) != "" {
+			if meta.DouyinVideo == nil || meta.DouyinVideo.File == "" {
+				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+			}
+			localShort := shortEdgePixels(meta.DouyinVideo.Width, meta.DouyinVideo.Height)
+			remoteShort := shortEdgePixels(remoteSingleVidItem.Width, remoteSingleVidItem.Height)
+			if localShort > 0 && remoteShort > localShort {
+				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+			}
+			if localShort == remoteShort && remoteSingleVidItem.VideoBitrate > 0 &&
+				(meta.DouyinVideo.Bitrate == 0 || remoteSingleVidItem.VideoBitrate > meta.DouyinVideo.Bitrate) {
+				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+			}
 		}
-		localShort := shortEdgePixels(meta.DouyinVideo.Width, meta.DouyinVideo.Height)
-		remoteShort := shortEdgePixels(singleVideo.Width, singleVideo.Height)
-		if localShort > 0 && remoteShort > localShort {
-			return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-		}
-		if localShort == remoteShort && meta.DouyinVideo.Bitrate > 0 && singleVideo.VideoBitrate > meta.DouyinVideo.Bitrate {
-			return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+		if saveCover {
+			if coverURLs := xMediaImageURLs(*remoteSingleVidItem); len(coverURLs) > 0 {
+				if !hasMediaRole(meta.Media, "cover") {
+					return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+				}
+				if coverMF, ok := findMediaRoleFile(meta.Media, "cover"); ok {
+					if xLocalImageNeedsUpgrade(meta, coverMF, 0, 0, coverURLs, 0, 0, true) {
+						return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+					}
+				}
+			}
 		}
 	} else if !remoteSingleVid {
+		belowStd := meta.CacheStandardVersion < library.XCacheStandardVersion
 		for i := 0; i < len(localComparePages) && i < len(mediaItems); i++ {
+			lp := localComparePages[i]
 			rm := mediaItems[i]
+			if rm.Unavailable {
+				continue
+			}
+			switch {
+			case rm.Kind == x.MediaKindPhoto:
+				if lp.Image != "" {
+					if imgURLs := xMediaImageURLs(rm); len(imgURLs) > 0 {
+						localMF, _ := findMediaPathFile(meta.Media, lp.Image)
+						if localMF.Path == "" {
+							localMF.Path = lp.Image
+						}
+						if xLocalImageNeedsUpgrade(meta, localMF, lp.Width, lp.Height, imgURLs, rm.Width, rm.Height, false) {
+							return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+						}
+					}
+				}
+			case rm.Kind == x.MediaKindVideo || rm.Kind == x.MediaKindGIF || rm.GIF:
+				if coverURLs := xMediaImageURLs(rm); len(coverURLs) > 0 {
+					if lp.Cover == "" {
+						if belowStd {
+							return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+						}
+					} else {
+						localMF, _ := findMediaPathFile(meta.Media, lp.Cover)
+						if localMF.Path == "" {
+							localMF.Path = lp.Cover
+						}
+						// Video/GIF covers use 0,0 fallback & remote dims (never video dims).
+						if xLocalImageNeedsUpgrade(meta, localMF, 0, 0, coverURLs, 0, 0, true) {
+							return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+						}
+					}
+				}
+			}
 			if rm.Kind != x.MediaKindVideo || rm.GIF || rm.HLSOnly || strings.TrimSpace(rm.VideoURL) == "" {
 				continue
 			}
-			vi := localComparePages[i].VideoInfo
+			if lp.Video == "" {
+				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+			}
+			vi := lp.VideoInfo
 			if vi == nil {
+				if belowStd {
+					return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+				}
+				localW, localH := lp.Width, lp.Height
+				if localW <= 0 || localH <= 0 {
+					if mf, ok := findMediaPathFile(meta.Media, lp.Video); ok {
+						localW, localH = mf.Width, mf.Height
+					}
+				}
+				localShort := shortEdgePixels(localW, localH)
+				remoteShort := shortEdgePixels(rm.Width, rm.Height)
+				if localShort > 0 && remoteShort > localShort {
+					return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+				}
 				continue
 			}
 			localShort := shortEdgePixels(vi.Width, vi.Height)
@@ -2317,26 +2411,80 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 			if localShort > 0 && remoteShort > localShort {
 				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 			}
-			if localShort == remoteShort && vi.Bitrate > 0 && rm.VideoBitrate > vi.Bitrate {
+			if localShort == remoteShort && rm.VideoBitrate > 0 &&
+				(vi.Bitrate == 0 || rm.VideoBitrate > vi.Bitrate) {
 				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 			}
 		}
 	}
-	// Issue #215: Card-only posts cached below v4 may hold a _large card cover;
-	// trigger one upgrade sweep so x_plan downloads _original and verifies pixels.
-	if meta.CacheStandardVersion < library.XCacheStandardVersion &&
-		meta.Article == nil && !remoteSingleVid && len(mediaItems) == 0 &&
-		len(meta.NotePages) == 0 && meta.DouyinVideo == nil &&
-		xPostCardCoverURL(&post) != "" &&
-		(b == nil || b.GetSettings().Download.SaveCover) {
-		return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+	// Check X Article cover and inline block image upgrades against real on-disk dimensions.
+	if meta.Article != nil && effArt != nil {
+		if effArt.Cover != nil {
+			if covURLs := collectXArticleImageURLs(effArt.Cover); len(covURLs) > 0 {
+				if strings.TrimSpace(meta.Article.CoverRel) == "" {
+					if meta.CacheStandardVersion < library.XCacheStandardVersion {
+						return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+					}
+				} else {
+					localMF, _ := findMediaPathFile(meta.Media, meta.Article.CoverRel)
+					if localMF.Path == "" {
+						localMF.Path = meta.Article.CoverRel
+					}
+					covDimensionless := effArt.Cover.Width <= 0 || effArt.Cover.Height <= 0
+					if xLocalImageNeedsUpgrade(meta, localMF, 0, 0, covURLs, effArt.Cover.Width, effArt.Cover.Height, covDimensionless) {
+						return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+					}
+				}
+			}
+		}
+		var localImgRels []string
+		for _, blk := range meta.Article.Blocks {
+			if rel := strings.TrimSpace(blk.MediaRel); rel != "" {
+				localImgRels = append(localImgRels, rel)
+			}
+		}
+		var remoteImgs []*x.ArticleImage
+		for _, blk := range effArt.Blocks {
+			if blk.Image != nil {
+				remoteImgs = append(remoteImgs, blk.Image)
+			}
+		}
+		for i := 0; i < len(localImgRels) && i < len(remoteImgs); i++ {
+			imgURLs := collectXArticleImageURLs(remoteImgs[i])
+			if len(imgURLs) == 0 {
+				continue
+			}
+			localMF, _ := findMediaPathFile(meta.Media, localImgRels[i])
+			if localMF.Path == "" {
+				localMF.Path = localImgRels[i]
+			}
+			if xLocalImageNeedsUpgrade(meta, localMF, 0, 0, imgURLs, remoteImgs[i].Width, remoteImgs[i].Height, false) {
+				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+			}
+		}
+	}
+	// Card-only posts: check card cover upgrades via ShouldUpgradeLocalImageSlot (including < v5 _large -> _original).
+	if meta.Article == nil && !remoteSingleVid && len(mediaItems) == 0 &&
+		len(meta.NotePages) == 0 && meta.DouyinVideo == nil && saveCover {
+		if cardCover := xPostCardCoverURL(&post); cardCover != "" {
+			cardCoverURLs := []string{cardCover}
+			if !hasMediaRole(meta.Media, "cover") {
+				if meta.CacheStandardVersion < library.XCacheStandardVersion {
+					return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+				}
+			} else if coverMF, ok := findMediaRoleFile(meta.Media, "cover"); ok {
+				if xLocalImageNeedsUpgrade(meta, coverMF, 0, 0, cardCoverURLs, 0, 0, true) {
+					return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+				}
+			}
+		}
 	}
 	if hasRemoteThreadParts && len(post.ThreadAncestors)+1+len(post.Thread) > len(meta.Thread) {
 		return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 	}
 	// DEC-096: UserTweets only carries SelfThreadID (without stitched Thread);
 	// trigger one TweetDetail lookup when below XCacheStandardVersion so new
-	// self-reply segments & ThreadAncestors are backfilled and stamped v3.
+	// self-reply segments & ThreadAncestors are backfilled and stamped current std.
 	if strings.TrimSpace(post.SelfThreadID) != "" && meta.CacheStandardVersion < library.XCacheStandardVersion {
 		return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 	}
@@ -2350,7 +2498,16 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 			if gErr != nil || !ok || strings.TrimSpace(fresh.ItemDir) == "" {
 				return
 			}
-			if !applyXTier0MetadataBackfill(&fresh, &postCopy) {
+			changed := false
+			if fresh.CacheStandardVersion < library.XCacheStandardVersion {
+				if syncXDiskImageDimensions(&fresh) {
+					changed = true
+				}
+			}
+			if applyXTier0MetadataBackfill(&fresh, &postCopy) {
+				changed = true
+			}
+			if !changed {
 				return
 			}
 			if _, sErr := b.lib.SaveItemMetadataOnly(fresh.ItemDir, fresh); sErr == nil && b.events != nil {
@@ -2360,6 +2517,86 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 	}
 
 	return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
+}
+
+func xMediaImageURLs(m x.MediaItem) []string {
+	var out []string
+	seen := make(map[string]bool, 2)
+	for _, raw := range []string{m.ImageURL, m.PublicPreviewURL} {
+		if u := strings.TrimSpace(raw); u != "" && !seen[u] {
+			seen[u] = true
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+func xLocalImageNeedsUpgrade(meta library.ItemMetadata, mf library.MediaFile, fallbackW, fallbackH int, remoteURLs []string, remoteW, remoteH int, isCover bool) bool {
+	if len(remoteURLs) == 0 {
+		return false
+	}
+	localFull := ""
+	if strings.TrimSpace(meta.ItemDir) != "" && strings.TrimSpace(mf.Path) != "" {
+		if full, err := library.ResolveItemPath(meta.ItemDir, mf.Path); err == nil {
+			localFull = full
+		}
+	}
+	lw, lh := mf.Width, mf.Height
+	if lw <= 0 {
+		lw = fallbackW
+	}
+	if lh <= 0 {
+		lh = fallbackH
+	}
+	return download.ShouldUpgradeLocalImageSlot(
+		localFull,
+		mf.Path,
+		mf.Source,
+		lw,
+		lh,
+		remoteURLs,
+		remoteW,
+		remoteH,
+		download.XImageSlotUpgradeOptions(meta.CacheStandardVersion, remoteURLs, isCover),
+	)
+}
+
+func syncXDiskImageDimensions(meta *library.ItemMetadata) bool {
+	if meta == nil || strings.TrimSpace(meta.ItemDir) == "" {
+		return false
+	}
+	changed := false
+	decodedByPath := make(map[string][2]int)
+	for i := range meta.Media {
+		mf := &meta.Media[i]
+		if mf.Role != "image" && mf.Role != "cover" {
+			continue
+		}
+		if full, rErr := library.ResolveItemPath(meta.ItemDir, mf.Path); rErr == nil {
+			if dw, dh, dOK := download.DecodeImageDimensions(full); dOK {
+				decodedByPath[mf.Path] = [2]int{dw, dh}
+				if mf.Width != dw || mf.Height != dh {
+					mf.Width = dw
+					mf.Height = dh
+					changed = true
+				}
+			}
+		}
+	}
+	for i := range meta.NotePages {
+		pg := &meta.NotePages[i]
+		if pg.Kind == "video" || pg.GIF || pg.Image == "" {
+			continue
+		}
+		if dims, ok := decodedByPath[pg.Image]; ok {
+			if pg.Width != dims[0] || pg.Height != dims[1] {
+				pg.Width = dims[0]
+				pg.Height = dims[1]
+				changed = true
+			}
+		}
+	}
+	return changed
 }
 
 func buildLibraryReplyTarget(rt *site.ReplyTarget, siteID string) *library.ItemReplyTarget {
