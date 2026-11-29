@@ -285,24 +285,7 @@ func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64, opts PlayS
 		}
 		avail.BestAudio = bestAudioID
 
-		isCapped := opts.TargetQn > 0 && opts.TargetQn != 127
-		maxAccept := 0
-		for _, q := range raw.AcceptQuality {
-			if isCapped && QualityRank(q) > QualityRank(opts.TargetQn) {
-				continue
-			}
-			if QualityRank(q) > QualityRank(maxAccept) {
-				maxAccept = q
-			}
-		}
-		if QualityRank(maxAccept) > QualityRank(selectedVideo.Quality) {
-			avail.Downgraded = true
-			avail.DowngradeHint = fmt.Sprintf(
-				"站点列表最高画质为 %s (%d)，当前账号权限实际可获取最高画质为 %s (%d)",
-				QualityName(maxAccept), maxAccept,
-				selectedVideo.QualityName, selectedVideo.Quality,
-			)
-		}
+		applyPlayURLDowngrade(&avail, raw.AcceptQuality, opts.TargetQn, selectedVideo.Quality, selectedVideo.QualityName)
 
 		return PlayPlan{
 			Mode:          "dash",
@@ -338,14 +321,16 @@ func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64, opts PlayS
 		if qn <= 0 {
 			qn = 64
 		}
+		qnName := QualityName(qn)
 		avail.Returned = []int{qn}
 		avail.BestVideo = qn
+		applyPlayURLDowngrade(&avail, raw.AcceptQuality, opts.TargetQn, qn, qnName)
 		return PlayPlan{
 			Mode:     "durl",
 			Duration: float64(raw.TimeLength) / 1000,
 			Video: SelectedVideoStream{
 				Quality:     qn,
-				QualityName: QualityName(qn),
+				QualityName: qnName,
 				CodecID:     7,
 				CodecName:   "avc",
 				Codecs:      "avc1",
@@ -496,8 +481,8 @@ func selectDashAudio(
 	}
 
 	sort.SliceStable(sorted, func(i, j int) bool {
-		if audioRank(sorted[i].ID) != audioRank(sorted[j].ID) {
-			return audioRank(sorted[i].ID) > audioRank(sorted[j].ID)
+		if AudioRank(sorted[i].ID) != AudioRank(sorted[j].ID) {
+			return AudioRank(sorted[i].ID) > AudioRank(sorted[j].ID)
 		}
 		return sorted[i].Bandwidth > sorted[j].Bandwidth
 	})
@@ -517,7 +502,32 @@ func selectDashAudio(
 	}, bestID
 }
 
-func audioRank(id int) int {
+func applyPlayURLDowngrade(avail *AvailableStreams, acceptQuality []int, targetQn, deliveredQn int, deliveredName string) {
+	if avail == nil {
+		return
+	}
+	isCapped := targetQn > 0 && targetQn != 127
+	maxAccept := 0
+	for _, q := range acceptQuality {
+		if isCapped && QualityRank(q) > QualityRank(targetQn) {
+			continue
+		}
+		if QualityRank(q) > QualityRank(maxAccept) {
+			maxAccept = q
+		}
+	}
+	if QualityRank(maxAccept) > QualityRank(deliveredQn) {
+		avail.Downgraded = true
+		avail.DowngradeHint = fmt.Sprintf(
+			"站点列表最高画质为 %s (%d)，当前账号权限实际可获取最高画质为 %s (%d)",
+			QualityName(maxAccept), maxAccept,
+			deliveredName, deliveredQn,
+		)
+	}
+}
+
+// AudioRank returns a strictly monotonic rank for comparing Bilibili DASH audio stream IDs.
+func AudioRank(id int) int {
 	switch id {
 	case 30251:
 		return 5
@@ -531,6 +541,39 @@ func audioRank(id int) int {
 		return 1
 	default:
 		return 0
+	}
+}
+
+// EffectiveAudioFloor returns the minimum acceptable Bilibili audio quality ID
+// when comparing a newly planned stream against a locally cached part whose
+// audio quality is localAudioID, respecting lowered user audio preferences.
+//
+// If the user previously cached Hi-Res (30251) or Dolby (30250) and later
+// disabled that preference in settings, the floor adjusts to the highest tier
+// still enabled and available (30250 when Dolby remains preferred and offered,
+// otherwise 30280 192K AAC) so legitimate video upgrades are not blocked.
+// Whenever a high-tier preference remains enabled—or for standard AAC tiers—
+// the full localAudioID floor is strictly enforced against remote degradation.
+func EffectiveAudioFloor(localAudioID int, opts PlaySelectionOptions, avail AvailableStreams) int {
+	if localAudioID <= 0 {
+		return 0
+	}
+	switch localAudioID {
+	case 30251:
+		if opts.PreferLosslessAudio {
+			return 30251
+		}
+		if opts.PreferDolbyAudio && avail.HasDolby {
+			return 30250
+		}
+		return 30280
+	case 30250:
+		if opts.PreferDolbyAudio {
+			return 30250
+		}
+		return 30280
+	default:
+		return localAudioID
 	}
 }
 

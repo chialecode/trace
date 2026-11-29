@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -46,11 +47,17 @@ func videoVia(root, itemDir string, detail bilibili.VideoDetail, t *Task) *libra
 	return nil
 }
 
-func (m *Manager) executeVideoTask(ctx context.Context, task *Task) error {
-	return m.cacheVideoPart(ctx, task, false, true)
+type partCacheOutcome struct {
+	upgraded            bool
+	partDegraded        bool
+	availableDowngraded bool
 }
 
-func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade, allowStandardStamp bool) (result error) {
+func (m *Manager) executeVideoTask(ctx context.Context, task *Task) error {
+	return m.cacheVideoPart(ctx, task, false, true, nil)
+}
+
+func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade, allowStandardStamp bool, outcome *partCacheOutcome) (result error) {
 	unlock, err := m.lockItem(ctx, t.TargetID)
 	if err != nil {
 		return err
@@ -242,18 +249,26 @@ func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade, allowSta
 		return m.saveVideoManifest(t, &meta, allowStandardStamp && chaptersOK && allPartsExtrasReady(meta, cfg))
 	}
 	opts := bilibili.PlaySelectionOptions{PreferredCodec: cfg.PreferredVideoCodec, CodecOrder: cfg.CodecOrder, PreferLosslessAudio: cfg.PreferLosslessAudio, PreferDolbyAudio: cfg.PreferDolbyAudio, TargetQn: targetQuality(cfg.VideoQuality)}
-	if upgrade && bilibili.QualityRank(old.Video.Quality) > bilibili.QualityRank(opts.TargetQn) {
+	if upgrade && opts.TargetQn > 0 && opts.TargetQn != 127 && bilibili.QualityRank(old.Video.Quality) > bilibili.QualityRank(opts.TargetQn) {
 		opts.TargetQn = old.Video.Quality
 	}
 	plan, err := m.client.PlayURL(ctx, detail.BVID, page.CID, opts)
 	if err != nil {
 		if hasProtectedLocal && isDegradedSiteError(err) {
+			if outcome != nil {
+				outcome.partDegraded = true
+			}
 			return wrapRemoteDegraded(err)
 		}
 		return err
 	}
 	if upgrade {
-		if bilibili.QualityRank(plan.Video.Quality) < bilibili.QualityRank(old.Video.Quality) || old.Audio.Quality > 0 && (plan.Audio == nil || audioRank(plan.Audio.Quality) < audioRank(old.Audio.Quality)) {
+		audioFloor := bilibili.EffectiveAudioFloor(old.Audio.Quality, opts, plan.Available)
+		audioDowngraded := audioFloor > 0 && (plan.Audio == nil || audioRank(plan.Audio.Quality) < audioRank(audioFloor))
+		if bilibili.QualityRank(plan.Video.Quality) < bilibili.QualityRank(old.Video.Quality) || audioDowngraded {
+			if outcome != nil {
+				outcome.partDegraded = true
+			}
 			return wrapRemoteDegraded(&bilibili.SiteError{Kind: bilibili.ErrKindUnavailable, Message: "站点当前无法提供不低于旧缓存的画质与音质，旧文件已保留"})
 		}
 		if bilibili.QualityRank(plan.Video.Quality) <= bilibili.QualityRank(old.Video.Quality) && (plan.Audio == nil || audioRank(plan.Audio.Quality) <= audioRank(old.Audio.Quality)) {
@@ -272,7 +287,11 @@ func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade, allowSta
 			if extraErr != nil {
 				return extraErr
 			}
-			return m.saveVideoManifest(t, &meta, allowStandardStamp && chaptersOK && allPartsExtrasReady(meta, cfg))
+			if outcome != nil {
+				outcome.availableDowngraded = plan.Available.Downgraded
+			}
+			stamp := allowStandardStamp && chaptersOK && allPartsExtrasReady(meta, cfg) && !anyPartAvailableDowngraded(meta.Parts) && !HasPendingBilibiliAudioSidecarDefrag(meta)
+			return m.saveVideoManifest(t, &meta, stamp)
 		}
 	}
 	t.QualityHint = plan.Available.DowngradeHint
@@ -589,12 +608,27 @@ func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade, allowSta
 			return err
 		}
 	}
+	if upgrade {
+		if _, dErr := m.defragmentLocalVideoSidecars(ctx, &meta); dErr != nil {
+			if isStorageError(dErr) || ctx.Err() != nil {
+				return dErr
+			}
+		}
+	}
 	chaptersOK, extraErr := m.saveVideoExtras(ctx, t, &meta, &part, cfg)
 	meta.Parts = mergePartRecords(meta.Parts, part)
 	if extraErr != nil {
 		return extraErr
 	}
-	return m.saveVideoManifest(t, &meta, allowStandardStamp && chaptersOK && allPartsExtrasReady(meta, cfg))
+	if outcome != nil {
+		outcome.upgraded = upgrade
+		outcome.availableDowngraded = plan.Available.Downgraded
+	}
+	stamp := allowStandardStamp && chaptersOK && allPartsExtrasReady(meta, cfg)
+	if upgrade {
+		stamp = stamp && !anyPartAvailableDowngraded(meta.Parts) && !HasPendingBilibiliAudioSidecarDefrag(meta)
+	}
+	return m.saveVideoManifest(t, &meta, stamp)
 }
 
 func allPartsExtrasReady(meta library.ItemMetadata, cfg settings.DownloadSettings) bool {
@@ -656,6 +690,50 @@ func bilibiliPartHasUpgradeAvailable(part library.VideoPartRecord, cfg settings.
 	if part.Available.BestAudio > 0 {
 		desiredAudio := bilibiliDesiredAudioForConfig(part.Available, cfg)
 		if audioRank(desiredAudio) > audioRank(part.Audio.Quality) {
+			return true
+		}
+	}
+	return false
+}
+
+func anyPartAvailableDowngraded(parts []library.VideoPartRecord) bool {
+	for _, part := range parts {
+		if part.Available.Downgraded {
+			return true
+		}
+	}
+	return false
+}
+
+// HasPendingBilibiliAudioSidecarDefrag reports whether any locally recorded
+// Hi-Res/Dolby audio sidecar on a Bilibili video item is missing, unreadable,
+// or still requires lossless DASH .m4s defragmentation.
+func HasPendingBilibiliAudioSidecarDefrag(meta library.ItemMetadata) bool {
+	if strings.TrimSpace(meta.ItemDir) == "" {
+		return false
+	}
+	seen := make(map[string]bool)
+	var sidecarRels []string
+	for _, part := range meta.Parts {
+		rel := strings.TrimSpace(part.Audio.SavedAs)
+		if rel != "" && rel != part.File && !seen[rel] {
+			seen[rel] = true
+			sidecarRels = append(sidecarRels, rel)
+		}
+	}
+	for _, mf := range meta.Media {
+		if mf.Role == "audio" && strings.TrimSpace(mf.Path) != "" && !seen[mf.Path] {
+			seen[mf.Path] = true
+			sidecarRels = append(sidecarRels, mf.Path)
+		}
+	}
+	for _, rel := range sidecarRels {
+		full, err := library.ResolveItemPath(meta.ItemDir, rel)
+		if err != nil {
+			return true
+		}
+		needs, err := NeedsAudioM4SDefragment(full)
+		if err != nil || needs {
 			return true
 		}
 	}
@@ -1051,7 +1129,7 @@ func (m *Manager) executeSupplementTask(ctx context.Context, t *Task) error {
 	if allSaved {
 		clearMissing(&meta, "subtitles")
 	}
-	stampV3 := allChaptersOK && allSaved && len(meta.Missing) == 0 && allPartsExtrasReady(meta, cfg)
+	stampV3 := allChaptersOK && allSaved && len(meta.Missing) == 0 && allPartsExtrasReady(meta, cfg) && !anyPartAvailableDowngraded(meta.Parts) && !HasPendingBilibiliAudioSidecarDefrag(meta)
 	if stampV3 {
 		nowStr := time.Now().UTC().Format(time.RFC3339)
 		meta.RecheckedAt = nowStr
@@ -1088,16 +1166,39 @@ func (m *Manager) executeUpgradeTask(ctx context.Context, t *Task) error {
 		return m.executeBilibiliVideoConflictReplace(ctx, t, detail, meta, mode, selectedPages)
 	}
 
+	var (
+		upgradedCount    int
+		anyPartDowngrade bool
+		firstDegradedErr error
+	)
 	for i, part := range meta.Parts {
 		child := Task{Site: "bilibili", Kind: "video", TargetID: meta.RawID, CID: part.CID, Page: part.Page, Source: t.Source, ConflictResolution: mode, LinkedVideo: !meta.DirectCached, ProgressOwner: t, Attempts: t.Attempts}
-		if err := m.cacheVideoPart(ctx, &child, true, i == len(meta.Parts)-1); err != nil {
+		var outcome partCacheOutcome
+		allowStamp := (i == len(meta.Parts)-1) && !anyPartDowngrade
+		if err := m.cacheVideoPart(ctx, &child, true, allowStamp, &outcome); err != nil {
 			t.Attempts = child.Attempts
+			if outcome.partDegraded && errors.Is(err, ErrRemoteDegradedRefused) {
+				anyPartDowngrade = true
+				if firstDegradedErr == nil {
+					firstDegradedErr = err
+				}
+				continue
+			}
 			return err
 		}
 		t.Attempts = child.Attempts
+		if outcome.upgraded {
+			upgradedCount++
+		}
+		if outcome.availableDowngraded {
+			anyPartDowngrade = true
+		}
 		if child.Status == "partial" {
 			t.Status = "partial"
 		}
+	}
+	if upgradedCount == 0 && firstDegradedErr != nil {
+		return firstDegradedErr
 	}
 	return nil
 }

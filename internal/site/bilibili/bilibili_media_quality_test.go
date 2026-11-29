@@ -538,3 +538,201 @@ func TestLiveRoomPlayInfoFollowUpPropagatesStopErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestPlayURLDurlFallbackComputesDowngradedAgainstAcceptQuality(t *testing.T) {
+	cases := []struct {
+		name           string
+		rawQuality     int
+		acceptQuality  []int
+		targetQn       int
+		wantQuality    int
+		wantDowngraded bool
+		wantHintSub    string
+	}{
+		{
+			name:           "uncapped_best_downgraded_against_4k",
+			rawQuality:     64,
+			acceptQuality:  []int{120, 80, 64, 32},
+			targetQn:       TargetQnForSetting("best"),
+			wantQuality:    64,
+			wantDowngraded: true,
+			wantHintSub:    "(120)",
+		},
+		{
+			name:           "capped_1080_downgraded_against_80_not_120",
+			rawQuality:     64,
+			acceptQuality:  []int{120, 80, 64, 32},
+			targetQn:       TargetQnForSetting("1080"),
+			wantQuality:    64,
+			wantDowngraded: true,
+			wantHintSub:    "(80)",
+		},
+		{
+			name:           "capped_720_not_downgraded",
+			rawQuality:     64,
+			acceptQuality:  []int{120, 80, 64, 32},
+			targetQn:       64,
+			wantQuality:    64,
+			wantDowngraded: false,
+		},
+		{
+			name:           "legitimate_720_only_not_downgraded",
+			rawQuality:     64,
+			acceptQuality:  []int{64, 32, 16},
+			targetQn:       TargetQnForSetting("best"),
+			wantQuality:    64,
+			wantDowngraded: false,
+		},
+		{
+			name:           "zero_quality_defaults_to_64_and_flags_downgrade",
+			rawQuality:     0,
+			acceptQuality:  []int{80, 64},
+			targetQn:       0,
+			wantQuality:    64,
+			wantDowngraded: true,
+			wantHintSub:    "(80)",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client, _, _ := newTestLoggedClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/x/player/wbi/playurl" {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"code": 0,
+					"data": map[string]any{
+						"quality":        tc.rawQuality,
+						"timelength":     60000,
+						"accept_format":  "mp4",
+						"accept_quality": tc.acceptQuality,
+						"durl": []map[string]any{{
+							"order":  1,
+							"length": 60000,
+							"size":   1048576,
+							"url":    "https://upos-sz-mirrorcos.bilivideo.com/synth_durl.mp4",
+						}},
+					},
+				})
+			}), -1)
+
+			plan, err := client.PlayURL(context.Background(), "BV1durl000001", 1001, PlaySelectionOptions{
+				TargetQn: tc.targetQn,
+			})
+			if err != nil {
+				t.Fatalf("PlayURL: %v", err)
+			}
+			if plan.Mode != "durl" {
+				t.Fatalf("Mode = %q, want durl", plan.Mode)
+			}
+			if plan.Video.Quality != tc.wantQuality || plan.Available.BestVideo != tc.wantQuality {
+				t.Fatalf("Quality/BestVideo = (%d, %d), want %d", plan.Video.Quality, plan.Available.BestVideo, tc.wantQuality)
+			}
+			if plan.Available.Downgraded != tc.wantDowngraded {
+				t.Fatalf("Downgraded = %v, want %v (avail=%+v)", plan.Available.Downgraded, tc.wantDowngraded, plan.Available)
+			}
+			if tc.wantDowngraded {
+				if !strings.Contains(plan.Available.DowngradeHint, tc.wantHintSub) {
+					t.Fatalf("DowngradeHint = %q, want substring %q", plan.Available.DowngradeHint, tc.wantHintSub)
+				}
+			} else if plan.Available.DowngradeHint != "" {
+				t.Fatalf("expected empty DowngradeHint when not downgraded, got %q", plan.Available.DowngradeHint)
+			}
+		})
+	}
+}
+
+func TestEffectiveAudioFloorRespectsPreferenceToggleAndProtectsDegradation(t *testing.T) {
+	cases := []struct {
+		name    string
+		localID int
+		opts    PlaySelectionOptions
+		avail   AvailableStreams
+		want    int
+	}{
+		{
+			name:    "local_zero_no_floor",
+			localID: 0,
+			opts:    PlaySelectionOptions{PreferLosslessAudio: true, PreferDolbyAudio: true},
+			want:    0,
+		},
+		{
+			name:    "flac_enabled_preserves_30251_floor",
+			localID: 30251,
+			opts:    PlaySelectionOptions{PreferLosslessAudio: true, PreferDolbyAudio: true},
+			avail:   AvailableStreams{HasDolby: true},
+			want:    30251,
+		},
+		{
+			name:    "flac_disabled_dolby_enabled_and_available_uses_30250",
+			localID: 30251,
+			opts:    PlaySelectionOptions{PreferLosslessAudio: false, PreferDolbyAudio: true},
+			avail:   AvailableStreams{HasDolby: true},
+			want:    30250,
+		},
+		{
+			name:    "flac_disabled_dolby_enabled_without_dolby_uses_30280",
+			localID: 30251,
+			opts:    PlaySelectionOptions{PreferLosslessAudio: false, PreferDolbyAudio: true},
+			avail:   AvailableStreams{HasDolby: false},
+			want:    30280,
+		},
+		{
+			name:    "flac_and_dolby_disabled_uses_30280",
+			localID: 30251,
+			opts:    PlaySelectionOptions{PreferLosslessAudio: false, PreferDolbyAudio: false},
+			avail:   AvailableStreams{HasDolby: true, HasFlac: true},
+			want:    30280,
+		},
+		{
+			name:    "dolby_enabled_preserves_30250_floor",
+			localID: 30250,
+			opts:    PlaySelectionOptions{PreferLosslessAudio: false, PreferDolbyAudio: true},
+			avail:   AvailableStreams{HasDolby: false},
+			want:    30250,
+		},
+		{
+			name:    "dolby_disabled_uses_30280",
+			localID: 30250,
+			opts:    PlaySelectionOptions{PreferLosslessAudio: false, PreferDolbyAudio: false},
+			avail:   AvailableStreams{HasDolby: true},
+			want:    30280,
+		},
+		{
+			name:    "dolby_disabled_lossless_enabled_uses_30280",
+			localID: 30250,
+			opts:    PlaySelectionOptions{PreferLosslessAudio: true, PreferDolbyAudio: false},
+			avail:   AvailableStreams{HasFlac: true},
+			want:    30280,
+		},
+		{
+			name:    "standard_192k_strictly_enforced",
+			localID: 30280,
+			opts:    PlaySelectionOptions{PreferLosslessAudio: false, PreferDolbyAudio: false},
+			want:    30280,
+		},
+		{
+			name:    "standard_132k_strictly_enforced",
+			localID: 30232,
+			opts:    PlaySelectionOptions{PreferLosslessAudio: false, PreferDolbyAudio: false},
+			want:    30232,
+		},
+		{
+			name:    "standard_64k_strictly_enforced",
+			localID: 30216,
+			opts:    PlaySelectionOptions{PreferLosslessAudio: false, PreferDolbyAudio: false},
+			want:    30216,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := EffectiveAudioFloor(tc.localID, tc.opts, tc.avail); got != tc.want {
+				t.Fatalf("EffectiveAudioFloor(%d, %+v, %+v) = %d, want %d", tc.localID, tc.opts, tc.avail, got, tc.want)
+			}
+		})
+	}
+}
