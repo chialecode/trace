@@ -136,7 +136,9 @@ func (s *Store) CheckUpgradeKeys(ctx context.Context, client *bilibili.Client, k
 			if part.CID <= 0 {
 				continue
 			}
-			plan, err := client.PlayURL(ctx, meta.RawID, part.CID, opts)
+			partOpts := opts
+			partOpts.ExpectedDurationSec = part.Duration
+			plan, err := client.PlayURL(ctx, meta.RawID, part.CID, partOpts)
 			if err != nil {
 				return upgradable, err
 			}
@@ -155,7 +157,10 @@ func (s *Store) CheckUpgradeKeys(ctx context.Context, client *bilibili.Client, k
 				DowngradeHint: plan.Available.DowngradeHint,
 			}
 
-			if bilibili.QualityRank(plan.Video.Quality) > bilibili.QualityRank(part.Video.Quality) {
+			if bilibili.CompareVideoQuality(
+				plan.Video.Quality, plan.Video.Width, plan.Video.Height,
+				part.Video.Quality, part.Video.Width, part.Video.Height,
+			) > 0 {
 				hints = append(hints, fmt.Sprintf("P%02d 视频可由 %s (%d) 升级至 %s (%d)",
 					part.Page,
 					bilibili.QualityName(part.Video.Quality), part.Video.Quality,

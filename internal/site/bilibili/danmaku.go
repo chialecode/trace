@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -32,9 +33,26 @@ type DanmakuElem struct {
 	Attr     int32  `json:"attr,omitempty"`
 }
 
+// DanmakuOptions configures optional metadata for fetching Bilibili danmaku segments.
+type DanmakuOptions struct {
+	BVID string // optional video BVID used for Referer header
+	AID  int64  // optional aid passed as pid query parameter (docs/research/bilibili.md §18)
+}
+
 // DanmakuXML fetches all 6-minute protobuf danmaku segments for cid, deduplicates by idStr,
 // sorts by progress ascending, and returns standard Bilibili XML bytes.
 func (c *Client) DanmakuXML(ctx context.Context, cid int64, durationSec int, bvid ...string) ([]byte, error) {
+	var opts DanmakuOptions
+	if len(bvid) > 0 {
+		opts.BVID = strings.TrimSpace(bvid[0])
+	}
+	return c.DanmakuXMLWithOptions(ctx, cid, durationSec, opts)
+}
+
+// DanmakuXMLWithOptions fetches all 6-minute protobuf danmaku segments for cid with optional
+// BVID (Referer) and AID (pid). If unsigned /x/v2/dm/web/seg.so returns -352 (without v_voucher),
+// it automatically falls back to WBI-signed /x/v2/dm/wbi/web/seg.so for the failing and remaining segments.
+func (c *Client) DanmakuXMLWithOptions(ctx context.Context, cid int64, durationSec int, opts DanmakuOptions) ([]byte, error) {
 	if err := c.RequireAuth("/x/v2/dm/web/seg.so"); err != nil {
 		return nil, err
 	}
@@ -45,10 +63,7 @@ func (c *Client) DanmakuXML(ctx context.Context, cid int64, durationSec int, bvi
 		}
 	}
 
-	var videoID string
-	if len(bvid) > 0 {
-		videoID = strings.TrimSpace(bvid[0])
-	}
+	videoID := strings.TrimSpace(opts.BVID)
 	segCount := 1
 	if durationSec > 0 {
 		segCount = (durationSec + 359) / 360
@@ -58,39 +73,23 @@ func (c *Client) DanmakuXML(ctx context.Context, cid int64, durationSec int, bvi
 	}
 
 	var all []DanmakuElem
+	useWBI := false
 	for segIdx := 1; segIdx <= segCount; segIdx++ {
 		q := url.Values{}
 		q.Set("type", "1")
 		q.Set("oid", strconv.FormatInt(cid, 10))
+		if opts.AID > 0 {
+			q.Set("pid", strconv.FormatInt(opts.AID, 10))
+		}
 		q.Set("segment_index", strconv.Itoa(segIdx))
-		fullURL := strings.TrimRight(c.endpoints.APIBase, "/") + "/x/v2/dm/web/seg.so?" + q.Encode()
-		safeEndpoint := site.SanitizeEndpoint(fullURL)
 
-		resp, raw, err := c.doAPIRequestWithOptions(ctx, http.MethodGet, fullURL, nil, "", true, apiRequestOptions{
-			referer: c.videoReferer(videoID),
-			kind:    reqKindBinary,
-		})
+		raw, safeEndpoint, done, nextWBI, err := c.fetchDanmakuSegment(ctx, q, videoID, segIdx, useWBI)
+		useWBI = nextWBI
 		if err != nil {
-			if segIdx > 1 && resp != nil && resp.StatusCode == http.StatusNotFound {
-				break
-			}
-			c.ReportAutomaticError(ctx, err)
 			return nil, err
 		}
-		if len(raw) == 0 {
+		if done {
 			break
-		}
-		// Check if response is a JSON error envelope rather than protobuf.
-		if raw[0] == '{' && bytes.Contains(raw, []byte(`"code"`)) {
-			if _, envErr := c.decodeBiliEnvelope(raw, safeEndpoint, true); envErr != nil {
-				c.ReportAutomaticError(ctx, envErr)
-				return nil, envErr
-			}
-			return nil, &SiteError{
-				Kind:     ErrKindUnavailable,
-				Endpoint: safeEndpoint,
-				Message:  "弹幕接口返回错误响应",
-			}
 		}
 
 		elems, err := DecodeDmSegMobileReply(raw)
@@ -106,6 +105,109 @@ func (c *Client) DanmakuXML(ctx context.Context, cid int64, durationSec int, bvi
 	}
 
 	return FormatDanmakuXML(cid, all), nil
+}
+
+func isRetryableWBI352(err error) bool {
+	var se *SiteError
+	return errors.As(err, &se) && se.Code == -352 && !strings.Contains(se.Message, "v_voucher")
+}
+
+func (c *Client) fetchDanmakuSegment(ctx context.Context, q url.Values, videoID string, segIdx int, useWBI bool) ([]byte, string, bool, bool, error) {
+	reqOpts := apiRequestOptions{
+		referer: c.videoReferer(videoID),
+		kind:    reqKindBinary,
+	}
+
+	if !useWBI {
+		fullURL := strings.TrimRight(c.endpoints.APIBase, "/") + "/x/v2/dm/web/seg.so?" + q.Encode()
+		safeEndpoint := site.SanitizeEndpoint(fullURL)
+		resp, raw, err := c.doAPIRequestWithOptions(ctx, http.MethodGet, fullURL, nil, "", true, reqOpts)
+		if err != nil {
+			if segIdx > 1 && resp != nil && resp.StatusCode == http.StatusNotFound {
+				return nil, safeEndpoint, true, false, nil
+			}
+			c.ReportAutomaticError(ctx, err)
+			return nil, safeEndpoint, false, false, err
+		}
+		if len(raw) == 0 {
+			return nil, safeEndpoint, true, false, nil
+		}
+		if raw[0] == '{' && bytes.Contains(raw, []byte(`"code"`)) {
+			if _, envErr := c.decodeBiliEnvelope(raw, safeEndpoint, true); envErr != nil {
+				if isRetryableWBI352(envErr) {
+					// Retry this segment (and all subsequent segments) via WBI-signed endpoint.
+					wbiRaw, wbiEndpoint, wbiDone, wbiErr := c.fetchDanmakuSegmentWBI(ctx, q, reqOpts, segIdx)
+					return wbiRaw, wbiEndpoint, wbiDone, true, wbiErr
+				}
+				c.ReportAutomaticError(ctx, envErr)
+				return nil, safeEndpoint, false, false, envErr
+			}
+			return nil, safeEndpoint, false, false, &SiteError{
+				Kind:     ErrKindUnavailable,
+				Endpoint: safeEndpoint,
+				Message:  "弹幕接口返回错误响应",
+			}
+		}
+		return raw, safeEndpoint, false, false, nil
+	}
+
+	raw, safeEndpoint, done, err := c.fetchDanmakuSegmentWBI(ctx, q, reqOpts, segIdx)
+	return raw, safeEndpoint, done, true, err
+}
+
+func (c *Client) fetchDanmakuSegmentWBI(ctx context.Context, baseParams url.Values, reqOpts apiRequestOptions, segIdx int) ([]byte, string, bool, error) {
+	wq := make(url.Values, len(baseParams)+1)
+	for k, vals := range baseParams {
+		wq[k] = append([]string(nil), vals...)
+	}
+	wq.Set("web_location", "1315873")
+
+	doOnce := func(forceRefresh bool) ([]byte, string, bool, error) {
+		mixin, err := c.ensureMixinKey(ctx, forceRefresh)
+		if err != nil {
+			return nil, "/x/v2/dm/wbi/web/seg.so", false, err
+		}
+		signed := SignWBIParams(wq, mixin, c.nowFunc().Unix())
+		fullURL := strings.TrimRight(c.endpoints.APIBase, "/") + "/x/v2/dm/wbi/web/seg.so?" + EncodeWBIQuery(signed)
+		safeEndpoint := site.SanitizeEndpoint(fullURL)
+
+		resp, raw, err := c.doAPIRequestWithOptions(ctx, http.MethodGet, fullURL, nil, "", true, reqOpts)
+		if err != nil {
+			if segIdx > 1 && resp != nil && resp.StatusCode == http.StatusNotFound {
+				return nil, safeEndpoint, true, nil
+			}
+			return nil, safeEndpoint, false, err
+		}
+		if len(raw) == 0 {
+			return nil, safeEndpoint, true, nil
+		}
+		if raw[0] == '{' && bytes.Contains(raw, []byte(`"code"`)) {
+			if _, envErr := c.decodeBiliEnvelope(raw, safeEndpoint, true); envErr != nil {
+				return nil, safeEndpoint, false, envErr
+			}
+			return nil, safeEndpoint, false, &SiteError{
+				Kind:     ErrKindUnavailable,
+				Endpoint: safeEndpoint,
+				Message:  "弹幕接口返回错误响应",
+			}
+		}
+		return raw, safeEndpoint, false, nil
+	}
+
+	raw, safeEndpoint, done, err := doOnce(false)
+	if err == nil {
+		return raw, safeEndpoint, done, nil
+	}
+	if isRetryableWBI352(err) {
+		raw2, ep2, done2, err2 := doOnce(true)
+		if err2 != nil {
+			c.ReportAutomaticError(ctx, err2)
+			return nil, ep2, false, err2
+		}
+		return raw2, ep2, done2, nil
+	}
+	c.ReportAutomaticError(ctx, err)
+	return nil, safeEndpoint, false, err
 }
 
 // DecodeDmSegMobileReply decodes a Bilibili DmSegMobileReply protobuf payload using protowire.
