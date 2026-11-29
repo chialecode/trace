@@ -38,10 +38,13 @@ const (
 	// WeiboNoWMStandardVersion = 3 is the historical baseline that introduced
 	// dual-save watermark-free (/oslarge/) companion images (DEC-078/DEC-079).
 	WeiboNoWMStandardVersion = 3
-	// WeiboCacheStandardVersion = 4 covers v3 (/oslarge/ companions + legacy link
-	// cleanup) plus DEC-094 editHistory backfill, EditCount sync, structured
-	// Links/Origin.Links, and uniform stamping across text/video/GIF/image posts.
-	WeiboCacheStandardVersion = 4
+	// WeiboCacheStandardVersion = 5 covers v3 (/oslarge/ companions + legacy link
+	// cleanup), v4 (DEC-094 editHistory backfill, EditCount sync, structured
+	// Links/Origin.Links, uniform stamping), and v5 (top-stream-only video mirror
+	// contract, HDR/FPS/bitrate/component video selection, full-res static/card
+	// cover promotion, InlinePicURL & outer mix_media_info LivePhoto extraction,
+	// GIF:true metadata & GIFVideoURL MP4 fallback).
+	WeiboCacheStandardVersion = 5
 	// XCacheStandardVersion = 3 covers DEC-093 CardKindArticle -> ItemArticle
 	// upgrades, DEC-091 metadata backfill (InReplyTo/Origin/Thread/TypeLabel/Links),
 	// note_tweet expansion, and SelfThreadID self-reply thread completion.

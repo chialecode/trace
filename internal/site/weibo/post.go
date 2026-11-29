@@ -51,12 +51,13 @@ type StreamSelectOptions struct {
 
 // PostOptions configures GetPost and GetVideo behavior.
 type PostOptions struct {
-	StreamOptions       StreamSelectOptions
-	SkipLongTextFetch   bool
-	SkipOriginFetch     bool
-	SkipHostPostLookup  bool
-	ImageURLRewriter    func(picID, rawURL string) (preferredURL string, ok bool)
-	UnauthenticatedCall bool // used only by ACT-022 V-09 guest-vs-login video quality comparison
+	StreamOptions           StreamSelectOptions
+	SkipLongTextFetch       bool
+	SkipOriginFetch         bool
+	SkipHostPostLookup      bool
+	SkipTVComponentFallback bool
+	ImageURLRewriter        func(picID, rawURL string) (preferredURL string, ok bool)
+	UnauthenticatedCall     bool // used only by ACT-022 V-09 guest-vs-login video quality comparison
 }
 
 // AuthorSummary holds normalized creator metadata embedded in posts and profiles.
@@ -122,23 +123,25 @@ type ImageAsset struct {
 
 // VideoStream represents one normalized progressive MP4 stream candidate.
 type VideoStream struct {
-	Label        string   `json:"label,omitempty"`
-	QualityIndex int      `json:"qualityIndex,omitempty"`
-	QualityLabel string   `json:"qualityLabel,omitempty"`
-	QualityDesc  string   `json:"qualityDesc,omitempty"`
-	ShortEdge    int      `json:"shortEdge,omitempty"`
-	Width        int      `json:"width,omitempty"`
-	Height       int      `json:"height,omitempty"`
-	FPS          int      `json:"fps,omitempty"`
-	Bitrate      int64    `json:"bitrate,omitempty"`
-	Size         int64    `json:"size,omitempty"`
-	DurationSec  int      `json:"durationSec,omitempty"`
-	Codec        string   `json:"codec"` // "avc" or "hevc"
-	VideoCodec   string   `json:"videoCodec,omitempty"`
-	AudioCodec   string   `json:"audioCodec,omitempty"`
-	DynamicRange string   `json:"dynamicRange,omitempty"`
-	URL          string   `json:"-"`
-	FallbackURLs []string `json:"-"`
+	Label           string   `json:"label,omitempty"`
+	QualityIndex    int      `json:"qualityIndex,omitempty"`
+	QualityLabel    string   `json:"qualityLabel,omitempty"`
+	QualityDesc     string   `json:"qualityDesc,omitempty"`
+	ShortEdge       int      `json:"shortEdge,omitempty"`
+	Width           int      `json:"width,omitempty"`
+	Height          int      `json:"height,omitempty"`
+	FPS             int      `json:"fps,omitempty"`
+	Bitrate         int64    `json:"bitrate,omitempty"`
+	Size            int64    `json:"size,omitempty"`
+	DurationSec     int      `json:"durationSec,omitempty"`
+	Codec           string   `json:"codec"` // "avc" or "hevc"
+	VideoCodec      string   `json:"videoCodec,omitempty"`
+	AudioCodec      string   `json:"audioCodec,omitempty"`
+	AudioSampleRate int      `json:"audioSampleRate,omitempty"`
+	AudioChannels   int      `json:"audioChannels,omitempty"`
+	DynamicRange    string   `json:"dynamicRange,omitempty"`
+	URL             string   `json:"-"`
+	FallbackURLs    []string `json:"-"`
 }
 
 // VideoAsset represents a downloadable progressive MP4 video attached to a post or 1034: page.
@@ -318,18 +321,20 @@ type rawPlaybackMeta struct {
 }
 
 type rawPlaybackPlayInfo struct {
-	URL        string          `json:"url"`
-	Mime       string          `json:"mime"`
-	Protocol   string          `json:"protocol"`
-	Width      json.RawMessage `json:"width"`
-	Height     json.RawMessage `json:"height"`
-	FPS        json.RawMessage `json:"fps"`
-	Bitrate    json.RawMessage `json:"bitrate"`
-	Size       json.RawMessage `json:"size"`
-	Duration   json.RawMessage `json:"duration"`
-	VideoCodec string          `json:"video_codecs"`
-	AudioCodec string          `json:"audio_codecs"`
-	Extension  *struct {
+	URL             string          `json:"url"`
+	Mime            string          `json:"mime"`
+	Protocol        string          `json:"protocol"`
+	Width           json.RawMessage `json:"width"`
+	Height          json.RawMessage `json:"height"`
+	FPS             json.RawMessage `json:"fps"`
+	Bitrate         json.RawMessage `json:"bitrate"`
+	Size            json.RawMessage `json:"size"`
+	Duration        json.RawMessage `json:"duration"`
+	VideoCodec      string          `json:"video_codecs"`
+	AudioCodec      string          `json:"audio_codecs"`
+	AudioSampleRate json.RawMessage `json:"audio_sample_rate"`
+	AudioChannels   json.RawMessage `json:"audio_channels"`
+	Extension       *struct {
 		TranscodeInfo *struct {
 			OriginVideoDR string `json:"origin_video_dr"`
 		} `json:"transcode_info"`
@@ -345,11 +350,18 @@ type rawMediaInfo struct {
 	Name         string             `json:"name"`
 	StreamURL    string             `json:"stream_url"`
 	StreamURLHD  string             `json:"stream_url_hd"`
+	MP44KMP4     string             `json:"mp4_4k_mp4"`
+	MP42KMP4     string             `json:"mp4_2k_mp4"`
+	MP41080P     string             `json:"mp4_1080p_mp4"`
 	MP4HDURL     string             `json:"mp4_hd_url"`
 	MP4HDMP4     string             `json:"mp4_hd_mp4"`
 	MP4SDURL     string             `json:"mp4_sd_url"`
 	MP4LDMP4     string             `json:"mp4_ld_mp4"`
 	MP4720P      string             `json:"mp4_720p_mp4"`
+	HEVCMP44K    string             `json:"hevc_mp4_4k"`
+	HEVCMP42K    string             `json:"hevc_mp4_2k"`
+	HEVCMP41080P string             `json:"hevc_mp4_1080p"`
+	H265MP41080P string             `json:"h265_mp4_1080p"`
 	H265MP4HD    string             `json:"h265_mp4_hd"`
 	HEVCMP4HD    string             `json:"hevc_mp4_hd"`
 	HEVCMP4720P  string             `json:"hevc_mp4_720p"`
@@ -568,7 +580,7 @@ func (c *Client) GetPost(ctx context.Context, idOrMblogID string, opts ...PostOp
 					return nil, ltErr
 				}
 			} else if lt != nil && strings.TrimSpace(lt.LongTextContent) != "" {
-				applyLongText(post, lt, c.allowLocalhost)
+				c.applyLongText(post, lt, opt.ImageURLRewriter)
 			}
 		}
 
@@ -614,9 +626,43 @@ func (c *Client) GetPost(ctx context.Context, idOrMblogID string, opts ...PostOp
 						return nil, ltErr
 					}
 				} else if lt != nil && strings.TrimSpace(lt.LongTextContent) != "" {
-					applyLongText(post.Retweeted, lt, c.allowLocalhost)
+					c.applyLongText(post.Retweeted, lt, opt.ImageURLRewriter)
 					if !needMedia {
 						post.OriginIncomplete = false
+					}
+				}
+			}
+		}
+
+		// Bounded 1-shot /tv/api/component fallback when statuses/show yielded empty playback_list
+		// or LegacyFallback despite having a 1034: object_id.
+		if !opt.SkipTVComponentFallback && c.canCallEndpoint(c.endpoints.TVComponent) {
+			var targetPost *Post
+			if post.Video != nil && reVideoOID.MatchString(strings.TrimSpace(post.Video.ObjectID)) &&
+				(post.Video.Selected == nil || post.Video.LegacyFallback) {
+				targetPost = post
+			} else if post.Video == nil && post.Retweeted != nil && !post.Retweeted.Unavailable &&
+				post.Retweeted.Video != nil && reVideoOID.MatchString(strings.TrimSpace(post.Retweeted.Video.ObjectID)) &&
+				(post.Retweeted.Video.Selected == nil || post.Retweeted.Video.LegacyFallback) {
+				targetPost = post.Retweeted
+			}
+			if targetPost != nil {
+				oid := strings.TrimSpace(targetPost.Video.ObjectID)
+				vr, vErr := c.GetVideo(ctx, oid, PostOptions{
+					StreamOptions:           opt.StreamOptions,
+					SkipHostPostLookup:      true,
+					SkipTVComponentFallback: true,
+				})
+				if vErr != nil {
+					if site.IsRoundStop(vErr) {
+						return nil, vErr
+					}
+				} else if vr != nil && vr.Video != nil && videoAssetIsRicher(vr.Video, targetPost.Video) {
+					mergeVideoAssetFallbackMeta(vr.Video, targetPost.Video, oid)
+					targetPost.Video = vr.Video
+					targetPost.RuleType = classifyPostRuleType(targetPost)
+					if targetPost.MediaIncomplete && len(targetPost.Images) == 0 && targetPost.Video.Selected != nil {
+						targetPost.MediaIncomplete = false
 					}
 				}
 			}
@@ -630,6 +676,7 @@ func (c *Client) GetPost(ctx context.Context, idOrMblogID string, opts ...PostOp
 type LongTextData struct {
 	LongTextContent string
 	URLMappings     []URLStructItem
+	rawURLStruct    []rawURLStruct
 }
 
 // GetLongText fetches full text for a long Weibo post via GET /ajax/statuses/longtext?id=<mblogid>.
@@ -686,6 +733,7 @@ func (c *Client) GetLongText(ctx context.Context, mblogIDOrMid string) (*LongTex
 	return &LongTextData{
 		LongTextContent: strings.TrimSpace(env.Data.LongTextContent),
 		URLMappings:     parseURLStruct(env.Data.URLStruct, c.allowLocalhost),
+		rawURLStruct:    env.Data.URLStruct,
 	}, nil
 }
 
@@ -821,16 +869,22 @@ func (c *Client) GetVideo(ctx context.Context, oid string, opts ...PostOptions) 
 
 	// Normalize to host post when host mid is returned (weibo.md §4.5 #5 & M6-K07).
 	if hostMid != "" && !opt.SkipHostPostLookup && c.canCallEndpoint(c.endpoints.StatusesShow) {
-		hostPost, pErr := c.GetPost(ctx, hostMid, opt)
+		hostOpt := opt
+		hostOpt.SkipTVComponentFallback = true
+		hostPost, pErr := c.GetPost(ctx, hostMid, hostOpt)
 		if pErr != nil {
 			if site.IsRoundStop(pErr) {
 				return nil, pErr
 			}
 			// Host post deleted/forbidden -> gracefully keep standalone video result.
 		} else if hostPost != nil {
-			if hostPost.Video == nil && videoAsset != nil {
+			if videoAsset != nil && (hostPost.Video == nil || videoAssetIsRicher(videoAsset, hostPost.Video)) {
+				mergeVideoAssetFallbackMeta(videoAsset, hostPost.Video, oid)
 				hostPost.Video = videoAsset
 				hostPost.RuleType = classifyPostRuleType(hostPost)
+				if hostPost.MediaIncomplete && len(hostPost.Images) == 0 && hostPost.Video.Selected != nil {
+					hostPost.MediaIncomplete = false
+				}
 			} else if hostPost.Video != nil && hostPost.Video.ObjectID == "" {
 				hostPost.Video.ObjectID = oid
 			}
@@ -950,6 +1004,16 @@ func (c *Client) parseRawPostInternal(rp *rawPost, opt PostOptions, isRetweetChi
 	// Parse images / mixed media strictly in mix_media_info.items or pic_ids order (weibo.md §4.4),
 	// falling back to pics / pic_ids / pic_urls / legacy pic fields when pic_infos is omitted (e.g. all_fav).
 	images, mediaItemsIncomplete := c.parsePostMediaItemsWithMeta(rp, opt)
+	inlineStructs := rp.URLStruct
+	if rp.LongText != nil && len(rp.LongText.URLStruct) > 0 {
+		combined := make([]rawURLStruct, 0, len(rp.URLStruct)+len(rp.LongText.URLStruct))
+		combined = append(combined, rp.URLStruct...)
+		combined = append(combined, rp.LongText.URLStruct...)
+		inlineStructs = combined
+	}
+	if inlineImgs := c.extractURLStructInlineImages(inlineStructs, opt.ImageURLRewriter); len(inlineImgs) > 0 {
+		images = appendUniqueImageAssets(images, inlineImgs)
+	}
 
 	// Parse page_info as either downloadable video OR degraded rich card (weibo.md §4.5, §4.6).
 	video, card := c.parsePageInfo(rp.PageInfo, opt.StreamOptions)
@@ -1145,16 +1209,55 @@ func videoAssetIsRicher(cand, cur *VideoAsset) bool {
 	if cand.Selected == nil {
 		return false
 	}
+	if cand.Selected.ShortEdge != cur.Selected.ShortEdge {
+		return cand.Selected.ShortEdge > cur.Selected.ShortEdge
+	}
 	if cur.LegacyFallback && !cand.LegacyFallback {
 		return true
 	}
 	if !cur.LegacyFallback && cand.LegacyFallback {
 		return false
 	}
-	if cand.Selected.ShortEdge != cur.Selected.ShortEdge {
-		return cand.Selected.ShortEdge > cur.Selected.ShortEdge
+	candDR := dynamicRangeRank(cand.Selected.DynamicRange)
+	curDR := dynamicRangeRank(cur.Selected.DynamicRange)
+	if candDR != curDR {
+		return candDR > curDR
+	}
+	if cand.Selected.FPS != cur.Selected.FPS {
+		return cand.Selected.FPS > cur.Selected.FPS
+	}
+	if cand.Selected.Bitrate > 0 && cur.Selected.Bitrate > 0 && cand.Selected.Bitrate != cur.Selected.Bitrate {
+		return cand.Selected.Bitrate > cur.Selected.Bitrate
 	}
 	return len(cand.Streams) > len(cur.Streams)
+}
+
+func mergeVideoAssetFallbackMeta(dst, src *VideoAsset, oid string) {
+	if dst == nil {
+		return
+	}
+	if dst.ObjectID == "" {
+		if src != nil && src.ObjectID != "" {
+			dst.ObjectID = src.ObjectID
+		} else {
+			dst.ObjectID = oid
+		}
+	}
+	if src == nil {
+		return
+	}
+	if dst.Title == "" {
+		dst.Title = src.Title
+	}
+	if dst.DurationSec == 0 {
+		dst.DurationSec = src.DurationSec
+	}
+	if dst.CoverURL == "" {
+		dst.CoverURL = src.CoverURL
+	}
+	if dst.PublicCoverURL == "" {
+		dst.PublicCoverURL = src.PublicCoverURL
+	}
 }
 
 func rawPageInfoLooksLikeVideo(pi *rawPageInfo) bool {
@@ -1288,14 +1391,20 @@ func needsLongTextFetch(rp *rawPost) bool {
 	return utf8.RuneCountInString(trimmed) <= 140
 }
 
-func applyLongText(post *Post, lt *LongTextData, allowLocalhost bool) {
+func (c *Client) applyLongText(post *Post, lt *LongTextData, rewriter func(picID, rawURL string) (string, bool)) {
 	if post == nil || lt == nil || lt.LongTextContent == "" {
 		return
 	}
 	post.TextRaw = lt.LongTextContent
 	post.URLMappings = mergeURLMappings(post.URLMappings, lt.URLMappings)
-	post.Text, post.Links = extractWeiboTextAndLinks(post.rawHTML, post.TextRaw, post.URLMappings, allowLocalhost)
+	post.Text, post.Links = extractWeiboTextAndLinks(post.rawHTML, post.TextRaw, post.URLMappings, c.allowLocalhost)
 	post.LongTextFetched = true
+	if len(lt.rawURLStruct) > 0 {
+		if inlineImgs := c.extractURLStructInlineImages(lt.rawURLStruct, rewriter); len(inlineImgs) > 0 {
+			post.Images = appendUniqueImageAssets(post.Images, inlineImgs)
+			post.RuleType = classifyPostRuleType(post)
+		}
+	}
 }
 
 func isUnavailableRetweetOrigin(rp *rawPost) bool {
@@ -1380,18 +1489,27 @@ func (c *Client) parsePostMediaItemsWithMeta(rp *rawPost, opt PostOptions) ([]Im
 		for _, item := range rp.MixMediaInfo.Items {
 			itemType := strings.ToLower(strings.TrimSpace(item.Type))
 			switch itemType {
-			case "pic":
-				var pi rawPicInfo
+			case "pic", "livephoto", "livephotos":
+				var pi struct {
+					rawPicInfo
+					VideoSrc string `json:"video_src"`
+				}
 				dec := json.NewDecoder(bytes.NewReader(item.Data))
 				dec.UseNumber()
 				if err := dec.Decode(&pi); err != nil {
 					continue
 				}
+				if pi.Video == "" && strings.TrimSpace(pi.VideoSrc) != "" {
+					pi.Video = strings.TrimSpace(pi.VideoSrc)
+				}
+				if (itemType == "livephoto" || itemType == "livephotos") && strings.TrimSpace(pi.Type) == "" {
+					pi.Type = "livephoto"
+				}
 				picID := strings.TrimSpace(pi.PicID)
 				if picID == "" {
 					picID = strings.TrimSpace(item.ID)
 				}
-				if asset, ok := c.buildImageAsset(len(out)+1, picID, &pi, opt.ImageURLRewriter); ok {
+				if asset, ok := c.buildImageAsset(len(out)+1, picID, &pi.rawPicInfo, opt.ImageURLRewriter); ok {
 					out = append(out, asset)
 				}
 
@@ -1544,21 +1662,23 @@ func (c *Client) buildImageAsset(index int, picID string, pi *rawPicInfo, rewrit
 		picID = strings.TrimSpace(pi.PicID)
 	}
 
-	// Size priority per weibo.md §4.4 #3 & §13.1 #10: largest > original > mw2000 > large > bmiddle (then thumbnail).
+	// Size priority per weibo.md §4.4 #3 & §13.1 #10: largest > original > mw2000 > large > woriginal > bmiddle (then thumbnail).
 	type tierCand struct {
 		priority int
 		url      string
 		width    int
 		height   int
 		area     int64
+		tierRank int
+		fullRes  bool
 	}
 	orderedVariants := []*rawPicVariant{
 		pi.Largest,
 		pi.Original,
 		pi.MW2000,
 		pi.Large,
-		pi.BMiddle,
 		pi.WOriginal,
+		pi.BMiddle,
 		pi.Thumbnail,
 	}
 	cands := make([]tierCand, 0, len(orderedVariants))
@@ -1580,48 +1700,94 @@ func (c *Client) buildImageAsset(index int, picID string, pi *rawPicInfo, rewrit
 			width:    w,
 			height:   h,
 			area:     int64(w) * int64(h),
+			tierRank: sinaimgURLTierRank(u),
+			fullRes:  isFullResolutionTier(orderedVariants, i, pi),
 		})
 	}
 	if len(cands) == 0 {
 		return ImageAsset{}, false
 	}
 
-	// Verify largest pixel area among populated tiers while preserving priority order on ties or missing dims.
+	picType := strings.ToLower(strings.TrimSpace(pi.Type))
+	// Verify largest pixel area among populated tiers while preserving priority order on ties.
+	// A dim-less compressed/resized candidate (e.g. /orj960/ original with area==0) must NOT
+	// block promotion to a populated higher-tier candidate (mw2000/large/woriginal), whereas a
+	// dim-less /large/ original must NOT be downgraded to a smaller populated /orj960/ tier.
 	bestIdx := 0
 	for i := 1; i < len(cands); i++ {
-		if cands[bestIdx].area > 0 && cands[i].area > cands[bestIdx].area {
-			bestIdx = i
+		cur := cands[bestIdx]
+		cand := cands[i]
+		if picType == "gif" {
+			curIsGIF := isGIFImageURL(cur.url)
+			candIsGIF := isGIFImageURL(cand.url)
+			if !curIsGIF && candIsGIF && cand.fullRes {
+				bestIdx = i
+				continue
+			}
+			if curIsGIF && !candIsGIF {
+				continue
+			}
+		}
+		switch {
+		case cur.area > 0 && cand.area > 0:
+			if cand.area > cur.area {
+				bestIdx = i
+			}
+		case cur.area == 0 && cand.area > 0:
+			if cand.fullRes && (cand.tierRank >= cur.tierRank || !cur.fullRes) {
+				bestIdx = i
+			}
+		case cur.area == 0 && cand.area == 0:
+			if cand.fullRes && (!cur.fullRes || cand.tierRank > cur.tierRank) {
+				bestIdx = i
+			}
 		}
 	}
 	primary := cands[bestIdx]
+	isGIF := picType == "gif" || isGIFImageURL(primary.url)
 	// Fallbacks are full-resolution tiers only. bmiddle and the thumbnail are
 	// recompressed previews; saving one when the original fails would pass a
 	// lower-quality picture off as the original (user request 2026-11-24).
-	// A tier with known dimensions smaller than the primary is skipped too.
+	// A tier with known dimensions smaller than the primary, a resized /orj960/
+	// or /orj1080/ URL when primary is larger/higher-tier, or a non-.gif URL on
+	// a GIF slot is excluded too.
 	fallbacks := make([]string, 0, len(cands)-1)
 	for i, cand := range cands {
-		if i == bestIdx || !isFullResolutionTier(orderedVariants, cand.priority, pi) {
+		if i == bestIdx || !cand.fullRes {
+			continue
+		}
+		if isGIF && !isGIFImageURL(cand.url) {
 			continue
 		}
 		if primary.area > 0 && cand.area > 0 && cand.area < primary.area {
 			continue
 		}
+		if isResizedOrjSinaimgURL(cand.url) {
+			if primary.tierRank > cand.tierRank && (cand.area == 0 || primary.area == 0 || cand.area < primary.area) {
+				continue
+			}
+			if isOrj960SinaimgURL(cand.url) && primary.width > 960 && (cand.area == 0 || cand.area < primary.area) {
+				continue
+			}
+			if isOrj1080SinaimgURL(cand.url) && primary.width > 1080 && (cand.area == 0 || cand.area < primary.area) {
+				continue
+			}
+		}
 		fallbacks = append(fallbacks, cand.url)
 	}
 
-	picType := strings.ToLower(strings.TrimSpace(pi.Type))
 	kind := MediaKindImage
 	var motionURL string
 	var gifVideoURL string
 	var needsLivePhotoHop bool
 
 	switch {
-	case picType == "gif" || isGIFImageURL(primary.url):
+	case isGIF:
 		kind = MediaKindGIF
 		if v := normalizeWeiboMediaURL(pi.Video, c.allowLocalhost); v != "" {
 			gifVideoURL = v
 		}
-	case picType == "livephoto":
+	case picType == "livephoto" || picType == "livephotos":
 		kind = MediaKindLivePhoto
 		motionURL = normalizeWeiboMediaURL(pi.Video, c.allowLocalhost)
 		if motionURL != "" && site.IsWeiboLivePhotoInitialURL(motionURL) {
@@ -1738,7 +1904,7 @@ func (c *Client) parsePageInfo(pi *rawPageInfo, opts StreamSelectOptions) (*Vide
 
 	// 1. Live card MUST NEVER be treated as a downloadable MP4 (weibo.md §4.5 #1, §4.6).
 	if objType == "live" || pageType == "live" || (pi.MediaInfo != nil && parseJSONInt64(pi.MediaInfo.LiveStatus) == 1) {
-		cover := extractPagePicURL(pi.PagePic, pi.MediaInfo, c.allowLocalhost)
+		cover := promoteSinaimgPreviewToLarge(extractPagePicURL(pi.PagePic, pi.MediaInfo, c.allowLocalhost), c.allowLocalhost)
 		return nil, &RichCard{
 			Kind:        CardKindLive,
 			Label:       "直播（暂不支持录制）",
@@ -1766,7 +1932,7 @@ func (c *Client) parsePageInfo(pi *rawPageInfo, opts StreamSelectOptions) (*Vide
 	// 3. Article card (§4.6).
 	if objType == "article" || pageType == "article" || pageType == "24" ||
 		strings.Contains(lowerURL, "card.weibo.com/article/") || strings.Contains(lowerURL, "/ttarticle/") {
-		cover := extractPagePicURL(pi.PagePic, nil, c.allowLocalhost)
+		cover := promoteSinaimgPreviewToLarge(extractPagePicURL(pi.PagePic, nil, c.allowLocalhost), c.allowLocalhost)
 		return nil, &RichCard{
 			Kind:        CardKindArticle,
 			Label:       "头条文章",
@@ -1794,7 +1960,7 @@ func (c *Client) parsePageInfo(pi *rawPageInfo, opts StreamSelectOptions) (*Vide
 
 	// 5. Music / audio card (§4.6).
 	if objType == "audio" || objType == "music" || pageType == "music" || pageType == "audio" {
-		cover := extractPagePicURL(pi.PagePic, nil, c.allowLocalhost)
+		cover := promoteSinaimgPreviewToLarge(extractPagePicURL(pi.PagePic, nil, c.allowLocalhost), c.allowLocalhost)
 		return nil, &RichCard{
 			Kind:        CardKindMusic,
 			Label:       "音乐",
@@ -1860,7 +2026,7 @@ func (c *Client) parsePageInfo(pi *rawPageInfo, opts StreamSelectOptions) (*Vide
 		case "topic", "search", "place":
 			cover = ""
 		default:
-			cover = SafePublicImageURL(extractPagePicURL(pi.PagePic, nil, c.allowLocalhost))
+			cover = SafePublicImageURL(promoteSinaimgPreviewToLarge(extractPagePicURL(pi.PagePic, nil, c.allowLocalhost), c.allowLocalhost))
 		}
 		label := "网页链接"
 		switch objType {
@@ -1887,151 +2053,221 @@ func (c *Client) parsePageInfo(pi *rawPageInfo, opts StreamSelectOptions) (*Vide
 }
 
 func (c *Client) selectVideoStreams(mi *rawMediaInfo, opts StreamSelectOptions) ([]VideoStream, bool) {
-	if mi == nil {
-		return nil, false
-	}
+	return c.selectVideoStreamsWithExtras(mi, nil, opts)
+}
+
+func (c *Client) selectVideoStreamsWithExtras(mi *rawMediaInfo, pageURLs map[string]string, opts StreamSelectOptions) ([]VideoStream, bool) {
 	prefCodec := normalizePreferredCodec(opts.PreferredCodec)
-	mediaDur := int(parseJSONFloat64(mi.Duration) + 0.5)
+	mediaDur := 0
+	if mi != nil {
+		mediaDur = int(parseJSONFloat64(mi.Duration) + 0.5)
+	}
 
-	streams := make([]VideoStream, 0, len(mi.PlaybackList))
 	seenURL := make(map[string]bool)
+	if mi != nil && len(mi.PlaybackList) > 0 {
+		streams := make([]VideoStream, 0, len(mi.PlaybackList))
+		for _, entry := range mi.PlaybackList {
+			if entry.PlayInfo == nil {
+				continue
+			}
+			rawURL := normalizeWeiboMediaURL(entry.PlayInfo.URL, c.allowLocalhost)
+			if rawURL == "" || seenURL[rawURL] {
+				continue
+			}
+			// Strictly filter out hidden tiers, non-MP4 (like scrubber_hd JPEG sprites!), and non-progressive protocols.
+			if entry.Meta != nil && parseJSONBoolOrInt(entry.Meta.IsHidden) {
+				continue
+			}
+			mime := strings.ToLower(strings.TrimSpace(entry.PlayInfo.Mime))
+			if mime != "video/mp4" {
+				continue
+			}
+			label := ""
+			qualityIdx := 0
+			qualityLabel := ""
+			qualityDesc := ""
+			if entry.Meta != nil {
+				label = strings.TrimSpace(entry.Meta.Label)
+				qualityIdx = parseJSONInt(entry.Meta.QualityIndex)
+				qualityLabel = strings.TrimSpace(entry.Meta.QualityLabel)
+				qualityDesc = strings.TrimSpace(entry.Meta.QualityDesc)
+			}
+			if strings.Contains(strings.ToLower(label), "scrubber") {
+				continue
+			}
+			proto := strings.ToLower(strings.TrimSpace(entry.PlayInfo.Protocol))
+			if proto != "" && proto != "general" && proto != "http" && proto != "https" {
+				continue
+			}
 
-	for _, entry := range mi.PlaybackList {
-		if entry.PlayInfo == nil {
-			continue
-		}
-		rawURL := normalizeWeiboMediaURL(entry.PlayInfo.URL, c.allowLocalhost)
-		if rawURL == "" || seenURL[rawURL] {
-			continue
-		}
-		// Strictly filter out hidden tiers, non-MP4 (like scrubber_hd JPEG sprites!), and non-progressive protocols.
-		if entry.Meta != nil && parseJSONBoolOrInt(entry.Meta.IsHidden) {
-			continue
-		}
-		mime := strings.ToLower(strings.TrimSpace(entry.PlayInfo.Mime))
-		if mime != "video/mp4" {
-			continue
-		}
-		label := ""
-		qualityIdx := 0
-		qualityLabel := ""
-		qualityDesc := ""
-		if entry.Meta != nil {
-			label = strings.TrimSpace(entry.Meta.Label)
-			qualityIdx = parseJSONInt(entry.Meta.QualityIndex)
-			qualityLabel = strings.TrimSpace(entry.Meta.QualityLabel)
-			qualityDesc = strings.TrimSpace(entry.Meta.QualityDesc)
-		}
-		if strings.Contains(strings.ToLower(label), "scrubber") {
-			continue
-		}
-		proto := strings.ToLower(strings.TrimSpace(entry.PlayInfo.Protocol))
-		if proto != "" && proto != "general" && proto != "http" && proto != "https" {
-			continue
+			w := parseJSONInt(entry.PlayInfo.Width)
+			h := parseJSONInt(entry.PlayInfo.Height)
+			fps := int(parseJSONFloat64(entry.PlayInfo.FPS) + 0.5)
+			if fps == 0 {
+				fps = inferFPSFromLabel(label + " " + qualityLabel + " " + qualityDesc)
+			}
+			bitrate := parseJSONInt64(entry.PlayInfo.Bitrate)
+			size := parseJSONInt64(entry.PlayInfo.Size)
+			dur := int(parseJSONFloat64(entry.PlayInfo.Duration) + 0.5)
+			if dur == 0 {
+				dur = mediaDur
+			}
+
+			codec := detectWeiboVideoCodec(entry.PlayInfo.VideoCodec, label)
+			shortEdge := normalizeResolutionTier(w, h, qualityIdx, label, qualityLabel)
+			if qualityLabel == "" && shortEdge > 0 {
+				qualityLabel = resolutionTierLabel(shortEdge)
+			}
+			dr := ""
+			if entry.PlayInfo.Extension != nil && entry.PlayInfo.Extension.TranscodeInfo != nil {
+				dr = strings.TrimSpace(entry.PlayInfo.Extension.TranscodeInfo.OriginVideoDR)
+			}
+			if dr == "" {
+				dr = detectWeiboDynamicRange(label + " " + qualityLabel + " " + qualityDesc)
+			}
+			audioSampleRate := parseJSONInt(entry.PlayInfo.AudioSampleRate)
+			audioChannels := parseJSONInt(entry.PlayInfo.AudioChannels)
+
+			seenURL[rawURL] = true
+			streams = append(streams, VideoStream{
+				Label:           label,
+				QualityIndex:    qualityIdx,
+				QualityLabel:    qualityLabel,
+				QualityDesc:     qualityDesc,
+				ShortEdge:       shortEdge,
+				Width:           w,
+				Height:          h,
+				FPS:             fps,
+				Bitrate:         bitrate,
+				Size:            size,
+				DurationSec:     dur,
+				Codec:           codec,
+				VideoCodec:      strings.TrimSpace(entry.PlayInfo.VideoCodec),
+				AudioCodec:      strings.TrimSpace(entry.PlayInfo.AudioCodec),
+				AudioSampleRate: audioSampleRate,
+				AudioChannels:   audioChannels,
+				DynamicRange:    dr,
+				URL:             rawURL,
+			})
 		}
 
-		w := parseJSONInt(entry.PlayInfo.Width)
-		h := parseJSONInt(entry.PlayInfo.Height)
-		fps := int(parseJSONFloat64(entry.PlayInfo.FPS) + 0.5)
-		bitrate := parseJSONInt64(entry.PlayInfo.Bitrate)
-		size := parseJSONInt64(entry.PlayInfo.Size)
-		dur := int(parseJSONFloat64(entry.PlayInfo.Duration) + 0.5)
-		if dur == 0 {
-			dur = mediaDur
+		if len(streams) > 0 {
+			sortVideoStreams(streams, prefCodec, opts.MaxResolution)
+			return streams, false
 		}
-
-		codec := detectWeiboVideoCodec(entry.PlayInfo.VideoCodec, label)
-		shortEdge := normalizeResolutionTier(w, h, qualityIdx, label, qualityLabel)
-		if qualityLabel == "" && shortEdge > 0 {
-			qualityLabel = resolutionTierLabel(shortEdge)
-		}
-		dr := ""
-		if entry.PlayInfo.Extension != nil && entry.PlayInfo.Extension.TranscodeInfo != nil {
-			dr = strings.TrimSpace(entry.PlayInfo.Extension.TranscodeInfo.OriginVideoDR)
-		}
-
-		seenURL[rawURL] = true
-		streams = append(streams, VideoStream{
-			Label:        label,
-			QualityIndex: qualityIdx,
-			QualityLabel: qualityLabel,
-			QualityDesc:  qualityDesc,
-			ShortEdge:    shortEdge,
-			Width:        w,
-			Height:       h,
-			FPS:          fps,
-			Bitrate:      bitrate,
-			Size:         size,
-			DurationSec:  dur,
-			Codec:        codec,
-			VideoCodec:   strings.TrimSpace(entry.PlayInfo.VideoCodec),
-			AudioCodec:   strings.TrimSpace(entry.PlayInfo.AudioCodec),
-			DynamicRange: dr,
-			URL:          rawURL,
-		})
 	}
 
-	if len(streams) > 0 {
-		sortVideoStreams(streams, prefCodec, opts.MaxResolution)
-		return streams, false
+	// Legacy / fallback stream collection ONLY when playback_list yielded 0 valid MP4 streams (weibo.md §4.5 #2).
+	// Collect and merge legacy media_info fields, media_info.urls, page_info.urls, and media_info.video_details
+	// together before ranking so low-res legacy fields never short-circuit higher-resolution entries.
+	fallbackByURL := make(map[string]int)
+	legacyStreams := make([]VideoStream, 0, 16)
+	addCandidate := func(cand VideoStream) {
+		if cand.URL == "" {
+			return
+		}
+		if idx, exists := fallbackByURL[cand.URL]; exists {
+			if videoStreamMetadataRicher(cand, legacyStreams[idx]) {
+				legacyStreams[idx] = cand
+			}
+			return
+		}
+		fallbackByURL[cand.URL] = len(legacyStreams)
+		legacyStreams = append(legacyStreams, cand)
 	}
 
-	// Legacy media_info fallback ONLY when playback_list yielded 0 valid MP4 streams (weibo.md §4.5 #2).
-	legacyFields := []struct {
-		label string
-		url   string
-		codec string
-		tier  int
-	}{
-		{label: "mp4_720p_mp4", url: mi.MP4720P, codec: "avc", tier: 720},
-		{label: "mp4_hd_mp4", url: mi.MP4HDMP4, codec: "avc", tier: 720},
-		{label: "mp4_hd_url", url: mi.MP4HDURL, codec: "avc", tier: 720},
-		{label: "stream_url_hd", url: mi.StreamURLHD, codec: "avc", tier: 720},
-		{label: "hevc_mp4_720p", url: mi.HEVCMP4720P, codec: "hevc", tier: 720},
-		{label: "hevc_mp4_hd", url: mi.HEVCMP4HD, codec: "hevc", tier: 720},
-		{label: "h265_mp4_hd", url: mi.H265MP4HD, codec: "hevc", tier: 720},
-		{label: "mp4_sd_url", url: mi.MP4SDURL, codec: "avc", tier: 480},
-		{label: "mp4_ld_mp4", url: mi.MP4LDMP4, codec: "avc", tier: 360},
-		{label: "stream_url", url: mi.StreamURL, codec: "avc", tier: 480},
-		{label: "replay_hd", url: mi.ReplayHD, codec: "avc", tier: 720},
-	}
-	legacyStreams := make([]VideoStream, 0, len(legacyFields))
-	for _, lf := range legacyFields {
-		u := normalizeWeiboMediaURL(lf.url, c.allowLocalhost)
-		if u == "" || seenURL[u] {
-			continue
+	if mi != nil {
+		legacyFields := []struct {
+			label string
+			url   string
+			codec string
+			tier  int
+		}{
+			{label: "mp4_4k_mp4", url: mi.MP44KMP4, codec: "avc", tier: 2160},
+			{label: "hevc_mp4_4k", url: mi.HEVCMP44K, codec: "hevc", tier: 2160},
+			{label: "mp4_2k_mp4", url: mi.MP42KMP4, codec: "avc", tier: 1440},
+			{label: "hevc_mp4_2k", url: mi.HEVCMP42K, codec: "hevc", tier: 1440},
+			{label: "mp4_1080p_mp4", url: mi.MP41080P, codec: "avc", tier: 1080},
+			{label: "hevc_mp4_1080p", url: mi.HEVCMP41080P, codec: "hevc", tier: 1080},
+			{label: "h265_mp4_1080p", url: mi.H265MP41080P, codec: "hevc", tier: 1080},
+			{label: "mp4_720p_mp4", url: mi.MP4720P, codec: "avc", tier: 720},
+			{label: "mp4_hd_mp4", url: mi.MP4HDMP4, codec: "avc", tier: 720},
+			{label: "mp4_hd_url", url: mi.MP4HDURL, codec: "avc", tier: 720},
+			{label: "stream_url_hd", url: mi.StreamURLHD, codec: "avc", tier: 720},
+			{label: "hevc_mp4_720p", url: mi.HEVCMP4720P, codec: "hevc", tier: 720},
+			{label: "hevc_mp4_hd", url: mi.HEVCMP4HD, codec: "hevc", tier: 720},
+			{label: "h265_mp4_hd", url: mi.H265MP4HD, codec: "hevc", tier: 720},
+			{label: "mp4_sd_url", url: mi.MP4SDURL, codec: "avc", tier: 480},
+			{label: "mp4_ld_mp4", url: mi.MP4LDMP4, codec: "avc", tier: 360},
+			{label: "stream_url", url: mi.StreamURL, codec: "avc", tier: 480},
+			{label: "replay_hd", url: mi.ReplayHD, codec: "avc", tier: 720},
 		}
-		seenURL[u] = true
-		w, h, qLabel, detectedCodec := inferLegacyVideoMetadata(u, lf.label, lf.codec)
-		shortEdge := normalizeResolutionTier(w, h, lf.tier, qLabel, "")
-		legacyStreams = append(legacyStreams, VideoStream{
-			Label:        lf.label,
-			QualityIndex: shortEdge,
-			QualityLabel: resolutionTierLabel(shortEdge),
-			ShortEdge:    shortEdge,
-			Width:        w,
-			Height:       h,
-			DurationSec:  mediaDur,
-			Codec:        detectedCodec,
-			URL:          u,
-		})
+		for _, lf := range legacyFields {
+			u := normalizeWeiboMediaURL(lf.url, c.allowLocalhost)
+			if u == "" {
+				continue
+			}
+			w, h, qLabel, detectedCodec := inferLegacyVideoMetadata(u, lf.label, lf.codec)
+			shortEdge := normalizeResolutionTier(w, h, lf.tier, qLabel, "")
+			fps := inferFPSFromLabel(qLabel + " " + lf.label)
+			dr := detectWeiboDynamicRange(qLabel + " " + lf.label)
+			addCandidate(VideoStream{
+				Label:        lf.label,
+				QualityIndex: shortEdge,
+				QualityLabel: resolutionTierLabel(shortEdge),
+				ShortEdge:    shortEdge,
+				Width:        w,
+				Height:       h,
+				FPS:          fps,
+				DurationSec:  mediaDur,
+				Codec:        detectedCodec,
+				DynamicRange: dr,
+				URL:          u,
+			})
+		}
+		for _, s := range collectComponentVideoStreams(mi.URLs, mediaDur, c.allowLocalhost) {
+			addCandidate(s)
+		}
+		for _, s := range parseVideoDetailsStreams(mi.VideoDetails, mediaDur, c.allowLocalhost) {
+			addCandidate(s)
+		}
 	}
+	for _, s := range collectComponentVideoStreams(pageURLs, mediaDur, c.allowLocalhost) {
+		addCandidate(s)
+	}
+
 	if len(legacyStreams) > 0 {
 		sortVideoStreams(legacyStreams, prefCodec, opts.MaxResolution)
 		return legacyStreams, true
 	}
-	if len(mi.URLs) > 0 {
-		if compStreams := parseComponentVideoStreams(mi.URLs, "", "", mediaDur, opts, c.allowLocalhost); len(compStreams) > 0 {
-			return compStreams, true
-		}
-	}
 	return nil, false
 }
 
-func parseComponentVideoStreams(urls map[string]string, streamHD, streamURL string, durSec int, opts StreamSelectOptions, allowLocalhost bool) []VideoStream {
-	prefCodec := normalizePreferredCodec(opts.PreferredCodec)
-	seenURL := make(map[string]bool)
-	streams := make([]VideoStream, 0, len(urls)+2)
+func videoStreamMetadataRicher(cand, cur VideoStream) bool {
+	if cand.ShortEdge != cur.ShortEdge {
+		return cand.ShortEdge > cur.ShortEdge
+	}
+	if (cand.Width * cand.Height) != (cur.Width * cur.Height) {
+		return cand.Width*cand.Height > cur.Width*cur.Height
+	}
+	if dynamicRangeRank(cand.DynamicRange) != dynamicRangeRank(cur.DynamicRange) {
+		return dynamicRangeRank(cand.DynamicRange) > dynamicRangeRank(cur.DynamicRange)
+	}
+	if cand.FPS != cur.FPS {
+		return cand.FPS > cur.FPS
+	}
+	if cand.Bitrate != cur.Bitrate {
+		return cand.Bitrate > cur.Bitrate
+	}
+	return cand.Size > cur.Size
+}
+
+func collectComponentVideoStreams(urls map[string]string, durSec int, allowLocalhost bool) []VideoStream {
+	if len(urls) == 0 {
+		return nil
+	}
+	seenURL := make(map[string]bool, len(urls))
+	streams := make([]VideoStream, 0, len(urls))
 
 	// Sort map keys deterministically before building candidate slice.
 	labels := make([]string, 0, len(urls))
@@ -2046,21 +2282,49 @@ func parseComponentVideoStreams(urls map[string]string, streamHD, streamURL stri
 			continue
 		}
 		seenURL[u] = true
-		tier := inferResolutionFromLabel(label)
-		codec := detectWeiboVideoCodec("", label)
+		w, h, urlLabel, urlCodec := inferLegacyVideoMetadata(u, label, "avc")
+		combinedLabel := strings.TrimSpace(label)
+		if urlLabel != "" && !strings.EqualFold(urlLabel, combinedLabel) {
+			combinedLabel = strings.TrimSpace(combinedLabel + " " + urlLabel)
+		}
+		tier := normalizeResolutionTier(w, h, 0, combinedLabel, label)
+		qIdx := tier
+		if qIdx == 720 && strings.Contains(label, "超清") && inferExplicitNumericResolution(combinedLabel) == 0 {
+			qIdx = 721
+		}
+		codec := detectWeiboVideoCodec("", combinedLabel)
+		if codec == "avc" && urlCodec != "" && urlCodec != "avc" {
+			codec = urlCodec
+		}
+		fps := inferFPSFromLabel(combinedLabel)
+		dr := detectWeiboDynamicRange(combinedLabel)
 		qLabel := strings.TrimSpace(label)
 		if qLabel == "" && tier > 0 {
 			qLabel = resolutionTierLabel(tier)
 		}
 		streams = append(streams, VideoStream{
 			Label:        label,
-			QualityIndex: tier,
+			QualityIndex: qIdx,
 			QualityLabel: qLabel,
 			ShortEdge:    tier,
+			Width:        w,
+			Height:       h,
+			FPS:          fps,
 			DurationSec:  durSec,
 			Codec:        codec,
+			DynamicRange: dr,
 			URL:          u,
 		})
+	}
+	return streams
+}
+
+func parseComponentVideoStreams(urls map[string]string, streamHD, streamURL string, durSec int, opts StreamSelectOptions, allowLocalhost bool) []VideoStream {
+	prefCodec := normalizePreferredCodec(opts.PreferredCodec)
+	streams := collectComponentVideoStreams(urls, durSec, allowLocalhost)
+	seenURL := make(map[string]bool, len(streams)+2)
+	for _, s := range streams {
+		seenURL[s.URL] = true
 	}
 
 	if len(streams) == 0 {
@@ -2077,13 +2341,21 @@ func parseComponentVideoStreams(urls map[string]string, streamHD, streamURL stri
 				continue
 			}
 			seenURL[u] = true
+			w, h, qLabel, codec := inferLegacyVideoMetadata(u, pair.label, "avc")
+			tier := normalizeResolutionTier(w, h, pair.tier, qLabel, "")
+			fps := inferFPSFromLabel(qLabel + " " + pair.label)
+			dr := detectWeiboDynamicRange(qLabel + " " + pair.label)
 			streams = append(streams, VideoStream{
 				Label:        pair.label,
-				QualityIndex: pair.tier,
-				QualityLabel: resolutionTierLabel(pair.tier),
-				ShortEdge:    pair.tier,
+				QualityIndex: tier,
+				QualityLabel: resolutionTierLabel(tier),
+				ShortEdge:    tier,
+				Width:        w,
+				Height:       h,
+				FPS:          fps,
 				DurationSec:  durSec,
-				Codec:        "avc",
+				Codec:        codec,
+				DynamicRange: dr,
 				URL:          u,
 			})
 		}
@@ -2093,6 +2365,226 @@ func parseComponentVideoStreams(urls map[string]string, streamHD, streamURL stri
 		sortVideoStreams(streams, prefCodec, opts.MaxResolution)
 	}
 	return streams
+}
+
+func parseVideoDetailsStreams(raw json.RawMessage, durSec int, allowLocalhost bool) []VideoStream {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	type detailEntry struct {
+		URL             string               `json:"url"`
+		Label           string               `json:"label"`
+		QualityLabel    string               `json:"quality_label"`
+		QualityDesc     string               `json:"quality_desc"`
+		QualityIndex    json.RawMessage      `json:"quality_index"`
+		Mime            string               `json:"mime"`
+		Width           json.RawMessage      `json:"width"`
+		Height          json.RawMessage      `json:"height"`
+		FPS             json.RawMessage      `json:"fps"`
+		Bitrate         json.RawMessage      `json:"bitrate"`
+		Size            json.RawMessage      `json:"size"`
+		Duration        json.RawMessage      `json:"duration"`
+		VideoCodec      string               `json:"video_codecs"`
+		AudioCodec      string               `json:"audio_codecs"`
+		AudioSampleRate json.RawMessage      `json:"audio_sample_rate"`
+		AudioChannels   json.RawMessage      `json:"audio_channels"`
+		PlayInfo        *rawPlaybackPlayInfo `json:"play_info"`
+	}
+	var out []VideoStream
+	buildFromEntry := func(fallbackLabel string, e detailEntry) {
+		rawURL := strings.TrimSpace(e.URL)
+		mime := strings.ToLower(strings.TrimSpace(e.Mime))
+		w := parseJSONInt(e.Width)
+		h := parseJSONInt(e.Height)
+		fps := int(parseJSONFloat64(e.FPS) + 0.5)
+		bitrate := parseJSONInt64(e.Bitrate)
+		size := parseJSONInt64(e.Size)
+		dur := int(parseJSONFloat64(e.Duration) + 0.5)
+		vCodec := strings.TrimSpace(e.VideoCodec)
+		aCodec := strings.TrimSpace(e.AudioCodec)
+		aRate := parseJSONInt(e.AudioSampleRate)
+		aChan := parseJSONInt(e.AudioChannels)
+		dr := ""
+		if e.PlayInfo != nil {
+			if rawURL == "" {
+				rawURL = strings.TrimSpace(e.PlayInfo.URL)
+			}
+			if mime == "" {
+				mime = strings.ToLower(strings.TrimSpace(e.PlayInfo.Mime))
+			}
+			if w == 0 {
+				w = parseJSONInt(e.PlayInfo.Width)
+			}
+			if h == 0 {
+				h = parseJSONInt(e.PlayInfo.Height)
+			}
+			if fps == 0 {
+				fps = int(parseJSONFloat64(e.PlayInfo.FPS) + 0.5)
+			}
+			if bitrate == 0 {
+				bitrate = parseJSONInt64(e.PlayInfo.Bitrate)
+			}
+			if size == 0 {
+				size = parseJSONInt64(e.PlayInfo.Size)
+			}
+			if dur == 0 {
+				dur = int(parseJSONFloat64(e.PlayInfo.Duration) + 0.5)
+			}
+			if vCodec == "" {
+				vCodec = strings.TrimSpace(e.PlayInfo.VideoCodec)
+			}
+			if aCodec == "" {
+				aCodec = strings.TrimSpace(e.PlayInfo.AudioCodec)
+			}
+			if aRate == 0 {
+				aRate = parseJSONInt(e.PlayInfo.AudioSampleRate)
+			}
+			if aChan == 0 {
+				aChan = parseJSONInt(e.PlayInfo.AudioChannels)
+			}
+			if e.PlayInfo.Extension != nil && e.PlayInfo.Extension.TranscodeInfo != nil {
+				dr = strings.TrimSpace(e.PlayInfo.Extension.TranscodeInfo.OriginVideoDR)
+			}
+		}
+		if mime != "" && mime != "video/mp4" {
+			return
+		}
+		u := normalizeWeiboMediaURL(rawURL, allowLocalhost)
+		if u == "" {
+			return
+		}
+		label := strings.TrimSpace(e.Label)
+		if label == "" {
+			label = strings.TrimSpace(fallbackLabel)
+		}
+		if strings.Contains(strings.ToLower(label), "scrubber") {
+			return
+		}
+		uw, uh, urlLabel, urlCodec := inferLegacyVideoMetadata(u, label, "avc")
+		if w == 0 {
+			w = uw
+		}
+		if h == 0 {
+			h = uh
+		}
+		combined := strings.TrimSpace(label + " " + e.QualityLabel + " " + e.QualityDesc + " " + urlLabel)
+		qIdx := parseJSONInt(e.QualityIndex)
+		tier := normalizeResolutionTier(w, h, qIdx, combined, e.QualityLabel)
+		if qIdx == 0 {
+			qIdx = tier
+		}
+		if fps == 0 {
+			fps = inferFPSFromLabel(combined)
+		}
+		if dr == "" {
+			dr = detectWeiboDynamicRange(combined)
+		}
+		codec := detectWeiboVideoCodec(vCodec, combined)
+		if codec == "avc" && urlCodec != "" && urlCodec != "avc" {
+			codec = urlCodec
+		}
+		if dur == 0 {
+			dur = durSec
+		}
+		qLabel := strings.TrimSpace(e.QualityLabel)
+		if qLabel == "" && tier > 0 {
+			qLabel = resolutionTierLabel(tier)
+		}
+		out = append(out, VideoStream{
+			Label:           label,
+			QualityIndex:    qIdx,
+			QualityLabel:    qLabel,
+			QualityDesc:     strings.TrimSpace(e.QualityDesc),
+			ShortEdge:       tier,
+			Width:           w,
+			Height:          h,
+			FPS:             fps,
+			Bitrate:         bitrate,
+			Size:            size,
+			DurationSec:     dur,
+			Codec:           codec,
+			VideoCodec:      vCodec,
+			AudioCodec:      aCodec,
+			AudioSampleRate: aRate,
+			AudioChannels:   aChan,
+			DynamicRange:    dr,
+			URL:             u,
+		})
+	}
+
+	switch trimmed[0] {
+	case '[':
+		var list []detailEntry
+		dec := json.NewDecoder(bytes.NewReader(trimmed))
+		dec.UseNumber()
+		if dec.Decode(&list) == nil {
+			for _, e := range list {
+				buildFromEntry("", e)
+			}
+		}
+	case '{':
+		var obj map[string]json.RawMessage
+		if json.Unmarshal(trimmed, &obj) == nil {
+			keys := make([]string, 0, len(obj))
+			for k := range obj {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				val := bytes.TrimSpace(obj[k])
+				if len(val) == 0 {
+					continue
+				}
+				if val[0] == '"' {
+					if uStr := parseJSONString(val); uStr != "" {
+						buildFromEntry(k, detailEntry{URL: uStr, Label: k})
+					}
+					continue
+				}
+				if val[0] == '{' {
+					var e detailEntry
+					dec := json.NewDecoder(bytes.NewReader(val))
+					dec.UseNumber()
+					if dec.Decode(&e) == nil {
+						buildFromEntry(k, e)
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+func dynamicRangeRank(dr string) int {
+	lower := strings.ToLower(strings.TrimSpace(dr))
+	if lower == "" || lower == "sdr" {
+		return 0
+	}
+	if strings.Contains(lower, "dolby") || strings.Contains(lower, "dvh") || strings.Contains(lower, "hdr10+") || lower == "dv" {
+		return 2
+	}
+	if strings.Contains(lower, "hdr") || strings.Contains(lower, "hlg") || strings.Contains(lower, "pq") {
+		return 1
+	}
+	return 0
+}
+
+func detectWeiboDynamicRange(s string) string {
+	lower := strings.ToLower(strings.TrimSpace(s))
+	if lower == "" {
+		return ""
+	}
+	if strings.Contains(lower, "dolby") || strings.Contains(lower, "dvh1") || strings.Contains(lower, "dvhe") {
+		return "DOLBY_VISION"
+	}
+	if strings.Contains(lower, "hdr10+") {
+		return "HDR10+"
+	}
+	if strings.Contains(lower, "hdr") || strings.Contains(lower, "hlg") {
+		return "HDR"
+	}
+	return ""
 }
 
 func sortVideoStreams(streams []VideoStream, prefCodec string, maxRes int) {
@@ -2123,21 +2615,26 @@ func sortVideoStreams(streams []VideoStream, prefCodec string, maxRes int) {
 		if a.QualityIndex != b.QualityIndex {
 			return a.QualityIndex > b.QualityIndex
 		}
-		// 3. Codec preference match within same resolution tier.
+		// 3. DynamicRange (HDR > SDR).
+		aDR, bDR := dynamicRangeRank(a.DynamicRange), dynamicRangeRank(b.DynamicRange)
+		if aDR != bDR {
+			return aDR > bDR
+		}
+		// 4. FPS descending (e.g. 1080p60 beats 1080p30 regardless of codec).
+		if a.FPS != b.FPS {
+			return a.FPS > b.FPS
+		}
+		// 5. Codec preference match within same resolution/HDR/FPS tier.
 		aPref := a.Codec == prefCodec
 		bPref := b.Codec == prefCodec
 		if aPref != bPref {
 			return aPref
 		}
-		// 4. FPS descending.
-		if a.FPS != b.FPS {
-			return a.FPS > b.FPS
-		}
-		// 5. Bitrate descending.
+		// 6. Bitrate descending.
 		if a.Bitrate != b.Bitrate {
 			return a.Bitrate > b.Bitrate
 		}
-		// 6. Size descending.
+		// 7. Size descending.
 		return a.Size > b.Size
 	})
 }
@@ -2163,22 +2660,22 @@ func detectWeiboVideoCodec(videoCodec, label string) string {
 
 func normalizeResolutionTier(w, h, qualityIdx int, label, qualityLabel string) int {
 	if w > 0 && h > 0 {
-		shortEdge := w
-		if h < shortEdge {
-			shortEdge = h
+		shortEdge, longEdge := w, h
+		if h < w {
+			shortEdge, longEdge = h, w
 		}
 		switch {
-		case shortEdge >= 2100:
+		case shortEdge >= 2100 || (longEdge >= 3800 && shortEdge >= 1500):
 			return 2160
-		case shortEdge >= 1400:
+		case shortEdge >= 1400 || (longEdge >= 2560 && shortEdge >= 1050):
 			return 1440
-		case shortEdge >= 1000:
+		case shortEdge >= 1000 || (longEdge >= 1900 && shortEdge >= 720):
 			return 1080
-		case shortEdge >= 700:
+		case shortEdge >= 700 || (longEdge >= 1260 && shortEdge >= 480):
 			return 720
-		case shortEdge >= 460:
+		case shortEdge >= 460 || (longEdge >= 840 && shortEdge >= 320):
 			return 480
-		case shortEdge >= 320:
+		case shortEdge >= 320 || (longEdge >= 620 && shortEdge >= 240):
 			return 360
 		default:
 			return shortEdge
@@ -2193,7 +2690,7 @@ func normalizeResolutionTier(w, h, qualityIdx int, label, qualityLabel string) i
 	return 0
 }
 
-func inferResolutionFromLabel(s string) int {
+func inferExplicitNumericResolution(s string) int {
 	lower := strings.ToLower(s)
 	switch {
 	case strings.Contains(lower, "4k") || strings.Contains(lower, "2160"):
@@ -2206,15 +2703,52 @@ func inferResolutionFromLabel(s string) int {
 		return 720
 	case strings.Contains(lower, "480"):
 		return 480
-	case strings.Contains(lower, "360") || strings.Contains(lower, "_ld") || strings.Contains(lower, "流畅"):
+	case strings.Contains(lower, "360"):
 		return 360
-	case strings.Contains(lower, "_hd") || strings.Contains(lower, "高清") || strings.Contains(lower, "超清"):
+	default:
+		return 0
+	}
+}
+
+func inferResolutionFromLabel(s string) int {
+	if t := inferExplicitNumericResolution(s); t > 0 {
+		return t
+	}
+	lower := strings.ToLower(s)
+	switch {
+	case strings.Contains(lower, "原画") || strings.Contains(lower, "蓝光") || strings.Contains(lower, "fhd"):
+		return 1080
+	case strings.Contains(lower, "_ld") || strings.Contains(lower, "流畅"):
+		return 360
+	case strings.Contains(lower, "_hd") || strings.Contains(lower, "超清") || strings.Contains(lower, "高清"):
 		return 720
 	case strings.Contains(lower, "_sd") || strings.Contains(lower, "标清"):
 		return 480
 	default:
 		return 0
 	}
+}
+
+var (
+	reExplicitFPS = regexp.MustCompile(`(?i)(?:^|[^0-9])(120|60|50|30)\s*fps(?:$|[^a-z0-9])`)
+	reTierFPS     = regexp.MustCompile(`(?i)(?:4k|2k|2160p?|1440p?|1080p?|720p?)[_\s-]?(120|60|50|30)(?:$|[^0-9])`)
+)
+
+func inferFPSFromLabel(s string) int {
+	if strings.TrimSpace(s) == "" {
+		return 0
+	}
+	if m := reExplicitFPS.FindStringSubmatch(s); len(m) == 2 {
+		if v, err := strconv.Atoi(m[1]); err == nil && v > 0 {
+			return v
+		}
+	}
+	if m := reTierFPS.FindStringSubmatch(s); len(m) == 2 {
+		if v, err := strconv.Atoi(m[1]); err == nil && v > 0 {
+			return v
+		}
+	}
+	return 0
 }
 
 func resolutionTierLabel(tier int) string {
@@ -2383,9 +2917,9 @@ func parseURLStruct(items []rawURLStruct, allowLocalhost bool) []URLStructItem {
 				if pi == nil {
 					continue
 				}
-				for _, v := range []*rawPicVariant{pi.WOriginal, pi.Largest, pi.Original, pi.Large} {
+				for _, v := range []*rawPicVariant{pi.Largest, pi.WOriginal, pi.MW2000, pi.Large, pi.Original, pi.BMiddle} {
 					if v != nil && strings.TrimSpace(v.URL) != "" {
-						inlinePic = normalizeWeiboMediaURL(v.URL, allowLocalhost)
+						inlinePic = promoteSinaimgPreviewToLarge(normalizeWeiboMediaURL(v.URL, allowLocalhost), allowLocalhost)
 						break
 					}
 				}
@@ -2512,4 +3046,135 @@ func isFullResolutionTier(orderedVariants []*rawPicVariant, priority int, pi *ra
 	}
 	v := orderedVariants[priority]
 	return v != nil && (v == pi.Largest || v == pi.Original || v == pi.WOriginal || v == pi.Large || v == pi.MW2000)
+}
+
+func sinaimgTierSegment(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if !site.MatchDomainSuffix(host, []string{"sinaimg.cn"}) && !site.IsLoopbackHost(host) {
+		return ""
+	}
+	segs := site.SplitCleanPath(u.Path)
+	if len(segs) < 2 {
+		return ""
+	}
+	return strings.ToLower(segs[0])
+}
+
+func sinaimgURLTierRank(rawURL string) int {
+	seg := sinaimgTierSegment(rawURL)
+	if seg == "" {
+		return 0
+	}
+	if strings.HasPrefix(seg, "crop.") {
+		return 1
+	}
+	switch seg {
+	case "large", "woriginal":
+		return 5
+	case "mw2000":
+		return 4
+	case "orj1080", "mw1024":
+		return 3
+	case "orj960":
+		return 2
+	case "bmiddle", "mw690", "mw600", "orj480", "orj360", "thumbnail", "thumb150", "thumb180", "thumb300", "wap180", "wap360", "wap720", "small", "square":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func isOrj960SinaimgURL(rawURL string) bool {
+	return sinaimgTierSegment(rawURL) == "orj960"
+}
+
+func isOrj1080SinaimgURL(rawURL string) bool {
+	return sinaimgTierSegment(rawURL) == "orj1080"
+}
+
+func isResizedOrjSinaimgURL(rawURL string) bool {
+	seg := sinaimgTierSegment(rawURL)
+	return seg == "orj960" || seg == "orj1080"
+}
+
+func (c *Client) extractURLStructInlineImages(items []rawURLStruct, rewriter func(picID, rawURL string) (string, bool)) []ImageAsset {
+	if len(items) == 0 {
+		return nil
+	}
+	var out []ImageAsset
+	for _, it := range items {
+		if len(it.PicInfos) == 0 {
+			continue
+		}
+		keys := make([]string, 0, len(it.PicInfos))
+		for k := range it.PicInfos {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			pi := it.PicInfos[k]
+			if pi == nil {
+				continue
+			}
+			picID := strings.TrimSpace(pi.PicID)
+			if picID == "" {
+				picID = strings.TrimSpace(k)
+			}
+			if asset, ok := c.buildImageAsset(len(out)+1, picID, pi, rewriter); ok {
+				if promoted := promoteSinaimgPreviewToLarge(asset.URL, c.allowLocalhost); promoted != "" && promoted != asset.URL {
+					asset.URL = promoted
+					asset.PublicPreviewURL = SafePublicImageURL(promoted)
+					if asset.Kind != MediaKindGIF && rewriter != nil {
+						if rewritten, rOK := rewriter(asset.PicID, promoted); rOK && rewritten != "" && rewritten != promoted {
+							asset.WatermarkFreeURL = rewritten
+						}
+					}
+				}
+				out = append(out, asset)
+			}
+		}
+	}
+	return out
+}
+
+func appendUniqueImageAssets(base, extra []ImageAsset) []ImageAsset {
+	if len(extra) == 0 {
+		return base
+	}
+	seenPic := make(map[string]bool, len(base)+len(extra))
+	seenURL := make(map[string]bool, len(base)+len(extra))
+	for _, img := range base {
+		if id := strings.TrimSpace(img.PicID); id != "" {
+			seenPic[id] = true
+		} else if pid, _ := extractPicIDAndExtFromURL(img.URL); pid != "" {
+			seenPic[pid] = true
+		}
+		if u := strings.TrimSpace(img.URL); u != "" {
+			seenURL[u] = true
+		}
+	}
+	out := append([]ImageAsset(nil), base...)
+	for _, img := range extra {
+		id := strings.TrimSpace(img.PicID)
+		if id == "" {
+			id, _ = extractPicIDAndExtFromURL(img.URL)
+		}
+		u := strings.TrimSpace(img.URL)
+		if (id != "" && seenPic[id]) || (u != "" && seenURL[u]) {
+			continue
+		}
+		if id != "" {
+			seenPic[id] = true
+		}
+		if u != "" {
+			seenURL[u] = true
+		}
+		img.Index = len(out) + 1
+		out = append(out, img)
+	}
+	return out
 }

@@ -192,7 +192,7 @@ func (a *Adapter) PlanDownloadFromPost(post *Post) (site.DownloadPlan, error) {
 	// Single standalone video post -> Kind "single_mp4" (still uses itemKey "weibo:dynamic:<mid>" per §13.1 #3!).
 	if len(images) == 0 && video != nil && video.Selected != nil {
 		sel := video.Selected
-		videoURLs := buildStreamCandidateURLs(video.Streams, sel.URL)
+		videoURLs := buildSelectedStreamCandidateURLs(sel)
 		var coverURLs []string
 		if video.CoverURL != "" {
 			coverURLs = []string{video.CoverURL}
@@ -268,6 +268,12 @@ func (a *Adapter) PlanDownloadFromPost(post *Post) (site.DownloadPlan, error) {
 			vidURLs = append(vidURLs, img.MotionURL)
 		}
 		vidURLs = append(vidURLs, img.MotionFallbackURLs...)
+		if img.Kind == MediaKindGIF && img.GIFVideoURL != "" && len(vidURLs) == 0 {
+			vidURLs = append(vidURLs, img.GIFVideoURL)
+			if site.IsWeiboLivePhotoInitialURL(img.GIFVideoURL) {
+				hasLivePhotoHop = true
+			}
+		}
 		if img.NeedsLivePhotoHop {
 			hasLivePhotoHop = true
 		}
@@ -362,7 +368,7 @@ func (a *Adapter) planDownloadFromStandaloneVideo(vr *VideoPageResult) (site.Dow
 		}
 	}
 	sel := vr.Video.Selected
-	videoURLs := buildStreamCandidateURLs(vr.Video.Streams, sel.URL)
+	videoURLs := buildSelectedStreamCandidateURLs(sel)
 	var coverURLs []string
 	if vr.Video.CoverURL != "" {
 		coverURLs = []string{vr.Video.CoverURL}
@@ -390,17 +396,24 @@ func (a *Adapter) planDownloadFromStandaloneVideo(vr *VideoPageResult) (site.Dow
 	}, nil
 }
 
-func buildStreamCandidateURLs(streams []VideoStream, primary string) []string {
-	seen := make(map[string]bool, len(streams)+1)
-	out := make([]string, 0, len(streams)+1)
-	if primary != "" {
-		seen[primary] = true
-		out = append(out, primary)
+// buildSelectedStreamCandidateURLs returns ONLY the selected top stream's primary URL
+// and any byte-identical mirrors on sel.FallbackURLs. Lower-resolution/lower-bitrate
+// streams from video.Streams MUST NEVER be mixed into VideoURLs, because downloadRange
+// rotates across VideoURLs before refreshing signed URLs.
+func buildSelectedStreamCandidateURLs(sel *VideoStream) []string {
+	if sel == nil {
+		return nil
 	}
-	for _, s := range streams {
-		if s.URL != "" && !seen[s.URL] {
-			seen[s.URL] = true
-			out = append(out, s.URL)
+	seen := make(map[string]bool, 1+len(sel.FallbackURLs))
+	out := make([]string, 0, 1+len(sel.FallbackURLs))
+	if u := strings.TrimSpace(sel.URL); u != "" {
+		seen[u] = true
+		out = append(out, u)
+	}
+	for _, raw := range sel.FallbackURLs {
+		if u := strings.TrimSpace(raw); u != "" && !seen[u] {
+			seen[u] = true
+			out = append(out, u)
 		}
 	}
 	return out

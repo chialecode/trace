@@ -1842,8 +1842,13 @@ func normalizeComparablePageKind(siteID site.ID, rawKind string, isGIF bool) str
 		}
 		return "gif"
 	case "video":
-		if isGIF && siteID == site.X {
-			return "video_gif"
+		if isGIF {
+			if siteID == site.X {
+				return "video_gif"
+			}
+			if siteID == site.Weibo {
+				return "image"
+			}
 		}
 		return "video"
 	case "unknown":
