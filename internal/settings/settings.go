@@ -265,8 +265,10 @@ func Normalize(s Settings, defaultCacheDir string) (Settings, error) {
 	default:
 		return s, fmt.Errorf("settings: invalid audioQuality %q", s.AudioQuality)
 	}
-	s.Download.PreferLosslessAudio = s.AudioQuality == "best"
-	s.Download.PreferDolbyAudio = s.AudioQuality == "best"
+	if s.AudioQuality == "192k" {
+		s.Download.PreferLosslessAudio = false
+		s.Download.PreferDolbyAudio = false
+	}
 
 	// MultiPart ("all", "first")
 	mp := strings.ToLower(strings.TrimSpace(s.MultiPart))
@@ -667,6 +669,26 @@ func normalizeUpdate(next, before Settings, defaultCacheDir string) (Settings, e
 	syncChangedAlias(&next.CheckIntervalMin, &next.Subscription.IntervalMinutes, before.CheckIntervalMin, before.Subscription.IntervalMinutes)
 	syncChangedAlias(&next.MaxRecordings, &next.Live.MaxConcurrentRecordings, before.MaxRecordings, before.Live.MaxConcurrentRecordings)
 	syncChangedAlias(&next.CloseAction, &next.Window.CloseAction, before.CloseAction, before.Window.CloseAction)
+	nextAQ := strings.ToLower(strings.TrimSpace(next.AudioQuality))
+	beforeAQ := strings.ToLower(strings.TrimSpace(before.AudioQuality))
+	if nextAQ == "192k" {
+		if beforeAQ == "192k" &&
+			((next.Download.PreferLosslessAudio && !before.Download.PreferLosslessAudio) ||
+				(next.Download.PreferDolbyAudio && !before.Download.PreferDolbyAudio)) {
+			// User toggled Hi-Res or Dolby ON while capped at 192k -> promote AudioQuality to best.
+			next.AudioQuality = "best"
+		} else {
+			next.Download.PreferLosslessAudio = false
+			next.Download.PreferDolbyAudio = false
+		}
+	} else if (nextAQ == "best" || nextAQ == "") && beforeAQ == "192k" {
+		// Switching AudioQuality from 192k back to best restores both high-tier switches
+		// unless the caller explicitly selected a specific combination.
+		if !next.Download.PreferLosslessAudio && !next.Download.PreferDolbyAudio {
+			next.Download.PreferLosslessAudio = true
+			next.Download.PreferDolbyAudio = true
+		}
+	}
 	if next.LiveCheckIntervalMin == before.LiveCheckIntervalMin && next.Live.PollIntervalSeconds != before.Live.PollIntervalSeconds {
 		if next.Live.PollIntervalSeconds < 30 {
 			return Settings{}, fmt.Errorf("settings: live pollIntervalSeconds must be >= 30, got %d", next.Live.PollIntervalSeconds)

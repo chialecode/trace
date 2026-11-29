@@ -320,54 +320,106 @@ func TestHighAudioWithoutPlayableFallbackNeverCreatesSilentMainVideo(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, fallback := range []string{"missing", "forbidden"} {
-		t.Run(fallback, func(t *testing.T) {
-			var base string
-			mgr, lib, server := setupDownloadEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case "/x/web-interface/wbi/view":
-					_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"bvid": "BV1xx411c7mD", "title": "synthetic", "owner": map[string]any{"mid": 1}, "pages": []map[string]any{{"cid": 1, "page": 1, "duration": 1}}}})
-				case "/x/player/wbi/playurl":
-					dash := map[string]any{"video": []map[string]any{{"id": 80, "codecid": 7, "codecs": "avc1", "baseUrl": base + "/video"}}, "flac": map[string]any{"display": true, "audio": map[string]any{"id": 30251, "codecs": "flac", "baseUrl": base + "/lossless"}}}
-					if fallback == "forbidden" {
-						dash["audio"] = []map[string]any{{"id": 30280, "codecs": "mp4a.40.2", "baseUrl": base + "/aac"}}
-					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"dash": dash}})
-				case "/video":
-					w.Header().Set("Content-Length", strconv.Itoa(len(video)))
-					_, _ = w.Write(video)
-				case "/lossless":
-					_, _ = w.Write([]byte("synthetic highest audio"))
-				case "/aac":
-					w.WriteHeader(http.StatusForbidden)
-				default:
-					w.WriteHeader(http.StatusNotFound)
-				}
-			}), 1)
-			base = server.URL
-			cfg := mgr.dlSettings
-			cfg.SaveCover, cfg.SaveDanmaku, cfg.SaveSubtitles, cfg.PreferLosslessAudio = false, false, false, true
-			mgr.UpdateSettings(cfg)
-			task := Task{Kind: "video", TargetID: "BV1xx411c7mD", CID: 1, Page: 1}
-			if err := mgr.executeVideoTask(context.Background(), &task); err == nil {
-				t.Fatal("missing or failed AAC produced a completed video")
-			}
-			item, ok, err := lib.GetItem(task.TargetID)
-			if err != nil || !ok || library.ComputeDotState(item).Dot == "green" {
-				t.Fatalf("incomplete audio reported green: %+v %v", item, err)
-			}
-			if _, err := os.Stat(filepath.Join(item.ItemDir, "P01.mp4")); !os.IsNotExist(err) {
-				t.Fatalf("silent main video was created: %v", err)
-			}
-			var saved bool
-			for _, file := range item.Media {
-				saved = saved || file.Path == "P01.audio-30251.m4a" && library.VerifyMediaFile(item.ItemDir, file, true)
-			}
-			if !saved {
-				t.Fatal("completed highest audio was not retained")
-			}
-		})
+	losslessM4S, err := BuildSyntheticAudioM4S(47)
+	if err != nil {
+		t.Fatal(err)
 	}
+	// 1. When dash.audio is absent (FallbackAudio == nil), mux the selected high-tier
+	// audio directly into P01.mp4 AND save the defragmented verified sidecar (non-silent MP4!).
+	t.Run("missing_fallback_muxes_primary_audio", func(t *testing.T) {
+		var base string
+		mgr, lib, server := setupDownloadEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/x/web-interface/wbi/view":
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"bvid": "BV1xx411c7mD", "title": "synthetic", "owner": map[string]any{"mid": 1}, "pages": []map[string]any{{"cid": 1, "page": 1, "duration": 1}}}})
+			case "/x/player/wbi/playurl":
+				dash := map[string]any{
+					"video": []map[string]any{{"id": 80, "codecid": 7, "codecs": "avc1", "baseUrl": base + "/video"}},
+					"flac":  map[string]any{"display": true, "audio": map[string]any{"id": 30251, "codecs": "flac", "baseUrl": base + "/lossless"}},
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"dash": dash}})
+			case "/video":
+				w.Header().Set("Content-Length", strconv.Itoa(len(video)))
+				_, _ = w.Write(video)
+			case "/lossless":
+				w.Header().Set("Content-Length", strconv.Itoa(len(losslessM4S)))
+				_, _ = w.Write(losslessM4S)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}), 1)
+		base = server.URL
+		cfg := mgr.dlSettings
+		cfg.SaveCover, cfg.SaveDanmaku, cfg.SaveSubtitles, cfg.PreferLosslessAudio = false, false, false, true
+		mgr.UpdateSettings(cfg)
+		task := Task{Kind: "video", TargetID: "BV1xx411c7mD", CID: 1, Page: 1}
+		if err := mgr.executeVideoTask(context.Background(), &task); err != nil {
+			t.Fatalf("expected direct mux of primary high-tier audio when FallbackAudio == nil, got err=%v", err)
+		}
+		item, ok, err := lib.GetItem(task.TargetID)
+		if err != nil || !ok || item.Status != "complete" {
+			t.Fatalf("expected complete item, got ok=%v err=%v item=%+v", ok, err, item)
+		}
+		mp4Summary, err := InspectMP4File(filepath.Join(item.ItemDir, "P01.mp4"))
+		if err != nil || mp4Summary.TrackCount != 2 || !mp4Summary.MoovBeforeMdat {
+			t.Fatalf("expected non-silent 2-track progressive P01.mp4, got summary=%+v err=%v", mp4Summary, err)
+		}
+		sidePath := filepath.Join(item.ItemDir, "P01.audio-30251.m4a")
+		if needs, nErr := NeedsAudioM4SDefragment(sidePath); nErr != nil || needs {
+			t.Fatalf("expected defragmented verified sidecar .m4a, got needs=%v err=%v", needs, nErr)
+		}
+	})
+
+	// 2. When FallbackAudio IS present but fails with 403, never create a silent P01.mp4,
+	// while still preserving the defragmented verified high-tier audio sidecar.
+	t.Run("forbidden", func(t *testing.T) {
+		var base string
+		mgr, lib, server := setupDownloadEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/x/web-interface/wbi/view":
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"bvid": "BV1xx411c7mD", "title": "synthetic", "owner": map[string]any{"mid": 1}, "pages": []map[string]any{{"cid": 1, "page": 1, "duration": 1}}}})
+			case "/x/player/wbi/playurl":
+				dash := map[string]any{
+					"video": []map[string]any{{"id": 80, "codecid": 7, "codecs": "avc1", "baseUrl": base + "/video"}},
+					"flac":  map[string]any{"display": true, "audio": map[string]any{"id": 30251, "codecs": "flac", "baseUrl": base + "/lossless"}},
+					"audio": []map[string]any{{"id": 30280, "codecs": "mp4a.40.2", "baseUrl": base + "/aac"}},
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"dash": dash}})
+			case "/video":
+				w.Header().Set("Content-Length", strconv.Itoa(len(video)))
+				_, _ = w.Write(video)
+			case "/lossless":
+				w.Header().Set("Content-Length", strconv.Itoa(len(losslessM4S)))
+				_, _ = w.Write(losslessM4S)
+			case "/aac":
+				w.WriteHeader(http.StatusForbidden)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}), 1)
+		base = server.URL
+		cfg := mgr.dlSettings
+		cfg.SaveCover, cfg.SaveDanmaku, cfg.SaveSubtitles, cfg.PreferLosslessAudio = false, false, false, true
+		mgr.UpdateSettings(cfg)
+		task := Task{Kind: "video", TargetID: "BV1xx411c7mD", CID: 1, Page: 1}
+		if err := mgr.executeVideoTask(context.Background(), &task); err == nil {
+			t.Fatal("failed AAC produced a completed video")
+		}
+		item, ok, err := lib.GetItem(task.TargetID)
+		if err != nil || !ok || library.ComputeDotState(item).Dot == "green" {
+			t.Fatalf("incomplete audio reported green: %+v %v", item, err)
+		}
+		if _, err := os.Stat(filepath.Join(item.ItemDir, "P01.mp4")); !os.IsNotExist(err) {
+			t.Fatalf("silent main video was created: %v", err)
+		}
+		var saved bool
+		for _, file := range item.Media {
+			saved = saved || file.Path == "P01.audio-30251.m4a" && library.VerifyMediaFile(item.ItemDir, file, true)
+		}
+		if !saved {
+			t.Fatal("completed highest audio was not retained")
+		}
+	})
 }
 
 func TestUpgradeValidationFailureRetainsOriginalMP4(t *testing.T) {

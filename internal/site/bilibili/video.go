@@ -204,7 +204,7 @@ func (c *Client) VideoDetail(ctx context.Context, bvidOrAid string) (VideoDetail
 		AID:      raw.AID,
 		Title:    raw.Title,
 		Desc:     raw.Desc,
-		Cover:    normalizeHTTPSURL(raw.Pic),
+		Cover:    NormalizeImageURL(raw.Pic),
 		PubTs:    raw.PubDate,
 		Duration: raw.Duration,
 		TName:    raw.TName,
@@ -220,7 +220,7 @@ func (c *Client) VideoDetail(ctx context.Context, bvidOrAid string) (VideoDetail
 		Author: AuthorInfo{
 			Mid:  raw.Owner.Mid,
 			Name: raw.Owner.Name,
-			Face: normalizeHTTPSURL(raw.Owner.Face),
+			Face: NormalizeImageURL(raw.Owner.Face),
 		},
 		Staff:             staffInfos(raw.Staff),
 		Pages:             pages,
@@ -243,7 +243,7 @@ func staffInfos(raw []rawVideoStaff) []AuthorInfo {
 		if m.Mid <= 0 {
 			continue
 		}
-		out = append(out, AuthorInfo{Mid: m.Mid, Name: m.Name, Face: normalizeHTTPSURL(m.Face)})
+		out = append(out, AuthorInfo{Mid: m.Mid, Name: m.Name, Face: NormalizeImageURL(m.Face)})
 	}
 	return out
 }
@@ -283,6 +283,48 @@ func normalizeHTTPSURL(raw string) string {
 		return "https://" + strings.TrimPrefix(raw, "http://")
 	}
 	return raw
+}
+
+// NormalizeImageURL upgrades scheme to HTTPS (keeping local test endpoints on http)
+// and strips Bilibili CDN processing suffixes such as @100w_100h.webp / @...avif / @...jpg
+// from the URL path so downloads always request the original image asset.
+func NormalizeImageURL(raw string) string {
+	norm := normalizeHTTPSURL(raw)
+	if norm == "" {
+		return ""
+	}
+	u, err := url.Parse(norm)
+	if err != nil || u.Path == "" {
+		return norm
+	}
+	lastSlash := strings.LastIndexByte(u.Path, '/')
+	seg := u.Path[lastSlash+1:]
+	if at := strings.IndexByte(seg, '@'); at > 0 {
+		u.Path = u.Path[:lastSlash+1+at]
+		u.RawPath = ""
+		return u.String()
+	}
+	return norm
+}
+
+// HasImageProcessingSuffix reports whether rawURL carries a Bilibili CDN
+// image processing suffix (e.g. @100w_100h.webp, @...avif, @...jpg) in its path.
+func HasImageProcessingSuffix(rawURL string) bool {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return false
+	}
+	u, err := url.Parse(trimmed)
+	if err == nil && u.Path != "" {
+		lastSlash := strings.LastIndexByte(u.Path, '/')
+		seg := u.Path[lastSlash+1:]
+		return strings.IndexByte(seg, '@') > 0
+	}
+	if idx := strings.IndexAny(trimmed, "?#"); idx >= 0 {
+		trimmed = trimmed[:idx]
+	}
+	lastSlash := strings.LastIndexByte(trimmed, '/')
+	return strings.IndexByte(trimmed[lastSlash+1:], '@') > 0
 }
 
 func parseDurationText(length string) int {

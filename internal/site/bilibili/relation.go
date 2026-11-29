@@ -76,7 +76,7 @@ func (c *Client) RelationTagUsers(ctx context.Context, mid int64, tagID int64, p
 		return nil, err
 	}
 	for i := range raw {
-		raw[i].Face = normalizeHTTPSURL(raw[i].Face)
+		raw[i].Face = NormalizeImageURL(raw[i].Face)
 	}
 	return raw, nil
 }
@@ -119,7 +119,7 @@ func (c *Client) RelationFollowings(ctx context.Context, vmid int64, pn, ps int)
 		return FollowingsPage{}, err
 	}
 	for i := range raw.List {
-		raw.List[i].Face = normalizeHTTPSURL(raw.List[i].Face)
+		raw.List[i].Face = NormalizeImageURL(raw.List[i].Face)
 	}
 	return FollowingsPage{
 		Total: raw.Total,

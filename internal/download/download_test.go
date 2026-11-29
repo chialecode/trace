@@ -184,7 +184,8 @@ func TestMuxDASHFilesAndVideoCacheEndToEnd(t *testing.T) {
 		_, _ = w.Write(aBytes)
 	})
 	mux.HandleFunc("/media/flac.bin", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("fLaC-lossless-audio-payload"))
+		w.Header().Set("Content-Length", strconv.Itoa(len(aBytes)))
+		_, _ = w.Write(aBytes)
 	})
 
 	mgr, libStore, srv := setupDownloadEnv(t, mux, 2)

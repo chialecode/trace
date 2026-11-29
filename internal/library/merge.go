@@ -516,6 +516,12 @@ func MergeItemMetadata(local, imported ItemMetadata, mode string, sameContent fu
 	if imported.CacheStandardVersion > out.CacheStandardVersion {
 		out.CacheStandardVersion = imported.CacheStandardVersion
 	}
+	if imported.RecheckedStandardVersion > out.RecheckedStandardVersion {
+		out.RecheckedStandardVersion = imported.RecheckedStandardVersion
+		if imported.RecheckedAt != "" {
+			out.RecheckedAt = imported.RecheckedAt
+		}
+	}
 	if out.RecheckedAt == "" && imported.RecheckedAt != "" {
 		out.RecheckedAt = imported.RecheckedAt
 	}

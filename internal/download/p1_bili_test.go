@@ -244,7 +244,7 @@ func TestUpowerLockedInterceptedBeforePlayURLAndUnlockedCachesNormally(t *testin
 		http.ServeContent(w, r, "audio.m4s", time.Unix(0, 0), bytes.NewReader(aBytes))
 	})
 	mux.HandleFunc("/media/flac.bin", func(w http.ResponseWriter, r *http.Request) {
-		http.ServeContent(w, r, "flac.bin", time.Unix(0, 0), bytes.NewReader([]byte("fLaC-synthetic")))
+		http.ServeContent(w, r, "flac.bin", time.Unix(0, 0), bytes.NewReader(aBytes))
 	})
 	mux.HandleFunc("/media/cover.jpg", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/jpeg")

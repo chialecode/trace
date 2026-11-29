@@ -155,6 +155,63 @@ func TestSettingsCloneIsolatesRemoteSlicesAndPollInterval(t *testing.T) {
 	}
 }
 
+func TestSettingsIndependentAudioSwitchesPersistAcrossReload(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	cacheDir := filepath.Join(dir, "cache")
+
+	store, _, _, err := Open(path, cacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	def := store.Get()
+	if def.AudioQuality != "best" || !def.Download.PreferLosslessAudio || !def.Download.PreferDolbyAudio {
+		t.Fatalf("unexpected default audio switches: %+v", def.Download)
+	}
+
+	// 1. Disable Hi-Res FLAC while keeping Dolby enabled under AudioQuality="best".
+	next := store.Get()
+	next.Download.PreferLosslessAudio = false
+	after, err := store.Update(next)
+	if err != nil {
+		t.Fatalf("Update disable lossless: %v", err)
+	}
+	if after.AudioQuality != "best" || after.Download.PreferLosslessAudio || !after.Download.PreferDolbyAudio {
+		t.Fatalf("expected (best, lossless=false, dolby=true), got audio=%q lossless=%v dolby=%v",
+			after.AudioQuality, after.Download.PreferLosslessAudio, after.Download.PreferDolbyAudio)
+	}
+	reloaded, _, _, err := Open(path, cacheDir)
+	if err != nil {
+		t.Fatalf("Open reload: %v", err)
+	}
+	if rg := reloaded.Get(); rg.AudioQuality != "best" || rg.Download.PreferLosslessAudio || !rg.Download.PreferDolbyAudio {
+		t.Fatalf("independent audio switches did not survive reload: %+v", rg.Download)
+	}
+
+	// 2. Switching AudioQuality to "192k" disables both high-tier switches.
+	next = reloaded.Get()
+	next.AudioQuality = "192k"
+	after192, err := reloaded.Update(next)
+	if err != nil {
+		t.Fatalf("Update 192k: %v", err)
+	}
+	if after192.AudioQuality != "192k" || after192.Download.PreferLosslessAudio || after192.Download.PreferDolbyAudio {
+		t.Fatalf("expected 192k to disable both switches, got %+v", after192.Download)
+	}
+
+	// 3. Turning Dolby ON while at "192k" promotes AudioQuality to "best" and keeps lossless=false.
+	next = reloaded.Get()
+	next.Download.PreferDolbyAudio = true
+	afterPromote, err := reloaded.Update(next)
+	if err != nil {
+		t.Fatalf("Update promote dolby: %v", err)
+	}
+	if afterPromote.AudioQuality != "best" || afterPromote.Download.PreferLosslessAudio || !afterPromote.Download.PreferDolbyAudio {
+		t.Fatalf("expected dolby toggle on 192k to promote to best with dolby-only, got audio=%q lossless=%v dolby=%v",
+			afterPromote.AudioQuality, afterPromote.Download.PreferLosslessAudio, afterPromote.Download.PreferDolbyAudio)
+	}
+}
+
 func TestSettingsAutoStartOptionalAndKeepsSchemaV1(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "settings.json")

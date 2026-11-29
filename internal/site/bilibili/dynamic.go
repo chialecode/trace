@@ -138,6 +138,19 @@ func (c *Client) DynamicDetail(ctx context.Context, dynID string) (DynamicItem, 
 	return item, nil
 }
 
+type rawDynamicRichTextNode struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+	Pics []struct {
+		Src     string  `json:"src"`
+		URL     string  `json:"url"`
+		Width   int     `json:"width"`
+		Height  int     `json:"height"`
+		Size    float64 `json:"size"`
+		LiveURL string  `json:"live_url"`
+	} `json:"pics"`
+}
+
 type rawDynamicEntry struct {
 	IDStr  string          `json:"id_str"`
 	Type   string          `json:"type"`
@@ -157,14 +170,16 @@ type rawDynamicEntry struct {
 		} `json:"module_author"`
 		ModuleDynamic struct {
 			Desc *struct {
-				Text string `json:"text"`
+				Text          string                   `json:"text"`
+				RichTextNodes []rawDynamicRichTextNode `json:"rich_text_nodes"`
 			} `json:"desc"`
 			Major *struct {
 				Type string `json:"type"`
 				Opus *struct {
 					Title   string `json:"title"`
 					Summary struct {
-						Text string `json:"text"`
+						Text          string                   `json:"text"`
+						RichTextNodes []rawDynamicRichTextNode `json:"rich_text_nodes"`
 					} `json:"summary"`
 					Pics []struct {
 						URL     string  `json:"url"`
@@ -191,18 +206,129 @@ type rawDynamicEntry struct {
 					Desc         string      `json:"desc"`
 					DurationText string      `json:"duration_text"`
 				} `json:"archive"`
+				UGCSeason *struct {
+					AID          json.Number `json:"aid"`
+					BVID         string      `json:"bvid"`
+					Title        string      `json:"title"`
+					Cover        string      `json:"cover"`
+					Desc         string      `json:"desc"`
+					DurationText string      `json:"duration_text"`
+					JumpURL      string      `json:"jump_url"`
+				} `json:"ugc_season"`
 				Article *struct {
 					ID     int64    `json:"id"`
 					Title  string   `json:"title"`
 					Desc   string   `json:"desc"`
 					Covers []string `json:"covers"`
 				} `json:"article"`
+				Common *struct {
+					Title string `json:"title"`
+					Desc  string `json:"desc"`
+					Cover string `json:"cover"`
+				} `json:"common"`
+				Music *struct {
+					ID    json.Number `json:"id"`
+					Title string      `json:"title"`
+					Label string      `json:"label"`
+					Cover string      `json:"cover"`
+				} `json:"music"`
+				PGC *struct {
+					Title string `json:"title"`
+					Cover string `json:"cover"`
+				} `json:"pgc"`
+				Courses *struct {
+					ID    json.Number `json:"id"`
+					Title string      `json:"title"`
+					Desc  string      `json:"desc"`
+					Cover string      `json:"cover"`
+				} `json:"courses"`
+				Live *struct {
+					ID    json.Number `json:"id"`
+					Title string      `json:"title"`
+					Cover string      `json:"cover"`
+				} `json:"live"`
+				LiveRcmd *struct {
+					Content string `json:"content"`
+				} `json:"live_rcmd"`
 				Blocked *struct {
 					HintMessage string `json:"hint_message"`
 				} `json:"blocked"`
 			} `json:"major"`
 		} `json:"module_dynamic"`
 	} `json:"modules"`
+}
+
+func appendDynamicImageDedup(images []DynamicMedia, media DynamicMedia) []DynamicMedia {
+	media.URL = NormalizeImageURL(media.URL)
+	if media.URL == "" {
+		return images
+	}
+	media.LiveURL = normalizeHTTPSURL(media.LiveURL)
+	for i := range images {
+		if images[i].URL == media.URL {
+			if images[i].LiveURL == "" && media.LiveURL != "" {
+				images[i].LiveURL = media.LiveURL
+			}
+			if images[i].Width == 0 && media.Width > 0 {
+				images[i].Width = media.Width
+			}
+			if images[i].Height == 0 && media.Height > 0 {
+				images[i].Height = media.Height
+			}
+			if images[i].SizeKB == 0 && media.SizeKB > 0 {
+				images[i].SizeKB = media.SizeKB
+			}
+			return images
+		}
+	}
+	return append(images, media)
+}
+
+func appendRichTextNodePics(images []DynamicMedia, nodes []rawDynamicRichTextNode) []DynamicMedia {
+	for _, node := range nodes {
+		for _, pic := range node.Pics {
+			rawURL := strings.TrimSpace(pic.Src)
+			if rawURL == "" {
+				rawURL = strings.TrimSpace(pic.URL)
+			}
+			if rawURL == "" {
+				continue
+			}
+			images = appendDynamicImageDedup(images, DynamicMedia{
+				URL:     rawURL,
+				Width:   pic.Width,
+				Height:  pic.Height,
+				SizeKB:  pic.Size,
+				LiveURL: pic.LiveURL,
+			})
+		}
+	}
+	return images
+}
+
+func resolveUGCSeasonBVID(bvid string, aid int64, jumpURL string) (string, int64) {
+	if trimmed := strings.TrimSpace(bvid); trimmed != "" {
+		if m := reBV.FindStringSubmatch(trimmed); len(m) == 2 {
+			return normalizeBVID(m[1]), aid
+		}
+		if strings.HasPrefix(strings.ToLower(trimmed), "bv1") {
+			return normalizeBVID(trimmed), aid
+		}
+	}
+	if m := reBV.FindStringSubmatch(jumpURL); len(m) == 2 {
+		return normalizeBVID(m[1]), aid
+	}
+	if aid <= 0 {
+		if m := reAV.FindStringSubmatch(jumpURL); len(m) == 2 {
+			if parsed, err := strconv.ParseInt(m[1], 10, 64); err == nil && parsed > 0 {
+				aid = parsed
+			}
+		}
+	}
+	if aid > 0 {
+		return AvToBv(aid), aid
+	}
+	return "", aid
 }
 
 func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
@@ -213,7 +339,7 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 		Author: AuthorInfo{
 			Mid:  raw.Modules.ModuleAuthor.Mid,
 			Name: raw.Modules.ModuleAuthor.Name,
-			Face: normalizeHTTPSURL(raw.Modules.ModuleAuthor.Face),
+			Face: NormalizeImageURL(raw.Modules.ModuleAuthor.Face),
 		},
 		PubTs:        pubTs,
 		Pinned:       raw.Modules.ModuleTag != nil && strings.Contains(raw.Modules.ModuleTag.Text, "置顶"),
@@ -236,12 +362,12 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 			}
 			for _, p := range major.Opus.Pics {
 				if p.URL != "" {
-					item.Images = append(item.Images, DynamicMedia{
-						URL:     normalizeHTTPSURL(p.URL),
+					item.Images = appendDynamicImageDedup(item.Images, DynamicMedia{
+						URL:     p.URL,
 						Width:   p.Width,
 						Height:  p.Height,
 						SizeKB:  p.Size,
-						LiveURL: normalizeHTTPSURL(p.LiveURL),
+						LiveURL: p.LiveURL,
 					})
 				}
 			}
@@ -249,12 +375,12 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 		if major.Draw != nil && len(item.Images) == 0 {
 			for _, d := range major.Draw.Items {
 				if d.Src != "" {
-					item.Images = append(item.Images, DynamicMedia{
-						URL:     normalizeHTTPSURL(d.Src),
+					item.Images = appendDynamicImageDedup(item.Images, DynamicMedia{
+						URL:     d.Src,
 						Width:   d.Width,
 						Height:  d.Height,
 						SizeKB:  d.Size,
-						LiveURL: normalizeHTTPSURL(d.LiveURL),
+						LiveURL: d.LiveURL,
 					})
 				}
 			}
@@ -268,11 +394,36 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 				BVID:         major.Archive.BVID,
 				AID:          aid,
 				Title:        major.Archive.Title,
-				Cover:        normalizeHTTPSURL(major.Archive.Cover),
+				Cover:        NormalizeImageURL(major.Archive.Cover),
 				Desc:         major.Archive.Desc,
 				DurationText: major.Archive.DurationText,
 				DurationSec:  parseDurationText(major.Archive.DurationText),
 			})
+		}
+		if major.UGCSeason != nil {
+			aid, _ := major.UGCSeason.AID.Int64()
+			bvid, resolvedAID := resolveUGCSeasonBVID(major.UGCSeason.BVID, aid, major.UGCSeason.JumpURL)
+			if item.Title == "" {
+				item.Title = strings.TrimSpace(major.UGCSeason.Title)
+			}
+			if item.Text == "" {
+				item.Text = strings.TrimSpace(major.UGCSeason.Desc)
+			}
+			coverURL := NormalizeImageURL(major.UGCSeason.Cover)
+			if coverURL != "" {
+				item.Images = appendDynamicImageDedup(item.Images, DynamicMedia{URL: coverURL})
+			}
+			if bvid != "" {
+				item.Videos = append(item.Videos, DynamicVideoRef{
+					BVID:         bvid,
+					AID:          resolvedAID,
+					Title:        major.UGCSeason.Title,
+					Cover:        coverURL,
+					Desc:         major.UGCSeason.Desc,
+					DurationText: major.UGCSeason.DurationText,
+					DurationSec:  parseDurationText(major.UGCSeason.DurationText),
+				})
+			}
 		}
 		if major.Article != nil {
 			if item.Title == "" {
@@ -283,11 +434,77 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 			}
 			for _, cov := range major.Article.Covers {
 				if cov != "" {
-					item.Images = append(item.Images, DynamicMedia{
-						URL: normalizeHTTPSURL(cov),
-					})
+					item.Images = appendDynamicImageDedup(item.Images, DynamicMedia{URL: cov})
 				}
 			}
+		}
+		if major.Common != nil {
+			if item.Title == "" {
+				item.Title = strings.TrimSpace(major.Common.Title)
+			}
+			if item.Text == "" {
+				item.Text = strings.TrimSpace(major.Common.Desc)
+			}
+			if major.Common.Cover != "" {
+				item.Images = appendDynamicImageDedup(item.Images, DynamicMedia{URL: major.Common.Cover})
+			}
+		}
+		if major.Music != nil {
+			if item.Title == "" {
+				item.Title = strings.TrimSpace(major.Music.Title)
+			}
+			if item.Text == "" {
+				item.Text = strings.TrimSpace(major.Music.Label)
+			}
+			if major.Music.Cover != "" {
+				item.Images = appendDynamicImageDedup(item.Images, DynamicMedia{URL: major.Music.Cover})
+			}
+		}
+		if major.PGC != nil {
+			if item.Title == "" {
+				item.Title = strings.TrimSpace(major.PGC.Title)
+			}
+			if major.PGC.Cover != "" {
+				item.Images = appendDynamicImageDedup(item.Images, DynamicMedia{URL: major.PGC.Cover})
+			}
+		}
+		if major.Courses != nil {
+			if item.Title == "" {
+				item.Title = strings.TrimSpace(major.Courses.Title)
+			}
+			if item.Text == "" {
+				item.Text = strings.TrimSpace(major.Courses.Desc)
+			}
+			if major.Courses.Cover != "" {
+				item.Images = appendDynamicImageDedup(item.Images, DynamicMedia{URL: major.Courses.Cover})
+			}
+		}
+		if major.Live != nil {
+			if item.Title == "" {
+				item.Title = strings.TrimSpace(major.Live.Title)
+			}
+			if major.Live.Cover != "" {
+				item.Images = appendDynamicImageDedup(item.Images, DynamicMedia{URL: major.Live.Cover})
+			}
+		}
+		if major.LiveRcmd != nil && strings.TrimSpace(major.LiveRcmd.Content) != "" {
+			var rcmd struct {
+				LivePlayInfo struct {
+					Title string `json:"title"`
+					Cover string `json:"cover"`
+				} `json:"live_play_info"`
+			}
+			if err := json.Unmarshal([]byte(major.LiveRcmd.Content), &rcmd); err == nil {
+				if item.Title == "" {
+					item.Title = strings.TrimSpace(rcmd.LivePlayInfo.Title)
+				}
+				if rcmd.LivePlayInfo.Cover != "" {
+					item.Images = appendDynamicImageDedup(item.Images, DynamicMedia{URL: rcmd.LivePlayInfo.Cover})
+				}
+			}
+		}
+		if major.Opus != nil && len(major.Opus.Summary.RichTextNodes) > 0 {
+			item.Images = appendRichTextNodePics(item.Images, major.Opus.Summary.RichTextNodes)
 		}
 		if major.Blocked != nil || strings.EqualFold(strings.TrimSpace(major.Type), "MAJOR_TYPE_BLOCKED") {
 			item.Blocked = true
@@ -299,10 +516,18 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 			}
 		}
 	}
+	if raw.Modules.ModuleDynamic.Desc != nil && len(raw.Modules.ModuleDynamic.Desc.RichTextNodes) > 0 {
+		item.Images = appendRichTextNodePics(item.Images, raw.Modules.ModuleDynamic.Desc.RichTextNodes)
+	}
 
 	switch raw.Type {
 	case "DYNAMIC_TYPE_AV":
 		item.TypeLabel = "视频动态"
+	case "DYNAMIC_TYPE_UGC_SEASON":
+		item.TypeLabel = "合集动态"
+		if len(item.Videos) == 0 && len(item.Images) == 0 {
+			item.Degraded = true
+		}
 	case "DYNAMIC_TYPE_DRAW":
 		item.TypeLabel = "图文动态"
 	case "DYNAMIC_TYPE_WORD":

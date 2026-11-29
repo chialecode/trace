@@ -17,14 +17,20 @@ const (
 )
 
 // ListCacheQueue returns all background cache queue tasks in queue order.
+// Offline site backfill tasks (e.g. local Bilibili audio sidecar defrag) remain
+// visible even when no site account is signed in.
 func (b *Backend) ListCacheQueue() []CacheQueueTask {
-	if b.requireAnyLogin() != nil || b.queue == nil {
+	if b.queue == nil {
 		return nil
 	}
+	loggedOut := b.requireAnyLogin() != nil
 	b.queue.mu.Lock()
 	defer b.queue.mu.Unlock()
 	out := make([]CacheQueueTask, 0, len(b.queue.tasks))
 	for _, e := range b.queue.tasks {
+		if loggedOut && !isSiteBackfillRecord(e.rec) {
+			continue
+		}
 		out = append(out, b.queue.toDTOLocked(e))
 	}
 	return out
@@ -32,9 +38,10 @@ func (b *Backend) ListCacheQueue() []CacheQueueTask {
 
 // FindCacheQueueTask reports whether (siteID, user, list) already has an unfinished task in the cache queue.
 func (b *Backend) FindCacheQueueTask(siteID, user, list string) (CacheQueueTask, bool) {
-	if b.requireAnyLogin() != nil || b.queue == nil {
+	if b.queue == nil {
 		return CacheQueueTask{}, false
 	}
+	loggedOut := b.requireAnyLogin() != nil
 	normSite, normList, normUser, err := normalizeCacheQueueTarget(siteID, list, user)
 	if err != nil {
 		return CacheQueueTask{}, false
@@ -42,6 +49,9 @@ func (b *Backend) FindCacheQueueTask(siteID, user, list string) (CacheQueueTask,
 	b.queue.mu.Lock()
 	defer b.queue.mu.Unlock()
 	for _, e := range b.queue.tasks {
+		if loggedOut && !isSiteBackfillRecord(e.rec) {
+			continue
+		}
 		if e.rec.Site == string(normSite) && e.rec.User == normUser && e.rec.List == normList && isUnfinishedQueueStatus(e.rec.Status) {
 			return b.queue.toDTOLocked(e), true
 		}

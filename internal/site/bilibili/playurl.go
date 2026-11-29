@@ -34,13 +34,51 @@ func QualityName(qn int) string {
 }
 
 // QualityRank returns a strictly monotonic rank for comparing video quality codes.
+// Future quality tiers above 127 receive a strictly monotonic positive rank > QualityRank(127).
 func QualityRank(qn int) int {
 	for i, quality := range []int{16, 32, 64, 74, 80, 112, 116, 120, 125, 126, 127} {
 		if qn == quality {
 			return i + 1
 		}
 	}
+	if qn > 127 {
+		return 11 + (qn - 127)
+	}
 	return 0
+}
+
+// TargetQnForSetting maps a user VideoQuality setting ("best", "2160", "1080", "720")
+// or explicit qn string to the maximum Bilibili video qn allowed.
+func TargetQnForSetting(setting string) int {
+	switch strings.ToLower(strings.TrimSpace(setting)) {
+	case "127", "8k", "best", "":
+		return 127
+	case "126":
+		return 126
+	case "125":
+		return 125
+	case "120", "2160", "2160p", "4k":
+		return 120
+	case "116", "1080", "1080p", "1080p60":
+		return 116
+	case "112", "1080p+":
+		return 112
+	case "80":
+		return 80
+	case "74", "720", "720p", "720p60":
+		return 74
+	case "64":
+		return 64
+	case "32", "480", "480p":
+		return 32
+	case "16", "360", "360p":
+		return 16
+	default:
+		if n, err := strconv.Atoi(strings.TrimSpace(setting)); err == nil && n > 0 {
+			return n
+		}
+		return 127
+	}
 }
 
 // AudioQualityInfo returns the label and file extension for a Bilibili DASH audio stream ID.
@@ -224,7 +262,15 @@ func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64, opts PlayS
 		avail.BestVideo = bestVideoQn
 
 		hasFlac := raw.Dash.Flac != nil && raw.Dash.Flac.Audio != nil && trackPrimaryURL(*raw.Dash.Flac.Audio) != ""
-		hasDolby := raw.Dash.Dolby != nil && len(raw.Dash.Dolby.Audio) > 0 && trackPrimaryURL(raw.Dash.Dolby.Audio[0]) != ""
+		hasDolby := false
+		if raw.Dash.Dolby != nil {
+			for _, dt := range raw.Dash.Dolby.Audio {
+				if trackPrimaryURL(dt) != "" {
+					hasDolby = true
+					break
+				}
+			}
+		}
 		avail.HasFlac = hasFlac
 		avail.HasDolby = hasDolby
 
@@ -239,8 +285,12 @@ func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64, opts PlayS
 		}
 		avail.BestAudio = bestAudioID
 
+		isCapped := opts.TargetQn > 0 && opts.TargetQn != 127
 		maxAccept := 0
 		for _, q := range raw.AcceptQuality {
+			if isCapped && QualityRank(q) > QualityRank(opts.TargetQn) {
+				continue
+			}
 			if QualityRank(q) > QualityRank(maxAccept) {
 				maxAccept = q
 			}
@@ -318,10 +368,12 @@ func selectDashVideoOrder(tracks []rawDashTrack, preferredCodec string, targetQn
 		preferredCodec = "avc"
 	}
 
-	// Find highest quality <= targetQn (or overall highest if targetQn <= 0 or none <= targetQn).
+	// Find highest quality <= targetQn (0 or 127 means uncapped highest available,
+	// including any future quality tiers > 127).
+	isCapped := targetQn > 0 && targetQn != 127
 	bestQn := 0
 	for _, t := range tracks {
-		if trackPrimaryURL(t) == "" || targetQn > 0 && QualityRank(t.ID) > QualityRank(targetQn) {
+		if trackPrimaryURL(t) == "" || (isCapped && QualityRank(t.ID) > QualityRank(targetQn)) {
 			continue
 		}
 		if QualityRank(t.ID) > QualityRank(bestQn) {
@@ -388,48 +440,48 @@ func selectDashAudio(
 	opts PlaySelectionOptions,
 ) (*SelectedAudioStream, int) {
 	bestID := 0
-	if flac != nil && flac.Audio != nil && trackPrimaryURL(*flac.Audio) != "" {
+	if opts.PreferLosslessAudio && flac != nil && flac.Audio != nil && trackPrimaryURL(*flac.Audio) != "" {
 		bestID = 30251
-		if opts.PreferLosslessAudio {
-			t := *flac.Audio
-			if t.ID == 0 {
-				t.ID = 30251
+		t := *flac.Audio
+		if t.ID == 0 {
+			t.ID = 30251
+		}
+		name, ext := AudioQualityInfo(t.ID)
+		return &SelectedAudioStream{
+			Quality:   t.ID,
+			Name:      name,
+			Codecs:    firstNonEmpty(t.Codecs, "flac"),
+			SavedExt:  ext,
+			Bandwidth: t.Bandwidth,
+			URLs:      collectTrackURLs(t),
+		}, bestID
+	}
+
+	if opts.PreferDolbyAudio && dolby != nil {
+		var dolbyTracks []rawDashTrack
+		for _, t := range dolby.Audio {
+			if trackPrimaryURL(t) != "" {
+				dolbyTracks = append(dolbyTracks, t)
 			}
+		}
+		if len(dolbyTracks) > 0 {
+			sort.SliceStable(dolbyTracks, func(i, j int) bool {
+				return dolbyTracks[i].Bandwidth > dolbyTracks[j].Bandwidth
+			})
+			t := dolbyTracks[0]
+			if t.ID == 0 {
+				t.ID = 30250
+			}
+			bestID = t.ID
 			name, ext := AudioQualityInfo(t.ID)
 			return &SelectedAudioStream{
 				Quality:   t.ID,
 				Name:      name,
-				Codecs:    firstNonEmpty(t.Codecs, "flac"),
+				Codecs:    firstNonEmpty(t.Codecs, "ec-3"),
 				SavedExt:  ext,
 				Bandwidth: t.Bandwidth,
 				URLs:      collectTrackURLs(t),
 			}, bestID
-		}
-	}
-
-	if dolby != nil {
-		for _, t := range dolby.Audio {
-			if trackPrimaryURL(t) == "" {
-				continue
-			}
-			if bestID == 0 {
-				bestID = 30250
-			}
-			if opts.PreferDolbyAudio {
-				if t.ID == 0 {
-					t.ID = 30250
-				}
-				name, ext := AudioQualityInfo(t.ID)
-				return &SelectedAudioStream{
-					Quality:   t.ID,
-					Name:      name,
-					Codecs:    firstNonEmpty(t.Codecs, "ec-3"),
-					SavedExt:  ext,
-					Bandwidth: t.Bandwidth,
-					URLs:      collectTrackURLs(t),
-				}, bestID
-			}
-			break
 		}
 	}
 
