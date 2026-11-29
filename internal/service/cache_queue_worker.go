@@ -125,7 +125,7 @@ func (m *cacheQueueManager) Start(ctx context.Context) {
 			if e.rec.Status == CacheQueuePaused && e.rec.PauseReason == "user" {
 				continue
 			}
-			if !loggedIn && !isWeiboBackfillRecord(e.rec) {
+			if !loggedIn && !isWeiboBackfillRecord(e.rec) && !isBilibiliOfflineAudioPhase(e.rec) {
 				if e.rec.Status != CacheQueuePaused || e.rec.PauseReason != "auth_required" {
 					e.rec.Status = CacheQueuePaused
 					e.rec.PauseReason = "auth_required"
@@ -488,7 +488,7 @@ func (m *cacheQueueManager) selectActiveSiteEntryLocked(siteID site.ID) (*cacheQ
 		if e.rec.Site != string(siteID) || e.rec.Status != CacheQueueQueued {
 			continue
 		}
-		if !m.hasSiteLogin(siteID) && !isWeiboBackfillRecord(e.rec) {
+		if !m.hasSiteLogin(siteID) && !isWeiboBackfillRecord(e.rec) && !isBilibiliOfflineAudioPhase(e.rec) {
 			e.rec.Status = CacheQueuePaused
 			e.rec.PauseReason = "auth_required"
 			e.rec.StopReason = "未登录或登录已失效，重新登录后自动继续"
@@ -576,14 +576,17 @@ func (m *cacheQueueManager) runSiteLoop(ctx context.Context, siteID site.ID) {
 				continue
 			}
 
-			isBackfill := isWeiboBackfillRecord(entry.rec)
-			if !isBackfill && !m.hasSiteLogin(siteID) {
+			isWeiboBF := isWeiboBackfillRecord(entry.rec)
+			isBiliOfflineAudio := isSiteBackfillRecord(entry.rec) && siteID == site.Bilibili &&
+				entry.rec.BackfillPhase == backfillPhaseOfflineAudio
+			if !isWeiboBF && !isBiliOfflineAudio && !m.hasSiteLogin(siteID) {
 				m.mu.Unlock()
 				m.pauseForSite(siteID, "auth_required", "未登录或登录已失效，重新登录后自动继续")
 				continue
 			}
-			pureCDNWaiting := isBackfill && entry.rec.Status == CacheQueueWaiting &&
-				(entry.rec.BackfillPhase == backfillPhaseFastCDN || entry.rec.BackfillPhase == backfillPhaseOfflineLinks)
+			pureCDNWaiting := (isWeiboBF && entry.rec.Status == CacheQueueWaiting &&
+				(entry.rec.BackfillPhase == backfillPhaseFastCDN || entry.rec.BackfillPhase == backfillPhaseOfflineLinks)) ||
+				isBiliOfflineAudio
 			if !pureCDNWaiting {
 				if blocked, _ := m.siteBackoffOrQuotaEnd(siteID, m.clock.Now()); blocked {
 					kind := site.ErrKindBackoff
@@ -610,6 +613,11 @@ func (m *cacheQueueManager) runSiteLoop(ctx context.Context, siteID site.ID) {
 
 		if isWeiboBackfillRecord(entry.rec) {
 			m.advanceWeiboBackfillStep(ctx, entry)
+			continue
+		}
+
+		if isSiteBackfillRecord(entry.rec) && siteID == site.Bilibili && len(entry.rec.ActiveDownloadIDs) == 0 {
+			m.advanceSiteBackfillStep(ctx, entry)
 			continue
 		}
 

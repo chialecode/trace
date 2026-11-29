@@ -1103,8 +1103,8 @@ func TestLiveBatch50Encrypted203AndStreamSelection(t *testing.T) {
 	if sel.Protocol != "http_hls" || sel.Format != "fmp4" || sel.Codec != "avc" || sel.Quality != 10000 {
 		t.Fatalf("unexpected live stream selection: %+v", sel)
 	}
-	if len(sel.URLs) != 1 || !strings.Contains(sel.URLs[0], "d1--cn-gotcha04.bilivideo.com") {
-		t.Fatalf("expected official CDN host first, got %v", sel.URLs)
+	if len(sel.URLs) != 2 || !strings.Contains(sel.URLs[0], "d1--cn-gotcha04.bilivideo.com") || !strings.Contains(sel.URLs[1], ".mcdn.") {
+		t.Fatalf("expected official CDN host first and mcdn deprioritized to tail, got %v", sel.URLs)
 	}
 }
 

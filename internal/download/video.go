@@ -222,6 +222,11 @@ func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade bool) (re
 		if err := m.saveVideoCover(ctx, t, &meta, detail.Cover, cfg); err != nil {
 			return err
 		}
+		if _, dErr := m.defragmentLocalVideoSidecars(ctx, &meta); dErr != nil {
+			if isStorageError(dErr) || ctx.Err() != nil {
+				return dErr
+			}
+		}
 		for _, media := range meta.Media {
 			if media.Path == old.File || strings.HasPrefix(media.Path, fmt.Sprintf("P%02d.", page.Page)) {
 				m.setFileProgress(t, media.Role, media.Path, "completed", media.Bytes, media.Bytes, 0)
@@ -251,6 +256,14 @@ func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade bool) (re
 		}
 		if bilibili.QualityRank(plan.Video.Quality) <= bilibili.QualityRank(old.Video.Quality) && (plan.Audio == nil || audioRank(plan.Audio.Quality) <= audioRank(old.Audio.Quality)) {
 			applyVerifiedHeaderUpdates()
+			if err := m.saveVideoCover(ctx, t, &meta, detail.Cover, cfg); err != nil {
+				return err
+			}
+			if _, dErr := m.defragmentLocalVideoSidecars(ctx, &meta); dErr != nil {
+				if isStorageError(dErr) || ctx.Err() != nil {
+					return dErr
+				}
+			}
 			old.Available = availableRecord(plan)
 			chaptersOK, extraErr := m.saveVideoExtras(ctx, t, &meta, &old, cfg)
 			meta.Parts = mergePartRecords(meta.Parts, old)
@@ -388,9 +401,27 @@ func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade bool) (re
 			part.Audio = library.PartAudioInfo{Quality: plan.Audio.Quality, Name: plan.Audio.Name, SavedAs: mp4Rel}
 			mainAudio := plan.Audio
 			isHigh := plan.Audio.Quality == 30250 || plan.Audio.Quality == 30251
+			useFallbackAudio := false
 			if isHigh {
 				rel := fmt.Sprintf("P%02d.audio-%d.m4a", page.Page, plan.Audio.Quality)
+				sideFull := filepath.Join(meta.ItemDir, rel)
+				rawHighRel := storage.TempPrefix + fmt.Sprintf("P%02d.audio-%d.raw.m4s", page.Page, plan.Audio.Quality)
+				rawHighPath := filepath.Join(meta.ItemDir, rawHighRel)
+				hasRawHigh := false
 				if mediaIsValid(meta, rel) {
+					if needs, nErr := NeedsAudioM4SDefragment(sideFull); nErr == nil && needs {
+						if defragSum, dErr := DefragmentAudioM4SContext(ctx, sideFull, sideFull); dErr == nil {
+							for i := range meta.Media {
+								if meta.Media[i].Path == rel {
+									meta.Media[i].Bytes = defragSum.FileBytes
+									meta.Media[i].SHA256 = defragSum.SHA256
+									break
+								}
+							}
+						} else if isStorageError(dErr) || ctx.Err() != nil {
+							return dErr
+						}
+					}
 					for _, mf := range meta.Media {
 						if mf.Path == rel {
 							part.Audio.SavedAs = rel
@@ -399,22 +430,49 @@ func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade bool) (re
 						}
 					}
 				} else {
+					if err := m.claimTaskFile(t, meta.ItemDir, rel, sideFull); err != nil {
+						return err
+					}
 					m.setFileProgress(t, "audio", rel, "downloading", 0, 0, 0)
-					n, hash, err := m.downloadStreamWithRefresh(ctx, plan.Audio.URLs, filepath.Join(meta.ItemDir, rel), t, audioURLs(plan.Audio, false))
+					rawN, rawHash, err := m.downloadStreamWithRefresh(ctx, plan.Audio.URLs, rawHighPath, t, audioURLs(plan.Audio, false))
 					if err != nil {
+						_ = os.Remove(rawHighPath)
 						m.setFileProgress(t, "audio", rel, "failed", 0, 0, 0)
 						return err
 					}
+					m.setFileProgress(t, "audio", rel, "verifying", rawN, rawN, 0)
+					sideSummary, dErr := DefragmentAudioM4SContext(ctx, rawHighPath, sideFull)
+					if dErr != nil {
+						_ = os.Remove(rawHighPath)
+						_ = os.Remove(sideFull)
+						m.setFileProgress(t, "audio", rel, "failed", 0, 0, 0)
+						return dErr
+					}
+					hasRawHigh = true
 					part.Audio.SavedAs = rel
-					newMedia = append(newMedia, library.MediaFile{Role: "audio", Path: rel, Bytes: n, SHA256: hash})
+					newMedia = append(newMedia, library.MediaFile{Role: "audio", Path: rel, Bytes: sideSummary.FileBytes, SHA256: sideSummary.SHA256})
+					m.setFileProgress(t, "audio", rel, "completed", sideSummary.FileBytes, sideSummary.FileBytes, 0)
 					if !hasProtectedLocal {
 						meta.Media = mergeMediaFiles(meta.Media, newMedia)
 					}
+					if plan.FallbackAudio == nil {
+						// Reuse rawHighPath directly as the DASH audio input for MuxDASHFilesContext
+						// instead of failing MP4 creation when no standard AAC fallback exists.
+						aPath = rawHighPath
+						intermediate = append(intermediate, library.MediaFile{Role: "audio_stream", Path: rawHighRel, Bytes: rawN, SHA256: rawHash})
+						clearMissing(&meta, fmt.Sprintf("P%02d.audio", page.Page))
+					} else {
+						_ = os.Remove(rawHighPath)
+					}
 				}
-				mainAudio = plan.FallbackAudio
-				if mainAudio == nil {
-					addMissing(&meta, fmt.Sprintf("P%02d.audio", page.Page), "最高音质已另存，但站点未提供可合并的普通音轨")
-					return &bilibili.SiteError{Kind: bilibili.ErrKindUnavailable, Message: "最高音轨已保留，缺少可播放的普通音轨，主 MP4 尚未生成"}
+				if plan.FallbackAudio != nil {
+					mainAudio = plan.FallbackAudio
+					useFallbackAudio = true
+				} else if hasRawHigh {
+					mainAudio = nil
+				} else {
+					// Sidecar already existed on disk; download raw DASH stream to mux into MP4.
+					mainAudio = plan.Audio
 				}
 			} else if old.CID == page.CID && old.Audio.SavedAs != "" && old.Audio.SavedAs != old.File && mediaIsValid(meta, old.Audio.SavedAs) {
 				// Preserve existing verified Hi-Res / Dolby sidecar audio monotonically!
@@ -426,7 +484,7 @@ func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade bool) (re
 				m.adoptLegacyName(t, meta.ItemDir, legacyA, rel)
 				aPath = filepath.Join(meta.ItemDir, rel)
 				m.setFileProgress(t, "audio_stream", rel, "downloading", 0, 0, 0)
-				n, hash, err := m.downloadStreamWithRefresh(ctx, mainAudio.URLs, aPath, t, audioURLs(mainAudio, isHigh))
+				n, hash, err := m.downloadStreamWithRefresh(ctx, mainAudio.URLs, aPath, t, audioURLs(mainAudio, useFallbackAudio))
 				if err != nil {
 					m.setFileProgress(t, "audio_stream", rel, "failed", 0, 0, 0)
 					return err
@@ -568,6 +626,104 @@ func allPartsExtrasReady(meta library.ItemMetadata, cfg settings.DownloadSetting
 	return true
 }
 
+func bilibiliDesiredAudioForConfig(avail library.PartAvailableInfo, cfg settings.DownloadSettings) int {
+	desired := avail.BestAudio
+	if desired == 30251 && !cfg.PreferLosslessAudio {
+		if cfg.PreferDolbyAudio && avail.HasDolby {
+			desired = 30250
+		} else {
+			desired = 30280
+		}
+	} else if desired == 30250 && !cfg.PreferDolbyAudio {
+		desired = 30280
+	}
+	return desired
+}
+
+func bilibiliPartHasUpgradeAvailable(part library.VideoPartRecord, cfg settings.DownloadSettings) bool {
+	if part.Available.BestVideo > 0 {
+		desiredVideo := part.Available.BestVideo
+		capQn := targetQuality(cfg.VideoQuality)
+		if capQn > 0 && capQn != 127 && bilibili.QualityRank(desiredVideo) > bilibili.QualityRank(capQn) {
+			desiredVideo = capQn
+		}
+		if bilibili.QualityRank(desiredVideo) > bilibili.QualityRank(part.Video.Quality) {
+			return true
+		}
+	}
+	if part.Available.BestAudio > 0 {
+		desiredAudio := bilibiliDesiredAudioForConfig(part.Available, cfg)
+		if audioRank(desiredAudio) > audioRank(part.Audio.Quality) {
+			return true
+		}
+	}
+	return false
+}
+
+// defragmentLocalVideoSidecars checks all locally stored Hi-Res/Dolby sidecar
+// .m4a files on meta and losslessly defragments any fragmented DASH .m4s files
+// in place with zero network requests, updating their recorded size & SHA-256.
+func (m *Manager) defragmentLocalVideoSidecars(ctx context.Context, meta *library.ItemMetadata) (bool, error) {
+	if meta == nil || strings.TrimSpace(meta.ItemDir) == "" {
+		return false, nil
+	}
+	seen := make(map[string]bool)
+	var sidecarRels []string
+	for _, part := range meta.Parts {
+		rel := strings.TrimSpace(part.Audio.SavedAs)
+		if rel != "" && rel != part.File && !seen[rel] {
+			seen[rel] = true
+			sidecarRels = append(sidecarRels, rel)
+		}
+	}
+	for _, mf := range meta.Media {
+		if mf.Role == "audio" && strings.TrimSpace(mf.Path) != "" && !seen[mf.Path] {
+			seen[mf.Path] = true
+			sidecarRels = append(sidecarRels, mf.Path)
+		}
+	}
+	changed := false
+	for _, rel := range sidecarRels {
+		if err := ctx.Err(); err != nil {
+			return changed, err
+		}
+		full, err := library.ResolveItemPath(meta.ItemDir, rel)
+		if err != nil {
+			continue
+		}
+		needs, nErr := NeedsAudioM4SDefragment(full)
+		if nErr != nil || !needs {
+			continue
+		}
+		summary, dErr := DefragmentAudioM4SContext(ctx, full, full)
+		if dErr != nil {
+			if isStorageError(dErr) || ctx.Err() != nil {
+				return changed, dErr
+			}
+			continue
+		}
+		updatedMedia := false
+		for i := range meta.Media {
+			if meta.Media[i].Path == rel {
+				meta.Media[i].Bytes = summary.FileBytes
+				meta.Media[i].SHA256 = summary.SHA256
+				updatedMedia = true
+				break
+			}
+		}
+		if !updatedMedia {
+			meta.Media = mergeMediaFiles(meta.Media, []library.MediaFile{{
+				Role:   "audio",
+				Path:   rel,
+				Bytes:  summary.FileBytes,
+				SHA256: summary.SHA256,
+			}})
+		}
+		changed = true
+	}
+	return changed, nil
+}
+
 func (m *Manager) saveVideoManifest(t *Task, meta *library.ItemMetadata, stampBiliStandard bool) error {
 	meta.Status = "complete"
 	meta.UpgradeAvailable, meta.UpgradeHint = false, ""
@@ -585,9 +741,13 @@ func (m *Manager) saveVideoManifest(t *Task, meta *library.ItemMetadata, stampBi
 	if len(meta.Missing) > 0 {
 		meta.Status = "partial"
 	}
+	m.mu.Lock()
+	dlCfg := m.dlSettings
+	m.mu.Unlock()
 	for _, part := range meta.Parts {
-		if bilibili.QualityRank(part.Available.BestVideo) > bilibili.QualityRank(part.Video.Quality) || audioRank(part.Available.BestAudio) > audioRank(part.Audio.Quality) {
+		if bilibiliPartHasUpgradeAvailable(part, dlCfg) {
 			meta.UpgradeAvailable, meta.UpgradeHint = true, "当前缓存低于站点可提供的最高档"
+			break
 		}
 	}
 	stampCacheStandardAndAssets(meta, 0, 0, bilibiliVideoAssetIDsFromParts(meta.Parts))
@@ -813,8 +973,10 @@ func (m *Manager) executeSupplementTask(ctx context.Context, t *Task) error {
 
 	// Reuse pre-fetched VideoDetail passed by queue probe when available so
 	// supplement avoids duplicate VideoDetail requests (DEC-096).
+	var detailCover string
 	if preDetail, hasPre := m.takeSupplementDetail(t.TaskID); hasPre && len(preDetail.Pages) > 0 {
 		meta.RemotePartCount = len(preDetail.Pages)
+		detailCover = preDetail.Cover
 	} else if detail, dErr := m.client.VideoDetail(ctx, meta.RawID); dErr != nil {
 		if localHasProtectedContent(meta) && isDegradedSiteError(dErr) {
 			return wrapRemoteDegraded(dErr)
@@ -826,6 +988,7 @@ func (m *Manager) executeSupplementTask(ctx context.Context, t *Task) error {
 		if len(detail.Pages) > 0 {
 			meta.RemotePartCount = len(detail.Pages)
 		}
+		detailCover = detail.Cover
 		if localHasProtectedContent(meta) {
 			if mode == ConflictResolveKeepBoth || mode == ConflictResolveUseRemote {
 				return m.executeBilibiliVideoConflictReplace(ctx, t, detail, meta, mode, selectedPages)
@@ -849,6 +1012,16 @@ func (m *Manager) executeSupplementTask(ctx context.Context, t *Task) error {
 	m.mu.Lock()
 	cfg := m.dlSettings
 	m.mu.Unlock()
+	if _, dErr := m.defragmentLocalVideoSidecars(ctx, &meta); dErr != nil {
+		if isStorageError(dErr) || ctx.Err() != nil {
+			return dErr
+		}
+	}
+	if cfg.SaveCover && strings.TrimSpace(detailCover) != "" {
+		if err := m.saveVideoCover(ctx, t, &meta, detailCover, cfg); err != nil {
+			return err
+		}
+	}
 	allChaptersOK := len(meta.Parts) > 0
 	for i := range meta.Parts {
 		if meta.Parts[i].CID <= 0 {

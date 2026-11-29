@@ -1337,7 +1337,7 @@ func (b *Backend) CheckUpgradeKeys(ctx context.Context, keys []string, force boo
 		PreferredCodec:      dlCfg.PreferredVideoCodec,
 		PreferLosslessAudio: dlCfg.PreferLosslessAudio,
 		PreferDolbyAudio:    dlCfg.PreferDolbyAudio,
-		TargetQn:            127,
+		TargetQn:            bilibili.TargetQnForSetting(dlCfg.VideoQuality),
 	}
 	items, err := b.lib.CheckUpgradeKeys(ctx, b.bili, keys, force, opts)
 	if err != nil {

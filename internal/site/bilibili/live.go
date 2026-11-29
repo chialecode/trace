@@ -56,6 +56,14 @@ type LivePlaySelection struct {
 // LiveQualityFallbackName returns the canonical Chinese live quality label when g_qn_desc is absent.
 func LiveQualityFallbackName(qn int) string {
 	switch qn {
+	case 30000:
+		return "杜比"
+	case 25000:
+		return "原画真彩"
+	case 20000:
+		return "4K"
+	case 15000:
+		return "2K"
 	case 10000:
 		return "原画"
 	case 400:
@@ -206,8 +214,8 @@ func (c *Client) LiveStatusByUIDs(ctx context.Context, uids []int64) (map[int64]
 				ShortID:    v.ShortID,
 				Title:      v.Title,
 				Uname:      v.Uname,
-				Face:       normalizeHTTPSURL(v.Face),
-				Cover:      normalizeHTTPSURL(cover),
+				Face:       NormalizeImageURL(v.Face),
+				Cover:      NormalizeImageURL(cover),
 				AreaName:   v.AreaName,
 				LiveStatus: v.LiveStatus,
 				LiveTime:   v.LiveTime,
@@ -218,9 +226,167 @@ func (c *Client) LiveStatusByUIDs(ctx context.Context, uids []int64) (map[int64]
 	return out, nil
 }
 
+type rawLiveRoomPlayInfo struct {
+	RoomID          int64 `json:"room_id"`
+	ShortID         int64 `json:"short_id"`
+	UID             int64 `json:"uid"`
+	LiveStatus      int   `json:"live_status"`
+	Encrypted       bool  `json:"encrypted"`
+	PwdVerified     bool  `json:"pwd_verified"`
+	AllSpecialTypes []int `json:"all_special_types"`
+	PlayurlInfo     *struct {
+		Playurl *struct {
+			GQnDesc []struct {
+				Qn   int    `json:"qn"`
+				Desc string `json:"desc"`
+			} `json:"g_qn_desc"`
+			Stream []struct {
+				ProtocolName string `json:"protocol_name"`
+				Format       []struct {
+					FormatName string `json:"format_name"`
+					Codec      []struct {
+						CodecName string `json:"codec_name"`
+						CurrentQn int    `json:"current_qn"`
+						AcceptQn  []int  `json:"accept_qn"`
+						BaseURL   string `json:"base_url"`
+						URLInfo   []struct {
+							Host  string `json:"host"`
+							Extra string `json:"extra"`
+						} `json:"url_info"`
+					} `json:"codec"`
+				} `json:"format"`
+			} `json:"stream"`
+		} `json:"playurl"`
+	} `json:"playurl_info"`
+}
+
+type livePlayCandidate struct {
+	protocol  string
+	format    string
+	codec     string
+	qn        int
+	protoPri  int
+	formatPri int
+	codecPri  int
+	urls      []string
+}
+
+func (c *Client) fetchRoomPlayInfoRaw(ctx context.Context, roomID int64, qn int) (rawLiveRoomPlayInfo, string, error) {
+	q := url.Values{}
+	q.Set("room_id", strconv.FormatInt(roomID, 10))
+	q.Set("protocol", "0,1")
+	q.Set("format", "0,1,2")
+	q.Set("codec", "0,1,2")
+	q.Set("qn", strconv.Itoa(qn))
+	q.Set("platform", "web")
+	q.Set("ptype", "8")
+	q.Set("dolby", "5")
+	q.Set("panorama", "1")
+	q.Set("hdr_type", "0,1")
+	fullURL := strings.TrimRight(c.endpoints.LiveAPIBase, "/") + "/xlive/web-room/v2/index/getRoomPlayInfo?" + q.Encode()
+
+	var raw rawLiveRoomPlayInfo
+	if _, err := c.doBiliJSONWithOptions(ctx, http.MethodGet, fullURL, nil, "", true, &raw, true, apiRequestOptions{referer: DefaultLiveReferer}); err != nil {
+		return rawLiveRoomPlayInfo{}, fullURL, err
+	}
+	return raw, fullURL, nil
+}
+
+func extractLivePlayCandidates(raw rawLiveRoomPlayInfo, codecOrder []string) ([]livePlayCandidate, int) {
+	if raw.PlayurlInfo == nil || raw.PlayurlInfo.Playurl == nil {
+		return nil, 0
+	}
+	if len(codecOrder) == 0 {
+		codecOrder = []string{"avc", "av1", "hevc"}
+	}
+	codecRank := make(map[string]int, len(codecOrder))
+	for i, co := range codecOrder {
+		codecRank[strings.ToLower(strings.TrimSpace(co))] = len(codecOrder) - i + 10
+	}
+
+	var candidates []livePlayCandidate
+	maxAcceptQn := 0
+	for _, st := range raw.PlayurlInfo.Playurl.Stream {
+		pName := strings.ToLower(strings.TrimSpace(st.ProtocolName))
+		pPri := 0
+		switch pName {
+		case "http_hls":
+			pPri = 20
+		case "http_stream":
+			pPri = 10
+		default:
+			continue
+		}
+		for _, fm := range st.Format {
+			fName := strings.ToLower(strings.TrimSpace(fm.FormatName))
+			fPri := 0
+			switch {
+			case pName == "http_hls" && fName == "fmp4":
+				fPri = 30
+			case pName == "http_stream" && fName == "flv":
+				fPri = 10
+			default:
+				continue
+			}
+			for _, cd := range fm.Codec {
+				cName := strings.ToLower(strings.TrimSpace(cd.CodecName))
+				if fName == "flv" && cName != "avc" && cName != "hevc" {
+					continue
+				}
+				for _, aq := range cd.AcceptQn {
+					if aq > maxAcceptQn {
+						maxAcceptQn = aq
+					}
+				}
+				cPri := codecRank[cName]
+				var rawURLs []string
+				for _, ui := range cd.URLInfo {
+					host := strings.TrimRight(strings.TrimSpace(ui.Host), "/")
+					if host == "" {
+						continue
+					}
+					u := host + cd.BaseURL + ui.Extra
+					rawURLs = append(rawURLs, u)
+				}
+				// Deprioritize *.mcdn.* P2P/edge nodes to the tail instead of dropping them.
+				ordered := prioritizeCDNURLs(rawURLs)
+				if len(ordered) == 0 {
+					continue
+				}
+				candidates = append(candidates, livePlayCandidate{
+					protocol:  pName,
+					format:    fName,
+					codec:     cName,
+					qn:        cd.CurrentQn,
+					protoPri:  pPri,
+					formatPri: fPri,
+					codecPri:  cPri,
+					urls:      ordered,
+				})
+			}
+		}
+	}
+
+	sort.SliceStable(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		if a.qn != b.qn {
+			return a.qn > b.qn
+		}
+		if a.protoPri != b.protoPri {
+			return a.protoPri > b.protoPri
+		}
+		if a.formatPri != b.formatPri {
+			return a.formatPri > b.formatPri
+		}
+		return a.codecPri > b.codecPri
+	})
+	return candidates, maxAcceptQn
+}
+
 // LiveRoomPlayInfo fetches stream play info from /xlive/web-room/v2/index/getRoomPlayInfo
-// and selects the optimal stream (preferring http_hls + fmp4, falling back to http_stream + flv,
-// then highest qn and codecOrder, with official CDN prioritized and *.mcdn.* excluded).
+// and selects the optimal stream (highest qn FIRST — probing accept_qn > 10000 with one
+// bounded follow-up query when offered — then http_hls+fmp4 over http_stream+flv, then
+// codecOrder, with official CDN hosts prioritized before *.mcdn.*).
 func (c *Client) LiveRoomPlayInfo(ctx context.Context, roomID int64, codecOrder []string) (LivePlaySelection, error) {
 	if err := c.RequireAuth("/xlive/web-room/v2/index/getRoomPlayInfo"); err != nil {
 		return LivePlaySelection{}, err
@@ -232,53 +398,8 @@ func (c *Client) LiveRoomPlayInfo(ctx context.Context, roomID int64, codecOrder 
 		}
 	}
 
-	q := url.Values{}
-	q.Set("room_id", strconv.FormatInt(roomID, 10))
-	q.Set("protocol", "0,1")
-	q.Set("format", "0,1,2")
-	q.Set("codec", "0,1,2")
-	q.Set("qn", "10000")
-	q.Set("platform", "web")
-	q.Set("ptype", "8")
-	q.Set("dolby", "5")
-	q.Set("panorama", "1")
-	fullURL := strings.TrimRight(c.endpoints.LiveAPIBase, "/") + "/xlive/web-room/v2/index/getRoomPlayInfo?" + q.Encode()
-
-	var raw struct {
-		RoomID          int64 `json:"room_id"`
-		ShortID         int64 `json:"short_id"`
-		UID             int64 `json:"uid"`
-		LiveStatus      int   `json:"live_status"`
-		Encrypted       bool  `json:"encrypted"`
-		PwdVerified     bool  `json:"pwd_verified"`
-		AllSpecialTypes []int `json:"all_special_types"`
-		PlayurlInfo     *struct {
-			Playurl *struct {
-				GQnDesc []struct {
-					Qn   int    `json:"qn"`
-					Desc string `json:"desc"`
-				} `json:"g_qn_desc"`
-				Stream []struct {
-					ProtocolName string `json:"protocol_name"`
-					Format       []struct {
-						FormatName string `json:"format_name"`
-						Codec      []struct {
-							CodecName string `json:"codec_name"`
-							CurrentQn int    `json:"current_qn"`
-							AcceptQn  []int  `json:"accept_qn"`
-							BaseURL   string `json:"base_url"`
-							URLInfo   []struct {
-								Host  string `json:"host"`
-								Extra string `json:"extra"`
-							} `json:"url_info"`
-						} `json:"codec"`
-					} `json:"format"`
-				} `json:"stream"`
-			} `json:"playurl"`
-		} `json:"playurl_info"`
-	}
-
-	if _, err := c.doBiliJSONWithOptions(ctx, http.MethodGet, fullURL, nil, "", true, &raw, true, apiRequestOptions{referer: DefaultLiveReferer}); err != nil {
+	raw, fullURL, err := c.fetchRoomPlayInfoRaw(ctx, roomID, 10000)
+	if err != nil {
 		return LivePlaySelection{}, err
 	}
 
@@ -308,83 +429,32 @@ func (c *Client) LiveRoomPlayInfo(ctx context.Context, roomID int64, codecOrder 
 		}, nil
 	}
 
-	type candidate struct {
-		protocol  string
-		format    string
-		codec     string
-		qn        int
-		protoPri  int
-		formatPri int
-		codecPri  int
-		urls      []string
-	}
-
-	if len(codecOrder) == 0 {
-		codecOrder = []string{"avc", "av1", "hevc"}
-	}
-	codecRank := make(map[string]int, len(codecOrder))
-	for i, co := range codecOrder {
-		codecRank[strings.ToLower(strings.TrimSpace(co))] = len(codecOrder) - i + 10
-	}
-
-	var candidates []candidate
-	for _, st := range raw.PlayurlInfo.Playurl.Stream {
-		pName := strings.ToLower(strings.TrimSpace(st.ProtocolName))
-		pPri := 0
-		switch pName {
-		case "http_hls":
-			pPri = 20
-		case "http_stream":
-			pPri = 10
-		default:
-			continue
+	candidates, maxAcceptQn := extractLivePlayCandidates(raw, codecOrder)
+	qnDescs := make(map[int]string, len(raw.PlayurlInfo.Playurl.GQnDesc))
+	for _, d := range raw.PlayurlInfo.Playurl.GQnDesc {
+		if strings.TrimSpace(d.Desc) != "" {
+			qnDescs[d.Qn] = strings.TrimSpace(d.Desc)
 		}
-		for _, fm := range st.Format {
-			fName := strings.ToLower(strings.TrimSpace(fm.FormatName))
-			fPri := 0
-			switch {
-			case pName == "http_hls" && fName == "fmp4":
-				fPri = 30
-			case pName == "http_stream" && fName == "flv":
-				fPri = 10
-			default:
-				continue
+	}
+
+	// If accept_qn offers a higher tier than 10000 (e.g. 15000 2K / 20000 4K /
+	// 25000 原画真彩 / 30000 杜比) and the initial response has not already
+	// delivered it, perform ONE bounded follow-up query for maxAcceptQn.
+	if maxAcceptQn > 10000 && (len(candidates) == 0 || candidates[0].qn < maxAcceptQn) {
+		followRaw, _, fErr := c.fetchRoomPlayInfoRaw(ctx, roomID, maxAcceptQn)
+		if fErr != nil {
+			if ctx.Err() != nil {
+				return LivePlaySelection{}, ctx.Err()
 			}
-			for _, cd := range fm.Codec {
-				cName := strings.ToLower(strings.TrimSpace(cd.CodecName))
-				if fName == "flv" && cName != "avc" && cName != "hevc" {
-					continue
+		} else if followRaw.LiveStatus == 1 && !followRaw.Encrypted && followRaw.PlayurlInfo != nil && followRaw.PlayurlInfo.Playurl != nil {
+			for _, d := range followRaw.PlayurlInfo.Playurl.GQnDesc {
+				if strings.TrimSpace(d.Desc) != "" {
+					qnDescs[d.Qn] = strings.TrimSpace(d.Desc)
 				}
-				cPri := codecRank[cName]
-				var rawURLs []string
-				for _, ui := range cd.URLInfo {
-					host := strings.TrimRight(strings.TrimSpace(ui.Host), "/")
-					if host == "" {
-						continue
-					}
-					u := host + cd.BaseURL + ui.Extra
-					rawURLs = append(rawURLs, u)
-				}
-				var official []string
-				for _, rawURL := range prioritizeCDNURLs(rawURLs) {
-					if !isMCDNHost(rawURL) {
-						official = append(official, rawURL)
-					}
-				}
-				ordered := official
-				if len(ordered) == 0 {
-					continue
-				}
-				candidates = append(candidates, candidate{
-					protocol:  pName,
-					format:    fName,
-					codec:     cName,
-					qn:        cd.CurrentQn,
-					protoPri:  pPri,
-					formatPri: fPri,
-					codecPri:  cPri,
-					urls:      ordered,
-				})
+			}
+			followCands, _ := extractLivePlayCandidates(followRaw, codecOrder)
+			if len(followCands) > 0 && (len(candidates) == 0 || followCands[0].qn > candidates[0].qn) {
+				candidates = followCands
 			}
 		}
 	}
@@ -397,28 +467,8 @@ func (c *Client) LiveRoomPlayInfo(ctx context.Context, roomID int64, codecOrder 
 		}
 	}
 
-	sort.SliceStable(candidates, func(i, j int) bool {
-		a, b := candidates[i], candidates[j]
-		if a.protoPri != b.protoPri {
-			return a.protoPri > b.protoPri
-		}
-		if a.formatPri != b.formatPri {
-			return a.formatPri > b.formatPri
-		}
-		if a.qn != b.qn {
-			return a.qn > b.qn
-		}
-		return a.codecPri > b.codecPri
-	})
-
 	best := candidates[0]
-	qDesc := ""
-	for _, d := range raw.PlayurlInfo.Playurl.GQnDesc {
-		if d.Qn == best.qn && strings.TrimSpace(d.Desc) != "" {
-			qDesc = strings.TrimSpace(d.Desc)
-			break
-		}
-	}
+	qDesc := qnDescs[best.qn]
 	if qDesc == "" {
 		qDesc = LiveQualityFallbackName(best.qn)
 	}

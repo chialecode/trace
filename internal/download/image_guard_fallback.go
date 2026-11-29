@@ -3,6 +3,7 @@ package download
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
@@ -403,6 +404,61 @@ func (m *Manager) tryPublicImageCDNFallbackToFile(
 	return 0, "", "", false
 }
 
+var errImageUpgradeRejected = errors.New("download: 升级后的图片未通过无降级校验，已保留本地原图")
+
+type bilibiliImageUpgradeTarget struct {
+	localFull string
+	localW    int
+	localH    int
+}
+
+func equivalentImageExts(a, b string) bool {
+	na := strings.ToLower(strings.TrimSpace(a))
+	nb := strings.ToLower(strings.TrimSpace(b))
+	if na == ".jpeg" {
+		na = ".jpg"
+	}
+	if nb == ".jpeg" {
+		nb = ".jpg"
+	}
+	return na == nb
+}
+
+// BilibiliImageFileHasExtMismatch reports whether an existing image file on disk
+// has a magic-byte format that disagrees with its filename extension.
+func BilibiliImageFileHasExtMismatch(itemDir, relPath string) bool {
+	if strings.TrimSpace(itemDir) == "" || strings.TrimSpace(relPath) == "" {
+		return false
+	}
+	full, err := library.ResolveItemPath(itemDir, relPath)
+	if err != nil {
+		return false
+	}
+	f, err := os.Open(full)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var head [64]byte
+	n, _ := io.ReadFull(f, head[:])
+	if n == 0 {
+		return false
+	}
+	sniffExt, ok := site.SniffImageMagicBytes(head[:n])
+	if !ok || sniffExt == "" {
+		return false
+	}
+	return !equivalentImageExts(path.Ext(relPath), sniffExt)
+}
+
+// BilibiliImageSlotNeedsUpgrade reports whether a cached Bilibili image or cover
+// slot is eligible for a lossless upgrade (either its stored Source URL contains
+// a @... resize/recompression suffix or its filename extension disagrees with
+// its magic bytes on disk).
+func BilibiliImageSlotNeedsUpgrade(itemDir, relPath, sourceURL string) bool {
+	return bilibili.HasImageProcessingSuffix(sourceURL) || BilibiliImageFileHasExtMismatch(itemDir, relPath)
+}
+
 // downloadBilibiliImageStaged downloads a Bilibili cover or dynamic image via
 // .part staging, sniffs its real extension from magic bytes / Content-Type,
 // validates non-placeholder status (with public CDN cache fallback on
@@ -420,9 +476,26 @@ func (m *Manager) downloadBilibiliImageStaged(
 	width, height int,
 	isGIFSlot bool,
 ) (*library.MediaFile, error) {
+	return m.downloadBilibiliImageStagedWithUpgrade(ctx, t, itemDir, previous, exists, role, relName, rawURL, width, height, isGIFSlot, nil)
+}
+
+func (m *Manager) downloadBilibiliImageStagedWithUpgrade(
+	ctx context.Context,
+	t *Task,
+	itemDir string,
+	previous library.ItemMetadata,
+	exists bool,
+	role string,
+	relName string,
+	rawURL string,
+	width, height int,
+	isGIFSlot bool,
+	upgradeTarget *bilibiliImageUpgradeTarget,
+) (*library.MediaFile, error) {
+	rawURL = bilibili.NormalizeImageURL(rawURL)
 	inSwapStage := isSwapStageDir(itemDir)
 	relStem := trimKnownImageExt(relName)
-	if !inSwapStage {
+	if !inSwapStage && upgradeTarget == nil {
 		if kept, ok := m.findExistingValidImageSlot(t, itemDir, previous, exists, role, relStem, rawURL, width, height, isGIFSlot); ok {
 			m.setFileProgress(t, role, kept.Path, "completed", kept.Bytes, kept.Bytes, 0)
 			return kept, nil
@@ -490,6 +563,32 @@ func (m *Manager) downloadBilibiliImageStaged(
 		return nil, err
 	}
 
+	outW, outH := width, height
+	if upgradeTarget != nil {
+		vExt, vSz, vSHA, nw, nh, ok := VerifyUpgradedImageNotDowngraded(
+			upgradeTarget.localFull,
+			upgradeTarget.localW,
+			upgradeTarget.localH,
+			tempFull,
+			rawURL,
+			width,
+			height,
+			isGIFSlot,
+		)
+		if !ok {
+			_ = os.Remove(tempFull)
+			m.removeTempTaskProgress(t, tempRel)
+			return nil, errImageUpgradeRejected
+		}
+		if vExt != "" {
+			sniffedExt = vExt
+		}
+		n, sha = vSz, vSHA
+		if nw > 0 && nh > 0 {
+			outW, outH = nw, nh
+		}
+	}
+
 	if sniffedExt == "" {
 		sniffedExt = guessImageExt(rawURL)
 	}
@@ -531,8 +630,8 @@ func (m *Manager) downloadBilibiliImageStaged(
 		Bytes:  n,
 		SHA256: sha,
 		Source: rawURL,
-		Width:  width,
-		Height: height,
+		Width:  outW,
+		Height: outH,
 		GIF:    isGIFSlot || sniffedExt == ".gif",
 	}, nil
 }

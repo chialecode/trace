@@ -11,22 +11,60 @@ import (
 )
 
 func (m *Manager) saveVideoCover(ctx context.Context, task *Task, meta *library.ItemMetadata, coverURL string, cfg settings.DownloadSettings) error {
+	coverURL = bilibili.NormalizeImageURL(coverURL)
 	if !cfg.SaveCover || coverURL == "" {
 		clearMissing(meta, "cover")
 		return nil
 	}
 	guessedExt := guessImageExt(coverURL)
 	rel := "cover" + guessedExt
-	for _, file := range meta.Media {
-		if file.Role != "cover" {
+	var existingCover *library.MediaFile
+	for i := range meta.Media {
+		if meta.Media[i].Role != "cover" {
 			continue
 		}
-		rel = file.Path
+		cp := meta.Media[i]
+		existingCover = &cp
+		rel = cp.Path
 		break
 	}
 	isGIFSlot := strings.EqualFold(guessedExt, ".gif")
-	saved, err := m.downloadBilibiliImageStaged(ctx, task, meta.ItemDir, *meta, true, "cover", rel, coverURL, 0, 0, isGIFSlot)
+	var upgradeTarget *bilibiliImageUpgradeTarget
+	if existingCover != nil && mediaIsValid(*meta, existingCover.Path) {
+		if oldFull, rErr := library.ResolveItemPath(meta.ItemDir, existingCover.Path); rErr == nil {
+			shouldUpgrade := ShouldUpgradeLocalImageSlot(
+				oldFull,
+				existingCover.Path,
+				existingCover.Source,
+				existingCover.Width,
+				existingCover.Height,
+				[]string{coverURL},
+				0,
+				0,
+				ImageSlotUpgradeOptions{
+					LocalCacheStandardVersion:  meta.CacheStandardVersion,
+					TargetCacheStandardVersion: library.BilibiliVideoStandardVersion,
+					UpgradeCandidate: func(localPath, localSource string) bool {
+						return BilibiliImageSlotNeedsUpgrade(meta.ItemDir, localPath, localSource)
+					},
+				},
+			)
+			if shouldUpgrade {
+				upgradeTarget = &bilibiliImageUpgradeTarget{
+					localFull: oldFull,
+					localW:    existingCover.Width,
+					localH:    existingCover.Height,
+				}
+			}
+		}
+	}
+	saved, err := m.downloadBilibiliImageStagedWithUpgrade(ctx, task, meta.ItemDir, *meta, true, "cover", rel, coverURL, 0, 0, isGIFSlot, upgradeTarget)
 	if err != nil {
+		if upgradeTarget != nil && !isStopError(err) && !isStorageError(err) && ctx.Err() == nil {
+			// Retain verified existing cover on upgrade failure or downgrade rejection.
+			clearMissing(meta, "cover")
+			return nil
+		}
 		addMissing(meta, "cover", "封面保存失败 ("+bilibili.KindOf(err)+")")
 		if isStopError(err) || isStorageError(err) || ctx.Err() != nil {
 			return err

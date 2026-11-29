@@ -696,26 +696,7 @@ func (b *Backend) bilibiliPlaySelectionOpts() bilibili.PlaySelectionOptions {
 }
 
 func parseBilibiliQualityCap(videoQuality string) int {
-	switch strings.ToLower(strings.TrimSpace(videoQuality)) {
-	case "127", "8k":
-		return 127
-	case "120", "2160", "2160p", "4k":
-		return 120
-	case "116", "1080p60":
-		return 116
-	case "112", "1080p+":
-		return 112
-	case "80", "1080", "1080p":
-		return 80
-	case "64", "720", "720p":
-		return 64
-	case "32", "480", "480p":
-		return 32
-	case "16", "360", "360p":
-		return 16
-	default:
-		return 127
-	}
+	return bilibili.TargetQnForSetting(videoQuality)
 }
 
 // --- 4-Site Quota-Safe fullCache & cache-queue Re-Inspection ---
@@ -2365,7 +2346,18 @@ func (b *Backend) inspectBilibiliCachedDynamicDeferred(d bilibili.DynamicItem, m
 				return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站动态关联视频变更为 %d 个", len(remoteBVIDs)))
 			}
 		}
-		if substantiveTextChanged(meta.Title, d.Title) || substantiveTextChanged(meta.Text, d.Text) {
+		titleChanged := strings.TrimSpace(d.Title) != "" && substantiveTextChanged(meta.Title, d.Title)
+		if titleChanged && meta.CacheStandardVersion < library.BilibiliDynamicStandardVersion &&
+			!substantiveTextChanged(meta.Text, d.Text) &&
+			(strings.TrimSpace(meta.Title) == "" ||
+				!substantiveTextChanged(meta.Title, meta.Text) ||
+				download.LooksLikeTruncatedTextPrefix(meta.Title, meta.Text)) {
+			// Legacy < v4 dynamics stored a fallback copy of desc.text in meta.Title when
+			// major cards (e.g. MAJOR_TYPE_UGC_SEASON/COMMON/MUSIC/PGC/LIVE) were not parsed.
+			// Newly extracting d.Title while d.Text is unchanged is safe enrichment, not an edit.
+			titleChanged = false
+		}
+		if titleChanged || substantiveTextChanged(meta.Text, d.Text) {
 			return makeConflict(ConflictReasonText, "源站动态标题或正文已修改")
 		}
 		if b.conflicts != nil && b.conflicts.hasPendingTextConflictForItem(meta.ItemKey) {
@@ -2415,6 +2407,15 @@ func (b *Backend) inspectBilibiliCachedDynamicDeferred(d bilibili.DynamicItem, m
 				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 			}
 		}
+
+		// (b) Upgrade legacy @-suffixed or extension-mismatched dynamic images (< v4).
+		if meta.CacheStandardVersion < library.BilibiliDynamicStandardVersion {
+			for _, li := range localImgs {
+				if download.BilibiliImageSlotNeedsUpgrade(meta.ItemDir, li.Path, li.Source) {
+					return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+				}
+			}
+		}
 	}
 
 	if library.NeedsCompletion(meta) {
@@ -2458,7 +2459,9 @@ func (b *Backend) inspectBilibiliCachedDynamicDeferred(d bilibili.DynamicItem, m
 			}
 			if vidMeta.CacheStandardVersion < library.BilibiliVideoStandardVersion {
 				lastChecked := latestCheckedTime(vidMeta.RecheckedAt, vidMeta.UpgradeCheckedAt)
-				if lastChecked.IsZero() || now.Sub(lastChecked) >= bilibiliRecheckCooldown {
+				inCooldown := vidMeta.RecheckedStandardVersion >= library.BilibiliVideoStandardVersion &&
+					!lastChecked.IsZero() && now.Sub(lastChecked) < bilibiliRecheckCooldown
+				if !inCooldown {
 					vmCopy := vidMeta
 					probeVidMeta = &vmCopy
 					probeVidRef = v
@@ -2553,15 +2556,12 @@ func (b *Backend) inspectBilibiliCachedDynamicDeferred(d bilibili.DynamicItem, m
 }
 
 func cleanBiliDynamicImgAssetToken(rawURL string) string {
-	trimmed := strings.TrimSpace(rawURL)
-	if trimmed == "" {
+	cleanPath := urlCleanPath(rawURL)
+	if cleanPath == "" {
 		return ""
 	}
-	if u, err := url.Parse(trimmed); err == nil && u.Path != "" {
-		base := path.Base(u.Path)
-		return library.SanitizeMediaToken(strings.TrimSuffix(base, path.Ext(base)))
-	}
-	return ""
+	base := path.Base(cleanPath)
+	return library.SanitizeMediaToken(strings.TrimSuffix(base, path.Ext(base)))
 }
 
 func parseDynamicImageSlotIndex(relPath string) int {
@@ -2591,17 +2591,34 @@ func effectiveBiliDynamicMedia(d bilibili.DynamicItem) ([]bilibili.DynamicMedia,
 		imgs = append(imgs, orig.Images...)
 		vids = append(vids, orig.Videos...)
 	}
-	seenImg := make(map[string]bool, len(imgs))
+	seenImg := make(map[string]int, len(imgs))
 	dedupImgs := make([]bilibili.DynamicMedia, 0, len(imgs))
 	for _, img := range imgs {
+		img.URL = bilibili.NormalizeImageURL(img.URL)
 		key := urlCleanPath(img.URL)
 		if key == "" {
 			key = strings.TrimSpace(img.URL)
 		}
-		if key != "" && !seenImg[key] {
-			seenImg[key] = true
-			dedupImgs = append(dedupImgs, img)
+		if key == "" {
+			continue
 		}
+		if prevIdx, exists := seenImg[key]; exists {
+			if dedupImgs[prevIdx].LiveURL == "" && img.LiveURL != "" {
+				dedupImgs[prevIdx].LiveURL = img.LiveURL
+			}
+			if dedupImgs[prevIdx].Width == 0 && img.Width > 0 {
+				dedupImgs[prevIdx].Width = img.Width
+			}
+			if dedupImgs[prevIdx].Height == 0 && img.Height > 0 {
+				dedupImgs[prevIdx].Height = img.Height
+			}
+			if dedupImgs[prevIdx].SizeKB == 0 && img.SizeKB > 0 {
+				dedupImgs[prevIdx].SizeKB = img.SizeKB
+			}
+			continue
+		}
+		seenImg[key] = len(dedupImgs)
+		dedupImgs = append(dedupImgs, img)
 	}
 	seenVid := make(map[string]bool, len(vids))
 	dedupVids := make([]bilibili.DynamicVideoRef, 0, len(vids))
@@ -2988,7 +3005,7 @@ func bilibiliPartStreamAtCeiling(part library.VideoPartRecord, dlCfg settings.Do
 	if dlCfg.PreferLosslessAudio && part.Available.HasFlac && part.Audio.Quality != 30251 {
 		return false
 	}
-	if dlCfg.PreferDolbyAudio && !dlCfg.PreferLosslessAudio && part.Available.HasDolby && part.Audio.Quality != 30250 {
+	if dlCfg.PreferDolbyAudio && !(dlCfg.PreferLosslessAudio && part.Available.HasFlac) && part.Available.HasDolby && part.Audio.Quality != 30250 {
 		return false
 	}
 	if part.Available.BestAudio > 0 {
@@ -3028,11 +3045,26 @@ func bilibiliVideoStreamsAtCeiling(meta library.ItemMetadata, dlCfg settings.Dow
 	return true
 }
 
+func bilibiliVideoCoverNeedsUpgrade(meta library.ItemMetadata) bool {
+	if meta.CacheStandardVersion >= library.BilibiliVideoStandardVersion {
+		return false
+	}
+	for _, mf := range meta.Media {
+		if mf.Role != "cover" {
+			continue
+		}
+		if download.BilibiliImageSlotNeedsUpgrade(meta.ItemDir, mf.Path, mf.Source) {
+			return true
+		}
+	}
+	return false
+}
+
 func bilibiliVideoExtrasSatisfied(meta library.ItemMetadata, dlCfg settings.DownloadSettings) bool {
 	if len(meta.Parts) == 0 {
 		return false
 	}
-	if dlCfg.SaveCover && !hasMediaRole(meta.Media, "cover") {
+	if dlCfg.SaveCover && (!hasMediaRole(meta.Media, "cover") || bilibiliVideoCoverNeedsUpgrade(meta)) {
 		return false
 	}
 	if dlCfg.MultiPart != "first" && meta.RemotePartCount > 0 && len(meta.Parts) < meta.RemotePartCount {
@@ -3116,6 +3148,9 @@ func (b *Backend) probeBilibiliCachedVideo(
 		}
 		fresh.RecheckedAt = nowStr
 		fresh.UpgradeCheckedAt = nowStr
+		if fresh.RecheckedStandardVersion < library.BilibiliVideoStandardVersion {
+			fresh.RecheckedStandardVersion = library.BilibiliVideoStandardVersion
+		}
 		_, _ = b.lib.SaveItemMetadataOnly(fresh.ItemDir, fresh)
 	}
 
@@ -3274,12 +3309,15 @@ func (b *Backend) probeBilibiliCachedVideo(
 	}
 
 	// Evaluate missing extras across ALL cached parts (P1..PN, DEC-096).
-	needChapters := freshMeta.CacheStandardVersion < library.BilibiliVideoStandardVersion
+	needChapters := false
 	needDanmaku := false
 	needSubtitles := false
 	for _, lp := range freshMeta.Parts {
 		if lp.CID <= 0 {
 			continue
+		}
+		if !lp.ChaptersChecked && len(lp.Chapters) == 0 && freshMeta.CacheStandardVersion < library.BilibiliVideoStandardVersion {
+			needChapters = true
 		}
 		if dlCfg.SaveDanmaku && (strings.TrimSpace(lp.Danmaku) == "" || lp.DanmakuState != "saved") {
 			needDanmaku = true
@@ -3288,8 +3326,8 @@ func (b *Backend) probeBilibiliCachedVideo(
 			needSubtitles = true
 		}
 	}
-	needCover := dlCfg.SaveCover && strings.TrimSpace(vd.Cover) != "" && !hasMediaRole(freshMeta.Media, "cover")
-	needExtras := needChapters || needDanmaku || needSubtitles
+	needCover := dlCfg.SaveCover && strings.TrimSpace(vd.Cover) != "" && (!hasMediaRole(freshMeta.Media, "cover") || bilibiliVideoCoverNeedsUpgrade(freshMeta))
+	needExtras := needChapters || needDanmaku || needSubtitles || needCover
 
 	// DEC-096 Request-saving optimization: when all cached parts' video/audio
 	// streams are already at ceiling, skip PlayURL completely (0 PlayURL calls)
@@ -3315,32 +3353,14 @@ func (b *Backend) probeBilibiliCachedVideo(
 				title:   trimQueueSummaryTitle(firstNonEmpty(vd.Title, freshMeta.Title, bvid)),
 			}, nil
 		}
-		if needCover {
-			detailCopy := vd
-			tasks, enqErr := b.EnqueueVideoCache(probeCtx, download.VideoEnqueueRequest{
-				BVID:   bvid,
-				Detail: &detailCopy,
-				Pages:  []int{freshMeta.Parts[0].Page},
-				Source: "queue",
-				ForMid: forMid,
-			})
-			if enqErr != nil {
-				return queueEnqueued{}, enqErr
-			}
-			var ids []string
-			for _, t := range tasks {
-				ids = append(ids, t.TaskID)
-			}
-			return queueEnqueued{
-				taskIDs: ids,
-				itemKey: itemKey,
-				title:   trimQueueSummaryTitle(firstNonEmpty(vd.Title, freshMeta.Title, bvid)),
-			}, nil
-		}
 		freshMeta.UpgradeCheckedAt = nowStr
 		freshMeta.RecheckedAt = nowStr
+		freshMeta.RecheckedStandardVersion = library.BilibiliVideoStandardVersion
 		freshMeta.UpgradeAvailable = false
 		freshMeta.UpgradeHint = ""
+		if freshMeta.Status == "complete" && len(freshMeta.Missing) == 0 && freshMeta.CacheStandardVersion < library.BilibiliVideoStandardVersion {
+			freshMeta.CacheStandardVersion = library.BilibiliVideoStandardVersion
+		}
 		if freshMeta.ItemDir != "" {
 			_, _ = b.lib.SaveItemMetadataOnly(freshMeta.ItemDir, freshMeta)
 		}
@@ -3454,34 +3474,12 @@ func (b *Backend) probeBilibiliCachedVideo(
 		}, nil
 	}
 
-	if needCover {
-		detailCopy := vd
-		tasks, enqErr := b.EnqueueVideoCache(probeCtx, download.VideoEnqueueRequest{
-			BVID:   bvid,
-			Detail: &detailCopy,
-			Pages:  []int{freshMeta.Parts[0].Page},
-			Source: "queue",
-			ForMid: forMid,
-		})
-		if enqErr != nil {
-			return queueEnqueued{}, enqErr
-		}
-		var ids []string
-		for _, t := range tasks {
-			ids = append(ids, t.TaskID)
-		}
-		return queueEnqueued{
-			taskIDs: ids,
-			itemKey: itemKey,
-			title:   trimQueueSummaryTitle(firstNonEmpty(vd.Title, freshMeta.Title, bvid)),
-		}, nil
-	}
-
-	// (a) No-op (already at v3 and streams probed): stamp RecheckedAt so subsequent sweeps skip with 0 calls!
+	// (a) No-op (already at current standard and streams probed): stamp RecheckedAt so subsequent sweeps skip with 0 calls!
 	freshMeta.Title = firstNonEmpty(vd.Title, freshMeta.Title)
 	freshMeta.Desc = firstNonEmpty(vd.Desc, freshMeta.Desc)
 	freshMeta.UpgradeCheckedAt = nowStr
 	freshMeta.RecheckedAt = nowStr
+	freshMeta.RecheckedStandardVersion = library.BilibiliVideoStandardVersion
 	freshMeta.UpgradeAvailable = false
 	freshMeta.UpgradeHint = ""
 	if freshMeta.CacheStandardVersion < library.BilibiliVideoStandardVersion {

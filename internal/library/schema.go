@@ -23,14 +23,16 @@ const CurrentCacheStandardVersion = 2
 // Per-site cache standard baseline versions recorded on item.json manifests
 // without bumping item.json (v1), library.db (v2), or cache-queue.json (v3) (DEC-096).
 const (
-	// BilibiliVideoStandardVersion = 3 covers chapter markers (view_points) even
-	// when subtitle saving is disabled, full P1..PN extras/AI-subtitle tracking,
-	// and RemotePartCount multi-part awareness.
-	BilibiliVideoStandardVersion = 3
-	// BilibiliDynamicStandardVersion = 3 covers forward orig.json snapshots,
-	// path-aligned live motion photos, linked video checks, AssetIDs, and legacy
-	// inline link cleanup.
-	BilibiliDynamicStandardVersion = 3
+	// BilibiliVideoStandardVersion = 4 builds on v3 (chapters/view_points,
+	// full P1..PN extras/AI-subtitle tracking, RemotePartCount) and adds
+	// @-stripped/magic-sniffed cover upgrades, unified video quality caps,
+	// and defragmented verified Hi-Res/Dolby audio sidecar .m4a files.
+	BilibiliVideoStandardVersion = 4
+	// BilibiliDynamicStandardVersion = 4 builds on v3 (forward orig.json,
+	// path-aligned live motion photos, linked video checks, AssetIDs, legacy
+	// inline link cleanup) and adds @-stripped/magic-sniffed dynamic image
+	// upgrades, rich_text_nodes[].pics, MAJOR_TYPE_UGC_SEASON, and card covers.
+	BilibiliDynamicStandardVersion = 4
 	// DouyinCacheStandardVersion = 3 covers OriginalState anti-loop tracking,
 	// same-resolution higher-bitrate & mixed-note video upgrades, cover backfill,
 	// and AssetIDs/MediaID completion.
@@ -157,6 +159,11 @@ type ItemMetadata struct {
 	// RecheckedAt is the RFC3339 timestamp of the last full-cache / deep
 	// update inspection for this item.
 	RecheckedAt string `json:"recheckedAt,omitempty"`
+	// RecheckedStandardVersion records the SiteCacheStandardVersion active when
+	// RecheckedAt was stamped on a deleted/forbidden/downgraded probe so Gate C
+	// cooldown applies to already-probed items at the current standard without
+	// hiding older-standard items from a new standard's backfill (item.json stays v1).
+	RecheckedStandardVersion int `json:"recheckedStandardVersion,omitempty"`
 	// EditTs and EditCount record sanitized source edit metadata for detecting
 	// substantive post/work revisions across full-cache sweeps.
 	EditTs    int64 `json:"editTs,omitempty"`
