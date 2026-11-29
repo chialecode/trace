@@ -413,6 +413,31 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			NarrowRequiredLabels: []string{"订阅页全部订阅", "订阅页全部账号", "订阅页检查计划"},
 		},
 		{
+			Name: "subscriptions-all-accounts-menu",
+			Setup: func() {
+				seedRecentAndLive()
+				app.SubscribePicker.Open = false
+				app.Navigate(ui.RouteSubscriptions)
+				app.SubDetailOpen = false
+				app.SubAccountsOpen = true
+				app.SubChecksOpen = false
+				app.SubAccountsSite = "all"
+				app.SubAccountMenuKey = "allacct:bilibili:20001"
+			},
+			RequiredLabels: []string{
+				"订阅账号列表",
+				"全部账号更多：bilibili:20001",
+			},
+			RequiredTexts: []string{
+				"更改关联订阅",
+				"打开订阅",
+				"打开账号主页",
+				"在浏览器中打开",
+			},
+			PanelRequiredLabels:  []string{"订阅侧栏：全部账号", "订阅侧栏：检查计划"},
+			NarrowRequiredLabels: []string{"订阅页全部订阅", "订阅页全部账号", "订阅页检查计划"},
+		},
+		{
 			Name: "subscriptions-checks",
 			Setup: func() {
 				seedRecentAndLive()
@@ -635,6 +660,29 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"停止录制 weibo:" + weiboUID,
 				"开始录制 x:" + xUID,
 				"停止录制 x:" + xUID,
+			},
+		},
+		{
+			Name: "subscription-accounts-menu",
+			Setup: func() {
+				seedRecentAndLive()
+				app.SubCustomTagsSubID = ""
+				if primarySub.ID != "" {
+					app.OpenSubscriptionDetail(primarySub)
+					app.SubDetailTab = "accounts"
+					app.SubAccountMenuKey = "acct:x:" + xUID
+				}
+			},
+			RequiredLabels: []string{
+				"订阅标签：账号",
+				"订阅账号更多：x:" + xUID,
+			},
+			RequiredTexts: []string{
+				"打开账号主页",
+				"在浏览器中打开",
+				"用作头像",
+				"更改关联订阅",
+				"解除关联",
 			},
 		},
 		{

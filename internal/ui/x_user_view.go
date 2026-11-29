@@ -55,7 +55,7 @@ func xUserTabBrowserURL(u *service.XUserDTO, tab string) string {
 	if u == nil {
 		return "https://x.com/"
 	}
-	handle := strings.TrimPrefix(strings.TrimSpace(u.ScreenName), "@")
+	handle := sanitizeXHandleUI(u.ScreenName)
 	normTab := normalizeXUserTabUI(tab)
 	if handle != "" {
 		switch normTab {
@@ -71,8 +71,13 @@ func xUserTabBrowserURL(u *service.XUserDTO, tab string) string {
 			return "https://x.com/" + handle
 		}
 	}
-	base := firstNonEmptyStrUI(u.CanonicalURL, "https://x.com/i/user/"+u.RestID)
-	return base
+	if safe, ok := ValidateSafeJumpURL(u.CanonicalURL); ok && strings.HasPrefix(safe, "https://") {
+		return safe
+	}
+	if fallback := xAccountBrowserURL("", u.RestID); fallback != "" {
+		return fallback
+	}
+	return "https://x.com/"
 }
 
 func (a *App) xPostKeys(posts []service.XPostDTO) []string {
