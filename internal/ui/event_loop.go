@@ -113,6 +113,11 @@ func (a *App) clearPendingEventLoopState() {
 // event is appended to the tail so arrival order across interleaved keys is preserved.
 func (a *App) enqueueBackendEvent(ev service.Event, updateFn func(func())) {
 	if updateFn == nil {
+		a.mu.Lock()
+		updateFn = a.dispatch
+		a.mu.Unlock()
+	}
+	if updateFn == nil {
 		a.handleBackendEvent(ev)
 		return
 	}
@@ -185,7 +190,7 @@ func (a *App) isLibraryStatisticsVisible() bool {
 }
 
 func (a *App) isBackfillSummaryVisible() bool {
-	if _, hasActive := a.activeWeiboBackfillQueue(); hasActive {
+	if _, hasActive := a.activeBackfillQueue(); hasActive {
 		return false
 	}
 	if a.CurrentRoute == RouteSettings && a.SettingsCategory == "storage" {

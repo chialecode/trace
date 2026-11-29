@@ -351,6 +351,10 @@ func TestTasksAllSegmentsActionsReadOnlyAndErrors(t *testing.T) {
 			ID: "q-done", Site: "weibo", User: "wb-7", UserName: "科技评测微博", List: "posts", ListLabel: "微博",
 			Status: "completed", CachedCount: 25, SkippedCount: 5,
 		},
+		{
+			ID: "q-bf-bili", Site: "bilibili", Kind: "site_backfill", User: "all", UserName: "历史缓存补全", List: "site_backfill", ListLabel: "历史缓存补全",
+			Status: "running", CachedCount: 2, SkippedCount: 0,
+		},
 	}
 
 	recordings := []companionapi.LiveRecordingDTO{
@@ -513,10 +517,13 @@ func TestTasksAllSegmentsActionsReadOnlyAndErrors(t *testing.T) {
 	}
 
 	// 2. 进行中 segment: downloads + queues + per-state actions + clear finished.
-	for _, want := range []string{"进行中", "直播", "待处理", "记录", "正在下载的4K视频", "触发微博风控", "科技评测B站 · 投稿", "第 13 期测试视频", "清除已结束（1）"} {
+	for _, want := range []string{"进行中", "直播", "待处理", "记录", "正在下载的4K视频", "触发微博风控", "科技评测B站 · 投稿", "历史缓存补全 · B 站", "第 13 期测试视频", "清除已结束（1）"} {
 		if !tt.HasText(want) {
 			t.Fatalf("进行中 missing %q; got %v", want, tt.Texts())
 		}
+	}
+	if tt.HasText("历史缓存补全 · 历史缓存补全") {
+		t.Fatal("mobile site_backfill card must not duplicate 历史缓存补全 · 历史缓存补全")
 	}
 	assertNoHorizontalOverflow(t, tt, 412)
 	assertNoForbiddenEntries(t, tt)
@@ -947,17 +954,22 @@ func TestDownloadDetailRemoveConfirmAndBackClearsStalePolling(t *testing.T) {
 	if err := tt.Click("详情确认移除任务：dl-fail-detail"); err != nil {
 		t.Fatal(err)
 	}
-	deadline = time.Now().Add(2 * time.Second)
+	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		host.drainUpdates()
 		tt.Frame()
-		if removeHits.Load() == 1 {
+		if removeHits.Load() == 1 && pg.busyActionKey == "" && host.router.Path() == "/" {
+			host.drainUpdates()
+			tt.Frame()
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	if removeHits.Load() != 1 {
 		t.Fatalf("expected 1 remove call after confirmation, got %d", removeHits.Load())
+	}
+	if pg.busyActionKey != "" || host.router.Path() != "/" {
+		t.Fatalf("expected detail remove callback to complete and navigate back, busy=%q path=%q", pg.busyActionKey, host.router.Path())
 	}
 	pg.OnDisconnected()
 }
@@ -1095,7 +1107,7 @@ func TestTasksV2ConflictsResolutionPasteLinkAndLivePreview(t *testing.T) {
 	tt := ui.NewTester(viewFn, 412, 915)
 	pumpUntil := func(cond func() bool) {
 		t.Helper()
-		deadline := time.Now().Add(2 * time.Second)
+		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
 			host.drainUpdates()
 			tt.Frame()
@@ -1214,9 +1226,17 @@ func TestTasksV2ConflictsResolutionPasteLinkAndLivePreview(t *testing.T) {
 	}
 	pumpUntil(func() bool {
 		mu.Lock()
-		defer mu.Unlock()
-		return len(parseInputs) == 1
+		sent := len(parseInputs) == 1
+		mu.Unlock()
+		return sent && !tt.HasText("正在由电脑端解析并加入缓存…") &&
+			tt.HasText("已加入电脑缓存队列") && tt.HasText("手机粘贴缓存测试视频")
 	})
+	mu.Lock()
+	gotParseInputs := append([]string(nil), parseInputs...)
+	mu.Unlock()
+	if len(gotParseInputs) != 1 || gotParseInputs[0] != "https://www.bilibili.com/video/BV1PASTE" {
+		t.Fatalf("expected 1 parse-and-cache request for BV1PASTE, got %v", gotParseInputs)
+	}
 	if !tt.HasText("已加入电脑缓存队列") || !tt.HasText("手机粘贴缓存测试视频") {
 		t.Fatalf("expected parse-and-cache queued feedback, texts=%v", tt.Texts())
 	}

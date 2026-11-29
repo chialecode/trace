@@ -162,6 +162,7 @@ type ParseService interface {
 	DouyinUserWorks(ctx context.Context, secUID, cursor string) (*DouyinUserWorksPage, error)
 	DouyinLive(ctx context.Context, webRID string) (*DouyinLiveView, error)
 	WeiboPost(ctx context.Context, mid string) (*WeiboPostView, error)
+	WeiboPostEditHistory(ctx context.Context, mid string) ([]WeiboEditRevisionDTO, error)
 	WeiboVideo(ctx context.Context, oid string) (*WeiboVideoView, error)
 	WeiboUser(ctx context.Context, uid string) (*WeiboUserView, error)
 	WeiboUserPosts(ctx context.Context, uid, cursor string) (*WeiboUserPostsPage, error)
@@ -191,13 +192,17 @@ type HistoryService interface {
 }
 
 // BackfillSummaryDTO summarizes offline-detectable historical cache items that can
-// be upgraded to the latest cache standard with zero network requests (DEC-079).
+// be upgraded to the latest cache standard with zero network requests (DEC-079, DEC-096).
 type BackfillSummaryDTO struct {
 	WeiboMissingNoWM         int `json:"weiboMissingNoWm"`
 	WeiboLegacyLinks         int `json:"weiboLegacyLinks"`
 	WeiboFastCDNCandidates   int `json:"weiboFastCdnCandidates"`
 	WeiboSubscribedCount     int `json:"weiboSubscribedCount"`
 	WeiboFallbackDetailCount int `json:"weiboFallbackDetailCount"`
+	WeiboMissingEditHistory  int `json:"weiboMissingEditHistory,omitempty"`
+	BilibiliItems            int `json:"bilibiliItems,omitempty"`
+	DouyinItems              int `json:"douyinItems,omitempty"`
+	XItems                   int `json:"xItems,omitempty"`
 	TotalItems               int `json:"totalItems"`
 }
 
@@ -214,6 +219,7 @@ type CacheService interface {
 	CacheXPostsPage(ctx context.Context, req XBatchCachePageRequest) (XBatchCachePageResult, error)
 	ForceRecacheItem(ctx context.Context, itemKey string) (download.Task, error)
 	BackfillSummary() (BackfillSummaryDTO, error)
+	StartBackfill(ctx context.Context) ([]CacheQueueTask, error)
 	StartWeiboBackfill(ctx context.Context) (CacheQueueTask, error)
 	ListCacheQueue() []CacheQueueTask
 	FindCacheQueueTask(siteID, user, list string) (CacheQueueTask, bool)
