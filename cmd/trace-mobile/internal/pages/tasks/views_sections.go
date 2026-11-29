@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/chialecode/trace/cmd/trace-mobile/internal/pagekit"
@@ -249,10 +250,43 @@ func (p *Page) renderPendingSegment(c *ui.Context, h pagekit.Host) {
 				})
 			}
 
-			// 2. Failed / incomplete download tasks (retry / remove).
+			// 2. Failed / incomplete download tasks (manual handling: keep-local / accept-partial / exclude / retry / remove).
 			if len(failedDownloads) > 0 {
+				degradedCount := 0
+				for _, t := range failedDownloads {
+					if isDegradedDownloadTask(t) {
+						degradedCount++
+					}
+				}
 				ui.Column(c).FillWidth().Gap(8).ClipX().Children(func() {
-					ui.Text(c, fmt.Sprintf("失败 / 未完成的下载任务（%d）", len(failedDownloads))).FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain)
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().ClipX().Children(func() {
+						ui.Text(c, fmt.Sprintf("失败 / 未完成的下载任务（%d）", len(failedDownloads))).
+							FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine()
+						if degradedCount > 0 {
+							batchBusy := p.busyActionKey == "dl:keep-local-degraded"
+							anyBusy := p.busyActionKey != ""
+							lbl := fmt.Sprintf("全部保留本地（%d）", degradedCount)
+							if batchBusy {
+								lbl = "处理中…"
+							}
+							btn := ui.Button(c, "").
+								Label("全部保留本地降级任务").
+								Radius(999).
+								Padding(6, 12).
+								MinHeight(36).
+								Background(theme.ColorBgMain).
+								Border(1, theme.ColorBorderStrong).
+								Disabled(anyBusy).
+								Shrink(0).
+								Center()
+							btn.Children(func() {
+								ui.Text(c, lbl).FontSize(12).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine()
+							})
+							if btn.Clicked() && !anyBusy {
+								p.keepLocalAllDegraded(h)
+							}
+						}
+					})
 					for _, t := range failedDownloads {
 						p.renderPendingDownloadCard(c, h, t)
 					}
@@ -370,6 +404,12 @@ func (p *Page) renderConflictCard(c *ui.Context, h pagekit.Host, cf companionapi
 
 func (p *Page) renderPendingDownloadCard(c *ui.Context, h pagekit.Host, task companionapi.DownloadTaskDTO) {
 	isPaused := isPausedDownloadStatus(task.Status)
+	isDegraded := isDegradedDownloadTask(task)
+	isPartial := isPartialDownloadTask(task)
+	isConflict := isConflictDownloadTask(task)
+	isUncachedFailed := isUncachedExcludableFailedTask(task)
+	anyBusy := p.busyActionKey != ""
+
 	ui.Column(c.Key("pend-dl-"+task.TaskID)).
 		Label("待处理下载任务："+task.TaskID).
 		FillWidth().
@@ -380,41 +420,127 @@ func (p *Page) renderPendingDownloadCard(c *ui.Context, h pagekit.Host, task com
 		Gap(8).
 		ClipX().
 		Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).ClipX().Children(func() {
-				ui.Text(c, firstNonEmpty(task.Title, task.TargetID)).
-					FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine().Grow(1).Shrink(1)
-				renderSiteTag(c, task.Site)
+			headBtn := ui.ButtonBase(c).
+				Label("待处理查看下载详情：" + task.TaskID).
+				FillWidth().
+				ClipX()
+			headBtn.Children(func() {
+				ui.Column(c).FillWidth().Gap(4).ClipX().Children(func() {
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).ClipX().Children(func() {
+						ui.Text(c, firstNonEmpty(task.Title, task.TargetID)).
+							FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine().Grow(1).Shrink(1)
+						if isDegraded {
+							ui.Box(c).Padding(2, 7).Radius(999).Background(theme.ColorBgSecondary).Border(1, theme.ColorBorder).Shrink(0).Children(func() {
+								ui.Text(c, "本地缓存已保留").FontSize(10).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine()
+							})
+						}
+						renderSiteTag(c, task.Site)
+					})
+					metaParts := []string{
+						downloadStatusLabel(task.Status),
+						fmt.Sprintf("%.0f%% (%s / %s)", task.Progress*100, formatBytes(task.BytesDownloaded), formatBytes(task.TotalBytes)),
+					}
+					if task.MissingCount > 0 {
+						metaParts = append(metaParts, fmt.Sprintf("缺失 %d 项", task.MissingCount))
+					}
+					ui.Text(c, strings.Join(metaParts, " · ")).
+						FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
+				})
 			})
-			ui.Text(c, fmt.Sprintf("%s · %.0f%% (%s / %s)",
-				downloadStatusLabel(task.Status), task.Progress*100, formatBytes(task.BytesDownloaded), formatBytes(task.TotalBytes))).
-				FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
+			if headBtn.Clicked() {
+				p.openDownloadDetail(h, task.TaskID)
+				h.PushRoute("/download/" + url.PathEscape(task.TaskID))
+			}
 
 			reason := firstNonEmpty(task.ErrorMessage, pauseReasonLabel(task.PauseReason))
 			if reason != "" {
-				ui.Text(c, "原因："+reason).FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorError).MaxLines(2)
+				reasonCol := theme.ColorError
+				if isDegraded || isPartial || isPaused {
+					reasonCol = theme.ColorWarnText
+				}
+				ui.Text(c, "原因："+reason).FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(reasonCol).MaxLines(2)
+			}
+			if isConflict {
+				ui.Text(c, "请在上方「内容冲突」中选择保留两版、保留本地或替换。").
+					FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted).MaxLines(2)
 			}
 
 			ui.Row(c).FillWidth().Gap(8).Wrap().ClipX().Children(func() {
-				if isPaused {
-					if theme.PrimaryPillButton(c, "继续", "待处理继续任务："+task.TaskID).Clicked() {
+				switch {
+				case isPaused:
+					if theme.PrimaryPillButton(c, "继续", "待处理继续任务："+task.TaskID).Disabled(anyBusy).Clicked() && !anyBusy {
 						p.removeConfirmID = ""
-						p.runDownloadAction(h, task, "resume")
+						p.acceptPartialConfirmID = ""
+						p.runDownloadAction(h, task, companionapi.TaskActionResume)
 					}
-					if theme.DangerOutlinePillButton(c, "取消", "待处理取消任务："+task.TaskID).Clicked() {
+					if theme.DangerOutlinePillButton(c, "取消", "待处理取消任务："+task.TaskID).Disabled(anyBusy).Clicked() && !anyBusy {
 						p.removeConfirmID = ""
-						p.runDownloadAction(h, task, "cancel")
+						p.acceptPartialConfirmID = ""
+						p.runDownloadAction(h, task, companionapi.TaskActionCancel)
 					}
-				} else {
-					if theme.PrimaryPillButton(c, "重试", "待处理重试任务："+task.TaskID).Clicked() {
+				case isDegraded:
+					if theme.PrimaryPillButton(c, "保留本地", "待处理保留本地："+task.TaskID).Disabled(anyBusy).Clicked() && !anyBusy {
 						p.removeConfirmID = ""
-						p.runDownloadAction(h, task, "retry")
+						p.acceptPartialConfirmID = ""
+						p.runDownloadAction(h, task, companionapi.TaskActionKeepLocal)
 					}
-					if theme.DangerOutlinePillButton(c, "移除", "待处理移除任务："+task.TaskID).Clicked() {
+					if theme.SecondaryPillButton(c, "重试", "待处理重试任务："+task.TaskID).Disabled(anyBusy).Clicked() && !anyBusy {
+						p.removeConfirmID = ""
+						p.acceptPartialConfirmID = ""
+						p.runDownloadAction(h, task, companionapi.TaskActionRetry)
+					}
+					if theme.DangerOutlinePillButton(c, "移除", "待处理移除任务："+task.TaskID).Disabled(anyBusy).Clicked() && !anyBusy {
+						p.acceptPartialConfirmID = ""
+						p.removeConfirmID = task.TaskID
+					}
+				case isPartial:
+					if theme.PrimaryPillButton(c, "重试", "待处理重试任务："+task.TaskID).Disabled(anyBusy).Clicked() && !anyBusy {
+						p.removeConfirmID = ""
+						p.acceptPartialConfirmID = ""
+						p.runDownloadAction(h, task, companionapi.TaskActionRetry)
+					}
+					if theme.SecondaryPillButton(c, "保留已下载", "待处理保留已下载："+task.TaskID).Disabled(anyBusy).Clicked() && !anyBusy {
+						p.removeConfirmID = ""
+						p.acceptPartialConfirmID = task.TaskID
+					}
+					if theme.DangerOutlinePillButton(c, "移除", "待处理移除任务："+task.TaskID).Disabled(anyBusy).Clicked() && !anyBusy {
+						p.acceptPartialConfirmID = ""
+						p.removeConfirmID = task.TaskID
+					}
+				case isConflict:
+					if theme.DangerOutlinePillButton(c, "移除", "待处理移除任务："+task.TaskID).Disabled(anyBusy).Clicked() && !anyBusy {
+						p.acceptPartialConfirmID = ""
+						p.removeConfirmID = task.TaskID
+					}
+				default:
+					if theme.PrimaryPillButton(c, "重试", "待处理重试任务："+task.TaskID).Disabled(anyBusy).Clicked() && !anyBusy {
+						p.removeConfirmID = ""
+						p.acceptPartialConfirmID = ""
+						p.runDownloadAction(h, task, companionapi.TaskActionRetry)
+					}
+					if task.HasLocalItem {
+						if theme.SecondaryPillButton(c, "保留本地", "待处理保留本地："+task.TaskID).Disabled(anyBusy).Clicked() && !anyBusy {
+							p.removeConfirmID = ""
+							p.acceptPartialConfirmID = ""
+							p.runDownloadAction(h, task, companionapi.TaskActionKeepLocal)
+						}
+					} else if isUncachedFailed {
+						if theme.SecondaryPillButton(c, "不再自动缓存", "待处理不再自动缓存："+task.TaskID).Disabled(anyBusy).Clicked() && !anyBusy {
+							p.removeConfirmID = ""
+							p.acceptPartialConfirmID = ""
+							p.runDownloadAction(h, task, companionapi.TaskActionExclude)
+						}
+					}
+					if theme.DangerOutlinePillButton(c, "移除", "待处理移除任务："+task.TaskID).Disabled(anyBusy).Clicked() && !anyBusy {
+						p.acceptPartialConfirmID = ""
 						p.removeConfirmID = task.TaskID
 					}
 				}
 			})
 
+			if p.acceptPartialConfirmID == task.TaskID {
+				p.renderAcceptPartialConfirmBanner(c, h, task, "待处理")
+			}
 			if p.removeConfirmID == task.TaskID {
 				p.renderRemoveConfirmBanner(c, h, task, "待处理")
 			}

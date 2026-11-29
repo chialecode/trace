@@ -674,6 +674,8 @@ type App struct {
 	TasksListState            ui.ListState
 	ExpandedTaskID            string
 	TaskRemoveConfirmID       string
+	TaskAcceptConfirmID       string
+	TaskExcludeConfirmID      string
 	TaskActionError           string
 	UpgradeCandidates         []library.ItemMetadata
 	UpgradeDone               int
