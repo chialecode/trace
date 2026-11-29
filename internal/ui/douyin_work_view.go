@@ -494,6 +494,9 @@ func (a *App) renderDouyinWorkRoute(c *ui.Context, viewportHeight float32) {
 							}
 						}
 					})
+				if offline {
+					a.renderOfflineCacheDecisionStrip(c, *cachedItem)
+				}
 			}
 		})
 	})

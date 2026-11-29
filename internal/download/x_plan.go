@@ -437,7 +437,7 @@ func (m *Manager) executeXSingleVideoTask(
 		}()
 		stageSub := cloneStageSubtask(t, stageDir)
 		defer func() {
-			t.Attempts = stageSub.Attempts
+			syncStageSubtaskToOwner(t, &stageSub, result)
 		}()
 		refreshOncePlan := m.makeSinglePlanRefresherForSite(ctx, site.X, t.TargetID, planner)
 
@@ -907,7 +907,7 @@ func (m *Manager) executeXPostTask(
 		stageSub = cloneStageSubtask(t, workDir)
 		workTask = &stageSub
 		defer func() {
-			t.Attempts = stageSub.Attempts
+			syncStageSubtaskToOwner(t, &stageSub, result)
 		}()
 	}
 

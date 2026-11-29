@@ -1994,6 +1994,9 @@ func (a *App) renderXOfflineDetail(c *ui.Context, item library.ItemMetadata) {
 		if item.Origin != nil {
 			a.renderXOfflineOriginBoxDepth(c, itemCopy, item.Origin, origPages, origImages, hasOrigVid, origRelCover, origDur, origVidRel, "X离线原帖卡片", 0)
 		}
+
+		// Quiet offline indicator for accepted partial missing items or pinned local cache.
+		a.renderOfflineCacheDecisionStrip(c, item)
 	}
 
 	threadIDs := make([]string, 0, len(threadParts))

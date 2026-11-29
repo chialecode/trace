@@ -35,7 +35,7 @@ type weiboBackfillBuckets struct {
 }
 
 func weiboNeedsLegacyLinkUpgrade(meta library.ItemMetadata) bool {
-	if !strings.EqualFold(strings.TrimSpace(meta.Site), string(site.Weibo)) || meta.IsArchivedSnapshot() {
+	if !strings.EqualFold(strings.TrimSpace(meta.Site), string(site.Weibo)) || meta.IsArchivedSnapshot() || meta.SkipAutoRecheck {
 		return false
 	}
 	if meta.Status != "complete" && meta.Status != "partial" {
@@ -80,7 +80,7 @@ func (b *Backend) scanWeiboBackfillBuckets(excludeKeys map[string]bool) (weiboBa
 	subUIDs := b.subscribedWeiboUIDSet()
 
 	for _, meta := range items {
-		if meta.IsArchivedSnapshot() || (meta.Status != "complete" && meta.Status != "partial") {
+		if meta.IsArchivedSnapshot() || meta.SkipAutoRecheck || (meta.Status != "complete" && meta.Status != "partial") {
 			continue
 		}
 		if len(excludeKeys) > 0 && excludeKeys[meta.ItemKey] {
@@ -144,7 +144,7 @@ func (b *Backend) scanWeiboBackfillBuckets(excludeKeys map[string]bool) (weiboBa
 // DEC-096). Static-image forwards are excluded when removeWM == false so they
 // never loop infinitely while remaining < v4 until watermark removal is enabled.
 func weiboNeedsHistoricalOtherBackfill(meta library.ItemMetadata, isSubscribed bool, removeWM bool) bool {
-	if meta.CacheStandardVersion >= library.WeiboCacheStandardVersion {
+	if meta.SkipAutoRecheck || meta.CacheStandardVersion >= library.WeiboCacheStandardVersion {
 		return false
 	}
 	isForward := library.WeiboIsForwardItem(meta)
@@ -177,7 +177,7 @@ func weiboNeedsHistoricalOtherBackfill(meta library.ItemMetadata, isSubscribed b
 // videos (FPS/bitrate/HDR/component/mirror contract), GIFs missing GIF:true or saved as
 // non-.gif without video, card covers, low-res/dim-less static images, and inline-pic candidates.
 func weiboNeedsQualityBackfill(meta library.ItemMetadata, removeWM bool) bool {
-	if !strings.EqualFold(strings.TrimSpace(meta.Site), string(site.Weibo)) || meta.IsArchivedSnapshot() {
+	if !strings.EqualFold(strings.TrimSpace(meta.Site), string(site.Weibo)) || meta.IsArchivedSnapshot() || meta.SkipAutoRecheck {
 		return false
 	}
 	if meta.Status != "complete" && meta.Status != "partial" {
@@ -361,7 +361,7 @@ func (b *Backend) scanSiteBackfillCandidates(siteID site.ID, excludeKeys map[str
 	}
 	var out []library.ItemMetadata
 	for _, meta := range items {
-		if meta.IsArchivedSnapshot() || (meta.Status != "complete" && meta.Status != "partial") {
+		if meta.IsArchivedSnapshot() || meta.SkipAutoRecheck || (meta.Status != "complete" && meta.Status != "partial") {
 			continue
 		}
 		if len(excludeKeys) > 0 && excludeKeys[meta.ItemKey] {
@@ -1823,6 +1823,9 @@ func (b *Backend) executeOneSiteBackfillItem(
 	fresh, ok, err := b.lib.GetItem(meta.ItemKey)
 	if err == nil && ok {
 		meta = fresh
+	}
+	if meta.IsArchivedSnapshot() || meta.SkipAutoRecheck {
+		return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true}, nil, nil, nil
 	}
 	switch siteID {
 	case site.Bilibili:

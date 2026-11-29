@@ -917,7 +917,7 @@ func (b *Backend) inspectDouyinCachedWork(detail douyin.WorkDetail, meta library
 }
 
 func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta library.ItemMetadata, queueOrigin, forUID, forName string) cachedInspectDecision {
-	if meta.IsArchivedSnapshot() {
+	if meta.IsArchivedSnapshot() || meta.SkipAutoRecheck {
 		return cachedInspectDecision{action: inspectSkipNoOp}
 	}
 	if detail.Uncacheable || detail.Kind == douyin.WorkKindUnsupported {
@@ -1297,7 +1297,7 @@ func (b *Backend) inspectWeiboCachedPost(post weibo.Post, meta library.ItemMetad
 // publication into dec.postInspect so callers holding cacheQueueManager.mu
 // never perform disk/SQLite writes or publish events under the queue lock.
 func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.ItemMetadata, queueOrigin string) cachedInspectDecision {
-	if meta.IsArchivedSnapshot() {
+	if meta.IsArchivedSnapshot() || meta.SkipAutoRecheck {
 		return cachedInspectDecision{action: inspectSkipNoOp}
 	}
 	if post.Unavailable {
@@ -1857,7 +1857,7 @@ func (b *Backend) inspectXCachedPost(post x.Post, meta library.ItemMetadata, que
 }
 
 func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetadata, queueOrigin string) cachedInspectDecision {
-	if meta.IsArchivedSnapshot() {
+	if meta.IsArchivedSnapshot() || meta.SkipAutoRecheck {
 		return cachedInspectDecision{action: inspectSkipNoOp}
 	}
 	if post.Unavailable || post.IsPreviewDisplay {
@@ -2407,7 +2407,7 @@ func (b *Backend) inspectBilibiliCachedDynamic(d bilibili.DynamicItem, meta libr
 }
 
 func (b *Backend) inspectBilibiliCachedDynamicDeferred(d bilibili.DynamicItem, meta library.ItemMetadata, queueOrigin string) cachedInspectDecision {
-	if meta.IsArchivedSnapshot() {
+	if meta.IsArchivedSnapshot() || meta.SkipAutoRecheck {
 		return cachedInspectDecision{action: inspectSkipNoOp}
 	}
 	if d.Degraded {
@@ -3049,7 +3049,7 @@ func firstPositiveInt(vals ...int) int {
 
 // 5. Bilibili videos 3-Gate Filter (Gate A list diff, Gate B standard/ceiling skip, Gate C 7d cooldown + paced probe).
 func (b *Backend) inspectBilibiliCachedVideo(v bilibili.UserVideoItem, meta library.ItemMetadata, queueOrigin string, forMid int64) cachedInspectDecision {
-	if meta.IsArchivedSnapshot() {
+	if meta.IsArchivedSnapshot() || meta.SkipAutoRecheck {
 		return cachedInspectDecision{action: inspectSkipNoOp}
 	}
 	now := time.Now().UTC()
@@ -3236,6 +3236,9 @@ func (b *Backend) probeBilibiliCachedVideo(
 ) (queueEnqueued, error) {
 	bvid := strings.TrimSpace(firstNonEmpty(v.BVID, meta.RawID))
 	itemKey := firstNonEmpty(meta.ItemKey, library.CanonicalItemKey("bilibili", "video", bvid))
+	if meta.IsArchivedSnapshot() || meta.SkipAutoRecheck {
+		return queueEnqueued{itemKey: itemKey, probedNoTask: true}, nil
+	}
 	probeCtx := ctx
 	if !site.IsManualProbe(ctx) && site.AutomaticRequestSource(ctx) == "" {
 		probeCtx = site.WithAutomaticRequests(ctx, "cache_queue")

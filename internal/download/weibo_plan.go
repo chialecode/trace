@@ -458,7 +458,7 @@ func (m *Manager) executeWeiboSingleVideoTask(
 		}()
 		stageSub := cloneStageSubtask(t, stageDir)
 		defer func() {
-			t.Attempts = stageSub.Attempts
+			syncStageSubtaskToOwner(t, &stageSub, result)
 		}()
 		refreshOncePlan := m.makeSinglePlanRefresherForSite(ctx, site.Weibo, t.TargetID, planner)
 
@@ -485,6 +485,7 @@ func (m *Manager) executeWeiboSingleVideoTask(
 						)
 					if !wantUpgrade {
 						if copied, rErr := copyLocalMediaToStageAs(previous, mf.Path, mf.Path, "cover", stageDir); rErr == nil {
+							m.setFileProgress(&stageSub, "cover", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 							v2Media = append(v2Media, *copied)
 							reusedCover = true
 						}
@@ -502,6 +503,7 @@ func (m *Manager) executeWeiboSingleVideoTask(
 				coverMedia = m.verifyOrFallbackWeiboUpgradedImage(previous, prevCoverMF, prevCoverMF.Path, "cover", stageDir, coverMedia, plan.CoverURLs, 0, 0, false)
 			} else if cErr != nil && hasPrevCover && ctx.Err() == nil && !isStorageError(cErr) && !isSiteStopError(cErr) {
 				if copied, rErr := copyLocalMediaToStageAs(previous, prevCoverMF.Path, prevCoverMF.Path, "cover", stageDir); rErr == nil {
+					m.setFileProgress(&stageSub, "cover", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 					coverMedia, cErr = copied, nil
 				}
 			}
@@ -524,6 +526,7 @@ func (m *Manager) executeWeiboSingleVideoTask(
 			if cErr != nil {
 				return cErr
 			}
+			m.setFileProgress(&stageSub, "video", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 			v2Media = append(v2Media, *copied)
 			if previous.DouyinVideo != nil {
 				cp := *previous.DouyinVideo
@@ -573,6 +576,7 @@ func (m *Manager) executeWeiboSingleVideoTask(
 				if cErr != nil {
 					return cErr
 				}
+				m.setFileProgress(&stageSub, "video", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 				v2Media = append(v2Media, *copied)
 				cp := *previous.DouyinVideo
 				if cp.MediaID == "" {
@@ -950,7 +954,7 @@ func (m *Manager) executeWeiboPostTask(
 		stageSub = cloneStageSubtask(t, workDir)
 		workTask = &stageSub
 		defer func() {
-			t.Attempts = stageSub.Attempts
+			syncStageSubtaskToOwner(t, &stageSub, result)
 		}()
 	}
 
@@ -1033,6 +1037,7 @@ func (m *Manager) executeWeiboPostTask(
 					)
 					if !wantUpgrade {
 						if copied, rErr := copyLocalMediaToStageAs(previous, mf.Path, mf.Path, "cover", workDir); rErr == nil {
+							m.setFileProgress(workTask, "cover", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 							mediaFiles = append(mediaFiles, *copied)
 							reusedCover = true
 						}
@@ -1050,6 +1055,7 @@ func (m *Manager) executeWeiboPostTask(
 				coverMedia = m.verifyOrFallbackWeiboUpgradedImage(previous, prevCoverMF, prevCoverMF.Path, "cover", workDir, coverMedia, plan.CoverURLs, 0, 0, false)
 			} else if cErr != nil && hasPrevCover && ctx.Err() == nil && !isStorageError(cErr) && !isSiteStopError(cErr) {
 				if copied, rErr := copyLocalMediaToStageAs(previous, prevCoverMF.Path, prevCoverMF.Path, "cover", workDir); rErr == nil {
+					m.setFileProgress(workTask, "cover", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 					coverMedia, cErr = copied, nil
 				}
 			}
@@ -1061,6 +1067,7 @@ func (m *Manager) executeWeiboPostTask(
 				if isWeiboPlaceholderError(cErr) {
 					coverReason = "封面" + WeiboImageUnavailableReason
 				}
+				m.setFileError(workTask, "cover", "cover", coverReason)
 				missing = append(missing, library.MissingRecord{
 					Item:   "cover",
 					Reason: coverReason,
@@ -1096,6 +1103,21 @@ func (m *Manager) executeWeiboPostTask(
 		}
 	}
 
+	isLegacyLocalPlaceholderImage := func(rel string, urls []string, width, height int, isGIFSlot bool) bool {
+		if !strings.EqualFold(filepath.Ext(rel), ".gif") {
+			return false
+		}
+		full, rErr := library.ResolveItemPath(previous.ItemDir, rel)
+		if rErr != nil {
+			return false
+		}
+		firstURL := ""
+		if len(urls) > 0 {
+			firstURL = urls[0]
+		}
+		return site.LooksLikeExpiredPlaceholderImageFile(full, firstURL, width, height, isGIFSlot)
+	}
+
 	anyNoWMDeferred := false
 	for i, page := range plan.Pages {
 		pageIdx := page.Index
@@ -1126,18 +1148,34 @@ func (m *Manager) executeWeiboPostTask(
 			var prevGIFImgMF library.MediaFile
 			hasPrevGIFImg := false
 			wantGIFImgUpgrade := false
+			isLegacyPlaceholder := false
+			if hasProtectedLocal && canReuseLocal && reusableLP.Image != "" {
+				// Never reuse a legacy 480x360 single-frame Sina placeholder GIF
+				// while always preserving genuine multi-frame GIFs.
+				isLegacyPlaceholder = isLegacyLocalPlaceholderImage(reusableLP.Image, page.ImageURLs, page.Width, page.Height, true)
+			}
+			hasValidLocalSlot := hasProtectedLocal && canReuseLocal && reusableLP.Image != "" && !isLegacyPlaceholder
 			if hasProtectedLocal && !isConflict && canReuseLocal {
-				if reusableLP.Image != "" && strings.EqualFold(filepath.Ext(reusableLP.Image), ".gif") {
+				if hasValidLocalSlot && strings.EqualFold(filepath.Ext(reusableLP.Image), ".gif") {
 					prevGIFImgMF, hasPrevGIFImg = findMediaFileByPath(previous.Media, reusableLP.Image)
 					wantGIFImgUpgrade = weiboImageSlotShouldAttemptUpgrade(previous, prevGIFImgMF, reusableLP.Image, reusableLP.Width, reusableLP.Height, page.ImageURLs, page.Width, page.Height, false)
 					if !wantGIFImgUpgrade {
-						imgMedia, _ = copyLocalMediaToStageAs(previous, reusableLP.Image, prefix, "image", workDir)
+						if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Image, prefix, "image", workDir); rErr == nil {
+							m.setFileProgress(workTask, "image", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
+							imgMedia = copied
+						}
 					}
 				} else if reusableLP.Video != "" && reusableLP.GIF && !hasWeiboGIFCandidateURL(page.ImageURLs) {
 					videoRel := fmt.Sprintf("images/%02d.mp4", pageIdx)
-					gifVidMedia, _ = copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir)
-					if gifVidMedia != nil && reusableLP.Cover != "" {
-						gifCoverMedia, _ = copyLocalMediaToStageAs(previous, reusableLP.Cover, prefix, "cover", workDir)
+					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
+						m.setFileProgress(workTask, "video", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
+						gifVidMedia = copied
+						if reusableLP.Cover != "" {
+							if copiedCov, cErr := copyLocalMediaToStageAs(previous, reusableLP.Cover, prefix, "cover", workDir); cErr == nil {
+								m.setFileProgress(workTask, "cover", copiedCov.Path, "completed", copiedCov.Bytes, copiedCov.Bytes, 0)
+								gifCoverMedia = copiedCov
+							}
+						}
 					}
 				}
 			}
@@ -1190,13 +1228,15 @@ func (m *Manager) executeWeiboPostTask(
 					}
 				}
 				if imgMedia == nil && gifVidMedia == nil && imgErr != nil && hasProtectedLocal && canReuseLocal && ctx.Err() == nil && !isStorageError(imgErr) && !isSiteStopError(imgErr) {
-					if reusableLP.Image != "" {
+					if hasValidLocalSlot {
 						if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Image, prefix, "image", workDir); rErr == nil {
+							m.setFileProgress(workTask, "image", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 							imgMedia, imgErr = copied, nil
 						}
 					} else if reusableLP.Video != "" {
 						videoRel := fmt.Sprintf("images/%02d.mp4", pageIdx)
 						if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
+							m.setFileProgress(workTask, "video", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 							gifVidMedia, imgErr = copied, nil
 						}
 					}
@@ -1237,12 +1277,13 @@ func (m *Manager) executeWeiboPostTask(
 				if isSiteStopError(imgErr) || isStorageError(imgErr) || ctx.Err() != nil {
 					return imgErr
 				}
-				if hasProtectedLocal && (isConflict || forceOverwrite) && isDegradedSiteError(imgErr) {
-					return wrapRemoteDegraded(imgErr)
-				}
 				reason := fmt.Sprintf("第 %02d 张动图下载失败 (%s)", pageIdx, classifyDownloadError(imgErr))
 				if isWeiboPlaceholderError(imgErr) {
 					reason = fmt.Sprintf("第 %02d 张%s", pageIdx, WeiboImageUnavailableReason)
+				}
+				m.setFileError(workTask, "image", prefix, reason)
+				if hasProtectedLocal && (isConflict || forceOverwrite) && isDegradedSiteError(imgErr) {
+					return wrapRemoteDegraded(imgErr)
 				}
 				missing = append(missing, library.MissingRecord{Item: fmt.Sprintf("page_%02d", pageIdx), Reason: reason})
 				partialErrors = append(partialErrors, reason)
@@ -1269,23 +1310,19 @@ func (m *Manager) executeWeiboPostTask(
 			var prevImgMF library.MediaFile
 			hasPrevImg := false
 			wantImgUpgrade := false
-			if hasProtectedLocal && !isConflict && canReuseLocal && reusableLP.Image != "" {
+			isLegacyPlaceholder := false
+			if hasProtectedLocal && canReuseLocal && reusableLP.Image != "" {
 				// Never reuse a legacy placeholder GIF that slipped into an old build!
-				isLegacyPlaceholder := false
-				if strings.EqualFold(filepath.Ext(reusableLP.Image), ".gif") {
-					if full, rErr := library.ResolveItemPath(previous.ItemDir, reusableLP.Image); rErr == nil {
-						firstURL := ""
-						if len(page.ImageURLs) > 0 {
-							firstURL = page.ImageURLs[0]
-						}
-						isLegacyPlaceholder = looksLikeWeiboPlaceholderGIF(full, firstURL, page.Width, page.Height)
-					}
-				}
-				if !isLegacyPlaceholder {
-					prevImgMF, hasPrevImg = findMediaFileByPath(previous.Media, reusableLP.Image)
-					wantImgUpgrade = weiboImageSlotShouldAttemptUpgrade(previous, prevImgMF, reusableLP.Image, reusableLP.Width, reusableLP.Height, page.ImageURLs, page.Width, page.Height, false)
-					if !wantImgUpgrade {
-						imgMedia, _ = copyLocalMediaToStageAs(previous, reusableLP.Image, prefix, "image", workDir)
+				isLegacyPlaceholder = isLegacyLocalPlaceholderImage(reusableLP.Image, page.ImageURLs, page.Width, page.Height, false)
+			}
+			hasValidLocalSlot := hasProtectedLocal && canReuseLocal && reusableLP.Image != "" && !isLegacyPlaceholder
+			if hasValidLocalSlot && !isConflict {
+				prevImgMF, hasPrevImg = findMediaFileByPath(previous.Media, reusableLP.Image)
+				wantImgUpgrade = weiboImageSlotShouldAttemptUpgrade(previous, prevImgMF, reusableLP.Image, reusableLP.Width, reusableLP.Height, page.ImageURLs, page.Width, page.Height, false)
+				if !wantImgUpgrade {
+					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Image, prefix, "image", workDir); rErr == nil {
+						m.setFileProgress(workTask, "image", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
+						imgMedia = copied
 					}
 				}
 			}
@@ -1300,8 +1337,9 @@ func (m *Manager) executeWeiboPostTask(
 				if imgErr == nil && imgMedia != nil && wantImgUpgrade && hasPrevImg {
 					imgMedia = m.verifyOrFallbackWeiboUpgradedImage(previous, prevImgMF, prefix, "image", workDir, imgMedia, page.ImageURLs, page.Width, page.Height, false)
 				}
-				if imgErr != nil && hasProtectedLocal && canReuseLocal && reusableLP.Image != "" && ctx.Err() == nil && !isStorageError(imgErr) && !isSiteStopError(imgErr) {
+				if imgErr != nil && hasValidLocalSlot && ctx.Err() == nil && !isStorageError(imgErr) && !isSiteStopError(imgErr) {
 					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Image, prefix, "image", workDir); rErr == nil {
+						m.setFileProgress(workTask, "image", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 						imgMedia, imgErr = copied, nil
 					}
 				}
@@ -1310,12 +1348,17 @@ func (m *Manager) executeWeiboPostTask(
 				if isSiteStopError(imgErr) || isStorageError(imgErr) || ctx.Err() != nil {
 					return imgErr
 				}
-				if hasProtectedLocal && (isConflict || forceOverwrite || isWeiboPlaceholderError(imgErr)) && isDegradedSiteError(imgErr) {
-					return wrapRemoteDegraded(imgErr)
-				}
 				reason := fmt.Sprintf("第 %02d 张图片下载失败 (%s)", pageIdx, classifyDownloadError(imgErr))
 				if isWeiboPlaceholderError(imgErr) {
 					reason = fmt.Sprintf("第 %02d 张%s", pageIdx, WeiboImageUnavailableReason)
+				}
+				m.setFileError(workTask, "image", prefix, reason)
+				// Only refuse with ErrRemoteDegradedRefused when overwriting/resolving
+				// a conflict, force-overwriting, or when this slot already had a valid
+				// local image that would be degraded (never when retrying a partial post
+				// whose missing slot had no valid local file).
+				if hasProtectedLocal && (isConflict || forceOverwrite || (hasValidLocalSlot && isWeiboPlaceholderError(imgErr))) && isDegradedSiteError(imgErr) {
+					return wrapRemoteDegraded(imgErr)
 				}
 				missing = append(missing, library.MissingRecord{Item: fmt.Sprintf("page_%02d", pageIdx), Reason: reason})
 				partialErrors = append(partialErrors, reason)
@@ -1354,11 +1397,19 @@ func (m *Manager) executeWeiboPostTask(
 			var prevLPImgMF library.MediaFile
 			hasPrevLPImg := false
 			wantLPImgUpgrade := false
-			if hasProtectedLocal && !isConflict && canReuseLocal && reusableLP.Image != "" {
+			isLegacyPlaceholder := false
+			if hasProtectedLocal && canReuseLocal && reusableLP.Image != "" {
+				isLegacyPlaceholder = isLegacyLocalPlaceholderImage(reusableLP.Image, page.ImageURLs, page.Width, page.Height, false)
+			}
+			hasValidLocalSlot := hasProtectedLocal && canReuseLocal && reusableLP.Image != "" && !isLegacyPlaceholder
+			if hasValidLocalSlot && !isConflict {
 				prevLPImgMF, hasPrevLPImg = findMediaFileByPath(previous.Media, reusableLP.Image)
 				wantLPImgUpgrade = weiboImageSlotShouldAttemptUpgrade(previous, prevLPImgMF, reusableLP.Image, reusableLP.Width, reusableLP.Height, page.ImageURLs, page.Width, page.Height, false)
 				if !wantLPImgUpgrade {
-					imgMedia, _ = copyLocalMediaToStageAs(previous, reusableLP.Image, prefix, "image", workDir)
+					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Image, prefix, "image", workDir); rErr == nil {
+						m.setFileProgress(workTask, "image", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
+						imgMedia = copied
+					}
 				}
 			}
 			if imgMedia == nil {
@@ -1372,8 +1423,9 @@ func (m *Manager) executeWeiboPostTask(
 				if imgErr == nil && imgMedia != nil && wantLPImgUpgrade && hasPrevLPImg {
 					imgMedia = m.verifyOrFallbackWeiboUpgradedImage(previous, prevLPImgMF, prefix, "image", workDir, imgMedia, page.ImageURLs, page.Width, page.Height, false)
 				}
-				if imgErr != nil && hasProtectedLocal && canReuseLocal && reusableLP.Image != "" && ctx.Err() == nil && !isStorageError(imgErr) && !isSiteStopError(imgErr) {
+				if imgErr != nil && hasValidLocalSlot && ctx.Err() == nil && !isStorageError(imgErr) && !isSiteStopError(imgErr) {
 					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Image, prefix, "image", workDir); rErr == nil {
+						m.setFileProgress(workTask, "image", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 						imgMedia, imgErr = copied, nil
 					}
 				}
@@ -1382,12 +1434,13 @@ func (m *Manager) executeWeiboPostTask(
 				if isSiteStopError(imgErr) || isStorageError(imgErr) || ctx.Err() != nil {
 					return imgErr
 				}
-				if hasProtectedLocal && (isConflict || forceOverwrite || isWeiboPlaceholderError(imgErr)) && isDegradedSiteError(imgErr) {
-					return wrapRemoteDegraded(imgErr)
-				}
 				reason := fmt.Sprintf("第 %02d 张实况静帧下载失败 (%s)", pageIdx, classifyDownloadError(imgErr))
 				if isWeiboPlaceholderError(imgErr) {
 					reason = fmt.Sprintf("第 %02d 张实况静帧：%s", pageIdx, WeiboImageUnavailableReason)
+				}
+				m.setFileError(workTask, "image", prefix, reason)
+				if hasProtectedLocal && (isConflict || forceOverwrite || (hasValidLocalSlot && isWeiboPlaceholderError(imgErr))) && isDegradedSiteError(imgErr) {
+					return wrapRemoteDegraded(imgErr)
 				}
 				missing = append(missing, library.MissingRecord{Item: fmt.Sprintf("page_%02d", pageIdx), Reason: reason})
 				partialErrors = append(partialErrors, reason)
@@ -1397,7 +1450,10 @@ func (m *Manager) executeWeiboPostTask(
 			var motionMedia *library.MediaFile
 			var mErr error
 			if hasProtectedLocal && !isConflict && canReuseLocal && reusableLP.Motion != "" {
-				motionMedia, _ = copyLocalMediaToStageAs(previous, reusableLP.Motion, motionRel, "motion", workDir)
+				if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Motion, motionRel, "motion", workDir); rErr == nil {
+					m.setFileProgress(workTask, "motion", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
+					motionMedia = copied
+				}
 			}
 			if motionMedia == nil {
 				refreshMotion := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
@@ -1409,6 +1465,7 @@ func (m *Manager) executeWeiboPostTask(
 				motionMedia, mErr = m.cacheWeiboLivePhotoClip(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, motionRel, page.VideoURLs, page.DurationSec, page.Width, page.Height, livePhotoTransport, refreshMotion)
 				if mErr != nil && hasProtectedLocal && canReuseLocal && reusableLP.Motion != "" && ctx.Err() == nil && !isStorageError(mErr) && !isSiteStopError(mErr) {
 					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Motion, motionRel, "motion", workDir); rErr == nil {
+						m.setFileProgress(workTask, "motion", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 						motionMedia, mErr = copied, nil
 					}
 				}
@@ -1444,6 +1501,7 @@ func (m *Manager) executeWeiboPostTask(
 					return mErr
 				}
 				reason := fmt.Sprintf("第 %02d 张实况片段下载失败 (%s)", pageIdx, classifyDownloadError(mErr))
+				m.setFileError(workTask, "motion", motionRel, reason)
 				missing = append(missing, library.MissingRecord{Item: motionRel, Reason: reason})
 				partialErrors = append(partialErrors, reason)
 			} else if motionMedia != nil {
@@ -1483,7 +1541,10 @@ func (m *Manager) executeWeiboPostTask(
 						},
 					)
 					if !wantPageCoverUpgrade {
-						coverMedia, _ = copyLocalMediaToStageAs(previous, reusableLP.Cover, prefix, "cover", workDir)
+						if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Cover, prefix, "cover", workDir); rErr == nil {
+							m.setFileProgress(workTask, "cover", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
+							coverMedia = copied
+						}
 					}
 				}
 				if coverMedia == nil {
@@ -1499,6 +1560,7 @@ func (m *Manager) executeWeiboPostTask(
 					}
 					if cErr != nil && hasProtectedLocal && canReuseLocal && reusableLP.Cover != "" && ctx.Err() == nil && !isStorageError(cErr) && !isSiteStopError(cErr) {
 						if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Cover, prefix, "cover", workDir); rErr == nil {
+							m.setFileProgress(workTask, "cover", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 							coverMedia, cErr = copied, nil
 						}
 					}
@@ -1511,6 +1573,7 @@ func (m *Manager) executeWeiboPostTask(
 					if isWeiboPlaceholderError(cErr) {
 						reason = fmt.Sprintf("第 %02d 项视频封面：%s", pageIdx, WeiboImageUnavailableReason)
 					}
+					m.setFileError(workTask, "cover", prefix, reason)
 					missing = append(missing, library.MissingRecord{Item: fmt.Sprintf("page_%02d.cover", pageIdx), Reason: reason})
 					partialErrors = append(partialErrors, reason)
 				} else if coverMedia != nil {
@@ -1526,8 +1589,9 @@ func (m *Manager) executeWeiboPostTask(
 			reusedLocalVideo := false
 			if hasProtectedLocal && !isConflict && canReuseLocal && reusableLP.Video != "" &&
 				!notePageVideoNeedsUpgrade(reusableLP.VideoInfo, page) {
-				vidMedia, _ = copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir)
-				if vidMedia != nil {
+				if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
+					m.setFileProgress(workTask, "video", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
+					vidMedia = copied
 					reusedLocalVideo = true
 				}
 			}
@@ -1549,12 +1613,14 @@ func (m *Manager) executeWeiboPostTask(
 						_ = os.Remove(stagedNewFull)
 					}
 					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
+						m.setFileProgress(workTask, "video", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 						vidMedia = copied
 						reusedLocalVideo = true
 					}
 				}
 				if vErr != nil && hasProtectedLocal && canReuseLocal && reusableLP.Video != "" && ctx.Err() == nil && !isStorageError(vErr) && !isSiteStopError(vErr) {
 					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
+						m.setFileProgress(workTask, "video", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 						vidMedia, vErr = copied, nil
 						reusedLocalVideo = true
 					}
@@ -1574,10 +1640,11 @@ func (m *Manager) executeWeiboPostTask(
 				if isSiteStopError(vErr) || isStorageError(vErr) || ctx.Err() != nil {
 					return vErr
 				}
+				reason := fmt.Sprintf("第 %02d 项视频下载失败 (%s)", pageIdx, classifyDownloadError(vErr))
+				m.setFileError(workTask, "video", videoRel, reason)
 				if hasProtectedLocal && (isConflict || forceOverwrite) && isDegradedSiteError(vErr) {
 					return wrapRemoteDegraded(vErr)
 				}
-				reason := fmt.Sprintf("第 %02d 项视频下载失败 (%s)", pageIdx, classifyDownloadError(vErr))
 				missing = append(missing, library.MissingRecord{Item: videoRel, Reason: reason})
 				partialErrors = append(partialErrors, reason)
 			} else if vidMedia != nil {
@@ -1826,6 +1893,7 @@ func (m *Manager) cacheWeiboStillImageOpts(
 			}
 			if site.LooksLikeExpiredPlaceholderImageFile(tempFull, cand, width, height, isGIFSlot) {
 				_ = os.Remove(tempFull)
+				m.resetFileProgress(t, tempRel)
 				sawPlaceholder = true
 				lastErr = &weiboPlaceholderGIFError{}
 				continue
@@ -1833,12 +1901,14 @@ func (m *Manager) cacheWeiboStillImageOpts(
 			ext, sErr := sniffImageExtension(tempFull, ct)
 			if sErr != nil {
 				_ = os.Remove(tempFull)
+				m.resetFileProgress(t, tempRel)
 				lastErr = &site.Error{Site: transport.Site, Kind: site.ErrKindSchemaChanged, Message: sErr.Error()}
 				continue
 			}
 			if isWeiboOSLargeURL(cand) {
 				if vErr := validateWeiboOSLargeImageFile(tempFull, ext); vErr != nil {
 					_ = os.Remove(tempFull)
+					m.resetFileProgress(t, tempRel)
 					lastErr = &site.Error{Site: transport.Site, Kind: site.ErrKindSchemaChanged, Message: vErr.Error()}
 					continue
 				}
@@ -2285,6 +2355,7 @@ func (m *Manager) cacheWeiboWatermarkFreeCompanion(
 			return nil
 		}
 		copied.FromOrigin = page.FromOrigin
+		m.setFileProgress(workTask, "image_nowm", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 		return copied
 	}
 
@@ -2734,7 +2805,7 @@ func (m *Manager) cacheWeiboSingleMP4(
 		if ctx.Err() == nil && !fileOrPartExists(stagingPath) {
 			m.removeTempTaskProgress(t, rawRel)
 		}
-		m.setFileProgress(t, role, relPath, "failed", 0, 0, 0)
+		m.setFileError(t, role, relPath, classifyDownloadError(err))
 		return nil, err
 	}
 	m.setFileProgress(t, role, relPath, "verifying", 0, 0, 0)
@@ -2749,7 +2820,7 @@ func (m *Manager) cacheWeiboSingleMP4(
 		if ctx.Err() == nil {
 			_ = os.Remove(stagingPath)
 			m.removeTempTaskProgress(t, rawRel)
-			m.setFileProgress(t, role, relPath, "failed", 0, 0, 0)
+			m.setFileError(t, role, relPath, vErr.Error())
 		}
 		return nil, vErr
 	}
