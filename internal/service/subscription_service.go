@@ -421,9 +421,9 @@ func formatBackoffDurationValue(d time.Duration) string {
 func (b *Backend) SchedulerStatuses() map[string]SiteSchedulerStatus {
 	allSites := site.All()
 	out := make(map[string]SiteSchedulerStatus, len(allSites))
-	var states map[string]subscription.SchedulerState
+	var summaries map[string]subscription.SiteSchedulerSummary
 	if b.subs != nil {
-		states = b.subs.ListSiteSchedulerStates()
+		summaries = b.subs.ListSiteSchedulerSummaries()
 	}
 	for _, id := range allSites {
 		key := string(id)
@@ -445,21 +445,21 @@ func (b *Backend) SchedulerStatuses() map[string]SiteSchedulerStatus {
 			DisplayName: label,
 		}
 		if b.subs != nil {
-			raw := states[key]
+			sum := summaries[key]
+			raw := sum.State
 			st.LastError = raw.LastStopReason
-			used, limit, _ := b.subs.SiteQuotaUsage(key)
-			st.HourlyQuotaUsed = used
-			st.HourlyQuotaLimit = limit
-			st.RoundAccountCap = b.subs.SiteRoundAccountCap(key)
-			if inBackoff, until := b.subs.IsSiteInBackoff(key); inBackoff {
-				lvlText := formatBackoffDurationValue(b.subs.SiteBackoffDuration(key, raw.BackoffLevel))
+			st.HourlyQuotaUsed = sum.HourlyQuotaUsed
+			st.HourlyQuotaLimit = sum.HourlyQuotaLimit
+			st.RoundAccountCap = sum.RoundAccountCap
+			if sum.BackingOff {
+				lvlText := formatBackoffDurationValue(sum.BackoffDuration)
 				st.BackingOff = true
 				st.CurrentInterval = lvlText
-				st.BackoffUntil = until.UTC().Format("2006-01-02T15:04:05Z07:00")
+				st.BackoffUntil = sum.BackoffUntil.UTC().Format("2006-01-02T15:04:05Z07:00")
 				if id == site.X && raw.LastStopReason == site.ErrKindRateLimited {
-					st.BackoffSummary = fmt.Sprintf("%s：触发限流暂停，%s 恢复", label, until.Local().Format("1 月 2 日 15:04"))
+					st.BackoffSummary = fmt.Sprintf("%s：触发限流暂停，%s 恢复", label, sum.BackoffUntil.Local().Format("1 月 2 日 15:04"))
 				} else {
-					st.BackoffSummary = fmt.Sprintf("%s：因风控放慢到 %s，%s 恢复", label, lvlText, until.Local().Format("1 月 2 日 15:04"))
+					st.BackoffSummary = fmt.Sprintf("%s：因风控放慢到 %s，%s 恢复", label, lvlText, sum.BackoffUntil.Local().Format("1 月 2 日 15:04"))
 				}
 			}
 		}

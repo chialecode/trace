@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/site"
 )
 
@@ -829,10 +828,7 @@ func (m *Manager) executeMultiSiteRound(ctx context.Context, targetMid int64, is
 				m.ClearSiteBackoff(siteName)
 				delete(manualWasBackedOff, siteName)
 			} else if isScheduled && !outcome.incomplete {
-				strat := m.SitePolicy(siteName).BackoffStrategy
-				if strat == settings.BackoffStrategyGentle || strat == settings.BackoffStrategyShort {
-					m.RecordSiteAutomaticSuccess(siteName)
-				}
+				m.RecordSiteAutomaticSuccessByPolicy(siteName)
 			}
 
 			if outcome.incomplete {

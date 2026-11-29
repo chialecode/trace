@@ -220,6 +220,86 @@ func (m *Manager) SiteQuotaUsage(siteName string) (used int, limit int, nextReco
 	return used, limit, nextRecoverAt
 }
 
+// SiteSchedulerSummary aggregates a site's scheduler state, rolling-hour quota usage,
+// round cap, and effective backoff status in a single lock/query pass.
+type SiteSchedulerSummary struct {
+	State            SchedulerState
+	HourlyQuotaUsed  int
+	HourlyQuotaLimit int
+	RoundAccountCap  int
+	BackingOff       bool
+	BackoffUntil     time.Time
+	BackoffDuration  time.Duration
+}
+
+// ListSiteSchedulerSummaries returns scheduler summaries for all supported sites
+// using a single SQLite scan under one lock acquisition.
+func (m *Manager) ListSiteSchedulerSummaries() map[string]SiteSchedulerSummary {
+	allSites := site.All()
+	out := make(map[string]SiteSchedulerSummary, len(allSites))
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	now := m.nowFunc().UTC()
+	cutoff := now.Add(-time.Hour).Unix()
+
+	bySite := make(map[string]SchedulerState, len(allSites))
+	rows, err := m.updatesDB.Query(`
+		SELECT site, backoff_until, backoff_level, consecutive_failures, last_stop_reason, last_stop_at, token_timestamps_json
+		FROM site_scheduler_state
+	`)
+	if err == nil {
+		for rows.Next() {
+			var st SchedulerState
+			var tokensRaw string
+			if scanErr := rows.Scan(&st.Site, &st.BackoffUntil, &st.BackoffLevel, &st.ConsecutiveFailures, &st.LastStopReason, &st.LastStopAt, &tokensRaw); scanErr != nil {
+				continue
+			}
+			normSite := normalizeSchedulerSite(st.Site)
+			if normSite == "" {
+				continue
+			}
+			st.Site = normSite
+			if tokensRaw != "" {
+				_ = json.Unmarshal([]byte(tokensRaw), &st.TokenTimestamps)
+			}
+			bySite[normSite] = st
+		}
+		_ = rows.Close()
+	}
+
+	for _, id := range allSites {
+		key := string(id)
+		st, ok := bySite[key]
+		if !ok {
+			st = SchedulerState{Site: key}
+		} else if m.maybeDecaySiteBackoffLocked(key, &st, now) {
+			_ = m.saveSiteSchedulerStateLocked(key, st)
+		}
+		used := 0
+		for _, ts := range st.TokenTimestamps {
+			if ts > cutoff {
+				used++
+			}
+		}
+		summary := SiteSchedulerSummary{
+			State:            st,
+			HourlyQuotaUsed:  used,
+			HourlyQuotaLimit: m.siteHourlyQuotaLocked(key),
+			RoundAccountCap:  m.siteRoundAccountCapLocked(key),
+		}
+		if st.BackoffUntil != "" {
+			if until, parseErr := time.Parse(time.RFC3339, st.BackoffUntil); parseErr == nil && now.Before(until) {
+				summary.BackingOff = true
+				summary.BackoffUntil = until
+				summary.BackoffDuration = m.siteBackoffDurationLocked(key, st.BackoffLevel)
+			}
+		}
+		out[key] = summary
+	}
+	return out
+}
+
 var (
 	migrateUpdatesV2HookMu sync.Mutex
 	migrateUpdatesV2Hook   func(tx *sql.Tx) error
@@ -787,6 +867,22 @@ func (m *Manager) RecordSiteAutomaticSuccess(siteName string) {
 	st.BackoffLevel = 0
 	st.BackoffUntil = ""
 	_ = m.saveSiteSchedulerStateLocked(normSite, st)
+}
+
+// SiteBackoffResetsOnAutomaticSuccess reports whether siteName's configured
+// backoff strategy resets an elapsed backoff ladder on a single automatic success
+// ("gentle" and "short" do; "exponential" resets only after a full scheduled round).
+func (m *Manager) SiteBackoffResetsOnAutomaticSuccess(siteName string) bool {
+	strat := m.SitePolicy(siteName).BackoffStrategy
+	return strat == settings.BackoffStrategyGentle || strat == settings.BackoffStrategyShort
+}
+
+// RecordSiteAutomaticSuccessByPolicy resets an elapsed site backoff ladder only when
+// siteName's active backoff strategy uses single-success reset ("gentle" / "short").
+func (m *Manager) RecordSiteAutomaticSuccessByPolicy(siteName string) {
+	if m.SiteBackoffResetsOnAutomaticSuccess(siteName) {
+		m.RecordSiteAutomaticSuccess(siteName)
+	}
 }
 
 // RecordSiteManualProbeFailure records a risk-control or rate-limit failure from an

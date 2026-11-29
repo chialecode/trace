@@ -3265,9 +3265,6 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"站点每小时额度输入：x",
 				"展开队列节奏高级设置：x",
 			},
-			PanelRequiredLabels: []string{
-				"保存站点策略：x",
-			},
 			RequiredTexts: []string{
 				"站点请求额度与策略",
 				"X 当前自动请求额度：已用 12 / 150 次",

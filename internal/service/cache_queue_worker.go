@@ -1064,8 +1064,8 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 		if err == nil && m.b != nil {
 			if isProbe {
 				m.b.onManualSiteRequestSuccess(siteID)
-			} else if siteID == site.Weibo && m.b.subs != nil {
-				m.b.subs.RecordSiteAutomaticSuccess(string(site.Weibo))
+			} else {
+				m.recordQueueAutomaticSuccess(siteID)
 			}
 		}
 
@@ -1311,8 +1311,8 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 		if err == nil && m.b != nil {
 			if isProbe && !enq.probeRejected && (!enq.reusedListPlan || len(enq.taskIDs) == 0) {
 				m.b.onManualSiteRequestSuccess(siteID)
-			} else if !isProbe && siteID == site.Weibo && !enq.reusedListPlan && m.b.subs != nil {
-				m.b.subs.RecordSiteAutomaticSuccess(string(site.Weibo))
+			} else if !isProbe && !enq.reusedListPlan {
+				m.recordQueueAutomaticSuccess(siteID)
 			}
 		}
 
@@ -1406,6 +1406,12 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 	publishConflicts()
 	if notify != nil {
 		m.notifyState(*notify)
+	}
+}
+
+func (m *cacheQueueManager) recordQueueAutomaticSuccess(siteID site.ID) {
+	if m.b != nil && m.b.subs != nil {
+		m.b.subs.RecordSiteAutomaticSuccessByPolicy(string(siteID))
 	}
 }
 

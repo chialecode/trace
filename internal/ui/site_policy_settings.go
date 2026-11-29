@@ -377,22 +377,37 @@ func (a *App) renderSitePolicyRangeRow(c *ui.Context, keyPrefix, title, note, mi
 }
 
 func (a *App) renderSitePolicySettings(c *ui.Context) {
-	sid := a.activeSitePolicySite()
-	siteKey := string(sid)
-	savedPolicy := a.DraftSettings.SitePolicy(sid)
-	a.ensureSitePolicyDraft(sid, savedPolicy)
-
-	allDefault := a.DraftSettings.AllSitePoliciesDefault()
-	dirty := a.sitePolicyDraftDirty(savedPolicy)
-	isDefault := savedPolicy.Preset == settings.SitePolicyPresetBalanced
-
 	schedStatuses := a.backend.SchedulerStatuses()
-	st := schedStatuses[siteKey]
-	quotaLimit := st.HourlyQuotaLimit
-	if quotaLimit <= 0 {
-		quotaLimit = savedPolicy.HourlyQuota
+	var (
+		sid         site.ID
+		siteKey     string
+		savedPolicy settings.SiteRequestPolicy
+		allDefault  bool
+		dirty       bool
+		isDefault   bool
+		st          = schedStatuses[""]
+		quotaLimit  int
+		quotaUsed   int
+	)
+	syncView := func(refreshStatuses bool) {
+		if refreshStatuses {
+			schedStatuses = a.backend.SchedulerStatuses()
+		}
+		sid = a.activeSitePolicySite()
+		siteKey = string(sid)
+		savedPolicy = a.DraftSettings.SitePolicy(sid)
+		a.ensureSitePolicyDraft(sid, savedPolicy)
+		allDefault = a.DraftSettings.AllSitePoliciesDefault()
+		dirty = a.sitePolicyDraftDirty(savedPolicy)
+		isDefault = savedPolicy.Preset == settings.SitePolicyPresetBalanced
+		st = schedStatuses[siteKey]
+		quotaLimit = st.HourlyQuotaLimit
+		if quotaLimit <= 0 {
+			quotaLimit = savedPolicy.HourlyQuota
+		}
+		quotaUsed = st.HourlyQuotaUsed
 	}
-	quotaUsed := st.HourlyQuotaUsed
+	syncView(false)
 
 	ui.Column(c).
 		Label("站点请求额度与策略区").
@@ -412,6 +427,7 @@ func (a *App) renderSitePolicySettings(c *ui.Context) {
 				})
 				if OutlinePillButton(c, "恢复全部默认", "恢复全部站点默认策略").Shrink(0).Disabled(allDefault).Clicked() && !allDefault {
 					a.resetAllSitePolicies()
+					syncView(true)
 				}
 			})
 
@@ -452,6 +468,7 @@ func (a *App) renderSitePolicySettings(c *ui.Context) {
 						a.SitePolicy.Site = key
 						nextSaved := a.DraftSettings.SitePolicy(optSite)
 						a.loadSitePolicyDraft(optSite, nextSaved)
+						syncView(false)
 					}
 				}
 			})
@@ -489,8 +506,9 @@ func (a *App) renderSitePolicySettings(c *ui.Context) {
 			if settingChoiceRow(c, "策略预设", "切换保守、平衡或积极预设会立即填充并保存该站参数；修改下方任一数值自动切为自定义。", "请求策略预设选择："+siteKey, &shownPreset, sitePolicyPresetChoices) {
 				if shownPreset != settings.SitePolicyPresetCustom {
 					nextPolicy := settings.SiteRequestPolicyForPreset(sid, shownPreset)
-					a.applySitePolicy(sid, nextPolicy, fmt.Sprintf("已将 %s 切换为%s策略", sid.DisplayName(), sitePolicyPresetDisplayName(shownPreset)))
-					return
+					if a.applySitePolicy(sid, nextPolicy, fmt.Sprintf("已将 %s 切换为%s策略", sid.DisplayName(), sitePolicyPresetDisplayName(shownPreset))) {
+						syncView(true)
+					}
 				}
 			}
 
@@ -506,9 +524,12 @@ func (a *App) renderSitePolicySettings(c *ui.Context) {
 					nextPolicy := savedPolicy
 					nextPolicy.BackoffStrategy = shownBackoff
 					if norm, err := settings.NormalizeSiteRequestPolicy(sid, nextPolicy); err == nil {
-						a.applySitePolicy(sid, norm, fmt.Sprintf("已更新 %s 风控退避策略", sid.DisplayName()))
-						return
+						if a.applySitePolicy(sid, norm, fmt.Sprintf("已更新 %s 风控退避策略", sid.DisplayName())) {
+							syncView(true)
+						}
 					}
+				} else {
+					dirty = a.sitePolicyDraftDirty(savedPolicy)
 				}
 			}
 

@@ -117,9 +117,7 @@ func applySnapshotSettings(s settings.Settings, in subscription.SnapshotSettings
 		s.Live.PollIntervalSeconds = in.LiveCheckIntervalMin * 60
 	}
 	if len(in.SitePolicies) > 0 {
-		if norm, err := settings.NormalizeSitePolicies(in.SitePolicies); err == nil {
-			s.SitePolicies = norm
-		}
+		s.SitePolicies = settings.CloneSitePolicies(in.SitePolicies)
 	}
 	return s
 }

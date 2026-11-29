@@ -8,6 +8,7 @@ import (
 
 	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/site"
+	"github.com/chialecode/trace/internal/subscription"
 )
 
 func TestBackendSitePoliciesLiveApplyQueueWakeAndSnapshotSync(t *testing.T) {
@@ -124,5 +125,132 @@ func TestBackendSitePoliciesLiveApplyQueueWakeAndSnapshotSync(t *testing.T) {
 	if !stBackoff.BackingOff || !strings.Contains(stBackoff.BackoffSummary, "15 分钟") {
 		t.Fatalf("X gentle backoff summary = %+v, want '15 分钟'", stBackoff)
 	}
+
+	// 7. Verify invalid SitePolicies in remote snapshot are NOT silently swallowed by applySnapshotSettings.
+	badSnap := subscription.SnapshotSettings{
+		SitePolicies: map[string]settings.SiteRequestPolicy{
+			"x": {Preset: settings.SitePolicyPresetCustom, HourlyQuota: 99999},
+		},
+	}
+	if _, err := b.UpdateSettings(applySnapshotSettings(b.GetSettings(), badSnap)); err == nil {
+		t.Fatal("expected UpdateSettings to reject out-of-range SitePolicies from applySnapshotSettings")
+	}
 	_ = context.Background()
+}
+
+func TestCacheQueueAutomaticSuccessFollowsBackoffStrategy(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	clk := newFakeQueueClock(now)
+	b, err := NewBackend(Options{
+		Locations:        testLocations(t),
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+		CacheQueueClock:  clk,
+		CacheQueueRand:   func(int) int { return 0 },
+	})
+	if err != nil {
+		t.Fatalf("NewBackend: %v", err)
+	}
+	defer b.Close()
+	b.subs.SetNowFunc(func() time.Time { return now })
+
+	// Configure X=fast (gentle), Douyin=short, Weibo=conservative (exponential).
+	cfg := b.GetSettings()
+	cfg.SitePolicies["x"] = settings.SiteRequestPolicyForPreset(site.X, settings.SitePolicyPresetFast)
+	dy := cfg.SitePolicy(site.Douyin)
+	dy.BackoffStrategy = settings.BackoffStrategyShort
+	cfg.SitePolicies["douyin"] = dy
+	cfg.SitePolicies["weibo"] = settings.SiteRequestPolicyForPreset(site.Weibo, settings.SitePolicyPresetConservative)
+	if _, err := b.UpdateSettings(cfg); err != nil {
+		t.Fatalf("UpdateSettings: %v", err)
+	}
+
+	// Seed elapsed Level-2 backoff on all three sites.
+	elapsedUntil := now.Add(-5 * time.Minute).UTC().Format(time.RFC3339)
+	lastStop := now.Add(-20 * time.Minute).UTC().Format(time.RFC3339)
+	for _, s := range []string{"x", "douyin", "weibo"} {
+		if err := b.subs.SaveSiteSchedulerState(s, subscription.SchedulerState{
+			Site:                s,
+			BackoffUntil:        elapsedUntil,
+			BackoffLevel:        2,
+			ConsecutiveFailures: 2,
+			LastStopReason:      site.ErrKindRiskControl,
+			LastStopAt:          lastStop,
+		}); err != nil {
+			t.Fatalf("SaveSiteSchedulerState(%s): %v", s, err)
+		}
+	}
+
+	// Queue automatic API success resets X (gentle) and Douyin (short), but preserves Weibo (exponential).
+	b.queue.recordQueueAutomaticSuccess(site.X)
+	b.queue.recordQueueAutomaticSuccess(site.Douyin)
+	b.queue.recordQueueAutomaticSuccess(site.Weibo)
+
+	if stX := b.subs.GetSiteSchedulerState("x"); stX.BackoffLevel != 0 || stX.ConsecutiveFailures != 0 {
+		t.Fatalf("X (gentle) backoff should reset after queue automatic success, got %+v", stX)
+	}
+	if stDY := b.subs.GetSiteSchedulerState("douyin"); stDY.BackoffLevel != 0 || stDY.ConsecutiveFailures != 0 {
+		t.Fatalf("Douyin (short) backoff should reset after queue automatic success, got %+v", stDY)
+	}
+	if stWB := b.subs.GetSiteSchedulerState("weibo"); stWB.BackoffLevel != 2 || stWB.ConsecutiveFailures != 2 {
+		t.Fatalf("Weibo (exponential) backoff must NOT reset on single queue API success, got %+v", stWB)
+	}
+
+	// Re-seed elapsed Level-2 backoff on X (gentle) and Weibo (exponential) and exercise advanceCandidateStep
+	// pager path end-to-end to prove the queue worker follows each site's configured BackoffStrategy.
+	for _, s := range []string{"x", "weibo"} {
+		if err := b.subs.SaveSiteSchedulerState(s, subscription.SchedulerState{
+			Site:                s,
+			BackoffUntil:        elapsedUntil,
+			BackoffLevel:        2,
+			ConsecutiveFailures: 2,
+			LastStopReason:      site.ErrKindRiskControl,
+			LastStopAt:          lastStop,
+		}); err != nil {
+			t.Fatalf("re-seed SaveSiteSchedulerState(%s): %v", s, err)
+		}
+	}
+
+	xEntry := &cacheQueueEntry{
+		rec: cacheQueueRecord{
+			ID:      "cq_x_pager_reset",
+			Site:    string(site.X),
+			User:    "900002",
+			List:    "posts",
+			Status:  CacheQueueRunning,
+			HasMore: true,
+		},
+		rt: cacheQueueRuntime{
+			pager: func(context.Context, string) ([]queueCandidate, string, bool, error) {
+				return nil, "", false, nil
+			},
+		},
+	}
+	wbEntry := &cacheQueueEntry{
+		rec: cacheQueueRecord{
+			ID:      "cq_wb_pager_keep",
+			Site:    string(site.Weibo),
+			User:    "500002",
+			List:    "posts",
+			Status:  CacheQueueRunning,
+			HasMore: true,
+		},
+		rt: cacheQueueRuntime{
+			pager: func(context.Context, string) ([]queueCandidate, string, bool, error) {
+				return nil, "", false, nil
+			},
+		},
+	}
+	b.queue.mu.Lock()
+	b.queue.tasks = append(b.queue.tasks, xEntry, wbEntry)
+	b.queue.advanceCandidateStep(context.Background(), site.X, xEntry)
+	b.queue.mu.Lock()
+	b.queue.advanceCandidateStep(context.Background(), site.Weibo, wbEntry)
+
+	if stX := b.subs.GetSiteSchedulerState("x"); stX.BackoffLevel != 0 || stX.ConsecutiveFailures != 0 {
+		t.Fatalf("X (gentle) advanceCandidateStep pager success should reset elapsed backoff, got %+v", stX)
+	}
+	if stWB := b.subs.GetSiteSchedulerState("weibo"); stWB.BackoffLevel != 2 || stWB.ConsecutiveFailures != 2 {
+		t.Fatalf("Weibo (exponential) advanceCandidateStep pager success must NOT reset elapsed backoff, got %+v", stWB)
+	}
 }
