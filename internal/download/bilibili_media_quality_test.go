@@ -728,3 +728,525 @@ func TestBilibiliDynamicStagedUpgradePropagatesStopAndCancelWithoutStampingV4(t 
 		})
 	}
 }
+
+func TestBilibiliUpgradeAudioPreferenceToggleAndDegradationProtection(t *testing.T) {
+	videoM4S, err := BuildSyntheticVideoM4S(30, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aacM4S, err := BuildSyntheticAudioM4S(47)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flacFrag := buildSynthFragmentedAudioM4SWithCodec(t, "fLaC", 24)
+	dolbyFrag := buildSynthFragmentedAudioM4SWithCodec(t, "ec-3", 24)
+
+	buildProgressiveSidecar := func(t *testing.T, raw []byte) []byte {
+		t.Helper()
+		tmpDir := t.TempDir()
+		src := filepath.Join(tmpDir, "src.m4s")
+		dst := filepath.Join(tmpDir, "dst.m4a")
+		if err := os.WriteFile(src, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := DefragmentAudioM4SContext(context.Background(), src, dst); err != nil {
+			t.Fatal(err)
+		}
+		out, err := os.ReadFile(dst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	flacProg := buildProgressiveSidecar(t, flacFrag)
+	dolbyProg := buildProgressiveSidecar(t, dolbyFrag)
+
+	cases := []struct {
+		name                string
+		bvid                string
+		localAudioQuality   int
+		localSidecarRel     string
+		localSidecarBytes   []byte
+		preferLossless      bool
+		preferDolby         bool
+		remoteAudioID       int
+		remoteHasFlac       bool
+		remoteHasDolby      bool
+		wantDegradedRefused bool
+		wantFinalVideoQ     int
+		wantFinalAudioQ     int
+		wantStdStamped      bool
+	}{
+		{
+			name:                "flac_disabled_allows_1080p_to_4k_and_preserves_flac_sidecar",
+			bvid:                "BV1atog000001",
+			localAudioQuality:   30251,
+			localSidecarRel:     "P01.audio-30251.m4a",
+			localSidecarBytes:   flacProg,
+			preferLossless:      false,
+			preferDolby:         false,
+			remoteAudioID:       30280,
+			remoteHasFlac:       true,
+			remoteHasDolby:      true,
+			wantDegradedRefused: false,
+			wantFinalVideoQ:     120,
+			wantFinalAudioQ:     30251,
+			wantStdStamped:      true,
+		},
+		{
+			name:                "dolby_disabled_allows_1080p_to_4k_and_preserves_dolby_sidecar",
+			bvid:                "BV1atog000002",
+			localAudioQuality:   30250,
+			localSidecarRel:     "P01.audio-30250.m4a",
+			localSidecarBytes:   dolbyProg,
+			preferLossless:      false,
+			preferDolby:         false,
+			remoteAudioID:       30280,
+			remoteHasFlac:       false,
+			remoteHasDolby:      true,
+			wantDegradedRefused: false,
+			wantFinalVideoQ:     120,
+			wantFinalAudioQ:     30250,
+			wantStdStamped:      true,
+		},
+		{
+			name:                "flac_disabled_dolby_enabled_no_dolby_allows_4k",
+			bvid:                "BV1atog000003",
+			localAudioQuality:   30251,
+			localSidecarRel:     "P01.audio-30251.m4a",
+			localSidecarBytes:   flacProg,
+			preferLossless:      false,
+			preferDolby:         true,
+			remoteAudioID:       30280,
+			remoteHasFlac:       true,
+			remoteHasDolby:      false,
+			wantDegradedRefused: false,
+			wantFinalVideoQ:     120,
+			wantFinalAudioQ:     30251,
+			wantStdStamped:      true,
+		},
+		{
+			name:                "flac_still_enabled_remote_drops_flac_refused",
+			bvid:                "BV1atog000004",
+			localAudioQuality:   30251,
+			localSidecarRel:     "P01.audio-30251.m4a",
+			localSidecarBytes:   flacProg,
+			preferLossless:      true,
+			preferDolby:         true,
+			remoteAudioID:       30280,
+			remoteHasFlac:       false,
+			remoteHasDolby:      false,
+			wantDegradedRefused: true,
+			wantFinalVideoQ:     80,
+			wantFinalAudioQ:     30251,
+			wantStdStamped:      false,
+		},
+		{
+			name:                "dolby_still_enabled_remote_drops_dolby_refused",
+			bvid:                "BV1atog000005",
+			localAudioQuality:   30250,
+			localSidecarRel:     "P01.audio-30250.m4a",
+			localSidecarBytes:   dolbyProg,
+			preferLossless:      false,
+			preferDolby:         true,
+			remoteAudioID:       30280,
+			remoteHasFlac:       false,
+			remoteHasDolby:      false,
+			wantDegradedRefused: true,
+			wantFinalVideoQ:     80,
+			wantFinalAudioQ:     30250,
+			wantStdStamped:      false,
+		},
+		{
+			name:                "flac_disabled_remote_degrades_to_64k_still_refused",
+			bvid:                "BV1atog000006",
+			localAudioQuality:   30251,
+			localSidecarRel:     "P01.audio-30251.m4a",
+			localSidecarBytes:   flacProg,
+			preferLossless:      false,
+			preferDolby:         false,
+			remoteAudioID:       30216,
+			remoteHasFlac:       false,
+			remoteHasDolby:      false,
+			wantDegradedRefused: true,
+			wantFinalVideoQ:     80,
+			wantFinalAudioQ:     30251,
+			wantStdStamped:      false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var base string
+			mgr, lib, server := setupDownloadEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/x/web-interface/wbi/view":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"code": 0,
+						"data": map[string]any{
+							"bvid":  tc.bvid,
+							"title": "audio pref toggle test",
+							"owner": map[string]any{"mid": 2101, "name": "synth"},
+							"pages": []map[string]any{{"cid": 211, "page": 1, "part": "P1", "duration": 1}},
+						},
+					})
+				case "/x/player/wbi/playurl":
+					dash := map[string]any{
+						"duration": 1,
+						"video": []map[string]any{
+							{"id": 120, "codecid": 7, "codecs": "avc1", "baseUrl": base + "/video"},
+							{"id": 80, "codecid": 7, "codecs": "avc1", "baseUrl": base + "/video"},
+						},
+						"audio": []map[string]any{
+							{"id": tc.remoteAudioID, "codecs": "mp4a.40.2", "baseUrl": base + "/aac"},
+						},
+					}
+					if tc.remoteHasFlac {
+						dash["flac"] = map[string]any{"display": true, "audio": map[string]any{"id": 30251, "codecs": "fLaC", "baseUrl": base + "/flac"}}
+					}
+					if tc.remoteHasDolby {
+						dash["dolby"] = map[string]any{"type": 2, "audio": []map[string]any{{"id": 30250, "codecs": "ec-3", "baseUrl": base + "/dolby"}}}
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"code": 0,
+						"data": map[string]any{
+							"quality":        120,
+							"accept_quality": []int{120, 80},
+							"dash":           dash,
+						},
+					})
+				case "/x/player/wbi/v2":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"code": 0,
+						"data": map[string]any{"bvid": tc.bvid, "cid": 211, "view_points": []any{}},
+					})
+				case "/video":
+					w.Header().Set("Content-Length", strconv.Itoa(len(videoM4S)))
+					_, _ = w.Write(videoM4S)
+				case "/aac":
+					w.Header().Set("Content-Length", strconv.Itoa(len(aacM4S)))
+					_, _ = w.Write(aacM4S)
+				case "/flac":
+					w.Header().Set("Content-Length", strconv.Itoa(len(flacFrag)))
+					_, _ = w.Write(flacFrag)
+				case "/dolby":
+					w.Header().Set("Content-Length", strconv.Itoa(len(dolbyFrag)))
+					_, _ = w.Write(dolbyFrag)
+				default:
+					http.NotFound(w, r)
+				}
+			}), 1)
+			base = server.URL
+			cfg := mgr.dlSettings
+			cfg.SaveCover, cfg.SaveDanmaku, cfg.SaveSubtitles = false, false, false
+			cfg.VideoQuality = "best"
+			cfg.PreferLosslessAudio = tc.preferLossless
+			cfg.PreferDolbyAudio = tc.preferDolby
+			mgr.UpdateSettings(cfg)
+
+			itemDir := filepath.Join(lib.CacheDir(), "bilibili", "2101", "videos", tc.bvid)
+			if err := os.MkdirAll(itemDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			oldMP4Bytes := []byte("ORIGINAL_LOCAL_1080P_MP4_" + tc.bvid)
+			oldMP4Sum := sha256.Sum256(oldMP4Bytes)
+			if err := os.WriteFile(filepath.Join(itemDir, "P01.mp4"), oldMP4Bytes, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			sideSum := sha256.Sum256(tc.localSidecarBytes)
+			if err := os.WriteFile(filepath.Join(itemDir, tc.localSidecarRel), tc.localSidecarBytes, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			audioName, _ := bilibili.AudioQualityInfo(tc.localAudioQuality)
+			if _, err := lib.SaveItem(itemDir, library.ItemMetadata{
+				Version:              1,
+				ID:                   "video:" + tc.bvid,
+				Site:                 "bilibili",
+				Kind:                 "video",
+				Status:               "complete",
+				Title:                "audio pref toggle test",
+				CacheStandardVersion: 3,
+				Author:               library.ItemAuthor{Site: "bilibili", Mid: 2101, UID: "2101", Name: "synth"},
+				Media: []library.MediaFile{
+					{Role: "video", Path: "P01.mp4", Bytes: int64(len(oldMP4Bytes)), SHA256: hex.EncodeToString(oldMP4Sum[:])},
+					{Role: "audio", Path: tc.localSidecarRel, Bytes: int64(len(tc.localSidecarBytes)), SHA256: hex.EncodeToString(sideSum[:])},
+				},
+				Parts: []library.VideoPartRecord{{
+					CID:             211,
+					Page:            1,
+					Title:           "P1",
+					Duration:        1,
+					File:            "P01.mp4",
+					DanmakuState:    "skipped",
+					SubtitleState:   "skipped",
+					ChaptersChecked: true,
+					Video:           library.PartVideoInfo{Quality: 80, QualityName: bilibili.QualityName(80)},
+					Audio:           library.PartAudioInfo{Quality: tc.localAudioQuality, Name: audioName, SavedAs: tc.localSidecarRel},
+				}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			task := Task{Site: "bilibili", Kind: "upgrade", TargetID: tc.bvid}
+			err := mgr.executeUpgradeTask(context.Background(), &task)
+			if tc.wantDegradedRefused {
+				if !errors.Is(err, ErrRemoteDegradedRefused) {
+					t.Fatalf("expected ErrRemoteDegradedRefused, got err=%v", err)
+				}
+				rawAfter, rErr := os.ReadFile(filepath.Join(itemDir, "P01.mp4"))
+				if rErr != nil || string(rawAfter) != string(oldMP4Bytes) {
+					t.Fatalf("P01.mp4 must stay untouched on refusal, got err=%v len=%d", rErr, len(rawAfter))
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("executeUpgradeTask unexpected error: %v", err)
+				}
+				mp4Sum, iErr := InspectMP4File(filepath.Join(itemDir, "P01.mp4"))
+				if iErr != nil || !mp4Sum.MoovBeforeMdat || mp4Sum.TrackCount != 2 {
+					t.Fatalf("upgraded P01.mp4 must be valid 2-track progressive MP4: sum=%+v err=%v", mp4Sum, iErr)
+				}
+			}
+
+			sideAfter, sErr := os.ReadFile(filepath.Join(itemDir, tc.localSidecarRel))
+			if sErr != nil || string(sideAfter) != string(tc.localSidecarBytes) {
+				t.Fatalf("existing verified sidecar %s must remain intact, err=%v", tc.localSidecarRel, sErr)
+			}
+
+			got, ok, gErr := lib.GetItem(tc.bvid)
+			if gErr != nil || !ok {
+				t.Fatalf("GetItem: ok=%v err=%v", ok, gErr)
+			}
+			if got.Parts[0].Video.Quality != tc.wantFinalVideoQ || got.Parts[0].Audio.Quality != tc.wantFinalAudioQ {
+				t.Fatalf("got part video=%d audio=%d, want video=%d audio=%d", got.Parts[0].Video.Quality, got.Parts[0].Audio.Quality, tc.wantFinalVideoQ, tc.wantFinalAudioQ)
+			}
+			if tc.wantStdStamped && got.CacheStandardVersion != library.BilibiliVideoStandardVersion {
+				t.Fatalf("CacheStandardVersion=%d, want %d", got.CacheStandardVersion, library.BilibiliVideoStandardVersion)
+			}
+			if !tc.wantStdStamped && got.CacheStandardVersion != 3 {
+				t.Fatalf("CacheStandardVersion=%d, want unchanged 3", got.CacheStandardVersion)
+			}
+		})
+	}
+}
+
+func TestBilibiliMultiPartUpgradeSkipsDowngradedPartAndUpgradesBetterPart(t *testing.T) {
+	videoM4S, err := BuildSyntheticVideoM4S(30, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aacM4S, err := BuildSyntheticAudioM4S(47)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name                string
+		bvid                string
+		p1LocalQ, p1RemoteQ int
+		p2LocalQ, p2RemoteQ int
+		wantErrDegraded     bool
+		wantP1FinalQ        int
+		wantP2FinalQ        int
+		wantP1Untouched     bool
+		wantP2Untouched     bool
+	}{
+		{
+			name:            "p1_downgraded_p2_upgraded",
+			bvid:            "BV1mpdg000001",
+			p1LocalQ:        120,
+			p1RemoteQ:       64,
+			p2LocalQ:        80,
+			p2RemoteQ:       120,
+			wantErrDegraded: false,
+			wantP1FinalQ:    120,
+			wantP2FinalQ:    120,
+			wantP1Untouched: true,
+			wantP2Untouched: false,
+		},
+		{
+			name:            "p1_upgraded_p2_downgraded",
+			bvid:            "BV1mpdg000002",
+			p1LocalQ:        80,
+			p1RemoteQ:       120,
+			p2LocalQ:        120,
+			p2RemoteQ:       64,
+			wantErrDegraded: false,
+			wantP1FinalQ:    120,
+			wantP2FinalQ:    120,
+			wantP1Untouched: false,
+			wantP2Untouched: true,
+		},
+		{
+			name:            "p1_downgraded_p2_unchanged_still_refused",
+			bvid:            "BV1mpdg000003",
+			p1LocalQ:        120,
+			p1RemoteQ:       64,
+			p2LocalQ:        80,
+			p2RemoteQ:       80,
+			wantErrDegraded: true,
+			wantP1FinalQ:    120,
+			wantP2FinalQ:    80,
+			wantP1Untouched: true,
+			wantP2Untouched: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var base string
+			mgr, lib, server := setupDownloadEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/x/web-interface/wbi/view":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"code": 0,
+						"data": map[string]any{
+							"bvid":  tc.bvid,
+							"title": "multi-part partial downgrade",
+							"owner": map[string]any{"mid": 2102, "name": "synth"},
+							"pages": []map[string]any{
+								{"cid": 301, "page": 1, "part": "P1", "duration": 1},
+								{"cid": 302, "page": 2, "part": "P2", "duration": 1},
+							},
+						},
+					})
+				case "/x/player/wbi/playurl":
+					cid, _ := strconv.ParseInt(r.URL.Query().Get("cid"), 10, 64)
+					qn := tc.p1RemoteQ
+					if cid == 302 {
+						qn = tc.p2RemoteQ
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"code": 0,
+						"data": map[string]any{
+							"quality":        qn,
+							"accept_quality": []int{120, 80, 64},
+							"dash": map[string]any{
+								"duration": 1,
+								"video":    []map[string]any{{"id": qn, "codecid": 7, "codecs": "avc1", "baseUrl": base + "/video"}},
+								"audio":    []map[string]any{{"id": 30280, "codecs": "mp4a.40.2", "baseUrl": base + "/aac"}},
+							},
+						},
+					})
+				case "/x/player/wbi/v2":
+					cid, _ := strconv.ParseInt(r.URL.Query().Get("cid"), 10, 64)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"code": 0,
+						"data": map[string]any{"bvid": tc.bvid, "cid": cid, "view_points": []any{}},
+					})
+				case "/video":
+					w.Header().Set("Content-Length", strconv.Itoa(len(videoM4S)))
+					_, _ = w.Write(videoM4S)
+				case "/aac":
+					w.Header().Set("Content-Length", strconv.Itoa(len(aacM4S)))
+					_, _ = w.Write(aacM4S)
+				default:
+					http.NotFound(w, r)
+				}
+			}), 1)
+			base = server.URL
+			cfg := mgr.dlSettings
+			cfg.SaveCover, cfg.SaveDanmaku, cfg.SaveSubtitles = false, false, false
+			cfg.VideoQuality = "best"
+			cfg.PreferLosslessAudio = false
+			cfg.PreferDolbyAudio = false
+			mgr.UpdateSettings(cfg)
+
+			itemDir := filepath.Join(lib.CacheDir(), "bilibili", "2102", "videos", tc.bvid)
+			if err := os.MkdirAll(itemDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			p1Orig := []byte("LOCAL_P1_BYTES_" + tc.bvid)
+			p2Orig := []byte("LOCAL_P2_BYTES_" + tc.bvid)
+			p1Sum := sha256.Sum256(p1Orig)
+			p2Sum := sha256.Sum256(p2Orig)
+			if err := os.WriteFile(filepath.Join(itemDir, "P01.mp4"), p1Orig, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(itemDir, "P02.mp4"), p2Orig, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := lib.SaveItem(itemDir, library.ItemMetadata{
+				Version:              1,
+				ID:                   "video:" + tc.bvid,
+				Site:                 "bilibili",
+				Kind:                 "video",
+				Status:               "complete",
+				Title:                "multi-part partial downgrade",
+				CacheStandardVersion: 3,
+				RemotePartCount:      2,
+				ExpectedPages:        []int{1, 2},
+				Author:               library.ItemAuthor{Site: "bilibili", Mid: 2102, UID: "2102", Name: "synth"},
+				Media: []library.MediaFile{
+					{Role: "video", Path: "P01.mp4", Bytes: int64(len(p1Orig)), SHA256: hex.EncodeToString(p1Sum[:])},
+					{Role: "video", Path: "P02.mp4", Bytes: int64(len(p2Orig)), SHA256: hex.EncodeToString(p2Sum[:])},
+				},
+				Parts: []library.VideoPartRecord{
+					{
+						CID: 301, Page: 1, Title: "P1", Duration: 1, File: "P01.mp4",
+						DanmakuState: "skipped", SubtitleState: "skipped", ChaptersChecked: true,
+						Video:     library.PartVideoInfo{Quality: tc.p1LocalQ, QualityName: bilibili.QualityName(tc.p1LocalQ)},
+						Audio:     library.PartAudioInfo{Quality: 30280, Name: "192K 高音质", SavedAs: "P01.mp4"},
+						Available: library.PartAvailableInfo{BestVideo: tc.p1LocalQ, BestAudio: 30280},
+					},
+					{
+						CID: 302, Page: 2, Title: "P2", Duration: 1, File: "P02.mp4",
+						DanmakuState: "skipped", SubtitleState: "skipped", ChaptersChecked: true,
+						Video:     library.PartVideoInfo{Quality: tc.p2LocalQ, QualityName: bilibili.QualityName(tc.p2LocalQ)},
+						Audio:     library.PartAudioInfo{Quality: 30280, Name: "192K 高音质", SavedAs: "P02.mp4"},
+						Available: library.PartAvailableInfo{BestVideo: tc.p2LocalQ, BestAudio: 30280},
+					},
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			task := Task{Site: "bilibili", Kind: "upgrade", TargetID: tc.bvid}
+			err := mgr.executeUpgradeTask(context.Background(), &task)
+			if tc.wantErrDegraded {
+				if !errors.Is(err, ErrRemoteDegradedRefused) {
+					t.Fatalf("expected ErrRemoteDegradedRefused when no part upgraded, got err=%v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("executeUpgradeTask unexpected error: %v", err)
+			}
+
+			p1After, err := os.ReadFile(filepath.Join(itemDir, "P01.mp4"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			p2After, err := os.ReadFile(filepath.Join(itemDir, "P02.mp4"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantP1Untouched {
+				if string(p1After) != string(p1Orig) {
+					t.Fatal("downgraded P1 media file was modified")
+				}
+			} else {
+				if mp4Sum, iErr := InspectMP4File(filepath.Join(itemDir, "P01.mp4")); iErr != nil || !mp4Sum.MoovBeforeMdat || mp4Sum.TrackCount != 2 {
+					t.Fatalf("upgraded P1 MP4 invalid: sum=%+v err=%v", mp4Sum, iErr)
+				}
+			}
+			if tc.wantP2Untouched {
+				if string(p2After) != string(p2Orig) {
+					t.Fatal("downgraded P2 media file was modified")
+				}
+			} else {
+				if mp4Sum, iErr := InspectMP4File(filepath.Join(itemDir, "P02.mp4")); iErr != nil || !mp4Sum.MoovBeforeMdat || mp4Sum.TrackCount != 2 {
+					t.Fatalf("upgraded P2 MP4 invalid: sum=%+v err=%v", mp4Sum, iErr)
+				}
+			}
+
+			got, ok, gErr := lib.GetItem(tc.bvid)
+			if gErr != nil || !ok {
+				t.Fatalf("GetItem: ok=%v err=%v", ok, gErr)
+			}
+			if len(got.Parts) != 2 || got.Parts[0].Video.Quality != tc.wantP1FinalQ || got.Parts[1].Video.Quality != tc.wantP2FinalQ {
+				t.Fatalf("unexpected part qualities: P1=%d P2=%d (want P1=%d P2=%d)", got.Parts[0].Video.Quality, got.Parts[1].Video.Quality, tc.wantP1FinalQ, tc.wantP2FinalQ)
+			}
+			if got.CacheStandardVersion != 3 {
+				t.Fatalf("CacheStandardVersion=%d, must NOT falsely stamp v4 when any part was downgraded", got.CacheStandardVersion)
+			}
+		})
+	}
+}
