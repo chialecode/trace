@@ -854,3 +854,682 @@ func TestXArticleVideoBeforeImagesUpgradeAndRecachePreservesExactImageIdentity(t
 		t.Fatalf("case C expected hits=(0,1,0) [reuse Img1+Img3, fetch missing Img2], got (%d,%d,%d)", img1Hits.Load(), img2Hits.Load(), img3Hits.Load())
 	}
 }
+
+func TestXImageCoverArticleDiskDimUpgradeAndDecodedDimensions(t *testing.T) {
+	smallJPG := buildSynthJPEG(t, 320, 180)
+	tinyPNG := buildSynthPNG(t, 160, 90)
+	hdCoverPNG := buildSynthPNG(t, 1080, 1440)
+	hdPhotoPNG := buildSynthPNG(t, 1280, 960)
+	artCoverPNG := buildSynthPNG(t, 1200, 675)
+	artImgPNG := buildSynthPNG(t, 1200, 800)
+	mp4_720 := buildProgressiveMP4WithDims(t, 720, 960)
+
+	var (
+		singleCovHits atomic.Int32
+		photoHits     atomic.Int32
+		gifCovHits    atomic.Int32
+		vidCovHits    atomic.Int32
+		artCovHits    atomic.Int32
+		artImgHits    atomic.Int32
+		downgradeMode atomic.Bool
+	)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serveImg := func(b []byte, ct string) {
+			w.Header().Set("Content-Type", ct)
+			w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+			_, _ = w.Write(b)
+		}
+		switch {
+		case strings.Contains(r.URL.Path, "SingleCov5001"):
+			singleCovHits.Add(1)
+			if downgradeMode.Load() {
+				serveImg(tinyPNG, "image/png")
+			} else {
+				serveImg(hdCoverPNG, "image/png")
+			}
+		case strings.Contains(r.URL.Path, "Photo5002"):
+			photoHits.Add(1)
+			if downgradeMode.Load() {
+				serveImg(tinyPNG, "image/png")
+			} else {
+				serveImg(hdPhotoPNG, "image/png")
+			}
+		case strings.Contains(r.URL.Path, "GifCov5002"):
+			gifCovHits.Add(1)
+			if downgradeMode.Load() {
+				serveImg(tinyPNG, "image/png")
+			} else {
+				serveImg(hdCoverPNG, "image/png")
+			}
+		case strings.Contains(r.URL.Path, "VidCov5002"):
+			vidCovHits.Add(1)
+			if downgradeMode.Load() {
+				serveImg(tinyPNG, "image/png")
+			} else {
+				serveImg(hdCoverPNG, "image/png")
+			}
+		case strings.Contains(r.URL.Path, "ArtCov5003"):
+			artCovHits.Add(1)
+			if downgradeMode.Load() {
+				serveImg(tinyPNG, "image/png")
+			} else {
+				serveImg(artCoverPNG, "image/png")
+			}
+		case strings.Contains(r.URL.Path, "ArtImg5003"):
+			artImgHits.Add(1)
+			if downgradeMode.Load() {
+				serveImg(tinyPNG, "image/png")
+			} else {
+				serveImg(artImgPNG, "image/png")
+			}
+		case strings.HasSuffix(r.URL.Path, ".mp4"):
+			serveRangeBytes(w, r, mp4_720, "video/mp4", 0, nil)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	mgr, libStore, _, _, _ := setupDouyinDownloadTestEnv(t, http.NotFoundHandler(), 1)
+	mgr.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
+		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			resp := rec.Result()
+			resp.Request = req
+			return resp, nil
+		})
+	})
+	planner := newFakeXSitePlanner()
+	mgr.RegisterWorkPlanner(planner)
+
+	// 1. Single-video cover: v4 320x180 cover.jpg upgrades to 1080x1440 cover.png (0 video redownloads),
+	//    and re-run at v5 makes 0 cover hits.
+	const idSingle = "1791257321273795001"
+	dirSingle := filepath.Join(libStore.CacheDir(), "x", "900051", "posts", idSingle)
+	if err := os.MkdirAll(dirSingle, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(dirSingle, "cover.jpg"), smallJPG, 0o600)
+	_ = os.WriteFile(filepath.Join(dirSingle, "video.mp4"), mp4_720, 0o600)
+	if _, err := libStore.SaveItem(dirSingle, library.ItemMetadata{
+		Version: 1, ID: "dynamic:" + idSingle, Site: "x", Kind: "dynamic", Status: "complete",
+		Title: "Single video cover upgrade", Desc: "Single video cover upgrade", Text: "Single video cover upgrade",
+		DynamicType: "video", TypeLabel: "视频", URL: "https://x.com/synth_u/status/" + idSingle,
+		PubTs: 1763805001, Duration: 2, CacheStandardVersion: 4,
+		Author: library.ItemAuthor{Site: "x", UID: "900051", UniqueID: "synth_u", Name: "Synth"},
+		Media: []library.MediaFile{
+			{Role: "cover", Path: "cover.jpg", Width: 720, Height: 960}, // mislabeled manifest dims!
+			{Role: "video", Path: "video.mp4", Width: 720, Height: 960, Duration: 2},
+		},
+		DouyinVideo: &library.DouyinVideoInfo{
+			MediaID: "7_sv5001", File: "video.mp4", Gear: "720P", QualityName: "720P",
+			Codec: "avc", Width: 720, Height: 960, Bitrate: 2176000,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	planner.setWorkPlan(idSingle, func(_ int) (WorkDownloadPlan, error) {
+		return WorkDownloadPlan{
+			Site: site.X, ItemKey: "x:dynamic:" + idSingle, TargetID: idSingle, Kind: "single_mp4",
+			CanonicalURL: "https://x.com/synth_u/status/" + idSingle,
+			AuthorUID:    "900051", AuthorName: "Synth", Title: "Single video cover upgrade", Desc: "Single video cover upgrade",
+			PubTs: 1763805001, DurationSec: 2, Codec: "avc", QualityName: "720P", VideoGear: "720P",
+			Width: 720, Height: 960, Bitrate: 2176000, MediaID: "7_sv5001",
+			CoverURLs: []string{"https://pbs.twimg.com/ext_tw_video_thumb/5001/pu/img/SingleCov5001.png"},
+			VideoURLs: []string{"https://video.twimg.com/ext_tw_video/5001/pu/vid/avc1/720x960/v.mp4"},
+			Transport: site.XMediaTransport("", false),
+		}, nil
+	})
+
+	tk1, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idSingle, Source: "queue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitForTaskTerminal(t, mgr, tk1.TaskID, 10*time.Second); got.Status != "completed" {
+		t.Fatalf("single-video cover upgrade failed: %q %q", got.Status, got.ErrorMessage)
+	}
+	itemSingle, ok, _ := libStore.GetItem("x:dynamic:" + idSingle)
+	if !ok || itemSingle.CacheStandardVersion != library.XCacheStandardVersion {
+		t.Fatalf("single-video item std=%d, want %d", itemSingle.CacheStandardVersion, library.XCacheStandardVersion)
+	}
+	var gotCover *library.MediaFile
+	for i := range itemSingle.Media {
+		if itemSingle.Media[i].Role == "cover" {
+			gotCover = &itemSingle.Media[i]
+		}
+	}
+	if gotCover == nil || gotCover.Path != "cover.png" || gotCover.Width != 1080 || gotCover.Height != 1440 {
+		t.Fatalf("single-video cover not upgraded to 1080x1440 cover.png: %+v", gotCover)
+	}
+	// Re-run at v5: 0 cover hits!
+	singleCovHits.Store(0)
+	tk1b, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idSingle, Source: "queue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitForTaskTerminal(t, mgr, tk1b.TaskID, 10*time.Second); got.Status != "completed" {
+		t.Fatalf("single-video v5 re-run failed: %q %q", got.Status, got.ErrorMessage)
+	}
+	if singleCovHits.Load() != 0 {
+		t.Fatalf("v5 single-video cover must reuse local file with 0 CDN hits, got %d", singleCovHits.Load())
+	}
+
+	// 2. Mixed post (photo with lied manifest dims + GIF cover + video cover):
+	//    - Photo page has disk 320x180 with lied manifest 1280x960 -> upgrades to real 1280x960 and writes decoded dims to NotePageRecord!
+	//    - GIF cover & video cover have 320x180 on disk (mislabeled as 720x960 video dims) -> upgrade to 1080x1440 and record REAL cover dims (1080x1440, NOT 720x960)!
+	//    - Video page retains 720x960 video dims on NotePageRecord!
+	const idMixed = "1791257321273795002"
+	dirMixed := filepath.Join(libStore.CacheDir(), "x", "900051", "posts", idMixed)
+	if err := os.MkdirAll(filepath.Join(dirMixed, "images"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(dirMixed, "images", "01.jpg"), smallJPG, 0o600)
+	_ = os.WriteFile(filepath.Join(dirMixed, "images", "02.jpg"), smallJPG, 0o600)
+	_ = os.WriteFile(filepath.Join(dirMixed, "images", "02.mp4"), mp4_720, 0o600)
+	_ = os.WriteFile(filepath.Join(dirMixed, "images", "03.jpg"), smallJPG, 0o600)
+	_ = os.WriteFile(filepath.Join(dirMixed, "images", "03.mp4"), mp4_720, 0o600)
+	if _, err := libStore.SaveItem(dirMixed, library.ItemMetadata{
+		Version: 1, ID: "dynamic:" + idMixed, Site: "x", Kind: "dynamic", Status: "complete",
+		Title: "Mixed X upgrade", Desc: "Mixed X upgrade", Text: "Mixed X upgrade",
+		DynamicType: "draw", TypeLabel: "图文", URL: "https://x.com/synth_u/status/" + idMixed,
+		PubTs: 1763805002, CacheStandardVersion: 4,
+		Author: library.ItemAuthor{Site: "x", UID: "900051", UniqueID: "synth_u", Name: "Synth"},
+		Media: []library.MediaFile{
+			{Role: "image", Path: "images/01.jpg", Width: 1280, Height: 960}, // lied manifest dims vs 320x180 disk!
+			{Role: "cover", Path: "images/02.jpg", Width: 720, Height: 960},  // video dims polluted GIF cover!
+			{Role: "video", Path: "images/02.mp4", GIF: true, Width: 720, Height: 960, Duration: 2},
+			{Role: "cover", Path: "images/03.jpg", Width: 720, Height: 960}, // video dims polluted video cover!
+			{Role: "video", Path: "images/03.mp4", Width: 720, Height: 960, Duration: 2},
+		},
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "image", MediaID: "3_p1", Image: "images/01.jpg", Width: 1280, Height: 960},
+			{Index: 2, Kind: "video", GIF: true, MediaID: "16_g2", Cover: "images/02.jpg", Video: "images/02.mp4", Width: 720, Height: 960, Duration: 2},
+			{Index: 3, Kind: "video", MediaID: "7_v3", Cover: "images/03.jpg", Video: "images/03.mp4", Width: 720, Height: 960, Duration: 2,
+				VideoInfo: &library.DouyinVideoInfo{MediaID: "7_v3", File: "images/03.mp4", Gear: "720P", QualityName: "720P", Codec: "avc", Width: 720, Height: 960, Bitrate: 2176000}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	planner.setWorkPlan(idMixed, func(_ int) (WorkDownloadPlan, error) {
+		return WorkDownloadPlan{
+			Site: site.X, ItemKey: "x:dynamic:" + idMixed, TargetID: idMixed, Kind: "image_note",
+			CanonicalURL: "https://x.com/synth_u/status/" + idMixed,
+			AuthorUID:    "900051", AuthorName: "Synth", Title: "Mixed X upgrade", Desc: "Mixed X upgrade", PubTs: 1763805002,
+			Pages: []PlannedNotePage{
+				{Index: 1, Kind: "image", MediaID: "3_p1", Width: 1280, Height: 960, ImageURLs: []string{"https://pbs.twimg.com/media/Photo5002?format=png&name=orig"}},
+				{Index: 2, Kind: "gif", MediaID: "16_g2", Width: 720, Height: 960, DurationSec: 2, ImageURLs: []string{"https://pbs.twimg.com/tweet_video_thumb/GifCov5002.png"}, VideoURLs: []string{"https://video.twimg.com/tweet_video/g2.mp4"}},
+				{Index: 3, Kind: "video", MediaID: "7_v3", Width: 720, Height: 960, DurationSec: 2, Bitrate: 2176000, Codec: "avc", QualityName: "720P", ImageURLs: []string{"https://pbs.twimg.com/ext_tw_video_thumb/3/pu/img/VidCov5002.png"}, VideoURLs: []string{"https://video.twimg.com/ext_tw_video/3/pu/vid/avc1/720x960/v3.mp4"}},
+			},
+			Transport: site.XMediaTransport("", false),
+		}, nil
+	})
+
+	tk2, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idMixed, Source: "queue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitForTaskTerminal(t, mgr, tk2.TaskID, 10*time.Second); got.Status != "completed" {
+		t.Fatalf("mixed post upgrade failed: %q %q", got.Status, got.ErrorMessage)
+	}
+	itemMixed, ok, _ := libStore.GetItem("x:dynamic:" + idMixed)
+	if !ok || itemMixed.CacheStandardVersion != library.XCacheStandardVersion || len(itemMixed.NotePages) != 3 {
+		t.Fatalf("mixed item = %+v", itemMixed)
+	}
+	if itemMixed.NotePages[0].Image != "images/01.png" || itemMixed.NotePages[0].Width != 1280 || itemMixed.NotePages[0].Height != 960 {
+		t.Fatalf("photo page not upgraded with decoded dims: %+v", itemMixed.NotePages[0])
+	}
+	if itemMixed.NotePages[1].Cover != "images/02.png" || itemMixed.NotePages[2].Cover != "images/03.png" {
+		t.Fatalf("GIF/video covers not upgraded: gif=%q vid=%q", itemMixed.NotePages[1].Cover, itemMixed.NotePages[2].Cover)
+	}
+	byPath := make(map[string]library.MediaFile, len(itemMixed.Media))
+	for _, mf := range itemMixed.Media {
+		byPath[mf.Path] = mf
+	}
+	if mf := byPath["images/02.png"]; mf.Width != 1080 || mf.Height != 1440 {
+		t.Fatalf("GIF cover dims polluted (want decoded 1080x1440, not video 720x960): %+v", mf)
+	}
+	if mf := byPath["images/03.png"]; mf.Width != 1080 || mf.Height != 1440 {
+		t.Fatalf("video cover dims polluted (want decoded 1080x1440, not video 720x960): %+v", mf)
+	}
+
+	// Verify downgrade guard on GIF/video cover + photo: when remote serves 160x90, local 1080x1440/1280x960 is kept!
+	downgradeMode.Store(true)
+	// Seed a fresh v4 item with high-res cover (1080x1440) erroneously stamped with video's 720x960!
+	const idMixedGuard = "1791257321273795004"
+	dirGuard := filepath.Join(libStore.CacheDir(), "x", "900051", "posts", idMixedGuard)
+	if err := os.MkdirAll(filepath.Join(dirGuard, "images"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(dirGuard, "images", "01.png"), hdCoverPNG, 0o600)
+	_ = os.WriteFile(filepath.Join(dirGuard, "images", "01.mp4"), mp4_720, 0o600)
+	if _, err := libStore.SaveItem(dirGuard, library.ItemMetadata{
+		Version: 1, ID: "dynamic:" + idMixedGuard, Site: "x", Kind: "dynamic", Status: "complete",
+		Title: "Cover dim repair & downgrade guard", Desc: "Cover dim repair & downgrade guard", Text: "Cover dim repair & downgrade guard",
+		DynamicType: "draw", TypeLabel: "图文", URL: "https://x.com/synth_u/status/" + idMixedGuard,
+		PubTs: 1763805004, CacheStandardVersion: 4,
+		Author: library.ItemAuthor{Site: "x", UID: "900051", UniqueID: "synth_u", Name: "Synth"},
+		Media: []library.MediaFile{
+			{Role: "cover", Path: "images/01.png", Width: 720, Height: 960}, // stale video dims on 1080x1440 cover!
+			{Role: "video", Path: "images/01.mp4", Width: 720, Height: 960, Duration: 2},
+		},
+		NotePages: []library.NotePageRecord{{
+			Index: 1, Kind: "video", MediaID: "7_vg1", Cover: "images/01.png", Video: "images/01.mp4", Width: 720, Height: 960, Duration: 2,
+			VideoInfo: &library.DouyinVideoInfo{MediaID: "7_vg1", File: "images/01.mp4", Gear: "720P", QualityName: "720P", Codec: "avc", Width: 720, Height: 960, Bitrate: 2176000},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	planner.setWorkPlan(idMixedGuard, func(_ int) (WorkDownloadPlan, error) {
+		return WorkDownloadPlan{
+			Site: site.X, ItemKey: "x:dynamic:" + idMixedGuard, TargetID: idMixedGuard, Kind: "image_note",
+			CanonicalURL: "https://x.com/synth_u/status/" + idMixedGuard,
+			AuthorUID:    "900051", AuthorName: "Synth", Title: "Cover dim repair & downgrade guard", Desc: "Cover dim repair & downgrade guard", PubTs: 1763805004,
+			Pages: []PlannedNotePage{{
+				Index: 1, Kind: "video", MediaID: "7_vg1", Width: 720, Height: 960, DurationSec: 2, Bitrate: 2176000, Codec: "avc", QualityName: "720P",
+				ImageURLs: []string{"https://pbs.twimg.com/ext_tw_video_thumb/4/pu/img/VidCov5002.png"},
+				VideoURLs: []string{"https://video.twimg.com/ext_tw_video/4/pu/vid/avc1/720x960/vg1.mp4"},
+			}},
+			Transport: site.XMediaTransport("", false),
+		}, nil
+	})
+	tkGuard, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idMixedGuard, Source: "queue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitForTaskTerminal(t, mgr, tkGuard.TaskID, 10*time.Second); got.Status != "completed" {
+		t.Fatalf("mixed cover downgrade-guard task failed: %q %q", got.Status, got.ErrorMessage)
+	}
+	itemGuard, ok, _ := libStore.GetItem("x:dynamic:" + idMixedGuard)
+	if !ok || itemGuard.CacheStandardVersion != library.XCacheStandardVersion {
+		t.Fatalf("guard item std=%d", itemGuard.CacheStandardVersion)
+	}
+	var guardCov *library.MediaFile
+	for i := range itemGuard.Media {
+		if itemGuard.Media[i].Role == "cover" {
+			guardCov = &itemGuard.Media[i]
+		}
+	}
+	if guardCov == nil || guardCov.Width != 1080 || guardCov.Height != 1440 {
+		t.Fatalf("downgrade guard must preserve 1080x1440 cover and repair stale 720x960 dims, got %+v", guardCov)
+	}
+	downgradeMode.Store(false)
+
+	// 3. Article cover & article block image with lied manifest dims upgrade cleanly and converge at v5.
+	const idArt = "1791257321273795003"
+	dirArt := filepath.Join(libStore.CacheDir(), "x", "900051", "posts", idArt)
+	if err := os.MkdirAll(filepath.Join(dirArt, "images"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(dirArt, "cover.jpg"), smallJPG, 0o600)
+	_ = os.WriteFile(filepath.Join(dirArt, "images", "01.jpg"), smallJPG, 0o600)
+	if _, err := libStore.SaveItem(dirArt, library.ItemMetadata{
+		Version: 1, ID: "dynamic:" + idArt, Site: "x", Kind: "dynamic", Status: "complete",
+		Title: "Article Upgrade", Desc: "Essay text", Text: "Essay text",
+		DynamicType: "article", TypeLabel: "文章", URL: "https://x.com/synth_u/status/" + idArt,
+		PubTs: 1763805003, CacheStandardVersion: 4,
+		Author: library.ItemAuthor{Site: "x", UID: "900051", UniqueID: "synth_u", Name: "Synth"},
+		Media: []library.MediaFile{
+			{Role: "cover", Path: "cover.jpg", Width: 1200, Height: 675},     // lied manifest vs 320x180 disk!
+			{Role: "image", Path: "images/01.jpg", Width: 1200, Height: 800}, // lied manifest vs 320x180 disk!
+		},
+		Article: &library.ItemArticle{
+			Title: "Article Upgrade", CoverRel: "cover.jpg", PlainText: "Essay text",
+			Blocks: []library.ItemArticleBlock{
+				{Type: "unstyled", Text: "Essay text"},
+				{Type: "atomic", MediaRel: "images/01.jpg"},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	planner.setWorkPlan(idArt, func(_ int) (WorkDownloadPlan, error) {
+		return WorkDownloadPlan{
+			Site: site.X, ItemKey: "x:dynamic:" + idArt, TargetID: idArt, Kind: "dynamic",
+			CanonicalURL: "https://x.com/synth_u/status/" + idArt,
+			AuthorUID:    "900051", AuthorName: "Synth", Title: "Article Upgrade", Desc: "Essay text", PubTs: 1763805003,
+			Article: &PlannedArticle{
+				Title: "Article Upgrade", PlainText: "Essay text",
+				CoverURLs:   []string{"https://pbs.twimg.com/media/ArtCov5003?format=png&name=orig"},
+				CoverWidth:  1200,
+				CoverHeight: 675,
+				Blocks: []PlannedArticleBlock{
+					{Type: "unstyled", Text: "Essay text"},
+					{Type: "atomic", MediaID: "art_i1", Width: 1200, Height: 800, ImageURLs: []string{"https://pbs.twimg.com/media/ArtImg5003?format=png&name=orig"}},
+				},
+			},
+			Transport: site.XMediaTransport("", false),
+		}, nil
+	})
+	artCovHits.Store(0)
+	artImgHits.Store(0)
+	tkArt, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idArt, Source: "queue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitForTaskTerminal(t, mgr, tkArt.TaskID, 10*time.Second); got.Status != "completed" {
+		t.Fatalf("article image upgrade failed: %q %q", got.Status, got.ErrorMessage)
+	}
+	itemArt, ok, _ := libStore.GetItem("x:dynamic:" + idArt)
+	if !ok || itemArt.Article == nil || itemArt.Article.CoverRel != "cover.png" || itemArt.Article.Blocks[1].MediaRel != "images/01.png" {
+		t.Fatalf("article assets not upgraded: %+v", itemArt.Article)
+	}
+	if artCovHits.Load() != 1 || artImgHits.Load() != 1 {
+		t.Fatalf("expected 1 hit each for upgraded article cover+image, got (%d,%d)", artCovHits.Load(), artImgHits.Load())
+	}
+	// Re-run at v5: 0 hits!
+	artCovHits.Store(0)
+	artImgHits.Store(0)
+	tkArt2, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idArt, Source: "queue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitForTaskTerminal(t, mgr, tkArt2.TaskID, 10*time.Second); got.Status != "completed" {
+		t.Fatalf("article v5 re-run failed: %q %q", got.Status, got.ErrorMessage)
+	}
+	if artCovHits.Load() != 0 || artImgHits.Load() != 0 {
+		t.Fatalf("v5 article must reuse local cover+image with 0 hits, got (%d,%d)", artCovHits.Load(), artImgHits.Load())
+	}
+}
+
+func TestXSniffedImageUpgradeOptionsIsolatedFromDouyin(t *testing.T) {
+	// X-2: Verify Douyin callers keep Douyin's exact upgrade options while X callers
+	// use XImageSlotUpgradeOptions and do NOT invoke site.DouyinImageSlotHasUpgrade.
+	webpBytes := buildSynthVP8LWebP(64, 64)
+	jpgBytes := buildSynthJPEG(t, 64, 64)
+
+	var dyHits, xHits atomic.Int32
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "dy_tpl"):
+			dyHits.Add(1)
+			w.Header().Set("Content-Type", "image/jpeg")
+			w.Header().Set("Content-Length", strconv.Itoa(len(jpgBytes)))
+			_, _ = w.Write(jpgBytes)
+		case strings.Contains(r.URL.Path, "x_same_webp"):
+			xHits.Add(1)
+			w.Header().Set("Content-Type", "image/webp")
+			w.Header().Set("Content-Length", strconv.Itoa(len(webpBytes)))
+			_, _ = w.Write(webpBytes)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	mgr, _, _, _, _ := setupDouyinDownloadTestEnv(t, http.NotFoundHandler(), 1)
+	mgr.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
+		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			resp := rec.Result()
+			resp.Request = req
+			return resp, nil
+		})
+	})
+
+	// 1. Douyin caller: local .webp with Douyin ImageX template .jpeg candidate at std < DouyinCacheStandardVersion MUST upgrade.
+	dyDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dyDir, "images"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(dyDir, "images", "01.webp"), webpBytes, 0o600)
+	dyPrev := library.ItemMetadata{
+		Site:                 "douyin",
+		ItemDir:              dyDir,
+		CacheStandardVersion: library.DouyinCacheStandardVersion - 1,
+		Media:                []library.MediaFile{{Role: "image", Path: "images/01.webp", Width: 64, Height: 64}},
+	}
+	dyTask := &Task{TaskID: "dy-iso-1", Site: "douyin"}
+	dyURLs := []string{"https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/dy_tpl~tplv-dy-aweme-images-ds-rs-v1:0:0:q80.jpeg"}
+	dyTransport := site.MediaTransportSpec{
+		Site:           site.Douyin,
+		AllowedDomains: []string{"douyinpic.com"},
+	}
+	dyOut, err := mgr.cacheDouyinSniffedImage(context.Background(), dyTask, dyDir, dyPrev, true, "image", "images/01", dyURLs, 64, 64, dyTransport, nil)
+	if err != nil {
+		t.Fatalf("Douyin cacheDouyinSniffedImage failed: %v", err)
+	}
+	if dyHits.Load() != 1 || dyOut.Path != "images/01.jpg" {
+		t.Fatalf("Douyin caller isolation broken: hits=%d out=%+v", dyHits.Load(), dyOut)
+	}
+
+	// 2. X caller: local .jpg with a Douyin-style lower-quality :q75 localSource and ~noop candidate
+	//    (same format .jpg, same 64x64 pixels, isCover=false) must NOT trigger DouyinImageSlotHasUpgrade
+	//    — X uses XImageSlotUpgradeOptions!
+	xDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(xDir, "images"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(xDir, "images", "01.jpg"), jpgBytes, 0o600)
+	dyLowerSrc := "https://pbs.twimg.com/media/x_same_webp~tplv-dy:720:720:q75.jpeg?format=jpg&name=orig"
+	xPrev := library.ItemMetadata{
+		Site:                 "x",
+		ItemDir:              xDir,
+		CacheStandardVersion: library.XCacheStandardVersion - 1,
+		Media:                []library.MediaFile{{Role: "image", Path: "images/01.jpg", Source: dyLowerSrc, Width: 64, Height: 64}},
+	}
+	xTask := &Task{TaskID: "x-iso-1", Site: "x"}
+	xURLs := []string{"https://pbs.twimg.com/media/x_same_webp~noop.jpeg?format=jpg&name=orig"}
+	if !site.DouyinImageSlotHasUpgrade("images/01.jpg", dyLowerSrc, xURLs) {
+		t.Fatal("sanity check: DouyinImageSlotHasUpgrade should match :q75 -> ~noop template")
+	}
+	if XImageSlotHasUpgrade("images/01.jpg", dyLowerSrc, xURLs, false) {
+		t.Fatal("XImageSlotHasUpgrade must NOT match Douyin :q75 -> ~noop template on same-format orig X photo")
+	}
+	xTransport := site.XMediaTransport("", false)
+	xOut, err := mgr.cacheSniffedImageWithUpgradeOpts(
+		context.Background(), xTask, xDir, xPrev, true, "image", "images/01", xURLs, 64, 64, xTransport, nil,
+		XImageSlotUpgradeOptions(xPrev.CacheStandardVersion, xURLs, false),
+	)
+	if err != nil {
+		t.Fatalf("X cacheSniffedImageWithUpgradeOpts failed: %v", err)
+	}
+	if xHits.Load() != 0 || xOut.Path != "images/01.jpg" {
+		t.Fatalf("X caller must not invoke Douyin upgrade rules: hits=%d out=%+v", xHits.Load(), xOut)
+	}
+}
+
+func TestXVideoPostDownloadNonDowngradeGuardAndNominalBitrateAntiLoop(t *testing.T) {
+	mp4_720 := buildProgressiveMP4WithDims(t, 1280, 720)
+	mp4_360 := buildProgressiveMP4WithDims(t, 640, 360)
+
+	var (
+		serveDowngraded atomic.Bool
+		singleVidHits   atomic.Int32
+		mixedVidHits    atomic.Int32
+	)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "sv_guard.mp4"):
+			singleVidHits.Add(1)
+			if serveDowngraded.Load() {
+				serveRangeBytes(w, r, mp4_360, "video/mp4", 0, nil)
+			} else {
+				serveRangeBytes(w, r, mp4_720, "video/mp4", 0, nil)
+			}
+		case strings.Contains(r.URL.Path, "mx_guard.mp4"):
+			mixedVidHits.Add(1)
+			if serveDowngraded.Load() {
+				serveRangeBytes(w, r, mp4_360, "video/mp4", 0, nil)
+			} else {
+				serveRangeBytes(w, r, mp4_720, "video/mp4", 0, nil)
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	mgr, libStore, _, _, _ := setupDouyinDownloadTestEnv(t, http.NotFoundHandler(), 1)
+	mgr.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
+		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			resp := rec.Result()
+			resp.Request = req
+			return resp, nil
+		})
+	})
+	planner := newFakeXSitePlanner()
+	mgr.RegisterWorkPlanner(planner)
+
+	// 1. Nominal bitrate non-loop: X API declares nominal tier cap 2,176,000 bps while
+	//    actual synthetic VBR MP4 is tiny (~5 KB / 2s ≈ 20 Kbps). DouyinVideo.Bitrate
+	//    MUST retain nominal 2,176,000 and subsequent runs must make 0 video hits!
+	const idNom = "1791257321273795010"
+	nomPlan := WorkDownloadPlan{
+		Site: site.X, ItemKey: "x:dynamic:" + idNom, TargetID: idNom, Kind: "single_mp4",
+		CanonicalURL: "https://x.com/synth_u/status/" + idNom,
+		AuthorUID:    "900052", AuthorName: "Synth", Title: "Nominal bitrate test", Desc: "Nominal bitrate test",
+		PubTs: 1763805010, DurationSec: 2, Codec: "avc", QualityName: "720P", VideoGear: "720P",
+		Width: 1280, Height: 720, Bitrate: 2176000, MediaID: "7_nom1",
+		VideoURLs: []string{"https://video.twimg.com/ext_tw_video/5010/pu/vid/avc1/1280x720/sv_guard.mp4"},
+		Transport: site.XMediaTransport("", false),
+	}
+	planner.setWorkPlan(idNom, func(_ int) (WorkDownloadPlan, error) { return nomPlan, nil })
+	serveDowngraded.Store(false)
+	singleVidHits.Store(0)
+
+	tNom1, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idNom, Source: "manual"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitForTaskTerminal(t, mgr, tNom1.TaskID, 10*time.Second); got.Status != "completed" {
+		t.Fatalf("nominal video cache failed: %q %q", got.Status, got.ErrorMessage)
+	}
+	itemNom, ok, _ := libStore.GetItem("x:dynamic:" + idNom)
+	if !ok || itemNom.DouyinVideo == nil || itemNom.DouyinVideo.Bitrate != 2176000 {
+		t.Fatalf("X nominal Bitrate must be preserved (not overwritten with disk VBR): got %+v", itemNom.DouyinVideo)
+	}
+	if xSingleVideoNeedsUpgrade(itemNom, nomPlan) {
+		t.Fatal("xSingleVideoNeedsUpgrade must be false for identical nominal bitrate (anti-loop)")
+	}
+	// Re-run: 0 video CDN requests!
+	singleVidHits.Store(0)
+	tNom2, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idNom, Source: "queue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitForTaskTerminal(t, mgr, tNom2.TaskID, 10*time.Second); got.Status != "completed" {
+		t.Fatalf("nominal re-run failed: %q %q", got.Status, got.ErrorMessage)
+	}
+	if singleVidHits.Load() != 0 {
+		t.Fatalf("nominal bitrate re-run must make 0 video CDN hits, got %d", singleVidHits.Load())
+	}
+
+	// 2. X-4: Single-video post-download pixel non-downgrade guard!
+	//    Remote claims 1920x1080 @ 10,368,000, triggering upgrade, but CDN actually serves 640x360 MP4!
+	//    Must discard 640x360 and retain local 1280x720 MP4 + original DouyinVideo metadata!
+	serveDowngraded.Store(true)
+	singleVidHits.Store(0)
+	fake1080Plan := nomPlan
+	fake1080Plan.Width = 1920
+	fake1080Plan.Height = 1080
+	fake1080Plan.Bitrate = 10368000
+	fake1080Plan.QualityName = "1080P"
+	fake1080Plan.VideoGear = "1080P"
+	planner.setWorkPlan(idNom, func(_ int) (WorkDownloadPlan, error) { return fake1080Plan, nil })
+
+	tGuard1, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idNom, Source: "queue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitForTaskTerminal(t, mgr, tGuard1.TaskID, 10*time.Second); got.Status != "completed" {
+		t.Fatalf("single-video post-download guard failed: %q %q", got.Status, got.ErrorMessage)
+	}
+	if singleVidHits.Load() < 1 {
+		t.Fatal("expected single-video upgrade attempt to hit CDN before post-download guard rejected 640x360")
+	}
+	itemAfterGuard, ok, _ := libStore.GetItem("x:dynamic:" + idNom)
+	if !ok || itemAfterGuard.DouyinVideo == nil || itemAfterGuard.DouyinVideo.Width != 1280 || itemAfterGuard.DouyinVideo.Height != 720 || itemAfterGuard.DouyinVideo.Bitrate != 2176000 {
+		t.Fatalf("single-video post-download guard must preserve 1280x720 @ 2176000, got %+v", itemAfterGuard.DouyinVideo)
+	}
+	diskSingle, err := os.ReadFile(filepath.Join(itemAfterGuard.ItemDir, "video.mp4"))
+	if err != nil || !bytes.Equal(diskSingle, mp4_720) {
+		t.Fatalf("single-video on disk was overwritten by downgraded 640x360 MP4 (len=%d, want %d)", len(diskSingle), len(mp4_720))
+	}
+
+	// 3. X-4 + zero-bitrate upgrade on mixed-post video page!
+	const idMixedVid = "1791257321273795011"
+	dirMV := filepath.Join(libStore.CacheDir(), "x", "900052", "posts", idMixedVid)
+	if err := os.MkdirAll(filepath.Join(dirMV, "images"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(dirMV, "images", "01.mp4"), mp4_720, 0o600)
+	if _, err := libStore.SaveItem(dirMV, library.ItemMetadata{
+		Version: 1, ID: "dynamic:" + idMixedVid, Site: "x", Kind: "dynamic", Status: "complete",
+		Title: "Mixed video guard", Desc: "Mixed video guard", Text: "Mixed video guard",
+		DynamicType: "draw", TypeLabel: "图文", URL: "https://x.com/synth_u/status/" + idMixedVid,
+		PubTs: 1763805011, CacheStandardVersion: 4,
+		Author: library.ItemAuthor{Site: "x", UID: "900052", UniqueID: "synth_u", Name: "Synth"},
+		Media:  []library.MediaFile{{Role: "video", Path: "images/01.mp4", Width: 1280, Height: 720, Duration: 2}},
+		NotePages: []library.NotePageRecord{{
+			Index: 1, Kind: "video", MediaID: "7_mv1", Video: "images/01.mp4", Width: 1280, Height: 720, Duration: 2,
+			VideoInfo: &library.DouyinVideoInfo{MediaID: "7_mv1", File: "images/01.mp4", Gear: "720P", QualityName: "720P", Codec: "avc", Width: 1280, Height: 720, Bitrate: 0},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// First: remote claims 1280x720 @ 2,176,000 (upgrading local Bitrate==0), but CDN serves downgraded 640x360!
+	mixedPlan := WorkDownloadPlan{
+		Site: site.X, ItemKey: "x:dynamic:" + idMixedVid, TargetID: idMixedVid, Kind: "image_note",
+		CanonicalURL: "https://x.com/synth_u/status/" + idMixedVid,
+		AuthorUID:    "900052", AuthorName: "Synth", Title: "Mixed video guard", Desc: "Mixed video guard", PubTs: 1763805011,
+		Pages: []PlannedNotePage{{
+			Index: 1, Kind: "video", MediaID: "7_mv1", Width: 1280, Height: 720, DurationSec: 2,
+			Codec: "avc", QualityName: "720P", Gear: "720P", Bitrate: 2176000,
+			VideoURLs: []string{"https://video.twimg.com/ext_tw_video/5011/pu/vid/avc1/1280x720/mx_guard.mp4"},
+		}},
+		Transport: site.XMediaTransport("", false),
+	}
+	planner.setWorkPlan(idMixedVid, func(_ int) (WorkDownloadPlan, error) { return mixedPlan, nil })
+	serveDowngraded.Store(true)
+	mixedVidHits.Store(0)
+
+	tMVGuard, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idMixedVid, Source: "queue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitForTaskTerminal(t, mgr, tMVGuard.TaskID, 10*time.Second); got.Status != "completed" {
+		t.Fatalf("mixed video post-download guard failed: %q %q", got.Status, got.ErrorMessage)
+	}
+	if mixedVidHits.Load() < 1 {
+		t.Fatal("expected Bitrate==0 mixed video page to attempt upgrade")
+	}
+	mvAfterGuard, ok, _ := libStore.GetItem("x:dynamic:" + idMixedVid)
+	if !ok || len(mvAfterGuard.NotePages) != 1 || mvAfterGuard.NotePages[0].VideoInfo == nil ||
+		mvAfterGuard.NotePages[0].VideoInfo.Width != 1280 || mvAfterGuard.NotePages[0].VideoInfo.Height != 720 {
+		t.Fatalf("mixed video guard must retain 1280x720, got %+v", mvAfterGuard.NotePages)
+	}
+	diskMixed, err := os.ReadFile(filepath.Join(mvAfterGuard.ItemDir, "images", "01.mp4"))
+	if err != nil || !bytes.Equal(diskMixed, mp4_720) {
+		t.Fatalf("mixed video on disk was overwritten by downgraded 640x360 MP4 (len=%d, want %d)", len(diskMixed), len(mp4_720))
+	}
+
+	// Now serve real 1280x720 -> Bitrate==0 upgrades to nominal 2,176,000 and converges to 0 hits!
+	serveDowngraded.Store(false)
+	mixedVidHits.Store(0)
+	tMVUp, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idMixedVid, Source: "queue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitForTaskTerminal(t, mgr, tMVUp.TaskID, 10*time.Second); got.Status != "completed" {
+		t.Fatalf("mixed video Bitrate==0 upgrade failed: %q %q", got.Status, got.ErrorMessage)
+	}
+	mvUp, ok, _ := libStore.GetItem("x:dynamic:" + idMixedVid)
+	if !ok || len(mvUp.NotePages) != 1 || mvUp.NotePages[0].VideoInfo == nil || mvUp.NotePages[0].VideoInfo.Bitrate != 2176000 {
+		t.Fatalf("expected upgraded nominal Bitrate 2176000 on mixed video page, got %+v", mvUp.NotePages)
+	}
+	if xNotePageVideoNeedsUpgrade(mvUp.NotePages[0].VideoInfo, mixedPlan.Pages[0]) {
+		t.Fatal("xNotePageVideoNeedsUpgrade must converge to false after recording nominal Bitrate 2176000")
+	}
+	mixedVidHits.Store(0)
+	tMVNoop, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idMixedVid, Source: "queue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitForTaskTerminal(t, mgr, tMVNoop.TaskID, 10*time.Second); got.Status != "completed" {
+		t.Fatalf("mixed video convergence re-run failed: %q %q", got.Status, got.ErrorMessage)
+	}
+	if mixedVidHits.Load() != 0 {
+		t.Fatalf("mixed video nominal-bitrate re-run must make 0 CDN hits, got %d", mixedVidHits.Load())
+	}
+}

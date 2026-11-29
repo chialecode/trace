@@ -1652,48 +1652,65 @@ func populateVideoVariants(item *MediaItem, vi *rawVideoInfo, allowLocalhost boo
 	}
 
 	if len(mp4s) > 0 {
-		// Choose a strictly transitive total order key:
-		// - Normal case (all variants have /WxH/ or any variant omits bitrate):
-		//   sort by resolution area descending first, then bitrate descending,
-		//   so a bitrate-less higher-res MP4 (or lower-bitrate HEVC/AV1 higher-res)
-		//   is never beaten by a lower-res variant declaring a small bitrate.
-		// - Only when EVERY variant declares a non-zero bitrate AND at least one
-		//   variant lacks /WxH/ dimensions in its URL: sort by bitrate descending
-		//   first so dimensionless high-bitrate URLs still win.
-		allHaveBitrate := true
-		anyMissingArea := false
+		// Separate variants with known /WxH/ dimensions from dimensionless variants so
+		// a single dimensionless variant never flips the dimensioned list to bitrate-first
+		// (preventing a high-bitrate lower-res AVC stream from beating a lower-bitrate
+		// higher-res HEVC/AV1 stream).
+		var withDims, noDims []mp4Cand
+		allDimsHaveBitrate := true
+		var maxDimBitrate int64
 		for _, c := range mp4s {
-			if c.variant.Bitrate <= 0 {
-				allHaveBitrate = false
-			}
-			if c.variant.Width <= 0 || c.variant.Height <= 0 {
-				anyMissingArea = true
-			}
-		}
-		sortByBitrateFirst := allHaveBitrate && anyMissingArea
-
-		sort.SliceStable(mp4s, func(i, j int) bool {
-			areaI := int64(mp4s[i].variant.Width) * int64(mp4s[i].variant.Height)
-			areaJ := int64(mp4s[j].variant.Width) * int64(mp4s[j].variant.Height)
-			brI, brJ := mp4s[i].variant.Bitrate, mp4s[j].variant.Bitrate
-			if sortByBitrateFirst {
-				if brI != brJ {
-					return brI > brJ
-				}
-				if areaI != areaJ {
-					return areaI > areaJ
+			if c.variant.Width > 0 && c.variant.Height > 0 {
+				withDims = append(withDims, c)
+				if c.variant.Bitrate <= 0 {
+					allDimsHaveBitrate = false
+				} else if c.variant.Bitrate > maxDimBitrate {
+					maxDimBitrate = c.variant.Bitrate
 				}
 			} else {
-				if areaI != areaJ {
-					return areaI > areaJ
-				}
-				if brI != brJ {
-					return brI > brJ
-				}
+				noDims = append(noDims, c)
 			}
-			return mp4s[i].order < mp4s[j].order
+		}
+
+		// Dimensioned variants are ALWAYS strictly totally ordered by pixel area desc,
+		// then nominal bitrate desc, then original order asc.
+		sort.SliceStable(withDims, func(i, j int) bool {
+			areaI := int64(withDims[i].variant.Width) * int64(withDims[i].variant.Height)
+			areaJ := int64(withDims[j].variant.Width) * int64(withDims[j].variant.Height)
+			if areaI != areaJ {
+				return areaI > areaJ
+			}
+			if withDims[i].variant.Bitrate != withDims[j].variant.Bitrate {
+				return withDims[i].variant.Bitrate > withDims[j].variant.Bitrate
+			}
+			return withDims[i].order < withDims[j].order
 		})
-		best := mp4s[0].variant
+		// Dimensionless variants are strictly totally ordered by nominal bitrate desc,
+		// then original order asc.
+		sort.SliceStable(noDims, func(i, j int) bool {
+			if noDims[i].variant.Bitrate != noDims[j].variant.Bitrate {
+				return noDims[i].variant.Bitrate > noDims[j].variant.Bitrate
+			}
+			return noDims[i].order < noDims[j].order
+		})
+
+		var best VideoVariant
+		switch {
+		case len(withDims) == 0:
+			best = noDims[0].variant
+		case len(noDims) == 0:
+			best = withDims[0].variant
+		default:
+			// A dimensionless variant beats dimensioned variants ONLY when every
+			// dimensioned variant declares a positive bitrate (so no bitrate-less
+			// higher-res stream is shadowed) AND the top dimensionless variant's
+			// bitrate strictly exceeds every dimensioned variant's bitrate.
+			if allDimsHaveBitrate && noDims[0].variant.Bitrate > maxDimBitrate {
+				best = noDims[0].variant
+			} else {
+				best = withDims[0].variant
+			}
+		}
 		item.VideoURL = best.URL
 		item.VideoBitrate = best.Bitrate
 		item.VideoCodec = best.Codec

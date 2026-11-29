@@ -925,6 +925,26 @@ func (m *Manager) cacheDouyinSniffedImage(
 	transport site.MediaTransportSpec,
 	refreshURLs func() ([]string, error),
 ) (*library.MediaFile, error) {
+	return m.cacheSniffedImageWithUpgradeOpts(
+		ctx, t, itemDir, previous, exists, role, relStem, urls, width, height, transport, refreshURLs,
+		douyinImageSlotUpgradeOptions(previous.CacheStandardVersion, urls),
+	)
+}
+
+func (m *Manager) cacheSniffedImageWithUpgradeOpts(
+	ctx context.Context,
+	t *Task,
+	itemDir string,
+	previous library.ItemMetadata,
+	exists bool,
+	role string,
+	relStem string,
+	urls []string,
+	width, height int,
+	transport site.MediaTransportSpec,
+	refreshURLs func() ([]string, error),
+	upgradeOpts ImageSlotUpgradeOptions,
+) (*library.MediaFile, error) {
 	inSwapStage := isSwapStageDir(itemDir)
 	firstURL := ""
 	if len(urls) > 0 {
@@ -948,7 +968,7 @@ func (m *Manager) cacheDouyinSniffedImage(
 				urls,
 				width,
 				height,
-				douyinImageSlotUpgradeOptions(previous.CacheStandardVersion, urls),
+				upgradeOpts,
 			) {
 				m.setFileProgress(t, role, kept.Path, "completed", kept.Bytes, kept.Bytes, 0)
 				return kept, nil

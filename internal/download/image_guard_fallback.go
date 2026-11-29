@@ -272,7 +272,7 @@ func preserveValidPreviousImages(
 			cp := old
 			cp.Bytes = sz
 			cp.SHA256 = sha
-			if previous.Site == string(site.Douyin) {
+			if previous.Site == string(site.Douyin) || previous.Site == string(site.X) {
 				if dw, dh, dOK := DecodeImageDimensions(full); dOK {
 					cp.Width = dw
 					cp.Height = dh
