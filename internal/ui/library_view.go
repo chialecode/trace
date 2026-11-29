@@ -864,6 +864,109 @@ func (a *App) renderLibraryItemMoreMenu(c *ui.Context, item library.ItemMetadata
 	keyedMenuOpen(&a.PostMenuKey, menuKey, open)
 }
 
+// renderOfflineCacheDecisionStrip renders a quiet, muted info strip on offline
+// /library/item pages when the user has accepted partial missing items or
+// pinned local-cache retention (SkipAutoRecheck). Never rendered on Home feed.
+func (a *App) renderOfflineCacheDecisionStrip(c *ui.Context, item library.ItemMetadata) {
+	if a.CurrentRoute != RouteLibraryItem {
+		return
+	}
+	if len(item.IgnoredMissing) == 0 && !item.SkipAutoRecheck {
+		return
+	}
+
+	var headline string
+	switch {
+	case len(item.IgnoredMissing) > 0 && item.SkipAutoRecheck:
+		headline = fmt.Sprintf("已忽略 %d 项失效/受限附件 · 已暂停自动补全", len(item.IgnoredMissing))
+	case len(item.IgnoredMissing) > 0:
+		headline = fmt.Sprintf("已忽略 %d 项失效/受限附件", len(item.IgnoredMissing))
+	default:
+		headline = "已保留本地缓存 · 已暂停自动补全"
+	}
+
+	st := a.fs()
+	itemKey := firstNonEmptyStrUI(item.ItemKey, item.RawID, item.ID)
+	expanded := st.ignoredMissingExpanded != nil && st.ignoredMissingExpanded[itemKey]
+
+	ui.Column(c).
+		Label("离线缓存忽略与自动补全提示").
+		FillWidth().
+		Padding(10, 12).
+		Radius(10).
+		Background(ColorBgSecondary).
+		Border(1, ColorBorder).
+		Gap(6).
+		ClipX().
+		Children(func() {
+			ui.Row(c).
+				FillWidth().
+				AlignItems(ui.Center).
+				Justify(ui.SpaceBetween).
+				Gap(8).
+				Wrap().
+				ClipX().
+				Children(func() {
+					ui.Text(c, headline).
+						FontSize(13).
+						FontWeight(600).
+						TextColor(ColorTextMain).
+						MaxLines(2).
+						Grow(1).
+						Shrink(1)
+					if len(item.IgnoredMissing) > 0 {
+						toggleText := fmt.Sprintf("查看明细（%d）", len(item.IgnoredMissing))
+						if expanded {
+							toggleText = "收起明细"
+						}
+						if OutlinePillButton(c, toggleText, "展开已忽略缺失明细："+itemKey).Clicked() {
+							if st.ignoredMissingExpanded == nil {
+								st.ignoredMissingExpanded = make(map[string]bool)
+							}
+							st.ignoredMissingExpanded[itemKey] = !expanded
+						}
+					}
+				})
+			ui.Text(c, "后续自动定时与全部缓存将跳过此条目；在解析页手动执行「重新缓存」或「强制重新下载」可重新启用。").
+				FontSize(12).
+				LineHeight(LineHeightCompact).
+				TextColor(ColorTextMuted).
+				MaxLines(2)
+			if expanded && len(item.IgnoredMissing) > 0 {
+				ui.Column(c).
+					Label("已忽略缺失明细列表："+itemKey).
+					FillWidth().
+					Padding(6, 0, 0, 0).
+					BorderWidth(1, 0, 0, 0).
+					BorderColor(ColorBorder).
+					Gap(4).
+					ClipX().
+					Children(func() {
+						for _, miss := range item.IgnoredMissing {
+							target := strings.TrimSpace(miss.Item)
+							reason := strings.TrimSpace(miss.Reason)
+							line := ""
+							switch {
+							case target != "" && reason != "":
+								line = fmt.Sprintf("· %s：%s", target, reason)
+							case reason != "":
+								line = "· " + reason
+							case target != "":
+								line = "· " + target
+							}
+							if line != "" {
+								ui.Text(c, line).
+									FontSize(12).
+									LineHeight(LineHeightCompact).
+									TextColor(ColorTextMuted).
+									MaxLines(3)
+							}
+						}
+					})
+			}
+		})
+}
+
 func (a *App) renderLibraryItemRoute(c *ui.Context, viewportHeight float32) {
 	if a.CurrentLibraryDetail != nil {
 		switch normalizeSiteIDUI(a.CurrentLibraryDetail.Site) {

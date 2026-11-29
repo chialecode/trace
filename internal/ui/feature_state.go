@@ -10,6 +10,7 @@ import (
 
 	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
+	"github.com/chialecode/trace/internal/service"
 	"github.com/chialecode/trace/internal/subscription"
 	"github.com/egoist/mygo/ui"
 )
@@ -40,6 +41,15 @@ type featureState struct {
 	taskDetailFileN     int
 	taskDetail          download.TaskDetail
 	taskDetailOK        bool
+
+	// Cached GetLibraryItemMetaOnly lookup for download task cards (keyed by
+	// libraryRev + backend so Build() never performs disk syscalls or repeated queries).
+	taskItemMetaRev     int
+	taskItemMetaBackend service.BackendAPI
+	taskItemMeta        map[string]*library.ItemMetadata
+
+	// Per-item expand state for offline /library/item ignored-missing list.
+	ignoredMissingExpanded map[string]bool
 
 	// Cached live sessions + incidents fingerprint.
 	liveSessionsHash uint64
@@ -215,6 +225,10 @@ func downloadErrorKindLabel(kind string) string {
 		return "内容不可用"
 	case "mux_failed", "remux", "convert_failed":
 		return "封装失败"
+	case "degraded":
+		return "源站内容降级"
+	case "conflict":
+		return "内容冲突"
 	case "canceled", "cancelled":
 		return "已取消"
 	default:
@@ -226,12 +240,20 @@ func taskFileRoleLabel(role string) string {
 	switch strings.ToLower(strings.TrimSpace(role)) {
 	case "video":
 		return "视频"
+	case "video_stream":
+		return "视频流"
 	case "audio":
 		return "音频"
+	case "audio_stream":
+		return "音频流"
 	case "cover":
 		return "封面"
 	case "image":
 		return "图片"
+	case "image_nowm":
+		return "无水印图"
+	case "edit_image":
+		return "编辑历史图"
 	case "danmaku":
 		return "弹幕"
 	case "subtitle":
@@ -240,6 +262,8 @@ func taskFileRoleLabel(role string) string {
 		return "直播分段"
 	case "live_photo":
 		return "实况"
+	case "motion":
+		return "实况片段"
 	case "bgm":
 		return "背景音乐"
 	case "avatar":

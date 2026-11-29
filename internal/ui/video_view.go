@@ -56,9 +56,11 @@ func (a *App) renderVideoRoute(c *ui.Context) {
 				switch a.CurrentLibraryDetail.Kind {
 				case "dynamic":
 					a.renderPostCard(c, a.cachedDetailPost(*a.CurrentLibraryDetail))
+					a.renderOfflineCacheDecisionStrip(c, *a.CurrentLibraryDetail)
 					return
 				case "live":
 					a.renderRecordingDetail(c, *a.CurrentLibraryDetail)
+					a.renderOfflineCacheDecisionStrip(c, *a.CurrentLibraryDetail)
 					return
 				}
 			}
@@ -474,6 +476,9 @@ func (a *App) renderVideoRoute(c *ui.Context) {
 								})
 							}
 						})
+				}
+				if offline && cachedItem != nil {
+					a.renderOfflineCacheDecisionStrip(c, *cachedItem)
 				}
 				return
 			}

@@ -84,7 +84,7 @@
 
 | 方法与路径 | 对应的服务层 |
 | --- | --- |
-| `POST tasks/downloads/{id}/pause`、`resume`、`cancel`、`retry`、`remove`；`POST tasks/downloads/clear-finished` | `CacheService.Pause` 等，规则与电脑端完全相同 |
+| `POST tasks/downloads/{id}/pause`、`resume`、`cancel`、`retry`、`remove`、`keep-local`、`accept-partial`、`exclude`；`POST tasks/downloads/clear-finished`、`keep-local-degraded` | `CacheService.Pause`、`KeepLocalAndDismissTask`、`AcceptPartialTask`、`IgnoreTaskAndExcludeAutoCache`、`KeepLocalAllDegradedTasks` 等，规则与电脑端完全相同（保持协议版本 `"1"` 向后兼容） |
 | `POST tasks/queues/{id}/pause`、`resume`、`cancel` | `CacheService.PauseCacheQueue` 等 |
 | `POST live/start`（`accountKey`）、`POST live/recordings/{id}/stop` | `LiveService.Start`、`Stop`；微博与 X 账号按现有规则拒绝 |
 | `POST checks`（`subIds`，空为全部）、`POST checks/account`、`POST checks/cancel` | `UpdateService.Check`、`CheckAccount`、`Cancel` |
