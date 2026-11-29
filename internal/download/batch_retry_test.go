@@ -9,32 +9,48 @@ import (
 
 func TestIsRetryableTaskMatrix(t *testing.T) {
 	cases := []struct {
-		name string
-		task Task
-		want bool
+		name          string
+		task          Task
+		wantAttention bool
+		wantBatch     bool
 	}{
-		{name: "failed", task: Task{Status: "failed"}, want: true},
-		{name: "partial", task: Task{Status: "partial"}, want: true},
-		{name: "paused_network", task: Task{Status: "paused", PauseReason: "network"}, want: true},
-		{name: "paused_app_closed", task: Task{Status: "paused", PauseReason: "app_closed"}, want: true},
-		{name: "paused_risk_control", task: Task{Status: "paused", PauseReason: "risk_control"}, want: true},
-		{name: "paused_auth_required", task: Task{Status: "paused", PauseReason: "auth_required"}, want: true},
-		{name: "paused_quota", task: Task{Status: "paused", PauseReason: "quota"}, want: true},
-		{name: "paused_backoff", task: Task{Status: "paused", PauseReason: "backoff"}, want: true},
-		{name: "paused_empty_reason", task: Task{Status: "paused", PauseReason: ""}, want: true},
-		{name: "paused_prefix_non_user", task: Task{Status: "paused_network", PauseReason: ""}, want: true},
-		{name: "paused_user", task: Task{Status: "paused", PauseReason: "user"}, want: false},
-		{name: "paused_user_trimmed", task: Task{Status: "paused", PauseReason: " user "}, want: false},
-		{name: "paused_prefix_user", task: Task{Status: "paused_manual", PauseReason: "user"}, want: false},
-		{name: "queued", task: Task{Status: "queued"}, want: false},
-		{name: "running", task: Task{Status: "running"}, want: false},
-		{name: "completed", task: Task{Status: "completed"}, want: false},
-		{name: "canceled", task: Task{Status: "canceled"}, want: false},
+		{name: "failed_generic", task: Task{Status: "failed"}, wantAttention: true, wantBatch: true},
+		{name: "failed_network", task: Task{Status: "failed", ErrorKind: "network"}, wantAttention: true, wantBatch: true},
+		{name: "failed_degraded", task: Task{Status: "failed", ErrorKind: "degraded"}, wantAttention: true, wantBatch: false},
+		{name: "failed_conflict", task: Task{Status: "failed", ErrorKind: "conflict"}, wantAttention: true, wantBatch: false},
+		{name: "partial", task: Task{Status: "partial"}, wantAttention: true, wantBatch: true},
+		{name: "paused_network", task: Task{Status: "paused", PauseReason: "network"}, wantAttention: true, wantBatch: true},
+		{name: "paused_app_closed", task: Task{Status: "paused", PauseReason: "app_closed"}, wantAttention: true, wantBatch: true},
+		{name: "paused_risk_control", task: Task{Status: "paused", PauseReason: "risk_control"}, wantAttention: true, wantBatch: true},
+		{name: "paused_auth_required", task: Task{Status: "paused", PauseReason: "auth_required"}, wantAttention: true, wantBatch: true},
+		{name: "paused_quota", task: Task{Status: "paused", PauseReason: "quota"}, wantAttention: true, wantBatch: true},
+		{name: "paused_backoff", task: Task{Status: "paused", PauseReason: "backoff"}, wantAttention: true, wantBatch: true},
+		{name: "paused_empty_reason", task: Task{Status: "paused", PauseReason: ""}, wantAttention: true, wantBatch: true},
+		{name: "paused_prefix_non_user", task: Task{Status: "paused_network", PauseReason: ""}, wantAttention: true, wantBatch: true},
+		{name: "paused_user", task: Task{Status: "paused", PauseReason: "user"}, wantAttention: false, wantBatch: false},
+		{name: "paused_user_trimmed", task: Task{Status: "paused", PauseReason: " user "}, wantAttention: false, wantBatch: false},
+		{name: "paused_prefix_user", task: Task{Status: "paused_manual", PauseReason: "user"}, wantAttention: false, wantBatch: false},
+		{name: "queued", task: Task{Status: "queued"}, wantAttention: false, wantBatch: false},
+		{name: "running", task: Task{Status: "running"}, wantAttention: false, wantBatch: false},
+		{name: "completed", task: Task{Status: "completed"}, wantAttention: false, wantBatch: false},
+		{name: "canceled", task: Task{Status: "canceled"}, wantAttention: false, wantBatch: false},
 	}
 	for _, tc := range cases {
-		if got := IsRetryableTask(tc.task); got != tc.want {
-			t.Errorf("%s: IsRetryableTask(%+v) = %v, want %v", tc.name, tc.task, got, tc.want)
+		if got := IsRetryableTask(tc.task); got != tc.wantAttention {
+			t.Errorf("%s: IsRetryableTask(%+v) = %v, want %v", tc.name, tc.task, got, tc.wantAttention)
 		}
+		if got := IsAttentionTask(tc.task); got != tc.wantAttention {
+			t.Errorf("%s: IsAttentionTask(%+v) = %v, want %v", tc.name, tc.task, got, tc.wantAttention)
+		}
+		if got := IsBatchRetryableTask(tc.task); got != tc.wantBatch {
+			t.Errorf("%s: IsBatchRetryableTask(%+v) = %v, want %v", tc.name, tc.task, got, tc.wantBatch)
+		}
+	}
+	if !IsDegradedTask(Task{Status: "failed", ErrorKind: "degraded"}) || IsDegradedTask(Task{Status: "partial", ErrorKind: "degraded"}) {
+		t.Fatal("IsDegradedTask mismatch")
+	}
+	if !IsConflictTask(Task{Status: "failed", ErrorKind: "conflict"}) || IsConflictTask(Task{Status: "failed", ErrorKind: "network"}) {
+		t.Fatal("IsConflictTask mismatch")
 	}
 }
 
@@ -82,10 +98,12 @@ func TestManagerRetryActionableMixedStatusesAuthAndDedup(t *testing.T) {
 	insert("dl-bili-active", "bilibili", "video", "BV1ACT", 301, "queued", "", "", "", "2026-11-21T10:05:00Z")
 	insert("dl-bili-dup-active", "bilibili", "video", "BV1ACT", 301, "failed", "", "network", "stale", "2026-11-21T10:04:00Z")
 
-	// Non-retryable tasks: must never be touched.
+	// Non-retryable tasks: must never be touched (including [degraded] and [conflict]).
 	insert("dl-bili-paused-user", "bilibili", "video", "BV1USR", 401, "paused", "user", "", "已暂停", "2026-11-21T10:06:00Z")
 	insert("dl-bili-completed", "bilibili", "video", "BV1OK", 402, "completed", "", "", "", "2026-11-21T10:07:00Z")
 	insert("dl-bili-canceled", "bilibili", "video", "BV1CAN", 403, "canceled", "", "", "", "2026-11-21T10:08:00Z")
+	insert("dl-bili-degraded", "bilibili", "dynamic", "dynDeg", 0, "failed", "", "degraded", ErrRemoteDegradedRefused.Error(), "2026-11-21T10:08:30Z")
+	insert("dl-bili-conflict", "bilibili", "dynamic", "dynConf", 0, "failed", "", "conflict", ErrConflictDetected.Error(), "2026-11-21T10:08:40Z")
 
 	// Logged-out sites (douyin, weibo): must be skipped with MissingAuthSites sorted deterministically.
 	insert("dl-dy-paused-net", "douyin", "video", "739901", 0, "paused", "network", "network", "已暂停（网络）：分段重试已达上限", "2026-11-21T10:09:00Z")
@@ -144,6 +162,8 @@ func TestManagerRetryActionableMixedStatusesAuthAndDedup(t *testing.T) {
 	assertStatus("dl-bili-paused-user", "paused", "user", "", "已暂停")
 	assertStatus("dl-bili-completed", "completed", "", "", "")
 	assertStatus("dl-bili-canceled", "canceled", "", "", "")
+	assertStatus("dl-bili-degraded", "failed", "", "degraded", ErrRemoteDegradedRefused.Error())
+	assertStatus("dl-bili-conflict", "failed", "", "conflict", ErrConflictDetected.Error())
 	assertStatus("dl-dy-paused-net", "paused", "network", "network", "已暂停（网络）：分段重试已达上限")
 	assertStatus("dl-wb-failed", "failed", "", "network", "err")
 

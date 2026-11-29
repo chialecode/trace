@@ -505,7 +505,7 @@ func (m *Manager) executeBilibiliDynamicStaged(
 	dynAssets []string,
 	mode string,
 	isConflict bool,
-) error {
+) (result error) {
 	stageDir := filepath.Join(itemDir, library.SwapStageDirPrefix+newSwapToken())
 	if err := os.MkdirAll(stageDir, 0o700); err != nil {
 		return err
@@ -546,7 +546,7 @@ func (m *Manager) executeBilibiliDynamicStaged(
 
 	stageSub := cloneStageSubtask(t, stageDir)
 	defer func() {
-		t.Attempts = stageSub.Attempts
+		syncStageSubtaskToOwner(t, &stageSub, result)
 	}()
 
 	for idx, img := range dyn.Images {

@@ -3145,20 +3145,25 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				app.ConflictActionError = ""
 				app.TaskActionError = ""
 				app.TaskRemoveConfirmID = ""
+				app.TaskAcceptConfirmID = ""
+				app.TaskExcludeConfirmID = ""
+				app.ExpandedTaskID = ""
+				app.PostMenuKey = ""
 				app.Tasks = []download.Task{
 					{
-						TaskID:          "task_demo_fail",
-						Site:            "bilibili",
-						Kind:            "video",
-						TargetID:        "BV1yy411c7mE",
-						Title:           "示例分段失败任务（待处理汇总展示）",
+						TaskID:          "task_demo_degraded",
+						Site:            "weibo",
+						Kind:            "dynamic",
+						TargetID:        savedWeiboPost.RawID,
+						ItemKey:         savedWeiboPost.ItemKey,
+						Title:           "示例源站降级保护任务（待处理汇总展示）",
 						Status:          "failed",
-						ErrorKind:       "network",
-						ErrorMessage:    "远端分段读取超时，已保留 .part 断点文件可重试",
-						LastError:       "远端分段读取超时，已保留 .part 断点文件可重试",
-						BytesDownloaded: 2097152,
-						TotalBytes:      8388608,
-						Progress:        0.25,
+						ErrorKind:       "degraded",
+						ErrorMessage:    "源站返回失效占位图，已拒绝覆盖本地完好缓存",
+						LastError:       "源站返回失效占位图，已拒绝覆盖本地完好缓存",
+						BytesDownloaded: 0,
+						TotalBytes:      0,
+						Progress:        0,
 					},
 				}
 				app.OpenTasksConflicts()
@@ -3174,12 +3179,21 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"内容冲突顶部栏",
 				"内容冲突卡片：conflict_shot_bili",
 				"待处理分节：失败下载",
+				"待处理：全部保留本地",
 				"待处理：批量重试",
-				"待处理下载卡片：task_demo_fail",
+				"待处理下载卡片：task_demo_degraded",
+				"任务本地已保留标记：task_demo_degraded",
+				"保留本地缓存：task_demo_degraded",
+				"查看本地：task_demo_degraded",
 				"待处理分节：录制异常",
 				"录制异常场次：bilibili:live:9002",
 				"异常场次站点：bilibili:live:9002",
 				"查看异常正在录制：bilibili:live:9002",
+			},
+			RequiredTexts: []string{
+				"全部保留本地（1）",
+				"批量重试（0）",
+				"本地缓存已保留",
 			},
 			PanelRequiredLabels: []string{
 				"任务侧栏：进行中",
@@ -3196,6 +3210,122 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			ForbiddenLabels: []string{
 				"待处理空状态",
 				"直播实时预览面板",
+			},
+		},
+		{
+			Name: "tasks-attention-manual",
+			Setup: func() {
+				seedRecentAndLive()
+				app.ConflictBatchChoice = service.DefaultConflictChoice
+				app.ConflictBatchConfirmOpen = false
+				app.ConflictReplaceConfirmID = ""
+				app.ConflictActionError = ""
+				app.TaskActionError = ""
+				app.TaskRemoveConfirmID = ""
+				app.TaskAcceptConfirmID = ""
+				app.TaskExcludeConfirmID = ""
+				app.PostMenuKey = ""
+				app.Tasks = []download.Task{
+					{
+						TaskID:          "task_demo_degraded",
+						Site:            "weibo",
+						Kind:            "dynamic",
+						TargetID:        savedWeiboPost.RawID,
+						ItemKey:         savedWeiboPost.ItemKey,
+						Title:           "微博源站返回占位图：已保护本地高清原图",
+						Status:          "failed",
+						ErrorKind:       "degraded",
+						ErrorMessage:    "源站返回失效占位图，已拒绝覆盖本地完好缓存",
+						LastError:       "源站返回失效占位图，已拒绝覆盖本地完好缓存",
+						BytesDownloaded: 0,
+						TotalBytes:      0,
+						Progress:        0,
+					},
+					{
+						TaskID:          "task_demo_partial",
+						Site:            "bilibili",
+						Kind:            "video",
+						TargetID:        savedPartialItem.RawID,
+						ItemKey:         savedPartialItem.ItemKey,
+						Title:           "多附件缓存部分完成：可重试补全或保留已下载",
+						Status:          "partial",
+						ErrorKind:       "unavailable",
+						ErrorMessage:    "分P 2 源站暂不可用 等 2 项未完成",
+						LastError:       "分P 2 源站暂不可用 等 2 项未完成",
+						BytesDownloaded: 4194304,
+						TotalBytes:      8388608,
+						Progress:        0.50,
+						Files: []download.TaskFileProgress{
+							{Role: "video", Path: "P01.mp4", Status: "completed", DownloadedBytes: 4194304, TotalBytes: 4194304},
+							{Role: "image_nowm", Path: "images/01_nowm.jpg", Status: "completed", DownloadedBytes: 524288, TotalBytes: 524288},
+							{Role: "motion", Path: "images/03_live.mp4", Status: "failed", Error: "第 3 张实况片段源站失效 (unavailable)"},
+						},
+					},
+					{
+						TaskID:          "task_demo_fail",
+						Site:            "x",
+						Kind:            "dynamic",
+						TargetID:        "1900000000000000099",
+						ItemKey:         "x:dynamic:1900000000000000099",
+						Title:           "未缓存网络失败任务：可重试、移除或排除自动缓存",
+						Status:          "failed",
+						ErrorKind:       "network",
+						ErrorMessage:    "远端分段读取超时，已保留 .part 断点文件可重试",
+						LastError:       "远端分段读取超时，已保留 .part 断点文件可重试",
+						BytesDownloaded: 2097152,
+						TotalBytes:      8388608,
+						Progress:        0.25,
+					},
+				}
+				app.OpenTasksConflicts()
+				app.CacheConflicts = nil
+				app.CacheConflictPendingCount = 0
+				app.LiveRooms = nil
+				app.LiveAccounts = nil
+				app.ExpandedTaskID = "task_demo_partial"
+			},
+			RequiredLabels: []string{
+				"待处理分节：失败下载",
+				"待处理：全部保留本地",
+				"待处理：批量重试",
+				"待处理下载卡片：task_demo_degraded",
+				"任务本地已保留标记：task_demo_degraded",
+				"保留本地缓存：task_demo_degraded",
+				"查看本地：task_demo_degraded",
+				"任务更多：task_demo_degraded",
+				"待处理下载卡片：task_demo_partial",
+				"重试任务：task_demo_partial",
+				"保留已下载：task_demo_partial",
+				"任务更多：task_demo_partial",
+				"任务缺失项明细：task_demo_partial",
+				"待处理下载卡片：task_demo_fail",
+				"重试任务：task_demo_fail",
+				"移除任务：task_demo_fail",
+				"任务更多：task_demo_fail",
+			},
+			RequiredTexts: []string{
+				"失败 / 未完成的下载任务（3）",
+				"全部保留本地（1）",
+				"批量重试（2）",
+				"本地缓存已保留",
+				"缺失项明细（2 项）",
+				"[实况片段] images/03_live.mp4",
+				"失败原因：第 3 张实况片段源站失效 (unavailable)",
+			},
+			PanelRequiredLabels: []string{
+				"任务侧栏：进行中",
+				"任务侧栏：直播",
+				"任务侧栏：待处理",
+				"任务侧栏：记录",
+			},
+			NarrowRequiredLabels: []string{
+				"任务分段：进行中",
+				"任务分段：直播",
+				"任务分段：待处理",
+				"任务分段：记录",
+			},
+			ForbiddenLabels: []string{
+				"待处理空状态",
 			},
 		},
 		{

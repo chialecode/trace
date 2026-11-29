@@ -11,7 +11,7 @@ import (
 func (a *App) retryableDownloadTasks() []download.Task {
 	var out []download.Task
 	for _, t := range a.Tasks {
-		if download.IsRetryableTask(t) {
+		if download.IsAttentionTask(t) {
 			out = append(out, t)
 		}
 	}
@@ -101,6 +101,19 @@ func (a *App) renderTasksAttentionView(c *ui.Context) {
 }
 
 func (a *App) renderAttentionFailedTasksGroup(c *ui.Context, retryable []download.Task) {
+	batchRetryCount := 0
+	degradedLocalCount := 0
+	for _, t := range retryable {
+		if download.IsBatchRetryableTask(t) {
+			batchRetryCount++
+		}
+		if download.IsDegradedTask(t) {
+			if _, hasLocal := a.lookupTaskLocalItemMeta(t); hasLocal {
+				degradedLocalCount++
+			}
+		}
+	}
+
 	ui.Column(c).Label("待处理分节：失败下载").FillWidth().Gap(10).ClipX().Children(func() {
 		ui.Row(c).
 			FillWidth().
@@ -115,9 +128,17 @@ func (a *App) renderAttentionFailedTasksGroup(c *ui.Context, retryable []downloa
 					FontWeight(600).
 					TextColor(ColorTextMain).
 					SingleLine()
-				if AccentPillButton(c, fmt.Sprintf("批量重试（%d）", len(retryable)), "待处理：批量重试").Clicked() {
-					a.retryAllTasksAction()
-				}
+				ui.Row(c).AlignItems(ui.Center).Gap(8).Wrap().ClipX().Children(func() {
+					if degradedLocalCount > 0 {
+						if OutlinePillButton(c, fmt.Sprintf("全部保留本地（%d）", degradedLocalCount), "待处理：全部保留本地").Clicked() {
+							a.keepLocalAllDegradedTasksAction()
+						}
+					}
+					batchDisabled := batchRetryCount == 0
+					if AccentPillButton(c, fmt.Sprintf("批量重试（%d）", batchRetryCount), "待处理：批量重试").Disabled(batchDisabled).Clicked() && !batchDisabled {
+						a.retryAllTasksAction()
+					}
+				})
 			})
 
 		ui.Column(c).Label("待处理失败任务列表").FillWidth().Gap(10).ClipX().Children(func() {

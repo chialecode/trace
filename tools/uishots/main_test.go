@@ -402,6 +402,7 @@ func TestUIShotsScenesAndStructuredAssertions(t *testing.T) {
 		"tasks-queue",
 		"tasks-live",
 		"tasks-attention",
+		"tasks-attention-manual",
 		"tasks-conflicts",
 		"settings-update",
 		"settings-update-dev",

@@ -77,19 +77,20 @@ type Page struct {
 	pendingRefresh ui.RefreshState
 	historyRefresh ui.RefreshState
 
-	expandedQueues    map[string]bool
-	expandedLiveIncs  map[string]bool
-	removeConfirmID   string
-	conflictConfirmID string
-	actionErr         string
-	actionInfo        string
-	busyActionKey     string
-	swipeStates       map[string]*mobile.SwipeState
-	downloadSheetOpen bool
-	downloadSheetTask *companionapi.DownloadTaskDTO
-	queueSheetOpen    bool
-	queueSheetItem    *companionapi.CacheQueueDTO
-	pasteSheet        pastecache.Sheet
+	expandedQueues         map[string]bool
+	expandedLiveIncs       map[string]bool
+	removeConfirmID        string
+	acceptPartialConfirmID string
+	conflictConfirmID      string
+	actionErr              string
+	actionInfo             string
+	busyActionKey          string
+	swipeStates            map[string]*mobile.SwipeState
+	downloadSheetOpen      bool
+	downloadSheetTask      *companionapi.DownloadTaskDTO
+	queueSheetOpen         bool
+	queueSheetItem         *companionapi.CacheQueueDTO
+	pasteSheet             pastecache.Sheet
 
 	// Optional test hook for live recording real-time preview.
 	openLivePreviewFn func(h pagekit.Host, rec companionapi.LiveRecordingDTO)
@@ -139,6 +140,7 @@ func (p *Page) OnConnected(h pagekit.Host) {
 	p.actionErr = ""
 	p.actionInfo = ""
 	p.removeConfirmID = ""
+	p.acceptPartialConfirmID = ""
 	p.conflictConfirmID = ""
 	p.downloadSheetOpen = false
 	p.queueSheetOpen = false
@@ -196,6 +198,7 @@ func (p *Page) OnDisconnected() {
 	clear(p.expandedLiveIncs)
 	clear(p.swipeStates)
 	p.removeConfirmID = ""
+	p.acceptPartialConfirmID = ""
 	p.conflictConfirmID = ""
 	p.actionErr = ""
 	p.actionInfo = ""
@@ -384,6 +387,7 @@ func (p *Page) renderMainView(c *ui.Context, h pagekit.Host, r *ui.Router) {
 				p.actionErr = ""
 				p.actionInfo = ""
 				p.removeConfirmID = ""
+				p.acceptPartialConfirmID = ""
 				p.conflictConfirmID = ""
 				switch p.activeSeg {
 				case segActive:
@@ -770,17 +774,29 @@ func (p *Page) runDownloadAction(h pagekit.Host, task companionapi.DownloadTaskD
 	key := "dl:" + task.TaskID + ":" + action
 	gen := p.sessionGen
 	p.busyActionKey = key
+	p.removeConfirmID = ""
+	p.acceptPartialConfirmID = ""
 	p.actionErr = ""
 	p.actionInfo = ""
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		path := companionapi.DownloadTaskActionPath(task.TaskID, action)
-		var err error
-		if action == "remove" {
-			var resp companionapi.ActionResponse
+		var (
+			resp companionapi.ActionResponse
+			err  error
+		)
+		switch action {
+		case companionapi.TaskActionKeepLocal:
+			resp, err = KeepLocalTask(ctx, cli, task.TaskID)
+		case companionapi.TaskActionAcceptPartial:
+			resp, err = AcceptPartialTask(ctx, cli, task.TaskID)
+		case companionapi.TaskActionExclude:
+			resp, err = ExcludeTask(ctx, cli, task.TaskID)
+		case companionapi.TaskActionRemove:
+			path := companionapi.DownloadTaskActionPath(task.TaskID, action)
 			err = cli.DoJSON(ctx, "POST", path, nil, &resp)
-		} else {
+		default:
+			path := companionapi.DownloadTaskActionPath(task.TaskID, action)
 			var updated companionapi.DownloadTaskDTO
 			err = cli.DoJSON(ctx, "POST", path, nil, &updated)
 		}
@@ -793,13 +809,64 @@ func (p *Page) runDownloadAction(h pagekit.Host, task companionapi.DownloadTaskD
 				p.actionErr = formatActionError(err, task.Site)
 				return
 			}
-			if action == "remove" && p.detailTaskID == task.TaskID {
-				h.Back()
+			dismissed := isDismissingDownloadAction(action)
+			if dismissed {
+				if msg := strings.TrimSpace(resp.Message); msg != "" {
+					p.actionInfo = msg
+				} else {
+					switch action {
+					case companionapi.TaskActionKeepLocal:
+						p.actionInfo = "已保留本地缓存，后续自动检查将跳过该条目"
+					case companionapi.TaskActionAcceptPartial:
+						p.actionInfo = "已保留当前已下载内容并标记为已完成"
+					case companionapi.TaskActionExclude:
+						p.actionInfo = "已移除任务，后续不再自动缓存该条目"
+					}
+				}
+				if p.detailTaskID == task.TaskID {
+					h.Back()
+				}
 			}
 			p.loadDownloads(h)
-			if p.detailTaskID == task.TaskID && action != "remove" {
+			if p.detailTaskID == task.TaskID && !dismissed {
 				p.loadDownloadDetail(h, task.TaskID)
 			}
+		})
+	}()
+}
+
+func (p *Page) keepLocalAllDegraded(h pagekit.Host) {
+	cli := h.Client()
+	if cli == nil || p.busyActionKey != "" {
+		return
+	}
+	gen := p.sessionGen
+	p.busyActionKey = "dl:keep-local-degraded"
+	p.removeConfirmID = ""
+	p.acceptPartialConfirmID = ""
+	p.actionErr = ""
+	p.actionInfo = ""
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		resp, err := KeepLocalAllDegradedTasks(ctx, cli)
+		h.Update(func() {
+			if p.sessionGen != gen {
+				return
+			}
+			p.busyActionKey = ""
+			if err != nil {
+				p.actionErr = formatActionError(err, "")
+				return
+			}
+			if msg := strings.TrimSpace(resp.Message); msg != "" {
+				p.actionInfo = msg
+			} else if resp.Count > 0 {
+				p.actionInfo = fmt.Sprintf("已为 %d 个降级/失效任务保留本地缓存", resp.Count)
+			} else {
+				p.actionInfo = "当前没有可保留本地缓存的降级任务"
+			}
+			p.loadDownloads(h)
 		})
 	}()
 }
@@ -1021,6 +1088,55 @@ func AllowedQueueActions(status string) []string {
 	return []string{"remove"}
 }
 
+func isDismissingDownloadAction(action string) bool {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case companionapi.TaskActionRemove,
+		companionapi.TaskActionKeepLocal,
+		companionapi.TaskActionAcceptPartial,
+		companionapi.TaskActionExclude:
+		return true
+	default:
+		return false
+	}
+}
+
+func isDegradedDownloadTask(t companionapi.DownloadTaskDTO) bool {
+	return strings.EqualFold(strings.TrimSpace(t.Status), "failed") &&
+		strings.EqualFold(strings.TrimSpace(t.ErrorKind), "degraded") &&
+		t.HasLocalItem
+}
+
+func isConflictDownloadTask(t companionapi.DownloadTaskDTO) bool {
+	return strings.EqualFold(strings.TrimSpace(t.Status), "failed") &&
+		strings.EqualFold(strings.TrimSpace(t.ErrorKind), "conflict")
+}
+
+func isPartialDownloadTask(t companionapi.DownloadTaskDTO) bool {
+	return strings.EqualFold(strings.TrimSpace(t.Status), "partial")
+}
+
+func isUncachedExcludableFailedTask(t companionapi.DownloadTaskDTO) bool {
+	return strings.EqualFold(strings.TrimSpace(t.Status), "failed") &&
+		!t.HasLocalItem &&
+		!strings.EqualFold(strings.TrimSpace(t.ErrorKind), "degraded") &&
+		!strings.EqualFold(strings.TrimSpace(t.ErrorKind), "conflict")
+}
+
+func formatMissingRecordLine(m companionapi.MissingItemDTO) string {
+	item := strings.TrimSpace(m.Item)
+	reason := strings.TrimSpace(m.Reason)
+	switch {
+	case item != "" && reason != "":
+		return fmt.Sprintf("• %s：%s", item, reason)
+	case reason != "":
+		return "• " + reason
+	case item != "":
+		return "• " + item
+	default:
+		return ""
+	}
+}
+
 func isPausedDownloadStatus(status string) bool {
 	return status == "paused" || strings.HasPrefix(status, "paused_")
 }
@@ -1145,6 +1261,14 @@ func fileRoleLabel(role string) string {
 		return "配乐"
 	case "motion":
 		return "实况"
+	case "image_nowm":
+		return "无水印图"
+	case "edit_image":
+		return "编辑历史图"
+	case "video_stream":
+		return "视频流"
+	case "audio_stream":
+		return "音频流"
 	default:
 		if role == "" {
 			return "文件"

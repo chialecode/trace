@@ -170,6 +170,7 @@ func (a *App) closeAllModalsAndOverlays() {
 	a.SubFile.ImportOpen = false
 	a.ConflictDiff.Open = false
 	a.XUserLists.Open = false
+	a.clearTaskInlineConfirms()
 	a.subImportGen++
 	a.exitLibrarySelectMode()
 }
@@ -420,6 +421,7 @@ func (a *App) navigate(rawRoute string, fromBack bool) {
 	}
 	if route != RouteTasks {
 		a.closeLivePreview()
+		a.clearTaskInlineConfirms()
 	}
 	if !fromBack && prevRoute != route && prevRoute != RouteLogin {
 		a.pushPreviousRoute(from)

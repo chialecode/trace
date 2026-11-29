@@ -235,10 +235,16 @@ func canReuseWeiboPostPlan(post *weibo.Post) bool {
 		if img.Kind == weibo.MediaKindVideo && (img.VideoStream == nil || strings.TrimSpace(img.VideoStream.URL) == "") {
 			return false
 		}
+		if img.Kind == weibo.MediaKindLivePhoto && strings.TrimSpace(img.MotionURL) == "" {
+			return false
+		}
 	}
 	if post.Retweeted != nil {
 		for _, img := range post.Retweeted.Images {
 			if img.Kind == weibo.MediaKindVideo && (img.VideoStream == nil || strings.TrimSpace(img.VideoStream.URL) == "") {
+				return false
+			}
+			if img.Kind == weibo.MediaKindLivePhoto && strings.TrimSpace(img.MotionURL) == "" {
 				return false
 			}
 		}

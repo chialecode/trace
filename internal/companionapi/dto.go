@@ -216,6 +216,8 @@ type LibraryItemDetail struct {
 	Music            *MusicDTO             `json:"music,omitempty"`
 	Live             *LiveInfoDTO          `json:"live,omitempty"`
 	Missing          []MissingItemDTO      `json:"missing,omitempty"`
+	IgnoredMissing   []MissingItemDTO      `json:"ignoredMissing,omitempty"`
+	SkipAutoRecheck  bool                  `json:"skipAutoRecheck,omitempty"`
 	Via              *ItemViaDTO           `json:"via,omitempty"`
 	Origin           *ItemOriginDTO        `json:"origin,omitempty"`
 	InReplyTo        *ItemReplyTargetDTO   `json:"inReplyTo,omitempty"`
@@ -515,6 +517,8 @@ type DownloadTaskDTO struct {
 	Progress        float64 `json:"progress"`
 	ItemKey         string  `json:"itemKey,omitempty"`
 	CoverRelPath    string  `json:"coverRelPath,omitempty"`
+	HasLocalItem    bool    `json:"hasLocalItem,omitempty"`
+	MissingCount    int     `json:"missingCount,omitempty"`
 	CreatedAt       string  `json:"createdAt"`
 	UpdatedAt       string  `json:"updatedAt"`
 }
@@ -527,6 +531,7 @@ type DownloadTaskFileDTO struct {
 	DownloadedBytes int64  `json:"downloadedBytes"`
 	TotalBytes      int64  `json:"totalBytes"`
 	SpeedBps        int64  `json:"speedBps"`
+	Error           string `json:"error,omitempty"`
 }
 
 // DownloadTaskAttemptDTO is one sanitized failed segment attempt (host only).
@@ -545,6 +550,7 @@ type DownloadTaskDetailResponse struct {
 	Task     DownloadTaskDTO          `json:"task"`
 	Files    []DownloadTaskFileDTO    `json:"files,omitempty"`
 	Attempts []DownloadTaskAttemptDTO `json:"attempts,omitempty"`
+	Missing  []MissingItemDTO         `json:"missing,omitempty"`
 }
 
 // CacheQueuesResponse is GET /api/v1/tasks/queues.

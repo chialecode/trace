@@ -24,6 +24,7 @@ func (s *Store) UpgradeCandidates(limit int) ([]ItemMetadata, error) {
 		FROM library_items
 		WHERE site = 'bilibili' AND kind = 'video'
 			AND ` + notArchivedSnapshotSQL + `
+			AND COALESCE(json_extract(json_data, '$.skipAutoRecheck'), 0) = 0
 	`)
 	if err != nil {
 		s.mu.RUnlock()
@@ -48,6 +49,9 @@ func (s *Store) UpgradeCandidates(limit int) ([]ItemMetadata, error) {
 		meta.TotalBytes = totalBytes
 		meta.UpgradeAvailable = upAvail == 1
 		meta.UpgradeHint = upHint
+		if meta.SkipAutoRecheck {
+			continue
+		}
 		items = append(items, meta)
 	}
 	rowErr := rows.Err()

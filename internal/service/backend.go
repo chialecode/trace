@@ -88,6 +88,8 @@ type Backend struct {
 	lastUserErrorAt             time.Time
 	settingsMu                  sync.Mutex
 	syncStateMu                 sync.Mutex
+	manualRecacheMu             sync.Mutex
+	manualRecacheTasks          map[string]bool
 	avatarInflight              sync.Map
 	logPath                     string
 	previewDir                  string
@@ -396,6 +398,7 @@ func NewBackend(opts Options) (*Backend, error) {
 		if taskLog.changed(t.TaskID, t.Status) {
 			b.logInfo(fmt.Sprintf("download task %s (%s) -> %s", t.TaskID, t.TargetID, t.Status))
 		}
+		b.reconcileManualTaskCompletion(t)
 		message := t.TaskID + ":" + t.Status
 		if t.ErrorKind == "storage" {
 			message += ":storage"

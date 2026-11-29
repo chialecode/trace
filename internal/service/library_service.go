@@ -41,8 +41,14 @@ func (b *Backend) EnqueueVideoCache(ctx context.Context, req download.VideoEnque
 		b.logError("EnqueueVideoCache", err)
 		return nil, err
 	}
-	if isManual && req.Detail == nil {
-		b.onManualSiteRequestSuccess(site.Bilibili)
+	if isManual {
+		b.clearCacheExclusion(library.CanonicalItemKey(string(site.Bilibili), "video", req.BVID))
+		for _, t := range tasks {
+			b.clearCacheExclusion(t.ItemKey)
+		}
+		if req.Detail == nil {
+			b.onManualSiteRequestSuccess(site.Bilibili)
+		}
 	}
 	b.events.PublishSite(EventTaskUpdated, string(site.Bilibili), "enqueued:video:"+req.BVID)
 	return tasks, nil
@@ -78,8 +84,11 @@ func (b *Backend) EnqueueDynamicCache(ctx context.Context, req download.DynamicE
 		b.logError("EnqueueDynamicCache", err)
 		return download.Task{}, err
 	}
-	if isManual && req.Item == nil {
-		b.onManualSiteRequestSuccess(site.Bilibili)
+	if isManual {
+		b.clearCacheExclusion(library.CanonicalItemKey(string(site.Bilibili), "dynamic", req.DynamicID), task.ItemKey)
+		if req.Item == nil {
+			b.onManualSiteRequestSuccess(site.Bilibili)
+		}
 	}
 	b.events.PublishSite(EventTaskUpdated, string(site.Bilibili), "enqueued:dynamic:"+req.DynamicID)
 	return task, nil
@@ -174,8 +183,15 @@ func (b *Backend) enqueueDouyinWorkWithPlanInfo(
 		b.logError("CacheDouyinWork", err)
 		return download.Task{}, reusedPlan, err
 	}
-	if isManual && !reusedPlan {
-		b.onManualSiteRequestSuccess(site.Douyin)
+	if isManual {
+		b.clearCacheExclusion(
+			library.CanonicalItemKey(string(site.Douyin), "video", cleanID),
+			library.CanonicalItemKey(string(site.Douyin), "dynamic", cleanID),
+			t.ItemKey,
+		)
+		if !reusedPlan {
+			b.onManualSiteRequestSuccess(site.Douyin)
+		}
 	}
 	b.events.PublishSite(EventTaskUpdated, string(site.Douyin), "enqueued:"+t.TargetID)
 	return t, reusedPlan, nil
@@ -221,6 +237,7 @@ func (b *Backend) CacheWeiboVideo(ctx context.Context, oid string) (download.Tas
 		b.logError("CacheWeiboVideo", err)
 		return download.Task{}, err
 	}
+	b.clearCacheExclusion(library.CanonicalItemKey(string(site.Weibo), "video", cleanOID), t.ItemKey)
 	b.onManualSiteRequestSuccess(site.Weibo)
 	b.events.PublishSite(EventTaskUpdated, string(site.Weibo), "enqueued:"+t.TargetID)
 	return t, nil
@@ -308,6 +325,7 @@ func (b *Backend) enqueueWeiboPostWithSourceInfo(
 		return download.Task{}, reusedPlan, err
 	}
 	if isManual {
+		b.clearCacheExclusion(library.CanonicalItemKey(string(site.Weibo), "dynamic", cleanMid), t.ItemKey)
 		stopErr := editHistoryStopErr
 		if stopErr == nil && ehTracker != nil {
 			stopErr = ehTracker.stopErr
@@ -595,8 +613,11 @@ func (b *Backend) enqueueXPostWithSourceInfo(
 		b.logError("CacheXPost", err)
 		return download.Task{}, reusedPlan, err
 	}
-	if isManual && !reusedPlan {
-		b.onManualSiteRequestSuccess(site.X)
+	if isManual {
+		b.clearCacheExclusion(library.CanonicalItemKey(string(site.X), "dynamic", cleanID), t.ItemKey)
+		if !reusedPlan {
+			b.onManualSiteRequestSuccess(site.X)
+		}
 	}
 	b.events.PublishSite(EventTaskUpdated, string(site.X), "enqueued:"+t.TargetID)
 	return t, reusedPlan, nil
@@ -794,6 +815,7 @@ func (b *Backend) ForceRecacheItem(ctx context.Context, itemKey string) (downloa
 				b.logError("ForceRecacheItem.weibo_video", err)
 				return download.Task{}, err
 			}
+			b.clearCacheExclusion(meta.ItemKey, cleanKey, t.ItemKey)
 			b.events.PublishSite(EventTaskUpdated, string(site.Weibo), "enqueued:"+t.TargetID)
 			return t, nil
 		}
@@ -867,6 +889,7 @@ func (b *Backend) CacheSupplement(ctx context.Context, bvid string) (download.Ta
 		b.logError("CacheSupplement", err)
 		return download.Task{}, err
 	}
+	b.clearCacheExclusion(library.CanonicalItemKey(string(site.Bilibili), "video", bvid), task.ItemKey)
 	b.events.PublishSite(EventTaskUpdated, string(site.Bilibili), "enqueued:supplement:"+bvid)
 	return task, nil
 }
@@ -890,6 +913,7 @@ func (b *Backend) Upgrade(ctx context.Context, key string) (download.Task, error
 		b.logError("Upgrade", err)
 		return download.Task{}, err
 	}
+	b.clearCacheExclusion(key, task.ItemKey)
 	b.events.PublishSite(EventTaskUpdated, string(targetSite), "enqueued:upgrade:"+key)
 	return task, nil
 }
@@ -951,7 +975,14 @@ func (b *Backend) ResumeTask(taskID string) (download.Task, error) {
 	if err := b.requireTaskSiteLogin(taskID); err != nil {
 		return download.Task{}, err
 	}
-	return b.dl.ResumeManualProbe(taskID)
+	b.markExplicitManualRecacheTask(taskID)
+	task, err := b.dl.ResumeManualProbe(taskID)
+	if err != nil {
+		b.consumeExplicitManualRecacheTask(taskID)
+		return download.Task{}, err
+	}
+	b.clearCacheExclusion(task.ItemKey, canonicalTaskItemKey(task))
+	return task, nil
 }
 
 // RetryTask retries a failed or partial download task after verifying its owning site is logged in.
@@ -959,7 +990,14 @@ func (b *Backend) RetryTask(taskID string) (download.Task, error) {
 	if err := b.requireTaskSiteLogin(taskID); err != nil {
 		return download.Task{}, err
 	}
-	return b.dl.ResumeManualProbe(taskID)
+	b.markExplicitManualRecacheTask(taskID)
+	task, err := b.dl.ResumeManualProbe(taskID)
+	if err != nil {
+		b.consumeExplicitManualRecacheTask(taskID)
+		return download.Task{}, err
+	}
+	b.clearCacheExclusion(task.ItemKey, canonicalTaskItemKey(task))
+	return task, nil
 }
 
 // RetryAllTasks re-queues all actionable failed, partial, and non-user-paused
@@ -1254,11 +1292,27 @@ func (b *Backend) DeleteLibraryItem(itemKey string, deleteFiles bool) error {
 	if err := b.requireAnyLogin(); err != nil {
 		return err
 	}
+	cleanupKeys := []string{itemKey}
+	if meta, ok, _ := b.lib.GetItemMetaOnly(itemKey); ok && strings.TrimSpace(meta.ItemKey) != "" {
+		cleanupKeys = append(cleanupKeys, meta.ItemKey)
+	}
 	if err := b.lib.DeleteItem(itemKey, deleteFiles); err != nil {
 		return err
 	}
+	var removedTasks int
+	if b.dl != nil {
+		n, rErr := b.dl.RemoveNonActiveByItemKeys(cleanupKeys)
+		if rErr != nil {
+			b.logError("DeleteLibraryItem.RemoveNonActiveTasks", rErr)
+		} else {
+			removedTasks = n
+		}
+	}
 	b.pruneAccountAvatars()
 	b.events.Publish(EventLibraryChanged, "deleted:"+itemKey)
+	if removedTasks > 0 {
+		b.events.Publish(EventTaskUpdated, "deleted_item:"+itemKey)
+	}
 	return nil
 }
 
@@ -1270,8 +1324,20 @@ func (b *Backend) DeleteLibraryItems(itemKeys []string, deleteFiles bool) (libra
 	}
 	plan, err := b.lib.DeleteBatch(itemKeys, deleteFiles)
 	if len(plan.ItemKeys) > 0 {
+		var removedTasks int
+		if b.dl != nil {
+			n, rErr := b.dl.RemoveNonActiveByItemKeys(plan.ItemKeys)
+			if rErr != nil {
+				b.logError("DeleteLibraryItems.RemoveNonActiveTasks", rErr)
+			} else {
+				removedTasks = n
+			}
+		}
 		b.pruneAccountAvatars()
 		b.events.Publish(EventLibraryChanged, fmt.Sprintf("deleted_batch:%d", len(plan.ItemKeys)))
+		if removedTasks > 0 {
+			b.events.Publish(EventTaskUpdated, fmt.Sprintf("deleted_batch:%d", removedTasks))
+		}
 	}
 	return plan, err
 }

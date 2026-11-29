@@ -333,7 +333,7 @@ func verifyItemFilesCore(
 		len(meta.NotePages) > 0 ||
 		(meta.Music != nil && meta.Music.File != "") ||
 		(meta.Live != nil && len(meta.Live.Segments) > 0)
-	if !hasStructuredMedia && meta.Kind != "dynamic" && meta.Status != "partial" && meta.Status != "recording" {
+	if !hasStructuredMedia && meta.Kind != "dynamic" && meta.Status != "partial" && meta.Status != "recording" && len(meta.IgnoredMissing) == 0 && !meta.SkipAutoRecheck {
 		missing = true
 	}
 	return missing, totalBytes, missingPaths, drifted

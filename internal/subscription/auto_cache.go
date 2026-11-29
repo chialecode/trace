@@ -189,6 +189,9 @@ func (m *Manager) evaluateAutoCacheRulesForSites(ctx context.Context, abortedSit
 			}
 			continue
 		}
+		if excluded, exErr := m.isUpdateItemCacheExcluded(c.site, c.dynID); exErr == nil && excluded {
+			continue
+		}
 
 		// A closed gate (remote export folder nearly full), per-round 20-task
 		// cap, or a halted site defers remaining items to backlog.

@@ -1150,8 +1150,12 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 		}
 	}
 	var states map[string]library.DotState
+	var excludedKeys map[string]bool
 	if m.b != nil && len(keysToCheck) > 0 {
 		states = m.b.States(keysToCheck)
+		if m.b.subs != nil {
+			excludedKeys, _ = m.b.subs.ListCacheExcludedKeys(keysToCheck)
+		}
 	}
 
 	skippedAny := false
@@ -1214,7 +1218,7 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 		handledCached := false
 		if cand.inspectCached != nil && m.b != nil && m.b.profile != ProfileRemote && m.b.lib != nil {
 			if localMeta, exists := lookupQueueExistingItem(m.b, cand.key); exists {
-				if localMeta.IsArchivedSnapshot() {
+				if localMeta.IsArchivedSnapshot() || localMeta.SkipAutoRecheck {
 					entry.rt.seenKeys[cand.key] = true
 					entry.rt.pageIdx++
 					entry.rec.SkippedCount++
@@ -1263,7 +1267,7 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 			}
 		}
 
-		if !handledCached && (cand.uncacheable || !m.b.queueShouldCache(cand.key, st)) {
+		if !handledCached && (cand.uncacheable || excludedKeys[cand.key] || !m.b.queueShouldCache(cand.key, st)) {
 			entry.rt.seenKeys[cand.key] = true
 			entry.rt.pageIdx++
 			entry.rec.SkippedCount++
@@ -1443,6 +1447,11 @@ func lookupQueueExistingItem(b *Backend, key string) (library.ItemMetadata, bool
 // cached, complete ones, paused tasks (continued from the task page) and
 // items that only have a better quality available are skipped.
 func (b *Backend) queueShouldCache(key string, st library.DotState) bool {
+	if b != nil && b.subs != nil && key != "" {
+		if excluded, err := b.subs.IsCacheExcluded(key); err == nil && excluded {
+			return false
+		}
+	}
 	switch st.Dot {
 	case "ring", "green":
 		return false
@@ -1454,8 +1463,16 @@ func (b *Backend) queueShouldCache(key string, st library.DotState) bool {
 		if err != nil {
 			return false
 		}
+		if ok && (meta.IsArchivedSnapshot() || meta.SkipAutoRecheck) {
+			return false
+		}
 		// A partial task without an indexed item yet still needs caching.
 		return !ok || library.NeedsCompletion(meta)
+	}
+	if b != nil && b.lib != nil && key != "" {
+		if meta, ok, err := b.lib.GetItem(key); err == nil && ok && (meta.IsArchivedSnapshot() || meta.SkipAutoRecheck) {
+			return false
+		}
 	}
 	return true
 }

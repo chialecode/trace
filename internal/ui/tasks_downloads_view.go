@@ -75,8 +75,303 @@ func (a *App) startUpgradeCandidate(it library.ItemMetadata) {
 	})
 }
 
-func (a *App) retryAllTasksAction() {
+func (a *App) clearTaskInlineConfirms() {
 	a.TaskRemoveConfirmID = ""
+	a.TaskAcceptConfirmID = ""
+	a.TaskExcludeConfirmID = ""
+}
+
+func (a *App) openTaskRemoveConfirm(taskID string) {
+	a.clearTaskInlineConfirms()
+	a.TaskRemoveConfirmID = taskID
+}
+
+func (a *App) openTaskAcceptConfirm(taskID string) {
+	a.clearTaskInlineConfirms()
+	a.TaskAcceptConfirmID = taskID
+}
+
+func (a *App) openTaskExcludeConfirm(taskID string) {
+	a.clearTaskInlineConfirms()
+	a.TaskExcludeConfirmID = taskID
+}
+
+func (a *App) invalidateTaskItemMetaCache() {
+	st := a.fs()
+	st.taskItemMeta = nil
+}
+
+func canonicalTaskItemKeyUI(t download.Task) string {
+	if raw := strings.TrimSpace(t.ItemKey); raw != "" {
+		if canon, ok := library.ValidateCanonicalItemKey(raw); ok {
+			return canon
+		}
+		if parts := strings.SplitN(raw, ":", 3); len(parts) == 2 {
+			if canon, ok := library.ValidateCanonicalItemKey("bilibili:" + raw); ok {
+				return canon
+			}
+		}
+	}
+	target := strings.TrimSpace(t.TargetID)
+	if target == "" {
+		return ""
+	}
+	if canon, ok := library.ValidateCanonicalItemKey(target); ok {
+		return canon
+	}
+	siteName := normalizeSiteIDUI(t.Site)
+	kind := strings.ToLower(strings.TrimSpace(t.Kind))
+	switch kind {
+	case "video", "upgrade", "supplement":
+		kind = "video"
+	case "note":
+		kind = "dynamic"
+	case "dynamic", "live":
+	default:
+		switch siteName {
+		case "weibo", "x":
+			if strings.HasPrefix(target, "1034:") || strings.HasPrefix(target, "1034_") {
+				kind = "video"
+			} else {
+				kind = "dynamic"
+			}
+		case "bilibili":
+			if strings.HasPrefix(strings.ToUpper(target), "BV1") {
+				kind = "video"
+			} else {
+				kind = "dynamic"
+			}
+		default:
+			kind = "video"
+		}
+	}
+	cand := library.CanonicalItemKey(siteName, kind, target)
+	if canon, ok := library.ValidateCanonicalItemKey(cand); ok {
+		return canon
+	}
+	return ""
+}
+
+func taskCandidateItemKeys(t download.Task) []string {
+	seen := make(map[string]bool, 5)
+	var out []string
+	add := func(k string) {
+		k = strings.TrimSpace(k)
+		if k == "" || seen[k] {
+			return
+		}
+		seen[k] = true
+		out = append(out, k)
+	}
+	add(t.ItemKey)
+	add(canonicalTaskItemKeyUI(t))
+	for _, k := range append([]string(nil), out...) {
+		if strings.HasPrefix(k, "douyin:video:") {
+			add("douyin:dynamic:" + strings.TrimPrefix(k, "douyin:video:"))
+		} else if strings.HasPrefix(k, "douyin:dynamic:") {
+			add("douyin:video:" + strings.TrimPrefix(k, "douyin:dynamic:"))
+		}
+	}
+	add(t.TargetID)
+	return out
+}
+
+func taskItemMetaCacheKey(t download.Task) string {
+	return strings.TrimSpace(t.ItemKey) + "|" + normalizeSiteIDUI(t.Site) + "|" + strings.ToLower(strings.TrimSpace(t.Kind)) + "|" + strings.TrimSpace(t.TargetID)
+}
+
+// lookupTaskLocalItemMeta resolves local item metadata for a download task via
+// GetLibraryItemMetaOnly (zero disk syscalls) and caches both hits and misses
+// for the current libraryRev.
+func (a *App) lookupTaskLocalItemMeta(task download.Task) (library.ItemMetadata, bool) {
+	if a.backend == nil {
+		return library.ItemMetadata{}, false
+	}
+	st := a.fs()
+	if st.taskItemMetaRev != a.libraryRev || st.taskItemMetaBackend != a.backend {
+		st.taskItemMeta = nil
+		st.taskItemMetaRev = a.libraryRev
+		st.taskItemMetaBackend = a.backend
+	}
+	cacheKey := taskItemMetaCacheKey(task)
+	if cacheKey == "|||" {
+		return library.ItemMetadata{}, false
+	}
+	if st.taskItemMeta != nil {
+		if cached, seen := st.taskItemMeta[cacheKey]; seen {
+			if cached == nil {
+				return library.ItemMetadata{}, false
+			}
+			return *cached, true
+		}
+	}
+	if st.taskItemMeta == nil {
+		st.taskItemMeta = make(map[string]*library.ItemMetadata)
+	} else if len(st.taskItemMeta) >= 500 {
+		clear(st.taskItemMeta)
+	}
+	for _, cand := range taskCandidateItemKeys(task) {
+		if meta, ok, err := a.backend.GetLibraryItemMetaOnly(cand); err == nil && ok {
+			cp := meta
+			st.taskItemMeta[cacheKey] = &cp
+			return meta, true
+		}
+	}
+	st.taskItemMeta[cacheKey] = nil
+	return library.ItemMetadata{}, false
+}
+
+func taskItemHasMediaFiles(meta library.ItemMetadata) bool {
+	for _, p := range meta.Parts {
+		if strings.TrimSpace(p.File) != "" {
+			return true
+		}
+	}
+	if meta.DouyinVideo != nil && strings.TrimSpace(meta.DouyinVideo.File) != "" {
+		return true
+	}
+	if meta.Music != nil && strings.TrimSpace(meta.Music.File) != "" {
+		return true
+	}
+	for _, np := range meta.NotePages {
+		if strings.TrimSpace(np.Image) != "" || strings.TrimSpace(np.Video) != "" || strings.TrimSpace(np.Motion) != "" {
+			return true
+		}
+	}
+	for _, m := range meta.Media {
+		if strings.TrimSpace(m.Path) == "" {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(m.Role)) {
+		case "video", "image", "image_nowm", "motion", "edit_image", "audio", "bgm", "live_segment", "live_photo":
+			return true
+		}
+	}
+	return false
+}
+
+func taskParseInputAndURL(task download.Task, localMeta library.ItemMetadata, hasLocal bool) (parseInput, browserURL string) {
+	if hasLocal {
+		parseInput = strings.TrimSpace(libraryItemParseInput(localMeta))
+	}
+	if parseInput == "" {
+		siteID := normalizeSiteIDUI(task.Site)
+		kind := strings.ToLower(strings.TrimSpace(task.Kind))
+		targetID := strings.TrimSpace(task.TargetID)
+		if targetID != "" {
+			switch siteID {
+			case "douyin":
+				if kind == "dynamic" || kind == "note" {
+					parseInput = "https://www.douyin.com/note/" + targetID
+				} else {
+					parseInput = "https://www.douyin.com/video/" + targetID
+				}
+			case "weibo":
+				if kind == "video" || strings.HasPrefix(targetID, "1034:") || strings.HasPrefix(targetID, "1034_") {
+					oid := strings.Replace(targetID, "1034_", "1034:", 1)
+					parseInput = "https://weibo.com/tv/show/" + oid
+				} else {
+					parseInput = "https://weibo.com/detail/" + targetID
+				}
+			case "x":
+				parseInput = "https://x.com/i/web/status/" + targetID
+			default:
+				if kind == "dynamic" || (kind == "" && !strings.HasPrefix(strings.ToUpper(targetID), "BV1")) {
+					parseInput = "https://t.bilibili.com/" + targetID
+				} else {
+					parseInput = "https://www.bilibili.com/video/" + targetID
+				}
+			}
+		}
+	}
+	if strings.HasPrefix(parseInput, "https://") || strings.HasPrefix(parseInput, "http://") {
+		browserURL = parseInput
+	}
+	return parseInput, browserURL
+}
+
+func formatAcceptPartialConfirmText(meta library.ItemMetadata) string {
+	n := len(meta.Missing)
+	if taskItemHasMediaFiles(meta) {
+		if n > 0 {
+			return fmt.Sprintf("确认接受当前已下载内容？将忽略 %d 项缺失附件并标记为已完成，后续全部缓存不再自动重试。已下载文件会保留。", n)
+		}
+		return "确认接受当前已下载内容？将忽略缺失附件并标记为已完成，后续全部缓存不再自动重试。已下载文件会保留。"
+	}
+	if n > 0 {
+		return fmt.Sprintf("确认保留已保存的正文与信息？将忽略 %d 项缺失附件并标记为已完成，后续全部缓存不再自动重试。", n)
+	}
+	return "确认保留已保存的正文与信息？将忽略缺失附件并标记为已完成，后续全部缓存不再自动重试。"
+}
+
+func (a *App) openTaskLocalItem(itemKey string) {
+	itemKey = strings.TrimSpace(itemKey)
+	if itemKey == "" || a.backend == nil {
+		return
+	}
+	item, ok, err := a.backend.GetLibraryItem(itemKey)
+	if err != nil {
+		a.backend.LogUserError(err)
+		a.TaskActionError = "无法打开本地条目：" + userErrorText(err)
+		return
+	}
+	if !ok {
+		if meta, metaOK, metaErr := a.backend.GetLibraryItemMetaOnly(itemKey); metaErr == nil && metaOK {
+			item = meta
+			ok = true
+		}
+	}
+	if !ok {
+		a.TaskActionError = "未找到对应的本地已缓存条目"
+		return
+	}
+	a.TaskActionError = ""
+	a.OpenLibraryItemDetail(item)
+}
+
+func (a *App) openTaskInParse(input string) {
+	input = strings.TrimSpace(input)
+	if input == "" {
+		return
+	}
+	a.Navigate(RouteParse)
+	a.ParsePageInput = input
+	a.SubmitParse(input)
+}
+
+func (a *App) openConflictForTask(task download.Task) {
+	if a.backend != nil && len(a.CacheConflicts) == 0 {
+		a.refreshCacheConflicts()
+	}
+	cands := taskCandidateItemKeys(task)
+	candSet := make(map[string]bool, len(cands))
+	for _, k := range cands {
+		candSet[k] = true
+	}
+	taskSite := normalizeSiteIDUI(task.Site)
+	taskTarget := strings.TrimSpace(task.TargetID)
+	for _, conf := range a.CacheConflicts {
+		if candSet[strings.TrimSpace(conf.ItemKey)] ||
+			(taskTarget != "" && normalizeSiteIDUI(conf.Site) == taskSite && strings.TrimSpace(conf.TargetID) == taskTarget) {
+			if a.effectiveTasksSection() != TasksSectionAttention {
+				a.selectTasksAttention()
+			}
+			a.OpenConflictDiffModal(conf)
+			return
+		}
+	}
+	if a.effectiveTasksSection() != TasksSectionAttention {
+		a.selectTasksAttention()
+	}
+	if len(a.CacheConflicts) > 0 {
+		a.notifyInfo("请在上方「内容冲突」区域查看对应条目")
+	} else {
+		a.notifyInfo("未找到对应的待处理内容冲突，可能已处理；可移除该失败记录")
+	}
+}
+
+func (a *App) retryAllTasksAction() {
+	a.clearTaskInlineConfirms()
 	res, err := a.backend.RetryAllTasks()
 	a.finishTaskAction(err)
 	if err != nil {
@@ -86,19 +381,79 @@ func (a *App) retryAllTasksAction() {
 	}
 }
 
+func (a *App) keepLocalAndDismissTaskAction(taskID string) {
+	a.clearTaskInlineConfirms()
+	err := a.backend.KeepLocalAndDismissTask(taskID)
+	if err == nil {
+		a.libraryRev++
+		a.invalidateTaskItemMetaCache()
+		a.notifyInfo("已保留本地缓存并移除失败记录")
+	}
+	a.finishTaskAction(err)
+}
+
+func (a *App) keepLocalAllDegradedTasksAction() {
+	a.clearTaskInlineConfirms()
+	n, err := a.backend.KeepLocalAllDegradedTasks()
+	if n > 0 {
+		a.libraryRev++
+		a.invalidateTaskItemMetaCache()
+	}
+	a.finishTaskAction(err)
+	if err != nil {
+		if n > 0 {
+			a.notifyInfo(fmt.Sprintf("已保留 %d 项本地缓存并移除失败记录", n))
+		} else {
+			a.clearInfoNotifications()
+		}
+		return
+	}
+	if n > 0 {
+		a.notifyInfo(fmt.Sprintf("已保留 %d 项本地缓存并移除失败记录", n))
+	} else {
+		a.notifyInfo("当前没有可保留本地的失败任务")
+	}
+}
+
+func (a *App) acceptPartialTaskAction(taskID string) {
+	a.clearTaskInlineConfirms()
+	err := a.backend.AcceptPartialTask(taskID)
+	if err == nil {
+		a.libraryRev++
+		a.invalidateTaskItemMetaCache()
+		a.notifyInfo("已保留已下载内容并标记为已完成")
+	}
+	a.finishTaskAction(err)
+}
+
+func (a *App) ignoreTaskAndExcludeAction(taskID string) {
+	a.clearTaskInlineConfirms()
+	err := a.backend.IgnoreTaskAndExcludeAutoCache(taskID)
+	if err == nil {
+		a.notifyInfo("已加入自动缓存忽略列表并移除任务记录")
+	}
+	a.finishTaskAction(err)
+}
+
 func (a *App) renderTasksDownloadsView(c *ui.Context) {
 	ui.Column(c).Grow(1).FillWidth().ClipX().Children(func() {
 		retryable := 0
+		degradedLocal := 0
 		finished := 0
 		for _, t := range a.Tasks {
-			if download.IsRetryableTask(t) {
+			if download.IsBatchRetryableTask(t) {
 				retryable++
+			}
+			if download.IsDegradedTask(t) {
+				if _, hasLocal := a.lookupTaskLocalItemMeta(t); hasLocal {
+					degradedLocal++
+				}
 			}
 			if t.Status == "completed" || t.Status == "canceled" {
 				finished++
 			}
 		}
-		hasToolbar := len(a.UpgradeCandidates) > 0 || a.TaskActionError != "" || retryable > 0 || finished > 0
+		hasToolbar := len(a.UpgradeCandidates) > 0 || a.TaskActionError != "" || retryable > 0 || degradedLocal > 0 || finished > 0
 		if hasToolbar {
 			ui.Column(c).FillWidth().Padding(16, 16, 8, 16).Gap(10).Shrink(0).ClipX().Children(func() {
 				if len(a.UpgradeCandidates) > 0 {
@@ -128,8 +483,13 @@ func (a *App) renderTasksDownloadsView(c *ui.Context) {
 				if a.TaskActionError != "" {
 					renderErrorBanner(c, "", a.TaskActionError, nil)
 				}
-				if retryable > 0 || finished > 0 {
-					ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
+				if retryable > 0 || degradedLocal > 0 || finished > 0 {
+					ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Gap(8).Wrap().ClipX().Children(func() {
+						if degradedLocal > 0 {
+							if OutlinePillButton(c, fmt.Sprintf("全部保留本地（%d）", degradedLocal), "下载任务：全部保留本地").Clicked() {
+								a.keepLocalAllDegradedTasksAction()
+							}
+						}
 						if retryable > 0 {
 							if AccentPillButton(c, fmt.Sprintf("批量重试（%d）", retryable), "批量重试失败或已暂停的任务").Clicked() {
 								a.retryAllTasksAction()
@@ -137,7 +497,7 @@ func (a *App) renderTasksDownloadsView(c *ui.Context) {
 						}
 						if finished > 0 {
 							if OutlinePillButton(c, fmt.Sprintf("清除已结束（%d）", finished), "清除已结束的任务").Clicked() {
-								a.TaskRemoveConfirmID = ""
+								a.clearTaskInlineConfirms()
 								_, err := a.backend.RemoveFinishedTasks()
 								a.finishTaskAction(err)
 							}
@@ -243,16 +603,31 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 	taskSite := normalizeSiteIDUI(task.Site)
 	statusLabel := taskStatusText(task.Status)
 	isPaused := task.Status == "paused" || strings.HasPrefix(task.Status, "paused_")
+	localMeta, hasLocal := a.lookupTaskLocalItemMeta(task)
+	isDegraded := download.IsDegradedTask(task)
+	isConflict := download.IsConflictTask(task)
+	isPartial := task.Status == "partial"
+	isDegradedLocal := isDegraded && hasLocal
+	isOtherFailed := task.Status == "failed" && !isDegradedLocal && !isConflict
+
 	barCol := ColorInfoBlue
 	switch {
 	case task.Status == "completed":
 		barCol = ColorDotGreen
-	case isPaused || task.Status == "partial":
+	case isPaused || isPartial || isDegradedLocal:
 		barCol = ColorDotYellow
 	case task.Status == "failed":
 		barCol = ColorDotRed
 	}
 	isExpanded := a.ExpandedTaskID == task.TaskID
+	parseInput, browserURL := taskParseInputAndURL(task, localMeta, hasLocal)
+	canForceRecache := hasLocal && localMeta.ItemKey != "" && localMeta.Kind != "live" && !localMeta.IsArchivedSnapshot()
+	canExcludeAuto := !hasLocal && canonicalTaskItemKeyUI(task) != ""
+
+	coverLookupKey := task.ItemKey
+	if hasLocal && localMeta.ItemKey != "" {
+		coverLookupKey = localMeta.ItemKey
+	}
 
 	ui.Column(c).
 		FillWidth().
@@ -264,16 +639,65 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 		ClipX().
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(12).ClipX().Children(func() {
-				coverKey, coverRel := a.queueRecentCover(task.ItemKey)
-				a.renderMediaThumbEdge(c, coverKey, coverRel, avatarThumbEdge, task.Title, "", task.Status, false, 96, 58)
+				coverKey, coverRel := a.queueRecentCover(coverLookupKey)
+				if hasLocal {
+					thumbBtn := ui.ButtonBase(c).
+						Label("查看任务本地缩略图：" + task.TaskID).
+						Tooltip("查看本地详情").
+						Padding(0).
+						Radius(10).
+						Shrink(0).
+						Clip()
+					thumbBtn.Children(func() {
+						a.renderMediaThumbEdge(c, coverKey, coverRel, avatarThumbEdge, task.Title, "", task.Status, false, 96, 58)
+					})
+					if thumbBtn.Clicked() {
+						a.openTaskLocalItem(localMeta.ItemKey)
+					}
+				} else {
+					a.renderMediaThumbEdge(c, coverKey, coverRel, avatarThumbEdge, task.Title, "", task.Status, false, 96, 58)
+				}
 
 				ui.Column(c).Grow(1).Shrink(1).Gap(6).ClipX().Children(func() {
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
 						ui.Row(c).AlignItems(ui.Center).Gap(6).Grow(1).Shrink(1).ClipX().Children(func() {
 							DrawStatusDotFull(c, task.Status, task.Progress, isPaused, "任务状态："+statusLabel)
-							ui.Text(c, fmt.Sprintf("%s (%s)", task.Title, task.TargetID)).
-								FontSize(14).FontWeight(600).TextColor(ColorTextMain).SingleLine().Shrink(1)
+							titleText := fmt.Sprintf("%s (%s)", task.Title, task.TargetID)
+							if hasLocal {
+								titleBtn := ui.ButtonBase(c).
+									Label("查看任务本地标题：" + task.TaskID).
+									Tooltip("查看本地详情").
+									Padding(0).
+									Shrink(1).
+									ClipX()
+								titleBtn.Children(func() {
+									titleCol := ColorTextMain
+									if titleBtn.Hovered() {
+										titleCol = ColorAccent
+									}
+									ui.Text(c, titleText).
+										FontSize(14).FontWeight(600).TextColor(titleCol).SingleLine().Shrink(1)
+								})
+								if titleBtn.Clicked() {
+									a.openTaskLocalItem(localMeta.ItemKey)
+								}
+							} else {
+								ui.Text(c, titleText).
+									FontSize(14).FontWeight(600).TextColor(ColorTextMain).SingleLine().Shrink(1)
+							}
 							renderSiteSmallBadgeWithDot(c, taskSite, "任务站点："+task.TaskID)
+							if isDegradedLocal {
+								ui.Box(c).
+									Label("任务本地已保留标记："+task.TaskID).
+									Shrink(0).
+									Padding(1, 6).
+									Radius(4).
+									Background(ui.RGBA(24, 128, 56, 0.10)).
+									Border(1, ui.RGBA(24, 128, 56, 0.28)).
+									Children(func() {
+										ui.Text(c, "本地缓存已保留").FontSize(11).FontWeight(600).TextColor(ColorDotGreen).SingleLine()
+									})
+							}
 							if task.Source == "auto" {
 								ui.Box(c).Shrink(0).Padding(1, 6).Radius(4).Background(ColorBgMain).Border(1, ColorBorder).Children(func() {
 									ui.Text(c, "自动").FontSize(11).FontWeight(600).TextColor(ColorTextMuted).SingleLine()
@@ -311,7 +735,7 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 						bannerBg := ColorErrorBg
 						bannerIconCol := ColorError
 						bannerTextCol := ColorError
-						if task.Status == "partial" || isPaused {
+						if isPartial || isPaused || isDegradedLocal {
 							bannerBg = ColorWarnBg
 							bannerIconCol = ColorDotYellow
 							bannerTextCol = ColorTextMain
@@ -329,6 +753,7 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 
 					if a.TaskRemoveConfirmID == task.TaskID {
 						ui.Row(c).
+							Label("确认移除任务栏："+task.TaskID).
 							FillWidth().
 							Padding(8, 12).
 							Radius(10).
@@ -337,10 +762,12 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 							AlignItems(ui.Center).
 							Justify(ui.SpaceBetween).
 							Gap(8).
+							Wrap().
+							ClipX().
 							Children(func() {
 								ui.Text(c, "确认移除该任务？会删除未完成的临时文件，已缓存完成的文件会保留。").
-									FontSize(12).FontWeight(600).TextColor(ColorTextMain).MaxLines(2).Grow(1)
-								ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+									FontSize(12).FontWeight(600).TextColor(ColorTextMain).MaxLines(2).Grow(1).Shrink(1)
+								ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 									if OutlinePillButton(c, "取消", "取消移除任务："+task.TaskID).Clicked() {
 										a.TaskRemoveConfirmID = ""
 									}
@@ -352,55 +779,136 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 							})
 					}
 
+					if a.TaskAcceptConfirmID == task.TaskID && isPartial && hasLocal {
+						ui.Row(c).
+							Label("确认保留已下载栏："+task.TaskID).
+							FillWidth().
+							Padding(8, 12).
+							Radius(10).
+							Background(ColorWarnBg).
+							Border(1, ColorDotYellow).
+							AlignItems(ui.Center).
+							Justify(ui.SpaceBetween).
+							Gap(8).
+							Wrap().
+							ClipX().
+							Children(func() {
+								ui.Text(c, formatAcceptPartialConfirmText(localMeta)).
+									FontSize(12).FontWeight(600).TextColor(ColorTextMain).MaxLines(3).Grow(1).Shrink(1)
+								ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+									if OutlinePillButton(c, "取消", "取消保留已下载："+task.TaskID).Clicked() {
+										a.TaskAcceptConfirmID = ""
+									}
+									if AccentOutlinePillButton(c, "确认保留", "确认保留已下载："+task.TaskID).Clicked() {
+										a.acceptPartialTaskAction(task.TaskID)
+									}
+								})
+							})
+					}
+
+					if a.TaskExcludeConfirmID == task.TaskID && isOtherFailed && !hasLocal {
+						ui.Row(c).
+							Label("确认排除自动缓存栏："+task.TaskID).
+							FillWidth().
+							Padding(8, 12).
+							Radius(10).
+							Background(ColorWarnBg).
+							Border(1, ColorDotYellow).
+							AlignItems(ui.Center).
+							Justify(ui.SpaceBetween).
+							Gap(8).
+							Wrap().
+							ClipX().
+							Children(func() {
+								ui.Text(c, "确认不再自动缓存该条目并移除任务记录？后续定时/全部缓存将跳过此条目，手动缓存仍可恢复。").
+									FontSize(12).FontWeight(600).TextColor(ColorTextMain).MaxLines(3).Grow(1).Shrink(1)
+								ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+									if OutlinePillButton(c, "取消", "取消排除自动缓存："+task.TaskID).Clicked() {
+										a.TaskExcludeConfirmID = ""
+									}
+									if DangerOutlinePillButton(c, "确认并移除", "确认排除自动缓存："+task.TaskID).Clicked() {
+										a.ignoreTaskAndExcludeAction(task.TaskID)
+									}
+								})
+							})
+					}
+
 					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().ClipX().Children(func() {
-						if task.Status == "running" || task.Status == "queued" {
-							if OutlinePillButton(c, "暂停", "暂停任务："+task.TaskID).Clicked() {
-								if a.TaskRemoveConfirmID == task.TaskID {
-									a.TaskRemoveConfirmID = ""
-								}
-								_, err := a.backend.PauseTask(task.TaskID)
-								a.finishTaskAction(err)
+						switch {
+						case isDegradedLocal:
+							if AccentPillButton(c, "保留本地缓存", "保留本地缓存："+task.TaskID).Clicked() {
+								a.keepLocalAndDismissTaskAction(task.TaskID)
 							}
-						}
-						if isPaused {
-							if AccentPillButton(c, "继续", "继续任务："+task.TaskID).Clicked() {
-								if a.TaskRemoveConfirmID == task.TaskID {
-									a.TaskRemoveConfirmID = ""
-								}
-								_, err := a.backend.ResumeTask(task.TaskID)
-								a.finishTaskAction(err)
+							if OutlinePillButton(c, "查看本地", "查看本地："+task.TaskID).Clicked() {
+								a.openTaskLocalItem(localMeta.ItemKey)
 							}
-						}
-						if task.Status == "failed" || task.Status == "partial" {
-							if AccentPillButton(c, "重试", "重试任务："+task.TaskID).Clicked() {
-								if a.TaskRemoveConfirmID == task.TaskID {
-									a.TaskRemoveConfirmID = ""
-								}
+						case isPartial:
+							if AccentPillButton(c, "重试补全", "重试任务："+task.TaskID).Clicked() {
+								a.clearTaskInlineConfirms()
 								_, err := a.backend.RetryTask(task.TaskID)
 								a.finishTaskAction(err)
 							}
-						}
-						switch task.Status {
-						case "failed", "partial":
-							if OutlinePillButton(c, "移除", "移除任务："+task.TaskID).Clicked() {
-								a.TaskRemoveConfirmID = task.TaskID
-							}
-						case "completed", "canceled":
-							if OutlinePillButton(c, "移除", "移除任务："+task.TaskID).Clicked() {
-								if a.TaskRemoveConfirmID == task.TaskID {
-									a.TaskRemoveConfirmID = ""
+							if hasLocal {
+								if OutlinePillButton(c, "保留已下载", "保留已下载："+task.TaskID).Clicked() {
+									a.openTaskAcceptConfirm(task.TaskID)
 								}
-								a.finishTaskAction(a.backend.RemoveTask(task.TaskID))
-							}
-						default:
-							if DangerOutlinePillButton(c, "取消", "取消任务："+task.TaskID).Clicked() {
-								if a.TaskRemoveConfirmID == task.TaskID {
-									a.TaskRemoveConfirmID = ""
+							} else {
+								if OutlinePillButton(c, "移除", "移除任务："+task.TaskID).Clicked() {
+									a.openTaskRemoveConfirm(task.TaskID)
 								}
-								_, err := a.backend.CancelTask(task.TaskID)
+							}
+						case isConflict:
+							if AccentPillButton(c, "查看内容冲突", "查看内容冲突："+task.TaskID).Clicked() {
+								a.clearTaskInlineConfirms()
+								a.openConflictForTask(task)
+							}
+							if OutlinePillButton(c, "移除", "移除任务："+task.TaskID).Clicked() {
+								a.openTaskRemoveConfirm(task.TaskID)
+							}
+						case isOtherFailed:
+							if AccentPillButton(c, "重试", "重试任务："+task.TaskID).Clicked() {
+								a.clearTaskInlineConfirms()
+								_, err := a.backend.RetryTask(task.TaskID)
 								a.finishTaskAction(err)
 							}
+							if hasLocal {
+								if OutlinePillButton(c, "保留本地缓存", "保留本地缓存："+task.TaskID).Clicked() {
+									a.keepLocalAndDismissTaskAction(task.TaskID)
+								}
+							} else {
+								if OutlinePillButton(c, "移除", "移除任务："+task.TaskID).Clicked() {
+									a.openTaskRemoveConfirm(task.TaskID)
+								}
+							}
+						default:
+							if task.Status == "running" || task.Status == "queued" {
+								if OutlinePillButton(c, "暂停", "暂停任务："+task.TaskID).Clicked() {
+									a.clearTaskInlineConfirms()
+									_, err := a.backend.PauseTask(task.TaskID)
+									a.finishTaskAction(err)
+								}
+							}
+							if isPaused {
+								if AccentPillButton(c, "继续", "继续任务："+task.TaskID).Clicked() {
+									a.clearTaskInlineConfirms()
+									_, err := a.backend.ResumeTask(task.TaskID)
+									a.finishTaskAction(err)
+								}
+							}
+							if task.Status == "completed" || task.Status == "canceled" {
+								if OutlinePillButton(c, "移除", "移除任务："+task.TaskID).Clicked() {
+									a.clearTaskInlineConfirms()
+									a.finishTaskAction(a.backend.RemoveTask(task.TaskID))
+								}
+							} else {
+								if DangerOutlinePillButton(c, "取消", "取消任务："+task.TaskID).Clicked() {
+									a.clearTaskInlineConfirms()
+									_, err := a.backend.CancelTask(task.TaskID)
+									a.finishTaskAction(err)
+								}
+							}
 						}
+
 						expandLabel := "展开详情"
 						if isExpanded {
 							expandLabel = "收起详情"
@@ -412,6 +920,92 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 								a.ExpandedTaskID = task.TaskID
 							}
 						}
+
+						if isDegradedLocal || isPartial || isOtherFailed {
+							hasMoreItems := isDegradedLocal || hasLocal || parseInput != "" || browserURL != "" || (isOtherFailed && canExcludeAuto)
+							if hasMoreItems {
+								menuKey := "task-card:" + task.TaskID
+								open := a.PostMenuKey == menuKey
+								MoreMenuButton(c, "任务更多："+task.TaskID, 30, &open, func(m *ui.Menu) {
+									switch {
+									case isDegradedLocal:
+										if m.Item("重试").Chosen() {
+											a.clearTaskInlineConfirms()
+											_, err := a.backend.RetryTask(task.TaskID)
+											a.finishTaskAction(err)
+										}
+										if parseInput != "" && m.Item("在解析页打开").Chosen() {
+											a.openTaskInParse(parseInput)
+										}
+										if browserURL != "" && m.Item("在浏览器中打开").Chosen() {
+											a.showError(a.backend.OpenExternalLink(browserURL))
+										}
+										if m.Item("在资源管理器中显示").Chosen() {
+											a.showError(a.backend.OpenItemFolder(localMeta.ItemKey))
+										}
+										if m.Item("仅移除任务记录").Chosen() {
+											a.openTaskRemoveConfirm(task.TaskID)
+										}
+										m.Separator()
+										if m.Item("删除本地缓存").Danger().Chosen() {
+											a.requestLibraryDelete(localMeta)
+										}
+									case isPartial:
+										if hasLocal && m.Item("查看本地").Chosen() {
+											a.openTaskLocalItem(localMeta.ItemKey)
+										}
+										if parseInput != "" && m.Item("在解析页打开").Chosen() {
+											a.openTaskInParse(parseInput)
+										}
+										if browserURL != "" && m.Item("在浏览器中打开").Chosen() {
+											a.showError(a.backend.OpenExternalLink(browserURL))
+										}
+										if hasLocal && m.Item("在资源管理器中显示").Chosen() {
+											a.showError(a.backend.OpenItemFolder(localMeta.ItemKey))
+										}
+										if canForceRecache && m.Item("强制重新下载").Chosen() {
+											a.openForceRecacheConfirm(localMeta.ItemKey, firstNonEmptyStrUI(task.Title, localMeta.Title, task.TargetID))
+										}
+										if m.Item("仅移除任务记录").Chosen() {
+											a.openTaskRemoveConfirm(task.TaskID)
+										}
+										if hasLocal {
+											m.Separator()
+											if m.Item("删除本地缓存").Danger().Chosen() {
+												a.requestLibraryDelete(localMeta)
+											}
+										}
+									case isOtherFailed:
+										if hasLocal && m.Item("查看本地").Chosen() {
+											a.openTaskLocalItem(localMeta.ItemKey)
+										}
+										if parseInput != "" && m.Item("在解析页打开").Chosen() {
+											a.openTaskInParse(parseInput)
+										}
+										if browserURL != "" && m.Item("在浏览器中打开").Chosen() {
+											a.showError(a.backend.OpenExternalLink(browserURL))
+										}
+										if hasLocal && m.Item("在资源管理器中显示").Chosen() {
+											a.showError(a.backend.OpenItemFolder(localMeta.ItemKey))
+										}
+										if !hasLocal && canExcludeAuto && m.Item("不再自动缓存并移除").Chosen() {
+											a.openTaskExcludeConfirm(task.TaskID)
+										}
+										if hasLocal {
+											if m.Item("仅移除任务记录").Chosen() {
+												a.openTaskRemoveConfirm(task.TaskID)
+											}
+											m.Separator()
+											if m.Item("删除本地缓存").Danger().Chosen() {
+												a.requestLibraryDelete(localMeta)
+											}
+										}
+									}
+								})
+								keyedMenuOpen(&a.PostMenuKey, menuKey, open)
+							}
+						}
+
 						if task.Status == "queued" && queuedPos >= 0 && queuedTotal >= 2 {
 							if compactOrderButton(c, "置顶", "置顶下载任务："+task.TaskID, queuedPos == 0) {
 								_, err := a.backend.MoveDownloadTask(task.TaskID, service.QueueMoveTop)
@@ -431,12 +1025,12 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 			})
 
 			if isExpanded {
-				a.renderDownloadTaskDetail(c, task)
+				a.renderDownloadTaskDetail(c, task, localMeta, hasLocal)
 			}
 		})
 }
 
-func (a *App) renderDownloadTaskDetail(c *ui.Context, task download.Task) {
+func (a *App) renderDownloadTaskDetail(c *ui.Context, task download.Task, localMeta library.ItemMetadata, hasLocal bool) {
 	detail, ok := a.lookupTaskDetailCached(task)
 	files := task.Files
 	attempts := task.Attempts
@@ -458,6 +1052,41 @@ func (a *App) renderDownloadTaskDetail(c *ui.Context, task download.Task) {
 		Gap(6).
 		ClipX().
 		Children(func() {
+			if hasLocal && len(localMeta.Missing) > 0 {
+				ui.Column(c).
+					Label("任务缺失项明细："+task.TaskID).
+					FillWidth().
+					Padding(8, 10).
+					Radius(8).
+					Background(ColorBgSecondary).
+					Gap(4).
+					ClipX().
+					Children(func() {
+						ui.Text(c, fmt.Sprintf("缺失项明细（%d 项）", len(localMeta.Missing))).
+							FontSize(12).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+						for _, miss := range localMeta.Missing {
+							target := strings.TrimSpace(miss.Item)
+							reason := strings.TrimSpace(miss.Reason)
+							line := ""
+							switch {
+							case target != "" && reason != "":
+								line = fmt.Sprintf("· %s：%s", target, reason)
+							case reason != "":
+								line = "· " + reason
+							case target != "":
+								line = "· " + target
+							}
+							if line != "" {
+								ui.Text(c, line).
+									FontSize(12).
+									LineHeight(LineHeightCompact).
+									TextColor(ColorTextMuted).
+									MaxLines(3)
+							}
+						}
+					})
+			}
+
 			ui.Text(c, fmt.Sprintf("逐文件进度清单（%d 个文件）", len(files))).
 				FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
 			if len(files) == 0 {
@@ -469,13 +1098,25 @@ func (a *App) renderDownloadTaskDetail(c *ui.Context, task download.Task) {
 			}
 			for _, f := range files {
 				fl := f
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-					ui.Text(c, fmt.Sprintf("[%s] %s", taskFileRoleLabel(fl.Role), fl.Path)).
-						FontSize(12).FontWeight(600).TextColor(ColorTextMain).SingleLine().Grow(1).Shrink(1)
-					ui.Text(c, fmt.Sprintf("%s · %s / %s",
-						taskFileStatusLabel(fl.Status),
-						FormatBytes(fl.DownloadedBytes),
-						FormatBytes(fl.TotalBytes))).FontSize(12).TextColor(ColorTextMuted).SingleLine().Shrink(0)
+				fileErr := strings.TrimSpace(fl.Error)
+				ui.Column(c).FillWidth().Gap(2).ClipX().Children(func() {
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
+						ui.Text(c, fmt.Sprintf("[%s] %s", taskFileRoleLabel(fl.Role), fl.Path)).
+							FontSize(12).FontWeight(600).TextColor(ColorTextMain).SingleLine().Grow(1).Shrink(1)
+						ui.Text(c, fmt.Sprintf("%s · %s / %s",
+							taskFileStatusLabel(fl.Status),
+							FormatBytes(fl.DownloadedBytes),
+							FormatBytes(fl.TotalBytes))).FontSize(12).TextColor(ColorTextMuted).SingleLine().Shrink(0)
+					})
+					if fileErr != "" {
+						ui.Box(c).FillWidth().Padding(0, 0, 2, 10).ClipX().Children(func() {
+							ui.Text(c, "失败原因："+fileErr).
+								FontSize(11).
+								LineHeight(LineHeightCompact).
+								TextColor(ColorError).
+								MaxLines(2)
+						})
+					}
 				})
 			}
 			if len(attempts) > 0 {
