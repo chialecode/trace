@@ -1811,7 +1811,7 @@ func planHasAnyMediaURLs(plan WorkDownloadPlan) bool {
 		return true
 	}
 	for _, p := range plan.Pages {
-		if len(p.ImageURLs) > 0 || len(p.VideoURLs) > 0 {
+		if len(p.ImageURLs) > 0 || len(p.VideoURLs) > 0 || len(p.OriginalURLs) > 0 {
 			return true
 		}
 	}
@@ -1858,13 +1858,15 @@ func planUpgradesSingleVideo(local library.ItemMetadata, plan WorkDownloadPlan) 
 		return true
 	}
 	dv := local.DouyinVideo
+	if strings.EqualFold(dv.Gear, douyinOriginalGear) || strings.Contains(dv.QualityName, douyinOriginalQuality) {
+		return false
+	}
 	if plan.Site == site.Douyin && len(plan.OriginalURLs) > 0 &&
-		!strings.EqualFold(dv.Gear, douyinOriginalGear) &&
 		!strings.EqualFold(dv.OriginalState, "unavailable") {
 		return true
 	}
-	localPixels := dv.Width * dv.Height
-	planPixels := plan.Width * plan.Height
+	localPixels := int64(dv.Width) * int64(dv.Height)
+	planPixels := int64(plan.Width) * int64(plan.Height)
 	if localPixels > 0 && planPixels > localPixels {
 		return true
 	}
@@ -1883,8 +1885,16 @@ func notePageVideoNeedsUpgrade(local *library.DouyinVideoInfo, remote PlannedNot
 	if local == nil {
 		return false
 	}
-	localPixels := local.Width * local.Height
-	remotePixels := remote.Width * remote.Height
+	if strings.EqualFold(local.Gear, douyinOriginalGear) || strings.Contains(local.QualityName, douyinOriginalQuality) {
+		return false
+	}
+	if len(remote.OriginalURLs) > 0 &&
+		!strings.EqualFold(local.OriginalState, "unavailable") {
+		return true
+	}
+	remoteW, remoteH := remote.effectiveVideoDims()
+	localPixels := int64(local.Width) * int64(local.Height)
+	remotePixels := int64(remoteW) * int64(remoteH)
 	if localPixels > 0 && remotePixels > localPixels {
 		return true
 	}
@@ -1937,11 +1947,12 @@ func videoPageDowngradesLocalInfo(siteID site.ID, local *library.DouyinVideoInfo
 		return false
 	}
 	if siteID == site.Douyin && strings.EqualFold(local.Gear, douyinOriginalGear) &&
-		!strings.EqualFold(page.Gear, douyinOriginalGear) {
+		len(page.OriginalURLs) == 0 && !strings.EqualFold(page.Gear, douyinOriginalGear) {
 		return true
 	}
+	pageW, pageH := page.effectiveVideoDims()
 	localPixels := int64(local.Width) * int64(local.Height)
-	pagePixels := int64(page.Width) * int64(page.Height)
+	pagePixels := int64(pageW) * int64(pageH)
 	if localPixels > 0 && pagePixels > 0 && pagePixels < localPixels {
 		return true
 	}
@@ -1973,10 +1984,15 @@ func checkWorkPlanDegradedVsLocal(local library.ItemMetadata, plan WorkDownloadP
 			pageIdx = i + 1
 		}
 		lp, matched := findReusableLocalPage(local, plan, p, pageIdx, false)
-		if !matched || lp.Video == "" || !mediaIsValid(local, lp.Video) {
+		if !matched {
 			continue
 		}
-		if plan.Site == site.X && (p.HLSOnly || isXPageHLSOnly(p)) {
+		hasLocalVid := lp.Video != "" && mediaIsValid(local, lp.Video)
+		hasLocalMotion := lp.Motion != "" && mediaIsValid(local, lp.Motion)
+		if !hasLocalVid && !hasLocalMotion {
+			continue
+		}
+		if hasLocalVid && plan.Site == site.X && (p.HLSOnly || isXPageHLSOnly(p)) {
 			return wrapRemoteDegradedMsg("源站媒体降级为 HLS 分段流，已保留本地 MP4")
 		}
 		if lp.VideoInfo != nil && !durationChangedSubstantively(lp.Duration, p.DurationSec) &&

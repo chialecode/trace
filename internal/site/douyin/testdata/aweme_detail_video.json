@@ -83,13 +83,13 @@
           "quality_type": 2,
           "bit_rate": 2400000,
           "is_bytevc1": 1,
-          "FPS": 60,
+          "FPS": 30,
           "play_addr": {
             "width": 1080,
             "height": 1920,
             "data_size": 4600000,
             "url_list": [
-              "https://v26-web.douyinvod.com/synthetic/1080p60_hevc_direct.mp4"
+              "https://v26-web.douyinvod.com/synthetic/1080p30_hevc_direct.mp4"
             ]
           }
         },

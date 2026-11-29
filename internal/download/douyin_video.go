@@ -300,8 +300,9 @@ func (m *Manager) executeDouyinVideoTask(ctx context.Context, t *Task, plan Work
 
 // cacheDouyinOriginal downloads the untranscoded source (原画) into its own staging
 // file and validates it as a single progressive MP4, then moves it to videoPath.
-// On a failure the caller falls back to the transcoded stream, so the staging file
-// is removed unless the task was cancelled or paused (kept for resume).
+// On a failure or quality regression against the best bit_rate[] stream, the caller
+// falls back to the transcoded stream and the staging file is removed unless the
+// task was cancelled or paused (kept for resume).
 func (m *Manager) cacheDouyinOriginal(
 	ctx context.Context,
 	t *Task,
@@ -309,47 +310,120 @@ func (m *Manager) cacheDouyinOriginal(
 	refreshPlan func() (WorkDownloadPlan, error),
 	videoRel, videoPath string,
 ) (MuxTrackSummary, error) {
-	origRel := videoRel + origSuffix
-	origPath := videoPath + origSuffix
-	m.adoptLegacyStaging(t, filepath.Dir(videoPath), videoRel, ".orig.raw", origSuffix)
-	discard := func() {
-		if ctx.Err() == nil {
-			_ = os.Remove(origPath)
-			_ = os.Remove(origPath + ".part")
-			m.removeTempTaskProgress(t, origRel)
-			t.BytesDownloaded = 0
-			t.TotalBytes = 0
-			t.Progress = 0
-			m.resetFileProgress(t, videoRel)
-			m.persistTaskProgress(*t)
-		}
-	}
 	refresh := makeOnceURLRefresher(refreshPlan, func(fresh WorkDownloadPlan) ([]string, error) {
 		if len(fresh.OriginalURLs) == 0 {
 			return nil, &site.Error{Site: site.Douyin, Kind: site.ErrKindUnavailable, Message: "原画地址已不可用"}
 		}
 		return fresh.OriginalURLs, nil
 	})
+	return m.cacheDouyinOriginalFile(
+		ctx,
+		t,
+		"video",
+		plan.OriginalURLs,
+		len(plan.VideoURLs) > 0,
+		plan.DurationSec,
+		plan.Width,
+		plan.Height,
+		plan.ExpectedSize,
+		plan.Bitrate,
+		plan.Transport,
+		refresh,
+		videoRel,
+		videoPath,
+	)
+}
+
+func douyinOriginalRegressesFallback(summary MuxTrackSummary, hasFallback bool, fallbackW, fallbackH int, fallbackSize, fallbackBitrate int64) bool {
+	if !hasFallback {
+		return false
+	}
+	origPixels := int64(summary.Width) * int64(summary.Height)
+	fallbackPixels := int64(fallbackW) * int64(fallbackH)
+	if origPixels > 0 && fallbackPixels > 0 {
+		if origPixels < fallbackPixels {
+			return true
+		}
+		if origPixels == fallbackPixels {
+			if fallbackSize > 0 && summary.FileBytes > 0 && summary.FileBytes < fallbackSize {
+				return true
+			}
+			if (fallbackSize == 0 || summary.FileBytes <= fallbackSize) &&
+				fallbackBitrate > 0 && summary.DurationSec > 0 && summary.FileBytes > 0 {
+				origBitrate := int64(float64(summary.FileBytes*8) / summary.DurationSec)
+				if origBitrate > 0 && origBitrate < fallbackBitrate {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (m *Manager) cacheDouyinOriginalFile(
+	ctx context.Context,
+	t *Task,
+	role string,
+	origURLs []string,
+	hasFallback bool,
+	expectedDuration int,
+	fallbackW, fallbackH int,
+	fallbackSize, fallbackBitrate int64,
+	transport site.MediaTransportSpec,
+	refreshOrig func() ([]string, error),
+	relPath, dstPath string,
+) (MuxTrackSummary, error) {
+	if role == "" {
+		role = "video"
+	}
+	origRel := relPath + origSuffix
+	origPath := dstPath + origSuffix
+	m.adoptLegacyStaging(t, filepath.Dir(dstPath), relPath, ".orig.raw", origSuffix)
+	discard := func() {
+		if ctx.Err() == nil {
+			_ = os.Remove(origPath)
+			_ = os.Remove(origPath + ".part")
+			m.removeTempTaskProgress(t, origRel)
+			if role == "video" && strings.TrimSuffix(relPath, ".part") == "video.mp4" {
+				t.BytesDownloaded = 0
+				t.TotalBytes = 0
+				t.Progress = 0
+			}
+			m.resetFileProgress(t, relPath)
+			m.persistTaskProgress(*t)
+		}
+	}
 	// aweme.snssdk.com/aweme/v1/play/ 302-redirects each Range segment to a
 	// scheduled public HTTPS 443 CDN edge (docs/research/douyin.md §6.5).
 	// ValidateRedirectURL still enforces HTTPS:443, public DNS name (no IP/local),
 	// GuardedMediaDialer, 5-hop cap, and Cookie stripping.
-	origTransport := plan.Transport
+	origTransport := transport
 	origTransport.PublicRedirects = true
-	if _, _, err := m.downloadWithTransportRefresh(ctx, origTransport, plan.OriginalURLs, origPath, "video", t, refresh); err != nil {
+	if _, _, err := m.downloadWithTransportRefresh(ctx, origTransport, origURLs, origPath, role, t, refreshOrig); err != nil {
 		discard()
 		return MuxTrackSummary{}, err
 	}
-	m.setFileProgress(t, "video", videoRel, "verifying", t.BytesDownloaded, t.TotalBytes, 0)
-	summary, err := EnsureSingleMP4Context(ctx, origPath, float64(plan.DurationSec))
+	m.setFileProgress(t, role, relPath, "verifying", t.BytesDownloaded, t.TotalBytes, 0)
+	var (
+		summary MuxTrackSummary
+		err     error
+	)
+	if role == "motion" {
+		summary, _, err = EnsureLivePhotoMP4Context(ctx, origPath, float64(expectedDuration))
+	} else {
+		summary, err = EnsureSingleMP4Context(ctx, origPath, float64(expectedDuration))
+	}
 	if err == nil && summaryPrimaryVideoCodec(summary) == "" {
 		err = &site.Error{Site: site.Douyin, Kind: site.ErrKindSchemaChanged, Message: "原画文件没有视频轨"}
+	}
+	if err == nil && douyinOriginalRegressesFallback(summary, hasFallback, fallbackW, fallbackH, fallbackSize, fallbackBitrate) {
+		err = &site.Error{Site: site.Douyin, Kind: site.ErrKindUnavailable, Message: "原画流清晰度或码率低于最高档位，已改用最高档位"}
 	}
 	if err == nil {
 		err = ctx.Err()
 	}
 	if err == nil {
-		err = os.Rename(origPath, videoPath)
+		err = os.Rename(origPath, dstPath)
 	}
 	if err != nil {
 		discard()
@@ -413,7 +487,12 @@ func (m *Manager) cacheDouyinSingleMP4(
 		return nil, err
 	}
 	m.setFileProgress(t, role, relPath, "verifying", 0, 0, 0)
-	summary, err := EnsureSingleMP4Context(ctx, stagingPath, float64(expectedDuration))
+	var summary MuxTrackSummary
+	if role == "motion" {
+		summary, _, err = EnsureLivePhotoMP4Context(ctx, stagingPath, float64(expectedDuration))
+	} else {
+		summary, err = EnsureSingleMP4Context(ctx, stagingPath, float64(expectedDuration))
+	}
 	if err != nil {
 		if ctx.Err() == nil {
 			_ = os.Remove(stagingPath)
@@ -482,42 +561,48 @@ func (m *Manager) executeDouyinVideoStaged(
 	var v2Media []library.MediaFile
 	var v2Missing []library.MissingRecord
 
-	// 1. Cover: stage fresh cover on conflict or ForceOverwrite, otherwise reuse verified local cover.
-	reusedCover := false
-	if !isConflict && !forceOverwrite {
-		for _, mf := range previous.Media {
-			if mf.Role == "cover" && mediaIsValid(previous, mf.Path) {
-				if copied, cErr := copyLocalMediaToStageAs(previous, mf.Path, mf.Path, "cover", stageDir); cErr == nil {
-					v2Media = append(v2Media, *copied)
-					reusedCover = true
-				}
-				break
-			}
+	// 1. Cover: upgrade local .webp/.heic or lower-res cover when eligible; otherwise reuse verified local cover.
+	localCoverPath := ""
+	for _, mf := range previous.Media {
+		if mf.Role == "cover" && mediaIsValid(previous, mf.Path) {
+			localCoverPath = mf.Path
+			break
 		}
 	}
-	if !reusedCover && cfg.SaveCover && len(plan.CoverURLs) > 0 {
+	if cfg.SaveCover && len(plan.CoverURLs) > 0 {
 		refreshCover := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
 			return fresh.CoverURLs, nil
 		})
-		if coverMedia, cErr := m.cacheDouyinSniffedImage(ctx, &subTask, stageDir, previous, false, "cover", "cover", plan.CoverURLs, 0, 0, plan.Transport, refreshCover); cErr == nil && coverMedia != nil {
+		coverMedia, cErr := m.stageOrUpgradeDouyinImageSlot(
+			ctx,
+			&subTask,
+			stageDir,
+			previous,
+			true,
+			true,
+			localCoverPath != "",
+			isConflict,
+			forceOverwrite,
+			"cover",
+			"cover",
+			localCoverPath,
+			0, 0,
+			plan.CoverURLs,
+			0, 0,
+			plan.Transport,
+			refreshCover,
+		)
+		if cErr != nil {
+			if isSiteStopError(cErr) || isStorageError(cErr) || ctx.Err() != nil {
+				return cErr
+			}
+			v2Missing = append(v2Missing, library.MissingRecord{Item: "cover", Reason: "封面保存失败"})
+		} else if coverMedia != nil {
 			v2Media = append(v2Media, *coverMedia)
-		} else if cErr != nil && (isSiteStopError(cErr) || isStorageError(cErr) || ctx.Err() != nil) {
-			return cErr
-		} else {
-			if !forceOverwrite {
-				for _, mf := range previous.Media {
-					if mf.Role == "cover" && mediaIsValid(previous, mf.Path) {
-						if copied, rErr := copyLocalMediaToStageAs(previous, mf.Path, mf.Path, "cover", stageDir); rErr == nil {
-							v2Media = append(v2Media, *copied)
-							reusedCover = true
-						}
-						break
-					}
-				}
-			}
-			if !reusedCover {
-				v2Missing = append(v2Missing, library.MissingRecord{Item: "cover", Reason: "封面保存失败"})
-			}
+		}
+	} else if !isConflict && !forceOverwrite && localCoverPath != "" {
+		if copied, cErr := copyLocalMediaToStageAs(previous, localCoverPath, localCoverPath, "cover", stageDir); cErr == nil {
+			v2Media = append(v2Media, *copied)
 		}
 	}
 
@@ -574,11 +659,11 @@ func (m *Manager) executeDouyinVideoStaged(
 		if !original {
 			// On safe upgrade where local already had the transcoded tier and only OriginalURLs was new,
 			// reuse verified local video if OriginalURLs failed instead of re-downloading the same tier (never on ForceOverwrite).
-			localPixels := 0
+			var localPixels int64
 			if previous.DouyinVideo != nil {
-				localPixels = previous.DouyinVideo.Width * previous.DouyinVideo.Height
+				localPixels = int64(previous.DouyinVideo.Width) * int64(previous.DouyinVideo.Height)
 			}
-			planPixels := plan.Width * plan.Height
+			planPixels := int64(plan.Width) * int64(plan.Height)
 			sameOrLowerTranscode := previous.DouyinVideo != nil &&
 				planPixels <= localPixels &&
 				!(planPixels == localPixels && previous.DouyinVideo.Bitrate > 0 && plan.Bitrate > previous.DouyinVideo.Bitrate) &&
@@ -607,7 +692,7 @@ func (m *Manager) executeDouyinVideoStaged(
 			})
 			vidMedia, vErr := m.cacheDouyinSingleMP4(ctx, &subTask, stageDir, previous, false, "video", videoRel, plan.VideoURLs, plan.NeedSetToken, plan.DurationSec, plan.Width, plan.Height, plan.Transport, planner, refreshVideoURLs)
 			if vErr != nil {
-				if !forceOverwrite && (!isConflict || sameMediaID) && mediaIsValid(previous, videoRel) && ctx.Err() == nil && !isStorageError(vErr) {
+				if !forceOverwrite && (!isConflict || sameMediaID) && mediaIsValid(previous, videoRel) && ctx.Err() == nil && !isStorageError(vErr) && !isSiteStopError(vErr) {
 					if copied, cErr := copyLocalMediaToStageAs(previous, videoRel, videoRel, "video", stageDir); cErr == nil {
 						v2Media = append(v2Media, *copied)
 						if previous.DouyinVideo != nil {
