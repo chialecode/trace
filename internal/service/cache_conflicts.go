@@ -1078,9 +1078,8 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 			if sel == nil {
 				sel = detail.Video
 			}
-			localShort := shortEdgePixels(meta.DouyinVideo.Width, meta.DouyinVideo.Height)
-			remoteShort := shortEdgePixels(sel.Width, sel.Height)
-			if localShort > 0 && remoteShort > 0 && remoteShort < localShort && !(allowOriginal && len(detail.OriginalURLs) > 0) {
+			if compareDouyinVideoResolution(meta.DouyinVideo.Width, meta.DouyinVideo.Height, meta.DouyinVideo.Gear, sel.Width, sel.Height, sel.Tier, sel.GearName) < 0 &&
+				!(allowOriginal && len(detail.OriginalURLs) > 0) {
 				return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
 			}
 		}
@@ -1123,14 +1122,13 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 		}
 		if !isOriginal {
 			if sel, _ := selectDouyinVODStream(&detail, opts.VideoQuality, prefCodec); sel != nil {
-				localShort := shortEdgePixels(meta.DouyinVideo.Width, meta.DouyinVideo.Height)
-				selShort := shortEdgePixels(sel.Width, sel.Height)
 				localPixels := int64(meta.DouyinVideo.Width) * int64(meta.DouyinVideo.Height)
 				selPixels := int64(sel.Width) * int64(sel.Height)
-				if (localShort > 0 && selShort > localShort) || (localPixels > 0 && selPixels > localPixels) {
+				resCmp := compareDouyinVideoResolution(meta.DouyinVideo.Width, meta.DouyinVideo.Height, meta.DouyinVideo.Gear, sel.Width, sel.Height, sel.Tier, sel.GearName)
+				if resCmp > 0 {
 					return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 				}
-				if (localShort > 0 && selShort == localShort) || (localPixels > 0 && selPixels == localPixels) {
+				if resCmp == 0 && localPixels > 0 && selPixels > 0 {
 					if meta.DouyinVideo.FPS > 0 && sel.FPS > meta.DouyinVideo.FPS {
 						return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 					}
@@ -1153,14 +1151,23 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 			}
 			// Check static image, LivePhoto still frame, or note-video cover upgrade (e.g. .webp/.heic -> .jpeg/.png).
-			localImgRel := lp.Image
 			if rp.Kind == douyin.NotePageVideo {
-				localImgRel = lp.Cover
-			}
-			if localImgRel != "" && len(rp.ImageURLs) > 0 {
-				localMF, _ := findMediaPathFile(meta.Media, localImgRel)
+				if lp.Cover != "" && len(rp.ImageURLs) > 0 {
+					localMF, _ := findMediaPathFile(meta.Media, lp.Cover)
+					if localMF.Path == "" {
+						localMF.Path = lp.Cover
+					}
+					// Video-page covers use 0,0 fallback/remote dims (same as single-video
+					// covers) because lp.Width/Height stores video dimensions and Douyin's
+					// video slide node dimensions often reflect the video frame, not the cover.
+					if douyinLocalImageNeedsUpgrade(meta, localMF, 0, 0, rp.ImageURLs, 0, 0) {
+						return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+					}
+				}
+			} else if lp.Image != "" && len(rp.ImageURLs) > 0 {
+				localMF, _ := findMediaPathFile(meta.Media, lp.Image)
 				if localMF.Path == "" {
-					localMF.Path = localImgRel
+					localMF.Path = lp.Image
 				}
 				if douyinLocalImageNeedsUpgrade(meta, localMF, lp.Width, lp.Height, rp.ImageURLs, rp.Width, rp.Height) {
 					return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
@@ -1181,14 +1188,13 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 					return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 				}
 				if !isOrig {
-					localShort := shortEdgePixels(vi.Width, vi.Height)
-					remoteShort := shortEdgePixels(vs.Width, vs.Height)
 					localPixels := int64(vi.Width) * int64(vi.Height)
 					remotePixels := int64(vs.Width) * int64(vs.Height)
-					if (localShort > 0 && remoteShort > localShort) || (localPixels > 0 && remotePixels > localPixels) {
+					resCmp := compareDouyinVideoResolution(vi.Width, vi.Height, vi.Gear, vs.Width, vs.Height, vs.Tier, vs.GearName)
+					if resCmp > 0 {
 						return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 					}
-					if (localShort > 0 && remoteShort == localShort) || (localPixels > 0 && remotePixels == localPixels) {
+					if resCmp == 0 && localPixels > 0 && remotePixels > 0 {
 						if vi.FPS > 0 && vs.FPS > vi.FPS {
 							return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 						}
@@ -1346,6 +1352,29 @@ func findMediaPathFile(media []library.MediaFile, rel string) (library.MediaFile
 		}
 	}
 	return library.MediaFile{}, false
+}
+
+// compareDouyinVideoResolution compares local vs remote Douyin video dimensions
+// using douyin.ClassifyResolutionTier (preserving cinema-widescreen 1080P/4K
+// tiers such as 1920x816) alongside total pixel count so degradation and upgrade
+// checks match both site tiering and download.singleVideoIsDowngraded.
+func compareDouyinVideoResolution(localW, localH int, localGear string, remoteW, remoteH int, remoteTier int, remoteGear string) int {
+	localPixels := int64(localW) * int64(localH)
+	remotePixels := int64(remoteW) * int64(remoteH)
+	if localPixels <= 0 || remotePixels <= 0 {
+		return 0
+	}
+	localTier, _ := douyin.ClassifyResolutionTier(localW, localH, localGear, 0)
+	if remoteTier <= 0 {
+		remoteTier, _ = douyin.ClassifyResolutionTier(remoteW, remoteH, remoteGear, 0)
+	}
+	if remotePixels < localPixels || (localTier > 0 && remoteTier > 0 && remoteTier < localTier) {
+		return -1
+	}
+	if remotePixels > localPixels || (localTier > 0 && remoteTier > 0 && remoteTier > localTier) {
+		return 1
+	}
+	return 0
 }
 
 func douyinLocalImageNeedsUpgrade(meta library.ItemMetadata, mf library.MediaFile, fallbackW, fallbackH int, remoteURLs []string, remoteW, remoteH int) bool {

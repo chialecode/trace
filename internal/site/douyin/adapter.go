@@ -112,6 +112,8 @@ func (a *Adapter) PlanDownload(ctx context.Context, targetID string, _ int) (sit
 				OriginalURLs: append([]string(nil), page.OriginalURLs...),
 			}
 			if page.VideoStream != nil {
+				asset.VideoWidth = page.VideoStream.Width
+				asset.VideoHeight = page.VideoStream.Height
 				asset.DurationSec = page.VideoStream.DurationSec
 				asset.VideoCodec = page.VideoStream.Codec
 				asset.QualityLabel = page.VideoStream.QualityLabel

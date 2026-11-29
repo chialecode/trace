@@ -283,9 +283,12 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 					}
 					return nil, nil
 				})
+				// Video-page covers use 0,0 fallback/planned dims (matching single-video
+				// covers) so reusableLP.Width/Height (video dims) never pollutes cover
+				// upgrade checks or triggers pixel-mismatch loops on smaller covers.
 				coverMedia, cErr := m.stageOrUpgradeDouyinImageSlot(
 					ctx, workTask, workDir, previous, exists, hasProtectedLocal, canReuseLocal, isConflict, forceOverwrite,
-					"image", prefix, reusableLP.Cover, reusableLP.Width, reusableLP.Height, page.ImageURLs, page.Width, page.Height, plan.Transport, refreshPageCover,
+					"image", prefix, reusableLP.Cover, 0, 0, page.ImageURLs, 0, 0, plan.Transport, refreshPageCover,
 				)
 				if cErr != nil {
 					if isSiteStopError(cErr) || isStorageError(cErr) || ctx.Err() != nil {
@@ -305,13 +308,14 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 				ctx, workTask, workDir, previous, exists, hasProtectedLocal, canReuseLocal, isConflict, forceOverwrite,
 				"video", videoRel, reusableLP.Video, reusableLP, page, pageIdx, i, cleanPageMediaID, plan.Transport, planner, refreshOncePlan,
 			)
+			vidW, vidH := page.effectiveVideoDims()
 			rec := library.NotePageRecord{
 				Index:    pageIdx,
 				Kind:     "video",
 				MediaID:  cleanPageMediaID,
 				Cover:    coverRel,
-				Width:    page.Width,
-				Height:   page.Height,
+				Width:    vidW,
+				Height:   vidH,
 				Duration: page.DurationSec,
 			}
 			if vErr != nil {
@@ -675,14 +679,20 @@ func (m *Manager) cacheDouyinNotePageVideo(
 ) (*library.MediaFile, *library.DouyinVideoInfo, error) {
 	inSwapStage := isSwapStageDir(workDir)
 	hasValidLocal := hasProtectedLocal && canReuseLocal && reusablePath != "" && mediaIsValid(previous, reusablePath)
+	vidW, vidH := page.effectiveVideoDims()
 
 	needsUpgrade := false
 	if hasValidLocal {
 		if reusableLP.VideoInfo != nil {
 			needsUpgrade = notePageVideoNeedsUpgrade(reusableLP.VideoInfo, page)
 		} else if previous.CacheStandardVersion < library.DouyinCacheStandardVersion {
-			localPixels := int64(reusableLP.Width) * int64(reusableLP.Height)
-			remotePixels := int64(page.Width) * int64(page.Height)
+			var localPixels int64
+			if role == "video" {
+				localPixels = int64(reusableLP.Width) * int64(reusableLP.Height)
+			} else if mf, ok := findMediaFileByPath(previous.Media, reusablePath); ok {
+				localPixels = int64(mf.Width) * int64(mf.Height)
+			}
+			remotePixels := int64(vidW) * int64(vidH)
 			needsUpgrade = len(page.OriginalURLs) > 0 ||
 				(role == "motion" && len(page.VideoURLs) > 0) ||
 				(localPixels > 0 && remotePixels > localPixels)
@@ -705,14 +715,18 @@ func (m *Manager) cacheDouyinNotePageVideo(
 		if origUnavailable {
 			origState = "unavailable"
 		}
+		var fallbackLPW, fallbackLPH int
+		if role == "video" {
+			fallbackLPW, fallbackLPH = reusableLP.Width, reusableLP.Height
+		}
 		return &library.DouyinVideoInfo{
 			MediaID:       cleanPageMediaID,
 			File:          copied.Path,
 			Gear:          page.Gear,
 			QualityName:   page.QualityName,
 			Codec:         page.Codec,
-			Width:         firstPositiveInt(copied.Width, reusableLP.Width, page.Width),
-			Height:        firstPositiveInt(copied.Height, reusableLP.Height, page.Height),
+			Width:         firstPositiveInt(copied.Width, fallbackLPW, vidW),
+			Height:        firstPositiveInt(copied.Height, fallbackLPH, vidH),
 			FPS:           page.FPS,
 			Bitrate:       page.Bitrate,
 			OriginalState: origState,
@@ -751,8 +765,8 @@ func (m *Manager) cacheDouyinNotePageVideo(
 							Gear:        page.Gear,
 							QualityName: page.QualityName,
 							Codec:       page.Codec,
-							Width:       firstPositiveInt(cp.Width, page.Width),
-							Height:      firstPositiveInt(cp.Height, page.Height),
+							Width:       firstPositiveInt(cp.Width, vidW),
+							Height:      firstPositiveInt(cp.Height, vidH),
 							FPS:         page.FPS,
 							Bitrate:     page.Bitrate,
 						}
@@ -786,7 +800,7 @@ func (m *Manager) cacheDouyinNotePageVideo(
 		})
 		s, oErr := m.cacheDouyinOriginalFile(
 			ctx, t, role, page.OriginalURLs, len(page.VideoURLs) > 0,
-			page.DurationSec, page.Width, page.Height, page.ExpectedSize, page.Bitrate,
+			page.DurationSec, vidW, vidH, page.ExpectedSize, page.Bitrate,
 			transport, refreshOrig, writeRel, dstFull,
 		)
 		switch {
@@ -807,8 +821,8 @@ func (m *Manager) cacheDouyinNotePageVideo(
 		if dur <= 0 {
 			dur = page.DurationSec
 		}
-		w := firstPositiveInt(origSummary.Width, page.Width)
-		h := firstPositiveInt(origSummary.Height, page.Height)
+		w := firstPositiveInt(origSummary.Width, vidW)
+		h := firstPositiveInt(origSummary.Height, vidH)
 		var br int64
 		if origSummary.DurationSec > 0 {
 			br = int64(float64(origSummary.FileBytes*8) / origSummary.DurationSec)
@@ -840,7 +854,7 @@ func (m *Manager) cacheDouyinNotePageVideo(
 	// reuse the verified local clip and record OriginalState="unavailable" to prevent retry loops.
 	if hasValidLocal && !isConflict && !forceOverwrite && reusableLP.VideoInfo != nil {
 		localPixels := int64(reusableLP.VideoInfo.Width) * int64(reusableLP.VideoInfo.Height)
-		pagePixels := int64(page.Width) * int64(page.Height)
+		pagePixels := int64(vidW) * int64(vidH)
 		sameOrLower := pagePixels <= localPixels &&
 			!(pagePixels == localPixels && reusableLP.VideoInfo.Bitrate > 0 && page.Bitrate > reusableLP.VideoInfo.Bitrate) &&
 			!(pagePixels == localPixels && reusableLP.VideoInfo.FPS > 0 && page.FPS > reusableLP.VideoInfo.FPS)
@@ -858,7 +872,7 @@ func (m *Manager) cacheDouyinNotePageVideo(
 		}
 		return nil, nil
 	})
-	media, vErr := m.cacheDouyinSingleMP4(ctx, t, workDir, previous, exists && !hasProtectedLocal, role, relPath, page.VideoURLs, page.NeedSetToken, page.DurationSec, page.Width, page.Height, transport, planner, refreshPageVideo)
+	media, vErr := m.cacheDouyinSingleMP4(ctx, t, workDir, previous, exists && !hasProtectedLocal, role, relPath, page.VideoURLs, page.NeedSetToken, page.DurationSec, vidW, vidH, transport, planner, refreshPageVideo)
 	if vErr != nil {
 		if hasValidLocal && !forceOverwrite && ctx.Err() == nil && !isStorageError(vErr) && !isSiteStopError(vErr) {
 			if copied, rErr := copyLocalMediaToStageAs(previous, reusablePath, relPath, role, workDir); rErr == nil {
@@ -881,8 +895,8 @@ func (m *Manager) cacheDouyinNotePageVideo(
 		Gear:          page.Gear,
 		QualityName:   page.QualityName,
 		Codec:         page.Codec,
-		Width:         firstPositiveInt(media.Width, page.Width),
-		Height:        firstPositiveInt(media.Height, page.Height),
+		Width:         firstPositiveInt(media.Width, vidW),
+		Height:        firstPositiveInt(media.Height, vidH),
 		FPS:           page.FPS,
 		Bitrate:       page.Bitrate,
 		OriginalState: origState,

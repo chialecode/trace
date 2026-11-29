@@ -115,6 +115,28 @@ func TestDouyinStaticImagesRankingAndWatermarkFreeAltFields(t *testing.T) {
 			}
 		}
 	}
+
+	// 3. Dimension-less origin_image / watermark_free_download_url_list must NEVER be
+	//    demoted behind smaller preview dims on display_image when top-level width/height == 0.
+	dimlessImg := rawNoteImage{
+		URI:                          "tos-cn-i-synth/dimless_p3",
+		WatermarkFreeDownloadURLList: []string{"https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/p3_nowm~noop.jpeg"},
+		OriginImage: &rawURLContainer{
+			URLList: []string{"https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/p3_origin~tplv-dy-aweme-images-ds-rs-v1:1440:2614:q80.jpeg"},
+		},
+		DisplayImage: &rawURLContainer{
+			Width:   720,
+			Height:  960,
+			URLList: []string{"https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/p3_display~tplv-dy-aweme-images:q75.webp"},
+		},
+	}
+	gotURLs, gotW, gotH, _ := extractNoteImageCandidates(dimlessImg, false)
+	if len(gotURLs) != 3 || !strings.Contains(gotURLs[0], "p3_nowm~noop.jpeg") || !strings.Contains(gotURLs[1], "p3_origin") {
+		t.Fatalf("dimension-less origin/watermark_free source demoted behind display_image: %v", gotURLs)
+	}
+	if gotW != 0 || gotH != 0 {
+		t.Fatalf("expected unknown dims (0x0) rather than display_image preview dims, got %dx%d", gotW, gotH)
+	}
 }
 
 func TestDouyinVideoResolutionTierAndUnifiedRanking(t *testing.T) {
@@ -274,8 +296,8 @@ func TestDouyinOriginalSourceFallbackAndNotePagesOriginalURLs(t *testing.T) {
 			"images": [
 				{
 					"uri": "tos-cn-i-synth/lp_still",
-					"width": 1080,
-					"height": 1440,
+					"width": 3024,
+					"height": 4032,
 					"live_photo_type": 1,
 					"clip_type": 5,
 					"url_list": ["https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/lp_still.jpeg"],
@@ -293,15 +315,15 @@ func TestDouyinOriginalSourceFallbackAndNotePagesOriginalURLs(t *testing.T) {
 				},
 				{
 					"uri": "tos-cn-i-synth/vid_cover",
-					"width": 1080,
-					"height": 1920,
 					"live_photo_type": 0,
 					"clip_type": 4,
-					"url_list": ["https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/vid_cover.jpeg"],
 					"video": {
 						"width": 1080,
 						"height": 1920,
 						"duration": 8000,
+						"origin_cover": {
+							"url_list": ["https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/vid_cover.jpeg"]
+						},
 						"bit_rate": [{
 							"gear_name": "normal_1080_0",
 							"bit_rate": 2500000,
@@ -336,8 +358,24 @@ func TestDouyinOriginalSourceFallbackAndNotePagesOriginalURLs(t *testing.T) {
 	if len(work.Pages[0].OriginalURLs) != 1 || !strings.Contains(work.Pages[0].OriginalURLs[0], "video_id=v0200fg10000liveorig01") {
 		t.Fatalf("expected OriginalURLs on LivePhoto page, got %v", work.Pages[0].OriginalURLs)
 	}
+	if work.Pages[0].Width != 3024 || work.Pages[0].Height != 4032 || work.Pages[0].VideoStream.Width != 1080 || work.Pages[0].VideoStream.Height != 1440 {
+		t.Fatalf("LivePhoto still vs motion dims conflated: page=%dx%d stream=%+v", work.Pages[0].Width, work.Pages[0].Height, work.Pages[0].VideoStream)
+	}
 	if len(work.Pages[1].OriginalURLs) != 1 || !strings.Contains(work.Pages[1].OriginalURLs[0], "video_id=v0200fg10000notevid02") {
 		t.Fatalf("expected OriginalURLs on NotePageVideo, got %v", work.Pages[1].OriginalURLs)
+	}
+	if work.Pages[1].Width != 0 || work.Pages[1].Height != 0 || work.Pages[1].VideoStream.Width != 1080 || work.Pages[1].VideoStream.Height != 1920 {
+		t.Fatalf("NotePageVideo cover dims must stay 0x0 when derived from video.origin_cover: page=%dx%d stream=%+v", work.Pages[1].Width, work.Pages[1].Height, work.Pages[1].VideoStream)
+	}
+	plan, err := NewAdapter(client).PlanDownload(context.Background(), "7610000000000000009", 1)
+	if err != nil || len(plan.Images) != 2 {
+		t.Fatalf("Adapter.PlanDownload: err=%v images=%+v", err, plan.Images)
+	}
+	if plan.Images[0].Width != 3024 || plan.Images[0].Height != 4032 || plan.Images[0].VideoWidth != 1080 || plan.Images[0].VideoHeight != 1440 {
+		t.Fatalf("Adapter MediaImageAsset LivePhoto dims conflated: %+v", plan.Images[0])
+	}
+	if plan.Images[1].Width != 0 || plan.Images[1].Height != 0 || plan.Images[1].VideoWidth != 1080 || plan.Images[1].VideoHeight != 1920 {
+		t.Fatalf("Adapter MediaImageAsset NotePageVideo dims conflated: %+v", plan.Images[1])
 	}
 }
 
@@ -402,6 +440,70 @@ func TestDouyinLivePullDatasNon5KeysAndHLSOnlyOriginDowngradeHint(t *testing.T) 
 	}
 	if plan2.DowngradeHint == "" || !strings.Contains(plan2.DowngradeHint, "HLS") || !strings.Contains(plan2.DowngradeHint, "原画") {
 		t.Fatalf("expected explicit DowngradeHint mentioning 原画 and HLS, got %q", plan2.DowngradeHint)
+	}
+
+	// 3. options.qualities assigns origin level < 5 (e.g. level=4) WITH a valid origin FLV
+	//    AND legacy hls_pull_url_map["ORIGIN"] is also populated -> must NOT emit a false DowngradeHint!
+	originLevel4WithHLSMapJSON := `{
+		"live_core_sdk_data": {
+			"pull_data": {
+				"options": {
+					"qualities": [
+						{"name": "原画", "sdk_key": "origin", "level": 4, "v_bit_rate": 6000},
+						{"name": "蓝光", "sdk_key": "uhd", "level": 3, "v_bit_rate": 3500}
+					]
+				},
+				"stream_data": "{\"data\":{\"origin\":{\"main\":{\"flv\":\"https://pull-flv-f1.douyincdn.com/stage/origin_l4.flv\",\"hls\":\"https://pull-hls-f1.douyincdn.com/stage/origin_l4.m3u8\"}},\"uhd\":{\"main\":{\"flv\":\"https://pull-flv-f1.douyincdn.com/stage/uhd_l3.flv\"}}}}"
+			}
+		},
+		"hls_pull_url_map": {
+			"ORIGIN": "https://pull-hls-f1.douyincdn.com/stage/origin_l4.m3u8",
+			"FULL_HD1": "https://pull-hls-f1.douyincdn.com/stage/uhd_l3.m3u8"
+		}
+	}`
+	var stream3 rawLiveStreamURL
+	if err := json.Unmarshal([]byte(originLevel4WithHLSMapJSON), &stream3); err != nil {
+		t.Fatalf("unmarshal stream3: %v", err)
+	}
+	plan3, err := selectFLVFromStreamURL(&stream3, []string{"avc"}, mediaSpec, false)
+	if err != nil {
+		t.Fatalf("selectFLVFromStreamURL(origin level=4 + hls_pull_url_map): %v", err)
+	}
+	if len(plan3.URLs) == 0 || !strings.HasSuffix(plan3.URLs[0], "/origin_l4.flv") {
+		t.Fatalf("expected origin_l4.flv selected, got %+v", plan3)
+	}
+	if plan3.DowngradeHint != "" {
+		t.Fatalf("expected NO DowngradeHint when origin FLV is already selected, got %q", plan3.DowngradeHint)
+	}
+
+	// 4. Higher non-5 tier (origin_60, level=6) is HLS-only while origin (level=5) has FLV ->
+	//    still surfaces DowngradeHint (not suppressed by origin's legacyKey="ORIGIN"!).
+	origin60HLSOnlyJSON := `{
+		"live_core_sdk_data": {
+			"pull_data": {
+				"options": {
+					"qualities": [
+						{"name": "原画60帧", "sdk_key": "origin_60", "level": 6, "v_bit_rate": 10000},
+						{"name": "原画", "sdk_key": "origin", "level": 5, "v_bit_rate": 6000}
+					]
+				},
+				"stream_data": "{\"data\":{\"origin_60\":{\"main\":{\"flv\":\"\",\"hls\":\"https://pull-hls-f1.douyincdn.com/stage/origin60.m3u8\"}},\"origin\":{\"main\":{\"flv\":\"https://pull-flv-f1.douyincdn.com/stage/origin.flv\"}}}}"
+			}
+		}
+	}`
+	var stream4 rawLiveStreamURL
+	if err := json.Unmarshal([]byte(origin60HLSOnlyJSON), &stream4); err != nil {
+		t.Fatalf("unmarshal stream4: %v", err)
+	}
+	plan4, err := selectFLVFromStreamURL(&stream4, []string{"avc"}, mediaSpec, false)
+	if err != nil {
+		t.Fatalf("selectFLVFromStreamURL(origin_60 hls-only): %v", err)
+	}
+	if len(plan4.URLs) == 0 || !strings.HasSuffix(plan4.URLs[0], "/origin.flv") {
+		t.Fatalf("expected origin.flv fallback, got %+v", plan4)
+	}
+	if plan4.DowngradeHint == "" || !strings.Contains(plan4.DowngradeHint, "原画60帧") {
+		t.Fatalf("expected DowngradeHint mentioning 原画60帧, got %q", plan4.DowngradeHint)
 	}
 }
 

@@ -400,15 +400,11 @@ func (b *Backend) buildDouyinWorkPlanFromDetail(ctx context.Context, detail *dou
 				item.Gear = pg.VideoStream.GearName
 				item.QualityName = pg.VideoStream.QualityLabel
 				item.Codec = pg.VideoStream.Codec
+				item.VideoWidth = pg.VideoStream.Width
+				item.VideoHeight = pg.VideoStream.Height
 				item.FPS = pg.VideoStream.FPS
 				item.Bitrate = pg.VideoStream.BitRate
 				item.ExpectedSize = pg.VideoStream.DataSize
-				if item.Width == 0 {
-					item.Width = pg.VideoStream.Width
-				}
-				if item.Height == 0 {
-					item.Height = pg.VideoStream.Height
-				}
 			}
 			pages = append(pages, item)
 		}

@@ -1858,8 +1858,10 @@ func planUpgradesSingleVideo(local library.ItemMetadata, plan WorkDownloadPlan) 
 		return true
 	}
 	dv := local.DouyinVideo
+	if strings.EqualFold(dv.Gear, douyinOriginalGear) || strings.Contains(dv.QualityName, douyinOriginalQuality) {
+		return false
+	}
 	if plan.Site == site.Douyin && len(plan.OriginalURLs) > 0 &&
-		!strings.EqualFold(dv.Gear, douyinOriginalGear) &&
 		!strings.EqualFold(dv.OriginalState, "unavailable") {
 		return true
 	}
@@ -1883,13 +1885,16 @@ func notePageVideoNeedsUpgrade(local *library.DouyinVideoInfo, remote PlannedNot
 	if local == nil {
 		return false
 	}
+	if strings.EqualFold(local.Gear, douyinOriginalGear) || strings.Contains(local.QualityName, douyinOriginalQuality) {
+		return false
+	}
 	if len(remote.OriginalURLs) > 0 &&
-		!strings.EqualFold(local.Gear, douyinOriginalGear) &&
 		!strings.EqualFold(local.OriginalState, "unavailable") {
 		return true
 	}
+	remoteW, remoteH := remote.effectiveVideoDims()
 	localPixels := int64(local.Width) * int64(local.Height)
-	remotePixels := int64(remote.Width) * int64(remote.Height)
+	remotePixels := int64(remoteW) * int64(remoteH)
 	if localPixels > 0 && remotePixels > localPixels {
 		return true
 	}
@@ -1945,8 +1950,9 @@ func videoPageDowngradesLocalInfo(siteID site.ID, local *library.DouyinVideoInfo
 		len(page.OriginalURLs) == 0 && !strings.EqualFold(page.Gear, douyinOriginalGear) {
 		return true
 	}
+	pageW, pageH := page.effectiveVideoDims()
 	localPixels := int64(local.Width) * int64(local.Height)
-	pagePixels := int64(page.Width) * int64(page.Height)
+	pagePixels := int64(pageW) * int64(pageH)
 	if localPixels > 0 && pagePixels > 0 && pagePixels < localPixels {
 		return true
 	}

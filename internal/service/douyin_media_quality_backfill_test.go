@@ -472,3 +472,125 @@ func TestDouyinBackfillV4EndToEndWebPNoteUpgradesToJPEGAndStops(t *testing.T) {
 		t.Fatalf("expected 0 remaining Douyin backfill candidates after v4 upgrade, got sum=%+v err=%v", sum, sErr)
 	}
 }
+
+func TestDouyinMixedNoteVideoSmallerCoverAtV4AntiLoopAndWidescreenCompare(t *testing.T) {
+	loc := testLocations(t)
+	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+
+	const secUID = "MS4wLjABAAAA_SYNTH_DY_MIX_COVER01"
+	const awemeID = "7630000000000000955"
+	cover32 := synthJPEGBytes(t, 32, 32)
+	webp32 := synthVP8LWebPBytes(32, 32)
+
+	// 1. v4 mixed-note video page (1080x1920 video + smaller 32x32 on-disk cover, simulating
+	//    1080x1920 video + 720x1280 cover): must return inspectSkipNoOp with ZERO infinite loop!
+	itemDir := filepath.Join(b.lib.CacheDir(), "douyin", site.DouyinAuthorDir(secUID), "works", awemeID)
+	covMF := writeVerifiedLocalFile(t, itemDir, "images/01.jpg", cover32, "image", 32, 32, 0)
+	vidMF := writeVerifiedLocalFile(t, itemDir, "images/01.mp4", []byte("synth-mp4-placeholder"), "video", 1080, 1920, 8)
+	savedV4, err := b.lib.SaveItem(itemDir, library.ItemMetadata{
+		Version:              1,
+		ID:                   "dynamic:" + awemeID,
+		Site:                 "douyin",
+		Kind:                 "dynamic",
+		Status:               "complete",
+		Title:                "混排视频小封面防循环",
+		Desc:                 "混排视频小封面防循环",
+		URL:                  "https://www.douyin.com/note/" + awemeID,
+		PubTs:                1763002000,
+		CacheStandardVersion: library.DouyinCacheStandardVersion,
+		Author:               library.ItemAuthor{Site: "douyin", UID: secUID, Name: "合成作者"},
+		AssetIDs:             []string{"vid_mix_01"},
+		Media:                []library.MediaFile{covMF, vidMF},
+		NotePages: []library.NotePageRecord{{
+			Index:     1,
+			Kind:      "video",
+			MediaID:   "vid_mix_01",
+			Cover:     "images/01.jpg",
+			Video:     "images/01.mp4",
+			Width:     1080,
+			Height:    1920,
+			VideoInfo: &library.DouyinVideoInfo{MediaID: "vid_mix_01", File: "images/01.mp4", Width: 1080, Height: 1920, FPS: 30, Bitrate: 2500000, OriginalState: "unavailable"},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteMix := douyin.WorkDetail{
+		ID:     awemeID,
+		Kind:   douyin.WorkKindNote,
+		Desc:   savedV4.Desc,
+		Author: douyin.AuthorSummary{SecUID: secUID, Nickname: "合成作者"},
+		Pages: []douyin.NotePage{{
+			Index:     1,
+			Kind:      douyin.NotePageVideo,
+			URI:       "vid_mix_01",
+			Width:     1080, // even if API reported video container dims on the slide node
+			Height:    1920,
+			ImageURLs: []string{"https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/mix_cover.jpeg"},
+			VideoStream: &douyin.SelectedVODStream{
+				URI: "vid_mix_01", Tier: 1080, Width: 1080, Height: 1920, FPS: 30, BitRate: 2500000,
+				URLs: []string{"https://v26-web.douyinvod.com/synth/mix_vid.mp4"},
+			},
+			OriginalURLs: []string{"https://aweme.snssdk.com/aweme/v1/play/?video_id=vid_mix_01&ratio=default&watermark=0"},
+		}},
+	}
+	decV4 := b.inspectDouyinCachedWorkDeferred(remoteMix, savedV4, CacheQueueOriginBackfill, secUID, "合成作者")
+	if decV4.action != inspectSkipNoOp {
+		t.Fatalf("v4 mixed-note video with smaller cover must NOT loop inspectEnqueue, got %+v", decV4)
+	}
+
+	// 2. Same mixed-note video at v3 with .webp cover -> MUST still enqueue to upgrade .webp -> .jpeg!
+	v3Dir := filepath.Join(b.lib.CacheDir(), "douyin", site.DouyinAuthorDir(secUID), "works", "7630000000000000956")
+	webpCovMF := writeVerifiedLocalFile(t, v3Dir, "images/01.webp", webp32, "image", 32, 32, 0)
+	v3VidMF := writeVerifiedLocalFile(t, v3Dir, "images/01.mp4", []byte("synth-mp4-placeholder"), "video", 1080, 1920, 8)
+	savedV3, err := b.lib.SaveItem(v3Dir, library.ItemMetadata{
+		Version:              1,
+		ID:                   "dynamic:7630000000000000956",
+		Site:                 "douyin",
+		Kind:                 "dynamic",
+		Status:               "complete",
+		Title:                "混排视频WebP封面升级",
+		Desc:                 "混排视频WebP封面升级",
+		URL:                  "https://www.douyin.com/note/7630000000000000956",
+		PubTs:                1763002100,
+		CacheStandardVersion: 3,
+		Author:               library.ItemAuthor{Site: "douyin", UID: secUID, Name: "合成作者"},
+		AssetIDs:             []string{"vid_mix_01"},
+		Media:                []library.MediaFile{webpCovMF, v3VidMF},
+		NotePages: []library.NotePageRecord{{
+			Index:     1,
+			Kind:      "video",
+			MediaID:   "vid_mix_01",
+			Cover:     "images/01.webp",
+			Video:     "images/01.mp4",
+			Width:     1080,
+			Height:    1920,
+			VideoInfo: &library.DouyinVideoInfo{MediaID: "vid_mix_01", File: "images/01.mp4", Width: 1080, Height: 1920, FPS: 30, Bitrate: 2500000, OriginalState: "unavailable"},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteV3 := remoteMix
+	remoteV3.ID = "7630000000000000956"
+	remoteV3.Desc = savedV3.Desc
+	decV3 := b.inspectDouyinCachedWorkDeferred(remoteV3, savedV3, CacheQueueOriginBackfill, secUID, "合成作者")
+	if decV3.action != inspectEnqueue {
+		t.Fatalf("v3 mixed-note video with .webp cover must still trigger inspectEnqueue, got %+v", decV3)
+	}
+
+	// 3. Cinema-widescreen resolution comparison stays aligned with ClassifyResolutionTier & pixel area.
+	if cmp := compareDouyinVideoResolution(1280, 720, "normal_720", 1920, 816, 1080, "normal_816"); cmp <= 0 {
+		t.Fatalf("expected 1920x816 cinema 1080P > 1280x720 720P, got %d", cmp)
+	}
+	if cmp := compareDouyinVideoResolution(1280, 960, "", 1920, 816, 1080, ""); cmp <= 0 {
+		t.Fatalf("expected 1920x816 (1.57M px, 1080P) > 1280x960 (1.23M px, 1080P) instead of false short-edge downgrade, got %d", cmp)
+	}
+	if cmp := compareDouyinVideoResolution(1920, 816, "", 1280, 960, 1080, ""); cmp >= 0 {
+		t.Fatalf("expected 1280x960 (fewer pixels) treated as degraded vs 1920x816, got %d", cmp)
+	}
+}

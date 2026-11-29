@@ -505,6 +505,8 @@ type MediaImageAsset struct {
 	FromOrigin       bool     `json:"fromOrigin,omitempty"`
 	Width            int      `json:"width,omitempty"`
 	Height           int      `json:"height,omitempty"`
+	VideoWidth       int      `json:"videoWidth,omitempty"`
+	VideoHeight      int      `json:"videoHeight,omitempty"`
 	DurationSec      int      `json:"durationSec,omitempty"`
 	VideoCodec       string   `json:"videoCodec,omitempty"`
 	QualityLabel     string   `json:"qualityLabel,omitempty"`

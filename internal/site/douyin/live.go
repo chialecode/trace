@@ -869,13 +869,34 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 	var candidates []flvTierCandidate
 	sawAudioOnlyURL := false
 	sawHLSURL := false
-	var bestHLSOnlyTier *liveQualityTierSpec
+	collectedQualOpts := make(map[string]rawLiveQualityOption)
+	flvCoveredSDK := make(map[string]bool)
+	flvCoveredLegacy := make(map[string]bool)
+	type hlsOnlySpec struct {
+		tier          liveQualityTierSpec
+		fromLegacyMap bool
+	}
+	var hlsOnlySpecs []hlsOnlySpec
 
-	recordHLSOnlyTier := func(spec liveQualityTierSpec) {
-		if bestHLSOnlyTier == nil || spec.rank > bestHLSOnlyTier.rank {
-			cp := spec
-			bestHLSOnlyTier = &cp
+	mergeQualOpts := func(opts map[string]rawLiveQualityOption) {
+		for k, v := range opts {
+			if _, exists := collectedQualOpts[k]; !exists {
+				collectedQualOpts[k] = v
+			}
 		}
+	}
+
+	recordFLVCovered := func(spec liveQualityTierSpec) {
+		if sdk := strings.ToLower(strings.TrimSpace(spec.sdkKey)); sdk != "" {
+			flvCoveredSDK[sdk] = true
+		}
+		if leg := strings.ToUpper(strings.TrimSpace(spec.legacyKey)); leg != "" {
+			flvCoveredLegacy[leg] = true
+		}
+	}
+
+	recordHLSOnlyTier := func(spec liveQualityTierSpec, fromLegacyMap bool) {
+		hlsOnlySpecs = append(hlsOnlySpecs, hlsOnlySpec{tier: spec, fromLegacyMap: fromLegacyMap})
 	}
 
 	checkURL := func(raw string) (string, bool) {
@@ -898,6 +919,7 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 			return 0
 		}
 		qualOpts := buildLiveQualityOptionMap(pd)
+		mergeQualOpts(qualOpts)
 		var sd rawSDKStreamData
 		if json.Unmarshal([]byte(pd.StreamData), &sd) != nil || len(sd.Data) == 0 {
 			return 0
@@ -973,9 +995,10 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 					bitrateBps:    bitrateBps,
 					urls:          urls,
 				})
+				recordFLVCovered(spec)
 				added++
 			} else if tierHasHLS {
-				recordHLSOnlyTier(spec)
+				recordHLSOnlyTier(spec, false)
 			}
 		}
 		return added
@@ -1015,8 +1038,13 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 				continue
 			}
 			spec, ok := matchLiveTierByLegacyKey(upperKey)
+			if ok && len(collectedQualOpts) > 0 {
+				if optSpec, _, optOK := resolveLiveTierSpec(spec.sdkKey, collectedQualOpts); optOK {
+					spec = optSpec
+				}
+			}
 			if !ok {
-				spec, _, ok = resolveLiveTierSpec(strings.ToLower(upperKey), nil)
+				spec, _, ok = resolveLiveTierSpec(strings.ToLower(upperKey), collectedQualOpts)
 			}
 			if !ok {
 				continue
@@ -1027,6 +1055,7 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 					codec: inferLiveURLCodec(uStr),
 					urls:  []string{uStr},
 				})
+				recordFLVCovered(spec)
 			}
 		}
 	}
@@ -1048,11 +1077,16 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 				continue
 			}
 			spec, ok := matchLiveTierByLegacyKey(upperKey)
+			if ok && len(collectedQualOpts) > 0 {
+				if optSpec, _, optOK := resolveLiveTierSpec(spec.sdkKey, collectedQualOpts); optOK {
+					spec = optSpec
+				}
+			}
 			if !ok {
-				spec, _, ok = resolveLiveTierSpec(strings.ToLower(upperKey), nil)
+				spec, _, ok = resolveLiveTierSpec(strings.ToLower(upperKey), collectedQualOpts)
 			}
 			if ok {
-				recordHLSOnlyTier(spec)
+				recordHLSOnlyTier(spec, true)
 			}
 		}
 		if strings.TrimSpace(s.HLSPullURL) != "" && !isAudioOnlyStreamURL(s.HLSPullURL) {
@@ -1100,6 +1134,22 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 	})
 
 	best := candidates[0]
+	var bestHLSOnlyTier *liveQualityTierSpec
+	for _, entry := range hlsOnlySpecs {
+		spec := entry.tier
+		if sdk := strings.ToLower(strings.TrimSpace(spec.sdkKey)); sdk != "" && flvCoveredSDK[sdk] {
+			continue
+		}
+		if entry.fromLegacyMap {
+			if leg := strings.ToUpper(strings.TrimSpace(spec.legacyKey)); leg != "" && flvCoveredLegacy[leg] {
+				continue
+			}
+		}
+		if bestHLSOnlyTier == nil || spec.rank > bestHLSOnlyTier.rank {
+			cp := spec
+			bestHLSOnlyTier = &cp
+		}
+	}
 	downgradeHint := ""
 	if bestHLSOnlyTier != nil && bestHLSOnlyTier.rank > best.tier.rank {
 		downgradeHint = fmt.Sprintf("该直播间最高档位（%s）仅提供 HLS 流，当前已降级录制 HTTP-FLV（%s）", bestHLSOnlyTier.label, best.tier.label)

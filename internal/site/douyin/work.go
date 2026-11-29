@@ -597,13 +597,14 @@ func parseNotePage(pageIndex int, img rawNoteImage, opts StreamSelectOptions, al
 		best := streams[0]
 		if len(imgURLs) == 0 {
 			imgURLs = extractCoverURLs(img.Video, allowLocalhost)
+			imgW, imgH = 0, 0
 		}
 		return NotePage{
 			Index:       pageIndex,
 			Kind:        NotePageLivePhoto,
 			URI:         firstNonEmpty(pageURI, best.URI),
-			Width:       firstPositive(imgW, best.Width),
-			Height:      firstPositive(imgH, best.Height),
+			Width:       imgW,
+			Height:      imgH,
 			ImageURLs:   imgURLs,
 			VideoStream: &best,
 		}, nil
@@ -616,13 +617,14 @@ func parseNotePage(pageIndex int, img rawNoteImage, opts StreamSelectOptions, al
 			best := streams[0]
 			if len(imgURLs) == 0 {
 				imgURLs = extractCoverURLs(img.Video, allowLocalhost)
+				imgW, imgH = 0, 0
 			}
 			return NotePage{
 				Index:       pageIndex,
 				Kind:        NotePageVideo,
 				URI:         firstNonEmpty(best.URI, pageURI),
-				Width:       firstPositive(best.Width, imgW),
-				Height:      firstPositive(best.Height, imgH),
+				Width:       imgW,
+				Height:      imgH,
 				ImageURLs:   imgURLs,
 				VideoStream: &best,
 			}, nil
@@ -751,38 +753,75 @@ func extractNoteImageCandidates(img rawNoteImage, allowLocalhost bool) ([]string
 		)
 	}
 
-	bestW, bestH := img.Width, img.Height
-	bestArea := int64(bestW) * int64(bestH)
-	for _, s := range sources {
-		if s.area > bestArea {
-			bestArea, bestW, bestH = s.area, s.width, s.height
-		}
-	}
 	if len(sources) == 0 {
-		return nil, bestW, bestH, uri
+		return nil, img.Width, img.Height, uri
 	}
 
-	// Group sources by pixel area (descending, with unknown area 0 treated alongside
-	// the highest known area only if no larger explicit area exists).
-	sort.SliceStable(sources, func(i, j int) bool {
-		if sources[i].area != sources[j].area {
-			return sources[i].area > sources[j].area
+	// When top-level img.Width/Height are absent and higher-priority sources
+	// (watermark_free_download_url_list / origin_image / bitrate_images / url_list)
+	// carry area == 0 while display_image carries small preview dimensions, never
+	// demote the dimension-less higher-priority source behind display_image.
+	var maxNonDisplayArea int64
+	for _, s := range sources {
+		if s.priority < 4 && s.area > maxNonDisplayArea {
+			maxNonDisplayArea = s.area
 		}
-		if sources[i].dataSize != sources[j].dataSize {
-			return sources[i].dataSize > sources[j].dataSize
+	}
+	type rankedSource struct {
+		imgSource
+		unknownTop bool
+		groupArea  int64
+	}
+	ranked := make([]rankedSource, 0, len(sources))
+	for _, s := range sources {
+		rs := rankedSource{imgSource: s, groupArea: s.area}
+		if s.area == 0 && s.priority < 4 {
+			if maxNonDisplayArea > 0 {
+				rs.groupArea = maxNonDisplayArea
+			} else {
+				rs.unknownTop = true
+			}
 		}
-		return sources[i].priority < sources[j].priority
+		ranked = append(ranked, rs)
+	}
+
+	sort.SliceStable(ranked, func(i, j int) bool {
+		if ranked[i].unknownTop != ranked[j].unknownTop {
+			return ranked[i].unknownTop
+		}
+		if ranked[i].groupArea != ranked[j].groupArea {
+			return ranked[i].groupArea > ranked[j].groupArea
+		}
+		if ranked[i].dataSize != ranked[j].dataSize {
+			return ranked[i].dataSize > ranked[j].dataSize
+		}
+		return ranked[i].priority < ranked[j].priority
 	})
 
+	bestW, bestH := img.Width, img.Height
+	if ranked[0].unknownTop {
+		bestW, bestH = 0, 0
+	} else {
+		bestArea := int64(bestW) * int64(bestH)
+		for _, rs := range ranked {
+			if rs.groupArea != ranked[0].groupArea || rs.unknownTop != ranked[0].unknownTop {
+				break
+			}
+			if rs.area > bestArea {
+				bestArea, bestW, bestH = rs.area, rs.width, rs.height
+			}
+		}
+	}
+
 	var out []string
-	for i := 0; i < len(sources); {
+	for i := 0; i < len(ranked); {
 		j := i + 1
-		for j < len(sources) && sources[j].area == sources[i].area {
+		for j < len(ranked) && ranked[j].unknownTop == ranked[i].unknownTop && ranked[j].groupArea == ranked[i].groupArea {
 			j++
 		}
 		var group []string
 		for k := i; k < j; k++ {
-			group = append(group, sources[k].urls...)
+			group = append(group, ranked[k].urls...)
 		}
 		out = append(out, filterNoteImageURLs(group, allowLocalhost)...)
 		i = j
@@ -959,6 +998,13 @@ func classifyVODCodec(isBytevc1, isH265 int, gearName string) string {
 		return "hevc"
 	}
 	return "avc"
+}
+
+// ClassifyResolutionTier maps video pixel dimensions (with landscape cinema-widescreen
+// guards, e.g. 1920x816 -> 1080P) to a normalized resolution tier and label, falling
+// back to gearName / qualityType only when pixel dimensions are unavailable.
+func ClassifyResolutionTier(width, height int, gearName string, qualityType int) (int, string) {
+	return classifyResolutionTier(width, height, gearName, qualityType)
 }
 
 func classifyResolutionTier(width, height int, gearName string, qualityType int) (int, string) {

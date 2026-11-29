@@ -31,6 +31,8 @@ type PlannedNotePage struct {
 	UnknownReason    string
 	Width            int
 	Height           int
+	VideoWidth       int
+	VideoHeight      int
 	DurationSec      int
 	ImageURLs        []string
 	WatermarkFreeURL string `json:"-"`
@@ -43,6 +45,22 @@ type PlannedNotePage struct {
 	FPS              int
 	Bitrate          int64
 	ExpectedSize     int64
+}
+
+// effectiveVideoDims returns the video/motion stream dimensions for a page.
+// When VideoWidth/VideoHeight are set they take precedence so Live Photos and
+// mixed-note video pages never conflate still/cover image dimensions with the
+// video/motion stream. For Live Photo pages where VideoWidth/VideoHeight are
+// unset, return (0, 0) instead of falling back to still-photo dimensions.
+func (p PlannedNotePage) effectiveVideoDims() (int, int) {
+	if p.VideoWidth > 0 && p.VideoHeight > 0 {
+		return p.VideoWidth, p.VideoHeight
+	}
+	kind := strings.ToLower(strings.TrimSpace(p.Kind))
+	if kind == "live_photo" || kind == "motion" {
+		return 0, 0
+	}
+	return p.Width, p.Height
 }
 
 // PlannedOrigin records an embedded quoted/origin post snapshot (e.g. on a
@@ -371,6 +389,8 @@ func convertSiteDownloadPlan(p site.DownloadPlan) WorkDownloadPlan {
 			HLSOnly:          pageHLSOnly,
 			Width:            img.Width,
 			Height:           img.Height,
+			VideoWidth:       img.VideoWidth,
+			VideoHeight:      img.VideoHeight,
 			DurationSec:      img.DurationSec,
 			ImageURLs:        append([]string(nil), img.ImageURLs...),
 			WatermarkFreeURL: img.WatermarkFreeURL,

@@ -6,6 +6,9 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,6 +21,26 @@ import (
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
 )
+
+func buildPatternedSynthJPEG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetNRGBA(x, y, color.NRGBA{
+				R: uint8((x*7 + y*3) & 0xFF),
+				G: uint8((x*5 + y*11) & 0xFF),
+				B: uint8((x*13 + y*17) & 0xFF),
+				A: 255,
+			})
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatalf("jpeg.Encode: %v", err)
+	}
+	return buf.Bytes()
+}
 
 // buildSynthVP8LWebP constructs a minimal valid lossless WebP (VP8L) whose header
 // encodes exact pixel dimensions (w x h) readable by golang.org/x/image/webp.DecodeConfig
@@ -322,8 +345,10 @@ func TestDouyinOriginalRegressionGuardAndLivePhotoQuickTimeRepackage(t *testing.
 				Index:       1,
 				Kind:        "live_photo",
 				MediaID:     "lp_media_01",
-				Width:       640,
-				Height:      360,
+				Width:       64,
+				Height:      64,
+				VideoWidth:  640,
+				VideoHeight: 360,
 				DurationSec: 2,
 				ImageURLs:   []string{srv.URL + "/img/still.jpeg"},
 				VideoURLs:   []string{srv.URL + "/live/motion.mov"},
@@ -381,4 +406,158 @@ func TestDouyinOriginalRegressionGuardAndLivePhotoQuickTimeRepackage(t *testing.
 	if gotLP2.NotePages[0].VideoInfo.FPS != 60 || gotLP2.NotePages[0].VideoInfo.Bitrate != 2500000 {
 		t.Fatalf("expected LivePhoto motion upgraded to 60fps/2.5Mbps, got %+v", gotLP2.NotePages[0].VideoInfo)
 	}
+}
+
+func TestDouyinLivePhotoDimensionSeparationOriginalGuardAndDegradeCheck(t *testing.T) {
+	// Still photo 1024x768 > motion 640x360 (same asymmetry as real 3024x4032 still + 1080x1440 motion),
+	// and smaller still 160x120 < motion 640x360 (same asymmetry as 720x960 still + 1080x1440 motion).
+	largeStill := buildPatternedSynthJPEG(t, 1024, 768)
+	smallStill := buildPatternedSynthJPEG(t, 160, 120)
+	origMotion := buildProgressiveWithoutElst(t, true, false, 32768) // 640x360 MP4
+
+	var origHits, fallbackHits atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/img/still_large.jpeg", func(w http.ResponseWriter, r *http.Request) {
+		serveRangeBytes(w, r, largeStill, "image/jpeg", 0, nil)
+	})
+	mux.HandleFunc("/img/still_small.jpeg", func(w http.ResponseWriter, r *http.Request) {
+		serveRangeBytes(w, r, smallStill, "image/jpeg", 0, nil)
+	})
+	mux.HandleFunc("/orig/lp_motion.mp4", func(w http.ResponseWriter, r *http.Request) {
+		origHits.Add(1)
+		serveRangeBytes(w, r, origMotion, "video/mp4", 0, nil)
+	})
+	mux.HandleFunc("/cdn/lp_motion_fallback.mp4", func(w http.ResponseWriter, r *http.Request) {
+		fallbackHits.Add(1)
+		serveRangeBytes(w, r, origMotion, "video/mp4", 0, nil)
+	})
+
+	mgr, libStore, srv, _, _ := setupDouyinDownloadTestEnv(t, mux, 1)
+	const secUID = "MS4wLjABAAAA_SYNTH_DY_LP_DIMS01"
+	transport := site.DouyinVODTransport("Mozilla/5.0 Test", true)
+
+	// 1. Larger still (1024x768) + smaller motion (640x360):
+	//    OriginalURLs (640x360) must PASS regression guard (comparing against VideoWidth/VideoHeight,
+	//    NOT still Width/Height), and second re-cache must reuse local motion with 0 extra fetches.
+	idLarge := "7620000000000000201"
+	planLarge := WorkDownloadPlan{
+		Site:         site.Douyin,
+		Kind:         "dynamic",
+		TargetID:     idLarge,
+		Title:        "高像素静帧实况原画测试",
+		Desc:         "高像素静帧实况原画测试",
+		CanonicalURL: "https://www.douyin.com/note/" + idLarge,
+		PubTs:        1763000600,
+		AuthorUID:    secUID,
+		AuthorName:   "合成作者",
+		AssetIDs:     []string{"lp_large_still:lp_motion_1"},
+		Pages: []PlannedNotePage{
+			{
+				Index:        1,
+				Kind:         "live_photo",
+				MediaID:      "lp_large_still:lp_motion_1",
+				Width:        1024,
+				Height:       768,
+				VideoWidth:   640,
+				VideoHeight:  360,
+				DurationSec:  2,
+				ImageURLs:    []string{srv.URL + "/img/still_large.jpeg"},
+				OriginalURLs: []string{srv.URL + "/orig/lp_motion.mp4"},
+				VideoURLs:    []string{srv.URL + "/cdn/lp_motion_fallback.mp4"},
+				Gear:         "normal_720_0",
+				QualityName:  "720P",
+				Codec:        "avc",
+				FPS:          30,
+				Bitrate:      1000000,
+				ExpectedSize: int64(len(origMotion) - 1024),
+			},
+		},
+		Transport: transport,
+	}
+	tk1, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: idLarge, Plan: &planLarge})
+	if err != nil {
+		t.Fatalf("EnqueueDouyinWork large-still LivePhoto: %v", err)
+	}
+	waitForTaskStatus(t, mgr, tk1.TaskID, "completed", 8*time.Second)
+
+	got1, ok, err := libStore.GetItem("douyin:dynamic:" + idLarge)
+	if err != nil || !ok || len(got1.NotePages) != 1 || got1.NotePages[0].VideoInfo == nil {
+		t.Fatalf("GetItem large-still LivePhoto: ok=%v err=%v pages=%+v", ok, err, got1.NotePages)
+	}
+	vi1 := got1.NotePages[0].VideoInfo
+	if vi1.Gear != douyinOriginalGear || vi1.OriginalState != "" || vi1.Width != 640 || vi1.Height != 360 {
+		t.Fatalf("expected original 640x360 motion accepted without false regression, got %+v", vi1)
+	}
+	if got1.NotePages[0].Width != 1024 || got1.NotePages[0].Height != 768 {
+		t.Fatalf("expected NotePageRecord still dims 1024x768 preserved, got %dx%d", got1.NotePages[0].Width, got1.NotePages[0].Height)
+	}
+	if origHits.Load() != 1 || fallbackHits.Load() != 0 {
+		t.Fatalf("expected 1 original fetch and 0 fallback fetches, got orig=%d fallback=%d", origHits.Load(), fallbackHits.Load())
+	}
+
+	// Re-cache exact same LivePhoto -> must reuse local motion with ZERO extra fetches (no re-download loop).
+	planLarge2 := planLarge
+	tk2, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: idLarge, Plan: &planLarge2})
+	if err != nil {
+		t.Fatalf("EnqueueDouyinWork large-still LivePhoto re-cache: %v", err)
+	}
+	waitForTaskStatus(t, mgr, tk2.TaskID, "completed", 8*time.Second)
+	if origHits.Load() != 1 || fallbackHits.Load() != 0 {
+		t.Fatalf("expected local motion reused on re-cache without loop, got orig=%d fallback=%d", origHits.Load(), fallbackHits.Load())
+	}
+
+	// 2. Smaller still (160x120) + larger motion (640x360):
+	//    Re-cache must NOT falsely trigger ErrRemoteDegradedRefused in checkWorkPlanDegradedVsLocal!
+	idSmall := "7620000000000000202"
+	planSmall := WorkDownloadPlan{
+		Site:         site.Douyin,
+		Kind:         "dynamic",
+		TargetID:     idSmall,
+		Title:        "小静帧大动态实况防误拒测试",
+		Desc:         "小静帧大动态实况防误拒测试",
+		CanonicalURL: "https://www.douyin.com/note/" + idSmall,
+		PubTs:        1763000700,
+		AuthorUID:    secUID,
+		AuthorName:   "合成作者",
+		AssetIDs:     []string{"lp_small_still:lp_motion_2"},
+		Pages: []PlannedNotePage{
+			{
+				Index:       1,
+				Kind:        "live_photo",
+				MediaID:     "lp_small_still:lp_motion_2",
+				Width:       160,
+				Height:      120,
+				VideoWidth:  640,
+				VideoHeight: 360,
+				DurationSec: 2,
+				ImageURLs:   []string{srv.URL + "/img/still_small.jpeg"},
+				VideoURLs:   []string{srv.URL + "/cdn/lp_motion_fallback.mp4"},
+				Gear:        "normal_720_0",
+				QualityName: "720P",
+				Codec:       "avc",
+				FPS:         30,
+				Bitrate:     1200000,
+			},
+		},
+		Transport: transport,
+	}
+	tk3, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: idSmall, Plan: &planSmall})
+	if err != nil {
+		t.Fatalf("EnqueueDouyinWork small-still LivePhoto: %v", err)
+	}
+	waitForTaskStatus(t, mgr, tk3.TaskID, "completed", 8*time.Second)
+
+	gotSmall, ok, err := libStore.GetItem("douyin:dynamic:" + idSmall)
+	if err != nil || !ok || len(gotSmall.NotePages) != 1 || gotSmall.NotePages[0].VideoInfo == nil {
+		t.Fatalf("GetItem small-still LivePhoto: ok=%v err=%v", ok, err)
+	}
+	if err := checkWorkPlanDegradedVsLocal(gotSmall, planSmall); err != nil {
+		t.Fatalf("small-still LivePhoto falsely refused as degraded: %v", err)
+	}
+	planSmall2 := planSmall
+	tk4, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: idSmall, Plan: &planSmall2})
+	if err != nil {
+		t.Fatalf("EnqueueDouyinWork small-still LivePhoto re-cache: %v", err)
+	}
+	waitForTaskStatus(t, mgr, tk4.TaskID, "completed", 8*time.Second)
 }
