@@ -136,7 +136,9 @@ func (s *Store) CheckUpgradeKeys(ctx context.Context, client *bilibili.Client, k
 			if part.CID <= 0 {
 				continue
 			}
-			plan, err := client.PlayURL(ctx, meta.RawID, part.CID, opts)
+			partOpts := opts
+			partOpts.ExpectedDurationSec = part.Duration
+			plan, err := client.PlayURL(ctx, meta.RawID, part.CID, partOpts)
 			if err != nil {
 				return upgradable, err
 			}
@@ -155,7 +157,10 @@ func (s *Store) CheckUpgradeKeys(ctx context.Context, client *bilibili.Client, k
 				DowngradeHint: plan.Available.DowngradeHint,
 			}
 
-			if bilibili.QualityRank(plan.Video.Quality) > bilibili.QualityRank(part.Video.Quality) {
+			if bilibili.CompareVideoQuality(
+				plan.Video.Quality, plan.Video.Width, plan.Video.Height,
+				part.Video.Quality, part.Video.Width, part.Video.Height,
+			) > 0 {
 				hints = append(hints, fmt.Sprintf("P%02d 视频可由 %s (%d) 升级至 %s (%d)",
 					part.Page,
 					bilibili.QualityName(part.Video.Quality), part.Video.Quality,
@@ -195,6 +200,22 @@ func (s *Store) CheckUpgradeKeys(ctx context.Context, client *bilibili.Client, k
 // CheckQualityUpgrade probes cached video items against the Bilibili PlayURL API (with force=true for direct calls).
 func (s *Store) CheckQualityUpgrade(ctx context.Context, client *bilibili.Client, opts bilibili.PlaySelectionOptions) ([]ItemMetadata, error) {
 	return s.CheckUpgradeKeys(ctx, client, nil, true, opts)
+}
+
+func partVideoBelowBest(siteName string, part VideoPartRecord) bool {
+	if part.Available.BestVideo <= 0 {
+		return false
+	}
+	if siteName != "" && siteName != "bilibili" {
+		return part.Available.BestVideo > part.Video.Quality
+	}
+	if bilibili.QualityRank(part.Available.BestVideo) == 0 {
+		return part.Available.BestVideo > part.Video.Quality
+	}
+	return bilibili.CompareVideoQualityToTarget(
+		part.Video.Quality, part.Video.Width, part.Video.Height,
+		part.Available.BestVideo, part.Available.Returned,
+	) < 0
 }
 
 func audioPriority(id int) int {

@@ -888,23 +888,28 @@ func (c *Client) doWBIGetWithReferer(ctx context.Context, path string, params ur
 }
 
 func (c *Client) ensureMixinKey(ctx context.Context, forceRefresh bool) (string, error) {
+	mixin, _, err := c.ensureMixinKeyWithSource(ctx, forceRefresh)
+	return mixin, err
+}
+
+func (c *Client) ensureMixinKeyWithSource(ctx context.Context, forceRefresh bool) (string, bool, error) {
 	c.wbiMu.Lock()
 	current := c.mixinKey
 	fetchedAt := c.wbiFetchedAt
 	c.wbiMu.Unlock()
 	if current != "" && !forceRefresh && c.nowFunc().Sub(fetchedAt) < 30*time.Minute {
-		return current, nil
+		return current, true, nil
 	}
 
 	nav, err := c.fetchNav(ctx)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	imgKey := ExtractWBIKey(nav.WbiImg.ImgURL)
 	subKey := ExtractWBIKey(nav.WbiImg.SubURL)
 	mixin := MixinKey(imgKey, subKey)
 	if mixin == "" {
-		return "", &SiteError{
+		return "", false, &SiteError{
 			Kind:     ErrKindSchemaChanged,
 			Endpoint: "/x/web-interface/nav",
 			Message:  "无法从 nav 接口提取有效的 WBI 密钥",
@@ -917,7 +922,7 @@ func (c *Client) ensureMixinKey(ctx context.Context, forceRefresh bool) (string,
 	c.mixinKey = mixin
 	c.wbiFetchedAt = c.nowFunc()
 	c.wbiMu.Unlock()
-	return mixin, nil
+	return mixin, false, nil
 }
 
 // SetWBIKeys sets WBI img_key and sub_key directly (useful in unit tests).

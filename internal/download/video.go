@@ -241,16 +241,29 @@ func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade, allowSta
 				m.setFileProgress(t, media.Role, media.Path, "completed", media.Bytes, media.Bytes, 0)
 			}
 		}
-		chaptersOK, extraErr := m.saveVideoExtras(ctx, t, &meta, &old, cfg)
+		chaptersOK, extraErr := m.saveVideoExtras(ctx, t, &meta, &old, cfg, detail.AID)
 		meta.Parts = mergePartRecords(meta.Parts, old)
 		if extraErr != nil {
 			return extraErr
 		}
 		return m.saveVideoManifest(t, &meta, allowStandardStamp && chaptersOK && allPartsExtrasReady(meta, cfg))
 	}
-	opts := bilibili.PlaySelectionOptions{PreferredCodec: cfg.PreferredVideoCodec, CodecOrder: cfg.CodecOrder, PreferLosslessAudio: cfg.PreferLosslessAudio, PreferDolbyAudio: cfg.PreferDolbyAudio, TargetQn: targetQuality(cfg.VideoQuality)}
-	if upgrade && opts.TargetQn > 0 && opts.TargetQn != 127 && bilibili.QualityRank(old.Video.Quality) > bilibili.QualityRank(opts.TargetQn) {
-		opts.TargetQn = old.Video.Quality
+	opts := bilibili.PlaySelectionOptions{
+		PreferredCodec:      cfg.PreferredVideoCodec,
+		CodecOrder:          cfg.CodecOrder,
+		PreferLosslessAudio: cfg.PreferLosslessAudio,
+		PreferDolbyAudio:    cfg.PreferDolbyAudio,
+		TargetQn:            targetQuality(cfg.VideoQuality),
+		ExpectedDurationSec: page.Duration,
+	}
+	localExceedsCap := upgrade && old.Video.Quality > 0 && !bilibili.VideoAllowedByTargetQn(old.Video.Quality, old.Video.Width, old.Video.Height, opts.TargetQn)
+	if localExceedsCap {
+		opts.TargetQn = bilibili.TargetQnForVideo(old.Video.Quality, old.Video.Width, old.Video.Height)
+		opts.PreserveVideoCeiling = &bilibili.VideoQualityCeiling{
+			Quality: old.Video.Quality,
+			Width:   old.Video.Width,
+			Height:  old.Video.Height,
+		}
 	}
 	plan, err := m.client.PlayURL(ctx, detail.BVID, page.CID, opts)
 	if err != nil {
@@ -265,13 +278,18 @@ func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade, allowSta
 	if upgrade {
 		audioFloor := bilibili.EffectiveAudioFloor(old.Audio.Quality, opts, plan.Available)
 		audioDowngraded := audioFloor > 0 && (plan.Audio == nil || audioRank(plan.Audio.Quality) < audioRank(audioFloor))
-		if bilibili.QualityRank(plan.Video.Quality) < bilibili.QualityRank(old.Video.Quality) || audioDowngraded {
+		videoCmp := bilibili.CompareVideoQuality(
+			plan.Video.Quality, plan.Video.Width, plan.Video.Height,
+			old.Video.Quality, old.Video.Width, old.Video.Height,
+		)
+		if videoCmp < 0 || audioDowngraded {
 			if outcome != nil {
 				outcome.partDegraded = true
 			}
 			return wrapRemoteDegraded(&bilibili.SiteError{Kind: bilibili.ErrKindUnavailable, Message: "站点当前无法提供不低于旧缓存的画质与音质，旧文件已保留"})
 		}
-		if bilibili.QualityRank(plan.Video.Quality) <= bilibili.QualityRank(old.Video.Quality) && (plan.Audio == nil || audioRank(plan.Audio.Quality) <= audioRank(old.Audio.Quality)) {
+		videoUpgraded := !localExceedsCap && videoCmp > 0
+		if !videoUpgraded && (plan.Audio == nil || audioRank(plan.Audio.Quality) <= audioRank(old.Audio.Quality)) {
 			applyVerifiedHeaderUpdates()
 			if err := m.saveVideoCover(ctx, t, &meta, detail.Cover, cfg); err != nil {
 				return err
@@ -282,7 +300,7 @@ func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade, allowSta
 				}
 			}
 			old.Available = availableRecord(plan)
-			chaptersOK, extraErr := m.saveVideoExtras(ctx, t, &meta, &old, cfg)
+			chaptersOK, extraErr := m.saveVideoExtras(ctx, t, &meta, &old, cfg, detail.AID)
 			meta.Parts = mergePartRecords(meta.Parts, old)
 			if extraErr != nil {
 				return extraErr
@@ -615,7 +633,7 @@ func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade, allowSta
 			}
 		}
 	}
-	chaptersOK, extraErr := m.saveVideoExtras(ctx, t, &meta, &part, cfg)
+	chaptersOK, extraErr := m.saveVideoExtras(ctx, t, &meta, &part, cfg, detail.AID)
 	meta.Parts = mergePartRecords(meta.Parts, part)
 	if extraErr != nil {
 		return extraErr
@@ -678,12 +696,12 @@ func bilibiliDesiredAudioForConfig(avail library.PartAvailableInfo, cfg settings
 
 func bilibiliPartHasUpgradeAvailable(part library.VideoPartRecord, cfg settings.DownloadSettings) bool {
 	if part.Available.BestVideo > 0 {
-		desiredVideo := part.Available.BestVideo
 		capQn := targetQuality(cfg.VideoQuality)
-		if capQn > 0 && capQn != 127 && bilibili.QualityRank(desiredVideo) > bilibili.QualityRank(capQn) {
-			desiredVideo = capQn
-		}
-		if bilibili.QualityRank(desiredVideo) > bilibili.QualityRank(part.Video.Quality) {
+		desiredVideo := bilibili.BestReturnedQnForCap(part.Available.BestVideo, part.Available.Returned, capQn)
+		if desiredVideo > 0 && bilibili.CompareVideoQualityToTarget(
+			part.Video.Quality, part.Video.Width, part.Video.Height,
+			desiredVideo, part.Available.Returned,
+		) < 0 {
 			return true
 		}
 	}
@@ -844,7 +862,7 @@ func (m *Manager) saveVideoManifest(t *Task, meta *library.ItemMetadata, stampBi
 	return nil
 }
 
-func (m *Manager) saveVideoExtras(ctx context.Context, t *Task, meta *library.ItemMetadata, part *library.VideoPartRecord, cfg settings.DownloadSettings) (bool, error) {
+func (m *Manager) saveVideoExtras(ctx context.Context, t *Task, meta *library.ItemMetadata, part *library.VideoPartRecord, cfg settings.DownloadSettings, aid int64) (bool, error) {
 	prefix := fmt.Sprintf("P%02d", part.Page)
 	dmRel := prefix + ".danmaku.xml"
 	if !cfg.SaveDanmaku {
@@ -853,7 +871,7 @@ func (m *Manager) saveVideoExtras(ctx context.Context, t *Task, meta *library.It
 		m.setFileProgress(t, "danmaku", dmRel, "skipped", 0, 0, 0)
 	} else if !mediaIsValid(*meta, part.Danmaku) {
 		m.setFileProgress(t, "danmaku", dmRel, "downloading", 0, 0, 0)
-		raw, err := m.client.DanmakuXML(ctx, part.CID, part.Duration, meta.RawID)
+		raw, err := m.client.DanmakuXMLWithOptions(ctx, part.CID, part.Duration, bilibili.DanmakuOptions{BVID: meta.RawID, AID: aid})
 		if err != nil {
 			part.DanmakuState = "missing"
 			m.setFileProgress(t, "danmaku", dmRel, "failed", 0, 0, 0)
@@ -1054,9 +1072,11 @@ func (m *Manager) executeSupplementTask(ctx context.Context, t *Task) error {
 	// Reuse pre-fetched VideoDetail passed by queue probe when available so
 	// supplement avoids duplicate VideoDetail requests (DEC-096).
 	var detailCover string
+	var detailAID int64
 	if preDetail, hasPre := m.takeSupplementDetail(t.TaskID); hasPre && len(preDetail.Pages) > 0 {
 		meta.RemotePartCount = len(preDetail.Pages)
 		detailCover = preDetail.Cover
+		detailAID = preDetail.AID
 		if len(preDetail.Links) > 0 {
 			meta.Links = buildSiteItemLinks(preDetail.Links, meta.Links)
 		}
@@ -1075,6 +1095,7 @@ func (m *Manager) executeSupplementTask(ctx context.Context, t *Task) error {
 			meta.Links = buildSiteItemLinks(detail.Links, meta.Links)
 		}
 		detailCover = detail.Cover
+		detailAID = detail.AID
 		if localHasProtectedContent(meta) {
 			if mode == ConflictResolveKeepBoth || mode == ConflictResolveUseRemote {
 				return m.executeBilibiliVideoConflictReplace(ctx, t, detail, meta, mode, selectedPages)
@@ -1113,7 +1134,7 @@ func (m *Manager) executeSupplementTask(ctx context.Context, t *Task) error {
 		if meta.Parts[i].CID <= 0 {
 			continue
 		}
-		chaptersOK, err := m.saveVideoExtras(ctx, t, &meta, &meta.Parts[i], cfg)
+		chaptersOK, err := m.saveVideoExtras(ctx, t, &meta, &meta.Parts[i], cfg, detailAID)
 		allChaptersOK = allChaptersOK && chaptersOK
 		if saveErr := m.saveVideoManifest(t, &meta, false); saveErr != nil {
 			return saveErr

@@ -694,7 +694,9 @@ func (b *Backend) ForceRecacheItem(ctx context.Context, itemKey string) (downloa
 			if len(vd.Pages) == 0 {
 				return download.Task{}, fmt.Errorf("%w：源站视频已无可用分P", ErrRemoteDegradedRefused)
 			}
-			if _, pErr := b.bili.PlayURL(forceCtx, vd.BVID, vd.Pages[0].CID, b.bilibiliPlaySelectionOpts()); pErr != nil {
+			probeOpts := b.bilibiliPlaySelectionOpts()
+			probeOpts.ExpectedDurationSec = vd.Pages[0].Duration
+			if _, pErr := b.bili.PlayURL(forceCtx, vd.BVID, vd.Pages[0].CID, probeOpts); pErr != nil {
 				recordForceFetch(pErr)
 				return download.Task{}, wrapDegradedIfRemoteInvalid(pErr)
 			}

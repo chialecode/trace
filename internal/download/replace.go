@@ -1113,7 +1113,7 @@ func (m *Manager) executeBilibiliVideoConflictReplace(
 			return err
 		}
 		lp, hasSameCID := localByCID[vp.CID]
-		partRec, partFiles, dlErr := m.stageSingleBilibiliPart(ctx, t, detail.BVID, vp, opts, cfg, stageDir, hasSameCID, lp, itemDir, localMeta)
+		partRec, partFiles, dlErr := m.stageSingleBilibiliPart(ctx, t, detail.BVID, detail.AID, vp, opts, cfg, stageDir, hasSameCID, lp, itemDir, localMeta)
 		if dlErr != nil {
 			// Invariant #3: on mixed V2 edits, if an unchanged CID fails remote download
 			// because CDN expired or degraded, reuse the verified local V1 part (never on manual ForceOverwrite).
@@ -1343,6 +1343,7 @@ func (m *Manager) stageSingleBilibiliPart(
 	ctx context.Context,
 	parentTask *Task,
 	bvid string,
+	aid int64,
 	page bilibili.VideoPage,
 	opts bilibili.PlaySelectionOptions,
 	cfg settings.DownloadSettings,
@@ -1352,12 +1353,17 @@ func (m *Manager) stageSingleBilibiliPart(
 	localItemDir string,
 	localMeta library.ItemMetadata,
 ) (library.VideoPartRecord, []library.MediaFile, error) {
-	plan, err := m.client.PlayURL(ctx, bvid, page.CID, opts)
+	partOpts := opts
+	partOpts.ExpectedDurationSec = page.Duration
+	plan, err := m.client.PlayURL(ctx, bvid, page.CID, partOpts)
 	if err != nil {
 		return library.VideoPartRecord{}, nil, err
 	}
 	if hasSameCID && localPart.Video.Quality > 0 {
-		if bilibili.QualityRank(plan.Video.Quality) < bilibili.QualityRank(localPart.Video.Quality) {
+		if bilibili.CompareVideoQuality(
+			plan.Video.Quality, plan.Video.Width, plan.Video.Height,
+			localPart.Video.Quality, localPart.Video.Width, localPart.Video.Height,
+		) < 0 {
 			return library.VideoPartRecord{}, nil, wrapRemoteDegradedMsg("源站返回画质低于本地已缓存版本")
 		}
 	}
@@ -1374,7 +1380,7 @@ func (m *Manager) stageSingleBilibiliPart(
 		if refreshed != nil {
 			return *refreshed, nil
 		}
-		fresh, rErr := m.client.PlayURL(ctx, bvid, page.CID, opts)
+		fresh, rErr := m.client.PlayURL(ctx, bvid, page.CID, partOpts)
 		if rErr == nil {
 			refreshed = &fresh
 		}
@@ -1564,7 +1570,7 @@ func (m *Manager) stageSingleBilibiliPart(
 			outFiles = append(outFiles, library.MediaFile{Role: "danmaku", Path: dmRel, Bytes: dn, SHA256: dsha})
 		}
 	} else {
-		if raw, dErr := m.client.DanmakuXML(ctx, page.CID, page.Duration, bvid); dErr == nil && len(raw) > 0 {
+		if raw, dErr := m.client.DanmakuXMLWithOptions(ctx, page.CID, page.Duration, bilibili.DanmakuOptions{BVID: bvid, AID: aid}); dErr == nil && len(raw) > 0 {
 			if dn, dsha, wErr := writeBytesToStage(stageDir, dmRel, raw); wErr == nil {
 				part.Danmaku = dmRel
 				part.DanmakuState = "saved"

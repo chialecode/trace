@@ -406,7 +406,9 @@ func (b *Backend) executeConflictResolution(ctx context.Context, rec cacheConfli
 			// unless P1's CID already exists as a verified local V1 part (mixed V2 edit Invariant #3, where
 			// executeBilibiliVideoConflictReplace reuses local P1 even if P1's remote PlayURL expired).
 			if !localMetaHasVerifiedPartCID(localMeta, vd.Pages[0].CID) {
-				if _, pErr := b.bili.PlayURL(resCtx, vd.BVID, vd.Pages[0].CID, b.bilibiliPlaySelectionOpts()); pErr != nil {
+				probeOpts := b.bilibiliPlaySelectionOpts()
+				probeOpts.ExpectedDurationSec = vd.Pages[0].Duration
+				if _, pErr := b.bili.PlayURL(resCtx, vd.BVID, vd.Pages[0].CID, probeOpts); pErr != nil {
 					return wrapDegradedIfRemoteInvalid(pErr)
 				}
 			}
@@ -4033,26 +4035,30 @@ func bilibiliPartStreamAtCeiling(part library.VideoPartRecord, dlCfg settings.Do
 		return false
 	}
 	capQn := parseBilibiliQualityCap(dlCfg.VideoQuality)
-	isCapped := capQn > 0 && capQn != 127
-	for _, q := range part.Available.AcceptQuality {
-		if isCapped && bilibili.QualityRank(q) > bilibili.QualityRank(capQn) {
-			continue
-		}
-		if bilibili.QualityRank(q) > bilibili.QualityRank(part.Video.Quality) {
+	if bilibili.AdvertisedQualityExceedsLocal(
+		part.Available.AcceptQuality, part.Available.Returned,
+		part.Video.Quality, part.Video.Width, part.Video.Height, capQn,
+	) {
+		return false
+	}
+	effectiveTarget := 0
+	if part.Available.BestVideo > 0 {
+		effectiveTarget = bilibili.BestReturnedQnForCap(part.Available.BestVideo, part.Available.Returned, capQn)
+		if effectiveTarget > 0 && bilibili.CompareVideoQualityToTarget(
+			part.Video.Quality, part.Video.Width, part.Video.Height,
+			effectiveTarget, part.Available.Returned,
+		) < 0 {
 			return false
 		}
 	}
-	effectiveTarget := capQn
-	if part.Available.BestVideo > 0 && bilibili.QualityRank(part.Available.BestVideo) < bilibili.QualityRank(effectiveTarget) {
-		effectiveTarget = part.Available.BestVideo
-	}
-	if part.Available.BestVideo > 0 && bilibili.QualityRank(part.Video.Quality) < bilibili.QualityRank(effectiveTarget) {
-		return false
-	}
 	// DEC-096: Never treat 116 (1080P60) as an unconditional ceiling when user
 	// configured "best" / 4K / 8K and BestVideo has not been probed.
-	atVideoCeiling := bilibili.QualityRank(part.Video.Quality) >= bilibili.QualityRank(capQn) ||
-		(part.Available.ProbedAt != "" && part.Available.BestVideo > 0 && bilibili.QualityRank(part.Video.Quality) >= bilibili.QualityRank(effectiveTarget))
+	atVideoCeiling := bilibili.VideoAtUnprobedCapCeiling(part.Video.Quality, part.Video.Width, part.Video.Height, capQn) ||
+		(part.Available.ProbedAt != "" && part.Available.BestVideo > 0 &&
+			(effectiveTarget <= 0 || bilibili.CompareVideoQualityToTarget(
+				part.Video.Quality, part.Video.Width, part.Video.Height,
+				effectiveTarget, part.Available.Returned,
+			) >= 0))
 	if !atVideoCeiling {
 		return false
 	}
@@ -4443,9 +4449,20 @@ func (b *Backend) probeBilibiliCachedVideo(
 		}
 		probedAny = true
 		partOpts := playOpts
-		if partOpts.TargetQn > 0 && partOpts.TargetQn != 127 && bilibili.QualityRank(lp.Video.Quality) > bilibili.QualityRank(partOpts.TargetQn) {
-			partOpts.TargetQn = lp.Video.Quality
+		localExceedsCap := lp.Video.Quality > 0 && !bilibili.VideoAllowedByTargetQn(lp.Video.Quality, lp.Video.Width, lp.Video.Height, partOpts.TargetQn)
+		if localExceedsCap {
+			partOpts.TargetQn = bilibili.TargetQnForVideo(lp.Video.Quality, lp.Video.Width, lp.Video.Height)
+			partOpts.PreserveVideoCeiling = &bilibili.VideoQualityCeiling{
+				Quality: lp.Video.Quality,
+				Width:   lp.Video.Width,
+				Height:  lp.Video.Height,
+			}
 		}
+		expectedDur := lp.Duration
+		if rp, ok := remoteByPage[lp.Page]; ok && rp.Duration > 0 {
+			expectedDur = rp.Duration
+		}
+		partOpts.ExpectedDurationSec = expectedDur
 		playPlan, pErr := b.bili.PlayURL(probeCtx, bvid, lp.CID, partOpts)
 		if pErr != nil {
 			isBlockedOrForbidden := bilibili.IsKind(pErr, bilibili.ErrKindForbidden) ||
@@ -4461,9 +4478,13 @@ func (b *Backend) probeBilibiliCachedVideo(
 			return queueEnqueued{}, pErr
 		}
 		audioFloor := bilibili.EffectiveAudioFloor(lp.Audio.Quality, partOpts, playPlan.Available)
-		videoBetter := bilibili.QualityRank(playPlan.Video.Quality) > bilibili.QualityRank(lp.Video.Quality)
+		videoCmp := bilibili.CompareVideoQuality(
+			playPlan.Video.Quality, playPlan.Video.Width, playPlan.Video.Height,
+			lp.Video.Quality, lp.Video.Width, lp.Video.Height,
+		)
+		videoBetter := !localExceedsCap && videoCmp > 0
 		audioBetter := playPlan.Audio != nil && biliAudioPriority(playPlan.Audio.Quality) > biliAudioPriority(lp.Audio.Quality)
-		videoDowngraded := bilibili.QualityRank(playPlan.Video.Quality) < bilibili.QualityRank(lp.Video.Quality)
+		videoDowngraded := videoCmp < 0
 		audioDowngraded := audioFloor > 0 && (playPlan.Audio == nil || biliAudioPriority(playPlan.Audio.Quality) < biliAudioPriority(audioFloor))
 
 		if videoDowngraded || audioDowngraded {

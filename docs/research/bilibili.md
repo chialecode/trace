@@ -179,7 +179,7 @@ dm_img_list=[] dm_img_str=bm8gd2ViZ2 dm_cover_img_str=bm8gd2ViZ2 dm_img_inter={"
 - 已知行为与 ACT-003 / ACT-004 实测：不登录最高 480P；登录普通账号 `1080P`（`qn=80`），大会员返回 `112`（1080P+）、`116`（1080P60）、`120`（4K）、`125`（HDR）等。ACT-003 实测请求 `qn=80` 时 `data.dash.video` 包含了 `id=112`（`codecid=7` AVC）等流；ACT-004 实测按默认最高档请求 `qn=127` 时返回 `accept_quality=[116,80,64,32,16]`，TRACE 选出排序表最高的 `id=116`（`1080P 60帧` AVC）视频流与 `id=30280`（`192K`）音频流。所以 `qn` 只是提示，**实际能拿到哪些档以返回的 `dash.video[].id` 为准**。
 - 结果：`data.accept_quality[]`、`data.support_formats[]`（每档的 `quality`、`new_description`、`codecs[]`，以及部分档上的 `need_login`、`need_vip`）、`data.timelength`（毫秒）、`data.dash.video[]` 与 `data.dash.audio[]`，每项有 `id`（清晰度或音质代码）、`baseUrl`/`base_url`、`backupUrl`/`backup_url`、`bandwidth`、`codecid`（7 = AVC，12 = HEVC，13 = AV1）、`codecs`、`width`、`height`、`frameRate`、`segment_base`；`dash.audio` 可能为 `null`（无声视频）。
 - 最高音质：`data.dash.dolby.audio[]`（杜比全景声，E-AC-3，代码 30250）和 `data.dash.flac.audio`（Hi-Res 无损，FLAC，代码 30251），账号与稿件都支持时才有，结构同普通音频；可能为 `null`。普通音质代码：30216 = 64K，30232 = 132K，30280 = 192K。社区资料未查证 `dolby`/`flac` 的具体返回条件，按实际返回为准。
-- 清晰度代码（社区资料）：`127` 8K、`126` 杜比视界、`125` HDR、`120` 4K、`116` 1080P60、`112` 1080P+、`80` 1080P、`74` 720P60、`64` 720P、`32` 480P、`16` 360P。代码大小不完全等于画质高低（`126` 与 `125`、`127` 的编码和设备要求不同），TRACE 用固定的排序表比较“更高”，不直接比数字。
+- 清晰度代码（社区资料）：`127` 8K、`126` 杜比视界、`125` HDR、`120` 4K、`116` 1080P60、`112` 1080P+、`80` 1080P、`74` 720P60、`64` 720P、`32` 480P、`16` 360P。`125` 与 `126` 对应分辨率随稿件变化（如 1080P 或 4K），TRACE 优先按轨道实际像素分档（含横屏宽银幕处理）、动态范围（杜比视界 > HDR > SDR）与排序表比较高低和上限，仅在缺少宽高时回退到 `QualityRank` 排序表，并结合 `support_formats[].need_vip` / `need_login` 给出降级原因。
 - “能拿到的最高档”（DEC-024）= 这次返回的 `dash.video[]` 里排序表上最高的一档；`accept_quality`、`support_formats` 里更高、但没有返回流的档（例如要大会员）只记录，不算“能拿到”。
 - 地址约 120 分钟失效（带 `deadline` 参数），**是签名 URL，不写日志、不落盘**。
 - 付费、会员内容只返回试看时：通过 `data.durl` / 试看标记或 `timelength` 明显短于稿件分 P 时长（如时长 > 60s 而返回流 < 50% 且 <= 390s）判断，记为部分缓存并说明原因。
@@ -231,7 +231,7 @@ dm_img_list=[] dm_img_str=bm8gd2ViZ2 dm_cover_img_str=bm8gd2ViZ2 dm_img_inter={"
 <a id="danmaku"></a>
 ## 18. 弹幕（已真实检查）
 
-- **分段接口**（TRACE 用这个）：`GET https://api.bilibili.com/x/v2/dm/wbi/web/seg.so?type=1&oid=<cid>&pid=<aid>&segment_index=<从 1 开始>&web_location=1315873`，WBI 签名（另有不签名的 `/x/v2/dm/web/seg.so`，社）；带登录 Cookie，`Referer` 为视频页。每段 6 分钟，段数 `ceil(时长 / 360 秒)`。返回体是 protobuf，不是 JSON；返回 JSON 信封时按第 3 节分类（例如 -352）。ACT-005 实测签名版对真实视频拉取第 1 段二进制 protobuf 并解出 107 条弹幕通过，夹具覆盖返回 JSON 错误信封的情况。
+- **分段接口**（TRACE 用这个）：`GET https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=<cid>[&pid=<aid>]&segment_index=<从 1 开始>`，遇 `-352`（非 `v_voucher`）自动切换至 WBI 签名的 `GET https://api.bilibili.com/x/v2/dm/wbi/web/seg.so?type=1&oid=<cid>[&pid=<aid>]&segment_index=<从 1 开始>&web_location=1315873` 重试（社）；带登录 Cookie，`Referer` 为视频页。每段 6 分钟，段数 `ceil(时长 / 360 秒)`。返回体是 protobuf，不是 JSON；返回 JSON 信封时按第 3 节分类（例如 -352）。ACT-005 实测签名版对真实视频拉取第 1 段二进制 protobuf 并解出 107 条弹幕通过，夹具覆盖返回 JSON 错误信封与 `-352` WBI 回退的情况。
 - **protobuf**：`DmSegMobileReply.elems = 1`（repeated `DanmakuElem`，社）。`DanmakuElem`（社，两个来源一致）：
 
   | 字段 | 编号 | 类型 | 说明 |
