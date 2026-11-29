@@ -1344,6 +1344,7 @@ func (a *App) renderWeiboOfflineDetail(c *ui.Context, item library.ItemMetadata)
 			if len(item.EditHistory) > 0 || item.EditCount > 0 {
 				a.renderWeiboOfflineEditHistory(c, item)
 			}
+			a.renderOfflineCacheDecisionStrip(c, item)
 		})
 	})
 }

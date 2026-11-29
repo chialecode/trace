@@ -248,6 +248,10 @@ type CacheService interface {
 	CancelTask(taskID string) (download.Task, error)
 	RemoveTask(taskID string) error
 	RemoveFinishedTasks() (int, error)
+	KeepLocalAndDismissTask(taskID string) error
+	KeepLocalAllDegradedTasks() (int, error)
+	AcceptPartialTask(taskID string) error
+	IgnoreTaskAndExcludeAutoCache(taskID string) error
 	States(keys []string) map[string]library.DotState
 	UpgradeCandidates(limit int) ([]library.ItemMetadata, error)
 	CheckUpgradeKeys(ctx context.Context, keys []string, force bool) ([]library.ItemMetadata, error)

@@ -327,6 +327,7 @@ func cloneItemMetadataSlices(meta ItemMetadata) ItemMetadata {
 		meta.Live = &lv
 	}
 	meta.Missing = append([]MissingRecord(nil), meta.Missing...)
+	meta.IgnoredMissing = append([]MissingRecord(nil), meta.IgnoredMissing...)
 	meta.PendingParts = append([]string(nil), meta.PendingParts...)
 	meta.Videos = append([]string(nil), meta.Videos...)
 	meta.AssetIDs = append([]string(nil), meta.AssetIDs...)
@@ -536,6 +537,10 @@ func MergeItemMetadata(local, imported ItemMetadata, mode string, sameContent fu
 	if out.ArchivedOf == "" && imported.ArchivedOf != "" {
 		out.ArchivedOf = imported.ArchivedOf
 	}
+	if !out.SkipAutoRecheck && imported.SkipAutoRecheck {
+		out.SkipAutoRecheck = true
+	}
+	out.IgnoredMissing = mergeIgnoredMissingForManifest(out.IgnoredMissing, imported.IgnoredMissing, out)
 	if out.Music == nil && imported.Music != nil {
 		mu := *imported.Music
 		out.Music = &mu
@@ -755,6 +760,30 @@ func firstNonEmptyString(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func mergeIgnoredMissingForManifest(localIgnored, importedIgnored []MissingRecord, merged ItemMetadata) []MissingRecord {
+	combined := MergeMissingRecords(localIgnored, importedIgnored)
+	if len(combined) == 0 {
+		return nil
+	}
+	present := make(map[string]bool)
+	for _, mf := range RegisteredFiles(merged) {
+		if norm := strings.ToLower(cleanManifestRel(mf.Path)); norm != "" {
+			present[norm] = true
+		}
+	}
+	out := make([]MissingRecord, 0, len(combined))
+	for _, rec := range combined {
+		if norm := strings.ToLower(cleanManifestRel(rec.Item)); norm != "" && present[norm] {
+			continue
+		}
+		out = append(out, rec)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // PortableManifest is item.json as it goes into an export folder or the
