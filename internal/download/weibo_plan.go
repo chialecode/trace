@@ -1030,7 +1030,7 @@ func (m *Manager) executeWeiboPostTask(
 		}
 	}
 
-	isLegacyLocalPlaceholderImage := func(rel string, urls []string, width, height int) bool {
+	isLegacyLocalPlaceholderImage := func(rel string, urls []string, width, height int, isGIFSlot bool) bool {
 		if !strings.EqualFold(filepath.Ext(rel), ".gif") {
 			return false
 		}
@@ -1042,7 +1042,7 @@ func (m *Manager) executeWeiboPostTask(
 		if len(urls) > 0 {
 			firstURL = urls[0]
 		}
-		return looksLikeWeiboPlaceholderGIF(full, firstURL, width, height)
+		return site.LooksLikeExpiredPlaceholderImageFile(full, firstURL, width, height, isGIFSlot)
 	}
 
 	anyNoWMDeferred := false
@@ -1070,7 +1070,14 @@ func (m *Manager) executeWeiboPostTask(
 		case "gif":
 			var imgMedia *library.MediaFile
 			var imgErr error
-			if hasProtectedLocal && !isConflict && canReuseLocal && reusableLP.Image != "" {
+			isLegacyPlaceholder := false
+			if hasProtectedLocal && canReuseLocal && reusableLP.Image != "" {
+				// Never reuse a legacy 480x360 single-frame Sina placeholder GIF
+				// while always preserving genuine multi-frame GIFs.
+				isLegacyPlaceholder = isLegacyLocalPlaceholderImage(reusableLP.Image, page.ImageURLs, page.Width, page.Height, true)
+			}
+			hasValidLocalSlot := hasProtectedLocal && canReuseLocal && reusableLP.Image != "" && !isLegacyPlaceholder
+			if hasValidLocalSlot && !isConflict {
 				if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Image, prefix, "image", workDir); rErr == nil {
 					m.setFileProgress(workTask, "image", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 					imgMedia = copied
@@ -1084,7 +1091,7 @@ func (m *Manager) executeWeiboPostTask(
 					return nil, nil
 				})
 				imgMedia, imgErr = m.cacheWeiboStillImageOpts(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, "image", prefix, page.ImageURLs, page.Width, page.Height, true, plan.Transport, refreshImg)
-				if imgErr != nil && hasProtectedLocal && canReuseLocal && reusableLP.Image != "" && ctx.Err() == nil && !isStorageError(imgErr) {
+				if imgErr != nil && hasValidLocalSlot && ctx.Err() == nil && !isStorageError(imgErr) {
 					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Image, prefix, "image", workDir); rErr == nil {
 						m.setFileProgress(workTask, "image", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 						imgMedia, imgErr = copied, nil
@@ -1126,7 +1133,7 @@ func (m *Manager) executeWeiboPostTask(
 			isLegacyPlaceholder := false
 			if hasProtectedLocal && canReuseLocal && reusableLP.Image != "" {
 				// Never reuse a legacy placeholder GIF that slipped into an old build!
-				isLegacyPlaceholder = isLegacyLocalPlaceholderImage(reusableLP.Image, page.ImageURLs, page.Width, page.Height)
+				isLegacyPlaceholder = isLegacyLocalPlaceholderImage(reusableLP.Image, page.ImageURLs, page.Width, page.Height, false)
 			}
 			hasValidLocalSlot := hasProtectedLocal && canReuseLocal && reusableLP.Image != "" && !isLegacyPlaceholder
 			if hasValidLocalSlot && !isConflict {
@@ -1202,7 +1209,7 @@ func (m *Manager) executeWeiboPostTask(
 			var imgErr error
 			isLegacyPlaceholder := false
 			if hasProtectedLocal && canReuseLocal && reusableLP.Image != "" {
-				isLegacyPlaceholder = isLegacyLocalPlaceholderImage(reusableLP.Image, page.ImageURLs, page.Width, page.Height)
+				isLegacyPlaceholder = isLegacyLocalPlaceholderImage(reusableLP.Image, page.ImageURLs, page.Width, page.Height, false)
 			}
 			hasValidLocalSlot := hasProtectedLocal && canReuseLocal && reusableLP.Image != "" && !isLegacyPlaceholder
 			if hasValidLocalSlot && !isConflict {

@@ -410,3 +410,125 @@ func TestPendingDownloadsManualHandlingDegradedPartialUncachedAndDetail(t *testi
 	}
 	pg.OnDisconnected()
 }
+
+func TestMobilePartialWithoutLocalItemHidesAcceptAndConflictSheetOmitsRetry(t *testing.T) {
+	downloads := []companionapi.DownloadTaskDTO{
+		{
+			TaskID:       "dl-partial-nolocal",
+			Site:         "weibo",
+			Kind:         "dynamic",
+			TargetID:     "5000000000000099",
+			Title:        "无本地缓存的部分完成任务",
+			Status:       "partial",
+			ErrorMessage: "第 01 张图片已在源站失效",
+			HasLocalItem: false,
+		},
+		{
+			TaskID:       "dl-conflict-sheet",
+			Site:         "bilibili",
+			Kind:         "video",
+			TargetID:     "BV1CONFLICT9",
+			ItemKey:      "bilibili:video:BV1CONFLICT9",
+			Title:        "冲突任务动作表",
+			Status:       "failed",
+			ErrorKind:    "conflict",
+			ErrorMessage: "检测到内容冲突",
+			HasLocalItem: true,
+		},
+	}
+	detailNoLocal := companionapi.DownloadTaskDetailResponse{
+		Task: downloads[0],
+	}
+
+	cli, cleanup := startFakeCompanionServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == companionapi.PathTasksDownloads:
+			_ = json.NewEncoder(w).Encode(companionapi.DownloadTasksResponse{Items: downloads})
+		case r.Method == http.MethodGet && r.URL.Path == companionapi.DownloadTaskPath("dl-partial-nolocal"):
+			_ = json.NewEncoder(w).Encode(detailNoLocal)
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}})
+		}
+	})
+	defer cleanup()
+
+	host := newFakeHost(cli)
+	pg := New()
+	pg.RefreshThrottle = 20 * time.Millisecond
+	viewFn := func(c *ui.Context) {
+		c.SetTheme(theme.TraceTheme())
+		pg.View(c, host)
+	}
+	tt := ui.NewTester(viewFn, 360, 1000)
+
+	pg.OnConnected(host)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		host.drainUpdates()
+		tt.Frame()
+		if pg.downloadsLoaded {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(pg.downloads) != 2 {
+		t.Fatalf("expected 2 downloads loaded, got %d", len(pg.downloads))
+	}
+
+	// 1. Pending card for partial task with HasLocalItem=false must NOT render 保留已下载.
+	pg.activeSeg = segPending
+	settleAnim(tt)
+	if _, ok := tt.Find("待处理保留已下载：dl-partial-nolocal"); ok {
+		t.Fatal("pending card must hide 保留已下载 when HasLocalItem is false")
+	}
+
+	// 2. Active ActionSheet for partial task with HasLocalItem=false must NOT show 保留已下载.
+	pg.activeSeg = segActive
+	settleAnim(tt)
+	if err := tt.Click("下载任务更多操作：dl-partial-nolocal"); err != nil {
+		t.Fatalf("open action sheet for dl-partial-nolocal: %v", err)
+	}
+	settleAnim(tt)
+	if tt.HasText("保留已下载") {
+		t.Fatalf("action sheet must omit 保留已下载 when HasLocalItem is false; texts=%v", tt.Texts())
+	}
+	pg.downloadSheetOpen = false
+	pg.downloadSheetTask = nil
+	settleAnim(tt)
+
+	// 3. Active ActionSheet (and swipe actions) for conflict task must omit 重试.
+	// Note: MyGo ui.Tester.Texts() emits both button label and inner Text (2 entries per button),
+	// so dl-partial-nolocal's single swipe "重试" contributes 2 entries and dl-conflict-sheet contributes 0.
+	retryBeforeConflictSheet := countStr(tt.Texts(), "重试")
+	if retryBeforeConflictSheet != 2 {
+		t.Fatalf("expected only dl-partial-nolocal swipe 重试 (2 text entries), got %d; texts=%v", retryBeforeConflictSheet, tt.Texts())
+	}
+	if err := tt.Click("下载任务更多操作：dl-conflict-sheet"); err != nil {
+		t.Fatalf("open action sheet for dl-conflict-sheet: %v", err)
+	}
+	settleAnim(tt)
+	if retryWithConflictSheet := countStr(tt.Texts(), "重试"); retryWithConflictSheet != retryBeforeConflictSheet {
+		t.Fatalf("conflict download action sheet must omit 重试: before=%d after=%d; texts=%v", retryBeforeConflictSheet, retryWithConflictSheet, tt.Texts())
+	}
+	pg.downloadSheetOpen = false
+	pg.downloadSheetTask = nil
+	settleAnim(tt)
+
+	// 4. Detail page for partial task with HasLocalItem=false must NOT show 详情保留已下载.
+	pg.openDownloadDetail(host, "dl-partial-nolocal")
+	host.PushRoute("/download/dl-partial-nolocal")
+	detailDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(detailDeadline) {
+		host.drainUpdates()
+		tt.Frame()
+		if pg.detailResp != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	settleAnim(tt)
+	if _, ok := tt.Find("详情保留已下载"); ok {
+		t.Fatal("download detail view must hide 保留已下载 when HasLocalItem is false")
+	}
+	pg.OnDisconnected()
+}

@@ -384,6 +384,36 @@ func TestWeiboLegacyPlaceholderGIFIsNeverCopiedBackOnStaticOrLivePhoto(t *testin
 	if _, err := os.Stat(filepath.Join(liveDir, "images", "02.gif")); !os.IsNotExist(err) {
 		t.Fatalf("legacy live_photo placeholder GIF was copied back onto disk (stat err=%v)", err)
 	}
+
+	// GIF slot ("gif") legacy 480x360 single-frame Sina placeholder GIF must ALSO NOT be reused or copied back.
+	const gifID = "5920000000000003"
+	gifDir := seedLegacyPlaceholderItem(gifID, "image")
+	planner.setPlan(gifID, func(_ context.Context, _ int) (WorkDownloadPlan, error) {
+		return WorkDownloadPlan{
+			Site:       site.Weibo,
+			Kind:       "dynamic",
+			TargetID:   gifID,
+			AuthorUID:  "2700000002",
+			AuthorName: "SynthLegacy",
+			Title:      "Legacy placeholder gif post " + gifID,
+			Transport:  localhostTransport(site.Weibo),
+			Pages: []PlannedNotePage{
+				{Index: 1, Kind: "image", MediaID: "legacy_ok_01", Width: 800, Height: 600, ImageURLs: []string{srv.URL + "/media/ok.jpg"}},
+				{Index: 2, Kind: "gif", MediaID: "legacy_ph_02", Width: 480, Height: 360, ImageURLs: []string{srv.URL + "/media/expired.jpg"}},
+			},
+		}, nil
+	})
+	tkGif, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: gifID, Source: "manual"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneGif := waitForTaskTerminal(t, mgr, tkGif.TaskID, 10*time.Second)
+	if doneGif.Status != "partial" {
+		t.Fatalf("gif legacy placeholder task status = %q (%q), want partial", doneGif.Status, doneGif.ErrorMessage)
+	}
+	if _, err := os.Stat(filepath.Join(gifDir, "images", "02.gif")); !os.IsNotExist(err) {
+		t.Fatalf("legacy gif-slot placeholder GIF was copied back onto disk (stat err=%v)", err)
+	}
 }
 
 func TestResumeAndRetryActionablePruneStaleStageFilesAndPreserveOwnedPart(t *testing.T) {
@@ -609,5 +639,63 @@ func TestManagerRemoveNonActiveByItemKeys(t *testing.T) {
 	n3, err := mgr.RemoveNonActiveByItemKey("weibo:dynamic:59400099")
 	if err != nil || n3 != 0 {
 		t.Fatalf("RemoveNonActiveByItemKey second call = (%d, %v), want (0, nil)", n3, err)
+	}
+
+	// Douyin video<->dynamic aliasing and Bilibili upgrade/supplement -> video fallback matching.
+	insert("tk-dy-alias-note", "douyin", "dynamic", "73990001", "failed", "")
+	insert("tk-dy-alias-vid", "douyin", "video", "73990002", "partial", "douyin:video:73990002")
+	insert("tk-bili-upgrade", "bilibili", "upgrade", "BV1upKey001", "failed", "")
+	insert("tk-bili-supp", "bilibili", "supplement", "BV1supKey02", "partial", "")
+
+	nAlias, err := mgr.RemoveNonActiveByItemKeys([]string{
+		"douyin:video:73990001",
+		"douyin:dynamic:73990002",
+		"bilibili:video:BV1upKey001",
+		"bilibili:video:BV1supKey02",
+	})
+	if err != nil || nAlias != 4 {
+		t.Fatalf("RemoveNonActiveByItemKeys alias/upgrade/supplement = (%d, %v), want (4, nil)", nAlias, err)
+	}
+	for _, id := range []string{"tk-dy-alias-note", "tk-dy-alias-vid", "tk-bili-upgrade", "tk-bili-supp"} {
+		if _, ok, err := mgr.GetTask(id); err != nil || ok {
+			t.Fatalf("expected aliased task %s to be deleted, got ok=%v err=%v", id, ok, err)
+		}
+	}
+}
+
+func TestRecalculateTaskProgressPreservesInFlightActiveBytesWhenZeroCompleted(t *testing.T) {
+	// 0 completed + 1 active (50MB/100MB) + 1 waiting -> must preserve positive in-flight progress (0.25), not clamp to 0.
+	tkWaiting := Task{
+		Files: []TaskFileProgress{
+			{Role: "video", Path: "P01.mp4", Status: "downloading", DownloadedBytes: 50 << 20, TotalBytes: 100 << 20},
+			{Role: "video", Path: "P02.mp4", Status: "waiting", DownloadedBytes: 0, TotalBytes: 0},
+		},
+	}
+	recalculateTaskProgress(&tkWaiting)
+	if tkWaiting.Progress <= 0.24 || tkWaiting.Progress >= 0.26 {
+		t.Fatalf("tkWaiting.Progress = %.4f, want ~0.25", tkWaiting.Progress)
+	}
+
+	// 0 completed + 1 active (50MB/100MB) + 1 failed -> must preserve positive in-flight progress (0.25), not clamp to 0.
+	tkFailed := Task{
+		Files: []TaskFileProgress{
+			{Role: "video", Path: "P01.mp4", Status: "downloading", DownloadedBytes: 50 << 20, TotalBytes: 100 << 20},
+			{Role: "image", Path: "images/02", Status: "failed", Error: "unavailable"},
+		},
+	}
+	recalculateTaskProgress(&tkFailed)
+	if tkFailed.Progress <= 0.24 || tkFailed.Progress >= 0.26 {
+		t.Fatalf("tkFailed.Progress = %.4f, want ~0.25", tkFailed.Progress)
+	}
+
+	// 0 completed + 1 active (100MB/100MB, single active file) -> capped at 0.99 while still downloading.
+	tkCapped := Task{
+		Files: []TaskFileProgress{
+			{Role: "video", Path: "P01.mp4", Status: "downloading", DownloadedBytes: 100 << 20, TotalBytes: 100 << 20},
+		},
+	}
+	recalculateTaskProgress(&tkCapped)
+	if tkCapped.Progress != 0.99 {
+		t.Fatalf("tkCapped.Progress = %.4f, want 0.99", tkCapped.Progress)
 	}
 }

@@ -124,6 +124,24 @@ func TestIgnoredMissingAndSkipAutoRecheckSanitizeMergeAndPortable(t *testing.T) 
 		t.Fatalf("ComputeDotState(multiPartAccepted) = %+v, want green", d)
 	}
 
+	// Multi-part video with empty Missing AND empty IgnoredMissing still resolves green when SkipAutoRecheck=true.
+	multiPartEmptyMissing := ItemMetadata{
+		Version:         1,
+		ID:              "video:BV1acceptPart2",
+		Site:            "bilibili",
+		Kind:            "video",
+		Status:          "complete",
+		ExpectedPages:   []int{1, 2},
+		Parts:           []VideoPartRecord{{Page: 1, CID: 102, File: "P01.mp4"}},
+		SkipAutoRecheck: true,
+	}
+	if NeedsCompletion(multiPartEmptyMissing) {
+		t.Fatal("NeedsCompletion must return false for SkipAutoRecheck multi-part item with empty Missing")
+	}
+	if d := ComputeDotState(multiPartEmptyMissing); d.Dot != "green" {
+		t.Fatalf("ComputeDotState(multiPartEmptyMissing) = %+v, want green", d)
+	}
+
 	// MergeItemMetadata: supplements IgnoredMissing/SkipAutoRecheck and prunes recovered file paths.
 	localBare := ItemMetadata{
 		Version: 1,
@@ -319,6 +337,35 @@ func TestSaveItemMetadataOnlyMultiFileAndZeroMediaAndUpgradeCandidatesSkip(t *te
 	}
 	if savedZeroVid2.Status != "complete" {
 		t.Fatalf("zero-media video with IgnoredMissing demoted to %q, want complete", savedZeroVid2.Status)
+	}
+
+	// 3b. Zero-media standalone video accepted with empty Missing & empty IgnoredMissing (SkipAutoRecheck=true) must NOT demote to missing_files.
+	zeroVidEmptyDir := filepath.Join(cacheDir, "weibo", "100001", "posts", "1034_5900000000000013")
+	if err := os.MkdirAll(zeroVidEmptyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	savedZeroVidEmpty, err := store.SaveItem(zeroVidEmptyDir, ItemMetadata{
+		Version:  1,
+		ID:       "video:1034_5900000000000013",
+		Site:     "weibo",
+		Kind:     "video",
+		Status:   "partial",
+		Title:    "Empty missing standalone video",
+		PubTs:    1763800004,
+		CachedAt: "2026-11-29T10:00:00Z",
+		Author:   ItemAuthor{Site: "weibo", UID: "100001", Name: "SynthAuthor"},
+	})
+	if err != nil {
+		t.Fatalf("SaveItem zero-video empty-missing: %v", err)
+	}
+	savedZeroVidEmpty.Status = "complete"
+	savedZeroVidEmpty.SkipAutoRecheck = true
+	savedZeroVidEmpty2, err := store.SaveItemMetadataOnly(zeroVidEmptyDir, savedZeroVidEmpty)
+	if err != nil {
+		t.Fatalf("SaveItemMetadataOnly zero-video empty-missing: %v", err)
+	}
+	if savedZeroVidEmpty2.Status != "complete" {
+		t.Fatalf("zero-media video with SkipAutoRecheck=true demoted to %q, want complete", savedZeroVidEmpty2.Status)
 	}
 
 	// 4. UpgradeCandidates must exclude Bilibili videos with SkipAutoRecheck=true.

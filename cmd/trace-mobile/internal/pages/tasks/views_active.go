@@ -115,10 +115,12 @@ func (p *Page) downloadSwipeActions(h pagekit.Host, task companionapi.DownloadTa
 				OnTap:       func() { p.runDownloadAction(h, task, "cancel") },
 			})
 		case "retry":
-			actions = append(actions, mobile.SwipeAction{
-				Label: "重试",
-				OnTap: func() { p.runDownloadAction(h, task, "retry") },
-			})
+			if !isConflictDownloadTask(task) {
+				actions = append(actions, mobile.SwipeAction{
+					Label: "重试",
+					OnTap: func() { p.runDownloadAction(h, task, "retry") },
+				})
+			}
 		case "remove":
 			if task.Status == "failed" || task.Status == "partial" {
 				actions = append(actions, mobile.SwipeAction{
@@ -345,7 +347,7 @@ func (p *Page) renderDownloadActionSheet(c *ui.Context, h pagekit.Host) {
 			Label: "保留本地",
 			OnTap: func() { p.runDownloadAction(h, task, companionapi.TaskActionKeepLocal) },
 		})
-	} else if isPartialDownloadTask(task) {
+	} else if isPartialDownloadTask(task) && task.HasLocalItem {
 		actions = append(actions, mobile.Action{
 			Label: "保留已下载",
 			OnTap: func() {
@@ -378,10 +380,12 @@ func (p *Page) renderDownloadActionSheet(c *ui.Context, h pagekit.Host) {
 				OnTap:       func() { p.runDownloadAction(h, task, "cancel") },
 			})
 		case "retry":
-			actions = append(actions, mobile.Action{
-				Label: "重试",
-				OnTap: func() { p.runDownloadAction(h, task, "retry") },
-			})
+			if !isConflictDownloadTask(task) {
+				actions = append(actions, mobile.Action{
+					Label: "重试",
+					OnTap: func() { p.runDownloadAction(h, task, "retry") },
+				})
+			}
 		case "remove":
 			if task.Status == "failed" || task.Status == "partial" {
 				actions = append(actions, mobile.Action{
@@ -745,9 +749,11 @@ func (p *Page) renderDownloadDetailView(c *ui.Context, h pagekit.Host, r *ui.Rou
 								p.acceptPartialConfirmID = ""
 								p.runDownloadAction(h, task, companionapi.TaskActionRetry)
 							}
-							if theme.SecondaryPillButton(c, "保留已下载", "详情保留已下载").Disabled(anyBusy).Clicked() && !anyBusy {
-								p.removeConfirmID = ""
-								p.acceptPartialConfirmID = task.TaskID
+							if task.HasLocalItem {
+								if theme.SecondaryPillButton(c, "保留已下载", "详情保留已下载").Disabled(anyBusy).Clicked() && !anyBusy {
+									p.removeConfirmID = ""
+									p.acceptPartialConfirmID = task.TaskID
+								}
 							}
 							if theme.DangerOutlinePillButton(c, "移除", "详情移除任务").Disabled(anyBusy).Clicked() && !anyBusy {
 								p.acceptPartialConfirmID = ""

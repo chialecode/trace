@@ -822,6 +822,7 @@ func recalculateTaskProgress(t *Task) {
 		return
 	}
 	var downloaded, total int64
+	var activeDownloaded, activeTotal int64
 	var completedFiles, activeFiles, failedFiles, waitingFiles int
 	for _, f := range t.Files {
 		if isSwapStageDir(f.ItemDir) || isStageSubpath(f.Path) {
@@ -835,6 +836,8 @@ func recalculateTaskProgress(t *Task) {
 					ft = f.DownloadedBytes
 				}
 				total += ft
+				activeDownloaded += f.DownloadedBytes
+				activeTotal += ft
 				activeFiles++
 			}
 			continue
@@ -861,6 +864,8 @@ func recalculateTaskProgress(t *Task) {
 					ft = f.DownloadedBytes
 				}
 				total += ft
+				activeDownloaded += f.DownloadedBytes
+				activeTotal += ft
 			}
 			activeFiles++
 		case "failed":
@@ -880,7 +885,16 @@ func recalculateTaskProgress(t *Task) {
 	case total > 0:
 		p := float64(downloaded) / float64(total)
 		if totalCounted > 0 && (failedFiles > 0 || waitingFiles > 0) {
-			fileFrac := float64(completedFiles) / float64(totalCounted)
+			var fileFrac float64
+			if activeFiles == 0 {
+				fileFrac = float64(completedFiles) / float64(totalCounted)
+			} else {
+				activeFrac := 0.0
+				if activeTotal > 0 {
+					activeFrac = float64(activeDownloaded) / float64(activeTotal)
+				}
+				fileFrac = (float64(completedFiles) + float64(activeFiles)*activeFrac) / float64(totalCounted)
+			}
 			if p > fileFrac {
 				p = fileFrac
 			}

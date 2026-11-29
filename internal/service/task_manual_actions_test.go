@@ -802,3 +802,76 @@ func TestCanReuseWeiboPostPlanRejectsEmptyLivePhotoMotionURL(t *testing.T) {
 		t.Fatalf("expected retweeted LivePhoto with empty MotionURL to be rejected by canReuseWeiboPostPlan")
 	}
 }
+
+func TestKeepLocalAndAcceptPartialMultiPartEmptyMissingTurnsGreen(t *testing.T) {
+	h := newDualSiteTestHarness(t)
+	b := h.backend
+	ctx := context.Background()
+	if st, err := b.LoginWithCookie(ctx, "bilibili", "SESSDATA=SYNTH_MP_1; DedeUserID=778899; bili_jct=SYNTH_JCT_MP", ""); err != nil || !st.LoggedIn {
+		t.Fatalf("LoginWithCookie: st=%+v err=%v", st, err)
+	}
+
+	mp4 := []byte("synthetic-mp4-part-1")
+
+	// 1. AcceptPartialTask on multi-part Bilibili video with ExpectedPages=[1,2], Parts=[P01], Status="partial", Missing=nil.
+	itAccept := saveSynthMediaItem(t, b, "bilibili/20001/videos/BV1mpAccept01", library.ItemMetadata{
+		Site:          "bilibili",
+		Kind:          "video",
+		ID:            "video:BV1mpAccept01",
+		Status:        "partial",
+		Title:         "Multi-part partial accept empty missing",
+		Author:        library.ItemAuthor{Site: "bilibili", Mid: 20001, UID: "20001", Name: "SynthUP"},
+		ExpectedPages: []int{1, 2},
+		Parts:         []library.VideoPartRecord{{Page: 1, CID: 101, File: "P01.mp4"}},
+		Media:         []library.MediaFile{{Role: "video", Path: "P01.mp4", Bytes: int64(len(mp4))}},
+	}, map[string][]byte{"P01.mp4": mp4})
+	insertSynthDownloadTaskRow(t, h.loc.DataDir, "dl-mp-accept", "bilibili", "video", "manual", "BV1mpAccept01", "partial", "", "", "P02 failed", itAccept.ItemKey, itAccept.ItemDir)
+
+	if err := b.AcceptPartialTask("dl-mp-accept"); err != nil {
+		t.Fatalf("AcceptPartialTask: %v", err)
+	}
+	gotAccept, ok, err := b.lib.GetItem(itAccept.ItemKey)
+	if err != nil || !ok {
+		t.Fatalf("GetItem(accept): ok=%v err=%v", ok, err)
+	}
+	if gotAccept.Status != "complete" || !gotAccept.SkipAutoRecheck || library.NeedsCompletion(gotAccept) {
+		t.Fatalf("AcceptPartialTask multi-part state = status=%q skip=%v needsCompletion=%v", gotAccept.Status, gotAccept.SkipAutoRecheck, library.NeedsCompletion(gotAccept))
+	}
+	if dot := library.ComputeDotState(gotAccept); dot.Dot != "green" {
+		t.Fatalf("AcceptPartialTask multi-part dot = %+v, want green", dot)
+	}
+	if len(gotAccept.IgnoredMissing) != 1 || gotAccept.IgnoredMissing[0].Item != "page_02" {
+		t.Fatalf("AcceptPartialTask multi-part IgnoredMissing = %+v, want synthesized page_02", gotAccept.IgnoredMissing)
+	}
+
+	// 2. KeepLocalAndDismissTask on multi-part Bilibili video with ExpectedPages=[1,2], Parts=[P01], Status="partial", Missing=nil.
+	itKeep := saveSynthMediaItem(t, b, "bilibili/20001/videos/BV1mpKeep0002", library.ItemMetadata{
+		Site:          "bilibili",
+		Kind:          "video",
+		ID:            "video:BV1mpKeep0002",
+		Status:        "partial",
+		Title:         "Multi-part keep-local empty missing",
+		Author:        library.ItemAuthor{Site: "bilibili", Mid: 20001, UID: "20001", Name: "SynthUP"},
+		ExpectedPages: []int{1, 2},
+		Parts:         []library.VideoPartRecord{{Page: 1, CID: 201, File: "P01.mp4"}},
+		Media:         []library.MediaFile{{Role: "video", Path: "P01.mp4", Bytes: int64(len(mp4))}},
+	}, map[string][]byte{"P01.mp4": mp4})
+	insertSynthDownloadTaskRow(t, h.loc.DataDir, "dl-mp-keep", "bilibili", "video", "manual", "BV1mpKeep0002", "failed", "", "degraded", "degraded", itKeep.ItemKey, itKeep.ItemDir)
+
+	if err := b.KeepLocalAndDismissTask("dl-mp-keep"); err != nil {
+		t.Fatalf("KeepLocalAndDismissTask: %v", err)
+	}
+	gotKeep, ok, err := b.lib.GetItem(itKeep.ItemKey)
+	if err != nil || !ok {
+		t.Fatalf("GetItem(keep): ok=%v err=%v", ok, err)
+	}
+	if gotKeep.Status != "complete" || !gotKeep.SkipAutoRecheck || library.NeedsCompletion(gotKeep) {
+		t.Fatalf("KeepLocal multi-part state = status=%q skip=%v needsCompletion=%v", gotKeep.Status, gotKeep.SkipAutoRecheck, library.NeedsCompletion(gotKeep))
+	}
+	if dot := library.ComputeDotState(gotKeep); dot.Dot != "green" {
+		t.Fatalf("KeepLocal multi-part dot = %+v, want green", dot)
+	}
+	if len(gotKeep.IgnoredMissing) != 1 || gotKeep.IgnoredMissing[0].Item != "page_02" {
+		t.Fatalf("KeepLocal multi-part IgnoredMissing = %+v, want synthesized page_02", gotKeep.IgnoredMissing)
+	}
+}

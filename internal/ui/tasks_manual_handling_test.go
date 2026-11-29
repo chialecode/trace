@@ -978,4 +978,19 @@ func TestTasksManualHandlingZeroOverflowAt720_1000_1280(t *testing.T) {
 			}
 		}
 	}
+
+	// Leaving RouteTasks and closeAllModalsAndOverlays must clear inline task confirmations.
+	app.TaskAcceptConfirmID = "tk_ov_part"
+	app.TaskRemoveConfirmID = "tk_ov_fail"
+	app.Navigate(RouteHome)
+	if app.TaskAcceptConfirmID != "" || app.TaskRemoveConfirmID != "" {
+		t.Fatalf("leaving RouteTasks left stale inline confirms: accept=%q remove=%q", app.TaskAcceptConfirmID, app.TaskRemoveConfirmID)
+	}
+	app.Navigate(RouteTasks)
+	app.TaskAcceptConfirmID = "tk_ov_part"
+	app.TaskRemoveConfirmID = "tk_ov_fail"
+	app.closeAllModalsAndOverlays()
+	if app.TaskAcceptConfirmID != "" || app.TaskRemoveConfirmID != "" {
+		t.Fatalf("closeAllModalsAndOverlays left stale inline confirms: accept=%q remove=%q", app.TaskAcceptConfirmID, app.TaskRemoveConfirmID)
+	}
 }

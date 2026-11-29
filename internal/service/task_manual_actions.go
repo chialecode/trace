@@ -307,11 +307,37 @@ func (b *Backend) reconcileManualTaskCompletion(t download.Task) {
 	}
 }
 
+func missingExpectedPageRecords(meta library.ItemMetadata) []library.MissingRecord {
+	if len(meta.ExpectedPages) == 0 {
+		return nil
+	}
+	cachedPages := make(map[int]bool, len(meta.Parts))
+	for _, part := range meta.Parts {
+		if part.Page > 0 && strings.TrimSpace(part.File) != "" {
+			cachedPages[part.Page] = true
+		}
+	}
+	var out []library.MissingRecord
+	for _, page := range meta.ExpectedPages {
+		if page > 0 && !cachedPages[page] {
+			out = append(out, library.MissingRecord{
+				Item:   fmt.Sprintf("page_%02d", page),
+				Reason: "已跳过未下载分 P",
+			})
+		}
+	}
+	return out
+}
+
 func applyKeepLocalToMeta(meta *library.ItemMetadata, nowRFC3339 string) {
 	meta.SkipAutoRecheck = true
 	meta.RecheckedAt = nowRFC3339
-	if meta.Status == "partial" || len(meta.Missing) > 0 {
+	extraMissing := missingExpectedPageRecords(*meta)
+	if meta.Status == "partial" || len(meta.Missing) > 0 || len(extraMissing) > 0 {
 		meta.IgnoredMissing = library.MergeMissingRecords(meta.IgnoredMissing, meta.Missing)
+		if len(extraMissing) > 0 {
+			meta.IgnoredMissing = library.MergeMissingRecords(meta.IgnoredMissing, extraMissing)
+		}
 		meta.Missing = nil
 		meta.Status = "complete"
 	}
@@ -491,11 +517,8 @@ func (b *Backend) AcceptPartialTask(taskID string) error {
 		return &site.Error{Kind: site.ErrKindBadRequest, Message: "当前任务不是部分完成状态"}
 	}
 
-	meta.IgnoredMissing = library.MergeMissingRecords(meta.IgnoredMissing, meta.Missing)
-	meta.Missing = nil
+	applyKeepLocalToMeta(&meta, b.currentUTCRFC3339())
 	meta.Status = "complete"
-	meta.SkipAutoRecheck = true
-	meta.RecheckedAt = b.currentUTCRFC3339()
 
 	saved, err := b.lib.SaveItemMetadataOnly(meta.ItemDir, meta)
 	if err != nil {

@@ -2215,11 +2215,10 @@ func ComputeDotState(meta ItemMetadata) DotState {
 }
 
 // expectedPagesIncomplete reports whether a page the item expects has no file.
-// Items whose partial missing records were explicitly accepted by the user
-// (SkipAutoRecheck with non-empty IgnoredMissing and no active Missing) are
-// treated as complete.
+// Items whose partial state was explicitly accepted by the user
+// (SkipAutoRecheck with no active Missing) are treated as complete.
 func expectedPagesIncomplete(meta ItemMetadata) bool {
-	if meta.SkipAutoRecheck && len(meta.Missing) == 0 && len(meta.IgnoredMissing) > 0 {
+	if meta.SkipAutoRecheck && len(meta.Missing) == 0 {
 		return false
 	}
 	for _, page := range meta.ExpectedPages {

@@ -499,9 +499,11 @@ func (p *Page) renderPendingDownloadCard(c *ui.Context, h pagekit.Host, task com
 						p.acceptPartialConfirmID = ""
 						p.runDownloadAction(h, task, companionapi.TaskActionRetry)
 					}
-					if theme.SecondaryPillButton(c, "保留已下载", "待处理保留已下载："+task.TaskID).Disabled(anyBusy).Clicked() && !anyBusy {
-						p.removeConfirmID = ""
-						p.acceptPartialConfirmID = task.TaskID
+					if task.HasLocalItem {
+						if theme.SecondaryPillButton(c, "保留已下载", "待处理保留已下载："+task.TaskID).Disabled(anyBusy).Clicked() && !anyBusy {
+							p.removeConfirmID = ""
+							p.acceptPartialConfirmID = task.TaskID
+						}
 					}
 					if theme.DangerOutlinePillButton(c, "移除", "待处理移除任务："+task.TaskID).Disabled(anyBusy).Clicked() && !anyBusy {
 						p.acceptPartialConfirmID = ""

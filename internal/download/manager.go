@@ -1586,7 +1586,7 @@ func (m *Manager) RemoveNonActiveByItemKeys(itemKeys []string) (int, error) {
 	if len(itemKeys) == 0 {
 		return 0, nil
 	}
-	keySet := make(map[string]bool, len(itemKeys)*2)
+	keySet := make(map[string]bool, len(itemKeys)*3)
 	for _, raw := range itemKeys {
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" {
@@ -1596,6 +1596,11 @@ func (m *Manager) RemoveNonActiveByItemKeys(itemKeys []string) (int, error) {
 		keySet[lower] = true
 		if norm := normalizeTaskItemKeyForMatch(trimmed); norm != "" {
 			keySet[norm] = true
+			if strings.HasPrefix(norm, "douyin:video:") {
+				keySet["douyin:dynamic:"+strings.TrimPrefix(norm, "douyin:video:")] = true
+			} else if strings.HasPrefix(norm, "douyin:dynamic:") {
+				keySet["douyin:video:"+strings.TrimPrefix(norm, "douyin:dynamic:")] = true
+			}
 		}
 	}
 	if len(keySet) == 0 {
@@ -1625,8 +1630,13 @@ func (m *Manager) RemoveNonActiveByItemKeys(itemKeys []string) (int, error) {
 		if !hit && strings.TrimSpace(t.TargetID) != "" {
 			normSite := normalizeTaskSite(t.Site)
 			normKind := strings.ToLower(strings.TrimSpace(t.Kind))
-			if normSite == "douyin" && normKind == "note" {
-				normKind = "dynamic"
+			switch normKind {
+			case "upgrade", "supplement":
+				normKind = "video"
+			case "note":
+				if normSite == "douyin" {
+					normKind = "dynamic"
+				}
 			}
 			if normKind == "video" || normKind == "dynamic" || normKind == "live" {
 				derived := normalizeTaskItemKeyForMatch(library.CanonicalItemKey(normSite, normKind, t.TargetID))
