@@ -1,11 +1,17 @@
 package service
 
 import (
+	"context"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/site/x"
@@ -187,37 +193,37 @@ func TestXMediaQualityV4BackfillDetectionAndNoFalseConflicts(t *testing.T) {
 	}
 	defer func() { _ = b.Close() }()
 
-	if library.XCacheStandardVersion != 4 {
-		t.Fatalf("XCacheStandardVersion = %d, want 4", library.XCacheStandardVersion)
+	if library.XCacheStandardVersion != 5 {
+		t.Fatalf("XCacheStandardVersion = %d, want 5", library.XCacheStandardVersion)
 	}
 
-	// 1. Offline scanSiteBackfillCandidates(site.X) picks up v3 items and skips v4 complete items.
-	dirV3 := filepath.Join(b.lib.CacheDir(), "x", "9201", "posts", "1909800000000000001")
-	dirV4 := filepath.Join(b.lib.CacheDir(), "x", "9201", "posts", "1909800000000000002")
-	for _, d := range []string{dirV3, dirV4} {
+	// 1. Offline scanSiteBackfillCandidates(site.X) picks up v4 items and skips v5 complete items.
+	dirV4 := filepath.Join(b.lib.CacheDir(), "x", "9201", "posts", "1909800000000000001")
+	dirV5 := filepath.Join(b.lib.CacheDir(), "x", "9201", "posts", "1909800000000000002")
+	for _, d := range []string{dirV4, dirV5} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	metaV3, err := b.lib.SaveItem(dirV3, library.ItemMetadata{
+	metaV4, err := b.lib.SaveItem(dirV4, library.ItemMetadata{
 		Version: 1, ID: "dynamic:1909800000000000001", Site: "x", Kind: "dynamic", Status: "complete",
-		Title: "V3 item", Text: "V3 item", CacheStandardVersion: 3,
-		Author: library.ItemAuthor{Site: "x", UID: "9201", UniqueID: "x9201", Name: "X9201"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = b.lib.SaveItem(dirV4, library.ItemMetadata{
-		Version: 1, ID: "dynamic:1909800000000000002", Site: "x", Kind: "dynamic", Status: "complete",
 		Title: "V4 item", Text: "V4 item", CacheStandardVersion: 4,
 		Author: library.ItemAuthor{Site: "x", UID: "9201", UniqueID: "x9201", Name: "X9201"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, err = b.lib.SaveItem(dirV5, library.ItemMetadata{
+		Version: 1, ID: "dynamic:1909800000000000002", Site: "x", Kind: "dynamic", Status: "complete",
+		Title: "V5 item", Text: "V5 item", CacheStandardVersion: 5,
+		Author: library.ItemAuthor{Site: "x", UID: "9201", UniqueID: "x9201", Name: "X9201"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	cands, err := b.scanSiteBackfillCandidates(site.X, nil)
-	if err != nil || len(cands) != 1 || cands[0].ItemKey != metaV3.ItemKey {
-		t.Fatalf("scanSiteBackfillCandidates(X) = (%d, %v), want only %s", len(cands), err, metaV3.ItemKey)
+	if err != nil || len(cands) != 1 || cands[0].ItemKey != metaV4.ItemKey {
+		t.Fatalf("scanSiteBackfillCandidates(X) = (%d, %v), want only %s", len(cands), err, metaV4.ItemKey)
 	}
 
 	// 2. RT-of-Quote superset enrichment (v3 had 1 RT photo; v4 adds Quoted photo) -> inspectEnqueue, ZERO conflict!
@@ -277,15 +283,15 @@ func TestXMediaQualityV4BackfillDetectionAndNoFalseConflicts(t *testing.T) {
 	if dec := b.inspectXCachedPostDeferred(threadRemote, threadLocal, CacheQueueOriginBackfill); dec.action != inspectEnqueue {
 		t.Fatalf("thread-quoted v3->v4 superset must enqueue (not conflict), got %+v", dec)
 	}
-	// Once upgraded to v4 with all 3 pages, re-inspection is a clean no-op (not a false conflict!).
-	threadLocalV4 := threadLocal
-	threadLocalV4.CacheStandardVersion = 4
-	threadLocalV4.NotePages = append(threadLocalV4.NotePages, library.NotePageRecord{Index: 3, Kind: "image", MediaID: "3_rq1", Image: "images/03.png", FromOrigin: true})
-	if dec := b.inspectXCachedPostDeferred(threadRemote, threadLocalV4, CacheQueueOriginBackfill); dec.action != inspectSkipNoOp {
-		t.Fatalf("upgraded v4 thread must skip no-op, got %+v", dec)
+	// Once upgraded to v5 with all 3 pages, re-inspection is a clean no-op (not a false conflict!).
+	threadLocalV5 := threadLocal
+	threadLocalV5.CacheStandardVersion = library.XCacheStandardVersion
+	threadLocalV5.NotePages = append(threadLocalV5.NotePages, library.NotePageRecord{Index: 3, Kind: "image", MediaID: "3_rq1", Image: "images/03.png", FromOrigin: true})
+	if dec := b.inspectXCachedPostDeferred(threadRemote, threadLocalV5, CacheQueueOriginBackfill); dec.action != inspectSkipNoOp {
+		t.Fatalf("upgraded v5 thread must skip no-op, got %+v", dec)
 	}
 
-	// 4. Card-only v3 post with card cover triggers inspectEnqueue; at v4 skips no-op.
+	// 4. Card-only v3 post with card cover triggers inspectEnqueue; at v5 skips no-op.
 	cardLocalV3 := library.ItemMetadata{
 		ItemKey: "x:dynamic:1909800000000000030", Site: "x", Kind: "dynamic", Status: "complete",
 		Text: "Check link", CacheStandardVersion: 3,
@@ -300,10 +306,10 @@ func TestXMediaQualityV4BackfillDetectionAndNoFalseConflicts(t *testing.T) {
 	if dec := b.inspectXCachedPostDeferred(cardRemote, cardLocalV3, CacheQueueOriginBackfill); dec.action != inspectEnqueue {
 		t.Fatalf("card-only v3 cover must enqueue for _large->_original check, got %+v", dec)
 	}
-	cardLocalV4 := cardLocalV3
-	cardLocalV4.CacheStandardVersion = 4
-	if dec := b.inspectXCachedPostDeferred(cardRemote, cardLocalV4, CacheQueueOriginBackfill); dec.action != inspectSkipNoOp {
-		t.Fatalf("card-only v4 cover must skip no-op, got %+v", dec)
+	cardLocalV5 := cardLocalV3
+	cardLocalV5.CacheStandardVersion = library.XCacheStandardVersion
+	if dec := b.inspectXCachedPostDeferred(cardRemote, cardLocalV5, CacheQueueOriginBackfill); dec.action != inspectSkipNoOp {
+		t.Fatalf("card-only v5 cover must skip no-op, got %+v", dec)
 	}
 
 	// 5. Existing v3 X Article gaining unreferenced image OR embedded ApiVideo enqueues without conflict.
@@ -418,19 +424,19 @@ func TestXMediaQualityV4BackfillDetectionAndNoFalseConflicts(t *testing.T) {
 		t.Fatalf("note_tweet inline_media < v4 superset must enqueue (not conflict), got %+v", dec)
 	}
 
-	// 9. Unchanged complete v3 post stamps v4 cleanly via Tier 0 postInspect.
+	// 9. Unchanged complete v4 post stamps v5 cleanly via Tier 0 postInspect.
 	unchangedRemote := x.Post{
-		ID: "1909800000000000001", Text: "V3 item",
+		ID: "1909800000000000001", Text: "V4 item",
 		Author: x.AuthorSummary{RestID: "9201", ScreenName: "x9201", Name: "X9201"},
 	}
-	decTier0 := b.inspectXCachedPostDeferred(unchangedRemote, metaV3, CacheQueueOriginBackfill)
+	decTier0 := b.inspectXCachedPostDeferred(unchangedRemote, metaV4, CacheQueueOriginBackfill)
 	if decTier0.action != inspectSkipNoOp || decTier0.postInspect == nil {
-		t.Fatalf("unchanged complete v3 item must return inspectSkipNoOp + Tier0 postInspect, got %+v", decTier0)
+		t.Fatalf("unchanged complete v4 item must return inspectSkipNoOp + Tier0 postInspect, got %+v", decTier0)
 	}
 	decTier0.postInspect()
-	afterV4, ok, _ := b.lib.GetItem(metaV3.ItemKey)
-	if !ok || afterV4.CacheStandardVersion != library.XCacheStandardVersion {
-		t.Fatalf("Tier 0 postInspect did not stamp v4: std=%d", afterV4.CacheStandardVersion)
+	afterV5, ok, _ := b.lib.GetItem(metaV4.ItemKey)
+	if !ok || afterV5.CacheStandardVersion != library.XCacheStandardVersion {
+		t.Fatalf("Tier 0 postInspect did not stamp v5: std=%d", afterV5.CacheStandardVersion)
 	}
 }
 
@@ -529,5 +535,446 @@ func TestXArticlePlannerAndDTOSkipEmptyVideoBlocksAndPreserveCaptions(t *testing
 	}
 	if plan.Article == nil || len(plan.Article.Blocks) != 3 || plan.Article.Blocks[1].MediaID != "art_img_1" || plan.Article.Blocks[2].MediaID != "art_img_2" {
 		t.Fatalf("plan.Article.Blocks = %+v", plan.Article)
+	}
+}
+
+func TestXInspectDeferredV5BlindSpotsAndNominalBitrateNonLoop(t *testing.T) {
+	loc := testLocations(t)
+	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+
+	smallJPG := synthJPEGBytes(t, 320, 240)
+	fullJPG := synthJPEGBytes(t, 1280, 960)
+	mp4Bytes := makeSynthMP4Bytes(t)
+
+	// 1. Photo with lied manifest dims (manifest says 1280x960 while disk is 320x240) -> MUST inspectEnqueue (NOT Tier-0 v5!).
+	dirPhoto := filepath.Join(b.lib.CacheDir(), "x", "9301", "posts", "1909900000000000001")
+	photoMF := writeVerifiedLocalFile(t, dirPhoto, "images/01.jpg", smallJPG, "image", 1280, 960, 0)
+	photoMeta, err := b.lib.SaveItem(dirPhoto, library.ItemMetadata{
+		Version: 1, ID: "dynamic:1909900000000000001", Site: "x", Kind: "dynamic", Status: "complete",
+		Title: "Lied photo dims", Text: "Lied photo dims", CacheStandardVersion: 4,
+		Author:    library.ItemAuthor{Site: "x", UID: "9301", UniqueID: "x9301", Name: "X9301"},
+		Media:     []library.MediaFile{photoMF},
+		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "3_p9301", Image: "images/01.jpg", Width: 1280, Height: 960}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	photoRemote := x.Post{
+		ID: "1909900000000000001", Text: "Lied photo dims",
+		Author: x.AuthorSummary{RestID: "9301", ScreenName: "x9301"},
+		Media: []x.MediaItem{{
+			Index: 1, MediaKey: "3_p9301", Kind: x.MediaKindPhoto, Width: 1280, Height: 960,
+			ImageURL: "https://pbs.twimg.com/media/SynthP9301?format=jpg&name=orig",
+		}},
+	}
+	if dec := b.inspectXCachedPostDeferred(photoRemote, photoMeta, CacheQueueOriginBackfill); dec.action != inspectEnqueue {
+		t.Fatalf("photo with disk 320x240 < remote 1280x960 must inspectEnqueue (not Tier-0 v5), got %+v", dec)
+	}
+
+	// 2. Already full-res v4 photo whose manifest had stale 0x0 dims -> Tier-0 postInspect syncs disk dims & stamps v5 (0 download!).
+	dirPhotoOK := filepath.Join(b.lib.CacheDir(), "x", "9301", "posts", "1909900000000000002")
+	photoOKMF := writeVerifiedLocalFile(t, dirPhotoOK, "images/01.jpg", fullJPG, "image", 0, 0, 0)
+	photoOKMeta, err := b.lib.SaveItem(dirPhotoOK, library.ItemMetadata{
+		Version: 1, ID: "dynamic:1909900000000000002", Site: "x", Kind: "dynamic", Status: "complete",
+		Title: "Stale photo dims", Text: "Stale photo dims", CacheStandardVersion: 4,
+		Author:    library.ItemAuthor{Site: "x", UID: "9301", UniqueID: "x9301", Name: "X9301"},
+		Media:     []library.MediaFile{photoOKMF},
+		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "3_p9302", Image: "images/01.jpg", Width: 0, Height: 0}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	photoOKRemote := x.Post{
+		ID: "1909900000000000002", Text: "Stale photo dims",
+		Author: x.AuthorSummary{RestID: "9301", ScreenName: "x9301"},
+		Media: []x.MediaItem{{
+			Index: 1, MediaKey: "3_p9302", Kind: x.MediaKindPhoto, Width: 1280, Height: 960,
+			ImageURL: "https://pbs.twimg.com/media/SynthP9302?format=jpg&name=orig",
+		}},
+	}
+	decPhotoOK := b.inspectXCachedPostDeferred(photoOKRemote, photoOKMeta, CacheQueueOriginBackfill)
+	if decPhotoOK.action != inspectSkipNoOp || decPhotoOK.postInspect == nil {
+		t.Fatalf("already-full-res v4 photo must use Tier-0 postInspect, got %+v", decPhotoOK)
+	}
+	decPhotoOK.postInspect()
+	syncedPhoto, ok, _ := b.lib.GetItem(photoOKMeta.ItemKey)
+	if !ok || syncedPhoto.CacheStandardVersion != library.XCacheStandardVersion ||
+		len(syncedPhoto.Media) != 1 || syncedPhoto.Media[0].Width != 1280 || syncedPhoto.Media[0].Height != 960 ||
+		len(syncedPhoto.NotePages) != 1 || syncedPhoto.NotePages[0].Width != 1280 || syncedPhoto.NotePages[0].Height != 960 {
+		t.Fatalf("Tier-0 did not sync disk dims & stamp v5: std=%d media=%+v pages=%+v",
+			syncedPhoto.CacheStandardVersion, syncedPhoto.Media, syncedPhoto.NotePages)
+	}
+
+	// 3. Single-video cover at v4 -> inspectEnqueue; at v5 -> inspectSkipNoOp;
+	//    Single-video with local.Bitrate == 0 at v5 -> inspectEnqueue for same-res bitrate upgrade;
+	//    Single-video with nominal Bitrate == 2,176,000 at v5 -> inspectSkipNoOp (nominal bitrate non-loop!).
+	dirSV := filepath.Join(b.lib.CacheDir(), "x", "9301", "posts", "1909900000000000003")
+	svCov := writeVerifiedLocalFile(t, dirSV, "cover.jpg", smallJPG, "cover", 320, 240, 0)
+	svVid := writeVerifiedLocalFile(t, dirSV, "video.mp4", mp4Bytes, "video", 1280, 720, 2)
+	svMetaV4, err := b.lib.SaveItem(dirSV, library.ItemMetadata{
+		Version: 1, ID: "dynamic:1909900000000000003", Site: "x", Kind: "dynamic", Status: "complete",
+		Title: "Single video", Text: "Single video", DynamicType: "video", TypeLabel: "视频", Duration: 2, CacheStandardVersion: 4,
+		Author: library.ItemAuthor{Site: "x", UID: "9301", UniqueID: "x9301", Name: "X9301"},
+		Media:  []library.MediaFile{svCov, svVid},
+		DouyinVideo: &library.DouyinVideoInfo{
+			MediaID: "7_sv9303", File: "video.mp4", Width: 1280, Height: 720, Bitrate: 2176000,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svRemote := x.Post{
+		ID: "1909900000000000003", Text: "Single video",
+		Author: x.AuthorSummary{RestID: "9301", ScreenName: "x9301"},
+		Media: []x.MediaItem{{
+			Index: 1, MediaKey: "7_sv9303", Kind: x.MediaKindVideo,
+			Width: 1280, Height: 720, DurationSec: 2, VideoBitrate: 2176000,
+			ImageURL: "https://pbs.twimg.com/ext_tw_video_thumb/9303/pu/img/cov.jpg",
+			VideoURL: "https://video.twimg.com/ext_tw_video/9303/pu/vid/avc1/1280x720/v.mp4",
+		}},
+	}
+	if dec := b.inspectXCachedPostDeferred(svRemote, svMetaV4, CacheQueueOriginBackfill); dec.action != inspectEnqueue {
+		t.Fatalf("single-video v4 cover must trigger inspectEnqueue (not Tier-0 v5), got %+v", dec)
+	}
+	svMetaV5 := svMetaV4
+	svMetaV5.CacheStandardVersion = library.XCacheStandardVersion
+	if dec := b.inspectXCachedPostDeferred(svRemote, svMetaV5, CacheQueueOriginBackfill); dec.action != inspectSkipNoOp || dec.postInspect != nil {
+		t.Fatalf("v5 single-video with matching nominal bitrate must skip no-op (anti-loop), got %+v", dec)
+	}
+	svMetaZeroBR := svMetaV5
+	svZeroInfo := *svMetaV5.DouyinVideo
+	svZeroInfo.Bitrate = 0
+	svMetaZeroBR.DouyinVideo = &svZeroInfo
+	if dec := b.inspectXCachedPostDeferred(svRemote, svMetaZeroBR, CacheQueueOriginBackfill); dec.action != inspectEnqueue {
+		t.Fatalf("single-video with local.Bitrate==0 must inspectEnqueue on same-res remote Bitrate>0, got %+v", dec)
+	}
+
+	// 4. Mixed-post video page with legacy VideoInfo == nil AND mixed-post video/GIF covers AND local.Bitrate == 0.
+	dirMX := filepath.Join(b.lib.CacheDir(), "x", "9301", "posts", "1909900000000000004")
+	mxCov1 := writeVerifiedLocalFile(t, dirMX, "images/01.jpg", smallJPG, "cover", 320, 240, 0)
+	mxGif1 := writeVerifiedLocalFile(t, dirMX, "images/01.mp4", mp4Bytes, "video", 640, 360, 2)
+	mxGif1.GIF = true
+	mxCov2 := writeVerifiedLocalFile(t, dirMX, "images/02.jpg", smallJPG, "cover", 320, 240, 0)
+	mxVid2 := writeVerifiedLocalFile(t, dirMX, "images/02.mp4", mp4Bytes, "video", 1280, 720, 2)
+	mxMetaNilVI, err := b.lib.SaveItem(dirMX, library.ItemMetadata{
+		Version: 1, ID: "dynamic:1909900000000000004", Site: "x", Kind: "dynamic", Status: "complete",
+		Title: "Mixed post nil VideoInfo", Text: "Mixed post nil VideoInfo", DynamicType: "draw", TypeLabel: "图文", CacheStandardVersion: 4,
+		Author: library.ItemAuthor{Site: "x", UID: "9301", UniqueID: "x9301", Name: "X9301"},
+		Media:  []library.MediaFile{mxCov1, mxGif1, mxCov2, mxVid2},
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "video", GIF: true, MediaID: "16_g9304", Cover: "images/01.jpg", Video: "images/01.mp4", Width: 640, Height: 360, Duration: 2},
+			{Index: 2, Kind: "video", MediaID: "7_v9304", Cover: "images/02.jpg", Video: "images/02.mp4", Width: 1280, Height: 720, Duration: 2, VideoInfo: nil},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Remote with NO covers so we specifically test legacy VideoInfo == nil!
+	mxRemoteNoCov := x.Post{
+		ID: "1909900000000000004", Text: "Mixed post nil VideoInfo",
+		Author: x.AuthorSummary{RestID: "9301", ScreenName: "x9301"},
+		Media: []x.MediaItem{
+			{Index: 1, MediaKey: "16_g9304", Kind: x.MediaKindGIF, GIF: true, Width: 640, Height: 360, VideoURL: "https://video.twimg.com/tweet_video/g9304.mp4"},
+			{Index: 2, MediaKey: "7_v9304", Kind: x.MediaKindVideo, Width: 1280, Height: 720, VideoBitrate: 2176000, VideoURL: "https://video.twimg.com/ext_tw_video/9304/pu/vid/1280x720/v.mp4"},
+		},
+	}
+	if dec := b.inspectXCachedPostDeferred(mxRemoteNoCov, mxMetaNilVI, CacheQueueOriginBackfill); dec.action != inspectEnqueue {
+		t.Fatalf("mixed-post video page with legacy VideoInfo==nil (< v5) must inspectEnqueue, got %+v", dec)
+	}
+	// With VideoInfo populated at v5 but Bitrate == 0 -> must still inspectEnqueue!
+	mxMetaZeroBR := mxMetaNilVI
+	mxMetaZeroBR.CacheStandardVersion = library.XCacheStandardVersion
+	mxMetaZeroBR.NotePages = append([]library.NotePageRecord(nil), mxMetaNilVI.NotePages...)
+	mxMetaZeroBR.NotePages[1].VideoInfo = &library.DouyinVideoInfo{MediaID: "7_v9304", File: "images/02.mp4", Width: 1280, Height: 720, Bitrate: 0}
+	if dec := b.inspectXCachedPostDeferred(mxRemoteNoCov, mxMetaZeroBR, CacheQueueOriginBackfill); dec.action != inspectEnqueue {
+		t.Fatalf("mixed-post video page with local.Bitrate==0 must inspectEnqueue on remote Bitrate>0, got %+v", dec)
+	}
+	// With VideoInfo populated with nominal Bitrate == 2,176,000 at v5 -> inspectSkipNoOp!
+	mxMetaV5 := mxMetaZeroBR
+	mxMetaV5.NotePages = append([]library.NotePageRecord(nil), mxMetaZeroBR.NotePages...)
+	mxMetaV5.NotePages[1].VideoInfo = &library.DouyinVideoInfo{MediaID: "7_v9304", File: "images/02.mp4", Width: 1280, Height: 720, Bitrate: 2176000}
+	mxRemoteWithCov := mxRemoteNoCov
+	mxRemoteWithCov.Media = append([]x.MediaItem(nil), mxRemoteNoCov.Media...)
+	mxRemoteWithCov.Media[0].ImageURL = "https://pbs.twimg.com/tweet_video_thumb/g9304.jpg"
+	mxRemoteWithCov.Media[1].ImageURL = "https://pbs.twimg.com/ext_tw_video_thumb/9304/pu/img/v.jpg"
+	if dec := b.inspectXCachedPostDeferred(mxRemoteWithCov, mxMetaV5, CacheQueueOriginBackfill); dec.action != inspectSkipNoOp || dec.postInspect != nil {
+		t.Fatalf("v5 mixed post with nominal bitrate & covers must skip no-op, got %+v", dec)
+	}
+	// At v4 with covers (and VideoInfo already matching!) -> GIF/video cover check must trigger inspectEnqueue!
+	mxMetaV4Cov := mxMetaV5
+	mxMetaV4Cov.CacheStandardVersion = 4
+	if dec := b.inspectXCachedPostDeferred(mxRemoteWithCov, mxMetaV4Cov, CacheQueueOriginBackfill); dec.action != inspectEnqueue {
+		t.Fatalf("v4 mixed-post GIF/video covers must trigger inspectEnqueue, got %+v", dec)
+	}
+
+	// 5. Article block image with low-res disk file (< remote dims) -> inspectEnqueue;
+	//    Complete v5 X Article with 1 embedded video -> inspectSkipNoOp (NO false single-video conflict!).
+	dirArt := filepath.Join(b.lib.CacheDir(), "x", "9301", "posts", "1909900000000000005")
+	artCov := writeVerifiedLocalFile(t, dirArt, "cover.jpg", fullJPG, "cover", 1280, 960, 0)
+	artImg := writeVerifiedLocalFile(t, dirArt, "images/02.jpg", smallJPG, "image", 1280, 960, 0) // lied dims!
+	artVid := writeVerifiedLocalFile(t, dirArt, "images/01.mp4", mp4Bytes, "video", 1280, 720, 2)
+	artMeta, err := b.lib.SaveItem(dirArt, library.ItemMetadata{
+		Version: 1, ID: "dynamic:1909900000000000005", Site: "x", Kind: "dynamic", Status: "complete",
+		Title: "Article with 1 video", Text: "Essay text", CacheStandardVersion: library.XCacheStandardVersion,
+		Author: library.ItemAuthor{Site: "x", UID: "9301", UniqueID: "x9301", Name: "X9301"},
+		Media:  []library.MediaFile{artCov, artVid, artImg},
+		NotePages: []library.NotePageRecord{{
+			Index: 1, Kind: "video", MediaID: "7_artv9305", Video: "images/01.mp4", Width: 1280, Height: 720, Duration: 2,
+			VideoInfo: &library.DouyinVideoInfo{MediaID: "7_artv9305", File: "images/01.mp4", Width: 1280, Height: 720, Bitrate: 2176000},
+		}},
+		Article: &library.ItemArticle{
+			Title: "Article with 1 video", CoverRel: "cover.jpg", PlainText: "Essay text",
+			Blocks: []library.ItemArticleBlock{
+				{Type: "unstyled", Text: "Essay text"},
+				{Type: "atomic", MediaRel: "images/02.jpg"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	artRemote := x.Post{
+		ID: "1909900000000000005", Text: "Essay text",
+		Author: x.AuthorSummary{RestID: "9301", ScreenName: "x9301"},
+		Article: &x.Article{
+			Title: "Article with 1 video", PlainText: "Essay text",
+			Cover: &x.ArticleImage{ImageURL: "https://pbs.twimg.com/media/ArtC9305?format=jpg&name=orig", Width: 1280, Height: 960},
+			Blocks: []x.ArticleBlock{
+				{Type: x.ArticleBlockParagraph, Text: "Essay text"},
+				{Type: x.ArticleBlockAtomic, Image: &x.ArticleImage{ImageURL: "https://pbs.twimg.com/media/ArtI9305?format=jpg&name=orig", Width: 1280, Height: 960}},
+			},
+			Videos: []x.MediaItem{{
+				Index: 1, MediaKey: "7_artv9305", Kind: x.MediaKindVideo, Width: 1280, Height: 720, DurationSec: 2, VideoBitrate: 2176000,
+				VideoURL: "https://video.twimg.com/ext_tw_video/9305/pu/vid/1280x720/v.mp4",
+			}},
+		},
+	}
+	if dec := b.inspectXCachedPostDeferred(artRemote, artMeta, CacheQueueOriginBackfill); dec.action != inspectEnqueue {
+		t.Fatalf("article inline image with disk 320x240 < remote 1280x960 must inspectEnqueue (and not false-conflict on 1 embedded video), got %+v", dec)
+	}
+	// Replace disk inline image with real 1280x960 -> v5 article with 1 embedded video must skip no-op cleanly!
+	_ = writeVerifiedLocalFile(t, dirArt, "images/02.jpg", fullJPG, "image", 1280, 960, 0)
+	if dec := b.inspectXCachedPostDeferred(artRemote, artMeta, CacheQueueOriginBackfill); dec.action != inspectSkipNoOp {
+		t.Fatalf("complete v5 article with 1 embedded video must skip no-op (not false single-video conflict), got %+v", dec)
+	}
+}
+
+func TestXBackfillV4ToV5EndToEndUpgradeAndConvergence(t *testing.T) {
+	smallJPG := synthJPEGBytes(t, 320, 240)
+	fullJPG := synthJPEGBytes(t, 1280, 960)
+	hdCoverPNG := historyThumbnailPNG(t, 1280, 720)
+	mp4Bytes := makeSynthMP4Bytes(t)
+
+	const (
+		photoID = "1909950000000000001"
+		videoID = "1909950000000000002"
+		tier0ID = "1909950000000000003"
+	)
+
+	var (
+		photoCDNHits atomic.Int32
+		coverCDNHits atomic.Int32
+		videoCDNHits atomic.Int32
+		tier0CDNHits atomic.Int32
+	)
+
+	h := newXServiceTestHarness(t, func(o *Options) {
+		o.DisableBgWorkers = false
+	})
+	if _, err := h.backend.LoginWithCookie(context.Background(), "x", synthXValidCookie, ""); err != nil {
+		t.Fatalf("LoginWithCookie(x): %v", err)
+	}
+
+	h.mu.Lock()
+	h.xHandler = func(w http.ResponseWriter, r *http.Request) bool {
+		switch {
+		case strings.Contains(r.URL.Path, "/TweetDetail"):
+			vars := r.URL.Query().Get("variables")
+			var entry string
+			switch {
+			case strings.Contains(vars, photoID):
+				tweet := `{"__typename":"Tweet","rest_id":"` + photoID + `","core":{"user_results":{"result":` +
+					synthXUserCoreJSON(synthXCreatorRestID, synthXCreatorHandle, synthXCreatorName, "", "", 10) +
+					`}},"legacy":{"id_str":"` + photoID + `","full_text":"Photo backfill v4 to v5","extended_entities":{"media":[{"media_key":"3_bf1","type":"photo","media_url_https":"` + h.xSrv.URL + `/xcdn/media/photo_bf1.jpg","original_info":{"width":1280,"height":960}}]}}}`
+				entry = synthXTweetEntry("tweet-"+photoID, tweet)
+			case strings.Contains(vars, videoID):
+				tweet := `{"__typename":"Tweet","rest_id":"` + videoID + `","core":{"user_results":{"result":` +
+					synthXUserCoreJSON(synthXCreatorRestID, synthXCreatorHandle, synthXCreatorName, "", "", 10) +
+					`}},"legacy":{"id_str":"` + videoID + `","full_text":"Video cover backfill v4 to v5","extended_entities":{"media":[{"media_key":"7_bf2","type":"video","media_url_https":"` + h.xSrv.URL + `/xcdn/ext_tw_video_thumb/bf2/cov.png","video_info":{"duration_millis":2000,"variants":[{"bitrate":2176000,"content_type":"video/mp4","url":"` + h.xSrv.URL + `/xcdn/ext_tw_video/bf2/pu/vid/avc1/1280x720/v.mp4"}]}}]}}}`
+				entry = synthXTweetEntry("tweet-"+videoID, tweet)
+			case strings.Contains(vars, tier0ID):
+				tweet := `{"__typename":"Tweet","rest_id":"` + tier0ID + `","core":{"user_results":{"result":` +
+					synthXUserCoreJSON(synthXCreatorRestID, synthXCreatorHandle, synthXCreatorName, "", "", 10) +
+					`}},"legacy":{"id_str":"` + tier0ID + `","full_text":"Tier0 photo dims sync","extended_entities":{"media":[{"media_key":"3_bf3","type":"photo","media_url_https":"` + h.xSrv.URL + `/xcdn/media/photo_bf3.jpg","original_info":{"width":1280,"height":960}}]}}}`
+				entry = synthXTweetEntry("tweet-"+tier0ID, tweet)
+			default:
+				return false
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(synthXTweetDetailEnvelope(entry)))
+			return true
+		case strings.Contains(r.URL.Path, "photo_bf1"):
+			photoCDNHits.Add(1)
+			w.Header().Set("Content-Type", "image/jpeg")
+			w.Header().Set("Content-Length", strconv.Itoa(len(fullJPG)))
+			_, _ = w.Write(fullJPG)
+			return true
+		case strings.Contains(r.URL.Path, "ext_tw_video_thumb/bf2/cov"):
+			coverCDNHits.Add(1)
+			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("Content-Length", strconv.Itoa(len(hdCoverPNG)))
+			_, _ = w.Write(hdCoverPNG)
+			return true
+		case strings.Contains(r.URL.Path, "ext_tw_video/bf2"):
+			videoCDNHits.Add(1)
+			w.Header().Set("Content-Type", "video/mp4")
+			w.Header().Set("Content-Length", strconv.Itoa(len(mp4Bytes)))
+			_, _ = w.Write(mp4Bytes)
+			return true
+		case strings.Contains(r.URL.Path, "photo_bf3"):
+			tier0CDNHits.Add(1)
+			w.Header().Set("Content-Type", "image/jpeg")
+			w.Header().Set("Content-Length", strconv.Itoa(len(fullJPG)))
+			_, _ = w.Write(fullJPG)
+			return true
+		default:
+			return false
+		}
+	}
+	h.mu.Unlock()
+
+	// Seed 3 v4 X items on disk:
+	//  1) photoID: disk 320x240 with lied manifest 1280x960 -> must upgrade via backfill to 1280x960 + v5
+	//  2) videoID: 1280x720 video with nominal Bitrate 2176000 (tiny VBR MP4) + 320x240 cover -> must upgrade cover to 1280x720, keep video (0 video CDN hits!) + v5
+	//  3) tier0ID: already full-res 1280x960 disk photo with stale 0x0 manifest dims -> Tier-0 repairs dims + v5 with 0 CDN hits
+	dir1 := filepath.Join(h.backend.lib.CacheDir(), "x", synthXCreatorRestID, "posts", photoID)
+	mf1 := writeVerifiedLocalFile(t, dir1, "images/01.jpg", smallJPG, "image", 1280, 960, 0)
+	meta1, err := h.backend.lib.SaveItem(dir1, library.ItemMetadata{
+		Version: 1, ID: "dynamic:" + photoID, Site: "x", Kind: "dynamic", Status: "complete",
+		Title: "Photo backfill v4 to v5", Text: "Photo backfill v4 to v5", CacheStandardVersion: 4,
+		Author:    library.ItemAuthor{Site: "x", UID: synthXCreatorRestID, UniqueID: synthXCreatorHandle, Name: synthXCreatorName},
+		AssetIDs:  []string{"3_bf1"},
+		Media:     []library.MediaFile{mf1},
+		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "3_bf1", Image: "images/01.jpg", Width: 1280, Height: 960}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir2 := filepath.Join(h.backend.lib.CacheDir(), "x", synthXCreatorRestID, "posts", videoID)
+	cov2 := writeVerifiedLocalFile(t, dir2, "cover.jpg", smallJPG, "cover", 1280, 720, 0)
+	vid2 := writeVerifiedLocalFile(t, dir2, "video.mp4", mp4Bytes, "video", 1280, 720, 2)
+	meta2, err := h.backend.lib.SaveItem(dir2, library.ItemMetadata{
+		Version: 1, ID: "dynamic:" + videoID, Site: "x", Kind: "dynamic", Status: "complete",
+		Title: "Video cover backfill v4 to v5", Text: "Video cover backfill v4 to v5", Duration: 2, CacheStandardVersion: 4,
+		Author:   library.ItemAuthor{Site: "x", UID: synthXCreatorRestID, UniqueID: synthXCreatorHandle, Name: synthXCreatorName},
+		AssetIDs: []string{"7_bf2"},
+		Media:    []library.MediaFile{cov2, vid2},
+		DouyinVideo: &library.DouyinVideoInfo{
+			MediaID: "7_bf2", File: "video.mp4", Gear: "720P", QualityName: "720P",
+			Codec: "avc", Width: 1280, Height: 720, Bitrate: 2176000,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir3 := filepath.Join(h.backend.lib.CacheDir(), "x", synthXCreatorRestID, "posts", tier0ID)
+	mf3 := writeVerifiedLocalFile(t, dir3, "images/01.jpg", fullJPG, "image", 0, 0, 0)
+	meta3, err := h.backend.lib.SaveItem(dir3, library.ItemMetadata{
+		Version: 1, ID: "dynamic:" + tier0ID, Site: "x", Kind: "dynamic", Status: "complete",
+		Title: "Tier0 photo dims sync", Text: "Tier0 photo dims sync", CacheStandardVersion: 4,
+		Author:    library.ItemAuthor{Site: "x", UID: synthXCreatorRestID, UniqueID: synthXCreatorHandle, Name: synthXCreatorName},
+		AssetIDs:  []string{"3_bf3"},
+		Media:     []library.MediaFile{mf3},
+		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "3_bf3", Image: "images/01.jpg", Width: 0, Height: 0}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Offline scan discovers all 3 v4 items.
+	cands, err := h.backend.scanSiteBackfillCandidates(site.X, nil)
+	if err != nil || len(cands) != 3 {
+		t.Fatalf("scanSiteBackfillCandidates(X) = (%d, %v), want 3", len(cands), err)
+	}
+
+	waitTaskDone := func(taskID string) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			if tk, ok, _ := h.backend.dl.GetTask(taskID); ok && (tk.Status == "completed" || tk.Status == "failed" || tk.Status == "partial" || tk.Status == "canceled") {
+				if tk.Status != "completed" {
+					t.Fatalf("task %s ended status=%q err=%q", taskID, tk.Status, tk.ErrorMessage)
+				}
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for task %s", taskID)
+	}
+
+	ctx := site.WithManualProbe(context.Background())
+	for _, meta := range []library.ItemMetadata{meta1, meta2, meta3} {
+		enq, postInspect, conflict, eErr := h.backend.executeOneSiteBackfillItem(ctx, site.X, meta)
+		if eErr != nil || conflict != nil {
+			t.Fatalf("executeOneSiteBackfillItem(%s) err=%v conflict=%+v", meta.ItemKey, eErr, conflict)
+		}
+		if postInspect != nil {
+			postInspect()
+		}
+		for _, tid := range enq.taskIDs {
+			waitTaskDone(tid)
+		}
+	}
+
+	// Verify Item 1 (photo upgraded to real 1280x960 + v5).
+	got1, ok, _ := h.backend.lib.GetItem(meta1.ItemKey)
+	if !ok || got1.CacheStandardVersion != library.XCacheStandardVersion {
+		t.Fatalf("item1 std=%d, want %d", got1.CacheStandardVersion, library.XCacheStandardVersion)
+	}
+	w1, h1, dimOK1 := download.DecodeImageDimensions(filepath.Join(got1.ItemDir, "images", "01.jpg"))
+	if !dimOK1 || w1 != 1280 || h1 != 960 || got1.NotePages[0].Width != 1280 || got1.NotePages[0].Height != 960 {
+		t.Fatalf("item1 not upgraded to 1280x960: disk=%dx%d page=%+v", w1, h1, got1.NotePages[0])
+	}
+	if photoCDNHits.Load() != 1 {
+		t.Fatalf("item1 photoCDNHits = %d, want 1", photoCDNHits.Load())
+	}
+
+	// Verify Item 2 (cover upgraded to 1280x720 cover.png, video NOT redownloaded & retains nominal Bitrate 2176000 + v5).
+	got2, ok, _ := h.backend.lib.GetItem(meta2.ItemKey)
+	if !ok || got2.CacheStandardVersion != library.XCacheStandardVersion {
+		t.Fatalf("item2 std=%d, want %d", got2.CacheStandardVersion, library.XCacheStandardVersion)
+	}
+	if got2.DouyinVideo == nil || got2.DouyinVideo.Bitrate != 2176000 {
+		t.Fatalf("item2 must preserve nominal Bitrate 2176000, got %+v", got2.DouyinVideo)
+	}
+	covAfter2, foundCov2 := findMediaRoleFile(got2.Media, "cover")
+	if !foundCov2 || covAfter2.Path != "cover.png" || covAfter2.Width != 1280 || covAfter2.Height != 720 {
+		t.Fatalf("item2 cover not upgraded to 1280x720 cover.png: %+v", covAfter2)
+	}
+	if coverCDNHits.Load() != 1 || videoCDNHits.Load() != 0 {
+		t.Fatalf("item2 expected coverHits=1 videoHits=0, got (%d,%d)", coverCDNHits.Load(), videoCDNHits.Load())
+	}
+
+	// Verify Item 3 (Tier-0 repaired dims to 1280x960 + stamped v5 with 0 CDN hits).
+	got3, ok, _ := h.backend.lib.GetItem(meta3.ItemKey)
+	if !ok || got3.CacheStandardVersion != library.XCacheStandardVersion ||
+		got3.Media[0].Width != 1280 || got3.Media[0].Height != 960 ||
+		got3.NotePages[0].Width != 1280 || got3.NotePages[0].Height != 960 {
+		t.Fatalf("item3 Tier-0 dim sync failed: std=%d media=%+v pages=%+v", got3.CacheStandardVersion, got3.Media, got3.NotePages)
+	}
+	if tier0CDNHits.Load() != 0 {
+		t.Fatalf("item3 Tier-0 must make 0 CDN hits, got %d", tier0CDNHits.Load())
+	}
+
+	// Convergence / anti-loop: offline backfill scan now returns 0 candidates!
+	afterCands, err := h.backend.scanSiteBackfillCandidates(site.X, nil)
+	if err != nil || len(afterCands) != 0 {
+		t.Fatalf("after v5 backfill, scanSiteBackfillCandidates(X) = (%d, %v), want 0 (anti-loop)", len(afterCands), err)
 	}
 }

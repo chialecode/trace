@@ -58,14 +58,18 @@ const (
 	// cover promotion, InlinePicURL & outer mix_media_info LivePhoto extraction,
 	// GIF:true metadata & GIFVideoURL MP4 fallback).
 	WeiboCacheStandardVersion = 5
-	// XCacheStandardVersion = 4 covers v3 (DEC-093 CardKindArticle -> ItemArticle,
-	// DEC-091 metadata backfill, note_tweet expansion, SelfThreadID threads) plus
-	// Issue #215 media quality & completeness upgrades: mirror-safe top-variant MP4s,
-	// bitrate-less resolution sort, real video codec parsing, video-s.twimg.com host
-	// support, _original card covers, RT/Quote X Articles, RT-of-Quote / thread-quoted /
-	// unified_card / note_tweet.media.inline_media / Article extra & video/GIF media,
-	// and non-/media/ thumbnail path preservation.
-	XCacheStandardVersion = 4
+	// XCacheStandardVersion = 5 builds on v3 (DEC-093 CardKindArticle -> ItemArticle,
+	// DEC-091 metadata backfill, note_tweet expansion, SelfThreadID threads) and v4
+	// (Issue #215 mirror-safe top-variant MP4s, bitrate-less resolution sort, real
+	// video codec parsing, video-s.twimg.com host support, _original card covers,
+	// RT/Quote X Articles, RT-of-Quote / thread-quoted / unified_card /
+	// note_tweet.media.inline_media / Article extra & video/GIF media, non-/media/
+	// thumbnail preservation) by adding Issue #241 disk-dimension image/cover/article
+	// upgrade checks with X-specific upgrade options, decoded image/cover dimensions
+	// (without video-dim pollution on covers), post-download video pixel non-downgrade
+	// guards (preserving X nominal bitrate semantics), mixed-post nil VideoInfo &
+	// zero-bitrate video upgrade parity, and dimensionless-variant sort hardening.
+	XCacheStandardVersion = 5
 )
 
 // SiteCacheStandardVersion returns the active cache completeness and metadata
