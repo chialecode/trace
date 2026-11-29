@@ -390,6 +390,12 @@ CREATE TABLE IF NOT EXISTS account_baseline_pinned (
 	post_id TEXT NOT NULL,
 	PRIMARY KEY (site, uid, post_id)
 );
+CREATE TABLE IF NOT EXISTS cache_exclusions (
+	item_key TEXT PRIMARY KEY,
+	site TEXT NOT NULL DEFAULT '',
+	reason TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL DEFAULT ''
+);
 `
 
 func (m *Manager) initUpdatesSchemaV2() error {

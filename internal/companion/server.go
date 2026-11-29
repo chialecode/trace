@@ -445,6 +445,8 @@ func (s *Server) routeAuthed(w http.ResponseWriter, r *http.Request, rel string,
 		s.handleDownloadTasks(w)
 	case rel == "tasks/downloads/clear-finished" && r.Method == http.MethodPost:
 		s.handleClearFinishedDownloads(w)
+	case rel == "tasks/downloads/keep-local-degraded" && r.Method == http.MethodPost:
+		s.handleKeepLocalDegradedDownloads(w)
 	case strings.HasPrefix(rel, "tasks/downloads/") && r.Method == http.MethodGet:
 		id, err := url.PathUnescape(strings.TrimPrefix(rel, "tasks/downloads/"))
 		if err != nil || strings.TrimSpace(id) == "" {
@@ -1131,42 +1133,44 @@ func (s *Server) handleLibraryItem(w http.ResponseWriter, key string) {
 	}
 	authorSite, authorUID := library.NormalizeAuthorUID(meta.Site, meta.Author.UID, meta.Author.Mid)
 	detail := companionapi.LibraryItemDetail{
-		ItemKey:        meta.ItemKey,
-		ID:             meta.ID,
-		Site:           meta.Site,
-		Kind:           meta.Kind,
-		Status:         meta.Status,
-		Title:          meta.Title,
-		Desc:           meta.Desc,
-		Text:           meta.Text,
-		DynamicType:    meta.DynamicType,
-		TypeLabel:      meta.NormalizeDisplayTypeLabel(),
-		CanonicalURL:   meta.URL,
-		PubTs:          meta.PubTs,
-		CachedAt:       meta.CachedAt,
-		Duration:       meta.Duration,
-		AuthorUID:      authorUID,
-		AuthorName:     meta.Author.Name,
-		AuthorUniqueID: meta.Author.UniqueID,
-		Media:          mapMediaFiles(meta.Media),
-		Parts:          mapVideoParts(meta.Parts),
-		VideoInfo:      mapDouyinVideoInfo(meta.DouyinVideo),
-		NotePages:      mapNotePages(meta.NotePages),
-		Music:          mapMusic(meta.Music),
-		Live:           mapLiveInfo(meta.Live),
-		Missing:        mapMissing(meta.Missing),
-		Via:            mapVia(meta.Via),
-		Origin:         mapOrigin(meta.Origin),
-		InReplyTo:      mapReplyTarget(meta.InReplyTo),
-		Card:           mapRichCard(meta.Card),
-		Article:        mapArticle(meta.Article),
-		Thread:         mapThread(meta.Thread),
-		Links:          mapLinks(meta.Links),
-		EditCount:      meta.EditCount,
-		EditHistory:    mapEditHistory(meta.EditHistory),
-		IsForward:      meta.IsForwardContent(),
-		ArchivedOf:     meta.ArchivedOf,
-		TotalBytes:     meta.TotalBytes,
+		ItemKey:         meta.ItemKey,
+		ID:              meta.ID,
+		Site:            meta.Site,
+		Kind:            meta.Kind,
+		Status:          meta.Status,
+		Title:           meta.Title,
+		Desc:            meta.Desc,
+		Text:            meta.Text,
+		DynamicType:     meta.DynamicType,
+		TypeLabel:       meta.NormalizeDisplayTypeLabel(),
+		CanonicalURL:    meta.URL,
+		PubTs:           meta.PubTs,
+		CachedAt:        meta.CachedAt,
+		Duration:        meta.Duration,
+		AuthorUID:       authorUID,
+		AuthorName:      meta.Author.Name,
+		AuthorUniqueID:  meta.Author.UniqueID,
+		Media:           mapMediaFiles(meta.Media),
+		Parts:           mapVideoParts(meta.Parts),
+		VideoInfo:       mapDouyinVideoInfo(meta.DouyinVideo),
+		NotePages:       mapNotePages(meta.NotePages),
+		Music:           mapMusic(meta.Music),
+		Live:            mapLiveInfo(meta.Live),
+		Missing:         mapMissing(meta.Missing),
+		IgnoredMissing:  mapMissing(meta.IgnoredMissing),
+		SkipAutoRecheck: meta.SkipAutoRecheck,
+		Via:             mapVia(meta.Via),
+		Origin:          mapOrigin(meta.Origin),
+		InReplyTo:       mapReplyTarget(meta.InReplyTo),
+		Card:            mapRichCard(meta.Card),
+		Article:         mapArticle(meta.Article),
+		Thread:          mapThread(meta.Thread),
+		Links:           mapLinks(meta.Links),
+		EditCount:       meta.EditCount,
+		EditHistory:     mapEditHistory(meta.EditHistory),
+		IsForward:       meta.IsForwardContent(),
+		ArchivedOf:      meta.ArchivedOf,
+		TotalBytes:      meta.TotalBytes,
 	}
 	lookupSite, lookupUID := authorSite, authorUID
 	if meta.Via != nil && meta.Via.UID != "" {
@@ -1419,6 +1423,7 @@ func (s *Server) handleDownloadTaskDetail(w http.ResponseWriter, id string) {
 			DownloadedBytes: f.DownloadedBytes,
 			TotalBytes:      f.TotalBytes,
 			SpeedBps:        f.SpeedBps,
+			Error:           f.Error,
 		})
 	}
 	attempts := make([]companionapi.DownloadTaskAttemptDTO, 0, len(detail.Attempts))
@@ -1433,10 +1438,15 @@ func (s *Server) handleDownloadTaskDetail(w http.ResponseWriter, id string) {
 			HTTPStatus: a.HTTPStatus,
 		})
 	}
+	var missing []companionapi.MissingItemDTO
+	if meta, ok := s.lookupTaskLocalMetaOnly(detail.Task); ok && len(meta.Missing) > 0 {
+		missing = mapMissing(meta.Missing)
+	}
 	writeJSON(w, http.StatusOK, companionapi.DownloadTaskDetailResponse{
 		Task:     s.mapDownloadTask(detail.Task),
 		Files:    files,
 		Attempts: attempts,
+		Missing:  missing,
 	})
 }
 
@@ -1456,36 +1466,54 @@ func (s *Server) handleDownloadTaskAction(w http.ResponseWriter, rest string) {
 	}
 	action := rest[slash+1:]
 	switch action {
-	case "pause":
+	case companionapi.TaskActionPause:
 		t, err := s.backend.PauseTask(id)
 		if err != nil {
 			writeServiceError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, s.mapDownloadTask(t))
-	case "resume":
+	case companionapi.TaskActionResume:
 		t, err := s.backend.ResumeTask(id)
 		if err != nil {
 			writeServiceError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, s.mapDownloadTask(t))
-	case "cancel":
+	case companionapi.TaskActionCancel:
 		t, err := s.backend.CancelTask(id)
 		if err != nil {
 			writeServiceError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, s.mapDownloadTask(t))
-	case "retry":
+	case companionapi.TaskActionRetry:
 		t, err := s.backend.RetryTask(id)
 		if err != nil {
 			writeServiceError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, s.mapDownloadTask(t))
-	case "remove":
+	case companionapi.TaskActionRemove:
 		if err := s.backend.RemoveTask(id); err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, companionapi.ActionResponse{OK: true})
+	case companionapi.TaskActionKeepLocal:
+		if err := s.backend.KeepLocalAndDismissTask(id); err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, companionapi.ActionResponse{OK: true})
+	case companionapi.TaskActionAcceptPartial:
+		if err := s.backend.AcceptPartialTask(id); err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, companionapi.ActionResponse{OK: true})
+	case companionapi.TaskActionExclude:
+		if err := s.backend.IgnoreTaskAndExcludeAutoCache(id); err != nil {
 			writeServiceError(w, err)
 			return
 		}
@@ -1500,6 +1528,18 @@ func (s *Server) handleClearFinishedDownloads(w http.ResponseWriter) {
 		return
 	}
 	count, err := s.backend.RemoveFinishedTasks()
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, companionapi.ActionResponse{OK: true, Count: count})
+}
+
+func (s *Server) handleKeepLocalDegradedDownloads(w http.ResponseWriter) {
+	if !s.requireAnyLogin(w) {
+		return
+	}
+	count, err := s.backend.KeepLocalAllDegradedTasks()
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -2084,6 +2124,59 @@ func (s *Server) subscriptionAvatarPath(sub subscription.Subscription) string {
 	return ""
 }
 
+func (s *Server) lookupTaskLocalMetaOnly(t download.Task) (library.ItemMetadata, bool) {
+	if s == nil || s.backend == nil {
+		return library.ItemMetadata{}, false
+	}
+	tried := make(map[string]bool, 4)
+	tryKey := func(key string) (library.ItemMetadata, bool) {
+		key = strings.TrimSpace(key)
+		if key == "" || tried[key] {
+			return library.ItemMetadata{}, false
+		}
+		tried[key] = true
+		if meta, ok, err := s.backend.GetLibraryItemMetaOnly(key); err == nil && ok {
+			return meta, true
+		}
+		return library.ItemMetadata{}, false
+	}
+	if meta, ok := tryKey(t.ItemKey); ok {
+		return meta, true
+	}
+	if target := strings.TrimSpace(t.TargetID); target != "" {
+		siteName := strings.ToLower(strings.TrimSpace(t.Site))
+		if siteName == "" {
+			siteName = string(site.Bilibili)
+		}
+		kind := strings.ToLower(strings.TrimSpace(t.Kind))
+		switch kind {
+		case "upgrade", "supplement":
+			kind = "video"
+		case "note":
+			kind = "dynamic"
+		}
+		if kind != "" {
+			cand := library.CanonicalItemKey(siteName, kind, target)
+			if meta, ok := tryKey(cand); ok {
+				return meta, true
+			}
+			if strings.HasPrefix(cand, "douyin:video:") {
+				if meta, ok := tryKey("douyin:dynamic:" + strings.TrimPrefix(cand, "douyin:video:")); ok {
+					return meta, true
+				}
+			} else if strings.HasPrefix(cand, "douyin:dynamic:") {
+				if meta, ok := tryKey("douyin:video:" + strings.TrimPrefix(cand, "douyin:dynamic:")); ok {
+					return meta, true
+				}
+			}
+		}
+		if meta, ok := tryKey(target); ok {
+			return meta, true
+		}
+	}
+	return library.ItemMetadata{}, false
+}
+
 func (s *Server) mapDownloadTask(t download.Task) companionapi.DownloadTaskDTO {
 	var speed int64
 	for _, f := range t.Files {
@@ -2112,9 +2205,12 @@ func (s *Server) mapDownloadTask(t download.Task) companionapi.DownloadTaskDTO {
 		CreatedAt:       t.CreatedAt,
 		UpdatedAt:       t.UpdatedAt,
 	}
-	if t.ItemKey != "" {
-		if meta, ok, err := s.backend.GetLibraryItemMetaOnly(t.ItemKey); err == nil && ok {
-			dto.CoverRelPath = findCoverRelPath(meta)
+	if meta, ok := s.lookupTaskLocalMetaOnly(t); ok {
+		dto.HasLocalItem = true
+		dto.CoverRelPath = findCoverRelPath(meta)
+		dto.MissingCount = len(meta.Missing)
+		if dto.ItemKey == "" {
+			dto.ItemKey = meta.ItemKey
 		}
 	}
 	return dto
