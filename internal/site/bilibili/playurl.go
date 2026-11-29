@@ -144,10 +144,20 @@ func VideoAllowedByTargetQn(qn, width, height, targetQn int) bool {
 	return QualityRank(qn) <= QualityRank(targetQn)
 }
 
-// TargetQnForVideo returns the resolution-bucket TargetQn that permits a video
-// with the given qn and dimensions (used to keep an already-cached video tier
-// eligible when upgrading audio or re-probing under a lower VideoQuality cap).
+// TargetQnForVideo returns the exact TargetQn hint for an already-cached video
+// (preserving exact non-bucket qn codes such as 80/112/64 so callers preserving a
+// cached tier above the user's VideoQuality cap do not widen into higher tiers).
 func TargetQnForVideo(qn, width, height int) int {
+	if qn > 0 {
+		switch qn {
+		case 16, 32, 64, 74, 80, 112, 116, 120, 125, 126, 127:
+			return qn
+		default:
+			if qn > 127 {
+				return qn
+			}
+		}
+	}
 	pt := PixelTier(width, height)
 	switch {
 	case pt >= 4320:
@@ -163,9 +173,6 @@ func TargetQnForVideo(qn, width, height int) int {
 	case pt > 0:
 		return 16
 	default:
-		if qn > 0 {
-			return qn
-		}
 		return 127
 	}
 }
@@ -352,7 +359,7 @@ func CompareVideoQualityToTarget(localQn, localW, localH, targetQn int, returned
 	isDynamicRange := func(qn int) bool {
 		return qn == 125 || qn == 126
 	}
-	if localW > 0 && localH > 0 && (isDynamicRange(localQn) || isDynamicRange(targetQn)) && !(isDynamicRange(localQn) && isDynamicRange(targetQn)) {
+	if localW > 0 && localH > 0 && (isDynamicRange(localQn) || isDynamicRange(targetQn)) {
 		localPT := PixelTier(localW, localH)
 		targetPT := advertisedQnPixelTier(targetQn, returned)
 		if localPT > 0 && targetPT > 0 {
@@ -491,14 +498,23 @@ func AudioQualityInfo(id int) (name string, ext string) {
 	}
 }
 
+// VideoQualityCeiling bounds video track selection to streams no higher than an
+// already-cached local video when local exceeds the user's VideoQuality cap.
+type VideoQualityCeiling struct {
+	Quality int
+	Width   int
+	Height  int
+}
+
 // PlaySelectionOptions specifies user preferences for selecting DASH video and audio tracks.
 type PlaySelectionOptions struct {
-	PreferredCodec      string // "avc", "hevc", "av1"
-	CodecOrder          []string
-	PreferLosslessAudio bool
-	PreferDolbyAudio    bool
-	TargetQn            int // 0 or 127 means highest available
-	ExpectedDurationSec int // optional part duration (seconds) for pre-download preview guard
+	PreferredCodec       string // "avc", "hevc", "av1"
+	CodecOrder           []string
+	PreferLosslessAudio  bool
+	PreferDolbyAudio     bool
+	TargetQn             int                  // 0 or 127 means highest available
+	ExpectedDurationSec  int                  // optional part duration (seconds) for pre-download preview guard
+	PreserveVideoCeiling *VideoQualityCeiling // optional exact ceiling when local already exceeds user's VideoQuality cap
 }
 
 // SelectedVideoStream holds the chosen video stream metadata and ordered candidate URLs.
@@ -705,7 +721,7 @@ func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64, opts PlayS
 		avail.HasFlac = hasFlac
 		avail.HasDolby = hasDolby
 
-		selectedVideo := selectDashVideoOrder(raw.Dash.Video, opts.PreferredCodec, opts.TargetQn, opts.CodecOrder)
+		selectedVideo := selectDashVideoOrder(raw.Dash.Video, opts.PreferredCodec, opts.TargetQn, opts.CodecOrder, opts.PreserveVideoCeiling)
 		if len(selectedVideo.URLs) == 0 {
 			return PlayPlan{}, &SiteError{Kind: ErrKindUnavailable, Message: "接口未返回可用的视频流"}
 		}
@@ -716,7 +732,7 @@ func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64, opts PlayS
 		}
 		avail.BestAudio = bestAudioID
 
-		applyPlayURLDowngrade(&avail, raw.AcceptQuality, raw.SupportFormats, returnedSet, opts.TargetQn, selectedVideo)
+		applyPlayURLDowngrade(&avail, raw.AcceptQuality, raw.SupportFormats, returnedSet, opts.TargetQn, opts.PreserveVideoCeiling, selectedVideo)
 
 		return PlayPlan{
 			Mode:          "dash",
@@ -774,7 +790,7 @@ func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64, opts PlayS
 			Codecs:      "avc1",
 			URLs:        urls,
 		}
-		applyPlayURLDowngrade(&avail, raw.AcceptQuality, raw.SupportFormats, map[int]bool{qn: true}, opts.TargetQn, durlVideo)
+		applyPlayURLDowngrade(&avail, raw.AcceptQuality, raw.SupportFormats, map[int]bool{qn: true}, opts.TargetQn, opts.PreserveVideoCeiling, durlVideo)
 		return PlayPlan{
 			Mode:      "durl",
 			Duration:  durationSec,
@@ -826,7 +842,7 @@ func formatDowngradeHint(maxAccept int, selected SelectedVideoStream, supportByQ
 	)
 }
 
-func selectDashVideoOrder(tracks []rawDashTrack, preferredCodec string, targetQn int, order []string) SelectedVideoStream {
+func selectDashVideoOrder(tracks []rawDashTrack, preferredCodec string, targetQn int, order []string, preserveCeiling *VideoQualityCeiling) SelectedVideoStream {
 	preferredCodec = strings.ToLower(strings.TrimSpace(preferredCodec))
 	if preferredCodec == "" {
 		preferredCodec = "avc"
@@ -835,6 +851,12 @@ func selectDashVideoOrder(tracks []rawDashTrack, preferredCodec string, targetQn
 	var candidates []rawDashTrack
 	for _, t := range tracks {
 		if trackPrimaryURL(t) == "" {
+			continue
+		}
+		if preserveCeiling != nil && preserveCeiling.Quality > 0 {
+			if CompareVideoQuality(t.ID, t.Width, t.Height, preserveCeiling.Quality, preserveCeiling.Width, preserveCeiling.Height) <= 0 {
+				candidates = append(candidates, t)
+			}
 			continue
 		}
 		if VideoAllowedByTargetQn(t.ID, t.Width, t.Height, targetQn) {
@@ -982,6 +1004,7 @@ func applyPlayURLDowngrade(
 	supportFormats []rawSupportFormat,
 	returnedSet map[int]bool,
 	targetQn int,
+	preserveCeiling *VideoQualityCeiling,
 	selected SelectedVideoStream,
 ) {
 	if avail == nil {
@@ -1006,27 +1029,23 @@ func applyPlayURLDowngrade(
 		}
 	}
 
-	selectedRank := videoTrackRankKey(selected.Quality, selected.Width, selected.Height)
 	maxAccept := 0
-	var maxAcceptRank videoRankKey
 	for _, q := range advertisedQns {
 		if returnedSet[q] {
 			continue
 		}
-		if !advertisedQnAllowedByCap(q, advertisedQns, targetQn) {
+		if preserveCeiling != nil && preserveCeiling.Quality > 0 {
+			if CompareVideoQualityToTarget(preserveCeiling.Quality, preserveCeiling.Width, preserveCeiling.Height, q, advertisedQns) < 0 {
+				continue
+			}
+		} else if !advertisedQnAllowedByCap(q, advertisedQns, targetQn) {
 			continue
 		}
-		qRank := videoRankKey{
-			pixelTier:    advertisedQnPixelTier(q, advertisedQns),
-			dynamicRange: DynamicRangeRank(q),
-			qualityRank:  QualityRank(q),
-		}
-		if compareVideoRankKey(qRank, selectedRank) <= 0 {
+		if CompareVideoQualityToTarget(selected.Quality, selected.Width, selected.Height, q, advertisedQns) >= 0 {
 			continue
 		}
-		if maxAccept == 0 || compareVideoRankKey(qRank, maxAcceptRank) > 0 {
+		if maxAccept == 0 || compareAdvertisedQn(q, maxAccept, advertisedQns) > 0 {
 			maxAccept = q
-			maxAcceptRank = qRank
 		}
 	}
 	if maxAccept > 0 {

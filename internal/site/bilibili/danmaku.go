@@ -162,21 +162,25 @@ func (c *Client) fetchDanmakuSegmentWBI(ctx context.Context, baseParams url.Valu
 	}
 	wq.Set("web_location", "1315873")
 
-	doOnce := func(forceRefresh bool) ([]byte, string, bool, error) {
-		mixin, err := c.ensureMixinKey(ctx, forceRefresh)
-		if err != nil {
-			return nil, "/x/v2/dm/wbi/web/seg.so", false, err
-		}
-		signed := SignWBIParams(wq, mixin, c.nowFunc().Unix())
+	// Obtain WBI key outside the request retry helper so a nav error (e.g. -352,
+	// 412, or v_voucher) stops immediately without retrying nav or double-reporting
+	// to the automatic breaker (fetchNav already reports its own error).
+	mixin, fromCache, err := c.ensureMixinKeyWithSource(ctx, false)
+	if err != nil {
+		return nil, "/x/web-interface/nav", false, err
+	}
+
+	doRequest := func(key string) ([]byte, string, bool, error) {
+		signed := SignWBIParams(wq, key, c.nowFunc().Unix())
 		fullURL := strings.TrimRight(c.endpoints.APIBase, "/") + "/x/v2/dm/wbi/web/seg.so?" + EncodeWBIQuery(signed)
 		safeEndpoint := site.SanitizeEndpoint(fullURL)
 
-		resp, raw, err := c.doAPIRequestWithOptions(ctx, http.MethodGet, fullURL, nil, "", true, reqOpts)
-		if err != nil {
+		resp, raw, reqErr := c.doAPIRequestWithOptions(ctx, http.MethodGet, fullURL, nil, "", true, reqOpts)
+		if reqErr != nil {
 			if segIdx > 1 && resp != nil && resp.StatusCode == http.StatusNotFound {
 				return nil, safeEndpoint, true, nil
 			}
-			return nil, safeEndpoint, false, err
+			return nil, safeEndpoint, false, reqErr
 		}
 		if len(raw) == 0 {
 			return nil, safeEndpoint, true, nil
@@ -194,12 +198,24 @@ func (c *Client) fetchDanmakuSegmentWBI(ctx context.Context, baseParams url.Valu
 		return raw, safeEndpoint, false, nil
 	}
 
-	raw, safeEndpoint, done, err := doOnce(false)
+	raw, safeEndpoint, done, err := doRequest(mixin)
 	if err == nil {
 		return raw, safeEndpoint, done, nil
 	}
-	if isRetryableWBI352(err) {
-		raw2, ep2, done2, err2 := doOnce(true)
+	// Only refresh nav and retry once when wbi/web/seg.so itself returned a retryable -352
+	// AND the first attempt used a previously cached WBI key (a cold-cache fetch already
+	// used a brand-new key from nav, so -352 indicates real risk control).
+	if isRetryableWBI352(err) && fromCache {
+		mixin2, rErr := c.ensureMixinKey(ctx, true)
+		if rErr != nil {
+			// fetchNav already reported risk_control / rate_limited errors.
+			if kind := KindOf(rErr); kind != ErrKindRiskControl && kind != ErrKindRateLimited {
+				c.ReportAutomaticError(ctx, err)
+				return nil, safeEndpoint, false, err
+			}
+			return nil, "/x/web-interface/nav", false, rErr
+		}
+		raw2, ep2, done2, err2 := doRequest(mixin2)
 		if err2 != nil {
 			c.ReportAutomaticError(ctx, err2)
 			return nil, ep2, false, err2

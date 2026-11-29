@@ -448,3 +448,184 @@ func TestBilibiliUpgrade4KSDRBeats1080pHDRAndRefusesDowngrade(t *testing.T) {
 		t.Fatalf("local 4K SDR file must remain intact on downgrade refusal, err=%v raw=%q", rErr, string(raw2))
 	}
 }
+
+func TestBilibiliUpgradePreservesLocalVideoAboveCapWithoutUnwantedVideoUpgrade(t *testing.T) {
+	vBytes, err := BuildSyntheticVideoM4S(60, 30)
+	if err != nil {
+		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
+	}
+	aBytes, err := BuildSyntheticAudioM4S(94)
+	if err != nil {
+		t.Fatalf("BuildSyntheticAudioM4S: %v", err)
+	}
+	flacBytes := buildSynthFragmentedAudioM4SWithCodec(t, "fLaC", 24)
+
+	var srvURL string
+	var videoHits atomic.Int32
+	var flacHits atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/x/web-interface/wbi/view", func(w http.ResponseWriter, r *http.Request) {
+		bvid := r.URL.Query().Get("bvid")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"bvid":     bvid,
+				"aid":      170904,
+				"title":    "超上限保留原画质测试",
+				"pic":      srvURL + "/media/cover.jpg",
+				"pubdate":  1700000000,
+				"duration": 2,
+				"owner":    map[string]any{"mid": 904, "name": "Creator904"},
+				"pages": []map[string]any{
+					{"cid": 90401, "page": 1, "part": "P1", "duration": 2, "dimension": map[string]any{"width": 1920, "height": 1080}},
+				},
+			},
+		})
+	})
+	mux.HandleFunc("/x/player/wbi/playurl", func(w http.ResponseWriter, r *http.Request) {
+		bvid := r.URL.Query().Get("bvid")
+		dash := map[string]any{
+			"duration": 2,
+			"video": []map[string]any{
+				{"id": 126, "baseUrl": srvURL + "/media/video.m4s", "codecid": 12, "codecs": "dvh1", "width": 3840, "height": 2160, "bandwidth": 20000000},
+				{"id": 120, "baseUrl": srvURL + "/media/video.m4s", "codecid": 7, "codecs": "avc1", "width": 3840, "height": 2160, "bandwidth": 15000000},
+				{"id": 116, "baseUrl": srvURL + "/media/video.m4s", "codecid": 7, "codecs": "avc1", "width": 1920, "height": 1080, "bandwidth": 6000000},
+				{"id": 80, "baseUrl": srvURL + "/media/video.m4s", "codecid": 7, "codecs": "avc1", "width": 1920, "height": 1080, "bandwidth": 3000000},
+				{"id": 64, "baseUrl": srvURL + "/media/video.m4s", "codecid": 7, "codecs": "avc1", "width": 1280, "height": 720, "bandwidth": 1500000},
+			},
+			"audio": []map[string]any{
+				{"id": 30280, "baseUrl": srvURL + "/media/audio.m4s", "codecs": "mp4a.40.2", "bandwidth": 192000},
+			},
+		}
+		if bvid == "BV1capAud0002" {
+			dash["flac"] = map[string]any{
+				"display": true,
+				"audio":   map[string]any{"id": 30251, "baseUrl": srvURL + "/media/flac.m4s", "codecs": "fLaC", "bandwidth": 900000},
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"quality":        126,
+				"accept_quality": []int{126, 120, 116, 80, 64},
+				"dash":           dash,
+			},
+		})
+	})
+	mux.HandleFunc("/x/v2/dm/web/seg.so", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(bilibili.EncodeDmSegMobileReply([]bilibili.DanmakuElem{{ID: 1, IDStr: "1", Progress: 100, Content: "ok"}}))
+	})
+	mux.HandleFunc("/x/player/wbi/v2", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"bvid": r.URL.Query().Get("bvid"), "cid": 90401, "subtitle": map[string]any{"subtitles": []any{}}}})
+	})
+	mux.HandleFunc("/media/video.m4s", func(w http.ResponseWriter, r *http.Request) {
+		videoHits.Add(1)
+		http.ServeContent(w, r, "video.m4s", time.Unix(0, 0), bytes.NewReader(vBytes))
+	})
+	mux.HandleFunc("/media/audio.m4s", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "audio.m4s", time.Unix(0, 0), bytes.NewReader(aBytes))
+	})
+	mux.HandleFunc("/media/flac.m4s", func(w http.ResponseWriter, r *http.Request) {
+		flacHits.Add(1)
+		http.ServeContent(w, r, "flac.m4s", time.Unix(0, 0), bytes.NewReader(flacBytes))
+	})
+	mux.HandleFunc("/media/cover.jpg", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		http.ServeContent(w, r, "cover.jpg", time.Unix(0, 0), bytes.NewReader(syntheticJPEG))
+	})
+
+	mgr, libStore, srv := setupDownloadEnv(t, mux, 1)
+	srvURL = srv.URL
+	ctx := context.Background()
+
+	seedLocal := func(bvid string, qn, w, h int) string {
+		dir := filepath.Join(libStore.CacheDir(), "bilibili", "904", "videos", bvid)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		body := []byte("SEED_" + bvid)
+		if err := os.WriteFile(filepath.Join(dir, "P01.mp4"), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(body)
+		if _, err := libStore.SaveItem(dir, library.ItemMetadata{
+			Version: 1, Site: "bilibili", Kind: "video", ID: "video:" + bvid, Status: "complete",
+			Title: "超上限保留原画质测试", Duration: 2,
+			Author: library.ItemAuthor{Mid: 904, Name: "Creator904"},
+			Media:  []library.MediaFile{{Role: "video", Path: "P01.mp4", Bytes: int64(len(body)), SHA256: hex.EncodeToString(sum[:])}},
+			Parts: []library.VideoPartRecord{{
+				CID: 90401, Page: 1, Duration: 2, File: "P01.mp4",
+				Video: library.PartVideoInfo{Quality: qn, Width: w, Height: h},
+				Audio: library.PartAudioInfo{Quality: 30280, SavedAs: "P01.mp4"},
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	// 1. Cached 1080P (80) under VideoQuality="720" with no audio upgrade:
+	//    must NOT upgrade video to 116/126 and must NOT fail with ErrRemoteDegradedRefused.
+	cfg := settings.Default(libStore.CacheDir()).Download
+	cfg.VideoQuality = "720"
+	cfg.PreferLosslessAudio = false
+	cfg.PreferDolbyAudio = false
+	mgr.UpdateSettings(cfg)
+
+	dir1 := seedLocal("BV1capKeep001", 80, 1920, 1080)
+	t1 := Task{TaskID: "cap-keep-80", Site: "bilibili", Kind: "video", TargetID: "BV1capKeep001", CID: 90401, Page: 1}
+	if err := mgr.cacheVideoPart(ctx, &t1, true, true, nil); err != nil {
+		t.Fatalf("cacheVideoPart(80 under 720 cap, no audio upgrade): %v", err)
+	}
+	if videoHits.Load() != 0 {
+		t.Fatalf("expected 0 video redownloads when keeping 80 under 720 cap, got %d", videoHits.Load())
+	}
+	raw1, rErr := os.ReadFile(filepath.Join(dir1, "P01.mp4"))
+	if rErr != nil || string(raw1) != "SEED_BV1capKeep001" {
+		t.Fatalf("local 1080P file must stay untouched, err=%v raw=%q", rErr, string(raw1))
+	}
+
+	// 2. Cached 1080P (80) under VideoQuality="720" with PreferLosslessAudio=true and remote FLAC 30251:
+	//    upgrades audio to 30251 while keeping video at exact local tier 80 (not 116/126).
+	cfg.PreferLosslessAudio = true
+	mgr.UpdateSettings(cfg)
+
+	seedLocal("BV1capAud0002", 80, 1920, 1080)
+	t2 := Task{TaskID: "cap-audio-80", Site: "bilibili", Kind: "video", TargetID: "BV1capAud0002", CID: 90401, Page: 1}
+	if err := mgr.cacheVideoPart(ctx, &t2, true, true, nil); err != nil {
+		t.Fatalf("cacheVideoPart(80 under 720 cap, FLAC audio upgrade): %v", err)
+	}
+	if flacHits.Load() != 1 {
+		t.Fatalf("expected 1 FLAC download during audio upgrade, got %d", flacHits.Load())
+	}
+	got2, ok, err := libStore.GetItem(library.CanonicalItemKey("bilibili", "video", "BV1capAud0002"))
+	if err != nil || !ok || len(got2.Parts) != 1 {
+		t.Fatalf("GetItem(BV1capAud0002): ok=%v err=%v", ok, err)
+	}
+	if got2.Parts[0].Video.Quality != 80 {
+		t.Fatalf("expected video to remain at exact tier 80 (not upgraded above 720 cap), got %+v", got2.Parts[0].Video)
+	}
+	if got2.Parts[0].Audio.Quality != 30251 {
+		t.Fatalf("expected audio upgraded to FLAC 30251, got %+v", got2.Parts[0].Audio)
+	}
+
+	// 3. Cached 4K SDR (120) under VideoQuality="1080" when remote offers 4K DoVi (126) + 4K SDR (120):
+	//    must stay at 120 (must NOT upgrade to 126).
+	videoHits.Store(0)
+	cfg.VideoQuality = "1080"
+	cfg.PreferLosslessAudio = false
+	mgr.UpdateSettings(cfg)
+
+	dir3 := seedLocal("BV1cap4k00003", 120, 3840, 2160)
+	t3 := Task{TaskID: "cap-keep-120", Site: "bilibili", Kind: "video", TargetID: "BV1cap4k00003", CID: 90401, Page: 1}
+	if err := mgr.cacheVideoPart(ctx, &t3, true, true, nil); err != nil {
+		t.Fatalf("cacheVideoPart(120 under 1080 cap): %v", err)
+	}
+	if videoHits.Load() != 0 {
+		t.Fatalf("expected 0 video redownloads when keeping 4K SDR under 1080 cap, got %d", videoHits.Load())
+	}
+	raw3, rErr := os.ReadFile(filepath.Join(dir3, "P01.mp4"))
+	if rErr != nil || string(raw3) != "SEED_BV1cap4k00003" {
+		t.Fatalf("local 4K SDR file must stay untouched, err=%v raw=%q", rErr, string(raw3))
+	}
+}

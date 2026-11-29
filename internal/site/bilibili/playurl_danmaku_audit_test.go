@@ -282,6 +282,113 @@ func TestPlayURLResolutionAwareCapsAndPixelTierRanking(t *testing.T) {
 		if !VideoAtUnprobedCapCeiling(126, 3840, 2160, TargetQnForSetting("2160")) {
 			t.Fatal("4K DoVi MUST satisfy unprobed 2160 ceiling")
 		}
+
+		// 5. CompareVideoQualityToTarget: 1080p DoVi (126) < 4K HDR (125) when returned includes 120.
+		if cmp := CompareVideoQualityToTarget(126, 1920, 1080, 125, []int{126, 125, 120, 80}); cmp >= 0 {
+			t.Fatalf("expected 1080p DoVi (126) < 4K HDR (125), got %d", cmp)
+		}
+		if cmp := CompareVideoQualityToTarget(126, 3840, 2160, 125, []int{126, 125, 120, 80}); cmp <= 0 {
+			t.Fatalf("expected 4K DoVi (126) > 4K HDR (125), got %d", cmp)
+		}
+
+		// 6. TargetQnForVideo preserves exact known qn without widening 80 -> 116.
+		if got := TargetQnForVideo(80, 1920, 1080); got != 80 {
+			t.Fatalf("TargetQnForVideo(80, 1920, 1080) = %d, want 80", got)
+		}
+		if got := TargetQnForVideo(112, 1920, 1080); got != 112 {
+			t.Fatalf("TargetQnForVideo(112, 1920, 1080) = %d, want 112", got)
+		}
+		if got := TargetQnForVideo(64, 1280, 720); got != 64 {
+			t.Fatalf("TargetQnForVideo(64, 1280, 720) = %d, want 64", got)
+		}
+		if got := TargetQnForVideo(120, 3840, 2160); got != 120 {
+			t.Fatalf("TargetQnForVideo(120, 3840, 2160) = %d, want 120", got)
+		}
+	})
+
+	t.Run("non_standard_dimensions_not_falsely_downgraded", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			w, h int
+		}{
+			{"small_4_3_640x480", 640, 480},
+			{"ultrawide_1920x600", 1920, 600},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				client, _, _ := newTestLoggedClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"code": 0,
+						"data": map[string]any{
+							"accept_quality": []int{80, 64, 32},
+							"dash": map[string]any{
+								"duration": 60,
+								"video": []map[string]any{
+									{"id": 80, "codecid": 7, "codecs": "avc1", "width": tc.w, "height": tc.h, "bandwidth": 2000000, "baseUrl": "https://upos-sz-mirrorcos.bilivideo.com/v80.m4s"},
+								},
+							},
+						},
+					})
+				}), -1)
+
+				plan, err := client.PlayURL(context.Background(), "BV17x411w7KC", 1005, PlaySelectionOptions{
+					TargetQn: TargetQnForSetting("best"),
+				})
+				if err != nil {
+					t.Fatalf("PlayURL: %v", err)
+				}
+				if plan.Video.Quality != 80 {
+					t.Fatalf("expected qn=80, got %+v", plan.Video)
+				}
+				if plan.Available.Downgraded || plan.Available.DowngradeHint != "" {
+					t.Fatalf("expected Downgraded=false and empty DowngradeHint for %dx%d qn=80, got %+v", tc.w, tc.h, plan.Available)
+				}
+			})
+		}
+	})
+
+	t.Run("preserve_video_ceiling_keeps_exact_local_tier", func(t *testing.T) {
+		client, _, _ := newTestLoggedClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"accept_quality": []int{127, 126, 120, 116, 80, 64},
+					"dash": map[string]any{
+						"duration": 60,
+						"video": []map[string]any{
+							{"id": 126, "codecid": 12, "codecs": "dvh1", "width": 3840, "height": 2160, "bandwidth": 22000000, "baseUrl": "https://upos-sz-mirrorcos.bilivideo.com/v126.m4s"},
+							{"id": 120, "codecid": 7, "codecs": "avc1", "width": 3840, "height": 2160, "bandwidth": 15000000, "baseUrl": "https://upos-sz-mirrorcos.bilivideo.com/v120.m4s"},
+							{"id": 116, "codecid": 7, "codecs": "avc1", "width": 1920, "height": 1080, "bandwidth": 6000000, "baseUrl": "https://upos-sz-mirrorcos.bilivideo.com/v116.m4s"},
+							{"id": 80, "codecid": 7, "codecs": "avc1", "width": 1920, "height": 1080, "bandwidth": 3000000, "baseUrl": "https://upos-sz-mirrorcos.bilivideo.com/v80.m4s"},
+							{"id": 64, "codecid": 7, "codecs": "avc1", "width": 1280, "height": 720, "bandwidth": 1500000, "baseUrl": "https://upos-sz-mirrorcos.bilivideo.com/v64.m4s"},
+						},
+					},
+				},
+			})
+		}), -1)
+
+		// Preserve 4K SDR (120) without upgrading to 4K DoVi (126).
+		plan120, err := client.PlayURL(context.Background(), "BV17x411w7KC", 1006, PlaySelectionOptions{
+			TargetQn:             TargetQnForVideo(120, 3840, 2160),
+			PreserveVideoCeiling: &VideoQualityCeiling{Quality: 120, Width: 3840, Height: 2160},
+		})
+		if err != nil {
+			t.Fatalf("PlayURL(preserve 120): %v", err)
+		}
+		if plan120.Video.Quality != 120 || plan120.Available.Downgraded {
+			t.Fatalf("expected qn=120 with Downgraded=false, got video=%+v avail=%+v", plan120.Video, plan120.Available)
+		}
+
+		// Preserve 1080P (80) without upgrading to 1080P60 (116).
+		plan80, err := client.PlayURL(context.Background(), "BV17x411w7KC", 1006, PlaySelectionOptions{
+			TargetQn:             TargetQnForVideo(80, 1920, 1080),
+			PreserveVideoCeiling: &VideoQualityCeiling{Quality: 80, Width: 1920, Height: 1080},
+		})
+		if err != nil {
+			t.Fatalf("PlayURL(preserve 80): %v", err)
+		}
+		if plan80.Video.Quality != 80 || plan80.Available.Downgraded {
+			t.Fatalf("expected qn=80 with Downgraded=false, got video=%+v avail=%+v", plan80.Video, plan80.Available)
+		}
 	})
 }
 
@@ -621,6 +728,144 @@ func TestDanmakuXMLOptionalPIDAndWBI352Fallback(t *testing.T) {
 		}
 		if breakerReports.Load() != 1 {
 			t.Fatalf("expected 1 automatic breaker report on v_voucher, got %d", breakerReports.Load())
+		}
+	})
+
+	t.Run("nav_minus_352_stops_immediately_without_retry_or_double_breaker", func(t *testing.T) {
+		var navCalls atomic.Int32
+		var wbiCalls atomic.Int32
+		var breakerReports atomic.Int32
+
+		mux := http.NewServeMux()
+		mux.HandleFunc("/x/v2/dm/web/seg.so", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"code":-352,"message":"风控校验失败"}`))
+		})
+		mux.HandleFunc("/x/web-interface/nav", func(w http.ResponseWriter, r *http.Request) {
+			navCalls.Add(1)
+			_, _ = w.Write([]byte(`{"code":-352,"message":"风控校验失败"}`))
+		})
+		mux.HandleFunc("/x/v2/dm/wbi/web/seg.so", func(w http.ResponseWriter, r *http.Request) {
+			wbiCalls.Add(1)
+			t.Error("must NOT call WBI seg.so when nav fails")
+		})
+
+		client, _, _ := newTestLoggedClient(t, mux, -1)
+		client.ClearCaches()
+		client.SetAutomaticRequestHandlers(nil, func(string) { breakerReports.Add(1) })
+		ctx := site.WithAutomaticRequests(context.Background(), "auto-cache")
+		if _, err := client.DanmakuXMLWithOptions(ctx, 9004, 120, DanmakuOptions{BVID: "BV17x411w7KC", AID: 170004}); !IsKind(err, ErrKindRiskControl) {
+			t.Fatalf("expected ErrKindRiskControl on nav -352, got %v", err)
+		}
+		if navCalls.Load() != 1 {
+			t.Fatalf("expected 1 nav call without retry, got %d", navCalls.Load())
+		}
+		if wbiCalls.Load() != 0 {
+			t.Fatalf("expected 0 WBI calls when nav fails, got %d", wbiCalls.Load())
+		}
+		if breakerReports.Load() != 1 {
+			t.Fatalf("expected 1 automatic breaker report (no double reporting), got %d", breakerReports.Load())
+		}
+	})
+
+	t.Run("cold_cache_wbi_minus_352_does_not_refresh_nav_twice", func(t *testing.T) {
+		var navCalls atomic.Int32
+		var wbiCalls atomic.Int32
+		var breakerReports atomic.Int32
+
+		mux := http.NewServeMux()
+		mux.HandleFunc("/x/v2/dm/web/seg.so", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"code":-352,"message":"风控校验失败"}`))
+		})
+		mux.HandleFunc("/x/web-interface/nav", func(w http.ResponseWriter, r *http.Request) {
+			navCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"isLogin": true,
+					"mid":     10001,
+					"wbi_img": map[string]any{
+						"img_url": "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png",
+						"sub_url": "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png",
+					},
+				},
+			})
+		})
+		mux.HandleFunc("/x/v2/dm/wbi/web/seg.so", func(w http.ResponseWriter, r *http.Request) {
+			wbiCalls.Add(1)
+			_, _ = w.Write([]byte(`{"code":-352,"message":"风控校验失败"}`))
+		})
+
+		client, _, _ := newTestLoggedClient(t, mux, -1)
+		client.ClearCaches()
+		client.SetAutomaticRequestHandlers(nil, func(string) { breakerReports.Add(1) })
+		ctx := site.WithAutomaticRequests(context.Background(), "auto-cache")
+		if _, err := client.DanmakuXMLWithOptions(ctx, 9005, 120, DanmakuOptions{BVID: "BV17x411w7KC"}); !IsKind(err, ErrKindRiskControl) {
+			t.Fatalf("expected ErrKindRiskControl on cold-cache wbi -352, got %v", err)
+		}
+		if navCalls.Load() != 1 || wbiCalls.Load() != 1 {
+			t.Fatalf("expected 1 nav + 1 wbi call on cold cache -352, got nav=%d wbi=%d", navCalls.Load(), wbiCalls.Load())
+		}
+		if breakerReports.Load() != 1 {
+			t.Fatalf("expected 1 automatic breaker report, got %d", breakerReports.Load())
+		}
+	})
+
+	t.Run("unsigned_http_412_never_retries_wbi", func(t *testing.T) {
+		var wbiCalls atomic.Int32
+		var breakerReports atomic.Int32
+
+		mux := http.NewServeMux()
+		mux.HandleFunc("/x/v2/dm/web/seg.so", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusPreconditionFailed)
+		})
+		mux.HandleFunc("/x/v2/dm/wbi/web/seg.so", func(w http.ResponseWriter, r *http.Request) {
+			wbiCalls.Add(1)
+			t.Error("must NOT retry WBI on HTTP 412")
+		})
+
+		client, _, _ := newTestLoggedClient(t, mux, -1)
+		client.SetAutomaticRequestHandlers(nil, func(string) { breakerReports.Add(1) })
+		ctx := site.WithAutomaticRequests(context.Background(), "auto-cache")
+		if _, err := client.DanmakuXMLWithOptions(ctx, 9006, 120, DanmakuOptions{BVID: "BV17x411w7KC"}); !IsKind(err, ErrKindRiskControl) {
+			t.Fatalf("expected ErrKindRiskControl on HTTP 412, got %v", err)
+		}
+		if wbiCalls.Load() != 0 {
+			t.Fatalf("expected 0 WBI calls on HTTP 412, got %d", wbiCalls.Load())
+		}
+		if breakerReports.Load() != 1 {
+			t.Fatalf("expected 1 automatic breaker report on HTTP 412, got %d", breakerReports.Load())
+		}
+	})
+
+	t.Run("warm_cache_wbi_352_refresh_nav_412_reports_breaker_once", func(t *testing.T) {
+		var navCalls atomic.Int32
+		var wbiCalls atomic.Int32
+		var breakerReports atomic.Int32
+
+		mux := http.NewServeMux()
+		mux.HandleFunc("/x/v2/dm/web/seg.so", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"code":-352,"message":"风控校验失败"}`))
+		})
+		mux.HandleFunc("/x/v2/dm/wbi/web/seg.so", func(w http.ResponseWriter, r *http.Request) {
+			wbiCalls.Add(1)
+			_, _ = w.Write([]byte(`{"code":-352,"message":"风控校验失败"}`))
+		})
+		mux.HandleFunc("/x/web-interface/nav", func(w http.ResponseWriter, r *http.Request) {
+			navCalls.Add(1)
+			w.WriteHeader(http.StatusPreconditionFailed)
+		})
+
+		client, _, _ := newTestLoggedClient(t, mux, -1)
+		client.SetAutomaticRequestHandlers(nil, func(string) { breakerReports.Add(1) })
+		ctx := site.WithAutomaticRequests(context.Background(), "auto-cache")
+		if _, err := client.DanmakuXMLWithOptions(ctx, 9007, 120, DanmakuOptions{BVID: "BV17x411w7KC"}); !IsKind(err, ErrKindRiskControl) {
+			t.Fatalf("expected ErrKindRiskControl when refresh nav returns 412, got %v", err)
+		}
+		if navCalls.Load() != 1 || wbiCalls.Load() != 1 {
+			t.Fatalf("expected 1 wbi + 1 refresh nav, got nav=%d wbi=%d", navCalls.Load(), wbiCalls.Load())
+		}
+		if breakerReports.Load() != 1 {
+			t.Fatalf("expected 1 automatic breaker report (no double reporting), got %d", breakerReports.Load())
 		}
 	})
 }

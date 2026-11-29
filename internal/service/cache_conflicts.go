@@ -3828,8 +3828,14 @@ func (b *Backend) probeBilibiliCachedVideo(
 		}
 		probedAny = true
 		partOpts := playOpts
-		if lp.Video.Quality > 0 && !bilibili.VideoAllowedByTargetQn(lp.Video.Quality, lp.Video.Width, lp.Video.Height, partOpts.TargetQn) {
+		localExceedsCap := lp.Video.Quality > 0 && !bilibili.VideoAllowedByTargetQn(lp.Video.Quality, lp.Video.Width, lp.Video.Height, partOpts.TargetQn)
+		if localExceedsCap {
 			partOpts.TargetQn = bilibili.TargetQnForVideo(lp.Video.Quality, lp.Video.Width, lp.Video.Height)
+			partOpts.PreserveVideoCeiling = &bilibili.VideoQualityCeiling{
+				Quality: lp.Video.Quality,
+				Width:   lp.Video.Width,
+				Height:  lp.Video.Height,
+			}
 		}
 		expectedDur := lp.Duration
 		if rp, ok := remoteByPage[lp.Page]; ok && rp.Duration > 0 {
@@ -3855,7 +3861,7 @@ func (b *Backend) probeBilibiliCachedVideo(
 			playPlan.Video.Quality, playPlan.Video.Width, playPlan.Video.Height,
 			lp.Video.Quality, lp.Video.Width, lp.Video.Height,
 		)
-		videoBetter := videoCmp > 0
+		videoBetter := !localExceedsCap && videoCmp > 0
 		audioBetter := playPlan.Audio != nil && biliAudioPriority(playPlan.Audio.Quality) > biliAudioPriority(lp.Audio.Quality)
 		videoDowngraded := videoCmp < 0
 		audioDowngraded := audioFloor > 0 && (playPlan.Audio == nil || biliAudioPriority(playPlan.Audio.Quality) < biliAudioPriority(audioFloor))

@@ -2235,7 +2235,7 @@ func ComputeDotState(meta ItemMetadata) DotState {
 		incomplete := expectedPagesIncomplete(meta)
 		belowBest := false
 		for _, part := range meta.Parts {
-			belowBest = belowBest || part.Available.BestVideo > part.Video.Quality || audioPriority(part.Available.BestAudio) > audioPriority(part.Audio.Quality)
+			belowBest = belowBest || partVideoBelowBest(meta.Site, part) || audioPriority(part.Available.BestAudio) > audioPriority(part.Audio.Quality)
 		}
 		if meta.UpgradeAvailable || len(meta.Missing) > 0 || incomplete || belowBest {
 			d.Dot = "yellow"

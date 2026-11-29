@@ -202,6 +202,22 @@ func (s *Store) CheckQualityUpgrade(ctx context.Context, client *bilibili.Client
 	return s.CheckUpgradeKeys(ctx, client, nil, true, opts)
 }
 
+func partVideoBelowBest(siteName string, part VideoPartRecord) bool {
+	if part.Available.BestVideo <= 0 {
+		return false
+	}
+	if siteName != "" && siteName != "bilibili" {
+		return part.Available.BestVideo > part.Video.Quality
+	}
+	if bilibili.QualityRank(part.Available.BestVideo) == 0 {
+		return part.Available.BestVideo > part.Video.Quality
+	}
+	return bilibili.CompareVideoQualityToTarget(
+		part.Video.Quality, part.Video.Width, part.Video.Height,
+		part.Available.BestVideo, part.Available.Returned,
+	) < 0
+}
+
 func audioPriority(id int) int {
 	switch id {
 	case 30251:

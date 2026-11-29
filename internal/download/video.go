@@ -256,8 +256,14 @@ func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade, allowSta
 		TargetQn:            targetQuality(cfg.VideoQuality),
 		ExpectedDurationSec: page.Duration,
 	}
-	if upgrade && old.Video.Quality > 0 && !bilibili.VideoAllowedByTargetQn(old.Video.Quality, old.Video.Width, old.Video.Height, opts.TargetQn) {
+	localExceedsCap := upgrade && old.Video.Quality > 0 && !bilibili.VideoAllowedByTargetQn(old.Video.Quality, old.Video.Width, old.Video.Height, opts.TargetQn)
+	if localExceedsCap {
 		opts.TargetQn = bilibili.TargetQnForVideo(old.Video.Quality, old.Video.Width, old.Video.Height)
+		opts.PreserveVideoCeiling = &bilibili.VideoQualityCeiling{
+			Quality: old.Video.Quality,
+			Width:   old.Video.Width,
+			Height:  old.Video.Height,
+		}
 	}
 	plan, err := m.client.PlayURL(ctx, detail.BVID, page.CID, opts)
 	if err != nil {
@@ -282,7 +288,8 @@ func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade, allowSta
 			}
 			return wrapRemoteDegraded(&bilibili.SiteError{Kind: bilibili.ErrKindUnavailable, Message: "站点当前无法提供不低于旧缓存的画质与音质，旧文件已保留"})
 		}
-		if videoCmp <= 0 && (plan.Audio == nil || audioRank(plan.Audio.Quality) <= audioRank(old.Audio.Quality)) {
+		videoUpgraded := !localExceedsCap && videoCmp > 0
+		if !videoUpgraded && (plan.Audio == nil || audioRank(plan.Audio.Quality) <= audioRank(old.Audio.Quality)) {
 			applyVerifiedHeaderUpdates()
 			if err := m.saveVideoCover(ctx, t, &meta, detail.Cover, cfg); err != nil {
 				return err

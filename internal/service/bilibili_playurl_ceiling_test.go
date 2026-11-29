@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -240,5 +241,179 @@ func TestBackendCheckUpgradeKeysResolutionAware2160CapAnd4KOver1080HDR(t *testin
 	}
 	if !byID["video:BV1resCap0003"].UpgradeAvailable {
 		t.Fatalf("expected 1080p HDR -> 4K SDR upgrade available, got %+v", byID["video:BV1resCap0003"])
+	}
+}
+
+func TestProbeBilibiliCachedVideoPreservesLocalVideoAboveCap(t *testing.T) {
+	var srvURL string
+	var playURLCalls atomic.Int32
+	recentPubTs := time.Now().Add(-24 * time.Hour).Unix()
+	biliSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/x/web-interface/nav":
+			_, _ = fmt.Fprint(w, `{"code":0,"data":{"isLogin":true,"mid":778900,"uname":"合成测试","wbi_img":{"img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}}`)
+		case "/x/web-interface/wbi/view":
+			bvid := r.URL.Query().Get("bvid")
+			cid := int64(701)
+			switch bvid {
+			case "BV1prbCap0002":
+				cid = 702
+			case "BV1prbCap0003":
+				cid = 703
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"bvid":     bvid,
+					"aid":      770001,
+					"title":    "超上限探测测试",
+					"pubdate":  recentPubTs,
+					"duration": 60,
+					"owner":    map[string]any{"mid": 3202, "name": "合成UP"},
+					"pages": []map[string]any{
+						{"cid": cid, "page": 1, "part": "P1", "duration": 60, "dimension": map[string]any{"width": 1920, "height": 1080}},
+					},
+				},
+			})
+		case "/x/player/wbi/playurl":
+			playURLCalls.Add(1)
+			cid, _ := strconv.ParseInt(r.URL.Query().Get("cid"), 10, 64)
+			dash := map[string]any{
+				"duration": 60,
+				"video": []map[string]any{
+					{"id": 126, "codecid": 12, "codecs": "dvh1", "width": 3840, "height": 2160, "baseUrl": srvURL + "/v126"},
+					{"id": 120, "codecid": 7, "codecs": "avc1", "width": 3840, "height": 2160, "baseUrl": srvURL + "/v120"},
+					{"id": 116, "codecid": 7, "codecs": "avc1", "width": 1920, "height": 1080, "baseUrl": srvURL + "/v116"},
+					{"id": 80, "codecid": 7, "codecs": "avc1", "width": 1920, "height": 1080, "baseUrl": srvURL + "/v80"},
+					{"id": 64, "codecid": 7, "codecs": "avc1", "width": 1280, "height": 720, "baseUrl": srvURL + "/v64"},
+				},
+				"audio": []map[string]any{{"id": 30280, "codecs": "mp4a", "baseUrl": srvURL + "/a"}},
+			}
+			if cid == 702 {
+				dash["flac"] = map[string]any{
+					"display": true,
+					"audio":   map[string]any{"id": 30251, "codecs": "fLaC", "baseUrl": srvURL + "/flac"},
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"accept_quality": []int{126, 120, 116, 80, 64},
+					"dash":           dash,
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer biliSrv.Close()
+	srvURL = biliSrv.URL
+
+	loc := testLocations(t)
+	b, err := NewBackend(Options{
+		Locations:        loc,
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+		BilibiliOpts: bilibili.ClientOptions{
+			Endpoints: bilibili.Endpoints{
+				APIBase: biliSrv.URL, PassportBase: biliSrv.URL, WWWBase: biliSrv.URL,
+				SpaceBase: biliSrv.URL, DynamicBase: biliSrv.URL, LiveAPIBase: biliSrv.URL, LiveWebBase: biliSrv.URL,
+			},
+			PacingInterval: -1,
+			AllowLocalhost: true,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	defer func() { _ = b.Close() }()
+	if _, err := b.ImportCookie(ctx, "SESSDATA=synth_prb; bili_jct=csrf_prb; DedeUserID=778900", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	seed := func(bvid string, cid int64, qn, w, h int) library.ItemMetadata {
+		dir := filepath.Join(b.lib.CacheDir(), "bilibili", "3202", "videos", bvid)
+		mf := writeVerifiedLocalFile(t, dir, "P01.mp4", []byte("V_"+bvid), "video", w, h, 60)
+		saved, sErr := b.lib.SaveItem(dir, library.ItemMetadata{
+			Version: 1, ID: "video:" + bvid, Site: "bilibili", Kind: "video", Status: "complete",
+			Title: "超上限探测测试", Duration: 60, PubTs: recentPubTs, CacheStandardVersion: library.BilibiliVideoStandardVersion,
+			Author: library.ItemAuthor{Site: "bilibili", Mid: 3202, UID: "3202", Name: "合成UP"},
+			Media:  []library.MediaFile{mf},
+			Parts: []library.VideoPartRecord{{
+				CID: cid, Page: 1, Duration: 60, File: "P01.mp4", ChaptersChecked: true,
+				Video: library.PartVideoInfo{Quality: qn, Width: w, Height: h},
+				Audio: library.PartAudioInfo{Quality: 30280},
+			}},
+		})
+		if sErr != nil {
+			t.Fatal(sErr)
+		}
+		return saved
+	}
+
+	// 1. Cached 1080P (80) under VideoQuality="720", no audio upgrade -> probes PlayURL, must NOT enqueue upgrade to 116/126.
+	curSet := b.GetSettings()
+	curSet.VideoQuality = "720"
+	curSet.Download.VideoQuality = "720"
+	curSet.Download.PreferLosslessAudio = false
+	curSet.Download.PreferDolbyAudio = false
+	curSet.Download.SaveCover = false
+	curSet.Download.SaveDanmaku = false
+	curSet.Download.SaveSubtitles = false
+	if _, err := b.UpdateSettings(curSet); err != nil {
+		t.Fatal(err)
+	}
+	saved1 := seed("BV1prbCap0001", 701, 80, 1920, 1080)
+	enq1, err := b.probeBilibiliCachedVideo(ctx, bilibili.UserVideoItem{BVID: "BV1prbCap0001", Title: "超上限探测测试", DurationSec: 60}, saved1, QueueOriginFullCache, 3202)
+	if err != nil {
+		t.Fatalf("probeBilibiliCachedVideo(80 under 720): %v", err)
+	}
+	if playURLCalls.Load() != 1 {
+		t.Fatalf("expected 1 PlayURL probe for subcase 1, got %d", playURLCalls.Load())
+	}
+	if !enq1.probedNoTask || len(enq1.taskIDs) != 0 {
+		t.Fatalf("expected no upgrade task when 1080P (80) already exceeds 720 cap and audio unchanged, got %+v", enq1)
+	}
+	after1, ok, err := b.lib.GetItem(saved1.ItemKey)
+	if err != nil || !ok || len(after1.Parts) != 1 || after1.Parts[0].Available.Downgraded {
+		t.Fatalf("expected Downgraded=false saved on item, got ok=%v err=%v item=%+v", ok, err, after1)
+	}
+
+	// 2. Cached 1080P (80) under VideoQuality="720", PreferLosslessAudio=true with FLAC 30251 -> DOES enqueue audio upgrade.
+	curSet.Download.PreferLosslessAudio = true
+	if _, err := b.UpdateSettings(curSet); err != nil {
+		t.Fatal(err)
+	}
+	saved2 := seed("BV1prbCap0002", 702, 80, 1920, 1080)
+	enq2, err := b.probeBilibiliCachedVideo(ctx, bilibili.UserVideoItem{BVID: "BV1prbCap0002", Title: "超上限探测测试", DurationSec: 60}, saved2, QueueOriginFullCache, 3202)
+	if err != nil {
+		t.Fatalf("probeBilibiliCachedVideo(80 under 720 + FLAC): %v", err)
+	}
+	if playURLCalls.Load() != 2 {
+		t.Fatalf("expected 2 PlayURL probes after subcase 2, got %d", playURLCalls.Load())
+	}
+	if len(enq2.taskIDs) != 1 {
+		t.Fatalf("expected 1 audio upgrade task when FLAC is available while keeping local 1080P (80), got %+v", enq2)
+	}
+
+	// 3. Cached 4K SDR (120) under VideoQuality="1080", no audio upgrade -> probes PlayURL, must NOT enqueue video upgrade to 4K DoVi (126).
+	curSet.VideoQuality = "1080"
+	curSet.Download.VideoQuality = "1080"
+	curSet.Download.PreferLosslessAudio = false
+	if _, err := b.UpdateSettings(curSet); err != nil {
+		t.Fatal(err)
+	}
+	saved3 := seed("BV1prbCap0003", 703, 120, 3840, 2160)
+	enq3, err := b.probeBilibiliCachedVideo(ctx, bilibili.UserVideoItem{BVID: "BV1prbCap0003", Title: "超上限探测测试", DurationSec: 60}, saved3, QueueOriginFullCache, 3202)
+	if err != nil {
+		t.Fatalf("probeBilibiliCachedVideo(120 under 1080): %v", err)
+	}
+	if playURLCalls.Load() != 3 {
+		t.Fatalf("expected 3 PlayURL probes after subcase 3, got %d", playURLCalls.Load())
+	}
+	if !enq3.probedNoTask || len(enq3.taskIDs) != 0 {
+		t.Fatalf("expected no upgrade task when 4K SDR (120) already exceeds 1080 cap, got %+v", enq3)
 	}
 }
