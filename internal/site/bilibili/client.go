@@ -2,6 +2,8 @@ package bilibili
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,6 +60,7 @@ type ClientOptions struct {
 	APITimeout       time.Duration
 	MediaIdleTimeout time.Duration
 	PacingInterval   time.Duration
+	JitterMax        time.Duration
 	AllowLocalhost   bool
 	NowFunc          func() time.Time
 	// WrapTransport, when set, wraps both the API and media transports. Only
@@ -75,6 +78,8 @@ type Client struct {
 	liveMediaClient      *http.Client
 	mediaIdleTimeout     time.Duration
 	pacingInterval       time.Duration
+	jitterMax            time.Duration
+	entropy              io.Reader
 	authExpired          func()
 	wbiFetchedAt         time.Time
 	allowLocalhost       bool
@@ -170,6 +175,10 @@ func NewClient(opts ClientOptions) *Client {
 	if pacing == 0 {
 		pacing = DefaultPacingMinWait
 	}
+	jitter := opts.JitterMax
+	if pacing < 0 || jitter < 0 {
+		jitter = 0
+	}
 	nowFn := opts.NowFunc
 	if nowFn == nil {
 		nowFn = time.Now
@@ -205,6 +214,8 @@ func NewClient(opts ClientOptions) *Client {
 		endpoints:            ep,
 		mediaIdleTimeout:     idleTimeout,
 		pacingInterval:       pacing,
+		jitterMax:            jitter,
+		entropy:              rand.Reader,
 		allowLocalhost:       opts.AllowLocalhost,
 		cdnFallbackProviders: append([]site.PublicImageCDNProvider(nil), opts.ImageCDNFallbackProviders...),
 		fallbackWrap:         opts.WrapTransport,
@@ -391,13 +402,58 @@ func (c *Client) WrapMediaReader(rc io.ReadCloser) io.ReadCloser {
 	})
 }
 
-func (c *Client) waitPacing(ctx context.Context) error {
-	if c.pacingInterval <= 0 {
-		return nil
+// SetPacing updates the global API minimum request interval and optional random jitter live.
+func (c *Client) SetPacing(minInterval, jitterMax time.Duration) {
+	if minInterval < 0 {
+		minInterval = 0
+	}
+	if jitterMax < 0 {
+		jitterMax = 0
 	}
 	c.paceMu.Lock()
+	c.pacingInterval = minInterval
+	c.jitterMax = jitterMax
+	c.paceMu.Unlock()
+}
+
+// Pacing returns the current global API minimum request interval and random jitter upper bound.
+func (c *Client) Pacing() (time.Duration, time.Duration) {
+	c.paceMu.Lock()
+	defer c.paceMu.Unlock()
+	minInt := c.pacingInterval
+	if minInt < 0 {
+		minInt = 0
+	}
+	return minInt, c.jitterMax
+}
+
+func (c *Client) randomJitterLocked(jitterMax time.Duration) time.Duration {
+	if jitterMax <= 0 {
+		return 0
+	}
+	ent := c.entropy
+	if ent == nil {
+		ent = rand.Reader
+	}
+	var b [8]byte
+	if _, err := io.ReadFull(ent, b[:]); err != nil {
+		return 0
+	}
+	v := binary.LittleEndian.Uint64(b[:])
+	maxNs := uint64(jitterMax.Nanoseconds()) + 1
+	return time.Duration(v % maxNs)
+}
+
+func (c *Client) waitPacing(ctx context.Context) error {
+	c.paceMu.Lock()
+	interval := c.pacingInterval
+	jitterMax := c.jitterMax
+	if interval <= 0 {
+		c.paceMu.Unlock()
+		return nil
+	}
 	now := time.Now()
-	next := c.lastReq.Add(c.pacingInterval)
+	next := c.lastReq.Add(interval + c.randomJitterLocked(jitterMax))
 	var wait time.Duration
 	if next.After(now) {
 		wait = next.Sub(now)

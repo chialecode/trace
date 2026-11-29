@@ -32,6 +32,9 @@ type sceneSpec struct {
 	// Frames is how many more frames the scene needs to settle, as a
 	// restored reading position does (DEC-053 ①).
 	Frames int
+	// InitialScrollY optionally scrolls the center column vertically before
+	// capturing the screenshot and running RequiredLabels assertions.
+	InitialScrollY float32
 }
 
 func buildAllScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
@@ -959,6 +962,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"定时检查状态摘要",
 				"退避状态：douyin",
 				"探测恢复退避：douyin",
+				"跳转站点请求策略",
 			},
 			RequiredTexts: []string{
 				"检查间隔",
@@ -3243,8 +3247,54 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				app.ConflictDiff.Open = false
 				app.Navigate(ui.RouteSettings)
 				app.SettingsCategory = "network"
+				app.SitePolicy.Site = "x"
+				app.SitePolicy.AdvancedOpen = false
+				app.SitePolicy.LoadedSite = ""
 			},
-			RequiredLabels: []string{"代理方式选择", "跟随系统代理说明"},
+			RequiredLabels: []string{
+				"代理方式选择",
+				"跟随系统代理说明",
+				"站点请求额度与策略区",
+				"请求策略站点：bilibili",
+				"请求策略站点：douyin",
+				"请求策略站点：weibo",
+				"请求策略站点：x",
+				"站点当前额度状态：x",
+				"请求策略预设选择：x",
+				"退避策略选择：x",
+				"站点每小时额度输入：x",
+				"展开队列节奏高级设置：x",
+			},
+			RequiredTexts: []string{
+				"站点请求额度与策略",
+				"X 当前自动请求额度：已用 12 / 150 次",
+			},
+		},
+		{
+			Name: "settings-network-advanced",
+			Setup: func() {
+				app.ConflictDiff.Open = false
+				app.Navigate(ui.RouteSettings)
+				app.SettingsCategory = "network"
+				app.SitePolicy.Site = "x"
+				app.SitePolicy.AdvancedOpen = true
+				app.SitePolicy.LoadedSite = ""
+			},
+			InitialScrollY: 640,
+			RequiredLabels: []string{
+				"站点队列最小间隔输入：x",
+				"站点队列最大间隔输入：x",
+				"站点队列0API最小间隔输入：x",
+				"站点队列长歇最小条数输入：x",
+				"站点队列退避冷却最小输入：x",
+				"恢复站点默认策略：x",
+				"保存站点策略：x",
+			},
+			RequiredTexts: []string{
+				"后台缓存队列节奏（高级）",
+				"0-API 复用间隔",
+				"退避后冷却",
+			},
 		},
 		{
 			Name: "settings-logs",
