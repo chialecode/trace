@@ -189,6 +189,8 @@ func (a *App) ResetSubPolicyFilter() {
 
 func (a *App) openSubscriptionsWithPolicyPreset(presetID string) {
 	st := a.fs()
+	a.SubSearchQuery = ""
+	st.subSearchApplied = ""
 	st.subPolicyOpen = true
 	st.subPolicyMode = subPolicyFilterPreset
 	st.subPolicyTags = nil
@@ -644,8 +646,6 @@ func (a *App) renderSubscriptionsRoute(c *ui.Context) {
 		st := a.fs()
 		sortMode := a.effectiveSubSort()
 		// Search filter bar + policy filter toggle + sort selector (docs/ui.md §3.9)
-		previewQuery := strings.ToLower(strings.TrimSpace(st.subSearchApplied))
-		_, previewMatched := a.filteredSubscriptionItems(previewQuery, sortMode)
 		ui.Row(c).
 			Label("订阅搜索与排序栏").
 			FillWidth().
@@ -683,8 +683,13 @@ func (a *App) renderSubscriptionsRoute(c *ui.Context) {
 						}
 					})
 
-				policyActive := a.subPolicyFilterActive()
-				filterBtnText := a.subPolicyToggleButtonText(len(previewMatched))
+				policyActive := len(a.Subscriptions) > 0 && a.subPolicyFilterActive()
+				filterBtnText := "策略筛选"
+				if policyActive {
+					previewQuery := strings.ToLower(strings.TrimSpace(st.subSearchApplied))
+					_, previewMatched := a.filteredSubscriptionItems(previewQuery, sortMode)
+					filterBtnText = a.subPolicyToggleButtonText(len(previewMatched))
+				}
 				filterBtn := ui.ButtonBase(c).
 					Label("订阅策略筛选开关").
 					Tooltip("按未开启/已开启缓存标签或追踪预设筛选订阅").
@@ -695,7 +700,7 @@ func (a *App) renderSubscriptionsRoute(c *ui.Context) {
 					Disabled(len(a.Subscriptions) == 0)
 				if policyActive {
 					filterBtn.Background(ColorAccentBg).Border(1, ColorAccent)
-				} else if st.subPolicyOpen {
+				} else if len(a.Subscriptions) > 0 && st.subPolicyOpen {
 					filterBtn.Background(ColorBgSecondary).Border(1, ColorBorderStrong)
 				} else {
 					filterBtn.Background(ColorBgMain).Border(1, ColorBorderStrong)

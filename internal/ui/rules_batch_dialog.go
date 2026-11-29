@@ -535,6 +535,9 @@ func (a *App) renderMultiTagBatchDialogBody(c *ui.Context) {
 		renderAutoCacheDependencyWarning(c, "批量设置自动缓存缺少定时检查提示", "", func() {
 			if OutlinePillButton(c, "开启定时检查", "批量一键开启定时检查").Clicked() {
 				a.MultiTagBatch.SelectedTags[subscription.TagScheduledCheck] = true
+				if a.MultiTagBatch.Filter == multiBatchFilterContext {
+					a.MultiTagBatch.ListState = ui.ListState{}
+				}
 				a.MultiTagBatch.Error = ""
 				selectedTagsSlice = collectSelectedTags()
 				selectedTagCount = len(selectedTagsSlice)
@@ -562,6 +565,9 @@ func (a *App) renderMultiTagBatchDialogBody(c *ui.Context) {
 			renderAutoCacheDependencyWarning(c, "批量设置自动缓存缺少定时检查提示", "移除「定时检查」后，部分已开启自动缓存的订阅将仅在手动检查更新时生效。", func() {
 				if OutlinePillButton(c, "保留定时检查", "批量保留定时检查").Clicked() {
 					a.MultiTagBatch.SelectedTags[subscription.TagScheduledCheck] = false
+					if a.MultiTagBatch.Filter == multiBatchFilterContext {
+						a.MultiTagBatch.ListState = ui.ListState{}
+					}
 					a.MultiTagBatch.Error = ""
 					selectedTagsSlice = collectSelectedTags()
 					selectedTagCount = len(selectedTagsSlice)

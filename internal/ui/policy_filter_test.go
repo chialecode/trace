@@ -108,8 +108,25 @@ func TestSubscriptionsPolicyFilterBarActionBarAndNonPollution(t *testing.T) {
 	if gridHas(subs[0]) || !gridHas(subs[1]) || !gridHas(subs[2]) || !gridHas(subs[3]) || !gridHas(subs[4]) {
 		t.Fatalf("missing auto_record filter mismatch; texts=%v", tt.Texts())
 	}
-	if !hasLabel(tt, "策略筛选结果动作条") || !tt.HasText("共 4 个订阅未开启「开播录制」") || !tt.HasText("批量开启所选策略…") {
-		t.Fatalf("expected missing-mode action bar; texts=%v", tt.Texts())
+	if !hasLabel(tt, "策略筛选结果动作条") || !tt.HasText("共 4 个订阅未开启「开播录制」") || !tt.HasText("批量开启所选策略…") || !tt.HasText("策略：缺 开播录制 · 4") {
+		t.Fatalf("expected missing-mode action bar and toggle count; texts=%v", tt.Texts())
+	}
+
+	// Regression: editing the search box while policy filter is active must update the toggle button count
+	// on the very same frame (no 1-keystroke lag vs action bar and grid).
+	if err := tt.Click("订阅搜索过滤框"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("追更")
+	if !tt.HasText("策略：缺 开播录制 · 1") || !tt.HasText("共 1 个订阅未开启「开播录制」") || !gridHas(subs[2]) || gridHas(subs[1]) {
+		t.Fatalf("toggle button count lagged behind search edit: texts=%v", tt.Texts())
+	}
+	if err := tt.Click("清除订阅搜索"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("策略：缺 开播录制 · 4") || !tt.HasText("共 4 个订阅未开启「开播录制」") {
+		t.Fatalf("toggle button count did not restore after clearing search: texts=%v", tt.Texts())
 	}
 
 	// Multi-select in 未开启 mode = missing ANY selected tag.
@@ -249,6 +266,14 @@ func TestSubscriptionsPolicyFilterBarActionBarAndNonPollution(t *testing.T) {
 	if (beforeErr == nil) != (afterErr == nil) || string(beforeUIState) != string(afterUIState) {
 		t.Fatalf("session-only policy filter mutated ui-state.json: before=%q (%v) after=%q (%v)", beforeUIState, beforeErr, afterUIState, afterErr)
 	}
+
+	// Empty-subscriptions guard: when 0 subscriptions exist, toggle button renders neutral "策略筛选" without stale active summary.
+	app.Subscriptions = nil
+	app.subsRev++
+	tt.Frame()
+	if !tt.HasText("策略筛选") || tt.HasText("策略：自定义") {
+		t.Fatalf("empty subscription list should not show active policy toggle text; texts=%v", tt.Texts())
+	}
 }
 
 func TestSettingsCacheTagsCountsShortcutsAndCustomPresetJump(t *testing.T) {
@@ -341,14 +366,17 @@ func TestSettingsCacheTagsCountsShortcutsAndCustomPresetJump(t *testing.T) {
 	app.closeRuleBatchDialog()
 	tt.Frame()
 
-	// Click 自定义 · 1 -> jumps to /subscriptions filtered by PresetCustom.
+	// Click 自定义 · 1 -> clears any stale /subscriptions search query and jumps to /subscriptions filtered by PresetCustom.
+	app.SubSearchQuery = "不存在的旧关键词"
+	app.fs().subSearchApplied = "不存在的旧关键词"
 	if err := tt.Click("查看自定义预设订阅"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if app.CurrentRoute != RouteSubscriptions || !hasLabel(tt, "订阅策略筛选栏") ||
+	if app.CurrentRoute != RouteSubscriptions || app.SubSearchQuery != "" || app.fs().subSearchApplied != "" || !hasLabel(tt, "订阅策略筛选栏") ||
 		hasLabel(tt, "选择订阅 "+seeded[0].ID) || hasLabel(tt, "选择订阅 "+seeded[2].ID) || !hasLabel(tt, "选择订阅 "+seeded[1].ID) {
-		t.Fatalf("自定义 · 1 did not jump to /subscriptions filtered by PresetCustom: route=%v texts=%v", app.CurrentRoute, tt.Texts())
+		t.Fatalf("自定义 · 1 did not clear stale search or jump to /subscriptions filtered by PresetCustom: route=%v query=%q applied=%q texts=%v",
+			app.CurrentRoute, app.SubSearchQuery, app.fs().subSearchApplied, tt.Texts())
 	}
 
 	// Return to Settings › 缓存标签 and click 完整存档 Quick Preset -> pre-fills all 7 tags incl. auto_record.

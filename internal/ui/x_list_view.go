@@ -279,7 +279,7 @@ func (a *App) unsubscribedXListMembers() []service.FollowingCreatorDTO {
 }
 
 // ImportUnsubscribedXListMembers batch-imports all currently loaded, unsubscribed
-// X List members into TRACE subscriptions using the DEC-080 default preset (完整存档).
+// X List members into TRACE subscriptions using the DEC-080/DEC-100 default preset (完整存档).
 func (a *App) ImportUnsubscribedXListMembers() {
 	if a.backend == nil {
 		return
