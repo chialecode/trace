@@ -828,16 +828,21 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func TestWeiboSecFetchAndNonChromiumHeaders(t *testing.T) {
+	var hdrMu sync.Mutex
 	var ajaxHeaders http.Header
 	var tvHeaders http.Header
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/ajax/profile/info":
+			hdrMu.Lock()
 			ajaxHeaders = r.Header.Clone()
+			hdrMu.Unlock()
 			_, _ = w.Write([]byte(`{"ok":1,"data":{"user":{"idstr":"1000000001","screen_name":"合成示例用户"}}}`))
 		case "/tv/api/component":
+			hdrMu.Lock()
 			tvHeaders = r.Header.Clone()
+			hdrMu.Unlock()
 			_, _ = w.Write([]byte(`{"code":"100000","data":{"Component_Play_Playinfo":{"urls":{"高清 720P":"https://f.video.weibocdn.com/synth.mp4"}}}}`))
 		default:
 			http.NotFound(w, r)
@@ -855,7 +860,11 @@ func TestWeiboSecFetchAndNonChromiumHeaders(t *testing.T) {
 		t.Fatalf("GetVideo failed: %v", err)
 	}
 
-	for label, hdr := range map[string]http.Header{"ajax": ajaxHeaders, "tv_component": tvHeaders} {
+	hdrMu.Lock()
+	capturedAjax := ajaxHeaders.Clone()
+	capturedTV := tvHeaders.Clone()
+	hdrMu.Unlock()
+	for label, hdr := range map[string]http.Header{"ajax": capturedAjax, "tv_component": capturedTV} {
 		if hdr.Get("Sec-Fetch-Site") != "same-origin" {
 			t.Errorf("%s Sec-Fetch-Site = %q, want same-origin", label, hdr.Get("Sec-Fetch-Site"))
 		}
@@ -871,15 +880,20 @@ func TestWeiboSecFetchAndNonChromiumHeaders(t *testing.T) {
 	}
 
 	// Non-Chromium (Firefox) UA must NOT emit Sec-Ch-Ua* headers.
+	hdrMu.Lock()
 	ajaxHeaders = nil
+	hdrMu.Unlock()
 	ffClient := newFastTestClient(t, srv.URL, store, func(o *ClientOptions) {
 		o.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:135.0) Gecko/20100101 Firefox/135.0"
 	})
 	if _, err := ffClient.GetUserProfile(context.Background(), "1000000001"); err != nil {
 		t.Fatalf("Firefox GetUserProfile failed: %v", err)
 	}
+	hdrMu.Lock()
+	ffAjax := ajaxHeaders.Clone()
+	hdrMu.Unlock()
 	for _, k := range []string{"Sec-Ch-Ua", "Sec-Ch-Ua-Mobile", "Sec-Ch-Ua-Platform"} {
-		if got := ajaxHeaders.Get(k); got != "" {
+		if got := ffAjax.Get(k); got != "" {
 			t.Fatalf("Firefox UA unexpectedly emitted %s=%q", k, got)
 		}
 	}

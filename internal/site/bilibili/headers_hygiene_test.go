@@ -35,6 +35,11 @@ func TestBilibiliDynamicHeadersOriginAndNonChromiumGuard(t *testing.T) {
 		seen[key] = r.Header.Clone()
 		mu.Unlock()
 	}
+	getSeen := func(key string) http.Header {
+		mu.Lock()
+		defer mu.Unlock()
+		return seen[key].Clone()
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/10001", func(w http.ResponseWriter, r *http.Request) {
@@ -198,27 +203,27 @@ func TestBilibiliDynamicHeadersOriginAndNonChromiumGuard(t *testing.T) {
 	}
 
 	for _, k := range []string{"space_html", "arc_search", "feed_space", "followings", "live_room_init", "playurl", "player_v2", "danmaku_seg", "b23", "correspond", "cookie_refresh", "confirm_refresh"} {
-		assertCommonChrome(k, seen[k])
+		assertCommonChrome(k, getSeen(k))
 	}
 
 	// Dynamic Referer checks.
 	for _, k := range []string{"space_html", "arc_search", "feed_space", "followings"} {
-		if got := seen[k].Get("Referer"); got != "https://space.bilibili.com/10001/" {
+		if got := getSeen(k).Get("Referer"); got != "https://space.bilibili.com/10001/" {
 			t.Errorf("%s Referer = %q, want https://space.bilibili.com/10001/", k, got)
 		}
 	}
-	if got := seen["live_room_init"].Get("Referer"); got != DefaultLiveReferer {
+	if got := getSeen("live_room_init").Get("Referer"); got != DefaultLiveReferer {
 		t.Errorf("live_room_init Referer = %q, want %q", got, DefaultLiveReferer)
 	}
 	for _, k := range []string{"playurl", "player_v2", "danmaku_seg"} {
-		if got := seen[k].Get("Referer"); got != "https://www.bilibili.com/video/BV17x411w7KC/" {
+		if got := getSeen(k).Get("Referer"); got != "https://www.bilibili.com/video/BV17x411w7KC/" {
 			t.Errorf("%s Referer = %q, want video referer", k, got)
 		}
 	}
 
 	// Accept & Sec-Fetch checks by request kind.
 	for _, k := range []string{"space_html", "correspond", "b23"} {
-		h := seen[k]
+		h := getSeen(k)
 		if !strings.Contains(h.Get("Accept"), "text/html") {
 			t.Errorf("%s Accept = %q, want HTML Accept", k, h.Get("Accept"))
 		}
@@ -226,20 +231,20 @@ func TestBilibiliDynamicHeadersOriginAndNonChromiumGuard(t *testing.T) {
 			t.Errorf("%s navigation Sec-Fetch = (%q, %q, %q)", k, h.Get("Sec-Fetch-Mode"), h.Get("Sec-Fetch-Dest"), h.Get("Sec-Fetch-User"))
 		}
 	}
-	if got := seen["b23"].Get("Referer"); got != "" {
+	if got := getSeen("b23").Get("Referer"); got != "" {
 		t.Errorf("b23 Referer = %q, want empty", got)
 	}
-	if got := seen["b23"].Get("Cookie"); got != "" {
+	if got := getSeen("b23").Get("Cookie"); got != "" {
 		t.Errorf("b23 Cookie = %q, want empty", got)
 	}
-	if got := seen["b23"].Get("Sec-Fetch-Site"); got != "none" {
+	if got := getSeen("b23").Get("Sec-Fetch-Site"); got != "none" {
 		t.Errorf("b23 Sec-Fetch-Site = %q, want none", got)
 	}
-	if got := seen["danmaku_seg"].Get("Accept"); got != "*/*" {
+	if got := getSeen("danmaku_seg").Get("Accept"); got != "*/*" {
 		t.Errorf("danmaku_seg Accept = %q, want */*", got)
 	}
 	for _, k := range []string{"arc_search", "feed_space", "followings", "live_room_init", "playurl", "player_v2"} {
-		h := seen[k]
+		h := getSeen(k)
 		if h.Get("Accept") != "application/json, text/plain, */*" {
 			t.Errorf("%s Accept = %q", k, h.Get("Accept"))
 		}
@@ -255,7 +260,7 @@ func TestBilibiliDynamicHeadersOriginAndNonChromiumGuard(t *testing.T) {
 	}
 	// POST refresh endpoints MUST include Origin: https://www.bilibili.com.
 	for _, k := range []string{"cookie_refresh", "confirm_refresh"} {
-		if got := seen[k].Get("Origin"); got != DefaultOrigin {
+		if got := getSeen(k).Get("Origin"); got != DefaultOrigin {
 			t.Errorf("POST %s Origin = %q, want %q", k, got, DefaultOrigin)
 		}
 	}
@@ -282,7 +287,7 @@ func TestBilibiliDynamicHeadersOriginAndNonChromiumGuard(t *testing.T) {
 		t.Fatalf("Firefox RoomInit: %v", err)
 	}
 	for _, k := range []string{"Sec-Ch-Ua", "Sec-Ch-Ua-Mobile", "Sec-Ch-Ua-Platform"} {
-		if got := seen["live_room_init"].Get(k); got != "" {
+		if got := getSeen("live_room_init").Get(k); got != "" {
 			t.Fatalf("Firefox UA unexpectedly emitted %s=%q", k, got)
 		}
 	}

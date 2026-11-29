@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -707,11 +708,14 @@ func TestDouyinWorkPlannerStreamSelectionAndDowngrade(t *testing.T) {
 
 func TestNewBackendPersistsDouyinWebIDAcrossRestarts(t *testing.T) {
 	ctx := context.Background()
+	var seenWebIDsMu sync.Mutex
 	var seenWebIDs []string
 	var dySrv *httptest.Server
 	dySrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if id := r.URL.Query().Get("webid"); id != "" {
+			seenWebIDsMu.Lock()
 			seenWebIDs = append(seenWebIDs, id)
+			seenWebIDsMu.Unlock()
 		}
 		switch r.URL.Path {
 		case "/aweme/v1/web/user/profile/self/":
@@ -761,10 +765,13 @@ func TestNewBackendPersistsDouyinWebIDAcrossRestarts(t *testing.T) {
 	if _, err := b2.douyin.VerifyCredential(ctx); err != nil {
 		t.Fatalf("restarted VerifyCredential: %v", err)
 	}
-	if len(seenWebIDs) < 2 {
-		t.Fatalf("expected >= 2 webid query captures, got %v", seenWebIDs)
+	seenWebIDsMu.Lock()
+	capturedWebIDs := append([]string(nil), seenWebIDs...)
+	seenWebIDsMu.Unlock()
+	if len(capturedWebIDs) < 2 {
+		t.Fatalf("expected >= 2 webid query captures, got %v", capturedWebIDs)
 	}
-	for i, got := range seenWebIDs {
+	for i, got := range capturedWebIDs {
 		if got != webID1 {
 			t.Fatalf("request %d webid = %q, want consistent %q", i, got, webID1)
 		}
