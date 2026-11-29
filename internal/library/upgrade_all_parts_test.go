@@ -127,3 +127,59 @@ func TestCheckUpgradeKeysProbesAllPartsAndRespectsTargetQn(t *testing.T) {
 		t.Fatalf("expected hint for P02 only (respecting 1080 cap on P01), got %q", upgradable[0].UpgradeHint)
 	}
 }
+
+func TestRecheckedStandardVersionSanitizeMergeAndPortableManifest(t *testing.T) {
+	// 1. Negative RecheckedStandardVersion is scrubbed to 0 while valid positive values survive.
+	neg := ItemMetadata{
+		Version:                  1,
+		Site:                     "bilibili",
+		Kind:                     "video",
+		ID:                       "video:BV1san0000001",
+		Status:                   "complete",
+		RecheckedAt:              "2026-09-10T00:00:00Z",
+		RecheckedStandardVersion: -5,
+	}
+	SanitizeItemMetadata(&neg)
+	if neg.RecheckedStandardVersion != 0 {
+		t.Fatalf("negative RecheckedStandardVersion was not zeroed: got %d", neg.RecheckedStandardVersion)
+	}
+
+	// 2. MergeItemMetadata advances RecheckedStandardVersion and paired RecheckedAt when imported is newer.
+	localMeta := ItemMetadata{
+		Version:                  1,
+		Site:                     "bilibili",
+		Kind:                     "video",
+		ID:                       "video:BV1san0000001",
+		Status:                   "complete",
+		CacheStandardVersion:     3,
+		RecheckedAt:              "2026-09-01T00:00:00Z",
+		RecheckedStandardVersion: 3,
+	}
+	importedMeta := ItemMetadata{
+		Version:                  1,
+		Site:                     "bilibili",
+		Kind:                     "video",
+		ID:                       "video:BV1san0000001",
+		Status:                   "complete",
+		CacheStandardVersion:     3,
+		RecheckedAt:              "2026-09-12T00:00:00Z",
+		RecheckedStandardVersion: BilibiliVideoStandardVersion,
+	}
+	merged, _ := MergeItemMetadata(localMeta, importedMeta, MergeKeepLocal, nil)
+	if merged.RecheckedStandardVersion != BilibiliVideoStandardVersion || merged.RecheckedAt != "2026-09-12T00:00:00Z" {
+		t.Fatalf("MergeItemMetadata did not advance RecheckedStandardVersion/RecheckedAt: %+v", merged)
+	}
+
+	// 3. PortableManifest preserves RecheckedStandardVersion cleanly across export/import round-trip.
+	raw, err := PortableManifest(merged)
+	if err != nil {
+		t.Fatalf("PortableManifest: %v", err)
+	}
+	reparsed, err := ParseItemMetadata(raw)
+	if err != nil {
+		t.Fatalf("ParseItemMetadata: %v", err)
+	}
+	if reparsed.RecheckedStandardVersion != BilibiliVideoStandardVersion || reparsed.RecheckedAt != "2026-09-12T00:00:00Z" {
+		t.Fatalf("PortableManifest round-trip lost RecheckedStandardVersion: %+v", reparsed)
+	}
+}

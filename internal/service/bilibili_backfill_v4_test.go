@@ -788,3 +788,72 @@ func TestBackendCheckUpgradeKeysRespectsVideoQualityCapAndProbesAllParts(t *test
 		t.Fatalf("expected all 3 parts (501, 502, 503) to be probed with TargetQn=116, got %+v (cids=%v)", probedQnMap, probedCIDs)
 	}
 }
+
+func TestBilibiliFullCacheGateCDoesNotSkipRecentLegacyV3AndEnforcesV4Cooldown(t *testing.T) {
+	now := time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC)
+	clock := newFakeQueueClock(now)
+	loc := testLocations(t)
+	b, err := NewBackend(Options{
+		Locations:        loc,
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+		CacheQueueClock:  clock,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+
+	recentRecheck := now.Add(-48 * time.Hour).Format(time.RFC3339)
+	pubTs := now.Add(-30 * 24 * time.Hour).Unix()
+
+	// 1. Legacy v3 video rechecked 2 days ago under an older standard (RecheckedStandardVersion=0)
+	// must NOT be hidden behind Gate C 7-day cooldown during full_cache.
+	legacyV3 := library.ItemMetadata{
+		Version:                  1,
+		ID:                       "video:BV1gateC00001",
+		RawID:                    "BV1gateC00001",
+		ItemKey:                  "bilibili:video:BV1gateC00001",
+		Site:                     "bilibili",
+		Kind:                     "video",
+		Status:                   "complete",
+		Title:                    "旧标准视频",
+		Desc:                     "简介",
+		Duration:                 60,
+		PubTs:                    pubTs,
+		CacheStandardVersion:     3,
+		RecheckedAt:              recentRecheck,
+		RecheckedStandardVersion: 0,
+		Parts: []library.VideoPartRecord{{
+			CID:             1,
+			Page:            1,
+			File:            "P01.mp4",
+			DanmakuState:    "skipped",
+			SubtitleState:   "skipped",
+			ChaptersChecked: true,
+			Video:           library.PartVideoInfo{Quality: 80},
+			Audio:           library.PartAudioInfo{Quality: 30280},
+			Available:       library.PartAvailableInfo{BestVideo: 80, BestAudio: 30280, ProbedAt: recentRecheck},
+		}},
+	}
+	vItem := bilibili.UserVideoItem{BVID: "BV1gateC00001", Title: "旧标准视频", Description: "简介", DurationSec: 60}
+	if dec := b.inspectBilibiliCachedVideo(vItem, legacyV3, QueueOriginFullCache, 3106); dec.action != inspectProbePaced {
+		t.Fatalf("Gate C must NOT skip legacy v3 video rechecked under older standard: got action=%v, want inspectProbePaced", dec.action)
+	}
+
+	// 2. Same v3 video already probed at v4 (e.g. -403/-404 under Gate C) within 7 days
+	// MUST be skipped by Gate C cooldown to prevent infinite re-probing.
+	probedAtV4 := legacyV3
+	probedAtV4.RecheckedStandardVersion = library.BilibiliVideoStandardVersion
+	if dec := b.inspectBilibiliCachedVideo(vItem, probedAtV4, QueueOriginFullCache, 3106); dec.action != inspectSkipNoOp {
+		t.Fatalf("Gate C must enforce 7-day cooldown once probed at v4: got action=%v, want inspectSkipNoOp", dec.action)
+	}
+
+	// 3. Video flagged UpgradeAvailable=true must NOT be skipped by Gate C even within 7 days at v4.
+	upgradeReady := probedAtV4
+	upgradeReady.CacheStandardVersion = library.BilibiliVideoStandardVersion
+	upgradeReady.UpgradeAvailable = true
+	if dec := b.inspectBilibiliCachedVideo(vItem, upgradeReady, QueueOriginFullCache, 3106); dec.action != inspectProbePaced {
+		t.Fatalf("Gate C must NOT skip item with UpgradeAvailable=true: got action=%v, want inspectProbePaced", dec.action)
+	}
+}

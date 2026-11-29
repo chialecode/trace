@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -624,5 +625,106 @@ func TestBilibiliAudioQuality192kDoesNotSetPermanentUpgradeAvailable(t *testing.
 	}
 	if item.UpgradeAvailable {
 		t.Fatalf("AudioQuality=192k must NOT set permanent UpgradeAvailable=true (avail=%+v)", item.Parts[0].Available)
+	}
+}
+
+func TestBilibiliDynamicStagedUpgradePropagatesStopAndCancelWithoutStampingV4(t *testing.T) {
+	smallJPG := buildSynthJPEG(t, 64, 64)
+	sum := sha256.Sum256(smallJPG)
+	origSHA := hex.EncodeToString(sum[:])
+
+	for _, tc := range []struct {
+		name         string
+		statusCode   int
+		cancelCtx    bool
+		wantErrKind  string
+		wantCanceled bool
+	}{
+		{name: "http_412_risk_control", statusCode: http.StatusPreconditionFailed, wantErrKind: bilibili.ErrKindRiskControl},
+		{name: "http_429_rate_limited", statusCode: http.StatusTooManyRequests, wantErrKind: bilibili.ErrKindRateLimited},
+		{name: "context_canceled", statusCode: http.StatusOK, cancelCtx: true, wantCanceled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var base string
+			mgr, lib, server := setupDownloadEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/bfs/dyn/stop.jpg" {
+					w.WriteHeader(tc.statusCode)
+					return
+				}
+				http.NotFound(w, r)
+			}), 1)
+			base = server.URL
+
+			dynID := "9009001"
+			itemDir := filepath.Join(lib.CacheDir(), "bilibili", "2009", "dynamics", dynID)
+			imgDir := filepath.Join(itemDir, "images")
+			if err := os.MkdirAll(imgDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(imgDir, "01.jpg"), smallJPG, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			prev, err := lib.SaveItem(itemDir, library.ItemMetadata{
+				Version:              1,
+				ID:                   "dynamic:" + dynID,
+				Site:                 "bilibili",
+				Kind:                 "dynamic",
+				Status:               "complete",
+				Title:                "stop error guard",
+				CacheStandardVersion: 3,
+				Author:               library.ItemAuthor{Site: "bilibili", Mid: 2009, UID: "2009", Name: "synth"},
+				Media: []library.MediaFile{{
+					Role:   "image",
+					Path:   "images/01.jpg",
+					Bytes:  int64(len(smallJPG)),
+					SHA256: origSHA,
+					Source: base + "/bfs/dyn/stop.jpg@320w.webp",
+				}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			dyn := bilibili.DynamicItem{
+				ID:        dynID,
+				Type:      "DYNAMIC_TYPE_DRAW",
+				TypeLabel: "图文动态",
+				Text:      "stop error guard",
+				Author:    bilibili.AuthorInfo{Mid: 2009, Name: "synth"},
+				Images:    []bilibili.DynamicMedia{{URL: base + "/bfs/dyn/stop.jpg"}},
+			}
+			ctx := context.Background()
+			if tc.cancelCtx {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+			task := Task{Kind: "dynamic", TargetID: dynID}
+			err = mgr.executeBilibiliDynamicStaged(
+				ctx, &task, dyn, prev,
+				itemDir, filepath.Join(lib.CacheDir(), "bilibili", "2009"), lib.CacheDir(),
+				false, "all", nil, nil, ConflictResolveUseRemote, false,
+			)
+			if err == nil {
+				t.Fatal("expected stop/cancel error to propagate instead of swallowing and stamping v4")
+			}
+			if tc.wantErrKind != "" && !bilibili.IsKind(err, tc.wantErrKind) {
+				t.Fatalf("got err=%v, want kind=%q", err, tc.wantErrKind)
+			}
+			if tc.wantCanceled && !errors.Is(err, context.Canceled) {
+				t.Fatalf("got err=%v, want context.Canceled", err)
+			}
+
+			got, ok, gErr := lib.GetItem("dynamic:" + dynID)
+			if gErr != nil || !ok {
+				t.Fatalf("GetItem: ok=%v err=%v", ok, gErr)
+			}
+			if got.CacheStandardVersion != 3 {
+				t.Fatalf("CacheStandardVersion=%d, must remain 3 when upgrade aborted by stop/cancel error", got.CacheStandardVersion)
+			}
+			if len(got.Media) != 1 || got.Media[0].SHA256 != origSHA {
+				t.Fatalf("existing V1 image must remain intact, got %+v", got.Media)
+			}
+		})
 	}
 }

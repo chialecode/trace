@@ -678,6 +678,9 @@ func (m *Manager) executeBilibiliDynamicStaged(
 		if !reusedStill {
 			savedStill, dlErr := m.downloadBilibiliImageStagedWithUpgrade(ctx, &stageSub, stageDir, previous, false, "image", relName, imgURL, img.Width, img.Height, isGIFSlot, upgradeTarget)
 			if dlErr != nil {
+				if isStopError(dlErr) || isStorageError(dlErr) || ctx.Err() != nil {
+					return dlErr
+				}
 				// Invariant #3 & lossless upgrade safety: reuse verified local image on
 				// mixed V2 edits when CDN expired or when an upgrade candidate fails/downgrades!
 				if hasSameSource && !forceOverwrite {
@@ -687,9 +690,6 @@ func (m *Manager) executeBilibiliDynamicStaged(
 					}
 				}
 				if !reusedStill {
-					if isStopError(dlErr) || isStorageError(dlErr) || ctx.Err() != nil {
-						return dlErr
-					}
 					if isDegradedSiteError(dlErr) && (isConflict || forceOverwrite) {
 						return wrapRemoteDegraded(dlErr)
 					}

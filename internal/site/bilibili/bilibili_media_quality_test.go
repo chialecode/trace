@@ -458,3 +458,83 @@ func TestPlayURLTargetQnCapsFutureQnDowngradeFlagAndMultiTrackDolby(t *testing.T
 		t.Fatalf("192k mode must still preserve HasFlac/HasDolby server flags, got %+v", planCap.Available)
 	}
 }
+
+func TestLiveRoomPlayInfoFollowUpPropagatesStopErrors(t *testing.T) {
+	initialPayload := map[string]any{
+		"code": 0,
+		"data": map[string]any{
+			"room_id":     889900,
+			"uid":         445566,
+			"live_status": 1,
+			"playurl_info": map[string]any{
+				"playurl": map[string]any{
+					"g_qn_desc": []map[string]any{
+						{"qn": 10000, "desc": "原画"},
+						{"qn": 20000, "desc": "4K"},
+					},
+					"stream": []map[string]any{{
+						"protocol_name": "http_stream",
+						"format": []map[string]any{{
+							"format_name": "flv",
+							"codec": []map[string]any{{
+								"codec_name": "avc",
+								"current_qn": 10000,
+								"accept_qn":  []int{20000, 10000},
+								"base_url":   "/live/room_10000.flv",
+								"url_info":   []map[string]any{{"host": "https://d1--cn-gotcha01.bilivideo.com", "extra": "?k=1"}},
+							}},
+						}},
+					}},
+				},
+			},
+		},
+	}
+
+	for _, tc := range []struct {
+		name         string
+		followStatus int
+		followBody   string
+		wantErrKind  string
+		wantFallback bool
+	}{
+		{name: "http_412_risk_control", followStatus: http.StatusPreconditionFailed, wantErrKind: ErrKindRiskControl},
+		{name: "http_429_rate_limited", followStatus: http.StatusTooManyRequests, wantErrKind: ErrKindRateLimited},
+		{name: "auth_required_minus_101", followStatus: http.StatusOK, followBody: `{"code":-101,"message":"账号未登录"}`, wantErrKind: ErrKindAuthRequired},
+		{name: "non_stop_500_falls_back_to_10000", followStatus: http.StatusInternalServerError, wantFallback: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, _, _ := newTestLoggedClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/xlive/web-room/v2/index/getRoomPlayInfo" {
+					http.NotFound(w, r)
+					return
+				}
+				if r.URL.Query().Get("qn") == "20000" {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(tc.followStatus)
+					if tc.followBody != "" {
+						_, _ = w.Write([]byte(tc.followBody))
+					}
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(initialPayload)
+			}), -1)
+			sel, err := client.LiveRoomPlayInfo(context.Background(), 889900, []string{"avc", "hevc"})
+			if tc.wantFallback {
+				if err != nil {
+					t.Fatalf("expected non-stop follow-up error to fall back cleanly, got err=%v", err)
+				}
+				if sel.Quality != 10000 {
+					t.Fatalf("expected fallback to qn=10000, got %+v", sel)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("expected stop error %q to propagate, got fallback selection %+v", tc.wantErrKind, sel)
+			}
+			if !IsKind(err, tc.wantErrKind) {
+				t.Fatalf("got err=%v (kind=%q), want kind=%q", err, KindOf(err), tc.wantErrKind)
+			}
+		})
+	}
+}

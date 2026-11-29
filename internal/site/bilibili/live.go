@@ -446,6 +446,10 @@ func (c *Client) LiveRoomPlayInfo(ctx context.Context, roomID int64, codecOrder 
 			if ctx.Err() != nil {
 				return LivePlaySelection{}, ctx.Err()
 			}
+			switch KindOf(fErr) {
+			case ErrKindRiskControl, ErrKindRateLimited, ErrKindAuthRequired, ErrKindBackoff, ErrKindQuota, ErrKindBlocked:
+				return LivePlaySelection{}, fErr
+			}
 		} else if followRaw.LiveStatus == 1 && !followRaw.Encrypted && followRaw.PlayurlInfo != nil && followRaw.PlayurlInfo.Playurl != nil {
 			for _, d := range followRaw.PlayurlInfo.Playurl.GQnDesc {
 				if strings.TrimSpace(d.Desc) != "" {

@@ -831,20 +831,25 @@ func TestBilibiliVideosThreeGateCooldownAndConflictResolution(t *testing.T) {
 			avail.BestVideo = qn
 			avail.ProbedAt = nowStart.Add(-10 * 24 * time.Hour).Format(time.RFC3339)
 		}
+		recheckedStd := 0
+		if recheckedAt != "" {
+			recheckedStd = library.BilibiliVideoStandardVersion
+		}
 		meta := library.ItemMetadata{
-			Version:              1,
-			ID:                   "video:" + bvid,
-			Site:                 "bilibili",
-			Kind:                 "video",
-			Status:               "complete",
-			Title:                title,
-			Desc:                 "简介",
-			PubTs:                nowStart.Add(-30 * 24 * time.Hour).Unix(),
-			Duration:             2,
-			CacheStandardVersion: stdVer,
-			RecheckedAt:          recheckedAt,
-			Author:               library.ItemAuthor{Site: "bilibili", Mid: 1001, UID: "1001", Name: "UP"},
-			Media:                []library.MediaFile{mf},
+			Version:                  1,
+			ID:                       "video:" + bvid,
+			Site:                     "bilibili",
+			Kind:                     "video",
+			Status:                   "complete",
+			Title:                    title,
+			Desc:                     "简介",
+			PubTs:                    nowStart.Add(-30 * 24 * time.Hour).Unix(),
+			Duration:                 2,
+			CacheStandardVersion:     stdVer,
+			RecheckedAt:              recheckedAt,
+			RecheckedStandardVersion: recheckedStd,
+			Author:                   library.ItemAuthor{Site: "bilibili", Mid: 1001, UID: "1001", Name: "UP"},
+			Media:                    []library.MediaFile{mf},
 			Parts: []library.VideoPartRecord{{
 				CID:           cid,
 				Page:          1,

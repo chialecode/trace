@@ -966,6 +966,9 @@ func sanitizeManifestConflictFields(meta *ItemMetadata) {
 	if meta.CacheStandardVersion < 0 {
 		meta.CacheStandardVersion = 0
 	}
+	if meta.RecheckedStandardVersion < 0 {
+		meta.RecheckedStandardVersion = 0
+	}
 	if meta.RemotePartCount < 0 {
 		meta.RemotePartCount = 0
 	}

@@ -2516,7 +2516,7 @@ func (b *Backend) inspectBilibiliCachedDynamicDeferred(d bilibili.DynamicItem, m
 	}
 
 	// Tier 0 lock-free metadata backfill: legacy inline links, AssetIDs, and
-	// BilibiliDynamicStandardVersion = 3.
+	// BilibiliDynamicStandardVersion.
 	_, hasLegacyInline := cleanLegacyInlineLinksInItem(meta, nil)
 	needTier0 := hasLegacyInline ||
 		(len(meta.AssetIDs) == 0 && len(remoteAssets) > 0) ||
@@ -2967,9 +2967,14 @@ func (b *Backend) inspectBilibiliCachedVideo(v bilibili.UserVideoItem, meta libr
 
 	// Gate C (7-day RecheckedAt / UpgradeCheckedAt cooldown + cache-queue pacing):
 	// Also prevents infinite re-probing of deleted, unavailable, or downgraded videos.
-	lastChecked := latestCheckedTime(meta.RecheckedAt, meta.UpgradeCheckedAt)
-	if !lastChecked.IsZero() && now.Sub(lastChecked) < bilibiliRecheckCooldown {
-		return cachedInspectDecision{action: inspectSkipNoOp}
+	// Never hide legacy < targetStd items behind a cooldown recorded under an older standard.
+	if !meta.UpgradeAvailable &&
+		(meta.CacheStandardVersion >= library.BilibiliVideoStandardVersion ||
+			meta.RecheckedStandardVersion >= library.BilibiliVideoStandardVersion) {
+		lastChecked := latestCheckedTime(meta.RecheckedAt, meta.UpgradeCheckedAt)
+		if !lastChecked.IsZero() && now.Sub(lastChecked) < bilibiliRecheckCooldown {
+			return cachedInspectDecision{action: inspectSkipNoOp}
+		}
 	}
 
 	return cachedInspectDecision{

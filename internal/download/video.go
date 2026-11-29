@@ -47,10 +47,10 @@ func videoVia(root, itemDir string, detail bilibili.VideoDetail, t *Task) *libra
 }
 
 func (m *Manager) executeVideoTask(ctx context.Context, task *Task) error {
-	return m.cacheVideoPart(ctx, task, false)
+	return m.cacheVideoPart(ctx, task, false, true)
 }
 
-func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade bool) (result error) {
+func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade, allowStandardStamp bool) (result error) {
 	unlock, err := m.lockItem(ctx, t.TargetID)
 	if err != nil {
 		return err
@@ -237,7 +237,7 @@ func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade bool) (re
 		if extraErr != nil {
 			return extraErr
 		}
-		return m.saveVideoManifest(t, &meta, chaptersOK && allPartsExtrasReady(meta, cfg))
+		return m.saveVideoManifest(t, &meta, allowStandardStamp && chaptersOK && allPartsExtrasReady(meta, cfg))
 	}
 	opts := bilibili.PlaySelectionOptions{PreferredCodec: cfg.PreferredVideoCodec, CodecOrder: cfg.CodecOrder, PreferLosslessAudio: cfg.PreferLosslessAudio, PreferDolbyAudio: cfg.PreferDolbyAudio, TargetQn: targetQuality(cfg.VideoQuality)}
 	if upgrade && bilibili.QualityRank(old.Video.Quality) > bilibili.QualityRank(opts.TargetQn) {
@@ -270,7 +270,7 @@ func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade bool) (re
 			if extraErr != nil {
 				return extraErr
 			}
-			return m.saveVideoManifest(t, &meta, chaptersOK && allPartsExtrasReady(meta, cfg))
+			return m.saveVideoManifest(t, &meta, allowStandardStamp && chaptersOK && allPartsExtrasReady(meta, cfg))
 		}
 	}
 	t.QualityHint = plan.Available.DowngradeHint
@@ -592,7 +592,7 @@ func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade bool) (re
 	if extraErr != nil {
 		return extraErr
 	}
-	return m.saveVideoManifest(t, &meta, chaptersOK && allPartsExtrasReady(meta, cfg))
+	return m.saveVideoManifest(t, &meta, allowStandardStamp && chaptersOK && allPartsExtrasReady(meta, cfg))
 }
 
 func allPartsExtrasReady(meta library.ItemMetadata, cfg settings.DownloadSettings) bool {
@@ -1080,9 +1080,9 @@ func (m *Manager) executeUpgradeTask(ctx context.Context, t *Task) error {
 		return m.executeBilibiliVideoConflictReplace(ctx, t, detail, meta, mode, selectedPages)
 	}
 
-	for _, part := range meta.Parts {
+	for i, part := range meta.Parts {
 		child := Task{Site: "bilibili", Kind: "video", TargetID: meta.RawID, CID: part.CID, Page: part.Page, Source: t.Source, ConflictResolution: mode, LinkedVideo: !meta.DirectCached, ProgressOwner: t, Attempts: t.Attempts}
-		if err := m.cacheVideoPart(ctx, &child, true); err != nil {
+		if err := m.cacheVideoPart(ctx, &child, true, i == len(meta.Parts)-1); err != nil {
 			t.Attempts = child.Attempts
 			return err
 		}
