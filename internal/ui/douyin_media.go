@@ -188,7 +188,7 @@ func formatMusicLine(title, author string, original bool) string {
 	return "♪ " + t
 }
 
-func (a *App) renderBGMBar(c *ui.Context, key, title, author string, original bool, durationSec int, localItemKey, localRelFile, onlinePlayURL, unavailableReason string) {
+func (a *App) renderBGMBar(c *ui.Context, key, musicID, title, author string, original bool, durationSec int, localItemKey, localRelFile, onlinePlayURL, unavailableReason string) {
 	musicLabel := formatMusicLine(title, author, original)
 	active := a.BGMActiveKey == key
 	loaded := active && playerLoaded(a.bgmPlayer)
@@ -249,7 +249,29 @@ func (a *App) renderBGMBar(c *ui.Context, key, title, author string, original bo
 
 				ui.Column(c).Grow(1).Gap(4).ClipX().Children(func() {
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
-						ui.Text(c, musicLabel).FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine().Grow(1).Shrink(1)
+						if musicURL, ok := douyinMusicURL(musicID); ok {
+							titleBtn := ui.ButtonBase(c).
+								Label("打开配乐链接：" + key).
+								Tooltip(musicURL).
+								Padding(0).
+								Grow(1).
+								Basis(0).
+								Justify(ui.Start).
+								AlignItems(ui.Center).
+								ClipX()
+							col := ColorTextMain
+							if titleBtn.Hovered() {
+								col = ColorAccent
+							}
+							titleBtn.Children(func() {
+								ui.Text(c, musicLabel).FontSize(13).FontWeight(600).TextColor(col).SingleLine().Shrink(1)
+							})
+							if titleBtn.Clicked() {
+								a.openExternalURL(musicURL)
+							}
+						} else {
+							ui.Text(c, musicLabel).FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine().Grow(1).Shrink(1)
+						}
 						if hasSource {
 							timeText := fmt.Sprintf("%s / %s", FormatDuration(int(posSec)), FormatDuration(int(durSec)))
 							ui.Text(c, timeText).FontSize(12).TextColor(ColorTextMuted).SingleLine().Shrink(0)

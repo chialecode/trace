@@ -856,9 +856,19 @@ func (a *App) openInParseFromLibrary(item library.ItemMetadata) {
 func (a *App) renderLibraryItemMoreMenu(c *ui.Context, item library.ItemMetadata, size float32) {
 	menuKey := "lib-detail:" + item.ItemKey
 	open := a.PostMenuKey == menuKey
+	canonicalURL, hasURL := ValidateSafeJumpURL(libraryItemParseInput(item))
 	MoreMenuButton(c, "本机详情更多", size, &open, func(m *ui.Menu) {
 		if m.Item("在解析页打开").Chosen() {
 			a.openInParseFromLibrary(item)
+		}
+		if hasURL {
+			if m.Item("在浏览器中打开").Chosen() {
+				a.openExternalURL(canonicalURL)
+			}
+			if m.Item("复制链接").Chosen() {
+				c.WriteClipboard(canonicalURL)
+				a.notifyInfo("已复制链接")
+			}
 		}
 	})
 	keyedMenuOpen(&a.PostMenuKey, menuKey, open)
@@ -1004,11 +1014,47 @@ func (a *App) renderRecordingDetail(c *ui.Context, item library.ItemMetadata) {
 			room = item.Live.RoomIDStr
 		}
 	}
+	var roomURL string
+	switch normalizeSiteIDUI(item.Site) {
+	case "douyin":
+		webRID := ""
+		if item.Live != nil {
+			webRID = firstNonEmptyStrUI(item.Live.WebRID, item.Live.RoomIDStr)
+		}
+		if webRID == "" {
+			webRID = room
+		}
+		if u, ok := douyinLiveRoomURL(webRID); ok {
+			roomURL = u
+		}
+	case "bilibili":
+		var rid int64
+		if item.Live != nil {
+			rid = item.Live.RoomID
+		}
+		if u, ok := bilibiliLiveRoomURL(rid, room); ok {
+			roomURL = u
+		}
+	}
 	meta := "直播间: " + room
 	if spec := formatLiveRecordingSpec(item.Live, ""); spec != "" {
 		meta += " · " + spec
 	}
-	ui.Text(c, meta).FontSize(13).TextColor(ColorTextMuted)
+	if roomURL != "" {
+		roomBtn := ui.ButtonBase(c).Label("打开直播间：" + room).Tooltip(roomURL).Padding(0).Justify(ui.Start).ClipX()
+		col := ColorTextMuted
+		if roomBtn.Hovered() {
+			col = ColorAccent
+		}
+		roomBtn.Children(func() {
+			ui.Text(c, meta).FontSize(13).TextColor(col).SingleLine()
+		})
+		if roomBtn.Clicked() {
+			a.openExternalURL(roomURL)
+		}
+	} else {
+		ui.Text(c, meta).FontSize(13).TextColor(ColorTextMuted)
+	}
 	segment := 0
 	for _, media := range item.Media {
 		if media.Role != "live_segment" {

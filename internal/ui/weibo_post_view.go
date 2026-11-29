@@ -518,9 +518,7 @@ func (a *App) renderWeiboRichCard(c *ui.Context, card *service.WeiboRichCardDTO,
 				targetURL := card.URL
 				ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
 					if OutlinePillButton(c, "在浏览器中打开", "微博卡片在浏览器中打开："+kind).Clicked() {
-						if err := a.backend.Desktop().OpenExternalURL(targetURL); err != nil {
-							a.showError(err)
-						}
+						a.openExternalURL(targetURL)
 					}
 				})
 			}
@@ -852,9 +850,7 @@ func (a *App) renderWeiboOnlinePostDetail(c *ui.Context, post *service.WeiboPost
 								a.notifyInfo("已复制链接")
 							}
 							if m.Item("在浏览器中打开").Chosen() {
-								if err := a.backend.Desktop().OpenExternalURL(targetURL); err != nil {
-									a.showError(err)
-								}
+								a.openExternalURL(targetURL)
 							}
 						}
 						if cachedItem != nil && itemKey != "" {
@@ -1059,10 +1055,19 @@ func (a *App) renderWeiboRetweetCard(c *ui.Context, rt *service.WeiboPostView, o
 		ClipX().
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Grow(1).ClipX().Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Grow(1).Basis(0).ClipX().Children(func() {
 					var openOrig func()
+					origAuthorLabel := ""
+					origAuthorTip := ""
 					if !offline && rtAuthorUID != "" {
+						origAuthorLabel = "打开原微博博主"
 						openOrig = func() { a.OpenWeiboUser(rtAuthorUID, rtAuthorName) }
+					} else if offline {
+						if u, ok := weiboUserURL(rtAuthorUID); ok {
+							origAuthorLabel = "在浏览器打开原微博博主"
+							origAuthorTip = u
+							openOrig = func() { a.openExternalURL(u) }
+						}
 					}
 					face := rt.Author.AvatarURL
 					if offline {
@@ -1070,8 +1075,19 @@ func (a *App) renderWeiboRetweetCard(c *ui.Context, rt *service.WeiboPostView, o
 					}
 					a.renderAccountAvatar(c, "weibo", rtAuthorName, rtAuthorUID, 0, 24, false, "", openOrig, face)
 					if openOrig != nil {
-						btn := ui.ButtonBase(c).Padding(0).Children(func() {
-							ui.Text(c, "@"+rtAuthorName).FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+						btn := ui.ButtonBase(c).Padding(0).Shrink(1).ClipX()
+						if origAuthorLabel != "" {
+							btn.Label(origAuthorLabel)
+						}
+						if origAuthorTip != "" {
+							btn.Tooltip(origAuthorTip)
+						}
+						col := ColorTextMain
+						if btn.Hovered() {
+							col = ColorAccent
+						}
+						btn.Children(func() {
+							ui.Text(c, "@"+rtAuthorName).FontSize(13).FontWeight(600).TextColor(col).SingleLine()
 						})
 						if btn.Clicked() {
 							openOrig()
@@ -1084,7 +1100,8 @@ func (a *App) renderWeiboRetweetCard(c *ui.Context, rt *service.WeiboPostView, o
 							FontSize(12).
 							TextColor(ColorTextMuted).
 							Tooltip(FormatTimestamp(rt.CreatedAt)).
-							SingleLine()
+							SingleLine().
+							Shrink(0)
 					}
 				})
 				if !offline && strings.TrimSpace(rt.Mid) != "" {
@@ -1104,6 +1121,26 @@ func (a *App) renderWeiboRetweetCard(c *ui.Context, rt *service.WeiboPostView, o
 					if openOrigBtn.Clicked() {
 						origText := firstNonEmptyStrUI(rt.Text, rt.TextRaw)
 						a.OpenWeiboPost(rt.Mid, clampRunes(origText, 40), rtAuthorName, rtAuthorUID, "", rt.CanonicalURL)
+					}
+				} else if offline {
+					if origURL, ok := weiboPostURL(rt.CanonicalURL, rt.Mid); ok {
+						openOrigBtn := ui.ButtonBase(c).
+							Label("在浏览器打开原微博："+firstNonEmptyStrUI(strings.TrimSpace(rt.Mid), "origin")).
+							Tooltip(origURL).
+							Shrink(0).
+							Padding(3, 10).
+							Radius(999).
+							Background(ColorBgMain).
+							Border(1, ColorBorder)
+						if openOrigBtn.Hovered() {
+							openOrigBtn.Background(ColorHover)
+						}
+						openOrigBtn.Children(func() {
+							ui.Text(c, "原内容").FontSize(12).FontWeight(600).TextColor(ColorInfoBlue).SingleLine()
+						})
+						if openOrigBtn.Clicked() {
+							a.openExternalURL(origURL)
+						}
 					}
 				}
 			})
@@ -1156,8 +1193,9 @@ func (a *App) renderWeiboStandaloneVideo(c *ui.Context, vv *service.WeiboVideoVi
 
 	authorUID := strings.TrimSpace(vv.AuthorUID)
 	authorName := firstNonEmptyStrUI(vv.AuthorName, "微博作者")
-	openAuthor := func() {
-		if authorUID != "" {
+	var openAuthor func()
+	if authorUID != "" {
+		openAuthor = func() {
 			a.OpenWeiboUser(authorUID, authorName)
 		}
 	}
@@ -1169,7 +1207,21 @@ func (a *App) renderWeiboStandaloneVideo(c *ui.Context, vv *service.WeiboVideoVi
 					a.renderAccountAvatar(c, "weibo", authorName, authorUID, 0, 44, false, "", openAuthor)
 					ui.Column(c).Grow(1).Gap(2).ClipX().Children(func() {
 						ui.Row(c).AlignItems(ui.Center).Gap(6).ClipX().Children(func() {
-							ui.Text(c, authorName).FontSize(15).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+							if openAuthor != nil {
+								nameBtn := ui.ButtonBase(c).Label("打开微博视频作者").Padding(0).Shrink(1).ClipX()
+								col := ColorTextMain
+								if nameBtn.Hovered() {
+									col = ColorAccent
+								}
+								nameBtn.Children(func() {
+									ui.Text(c, authorName).FontSize(15).FontWeight(600).TextColor(col).SingleLine()
+								})
+								if nameBtn.Clicked() {
+									openAuthor()
+								}
+							} else {
+								ui.Text(c, authorName).FontSize(15).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+							}
 							renderSiteSmallBadgeWithDot(c, "weibo", "微博视频详情站点标记")
 						})
 					})
@@ -1198,9 +1250,7 @@ func (a *App) renderWeiboStandaloneVideo(c *ui.Context, vv *service.WeiboVideoVi
 								a.notifyInfo("已复制链接")
 							}
 							if m.Item("在浏览器中打开").Chosen() {
-								if err := a.backend.Desktop().OpenExternalURL(targetURL); err != nil {
-									a.showError(err)
-								}
+								a.openExternalURL(targetURL)
 							}
 						}
 						if cachedItem != nil && itemKey != "" {
@@ -1264,10 +1314,31 @@ func (a *App) renderWeiboOfflineDetail(c *ui.Context, item library.ItemMetadata)
 		ui.Column(c).FillWidth().Padding(16).Gap(14).ClipX().Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).ClipX().Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(10).Grow(1).ClipX().Children(func() {
-					a.renderAccountAvatar(c, "weibo", firstNonEmptyStrUI(item.Author.Name, "微博博主"), item.Author.UID, 0, 44, false, "", nil)
+					authorDisplay := firstNonEmptyStrUI(item.Author.Name, "微博博主")
+					var openAuthor func()
+					authorTip := ""
+					if u, ok := weiboUserURL(item.Author.UID); ok {
+						authorTip = u
+						openAuthor = func() { a.openExternalURL(u) }
+					}
+					a.renderAccountAvatar(c, "weibo", authorDisplay, item.Author.UID, 0, 44, false, "", openAuthor)
 					ui.Column(c).Grow(1).Gap(2).ClipX().Children(func() {
 						ui.Row(c).AlignItems(ui.Center).Gap(6).ClipX().Children(func() {
-							ui.Text(c, firstNonEmptyStrUI(item.Author.Name, "微博博主")).FontSize(15).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+							if openAuthor != nil {
+								authorBtn := ui.ButtonBase(c).Label("在浏览器打开微博博主").Tooltip(authorTip).Padding(0).Shrink(1).ClipX()
+								col := ColorTextMain
+								if authorBtn.Hovered() {
+									col = ColorAccent
+								}
+								authorBtn.Children(func() {
+									ui.Text(c, authorDisplay).FontSize(15).FontWeight(600).TextColor(col).SingleLine()
+								})
+								if authorBtn.Clicked() {
+									openAuthor()
+								}
+							} else {
+								ui.Text(c, authorDisplay).FontSize(15).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+							}
 							renderSiteSmallBadgeWithDot(c, "weibo", "本机微博详情站点标记")
 							if isForward {
 								ui.Box(c).Label("本机转发微博标记").Padding(1, 6).Radius(4).Background(ColorBgSecondary).Children(func() {
@@ -1291,11 +1362,26 @@ func (a *App) renderWeiboOfflineDetail(c *ui.Context, item library.ItemMetadata)
 			})
 
 			if crossAccountForward {
+				viaText := "由 " + firstNonEmptyStrUI(item.Via.Name, item.Via.UID) + " 转发"
 				ui.Box(c).Label("本机转发来源标记").FillWidth().Children(func() {
-					ui.Text(c, "由 "+firstNonEmptyStrUI(item.Via.Name, item.Via.UID)+" 转发").
-						FontSize(12).
-						TextColor(ColorTextMuted).
-						SingleLine()
+					if viaURL, ok := weiboUserURL(item.Via.UID); ok {
+						viaBtn := ui.ButtonBase(c).Label("在浏览器打开转发者主页").Tooltip(viaURL).Padding(0).Justify(ui.Start).ClipX()
+						col := ColorTextMuted
+						if viaBtn.Hovered() {
+							col = ColorAccent
+						}
+						viaBtn.Children(func() {
+							ui.Text(c, viaText).FontSize(12).TextColor(col).SingleLine()
+						})
+						if viaBtn.Clicked() {
+							a.openExternalURL(viaURL)
+						}
+					} else {
+						ui.Text(c, viaText).
+							FontSize(12).
+							TextColor(ColorTextMuted).
+							SingleLine()
+					}
 				})
 			}
 			if body := firstNonEmptyStrUI(item.Text, item.Desc, item.Title); strings.TrimSpace(body) != "" {

@@ -622,7 +622,7 @@ func (a *App) renderMineHeaderActions(c *ui.Context) {
 			a.mineRefresh()
 		}
 		if m.Item("在浏览器中打开").Chosen() {
-			a.showError(a.backend.Desktop().OpenExternalURL(a.mineSiteURL(a.Mine.Site, a.Mine.Kind)))
+			a.openExternalURL(a.mineSiteURL(a.Mine.Site, a.Mine.Kind))
 		}
 	})
 	keyedMenuOpen(&a.PostMenuKey, "mine:header", open)
@@ -1055,7 +1055,7 @@ func (a *App) renderMineUserRow(c *ui.Context, it service.AccountItem) {
 				a.mineSubscribe(it)
 			}
 			if it.BrowserURL != "" && m.Item("在浏览器中打开").Chosen() {
-				a.showError(a.backend.Desktop().OpenExternalURL(it.BrowserURL))
+				a.openExternalURL(it.BrowserURL)
 			}
 		})
 		keyedMenuOpen(&a.PostMenuKey, key, open)
@@ -1190,7 +1190,7 @@ func (a *App) renderMineWeiboPostRow(c *ui.Context, it service.AccountItem) {
 									a.notifyInfo("已复制链接")
 								}
 								if m.Item("在浏览器中打开").Chosen() {
-									a.showError(a.backend.Desktop().OpenExternalURL(post.CanonicalURL))
+									a.openExternalURL(post.CanonicalURL)
 								}
 							}
 						})
@@ -1265,6 +1265,21 @@ func (a *App) renderMineWeiboPostRow(c *ui.Context, it service.AccountItem) {
 								})
 								if metaBtn.Clicked() {
 									openPost()
+								}
+								if origMid := strings.TrimSpace(orig.WeiboMid); origMid != "" {
+									origPostBtn := ui.ButtonBase(c).Label("我的打开原微博："+post.Mid).Padding(2, 6).Radius(6).Shrink(0)
+									jCol := ColorTextMuted
+									if origPostBtn.Hovered() {
+										origPostBtn.Background(ColorHover)
+										jCol = ColorAccent
+									}
+									origPostBtn.Children(func() {
+										ui.Text(c, "打开原帖").FontSize(12).FontWeight(500).TextColor(jCol).SingleLine()
+									})
+									if origPostBtn.Clicked() {
+										origURL, _ := weiboPostURL(orig.URL, origMid)
+										a.OpenWeiboPost(origMid, clampRunes(orig.Text, 40), origAuthorName, orig.AuthorUID, "", origURL)
+									}
 								}
 							})
 							if strings.TrimSpace(orig.Text) != "" {
@@ -1518,6 +1533,21 @@ func (a *App) renderMineXPostRow(c *ui.Context, it service.AccountItem) {
 								if metaBtn.Clicked() {
 									openPost()
 								}
+								if origID := strings.TrimSpace(orig.XStatusID); origID != "" {
+									origPostBtn := ui.ButtonBase(c).Label("我的打开X原帖："+post.ID).Padding(2, 6).Radius(6).Shrink(0)
+									jCol := ColorTextMuted
+									if origPostBtn.Hovered() {
+										origPostBtn.Background(ColorHover)
+										jCol = ColorAccent
+									}
+									origPostBtn.Children(func() {
+										ui.Text(c, "打开原帖").FontSize(12).FontWeight(500).TextColor(jCol).SingleLine()
+									})
+									if origPostBtn.Clicked() {
+										origURL, _ := xStatusURL(orig.URL, orig.AuthorHandle, origID)
+										a.OpenXPost(origID, clampRunes(orig.Text, 40), origAuthorName, orig.AuthorUID, "", origURL)
+									}
+								}
 							})
 							if strings.TrimSpace(orig.Text) != "" {
 								origTextBtn := ui.ButtonBase(c).
@@ -1650,7 +1680,7 @@ func (a *App) renderMineUnsupportedWorkCard(c *ui.Context, it service.AccountIte
 			ui.Box(c).Absolute().Bottom(6).Right(6).Radius(14).Background(ui.RGBA(255, 255, 255, 0.88)).Children(func() {
 				MoreMenuButton(c, "作品更多："+it.ID, 26, &open, func(m *ui.Menu) {
 					if m.Item("在浏览器中打开").Chosen() {
-						a.showError(a.backend.Desktop().OpenExternalURL(it.BrowserURL))
+						a.openExternalURL(it.BrowserURL)
 					}
 				})
 			})

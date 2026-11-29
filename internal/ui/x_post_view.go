@@ -307,9 +307,9 @@ func (a *App) renderXHLSOnlyNotice(c *ui.Context, noticeText, postURL string, of
 				DrawIcon(c, "alert-circle", 15, ColorDotYellow, 1.8)
 				ui.Text(c, msg).FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorTextMain).MaxLines(2).Grow(1)
 			})
-			if !offline && strings.TrimSpace(postURL) != "" {
+			if cleanURL, ok := ValidateSafeJumpURL(postURL); ok {
 				if OutlinePillButton(c, "在浏览器中打开", "X分段流浏览器打开").Clicked() {
-					a.openExternalURL(postURL)
+					a.openExternalURL(cleanURL)
 				}
 			}
 		})
@@ -341,9 +341,9 @@ func (a *App) renderXPollCard(c *ui.Context, poll *service.XPollSummaryDTO, fall
 					meta := fmt.Sprintf("%s · 共 %s 票", status, FormatCount(poll.TotalVotes))
 					ui.Text(c, meta).FontSize(12).TextColor(ColorTextMuted).SingleLine()
 				})
-				if !offline && strings.TrimSpace(fallbackURL) != "" {
+				if cleanURL, ok := ValidateSafeJumpURL(fallbackURL); ok {
 					if OutlinePillButton(c, "在浏览器中打开", "X投票浏览器打开").Clicked() {
-						a.openExternalURL(fallbackURL)
+						a.openExternalURL(cleanURL)
 					}
 				}
 			})
@@ -1425,9 +1425,7 @@ func (a *App) renderXPostDetail(c *ui.Context, post *service.XPostDTO) {
 
 		// Concise reply context hint above body (suppressed for internal self-reply thread continuations).
 		if !inThread || len(post.ThreadAncestors) == 0 {
-			if hint := formatReplyContextHint(xPostDTOToReplyTarget(post), threadIDs); hint != "" {
-				a.renderReplyContextHintLine(c, hint, "X回复提示", 12)
-			}
+			a.renderReplyContextHint(c, xPostDTOToReplyTarget(post), threadIDs, "X回复提示", 12, true)
 		}
 
 		// Full Body Text (note_tweet rendered completely) or Full X Article (DEC-093)
@@ -1551,9 +1549,7 @@ func (a *App) renderXPostDetail(c *ui.Context, post *service.XPostDTO) {
 				})
 
 				if showRootReplyHint {
-					if hint := formatReplyContextHint(xPostDTOToReplyTarget(&tp), threadIDs); hint != "" {
-						a.renderReplyContextHintLine(c, hint, "X回复提示", 12)
-					}
+					a.renderReplyContextHint(c, xPostDTOToReplyTarget(&tp), threadIDs, "X回复提示", 12, true)
 				}
 				if segText, segLinks := xPostTextAndLinksUI(&tp, nil, false); strings.TrimSpace(segText) != "" {
 					a.renderRichText(c, segText, segLinks, richTextOptions{
@@ -1836,7 +1832,7 @@ func (a *App) renderXOriginCardDepth(c *ui.Context, orig *service.XPostDTO, isQu
 		ClipX().
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Grow(1).ClipX().Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Grow(1).Basis(0).ClipX().Children(func() {
 					avatarSize := float32(22)
 					if depth > 0 {
 						avatarSize = 18
@@ -1871,16 +1867,20 @@ func (a *App) renderXOriginCardDepth(c *ui.Context, orig *service.XPostDTO, isQu
 						ui.Text(c, "· "+FormatRelativeTime(orig.CreatedAt)).FontSize(12).TextColor(ColorTextMuted).SingleLine().Shrink(0)
 					}
 				})
-				if depth == 0 && !offline && orig.ID != "" {
+				if !offline && orig.ID != "" {
 					if OutlinePillButton(c, "打开原帖", "打开X原帖："+orig.ID).Clicked() {
 						a.OpenXPost(orig.ID, clampRunes(orig.Text, 40), origName, origUID, "", origURL)
+					}
+				} else if offline {
+					if u, ok := xStatusURL(orig.CanonicalURL, origHandle, orig.ID); ok {
+						if OutlinePillButton(c, "原内容", "浏览器打开X原帖："+firstNonEmptyStrUI(orig.ID, "origin")).Clicked() {
+							a.openExternalURL(u)
+						}
 					}
 				}
 			})
 
-			if replyHint := formatReplyContextHint(xPostDTOToReplyTarget(orig), nil); replyHint != "" {
-				a.renderReplyContextHintLine(c, replyHint, "", 11)
-			}
+			a.renderReplyContextHint(c, xPostDTOToReplyTarget(orig), nil, "", 11, !offline)
 			if origText, origLinks := xPostTextAndLinksUI(orig, outerCachedItem, depth == 0); strings.TrimSpace(origText) != "" {
 				if depth > 0 {
 					a.renderRichText(c, origText, origLinks, richTextOptions{
@@ -1975,11 +1975,14 @@ func (a *App) renderXOfflineDetail(c *ui.Context, item library.ItemMetadata) {
 
 	threadParts, focalIdx, isThread := resolveCachedXThreadParts(itemCopy, nil, libraryRichCardToXDTO(item.Card), "", "")
 
+	offlinePostURL, hasOfflinePostURL := xStatusURL(item.URL, authorHandle, firstNonEmptyStrUI(item.RawID, item.ID))
+
 	renderOfflineMissingAndExtras := func() {
 		// Offline Missing / HLS-only Notice
 		if len(item.Missing) > 0 {
 			for idx, miss := range item.Missing {
 				reason := firstNonEmptyStrUI(miss.Reason, miss.Item, "部分媒体未能缓存到本地")
+				isHLSOnly := strings.Contains(reason, "分段流") || strings.Contains(strings.ToLower(miss.Item), "hls")
 				ui.Row(c).
 					Label(fmt.Sprintf("X离线缺失提示：%d", idx+1)).
 					FillWidth().
@@ -1988,11 +1991,19 @@ func (a *App) renderXOfflineDetail(c *ui.Context, item library.ItemMetadata) {
 					Background(ColorWarnBg).
 					Border(1, ColorDotYellow).
 					AlignItems(ui.Center).
+					Justify(ui.SpaceBetween).
 					Gap(8).
 					ClipX().
 					Children(func() {
-						DrawIcon(c, "alert-circle", 15, ColorDotYellow, 1.8)
-						ui.Text(c, reason).FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorTextMain).MaxLines(2)
+						ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Basis(0).ClipX().Children(func() {
+							DrawIcon(c, "alert-circle", 15, ColorDotYellow, 1.8)
+							ui.Text(c, reason).FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorTextMain).MaxLines(2).Grow(1)
+						})
+						if isHLSOnly && hasOfflinePostURL {
+							if OutlinePillButton(c, "在浏览器中打开", "X分段流浏览器打开").Clicked() {
+								a.openExternalURL(offlinePostURL)
+							}
+						}
 					})
 			}
 		}
@@ -2017,7 +2028,6 @@ func (a *App) renderXOfflineDetail(c *ui.Context, item library.ItemMetadata) {
 			threadIDs = append(threadIDs, id)
 		}
 	}
-	offlineRootReplyHint := formatReplyContextHint(item.InReplyTo, threadIDs)
 	offlineTypeLabel := item.NormalizeDisplayTypeLabel()
 	formatOfflineMetaLine := func(pubTs int64) string {
 		var parts []string
@@ -2101,8 +2111,8 @@ func (a *App) renderXOfflineDetail(c *ui.Context, item library.ItemMetadata) {
 									})
 								}
 
-								if isFirst && offlineRootReplyHint != "" {
-									a.renderReplyContextHintLine(c, offlineRootReplyHint, "X离线回复提示", 12)
+								if isFirst {
+									a.renderReplyContextHint(c, item.InReplyTo, threadIDs, "X离线回复提示", 12, false)
 								}
 								if strings.TrimSpace(tp.Text) != "" {
 									bodyLabel := ""
@@ -2172,9 +2182,7 @@ func (a *App) renderXOfflineDetail(c *ui.Context, item library.ItemMetadata) {
 			})
 
 			// 2. Concise reply context hint & Full Body Text (or rich X Article, DEC-093)
-			if hint := formatReplyContextHint(item.InReplyTo, nil); hint != "" {
-				a.renderReplyContextHintLine(c, hint, "X离线回复提示", 12)
-			}
+			a.renderReplyContextHint(c, item.InReplyTo, nil, "X离线回复提示", 12, false)
 			if item.Article != nil {
 				a.renderXOfflineArticle(c, itemCopy)
 				if len(outerPages) > 0 {
@@ -2279,29 +2287,63 @@ func (a *App) renderXOfflineOriginBoxDepth(
 		Gap(8).
 		ClipX().
 		Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(6).ClipX().Children(func() {
-				a.renderAccountAvatar(c, "x", origName, orig.Author.UID, 0, avatarSize, false, "", nil)
-				ui.Text(c, origName).FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
+				var openOfflineHandle func()
+				tip := ""
 				if origHandle != "" {
-					var openOfflineHandle func()
-					tip := ""
 					if profURL, ok := xProfileURLFromHandle(origHandle); ok {
 						tip = profURL
 						openOfflineHandle = func() { a.openExternalURL(profURL) }
 					}
-					origHandleLabel := "X离线原帖用户名：" + firstNonEmptyStrUI(orig.ID, origHandle)
-					if depth > 0 {
-						origHandleLabel = "X离线内层原帖用户名：" + firstNonEmptyStrUI(orig.ID, origHandle)
-					}
-					a.renderXHeaderHandleButton(c, origHandle, 12, origHandleLabel, tip, openOfflineHandle)
 				}
-				if orig.PubTs > 0 {
-					ui.Text(c, "· "+FormatTimestamp(orig.PubTs)).FontSize(12).TextColor(ColorTextMuted).SingleLine()
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Grow(1).Basis(0).ClipX().Children(func() {
+					a.renderAccountAvatar(c, "x", origName, orig.Author.UID, 0, avatarSize, false, "", openOfflineHandle)
+					if openOfflineHandle != nil {
+						nameBtn := ui.ButtonBase(c).Padding(0).Tooltip(tip).Shrink(1).ClipX()
+						col := ColorTextMain
+						if nameBtn.Hovered() {
+							col = ColorAccent
+						}
+						nameBtn.Children(func() {
+							ui.Text(c, origName).FontSize(13).FontWeight(600).TextColor(col).SingleLine()
+						})
+						if nameBtn.Clicked() {
+							openOfflineHandle()
+						}
+					} else {
+						ui.Text(c, origName).FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+					}
+					if origHandle != "" {
+						origHandleLabel := "X离线原帖用户名：" + firstNonEmptyStrUI(orig.ID, origHandle)
+						if depth > 0 {
+							origHandleLabel = "X离线内层原帖用户名：" + firstNonEmptyStrUI(orig.ID, origHandle)
+						}
+						a.renderXHeaderHandleButton(c, origHandle, 12, origHandleLabel, tip, openOfflineHandle)
+					}
+					if orig.PubTs > 0 {
+						ui.Text(c, "· "+FormatTimestamp(orig.PubTs)).FontSize(12).TextColor(ColorTextMuted).SingleLine().Shrink(0)
+					}
+				})
+				if origPostURL, ok := xStatusURL(orig.CanonicalURL, origHandle, orig.ID); ok {
+					jumpLabel := "浏览器打开X离线原帖：" + firstNonEmptyStrUI(orig.ID, "origin")
+					if depth > 0 {
+						jumpLabel = "浏览器打开X离线内层原帖：" + firstNonEmptyStrUI(orig.ID, "origin")
+					}
+					jumpBtn := ui.ButtonBase(c).Label(jumpLabel).Tooltip(origPostURL).Padding(2, 6).Radius(6).Shrink(0)
+					jCol := ColorTextMuted
+					if jumpBtn.Hovered() {
+						jumpBtn.Background(ColorHover)
+						jCol = ColorAccent
+					}
+					jumpBtn.Children(func() {
+						ui.Text(c, "原内容").FontSize(12).FontWeight(500).TextColor(jCol).SingleLine()
+					})
+					if jumpBtn.Clicked() {
+						a.openExternalURL(origPostURL)
+					}
 				}
 			})
-			if replyHint := formatReplyContextHint(orig.InReplyTo, nil); replyHint != "" {
-				a.renderReplyContextHintLine(c, replyHint, "", 11)
-			}
+			a.renderReplyContextHint(c, orig.InReplyTo, nil, "", 11, false)
 			if strings.TrimSpace(orig.Text) != "" {
 				if depth > 0 {
 					a.renderRichText(c, orig.Text, service.MapItemLinksToDTO(orig.Links), richTextOptions{

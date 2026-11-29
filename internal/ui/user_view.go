@@ -253,9 +253,7 @@ func (a *App) renderUserHeader(c *ui.Context, u *bilibili.UserSpace) {
 					MoreMenuButton(c, "空间更多", 32, nil, func(m *ui.Menu) {
 						a.cacheOlderMenu(m, "bilibili")
 						if m.Item("在浏览器中打开空间").Chosen() {
-							if err := a.backend.Desktop().OpenExternalURL(targetURL); err != nil {
-								a.showError(err)
-							}
+							a.openExternalURL(targetURL)
 						}
 						if liveRoom != nil {
 							roomID := liveRoom.RoomID
@@ -288,15 +286,40 @@ func (a *App) renderUserHeader(c *ui.Context, u *bilibili.UserSpace) {
 					Gap(8).
 					ClipX().
 					Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).ClipX().Children(func() {
+						liveURL, hasLiveURL := bilibiliLiveRoomURL(room.RoomID, "")
+						renderBannerInfo := func(titleCol ui.Color) {
 							ui.Box(c).Shrink(0).Padding(2, 8).Radius(999).Background(ColorLive).Children(func() {
 								ui.Text(c, "直播中").FontSize(11).FontWeight(600).TextColor(ColorWhite).SingleLine()
 							})
-							ui.Text(c, room.Title).FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine().Tooltip(fmt.Sprintf("房间号 %d", room.RoomID))
+							ui.Text(c, room.Title).FontSize(13).FontWeight(600).TextColor(titleCol).SingleLine().Shrink(1).Tooltip(fmt.Sprintf("房间号 %d", room.RoomID))
 							if qualSpec != "" {
 								ui.Text(c, "· "+qualSpec).Shrink(0).FontSize(12).FontWeight(600).TextColor(ColorLive).SingleLine()
 							}
-						})
+						}
+						if hasLiveURL {
+							bannerBtn := ui.ButtonBase(c).
+								Label("空间直播横幅跳转").
+								Tooltip(fmt.Sprintf("房间号 %d · %s", room.RoomID, liveURL)).
+								Grow(1).
+								Basis(0).
+								Padding(0).
+								Gap(8).
+								AlignItems(ui.Center).
+								Justify(ui.Start).
+								ClipX()
+							titleCol := ColorTextMain
+							if bannerBtn.Hovered() {
+								titleCol = ColorAccent
+							}
+							bannerBtn.Children(func() { renderBannerInfo(titleCol) })
+							if bannerBtn.Clicked() {
+								a.openExternalURL(liveURL)
+							}
+						} else {
+							ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Basis(0).ClipX().Children(func() {
+								renderBannerInfo(ColorTextMain)
+							})
+						}
 						if room.Recording {
 							if DangerOutlinePillButton(c, "停止录制", "空间停止录制").Clicked() {
 								a.stopLiveRecording(room.RoomID)

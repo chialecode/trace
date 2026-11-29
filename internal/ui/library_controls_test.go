@@ -52,8 +52,8 @@ func TestCachedVideoDetailRequestsFreshMetadataAndKeepsKnownMissingPages(t *test
 			t.Fatalf("offline library detail must hide network action %q", netOnly)
 		}
 	}
-	if got := menuItems(t, tt, "本机详情更多"); strings.Join(got, ",") != "在解析页打开" {
-		t.Fatalf("expected only 在解析页打开 in offline detail menu, got %v", got)
+	if got := menuItems(t, tt, "本机详情更多"); strings.Join(got, ",") != "在解析页打开,在浏览器中打开,复制链接" {
+		t.Fatalf("expected offline detail menu items [在解析页打开 在浏览器中打开 复制链接], got %v", got)
 	}
 	// Counts are not kept (DEC-040): a cached video shows none, never zeros.
 	if tt.HasText("播放 0") || tt.HasText("评论 0") {
@@ -169,7 +169,7 @@ func TestLiveLibraryDetailOnlyOffersRecordingActions(t *testing.T) {
 	if _, found := tt.Find("· 原画 · AVC"); found {
 		t.Fatal("recording quality starts with a stray separator")
 	}
-	if got := menuItems(t, tt, "本机详情更多"); strings.Join(got, ",") != "在解析页打开" {
+	if got := menuItems(t, tt, "本机详情更多"); strings.Join(got, ",") != "在解析页打开,在浏览器中打开,复制链接" {
 		t.Fatalf("offline recording detail ⋯ items = %v", got)
 	}
 	// Online recording card still uses room URL for browser open.
