@@ -153,6 +153,12 @@ func (m *Manager) findExistingValidImageSlot(
 					cp := mf
 					cp.Bytes = sz
 					cp.SHA256 = sha
+					if (t != nil && t.Site == string(site.Weibo)) || previous.Site == string(site.Weibo) {
+						if dw, dh, dOK := DecodeImageDimensions(full); dOK {
+							cp.Width = dw
+							cp.Height = dh
+						}
+					}
 					if cp.Width == 0 && width > 0 {
 						cp.Width = width
 					}
@@ -215,14 +221,20 @@ func (m *Manager) findExistingValidImageSlot(
 			if role == "cover" || strings.HasPrefix(strings.ToLower(hintURL), "https://") {
 				src = sanitizeStoredURL(hintURL)
 			}
+			outW, outH := width, height
+			if (t != nil && t.Site == string(site.Weibo)) || previous.Site == string(site.Weibo) {
+				if dw, dh, dOK := DecodeImageDimensions(full); dOK {
+					outW, outH = dw, dh
+				}
+			}
 			return &library.MediaFile{
 				Role:   role,
 				Path:   rel,
 				Bytes:  sz,
 				SHA256: sha,
 				Source: src,
-				Width:  width,
-				Height: height,
+				Width:  outW,
+				Height: outH,
 			}, true
 		}
 	}
@@ -272,7 +284,7 @@ func preserveValidPreviousImages(
 			cp := old
 			cp.Bytes = sz
 			cp.SHA256 = sha
-			if previous.Site == string(site.Douyin) || previous.Site == string(site.X) {
+			if previous.Site == string(site.Douyin) || previous.Site == string(site.Weibo) || previous.Site == string(site.X) {
 				if dw, dh, dOK := DecodeImageDimensions(full); dOK {
 					cp.Width = dw
 					cp.Height = dh

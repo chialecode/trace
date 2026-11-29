@@ -195,3 +195,94 @@ func TestManifestConflictFieldsSanitizeMergeAndPortable(t *testing.T) {
 		t.Fatalf("PortableManifest round-trip lost fields: %+v", reparsed)
 	}
 }
+
+func TestWeiboV6VideoDynamicRangeAndCheckedCeilingSanitizeMergeRoundTrip(t *testing.T) {
+	meta := ItemMetadata{
+		Version:              1,
+		ID:                   "dynamic:5099800000000001",
+		Site:                 "weibo",
+		Kind:                 "dynamic",
+		Status:               "complete",
+		CacheStandardVersion: WeiboCacheStandardVersion,
+		DouyinVideo: &DouyinVideoInfo{
+			MediaID:             "1034:5099800000000001",
+			File:                "video.mp4",
+			Width:               1920,
+			Height:              1080,
+			FPS:                 30,
+			Bitrate:             2400000,
+			DynamicRange:        "hdr10",
+			CheckedWidth:        2560,
+			CheckedHeight:       1440,
+			CheckedTier:         1440,
+			CheckedFPS:          60,
+			CheckedBitrate:      8000000,
+			CheckedDynamicRange: "dolby_vision",
+		},
+		NotePages: []NotePageRecord{
+			{
+				Index:         1,
+				Kind:          "image",
+				Image:         "images/01.jpg",
+				Width:         720,
+				Height:        1280,
+				CheckedWidth:  2048,
+				CheckedHeight: 3640,
+			},
+		},
+	}
+	// Poisoned values (negative numbers, URLs in DynamicRange) must be scrubbed.
+	poisoned := meta
+	dvBad := *meta.DouyinVideo
+	dvBad.DynamicRange = "https://evil.example/?ssig=leak"
+	dvBad.CheckedWidth = -5
+	dvBad.CheckedBitrate = -100
+	dvBad.CheckedDynamicRange = "unknown-secret"
+	poisoned.DouyinVideo = &dvBad
+	poisoned.NotePages = []NotePageRecord{{Index: 1, Kind: "image", Image: "images/01.jpg", CheckedWidth: -1, CheckedHeight: -2}}
+	SanitizeItemMetadata(&poisoned)
+	if poisoned.DouyinVideo.DynamicRange != "" || poisoned.DouyinVideo.CheckedDynamicRange != "" ||
+		poisoned.DouyinVideo.CheckedWidth != 0 || poisoned.DouyinVideo.CheckedBitrate != 0 ||
+		poisoned.NotePages[0].CheckedWidth != 0 || poisoned.NotePages[0].CheckedHeight != 0 {
+		t.Fatalf("poisoned v6 fields were not sanitized: dv=%+v np=%+v", poisoned.DouyinVideo, poisoned.NotePages[0])
+	}
+
+	SanitizeItemMetadata(&meta)
+	if meta.DouyinVideo.DynamicRange != "HDR10" || meta.DouyinVideo.CheckedDynamicRange != "DOLBY_VISION" {
+		t.Fatalf("expected canonical dynamicRange values, got %+v", meta.DouyinVideo)
+	}
+
+	bare := ItemMetadata{
+		Version:     1,
+		ID:          meta.ID,
+		Site:        "weibo",
+		Kind:        "dynamic",
+		Status:      "complete",
+		DouyinVideo: &DouyinVideoInfo{File: "video.mp4", Width: 1920, Height: 1080},
+		NotePages:   []NotePageRecord{{Index: 1, Kind: "image", Image: "images/01.jpg", Width: 720, Height: 1280}},
+	}
+	merged, _ := MergeItemMetadata(bare, meta, MergeKeepLocal, nil)
+	if merged.DouyinVideo.DynamicRange != "HDR10" ||
+		merged.DouyinVideo.CheckedWidth != 2560 || merged.DouyinVideo.CheckedHeight != 1440 ||
+		merged.DouyinVideo.CheckedTier != 1440 || merged.DouyinVideo.CheckedFPS != 60 ||
+		merged.DouyinVideo.CheckedBitrate != 8000000 || merged.DouyinVideo.CheckedDynamicRange != "DOLBY_VISION" ||
+		merged.NotePages[0].CheckedWidth != 2048 || merged.NotePages[0].CheckedHeight != 3640 {
+		t.Fatalf("MergeItemMetadata dropped v6 fields: dv=%+v np=%+v", merged.DouyinVideo, merged.NotePages[0])
+	}
+
+	raw, err := PortableManifest(merged)
+	if err != nil {
+		t.Fatalf("PortableManifest: %v", err)
+	}
+	reparsed, err := ParseItemMetadata(raw)
+	if err != nil {
+		t.Fatalf("ParseItemMetadata: %v", err)
+	}
+	if reparsed.DouyinVideo.DynamicRange != "HDR10" ||
+		reparsed.DouyinVideo.CheckedWidth != 2560 || reparsed.DouyinVideo.CheckedHeight != 1440 ||
+		reparsed.DouyinVideo.CheckedTier != 1440 || reparsed.DouyinVideo.CheckedFPS != 60 ||
+		reparsed.DouyinVideo.CheckedBitrate != 8000000 || reparsed.DouyinVideo.CheckedDynamicRange != "DOLBY_VISION" ||
+		reparsed.NotePages[0].CheckedWidth != 2048 || reparsed.NotePages[0].CheckedHeight != 3640 {
+		t.Fatalf("PortableManifest round-trip lost v6 fields: dv=%+v np=%+v", reparsed.DouyinVideo, reparsed.NotePages[0])
+	}
+}

@@ -477,16 +477,17 @@ func MergeItemMetadata(local, imported ItemMetadata, mode string, sameContent fu
 		if !dst.GIF && src.GIF {
 			dst.GIF = true
 		}
+		if dst.CheckedWidth == 0 && src.CheckedWidth > 0 {
+			dst.CheckedWidth = src.CheckedWidth
+		}
+		if dst.CheckedHeight == 0 && src.CheckedHeight > 0 {
+			dst.CheckedHeight = src.CheckedHeight
+		}
 		if dst.VideoInfo == nil && src.VideoInfo != nil {
 			vi := *src.VideoInfo
 			dst.VideoInfo = &vi
 		} else if dst.VideoInfo != nil && src.VideoInfo != nil {
-			if dst.VideoInfo.MediaID == "" {
-				dst.VideoInfo.MediaID = src.VideoInfo.MediaID
-			}
-			if dst.VideoInfo.OriginalState == "" && src.VideoInfo.OriginalState != "" {
-				dst.VideoInfo.OriginalState = src.VideoInfo.OriginalState
-			}
+			mergeDouyinVideoInfoFields(dst.VideoInfo, src.VideoInfo)
 		}
 	}
 	if len(out.NotePages) < len(imported.NotePages) {
@@ -503,12 +504,7 @@ func MergeItemMetadata(local, imported ItemMetadata, mode string, sameContent fu
 		dv := *imported.DouyinVideo
 		out.DouyinVideo = &dv
 	} else if out.DouyinVideo != nil && imported.DouyinVideo != nil {
-		if out.DouyinVideo.MediaID == "" {
-			out.DouyinVideo.MediaID = imported.DouyinVideo.MediaID
-		}
-		if out.DouyinVideo.OriginalState == "" && imported.DouyinVideo.OriginalState != "" {
-			out.DouyinVideo.OriginalState = imported.DouyinVideo.OriginalState
-		}
+		mergeDouyinVideoInfoFields(out.DouyinVideo, imported.DouyinVideo)
 	}
 	if imported.RemotePartCount > out.RemotePartCount {
 		out.RemotePartCount = imported.RemotePartCount
@@ -959,4 +955,37 @@ func KeepListedFiles(meta ItemMetadata, keep func(rel string) bool) (ItemMetadat
 		meta.Missing = append(meta.Missing, MissingRecord{Item: d, Reason: "导入时缺失或校验不符，下次导入补上"})
 	}
 	return meta, dropped
+}
+
+func mergeDouyinVideoInfoFields(dst, src *DouyinVideoInfo) {
+	if dst == nil || src == nil {
+		return
+	}
+	if dst.MediaID == "" {
+		dst.MediaID = src.MediaID
+	}
+	if dst.DynamicRange == "" && src.DynamicRange != "" {
+		dst.DynamicRange = src.DynamicRange
+	}
+	if dst.OriginalState == "" && src.OriginalState != "" {
+		dst.OriginalState = src.OriginalState
+	}
+	if dst.CheckedWidth == 0 && src.CheckedWidth > 0 {
+		dst.CheckedWidth = src.CheckedWidth
+	}
+	if dst.CheckedHeight == 0 && src.CheckedHeight > 0 {
+		dst.CheckedHeight = src.CheckedHeight
+	}
+	if src.CheckedTier > dst.CheckedTier {
+		dst.CheckedTier = src.CheckedTier
+	}
+	if src.CheckedFPS > dst.CheckedFPS {
+		dst.CheckedFPS = src.CheckedFPS
+	}
+	if src.CheckedBitrate > dst.CheckedBitrate {
+		dst.CheckedBitrate = src.CheckedBitrate
+	}
+	if dst.CheckedDynamicRange == "" && src.CheckedDynamicRange != "" {
+		dst.CheckedDynamicRange = src.CheckedDynamicRange
+	}
 }

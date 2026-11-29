@@ -426,3 +426,89 @@ func TestWeiboStaticImageWOriginalAreaZeroCardCoversInlinePicsLivePhotosAndGIFs(
 		}
 	}
 }
+
+func TestWeiboExtractPagePicPrefersBigPicInfoAndGetPostMarksTVComponentChecked(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/ajax/statuses/show":
+			_, _ = w.Write([]byte(`{
+				"ok": 1,
+				"idstr": "5099000000000031",
+				"mblogid": "O00009031",
+				"text_raw": "封面优选与组件检查标记测试",
+				"user": {"idstr": "1000000001", "screen_name": "合成博主"},
+				"page_info": {
+					"object_type": "video",
+					"object_id": "1034:5099000000000031",
+					"page_pic": {"url": "https://wx1.sinaimg.cn/orj480/thumb_cover_480.jpg"},
+					"media_info": {
+						"duration": 18,
+						"mp4_720p_mp4": "https://f.us.sinaimg.cn/legacy_720.mp4?template=1280x720.25.0",
+						"big_pic_info": {
+							"original": {"url": "https://wx2.sinaimg.cn/large/big_pic_hd.jpg"},
+							"large": {"url": "https://wx2.sinaimg.cn/large/large_pic_hd.jpg"}
+						}
+					}
+				}
+			}`))
+		case "/tv/api/component":
+			// Return no streams so LegacyFallback remains true, while TVComponentChecked becomes true.
+			_, _ = w.Write([]byte(`{"code":"100000","data":{"Component_Play_Playinfo":{}}}`))
+		case "/ajax/statuses/mymblog":
+			_, _ = w.Write([]byte(`{
+				"ok": 1,
+				"data": {
+					"list": [{
+						"idstr": "5099000000000031",
+						"mblogid": "O00009031",
+						"text_raw": "封面优选与组件检查标记测试",
+						"user": {"idstr": "1000000001", "screen_name": "合成博主"},
+						"page_info": {
+							"object_type": "video",
+							"object_id": "1034:5099000000000031",
+							"page_pic": {"url": "https://wx1.sinaimg.cn/orj480/thumb_cover_480.jpg"},
+							"media_info": {
+								"duration": 18,
+								"mp4_720p_mp4": "https://f.us.sinaimg.cn/legacy_720.mp4?template=1280x720.25.0",
+								"big_pic_info": {
+									"largest": {"url": "https://wx3.sinaimg.cn/large/largest_cover_hd.jpg"}
+								}
+							}
+						}
+					}]
+				}
+			}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := newFastTestClient(t, srv.URL, newTestWeiboStore(t, "SUB=SYNTH_COVER_TEST"))
+
+	// 1. GetUserPosts (mymblog): prefers big_pic_info.largest over page_pic, and leaves TVComponentChecked == false.
+	pg, err := client.GetUserPosts(context.Background(), UserPostsRequest{UID: "1000000001", Page: 1})
+	if err != nil || len(pg.Posts) != 1 {
+		t.Fatalf("GetUserPosts: err=%v posts=%+v", err, pg)
+	}
+	listVid := pg.Posts[0].Video
+	if listVid == nil || listVid.CoverURL != "https://wx3.sinaimg.cn/large/largest_cover_hd.jpg" {
+		t.Fatalf("mymblog CoverURL = %+v, want big_pic_info.largest", listVid)
+	}
+	if !listVid.LegacyFallback || listVid.TVComponentChecked {
+		t.Fatalf("mymblog video must have LegacyFallback=true && TVComponentChecked=false, got %+v", listVid)
+	}
+
+	// 2. GetPost: prefers big_pic_info.pic_big over page_pic AND sets TVComponentChecked = true after component attempt.
+	post, err := client.GetPost(context.Background(), "5099000000000031")
+	if err != nil || post.Video == nil {
+		t.Fatalf("GetPost: err=%v post=%+v", err, post)
+	}
+	if post.Video.CoverURL != "https://wx2.sinaimg.cn/large/big_pic_hd.jpg" {
+		t.Fatalf("GetPost CoverURL = %q, want big_pic_info.pic_big", post.Video.CoverURL)
+	}
+	if !post.Video.TVComponentChecked {
+		t.Fatalf("GetPost must mark TVComponentChecked=true after component check, got %+v", post.Video)
+	}
+}

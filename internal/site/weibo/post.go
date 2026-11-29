@@ -146,14 +146,15 @@ type VideoStream struct {
 
 // VideoAsset represents a downloadable progressive MP4 video attached to a post or 1034: page.
 type VideoAsset struct {
-	ObjectID       string        `json:"objectId,omitempty"`
-	Title          string        `json:"title,omitempty"`
-	DurationSec    int           `json:"durationSec,omitempty"`
-	PublicCoverURL string        `json:"publicCoverUrl,omitempty"`
-	CoverURL       string        `json:"-"`
-	Selected       *VideoStream  `json:"selected,omitempty"`
-	Streams        []VideoStream `json:"streams,omitempty"`
-	LegacyFallback bool          `json:"legacyFallback,omitempty"`
+	ObjectID           string        `json:"objectId,omitempty"`
+	Title              string        `json:"title,omitempty"`
+	DurationSec        int           `json:"durationSec,omitempty"`
+	PublicCoverURL     string        `json:"publicCoverUrl,omitempty"`
+	CoverURL           string        `json:"-"`
+	Selected           *VideoStream  `json:"selected,omitempty"`
+	Streams            []VideoStream `json:"streams,omitempty"`
+	LegacyFallback     bool          `json:"legacyFallback,omitempty"`
+	TVComponentChecked bool          `json:"tvComponentChecked,omitempty"`
 }
 
 // RichCard represents a degraded non-video/non-image card attachment (article, vote, music, webpage, live).
@@ -640,7 +641,7 @@ func (c *Client) GetPost(ctx context.Context, idOrMblogID string, opts ...PostOp
 
 		// Bounded 1-shot /tv/api/component fallback when statuses/show yielded empty playback_list
 		// or LegacyFallback despite having a 1034: object_id.
-		if !opt.SkipTVComponentFallback && c.canCallEndpoint(c.endpoints.TVComponent) {
+		if !opt.SkipTVComponentFallback {
 			var targetPost *Post
 			if post.Video != nil && reVideoOID.MatchString(strings.TrimSpace(post.Video.ObjectID)) &&
 				(post.Video.Selected == nil || post.Video.LegacyFallback) {
@@ -650,7 +651,7 @@ func (c *Client) GetPost(ctx context.Context, idOrMblogID string, opts ...PostOp
 				(post.Retweeted.Video.Selected == nil || post.Retweeted.Video.LegacyFallback) {
 				targetPost = post.Retweeted
 			}
-			if targetPost != nil {
+			if targetPost != nil && c.canCallEndpoint(c.endpoints.TVComponent) {
 				oid := strings.TrimSpace(targetPost.Video.ObjectID)
 				vr, vErr := c.GetVideo(ctx, oid, PostOptions{
 					StreamOptions:           opt.StreamOptions,
@@ -669,6 +670,12 @@ func (c *Client) GetPost(ctx context.Context, idOrMblogID string, opts ...PostOp
 						targetPost.MediaIncomplete = false
 					}
 				}
+			}
+			if post.Video != nil {
+				post.Video.TVComponentChecked = true
+			}
+			if post.Retweeted != nil && post.Retweeted.Video != nil {
+				post.Retweeted.Video.TVComponentChecked = true
 			}
 		}
 	}
@@ -2810,6 +2817,13 @@ func inferLegacyVideoMetadata(rawURL, fallbackLabel, fallbackCodec string) (w, h
 }
 
 func extractPagePicURL(rawPagePic json.RawMessage, mi *rawMediaInfo, allowLocalhost bool) string {
+	if mi != nil && mi.BigPicInfo != nil {
+		for _, v := range []*rawPicVariant{mi.BigPicInfo.Largest, mi.BigPicInfo.Original, mi.BigPicInfo.Large} {
+			if v != nil && strings.TrimSpace(v.URL) != "" {
+				return normalizeWeiboMediaURL(v.URL, allowLocalhost)
+			}
+		}
+	}
 	t := bytes.TrimSpace(rawPagePic)
 	if len(t) > 0 && !bytes.Equal(t, []byte("null")) {
 		if t[0] == '"' {
@@ -2825,17 +2839,8 @@ func extractPagePicURL(rawPagePic json.RawMessage, mi *rawMediaInfo, allowLocalh
 			}
 		}
 	}
-	if mi != nil {
-		if mi.BigPicInfo != nil {
-			for _, v := range []*rawPicVariant{mi.BigPicInfo.Largest, mi.BigPicInfo.Original, mi.BigPicInfo.Large} {
-				if v != nil && strings.TrimSpace(v.URL) != "" {
-					return normalizeWeiboMediaURL(v.URL, allowLocalhost)
-				}
-			}
-		}
-		if mi.PicBig != nil && mi.PicBig.URL != "" {
-			return normalizeWeiboMediaURL(mi.PicBig.URL, allowLocalhost)
-		}
+	if mi != nil && mi.PicBig != nil && strings.TrimSpace(mi.PicBig.URL) != "" {
+		return normalizeWeiboMediaURL(mi.PicBig.URL, allowLocalhost)
 	}
 	return ""
 }

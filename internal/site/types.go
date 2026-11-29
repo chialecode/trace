@@ -512,6 +512,7 @@ type MediaImageAsset struct {
 	DurationSec       int      `json:"durationSec,omitempty"`
 	VideoCodec        string   `json:"videoCodec,omitempty"`
 	QualityLabel      string   `json:"qualityLabel,omitempty"`
+	DynamicRange      string   `json:"dynamicRange,omitempty"`
 	FPS               int      `json:"fps,omitempty"`
 	Bitrate           int64    `json:"bitrate,omitempty"`
 	ExpectedSize      int64    `json:"expectedSize,omitempty"`
@@ -571,6 +572,7 @@ type DownloadPlan struct {
 	DurationSec             int                  `json:"durationSec,omitempty"`
 	VideoCodec              string               `json:"videoCodec,omitempty"`
 	QualityLabel            string               `json:"qualityLabel,omitempty"`
+	DynamicRange            string               `json:"dynamicRange,omitempty"`
 	Width                   int                  `json:"width,omitempty"`
 	Height                  int                  `json:"height,omitempty"`
 	FPS                     int                  `json:"fps,omitempty"`

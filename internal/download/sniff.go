@@ -68,7 +68,7 @@ func looksLikeDisguisedTextBody(head []byte) bool {
 
 // looksLikeWeiboPlaceholderGIF reports whether filePath (downloaded for a non-GIF Weibo image slot)
 // matches Sina CDN's HTTP-200 deleted/unavailable placeholder GIF (a small single-frame static
-// GIF returned instead of a 404 for purged .jpg/.png/.webp assets, typically 480x360 grayscale).
+// GIF returned instead of a 404 for purged .jpg/.png/.webp assets, typically 480x360 or 360x480 grayscale).
 // Genuine multi-frame animated GIFs and non-GIF files always return false.
 func looksLikeWeiboPlaceholderGIF(filePath, requestedURL string, expectedW, expectedH int) bool {
 	return site.LooksLikeExpiredPlaceholderImageFile(filePath, requestedURL, expectedW, expectedH, false)

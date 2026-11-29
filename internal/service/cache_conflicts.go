@@ -1608,9 +1608,6 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 					if !stillLegacy {
 						return
 					}
-					if weiboCanStampV4Tier0(cleaned, removeWM, post.EditCount) {
-						cleaned.CacheStandardVersion = library.WeiboCacheStandardVersion
-					}
 					if _, sErr := b.lib.SaveItemMetadataOnly(fresh.ItemDir, cleaned); sErr == nil && b.events != nil {
 						b.events.PublishSite(EventLibraryChanged, string(site.Weibo), itemKeyCopy)
 					}
@@ -1627,19 +1624,32 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 		needNoWM := removeWM && library.WeiboNeedsNoWMBackfill(meta, true)
 		needEditHist := post.EditCount > 0 && len(meta.EditHistory) == 0 && meta.CacheStandardVersion < library.WeiboCacheStandardVersion
 		needLongText := post.IsLongText && weiboTextLooksTruncated(firstNonEmpty(meta.Text, meta.Desc), post.Text, post.LongTextFetched)
-		if needCompletion || needNoWM || needEditHist || needLongText || meta.CacheStandardVersion < library.WeiboCacheStandardVersion {
+		if needCompletion || needNoWM || needEditHist || needLongText || weiboHasPlaceholderGIFOnDisk(meta) || meta.CacheStandardVersion < library.WeiboCacheStandardVersion {
 			return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 		}
 		return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
 	}
 
+	saveCover := b == nil || b.settings == nil || b.GetSettings().Download.SaveCover
+
 	// (c) Degraded / downgraded checks.
 	if remoteSingleVid {
+		// WB-4: List-cache (mymblog) LegacyFallback video has NOT run /tv/api/component.
+		// Never treat it as a downgrade or stamp v6 over it; enqueue so GetPost resolves real HD streams.
+		if singleVideo.LegacyFallback && !singleVideo.TVComponentChecked {
+			if meta.CacheStandardVersion < library.WeiboCacheStandardVersion ||
+				meta.DouyinVideo == nil ||
+				(library.NeedsCompletion(meta) && !allMissingAreWeiboUnavailable(meta.Missing)) ||
+				weiboHasPlaceholderGIFOnDisk(meta) {
+				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+			}
+			return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
+		}
 		if singleVideo.Selected == nil || strings.TrimSpace(singleVideo.Selected.URL) == "" {
 			return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
 		}
 		if meta.DouyinVideo != nil {
-			if _, downgraded := compareWeiboVideoQuality(meta.DouyinVideo, singleVideo.Selected); downgraded {
+			if _, downgraded := compareWeiboVideoQualityInDir(meta.ItemDir, meta.DouyinVideo, singleVideo.Selected); downgraded {
 				return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
 			}
 		}
@@ -1655,7 +1665,7 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 			return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 		}
 	}
-	needQualityUpgrade, needGIFFlagTier0 := weiboInspectNeedsQualityUpgrade(meta, post, images, singleVideo, remoteSingleVid)
+	needQualityUpgrade, needGIFFlagTier0 := weiboInspectNeedsQualityUpgrade(meta, post, images, singleVideo, remoteSingleVid, saveCover)
 	if needQualityUpgrade {
 		return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 	}
@@ -1674,7 +1684,8 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 	}
 
 	// Tier 0 lock-free metadata backfill: structured Links / Origin.Links, EditCount sync,
-	// GIF:true flag repair on valid local .gif slots, and uniform WeiboCacheStandardVersion (v5) stamping.
+	// GIF:true flag repair on valid non-placeholder local .gif slots, disk media metric sync,
+	// and uniform WeiboCacheStandardVersion (v6) stamping.
 	remoteItemLinks := siteLinksToLibraryLinks(post.Links)
 	var remoteOrigLinks []library.ItemLink
 	if post.Retweeted != nil && len(post.Retweeted.Links) > 0 {
@@ -1707,6 +1718,9 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 				changed = true
 			}
 			if repairWeiboGIFFlagsInMeta(&fresh) {
+				changed = true
+			}
+			if syncWeiboLocalMediaMetricsInMeta(&fresh) {
 				changed = true
 			}
 			if weiboCanStampV4Tier0(fresh, removeWM, editCountCopy) {
@@ -1751,42 +1765,129 @@ func weiboNormalizedResolutionTier(w, h int) int {
 	}
 }
 
+func weiboVideoLabelResolutionTier(labels ...string) int {
+	best := 0
+	for _, raw := range labels {
+		lower := strings.ToLower(strings.TrimSpace(raw))
+		if lower == "" {
+			continue
+		}
+		tier := 0
+		switch {
+		case strings.Contains(lower, "4k") || strings.Contains(lower, "2160"):
+			tier = 2160
+		case strings.Contains(lower, "2k") || strings.Contains(lower, "1440"):
+			tier = 1440
+		case strings.Contains(lower, "1080") || strings.Contains(lower, "原画") || strings.Contains(lower, "蓝光") || strings.Contains(lower, "fhd"):
+			tier = 1080
+		case strings.Contains(lower, "720") || strings.Contains(lower, "_hd") || strings.Contains(lower, "超清") || strings.Contains(lower, "高清"):
+			tier = 720
+		case strings.Contains(lower, "480") || strings.Contains(lower, "_sd") || strings.Contains(lower, "标清"):
+			tier = 480
+		case strings.Contains(lower, "360") || strings.Contains(lower, "_ld") || strings.Contains(lower, "流畅"):
+			tier = 360
+		}
+		if tier > best {
+			best = tier
+		}
+	}
+	return best
+}
+
 func compareWeiboVideoQuality(local *library.DouyinVideoInfo, remote *weibo.VideoStream) (upgraded bool, downgraded bool) {
+	return compareWeiboVideoQualityInDir("", local, remote)
+}
+
+func compareWeiboVideoQualityInDir(itemDir string, local *library.DouyinVideoInfo, remote *weibo.VideoStream) (upgraded bool, downgraded bool) {
 	if local == nil || remote == nil {
 		return false, false
 	}
-	if local.Width > 0 && local.Height > 0 && remote.Width > 0 && remote.Height > 0 {
-		lp := int64(local.Width) * int64(local.Height)
+	eff, _, _ := download.ProbeWeiboLocalVideoInfo(itemDir, *local)
+	ceil := download.WeiboVideoInfoWithCheckedCeiling(eff)
+
+	effTier := firstPositiveInt(weiboNormalizedResolutionTier(eff.Width, eff.Height), weiboVideoLabelResolutionTier(eff.QualityName, eff.Gear))
+	remoteTier := firstPositiveInt(remote.ShortEdge, weiboNormalizedResolutionTier(remote.Width, remote.Height), weiboVideoLabelResolutionTier(remote.QualityLabel, remote.Label))
+	effDR := download.VideoDynamicRangeRank(eff.DynamicRange, eff.Gear, eff.QualityName)
+	remDR := download.VideoDynamicRangeRank(remote.DynamicRange, remote.QualityLabel, remote.Label)
+
+	// 1. Downgrade check strictly against actual on-disk metrics (eff).
+	resCompared := 0 // -1 remote lower, 0 equal, +1 remote higher
+	if eff.Width > 0 && eff.Height > 0 && remote.Width > 0 && remote.Height > 0 {
+		lp := int64(eff.Width) * int64(eff.Height)
 		rp := int64(remote.Width) * int64(remote.Height)
 		if rp < lp {
 			return false, true
 		}
 		if rp > lp {
-			return true, false
+			resCompared = 1
 		}
-		if local.FPS > 0 && remote.FPS > local.FPS {
-			return true, false
-		}
-		if (local.FPS == 0 || remote.FPS == 0 || remote.FPS >= local.FPS) && local.Bitrate > 0 && remote.Bitrate > local.Bitrate {
-			return true, false
-		}
-		return false, false
-	}
-	localTier := weiboNormalizedResolutionTier(local.Width, local.Height)
-	remoteTier := firstPositiveInt(remote.ShortEdge, weiboNormalizedResolutionTier(remote.Width, remote.Height))
-	if localTier > 0 && remoteTier > 0 {
-		if remoteTier < localTier {
+	} else if effTier > 0 && remoteTier > 0 {
+		if remoteTier < effTier {
 			return false, true
 		}
-		if remoteTier > localTier {
+		if remoteTier > effTier {
+			resCompared = 1
+		}
+	}
+	if resCompared == 0 {
+		if remDR < effDR {
+			return false, true
+		}
+		if remDR == effDR {
+			if eff.FPS > 0 && remote.FPS > 0 && remote.FPS < eff.FPS {
+				return false, true
+			}
+			if (eff.FPS == 0 || remote.FPS == 0 || remote.FPS == eff.FPS) &&
+				eff.Bitrate > 0 && remote.Bitrate > 0 && remote.Bitrate*100 < eff.Bitrate*95 {
+				return false, true
+			}
+		}
+	}
+
+	// 2. Upgrade check against anti-loop checked ceiling (ceil).
+	sameResUpgrades := func() bool {
+		ceilDR := download.VideoDynamicRangeRank(ceil.DynamicRange, ceil.Gear, ceil.QualityName)
+		if remDR > ceilDR {
+			return true
+		}
+		if remDR < ceilDR {
+			return false
+		}
+		if remote.FPS > 0 && (ceil.FPS == 0 || remote.FPS > ceil.FPS) {
+			return true
+		}
+		if ceil.FPS > 0 && remote.FPS > 0 && remote.FPS < ceil.FPS {
+			return false
+		}
+		if remote.Bitrate > 0 && (ceil.Bitrate == 0 || remote.Bitrate*100 > ceil.Bitrate*105) {
+			return true
+		}
+		return false
+	}
+
+	if ceil.Width > 0 && ceil.Height > 0 && remote.Width > 0 && remote.Height > 0 {
+		lp := int64(ceil.Width) * int64(ceil.Height)
+		rp := int64(remote.Width) * int64(remote.Height)
+		if rp > lp {
 			return true, false
 		}
-		if local.FPS > 0 && remote.FPS > local.FPS {
+		if rp < lp {
+			return false, false
+		}
+		return sameResUpgrades(), false
+	}
+	ceilTier := firstPositiveInt(weiboNormalizedResolutionTier(ceil.Width, ceil.Height), weiboVideoLabelResolutionTier(ceil.QualityName, ceil.Gear))
+	if ceilTier > 0 && remoteTier > 0 {
+		if remoteTier > ceilTier {
 			return true, false
 		}
-		if (local.FPS == 0 || remote.FPS == 0 || remote.FPS >= local.FPS) && local.Bitrate > 0 && remote.Bitrate > local.Bitrate {
-			return true, false
+		if remoteTier < ceilTier {
+			return false, false
 		}
+		return sameResUpgrades(), false
+	}
+	if ceil.Width == 0 || ceil.Height == 0 {
+		return sameResUpgrades(), false
 	}
 	return false, false
 }
@@ -1798,6 +1899,140 @@ func weiboLocalMediaDimsByPath(media []library.MediaFile, relPath string) (int, 
 		}
 	}
 	return 0, 0
+}
+
+func weiboFindMediaFileByPath(media []library.MediaFile, relPath string) (library.MediaFile, bool) {
+	for _, mf := range media {
+		if mf.Path == relPath {
+			return mf, true
+		}
+	}
+	return library.MediaFile{}, false
+}
+
+func weiboFindMediaFileByRole(media []library.MediaFile, role string) (library.MediaFile, bool) {
+	for _, mf := range media {
+		if mf.Role == role {
+			return mf, true
+		}
+	}
+	return library.MediaFile{}, false
+}
+
+func weiboEffectiveLocalImageDims(itemDir, relPath string, manifestW, manifestH int) (w, h int, decoded bool) {
+	if strings.TrimSpace(itemDir) != "" && strings.TrimSpace(relPath) != "" {
+		if full, err := library.ResolveItemPath(itemDir, relPath); err == nil {
+			if dw, dh, ok := download.DecodeImageDimensions(full); ok {
+				return dw, dh, true
+			}
+		}
+	}
+	return manifestW, manifestH, false
+}
+
+func weiboHasPlaceholderGIFOnDisk(meta library.ItemMetadata) bool {
+	if strings.TrimSpace(meta.ItemDir) == "" {
+		return false
+	}
+	mediaByPath := make(map[string]library.MediaFile, len(meta.Media))
+	for _, mf := range meta.Media {
+		if mf.Path != "" {
+			mediaByPath[mf.Path] = mf
+		}
+		if (mf.Role == "image" || mf.Role == "cover") &&
+			download.IsWeiboLocalPlaceholderImage(meta.ItemDir, mf.Path, mf.Source, mf.Width, mf.Height, mf.GIF) {
+			return true
+		}
+	}
+	for _, pg := range meta.NotePages {
+		if pg.Image != "" {
+			mf := mediaByPath[pg.Image]
+			if download.IsWeiboLocalPlaceholderImage(meta.ItemDir, pg.Image, mf.Source, firstPositiveInt(mf.Width, pg.Width), firstPositiveInt(mf.Height, pg.Height), pg.GIF || mf.GIF) {
+				return true
+			}
+		}
+		if pg.Cover != "" {
+			mf := mediaByPath[pg.Cover]
+			if download.IsWeiboLocalPlaceholderImage(meta.ItemDir, pg.Cover, mf.Source, mf.Width, mf.Height, false) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func weiboSamePrimaryCoverURL(localSource, remoteURL string) bool {
+	ls := strings.TrimSpace(localSource)
+	rs := strings.TrimSpace(remoteURL)
+	if ls == "" || rs == "" {
+		return false
+	}
+	stripQuery := func(raw string) string {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return raw
+		}
+		u.RawQuery = ""
+		u.Fragment = ""
+		return u.String()
+	}
+	return stripQuery(ls) == stripQuery(rs)
+}
+
+func weiboURLPathLooksCompressed(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if !site.MatchDomainSuffix(host, []string{"sinaimg.cn"}) && !site.IsLoopbackHost(host) {
+		return false
+	}
+	segs := site.SplitCleanPath(u.Path)
+	if len(segs) < 2 {
+		return false
+	}
+	seg := strings.ToLower(segs[0])
+	if strings.HasPrefix(seg, "crop.") {
+		return true
+	}
+	switch seg {
+	case "thumbnail", "thumb150", "thumb180", "thumb300",
+		"wap180", "wap360", "wap720",
+		"bmiddle", "orj360", "orj480", "orj960", "orj1080",
+		"mw600", "mw690", "mw1024",
+		"small", "square":
+		return true
+	default:
+		return false
+	}
+}
+
+func weiboCoverNeedsV6Upgrade(itemDir string, covMF library.MediaFile, remoteCoverURL string, videoShortEdge int) bool {
+	if strings.TrimSpace(remoteCoverURL) == "" {
+		return false
+	}
+	if weiboSamePrimaryCoverURL(covMF.Source, remoteCoverURL) {
+		return false
+	}
+	if weiboURLPathLooksCompressed(covMF.Source) {
+		return true
+	}
+	cw, ch, decoded := weiboEffectiveLocalImageDims(itemDir, covMF.Path, covMF.Width, covMF.Height)
+	if !decoded || cw <= 0 || ch <= 0 {
+		return true
+	}
+	coverShort := cw
+	if ch < coverShort {
+		coverShort = ch
+	}
+	if coverShort <= 480 {
+		return true
+	}
+	if videoShortEdge > 0 && coverShort < videoShortEdge {
+		return true
+	}
+	return false
 }
 
 func weiboRemoteCardCoverURL(post weibo.Post) string {
@@ -1816,10 +2051,35 @@ func weiboInspectNeedsQualityUpgrade(
 	images []weibo.ImageAsset,
 	singleVideo *weibo.VideoAsset,
 	remoteSingleVid bool,
+	saveCover bool,
 ) (needUpgrade bool, needGIFFlagTier0 bool) {
-	if remoteSingleVid && singleVideo != nil && singleVideo.Selected != nil && meta.DouyinVideo != nil {
-		if up, _ := compareWeiboVideoQuality(meta.DouyinVideo, singleVideo.Selected); up {
-			return true, false
+	// WB-2: Any Sina deleted-image placeholder GIF on disk MUST trigger repair/upgrade.
+	if weiboHasPlaceholderGIFOnDisk(meta) {
+		return true, false
+	}
+	if remoteSingleVid && singleVideo != nil {
+		if singleVideo.Selected != nil && strings.TrimSpace(singleVideo.Selected.URL) != "" {
+			if meta.DouyinVideo == nil {
+				return true, false
+			}
+			if up, _ := compareWeiboVideoQualityInDir(meta.ItemDir, meta.DouyinVideo, singleVideo.Selected); up {
+				return true, false
+			}
+		}
+		// WB-3: Single-video cover upgrade when < v6 and local cover is low-res / thumbnail.
+		if saveCover && strings.TrimSpace(singleVideo.CoverURL) != "" && meta.CacheStandardVersion < library.WeiboCacheStandardVersion {
+			if covMF, hasCov := weiboFindMediaFileByRole(meta.Media, "cover"); hasCov {
+				vidShort := 0
+				if singleVideo.Selected != nil {
+					vidShort = firstPositiveInt(singleVideo.Selected.ShortEdge, minPositiveIntService(singleVideo.Selected.Width, singleVideo.Selected.Height))
+				}
+				if vidShort == 0 && meta.DouyinVideo != nil {
+					vidShort = minPositiveIntService(meta.DouyinVideo.Width, meta.DouyinVideo.Height)
+				}
+				if weiboCoverNeedsV6Upgrade(meta.ItemDir, covMF, singleVideo.CoverURL, vidShort) {
+					return true, false
+				}
+			}
 		}
 	}
 	localPages := len(meta.NotePages)
@@ -1829,9 +2089,25 @@ func weiboInspectNeedsQualityUpgrade(
 		if img.Kind == weibo.MediaKindLivePhoto && strings.TrimSpace(pg.Motion) == "" {
 			return true, false
 		}
-		if img.Kind == weibo.MediaKindVideo && img.VideoStream != nil && pg.VideoInfo != nil {
-			if up, _ := compareWeiboVideoQuality(pg.VideoInfo, img.VideoStream); up {
-				return true, false
+		if img.Kind == weibo.MediaKindVideo {
+			if img.VideoStream != nil && pg.VideoInfo != nil {
+				if up, _ := compareWeiboVideoQualityInDir(meta.ItemDir, pg.VideoInfo, img.VideoStream); up {
+					return true, false
+				}
+			}
+			if saveCover && strings.TrimSpace(img.URL) != "" && strings.TrimSpace(pg.Cover) != "" && meta.CacheStandardVersion < library.WeiboCacheStandardVersion {
+				if covMF, hasCov := weiboFindMediaFileByPath(meta.Media, pg.Cover); hasCov {
+					vidShort := 0
+					if img.VideoStream != nil {
+						vidShort = firstPositiveInt(img.VideoStream.ShortEdge, minPositiveIntService(img.VideoStream.Width, img.VideoStream.Height))
+					}
+					if vidShort == 0 && pg.VideoInfo != nil {
+						vidShort = minPositiveIntService(pg.VideoInfo.Width, pg.VideoInfo.Height)
+					}
+					if weiboCoverNeedsV6Upgrade(meta.ItemDir, covMF, img.URL, vidShort) {
+						return true, false
+					}
+				}
 			}
 		}
 		if img.Kind == weibo.MediaKindGIF {
@@ -1849,9 +2125,15 @@ func weiboInspectNeedsQualityUpgrade(
 		}
 		if (img.Kind == weibo.MediaKindImage || img.Kind == weibo.MediaKindLivePhoto) && img.Width > 0 && img.Height > 0 && strings.TrimSpace(pg.Image) != "" {
 			mw, mh := weiboLocalMediaDimsByPath(meta.Media, pg.Image)
-			lw := firstPositiveInt(pg.Width, mw)
-			lh := firstPositiveInt(pg.Height, mh)
-			if lw > 0 && lh > 0 && int64(img.Width)*int64(img.Height) > int64(lw)*int64(lh) {
+			// WB-1: Compare against actual on-disk decoded pixels (falling back to manifest only if undecodable).
+			lw, lh, _ := weiboEffectiveLocalImageDims(meta.ItemDir, pg.Image, firstPositiveInt(pg.Width, mw), firstPositiveInt(pg.Height, mh))
+			effLocalPixels := int64(lw) * int64(lh)
+			if pg.CheckedWidth > 0 && pg.CheckedHeight > 0 {
+				if cp := int64(pg.CheckedWidth) * int64(pg.CheckedHeight); cp > effLocalPixels {
+					effLocalPixels = cp
+				}
+			}
+			if effLocalPixels > 0 && int64(img.Width)*int64(img.Height) > effLocalPixels {
 				return true, false
 			}
 			if (lw == 0 || lh == 0) && meta.CacheStandardVersion < library.WeiboCacheStandardVersion {
@@ -1859,7 +2141,7 @@ func weiboInspectNeedsQualityUpgrade(
 			}
 		}
 	}
-	if len(images) == 0 && !remoteSingleVid && meta.CacheStandardVersion < library.WeiboCacheStandardVersion {
+	if len(images) == 0 && !remoteSingleVid && saveCover && meta.CacheStandardVersion < library.WeiboCacheStandardVersion {
 		if weiboRemoteCardCoverURL(post) != "" && hasMediaRole(meta.Media, "cover") {
 			return true, false
 		}
@@ -1867,19 +2149,44 @@ func weiboInspectNeedsQualityUpgrade(
 	return false, needGIFFlagTier0
 }
 
+func minPositiveIntService(a, b int) int {
+	if a <= 0 {
+		return b
+	}
+	if b <= 0 || a < b {
+		return a
+	}
+	return b
+}
+
 func repairWeiboGIFFlagsInMeta(meta *library.ItemMetadata) bool {
 	if meta == nil {
 		return false
 	}
+	mediaByPath := make(map[string]library.MediaFile, len(meta.Media))
+	for _, mf := range meta.Media {
+		if mf.Path != "" {
+			mediaByPath[mf.Path] = mf
+		}
+	}
 	changed := false
 	for i := range meta.NotePages {
-		if !meta.NotePages[i].GIF && strings.HasSuffix(strings.ToLower(strings.TrimSpace(meta.NotePages[i].Image)), ".gif") {
+		rel := strings.TrimSpace(meta.NotePages[i].Image)
+		if !meta.NotePages[i].GIF && strings.HasSuffix(strings.ToLower(rel), ".gif") {
+			mf := mediaByPath[meta.NotePages[i].Image]
+			if download.IsWeiboLocalPlaceholderImage(meta.ItemDir, meta.NotePages[i].Image, mf.Source, firstPositiveInt(mf.Width, meta.NotePages[i].Width), firstPositiveInt(mf.Height, meta.NotePages[i].Height), false) {
+				continue
+			}
 			meta.NotePages[i].GIF = true
 			changed = true
 		}
 	}
 	for i := range meta.Media {
-		if !meta.Media[i].GIF && strings.HasSuffix(strings.ToLower(strings.TrimSpace(meta.Media[i].Path)), ".gif") {
+		rel := strings.TrimSpace(meta.Media[i].Path)
+		if !meta.Media[i].GIF && strings.HasSuffix(strings.ToLower(rel), ".gif") {
+			if download.IsWeiboLocalPlaceholderImage(meta.ItemDir, meta.Media[i].Path, meta.Media[i].Source, meta.Media[i].Width, meta.Media[i].Height, false) {
+				continue
+			}
 			meta.Media[i].GIF = true
 			changed = true
 		}
@@ -1887,8 +2194,85 @@ func repairWeiboGIFFlagsInMeta(meta *library.ItemMetadata) bool {
 	return changed
 }
 
+// syncWeiboLocalMediaMetricsInMeta updates manifest image/cover dimensions and
+// probed MP4 video metrics (width/height/FPS/bitrate/codec) from actual files on
+// disk prior to stamping WeiboCacheStandardVersion (v6). Watermark-free
+// companions (role "image_nowm") are untouched.
+func syncWeiboLocalMediaMetricsInMeta(meta *library.ItemMetadata) bool {
+	if meta == nil || strings.TrimSpace(meta.ItemDir) == "" {
+		return false
+	}
+	changed := false
+	dimsByPath := make(map[string][2]int, len(meta.Media))
+	for i := range meta.Media {
+		mf := &meta.Media[i]
+		if (mf.Role != "image" && mf.Role != "cover") || strings.TrimSpace(mf.Path) == "" {
+			continue
+		}
+		if full, err := library.ResolveItemPath(meta.ItemDir, mf.Path); err == nil {
+			if dw, dh, ok := download.DecodeImageDimensions(full); ok {
+				dimsByPath[mf.Path] = [2]int{dw, dh}
+				if mf.Width != dw || mf.Height != dh {
+					mf.Width = dw
+					mf.Height = dh
+					changed = true
+				}
+			}
+		}
+	}
+	for i := range meta.NotePages {
+		pg := &meta.NotePages[i]
+		if pg.Image != "" {
+			if d, ok := dimsByPath[pg.Image]; ok {
+				if pg.Width != d[0] || pg.Height != d[1] {
+					pg.Width = d[0]
+					pg.Height = d[1]
+					changed = true
+				}
+			}
+		}
+		if pg.VideoInfo != nil {
+			eff, _, probed := download.ProbeWeiboLocalVideoInfo(meta.ItemDir, *pg.VideoInfo)
+			if probed && weiboVideoMetricsDiffer(*pg.VideoInfo, eff) {
+				*pg.VideoInfo = eff
+				if eff.Width > 0 {
+					pg.Width = eff.Width
+				}
+				if eff.Height > 0 {
+					pg.Height = eff.Height
+				}
+				changed = true
+			}
+		}
+	}
+	if meta.DouyinVideo != nil {
+		eff, _, probed := download.ProbeWeiboLocalVideoInfo(meta.ItemDir, *meta.DouyinVideo)
+		if probed && weiboVideoMetricsDiffer(*meta.DouyinVideo, eff) {
+			*meta.DouyinVideo = eff
+			for i := range meta.Media {
+				if meta.Media[i].Role == "video" && (meta.Media[i].Path == eff.File || eff.File == "") {
+					if eff.Width > 0 && eff.Height > 0 {
+						meta.Media[i].Width = eff.Width
+						meta.Media[i].Height = eff.Height
+					}
+				}
+			}
+			changed = true
+		}
+	}
+	return changed
+}
+
+func weiboVideoMetricsDiffer(a, b library.DouyinVideoInfo) bool {
+	return a.Width != b.Width || a.Height != b.Height || a.FPS != b.FPS ||
+		a.Bitrate != b.Bitrate || a.Codec != b.Codec || a.DynamicRange != b.DynamicRange
+}
+
 func weiboCanStampV4Tier0(meta library.ItemMetadata, removeWM bool, remoteEditCount int) bool {
 	if meta.Status != "complete" || len(meta.Missing) > 0 || meta.CacheStandardVersion >= library.WeiboCacheStandardVersion {
+		return false
+	}
+	if weiboHasPlaceholderGIFOnDisk(meta) {
 		return false
 	}
 	if remoteEditCount > 0 && len(meta.EditHistory) == 0 {
@@ -1899,7 +2283,7 @@ func weiboCanStampV4Tier0(meta library.ItemMetadata, removeWM bool, remoteEditCo
 	}
 	if len(library.WeiboStaticImageSlotsMissingNoWM(meta)) > 0 {
 		if !removeWM {
-			// Watermark removal is off: do not stamp v3/v4 on static-image posts so
+			// Watermark removal is off: do not stamp v3/v6 on static-image posts so
 			// enabling watermark removal later still triggers NoWM backfill.
 			return false
 		}

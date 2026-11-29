@@ -130,15 +130,62 @@ func (m *Manager) fetchExistingAnyKind(itemKey string) (library.ItemMetadata, bo
 	return library.ItemMetadata{}, false, nil
 }
 
+func urlHasStaticImageExt(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(path.Ext(strings.TrimSpace(u.Path))) {
+	case ".jpg", ".jpeg", ".png", ".webp", ".heic", ".avif":
+		return true
+	default:
+		return false
+	}
+}
+
+// IsWeiboLocalPlaceholderImage reports whether a cached Weibo .gif file on disk
+// matches Sina's expired/deleted-image placeholder GIF heuristic (including
+// Signal 2 when the source URL was a static image and Signal 3 for both 480x360
+// landscape and 360x480 portrait single-frame grayscale placeholders).
+func IsWeiboLocalPlaceholderImage(itemDir, relPath, hintURL string, expectedW, expectedH int, isGIFSlot bool) bool {
+	relPath = strings.TrimSpace(relPath)
+	if strings.TrimSpace(itemDir) == "" || !strings.EqualFold(filepath.Ext(relPath), ".gif") {
+		return false
+	}
+	full, err := library.ResolveItemPath(itemDir, relPath)
+	if err != nil {
+		return false
+	}
+	effectiveGIF := isGIFSlot && !urlHasStaticImageExt(hintURL)
+	return site.LooksLikeExpiredPlaceholderImageFile(full, hintURL, expectedW, expectedH, effectiveGIF)
+}
+
+func isLocalWeiboPlaceholderMedia(meta library.ItemMetadata, relPath, hintURL string, w, h int, isGIF bool) bool {
+	if !strings.EqualFold(meta.Site, string(site.Weibo)) {
+		return false
+	}
+	return IsWeiboLocalPlaceholderImage(meta.ItemDir, relPath, hintURL, w, h, isGIF)
+}
+
 // localHasValidMedia reports whether meta has at least one verified primary
 // media file (video, image, motion, audio) on disk in meta.ItemDir.
+// Expired Weibo placeholder GIFs on disk are excluded so repairing or replacing
+// a placeholder-only item with an explicit unavailable MissingRecord is not
+// blocked as a remote downgrade.
 func localHasValidMedia(meta library.ItemMetadata) bool {
 	if strings.TrimSpace(meta.ItemDir) == "" {
 		return false
 	}
+	mediaByPath := make(map[string]library.MediaFile, len(meta.Media))
 	for _, mf := range meta.Media {
+		if mf.Path != "" {
+			mediaByPath[mf.Path] = mf
+		}
 		switch mf.Role {
 		case "video", "image", "motion", "audio":
+			if mf.Role == "image" && isLocalWeiboPlaceholderMedia(meta, mf.Path, mf.Source, mf.Width, mf.Height, mf.GIF) {
+				continue
+			}
 			if library.VerifyMediaFile(meta.ItemDir, mf, true) {
 				return true
 			}
@@ -153,8 +200,13 @@ func localHasValidMedia(meta library.ItemMetadata) bool {
 		return true
 	}
 	for _, np := range meta.NotePages {
-		if (np.Image != "" && mediaIsValid(meta, np.Image)) ||
-			(np.Video != "" && mediaIsValid(meta, np.Video)) ||
+		if np.Image != "" && mediaIsValid(meta, np.Image) {
+			mf := mediaByPath[np.Image]
+			if !isLocalWeiboPlaceholderMedia(meta, np.Image, mf.Source, firstPositiveInt(mf.Width, np.Width), firstPositiveInt(mf.Height, np.Height), np.GIF || mf.GIF) {
+				return true
+			}
+		}
+		if (np.Video != "" && mediaIsValid(meta, np.Video)) ||
 			(np.Motion != "" && mediaIsValid(meta, np.Motion)) {
 			return true
 		}
@@ -1935,14 +1987,164 @@ func normalizedVideoResolutionTier(w, h int, labels ...string) int {
 	return best
 }
 
+// DetectVideoDynamicRange normalizes an HDR/Dolby Vision dynamic range marker
+// from a stream dynamicRange, gear, or quality label.
+func DetectVideoDynamicRange(raw string) string {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	if lower == "" {
+		return ""
+	}
+	if strings.Contains(lower, "dolby") || strings.Contains(lower, "dvh1") || strings.Contains(lower, "dvhe") || lower == "dv" {
+		return "DOLBY_VISION"
+	}
+	if strings.Contains(lower, "hdr10+") {
+		return "HDR10+"
+	}
+	if strings.Contains(lower, "hdr10") {
+		return "HDR10"
+	}
+	if strings.Contains(lower, "hlg") {
+		return "HLG"
+	}
+	if strings.Contains(lower, "hdr") || strings.Contains(lower, "pq") {
+		return "HDR"
+	}
+	return ""
+}
+
+// VideoDynamicRangeRank maps dynamic range / gear / quality labels to an ordered
+// rank (0 = SDR, 1 = HDR/HDR10/HLG/PQ, 2 = HDR10+/Dolby Vision).
+func VideoDynamicRangeRank(values ...string) int {
+	best := 0
+	for _, v := range values {
+		lower := strings.ToLower(strings.TrimSpace(v))
+		if lower == "" {
+			continue
+		}
+		rank := 0
+		if strings.Contains(lower, "dolby") || strings.Contains(lower, "dvh") || strings.Contains(lower, "hdr10+") || lower == "dv" {
+			rank = 2
+		} else if strings.Contains(lower, "hdr") || strings.Contains(lower, "hlg") || strings.Contains(lower, "pq") {
+			rank = 1
+		}
+		if rank > best {
+			best = rank
+		}
+	}
+	return best
+}
+
+// ProbeWeiboLocalVideoInfo lazily inspects the on-disk MP4 for a cached Weibo
+// video (without reading mdat or computing SHA-256) and returns an effective
+// DouyinVideoInfo reflecting true disk dimensions, probed FPS, measured bitrate
+// (when DurationSec >= 2 or local Bitrate == 0), and probed codec. When the file
+// is missing or unparseable, it falls back cleanly to dv with probed == false.
+func ProbeWeiboLocalVideoInfo(itemDir string, dv library.DouyinVideoInfo) (effective library.DouyinVideoInfo, inflatedBitrate bool, probed bool) {
+	effective = dv
+	if strings.TrimSpace(itemDir) == "" || strings.TrimSpace(dv.File) == "" {
+		return effective, false, false
+	}
+	full, err := library.ResolveItemPath(itemDir, dv.File)
+	if err != nil {
+		return effective, false, false
+	}
+	summary, err := InspectMP4StructureContext(context.Background(), full)
+	if err != nil {
+		return effective, false, false
+	}
+	probed = true
+	if summary.Width > 0 && summary.Height > 0 {
+		effective.Width = summary.Width
+		effective.Height = summary.Height
+	}
+	if summary.FPS > 0 {
+		effective.FPS = summary.FPS
+	}
+	if summary.DurationSec >= 2 && summary.Bitrate > 0 {
+		if dv.Bitrate > 0 && float64(dv.Bitrate) > float64(summary.Bitrate)*1.5 {
+			inflatedBitrate = true
+		}
+		effective.Bitrate = summary.Bitrate
+	} else if summary.Bitrate > 0 && effective.Bitrate == 0 {
+		effective.Bitrate = summary.Bitrate
+	}
+	if codec := summaryPrimaryVideoCodec(summary); codec != "" {
+		effective.Codec = codec
+	}
+	return effective, inflatedBitrate, true
+}
+
+// WeiboVideoInfoWithCheckedCeiling returns a copy of local with any previously
+// checked higher remote metrics folded in as an anti-loop ceiling for automatic
+// upgrade checks (downgrade checks must still compare against raw disk metrics).
+func WeiboVideoInfoWithCheckedCeiling(local library.DouyinVideoInfo) library.DouyinVideoInfo {
+	ceil := local
+	localPixels := int64(ceil.Width) * int64(ceil.Height)
+	checkedPixels := int64(local.CheckedWidth) * int64(local.CheckedHeight)
+	if checkedPixels > localPixels {
+		ceil.Width = local.CheckedWidth
+		ceil.Height = local.CheckedHeight
+	} else if local.CheckedTier > 0 {
+		curTier := normalizedVideoResolutionTier(ceil.Width, ceil.Height, ceil.QualityName, ceil.Gear)
+		if local.CheckedTier > curTier {
+			ceil.Width = 0
+			ceil.Height = 0
+			ceil.QualityName = fmt.Sprintf("%dP", local.CheckedTier)
+			ceil.Gear = ceil.QualityName
+		}
+	}
+	if VideoDynamicRangeRank(local.CheckedDynamicRange) > VideoDynamicRangeRank(ceil.DynamicRange, ceil.Gear, ceil.QualityName) {
+		ceil.DynamicRange = local.CheckedDynamicRange
+	}
+	if local.CheckedFPS > ceil.FPS {
+		ceil.FPS = local.CheckedFPS
+	}
+	if local.CheckedBitrate > ceil.Bitrate {
+		ceil.Bitrate = local.CheckedBitrate
+	}
+	return ceil
+}
+
+func videoBitrateUpgrades(localBitrate, remoteBitrate int64, requireMargin bool) bool {
+	if remoteBitrate <= 0 {
+		return false
+	}
+	if localBitrate <= 0 {
+		return true
+	}
+	if requireMargin {
+		return remoteBitrate*100 > localBitrate*105
+	}
+	return remoteBitrate > localBitrate
+}
+
 func videoStreamSpecsNeedUpgrade(
 	localW, localH, localFPS int,
 	localBitrate int64,
-	localQuality, localGear string,
+	localQuality, localGear, localDR string,
 	remoteW, remoteH, remoteFPS int,
 	remoteBitrate int64,
-	remoteQuality, remoteGear string,
+	remoteQuality, remoteGear, remoteDR string,
+	requireBitrateMargin bool,
 ) bool {
+	localDRRank := VideoDynamicRangeRank(localDR, localGear, localQuality)
+	remoteDRRank := VideoDynamicRangeRank(remoteDR, remoteGear, remoteQuality)
+	sameResUpgrades := func() bool {
+		if remoteDRRank > localDRRank {
+			return true
+		}
+		if remoteDRRank < localDRRank {
+			return false
+		}
+		if remoteFPS > 0 && (localFPS == 0 || remoteFPS > localFPS) {
+			return true
+		}
+		if localFPS > 0 && remoteFPS > 0 && remoteFPS < localFPS {
+			return false
+		}
+		return videoBitrateUpgrades(localBitrate, remoteBitrate, requireBitrateMargin)
+	}
+
 	localPixels := int64(localW) * int64(localH)
 	remotePixels := int64(remoteW) * int64(remoteH)
 	if localPixels > 0 && remotePixels > 0 {
@@ -1952,16 +2154,10 @@ func videoStreamSpecsNeedUpgrade(
 		if remotePixels < localPixels {
 			return false
 		}
-		if localFPS > 0 && remoteFPS > localFPS {
-			return true
-		}
-		if (localFPS == 0 || remoteFPS == 0 || remoteFPS >= localFPS) && localBitrate > 0 && remoteBitrate > localBitrate {
-			return true
-		}
-		return false
+		return sameResUpgrades()
 	}
 	// Dimension-less stream (e.g. Weibo /tv/api/component or page_info.urls without template=WxH):
-	// compare normalized resolution tier first, then FPS and bitrate within the same tier.
+	// compare normalized resolution tier first, then HDR, FPS and bitrate within the same tier.
 	localTier := normalizedVideoResolutionTier(localW, localH, localQuality, localGear)
 	remoteTier := normalizedVideoResolutionTier(remoteW, remoteH, remoteQuality, remoteGear)
 	if localTier > 0 && remoteTier > 0 {
@@ -1971,21 +2167,10 @@ func videoStreamSpecsNeedUpgrade(
 		if remoteTier < localTier {
 			return false
 		}
-		if localFPS > 0 && remoteFPS > localFPS {
-			return true
-		}
-		if (localFPS == 0 || remoteFPS == 0 || remoteFPS >= localFPS) && localBitrate > 0 && remoteBitrate > localBitrate {
-			return true
-		}
-		return false
+		return sameResUpgrades()
 	}
 	if localPixels == 0 {
-		if localFPS > 0 && remoteFPS > localFPS {
-			return true
-		}
-		if localBitrate > 0 && remoteBitrate > localBitrate {
-			return true
-		}
+		return sameResUpgrades()
 	}
 	return false
 }
@@ -2013,10 +2198,14 @@ func originalVideoResolutionNeedsUpgrade(
 }
 
 func planUpgradesSingleVideo(local library.ItemMetadata, plan WorkDownloadPlan) bool {
+	return planUpgradesSingleVideoOpts(local, plan, true)
+}
+
+func planUpgradesSingleVideoOpts(local library.ItemMetadata, plan WorkDownloadPlan, respectChecked bool) bool {
 	if !mediaIsValid(local, "video.mp4") || local.DouyinVideo == nil {
 		return true
 	}
-	dv := local.DouyinVideo
+	dv := *local.DouyinVideo
 	if strings.EqualFold(dv.Gear, douyinOriginalGear) || strings.Contains(dv.QualityName, douyinOriginalQuality) {
 		return originalVideoResolutionNeedsUpgrade(
 			dv.Width, dv.Height, dv.QualityName, dv.Gear,
@@ -2027,38 +2216,110 @@ func planUpgradesSingleVideo(local library.ItemMetadata, plan WorkDownloadPlan) 
 		!strings.EqualFold(dv.OriginalState, "unavailable") {
 		return true
 	}
+	requireMargin := false
+	if plan.Site == site.Weibo {
+		dv, _, _ = ProbeWeiboLocalVideoInfo(local.ItemDir, dv)
+		if respectChecked {
+			dv = WeiboVideoInfoWithCheckedCeiling(dv)
+		}
+		requireMargin = true
+	}
 	return videoStreamSpecsNeedUpgrade(
-		dv.Width, dv.Height, dv.FPS, dv.Bitrate, dv.QualityName, dv.Gear,
-		plan.Width, plan.Height, plan.FPS, plan.Bitrate, plan.QualityName, plan.VideoGear,
+		dv.Width, dv.Height, dv.FPS, dv.Bitrate, dv.QualityName, dv.Gear, dv.DynamicRange,
+		plan.Width, plan.Height, plan.FPS, plan.Bitrate, plan.QualityName, plan.VideoGear, plan.DynamicRange,
+		requireMargin,
 	)
 }
 
 func notePageVideoNeedsUpgrade(local *library.DouyinVideoInfo, remote PlannedNotePage) bool {
+	return notePageVideoNeedsUpgradeOpts("", "", local, remote, true)
+}
+
+func notePageVideoNeedsUpgradeOpts(siteID site.ID, itemDir string, local *library.DouyinVideoInfo, remote PlannedNotePage, respectChecked bool) bool {
 	if local == nil {
 		return false
 	}
+	dv := *local
 	remoteW, remoteH := remote.effectiveVideoDims()
-	if strings.EqualFold(local.Gear, douyinOriginalGear) || strings.Contains(local.QualityName, douyinOriginalQuality) {
+	if strings.EqualFold(dv.Gear, douyinOriginalGear) || strings.Contains(dv.QualityName, douyinOriginalQuality) {
 		return originalVideoResolutionNeedsUpgrade(
-			local.Width, local.Height, local.QualityName, local.Gear,
+			dv.Width, dv.Height, dv.QualityName, dv.Gear,
 			remoteW, remoteH, remote.QualityName, remote.Gear,
 		)
 	}
 	if len(remote.OriginalURLs) > 0 &&
-		!strings.EqualFold(local.OriginalState, "unavailable") {
+		!strings.EqualFold(dv.OriginalState, "unavailable") {
 		return true
 	}
+	requireMargin := false
+	if siteID == site.Weibo {
+		dv, _, _ = ProbeWeiboLocalVideoInfo(itemDir, dv)
+		if respectChecked {
+			dv = WeiboVideoInfoWithCheckedCeiling(dv)
+		}
+		requireMargin = true
+	}
 	return videoStreamSpecsNeedUpgrade(
-		local.Width, local.Height, local.FPS, local.Bitrate, local.QualityName, local.Gear,
-		remoteW, remoteH, remote.FPS, remote.Bitrate, remote.QualityName, remote.Gear,
+		dv.Width, dv.Height, dv.FPS, dv.Bitrate, dv.QualityName, dv.Gear, dv.DynamicRange,
+		remoteW, remoteH, remote.FPS, remote.Bitrate, remote.QualityName, remote.Gear, remote.DynamicRange,
+		requireMargin,
 	)
+}
+
+func weiboVideoSpecDowngrades(
+	local library.DouyinVideoInfo,
+	remoteW, remoteH, remoteFPS int,
+	remoteBitrate int64,
+	remoteQuality, remoteGear, remoteDR string,
+) bool {
+	localPixels := int64(local.Width) * int64(local.Height)
+	remotePixels := int64(remoteW) * int64(remoteH)
+	if localPixels > 0 && remotePixels > 0 {
+		if remotePixels < localPixels {
+			return true
+		}
+		if remotePixels > localPixels {
+			return false
+		}
+	} else {
+		localTier := normalizedVideoResolutionTier(local.Width, local.Height, local.QualityName, local.Gear)
+		remoteTier := normalizedVideoResolutionTier(remoteW, remoteH, remoteQuality, remoteGear)
+		if localTier > 0 && remoteTier > 0 {
+			if remoteTier < localTier {
+				return true
+			}
+			if remoteTier > localTier {
+				return false
+			}
+		}
+	}
+	localDR := VideoDynamicRangeRank(local.DynamicRange, local.Gear, local.QualityName)
+	remoteDRRank := VideoDynamicRangeRank(remoteDR, remoteGear, remoteQuality)
+	if remoteDRRank > localDR {
+		return false
+	}
+	if remoteDRRank < localDR {
+		return true
+	}
+	if local.FPS > 0 && remoteFPS > 0 {
+		if remoteFPS > local.FPS {
+			return false
+		}
+		if remoteFPS < local.FPS {
+			return true
+		}
+	}
+	if local.Bitrate > 0 && remoteBitrate > 0 && remoteBitrate*100 < local.Bitrate*95 {
+		return true
+	}
+	return false
 }
 
 func singleVideoIsDowngraded(local library.ItemMetadata, plan WorkDownloadPlan) bool {
 	if !mediaIsValid(local, "video.mp4") || local.DouyinVideo == nil {
 		return false
 	}
-	dv := local.DouyinVideo
+	dv := *local.DouyinVideo
 	// Only enforce stream downgrade when referring to the same underlying video identity.
 	lID := library.SanitizeMediaToken(dv.MediaID)
 	if lID == "" && len(local.AssetIDs) == 1 {
@@ -2079,6 +2340,10 @@ func singleVideoIsDowngraded(local library.ItemMetadata, plan WorkDownloadPlan) 
 		!(localPixels > 0 && planPixels > localPixels) {
 		return true
 	}
+	if plan.Site == site.Weibo {
+		dv, _, _ = ProbeWeiboLocalVideoInfo(local.ItemDir, dv)
+		return weiboVideoSpecDowngrades(dv, plan.Width, plan.Height, plan.FPS, plan.Bitrate, plan.QualityName, plan.VideoGear, plan.DynamicRange)
+	}
 	if localPixels > 0 && planPixels > 0 && planPixels < localPixels {
 		return true
 	}
@@ -2090,13 +2355,22 @@ func singleVideoIsDowngraded(local library.ItemMetadata, plan WorkDownloadPlan) 
 }
 
 func videoPageDowngradesLocalInfo(siteID site.ID, local *library.DouyinVideoInfo, page PlannedNotePage) bool {
+	return videoPageDowngradesLocalInfoInDir(siteID, "", local, page)
+}
+
+func videoPageDowngradesLocalInfoInDir(siteID site.ID, itemDir string, local *library.DouyinVideoInfo, page PlannedNotePage) bool {
 	if local == nil {
 		return false
 	}
+	dv := *local
 	pageW, pageH := page.effectiveVideoDims()
-	localPixels := int64(local.Width) * int64(local.Height)
+	if siteID == site.Weibo {
+		dv, _, _ = ProbeWeiboLocalVideoInfo(itemDir, dv)
+		return weiboVideoSpecDowngrades(dv, pageW, pageH, page.FPS, page.Bitrate, page.QualityName, page.Gear, page.DynamicRange)
+	}
+	localPixels := int64(dv.Width) * int64(dv.Height)
 	pagePixels := int64(pageW) * int64(pageH)
-	isLocalOriginal := strings.EqualFold(local.Gear, douyinOriginalGear) || strings.Contains(local.QualityName, douyinOriginalQuality)
+	isLocalOriginal := strings.EqualFold(dv.Gear, douyinOriginalGear) || strings.Contains(dv.QualityName, douyinOriginalQuality)
 	if siteID == site.Douyin && isLocalOriginal &&
 		len(page.OriginalURLs) == 0 && !strings.EqualFold(page.Gear, douyinOriginalGear) &&
 		!(localPixels > 0 && pagePixels > localPixels) {
@@ -2105,7 +2379,7 @@ func videoPageDowngradesLocalInfo(siteID site.ID, local *library.DouyinVideoInfo
 	if localPixels > 0 && pagePixels > 0 && pagePixels < localPixels {
 		return true
 	}
-	if siteID == site.X && local.Bitrate > 0 && page.Bitrate > 0 && page.Bitrate < local.Bitrate &&
+	if siteID == site.X && dv.Bitrate > 0 && page.Bitrate > 0 && page.Bitrate < dv.Bitrate &&
 		(pagePixels == 0 || pagePixels <= localPixels) {
 		return true
 	}
@@ -2145,7 +2419,7 @@ func checkWorkPlanDegradedVsLocal(local library.ItemMetadata, plan WorkDownloadP
 			return wrapRemoteDegradedMsg("源站媒体降级为 HLS 分段流，已保留本地 MP4")
 		}
 		if lp.VideoInfo != nil && !durationChangedSubstantively(lp.Duration, p.DurationSec) &&
-			videoPageDowngradesLocalInfo(plan.Site, lp.VideoInfo, p) {
+			videoPageDowngradesLocalInfoInDir(plan.Site, local.ItemDir, lp.VideoInfo, p) {
 			return wrapRemoteDegradedMsg("源站流清晰度低于本地已缓存版本，已保留本地原文件")
 		}
 	}
@@ -2920,7 +3194,7 @@ func copyLocalMediaToStageAs(localMeta library.ItemMetadata, srcRel, dstStem, ro
 	out.Path = dstRel
 	out.Bytes = n
 	out.SHA256 = sha
-	if localMeta.Site == string(site.Douyin) {
+	if localMeta.Site == string(site.Douyin) || localMeta.Site == string(site.Weibo) {
 		switch out.Role {
 		case "image", "cover", "image_nowm", "edit_image":
 			if srcFull, rErr := library.ResolveItemPath(localMeta.ItemDir, srcRel); rErr == nil {

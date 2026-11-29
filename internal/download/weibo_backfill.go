@@ -133,15 +133,23 @@ func (m *Manager) BackfillWeiboNoWMCompanions(
 	}
 
 	targetWeiboStd := library.WeiboCacheStandardVersion
-	if meta.EditCount > 0 && len(meta.EditHistory) == 0 {
-		// CDN-only backfill did not fetch DEC-094 EditHistory; stamp v3 so NoWM
-		// backfill never repeats while v4 editHistory backfill stays eligible.
+	hasV6Defects := weiboBackfillHasUnresolvedV6Defects(meta)
+	if hasV6Defects {
+		// CDN-only NoWM backfill does not fetch EditHistory, repair placeholder
+		// GIFs, upgrade covers/videos, or replace low-res/inflated static photos.
+		// Cap at v3 (WeiboNoWMStandardVersion) so NoWM backfill never repeats
+		// while v6 full-API backfill stays eligible for those defects.
 		targetWeiboStd = library.WeiboNoWMStandardVersion
+	}
+
+	dimsSynced := false
+	if !hasV6Defects {
+		dimsSynced = syncWeiboStaticDiskDimsInMeta(&meta)
 	}
 
 	slots := library.WeiboStaticImageSlotsMissingNoWM(meta)
 	if len(slots) == 0 {
-		needSave := res.LinksCleaned || assetIDsUpdated
+		needSave := res.LinksCleaned || assetIDsUpdated || dimsSynced
 		if meta.CacheStandardVersion < targetWeiboStd {
 			meta.CacheStandardVersion = targetWeiboStd
 			res.StampedStandard = true
@@ -281,7 +289,7 @@ func (m *Manager) BackfillWeiboNoWMCompanions(
 		res.StampedStandard = true
 	}
 
-	if res.AddedCompanions > 0 || res.LinksCleaned || res.StampedStandard || assetIDsUpdated {
+	if res.AddedCompanions > 0 || res.LinksCleaned || res.StampedStandard || assetIDsUpdated || dimsSynced {
 		saved, sErr := m.lib.SaveItem(meta.ItemDir, meta)
 		if sErr != nil {
 			rollbackMoved()
@@ -292,6 +300,153 @@ func (m *Manager) BackfillWeiboNoWMCompanions(
 		res.Item = meta
 	}
 	return res, nil
+}
+
+func isWeiboKnownLowResPreviewWidth(w int) bool {
+	switch w {
+	case 440, 690, 720, 960, 1080:
+		return true
+	default:
+		return false
+	}
+}
+
+// weiboBackfillHasUnresolvedV6Defects reports whether a Weibo item has media or
+// metadata defects that CDN-only /oslarge/ backfill cannot resolve (missing
+// EditHistory, placeholder GIFs on disk, videos, covers, unflagged/non-.gif GIF
+// slots, or low-res/inflated static primary images). When true, Bucket B caps
+// CacheStandardVersion at v3 (WeiboNoWMStandardVersion) so full-API v6 backfill
+// stays eligible. Watermark-free companions (role "image_nowm", DEC-078) are
+// explicitly excluded.
+func weiboBackfillHasUnresolvedV6Defects(meta library.ItemMetadata) bool {
+	if meta.EditCount > 0 && len(meta.EditHistory) == 0 {
+		return true
+	}
+	if strings.EqualFold(meta.Kind, "video") || meta.DouyinVideo != nil {
+		return true
+	}
+	mediaByPath := make(map[string]library.MediaFile, len(meta.Media))
+	for _, mf := range meta.Media {
+		if mf.Path != "" {
+			mediaByPath[mf.Path] = mf
+		}
+		if mf.Role == "video" || mf.Role == "cover" {
+			return true
+		}
+		if mf.Role == "image" && IsWeiboLocalPlaceholderImage(meta.ItemDir, mf.Path, mf.Source, mf.Width, mf.Height, mf.GIF) {
+			return true
+		}
+	}
+	checkStaticImage := func(rel, src string, manifestW, manifestH int) bool {
+		if strings.TrimSpace(rel) == "" {
+			return false
+		}
+		if weiboImageSourceLooksCompressed(src) {
+			return true
+		}
+		full, err := library.ResolveItemPath(meta.ItemDir, rel)
+		if err != nil {
+			return false
+		}
+		dw, dh, ok := DecodeImageDimensions(full)
+		if !ok {
+			return manifestW <= 0 || manifestH <= 0
+		}
+		if isWeiboKnownLowResPreviewWidth(dw) {
+			return true
+		}
+		if manifestW > 0 && manifestH > 0 && int64(dw)*int64(dh)*2 <= int64(manifestW)*int64(manifestH) {
+			return true
+		}
+		return false
+	}
+	if len(meta.NotePages) > 0 {
+		for _, pg := range meta.NotePages {
+			if pg.Kind == "video" || pg.Video != "" || pg.Cover != "" {
+				return true
+			}
+			if pg.Image == "" {
+				continue
+			}
+			mf := mediaByPath[pg.Image]
+			isGIFFile := strings.EqualFold(filepath.Ext(pg.Image), ".gif")
+			if isGIFFile {
+				if IsWeiboLocalPlaceholderImage(meta.ItemDir, pg.Image, mf.Source, firstPositiveInt(mf.Width, pg.Width), firstPositiveInt(mf.Height, pg.Height), pg.GIF || mf.GIF) {
+					return true
+				}
+				if !pg.GIF {
+					return true
+				}
+				continue
+			}
+			if pg.GIF {
+				return true
+			}
+			if checkStaticImage(pg.Image, mf.Source, firstPositiveInt(mf.Width, pg.Width), firstPositiveInt(mf.Height, pg.Height)) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, mf := range meta.Media {
+		if mf.Role != "image" {
+			continue
+		}
+		isGIFFile := strings.EqualFold(filepath.Ext(mf.Path), ".gif")
+		if isGIFFile {
+			if !mf.GIF {
+				return true
+			}
+			continue
+		}
+		if mf.GIF {
+			return true
+		}
+		if checkStaticImage(mf.Path, mf.Source, mf.Width, mf.Height) {
+			return true
+		}
+	}
+	return false
+}
+
+func syncWeiboStaticDiskDimsInMeta(meta *library.ItemMetadata) bool {
+	if meta == nil || strings.TrimSpace(meta.ItemDir) == "" {
+		return false
+	}
+	changed := false
+	dimsByPath := make(map[string][2]int, len(meta.Media))
+	for i := range meta.Media {
+		mf := &meta.Media[i]
+		if mf.Role != "image" || strings.TrimSpace(mf.Path) == "" {
+			continue
+		}
+		full, err := library.ResolveItemPath(meta.ItemDir, mf.Path)
+		if err != nil {
+			continue
+		}
+		if dw, dh, ok := DecodeImageDimensions(full); ok {
+			dimsByPath[mf.Path] = [2]int{dw, dh}
+			if mf.Width != dw || mf.Height != dh {
+				mf.Width = dw
+				mf.Height = dh
+				changed = true
+			}
+		}
+	}
+	for i := range meta.NotePages {
+		pg := &meta.NotePages[i]
+		if pg.Image == "" {
+			continue
+		}
+		if d, ok := dimsByPath[pg.Image]; ok {
+			if pg.Width != d[0] || pg.Height != d[1] {
+				pg.Width = d[0]
+				pg.Height = d[1]
+				changed = true
+			}
+		}
+	}
+	return changed
 }
 
 func wrapWeiboBackfillStorageErr(err error) error {
