@@ -498,7 +498,7 @@ func TestAdapterRegistryPlanDownloadAndSubscriptionSnapshotSanitization(t *testi
 				Index:        2,
 				Kind:         MediaKindVideo,
 				ImageURL:     "https://pbs.twimg.com/ext_tw_video_thumb/2/cover.jpg",
-				VideoURL:     "https://video.twimg.com/ext_tw_video/2/pu/vid/1280x720/v.mp4",
+				VideoURL:     "https://video.twimg.com/ext_tw_video/2/pu/vid/avc1/1280x720/v.mp4",
 				VideoBitrate: 2176000,
 			},
 			{
@@ -526,7 +526,7 @@ func TestAdapterRegistryPlanDownloadAndSubscriptionSnapshotSanitization(t *testi
 		t.Fatalf("mixed plan = (kind=%q len=%d), want image_note with 4 assets", mixedPlan.Kind, len(mixedPlan.Images))
 	}
 	wantRoles := []string{"image", "video", "hls_only", "gif"}
-	wantCodecs := []string{"", "avc", "hls", "avc"}
+	wantCodecs := []string{"", "avc", "hls", ""}
 	for i := range wantRoles {
 		got := mixedPlan.Images[i]
 		if got.MediaRole != wantRoles[i] || got.VideoCodec != wantCodecs[i] {

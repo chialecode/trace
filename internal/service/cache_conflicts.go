@@ -1726,7 +1726,46 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 		return cachedInspectDecision{action: inspectSkipNoOp}
 	}
 
-	mediaItems, singleVideo, _ := post.EffectiveMediaWithOrigin()
+	focalMediaItems, focalSingleVideo, _ := post.EffectiveMediaWithOrigin()
+	hasRemoteThreadParts := len(post.ThreadAncestors) > 0 || len(post.Thread) > 0
+	mediaItems := focalMediaItems
+	singleVideo := focalSingleVideo
+	if hasRemoteThreadParts {
+		hasThreadExtraMedia := false
+		for i := range post.ThreadAncestors {
+			if len(collectXThreadPartMedia(&post.ThreadAncestors[i])) > 0 {
+				hasThreadExtraMedia = true
+				break
+			}
+		}
+		if !hasThreadExtraMedia {
+			for i := range post.Thread {
+				if len(collectXThreadPartMedia(&post.Thread[i])) > 0 {
+					hasThreadExtraMedia = true
+					break
+				}
+			}
+		}
+		if hasThreadExtraMedia {
+			var combined []x.MediaItem
+			for i := range post.ThreadAncestors {
+				combined = append(combined, collectXThreadPartMedia(&post.ThreadAncestors[i])...)
+			}
+			if focalSingleVideo != nil {
+				combined = append(combined, *focalSingleVideo)
+			} else {
+				combined = append(combined, focalMediaItems...)
+			}
+			for i := range post.Thread {
+				combined = append(combined, collectXThreadPartMedia(&post.Thread[i])...)
+			}
+			for i := range combined {
+				combined[i].Index = i + 1
+			}
+			mediaItems = combined
+			singleVideo = nil
+		}
+	}
 	var remoteMediaKeys []string
 	fpKind := "dynamic"
 	fpPages := len(mediaItems)
@@ -1815,6 +1854,7 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 	// DEC-093 / DEC-096: Detect older X article posts (direct, retweeted, or
 	// quoted) stored only as a degraded CardKindArticle stub (no ItemArticle)
 	// so they upgrade via TweetDetail without tripping false text/media conflicts.
+	effArt, _ := post.EffectiveArticle()
 	localDegradedArticle := meta.Article == nil &&
 		(xPostHasArticleSignal(&post, 0) ||
 			(meta.Card != nil && strings.EqualFold(strings.TrimSpace(meta.Card.Kind), "article")) ||
@@ -1822,23 +1862,33 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 	if localDegradedArticle && meta.CacheStandardVersion < library.XCacheStandardVersion {
 		return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 	}
+	// Issue #215: Detect existing < v4 X Article items that now expose additional
+	// unreferenced media_entities images (or missing cover).
+	needArticleMediaUpgrade := meta.Article != nil && effArt != nil &&
+		meta.CacheStandardVersion < library.XCacheStandardVersion &&
+		xArticleHasAdditionalMedia(meta.Article, effArt)
 
-	// Handle multi-tweet threads on UserTweets list where only the focal tweet is present in post.
+	// Handle multi-tweet threads on UserTweets list where only the focal tweet is present in post,
+	// and align localFocalText whenever meta.Thread holds multi-part concatenated text.
 	unstitchedThreadOnList := strings.TrimSpace(post.SelfThreadID) != "" &&
 		len(post.Thread) == 0 && len(post.ThreadAncestors) == 0 && len(meta.Thread) > 1
 	localFocalText := firstNonEmpty(meta.Text, meta.Desc)
 	localComparePages := meta.NotePages
-	if unstitchedThreadOnList {
+	if len(meta.Thread) > 1 {
 		for _, tp := range meta.Thread {
 			if strings.TrimSpace(tp.ID) == strings.TrimSpace(post.ID) {
-				localFocalText = tp.Text
-				var sub []library.NotePageRecord
-				for _, idx := range tp.MediaIndexes {
-					if idx >= 1 && idx <= len(meta.NotePages) {
-						sub = append(sub, meta.NotePages[idx-1])
-					}
+				if strings.TrimSpace(tp.Text) != "" {
+					localFocalText = tp.Text
 				}
-				localComparePages = sub
+				if unstitchedThreadOnList {
+					var sub []library.NotePageRecord
+					for _, idx := range tp.MediaIndexes {
+						if idx >= 1 && idx <= len(meta.NotePages) {
+							sub = append(sub, meta.NotePages[idx-1])
+						}
+					}
+					localComparePages = sub
+				}
 				break
 			}
 		}
@@ -1863,7 +1913,7 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 			}
 		}
 
-		if !unstitchedThreadOnList && isSafeXSupersetEnrichment(meta, localComparePages, localSingleVid, mediaItems, singleVideo, remoteSingleVid) {
+		if !unstitchedThreadOnList && isSafeXSupersetEnrichment(meta, localComparePages, localSingleVid, mediaItems, singleVideo, remoteSingleVid, effArt != nil) {
 			needSupersetEnrichment = true
 		} else {
 			if !unstitchedThreadOnList && remoteSingleVid != localSingleVid {
@@ -1944,11 +1994,11 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 	}
 
 	// (b) Safe upgrade / completion.
-	if needSupersetEnrichment || needNoteTweetUpgrade {
+	if needSupersetEnrichment || needNoteTweetUpgrade || needArticleMediaUpgrade {
 		return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 	}
 	if library.NeedsCompletion(meta) {
-		if !allMissingAreXHLSOnlyWhenStillHLS(meta.Missing, mediaItems) {
+		if !allMissingAreXUnrecoverable(meta.Missing, mediaItems) {
 			return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 		}
 	}
@@ -1984,7 +2034,16 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 			}
 		}
 	}
-	if len(post.Thread) > 0 && len(post.Thread)+1 > len(meta.Thread) {
+	// Issue #215: Card-only posts cached below v4 may hold a _large card cover;
+	// trigger one upgrade sweep so x_plan downloads _original and verifies pixels.
+	if meta.CacheStandardVersion < library.XCacheStandardVersion &&
+		meta.Article == nil && !remoteSingleVid && len(mediaItems) == 0 &&
+		len(meta.NotePages) == 0 && meta.DouyinVideo == nil &&
+		xPostCardCoverURL(&post) != "" &&
+		(b == nil || b.GetSettings().Download.SaveCover) {
+		return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+	}
+	if hasRemoteThreadParts && len(post.ThreadAncestors)+1+len(post.Thread) > len(meta.Thread) {
 		return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 	}
 	// DEC-096: UserTweets only carries SelfThreadID (without stitched Thread);
@@ -2208,21 +2267,75 @@ func hasMissingItem(missing []library.MissingRecord, item string) bool {
 	return false
 }
 
-func allMissingAreXHLSOnlyWhenStillHLS(missing []library.MissingRecord, remoteMedia []x.MediaItem) bool {
+func allMissingAreXUnrecoverable(missing []library.MissingRecord, remoteMedia []x.MediaItem) bool {
 	if len(missing) == 0 {
 		return false
 	}
-	for _, m := range missing {
-		if !strings.Contains(m.Reason, download.XHLSOnlyMissingReason) {
-			return false
+	hasRemoteHLS := false
+	hasRemoteUnavailable := false
+	hasRecoverableVideo := false
+	for _, rm := range remoteMedia {
+		if rm.Unavailable {
+			hasRemoteUnavailable = true
+		}
+		if rm.HLSOnly {
+			hasRemoteHLS = true
+		}
+		if (rm.Kind == x.MediaKindVideo || rm.Kind == x.MediaKindGIF) && !rm.HLSOnly && !rm.Unavailable && strings.TrimSpace(rm.VideoURL) != "" {
+			hasRecoverableVideo = true
 		}
 	}
-	for _, rm := range remoteMedia {
-		if rm.Kind == x.MediaKindVideo && !rm.GIF && !rm.HLSOnly && strings.TrimSpace(rm.VideoURL) != "" {
-			return false
+	for _, m := range missing {
+		if strings.Contains(m.Reason, download.XHLSOnlyMissingReason) {
+			if !hasRemoteHLS && hasRecoverableVideo {
+				return false
+			}
+			continue
 		}
+		if hasRemoteUnavailable && strings.Contains(m.Reason, "该媒体") {
+			continue
+		}
+		return false
 	}
 	return true
+}
+
+func xPostCardCoverURL(p *x.Post) string {
+	if p == nil {
+		return ""
+	}
+	if p.Card != nil && strings.TrimSpace(p.Card.CoverURL) != "" {
+		return strings.TrimSpace(p.Card.CoverURL)
+	}
+	if p.IsRetweet && p.Retweeted != nil && !p.Retweeted.Unavailable && p.Retweeted.Card != nil && strings.TrimSpace(p.Retweeted.Card.CoverURL) != "" {
+		return strings.TrimSpace(p.Retweeted.Card.CoverURL)
+	}
+	if p.Quoted != nil && !p.Quoted.Unavailable && p.Quoted.Card != nil && strings.TrimSpace(p.Quoted.Card.CoverURL) != "" {
+		return strings.TrimSpace(p.Quoted.Card.CoverURL)
+	}
+	return ""
+}
+
+func xArticleHasAdditionalMedia(localArt *library.ItemArticle, remoteArt *x.Article) bool {
+	if localArt == nil || remoteArt == nil {
+		return false
+	}
+	if remoteArt.Cover != nil && strings.TrimSpace(localArt.CoverRel) == "" {
+		return true
+	}
+	localImgBlocks := 0
+	for _, blk := range localArt.Blocks {
+		if strings.TrimSpace(blk.MediaRel) != "" {
+			localImgBlocks++
+		}
+	}
+	remoteImgBlocks := 0
+	for _, blk := range remoteArt.Blocks {
+		if blk.Image != nil {
+			remoteImgBlocks++
+		}
+	}
+	return remoteImgBlocks > localImgBlocks
 }
 
 func xPostHasValidDownloadableMedia(post *x.Post) bool {
@@ -2771,11 +2884,11 @@ func isSafeWeiboSupersetEnrichment(meta library.ItemMetadata, post weibo.Post, i
 	return true
 }
 
-func isSafeXSupersetEnrichment(meta library.ItemMetadata, localComparePages []library.NotePageRecord, localSingleVid bool, mediaItems []x.MediaItem, singleVideo *x.MediaItem, remoteSingleVid bool) bool {
+func isSafeXSupersetEnrichment(meta library.ItemMetadata, localComparePages []library.NotePageRecord, localSingleVid bool, mediaItems []x.MediaItem, singleVideo *x.MediaItem, remoteSingleVid bool, hasRemoteArticle bool) bool {
 	if meta.CacheStandardVersion >= library.XCacheStandardVersion {
 		return false
 	}
-	if !localSingleVid && len(localComparePages) == 0 && !hasValidLocalMedia(meta) {
+	if !localSingleVid && len(localComparePages) == 0 && (!hasValidLocalMedia(meta) || (meta.Article != nil && hasRemoteArticle)) {
 		return remoteSingleVid || len(mediaItems) > 0
 	}
 	if localSingleVid && !remoteSingleVid && len(mediaItems) > 1 {

@@ -1329,24 +1329,7 @@ func mapXPollSummaryDTO(p *x.PollSummary) *XPollSummaryDTO {
 }
 
 func formatXMediaQualityLabel(width, height int, bitrate int64) string {
-	switch {
-	case height >= 2160 || width >= 3840:
-		return "2160P"
-	case height >= 1440 || width >= 2560:
-		return "1440P"
-	case height >= 1080 || width >= 1920:
-		return "1080P"
-	case height >= 720 || width >= 1280:
-		return "720P"
-	case height >= 480 || width >= 854:
-		return "480P"
-	case height > 0:
-		return strconv.Itoa(height) + "P"
-	case bitrate > 0:
-		return strconv.FormatInt(bitrate/1000, 10) + "kbps"
-	default:
-		return ""
-	}
+	return x.FormatVideoQualityLabel(width, height, bitrate)
 }
 
 func mapXMediaItems(items []x.MediaItem) []XMediaItemDTO {
