@@ -272,6 +272,12 @@ func preserveValidPreviousImages(
 			cp := old
 			cp.Bytes = sz
 			cp.SHA256 = sha
+			if previous.Site == string(site.Douyin) {
+				if dw, dh, dOK := DecodeImageDimensions(full); dOK {
+					cp.Width = dw
+					cp.Height = dh
+				}
+			}
 			mediaFiles = append(mediaFiles, cp)
 			coveredPaths[cp.Path] = true
 			coveredStems[stemKey] = true
@@ -336,6 +342,10 @@ func preserveValidPreviousImagesForStage(
 				cp := mf
 				cp.Bytes = copied.Bytes
 				cp.SHA256 = copied.SHA256
+				if copied.Width > 0 && copied.Height > 0 {
+					cp.Width = copied.Width
+					cp.Height = copied.Height
+				}
 				kept = append(kept, cp)
 				keptPaths[cp.Path] = true
 			}
@@ -675,8 +685,16 @@ func DecodeImageDimensions(filePath string) (w, h int, ok bool) {
 // Whenever localFull is non-empty and its on-disk image header can be decoded,
 // on-disk dimensions take precedence over manifest dimensions (matching
 // VerifyUpgradedImageNotDowngraded); localW/localH are used only as fallback
-// for formats stdlib does not decode (e.g. AVIF/HEIC). It never permits a known
-// pixel-count downgrade (plannedPixels < localPixels).
+// for formats stdlib does not decode (e.g. AVIF/HEIC).
+//
+// Strictly higher planned pixel counts (plannedPixels > localPixels) always
+// permit an upgrade attempt. When plannedPixels <= localPixels (or dimensions
+// are absent), it returns false unless opts.UpgradeCandidate indicates an
+// active format/template upgrade below TargetCacheStandardVersion; in that case
+// API-declared plannedW/plannedH are treated as advisory (some endpoints, such
+// as Douyin Live Photos, report preview/video dimensions smaller than the
+// actual CDN still image), and VerifyUpgradedImageNotDowngraded enforces
+// newPixels >= localPixels against actual decoded bytes on disk before swap.
 func ShouldUpgradeLocalImageSlot(
 	localFull, localRel, localSource string,
 	localW, localH int,
@@ -702,13 +720,8 @@ func ShouldUpgradeLocalImageSlot(
 	}
 	localPixels := int64(lw) * int64(lh)
 	plannedPixels := int64(plannedW) * int64(plannedH)
-	if localPixels > 0 && plannedPixels > 0 {
-		if plannedPixels < localPixels {
-			return false
-		}
-		if plannedPixels > localPixels {
-			return true
-		}
+	if localPixels > 0 && plannedPixels > 0 && plannedPixels > localPixels {
+		return true
 	}
 	if opts.UpgradeCandidate != nil {
 		if opts.TargetCacheStandardVersion <= 0 || opts.LocalCacheStandardVersion < opts.TargetCacheStandardVersion {

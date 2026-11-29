@@ -1191,7 +1191,7 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 		}
 	}
 
-	// Tier 0 lock-free metadata backfill: AssetIDs, MediaID, and DouyinCacheStandardVersion = 4.
+	// Tier 0 lock-free metadata backfill: AssetIDs, MediaID, real on-disk image dimensions, and DouyinCacheStandardVersion.
 	needTier0 := false
 	if len(meta.AssetIDs) == 0 && len(remoteAssets) > 0 {
 		needTier0 = true
@@ -1236,6 +1236,42 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 					if fresh.NotePages[i].MediaID == "" && pageMediaIDs[i] != "" {
 						fresh.NotePages[i].MediaID = pageMediaIDs[i]
 						changed = true
+					}
+				}
+			}
+			// Sync stale manifest image dimensions (e.g. Douyin Live Photo API-advisory
+			// 1080x1920 vs real 2160x3840 still image on disk) when upgrading below v5.
+			if fresh.CacheStandardVersion < library.DouyinCacheStandardVersion {
+				decodedByPath := make(map[string][2]int)
+				for i := range fresh.Media {
+					mf := &fresh.Media[i]
+					if mf.Role != "image" && mf.Role != "cover" {
+						continue
+					}
+					if full, rErr := library.ResolveItemPath(fresh.ItemDir, mf.Path); rErr == nil {
+						if dw, dh, dOK := download.DecodeImageDimensions(full); dOK {
+							decodedByPath[mf.Path] = [2]int{dw, dh}
+							if mf.Width != dw || mf.Height != dh {
+								mf.Width = dw
+								mf.Height = dh
+								changed = true
+							}
+						}
+					}
+				}
+				if remoteKind == "dynamic" {
+					for i := range fresh.NotePages {
+						pg := &fresh.NotePages[i]
+						if pg.Kind == "video" || pg.Image == "" {
+							continue
+						}
+						if dims, ok := decodedByPath[pg.Image]; ok {
+							if pg.Width != dims[0] || pg.Height != dims[1] {
+								pg.Width = dims[0]
+								pg.Height = dims[1]
+								changed = true
+							}
+						}
 					}
 				}
 			}

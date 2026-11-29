@@ -516,12 +516,27 @@ func TestShouldUpgradeAndVerifyLocalImageSlotGuards(t *testing.T) {
 	}
 
 	alwaysCand := func(_, _ string) bool { return true }
+	neverCand := func(_, _ string) bool { return false }
 	optsBelow := ImageSlotUpgradeOptions{UpgradeCandidate: alwaysCand, LocalCacheStandardVersion: 2, TargetCacheStandardVersion: 4}
 	optsAt := ImageSlotUpgradeOptions{UpgradeCandidate: alwaysCand, LocalCacheStandardVersion: 4, TargetCacheStandardVersion: 4}
+	optsNoCand := ImageSlotUpgradeOptions{UpgradeCandidate: nil, LocalCacheStandardVersion: 2, TargetCacheStandardVersion: 4}
+	optsFalseCand := ImageSlotUpgradeOptions{UpgradeCandidate: neverCand, LocalCacheStandardVersion: 2, TargetCacheStandardVersion: 4}
 
-	// Lower planned pixels -> false even if UpgradeCandidate is true.
-	if ShouldUpgradeLocalImageSlot(local1200, "images/01.jpg", "https://cdn.example.com/a.jpg", 0, 0, []string{"https://cdn.example.com/b.jpg"}, 60, 50, optsBelow) {
-		t.Fatal("ShouldUpgradeLocalImageSlot must block planned pixel downgrade")
+	// Lower planned pixels with no active format/template upgrade (nil/false UpgradeCandidate or already at target std) -> MUST return false.
+	if ShouldUpgradeLocalImageSlot(local1200, "images/01.jpg", "https://cdn.example.com/a.jpg", 0, 0, []string{"https://cdn.example.com/b.jpg"}, 60, 50, optsNoCand) {
+		t.Fatal("ShouldUpgradeLocalImageSlot must block planned pixel downgrade when UpgradeCandidate is nil")
+	}
+	if ShouldUpgradeLocalImageSlot(local1200, "images/01.jpg", "https://cdn.example.com/a.jpg", 0, 0, []string{"https://cdn.example.com/b.jpg"}, 60, 50, optsFalseCand) {
+		t.Fatal("ShouldUpgradeLocalImageSlot must block planned pixel downgrade when UpgradeCandidate returns false")
+	}
+	if ShouldUpgradeLocalImageSlot(local1200, "images/01.jpg", "https://cdn.example.com/a.jpg", 0, 0, []string{"https://cdn.example.com/b.jpg"}, 60, 50, optsAt) {
+		t.Fatal("ShouldUpgradeLocalImageSlot must block planned pixel downgrade once at target standard version")
+	}
+	// Lower API-advisory planned pixels WITH active UpgradeCandidate below target std (e.g. Douyin Live Photo
+	// API reporting 1080x1920 preview dims while on-disk & CDN stills are 2160x3840) -> MUST allow download
+	// attempt and rely on VerifyUpgradedImageNotDowngraded to enforce real decoded pixel count!
+	if !ShouldUpgradeLocalImageSlot(local1200, "images/01.webp", "https://cdn.example.com/a.webp", 0, 0, []string{"https://cdn.example.com/b.jpg"}, 60, 50, optsBelow) {
+		t.Fatal("ShouldUpgradeLocalImageSlot must allow format/template UpgradeCandidate despite lower API-advisory planned pixels")
 	}
 	// Higher planned pixels -> true even at target standard version.
 	if !ShouldUpgradeLocalImageSlot(local1200, "images/01.jpg", "https://cdn.example.com/a.jpg", 0, 0, []string{"https://cdn.example.com/b.jpg"}, 240, 200, optsAt) {
@@ -560,13 +575,19 @@ func TestShouldUpgradeAndVerifyLocalImageSlotGuards(t *testing.T) {
 	}) {
 		t.Fatal("on-disk 60x50 < planned 200x100 must trigger upgrade even when stale manifest claims 200x100")
 	}
-	// Case B: Manifest claims 60x50, but disk actually holds 120x100; planned is 100x80 -> MUST reject downgrade even when UpgradeCandidate is true.
-	if ShouldUpgradeLocalImageSlot(local1200, "images/01.jpg", "https://cdn.example.com/a.jpg", 60, 50, []string{"https://cdn.example.com/small.jpg"}, 100, 80, optsBelow) {
+	// Case B: Manifest claims 60x50, but disk actually holds 120x100; planned is 100x80 with no active format upgrade -> MUST use on-disk 120x100 and return false.
+	if ShouldUpgradeLocalImageSlot(local1200, "images/01.jpg", "https://cdn.example.com/a.jpg", 60, 50, []string{"https://cdn.example.com/small.jpg"}, 100, 80, optsFalseCand) {
 		t.Fatal("on-disk 120x100 > planned 100x80 must reject downgrade even when stale manifest claims 60x50")
 	}
-	// Case C: Non-decodable AVIF on disk falls back cleanly to manifest dims (200x100 > planned 100x50 -> rejects downgrade).
-	if ShouldUpgradeLocalImageSlot(newAVIF, "images/01.avif", "", 200, 100, []string{"https://cdn.example.com/small.avif"}, 100, 50, optsBelow) {
-		t.Fatal("AVIF fallback to manifest 200x100 > planned 100x50 must reject downgrade")
+	if ShouldUpgradeLocalImageSlot(local1200, "images/01.jpg", "https://cdn.example.com/a.jpg", 60, 50, []string{"https://cdn.example.com/small.jpg"}, 100, 80, optsAt) {
+		t.Fatal("on-disk 120x100 > planned 100x80 must reject downgrade at target std even when stale manifest claims 60x50")
+	}
+	// Case C: Non-decodable AVIF on disk falls back cleanly to manifest dims (200x100 > planned 100x50 -> false without active upgrade).
+	if ShouldUpgradeLocalImageSlot(newAVIF, "images/01.avif", "", 200, 100, []string{"https://cdn.example.com/small.avif"}, 100, 50, optsFalseCand) {
+		t.Fatal("AVIF fallback to manifest 200x100 > planned 100x50 must reject downgrade without active UpgradeCandidate")
+	}
+	if !ShouldUpgradeLocalImageSlot(newAVIF, "images/01.avif", "", 200, 100, []string{"https://cdn.example.com/orig.jpg"}, 100, 50, optsBelow) {
+		t.Fatal("AVIF below target std with active UpgradeCandidate must allow attempt for VerifyUpgradedImageNotDowngraded")
 	}
 }
 

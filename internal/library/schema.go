@@ -33,14 +33,17 @@ const (
 	// inline link cleanup) and adds @-stripped/magic-sniffed dynamic image
 	// upgrades, rich_text_nodes[].pics, MAJOR_TYPE_UGC_SEASON, and card covers.
 	BilibiliDynamicStandardVersion = 4
-	// DouyinCacheStandardVersion = 4 covers v3 (OriginalState anti-loop tracking,
+	// DouyinCacheStandardVersion = 5 covers v3 (OriginalState anti-loop tracking,
 	// same-resolution higher-bitrate & mixed-note video upgrades, cover backfill,
-	// and AssetIDs/MediaID completion) plus .jpeg/.png & ImageX template image/cover
+	// and AssetIDs/MediaID completion), v4 (.jpeg/.png & ImageX template image/cover
 	// upgrades over .webp/.heic, pixel-first resolution tier & Tier>HDR>FPS>Codec
 	// video selection, OriginalURLs regression guard / >=2160 cap / note-video &
 	// LivePhoto OriginalURLs, LivePhoto VideoInfo & ISO MP4 repackage, and
-	// music.extra BGM recovery.
-	DouyinCacheStandardVersion = 4
+	// music.extra BGM recovery), and v5 (advisory-dims Live Photo .webp/.heic ->
+	// .jpg upgrades verified by decoded on-disk pixels, true decoded image
+	// dimensions persisted on MediaFile/NotePageRecord, and resolution-first
+	// ImageX URL ranking).
+	DouyinCacheStandardVersion = 5
 	// WeiboNoWMStandardVersion = 3 is the historical baseline that introduced
 	// dual-save watermark-free (/oslarge/) companion images (DEC-078/DEC-079).
 	WeiboNoWMStandardVersion = 3

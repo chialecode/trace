@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -138,8 +139,8 @@ func TestDouyinPlanner4KOriginalCapAndUnifiedStreamRanking(t *testing.T) {
 }
 
 func TestDouyinBackfillV4OfflineScanInspectAndTier0AntiLoop(t *testing.T) {
-	if library.DouyinCacheStandardVersion != 4 {
-		t.Fatalf("DouyinCacheStandardVersion = %d, want 4", library.DouyinCacheStandardVersion)
+	if library.DouyinCacheStandardVersion != 5 {
+		t.Fatalf("DouyinCacheStandardVersion = %d, want 5", library.DouyinCacheStandardVersion)
 	}
 
 	loc := testLocations(t)
@@ -260,8 +261,8 @@ func TestDouyinBackfillV4OfflineScanInspectAndTier0AntiLoop(t *testing.T) {
 	}
 	decTier0.postInspect()
 	stamped, ok, _ := b.lib.GetItem(alreadyOKItem.ItemKey)
-	if !ok || stamped.CacheStandardVersion != 4 {
-		t.Fatalf("expected Tier-0 stamped v4, got ok=%v std=%d", ok, stamped.CacheStandardVersion)
+	if !ok || stamped.CacheStandardVersion != library.DouyinCacheStandardVersion {
+		t.Fatalf("expected Tier-0 stamped v%d, got ok=%v std=%d", library.DouyinCacheStandardVersion, ok, stamped.CacheStandardVersion)
 	}
 
 	// Once stamped v4, even a .webp item that couldn't upgrade must NOT loop forever on re-inspection!
@@ -375,12 +376,12 @@ func TestDouyinBackfillV4EndToEndWebPNoteUpgradesToJPEGAndStops(t *testing.T) {
 						"height": 32,
 						"url_list": []string{
 							dySrv.URL + "/img/p1~tplv-dy-aweme-images:q75.webp",
-							dySrv.URL + "/img/p1~tplv-dy-aweme-images-ds-rs-v1:1440:2614:q80.jpeg",
+							dySrv.URL + "/img/p1~tplv-dy-aweme-images:q75.jpeg",
 						},
 					}},
 				},
 			})
-		case "/img/p1~tplv-dy-aweme-images-ds-rs-v1:1440:2614:q80.jpeg":
+		case "/img/p1~tplv-dy-aweme-images:q75.jpeg":
 			w.Header().Set("Content-Type", "image/jpeg")
 			_, _ = w.Write(jpeg32)
 		default:
@@ -592,5 +593,269 @@ func TestDouyinMixedNoteVideoSmallerCoverAtV4AntiLoopAndWidescreenCompare(t *tes
 	}
 	if cmp := compareDouyinVideoResolution(1920, 816, "", 1280, 960, 1080, ""); cmp >= 0 {
 		t.Fatalf("expected 1280x960 (fewer pixels) treated as degraded vs 1920x816, got %d", cmp)
+	}
+}
+
+func TestDouyinBackfillV5LivePhotoLyingDimsUpgradeDowngradeGuardAndTier0Sync(t *testing.T) {
+	clock := newFakeQueueClock(time.Date(2026, 11, 30, 8, 0, 0, 0, time.UTC))
+	// 128x224 on disk vs lying API 64x112 (exact 2:1 ratio matching real 2160x3840 vs 1080x1920).
+	hiResWebP := synthVP8LWebPBytes(128, 224)
+	hiResJPEG := synthJPEGBytes(t, 128, 224)
+	lowResJPEG := synthJPEGBytes(t, 64, 112)
+	motionMP4 := synthWeiboMP4Bytes(t)
+
+	const (
+		secUID     = "MS4wLjABAAAA_SYNTH_DY_E2E_V5"
+		idUpgrade  = "7630000000000001001" // v4 LivePhoto .webp (128x224) + real 128x224 .jpeg -> upgrades to .jpg + v5
+		idRollback = "7630000000000001002" // v4 LivePhoto .webp (128x224) + downgraded 64x112 .jpeg -> keeps .webp + true dims + v5
+		idTier0    = "7630000000000001003" // v4 LivePhoto already .jpg (128x224) with stale 64x112 dims -> Tier-0 fixes dims + v5 (0 img fetches)
+	)
+
+	var tier0ImgHits atomic.Int32
+	var dySrv *httptest.Server
+	makeLivePhotoDetail := func(awemeID, jpegPath, desc string) map[string]any {
+		return map[string]any{
+			"status_code": 0,
+			"aweme_detail": map[string]any{
+				"aweme_id":    awemeID,
+				"aweme_type":  68,
+				"desc":        desc,
+				"create_time": 1763003000,
+				"author":      map[string]any{"uid": "8805", "sec_uid": secUID, "nickname": "合成作者"},
+				"images": []map[string]any{{
+					"uri":             "tos_v5_" + awemeID,
+					"width":           64,  // lying API preview width
+					"height":          112, // lying API preview height
+					"live_photo_type": 1,
+					"clip_type":       5,
+					"url_list": []string{
+						dySrv.URL + "/img/" + awemeID + "~tplv-dy-aweme-images:q75.webp",
+						dySrv.URL + jpegPath,
+					},
+					"video": map[string]any{
+						"duration": 2000,
+						"play_addr": map[string]any{
+							"uri":      "vid_lp_" + awemeID,
+							"width":    640,
+							"height":   360,
+							"url_list": []string{dySrv.URL + "/live/" + awemeID + ".mp4"},
+						},
+					},
+				}},
+			},
+		}
+	}
+	dySrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/aweme/v1/web/user/profile/self/":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"status_code":0,"user":{"uid":"8805","sec_uid":%q,"nickname":"抖音测试号"}}`, secUID)
+		case "/aweme/v1/web/aweme/detail/":
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Query().Get("aweme_id") {
+			case idUpgrade:
+				_ = json.NewEncoder(w).Encode(makeLivePhotoDetail(idUpgrade, "/img/upgrade~tplv-dy-aweme-images:q75.jpeg", "实况v4升v5升级"))
+			case idRollback:
+				_ = json.NewEncoder(w).Encode(makeLivePhotoDetail(idRollback, "/img/downgrade~tplv-dy-aweme-images:q75.jpeg", "实况v4升v5防降级"))
+			case idTier0:
+				_ = json.NewEncoder(w).Encode(makeLivePhotoDetail(idTier0, "/img/tier0~tplv-dy-aweme-images:q75.jpeg", "实况v4升v5纯尺寸修复"))
+			default:
+				http.NotFound(w, r)
+			}
+		case "/img/upgrade~tplv-dy-aweme-images:q75.jpeg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(hiResJPEG)
+		case "/img/downgrade~tplv-dy-aweme-images:q75.jpeg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(lowResJPEG)
+		case "/img/tier0~tplv-dy-aweme-images:q75.jpeg":
+			tier0ImgHits.Add(1)
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(hiResJPEG)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer dySrv.Close()
+
+	loc := testLocations(t)
+	b, err := NewBackend(Options{
+		Locations:        loc,
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+		CacheQueueClock:  clock,
+		CacheQueueRand:   func(int) int { return 0 },
+		DouyinOpts: douyin.ClientOptions{
+			Endpoints: douyin.Endpoints{
+				ProfileSelf:  dySrv.URL + "/aweme/v1/web/user/profile/self/",
+				ProfileOther: dySrv.URL + "/aweme/v1/web/user/profile/other/",
+				AwemeDetail:  dySrv.URL + "/aweme/v1/web/aweme/detail/",
+				AwemePost:    dySrv.URL + "/aweme/v1/web/aweme/post/",
+			},
+			MinInterval: -1, JitterMax: -1, AllowLocalhost: true,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		cancel()
+		_ = b.Close()
+	}()
+	if err := b.dl.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.LoginWithCookie(ctx, "douyin", "sessionid=synth_dy_e2e_v5; ttwid=ttwid_e2e_v5", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	seedV4LivePhoto := func(awemeID, desc, imgRel string, imgBytes []byte) string {
+		t.Helper()
+		dir := filepath.Join(b.lib.CacheDir(), "douyin", site.DouyinAuthorDir(secUID), "works", awemeID)
+		covMF := writeVerifiedLocalFile(t, dir, "cover.jpg", hiResJPEG, "cover", 64, 112, 0) // stale lying API dims!
+		imgMF := writeVerifiedLocalFile(t, dir, imgRel, imgBytes, "image", 64, 112, 0)       // stale lying API dims!
+		imgMF.Motion = "images/01_live.mp4"
+		motMF := writeVerifiedLocalFile(t, dir, "images/01_live.mp4", motionMP4, "motion", 640, 360, 2)
+		mediaID := "tos_v5_" + awemeID + ":vid_lp_" + awemeID
+		if _, err := b.lib.SaveItem(dir, library.ItemMetadata{
+			Version:              1,
+			ID:                   "dynamic:" + awemeID,
+			Site:                 "douyin",
+			Kind:                 "dynamic",
+			Status:               "complete",
+			Title:                desc,
+			Desc:                 desc,
+			URL:                  "https://www.douyin.com/note/" + awemeID,
+			PubTs:                1763003000,
+			CacheStandardVersion: 4,
+			Author:               library.ItemAuthor{Site: "douyin", UID: secUID, Name: "合成作者"},
+			AssetIDs:             []string{mediaID},
+			Media:                []library.MediaFile{covMF, imgMF, motMF},
+			NotePages: []library.NotePageRecord{{
+				Index: 1, Kind: "motion", MediaID: mediaID, Image: imgRel, Motion: "images/01_live.mp4", Width: 64, Height: 112, Duration: 2,
+				VideoInfo: &library.DouyinVideoInfo{MediaID: mediaID, File: "images/01_live.mp4", Width: 640, Height: 360, FPS: 30, Bitrate: 1200000, OriginalState: "unavailable"},
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	dirUpgrade := seedV4LivePhoto(idUpgrade, "实况v4升v5升级", "images/01.webp", hiResWebP)
+	dirRollback := seedV4LivePhoto(idRollback, "实况v4升v5防降级", "images/01.webp", hiResWebP)
+	_ = seedV4LivePhoto(idTier0, "实况v4升v5纯尺寸修复", "images/01.jpg", hiResJPEG)
+
+	// Offline scan immediately picks up all 3 v4 Live Photo items.
+	cands, err := b.scanSiteBackfillCandidates(site.Douyin, nil)
+	if err != nil || len(cands) != 3 {
+		t.Fatalf("scanSiteBackfillCandidates(douyin) = %d items (err=%v), want 3", len(cands), err)
+	}
+
+	b.queue.Start(ctx)
+	tasks, err := b.StartBackfill(ctx)
+	if err != nil || len(tasks) != 1 || tasks[0].Site != "douyin" {
+		t.Fatalf("StartBackfill = %+v, err=%v; want 1 douyin task", tasks, err)
+	}
+	// Advance fake clock until the single douyin site_backfill queue completes all 3 items.
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		var done bool
+		for _, qt := range b.ListCacheQueue() {
+			if qt.ID == tasks[0].ID && qt.Status == CacheQueueCompleted {
+				done = true
+				break
+			}
+		}
+		if done {
+			break
+		}
+		if clock.ActiveTimerCount() > 0 {
+			dur, _ := clock.WaitForPendingTimer(t, 2*time.Second)
+			clock.Advance(dur)
+		} else {
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
+	waitQueuePredicate(t, b, tasks[0].ID, "douyin v5 backfill completed", func(qt CacheQueueTask) bool {
+		return qt.Status == CacheQueueCompleted
+	})
+
+	// 1. Upgraded Live Photo: .webp -> .jpg, true 128x224 in Media & NotePages, v5, old .webp removed.
+	gotUpg, ok, err := b.GetLibraryItem("douyin:dynamic:" + idUpgrade)
+	if err != nil || !ok || len(gotUpg.NotePages) != 1 {
+		t.Fatalf("GetLibraryItem(upgrade): ok=%v err=%v", ok, err)
+	}
+	if gotUpg.Version != 1 || gotUpg.CacheStandardVersion != 5 || gotUpg.NotePages[0].Image != "images/01.jpg" || gotUpg.NotePages[0].Width != 128 || gotUpg.NotePages[0].Height != 224 {
+		t.Fatalf("upgraded LivePhoto mismatch: ver=%d std=%d page=%+v", gotUpg.Version, gotUpg.CacheStandardVersion, gotUpg.NotePages[0])
+	}
+	if mf, found := findMediaPathFile(gotUpg.Media, "images/01.jpg"); !found || mf.Width != 128 || mf.Height != 224 {
+		t.Fatalf("upgraded MediaFile expected 128x224, got found=%v mf=%+v", found, mf)
+	}
+	if _, statErr := os.Stat(filepath.Join(dirUpgrade, "images", "01.webp")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected old images/01.webp removed, statErr=%v", statErr)
+	}
+
+	// 2. Downgrade-protected Live Photo: keeps local 128x224 .webp, true 128x224 in Media & NotePages, stamped v5.
+	gotRB, ok, err := b.GetLibraryItem("douyin:dynamic:" + idRollback)
+	if err != nil || !ok || len(gotRB.NotePages) != 1 {
+		t.Fatalf("GetLibraryItem(rollback): ok=%v err=%v", ok, err)
+	}
+	if gotRB.CacheStandardVersion != 5 || gotRB.NotePages[0].Image != "images/01.webp" || gotRB.NotePages[0].Width != 128 || gotRB.NotePages[0].Height != 224 {
+		t.Fatalf("rollback LivePhoto mismatch: std=%d page=%+v", gotRB.CacheStandardVersion, gotRB.NotePages[0])
+	}
+	if raw, rErr := os.ReadFile(filepath.Join(dirRollback, "images", "01.webp")); rErr != nil || !bytes.Equal(raw, hiResWebP) {
+		t.Fatalf("rollback local .webp bytes altered: err=%v len=%d", rErr, len(raw))
+	}
+
+	// 3. Tier-0 already-.jpg Live Photo: 0 image downloads, true 128x224 synced, stamped v5.
+	gotT0, ok, err := b.GetLibraryItem("douyin:dynamic:" + idTier0)
+	if err != nil || !ok || len(gotT0.NotePages) != 1 {
+		t.Fatalf("GetLibraryItem(tier0): ok=%v err=%v", ok, err)
+	}
+	if gotT0.CacheStandardVersion != 5 || gotT0.NotePages[0].Image != "images/01.jpg" || gotT0.NotePages[0].Width != 128 || gotT0.NotePages[0].Height != 224 {
+		t.Fatalf("tier0 LivePhoto mismatch: std=%d page=%+v", gotT0.CacheStandardVersion, gotT0.NotePages[0])
+	}
+	if covMF, found := findMediaPathFile(gotT0.Media, "cover.jpg"); !found || covMF.Width != 128 || covMF.Height != 224 {
+		t.Fatalf("tier0 cover.jpg expected synced 128x224, got found=%v mf=%+v", found, covMF)
+	}
+	if tier0ImgHits.Load() != 0 {
+		t.Fatalf("expected 0 image downloads for already-.jpg Tier-0 item, got %d", tier0ImgHits.Load())
+	}
+
+	// Zero false conflicts & zero remaining backfill candidates.
+	if conflicts, cErr := b.ListCacheConflicts(); cErr != nil || len(conflicts) != 0 {
+		t.Fatalf("expected 0 conflicts after v5 backfill, got conflicts=%+v err=%v", conflicts, cErr)
+	}
+	if sum, sErr := b.BackfillSummary(); sErr != nil || sum.DouyinItems != 0 {
+		t.Fatalf("expected 0 remaining Douyin backfill candidates at v5, got sum=%+v err=%v", sum, sErr)
+	}
+
+	// Re-inspecting both upgraded .jpg AND rollback-retained .webp at v5 MUST return inspectSkipNoOp (zero loop!).
+	for _, item := range []library.ItemMetadata{gotUpg, gotRB} {
+		dec := b.inspectDouyinCachedWorkDeferred(douyin.WorkDetail{
+			ID:     item.RawID,
+			Kind:   douyin.WorkKindNote,
+			Desc:   item.Desc,
+			Author: douyin.AuthorSummary{SecUID: secUID, Nickname: "合成作者"},
+			Pages: []douyin.NotePage{{
+				Index:  1,
+				Kind:   douyin.NotePageLivePhoto,
+				URI:    "tos_v5_" + item.RawID,
+				Width:  64,
+				Height: 112,
+				ImageURLs: []string{
+					dySrv.URL + "/img/upgrade~tplv-dy-aweme-images:q75.jpeg",
+					dySrv.URL + "/img/" + item.RawID + "~tplv-dy-aweme-images:q75.webp",
+				},
+				VideoStream: &douyin.SelectedVODStream{
+					URI: "vid_lp_" + item.RawID, Width: 640, Height: 360, FPS: 30, BitRate: 1200000,
+					URLs: []string{dySrv.URL + "/live/" + item.RawID + ".mp4"},
+				},
+			}},
+		}, item, CacheQueueOriginBackfill, secUID, "合成作者")
+		if dec.action != inspectSkipNoOp || dec.postInspect != nil {
+			t.Fatalf("v5 item %s must converge to inspectSkipNoOp with nil postInspect, got action=%v postInspect=%v", item.RawID, dec.action, dec.postInspect != nil)
+		}
 	}
 }

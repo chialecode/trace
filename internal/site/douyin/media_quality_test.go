@@ -12,29 +12,36 @@ import (
 )
 
 func TestDouyinStaticImagesRankingAndWatermarkFreeAltFields(t *testing.T) {
-	// 1. filterNoteImageURLs orders .jpeg/.png > .webp/.avif/.image > .heic,
-	//    and within format ranks noop / :0:0 > higher qNN > larger :W:H cap,
+	// 1. filterNoteImageURLs orders non-thumb & uncapped/larger explicit :W:H caps
+	//    ahead of smaller caps/thumbs, and at equal/uncapped resolution ranks
+	//    .jpeg/.png > .webp/.avif/.image > .heic and ~noop > higher qNN > implicit :0:0 > q75,
 	//    while strictly excluding watermark URLs.
 	raw := []string{
 		"https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/a~tplv-dy-water-v2:q90.jpeg",
+		"https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/a~tplv-dy-resize-origshort-autoq-80:330:330.jpeg",
 		"https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/a~tplv-dy-aweme-images:q75.webp",
 		"https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/a~tplv-dy-aweme-images:q75.heic",
 		"https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/a~tplv-dy-aweme-images-ds-rs-v1:720:1280:q80.jpeg",
 		"https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/a~tplv-dy-aweme-images-ds-rs-v1:1440:2614:q80.jpeg",
 		"https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/a~tplv-dy-aweme-images:q75.jpeg",
+		"https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/a~tplv-dy-aweme-images:0:0.jpeg",
+		"https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/a~tplv-dy-aweme-images:0:0:q80.jpeg",
 		"https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/a~noop.jpeg",
 	}
 	got := filterNoteImageURLs(raw, false)
-	if len(got) != 6 {
-		t.Fatalf("len(got) = %d, want 6 (watermark excluded): %v", len(got), got)
+	if len(got) != 9 {
+		t.Fatalf("len(got) = %d, want 9 (watermark excluded): %v", len(got), got)
 	}
 	wantSubstrs := []string{
 		"~noop.jpeg",
-		":1440:2614:q80.jpeg",
-		":720:1280:q80.jpeg",
+		":0:0:q80.jpeg",
+		":0:0.jpeg",
 		":q75.jpeg",
 		":q75.webp",
 		":q75.heic",
+		":1440:2614:q80.jpeg",
+		":720:1280:q80.jpeg",
+		":330:330.jpeg",
 	}
 	for i, want := range wantSubstrs {
 		if !strings.Contains(got[i], want) {
