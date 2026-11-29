@@ -259,6 +259,8 @@ type App struct {
 	cachedInstalledDevAt time.Time
 	cachedUpdateHist     update.History
 	cachedUpdateHistAt   time.Time
+	cachedAutostart      service.AutostartStatus
+	cachedAutostartAt    time.Time
 
 	// In-memory bitmap cache for local covers/thumbnails, freed on CloseToTray (DEC-030)
 	images             bitmapCache
@@ -699,17 +701,20 @@ type App struct {
 	livePreviewOpener         func(ctx context.Context, path string, opts player.LivePreviewOptions) (player.MediaDecoder, error)
 
 	// Settings Page
-	SettingsCategory string // "account" | "download" | "quality" | "rules" | "subscription" | "storage" | "general" | "network" | "remote" | "mobile" | "logs" | "update" | "about"
-	DraftSettings    settings.Settings
+	SettingsCategory      string // "account" | "download" | "quality" | "rules" | "subscription" | "storage" | "general" | "network" | "remote" | "mobile" | "logs" | "update" | "about"
+	DraftSettings         settings.Settings
+	GeneralAutostartError string
 	// Mobile companion (Settings › 移动端, FR-MOB-001..003).
 	companion CompanionAPI
 	Mobile    MobileUIState
 	// Settings → 网络: the custom proxy address being typed and why it was refused.
-	ProxyDraftURL          string
-	ProxyError             string
-	proxyEditing           bool
-	proxyDraftLoaded       bool
-	proxyComposing         bool
+	ProxyDraftURL    string
+	ProxyError       string
+	proxyEditing     bool
+	proxyDraftLoaded bool
+	proxyComposing   bool
+	// Settings → 网络: per-site request quota & pacing policy editor.
+	SitePolicy             SitePolicyDraftState
 	CacheDirInput          string
 	AddLibraryRootInput    string
 	MoveExistingFiles      bool
@@ -987,6 +992,7 @@ func (a *App) handleBackendEvent(ev service.Event) {
 	case service.EventSettingsChanged:
 		a.cachedDiagAt = time.Time{}
 		a.cachedUpdateHistAt = time.Time{}
+		a.cachedAutostartAt = time.Time{}
 		a.markBackfillSummaryDirty()
 		a.ensureBackfillSummaryFresh()
 	case service.EventAccountChanged:
@@ -1008,10 +1014,10 @@ func (a *App) handleBackendEvent(ev service.Event) {
 	case service.EventTransferUpdated:
 		a.onTransferUpdated(ev.Message)
 	case service.EventCacheQueueUpdated:
-		_, prevBackfillActive := a.activeWeiboBackfillQueue()
+		_, prevBackfillActive := a.activeBackfillQueue()
 		a.cacheStateRev++
 		a.CacheQueue = a.backend.ListCacheQueue()
-		_, curBackfillActive := a.activeWeiboBackfillQueue()
+		_, curBackfillActive := a.activeBackfillQueue()
 		if prevBackfillActive && !curBackfillActive {
 			a.markBackfillSummaryDirty()
 			a.ensureBackfillSummaryFresh()

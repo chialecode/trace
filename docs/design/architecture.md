@@ -84,7 +84,7 @@ tools/companiondev/           移动端本地联调辅助工具（在临时数�
 tools/uishots/                用 ui.NewTester 渲染全部页面的必测状态与三档宽度，输出 PNG 截图与结构化断言回执 assertions.json
 tools/smoke/                  真实进程端到端冒烟（启动 trace.exe、单实例与数据目录锁、托盘关闭与重建、零杂散目录校验）；-server 是远程冒烟（server.go）
 tools/package/                开发版打包（解包文件 + NSIS 按用户安装包）与本机自动安装（install.go）；-server 打远程版的 Linux 包（server.go）
-tools/release/                正式版发布：检查、构建签名、trace-test 升级演练、可选发布；release.yml 的静态检查
+tools/release/                本机正式版发布（检查、构建签名、trace-test 升级演练、需当次授权的手动发布）与 release.yml 每周构建检查静态校验
 tools/actcheck/               真实站点有界检查程序（act006 / act007 / act010～020 / act022 / act024 / act025，账本门禁与脱敏回执）
 tools/icons/                  绘制两个通道的应用图标
 tools/internal/build/         打包共用：版本号、通道配置、-ldflags、VERSION.txt、THIRD-PARTY-NOTICES.txt、登记替换、Windows 卸载项与进程读取
@@ -142,7 +142,7 @@ tools/internal/build/         打包共用：版本号、通道配置、-ldflags
 ### 4.1 哔哩哔哩客户端
 
 - 一个 `http.Client`：API 请求超时 15 秒，不自动跟随跳转（短链自己处理），公共请求头见协议资料第 2 节。
-- 全局 API 请求间隔至少 500 毫秒（互斥锁 + 上次请求时间，可被 `context` 取消）。媒体文件下载不走这个间隔，由下载器的并发上限控制。
+- 全局 API 请求间隔默认至少 500 毫秒（互斥锁 + 上次请求时间，可被 `context` 取消），支持经 `SetPacing(minInterval, jitterMax)` 随 `settings.json.sitePolicies` 即时调整并附加可选随机抖动（[DEC-099](../decisions.md#dec-099)）。媒体文件下载不走这个间隔，由下载器的并发上限控制。
 - WBI 密钥缓存 30 分钟，-352 时刷新一次；用户页访问标识按作者缓存 30 分钟。
 - **只有登录模式**：客户端从凭证模块取 Cookie；取不到时，除扫码的两个 passport 接口和“用候选 Cookie 校验的 nav”外，任何请求在发出前返回 `auth_required`（INV-07）。不获取访客 Cookie。
 - 任何接口返回 -101，或 nav 返回 `isLogin=false`：标记凭证 `expired`（不删文件），推送一次 `auth:changed`，异步暂停缓存任务与停止录制。
@@ -156,7 +156,7 @@ tools/internal/build/         打包共用：版本号、通道配置、-ldflags
 
 - 自己的 `http.Client`：API 超时 15 秒、响应上限 4 MiB，不自动跟随跳转；短链逐跳读 `Location`，最多 5 跳，每跳必须是 HTTPS、无账号密码和端口、主机在抖音域名白名单内，识别出目标就停。
 - 一个固定的桌面 Chrome UA；`browser_version` 等公共参数与 `sec-ch-ua` 都从这个 UA 推出，签名用同一个 UA。
-- 全局 API 请求间隔 1000 毫秒加 0～300 毫秒随机抖动，串行（NFR-NET-003）；和哔哩哔哩的间隔、额度、退避互不相干。
+- 全局 API 请求间隔默认 1000 毫秒加 0～300 毫秒随机抖动，串行（NFR-NET-003），支持经 `SetPacing(minInterval, jitterMax)` 即时调整（[DEC-099](../decisions.md#dec-099)）；和哔哩哔哩的间隔、额度、退避互不相干。
 - **只有登录模式**：Cookie 只从凭证仓取；取不到时任何请求在发出前返回 `auth_required`（INV-07），候选 Cookie 的 `profile/self` 确认除外。确认已登录只看 `profile/self`（[协议 §3.2](../research/douyin.md#auth)）。站点判定未登录时标记抖音凭证 `expired`、推送 `auth:changed{site}`、只暂停抖音的任务与录制。
 - 签名在 `site/douyin/sign` 内：输入请求上下文（路径、按发送顺序编码的查询串、请求体、UA、环境串、时钟、随机源、可选 `uifid` 与 `verifyFp`），输出完整查询串与附加请求头，调用方不再二次拼接。站点拒绝签名按 `risk_control` 处理。
 - 响应先按[协议 §9.1、§9.2](../research/douyin.md#errors)判空包、验证页、网关拦截与未登录，再解析结构；ID 一律按字符串（`*_str` 或 `UseNumber`）。不确定的空结果不当成“没有内容”。
@@ -170,7 +170,7 @@ tools/internal/build/         打包共用：版本号、通道配置、-ldflags
 
 - 自己的 `http.Client`：API 超时 15 秒、响应上限 4 MiB，不自动跟随跳转；`t.cn` 短链不带 Cookie、经 `site.GuardedMediaDialer` 逐跳读 `Location`（最多 5 跳、每跳 10 秒、HTTPS 且在微博允许域内，识别出目标即提前收敛；跳登录/访客页判 `auth_required`，外站或超跳判 `blocked`）；`weibo.cn/sinaurl` 在本机解包、零额外请求。
 - 全部接口只走 PC 域（`weibo.com`），按[协议 §2.7](../research/weibo.md#headers) 发送 PC Ajax 头，镜像 Cookie 中的 `XSRF-TOKEN` 为 `X-XSRF-TOKEN` 并在收到新 `Set-Cookie` 时同步更新该上下文字段。
-- 全局 API 请求间隔 1200 毫秒加 0～400 毫秒随机抖动，串行（NFR-NET-004）；与哔哩哔哩、抖音的间隔、额度、退避与熔断完全独立。
+- 全局 API 请求间隔默认 800 毫秒加 0～300 毫秒随机抖动，串行（NFR-NET-004、[DEC-089](../decisions.md#dec-089)），支持经 `SetPacing(minInterval, jitterMax)` 即时调整（[DEC-099](../decisions.md#dec-099)）；与哔哩哔哩、抖音、X 的间隔、额度、退避与熔断完全独立。
 - **只有登录模式**：Cookie 只从凭证仓 `weibo.bin` 取；取不到时除候选 Cookie 校验外任何请求在发出前返回 `auth_required`（INV-07）。严格两步登录确认（[协议 §13.1 第 2 条](../research/weibo.md#a-review-choices)）：先调 `weibo.com/ajax/setting/getBasicInfo` 要求 `ok == 1` 且 `data.screen_name` 非空，再调 `weibo.com/ajax/profile/info?screen_name=<昵称>` 取 `data.user.idstr` 与头像并严格校验返回的 `screen_name` 与第一步一致（不调用 `m.weibo.cn`，不带 Cookie 或访客 `SUB` 均判未登录）。站点判未登录时标记微博凭证 `expired`、推送 `auth:changed{site}`、只暂停微博的任务与规则请求。
 - 响应先按[协议 §9.1、§9.2](../research/weibo.md#errors) 判跳转登录/访客页、HTTP 414/418/429/432、HTML 验证页、0 字节与 `ok`/`code` 信封再解析；不自动重试，`risk_control` 与 `rate_limited` 不清除凭证；`mid`/`uid`/`idstr` 一律按字符串处理，Base62（`mid <-> mblogid`）按 7 位/4 字符整数分段换算不经 `float64`；不存在用户的 `{"ok":1,"data":{}}` / `data.user == null` 归类为 `unavailable` 而非 `schema_changed`；不确定的空列表不当成“没有微博”。
 - 媒体 CDN（`WeiboMediaTransport`：`sinaimg.cn`、`weibocdn.com`；实况首跳专用 `WeiboLivePhotoMediaTransport` 仅首跳放行 `video.weibo.com/media/play`）带 `Referer: https://weibo.com/`、**不带 Cookie**、`PublicRedirects` 默认关闭；签名地址（`ssig`/`Expires`/`KID`）只在内存，不落盘、不进日志。
@@ -180,7 +180,7 @@ tools/internal/build/         打包共用：版本号、通道配置、-ldflags
 
 协议见[X 协议与官方 API 资料](../research/x.md)，A 的定稿与取舍见其 [§15](../research/x.md#a-review)，选型见[选型表](../research/2026-11-22-x.md)。当前除 ACT-024 已核对 2 次前端静态获取外，完整线上接口验证仍待 [ACT-025](https://github.com/chialecode/trace/issues/18)。
 
-- 独立 `http.Client`：API 超时 15 秒、响应上限 4 MiB（前端静态脚本上限 8 MiB），不自动跟随跳转；全局串行间隔 `4000 ms + 0～2000 ms` 随机抖动（NFR-NET-005），与哔哩哔哩、抖音、微博的间隔、额度、退避与熔断完全独立。不实现 `x-xp-forwarded-for`。
+- 独立 `http.Client`：API 超时 15 秒、响应上限 4 MiB（前端静态脚本上限 8 MiB），不自动跟随跳转；全局串行间隔默认 `4000 ms + 0～2000 ms` 随机抖动（NFR-NET-005），支持经 `SetPacing(minInterval, jitterMax)` 即时调整（[DEC-099](../decisions.md#dec-099)），与哔哩哔哩、抖音、微博的间隔、额度、退避与熔断完全独立。不实现 `x-xp-forwarded-for`。
 - **运行时纯内存发现前端元数据（`frontend.go`）**：仓库不存公开网页 Bearer、`queryId`、`features`/`fieldToggles` 键与事务头密钥的真实字面量。需要时单飞依次请求 `x.com/home`（带登录 Cookie，与浏览器一致）与 `abs.twimg.com/responsive-web/` 下的 `main.*.js`、`ondemand.s.*.js`（**不带 Cookie**，仅放行这一主机与路径前缀，单文件上限 8 MiB；这些请求同样计入 X 的串行闸与每小时额度），结果只放内存（默认 TTL 1 小时，因漂移触发的重新发现每 10 分钟最多 1 次）。核心发现提取公开 Bearer、事务头密钥材料及 5 项核心操作（`UserByScreenName`、`UserByRestId`、`UserTweets`、`TweetDetail`、`Following`）；可选“我的 › X”操作（`Bookmarks`、`Likes`）与核心解耦，若被前端拆包在 `main.*.js` 之外，仅在调用对应功能时按需从首页 webpack 分包映射中最多单飞拉取 1～2 个候选懒加载分包（同享无 Cookie、`abs.twimg.com/responsive-web/`、≤ 8 MiB、冷却与额度约束），单个可选操作缺失时仅该操作报 `schema_changed`、不阻塞核心 5 项操作与 X 登录；核心缺失或冷却期内仍漂移时报 `schema_changed` 并只停 X。合成夹具同时覆盖 webpack 与 Vite（`x-web`）产物形态。
 - **`x-client-transaction-id`（`txid.go`）**：纯 Go 标准库按首页验证元信息、加载动画 SVG 与 `ondemand.s.*.js` 密钥材料生成（可注入时钟与随机源以通过黄金向量测试），对全部 GraphQL 请求携带。
 - **只有登录模式与两步确认**：Cookie 只从凭证仓 `x.bin` 取，取不到时除候选校验外任何请求在发出前返回 `auth_required`（INV-07）。白名单保留 `auth_token`、`ct0`、`twid`、`guest_id`、`kdt`，本地先查 `auth_token` 与 `ct0` 非空，再按两步严格确认（`GET api.x.com/1.1/account/settings.json` 不跟随跳转 → `UserByScreenName` 核对大小写无关一致的 `screen_name` 及 `twid` 解码出的 `rest_id`；不带 Cookie 与只带访客字段均判未登录）。只在响应带合法 `Set-Cookie: ct0` 时被动同步保存与 `x-csrf-token`（遇到 `353` 且带新 `ct0` 时只重放一次，不自造 `ct0`）。站点判未登录时标记 X 凭证 `expired`、推送 `auth:changed{site}`、只暂停 X 的任务与规则请求。
@@ -261,7 +261,9 @@ tools/internal/build/         打包共用：版本号、通道配置、-ldflags
 - **关闭到托盘**：注册 `App.OnWindowAllClosed` 让进程在没有窗口时继续运行。原生窗口的 `OnClose` 里：设置 `closeAction=tray`（默认）时不阻止窗口关闭，原生窗口销毁，同时释放 `internal/ui` 与 `internal/player` 持有的图片缓存、视频位图纹理和事件订阅，调用 `runtime.GC()` 与 `debug.FreeOSMemory()`（NFR-RES-001）。第一次关到托盘时用 MyGo 的 `Notification` 发一条系统通知（记在 `ui-state.json` 的 `trayNotified`），之后不再重复提示。`closeAction=quit` 时关闭窗口等同托盘“退出”。
 - **重新打开**：按 `ui-state.json` 记下的最后路由和窗口位置大小调用 `mygo.NewWindow` 新建原生窗口；主页各站点筛选回到记下的阅读位置（DEC-053 ①）。界面挂载时从 `internal/service` 重新读取任务、订阅、直播与登录状态（INV-13）。
 - **退出**：托盘“退出”或窗口里的退出：有排队、进行中的任务或进行中的录制时先确认（有窗口时在窗口里弹确认框；没有窗口时托盘菜单的“退出”变成子菜单“退出（会暂停 N 个任务、结束 M 场录制）”，再点一次才退出）。确认后：任务改为“已暂停（应用关闭）”，录制按[直播 §2](live.md#recorder)收尾（限时 30 秒），然后 `App.Quit()`。
-- **后台节律**：没有窗口时，调度器仍是每分钟醒来一次；没有任务、录制和到期的规则时不发请求、不写盘。
+- **后台节律**：没有窗口时，调度器仍是每分钟醒来一次；没有任务、录制和到期的规则时不发请求、不写盘。此外，桌面后端每 15 分钟写一次轻量的本机 `ui-state.json` `lastActiveAt` 心跳（UTC RFC3339），启动与退出（含托盘退出与更新重启）也会更新该时间戳，全程零网络请求。
+- **开机自动启动（FR-RUN-002）**：设置 `window.autoStart`（`settings.json` 可选字段，保持结构版本 1）控制当前通道的按用户 Windows 登录启动项，经可替换接口 `service.AutostartRegistry` 读写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`（测试与安静模式使用纯内存桩，永不触碰真实注册表），命令固定为 `"<当前已安装可执行文件绝对路径>" --background`。按通道严格隔离值名（全部小写，与 `appdirs.IdentifierForChannel` 一致）：正式版 `io.github.chialecode.trace`、开发版 `io.github.chialecode.trace-dev`、测试通道 `io.github.chialecode.trace-test`，互不读写。非 Windows、便携/源码运行或远程模式下禁用开启并给出清晰说明；安装版启动时若 `window.autoStart` 为真会同步修正启动路径（重装或移动目录后自动对齐）；NSIS 卸载钩子 `customUnInstall` 仅删除当前通道对应的 Run 值名。
+- **离线空档可能开播提示（FR-RUN-002）**：启动时读取更新前的 `ui-state.json` `lastActiveAt`（零额外站点请求），若非首次运行、非 5 分钟内更新重启、已登录、离线空档 ≥ 30 分钟且本机存在开启`开播录制`的哔哩哔哩或抖音订阅，则在 `Shell` 排队一次 `OfflineLiveGapNotice`；窗口首次打开时（含 `--background` 托盘启动后首次从托盘打开窗口）通过右下角悬浮通知气泡展示一次，同一次运行内关到托盘再重新打开不重复展示。
 - **启动参数**：`--background` 启动时不开窗口、只在托盘；`--quit-for-update` 交给运行中的 TRACE（第二个实例经单实例通道转发），它不弹确认，按托盘“退出”的同一条路径保存（任务改为“已暂停（应用关闭）”、录制收尾、保存路由与窗口状态），在 `ui-state.json` 记下 `update.restart`（原因、窗口是否打开、时间）后退出；没有运行中的 TRACE 时这个参数什么都不做。下次启动若读到 5 分钟内的这条记录，就按记录决定开窗口还是留在托盘（优先于 `--background`），然后删掉记录。
 
 <a id="updates"></a>

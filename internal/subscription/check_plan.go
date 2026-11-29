@@ -157,7 +157,7 @@ func (m *Manager) CheckPlan() []AccountCheckPlan {
 				first++
 			}
 		}
-		roundCap := SiteScheduledRoundCap(siteName)
+		roundCap := m.SiteRoundAccountCap(siteName)
 		if roundCap <= 0 {
 			for _, i := range idx {
 				entries[i].plan.Plan = PlanOff

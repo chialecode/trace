@@ -32,6 +32,9 @@ type sceneSpec struct {
 	// Frames is how many more frames the scene needs to settle, as a
 	// restored reading position does (DEC-053 ①).
 	Frames int
+	// InitialScrollY optionally scrolls the center column vertically before
+	// capturing the screenshot and running RequiredLabels assertions.
+	InitialScrollY float32
 }
 
 func buildAllScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
@@ -960,6 +963,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"定时检查状态摘要",
 				"退避状态：douyin",
 				"探测恢复退避：douyin",
+				"跳转站点请求策略",
 			},
 			RequiredTexts: []string{
 				"检查间隔",
@@ -3244,13 +3248,87 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				app.ConflictDiff.Open = false
 				app.Navigate(ui.RouteSettings)
 				app.SettingsCategory = "network"
+				app.SitePolicy.Site = "x"
+				app.SitePolicy.AdvancedOpen = false
+				app.SitePolicy.LoadedSite = ""
 			},
-			RequiredLabels: []string{"代理方式选择", "跟随系统代理说明"},
+			RequiredLabels: []string{
+				"代理方式选择",
+				"跟随系统代理说明",
+				"站点请求额度与策略区",
+				"请求策略站点：bilibili",
+				"请求策略站点：douyin",
+				"请求策略站点：weibo",
+				"请求策略站点：x",
+				"站点当前额度状态：x",
+				"请求策略预设选择：x",
+				"退避策略选择：x",
+				"站点每小时额度输入：x",
+				"展开队列节奏高级设置：x",
+			},
+			RequiredTexts: []string{
+				"站点请求额度与策略",
+				"X 当前自动请求额度：已用 12 / 150 次",
+			},
+		},
+		{
+			Name: "settings-network-advanced",
+			Setup: func() {
+				app.ConflictDiff.Open = false
+				app.Navigate(ui.RouteSettings)
+				app.SettingsCategory = "network"
+				app.SitePolicy.Site = "x"
+				app.SitePolicy.AdvancedOpen = true
+				app.SitePolicy.LoadedSite = ""
+			},
+			InitialScrollY: 640,
+			RequiredLabels: []string{
+				"站点队列最小间隔输入：x",
+				"站点队列最大间隔输入：x",
+				"站点队列0API最小间隔输入：x",
+				"站点队列长歇最小条数输入：x",
+				"站点队列退避冷却最小输入：x",
+				"恢复站点默认策略：x",
+				"保存站点策略：x",
+			},
+			RequiredTexts: []string{
+				"后台缓存队列节奏（高级）",
+				"0-API 复用间隔",
+				"退避后冷却",
+			},
+		},
+		{
+			Name: "settings-general",
+			Setup: func() {
+				app.ConflictDiff.Open = false
+				app.PlayerOverlay.Open = false
+				app.PlayerOverlay.VolumeMenuOpen = false
+				app.BindUpdater(nil)
+				app.UpdateNotesOpen = false
+				app.ClearNotifications()
+				fixtureBackend.autostartStatus = &service.AutostartStatus{
+					Supported:   true,
+					Enabled:     true,
+					Registered:  true,
+					Channel:     "stable",
+					DisplayName: "TRACE",
+					ValueName:   "io.github.chialecode.trace",
+				}
+				app.DraftSettings.Window.AutoStart = true
+				app.GeneralAutostartError = ""
+				app.Navigate(ui.RouteSettings)
+				app.SettingsCategory = "general"
+			},
+			RequiredLabels: []string{"关闭窗口动作选择", "开机自动启动开关"},
+			RequiredTexts:  []string{"关闭窗口时", "开机自动启动（默认最小化到托盘）"},
 		},
 		{
 			Name: "settings-logs",
 			Setup: func() {
 				app.ConflictDiff.Open = false
+				fixtureBackend.autostartStatus = nil
+				app.DraftSettings.Window.AutoStart = false
+				app.GeneralAutostartError = ""
 				app.Navigate(ui.RouteSettings)
 				app.SettingsCategory = "logs"
 			},
@@ -3718,6 +3796,26 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				app.BannerLoginSite = "douyin"
 			},
 			RequiredLabels: []string{"悬浮通知区", "全局错误提示", "提示去登录", "关闭错误提示", "剩余通知数"},
+		},
+		{
+			// Gentle zero-request offline live gap notice in the DEC-086 bottom-right
+			// floating stack when TRACE was offline while auto-record subscriptions exist (FR-RUN-002).
+			Name: "offline-live-notice",
+			Setup: func() {
+				app.ConflictDiff.Open = false
+				app.PlayerOverlay.Open = false
+				app.PlayerOverlay.VolumeMenuOpen = false
+				app.BindUpdater(nil)
+				app.UpdateNotesOpen = false
+				app.Navigate(ui.RouteHome)
+				app.ClearNotifications()
+				app.ShowOfflineLiveNotice(service.OfflineLiveGapNotice{
+					Message: service.OfflineLiveGapMessage,
+					Gap:     3*time.Hour + 20*time.Minute,
+				})
+			},
+			RequiredLabels: []string{"悬浮通知区", "离线开播提示", "离线提示前往订阅", "离线提示查看直播", "关闭离线开播提示"},
+			RequiredTexts:  []string{service.OfflineLiveGapMessage, "前往订阅", "查看直播"},
 		},
 		{
 			// Preview of the green accent (Q-011); the last scene, so the

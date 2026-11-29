@@ -46,6 +46,7 @@ type screenshotBackend struct {
 	conflicts       []service.CacheConflictDTO
 	updateHist      *update.History
 	installedDevVer string
+	autostartStatus *service.AutostartStatus
 	// 我的 fixtures (mine_fixture.go): lists come from memory, never the network.
 	mineDouyinOut  bool
 	mineErr        map[string]error // site/kind
@@ -79,6 +80,13 @@ func (b *screenshotBackend) InstalledDevVersion() string {
 		return b.installedDevVer
 	}
 	return b.BackendAPI.InstalledDevVersion()
+}
+
+func (b *screenshotBackend) AutostartStatus() service.AutostartStatus {
+	if b.autostartStatus != nil {
+		return *b.autostartStatus
+	}
+	return b.BackendAPI.AutostartStatus()
 }
 
 func (b *screenshotBackend) ListCacheQueue() []service.CacheQueueTask {
@@ -1444,31 +1452,43 @@ func seedFixtures() (env *fixtureEnv, err error) {
 		},
 		schedulers: map[string]service.SiteSchedulerStatus{
 			"bilibili": {
-				Site:        "bilibili",
-				DisplayName: "哔哩哔哩",
-				LastCheckAt: "2026-11-12T10:00:00Z",
-				NextCheckAt: "2026-11-12T11:00:00Z",
+				Site:             "bilibili",
+				DisplayName:      "哔哩哔哩",
+				LastCheckAt:      "2026-11-12T10:00:00Z",
+				NextCheckAt:      "2026-11-12T11:00:00Z",
+				HourlyQuotaUsed:  18,
+				HourlyQuotaLimit: 200,
+				RoundAccountCap:  30,
 			},
 			"douyin": {
-				Site:            "douyin",
-				DisplayName:     "抖音",
-				LastCheckAt:     "2026-11-12T10:05:00Z",
-				BackingOff:      true,
-				CurrentInterval: "1 小时",
-				BackoffUntil:    "2026-11-12T12:00:00Z",
-				BackoffSummary:  "抖音：因风控放慢到 1 小时，11 月 12 日 12:00 恢复",
+				Site:             "douyin",
+				DisplayName:      "抖音",
+				LastCheckAt:      "2026-11-12T10:05:00Z",
+				BackingOff:       true,
+				CurrentInterval:  "1 小时",
+				BackoffUntil:     "2026-11-12T12:00:00Z",
+				BackoffSummary:   "抖音：因风控放慢到 1 小时，11 月 12 日 12:00 恢复",
+				HourlyQuotaUsed:  14,
+				HourlyQuotaLimit: 120,
+				RoundAccountCap:  20,
 			},
 			"weibo": {
-				Site:        "weibo",
-				DisplayName: "微博",
-				LastCheckAt: "2026-11-12T10:10:00Z",
-				NextCheckAt: "2026-11-12T11:10:00Z",
+				Site:             "weibo",
+				DisplayName:      "微博",
+				LastCheckAt:      "2026-11-12T10:10:00Z",
+				NextCheckAt:      "2026-11-12T11:10:00Z",
+				HourlyQuotaUsed:  22,
+				HourlyQuotaLimit: 180,
+				RoundAccountCap:  25,
 			},
 			"x": {
-				Site:        "x",
-				DisplayName: "X",
-				LastCheckAt: "2026-11-12T10:15:00Z",
-				NextCheckAt: "2026-11-12T11:15:00Z",
+				Site:             "x",
+				DisplayName:      "X",
+				LastCheckAt:      "2026-11-12T10:15:00Z",
+				NextCheckAt:      "2026-11-12T11:15:00Z",
+				HourlyQuotaUsed:  12,
+				HourlyQuotaLimit: 150,
+				RoundAccountCap:  15,
 			},
 		},
 	}

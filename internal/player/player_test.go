@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 
@@ -269,10 +270,33 @@ func buildSyntheticSilentMP3(numFrames int) []byte {
 	return out
 }
 
+// syncTestClock is a mutex-guarded deterministic clock safe for concurrent
+// reads from Controller.runVideoWorker via NullAudioSink.NowFunc.
+type syncTestClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func newSyncTestClock(t0 time.Time) *syncTestClock {
+	return &syncTestClock{now: t0}
+}
+
+func (c *syncTestClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *syncTestClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
 func TestPureAudioControllerClockSeekPreviewVolumeAndEOF(t *testing.T) {
-	now := time.Date(2026, 11, 13, 1, 0, 0, 0, time.UTC)
+	clock := newSyncTestClock(time.Date(2026, 11, 13, 1, 0, 0, 0, time.UTC))
 	sink := NewNullAudioSink()
-	sink.NowFunc = func() time.Time { return now }
+	sink.NowFunc = clock.Now
 
 	ctrl := NewController(Options{
 		AudioSink: sink,
@@ -302,7 +326,7 @@ func TestPureAudioControllerClockSeekPreviewVolumeAndEOF(t *testing.T) {
 	if !sink.IsPlaying() {
 		t.Fatalf("expected sink playing after Play()")
 	}
-	now = now.Add(600 * time.Millisecond)
+	clock.Advance(600 * time.Millisecond)
 	ctrl.Advance(0)
 	snapPlay := ctrl.Snapshot(640, 120)
 	if !snapPlay.Playing || math.Abs(snapPlay.PositionSec-0.6) > 0.02 {
@@ -316,7 +340,7 @@ func TestPureAudioControllerClockSeekPreviewVolumeAndEOF(t *testing.T) {
 	if !sink.IsPlaying() {
 		t.Fatalf("audio-only Seek paused sink waiting for non-existent video frame")
 	}
-	now = now.Add(250 * time.Millisecond)
+	clock.Advance(250 * time.Millisecond)
 	ctrl.Advance(0)
 	if got := ctrl.Snapshot(640, 120).PositionSec; math.Abs(got-1.75) > 0.02 {
 		t.Fatalf("expected PositionSec ~1.75s after seek+advance, got %.3f", got)
@@ -349,7 +373,7 @@ func TestPureAudioControllerClockSeekPreviewVolumeAndEOF(t *testing.T) {
 	}
 
 	// Advancing to EOF pauses playback automatically.
-	now = now.Add(5 * time.Second)
+	clock.Advance(5 * time.Second)
 	ctrl.Advance(0)
 	snapEnd := ctrl.Snapshot(640, 120)
 	if snapEnd.Playing || snapEnd.PositionSec != 4.0 || sink.IsPlaying() {

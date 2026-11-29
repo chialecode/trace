@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -56,6 +57,10 @@ type Settings struct {
 	// Companion controls the desktop LAN mobile companion listener
 	// (docs/design/mobile.md §3). Optional; disabled by default.
 	Companion CompanionSettings `json:"companion"`
+	// SitePolicies configures per-site automatic request quotas, pacing, backoff
+	// strategy, and background cache queue rhythm (DEC-099). Optional; missing
+	// entries inherit each site's default balanced policy without bumping schema v1.
+	SitePolicies map[string]SiteRequestPolicy `json:"sitePolicies,omitempty"`
 }
 
 // CompanionSettings configures the desktop mobile companion service (FR-MOB-001, FR-MOB-030).
@@ -143,6 +148,9 @@ type LiveSettings struct {
 type WindowSettings struct {
 	CloseAction    string `json:"closeAction"`
 	StartMinimized bool   `json:"startMinimized"`
+	// AutoStart enables per-user Windows login startup minimized to tray (--background, FR-RUN-002).
+	// Optional field; schema version stays 1.
+	AutoStart bool `json:"autoStart,omitempty"`
 }
 
 type DiagnosticsSettings struct {
@@ -211,8 +219,9 @@ func Default(defaultCacheDir string) Settings {
 		Diagnostics: DiagnosticsSettings{
 			DebugLog: false,
 		},
-		Updates: UpdateSettings{AutoCheck: true, AutoDownload: true},
-		Network: NetworkSettings{ProxyMode: "system"},
+		Updates:      UpdateSettings{AutoCheck: true, AutoDownload: true},
+		Network:      NetworkSettings{ProxyMode: "system"},
+		SitePolicies: DefaultSitePolicies(),
 	}
 }
 
@@ -504,6 +513,12 @@ func Normalize(s Settings, defaultCacheDir string) (Settings, error) {
 		return s, fmt.Errorf("settings: companion.port must be between 0 and 65535, got %d", s.Companion.Port)
 	}
 
+	normPolicies, err := NormalizeSitePolicies(s.SitePolicies)
+	if err != nil {
+		return s, err
+	}
+	s.SitePolicies = normPolicies
+
 	s.Download.VideoQuality = s.VideoQuality
 	s.Download.CodecOrder = append([]string(nil), s.CodecOrder...)
 	s.Download.MultiPart = s.MultiPart
@@ -665,6 +680,22 @@ func normalizeUpdate(next, before Settings, defaultCacheDir string) (Settings, e
 	if slices.Equal(next.CodecOrder, before.CodecOrder) && next.Download.PreferredVideoCodec != before.Download.PreferredVideoCodec {
 		next.CodecOrder = uniqueCodecs([]string{next.Download.PreferredVideoCodec, "avc", "av1", "hevc"})
 	}
+	if next.SitePolicies != nil {
+		for _, sid := range site.All() {
+			key := string(sid)
+			np, hasNext := next.SitePolicies[key]
+			bp, hasBefore := before.SitePolicies[key]
+			if !hasNext || !hasBefore {
+				continue
+			}
+			preset := strings.ToLower(strings.TrimSpace(np.Preset))
+			if preset != strings.ToLower(strings.TrimSpace(bp.Preset)) &&
+				(preset == SitePolicyPresetConservative || preset == SitePolicyPresetBalanced || preset == SitePolicyPresetFast) &&
+				sitePolicyValuesEqual(np, bp) {
+				next.SitePolicies[key] = SiteRequestPolicyForPreset(sid, preset)
+			}
+		}
+	}
 	next.Live.CodecOrder = append([]string(nil), next.CodecOrder...)
 	return Normalize(next, defaultCacheDir)
 }
@@ -688,6 +719,9 @@ func cloneSettings(in Settings) Settings {
 	}
 	if in.Remote.PendingCookies != nil {
 		out.Remote.PendingCookies = append([]PendingCookie(nil), in.Remote.PendingCookies...)
+	}
+	if in.SitePolicies != nil {
+		out.SitePolicies = CloneSitePolicies(in.SitePolicies)
 	}
 	return out
 }

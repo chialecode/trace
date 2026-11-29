@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"io"
+	"time"
 
 	"github.com/chialecode/trace/internal/appdirs"
 	"github.com/chialecode/trace/internal/credential"
@@ -35,6 +36,15 @@ type Options struct {
 	CacheQueueRand              CacheQueueRand
 	CacheQueuePacing            *CacheQueuePacing
 	InstalledDevVersion         func() string
+	// AutostartRegistry abstracts Windows Run startup entries; nil keeps
+	// autostart isolated from the host registry in tests and non-Windows runs.
+	AutostartRegistry AutostartRegistry
+	// AutostartExePath, AutostartVersion, AutostartGOOS, and HeartbeatInterval
+	// are optional overrides used by deterministic tests.
+	AutostartExePath  string
+	AutostartVersion  string
+	AutostartGOOS     string
+	HeartbeatInterval time.Duration
 	// Profile is ProfileDesktop (the default) or ProfileRemote, the headless
 	// trace-server (docs/design/remote.md §2, §4).
 	Profile Profile
@@ -185,13 +195,17 @@ type HistoryService interface {
 }
 
 // BackfillSummaryDTO summarizes offline-detectable historical cache items that can
-// be upgraded to the latest cache standard with zero network requests (DEC-079).
+// be upgraded to the latest cache standard with zero network requests (DEC-079, DEC-096).
 type BackfillSummaryDTO struct {
 	WeiboMissingNoWM         int `json:"weiboMissingNoWm"`
 	WeiboLegacyLinks         int `json:"weiboLegacyLinks"`
 	WeiboFastCDNCandidates   int `json:"weiboFastCdnCandidates"`
 	WeiboSubscribedCount     int `json:"weiboSubscribedCount"`
 	WeiboFallbackDetailCount int `json:"weiboFallbackDetailCount"`
+	WeiboMissingEditHistory  int `json:"weiboMissingEditHistory,omitempty"`
+	BilibiliItems            int `json:"bilibiliItems,omitempty"`
+	DouyinItems              int `json:"douyinItems,omitempty"`
+	XItems                   int `json:"xItems,omitempty"`
 	TotalItems               int `json:"totalItems"`
 }
 
@@ -208,6 +222,7 @@ type CacheService interface {
 	CacheXPostsPage(ctx context.Context, req XBatchCachePageRequest) (XBatchCachePageResult, error)
 	ForceRecacheItem(ctx context.Context, itemKey string) (download.Task, error)
 	BackfillSummary() (BackfillSummaryDTO, error)
+	StartBackfill(ctx context.Context) ([]CacheQueueTask, error)
 	StartWeiboBackfill(ctx context.Context) (CacheQueueTask, error)
 	ListCacheQueue() []CacheQueueTask
 	FindCacheQueueTask(siteID, user, list string) (CacheQueueTask, bool)
@@ -273,6 +288,7 @@ type SettingsService interface {
 	Locations() appdirs.Locations
 	GetSettings() settings.Settings
 	UpdateSettings(next settings.Settings) (settings.Settings, error)
+	AutostartStatus() AutostartStatus
 	GetUIState() uistate.State
 	UpdateUIState(next uistate.State) (uistate.State, error)
 	// MutateUIState changes ui-state.json under its lock, so a write from

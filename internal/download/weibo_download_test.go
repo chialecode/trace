@@ -1554,7 +1554,12 @@ func waitForTaskTerminal(t *testing.T, mgr *Manager, taskID string, timeout time
 		if err == nil && ok {
 			switch detail.Task.Status {
 			case "completed", "partial", "failed", "paused", "canceled":
-				return detail.Task
+				mgr.mu.Lock()
+				_, stillActive := mgr.activeRun[taskID]
+				mgr.mu.Unlock()
+				if !stillActive {
+					return detail.Task
+				}
 			}
 		}
 		time.Sleep(15 * time.Millisecond)

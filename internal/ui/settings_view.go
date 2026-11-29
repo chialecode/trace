@@ -193,6 +193,9 @@ func (a *App) renderSettingsSidebar(c *ui.Context, compact bool) {
 					a.Remote.CodeInput = ""
 					a.Remote.TokenInput = ""
 				}
+				if a.SettingsCategory == "general" && ct.Key != "general" {
+					a.GeneralAutostartError = ""
+				}
 				a.SettingsCategory = ct.Key
 			}
 		}
@@ -214,12 +217,7 @@ func (a *App) renderSettingsCategoryContent(c *ui.Context) {
 	case "storage":
 		a.renderStorageSettings(c)
 	case "general":
-		ui.Column(c).FillWidth().Gap(12).ClipX().Children(func() {
-			if settingChoiceRow(c, "关闭窗口时", "最小化到托盘时，缓存、定时检查和录制在后台继续，界面占用的内存会释放。", "关闭窗口动作选择", &a.DraftSettings.Window.CloseAction, closeActionChoices) {
-				a.DraftSettings.CloseAction = a.DraftSettings.Window.CloseAction
-				a.saveSettings()
-			}
-		})
+		a.renderGeneralSettings(c)
 	case "network":
 		a.renderNetworkSettings(c)
 	case "remote":
@@ -233,6 +231,60 @@ func (a *App) renderSettingsCategoryContent(c *ui.Context) {
 	case "about":
 		a.renderAboutSettings(c)
 	}
+}
+
+func (a *App) autostartStatusCached() service.AutostartStatus {
+	if a.dispatch == nil || a.cachedAutostartAt.IsZero() || time.Since(a.cachedAutostartAt) >= settingsMetaCacheTTL {
+		a.cachedAutostart = a.backend.AutostartStatus()
+		a.cachedAutostartAt = time.Now()
+	}
+	return a.cachedAutostart
+}
+
+func (a *App) renderGeneralSettings(c *ui.Context) {
+	status := a.autostartStatusCached()
+	ui.Column(c).FillWidth().Gap(12).ClipX().Children(func() {
+		if settingChoiceRow(c, "关闭窗口时", "最小化到托盘时，缓存、定时检查和录制在后台继续，界面占用的内存会释放。", "关闭窗口动作选择", &a.DraftSettings.Window.CloseAction, closeActionChoices) {
+			a.DraftSettings.CloseAction = a.DraftSettings.Window.CloseAction
+			a.saveSettings()
+		}
+
+		displayName := firstNonEmptyStrUI(status.DisplayName, "TRACE")
+		desc := "登录 Windows 时在系统托盘静默启动 " + displayName + "，仅作用于当前版本，不影响其他通道。"
+		if !status.Supported && strings.TrimSpace(status.Reason) != "" {
+			desc = status.Reason
+		}
+		disabled := !status.Supported && !a.DraftSettings.Window.AutoStart
+		autoStart := a.DraftSettings.Window.AutoStart
+		if settingSwitchRowDisabled(c, "开机自动启动（默认最小化到托盘）", desc, "开机自动启动开关", &autoStart, disabled) {
+			a.toggleAutostart(autoStart)
+		}
+		if strings.TrimSpace(a.GeneralAutostartError) != "" {
+			ui.Box(c).Label("开机自动启动错误").FillWidth().Children(func() {
+				ui.Text(c, a.GeneralAutostartError).
+					FontSize(12).
+					TextColor(ColorError).
+					MaxLines(2)
+			})
+		}
+	})
+}
+
+func (a *App) toggleAutostart(enable bool) {
+	prev := a.DraftSettings.Window.AutoStart
+	next := a.DraftSettings
+	next.Window.AutoStart = enable
+	updated, err := a.backend.UpdateSettings(next)
+	a.cachedAutostartAt = time.Time{}
+	if err != nil {
+		a.DraftSettings.Window.AutoStart = prev
+		a.GeneralAutostartError = userErrorText(err)
+		a.backend.LogUserError(err)
+		return
+	}
+	a.DraftSettings = updated
+	a.GeneralAutostartError = ""
+	a.checkPlanAt = time.Time{}
 }
 
 func renderAccountStateNote(c *ui.Context, siteID string, st credential.Status) {
@@ -254,7 +306,6 @@ func renderAccountVerifiedLine(c *ui.Context, siteID, formatted string) {
 			FontSize(12).TextColor(ColorTextMuted).SingleLine()
 	})
 }
-
 func (a *App) renderAccountSettings(c *ui.Context) {
 	biliAcct := a.backend.StatusOf("bilibili")
 	biliRenew := a.backend.Renewal("bilibili")
@@ -792,6 +843,32 @@ func (a *App) renderSubscriptionSettings(c *ui.Context) {
 			}
 		}
 
+		// Quick entry to per-site request quota & pacing policies in Settings › 网络
+		ui.Row(c).
+			FillWidth().
+			Padding(12, 0).
+			BorderWidth(0, 0, 1, 0).
+			BorderColor(ColorBorder).
+			AlignItems(ui.Center).
+			Justify(ui.SpaceBetween).
+			Gap(12).
+			ClipX().
+			Children(func() {
+				biliP := a.DraftSettings.SitePolicy(site.Bilibili)
+				dyP := a.DraftSettings.SitePolicy(site.Douyin)
+				wbP := a.DraftSettings.SitePolicy(site.Weibo)
+				xP := a.DraftSettings.SitePolicy(site.X)
+				ui.Column(c).Grow(1).Shrink(1).Gap(2).ClipX().Children(func() {
+					ui.Text(c, "站点请求额度与策略").FontSize(14).FontWeight(500).TextColor(ColorTextMain).SingleLine()
+					ui.Text(c, fmt.Sprintf("每小时自动额度：B 站 %d · 抖音 %d · 微博 %d · X %d 次",
+						biliP.HourlyQuota, dyP.HourlyQuota, wbP.HourlyQuota, xP.HourlyQuota)).
+						FontSize(12).TextColor(ColorTextMuted).MaxLines(2)
+				})
+				if OutlinePillButton(c, "调整额度与策略…", "跳转站点请求策略").Shrink(0).Clicked() {
+					a.SettingsCategory = "network"
+				}
+			})
+
 		if settingSwitchRow(c, "开播状态检查", "只在有订阅开启开播自动录制时运行", "开关直播轮询", &a.DraftSettings.Live.PollEnabled) {
 			a.saveSettings()
 		}
@@ -911,16 +988,27 @@ func (a *App) renderStorageSettings(c *ui.Context) {
 					}
 				})
 			})
-			// Historical cache standard backfill row (DEC-079)
-			activeBackfill, hasActiveBackfill := a.activeWeiboBackfillQueue()
-			startingBackfill := a.isPending("start-weibo-backfill")
+			// Historical cache standard backfill row (DEC-079, DEC-096)
+			activeBackfills := a.activeBackfillQueues()
+			activeBackfill, hasActiveBackfill := a.activeBackfillQueue()
+			startingBackfill := a.isPending("start-backfill")
 			ui.Row(c).Label("存储历史缓存标准行").FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
 				ui.Column(c).Grow(1).Gap(2).ClipX().Children(func() {
 					ui.Text(c, "历史缓存标准").FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
 					if hasActiveBackfill {
-						progressText := fmt.Sprintf("正在补全微博历史缓存 · 已补全 %d 条 · 跳过 %d 条", activeBackfill.CachedCount, activeBackfill.SkippedCount)
-						if activeBackfill.BackfillTotal > 0 {
-							progressText = fmt.Sprintf("正在补全微博历史缓存 · 已补全 %d / %d 条 · 跳过 %d 条", activeBackfill.CachedCount, activeBackfill.BackfillTotal, activeBackfill.SkippedCount)
+						totalCached, totalSkipped, totalItems := 0, 0, 0
+						for _, bf := range activeBackfills {
+							totalCached += bf.CachedCount
+							totalSkipped += bf.SkippedCount
+							totalItems += bf.BackfillTotal
+						}
+						scopeLabel := backfillQueueSiteLabel(activeBackfill.Site)
+						if len(activeBackfills) > 1 {
+							scopeLabel = fmt.Sprintf("%d 个站点", len(activeBackfills))
+						}
+						progressText := fmt.Sprintf("正在补全%s历史缓存 · 已补全 %d 条 · 跳过 %d 条", scopeLabel, totalCached, totalSkipped)
+						if totalItems > 0 {
+							progressText = fmt.Sprintf("正在补全%s历史缓存 · 已补全 %d / %d 条 · 跳过 %d 条", scopeLabel, totalCached, totalItems, totalSkipped)
 						}
 						ui.Text(c, progressText).FontSize(12).TextColor(ColorAccent).SingleLine()
 					} else if a.BackfillSummary.TotalItems > 0 {
@@ -939,7 +1027,7 @@ func (a *App) renderStorageSettings(c *ui.Context) {
 						btnLabel = "正在启动…"
 					}
 					if AccentPillButton(c, btnLabel, "补全历史缓存").Disabled(startingBackfill).Clicked() && !startingBackfill {
-						a.startWeiboBackfill()
+						a.startBackfill()
 					}
 				}
 			})

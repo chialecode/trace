@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/storage"
@@ -33,6 +34,8 @@ const (
 	maxCacheQueueRecentItems    = 30
 	CacheQueueListWeiboBackfill = "weibo_backfill"
 	CacheQueueKindWeiboBackfill = "weibo_backfill"
+	CacheQueueListSiteBackfill  = "site_backfill"
+	CacheQueueKindSiteBackfill  = "site_backfill"
 	CacheQueueOriginBackfill    = "backfill"
 	CacheQueueBackfillUser      = "all"
 
@@ -40,6 +43,7 @@ const (
 	backfillPhaseFastCDN            = "fast_cdn"
 	backfillPhaseSubscribedTimeline = "subscribed_timeline"
 	backfillPhaseFallbackDetail     = "fallback_detail"
+	backfillPhaseSiteStandard       = "site_standard"
 )
 
 // CacheQueuePacing centralizes all conservative anti-risk-control delays and thresholds (Q-017 / DEC-089).
@@ -281,6 +285,7 @@ type cacheQueueManager struct {
 	stopCancel        context.CancelFunc
 	siteWake          map[site.ID]chan struct{}
 	siteCooldownUntil map[site.ID]time.Time
+	sitePolicies      map[site.ID]CacheQueuePacing
 	wg                sync.WaitGroup
 }
 
@@ -317,6 +322,7 @@ func newCacheQueueManager(b *Backend, path string, clock CacheQueueClock, rng Ca
 		customPacing:      customPacing,
 		siteWake:          siteWake,
 		siteCooldownUntil: make(map[site.ID]time.Time, len(site.All())),
+		sitePolicies:      make(map[site.ID]CacheQueuePacing, len(site.All())),
 	}
 	backup, err := m.loadFromDiskLocked()
 	if err != nil {
@@ -489,6 +495,17 @@ func sanitizeQueueRecord(r cacheQueueRecord) cacheQueueRecord {
 		}
 		r.BackfillSubUIDs = cleanUIDs
 		r.BackfillSubCursor = sanitizeQueueCursor(r.BackfillSubCursor)
+	} else if r.List == CacheQueueListSiteBackfill {
+		r.Kind = CacheQueueKindSiteBackfill
+		if r.BackfillPhase != backfillPhaseSiteStandard {
+			r.BackfillPhase = backfillPhaseSiteStandard
+		}
+		if r.BackfillTotal < 0 {
+			r.BackfillTotal = 0
+		}
+		r.BackfillSubUIDs = nil
+		r.BackfillSubIndex = 0
+		r.BackfillSubCursor = ""
 	} else {
 		r.Kind = ""
 		r.BackfillPhase = ""
@@ -660,9 +677,65 @@ func (m *cacheQueueManager) randDurationLocked(minD, maxD time.Duration) time.Du
 	return minD + time.Duration(m.randIntInclusiveLocked(0, spanMs))*time.Millisecond
 }
 
+// CacheQueuePacingFromSitePolicy translates a normalized SiteRequestPolicy into
+// the background cache queue pacing parameters used for siteID (DEC-099).
+func CacheQueuePacingFromSitePolicy(siteID site.ID, p settings.SiteRequestPolicy) CacheQueuePacing {
+	norm, err := settings.NormalizeSiteRequestPolicy(siteID, p)
+	if err != nil {
+		norm = settings.DefaultSiteRequestPolicy(siteID)
+	}
+	startupMin := DefaultCacheQueuePacing.StartupMinDelay
+	startupMax := DefaultCacheQueuePacing.StartupMaxDelay
+	if siteID == site.Weibo || norm.Preset == settings.SitePolicyPresetFast {
+		startupMin = DefaultWeiboCacheQueuePacing.StartupMinDelay
+		startupMax = DefaultWeiboCacheQueuePacing.StartupMaxDelay
+	}
+	return CacheQueuePacing{
+		ItemMinDelay:        time.Duration(norm.QueueItemMinSec) * time.Second,
+		ItemMaxDelay:        time.Duration(norm.QueueItemMaxSec) * time.Second,
+		ZeroAPIItemMinDelay: time.Duration(norm.QueueZeroAPIMinSec) * time.Second,
+		ZeroAPIItemMaxDelay: time.Duration(norm.QueueZeroAPIMaxSec) * time.Second,
+		FastCDNMinDelay:     DefaultCacheQueuePacing.FastCDNMinDelay,
+		FastCDNMaxDelay:     DefaultCacheQueuePacing.FastCDNMaxDelay,
+		LongRestMinItems:    norm.QueueLongRestMinItems,
+		LongRestMaxItems:    norm.QueueLongRestMaxItems,
+		LongRestMinDelay:    time.Duration(norm.QueueLongRestMinMin) * time.Minute,
+		LongRestMaxDelay:    time.Duration(norm.QueueLongRestMaxMin) * time.Minute,
+		BackoffCoolMinDelay: time.Duration(norm.BackoffCoolMinSec) * time.Second,
+		BackoffCoolMaxDelay: time.Duration(norm.BackoffCoolMaxSec) * time.Second,
+		QuotaCoolMinDelay:   DefaultCacheQueuePacing.QuotaCoolMinDelay,
+		QuotaCoolMaxDelay:   DefaultCacheQueuePacing.QuotaCoolMaxDelay,
+		StartupMinDelay:     startupMin,
+		StartupMaxDelay:     startupMax,
+	}
+}
+
+func (m *cacheQueueManager) UpdateSitePolicies(policies map[string]settings.SiteRequestPolicy) {
+	if m == nil {
+		return
+	}
+	norm, err := settings.NormalizeSitePolicies(policies)
+	if err != nil {
+		norm = settings.DefaultSitePolicies()
+	}
+	m.mu.Lock()
+	if m.sitePolicies == nil {
+		m.sitePolicies = make(map[site.ID]CacheQueuePacing, len(site.All()))
+	}
+	for _, sid := range site.All() {
+		m.sitePolicies[sid] = CacheQueuePacingFromSitePolicy(sid, norm[string(sid)])
+	}
+	m.mu.Unlock()
+}
+
 func (m *cacheQueueManager) pacingForSite(siteID site.ID) CacheQueuePacing {
-	if !m.customPacing && siteID == site.Weibo {
-		return DefaultWeiboCacheQueuePacing
+	if !m.customPacing {
+		if p, ok := m.sitePolicies[siteID]; ok {
+			return p
+		}
+		if siteID == site.Weibo {
+			return DefaultWeiboCacheQueuePacing
+		}
 	}
 	return m.pacing
 }
