@@ -399,13 +399,13 @@ Twitter Snowflake 为 **64 位有符号正整数**（最高位 bit 63 恒为 `0`
 全部媒体位于 `legacy.extended_entities.media`（缺失时回退 `entities.media`），单帖最多 **4** 个附件且支持**图片 + GIF + 视频混排**，解析时必须严格保持数组原顺序（映射到 TRACE `DownloadPlan{Kind: "image_note", Images: []MediaImageAsset}`，单视频帖映射为 `Kind: "single_mp4"`）（`源码阅读（多站点订阅参考、仓库代码，2026-11-22）`、`社区资料（2026-11-22）`）：
 
 1. **图片（`type == "photo"`）**：
-   - 原图规则：将 `https://pbs.twimg.com/media/<media_id>.<ext>[:<size>]` 规范化为 **`https://pbs.twimg.com/media/<media_id>?format=<ext>&name=orig`**（`jpeg` 归一为 `jpg`，兼容 `png`、`webp`；若 URL 已带查询参数则仅把 `name` 置为 `orig`）。
+   - 原图规则：仅对 `https://pbs.twimg.com/media/<media_id>.<ext>[:<size>]` 规范化为 **`https://pbs.twimg.com/media/<media_id>?format=<ext>&name=orig`**（`jpeg` 归一为 `jpg`，兼容 `png`、`webp`；若 URL 已带查询参数则仅把 `name` 置为 `orig`）；非 `/media/` 路径（`/ext_tw_video_thumb/`、`/amplify_video_thumb/`、`/tweet_video_thumb/`、`/card_img/`）保留原路径与扩展名不改写；卡片封面优先选取 `*_original` / `photo_image_full_size_original` 再回退 `*_large`。
    - 头像大图：将 `profile_image_url_https` 中的 `_normal.` 替换为 `_400x400.` 或移除 `_normal` 取原图。
 2. **GIF（`type == "animated_gif"`）**：
-   - X 平台不提供原生多帧 `.gif` 下载，所有 GIF 均为静音循环 **MP4**（`video_info.variants[0].url` 位于 `video.twimg.com/tweet_video/<id>.mp4`，`content_type == "video/mp4"`，`bitrate == 0`），封面图取 `media_url_https` 原图。
+   - X 平台不提供原生多帧 `.gif` 下载，所有 GIF 均为静音循环 **MP4**（`video_info.variants[0].url` 位于 `video.twimg.com/tweet_video/<id>.mp4`，`content_type == "video/mp4"`，`bitrate == 0`），封面图取 `media_url_https` 原路径（若仅返回 `.m3u8` 则同样标 `HLSOnly` 拒绝盲下）。
 3. **视频（`type == "video"`）**：
-   - `video_info.variants[]` 同时给出多档渐进式 **`video/mp4`**（带整型 `bitrate`，如 432k / 832k / 2176k / 10368k 等）与 **`application/x-mpegURL`**（`.m3u8`，通常无 `bitrate` 字段）。
-   - **选流规则**：优先过滤 `content_type == "video/mp4"` 并按 `bitrate` 降序（同码率按分辨率降序）选取最高档单文件 MP4；若某长视频 / 4K / 多音轨视频仅提供 `.m3u8` 或 MP4 档位低于 HLS（2026 线上出现比例记为 `unknown`，列 **V-07**），则视分片形态（fMP4 可复用 `mp4ff`；MPEG-TS 须等待 `LOOP-008`）按实测结论降级或提示。
+   - `video_info.variants[]` 同时给出多档渐进式 **`video/mp4`**（带整型 `bitrate`，如 432k / 832k / 2176k / 10368k 等，少数高档可省略 `bitrate`）与 **`application/x-mpegURL`**（`.m3u8`，通常无 `bitrate` 字段）。
+   - **选流规则与镜像契约**：优先过滤 `content_type == "video/mp4"`，在存在 `/WxH/` 维度或任一变体缺 `bitrate` 时按分辨率面积降序、同面积再按 `bitrate` 降序（仅当全量变体均含非零 `bitrate` 且存在无维度路径时按 `bitrate` 优先），并从路径（`/vid/avc1/`、`/vid/hevc/`、`/vid/av01/`）解析编码、缺省交由容器校验补齐；**`VideoURLs` 严禁塞入低码率变体作为回退镜像**，确保分段下载遇错刷新直链而非静默降档；同时解析 `ext_media_availability` 明确记录版权/地区/删除原因；若某长视频 / 4K / 多音轨视频仅提供 `.m3u8` 或 MP4 档位低于 HLS（2026 线上出现比例记为 `unknown`，列 **V-07**），则视分片形态（fMP4 可复用 `mp4ff`；MPEG-TS 须等待 `LOOP-008`）按实测结论降级或提示。
    - **登录 vs 未登录差异**：未登录态完全隐藏 NSFW / 年龄限制 / 受保护账号视频，登录态可取回当前账号有权看到的全部明文档（`社区资料（2026-11-22）`）。
 
 <a id="post-degrade"></a>
@@ -441,7 +441,7 @@ Twitter Snowflake 为 **64 位有符号正整数**（最高位 bit 63 恒为 `0`
 
 对照 `internal/site/types.go`（`MediaTransportSpec`）、`internal/site/mediadial.go`（`GuardedMediaDialer`）与 `internal/download/range_download.go`（`源码阅读（仓库代码，2026-11-22）`）：
 
-1. **推荐默认白名单 `DefaultXMediaHosts()`**：`pbs.twimg.com`、`video.twimg.com`（经 **V-07** 确认若出现 `video-s.twimg.com` 边缘域可并入）；绝不把泛 `twimg.com` 或 `x.com` 放进媒体白名单。
+1. **默认白名单 `DefaultXMediaHosts()`**：`pbs.twimg.com`、`video.twimg.com`、`video-s.twimg.com`；绝不把泛 `twimg.com` 或 `x.com` 放进媒体白名单。
 2. **`XMediaTransport(userAgent, allowLocalhost)` 规范**：
    - `Site: site.X`、`AllowedDomains: DefaultXMediaHosts()`、`UserAgent: <固定桌面 Chrome UA>`、`Referer: ""`、`Origin: ""`。
    - **强无 Cookie**：首跳与每一跳重定向强制 `req.Header.Del("Cookie")`。

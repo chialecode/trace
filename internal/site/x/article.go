@@ -49,14 +49,15 @@ type ArticleImage struct {
 	FallbackURL      string `json:"-"`
 }
 
-// ArticleBlock represents one ordered rich-text, embedded-image, or embedded-tweet
-// block parsed from an X Article's Draft.js content_state.
+// ArticleBlock represents one ordered rich-text, embedded-image, embedded-video/GIF,
+// or embedded-tweet block parsed from an X Article's Draft.js content_state.
 type ArticleBlock struct {
 	Key     string        `json:"key,omitempty"`
 	Type    string        `json:"type"`
 	Text    string        `json:"text,omitempty"`
 	Links   []ArticleLink `json:"links,omitempty"`
 	Image   *ArticleImage `json:"image,omitempty"`
+	Video   *MediaItem    `json:"video,omitempty"`
 	TweetID string        `json:"tweetId,omitempty"`
 }
 
@@ -71,6 +72,7 @@ type Article struct {
 	Cover        *ArticleImage  `json:"cover,omitempty"`
 	Blocks       []ArticleBlock `json:"blocks,omitempty"`
 	Images       []ArticleImage `json:"images,omitempty"`
+	Videos       []MediaItem    `json:"videos,omitempty"`
 	CanonicalURL string         `json:"canonicalUrl,omitempty"`
 }
 
@@ -149,11 +151,25 @@ func strconvItoa(n int) string {
 
 // ---------- Raw X Articles GraphQL JSON Structures ----------
 
-type rawArticleMediaInfo struct {
-	Typename          string          `json:"__typename"`
+type rawArticlePreviewImage struct {
 	OriginalImgURL    string          `json:"original_img_url"`
 	OriginalImgWidth  json.RawMessage `json:"original_img_width"`
 	OriginalImgHeight json.RawMessage `json:"original_img_height"`
+}
+
+type rawArticleMediaInfo struct {
+	Typename             string                  `json:"__typename"`
+	OriginalImgURL       string                  `json:"original_img_url"`
+	OriginalImgWidth     json.RawMessage         `json:"original_img_width"`
+	OriginalImgHeight    json.RawMessage         `json:"original_img_height"`
+	PreviewImage         *rawArticlePreviewImage `json:"preview_image"`
+	PosterImageURL       string                  `json:"poster_image_url"`
+	MediaURLHTTPS        string                  `json:"media_url_https"`
+	DurationMillis       json.RawMessage         `json:"duration_millis"`
+	AspectRatio          []int                   `json:"aspect_ratio"`
+	Variants             []rawVideoVariant       `json:"variants"`
+	VideoInfo            *rawVideoInfo           `json:"video_info"`
+	ExtMediaAvailability *rawMediaAvailability   `json:"ext_media_availability"`
 }
 
 type rawArticleMediaEntity struct {
@@ -161,6 +177,13 @@ type rawArticleMediaEntity struct {
 	MediaID   json.RawMessage      `json:"media_id"`
 	MediaKey  string               `json:"media_key"`
 	MediaInfo *rawArticleMediaInfo `json:"media_info"`
+}
+
+type parsedArticleMediaEntry struct {
+	mediaID  string
+	mediaKey string
+	image    *ArticleImage
+	video    *MediaItem
 }
 
 type rawDraftEntityRange struct {
@@ -216,21 +239,22 @@ func parseArticle(wrap *rawArticleWrap, canonicalPostURL string, allowLocalhost 
 	preview := strings.TrimSpace(html.UnescapeString(ar.PreviewText))
 	plainText := normalizeArticlePlainText(ar.PlainText)
 
-	// Index media_entities by media_id and media_key for atomic block resolution.
-	mediaByID := make(map[string]ArticleImage, len(ar.MediaEntities))
-	mediaByKey := make(map[string]ArticleImage, len(ar.MediaEntities))
-	orderedMediaEntities := make([]ArticleImage, 0, len(ar.MediaEntities))
+	// Index media_entities by media_id and media_key for atomic block resolution,
+	// supporting ApiImage as well as ApiVideo / ApiGif embedded media.
+	mediaByID := make(map[string]parsedArticleMediaEntry, len(ar.MediaEntities))
+	mediaByKey := make(map[string]parsedArticleMediaEntry, len(ar.MediaEntities))
+	orderedMediaEntities := make([]parsedArticleMediaEntry, 0, len(ar.MediaEntities))
 	for _, me := range ar.MediaEntities {
-		img := buildArticleImage(&me, allowLocalhost)
-		if img == nil {
+		entry, ok := buildArticleMediaEntry(&me, allowLocalhost)
+		if !ok {
 			continue
 		}
-		orderedMediaEntities = append(orderedMediaEntities, *img)
-		if img.MediaID != "" {
-			mediaByID[img.MediaID] = *img
+		orderedMediaEntities = append(orderedMediaEntities, entry)
+		if entry.mediaID != "" {
+			mediaByID[entry.mediaID] = entry
 		}
-		if img.MediaKey != "" {
-			mediaByKey[img.MediaKey] = *img
+		if entry.mediaKey != "" {
+			mediaByKey[entry.mediaKey] = entry
 		}
 	}
 
@@ -244,6 +268,25 @@ func parseArticle(wrap *rawArticleWrap, canonicalPostURL string, allowLocalhost 
 
 	var blocks []ArticleBlock
 	var inlineImages []ArticleImage
+	var inlineVideos []MediaItem
+	usedMediaIDs := make(map[string]bool)
+	usedMediaKeys := make(map[string]bool)
+	markEntryUsed := func(e parsedArticleMediaEntry) {
+		if e.mediaID != "" {
+			usedMediaIDs[e.mediaID] = true
+		}
+		if e.mediaKey != "" {
+			usedMediaKeys[e.mediaKey] = true
+		}
+	}
+	if cover != nil {
+		if cover.MediaID != "" {
+			usedMediaIDs[cover.MediaID] = true
+		}
+		if cover.MediaKey != "" {
+			usedMediaKeys[cover.MediaKey] = true
+		}
+	}
 
 	if ar.ContentState != nil && len(ar.ContentState.Blocks) > 0 {
 		entityByKey := parseDraftEntityMap(ar.ContentState.EntityMap)
@@ -255,7 +298,7 @@ func parseArticle(wrap *rawArticleWrap, canonicalPostURL string, allowLocalhost 
 			}
 
 			if bType == ArticleBlockAtomic {
-				emitted := parseAtomicDraftBlock(rb, entityByKey, mediaByID, mediaByKey, &inlineImages)
+				emitted := parseAtomicDraftBlock(rb, entityByKey, mediaByID, mediaByKey, &inlineImages, &inlineVideos, markEntryUsed)
 				blocks = append(blocks, emitted...)
 				continue
 			}
@@ -274,6 +317,34 @@ func parseArticle(wrap *rawArticleWrap, canonicalPostURL string, allowLocalhost 
 				TweetID: tweetID,
 			})
 		}
+
+		// Preserve any media_entities not referenced by an explicit atomic block
+		// (excluding the cover media itself) so no article image/video/GIF is silently dropped.
+		for _, entry := range orderedMediaEntities {
+			if (entry.mediaID != "" && usedMediaIDs[entry.mediaID]) ||
+				(entry.mediaKey != "" && usedMediaKeys[entry.mediaKey]) {
+				continue
+			}
+			if cover != nil && entry.image != nil && entry.image.ImageURL != "" && entry.image.ImageURL == cover.ImageURL {
+				continue
+			}
+			markEntryUsed(entry)
+			if entry.image != nil {
+				cp := *entry.image
+				inlineImages = append(inlineImages, cp)
+				blocks = append(blocks, ArticleBlock{
+					Type:  ArticleBlockAtomic,
+					Image: &cp,
+				})
+			} else if entry.video != nil {
+				cp := *entry.video
+				inlineVideos = append(inlineVideos, cp)
+				blocks = append(blocks, ArticleBlock{
+					Type:  ArticleBlockAtomic,
+					Video: &cp,
+				})
+			}
+		}
 	}
 
 	// If content_state had no blocks but plain_text is present, split plain_text into
@@ -285,18 +356,34 @@ func parseArticle(wrap *rawArticleWrap, canonicalPostURL string, allowLocalhost 
 				Text: para,
 			})
 		}
-		for _, img := range orderedMediaEntities {
-			cp := img
-			inlineImages = append(inlineImages, cp)
-			blocks = append(blocks, ArticleBlock{
-				Type:  ArticleBlockAtomic,
-				Image: &cp,
-			})
+		for _, entry := range orderedMediaEntities {
+			if cover != nil && entry.image != nil && entry.image.ImageURL != "" && entry.image.ImageURL == cover.ImageURL {
+				continue
+			}
+			if entry.image != nil {
+				cp := *entry.image
+				inlineImages = append(inlineImages, cp)
+				blocks = append(blocks, ArticleBlock{
+					Type:  ArticleBlockAtomic,
+					Image: &cp,
+				})
+			} else if entry.video != nil {
+				cp := *entry.video
+				inlineVideos = append(inlineVideos, cp)
+				blocks = append(blocks, ArticleBlock{
+					Type:  ArticleBlockAtomic,
+					Video: &cp,
+				})
+			}
 		}
 	}
 
 	if len(blocks) == 0 && plainText == "" {
 		return nil
+	}
+
+	for i := range inlineVideos {
+		inlineVideos[i].Index = i + 1
 	}
 
 	artURL := SafePublicWebURL(canonicalPostURL)
@@ -314,6 +401,7 @@ func parseArticle(wrap *rawArticleWrap, canonicalPostURL string, allowLocalhost 
 		Cover:        cover,
 		Blocks:       blocks,
 		Images:       inlineImages,
+		Videos:       inlineVideos,
 		CanonicalURL: artURL,
 	}
 	if art.PlainText == "" {
@@ -330,6 +418,89 @@ func clampNonNegativeInt(v int64) int {
 		return math.MaxInt32
 	}
 	return int(v)
+}
+
+func buildArticleMediaEntry(me *rawArticleMediaEntity, allowLocalhost bool) (parsedArticleMediaEntry, bool) {
+	if me == nil || me.MediaInfo == nil {
+		return parsedArticleMediaEntry{}, false
+	}
+	mi := me.MediaInfo
+	mediaID := parseJSONScalarString(me.MediaID)
+	if mediaID == "" {
+		mediaID = strings.TrimSpace(me.ID)
+	}
+	mediaKey := strings.TrimSpace(me.MediaKey)
+
+	lowerType := strings.ToLower(strings.TrimSpace(mi.Typename))
+	isGIF := lowerType == "apigif" || strings.Contains(lowerType, "gif")
+	isVideo := isGIF || lowerType == "apivideo" || strings.Contains(lowerType, "video") || mi.VideoInfo != nil || len(mi.Variants) > 0
+
+	if isVideo {
+		previewURL := ""
+		var pw, ph int
+		if mi.PreviewImage != nil {
+			previewURL = strings.TrimSpace(mi.PreviewImage.OriginalImgURL)
+			pw = clampNonNegativeInt(parseJSONInt64(mi.PreviewImage.OriginalImgWidth))
+			ph = clampNonNegativeInt(parseJSONInt64(mi.PreviewImage.OriginalImgHeight))
+		}
+		posterRaw := firstNonEmpty(strings.TrimSpace(mi.OriginalImgURL), previewURL, strings.TrimSpace(mi.PosterImageURL), strings.TrimSpace(mi.MediaURLHTTPS))
+		posterOrig, _ := buildPhotoURLs(posterRaw, allowLocalhost)
+		w := clampNonNegativeInt(parseJSONInt64(mi.OriginalImgWidth))
+		h := clampNonNegativeInt(parseJSONInt64(mi.OriginalImgHeight))
+		if w == 0 || h == 0 {
+			w, h = pw, ph
+		}
+		unavail, unavailReason := classifyXMediaAvailability(mi.ExtMediaAvailability)
+		mk := mediaKey
+		if mk == "" && mediaID != "" {
+			if isGIF {
+				mk = "16_" + mediaID
+			} else {
+				mk = "7_" + mediaID
+			}
+		}
+		item := MediaItem{
+			MediaKey:          mk,
+			Kind:              MediaKindVideo,
+			GIF:               isGIF,
+			Width:             w,
+			Height:            h,
+			PublicPreviewURL:  SafePublicImageURL(posterOrig),
+			ImageURL:          posterOrig,
+			Unavailable:       unavail,
+			UnavailableReason: unavailReason,
+		}
+		if isGIF {
+			item.Kind = MediaKindGIF
+		}
+		vi := mi.VideoInfo
+		if vi == nil && len(mi.Variants) > 0 {
+			vi = &rawVideoInfo{
+				DurationMillis: mi.DurationMillis,
+				AspectRatio:    mi.AspectRatio,
+				Variants:       mi.Variants,
+			}
+		}
+		populateVideoVariants(&item, vi, allowLocalhost)
+		if item.VideoURL == "" && !item.HLSOnly && !item.Unavailable && item.ImageURL == "" {
+			return parsedArticleMediaEntry{}, false
+		}
+		return parsedArticleMediaEntry{
+			mediaID:  mediaID,
+			mediaKey: mk,
+			video:    &item,
+		}, true
+	}
+
+	img := buildArticleImage(me, allowLocalhost)
+	if img == nil {
+		return parsedArticleMediaEntry{}, false
+	}
+	return parsedArticleMediaEntry{
+		mediaID:  img.MediaID,
+		mediaKey: img.MediaKey,
+		image:    img,
+	}, true
 }
 
 func buildArticleImage(me *rawArticleMediaEntity, allowLocalhost bool) *ArticleImage {
@@ -450,12 +621,45 @@ func normalizeDraftBlockType(raw string) string {
 func parseAtomicDraftBlock(
 	rb rawDraftBlock,
 	entityByKey map[string]rawDraftEntity,
-	mediaByID map[string]ArticleImage,
-	mediaByKey map[string]ArticleImage,
+	mediaByID map[string]parsedArticleMediaEntry,
+	mediaByKey map[string]parsedArticleMediaEntry,
 	inlineImages *[]ArticleImage,
+	inlineVideos *[]MediaItem,
+	markUsed func(parsedArticleMediaEntry),
 ) []ArticleBlock {
 	var out []ArticleBlock
 	seenEntityKey := make(map[string]bool, len(rb.EntityRanges))
+
+	emitEntry := func(entry parsedArticleMediaEntry, caption string) {
+		if markUsed != nil {
+			markUsed(entry)
+		}
+		if entry.image != nil {
+			cp := *entry.image
+			if caption != "" && cp.AltText == "" {
+				cp.AltText = caption
+			}
+			*inlineImages = append(*inlineImages, cp)
+			out = append(out, ArticleBlock{
+				Key:   strings.TrimSpace(rb.Key),
+				Type:  ArticleBlockAtomic,
+				Text:  caption,
+				Image: &cp,
+			})
+		} else if entry.video != nil {
+			cp := *entry.video
+			if caption != "" && cp.AltText == "" {
+				cp.AltText = caption
+			}
+			*inlineVideos = append(*inlineVideos, cp)
+			out = append(out, ArticleBlock{
+				Key:   strings.TrimSpace(rb.Key),
+				Type:  ArticleBlockAtomic,
+				Text:  caption,
+				Video: &cp,
+			})
+		}
+	}
 
 	for _, er := range rb.EntityRanges {
 		k := parseJSONScalarString(er.Key)
@@ -492,8 +696,8 @@ func parseAtomicDraftBlock(
 			_ = decodeJSONUseNumber(ent.Data, &data)
 		}
 
-		// 1. Embedded media items (MEDIA / IMAGE / PHOTO / generic mediaItems).
-		if entType == "MEDIA" || entType == "IMAGE" || entType == "PHOTO" || len(data.MediaItems) > 0 {
+		// 1. Embedded media items (MEDIA / IMAGE / PHOTO / VIDEO / GIF / generic mediaItems).
+		if entType == "MEDIA" || entType == "IMAGE" || entType == "PHOTO" || entType == "VIDEO" || entType == "GIF" || len(data.MediaItems) > 0 {
 			caption := strings.TrimSpace(data.Caption)
 			for _, mi := range data.MediaItems {
 				mid := firstNonEmpty(
@@ -502,35 +706,15 @@ func parseAtomicDraftBlock(
 					parseJSONScalarString(mi.LocalMediaID),
 				)
 				mkey := firstNonEmpty(strings.TrimSpace(mi.MediaKey), strings.TrimSpace(mi.MediaKeySnk))
-				if img, found := lookupArticleMedia(mid, mkey, mediaByID, mediaByKey); found {
-					cp := img
-					if caption != "" && cp.AltText == "" {
-						cp.AltText = caption
-					}
-					*inlineImages = append(*inlineImages, cp)
-					out = append(out, ArticleBlock{
-						Key:   strings.TrimSpace(rb.Key),
-						Type:  ArticleBlockAtomic,
-						Text:  caption,
-						Image: &cp,
-					})
+				if entry, found := lookupArticleMedia(mid, mkey, mediaByID, mediaByKey); found {
+					emitEntry(entry, caption)
 				}
 			}
 			if len(data.MediaItems) == 0 {
 				mid := parseJSONScalarString(data.MediaID)
 				mkey := strings.TrimSpace(data.MediaKey)
-				if img, found := lookupArticleMedia(mid, mkey, mediaByID, mediaByKey); found {
-					cp := img
-					if caption != "" && cp.AltText == "" {
-						cp.AltText = caption
-					}
-					*inlineImages = append(*inlineImages, cp)
-					out = append(out, ArticleBlock{
-						Key:   strings.TrimSpace(rb.Key),
-						Type:  ArticleBlockAtomic,
-						Text:  caption,
-						Image: &cp,
-					})
+				if entry, found := lookupArticleMedia(mid, mkey, mediaByID, mediaByKey); found {
+					emitEntry(entry, caption)
 				}
 			}
 			continue
@@ -583,20 +767,20 @@ func parseAtomicDraftBlock(
 
 func lookupArticleMedia(
 	mediaID, mediaKey string,
-	mediaByID map[string]ArticleImage,
-	mediaByKey map[string]ArticleImage,
-) (ArticleImage, bool) {
+	mediaByID map[string]parsedArticleMediaEntry,
+	mediaByKey map[string]parsedArticleMediaEntry,
+) (parsedArticleMediaEntry, bool) {
 	if mediaID != "" {
-		if img, ok := mediaByID[mediaID]; ok {
-			return img, true
+		if entry, ok := mediaByID[mediaID]; ok {
+			return entry, true
 		}
 	}
 	if mediaKey != "" {
-		if img, ok := mediaByKey[mediaKey]; ok {
-			return img, true
+		if entry, ok := mediaByKey[mediaKey]; ok {
+			return entry, true
 		}
 	}
-	return ArticleImage{}, false
+	return parsedArticleMediaEntry{}, false
 }
 
 func extractDraftTextEntities(

@@ -97,6 +97,7 @@ type VideoVariant struct {
 	Bitrate     int64  `json:"bitrate,omitempty"`
 	Width       int    `json:"width,omitempty"`
 	Height      int    `json:"height,omitempty"`
+	Codec       string `json:"codec,omitempty"`
 	URL         string `json:"-"`
 }
 
@@ -114,15 +115,18 @@ type MediaItem struct {
 	DurationSec       int            `json:"durationSec,omitempty"`
 	AltText           string         `json:"altText,omitempty"`
 	PublicPreviewURL  string         `json:"publicPreviewUrl,omitempty"` // unsigned pbs.twimg.com preview only
-	ImageURL          string         `json:"-"`                          // primary ?format=<ext>&name=orig
-	FallbackImageURLs []string       `json:"-"`                          // ?format=<ext>&name=large fallback
-	VideoURL          string         `json:"-"`                          // highest bitrate video/mp4 (empty if HLSOnly)
-	VideoFallbackURLs []string       `json:"-"`                          // lower bitrate video/mp4 fallbacks
+	ImageURL          string         `json:"-"`                          // primary ?format=<ext>&name=orig (or preserved non-/media/ thumb)
+	FallbackImageURLs []string       `json:"-"`                          // unused for /media/ originals (never fall back to recompressed copies)
+	VideoURL          string         `json:"-"`                          // highest quality video/mp4 (empty if HLSOnly)
+	VideoFallbackURLs []string       `json:"-"`                          // intentionally empty: lower-bitrate variants are not byte-identical mirrors
 	VideoBitrate      int64          `json:"videoBitrate,omitempty"`
+	VideoCodec        string         `json:"videoCodec,omitempty"`
 	Variants          []VideoVariant `json:"variants,omitempty"`
 	HLSOnly           bool           `json:"hlsOnly,omitempty"`
 	HLSOnlyNotice     string         `json:"hlsOnlyNotice,omitempty"`
 	HLSURL            string         `json:"-"`
+	Unavailable       bool           `json:"unavailable,omitempty"`
+	UnavailableReason string         `json:"unavailableReason,omitempty"`
 }
 
 // PollOption represents one option in an X poll card.
@@ -226,15 +230,47 @@ func (p *Post) FullThreadText() string {
 	return strings.Join(parts, "\n\n")
 }
 
+// EffectiveArticle resolves a full rich X Article attached to this post or
+// (for retweets/quotes of an X Article) to its origin post.
+func (p *Post) EffectiveArticle() (art *Article, fromOrigin bool) {
+	if p == nil {
+		return nil, false
+	}
+	if p.Article != nil && p.Article.HasFullContent() {
+		return p.Article, false
+	}
+	if p.IsRetweet && p.Retweeted != nil && !p.Retweeted.Unavailable {
+		if p.Retweeted.Article != nil && p.Retweeted.Article.HasFullContent() {
+			return p.Retweeted.Article, true
+		}
+		if p.Retweeted.Quoted != nil && !p.Retweeted.Quoted.Unavailable &&
+			p.Retweeted.Quoted.Article != nil && p.Retweeted.Quoted.Article.HasFullContent() {
+			return p.Retweeted.Quoted.Article, true
+		}
+	}
+	if p.Quoted != nil && !p.Quoted.Unavailable && p.Quoted.Article != nil && p.Quoted.Article.HasFullContent() {
+		return p.Quoted.Article, true
+	}
+	return nil, false
+}
+
 // EffectiveMediaWithOrigin resolves the ordered downloadable media list for a post,
-// combining outer and origin media for retweets/quotes while tagging FromOrigin accurately.
+// combining outer and origin media for retweets/quotes (including RT-of-Quote and
+// embedded X Article videos/GIFs) while tagging FromOrigin accurately.
 func (p *Post) EffectiveMediaWithOrigin() (items []MediaItem, singleVideo *MediaItem, videoFromOrigin bool) {
 	if p == nil {
 		return nil, nil, false
 	}
 	var all []MediaItem
+	seenKeys := make(map[string]bool)
 	appendTagged := func(src []MediaItem, fromOrigin bool) {
 		for _, m := range src {
+			if mk := strings.TrimSpace(m.MediaKey); mk != "" {
+				if seenKeys[mk] {
+					continue
+				}
+				seenKeys[mk] = true
+			}
 			cp := m
 			cp.FromOrigin = fromOrigin
 			cp.Index = len(all) + 1
@@ -244,7 +280,7 @@ func (p *Post) EffectiveMediaWithOrigin() (items []MediaItem, singleVideo *Media
 
 	if p.IsRetweet && p.Retweeted != nil && !p.Retweeted.Unavailable {
 		appendTagged(p.Retweeted.Media, true)
-		if p.Retweeted.Quoted != nil && !p.Retweeted.Quoted.Unavailable && len(all) == 0 {
+		if p.Retweeted.Quoted != nil && !p.Retweeted.Quoted.Unavailable && len(p.Retweeted.Quoted.Media) > 0 {
 			appendTagged(p.Retweeted.Quoted.Media, true)
 		}
 	} else {
@@ -254,7 +290,12 @@ func (p *Post) EffectiveMediaWithOrigin() (items []MediaItem, singleVideo *Media
 		}
 	}
 
-	if len(all) == 1 && all[0].Kind == MediaKindVideo && !all[0].GIF && !all[0].HLSOnly && all[0].VideoURL != "" {
+	effArt, artFromOrigin := p.EffectiveArticle()
+	if effArt != nil && len(effArt.Videos) > 0 {
+		appendTagged(effArt.Videos, artFromOrigin)
+	}
+
+	if effArt == nil && len(all) == 1 && all[0].Kind == MediaKindVideo && !all[0].GIF && !all[0].HLSOnly && all[0].VideoURL != "" {
 		v := all[0]
 		return nil, &v, v.FromOrigin
 	}
@@ -694,13 +735,34 @@ type rawEditControl struct {
 	} `json:"edit_control_initial"`
 }
 
+type rawNoteTweetInlineMedia struct {
+	MediaID              json.RawMessage       `json:"media_id"`
+	IDStr                string                `json:"id_str"`
+	MediaKey             string                `json:"media_key"`
+	Index                int                   `json:"index"`
+	Type                 string                `json:"type"`
+	URL                  string                `json:"url"`
+	MediaURLHTTPS        string                `json:"media_url_https"`
+	ExtAltText           string                `json:"ext_alt_text"`
+	OriginalInfo         *rawMediaOriginalInfo `json:"original_info"`
+	Sizes                *rawMediaSizes        `json:"sizes"`
+	VideoInfo            *rawVideoInfo         `json:"video_info"`
+	ExtMediaAvailability *rawMediaAvailability `json:"ext_media_availability"`
+	MediaInfo            *rawArticleMediaInfo  `json:"media_info"`
+}
+
+type rawNoteTweetMedia struct {
+	InlineMedia []rawNoteTweetInlineMedia `json:"inline_media"`
+}
+
 type rawNoteTweet struct {
 	IsExpandable     bool `json:"is_expandable"`
 	NoteTweetResults *struct {
 		Result *struct {
-			ID        string          `json:"id"`
-			Text      string          `json:"text"`
-			EntitySet *rawEntitiesSet `json:"entity_set"`
+			ID        string             `json:"id"`
+			Text      string             `json:"text"`
+			EntitySet *rawEntitiesSet    `json:"entity_set"`
+			Media     *rawNoteTweetMedia `json:"media"`
 		} `json:"result"`
 	} `json:"note_tweet_results"`
 }
@@ -726,32 +788,46 @@ type rawQuotedPermalink struct {
 	Display  string `json:"display"`
 }
 
+type rawMediaOriginalInfo struct {
+	Width  json.RawMessage `json:"width"`
+	Height json.RawMessage `json:"height"`
+}
+
+type rawMediaSizes struct {
+	Large *struct {
+		W json.RawMessage `json:"w"`
+		H json.RawMessage `json:"h"`
+	} `json:"large"`
+}
+
+type rawVideoVariant struct {
+	Bitrate     json.RawMessage `json:"bitrate"`
+	ContentType string          `json:"content_type"`
+	URL         string          `json:"url"`
+}
+
+type rawVideoInfo struct {
+	DurationMillis json.RawMessage   `json:"duration_millis"`
+	AspectRatio    []int             `json:"aspect_ratio"`
+	Variants       []rawVideoVariant `json:"variants"`
+}
+
+type rawMediaAvailability struct {
+	Status string `json:"status"`
+	Reason string `json:"reason"`
+}
+
 type rawMediaEntity struct {
-	IDStr         string `json:"id_str"`
-	MediaKey      string `json:"media_key"`
-	Type          string `json:"type"` // "photo", "animated_gif", "video"
-	URL           string `json:"url"`  // t.co media link in full_text
-	MediaURLHTTPS string `json:"media_url_https"`
-	ExtAltText    string `json:"ext_alt_text"`
-	OriginalInfo  *struct {
-		Width  json.RawMessage `json:"width"`
-		Height json.RawMessage `json:"height"`
-	} `json:"original_info"`
-	Sizes *struct {
-		Large *struct {
-			W json.RawMessage `json:"w"`
-			H json.RawMessage `json:"h"`
-		} `json:"large"`
-	} `json:"sizes"`
-	VideoInfo *struct {
-		DurationMillis json.RawMessage `json:"duration_millis"`
-		AspectRatio    []int           `json:"aspect_ratio"`
-		Variants       []struct {
-			Bitrate     json.RawMessage `json:"bitrate"`
-			ContentType string          `json:"content_type"`
-			URL         string          `json:"url"`
-		} `json:"variants"`
-	} `json:"video_info"`
+	IDStr                string                `json:"id_str"`
+	MediaKey             string                `json:"media_key"`
+	Type                 string                `json:"type"` // "photo", "animated_gif", "video"
+	URL                  string                `json:"url"`  // t.co media link in full_text
+	MediaURLHTTPS        string                `json:"media_url_https"`
+	ExtAltText           string                `json:"ext_alt_text"`
+	OriginalInfo         *rawMediaOriginalInfo `json:"original_info"`
+	Sizes                *rawMediaSizes        `json:"sizes"`
+	VideoInfo            *rawVideoInfo         `json:"video_info"`
+	ExtMediaAvailability *rawMediaAvailability `json:"ext_media_availability"`
 }
 
 type rawTweetLegacy struct {
@@ -985,6 +1061,7 @@ func (c *Client) parseInnerTweetNode(node *rawTweetResultNode, visibilityLabel s
 	// Recursive note_tweet full-text hydration (x.md §5.2 #3 — applies to main, retweeted, and quoted!).
 	isLongText := false
 	var noteEntitySet *rawEntitiesSet
+	var noteMedia *rawNoteTweetMedia
 	if node.NoteTweet != nil && node.NoteTweet.NoteTweetResults != nil && node.NoteTweet.NoteTweetResults.Result != nil {
 		nr := node.NoteTweet.NoteTweetResults.Result
 		if strings.TrimSpace(nr.Text) != "" {
@@ -992,17 +1069,21 @@ func (c *Client) parseInnerTweetNode(node *rawTweetResultNode, visibilityLabel s
 			isLongText = true
 			noteEntitySet = nr.EntitySet
 		}
+		noteMedia = nr.Media
 	}
 
-	// Collect media items from extended_entities.media (fallback entities.media), preserving order.
+	// Collect media items from extended_entities.media (fallback entities.media),
+	// then merge any note_tweet entity_set.media and media.inline_media entries
+	// not already present in legacy media while preserving order.
 	var rawMedia []rawMediaEntity
 	if leg != nil {
 		if leg.ExtendedEntities != nil && len(leg.ExtendedEntities.Media) > 0 {
-			rawMedia = leg.ExtendedEntities.Media
+			rawMedia = append(rawMedia, leg.ExtendedEntities.Media...)
 		} else if leg.Entities != nil && len(leg.Entities.Media) > 0 {
-			rawMedia = leg.Entities.Media
+			rawMedia = append(rawMedia, leg.Entities.Media...)
 		}
 	}
+	rawMedia = mergeNoteTweetMediaEntities(rawMedia, noteEntitySet, noteMedia)
 	mediaItems, mediaShortURLs, hasHLSOnly := parseMediaEntities(rawMedia, c.allowLocalhost)
 
 	// Collect URL entities (note_tweet entity_set prioritized, merged with legacy entities).
@@ -1108,11 +1189,27 @@ func (c *Client) parseInnerTweetNode(node *rawTweetResultNode, visibilityLabel s
 	// Parse full X Articles rich content when available (DEC-093); otherwise fall back
 	// to degraded summary card for article stubs, polls, broadcasts/Spaces, and URL cards.
 	post.Article = parseArticle(node.Article, post.CanonicalURL, c.allowLocalhost)
+	if post.Article != nil {
+		for _, av := range post.Article.Videos {
+			if av.HLSOnly {
+				post.HasHLSOnlyVideo = true
+				break
+			}
+		}
+	}
 	var cardArticle *rawArticleWrap
 	if post.Article == nil || !post.Article.HasFullContent() {
 		cardArticle = node.Article
 	}
-	post.Poll, post.Card = parseDegradedCardAndPoll(cardArticle, node.Card, post.CanonicalURL, urlEntities, c.allowLocalhost)
+	var cardMedia []MediaItem
+	var cardHasHLS bool
+	post.Poll, post.Card, cardMedia, cardHasHLS = parseDegradedCardAndPoll(cardArticle, node.Card, post.CanonicalURL, urlEntities, c.allowLocalhost)
+	if len(cardMedia) > 0 {
+		post.Media = appendDedupMediaItems(post.Media, cardMedia)
+	}
+	if cardHasHLS {
+		post.HasHLSOnlyVideo = true
+	}
 
 	post.RuleType = computeRuleType(post)
 	return post
@@ -1179,6 +1276,223 @@ func computeRuleType(p *Post) string {
 
 // ---------- Media Extraction (Photo orig/large, GIF MP4, Video Bitrate & HLS-Only) ----------
 
+func mergeNoteTweetMediaEntities(base []rawMediaEntity, noteSet *rawEntitiesSet, noteMedia *rawNoteTweetMedia) []rawMediaEntity {
+	if (noteSet == nil || len(noteSet.Media) == 0) && (noteMedia == nil || len(noteMedia.InlineMedia) == 0) {
+		return base
+	}
+	out := make([]rawMediaEntity, 0, len(base))
+	seenKey := make(map[string]bool)
+	seenID := make(map[string]bool)
+	seenURL := make(map[string]bool)
+
+	recordSeen := func(rm rawMediaEntity) {
+		if mk := strings.TrimSpace(rm.MediaKey); mk != "" {
+			seenKey[mk] = true
+		}
+		if id := strings.TrimSpace(rm.IDStr); id != "" {
+			seenID[id] = true
+		}
+		if u := strings.TrimSpace(rm.MediaURLHTTPS); u != "" {
+			seenURL[u] = true
+		}
+	}
+	isDup := func(rm rawMediaEntity) bool {
+		if mk := strings.TrimSpace(rm.MediaKey); mk != "" && seenKey[mk] {
+			return true
+		}
+		if id := strings.TrimSpace(rm.IDStr); id != "" && seenID[id] {
+			return true
+		}
+		if u := strings.TrimSpace(rm.MediaURLHTTPS); u != "" && seenURL[u] {
+			return true
+		}
+		return false
+	}
+
+	for _, rm := range base {
+		recordSeen(rm)
+		out = append(out, rm)
+	}
+	if noteSet != nil {
+		for _, rm := range noteSet.Media {
+			if strings.TrimSpace(rm.MediaURLHTTPS) == "" && (rm.VideoInfo == nil || len(rm.VideoInfo.Variants) == 0) {
+				continue
+			}
+			if isDup(rm) {
+				continue
+			}
+			recordSeen(rm)
+			out = append(out, rm)
+		}
+	}
+	if noteMedia != nil {
+		for _, im := range noteMedia.InlineMedia {
+			rm := convertNoteTweetInlineMedia(im)
+			if rm == nil {
+				continue
+			}
+			if isDup(*rm) {
+				continue
+			}
+			recordSeen(*rm)
+			out = append(out, *rm)
+		}
+	}
+	return out
+}
+
+func convertNoteTweetInlineMedia(im rawNoteTweetInlineMedia) *rawMediaEntity {
+	idStr := firstNonEmpty(strings.TrimSpace(im.IDStr), parseJSONScalarString(im.MediaID))
+	mediaKey := strings.TrimSpace(im.MediaKey)
+	mediaURL := strings.TrimSpace(im.MediaURLHTTPS)
+	mType := strings.TrimSpace(im.Type)
+	origInfo := im.OriginalInfo
+	videoInfo := im.VideoInfo
+	avail := im.ExtMediaAvailability
+
+	if im.MediaInfo != nil {
+		mi := im.MediaInfo
+		if mediaURL == "" {
+			previewURL := ""
+			if mi.PreviewImage != nil {
+				previewURL = strings.TrimSpace(mi.PreviewImage.OriginalImgURL)
+			}
+			mediaURL = firstNonEmpty(strings.TrimSpace(mi.OriginalImgURL), previewURL, strings.TrimSpace(mi.PosterImageURL), strings.TrimSpace(mi.MediaURLHTTPS))
+		}
+		if origInfo == nil {
+			wRaw, hRaw := mi.OriginalImgWidth, mi.OriginalImgHeight
+			if len(bytes.TrimSpace(wRaw)) == 0 && mi.PreviewImage != nil {
+				wRaw, hRaw = mi.PreviewImage.OriginalImgWidth, mi.PreviewImage.OriginalImgHeight
+			}
+			if len(bytes.TrimSpace(wRaw)) > 0 || len(bytes.TrimSpace(hRaw)) > 0 {
+				origInfo = &rawMediaOriginalInfo{Width: wRaw, Height: hRaw}
+			}
+		}
+		if videoInfo == nil {
+			if mi.VideoInfo != nil {
+				videoInfo = mi.VideoInfo
+			} else if len(mi.Variants) > 0 {
+				videoInfo = &rawVideoInfo{
+					DurationMillis: mi.DurationMillis,
+					AspectRatio:    mi.AspectRatio,
+					Variants:       mi.Variants,
+				}
+			}
+		}
+		if avail == nil && mi.ExtMediaAvailability != nil {
+			avail = mi.ExtMediaAvailability
+		}
+		if mType == "" {
+			lt := strings.ToLower(strings.TrimSpace(mi.Typename))
+			switch {
+			case lt == "apigif" || strings.Contains(lt, "gif"):
+				mType = "animated_gif"
+			case lt == "apivideo" || strings.Contains(lt, "video") || videoInfo != nil:
+				mType = "video"
+			case mediaURL != "":
+				mType = "photo"
+			}
+		}
+	}
+
+	if mType == "" {
+		if videoInfo != nil {
+			mType = "video"
+		} else if mediaURL != "" {
+			mType = "photo"
+		}
+	}
+	// Pure index/media_id references without inline URL/variants/availability have
+	// no extra media payload beyond legacy.extended_entities.media.
+	if mediaURL == "" && (videoInfo == nil || len(videoInfo.Variants) == 0) && avail == nil {
+		return nil
+	}
+	if mediaKey == "" && idStr != "" {
+		switch strings.ToLower(mType) {
+		case "video":
+			mediaKey = "7_" + idStr
+		case "animated_gif":
+			mediaKey = "16_" + idStr
+		default:
+			mediaKey = "3_" + idStr
+		}
+	}
+	return &rawMediaEntity{
+		IDStr:                idStr,
+		MediaKey:             mediaKey,
+		Type:                 mType,
+		URL:                  strings.TrimSpace(im.URL),
+		MediaURLHTTPS:        mediaURL,
+		ExtAltText:           strings.TrimSpace(im.ExtAltText),
+		OriginalInfo:         origInfo,
+		Sizes:                im.Sizes,
+		VideoInfo:            videoInfo,
+		ExtMediaAvailability: avail,
+	}
+}
+
+func appendDedupMediaItems(base []MediaItem, extra []MediaItem) []MediaItem {
+	if len(extra) == 0 {
+		return base
+	}
+	out := make([]MediaItem, 0, len(base)+len(extra))
+	seenKey := make(map[string]bool)
+	seenImg := make(map[string]bool)
+	seenVid := make(map[string]bool)
+	record := func(m MediaItem) {
+		if mk := strings.TrimSpace(m.MediaKey); mk != "" {
+			seenKey[mk] = true
+		}
+		if u := strings.TrimSpace(m.ImageURL); u != "" {
+			seenImg[u] = true
+		}
+		if u := strings.TrimSpace(m.VideoURL); u != "" {
+			seenVid[u] = true
+		}
+	}
+	for _, m := range base {
+		record(m)
+		m.Index = len(out) + 1
+		out = append(out, m)
+	}
+	for _, m := range extra {
+		if mk := strings.TrimSpace(m.MediaKey); mk != "" && seenKey[mk] {
+			continue
+		}
+		if u := strings.TrimSpace(m.VideoURL); u != "" && seenVid[u] {
+			continue
+		}
+		if u := strings.TrimSpace(m.ImageURL); u != "" && m.Kind == MediaKindPhoto && seenImg[u] {
+			continue
+		}
+		record(m)
+		m.Index = len(out) + 1
+		out = append(out, m)
+	}
+	return out
+}
+
+func classifyXMediaAvailability(avail *rawMediaAvailability) (unavailable bool, reason string) {
+	if avail == nil {
+		return false, ""
+	}
+	if !strings.EqualFold(strings.TrimSpace(avail.Status), "unavailable") {
+		return false, ""
+	}
+	switch strings.ToLower(strings.TrimSpace(avail.Reason)) {
+	case "dmcaed", "copyright", "copyrightviolation", "copyright_violation":
+		return true, "该媒体因版权限制暂不可用"
+	case "geoblocked", "countrywithheld", "country_withheld", "withheld", "mediawithheld", "media_withheld":
+		return true, "该媒体因地区限制暂不可用"
+	case "deleted", "bouncedeleted", "bounce_deleted":
+		return true, "该媒体已被删除"
+	case "nsfwloggedout", "nsfw_logged_out", "nsfwviewerhasnostatedage", "nsfw_viewer_has_no_stated_age", "nsfw":
+		return true, "该媒体因敏感或年龄限制暂不可用"
+	default:
+		return true, "该媒体暂不可用"
+	}
+}
+
 func parseMediaEntities(raw []rawMediaEntity, allowLocalhost bool) (items []MediaItem, shortURLs []string, hasHLSOnly bool) {
 	if len(raw) == 0 {
 		return nil, nil, false
@@ -1193,12 +1507,12 @@ func parseMediaEntities(raw []rawMediaEntity, allowLocalhost bool) (items []Medi
 		}
 
 		width, height := extractMediaDimensions(&rm)
-		// Only the original (name=orig) is cached. name=large and the bare
-		// media URL are recompressed copies; falling back to them would save
-		// a lower-quality picture as if it were the original (user request
-		// 2026-11-24). A failed original is recorded as missing and retried.
+		// Only the original (name=orig) is cached for /media/ photos. name=large and
+		// bare /media/ URLs are recompressed copies; non-/media/ thumbs keep their
+		// original path intact (user request 2026-11-24).
 		origImg, _ := buildPhotoURLs(rm.MediaURLHTTPS, allowLocalhost)
 		var fallbackImgs []string
+		unavail, unavailReason := classifyXMediaAvailability(rm.ExtMediaAvailability)
 
 		item := MediaItem{
 			Index:             len(items) + 1,
@@ -1209,6 +1523,8 @@ func parseMediaEntities(raw []rawMediaEntity, allowLocalhost bool) (items []Medi
 			PublicPreviewURL:  SafePublicImageURL(origImg),
 			ImageURL:          origImg,
 			FallbackImageURLs: fallbackImgs,
+			Unavailable:       unavail,
+			UnavailableReason: unavailReason,
 		}
 
 		switch strings.ToLower(strings.TrimSpace(rm.Type)) {
@@ -1218,11 +1534,14 @@ func parseMediaEntities(raw []rawMediaEntity, allowLocalhost bool) (items []Medi
 		case "animated_gif":
 			item.Kind = MediaKindGIF
 			item.GIF = true
-			populateVideoVariants(&item, rm.VideoInfo, true, allowLocalhost)
+			populateVideoVariants(&item, rm.VideoInfo, allowLocalhost)
+			if item.HLSOnly {
+				hasHLSOnly = true
+			}
 
 		case "video":
 			item.Kind = MediaKindVideo
-			populateVideoVariants(&item, rm.VideoInfo, false, allowLocalhost)
+			populateVideoVariants(&item, rm.VideoInfo, allowLocalhost)
 			if item.HLSOnly {
 				hasHLSOnly = true
 			}
@@ -1257,15 +1576,30 @@ func extractMediaDimensions(rm *rawMediaEntity) (int, int) {
 	return 0, 0
 }
 
-func populateVideoVariants(item *MediaItem, vi *struct {
-	DurationMillis json.RawMessage `json:"duration_millis"`
-	AspectRatio    []int           `json:"aspect_ratio"`
-	Variants       []struct {
-		Bitrate     json.RawMessage `json:"bitrate"`
-		ContentType string          `json:"content_type"`
-		URL         string          `json:"url"`
-	} `json:"variants"`
-}, isGIF bool, allowLocalhost bool) {
+// ParseVideoCodecFromURL extracts the normalized video codec ("avc", "hevc", "av1", "vp9")
+// from an X video variant URL path (e.g. /vid/avc1/, /vid/hevc/, /vid/av01/).
+// Returns "" when the URL carries no codec hint so container inspection wins.
+func ParseVideoCodecFromURL(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	for _, seg := range strings.Split(strings.ToLower(u.Path), "/") {
+		switch seg {
+		case "avc1", "avc", "h264":
+			return "avc"
+		case "hevc", "hvc1", "hev1", "h265":
+			return "hevc"
+		case "av01", "av1":
+			return "av1"
+		case "vp09", "vp9":
+			return "vp9"
+		}
+	}
+	return ""
+}
+
+func populateVideoVariants(item *MediaItem, vi *rawVideoInfo, allowLocalhost bool) {
 	if item == nil || vi == nil {
 		return
 	}
@@ -1294,12 +1628,14 @@ func populateVideoVariants(item *MediaItem, vi *struct {
 		ct := strings.TrimSpace(rv.ContentType)
 		bitrate := parseJSONInt64(rv.Bitrate)
 		w, h := parseVideoDimensionsFromURL(u)
+		codec := ParseVideoCodecFromURL(u)
 
 		v := VideoVariant{
 			ContentType: ct,
 			Bitrate:     bitrate,
 			Width:       w,
 			Height:      h,
+			Codec:       codec,
 			URL:         u,
 		}
 		item.Variants = append(item.Variants, v)
@@ -1316,30 +1652,60 @@ func populateVideoVariants(item *MediaItem, vi *struct {
 	}
 
 	if len(mp4s) > 0 {
-		sort.SliceStable(mp4s, func(i, j int) bool {
-			if mp4s[i].variant.Bitrate != mp4s[j].variant.Bitrate {
-				return mp4s[i].variant.Bitrate > mp4s[j].variant.Bitrate
+		// Choose a strictly transitive total order key:
+		// - Normal case (all variants have /WxH/ or any variant omits bitrate):
+		//   sort by resolution area descending first, then bitrate descending,
+		//   so a bitrate-less higher-res MP4 (or lower-bitrate HEVC/AV1 higher-res)
+		//   is never beaten by a lower-res variant declaring a small bitrate.
+		// - Only when EVERY variant declares a non-zero bitrate AND at least one
+		//   variant lacks /WxH/ dimensions in its URL: sort by bitrate descending
+		//   first so dimensionless high-bitrate URLs still win.
+		allHaveBitrate := true
+		anyMissingArea := false
+		for _, c := range mp4s {
+			if c.variant.Bitrate <= 0 {
+				allHaveBitrate = false
 			}
-			areaI := mp4s[i].variant.Width * mp4s[i].variant.Height
-			areaJ := mp4s[j].variant.Width * mp4s[j].variant.Height
-			if areaI != areaJ {
-				return areaI > areaJ
+			if c.variant.Width <= 0 || c.variant.Height <= 0 {
+				anyMissingArea = true
+			}
+		}
+		sortByBitrateFirst := allHaveBitrate && anyMissingArea
+
+		sort.SliceStable(mp4s, func(i, j int) bool {
+			areaI := int64(mp4s[i].variant.Width) * int64(mp4s[i].variant.Height)
+			areaJ := int64(mp4s[j].variant.Width) * int64(mp4s[j].variant.Height)
+			brI, brJ := mp4s[i].variant.Bitrate, mp4s[j].variant.Bitrate
+			if sortByBitrateFirst {
+				if brI != brJ {
+					return brI > brJ
+				}
+				if areaI != areaJ {
+					return areaI > areaJ
+				}
+			} else {
+				if areaI != areaJ {
+					return areaI > areaJ
+				}
+				if brI != brJ {
+					return brI > brJ
+				}
 			}
 			return mp4s[i].order < mp4s[j].order
 		})
 		best := mp4s[0].variant
 		item.VideoURL = best.URL
 		item.VideoBitrate = best.Bitrate
+		item.VideoCodec = best.Codec
 		if best.Width > 0 && best.Height > 0 {
 			item.Width = best.Width
 			item.Height = best.Height
 		}
-		for _, rest := range mp4s[1:] {
-			if rest.variant.URL != best.URL {
-				item.VideoFallbackURLs = append(item.VideoFallbackURLs, rest.variant.URL)
-			}
-		}
-	} else if !isGIF && hlsURL != "" {
+		// Never populate VideoFallbackURLs with lower-bitrate/lower-resolution variants:
+		// downloadRange treats candidate URLs as byte-identical mirrors, so rotating to
+		// another variant silently downgrades quality and corrupts Range/item.json state.
+		item.VideoFallbackURLs = nil
+	} else if hlsURL != "" {
 		item.HLSOnly = true
 		item.HLSOnlyNotice = HLSOnlyNoticeText
 		item.HLSURL = hlsURL
@@ -1359,8 +1725,11 @@ func parseVideoDimensionsFromURL(rawURL string) (int, int) {
 	return w, h
 }
 
-// buildPhotoURLs normalizes pbs.twimg.com image URLs to ?format=<ext>&name=orig (primary)
-// and ?format=<ext>&name=large (fallback) per x.md §5.4 #1.
+// buildPhotoURLs normalizes pbs.twimg.com/media/ image URLs to ?format=<ext>&name=orig
+// (primary) and ?format=<ext>&name=large (secondary) per x.md §5.4 #1.
+// Non-/media/ paths (such as /ext_tw_video_thumb/, /amplify_video_thumb/,
+// /tweet_video_thumb/, /card_img/) are returned untouched so their original file
+// extension and CDN path parameters are never corrupted.
 func buildPhotoURLs(rawURL string, allowLocalhost bool) (origURL, largeURL string) {
 	norm := normalizeXMediaURL(rawURL, allowLocalhost)
 	if norm == "" {
@@ -1368,6 +1737,11 @@ func buildPhotoURLs(rawURL string, allowLocalhost bool) (origURL, largeURL strin
 	}
 	u, err := url.Parse(norm)
 	if err != nil || u.Host == "" {
+		return norm, norm
+	}
+	host := strings.ToLower(u.Hostname())
+	isMediaHost := host == "pbs.twimg.com" || (allowLocalhost && site.IsLoopbackHost(host))
+	if !isMediaHost || !strings.HasPrefix(u.Path, "/media/") {
 		return norm, norm
 	}
 
@@ -1787,13 +2161,18 @@ func extractEditTweetIDs(ec *rawEditControl) []string {
 
 // ---------- Safe Degradation for Polls, Articles, Broadcasts/Spaces, and URL Cards ----------
 
+func normalizeCardCoverURL(raw string, allowLocalhost bool) string {
+	orig, _ := buildPhotoURLs(raw, allowLocalhost)
+	return SafePublicImageURL(orig)
+}
+
 func parseDegradedCardAndPoll(
 	article *rawArticleWrap,
 	card *rawCardWrapper,
 	canonicalPostURL string,
 	urlEntities []URLEntity,
 	allowLocalhost bool,
-) (*PollSummary, *RichCard) {
+) (*PollSummary, *RichCard, []MediaItem, bool) {
 	// 1. X Articles card (article.article_results.result).
 	if article != nil && article.ArticleResults != nil && article.ArticleResults.Result != nil {
 		ar := article.ArticleResults.Result
@@ -1814,14 +2193,14 @@ func parseDegradedCardAndPoll(
 				Title:       title,
 				Desc:        preview,
 				URL:         SafePublicWebURL(artURL),
-				CoverURL:    SafePublicImageURL(normalizeXMediaURL(cover, allowLocalhost)),
+				CoverURL:    normalizeCardCoverURL(cover, allowLocalhost),
 				Unsupported: true,
-			}
+			}, nil, false
 		}
 	}
 
 	if card == nil || card.Legacy == nil {
-		return nil, nil
+		return nil, nil, nil, false
 	}
 
 	name := strings.TrimSpace(card.Legacy.Name)
@@ -1892,7 +2271,7 @@ func parseDegradedCardAndPoll(
 				Desc:        strings.Join(descParts, " / "),
 				URL:         SafePublicWebURL(canonicalPostURL),
 				Unsupported: true,
-			}
+			}, nil, false
 		}
 	}
 
@@ -1905,23 +2284,31 @@ func parseDegradedCardAndPoll(
 		} else if bID := strVals["broadcast_id"]; bID != "" && containsAny(lowerName, "broadcast") {
 			cardURL = "https://x.com/i/broadcasts/" + bID
 		}
-		cover := firstNonEmpty(imgVals["broadcast_thumbnail_large"], imgVals["broadcast_thumbnail"], imgVals["thumbnail_image_large"])
+		cover := firstNonEmpty(
+			imgVals["broadcast_thumbnail_original"],
+			imgVals["photo_image_full_size_original"],
+			imgVals["thumbnail_image_original"],
+			imgVals["broadcast_thumbnail_large"],
+			imgVals["broadcast_thumbnail"],
+			imgVals["thumbnail_image_large"],
+		)
 		return nil, &RichCard{
 			Kind:        CardKindLive,
 			Label:       "直播 / Spaces",
 			Title:       title,
 			Desc:        LiveUnsupportedText,
 			URL:         resolveCardURL(cardURL),
-			CoverURL:    SafePublicImageURL(normalizeXMediaURL(cover, allowLocalhost)),
+			CoverURL:    normalizeCardCoverURL(cover, allowLocalhost),
 			Unsupported: true,
-		}
+		}, nil, false
 	}
 
-	// 4. Unified card (may wrap broadcast/spaces, article, or web link).
+	// 4. Unified card (may wrap broadcast/spaces, article, web link, or media_entities).
 	if strings.Contains(lowerName, "unified_card") {
 		if ucRaw := strVals["unified_card"]; ucRaw != "" {
-			if rc := parseUnifiedCardJSON(ucRaw, canonicalPostURL, resolveCardURL, allowLocalhost); rc != nil {
-				return nil, rc
+			rc, ucMedia, ucHLS := parseUnifiedCardJSON(ucRaw, canonicalPostURL, resolveCardURL, allowLocalhost)
+			if rc != nil || len(ucMedia) > 0 {
+				return nil, rc, ucMedia, ucHLS
 			}
 		}
 	}
@@ -1930,31 +2317,39 @@ func parseDegradedCardAndPoll(
 	if strings.Contains(lowerName, "article") {
 		title := firstNonEmpty(strVals["title"], "X 文章")
 		desc := firstNonEmpty(strVals["description"], strVals["preview_text"])
-		cover := firstNonEmpty(imgVals["summary_photo_image_large"], imgVals["thumbnail_image_large"], imgVals["photo_image_full_size_original"])
+		cover := firstNonEmpty(
+			imgVals["summary_photo_image_original"],
+			imgVals["photo_image_full_size_original"],
+			imgVals["thumbnail_image_original"],
+			imgVals["summary_photo_image_large"],
+			imgVals["thumbnail_image_large"],
+		)
 		return nil, &RichCard{
 			Kind:        CardKindArticle,
 			Label:       "X 文章",
 			Title:       title,
 			Desc:        desc,
 			URL:         resolveCardURL(firstNonEmpty(strVals["card_url"], card.Legacy.URL)),
-			CoverURL:    SafePublicImageURL(normalizeXMediaURL(cover, allowLocalhost)),
+			CoverURL:    normalizeCardCoverURL(cover, allowLocalhost),
 			Unsupported: true,
-		}
+		}, nil, false
 	}
 
 	// 6. Standard URL / summary / summary_large_image / player card.
 	title := firstNonEmpty(strVals["title"], strVals["vanity_url"], strVals["domain"])
 	desc := strVals["description"]
 	cover := firstNonEmpty(
-		imgVals["summary_photo_image_large"],
 		imgVals["summary_photo_image_original"],
 		imgVals["photo_image_full_size_original"],
+		imgVals["thumbnail_image_original"],
+		imgVals["player_image_original"],
+		imgVals["summary_photo_image_large"],
 		imgVals["thumbnail_image_large"],
 		imgVals["player_image_large"],
 	)
 	cardURL := resolveCardURL(firstNonEmpty(strVals["card_url"], card.Legacy.URL))
 	if title == "" && desc == "" && cardURL == "" {
-		return nil, nil
+		return nil, nil, nil, false
 	}
 	return nil, &RichCard{
 		Kind:        CardKindWebpage,
@@ -1962,14 +2357,21 @@ func parseDegradedCardAndPoll(
 		Title:       title,
 		Desc:        desc,
 		URL:         cardURL,
-		CoverURL:    SafePublicImageURL(normalizeXMediaURL(cover, allowLocalhost)),
+		CoverURL:    normalizeCardCoverURL(cover, allowLocalhost),
 		Unsupported: true,
-	}
+	}, nil, false
 }
 
-func parseUnifiedCardJSON(raw string, canonicalPostURL string, resolveCardURL func(string) string, allowLocalhost bool) *RichCard {
+func parseUnifiedCardJSON(raw string, canonicalPostURL string, resolveCardURL func(string) string, allowLocalhost bool) (*RichCard, []MediaItem, bool) {
 	var uc struct {
-		Type               string `json:"type"`
+		Type   string `json:"type"`
+		Layout *struct {
+			Type string `json:"type"`
+			Data struct {
+				Components []string   `json:"components"`
+				Slides     [][]string `json:"slides"`
+			} `json:"data"`
+		} `json:"layout"`
 		DestinationObjects map[string]struct {
 			Type string `json:"type"`
 			Data struct {
@@ -1982,6 +2384,10 @@ func parseUnifiedCardJSON(raw string, canonicalPostURL string, resolveCardURL fu
 		ComponentObjects map[string]struct {
 			Type string `json:"type"`
 			Data struct {
+				ID        string `json:"id"`
+				MediaList []struct {
+					ID string `json:"id"`
+				} `json:"media_list"`
 				Title *struct {
 					Content string `json:"content"`
 				} `json:"title"`
@@ -1990,24 +2396,92 @@ func parseUnifiedCardJSON(raw string, canonicalPostURL string, resolveCardURL fu
 				} `json:"subtitle"`
 			} `json:"data"`
 		} `json:"component_objects"`
+		MediaEntities map[string]rawMediaEntity `json:"media_entities"`
 	}
 	if err := decodeJSONUseNumber([]byte(raw), &uc); err != nil {
-		return nil
+		return nil, nil, false
 	}
+
+	compOrder := make([]string, 0, len(uc.ComponentObjects))
+	seenComp := make(map[string]bool, len(uc.ComponentObjects))
+	addComp := func(k string) {
+		k = strings.TrimSpace(k)
+		if k == "" || seenComp[k] {
+			return
+		}
+		if _, ok := uc.ComponentObjects[k]; ok {
+			seenComp[k] = true
+			compOrder = append(compOrder, k)
+		}
+	}
+	if uc.Layout != nil {
+		for _, k := range uc.Layout.Data.Components {
+			addComp(k)
+		}
+		for _, slide := range uc.Layout.Data.Slides {
+			for _, k := range slide {
+				addComp(k)
+			}
+		}
+	}
+	restComps := make([]string, 0, len(uc.ComponentObjects))
+	for k := range uc.ComponentObjects {
+		if !seenComp[k] {
+			restComps = append(restComps, k)
+		}
+	}
+	sort.Strings(restComps)
+	compOrder = append(compOrder, restComps...)
+
 	var title, desc, link string
-	for _, comp := range uc.ComponentObjects {
+	var mediaKeysOrder []string
+	seenMediaRef := make(map[string]bool, len(uc.MediaEntities))
+	addMediaRef := func(k string) {
+		k = strings.TrimSpace(k)
+		if k == "" || seenMediaRef[k] {
+			return
+		}
+		if _, ok := uc.MediaEntities[k]; ok {
+			seenMediaRef[k] = true
+			mediaKeysOrder = append(mediaKeysOrder, k)
+		}
+	}
+	for _, ck := range compOrder {
+		comp := uc.ComponentObjects[ck]
 		if title == "" && comp.Data.Title != nil {
 			title = strings.TrimSpace(comp.Data.Title.Content)
 		}
 		if desc == "" && comp.Data.Subtitle != nil {
 			desc = strings.TrimSpace(comp.Data.Subtitle.Content)
 		}
+		if comp.Data.ID != "" {
+			addMediaRef(comp.Data.ID)
+		}
+		for _, ml := range comp.Data.MediaList {
+			addMediaRef(ml.ID)
+		}
 	}
-	for _, dest := range uc.DestinationObjects {
+	restMedia := make([]string, 0, len(uc.MediaEntities))
+	for mk := range uc.MediaEntities {
+		if !seenMediaRef[mk] {
+			restMedia = append(restMedia, mk)
+		}
+	}
+	sort.Strings(restMedia)
+	mediaKeysOrder = append(mediaKeysOrder, restMedia...)
+
+	destKeys := make([]string, 0, len(uc.DestinationObjects))
+	for dk := range uc.DestinationObjects {
+		destKeys = append(destKeys, dk)
+	}
+	sort.Strings(destKeys)
+	for _, dk := range destKeys {
+		dest := uc.DestinationObjects[dk]
 		if link == "" && dest.Data.URLData != nil {
 			link = strings.TrimSpace(dest.Data.URLData.URL)
 		}
 	}
+
 	if resolveCardURL != nil {
 		link = resolveCardURL(link)
 	} else {
@@ -2016,28 +2490,50 @@ func parseUnifiedCardJSON(raw string, canonicalPostURL string, resolveCardURL fu
 		}
 		link = SafePublicWebURL(link)
 	}
+
+	var orderedRawMedia []rawMediaEntity
+	for _, mk := range mediaKeysOrder {
+		rm := uc.MediaEntities[mk]
+		if strings.TrimSpace(rm.MediaKey) == "" {
+			rm.MediaKey = mk
+		}
+		orderedRawMedia = append(orderedRawMedia, rm)
+	}
+	parsedMedia, _, hasHLS := parseMediaEntities(orderedRawMedia, allowLocalhost)
+	var coverURL string
+	for _, m := range parsedMedia {
+		if coverURL == "" && m.PublicPreviewURL != "" {
+			coverURL = m.PublicPreviewURL
+			break
+		}
+	}
+
 	lowerType := strings.ToLower(uc.Type)
 	if containsAny(lowerType, "broadcast", "audiospace", "live") {
+		// Broadcast/Spaces unified cards never create video cache entries.
 		return &RichCard{
 			Kind:        CardKindLive,
 			Label:       "直播 / Spaces",
 			Title:       firstNonEmpty(title, "X 直播 / Spaces"),
 			Desc:        LiveUnsupportedText,
 			URL:         link,
+			CoverURL:    coverURL,
+			Unsupported: true,
+		}, nil, false
+	}
+	var rc *RichCard
+	if title != "" || desc != "" {
+		rc = &RichCard{
+			Kind:        CardKindWebpage,
+			Label:       "网页链接",
+			Title:       title,
+			Desc:        desc,
+			URL:         link,
+			CoverURL:    coverURL,
 			Unsupported: true,
 		}
 	}
-	if title == "" && desc == "" {
-		return nil
-	}
-	return &RichCard{
-		Kind:        CardKindWebpage,
-		Label:       "网页链接",
-		Title:       title,
-		Desc:        desc,
-		URL:         link,
-		Unsupported: true,
-	}
+	return rc, parsedMedia, hasHLS
 }
 
 // ---------- Timestamp & Public URL Sanitization Helpers ----------
