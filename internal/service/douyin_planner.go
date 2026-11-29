@@ -67,6 +67,7 @@ func cloneDouyinWorkDetail(d *douyin.WorkDetail) douyin.WorkDetail {
 		cp.Pages = make([]douyin.NotePage, len(d.Pages))
 		for i, pg := range d.Pages {
 			pg.ImageURLs = append([]string(nil), pg.ImageURLs...)
+			pg.OriginalURLs = append([]string(nil), pg.OriginalURLs...)
 			if pg.VideoStream != nil {
 				vs := *pg.VideoStream
 				vs.URLs = append([]string(nil), pg.VideoStream.URLs...)
@@ -330,6 +331,9 @@ func (b *Backend) buildDouyinWorkPlanFromDetail(ctx context.Context, detail *dou
 		Transport:          transport,
 	}
 
+	capTier := parseDouyinQualityCap(opts.VideoQuality)
+	allowOriginal := capTier <= 0 || capTier >= 2160
+
 	if kind == "video" {
 		selected, hint := selectDouyinVODStream(detail, opts.VideoQuality, prefCodec)
 		if selected == nil || len(selected.URLs) == 0 {
@@ -348,6 +352,7 @@ func (b *Backend) buildDouyinWorkPlanFromDetail(ctx context.Context, detail *dou
 		plan.Height = selected.Height
 		plan.FPS = selected.FPS
 		plan.Bitrate = selected.BitRate
+		plan.ExpectedSize = selected.DataSize
 		plan.DowngradeHint = hint
 		mediaID := firstNonEmpty(library.SanitizeMediaToken(selected.URI), douyinDetailMediaID(detail))
 		plan.MediaID = mediaID
@@ -355,8 +360,9 @@ func (b *Backend) buildDouyinWorkPlanFromDetail(ctx context.Context, detail *dou
 			plan.AssetIDs = []string{mediaID}
 		}
 		// The untranscoded source (原画) has no resolution cap of its own, so it is
-		// only tried when the quality setting asks for the highest available.
-		if parseDouyinQualityCap(opts.VideoQuality) <= 0 {
+		// tried when the quality setting asks for the highest available ("best") or
+		// an explicit 4K (>= 2160P) cap.
+		if allowOriginal {
 			plan.OriginalURLs = append([]string(nil), detail.OriginalURLs...)
 		}
 		if plan.DurationSec <= 0 && selected.DurationSec > 0 {
@@ -386,6 +392,9 @@ func (b *Backend) buildDouyinWorkPlanFromDetail(ctx context.Context, detail *dou
 			}
 			if pg.VideoStream != nil {
 				item.VideoURLs = append([]string(nil), pg.VideoStream.URLs...)
+				if allowOriginal && len(pg.OriginalURLs) > 0 {
+					item.OriginalURLs = append([]string(nil), pg.OriginalURLs...)
+				}
 				item.NeedSetToken = pg.VideoStream.NeedSetToken
 				item.DurationSec = pg.VideoStream.DurationSec
 				item.Gear = pg.VideoStream.GearName
@@ -393,6 +402,7 @@ func (b *Backend) buildDouyinWorkPlanFromDetail(ctx context.Context, detail *dou
 				item.Codec = pg.VideoStream.Codec
 				item.FPS = pg.VideoStream.FPS
 				item.Bitrate = pg.VideoStream.BitRate
+				item.ExpectedSize = pg.VideoStream.DataSize
 				if item.Width == 0 {
 					item.Width = pg.VideoStream.Width
 				}
@@ -509,33 +519,7 @@ func selectDouyinVODStream(detail *douyin.WorkDetail, videoQuality, prefCodec st
 func pickBestDouyinStream(streams []douyin.SelectedVODStream, prefCodec string, preferLowestTier bool) douyin.SelectedVODStream {
 	best := streams[0]
 	for _, cand := range streams[1:] {
-		if preferLowestTier {
-			if cand.Tier > 0 && (best.Tier == 0 || cand.Tier < best.Tier) {
-				best = cand
-				continue
-			}
-			if cand.Tier != best.Tier {
-				continue
-			}
-		} else {
-			if cand.Tier > best.Tier {
-				best = cand
-				continue
-			}
-			if cand.Tier < best.Tier {
-				continue
-			}
-		}
-		candPref := strings.EqualFold(cand.Codec, prefCodec)
-		bestPref := strings.EqualFold(best.Codec, prefCodec)
-		if candPref && !bestPref {
-			best = cand
-			continue
-		}
-		if !candPref && bestPref {
-			continue
-		}
-		if cand.BitRate > best.BitRate {
+		if douyin.CompareVODStreamRank(cand, best, prefCodec, preferLowestTier) {
 			best = cand
 		}
 	}

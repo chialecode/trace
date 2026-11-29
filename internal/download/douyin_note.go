@@ -3,6 +3,7 @@ package download
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -130,33 +131,29 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 
 	// Optional cover.<ext> when explicitly provided.
 	if cfg.SaveCover && len(plan.CoverURLs) > 0 {
-		reusedCover := false
-		if hasProtectedLocal && !isConflict && !forceOverwrite {
-			for _, mf := range previous.Media {
-				if mf.Role == "cover" && mediaIsValid(previous, mf.Path) {
-					if copied, rErr := copyLocalMediaToStageAs(previous, mf.Path, mf.Path, "cover", workDir); rErr == nil {
-						mediaFiles = append(mediaFiles, *copied)
-						reusedCover = true
-					}
-					break
-				}
+		localCoverPath := ""
+		for _, mf := range previous.Media {
+			if mf.Role == "cover" && mediaIsValid(previous, mf.Path) {
+				localCoverPath = mf.Path
+				break
 			}
 		}
-		if !reusedCover {
-			refreshCover := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-				return fresh.CoverURLs, nil
-			})
-			if coverMedia, cErr := m.cacheDouyinSniffedImage(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, "cover", "cover", plan.CoverURLs, 0, 0, plan.Transport, refreshCover); cErr != nil {
-				if isSiteStopError(cErr) || isStorageError(cErr) || ctx.Err() != nil {
-					return cErr
-				}
-				missing = append(missing, library.MissingRecord{
-					Item:   "cover",
-					Reason: "封面保存失败 (" + classifyDownloadError(cErr) + ")",
-				})
-			} else if coverMedia != nil {
-				mediaFiles = append(mediaFiles, *coverMedia)
+		refreshCover := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
+			return fresh.CoverURLs, nil
+		})
+		if coverMedia, cErr := m.stageOrUpgradeDouyinImageSlot(
+			ctx, workTask, workDir, previous, exists, hasProtectedLocal, localCoverPath != "", isConflict, forceOverwrite,
+			"cover", "cover", localCoverPath, 0, 0, plan.CoverURLs, 0, 0, plan.Transport, refreshCover,
+		); cErr != nil {
+			if isSiteStopError(cErr) || isStorageError(cErr) || ctx.Err() != nil {
+				return cErr
 			}
+			missing = append(missing, library.MissingRecord{
+				Item:   "cover",
+				Reason: "封面保存失败 (" + classifyDownloadError(cErr) + ")",
+			})
+		} else if coverMedia != nil {
+			mediaFiles = append(mediaFiles, *coverMedia)
 		}
 	}
 
@@ -174,7 +171,7 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 		}
 		pageKind := strings.ToLower(strings.TrimSpace(page.Kind))
 		if pageKind == "" {
-			if len(page.VideoURLs) > 0 {
+			if len(page.VideoURLs) > 0 || len(page.OriginalURLs) > 0 {
 				pageKind = "live_photo"
 			} else {
 				pageKind = "image"
@@ -183,25 +180,16 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 
 		switch pageKind {
 		case "image":
-			var imgMedia *library.MediaFile
-			var imgErr error
-			if hasProtectedLocal && !isConflict && canReuseLocal && reusableLP.Image != "" {
-				imgMedia, _ = copyLocalMediaToStageAs(previous, reusableLP.Image, prefix, "image", workDir)
-			}
-			if imgMedia == nil {
-				refreshImg := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-					if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
-						return p.ImageURLs, nil
-					}
-					return nil, nil
-				})
-				imgMedia, imgErr = m.cacheDouyinSniffedImage(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, "image", prefix, page.ImageURLs, page.Width, page.Height, plan.Transport, refreshImg)
-				if imgErr != nil && hasProtectedLocal && canReuseLocal && reusableLP.Image != "" && ctx.Err() == nil && !isStorageError(imgErr) {
-					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Image, prefix, "image", workDir); rErr == nil {
-						imgMedia, imgErr = copied, nil
-					}
+			refreshImg := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
+				if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
+					return p.ImageURLs, nil
 				}
-			}
+				return nil, nil
+			})
+			imgMedia, imgErr := m.stageOrUpgradeDouyinImageSlot(
+				ctx, workTask, workDir, previous, exists, hasProtectedLocal, canReuseLocal, isConflict, forceOverwrite,
+				"image", prefix, reusableLP.Image, reusableLP.Width, reusableLP.Height, page.ImageURLs, page.Width, page.Height, plan.Transport, refreshImg,
+			)
 			if imgErr != nil {
 				if isSiteStopError(imgErr) || isStorageError(imgErr) || ctx.Err() != nil {
 					return imgErr
@@ -221,30 +209,21 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 				Kind:    "image",
 				MediaID: cleanPageMediaID,
 				Image:   imgMedia.Path,
-				Width:   page.Width,
-				Height:  page.Height,
+				Width:   firstPositiveInt(imgMedia.Width, page.Width),
+				Height:  firstPositiveInt(imgMedia.Height, page.Height),
 			})
 
 		case "live_photo", "motion":
-			var imgMedia *library.MediaFile
-			var imgErr error
-			if hasProtectedLocal && !isConflict && canReuseLocal && reusableLP.Image != "" {
-				imgMedia, _ = copyLocalMediaToStageAs(previous, reusableLP.Image, prefix, "image", workDir)
-			}
-			if imgMedia == nil {
-				refreshImg := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-					if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
-						return p.ImageURLs, nil
-					}
-					return nil, nil
-				})
-				imgMedia, imgErr = m.cacheDouyinSniffedImage(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, "image", prefix, page.ImageURLs, page.Width, page.Height, plan.Transport, refreshImg)
-				if imgErr != nil && hasProtectedLocal && canReuseLocal && reusableLP.Image != "" && ctx.Err() == nil && !isStorageError(imgErr) {
-					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Image, prefix, "image", workDir); rErr == nil {
-						imgMedia, imgErr = copied, nil
-					}
+			refreshImg := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
+				if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
+					return p.ImageURLs, nil
 				}
-			}
+				return nil, nil
+			})
+			imgMedia, imgErr := m.stageOrUpgradeDouyinImageSlot(
+				ctx, workTask, workDir, previous, exists, hasProtectedLocal, canReuseLocal, isConflict, forceOverwrite,
+				"image", prefix, reusableLP.Image, reusableLP.Width, reusableLP.Height, page.ImageURLs, page.Width, page.Height, plan.Transport, refreshImg,
+			)
 			if imgErr != nil {
 				if isSiteStopError(imgErr) || isStorageError(imgErr) || ctx.Err() != nil {
 					return imgErr
@@ -260,32 +239,17 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 			}
 
 			motionRel := fmt.Sprintf("images/%02d_live.mp4", pageIdx)
-			var motionMedia *library.MediaFile
-			var mErr error
-			if hasProtectedLocal && !isConflict && canReuseLocal && reusableLP.Motion != "" {
-				motionMedia, _ = copyLocalMediaToStageAs(previous, reusableLP.Motion, motionRel, "motion", workDir)
-			}
-			if motionMedia == nil {
-				refreshMotion := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-					if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
-						return p.VideoURLs, nil
-					}
-					return nil, nil
-				})
-				motionMedia, mErr = m.cacheDouyinSingleMP4(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, "motion", motionRel, page.VideoURLs, page.NeedSetToken, page.DurationSec, page.Width, page.Height, plan.Transport, planner, refreshMotion)
-				if mErr != nil && hasProtectedLocal && canReuseLocal && reusableLP.Motion != "" && ctx.Err() == nil && !isStorageError(mErr) {
-					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Motion, motionRel, "motion", workDir); rErr == nil {
-						motionMedia, mErr = copied, nil
-					}
-				}
-			}
+			motionMedia, motionInfo, mErr := m.cacheDouyinNotePageVideo(
+				ctx, workTask, workDir, previous, exists, hasProtectedLocal, canReuseLocal, isConflict, forceOverwrite,
+				"motion", motionRel, reusableLP.Motion, reusableLP, page, pageIdx, i, cleanPageMediaID, plan.Transport, planner, refreshOncePlan,
+			)
 			rec := library.NotePageRecord{
 				Index:    pageIdx,
 				Kind:     "motion",
 				MediaID:  cleanPageMediaID,
 				Image:    imgMedia.Path,
-				Width:    page.Width,
-				Height:   page.Height,
+				Width:    firstPositiveInt(imgMedia.Width, page.Width),
+				Height:   firstPositiveInt(imgMedia.Height, page.Height),
 				Duration: page.DurationSec,
 			}
 			if mErr != nil {
@@ -304,6 +268,7 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 				if motionMedia.Duration > 0 {
 					rec.Duration = motionMedia.Duration
 				}
+				rec.VideoInfo = motionInfo
 				mediaFiles = append(mediaFiles, *motionMedia)
 			}
 			mediaFiles = append(mediaFiles, *imgMedia)
@@ -312,25 +277,16 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 		case "video":
 			var coverRel string
 			if len(page.ImageURLs) > 0 {
-				var coverMedia *library.MediaFile
-				var cErr error
-				if hasProtectedLocal && !isConflict && canReuseLocal && reusableLP.Cover != "" {
-					coverMedia, _ = copyLocalMediaToStageAs(previous, reusableLP.Cover, prefix, "image", workDir)
-				}
-				if coverMedia == nil {
-					refreshPageCover := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-						if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
-							return p.ImageURLs, nil
-						}
-						return nil, nil
-					})
-					coverMedia, cErr = m.cacheDouyinSniffedImage(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, "image", prefix, page.ImageURLs, page.Width, page.Height, plan.Transport, refreshPageCover)
-					if cErr != nil && hasProtectedLocal && canReuseLocal && reusableLP.Cover != "" && ctx.Err() == nil && !isStorageError(cErr) {
-						if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Cover, prefix, "image", workDir); rErr == nil {
-							coverMedia, cErr = copied, nil
-						}
+				refreshPageCover := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
+					if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
+						return p.ImageURLs, nil
 					}
-				}
+					return nil, nil
+				})
+				coverMedia, cErr := m.stageOrUpgradeDouyinImageSlot(
+					ctx, workTask, workDir, previous, exists, hasProtectedLocal, canReuseLocal, isConflict, forceOverwrite,
+					"image", prefix, reusableLP.Cover, reusableLP.Width, reusableLP.Height, page.ImageURLs, page.Width, page.Height, plan.Transport, refreshPageCover,
+				)
 				if cErr != nil {
 					if isSiteStopError(cErr) || isStorageError(cErr) || ctx.Err() != nil {
 						return cErr
@@ -345,31 +301,10 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 			}
 
 			videoRel := fmt.Sprintf("images/%02d.mp4", pageIdx)
-			var vidMedia *library.MediaFile
-			var vErr error
-			reusedLocalVideo := false
-			if hasProtectedLocal && !isConflict && canReuseLocal && reusableLP.Video != "" &&
-				!notePageVideoNeedsUpgrade(reusableLP.VideoInfo, page) {
-				vidMedia, _ = copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir)
-				if vidMedia != nil {
-					reusedLocalVideo = true
-				}
-			}
-			if vidMedia == nil {
-				refreshPageVideo := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-					if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
-						return p.VideoURLs, nil
-					}
-					return nil, nil
-				})
-				vidMedia, vErr = m.cacheDouyinSingleMP4(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, "video", videoRel, page.VideoURLs, page.NeedSetToken, page.DurationSec, page.Width, page.Height, plan.Transport, planner, refreshPageVideo)
-				if vErr != nil && hasProtectedLocal && canReuseLocal && reusableLP.Video != "" && ctx.Err() == nil && !isStorageError(vErr) {
-					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
-						vidMedia, vErr = copied, nil
-						reusedLocalVideo = true
-					}
-				}
-			}
+			vidMedia, vidInfo, vErr := m.cacheDouyinNotePageVideo(
+				ctx, workTask, workDir, previous, exists, hasProtectedLocal, canReuseLocal, isConflict, forceOverwrite,
+				"video", videoRel, reusableLP.Video, reusableLP, page, pageIdx, i, cleanPageMediaID, plan.Transport, planner, refreshOncePlan,
+			)
 			rec := library.NotePageRecord{
 				Index:    pageIdx,
 				Kind:     "video",
@@ -400,31 +335,14 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 				if vidMedia.Height > 0 {
 					rec.Height = vidMedia.Height
 				}
-				if reusedLocalVideo && reusableLP.VideoInfo != nil {
-					cp := *reusableLP.VideoInfo
-					cp.File = vidMedia.Path
-					if cleanPageMediaID != "" {
-						cp.MediaID = cleanPageMediaID
+				if vidInfo != nil {
+					if vidInfo.Width > 0 {
+						rec.Width = vidInfo.Width
 					}
-					if cp.Width > 0 {
-						rec.Width = cp.Width
+					if vidInfo.Height > 0 {
+						rec.Height = vidInfo.Height
 					}
-					if cp.Height > 0 {
-						rec.Height = cp.Height
-					}
-					rec.VideoInfo = &cp
-				} else {
-					rec.VideoInfo = &library.DouyinVideoInfo{
-						MediaID:     cleanPageMediaID,
-						File:        vidMedia.Path,
-						Gear:        page.Gear,
-						QualityName: page.QualityName,
-						Codec:       page.Codec,
-						Width:       rec.Width,
-						Height:      rec.Height,
-						FPS:         page.FPS,
-						Bitrate:     page.Bitrate,
-					}
+					rec.VideoInfo = vidInfo
 				}
 				mediaFiles = append(mediaFiles, *vidMedia)
 			}
@@ -603,6 +521,375 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 	return nil
 }
 
+func findMediaFileByPath(media []library.MediaFile, rel string) (library.MediaFile, bool) {
+	for _, mf := range media {
+		if mf.Path == rel {
+			return mf, true
+		}
+	}
+	return library.MediaFile{}, false
+}
+
+func firstPositiveInt(vals ...int) int {
+	for _, v := range vals {
+		if v > 0 {
+			return v
+		}
+	}
+	return 0
+}
+
+func douyinImageSlotUpgradeOptions(localStd int, candidateURLs []string) ImageSlotUpgradeOptions {
+	return ImageSlotUpgradeOptions{
+		LocalCacheStandardVersion:  localStd,
+		TargetCacheStandardVersion: library.DouyinCacheStandardVersion,
+		UpgradeCandidate: func(localPath, localSource string) bool {
+			return site.DouyinImageSlotHasUpgrade(localPath, localSource, candidateURLs)
+		},
+	}
+}
+
+// stageOrUpgradeDouyinImageSlot reuses a verified local Douyin image/cover when
+// no quality upgrade applies, or upgrades it safely using ShouldUpgradeLocalImageSlot
+// and VerifyUpgradedImageNotDowngraded (falling back to the verified local file
+// on network error or resolution downgrade).
+func (m *Manager) stageOrUpgradeDouyinImageSlot(
+	ctx context.Context,
+	t *Task,
+	workDir string,
+	previous library.ItemMetadata,
+	exists bool,
+	hasProtectedLocal bool,
+	canReuseLocal bool,
+	isConflict bool,
+	forceOverwrite bool,
+	role string,
+	dstStem string,
+	localRel string,
+	localW, localH int,
+	candidateURLs []string,
+	plannedW, plannedH int,
+	transport site.MediaTransportSpec,
+	refreshURLs func() ([]string, error),
+) (*library.MediaFile, error) {
+	if !hasProtectedLocal {
+		return m.cacheDouyinSniffedImage(ctx, t, workDir, previous, exists, role, dstStem, candidateURLs, plannedW, plannedH, transport, refreshURLs)
+	}
+
+	hasValidLocal := canReuseLocal && localRel != "" && mediaIsValid(previous, localRel)
+	if !isConflict && !forceOverwrite && hasValidLocal {
+		localMF, _ := findMediaFileByPath(previous.Media, localRel)
+		localFull, _ := library.ResolveItemPath(previous.ItemDir, localRel)
+		effLocalW := firstPositiveInt(localMF.Width, localW)
+		effLocalH := firstPositiveInt(localMF.Height, localH)
+		shouldUpgrade := ShouldUpgradeLocalImageSlot(
+			localFull,
+			localRel,
+			localMF.Source,
+			effLocalW,
+			effLocalH,
+			candidateURLs,
+			plannedW,
+			plannedH,
+			douyinImageSlotUpgradeOptions(previous.CacheStandardVersion, candidateURLs),
+		)
+		if !shouldUpgrade {
+			if copied, rErr := copyLocalMediaToStageAs(previous, localRel, dstStem, role, workDir); rErr == nil {
+				return copied, nil
+			}
+		} else {
+			imgMedia, imgErr := m.cacheDouyinSniffedImage(ctx, t, workDir, previous, false, role, dstStem, candidateURLs, plannedW, plannedH, transport, refreshURLs)
+			if imgErr == nil && imgMedia != nil {
+				firstURL := ""
+				if len(candidateURLs) > 0 {
+					firstURL = candidateURLs[0]
+				}
+				newStagedFull, sErr := stagedFullPath(workDir, imgMedia.Path)
+				if sErr == nil {
+					if _, sz, sha, newW, newH, ok := VerifyUpgradedImageNotDowngraded(localFull, effLocalW, effLocalH, newStagedFull, firstURL, plannedW, plannedH, false); ok {
+						imgMedia.Bytes = sz
+						imgMedia.SHA256 = sha
+						if newW > 0 {
+							imgMedia.Width = newW
+						}
+						if newH > 0 {
+							imgMedia.Height = newH
+						}
+						return imgMedia, nil
+					}
+					_ = os.Remove(newStagedFull)
+				}
+				if copied, rErr := copyLocalMediaToStageAs(previous, localRel, dstStem, role, workDir); rErr == nil {
+					m.setFileProgress(t, role, copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
+					return copied, nil
+				}
+			}
+			if imgErr != nil && (isSiteStopError(imgErr) || isStorageError(imgErr) || ctx.Err() != nil) {
+				return nil, imgErr
+			}
+			if copied, rErr := copyLocalMediaToStageAs(previous, localRel, dstStem, role, workDir); rErr == nil {
+				m.setFileProgress(t, role, copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
+				return copied, nil
+			}
+			if imgErr != nil {
+				return nil, imgErr
+			}
+		}
+	}
+
+	imgMedia, imgErr := m.cacheDouyinSniffedImage(ctx, t, workDir, previous, false, role, dstStem, candidateURLs, plannedW, plannedH, transport, refreshURLs)
+	if imgErr != nil && !forceOverwrite && hasValidLocal && ctx.Err() == nil && !isStorageError(imgErr) && !isSiteStopError(imgErr) {
+		if copied, rErr := copyLocalMediaToStageAs(previous, localRel, dstStem, role, workDir); rErr == nil {
+			m.setFileProgress(t, role, copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
+			return copied, nil
+		}
+	}
+	return imgMedia, imgErr
+}
+
+// cacheDouyinNotePageVideo handles both Live Photo motion clips (role="motion")
+// and mixed-note video pages (role="video"), attempting guarded OriginalURLs
+// before VideoURLs, applying unified notePageVideoNeedsUpgrade, and always
+// populating NotePageRecord.VideoInfo (including OriginalState anti-loop tracking).
+func (m *Manager) cacheDouyinNotePageVideo(
+	ctx context.Context,
+	t *Task,
+	workDir string,
+	previous library.ItemMetadata,
+	exists bool,
+	hasProtectedLocal bool,
+	canReuseLocal bool,
+	isConflict bool,
+	forceOverwrite bool,
+	role string,
+	relPath string,
+	reusablePath string,
+	reusableLP library.NotePageRecord,
+	page PlannedNotePage,
+	pageIdx int,
+	sliceIdx int,
+	cleanPageMediaID string,
+	transport site.MediaTransportSpec,
+	planner WorkPlanner,
+	refreshOncePlan func() (WorkDownloadPlan, error),
+) (*library.MediaFile, *library.DouyinVideoInfo, error) {
+	inSwapStage := isSwapStageDir(workDir)
+	hasValidLocal := hasProtectedLocal && canReuseLocal && reusablePath != "" && mediaIsValid(previous, reusablePath)
+
+	needsUpgrade := false
+	if hasValidLocal {
+		if reusableLP.VideoInfo != nil {
+			needsUpgrade = notePageVideoNeedsUpgrade(reusableLP.VideoInfo, page)
+		} else if previous.CacheStandardVersion < library.DouyinCacheStandardVersion {
+			localPixels := int64(reusableLP.Width) * int64(reusableLP.Height)
+			remotePixels := int64(page.Width) * int64(page.Height)
+			needsUpgrade = len(page.OriginalURLs) > 0 ||
+				(role == "motion" && len(page.VideoURLs) > 0) ||
+				(localPixels > 0 && remotePixels > localPixels)
+		}
+	}
+
+	buildReusedInfo := func(copied *library.MediaFile, origUnavailable bool) *library.DouyinVideoInfo {
+		if reusableLP.VideoInfo != nil {
+			cp := *reusableLP.VideoInfo
+			cp.File = copied.Path
+			if cleanPageMediaID != "" {
+				cp.MediaID = cleanPageMediaID
+			}
+			if origUnavailable {
+				cp.OriginalState = "unavailable"
+			}
+			return &cp
+		}
+		origState := ""
+		if origUnavailable {
+			origState = "unavailable"
+		}
+		return &library.DouyinVideoInfo{
+			MediaID:       cleanPageMediaID,
+			File:          copied.Path,
+			Gear:          page.Gear,
+			QualityName:   page.QualityName,
+			Codec:         page.Codec,
+			Width:         firstPositiveInt(copied.Width, reusableLP.Width, page.Width),
+			Height:        firstPositiveInt(copied.Height, reusableLP.Height, page.Height),
+			FPS:           page.FPS,
+			Bitrate:       page.Bitrate,
+			OriginalState: origState,
+		}
+	}
+
+	if hasValidLocal && !isConflict && !forceOverwrite && !needsUpgrade {
+		if copied, rErr := copyLocalMediaToStageAs(previous, reusablePath, relPath, role, workDir); rErr == nil {
+			m.setFileProgress(t, role, relPath, "completed", copied.Bytes, copied.Bytes, 0)
+			return copied, buildReusedInfo(copied, false), nil
+		}
+	}
+
+	// Non-swap-stage existing local valid file reuse when no upgrade applies.
+	if !inSwapStage && !forceOverwrite && exists && mediaIsValid(previous, relPath) {
+		var prevVI *library.DouyinVideoInfo
+		for _, lp := range previous.NotePages {
+			if (role == "motion" && lp.Motion == relPath) || (role == "video" && lp.Video == relPath) {
+				prevVI = lp.VideoInfo
+				break
+			}
+		}
+		if prevVI == nil || !notePageVideoNeedsUpgrade(prevVI, page) {
+			for _, mf := range previous.Media {
+				if mf.Path == relPath {
+					m.setFileProgress(t, role, relPath, "completed", mf.Bytes, mf.Bytes, 0)
+					cp := mf
+					var vi *library.DouyinVideoInfo
+					if prevVI != nil {
+						vcp := *prevVI
+						vi = &vcp
+					} else {
+						vi = &library.DouyinVideoInfo{
+							MediaID:     cleanPageMediaID,
+							File:        relPath,
+							Gear:        page.Gear,
+							QualityName: page.QualityName,
+							Codec:       page.Codec,
+							Width:       firstPositiveInt(cp.Width, page.Width),
+							Height:      firstPositiveInt(cp.Height, page.Height),
+							FPS:         page.FPS,
+							Bitrate:     page.Bitrate,
+						}
+					}
+					return &cp, vi, nil
+				}
+			}
+		}
+	}
+
+	original := false
+	originalUnavailable := false
+	var origSummary MuxTrackSummary
+	if len(page.OriginalURLs) > 0 {
+		writeRel := relPath
+		if inSwapStage {
+			writeRel = stagedRelPath(relPath)
+		}
+		dstFull, pErr := library.ResolveItemPath(workDir, writeRel)
+		if pErr != nil {
+			return nil, nil, pErr
+		}
+		if err := m.claimTaskFile(t, workDir, writeRel, dstFull); err != nil {
+			return nil, nil, err
+		}
+		refreshOrig := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
+			if p, ok := findPlannedPage(fresh.Pages, pageIdx, sliceIdx); ok && len(p.OriginalURLs) > 0 {
+				return p.OriginalURLs, nil
+			}
+			return nil, &site.Error{Site: site.Douyin, Kind: site.ErrKindUnavailable, Message: "原画地址已不可用"}
+		})
+		s, oErr := m.cacheDouyinOriginalFile(
+			ctx, t, role, page.OriginalURLs, len(page.VideoURLs) > 0,
+			page.DurationSec, page.Width, page.Height, page.ExpectedSize, page.Bitrate,
+			transport, refreshOrig, writeRel, dstFull,
+		)
+		switch {
+		case oErr == nil:
+			origSummary, original = s, true
+		case ctx.Err() != nil || site.IsRoundStop(oErr) || isStorageError(oErr):
+			m.setFileProgress(t, role, relPath, "failed", 0, 0, 0)
+			return nil, nil, oErr
+		default:
+			if isPermanentDouyinOriginalError(oErr) {
+				originalUnavailable = true
+			}
+		}
+	}
+
+	if original {
+		dur := int(math.Round(origSummary.DurationSec))
+		if dur <= 0 {
+			dur = page.DurationSec
+		}
+		w := firstPositiveInt(origSummary.Width, page.Width)
+		h := firstPositiveInt(origSummary.Height, page.Height)
+		var br int64
+		if origSummary.DurationSec > 0 {
+			br = int64(float64(origSummary.FileBytes*8) / origSummary.DurationSec)
+		}
+		mf := &library.MediaFile{
+			Role:     role,
+			Path:     relPath,
+			Bytes:    origSummary.FileBytes,
+			SHA256:   origSummary.SHA256,
+			Width:    w,
+			Height:   h,
+			Duration: dur,
+		}
+		vi := &library.DouyinVideoInfo{
+			MediaID:     cleanPageMediaID,
+			File:        relPath,
+			Gear:        douyinOriginalGear,
+			QualityName: douyinOriginalQuality,
+			Codec:       firstNonEmptyStr(summaryPrimaryVideoCodec(origSummary), page.Codec),
+			Width:       w,
+			Height:      h,
+			Bitrate:     br,
+		}
+		m.setFileProgress(t, role, relPath, "completed", origSummary.FileBytes, origSummary.FileBytes, 0)
+		return mf, vi, nil
+	}
+
+	// If OriginalURLs failed/regressed and local already has the same or better transcoded tier,
+	// reuse the verified local clip and record OriginalState="unavailable" to prevent retry loops.
+	if hasValidLocal && !isConflict && !forceOverwrite && reusableLP.VideoInfo != nil {
+		localPixels := int64(reusableLP.VideoInfo.Width) * int64(reusableLP.VideoInfo.Height)
+		pagePixels := int64(page.Width) * int64(page.Height)
+		sameOrLower := pagePixels <= localPixels &&
+			!(pagePixels == localPixels && reusableLP.VideoInfo.Bitrate > 0 && page.Bitrate > reusableLP.VideoInfo.Bitrate) &&
+			!(pagePixels == localPixels && reusableLP.VideoInfo.FPS > 0 && page.FPS > reusableLP.VideoInfo.FPS)
+		if sameOrLower {
+			if copied, rErr := copyLocalMediaToStageAs(previous, reusablePath, relPath, role, workDir); rErr == nil {
+				m.setFileProgress(t, role, relPath, "completed", copied.Bytes, copied.Bytes, 0)
+				return copied, buildReusedInfo(copied, originalUnavailable), nil
+			}
+		}
+	}
+
+	refreshPageVideo := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
+		if p, ok := findPlannedPage(fresh.Pages, pageIdx, sliceIdx); ok {
+			return p.VideoURLs, nil
+		}
+		return nil, nil
+	})
+	media, vErr := m.cacheDouyinSingleMP4(ctx, t, workDir, previous, exists && !hasProtectedLocal, role, relPath, page.VideoURLs, page.NeedSetToken, page.DurationSec, page.Width, page.Height, transport, planner, refreshPageVideo)
+	if vErr != nil {
+		if hasValidLocal && !forceOverwrite && ctx.Err() == nil && !isStorageError(vErr) && !isSiteStopError(vErr) {
+			if copied, rErr := copyLocalMediaToStageAs(previous, reusablePath, relPath, role, workDir); rErr == nil {
+				m.setFileProgress(t, role, relPath, "completed", copied.Bytes, copied.Bytes, 0)
+				return copied, buildReusedInfo(copied, originalUnavailable), nil
+			}
+		}
+		return nil, nil, vErr
+	}
+
+	origState := ""
+	if originalUnavailable {
+		origState = "unavailable"
+	} else if reusableLP.VideoInfo != nil && len(page.OriginalURLs) == 0 {
+		origState = reusableLP.VideoInfo.OriginalState
+	}
+	vi := &library.DouyinVideoInfo{
+		MediaID:       cleanPageMediaID,
+		File:          media.Path,
+		Gear:          page.Gear,
+		QualityName:   page.QualityName,
+		Codec:         page.Codec,
+		Width:         firstPositiveInt(media.Width, page.Width),
+		Height:        firstPositiveInt(media.Height, page.Height),
+		FPS:           page.FPS,
+		Bitrate:       page.Bitrate,
+		OriginalState: origState,
+	}
+	return media, vi, nil
+}
+
 func (m *Manager) cacheDouyinSniffedImage(
 	ctx context.Context,
 	t *Task,
@@ -621,10 +908,27 @@ func (m *Manager) cacheDouyinSniffedImage(
 	if len(urls) > 0 {
 		firstURL = urls[0]
 	}
+	var upgradeFrom *library.MediaFile
+	var upgradeFromFull string
 	if !inSwapStage {
 		if kept, ok := m.findExistingValidImageSlot(t, itemDir, previous, exists, role, relStem, firstURL, width, height, false); ok {
-			m.setFileProgress(t, role, kept.Path, "completed", kept.Bytes, kept.Bytes, 0)
-			return kept, nil
+			keptFull, _ := library.ResolveItemPath(itemDir, kept.Path)
+			if !ShouldUpgradeLocalImageSlot(
+				keptFull,
+				kept.Path,
+				kept.Source,
+				kept.Width,
+				kept.Height,
+				urls,
+				width,
+				height,
+				douyinImageSlotUpgradeOptions(previous.CacheStandardVersion, urls),
+			) {
+				m.setFileProgress(t, role, kept.Path, "completed", kept.Bytes, kept.Bytes, 0)
+				return kept, nil
+			}
+			upgradeFrom = kept
+			upgradeFromFull = keptFull
 		}
 	}
 
@@ -676,7 +980,30 @@ func (m *Manager) cacheDouyinSniffedImage(
 				m.removeTempTaskProgress(t, tempRel)
 			}
 		}
+		if upgradeFrom != nil && !isSiteStopError(err) && !isStorageError(err) && ctx.Err() == nil {
+			m.setFileProgress(t, role, upgradeFrom.Path, "completed", upgradeFrom.Bytes, upgradeFrom.Bytes, 0)
+			return upgradeFrom, nil
+		}
 		return nil, err
+	}
+	actualW, actualH := width, height
+	if upgradeFrom != nil {
+		vExt, vSz, vSHA, newW, newH, ok := VerifyUpgradedImageNotDowngraded(upgradeFromFull, upgradeFrom.Width, upgradeFrom.Height, tempFull, firstURL, width, height, false)
+		if !ok {
+			_ = os.Remove(tempFull)
+			m.removeTempTaskProgress(t, tempRel)
+			m.setFileProgress(t, role, upgradeFrom.Path, "completed", upgradeFrom.Bytes, upgradeFrom.Bytes, 0)
+			return upgradeFrom, nil
+		}
+		ext, n, sha = vExt, vSz, vSHA
+		if newW > 0 {
+			actualW = newW
+		}
+		if newH > 0 {
+			actualH = newH
+		}
+	} else if dw, dh, ok := DecodeImageDimensions(tempFull); ok {
+		actualW, actualH = dw, dh
 	}
 	finalRel := relStem + ext
 	writeFinalRel := finalRel
@@ -708,6 +1035,9 @@ func (m *Manager) cacheDouyinSniffedImage(
 		}
 		return nil, err
 	}
+	if upgradeFrom != nil && upgradeFromFull != "" && !strings.EqualFold(upgradeFrom.Path, finalRel) {
+		_ = os.Remove(upgradeFromFull)
+	}
 	m.removeTempTaskProgress(t, tempRel)
 	m.setFileProgress(t, role, finalRel, "completed", n, n, 0)
 	return &library.MediaFile{
@@ -715,8 +1045,8 @@ func (m *Manager) cacheDouyinSniffedImage(
 		Path:   finalRel,
 		Bytes:  n,
 		SHA256: sha,
-		Width:  width,
-		Height: height,
+		Width:  actualW,
+		Height: actualH,
 	}, nil
 }
 

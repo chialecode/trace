@@ -42,6 +42,7 @@ type SelectedVODStream struct {
 	QualityLabel string   `json:"qualityLabel"`
 	GearName     string   `json:"gearName,omitempty"`
 	Codec        string   `json:"codec"` // "avc" or "hevc"
+	HDR          bool     `json:"hdr,omitempty"`
 	Width        int      `json:"width,omitempty"`
 	Height       int      `json:"height,omitempty"`
 	FPS          int      `json:"fps,omitempty"`
@@ -61,6 +62,7 @@ type NotePage struct {
 	Height        int                `json:"height,omitempty"`
 	ImageURLs     []string           `json:"-"`
 	VideoStream   *SelectedVODStream `json:"videoStream,omitempty"`
+	OriginalURLs  []string           `json:"-"`
 	UnknownKind   bool               `json:"unknownKind,omitempty"`
 	UnknownReason string             `json:"unknownReason,omitempty"`
 }
@@ -196,6 +198,8 @@ type rawBitRateEntry struct {
 	BitRate     int64            `json:"bit_rate"`
 	IsBytevc1   int              `json:"is_bytevc1"`
 	IsH265      int              `json:"is_h265"`
+	HDRType     json.RawMessage  `json:"hdr_type"`
+	HDRBit      json.RawMessage  `json:"hdr_bit"`
 	FPS         int              `json:"FPS"`
 	FPSLower    int              `json:"fps"`
 	Format      string           `json:"format"`
@@ -220,29 +224,46 @@ type rawVideoNode struct {
 	// Note: download_addr & download_suffix_logo_addr are intentionally excluded (watermarked).
 }
 
+type rawBitrateImage struct {
+	Name         string           `json:"name"`
+	BitrateImage *rawURLContainer `json:"bitrate_image"`
+	URI          string           `json:"uri"`
+	Width        int              `json:"width"`
+	Height       int              `json:"height"`
+	DataSize     json.Number      `json:"data_size"`
+	URLList      []string         `json:"url_list"`
+}
+
 type rawNoteImage struct {
-	URI             string        `json:"uri"`
-	Width           int           `json:"width"`
-	Height          int           `json:"height"`
-	URLList         []string      `json:"url_list"`
-	DownloadURLList []string      `json:"download_url_list"` // Watermarked — never selected!
-	LivePhotoType   int           `json:"live_photo_type"`
-	ClipType        int           `json:"clip_type"`
-	Video           *rawVideoNode `json:"video"`
+	URI                          string            `json:"uri"`
+	Width                        int               `json:"width"`
+	Height                       int               `json:"height"`
+	URLList                      []string          `json:"url_list"`
+	WatermarkFreeDownloadURLList []string          `json:"watermark_free_download_url_list"`
+	OriginImage                  *rawURLContainer  `json:"origin_image"`
+	DisplayImage                 *rawURLContainer  `json:"display_image"`
+	BitrateImages                []rawBitrateImage `json:"bitrate_images"`
+	DownloadURLList              []string          `json:"download_url_list"` // Watermarked — never selected!
+	LivePhotoType                int               `json:"live_photo_type"`
+	ClipType                     int               `json:"clip_type"`
+	Video                        *rawVideoNode     `json:"video"`
 }
 
 type rawMusicNode struct {
-	ID              json.RawMessage  `json:"id"`
-	IDStr           string           `json:"id_str"`
-	Title           string           `json:"title"`
-	Author          string           `json:"author"`
-	Duration        int              `json:"duration"`
-	IsOriginalSound bool             `json:"is_original_sound"`
-	IsOriginal      bool             `json:"is_original"` // Musician flag — never used as IsOriginalSound!
-	CoverHD         *rawURLContainer `json:"cover_hd"`
-	CoverLarge      *rawURLContainer `json:"cover_large"`
-	CoverMedium     *rawURLContainer `json:"cover_medium"`
-	PlayURL         *rawURLContainer `json:"play_url"`
+	ID               json.RawMessage  `json:"id"`
+	IDStr            string           `json:"id_str"`
+	Title            string           `json:"title"`
+	Author           string           `json:"author"`
+	Duration         int              `json:"duration"`
+	IsOriginalSound  bool             `json:"is_original_sound"`
+	IsOriginal       bool             `json:"is_original"` // Musician flag — never used as IsOriginalSound!
+	Extra            string           `json:"extra"`
+	OriginalSongURL  string           `json:"original_song_url"`
+	OriginalSoundURL string           `json:"original_sound_url"`
+	CoverHD          *rawURLContainer `json:"cover_hd"`
+	CoverLarge       *rawURLContainer `json:"cover_large"`
+	CoverMedium      *rawURLContainer `json:"cover_medium"`
+	PlayURL          *rawURLContainer `json:"play_url"`
 }
 
 type rawAwemeNode struct {
@@ -257,7 +278,8 @@ type rawAwemeNode struct {
 	Video         *rawVideoNode    `json:"video"`
 	Images        []rawNoteImage   `json:"images"`
 	ImagePostInfo *struct {
-		Images []rawNoteImage `json:"images"`
+		Images    []rawNoteImage `json:"images"`
+		ImageList []rawNoteImage `json:"image_list"`
 	} `json:"image_post_info"`
 	Music      *rawMusicNode `json:"music"`
 	Statistics *struct {
@@ -373,10 +395,45 @@ func (c *Client) GetWorkDetail(ctx context.Context, awemeID string, opts StreamS
 	if pErr != nil {
 		return nil, pErr
 	}
-	if detail.Kind == WorkKindVideo && detail.Video != nil && !detail.Uncacheable {
-		detail.OriginalURLs = originalSourceURLs(c.endpoints.PlayOriginal, env.AwemeDetail.Video)
-	}
+	attachOriginalSourceURLs(detail, env.AwemeDetail, c.endpoints.PlayOriginal)
 	return detail, nil
+}
+
+func extractRawNoteImages(node *rawAwemeNode) []rawNoteImage {
+	if node == nil {
+		return nil
+	}
+	if len(node.Images) > 0 {
+		return node.Images
+	}
+	if node.ImagePostInfo != nil {
+		if len(node.ImagePostInfo.Images) > 0 {
+			return node.ImagePostInfo.Images
+		}
+		if len(node.ImagePostInfo.ImageList) > 0 {
+			return node.ImagePostInfo.ImageList
+		}
+	}
+	return nil
+}
+
+func attachOriginalSourceURLs(work *WorkDetail, node *rawAwemeNode, playOriginal string) {
+	if work == nil || node == nil || work.Uncacheable || strings.TrimSpace(playOriginal) == "" {
+		return
+	}
+	if work.Kind == WorkKindVideo && work.Video != nil {
+		work.OriginalURLs = originalSourceURLs(playOriginal, node.Video)
+		return
+	}
+	if work.Kind == WorkKindNote && len(work.Pages) > 0 {
+		rawImages := extractRawNoteImages(node)
+		for i := 0; i < len(work.Pages) && i < len(rawImages); i++ {
+			pg := &work.Pages[i]
+			if (pg.Kind == NotePageVideo || pg.Kind == NotePageLivePhoto) && pg.VideoStream != nil && rawImages[i].Video != nil {
+				pg.OriginalURLs = originalSourceURLs(playOriginal, rawImages[i].Video)
+			}
+		}
+	}
 }
 
 func parseAwemeWork(node *rawAwemeNode, opts StreamSelectOptions, allowLocalhost bool, strictUnsupported bool) (*WorkDetail, error) {
@@ -438,12 +495,9 @@ func parseAwemeWork(node *rawAwemeNode, opts StreamSelectOptions, allowLocalhost
 	}
 
 	// CRITICAL RULE (douyin.md §6.1, §6.4, §11):
-	// Check images[] (or image_post_info.images[]) FIRST before checking video.play_addr!
+	// Check images[] (or image_post_info.images[] / image_list[]) FIRST before checking video.play_addr!
 	// On note posts, top-level video.play_addr carries background music audio, NOT video!
-	rawImages := node.Images
-	if len(rawImages) == 0 && node.ImagePostInfo != nil {
-		rawImages = node.ImagePostInfo.Images
-	}
+	rawImages := extractRawNoteImages(node)
 
 	if len(rawImages) > 0 {
 		work.Kind = WorkKindNote
@@ -521,8 +575,7 @@ func parseAwemeWork(node *rawAwemeNode, opts StreamSelectOptions, allowLocalhost
 }
 
 func parseNotePage(pageIndex int, img rawNoteImage, opts StreamSelectOptions, allowLocalhost bool) (NotePage, error) {
-	imgURLs := filterNoteImageURLs(img.URLList, allowLocalhost)
-	pageURI := sanitizeMediaURI(img.URI)
+	imgURLs, imgW, imgH, pageURI := extractNoteImageCandidates(img, allowLocalhost)
 
 	// 1. Live Photo page: live_photo_type == 1 -> MUST carry valid motion clip in img.Video!
 	if img.LivePhotoType == 1 {
@@ -549,8 +602,8 @@ func parseNotePage(pageIndex int, img rawNoteImage, opts StreamSelectOptions, al
 			Index:       pageIndex,
 			Kind:        NotePageLivePhoto,
 			URI:         firstNonEmpty(pageURI, best.URI),
-			Width:       firstPositive(img.Width, best.Width),
-			Height:      firstPositive(img.Height, best.Height),
+			Width:       firstPositive(imgW, best.Width),
+			Height:      firstPositive(imgH, best.Height),
 			ImageURLs:   imgURLs,
 			VideoStream: &best,
 		}, nil
@@ -568,8 +621,8 @@ func parseNotePage(pageIndex int, img rawNoteImage, opts StreamSelectOptions, al
 				Index:       pageIndex,
 				Kind:        NotePageVideo,
 				URI:         firstNonEmpty(best.URI, pageURI),
-				Width:       firstPositive(best.Width, img.Width),
-				Height:      firstPositive(best.Height, img.Height),
+				Width:       firstPositive(best.Width, imgW),
+				Height:      firstPositive(best.Height, imgH),
 				ImageURLs:   imgURLs,
 				VideoStream: &best,
 			}, nil
@@ -591,8 +644,8 @@ func parseNotePage(pageIndex int, img rawNoteImage, opts StreamSelectOptions, al
 			Index:         pageIndex,
 			Kind:          NotePageUnknown,
 			URI:           pageURI,
-			Width:         img.Width,
-			Height:        img.Height,
+			Width:         imgW,
+			Height:        imgH,
 			ImageURLs:     imgURLs,
 			UnknownKind:   true,
 			UnknownReason: fmt.Sprintf("未识别图文页子类型(live_photo_type=%d,clip_type=%d)，已保留图片", img.LivePhotoType, img.ClipType),
@@ -603,10 +656,138 @@ func parseNotePage(pageIndex int, img rawNoteImage, opts StreamSelectOptions, al
 		Index:     pageIndex,
 		Kind:      NotePageImage,
 		URI:       pageURI,
-		Width:     img.Width,
-		Height:    img.Height,
+		Width:     imgW,
+		Height:    imgH,
 		ImageURLs: imgURLs,
 	}, nil
+}
+
+// extractNoteImageCandidates gathers watermark-free image URLs across url_list,
+// watermark_free_download_url_list, origin_image, bitrate_images, and
+// display_image (strictly excluding watermarked download_url_list), ordering
+// strictly larger pixel-area sources ahead of smaller ones and applying
+// format/ImageX template ranking within each resolution group.
+func extractNoteImageCandidates(img rawNoteImage, allowLocalhost bool) ([]string, int, int, string) {
+	type imgSource struct {
+		urls     []string
+		width    int
+		height   int
+		area     int64
+		dataSize int64
+		priority int // lower is preferred on equal area + equal URL rank
+	}
+
+	var sources []imgSource
+	uri := sanitizeMediaURI(img.URI)
+	addSource := func(raw []string, w, h int, dataSize int64, rawURI string, priority int) {
+		filtered := filterNoteImageURLs(raw, allowLocalhost)
+		if len(filtered) == 0 {
+			return
+		}
+		if uri == "" {
+			uri = sanitizeMediaURI(rawURI)
+		}
+		var area int64
+		if w > 0 && h > 0 {
+			area = int64(w) * int64(h)
+		}
+		sources = append(sources, imgSource{
+			urls:     filtered,
+			width:    w,
+			height:   h,
+			area:     area,
+			dataSize: dataSize,
+			priority: priority,
+		})
+	}
+
+	// Watermark-free alternative fields first (download_url_list is NEVER read).
+	addSource(img.WatermarkFreeDownloadURLList, img.Width, img.Height, 0, img.URI, 0)
+	if img.OriginImage != nil {
+		sz, _ := img.OriginImage.DataSize.Int64()
+		addSource(
+			img.OriginImage.URLList,
+			firstPositive(img.OriginImage.Width, img.Width),
+			firstPositive(img.OriginImage.Height, img.Height),
+			sz,
+			img.OriginImage.URI,
+			1,
+		)
+	}
+	for _, bi := range img.BitrateImages {
+		if bi.BitrateImage != nil {
+			sz, _ := bi.BitrateImage.DataSize.Int64()
+			addSource(
+				bi.BitrateImage.URLList,
+				firstPositive(bi.BitrateImage.Width, bi.Width, img.Width),
+				firstPositive(bi.BitrateImage.Height, bi.Height, img.Height),
+				sz,
+				firstNonEmpty(bi.BitrateImage.URI, bi.URI),
+				2,
+			)
+		}
+		if len(bi.URLList) > 0 {
+			sz, _ := bi.DataSize.Int64()
+			addSource(
+				bi.URLList,
+				firstPositive(bi.Width, img.Width),
+				firstPositive(bi.Height, img.Height),
+				sz,
+				bi.URI,
+				2,
+			)
+		}
+	}
+	addSource(img.URLList, img.Width, img.Height, 0, img.URI, 3)
+	if img.DisplayImage != nil {
+		sz, _ := img.DisplayImage.DataSize.Int64()
+		addSource(
+			img.DisplayImage.URLList,
+			firstPositive(img.DisplayImage.Width, img.Width),
+			firstPositive(img.DisplayImage.Height, img.Height),
+			sz,
+			img.DisplayImage.URI,
+			4,
+		)
+	}
+
+	bestW, bestH := img.Width, img.Height
+	bestArea := int64(bestW) * int64(bestH)
+	for _, s := range sources {
+		if s.area > bestArea {
+			bestArea, bestW, bestH = s.area, s.width, s.height
+		}
+	}
+	if len(sources) == 0 {
+		return nil, bestW, bestH, uri
+	}
+
+	// Group sources by pixel area (descending, with unknown area 0 treated alongside
+	// the highest known area only if no larger explicit area exists).
+	sort.SliceStable(sources, func(i, j int) bool {
+		if sources[i].area != sources[j].area {
+			return sources[i].area > sources[j].area
+		}
+		if sources[i].dataSize != sources[j].dataSize {
+			return sources[i].dataSize > sources[j].dataSize
+		}
+		return sources[i].priority < sources[j].priority
+	})
+
+	var out []string
+	for i := 0; i < len(sources); {
+		j := i + 1
+		for j < len(sources) && sources[j].area == sources[i].area {
+			j++
+		}
+		var group []string
+		for k := i; k < j; k++ {
+			group = append(group, sources[k].urls...)
+		}
+		out = append(out, filterNoteImageURLs(group, allowLocalhost)...)
+		i = j
+	}
+	return dedupStrings(out), bestW, bestH, uri
 }
 
 // SelectStreamFromVideoNode selects the best non-watermark progressive MP4 stream per DEC-043.
@@ -657,6 +838,7 @@ func collectVODStreams(v *rawVideoNode, opts StreamSelectOptions, allowLocalhost
 		h := firstPositive(br.PlayAddr.Height, v.Height)
 		tier, label := classifyResolutionTier(w, h, br.GearName, br.QualityType)
 		codec := classifyVODCodec(br.IsBytevc1, br.IsH265, br.GearName)
+		hdr := classifyVODHDR(br.HDRType, br.HDRBit, br.GearName)
 		fps := firstPositive(br.FPS, br.FPSLower)
 		dataSize, _ := br.PlayAddr.DataSize.Int64()
 
@@ -666,6 +848,7 @@ func collectVODStreams(v *rawVideoNode, opts StreamSelectOptions, allowLocalhost
 			QualityLabel: label,
 			GearName:     br.GearName,
 			Codec:        codec,
+			HDR:          hdr,
 			Width:        w,
 			Height:       h,
 			FPS:          fps,
@@ -713,25 +896,61 @@ func collectVODStreams(v *rawVideoNode, opts StreamSelectOptions, allowLocalhost
 	}
 
 	sort.SliceStable(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		if a.Tier != b.Tier {
-			return a.Tier > b.Tier
-		}
-		aPref := a.Codec == prefCodec
-		bPref := b.Codec == prefCodec
-		if aPref != bPref {
-			return aPref
-		}
-		if a.FPS != b.FPS {
-			return a.FPS > b.FPS
-		}
-		if a.BitRate != b.BitRate {
-			return a.BitRate > b.BitRate
-		}
-		return a.DataSize > b.DataSize
+		return CompareVODStreamRank(out[i], out[j], prefCodec, false)
 	})
 
 	return out
+}
+
+// CompareVODStreamRank reports whether stream a ranks strictly higher than
+// stream b under the unified Douyin VOD quality order:
+//
+//	Tier (highest, or lowest when preferLowestTier)
+//	  > DynamicRange (HDR)
+//	  > FPS
+//	  > PreferredCodec (DEC-043)
+//	  > BitRate
+//	  > DataSize
+func CompareVODStreamRank(a, b SelectedVODStream, prefCodec string, preferLowestTier bool) bool {
+	if preferLowestTier {
+		if a.Tier != b.Tier {
+			if a.Tier > 0 && (b.Tier == 0 || a.Tier < b.Tier) {
+				return true
+			}
+			return false
+		}
+	} else if a.Tier != b.Tier {
+		return a.Tier > b.Tier
+	}
+	if a.HDR != b.HDR {
+		return a.HDR
+	}
+	if a.FPS != b.FPS {
+		return a.FPS > b.FPS
+	}
+	aPref := strings.EqualFold(a.Codec, prefCodec)
+	bPref := strings.EqualFold(b.Codec, prefCodec)
+	if aPref != bPref {
+		return aPref
+	}
+	if a.BitRate != b.BitRate {
+		return a.BitRate > b.BitRate
+	}
+	return a.DataSize > b.DataSize
+}
+
+func classifyVODHDR(hdrType, hdrBit json.RawMessage, gearName string) bool {
+	if parseJSONInt(hdrType) > 0 {
+		return true
+	}
+	if s := strings.ToLower(strings.TrimSpace(rawNumberOrString(hdrType))); s != "" && s != "0" && s != "sdr" && s != "none" {
+		return true
+	}
+	if parseJSONInt(hdrBit) >= 10 {
+		return true
+	}
+	g := strings.ToLower(gearName)
+	return strings.Contains(g, "hdr") || strings.Contains(g, "dolby") || strings.Contains(g, "hlg") || strings.Contains(g, "10bit")
 }
 
 func classifyVODCodec(isBytevc1, isH265 int, gearName string) string {
@@ -744,28 +963,57 @@ func classifyVODCodec(isBytevc1, isH265 int, gearName string) string {
 
 func classifyResolutionTier(width, height int, gearName string, qualityType int) (int, string) {
 	shortEdge := width
-	if height > 0 && (shortEdge == 0 || height < shortEdge) {
-		shortEdge = height
+	longEdge := width
+	if height > 0 {
+		if shortEdge == 0 || height < shortEdge {
+			shortEdge = height
+		}
+		if height > longEdge {
+			longEdge = height
+		}
 	}
-	g := strings.ToLower(gearName)
+	isLandscape := width > 0 && height > 0 && width > height
 
-	switch {
-	case shortEdge >= 2000 || strings.Contains(g, "2160") || strings.Contains(g, "4k"):
-		return 2160, "4K"
-	case shortEdge >= 1350 || strings.Contains(g, "1440") || strings.Contains(g, "2k"):
-		return 1440, "2K"
-	case shortEdge >= 960 || strings.Contains(g, "1080") || qualityType == 2 || qualityType == 10:
-		return 1080, "1080P"
-	case shortEdge >= 680 || strings.Contains(g, "720") || qualityType == 1 || qualityType == 20:
-		return 720, "720P"
-	case shortEdge >= 500 || strings.Contains(g, "540"):
-		return 540, "540P"
-	case shortEdge >= 400 || strings.Contains(g, "480"):
-		return 480, "480P"
-	default:
-		if shortEdge > 0 {
+	// Trust known pixel dimensions FIRST (with a landscape cinema-widescreen
+	// long-edge guard, e.g. 1920x816 -> 1080P, 3840x1600 -> 4K) so a 720P
+	// stream carrying quality_type == 10 can never be misclassified as 1080P.
+	if shortEdge > 0 {
+		switch {
+		case shortEdge >= 2000 || (isLandscape && longEdge >= 3600 && shortEdge >= 1400):
+			return 2160, "4K"
+		case shortEdge >= 1350 || (isLandscape && longEdge >= 2500 && shortEdge >= 1000):
+			return 1440, "2K"
+		case shortEdge >= 960 || (isLandscape && longEdge >= 1800 && shortEdge >= 640):
+			return 1080, "1080P"
+		case shortEdge >= 680 || (isLandscape && longEdge >= 1200 && shortEdge >= 480):
+			return 720, "720P"
+		case shortEdge >= 500:
+			return 540, "540P"
+		case shortEdge >= 400:
+			return 480, "480P"
+		default:
 			return 360, "360P"
 		}
+	}
+
+	// Only fall back to gear_name / quality_type when pixel dimensions are absent.
+	g := strings.ToLower(gearName)
+	switch {
+	case strings.Contains(g, "2160") || strings.Contains(g, "4k"):
+		return 2160, "4K"
+	case strings.Contains(g, "1440") || strings.Contains(g, "2k"):
+		return 1440, "2K"
+	case strings.Contains(g, "1080") || qualityType == 1 || qualityType == 2:
+		return 1080, "1080P"
+	case strings.Contains(g, "720") || qualityType == 10:
+		return 720, "720P"
+	case strings.Contains(g, "540") || qualityType == 20:
+		return 540, "540P"
+	case strings.Contains(g, "480"):
+		return 480, "480P"
+	case strings.Contains(g, "360"):
+		return 360, "360P"
+	default:
 		return 720, "720P"
 	}
 }
@@ -823,17 +1071,15 @@ func filterAndOrderVODURLs(raw []string, allowLocalhost bool) []string {
 }
 
 func filterNoteImageURLs(raw []string, allowLocalhost bool) []string {
-	var nonHEIC []string
-	var heicOnly []string
-	seen := make(map[string]bool)
+	var out []string
+	seen := make(map[string]bool, len(raw))
 
 	for _, item := range raw {
 		uStr := upgradeDouyinHTTPS(item, allowLocalhost)
 		if uStr == "" || seen[uStr] {
 			continue
 		}
-		lower := strings.ToLower(uStr)
-		if strings.Contains(lower, "tplv-dy-water") || strings.Contains(lower, "watermark") {
+		if site.IsDouyinWatermarkedImageURL(uStr) {
 			continue
 		}
 		parsed, err := url.Parse(uStr)
@@ -841,14 +1087,12 @@ func filterNoteImageURLs(raw []string, allowLocalhost bool) []string {
 			continue
 		}
 		seen[uStr] = true
-		pathLower := strings.ToLower(parsed.Path)
-		if strings.HasSuffix(pathLower, ".heic") || strings.Contains(pathLower, ".heic~") {
-			heicOnly = append(heicOnly, uStr)
-		} else {
-			nonHEIC = append(nonHEIC, uStr)
-		}
+		out = append(out, uStr)
 	}
-	return append(nonHEIC, heicOnly...)
+	sort.SliceStable(out, func(i, j int) bool {
+		return site.CompareDouyinImageURLQuality(out[i], out[j]) > 0
+	})
+	return out
 }
 
 func extractCoverURLs(v *rawVideoNode, allowLocalhost bool) []string {
@@ -874,15 +1118,37 @@ func parseMusicNode(m *rawMusicNode, allowLocalhost bool) *MusicInfo {
 		id = rawNumberOrString(m.ID)
 	}
 	var playURLs []string
+	appendAudioURL := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return
+		}
+		norm := upgradeDouyinHTTPS(trimmed, allowLocalhost)
+		if norm == "" {
+			return
+		}
+		if parsed, err := url.Parse(norm); err != nil || parsed.Host == "" {
+			return
+		}
+		playURLs = append(playURLs, norm)
+	}
 	if m.PlayURL != nil {
 		for _, u := range m.PlayURL.URLList {
-			norm := upgradeDouyinHTTPS(u, allowLocalhost)
-			if norm != "" {
-				playURLs = append(playURLs, norm)
-			}
+			appendAudioURL(u)
 		}
-		playURLs = dedupStrings(playURLs)
 	}
+	if len(playURLs) == 0 {
+		if m.PlayURL != nil && looksLikeDirectHTTPURL(m.PlayURL.URI) {
+			appendAudioURL(m.PlayURL.URI)
+		}
+		appendAudioURL(m.OriginalSongURL)
+		appendAudioURL(m.OriginalSoundURL)
+		for _, u := range extractMusicExtraAudioURLs(m.Extra) {
+			appendAudioURL(u)
+		}
+	}
+	playURLs = rankDouyinAudioURLs(playURLs)
+
 	var cover string
 	for _, c := range []*rawURLContainer{m.CoverHD, m.CoverLarge, m.CoverMedium} {
 		if c != nil {
@@ -909,6 +1175,87 @@ func parseMusicNode(m *rawMusicNode, allowLocalhost bool) *MusicInfo {
 	}
 }
 
+func looksLikeDirectHTTPURL(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://")
+}
+
+func extractMusicExtraAudioURLs(rawExtra string) []string {
+	trimmed := strings.TrimSpace(rawExtra)
+	if trimmed == "" || !strings.HasPrefix(trimmed, "{") {
+		return nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(trimmed), &fields); err != nil || len(fields) == 0 {
+		return nil
+	}
+	var out []string
+	for _, key := range []string{"original_song_url", "original_sound_url"} {
+		rawVal, ok := fields[key]
+		if !ok {
+			continue
+		}
+		var s string
+		if json.Unmarshal(rawVal, &s) == nil {
+			if looksLikeDirectHTTPURL(s) {
+				out = append(out, strings.TrimSpace(s))
+			}
+			continue
+		}
+		var list []string
+		if json.Unmarshal(rawVal, &list) == nil {
+			for _, u := range list {
+				if looksLikeDirectHTTPURL(u) {
+					out = append(out, strings.TrimSpace(u))
+				}
+			}
+			continue
+		}
+		var box rawURLContainer
+		if json.Unmarshal(rawVal, &box) == nil {
+			for _, u := range box.URLList {
+				if looksLikeDirectHTTPURL(u) {
+					out = append(out, strings.TrimSpace(u))
+				}
+			}
+			if len(box.URLList) == 0 && looksLikeDirectHTTPURL(box.URI) {
+				out = append(out, strings.TrimSpace(box.URI))
+			}
+		}
+	}
+	return out
+}
+
+func douyinAudioFormatRank(rawURL string) int {
+	p := strings.ToLower(strings.TrimSpace(rawURL))
+	if u, err := url.Parse(p); err == nil && u.Path != "" {
+		p = strings.ToLower(u.Path)
+	} else {
+		p, _, _ = strings.Cut(p, "?")
+	}
+	switch {
+	case strings.HasSuffix(p, ".flac"), strings.HasSuffix(p, ".wav"):
+		return 0
+	case strings.HasSuffix(p, ".m4a"), strings.HasSuffix(p, ".aac"):
+		return 1
+	case strings.HasSuffix(p, ".ogg"), strings.HasSuffix(p, ".opus"), strings.HasSuffix(p, ".mp3"):
+		return 2
+	default:
+		return 3
+	}
+}
+
+func rankDouyinAudioURLs(urls []string) []string {
+	deduped := dedupStrings(urls)
+	if len(deduped) <= 1 {
+		return deduped
+	}
+	sort.SliceStable(deduped, func(i, j int) bool {
+		return douyinAudioFormatRank(deduped[i]) < douyinAudioFormatRank(deduped[j])
+	})
+	return deduped
+}
+
 // noteMusicWithFallback fills a note's music play URLs from the top-level
 // video.play_addr when music.play_url has none: on a note that container
 // carries the background music audio (§6.4). The download still checks the
@@ -924,11 +1271,16 @@ func noteMusicWithFallback(music *MusicInfo, video *rawVideoNode, allowLocalhost
 			urls = append(urls, norm)
 		}
 	}
+	if len(urls) == 0 && looksLikeDirectHTTPURL(video.PlayAddr.URI) {
+		if norm := upgradeDouyinHTTPS(video.PlayAddr.URI, allowLocalhost); norm != "" {
+			urls = append(urls, norm)
+		}
+	}
 	if len(urls) == 0 {
 		return music
 	}
 	out := *music
-	out.PlayURLs = dedupStrings(urls)
+	out.PlayURLs = rankDouyinAudioURLs(urls)
 	return &out
 }
 
@@ -1001,14 +1353,15 @@ func sanitizeMediaURI(raw string) string {
 // originalSourceURLs builds the play redirector URL for the untranscoded source
 // (原画): ratio=default with watermark=0. It is the same public, watermark-free
 // play endpoint the web player falls back to; it carries no Cookie and no
-// signature. Empty when the redirector is disabled or play_addr.uri is unusable.
+// signature. Empty when the redirector is disabled or no usable video URI is
+// available across play_addr / play_addr_h264 / play_addr_265 / bit_rate[].
 func originalSourceURLs(playOriginal string, v *rawVideoNode) []string {
 	playOriginal = strings.TrimSpace(playOriginal)
-	if playOriginal == "" || v == nil || v.PlayAddr == nil {
+	if playOriginal == "" || v == nil {
 		return nil
 	}
-	uri := strings.TrimSpace(v.PlayAddr.URI)
-	if !reVideoURI.MatchString(uri) {
+	uri := extractOriginalVideoURI(v)
+	if uri == "" {
 		return nil
 	}
 	q := url.Values{}
@@ -1018,6 +1371,30 @@ func originalSourceURLs(playOriginal string, v *rawVideoNode) []string {
 	q.Set("watermark", "0")
 	q.Set("line", "0")
 	return []string{playOriginal + "?" + q.Encode()}
+}
+
+func extractOriginalVideoURI(v *rawVideoNode) string {
+	if v == nil {
+		return ""
+	}
+	for _, box := range []*rawURLContainer{v.PlayAddr, v.PlayAddrH264, v.PlayAddr265} {
+		if box != nil {
+			if uri := strings.TrimSpace(box.URI); reVideoURI.MatchString(uri) {
+				return uri
+			}
+		}
+	}
+	for _, br := range v.BitRate {
+		if br.PlayAddr != nil {
+			if uri := strings.TrimSpace(br.PlayAddr.URI); reVideoURI.MatchString(uri) {
+				return uri
+			}
+		}
+	}
+	if tok := extractVideoURI(v); reVideoURI.MatchString(tok) {
+		return tok
+	}
+	return ""
 }
 
 func detectPaidOrEncrypted(node *rawAwemeNode) (bool, string) {

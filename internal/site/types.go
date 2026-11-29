@@ -456,20 +456,21 @@ type LiveStatus struct {
 
 // LiveStreamPlan holds the selected live stream transport, codec, quality, and candidate URLs.
 type LiveStreamPlan struct {
-	Site        ID                 `json:"site"`
-	AccountUID  string             `json:"accountUid,omitempty"`
-	WebRID      string             `json:"webRid,omitempty"`
-	RoomID      string             `json:"roomId"`
-	Status      string             `json:"status"`
-	Transport   LiveTransport      `json:"transport"`
-	Protocol    string             `json:"protocol,omitempty"`
-	Format      string             `json:"format,omitempty"`
-	Codec       string             `json:"codec,omitempty"`
-	Quality     int                `json:"quality,omitempty"`
-	QualityName string             `json:"qualityName,omitempty"`
-	BitrateBps  int64              `json:"bitrateBps,omitempty"`
-	URLs        []string           `json:"-"`
-	Media       MediaTransportSpec `json:"-"`
+	Site          ID                 `json:"site"`
+	AccountUID    string             `json:"accountUid,omitempty"`
+	WebRID        string             `json:"webRid,omitempty"`
+	RoomID        string             `json:"roomId"`
+	Status        string             `json:"status"`
+	Transport     LiveTransport      `json:"transport"`
+	Protocol      string             `json:"protocol,omitempty"`
+	Format        string             `json:"format,omitempty"`
+	Codec         string             `json:"codec,omitempty"`
+	Quality       int                `json:"quality,omitempty"`
+	QualityName   string             `json:"qualityName,omitempty"`
+	BitrateBps    int64              `json:"bitrateBps,omitempty"`
+	DowngradeHint string             `json:"downgradeHint,omitempty"`
+	URLs          []string           `json:"-"`
+	Media         MediaTransportSpec `json:"-"`
 }
 
 // FormatLiveQualitySpec formats quality label and codec into "原画 · AVC" style display text.
@@ -509,9 +510,11 @@ type MediaImageAsset struct {
 	QualityLabel     string   `json:"qualityLabel,omitempty"`
 	FPS              int      `json:"fps,omitempty"`
 	Bitrate          int64    `json:"bitrate,omitempty"`
+	ExpectedSize     int64    `json:"expectedSize,omitempty"`
 	ImageURLs        []string `json:"-"`
 	WatermarkFreeURL string   `json:"-"`
 	VideoURLs        []string `json:"-"`
+	OriginalURLs     []string `json:"-"`
 }
 
 // TextLink pairs a human-readable link label with a safe HTTP(S) target URL

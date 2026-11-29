@@ -1,0 +1,459 @@
+package douyin
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/chialecode/trace/internal/site"
+)
+
+func TestDouyinStaticImagesRankingAndWatermarkFreeAltFields(t *testing.T) {
+	// 1. filterNoteImageURLs orders .jpeg/.png > .webp/.avif/.image > .heic,
+	//    and within format ranks noop / :0:0 > higher qNN > larger :W:H cap,
+	//    while strictly excluding watermark URLs.
+	raw := []string{
+		"https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/a~tplv-dy-water-v2:q90.jpeg",
+		"https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/a~tplv-dy-aweme-images:q75.webp",
+		"https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/a~tplv-dy-aweme-images:q75.heic",
+		"https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/a~tplv-dy-aweme-images-ds-rs-v1:720:1280:q80.jpeg",
+		"https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/a~tplv-dy-aweme-images-ds-rs-v1:1440:2614:q80.jpeg",
+		"https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/a~tplv-dy-aweme-images:q75.jpeg",
+		"https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/a~noop.jpeg",
+	}
+	got := filterNoteImageURLs(raw, false)
+	if len(got) != 6 {
+		t.Fatalf("len(got) = %d, want 6 (watermark excluded): %v", len(got), got)
+	}
+	wantSubstrs := []string{
+		"~noop.jpeg",
+		":1440:2614:q80.jpeg",
+		":720:1280:q80.jpeg",
+		":q75.jpeg",
+		":q75.webp",
+		":q75.heic",
+	}
+	for i, want := range wantSubstrs {
+		if !strings.Contains(got[i], want) {
+			t.Fatalf("got[%d] = %q, want substring %q (full=%v)", i, got[i], want, got)
+		}
+	}
+
+	// 2. Watermark-free alternative fields: image_post_info.image_list,
+	//    watermark_free_download_url_list, origin_image, display_image, bitrate_images,
+	//    while strictly excluding watermarked download_url_list.
+	rawJSON := `{
+		"aweme_id": "7610000000000000001",
+		"aweme_type": 68,
+		"desc": "合成多字段无水印图文测试",
+		"author": {"uid": "1001", "sec_uid": "MS4wLjABAAAA_SYNTH_IMG_ALT_01", "nickname": "合成作者"},
+		"image_post_info": {
+			"image_list": [
+				{
+					"width": 1080,
+					"height": 1440,
+					"url_list": ["https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/p1_fallback~tplv-dy-aweme-images:q75.webp"],
+					"download_url_list": ["https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/p1_watermarked.jpeg"],
+					"origin_image": {
+						"uri": "tos-cn-i-synth/p1_origin",
+						"width": 1440,
+						"height": 2614,
+						"url_list": ["https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/p1_origin~tplv-dy-aweme-images-ds-rs-v1:1440:2614:q80.jpeg"]
+					},
+					"display_image": {
+						"width": 720,
+						"height": 1280,
+						"url_list": ["https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/p1_display.jpeg"]
+					}
+				},
+				{
+					"uri": "tos-cn-i-synth/p2_bitrate",
+					"width": 1080,
+					"height": 1440,
+					"url_list": ["https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/p2_base.webp"],
+					"download_url_list": ["https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/p2_wm.jpeg"],
+					"watermark_free_download_url_list": ["https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/p2_nowm.jpeg"],
+					"bitrate_images": [
+						{
+							"name": "high_2k",
+							"bitrate_image": {
+								"width": 2160,
+								"height": 2880,
+								"data_size": 900000,
+								"url_list": ["https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/p2_2k.jpeg"]
+							}
+						}
+					]
+				}
+			]
+		}
+	}`
+	var node rawAwemeNode
+	if err := json.Unmarshal([]byte(rawJSON), &node); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	work, err := parseAwemeWork(&node, StreamSelectOptions{}, false, true)
+	if err != nil {
+		t.Fatalf("parseAwemeWork: %v", err)
+	}
+	if work.Kind != WorkKindNote || len(work.Pages) != 2 {
+		t.Fatalf("unexpected note parse: kind=%q pages=%d", work.Kind, len(work.Pages))
+	}
+	if work.Pages[0].Width != 1440 || work.Pages[0].Height != 2614 || !strings.Contains(work.Pages[0].ImageURLs[0], "p1_origin") {
+		t.Fatalf("page 1 did not prefer higher-res origin_image: %+v", work.Pages[0])
+	}
+	if work.Pages[1].Width != 2160 || work.Pages[1].Height != 2880 || !strings.Contains(work.Pages[1].ImageURLs[0], "p2_2k.jpeg") {
+		t.Fatalf("page 2 did not prefer higher-res bitrate_images: %+v", work.Pages[1])
+	}
+	for _, pg := range work.Pages {
+		for _, u := range pg.ImageURLs {
+			if strings.Contains(u, "p1_watermarked") || strings.Contains(u, "p2_wm") {
+				t.Fatalf("download_url_list watermarked URL leaked: %s", u)
+			}
+		}
+	}
+}
+
+func TestDouyinVideoResolutionTierAndUnifiedRanking(t *testing.T) {
+	// 1. Pixel-first classifyResolutionTier: 720p with quality_type=10 stays 720P;
+	//    cinema-widescreen 1920x816 -> 1080P, 3840x1600 -> 4K; tall portrait 1080x2400 -> 1080P;
+	//    shortEdge == 0 falls back to gear_name / corrected quality_type.
+	cases := []struct {
+		name      string
+		w, h      int
+		gear      string
+		qt        int
+		wantTier  int
+		wantLabel string
+	}{
+		{"720p_with_qt10_never_promoted", 720, 1280, "normal_720_0", 10, 720, "720P"},
+		{"1080p_portrait", 1080, 1920, "adapt_lowest_1080_1", 2, 1080, "1080P"},
+		{"cinema_widescreen_1080p", 1920, 816, "normal_816", 0, 1080, "1080P"},
+		{"cinema_widescreen_4k", 3840, 1600, "", 0, 2160, "4K"},
+		{"tall_phone_1080p_not_2k", 1080, 2400, "", 0, 1080, "1080P"},
+		{"fallback_qt1_1080p", 0, 0, "", 1, 1080, "1080P"},
+		{"fallback_qt2_1080p", 0, 0, "", 2, 1080, "1080P"},
+		{"fallback_qt10_720p", 0, 0, "", 10, 720, "720P"},
+		{"fallback_qt20_540p", 0, 0, "", 20, 540, "540P"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotTier, gotLabel := classifyResolutionTier(tc.w, tc.h, tc.gear, tc.qt)
+			if gotTier != tc.wantTier || gotLabel != tc.wantLabel {
+				t.Fatalf("classifyResolutionTier(%d,%d,%q,%d) = (%d,%q), want (%d,%q)",
+					tc.w, tc.h, tc.gear, tc.qt, gotTier, gotLabel, tc.wantTier, tc.wantLabel)
+			}
+		})
+	}
+
+	// 2. 720P AVC (quality_type: 10) must NEVER beat real 1080P HEVC even when PreferredCodec == "avc".
+	v720vs1080 := &rawVideoNode{
+		BitRate: []rawBitRateEntry{
+			{
+				GearName: "normal_720_0", QualityType: 10, BitRate: 3000000, IsBytevc1: 0, FPS: 30,
+				PlayAddr: &rawURLContainer{Width: 720, Height: 1280, URLList: []string{"https://v26-web.douyinvod.com/synth/720_avc.mp4"}},
+			},
+			{
+				GearName: "adapt_lowest_1080_1", QualityType: 2, BitRate: 2200000, IsBytevc1: 1, FPS: 30,
+				PlayAddr: &rawURLContainer{Width: 1080, Height: 1920, URLList: []string{"https://v26-web.douyinvod.com/synth/1080_hevc.mp4"}},
+			},
+		},
+	}
+	best, err := SelectStreamFromVideoNode(v720vs1080, StreamSelectOptions{PreferredCodec: "avc"}, false)
+	if err != nil || best.Tier != 1080 || best.Codec != "hevc" {
+		t.Fatalf("expected real 1080P HEVC to beat 720P AVC (qt=10), got %+v err=%v", best, err)
+	}
+
+	// 3. Tier > HDR > FPS > PreferredCodec > BitRate > DataSize:
+	//    - 1080p60 HEVC beats 1080p30 AVC even when PreferredCodec == "avc"
+	//    - 1080p30 HDR HEVC beats 1080p60 SDR AVC
+	//    - 1080p30 SDR AVC still beats 1080p30 SDR HEVC when PreferredCodec == "avc" (DEC-043)
+	//    - DataSize breaks ties when all higher keys match
+	vFPS := &rawVideoNode{
+		BitRate: []rawBitRateEntry{
+			{
+				GearName: "normal_1080_0", BitRate: 3500000, IsBytevc1: 0, FPS: 30,
+				PlayAddr: &rawURLContainer{Width: 1080, Height: 1920, DataSize: json.Number("6000000"), URLList: []string{"https://v26-web.douyinvod.com/synth/1080p30_avc.mp4"}},
+			},
+			{
+				GearName: "adapt_1080_60", BitRate: 2800000, IsBytevc1: 1, FPS: 60,
+				PlayAddr: &rawURLContainer{Width: 1080, Height: 1920, DataSize: json.Number("5000000"), URLList: []string{"https://v26-web.douyinvod.com/synth/1080p60_hevc.mp4"}},
+			},
+		},
+	}
+	bestFPS, err := SelectStreamFromVideoNode(vFPS, StreamSelectOptions{PreferredCodec: "avc"}, false)
+	if err != nil || bestFPS.FPS != 60 || bestFPS.Codec != "hevc" {
+		t.Fatalf("expected 1080p60 HEVC to beat 1080p30 AVC, got %+v err=%v", bestFPS, err)
+	}
+
+	vHDR := &rawVideoNode{
+		BitRate: []rawBitRateEntry{
+			{
+				GearName: "normal_1080_60", BitRate: 4000000, IsBytevc1: 0, FPS: 60,
+				PlayAddr: &rawURLContainer{Width: 1080, Height: 1920, URLList: []string{"https://v26-web.douyinvod.com/synth/1080p60_sdr_avc.mp4"}},
+			},
+			{
+				GearName: "hdr_1080_30", BitRate: 3000000, IsBytevc1: 1, HDRType: json.RawMessage(`1`), HDRBit: json.RawMessage(`10`), FPS: 30,
+				PlayAddr: &rawURLContainer{Width: 1080, Height: 1920, URLList: []string{"https://v26-web.douyinvod.com/synth/1080p30_hdr_hevc.mp4"}},
+			},
+		},
+	}
+	bestHDR, err := SelectStreamFromVideoNode(vHDR, StreamSelectOptions{PreferredCodec: "avc"}, false)
+	if err != nil || !bestHDR.HDR || bestHDR.Codec != "hevc" {
+		t.Fatalf("expected 1080p HDR HEVC to beat 1080p SDR AVC, got %+v err=%v", bestHDR, err)
+	}
+
+	vSizeTie := &rawVideoNode{
+		BitRate: []rawBitRateEntry{
+			{
+				GearName: "a", BitRate: 3000000, IsBytevc1: 0, FPS: 30,
+				PlayAddr: &rawURLContainer{Width: 1080, Height: 1920, DataSize: json.Number("4000000"), URLList: []string{"https://v26-web.douyinvod.com/synth/small.mp4"}},
+			},
+			{
+				GearName: "b", BitRate: 3000000, IsBytevc1: 0, FPS: 30,
+				PlayAddr: &rawURLContainer{Width: 1080, Height: 1920, DataSize: json.Number("5500000"), URLList: []string{"https://v26-web.douyinvod.com/synth/big.mp4"}},
+			},
+		},
+	}
+	bestTie, err := SelectStreamFromVideoNode(vSizeTie, StreamSelectOptions{PreferredCodec: "avc"}, false)
+	if err != nil || bestTie.DataSize != 5500000 {
+		t.Fatalf("expected DataSize tie-breaker to pick 5500000, got %+v err=%v", bestTie, err)
+	}
+}
+
+func TestDouyinOriginalSourceFallbackAndNotePagesOriginalURLs(t *testing.T) {
+	// 1. originalSourceURLs falls back to play_addr_h264 / play_addr_265 / bit_rate[].play_addr.uri.
+	ep := DefaultEndpoints().PlayOriginal
+	for _, tc := range []struct {
+		name string
+		node *rawVideoNode
+		want string
+	}{
+		{
+			name: "play_addr_h264_fallback",
+			node: &rawVideoNode{PlayAddrH264: &rawURLContainer{URI: "v0200fg10000h264uri001"}},
+			want: "v0200fg10000h264uri001",
+		},
+		{
+			name: "play_addr_265_fallback",
+			node: &rawVideoNode{PlayAddr: &rawURLContainer{URI: ""}, PlayAddr265: &rawURLContainer{URI: "v0200fg10000h265uri002"}},
+			want: "v0200fg10000h265uri002",
+		},
+		{
+			name: "bit_rate_uri_fallback",
+			node: &rawVideoNode{
+				BitRate: []rawBitRateEntry{{PlayAddr: &rawURLContainer{URI: "v0200fg10000bruri00003"}}},
+			},
+			want: "v0200fg10000bruri00003",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := originalSourceURLs(ep, tc.node)
+			if len(got) != 1 {
+				t.Fatalf("got %v, want 1 URL", got)
+			}
+			u, err := url.Parse(got[0])
+			if err != nil || u.Query().Get("video_id") != tc.want || u.Query().Get("ratio") != "default" {
+				t.Fatalf("unexpected URL %q", got[0])
+			}
+		})
+	}
+
+	// 2. GetWorkDetail populates OriginalURLs on NotePageLivePhoto and NotePageVideo.
+	store := openTestDouyinCredStore(t, true)
+	noteBody := `{
+		"status_code": 0,
+		"aweme_detail": {
+			"aweme_id": "7610000000000000009",
+			"aweme_type": 68,
+			"desc": "实况与视频页原画测试",
+			"author": {"uid": "1001", "sec_uid": "MS4wLjABAAAA_SYNTH_ORIG_NOTE01", "nickname": "作者"},
+			"images": [
+				{
+					"uri": "tos-cn-i-synth/lp_still",
+					"width": 1080,
+					"height": 1440,
+					"live_photo_type": 1,
+					"clip_type": 5,
+					"url_list": ["https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/lp_still.jpeg"],
+					"video": {
+						"width": 1080,
+						"height": 1440,
+						"duration": 3000,
+						"play_addr_h264": {
+							"uri": "v0200fg10000liveorig01",
+							"width": 1080,
+							"height": 1440,
+							"url_list": ["https://v26-web.douyinvod.com/synth/lp_motion.mp4"]
+						}
+					}
+				},
+				{
+					"uri": "tos-cn-i-synth/vid_cover",
+					"width": 1080,
+					"height": 1920,
+					"live_photo_type": 0,
+					"clip_type": 4,
+					"url_list": ["https://p3-pc-sign.douyinpic.com/tos-cn-i-synth/vid_cover.jpeg"],
+					"video": {
+						"width": 1080,
+						"height": 1920,
+						"duration": 8000,
+						"bit_rate": [{
+							"gear_name": "normal_1080_0",
+							"bit_rate": 2500000,
+							"FPS": 30,
+							"play_addr": {
+								"uri": "v0200fg10000notevid02",
+								"width": 1080,
+								"height": 1920,
+								"url_list": ["https://v26-web.douyinvod.com/synth/note_vid.mp4"]
+							}
+						}]
+					}
+				}
+			]
+		}
+	}`
+	client := NewClient(ClientOptions{
+		CredStore:   store,
+		MinInterval: -1,
+		Entropy:     newDeterministicEntropy(0x51),
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return jsonHTTPResponse(http.StatusOK, noteBody, nil), nil
+		}),
+	})
+	work, err := client.GetWorkDetail(context.Background(), "7610000000000000009", StreamSelectOptions{})
+	if err != nil {
+		t.Fatalf("GetWorkDetail: %v", err)
+	}
+	if len(work.Pages) != 2 {
+		t.Fatalf("len(Pages) = %d, want 2", len(work.Pages))
+	}
+	if len(work.Pages[0].OriginalURLs) != 1 || !strings.Contains(work.Pages[0].OriginalURLs[0], "video_id=v0200fg10000liveorig01") {
+		t.Fatalf("expected OriginalURLs on LivePhoto page, got %v", work.Pages[0].OriginalURLs)
+	}
+	if len(work.Pages[1].OriginalURLs) != 1 || !strings.Contains(work.Pages[1].OriginalURLs[0], "video_id=v0200fg10000notevid02") {
+		t.Fatalf("expected OriginalURLs on NotePageVideo, got %v", work.Pages[1].OriginalURLs)
+	}
+}
+
+func TestDouyinLivePullDatasNon5KeysAndHLSOnlyOriginDowngradeHint(t *testing.T) {
+	mediaSpec := site.DouyinLiveTransport("", false)
+
+	// 1. pull_datas fallback + options.qualities ranking non-5 sdk_keys (or4, origin_60, uhd_60).
+	pullDatasJSON := `{
+		"live_core_sdk_data": {"pull_data": {"stream_data": ""}},
+		"pull_datas": {
+			"1": {
+				"options": {
+					"qualities": [
+						{"name": "蓝光60帧", "sdk_key": "uhd_60", "level": 4, "v_bit_rate": 6000},
+						{"name": "原画", "sdk_key": "origin", "level": 5, "v_bit_rate": 8000},
+						{"name": "原画4K", "sdk_key": "or4", "level": 6, "v_bit_rate": 12000}
+					]
+				},
+				"stream_data": "{\"data\":{\"uhd_60\":{\"main\":{\"flv\":\"https://pull-flv-f1.douyincdn.com/stage/uhd60.flv\"}},\"origin\":{\"main\":{\"flv\":\"https://pull-flv-f1.douyincdn.com/stage/origin.flv\"}},\"or4\":{\"main\":{\"flv\":\"https://pull-flv-f1.douyincdn.com/stage/or4.flv\",\"sdk_params\":\"{\\\"VCodec\\\":\\\"h265\\\"}\"}}}}"
+			}
+		}
+	}`
+	var stream1 rawLiveStreamURL
+	if err := json.Unmarshal([]byte(pullDatasJSON), &stream1); err != nil {
+		t.Fatalf("unmarshal stream1: %v", err)
+	}
+	plan1, err := selectFLVFromStreamURL(&stream1, []string{"avc", "hevc"}, mediaSpec, false)
+	if err != nil {
+		t.Fatalf("selectFLVFromStreamURL(pull_datas): %v", err)
+	}
+	if len(plan1.URLs) == 0 || !strings.HasSuffix(plan1.URLs[0], "/or4.flv") || plan1.QualityName != "原画4K" || plan1.BitrateBps != 12_000_000 {
+		t.Fatalf("expected or4 from pull_datas with level=6 & 12Mbps, got %+v", plan1)
+	}
+	if plan1.DowngradeHint != "" {
+		t.Fatalf("unexpected DowngradeHint when highest tier has FLV: %q", plan1.DowngradeHint)
+	}
+
+	// 2. origin is HLS-only while uhd has FLV -> selects uhd FLV and surfaces explicit DowngradeHint!
+	hlsOnlyOriginJSON := `{
+		"live_core_sdk_data": {
+			"pull_data": {
+				"options": {
+					"qualities": [
+						{"name": "原画", "sdk_key": "origin", "level": 5, "v_bit_rate": 8000},
+						{"name": "蓝光", "sdk_key": "uhd", "level": 4, "v_bit_rate": 4000}
+					]
+				},
+				"stream_data": "{\"data\":{\"origin\":{\"main\":{\"flv\":\"\",\"hls\":\"https://pull-hls-f1.douyincdn.com/stage/origin.m3u8\"}},\"uhd\":{\"main\":{\"flv\":\"https://pull-flv-f1.douyincdn.com/stage/uhd.flv\",\"sdk_params\":\"{\\\"VCodec\\\":\\\"h264\\\"}\"}}}}"
+			}
+		}
+	}`
+	var stream2 rawLiveStreamURL
+	if err := json.Unmarshal([]byte(hlsOnlyOriginJSON), &stream2); err != nil {
+		t.Fatalf("unmarshal stream2: %v", err)
+	}
+	plan2, err := selectFLVFromStreamURL(&stream2, []string{"avc"}, mediaSpec, false)
+	if err != nil {
+		t.Fatalf("selectFLVFromStreamURL(hls-only origin): %v", err)
+	}
+	if plan2.Quality != 400 || !strings.HasSuffix(plan2.URLs[0], "/uhd.flv") {
+		t.Fatalf("expected uhd FLV fallback, got %+v", plan2)
+	}
+	if plan2.DowngradeHint == "" || !strings.Contains(plan2.DowngradeHint, "HLS") || !strings.Contains(plan2.DowngradeHint, "原画") {
+		t.Fatalf("expected explicit DowngradeHint mentioning 原画 and HLS, got %q", plan2.DowngradeHint)
+	}
+}
+
+func TestDouyinAudioExtraURIFallbackAndFormatRanking(t *testing.T) {
+	// 1. music.extra original_song_url / original_sound_url fallback & format ranking (.flac > .m4a > .mp3).
+	nodeExtra := &rawMusicNode{
+		IDStr: "7610000000000000081",
+		Title: "扩展原声配乐",
+		PlayURL: &rawURLContainer{
+			URLList: []string{},
+		},
+		Extra: `{"original_song_url":"http://sf3-cdn-tos.douyinstatic.com/obj/ies-music/extra_track.mp3","original_sound_url":"https://sf3-cdn-tos.douyinstatic.com/obj/ies-music/extra_track.flac"}`,
+	}
+	gotExtra := parseMusicNode(nodeExtra, false)
+	if gotExtra == nil || len(gotExtra.PlayURLs) != 2 {
+		t.Fatalf("unexpected music.extra parse: %+v", gotExtra)
+	}
+	if !strings.HasSuffix(gotExtra.PlayURLs[0], ".flac") || !strings.HasPrefix(gotExtra.PlayURLs[1], "https://") || !strings.HasSuffix(gotExtra.PlayURLs[1], ".mp3") {
+		t.Fatalf("expected .flac ranked before upgraded https .mp3, got %v", gotExtra.PlayURLs)
+	}
+
+	// 2. Direct HTTP play_url.uri fallback when url_list is empty.
+	nodeURI := &rawMusicNode{
+		IDStr: "7610000000000000082",
+		Title: "URI直链配乐",
+		PlayURL: &rawURLContainer{
+			URI:     "http://sf3-cdn-tos.douyinstatic.com/obj/ies-music/uri_direct.m4a",
+			URLList: nil,
+		},
+	}
+	gotURI := parseMusicNode(nodeURI, false)
+	if gotURI == nil || len(gotURI.PlayURLs) != 1 || gotURI.PlayURLs[0] != "https://sf3-cdn-tos.douyinstatic.com/obj/ies-music/uri_direct.m4a" {
+		t.Fatalf("expected direct HTTP play_url.uri fallback, got %+v", gotURI)
+	}
+
+	// 3. play_url.url_list ranks .wav/.flac > .m4a/.aac > .mp3.
+	nodeRank := &rawMusicNode{
+		IDStr: "7610000000000000083",
+		Title: "多格式排序配乐",
+		PlayURL: &rawURLContainer{
+			URLList: []string{
+				"https://sf3-cdn-tos.douyinstatic.com/obj/ies-music/track.mp3",
+				"https://sf3-cdn-tos.douyinstatic.com/obj/ies-music/track.m4a",
+				"https://sf3-cdn-tos.douyinstatic.com/obj/ies-music/track.wav",
+			},
+		},
+	}
+	gotRank := parseMusicNode(nodeRank, false)
+	if gotRank == nil || len(gotRank.PlayURLs) != 3 ||
+		!strings.HasSuffix(gotRank.PlayURLs[0], ".wav") ||
+		!strings.HasSuffix(gotRank.PlayURLs[1], ".m4a") ||
+		!strings.HasSuffix(gotRank.PlayURLs[2], ".mp3") {
+		t.Fatalf("unexpected audio format ranking: %+v", gotRank)
+	}
+}

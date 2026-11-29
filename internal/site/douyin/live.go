@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"sort"
 	"strings"
@@ -21,11 +22,11 @@ type liveQualityTierSpec struct {
 }
 
 var douyinLiveTiers = []liveQualityTierSpec{
-	{sdkKey: "origin", legacyKey: "ORIGIN", qualityID: 10000, label: "原画", rank: 5},
-	{sdkKey: "uhd", legacyKey: "FULL_HD1", qualityID: 400, label: "蓝光", rank: 4},
-	{sdkKey: "hd", legacyKey: "HD1", qualityID: 300, label: "超清", rank: 3},
-	{sdkKey: "sd", legacyKey: "SD1", qualityID: 200, label: "高清", rank: 2},
-	{sdkKey: "ld", legacyKey: "SD2", qualityID: 150, label: "标清", rank: 1},
+	{sdkKey: "origin", legacyKey: "ORIGIN", qualityID: 10000, label: "原画", rank: 500},
+	{sdkKey: "uhd", legacyKey: "FULL_HD1", qualityID: 400, label: "蓝光", rank: 400},
+	{sdkKey: "hd", legacyKey: "HD1", qualityID: 300, label: "超清", rank: 300},
+	{sdkKey: "sd", legacyKey: "SD1", qualityID: 200, label: "高清", rank: 200},
+	{sdkKey: "ld", legacyKey: "SD2", qualityID: 150, label: "标清", rank: 100},
 }
 
 // LiveRoomDetail holds normalized room, anchor, and raw stream metadata from web/enter or reflow/info.
@@ -70,15 +71,31 @@ func (r *LiveRoomDetail) LiveDedupeKey() string {
 	return "douyin:live:" + r.RoomID
 }
 
+type rawLiveQualityOption struct {
+	Name     string      `json:"name"`
+	SDKKey   string      `json:"sdk_key"`
+	Level    int         `json:"level"`
+	VBitRate json.Number `json:"v_bit_rate"`
+	Disable  int         `json:"disable"`
+	FPS      int         `json:"fps"`
+}
+
+type rawLivePullData struct {
+	StreamData string `json:"stream_data"`
+	Options    *struct {
+		DefaultQuality *rawLiveQualityOption  `json:"default_quality"`
+		Qualities      []rawLiveQualityOption `json:"qualities"`
+	} `json:"options"`
+}
+
 type rawLiveStreamURL struct {
 	FLVPullURL    map[string]string `json:"flv_pull_url"`
 	HLSPullURLMap map[string]string `json:"hls_pull_url_map"`
 	HLSPullURL    string            `json:"hls_pull_url"`
 	LiveCoreSDK   *struct {
-		PullData *struct {
-			StreamData string `json:"stream_data"`
-		} `json:"pull_data"`
+		PullData *rawLivePullData `json:"pull_data"`
 	} `json:"live_core_sdk_data"`
+	PullDatas map[string]*rawLivePullData `json:"pull_datas"`
 }
 
 type rawLiveRoomNode struct {
@@ -840,10 +857,11 @@ type rawSDKStreamData struct {
 }
 
 type flvTierCandidate struct {
-	tier       liveQualityTierSpec
-	codec      string
-	bitrateBps int64
-	urls       []string
+	tier          liveQualityTierSpec
+	codec         string
+	optBitrateBps int64
+	bitrateBps    int64
+	urls          []string
 }
 
 func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec site.MediaTransportSpec, allowLocalhost bool) (site.LiveStreamPlan, error) {
@@ -851,6 +869,14 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 	var candidates []flvTierCandidate
 	sawAudioOnlyURL := false
 	sawHLSURL := false
+	var bestHLSOnlyTier *liveQualityTierSpec
+
+	recordHLSOnlyTier := func(spec liveQualityTierSpec) {
+		if bestHLSOnlyTier == nil || spec.rank > bestHLSOnlyTier.rank {
+			cp := spec
+			bestHLSOnlyTier = &cp
+		}
+	}
 
 	checkURL := func(raw string) (string, bool) {
 		uStr := upgradeDouyinHTTPS(raw, allowLocalhost)
@@ -867,71 +893,131 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 		return uStr, true
 	}
 
-	// 1. Parse live_core_sdk_data.pull_data.stream_data (double-escaped JSON).
-	if s.LiveCoreSDK != nil && s.LiveCoreSDK.PullData != nil && strings.TrimSpace(s.LiveCoreSDK.PullData.StreamData) != "" {
+	collectPullData := func(pd *rawLivePullData) int {
+		if pd == nil || strings.TrimSpace(pd.StreamData) == "" {
+			return 0
+		}
+		qualOpts := buildLiveQualityOptionMap(pd)
 		var sd rawSDKStreamData
-		if json.Unmarshal([]byte(s.LiveCoreSDK.PullData.StreamData), &sd) == nil {
-			for tierKey, lineMap := range sd.Data {
-				lowerTier := strings.ToLower(strings.TrimSpace(tierKey))
-				if lowerTier == "ao" || lowerTier == "audio" {
-					sawAudioOnlyURL = true
-					continue
-				}
-				spec, ok := matchLiveTierBySDKKey(lowerTier)
-				if !ok {
-					continue
-				}
+		if json.Unmarshal([]byte(pd.StreamData), &sd) != nil || len(sd.Data) == 0 {
+			return 0
+		}
+		tierKeys := make([]string, 0, len(sd.Data))
+		for k := range sd.Data {
+			tierKeys = append(tierKeys, k)
+		}
+		sort.Strings(tierKeys)
 
-				// Group main + backup lines.
-				var urls []string
-				codec := ""
-				var bitrateBps int64
-				for _, lineName := range []string{"main", "backup"} {
-					line, exists := lineMap[lineName]
-					if !exists {
-						continue
-					}
-					if line.HLS != "" && !isAudioOnlyStreamURL(line.HLS) {
-						sawHLSURL = true
-					}
-					if uStr, valid := checkURL(line.FLV); valid {
-						urls = append(urls, uStr)
-						if codec == "" || bitrateBps == 0 {
-							cName, br := parseSDKParamsCodecAndBitrate(line.SDKParams)
-							if codec == "" {
-								codec = cName
-							}
-							if bitrateBps == 0 {
-								bitrateBps = br
-							}
+		added := 0
+		for _, tierKey := range tierKeys {
+			lineMap := sd.Data[tierKey]
+			lowerTier := strings.ToLower(strings.TrimSpace(tierKey))
+			if lowerTier == "ao" || lowerTier == "audio" {
+				sawAudioOnlyURL = true
+				continue
+			}
+			spec, optBitrateBps, ok := resolveLiveTierSpec(lowerTier, qualOpts)
+			if !ok {
+				continue
+			}
+
+			// Group main + backup lines first, then any extra named lines deterministically.
+			lineOrder := []string{"main", "backup"}
+			extraLines := make([]string, 0, len(lineMap))
+			for ln := range lineMap {
+				if ln != "main" && ln != "backup" {
+					extraLines = append(extraLines, ln)
+				}
+			}
+			sort.Strings(extraLines)
+			lineOrder = append(lineOrder, extraLines...)
+
+			var urls []string
+			codec := ""
+			var bitrateBps int64
+			tierHasHLS := false
+			for _, lineName := range lineOrder {
+				line, exists := lineMap[lineName]
+				if !exists {
+					continue
+				}
+				if strings.TrimSpace(line.HLS) != "" && !isAudioOnlyStreamURL(line.HLS) {
+					sawHLSURL = true
+					tierHasHLS = true
+				}
+				if uStr, valid := checkURL(line.FLV); valid {
+					urls = append(urls, uStr)
+					if codec == "" || bitrateBps == 0 {
+						cName, br := parseSDKParamsCodecAndBitrate(line.SDKParams)
+						if codec == "" {
+							codec = cName
+						}
+						if bitrateBps == 0 {
+							bitrateBps = br
 						}
 					}
 				}
-				urls = dedupStrings(urls)
-				if len(urls) > 0 {
-					if codec == "" {
-						codec = "avc"
-					}
-					candidates = append(candidates, flvTierCandidate{
-						tier:       spec,
-						codec:      codec,
-						bitrateBps: bitrateBps,
-						urls:       urls,
-					})
+			}
+			urls = dedupStrings(urls)
+			if len(urls) > 0 {
+				if codec == "" {
+					codec = inferLiveURLCodec(urls[0])
 				}
+				if bitrateBps == 0 && optBitrateBps > 0 {
+					bitrateBps = optBitrateBps
+				}
+				candidates = append(candidates, flvTierCandidate{
+					tier:          spec,
+					codec:         codec,
+					optBitrateBps: optBitrateBps,
+					bitrateBps:    bitrateBps,
+					urls:          urls,
+				})
+				added++
+			} else if tierHasHLS {
+				recordHLSOnlyTier(spec)
+			}
+		}
+		return added
+	}
+
+	// 1. Parse live_core_sdk_data.pull_data.stream_data (double-escaped JSON).
+	if s.LiveCoreSDK != nil && s.LiveCoreSDK.PullData != nil {
+		collectPullData(s.LiveCoreSDK.PullData)
+	}
+
+	// 1b. Fallback to stream_url.pull_datas (dual-screen / multi-stream rooms) when primary pull_data yielded no FLV candidates.
+	if len(candidates) == 0 && len(s.PullDatas) > 0 {
+		pdKeys := make([]string, 0, len(s.PullDatas))
+		for k := range s.PullDatas {
+			pdKeys = append(pdKeys, k)
+		}
+		sort.Strings(pdKeys)
+		for _, k := range pdKeys {
+			if collectPullData(s.PullDatas[k]) > 0 {
+				break
 			}
 		}
 	}
 
 	// 2. Fallback to legacy flv_pull_url map when stream_data yielded no FLV candidates.
 	if len(candidates) == 0 && len(s.FLVPullURL) > 0 {
-		for legacyKey, rawURL := range s.FLVPullURL {
+		flvKeys := make([]string, 0, len(s.FLVPullURL))
+		for k := range s.FLVPullURL {
+			flvKeys = append(flvKeys, k)
+		}
+		sort.Strings(flvKeys)
+		for _, legacyKey := range flvKeys {
+			rawURL := s.FLVPullURL[legacyKey]
 			upperKey := strings.ToUpper(strings.TrimSpace(legacyKey))
 			if upperKey == "AO" || upperKey == "AUDIO" {
 				sawAudioOnlyURL = true
 				continue
 			}
 			spec, ok := matchLiveTierByLegacyKey(upperKey)
+			if !ok {
+				spec, _, ok = resolveLiveTierSpec(strings.ToLower(upperKey), nil)
+			}
 			if !ok {
 				continue
 			}
@@ -946,9 +1032,27 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 	}
 
 	if len(s.HLSPullURLMap) > 0 || strings.TrimSpace(s.HLSPullURL) != "" {
-		for _, u := range s.HLSPullURLMap {
-			if strings.TrimSpace(u) != "" && !isAudioOnlyStreamURL(u) {
-				sawHLSURL = true
+		hlsKeys := make([]string, 0, len(s.HLSPullURLMap))
+		for k := range s.HLSPullURLMap {
+			hlsKeys = append(hlsKeys, k)
+		}
+		sort.Strings(hlsKeys)
+		for _, k := range hlsKeys {
+			u := s.HLSPullURLMap[k]
+			if strings.TrimSpace(u) == "" || isAudioOnlyStreamURL(u) {
+				continue
+			}
+			sawHLSURL = true
+			upperKey := strings.ToUpper(strings.TrimSpace(k))
+			if upperKey == "AO" || upperKey == "AUDIO" {
+				continue
+			}
+			spec, ok := matchLiveTierByLegacyKey(upperKey)
+			if !ok {
+				spec, _, ok = resolveLiveTierSpec(strings.ToLower(upperKey), nil)
+			}
+			if ok {
+				recordHLSOnlyTier(spec)
 			}
 		}
 		if strings.TrimSpace(s.HLSPullURL) != "" && !isAudioOnlyStreamURL(s.HLSPullURL) {
@@ -984,24 +1088,148 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 		if candidates[i].tier.rank != candidates[j].tier.rank {
 			return candidates[i].tier.rank > candidates[j].tier.rank
 		}
+		if candidates[i].optBitrateBps != candidates[j].optBitrateBps {
+			return candidates[i].optBitrateBps > candidates[j].optBitrateBps
+		}
 		iPref := candidates[i].codec == prefCodec
 		jPref := candidates[j].codec == prefCodec
-		return iPref && !jPref
+		if iPref != jPref {
+			return iPref
+		}
+		return candidates[i].bitrateBps > candidates[j].bitrateBps
 	})
 
 	best := candidates[0]
+	downgradeHint := ""
+	if bestHLSOnlyTier != nil && bestHLSOnlyTier.rank > best.tier.rank {
+		downgradeHint = fmt.Sprintf("该直播间最高档位（%s）仅提供 HLS 流，当前已降级录制 HTTP-FLV（%s）", bestHLSOnlyTier.label, best.tier.label)
+	}
 	return site.LiveStreamPlan{
-		Site:        site.Douyin,
-		Transport:   site.LiveTransportHTTPFLV,
-		Protocol:    "http_stream",
-		Format:      "flv",
-		Codec:       best.codec,
-		Quality:     best.tier.qualityID,
-		QualityName: best.tier.label,
-		BitrateBps:  best.bitrateBps,
-		URLs:        best.urls,
-		Media:       mediaSpec,
+		Site:          site.Douyin,
+		Transport:     site.LiveTransportHTTPFLV,
+		Protocol:      "http_stream",
+		Format:        "flv",
+		Codec:         best.codec,
+		Quality:       best.tier.qualityID,
+		QualityName:   best.tier.label,
+		BitrateBps:    best.bitrateBps,
+		DowngradeHint: downgradeHint,
+		URLs:          best.urls,
+		Media:         mediaSpec,
 	}, nil
+}
+
+func buildLiveQualityOptionMap(pd *rawLivePullData) map[string]rawLiveQualityOption {
+	if pd == nil || pd.Options == nil {
+		return nil
+	}
+	out := make(map[string]rawLiveQualityOption, len(pd.Options.Qualities)+1)
+	if pd.Options.DefaultQuality != nil {
+		k := strings.ToLower(strings.TrimSpace(pd.Options.DefaultQuality.SDKKey))
+		if k != "" {
+			out[k] = *pd.Options.DefaultQuality
+		}
+	}
+	for _, q := range pd.Options.Qualities {
+		k := strings.ToLower(strings.TrimSpace(q.SDKKey))
+		if k != "" {
+			out[k] = q
+		}
+	}
+	return out
+}
+
+func normalizeLiveOptionBitrateBps(raw json.Number) int64 {
+	v, err := raw.Int64()
+	if err != nil || v <= 0 {
+		return 0
+	}
+	// Douyin pull_data.options.qualities.v_bit_rate is frequently reported in kbps (e.g. 4000, 8000).
+	if v < 100_000 {
+		return v * 1000
+	}
+	return v
+}
+
+func resolveLiveTierSpec(lowerTier string, qualOpts map[string]rawLiveQualityOption) (liveQualityTierSpec, int64, bool) {
+	lowerTier = strings.ToLower(strings.TrimSpace(lowerTier))
+	if lowerTier == "" || lowerTier == "ao" || lowerTier == "audio" {
+		return liveQualityTierSpec{}, 0, false
+	}
+
+	spec, matched := matchLiveTierBySDKKey(lowerTier)
+	if !matched {
+		switch {
+		case lowerTier == "or4" || strings.HasPrefix(lowerTier, "origin_") || strings.HasPrefix(lowerTier, "origin"):
+			spec = liveQualityTierSpec{sdkKey: lowerTier, legacyKey: "ORIGIN", qualityID: 10000, label: "原画", rank: 500}
+			if strings.Contains(lowerTier, "60") || strings.Contains(lowerTier, "4k") || strings.Contains(lowerTier, "hdr") {
+				spec.rank = 510
+			}
+			matched = true
+		case strings.HasPrefix(lowerTier, "uhd_") || lowerTier == "full_hd1" || lowerTier == "fhd":
+			spec = liveQualityTierSpec{sdkKey: lowerTier, legacyKey: "FULL_HD1", qualityID: 400, label: "蓝光", rank: 400}
+			if strings.Contains(lowerTier, "60") || strings.Contains(lowerTier, "hdr") {
+				spec.rank = 410
+			}
+			matched = true
+		case strings.HasPrefix(lowerTier, "hd_") || lowerTier == "hd1":
+			spec = liveQualityTierSpec{sdkKey: lowerTier, legacyKey: "HD1", qualityID: 300, label: "超清", rank: 300}
+			if strings.Contains(lowerTier, "60") {
+				spec.rank = 310
+			}
+			matched = true
+		case strings.HasPrefix(lowerTier, "sd_") || lowerTier == "sd1":
+			spec = liveQualityTierSpec{sdkKey: lowerTier, legacyKey: "SD1", qualityID: 200, label: "高清", rank: 200}
+			if strings.Contains(lowerTier, "60") {
+				spec.rank = 210
+			}
+			matched = true
+		case strings.HasPrefix(lowerTier, "ld_") || lowerTier == "sd2":
+			spec = liveQualityTierSpec{sdkKey: lowerTier, legacyKey: "SD2", qualityID: 150, label: "标清", rank: 100}
+			if strings.Contains(lowerTier, "60") {
+				spec.rank = 110
+			}
+			matched = true
+		}
+	}
+
+	var optBitrateBps int64
+	if opt, hasOpt := qualOpts[lowerTier]; hasOpt {
+		optBitrateBps = normalizeLiveOptionBitrateBps(opt.VBitRate)
+		if !matched {
+			spec = liveQualityTierSpec{
+				sdkKey: lowerTier,
+				label:  firstNonEmpty(opt.Name, lowerTier),
+			}
+			matched = true
+		} else if name := strings.TrimSpace(opt.Name); name != "" && lowerTier != "origin" {
+			spec.label = name
+		}
+		if opt.Level > 0 {
+			spec.rank = opt.Level * 100
+			if opt.FPS >= 60 || strings.Contains(lowerTier, "60") {
+				spec.rank += 10
+			}
+		}
+		if spec.qualityID == 0 {
+			switch {
+			case opt.Level >= 5:
+				spec.qualityID = 10000
+			case opt.Level == 4:
+				spec.qualityID = 400
+			case opt.Level == 3:
+				spec.qualityID = 300
+			case opt.Level == 2:
+				spec.qualityID = 200
+			case opt.Level == 1:
+				spec.qualityID = 150
+			default:
+				spec.qualityID = 300
+			}
+		}
+	}
+
+	return spec, optBitrateBps, matched
 }
 
 // isRoomAudioOnly determines whether a live room is an audio/radio-only broadcast.
@@ -1043,9 +1271,12 @@ func isStreamNodePureAudio(s *rawLiveStreamURL) bool {
 		}
 	}
 
-	if s.LiveCoreSDK != nil && s.LiveCoreSDK.PullData != nil && strings.TrimSpace(s.LiveCoreSDK.PullData.StreamData) != "" {
+	inspectPullData := func(pd *rawLivePullData) {
+		if pd == nil || strings.TrimSpace(pd.StreamData) == "" {
+			return
+		}
 		var sd rawSDKStreamData
-		if json.Unmarshal([]byte(s.LiveCoreSDK.PullData.StreamData), &sd) == nil {
+		if json.Unmarshal([]byte(pd.StreamData), &sd) == nil {
 			for tierKey, lineMap := range sd.Data {
 				lt := strings.ToLower(strings.TrimSpace(tierKey))
 				isAO := lt == "ao" || lt == "audio"
@@ -1054,6 +1285,19 @@ func isStreamNodePureAudio(s *rawLiveStreamURL) bool {
 					check(line.HLS, isAO)
 				}
 			}
+		}
+	}
+	if s.LiveCoreSDK != nil {
+		inspectPullData(s.LiveCoreSDK.PullData)
+	}
+	if len(s.PullDatas) > 0 {
+		pdKeys := make([]string, 0, len(s.PullDatas))
+		for k := range s.PullDatas {
+			pdKeys = append(pdKeys, k)
+		}
+		sort.Strings(pdKeys)
+		for _, k := range pdKeys {
+			inspectPullData(s.PullDatas[k])
 		}
 	}
 	for k, v := range s.FLVPullURL {

@@ -55,6 +55,7 @@ type RoomState struct {
 	QualityName       string                 `json:"qualityName,omitempty"`
 	Codec             string                 `json:"codec,omitempty"`
 	Transport         string                 `json:"transport,omitempty"`
+	DowngradeHint     string                 `json:"downgradeHint,omitempty"`
 	AudioOnly         bool                   `json:"audioOnly,omitempty"`
 	Recording         bool                   `json:"recording"`
 	RecordSession     string                 `json:"recordSession,omitempty"`
@@ -124,6 +125,7 @@ type recordSession struct {
 	qualityName              string
 	codec                    string
 	streamTransport          string
+	downgradeHint            string
 	audioOnly                bool
 	activePartPath           string
 	activePartIndex          int

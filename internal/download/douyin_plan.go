@@ -35,12 +35,14 @@ type PlannedNotePage struct {
 	ImageURLs        []string
 	WatermarkFreeURL string `json:"-"`
 	VideoURLs        []string
+	OriginalURLs     []string // untranscoded source (原画), tried before VideoURLs
 	NeedSetToken     bool
 	Gear             string
 	QualityName      string
 	Codec            string
 	FPS              int
 	Bitrate          int64
+	ExpectedSize     int64
 }
 
 // PlannedOrigin records an embedded quoted/origin post snapshot (e.g. on a
@@ -155,6 +157,7 @@ type WorkDownloadPlan struct {
 	Height                  int
 	FPS                     int
 	Bitrate                 int64
+	ExpectedSize            int64
 	AvailableGears          []string
 	DowngradeHint           string
 	IsForward               bool
@@ -372,10 +375,12 @@ func convertSiteDownloadPlan(p site.DownloadPlan) WorkDownloadPlan {
 			ImageURLs:        append([]string(nil), img.ImageURLs...),
 			WatermarkFreeURL: img.WatermarkFreeURL,
 			VideoURLs:        append([]string(nil), img.VideoURLs...),
+			OriginalURLs:     append([]string(nil), img.OriginalURLs...),
 			QualityName:      img.QualityLabel,
 			Codec:            img.VideoCodec,
 			FPS:              img.FPS,
 			Bitrate:          img.Bitrate,
+			ExpectedSize:     img.ExpectedSize,
 		})
 	}
 	var music *PlannedMusic
@@ -453,6 +458,7 @@ func convertSiteDownloadPlan(p site.DownloadPlan) WorkDownloadPlan {
 		Height:                  p.Height,
 		FPS:                     p.FPS,
 		Bitrate:                 p.Bitrate,
+		ExpectedSize:            p.ExpectedSize,
 		IsForward:               p.IsForward,
 		IsQuote:                 p.IsQuote,
 		IsFastRetweet:           p.IsFastRetweet,

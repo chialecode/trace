@@ -282,6 +282,7 @@ func (m *Manager) StartDouyinRecording(ctx context.Context, uid, roomOrWebRID st
 		qualityName:     plan.QualityName,
 		codec:           plan.Codec,
 		streamTransport: string(site.LiveTransportHTTPFLV),
+		downgradeHint:   plan.DowngradeHint,
 		previewSupport:  true,
 		previewReason:   previewReasonWaitingFirstFragment,
 	}
@@ -318,6 +319,7 @@ func (m *Manager) StartDouyinRecording(ctx context.Context, uid, roomOrWebRID st
 		QualityName:      plan.QualityName,
 		Codec:            plan.Codec,
 		Transport:        string(site.LiveTransportHTTPFLV),
+		DowngradeHint:    plan.DowngradeHint,
 		Recording:        true,
 		RecordSession:    roomID,
 		RecordBytes:      sess.bytesTotal,
@@ -537,6 +539,13 @@ func (m *Manager) runDouyinRecordingSession(ctx context.Context, sess *recordSes
 			if freshPlan.BitrateBps > 0 {
 				m.setSessionNominalBitrateBps(sess, freshPlan.BitrateBps)
 			}
+			m.mu.Lock()
+			sess.downgradeHint = freshPlan.DowngradeHint
+			if st, exists := m.douyinStates[sess.stateKey]; exists {
+				st.DowngradeHint = freshPlan.DowngradeHint
+				m.douyinStates[sess.stateKey] = st
+			}
+			m.mu.Unlock()
 			plan = freshPlan
 			return reconnectOK, nil
 		},
