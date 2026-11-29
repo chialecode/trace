@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/storage"
 )
@@ -36,22 +38,32 @@ const (
 	DefaultDouyinHourlyQuota = 120
 	// DefaultWeiboHourlyQuota is the shared automatic request limit per hour for Weibo (DEC-089).
 	DefaultWeiboHourlyQuota = 180
-	// DefaultXHourlyQuota is the shared automatic request limit per hour for X (NFR-NET-005).
-	DefaultXHourlyQuota = 60
+	// DefaultXHourlyQuota is the shared automatic request limit per hour for X (DEC-099, increased from 60).
+	DefaultXHourlyQuota = 150
 
-	// WeiboBackoffDecayWindow is the quiet window after the last Weibo stop during which
-	// a previously escalated backoff level decays back to 0 (DEC-089).
+	// WeiboBackoffDecayWindow is the quiet window after the last stop during which
+	// a "gentle" backoff strategy decays back to 0 (DEC-089).
 	WeiboBackoffDecayWindow = 6 * time.Hour
+
+	// ShortBackoffDecayWindow is the quiet window after the last stop during which
+	// a "short" backoff strategy decays back to 0 (DEC-099).
+	ShortBackoffDecayWindow = 3 * time.Hour
 )
 
-// SiteBackoffDuration returns the backoff duration for siteName at 1-based backoff level.
-// Weibo uses a dedicated ladder (15m -> 30m -> 1h -> 2h -> 6h, capped at 6h) decoupled from
-// IntervalMinutes (DEC-089); other sites double IntervalMinutes up to 24h.
-func SiteBackoffDuration(siteName string, level int, intervalMinutes int) time.Duration {
+func defaultBackoffStrategyForSite(siteName string) string {
+	if normalizeSchedulerSite(siteName) == string(site.Weibo) {
+		return settings.BackoffStrategyGentle
+	}
+	return settings.BackoffStrategyExponential
+}
+
+// BackoffDurationForStrategy returns the backoff duration at 1-based level for the given strategy.
+func BackoffDurationForStrategy(strategy string, level int, intervalMinutes int) time.Duration {
 	if level < 1 {
 		level = 1
 	}
-	if normalizeSchedulerSite(siteName) == string(site.Weibo) {
+	switch strings.ToLower(strings.TrimSpace(strategy)) {
+	case settings.BackoffStrategyGentle:
 		switch level {
 		case 1:
 			return 15 * time.Minute
@@ -64,12 +76,148 @@ func SiteBackoffDuration(siteName string, level int, intervalMinutes int) time.D
 		default:
 			return 6 * time.Hour
 		}
+	case settings.BackoffStrategyShort:
+		switch level {
+		case 1:
+			return 15 * time.Minute
+		case 2:
+			return 30 * time.Minute
+		default:
+			return 1 * time.Hour
+		}
+	default:
+		interval := time.Duration(intervalMinutes) * time.Minute
+		if interval < time.Minute {
+			interval = time.Hour
+		}
+		return min(interval*time.Duration(1<<min(level, 10)), 24*time.Hour)
 	}
-	interval := time.Duration(intervalMinutes) * time.Minute
-	if interval < time.Minute {
-		interval = time.Hour
+}
+
+// SiteBackoffDuration returns the default backoff duration for siteName at 1-based backoff level.
+// Weibo defaults to a dedicated gentle ladder (15m -> 30m -> 1h -> 2h -> 6h, capped at 6h) decoupled from
+// IntervalMinutes (DEC-089); other sites default to doubling IntervalMinutes up to 24h.
+func SiteBackoffDuration(siteName string, level int, intervalMinutes int) time.Duration {
+	return BackoffDurationForStrategy(defaultBackoffStrategyForSite(siteName), level, intervalMinutes)
+}
+
+// SetSitePolicies installs normalized per-site request policies for live quota,
+// round cap, inter-account pacing, and backoff strategy enforcement (DEC-099).
+func (m *Manager) SetSitePolicies(policies map[string]settings.SiteRequestPolicy) {
+	norm, err := settings.NormalizeSitePolicies(policies)
+	if err != nil {
+		norm = settings.DefaultSitePolicies()
 	}
-	return min(interval*time.Duration(1<<min(level, 10)), 24*time.Hour)
+	m.mu.Lock()
+	m.sitePolicies = norm
+	m.mu.Unlock()
+}
+
+// SitePolicy returns the active request policy for siteName (or zero value for unknown sites).
+func (m *Manager) SitePolicy(siteName string) settings.SiteRequestPolicy {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.sitePolicyLocked(siteName)
+}
+
+func (m *Manager) sitePolicyLocked(siteName string) settings.SiteRequestPolicy {
+	normSite := normalizeSchedulerSite(siteName)
+	if normSite == "" {
+		return settings.SiteRequestPolicy{}
+	}
+	if m.sitePolicies != nil {
+		if p, ok := m.sitePolicies[normSite]; ok {
+			return p
+		}
+	}
+	return settings.DefaultSiteRequestPolicy(site.ID(normSite))
+}
+
+// SiteHourlyQuota returns the active per-hour automatic request limit for siteName.
+func (m *Manager) SiteHourlyQuota(siteName string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.siteHourlyQuotaLocked(siteName)
+}
+
+func (m *Manager) siteHourlyQuotaLocked(siteName string) int {
+	normSite := normalizeSchedulerSite(siteName)
+	if normSite == "" {
+		return 0
+	}
+	if p := m.sitePolicyLocked(normSite); p.HourlyQuota > 0 {
+		return p.HourlyQuota
+	}
+	return SiteHourlyQuotaLimit(normSite)
+}
+
+// SiteRoundAccountCap returns the active per-round scheduled account cap for siteName.
+func (m *Manager) SiteRoundAccountCap(siteName string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.siteRoundAccountCapLocked(siteName)
+}
+
+func (m *Manager) siteRoundAccountCapLocked(siteName string) int {
+	normSite := normalizeSchedulerSite(siteName)
+	if normSite == "" {
+		return 0
+	}
+	if p := m.sitePolicyLocked(normSite); p.RoundAccountCap > 0 {
+		return p.RoundAccountCap
+	}
+	return SiteScheduledRoundCap(normSite)
+}
+
+// SiteBackoffDuration returns the effective backoff duration for siteName at 1-based level
+// according to this manager's configured per-site backoff strategy.
+func (m *Manager) SiteBackoffDuration(siteName string, level int) time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.siteBackoffDurationLocked(siteName, level)
+}
+
+func (m *Manager) siteBackoffDurationLocked(siteName string, level int) time.Duration {
+	strategy := m.siteBackoffStrategyLocked(siteName)
+	return BackoffDurationForStrategy(strategy, level, m.subSettings.IntervalMinutes)
+}
+
+func (m *Manager) siteBackoffStrategyLocked(siteName string) string {
+	if p := m.sitePolicyLocked(siteName); p.BackoffStrategy != "" {
+		return p.BackoffStrategy
+	}
+	return defaultBackoffStrategyForSite(siteName)
+}
+
+// SiteQuotaUsage reports how many automatic request tokens have been consumed in the
+// last rolling hour, the active hourly limit, and (when exhausted) the UTC timestamp
+// at which at least 1 token becomes available again.
+func (m *Manager) SiteQuotaUsage(siteName string) (used int, limit int, nextRecoverAt time.Time) {
+	normSite := normalizeSchedulerSite(siteName)
+	if normSite == "" {
+		return 0, 0, time.Time{}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	limit = m.siteHourlyQuotaLocked(normSite)
+	st := m.getSiteSchedulerStateLocked(normSite)
+	now := m.nowFunc().UTC()
+	cutoff := now.Add(-time.Hour).Unix()
+	var valid []int64
+	for _, ts := range st.TokenTimestamps {
+		if ts > cutoff {
+			valid = append(valid, ts)
+		}
+	}
+	used = len(valid)
+	if limit > 0 && used >= limit {
+		slices.Sort(valid)
+		// Dropping below limit requires (used - limit + 1) oldest tokens to age out;
+		// index (used - limit) is the last of those tokens to expire.
+		expireIdx := used - limit
+		nextRecoverAt = time.Unix(valid[expireIdx]+3600, 0).UTC()
+	}
+	return used, limit, nextRecoverAt
 }
 
 var (
@@ -362,7 +510,7 @@ func (m *Manager) getSiteSchedulerStateLocked(siteName string) SchedulerState {
 	if tokensRaw != "" {
 		_ = json.Unmarshal([]byte(tokensRaw), &st.TokenTimestamps)
 	}
-	if m.maybeDecayWeiboBackoffLocked(normSite, &st, m.nowFunc().UTC()) {
+	if m.maybeDecaySiteBackoffLocked(normSite, &st, m.nowFunc().UTC()) {
 		_ = m.saveSiteSchedulerStateLocked(normSite, st)
 	}
 	return st
@@ -453,7 +601,7 @@ func (m *Manager) CanUseSiteQuotaTokens(siteName string, n int) bool {
 			count++
 		}
 	}
-	return count+n <= SiteHourlyQuotaLimit(normSite)
+	return count+n <= m.siteHourlyQuotaLocked(normSite)
 }
 
 // ConsumeSiteQuotaTokens reserves n tokens from siteName's hourly automatic request bucket.
@@ -475,7 +623,7 @@ func (m *Manager) consumeSiteQuotaTokensLocked(siteName string, n int) bool {
 	if normSite == "" {
 		return false
 	}
-	limit := SiteHourlyQuotaLimit(normSite)
+	limit := m.siteHourlyQuotaLocked(normSite)
 	if limit <= 0 {
 		return false
 	}
@@ -560,8 +708,17 @@ func (m *Manager) SetOnBackoffCleared(fn func(siteID site.ID)) {
 	m.mu.Unlock()
 }
 
-func (m *Manager) maybeDecayWeiboBackoffLocked(normSite string, state *SchedulerState, now time.Time) bool {
-	if normSite != string(site.Weibo) || state == nil {
+func (m *Manager) maybeDecaySiteBackoffLocked(normSite string, state *SchedulerState, now time.Time) bool {
+	if normSite == "" || state == nil {
+		return false
+	}
+	var decayWindow time.Duration
+	switch m.siteBackoffStrategyLocked(normSite) {
+	case settings.BackoffStrategyGentle:
+		decayWindow = WeiboBackoffDecayWindow
+	case settings.BackoffStrategyShort:
+		decayWindow = ShortBackoffDecayWindow
+	default:
 		return false
 	}
 	if state.ConsecutiveFailures == 0 && state.BackoffLevel == 0 && state.BackoffUntil == "" {
@@ -576,7 +733,7 @@ func (m *Manager) maybeDecayWeiboBackoffLocked(normSite string, state *Scheduler
 		return false
 	}
 	lastStop, err := time.Parse(time.RFC3339, state.LastStopAt)
-	if err != nil || now.Sub(lastStop) < WeiboBackoffDecayWindow {
+	if err != nil || now.Sub(lastStop) < decayWindow {
 		return false
 	}
 	state.ConsecutiveFailures = 0
@@ -697,7 +854,7 @@ func (m *Manager) recordSiteAutomaticStopLocked(siteName, kind string, resetAt t
 	}
 	state := m.getSiteSchedulerStateLocked(normSite)
 	now := m.nowFunc().UTC()
-	m.maybeDecayWeiboBackoffLocked(normSite, &state, now)
+	m.maybeDecaySiteBackoffLocked(normSite, &state, now)
 	if previous, err := time.Parse(time.RFC3339, state.LastStopAt); err == nil && now.Sub(previous) < time.Second && state.LastStopReason == kind {
 		if resetAt.IsZero() {
 			return
@@ -736,7 +893,7 @@ func (m *Manager) recordSiteAutomaticStopLocked(siteName, kind string, resetAt t
 	}
 	state.ConsecutiveFailures++
 	state.BackoffLevel = state.ConsecutiveFailures
-	duration := SiteBackoffDuration(normSite, state.BackoffLevel, m.subSettings.IntervalMinutes)
+	duration := m.siteBackoffDurationLocked(normSite, state.BackoffLevel)
 	state.BackoffUntil = now.Add(duration).Format(time.RFC3339)
 	_ = m.saveSiteSchedulerStateLocked(normSite, state)
 }

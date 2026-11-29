@@ -405,8 +405,7 @@ func (b *Backend) CheckAccount(ctx context.Context, subID, siteName, uid string)
 // CancelSubscriptionCheck cancels an in-progress subscription update check.
 func (b *Backend) CancelSubscriptionCheck() { b.subs.CancelCheck() }
 
-func formatBackoffDurationText(siteID string, level int, intervalMinutes int) string {
-	d := subscription.SiteBackoffDuration(siteID, level, intervalMinutes)
+func formatBackoffDurationValue(d time.Duration) string {
 	if d < time.Hour {
 		mins := int(d / time.Minute)
 		if mins < 1 {
@@ -418,7 +417,7 @@ func formatBackoffDurationText(siteID string, level int, intervalMinutes int) st
 	return fmt.Sprintf("%d 小时", hours)
 }
 
-// SchedulerStatuses returns per-site scheduled check timing and backoff state for Settings -> 订阅与直播.
+// SchedulerStatuses returns per-site scheduled check timing, hourly quota usage, and backoff state for Settings.
 func (b *Backend) SchedulerStatuses() map[string]SiteSchedulerStatus {
 	allSites := site.All()
 	out := make(map[string]SiteSchedulerStatus, len(allSites))
@@ -426,7 +425,6 @@ func (b *Backend) SchedulerStatuses() map[string]SiteSchedulerStatus {
 	if b.subs != nil {
 		states = b.subs.ListSiteSchedulerStates()
 	}
-	intervalMinutes := b.GetSettings().Subscription.IntervalMinutes
 	for _, id := range allSites {
 		key := string(id)
 		var label string
@@ -449,8 +447,12 @@ func (b *Backend) SchedulerStatuses() map[string]SiteSchedulerStatus {
 		if b.subs != nil {
 			raw := states[key]
 			st.LastError = raw.LastStopReason
+			used, limit, _ := b.subs.SiteQuotaUsage(key)
+			st.HourlyQuotaUsed = used
+			st.HourlyQuotaLimit = limit
+			st.RoundAccountCap = b.subs.SiteRoundAccountCap(key)
 			if inBackoff, until := b.subs.IsSiteInBackoff(key); inBackoff {
-				lvlText := formatBackoffDurationText(key, raw.BackoffLevel, intervalMinutes)
+				lvlText := formatBackoffDurationValue(b.subs.SiteBackoffDuration(key, raw.BackoffLevel))
 				st.BackingOff = true
 				st.CurrentInterval = lvlText
 				st.BackoffUntil = until.UTC().Format("2006-01-02T15:04:05Z07:00")

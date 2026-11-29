@@ -142,7 +142,7 @@ tools/internal/build/         打包共用：版本号、通道配置、-ldflags
 ### 4.1 哔哩哔哩客户端
 
 - 一个 `http.Client`：API 请求超时 15 秒，不自动跟随跳转（短链自己处理），公共请求头见协议资料第 2 节。
-- 全局 API 请求间隔至少 500 毫秒（互斥锁 + 上次请求时间，可被 `context` 取消）。媒体文件下载不走这个间隔，由下载器的并发上限控制。
+- 全局 API 请求间隔默认至少 500 毫秒（互斥锁 + 上次请求时间，可被 `context` 取消），支持经 `SetPacing(minInterval, jitterMax)` 随 `settings.json.sitePolicies` 即时调整并附加可选随机抖动（[DEC-099](../decisions.md#dec-099)）。媒体文件下载不走这个间隔，由下载器的并发上限控制。
 - WBI 密钥缓存 30 分钟，-352 时刷新一次；用户页访问标识按作者缓存 30 分钟。
 - **只有登录模式**：客户端从凭证模块取 Cookie；取不到时，除扫码的两个 passport 接口和“用候选 Cookie 校验的 nav”外，任何请求在发出前返回 `auth_required`（INV-07）。不获取访客 Cookie。
 - 任何接口返回 -101，或 nav 返回 `isLogin=false`：标记凭证 `expired`（不删文件），推送一次 `auth:changed`，异步暂停缓存任务与停止录制。
@@ -156,7 +156,7 @@ tools/internal/build/         打包共用：版本号、通道配置、-ldflags
 
 - 自己的 `http.Client`：API 超时 15 秒、响应上限 4 MiB，不自动跟随跳转；短链逐跳读 `Location`，最多 5 跳，每跳必须是 HTTPS、无账号密码和端口、主机在抖音域名白名单内，识别出目标就停。
 - 一个固定的桌面 Chrome UA；`browser_version` 等公共参数与 `sec-ch-ua` 都从这个 UA 推出，签名用同一个 UA。
-- 全局 API 请求间隔 1000 毫秒加 0～300 毫秒随机抖动，串行（NFR-NET-003）；和哔哩哔哩的间隔、额度、退避互不相干。
+- 全局 API 请求间隔默认 1000 毫秒加 0～300 毫秒随机抖动，串行（NFR-NET-003），支持经 `SetPacing(minInterval, jitterMax)` 即时调整（[DEC-099](../decisions.md#dec-099)）；和哔哩哔哩的间隔、额度、退避互不相干。
 - **只有登录模式**：Cookie 只从凭证仓取；取不到时任何请求在发出前返回 `auth_required`（INV-07），候选 Cookie 的 `profile/self` 确认除外。确认已登录只看 `profile/self`（[协议 §3.2](../research/douyin.md#auth)）。站点判定未登录时标记抖音凭证 `expired`、推送 `auth:changed{site}`、只暂停抖音的任务与录制。
 - 签名在 `site/douyin/sign` 内：输入请求上下文（路径、按发送顺序编码的查询串、请求体、UA、环境串、时钟、随机源、可选 `uifid` 与 `verifyFp`），输出完整查询串与附加请求头，调用方不再二次拼接。站点拒绝签名按 `risk_control` 处理。
 - 响应先按[协议 §9.1、§9.2](../research/douyin.md#errors)判空包、验证页、网关拦截与未登录，再解析结构；ID 一律按字符串（`*_str` 或 `UseNumber`）。不确定的空结果不当成“没有内容”。
@@ -170,7 +170,7 @@ tools/internal/build/         打包共用：版本号、通道配置、-ldflags
 
 - 自己的 `http.Client`：API 超时 15 秒、响应上限 4 MiB，不自动跟随跳转；`t.cn` 短链不带 Cookie、经 `site.GuardedMediaDialer` 逐跳读 `Location`（最多 5 跳、每跳 10 秒、HTTPS 且在微博允许域内，识别出目标即提前收敛；跳登录/访客页判 `auth_required`，外站或超跳判 `blocked`）；`weibo.cn/sinaurl` 在本机解包、零额外请求。
 - 全部接口只走 PC 域（`weibo.com`），按[协议 §2.7](../research/weibo.md#headers) 发送 PC Ajax 头，镜像 Cookie 中的 `XSRF-TOKEN` 为 `X-XSRF-TOKEN` 并在收到新 `Set-Cookie` 时同步更新该上下文字段。
-- 全局 API 请求间隔 1200 毫秒加 0～400 毫秒随机抖动，串行（NFR-NET-004）；与哔哩哔哩、抖音的间隔、额度、退避与熔断完全独立。
+- 全局 API 请求间隔默认 800 毫秒加 0～300 毫秒随机抖动，串行（NFR-NET-004、[DEC-089](../decisions.md#dec-089)），支持经 `SetPacing(minInterval, jitterMax)` 即时调整（[DEC-099](../decisions.md#dec-099)）；与哔哩哔哩、抖音、X 的间隔、额度、退避与熔断完全独立。
 - **只有登录模式**：Cookie 只从凭证仓 `weibo.bin` 取；取不到时除候选 Cookie 校验外任何请求在发出前返回 `auth_required`（INV-07）。严格两步登录确认（[协议 §13.1 第 2 条](../research/weibo.md#a-review-choices)）：先调 `weibo.com/ajax/setting/getBasicInfo` 要求 `ok == 1` 且 `data.screen_name` 非空，再调 `weibo.com/ajax/profile/info?screen_name=<昵称>` 取 `data.user.idstr` 与头像并严格校验返回的 `screen_name` 与第一步一致（不调用 `m.weibo.cn`，不带 Cookie 或访客 `SUB` 均判未登录）。站点判未登录时标记微博凭证 `expired`、推送 `auth:changed{site}`、只暂停微博的任务与规则请求。
 - 响应先按[协议 §9.1、§9.2](../research/weibo.md#errors) 判跳转登录/访客页、HTTP 414/418/429/432、HTML 验证页、0 字节与 `ok`/`code` 信封再解析；不自动重试，`risk_control` 与 `rate_limited` 不清除凭证；`mid`/`uid`/`idstr` 一律按字符串处理，Base62（`mid <-> mblogid`）按 7 位/4 字符整数分段换算不经 `float64`；不存在用户的 `{"ok":1,"data":{}}` / `data.user == null` 归类为 `unavailable` 而非 `schema_changed`；不确定的空列表不当成“没有微博”。
 - 媒体 CDN（`WeiboMediaTransport`：`sinaimg.cn`、`weibocdn.com`；实况首跳专用 `WeiboLivePhotoMediaTransport` 仅首跳放行 `video.weibo.com/media/play`）带 `Referer: https://weibo.com/`、**不带 Cookie**、`PublicRedirects` 默认关闭；签名地址（`ssig`/`Expires`/`KID`）只在内存，不落盘、不进日志。
@@ -180,7 +180,7 @@ tools/internal/build/         打包共用：版本号、通道配置、-ldflags
 
 协议见[X 协议与官方 API 资料](../research/x.md)，A 的定稿与取舍见其 [§15](../research/x.md#a-review)，选型见[选型表](../research/2026-11-22-x.md)。当前除 ACT-024 已核对 2 次前端静态获取外，完整线上接口验证仍待 [ACT-025](https://github.com/chialecode/trace/issues/18)。
 
-- 独立 `http.Client`：API 超时 15 秒、响应上限 4 MiB（前端静态脚本上限 8 MiB），不自动跟随跳转；全局串行间隔 `4000 ms + 0～2000 ms` 随机抖动（NFR-NET-005），与哔哩哔哩、抖音、微博的间隔、额度、退避与熔断完全独立。不实现 `x-xp-forwarded-for`。
+- 独立 `http.Client`：API 超时 15 秒、响应上限 4 MiB（前端静态脚本上限 8 MiB），不自动跟随跳转；全局串行间隔默认 `4000 ms + 0～2000 ms` 随机抖动（NFR-NET-005），支持经 `SetPacing(minInterval, jitterMax)` 即时调整（[DEC-099](../decisions.md#dec-099)），与哔哩哔哩、抖音、微博的间隔、额度、退避与熔断完全独立。不实现 `x-xp-forwarded-for`。
 - **运行时纯内存发现前端元数据（`frontend.go`）**：仓库不存公开网页 Bearer、`queryId`、`features`/`fieldToggles` 键与事务头密钥的真实字面量。需要时单飞依次请求 `x.com/home`（带登录 Cookie，与浏览器一致）与 `abs.twimg.com/responsive-web/` 下的 `main.*.js`、`ondemand.s.*.js`（**不带 Cookie**，仅放行这一主机与路径前缀，单文件上限 8 MiB；这些请求同样计入 X 的串行闸与每小时额度），结果只放内存（默认 TTL 1 小时，因漂移触发的重新发现每 10 分钟最多 1 次）。核心发现提取公开 Bearer、事务头密钥材料及 5 项核心操作（`UserByScreenName`、`UserByRestId`、`UserTweets`、`TweetDetail`、`Following`）；可选“我的 › X”操作（`Bookmarks`、`Likes`）与核心解耦，若被前端拆包在 `main.*.js` 之外，仅在调用对应功能时按需从首页 webpack 分包映射中最多单飞拉取 1～2 个候选懒加载分包（同享无 Cookie、`abs.twimg.com/responsive-web/`、≤ 8 MiB、冷却与额度约束），单个可选操作缺失时仅该操作报 `schema_changed`、不阻塞核心 5 项操作与 X 登录；核心缺失或冷却期内仍漂移时报 `schema_changed` 并只停 X。合成夹具同时覆盖 webpack 与 Vite（`x-web`）产物形态。
 - **`x-client-transaction-id`（`txid.go`）**：纯 Go 标准库按首页验证元信息、加载动画 SVG 与 `ondemand.s.*.js` 密钥材料生成（可注入时钟与随机源以通过黄金向量测试），对全部 GraphQL 请求携带。
 - **只有登录模式与两步确认**：Cookie 只从凭证仓 `x.bin` 取，取不到时除候选校验外任何请求在发出前返回 `auth_required`（INV-07）。白名单保留 `auth_token`、`ct0`、`twid`、`guest_id`、`kdt`，本地先查 `auth_token` 与 `ct0` 非空，再按两步严格确认（`GET api.x.com/1.1/account/settings.json` 不跟随跳转 → `UserByScreenName` 核对大小写无关一致的 `screen_name` 及 `twid` 解码出的 `rest_id`；不带 Cookie 与只带访客字段均判未登录）。只在响应带合法 `Set-Cookie: ct0` 时被动同步保存与 `x-csrf-token`（遇到 `353` 且带新 `ct0` 时只重放一次，不自造 `ct0`）。站点判未登录时标记 X 凭证 `expired`、推送 `auth:changed{site}`、只暂停 X 的任务与规则请求。
