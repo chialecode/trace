@@ -896,6 +896,7 @@ func (a *App) renderWeiboOnlinePostDetail(c *ui.Context, post *service.WeiboPost
 					FontSize:   15,
 					LineHeight: LineHeightBody,
 					TextColor:  ColorTextMain,
+					Site:       "weibo",
 				})
 			}
 
@@ -1113,6 +1114,7 @@ func (a *App) renderWeiboRetweetCard(c *ui.Context, rt *service.WeiboPostView, o
 					FontSize:   14,
 					LineHeight: LineHeightBody,
 					TextColor:  ColorTextMain,
+					Site:       "weibo",
 				})
 			}
 			if len(rt.Images) > 0 || (offline && bindCached != nil) {
@@ -1304,6 +1306,7 @@ func (a *App) renderWeiboOfflineDetail(c *ui.Context, item library.ItemMetadata)
 					FontSize:   15,
 					LineHeight: LineHeightBody,
 					TextColor:  ColorTextMain,
+					Site:       "weibo",
 				})
 			}
 			if len(outerPages) > 0 {
@@ -1498,6 +1501,7 @@ func (a *App) renderWeiboOnlineEditHistory(c *ui.Context, post *service.WeiboPos
 									FontSize:   13.5,
 									LineHeight: LineHeightBody,
 									TextColor:  ColorTextMain,
+									Site:       "weibo",
 								})
 							}
 							if len(rev.Images) > 0 {
@@ -1634,6 +1638,7 @@ func (a *App) renderWeiboOfflineEditRevisionCards(c *ui.Context, item library.It
 						FontSize:   13.5,
 						LineHeight: LineHeightBody,
 						TextColor:  ColorTextMain,
+						Site:       "weibo",
 					})
 				}
 				if len(rev.MediaPaths) > 0 {

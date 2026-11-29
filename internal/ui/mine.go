@@ -1207,6 +1207,7 @@ func (a *App) renderMineWeiboPostRow(c *ui.Context, it service.AccountItem) {
 						FontSize:   14,
 						LineHeight: LineHeightBody,
 						TextColor:  ColorTextMain,
+						Site:       "weibo",
 					})
 				})
 				if bodyBtn.Clicked() && !bodyLinkClicked {
@@ -1282,6 +1283,7 @@ func (a *App) renderMineWeiboPostRow(c *ui.Context, it service.AccountItem) {
 										FontSize:   13,
 										LineHeight: LineHeightBody,
 										TextColor:  ColorTextMain,
+										Site:       "weibo",
 									})
 								})
 								if origTextBtn.Clicked() && !origLinkClicked {

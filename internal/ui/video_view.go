@@ -8,6 +8,7 @@ import (
 
 	"trace.invalid/trace/internal/download"
 	"trace.invalid/trace/internal/library"
+	"trace.invalid/trace/internal/service"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -288,7 +289,11 @@ func (a *App) renderVideoRoute(c *ui.Context) {
 
 				// 5. Expandable Description
 				if vd.Desc != "" {
-					a.renderExpandableText(c, "video-desc:"+vd.BVID, vd.Desc)
+					var descLinks []service.TextLinkDTO
+					if cachedItem != nil && len(cachedItem.Links) > 0 {
+						descLinks = service.MapItemLinksToDTO(cachedItem.Links)
+					}
+					a.renderExpandableTextForSite(c, "video-desc:"+vd.BVID, "bilibili", vd.Desc, descLinks, 15, ColorTextMain)
 				}
 
 				// 6. Publish Time · Partition · Actions (including cache maintenance: "补存弹幕和字幕")

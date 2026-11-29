@@ -915,7 +915,7 @@ func (p *Page) renderDetailEditHistorySection(c *ui.Context, h pagekit.Host, det
 					if txt := strings.TrimSpace(rev.Text); txt != "" {
 						ui.Text(c, txt).FontSize(13).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
 					}
-					if links := mediaview.ExtractLinks(rev.Text, rev.Links); len(links) > 0 {
+					if links := mediaview.ExtractLinksForSite(det.Site, rev.Text, rev.Links); len(links) > 0 {
 						p.renderDetailLinks(c, h, links)
 					}
 					if len(rev.MediaPaths) > 0 {

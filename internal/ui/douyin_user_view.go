@@ -210,7 +210,13 @@ func (a *App) renderDouyinUserHeader(c *ui.Context, u *service.DouyinUserView) {
 				})
 
 				if strings.TrimSpace(u.Signature) != "" {
-					ui.Text(c, strings.TrimSpace(u.Signature)).FontSize(13).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(3)
+					a.renderRichText(c, strings.TrimSpace(u.Signature), nil, richTextOptions{
+						MaxLines:   3,
+						FontSize:   13,
+						LineHeight: LineHeightCompact,
+						TextColor:  ColorTextMuted,
+						Site:       "douyin",
+					})
 				}
 
 				if liveState != nil {

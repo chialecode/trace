@@ -571,6 +571,24 @@ func (a *App) renderReplyContextHintLine(c *ui.Context, hint, label string, font
 	})
 }
 
+func (a *App) renderExpandableTextForSite(
+	c *ui.Context,
+	key string,
+	siteID string,
+	text string,
+	links []service.TextLinkDTO,
+	fontSize float32,
+	textColor ui.Color,
+) {
+	a.renderRichText(c, text, links, richTextOptions{
+		ClampKey:   key,
+		FontSize:   fontSize,
+		LineHeight: LineHeightBody,
+		TextColor:  textColor,
+		Site:       siteID,
+	})
+}
+
 func (a *App) renderExpandableTextWithLinks(
 	c *ui.Context,
 	key string,
@@ -742,8 +760,7 @@ func (a *App) renderPostCard(c *ui.Context, post PostCardData) {
 			a.renderPostCardHeaderRow(c, post, homeSub, homeSubOK, openCreator, post.PubTs)
 
 			// 2. Title & Body Text
-			isDouyinSite := normalizeSiteIDUI(post.Site) == "douyin"
-			isXSite := normalizeSiteIDUI(post.Site) == "x"
+			postSite := normalizeSiteIDUI(post.Site)
 			titleText := post.Title
 			if hint := formatReplyContextHint(post.InReplyTo, nil); hint != "" {
 				a.renderReplyContextHintLine(c, hint, "回复提示："+post.Key, 12)
@@ -751,21 +768,20 @@ func (a *App) renderPostCard(c *ui.Context, post PostCardData) {
 			bodyText := post.Text
 			if titleText != "" && bodyText != "" && post.Kind == "dynamic" {
 				if titleText == bodyText || textStartsWithTitleSummary(bodyText, titleText) {
-					if _, titleHasRich := parseRichTextParagraphsWithOptions(bodyText, post.Links, isDouyinSite, isXSite); titleHasRich {
+					if _, titleHasRich := parseRichTextParagraphsForSite(postSite, bodyText, post.Links); titleHasRich {
 						titleText = ""
 					}
 				}
 			}
 			if titleText != "" && (post.Video == nil || titleText != post.Video.Title) {
 				if bodyText == "" {
-					if _, titleHasRich := parseRichTextParagraphsWithOptions(titleText, post.Links, isDouyinSite, isXSite); titleHasRich {
+					if _, titleHasRich := parseRichTextParagraphsForSite(postSite, titleText, post.Links); titleHasRich {
 						a.renderRichText(c, titleText, post.Links, richTextOptions{
-							MaxLines:          2,
-							FontSize:          15,
-							LineHeight:        LineHeightCompact,
-							TextColor:         ColorTextMain,
-							HighlightHashtags: isDouyinSite,
-							LinkifyXEntities:  isXSite,
+							MaxLines:   2,
+							FontSize:   15,
+							LineHeight: LineHeightCompact,
+							TextColor:  ColorTextMain,
+							Site:       postSite,
 						})
 					} else {
 						ui.Text(c, titleText).FontSize(15).LineHeight(LineHeightCompact).FontWeight(600).TextColor(ColorTextMain).MaxLines(2)
@@ -775,7 +791,7 @@ func (a *App) renderPostCard(c *ui.Context, post PostCardData) {
 				}
 			}
 			if bodyText != "" && bodyText != titleText {
-				a.renderExpandableTextWithLinks(c, post.Key, bodyText, post.Links, 15, ColorTextMain, isDouyinSite, isXSite)
+				a.renderExpandableTextForSite(c, post.Key, postSite, bodyText, post.Links, 15, ColorTextMain)
 			}
 
 			if post.Blocked {
@@ -1205,7 +1221,7 @@ func (a *App) renderPostCardThread(c *ui.Context, post PostCardData) {
 							}
 						}
 						if strings.TrimSpace(tp.Text) != "" {
-							a.renderExpandableTextWithLinks(c, fmt.Sprintf("%s:part:%d", post.Key, idx), tp.Text, tp.Links, 15, ColorTextMain, false, normalizeSiteIDUI(post.Site) == "x")
+							a.renderExpandableTextForSite(c, fmt.Sprintf("%s:part:%d", post.Key, idx), normalizeSiteIDUI(post.Site), tp.Text, tp.Links, 15, ColorTextMain)
 						}
 
 						if len(tp.NotePages) > 0 {
@@ -1438,27 +1454,24 @@ func (a *App) renderPostOriginBoxDepth(c *ui.Context, post PostCardData, depth i
 			if replyHint := formatReplyContextHint(orig.InReplyTo, nil); replyHint != "" {
 				a.renderReplyContextHintLine(c, replyHint, "", 11)
 			}
-			origIsDouyin := origSite == "douyin"
-			origIsX := origSite == "x"
 			origTitle := orig.Title
 			origBody := orig.Text
 			if origTitle != "" && origBody != "" {
 				if origTitle == origBody || textStartsWithTitleSummary(origBody, origTitle) {
-					if _, hasRich := parseRichTextParagraphsWithOptions(origBody, orig.Links, origIsDouyin, origIsX); hasRich {
+					if _, hasRich := parseRichTextParagraphsForSite(origSite, origBody, orig.Links); hasRich {
 						origTitle = ""
 					}
 				}
 			}
 			if origTitle != "" && (orig.Video == nil || origTitle != orig.Video.Title) {
 				if origBody == "" {
-					if _, hasRich := parseRichTextParagraphsWithOptions(origTitle, orig.Links, origIsDouyin, origIsX); hasRich {
+					if _, hasRich := parseRichTextParagraphsForSite(origSite, origTitle, orig.Links); hasRich {
 						a.renderRichText(c, origTitle, orig.Links, richTextOptions{
-							MaxLines:          2,
-							FontSize:          13,
-							LineHeight:        LineHeightCompact,
-							TextColor:         ColorTextMain,
-							HighlightHashtags: origIsDouyin,
-							LinkifyXEntities:  origIsX,
+							MaxLines:   2,
+							FontSize:   13,
+							LineHeight: LineHeightCompact,
+							TextColor:  ColorTextMain,
+							Site:       origSite,
 						})
 					} else {
 						ui.Text(c, origTitle).FontSize(13).LineHeight(LineHeightCompact).FontWeight(600).TextColor(ColorTextMain).MaxLines(2)
@@ -1470,15 +1483,14 @@ func (a *App) renderPostOriginBoxDepth(c *ui.Context, post PostCardData, depth i
 			if origBody != "" && origBody != origTitle {
 				if depth > 0 {
 					a.renderRichText(c, origBody, orig.Links, richTextOptions{
-						MaxLines:          4,
-						FontSize:          13,
-						LineHeight:        LineHeightCompact,
-						TextColor:         ColorTextMain,
-						HighlightHashtags: origIsDouyin,
-						LinkifyXEntities:  origIsX,
+						MaxLines:   4,
+						FontSize:   13,
+						LineHeight: LineHeightCompact,
+						TextColor:  ColorTextMain,
+						Site:       origSite,
 					})
 				} else {
-					a.renderExpandableTextWithLinks(c, post.Key+":orig", origBody, orig.Links, 14, ColorTextMain, origIsDouyin, origIsX)
+					a.renderExpandableTextForSite(c, post.Key+":orig", origSite, origBody, orig.Links, 14, ColorTextMain)
 				}
 			}
 			if depth == 0 {

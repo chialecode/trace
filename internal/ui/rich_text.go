@@ -17,7 +17,6 @@ type richSpanKind uint8
 const (
 	richSpanPlain richSpanKind = iota
 	richSpanLink
-	richSpanHashtag
 )
 
 type richSpan struct {
@@ -36,10 +35,32 @@ type richTextOptions struct {
 	ClampKey          string
 	MaxLines          int
 	FontSize          float32
+	FontWeight        int
 	LineHeight        float32
 	TextColor         ui.Color
+	Site              string
 	HighlightHashtags bool
 	LinkifyXEntities  bool
+}
+
+func resolveRichTextSite(siteID string, highlightHashtags, linkifyXEntities bool) string {
+	switch strings.ToLower(strings.TrimSpace(siteID)) {
+	case "bilibili":
+		return "bilibili"
+	case "douyin":
+		return "douyin"
+	case "weibo":
+		return "weibo"
+	case "x":
+		return "x"
+	}
+	if linkifyXEntities {
+		return "x"
+	}
+	if highlightHashtags {
+		return "douyin"
+	}
+	return ""
 }
 
 // ValidateSafeJumpURL validates an external jump URL strictly at the UI boundary:
@@ -74,17 +95,29 @@ func ValidateSafeJumpURL(rawURL string) (string, bool) {
 	return u.String(), true
 }
 
+func hostMatchesDomain(host, domain string) bool {
+	return host == domain || strings.HasSuffix(host, "."+domain)
+}
+
 func isForbiddenJumpHost(host string) bool {
-	return host == "video.twimg.com" || strings.HasSuffix(host, ".video.twimg.com") ||
+	return hostMatchesDomain(host, "video.twimg.com") ||
 		host == "video-s.twimg.com" ||
 		host == "pbs.twimg.com" ||
 		host == "ton.x.com" ||
 		host == "ton.twitter.com" ||
-		host == "pscp.tv" || strings.HasSuffix(host, ".pscp.tv") ||
-		host == "periscope.tv" || strings.HasSuffix(host, ".periscope.tv") ||
-		host == "weibocdn.com" || strings.HasSuffix(host, ".weibocdn.com") ||
+		hostMatchesDomain(host, "pscp.tv") ||
+		hostMatchesDomain(host, "periscope.tv") ||
+		hostMatchesDomain(host, "weibocdn.com") ||
 		host == "video.weibo.com" ||
-		host == "sinaimg.cn" || strings.HasSuffix(host, ".sinaimg.cn")
+		hostMatchesDomain(host, "sinaimg.cn") ||
+		hostMatchesDomain(host, "hdslb.com") ||
+		hostMatchesDomain(host, "bilivideo.com") ||
+		hostMatchesDomain(host, "bilivideo.cn") ||
+		hostMatchesDomain(host, "douyinvod.com") ||
+		hostMatchesDomain(host, "douyinpic.com") ||
+		hostMatchesDomain(host, "byteimg.com") ||
+		hostMatchesDomain(host, "ibytedtos.com") ||
+		hostMatchesDomain(host, "snssdk.com")
 }
 
 func isJumpMarkerBoundaryByte(b byte) bool {
@@ -227,17 +260,23 @@ func hasControlOrSpace(s string) bool {
 	return false
 }
 
-// parseRichTextParagraphs tokenizes multi-paragraph post text into plain, hashtag,
-// and clickable hyperlink spans, matching:
+// parseRichTextParagraphs tokenizes multi-paragraph post text into plain and
+// clickable hyperlink spans, matching:
 //  1. Structured links (e.g. Weibo <a href> / url_struct labels, X display_url entities)
 //  2. Legacy cached "标题 (https://...)" / "标题（https://...）" patterns
-//  3. Inline http:// and https:// URLs across all sites and already-cached items
-//  4. Inline X @handle mentions and #hashtag topics when linkifyXEntities is enabled
+//  3. Inline http:// and https:// URLs and unambiguous bare web domains
+//  4. Site-specific inline syntax (Weibo #话题#/@昵称/$股票$, Bilibili BV1/av/cv/#话题#,
+//     Douyin #话题, X @handle/#hashtag/$CASHTAG) when a site is enabled
 func parseRichTextParagraphs(text string, links []service.TextLinkDTO, highlightHashtags bool) ([]richParagraph, bool) {
-	return parseRichTextParagraphsWithOptions(text, links, highlightHashtags, false)
+	return parseRichTextParagraphsForSite(resolveRichTextSite("", highlightHashtags, false), text, links)
 }
 
 func parseRichTextParagraphsWithOptions(text string, links []service.TextLinkDTO, highlightHashtags, linkifyXEntities bool) ([]richParagraph, bool) {
+	return parseRichTextParagraphsForSite(resolveRichTextSite("", highlightHashtags, linkifyXEntities), text, links)
+}
+
+func parseRichTextParagraphsForSite(siteID, text string, links []service.TextLinkDTO) ([]richParagraph, bool) {
+	siteID = resolveRichTextSite(siteID, false, false)
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
 		return nil, false
@@ -305,7 +344,7 @@ func parseRichTextParagraphsWithOptions(text string, links []service.TextLinkDTO
 			paragraphs = append(paragraphs, richParagraph{})
 			continue
 		}
-		spans := tokenizeRichLine(line, validLinks, usedLinks, explicitlyPresent, urlToLabel, highlightHashtags, linkifyXEntities)
+		spans := tokenizeRichLine(siteID, line, validLinks, usedLinks, explicitlyPresent, urlToLabel)
 		for _, sp := range spans {
 			if sp.Kind != richSpanPlain {
 				hasRich = true
@@ -326,13 +365,12 @@ type lineLinkMatch struct {
 }
 
 func tokenizeRichLine(
+	siteID string,
 	line string,
 	validLinks []service.TextLinkDTO,
 	usedLinks []bool,
 	explicitlyPresent []bool,
 	urlToLabel map[string]string,
-	highlightHashtags bool,
-	linkifyXEntities bool,
 ) []richSpan {
 	var matches []lineLinkMatch
 
@@ -463,15 +501,26 @@ func tokenizeRichLine(
 	// containing "github.com/org/repo" or "www.example.com/docs" when item.Links is empty).
 	matches = appendBareDomainMatches(line, matches)
 
-	// 4. Detect inline X @handle mentions and #hashtag topics (both online and historical
-	// cached X posts, quotes, retweets, threads, articles, bios, and list descriptions).
-	if linkifyXEntities {
+	// 4. Detect site-specific inline entities strictly scoped by siteID so cross-site
+	// false positives never occur, while Pass 1 URLs and Pass 2 structured links always win.
+	switch siteID {
+	case "x":
 		matches = appendXMentionMatches(line, matches)
 		matches = appendXHashtagMatches(line, matches)
+		matches = appendXCashtagMatches(line, matches)
+	case "weibo":
+		matches = appendPairedHashtagMatches(line, matches, "weibo", validLinks, usedLinks)
+		matches = appendWeiboStockMatches(line, matches)
+		matches = appendWeiboMentionMatches(line, matches)
+	case "bilibili":
+		matches = appendPairedHashtagMatches(line, matches, "bilibili", validLinks, usedLinks)
+		matches = appendBilibiliRefMatches(line, matches)
+	case "douyin":
+		matches = appendDouyinHashtagMatches(line, matches)
 	}
 
 	if len(matches) == 0 {
-		return buildPlainOrHashtagSpans(line, highlightHashtags)
+		return []richSpan{{Kind: richSpanPlain, Text: line}}
 	}
 
 	// Sort matches by byte offset.
@@ -492,7 +541,7 @@ func tokenizeRichLine(
 			continue
 		}
 		if m.Start > cursor {
-			out = append(out, buildPlainOrHashtagSpans(line[cursor:m.Start], highlightHashtags)...)
+			out = append(out, richSpan{Kind: richSpanPlain, Text: line[cursor:m.Start]})
 		}
 		out = append(out, richSpan{
 			Kind:  richSpanLink,
@@ -503,7 +552,7 @@ func tokenizeRichLine(
 		cursor = m.End
 	}
 	if cursor < len(line) {
-		out = append(out, buildPlainOrHashtagSpans(line[cursor:], highlightHashtags)...)
+		out = append(out, richSpan{Kind: richSpanPlain, Text: line[cursor:]})
 	}
 	return out
 }
@@ -635,25 +684,6 @@ func isStructuredURLMatchEnd(line string, end int) bool {
 			isNonASCIIURLDelimiter(nr) || isCJKScriptRune(nr)
 	}
 	return isNonASCIIURLDelimiter(r) || isCJKScriptRune(r)
-}
-
-func buildPlainOrHashtagSpans(segment string, highlightHashtags bool) []richSpan {
-	if segment == "" {
-		return nil
-	}
-	if !highlightHashtags {
-		return []richSpan{{Kind: richSpanPlain, Text: segment}}
-	}
-	rawSpans := splitHashtagSpans(segment)
-	out := make([]richSpan, 0, len(rawSpans))
-	for _, s := range rawSpans {
-		if s.Hashtag {
-			out = append(out, richSpan{Kind: richSpanHashtag, Text: s.Text})
-		} else if s.Text != "" {
-			out = append(out, richSpan{Kind: richSpanPlain, Text: s.Text})
-		}
-	}
-	return out
 }
 
 // asciiLower lowercases only ASCII bytes 'A'..'Z' -> 'a'..'z', leaving every
@@ -1069,6 +1099,7 @@ func isDomainLabelBoundary(line string, start, end int) bool {
 var knownBareWebTLDs = map[string]bool{
 	"com": true, "org": true, "net": true, "edu": true, "gov": true,
 	"io": true, "dev": true, "app": true, "me": true, "co": true,
+	"ai": true, "sh": true, "fm": true,
 	"cn": true, "jp": true, "uk": true, "de": true, "fr": true,
 	"kr": true, "tw": true, "hk": true, "sg": true, "tv": true,
 	"cc": true, "gg": true, "xyz": true, "info": true, "biz": true,
@@ -1530,6 +1561,632 @@ func appendXHashtagMatches(line string, matches []lineLinkMatch) []lineLinkMatch
 	return matches
 }
 
+func isASCIIAlnumRune(r rune) bool {
+	return (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')
+}
+
+// IsValidXCashtag reports whether raw (with or without a leading '$') is a
+// valid X cashtag symbol: 1..6 ASCII letters optionally followed by '_' and
+// 1..2 ASCII letters (e.g. $BTC, $NVDA, $BRK_B).
+func IsValidXCashtag(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(s, "$")
+	if s == "" || len(s) > 9 {
+		return "", false
+	}
+	baseLen := 0
+	for baseLen < len(s) && isASCIILetterByte(s[baseLen]) {
+		baseLen++
+	}
+	if baseLen == 0 || baseLen > 6 {
+		return "", false
+	}
+	if baseLen == len(s) {
+		return s, true
+	}
+	if s[baseLen] != '_' {
+		return "", false
+	}
+	sub := s[baseLen+1:]
+	if len(sub) == 0 || len(sub) > 2 {
+		return "", false
+	}
+	for i := 0; i < len(sub); i++ {
+		if !isASCIILetterByte(sub[i]) {
+			return "", false
+		}
+	}
+	return s, true
+}
+
+func xCashtagURLFromSymbol(raw string) (string, bool) {
+	sym, ok := IsValidXCashtag(raw)
+	if !ok {
+		return "", false
+	}
+	return ValidateSafeJumpURL("https://x.com/search?q=%24" + sym + "&src=cashtag_click")
+}
+
+func isXCashtagDisallowedLeftRune(prev rune) bool {
+	if isASCIIAlnumRune(prev) {
+		return true
+	}
+	switch prev {
+	case '_', '\\', '$', '＄':
+		return true
+	}
+	return unicode.Is(unicode.Latin, prev) || unicode.IsDigit(prev)
+}
+
+func appendXCashtagMatches(line string, matches []lineLinkMatch) []lineLinkMatch {
+	for i := 0; i < len(line); {
+		if line[i] != '$' {
+			_, w := utf8.DecodeRuneInString(line[i:])
+			if w <= 0 {
+				break
+			}
+			i += w
+			continue
+		}
+		symStart := i + 1
+		if i > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(line[:i])
+			if isXCashtagDisallowedLeftRune(prev) {
+				i = symStart
+				continue
+			}
+			if prev == '/' && (endsAtClaimedMatch(i, matches) || looksLikeURLPrefixBeforeSlash(line, i-1)) {
+				i = symStart
+				continue
+			}
+		}
+
+		pos := symStart
+		for pos < len(line) && isASCIILetterByte(line[pos]) {
+			pos++
+		}
+		baseLen := pos - symStart
+		if baseLen == 0 || baseLen > 6 {
+			if pos > symStart {
+				i = pos
+			} else {
+				i = symStart
+			}
+			continue
+		}
+
+		end := pos
+		if pos < len(line) && line[pos] == '_' {
+			subStart := pos + 1
+			subPos := subStart
+			for subPos < len(line) && isASCIILetterByte(line[subPos]) {
+				subPos++
+			}
+			subLen := subPos - subStart
+			if subLen < 1 || subLen > 2 {
+				i = subPos
+				continue
+			}
+			end = subPos
+		}
+
+		// Strict right boundary: reject ASCII alnum, Latin/digit, '_', '/', '.'+alnum, '(', '=', '$'.
+		if end < len(line) {
+			next, nw := utf8.DecodeRuneInString(line[end:])
+			if isASCIIAlnumRune(next) || unicode.Is(unicode.Latin, next) || unicode.IsDigit(next) ||
+				next == '_' || next == '/' || next == '(' || next == '=' || next == '$' || next == '＄' {
+				i = end
+				continue
+			}
+			if next == '.' && end+nw < len(line) && (isASCIILetterByte(line[end+nw]) || isASCIIDigitByte(line[end+nw])) {
+				i = end
+				continue
+			}
+		}
+
+		if spanOverlapsClaimed(i, end, matches) {
+			i = end
+			continue
+		}
+		sym := line[symStart:end]
+		cleanURL, ok := ValidateSafeJumpURL("https://x.com/search?q=%24" + sym + "&src=cashtag_click")
+		if !ok {
+			i = end
+			continue
+		}
+		matches = append(matches, lineLinkMatch{
+			Start:    i,
+			End:      end,
+			Label:    line[i:end],
+			URL:      cleanURL,
+			LinkSlot: -1,
+		})
+		i = end
+	}
+	return matches
+}
+
+func isValidPairedHashtagInner(inner string) bool {
+	if inner == "" || inner != strings.TrimSpace(inner) {
+		return false
+	}
+	runeCount := 0
+	hasAlnum := false
+	for _, r := range inner {
+		if r <= 0x1f || r == 0x7f || r == '\n' || r == '\r' || r == '\t' || r == '#' {
+			return false
+		}
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			hasAlnum = true
+		}
+		runeCount++
+	}
+	return runeCount >= 1 && runeCount <= 40 && hasAlnum
+}
+
+func appendPairedHashtagMatches(
+	line string,
+	matches []lineLinkMatch,
+	siteID string,
+	validLinks []service.TextLinkDTO,
+	usedLinks []bool,
+) []lineLinkMatch {
+	for i := 0; i < len(line); {
+		if line[i] != '#' {
+			_, w := utf8.DecodeRuneInString(line[i:])
+			if w <= 0 {
+				break
+			}
+			i += w
+			continue
+		}
+		if i > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(line[:i])
+			if isASCIIAlnumRune(prev) || prev == '&' {
+				i++
+				continue
+			}
+			if prev == '#' && !endsAtClaimedMatch(i, matches) {
+				i++
+				continue
+			}
+			if prev == '/' && (endsAtClaimedMatch(i, matches) || looksLikeURLPrefixBeforeSlash(line, i-1)) {
+				i++
+				continue
+			}
+		}
+
+		innerStart := i + 1
+		relClose := strings.IndexByte(line[innerStart:], '#')
+		if relClose < 0 {
+			break
+		}
+		closeIdx := innerStart + relClose
+		end := closeIdx + 1
+		inner := line[innerStart:closeIdx]
+		if !isValidPairedHashtagInner(inner) || spanOverlapsClaimed(i, end, matches) {
+			if closeIdx > i {
+				i = closeIdx
+			} else {
+				i = end
+			}
+			continue
+		}
+
+		label := line[i:end]
+		targetURL := ""
+		matchedSlot := -1
+		switch siteID {
+		case "weibo":
+			queryTopic := inner
+			if strings.HasSuffix(inner, "[超话]") {
+				base := strings.TrimSpace(strings.TrimSuffix(inner, "[超话]"))
+				if base == "" {
+					i = closeIdx
+					continue
+				}
+				queryTopic = base
+				label = base + "超话"
+				for slot, vl := range validLinks {
+					if slot < len(usedLinks) && !usedLinks[slot] && vl.Label == label {
+						targetURL = vl.URL
+						matchedSlot = slot
+						break
+					}
+				}
+			}
+			if targetURL == "" {
+				targetURL = "https://s.weibo.com/weibo?q=%23" + url.QueryEscape(queryTopic) + "%23"
+			}
+		case "bilibili":
+			targetURL = "https://search.bilibili.com/all?keyword=" + url.QueryEscape(inner)
+		default:
+			i = end
+			continue
+		}
+
+		cleanURL, ok := ValidateSafeJumpURL(targetURL)
+		if !ok {
+			i = closeIdx
+			continue
+		}
+		if matchedSlot >= 0 && matchedSlot < len(usedLinks) {
+			usedLinks[matchedSlot] = true
+		}
+		matches = append(matches, lineLinkMatch{
+			Start:    i,
+			End:      end,
+			Label:    label,
+			URL:      cleanURL,
+			LinkSlot: matchedSlot,
+		})
+		i = end
+	}
+	return matches
+}
+
+func isWeiboStockSentencePunct(r rune) bool {
+	switch r {
+	case '，', '。', '！', '？', '；', ',', '.', '!', '?':
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidWeiboStockInner(inner string) bool {
+	if inner == "" || inner != strings.TrimSpace(inner) {
+		return false
+	}
+	runeCount := 0
+	hasLetter := false
+	for idx, r := range inner {
+		if idx == 0 && r >= '0' && r <= '9' {
+			return false
+		}
+		if r <= 0x1f || r == 0x7f || r == '\n' || r == '\r' || r == '\t' || r == '$' || isWeiboStockSentencePunct(r) {
+			return false
+		}
+		if unicode.IsLetter(r) {
+			hasLetter = true
+		}
+		runeCount++
+	}
+	return runeCount >= 2 && runeCount <= 30 && hasLetter
+}
+
+func appendWeiboStockMatches(line string, matches []lineLinkMatch) []lineLinkMatch {
+	for i := 0; i < len(line); {
+		if line[i] != '$' {
+			_, w := utf8.DecodeRuneInString(line[i:])
+			if w <= 0 {
+				break
+			}
+			i += w
+			continue
+		}
+		if i > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(line[:i])
+			if isASCIIAlnumRune(prev) || prev == '\\' {
+				i++
+				continue
+			}
+			if prev == '$' && !endsAtClaimedMatch(i, matches) {
+				i++
+				continue
+			}
+		}
+
+		innerStart := i + 1
+		relClose := strings.IndexByte(line[innerStart:], '$')
+		if relClose < 0 {
+			break
+		}
+		closeIdx := innerStart + relClose
+		end := closeIdx + 1
+		inner := line[innerStart:closeIdx]
+		if !isValidWeiboStockInner(inner) || spanOverlapsClaimed(i, end, matches) {
+			if closeIdx > i {
+				i = closeIdx
+			} else {
+				i = end
+			}
+			continue
+		}
+		cleanURL, ok := ValidateSafeJumpURL("https://s.weibo.com/weibo?q=%24" + url.QueryEscape(inner) + "%24")
+		if !ok {
+			i = closeIdx
+			continue
+		}
+		matches = append(matches, lineLinkMatch{
+			Start:    i,
+			End:      end,
+			Label:    line[i:end],
+			URL:      cleanURL,
+			LinkSlot: -1,
+		})
+		i = end
+	}
+	return matches
+}
+
+func isWeiboMentionDisallowedLeftRune(prev rune) bool {
+	if isASCIIAlnumRune(prev) {
+		return true
+	}
+	switch prev {
+	case '.', '_', '-', '+', '%', '@', '＠', '\\':
+		return true
+	}
+	return unicode.Is(unicode.Latin, prev) || unicode.IsDigit(prev)
+}
+
+func isWeiboMentionBodyRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-'
+}
+
+func appendWeiboMentionMatches(line string, matches []lineLinkMatch) []lineLinkMatch {
+	for i := 0; i < len(line); {
+		r, w := utf8.DecodeRuneInString(line[i:])
+		if w <= 0 {
+			break
+		}
+		if r != '@' && r != '＠' {
+			i += w
+			continue
+		}
+		nickStart := i + w
+		if i > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(line[:i])
+			if isWeiboMentionDisallowedLeftRune(prev) {
+				i = nickStart
+				continue
+			}
+			if prev == '/' && (endsAtClaimedMatch(i, matches) || looksLikeURLPrefixBeforeSlash(line, i-1)) {
+				i = nickStart
+				continue
+			}
+		}
+
+		end := nickStart
+		runeCount := 0
+		hasLetter := false
+		for end < len(line) {
+			br, bw := utf8.DecodeRuneInString(line[end:])
+			if bw <= 0 || !isWeiboMentionBodyRune(br) {
+				break
+			}
+			if unicode.IsLetter(br) {
+				hasLetter = true
+			}
+			runeCount++
+			end += bw
+		}
+		if runeCount < 1 || runeCount > 30 || !hasLetter {
+			if end > nickStart {
+				i = end
+			} else {
+				i = nickStart
+			}
+			continue
+		}
+
+		if end < len(line) {
+			next, nw := utf8.DecodeRuneInString(line[end:])
+			if next == '@' || next == '＠' {
+				i = end
+				continue
+			}
+			if next == '.' && end+nw < len(line) && (isASCIILetterByte(line[end+nw]) || isASCIIDigitByte(line[end+nw])) {
+				i = end
+				continue
+			}
+			if next == '/' && end+nw < len(line) {
+				afterSlash := line[end+nw]
+				if isASCIILetterByte(afterSlash) || isASCIIDigitByte(afterSlash) || afterSlash == '_' || afterSlash == '-' {
+					i = end
+					continue
+				}
+			}
+		}
+
+		if spanOverlapsClaimed(i, end, matches) {
+			i = end
+			continue
+		}
+		nick := line[nickStart:end]
+		cleanURL, ok := ValidateSafeJumpURL("https://weibo.com/n/" + url.PathEscape(nick))
+		if !ok {
+			i = end
+			continue
+		}
+		matches = append(matches, lineLinkMatch{
+			Start:    i,
+			End:      end,
+			Label:    line[i:end],
+			URL:      cleanURL,
+			LinkSlot: -1,
+		})
+		i = end
+	}
+	return matches
+}
+
+func isBilibiliBase58Byte(b byte) bool {
+	return (b >= '1' && b <= '9') ||
+		(b >= 'A' && b <= 'H') || (b >= 'J' && b <= 'N') || (b >= 'P' && b <= 'Z') ||
+		(b >= 'a' && b <= 'k') || (b >= 'm' && b <= 'z')
+}
+
+func isBilibiliRefBoundaryRune(r rune) bool {
+	return isASCIIAlnumRune(r) || r == '_' || unicode.Is(unicode.Latin, r) || unicode.IsDigit(r)
+}
+
+func appendBilibiliRefMatches(line string, matches []lineLinkMatch) []lineLinkMatch {
+	for i := 0; i < len(line); {
+		b := line[i]
+		if b != 'B' && b != 'a' && b != 'A' && b != 'c' && b != 'C' {
+			_, w := utf8.DecodeRuneInString(line[i:])
+			if w <= 0 {
+				break
+			}
+			i += w
+			continue
+		}
+		if i > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(line[:i])
+			if isBilibiliRefBoundaryRune(prev) {
+				i++
+				continue
+			}
+			if prev == '/' && (endsAtClaimedMatch(i, matches) || looksLikeURLPrefixBeforeSlash(line, i-1)) {
+				i++
+				continue
+			}
+		}
+
+		end := 0
+		targetURL := ""
+		switch {
+		case b == 'B' && i+12 <= len(line) && line[i+1] == 'V' && line[i+2] == '1':
+			okBase58 := true
+			for k := i + 3; k < i+12; k++ {
+				if !isBilibiliBase58Byte(line[k]) {
+					okBase58 = false
+					break
+				}
+			}
+			if okBase58 {
+				end = i + 12
+				targetURL = "https://www.bilibili.com/video/" + line[i:end]
+			}
+		case (b == 'a' || b == 'A') && i+3 <= len(line) && (line[i+1] == 'v' || line[i+1] == 'V') && line[i+2] >= '1' && line[i+2] <= '9':
+			pos := i + 2
+			for pos < len(line) && isASCIIDigitByte(line[pos]) {
+				pos++
+			}
+			if dLen := pos - (i + 2); dLen >= 1 && dLen <= 12 {
+				end = pos
+				targetURL = "https://www.bilibili.com/video/av" + line[i+2:end]
+			}
+		case (b == 'c' || b == 'C') && i+3 <= len(line) && (line[i+1] == 'v' || line[i+1] == 'V') && line[i+2] >= '1' && line[i+2] <= '9':
+			pos := i + 2
+			for pos < len(line) && isASCIIDigitByte(line[pos]) {
+				pos++
+			}
+			if dLen := pos - (i + 2); dLen >= 1 && dLen <= 10 {
+				end = pos
+				targetURL = "https://www.bilibili.com/read/cv" + line[i+2:end]
+			}
+		}
+		if end <= i {
+			i++
+			continue
+		}
+
+		if end < len(line) {
+			next, _ := utf8.DecodeRuneInString(line[end:])
+			if isBilibiliRefBoundaryRune(next) {
+				i = end
+				continue
+			}
+		}
+		if spanOverlapsClaimed(i, end, matches) {
+			i = end
+			continue
+		}
+		cleanURL, ok := ValidateSafeJumpURL(targetURL)
+		if !ok {
+			i = end
+			continue
+		}
+		matches = append(matches, lineLinkMatch{
+			Start:    i,
+			End:      end,
+			Label:    line[i:end],
+			URL:      cleanURL,
+			LinkSlot: -1,
+		})
+		i = end
+	}
+	return matches
+}
+
+func isDouyinHashtagBodyRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
+}
+
+func appendDouyinHashtagMatches(line string, matches []lineLinkMatch) []lineLinkMatch {
+	for i := 0; i < len(line); {
+		if line[i] != '#' {
+			_, w := utf8.DecodeRuneInString(line[i:])
+			if w <= 0 {
+				break
+			}
+			i += w
+			continue
+		}
+		tagStart := i + 1
+		if i > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(line[:i])
+			if isASCIIAlnumRune(prev) || prev == '_' || prev == '#' || prev == '＃' || prev == '&' {
+				i = tagStart
+				continue
+			}
+			if prev == '/' && (endsAtClaimedMatch(i, matches) || looksLikeURLPrefixBeforeSlash(line, i-1)) {
+				i = tagStart
+				continue
+			}
+		}
+
+		end := tagStart
+		runeCount := 0
+		hasLetter := false
+		for end < len(line) {
+			br, bw := utf8.DecodeRuneInString(line[end:])
+			if bw <= 0 || !isDouyinHashtagBodyRune(br) {
+				break
+			}
+			if unicode.IsLetter(br) {
+				hasLetter = true
+			}
+			runeCount++
+			end += bw
+		}
+		if runeCount < 1 || runeCount > 40 || !hasLetter {
+			if end > tagStart {
+				i = end
+			} else {
+				i = tagStart
+			}
+			continue
+		}
+		if strings.HasPrefix(line[end:], "://") {
+			i = end
+			continue
+		}
+		if spanOverlapsClaimed(i, end, matches) {
+			i = end
+			continue
+		}
+		tag := line[tagStart:end]
+		cleanURL, ok := ValidateSafeJumpURL("https://www.douyin.com/search/" + url.PathEscape(tag) + "?type=general")
+		if !ok {
+			i = end
+			continue
+		}
+		matches = append(matches, lineLinkMatch{
+			Start:    i,
+			End:      end,
+			Label:    line[i:end],
+			URL:      cleanURL,
+			LinkSlot: -1,
+		})
+		i = end
+	}
+	return matches
+}
+
 // clampRichParagraphs truncates tokenized paragraphs by visible line count and
 // visible rune count without ever splitting a hyperlink URL in half.
 func clampRichParagraphs(paras []richParagraph, maxParas, maxRunes int) ([]richParagraph, bool) {
@@ -1657,7 +2314,9 @@ func shouldShowInlineLinkIcon(label string) bool {
 	if trimmed == "" {
 		return false
 	}
-	if strings.HasPrefix(trimmed, "@") || strings.HasPrefix(trimmed, "＠") || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "＃") {
+	if strings.HasPrefix(trimmed, "@") || strings.HasPrefix(trimmed, "＠") ||
+		strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "＃") ||
+		strings.HasPrefix(trimmed, "$") || strings.HasPrefix(trimmed, "＄") {
 		return false
 	}
 	return true
@@ -1694,8 +2353,9 @@ func (a *App) renderXHeaderHandleButton(c *ui.Context, handle string, fontSize f
 	}
 }
 
-// renderRichText renders post body text with clickable accent hyperlinks (and optional
-// Douyin #hashtag highlights), returning true if a hyperlink was clicked in this frame.
+// renderRichText renders post body or bio text with clickable accent hyperlinks
+// (site-aware across Weibo, Bilibili, Douyin, and X), returning true if a
+// hyperlink was clicked in this frame.
 func (a *App) renderRichText(c *ui.Context, text string, links []service.TextLinkDTO, opts richTextOptions) bool {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -1714,7 +2374,8 @@ func (a *App) renderRichText(c *ui.Context, text string, links []service.TextLin
 		textColor = ColorTextMain
 	}
 
-	paragraphs, hasRich := parseRichTextParagraphsWithOptions(text, links, opts.HighlightHashtags, opts.LinkifyXEntities)
+	siteID := resolveRichTextSite(opts.Site, opts.HighlightHashtags, opts.LinkifyXEntities)
+	paragraphs, hasRich := parseRichTextParagraphsForSite(siteID, text, links)
 	if !hasRich {
 		return a.renderPlainFastPath(c, text, fontSize, lineHeight, textColor, opts)
 	}
@@ -1756,10 +2417,13 @@ func (a *App) renderRichText(c *ui.Context, text string, links []service.TextLin
 				}
 			}
 			if !paraHasRich && len(para.Spans) == 1 {
-				ui.Text(c, strings.TrimSpace(para.Spans[0].Text)).
+				t := ui.Text(c, strings.TrimSpace(para.Spans[0].Text)).
 					FontSize(fontSize).
 					LineHeight(lineHeight).
 					TextColor(textColor)
+				if opts.FontWeight > 0 {
+					t.FontWeight(opts.FontWeight)
+				}
 				continue
 			}
 
@@ -1767,27 +2431,24 @@ func (a *App) renderRichText(c *ui.Context, text string, links []service.TextLin
 				for _, sp := range para.Spans {
 					span := sp
 					switch span.Kind {
-					case richSpanHashtag:
-						ui.Text(c, span.Text).
-							FontSize(fontSize).
-							LineHeight(lineHeight).
-							FontWeight(600).
-							TextColor(ColorAccent)
 					case richSpanLink:
 						labelCounts[span.Label]++
 						accLabel := "打开链接：" + span.Label
 						if labelCounts[span.Label] > 1 {
 							accLabel = fmt.Sprintf("打开链接：%s (%d)", span.Label, labelCounts[span.Label])
 						}
-						if a.renderInlineHyperlink(c, accLabel, span.Label, span.URL, fontSize) {
+						if a.renderInlineHyperlink(c, accLabel, span.Label, span.URL, fontSize, opts.FontWeight) {
 							linkClicked = true
 						}
 					default:
 						for _, clause := range splitPlainIntoClauses(span.Text) {
-							ui.Text(c, clause).
+							t := ui.Text(c, clause).
 								FontSize(fontSize).
 								LineHeight(lineHeight).
 								TextColor(textColor)
+							if opts.FontWeight > 0 {
+								t.FontWeight(opts.FontWeight)
+							}
 						}
 					}
 				}
@@ -1821,6 +2482,9 @@ func (a *App) renderPlainFastPath(
 	if opts.ClampKey == "" {
 		renderPlain := func() {
 			t := ui.Text(c, text).FontSize(fontSize).LineHeight(lineHeight).TextColor(textColor)
+			if opts.FontWeight > 0 {
+				t.FontWeight(opts.FontWeight)
+			}
 			if opts.MaxLines > 0 {
 				t.MaxLines(opts.MaxLines)
 			}
@@ -1847,6 +2511,9 @@ func (a *App) renderPlainFastPath(
 	toggled := false
 	col.Children(func() {
 		t := ui.Text(c, text).FontSize(fontSize).LineHeight(lineHeight).TextColor(textColor)
+		if opts.FontWeight > 0 {
+			t.FontWeight(opts.FontWeight)
+		}
 		if needsClamp && !expanded {
 			t.MaxLines(6)
 		}
@@ -1867,8 +2534,11 @@ func (a *App) renderPlainFastPath(
 	return toggled
 }
 
-func (a *App) renderInlineHyperlink(c *ui.Context, accessLabel, displayText, targetURL string, fontSize float32) bool {
+func (a *App) renderInlineHyperlink(c *ui.Context, accessLabel, displayText, targetURL string, fontSize float32, fontWeight int) bool {
 	showIcon := shouldShowInlineLinkIcon(displayText)
+	if fontWeight <= 0 {
+		fontWeight = 500
+	}
 	btn := ui.ButtonBase(c).
 		Label(accessLabel).
 		Tooltip(targetURL).
@@ -1901,7 +2571,7 @@ func (a *App) renderInlineHyperlink(c *ui.Context, accessLabel, displayText, tar
 				DrawIcon(c, "link", max(12, fontSize*0.84), col, 1.8)
 				ui.Text(c, displayText).
 					FontSize(fontSize).
-					FontWeight(500).
+					FontWeight(fontWeight).
 					TextColor(col).
 					SingleLine().
 					Shrink(1)
@@ -1909,7 +2579,7 @@ func (a *App) renderInlineHyperlink(c *ui.Context, accessLabel, displayText, tar
 		} else {
 			ui.Text(c, displayText).
 				FontSize(fontSize).
-				FontWeight(500).
+				FontWeight(fontWeight).
 				TextColor(col).
 				SingleLine().
 				Shrink(1)
