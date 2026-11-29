@@ -290,6 +290,19 @@ func TestSettingsStorageAndTasksQueueBackfillUI(t *testing.T) {
 	}
 }
 
+func TestBackfillSummaryFormatsWeiboQualityItems(t *testing.T) {
+	sum := service.BackfillSummaryDTO{
+		WeiboQualityItems: 3,
+		TotalItems:        3,
+	}
+	if got := formatBackfillSummaryBreakdown(sum); got != "微博画质与完整度 3 条" {
+		t.Fatalf("formatBackfillSummaryBreakdown = %q, want %q", got, "微博画质与完整度 3 条")
+	}
+	if got := formatBackfillSummaryDetail(sum); got != "发现 3 条历史缓存可补全（微博画质与完整度 3 条）" {
+		t.Fatalf("formatBackfillSummaryDetail = %q", got)
+	}
+}
+
 func TestDetailMenusForceRecacheConfirmModalAllFourSites(t *testing.T) {
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()

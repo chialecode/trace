@@ -3,11 +3,17 @@ package download
 import (
 	"context"
 	"encoding/json"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+
+	_ "golang.org/x/image/webp"
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
@@ -398,9 +404,10 @@ func (m *Manager) tryPublicImageCDNFallbackToFile(
 }
 
 // downloadBilibiliImageStaged downloads a Bilibili cover or dynamic image via
-// .part staging, validates magic bytes / Content-Type and non-placeholder status
-// (with public CDN cache fallback on 403/404/410 or placeholder), and never
-// overwrites an already-valid local image.
+// .part staging, sniffs its real extension from magic bytes / Content-Type,
+// validates non-placeholder status (with public CDN cache fallback on
+// 403/404/410 or placeholder), and never overwrites an already-valid local image
+// or an unowned user file.
 func (m *Manager) downloadBilibiliImageStaged(
 	ctx context.Context,
 	t *Task,
@@ -411,38 +418,32 @@ func (m *Manager) downloadBilibiliImageStaged(
 	relName string,
 	rawURL string,
 	width, height int,
+	isGIFSlot bool,
 ) (*library.MediaFile, error) {
+	inSwapStage := isSwapStageDir(itemDir)
 	relStem := trimKnownImageExt(relName)
-	if kept, ok := m.findExistingValidImageSlot(t, itemDir, previous, exists, role, relStem, rawURL, width, height, false); ok {
-		m.setFileProgress(t, role, kept.Path, "completed", kept.Bytes, kept.Bytes, 0)
-		return kept, nil
-	}
-
-	finalFull := filepath.Join(itemDir, filepath.FromSlash(relName))
-	_, preStatErr := os.Lstat(finalFull)
-	needSeparateTemp := preStatErr == nil
-
-	var (
-		targetFull = finalFull
-		tempRel    string
-	)
-	if needSeparateTemp {
-		var err error
-		finalFull, err = library.ResolveItemPath(itemDir, relName)
-		if err != nil {
-			return nil, err
-		}
-		if err := m.claimTaskFile(t, itemDir, relName, finalFull); err != nil {
-			return nil, err
-		}
-		tempRel = relStem + imgSuffix
-		targetFull, err = library.ResolveItemPath(itemDir, tempRel)
-		if err != nil {
-			return nil, err
+	if !inSwapStage {
+		if kept, ok := m.findExistingValidImageSlot(t, itemDir, previous, exists, role, relStem, rawURL, width, height, isGIFSlot); ok {
+			m.setFileProgress(t, role, kept.Path, "completed", kept.Bytes, kept.Bytes, 0)
+			return kept, nil
 		}
 	}
 
-	m.setFileProgress(t, role, relName, "downloading", 0, 0, 0)
+	tempRel := relStem + imgSuffix
+	tempFull, err := library.ResolveItemPath(itemDir, tempRel)
+	if err != nil {
+		return nil, err
+	}
+	if err := m.claimTaskFile(t, itemDir, tempRel, tempFull); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(tempFull), 0o700); err != nil {
+		return nil, err
+	}
+
 	spec := m.bilibiliRangeSpec()
 	spec.role = role
 	spec.checkDisguised = true
@@ -450,30 +451,35 @@ func (m *Manager) downloadBilibiliImageStaged(
 	spec.updateFinalRow = false
 
 	allowLocal := m.client != nil && m.client.AllowLocalhost()
-	n, sha, ct, dlErr := m.downloadRange(ctx, spec, []string{rawURL}, targetFull, t)
+	n, sha, ct, dlErr := m.downloadRange(ctx, spec, []string{rawURL}, tempFull, t)
+	var sniffedExt string
 	if dlErr == nil {
-		if site.LooksLikeExpiredPlaceholderImageFile(targetFull, rawURL, width, height, false) {
-			_ = os.Remove(targetFull)
+		if site.LooksLikeExpiredPlaceholderImageFile(tempFull, rawURL, width, height, isGIFSlot) {
+			_ = os.Remove(tempFull)
 			dlErr = &bilibili.SiteError{Kind: bilibili.ErrKindUnavailable, Message: WeiboImageUnavailableReason}
-			if fbN, fbSHA, _, fbOK := m.tryPublicImageCDNFallbackToFile(ctx, []string{rawURL}, width, height, false, targetFull, allowLocal, bilibili.DefaultUserAgent); fbOK {
-				n, sha, dlErr = fbN, fbSHA, nil
+			if fbN, fbSHA, fbExt, fbOK := m.tryPublicImageCDNFallbackToFile(ctx, []string{rawURL}, width, height, isGIFSlot, tempFull, allowLocal, bilibili.DefaultUserAgent); fbOK {
+				n, sha, sniffedExt, dlErr = fbN, fbSHA, fbExt, nil
 			}
-		} else if _, sErr := sniffImageExtension(targetFull, ct); sErr != nil {
-			_ = os.Remove(targetFull)
-			dlErr = &bilibili.SiteError{Kind: bilibili.ErrKindSchemaChanged, Message: sErr.Error()}
+		} else {
+			var sErr error
+			sniffedExt, sErr = sniffImageExtension(tempFull, ct)
+			if sErr != nil {
+				_ = os.Remove(tempFull)
+				dlErr = &bilibili.SiteError{Kind: bilibili.ErrKindSchemaChanged, Message: sErr.Error()}
+			}
 		}
 	} else if !isStopError(dlErr) && !isStorageError(dlErr) && ctx.Err() == nil && site.ShouldAttemptImageCDNFallback(dlErr, false) {
-		_ = os.Remove(targetFull)
-		_ = os.Remove(targetFull + ".part")
-		if fbN, fbSHA, _, fbOK := m.tryPublicImageCDNFallbackToFile(ctx, []string{rawURL}, width, height, false, targetFull, allowLocal, bilibili.DefaultUserAgent); fbOK {
-			n, sha, dlErr = fbN, fbSHA, nil
+		_ = os.Remove(tempFull)
+		_ = os.Remove(tempFull + ".part")
+		if fbN, fbSHA, fbExt, fbOK := m.tryPublicImageCDNFallbackToFile(ctx, []string{rawURL}, width, height, isGIFSlot, tempFull, allowLocal, bilibili.DefaultUserAgent); fbOK {
+			n, sha, sniffedExt, dlErr = fbN, fbSHA, fbExt, nil
 		}
 	}
 
 	if dlErr != nil {
 		if ctx.Err() == nil {
-			_ = os.Remove(targetFull)
-			if tempRel != "" && !fileOrPartExists(targetFull) {
+			_ = os.Remove(tempFull)
+			if !fileOrPartExists(tempFull) {
 				m.removeTempTaskProgress(t, tempRel)
 			}
 		}
@@ -483,24 +489,169 @@ func (m *Manager) downloadBilibiliImageStaged(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if needSeparateTemp {
-		if err := os.Rename(targetFull, finalFull); err != nil {
-			if ctx.Err() == nil {
-				_ = os.Remove(targetFull)
-				m.removeTempTaskProgress(t, tempRel)
-			}
-			return nil, err
-		}
-		m.removeTempTaskProgress(t, tempRel)
+
+	if sniffedExt == "" {
+		sniffedExt = guessImageExt(rawURL)
 	}
-	m.setFileProgress(t, role, relName, "completed", n, n, 0)
+	finalRel := relStem + sniffedExt
+	writeFinalRel := finalRel
+	if inSwapStage {
+		writeFinalRel = stagedRelPath(finalRel)
+	}
+	finalFull, err := library.ResolveItemPath(itemDir, writeFinalRel)
+	if err != nil {
+		if ctx.Err() == nil {
+			_ = os.Remove(tempFull)
+			m.removeTempTaskProgress(t, tempRel)
+		}
+		return nil, err
+	}
+	if err := m.claimTaskFile(t, itemDir, writeFinalRel, finalFull); err != nil {
+		if ctx.Err() == nil {
+			_ = os.Remove(tempFull)
+			m.removeTempTaskProgress(t, tempRel)
+		}
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(tempFull, finalFull); err != nil {
+		if ctx.Err() == nil {
+			_ = os.Remove(tempFull)
+			m.removeTempTaskProgress(t, tempRel)
+		}
+		return nil, err
+	}
+	m.removeTempTaskProgress(t, tempRel)
+	m.setFileProgress(t, role, finalRel, "completed", n, n, 0)
 	return &library.MediaFile{
 		Role:   role,
-		Path:   relName,
+		Path:   finalRel,
 		Bytes:  n,
 		SHA256: sha,
 		Source: rawURL,
 		Width:  width,
 		Height: height,
+		GIF:    isGIFSlot || sniffedExt == ".gif",
 	}, nil
+}
+
+// ImageSlotUpgradeOptions configures when an existing valid local image slot
+// should bypass reuse and attempt a lossless/higher-resolution upgrade.
+type ImageSlotUpgradeOptions struct {
+	// UpgradeCandidate reports whether an existing local image (given its
+	// relative path and stored Source URL) is eligible for a site-specific
+	// quality upgrade (e.g. Douyin non-original template, Bilibili @... resized
+	// URL, Weibo non-largest/watermarked URL, X non-orig/png URL).
+	UpgradeCandidate func(localPath, localSource string) bool
+	// LocalCacheStandardVersion and TargetCacheStandardVersion optionally bound
+	// UpgradeCandidate checks so items already upgraded to the active site
+	// cache standard do not re-download indefinitely when pixels are unchanged.
+	LocalCacheStandardVersion  int
+	TargetCacheStandardVersion int
+}
+
+// DecodeImageDimensions reads image header dimensions (JPEG/PNG/GIF/WebP) from
+// disk without decoding full pixel buffers. Returns (0, 0, false) for formats
+// not decoded by stdlib (such as AVIF/HEIC) or unreadable files.
+func DecodeImageDimensions(filePath string) (w, h int, ok bool) {
+	if strings.TrimSpace(filePath) == "" {
+		return 0, 0, false
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		return 0, 0, false
+	}
+	defer f.Close()
+	cfg, _, err := image.DecodeConfig(f)
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return 0, 0, false
+	}
+	return cfg.Width, cfg.Height, true
+}
+
+// ShouldUpgradeLocalImageSlot reports whether an already-valid local image slot
+// should be re-fetched against candidateURLs instead of reused verbatim.
+// Whenever localFull is non-empty and its on-disk image header can be decoded,
+// on-disk dimensions take precedence over manifest dimensions (matching
+// VerifyUpgradedImageNotDowngraded); localW/localH are used only as fallback
+// for formats stdlib does not decode (e.g. AVIF/HEIC). It never permits a known
+// pixel-count downgrade (plannedPixels < localPixels).
+func ShouldUpgradeLocalImageSlot(
+	localFull, localRel, localSource string,
+	localW, localH int,
+	candidateURLs []string,
+	plannedW, plannedH int,
+	opts ImageSlotUpgradeOptions,
+) bool {
+	hasCandidate := false
+	for _, u := range candidateURLs {
+		if strings.TrimSpace(u) != "" {
+			hasCandidate = true
+			break
+		}
+	}
+	if !hasCandidate {
+		return false
+	}
+	lw, lh := localW, localH
+	if localFull != "" {
+		if dw, dh, ok := DecodeImageDimensions(localFull); ok {
+			lw, lh = dw, dh
+		}
+	}
+	localPixels := int64(lw) * int64(lh)
+	plannedPixels := int64(plannedW) * int64(plannedH)
+	if localPixels > 0 && plannedPixels > 0 {
+		if plannedPixels < localPixels {
+			return false
+		}
+		if plannedPixels > localPixels {
+			return true
+		}
+	}
+	if opts.UpgradeCandidate != nil {
+		if opts.TargetCacheStandardVersion <= 0 || opts.LocalCacheStandardVersion < opts.TargetCacheStandardVersion {
+			if opts.UpgradeCandidate(localRel, localSource) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// VerifyUpgradedImageNotDowngraded validates a newly downloaded replacement
+// image at newFull against the existing verified local image at localFull.
+// It enforces:
+//  1. strict binary magic-byte sniffing and non-placeholder validation;
+//  2. when both local and replacement pixel dimensions are known,
+//     newPixels >= localPixels (never downgrading resolution).
+//
+// When ok is false, callers must discard newFull and retain the local file.
+func VerifyUpgradedImageNotDowngraded(
+	localFull string,
+	localW, localH int,
+	newFull, candidateURL string,
+	expectedW, expectedH int,
+	isGIFSlot bool,
+) (ext string, size int64, shaHex string, newW, newH int, ok bool) {
+	sniffExt, sz, sha, valid := site.ValidateExistingImageFile(newFull, candidateURL, expectedW, expectedH, isGIFSlot)
+	if !valid {
+		return "", 0, "", 0, 0, false
+	}
+	lw, lh := localW, localH
+	if localFull != "" {
+		if dw, dh, dOK := DecodeImageDimensions(localFull); dOK {
+			lw, lh = dw, dh
+		}
+	}
+	nw, nh, newDimOK := DecodeImageDimensions(newFull)
+	if !newDimOK {
+		nw, nh = expectedW, expectedH
+	}
+	if lw > 0 && lh > 0 && nw > 0 && nh > 0 && int64(nw)*int64(nh) < int64(lw)*int64(lh) {
+		return "", 0, "", 0, 0, false
+	}
+	return sniffExt, sz, sha, nw, nh, true
 }
