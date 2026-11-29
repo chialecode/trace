@@ -1101,21 +1101,19 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 		if allowOriginal && len(detail.OriginalURLs) > 0 && !isOriginal && !origUnavailable {
 			return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 		}
-		if !isOriginal {
-			if sel, _ := selectDouyinVODStream(&detail, opts.VideoQuality, prefCodec); sel != nil {
-				localPixels := int64(meta.DouyinVideo.Width) * int64(meta.DouyinVideo.Height)
-				selPixels := int64(sel.Width) * int64(sel.Height)
-				resCmp := compareDouyinVideoResolution(meta.DouyinVideo.Width, meta.DouyinVideo.Height, meta.DouyinVideo.Gear, sel.Width, sel.Height, sel.Tier, sel.GearName)
-				if resCmp > 0 {
+		if sel, _ := selectDouyinVODStream(&detail, opts.VideoQuality, prefCodec); sel != nil {
+			localPixels := int64(meta.DouyinVideo.Width) * int64(meta.DouyinVideo.Height)
+			selPixels := int64(sel.Width) * int64(sel.Height)
+			resCmp := compareDouyinVideoResolution(meta.DouyinVideo.Width, meta.DouyinVideo.Height, meta.DouyinVideo.Gear, sel.Width, sel.Height, sel.Tier, sel.GearName)
+			if resCmp > 0 {
+				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+			}
+			if !isOriginal && resCmp == 0 && localPixels > 0 && selPixels > 0 {
+				if meta.DouyinVideo.FPS > 0 && sel.FPS > meta.DouyinVideo.FPS {
 					return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 				}
-				if resCmp == 0 && localPixels > 0 && selPixels > 0 {
-					if meta.DouyinVideo.FPS > 0 && sel.FPS > meta.DouyinVideo.FPS {
-						return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-					}
-					if meta.DouyinVideo.Bitrate > 0 && sel.BitRate > meta.DouyinVideo.Bitrate {
-						return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-					}
+				if meta.DouyinVideo.Bitrate > 0 && sel.BitRate > meta.DouyinVideo.Bitrate {
+					return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 				}
 			}
 		}
@@ -1168,20 +1166,18 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 				if allowOriginal && len(rp.OriginalURLs) > 0 && !isOrig && !origUnavail {
 					return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 				}
-				if !isOrig {
-					localPixels := int64(vi.Width) * int64(vi.Height)
-					remotePixels := int64(vs.Width) * int64(vs.Height)
-					resCmp := compareDouyinVideoResolution(vi.Width, vi.Height, vi.Gear, vs.Width, vs.Height, vs.Tier, vs.GearName)
-					if resCmp > 0 {
+				localPixels := int64(vi.Width) * int64(vi.Height)
+				remotePixels := int64(vs.Width) * int64(vs.Height)
+				resCmp := compareDouyinVideoResolution(vi.Width, vi.Height, vi.Gear, vs.Width, vs.Height, vs.Tier, vs.GearName)
+				if resCmp > 0 {
+					return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+				}
+				if !isOrig && resCmp == 0 && localPixels > 0 && remotePixels > 0 {
+					if vi.FPS > 0 && vs.FPS > vi.FPS {
 						return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 					}
-					if resCmp == 0 && localPixels > 0 && remotePixels > 0 {
-						if vi.FPS > 0 && vs.FPS > vi.FPS {
-							return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-						}
-						if vi.Bitrate > 0 && vs.BitRate > vi.Bitrate {
-							return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-						}
+					if vi.Bitrate > 0 && vs.BitRate > vi.Bitrate {
+						return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 					}
 				}
 			}
