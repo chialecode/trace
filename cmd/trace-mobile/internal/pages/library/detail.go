@@ -158,8 +158,8 @@ func (p *Page) renderDetailBody(c *ui.Context, h pagekit.Host, det companionapi.
 					ui.Text(c, desc).FontSize(13).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMuted)
 				}
 
-				// Clickable http(s) links.
-				if links := mediaview.ExtractLinks(body+"\n"+det.Desc, det.Links); len(links) > 0 {
+				// Clickable http(s) links (plus X @handle mentions).
+				if links := mediaview.ExtractLinksForSite(det.Site, body+"\n"+det.Desc, det.Links); len(links) > 0 {
 					p.renderDetailLinks(c, h, links)
 				}
 			}
@@ -252,7 +252,7 @@ func (p *Page) renderDetailBody(c *ui.Context, h pagekit.Host, det companionapi.
 
 			// Origin quoted post.
 			if det.Origin != nil {
-				p.renderDetailOriginBox(c, h, det.Origin, nil)
+				p.renderDetailOriginBox(c, h, det.Site, det.Origin, nil)
 			}
 
 			// Rich card summary (read-only; skip redundant degraded article card when full Article is cached).
@@ -423,7 +423,7 @@ func (p *Page) renderDetailThreadBody(
 								}
 								if body := strings.TrimSpace(tp.Text); body != "" {
 									ui.Text(c, body).FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
-									if links := mediaview.ExtractLinks(body, tp.Links); len(links) > 0 {
+									if links := mediaview.ExtractLinksForSite(det.Site, body, tp.Links); len(links) > 0 {
 										p.renderDetailLinks(c, h, links)
 									}
 								}
@@ -436,7 +436,7 @@ func (p *Page) renderDetailThreadBody(
 
 								if idx == focalIdx {
 									if det.Origin != nil {
-										p.renderDetailOriginBox(c, h, det.Origin, origImages)
+										p.renderDetailOriginBox(c, h, det.Site, det.Origin, origImages)
 									}
 									if det.Card != nil {
 										p.renderDetailRichCard(c, h, det.Card)
@@ -445,7 +445,7 @@ func (p *Page) renderDetailThreadBody(
 										p.renderDetailMissingBox(c, det.Missing)
 									}
 								} else if tp.Origin != nil && !sameDetailOriginDTO(tp.Origin, det.Origin) {
-									p.renderDetailOriginBox(c, h, tp.Origin, nil)
+									p.renderDetailOriginBox(c, h, det.Site, tp.Origin, nil)
 								}
 							})
 						})
@@ -566,7 +566,7 @@ func (p *Page) renderDetailArticleSection(c *ui.Context, h pagekit.Host, det com
 				if txt := strings.TrimSpace(blk.Text); txt != "" {
 					ui.Column(c).FillWidth().Padding(8, 12).Radius(6).Background(theme.ColorBgSecondary).BorderWidth(0, 0, 0, 3).BorderColor(theme.ColorAccent).Gap(6).Children(func() {
 						ui.Text(c, txt).FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMuted)
-						if links := mediaview.ExtractLinks(txt, blk.Links); len(links) > 0 {
+						if links := mediaview.ExtractLinksForSite(det.Site, txt, blk.Links); len(links) > 0 {
 							p.renderDetailLinks(c, h, links)
 						}
 					})
@@ -578,7 +578,7 @@ func (p *Page) renderDetailArticleSection(c *ui.Context, h pagekit.Host, det com
 						ui.Text(c, fmt.Sprintf("%d.", ord)).FontSize(14).FontWeight(600).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMuted).SingleLine().Shrink(0)
 						ui.Column(c).Grow(1).Basis(0).Gap(4).Children(func() {
 							ui.Text(c, txt).FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
-							if links := mediaview.ExtractLinks(txt, blk.Links); len(links) > 0 {
+							if links := mediaview.ExtractLinksForSite(det.Site, txt, blk.Links); len(links) > 0 {
 								p.renderDetailLinks(c, h, links)
 							}
 						})
@@ -590,7 +590,7 @@ func (p *Page) renderDetailArticleSection(c *ui.Context, h pagekit.Host, det com
 						ui.Text(c, "•").FontSize(14).FontWeight(700).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMuted).SingleLine().Shrink(0)
 						ui.Column(c).Grow(1).Basis(0).Gap(4).Children(func() {
 							ui.Text(c, txt).FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
-							if links := mediaview.ExtractLinks(txt, blk.Links); len(links) > 0 {
+							if links := mediaview.ExtractLinksForSite(det.Site, txt, blk.Links); len(links) > 0 {
 								p.renderDetailLinks(c, h, links)
 							}
 						})
@@ -610,7 +610,7 @@ func (p *Page) renderDetailArticleSection(c *ui.Context, h pagekit.Host, det com
 				if txt := strings.TrimSpace(blk.Text); txt != "" {
 					ui.Column(c).FillWidth().Gap(6).Children(func() {
 						ui.Text(c, txt).FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
-						if links := mediaview.ExtractLinks(txt, blk.Links); len(links) > 0 {
+						if links := mediaview.ExtractLinksForSite(det.Site, txt, blk.Links); len(links) > 0 {
 							p.renderDetailLinks(c, h, links)
 						}
 					})
@@ -776,11 +776,11 @@ func sameDetailOriginDTO(a, b *companionapi.ItemOriginDTO) bool {
 	return strings.TrimSpace(a.ID) != "" && strings.TrimSpace(a.ID) == strings.TrimSpace(b.ID)
 }
 
-func (p *Page) renderDetailOriginBox(c *ui.Context, h pagekit.Host, orig *companionapi.ItemOriginDTO, origImages []mediaview.ImageItem) {
-	p.renderDetailOriginBoxDepth(c, h, orig, origImages, 0)
+func (p *Page) renderDetailOriginBox(c *ui.Context, h pagekit.Host, fallbackSite string, orig *companionapi.ItemOriginDTO, origImages []mediaview.ImageItem) {
+	p.renderDetailOriginBoxDepth(c, h, fallbackSite, orig, origImages, 0)
 }
 
-func (p *Page) renderDetailOriginBoxDepth(c *ui.Context, h pagekit.Host, orig *companionapi.ItemOriginDTO, origImages []mediaview.ImageItem, depth int) {
+func (p *Page) renderDetailOriginBoxDepth(c *ui.Context, h pagekit.Host, fallbackSite string, orig *companionapi.ItemOriginDTO, origImages []mediaview.ImageItem, depth int) {
 	if orig == nil {
 		return
 	}
@@ -820,7 +820,11 @@ func (p *Page) renderDetailOriginBoxDepth(c *ui.Context, h pagekit.Host, orig *c
 					el.MaxLines(4)
 				}
 			}
-			if origLinks := mediaview.ExtractLinks(orig.Text, orig.Links); len(origLinks) > 0 {
+			origSite := strings.TrimSpace(orig.Site)
+			if origSite == "" {
+				origSite = fallbackSite
+			}
+			if origLinks := mediaview.ExtractLinksForSite(origSite, orig.Text, orig.Links); len(origLinks) > 0 {
 				p.renderDetailLinks(c, h, origLinks)
 			}
 			if depth == 0 {
@@ -831,7 +835,7 @@ func (p *Page) renderDetailOriginBoxDepth(c *ui.Context, h pagekit.Host, orig *c
 					p.renderDetailRichCard(c, h, orig.Card)
 				}
 				if orig.Origin != nil {
-					p.renderDetailOriginBoxDepth(c, h, orig.Origin, nil, depth+1)
+					p.renderDetailOriginBoxDepth(c, h, origSite, orig.Origin, nil, depth+1)
 				}
 			}
 		}
