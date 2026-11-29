@@ -13,10 +13,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/mp4ff/mp4"
 	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
@@ -139,8 +143,8 @@ func TestDouyinPlanner4KOriginalCapAndUnifiedStreamRanking(t *testing.T) {
 }
 
 func TestDouyinBackfillV4OfflineScanInspectAndTier0AntiLoop(t *testing.T) {
-	if library.DouyinCacheStandardVersion != 5 {
-		t.Fatalf("DouyinCacheStandardVersion = %d, want 5", library.DouyinCacheStandardVersion)
+	if library.DouyinCacheStandardVersion != 6 {
+		t.Fatalf("DouyinCacheStandardVersion = %d, want 6", library.DouyinCacheStandardVersion)
 	}
 
 	loc := testLocations(t)
@@ -786,7 +790,7 @@ func TestDouyinBackfillV5LivePhotoLyingDimsUpgradeDowngradeGuardAndTier0Sync(t *
 	if err != nil || !ok || len(gotUpg.NotePages) != 1 {
 		t.Fatalf("GetLibraryItem(upgrade): ok=%v err=%v", ok, err)
 	}
-	if gotUpg.Version != 1 || gotUpg.CacheStandardVersion != 5 || gotUpg.NotePages[0].Image != "images/01.jpg" || gotUpg.NotePages[0].Width != 128 || gotUpg.NotePages[0].Height != 224 {
+	if gotUpg.Version != 1 || gotUpg.CacheStandardVersion != library.DouyinCacheStandardVersion || gotUpg.NotePages[0].Image != "images/01.jpg" || gotUpg.NotePages[0].Width != 128 || gotUpg.NotePages[0].Height != 224 {
 		t.Fatalf("upgraded LivePhoto mismatch: ver=%d std=%d page=%+v", gotUpg.Version, gotUpg.CacheStandardVersion, gotUpg.NotePages[0])
 	}
 	if mf, found := findMediaPathFile(gotUpg.Media, "images/01.jpg"); !found || mf.Width != 128 || mf.Height != 224 {
@@ -796,24 +800,24 @@ func TestDouyinBackfillV5LivePhotoLyingDimsUpgradeDowngradeGuardAndTier0Sync(t *
 		t.Fatalf("expected old images/01.webp removed, statErr=%v", statErr)
 	}
 
-	// 2. Downgrade-protected Live Photo: keeps local 128x224 .webp, true 128x224 in Media & NotePages, stamped v5.
+	// 2. Downgrade-protected Live Photo: keeps local 128x224 .webp, true 128x224 in Media & NotePages, stamped at current std.
 	gotRB, ok, err := b.GetLibraryItem("douyin:dynamic:" + idRollback)
 	if err != nil || !ok || len(gotRB.NotePages) != 1 {
 		t.Fatalf("GetLibraryItem(rollback): ok=%v err=%v", ok, err)
 	}
-	if gotRB.CacheStandardVersion != 5 || gotRB.NotePages[0].Image != "images/01.webp" || gotRB.NotePages[0].Width != 128 || gotRB.NotePages[0].Height != 224 {
+	if gotRB.CacheStandardVersion != library.DouyinCacheStandardVersion || gotRB.NotePages[0].Image != "images/01.webp" || gotRB.NotePages[0].Width != 128 || gotRB.NotePages[0].Height != 224 {
 		t.Fatalf("rollback LivePhoto mismatch: std=%d page=%+v", gotRB.CacheStandardVersion, gotRB.NotePages[0])
 	}
 	if raw, rErr := os.ReadFile(filepath.Join(dirRollback, "images", "01.webp")); rErr != nil || !bytes.Equal(raw, hiResWebP) {
 		t.Fatalf("rollback local .webp bytes altered: err=%v len=%d", rErr, len(raw))
 	}
 
-	// 3. Tier-0 already-.jpg Live Photo: 0 image downloads, true 128x224 synced, stamped v5.
+	// 3. Tier-0 already-.jpg Live Photo: 0 image downloads, true 128x224 synced, stamped at current std.
 	gotT0, ok, err := b.GetLibraryItem("douyin:dynamic:" + idTier0)
 	if err != nil || !ok || len(gotT0.NotePages) != 1 {
 		t.Fatalf("GetLibraryItem(tier0): ok=%v err=%v", ok, err)
 	}
-	if gotT0.CacheStandardVersion != 5 || gotT0.NotePages[0].Image != "images/01.jpg" || gotT0.NotePages[0].Width != 128 || gotT0.NotePages[0].Height != 224 {
+	if gotT0.CacheStandardVersion != library.DouyinCacheStandardVersion || gotT0.NotePages[0].Image != "images/01.jpg" || gotT0.NotePages[0].Width != 128 || gotT0.NotePages[0].Height != 224 {
 		t.Fatalf("tier0 LivePhoto mismatch: std=%d page=%+v", gotT0.CacheStandardVersion, gotT0.NotePages[0])
 	}
 	if covMF, found := findMediaPathFile(gotT0.Media, "cover.jpg"); !found || covMF.Width != 128 || covMF.Height != 224 {
@@ -857,5 +861,542 @@ func TestDouyinBackfillV5LivePhotoLyingDimsUpgradeDowngradeGuardAndTier0Sync(t *
 		if dec.action != inspectSkipNoOp || dec.postInspect != nil {
 			t.Fatalf("v5 item %s must converge to inspectSkipNoOp with nil postInspect, got action=%v postInspect=%v", item.RawID, dec.action, dec.postInspect != nil)
 		}
+	}
+}
+
+func synthDouyinMP4WithDims(t *testing.T, width, height, extraPad int) []byte {
+	t.Helper()
+	base := synthWeiboMP4Bytes(t)
+	parsed, err := mp4.DecodeFile(bytes.NewReader(base))
+	if err != nil || parsed == nil || parsed.Moov == nil {
+		t.Fatalf("DecodeFile base MP4: %v", err)
+	}
+	for _, trak := range parsed.Moov.Traks {
+		if trak == nil || trak.Mdia == nil || trak.Mdia.Hdlr == nil || trak.Mdia.Hdlr.HandlerType != "vide" {
+			continue
+		}
+		if trak.Tkhd != nil {
+			trak.Tkhd.Width = mp4.Fixed32(uint32(width) << 16)
+			trak.Tkhd.Height = mp4.Fixed32(uint32(height) << 16)
+		}
+		if trak.Mdia.Minf != nil && trak.Mdia.Minf.Stbl != nil && trak.Mdia.Minf.Stbl.Stsd != nil {
+			for _, ch := range trak.Mdia.Minf.Stbl.Stsd.Children {
+				if vse, ok := ch.(*mp4.VisualSampleEntryBox); ok {
+					vse.Width = uint16(width)
+					vse.Height = uint16(height)
+				}
+			}
+		}
+	}
+	if extraPad > 0 {
+		for _, ch := range parsed.Children {
+			if mdat, ok := ch.(*mp4.MdatBox); ok {
+				mdat.Data = append(mdat.Data, make([]byte, extraPad)...)
+				break
+			}
+		}
+	}
+	var out bytes.Buffer
+	if err := parsed.Encode(&out); err != nil {
+		t.Fatalf("Encode rewritten MP4: %v", err)
+	}
+	return out.Bytes()
+}
+
+func serveSynthRangeMP4(w http.ResponseWriter, r *http.Request, payload []byte) int64 {
+	w.Header().Set("Content-Type", "video/mp4")
+	rh := r.Header.Get("Range")
+	if strings.HasPrefix(rh, "bytes=") {
+		parts := strings.SplitN(strings.TrimPrefix(rh, "bytes="), "-", 2)
+		if len(parts) == 2 {
+			start, err1 := strconv.Atoi(parts[0])
+			end, err2 := strconv.Atoi(parts[1])
+			if err1 == nil && start >= 0 && start < len(payload) {
+				if err2 != nil || end >= len(payload) || end < start {
+					end = len(payload) - 1
+				}
+				slice := payload[start : end+1]
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+				w.Header().Set("Content-Length", strconv.Itoa(len(slice)))
+				w.WriteHeader(http.StatusPartialContent)
+				n, _ := w.Write(slice)
+				return int64(n)
+			}
+		}
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+	w.WriteHeader(http.StatusOK)
+	n, _ := w.Write(payload)
+	return int64(n)
+}
+
+func TestDouyinBackfillV6LowerResOriginalUpgradesAndGenuine4KPreserved(t *testing.T) {
+	clock := newFakeQueueClock(time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC))
+	regressed720 := synthDouyinMP4WithDims(t, 720, 1280, 180<<10)
+	best1080 := synthDouyinMP4WithDims(t, 1080, 1920, 260<<10)
+	genuine4K := synthDouyinMP4WithDims(t, 2160, 3840, 0)
+	stillJPEG := synthJPEGBytes(t, 64, 64)
+
+	const (
+		secUID     = "MS4wLjABAAAA_SYNTH_DY_E2E_V6"
+		idLowOrig  = "7630000000000002001" // v0/v5 720x1280 "original" single video -> upgrades to 1080x1920 + OriginalState="unavailable" + v6
+		idNoteOrig = "7630000000000002002" // v5 720x1280 "original" note video -> upgrades to 1080x1920 + OriginalState="unavailable" + v6
+		id4KOrig   = "7630000000000002003" // v5 genuine 4K 2160x3840 "original" -> preserved untouched (0 downloads), Tier-0 stamps v6
+	)
+
+	var (
+		mu             sync.Mutex
+		origRanges     = make(map[string][]string)
+		origBytesSent  = make(map[string]int64)
+		fourKVideoHits atomic.Int32
+	)
+	var dySrv *httptest.Server
+	dySrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/aweme/v1/web/user/profile/self/":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"status_code":0,"user":{"uid":"8806","sec_uid":%q,"nickname":"抖音测试号"}}`, secUID)
+		case "/aweme/v1/web/aweme/detail/":
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Query().Get("aweme_id") {
+			case idLowOrig:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"status_code": 0,
+					"aweme_detail": map[string]any{
+						"aweme_id":    idLowOrig,
+						"aweme_type":  0,
+						"desc":        "历史720P伪原画升级1080P",
+						"create_time": 1763004000,
+						"duration":    2000,
+						"author":      map[string]any{"uid": "8806", "sec_uid": secUID, "nickname": "合成作者"},
+						"video": map[string]any{
+							"width": 1080, "height": 1920, "duration": 2000,
+							"play_addr": map[string]any{
+								"uri": "v0200fg10000v6low001", "width": 1080, "height": 1920,
+								"url_list": []string{dySrv.URL + "/cdn/low_1080p.mp4"},
+							},
+							"bit_rate": []map[string]any{
+								{
+									"gear_name": "normal_1080_0", "quality_type": 1, "bit_rate": 3900000, "is_bytevc1": 0, "FPS": 30, "format": "mp4",
+									"play_addr": map[string]any{
+										"uri": "v0200fg10000v6low001", "width": 1080, "height": 1920, "data_size": len(best1080),
+										"url_list": []string{dySrv.URL + "/cdn/low_1080p.mp4"},
+									},
+								},
+								{
+									"gear_name": "normal_720_0", "quality_type": 10, "bit_rate": 3300000, "is_bytevc1": 0, "FPS": 30, "format": "mp4",
+									"play_addr": map[string]any{
+										"uri": "v0200fg10000v6low001", "width": 720, "height": 1280, "data_size": len(regressed720),
+										"url_list": []string{dySrv.URL + "/cdn/low_720p.mp4"},
+									},
+								},
+							},
+						},
+					},
+				})
+			case idNoteOrig:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"status_code": 0,
+					"aweme_detail": map[string]any{
+						"aweme_id":    idNoteOrig,
+						"aweme_type":  68,
+						"desc":        "历史图文720P伪原画视频页升级",
+						"create_time": 1763004100,
+						"author":      map[string]any{"uid": "8806", "sec_uid": secUID, "nickname": "合成作者"},
+						"images": []map[string]any{{
+							"uri":      "tos_note_v6_01",
+							"width":    64,
+							"height":   64,
+							"url_list": []string{dySrv.URL + "/img/note_cov.jpeg"},
+							"video": map[string]any{
+								"duration": 2000,
+								"play_addr": map[string]any{
+									"uri": "v0200fg10000v6note02", "width": 1080, "height": 1920,
+									"url_list": []string{dySrv.URL + "/cdn/note_1080p.mp4"},
+								},
+								"bit_rate": []map[string]any{{
+									"gear_name": "normal_1080_0", "quality_type": 1, "bit_rate": 3900000, "is_bytevc1": 0, "FPS": 30, "format": "mp4",
+									"play_addr": map[string]any{
+										"uri": "v0200fg10000v6note02", "width": 1080, "height": 1920, "data_size": len(best1080),
+										"url_list": []string{dySrv.URL + "/cdn/note_1080p.mp4"},
+									},
+								}},
+							},
+						}},
+					},
+				})
+			case id4KOrig:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"status_code": 0,
+					"aweme_detail": map[string]any{
+						"aweme_id":    id4KOrig,
+						"aweme_type":  0,
+						"desc":        "真4K原画保护测试",
+						"create_time": 1763004200,
+						"duration":    2000,
+						"author":      map[string]any{"uid": "8806", "sec_uid": secUID, "nickname": "合成作者"},
+						"video": map[string]any{
+							"width": 1080, "height": 1920, "duration": 2000,
+							"play_addr": map[string]any{
+								"uri": "v0200fg10000v64k003", "width": 1080, "height": 1920,
+								"url_list": []string{dySrv.URL + "/cdn/4k_fallback_1080p.mp4"},
+							},
+							"bit_rate": []map[string]any{{
+								"gear_name": "normal_1080_0", "quality_type": 1, "bit_rate": 3900000, "is_bytevc1": 0, "FPS": 30, "format": "mp4",
+								"play_addr": map[string]any{
+									"uri": "v0200fg10000v64k003", "width": 1080, "height": 1920, "data_size": len(best1080),
+									"url_list": []string{dySrv.URL + "/cdn/4k_fallback_1080p.mp4"},
+								},
+							}},
+						},
+					},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		case "/aweme/v1/play/":
+			vid := r.URL.Query().Get("video_id")
+			mu.Lock()
+			origRanges[vid] = append(origRanges[vid], r.Header.Get("Range"))
+			mu.Unlock()
+			if vid == "v0200fg10000v64k003" {
+				fourKVideoHits.Add(1)
+			}
+			n := serveSynthRangeMP4(w, r, regressed720)
+			mu.Lock()
+			origBytesSent[vid] += n
+			mu.Unlock()
+		case "/cdn/low_1080p.mp4", "/cdn/note_1080p.mp4":
+			serveSynthRangeMP4(w, r, best1080)
+		case "/cdn/4k_fallback_1080p.mp4":
+			fourKVideoHits.Add(1)
+			serveSynthRangeMP4(w, r, best1080)
+		case "/img/note_cov.jpeg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(stillJPEG)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer dySrv.Close()
+
+	loc := testLocations(t)
+	b, err := NewBackend(Options{
+		Locations:        loc,
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+		CacheQueueClock:  clock,
+		CacheQueueRand:   func(int) int { return 0 },
+		DouyinOpts: douyin.ClientOptions{
+			Endpoints: douyin.Endpoints{
+				ProfileSelf:  dySrv.URL + "/aweme/v1/web/user/profile/self/",
+				ProfileOther: dySrv.URL + "/aweme/v1/web/user/profile/other/",
+				AwemeDetail:  dySrv.URL + "/aweme/v1/web/aweme/detail/",
+				AwemePost:    dySrv.URL + "/aweme/v1/web/aweme/post/",
+				PlayOriginal: dySrv.URL + "/aweme/v1/play/",
+			},
+			MinInterval: -1, JitterMax: -1, AllowLocalhost: true,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		cancel()
+		_ = b.Close()
+	}()
+	if err := b.dl.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.LoginWithCookie(ctx, "douyin", "sessionid=synth_dy_e2e_v6; ttwid=ttwid_e2e_v6", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed 1: Historical unversioned (v=0) 720x1280 "original" single video (reproducing trapped pre-#223 cache).
+	dirLow := filepath.Join(b.lib.CacheDir(), "douyin", site.DouyinAuthorDir(secUID), "works", idLowOrig)
+	lowMF := writeVerifiedLocalFile(t, dirLow, "video.mp4", regressed720, "video", 720, 1280, 2)
+	if _, err := b.lib.SaveItem(dirLow, library.ItemMetadata{
+		Version:              1,
+		ID:                   "video:" + idLowOrig,
+		Site:                 "douyin",
+		Kind:                 "video",
+		Status:               "complete",
+		Title:                "历史720P伪原画升级1080P",
+		Desc:                 "历史720P伪原画升级1080P",
+		URL:                  "https://www.douyin.com/video/" + idLowOrig,
+		PubTs:                1763004000,
+		Duration:             2,
+		CacheStandardVersion: 0,
+		Author:               library.ItemAuthor{Site: "douyin", UID: secUID, Name: "合成作者"},
+		AssetIDs:             []string{"v0200fg10000v6low001"},
+		Media:                []library.MediaFile{lowMF},
+		DouyinVideo: &library.DouyinVideoInfo{
+			MediaID:        "v0200fg10000v6low001",
+			File:           "video.mp4",
+			Gear:           "original",
+			QualityName:    "原画",
+			Codec:          "avc",
+			Width:          720,
+			Height:         1280,
+			Bitrate:        3300000,
+			AvailableGears: []string{"原画", "1080P", "720P"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed 2: Historical v5 note video page stamped "original" at 720x1280.
+	dirNote := filepath.Join(b.lib.CacheDir(), "douyin", site.DouyinAuthorDir(secUID), "works", idNoteOrig)
+	noteCovMF := writeVerifiedLocalFile(t, dirNote, "images/01.jpg", stillJPEG, "image", 64, 64, 0)
+	noteVidMF := writeVerifiedLocalFile(t, dirNote, "images/01.mp4", regressed720, "video", 720, 1280, 2)
+	if _, err := b.lib.SaveItem(dirNote, library.ItemMetadata{
+		Version:              1,
+		ID:                   "dynamic:" + idNoteOrig,
+		Site:                 "douyin",
+		Kind:                 "dynamic",
+		Status:               "complete",
+		Title:                "历史图文720P伪原画视频页升级",
+		Desc:                 "历史图文720P伪原画视频页升级",
+		URL:                  "https://www.douyin.com/note/" + idNoteOrig,
+		PubTs:                1763004100,
+		CacheStandardVersion: 5,
+		Author:               library.ItemAuthor{Site: "douyin", UID: secUID, Name: "合成作者"},
+		AssetIDs:             []string{"v0200fg10000v6note02"},
+		Media:                []library.MediaFile{noteCovMF, noteVidMF},
+		NotePages: []library.NotePageRecord{{
+			Index:    1,
+			Kind:     "video",
+			MediaID:  "v0200fg10000v6note02",
+			Cover:    "images/01.jpg",
+			Video:    "images/01.mp4",
+			Width:    720,
+			Height:   1280,
+			Duration: 2,
+			VideoInfo: &library.DouyinVideoInfo{
+				MediaID:     "v0200fg10000v6note02",
+				File:        "images/01.mp4",
+				Gear:        "original",
+				QualityName: "原画",
+				Codec:       "avc",
+				Width:       720,
+				Height:      1280,
+				Bitrate:     3300000,
+			},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed 3: Genuine 4K (2160x3840) "original" at v5 -> MUST NOT be downgraded or re-downloaded!
+	dir4K := filepath.Join(b.lib.CacheDir(), "douyin", site.DouyinAuthorDir(secUID), "works", id4KOrig)
+	fourKMF := writeVerifiedLocalFile(t, dir4K, "video.mp4", genuine4K, "video", 2160, 3840, 2)
+	if _, err := b.lib.SaveItem(dir4K, library.ItemMetadata{
+		Version:              1,
+		ID:                   "video:" + id4KOrig,
+		Site:                 "douyin",
+		Kind:                 "video",
+		Status:               "complete",
+		Title:                "真4K原画保护测试",
+		Desc:                 "真4K原画保护测试",
+		URL:                  "https://www.douyin.com/video/" + id4KOrig,
+		PubTs:                1763004200,
+		Duration:             2,
+		CacheStandardVersion: 5,
+		Author:               library.ItemAuthor{Site: "douyin", UID: secUID, Name: "合成作者"},
+		AssetIDs:             []string{"v0200fg10000v64k003"},
+		Media:                []library.MediaFile{fourKMF},
+		DouyinVideo: &library.DouyinVideoInfo{
+			MediaID:        "v0200fg10000v64k003",
+			File:           "video.mp4",
+			Gear:           "original",
+			QualityName:    "原画",
+			Codec:          "hevc",
+			Width:          2160,
+			Height:         3840,
+			Bitrate:        28000000,
+			AvailableGears: []string{"原画", "1080P"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Offline backfill scan immediately finds all 3 items (< v6).
+	cands, err := b.scanSiteBackfillCandidates(site.Douyin, nil)
+	if err != nil || len(cands) != 3 {
+		t.Fatalf("scanSiteBackfillCandidates(douyin) = %d (err=%v), want 3", len(cands), err)
+	}
+
+	b.queue.Start(ctx)
+	tasks, err := b.StartBackfill(ctx)
+	if err != nil || len(tasks) != 1 || tasks[0].Site != "douyin" {
+		t.Fatalf("StartBackfill = %+v, err=%v; want 1 douyin task", tasks, err)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		var done bool
+		for _, qt := range b.ListCacheQueue() {
+			if qt.ID == tasks[0].ID && qt.Status == CacheQueueCompleted {
+				done = true
+				break
+			}
+		}
+		if done {
+			break
+		}
+		if clock.ActiveTimerCount() > 0 {
+			dur, _ := clock.WaitForPendingTimer(t, 2*time.Second)
+			clock.Advance(dur)
+		} else {
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
+	waitQueuePredicate(t, b, tasks[0].ID, "douyin v6 backfill completed", func(qt CacheQueueTask) bool {
+		return qt.Status == CacheQueueCompleted
+	})
+
+	// 1. Single video upgraded from 720P "original" to 1080x1920 normal_1080_0 + OriginalState="unavailable" + v6,
+	//    and regressed OriginalURLs aborted after ONLY 1x 64 KiB Range pre-probe!
+	gotLow, ok, err := b.GetLibraryItem("douyin:video:" + idLowOrig)
+	if err != nil || !ok || gotLow.DouyinVideo == nil {
+		t.Fatalf("GetLibraryItem(lowOrig): ok=%v err=%v", ok, err)
+	}
+	if gotLow.Version != 1 || gotLow.CacheStandardVersion != 6 ||
+		gotLow.DouyinVideo.Gear != "normal_1080_0" || gotLow.DouyinVideo.Width != 1080 || gotLow.DouyinVideo.Height != 1920 ||
+		gotLow.DouyinVideo.OriginalState != "unavailable" {
+		t.Fatalf("expected upgraded 1080x1920 + OriginalState=unavailable + v6, got ver=%d std=%d video=%+v", gotLow.Version, gotLow.CacheStandardVersion, gotLow.DouyinVideo)
+	}
+	mu.Lock()
+	lowOrigReqs := append([]string(nil), origRanges["v0200fg10000v6low001"]...)
+	lowOrigBytes := origBytesSent["v0200fg10000v6low001"]
+	noteOrigReqs := append([]string(nil), origRanges["v0200fg10000v6note02"]...)
+	noteOrigBytes := origBytesSent["v0200fg10000v6note02"]
+	mu.Unlock()
+	if len(lowOrigReqs) != 1 || lowOrigReqs[0] != "bytes=0-65535" || lowOrigBytes != 65536 {
+		t.Fatalf("expected single-video regressed original aborted in 64 KiB pre-probe, got reqs=%v bytes=%d", lowOrigReqs, lowOrigBytes)
+	}
+
+	// 2. Mixed-note video page upgraded from 720P "original" to 1080x1920 + OriginalState="unavailable" + v6!
+	gotNote, ok, err := b.GetLibraryItem("douyin:dynamic:" + idNoteOrig)
+	if err != nil || !ok || len(gotNote.NotePages) != 1 || gotNote.NotePages[0].VideoInfo == nil {
+		t.Fatalf("GetLibraryItem(noteOrig): ok=%v err=%v pages=%+v", ok, err, gotNote.NotePages)
+	}
+	nvi := gotNote.NotePages[0].VideoInfo
+	if gotNote.CacheStandardVersion != 6 || nvi.Gear != "normal_1080_0" || nvi.Width != 1080 || nvi.Height != 1920 || nvi.OriginalState != "unavailable" {
+		t.Fatalf("expected upgraded note video 1080x1920 + OriginalState=unavailable + v6, got std=%d vi=%+v", gotNote.CacheStandardVersion, nvi)
+	}
+	if len(noteOrigReqs) != 1 || noteOrigReqs[0] != "bytes=0-65535" || noteOrigBytes != 65536 {
+		t.Fatalf("expected note-video regressed original aborted in 64 KiB pre-probe, got reqs=%v bytes=%d", noteOrigReqs, noteOrigBytes)
+	}
+
+	// 3. Genuine 4K "original" preserved untouched with 0 video fetches and stamped v6 via Tier-0!
+	got4K, ok, err := b.GetLibraryItem("douyin:video:" + id4KOrig)
+	if err != nil || !ok || got4K.DouyinVideo == nil {
+		t.Fatalf("GetLibraryItem(4KOrig): ok=%v err=%v", ok, err)
+	}
+	if got4K.CacheStandardVersion != 6 || got4K.DouyinVideo.Gear != "original" || got4K.DouyinVideo.Width != 2160 || got4K.DouyinVideo.Height != 3840 {
+		t.Fatalf("expected genuine 4K original preserved at v6, got std=%d video=%+v", got4K.CacheStandardVersion, got4K.DouyinVideo)
+	}
+	if fourKVideoHits.Load() != 0 {
+		t.Fatalf("expected 0 media fetches for genuine 4K original, got %d", fourKVideoHits.Load())
+	}
+	if raw4K, rErr := os.ReadFile(filepath.Join(dir4K, "video.mp4")); rErr != nil || !bytes.Equal(raw4K, genuine4K) {
+		t.Fatalf("genuine 4K original file altered: err=%v len=%d", rErr, len(raw4K))
+	}
+
+	// Zero conflicts & zero remaining backfill candidates.
+	if conflicts, cErr := b.ListCacheConflicts(); cErr != nil || len(conflicts) != 0 {
+		t.Fatalf("expected 0 conflicts after v6 backfill, got %+v err=%v", conflicts, cErr)
+	}
+	if sum, sErr := b.BackfillSummary(); sErr != nil || sum.DouyinItems != 0 {
+		t.Fatalf("expected 0 remaining Douyin backfill candidates at v6, got sum=%+v err=%v", sum, sErr)
+	}
+
+	// 4. Convergence / anti-loop: re-inspecting ALL 3 items at v6 MUST return inspectSkipNoOp with nil postInspect!
+	for _, tc := range []struct {
+		item   library.ItemMetadata
+		detail douyin.WorkDetail
+	}{
+		{
+			item: gotLow,
+			detail: douyin.WorkDetail{
+				ID: idLowOrig, Kind: douyin.WorkKindVideo, Desc: gotLow.Desc, DurationSec: 2,
+				Author:       douyin.AuthorSummary{SecUID: secUID, Nickname: "合成作者"},
+				OriginalURLs: []string{dySrv.URL + "/aweme/v1/play/?video_id=v0200fg10000v6low001&ratio=default&watermark=0"},
+				Video: &douyin.SelectedVODStream{
+					URI: "v0200fg10000v6low001", Tier: 1080, GearName: "normal_1080_0", Width: 1080, Height: 1920, FPS: 30, BitRate: 3900000,
+					URLs: []string{dySrv.URL + "/cdn/low_1080p.mp4"},
+				},
+			},
+		},
+		{
+			item: gotNote,
+			detail: douyin.WorkDetail{
+				ID: idNoteOrig, Kind: douyin.WorkKindNote, Desc: gotNote.Desc,
+				Author: douyin.AuthorSummary{SecUID: secUID, Nickname: "合成作者"},
+				Pages: []douyin.NotePage{{
+					Index: 1, Kind: douyin.NotePageVideo, URI: "v0200fg10000v6note02", Width: 64, Height: 64,
+					ImageURLs:    []string{dySrv.URL + "/img/note_cov.jpeg"},
+					OriginalURLs: []string{dySrv.URL + "/aweme/v1/play/?video_id=v0200fg10000v6note02&ratio=default&watermark=0"},
+					VideoStream: &douyin.SelectedVODStream{
+						URI: "v0200fg10000v6note02", Tier: 1080, GearName: "normal_1080_0", Width: 1080, Height: 1920, FPS: 30, BitRate: 3900000,
+						URLs: []string{dySrv.URL + "/cdn/note_1080p.mp4"},
+					},
+				}},
+			},
+		},
+		{
+			item: got4K,
+			detail: douyin.WorkDetail{
+				ID: id4KOrig, Kind: douyin.WorkKindVideo, Desc: got4K.Desc, DurationSec: 2,
+				Author:       douyin.AuthorSummary{SecUID: secUID, Nickname: "合成作者"},
+				OriginalURLs: []string{dySrv.URL + "/aweme/v1/play/?video_id=v0200fg10000v64k003&ratio=default&watermark=0"},
+				Video: &douyin.SelectedVODStream{
+					URI: "v0200fg10000v64k003", Tier: 1080, GearName: "normal_1080_0", Width: 1080, Height: 1920, FPS: 30, BitRate: 3900000,
+					URLs: []string{dySrv.URL + "/cdn/4k_fallback_1080p.mp4"},
+				},
+			},
+		},
+	} {
+		dec := b.inspectDouyinCachedWorkDeferred(tc.detail, tc.item, CacheQueueOriginBackfill, secUID, "合成作者")
+		if dec.action != inspectSkipNoOp || dec.postInspect != nil {
+			t.Fatalf("v6 item %s must converge to inspectSkipNoOp with nil postInspect, got action=%v postInspect=%v", tc.item.RawID, dec.action, dec.postInspect != nil)
+		}
+	}
+
+	// 5. LivePhoto motion clip stamped "original" at 720x1280 vs remote 1080x1920 -> inspectEnqueue;
+	//    genuine 4K 2160x3840 LivePhoto "original" vs remote 1080x1920 -> inspectSkipNoOp.
+	lpDetail := douyin.WorkDetail{
+		ID: "7630000000000002099", Kind: douyin.WorkKindNote, Desc: "实况动图原画分辨率检查",
+		Author: douyin.AuthorSummary{SecUID: secUID, Nickname: "合成作者"},
+		Pages: []douyin.NotePage{{
+			Index: 1, Kind: douyin.NotePageLivePhoto, URI: "tos_lp_v6", Width: 64, Height: 64,
+			ImageURLs:    []string{dySrv.URL + "/img/note_cov.jpeg"},
+			OriginalURLs: []string{dySrv.URL + "/aweme/v1/play/?video_id=vid_lp_v6&ratio=default&watermark=0"},
+			VideoStream: &douyin.SelectedVODStream{
+				URI: "vid_lp_v6", Tier: 1080, GearName: "normal_1080_0", Width: 1080, Height: 1920, FPS: 30, BitRate: 3900000,
+				URLs: []string{dySrv.URL + "/cdn/note_1080p.mp4"},
+			},
+		}},
+	}
+	lpMeta720 := library.ItemMetadata{
+		Version: 1, ID: "dynamic:7630000000000002099", Site: "douyin", Kind: "dynamic", Status: "complete",
+		Desc: "实况动图原画分辨率检查", CacheStandardVersion: library.DouyinCacheStandardVersion,
+		AssetIDs: []string{"tos_lp_v6:vid_lp_v6"},
+		NotePages: []library.NotePageRecord{{
+			Index: 1, Kind: "motion", MediaID: "tos_lp_v6:vid_lp_v6", Image: "images/01.jpg", Motion: "images/01_live.mp4", Width: 64, Height: 64,
+			VideoInfo: &library.DouyinVideoInfo{MediaID: "tos_lp_v6:vid_lp_v6", File: "images/01_live.mp4", Gear: "original", QualityName: "原画", Width: 720, Height: 1280},
+		}},
+	}
+	if dec := b.inspectDouyinCachedWorkDeferred(lpDetail, lpMeta720, CacheQueueOriginBackfill, secUID, "合成作者"); dec.action != inspectEnqueue {
+		t.Fatalf("expected inspectEnqueue for 720x1280 LivePhoto original vs 1080x1920 remote, got %+v", dec)
+	}
+	lpMeta4K := lpMeta720
+	lpMeta4K.NotePages = []library.NotePageRecord{{
+		Index: 1, Kind: "motion", MediaID: "tos_lp_v6:vid_lp_v6", Image: "images/01.jpg", Motion: "images/01_live.mp4", Width: 64, Height: 64,
+		VideoInfo: &library.DouyinVideoInfo{MediaID: "tos_lp_v6:vid_lp_v6", File: "images/01_live.mp4", Gear: "original", QualityName: "原画", Width: 2160, Height: 3840},
+	}}
+	if dec := b.inspectDouyinCachedWorkDeferred(lpDetail, lpMeta4K, CacheQueueOriginBackfill, secUID, "合成作者"); dec.action != inspectSkipNoOp {
+		t.Fatalf("expected inspectSkipNoOp for genuine 4K LivePhoto original vs 1080x1920 remote, got %+v", dec)
 	}
 }

@@ -1,22 +1,31 @@
 package download
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
+	"fmt"
+	"io"
 	"math"
+	"mime"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/Eyevinn/mp4ff/mp4"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/site"
 )
 
 const (
-	douyinOriginalGear    = "original"
-	douyinOriginalQuality = "原画"
+	douyinOriginalGear          = "original"
+	douyinOriginalQuality       = "原画"
+	douyinOriginalPreProbeBytes = 64 * 1024
 )
 
 func (m *Manager) executeDouyinVideoTask(ctx context.Context, t *Task, plan WorkDownloadPlan, planner WorkPlanner) (result error) {
@@ -335,6 +344,374 @@ func (m *Manager) cacheDouyinOriginal(
 	)
 }
 
+type mp4PrefixProbe struct {
+	hasMoov     bool
+	width       int
+	height      int
+	durationSec float64
+}
+
+type douyinOriginalPreProbeResult struct {
+	buf        []byte
+	totalBytes int64
+	complete   bool
+	matchedIdx int
+}
+
+// parseMP4PrefixFromBytes scans top-level ISO BMFF boxes in a prefix buffer
+// (typically the first 64 KiB of a progressive MP4) and decodes a fast-start
+// moov box via mp4ff without touching any truncated trailing mdat payload.
+// When moov is at EOF or extends past buf, hasMoov is false.
+func parseMP4PrefixFromBytes(buf []byte, complete bool) mp4PrefixProbe {
+	var pos uint64
+	bufLen := uint64(len(buf))
+	for pos+8 <= bufLen {
+		rawSize := uint64(binary.BigEndian.Uint32(buf[pos : pos+4]))
+		boxType := string(buf[pos+4 : pos+8])
+		hdrSize := uint64(8)
+		boxSize := rawSize
+		switch rawSize {
+		case 1:
+			if pos+16 > bufLen {
+				return mp4PrefixProbe{}
+			}
+			boxSize = binary.BigEndian.Uint64(buf[pos+8 : pos+16])
+			hdrSize = 16
+		case 0:
+			if !complete {
+				return mp4PrefixProbe{}
+			}
+			boxSize = bufLen - pos
+		}
+		if boxSize < hdrSize {
+			return mp4PrefixProbe{}
+		}
+		if boxType == "moov" {
+			if boxSize > bufLen-pos {
+				return mp4PrefixProbe{}
+			}
+			box, err := mp4.DecodeBox(pos, bytes.NewReader(buf[pos:pos+boxSize]))
+			if err != nil {
+				return mp4PrefixProbe{}
+			}
+			moov, ok := box.(*mp4.MoovBox)
+			if !ok || moov == nil {
+				return mp4PrefixProbe{}
+			}
+			return extractMP4PrefixProbeFromMoov(moov)
+		}
+		if boxSize > bufLen-pos {
+			return mp4PrefixProbe{}
+		}
+		pos += boxSize
+	}
+	return mp4PrefixProbe{}
+}
+
+func extractMP4PrefixProbeFromMoov(moov *mp4.MoovBox) mp4PrefixProbe {
+	var durationSec float64
+	if moov.Mvhd != nil && moov.Mvhd.Timescale > 0 {
+		durationSec = float64(moov.Mvhd.Duration) / float64(moov.Mvhd.Timescale)
+	}
+	var bestW, bestH int
+	var bestPixels int64
+	for _, trak := range moov.Traks {
+		if trak == nil || trak.Mdia == nil || trak.Mdia.Hdlr == nil || trak.Mdia.Hdlr.HandlerType != "vide" {
+			continue
+		}
+		w, h := extractVideoTrackDimensions(trak)
+		if w > 0 && h > 0 {
+			if px := int64(w) * int64(h); px > bestPixels {
+				bestPixels = px
+				bestW, bestH = w, h
+			}
+		}
+		if trak.Mdia.Mdhd != nil && trak.Mdia.Mdhd.Timescale > 0 {
+			if vDur := float64(trak.Mdia.Mdhd.Duration) / float64(trak.Mdia.Mdhd.Timescale); vDur > durationSec {
+				durationSec = vDur
+			}
+		}
+	}
+	return mp4PrefixProbe{
+		hasMoov:     true,
+		width:       bestW,
+		height:      bestH,
+		durationSec: durationSec,
+	}
+}
+
+// douyinOriginalPreProbeRegresses reports whether a 64 KiB pre-probe confirmed
+// that the OriginalURLs stream regresses below the best bit_rate[] fallback.
+// When moov is NOT present in the first 64 KiB (e.g. moov-at-EOF 4K HEVC whose
+// totalBytes can be smaller than 1080P AVC), it returns false so the full
+// download and post-download EnsureSingleMP4Context guard make the final call.
+func douyinOriginalPreProbeRegresses(
+	probe mp4PrefixProbe,
+	totalBytes int64,
+	hasFallback bool,
+	fallbackW, fallbackH int,
+	fallbackSize, fallbackBitrate int64,
+) bool {
+	if !hasFallback || !probe.hasMoov {
+		return false
+	}
+	origPixels := int64(probe.width) * int64(probe.height)
+	fallbackPixels := int64(fallbackW) * int64(fallbackH)
+	if origPixels <= 0 || fallbackPixels <= 0 {
+		return false
+	}
+	if origPixels < fallbackPixels {
+		return true
+	}
+	if origPixels == fallbackPixels {
+		if fallbackSize > 0 && totalBytes > 0 && totalBytes <= fallbackSize {
+			return true
+		}
+		if (fallbackSize == 0 || totalBytes <= fallbackSize) &&
+			fallbackBitrate > 0 && probe.durationSec > 0 && totalBytes > 0 {
+			origBitrate := int64(float64(totalBytes*8) / probe.durationSec)
+			if origBitrate > 0 && origBitrate < fallbackBitrate {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func validateDouyinOriginalPreProbeContentType(rawCT string, statusCode int) error {
+	if err := rejectDisguisedMediaContentType(site.Douyin, rawCT, "video", statusCode); err != nil {
+		return err
+	}
+	trimmed := strings.TrimSpace(rawCT)
+	if trimmed == "" {
+		return nil
+	}
+	mediaType, _, err := mime.ParseMediaType(trimmed)
+	if err != nil {
+		mediaType = strings.ToLower(strings.TrimSpace(strings.SplitN(trimmed, ";", 2)[0]))
+	}
+	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+	if mediaType == "" || strings.HasPrefix(mediaType, "video/") ||
+		mediaType == "application/octet-stream" || mediaType == "binary/octet-stream" {
+		return nil
+	}
+	return &site.Error{
+		Site:       site.Douyin,
+		Kind:       site.ErrKindSchemaChanged,
+		HTTPStatus: statusCode,
+		Message:    fmt.Sprintf("原画响应不是有效的视频类型 (%s)", mediaType),
+	}
+}
+
+func (m *Manager) probeDouyinOriginalHeader(
+	ctx context.Context,
+	transport site.MediaTransportSpec,
+	origURLs []string,
+	fallbackW, fallbackH int,
+	fallbackSize, fallbackBitrate int64,
+) (douyinOriginalPreProbeResult, error) {
+	type validCandidate struct {
+		rawURL  string
+		origIdx int
+	}
+	var cands []validCandidate
+	for idx, raw := range origURLs {
+		u := strings.TrimSpace(raw)
+		if u == "" {
+			continue
+		}
+		if transport.ValidateURL(u) != nil {
+			continue
+		}
+		cands = append(cands, validCandidate{rawURL: u, origIdx: idx})
+	}
+	if len(cands) == 0 {
+		return douyinOriginalPreProbeResult{}, nil
+	}
+
+	httpClient := m.transportHTTPClient(transport)
+	probeOne := func(cand validCandidate) (res douyinOriginalPreProbeResult, err error, stop bool) {
+		if ctx.Err() != nil {
+			return douyinOriginalPreProbeResult{}, ctx.Err(), true
+		}
+		safeEndpoint := site.SanitizeEndpoint(cand.rawURL)
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, cand.rawURL, nil)
+		if reqErr != nil {
+			return douyinOriginalPreProbeResult{}, nil, true
+		}
+		transport.ApplyHeaders(req)
+		req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", douyinOriginalPreProbeBytes-1))
+
+		resp, doErr := httpClient.Do(req)
+		if doErr != nil {
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			if ctx.Err() != nil {
+				return douyinOriginalPreProbeResult{}, ctx.Err(), true
+			}
+			var se *site.Error
+			if errors.As(doErr, &se) && (site.IsRoundStop(se) || se.Kind == site.ErrKindBlocked) {
+				return douyinOriginalPreProbeResult{}, se, true
+			}
+			// Transient network failure: fall through to downloadWithTransportRefresh retries.
+			return douyinOriginalPreProbeResult{}, nil, true
+		}
+		defer resp.Body.Close()
+
+		if strings.TrimSpace(resp.Header.Get("x-vc-bdturing-parameters")) != "" ||
+			strings.TrimSpace(resp.Header.Get("bdturing-verify")) != "" {
+			return douyinOriginalPreProbeResult{}, &site.Error{
+				Site:       site.Douyin,
+				Kind:       site.ErrKindRiskControl,
+				HTTPStatus: resp.StatusCode,
+				Endpoint:   safeEndpoint,
+				Message:    "原画预检触发抖音动态校验拦截，已立即停止",
+			}, true
+		}
+		if resp.StatusCode == 444 {
+			return douyinOriginalPreProbeResult{}, &site.Error{
+				Site:       site.Douyin,
+				Kind:       site.ErrKindRiskControl,
+				HTTPStatus: resp.StatusCode,
+				Endpoint:   safeEndpoint,
+				Message:    "原画预检触发风控 (444)，已立即停止",
+			}, true
+		}
+		if resp.StatusCode >= 400 {
+			mapped := mapMediaHTTPStatus(site.Douyin, resp.StatusCode, safeEndpoint)
+			if site.IsRoundStop(mapped) {
+				return douyinOriginalPreProbeResult{}, mapped, true
+			}
+			if mapped.Kind == site.ErrKindForbidden || mapped.Kind == site.ErrKindUnavailable {
+				// Zero retries on 403/404/410 for this URL; advance only if another candidate exists.
+				return douyinOriginalPreProbeResult{}, mapped, false
+			}
+			// 416 or 5xx: fall through to full downloader retry policy.
+			return douyinOriginalPreProbeResult{}, nil, true
+		}
+
+		if ctErr := validateDouyinOriginalPreProbeContentType(resp.Header.Get("Content-Type"), resp.StatusCode); ctErr != nil {
+			return douyinOriginalPreProbeResult{}, ctErr, true
+		}
+
+		wrapped := site.WrapIdleReadCloser(resp.Body, 20*time.Second, func() error {
+			return errors.New("media read idle timeout")
+		})
+		defer wrapped.Close()
+
+		switch resp.StatusCode {
+		case http.StatusPartialContent:
+			cr := strings.TrimSpace(resp.Header.Get("Content-Range"))
+			start, end, total, ok := parseContentRange(cr)
+			if !ok || start != 0 || end < 0 || end >= douyinOriginalPreProbeBytes || (total > 0 && total <= end) {
+				return douyinOriginalPreProbeResult{}, nil, true
+			}
+			expectedLen := end - start + 1
+			if resp.ContentLength >= 0 && resp.ContentLength != expectedLen {
+				return douyinOriginalPreProbeResult{}, nil, true
+			}
+			buf, rErr := io.ReadAll(io.LimitReader(wrapped, expectedLen+1))
+			if rErr != nil {
+				if ctx.Err() != nil {
+					return douyinOriginalPreProbeResult{}, ctx.Err(), true
+				}
+				return douyinOriginalPreProbeResult{}, nil, true
+			}
+			if int64(len(buf)) != expectedLen {
+				return douyinOriginalPreProbeResult{}, nil, true
+			}
+			if looksLikeDisguisedTextBody(buf) {
+				return douyinOriginalPreProbeResult{}, &site.Error{
+					Site:       site.Douyin,
+					Kind:       site.ErrKindSchemaChanged,
+					HTTPStatus: resp.StatusCode,
+					Endpoint:   safeEndpoint,
+					Message:    "媒体响应正文为 HTML 或 JSON 文本，已拒绝写入",
+				}, true
+			}
+			complete := total > 0 && int64(len(buf)) == total
+			mp4Probe := parseMP4PrefixFromBytes(buf, complete)
+			if douyinOriginalPreProbeRegresses(mp4Probe, total, true, fallbackW, fallbackH, fallbackSize, fallbackBitrate) {
+				return douyinOriginalPreProbeResult{}, &site.Error{
+					Site:     site.Douyin,
+					Kind:     site.ErrKindUnavailable,
+					Endpoint: safeEndpoint,
+					Message:  "原画流清晰度或码率低于最高档位，已改用最高档位",
+				}, true
+			}
+			return douyinOriginalPreProbeResult{
+				buf:        buf,
+				totalBytes: total,
+				complete:   complete,
+				matchedIdx: cand.origIdx,
+			}, nil, true
+
+		case http.StatusOK:
+			buf, rErr := io.ReadAll(io.LimitReader(wrapped, douyinOriginalPreProbeBytes+1))
+			if rErr != nil {
+				if ctx.Err() != nil {
+					return douyinOriginalPreProbeResult{}, ctx.Err(), true
+				}
+				return douyinOriginalPreProbeResult{}, nil, true
+			}
+			if len(buf) == 0 {
+				return douyinOriginalPreProbeResult{}, nil, true
+			}
+			if looksLikeDisguisedTextBody(buf) {
+				return douyinOriginalPreProbeResult{}, &site.Error{
+					Site:       site.Douyin,
+					Kind:       site.ErrKindSchemaChanged,
+					HTTPStatus: resp.StatusCode,
+					Endpoint:   safeEndpoint,
+					Message:    "媒体响应正文为 HTML 或 JSON 文本，已拒绝写入",
+				}, true
+			}
+			complete := int64(len(buf)) <= douyinOriginalPreProbeBytes && (resp.ContentLength < 0 || int64(len(buf)) == resp.ContentLength)
+			total := resp.ContentLength
+			if complete && total <= 0 {
+				total = int64(len(buf))
+			}
+			prefix := buf
+			if len(prefix) > douyinOriginalPreProbeBytes {
+				prefix = prefix[:douyinOriginalPreProbeBytes]
+			}
+			mp4Probe := parseMP4PrefixFromBytes(prefix, complete)
+			if douyinOriginalPreProbeRegresses(mp4Probe, total, true, fallbackW, fallbackH, fallbackSize, fallbackBitrate) {
+				return douyinOriginalPreProbeResult{}, &site.Error{
+					Site:     site.Douyin,
+					Kind:     site.ErrKindUnavailable,
+					Endpoint: safeEndpoint,
+					Message:  "原画流清晰度或码率低于最高档位，已改用最高档位",
+				}, true
+			}
+			if complete {
+				return douyinOriginalPreProbeResult{
+					buf:        buf,
+					totalBytes: total,
+					complete:   true,
+					matchedIdx: cand.origIdx,
+				}, nil, true
+			}
+			// Server ignored Range and started sending a >64 KiB body; proceed cleanly with full download.
+			return douyinOriginalPreProbeResult{matchedIdx: cand.origIdx}, nil, true
+
+		default:
+			return douyinOriginalPreProbeResult{}, nil, true
+		}
+	}
+
+	var lastPermErr error
+	for _, cand := range cands {
+		res, err, stop := probeOne(cand)
+		if stop {
+			return res, err
+		}
+		lastPermErr = err
+	}
+	return douyinOriginalPreProbeResult{}, lastPermErr
+}
+
 func douyinOriginalRegressesFallback(summary MuxTrackSummary, hasFallback bool, fallbackW, fallbackH int, fallbackSize, fallbackBitrate int64) bool {
 	if !hasFallback {
 		return false
@@ -346,7 +723,7 @@ func douyinOriginalRegressesFallback(summary MuxTrackSummary, hasFallback bool, 
 			return true
 		}
 		if origPixels == fallbackPixels {
-			if fallbackSize > 0 && summary.FileBytes > 0 && summary.FileBytes < fallbackSize {
+			if fallbackSize > 0 && summary.FileBytes > 0 && summary.FileBytes <= fallbackSize {
 				return true
 			}
 			if (fallbackSize == 0 || summary.FileBytes <= fallbackSize) &&
@@ -394,15 +771,125 @@ func (m *Manager) cacheDouyinOriginalFile(
 			m.persistTaskProgress(*t)
 		}
 	}
+	writeSeededOrigFile := func(complete bool, buf []byte, totalBytes int64) error {
+		root, rel := filepath.Dir(origPath), filepath.Base(origPath)
+		if t.ItemDir != "" {
+			root = t.ItemDir
+			r, err := filepath.Rel(root, origPath)
+			if err != nil {
+				return err
+			}
+			rel = filepath.ToSlash(r)
+		}
+		if _, err := library.ResolveItemPath(root, rel); err != nil {
+			return err
+		}
+		if _, err := library.ResolveItemPath(root, rel+".part"); err != nil {
+			return err
+		}
+		if err := m.claimTaskFile(t, root, rel, origPath); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(origPath), 0o700); err != nil {
+			return err
+		}
+		partPath := origPath + ".part"
+		f, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			return err
+		}
+		if _, err := f.Write(buf); err != nil {
+			_ = f.Close()
+			_ = os.Remove(partPath)
+			return err
+		}
+		if err := f.Sync(); err != nil {
+			_ = f.Close()
+			_ = os.Remove(partPath)
+			return err
+		}
+		if err := f.Close(); err != nil {
+			_ = os.Remove(partPath)
+			return err
+		}
+		relID := taskFileIdentity(rel)
+		if complete {
+			if err := os.Rename(partPath, origPath); err != nil {
+				_ = os.Remove(partPath)
+				return err
+			}
+			t.BytesDownloaded = int64(len(buf))
+			t.TotalBytes = int64(len(buf))
+			t.Progress = 0.99
+			for i := range t.Files {
+				if taskFileIdentity(t.Files[i].Path) == relID {
+					t.Files[i].DownloadedBytes = int64(len(buf))
+					t.Files[i].TotalBytes = int64(len(buf))
+				}
+			}
+			return nil
+		}
+		t.BytesDownloaded = int64(len(buf))
+		if totalBytes > 0 {
+			t.TotalBytes = totalBytes
+			t.Progress = float64(len(buf)) / float64(totalBytes)
+			if t.Progress > 0.99 {
+				t.Progress = 0.99
+			}
+		}
+		for i := range t.Files {
+			if taskFileIdentity(t.Files[i].Path) == relID {
+				t.Files[i].DownloadedBytes = int64(len(buf))
+				if totalBytes > 0 {
+					t.Files[i].TotalBytes = totalBytes
+				}
+			}
+		}
+		return nil
+	}
 	// aweme.snssdk.com/aweme/v1/play/ 302-redirects each Range segment to a
 	// scheduled public HTTPS 443 CDN edge (docs/research/douyin.md §6.5).
 	// ValidateRedirectURL still enforces HTTPS:443, public DNS name (no IP/local),
 	// GuardedMediaDialer, 5-hop cap, and Cookie stripping.
 	origTransport := transport
 	origTransport.PublicRedirects = true
-	if _, _, err := m.downloadWithTransportRefresh(ctx, origTransport, origURLs, origPath, role, t, refreshOrig); err != nil {
-		discard()
-		return MuxTrackSummary{}, err
+
+	dlURLs := origURLs
+	downloadedComplete := false
+	if hasFallback && fallbackW > 0 && fallbackH > 0 && !fileOrPartExists(origPath) {
+		probeRes, pErr := m.probeDouyinOriginalHeader(ctx, origTransport, origURLs, fallbackW, fallbackH, fallbackSize, fallbackBitrate)
+		if pErr != nil {
+			discard()
+			return MuxTrackSummary{}, pErr
+		}
+		if probeRes.complete && len(probeRes.buf) > 0 {
+			if err := writeSeededOrigFile(true, probeRes.buf, probeRes.totalBytes); err != nil {
+				discard()
+				return MuxTrackSummary{}, err
+			}
+			downloadedComplete = true
+		} else if len(probeRes.buf) > 0 && probeRes.totalBytes > int64(len(probeRes.buf)) {
+			if err := writeSeededOrigFile(false, probeRes.buf, probeRes.totalBytes); err != nil {
+				discard()
+				return MuxTrackSummary{}, err
+			}
+			if probeRes.matchedIdx > 0 && probeRes.matchedIdx < len(origURLs) {
+				dlURLs = make([]string, 0, len(origURLs))
+				dlURLs = append(dlURLs, origURLs[probeRes.matchedIdx:]...)
+				dlURLs = append(dlURLs, origURLs[:probeRes.matchedIdx]...)
+			}
+		} else if probeRes.matchedIdx > 0 && probeRes.matchedIdx < len(origURLs) {
+			dlURLs = make([]string, 0, len(origURLs))
+			dlURLs = append(dlURLs, origURLs[probeRes.matchedIdx:]...)
+			dlURLs = append(dlURLs, origURLs[:probeRes.matchedIdx]...)
+		}
+	}
+
+	if !downloadedComplete {
+		if _, _, err := m.downloadWithTransportRefresh(ctx, origTransport, dlURLs, origPath, role, t, refreshOrig); err != nil {
+			discard()
+			return MuxTrackSummary{}, err
+		}
 	}
 	m.setFileProgress(t, role, relPath, "verifying", t.BytesDownloaded, t.TotalBytes, 0)
 	var (

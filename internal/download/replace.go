@@ -1990,13 +1990,38 @@ func videoStreamSpecsNeedUpgrade(
 	return false
 }
 
+func originalVideoResolutionNeedsUpgrade(
+	localW, localH int,
+	localQuality, localGear string,
+	remoteW, remoteH int,
+	remoteQuality, remoteGear string,
+) bool {
+	localPixels := int64(localW) * int64(localH)
+	remotePixels := int64(remoteW) * int64(remoteH)
+	if localPixels <= 0 || remotePixels <= 0 {
+		return false
+	}
+	if remotePixels > localPixels {
+		return true
+	}
+	if remotePixels < localPixels {
+		return false
+	}
+	localTier := normalizedVideoResolutionTier(localW, localH, localQuality, localGear)
+	remoteTier := normalizedVideoResolutionTier(remoteW, remoteH, remoteQuality, remoteGear)
+	return localTier > 0 && remoteTier > localTier
+}
+
 func planUpgradesSingleVideo(local library.ItemMetadata, plan WorkDownloadPlan) bool {
 	if !mediaIsValid(local, "video.mp4") || local.DouyinVideo == nil {
 		return true
 	}
 	dv := local.DouyinVideo
 	if strings.EqualFold(dv.Gear, douyinOriginalGear) || strings.Contains(dv.QualityName, douyinOriginalQuality) {
-		return false
+		return originalVideoResolutionNeedsUpgrade(
+			dv.Width, dv.Height, dv.QualityName, dv.Gear,
+			plan.Width, plan.Height, plan.QualityName, plan.VideoGear,
+		)
 	}
 	if plan.Site == site.Douyin && len(plan.OriginalURLs) > 0 &&
 		!strings.EqualFold(dv.OriginalState, "unavailable") {
@@ -2012,14 +2037,17 @@ func notePageVideoNeedsUpgrade(local *library.DouyinVideoInfo, remote PlannedNot
 	if local == nil {
 		return false
 	}
+	remoteW, remoteH := remote.effectiveVideoDims()
 	if strings.EqualFold(local.Gear, douyinOriginalGear) || strings.Contains(local.QualityName, douyinOriginalQuality) {
-		return false
+		return originalVideoResolutionNeedsUpgrade(
+			local.Width, local.Height, local.QualityName, local.Gear,
+			remoteW, remoteH, remote.QualityName, remote.Gear,
+		)
 	}
 	if len(remote.OriginalURLs) > 0 &&
 		!strings.EqualFold(local.OriginalState, "unavailable") {
 		return true
 	}
-	remoteW, remoteH := remote.effectiveVideoDims()
 	return videoStreamSpecsNeedUpgrade(
 		local.Width, local.Height, local.FPS, local.Bitrate, local.QualityName, local.Gear,
 		remoteW, remoteH, remote.FPS, remote.Bitrate, remote.QualityName, remote.Gear,
@@ -2043,12 +2071,14 @@ func singleVideoIsDowngraded(local library.ItemMetadata, plan WorkDownloadPlan) 
 	if durationChangedSubstantively(local.Duration, plan.DurationSec) {
 		return false
 	}
-	if plan.Site == site.Douyin && strings.EqualFold(dv.Gear, douyinOriginalGear) &&
-		len(plan.OriginalURLs) == 0 && !strings.EqualFold(plan.VideoGear, douyinOriginalGear) {
+	localPixels := int64(dv.Width) * int64(dv.Height)
+	planPixels := int64(plan.Width) * int64(plan.Height)
+	isLocalOriginal := strings.EqualFold(dv.Gear, douyinOriginalGear) || strings.Contains(dv.QualityName, douyinOriginalQuality)
+	if plan.Site == site.Douyin && isLocalOriginal &&
+		len(plan.OriginalURLs) == 0 && !strings.EqualFold(plan.VideoGear, douyinOriginalGear) &&
+		!(localPixels > 0 && planPixels > localPixels) {
 		return true
 	}
-	localPixels := dv.Width * dv.Height
-	planPixels := plan.Width * plan.Height
 	if localPixels > 0 && planPixels > 0 && planPixels < localPixels {
 		return true
 	}
@@ -2063,13 +2093,15 @@ func videoPageDowngradesLocalInfo(siteID site.ID, local *library.DouyinVideoInfo
 	if local == nil {
 		return false
 	}
-	if siteID == site.Douyin && strings.EqualFold(local.Gear, douyinOriginalGear) &&
-		len(page.OriginalURLs) == 0 && !strings.EqualFold(page.Gear, douyinOriginalGear) {
-		return true
-	}
 	pageW, pageH := page.effectiveVideoDims()
 	localPixels := int64(local.Width) * int64(local.Height)
 	pagePixels := int64(pageW) * int64(pageH)
+	isLocalOriginal := strings.EqualFold(local.Gear, douyinOriginalGear) || strings.Contains(local.QualityName, douyinOriginalQuality)
+	if siteID == site.Douyin && isLocalOriginal &&
+		len(page.OriginalURLs) == 0 && !strings.EqualFold(page.Gear, douyinOriginalGear) &&
+		!(localPixels > 0 && pagePixels > localPixels) {
+		return true
+	}
 	if localPixels > 0 && pagePixels > 0 && pagePixels < localPixels {
 		return true
 	}
