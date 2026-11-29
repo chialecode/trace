@@ -465,6 +465,9 @@ func (b *Backend) ScanLocalBilibiliVideos(
 			}
 		case LocalImportStatusPendingAutoCache:
 			plan.PendingAutoCacheCount++
+			if c.SilentM4S {
+				plan.SilentM4SCount++
+			}
 		case LocalImportStatusAlreadyCached:
 			plan.AlreadyCachedCount++
 		case LocalImportStatusEmptyDir:
@@ -502,6 +505,9 @@ func (b *Backend) ScanLocalBilibiliVideos(
 		case LocalImportStatusPendingAutoCache:
 			as.PendingAutoCacheCount++
 			as.TotalBytes += c.TotalBytes
+			if c.SilentM4S {
+				as.SilentM4SCount++
+			}
 		case LocalImportStatusAlreadyCached:
 			as.AlreadyCachedCount++
 		case LocalImportStatusEmptyDir:

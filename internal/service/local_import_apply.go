@@ -217,6 +217,12 @@ func (b *Backend) stageOneLocalCandidate(
 	if err := os.MkdirAll(itemDir, 0o700); err != nil {
 		return stats, err
 	}
+	stagedOK := false
+	defer func() {
+		if !stagedOK {
+			_ = os.RemoveAll(itemDir)
+		}
+	}()
 
 	var (
 		mediaFiles          []library.MediaFile
@@ -514,6 +520,7 @@ func (b *Backend) stageOneLocalCandidate(
 	if err := storage.WriteFileAtomic(filepath.Join(itemDir, "item.json"), rawManifest, 0o600); err != nil {
 		return stats, fmt.Errorf("写入 item.json 失败：%w", err)
 	}
+	stagedOK = true
 	return stats, nil
 }
 

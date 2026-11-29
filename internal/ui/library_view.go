@@ -784,7 +784,11 @@ func (a *App) cachedDetailPost(item library.ItemMetadata) PostCardData {
 }
 
 func isSyntheticLocalID(rawID string) bool {
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(rawID)), "legacy_")
+	s := strings.ToLower(strings.TrimSpace(rawID))
+	if idx := strings.LastIndex(s, ":"); idx >= 0 {
+		s = strings.TrimSpace(s[idx+1:])
+	}
+	return strings.HasPrefix(s, "legacy_")
 }
 
 func libraryItemParseInput(item library.ItemMetadata) string {

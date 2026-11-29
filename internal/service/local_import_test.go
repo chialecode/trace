@@ -802,6 +802,10 @@ func TestScanAndApplyPendingAutoCacheSubscribedAccount(t *testing.T) {
 	mp4TodayStarted := buildSyntheticLocalMP4(t, 45, true, false)
 	mp4Completed := buildSyntheticLocalMP4(t, 50, true, false)
 	mp4NoFullCache := buildSyntheticLocalMP4(t, 40, true, false)
+	m4sPendingSilent, err := download.BuildSyntheticVideoM4S(60, 30)
+	if err != nil {
+		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
+	}
 
 	// 1. Newly subscribed UP with fullCache enabled, never swept (FullCacheAt == "").
 	if _, err := b.subs.Create("新订阅未首扫", "", []subscription.AccountRef{
@@ -840,6 +844,7 @@ func TestScanAndApplyPendingAutoCacheSubscribedAccount(t *testing.T) {
 
 	root := t.TempDir()
 	writeTestFile(t, filepath.Join(root, "未首扫UP", "2024-06-01 待自动下载视频一", "1 视频.mp4"), mp4New)
+	writeTestFile(t, filepath.Join(root, "未首扫UP", "2024-06-05 待自动下载静音流", "1 仅视频.m4s"), m4sPendingSilent)
 	writeTestFile(t, filepath.Join(root, "今日首扫中UP", "2024-06-02 待自动下载视频二", "1 视频.mp4"), mp4TodayStarted)
 	writeTestFile(t, filepath.Join(root, "已首扫UP", "2024-06-03 下架残留视频", "1 视频.mp4"), mp4Completed)
 	writeTestFile(t, filepath.Join(root, "未开全部缓存UP", "2024-06-04 历史视频", "1 视频.mp4"), mp4NoFullCache)
@@ -848,13 +853,15 @@ func TestScanAndApplyPendingAutoCacheSubscribedAccount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ScanLocalBilibiliVideos: %v", err)
 	}
-	if plan.PendingAutoCacheCount != 2 || plan.ReadyCount != 2 {
-		t.Fatalf("counts: pendingAuto=%d ready=%d, want 2/2", plan.PendingAutoCacheCount, plan.ReadyCount)
+	if plan.PendingAutoCacheCount != 3 || plan.ReadyCount != 2 || plan.SilentM4SCount != 1 {
+		t.Fatalf("counts: pendingAuto=%d ready=%d silentM4s=%d, want 3/2/1", plan.PendingAutoCacheCount, plan.ReadyCount, plan.SilentM4SCount)
 	}
 
 	byFolder := map[string]LocalBilibiliCandidate{}
 	for _, c := range plan.Candidates {
-		byFolder[c.FolderAuthor] = c
+		if _, exists := byFolder[c.FolderAuthor]; !exists || !c.SilentM4S {
+			byFolder[c.FolderAuthor] = c
+		}
 	}
 	for _, folder := range []string{"未首扫UP", "今日首扫中UP"} {
 		c := byFolder[folder]
@@ -875,22 +882,22 @@ func TestScanAndApplyPendingAutoCacheSubscribedAccount(t *testing.T) {
 		}
 	}
 
-	// Author summary should reflect PendingAutoCache flag & counts.
+	// Author summary should reflect PendingAutoCache flag, counts, AND SilentM4SCount alignment.
 	authorByFolder := map[string]LocalBilibiliAuthorSummary{}
 	for _, au := range plan.Authors {
 		authorByFolder[au.FolderName] = au
 	}
-	if !authorByFolder["未首扫UP"].PendingAutoCache || authorByFolder["未首扫UP"].PendingAutoCacheCount != 1 {
-		t.Fatalf("author summary 未首扫UP = %+v", authorByFolder["未首扫UP"])
+	if !authorByFolder["未首扫UP"].PendingAutoCache || authorByFolder["未首扫UP"].PendingAutoCacheCount != 2 || authorByFolder["未首扫UP"].SilentM4SCount != 1 {
+		t.Fatalf("author summary 未首扫UP = %+v, want pendingAuto=2 silentM4s=1", authorByFolder["未首扫UP"])
 	}
 
-	// Default Apply (SelectedIDs == nil) imports ONLY the 2 ready items, skipping both pending_auto_cache items!
+	// Default Apply (SelectedIDs == nil) imports ONLY the 2 ready items, skipping all 3 pending_auto_cache items!
 	sumDefault, err := b.ApplyLocalBilibiliImport(context.Background(), plan, LocalBilibiliImportOptions{}, nil)
 	if err != nil {
 		t.Fatalf("ApplyLocalBilibiliImport(default): %v", err)
 	}
-	if sumDefault.Imported != 2 || sumDefault.Skipped != 2 {
-		t.Fatalf("default apply summary = %+v, want imported=2 skipped=2", sumDefault)
+	if sumDefault.Imported != 2 || sumDefault.Skipped != 3 {
+		t.Fatalf("default apply summary = %+v, want imported=2 skipped=3", sumDefault)
 	}
 	if _, ok, _ := b.lib.GetItem(byFolder["未首扫UP"].ItemKey); ok {
 		t.Fatal("pending_auto_cache item must NOT be imported by default")
@@ -912,6 +919,41 @@ func TestScanAndApplyPendingAutoCacheSubscribedAccount(t *testing.T) {
 	}
 	if httpCalls.Load() != 0 {
 		t.Fatalf("expected zero network requests, got %d", httpCalls.Load())
+	}
+}
+
+func TestApplyLocalBilibiliImportPartialFailureDoesNotInflateSkipped(t *testing.T) {
+	b, _ := localImportTestBackend(t, nil)
+	p1Raw := buildSyntheticLocalMP4(t, 45, true, false)
+	p2Raw := buildSyntheticLocalMP4(t, 60, true, false)
+	goodRaw := buildSyntheticLocalMP4(t, 50, true, false)
+
+	srcRoot := t.TempDir()
+	// Candidate 1 has 2 parts; we remove part 2 between Scan and Apply so staging writes P01.mp4
+	// into itemDir and then fails before writing item.json.
+	failingP2Path := filepath.Join(srcRoot, "批处理作者", "2024-10-01 中途失败条目", "2 第二部分.mp4")
+	writeTestFile(t, filepath.Join(srcRoot, "批处理作者", "2024-10-01 中途失败条目", "1 第一部分.mp4"), p1Raw)
+	writeTestFile(t, failingP2Path, p2Raw)
+	// Candidate 2 succeeds cleanly.
+	writeTestFile(t, filepath.Join(srcRoot, "批处理作者", "2024-10-02 正常成功条目", "1 正片.mp4"), goodRaw)
+
+	plan, err := b.ScanLocalBilibiliVideos(context.Background(), srcRoot, LocalBilibiliScanOptions{}, nil)
+	if err != nil {
+		t.Fatalf("ScanLocalBilibiliVideos: %v", err)
+	}
+	if plan.ReadyCount != 2 {
+		t.Fatalf("ReadyCount = %d, want 2", plan.ReadyCount)
+	}
+	if err := os.Remove(failingP2Path); err != nil {
+		t.Fatalf("remove part2 before apply: %v", err)
+	}
+
+	sum, err := b.ApplyLocalBilibiliImport(context.Background(), plan, LocalBilibiliImportOptions{}, nil)
+	if err != nil {
+		t.Fatalf("ApplyLocalBilibiliImport: %v", err)
+	}
+	if sum.Imported != 1 || len(sum.Errors) != 1 || sum.Skipped != 0 {
+		t.Fatalf("partial failure summary = %+v, want imported=1 errors=1 skipped=0", sum)
 	}
 }
 

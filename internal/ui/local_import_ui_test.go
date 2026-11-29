@@ -96,31 +96,49 @@ func TestLocalImportedItemUICompatibility(t *testing.T) {
 	}
 	app.CompleteLogin()
 
-	// Seed a synthetic local-imported item (Mid == 0, local_* author bucket, legacy_* synthetic ID, empty URL).
+	// Seed two synthetic local-imported items into the real library:
+	// 1) local_* author bucket, Mid == 0, synthetic legacy_* ID, empty URL
+	// 2) real BVID item (positive control for 本机详情更多 and UID rendering)
 	srcRoot := t.TempDir()
 	mp4Bytes := buildUITestMP4(t, 60)
+	mp4RealBV := buildUITestMP4(t, 45)
 	writeUITestFile(t, filepath.Join(srcRoot, "纯本地测试UP", "2024-08-15 离线合成视频", "1 正片.mp4"), mp4Bytes)
+	writeUITestFile(t, filepath.Join(srcRoot, "真实UID作者", "2024-08-16 真实BV视频 BV1xx411c7mD", "1 正片.mp4"), mp4RealBV)
 
-	scanJob, err := app.backend.StartLocalBilibiliScan(srcRoot, service.LocalBilibiliScanOptions{})
+	scanJob, err := app.backend.StartLocalBilibiliScan(srcRoot, service.LocalBilibiliScanOptions{
+		AuthorUIDOverrides: map[string]string{"真实UID作者": "8888"},
+	})
 	if err != nil {
 		t.Fatalf("StartLocalBilibiliScan: %v", err)
 	}
 	waitLocalImportJobStatus(t, app, scanJob.ID, service.TransferReady)
 	plan, ok := app.backend.LocalBilibiliScanPlan(scanJob.ID)
-	if !ok || len(plan.Candidates) != 1 {
+	if !ok || len(plan.Candidates) != 2 {
 		t.Fatalf("unexpected scan plan: ok=%v len=%d", ok, len(plan.Candidates))
 	}
-	cand := plan.Candidates[0]
+	var cand, realCand service.LocalBilibiliCandidate
+	for _, c := range plan.Candidates {
+		if strings.HasPrefix(c.RawID, "legacy_") {
+			cand = c
+		} else if c.RawID == "BV1xx411c7mD" {
+			realCand = c
+		}
+	}
 	if !strings.HasPrefix(cand.AuthorUID, "local_") || cand.AuthorMid != 0 || !strings.HasPrefix(cand.RawID, "legacy_") {
 		t.Fatalf("expected local_* / Mid=0 / legacy_* candidate, got %+v", cand)
 	}
+	if realCand.AuthorMid != 8888 || realCand.RawID != "BV1xx411c7mD" {
+		t.Fatalf("expected positive-control real BV candidate, got %+v", realCand)
+	}
 
-	if _, err := app.backend.StartLocalBilibiliImport(scanJob.ID, service.LocalBilibiliImportOptions{}); err != nil {
+	if _, err := app.backend.StartLocalBilibiliImport(scanJob.ID, service.LocalBilibiliImportOptions{
+		AuthorUIDOverrides: map[string]string{"真实UID作者": "8888"},
+	}); err != nil {
 		t.Fatalf("StartLocalBilibiliImport: %v", err)
 	}
 	waitLocalImportJobStatus(t, app, scanJob.ID, service.TransferDone)
 
-	// 2. Desktop library filtering with bilibili:local_* must populate AuthorRefs & find the imported item.
+	// 2. Desktop library filtering with bilibili:local_* must populate AuthorRefs & find ONLY the local_* item.
 	app.Navigate(RouteLibrary)
 	app.LibraryAuthorKey = "bilibili:" + cand.AuthorUID
 	_, authorRefs := app.libraryAuthorFilter()
@@ -132,18 +150,25 @@ func TestLocalImportedItemUICompatibility(t *testing.T) {
 		t.Fatalf("filtered LibraryItems = %+v, want itemKey=%s", app.LibraryItems, cand.ItemKey)
 	}
 
-	// 3. Synthetic legacy_* URL & parse input helpers must NEVER fabricate a fake bilibili.com/video/legacy_* URL.
+	// 3. Synthetic legacy_* URL & parse input helpers must NEVER fabricate a fake bilibili.com/video/legacy_* URL,
+	//    including when RawID is empty and fallback ID carries the "video:legacy_..." prefix.
 	meta := app.LibraryItems[0]
 	if got := libraryItemParseInput(meta); got != "" {
 		t.Fatalf("libraryItemParseInput(legacy_*) = %q, want empty", got)
 	}
+	if got := libraryItemParseInput(library.ItemMetadata{Site: "bilibili", Kind: "video", ID: "video:legacy_abcdef123456", RawID: "", URL: ""}); got != "" {
+		t.Fatalf("libraryItemParseInput(ID=video:legacy_*, RawID='') = %q, want empty", got)
+	}
 	if got := postTargetURL(PostCardData{Site: meta.Site, Kind: meta.Kind, RawID: meta.RawID, URL: meta.URL}); got != "" {
 		t.Fatalf("postTargetURL(legacy_*) = %q, want empty", got)
+	}
+	if got := postTargetURL(PostCardData{Site: "bilibili", Kind: "video", RawID: "video:legacy_abcdef123456", URL: ""}); got != "" {
+		t.Fatalf("postTargetURL(video:legacy_*) = %q, want empty", got)
 	}
 
 	// 4. Offline video detail view must render "· 本地导入" (never "· UID 0"),
 	//    render "本地存档: legacy_..." (never "BVID: legacy_..."),
-	//    and hide "在解析页打开" / "复制链接" / "在浏览器中打开".
+	//    and hide "本机详情更多" ("在解析页打开" / "复制链接" / "在浏览器中打开").
 	app.OpenLibraryItemDetail(meta)
 	tt := ui.NewTester(app.View, 1280, 860)
 	texts := strings.Join(tt.Texts(), "\n")
@@ -159,15 +184,27 @@ func TestLocalImportedItemUICompatibility(t *testing.T) {
 	if strings.Contains(texts, "bilibili.com/video/legacy_") {
 		t.Fatalf("offline detail fabricated fake legacy_ URL; texts:\n%s", texts)
 	}
-	// Detail header more-menu button should be hidden when there are no parse/link actions.
-	if _, found := tt.Find("离线详情更多菜单"); found {
-		t.Fatal("expected 离线详情更多菜单 to be hidden for legacy_* item without source URL")
+	// Detail header more-menu button ("本机详情更多") must be hidden when there are no parse/link actions.
+	if _, found := tt.Find("本机详情更多"); found {
+		t.Fatal("expected 本机详情更多 to be hidden for legacy_* item without source URL")
 	}
 	if tt.HasText("在解析页打开") || tt.HasText("复制链接") || tt.HasText("在浏览器中打开") {
 		t.Fatalf("legacy_* item must hide parse/copy/browser actions; texts:\n%s", texts)
 	}
-	// Also test library.ItemMetadata with explicit empty URL & legacy ID directly.
-	_ = library.ItemMetadata{}
+
+	// 5. Positive control: a real BVID offline video item persisted in library MUST render "本机详情更多" and "· UID 8888".
+	realMeta, foundReal, err := app.backend.GetLibraryItem(realCand.ItemKey)
+	if err != nil || !foundReal {
+		t.Fatalf("GetLibraryItem(%s): found=%v err=%v", realCand.ItemKey, foundReal, err)
+	}
+	app.OpenLibraryItemDetail(realMeta)
+	tt.Frame()
+	if _, found := tt.Find("本机详情更多"); !found {
+		t.Fatal("expected 本机详情更多 to be present for real BVID offline video item (positive control)")
+	}
+	if !tt.HasText("· UID 8888") {
+		t.Fatalf("expected '· UID 8888' for positive-control real BVID item; texts=%v", tt.Texts())
+	}
 }
 
 func TestLocalImportModalEndToEndAndPendingAutoCache(t *testing.T) {
