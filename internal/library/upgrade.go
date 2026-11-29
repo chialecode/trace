@@ -125,43 +125,53 @@ func (s *Store) CheckUpgradeKeys(ctx context.Context, client *bilibili.Client, k
 			}
 		}
 
-		// Probe P1 only (data-and-cache.md §2.7).
-		part := &meta.Parts[0]
-		if part.CID <= 0 {
-			continue
-		}
-		plan, err := client.PlayURL(ctx, meta.RawID, part.CID, opts)
-		if err != nil {
-			return upgradable, err
-		}
-
-		part.Available = PartAvailableInfo{
-			AcceptQuality: plan.Available.AcceptQuality,
-			Formats:       plan.Available.Formats,
-			Returned:      plan.Available.Returned,
-			BestVideo:     plan.Available.BestVideo,
-			BestAudio:     plan.Available.BestAudio,
-			HasDolby:      plan.Available.HasDolby,
-			HasFlac:       plan.Available.HasFlac,
-			ProbedAt:      nowStr,
-			Downgraded:    plan.Available.Downgraded,
-			DowngradeHint: plan.Available.DowngradeHint,
-		}
-
+		// Probe all cached parts (P1..PN) respecting opts.TargetQn.
 		var hints []string
-		if bilibili.QualityRank(plan.Video.Quality) > bilibili.QualityRank(part.Video.Quality) {
-			hints = append(hints, fmt.Sprintf("P%02d 视频可由 %s (%d) 升级至 %s (%d)",
-				part.Page,
-				bilibili.QualityName(part.Video.Quality), part.Video.Quality,
-				plan.Video.QualityName, plan.Video.Quality,
-			))
+		probedAny := false
+		for idx := range meta.Parts {
+			if err := ctx.Err(); err != nil {
+				return upgradable, err
+			}
+			part := &meta.Parts[idx]
+			if part.CID <= 0 {
+				continue
+			}
+			plan, err := client.PlayURL(ctx, meta.RawID, part.CID, opts)
+			if err != nil {
+				return upgradable, err
+			}
+			probedAny = true
+
+			part.Available = PartAvailableInfo{
+				AcceptQuality: plan.Available.AcceptQuality,
+				Formats:       plan.Available.Formats,
+				Returned:      plan.Available.Returned,
+				BestVideo:     plan.Available.BestVideo,
+				BestAudio:     plan.Available.BestAudio,
+				HasDolby:      plan.Available.HasDolby,
+				HasFlac:       plan.Available.HasFlac,
+				ProbedAt:      nowStr,
+				Downgraded:    plan.Available.Downgraded,
+				DowngradeHint: plan.Available.DowngradeHint,
+			}
+
+			if bilibili.QualityRank(plan.Video.Quality) > bilibili.QualityRank(part.Video.Quality) {
+				hints = append(hints, fmt.Sprintf("P%02d 视频可由 %s (%d) 升级至 %s (%d)",
+					part.Page,
+					bilibili.QualityName(part.Video.Quality), part.Video.Quality,
+					plan.Video.QualityName, plan.Video.Quality,
+				))
+			}
+			if plan.Audio != nil && audioPriority(plan.Audio.Quality) > audioPriority(part.Audio.Quality) {
+				hints = append(hints, fmt.Sprintf("P%02d 音频可由 %s 升级至 %s",
+					part.Page,
+					part.Audio.Name,
+					plan.Audio.Name,
+				))
+			}
 		}
-		if plan.Audio != nil && audioPriority(plan.Audio.Quality) > audioPriority(part.Audio.Quality) {
-			hints = append(hints, fmt.Sprintf("P%02d 音频可由 %s 升级至 %s",
-				part.Page,
-				part.Audio.Name,
-				plan.Audio.Name,
-			))
+		if !probedAny {
+			continue
 		}
 
 		meta.UpgradeCheckedAt = nowStr

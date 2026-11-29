@@ -375,9 +375,15 @@ func (b *Backend) scanSiteBackfillCandidates(siteID site.ID, excludeKeys map[str
 			continue
 		}
 		if siteID == site.Bilibili && strings.EqualFold(meta.Kind, "video") && !library.NeedsCompletion(meta) {
-			lastChecked := latestCheckedTime(meta.RecheckedAt, meta.UpgradeCheckedAt)
-			if !lastChecked.IsZero() && now.Sub(lastChecked) < bilibiliRecheckCooldown {
-				continue
+			// Only enforce the 7-day RecheckedAt cooldown when the item was already
+			// probed at the active standard version (or has reached targetStd).
+			// Legacy items rechecked under an older standard (< targetStd) must not
+			// be hidden from one-click backfill when a new standard is rolled out.
+			if meta.CacheStandardVersion >= targetStd || meta.RecheckedStandardVersion >= targetStd {
+				lastChecked := latestCheckedTime(meta.RecheckedAt, meta.UpgradeCheckedAt)
+				if !lastChecked.IsZero() && now.Sub(lastChecked) < bilibiliRecheckCooldown {
+					continue
+				}
 			}
 		}
 		out = append(out, meta)
@@ -450,13 +456,19 @@ func (b *Backend) StartBackfill(ctx context.Context) ([]CacheQueueTask, error) {
 			continue
 		}
 		totalCandidates += len(cands)
-		if authErr := b.requireSiteLogin(sid); authErr != nil {
-			if firstAuthErr == nil {
-				firstAuthErr = authErr
-			}
-			continue
+		initialPhase := backfillPhaseSiteStandard
+		if sid == site.Bilibili && bilibiliHasAnyAudioSidecarMeta(cands) {
+			initialPhase = backfillPhaseOfflineAudio
 		}
-		t, eErr := b.startSiteBackfillTask(sid, len(cands))
+		if initialPhase != backfillPhaseOfflineAudio {
+			if authErr := b.requireSiteLogin(sid); authErr != nil {
+				if firstAuthErr == nil {
+					firstAuthErr = authErr
+				}
+				continue
+			}
+		}
+		t, eErr := b.startSiteBackfillTask(sid, len(cands), initialPhase)
 		if eErr != nil {
 			return started, eErr
 		}
@@ -475,9 +487,12 @@ func (b *Backend) StartBackfill(ctx context.Context) ([]CacheQueueTask, error) {
 	return started, nil
 }
 
-func (b *Backend) startSiteBackfillTask(siteID site.ID, total int) (CacheQueueTask, error) {
+func (b *Backend) startSiteBackfillTask(siteID site.ID, total int, initialPhase string) (CacheQueueTask, error) {
 	if existing, ok := b.FindCacheQueueTask(string(siteID), CacheQueueBackfillUser, CacheQueueListSiteBackfill); ok {
 		return existing, nil
+	}
+	if initialPhase != backfillPhaseOfflineAudio {
+		initialPhase = backfillPhaseSiteStandard
 	}
 	m := b.queue
 	m.mu.Lock()
@@ -507,7 +522,7 @@ func (b *Backend) startSiteBackfillTask(siteID site.ID, total int) (CacheQueueTa
 		List:          CacheQueueListSiteBackfill,
 		Kind:          CacheQueueKindSiteBackfill,
 		Origin:        CacheQueueOriginBackfill,
-		BackfillPhase: backfillPhaseSiteStandard,
+		BackfillPhase: initialPhase,
 		BackfillTotal: total,
 		HasMore:       true,
 		RestThreshold: m.pickRestThresholdForSiteLocked(siteID),
@@ -639,6 +654,12 @@ func isWeiboBackfillRecord(r cacheQueueRecord) bool {
 
 func isSiteBackfillRecord(r cacheQueueRecord) bool {
 	return strings.EqualFold(strings.TrimSpace(r.List), CacheQueueListSiteBackfill)
+}
+
+func isBilibiliOfflineAudioPhase(r cacheQueueRecord) bool {
+	return isSiteBackfillRecord(r) &&
+		strings.EqualFold(strings.TrimSpace(r.Site), string(site.Bilibili)) &&
+		r.BackfillPhase == backfillPhaseOfflineAudio
 }
 
 func (m *cacheQueueManager) siteRiskBackoffOnly(siteID site.ID, now time.Time) (bool, time.Time) {
@@ -1624,6 +1645,153 @@ func (m *cacheQueueManager) publishBackfillBatchLibraryChanged(updatedKeys []str
 	m.b.events.PublishSite(EventLibraryChanged, string(site.Weibo), fmt.Sprintf("backfill:offline_links:%d", len(updatedKeys)))
 }
 
+func bilibiliHasAudioSidecarMeta(meta library.ItemMetadata) bool {
+	if !strings.EqualFold(strings.TrimSpace(meta.Site), string(site.Bilibili)) ||
+		!strings.EqualFold(strings.TrimSpace(meta.Kind), "video") {
+		return false
+	}
+	for _, part := range meta.Parts {
+		rel := strings.TrimSpace(part.Audio.SavedAs)
+		if rel != "" && rel != part.File {
+			return true
+		}
+	}
+	for _, mf := range meta.Media {
+		if mf.Role == "audio" && strings.TrimSpace(mf.Path) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func bilibiliHasAnyAudioSidecarMeta(items []library.ItemMetadata) bool {
+	for _, item := range items {
+		if bilibiliHasAudioSidecarMeta(item) {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *Backend) repairBilibiliOfflineSidecars(ctx context.Context, meta library.ItemMetadata) (repairedCount int, stampedV4 bool, err error) {
+	if b == nil || b.lib == nil {
+		return 0, false, nil
+	}
+	fresh, ok, gErr := b.lib.GetItem(meta.ItemKey)
+	if gErr != nil {
+		return 0, false, gErr
+	}
+	if !ok || strings.TrimSpace(fresh.ItemDir) == "" {
+		return 0, false, nil
+	}
+
+	seen := make(map[string]bool)
+	var sidecarRels []string
+	for _, part := range fresh.Parts {
+		rel := strings.TrimSpace(part.Audio.SavedAs)
+		if rel != "" && rel != part.File && !seen[rel] {
+			seen[rel] = true
+			sidecarRels = append(sidecarRels, rel)
+		}
+	}
+	for _, mf := range fresh.Media {
+		if mf.Role == "audio" && strings.TrimSpace(mf.Path) != "" && !seen[mf.Path] {
+			seen[mf.Path] = true
+			sidecarRels = append(sidecarRels, mf.Path)
+		}
+	}
+
+	allSidecarsHealthy := true
+	for _, rel := range sidecarRels {
+		if err := ctx.Err(); err != nil {
+			return repairedCount, false, err
+		}
+		full, rErr := library.ResolveItemPath(fresh.ItemDir, rel)
+		if rErr != nil {
+			allSidecarsHealthy = false
+			continue
+		}
+		needs, nErr := download.NeedsAudioM4SDefragment(full)
+		if nErr != nil {
+			allSidecarsHealthy = false
+			continue
+		}
+		if !needs {
+			continue
+		}
+		summary, dErr := download.DefragmentAudioM4SContext(ctx, full, full)
+		if dErr != nil {
+			allSidecarsHealthy = false
+			if isBackfillStorageError(dErr) || ctx.Err() != nil {
+				return repairedCount, false, dErr
+			}
+			b.logError("backfill.bilibili_offline_audio", dErr)
+			continue
+		}
+		updatedMedia := false
+		for i := range fresh.Media {
+			if fresh.Media[i].Path == rel {
+				fresh.Media[i].Bytes = summary.FileBytes
+				fresh.Media[i].SHA256 = summary.SHA256
+				updatedMedia = true
+				break
+			}
+		}
+		if !updatedMedia {
+			fresh.Media = append(fresh.Media, library.MediaFile{
+				Role:   "audio",
+				Path:   rel,
+				Bytes:  summary.FileBytes,
+				SHA256: summary.SHA256,
+			})
+		}
+		repairedCount++
+	}
+
+	now := time.Now().UTC()
+	if b.queue != nil && b.queue.clock != nil {
+		now = b.queue.clock.Now().UTC()
+	}
+	dlCfg := b.GetSettings().Download
+	allChaptersReady := len(fresh.Parts) > 0
+	for _, p := range fresh.Parts {
+		if p.CID > 0 && !p.ChaptersChecked && len(p.Chapters) == 0 {
+			allChaptersReady = false
+			break
+		}
+	}
+	if allSidecarsHealthy &&
+		fresh.Status == "complete" &&
+		!library.NeedsCompletion(fresh) &&
+		len(fresh.Missing) == 0 &&
+		fresh.CacheStandardVersion >= 3 &&
+		fresh.CacheStandardVersion < library.BilibiliVideoStandardVersion &&
+		allChaptersReady &&
+		bilibiliVideoStreamsAtCeiling(fresh, dlCfg, now) &&
+		bilibiliVideoExtrasSatisfied(fresh, dlCfg) {
+		fresh.CacheStandardVersion = library.BilibiliVideoStandardVersion
+		stampedV4 = true
+	}
+
+	if repairedCount > 0 || stampedV4 {
+		if _, sErr := b.lib.SaveItemMetadataOnly(fresh.ItemDir, fresh); sErr != nil {
+			return repairedCount, false, sErr
+		}
+	}
+	return repairedCount, stampedV4, nil
+}
+
+func (m *cacheQueueManager) publishBilibiliOfflineAudioLibraryChanged(updatedKeys []string) {
+	if m == nil || m.b == nil || m.b.events == nil || len(updatedKeys) == 0 {
+		return
+	}
+	if len(updatedKeys) == 1 {
+		m.b.events.PublishSite(EventLibraryChanged, string(site.Bilibili), updatedKeys[0])
+		return
+	}
+	m.b.events.PublishSite(EventLibraryChanged, string(site.Bilibili), fmt.Sprintf("backfill:offline_audio:%d", len(updatedKeys)))
+}
+
 // advanceSiteBackfillStep executes one unit of cross-site historical cache
 // backfill for bilibili, douyin, or x (covering historical cached forwards and
 // unsubscribed creators' items below library.SiteCacheStandardVersion; DEC-096).
@@ -1676,6 +1844,113 @@ func (m *cacheQueueManager) advanceSiteBackfillStep(ctx context.Context, entry *
 		if m.b.events != nil {
 			m.b.events.PublishSite(EventLibraryChanged, string(siteID), "backfill:completed")
 		}
+		return
+	}
+
+	// Pure offline zero-API repair pass for Bilibili Hi-Res/Dolby audio sidecar .m4a
+	// defragmentation (0 API calls, 0 delay, works without login or during site backoff).
+	if siteID == site.Bilibili {
+		var offlineBatch []library.ItemMetadata
+		for _, c := range cands {
+			if bilibiliHasAudioSidecarMeta(c) && !entry.rt.offlineAudioDone[c.ItemKey] {
+				offlineBatch = append(offlineBatch, c)
+			}
+		}
+		if len(offlineBatch) > 0 {
+			entry.rec.BackfillPhase = backfillPhaseOfflineAudio
+			entry.rec.UpdatedAt = m.nowRFC3339()
+			m.mu.Unlock()
+
+			nowStr := m.nowRFC3339()
+			var checkedKeys []string
+			var stampedKeys []string
+			var updatedKeys []string
+			var recentAdded []CacheQueueRecentItem
+			var storagePauseErr error
+			for _, item := range offlineBatch {
+				if ctx.Err() != nil {
+					break
+				}
+				repaired, stampedV4, rErr := m.b.repairBilibiliOfflineSidecars(ctx, item)
+				if rErr != nil {
+					if isBackfillStorageError(rErr) {
+						storagePauseErr = rErr
+						break
+					}
+					checkedKeys = append(checkedKeys, item.ItemKey)
+					continue
+				}
+				checkedKeys = append(checkedKeys, item.ItemKey)
+				if repaired > 0 || stampedV4 {
+					updatedKeys = append(updatedKeys, item.ItemKey)
+				}
+				if stampedV4 {
+					stampedKeys = append(stampedKeys, item.ItemKey)
+					recentAdded = append(recentAdded, CacheQueueRecentItem{
+						ItemKey:  item.ItemKey,
+						Title:    sanitizeQueueText(trimQueueSummaryTitle(firstNonEmpty(item.Title, item.RawID))),
+						CachedAt: nowStr,
+					})
+				}
+			}
+
+			m.mu.Lock()
+			if entry.rt.offlineAudioDone == nil {
+				entry.rt.offlineAudioDone = make(map[string]bool)
+			}
+			for _, k := range checkedKeys {
+				entry.rt.offlineAudioDone[k] = true
+			}
+			for _, k := range stampedKeys {
+				m.markBackfillProcessedLocked(entry, k)
+			}
+			entry.rec.CachedCount += len(stampedKeys)
+			for _, r := range recentAdded {
+				m.appendBackfillRecentLocked(entry, r.ItemKey, r.Title, r.CachedAt)
+			}
+			entry.rec.UpdatedAt = m.nowRFC3339()
+			if storagePauseErr != nil {
+				entry.rec.Status = CacheQueuePaused
+				entry.rec.PauseReason = "storage"
+				entry.rec.StopReason = "存储空间不足或写入失败，已暂停补全"
+				entry.rec.NextRunAt = ""
+				m.saveLoggedLocked("site_backfill_offline_audio_storage")
+				rec := entry.rec
+				m.mu.Unlock()
+				m.publishBilibiliOfflineAudioLibraryChanged(updatedKeys)
+				m.notifyState(rec)
+				return
+			}
+			entry.rec.BackfillPhase = backfillPhaseSiteStandard
+			if len(stampedKeys) >= len(cands) {
+				rec := m.completeBackfillLocked(entry)
+				m.mu.Unlock()
+				m.publishBilibiliOfflineAudioLibraryChanged(updatedKeys)
+				m.notifyState(rec)
+				return
+			}
+			m.saveLoggedLocked("site_backfill_offline_audio")
+			rec := entry.rec
+			m.mu.Unlock()
+			m.publishBilibiliOfflineAudioLibraryChanged(updatedKeys)
+			m.notifyState(rec)
+			return
+		}
+		entry.rec.BackfillPhase = backfillPhaseSiteStandard
+	}
+
+	if !m.hasSiteLogin(siteID) {
+		entry.rec.Status = CacheQueuePaused
+		entry.rec.PauseReason = "auth_required"
+		entry.rec.StopReason = "未登录或登录已失效，重新登录后自动继续"
+		entry.rec.NextRunAt = ""
+		entry.rec.ActiveItemKey = ""
+		entry.rec.ActiveTitle = ""
+		entry.rec.UpdatedAt = m.nowRFC3339()
+		m.saveLoggedLocked("site_backfill_auth_pause")
+		rec := entry.rec
+		m.mu.Unlock()
+		m.notifyState(rec)
 		return
 	}
 

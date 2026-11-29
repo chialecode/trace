@@ -198,27 +198,73 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 	}
 
 	for idx, img := range dyn.Images {
-		ext := guessImageExt(img.URL)
+		imgURL := bilibili.NormalizeImageURL(img.URL)
+		ext := guessImageExt(imgURL)
 		isGIFSlot := strings.EqualFold(ext, ".gif")
 		relStem := fmt.Sprintf("images/%02d", idx+1)
 		relName := relStem + ext
+		var existingImg *library.MediaFile
 		// Existing manifests retain their registered names and location.
 		if exists {
-			for _, media := range previous.Media {
-				if media.Role == "image" && (media.Source == img.URL || strings.HasPrefix(media.Path, relStem+".")) {
+			cleanTarget := bilibiliSourceKey(imgURL)
+			for i := range previous.Media {
+				media := previous.Media[i]
+				if media.Role == "image" && (bilibiliSourceKey(media.Source) == cleanTarget || strings.HasPrefix(media.Path, relStem+".")) {
+					cp := media
+					existingImg = &cp
 					relName = media.Path
 					break
 				}
 			}
 		}
 
-		savedStill, dlErr := m.downloadBilibiliImageStaged(ctx, t, itemDir, previous, exists, "image", relName, img.URL, img.Width, img.Height, isGIFSlot)
-		if dlErr != nil {
-			if isStopError(dlErr) || isStorageError(dlErr) || ctx.Err() != nil {
-				return dlErr
+		var upgradeTarget *bilibiliImageUpgradeTarget
+		if existingImg != nil && mediaIsValid(previous, existingImg.Path) {
+			if oldFull, rErr := library.ResolveItemPath(itemDir, existingImg.Path); rErr == nil {
+				shouldUpgrade := ShouldUpgradeLocalImageSlot(
+					oldFull,
+					existingImg.Path,
+					existingImg.Source,
+					existingImg.Width,
+					existingImg.Height,
+					[]string{imgURL},
+					img.Width,
+					img.Height,
+					ImageSlotUpgradeOptions{
+						LocalCacheStandardVersion:  previous.CacheStandardVersion,
+						TargetCacheStandardVersion: library.BilibiliDynamicStandardVersion,
+						UpgradeCandidate: func(localPath, localSource string) bool {
+							return BilibiliImageSlotNeedsUpgrade(itemDir, localPath, localSource)
+						},
+					},
+				)
+				if shouldUpgrade {
+					upgradeTarget = &bilibiliImageUpgradeTarget{
+						localFull: oldFull,
+						localW:    existingImg.Width,
+						localH:    existingImg.Height,
+					}
+				}
 			}
-			partialErrors = append(partialErrors, fmt.Sprintf("img_%02d: %v", idx+1, dlErr))
-			continue
+		}
+
+		savedStill, dlErr := m.downloadBilibiliImageStagedWithUpgrade(ctx, t, itemDir, previous, exists, "image", relName, imgURL, img.Width, img.Height, isGIFSlot, upgradeTarget)
+		if dlErr != nil {
+			if upgradeTarget != nil && existingImg != nil && !isStopError(dlErr) && !isStorageError(dlErr) && ctx.Err() == nil {
+				kept := *existingImg
+				savedStill = &kept
+				m.setFileProgress(t, "image", kept.Path, "completed", kept.Bytes, kept.Bytes, 0)
+			} else {
+				if isStopError(dlErr) || isStorageError(dlErr) || ctx.Err() != nil {
+					return dlErr
+				}
+				partialErrors = append(partialErrors, fmt.Sprintf("img_%02d: %v", idx+1, dlErr))
+				continue
+			}
+		} else if existingImg != nil && existingImg.Path != savedStill.Path {
+			if oldFull, rErr := library.ResolveItemPath(itemDir, existingImg.Path); rErr == nil {
+				_ = os.Remove(oldFull)
+			}
 		}
 		still := *savedStill
 		motion, err := m.cacheLiveMotion(ctx, t, itemDir, previous, exists, idx, img.LiveURL, &partialErrors)
@@ -384,7 +430,7 @@ func (m *Manager) cacheLiveMotion(ctx context.Context, t *Task, itemDir string, 
 		return nil, err
 	}
 
-	needsMP4Check := strings.EqualFold(path.Ext(relName), ".mp4") || strings.EqualFold(path.Ext(relName), ".m4v")
+	needsMP4Check := strings.EqualFold(path.Ext(relName), ".mp4") || strings.EqualFold(path.Ext(relName), ".m4v") || strings.EqualFold(path.Ext(relName), ".mov")
 	if !needsMP4Check {
 		m.setFileProgress(t, "motion", relName, "downloading", 0, 0, 0)
 		n, sha, dlErr := m.downloadFileWithRange(ctx, []string{liveURL}, fullPath, t)
@@ -416,11 +462,10 @@ func (m *Manager) cacheLiveMotion(ctx context.Context, t *Task, itemDir string, 
 		return nil, nil
 	}
 
-	// Keep the clip a plain progressive MP4 with moov ahead of mdat, so system
-	// players preview it too (DEC-046 ①); a fragmented or broken clip is
-	// removed while still under the temporary staging name.
+	// Keep the clip a plain progressive MP4 with moov ahead of mdat (losslessly
+	// repackaging QuickTime .mov LivePhotos into standard ISO BMFF MP4 too).
 	m.setFileProgress(t, "motion", relName, "verifying", 0, 0, 0)
-	summary, vErr := EnsureSingleMP4Context(ctx, stagePath, 0)
+	summary, repackaged, vErr := EnsureLivePhotoMP4Context(ctx, stagePath, 0)
 	if vErr != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -430,6 +475,15 @@ func (m *Manager) cacheLiveMotion(ctx context.Context, t *Task, itemDir string, 
 		m.setFileProgress(t, "motion", relName, "failed", 0, 0, 0)
 		*partialErrors = append(*partialErrors, fmt.Sprintf("img_%02d 实况: %v", idx+1, vErr))
 		return nil, nil
+	}
+	if repackaged && strings.EqualFold(path.Ext(relName), ".mov") {
+		mp4Rel := strings.TrimSuffix(relName, path.Ext(relName)) + ".mp4"
+		if mp4Full, pErr := library.ResolveItemPath(itemDir, mp4Rel); pErr == nil {
+			if cErr := m.claimTaskFile(t, itemDir, mp4Rel, mp4Full); cErr == nil {
+				relName = mp4Rel
+				fullPath = mp4Full
+			}
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -468,13 +522,32 @@ func guessImageExt(rawURL string) string {
 }
 
 func dedupeDynamicImages(in []bilibili.DynamicMedia) []bilibili.DynamicMedia {
-	seen := make(map[string]bool, len(in))
-	out := in[:0:0]
+	indexByKey := make(map[string]int, len(in))
+	out := make([]bilibili.DynamicMedia, 0, len(in))
 	for _, img := range in {
-		if img.URL != "" && seen[img.URL] {
-			continue
+		img.URL = bilibili.NormalizeImageURL(img.URL)
+		key := bilibiliSourceKey(img.URL)
+		if key == "" {
+			key = strings.TrimSpace(img.URL)
 		}
-		seen[img.URL] = true
+		if key != "" {
+			if prevIdx, exists := indexByKey[key]; exists {
+				if out[prevIdx].LiveURL == "" && img.LiveURL != "" {
+					out[prevIdx].LiveURL = img.LiveURL
+				}
+				if out[prevIdx].Width == 0 && img.Width > 0 {
+					out[prevIdx].Width = img.Width
+				}
+				if out[prevIdx].Height == 0 && img.Height > 0 {
+					out[prevIdx].Height = img.Height
+				}
+				if out[prevIdx].SizeKB == 0 && img.SizeKB > 0 {
+					out[prevIdx].SizeKB = img.SizeKB
+				}
+				continue
+			}
+			indexByKey[key] = len(out)
+		}
 		out = append(out, img)
 	}
 	return out
@@ -550,37 +623,73 @@ func (m *Manager) executeBilibiliDynamicStaged(
 	}()
 
 	for idx, img := range dyn.Images {
-		ext := guessImageExt(img.URL)
-		relName := fmt.Sprintf("images/%02d%s", idx+1, ext)
-		cleanSrc := bilibiliSourceKey(img.URL)
+		imgURL := bilibili.NormalizeImageURL(img.URL)
+		ext := guessImageExt(imgURL)
+		isGIFSlot := strings.EqualFold(ext, ".gif")
+		relStem := fmt.Sprintf("images/%02d", idx+1)
+		relName := relStem + ext
+		cleanSrc := bilibiliSourceKey(imgURL)
 		localImg, hasSameSource := localBySource[cleanSrc]
 
 		var still library.MediaFile
 		reusedStill := false
-		if !isConflict && hasSameSource {
-			if copied, cErr := copyLocalMediaToStageAs(previous, localImg.Path, relName, "image", stageDir); cErr == nil {
-				still = *copied
-				reusedStill = true
+		var upgradeTarget *bilibiliImageUpgradeTarget
+		reuseRel := relName
+		if hasSameSource {
+			if localExt := strings.ToLower(path.Ext(localImg.Path)); localExt != "" {
+				reuseRel = relStem + localExt
+			}
+		}
+		if !isConflict && !forceOverwrite && hasSameSource {
+			shouldUpgrade := false
+			if localFull, rErr := library.ResolveItemPath(previous.ItemDir, localImg.Path); rErr == nil {
+				shouldUpgrade = ShouldUpgradeLocalImageSlot(
+					localFull,
+					localImg.Path,
+					localImg.Source,
+					localImg.Width,
+					localImg.Height,
+					[]string{imgURL},
+					img.Width,
+					img.Height,
+					ImageSlotUpgradeOptions{
+						LocalCacheStandardVersion:  previous.CacheStandardVersion,
+						TargetCacheStandardVersion: library.BilibiliDynamicStandardVersion,
+						UpgradeCandidate: func(localPath, localSource string) bool {
+							return BilibiliImageSlotNeedsUpgrade(previous.ItemDir, localPath, localSource)
+						},
+					},
+				)
+				if shouldUpgrade {
+					upgradeTarget = &bilibiliImageUpgradeTarget{
+						localFull: localFull,
+						localW:    localImg.Width,
+						localH:    localImg.Height,
+					}
+				}
+			}
+			if !shouldUpgrade {
+				if copied, cErr := copyLocalMediaToStageAs(previous, localImg.Path, reuseRel, "image", stageDir); cErr == nil {
+					still = *copied
+					reusedStill = true
+				}
 			}
 		}
 		if !reusedStill {
-			stagedImg, sErr := stagedFullPath(stageDir, relName)
-			if sErr != nil {
-				return sErr
-			}
-			n, sha, dlErr := m.downloadFileWithRange(ctx, []string{img.URL}, stagedImg, &stageSub)
+			savedStill, dlErr := m.downloadBilibiliImageStagedWithUpgrade(ctx, &stageSub, stageDir, previous, false, "image", relName, imgURL, img.Width, img.Height, isGIFSlot, upgradeTarget)
 			if dlErr != nil {
-				// Invariant #3: reuse verified local image on mixed V2 edits when CDN expired!
-				if hasSameSource {
-					if copied, cErr := copyLocalMediaToStageAs(previous, localImg.Path, relName, "image", stageDir); cErr == nil {
+				if isStopError(dlErr) || isStorageError(dlErr) || ctx.Err() != nil {
+					return dlErr
+				}
+				// Invariant #3 & lossless upgrade safety: reuse verified local image on
+				// mixed V2 edits when CDN expired or when an upgrade candidate fails/downgrades!
+				if hasSameSource && !forceOverwrite {
+					if copied, cErr := copyLocalMediaToStageAs(previous, localImg.Path, reuseRel, "image", stageDir); cErr == nil {
 						still = *copied
 						reusedStill = true
 					}
 				}
 				if !reusedStill {
-					if isStopError(dlErr) || isStorageError(dlErr) || ctx.Err() != nil {
-						return dlErr
-					}
 					if isDegradedSiteError(dlErr) && (isConflict || forceOverwrite) {
 						return wrapRemoteDegraded(dlErr)
 					}
@@ -588,25 +697,21 @@ func (m *Manager) executeBilibiliDynamicStaged(
 					continue
 				}
 			} else {
-				still = library.MediaFile{
-					Role:   "image",
-					Path:   relName,
-					Bytes:  n,
-					SHA256: sha,
-					Source: img.URL,
-					Width:  img.Width,
-					Height: img.Height,
-				}
+				still = *savedStill
 			}
 		}
-		m.setFileProgress(t, "image", relName, "completed", still.Bytes, still.Bytes, 0)
+		m.setFileProgress(t, "image", still.Path, "completed", still.Bytes, still.Bytes, 0)
 
 		// LivePhoto motion clip
 		if img.LiveURL != "" {
 			mRel := motionRelName(idx, img.LiveURL)
 			var motionMF *library.MediaFile
 			if hasSameSource && localImg.Motion != "" && mediaIsValid(previous, localImg.Motion) {
-				if copiedM, mErr := copyLocalMediaToStageAs(previous, localImg.Motion, mRel, "motion", stageDir); mErr == nil {
+				keepMotionRel := mRel
+				if localMExt := strings.ToLower(path.Ext(localImg.Motion)); localMExt != "" {
+					keepMotionRel = fmt.Sprintf("images/%02d_live%s", idx+1, localMExt)
+				}
+				if copiedM, mErr := copyLocalMediaToStageAs(previous, localImg.Motion, keepMotionRel, "motion", stageDir); mErr == nil {
 					motionMF = copiedM
 				}
 			}
@@ -618,7 +723,13 @@ func (m *Manager) executeBilibiliDynamicStaged(
 				rawStage := stagedMotion + stageSuffix
 				_, _, dlErr := m.downloadFileWithRange(ctx, []string{img.LiveURL}, rawStage, &stageSub)
 				if dlErr == nil {
-					if summary, vErr := EnsureSingleMP4Context(ctx, rawStage, 0); vErr == nil {
+					if summary, repackaged, vErr := EnsureLivePhotoMP4Context(ctx, rawStage, 0); vErr == nil {
+						if repackaged && strings.EqualFold(path.Ext(mRel), ".mov") {
+							mRel = strings.TrimSuffix(mRel, path.Ext(mRel)) + ".mp4"
+							if updatedPath, pErr := stagedFullPath(stageDir, mRel); pErr == nil {
+								stagedMotion = updatedPath
+							}
+						}
 						if rErr := os.Rename(rawStage, stagedMotion); rErr == nil {
 							motionMF = &library.MediaFile{
 								Role:     "motion",

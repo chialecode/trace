@@ -40,6 +40,7 @@ const (
 	CacheQueueBackfillUser      = "all"
 
 	backfillPhaseOfflineLinks       = "offline_links"
+	backfillPhaseOfflineAudio       = "offline_audio"
 	backfillPhaseFastCDN            = "fast_cdn"
 	backfillPhaseSubscribedTimeline = "subscribed_timeline"
 	backfillPhaseFallbackDetail     = "fallback_detail"
@@ -263,6 +264,7 @@ type cacheQueueRuntime struct {
 	backfillMatched        []backfillMatchedItem
 	backfillPendingCursor  string
 	backfillPendingUIDDone bool
+	offlineAudioDone       map[string]bool
 }
 
 type cacheQueueEntry struct {
@@ -497,7 +499,7 @@ func sanitizeQueueRecord(r cacheQueueRecord) cacheQueueRecord {
 		r.BackfillSubCursor = sanitizeQueueCursor(r.BackfillSubCursor)
 	} else if r.List == CacheQueueListSiteBackfill {
 		r.Kind = CacheQueueKindSiteBackfill
-		if r.BackfillPhase != backfillPhaseSiteStandard {
+		if r.BackfillPhase != backfillPhaseSiteStandard && r.BackfillPhase != backfillPhaseOfflineAudio {
 			r.BackfillPhase = backfillPhaseSiteStandard
 		}
 		if r.BackfillTotal < 0 {

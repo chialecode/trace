@@ -1036,7 +1036,7 @@ func (c *Client) ValidateCandidateCookies(ctx context.Context, cookies map[strin
 	if imgKey, subKey := ExtractWBIKey(data.WbiImg.ImgURL), ExtractWBIKey(data.WbiImg.SubURL); imgKey != "" && subKey != "" {
 		c.SetWBIKeys(imgKey, subKey)
 	}
-	return data.Mid, data.Uname, normalizeHTTPSURL(data.Face), nil
+	return data.Mid, data.Uname, NormalizeImageURL(data.Face), nil
 }
 
 // ClearCaches resets cached WBI keys and space w_webid entries on login/logout.

@@ -1560,13 +1560,5 @@ func isStorageError(err error) bool {
 }
 
 func targetQuality(quality string) int {
-	switch quality {
-	case "2160":
-		return 120
-	case "1080":
-		return 112
-	case "720":
-		return 74
-	}
-	return 127
+	return bilibili.TargetQnForSetting(quality)
 }

@@ -73,16 +73,11 @@ func TestLivePlayInfoHTTPFLVFallbackAndCDNOrdering(t *testing.T) {
 	if sel.Protocol != "http_stream" || sel.Format != "flv" || sel.Codec != "hevc" || sel.Quality != 10000 || sel.QualityName != "原画" {
 		t.Fatalf("unexpected FLV selection: %+v", sel)
 	}
-	if len(sel.URLs) != 2 {
-		t.Fatalf("expected 2 non-mcdn URLs, got %v", sel.URLs)
+	if len(sel.URLs) != 3 {
+		t.Fatalf("expected 2 official URLs followed by 1 deprioritized mcdn URL, got %v", sel.URLs)
 	}
-	for _, u := range sel.URLs {
-		if strings.Contains(u, ".mcdn.") {
-			t.Fatalf("mcdn URL must be excluded: %s", u)
-		}
-	}
-	if !strings.HasPrefix(sel.URLs[0], "https://cn-gdgz-fx-01.bilivideo.cn/") || !strings.HasPrefix(sel.URLs[1], "https://d1--cn-gotcha04.bilivideo.com/") {
-		t.Fatalf("official CDN order should be preserved with mcdn stripped, got %v", sel.URLs)
+	if !strings.HasPrefix(sel.URLs[0], "https://cn-gdgz-fx-01.bilivideo.cn/") || !strings.HasPrefix(sel.URLs[1], "https://d1--cn-gotcha04.bilivideo.com/") || !strings.Contains(sel.URLs[2], ".mcdn.") {
+		t.Fatalf("official CDN order should be preserved with mcdn moved to tail, got %v", sel.URLs)
 	}
 
 	adapter := NewAdapter(client)
@@ -141,7 +136,7 @@ func TestLivePlayInfoPrefersHLSFMP4OverHTTPFLV(t *testing.T) {
 										"format_name": "fmp4",
 										"codec": []map[string]any{{
 											"codec_name": "avc",
-											"current_qn": 400,
+											"current_qn": 10000,
 											"base_url":   "/live-bvc/9202.m3u8",
 											"url_info":   []map[string]string{{"host": "https://d1--cn-gotcha04.bilivideo.com", "extra": "?tok=hls"}},
 										}},
@@ -174,64 +169,66 @@ func TestLivePlayInfoPrefersHLSFMP4OverHTTPFLV(t *testing.T) {
 	}
 }
 
-func TestLivePlayInfoRejectsUnsupportedFormatsAndMCDNOnly(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		streams []map[string]any
-	}{
-		{
-			name: "hls ts only",
-			streams: []map[string]any{{
-				"protocol_name": "http_hls",
-				"format": []map[string]any{{
-					"format_name": "ts",
-					"codec": []map[string]any{{
-						"codec_name": "avc",
-						"current_qn": 10000,
-						"base_url":   "/live-bvc/9203.m3u8",
-						"url_info":   []map[string]string{{"host": "https://d1--cn-gotcha04.bilivideo.com", "extra": "?tok=ts"}},
-					}},
-				}},
-			}},
-		},
-		{
-			name: "flv mcdn only",
-			streams: []map[string]any{{
-				"protocol_name": "http_stream",
-				"format": []map[string]any{{
-					"format_name": "flv",
-					"codec": []map[string]any{{
-						"codec_name": "avc",
-						"current_qn": 10000,
-						"base_url":   "/live-bvc/9203.flv",
-						"url_info":   []map[string]string{{"host": "https://xy1.mcdn.bilivideo.cn", "extra": "?tok=mcdn"}},
-					}},
-				}},
-			}},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			client, _, _ := newTestLoggedClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"code": 0,
-					"data": map[string]any{
-						"room_id":     9203,
-						"uid":         10001,
-						"live_status": 1,
-						"playurl_info": map[string]any{
-							"playurl": map[string]any{"stream": tc.streams},
-						},
-					},
-				})
-			}), -1)
-
-			_, err := client.LiveRoomPlayInfo(context.Background(), 9203, []string{"avc", "hevc"})
-			if err == nil {
-				t.Fatal("expected unavailable error, got nil")
-			}
-			if KindOf(err) != ErrKindUnavailable || !strings.Contains(err.Error(), "没有提供可录制的流格式") {
-				t.Fatalf("unexpected error: kind=%q err=%v", KindOf(err), err)
-			}
+func TestLivePlayInfoRejectsUnsupportedFormatsAndKeepsMCDNOnlyFallback(t *testing.T) {
+	// 1. Unsupported HLS-TS only is still rejected.
+	clientTS, _, _ := newTestLoggedClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"room_id":     9203,
+				"uid":         10001,
+				"live_status": 1,
+				"playurl_info": map[string]any{
+					"playurl": map[string]any{"stream": []map[string]any{{
+						"protocol_name": "http_hls",
+						"format": []map[string]any{{
+							"format_name": "ts",
+							"codec": []map[string]any{{
+								"codec_name": "avc",
+								"current_qn": 10000,
+								"base_url":   "/live-bvc/9203.m3u8",
+								"url_info":   []map[string]string{{"host": "https://d1--cn-gotcha04.bilivideo.com", "extra": "?tok=ts"}},
+							}},
+						}},
+					}}},
+				},
+			},
 		})
+	}), -1)
+	if _, err := clientTS.LiveRoomPlayInfo(context.Background(), 9203, []string{"avc", "hevc"}); err == nil || KindOf(err) != ErrKindUnavailable || !strings.Contains(err.Error(), "没有提供可录制的流格式") {
+		t.Fatalf("expected unavailable error for hls ts only, got %v", err)
+	}
+
+	// 2. FLV with mcdn-only hosts is retained as last-resort fallback instead of failing.
+	clientMCDN, _, _ := newTestLoggedClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"room_id":     9203,
+				"uid":         10001,
+				"live_status": 1,
+				"playurl_info": map[string]any{
+					"playurl": map[string]any{"stream": []map[string]any{{
+						"protocol_name": "http_stream",
+						"format": []map[string]any{{
+							"format_name": "flv",
+							"codec": []map[string]any{{
+								"codec_name": "avc",
+								"current_qn": 10000,
+								"base_url":   "/live-bvc/9203.flv",
+								"url_info":   []map[string]string{{"host": "https://xy1.mcdn.bilivideo.cn", "extra": "?tok=mcdn"}},
+							}},
+						}},
+					}}},
+				},
+			},
+		})
+	}), -1)
+	sel, err := clientMCDN.LiveRoomPlayInfo(context.Background(), 9203, []string{"avc", "hevc"})
+	if err != nil {
+		t.Fatalf("expected mcdn-only FLV stream to succeed as fallback, got %v", err)
+	}
+	if sel.Protocol != "http_stream" || sel.Format != "flv" || len(sel.URLs) != 1 || !strings.Contains(sel.URLs[0], ".mcdn.") {
+		t.Fatalf("unexpected mcdn-only fallback selection: %+v", sel)
 	}
 }
