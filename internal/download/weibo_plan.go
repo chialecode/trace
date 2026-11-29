@@ -1053,7 +1053,7 @@ func (m *Manager) executeWeiboPostTask(
 		}
 		prefix := fmt.Sprintf("images/%02d", pageIdx)
 		cleanPageMediaID := library.SanitizeMediaToken(page.MediaID)
-		reusableLP, canReuseLocal := findReusableLocalPage(previous, page, pageIdx, isConflict)
+		reusableLP, canReuseLocal := findReusableLocalPage(previous, plan, page, pageIdx, isConflict)
 		if forceOverwrite {
 			canReuseLocal = false
 		}
@@ -1362,11 +1362,13 @@ func (m *Manager) executeWeiboPostTask(
 			videoRel := fmt.Sprintf("images/%02d.mp4", pageIdx)
 			var vidMedia *library.MediaFile
 			var vErr error
+			reusedLocalVideo := false
 			if hasProtectedLocal && !isConflict && canReuseLocal && reusableLP.Video != "" &&
 				!notePageVideoNeedsUpgrade(reusableLP.VideoInfo, page) {
 				if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
 					m.setFileProgress(workTask, "video", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 					vidMedia = copied
+					reusedLocalVideo = true
 				}
 			}
 			if vidMedia == nil {
@@ -1381,6 +1383,7 @@ func (m *Manager) executeWeiboPostTask(
 					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
 						m.setFileProgress(workTask, "video", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 						vidMedia, vErr = copied, nil
+						reusedLocalVideo = true
 					}
 				}
 			}
@@ -1417,16 +1420,31 @@ func (m *Manager) executeWeiboPostTask(
 				if vidMedia.Height > 0 {
 					rec.Height = vidMedia.Height
 				}
-				rec.VideoInfo = &library.DouyinVideoInfo{
-					MediaID:     cleanPageMediaID,
-					File:        vidMedia.Path,
-					Gear:        page.Gear,
-					QualityName: page.QualityName,
-					Codec:       page.Codec,
-					Width:       rec.Width,
-					Height:      rec.Height,
-					FPS:         page.FPS,
-					Bitrate:     page.Bitrate,
+				if reusedLocalVideo && reusableLP.VideoInfo != nil {
+					cp := *reusableLP.VideoInfo
+					cp.File = vidMedia.Path
+					if cleanPageMediaID != "" {
+						cp.MediaID = cleanPageMediaID
+					}
+					if cp.Width > 0 {
+						rec.Width = cp.Width
+					}
+					if cp.Height > 0 {
+						rec.Height = cp.Height
+					}
+					rec.VideoInfo = &cp
+				} else {
+					rec.VideoInfo = &library.DouyinVideoInfo{
+						MediaID:     cleanPageMediaID,
+						File:        vidMedia.Path,
+						Gear:        page.Gear,
+						QualityName: page.QualityName,
+						Codec:       page.Codec,
+						Width:       rec.Width,
+						Height:      rec.Height,
+						FPS:         page.FPS,
+						Bitrate:     page.Bitrate,
+					}
 				}
 				mediaFiles = append(mediaFiles, *vidMedia)
 			}

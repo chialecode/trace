@@ -193,6 +193,9 @@ func (a *App) renderSettingsSidebar(c *ui.Context, compact bool) {
 					a.Remote.CodeInput = ""
 					a.Remote.TokenInput = ""
 				}
+				if a.SettingsCategory == "general" && ct.Key != "general" {
+					a.GeneralAutostartError = ""
+				}
 				a.SettingsCategory = ct.Key
 			}
 		}
@@ -214,12 +217,7 @@ func (a *App) renderSettingsCategoryContent(c *ui.Context) {
 	case "storage":
 		a.renderStorageSettings(c)
 	case "general":
-		ui.Column(c).FillWidth().Gap(12).ClipX().Children(func() {
-			if settingChoiceRow(c, "关闭窗口时", "最小化到托盘时，缓存、定时检查和录制在后台继续，界面占用的内存会释放。", "关闭窗口动作选择", &a.DraftSettings.Window.CloseAction, closeActionChoices) {
-				a.DraftSettings.CloseAction = a.DraftSettings.Window.CloseAction
-				a.saveSettings()
-			}
-		})
+		a.renderGeneralSettings(c)
 	case "network":
 		a.renderNetworkSettings(c)
 	case "remote":
@@ -233,6 +231,60 @@ func (a *App) renderSettingsCategoryContent(c *ui.Context) {
 	case "about":
 		a.renderAboutSettings(c)
 	}
+}
+
+func (a *App) autostartStatusCached() service.AutostartStatus {
+	if a.dispatch == nil || a.cachedAutostartAt.IsZero() || time.Since(a.cachedAutostartAt) >= settingsMetaCacheTTL {
+		a.cachedAutostart = a.backend.AutostartStatus()
+		a.cachedAutostartAt = time.Now()
+	}
+	return a.cachedAutostart
+}
+
+func (a *App) renderGeneralSettings(c *ui.Context) {
+	status := a.autostartStatusCached()
+	ui.Column(c).FillWidth().Gap(12).ClipX().Children(func() {
+		if settingChoiceRow(c, "关闭窗口时", "最小化到托盘时，缓存、定时检查和录制在后台继续，界面占用的内存会释放。", "关闭窗口动作选择", &a.DraftSettings.Window.CloseAction, closeActionChoices) {
+			a.DraftSettings.CloseAction = a.DraftSettings.Window.CloseAction
+			a.saveSettings()
+		}
+
+		displayName := firstNonEmptyStrUI(status.DisplayName, "TRACE")
+		desc := "登录 Windows 时在系统托盘静默启动 " + displayName + "，仅作用于当前版本，不影响其他通道。"
+		if !status.Supported && strings.TrimSpace(status.Reason) != "" {
+			desc = status.Reason
+		}
+		disabled := !status.Supported && !a.DraftSettings.Window.AutoStart
+		autoStart := a.DraftSettings.Window.AutoStart
+		if settingSwitchRowDisabled(c, "开机自动启动（默认最小化到托盘）", desc, "开机自动启动开关", &autoStart, disabled) {
+			a.toggleAutostart(autoStart)
+		}
+		if strings.TrimSpace(a.GeneralAutostartError) != "" {
+			ui.Box(c).Label("开机自动启动错误").FillWidth().Children(func() {
+				ui.Text(c, a.GeneralAutostartError).
+					FontSize(12).
+					TextColor(ColorError).
+					MaxLines(2)
+			})
+		}
+	})
+}
+
+func (a *App) toggleAutostart(enable bool) {
+	prev := a.DraftSettings.Window.AutoStart
+	next := a.DraftSettings
+	next.Window.AutoStart = enable
+	updated, err := a.backend.UpdateSettings(next)
+	a.cachedAutostartAt = time.Time{}
+	if err != nil {
+		a.DraftSettings.Window.AutoStart = prev
+		a.GeneralAutostartError = userErrorText(err)
+		a.backend.LogUserError(err)
+		return
+	}
+	a.DraftSettings = updated
+	a.GeneralAutostartError = ""
+	a.checkPlanAt = time.Time{}
 }
 
 func renderAccountStateNote(c *ui.Context, siteID string, st credential.Status) {
@@ -254,7 +306,6 @@ func renderAccountVerifiedLine(c *ui.Context, siteID, formatted string) {
 			FontSize(12).TextColor(ColorTextMuted).SingleLine()
 	})
 }
-
 func (a *App) renderAccountSettings(c *ui.Context) {
 	biliAcct := a.backend.StatusOf("bilibili")
 	biliRenew := a.backend.Renewal("bilibili")
@@ -426,12 +477,18 @@ func (a *App) renderAccountSettings(c *ui.Context) {
 					if wbUID != "" {
 						uidLine = "UID " + wbUID
 					}
+					sourceText := "粘贴 Cookie"
+					renewText := "自动续期：不可用，粘贴的 Cookie 不续期；过期后请重新粘贴"
+					if wbAcct.Source == "qr" {
+						sourceText = "扫码登录"
+						renewText = "自动续期：不可用，微博扫码登录暂不支持自动续期；过期后请重新扫码或粘贴 Cookie"
+					}
 					wbVerified := formatAccountVerifiedTime(siteLastVerifiedAt("weibo", wbAcct, uiSt), now)
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).ClipX().Children(func() {
 						a.renderAccountAvatar(c, "weibo", firstNonEmptyStrUI(wbAcct.Uname, "微博用户"), wbUID, 0, 48, false, "", nil, wbAcct.Face)
 						ui.Column(c).Grow(1).Gap(2).ClipX().Children(func() {
 							ui.Text(c, firstNonEmptyStrUI(wbAcct.Uname, "微博用户")).FontSize(15).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-							ui.Text(c, uidLine+" · 登录方式：粘贴 Cookie").
+							ui.Text(c, uidLine+" · 登录方式："+sourceText).
 								FontSize(13).TextColor(ColorTextMuted).SingleLine()
 							renderAccountVerifiedLine(c, "weibo", wbVerified)
 						})
@@ -439,10 +496,14 @@ func (a *App) renderAccountSettings(c *ui.Context) {
 
 					renderAccountStateNote(c, "weibo", wbAcct)
 
-					ui.Text(c, "自动续期：不可用，粘贴的 Cookie 不续期；过期后请重新粘贴").
+					ui.Text(c, renewText).
 						FontSize(12).TextColor(ColorTextMuted).MaxLines(2)
 
 					ui.Row(c).Gap(8).Wrap().Children(func() {
+						if OutlinePillButton(c, "扫码重新登录", "扫码重新登录微博").Clicked() {
+							a.clearSettingsPasteState()
+							a.OpenLoginForSiteTab("weibo", "qr")
+						}
 						pasteBtnText := "重新粘贴"
 						if a.SettingsPasteSite == "weibo" {
 							pasteBtnText = "收起粘贴"
@@ -464,11 +525,16 @@ func (a *App) renderAccountSettings(c *ui.Context) {
 						ui.Text(c, firstNonEmptyStrUI(wbAcct.Message, "本地凭证无法解密，已降级为未登录，请重新登录")).
 							FontSize(12).TextColor(ColorError).MaxLines(2)
 					}
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Children(func() {
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Wrap().Children(func() {
 						ui.Text(c, "未登录微博账号").FontSize(13).TextColor(ColorTextMuted).SingleLine()
-						if AccentPillButton(c, "登录微博", "登录微博").Clicked() {
-							a.OpenLoginForSite("weibo")
-						}
+						ui.Row(c).Gap(8).Wrap().Children(func() {
+							if AccentPillButton(c, "扫码登录", "登录微博").Clicked() {
+								a.OpenLoginForSiteTab("weibo", "qr")
+							}
+							if OutlinePillButton(c, "粘贴 Cookie", "粘贴Cookie登录微博").Clicked() {
+								a.OpenLoginForSiteTab("weibo", "cookie")
+							}
+						})
 					})
 				}
 			})

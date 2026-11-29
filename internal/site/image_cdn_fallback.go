@@ -41,18 +41,18 @@ type PublicImageCDNFallbackConfig struct {
 	UserAgent       string
 }
 
-// DefaultPublicImageCDNProviders returns the ordered public CDN cache and archive
-// providers for unsigned public static image recovery (DEC-075):
-//  1. Jetpack Photon (i0.wp.com) — queryless HTTPS static images up to 50 MiB;
-//  2. wsrv.nl (weserv/images on Cloudflare CDN) — supports encoded query strings and animated frames (n=-1);
-//  3. Internet Archive Wayback Machine (/web/0id_/) — earliest unmodified binary capture.
+// DefaultPublicImageCDNProviders returns the ordered lossless-first public CDN
+// cache and archive providers for unsigned public static image recovery (DEC-075):
+//  1. Internet Archive Wayback Machine (/web/0id_/) — earliest unmodified raw binary capture;
+//  2. wsrv.nl (weserv/images on Cloudflare CDN) — supports encoded query strings, animated frames (n=-1), and q=100;
+//  3. Jetpack Photon (i0.wp.com) — queryless non-GIF HTTPS static images up to 50 MiB.
 func DefaultPublicImageCDNProviders() []PublicImageCDNProvider {
 	return []PublicImageCDNProvider{
 		{
-			Name:           "photon",
-			AllowedDomains: []string{"wp.com"},
-			MaxRedirects:   2,
-			BuildURL:       BuildPhotonCacheURL,
+			Name:           "wayback",
+			AllowedDomains: []string{"archive.org"},
+			MaxRedirects:   3,
+			BuildURL:       BuildWaybackRawEarliestURL,
 		},
 		{
 			Name:           "wsrv",
@@ -61,18 +61,18 @@ func DefaultPublicImageCDNProviders() []PublicImageCDNProvider {
 			BuildURL:       BuildWsrvCacheURL,
 		},
 		{
-			Name:           "wayback",
-			AllowedDomains: []string{"archive.org"},
-			MaxRedirects:   3,
-			BuildURL:       BuildWaybackRawEarliestURL,
+			Name:           "photon",
+			AllowedDomains: []string{"wp.com"},
+			MaxRedirects:   2,
+			BuildURL:       BuildPhotonCacheURL,
 		},
 	}
 }
 
 // BuildPhotonCacheURL builds a Jetpack Photon HTTPS cache URL (`https://i0.wp.com/<host><path>?ssl=1`)
-// for queryless public static image URLs. Origin URLs carrying query parameters (such as
-// pbs.twimg.com `?format=jpg&name=orig`) are skipped on Photon because Photon interprets
-// top-level query parameters as transformation directives rather than origin parameters.
+// for queryless non-GIF public static image URLs. Origin URLs carrying query parameters (such as
+// pbs.twimg.com `?format=jpg&name=orig`) or targeting `.gif` assets are skipped on Photon because
+// Photon interprets top-level query parameters as transformation directives and can strip GIF animation.
 func BuildPhotonCacheURL(origin *url.URL, _ string) (string, bool) {
 	if origin == nil || origin.Host == "" || origin.RawQuery != "" {
 		return "", false
@@ -81,16 +81,31 @@ func BuildPhotonCacheURL(origin *url.URL, _ string) (string, bool) {
 	if escapedPath == "" || !strings.HasPrefix(escapedPath, "/") {
 		return "", false
 	}
+	if isGIFOriginURL(origin) {
+		return "", false
+	}
 	return "https://i0.wp.com/" + strings.ToLower(origin.Hostname()) + escapedPath + "?ssl=1", true
 }
 
-// BuildWsrvCacheURL builds a wsrv.nl cache URL (`https://wsrv.nl/?url=<encoded>&n=-1`),
-// passing `n=-1` so multi-frame animated GIFs and WebPs retain all frames.
+func isGIFOriginURL(origin *url.URL) bool {
+	if origin == nil {
+		return false
+	}
+	cleanPath := strings.SplitN(strings.ToLower(origin.Path), ":", 2)[0]
+	if path.Ext(cleanPath) == ".gif" {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(origin.Query().Get("format")), "gif")
+}
+
+// BuildWsrvCacheURL builds a wsrv.nl cache URL (`https://wsrv.nl/?url=<encoded>&n=-1&q=100`),
+// passing `n=-1` so multi-frame animated GIFs and WebPs retain all frames and `q=100`
+// to minimize lossy recompression on fallback recovery.
 func BuildWsrvCacheURL(_ *url.URL, cleanOriginURL string) (string, bool) {
 	if strings.TrimSpace(cleanOriginURL) == "" {
 		return "", false
 	}
-	return "https://wsrv.nl/?url=" + url.QueryEscape(cleanOriginURL) + "&n=-1", true
+	return "https://wsrv.nl/?url=" + url.QueryEscape(cleanOriginURL) + "&n=-1&q=100", true
 }
 
 // BuildWaybackRawEarliestURL builds an Internet Archive Wayback Machine earliest-capture
@@ -444,9 +459,13 @@ func FetchPublicImageCDNFallback(
 		rt = cfg.WrapTransport(rt)
 	}
 
+	skipPhoton := isGIFSlot || isGIFOriginURL(parsedOrigin)
 	for _, prov := range providers {
 		if ctx.Err() != nil {
 			return nil, "", "", false
+		}
+		if skipPhoton && strings.EqualFold(strings.TrimSpace(prov.Name), "photon") {
+			continue
 		}
 		if prov.BuildURL == nil {
 			continue

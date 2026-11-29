@@ -1331,7 +1331,7 @@ func TestXCheckPlanLiveUnsupportedNoteAndFollowingImport(t *testing.T) {
 		t.Fatalf("ListAutoRecordAccounts(\"\") must only contain bilibili, got %+v", allAuto)
 	}
 
-	// 2. CheckPlan lists all 16 X accounts, schedules #16 into round 2 (cap=15), and sets XLiveUnsupportedMessage.
+	// 2. CheckPlan lists all 16 X accounts, schedules #16 into round 2 (cap=15), and keeps AutoRecord=false & LiveNote empty (DEC-100).
 	nextTick := now.Add(30 * time.Minute)
 	mgr.mu.Lock()
 	mgr.nextRunAt = nextTick
@@ -1339,7 +1339,6 @@ func TestXCheckPlanLiveUnsupportedNoteAndFollowingImport(t *testing.T) {
 	plan := mgr.CheckPlan()
 	xEntries := 0
 	foundRound2 := false
-	foundLiveNote := false
 	for _, entry := range plan {
 		if entry.Site != "x" {
 			continue
@@ -1348,20 +1347,15 @@ func TestXCheckPlanLiveUnsupportedNoteAndFollowingImport(t *testing.T) {
 		if entry.AutoRecord {
 			t.Fatalf("X CheckPlan entry must never report AutoRecord=true: %+v", entry)
 		}
-		if entry.UID == "1800000000000002000" {
-			if entry.LiveNote != XLiveUnsupportedMessage {
-				t.Fatalf("X account with AutoRecord rule missing LiveNote: got %q want %q", entry.LiveNote, XLiveUnsupportedMessage)
-			}
-			foundLiveNote = true
-		} else if entry.LiveNote != "" {
-			t.Fatalf("X account without AutoRecord rule should have empty LiveNote, got %q", entry.LiveNote)
+		if entry.LiveNote != "" {
+			t.Fatalf("X CheckPlan entry must leave per-card LiveNote empty (DEC-100), got %q", entry.LiveNote)
 		}
 		if at, parseErr := time.Parse(time.RFC3339, entry.NextAt); parseErr == nil && at.Equal(nextTick.Add(60*time.Minute)) {
 			foundRound2 = true
 		}
 	}
-	if xEntries != 16 || !foundLiveNote || !foundRound2 {
-		t.Fatalf("unexpected X CheckPlan coverage: entries=%d foundLiveNote=%v foundRound2=%v", xEntries, foundLiveNote, foundRound2)
+	if xEntries != 16 || !foundRound2 {
+		t.Fatalf("unexpected X CheckPlan coverage: entries=%d foundRound2=%v", xEntries, foundRound2)
 	}
 
 	// Backoff pushes X CheckPlan entries past BackoffUntil with AfterBackoff=true.

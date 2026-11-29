@@ -259,6 +259,8 @@ type App struct {
 	cachedInstalledDevAt time.Time
 	cachedUpdateHist     update.History
 	cachedUpdateHistAt   time.Time
+	cachedAutostart      service.AutostartStatus
+	cachedAutostartAt    time.Time
 
 	// In-memory bitmap cache for local covers/thumbnails, freed on CloseToTray (DEC-030)
 	images             bitmapCache
@@ -359,9 +361,14 @@ type App struct {
 	// Login Page
 	LoginSite             string // "bilibili" | "douyin" | "weibo" | "x"
 	LoginTab              string // "qr" | "cookie"
+	WeiboLoginTab         string // "qr" | "cookie"
 	QRSession             bilibili.QRSession
 	QRBitmap              *ui.Bitmap
 	QRStatusText          string
+	WeiboQRSession        service.WeiboQRSessionDTO
+	WeiboQRBitmap         *ui.Bitmap
+	WeiboQRStatusText     string
+	WeiboQRState          string // "" | "waiting" | "scanned" | "expired" | "canceled" | "error"
 	ManualCookieInput     string
 	ManualCookieComposing bool
 	ManualRefreshInput    string
@@ -374,6 +381,8 @@ type App struct {
 	LoginError            string
 	qrRevision            uint64
 	qrCancel              context.CancelFunc
+	weiboQRRevision       uint64
+	weiboQRCancel         context.CancelFunc
 
 	// Home Feed (DEC-037, DEC-040)
 	FeedItems            []library.FeedEntry
@@ -694,8 +703,9 @@ type App struct {
 	livePreviewOpener         func(ctx context.Context, path string, opts player.LivePreviewOptions) (player.MediaDecoder, error)
 
 	// Settings Page
-	SettingsCategory string // "account" | "download" | "quality" | "rules" | "subscription" | "storage" | "general" | "network" | "remote" | "mobile" | "logs" | "update" | "about"
-	DraftSettings    settings.Settings
+	SettingsCategory      string // "account" | "download" | "quality" | "rules" | "subscription" | "storage" | "general" | "network" | "remote" | "mobile" | "logs" | "update" | "about"
+	DraftSettings         settings.Settings
+	GeneralAutostartError string
 	// Mobile companion (Settings › 移动端, FR-MOB-001..003).
 	companion CompanionAPI
 	Mobile    MobileUIState
@@ -795,6 +805,7 @@ func NewApp(backend service.BackendAPI, audioSink player.AudioSink) *App {
 		CurrentRoute:             initialRoute,
 		LoginSite:                loginSite,
 		LoginTab:                 "qr",
+		WeiboLoginTab:            "qr",
 		FeedSortOrder:            "newest",
 		FeedSiteFilter:           normalizeSiteFilter(uiSt.FeedFilter.Site),
 		SelectedPartPages:        make(map[int]bool),
@@ -883,8 +894,14 @@ func (a *App) Close() {
 		a.qrCancel()
 		a.qrCancel = nil
 	}
+	if a.weiboQRCancel != nil {
+		a.weiboQRCancel()
+		a.weiboQRCancel = nil
+	}
 	qrFlowID := a.QRSession.FlowID
 	a.QRSession = bilibili.QRSession{}
+	weiboQRFlowID := a.WeiboQRSession.FlowID
+	a.WeiboQRSession = service.WeiboQRSessionDTO{}
 	unsub := a.unsub
 	a.unsub = nil
 	a.ReleaseBitmapsLocked()
@@ -894,6 +911,9 @@ func (a *App) Close() {
 
 	if qrFlowID != "" {
 		a.backend.CancelQRLogin(qrFlowID)
+	}
+	if weiboQRFlowID != "" {
+		a.backend.CancelWeiboQRLogin(weiboQRFlowID)
 	}
 	if unsub != nil {
 		unsub()
@@ -909,6 +929,7 @@ func (a *App) Close() {
 // ReleaseBitmapsLocked frees any allocated UI bitmaps when closing to tray (DEC-030).
 func (a *App) ReleaseBitmapsLocked() {
 	a.QRBitmap = nil
+	a.WeiboQRBitmap = nil
 	a.ImageViewer.Bitmaps = nil
 	a.images.reset()
 	a.postCards = nil
@@ -973,6 +994,7 @@ func (a *App) handleBackendEvent(ev service.Event) {
 	case service.EventSettingsChanged:
 		a.cachedDiagAt = time.Time{}
 		a.cachedUpdateHistAt = time.Time{}
+		a.cachedAutostartAt = time.Time{}
 		a.markBackfillSummaryDirty()
 		a.ensureBackfillSummaryFresh()
 	case service.EventAccountChanged:

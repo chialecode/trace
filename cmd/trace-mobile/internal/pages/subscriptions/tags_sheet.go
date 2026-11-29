@@ -87,16 +87,9 @@ func (p *Page) renderTagsEditorSheet(c *ui.Context, h pagekit.Host, sub companio
 		Label:      "编辑订阅缓存标签",
 	}, func() {
 		draft := normalizeMobileTags(p.tagsDraft)
-		activePresetID, autoRecordOn := matchMobileTrackingPreset(draft)
+		activePresetID := matchMobileTrackingPreset(draft)
 		activePresetName := mobilePresetLabelByID(activePresetID)
 		depWarn := hasAutoCacheWithoutScheduledCheck(draft)
-		hasLiveAccount := false
-		for _, acc := range sub.Accounts {
-			if isLiveRecordableSite(acc.Site) && acc.LiveSupported {
-				hasLiveAccount = true
-				break
-			}
-		}
 
 		ui.Scroll(c).Fill().Children(func() {
 			ui.Column(c).FillWidth().Padding(10, 16, 28, 16).Gap(12).ClipX().Children(func() {
@@ -154,40 +147,13 @@ func (p *Page) renderTagsEditorSheet(c *ui.Context, h pagekit.Host, sub companio
 							})
 						})
 						if btn.Clicked() && !p.tagsSaving {
-							p.tagsDraft = applyMobilePreset(pr.ID, autoRecordOn)
+							p.tagsDraft = applyMobilePreset(pr.ID)
 							p.tagsSaveErr = ""
 						}
 					}
 				})
 
-				// 2. Overlayable "开播录制" toggle (preserves preset).
-				ui.Row(c).
-					FillWidth().
-					Padding(12, 14).
-					Radius(10).
-					Background(theme.ColorBgPanel).
-					Border(1, theme.ColorBorder).
-					AlignItems(ui.Center).
-					Justify(ui.SpaceBetween).
-					Gap(10).
-					ClipX().
-					Children(func() {
-						ui.Column(c).Grow(1).Shrink(1).Gap(2).Children(func() {
-							ui.Text(c, "开播录制").FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine()
-							hint := "可叠加在任意追踪预设之上，对 B 站 / 抖音关联账号开播时自动录制。"
-							if !hasLiveAccount && len(sub.Accounts) > 0 {
-								hint = "当前订阅暂无支持录制的 B 站或抖音账号，开启后不会对微博或 X 发直播请求。"
-							}
-							ui.Text(c, hint).FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted).MaxLines(2)
-						})
-						recVal := autoRecordOn
-						if ui.Switch(c, &recVal).Label("开关开播录制").Disabled(p.tagsSaving).Changed() {
-							p.tagsDraft = setMobileTag(draft, tagAutoRecord, recVal)
-							p.tagsSaveErr = ""
-						}
-					})
-
-				// 3. Gentle dependency warning when auto-cache is on without scheduled_check.
+				// 2. Gentle dependency warning when auto-cache is on without scheduled_check.
 				if depWarn {
 					ui.Column(c).
 						Label("定时检查依赖提示").
@@ -280,8 +246,7 @@ func setMobileTag(tags []string, id string, on bool) []string {
 }
 
 func mobilePresetLabelForTags(tags []string) string {
-	id, _ := matchMobileTrackingPreset(tags)
-	return mobilePresetLabelByID(id)
+	return mobilePresetLabelByID(matchMobileTrackingPreset(tags))
 }
 
 func mobilePresetLabelByID(id string) string {

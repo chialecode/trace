@@ -1256,14 +1256,24 @@ func (s *Server) handleUpdateSubscriptionTags(w http.ResponseWriter, id string, 
 		}
 		nextTags = valid
 	case strings.TrimSpace(req.Preset) != "":
-		autoRec := subscription.HasTag(existing.Tags, subscription.TagAutoRecord)
-		if req.AutoRecord != nil {
-			autoRec = *req.AutoRecord
-		}
-		presetTags, pErr := subscription.PresetTags(strings.TrimSpace(req.Preset), autoRec)
+		presetTags, pErr := subscription.PresetTags(strings.TrimSpace(req.Preset))
 		if pErr != nil {
 			writeError(w, http.StatusBadRequest, companionapi.CodeBadRequest, "不支持的追踪模式预设", nil)
 			return
+		}
+		// Backward compatibility for legacy mobile clients sending an explicit autoRecord override.
+		if req.AutoRecord != nil {
+			if *req.AutoRecord {
+				presetTags = subscription.NormalizeTags(append(presetTags, subscription.TagAutoRecord))
+			} else {
+				filtered := make([]string, 0, len(presetTags))
+				for _, tid := range presetTags {
+					if tid != subscription.TagAutoRecord {
+						filtered = append(filtered, tid)
+					}
+				}
+				presetTags = subscription.NormalizeTags(filtered)
+			}
 		}
 		nextTags = presetTags
 	default:
@@ -1329,7 +1339,7 @@ func (s *Server) mapSubscriptions(subs []subscription.Subscription) []companiona
 				dto.TagLabels = append(dto.TagLabels, tid)
 			}
 		}
-		presetID, _ := subscription.MatchTrackingPreset(sub.Tags)
+		presetID := subscription.MatchTrackingPreset(sub.Tags)
 		dto.PresetID = presetID
 		dto.PresetLabel = subscription.TrackingPresetName(presetID)
 		hasAutoCache := subscription.HasTag(sub.Tags, subscription.TagCacheVideo) ||

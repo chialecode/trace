@@ -1,7 +1,6 @@
 package live
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -89,10 +88,6 @@ func (m *Manager) saveLiveCover(ctx context.Context, sess *recordSession) error 
 	if coverURL == "" || m.hasVerifiedCover(sess) {
 		return nil
 	}
-	const rel = "cover.jpg"
-	if _, err := m.checkCoverTargetWritable(sess, site.Bilibili, rel); err != nil {
-		return err
-	}
 	leave := sess.enterExternal()
 	raw, err := m.client.FetchImage(ctx, coverURL)
 	leave()
@@ -111,7 +106,14 @@ func (m *Manager) saveLiveCover(ctx context.Context, sess *recordSession) error 
 		m.mu.Unlock()
 		return nil
 	}
-	return m.commitLiveCover(sess, site.Bilibili, rel, sanitizeLiveURL(coverURL), raw)
+	ext := sniffLiveCoverExt(raw, "")
+	if ext == "" {
+		m.mu.Lock()
+		addLiveMissing(&sess.itemMeta, "cover", "封面保存失败")
+		m.mu.Unlock()
+		return nil
+	}
+	return m.commitLiveCover(sess, site.Bilibili, "cover"+ext, sanitizeLiveURL(coverURL), raw)
 }
 
 func (m *Manager) saveDouyinLiveCover(ctx context.Context, sess *recordSession, transport site.MediaTransportSpec) error {
@@ -172,15 +174,11 @@ func (m *Manager) saveDouyinLiveCover(ctx context.Context, sess *recordSession, 
 }
 
 func sniffLiveCoverExt(b []byte, ct string) string {
-	switch {
-	case len(b) >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF:
-		return ".jpg"
-	case len(b) >= 8 && bytes.Equal(b[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'}):
-		return ".png"
-	case len(b) >= 12 && bytes.Equal(b[:4], []byte("RIFF")) && bytes.Equal(b[8:12], []byte("WEBP")):
-		return ".webp"
-	case len(b) >= 6 && (bytes.Equal(b[:6], []byte("GIF87a")) || bytes.Equal(b[:6], []byte("GIF89a"))):
-		return ".gif"
+	if ext, ok := site.SniffImageMagicBytes(b); ok {
+		return ext
+	}
+	if len(b) == 0 || site.LooksLikeDisguisedImageText(b) {
+		return ""
 	}
 	mt, _, _ := mime.ParseMediaType(ct)
 	switch strings.ToLower(strings.TrimSpace(mt)) {
@@ -190,6 +188,12 @@ func sniffLiveCoverExt(b []byte, ct string) string {
 		return ".png"
 	case "image/webp":
 		return ".webp"
+	case "image/gif":
+		return ".gif"
+	case "image/avif":
+		return ".avif"
+	case "image/heic", "image/heif":
+		return ".heic"
 	}
 	return ""
 }

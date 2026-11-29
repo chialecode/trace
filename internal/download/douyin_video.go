@@ -581,7 +581,8 @@ func (m *Manager) executeDouyinVideoStaged(
 			planPixels := plan.Width * plan.Height
 			sameOrLowerTranscode := previous.DouyinVideo != nil &&
 				planPixels <= localPixels &&
-				!(planPixels == localPixels && previous.DouyinVideo.Bitrate > 0 && plan.Bitrate > previous.DouyinVideo.Bitrate)
+				!(planPixels == localPixels && previous.DouyinVideo.Bitrate > 0 && plan.Bitrate > previous.DouyinVideo.Bitrate) &&
+				!(planPixels == localPixels && previous.DouyinVideo.FPS > 0 && plan.FPS > previous.DouyinVideo.FPS)
 			if !isConflict && !forceOverwrite && mediaIsValid(previous, videoRel) && sameOrLowerTranscode {
 				copied, cErr := copyLocalMediaToStageAs(previous, videoRel, videoRel, "video", stageDir)
 				if cErr == nil {

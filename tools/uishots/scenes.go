@@ -270,6 +270,38 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			},
 		},
 		{
+			Name: "subscriptions-policy-filter",
+			Setup: func() {
+				seedRecentAndLive()
+				app.SubDetailOpen = false
+				app.SubAccountsOpen = false
+				app.SubChecksOpen = false
+				app.SubSearchQuery = ""
+				app.Navigate(ui.RouteSubscriptions)
+				openTester := mygoui.NewTester(app.View, 1280, 860)
+				_ = openTester.Click("订阅策略筛选开关")
+				_ = openTester.Click("策略筛选标签：auto_record")
+			},
+			RequiredLabels: []string{
+				"订阅搜索与排序栏",
+				"订阅策略筛选开关",
+				"订阅策略筛选栏",
+				"策略筛选模式：未开启",
+				"策略筛选模式：已开启",
+				"策略筛选模式：按预设",
+				"策略筛选标签：auto_record",
+				"策略筛选结果动作条",
+				"策略筛选批量操作",
+				"重置策略筛选",
+			},
+			RequiredTexts: []string{
+				"未开启",
+				"已开启",
+				"按预设",
+				"批量开启所选策略…",
+			},
+		},
+		{
 			Name: "add-sub-preset-modal",
 			Setup: func() {
 				seedRecentAndLive()
@@ -293,11 +325,11 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"新订阅预设：follow_cache",
 				"新订阅预设：check_only",
 				"新订阅预设：manual",
-				"新订阅录直播",
 				"新订阅自定义",
 				"新订阅自定义原子标签区",
 				"新订阅原子标签：scheduled_check",
 				"新订阅原子标签：full_cache",
+				"新订阅原子标签：auto_record",
 				"确认添加订阅",
 			},
 			RequiredTexts: []string{
@@ -305,6 +337,12 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"追更并保存",
 				"只看新动态",
 				"仅手动",
+				"开播录制",
+			},
+			ForbiddenLabels: []string{
+				"新订阅录直播",
+			},
+			ForbiddenTexts: []string{
 				"录直播",
 			},
 		},
@@ -387,6 +425,17 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"检查计划行 douyin:" + douyinSecUID,
 				"检查计划行 weibo:" + weiboUID,
 				"检查计划行 x:" + xUID,
+			},
+			RequiredTexts: []string{
+				"微博与 X 暂不支持直播录制",
+			},
+			ForbiddenLabels: []string{
+				"检查计划直播说明：weibo:" + weiboUID,
+				"检查计划直播说明：x:" + xUID,
+			},
+			ForbiddenTexts: []string{
+				"微博直播暂不支持录制",
+				"X 直播与 Spaces 暂不支持录制",
 			},
 			PanelRequiredLabels: []string{
 				"订阅侧栏：全部订阅",
@@ -714,6 +763,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"打开批量设置订阅标签",
 				"缓存标签快速预设栏",
 				"快速应用预设：full_archive",
+				"查看自定义预设订阅",
 				"缓存标签行：scheduled_check",
 				"缓存标签行：cache_video",
 				"缓存标签行：cache_draw",
@@ -721,6 +771,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"缓存标签行：cache_forward",
 				"缓存标签行：full_cache",
 				"缓存标签行：auto_record",
+				"查看未开启标签订阅：auto_record",
 				"管理标签订阅：cache_draw",
 			},
 			ForbiddenTexts: []string{
@@ -748,6 +799,10 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			RequiredLabels: []string{
 				"选择订阅对话框",
 				"规则订阅搜索框",
+				"单标签状态筛选栏",
+				"单标签筛选：全部",
+				"单标签筛选：未开启",
+				"单标签筛选：已开启",
 				"全选",
 				"全不选",
 				"勾选规则订阅：技术频道_Alpha",
@@ -796,6 +851,9 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"批量模式：replace",
 				"批量选择标签：自动缓存视频",
 				"批量订阅搜索框",
+				"批量订阅状态筛选栏",
+				"批量订阅筛选：全部",
+				"批量订阅筛选：情境",
 				"批量订阅全选",
 				"批量订阅全不选",
 				"勾选批量订阅：技术频道_Alpha",
@@ -852,6 +910,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"账号验证时间：douyin",
 				"重新粘贴抖音Cookie",
 				"退出抖音登录",
+				"扫码重新登录微博",
 				"重新粘贴微博Cookie",
 				"退出微博登录",
 				"重新粘贴XCookie",
@@ -3427,9 +3486,37 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			},
 		},
 		{
+			Name: "settings-general",
+			Setup: func() {
+				app.ConflictDiff.Open = false
+				app.PlayerOverlay.Open = false
+				app.PlayerOverlay.VolumeMenuOpen = false
+				app.BindUpdater(nil)
+				app.UpdateNotesOpen = false
+				app.ClearNotifications()
+				fixtureBackend.autostartStatus = &service.AutostartStatus{
+					Supported:   true,
+					Enabled:     true,
+					Registered:  true,
+					Channel:     "stable",
+					DisplayName: "TRACE",
+					ValueName:   "io.github.chialecode.trace",
+				}
+				app.DraftSettings.Window.AutoStart = true
+				app.GeneralAutostartError = ""
+				app.Navigate(ui.RouteSettings)
+				app.SettingsCategory = "general"
+			},
+			RequiredLabels: []string{"关闭窗口动作选择", "开机自动启动开关"},
+			RequiredTexts:  []string{"关闭窗口时", "开机自动启动（默认最小化到托盘）"},
+		},
+		{
 			Name: "settings-logs",
 			Setup: func() {
 				app.ConflictDiff.Open = false
+				fixtureBackend.autostartStatus = nil
+				app.DraftSettings.Window.AutoStart = false
+				app.GeneralAutostartError = ""
 				app.Navigate(ui.RouteSettings)
 				app.SettingsCategory = "logs"
 			},
@@ -3492,9 +3579,79 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 		{
 			Name: "login-weibo",
 			Setup: func() {
+				app.ConflictDiff.Open = false
 				app.LoginSite = "weibo"
+				app.WeiboLoginTab = "qr"
 				app.DouyinCookieInput = ""
 				app.WeiboCookieInput = ""
+				app.LoginError = ""
+				app.SavedRoute = ""
+				app.Navigate(ui.RouteLogin)
+				app.WeiboQRSession = service.WeiboQRSessionDTO{FlowID: "wbqr-demo-1"}
+				app.WeiboQRBitmap = mygoui.NewBitmap(bilibili.RenderQRRGBA("https://passport.weibo.cn/signin/qrcode/scan?qrid=demo", 6))
+				app.WeiboQRState = "scanned"
+				app.WeiboQRStatusText = "已扫码，请在微博 App 确认登录"
+			},
+			RequiredLabels: []string{
+				"登录站点：哔哩哔哩",
+				"登录站点：抖音",
+				"登录站点：微博",
+				"登录站点：X",
+				"微博已登录摘要",
+				"微博登录标签：扫码",
+				"微博登录标签：粘贴Cookie",
+				"微博登录二维码",
+				"微博扫码状态",
+				"获取微博登录二维码",
+				"检查微博扫码状态",
+				"取消微博扫码",
+			},
+			RequiredTexts: []string{
+				"登录微博",
+				"不自动续期",
+				"已扫码，请在微博 App 确认登录",
+			},
+		},
+		{
+			Name: "login-weibo-qr-expired",
+			Setup: func() {
+				app.ConflictDiff.Open = false
+				app.LoginSite = "weibo"
+				app.WeiboLoginTab = "qr"
+				app.WeiboCookieInput = ""
+				app.LoginError = ""
+				app.SavedRoute = ""
+				app.Navigate(ui.RouteLogin)
+				app.WeiboQRSession = service.WeiboQRSessionDTO{}
+				app.WeiboQRBitmap = nil
+				app.WeiboQRState = "expired"
+				app.WeiboQRStatusText = "二维码已过期，请刷新二维码"
+			},
+			RequiredLabels: []string{
+				"登录站点：微博",
+				"微博登录标签：扫码",
+				"微博登录标签：粘贴Cookie",
+				"微博扫码状态",
+				"获取微博登录二维码",
+			},
+			RequiredTexts: []string{
+				"二维码已过期，请刷新二维码",
+				"刷新二维码",
+			},
+			ForbiddenLabels: []string{
+				"检查微博扫码状态",
+				"取消微博扫码",
+			},
+		},
+		{
+			Name: "login-weibo-cookie",
+			Setup: func() {
+				app.ConflictDiff.Open = false
+				app.LoginSite = "weibo"
+				app.WeiboLoginTab = "cookie"
+				app.WeiboCookieInput = ""
+				app.LoginError = ""
+				app.SavedRoute = ""
 				app.Navigate(ui.RouteLogin)
 			},
 			RequiredLabels: []string{
@@ -3503,10 +3660,12 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"登录站点：微博",
 				"登录站点：X",
 				"微博已登录摘要",
+				"微博登录标签：扫码",
+				"微博登录标签：粘贴Cookie",
 				"微博Cookie输入框",
 				"验证并登录微博",
 			},
-			ForbiddenLabels: []string{"刷新登录二维码"},
+			ForbiddenLabels: []string{"微博登录二维码"},
 		},
 		{
 			Name: "login-x",
@@ -3825,6 +3984,26 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				app.BannerLoginSite = "douyin"
 			},
 			RequiredLabels: []string{"悬浮通知区", "全局错误提示", "提示去登录", "关闭错误提示", "剩余通知数"},
+		},
+		{
+			// Gentle zero-request offline live gap notice in the DEC-086 bottom-right
+			// floating stack when TRACE was offline while auto-record subscriptions exist (FR-RUN-002).
+			Name: "offline-live-notice",
+			Setup: func() {
+				app.ConflictDiff.Open = false
+				app.PlayerOverlay.Open = false
+				app.PlayerOverlay.VolumeMenuOpen = false
+				app.BindUpdater(nil)
+				app.UpdateNotesOpen = false
+				app.Navigate(ui.RouteHome)
+				app.ClearNotifications()
+				app.ShowOfflineLiveNotice(service.OfflineLiveGapNotice{
+					Message: service.OfflineLiveGapMessage,
+					Gap:     3*time.Hour + 20*time.Minute,
+				})
+			},
+			RequiredLabels: []string{"悬浮通知区", "离线开播提示", "离线提示前往订阅", "离线提示查看直播", "关闭离线开播提示"},
+			RequiredTexts:  []string{service.OfflineLiveGapMessage, "前往订阅", "查看直播"},
 		},
 		{
 			// Preview of the green accent (Q-011); the last scene, so the

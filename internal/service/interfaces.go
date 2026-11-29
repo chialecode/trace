@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"io"
+	"time"
 
 	"github.com/chialecode/trace/internal/appdirs"
 	"github.com/chialecode/trace/internal/credential"
@@ -35,6 +36,15 @@ type Options struct {
 	CacheQueueRand              CacheQueueRand
 	CacheQueuePacing            *CacheQueuePacing
 	InstalledDevVersion         func() string
+	// AutostartRegistry abstracts Windows Run startup entries; nil keeps
+	// autostart isolated from the host registry in tests and non-Windows runs.
+	AutostartRegistry AutostartRegistry
+	// AutostartExePath, AutostartVersion, AutostartGOOS, and HeartbeatInterval
+	// are optional overrides used by deterministic tests.
+	AutostartExePath  string
+	AutostartVersion  string
+	AutostartGOOS     string
+	HeartbeatInterval time.Duration
 	// Profile is ProfileDesktop (the default) or ProfileRemote, the headless
 	// trace-server (docs/design/remote.md §2, §4).
 	Profile Profile
@@ -137,6 +147,9 @@ type AuthService interface {
 	StartQRLogin(ctx context.Context) (bilibili.QRSession, error)
 	PollQRLogin(ctx context.Context, flowID string) (bilibili.QRPollResult, error)
 	CancelQRLogin(flowID string)
+	StartWeiboQRLogin(ctx context.Context) (WeiboQRSessionDTO, error)
+	PollWeiboQRLogin(ctx context.Context, flowID string) (WeiboQRPollResultDTO, error)
+	CancelWeiboQRLogin(flowID string)
 	ImportCookie(ctx context.Context, rawCookie, rawRefreshToken string) (credential.Status, error)
 	RefreshCookie(ctx context.Context) (credential.Status, error)
 	Logout() (credential.Status, error)
@@ -190,6 +203,7 @@ type BackfillSummaryDTO struct {
 	WeiboSubscribedCount     int `json:"weiboSubscribedCount"`
 	WeiboFallbackDetailCount int `json:"weiboFallbackDetailCount"`
 	WeiboMissingEditHistory  int `json:"weiboMissingEditHistory,omitempty"`
+	WeiboQualityItems        int `json:"weiboQualityItems,omitempty"`
 	BilibiliItems            int `json:"bilibiliItems,omitempty"`
 	DouyinItems              int `json:"douyinItems,omitempty"`
 	XItems                   int `json:"xItems,omitempty"`
@@ -279,6 +293,7 @@ type SettingsService interface {
 	Locations() appdirs.Locations
 	GetSettings() settings.Settings
 	UpdateSettings(next settings.Settings) (settings.Settings, error)
+	AutostartStatus() AutostartStatus
 	GetUIState() uistate.State
 	UpdateUIState(next uistate.State) (uistate.State, error)
 	// MutateUIState changes ui-state.json under its lock, so a write from

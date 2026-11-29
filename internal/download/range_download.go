@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	jitterrand "math/rand/v2"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -584,15 +585,28 @@ func (m *Manager) fetchRangeSegment(
 		}
 	}
 	isImage := role == "image" || role == "cover" || role == "image_nowm"
+	sniffOctetStreamImage := false
 	if spec.checkDisguised {
 		if err := rejectDisguisedMediaContentType(spec.site, rawCT, role, resp.StatusCode); err != nil {
 			return segmentResult{newOffset: offset}, rawCT, err
 		}
-	} else if isImage && !strings.HasPrefix(strings.ToLower(rawCT), "image/") {
-		return segmentResult{newOffset: offset}, rawCT, &site.Error{
-			Site:    spec.site,
-			Kind:    site.ErrKindSchemaChanged,
-			Message: "图片响应不是 image/*",
+	} else if isImage {
+		mediaType, _, parseErr := mime.ParseMediaType(rawCT)
+		if parseErr != nil {
+			mediaType = strings.ToLower(strings.TrimSpace(strings.SplitN(rawCT, ";", 2)[0]))
+		}
+		mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+		switch {
+		case strings.HasPrefix(mediaType, "image/"):
+			// Valid image MIME type.
+		case mediaType == "application/octet-stream":
+			sniffOctetStreamImage = true
+		default:
+			return segmentResult{newOffset: offset}, rawCT, &site.Error{
+				Site:    spec.site,
+				Kind:    site.ErrKindSchemaChanged,
+				Message: "图片响应不是 image/*",
+			}
 		}
 	}
 
@@ -682,6 +696,18 @@ func (m *Manager) fetchRangeSegment(
 	var segWritten int64
 	written := offset
 	checkedHead := !spec.checkDisguised || offset > 0
+	var octetHead []byte
+	octetSniffPending := sniffOctetStreamImage && offset < 12
+	if octetSniffPending && offset > 0 {
+		if rf, oErr := os.Open(partPath); oErr == nil {
+			prefix := make([]byte, offset)
+			rn, _ := io.ReadFull(rf, prefix)
+			_ = rf.Close()
+			if rn > 0 {
+				octetHead = append(octetHead, prefix[:rn]...)
+			}
+		}
+	}
 	if totalSize > 0 {
 		t.TotalBytes = totalSize
 	} else if resp.ContentLength > 0 {
@@ -703,6 +729,26 @@ func (m *Manager) fetchRangeSegment(
 						Kind:       site.ErrKindSchemaChanged,
 						HTTPStatus: resp.StatusCode,
 						Message:    "媒体响应正文为 HTML 或 JSON 文本，已拒绝写入",
+					}
+				}
+			}
+			if octetSniffPending {
+				need := 64 - len(octetHead)
+				if need > 0 {
+					take := min(need, nr)
+					octetHead = append(octetHead, buf[:take]...)
+				}
+				if len(octetHead) >= 12 || rErr == io.EOF {
+					octetSniffPending = false
+					if _, ok := site.SniffImageMagicBytes(octetHead); !ok {
+						_ = f.Close()
+						_ = os.Remove(partPath)
+						return segmentResult{newOffset: 0}, rawCT, &site.Error{
+							Site:       spec.site,
+							Kind:       site.ErrKindSchemaChanged,
+							HTTPStatus: resp.StatusCode,
+							Message:    "octet-stream 图片响应未通过文件头魔数校验",
+						}
 					}
 				}
 			}
@@ -746,6 +792,19 @@ func (m *Manager) fetchRangeSegment(
 
 		if rErr != nil {
 			if rErr == io.EOF {
+				if octetSniffPending {
+					octetSniffPending = false
+					if _, ok := site.SniffImageMagicBytes(octetHead); !ok {
+						_ = f.Close()
+						_ = os.Remove(partPath)
+						return segmentResult{newOffset: 0}, rawCT, &site.Error{
+							Site:       spec.site,
+							Kind:       site.ErrKindSchemaChanged,
+							HTTPStatus: resp.StatusCode,
+							Message:    "octet-stream 图片响应未通过文件头魔数校验",
+						}
+					}
+				}
 				break
 			}
 			_ = f.Sync()
@@ -789,6 +848,7 @@ func newGuardedMediaTransport(siteID site.ID, allowLocalhost bool) *http.Transpo
 	guard := site.NewGuardedMediaDialer(siteID, allowLocalhost, dialer, "已拦截内网或回环媒体节点地址")
 	return &http.Transport{
 		Proxy:                 guard.Proxy,
+		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          16,
 		IdleConnTimeout:       60 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
