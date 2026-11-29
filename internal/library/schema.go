@@ -1784,6 +1784,22 @@ func isForbiddenXMediaHost(host string) bool {
 		host == "periscope.tv" || strings.HasSuffix(host, ".periscope.tv")
 }
 
+func isForbiddenMediaCDNLinkHost(host string) bool {
+	return host == "weibocdn.com" || strings.HasSuffix(host, ".weibocdn.com") ||
+		host == "video.weibo.com" ||
+		host == "sinaimg.cn" || strings.HasSuffix(host, ".sinaimg.cn") ||
+		host == "hdslb.com" || strings.HasSuffix(host, ".hdslb.com") ||
+		host == "bilivideo.com" || strings.HasSuffix(host, ".bilivideo.com") ||
+		host == "bilivideo.cn" || strings.HasSuffix(host, ".bilivideo.cn") ||
+		host == "douyinvod.com" || strings.HasSuffix(host, ".douyinvod.com") ||
+		host == "douyinpic.com" || strings.HasSuffix(host, ".douyinpic.com") ||
+		host == "byteimg.com" || strings.HasSuffix(host, ".byteimg.com") ||
+		host == "ibytedtos.com" || strings.HasSuffix(host, ".ibytedtos.com") ||
+		host == "snssdk.com" || strings.HasSuffix(host, ".snssdk.com") ||
+		host == "pbs.twimg.com" ||
+		isForbiddenXMediaHost(host)
+}
+
 func sanitizeRichCardURL(rawURL string) string {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" || hasSignedTokenMarkers(trimmed) {
@@ -1797,7 +1813,7 @@ func sanitizeRichCardURL(rawURL string) string {
 		return ""
 	}
 	host := strings.ToLower(u.Hostname())
-	if host == "weibocdn.com" || strings.HasSuffix(host, ".weibocdn.com") || host == "video.weibo.com" || isForbiddenXMediaHost(host) {
+	if isForbiddenMediaCDNLinkHost(host) {
 		return ""
 	}
 	u.Fragment = ""

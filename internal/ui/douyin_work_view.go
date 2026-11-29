@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/chialecode/trace/internal/library"
+	"github.com/chialecode/trace/internal/service"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -281,11 +282,26 @@ func (a *App) renderDouyinWorkRoute(c *ui.Context, viewportHeight float32) {
 				})
 			}
 
-			// 2. Headline (first line of caption) + Expandable Body with Accent #话题
+			// 2. Headline (first line of caption) + Expandable Body with clickable links & #话题
+			var workLinks []service.TextLinkDTO
+			if cachedItem != nil && len(cachedItem.Links) > 0 {
+				workLinks = service.MapItemLinksToDTO(cachedItem.Links)
+			}
 			headline, restBody := splitDouyinHeadlineAndBody(title, desc, hashtags)
-			ui.Text(c, headline).FontSize(20).LineHeight(LineHeightHeading).FontWeight(600).TextColor(ColorTextMain).MaxLines(3)
+			if _, hasRich := parseRichTextParagraphsForSite("douyin", headline, workLinks); hasRich {
+				a.renderRichText(c, headline, workLinks, richTextOptions{
+					MaxLines:   3,
+					FontSize:   20,
+					FontWeight: 600,
+					LineHeight: LineHeightHeading,
+					TextColor:  ColorTextMain,
+					Site:       "douyin",
+				})
+			} else {
+				ui.Text(c, headline).FontSize(20).LineHeight(LineHeightHeading).FontWeight(600).TextColor(ColorTextMain).MaxLines(3)
+			}
 			if restBody != "" {
-				a.renderRichHashtagText(c, "douyin-work-body:"+awemeID, restBody)
+				a.renderRichHashtagText(c, "douyin-work-body:"+awemeID, restBody, workLinks)
 			}
 
 			// 3. Media Body: Note Ordered Pages + BGM Bar OR Vertical Video Cover

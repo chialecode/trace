@@ -166,7 +166,7 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 		}
 		// An interruption must retain already completed files and their hashes.
 		missing := []library.MissingRecord{{Item: "dynamic", Reason: "动态缓存尚未完成 (" + bilibili.KindOf(result) + ")"}}
-		meta := library.ItemMetadata{Version: 1, ID: "dynamic:" + dyn.ID, Site: "bilibili", Kind: "dynamic", Status: "partial", Title: dyn.Title, Text: dyn.Text, DynamicType: dyn.Type, TypeLabel: dyn.TypeLabel, URL: dyn.CanonicalURL, PubTs: dyn.PubTs, CachedAt: previous.CachedAt, Author: library.ItemAuthor{Mid: dyn.Author.Mid, Name: dyn.Author.Name, Face: dyn.Author.Face}, Media: mergeMediaFiles(previous.Media, mediaFiles), Videos: videoRefs, Missing: missing}
+		meta := library.ItemMetadata{Version: 1, ID: "dynamic:" + dyn.ID, Site: "bilibili", Kind: "dynamic", Status: "partial", Title: dyn.Title, Text: dyn.Text, DynamicType: dyn.Type, TypeLabel: dyn.TypeLabel, URL: dyn.CanonicalURL, PubTs: dyn.PubTs, CachedAt: previous.CachedAt, Author: library.ItemAuthor{Mid: dyn.Author.Mid, Name: dyn.Author.Name, Face: dyn.Author.Face}, Media: mergeMediaFiles(previous.Media, mediaFiles), Videos: videoRefs, Links: buildSiteItemLinks(dyn.Links, previous.Links), Card: buildSiteItemRichCard(dyn.Card, previous.Card), Missing: missing}
 		if _, err := m.lib.SaveItem(itemDir, meta); err != nil {
 			result = err
 		}
@@ -366,6 +366,8 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 		},
 		Media:   mediaFiles,
 		Videos:  videoRefs,
+		Links:   buildSiteItemLinks(dyn.Links, previous.Links),
+		Card:    buildSiteItemRichCard(dyn.Card, previous.Card),
 		Missing: missing,
 	}
 	stampCacheStandardAndAssets(&meta, 0, 0, dynAssets)
@@ -848,8 +850,12 @@ func (m *Manager) executeBilibiliDynamicStaged(
 	}
 	mediaFiles, _ = preserveValidPreviousImagesForStage(itemDir, stageDir, previous, !isConflict && !forceOverwrite, mediaFiles, nil)
 	v2Text := dyn.Text
+	var prevLinks []library.ItemLink
+	var prevCard *library.ItemRichCard
 	if !isConflict && !forceOverwrite {
 		v2Text = preserveMonotonicText(previous.Text, dyn.Text, false)
+		prevLinks = previous.Links
+		prevCard = previous.Card
 	}
 	v2Meta := library.ItemMetadata{
 		Version:     1,
@@ -867,6 +873,8 @@ func (m *Manager) executeBilibiliDynamicStaged(
 		Author:      library.ItemAuthor{Mid: dyn.Author.Mid, Name: dyn.Author.Name, Face: dyn.Author.Face},
 		Media:       mediaFiles,
 		Videos:      videoRefs,
+		Links:       buildSiteItemLinks(dyn.Links, prevLinks),
+		Card:        buildSiteItemRichCard(dyn.Card, prevCard),
 		Missing:     missing,
 		Via:         previous.Via,
 	}

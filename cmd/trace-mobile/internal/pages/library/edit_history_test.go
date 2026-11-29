@@ -41,7 +41,7 @@ func TestMobileLibraryDetail_WeiboEditHistoryOfflineZeroExternal(t *testing.T) {
 			{
 				Version:    1,
 				EditTs:     1764200000,
-				Text:       "原始首发正文，附历史旧图",
+				Text:       "原始首发正文 #系统工程# //@合成原博:赞同 $英伟达 NVDA$，附历史旧图",
 				MediaPaths: []string{"images/edit_v01_01.png"},
 			},
 		},
@@ -77,6 +77,11 @@ func TestMobileLibraryDetail_WeiboEditHistoryOfflineZeroExternal(t *testing.T) {
 	}
 	if _, ok := tt.Find("打开链接 参考链接"); !ok {
 		t.Fatal("expected revision hyperlink rendered in mobile detail")
+	}
+	for _, wantLbl := range []string{"打开链接 #系统工程#", "打开链接 @合成原博", "打开链接 $英伟达 NVDA$"} {
+		if _, ok := tt.Find(wantLbl); !ok {
+			t.Fatalf("expected Weibo site-aware edit history link %q in mobile detail", wantLbl)
+		}
 	}
 
 	// Collapse and verify cards hide cleanly.

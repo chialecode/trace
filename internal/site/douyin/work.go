@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/chialecode/trace/internal/site"
@@ -123,6 +124,7 @@ type WorkDetail struct {
 	Pages             []NotePage          `json:"pages,omitempty"`
 	Music             *MusicInfo          `json:"music,omitempty"`
 	Hashtags          []string            `json:"hashtags,omitempty"`
+	Links             []site.TextLink     `json:"links,omitempty"`
 	Uncacheable       bool                `json:"uncacheable,omitempty"`
 	UncacheableReason string              `json:"uncacheableReason,omitempty"`
 	CanonicalURL      string              `json:"canonicalUrl"`
@@ -299,9 +301,173 @@ type rawAwemeNode struct {
 		IsChargeContent bool `json:"is_charge_content"`
 		HasPaid         bool `json:"has_paid"`
 	} `json:"charge_info"`
-	TextExtra []struct {
-		HashtagName string `json:"hashtag_name"`
-	} `json:"text_extra"`
+	TextExtra []rawTextExtra `json:"text_extra"`
+}
+
+type rawTextExtra struct {
+	Start       int             `json:"start"`
+	End         int             `json:"end"`
+	Type        int             `json:"type"`
+	UserID      json.RawMessage `json:"user_id"`
+	SecUID      string          `json:"sec_uid"`
+	HashtagID   json.RawMessage `json:"hashtag_id"`
+	HashtagName string          `json:"hashtag_name"`
+}
+
+var reDouyinHashtagID = regexp.MustCompile(`^[1-9][0-9]{4,24}$`)
+
+func extractDouyinTextExtraSlice(rawDesc string, start, end int, expectPrefix rune) string {
+	if rawDesc == "" || start < 0 || end <= start {
+		return ""
+	}
+	runes := []rune(rawDesc)
+	runeSlice := ""
+	if end <= len(runes) {
+		runeSlice = string(runes[start:end])
+	}
+	hasSurrogate := false
+	for _, r := range runes {
+		if r > 0xFFFF {
+			hasSurrogate = true
+			break
+		}
+	}
+	if hasSurrogate {
+		u16 := utf16.Encode(runes)
+		if end <= len(u16) {
+			u16Slice := string(utf16.Decode(u16[start:end]))
+			if expectPrefix != 0 {
+				rTrim := strings.TrimSpace(runeSlice)
+				uTrim := strings.TrimSpace(u16Slice)
+				rHas := strings.HasPrefix(rTrim, string(expectPrefix))
+				uHas := strings.HasPrefix(uTrim, string(expectPrefix))
+				if uHas && !rHas {
+					return u16Slice
+				}
+			} else if runeSlice == "" {
+				return u16Slice
+			}
+		}
+	}
+	return runeSlice
+}
+
+func extractDouyinMentionLabel(rawDesc string, start, end int) string {
+	sub := strings.TrimSpace(extractDouyinTextExtraSlice(rawDesc, start, end, '@'))
+	if sub == "" {
+		return "@用户"
+	}
+	sub = strings.Join(strings.Fields(sub), " ")
+	if sub == "" || sub == "@" || sub == "＠" {
+		return "@用户"
+	}
+	if strings.HasPrefix(sub, "＠") {
+		sub = "@" + strings.TrimSpace(strings.TrimPrefix(sub, "＠"))
+	} else if !strings.HasPrefix(sub, "@") {
+		sub = "@" + sub
+	}
+	if sub == "@" {
+		return "@用户"
+	}
+	if utf8.RuneCountInString(sub) > 60 {
+		rs := []rune(sub)
+		sub = string(rs[:60]) + "…"
+	}
+	return sub
+}
+
+func extractDouyinTextExtra(rawDesc string, extras []rawTextExtra) (hashtags []string, links []site.TextLink) {
+	if len(extras) == 0 {
+		return nil, nil
+	}
+	seenTags := make(map[string]bool, len(extras))
+	for _, te := range extras {
+		tag := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(te.HashtagName), "#＃"))
+		if tag != "" && !seenTags[tag] {
+			seenTags[tag] = true
+			hashtags = append(hashtags, tag)
+		}
+	}
+
+	type indexedExtra struct {
+		te       rawTextExtra
+		hasRange bool
+	}
+	ordered := make([]indexedExtra, 0, len(extras))
+	for _, te := range extras {
+		ordered = append(ordered, indexedExtra{
+			te:       te,
+			hasRange: te.Start >= 0 && te.End > te.Start,
+		})
+	}
+	sort.SliceStable(ordered, func(i, j int) bool {
+		if ordered[i].hasRange != ordered[j].hasRange {
+			return ordered[i].hasRange
+		}
+		if ordered[i].hasRange && ordered[i].te.Start != ordered[j].te.Start {
+			return ordered[i].te.Start < ordered[j].te.Start
+		}
+		return false
+	})
+
+	seenLinks := make(map[string]bool, len(ordered))
+	appendLink := func(label, targetURL string) {
+		label = strings.TrimSpace(label)
+		targetURL = strings.TrimSpace(targetURL)
+		if label == "" || targetURL == "" {
+			return
+		}
+		key := label + "\x00" + targetURL
+		if seenLinks[key] {
+			return
+		}
+		seenLinks[key] = true
+		links = append(links, site.TextLink{
+			Label: label,
+			URL:   targetURL,
+		})
+	}
+
+	for _, item := range ordered {
+		te := item.te
+		isHashtag := te.Type == 1 || (te.Type == 0 && strings.TrimSpace(te.SecUID) == "" && strings.TrimSpace(te.HashtagName) != "")
+		if isHashtag {
+			tag := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(te.HashtagName), "#＃"))
+			if tag == "" && item.hasRange {
+				sub := strings.TrimSpace(extractDouyinTextExtraSlice(rawDesc, te.Start, te.End, '#'))
+				tag = strings.TrimSpace(strings.TrimLeft(sub, "#＃"))
+			}
+			tag = strings.Join(strings.Fields(tag), " ")
+			if tag == "" {
+				continue
+			}
+			if utf8.RuneCountInString(tag) > 80 {
+				rs := []rune(tag)
+				tag = string(rs[:80])
+			}
+			label := "#" + tag
+			hid := strings.TrimSpace(rawNumberOrString(te.HashtagID))
+			var targetURL string
+			if reDouyinHashtagID.MatchString(hid) {
+				targetURL = "https://www.douyin.com/hashtag/" + hid
+			} else {
+				targetURL = "https://www.douyin.com/search/" + url.PathEscape(tag) + "?type=general"
+			}
+			appendLink(label, targetURL)
+			continue
+		}
+
+		if te.Type == 0 {
+			secUID := strings.TrimSpace(te.SecUID)
+			if !reValidSecUID.MatchString(secUID) {
+				continue
+			}
+			label := extractDouyinMentionLabel(rawDesc, te.Start, te.End)
+			appendLink(label, "https://www.douyin.com/user/"+secUID)
+		}
+	}
+
+	return hashtags, links
 }
 
 type awemeDetailEnvelope struct {
@@ -465,15 +631,7 @@ func parseAwemeWork(node *rawAwemeNode, opts StreamSelectOptions, allowLocalhost
 		privStatus = node.Status.PrivateStatus
 	}
 
-	var hashtags []string
-	seenTags := make(map[string]bool)
-	for _, te := range node.TextExtra {
-		tag := strings.TrimSpace(te.HashtagName)
-		if tag != "" && !seenTags[tag] {
-			seenTags[tag] = true
-			hashtags = append(hashtags, tag)
-		}
-	}
+	hashtags, links := extractDouyinTextExtra(node.Desc, node.TextExtra)
 
 	uncacheable, uncacheableReason := detectPaidOrEncrypted(node)
 	music := parseMusicNode(node.Music, allowLocalhost)
@@ -490,6 +648,7 @@ func parseAwemeWork(node *rawAwemeNode, opts StreamSelectOptions, allowLocalhost
 		Stats:             stats,
 		Music:             music,
 		Hashtags:          hashtags,
+		Links:             links,
 		Uncacheable:       uncacheable,
 		UncacheableReason: uncacheableReason,
 	}

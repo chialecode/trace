@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/chialecode/trace/cmd/trace-mobile/internal/mediaview"
 	"github.com/chialecode/trace/cmd/trace-mobile/internal/pagekit"
 	"github.com/chialecode/trace/cmd/trace-mobile/internal/theme"
 	"github.com/chialecode/trace/internal/companionapi"
@@ -294,9 +295,17 @@ func (p *Page) renderFeedItemCard(c *ui.Context, h pagekit.Host, item companiona
 			}
 
 			// Text links -> system browser.
-			if len(item.Links) > 0 {
+			linkSource := body
+			if item.Title != "" && item.Title != body {
+				if linkSource != "" {
+					linkSource = item.Title + "\n" + linkSource
+				} else {
+					linkSource = item.Title
+				}
+			}
+			if links := mediaview.ExtractLinksForSite(item.Site, linkSource, item.Links); len(links) > 0 {
 				ui.Row(c).FillWidth().Gap(6).Wrap().ClipX().Children(func() {
-					for idx, lnk := range item.Links {
+					for idx, lnk := range links {
 						l := lnk
 						btn := ui.ButtonBase(c.Key("item-link-"+fmt.Sprint(idx))).
 							Label("打开正文链接："+firstNonEmpty(l.Label, l.URL)).
@@ -320,8 +329,36 @@ func (p *Page) renderFeedItemCard(c *ui.Context, h pagekit.Host, item companiona
 					if item.Origin.Unavailable {
 						ui.Text(c, firstNonEmpty(item.Origin.UnavailableReason, "原内容已不可见")).
 							FontSize(12).TextColor(theme.ColorTextMuted).MaxLines(2)
-					} else if txt := firstNonEmpty(item.Origin.Text, item.Origin.Title); txt != "" {
-						ui.Text(c, txt).FontSize(13).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMain).MaxLines(4)
+					} else {
+						origTxt := firstNonEmpty(item.Origin.Text, item.Origin.Title)
+						if origTxt != "" {
+							ui.Text(c, origTxt).FontSize(13).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMain).MaxLines(4)
+						}
+						origLinkSource := origTxt
+						if item.Origin.Title != "" && item.Origin.Title != origTxt {
+							if origLinkSource != "" {
+								origLinkSource = item.Origin.Title + "\n" + origLinkSource
+							} else {
+								origLinkSource = item.Origin.Title
+							}
+						}
+						origSite := firstNonEmpty(item.Origin.Site, item.Site)
+						if origLinks := mediaview.ExtractLinksForSite(origSite, origLinkSource, item.Origin.Links); len(origLinks) > 0 {
+							ui.Row(c).FillWidth().Gap(6).Wrap().ClipX().Children(func() {
+								for idx, lnk := range origLinks {
+									l := lnk
+									btn := ui.ButtonBase(c.Key("orig-link-"+fmt.Sprint(idx))).
+										Label("打开原内容链接："+firstNonEmpty(l.Label, l.URL)).
+										Padding(4, 8).Radius(6).Background(theme.ColorAccentBg)
+									btn.Children(func() {
+										ui.Text(c, "↗ "+firstNonEmpty(l.Label, l.URL)).FontSize(12).TextColor(theme.ColorAccent).SingleLine()
+									})
+									if btn.Clicked() {
+										_ = h.OpenExternal(l.URL)
+									}
+								}
+							})
+						}
 					}
 				})
 			}
