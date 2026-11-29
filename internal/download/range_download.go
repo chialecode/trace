@@ -675,7 +675,17 @@ func (m *Manager) fetchRangeSegment(
 	written := offset
 	checkedHead := !spec.checkDisguised || offset > 0
 	var octetHead []byte
-	octetSniffPending := sniffOctetStreamImage && offset == 0
+	octetSniffPending := sniffOctetStreamImage && offset < 12
+	if octetSniffPending && offset > 0 {
+		if rf, oErr := os.Open(partPath); oErr == nil {
+			prefix := make([]byte, offset)
+			rn, _ := io.ReadFull(rf, prefix)
+			_ = rf.Close()
+			if rn > 0 {
+				octetHead = append(octetHead, prefix[:rn]...)
+			}
+		}
+	}
 	if totalSize > 0 {
 		t.TotalBytes = totalSize
 	} else if resp.ContentLength > 0 {

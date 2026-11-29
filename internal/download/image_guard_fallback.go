@@ -573,8 +573,11 @@ func DecodeImageDimensions(filePath string) (w, h int, ok bool) {
 
 // ShouldUpgradeLocalImageSlot reports whether an already-valid local image slot
 // should be re-fetched against candidateURLs instead of reused verbatim.
-// It never permits a known pixel-count downgrade (when both local and planned
-// pixel dimensions are known and plannedPixels < localPixels).
+// Whenever localFull is non-empty and its on-disk image header can be decoded,
+// on-disk dimensions take precedence over manifest dimensions (matching
+// VerifyUpgradedImageNotDowngraded); localW/localH are used only as fallback
+// for formats stdlib does not decode (e.g. AVIF/HEIC). It never permits a known
+// pixel-count downgrade (plannedPixels < localPixels).
 func ShouldUpgradeLocalImageSlot(
 	localFull, localRel, localSource string,
 	localW, localH int,
@@ -593,13 +596,13 @@ func ShouldUpgradeLocalImageSlot(
 		return false
 	}
 	lw, lh := localW, localH
-	if (lw <= 0 || lh <= 0) && localFull != "" {
+	if localFull != "" {
 		if dw, dh, ok := DecodeImageDimensions(localFull); ok {
 			lw, lh = dw, dh
 		}
 	}
-	localPixels := lw * lh
-	plannedPixels := plannedW * plannedH
+	localPixels := int64(lw) * int64(lh)
+	plannedPixels := int64(plannedW) * int64(plannedH)
 	if localPixels > 0 && plannedPixels > 0 {
 		if plannedPixels < localPixels {
 			return false
@@ -647,7 +650,7 @@ func VerifyUpgradedImageNotDowngraded(
 	if !newDimOK {
 		nw, nh = expectedW, expectedH
 	}
-	if lw > 0 && lh > 0 && nw > 0 && nh > 0 && nw*nh < lw*lh {
+	if lw > 0 && lh > 0 && nw > 0 && nh > 0 && int64(nw)*int64(nh) < int64(lw)*int64(lh) {
 		return "", 0, "", 0, 0, false
 	}
 	return sniffExt, sz, sha, nw, nh, true

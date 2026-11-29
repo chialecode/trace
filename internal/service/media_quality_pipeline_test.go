@@ -102,6 +102,11 @@ func TestInspectSupersetEnrichmentAndRTQuoteXArticleService(t *testing.T) {
 	if dec := b.inspectWeiboCachedPostDeferred(wbSuperset, wbAtStd, QueueOriginFullCache); dec.action != inspectConflict {
 		t.Fatalf("Weibo count change at v4 = %v, want inspectConflict", dec.action)
 	}
+	wbEditedSuperset := wbSuperset
+	wbEditedSuperset.EditCount = 1
+	if dec := b.inspectWeiboCachedPostDeferred(wbEditedSuperset, wbLocal, QueueOriginFullCache); dec.action != inspectConflict {
+		t.Fatalf("Weibo edited superset (meta.EditCount=0, post.EditCount=1) = %v, want inspectConflict", dec.action)
+	}
 
 	// 3. X post: RT / Quote of X Article with meta.Article == nil and CacheStandardVersion < v3 -> inspectEnqueue (no conflict).
 	xQuoteLocal := library.ItemMetadata{

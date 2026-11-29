@@ -1932,6 +1932,26 @@ func singleVideoIsDowngraded(local library.ItemMetadata, plan WorkDownloadPlan) 
 	return false
 }
 
+func videoPageDowngradesLocalInfo(siteID site.ID, local *library.DouyinVideoInfo, page PlannedNotePage) bool {
+	if local == nil {
+		return false
+	}
+	if siteID == site.Douyin && strings.EqualFold(local.Gear, douyinOriginalGear) &&
+		!strings.EqualFold(page.Gear, douyinOriginalGear) {
+		return true
+	}
+	localPixels := int64(local.Width) * int64(local.Height)
+	pagePixels := int64(page.Width) * int64(page.Height)
+	if localPixels > 0 && pagePixels > 0 && pagePixels < localPixels {
+		return true
+	}
+	if siteID == site.X && local.Bitrate > 0 && page.Bitrate > 0 && page.Bitrate < local.Bitrate &&
+		(pagePixels == 0 || pagePixels <= localPixels) {
+		return true
+	}
+	return false
+}
+
 // checkWorkPlanDegradedVsLocal enforces Invariant #2 before any file download or
 // swap starts, even when mode == ConflictResolveUseRemote or ConflictResolveKeepBoth.
 func checkWorkPlanDegradedVsLocal(local library.ItemMetadata, plan WorkDownloadPlan) error {
@@ -1941,21 +1961,28 @@ func checkWorkPlanDegradedVsLocal(local library.ItemMetadata, plan WorkDownloadP
 	if localHasValidMedia(local) && !planHasAnyMediaURLs(plan) {
 		return wrapRemoteDegradedMsg("源站当前无可用媒体，已拒绝覆盖本地缓存")
 	}
-	if plan.Site == site.X {
-		if len(plan.Pages) == 0 && isXPlanHLSOnly(plan) && mediaIsValid(local, "video.mp4") {
-			return wrapRemoteDegradedMsg("源站当前仅剩 HLS 分段流，已保留本地 MP4")
-		}
-		for i, p := range plan.Pages {
-			if (p.HLSOnly || isXPageHLSOnly(p)) && i < len(local.NotePages) {
-				lp := local.NotePages[i]
-				if lp.Video != "" && mediaIsValid(local, lp.Video) {
-					return wrapRemoteDegradedMsg("源站媒体降级为 HLS 分段流，已保留本地 MP4")
-				}
-			}
-		}
+	if plan.Site == site.X && len(plan.Pages) == 0 && isXPlanHLSOnly(plan) && mediaIsValid(local, "video.mp4") {
+		return wrapRemoteDegradedMsg("源站当前仅剩 HLS 分段流，已保留本地 MP4")
 	}
 	if len(plan.Pages) == 0 && len(local.NotePages) == 0 && singleVideoIsDowngraded(local, plan) {
 		return wrapRemoteDegradedMsg("源站流清晰度低于本地已缓存版本，已保留本地原文件")
+	}
+	for i, p := range plan.Pages {
+		pageIdx := p.Index
+		if pageIdx <= 0 {
+			pageIdx = i + 1
+		}
+		lp, matched := findReusableLocalPage(local, plan, p, pageIdx, false)
+		if !matched || lp.Video == "" || !mediaIsValid(local, lp.Video) {
+			continue
+		}
+		if plan.Site == site.X && (p.HLSOnly || isXPageHLSOnly(p)) {
+			return wrapRemoteDegradedMsg("源站媒体降级为 HLS 分段流，已保留本地 MP4")
+		}
+		if lp.VideoInfo != nil && !durationChangedSubstantively(lp.Duration, p.DurationSec) &&
+			videoPageDowngradesLocalInfo(plan.Site, lp.VideoInfo, p) {
+			return wrapRemoteDegradedMsg("源站流清晰度低于本地已缓存版本，已保留本地原文件")
+		}
 	}
 	return nil
 }
@@ -2542,24 +2569,149 @@ func equalStringSlices(a, b []string) bool {
 	return true
 }
 
+func pageKindMatchesForReuse(siteID site.ID, lp library.NotePageRecord, page PlannedNotePage) bool {
+	lKind := normalizeComparablePageKind(siteID, lp.Kind, lp.GIF)
+	pKind := normalizeComparablePageKind(siteID, page.Kind, strings.EqualFold(page.Kind, "gif") || strings.EqualFold(page.Kind, "animated_gif"))
+	return lKind == pKind || (lKind == "image" && pKind == "motion") || lKind == "unknown"
+}
+
+func buildPlanPageSourceKeySet(page PlannedNotePage) map[string]bool {
+	var keys map[string]bool
+	add := func(raw string) {
+		if k := bilibiliSourceKey(raw); k != "" {
+			if keys == nil {
+				keys = make(map[string]bool)
+			}
+			keys[k] = true
+		}
+	}
+	for _, u := range page.ImageURLs {
+		add(u)
+	}
+	for _, u := range page.VideoURLs {
+		add(u)
+	}
+	return keys
+}
+
 // findReusableLocalPage looks up an unchanged verified page from localMeta whose
-// MediaID matches pageMediaID (or, during safe same-source completion/upgrade
-// when mode == "", at matching page index) so verified local files can be copied
-// into stageDir without data loss when remote CDN links expire.
-func findReusableLocalPage(localMeta library.ItemMetadata, page PlannedNotePage, pageIdx int, isConflictReplace bool) (library.NotePageRecord, bool) {
+// MediaID, AssetIDs entry, stored Source URL, or single-video DouyinVideo record
+// matches page (falling back to index matching only when page count did not
+// expand/shift and no identity conflicts exist) so verified local files can be
+// copied into stageDir without data loss or cross-slot misassignment.
+func findReusableLocalPage(localMeta library.ItemMetadata, plan WorkDownloadPlan, page PlannedNotePage, pageIdx int, isConflictReplace bool) (library.NotePageRecord, bool) {
 	pID := library.SanitizeMediaToken(page.MediaID)
+	// 1. Exact MediaID match on NotePages, then fallback to AssetIDs[i] for legacy lp.MediaID == "".
 	if pID != "" {
 		for _, lp := range localMeta.NotePages {
 			if library.SanitizeMediaToken(lp.MediaID) == pID {
 				return lp, true
 			}
 		}
-	}
-	if !isConflictReplace {
-		for _, lp := range localMeta.NotePages {
-			if lp.Index == pageIdx && lp.MediaID == "" {
+		for i, lp := range localMeta.NotePages {
+			if lp.MediaID != "" || i >= len(localMeta.AssetIDs) {
+				continue
+			}
+			if library.SanitizeMediaToken(localMeta.AssetIDs[i]) == pID && pageKindMatchesForReuse(plan.Site, lp, page) {
 				return lp, true
 			}
+		}
+	}
+
+	// 2. Exact sanitized Source URL match (for legacy lp.MediaID == "" or shifted superset pages).
+	planURLKeys := buildPlanPageSourceKeySet(page)
+	if len(planURLKeys) > 0 {
+		for i, lp := range localMeta.NotePages {
+			lID := library.SanitizeMediaToken(lp.MediaID)
+			if lID == "" && i < len(localMeta.AssetIDs) {
+				lID = library.SanitizeMediaToken(localMeta.AssetIDs[i])
+			}
+			if lID != "" && pID != "" && lID != pID {
+				continue
+			}
+			if !pageKindMatchesForReuse(plan.Site, lp, page) {
+				continue
+			}
+			if lSrc := localPageSourceKey(localMeta, lp); lSrc != "" && planURLKeys[lSrc] {
+				return lp, true
+			}
+		}
+	}
+
+	// 2.5. Unique duration match for legacy video pages lacking MediaID/AssetID/Source on expanded plans.
+	if normalizeComparablePageKind(plan.Site, page.Kind, strings.EqualFold(page.Kind, "gif") || strings.EqualFold(page.Kind, "animated_gif")) == "video" && page.DurationSec > 0 {
+		var durMatch library.NotePageRecord
+		durMatches := 0
+		for i, lp := range localMeta.NotePages {
+			if lp.MediaID != "" || lp.Duration <= 0 || !pageKindMatchesForReuse(plan.Site, lp, page) {
+				continue
+			}
+			if i < len(localMeta.AssetIDs) && pID != "" {
+				if aID := library.SanitizeMediaToken(localMeta.AssetIDs[i]); aID != "" && aID != pID {
+					continue
+				}
+			}
+			if len(planURLKeys) > 0 {
+				if lSrc := localPageSourceKey(localMeta, lp); lSrc != "" && !planURLKeys[lSrc] {
+					continue
+				}
+			}
+			if !durationChangedSubstantively(lp.Duration, page.DurationSec) {
+				durMatch = lp
+				durMatches++
+			}
+		}
+		if durMatches == 1 {
+			return durMatch, true
+		}
+	}
+
+	// 3. Single-video -> multi-page superset expansion: synthesize reusable video page from localMeta.DouyinVideo.
+	if len(localMeta.NotePages) == 0 && localMeta.DouyinVideo != nil && localMeta.DouyinVideo.File != "" &&
+		mediaIsValid(localMeta, localMeta.DouyinVideo.File) &&
+		localSingleVideoMatchesPlanPage(localMeta, plan.Site, page) {
+		dvCopy := *localMeta.DouyinVideo
+		localCover := ""
+		for _, mf := range localMeta.Media {
+			if mf.Role == "cover" && mediaIsValid(localMeta, mf.Path) {
+				localCover = mf.Path
+				break
+			}
+		}
+		return library.NotePageRecord{
+			Index:     pageIdx,
+			Kind:      "video",
+			MediaID:   firstNonEmptyStr(library.SanitizeMediaToken(dvCopy.MediaID), pID),
+			Cover:     localCover,
+			Video:     dvCopy.File,
+			Width:     dvCopy.Width,
+			Height:    dvCopy.Height,
+			Duration:  localMeta.Duration,
+			VideoInfo: &dvCopy,
+		}, true
+	}
+
+	// 4. Legacy index fallback (lp.MediaID == "") ONLY when page count did not shift
+	// and neither AssetIDs nor Source URL contradicts page identity.
+	if !isConflictReplace && len(localMeta.NotePages) == len(plan.Pages) {
+		for i, lp := range localMeta.NotePages {
+			if lp.Index != pageIdx || lp.MediaID != "" {
+				continue
+			}
+			if i < len(localMeta.AssetIDs) {
+				if aID := library.SanitizeMediaToken(localMeta.AssetIDs[i]); aID != "" && pID != "" && aID != pID {
+					continue
+				}
+			}
+			if len(planURLKeys) > 0 {
+				if lSrc := localPageSourceKey(localMeta, lp); lSrc != "" && !planURLKeys[lSrc] {
+					continue
+				}
+			}
+			if !pageKindMatchesForReuse(plan.Site, lp, page) {
+				continue
+			}
+			return lp, true
 		}
 	}
 	return library.NotePageRecord{}, false

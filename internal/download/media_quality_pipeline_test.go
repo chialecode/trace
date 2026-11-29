@@ -3,6 +3,8 @@ package download
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"image"
 	"image/color"
 	"image/gif"
@@ -15,6 +17,7 @@ import (
 	"reflect"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Eyevinn/mp4ff/mp4"
 	"github.com/chialecode/trace/internal/library"
@@ -428,6 +431,16 @@ func TestBuildISOBMFFFtypRecognizesAV1AndDolbyVision(t *testing.T) {
 			}
 		})
 	}
+
+	// Combined dvh1 + hvc1 tracks must not emit duplicate "hvc1" brand.
+	initDual := mp4.CreateEmptyInit()
+	trakDV := initDual.AddEmptyTrack(90000, "video", "und")
+	trakDV.Mdia.Minf.Stbl.Stsd.AddChild(mp4.CreateVisualSampleEntryBox("dvh1", 1920, 1080, nil))
+	trakDV.Mdia.Minf.Stbl.Stsd.AddChild(mp4.CreateVisualSampleEntryBox("hvc1", 1920, 1080, nil))
+	wantDual := []string{"mp42", "isom", "dvh1", "dby1", "hvc1", "mp41"}
+	if got := buildISOBMFFFtyp(initDual.Moov).CompatibleBrands(); !reflect.DeepEqual(got, wantDual) {
+		t.Fatalf("dual dvh1+hvc1 CompatibleBrands = %v, want %v", got, wantDual)
+	}
 }
 
 func TestPlanUpgradesSingleVideoFPSAndPixelGuard(t *testing.T) {
@@ -537,6 +550,23 @@ func TestShouldUpgradeAndVerifyLocalImageSlotGuards(t *testing.T) {
 	}
 	if ext, _, _, _, _, ok := VerifyUpgradedImageNotDowngraded(local1200, 0, 0, newAVIF, "https://cdn.example.com/new.avif", 120, 100, false); !ok || ext != ".avif" {
 		t.Fatalf("valid AVIF upgrade unexpectedly rejected: ext=%q ok=%v", ext, ok)
+	}
+
+	// Mismatched manifest vs on-disk dimensions: on-disk header dimensions MUST win over stale manifest dims.
+	// Case A: Manifest claims 200x100, but disk holds a 60x50 thumbnail; planned is 200x100 even at target std & nil UpgradeCandidate -> MUST allow upgrade.
+	if !ShouldUpgradeLocalImageSlot(new600, "images/01.jpg", "", 200, 100, []string{"https://cdn.example.com/orig.jpg"}, 200, 100, ImageSlotUpgradeOptions{
+		LocalCacheStandardVersion:  4,
+		TargetCacheStandardVersion: 4,
+	}) {
+		t.Fatal("on-disk 60x50 < planned 200x100 must trigger upgrade even when stale manifest claims 200x100")
+	}
+	// Case B: Manifest claims 60x50, but disk actually holds 120x100; planned is 100x80 -> MUST reject downgrade even when UpgradeCandidate is true.
+	if ShouldUpgradeLocalImageSlot(local1200, "images/01.jpg", "https://cdn.example.com/a.jpg", 60, 50, []string{"https://cdn.example.com/small.jpg"}, 100, 80, optsBelow) {
+		t.Fatal("on-disk 120x100 > planned 100x80 must reject downgrade even when stale manifest claims 60x50")
+	}
+	// Case C: Non-decodable AVIF on disk falls back cleanly to manifest dims (200x100 > planned 100x50 -> rejects downgrade).
+	if ShouldUpgradeLocalImageSlot(newAVIF, "images/01.avif", "", 200, 100, []string{"https://cdn.example.com/small.avif"}, 100, 50, optsBelow) {
+		t.Fatal("AVIF fallback to manifest 200x100 > planned 100x50 must reject downgrade")
 	}
 }
 
@@ -733,4 +763,325 @@ func TestWorkPlanSupersetEnrichmentAndRTQuoteXArticleUpgrade(t *testing.T) {
 	if notice, isConflict, err := classifyWorkPlanVsLocal(localQuoteArticle, planQuoteArticle, "x:dynamic:80003", "80003", nil); err != nil || isConflict {
 		t.Fatalf("Quote/RT of X Article triggered false conflict: notice=%+v err=%v", notice, err)
 	}
+}
+
+func buildSynthProgressiveMP4Bytes(t *testing.T) []byte {
+	t.Helper()
+	dir := t.TempDir()
+	vRaw, err := BuildSyntheticVideoM4S(30, 30)
+	if err != nil {
+		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
+	}
+	aRaw, err := BuildSyntheticAudioM4S(47)
+	if err != nil {
+		t.Fatalf("BuildSyntheticAudioM4S: %v", err)
+	}
+	vPath := filepath.Join(dir, "v.m4s")
+	aPath := filepath.Join(dir, "a.m4s")
+	outPath := filepath.Join(dir, "prog.mp4")
+	if err := os.WriteFile(vPath, vRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(aPath, aRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := MuxDASHFiles(vPath, aPath, outPath); err != nil {
+		t.Fatalf("MuxDASHFiles: %v", err)
+	}
+	b, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestSupersetSingleVideoToMultiPagePreservesVideoOn404HLSAndDowngrade(t *testing.T) {
+	mp4Bytes := buildSynthProgressiveMP4Bytes(t)
+	mp4Sum := sha256.Sum256(mp4Bytes)
+	mp4SHA := hex.EncodeToString(mp4Sum[:])
+	newImgBytes := buildSynthJPEG(t, 160, 120)
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/x/new-quote-img.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(newImgBytes)
+		case "/x/expired-vid.mp4":
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	mgr, libStore, srv, _, _ := setupDouyinDownloadTestEnv(t, handler, 2)
+	planner := newFakeXSitePlanner()
+	mgr.RegisterWorkPlanner(planner)
+	localTransport := site.XMediaTransport("TRACE-X-Test-UA", true)
+
+	const authorUID = "1000000000000000091"
+	seedSingleVid := func(targetID string) library.ItemMetadata {
+		t.Helper()
+		itemDir := filepath.Join(libStore.CacheDir(), "x", authorUID, "posts", targetID)
+		if err := os.MkdirAll(itemDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(itemDir, "video.mp4"), mp4Bytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := libStore.SaveItem(itemDir, library.ItemMetadata{
+			Version:              1,
+			Site:                 "x",
+			Kind:                 "dynamic",
+			ID:                   "dynamic:" + targetID,
+			RawID:                targetID,
+			Status:               "complete",
+			Title:                "Single video quote",
+			Text:                 "Single video quote",
+			Duration:             1,
+			CacheStandardVersion: 2,
+			Author:               library.ItemAuthor{Site: "x", UID: authorUID, Name: "Tester"},
+			AssetIDs:             []string{"7_555"},
+			Media: []library.MediaFile{
+				{Role: "video", Path: "video.mp4", Bytes: int64(len(mp4Bytes)), SHA256: mp4SHA, Width: 1280, Height: 720, Duration: 1},
+			},
+			DouyinVideo: &library.DouyinVideoInfo{
+				MediaID: "7_555",
+				File:    "video.mp4",
+				Width:   1280,
+				Height:  720,
+				Bitrate: 2500000,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return saved
+	}
+
+	// Subcase A: Single-video -> multi-page where video page degraded to HLS-only -> refused, video.mp4 intact.
+	const idHLS = "1000000000000000901"
+	metaHLS := seedSingleVid(idHLS)
+	planner.setWorkPlan(idHLS, func(_ int) (WorkDownloadPlan, error) {
+		return WorkDownloadPlan{
+			Site: site.X, ItemKey: "x:dynamic:" + idHLS, Kind: "dynamic", TargetID: idHLS,
+			AuthorUID: authorUID, AuthorName: "Tester", Title: "Single video quote", Desc: "Single video quote",
+			Pages: []PlannedNotePage{
+				{Index: 1, Kind: "video", MediaID: "7_555", DurationSec: 1, HLSOnly: true},
+				{Index: 2, Kind: "image", MediaID: "3_888", ImageURLs: []string{srv.URL + "/x/new-quote-img.jpg"}},
+			},
+			Transport: localTransport,
+		}, nil
+	})
+	tHLS, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idHLS})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneHLS := waitForTaskTerminal(t, mgr, tHLS.TaskID, 10*time.Second)
+	if doneHLS.Status != "failed" {
+		t.Fatalf("HLS-only single-video->multi-page should refuse downgrade (failed), got status=%s err=%s", doneHLS.Status, doneHLS.ErrorMessage)
+	}
+	if got, err := os.ReadFile(filepath.Join(metaHLS.ItemDir, "video.mp4")); err != nil || !bytes.Equal(got, mp4Bytes) {
+		t.Fatalf("local video.mp4 was damaged on HLS-only refusal: len=%d err=%v", len(got), err)
+	}
+
+	// Subcase B: Single-video -> multi-page where video page downgraded to 640x360 -> refused, video.mp4 intact.
+	const idLow = "1000000000000000902"
+	metaLow := seedSingleVid(idLow)
+	planner.setWorkPlan(idLow, func(_ int) (WorkDownloadPlan, error) {
+		return WorkDownloadPlan{
+			Site: site.X, ItemKey: "x:dynamic:" + idLow, Kind: "dynamic", TargetID: idLow,
+			AuthorUID: authorUID, AuthorName: "Tester", Title: "Single video quote", Desc: "Single video quote",
+			Pages: []PlannedNotePage{
+				{Index: 1, Kind: "video", MediaID: "7_555", DurationSec: 1, Width: 640, Height: 360, Bitrate: 900000, VideoURLs: []string{srv.URL + "/x/expired-vid.mp4"}},
+				{Index: 2, Kind: "image", MediaID: "3_888", ImageURLs: []string{srv.URL + "/x/new-quote-img.jpg"}},
+			},
+			Transport: localTransport,
+		}, nil
+	})
+	tLow, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idLow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneLow := waitForTaskTerminal(t, mgr, tLow.TaskID, 10*time.Second)
+	if doneLow.Status != "failed" {
+		t.Fatalf("resolution-downgraded single-video->multi-page should refuse (failed), got status=%s err=%s", doneLow.Status, doneLow.ErrorMessage)
+	}
+	if got, err := os.ReadFile(filepath.Join(metaLow.ItemDir, "video.mp4")); err != nil || !bytes.Equal(got, mp4Bytes) {
+		t.Fatalf("local video.mp4 was damaged on quality-downgrade refusal: len=%d err=%v", len(got), err)
+	}
+
+	// Subcase C: Single-video -> multi-page where remote video advertises 1920x1080 (triggers upgrade attempt)
+	// and returns 404 while new image succeeds -> MUST fall back to local video.mp4 and preserve exact bytes + VideoInfo.
+	const id404 = "1000000000000000903"
+	_ = seedSingleVid(id404)
+	planner.setWorkPlan(id404, func(_ int) (WorkDownloadPlan, error) {
+		return WorkDownloadPlan{
+			Site: site.X, ItemKey: "x:dynamic:" + id404, Kind: "dynamic", TargetID: id404,
+			AuthorUID: authorUID, AuthorName: "Tester", Title: "Single video quote", Desc: "Single video quote",
+			Pages: []PlannedNotePage{
+				{Index: 1, Kind: "video", MediaID: "7_555", DurationSec: 1, Width: 1920, Height: 1080, Bitrate: 4000000, VideoURLs: []string{srv.URL + "/x/expired-vid.mp4"}},
+				{Index: 2, Kind: "image", MediaID: "3_888", Width: 160, Height: 120, ImageURLs: []string{srv.URL + "/x/new-quote-img.jpg"}},
+			},
+			Transport: localTransport,
+		}, nil
+	})
+	t404, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: id404})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done404 := waitForTaskTerminal(t, mgr, t404.TaskID, 10*time.Second)
+	if done404.Status != "completed" {
+		t.Fatalf("404 fallback single-video->multi-page failed: status=%s err=%s", done404.Status, done404.ErrorMessage)
+	}
+	after404, ok, err := libStore.GetItem("x:dynamic:" + id404)
+	if err != nil || !ok {
+		t.Fatalf("GetItem(id404): ok=%v err=%v", ok, err)
+	}
+	if len(after404.NotePages) != 2 || after404.NotePages[0].Video != "images/01.mp4" || after404.NotePages[1].Image != "images/02.jpg" {
+		t.Fatalf("unexpected committed NotePages: %+v", after404.NotePages)
+	}
+	if after404.NotePages[0].VideoInfo == nil || after404.NotePages[0].VideoInfo.Width != 1280 || after404.NotePages[0].VideoInfo.Bitrate != 2500000 {
+		t.Fatalf("preserved local VideoInfo lost or overwritten: %+v", after404.NotePages[0].VideoInfo)
+	}
+	if gotVid, err := os.ReadFile(filepath.Join(after404.ItemDir, "images", "01.mp4")); err != nil || !bytes.Equal(gotVid, mp4Bytes) {
+		t.Fatalf("committed images/01.mp4 bytes mismatch original video.mp4: len=%d err=%v", len(gotVid), err)
+	}
+	if gotImg, err := os.ReadFile(filepath.Join(after404.ItemDir, "images", "02.jpg")); err != nil || !bytes.Equal(gotImg, newImgBytes) {
+		t.Fatalf("committed images/02.jpg bytes mismatch new image: len=%d err=%v", len(gotImg), err)
+	}
+}
+
+func TestSupersetLegacyBlankMediaIDPrependDoesNotMisassignSlot(t *testing.T) {
+	m1Bytes := buildSynthJPEG(t, 110, 90)
+	m2Bytes := buildSynthJPEG(t, 150, 130)
+	m2Sum := sha256.Sum256(m2Bytes)
+	m2SHA := hex.EncodeToString(m2Sum[:])
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/x/m1.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(m1Bytes)
+		case "/x/m2.jpg":
+			// Return 404 for M2 so the test proves M2 was reused from local disk rather than re-fetched.
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	mgr, libStore, srv, _, _ := setupDouyinDownloadTestEnv(t, handler, 2)
+	planner := newFakeXSitePlanner()
+	mgr.RegisterWorkPlanner(planner)
+	localTransport := site.XMediaTransport("TRACE-X-Test-UA", true)
+
+	const authorUID = "1000000000000000092"
+	runSubcase := func(name, targetID string, assetIDs []string, localSource string) {
+		t.Run(name, func(t *testing.T) {
+			itemDir := filepath.Join(libStore.CacheDir(), "x", authorUID, "posts", targetID)
+			if err := os.MkdirAll(filepath.Join(itemDir, "images"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(itemDir, "images", "01.jpg"), m2Bytes, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := libStore.SaveItem(itemDir, library.ItemMetadata{
+				Version:              1,
+				Site:                 "x",
+				Kind:                 "dynamic",
+				ID:                   "dynamic:" + targetID,
+				RawID:                targetID,
+				Status:               "complete",
+				Title:                "Legacy blank MediaID prepend",
+				Text:                 "Legacy blank MediaID prepend",
+				CacheStandardVersion: 2,
+				Author:               library.ItemAuthor{Site: "x", UID: authorUID, Name: "Tester"},
+				AssetIDs:             assetIDs,
+				Media: []library.MediaFile{
+					{Role: "image", Path: "images/01.jpg", Bytes: int64(len(m2Bytes)), SHA256: m2SHA, Source: localSource, Width: 150, Height: 130},
+				},
+				NotePages: []library.NotePageRecord{
+					{Index: 1, Kind: "image", MediaID: "", Image: "images/01.jpg", Width: 150, Height: 130},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			planner.setWorkPlan(targetID, func(_ int) (WorkDownloadPlan, error) {
+				return WorkDownloadPlan{
+					Site: site.X, ItemKey: "x:dynamic:" + targetID, Kind: "dynamic", TargetID: targetID,
+					AuthorUID: authorUID, AuthorName: "Tester", Title: "Legacy blank MediaID prepend", Desc: "Legacy blank MediaID prepend",
+					Pages: []PlannedNotePage{
+						{Index: 1, Kind: "image", MediaID: "3_M1", Width: 110, Height: 90, ImageURLs: []string{srv.URL + "/x/m1.jpg"}},
+						{Index: 2, Kind: "image", MediaID: "3_M2", Width: 150, Height: 130, ImageURLs: []string{srv.URL + "/x/m2.jpg"}},
+					},
+					Transport: localTransport,
+				}, nil
+			})
+			tk, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: targetID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := waitForTaskTerminal(t, mgr, tk.TaskID, 10*time.Second)
+			if done.Status != "completed" {
+				t.Fatalf("prepend superset failed: status=%s err=%s", done.Status, done.ErrorMessage)
+			}
+			after, ok, err := libStore.GetItem("x:dynamic:" + targetID)
+			if err != nil || !ok {
+				t.Fatalf("GetItem: ok=%v err=%v", ok, err)
+			}
+			if len(after.NotePages) != 2 || after.NotePages[0].MediaID != "3_M1" || after.NotePages[1].MediaID != "3_M2" {
+				t.Fatalf("unexpected NotePages: %+v", after.NotePages)
+			}
+			got1, err := os.ReadFile(filepath.Join(after.ItemDir, "images", "01.jpg"))
+			if err != nil || !bytes.Equal(got1, m1Bytes) {
+				t.Fatalf("images/01.jpg must contain newly downloaded M1 (not shifted M2): len=%d err=%v", len(got1), err)
+			}
+			got2, err := os.ReadFile(filepath.Join(after.ItemDir, "images", "02.jpg"))
+			if err != nil || !bytes.Equal(got2, m2Bytes) {
+				t.Fatalf("images/02.jpg must contain preserved local M2: len=%d err=%v", len(got2), err)
+			}
+		})
+	}
+
+	runSubcase("matched_via_AssetIDs", "1000000000000000911", []string{"3_M2"}, "")
+
+	// Direct verification of Source-URL matching when legacy lp.MediaID == "" and AssetIDs == nil
+	// (e.g. pre-normalization manifest with Media.Source populated): M1 at index 1 must NOT
+	// reuse local M2, while M2 at index 2 MUST match local images/01.jpg.
+	t.Run("matched_via_SourceURL_direct", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "images"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "images", "01.jpg"), m2Bytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		localMeta := library.ItemMetadata{
+			Version: 1, Site: "weibo", Kind: "dynamic", ID: "dynamic:912", RawID: "912",
+			Status: "complete", Text: "Legacy source URL prepend", ItemDir: dir,
+			CacheStandardVersion: 2,
+			Media: []library.MediaFile{
+				{Role: "image", Path: "images/01.jpg", Bytes: int64(len(m2Bytes)), SHA256: m2SHA, Source: "https://wx1.sinaimg.cn/large/m2.jpg"},
+			},
+			NotePages: []library.NotePageRecord{
+				{Index: 1, Kind: "image", MediaID: "", Image: "images/01.jpg"},
+			},
+		}
+		plan := WorkDownloadPlan{
+			Site: site.Weibo, Kind: "dynamic", Desc: "Legacy source URL prepend",
+			Pages: []PlannedNotePage{
+				{Index: 1, Kind: "image", MediaID: "m1", ImageURLs: []string{"https://wx1.sinaimg.cn/large/m1.jpg"}},
+				{Index: 2, Kind: "image", MediaID: "m2", ImageURLs: []string{"https://wx1.sinaimg.cn/large/m2.jpg"}},
+			},
+		}
+		if notice, isConflict, err := classifyWorkPlanVsLocal(localMeta, plan, "weibo:dynamic:912", "912", nil); err != nil || isConflict {
+			t.Fatalf("Source-URL superset triggered false conflict: notice=%+v err=%v", notice, err)
+		}
+		if _, ok := findReusableLocalPage(localMeta, plan, plan.Pages[0], 1, false); ok {
+			t.Fatal("prepended page M1 at index 1 must NOT reuse shifted local M2")
+		}
+		gotLP, ok := findReusableLocalPage(localMeta, plan, plan.Pages[1], 2, false)
+		if !ok || gotLP.Image != "images/01.jpg" {
+			t.Fatalf("shifted page M2 at index 2 must reuse local images/01.jpg, got (%+v, %v)", gotLP, ok)
+		}
+	})
 }

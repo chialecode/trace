@@ -2707,7 +2707,7 @@ func isSafeWeiboSupersetEnrichment(meta library.ItemMetadata, post weibo.Post, i
 	if meta.CacheStandardVersion >= library.WeiboCacheStandardVersion {
 		return false
 	}
-	if post.EditCount > 0 && meta.EditCount > 0 && post.EditCount > meta.EditCount {
+	if post.EditCount > 0 && post.EditCount > meta.EditCount {
 		return false
 	}
 	localSingleVid := meta.DouyinVideo != nil && len(meta.NotePages) == 0

@@ -776,7 +776,11 @@ func buildISOBMFFFtyp(moov *mp4.MoovBox) *mp4.FtypBox {
 			for _, ch := range trak.Mdia.Minf.Stbl.Stsd.Children {
 				switch ch.Type() {
 				case "hvc1", "hev1":
-					codecBrand = "hvc1"
+					if codecBrand != "dvh1" && codecBrand != "dvhe" {
+						codecBrand = "hvc1"
+					} else {
+						addExtra("hvc1")
+					}
 				case "av01":
 					codecBrand = "av01"
 				case "dvh1":
@@ -792,9 +796,21 @@ func buildISOBMFFFtyp(moov *mp4.MoovBox) *mp4.FtypBox {
 		}
 	}
 	brands := make([]string, 0, 4+len(extraBrands))
-	brands = append(brands, "mp42", "isom", codecBrand)
-	brands = append(brands, extraBrands...)
-	brands = append(brands, "mp41")
+	appendUnique := func(b string) {
+		for _, existing := range brands {
+			if existing == b {
+				return
+			}
+		}
+		brands = append(brands, b)
+	}
+	appendUnique("mp42")
+	appendUnique("isom")
+	appendUnique(codecBrand)
+	for _, b := range extraBrands {
+		appendUnique(b)
+	}
+	appendUnique("mp41")
 	return mp4.NewFtyp("mp42", 0, brands)
 }
 
