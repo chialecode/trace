@@ -310,12 +310,12 @@
    - 当存在非空 `mix_media_info.items[]` 时，**优先按 `mix_media_info.items` 顺序解析**（每项 `type == "pic"` 取 `item.data` 同 `PicInfo`，`type == "video"` 取 `item.data.media_info` 与 `item.data.object_id`），否则再走 `pic_ids`+`pic_infos` 与 `page_info`（`社区资料（2026-11-21）`；实际结构列 **V-08**）。该结构可直接映射到仓库现有 `site.DownloadPlan{Kind: "image_note", Images: []MediaImageAsset}` 混排模型（`源码阅读（仓库代码，2026-11-21）`）。
 3. **各尺寸档位与去平台水印边界**：
    - `pic_infos[id]` 内常见尺寸对象（含 `{url, width, height, cut_type, type}`）：`thumbnail`、`bmiddle`、`large`、`mw2000`、`original`、`largest`、`largecover`（`社区资料（2026-11-21）`）。
-   - **默认最高清优先级**：`largest` → `original` → `mw2000` → `large` → `bmiddle`（并在非空档位中核对 `width * height` 最大者）。TRACE 只缓存原图：备用地址只用与原图同尺寸的档位，不退到 `bmiddle` 与缩略图（2026-11-24 用户要求）（`源码阅读（多站点订阅参考，2026-11-21）`、`社区资料（2026-11-21）`）。
+   - **默认最高清优先级**：`largest` → `original` → `mw2000` → `large` → `woriginal` → `bmiddle`（并在非空全尺寸档位中核对 `width * height` 最大者；无尺寸信息的 `/orj960/` 不得阻断提升至已给尺寸的 `mw2000`/`large`/`woriginal`）。TRACE 只缓存原图：备用地址只用与原图同尺寸的档位，排除 `bmiddle`、缩略图及小于主图的 `/orj960/`/`/orj1080/`（2026-11-24 用户要求）；回退与卡片封面统一将 `/orj960/`、`/orj1080/`、`/bmiddle/` 等压缩路径段提升至 `/large/`，并收集去重后的 `url_struct[].pic_infos` 行内配图（`源码阅读（多站点订阅参考，2026-11-21）`、`社区资料（2026-11-21）`）。
    - **去平台水印变体（已在 ACT-023 V-07 实测，按 [DEC-078](../decisions.md#dec-078) 改为双份保存）**：`sinaimg.cn` 的 `/mw690/`、`/mw2000/`、`/large/`、`/woriginal/` 可能带右下角平台昵称水印，而 `/oslarge/` 与 `/osj1080/` 均会降采样至 690px 宽（虽无水印，并非无损原分辨率）。**最终策略（DEC-078）**：主图 `ImageAsset.URL` 与 `images/NN.<ext>` 恒定保持官方最高清原图 `largest`（`/large/` 或 `/mw2000/`）；开启「微博同时保存无水印版」（`weiboRemoveWatermark`，默认开启）时，额外将 `/oslarge/` 写入运行期字段 `WatermarkFreeURL`（`json:"-"`）并另存伴侣文件 `images/NN_nowm.<ext>`（GIF 跳过、SHA-256 相同去重、`/oslarge/` 失效静默跳过不拖垮主图），看图层提供「原图 / 无水印」一键切换。
 4. **GIF 动图（`type == "gif"`）**：
-   - `pic_infos[id].type == "gif"` 同时给出 `largest.url`（原始 `.gif`，`wx1..4.sinaimg.cn`）与 `video`（转码 MP4，常见 `g.us.sinaimg.cn` 或 `f.video.weibocdn.com`，带签名）（`社区资料（2026-11-21）`）。推荐默认保存 `largest.url` 原始 `.gif`（与看图面板兼容、无签名过期风险），在 **V-08** 中确认其确为多帧 GIF 而非静态首帧。
-5. **实况照片（`type == "livephoto"`）**：
-   - PC Ajax `pic_infos[id]` 标 `type == "livephoto"`：静帧在 `largest.url`，伴侣动态片段在 **`pic_infos[id].video`**（常见 `https://livephoto.us.sinaimg.cn/...mov?...` 或 `https://video.weibo.com/media/play?livephoto=...` 经 302 落至带签名的 `.mov` / `.mp4`）；移动端对照字段为 `pics[i].videoSrc` 或顶层 `live_photo[]`（`源码阅读（多站点订阅参考、单链接解析参考，2026-11-21）`、`社区资料（2026-11-21）`）。
+   - `pic_infos[id].type == "gif"` 同时给出 `largest.url`（原始 `.gif`，`wx1..4.sinaimg.cn`）与 `video`（转码 MP4，常见 `g.us.sinaimg.cn` 或 `f.video.weibocdn.com`，带签名）（`社区资料（2026-11-21）`）。默认保存 `largest.url` 原始 `.gif`（排除非 `.gif` 静态回退 URL），当 `.gif` 下载失败或 `largest.url` 仅为静态首帧时自动回退保存 `video` MP4，并在 `MediaFile` 与 `NotePageRecord` 统一写入 `gif: true`。
+5. **实况照片（`type == "livephoto"` / `"livephotos"`）**：
+   - PC Ajax `pic_infos[id]` 标 `type == "livephoto"`（兼容 `"livephotos"` 及 `mix_media_info` 外层 `"livephoto"` 项）：静帧在 `largest.url`，伴侣动态片段在 **`pic_infos[id].video`**（常见 `https://livephoto.us.sinaimg.cn/...mov?...` 或 `https://video.weibo.com/media/play?livephoto=...` 经 302 落至带签名的 `.mov` / `.mp4`）；移动端对照字段为 `pics[i].videoSrc` 或顶层 `live_photo[]`（`源码阅读（多站点订阅参考、单链接解析参考，2026-11-21）`、`社区资料（2026-11-21）`）。
    - **容器兼容提醒**：实况伴侣视频常为 QuickTime **`.mov`**（`video/quicktime`，`ftyp=qt  `），而非标准 `mp42`/`isom`；其与现有 `mp4ff` 及 `EnsureSingleMP4Context` 的兼容性列入 **V-08 / V-12** 核实。
 
 <a id="videos"></a>
@@ -326,17 +326,16 @@
    - `meta`：`label`（如 `mp4_4k`、`mp4_2k`、`mp4_1080p`、`mp4_720p`、`mp4_hd`、`mp4_ld`、`hevc_mp4_*`、`scrubber_hd`）、`quality_index`（数值排序键，如 `360`/`480`/`720`/`1080`/`1440`/`2160`）、`quality_label`（如 `"1080p"`）、`quality_desc`（如 `"高清"`/`"超清"`）、`quality_class`（`"HD"`/`"SD"`）、`is_hidden`（bool）。
    - `play_info`：`url`、`mime`（单文件视频为 **`"video/mp4"`**）、`protocol`（常规 `"general"`）、`width`、`height`、`fps`、`bitrate`（bps）、`size`（字节）、`duration`、`video_codecs`（`avc1.*` 为 H.264；`hev1.*`/`hvc1.*` 为 H.265/HEVC）、`audio_codecs`（`mp4a.*` 为 AAC）、`audio_sample_rate`、`audio_channels`、`extension.transcode_info.origin_video_dr`（`"SDR"`/`"HDR"`）。
    - **雪碧图陷阱**：`playback_list` 中包含进度条缩略雪碧图 `label == "scrubber_hd"`，其 **`mime == "image/jpeg"`**！选流必须强过滤 `play_info.mime == "video/mp4"` 且 `!meta.is_hidden` 且 `url != ""`（`社区资料（2026-11-21）`）。
-   - **老视频兜底**：仅当 `playback_list` 为空时，回退读 `media_info.{mp4_720p_mp4, mp4_hd_url, stream_url_hd, h265_mp4_hd, hevc_mp4_720p, mp4_sd_url, stream_url, replay_hd}`（可从 URL `label=...&template=WxH` 提取规格）（`社区资料（2026-11-21）`）。
+   - **老视频兜底**：仅当 `playback_list` 为空时，合并收集 `media_info.{mp4_4k_mp4, mp4_2k_mp4, mp4_1080p_mp4, hevc_mp4_4k/2k/1080p, mp4_720p_mp4, mp4_hd_url, stream_url_hd, h265_mp4_hd, hevc_mp4_720p, mp4_sd_url, stream_url, replay_hd}`、`media_info.urls`、`page_info.urls` 与 `media_info.video_details`（并从 URL `label=...&template=WxH` 提取规格与帧率）后统一排序，严禁被低清 `stream_url` 提前短路（`社区资料（2026-11-21）`）。
 3. **最高档选流规则**（对齐 `FR-CACHE-002` 与 [DEC-043](../decisions.md#dec-043) ⑤）：
    1. 过滤空 URL、`mime != "video/mp4"`、`is_hidden == true` 及非渐进式/未知加密协议项；
-   2. 按分辨率归一化短边（`2160P > 1440P > 1080P > 720P > 480P > 360P`）为主、`quality_index` 降序为辅锁定最高可用档（或用户设置的上限内最高档）；
-   3. 同分辨率档内按用户编码偏好（H.264 `avc1` vs H.265 `hev1`/`hvc1`）；
-   4. 再按 `fps` 降序、`bitrate` 降序、`size` 降序选出最优单文件 MP4（音画同轨，无需混流合并）。
+   2. 按分辨率归一化档位（`2160P > 1440P > 1080P > 720P > 480P > 360P`，兼容超宽画幅如 `1920x816 → 1080P`）为主、`quality_index` 降序为辅锁定最高可用档（或用户设置的上限内最高档）；
+   3. 同分辨率档内按 `DynamicRange`（HDR 优先）→ `fps` 降序 → 用户编码偏好（H.264 `avc1` vs H.265 `hev1`/`hvc1`）→ `bitrate` 降序 → `size` 降序选出最优单文件 MP4（音画同轨，无需混流合并）；下载计划 `VideoURLs` 仅携带选中最高档流的镜像，绝不混入低分辨率/低码率档位。
 4. **登录 vs 访客画质差异**：社区记录访客/未登录通常限 720P 及以下，登录可解锁 1080P，部分 2K/4K/60fps/HDR 可能额外受限于微博 VIP/SVIP（普通登录号 vs 访客 vs VIP 精确差异记为 `unknown`，列 **V-09**）（`社区资料（2026-11-21）`）。TRACE 只缓存当前登录账号有权拿到的明文档，绝不绕过 VIP 限制。
 5. **独立视频专页（`1034:<oid>`）**：
    - 端点：`POST https://weibo.com/tv/api/component?page=/tv/show/1034:<oid>`，表单体 `data={"Component_Play_Playinfo":{"oid":"1034:<oid>"}}`，携带 `Referer` 与 `Page-Referer: /tv/show/1034:<oid>`（`源码阅读（单链接解析参考，2026-11-21）`、`社区资料（2026-11-21）`）。
-   - 响应：`code == "100000"`（字符串），`data.Component_Play_Playinfo` 含 `mid`、`title`、`author`、`author_id`、`cover_image`、`duration`、`urls`（如 `map["高清 1080P"]"//f.video.weibocdn.com/..."`，协议相对 URL 须补 `https:`）与 `stream_url` / `stream_url_hd`。
-   - **推荐链路**：若返回非空 `mid`，再调 `/ajax/statuses/show?id=<mid>&isGetLongText=true` 复用统一正文与 `playback_list` 解析；若无宿主博文则直接消费 `Component_Play_Playinfo.urls`（列 **V-09**）（`推测（2026-11-21）`）。
+   - 响应：`code == "100000"`（字符串），`data.Component_Play_Playinfo` 含 `mid`、`title`、`author`、`author_id`、`cover_image`、`duration`、`urls`（如 `map["高清 1080P"]"//f.video.weibocdn.com/..."`，协议相对 URL 须补 `https:`，同时解析键名中的帧率如 `2K60`/`1080P60` 与 URL 查询参数 `label`/`template`）与 `stream_url` / `stream_url_hd`。
+   - **推荐链路**：若返回非空 `mid`，再调 `/ajax/statuses/show?id=<mid>&isGetLongText=true` 复用统一正文与 `playback_list` 解析，并在两者均有视频流时通过 `videoAssetIsRicher` 保留规格更优者；反之 `GetPost` 仅命中空 `playback_list` 或遗留低清回退且携带 `1034:` `object_id` 时，执行至多 1 次有界 `/tv/api/component` 兜底查询（列 **V-09**）（`推测（2026-11-21）`）。
 6. **视频合集**：单条视频 `media_info.belong_collection` 标明所属合集；用户视频瀑布流另有 `GET https://weibo.com/ajax/profile/getWaterFallContent?uid=<uid>&cursor=<0|next_cursor>`（`next_cursor < 0` 结束）（`社区资料（2026-11-21）`）。独立合集聚合页的现代 PC Ajax 完整契约记为 `unknown`，建议 MVP 拒绝合集聚合链接并延后至 loop。
 
 <a id="degrade"></a>

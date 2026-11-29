@@ -138,7 +138,7 @@ func isCompressedSinaimgSegment(seg string) bool {
 	switch seg {
 	case "thumbnail", "thumb150", "thumb180", "thumb300",
 		"wap180", "wap360", "wap720",
-		"bmiddle", "orj360", "orj480",
+		"bmiddle", "orj360", "orj480", "orj960", "orj1080",
 		"mw600", "mw690", "mw1024",
 		"small", "square":
 		return true
@@ -423,21 +423,7 @@ func (c *Client) buildPicIDFallbackAssets(rp *rawPost, rewriter func(picID, rawU
 }
 
 func (c *Client) selectVideoStreamsWithPageURLs(mi *rawMediaInfo, pageURLs map[string]string, opts StreamSelectOptions) ([]VideoStream, bool) {
-	if streams, legacy := c.selectVideoStreams(mi, opts); len(streams) > 0 {
-		return streams, legacy
-	}
-	if len(pageURLs) == 0 {
-		return nil, false
-	}
-	durSec := 0
-	if mi != nil {
-		durSec = int(parseJSONFloat64(mi.Duration) + 0.5)
-	}
-	streams := parseComponentVideoStreams(pageURLs, "", "", durSec, opts, c.allowLocalhost)
-	if len(streams) > 0 {
-		return streams, true
-	}
-	return nil, false
+	return c.selectVideoStreamsWithExtras(mi, pageURLs, opts)
 }
 
 func extractPageInfoCoverURL(pi *rawPageInfo, allowLocalhost bool) string {

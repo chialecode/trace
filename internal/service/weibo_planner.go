@@ -579,16 +579,16 @@ func (b *Backend) buildWeiboWorkPlanFromStandaloneVideo(vr *weibo.VideoPageResul
 		}
 	}
 	sel := vr.Video.Selected
-	seenURL := make(map[string]bool, len(vr.Video.Streams)+1)
-	videoURLs := make([]string, 0, len(vr.Video.Streams)+1)
-	if sel.URL != "" {
-		seenURL[sel.URL] = true
-		videoURLs = append(videoURLs, sel.URL)
+	seenURL := make(map[string]bool, 1+len(sel.FallbackURLs))
+	videoURLs := make([]string, 0, 1+len(sel.FallbackURLs))
+	if u := strings.TrimSpace(sel.URL); u != "" {
+		seenURL[u] = true
+		videoURLs = append(videoURLs, u)
 	}
-	for _, s := range vr.Video.Streams {
-		if s.URL != "" && !seenURL[s.URL] {
-			seenURL[s.URL] = true
-			videoURLs = append(videoURLs, s.URL)
+	for _, raw := range sel.FallbackURLs {
+		if u := strings.TrimSpace(raw); u != "" && !seenURL[u] {
+			seenURL[u] = true
+			videoURLs = append(videoURLs, u)
 		}
 	}
 	var coverURLs []string
