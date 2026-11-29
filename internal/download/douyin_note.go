@@ -356,6 +356,7 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 		default:
 			// Unrecognized page kind ("unknown"): keep available image, record unknownKind + missing, never fail whole item.
 			var savedImg string
+			var savedW, savedH int
 			if len(page.ImageURLs) > 0 {
 				refreshUnknownImg := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
 					if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
@@ -369,6 +370,7 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 					}
 				} else if imgMedia != nil {
 					savedImg = imgMedia.Path
+					savedW, savedH = imgMedia.Width, imgMedia.Height
 					mediaFiles = append(mediaFiles, *imgMedia)
 				}
 			}
@@ -384,8 +386,8 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 				MediaID:     cleanPageMediaID,
 				UnknownKind: unkTag,
 				Image:       savedImg,
-				Width:       page.Width,
-				Height:      page.Height,
+				Width:       firstPositiveInt(savedW, page.Width),
+				Height:      firstPositiveInt(savedH, page.Height),
 			})
 		}
 	}
@@ -933,6 +935,10 @@ func (m *Manager) cacheDouyinSniffedImage(
 	if !inSwapStage {
 		if kept, ok := m.findExistingValidImageSlot(t, itemDir, previous, exists, role, relStem, firstURL, width, height, false); ok {
 			keptFull, _ := library.ResolveItemPath(itemDir, kept.Path)
+			if dw, dh, dOK := DecodeImageDimensions(keptFull); dOK {
+				kept.Width = dw
+				kept.Height = dh
+			}
 			if !ShouldUpgradeLocalImageSlot(
 				keptFull,
 				kept.Path,

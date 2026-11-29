@@ -561,3 +561,224 @@ func TestDouyinLivePhotoDimensionSeparationOriginalGuardAndDegradeCheck(t *testi
 	}
 	waitForTaskStatus(t, mgr, tk4.TaskID, "completed", 8*time.Second)
 }
+
+func TestDouyinLivePhotoLyingAPIDimsWebPToJPEGUpgradeAndDowngradeGuard(t *testing.T) {
+	// Emulate Douyin Live Photo where API reports 1:2 preview/video dims (64x112, analogous to 1080x1920)
+	// while the real CDN still image on disk is 128x224 (analogous to 2160x3840).
+	hiResWebP := buildSynthVP8LWebP(128, 224)
+	hiResJPEG := buildPatternedSynthJPEG(t, 128, 224)
+	lowResJPEG := buildPatternedSynthJPEG(t, 64, 112)
+	motionMP4 := buildProgressiveWithoutElst(t, true, false, 16384)
+
+	var p1Hits, p2Hits, motionHits atomic.Int32
+	var p2ServeDowngraded atomic.Bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("/img/p1~tplv-dy-aweme-images:q75.jpeg", func(w http.ResponseWriter, r *http.Request) {
+		p1Hits.Add(1)
+		serveRangeBytes(w, r, hiResJPEG, "image/jpeg", 0, nil)
+	})
+	mux.HandleFunc("/img/p2~tplv-dy-aweme-images:q75.jpeg", func(w http.ResponseWriter, r *http.Request) {
+		p2Hits.Add(1)
+		if p2ServeDowngraded.Load() {
+			serveRangeBytes(w, r, lowResJPEG, "image/jpeg", 0, nil)
+			return
+		}
+		serveRangeBytes(w, r, hiResJPEG, "image/jpeg", 0, nil)
+	})
+	mux.HandleFunc("/live/motion.mp4", func(w http.ResponseWriter, r *http.Request) {
+		motionHits.Add(1)
+		serveRangeBytes(w, r, motionMP4, "video/mp4", 0, nil)
+	})
+
+	mgr, libStore, srv, _, _ := setupDouyinDownloadTestEnv(t, mux, 1)
+	const secUID = "MS4wLjABAAAA_SYNTH_DY_LP_LYING01"
+	transport := site.DouyinVODTransport("Mozilla/5.0 Test", true)
+
+	seedV4LivePhoto := func(awemeID string) string {
+		t.Helper()
+		itemDir := filepath.Join(libStore.CacheDir(), "douyin", site.DouyinAuthorDir(secUID), "works", awemeID)
+		if err := os.MkdirAll(filepath.Join(itemDir, "images"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		p1Rel := "images/01.jpg"
+		p2Rel := "images/02.webp"
+		m1Rel := "images/01_live.mp4"
+		m2Rel := "images/02_live.mp4"
+		for rel, data := range map[string][]byte{
+			p1Rel: hiResJPEG,
+			p2Rel: hiResWebP,
+			m1Rel: motionMP4,
+			m2Rel: motionMP4,
+		} {
+			if err := os.WriteFile(filepath.Join(itemDir, filepath.FromSlash(rel)), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sumHex := func(b []byte) string {
+			s := sha256.Sum256(b)
+			return hex.EncodeToString(s[:])
+		}
+		meta := library.ItemMetadata{
+			Version:              1,
+			ID:                   "dynamic:" + awemeID,
+			Site:                 "douyin",
+			Kind:                 "dynamic",
+			Status:               "complete",
+			Title:                "实况虚报低尺寸测试",
+			Desc:                 "实况虚报低尺寸测试",
+			URL:                  "https://www.douyin.com/note/" + awemeID,
+			PubTs:                1763000900,
+			CacheStandardVersion: 4, // stuck at v4
+			Author:               library.ItemAuthor{Site: "douyin", UID: secUID, Name: "合成作者"},
+			AssetIDs:             []string{"lp_p1:m1", "lp_p2:m2"},
+			Media: []library.MediaFile{
+				// Stale lying API dimensions (64x112) in manifest while actual files on disk are 128x224!
+				{Role: "image", Path: p1Rel, Bytes: int64(len(hiResJPEG)), SHA256: sumHex(hiResJPEG), Width: 64, Height: 112, Motion: m1Rel},
+				{Role: "motion", Path: m1Rel, Bytes: int64(len(motionMP4)), SHA256: sumHex(motionMP4), Width: 640, Height: 360, Duration: 2},
+				{Role: "image", Path: p2Rel, Bytes: int64(len(hiResWebP)), SHA256: sumHex(hiResWebP), Width: 64, Height: 112, Motion: m2Rel},
+				{Role: "motion", Path: m2Rel, Bytes: int64(len(motionMP4)), SHA256: sumHex(motionMP4), Width: 640, Height: 360, Duration: 2},
+			},
+			NotePages: []library.NotePageRecord{
+				{
+					Index: 1, Kind: "motion", MediaID: "lp_p1:m1", Image: p1Rel, Motion: m1Rel, Width: 64, Height: 112, Duration: 2,
+					VideoInfo: &library.DouyinVideoInfo{MediaID: "lp_p1:m1", File: m1Rel, Gear: "normal_720_0", Width: 640, Height: 360, FPS: 30, Bitrate: 1200000, OriginalState: "unavailable"},
+				},
+				{
+					Index: 2, Kind: "motion", MediaID: "lp_p2:m2", Image: p2Rel, Motion: m2Rel, Width: 64, Height: 112, Duration: 2,
+					VideoInfo: &library.DouyinVideoInfo{MediaID: "lp_p2:m2", File: m2Rel, Gear: "normal_720_0", Width: 640, Height: 360, FPS: 30, Bitrate: 1200000, OriginalState: "unavailable"},
+				},
+			},
+		}
+		if _, err := libStore.SaveItem(itemDir, meta); err != nil {
+			t.Fatal(err)
+		}
+		return itemDir
+	}
+
+	makeLyingPlan := func(awemeID string) WorkDownloadPlan {
+		return WorkDownloadPlan{
+			Site:         site.Douyin,
+			Kind:         "dynamic",
+			TargetID:     awemeID,
+			Title:        "实况虚报低尺寸测试",
+			Desc:         "实况虚报低尺寸测试",
+			CanonicalURL: "https://www.douyin.com/note/" + awemeID,
+			PubTs:        1763000900,
+			AuthorUID:    secUID,
+			AuthorName:   "合成作者",
+			AssetIDs:     []string{"lp_p1:m1", "lp_p2:m2"},
+			Pages: []PlannedNotePage{
+				{
+					Index: 1, Kind: "live_photo", MediaID: "lp_p1:m1",
+					Width: 64, Height: 112, VideoWidth: 640, VideoHeight: 360, DurationSec: 2,
+					ImageURLs: []string{srv.URL + "/img/p1~tplv-dy-aweme-images:q75.jpeg", srv.URL + "/img/p1~tplv-dy-aweme-images:q75.webp"},
+					VideoURLs: []string{srv.URL + "/live/motion.mp4"},
+					Gear:      "normal_720_0", QualityName: "720P", Codec: "avc", FPS: 30, Bitrate: 1200000,
+				},
+				{
+					Index: 2, Kind: "live_photo", MediaID: "lp_p2:m2",
+					Width: 64, Height: 112, VideoWidth: 640, VideoHeight: 360, DurationSec: 2,
+					ImageURLs: []string{srv.URL + "/img/p2~tplv-dy-aweme-images:q75.jpeg", srv.URL + "/img/p2~tplv-dy-aweme-images:q75.webp"},
+					VideoURLs: []string{srv.URL + "/live/motion.mp4"},
+					Gear:      "normal_720_0", QualityName: "720P", Codec: "avc", FPS: 30, Bitrate: 1200000,
+				},
+			},
+			Transport: transport,
+		}
+	}
+
+	// 1. Real 128x224 JPEG served while API lies 64x112:
+	//    p1 (.jpg) is reused without re-download and refreshed to true 128x224;
+	//    p2 (.webp) upgrades to 128x224 .jpg, old .webp removed, true 128x224 persisted, stamped v5.
+	p2ServeDowngraded.Store(false)
+	id1 := "7620000000000000301"
+	dir1 := seedV4LivePhoto(id1)
+	plan1 := makeLyingPlan(id1)
+	tk1, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: id1, Plan: &plan1})
+	if err != nil {
+		t.Fatalf("EnqueueDouyinWork lying-dims upgrade: %v", err)
+	}
+	waitForTaskStatus(t, mgr, tk1.TaskID, "completed", 8*time.Second)
+
+	got1, ok, err := libStore.GetItem("douyin:dynamic:" + id1)
+	if err != nil || !ok || len(got1.NotePages) != 2 {
+		t.Fatalf("GetItem after lying-dims upgrade: ok=%v err=%v pages=%+v", ok, err, got1.NotePages)
+	}
+	if got1.Version != 1 || got1.CacheStandardVersion != library.DouyinCacheStandardVersion {
+		t.Fatalf("version=%d std=%d, want version=1 std=%d", got1.Version, got1.CacheStandardVersion, library.DouyinCacheStandardVersion)
+	}
+	if got1.NotePages[0].Image != "images/01.jpg" || got1.NotePages[0].Width != 128 || got1.NotePages[0].Height != 224 {
+		t.Fatalf("page 1 expected reused images/01.jpg with true 128x224, got %+v", got1.NotePages[0])
+	}
+	if got1.NotePages[1].Image != "images/02.jpg" || got1.NotePages[1].Width != 128 || got1.NotePages[1].Height != 224 {
+		t.Fatalf("page 2 expected upgraded images/02.jpg with true 128x224, got %+v (hits p1=%d p2=%d motion=%d)", got1.NotePages[1], p1Hits.Load(), p2Hits.Load(), motionHits.Load())
+	}
+	for _, rel := range []string{"images/01.jpg", "images/02.jpg"} {
+		mf, found := findMediaFileByPath(got1.Media, rel)
+		if !found || mf.Width != 128 || mf.Height != 224 {
+			t.Fatalf("MediaFile %s expected true 128x224, got found=%v mf=%+v", rel, found, mf)
+		}
+	}
+	if _, statErr := os.Stat(filepath.Join(dir1, "images", "02.webp")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected old images/02.webp removed after upgrade, statErr=%v", statErr)
+	}
+	if p1Hits.Load() != 0 || p2Hits.Load() != 1 || motionHits.Load() != 0 {
+		t.Fatalf("expected p1=0, p2=1, motion=0 fetches, got p1=%d p2=%d motion=%d", p1Hits.Load(), p2Hits.Load(), motionHits.Load())
+	}
+
+	// Re-enqueue at v5 -> 0 fetches (converges cleanly with no retry loop).
+	plan1Again := makeLyingPlan(id1)
+	tk1Again, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: id1, Plan: &plan1Again})
+	if err != nil {
+		t.Fatalf("EnqueueDouyinWork v5 convergence: %v", err)
+	}
+	waitForTaskStatus(t, mgr, tk1Again.TaskID, "completed", 8*time.Second)
+	if p1Hits.Load() != 0 || p2Hits.Load() != 1 || motionHits.Load() != 0 {
+		t.Fatalf("expected 0 extra fetches at v5, got p1=%d p2=%d motion=%d", p1Hits.Load(), p2Hits.Load(), motionHits.Load())
+	}
+
+	// 2. Lying API 64x112 where remote JPEG ACTUALLY IS 64x112 (< local 128x224 .webp):
+	//    VerifyUpgradedImageNotDowngraded rejects downgrade, preserves local 128x224 .webp with
+	//    true 128x224 recorded in item.json, stamps v5, and subsequent v5 re-run does 0 fetches!
+	p2ServeDowngraded.Store(true)
+	beforeP2 := p2Hits.Load()
+	id2 := "7620000000000000302"
+	dir2 := seedV4LivePhoto(id2)
+	plan2 := makeLyingPlan(id2)
+	tk2, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: id2, Plan: &plan2})
+	if err != nil {
+		t.Fatalf("EnqueueDouyinWork lying-dims downgrade guard: %v", err)
+	}
+	waitForTaskStatus(t, mgr, tk2.TaskID, "completed", 8*time.Second)
+
+	got2, ok, err := libStore.GetItem("douyin:dynamic:" + id2)
+	if err != nil || !ok || len(got2.NotePages) != 2 {
+		t.Fatalf("GetItem after downgrade rejection: ok=%v err=%v", ok, err)
+	}
+	if got2.CacheStandardVersion != library.DouyinCacheStandardVersion {
+		t.Fatalf("CacheStandardVersion = %d, want %d", got2.CacheStandardVersion, library.DouyinCacheStandardVersion)
+	}
+	if got2.NotePages[1].Image != "images/02.webp" || got2.NotePages[1].Width != 128 || got2.NotePages[1].Height != 224 {
+		t.Fatalf("expected local images/02.webp preserved with true 128x224, got %+v", got2.NotePages[1])
+	}
+	if mf2, found := findMediaFileByPath(got2.Media, "images/02.webp"); !found || mf2.Width != 128 || mf2.Height != 224 {
+		t.Fatalf("expected MediaFile images/02.webp with true 128x224, got found=%v mf=%+v", found, mf2)
+	}
+	if raw, rErr := os.ReadFile(filepath.Join(dir2, "images", "02.webp")); rErr != nil || !bytes.Equal(raw, hiResWebP) {
+		t.Fatalf("local 128x224 webp bytes altered on downgrade rollback: err=%v len=%d", rErr, len(raw))
+	}
+	if p2Hits.Load() != beforeP2+1 {
+		t.Fatalf("expected exactly 1 probe fetch for p2, got %d -> %d", beforeP2, p2Hits.Load())
+	}
+
+	// Re-enqueue at v5 -> 0 fetches (no infinite retry loop after rejected downgrade!).
+	plan2Again := makeLyingPlan(id2)
+	tk2Again, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: id2, Plan: &plan2Again})
+	if err != nil {
+		t.Fatalf("EnqueueDouyinWork v5 post-reject anti-loop: %v", err)
+	}
+	waitForTaskStatus(t, mgr, tk2Again.TaskID, "completed", 8*time.Second)
+	if p2Hits.Load() != beforeP2+1 {
+		t.Fatalf("expected 0 extra fetches at v5 after rejected downgrade, got %d (want %d)", p2Hits.Load(), beforeP2+1)
+	}
+}
