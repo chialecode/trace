@@ -866,7 +866,11 @@ func (p *Page) renderPostText(c *ui.Context, h pagekit.Host, item companionapi.F
 		}
 	}
 
-	links := mediaview.ExtractLinksForSite(item.Site, body, item.Links)
+	linkText := body
+	if linkText == "" {
+		linkText = title
+	}
+	links := mediaview.ExtractLinksForSite(item.Site, linkText, item.Links)
 	if len(links) > 0 {
 		p.renderExternalLinks(c, h, links)
 	}

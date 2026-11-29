@@ -307,7 +307,7 @@ func (a *App) renderXUserHeader(c *ui.Context, u *service.XUserDTO, activeTab st
 					FontSize:         13,
 					LineHeight:       LineHeightCompact,
 					TextColor:        ColorTextMuted,
-					LinkifyXMentions: true,
+					LinkifyXEntities: true,
 				})
 			}
 			if u.Protected {

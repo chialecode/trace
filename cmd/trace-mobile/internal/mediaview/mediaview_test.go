@@ -353,6 +353,45 @@ func TestExtractLinksForSiteXMentions(t *testing.T) {
 	}
 }
 
+func TestExtractLinksForSiteXHashtags(t *testing.T) {
+	body := "新作 #ExampleTag #tag_2026 #コスプレ #アニメー #アニメ・漫画 #中文话题 ＃全角话题 ＃中文话题 " +
+		"#pair1/#pair2 #sep1、#sep2 #first#second ❤️#heart_tag @synth_u " +
+		"https://example.com/p#section example.com/#bare " +
+		"忽略 #123 #2026 #___ #1_2 foo#bar C# &#39; &#x27; ##double #️⃣tag"
+	got := ExtractLinksForSite("x", body, nil)
+	want := []companionapi.TextLink{
+		{Label: "example.com/p#section", URL: "https://example.com/p#section"},
+		{Label: "@synth_u", URL: "https://x.com/synth_u"},
+		{Label: "#ExampleTag", URL: "https://x.com/hashtag/ExampleTag"},
+		{Label: "#tag_2026", URL: "https://x.com/hashtag/tag_2026"},
+		{Label: "#コスプレ", URL: "https://x.com/hashtag/%E3%82%B3%E3%82%B9%E3%83%97%E3%83%AC"},
+		{Label: "#アニメー", URL: "https://x.com/hashtag/%E3%82%A2%E3%83%8B%E3%83%A1%E3%83%BC"},
+		{Label: "#アニメ", URL: "https://x.com/hashtag/%E3%82%A2%E3%83%8B%E3%83%A1"},
+		{Label: "#中文话题", URL: "https://x.com/hashtag/%E4%B8%AD%E6%96%87%E8%AF%9D%E9%A2%98"},
+		{Label: "#全角话题", URL: "https://x.com/hashtag/%E5%85%A8%E8%A7%92%E8%AF%9D%E9%A2%98"},
+		{Label: "#pair1", URL: "https://x.com/hashtag/pair1"},
+		{Label: "#pair2", URL: "https://x.com/hashtag/pair2"},
+		{Label: "#sep1", URL: "https://x.com/hashtag/sep1"},
+		{Label: "#sep2", URL: "https://x.com/hashtag/sep2"},
+		{Label: "#first", URL: "https://x.com/hashtag/first"},
+		{Label: "#heart_tag", URL: "https://x.com/hashtag/heart_tag"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("ExtractLinksForSite(x hashtags) len=%d got=%+v, want=%+v", len(got), got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("ExtractLinksForSite(x hashtags)[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+
+	for _, siteID := range []string{"", "bilibili", "douyin", "weibo"} {
+		if nonX := ExtractLinksForSite(siteID, "普通文本 #ExampleTag #中文话题 ＃全角话题", nil); len(nonX) != 0 {
+			t.Fatalf("ExtractLinksForSite(%q) unexpectedly extracted X hashtags: %+v", siteID, nonX)
+		}
+	}
+}
+
 func TestImageViewerWeiboNoWatermarkOriginalAndLivePhoto(t *testing.T) {
 	fh, cleanup := newFakeHost(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
