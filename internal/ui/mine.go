@@ -1395,7 +1395,7 @@ func (a *App) renderMineXPostRow(c *ui.Context, it service.AccountItem) {
 							openAuthor()
 						}
 						if authorHandle != "" {
-							ui.Text(c, "@"+authorHandle).FontSize(12).TextColor(ColorTextMuted).SingleLine().Shrink(1)
+							a.renderXHeaderHandleButton(c, authorHandle, 12, "我的X作者用户名："+post.ID, "", openAuthor)
 						}
 						if post.CreatedAt > 0 {
 							ui.Text(c, "· "+FormatRelativeTime(post.CreatedAt)).FontSize(12).TextColor(ColorTextMuted).SingleLine()
@@ -1450,10 +1450,11 @@ func (a *App) renderMineXPostRow(c *ui.Context, it service.AccountItem) {
 				bodyBtn.Children(func() {
 					text := firstNonEmptyStrUI(card.Text, post.Text, it.Title, "帖子 "+post.ID)
 					bodyLinkClicked = a.renderRichText(c, text, card.Links, richTextOptions{
-						MaxLines:   4,
-						FontSize:   14,
-						LineHeight: LineHeightBody,
-						TextColor:  ColorTextMain,
+						MaxLines:         4,
+						FontSize:         14,
+						LineHeight:       LineHeightBody,
+						TextColor:        ColorTextMain,
+						LinkifyXMentions: true,
 					})
 				})
 				if bodyBtn.Clicked() && !bodyLinkClicked {
@@ -1507,7 +1508,7 @@ func (a *App) renderMineXPostRow(c *ui.Context, it service.AccountItem) {
 									ui.Text(c, origAuthorName).FontSize(12).FontWeight(600).TextColor(ColorTextMain).SingleLine()
 								}
 								if h := strings.TrimPrefix(strings.TrimSpace(orig.AuthorHandle), "@"); h != "" {
-									ui.Text(c, "@"+h).FontSize(12).TextColor(ColorTextMuted).SingleLine().Shrink(1)
+									a.renderXHeaderHandleButton(c, h, 12, "我的X原帖用户名："+post.ID, "", openOrigAuthor)
 								}
 								metaBtn := ui.ButtonBase(c).Padding(0).Grow(1).Justify(ui.Start).AlignItems(ui.Center).ClipX().Children(func() {
 									if orig.PubTs > 0 {
@@ -1529,10 +1530,11 @@ func (a *App) renderMineXPostRow(c *ui.Context, it service.AccountItem) {
 								origLinkClicked := false
 								origTextBtn.Children(func() {
 									origLinkClicked = a.renderRichText(c, orig.Text, orig.Links, richTextOptions{
-										MaxLines:   4,
-										FontSize:   13,
-										LineHeight: LineHeightBody,
-										TextColor:  ColorTextMain,
+										MaxLines:         4,
+										FontSize:         13,
+										LineHeight:       LineHeightBody,
+										TextColor:        ColorTextMain,
+										LinkifyXMentions: true,
 									})
 								})
 								if origTextBtn.Clicked() && !origLinkClicked {

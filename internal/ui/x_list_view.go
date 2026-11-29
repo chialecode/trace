@@ -412,10 +412,11 @@ func (a *App) renderXListHeader(c *ui.Context, ls *service.XListDTO, activeTab s
 
 			if desc := strings.TrimSpace(ls.Description); desc != "" {
 				a.renderRichText(c, desc, nil, richTextOptions{
-					MaxLines:   3,
-					FontSize:   13,
-					LineHeight: LineHeightCompact,
-					TextColor:  ColorTextMuted,
+					MaxLines:         3,
+					FontSize:         13,
+					LineHeight:       LineHeightCompact,
+					TextColor:        ColorTextMuted,
+					LinkifyXMentions: true,
 				})
 			}
 
@@ -651,7 +652,7 @@ func (a *App) renderXListMemberRow(c *ui.Context, m service.XListMemberDTO) {
 						openUser()
 					}
 					if handle != "" {
-						ui.Text(c, "@"+handle).FontSize(12).TextColor(ColorTextMuted).SingleLine().Shrink(1)
+						a.renderXHeaderHandleButton(c, handle, 12, "X列表成员用户名："+m.RestID, "", openUser)
 					}
 				})
 				if desc := strings.TrimSpace(m.Description); desc != "" {

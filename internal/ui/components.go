@@ -528,15 +528,16 @@ func (a *App) renderMediaThumbWithBitmap(
 // renderExpandableText renders post or video body text with clickable hyperlinks,
 // 6-line / 280-char truncation, and an "展开 / 收起" toggle.
 func (a *App) renderExpandableText(c *ui.Context, key string, text string) {
-	a.renderExpandableTextWithLinks(c, key, text, nil, 15, ColorTextMain, false)
+	a.renderExpandableTextWithLinks(c, key, text, nil, 15, ColorTextMain, false, false)
 }
 
 func (a *App) renderExpandableTextStyled(c *ui.Context, key string, text string, fontSize float32, textColor ui.Color) {
-	a.renderExpandableTextWithLinks(c, key, text, nil, fontSize, textColor, false)
+	a.renderExpandableTextWithLinks(c, key, text, nil, fontSize, textColor, false, false)
 }
 
-func renderReplyContextHintLine(c *ui.Context, hint, label string, fontSize float32) {
-	if strings.TrimSpace(hint) == "" {
+func (a *App) renderReplyContextHintLine(c *ui.Context, hint, label string, fontSize float32) {
+	trimmed := strings.TrimSpace(hint)
+	if trimmed == "" {
 		return
 	}
 	row := ui.Row(c).FillWidth().ClipX()
@@ -544,7 +545,29 @@ func renderReplyContextHintLine(c *ui.Context, hint, label string, fontSize floa
 		row.Label(label)
 	}
 	row.Children(func() {
-		ui.Text(c, hint).FontSize(fontSize).TextColor(ColorTextMuted).SingleLine()
+		if strings.HasPrefix(trimmed, "回复 @") {
+			rawHandle := strings.TrimPrefix(trimmed, "回复 @")
+			if profURL, ok := xProfileURLFromHandle(rawHandle); ok {
+				btn := ui.ButtonBase(c).
+					Label("回复目标：@" + rawHandle).
+					Tooltip(profURL).
+					Padding(0).
+					Shrink(1).
+					ClipX()
+				col := ColorTextMuted
+				if btn.Hovered() {
+					col = ColorAccent
+				}
+				btn.Children(func() {
+					ui.Text(c, trimmed).FontSize(fontSize).TextColor(col).SingleLine()
+				})
+				if btn.Clicked() {
+					a.openExternalURL(profURL)
+				}
+				return
+			}
+		}
+		ui.Text(c, trimmed).FontSize(fontSize).TextColor(ColorTextMuted).SingleLine()
 	})
 }
 
@@ -556,6 +579,7 @@ func (a *App) renderExpandableTextWithLinks(
 	fontSize float32,
 	textColor ui.Color,
 	highlightHashtags bool,
+	linkifyXMentions bool,
 ) {
 	a.renderRichText(c, text, links, richTextOptions{
 		ClampKey:          key,
@@ -563,6 +587,7 @@ func (a *App) renderExpandableTextWithLinks(
 		LineHeight:        LineHeightBody,
 		TextColor:         textColor,
 		HighlightHashtags: highlightHashtags,
+		LinkifyXMentions:  linkifyXMentions,
 	})
 }
 
@@ -718,27 +743,29 @@ func (a *App) renderPostCard(c *ui.Context, post PostCardData) {
 
 			// 2. Title & Body Text
 			isDouyinSite := normalizeSiteIDUI(post.Site) == "douyin"
+			isXSite := normalizeSiteIDUI(post.Site) == "x"
 			titleText := post.Title
 			if hint := formatReplyContextHint(post.InReplyTo, nil); hint != "" {
-				renderReplyContextHintLine(c, hint, "回复提示："+post.Key, 12)
+				a.renderReplyContextHintLine(c, hint, "回复提示："+post.Key, 12)
 			}
 			bodyText := post.Text
 			if titleText != "" && bodyText != "" && post.Kind == "dynamic" {
 				if titleText == bodyText || textStartsWithTitleSummary(bodyText, titleText) {
-					if _, titleHasRich := parseRichTextParagraphs(bodyText, post.Links, isDouyinSite); titleHasRich {
+					if _, titleHasRich := parseRichTextParagraphsWithOptions(bodyText, post.Links, isDouyinSite, isXSite); titleHasRich {
 						titleText = ""
 					}
 				}
 			}
 			if titleText != "" && (post.Video == nil || titleText != post.Video.Title) {
 				if bodyText == "" {
-					if _, titleHasRich := parseRichTextParagraphs(titleText, post.Links, isDouyinSite); titleHasRich {
+					if _, titleHasRich := parseRichTextParagraphsWithOptions(titleText, post.Links, isDouyinSite, isXSite); titleHasRich {
 						a.renderRichText(c, titleText, post.Links, richTextOptions{
 							MaxLines:          2,
 							FontSize:          15,
 							LineHeight:        LineHeightCompact,
 							TextColor:         ColorTextMain,
 							HighlightHashtags: isDouyinSite,
+							LinkifyXMentions:  isXSite,
 						})
 					} else {
 						ui.Text(c, titleText).FontSize(15).LineHeight(LineHeightCompact).FontWeight(600).TextColor(ColorTextMain).MaxLines(2)
@@ -748,7 +775,7 @@ func (a *App) renderPostCard(c *ui.Context, post PostCardData) {
 				}
 			}
 			if bodyText != "" && bodyText != titleText {
-				a.renderExpandableTextWithLinks(c, post.Key, bodyText, post.Links, 15, ColorTextMain, isDouyinSite)
+				a.renderExpandableTextWithLinks(c, post.Key, bodyText, post.Links, 15, ColorTextMain, isDouyinSite, isXSite)
 			}
 
 			if post.Blocked {
@@ -906,7 +933,15 @@ func (a *App) renderPostCardHeaderRow(c *ui.Context, post PostCardData, homeSub 
 			}
 			if normalizeSiteIDUI(post.Site) == "x" {
 				if h := strings.TrimPrefix(strings.TrimSpace(post.AuthorHandle), "@"); h != "" {
-					ui.Text(c, "@"+h).FontSize(13).TextColor(ColorTextMuted).SingleLine().Shrink(1)
+					handleClick := openCreator
+					handleTip := ""
+					if handleClick == nil {
+						if profURL, ok := xProfileURLFromHandle(h); ok {
+							handleTip = profURL
+							handleClick = func() { a.openExternalURL(profURL) }
+						}
+					}
+					a.renderXHeaderHandleButton(c, h, 13, "作者用户名："+post.Key, handleTip, handleClick)
 				}
 			}
 			// On Home the subscription's name follows the account in
@@ -1133,7 +1168,15 @@ func (a *App) renderPostCardThread(c *ui.Context, post PostCardData) {
 									ui.Text(c, partAuthorName).FontSize(14).FontWeight(600).TextColor(ColorTextMain).SingleLine()
 								}
 								if partHandle != "" {
-									ui.Text(c, "@"+partHandle).FontSize(13).TextColor(ColorTextMuted).SingleLine().Shrink(1)
+									partHandleClick := partOpenCreator
+									partHandleTip := ""
+									if partHandleClick == nil {
+										if profURL, ok := xProfileURLFromHandle(partHandle); ok {
+											partHandleTip = profURL
+											partHandleClick = func() { a.openExternalURL(profURL) }
+										}
+									}
+									a.renderXHeaderHandleButton(c, partHandle, 13, fmt.Sprintf("作者用户名：%s:%d", post.Key, idx+1), partHandleTip, partHandleClick)
 								}
 								if tp.PubTs > 0 {
 									rel := FormatRelativeTime(tp.PubTs)
@@ -1158,11 +1201,11 @@ func (a *App) renderPostCardThread(c *ui.Context, post PostCardData) {
 								replyTarget = post.InReplyTo
 							}
 							if hint := formatReplyContextHint(replyTarget, threadIDs); hint != "" {
-								renderReplyContextHintLine(c, hint, "回复提示："+post.Key, 12)
+								a.renderReplyContextHintLine(c, hint, "回复提示："+post.Key, 12)
 							}
 						}
 						if strings.TrimSpace(tp.Text) != "" {
-							a.renderExpandableTextWithLinks(c, fmt.Sprintf("%s:part:%d", post.Key, idx), tp.Text, tp.Links, 15, ColorTextMain, false)
+							a.renderExpandableTextWithLinks(c, fmt.Sprintf("%s:part:%d", post.Key, idx), tp.Text, tp.Links, 15, ColorTextMain, false, normalizeSiteIDUI(post.Site) == "x")
 						}
 
 						if len(tp.NotePages) > 0 {
@@ -1197,6 +1240,7 @@ func (a *App) renderPostCardThread(c *ui.Context, post PostCardData) {
 								Key:               fmt.Sprintf("%s:part:%d", post.Key, idx+1),
 								ItemKey:           post.ItemKey,
 								Site:              post.Site,
+								InHomeFeed:        post.InHomeFeed,
 								Offline:           post.Offline,
 								LocalManage:       post.LocalManage,
 								Origin:            tp.Origin,
@@ -1286,9 +1330,9 @@ func (a *App) renderPostOriginBoxDepth(c *ui.Context, post PostCardData, depth i
 	if post.Origin != nil && !post.Origin.Unavailable {
 		orig := post.Origin
 		origSite := normalizeSiteIDUI(firstNonEmptyStrUI(orig.Site, post.Site))
-		origOffline := post.Offline || orig.Offline || post.LocalManage
+		origMediaOffline := post.Offline || orig.Offline || post.LocalManage
 		origFace := orig.AuthorFace
-		if origOffline {
+		if origMediaOffline {
 			origFace = ""
 		}
 		origAuthorName := firstNonEmptyStrUI(orig.AuthorName, "原博主")
@@ -1297,12 +1341,22 @@ func (a *App) renderPostOriginBoxDepth(c *ui.Context, post PostCardData, depth i
 		}
 		origItemKey := firstNonEmptyStrUI(orig.ItemKey, post.ItemKey)
 		var openOrigAuthor func()
-		if !origOffline && origSite == "weibo" && strings.TrimSpace(orig.AuthorUID) != "" {
-			origUID := strings.TrimSpace(orig.AuthorUID)
-			openOrigAuthor = func() { a.OpenWeiboUser(origUID, origAuthorName) }
-		} else if !origOffline && origSite == "x" && (strings.TrimSpace(orig.AuthorUID) != "" || strings.TrimSpace(orig.AuthorHandle) != "") {
-			origTarget := firstNonEmptyStrUI(orig.AuthorUID, orig.AuthorHandle)
-			openOrigAuthor = func() { a.OpenXUser(origTarget, origAuthorName) }
+		if !post.Offline {
+			if post.InHomeFeed && a.CurrentRoute == RouteHome {
+				if sub, ok := a.subscriptionForAuthor(origSite, orig.AuthorUID, orig.Mid); ok {
+					subCopy := sub
+					openOrigAuthor = func() { a.OpenSubscriptionDetail(subCopy) }
+				}
+			}
+			if openOrigAuthor == nil {
+				if origSite == "weibo" && strings.TrimSpace(orig.AuthorUID) != "" {
+					origUID := strings.TrimSpace(orig.AuthorUID)
+					openOrigAuthor = func() { a.OpenWeiboUser(origUID, origAuthorName) }
+				} else if origSite == "x" && (strings.TrimSpace(orig.AuthorUID) != "" || strings.TrimSpace(orig.AuthorHandle) != "") {
+					origTarget := firstNonEmptyStrUI(orig.AuthorUID, orig.AuthorHandle)
+					openOrigAuthor = func() { a.OpenXUser(origTarget, origAuthorName) }
+				}
+			}
 		}
 
 		bg := ColorBgMain
@@ -1355,7 +1409,19 @@ func (a *App) renderPostOriginBoxDepth(c *ui.Context, post PostCardData, depth i
 				}
 				if origSite == "x" {
 					if h := strings.TrimPrefix(strings.TrimSpace(orig.AuthorHandle), "@"); h != "" {
-						ui.Text(c, "@"+h).FontSize(12).TextColor(ColorTextMuted).SingleLine().Shrink(1)
+						origHandleClick := openOrigAuthor
+						origHandleTip := ""
+						if origHandleClick == nil {
+							if profURL, ok := xProfileURLFromHandle(h); ok {
+								origHandleTip = profURL
+								origHandleClick = func() { a.openExternalURL(profURL) }
+							}
+						}
+						origHandleLabel := "原帖用户名：" + post.Key
+						if depth > 0 {
+							origHandleLabel = "内层原帖用户名：" + post.Key
+						}
+						a.renderXHeaderHandleButton(c, h, 12, origHandleLabel, origHandleTip, origHandleClick)
 					}
 				}
 				if depth == 0 && orig.TypeLabel != "" {
@@ -1370,22 +1436,49 @@ func (a *App) renderPostOriginBoxDepth(c *ui.Context, post PostCardData, depth i
 				}
 			})
 			if replyHint := formatReplyContextHint(orig.InReplyTo, nil); replyHint != "" {
-				ui.Text(c, replyHint).FontSize(11).TextColor(ColorTextMuted).SingleLine()
+				a.renderReplyContextHintLine(c, replyHint, "", 11)
 			}
-			if orig.Title != "" && (orig.Video == nil || orig.Title != orig.Video.Title) {
-				ui.Text(c, orig.Title).FontSize(13).LineHeight(LineHeightCompact).FontWeight(600).TextColor(ColorTextMain).MaxLines(2)
+			origIsDouyin := origSite == "douyin"
+			origIsX := origSite == "x"
+			origTitle := orig.Title
+			origBody := orig.Text
+			if origTitle != "" && origBody != "" {
+				if origTitle == origBody || textStartsWithTitleSummary(origBody, origTitle) {
+					if _, hasRich := parseRichTextParagraphsWithOptions(origBody, orig.Links, origIsDouyin, origIsX); hasRich {
+						origTitle = ""
+					}
+				}
 			}
-			if orig.Text != "" && orig.Text != orig.Title {
+			if origTitle != "" && (orig.Video == nil || origTitle != orig.Video.Title) {
+				if origBody == "" {
+					if _, hasRich := parseRichTextParagraphsWithOptions(origTitle, orig.Links, origIsDouyin, origIsX); hasRich {
+						a.renderRichText(c, origTitle, orig.Links, richTextOptions{
+							MaxLines:          2,
+							FontSize:          13,
+							LineHeight:        LineHeightCompact,
+							TextColor:         ColorTextMain,
+							HighlightHashtags: origIsDouyin,
+							LinkifyXMentions:  origIsX,
+						})
+					} else {
+						ui.Text(c, origTitle).FontSize(13).LineHeight(LineHeightCompact).FontWeight(600).TextColor(ColorTextMain).MaxLines(2)
+					}
+				} else {
+					ui.Text(c, origTitle).FontSize(13).LineHeight(LineHeightCompact).FontWeight(600).TextColor(ColorTextMain).MaxLines(2)
+				}
+			}
+			if origBody != "" && origBody != origTitle {
 				if depth > 0 {
-					a.renderRichText(c, orig.Text, orig.Links, richTextOptions{
+					a.renderRichText(c, origBody, orig.Links, richTextOptions{
 						MaxLines:          4,
 						FontSize:          13,
 						LineHeight:        LineHeightCompact,
 						TextColor:         ColorTextMain,
-						HighlightHashtags: origSite == "douyin",
+						HighlightHashtags: origIsDouyin,
+						LinkifyXMentions:  origIsX,
 					})
 				} else {
-					a.renderExpandableTextWithLinks(c, post.Key+":orig", orig.Text, orig.Links, 14, ColorTextMain, origSite == "douyin")
+					a.renderExpandableTextWithLinks(c, post.Key+":orig", origBody, orig.Links, 14, ColorTextMain, origIsDouyin, origIsX)
 				}
 			}
 			if depth == 0 {
@@ -1395,7 +1488,7 @@ func (a *App) renderPostOriginBoxDepth(c *ui.Context, post PostCardData, depth i
 					a.renderPostImageGrid(c, PostCardData{
 						ItemKey: origItemKey,
 						Site:    origSite,
-						Offline: origOffline,
+						Offline: origMediaOffline,
 						Images:  orig.Images,
 					})
 				}
@@ -1403,16 +1496,16 @@ func (a *App) renderPostOriginBoxDepth(c *ui.Context, post PostCardData, depth i
 					a.renderPostVideoCard(c, post, orig.Video, true)
 				}
 				if orig.WeiboCard != nil {
-					a.renderWeiboRichCard(c, orig.WeiboCard, origOffline)
+					a.renderWeiboRichCard(c, orig.WeiboCard, origMediaOffline)
 				}
 				if orig.XPoll != nil {
-					a.renderXPollCard(c, orig.XPoll, orig.URL, origOffline)
+					a.renderXPollCard(c, orig.XPoll, orig.URL, origMediaOffline)
 				}
 				if orig.XCard != nil {
-					a.renderXRichCard(c, orig.XCard, orig.URL, origOffline)
+					a.renderXRichCard(c, orig.XCard, orig.URL, origMediaOffline)
 				}
 				if orig.HLSOnlyNotice != "" {
-					a.renderXHLSOnlyNotice(c, orig.HLSOnlyNotice, orig.URL, origOffline)
+					a.renderXHLSOnlyNotice(c, orig.HLSOnlyNotice, orig.URL, origMediaOffline)
 				}
 				// Strictly cap nested origin display at 1 level (DEC-091).
 				if orig.Origin != nil || orig.OriginUnavailable != "" {
@@ -1420,7 +1513,8 @@ func (a *App) renderPostOriginBoxDepth(c *ui.Context, post PostCardData, depth i
 						Key:               post.Key,
 						ItemKey:           origItemKey,
 						Site:              origSite,
-						Offline:           origOffline,
+						InHomeFeed:        post.InHomeFeed,
+						Offline:           post.Offline,
 						LocalManage:       post.LocalManage,
 						Origin:            orig.Origin,
 						OriginUnavailable: orig.OriginUnavailable,

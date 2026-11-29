@@ -127,6 +127,12 @@ func AvatarInitial(name string) string {
 // and balanced parentheses / IRI paths) while rejecting unsafe schemes, credentials,
 // and signed media CDN URLs (DEC-073).
 func ExtractLinks(text string, explicit []companionapi.TextLink) []companionapi.TextLink {
+	return ExtractLinksForSite("", text, explicit)
+}
+
+// ExtractLinksForSite extends ExtractLinks with site-specific safe jump links
+// (currently X @handle mentions -> https://x.com/<handle>).
+func ExtractLinksForSite(siteID, text string, explicit []companionapi.TextLink) []companionapi.TextLink {
 	seen := make(map[string]bool)
 	seenBase := make(map[string]bool)
 	out := make([]companionapi.TextLink, 0, len(explicit))
@@ -151,8 +157,14 @@ func ExtractLinks(text string, explicit []companionapi.TextLink) []companionapi.
 	for _, l := range explicit {
 		add(l.Label, l.URL, false)
 	}
-	for _, cand := range scanMobileInlineURLs(text) {
-		add("", cand, true)
+	inlineSpans := scanMobileInlineURLSpans(text)
+	for _, sp := range inlineSpans {
+		add("", sp.url, true)
+	}
+	if strings.EqualFold(strings.TrimSpace(siteID), "x") {
+		for _, m := range scanMobileXMentions(text, inlineSpans) {
+			add(m.Label, m.URL, false)
+		}
 	}
 	return out
 }
@@ -295,8 +307,14 @@ func asciiLower(s string) string {
 	return string(b)
 }
 
-func scanMobileInlineURLs(text string) []string {
-	var out []string
+type mobileURLSpan struct {
+	start int
+	end   int
+	url   string
+}
+
+func scanMobileInlineURLSpans(text string) []mobileURLSpan {
+	var out []mobileURLSpan
 	lower := asciiLower(text)
 	pos := 0
 	for pos < len(text) {
@@ -316,13 +334,113 @@ func scanMobileInlineURLs(text string) []string {
 		end := scanMobileURLEnd(text, start)
 		cand, cleanEnd := trimMobileTrailingURLPunct(text, start, end)
 		if cand != "" {
-			out = append(out, cand)
+			out = append(out, mobileURLSpan{start: start, end: cleanEnd, url: cand})
 		}
 		if cleanEnd <= start {
 			pos = start + 4
 		} else {
 			pos = cleanEnd
 		}
+	}
+	return out
+}
+
+func isMobileXHandleByte(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func isMobileASCIIAlnum(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+}
+
+func scanMobileXMentions(text string, urlSpans []mobileURLSpan) []companionapi.TextLink {
+	var out []companionapi.TextLink
+	overlapsURL := func(s, e int) bool {
+		for _, sp := range urlSpans {
+			if s < sp.end && e > sp.start {
+				return true
+			}
+		}
+		return false
+	}
+	for i := 0; i < len(text); {
+		r, w := utf8.DecodeRuneInString(text[i:])
+		if w <= 0 {
+			break
+		}
+		if r != '@' && r != '＠' {
+			i += w
+			continue
+		}
+		handleStart := i + w
+		if i > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(text[:i])
+			if unicode.Is(unicode.Latin, prev) || unicode.IsDigit(prev) ||
+				prev == '_' || prev == '-' || prev == '.' || prev == '+' || prev == '%' || prev == '@' || prev == '＠' || prev == '\\' {
+				i = handleStart
+				continue
+			}
+			if prev == '/' {
+				// Reject bare-domain paths like youtube.com/@channel where a domain token precedes '/'.
+				j := i - 1
+				for j > 0 {
+					pr, pw := utf8.DecodeLastRuneInString(text[:j])
+					if pw <= 0 || pr <= 0x20 || unicode.IsSpace(pr) {
+						break
+					}
+					j -= pw
+				}
+				if strings.Contains(text[j:i-1], ".") {
+					i = handleStart
+					continue
+				}
+			}
+		}
+		end := handleStart
+		hasAlnum := false
+		for end < len(text) && isMobileXHandleByte(text[end]) {
+			if isMobileASCIIAlnum(text[end]) {
+				hasAlnum = true
+			}
+			end++
+		}
+		n := end - handleStart
+		if n == 0 || n > 15 || !hasAlnum {
+			if end > handleStart {
+				i = end
+			} else {
+				i = handleStart
+			}
+			continue
+		}
+		if end < len(text) {
+			next, nw := utf8.DecodeRuneInString(text[end:])
+			if next == '@' || next == '＠' {
+				i = end
+				continue
+			}
+			if next == '.' && end+nw < len(text) && isMobileASCIIAlnum(text[end+nw]) {
+				i = end
+				continue
+			}
+			if next == '/' && end+nw < len(text) {
+				after := text[end+nw]
+				if isMobileASCIIAlnum(after) || after == '_' || after == '-' {
+					i = end
+					continue
+				}
+			}
+		}
+		if overlapsURL(i, end) {
+			i = end
+			continue
+		}
+		handle := text[handleStart:end]
+		out = append(out, companionapi.TextLink{
+			Label: "@" + handle,
+			URL:   "https://x.com/" + handle,
+		})
+		i = end
 	}
 	return out
 }

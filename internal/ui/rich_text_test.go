@@ -880,3 +880,465 @@ func TestXHyperlinkUnicodeLowercaseAndSelfStatusFilterRegression(t *testing.T) {
 		t.Fatalf("P2b span URLs = %v, want %v", spanURLsB, wantURLsB)
 	}
 }
+
+func TestXMentionParsingAndBoundaryRules(t *testing.T) {
+	// 1. IsValidXHandle validation rules.
+	for _, valid := range []string{"a", "x", "user_1", "@alice_99", "＠full_width_1", "abcde12345_6789", "12345"} {
+		if h, ok := IsValidXHandle(valid); !ok || h == "" {
+			t.Fatalf("IsValidXHandle(%q) = (%q, %v), want valid", valid, h, ok)
+		}
+	}
+	for _, invalid := range []string{"", "@", "_", "___", "@_", "abcdefghijklmnop", "bad-dash", "bad.dot", "user/name", "中文句柄"} {
+		if h, ok := IsValidXHandle(invalid); ok {
+			t.Fatalf("IsValidXHandle(%q) = (%q, true), want invalid", invalid, h)
+		}
+	}
+
+	// 2. Valid mentions + boundary rejections when linkifyXMentions is true.
+	text := strings.Join([]string{
+		"@alpha_start 感谢@cjk_user_1分享 (@beta_2) （@gamma_3） 【@delta_4】",
+		"摄影：@photo_a / 出镜/@model_b 以及 @pair_a/@pair_b 联动＠fullwidth_u说明",
+		"Thanks @zeta_5. And @eta_6's work with @abcde12345_6789 and @alpha_start again!",
+		"Non-mentions: foo@bar.com dev@example.com first.last@example.org a_b@sub.net a+tag@example.com café@example.com 联系@example.com",
+		"More rejects: @abcdefghijklmnop @_ @___ @@double @fed@mastodon.example @types/node https://youtube.com/@chan_one youtube.com/@chan_two",
+	}, "\n")
+
+	paras, hasRich := parseRichTextParagraphsWithOptions(text, nil, false, true)
+	if !hasRich || len(paras) != 5 {
+		t.Fatalf("unexpected rich paragraphs: hasRich=%v len=%d", hasRich, len(paras))
+	}
+
+	var gotLabels, gotURLs []string
+	for _, p := range paras {
+		for _, sp := range p.Spans {
+			if sp.Kind == richSpanLink {
+				gotLabels = append(gotLabels, sp.Label)
+				gotURLs = append(gotURLs, sp.URL)
+			}
+		}
+	}
+	wantLabels := []string{
+		"@alpha_start", "@cjk_user_1", "@beta_2", "@gamma_3", "@delta_4",
+		"@photo_a", "@model_b", "@pair_a", "@pair_b", "＠fullwidth_u",
+		"@zeta_5", "@eta_6", "@abcde12345_6789", "@alpha_start",
+		"youtube.com/@chan_one", "youtube.com/",
+	}
+	wantURLs := []string{
+		"https://x.com/alpha_start", "https://x.com/cjk_user_1", "https://x.com/beta_2", "https://x.com/gamma_3", "https://x.com/delta_4",
+		"https://x.com/photo_a", "https://x.com/model_b", "https://x.com/pair_a", "https://x.com/pair_b", "https://x.com/fullwidth_u",
+		"https://x.com/zeta_5", "https://x.com/eta_6", "https://x.com/abcde12345_6789", "https://x.com/alpha_start",
+		"https://youtube.com/@chan_one", "https://youtube.com/",
+	}
+	if !slices.Equal(gotLabels, wantLabels) || !slices.Equal(gotURLs, wantURLs) {
+		t.Fatalf("X mention links mismatch:\ngotLabels = %q\nwantLabels= %q\ngotURLs   = %q\nwantURLs  = %q", gotLabels, wantLabels, gotURLs, wantURLs)
+	}
+	for _, u := range gotURLs {
+		for _, forbidden := range []string{"bar", "example", "sub", "abcdefghijklmnop", "double", "fed", "mastodon", "types", "chan_one", "chan_two"} {
+			if u == "https://x.com/"+forbidden {
+				t.Fatalf("false-positive X mention URL %q generated", u)
+			}
+		}
+	}
+
+	// 3. Non-X contexts (linkifyXMentions == false) must NOT auto-linkify bare @mentions.
+	nonXParas, nonXRich := parseRichTextParagraphsWithOptions("普通文本 @alpha_start 不自动转 X 链接", nil, false, false)
+	if nonXRich || len(nonXParas) != 1 || len(nonXParas[0].Spans) != 1 || nonXParas[0].Spans[0].Kind != richSpanPlain {
+		t.Fatalf("non-X text should not auto-linkify @mentions: rich=%v paras=%+v", nonXRich, nonXParas)
+	}
+}
+
+func TestXMentionAndHeaderHyperlinksAcrossAllViews(t *testing.T) {
+	app, stub, cleanup := newXUITestHarness(t)
+	defer cleanup()
+
+	desk := stub.raw.Desktop().(*service.MockDesktop)
+	const (
+		outerUID    = "900051001"
+		outerHandle = "outer_x"
+		quotedUID   = "900051002"
+		quotedHdl   = "quoted_x"
+		innerUID    = "900051003"
+		innerHdl    = "inner_x"
+	)
+
+	// Configure stub X user lookup for in-app navigation assertions (zero live network).
+	stub.mu.Lock()
+	stub.xUsers[quotedUID] = &service.XUserDTO{
+		RestID:      quotedUID,
+		ScreenName:  quotedHdl,
+		Name:        "被引用作者",
+		Description: "联合项目见 @bio_partner 以及 https://bio.example.dev/x",
+	}
+	stub.mu.Unlock()
+
+	sub, err := stub.raw.CreateSubscription("外层X订阅", "", []subscription.AccountRef{
+		{Site: "x", UID: outerUID, UniqueID: outerHandle, Name: "外层X作者"},
+	}, subscription.SubRules{ScheduledCheck: true})
+	if err != nil {
+		t.Fatalf("CreateSubscription: %v", err)
+	}
+
+	cacheDir := stub.raw.LibraryStore().CacheDir()
+	// 1. Regular (non-retweeted) cached X post with inline @mentions + email non-mention + URL.
+	regDir := filepath.Join(cacheDir, "x", outerUID, "posts", "1900000000000099801")
+	savedReg, err := stub.raw.LibraryStore().SaveItem(regDir, library.ItemMetadata{
+		Version:   1,
+		ID:        "1900000000000099801",
+		RawID:     "1900000000000099801",
+		Site:      "x",
+		Kind:      "dynamic",
+		TypeLabel: "帖子",
+		Status:    "complete",
+		Title:     "常规帖子感谢@cjk_mention分享",
+		Text:      "常规帖子感谢@cjk_mention分享，欢迎关注 @regular_mention，邮箱 foo@bar.com 不是提及，详见 https://docs.example.dev/guide",
+		Links: []library.ItemLink{
+			{Label: "docs.example.dev/guide", URL: "https://docs.example.dev/guide"},
+		},
+		URL:      "https://x.com/" + outerHandle + "/status/1900000000000099801",
+		PubTs:    1710030100,
+		CachedAt: "2026-03-06T10:00:00Z",
+		Author:   library.ItemAuthor{Site: "x", UID: outerUID, UniqueID: outerHandle, Name: "外层X作者"},
+	})
+	if err != nil {
+		t.Fatalf("SaveItem(regular X): %v", err)
+	}
+
+	// 2. Cached X Quote Tweet with reply context, outer @mention, quoted @mentions + URL, and nested depth-1 quote @mention.
+	quoteDir := filepath.Join(cacheDir, "x", outerUID, "forwards", "1900000000000099802")
+	savedQuote, err := stub.raw.LibraryStore().SaveItem(quoteDir, library.ItemMetadata{
+		Version:     1,
+		ID:          "1900000000000099802",
+		RawID:       "1900000000000099802",
+		Site:        "x",
+		Kind:        "dynamic",
+		DynamicType: "forward",
+		TypeLabel:   "引用帖子",
+		Status:      "complete",
+		Title:       "外层引用评语 @outer_body_u",
+		Text:        "外层引用评语 @outer_body_u",
+		URL:         "https://x.com/" + outerHandle + "/status/1900000000000099802",
+		PubTs:       1710030200,
+		CachedAt:    "2026-03-06T10:05:00Z",
+		Author:      library.ItemAuthor{Site: "x", UID: outerUID, UniqueID: outerHandle, Name: "外层X作者"},
+		InReplyTo:   &library.ItemReplyTarget{StatusID: "1900000000000099700", ScreenName: "reply_target_x"},
+		Origin: &library.ItemOrigin{
+			Site:   "x",
+			ID:     "1900000000000099800",
+			Author: library.ItemAuthor{Site: "x", UID: quotedUID, UniqueID: quotedHdl, Name: "被引用作者"},
+			PubTs:  1710029000,
+			Text:   "引用原帖正文 #SampleTag 出镜 @quote_mention_1 摄影/@quote_mention_2 参考 https://quote.example.dev/ref",
+			Links:  []library.ItemLink{{Label: "quote.example.dev/ref", URL: "https://quote.example.dev/ref"}},
+			Origin: &library.ItemOrigin{
+				Site:   "x",
+				ID:     "1900000000000099799",
+				Author: library.ItemAuthor{Site: "x", UID: innerUID, UniqueID: innerHdl, Name: "内层作者"},
+				PubTs:  1710028000,
+				Title:  "内层引用致谢 @inner_quote_u 完毕",
+				Text:   "内层引用致谢 @inner_quote_u 完毕",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveItem(quote X): %v", err)
+	}
+
+	app.CompleteLogin()
+	app.Navigate(RouteHome)
+	tt := ui.NewTester(app.View, 1280, 1500)
+	tt.Frame()
+
+	// A1. Home feed: regular X post mentions & URL clickable; email NOT clickable.
+	if _, ok := tt.Find("打开链接：@bar"); ok {
+		t.Fatal("email address foo@bar.com must NEVER render as an X @mention link")
+	}
+	for _, lbl := range []string{
+		"打开链接：@cjk_mention",
+		"打开链接：@regular_mention",
+		"打开链接：docs.example.dev/guide",
+		"回复目标：@reply_target_x",
+		"打开链接：@outer_body_u",
+		"打开链接：@quote_mention_1",
+		"打开链接：@quote_mention_2",
+		"打开链接：quote.example.dev/ref",
+		"打开链接：@inner_quote_u",
+	} {
+		if err := tt.Click(lbl); err != nil {
+			t.Fatalf("Home feed Click(%q) failed: %v", lbl, err)
+		}
+	}
+
+	// Verify 720 / 1000 / 1280 widths have zero horizontal overflow on Home with X mentions & clickable headers.
+	for _, w := range []int{720, 1000, 1280} {
+		tt.SetSize(w, 1500)
+		tt.Frame()
+		assertDesktopNoHorizontalOverflow(t, tt, w, "home-x-mentions")
+	}
+
+	// A2. Home feed: clicking subscribed outer @handle navigates to Subscription Detail;
+	// clicking unsubscribed quoted @handle navigates in-app to X User page.
+	if err := tt.Click("作者用户名：" + savedQuote.ItemKey); err != nil {
+		t.Fatalf("Click outer @handle on Home failed: %v", err)
+	}
+	tt.Frame()
+	if app.CurrentRoute != RouteSubscriptions || !app.SubDetailOpen || app.SelectedSubID != sub.ID {
+		t.Fatalf("clicking subscribed outer @handle on Home navigated to route=%v subOpen=%v subID=%q, want sub %q",
+			app.CurrentRoute, app.SubDetailOpen, app.SelectedSubID, sub.ID)
+	}
+
+	// B. Subscription Detail › Content: inline quoted @mention works AND quoted @handle opens X User page.
+	tt.Frame()
+	if err := tt.Click("打开链接：@quote_mention_1"); err != nil {
+		t.Fatalf("Subscription Detail Content Click(@quote_mention_1) failed: %v", err)
+	}
+	if err := tt.Click("原帖用户名：" + savedQuote.ItemKey); err != nil {
+		t.Fatalf("Subscription Detail Content Click(quoted @handle) failed: %v", err)
+	}
+	tt.Frame()
+	if app.CurrentRoute != RouteXUser {
+		t.Fatalf("clicking unsubscribed quoted @handle should navigate to RouteXUser, got %v", app.CurrentRoute)
+	}
+
+	// C. Offline Library Detail (/library/item): quote + thread + X Article all support clickable @mentions
+	// and clickable header @handles with strictly ZERO TRACE site API network calls.
+	callsBeforeOffline := stub.xCalls.Load()
+	app.OpenLibraryItemDetail(savedQuote)
+	tt.SetSize(1280, 1400)
+	tt.Frame()
+	for _, lbl := range []string{
+		"X离线用户名：" + outerHandle,
+		"X离线原帖用户名：1900000000000099800",
+		"X离线内层原帖用户名：1900000000000099799",
+		"回复目标：@reply_target_x",
+		"打开链接：@outer_body_u",
+		"打开链接：@quote_mention_1",
+		"打开链接：@quote_mention_2",
+		"打开链接：@inner_quote_u",
+	} {
+		if err := tt.Click(lbl); err != nil {
+			t.Fatalf("Offline /library/item quote Click(%q) failed: %v", lbl, err)
+		}
+	}
+
+	// Offline X Article & Thread mentions.
+	app.OpenLibraryItemDetail(library.ItemMetadata{
+		ItemKey: "x:dynamic:1900000000000099805",
+		Site:    "x",
+		Kind:    "dynamic",
+		ID:      "1900000000000099805",
+		RawID:   "1900000000000099805",
+		PubTs:   1710030500,
+		Author:  library.ItemAuthor{Site: "x", UID: outerUID, UniqueID: outerHandle, Name: "外层X作者"},
+		Article: &library.ItemArticle{
+			Title: "离线长文提及测试",
+			Blocks: []library.ItemArticleBlock{
+				{Type: "header-one", Text: "致谢 @art_h1_user"},
+				{Type: "blockquote", Text: "引用自 @art_bq_user"},
+				{Type: "unordered-list-item", Text: "列表项 @art_ul_user"},
+				{Type: "unstyled", Text: "正文段落 @art_body_user 完成。"},
+			},
+		},
+	})
+	tt.Frame()
+	for _, lbl := range []string{
+		"打开链接：@art_h1_user",
+		"打开链接：@art_bq_user",
+		"打开链接：@art_ul_user",
+		"打开链接：@art_body_user",
+	} {
+		if err := tt.Click(lbl); err != nil {
+			t.Fatalf("Offline X Article Click(%q) failed: %v", lbl, err)
+		}
+	}
+
+	app.OpenLibraryItemDetail(library.ItemMetadata{
+		ItemKey: "x:dynamic:1900000000000099806",
+		Site:    "x",
+		Kind:    "dynamic",
+		ID:      "1900000000000099806",
+		RawID:   "1900000000000099806",
+		PubTs:   1710030600,
+		Text:    "串首 @th_off_1\n\n串续 @th_off_2",
+		Author:  library.ItemAuthor{Site: "x", UID: outerUID, UniqueID: outerHandle, Name: "外层X作者"},
+		Thread: []library.ItemThreadPart{
+			{ID: "1900000000000099806", PubTs: 1710030600, Text: "串首 @th_off_1"},
+			{ID: "1900000000000099807", PubTs: 1710030660, Text: "串续 @th_off_2"},
+		},
+	})
+	tt.Frame()
+	for _, lbl := range []string{"打开链接：@th_off_1", "打开链接：@th_off_2"} {
+		if err := tt.Click(lbl); err != nil {
+			t.Fatalf("Offline X Thread Click(%q) failed: %v", lbl, err)
+		}
+	}
+	if stub.xCalls.Load() != callsBeforeOffline {
+		t.Fatalf("offline /library/item X mention & header clicks issued %d unexpected network calls", stub.xCalls.Load()-callsBeforeOffline)
+	}
+
+	// D. Online X Post Detail: main body, thread continuation, quoted & nested quote mentions + clickable quote header.
+	app.CurrentLibraryDetail = nil
+	app.CurrentXPost = &service.XPostDTO{
+		ID:                  "1900000000000099810",
+		Author:              service.XAuthorDTO{RestID: outerUID, ScreenName: outerHandle, Name: "外层X作者"},
+		CreatedAt:           1710031000,
+		InReplyToStatusID:   "1900000000000099800",
+		InReplyToScreenName: "online_reply_u",
+		Text:                "在线主帖提及 @online_main_u 完毕。",
+		IsQuote:             true,
+		Quoted: &service.XPostDTO{
+			ID:        "1900000000000099811",
+			Author:    service.XAuthorDTO{RestID: quotedUID, ScreenName: quotedHdl, Name: "被引用作者"},
+			CreatedAt: 1710030900,
+			Text:      "在线引用正文提及 @online_quote_u 完毕。",
+			Quoted: &service.XPostDTO{
+				ID:        "1900000000000099812",
+				Author:    service.XAuthorDTO{RestID: innerUID, ScreenName: innerHdl, Name: "内层作者"},
+				CreatedAt: 1710030800,
+				Text:      "在线内层提及 @online_inner_u 完毕。",
+			},
+		},
+		Thread: []service.XPostDTO{{
+			ID:        "1900000000000099813",
+			Author:    service.XAuthorDTO{RestID: outerUID, ScreenName: outerHandle, Name: "外层X作者"},
+			CreatedAt: 1710031060,
+			Text:      "在线续帖提及 @online_thread_u 完毕。",
+		}},
+		CanonicalURL: "https://x.com/" + outerHandle + "/status/1900000000000099810",
+	}
+	app.CurrentRoute = RouteXPost
+	tt.Frame()
+	for _, lbl := range []string{
+		"回复目标：@online_reply_u",
+		"打开链接：@online_main_u",
+		"打开链接：@online_quote_u",
+		"打开链接：@online_inner_u",
+		"打开链接：@online_thread_u",
+	} {
+		if err := tt.Click(lbl); err != nil {
+			t.Fatalf("Online X Post Detail Click(%q) failed: %v", lbl, err)
+		}
+	}
+	if err := tt.Click("X原帖用户名：1900000000000099811"); err != nil {
+		t.Fatalf("Online X Post Detail Click(quoted @handle) failed: %v", err)
+	}
+	tt.Frame()
+	if app.CurrentRoute != RouteXUser {
+		t.Fatalf("clicking quoted @handle on online X post detail did not open RouteXUser: got %v", app.CurrentRoute)
+	}
+
+	// E. X User Bio + X List Description + X List Member @handle.
+	app.CurrentXUser = &service.XUserDTO{
+		RestID:      quotedUID,
+		ScreenName:  quotedHdl,
+		Name:        "被引用作者",
+		Description: "联合项目见 @bio_partner 欢迎关注",
+	}
+	app.CurrentXPosts = nil
+	app.CurrentRoute = RouteXUser
+	tt.Frame()
+	if err := tt.Click("打开链接：@bio_partner"); err != nil {
+		t.Fatalf("X User bio Click(@bio_partner) failed: %v", err)
+	}
+
+	app.XList.List = &service.XListDTO{
+		ID:           "18000000101",
+		Name:         "合成列表提及测试",
+		Description:  "由 @list_curator 维护",
+		CanonicalURL: "https://x.com/i/lists/18000000101",
+	}
+	app.XList.Tab = "members"
+	app.XList.MembersLoaded = true
+	app.XList.Members = []service.XListMemberDTO{{
+		RestID:     quotedUID,
+		ScreenName: quotedHdl,
+		Name:       "被引用作者",
+	}}
+	app.CurrentRoute = RouteXList
+	tt.Frame()
+	if err := tt.Click("打开链接：@list_curator"); err != nil {
+		t.Fatalf("X List description Click(@list_curator) failed: %v", err)
+	}
+	if err := tt.Click("X列表成员用户名：" + quotedUID); err != nil {
+		t.Fatalf("X List member @handle click failed: %v", err)
+	}
+	tt.Frame()
+	if app.CurrentRoute != RouteXUser {
+		t.Fatalf("clicking X List member @handle did not open RouteXUser: got %v", app.CurrentRoute)
+	}
+
+	// F. Mine › X Bookmarks: clicking outer & quoted @mentions MUST open external URL
+	// WITHOUT being swallowed by outer row buttons or navigating away from RouteMine.
+	stub.mu.Lock()
+	stub.xStatus = credential.Status{Site: string(site.X), LoggedIn: true, State: "logged_in", UID: "900001001", UniqueID: "me_x", Uname: "我的X号"}
+	stub.mineSections["x"] = []service.AccountSection{{Site: "x", Kind: service.AccountBookmarks, Label: "书签", Available: true}}
+	stub.minePages["x/bookmarks|"] = service.AccountPage{
+		Items: []service.AccountItem{{
+			Kind:   service.AccountItemPost,
+			Site:   "x",
+			ID:     "1900000000000099820",
+			Author: "外层X作者",
+			XPost: &service.XPostDTO{
+				ID:        "1900000000000099820",
+				Author:    service.XAuthorDTO{RestID: outerUID, ScreenName: outerHandle, Name: "外层X作者"},
+				CreatedAt: 1710032000,
+				Text:      "书签外层 @mine_body_u",
+				IsQuote:   true,
+				Quoted: &service.XPostDTO{
+					ID:        "1900000000000099821",
+					Author:    service.XAuthorDTO{RestID: quotedUID, ScreenName: quotedHdl, Name: "被引用作者"},
+					CreatedAt: 1710031900,
+					Text:      "书签引用 @mine_quote_u",
+				},
+				CanonicalURL: "https://x.com/" + outerHandle + "/status/1900000000000099820",
+			},
+		}},
+	}
+	stub.mu.Unlock()
+	app.OpenMine("x", service.AccountBookmarks)
+	tt.Frame()
+	tt.Frame()
+	for _, lbl := range []string{"打开链接：@mine_body_u", "打开链接：@mine_quote_u"} {
+		if err := tt.Click(lbl); err != nil {
+			t.Fatalf("Mine X Click(%q) failed: %v", lbl, err)
+		}
+		if app.CurrentRoute != RouteMine {
+			t.Fatalf("clicking %q inside Mine X row navigated away to %v", lbl, app.CurrentRoute)
+		}
+	}
+
+	// Verify MockDesktop recorded every single expected profile & web URL.
+	actions := desk.Actions()
+	for _, wantURL := range []string{
+		"https://x.com/cjk_mention",
+		"https://x.com/regular_mention",
+		"https://docs.example.dev/guide",
+		"https://x.com/reply_target_x",
+		"https://x.com/outer_body_u",
+		"https://x.com/quote_mention_1",
+		"https://x.com/quote_mention_2",
+		"https://quote.example.dev/ref",
+		"https://x.com/inner_quote_u",
+		"https://x.com/" + outerHandle,
+		"https://x.com/" + quotedHdl,
+		"https://x.com/" + innerHdl,
+		"https://x.com/art_h1_user",
+		"https://x.com/art_bq_user",
+		"https://x.com/art_ul_user",
+		"https://x.com/art_body_user",
+		"https://x.com/th_off_1",
+		"https://x.com/th_off_2",
+		"https://x.com/online_reply_u",
+		"https://x.com/online_main_u",
+		"https://x.com/online_quote_u",
+		"https://x.com/online_inner_u",
+		"https://x.com/online_thread_u",
+		"https://x.com/bio_partner",
+		"https://x.com/list_curator",
+		"https://x.com/mine_body_u",
+		"https://x.com/mine_quote_u",
+	} {
+		if !slices.Contains(actions, service.RecordedAction{Kind: "url", Target: wantURL}) {
+			t.Fatalf("expected MockDesktop url %q, got %+v", wantURL, actions)
+		}
+	}
+	_ = savedReg
+}

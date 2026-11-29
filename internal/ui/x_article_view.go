@@ -375,10 +375,11 @@ func (a *App) renderXArticleDocument(c *ui.Context, doc articleRenderDoc) {
 		if len(doc.Blocks) == 0 {
 			if doc.PlainText != "" && doc.PlainText != doc.Title {
 				a.renderRichText(c, doc.PlainText, nil, richTextOptions{
-					Label:      "X文章正文",
-					FontSize:   15,
-					LineHeight: LineHeightBody,
-					TextColor:  ColorTextMain,
+					Label:            "X文章正文",
+					FontSize:         15,
+					LineHeight:       LineHeightBody,
+					TextColor:        ColorTextMain,
+					LinkifyXMentions: true,
 				})
 			}
 			return
@@ -394,11 +395,12 @@ func (a *App) renderXArticleDocument(c *ui.Context, doc articleRenderDoc) {
 			case "header-one":
 				if txt := strings.TrimSpace(blk.Text); txt != "" {
 					ui.Box(c).FillWidth().Padding(6, 0, 0, 0).ClipX().Children(func() {
-						if _, hasRich := parseRichTextParagraphs(txt, blk.Links, false); hasRich {
+						if _, hasRich := parseRichTextParagraphsWithOptions(txt, blk.Links, false, true); hasRich {
 							a.renderRichText(c, txt, blk.Links, richTextOptions{
-								FontSize:   18,
-								LineHeight: LineHeightHeading,
-								TextColor:  ColorTextMain,
+								FontSize:         18,
+								LineHeight:       LineHeightHeading,
+								TextColor:        ColorTextMain,
+								LinkifyXMentions: true,
 							})
 						} else {
 							ui.Text(c, txt).FontSize(18).FontWeight(700).LineHeight(LineHeightHeading).TextColor(ColorTextMain)
@@ -409,11 +411,12 @@ func (a *App) renderXArticleDocument(c *ui.Context, doc articleRenderDoc) {
 			case "header-two":
 				if txt := strings.TrimSpace(blk.Text); txt != "" {
 					ui.Box(c).FillWidth().Padding(4, 0, 0, 0).ClipX().Children(func() {
-						if _, hasRich := parseRichTextParagraphs(txt, blk.Links, false); hasRich {
+						if _, hasRich := parseRichTextParagraphsWithOptions(txt, blk.Links, false, true); hasRich {
 							a.renderRichText(c, txt, blk.Links, richTextOptions{
-								FontSize:   16,
-								LineHeight: LineHeightHeading,
-								TextColor:  ColorTextMain,
+								FontSize:         16,
+								LineHeight:       LineHeightHeading,
+								TextColor:        ColorTextMain,
+								LinkifyXMentions: true,
 							})
 						} else {
 							ui.Text(c, txt).FontSize(16).FontWeight(600).LineHeight(LineHeightHeading).TextColor(ColorTextMain)
@@ -434,9 +437,10 @@ func (a *App) renderXArticleDocument(c *ui.Context, doc articleRenderDoc) {
 						Children(func() {
 							ui.Column(c).Grow(1).Basis(0).ClipX().Children(func() {
 								a.renderRichText(c, txt, blk.Links, richTextOptions{
-									FontSize:   14,
-									LineHeight: LineHeightBody,
-									TextColor:  ColorTextMuted,
+									FontSize:         14,
+									LineHeight:       LineHeightBody,
+									TextColor:        ColorTextMuted,
+									LinkifyXMentions: true,
 								})
 							})
 						})
@@ -450,9 +454,10 @@ func (a *App) renderXArticleDocument(c *ui.Context, doc articleRenderDoc) {
 						ui.Text(c, prefix).FontSize(15).FontWeight(600).LineHeight(LineHeightBody).TextColor(ColorTextMuted).SingleLine().Shrink(0)
 						ui.Column(c).Grow(1).Basis(0).ClipX().Children(func() {
 							a.renderRichText(c, txt, blk.Links, richTextOptions{
-								FontSize:   15,
-								LineHeight: LineHeightBody,
-								TextColor:  ColorTextMain,
+								FontSize:         15,
+								LineHeight:       LineHeightBody,
+								TextColor:        ColorTextMain,
+								LinkifyXMentions: true,
 							})
 						})
 					})
@@ -464,9 +469,10 @@ func (a *App) renderXArticleDocument(c *ui.Context, doc articleRenderDoc) {
 						ui.Text(c, "•").FontSize(15).FontWeight(700).LineHeight(LineHeightBody).TextColor(ColorTextMuted).SingleLine().Shrink(0)
 						ui.Column(c).Grow(1).Basis(0).ClipX().Children(func() {
 							a.renderRichText(c, txt, blk.Links, richTextOptions{
-								FontSize:   15,
-								LineHeight: LineHeightBody,
-								TextColor:  ColorTextMain,
+								FontSize:         15,
+								LineHeight:       LineHeightBody,
+								TextColor:        ColorTextMain,
+								LinkifyXMentions: true,
 							})
 						})
 					})
@@ -502,9 +508,10 @@ func (a *App) renderXArticleDocument(c *ui.Context, doc articleRenderDoc) {
 				}
 				if txt := strings.TrimSpace(blk.Text); txt != "" {
 					a.renderRichText(c, txt, blk.Links, richTextOptions{
-						FontSize:   13,
-						LineHeight: LineHeightBody,
-						TextColor:  ColorTextMuted,
+						FontSize:         13,
+						LineHeight:       LineHeightBody,
+						TextColor:        ColorTextMuted,
+						LinkifyXMentions: true,
 					})
 				}
 				if blk.TweetID != "" {
@@ -538,9 +545,10 @@ func (a *App) renderXArticleDocument(c *ui.Context, doc articleRenderDoc) {
 			default:
 				if txt := strings.TrimSpace(blk.Text); txt != "" {
 					a.renderRichText(c, txt, blk.Links, richTextOptions{
-						FontSize:   15,
-						LineHeight: LineHeightBody,
-						TextColor:  ColorTextMain,
+						FontSize:         15,
+						LineHeight:       LineHeightBody,
+						TextColor:        ColorTextMain,
+						LinkifyXMentions: true,
 					})
 				}
 			}
