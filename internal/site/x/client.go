@@ -633,12 +633,13 @@ func (c *Client) acquireSlotAndPace(ctx context.Context) (func(), error) {
 		}
 	}
 
-	if c.minInterval > 0 {
-		c.paceMu.Lock()
+	c.paceMu.Lock()
+	minInterval := c.minInterval
+	if minInterval > 0 {
 		now := c.nowFn()
 		var wait time.Duration
 		if !c.lastReqAt.IsZero() {
-			target := c.lastReqAt.Add(c.minInterval + c.randomDuration(c.jitterMax))
+			target := c.lastReqAt.Add(minInterval + c.randomDuration(c.jitterMax))
 			if target.After(now) {
 				wait = target.Sub(now)
 			}
@@ -660,9 +661,32 @@ func (c *Client) acquireSlotAndPace(ctx context.Context) (func(), error) {
 		c.paceMu.Lock()
 		c.lastReqAt = c.nowFn()
 		c.paceMu.Unlock()
+	} else {
+		c.paceMu.Unlock()
 	}
 
 	return release, nil
+}
+
+// SetPacing updates the serial API minimum request interval and random jitter upper bound live.
+func (c *Client) SetPacing(minInterval, jitterMax time.Duration) {
+	if minInterval < 0 {
+		minInterval = 0
+	}
+	if jitterMax < 0 {
+		jitterMax = 0
+	}
+	c.paceMu.Lock()
+	c.minInterval = minInterval
+	c.jitterMax = jitterMax
+	c.paceMu.Unlock()
+}
+
+// Pacing returns the current serial API minimum request interval and random jitter upper bound.
+func (c *Client) Pacing() (time.Duration, time.Duration) {
+	c.paceMu.Lock()
+	defer c.paceMu.Unlock()
+	return c.minInterval, c.jitterMax
 }
 
 func (c *Client) randomDuration(maxDur time.Duration) time.Duration {

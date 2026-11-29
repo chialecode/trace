@@ -777,6 +777,32 @@ func (a *App) renderSubscriptionSettings(c *ui.Context) {
 			}
 		}
 
+		// Quick entry to per-site request quota & pacing policies in Settings › 网络
+		ui.Row(c).
+			FillWidth().
+			Padding(12, 0).
+			BorderWidth(0, 0, 1, 0).
+			BorderColor(ColorBorder).
+			AlignItems(ui.Center).
+			Justify(ui.SpaceBetween).
+			Gap(12).
+			ClipX().
+			Children(func() {
+				biliP := a.DraftSettings.SitePolicy(site.Bilibili)
+				dyP := a.DraftSettings.SitePolicy(site.Douyin)
+				wbP := a.DraftSettings.SitePolicy(site.Weibo)
+				xP := a.DraftSettings.SitePolicy(site.X)
+				ui.Column(c).Grow(1).Shrink(1).Gap(2).ClipX().Children(func() {
+					ui.Text(c, "站点请求额度与策略").FontSize(14).FontWeight(500).TextColor(ColorTextMain).SingleLine()
+					ui.Text(c, fmt.Sprintf("每小时自动额度：B 站 %d · 抖音 %d · 微博 %d · X %d 次",
+						biliP.HourlyQuota, dyP.HourlyQuota, wbP.HourlyQuota, xP.HourlyQuota)).
+						FontSize(12).TextColor(ColorTextMuted).MaxLines(2)
+				})
+				if OutlinePillButton(c, "调整额度与策略…", "跳转站点请求策略").Shrink(0).Clicked() {
+					a.SettingsCategory = "network"
+				}
+			})
+
 		if settingSwitchRow(c, "开播状态检查", "只在有订阅开启开播自动录制时运行", "开关直播轮询", &a.DraftSettings.Live.PollEnabled) {
 			a.saveSettings()
 		}

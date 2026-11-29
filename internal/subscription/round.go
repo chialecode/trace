@@ -176,23 +176,23 @@ func (m *Manager) siteAccountIntervalLocked(siteName string) time.Duration {
 			return d
 		}
 	}
+	if m.accountIntervalTouched && m.accountInterval == 0 {
+		return 0
+	}
+	if site.ID(norm) == site.Bilibili && m.accountIntervalTouched {
+		return m.accountInterval
+	}
+	if p := m.sitePolicyLocked(norm); p.AccountIntervalMs > 0 {
+		return time.Duration(p.AccountIntervalMs) * time.Millisecond
+	}
 	switch site.ID(norm) {
 	case site.Bilibili:
 		return m.accountInterval
 	case site.Douyin:
-		if m.accountIntervalTouched && m.accountInterval == 0 {
-			return 0
-		}
 		return DefaultDouyinAccountInterval
 	case site.Weibo:
-		if m.accountIntervalTouched && m.accountInterval == 0 {
-			return 0
-		}
 		return DefaultWeiboAccountInterval
 	case site.X:
-		if m.accountIntervalTouched && m.accountInterval == 0 {
-			return 0
-		}
 		return DefaultXAccountInterval
 	default:
 		return 0
@@ -586,7 +586,7 @@ func (m *Manager) executeMultiSiteRound(ctx context.Context, targetMid int64, is
 			sort.SliceStable(candidates, func(i, j int) bool {
 				return candidates[i].lastCheckedAt < candidates[j].lastCheckedAt
 			})
-			capN := SiteScheduledRoundCap(siteName)
+			capN := m.SiteRoundAccountCap(siteName)
 			if capN <= 0 {
 				continue
 			}
@@ -621,14 +621,30 @@ func (m *Manager) executeMultiSiteRound(ctx context.Context, targetMid int64, is
 			}
 		}
 		if isScheduled {
+			hourlyLimit := m.SiteHourlyQuota(siteName)
 			var requiredTokens int
 			switch site.ID(siteName) {
 			case site.Bilibili:
+				if hourlyLimit > 0 && 3*len(candidates)+2 > hourlyLimit {
+					maxFits := max(1, (hourlyLimit-2)/3)
+					if len(candidates) > maxFits {
+						candidates = candidates[:maxFits]
+					}
+				}
 				requiredTokens = 3*len(candidates) + 2
 			case site.Douyin, site.Weibo, site.X:
+				if hourlyLimit > 0 && 2*len(candidates) > hourlyLimit {
+					maxFits := max(1, hourlyLimit/2)
+					if len(candidates) > maxFits {
+						candidates = candidates[:maxFits]
+					}
+				}
 				requiredTokens = 2 * len(candidates)
 			default:
 				requiredTokens = 1
+			}
+			if hourlyLimit > 0 && requiredTokens > hourlyLimit {
+				requiredTokens = hourlyLimit
 			}
 			if !m.CanUseSiteQuotaTokens(siteName, requiredTokens) {
 				summary.DeferredByQuota = true
@@ -811,8 +827,8 @@ func (m *Manager) executeMultiSiteRound(ctx context.Context, targetMid int64, is
 			if !isScheduled && manualWasBackedOff[siteName] && !outcome.incomplete {
 				m.ClearSiteBackoff(siteName)
 				delete(manualWasBackedOff, siteName)
-			} else if isScheduled && siteName == string(site.Weibo) && !outcome.incomplete {
-				m.RecordSiteAutomaticSuccess(siteName)
+			} else if isScheduled && !outcome.incomplete {
+				m.RecordSiteAutomaticSuccessByPolicy(siteName)
 			}
 
 			if outcome.incomplete {
@@ -1096,7 +1112,7 @@ func (m *Manager) finalizeSiteRoundSchedulerState(
 				m.recordSiteManualProbeFailureLocked(siteName, stopKind, resetAt)
 				return nil
 			}
-			m.maybeDecayWeiboBackoffLocked(siteName, &schedSt, now)
+			m.maybeDecaySiteBackoffLocked(siteName, &schedSt, now)
 			if stopKind == site.ErrKindRateLimited && !resetAt.IsZero() {
 				if prevAt, err := time.Parse(time.RFC3339, schedSt.LastStopAt); err == nil && !prevAt.Before(roundStart.Truncate(time.Second)) && schedSt.LastStopReason == stopKind {
 					if curUntil, uErr := time.Parse(time.RFC3339, schedSt.BackoffUntil); uErr == nil && !curUntil.Before(resetAt.UTC()) {
@@ -1133,7 +1149,7 @@ func (m *Manager) finalizeSiteRoundSchedulerState(
 			schedSt.BackoffLevel = schedSt.ConsecutiveFailures
 			schedSt.LastStopReason = stopKind
 			schedSt.LastStopAt = now.Format(time.RFC3339)
-			backoffDur := SiteBackoffDuration(siteName, schedSt.BackoffLevel, m.subSettings.IntervalMinutes)
+			backoffDur := m.siteBackoffDurationLocked(siteName, schedSt.BackoffLevel)
 			schedSt.BackoffUntil = now.Add(backoffDur).Format(time.RFC3339)
 			return m.saveSiteSchedulerStateLocked(siteName, schedSt)
 		}

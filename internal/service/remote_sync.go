@@ -79,6 +79,7 @@ func snapshotSettings(s settings.Settings) subscription.SnapshotSettings {
 		WeiboRemoveWatermark: &wbNoWM,
 		CheckIntervalMin:     s.CheckIntervalMin,
 		LiveCheckIntervalMin: s.LiveCheckIntervalMin,
+		SitePolicies:         settings.CloneSitePolicies(s.SitePolicies),
 	}
 }
 
@@ -114,6 +115,9 @@ func applySnapshotSettings(s settings.Settings, in subscription.SnapshotSettings
 	if in.LiveCheckIntervalMin > 0 {
 		s.LiveCheckIntervalMin = in.LiveCheckIntervalMin
 		s.Live.PollIntervalSeconds = in.LiveCheckIntervalMin * 60
+	}
+	if len(in.SitePolicies) > 0 {
+		s.SitePolicies = settings.CloneSitePolicies(in.SitePolicies)
 	}
 	return s
 }

@@ -53,11 +53,19 @@ func TestWeiboBackfillTierABatchCoalescesLibraryEvents(t *testing.T) {
 
 		var evMu sync.Mutex
 		var libEvents []Event
+		var completedNotified bool
 		unsub := b.SubscribeEvents(func(ev Event) {
-			if ev.Type == EventLibraryChanged {
+			switch ev.Type {
+			case EventLibraryChanged:
 				evMu.Lock()
 				libEvents = append(libEvents, ev)
 				evMu.Unlock()
+			case EventCacheQueueUpdated:
+				if strings.HasSuffix(ev.Message, ":"+CacheQueueCompleted) {
+					evMu.Lock()
+					completedNotified = true
+					evMu.Unlock()
+				}
 			}
 		})
 		defer unsub()
@@ -71,14 +79,17 @@ func TestWeiboBackfillTierABatchCoalescesLibraryEvents(t *testing.T) {
 		deadline := time.Now().Add(6 * time.Second)
 		for {
 			list := rawCacheQueueTasks(b)
-			if len(list) == 1 && list[0].Status == CacheQueueCompleted {
+			evMu.Lock()
+			notified := completedNotified
+			evMu.Unlock()
+			if len(list) == 1 && list[0].Status == CacheQueueCompleted && notified {
 				if list[0].CachedCount != batchSize {
 					t.Fatalf("CachedCount = %d, want %d", list[0].CachedCount, batchSize)
 				}
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("timed out waiting for Tier A backfill completion; queues=%+v", list)
+				t.Fatalf("timed out waiting for Tier A backfill completion; queues=%+v notified=%v", list, notified)
 			}
 			if _, ok := clock.AdvanceToNextTimer(); !ok {
 				time.Sleep(15 * time.Millisecond)
@@ -118,11 +129,19 @@ func TestWeiboBackfillTierABatchCoalescesLibraryEvents(t *testing.T) {
 
 		var evMu sync.Mutex
 		var libEvents []Event
+		var completedNotified bool
 		unsub := b.SubscribeEvents(func(ev Event) {
-			if ev.Type == EventLibraryChanged {
+			switch ev.Type {
+			case EventLibraryChanged:
 				evMu.Lock()
 				libEvents = append(libEvents, ev)
 				evMu.Unlock()
+			case EventCacheQueueUpdated:
+				if strings.HasSuffix(ev.Message, ":"+CacheQueueCompleted) {
+					evMu.Lock()
+					completedNotified = true
+					evMu.Unlock()
+				}
 			}
 		})
 		defer unsub()
@@ -136,11 +155,14 @@ func TestWeiboBackfillTierABatchCoalescesLibraryEvents(t *testing.T) {
 		deadline := time.Now().Add(6 * time.Second)
 		for {
 			list := rawCacheQueueTasks(b)
-			if len(list) == 1 && list[0].Status == CacheQueueCompleted {
+			evMu.Lock()
+			notified := completedNotified
+			evMu.Unlock()
+			if len(list) == 1 && list[0].Status == CacheQueueCompleted && notified {
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("timed out waiting for single-item Tier A backfill; queues=%+v", list)
+				t.Fatalf("timed out waiting for single-item Tier A backfill; queues=%+v notified=%v", list, notified)
 			}
 			if _, ok := clock.AdvanceToNextTimer(); !ok {
 				time.Sleep(15 * time.Millisecond)

@@ -1039,8 +1039,8 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 		if fetchErr == nil && m.b != nil {
 			if isProbe {
 				m.b.onManualSiteRequestSuccess(site.Weibo)
-			} else if m.b.subs != nil {
-				m.b.subs.RecordSiteAutomaticSuccess(string(site.Weibo))
+			} else {
+				m.recordQueueAutomaticSuccess(site.Weibo)
 			}
 		}
 
@@ -1209,8 +1209,8 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 					if m.b != nil {
 						if isProbe {
 							m.b.onManualSiteRequestSuccess(site.Weibo)
-						} else if m.b.subs != nil {
-							m.b.subs.RecordSiteAutomaticSuccess(string(site.Weibo))
+						} else {
+							m.recordQueueAutomaticSuccess(site.Weibo)
 						}
 					}
 					var viaCopy *library.ItemVia
@@ -1235,8 +1235,8 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 				if m.b != nil {
 					if isProbe {
 						m.b.onManualSiteRequestSuccess(site.Weibo)
-					} else if m.b.subs != nil {
-						m.b.subs.RecordSiteAutomaticSuccess(string(site.Weibo))
+					} else {
+						m.recordQueueAutomaticSuccess(site.Weibo)
 					}
 				}
 				backfillErr = bErr
@@ -1245,8 +1245,8 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 			if m.b != nil {
 				if isProbe {
 					m.b.onManualSiteRequestSuccess(site.Weibo)
-				} else if m.b.subs != nil {
-					m.b.subs.RecordSiteAutomaticSuccess(string(site.Weibo))
+				} else {
+					m.recordQueueAutomaticSuccess(site.Weibo)
 				}
 			}
 			overrides, remoteLinks := buildWeiboOverridesFromPost(*post)
@@ -1312,8 +1312,8 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 	} else if getErr == nil && m.b != nil {
 		if isProbe {
 			m.b.onManualSiteRequestSuccess(site.Weibo)
-		} else if m.b.subs != nil {
-			m.b.subs.RecordSiteAutomaticSuccess(string(site.Weibo))
+		} else {
+			m.recordQueueAutomaticSuccess(site.Weibo)
 		}
 	}
 
@@ -1506,8 +1506,14 @@ func (m *cacheQueueManager) advanceSiteBackfillStep(ctx context.Context, entry *
 	m.mu.Unlock()
 
 	enq, postInspect, conflictRec, stepErr := m.b.executeOneSiteBackfillItem(stepCtx, siteID, item)
-	if stepErr == nil && isProbe && !enq.probeRejected && m.b != nil {
-		m.b.onManualSiteRequestSuccess(siteID)
+	if stepErr == nil && m.b != nil {
+		if isProbe {
+			if !enq.probeRejected {
+				m.b.onManualSiteRequestSuccess(siteID)
+			}
+		} else if !enq.probeRejected && !enq.reusedListPlan {
+			m.recordQueueAutomaticSuccess(siteID)
+		}
 	}
 	if postInspect != nil {
 		postInspect()

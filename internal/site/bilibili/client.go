@@ -65,6 +65,7 @@ type ClientOptions struct {
 	MediaIdleTimeout time.Duration
 	PacingInterval   time.Duration
 	PacingJitterMax  time.Duration // <0 disables jitter; 0 uses DefaultPacingJitterMax unless PacingInterval < 0
+	JitterMax        time.Duration // alias for PacingJitterMax when PacingJitterMax == 0
 	PacingJitterFunc func(maxJitter time.Duration) time.Duration
 	AllowLocalhost   bool
 	NowFunc          func() time.Time
@@ -86,6 +87,7 @@ type Client struct {
 	pacingInterval       time.Duration
 	pacingJitterMax      time.Duration
 	pacingJitterFunc     func(maxJitter time.Duration) time.Duration
+	entropy              io.Reader
 	authExpired          func()
 	wbiFetchedAt         time.Time
 	allowLocalhost       bool
@@ -182,12 +184,16 @@ func NewClient(opts ClientOptions) *Client {
 	if pacing == 0 {
 		pacing = DefaultPacingMinWait
 	}
+	jitterOpt := opts.PacingJitterMax
+	if jitterOpt == 0 {
+		jitterOpt = opts.JitterMax
+	}
 	var jitterMax time.Duration
 	switch {
-	case opts.PacingInterval < 0 || opts.PacingJitterMax < 0:
+	case opts.PacingInterval < 0 || jitterOpt < 0:
 		jitterMax = 0
-	case opts.PacingJitterMax > 0:
-		jitterMax = opts.PacingJitterMax
+	case jitterOpt > 0:
+		jitterMax = jitterOpt
 	case opts.PacingInterval == 0:
 		jitterMax = DefaultPacingJitterMax
 	default:
@@ -236,6 +242,7 @@ func NewClient(opts ClientOptions) *Client {
 		pacingInterval:       pacing,
 		pacingJitterMax:      jitterMax,
 		pacingJitterFunc:     opts.PacingJitterFunc,
+		entropy:              rand.Reader,
 		allowLocalhost:       opts.AllowLocalhost,
 		cdnFallbackProviders: append([]site.PublicImageCDNProvider(nil), opts.ImageCDNFallbackProviders...),
 		fallbackWrap:         opts.WrapTransport,
@@ -422,45 +429,79 @@ func (c *Client) WrapMediaReader(rc io.ReadCloser) io.ReadCloser {
 	})
 }
 
-func defaultPacingJitter(maxJitter time.Duration) time.Duration {
-	if maxJitter <= 0 {
-		return 0
+// SetPacing updates the global API minimum request interval and optional random jitter live.
+func (c *Client) SetPacing(minInterval, jitterMax time.Duration) {
+	if minInterval < 0 {
+		minInterval = 0
 	}
-	var raw [8]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return 0
+	if jitterMax < 0 {
+		jitterMax = 0
 	}
-	return time.Duration(binary.LittleEndian.Uint64(raw[:]) % uint64(maxJitter+1))
+	c.paceMu.Lock()
+	c.pacingInterval = minInterval
+	c.pacingJitterMax = jitterMax
+	c.paceMu.Unlock()
 }
 
-func (c *Client) nextPacingJitter() time.Duration {
-	if c.pacingJitterMax <= 0 {
+// Pacing returns the current global API minimum request interval and random jitter upper bound.
+func (c *Client) Pacing() (time.Duration, time.Duration) {
+	c.paceMu.Lock()
+	defer c.paceMu.Unlock()
+	minInt := c.pacingInterval
+	if minInt < 0 {
+		minInt = 0
+	}
+	return minInt, c.pacingJitterMax
+}
+
+func (c *Client) randomJitterLocked(jitterMax time.Duration) time.Duration {
+	if jitterMax <= 0 {
+		return 0
+	}
+	ent := c.entropy
+	if ent == nil {
+		ent = rand.Reader
+	}
+	var b [8]byte
+	if _, err := io.ReadFull(ent, b[:]); err != nil {
+		return 0
+	}
+	v := binary.LittleEndian.Uint64(b[:])
+	maxNs := uint64(jitterMax.Nanoseconds()) + 1
+	return time.Duration(v % maxNs)
+}
+
+func (c *Client) nextPacingJitterLocked(maxJitter time.Duration) time.Duration {
+	if maxJitter <= 0 {
 		return 0
 	}
 	var jitter time.Duration
 	if c.pacingJitterFunc != nil {
-		jitter = c.pacingJitterFunc(c.pacingJitterMax)
+		jitter = c.pacingJitterFunc(maxJitter)
 	} else {
-		jitter = defaultPacingJitter(c.pacingJitterMax)
+		jitter = c.randomJitterLocked(maxJitter)
 	}
 	if jitter < 0 {
 		return 0
 	}
-	if jitter > c.pacingJitterMax {
-		return c.pacingJitterMax
+	if jitter > maxJitter {
+		return maxJitter
 	}
 	return jitter
 }
 
 func (c *Client) waitPacing(ctx context.Context) error {
-	if c.pacingInterval <= 0 {
+	c.paceMu.Lock()
+	interval := c.pacingInterval
+	jitterMax := c.pacingJitterMax
+	if interval <= 0 {
+		c.paceMu.Unlock()
 		return nil
 	}
-	c.paceMu.Lock()
 	now := time.Now()
 	var wait time.Duration
 	if !c.lastReq.IsZero() {
-		next := c.lastReq.Add(c.pacingInterval + c.nextPacingJitter())
+		next := c.lastReq.Add(interval + c.nextPacingJitterLocked(jitterMax))
 		if next.After(now) {
 			wait = next.Sub(now)
 			c.lastReq = next

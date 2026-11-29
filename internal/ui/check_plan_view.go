@@ -8,6 +8,7 @@ import (
 
 	"github.com/chialecode/trace/internal/live"
 	"github.com/chialecode/trace/internal/service"
+	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/subscription"
 	"github.com/egoist/mygo/ui"
 )
@@ -304,7 +305,10 @@ func (a *App) renderCheckPlanHead(c *ui.Context, rows []service.AccountCheckRow,
 		}
 		ui.Text(c, head).FontSize(15).FontWeight(600).TextColor(ColorTextMain).SingleLine()
 		ui.Text(c, fmt.Sprintf("更新检查：每轮每个站点最多检查 B 站 %d 个、抖音 %d 个、微博 %d 个、X %d 个账号，上次检查得早的先查；额度不足或退避时顺延。",
-			subscription.DefaultBilibiliRoundAccountCap, subscription.DefaultDouyinRoundAccountCap, subscription.DefaultWeiboRoundAccountCap, subscription.DefaultXRoundAccountCap)).
+			a.DraftSettings.SitePolicy(site.Bilibili).RoundAccountCap,
+			a.DraftSettings.SitePolicy(site.Douyin).RoundAccountCap,
+			a.DraftSettings.SitePolicy(site.Weibo).RoundAccountCap,
+			a.DraftSettings.SitePolicy(site.X).RoundAccountCap)).
 			FontSize(12).TextColor(ColorTextMuted).MaxLines(3)
 		ui.Text(c, fmt.Sprintf("开播检查（只针对开了“开播录制”的订阅）：B 站每轮查全部；抖音每个账号单独查、两次至少隔 %d 秒，一轮最多 %d 个，超过后轮流查；微博与 X 暂不支持直播录制；不占每小时额度。完整规则见设置 › 订阅与直播。",
 			int(live.DefaultDouyinLiveGap/time.Second), douyinLiveChecksPerRound(a.DraftSettings.Live.PollIntervalSeconds))).
