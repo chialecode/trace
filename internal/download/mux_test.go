@@ -3,10 +3,13 @@ package download
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/Eyevinn/mp4ff/mp4"
 )
 
 func TestTrackLengthsDisagreeScalesWithLength(t *testing.T) {
@@ -104,5 +107,71 @@ func TestInspectMP4StructureContextMatchesFullInspectAndRejectsInvalid(t *testin
 	cancel()
 	if _, err := InspectMP4StructureContext(canceledCtx, outPath); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled context err = %v, want context.Canceled", err)
+	}
+}
+
+func TestMuxTrackSummaryProbesFPSBitrateAndGuardsDegenerateSTTS(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. 30fps and 60fps MP4s report accurate probed FPS and measured FileBytes*8/DurationSec bitrate.
+	for _, wantFPS := range []int{30, 60} {
+		raw := buildProgressiveMP4WithSpecs(t, 1280, 720, wantFPS, 64*1024)
+		p := filepath.Join(dir, "clip_"+string(rune('0'+wantFPS/10))+"0.mp4")
+		if err := os.WriteFile(p, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		summary, err := InspectMP4StructureContext(context.Background(), p)
+		if err != nil {
+			t.Fatalf("InspectMP4StructureContext(%dfps): %v", wantFPS, err)
+		}
+		if summary.FPS != wantFPS {
+			t.Fatalf("probed FPS = %d, want %d (summary=%+v)", summary.FPS, wantFPS, summary)
+		}
+		wantBR := int64(math.Round(float64(summary.FileBytes) * 8.0 / summary.DurationSec))
+		if summary.Bitrate != wantBR || summary.Bitrate <= 0 {
+			t.Fatalf("measured Bitrate = %d, want %d (bytes=%d dur=%.3f)", summary.Bitrate, wantBR, summary.FileBytes, summary.DurationSec)
+		}
+	}
+
+	// 2. Guard degenerate stts (nil, empty, zero delta, mismatched lengths, absurd FPS) -> FPS == 0 without panic.
+	if got := probeVideoTrackFPS(nil); got != 0 {
+		t.Fatalf("probeVideoTrackFPS(nil) = %d, want 0", got)
+	}
+	makeTrak := func(handler string, ts uint32, counts, deltas []uint32) *mp4.TrakBox {
+		return &mp4.TrakBox{
+			Mdia: &mp4.MdiaBox{
+				Hdlr: &mp4.HdlrBox{HandlerType: handler},
+				Mdhd: &mp4.MdhdBox{Timescale: ts},
+				Minf: &mp4.MinfBox{
+					Stbl: &mp4.StblBox{
+						Stts: &mp4.SttsBox{
+							SampleCount:     counts,
+							SampleTimeDelta: deltas,
+						},
+					},
+				},
+			},
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		handler string
+		ts      uint32
+		counts  []uint32
+		deltas  []uint32
+		want    int
+	}{
+		{"non-video track", "soun", 48000, []uint32{48}, []uint32{1024}, 0},
+		{"zero timescale", "vide", 0, []uint32{30}, []uint32{3000}, 0},
+		{"empty stts", "vide", 90000, nil, nil, 0},
+		{"zero delta", "vide", 90000, []uint32{30}, []uint32{0}, 0},
+		{"zero count", "vide", 90000, []uint32{0}, []uint32{3000}, 0},
+		{"absurd high fps", "vide", 90000, []uint32{10}, []uint32{1}, 0},
+		{"24fps nominal", "vide", 24000, []uint32{48}, []uint32{1001}, 24},
+		{"60fps exact", "vide", 90000, []uint32{120}, []uint32{1500}, 60},
+	} {
+		if got := probeVideoTrackFPS(makeTrak(tc.handler, tc.ts, tc.counts, tc.deltas)); got != tc.want {
+			t.Errorf("%s: probeVideoTrackFPS = %d, want %d", tc.name, got, tc.want)
+		}
 	}
 }

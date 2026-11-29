@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
 	"image/color"
+	"image/gif"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"github.com/chialecode/trace/internal/appdirs"
+	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/site/weibo"
@@ -802,5 +805,557 @@ func TestWeiboDimensionlessComponentVideoInspectConvergesToSkipNoOp(t *testing.T
 	localMixed1080.Media = []library.MediaFile{mf3Up}
 	if dec := b.inspectWeiboCachedPostDeferred(postMixed, localMixed1080, QueueOriginFullCache); dec.action != inspectSkipNoOp {
 		t.Fatalf("upgraded mixed-post 1920x1080 vs dimensionless 1080P must converge to inspectSkipNoOp, got %v", dec.action)
+	}
+}
+
+func makeServiceGrayPlaceholderGIF(t *testing.T, w, h, frames int) []byte {
+	t.Helper()
+	palette := color.Palette{
+		color.RGBA{R: 240, G: 240, B: 240, A: 255},
+		color.RGBA{R: 180, G: 180, B: 180, A: 255},
+		color.RGBA{R: 120, G: 120, B: 120, A: 255},
+	}
+	if frames <= 1 {
+		img := image.NewPaletted(image.Rect(0, 0, w, h), palette)
+		for y := h / 3; y < (h*2)/3; y++ {
+			for x := w / 3; x < (w*2)/3; x++ {
+				img.SetColorIndex(x, y, 2)
+			}
+		}
+		var buf bytes.Buffer
+		if err := gif.Encode(&buf, img, nil); err != nil {
+			t.Fatalf("encode placeholder gif: %v", err)
+		}
+		return buf.Bytes()
+	}
+	anim := &gif.GIF{Image: make([]*image.Paletted, frames), Delay: make([]int, frames)}
+	for i := 0; i < frames; i++ {
+		f := image.NewPaletted(image.Rect(0, 0, w, h), palette)
+		f.SetColorIndex(5+i, 5+i, 2)
+		anim.Image[i] = f
+		anim.Delay[i] = 8
+	}
+	var buf bytes.Buffer
+	if err := gif.EncodeAll(&buf, anim); err != nil {
+		t.Fatalf("encode anim gif: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func makeServiceSyntheticMP4(t *testing.T, frames, fps int) []byte {
+	t.Helper()
+	dir := t.TempDir()
+	vBytes, err := download.BuildSyntheticVideoM4S(frames, fps)
+	if err != nil {
+		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
+	}
+	aBytes, err := download.BuildSyntheticAudioM4S(int(float64(frames)/float64(fps)*45) + 2)
+	if err != nil {
+		t.Fatalf("BuildSyntheticAudioM4S: %v", err)
+	}
+	vPath := filepath.Join(dir, "v.m4s")
+	aPath := filepath.Join(dir, "a.m4s")
+	outPath := filepath.Join(dir, "out.mp4")
+	if err := os.WriteFile(vPath, vBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(aPath, aBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := download.MuxDASHFiles(vPath, aPath, outPath); err != nil {
+		t.Fatalf("MuxDASHFiles: %v", err)
+	}
+	raw, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func TestWeiboV6PlaceholderGuardCoverUpgradeLegacyFallbackAndVideoMetrics(t *testing.T) {
+	loc := testLocations(t)
+	b, err := NewBackend(Options{
+		Locations:        loc,
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+
+	portraitPH := makeServiceGrayPlaceholderGIF(t, 360, 480, 1)
+	landscapePH := makeServiceGrayPlaceholderGIF(t, 480, 360, 1)
+	realAnimGIF := makeServiceGrayPlaceholderGIF(t, 360, 480, 2)
+
+	// 1. WB-2: repairWeiboGIFFlagsInMeta refuses to stamp GIF:true on portrait 360x480 & landscape 480x360 placeholders,
+	// while still repairing genuine multi-frame GIFs.
+	phDir := filepath.Join(b.lib.CacheDir(), "weibo", "100201", "posts", "5099700000000001")
+	ph1MF := writeVerifiedLocalFile(t, phDir, "images/01.gif", portraitPH, "image", 1080, 1440, 0)
+	ph2MF := writeVerifiedLocalFile(t, phDir, "images/02.gif", landscapePH, "image", 2048, 1365, 0)
+	animMF := writeVerifiedLocalFile(t, phDir, "images/03.gif", realAnimGIF, "image", 360, 480, 0)
+	phItem, err := b.lib.SaveItem(phDir, library.ItemMetadata{
+		Version: 1, ID: "dynamic:5099700000000001", Site: "weibo", Kind: "dynamic", Status: "complete",
+		Title: "占位图守卫回归", Text: "占位图守卫回归", CacheStandardVersion: library.WeiboCacheStandardVersion,
+		Author: library.ItemAuthor{Site: "weibo", UID: "100201", Name: "合成博主"},
+		Media:  []library.MediaFile{ph1MF, ph2MF, animMF},
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "image", MediaID: "ph1", Image: "images/01.gif", GIF: false, Width: 1080, Height: 1440},
+			{Index: 2, Kind: "image", MediaID: "ph2", Image: "images/02.gif", GIF: false, Width: 2048, Height: 1365},
+			{Index: 3, Kind: "image", MediaID: "anim3", Image: "images/03.gif", GIF: false, Width: 360, Height: 480},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repaired := phItem
+	if !repairWeiboGIFFlagsInMeta(&repaired) {
+		t.Fatal("expected repairWeiboGIFFlagsInMeta to repair genuine multi-frame slot 3")
+	}
+	if repaired.NotePages[0].GIF || repaired.Media[0].GIF || repaired.NotePages[1].GIF || repaired.Media[1].GIF {
+		t.Fatalf("repairWeiboGIFFlagsInMeta MUST NOT poison placeholder GIFs with GIF=true: pages=%+v media=%+v", repaired.NotePages, repaired.Media)
+	}
+	if !repaired.NotePages[2].GIF || !repaired.Media[2].GIF {
+		t.Fatalf("genuine multi-frame GIF slot 3 must receive GIF=true: pages=%+v media=%+v", repaired.NotePages, repaired.Media)
+	}
+	// Placeholder on disk must trigger weiboNeedsQualityBackfill even at std == v6 and removeWM == false!
+	if !weiboNeedsQualityBackfill(phItem, false) || !weiboNeedsQualityBackfill(phItem, true) {
+		t.Fatal("placeholder GIF on disk must trigger weiboNeedsQualityBackfill even at std=v6 and removeWM=false")
+	}
+	if weiboCanStampV4Tier0(phItem, true, 0) {
+		t.Fatal("weiboCanStampV4Tier0 must refuse items with placeholder GIF on disk")
+	}
+
+	// 2. WB-3: Single-video v5 item with 480x853 cover MUST trigger inspectEnqueue (not Tier-0 v6 stamp).
+	cov480 := makeServiceTestJPEG(t, 480, 853, color.RGBA{R: 180, G: 90, B: 50, A: 255})
+	realMP4 := makeServiceSyntheticMP4(t, 90, 30) // 3s @ 30fps
+	vidCovDir := filepath.Join(b.lib.CacheDir(), "weibo", "100201", "posts", "5099700000000002")
+	vidMF := writeVerifiedLocalFile(t, vidCovDir, "video.mp4", realMP4, "video", 160, 120, 3)
+	covMF := writeVerifiedLocalFile(t, vidCovDir, "cover.jpg", cov480, "cover", 0, 0, 0)
+	localVidCov, err := b.lib.SaveItem(vidCovDir, library.ItemMetadata{
+		Version: 1, ID: "dynamic:5099700000000002", Site: "weibo", Kind: "dynamic", Status: "complete",
+		Title: "低清视频封面回归", Text: "低清视频封面回归", CacheStandardVersion: 5, Duration: 3,
+		Author: library.ItemAuthor{Site: "weibo", UID: "100201", Name: "合成博主"},
+		Media:  []library.MediaFile{covMF, vidMF},
+		DouyinVideo: &library.DouyinVideoInfo{
+			MediaID: "1034:5099700000000002", File: "video.mp4",
+			Width: 160, Height: 120, FPS: 30, Bitrate: 100000,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	effVid, _, probed := download.ProbeWeiboLocalVideoInfo(vidCovDir, *localVidCov.DouyinVideo)
+	if !probed || effVid.Bitrate <= 0 || effVid.FPS != 30 {
+		t.Fatalf("ProbeWeiboLocalVideoInfo failed on 3s synthetic MP4: eff=%+v probed=%v", effVid, probed)
+	}
+	localVidCov.DouyinVideo.Bitrate = effVid.Bitrate
+	remoteSameVidBetterCov := weibo.Post{
+		Mid: "5099700000000002", Text: "低清视频封面回归",
+		Author: weibo.AuthorSummary{UID: "100201", ScreenName: "合成博主"},
+		Video: &weibo.VideoAsset{
+			ObjectID: "1034:5099700000000002", DurationSec: 3,
+			CoverURL: "https://wx2.sinaimg.cn/large/hd_cover_1080.jpg",
+			Selected: &weibo.VideoStream{
+				Width: effVid.Width, Height: effVid.Height, FPS: 30, Bitrate: effVid.Bitrate,
+				URL: "https://f.video.weibocdn.com/same.mp4",
+			},
+		},
+	}
+	if dec := b.inspectWeiboCachedPostDeferred(remoteSameVidBetterCov, localVidCov, QueueOriginFullCache); dec.action != inspectEnqueue {
+		t.Fatalf("v5 video with 480x853 cover must return inspectEnqueue (never Tier-0 stamp v6), got %+v", dec)
+	}
+	// Once stamped v6, even if remote only had a 480px cover, it must converge to inspectSkipNoOp (anti-loop).
+	v6VidCov := localVidCov
+	v6VidCov.CacheStandardVersion = library.WeiboCacheStandardVersion
+	if dec := b.inspectWeiboCachedPostDeferred(remoteSameVidBetterCov, v6VidCov, QueueOriginFullCache); dec.action != inspectSkipNoOp {
+		t.Fatalf("v6 video cover must converge to inspectSkipNoOp, got %+v", dec)
+	}
+
+	// 3. WB-4: canReuseWeiboPostPlan rejects LegacyFallback (root + retweeted);
+	// mymblog list-cache inspection of LegacyFallback && !TVComponentChecked returns inspectEnqueue when < v6.
+	if canReuseWeiboPostPlan(&weibo.Post{
+		Mid: "5099700000000003", Author: weibo.AuthorSummary{UID: "100201"},
+		Video: &weibo.VideoAsset{ObjectID: "1034:5099700000000003", LegacyFallback: true, Selected: &weibo.VideoStream{URL: "https://f.us.sinaimg.cn/legacy.mp4"}},
+	}) {
+		t.Fatal("canReuseWeiboPostPlan must reject root Video.LegacyFallback")
+	}
+	if canReuseWeiboPostPlan(&weibo.Post{
+		Mid: "5099700000000004", Author: weibo.AuthorSummary{UID: "100201"}, IsRetweet: true,
+		Retweeted: &weibo.Post{
+			Mid:   "5099700000000003",
+			Video: &weibo.VideoAsset{ObjectID: "1034:5099700000000003", LegacyFallback: true, Selected: &weibo.VideoStream{URL: "https://f.us.sinaimg.cn/legacy.mp4"}},
+		},
+	}) {
+		t.Fatal("canReuseWeiboPostPlan must reject Retweeted.Video.LegacyFallback")
+	}
+	legacyListPost := remoteSameVidBetterCov
+	legacyListPost.Video = &weibo.VideoAsset{
+		ObjectID: "1034:5099700000000002", DurationSec: 3, LegacyFallback: true, TVComponentChecked: false,
+		Selected: &weibo.VideoStream{Width: 640, Height: 360, FPS: 30, Bitrate: 10000, URL: "https://f.us.sinaimg.cn/legacy_360.mp4"},
+	}
+	if dec := b.inspectWeiboCachedPostDeferred(legacyListPost, localVidCov, QueueOriginFullCache); dec.action != inspectEnqueue {
+		t.Fatalf("mymblog LegacyFallback (!TVComponentChecked) on < v6 must return inspectEnqueue, got %+v", dec)
+	}
+	if dec := b.inspectWeiboCachedPostDeferred(legacyListPost, v6VidCov, QueueOriginFullCache); dec.action != inspectSkipNoOp {
+		t.Fatalf("mymblog LegacyFallback on already-v6 item must return inspectSkipNoOp, got %+v", dec)
+	}
+
+	// 4. WB-5: Inflated bitrate (meta_br > measured*1.5), Bitrate==0, FPS==0, SDR->HDR same-res upgrade,
+	// plus CheckedBitrate anti-loop convergence.
+	inflated := v6VidCov
+	dvInf := *v6VidCov.DouyinVideo
+	dvInf.Bitrate = effVid.Bitrate * 5
+	inflated.DouyinVideo = &dvInf
+	if up, down := compareWeiboVideoQualityInDir(vidCovDir, inflated.DouyinVideo, &weibo.VideoStream{
+		Width: effVid.Width, Height: effVid.Height, FPS: 30, Bitrate: effVid.Bitrate * 2,
+	}); !up || down {
+		t.Fatalf("inflated manifest bitrate (%d vs disk %d) must upgrade to %d, got up=%v down=%v", dvInf.Bitrate, effVid.Bitrate, effVid.Bitrate*2, up, down)
+	}
+	// CheckedBitrate ceiling stops re-upgrade loop when remote still advertises 5x bitrate.
+	dvInf.CheckedBitrate = effVid.Bitrate * 5
+	if up, down := compareWeiboVideoQualityInDir(vidCovDir, &dvInf, &weibo.VideoStream{
+		Width: effVid.Width, Height: effVid.Height, FPS: 30, Bitrate: effVid.Bitrate * 5,
+	}); up || down {
+		t.Fatalf("CheckedBitrate ceiling must converge to (false, false), got up=%v down=%v", up, down)
+	}
+	// Bitrate==0, FPS==0, and SDR->HDR same-res upgrades:
+	if up, _ := compareWeiboVideoQuality(&library.DouyinVideoInfo{Width: 1920, Height: 1080, FPS: 30, Bitrate: 0}, &weibo.VideoStream{Width: 1920, Height: 1080, FPS: 30, Bitrate: 2500000}); !up {
+		t.Fatal("Bitrate==0 must upgrade when remote has Bitrate>0")
+	}
+	if up, _ := compareWeiboVideoQuality(&library.DouyinVideoInfo{Width: 1920, Height: 1080, FPS: 0, Bitrate: 2500000}, &weibo.VideoStream{Width: 1920, Height: 1080, FPS: 30, Bitrate: 2500000}); !up {
+		t.Fatal("FPS==0 must upgrade when remote has FPS>0")
+	}
+	if up, down := compareWeiboVideoQuality(&library.DouyinVideoInfo{Width: 1920, Height: 1080, FPS: 30, Bitrate: 2500000}, &weibo.VideoStream{Width: 1920, Height: 1080, FPS: 30, Bitrate: 2000000, DynamicRange: "HDR10"}); !up || down {
+		t.Fatalf("SDR->HDR10 same-res must upgrade (not downgrade), got up=%v down=%v", up, down)
+	}
+	if up, down := compareWeiboVideoQuality(&library.DouyinVideoInfo{Width: 1920, Height: 1080, FPS: 30, Bitrate: 2500000, DynamicRange: "HDR10"}, &weibo.VideoStream{Width: 1920, Height: 1080, FPS: 30, Bitrate: 3000000}); up || !down {
+		t.Fatalf("HDR10->SDR same-res must be treated as downgrade, got up=%v down=%v", up, down)
+	}
+
+	// 5. WB-1 + DEC-078: Disk-decoded 720x1280 under lied 2048x3640 manifest triggers backfill & inspectEnqueue,
+	// while a clean DEC-078 690px image_nowm companion alongside a full-res primary image is NOT flagged!
+	liedDir := filepath.Join(b.lib.CacheDir(), "weibo", "100201", "posts", "5099700000000005")
+	jpg720 := makeServiceTestJPEG(t, 720, 1280, color.RGBA{R: 90, G: 90, B: 110, A: 255})
+	liedMF := writeVerifiedLocalFile(t, liedDir, "images/01.jpg", jpg720, "image", 2048, 3640, 0)
+	liedItem, err := b.lib.SaveItem(liedDir, library.ItemMetadata{
+		Version: 1, ID: "dynamic:5099700000000005", Site: "weibo", Kind: "dynamic", Status: "complete",
+		Title: "虚标静态图检测", Text: "虚标静态图检测", CacheStandardVersion: 5,
+		Author:    library.ItemAuthor{Site: "weibo", UID: "100201", Name: "合成博主"},
+		Media:     []library.MediaFile{liedMF},
+		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "lied01", Image: "images/01.jpg", Width: 2048, Height: 3640}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !weiboNeedsQualityBackfill(liedItem, true) {
+		t.Fatal("disk 720x1280 under lied 2048x3640 manifest must trigger weiboNeedsQualityBackfill")
+	}
+	if dec := b.inspectWeiboCachedPostDeferred(weibo.Post{
+		Mid: "5099700000000005", Text: "虚标静态图检测",
+		Images: []weibo.ImageAsset{{Index: 1, PicID: "lied01", Kind: weibo.MediaKindImage, Width: 2048, Height: 3640, URL: "https://wx1.sinaimg.cn/large/lied01.jpg"}},
+	}, liedItem, QueueOriginFullCache); dec.action != inspectEnqueue {
+		t.Fatalf("inspectWeiboCachedPostDeferred must inspect real disk 720x1280 vs 2048x3640 and enqueue, got %+v", dec)
+	}
+
+	nowmDir := filepath.Join(b.lib.CacheDir(), "weibo", "100201", "posts", "5099700000000006")
+	jpgFull := makeServiceTestJPEG(t, 1200, 1600, color.RGBA{R: 40, G: 140, B: 200, A: 255})
+	jpg690 := makeServiceTestJPEG(t, 690, 920, color.RGBA{R: 40, G: 140, B: 200, A: 255})
+	fullMF := writeVerifiedLocalFile(t, nowmDir, "images/01.jpg", jpgFull, "image", 1200, 1600, 0)
+	nowmMF := writeVerifiedLocalFile(t, nowmDir, "images/01_nowm.jpg", jpg690, "image_nowm", 690, 920, 0)
+	cleanNoWMItem, err := b.lib.SaveItem(nowmDir, library.ItemMetadata{
+		Version: 1, ID: "dynamic:5099700000000006", Site: "weibo", Kind: "dynamic", Status: "complete",
+		Title: "DEC078无水印690免误报", Text: "DEC078无水印690免误报", CacheStandardVersion: 5,
+		Author:    library.ItemAuthor{Site: "weibo", UID: "100201", Name: "合成博主"},
+		Media:     []library.MediaFile{fullMF, nowmMF},
+		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "nowm01", Image: "images/01.jpg", NoWatermark: "images/01_nowm.jpg", Width: 1200, Height: 1600}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if weiboNeedsQualityBackfill(cleanNoWMItem, true) {
+		t.Fatal("DEC-078 690px image_nowm companion alongside 1200x1600 primary image MUST NOT be flagged as low-res defect")
+	}
+}
+
+func TestWeiboV6E2EBackfillRepairsDefectsAndConvergesWithoutLoop(t *testing.T) {
+	portraitPH := makeServiceGrayPlaceholderGIF(t, 360, 480, 1)
+	cov480 := makeServiceTestJPEG(t, 480, 853, color.RGBA{R: 150, G: 80, B: 40, A: 255})
+	cov1080 := makeServiceTestJPEG(t, 1080, 1920, color.RGBA{R: 50, G: 180, B: 110, A: 255})
+	jpg720 := makeServiceTestJPEG(t, 720, 1280, color.RGBA{R: 110, G: 110, B: 140, A: 255})
+	mp4Base := makeServiceSyntheticMP4(t, 90, 30)
+
+	const (
+		uid       = "100299"
+		midPH     = "5099800000000001"
+		midCov    = "5099800000000002"
+		midLocked = "5099800000000003"
+	)
+
+	mPH, _ := weibo.MidToMblogID(midPH)
+	mCov, _ := weibo.MidToMblogID(midCov)
+	mLocked, _ := weibo.MidToMblogID(midLocked)
+
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/ajax/setting/getBasicInfo":
+			_, _ = w.Write([]byte(`{"ok":1,"data":{"screen_name":"合成博主"}}`))
+			return
+		case "/ajax/profile/info":
+			_, _ = w.Write([]byte(`{"ok":1,"data":{"user":{"idstr":"` + uid + `","screen_name":"合成博主","statuses_count":10}}}`))
+			return
+		case "/ajax/statuses/show":
+			switch r.URL.Query().Get("id") {
+			case midPH, mPH:
+				_, _ = w.Write([]byte(`{
+					"ok": 1, "idstr": "` + midPH + `", "mblogid": "` + mPH + `",
+					"text_raw": "全占位图待清理", "user": {"idstr": "` + uid + `", "screen_name": "合成博主"},
+					"pic_ids": ["ph_dead_01"],
+					"pic_infos": {
+						"ph_dead_01": {
+							"pic_id": "ph_dead_01", "type": "pic",
+							"largest": {"url": "https://wx1.sinaimg.cn/large/ph_dead_01.jpg", "width": 1080, "height": 1440}
+						}
+					}
+				}`))
+			case midCov, mCov:
+				_, _ = w.Write([]byte(`{
+					"ok": 1, "idstr": "` + midCov + `", "mblogid": "` + mCov + `",
+					"text_raw": "视频封面补全升级", "user": {"idstr": "` + uid + `", "screen_name": "合成博主"},
+					"page_info": {
+						"object_type": "video", "object_id": "1034:` + midCov + `",
+						"page_pic": {"url": "https://wx1.sinaimg.cn/orj480/old_thumb_480.jpg"},
+						"media_info": {
+							"duration": 3,
+							"big_pic_info": {"largest": {"url": "https://wx2.sinaimg.cn/large/hd_cov_1080.jpg"}},
+							"playback_list": [{
+								"meta": {"label": "mp4_1080p", "quality_index": 1080, "quality_label": "1080P"},
+								"play_info": {"mime": "video/mp4", "url": "https://f.video.weibocdn.com/cov_vid_1080.mp4", "width": 640, "height": 360, "fps": 30, "bitrate": 8000000}
+							}]
+						}
+					}
+				}`))
+			case midLocked, mLocked:
+				_, _ = w.Write([]byte(`{
+					"ok": 1, "idstr": "` + midLocked + `", "mblogid": "` + mLocked + `",
+					"text_raw": "锁定720防循环图", "user": {"idstr": "` + uid + `", "screen_name": "合成博主"},
+					"pic_ids": ["locked_720_01"],
+					"pic_infos": {
+						"locked_720_01": {
+							"pic_id": "locked_720_01", "type": "pic",
+							"largest": {"url": "https://wx1.sinaimg.cn/large/locked_720_01.jpg", "width": 1080, "height": 1920}
+						}
+					}
+				}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer apiSrv.Close()
+
+	mediaRT := serviceRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/large/ph_dead_01.jpg":
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				ContentLength: int64(len(portraitPH)),
+				Header:        http.Header{"Content-Type": []string{"image/gif"}},
+				Body:          io.NopCloser(bytes.NewReader(portraitPH)),
+			}, nil
+		case "/large/hd_cov_1080.jpg":
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				ContentLength: int64(len(cov1080)),
+				Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body:          io.NopCloser(bytes.NewReader(cov1080)),
+			}, nil
+		case "/cov_vid_1080.mp4":
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				ContentLength: int64(len(mp4Base)),
+				Header:        http.Header{"Content-Type": []string{"video/mp4"}},
+				Body:          io.NopCloser(bytes.NewReader(mp4Base)),
+			}, nil
+		case "/large/locked_720_01.jpg":
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				ContentLength: int64(len(jpg720)),
+				Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body:          io.NopCloser(bytes.NewReader(jpg720)),
+			}, nil
+		default:
+			return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{"Content-Type": []string{"text/plain"}}, Body: io.NopCloser(strings.NewReader("404"))}, nil
+		}
+	})
+
+	loc := testLocations(t)
+	clock := newFakeQueueClock(time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC))
+	b, err := NewBackend(Options{
+		Locations:        loc,
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+		CacheQueueClock:  clock,
+		CacheQueueRand:   func(n int) int { return n / 2 },
+		CacheQueuePacing: &CacheQueuePacing{
+			ItemMinDelay: 2 * time.Second, ItemMaxDelay: 2 * time.Second,
+			FastCDNMinDelay: time.Second, FastCDNMaxDelay: time.Second,
+			LongRestMinItems: 10, LongRestMaxItems: 10,
+			LongRestMinDelay: time.Minute, LongRestMaxDelay: time.Minute,
+			BackoffCoolMinDelay: time.Minute, BackoffCoolMaxDelay: time.Minute,
+		},
+		WeiboOpts: weibo.ClientOptions{
+			Endpoints: weibo.Endpoints{
+				PCBasicInfo:  apiSrv.URL + "/ajax/setting/getBasicInfo",
+				ProfileInfo:  apiSrv.URL + "/ajax/profile/info",
+				StatusesShow: apiSrv.URL + "/ajax/statuses/show",
+			},
+			MinInterval:    -1,
+			JitterMax:      -1,
+			AllowLocalhost: true,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	ctx := context.Background()
+	if _, err := b.LoginWithCookie(ctx, "weibo", "SUB=SYNTH_E2E_V6; SUBP=SYNTH_SUBP_V6", ""); err != nil {
+		t.Fatal(err)
+	}
+	b.dl.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper { return mediaRT })
+	b.dl.SetImageCDNFallbackProviders(nil)
+
+	// Seed Item 1 (WB-2): portrait 360x480 placeholder GIF as the ONLY file on a v5 complete item.
+	dirPH := filepath.Join(b.lib.CacheDir(), "weibo", uid, "posts", midPH)
+	mfPH := writeVerifiedLocalFile(t, dirPH, "images/01.gif", portraitPH, "image", 1080, 1440, 0)
+	if _, err := b.lib.SaveItem(dirPH, library.ItemMetadata{
+		Version: 1, ID: "dynamic:" + midPH, Site: "weibo", Kind: "dynamic", Status: "complete",
+		Title: "全占位图待清理", Text: "全占位图待清理", CacheStandardVersion: 5,
+		Author:    library.ItemAuthor{Site: "weibo", UID: uid, Name: "合成博主"},
+		Media:     []library.MediaFile{mfPH},
+		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "ph_dead_01", Image: "images/01.gif", Width: 1080, Height: 1440}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed Item 2 (WB-3 + WB-5): v5 single-video with 480x853 cover and Bitrate=0, FPS=0.
+	dirCov := filepath.Join(b.lib.CacheDir(), "weibo", uid, "posts", midCov)
+	mfCovOld := writeVerifiedLocalFile(t, dirCov, "cover.jpg", cov480, "cover", 0, 0, 0)
+	mfVidOld := writeVerifiedLocalFile(t, dirCov, "video.mp4", mp4Base, "video", 640, 360, 3)
+	if _, err := b.lib.SaveItem(dirCov, library.ItemMetadata{
+		Version: 1, ID: "dynamic:" + midCov, Site: "weibo", Kind: "dynamic", Status: "complete",
+		Title: "视频封面补全升级", Text: "视频封面补全升级", CacheStandardVersion: 5, Duration: 3,
+		Author:      library.ItemAuthor{Site: "weibo", UID: uid, Name: "合成博主"},
+		Media:       []library.MediaFile{mfCovOld, mfVidOld},
+		DouyinVideo: &library.DouyinVideoInfo{MediaID: "1034:" + midCov, File: "video.mp4", Width: 640, Height: 360, FPS: 0, Bitrate: 0},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed Item 3 (WB-1 anti-loop): v5 static image with lied 1080x1920 manifest over 720x1280 JPEG.
+	dirLocked := filepath.Join(b.lib.CacheDir(), "weibo", uid, "posts", midLocked)
+	mfLocked := writeVerifiedLocalFile(t, dirLocked, "images/01.jpg", jpg720, "image", 1080, 1920, 0)
+	if _, err := b.lib.SaveItem(dirLocked, library.ItemMetadata{
+		Version: 1, ID: "dynamic:" + midLocked, Site: "weibo", Kind: "dynamic", Status: "complete",
+		Title: "锁定720防循环图", Text: "锁定720防循环图", CacheStandardVersion: 5,
+		Author:    library.ItemAuthor{Site: "weibo", UID: uid, Name: "合成博主"},
+		Media:     []library.MediaFile{mfLocked},
+		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "locked_720_01", Image: "images/01.jpg", Width: 1080, Height: 1920}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sumBefore, err := b.BackfillSummary()
+	if err != nil {
+		t.Fatalf("BackfillSummary before: %v", err)
+	}
+	if sumBefore.WeiboQualityItems != 3 || sumBefore.TotalItems != 3 {
+		t.Fatalf("expected 3 WeiboQualityItems before backfill, got %+v", sumBefore)
+	}
+
+	// Run StartWeiboBackfill to completion!
+	if err := b.dl.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	b.queue.Start(ctx)
+	if _, err := b.StartWeiboBackfill(ctx); err != nil {
+		t.Fatalf("StartWeiboBackfill: %v", err)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		list := b.ListCacheQueue()
+		if len(list) == 1 && list[0].Status == CacheQueueCompleted {
+			break
+		}
+		if len(list) == 1 && (list[0].Status == CacheQueueStopped || list[0].Status == CacheQueuePaused) {
+			t.Fatalf("backfill halted unexpectedly: %+v", list[0])
+		}
+		if time.Now().After(deadline) {
+			raw, _ := json.Marshal(list)
+			t.Fatalf("timed out waiting for Weibo v6 backfill; queues=%s", string(raw))
+		}
+		if _, ok := clock.AdvanceToNextTimer(); !ok {
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
+
+	// Verify Item 1 (WB-2): placeholder GIF removed from disk, marked partial with WeiboImageUnavailableReason!
+	afterPH, ok, _ := b.lib.GetItem("weibo:dynamic:" + midPH)
+	if !ok || afterPH.Status != "partial" || len(afterPH.Missing) != 1 || !allMissingAreWeiboUnavailable(afterPH.Missing) {
+		t.Fatalf("placeholder item must be replaced by partial + WeiboImageUnavailableReason, got status=%q missing=%+v", afterPH.Status, afterPH.Missing)
+	}
+	if _, statErr := os.Stat(filepath.Join(afterPH.ItemDir, "images", "01.gif")); !os.IsNotExist(statErr) {
+		t.Fatalf("poisoned placeholder images/01.gif must be removed from disk, statErr=%v", statErr)
+	}
+
+	// Verify Item 2 (WB-3 + WB-5): cover upgraded to 1080x1920, video measured bitrate & FPS=30 + CheckedBitrate=8Mbps + v6!
+	afterCov, ok, _ := b.lib.GetItem("weibo:dynamic:" + midCov)
+	if !ok || afterCov.CacheStandardVersion != library.WeiboCacheStandardVersion {
+		t.Fatalf("video cover item must reach v6, got std=%d", afterCov.CacheStandardVersion)
+	}
+	gotCovMF, hasCov := weiboFindMediaFileByRole(afterCov.Media, "cover")
+	if !hasCov || gotCovMF.Width != 1080 || gotCovMF.Height != 1920 {
+		t.Fatalf("video cover did not upgrade to 1080x1920, got %+v", gotCovMF)
+	}
+	if afterCov.DouyinVideo == nil || afterCov.DouyinVideo.FPS != 30 || afterCov.DouyinVideo.Bitrate <= 0 || afterCov.DouyinVideo.CheckedBitrate != 8000000 {
+		t.Fatalf("video metrics / CheckedBitrate mismatch: %+v", afterCov.DouyinVideo)
+	}
+
+	// Verify Item 3 (WB-1 anti-loop): real disk 720x1280 persisted + CheckedWidth=1080/CheckedHeight=1920 + v6!
+	afterLocked, ok, _ := b.lib.GetItem("weibo:dynamic:" + midLocked)
+	if !ok || afterLocked.CacheStandardVersion != library.WeiboCacheStandardVersion ||
+		len(afterLocked.NotePages) != 1 || afterLocked.NotePages[0].Width != 720 || afterLocked.NotePages[0].Height != 1280 ||
+		afterLocked.NotePages[0].CheckedWidth != 1080 || afterLocked.NotePages[0].CheckedHeight != 1920 {
+		t.Fatalf("locked 720p item unexpected after backfill: std=%d pages=%+v", afterLocked.CacheStandardVersion, afterLocked.NotePages)
+	}
+
+	// Anti-loop proof: BackfillSummary MUST converge to 0 items AND second inspectWeiboCachedPostDeferred MUST be inspectSkipNoOp for all 3 items!
+	sumAfter, err := b.BackfillSummary()
+	if err != nil {
+		t.Fatalf("BackfillSummary after: %v", err)
+	}
+	if sumAfter.TotalItems != 0 {
+		t.Fatalf("anti-loop violated: BackfillSummary after v6 backfill = %+v, want TotalItems=0", sumAfter)
+	}
+	for _, tc := range []struct {
+		name string
+		mid  string
+		item library.ItemMetadata
+	}{
+		{"placeholder-removed", midPH, afterPH},
+		{"video-cover-and-checked-br", midCov, afterCov},
+		{"locked-720-image", midLocked, afterLocked},
+	} {
+		post, gErr := b.weibo.GetPost(context.Background(), tc.mid)
+		if gErr != nil {
+			t.Fatalf("GetPost(%s): %v", tc.name, gErr)
+		}
+		if dec := b.inspectWeiboCachedPostDeferred(*post, tc.item, QueueOriginFullCache); dec.action != inspectSkipNoOp {
+			t.Fatalf("anti-loop violated for %s: second inspect = %+v, want inspectSkipNoOp", tc.name, dec)
+		}
 	}
 }

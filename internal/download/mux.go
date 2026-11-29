@@ -21,6 +21,8 @@ type MuxTrackSummary struct {
 	Codecs          []string `json:"codecs"`
 	Width           int      `json:"width,omitempty"`
 	Height          int      `json:"height,omitempty"`
+	FPS             int      `json:"fps,omitempty"`
+	Bitrate         int64    `json:"bitrate,omitempty"`
 	FileBytes       int64    `json:"fileBytes"`
 	SHA256          string   `json:"sha256,omitempty"`
 	MoovBeforeMdat  bool     `json:"moovBeforeMdat"`
@@ -264,6 +266,9 @@ func inspectMP4File(ctx context.Context, path string, computeSHA256 bool) (MuxTr
 				summary.Height = h
 			}
 		}
+		if fps := probeVideoTrackFPS(trak); fps > summary.FPS {
+			summary.FPS = fps
+		}
 		if trak.Mdia != nil && trak.Mdia.Minf != nil && trak.Mdia.Minf.Stbl != nil {
 			stbl := trak.Mdia.Minf.Stbl
 			if stbl.Stsd != nil {
@@ -304,5 +309,55 @@ func inspectMP4File(ctx context.Context, path string, computeSHA256 bool) (MuxTr
 		summary.Interleaved = trackFirstOffsets[0] != trackFirstOffsets[1] && (trackMultiChunks > 0 || summary.DurationSec <= 1.5)
 	}
 
+	if summary.FileBytes > 0 && summary.DurationSec > 0 {
+		bps := float64(summary.FileBytes) * 8.0 / summary.DurationSec
+		if !math.IsNaN(bps) && !math.IsInf(bps, 0) && bps >= 1 && bps <= float64(math.MaxInt64/2) {
+			summary.Bitrate = int64(math.Round(bps))
+		}
+	}
+
 	return summary, nil
+}
+
+// probeVideoTrackFPS derives the average frame rate of a video track from its
+// mdhd timescale and stts sample-duration table, safely returning 0 for non-video
+// tracks, empty tables, zero timescales, or zero deltas.
+func probeVideoTrackFPS(trak *mp4.TrakBox) int {
+	if trak == nil || trak.Mdia == nil || trak.Mdia.Hdlr == nil || trak.Mdia.Hdlr.HandlerType != "vide" {
+		return 0
+	}
+	if trak.Mdia.Mdhd == nil || trak.Mdia.Mdhd.Timescale == 0 {
+		return 0
+	}
+	if trak.Mdia.Minf == nil || trak.Mdia.Minf.Stbl == nil || trak.Mdia.Minf.Stbl.Stts == nil {
+		return 0
+	}
+	stts := trak.Mdia.Minf.Stbl.Stts
+	n := min(len(stts.SampleCount), len(stts.SampleTimeDelta))
+	if n == 0 {
+		return 0
+	}
+	var totalSamples float64
+	var totalTicks float64
+	for i := 0; i < n; i++ {
+		cnt := stts.SampleCount[i]
+		delta := stts.SampleTimeDelta[i]
+		if cnt == 0 || delta == 0 {
+			continue
+		}
+		totalSamples += float64(cnt)
+		totalTicks += float64(cnt) * float64(delta)
+	}
+	if totalSamples <= 0 || totalTicks <= 0 {
+		return 0
+	}
+	fpsFloat := totalSamples * float64(trak.Mdia.Mdhd.Timescale) / totalTicks
+	if math.IsNaN(fpsFloat) || math.IsInf(fpsFloat, 0) || fpsFloat < 0.5 || fpsFloat > 1000 {
+		return 0
+	}
+	fps := int(math.Round(fpsFloat))
+	if fps <= 0 || fps > 1000 {
+		return 0
+	}
+	return fps
 }

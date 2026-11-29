@@ -51,13 +51,17 @@ const (
 	// WeiboNoWMStandardVersion = 3 is the historical baseline that introduced
 	// dual-save watermark-free (/oslarge/) companion images (DEC-078/DEC-079).
 	WeiboNoWMStandardVersion = 3
-	// WeiboCacheStandardVersion = 5 covers v3 (/oslarge/ companions + legacy link
+	// WeiboCacheStandardVersion = 6 covers v3 (/oslarge/ companions + legacy link
 	// cleanup), v4 (DEC-094 editHistory backfill, EditCount sync, structured
-	// Links/Origin.Links, uniform stamping), and v5 (top-stream-only video mirror
+	// Links/Origin.Links, uniform stamping), v5 (top-stream-only video mirror
 	// contract, HDR/FPS/bitrate/component video selection, full-res static/card
 	// cover promotion, InlinePicURL & outer mix_media_info LivePhoto extraction,
-	// GIF:true metadata & GIFVideoURL MP4 fallback).
-	WeiboCacheStandardVersion = 5
+	// GIF:true metadata & GIFVideoURL MP4 fallback), and v6 (portrait 360x480
+	// placeholder GIF detection & repair guard, on-disk decoded image/cover dims,
+	// video cover quality backfill, LegacyFallback /tv/api/component probing,
+	// probed MP4 FPS/bitrate/codec & HDR/DynamicRange persistence with anti-loop
+	// checked ceilings).
+	WeiboCacheStandardVersion = 6
 	// XCacheStandardVersion = 5 builds on v3 (DEC-093 CardKindArticle -> ItemArticle,
 	// DEC-091 metadata backfill, note_tweet expansion, SelfThreadID threads) and v4
 	// (Issue #215 mirror-safe top-variant MP4s, bitrate-less resolution sort, real
@@ -428,13 +432,14 @@ func (m ItemMetadata) IsArchivedSnapshot() bool {
 	return strings.TrimSpace(m.ArchivedOf) != ""
 }
 
-// DouyinVideoInfo records Douyin single-file video gear/stream metadata and available gears.
+// DouyinVideoInfo records Douyin/Weibo/X single-file video gear/stream metadata and available gears.
 type DouyinVideoInfo struct {
 	MediaID        string   `json:"mediaId,omitempty"`
 	File           string   `json:"file,omitempty"`
 	Gear           string   `json:"gear,omitempty"`
 	QualityName    string   `json:"qualityName,omitempty"`
 	Codec          string   `json:"codec,omitempty"`
+	DynamicRange   string   `json:"dynamicRange,omitempty"`
 	Width          int      `json:"width,omitempty"`
 	Height         int      `json:"height,omitempty"`
 	FPS            int      `json:"fps,omitempty"`
@@ -444,25 +449,36 @@ type DouyinVideoInfo struct {
 	// (e.g. "unavailable" after HTTP 403/404 or non-video rejection) so full-cache
 	// sweeps stop retrying unfetchable original URLs (DEC-096).
 	OriginalState string `json:"originalState,omitempty"`
+	// Checked* optionally record the highest remote stream claim already fetched
+	// when the server returned a lower-metric file on disk (anti-loop ceiling;
+	// omitted when on-disk metrics satisfy the remote claim; item.json stays v1).
+	CheckedWidth        int    `json:"checkedWidth,omitempty"`
+	CheckedHeight       int    `json:"checkedHeight,omitempty"`
+	CheckedTier         int    `json:"checkedTier,omitempty"`
+	CheckedFPS          int    `json:"checkedFps,omitempty"`
+	CheckedBitrate      int64  `json:"checkedBitrate,omitempty"`
+	CheckedDynamicRange string `json:"checkedDynamicRange,omitempty"`
 }
 
 // NotePageRecord records one ordered page of a Douyin/Weibo/X image or mixed note (image, motion live-photo, video/GIF, or unknown).
 type NotePageRecord struct {
-	Index       int              `json:"index"`
-	Kind        string           `json:"kind"` // "image", "motion", "video", "unknown"
-	MediaID     string           `json:"mediaId,omitempty"`
-	GIF         bool             `json:"gif,omitempty"`
-	FromOrigin  bool             `json:"fromOrigin,omitempty"`
-	UnknownKind string           `json:"unknownKind,omitempty"`
-	Image       string           `json:"image,omitempty"`
-	NoWatermark string           `json:"noWatermark,omitempty"`
-	Cover       string           `json:"cover,omitempty"`
-	Motion      string           `json:"motion,omitempty"`
-	Video       string           `json:"video,omitempty"`
-	Width       int              `json:"width,omitempty"`
-	Height      int              `json:"height,omitempty"`
-	Duration    int              `json:"duration,omitempty"`
-	VideoInfo   *DouyinVideoInfo `json:"videoInfo,omitempty"`
+	Index         int              `json:"index"`
+	Kind          string           `json:"kind"` // "image", "motion", "video", "unknown"
+	MediaID       string           `json:"mediaId,omitempty"`
+	GIF           bool             `json:"gif,omitempty"`
+	FromOrigin    bool             `json:"fromOrigin,omitempty"`
+	UnknownKind   string           `json:"unknownKind,omitempty"`
+	Image         string           `json:"image,omitempty"`
+	NoWatermark   string           `json:"noWatermark,omitempty"`
+	Cover         string           `json:"cover,omitempty"`
+	Motion        string           `json:"motion,omitempty"`
+	Video         string           `json:"video,omitempty"`
+	Width         int              `json:"width,omitempty"`
+	Height        int              `json:"height,omitempty"`
+	CheckedWidth  int              `json:"checkedWidth,omitempty"`
+	CheckedHeight int              `json:"checkedHeight,omitempty"`
+	Duration      int              `json:"duration,omitempty"`
+	VideoInfo     *DouyinVideoInfo `json:"videoInfo,omitempty"`
 }
 
 // MusicInfo records the background music track of a Douyin note.
@@ -1047,14 +1063,18 @@ func sanitizeManifestConflictFields(meta *ItemMetadata) {
 		meta.ArchivedOf = ""
 	}
 	if meta.DouyinVideo != nil {
-		meta.DouyinVideo.MediaID = SanitizeMediaToken(meta.DouyinVideo.MediaID)
-		meta.DouyinVideo.OriginalState = sanitizeDouyinOriginalState(meta.DouyinVideo.OriginalState)
+		sanitizeDouyinVideoInfoFields(meta.DouyinVideo)
 	}
 	for i := range meta.NotePages {
 		meta.NotePages[i].MediaID = SanitizeMediaToken(meta.NotePages[i].MediaID)
+		if meta.NotePages[i].CheckedWidth < 0 {
+			meta.NotePages[i].CheckedWidth = 0
+		}
+		if meta.NotePages[i].CheckedHeight < 0 {
+			meta.NotePages[i].CheckedHeight = 0
+		}
 		if meta.NotePages[i].VideoInfo != nil {
-			meta.NotePages[i].VideoInfo.MediaID = SanitizeMediaToken(meta.NotePages[i].VideoInfo.MediaID)
-			meta.NotePages[i].VideoInfo.OriginalState = sanitizeDouyinOriginalState(meta.NotePages[i].VideoInfo.OriginalState)
+			sanitizeDouyinVideoInfoFields(meta.NotePages[i].VideoInfo)
 		}
 	}
 	meta.IgnoredMissing = sanitizeMissingRecords(meta.IgnoredMissing)
@@ -1232,6 +1252,52 @@ func sanitizeDouyinOriginalState(raw string) string {
 		return "unavailable"
 	default:
 		return ""
+	}
+}
+
+func sanitizeDynamicRange(raw string) string {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	if lower == "" || isRemoteOrSignedURL(raw) || hasSignedOrQueryMarkers(raw) || containsXForbiddenTextMarkers(raw) {
+		return ""
+	}
+	switch lower {
+	case "dolby_vision", "dolby vision", "dolby", "dv", "dvh1", "dvhe":
+		return "DOLBY_VISION"
+	case "hdr10+":
+		return "HDR10+"
+	case "hdr10":
+		return "HDR10"
+	case "hlg":
+		return "HLG"
+	case "hdr", "pq":
+		return "HDR"
+	default:
+		return ""
+	}
+}
+
+func sanitizeDouyinVideoInfoFields(info *DouyinVideoInfo) {
+	if info == nil {
+		return
+	}
+	info.MediaID = SanitizeMediaToken(info.MediaID)
+	info.OriginalState = sanitizeDouyinOriginalState(info.OriginalState)
+	info.DynamicRange = sanitizeDynamicRange(info.DynamicRange)
+	info.CheckedDynamicRange = sanitizeDynamicRange(info.CheckedDynamicRange)
+	if info.CheckedWidth < 0 {
+		info.CheckedWidth = 0
+	}
+	if info.CheckedHeight < 0 {
+		info.CheckedHeight = 0
+	}
+	if info.CheckedTier < 0 {
+		info.CheckedTier = 0
+	}
+	if info.CheckedFPS < 0 {
+		info.CheckedFPS = 0
+	}
+	if info.CheckedBitrate < 0 {
+		info.CheckedBitrate = 0
 	}
 }
 

@@ -213,6 +213,7 @@ func (a *Adapter) PlanDownloadFromPost(post *Post) (site.DownloadPlan, error) {
 			DurationSec:             video.DurationSec,
 			VideoCodec:              sel.Codec,
 			QualityLabel:            sel.QualityLabel,
+			DynamicRange:            sel.DynamicRange,
 			Width:                   sel.Width,
 			Height:                  sel.Height,
 			FPS:                     sel.FPS,
@@ -292,6 +293,7 @@ func (a *Adapter) PlanDownloadFromPost(post *Post) (site.DownloadPlan, error) {
 		if img.VideoStream != nil {
 			asset.VideoCodec = img.VideoStream.Codec
 			asset.QualityLabel = img.VideoStream.QualityLabel
+			asset.DynamicRange = img.VideoStream.DynamicRange
 			asset.FPS = img.VideoStream.FPS
 			asset.Bitrate = img.VideoStream.Bitrate
 		}
@@ -385,6 +387,7 @@ func (a *Adapter) planDownloadFromStandaloneVideo(vr *VideoPageResult) (site.Dow
 		DurationSec:  vr.Video.DurationSec,
 		VideoCodec:   sel.Codec,
 		QualityLabel: sel.QualityLabel,
+		DynamicRange: sel.DynamicRange,
 		Width:        sel.Width,
 		Height:       sel.Height,
 		FPS:          sel.FPS,

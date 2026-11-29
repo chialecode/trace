@@ -235,6 +235,71 @@ func TestPlaceholderDetectionAndExistingImageValidation(t *testing.T) {
 	}
 }
 
+func buildSyntheticGIF(t *testing.T, w, h, frames int, palette color.Palette) []byte {
+	t.Helper()
+	if frames <= 1 {
+		img := image.NewPaletted(image.Rect(0, 0, w, h), palette)
+		for y := h / 3; y < (h*2)/3; y++ {
+			for x := w / 3; x < (w*2)/3; x++ {
+				img.SetColorIndex(x, y, uint8(len(palette)-1))
+			}
+		}
+		var buf bytes.Buffer
+		if err := gif.Encode(&buf, img, nil); err != nil {
+			t.Fatalf("encode single-frame %dx%d gif: %v", w, h, err)
+		}
+		return buf.Bytes()
+	}
+	anim := &gif.GIF{
+		Image: make([]*image.Paletted, frames),
+		Delay: make([]int, frames),
+	}
+	for i := 0; i < frames; i++ {
+		frame := image.NewPaletted(image.Rect(0, 0, w, h), palette)
+		frame.SetColorIndex(10+i, 10+i, uint8(len(palette)-1))
+		anim.Image[i] = frame
+		anim.Delay[i] = 8
+	}
+	var buf bytes.Buffer
+	if err := gif.EncodeAll(&buf, anim); err != nil {
+		t.Fatalf("encode multi-frame %dx%d gif: %v", w, h, err)
+	}
+	return buf.Bytes()
+}
+
+func TestPortrait360x480PlaceholderGIFDetection(t *testing.T) {
+	grayPalette := color.Palette{
+		color.RGBA{R: 240, G: 240, B: 240, A: 255},
+		color.RGBA{R: 180, G: 180, B: 180, A: 255},
+		color.RGBA{R: 120, G: 120, B: 120, A: 255},
+	}
+	colorPalette := color.Palette{
+		color.RGBA{R: 220, G: 40, B: 40, A: 255},
+		color.RGBA{R: 40, G: 180, B: 60, A: 255},
+		color.RGBA{R: 30, G: 90, B: 230, A: 255},
+	}
+
+	portraitPlaceholder := buildSyntheticGIF(t, 360, 480, 1, grayPalette)
+	portraitMultiFrame := buildSyntheticGIF(t, 360, 480, 2, grayPalette)
+	portraitColorful := buildSyntheticGIF(t, 360, 480, 1, colorPalette)
+
+	// Portrait 360x480 single-frame grayscale GIF is caught on both static and GIF slots.
+	if !LooksLikeExpiredPlaceholderImageBytes(portraitPlaceholder, "https://wx1.sinaimg.cn/large/001.jpg", 0, 0, false) {
+		t.Fatal("expected 1-frame 360x480 grayscale GIF to be flagged as expired placeholder on static slot")
+	}
+	if !LooksLikeExpiredPlaceholderImageBytes(portraitPlaceholder, "https://wx1.sinaimg.cn/large/001.gif", 0, 0, true) {
+		t.Fatal("expected 1-frame 360x480 grayscale GIF to be flagged as expired placeholder on GIF slot")
+	}
+	// Multi-frame 360x480 grayscale GIF must NOT be misclassified.
+	if LooksLikeExpiredPlaceholderImageBytes(portraitMultiFrame, "https://wx1.sinaimg.cn/large/001.gif", 360, 480, true) {
+		t.Fatal("genuine multi-frame 360x480 GIF must not be flagged as placeholder")
+	}
+	// Colorful 1-frame 360x480 GIF on a GIF slot must NOT be misclassified by Signal 3.
+	if LooksLikeExpiredPlaceholderImageBytes(portraitColorful, "https://wx1.sinaimg.cn/large/001.gif", 360, 480, true) {
+		t.Fatal("colorful 1-frame 360x480 GIF must not be flagged as grayscale placeholder")
+	}
+}
+
 func TestFetchPublicImageCDNFallbackRecoversViaWaybackAndStripsHeaders(t *testing.T) {
 	placeholderGIF := buildSyntheticGrayPlaceholderGIF480x360(t, 1)
 	genuinePNG := buildSyntheticColorPNG(t, 120, 90)

@@ -43,6 +43,7 @@ type PlannedNotePage struct {
 	Gear              string
 	QualityName       string
 	Codec             string
+	DynamicRange      string
 	FPS               int
 	Bitrate           int64
 	ExpectedSize      int64
@@ -172,6 +173,7 @@ type WorkDownloadPlan struct {
 	VideoGear               string
 	QualityName             string
 	Codec                   string
+	DynamicRange            string
 	Width                   int
 	Height                  int
 	FPS                     int
@@ -400,6 +402,7 @@ func convertSiteDownloadPlan(p site.DownloadPlan) WorkDownloadPlan {
 			OriginalURLs:      append([]string(nil), img.OriginalURLs...),
 			QualityName:       img.QualityLabel,
 			Codec:             img.VideoCodec,
+			DynamicRange:      img.DynamicRange,
 			FPS:               img.FPS,
 			Bitrate:           img.Bitrate,
 			ExpectedSize:      img.ExpectedSize,
@@ -476,6 +479,7 @@ func convertSiteDownloadPlan(p site.DownloadPlan) WorkDownloadPlan {
 		OriginalURLs:            append([]string(nil), p.OriginalURLs...),
 		QualityName:             p.QualityLabel,
 		Codec:                   p.VideoCodec,
+		DynamicRange:            p.DynamicRange,
 		Width:                   p.Width,
 		Height:                  p.Height,
 		FPS:                     p.FPS,

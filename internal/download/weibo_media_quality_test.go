@@ -21,7 +21,15 @@ import (
 
 func buildProgressiveMP4WithDims(t *testing.T, w, h int) []byte {
 	t.Helper()
-	raw := buildProgressiveWithoutElst(t, true, false, 0)
+	return buildProgressiveMP4WithSpecs(t, w, h, 30, 0)
+}
+
+func buildProgressiveMP4WithSpecs(t *testing.T, w, h, fps int, extraMdatBytes int) []byte {
+	t.Helper()
+	if fps <= 0 {
+		fps = 30
+	}
+	raw := buildProgressiveWithoutElst(t, true, false, extraMdatBytes)
 	parsed, err := mp4.DecodeFile(bytes.NewReader(raw))
 	if err != nil {
 		t.Fatalf("DecodeFile: %v", err)
@@ -32,11 +40,25 @@ func buildProgressiveMP4WithDims(t *testing.T, w, h int) []byte {
 				trak.Tkhd.Width = mp4.Fixed32(uint32(w) << 16)
 				trak.Tkhd.Height = mp4.Fixed32(uint32(h) << 16)
 			}
-			if trak.Mdia.Minf != nil && trak.Mdia.Minf.Stbl != nil && trak.Mdia.Minf.Stbl.Stsd != nil {
-				for _, ch := range trak.Mdia.Minf.Stbl.Stsd.Children {
-					if vse, ok := ch.(*mp4.VisualSampleEntryBox); ok {
-						vse.Width = uint16(w)
-						vse.Height = uint16(h)
+			if trak.Mdia.Minf != nil && trak.Mdia.Minf.Stbl != nil {
+				stbl := trak.Mdia.Minf.Stbl
+				if stbl.Stsd != nil {
+					for _, ch := range stbl.Stsd.Children {
+						if vse, ok := ch.(*mp4.VisualSampleEntryBox); ok {
+							vse.Width = uint16(w)
+							vse.Height = uint16(h)
+						}
+					}
+				}
+				if fps != 30 && trak.Mdia.Mdhd != nil && stbl.Stts != nil && len(stbl.Stts.SampleTimeDelta) > 0 && stbl.Stts.SampleTimeDelta[0] > 0 {
+					// Adjust mdhd timescale proportionally so sample timescale/delta reflects target FPS
+					// while keeping total track duration unchanged.
+					delta := uint64(stbl.Stts.SampleTimeDelta[0])
+					oldTimescale := uint64(trak.Mdia.Mdhd.Timescale)
+					newTimescale := delta * uint64(fps)
+					if oldTimescale > 0 && newTimescale > 0 {
+						trak.Mdia.Mdhd.Timescale = uint32(newTimescale)
+						trak.Mdia.Mdhd.Duration = trak.Mdia.Mdhd.Duration * newTimescale / oldTimescale
 					}
 				}
 			}
@@ -44,7 +66,7 @@ func buildProgressiveMP4WithDims(t *testing.T, w, h int) []byte {
 	}
 	var out bytes.Buffer
 	if err := parsed.Encode(&out); err != nil {
-		t.Fatalf("Encode MP4 (%dx%d): %v", w, h, err)
+		t.Fatalf("Encode MP4 (%dx%d@%dfps): %v", w, h, fps, err)
 	}
 	return out.Bytes()
 }
@@ -389,6 +411,7 @@ func TestWeiboDimensionlessComponentVideoUpgradeAndPostDownloadPixelNonDowngrade
 	mp4_720 := buildProgressiveMP4WithDims(t, 1280, 720)
 	mp4_1080 := buildProgressiveMP4WithDims(t, 1920, 1080)
 	mp4_1440 := buildProgressiveMP4WithDims(t, 2560, 1440)
+	mp4_1440_60 := buildProgressiveMP4WithSpecs(t, 2560, 1440, 60, 0)
 	mp4_360 := buildProgressiveMP4WithDims(t, 640, 360)
 
 	var fake1080Downgrade atomic.Bool
@@ -403,8 +426,10 @@ func TestWeiboDimensionlessComponentVideoUpgradeAndPostDownloadPixelNonDowngrade
 			} else {
 				body = mp4_1080
 			}
-		case "/v_2k30.mp4", "/v_2k60.mp4":
+		case "/v_2k30.mp4":
 			body = mp4_1440
+		case "/v_2k60.mp4":
+			body = mp4_1440_60
 		default:
 			return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{"Content-Type": []string{"text/plain"}}, Body: io.NopCloser(strings.NewReader("404"))}, nil
 		}
@@ -626,5 +651,435 @@ func TestWeiboGIFUpgradeSiteStopErrorPropagatesWithoutSwallowingOrStampingV5(t *
 	gotLocal, err := os.ReadFile(filepath.Join(metaAfter.ItemDir, "images", "01.jpg"))
 	if err != nil || !bytes.Equal(gotLocal, posterJPG) {
 		t.Fatalf("local V1 file must remain intact after 429 abort: len=%d err=%v", len(gotLocal), err)
+	}
+}
+
+func TestWeiboV6DiskImageDimsAntiLoopMixedCoverAndVideoMetricGuards(t *testing.T) {
+	// Synthetic JPEGs representing a 720x1280 degraded preview vs a 1080x1920 full-res photo,
+	// plus a 480x853 low-res cover vs a 1080x1920 HD cover.
+	// Use compact proportional synthetic images for fast test execution while exercising real DecodeImageDimensions.
+	previewJPG := makeWatermarkTestJPEG(t, 720, 1280, color.RGBA{R: 120, G: 100, B: 90, A: 255})
+	fullJPG := makeWatermarkTestJPEG(t, 1080, 1920, color.RGBA{R: 40, G: 130, B: 210, A: 255})
+	smallCovJPG := makeWatermarkTestJPEG(t, 480, 853, color.RGBA{R: 160, G: 120, B: 40, A: 255})
+	hdCovJPG := makeWatermarkTestJPEG(t, 1080, 1920, color.RGBA{R: 60, G: 180, B: 100, A: 255})
+
+	mp4_1080_30_low := buildProgressiveMP4WithSpecs(t, 1920, 1080, 30, 8*1024)
+	mp4_1080_30_high := buildProgressiveMP4WithSpecs(t, 1920, 1080, 30, 320*1024)
+	mp4_1080_60 := buildProgressiveMP4WithSpecs(t, 1920, 1080, 60, 64*1024)
+	mp4_1080_24 := buildProgressiveMP4WithSpecs(t, 1920, 1080, 24, 64*1024)
+
+	var (
+		mu          sync.Mutex
+		hits        []string
+		serveFull   atomic.Bool
+		serveBadFPS atomic.Bool
+		serveLowBR  atomic.Bool
+	)
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		hits = append(hits, r.URL.Path)
+		mu.Unlock()
+
+		var body []byte
+		ct := "image/jpeg"
+		switch r.URL.Path {
+		case "/large/wb1_upgrade.jpg":
+			if serveFull.Load() {
+				body = fullJPG
+			} else {
+				body = previewJPG
+			}
+		case "/large/wb1_locked.jpg":
+			body = previewJPG
+		case "/large/wb3_mix_cover.jpg":
+			body = smallCovJPG
+		case "/large/wb3_hd_cover.jpg":
+			body = hdCovJPG
+		case "/wb5_low.mp4":
+			ct = "video/mp4"
+			body = mp4_1080_30_low
+		case "/wb5_high.mp4":
+			ct = "video/mp4"
+			if serveLowBR.Load() {
+				body = mp4_1080_30_low
+			} else {
+				body = mp4_1080_30_high
+			}
+		case "/wb5_60.mp4":
+			ct = "video/mp4"
+			if serveBadFPS.Load() {
+				body = mp4_1080_24
+			} else {
+				body = mp4_1080_60
+			}
+		default:
+			return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{"Content-Type": []string{"text/plain"}}, Body: io.NopCloser(strings.NewReader("404"))}, nil
+		}
+		return &http.Response{
+			StatusCode:    http.StatusOK,
+			ContentLength: int64(len(body)),
+			Header:        http.Header{"Content-Type": []string{ct}},
+			Body:          io.NopCloser(bytes.NewReader(body)),
+		}, nil
+	})
+
+	mgr, libStore, _, _, _ := setupDouyinDownloadTestEnv(t, http.NotFoundHandler(), 2)
+	mgr.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper { return rt })
+	planner := newFakeWeiboSitePlanner()
+	mgr.RegisterSitePlanner(planner)
+
+	// WB-1a: Seed an old v5 item whose disk JPEG is 720x1280 while manifest LIES 1080x1920.
+	// v6 MUST NOT short-circuit on lied manifest dims; it MUST upgrade to real 1080x1920!
+	wb1Key := "weibo:dynamic:5099600000000001"
+	wb1Plan := WorkDownloadPlanFromSite(site.DownloadPlan{
+		Site:         site.Weibo,
+		ItemKey:      wb1Key,
+		TargetID:     "5099600000000001",
+		Kind:         "image_note",
+		CanonicalURL: "https://weibo.com/1000000001/O00096001",
+		AuthorUID:    "1000000001",
+		AuthorName:   "合成博主",
+		Title:        "虚标尺寸升级回归",
+		Desc:         "虚标尺寸升级回归",
+		Images: []site.MediaImageAsset{
+			{Index: 1, MediaRole: "image", Width: 1080, Height: 1920, ImageURLs: []string{"https://wx1.sinaimg.cn/large/wb1_upgrade.jpg"}},
+		},
+		Media: site.WeiboMediaTransport("Mozilla/5.0 Test", false),
+	})
+	wb1Plan.Pages[0].MediaID = "wb1_pic_01"
+	serveFull.Store(false)
+	t1, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: wb1Plan.TargetID, Kind: "dynamic", Plan: &wb1Plan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft := waitForTaskTerminal(t, mgr, t1.TaskID, 10*time.Second); ft.Status != "completed" {
+		t.Fatalf("seed wb1 failed: %+v", ft)
+	}
+	metaWB1, _, _ := libStore.GetItem(wb1Key)
+	// Confirm cacheWeiboStillImageOpts persisted actual decoded 720x1280 (NOT inflated API 1080x1920)
+	// and stamped CheckedWidth=1080, CheckedHeight=1920 for anti-loop!
+	if metaWB1.NotePages[0].Width != 720 || metaWB1.NotePages[0].Height != 1280 {
+		t.Fatalf("cacheWeiboStillImageOpts must persist actual disk 720x1280, got %dx%d", metaWB1.NotePages[0].Width, metaWB1.NotePages[0].Height)
+	}
+	if metaWB1.NotePages[0].CheckedWidth != 1080 || metaWB1.NotePages[0].CheckedHeight != 1920 {
+		t.Fatalf("expected CheckedWidth=1080 CheckedHeight=1920, got %+v", metaWB1.NotePages[0])
+	}
+	// Simulate a legacy v5 manifest lying 1080x1920 with CheckedWidth=0 over the 720x1280 file on disk.
+	metaWB1.CacheStandardVersion = 5
+	metaWB1.Media[0].Width = 1080
+	metaWB1.Media[0].Height = 1920
+	metaWB1.NotePages[0].Width = 1080
+	metaWB1.NotePages[0].Height = 1920
+	metaWB1.NotePages[0].CheckedWidth = 0
+	metaWB1.NotePages[0].CheckedHeight = 0
+	if _, err := libStore.SaveItemMetadataOnly(metaWB1.ItemDir, metaWB1); err != nil {
+		t.Fatal(err)
+	}
+
+	// Now serve full 1080x1920 JPEG and re-cache -> MUST bypass manifest lie and upgrade!
+	serveFull.Store(true)
+	t1Up, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: wb1Plan.TargetID, Kind: "dynamic", Source: "queue", Plan: &wb1Plan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft := waitForTaskTerminal(t, mgr, t1Up.TaskID, 10*time.Second); ft.Status != "completed" {
+		t.Fatalf("wb1 upgrade failed: %+v", ft)
+	}
+	metaWB1Up, _, _ := libStore.GetItem(wb1Key)
+	if metaWB1Up.NotePages[0].Width != 1080 || metaWB1Up.NotePages[0].Height != 1920 || metaWB1Up.NotePages[0].CheckedWidth != 0 {
+		t.Fatalf("expected upgraded 1080x1920 with cleared CheckedWidth, got %+v", metaWB1Up.NotePages[0])
+	}
+
+	// WB-1b: Locked 720x1280 preview (API claims 1080x1920, CDN keeps serving 720x1280):
+	// Pass 1 saves real 720x1280 + CheckedWidth=1080, CheckedHeight=1920.
+	// Pass 2 MUST reuse local file with 0 HTTP requests to /large/wb1_locked.jpg!
+	lockedKey := "weibo:dynamic:5099600000000002"
+	lockedPlan := wb1Plan
+	lockedPlan.ItemKey = lockedKey
+	lockedPlan.TargetID = "5099600000000002"
+	lockedPlan.Pages = []PlannedNotePage{{
+		Index:     1,
+		Kind:      "image",
+		MediaID:   "wb1_locked_01",
+		Width:     1080,
+		Height:    1920,
+		ImageURLs: []string{"https://wx1.sinaimg.cn/large/wb1_locked.jpg"},
+	}}
+	tLock1, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: lockedPlan.TargetID, Kind: "dynamic", Source: "queue", Plan: &lockedPlan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft := waitForTaskTerminal(t, mgr, tLock1.TaskID, 10*time.Second); ft.Status != "completed" {
+		t.Fatalf("locked pass 1 failed: %+v", ft)
+	}
+	mu.Lock()
+	hits = nil
+	mu.Unlock()
+	tLock2, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: lockedPlan.TargetID, Kind: "dynamic", Source: "queue", Plan: &lockedPlan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft := waitForTaskTerminal(t, mgr, tLock2.TaskID, 10*time.Second); ft.Status != "completed" {
+		t.Fatalf("locked pass 2 failed: %+v", ft)
+	}
+	mu.Lock()
+	lockedHits := append([]string(nil), hits...)
+	mu.Unlock()
+	for _, h := range lockedHits {
+		if h == "/large/wb1_locked.jpg" {
+			t.Fatalf("anti-loop failed: locked 720x1280 image was re-downloaded on pass 2: hits=%v", lockedHits)
+		}
+	}
+
+	// WB-3: Mixed-post video cover passes 0,0 and persists decoded cover dims (480x853), NOT video dims (1920x1080),
+	// and upgrades to HD cover (1080x1920) when < v6!
+	mixKey := "weibo:dynamic:5099600000000003"
+	mixPlan := WorkDownloadPlanFromSite(site.DownloadPlan{
+		Site:         site.Weibo,
+		ItemKey:      mixKey,
+		TargetID:     "5099600000000003",
+		Kind:         "image_note",
+		CanonicalURL: "https://weibo.com/1000000001/O00096003",
+		AuthorUID:    "1000000001",
+		AuthorName:   "合成博主",
+		Title:        "混排视频封面尺寸回归",
+		Desc:         "混排视频封面尺寸回归",
+		Media:        site.WeiboMediaTransport("Mozilla/5.0 Test", false),
+	})
+	mixPlan.Pages = []PlannedNotePage{{
+		Index:       1,
+		Kind:        "video",
+		MediaID:     "1034:5099600000000003",
+		Width:       1920,
+		Height:      1080,
+		DurationSec: 2,
+		QualityName: "1080P",
+		Gear:        "mp4_1080p",
+		Codec:       "avc",
+		ImageURLs:   []string{"https://wx1.sinaimg.cn/large/wb3_mix_cover.jpg"},
+		VideoURLs:   []string{"https://f.video.weibocdn.com/wb5_low.mp4"},
+	}}
+	tMix, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: mixPlan.TargetID, Kind: "dynamic", Plan: &mixPlan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft := waitForTaskTerminal(t, mgr, tMix.TaskID, 10*time.Second); ft.Status != "completed" {
+		t.Fatalf("mixed video failed: %+v", ft)
+	}
+	metaMix, _, _ := libStore.GetItem(mixKey)
+	var mixCov library.MediaFile
+	for _, mf := range metaMix.Media {
+		if mf.Role == "cover" {
+			mixCov = mf
+		}
+	}
+	if mixCov.Width != 480 || mixCov.Height != 853 {
+		t.Fatalf("mixed-post video cover must decode actual 480x853 (not video 1920x1080), got %+v", mixCov)
+	}
+	// Downgrade standard to v5 and supply HD cover URL -> MUST upgrade cover to 1080x1920!
+	metaMix.CacheStandardVersion = 5
+	if _, err := libStore.SaveItemMetadataOnly(metaMix.ItemDir, metaMix); err != nil {
+		t.Fatal(err)
+	}
+	mixPlanHD := mixPlan
+	mixPlanHD.Pages = append([]PlannedNotePage(nil), mixPlan.Pages...)
+	mixPlanHD.Pages[0].ImageURLs = []string{"https://wx1.sinaimg.cn/large/wb3_hd_cover.jpg"}
+	tMixUp, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: mixPlanHD.TargetID, Kind: "dynamic", Source: "queue", Plan: &mixPlanHD})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft := waitForTaskTerminal(t, mgr, tMixUp.TaskID, 10*time.Second); ft.Status != "completed" {
+		t.Fatalf("mixed video cover upgrade failed: %+v", ft)
+	}
+	metaMixUp, _, _ := libStore.GetItem(mixKey)
+	for _, mf := range metaMixUp.Media {
+		if mf.Role == "cover" {
+			mixCov = mf
+		}
+	}
+	if mixCov.Width != 1080 || mixCov.Height != 1920 {
+		t.Fatalf("mixed-post video cover did not upgrade to 1080x1920, got %+v", mixCov)
+	}
+
+	// WB-5: Single video persists measured MP4 bitrate, probed FPS, probed codec & HDR DynamicRange;
+	// post-download guard rejects FPS downgrade (60->24) and same-res bitrate downgrade;
+	// inflated bitrate manifest (meta_br > measured*1.5) upgrades and converges cleanly!
+	vidKey := "weibo:dynamic:5099600000000004"
+	vidPlan := WorkDownloadPlanFromSite(site.DownloadPlan{
+		Site:         site.Weibo,
+		ItemKey:      vidKey,
+		TargetID:     "5099600000000004",
+		Kind:         "single_mp4",
+		CanonicalURL: "https://weibo.com/1000000001/O00096004",
+		AuthorUID:    "1000000001",
+		AuthorName:   "合成博主",
+		Title:        "实测码率帧率HDR与防降级回归",
+		Desc:         "实测码率帧率HDR与防降级回归",
+		DurationSec:  2,
+		VideoCodec:   "",
+		QualityLabel: "1080P HDR",
+		DynamicRange: "HDR10",
+		Width:        1920,
+		Height:       1080,
+		FPS:          60,
+		Bitrate:      8000000,
+		VideoURLs:    []string{"https://f.video.weibocdn.com/wb5_60.mp4"},
+		Media:        site.WeiboMediaTransport("Mozilla/5.0 Test", false),
+	})
+	vidPlan.MediaID = "1034:5099600000000004"
+	serveBadFPS.Store(false)
+	tVid, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: vidPlan.TargetID, Kind: "dynamic", Plan: &vidPlan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft := waitForTaskTerminal(t, mgr, tVid.TaskID, 10*time.Second); ft.Status != "completed" {
+		t.Fatalf("wb5 seed failed: %+v", ft)
+	}
+	metaVid, _, _ := libStore.GetItem(vidKey)
+	if metaVid.DouyinVideo == nil || metaVid.DouyinVideo.FPS != 60 || metaVid.DouyinVideo.Codec != "avc" ||
+		metaVid.DouyinVideo.DynamicRange != "HDR10" || metaVid.DouyinVideo.Bitrate <= 0 || metaVid.DouyinVideo.Bitrate == 8000000 {
+		t.Fatalf("expected measured bitrate, probed 60fps, codec=avc, HDR10, got %+v", metaVid.DouyinVideo)
+	}
+	if metaVid.DouyinVideo.CheckedBitrate != 8000000 {
+		t.Fatalf("expected CheckedBitrate=8000000 when measured < claimed 8Mbps, got %+v", metaVid.DouyinVideo)
+	}
+	// Anti-loop: auto planUpgradesSingleVideo must converge to false against same 8Mbps claim!
+	if planUpgradesSingleVideo(metaVid, vidPlan) {
+		t.Fatalf("planUpgradesSingleVideo must converge to false via CheckedBitrate: %+v", metaVid.DouyinVideo)
+	}
+
+	// Post-download FPS non-downgrade guard: claim 1080p 120fps, serve 24fps -> MUST reject and keep 60fps!
+	badFPSPlan := vidPlan
+	badFPSPlan.FPS = 120
+	badFPSPlan.Bitrate = 9000000
+	serveBadFPS.Store(true)
+	tBadFPS, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: badFPSPlan.TargetID, Kind: "dynamic", Source: "queue", Plan: &badFPSPlan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft := waitForTaskTerminal(t, mgr, tBadFPS.TaskID, 10*time.Second); ft.Status != "completed" {
+		t.Fatalf("badFPS task failed: %+v", ft)
+	}
+	metaAfterBadFPS, _, _ := libStore.GetItem(vidKey)
+	if metaAfterBadFPS.DouyinVideo == nil || metaAfterBadFPS.DouyinVideo.FPS != 60 || metaAfterBadFPS.DouyinVideo.CheckedFPS != 120 {
+		t.Fatalf("post-download guard must preserve 60fps and stamp CheckedFPS=120, got %+v", metaAfterBadFPS.DouyinVideo)
+	}
+
+	// Same-res bitrate upgrade & post-download bitrate non-downgrade guard:
+	brKey := "weibo:dynamic:5099600000000005"
+	brPlanLow := vidPlan
+	brPlanLow.ItemKey = brKey
+	brPlanLow.TargetID = "5099600000000005"
+	brPlanLow.MediaID = "1034:5099600000000005"
+	brPlanLow.QualityName = "1080P"
+	brPlanLow.VideoGear = "mp4_1080p"
+	brPlanLow.DynamicRange = ""
+	brPlanLow.FPS = 30
+	brPlanLow.Bitrate = 0
+	brPlanLow.VideoURLs = []string{"https://f.video.weibocdn.com/wb5_low.mp4"}
+	tBRLow, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: brPlanLow.TargetID, Kind: "dynamic", Plan: &brPlanLow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft := waitForTaskTerminal(t, mgr, tBRLow.TaskID, 10*time.Second); ft.Status != "completed" {
+		t.Fatalf("wb5 low-br seed failed: %+v", ft)
+	}
+	metaBRLow, _, _ := libStore.GetItem(brKey)
+	// Fake an inflated legacy manifest (meta_br = 10x measured) while disk is mp4_1080_30_low:
+	// ProbeWeiboLocalVideoInfo must detect true low disk bitrate and allow real high-bitrate upgrade!
+	lowDiskBR := metaBRLow.DouyinVideo.Bitrate
+	metaBRLow.DouyinVideo.Bitrate = lowDiskBR * 10
+	metaBRLow.DouyinVideo.CheckedBitrate = 0
+	if _, err := libStore.SaveItemMetadataOnly(metaBRLow.ItemDir, metaBRLow); err != nil {
+		t.Fatal(err)
+	}
+	brPlanHigh := brPlanLow
+	brPlanHigh.Bitrate = lowDiskBR * 3
+	brPlanHigh.VideoURLs = []string{"https://f.video.weibocdn.com/wb5_high.mp4"}
+	if !planUpgradesSingleVideo(metaBRLow, brPlanHigh) {
+		t.Fatalf("inflated local manifest (%d vs disk %d) must allow upgrade to %d", metaBRLow.DouyinVideo.Bitrate, lowDiskBR, brPlanHigh.Bitrate)
+	}
+	serveLowBR.Store(false)
+	tBRHigh, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: brPlanHigh.TargetID, Kind: "dynamic", Source: "queue", Plan: &brPlanHigh})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft := waitForTaskTerminal(t, mgr, tBRHigh.TaskID, 10*time.Second); ft.Status != "completed" {
+		t.Fatalf("wb5 high-br upgrade failed: %+v", ft)
+	}
+	metaBRHigh, _, _ := libStore.GetItem(brKey)
+	if metaBRHigh.DouyinVideo == nil || metaBRHigh.DouyinVideo.Bitrate <= lowDiskBR*2 {
+		t.Fatalf("expected upgraded higher measured bitrate (> %d), got %+v", lowDiskBR*2, metaBRHigh.DouyinVideo)
+	}
+
+	// Post-download bitrate non-downgrade guard: claim even higher bitrate, serve low-br MP4 -> MUST keep high-br V1!
+	highDiskBR := metaBRHigh.DouyinVideo.Bitrate
+	brPlanFake := brPlanHigh
+	brPlanFake.Bitrate = highDiskBR * 4
+	serveLowBR.Store(true)
+	tBRFake, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: brPlanFake.TargetID, Kind: "dynamic", Source: "queue", Plan: &brPlanFake})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft := waitForTaskTerminal(t, mgr, tBRFake.TaskID, 10*time.Second); ft.Status != "completed" {
+		t.Fatalf("wb5 fake-br guard task failed: %+v", ft)
+	}
+	metaAfterBRFake, _, _ := libStore.GetItem(brKey)
+	if metaAfterBRFake.DouyinVideo == nil || metaAfterBRFake.DouyinVideo.Bitrate != highDiskBR || metaAfterBRFake.DouyinVideo.CheckedBitrate != brPlanFake.Bitrate {
+		t.Fatalf("post-download bitrate guard must preserve %d and stamp CheckedBitrate=%d, got %+v", highDiskBR, brPlanFake.Bitrate, metaAfterBRFake.DouyinVideo)
+	}
+}
+
+func TestBackfillWeiboNoWMCompanionsCapsAtV3OverUnresolvedV6Defects(t *testing.T) {
+	mgr, libStore, _, dbPath, _ := setupDouyinDownloadTestEnv(t, http.NotFoundHandler(), 2)
+	cacheDir := filepath.Join(filepath.Dir(dbPath), "cache")
+	mgr.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
+		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     http.Header{"Content-Type": []string{"text/plain"}},
+				Body:       io.NopCloser(strings.NewReader("404")),
+			}, nil
+		})
+	})
+
+	// Seed a v2 item whose static image on disk is 720x1280 while manifest claims 2048x3640 (WB-1 defect).
+	previewJPG := makeWatermarkTestJPEG(t, 720, 1280, color.RGBA{R: 120, G: 110, B: 100, A: 255})
+	itemDir := filepath.Join(cacheDir, "weibo", "100001", "posts", "5099600000000099")
+	imgDir := filepath.Join(itemDir, "images")
+	if err := os.MkdirAll(imgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(imgDir, "01.jpg"), previewJPG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := libStore.SaveItem(itemDir, library.ItemMetadata{
+		Site:                 "weibo",
+		Kind:                 "dynamic",
+		ID:                   "5099600000000099",
+		RawID:                "5099600000000099",
+		Title:                "虚标图禁止桶B盖v6",
+		Text:                 "虚标图禁止桶B盖v6",
+		Status:               "complete",
+		CacheStandardVersion: 2,
+		Author:               library.ItemAuthor{Site: "weibo", UID: "100001", Name: "合成博主"},
+		AssetIDs:             []string{"001defectPic"},
+		Media: []library.MediaFile{
+			{Role: "image", Path: "images/01.jpg", Bytes: int64(len(previewJPG)), SHA256: sha256HexBytes(previewJPG), Width: 2048, Height: 3640},
+		},
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "image", Image: "images/01.jpg", MediaID: "001defectPic", Width: 2048, Height: 3640},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := mgr.BackfillWeiboNoWMCompanions(context.Background(), saved.ItemKey, site.WeiboMediaTransport("Mozilla/5.0 Test", false), nil, nil)
+	if err != nil {
+		t.Fatalf("BackfillWeiboNoWMCompanions: %v", err)
+	}
+	if res.Item.CacheStandardVersion != library.WeiboNoWMStandardVersion {
+		t.Fatalf("Bucket B must cap CacheStandardVersion at v3 (%d) over inflated/720px static image, got %d", library.WeiboNoWMStandardVersion, res.Item.CacheStandardVersion)
 	}
 }
