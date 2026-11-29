@@ -327,6 +327,32 @@ func TestExtractLinksVariableWidthLowercaseUnicodeNoPanic(t *testing.T) {
 	}
 }
 
+func TestExtractLinksForSiteXMentions(t *testing.T) {
+	body := "感谢@cjk_user分享 出镜/@model_x 联名 @alpha_1 和 ＠full_u 以及 @alpha_1 重复，忽略 foo@bar.com 联系@example.com @abcdefghijklmnop @_ @types/node @fed@host https://youtube.com/@yt_chan youtube.com/@yt_bare 链接 https://docs.example.dev/spec"
+	got := ExtractLinksForSite("x", body, nil)
+	want := []companionapi.TextLink{
+		{Label: "youtube.com/@yt_chan", URL: "https://youtube.com/@yt_chan"},
+		{Label: "docs.example.dev/spec", URL: "https://docs.example.dev/spec"},
+		{Label: "@cjk_user", URL: "https://x.com/cjk_user"},
+		{Label: "@model_x", URL: "https://x.com/model_x"},
+		{Label: "@alpha_1", URL: "https://x.com/alpha_1"},
+		{Label: "@full_u", URL: "https://x.com/full_u"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("ExtractLinksForSite(x) len=%d got=%+v, want=%+v", len(got), got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("ExtractLinksForSite(x)[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+
+	nonX := ExtractLinksForSite("bilibili", "普通文本 @cjk_user 不转 X 链接", nil)
+	if len(nonX) != 0 {
+		t.Fatalf("ExtractLinksForSite(bilibili) unexpectedly extracted %+v", nonX)
+	}
+}
+
 func TestImageViewerWeiboNoWatermarkOriginalAndLivePhoto(t *testing.T) {
 	fh, cleanup := newFakeHost(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

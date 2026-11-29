@@ -39,6 +39,7 @@ type richTextOptions struct {
 	LineHeight        float32
 	TextColor         ui.Color
 	HighlightHashtags bool
+	LinkifyXMentions  bool
 }
 
 // ValidateSafeJumpURL validates an external jump URL strictly at the UI boundary:
@@ -231,7 +232,12 @@ func hasControlOrSpace(s string) bool {
 //  1. Structured links (e.g. Weibo <a href> / url_struct labels, X display_url entities)
 //  2. Legacy cached "标题 (https://...)" / "标题（https://...）" patterns
 //  3. Inline http:// and https:// URLs across all sites and already-cached items
+//  4. Inline X @handle mentions when linkifyXMentions is enabled
 func parseRichTextParagraphs(text string, links []service.TextLinkDTO, highlightHashtags bool) ([]richParagraph, bool) {
+	return parseRichTextParagraphsWithOptions(text, links, highlightHashtags, false)
+}
+
+func parseRichTextParagraphsWithOptions(text string, links []service.TextLinkDTO, highlightHashtags, linkifyXMentions bool) ([]richParagraph, bool) {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
 		return nil, false
@@ -299,7 +305,7 @@ func parseRichTextParagraphs(text string, links []service.TextLinkDTO, highlight
 			paragraphs = append(paragraphs, richParagraph{})
 			continue
 		}
-		spans := tokenizeRichLine(line, validLinks, usedLinks, explicitlyPresent, urlToLabel, highlightHashtags)
+		spans := tokenizeRichLine(line, validLinks, usedLinks, explicitlyPresent, urlToLabel, highlightHashtags, linkifyXMentions)
 		for _, sp := range spans {
 			if sp.Kind != richSpanPlain {
 				hasRich = true
@@ -326,6 +332,7 @@ func tokenizeRichLine(
 	explicitlyPresent []bool,
 	urlToLabel map[string]string,
 	highlightHashtags bool,
+	linkifyXMentions bool,
 ) []richSpan {
 	var matches []lineLinkMatch
 
@@ -455,6 +462,12 @@ func tokenizeRichLine(
 	// 3. Detect unambiguous bare web URLs without http(s):// (e.g. historical cached X text
 	// containing "github.com/org/repo" or "www.example.com/docs" when item.Links is empty).
 	matches = appendBareDomainMatches(line, matches)
+
+	// 4. Detect inline X @handle mentions (both online and historical cached X posts, quotes,
+	// retweets, threads, articles, bios, and list descriptions).
+	if linkifyXMentions {
+		matches = appendXMentionMatches(line, matches)
+	}
 
 	if len(matches) == 0 {
 		return buildPlainOrHashtagSpans(line, highlightHashtags)
@@ -1205,6 +1218,164 @@ func isUnambiguousBareWebURL(cand string) bool {
 	return parts[0] == "www" || hostEnd >= 0 || len(sld) >= 2
 }
 
+func isASCIILetterByte(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+func isASCIIDigitByte(b byte) bool {
+	return b >= '0' && b <= '9'
+}
+
+func isXHandleByte(b byte) bool {
+	return isASCIILetterByte(b) || isASCIIDigitByte(b) || b == '_'
+}
+
+// IsValidXHandle reports whether raw (with or without a leading '@' or '＠') is
+// a valid X handle: 1..15 ASCII letters, digits, or underscores containing at
+// least one letter or digit.
+func IsValidXHandle(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(s, "@")
+	s = strings.TrimPrefix(s, "＠")
+	if len(s) == 0 || len(s) > 15 {
+		return "", false
+	}
+	hasAlnum := false
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if !isXHandleByte(b) {
+			return "", false
+		}
+		if isASCIILetterByte(b) || isASCIIDigitByte(b) {
+			hasAlnum = true
+		}
+	}
+	if !hasAlnum {
+		return "", false
+	}
+	return s, true
+}
+
+// xProfileURLFromHandle returns a validated https://x.com/<handle> profile URL
+// for rawHandle, or ("", false) when the handle is invalid.
+func xProfileURLFromHandle(rawHandle string) (string, bool) {
+	h, ok := IsValidXHandle(rawHandle)
+	if !ok {
+		return "", false
+	}
+	return ValidateSafeJumpURL("https://x.com/" + h)
+}
+
+func isXMentionDisallowedLeftRune(prev rune) bool {
+	if (prev >= 'A' && prev <= 'Z') || (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9') {
+		return true
+	}
+	switch prev {
+	case '_', '-', '.', '+', '%', '@', '＠', '\\':
+		return true
+	}
+	return unicode.Is(unicode.Latin, prev) || unicode.IsDigit(prev)
+}
+
+func endsAtClaimedMatch(pos int, claimed []lineLinkMatch) bool {
+	for _, m := range claimed {
+		if m.End == pos {
+			return true
+		}
+	}
+	return false
+}
+
+func appendXMentionMatches(line string, matches []lineLinkMatch) []lineLinkMatch {
+	for i := 0; i < len(line); {
+		r, w := utf8.DecodeRuneInString(line[i:])
+		if w <= 0 {
+			break
+		}
+		if r != '@' && r != '＠' {
+			i += w
+			continue
+		}
+		handleStart := i + w
+		// Left boundary check: reject emails (foo@bar.com, a.b@c, café@bar.com),
+		// double @@, and URL-adjacent paths like youtube.com/@channel.
+		if i > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(line[:i])
+			if isXMentionDisallowedLeftRune(prev) {
+				i = handleStart
+				continue
+			}
+			if prev == '/' && endsAtClaimedMatch(i, matches) {
+				i = handleStart
+				continue
+			}
+		}
+
+		end := handleStart
+		hasAlnum := false
+		for end < len(line) && isXHandleByte(line[end]) {
+			if isASCIILetterByte(line[end]) || isASCIIDigitByte(line[end]) {
+				hasAlnum = true
+			}
+			end++
+		}
+		handleLen := end - handleStart
+		if handleLen == 0 || handleLen > 15 || !hasAlnum {
+			if end > handleStart {
+				i = end
+			} else {
+				i = handleStart
+			}
+			continue
+		}
+
+		// Right boundary check: reject federated handles (@user@host), bare domains
+		// (@example.com), and scoped packages (@types/node), while allowing
+		// sentence punctuation (@alice., @alice's), CJK (@alice的), and @a/@b.
+		if end < len(line) {
+			next, nw := utf8.DecodeRuneInString(line[end:])
+			if next == '@' || next == '＠' {
+				i = end
+				continue
+			}
+			if next == '.' && end+nw < len(line) {
+				afterDot := line[end+nw]
+				if isASCIILetterByte(afterDot) || isASCIIDigitByte(afterDot) {
+					i = end
+					continue
+				}
+			}
+			if next == '/' && end+nw < len(line) {
+				afterSlash := line[end+nw]
+				if isASCIILetterByte(afterSlash) || isASCIIDigitByte(afterSlash) || afterSlash == '_' || afterSlash == '-' {
+					i = end
+					continue
+				}
+			}
+		}
+
+		if spanOverlapsClaimed(i, end, matches) {
+			i = end
+			continue
+		}
+		handle := line[handleStart:end]
+		cleanURL, ok := ValidateSafeJumpURL("https://x.com/" + handle)
+		if !ok {
+			i = end
+			continue
+		}
+		matches = append(matches, lineLinkMatch{
+			Start:    i,
+			End:      end,
+			Label:    line[i:end],
+			URL:      cleanURL,
+			LinkSlot: -1,
+		})
+		i = end
+	}
+	return matches
+}
+
 // clampRichParagraphs truncates tokenized paragraphs by visible line count and
 // visible rune count without ever splitting a hyperlink URL in half.
 func clampRichParagraphs(paras []richParagraph, maxParas, maxRunes int) ([]richParagraph, bool) {
@@ -1332,10 +1503,41 @@ func shouldShowInlineLinkIcon(label string) bool {
 	if trimmed == "" {
 		return false
 	}
-	if strings.HasPrefix(trimmed, "@") || strings.HasPrefix(trimmed, "#") {
+	if strings.HasPrefix(trimmed, "@") || strings.HasPrefix(trimmed, "＠") || strings.HasPrefix(trimmed, "#") {
 		return false
 	}
 	return true
+}
+
+// renderXHeaderHandleButton renders a compact muted "@handle" in X post, thread,
+// quote, or member headers that triggers onClick (highlighting in accent color
+// on hover) without inflating row width.
+func (a *App) renderXHeaderHandleButton(c *ui.Context, handle string, fontSize float32, label, tooltip string, onClick func()) {
+	h := strings.TrimPrefix(strings.TrimSpace(handle), "@")
+	if h == "" {
+		return
+	}
+	if onClick == nil {
+		ui.Text(c, "@"+h).FontSize(fontSize).TextColor(ColorTextMuted).SingleLine().Shrink(1)
+		return
+	}
+	btn := ui.ButtonBase(c).Padding(0).Shrink(1).ClipX()
+	if label != "" {
+		btn.Label(label)
+	}
+	if tooltip != "" {
+		btn.Tooltip(tooltip)
+	}
+	col := ColorTextMuted
+	if btn.Hovered() {
+		col = ColorAccent
+	}
+	btn.Children(func() {
+		ui.Text(c, "@"+h).FontSize(fontSize).TextColor(col).SingleLine().Shrink(1)
+	})
+	if btn.Clicked() {
+		onClick()
+	}
 }
 
 // renderRichText renders post body text with clickable accent hyperlinks (and optional
@@ -1358,7 +1560,7 @@ func (a *App) renderRichText(c *ui.Context, text string, links []service.TextLin
 		textColor = ColorTextMain
 	}
 
-	paragraphs, hasRich := parseRichTextParagraphs(text, links, opts.HighlightHashtags)
+	paragraphs, hasRich := parseRichTextParagraphsWithOptions(text, links, opts.HighlightHashtags, opts.LinkifyXMentions)
 	if !hasRich {
 		return a.renderPlainFastPath(c, text, fontSize, lineHeight, textColor, opts)
 	}

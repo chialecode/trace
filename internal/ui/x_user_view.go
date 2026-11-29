@@ -298,10 +298,11 @@ func (a *App) renderXUserHeader(c *ui.Context, u *service.XUserDTO, activeTab st
 
 			if strings.TrimSpace(u.Description) != "" {
 				a.renderRichText(c, u.Description, nil, richTextOptions{
-					MaxLines:   3,
-					FontSize:   13,
-					LineHeight: LineHeightCompact,
-					TextColor:  ColorTextMuted,
+					MaxLines:         3,
+					FontSize:         13,
+					LineHeight:       LineHeightCompact,
+					TextColor:        ColorTextMuted,
+					LinkifyXMentions: true,
 				})
 			}
 			if u.Protected {
