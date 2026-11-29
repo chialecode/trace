@@ -104,12 +104,22 @@ func (a *Adapter) PlanDownload(ctx context.Context, targetID string, _ int) (sit
 		images := make([]site.MediaImageAsset, 0, len(work.Pages))
 		for _, page := range work.Pages {
 			asset := site.MediaImageAsset{
-				Index:     page.Index,
-				Width:     page.Width,
-				Height:    page.Height,
-				ImageURLs: append([]string(nil), page.ImageURLs...),
+				Index:        page.Index,
+				MediaRole:    page.Kind,
+				Width:        page.Width,
+				Height:       page.Height,
+				ImageURLs:    append([]string(nil), page.ImageURLs...),
+				OriginalURLs: append([]string(nil), page.OriginalURLs...),
 			}
 			if page.VideoStream != nil {
+				asset.VideoWidth = page.VideoStream.Width
+				asset.VideoHeight = page.VideoStream.Height
+				asset.DurationSec = page.VideoStream.DurationSec
+				asset.VideoCodec = page.VideoStream.Codec
+				asset.QualityLabel = page.VideoStream.QualityLabel
+				asset.FPS = page.VideoStream.FPS
+				asset.Bitrate = page.VideoStream.BitRate
+				asset.ExpectedSize = page.VideoStream.DataSize
 				asset.VideoURLs = append([]string(nil), page.VideoStream.URLs...)
 			}
 			images = append(images, asset)
@@ -157,6 +167,8 @@ func (a *Adapter) PlanDownload(ctx context.Context, targetID string, _ int) (sit
 			QualityLabel: work.Video.QualityLabel,
 			Width:        work.Video.Width,
 			Height:       work.Video.Height,
+			FPS:          work.Video.FPS,
+			Bitrate:      work.Video.BitRate,
 			ExpectedSize: work.Video.DataSize,
 			VideoURLs:    append([]string(nil), work.Video.URLs...),
 			OriginalURLs: append([]string(nil), work.OriginalURLs...),

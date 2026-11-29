@@ -852,6 +852,14 @@ func mapDouyinWorkView(w *douyin.WorkDetail, cached *library.ItemMetadata) *Douy
 				dto.ImageURL = p.ImageURLs[0]
 			}
 			if p.VideoStream != nil {
+				if p.Kind == douyin.NotePageVideo {
+					if dto.Width == 0 {
+						dto.Width = p.VideoStream.Width
+					}
+					if dto.Height == 0 {
+						dto.Height = p.VideoStream.Height
+					}
+				}
 				dto.DurationSec = p.VideoStream.DurationSec
 				dto.Codec = p.VideoStream.Codec
 				dto.QualityLabel = p.VideoStream.QualityLabel

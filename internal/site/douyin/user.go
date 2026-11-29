@@ -439,9 +439,7 @@ func (c *Client) ListUserPosts(ctx context.Context, req UserPostsRequest) (*User
 		if work.Kind == WorkKindUnsupported {
 			continue
 		}
-		if work.Kind == WorkKindVideo && work.Video != nil && !work.Uncacheable {
-			work.OriginalURLs = originalSourceURLs(c.endpoints.PlayOriginal, rawNode.Video)
-		}
+		attachOriginalSourceURLs(work, rawNode, c.endpoints.PlayOriginal)
 		works = append(works, *work)
 	}
 

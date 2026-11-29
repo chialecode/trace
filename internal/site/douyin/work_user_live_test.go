@@ -97,13 +97,13 @@ func TestMixedNoteAndVODWorkDetail(t *testing.T) {
 			t.Fatalf("len(work.Pages) = %d, want 4", len(work.Pages))
 		}
 
-		// Page 1: static image -> .webp and .jpeg before .heic; watermarked download_url_list excluded.
+		// Page 1: static image -> .jpeg before .webp before .heic; watermarked download_url_list excluded.
 		p1 := work.Pages[0]
 		if p1.Index != 1 || p1.Kind != NotePageImage || p1.UnknownKind || len(p1.ImageURLs) != 3 {
 			t.Fatalf("unexpected Page 1: %+v", p1)
 		}
-		if !strings.HasSuffix(p1.ImageURLs[2], ".heic") {
-			t.Fatalf("expected .heic URL to be ordered last on Page 1, got %v", p1.ImageURLs)
+		if !strings.HasSuffix(p1.ImageURLs[0], ".jpeg") || !strings.HasSuffix(p1.ImageURLs[1], ".webp") || !strings.HasSuffix(p1.ImageURLs[2], ".heic") {
+			t.Fatalf("expected .jpeg > .webp > .heic order on Page 1, got %v", p1.ImageURLs)
 		}
 		for _, u := range p1.ImageURLs {
 			if strings.Contains(u, "water") {
@@ -217,14 +217,14 @@ func TestMixedNoteAndVODWorkDetail(t *testing.T) {
 			t.Fatalf("unexpected CDN URL ranking: %v", planAVC.VideoURLs)
 		}
 
-		// 2. PreferredCodec = "hevc" -> picks 1080P60 HEVC (still excluding ByteVC2!).
+		// 2. PreferredCodec = "hevc" -> picks same-FPS 1080P30 HEVC (still excluding ByteVC2!).
 		pref = "hevc"
 		planHEVC, err := adapter.PlanDownload(ctx, "7300000000000000001", 1)
 		if err != nil {
 			t.Fatalf("PlanDownload(hevc) failed: %v", err)
 		}
 		if planHEVC.VideoCodec != "hevc" || planHEVC.QualityLabel != "1080P" ||
-			!strings.Contains(planHEVC.VideoURLs[0], "1080p60_hevc_direct.mp4") {
+			!strings.Contains(planHEVC.VideoURLs[0], "1080p30_hevc_direct.mp4") {
 			t.Fatalf("unexpected HEVC plan: %+v", planHEVC)
 		}
 	})

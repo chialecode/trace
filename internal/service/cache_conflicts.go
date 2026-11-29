@@ -1064,14 +1064,22 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 	}
 
 	// (c) Degraded / quality-downgraded remote -> keep V1 untouched.
+	opts := b.currentWorkPlanOptions()
+	prefCodec := resolveDouyinCodecFromOrder(opts.CodecOrder, b.preferredDouyinCodec())
+	capTier := parseDouyinQualityCap(opts.VideoQuality)
+	allowOriginal := capTier <= 0 || capTier >= 2160
+
 	if remoteKind == "video" {
 		if detail.Video == nil || len(detail.Video.URLs) == 0 {
 			return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
 		}
 		if meta.DouyinVideo != nil {
-			localShort := shortEdgePixels(meta.DouyinVideo.Width, meta.DouyinVideo.Height)
-			remoteShort := shortEdgePixels(detail.Video.Width, detail.Video.Height)
-			if localShort > 0 && remoteShort > 0 && remoteShort < localShort && len(detail.OriginalURLs) == 0 {
+			sel, _ := selectDouyinVODStream(&detail, opts.VideoQuality, prefCodec)
+			if sel == nil {
+				sel = detail.Video
+			}
+			if compareDouyinVideoResolution(meta.DouyinVideo.Width, meta.DouyinVideo.Height, meta.DouyinVideo.Gear, sel.Width, sel.Height, sel.Tier, sel.GearName) < 0 &&
+				!(allowOriginal && len(detail.OriginalURLs) > 0) {
 				return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
 			}
 		}
@@ -1096,25 +1104,31 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 	if b != nil && b.settings != nil {
 		dlCfg = b.settings.Get().Download
 	}
-	if dlCfg.SaveCover && len(detail.CoverURLs) > 0 && !hasMediaRole(meta.Media, "cover") {
-		return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+	if dlCfg.SaveCover && len(detail.CoverURLs) > 0 {
+		if !hasMediaRole(meta.Media, "cover") {
+			return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+		}
+		if coverMF, ok := findMediaRoleFile(meta.Media, "cover"); ok {
+			if douyinLocalImageNeedsUpgrade(meta, coverMF, 0, 0, detail.CoverURLs, 0, 0) {
+				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+			}
+		}
 	}
 	if remoteKind == "video" && meta.DouyinVideo != nil {
-		opts := b.currentWorkPlanOptions()
-		prefCodec := resolveDouyinCodecFromOrder(opts.CodecOrder, b.preferredDouyinCodec())
 		isOriginal := strings.EqualFold(meta.DouyinVideo.Gear, "original") || strings.Contains(meta.DouyinVideo.QualityName, "原画")
 		origUnavailable := strings.EqualFold(meta.DouyinVideo.OriginalState, "unavailable")
-		if parseDouyinQualityCap(opts.VideoQuality) <= 0 && len(detail.OriginalURLs) > 0 && !isOriginal && !origUnavailable {
+		if allowOriginal && len(detail.OriginalURLs) > 0 && !isOriginal && !origUnavailable {
 			return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 		}
 		if !isOriginal {
 			if sel, _ := selectDouyinVODStream(&detail, opts.VideoQuality, prefCodec); sel != nil {
-				localShort := shortEdgePixels(meta.DouyinVideo.Width, meta.DouyinVideo.Height)
-				selShort := shortEdgePixels(sel.Width, sel.Height)
-				if localShort > 0 && selShort > localShort {
+				localPixels := int64(meta.DouyinVideo.Width) * int64(meta.DouyinVideo.Height)
+				selPixels := int64(sel.Width) * int64(sel.Height)
+				resCmp := compareDouyinVideoResolution(meta.DouyinVideo.Width, meta.DouyinVideo.Height, meta.DouyinVideo.Gear, sel.Width, sel.Height, sel.Tier, sel.GearName)
+				if resCmp > 0 {
 					return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 				}
-				if localShort > 0 && selShort == localShort {
+				if resCmp == 0 && localPixels > 0 && selPixels > 0 {
 					if meta.DouyinVideo.FPS > 0 && sel.FPS > meta.DouyinVideo.FPS {
 						return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 					}
@@ -1126,27 +1140,67 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 		}
 	}
 	if remoteKind == "dynamic" {
+		belowStd := meta.CacheStandardVersion < library.DouyinCacheStandardVersion
 		for i := 0; i < len(meta.NotePages) && i < len(detail.Pages); i++ {
-			if detail.Pages[i].Kind == douyin.NotePageLivePhoto && strings.TrimSpace(meta.NotePages[i].Motion) == "" {
+			lp := meta.NotePages[i]
+			rp := detail.Pages[i]
+			if rp.Kind == douyin.NotePageLivePhoto && strings.TrimSpace(lp.Motion) == "" {
 				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 			}
-			if meta.NotePages[i].UnknownKind != "" && !detail.Pages[i].UnknownKind {
+			if lp.UnknownKind != "" && !rp.UnknownKind {
 				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 			}
-			if detail.Pages[i].Kind == douyin.NotePageVideo && detail.Pages[i].VideoStream != nil && meta.NotePages[i].VideoInfo != nil {
-				vs := detail.Pages[i].VideoStream
-				vi := meta.NotePages[i].VideoInfo
-				localShort := shortEdgePixels(vi.Width, vi.Height)
-				remoteShort := shortEdgePixels(vs.Width, vs.Height)
-				if localShort > 0 && remoteShort > localShort {
-					return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-				}
-				if localShort > 0 && remoteShort == localShort {
-					if vi.FPS > 0 && vs.FPS > vi.FPS {
+			// Check static image, LivePhoto still frame, or note-video cover upgrade (e.g. .webp/.heic -> .jpeg/.png).
+			if rp.Kind == douyin.NotePageVideo {
+				if lp.Cover != "" && len(rp.ImageURLs) > 0 {
+					localMF, _ := findMediaPathFile(meta.Media, lp.Cover)
+					if localMF.Path == "" {
+						localMF.Path = lp.Cover
+					}
+					// Video-page covers use 0,0 fallback/remote dims (same as single-video
+					// covers) because lp.Width/Height stores video dimensions and Douyin's
+					// video slide node dimensions often reflect the video frame, not the cover.
+					if douyinLocalImageNeedsUpgrade(meta, localMF, 0, 0, rp.ImageURLs, 0, 0) {
 						return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 					}
-					if vi.Bitrate > 0 && vs.BitRate > vi.Bitrate {
+				}
+			} else if lp.Image != "" && len(rp.ImageURLs) > 0 {
+				localMF, _ := findMediaPathFile(meta.Media, lp.Image)
+				if localMF.Path == "" {
+					localMF.Path = lp.Image
+				}
+				if douyinLocalImageNeedsUpgrade(meta, localMF, lp.Width, lp.Height, rp.ImageURLs, rp.Width, rp.Height) {
+					return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+				}
+			}
+			if (rp.Kind == douyin.NotePageVideo || rp.Kind == douyin.NotePageLivePhoto) && rp.VideoStream != nil {
+				vs := rp.VideoStream
+				vi := lp.VideoInfo
+				if vi == nil {
+					if belowStd {
 						return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+					}
+					continue
+				}
+				isOrig := strings.EqualFold(vi.Gear, "original") || strings.Contains(vi.QualityName, "原画")
+				origUnavail := strings.EqualFold(vi.OriginalState, "unavailable")
+				if allowOriginal && len(rp.OriginalURLs) > 0 && !isOrig && !origUnavail {
+					return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+				}
+				if !isOrig {
+					localPixels := int64(vi.Width) * int64(vi.Height)
+					remotePixels := int64(vs.Width) * int64(vs.Height)
+					resCmp := compareDouyinVideoResolution(vi.Width, vi.Height, vi.Gear, vs.Width, vs.Height, vs.Tier, vs.GearName)
+					if resCmp > 0 {
+						return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+					}
+					if resCmp == 0 && localPixels > 0 && remotePixels > 0 {
+						if vi.FPS > 0 && vs.FPS > vi.FPS {
+							return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+						}
+						if vi.Bitrate > 0 && vs.BitRate > vi.Bitrate {
+							return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+						}
 					}
 				}
 			}
@@ -1156,7 +1210,7 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 		}
 	}
 
-	// Tier 0 lock-free metadata backfill: AssetIDs, MediaID, and DouyinCacheStandardVersion = 3.
+	// Tier 0 lock-free metadata backfill: AssetIDs, MediaID, and DouyinCacheStandardVersion = 4.
 	needTier0 := false
 	if len(meta.AssetIDs) == 0 && len(remoteAssets) > 0 {
 		needTier0 = true
@@ -1280,6 +1334,83 @@ func hasMediaRole(media []library.MediaFile, role string) bool {
 		}
 	}
 	return false
+}
+
+func findMediaRoleFile(media []library.MediaFile, role string) (library.MediaFile, bool) {
+	for _, m := range media {
+		if strings.EqualFold(strings.TrimSpace(m.Role), role) && strings.TrimSpace(m.Path) != "" {
+			return m, true
+		}
+	}
+	return library.MediaFile{}, false
+}
+
+func findMediaPathFile(media []library.MediaFile, rel string) (library.MediaFile, bool) {
+	for _, m := range media {
+		if m.Path == rel {
+			return m, true
+		}
+	}
+	return library.MediaFile{}, false
+}
+
+// compareDouyinVideoResolution compares local vs remote Douyin video dimensions
+// using douyin.ClassifyResolutionTier (preserving cinema-widescreen 1080P/4K
+// tiers such as 1920x816) alongside total pixel count so degradation and upgrade
+// checks match both site tiering and download.singleVideoIsDowngraded.
+func compareDouyinVideoResolution(localW, localH int, localGear string, remoteW, remoteH int, remoteTier int, remoteGear string) int {
+	localPixels := int64(localW) * int64(localH)
+	remotePixels := int64(remoteW) * int64(remoteH)
+	if localPixels <= 0 || remotePixels <= 0 {
+		return 0
+	}
+	localTier, _ := douyin.ClassifyResolutionTier(localW, localH, localGear, 0)
+	if remoteTier <= 0 {
+		remoteTier, _ = douyin.ClassifyResolutionTier(remoteW, remoteH, remoteGear, 0)
+	}
+	if remotePixels < localPixels || (localTier > 0 && remoteTier > 0 && remoteTier < localTier) {
+		return -1
+	}
+	if remotePixels > localPixels || (localTier > 0 && remoteTier > 0 && remoteTier > localTier) {
+		return 1
+	}
+	return 0
+}
+
+func douyinLocalImageNeedsUpgrade(meta library.ItemMetadata, mf library.MediaFile, fallbackW, fallbackH int, remoteURLs []string, remoteW, remoteH int) bool {
+	if len(remoteURLs) == 0 {
+		return false
+	}
+	localFull := ""
+	if strings.TrimSpace(meta.ItemDir) != "" && strings.TrimSpace(mf.Path) != "" {
+		if full, err := library.ResolveItemPath(meta.ItemDir, mf.Path); err == nil {
+			localFull = full
+		}
+	}
+	lw, lh := mf.Width, mf.Height
+	if lw <= 0 {
+		lw = fallbackW
+	}
+	if lh <= 0 {
+		lh = fallbackH
+	}
+	return download.ShouldUpgradeLocalImageSlot(
+		localFull,
+		mf.Path,
+		mf.Source,
+		lw,
+		lh,
+		remoteURLs,
+		remoteW,
+		remoteH,
+		download.ImageSlotUpgradeOptions{
+			LocalCacheStandardVersion:  meta.CacheStandardVersion,
+			TargetCacheStandardVersion: library.DouyinCacheStandardVersion,
+			UpgradeCandidate: func(localPath, localSource string) bool {
+				return site.DouyinImageSlotHasUpgrade(localPath, localSource, remoteURLs)
+			},
+		},
+	)
 }
 
 // 2. Weibo posts 0-call list inspection.

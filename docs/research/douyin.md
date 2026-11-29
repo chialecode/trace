@@ -330,17 +330,17 @@ TRACE 登录确认判定式（缺一不可；精确未登录错误码在 [ACT-01
 
 来源：`源码阅读（本机参考索引中的抖音签名与访问上下文实现、单个视频链接解析实现、用户视频列表解析实现，2026-11-12）`。
 
-当 `aweme.images`（或回退路径 `aweme.image_post_info.images`）为非空数组时，该作品为**图文/实况图集**（常见 `aweme_type == 68`，亦见 `2`、`150`）：
+当 `aweme.images`（或回退路径 `aweme.image_post_info.images` / `aweme.image_post_info.image_list`）为非空数组时，该作品为**图文/实况图集**（常见 `aweme_type == 68`，亦见 `2`、`150`）：
 
 | 字段路径 | 含义与无水印/格式规则 |
 | --- | --- |
 | `images[i].uri` | 图床资源唯一键 |
 | `images[i].width` / `images[i].height` | 单张图片像素宽高 |
-| **`images[i].url_list[]`** | **无水印原图 CDN 镜像列表**（通常给出 2～4 个 `*.douyinpic.com` / `*.byteimg.com` 地址）。注意数组不同元素可能是不同转码后缀（常见 `.webp` 与 `.jpeg`；部分实拍图含 `.heic` 源）：若需要桌面端通用解码兼容，优先挑选 `url_list` 中非 `.heic` 的 `.jpeg`/`.png`/`.webp` 直链，下载落盘时以响应 `Content-Type`（`image/jpeg`、`image/webp`、`image/png`）或文件魔数决定最终扩展名，不盲信 URL 路径后缀 |
-| `images[i].download_url_list[]` | **带抖音水印图地址**（URL 模板常含 `tplv-dy-water` 或 `watermark` 字样），TRACE 选流时**跳过不用** |
+| **`images[i].url_list[]`** 与无水印备选字段（`watermark_free_download_url_list`、`origin_image`、`bitrate_images`、`display_image`） | **无水印原图 CDN 镜像列表**（通常给出 2～4 个 `*.douyinpic.com` / `*.byteimg.com` 地址）。数组元素常混有不同编码后缀与 ImageX 模板（如 `~tplv-dy-aweme-images:q75.webp` 与 `~tplv-dy-aweme-images-ds-rs-v1:1440:2614:q80.jpeg`、`~noop.jpeg`、`:0:0`、`.heic`）：TRACE 按像素面积优先，并在同尺寸内按 **`.jpeg`/`.jpg`/`.png` > `.webp`/`.avif`/`.image` > `.heic`** 以及模板质量（`noop`/`:0:0`/无损 > 更高 `qNN` > 更大 `:W:H` 上限，跳过小尺寸缩略图模板）排序，下载落盘仍以文件魔数决定最终扩展名 |
+| `images[i].download_url_list[]` | **带抖音水印图地址**（URL 模板常含 `tplv-dy-water` 或 `watermark` 字样），TRACE 选流时**严格跳过不用** |
 | **`images[i].live_photo_type`** 与 **`images[i].clip_type`** | **实况照片（Live Photo）标识**：普通静态图无 `video`（或 `video: null`）；实况照片单页携带 `live_photo_type == 1`（常见伴随 `clip_type == 5`，其他循环模式可能有不同非零 `clip_type`），且同级带非空 `images[i].video` 对象（仅在 PC Web `aid=6383` 接口完整返回，移动端分享 HTML 常缺失该字段） |
-| **`images[i].video.play_addr.url_list[]`**（及 `images[i].video.bit_rate[]`） | **实况照片对应的无水印动态短片**（通常为 3～5 秒、带声音的 H.264/H.265 MP4 单文件，含 `width`、`height`、`duration`、`data_size`）。若声明 `live_photo_type == 1` 但缺失 `video.play_addr.url_list`，应视为结构异常而非静默退化为静态图 |
-| `music.play_url.url_list[]` 与 `music.is_original_sound` | 图集配乐/原声 MP3/M4A 地址（可能为空——部分受版权保护曲目 `play_url` 下无 `url_list`）。注意：**判断是否为作者原声应读布尔值 `music.is_original_sound`（而非 `music.is_original`，后者表示音乐人发行曲目）**。`url_list` 为空时 TRACE 改用顶层 `video.play_addr` 的地址（下一行：图文上它装的就是配乐），下载后仍按字节判断是不是音频；2026-11-21 实测确认部分空 `play_url` 图文的顶层 `video.play_addr` 指向字节静态域 `*.bytednsdoc.com`（返回有效 MP3 音频），已将 `bytednsdoc.com` 加入抖音媒体域名白名单，且配乐跳转与直播一样允许任意公网 HTTPS 443 域名（IP、本地主机名与 HTTP 仍拦截），失败原因写出具体错误分类与说明 |
+| **`images[i].video.play_addr.url_list[]`**（及 `images[i].video.bit_rate[]`） | **实况照片对应的无水印动态短片**（通常为 3～5 秒、带声音的 H.264/H.265 MP4 单文件，含 `width`、`height`、`duration`、`data_size`；若封装为 QuickTime `.mov` 经 `EnsureLivePhotoMP4Context` 无损改封装为 ISO BMFF `.mp4`）。若声明 `live_photo_type == 1` 但缺失 `video.play_addr.url_list`，应视为结构异常而非静默退化为静态图 |
+| `music.play_url.url_list[]`、`music.extra` 与 `music.is_original_sound` | 图集配乐/原声地址（可能为空——部分受版权保护曲目 `play_url` 下无 `url_list`）。注意：**判断是否为作者原声应读布尔值 `music.is_original_sound`（而非 `music.is_original`，后者表示音乐人发行曲目）**。`play_url.url_list` 为空时 TRACE 依次回退直链形式的 `play_url.uri`、`music.extra` 中的 `original_song_url`/`original_sound_url` 以及顶层 `video.play_addr`（图文上它装的就是配乐），并按 `.flac`/`.wav` > `.m4a`/`.aac` > `.ogg`/`.opus`/`.mp3` 排序，下载后仍按字节魔数校验音频格式；2026-11-21 实测确认部分空 `play_url` 图文的顶层 `video.play_addr` 指向字节静态域 `*.bytednsdoc.com`（返回有效 MP3 音频），已将 `bytednsdoc.com` 加入抖音媒体域名白名单，且配乐跳转与直播一样允许任意公网 HTTPS 443 域名（IP、本地主机名与 HTTP 仍拦截），失败原因写出具体错误分类与说明 |
 | **视频页（图文里混排的视频，`实测（ACT-010 V-04，2026-11-13）`）** | 抖音图文支持把静态图、实况照片、独立视频页与配乐混排在同一条 `images[]` 作品中：单页含非空 `images[i].video.play_addr`（或 `bit_rate[]`）且 `live_photo_type != 1` 时，按**视频页**解析（按 §6.5 同等规则选无水印单文件 MP4 流，以 `images[i].url_list` 作该页封面；实测混排样本在 `aweme/detail` 与无 Cookie CDN 拉取/容器校验中一次通过）。未知形态单页不报错，保底保存 `images[i].url_list` 图片并标记 `unknownKind` |
 | **外层 `aweme.video.play_addr`（必防陷阱！）** | 在图文作品上，顶层 `aweme.video.play_addr` 依然存在，但它里面装的是**背景音乐音频文件**（如 `.mp3` / 音频流），**绝不是视频画面**！解析器必须先判 `len(images) > 0` 走图文分支，绝不能先看 `video.play_addr != nil` 把图文误当成普通视频下载 |
 
@@ -358,7 +358,7 @@ TRACE 登录确认判定式（缺一不可；精确未登录错误码在 [ACT-01
 | **`video.bit_rate[]`** | **无水印** | **选流主数据源**：列出当前作品全部可用转码档位（1080P/720P/540P、不同帧率与 H.264/H.265 编码变体） |
 | `video.play_addr` / `video.play_addr_h264` / `video.play_addr_265` | **无水印** | 默认单路播放流；仅在极少数老旧作品 `video.bit_rate[]` 为空数组时作为兜底候选（需过滤掉混入音频后缀的异常地址） |
 | `video.download_addr` | **带水印（或加密流）** | 烧录了抖音号水印的下载流（URL 常含 `/playwm/` 或 `watermark=1`）；在付费内容上甚至可能指向加密轨，**TRACE 一律排除** |
-| `/aweme/v1/play/?video_id=<uri>&ratio=default&line=0&is_play_url=1&watermark=0...` | 无水印（重定向） | 取站点保存的未转码原画的 302 跳转地址。**TRACE 在画质为“最高”时先用它（[DEC-045](../decisions.md#dec-045)）**：主机 `aweme.snssdk.com`，参数 `video_id=<play_addr.uri>&ratio=default&improve_bitrate=1&watermark=0&line=0`，不带 Cookie；每个 Range 分段都先经它 302 到公共 HTTPS 443 域名。`实测（ACT-018，2026-11-13）`：一条 13.4 秒 4K60 视频的原画为 HEVC `2160×3840`、约 31.8 Mbps、53.3MB，而 `bit_rate[]` 最高档（`adapt_lowest_4_1`）只有 3.6 Mbps、6.0MB。取不到或不是合格单文件 MP4 时回退到 `bit_rate[]` 的直链选流 |
+| `/aweme/v1/play/?video_id=<uri>&ratio=default&line=0&is_play_url=1&watermark=0...` | 无水印（重定向） | 取站点保存的未转码原画的 302 跳转地址。**TRACE 在画质为“最高”或上限 `>= 2160`（4K）时先用它（[DEC-045](../decisions.md#dec-045)）**：主机 `aweme.snssdk.com`，参数 `video_id=<uri>&ratio=default&improve_bitrate=1&watermark=0&line=0`（`play_addr.uri` 为空时依次回退 `play_addr_h264`/`play_addr_265`/`bit_rate[].play_addr.uri`，同时覆盖图文视频页与实况片段），不带 Cookie；每个 Range 分段都先经它 302 到公共 HTTPS 443 域名。`实测（ACT-018，2026-11-13）`：一条 13.4 秒 4K60 视频的原画为 HEVC `2160×3840`、约 31.8 Mbps、53.3MB，而 `bit_rate[]` 最高档（`adapt_lowest_4_1`）只有 3.6 Mbps、6.0MB。取不到、不是合格单文件 MP4，或返回分辨率更小/同分辨率体积更小（码率更低）于最优 `bit_rate[]` 时回退到 `bit_rate[]` 的直链选流并记 `originalState: "unavailable"` |
 
 `video.bit_rate[i]` 单档结构字段：
 
@@ -380,11 +380,11 @@ TRACE 登录确认判定式（缺一不可；精确未登录错误码在 [ACT-01
 - 注意：`entertainment_product_info.market_info.limit_free.in_free == false` 在普通作品上也会出现（只表示“不在限免活动中”），**不能**当作付费信号。
 - 若作品 `charge_info.is_charge_content == true` 且当前登录账号未购买（`has_paid != true`），返回流可能是仅数秒的试看片段，或 MP4 Sample Entry 为 CENC 加密（`encv` / `enca` box）。TRACE 严格遵守版权与访问控制边界：**绝不尝试解密或绕过付费限制**；若识别为未购付费加密流则直接标记 `unavailable` 并向用户说明“付费内容无法缓存”，若仅为公开试看明文流则按试看/不完整提示处理。
 
-**按 DEC-043 的点播选流排序算法**（“先最高分辨率，同档按编码偏好，保存单文件 MP4”）：
+**按 DEC-043 的点播选流排序算法**（“先最高分辨率，再动态范围与高帧率，同规格按编码偏好，保存单文件 MP4”）：
 1. **过滤无效与带水印项**：剔除 `url_list` 为空、含 `/playwm/` 或 `watermark=1`、以及已知桌面端无法硬解/软解的私有编码（如 `is_bytevc1 == 2`）。
-2. **第一优先级——最高分辨率档**：计算短边像素 `short_edge = min(width, height)` 与总像素 `width * height`，将分辨率归一到标准档（如 2160P > 1440P > 1080P > 720P > 540P > 480P，防止 `1072×1920` 与 `1080×1920` 因裁剪几像素被误判跨档），取最高可用分辨率档。
-3. **第二优先级——编码偏好（同分辨率档内）**：按用户在设置中配置的编码偏好（如默认优先 H.264 `is_h265 == 0` 保障任意环境兼容，或用户偏好 HEVC `is_h265 == 1`）排序。
-4. **第三优先级——帧率与码率**：同分辨率、同编码下，按 `FPS` 降序、`bit_rate` 降序、`data_size` 降序决出最优档；在同一档的 `play_addr.url_list[]` 内，**优先排直链 CDN 域名，把 `/aweme/v1/play/` 排在末尾兜底**。
+2. **第一优先级——最高分辨率档（像素优先）**：优先按实际像素 `short_edge = min(width, height)` 归一到标准档（2160P > 1440P > 1080P > 720P > 540P > 480P > 360P，横屏宽银幕按长边兜底如 `1920×816` 归 `1080P`）；仅当像素宽高缺失时才回退 `gear_name` 与 `quality_type`（`1`/`2` → 1080P，`10` → 720P，`20` → 540P），防止 `720P AVC (quality_type: 10)` 误升档压过真正的 `1080P HEVC`。
+3. **第二优先级——动态范围（HDR）与帧率（FPS）**：同分辨率档内，优先选择 HDR（`hdr_type`/`hdr_bit`/`gear_name` 含 `hdr`/`10bit`/`dolby`）与更高帧率（如 1080p60 优于 1080p30）。
+4. **第三优先级——编码偏好、码率与文件大小**：同分辨率、同动态范围与同帧率下，按用户设置的编码偏好（如默认优先 AVC `is_h265 == 0`），再按 `bit_rate` 降序、`data_size` 降序决出最优档；在同一档的 `play_addr.url_list[]` 内，**优先排直链 CDN 域名，把 `/aweme/v1/play/` 排在末尾兜底**。
 
 <a id="media-cdn"></a>
 ## 7. 媒体文件下载与 CDN 行为
@@ -446,7 +446,7 @@ TRACE 登录确认判定式（缺一不可；精确未登录错误码在 [ACT-01
      - `data.<sdk_key>.main.hls`：该档位的 HLS 播放列表地址（`https://pull-hls-*.douyincdn.com/.../index.m3u8?...` 或 `playlist.m3u8`）；
      - `data.<sdk_key>.main.cmaf` / `dash` / `lls`：扩展协议槽位（多数常规直播间为空字符串 `""`）；
      - **`data.<sdk_key>.main.sdk_params`**：**第 2 层转义 JSON 字符串**，解析后包含 `{"VCodec":"h264"|"h265","vbitrate":8000000,"resolution":"1920x1080","gop":2,...}`，**可在真正建立拉流连接前直接预判视频编码是 H.264 还是 H.265**！
-   - 双屏/连麦多流补充：部分双屏直播间在 `room.stream_url.pull_datas`（字典）下按子流 ID 提供同样结构的 `stream_data`，主画面 `pull_data.stream_data` 为空时可读取 `pull_datas` 首个有效项。
+   - 双屏/连麦多流补充：部分双屏直播间在 `room.stream_url.pull_datas`（字典）下按子流 ID 提供同样结构的 `stream_data` 与 `options.qualities`，主画面 `pull_data.stream_data` 为空或无可用 HTTP-FLV 时依次读取 `pull_datas` 中排序后的首个有效项；`options.qualities` 提供的 `level`、`v_bit_rate`、`name` 同时支持除 5 个经典档位外的扩展 `sdk_key`（如 `or4`、`origin_60`、`uhd_60`）。若最高档（如 `origin`）仅提供 HLS 流而回退到较低档 HTTP-FLV（如 `uhd`/`hd`），选流结果显式填充 `DowngradeHint` 提示用户而非静默降级。
 2. **优先级 2（旧版兼容回退）：`room.stream_url.flv_pull_url` 与 `hls_pull_url_map`**
    - 当极少数房间（或精简回放样本）不含 `live_core_sdk_data.pull_data.stream_data` 时，直接读取字典 `stream_url.flv_pull_url`（键为 `ORIGIN`、`FULL_HD1`、`HD1`、`SD1`、`SD2`）与 `stream_url.hls_pull_url_map`（同键名）以及默认单路 `stream_url.hls_pull_url`。
 

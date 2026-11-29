@@ -31,10 +31,14 @@ const (
 	// path-aligned live motion photos, linked video checks, AssetIDs, and legacy
 	// inline link cleanup.
 	BilibiliDynamicStandardVersion = 3
-	// DouyinCacheStandardVersion = 3 covers OriginalState anti-loop tracking,
+	// DouyinCacheStandardVersion = 4 covers v3 (OriginalState anti-loop tracking,
 	// same-resolution higher-bitrate & mixed-note video upgrades, cover backfill,
-	// and AssetIDs/MediaID completion.
-	DouyinCacheStandardVersion = 3
+	// and AssetIDs/MediaID completion) plus .jpeg/.png & ImageX template image/cover
+	// upgrades over .webp/.heic, pixel-first resolution tier & Tier>HDR>FPS>Codec
+	// video selection, OriginalURLs regression guard / >=2160 cap / note-video &
+	// LivePhoto OriginalURLs, LivePhoto VideoInfo & ISO MP4 repackage, and
+	// music.extra BGM recovery.
+	DouyinCacheStandardVersion = 4
 	// WeiboNoWMStandardVersion = 3 is the historical baseline that introduced
 	// dual-save watermark-free (/oslarge/) companion images (DEC-078/DEC-079).
 	WeiboNoWMStandardVersion = 3
