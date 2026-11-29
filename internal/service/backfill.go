@@ -138,12 +138,13 @@ func (b *Backend) scanWeiboBackfillBuckets(excludeKeys map[string]bool) (weiboBa
 }
 
 // weiboNeedsHistoricalOtherBackfill catches historical cached Weibo forwards and
-// unsubscribed creators' posts below WeiboCacheStandardVersion (v4) that need
+// unsubscribed creators' posts below WeiboCacheStandardVersion (v6) that need
 // standard backfill beyond NoWM/legacy-links/editHistory (e.g. truncated long
 // text, missing Origin metadata/AssetIDs, or non-placeholder partial completion;
-// DEC-096). Static-image forwards are excluded when removeWM == false so they
-// never loop infinitely while remaining < v4 until watermark removal is enabled.
-func weiboNeedsHistoricalOtherBackfill(meta library.ItemMetadata, isSubscribed bool, removeWM bool) bool {
+// DEC-096). Because WeiboNoWMState tracks /oslarge/ evaluation independently of
+// CacheStandardVersion, removeWM == false never blocks historical backfill and
+// converges by stamping v6 + WeiboNoWMState="pending".
+func weiboNeedsHistoricalOtherBackfill(meta library.ItemMetadata, isSubscribed bool, _ bool) bool {
 	if meta.SkipAutoRecheck || meta.CacheStandardVersion >= library.WeiboCacheStandardVersion {
 		return false
 	}
@@ -158,28 +159,27 @@ func weiboNeedsHistoricalOtherBackfill(meta library.ItemMetadata, isSubscribed b
 		return true
 	}
 	if isForward && meta.Origin != nil {
-		if !removeWM && len(library.WeiboStaticImageSlotsMissingNoWM(meta)) > 0 {
-			return false
-		}
 		if len(meta.Origin.Links) == 0 && strings.Contains(meta.Origin.Text, "http") {
 			return true
 		}
 		if len(meta.AssetIDs) == 0 && (len(meta.NotePages) > 0 || meta.DouyinVideo != nil) {
 			return true
 		}
-		return removeWM || len(library.WeiboStaticImageSlotsMissingNoWM(meta)) == 0
+		return true
 	}
 	return false
 }
 
 // weiboNeedsQualityBackfill detects cached Weibo items affected by v6 media
 // quality / completeness fixes (including subscribed non-forward posts):
-// placeholder GIFs on disk (self-clearing even at v6 or removeWM == false),
-// videos (FPS/bitrate/HDR/LegacyFallback/inflated bitrate/covers), GIFs missing
+// placeholder GIFs on disk (self-clearing even at v6), videos
+// (FPS/bitrate/HDR/LegacyFallback/inflated bitrate/covers), GIFs missing
 // GIF:true or saved as non-.gif without video, card & video covers, low-res or
 // inflated-manifest static primary images (measured from disk pixels, excluding
 // DEC-078 image_nowm companions), and inline-pic candidates.
-func weiboNeedsQualityBackfill(meta library.ItemMetadata, removeWM bool) bool {
+// Because WeiboNoWMState decouples /oslarge/ evaluation from CacheStandardVersion,
+// removeWM == false never skips quality backfill.
+func weiboNeedsQualityBackfill(meta library.ItemMetadata, _ bool) bool {
 	if !strings.EqualFold(strings.TrimSpace(meta.Site), string(site.Weibo)) || meta.IsArchivedSnapshot() || meta.SkipAutoRecheck {
 		return false
 	}
@@ -194,14 +194,8 @@ func weiboNeedsQualityBackfill(meta library.ItemMetadata, removeWM bool) bool {
 	if meta.CacheStandardVersion >= library.WeiboCacheStandardVersion {
 		return false
 	}
-	// Observable self-clearing GIF flag defect (repaired via Tier-0 even when removeWM == false).
 	if weiboHasSelfClearingGIFFlagDefect(meta) {
 		return true
-	}
-	// Guard non-self-clearing v6 probes against infinite loops when removeWM == false
-	// prevents stamping v6 on posts with un-evaluated static-image NoWM slots.
-	if !removeWM && len(library.WeiboStaticImageSlotsMissingNoWM(meta)) > 0 {
-		return false
 	}
 	if weiboHasNonGIFFormatInGIFSlot(meta) {
 		return true
@@ -1088,7 +1082,7 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 			}
 			if !weiboHasPlaceholderGIFOnDisk(cleaned) && !weiboNeedsQualityBackfill(cleaned, removeWM) && weiboCanStampV4Tier0(cleaned, removeWM, cleaned.EditCount) {
 				syncWeiboLocalMediaMetricsInMeta(&cleaned)
-				cleaned.CacheStandardVersion = library.WeiboCacheStandardVersion
+				stampWeiboStandardAndNoWMState(&cleaned, removeWM)
 			}
 			if _, sErr := m.b.lib.SaveItemMetadataOnly(fresh.ItemDir, cleaned); sErr != nil {
 				m.b.logError("backfill.offline_links", sErr)

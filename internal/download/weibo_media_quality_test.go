@@ -1082,4 +1082,193 @@ func TestBackfillWeiboNoWMCompanionsCapsAtV3OverUnresolvedV6Defects(t *testing.T
 	if res.Item.CacheStandardVersion != library.WeiboNoWMStandardVersion {
 		t.Fatalf("Bucket B must cap CacheStandardVersion at v3 (%d) over inflated/720px static image, got %d", library.WeiboNoWMStandardVersion, res.Item.CacheStandardVersion)
 	}
+	if res.Item.WeiboNoWMState != library.WeiboNoWMStateChecked {
+		t.Fatalf("Bucket B must mark WeiboNoWMState=checked after evaluating all static slots, got %q", res.Item.WeiboNoWMState)
+	}
+}
+
+func TestWeiboNoWMStateDecoupledStampingAndV6PendingFastCDNBackfill(t *testing.T) {
+	fullJPG := makeWatermarkTestJPEG(t, 1200, 1600, color.RGBA{R: 50, G: 120, B: 200, A: 255})
+	nowmJPG := makeWatermarkTestJPEG(t, 1200, 1600, color.RGBA{R: 70, G: 180, B: 90, A: 255})
+	vidMP4 := buildProgressiveMP4WithSpecs(t, 1280, 720, 30, 16*1024)
+
+	mgr, libStore, _, dbPath, _ := setupDouyinDownloadTestEnv(t, http.NotFoundHandler(), 2)
+	cacheDir := filepath.Join(filepath.Dir(dbPath), "cache")
+	mgr.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
+		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			switch {
+			case strings.Contains(req.URL.Path, "/oslarge/nowm_ok_pic.jpg"):
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					ContentLength: int64(len(nowmJPG)),
+					Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+					Body:          io.NopCloser(bytes.NewReader(nowmJPG)),
+				}, nil
+			case strings.Contains(req.URL.Path, "/oslarge/"):
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Header:     http.Header{"Content-Type": []string{"text/plain"}},
+					Body:       io.NopCloser(strings.NewReader("404")),
+				}, nil
+			case strings.Contains(req.URL.Path, "/large/"):
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					ContentLength: int64(len(fullJPG)),
+					Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+					Body:          io.NopCloser(bytes.NewReader(fullJPG)),
+				}, nil
+			default:
+				return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("404"))}, nil
+			}
+		})
+	})
+
+	// 1. Fresh static-image post cached with WatermarkFreeURL=="" (removeWM=false):
+	//    stamps CacheStandardVersion=v6 AND WeiboNoWMState="pending".
+	planOff := WorkDownloadPlanFromSite(site.DownloadPlan{
+		Site:         site.Weibo,
+		ItemKey:      "weibo:dynamic:5099800000000011",
+		TargetID:     "5099800000000011",
+		Kind:         "image_note",
+		CanonicalURL: "https://weibo.com/1000000001/O00098011",
+		AuthorUID:    "1000000001",
+		AuthorName:   "合成博主",
+		Title:        "关闭无水印首次缓存",
+		Desc:         "关闭无水印首次缓存",
+		Images: []site.MediaImageAsset{
+			{Index: 1, MediaRole: "image", Width: 1200, Height: 1600, ImageURLs: []string{"https://wx1.sinaimg.cn/large/nowm_ok_pic.jpg"}},
+		},
+		Media: site.WeiboMediaTransport("Mozilla/5.0 Test", false),
+	})
+	planOff.Pages[0].MediaID = "nowm_ok_pic"
+	t1, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: planOff.TargetID, Kind: "dynamic", Plan: &planOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft := waitForTaskTerminal(t, mgr, t1.TaskID, 10*time.Second); ft.Status != "completed" {
+		t.Fatalf("planOff task failed: %+v", ft)
+	}
+	gotOff, ok, _ := libStore.GetItem(planOff.ItemKey)
+	if !ok || gotOff.CacheStandardVersion != library.WeiboCacheStandardVersion || gotOff.WeiboNoWMState != library.WeiboNoWMStatePending {
+		t.Fatalf("removeWM=false static post must stamp v6 + pending, got std=%d state=%q", gotOff.CacheStandardVersion, gotOff.WeiboNoWMState)
+	}
+	if !library.WeiboNeedsNoWMBackfill(gotOff, true) {
+		t.Fatal("v6 + pending post must satisfy WeiboNeedsNoWMBackfill(..., true)")
+	}
+
+	// 2. BackfillWeiboNoWMCompanions on that v6+pending post downloads NN_nowm, transitions to "checked", preserves v6.
+	resOK, err := mgr.BackfillWeiboNoWMCompanions(context.Background(), gotOff.ItemKey, site.WeiboMediaTransport("Mozilla/5.0 Test", false), nil, nil)
+	if err != nil {
+		t.Fatalf("BackfillWeiboNoWMCompanions(v6+pending 200): %v", err)
+	}
+	if resOK.AddedCompanions != 1 || !resOK.StampedStandard ||
+		resOK.Item.CacheStandardVersion != library.WeiboCacheStandardVersion ||
+		resOK.Item.WeiboNoWMState != library.WeiboNoWMStateChecked ||
+		resOK.Item.NotePages[0].NoWatermark == "" {
+		t.Fatalf("v6+pending 200 backfill mismatch: res=%+v item=%+v", resOK, resOK.Item)
+	}
+	if library.WeiboNeedsNoWMBackfill(resOK.Item, true) {
+		t.Fatal("v6+checked post must not need NoWM backfill again")
+	}
+
+	// 3. BackfillWeiboNoWMCompanions on a v6+pending mixed post (static image + video) whose /oslarge/ is 404:
+	//    must NOT skip due to std==v6 and must NOT downgrade v6 to v3; marks WeiboNoWMState="checked" and converges!
+	mixDir := filepath.Join(cacheDir, "weibo", "100001", "posts", "5099800000000012")
+	if err := os.MkdirAll(filepath.Join(mixDir, "images"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mixDir, "images", "01.jpg"), fullJPG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mixDir, "images", "02.mp4"), vidMP4, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	savedMix, err := libStore.SaveItem(mixDir, library.ItemMetadata{
+		Site: "weibo", Kind: "dynamic", ID: "5099800000000012", RawID: "5099800000000012",
+		Title: "混排v6待补无水印404", Text: "混排v6待补无水印404", Status: "complete",
+		CacheStandardVersion: library.WeiboCacheStandardVersion,
+		WeiboNoWMState:       library.WeiboNoWMStatePending,
+		Author:               library.ItemAuthor{Site: "weibo", UID: "100001", Name: "合成博主"},
+		AssetIDs:             []string{"nowm_404_mix", "1034:5099800000000012"},
+		Media: []library.MediaFile{
+			{Role: "image", Path: "images/01.jpg", Bytes: int64(len(fullJPG)), SHA256: sha256HexBytes(fullJPG), Width: 1200, Height: 1600},
+			{Role: "video", Path: "images/02.mp4", Bytes: int64(len(vidMP4)), SHA256: sha256HexBytes(vidMP4), Width: 1280, Height: 720, Duration: 2},
+		},
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "image", Image: "images/01.jpg", MediaID: "nowm_404_mix", Width: 1200, Height: 1600},
+			{Index: 2, Kind: "video", Video: "images/02.mp4", MediaID: "1034:5099800000000012", Width: 1280, Height: 720, Duration: 2},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res404, err := mgr.BackfillWeiboNoWMCompanions(context.Background(), savedMix.ItemKey, site.WeiboMediaTransport("Mozilla/5.0 Test", false), nil, nil)
+	if err != nil {
+		t.Fatalf("BackfillWeiboNoWMCompanions(v6+pending 404): %v", err)
+	}
+	if res404.AddedCompanions != 0 || !res404.StampedStandard ||
+		res404.Item.CacheStandardVersion != library.WeiboCacheStandardVersion ||
+		res404.Item.WeiboNoWMState != library.WeiboNoWMStateChecked {
+		t.Fatalf("v6+pending 404 backfill must preserve v6 and mark checked, got res=%+v std=%d state=%q",
+			res404, res404.Item.CacheStandardVersion, res404.Item.WeiboNoWMState)
+	}
+	reloadedMix, _, _ := libStore.GetItem(savedMix.ItemKey)
+	if reloadedMix.WeiboNoWMState != library.WeiboNoWMStateChecked || reloadedMix.CacheStandardVersion != library.WeiboCacheStandardVersion {
+		t.Fatalf("v6+pending 404 transition was not persisted to disk/index: std=%d state=%q", reloadedMix.CacheStandardVersion, reloadedMix.WeiboNoWMState)
+	}
+	if library.WeiboNeedsNoWMBackfill(reloadedMix, true) {
+		t.Fatal("v6+checked after 404 must converge to WeiboNeedsNoWMBackfill=false")
+	}
+
+	// 4. Legacy v5 (WeiboNoWMState=="", prior 404) upgraded while removeWM=false preserves "checked" (never flips to "pending").
+	legDir := filepath.Join(cacheDir, "weibo", "100001", "posts", "5099800000000013")
+	if err := os.MkdirAll(filepath.Join(legDir, "images"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lowJPG := makeWatermarkTestJPEG(t, 720, 960, color.RGBA{R: 90, G: 90, B: 90, A: 255})
+	if err := os.WriteFile(filepath.Join(legDir, "images", "01.jpg"), lowJPG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := libStore.SaveItem(legDir, library.ItemMetadata{
+		Site: "weibo", Kind: "dynamic", ID: "5099800000000013", RawID: "5099800000000013",
+		Title: "旧v5静图404兼容", Text: "旧v5静图404兼容", Status: "complete",
+		CacheStandardVersion: 5,
+		WeiboNoWMState:       "",
+		Author:               library.ItemAuthor{Site: "weibo", UID: "100001", Name: "合成博主"},
+		AssetIDs:             []string{"legacy_v5_404"},
+		Media: []library.MediaFile{
+			{Role: "image", Path: "images/01.jpg", Bytes: int64(len(lowJPG)), SHA256: sha256HexBytes(lowJPG), Width: 720, Height: 960},
+		},
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "image", Image: "images/01.jpg", MediaID: "legacy_v5_404", Width: 720, Height: 960},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	legUpgradePlan := planOff
+	legUpgradePlan.ItemKey = "weibo:dynamic:5099800000000013"
+	legUpgradePlan.TargetID = "5099800000000013"
+	legUpgradePlan.Title = "旧v5静图404兼容"
+	legUpgradePlan.Desc = "旧v5静图404兼容"
+	legUpgradePlan.Pages = []PlannedNotePage{{
+		Index:     1,
+		Kind:      "image",
+		MediaID:   "legacy_v5_404",
+		Width:     1200,
+		Height:    1600,
+		ImageURLs: []string{"https://wx1.sinaimg.cn/large/legacy_v5_404.jpg"},
+	}}
+	tLeg, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: legUpgradePlan.TargetID, Kind: "dynamic", Source: "queue", Plan: &legUpgradePlan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft := waitForTaskTerminal(t, mgr, tLeg.TaskID, 10*time.Second); ft.Status != "completed" {
+		t.Fatalf("legacy v5 upgrade failed: %+v", ft)
+	}
+	gotLeg, _, _ := libStore.GetItem(legUpgradePlan.ItemKey)
+	if gotLeg.CacheStandardVersion != library.WeiboCacheStandardVersion || gotLeg.WeiboNoWMState != library.WeiboNoWMStateChecked ||
+		gotLeg.NotePages[0].Width != 1200 || gotLeg.NotePages[0].Height != 1600 {
+		t.Fatalf("legacy v5 upgrade under removeWM=false must upgrade image and preserve checked, got std=%d state=%q pages=%+v",
+			gotLeg.CacheStandardVersion, gotLeg.WeiboNoWMState, gotLeg.NotePages)
+	}
 }

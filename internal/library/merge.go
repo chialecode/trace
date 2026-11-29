@@ -512,6 +512,9 @@ func MergeItemMetadata(local, imported ItemMetadata, mode string, sameContent fu
 	if imported.CacheStandardVersion > out.CacheStandardVersion {
 		out.CacheStandardVersion = imported.CacheStandardVersion
 	}
+	if weiboNoWMStateRank(imported.WeiboNoWMState) > weiboNoWMStateRank(out.WeiboNoWMState) {
+		out.WeiboNoWMState = imported.WeiboNoWMState
+	}
 	if imported.RecheckedStandardVersion > out.RecheckedStandardVersion {
 		out.RecheckedStandardVersion = imported.RecheckedStandardVersion
 		if imported.RecheckedAt != "" {
@@ -721,6 +724,17 @@ func MergeItemMetadata(local, imported ItemMetadata, mode string, sameContent fu
 	out.PendingParts = nil
 	sanitizeManifestConflictFields(&out)
 	return out, renames
+}
+
+func weiboNoWMStateRank(state string) int {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case WeiboNoWMStateChecked:
+		return 2
+	case WeiboNoWMStatePending:
+		return 1
+	default:
+		return 0
+	}
 }
 
 func sameSegment(a, b LiveSegmentInfo) bool {
