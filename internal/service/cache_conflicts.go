@@ -3416,6 +3416,15 @@ func bilibiliPartStreamAtCeiling(part library.VideoPartRecord, dlCfg settings.Do
 		return false
 	}
 	capQn := parseBilibiliQualityCap(dlCfg.VideoQuality)
+	isCapped := capQn > 0 && capQn != 127
+	for _, q := range part.Available.AcceptQuality {
+		if isCapped && bilibili.QualityRank(q) > bilibili.QualityRank(capQn) {
+			continue
+		}
+		if bilibili.QualityRank(q) > bilibili.QualityRank(part.Video.Quality) {
+			return false
+		}
+	}
 	effectiveTarget := capQn
 	if part.Available.BestVideo > 0 && bilibili.QualityRank(part.Available.BestVideo) < bilibili.QualityRank(effectiveTarget) {
 		effectiveTarget = part.Available.BestVideo
@@ -3785,12 +3794,15 @@ func (b *Backend) probeBilibiliCachedVideo(
 				title:   trimQueueSummaryTitle(firstNonEmpty(vd.Title, freshMeta.Title, bvid)),
 			}, nil
 		}
+		hasPendingSidecarDefrag := download.HasPendingBilibiliAudioSidecarDefrag(freshMeta)
 		freshMeta.UpgradeCheckedAt = nowStr
 		freshMeta.RecheckedAt = nowStr
-		freshMeta.RecheckedStandardVersion = library.BilibiliVideoStandardVersion
+		if !hasPendingSidecarDefrag {
+			freshMeta.RecheckedStandardVersion = library.BilibiliVideoStandardVersion
+		}
 		freshMeta.UpgradeAvailable = false
 		freshMeta.UpgradeHint = ""
-		if freshMeta.Status == "complete" && len(freshMeta.Missing) == 0 && freshMeta.CacheStandardVersion < library.BilibiliVideoStandardVersion {
+		if !hasPendingSidecarDefrag && bilibiliVideoCanStampStandardMeta(freshMeta) && freshMeta.CacheStandardVersion < library.BilibiliVideoStandardVersion {
 			freshMeta.CacheStandardVersion = library.BilibiliVideoStandardVersion
 		}
 		if freshMeta.ItemDir != "" {
@@ -3813,7 +3825,11 @@ func (b *Backend) probeBilibiliCachedVideo(
 			continue
 		}
 		probedAny = true
-		playPlan, pErr := b.bili.PlayURL(probeCtx, bvid, lp.CID, playOpts)
+		partOpts := playOpts
+		if partOpts.TargetQn > 0 && partOpts.TargetQn != 127 && bilibili.QualityRank(lp.Video.Quality) > bilibili.QualityRank(partOpts.TargetQn) {
+			partOpts.TargetQn = lp.Video.Quality
+		}
+		playPlan, pErr := b.bili.PlayURL(probeCtx, bvid, lp.CID, partOpts)
 		if pErr != nil {
 			isBlockedOrForbidden := bilibili.IsKind(pErr, bilibili.ErrKindForbidden) ||
 				site.IsKind(pErr, site.ErrKindForbidden) ||
@@ -3827,10 +3843,11 @@ func (b *Backend) probeBilibiliCachedVideo(
 			}
 			return queueEnqueued{}, pErr
 		}
+		audioFloor := bilibili.EffectiveAudioFloor(lp.Audio.Quality, partOpts, playPlan.Available)
 		videoBetter := bilibili.QualityRank(playPlan.Video.Quality) > bilibili.QualityRank(lp.Video.Quality)
 		audioBetter := playPlan.Audio != nil && biliAudioPriority(playPlan.Audio.Quality) > biliAudioPriority(lp.Audio.Quality)
 		videoDowngraded := bilibili.QualityRank(playPlan.Video.Quality) < bilibili.QualityRank(lp.Video.Quality)
-		audioDowngraded := playPlan.Audio != nil && lp.Audio.Quality > 0 && biliAudioPriority(playPlan.Audio.Quality) < biliAudioPriority(lp.Audio.Quality)
+		audioDowngraded := audioFloor > 0 && (playPlan.Audio == nil || biliAudioPriority(playPlan.Audio.Quality) < biliAudioPriority(audioFloor))
 
 		if videoDowngraded || audioDowngraded {
 			anyDowngraded = true
@@ -3907,18 +3924,33 @@ func (b *Backend) probeBilibiliCachedVideo(
 	}
 
 	// (a) No-op (already at current standard and streams probed): stamp RecheckedAt so subsequent sweeps skip with 0 calls!
+	hasPendingSidecarDefrag := download.HasPendingBilibiliAudioSidecarDefrag(freshMeta)
 	freshMeta.Title = firstNonEmpty(vd.Title, freshMeta.Title)
 	freshMeta.Desc = firstNonEmpty(vd.Desc, freshMeta.Desc)
 	freshMeta.UpgradeCheckedAt = nowStr
 	freshMeta.RecheckedAt = nowStr
-	freshMeta.RecheckedStandardVersion = library.BilibiliVideoStandardVersion
+	if !hasPendingSidecarDefrag {
+		freshMeta.RecheckedStandardVersion = library.BilibiliVideoStandardVersion
+	}
 	freshMeta.UpgradeAvailable = false
 	freshMeta.UpgradeHint = ""
-	if freshMeta.CacheStandardVersion < library.BilibiliVideoStandardVersion {
+	if !hasPendingSidecarDefrag && bilibiliVideoCanStampStandardMeta(freshMeta) && freshMeta.CacheStandardVersion < library.BilibiliVideoStandardVersion {
 		freshMeta.CacheStandardVersion = library.BilibiliVideoStandardVersion
 	}
 	if freshMeta.ItemDir != "" {
 		_, _ = b.lib.SaveItem(freshMeta.ItemDir, freshMeta)
 	}
 	return queueEnqueued{itemKey: itemKey, probedNoTask: true}, nil
+}
+
+func bilibiliVideoCanStampStandardMeta(meta library.ItemMetadata) bool {
+	if meta.Status != "complete" || library.NeedsCompletion(meta) || len(meta.Missing) > 0 {
+		return false
+	}
+	for _, part := range meta.Parts {
+		if part.Available.Downgraded {
+			return false
+		}
+	}
+	return true
 }
