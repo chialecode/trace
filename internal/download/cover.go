@@ -3,6 +3,7 @@ package download
 import (
 	"context"
 	"os"
+	"strings"
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
@@ -14,7 +15,8 @@ func (m *Manager) saveVideoCover(ctx context.Context, task *Task, meta *library.
 		clearMissing(meta, "cover")
 		return nil
 	}
-	rel := "cover" + guessImageExt(coverURL)
+	guessedExt := guessImageExt(coverURL)
+	rel := "cover" + guessedExt
 	for _, file := range meta.Media {
 		if file.Role != "cover" {
 			continue
@@ -22,7 +24,8 @@ func (m *Manager) saveVideoCover(ctx context.Context, task *Task, meta *library.
 		rel = file.Path
 		break
 	}
-	saved, err := m.downloadBilibiliImageStaged(ctx, task, meta.ItemDir, *meta, true, "cover", rel, coverURL, 0, 0)
+	isGIFSlot := strings.EqualFold(guessedExt, ".gif")
+	saved, err := m.downloadBilibiliImageStaged(ctx, task, meta.ItemDir, *meta, true, "cover", rel, coverURL, 0, 0, isGIFSlot)
 	if err != nil {
 		addMissing(meta, "cover", "封面保存失败 ("+bilibili.KindOf(err)+")")
 		if isStopError(err) || isStorageError(err) || ctx.Err() != nil {
@@ -30,7 +33,17 @@ func (m *Manager) saveVideoCover(ctx context.Context, task *Task, meta *library.
 		}
 		return nil
 	}
-	meta.Media = mergeMediaFiles(meta.Media, []library.MediaFile{*saved})
+	kept := make([]library.MediaFile, 0, len(meta.Media))
+	for _, file := range meta.Media {
+		if file.Role == "cover" && file.Path != saved.Path {
+			if oldFull, rErr := library.ResolveItemPath(meta.ItemDir, file.Path); rErr == nil {
+				_ = os.Remove(oldFull)
+			}
+			continue
+		}
+		kept = append(kept, file)
+	}
+	meta.Media = mergeMediaFiles(kept, []library.MediaFile{*saved})
 	clearMissing(meta, "cover")
 	return m.saveVideoManifest(task, meta, false)
 }

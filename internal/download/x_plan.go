@@ -1274,9 +1274,7 @@ func (m *Manager) executeXPostTask(
 
 			var vidMedia *library.MediaFile
 			var vErr error
-			pageUpgradesLocal := reusableLP.VideoInfo == nil ||
-				(page.Width*page.Height > reusableLP.VideoInfo.Width*reusableLP.VideoInfo.Height) ||
-				(page.Bitrate > reusableLP.VideoInfo.Bitrate && reusableLP.VideoInfo.Bitrate > 0)
+			pageUpgradesLocal := reusableLP.VideoInfo == nil || notePageVideoNeedsUpgrade(reusableLP.VideoInfo, page)
 			if hasProtectedLocal && !isConflict && canReuseLocal && reusableLP.Video != "" && !pageUpgradesLocal {
 				vidMedia, _ = copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir)
 			}

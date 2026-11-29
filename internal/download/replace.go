@@ -1594,13 +1594,20 @@ func (m *Manager) stageSingleBilibiliPart(
 
 // --- Bilibili Dynamic Conflict Check ---
 
+func stripBilibiliImageProcessingSuffix(p string) string {
+	if at := strings.IndexByte(p, '@'); at >= 0 {
+		return p[:at]
+	}
+	return p
+}
+
 func cleanBilibiliImageIdentity(rawURL string) string {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
 		return ""
 	}
 	if u, err := url.Parse(trimmed); err == nil && u.Path != "" {
-		base := path.Base(u.Path)
+		base := path.Base(stripBilibiliImageProcessingSuffix(u.Path))
 		if tok := library.SanitizeMediaToken(strings.TrimSuffix(base, path.Ext(base))); tok != "" {
 			return tok
 		}
@@ -1609,11 +1616,67 @@ func cleanBilibiliImageIdentity(rawURL string) string {
 }
 
 func bilibiliSourceKey(rawURL string) string {
-	if clean := sanitizeStoredURL(rawURL); clean != "" {
-		return clean
+	key := sanitizeStoredURL(rawURL)
+	if key == "" {
+		key, _, _ = strings.Cut(strings.TrimSpace(rawURL), "?")
 	}
-	base, _, _ := strings.Cut(strings.TrimSpace(rawURL), "?")
-	return base
+	if u, err := url.Parse(key); err == nil && u.Path != "" {
+		if at := strings.IndexByte(u.Path, '@'); at >= 0 {
+			u.Path = u.Path[:at]
+			u.RawPath = ""
+			return u.String()
+		}
+		return key
+	}
+	return stripBilibiliImageProcessingSuffix(key)
+}
+
+func isSafeBilibiliDynamicSupersetEnrichment(local library.ItemMetadata, localImages []library.MediaFile, dynImages []bilibili.DynamicMedia, videoRefs []string) bool {
+	targetStd := library.SiteCacheStandardVersion("bilibili", "dynamic")
+	if targetStd <= 0 || local.CacheStandardVersion >= targetStd {
+		return false
+	}
+	if len(dynImages) < len(localImages) || len(videoRefs) < len(local.Videos) {
+		return false
+	}
+	if len(dynImages) == len(localImages) && len(videoRefs) == len(local.Videos) {
+		return false
+	}
+	rIdx := 0
+	for _, li := range localImages {
+		lKey := bilibiliSourceKey(li.Source)
+		if lKey == "" {
+			return false
+		}
+		matched := false
+		for rIdx < len(dynImages) {
+			rKey := bilibiliSourceKey(dynImages[rIdx].URL)
+			rIdx++
+			if rKey != "" && rKey == lKey {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	vIdx := 0
+	for _, lv := range local.Videos {
+		matched := false
+		for vIdx < len(videoRefs) {
+			rv := videoRefs[vIdx]
+			vIdx++
+			if rv == lv {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
 }
 
 func parseDynamicImageSlotIndex(relPath string, fallbackIdx int) int {
@@ -1644,32 +1707,35 @@ func classifyBilibiliDynamicVsLocal(local library.ItemMetadata, dyn bilibili.Dyn
 	}
 
 	isPartial := local.Status != "complete" || len(local.Missing) > 0
+	safeSuperset := isSafeBilibiliDynamicSupersetEnrichment(local, localImages, dyn.Images, videoRefs)
 	reasonKind := ""
 	diffDesc := ""
-	if len(dyn.Images) < len(localImages) || (!isPartial && len(localImages) != len(dyn.Images)) {
-		reasonKind = ConflictReasonMedia
-		diffDesc = fmt.Sprintf("配图数量变更（%d 张 -> %d 张）", len(localImages), len(dyn.Images))
-	} else {
-		for i, li := range localImages {
-			slot := parseDynamicImageSlotIndex(li.Path, i)
-			if slot < 0 || slot >= len(dyn.Images) {
-				reasonKind = ConflictReasonMedia
-				diffDesc = fmt.Sprintf("配图数量变更（%d 张 -> %d 张）", len(localImages), len(dyn.Images))
-				break
-			}
-			lSrc := bilibiliSourceKey(li.Source)
-			rSrc := bilibiliSourceKey(dyn.Images[slot].URL)
-			if lSrc != "" && rSrc != "" && lSrc != rSrc {
-				reasonKind = ConflictReasonMedia
-				diffDesc = fmt.Sprintf("第 %d 张配图已替换", slot+1)
-				break
+	if !safeSuperset {
+		if len(dyn.Images) < len(localImages) || (!isPartial && len(localImages) != len(dyn.Images)) {
+			reasonKind = ConflictReasonMedia
+			diffDesc = fmt.Sprintf("配图数量变更（%d 张 -> %d 张）", len(localImages), len(dyn.Images))
+		} else {
+			for i, li := range localImages {
+				slot := parseDynamicImageSlotIndex(li.Path, i)
+				if slot < 0 || slot >= len(dyn.Images) {
+					reasonKind = ConflictReasonMedia
+					diffDesc = fmt.Sprintf("配图数量变更（%d 张 -> %d 张）", len(localImages), len(dyn.Images))
+					break
+				}
+				lSrc := bilibiliSourceKey(li.Source)
+				rSrc := bilibiliSourceKey(dyn.Images[slot].URL)
+				if lSrc != "" && rSrc != "" && lSrc != rSrc {
+					reasonKind = ConflictReasonMedia
+					diffDesc = fmt.Sprintf("第 %d 张配图已替换", slot+1)
+					break
+				}
 			}
 		}
-	}
 
-	if reasonKind == "" && !equalStringSlices(local.Videos, videoRefs) {
-		reasonKind = ConflictReasonMedia
-		diffDesc = "关联投稿视频列表已变更"
+		if reasonKind == "" && !equalStringSlices(local.Videos, videoRefs) {
+			reasonKind = ConflictReasonMedia
+			diffDesc = "关联投稿视频列表已变更"
+		}
 	}
 
 	if reasonKind == "" {
@@ -1802,8 +1868,13 @@ func planUpgradesSingleVideo(local library.ItemMetadata, plan WorkDownloadPlan) 
 	if localPixels > 0 && planPixels > localPixels {
 		return true
 	}
-	if dv.Bitrate > 0 && plan.Bitrate > dv.Bitrate && (localPixels == 0 || planPixels >= localPixels) {
-		return true
+	if localPixels == 0 || planPixels >= localPixels {
+		if dv.Bitrate > 0 && plan.Bitrate > dv.Bitrate {
+			return true
+		}
+		if dv.FPS > 0 && plan.FPS > dv.FPS {
+			return true
+		}
 	}
 	return false
 }
@@ -1963,7 +2034,7 @@ func classifyWorkPlanVsLocal(local library.ItemMetadata, plan WorkDownloadPlan, 
 	if local.Kind != "" && plan.Kind != "" && local.Kind != plan.Kind {
 		reasonKind = ConflictReasonMedia
 		diffDesc = fmt.Sprintf("作品类型变更（%s -> %s）", local.Kind, plan.Kind)
-	} else if !isXArticleUpgrade && localIsSingleVideo != planIsSingleVideo && (localHasValidMedia(local) || planHasAnyMediaURLs(plan)) && !isSafeXThreadAppend(local, plan) {
+	} else if !isXArticleUpgrade && localIsSingleVideo != planIsSingleVideo && (localHasValidMedia(local) || planHasAnyMediaURLs(plan)) && !isSafeXThreadAppend(local, plan) && !isSafeSupersetMediaEnrichment(local, plan) {
 		reasonKind = ConflictReasonMedia
 		diffDesc = "媒体形态变更（视频与图文互换）"
 	} else if planIsSingleVideo {
@@ -1987,8 +2058,8 @@ func classifyWorkPlanVsLocal(local library.ItemMetadata, plan WorkDownloadPlan, 
 		}
 	} else if !isXArticleUpgrade && (len(local.NotePages) > 0 || len(plan.Pages) > 0) {
 		if len(local.NotePages) != len(plan.Pages) {
-			// Check X self-thread pure append/ancestor prepend: if root + existing pages match and extra pages belong to thread replies/ancestors, allow safe enrichment!
-			if !isSafeXThreadAppend(local, plan) {
+			// Check X self-thread pure append/ancestor prepend or legacy cache-standard superset enrichment.
+			if !isSafeXThreadAppend(local, plan) && !isSafeSupersetMediaEnrichment(local, plan) {
 				reasonKind = ConflictReasonMedia
 				diffDesc = fmt.Sprintf("媒体数量变更（%d 项 -> %d 项）", len(local.NotePages), len(plan.Pages))
 			}
@@ -2103,9 +2174,132 @@ func classifyWorkPlanVsLocal(local library.ItemMetadata, plan WorkDownloadPlan, 
 	}, true, nil
 }
 
+// isSafeSupersetMediaEnrichment reports whether plan non-destructively enriches
+// an older cache entry (below the active SiteCacheStandardVersion) by adding
+// newly extracted media while preserving every existing local media item in
+// order without replacement, deletion, or post edits.
+func isSafeSupersetMediaEnrichment(local library.ItemMetadata, plan WorkDownloadPlan) bool {
+	targetStd := library.SiteCacheStandardVersion(string(plan.Site), firstNonEmptyStr(plan.Kind, local.Kind))
+	if targetStd <= 0 || local.CacheStandardVersion >= targetStd {
+		return false
+	}
+	if (plan.EditCount > 0 && plan.EditCount > local.EditCount) ||
+		(plan.EditTs > 0 && local.EditTs > 0 && plan.EditTs > local.EditTs) {
+		return false
+	}
+
+	planIsSingleVideo := len(plan.Pages) == 0 && (len(plan.VideoURLs) > 0 || len(plan.OriginalURLs) > 0)
+	localIsSingleVideo := len(local.NotePages) == 0 && ((local.DouyinVideo != nil && local.DouyinVideo.File != "") || local.Kind == "video")
+
+	// Case 1: local had zero media pages and no single video; plan now extracts media.
+	if !localIsSingleVideo && len(local.NotePages) == 0 && !localHasValidMedia(local) {
+		return len(plan.Pages) > 0 || planIsSingleVideo
+	}
+
+	// Case 2: local had a single video; plan now expands to multi-page media containing that exact video.
+	if localIsSingleVideo && len(plan.Pages) > 1 {
+		for _, pp := range plan.Pages {
+			if localSingleVideoMatchesPlanPage(local, plan.Site, pp) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Case 3: local had N note pages; plan has M > N pages containing all N local pages in order.
+	if len(local.NotePages) == 0 || len(plan.Pages) <= len(local.NotePages) {
+		return false
+	}
+	pIdx := 0
+	for i, lp := range local.NotePages {
+		matched := false
+		for pIdx < len(plan.Pages) {
+			pp := plan.Pages[pIdx]
+			pIdx++
+			if localPageMatchesPlanPage(local, i, lp, plan.Site, pp) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+func localSingleVideoMatchesPlanPage(local library.ItemMetadata, siteID site.ID, pp PlannedNotePage) bool {
+	pKind := normalizeComparablePageKind(siteID, pp.Kind, strings.EqualFold(pp.Kind, "gif") || strings.EqualFold(pp.Kind, "animated_gif"))
+	if pKind != "video" {
+		return false
+	}
+	lID := ""
+	if local.DouyinVideo != nil {
+		lID = library.SanitizeMediaToken(local.DouyinVideo.MediaID)
+	}
+	if lID == "" && len(local.AssetIDs) == 1 {
+		lID = library.SanitizeMediaToken(local.AssetIDs[0])
+	}
+	pID := library.SanitizeMediaToken(pp.MediaID)
+	if lID != "" && pID != "" {
+		return lID == pID
+	}
+	if local.Duration > 0 && pp.DurationSec > 0 {
+		return !durationChangedSubstantively(local.Duration, pp.DurationSec)
+	}
+	return false
+}
+
+func localPageSourceKey(local library.ItemMetadata, lp library.NotePageRecord) string {
+	paths := []string{lp.Image, lp.Video, lp.Cover}
+	for _, want := range paths {
+		if strings.TrimSpace(want) == "" {
+			continue
+		}
+		for _, mf := range local.Media {
+			if mf.Path == want && strings.TrimSpace(mf.Source) != "" {
+				return bilibiliSourceKey(mf.Source)
+			}
+		}
+	}
+	return ""
+}
+
+func localPageMatchesPlanPage(local library.ItemMetadata, localIdx int, lp library.NotePageRecord, siteID site.ID, pp PlannedNotePage) bool {
+	lKind := normalizeComparablePageKind(siteID, lp.Kind, lp.GIF)
+	pKind := normalizeComparablePageKind(siteID, pp.Kind, strings.EqualFold(pp.Kind, "gif") || strings.EqualFold(pp.Kind, "animated_gif"))
+	if lKind != pKind && !(lKind == "image" && pKind == "motion") && lKind != "unknown" {
+		return false
+	}
+	lID := library.SanitizeMediaToken(lp.MediaID)
+	if lID == "" && localIdx >= 0 && localIdx < len(local.AssetIDs) {
+		lID = library.SanitizeMediaToken(local.AssetIDs[localIdx])
+	}
+	pID := library.SanitizeMediaToken(pp.MediaID)
+	if lID != "" && pID != "" {
+		return lID == pID
+	}
+	if lSrc := localPageSourceKey(local, lp); lSrc != "" {
+		for _, u := range pp.ImageURLs {
+			if rSrc := bilibiliSourceKey(u); rSrc != "" && rSrc == lSrc {
+				return true
+			}
+		}
+		for _, u := range pp.VideoURLs {
+			if rSrc := bilibiliSourceKey(u); rSrc != "" && rSrc == lSrc {
+				return true
+			}
+		}
+	}
+	if lKind == "video" && lp.Duration > 0 && pp.DurationSec > 0 {
+		return !durationChangedSubstantively(lp.Duration, pp.DurationSec)
+	}
+	return false
+}
+
 // isSafeXArticleUpgrade reports whether plan non-destructively upgrades an older
-// X article post cached only as a degraded CardKindArticle / URL stub into a
-// full offline ItemArticle (DEC-093 / DEC-096).
+// X article post (direct, retweeted, or quoted) cached only as a degraded
+// CardKindArticle / URL stub into a full offline ItemArticle (DEC-093 / DEC-096).
 func isSafeXArticleUpgrade(local library.ItemMetadata, plan WorkDownloadPlan) bool {
 	if plan.Site != site.X || local.Article != nil || plan.Article == nil {
 		return false
@@ -2113,7 +2307,27 @@ func isSafeXArticleUpgrade(local library.ItemMetadata, plan WorkDownloadPlan) bo
 	if local.Card != nil && strings.EqualFold(strings.TrimSpace(local.Card.Kind), "article") {
 		return true
 	}
+	belowStd := local.CacheStandardVersion < library.XCacheStandardVersion
+	if originHasArticleUpgradeSignal(local.Origin, belowStd, 0) {
+		return true
+	}
+	if belowStd && strings.EqualFold(strings.TrimSpace(local.DynamicType), "DYNAMIC_TYPE_FORWARD") {
+		return true
+	}
 	return isDegradedXArticleStubText(extractLocalRootText(local))
+}
+
+func originHasArticleUpgradeSignal(orig *library.ItemOrigin, belowStd bool, depth int) bool {
+	if orig == nil || depth > 4 {
+		return false
+	}
+	if orig.Card != nil && strings.EqualFold(strings.TrimSpace(orig.Card.Kind), "article") {
+		return true
+	}
+	if belowStd && (strings.TrimSpace(orig.ID) != "" || isDegradedXArticleStubText(orig.Text)) {
+		return true
+	}
+	return originHasArticleUpgradeSignal(orig.Origin, belowStd, depth+1)
 }
 
 func isDegradedXArticleStubText(raw string) bool {
