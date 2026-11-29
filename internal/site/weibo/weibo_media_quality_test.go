@@ -192,7 +192,7 @@ func TestWeiboGetVideoKeepsRicherComponentAndGetPostFallback(t *testing.T) {
 						"title": "独立组件高清视频",
 						"author": "合成博主",
 						"author_id": "1000000001",
-						"cover_image": "//wx1.sinaimg.cn/large/comp_cover.jpg",
+						"cover_image": "//wx1.sinaimg.cn/orj960/comp_cover.jpg",
 						"duration": 22,
 						"urls": {
 							"超清 2K60": "//f.video.weibocdn.com/comp_2k60.mp4?template=2560x1440.25.0",
@@ -236,6 +236,9 @@ func TestWeiboGetVideoKeepsRicherComponentAndGetPostFallback(t *testing.T) {
 	if vr.HostPost == nil || vr.HostPost.Video == nil || vr.HostPost.Video.Selected == nil ||
 		vr.HostPost.Video.Selected.ShortEdge != 1440 || vr.HostPost.Video.Selected.FPS != 60 {
 		t.Fatalf("GetVideo did not preserve richer 2K60 component stream on HostPost: %+v", vr.HostPost)
+	}
+	if vr.Video == nil || vr.Video.CoverURL != "https://wx1.sinaimg.cn/large/comp_cover.jpg" {
+		t.Fatalf("GetVideo did not promote cover_image from /orj960/ to /large/: %+v", vr.Video)
 	}
 
 	// 2. GetPost: statuses/show returns LegacyFallback 720p with 1034: oid -> bounded 1-shot /tv/api/component upgrades to 2K60!
@@ -309,7 +312,7 @@ func TestWeiboStaticImageWOriginalAreaZeroCardCoversInlinePicsLivePhotosAndGIFs(
 					"p_inline_extra": {
 						"pic_id": "p_inline_extra",
 						"type": "pic",
-						"original": {"url": "https://wx3.sinaimg.cn/orj960/p_inline_extra.jpg"}
+						"original": {"url": "https://wx3.sinaimg.cn/orj960/p_inline_extra.jpg", "width": 960, "height": 720}
 					}
 				}
 			}
@@ -354,9 +357,9 @@ func TestWeiboStaticImageWOriginalAreaZeroCardCoversInlinePicsLivePhotosAndGIFs(
 			t.Fatalf("non-.gif URL must be excluded from GIF FallbackURLs: %v", post.Images[4].FallbackURLs)
 		}
 	}
-	// InlinePicURL deduplicated & promoted from /orj960/ to /large/.
-	if post.Images[5].PicID != "p_inline_extra" || post.Images[5].URL != "https://wx3.sinaimg.cn/large/p_inline_extra.jpg" {
-		t.Fatalf("inline pic not extracted/promoted: %+v", post.Images[5])
+	// InlinePicURL deduplicated & promoted from /orj960/ to /large/ with old compressed dims cleared.
+	if post.Images[5].PicID != "p_inline_extra" || post.Images[5].URL != "https://wx3.sinaimg.cn/large/p_inline_extra.jpg" || post.Images[5].Width != 0 || post.Images[5].Height != 0 {
+		t.Fatalf("inline pic not extracted/promoted with cleared dims: %+v", post.Images[5])
 	}
 	// Adapter wires GIFVideoURL onto asset.VideoURLs for MediaKindGIF.
 	adapter := NewAdapter(client)

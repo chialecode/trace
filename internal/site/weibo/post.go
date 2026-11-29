@@ -839,7 +839,7 @@ func (c *Client) GetVideo(ctx context.Context, oid string, opts ...PostOptions) 
 	if title == "" {
 		title = strings.TrimSpace(pi.Text)
 	}
-	coverURL := normalizeWeiboMediaURL(pi.CoverImage, c.allowLocalhost)
+	coverURL := promoteSinaimgPreviewToLarge(normalizeWeiboMediaURL(pi.CoverImage, c.allowLocalhost), c.allowLocalhost)
 	durSec := int(parseJSONFloat64(pi.Duration) + 0.5)
 
 	streams := parseComponentVideoStreams(pi.URLs, pi.StreamHD, pi.StreamURL, durSec, opt.StreamOptions, c.allowLocalhost)
@@ -3128,6 +3128,8 @@ func (c *Client) extractURLStructInlineImages(items []rawURLStruct, rewriter fun
 				if promoted := promoteSinaimgPreviewToLarge(asset.URL, c.allowLocalhost); promoted != "" && promoted != asset.URL {
 					asset.URL = promoted
 					asset.PublicPreviewURL = SafePublicImageURL(promoted)
+					asset.Width = 0
+					asset.Height = 0
 					if asset.Kind != MediaKindGIF && rewriter != nil {
 						if rewritten, rOK := rewriter(asset.PicID, promoted); rOK && rewritten != "" && rewritten != promoted {
 							asset.WatermarkFreeURL = rewritten

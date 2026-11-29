@@ -186,14 +186,17 @@ func weiboNeedsQualityBackfill(meta library.ItemMetadata, removeWM bool) bool {
 	if meta.CacheStandardVersion >= library.WeiboCacheStandardVersion {
 		return false
 	}
-	// Observable self-clearing GIF defects (eligible even when removeWM == false).
-	if weiboHasGIFQualityDefect(meta) {
+	// Observable self-clearing GIF flag defect (repaired via Tier-0 even when removeWM == false).
+	if weiboHasSelfClearingGIFFlagDefect(meta) {
 		return true
 	}
 	// Guard non-self-clearing v5 probes against infinite loops when removeWM == false
 	// prevents stamping v5 on posts with un-evaluated static-image NoWM slots.
 	if !removeWM && len(library.WeiboStaticImageSlotsMissingNoWM(meta)) > 0 {
 		return false
+	}
+	if weiboHasNonGIFFormatInGIFSlot(meta) {
+		return true
 	}
 	if weiboHasVideoMedia(meta) {
 		return true
@@ -210,15 +213,10 @@ func weiboNeedsQualityBackfill(meta library.ItemMetadata, removeWM bool) bool {
 	return false
 }
 
-func weiboHasGIFQualityDefect(meta library.ItemMetadata) bool {
+func weiboHasSelfClearingGIFFlagDefect(meta library.ItemMetadata) bool {
 	if len(meta.NotePages) > 0 {
 		for _, pg := range meta.NotePages {
-			imgLower := strings.ToLower(strings.TrimSpace(pg.Image))
-			if strings.HasSuffix(imgLower, ".gif") && !pg.GIF {
-				return true
-			}
-			isGIFKind := pg.GIF || strings.EqualFold(strings.TrimSpace(pg.Kind), "gif")
-			if isGIFKind && strings.TrimSpace(pg.Video) == "" && !strings.HasSuffix(imgLower, ".gif") {
+			if strings.HasSuffix(strings.ToLower(strings.TrimSpace(pg.Image)), ".gif") && !pg.GIF {
 				return true
 			}
 		}
@@ -226,6 +224,17 @@ func weiboHasGIFQualityDefect(meta library.ItemMetadata) bool {
 	}
 	for _, mf := range meta.Media {
 		if strings.HasSuffix(strings.ToLower(strings.TrimSpace(mf.Path)), ".gif") && !mf.GIF {
+			return true
+		}
+	}
+	return false
+}
+
+func weiboHasNonGIFFormatInGIFSlot(meta library.ItemMetadata) bool {
+	for _, pg := range meta.NotePages {
+		imgLower := strings.ToLower(strings.TrimSpace(pg.Image))
+		isGIFKind := pg.GIF || strings.EqualFold(strings.TrimSpace(pg.Kind), "gif")
+		if isGIFKind && strings.TrimSpace(pg.Video) == "" && !strings.HasSuffix(imgLower, ".gif") {
 			return true
 		}
 	}
@@ -1419,6 +1428,7 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 		case inspectEnqueue:
 			images, singleVideo := post.EffectiveMedia()
 			remoteSingleVid := singleVideo != nil && len(images) == 0
+			mediaAbbreviated := post.MediaIncomplete || post.OriginIncomplete || (post.Retweeted != nil && post.Retweeted.MediaIncomplete)
 			if weiboTierC2NeedsFullReenqueue(item, *post, images, singleVideo, remoteSingleVid) {
 				built, bErr := m.b.buildWeiboWorkPlanFromPost(post)
 				if bErr == nil {
@@ -1449,11 +1459,15 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 					recordAPISuccess()
 					backfillErr = bErr
 				}
-			} else {
-				// Pure NoWM companion backfill (no full re-cache / quality upgrade needed):
-				// reuse fast BackfillWeiboNoWMCompanions without re-copying primary images.
+			} else if removeWM && !mediaAbbreviated && library.WeiboNeedsNoWMBackfill(item, true) {
+				// Pure NoWM companion backfill (complete payload, watermark removal enabled,
+				// no full re-cache / quality upgrade needed): reuse fast BackfillWeiboNoWMCompanions.
 				recordAPISuccess()
 				runNoWMCompanionBackfill()
+			} else {
+				// Abbreviated payload or watermark removal disabled: do not download /oslarge/
+				// and do not falsely stamp v5.
+				recordAPISuccess()
 			}
 		default: // inspectSkipNoOp
 			recordAPISuccess()

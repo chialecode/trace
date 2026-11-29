@@ -14,9 +14,40 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/mp4ff/mp4"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
 )
+
+func buildProgressiveMP4WithDims(t *testing.T, w, h int) []byte {
+	t.Helper()
+	raw := buildProgressiveWithoutElst(t, true, false, 0)
+	parsed, err := mp4.DecodeFile(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("DecodeFile: %v", err)
+	}
+	for _, trak := range parsed.Moov.Traks {
+		if trak.Mdia != nil && trak.Mdia.Hdlr != nil && trak.Mdia.Hdlr.HandlerType == "vide" {
+			if trak.Tkhd != nil {
+				trak.Tkhd.Width = mp4.Fixed32(uint32(w) << 16)
+				trak.Tkhd.Height = mp4.Fixed32(uint32(h) << 16)
+			}
+			if trak.Mdia.Minf != nil && trak.Mdia.Minf.Stbl != nil && trak.Mdia.Minf.Stbl.Stsd != nil {
+				for _, ch := range trak.Mdia.Minf.Stbl.Stsd.Children {
+					if vse, ok := ch.(*mp4.VisualSampleEntryBox); ok {
+						vse.Width = uint16(w)
+						vse.Height = uint16(h)
+					}
+				}
+			}
+		}
+	}
+	var out bytes.Buffer
+	if err := parsed.Encode(&out); err != nil {
+		t.Fatalf("Encode MP4 (%dx%d): %v", w, h, err)
+	}
+	return out.Bytes()
+}
 
 func TestWeiboGIFStampsFlagAndFallsBackToGIFVideoURLWithoutConflict(t *testing.T) {
 	gifBytes := makeWatermarkTestAnimatedGIF(t)
@@ -351,5 +382,249 @@ func TestWeiboReuseGuardUpgradesCardCoverAndStaticImageWithoutDowngrade(t *testi
 	gotImg, err := os.ReadFile(filepath.Join(metaImg.ItemDir, "images", "01.jpg"))
 	if err != nil || !bytes.Equal(gotImg, largeJPG) {
 		t.Fatalf("static image not upgraded to 120x90 (len=%d, want %d)", len(gotImg), len(largeJPG))
+	}
+}
+
+func TestWeiboDimensionlessComponentVideoUpgradeAndPostDownloadPixelNonDowngradeGuard(t *testing.T) {
+	mp4_720 := buildProgressiveMP4WithDims(t, 1280, 720)
+	mp4_1080 := buildProgressiveMP4WithDims(t, 1920, 1080)
+	mp4_1440 := buildProgressiveMP4WithDims(t, 2560, 1440)
+	mp4_360 := buildProgressiveMP4WithDims(t, 640, 360)
+
+	var fake1080Downgrade atomic.Bool
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		var body []byte
+		switch r.URL.Path {
+		case "/v_720.mp4":
+			body = mp4_720
+		case "/v_1080.mp4":
+			if fake1080Downgrade.Load() {
+				body = mp4_360
+			} else {
+				body = mp4_1080
+			}
+		case "/v_2k30.mp4", "/v_2k60.mp4":
+			body = mp4_1440
+		default:
+			return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{"Content-Type": []string{"text/plain"}}, Body: io.NopCloser(strings.NewReader("404"))}, nil
+		}
+		return &http.Response{
+			StatusCode:    http.StatusOK,
+			ContentLength: int64(len(body)),
+			Header:        http.Header{"Content-Type": []string{"video/mp4"}},
+			Body:          io.NopCloser(bytes.NewReader(body)),
+		}, nil
+	})
+
+	mgr, libStore, _, _, _ := setupDouyinDownloadTestEnv(t, http.NotFoundHandler(), 2)
+	mgr.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper { return rt })
+	planner := newFakeWeiboSitePlanner()
+	mgr.RegisterSitePlanner(planner)
+
+	// 1. Seed local 1280x720 v4 single video.
+	seed720 := WorkDownloadPlanFromSite(site.DownloadPlan{
+		Site:         site.Weibo,
+		ItemKey:      "weibo:dynamic:5099100000000011",
+		TargetID:     "5099100000000011",
+		Kind:         "single_mp4",
+		CanonicalURL: "https://weibo.com/1000000001/O00091011",
+		AuthorUID:    "1000000001",
+		AuthorName:   "合成视频博主",
+		Title:        "无尺寸组件升级测试",
+		Desc:         "无尺寸组件升级测试",
+		DurationSec:  2,
+		VideoCodec:   "avc",
+		QualityLabel: "720P",
+		Width:        1280,
+		Height:       720,
+		FPS:          30,
+		VideoURLs:    []string{"https://f.video.weibocdn.com/v_720.mp4"},
+		Media:        site.WeiboMediaTransport("Mozilla/5.0 Test", false),
+	})
+	seed720.MediaID = "1034:5099100000000011"
+	t1, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: seed720.TargetID, Kind: "dynamic", Plan: &seed720})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft := waitForTaskTerminal(t, mgr, t1.TaskID, 10*time.Second); ft.Status != "completed" {
+		t.Fatalf("seed 720p failed: %+v", ft)
+	}
+	meta720, _, _ := libStore.GetItem(seed720.ItemKey)
+	meta720.CacheStandardVersion = 4
+	if _, err := libStore.SaveItemMetadataOnly(meta720.ItemDir, meta720); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Dimension-less "高清 1080P" (Width=0, Height=0) whose actual MP4 is a mislabeled 640x360 ->
+	// post-download pixel guard MUST reject the downgrade and preserve local 1280x720!
+	comp1080 := seed720
+	comp1080.Width = 0
+	comp1080.Height = 0
+	comp1080.FPS = 0
+	comp1080.QualityName = "高清 1080P"
+	comp1080.VideoGear = "高清 1080P"
+	comp1080.VideoURLs = []string{"https://f.video.weibocdn.com/v_1080.mp4"}
+
+	fake1080Downgrade.Store(true)
+	tBad, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: comp1080.TargetID, Kind: "dynamic", Plan: &comp1080})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft := waitForTaskTerminal(t, mgr, tBad.TaskID, 10*time.Second); ft.Status != "completed" {
+		t.Fatalf("mislabeled 1080p guard task failed: %+v", ft)
+	}
+	metaAfterBad, _, _ := libStore.GetItem(seed720.ItemKey)
+	if metaAfterBad.DouyinVideo == nil || metaAfterBad.DouyinVideo.Width != 1280 || metaAfterBad.DouyinVideo.Height != 720 {
+		t.Fatalf("post-download guard must preserve 1280x720 when component 1080P serves 640x360, got %+v", metaAfterBad.DouyinVideo)
+	}
+
+	// 3. Now serve real 1920x1080 MP4 for dimension-less "高清 1080P" -> MUST upgrade video.mp4 to 1920x1080 and converge!
+	fake1080Downgrade.Store(false)
+	tGood, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: comp1080.TargetID, Kind: "dynamic", Plan: &comp1080})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft := waitForTaskTerminal(t, mgr, tGood.TaskID, 10*time.Second); ft.Status != "completed" {
+		t.Fatalf("dimension-less 1080p upgrade task failed: %+v", ft)
+	}
+	metaUp1080, _, _ := libStore.GetItem(seed720.ItemKey)
+	if metaUp1080.DouyinVideo == nil || metaUp1080.DouyinVideo.Width != 1920 || metaUp1080.DouyinVideo.Height != 1080 || metaUp1080.CacheStandardVersion != library.WeiboCacheStandardVersion {
+		t.Fatalf("expected upgraded 1920x1080 + v5, got std=%d dv=%+v", metaUp1080.CacheStandardVersion, metaUp1080.DouyinVideo)
+	}
+	if planUpgradesSingleVideo(metaUp1080, comp1080) {
+		t.Fatal("planUpgradesSingleVideo must converge to false after upgrading to 1920x1080")
+	}
+
+	// 4. Local 2560x1440 30fps facing dimension-less "超清 2K60" (Width=0, Height=0, FPS=60) -> upgrades FPS to 60 and converges!
+	seed2K30 := seed720
+	seed2K30.ItemKey = "weibo:dynamic:5099100000000012"
+	seed2K30.TargetID = "5099100000000012"
+	seed2K30.MediaID = "1034:5099100000000012"
+	seed2K30.Width = 2560
+	seed2K30.Height = 1440
+	seed2K30.FPS = 30
+	seed2K30.QualityName = "2K"
+	seed2K30.VideoGear = "超清 2K"
+	seed2K30.VideoURLs = []string{"https://f.video.weibocdn.com/v_2k30.mp4"}
+	t2k1, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: seed2K30.TargetID, Kind: "dynamic", Plan: &seed2K30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft := waitForTaskTerminal(t, mgr, t2k1.TaskID, 10*time.Second); ft.Status != "completed" {
+		t.Fatalf("seed 2K30 failed: %+v", ft)
+	}
+	comp2K60 := seed2K30
+	comp2K60.Width = 0
+	comp2K60.Height = 0
+	comp2K60.FPS = 60
+	comp2K60.QualityName = "超清 2K60"
+	comp2K60.VideoGear = "超清 2K60"
+	comp2K60.VideoURLs = []string{"https://f.video.weibocdn.com/v_2k60.mp4"}
+	t2k2, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: comp2K60.TargetID, Kind: "dynamic", Plan: &comp2K60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft := waitForTaskTerminal(t, mgr, t2k2.TaskID, 10*time.Second); ft.Status != "completed" {
+		t.Fatalf("dimension-less 2K60 FPS upgrade failed: %+v", ft)
+	}
+	meta2K60, _, _ := libStore.GetItem(seed2K30.ItemKey)
+	if meta2K60.DouyinVideo == nil || meta2K60.DouyinVideo.FPS != 60 || meta2K60.DouyinVideo.Width != 2560 || meta2K60.DouyinVideo.Height != 1440 {
+		t.Fatalf("expected 2560x1440 60fps after upgrade, got %+v", meta2K60.DouyinVideo)
+	}
+	if planUpgradesSingleVideo(meta2K60, comp2K60) {
+		t.Fatal("planUpgradesSingleVideo must converge to false after 2K30 -> 2K60 upgrade")
+	}
+
+	// 5. Mixed-post video page: notePageVideoNeedsUpgrade detects dimension-less "高清 1080P" & rejects downgrade.
+	localPage720 := &library.DouyinVideoInfo{Width: 1280, Height: 720, FPS: 30, QualityName: "720P"}
+	if !notePageVideoNeedsUpgrade(localPage720, PlannedNotePage{QualityName: "高清 1080P", Gear: "高清 1080P"}) {
+		t.Fatal("notePageVideoNeedsUpgrade must detect dimension-less 1080P upgrade over 1280x720")
+	}
+	if notePageVideoNeedsUpgrade(&library.DouyinVideoInfo{Width: 1920, Height: 1080, FPS: 30}, PlannedNotePage{QualityName: "高清 1080P"}) {
+		t.Fatal("notePageVideoNeedsUpgrade must converge once local is 1920x1080")
+	}
+}
+
+func TestWeiboGIFUpgradeSiteStopErrorPropagatesWithoutSwallowingOrStampingV5(t *testing.T) {
+	posterJPG := makeWatermarkTestJPEG(t, 40, 30, color.RGBA{R: 150, G: 80, B: 60, A: 255})
+	var return429 atomic.Bool
+
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if return429.Load() {
+			return &http.Response{
+				StatusCode: http.StatusTooManyRequests,
+				Header:     http.Header{"Content-Type": []string{"text/plain"}},
+				Body:       io.NopCloser(strings.NewReader("rate limited")),
+			}, nil
+		}
+		return &http.Response{
+			StatusCode:    http.StatusOK,
+			ContentLength: int64(len(posterJPG)),
+			Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+			Body:          io.NopCloser(bytes.NewReader(posterJPG)),
+		}, nil
+	})
+
+	mgr, libStore, _, _, _ := setupDouyinDownloadTestEnv(t, http.NotFoundHandler(), 2)
+	mgr.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper { return rt })
+	planner := newFakeWeiboSitePlanner()
+	mgr.RegisterSitePlanner(planner)
+
+	// 1. Seed a v4 GIF slot saved as static images/01.jpg.
+	planV1 := WorkDownloadPlanFromSite(site.DownloadPlan{
+		Site:         site.Weibo,
+		ItemKey:      "weibo:dynamic:5099100000000013",
+		TargetID:     "5099100000000013",
+		Kind:         "image_note",
+		CanonicalURL: "https://weibo.com/1000000001/O00091013",
+		AuthorUID:    "1000000001",
+		AuthorName:   "合成博主",
+		Title:        "动图升级遇429透传测试",
+		Desc:         "动图升级遇429透传测试",
+		Images: []site.MediaImageAsset{
+			{Index: 1, MediaRole: "gif", Width: 40, Height: 30, ImageURLs: []string{"https://wx1.sinaimg.cn/large/gif_429_poster.jpg"}},
+		},
+		Media: site.WeiboMediaTransport("Mozilla/5.0 Test", false),
+	})
+	planV1.Pages[0].MediaID = "gif_429_01"
+	t1, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: planV1.TargetID, Kind: "dynamic", Plan: &planV1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft := waitForTaskTerminal(t, mgr, t1.TaskID, 10*time.Second); ft.Status != "completed" {
+		t.Fatalf("seed gif task failed: %+v", ft)
+	}
+	meta1, _, _ := libStore.GetItem(planV1.ItemKey)
+	meta1.CacheStandardVersion = 4
+	if _, err := libStore.SaveItemMetadataOnly(meta1.ItemDir, meta1); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Attempt upgrading to .gif while CDN returns 429 -> MUST NOT swallow 429 or stamp v5!
+	return429.Store(true)
+	planV2 := planV1
+	planV2.Pages = []PlannedNotePage{{
+		Index:     1,
+		Kind:      "gif",
+		MediaID:   "gif_429_01",
+		Width:     16,
+		Height:    16,
+		ImageURLs: []string{"https://wx1.sinaimg.cn/large/gif_429_real.gif"},
+	}}
+	t2, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: planV2.TargetID, Kind: "dynamic", Plan: &planV2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ft2 := waitForTaskTerminal(t, mgr, t2.TaskID, 10*time.Second)
+	if ft2.Status == "completed" {
+		t.Fatalf("429 SiteStopError during GIF upgrade MUST NOT be swallowed as completed: %+v", ft2)
+	}
+	metaAfter, _, _ := libStore.GetItem(planV1.ItemKey)
+	if metaAfter.CacheStandardVersion >= library.WeiboCacheStandardVersion {
+		t.Fatalf("429 SiteStopError during GIF upgrade must NOT stamp v5: std=%d", metaAfter.CacheStandardVersion)
+	}
+	gotLocal, err := os.ReadFile(filepath.Join(metaAfter.ItemDir, "images", "01.jpg"))
+	if err != nil || !bytes.Equal(gotLocal, posterJPG) {
+		t.Fatalf("local V1 file must remain intact after 429 abort: len=%d err=%v", len(gotLocal), err)
 	}
 }
