@@ -1165,3 +1165,97 @@ func TestSubscriptionTagsEditorPresetsDependencyWarningAndSave(t *testing.T) {
 	}
 	pg.OnDisconnected()
 }
+
+func TestSubscriptionsDetailSiteRichLinksAndOriginLinks(t *testing.T) {
+	now := time.Now().Unix()
+	cli, proxy, cleanup := startFakeCompanionServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	defer cleanup()
+
+	host := newFakeHost(cli, proxy)
+	pg := New()
+	pg.detailSubID = "sub-rich"
+	pg.detailSub = &companionapi.SubscriptionDTO{
+		ID:   "sub-rich",
+		Name: "多站富文本订阅",
+		Accounts: []companionapi.SubscriptionAccountDTO{
+			{Site: "weibo", UID: "500000101", Name: "合成微博博主"},
+		},
+	}
+	pg.detailFeed = []companionapi.FeedItem{
+		{
+			ItemKey:    "weibo:dynamic:5009901",
+			Site:       "weibo",
+			Kind:       "dynamic",
+			IsForward:  true,
+			Title:      "外层长微博 #系统工程# //@合成转发者:赞同 $英伟达 NVDA$",
+			Text:       "外层长微博 #系统工程# //@合成转发者:赞同 $英伟达 NVDA$ 参考 demo.ai 忽略 $10 to $20 a@b.com",
+			PubTs:      now - 60,
+			AuthorUID:  "500000101",
+			AuthorName: "合成微博博主",
+			Origin: &companionapi.ItemOriginDTO{
+				Site:       "x",
+				ID:         "1900000000000011",
+				AuthorName: "原帖X作者",
+				Text:       "原帖分析 $NVDA 与 @synth_origin #SynthTopic 忽略 $HOME/bin",
+			},
+		},
+	}
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(theme.TraceTheme())
+		pg.renderDetailView(c, host, host.Router(), "多站富文本订阅")
+	}, 412, 1200)
+	tt.Frame()
+
+	for _, forbidden := range []string{"打开正文链接：@b", "打开原内容链接：$HOME"} {
+		if _, ok := tt.Find(forbidden); ok {
+			t.Fatalf("subscription detail must not linkify negative boundary %q", forbidden)
+		}
+	}
+	for _, lbl := range []string{
+		"打开正文链接：demo.ai",
+		"打开正文链接：#系统工程#",
+		"打开正文链接：$英伟达 NVDA$",
+		"打开正文链接：@合成转发者",
+		"打开原内容链接：@synth_origin",
+		"打开原内容链接：#SynthTopic",
+		"打开原内容链接：$NVDA",
+	} {
+		if err := tt.Click(lbl); err != nil {
+			t.Fatalf("Mobile subscription detail Click(%q) failed: %v", lbl, err)
+		}
+	}
+
+	for _, sz := range [][2]int{{360, 1200}, {412, 1200}} {
+		tt.SetSize(sz[0], sz[1])
+		tt.Frame()
+		assertNoHorizontalOverflow(t, tt, sz[0])
+	}
+
+	host.mu.Lock()
+	opened := append([]string(nil), host.openedURLs...)
+	host.mu.Unlock()
+	for _, wantURL := range []string{
+		"https://demo.ai",
+		"https://s.weibo.com/weibo?q=%23%E7%B3%BB%E7%BB%9F%E5%B7%A5%E7%A8%8B%23",
+		"https://s.weibo.com/weibo?q=%24%E8%8B%B1%E4%BC%9F%E8%BE%BE+NVDA%24",
+		"https://weibo.com/n/%E5%90%88%E6%88%90%E8%BD%AC%E5%8F%91%E8%80%85",
+		"https://x.com/synth_origin",
+		"https://x.com/hashtag/SynthTopic",
+		"https://x.com/search?q=%24NVDA&src=cashtag_click",
+	} {
+		found := false
+		for _, u := range opened {
+			if u == wantURL {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected OpenExternal(%q), got %v", wantURL, opened)
+		}
+	}
+	pg.OnDisconnected()
+}

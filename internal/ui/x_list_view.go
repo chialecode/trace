@@ -656,7 +656,13 @@ func (a *App) renderXListMemberRow(c *ui.Context, m service.XListMemberDTO) {
 					}
 				})
 				if desc := strings.TrimSpace(m.Description); desc != "" {
-					ui.Text(c, desc).FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(2)
+					a.renderRichText(c, desc, nil, richTextOptions{
+						MaxLines:   2,
+						FontSize:   12,
+						LineHeight: LineHeightCompact,
+						TextColor:  ColorTextMuted,
+						Site:       "x",
+					})
 				}
 			})
 			ui.Row(c).Shrink(0).AlignItems(ui.Center).Children(func() {
@@ -739,6 +745,7 @@ func (a *App) renderXUserListsOverlay(c *ui.Context, w, h float32) {
 						if rowBtn.Hovered() {
 							rowBtn.Background(ColorHover)
 						}
+						descLinkClicked := false
 						rowBtn.Children(func() {
 							ui.Column(c).FillWidth().Gap(3).ClipX().Children(func() {
 								ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
@@ -746,11 +753,17 @@ func (a *App) renderXUserListsOverlay(c *ui.Context, w, h float32) {
 									ui.Text(c, fmt.Sprintf("%d 位成员", ls.MemberCount)).FontSize(12).TextColor(ColorTextMuted).SingleLine().Shrink(0)
 								})
 								if strings.TrimSpace(ls.Description) != "" {
-									ui.Text(c, ls.Description).FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(2)
+									descLinkClicked = a.renderRichText(c, ls.Description, nil, richTextOptions{
+										MaxLines:   2,
+										FontSize:   12,
+										LineHeight: LineHeightCompact,
+										TextColor:  ColorTextMuted,
+										Site:       "x",
+									})
 								}
 							})
 						})
-						if rowBtn.Clicked() {
+						if rowBtn.Clicked() && !descLinkClicked {
 							a.OpenXList(ls.ID, ls.Name)
 						}
 					}

@@ -6,7 +6,6 @@ import (
 	"hash/fnv"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
@@ -306,59 +305,15 @@ func splitDouyinHeadlineAndBody(title, desc string, hashtags []string) (string, 
 	return headline, rest
 }
 
-type richTextSpan struct {
-	Text    string
-	Hashtag bool
-}
-
-func splitHashtagSpans(text string) []richTextSpan {
-	var spans []richTextSpan
-	var buf strings.Builder
-	runes := []rune(text)
-	flushPlain := func() {
-		if buf.Len() > 0 {
-			spans = append(spans, richTextSpan{Text: buf.String()})
-			buf.Reset()
-		}
-	}
-	for i := 0; i < len(runes); {
-		if runes[i] == '#' {
-			j := i + 1
-			for j < len(runes) {
-				r := runes[j]
-				if unicode.IsSpace(r) || r == '#' || r == '，' || r == '。' || r == '！' || r == '？' || r == '；' || r == ',' || r == '.' || r == '!' || r == '?' || r == ';' {
-					break
-				}
-				j++
-			}
-			if j > i+1 {
-				flushPlain()
-				tagText := string(runes[i:j])
-				if j < len(runes) && runes[j] == '#' {
-					tagText += "#"
-					j++
-				}
-				spans = append(spans, richTextSpan{Text: tagText, Hashtag: true})
-				i = j
-				continue
-			}
-		}
-		buf.WriteRune(runes[i])
-		i++
-	}
-	flushPlain()
-	return spans
-}
-
-// renderRichHashtagText renders body text with clickable hyperlinks, #话题 highlighted
-// in ColorAccent, and 6-line / 280-char clamping.
-func (a *App) renderRichHashtagText(c *ui.Context, key, text string) {
-	a.renderRichText(c, text, nil, richTextOptions{
-		ClampKey:          key,
-		FontSize:          15,
-		LineHeight:        LineHeightBody,
-		TextColor:         ColorTextMain,
-		HighlightHashtags: true,
+// renderRichHashtagText renders Douyin body text with clickable hyperlinks and
+// clickable #话题 links, with 6-line / 280-char clamping.
+func (a *App) renderRichHashtagText(c *ui.Context, key, text string, links []service.TextLinkDTO) {
+	a.renderRichText(c, text, links, richTextOptions{
+		ClampKey:   key,
+		FontSize:   15,
+		LineHeight: LineHeightBody,
+		TextColor:  ColorTextMain,
+		Site:       "douyin",
 	})
 }
 

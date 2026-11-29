@@ -168,7 +168,13 @@ func (a *App) renderWeiboUserHeader(c *ui.Context, u *service.WeiboUserView) {
 			})
 
 			if strings.TrimSpace(u.Description) != "" {
-				ui.Text(c, u.Description).FontSize(13).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(2)
+				a.renderRichText(c, u.Description, nil, richTextOptions{
+					MaxLines:   2,
+					FontSize:   13,
+					LineHeight: LineHeightCompact,
+					TextColor:  ColorTextMuted,
+					Site:       "weibo",
+				})
 			}
 			if strings.TrimSpace(u.BlockText) != "" {
 				ui.Row(c).Label("微博封禁或受限提示").FillWidth().Padding(8, 12).Radius(8).Background(ColorWarnBg).Border(1, ColorDotYellow).AlignItems(ui.Center).Gap(8).ClipX().Children(func() {

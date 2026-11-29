@@ -333,6 +333,7 @@ func TestExtractLinksForSiteXMentions(t *testing.T) {
 	want := []companionapi.TextLink{
 		{Label: "youtube.com/@yt_chan", URL: "https://youtube.com/@yt_chan"},
 		{Label: "docs.example.dev/spec", URL: "https://docs.example.dev/spec"},
+		{Label: "youtube.com", URL: "https://youtube.com/"},
 		{Label: "@cjk_user", URL: "https://x.com/cjk_user"},
 		{Label: "@model_x", URL: "https://x.com/model_x"},
 		{Label: "@alpha_1", URL: "https://x.com/alpha_1"},
@@ -361,6 +362,7 @@ func TestExtractLinksForSiteXHashtags(t *testing.T) {
 	got := ExtractLinksForSite("x", body, nil)
 	want := []companionapi.TextLink{
 		{Label: "example.com/p#section", URL: "https://example.com/p#section"},
+		{Label: "example.com/#bare", URL: "https://example.com/#bare"},
 		{Label: "@synth_u", URL: "https://x.com/synth_u"},
 		{Label: "#ExampleTag", URL: "https://x.com/hashtag/ExampleTag"},
 		{Label: "#tag_2026", URL: "https://x.com/hashtag/tag_2026"},
@@ -385,9 +387,155 @@ func TestExtractLinksForSiteXHashtags(t *testing.T) {
 		}
 	}
 
-	for _, siteID := range []string{"", "bilibili", "douyin", "weibo"} {
+	for _, siteID := range []string{"", "bilibili", "weibo"} {
 		if nonX := ExtractLinksForSite(siteID, "普通文本 #ExampleTag #中文话题 ＃全角话题", nil); len(nonX) != 0 {
 			t.Fatalf("ExtractLinksForSite(%q) unexpectedly extracted X hashtags: %+v", siteID, nonX)
+		}
+	}
+	dyGot := ExtractLinksForSite("douyin", "普通文本 #ExampleTag #中文话题 ＃全角话题", nil)
+	wantDy := []companionapi.TextLink{
+		{Label: "#ExampleTag", URL: "https://www.douyin.com/search/ExampleTag?type=general"},
+		{Label: "#中文话题", URL: "https://www.douyin.com/search/%E4%B8%AD%E6%96%87%E8%AF%9D%E9%A2%98?type=general"},
+	}
+	if len(dyGot) != len(wantDy) || dyGot[0] != wantDy[0] || dyGot[1] != wantDy[1] {
+		t.Fatalf("ExtractLinksForSite(douyin) = %+v, want %+v", dyGot, wantDy)
+	}
+}
+
+func TestExtractLinksForSiteAll4SitesAndBoundaries(t *testing.T) {
+	// 1. Weibo: paired #话题#, #名称[超话]#, @昵称 (incl. //@昵称:), paired $股票$, legacy sinaweibo:// & parenthesized labels.
+	wbText := "长微博 #系统工程# #摄影[超话]# #话题1##话题2# //@测试博主:同意 @技术-频道 关注 $贵州茅台 sh600519$ 和 $英伟达 NVDA$ " +
+		"旧缓存 合成超话 (sinaweibo://pageinfo?containerid=100808synth01&extparam=合成超话) 旧主页 合成博主 (sinaweibo://userinfo?uid=500000001) " +
+		"旧链接 说明文档 (https://weibo.com/ttarticle/p/show?id=1001) " +
+		"反例 C# 编程 # ##double# #   # a@b.com first.last@example.org a_b@c.cn a-b@d.net 联系@example.com @12345 @___ @@dup " +
+		"$10 to $20 $100 $19.99$ $a$ $带逗号，无效$ $foo.bar$ BV1xx411c7mD av170001 cv12345 $BTC"
+	wbGot := ExtractLinksForSite("weibo", wbText, []companionapi.TextLink{
+		{Label: "#结构话题#", URL: "https://weibo.com/p/100808struct01"},
+		{Label: "摄影超话", URL: "https://weibo.com/p/100808photo01"},
+	})
+	wantWB := []companionapi.TextLink{
+		{Label: "#结构话题#", URL: "https://weibo.com/p/100808struct01"},
+		{Label: "摄影超话", URL: "https://weibo.com/p/100808photo01"},
+		{Label: "合成超话", URL: "https://weibo.com/p/100808synth01"},
+		{Label: "合成博主", URL: "https://weibo.com/u/500000001"},
+		{Label: "说明文档", URL: "https://weibo.com/ttarticle/p/show?id=1001"},
+		{Label: "#系统工程#", URL: "https://s.weibo.com/weibo?q=%23%E7%B3%BB%E7%BB%9F%E5%B7%A5%E7%A8%8B%23"},
+		{Label: "#话题1#", URL: "https://s.weibo.com/weibo?q=%23%E8%AF%9D%E9%A2%981%23"},
+		{Label: "#话题2#", URL: "https://s.weibo.com/weibo?q=%23%E8%AF%9D%E9%A2%982%23"},
+		{Label: "$贵州茅台 sh600519$", URL: "https://s.weibo.com/weibo?q=%24%E8%B4%B5%E5%B7%9E%E8%8C%85%E5%8F%B0+sh600519%24"},
+		{Label: "$英伟达 NVDA$", URL: "https://s.weibo.com/weibo?q=%24%E8%8B%B1%E4%BC%9F%E8%BE%BE+NVDA%24"},
+		{Label: "@测试博主", URL: "https://weibo.com/n/%E6%B5%8B%E8%AF%95%E5%8D%9A%E4%B8%BB"},
+		{Label: "@技术-频道", URL: "https://weibo.com/n/%E6%8A%80%E6%9C%AF-%E9%A2%91%E9%81%93"},
+	}
+	if len(wbGot) != len(wantWB) {
+		t.Fatalf("ExtractLinksForSite(weibo) len=%d\ngot =%+v\nwant=%+v", len(wbGot), wbGot, wantWB)
+	}
+	for i := range wantWB {
+		if wbGot[i] != wantWB[i] {
+			t.Fatalf("ExtractLinksForSite(weibo)[%d] = %+v, want %+v", i, wbGot[i], wantWB[i])
+		}
+	}
+	// Verify fallback supertopic when NOT in explicit links strips [超话] in query!
+	wbFallback := ExtractLinksForSite("weibo", "长文末尾 #极光[超话]# 打卡", nil)
+	if len(wbFallback) != 1 || wbFallback[0].Label != "极光超话" || wbFallback[0].URL != "https://s.weibo.com/weibo?q=%23%E6%9E%81%E5%85%89%23" {
+		t.Fatalf("ExtractLinksForSite(weibo fallback supertopic) = %+v", wbFallback)
+	}
+
+	// 2. Bilibili: BV1, av, cv, paired #话题#, bare domains with expanded TLDs, strict negative boundaries.
+	biliText := "看BV1xx411c7mD和转av170001以及AV99、专栏cv12345与CV88，参与 #开源工具# 讨论，访问 demo.ai tool.sh/docs site.me app.xyz news.tw blog.jp/a radio.fm " +
+		"反例 java8 have1 csv1 recv2 opencv4 my_cv1 av123_x av0 cv0 BV10OIl12345 BV1xx411c7m BV1xx411c7mDX av1234567890123 cv12345678901 C# 教程 # @synth_u $BTC"
+	biliGot := ExtractLinksForSite("bilibili", biliText, []companionapi.TextLink{
+		{Label: "#官方活动#", URL: "https://www.bilibili.com/blackboard/topic-synth.html"},
+	})
+	wantBili := []companionapi.TextLink{
+		{Label: "#官方活动#", URL: "https://www.bilibili.com/blackboard/topic-synth.html"},
+		{Label: "demo.ai", URL: "https://demo.ai"},
+		{Label: "tool.sh/docs", URL: "https://tool.sh/docs"},
+		{Label: "site.me", URL: "https://site.me"},
+		{Label: "app.xyz", URL: "https://app.xyz"},
+		{Label: "news.tw", URL: "https://news.tw"},
+		{Label: "blog.jp/a", URL: "https://blog.jp/a"},
+		{Label: "radio.fm", URL: "https://radio.fm"},
+		{Label: "#开源工具#", URL: "https://search.bilibili.com/all?keyword=%E5%BC%80%E6%BA%90%E5%B7%A5%E5%85%B7"},
+		{Label: "BV1xx411c7mD", URL: "https://www.bilibili.com/video/BV1xx411c7mD"},
+		{Label: "av170001", URL: "https://www.bilibili.com/video/av170001"},
+		{Label: "AV99", URL: "https://www.bilibili.com/video/av99"},
+		{Label: "cv12345", URL: "https://www.bilibili.com/read/cv12345"},
+		{Label: "CV88", URL: "https://www.bilibili.com/read/cv88"},
+	}
+	if len(biliGot) != len(wantBili) {
+		t.Fatalf("ExtractLinksForSite(bilibili) len=%d\ngot =%+v\nwant=%+v", len(biliGot), biliGot, wantBili)
+	}
+	for i := range wantBili {
+		if biliGot[i] != wantBili[i] {
+			t.Fatalf("ExtractLinksForSite(bilibili)[%d] = %+v, want %+v", i, biliGot[i], wantBili[i])
+		}
+	}
+
+	// 3. Douyin: clickable #话题 with Pass 2 structured hashtag_id override & strict negative boundaries.
+	dyText := "好看#风光摄影#旅行日记 #结构话题 反例 #123 #1 #___ C# foo#bar foo_#bar ## ##double &#39; BV1xx411c7mD @synth_u $BTC"
+	dyGot := ExtractLinksForSite("douyin", dyText, []companionapi.TextLink{
+		{Label: "#结构话题", URL: "https://www.douyin.com/hashtag/987654321"},
+	})
+	wantDy2 := []companionapi.TextLink{
+		{Label: "#结构话题", URL: "https://www.douyin.com/hashtag/987654321"},
+		{Label: "#风光摄影", URL: "https://www.douyin.com/search/%E9%A3%8E%E5%85%89%E6%91%84%E5%BD%B1?type=general"},
+		{Label: "#旅行日记", URL: "https://www.douyin.com/search/%E6%97%85%E8%A1%8C%E6%97%A5%E8%AE%B0?type=general"},
+	}
+	if len(dyGot) != len(wantDy2) {
+		t.Fatalf("ExtractLinksForSite(douyin) len=%d\ngot =%+v\nwant=%+v", len(dyGot), dyGot, wantDy2)
+	}
+	for i := range wantDy2 {
+		if dyGot[i] != wantDy2[i] {
+			t.Fatalf("ExtractLinksForSite(douyin)[%d] = %+v, want %+v", i, dyGot[i], wantDy2[i])
+		}
+	}
+
+	// 4. X: $CASHTAG + strict negative boundaries (coexisting with @handle & #hashtag).
+	xText := "Watch $BTC ($NVDA) 关注$BRK_B财报 and $a. Also @synth_x #SynthTag " +
+		"Reject $100 $19.99 $PATH_VAR $HOME/bin $obj.prop $fn(x) $var=1 $x$ foo$BTC \\$BTC $$BTC $ABCDEFG $BRK_1 BV1xx411c7mD"
+	xGot := ExtractLinksForSite("x", xText, nil)
+	wantX := []companionapi.TextLink{
+		{Label: "@synth_x", URL: "https://x.com/synth_x"},
+		{Label: "#SynthTag", URL: "https://x.com/hashtag/SynthTag"},
+		{Label: "$BTC", URL: "https://x.com/search?q=%24BTC&src=cashtag_click"},
+		{Label: "$NVDA", URL: "https://x.com/search?q=%24NVDA&src=cashtag_click"},
+		{Label: "$BRK_B", URL: "https://x.com/search?q=%24BRK_B&src=cashtag_click"},
+		{Label: "$a", URL: "https://x.com/search?q=%24a&src=cashtag_click"},
+	}
+	if len(xGot) != len(wantX) {
+		t.Fatalf("ExtractLinksForSite(x cashtags) len=%d\ngot =%+v\nwant=%+v", len(xGot), xGot, wantX)
+	}
+	for i := range wantX {
+		if xGot[i] != wantX[i] {
+			t.Fatalf("ExtractLinksForSite(x cashtags)[%d] = %+v, want %+v", i, xGot[i], wantX[i])
+		}
+	}
+
+	// 5. Security: Bilibili & Douyin raw media CDN hosts must be rejected everywhere.
+	for _, cdnURL := range []string{
+		"https://hdslb.com/a.jpg",
+		"https://i0.hdslb.com/bfs/archive/synth.jpg",
+		"https://bilivideo.com/v.m4s",
+		"https://upos-sz-mirror.bilivideo.com/upgcxcode/v.m4s",
+		"https://bilivideo.cn/v.m4s",
+		"https://xy.bilivideo.cn/v.m4s",
+		"https://douyinvod.com/v.mp4",
+		"https://v26-web.douyinvod.com/v.mp4",
+		"https://douyinpic.com/p.jpeg",
+		"https://p3-pc.douyinpic.com/p.jpeg",
+		"https://byteimg.com/p.webp",
+		"https://p1.byteimg.com/p.webp",
+		"https://ibytedtos.com/p.png",
+		"https://lf3.ibytedtos.com/p.png",
+		"https://snssdk.com/api",
+		"https://aweme.snssdk.com/aweme/v1/play/",
+	} {
+		if IsSafeExternalURL(cdnURL) {
+			t.Fatalf("IsSafeExternalURL(%q) = true, want false (CDN host)", cdnURL)
+		}
+		if got := ExtractLinksForSite("bilibili", "看 "+cdnURL, nil); len(got) != 0 {
+			t.Fatalf("ExtractLinksForSite leaked CDN URL %q: %+v", cdnURL, got)
 		}
 	}
 }

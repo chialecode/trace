@@ -1475,12 +1475,23 @@ func TestXHashtagParsingAndBoundaryRules(t *testing.T) {
 
 	dyParas, dyRich := parseRichTextParagraphsWithOptions("抖音图文 #风光 #ExampleTag 结束", nil, true, false)
 	if !dyRich {
-		t.Fatal("expected Douyin highlightHashtags to keep highlighting #hashtags")
+		t.Fatal("expected Douyin rich text to linkify #hashtags")
 	}
+	var dyURLs []string
 	for _, sp := range dyParas[0].Spans {
 		if sp.Kind == richSpanLink {
-			t.Fatalf("Douyin #hashtag must stay non-clickable highlight, got link span: %+v", sp)
+			if strings.HasPrefix(sp.URL, "https://x.com/hashtag/") {
+				t.Fatalf("Douyin #hashtag must NEVER generate X hashtag URL: %+v", sp)
+			}
+			dyURLs = append(dyURLs, sp.URL)
 		}
+	}
+	wantDyURLs := []string{
+		"https://www.douyin.com/search/%E9%A3%8E%E5%85%89?type=general",
+		"https://www.douyin.com/search/ExampleTag?type=general",
+	}
+	if !slices.Equal(dyURLs, wantDyURLs) {
+		t.Fatalf("Douyin #hashtag URLs = %q, want %q", dyURLs, wantDyURLs)
 	}
 
 	wbParas, wbRich := parseRichTextParagraphsWithOptions(
