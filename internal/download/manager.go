@@ -3,6 +3,7 @@ package download
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -28,7 +29,7 @@ const MaxImageFileBytes int64 = site.DefaultMaxImageBytes
 // TaskFileProgress tracks per-file download state within a Task.
 type TaskFileProgress struct {
 	Owned           bool   `json:"owned,omitempty"`
-	Role            string `json:"role"`   // "cover", "image", "video_stream", "audio_stream", "video", "audio", "danmaku", "subtitle"
+	Role            string `json:"role"`   // "cover", "image", "image_nowm", "motion", "edit_image", "video_stream", "audio_stream", "video", "audio", "danmaku", "subtitle"
 	Path            string `json:"path"`   // relative path within item folder
 	Status          string `json:"status"` // "waiting", "downloading", "verifying", "completed", "failed", "skipped"
 	DownloadedBytes int64  `json:"downloadedBytes"`
@@ -36,6 +37,7 @@ type TaskFileProgress struct {
 	SpeedBps        int64  `json:"speedBps"`
 	SHA256          string `json:"sha256,omitempty"`
 	ItemDir         string `json:"itemDir,omitempty"`
+	Error           string `json:"error,omitempty"`
 }
 
 // TaskAttempt records a desensitized failed segment attempt (host only, no query string or full URL, max 200 per task).
@@ -1104,8 +1106,15 @@ func (m *Manager) ResumeManualProbe(taskID string) (Task, error) {
 
 func (m *Manager) resumeInternal(taskID string, manualProbe bool) (Task, error) {
 	m.mu.Lock()
-	var currentStatus string
-	_ = m.db.QueryRow(`SELECT status FROM download_tasks WHERE task_id = ?`, taskID).Scan(&currentStatus)
+	var (
+		currentTask   Task
+		hasCurrentRow bool
+	)
+	if row, scanErr := scanTask(m.db.QueryRow(`SELECT`+taskSelectColumns+` FROM download_tasks WHERE task_id = ?`, taskID)); scanErr == nil {
+		currentTask = row
+		hasCurrentRow = true
+	}
+	currentStatus := currentTask.Status
 	if currentStatus != "queued" {
 		delete(m.initialPlans, taskID)
 	}
@@ -1116,11 +1125,28 @@ func (m *Manager) resumeInternal(taskID string, manualProbe bool) (Task, error) 
 		}
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	res, err := m.db.Exec(`
-		UPDATE download_tasks
-		SET status = 'queued', pause_reason = '', error_kind = '', error_message = '', updated_at = ?
-		WHERE task_id = ? AND (status IN ('paused', 'failed', 'partial') OR (? AND status = 'running'))
-	`, now, taskID, storageFault)
+	var (
+		res sql.Result
+		err error
+	)
+	prunedFiles, filesChanged := pruneTaskFilesForRetry(currentTask)
+	if hasCurrentRow && (filesChanged || currentStatus == "failed" || currentStatus == "partial") {
+		currentTask.Files = prunedFiles
+		recalculateTaskProgress(&currentTask)
+		filesRaw, _ := json.Marshal(currentTask.Files)
+		res, err = m.db.Exec(`
+			UPDATE download_tasks
+			SET status = 'queued', pause_reason = '', error_kind = '', error_message = '',
+				files_json = ?, bytes_downloaded = ?, total_bytes = ?, progress = ?, updated_at = ?
+			WHERE task_id = ? AND (status IN ('paused', 'failed', 'partial') OR (? AND status = 'running'))
+		`, string(filesRaw), currentTask.BytesDownloaded, currentTask.TotalBytes, currentTask.Progress, now, taskID, storageFault)
+	} else {
+		res, err = m.db.Exec(`
+			UPDATE download_tasks
+			SET status = 'queued', pause_reason = '', error_kind = '', error_message = '', updated_at = ?
+			WHERE task_id = ? AND (status IN ('paused', 'failed', 'partial') OR (? AND status = 'running'))
+		`, now, taskID, storageFault)
+	}
 	if err == nil {
 		n, _ := res.RowsAffected()
 		if manualProbe && (n > 0 || currentStatus == "queued") {
@@ -1150,10 +1176,11 @@ func (m *Manager) Retry(taskID string) (Task, error) {
 	return m.Resume(taskID)
 }
 
-// IsRetryableTask reports whether t is an actionable failed, partial, or
-// non-user-paused task eligible for batch retry. Explicit user pauses
-// (pause_reason == "user") and terminal tasks (completed, canceled) return false.
-func IsRetryableTask(t Task) bool {
+// IsAttentionTask reports whether t belongs in the "待处理" attention list:
+// failed (including degraded and conflict), partial, or non-user-paused tasks.
+// Explicit user pauses (pause_reason == "user") and completed/canceled tasks
+// return false.
+func IsAttentionTask(t Task) bool {
 	if t.Status == "failed" || t.Status == "partial" {
 		return true
 	}
@@ -1161,6 +1188,39 @@ func IsRetryableTask(t Task) bool {
 		return true
 	}
 	return false
+}
+
+// IsDegradedTask reports whether t failed because degraded-content protection
+// refused to overwrite an existing local cache.
+func IsDegradedTask(t Task) bool {
+	return t.Status == "failed" && strings.EqualFold(strings.TrimSpace(t.ErrorKind), "degraded")
+}
+
+// IsConflictTask reports whether t failed because a V1/V2 content conflict was
+// detected and routed to the content-conflict ledger.
+func IsConflictTask(t Task) bool {
+	return t.Status == "failed" && strings.EqualFold(strings.TrimSpace(t.ErrorKind), "conflict")
+}
+
+// IsBatchRetryableTask reports whether t is eligible for automatic batch retry
+// ("批量重试"). Unlike IsAttentionTask, it excludes failed [degraded] and
+// [conflict] tasks so batch retry never blindly re-runs protected local-cache
+// refusals or routed conflicts.
+func IsBatchRetryableTask(t Task) bool {
+	if !IsAttentionTask(t) {
+		return false
+	}
+	if IsDegradedTask(t) || IsConflictTask(t) {
+		return false
+	}
+	return true
+}
+
+// IsRetryableTask reports whether t is an actionable failed, partial, or
+// non-user-paused task shown in attention lists. For batch-retry eligibility
+// (excluding [degraded] and [conflict] tasks), use IsBatchRetryableTask.
+func IsRetryableTask(t Task) bool {
+	return IsAttentionTask(t)
 }
 
 // BatchRetryResult summarizes a batch retry operation across actionable download tasks.
@@ -1245,7 +1305,7 @@ func (m *Manager) RetryActionable(allowedSites map[string]bool) (BatchRetryResul
 	)
 	for _, raw := range allTasks {
 		eff := m.withTaskFault(raw)
-		if !IsRetryableTask(eff) {
+		if !IsBatchRetryableTask(eff) {
 			continue
 		}
 		normSite := normalizeTaskSite(eff.Site)
@@ -1290,16 +1350,41 @@ func (m *Manager) RetryActionable(allowedSites map[string]bool) (BatchRetryResul
 		now := time.Now().UTC().Format(time.RFC3339)
 		var updated []retryCandidate
 		for _, cand := range candidates {
-			execRes, execErr := tx.Exec(`
-				UPDATE download_tasks
-				SET status = 'queued', pause_reason = '', error_kind = '', error_message = '', updated_at = ?
-				WHERE task_id = ?
-				  AND (
-					status IN ('failed', 'partial')
-					OR ((status = 'paused' OR status LIKE 'paused_%') AND COALESCE(TRIM(pause_reason), '') != 'user')
-					OR (? AND status = 'running')
-				  )
-			`, now, cand.taskID, cand.storageFault)
+			var (
+				execRes sql.Result
+				execErr error
+			)
+			candRow, scanErr := scanTask(tx.QueryRow(`SELECT`+taskSelectColumns+` FROM download_tasks WHERE task_id = ?`, cand.taskID))
+			prunedFiles, filesChanged := pruneTaskFilesForRetry(candRow)
+			if scanErr == nil && (filesChanged || candRow.Status == "failed" || candRow.Status == "partial") {
+				candRow.Files = prunedFiles
+				recalculateTaskProgress(&candRow)
+				filesRaw, _ := json.Marshal(candRow.Files)
+				execRes, execErr = tx.Exec(`
+					UPDATE download_tasks
+					SET status = 'queued', pause_reason = '', error_kind = '', error_message = '',
+						files_json = ?, bytes_downloaded = ?, total_bytes = ?, progress = ?, updated_at = ?
+					WHERE task_id = ?
+					  AND (
+						status = 'partial'
+						OR (status = 'failed' AND LOWER(COALESCE(TRIM(error_kind), '')) NOT IN ('degraded', 'conflict'))
+						OR ((status = 'paused' OR status LIKE 'paused_%') AND COALESCE(TRIM(pause_reason), '') != 'user')
+						OR (? AND status = 'running')
+					  )
+				`, string(filesRaw), candRow.BytesDownloaded, candRow.TotalBytes, candRow.Progress, now, cand.taskID, cand.storageFault)
+			} else {
+				execRes, execErr = tx.Exec(`
+					UPDATE download_tasks
+					SET status = 'queued', pause_reason = '', error_kind = '', error_message = '', updated_at = ?
+					WHERE task_id = ?
+					  AND (
+						status = 'partial'
+						OR (status = 'failed' AND LOWER(COALESCE(TRIM(error_kind), '')) NOT IN ('degraded', 'conflict'))
+						OR ((status = 'paused' OR status LIKE 'paused_%') AND COALESCE(TRIM(pause_reason), '') != 'user')
+						OR (? AND status = 'running')
+					  )
+				`, now, cand.taskID, cand.storageFault)
+			}
 			if execErr != nil {
 				_ = tx.Rollback()
 				m.mu.Unlock()
@@ -1467,6 +1552,133 @@ func (m *Manager) RemoveFinished() (int, error) {
 		}
 	}
 	return len(ids), nil
+}
+
+func normalizeTaskItemKeyForMatch(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "douyin:note:") {
+		return "douyin:dynamic:" + lower[len("douyin:note:"):]
+	}
+	if strings.HasPrefix(lower, "weibo:video:") {
+		return "weibo:video:" + strings.ReplaceAll(lower[len("weibo:video:"):], ":", "_")
+	}
+	if strings.Count(lower, ":") == 1 && !strings.HasPrefix(lower, "live:") {
+		return "bilibili:" + lower
+	}
+	return lower
+}
+
+// RemoveNonActiveByItemKey removes non-active (failed, partial, canceled)
+// download task records associated with itemKey without touching active
+// (queued, running, paused) or completed tasks.
+func (m *Manager) RemoveNonActiveByItemKey(itemKey string) (int, error) {
+	return m.RemoveNonActiveByItemKeys([]string{itemKey})
+}
+
+// RemoveNonActiveByItemKeys removes non-active (failed, partial, canceled)
+// download task records matching any of itemKeys without touching active
+// (queued, running, paused) or completed tasks.
+func (m *Manager) RemoveNonActiveByItemKeys(itemKeys []string) (int, error) {
+	if len(itemKeys) == 0 {
+		return 0, nil
+	}
+	keySet := make(map[string]bool, len(itemKeys)*2)
+	for _, raw := range itemKeys {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		lower := strings.ToLower(trimmed)
+		keySet[lower] = true
+		if norm := normalizeTaskItemKeyForMatch(trimmed); norm != "" {
+			keySet[norm] = true
+		}
+	}
+	if len(keySet) == 0 {
+		return 0, nil
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rows, err := m.db.Query(`SELECT` + taskSelectColumns + ` FROM download_tasks WHERE status IN ('failed', 'partial', 'canceled')`)
+	if err != nil {
+		return 0, err
+	}
+	var matched []Task
+	for rows.Next() {
+		t, scanErr := scanTask(rows)
+		if scanErr != nil {
+			_ = rows.Close()
+			return 0, scanErr
+		}
+		if _, running := m.activeRun[t.TaskID]; running {
+			continue
+		}
+		hit := false
+		if ik := normalizeTaskItemKeyForMatch(t.ItemKey); ik != "" && keySet[ik] {
+			hit = true
+		}
+		if !hit && strings.TrimSpace(t.TargetID) != "" {
+			normSite := normalizeTaskSite(t.Site)
+			normKind := strings.ToLower(strings.TrimSpace(t.Kind))
+			if normSite == "douyin" && normKind == "note" {
+				normKind = "dynamic"
+			}
+			if normKind == "video" || normKind == "dynamic" || normKind == "live" {
+				derived := normalizeTaskItemKeyForMatch(library.CanonicalItemKey(normSite, normKind, t.TargetID))
+				if derived != "" && keySet[derived] {
+					hit = true
+				}
+			}
+		}
+		if hit {
+			matched = append(matched, t)
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return 0, err
+	}
+	if len(matched) == 0 {
+		return 0, nil
+	}
+
+	for _, t := range matched {
+		if t.Status == "failed" || t.Status == "partial" {
+			cleanTaskPartFiles(t)
+		}
+	}
+	tx, err := m.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	for _, t := range matched {
+		if _, err := tx.Exec(`DELETE FROM task_attempts WHERE task_id = ?`, t.TaskID); err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(`DELETE FROM download_tasks WHERE task_id = ? AND status IN ('failed', 'partial', 'canceled')`, t.TaskID); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	m.notifyMu.Lock()
+	for _, t := range matched {
+		delete(m.initialPlans, t.TaskID)
+		delete(m.manualProbeTasks, t.TaskID)
+		m.clearTaskResolutionStateLocked(t.TaskID)
+		m.taskFaults.Delete(t.TaskID)
+		m.clearTaskOutcome(t.TaskID)
+		delete(m.lastNotify, t.TaskID)
+	}
+	m.notifyMu.Unlock()
+	m.notifyTaskWaiters()
+	return len(matched), nil
 }
 
 func (m *Manager) notifyWake() {
@@ -1644,6 +1856,7 @@ func (m *Manager) runTask(ctx context.Context, t Task, isManualProbe bool) {
 			t.PauseReason = ""
 			t.ErrorKind = "conflict"
 			t.ErrorMessage = err.Error()
+			sanitizeAndRecomputeTerminalTask(&t)
 			m.persistTaskProgress(t)
 			m.recordTaskOutcome(t.TaskID, err)
 			return
@@ -1653,6 +1866,7 @@ func (m *Manager) runTask(ctx context.Context, t Task, isManualProbe bool) {
 			t.PauseReason = ""
 			t.ErrorKind = "degraded"
 			t.ErrorMessage = err.Error()
+			sanitizeAndRecomputeTerminalTask(&t)
 			m.persistTaskProgress(t)
 			m.recordTaskOutcome(t.TaskID, err)
 			return
@@ -1720,18 +1934,26 @@ func (m *Manager) runTask(ctx context.Context, t Task, isManualProbe bool) {
 		}
 		t.ErrorKind = errKind
 		t.ErrorMessage = err.Error()
+		sanitizeAndRecomputeTerminalTask(&t)
 		m.persistTaskProgress(t)
 		m.recordTaskOutcome(t.TaskID, err)
 		return
 	}
 
+	prevBytes, prevTotal := t.BytesDownloaded, t.TotalBytes
 	if t.Status != "partial" {
 		t.Status = "completed"
 		t.ErrorKind = ""
 		t.ErrorMessage = ""
 	}
 	t.PauseReason = ""
-	t.Progress = 1.0
+	sanitizeAndRecomputeTerminalTask(&t)
+	if t.Status == "completed" {
+		if t.TotalBytes == 0 && prevTotal > 0 {
+			t.BytesDownloaded, t.TotalBytes = prevBytes, prevTotal
+		}
+		t.Progress = 1.0
+	}
 	m.persistTaskProgress(t)
 	m.recordTaskOutcome(t.TaskID, nil)
 	if isManualProbe || t.Source == "manual" {

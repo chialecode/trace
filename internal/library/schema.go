@@ -95,36 +95,45 @@ func SiteCacheStandardVersion(site, kind string) int {
 // ItemMetadata is the canonical on-disk schema for item.json (INV-02).
 // It is backward-compatible with earlier TRACE item.json files in trace-data/library/.
 type ItemMetadata struct {
-	Version          int                `json:"version"`
-	ID               string             `json:"id"`
-	Site             string             `json:"site"`
-	Kind             string             `json:"kind"`   // "video", "dynamic", "live"
-	Status           string             `json:"status"` // "complete", "partial", "missing_files", "recording", "failed"
-	Title            string             `json:"title"`
-	Desc             string             `json:"desc,omitempty"`
-	Text             string             `json:"text,omitempty"`
-	DynamicType      string             `json:"dynamicType,omitempty"`
-	TypeLabel        string             `json:"typeLabel,omitempty"`
-	URL              string             `json:"url"`
-	PubTs            int64              `json:"pubTs"`
-	CachedAt         string             `json:"cachedAt"`
-	Duration         int                `json:"duration,omitempty"`
-	Author           ItemAuthor         `json:"author"`
-	Media            []MediaFile        `json:"media,omitempty"`
-	Parts            []VideoPartRecord  `json:"parts,omitempty"`
-	DouyinVideo      *DouyinVideoInfo   `json:"douyinVideo,omitempty"`
-	NotePages        []NotePageRecord   `json:"notePages,omitempty"`
-	Music            *MusicInfo         `json:"music,omitempty"`
-	ExpectedPages    []int              `json:"expectedPages,omitempty"`
-	RemotePartCount  int                `json:"remotePartCount,omitempty"`
-	PendingParts     []string           `json:"pendingParts,omitempty"`
-	Live             *LiveRecordingInfo `json:"live,omitempty"`
-	Videos           []string           `json:"videos,omitempty"`
-	Missing          []MissingRecord    `json:"missing,omitempty"`
-	DirectCached     bool               `json:"directCached,omitempty"`
-	UpgradeCheckedAt string             `json:"upgradeCheckedAt,omitempty"`
-	UpgradeAvailable bool               `json:"upgradeAvailable,omitempty"`
-	UpgradeHint      string             `json:"upgradeHint,omitempty"`
+	Version         int                `json:"version"`
+	ID              string             `json:"id"`
+	Site            string             `json:"site"`
+	Kind            string             `json:"kind"`   // "video", "dynamic", "live"
+	Status          string             `json:"status"` // "complete", "partial", "missing_files", "recording", "failed"
+	Title           string             `json:"title"`
+	Desc            string             `json:"desc,omitempty"`
+	Text            string             `json:"text,omitempty"`
+	DynamicType     string             `json:"dynamicType,omitempty"`
+	TypeLabel       string             `json:"typeLabel,omitempty"`
+	URL             string             `json:"url"`
+	PubTs           int64              `json:"pubTs"`
+	CachedAt        string             `json:"cachedAt"`
+	Duration        int                `json:"duration,omitempty"`
+	Author          ItemAuthor         `json:"author"`
+	Media           []MediaFile        `json:"media,omitempty"`
+	Parts           []VideoPartRecord  `json:"parts,omitempty"`
+	DouyinVideo     *DouyinVideoInfo   `json:"douyinVideo,omitempty"`
+	NotePages       []NotePageRecord   `json:"notePages,omitempty"`
+	Music           *MusicInfo         `json:"music,omitempty"`
+	ExpectedPages   []int              `json:"expectedPages,omitempty"`
+	RemotePartCount int                `json:"remotePartCount,omitempty"`
+	PendingParts    []string           `json:"pendingParts,omitempty"`
+	Live            *LiveRecordingInfo `json:"live,omitempty"`
+	Videos          []string           `json:"videos,omitempty"`
+	Missing         []MissingRecord    `json:"missing,omitempty"`
+	// IgnoredMissing records previously missing attachments explicitly accepted
+	// by the user when keeping a partial local cache (item.json stays v1).
+	// Completeness checks (NeedsCompletion / ComputeDotState) inspect only
+	// active Missing, never IgnoredMissing.
+	IgnoredMissing []MissingRecord `json:"ignoredMissing,omitempty"`
+	// SkipAutoRecheck suppresses automatic full-cache sweeps, historical
+	// backfill scans, and background upgrade checks for this item while still
+	// allowing explicit manual recache/upgrade actions (item.json stays v1).
+	SkipAutoRecheck  bool   `json:"skipAutoRecheck,omitempty"`
+	DirectCached     bool   `json:"directCached,omitempty"`
+	UpgradeCheckedAt string `json:"upgradeCheckedAt,omitempty"`
+	UpgradeAvailable bool   `json:"upgradeAvailable,omitempty"`
+	UpgradeHint      string `json:"upgradeHint,omitempty"`
 	// Via is set when the item is stored under another creator's folder
 	// than its author's (a forwarded post's content, or a collaboration video
 	// cached for a member who is not the uploader; DEC-056). Optional; older
@@ -1016,6 +1025,173 @@ func sanitizeManifestConflictFields(meta *ItemMetadata) {
 			meta.NotePages[i].VideoInfo.OriginalState = sanitizeDouyinOriginalState(meta.NotePages[i].VideoInfo.OriginalState)
 		}
 	}
+	meta.IgnoredMissing = sanitizeMissingRecords(meta.IgnoredMissing)
+}
+
+const (
+	maxIgnoredMissingRecords = 128
+	maxMissingItemRunes      = 160
+	maxMissingReasonRunes    = 300
+)
+
+var reMissingForbiddenHostSpan = regexp.MustCompile(`(?i)[A-Za-z0-9._-]*\.(?:sinaimg\.cn|weibocdn\.com|video\.weibo\.com|douyinvod\.com|byteimg\.com|hdslb\.com|bilivideo\.com|twimg\.com|pscp\.tv|periscope\.tv)(?:/[^\s"'<>]*)?`)
+
+// SanitizeMissingRecords returns a cleaned, deduplicated slice of MissingRecord
+// entries with all remote URLs, query parameters, CDN hostnames, cookies, and
+// credential tokens stripped so item.json never leaks sensitive data.
+func SanitizeMissingRecords(records []MissingRecord) []MissingRecord {
+	return sanitizeMissingRecords(records)
+}
+
+// MergeMissingRecords combines base and extra MissingRecord slices after
+// sanitizing and deduplicating entries in stable order.
+func MergeMissingRecords(base, extra []MissingRecord) []MissingRecord {
+	if len(base) == 0 && len(extra) == 0 {
+		return nil
+	}
+	combined := make([]MissingRecord, 0, len(base)+len(extra))
+	combined = append(combined, base...)
+	combined = append(combined, extra...)
+	return sanitizeMissingRecords(combined)
+}
+
+func sanitizeMissingRecords(records []MissingRecord) []MissingRecord {
+	if len(records) == 0 {
+		return nil
+	}
+	out := make([]MissingRecord, 0, min(len(records), maxIgnoredMissingRecords))
+	seen := make(map[string]bool, len(records))
+	for _, rec := range records {
+		item := sanitizeMissingRecordItem(rec.Item)
+		reason := sanitizeMissingRecordReason(rec.Reason)
+		if item == "" && reason == "" {
+			continue
+		}
+		key := strings.ToLower(item) + "\x00" + reason
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, MissingRecord{
+			Item:   item,
+			Reason: reason,
+		})
+		if len(out) >= maxIgnoredMissingRecords {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func sanitizeMissingRecordItem(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if isRemoteOrSignedURL(trimmed) || hasSignedOrQueryMarkers(trimmed) || containsXForbiddenTextMarkers(trimmed) {
+		return ""
+	}
+	if strings.Contains(trimmed, "://") || strings.Contains(trimmed, "..") || strings.ContainsAny(trimmed, "\\\x00?#&=") {
+		return ""
+	}
+	if len(trimmed) >= 2 && trimmed[1] == ':' && ((trimmed[0] >= 'a' && trimmed[0] <= 'z') || (trimmed[0] >= 'A' && trimmed[0] <= 'Z')) {
+		return ""
+	}
+	trimmed = reManifestURLSpan.ReplaceAllString(trimmed, "")
+	trimmed = reManifestHeaderSecret.ReplaceAllString(trimmed, "")
+	trimmed = reManifestSecretToken.ReplaceAllString(trimmed, "")
+	trimmed = reMissingForbiddenHostSpan.ReplaceAllString(trimmed, "")
+	lower := strings.ToLower(trimmed)
+	for _, forbidden := range []string{
+		"sinaimg.cn", "weibocdn.com", "video.weibo.com", "douyinvod", "byteimg",
+		"hdslb", "bilivideo", "twimg.com", "pscp.tv", "periscope.tv",
+		"cookie", "bearer", "sessdata", "bili_jct", "ac_time_value", "ttwid", "odin_tt", "auth_token", "x-csrf-token",
+	} {
+		if strings.Contains(lower, forbidden) {
+			return ""
+		}
+	}
+	var b strings.Builder
+	b.Grow(len(trimmed))
+	for _, r := range trimmed {
+		if unicode.IsControl(r) {
+			b.WriteByte(' ')
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	clean := strings.Join(strings.Fields(b.String()), " ")
+	if utf8.RuneCountInString(clean) > maxMissingItemRunes {
+		clean = string([]rune(clean)[:maxMissingItemRunes])
+	}
+	return strings.TrimSpace(clean)
+}
+
+func sanitizeMissingRecordReason(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	out := reManifestURLSpan.ReplaceAllString(trimmed, " ")
+	out = reManifestHeaderSecret.ReplaceAllString(out, " ")
+	out = reManifestSecretToken.ReplaceAllString(out, " ")
+	out = reMissingForbiddenHostSpan.ReplaceAllString(out, " ")
+	var b strings.Builder
+	b.Grow(len(out))
+	for _, r := range out {
+		if unicode.IsControl(r) {
+			b.WriteByte(' ')
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	fields := strings.Fields(b.String())
+	kept := make([]string, 0, len(fields))
+	for _, tok := range fields {
+		clean := strings.Trim(tok, "()[]{}<>\"',;")
+		lower := strings.ToLower(clean)
+		if strings.HasPrefix(lower, "http://") ||
+			strings.HasPrefix(lower, "https://") ||
+			strings.HasPrefix(lower, "//") ||
+			strings.Contains(lower, "://") ||
+			hasSignedOrQueryMarkers(clean) ||
+			containsXForbiddenTextMarkers(clean) ||
+			strings.Contains(lower, "cookie") ||
+			strings.Contains(lower, "bearer") ||
+			strings.Contains(lower, "sessdata") ||
+			strings.Contains(lower, "bili_jct") ||
+			strings.Contains(lower, "ac_time_value") ||
+			strings.Contains(lower, "ttwid") ||
+			strings.Contains(lower, "odin_tt") ||
+			strings.Contains(lower, "auth_token") ||
+			strings.Contains(lower, "x-csrf-token") ||
+			strings.Contains(lower, "sinaimg") ||
+			strings.Contains(lower, "weibocdn") ||
+			strings.Contains(lower, "video.weibo.com") ||
+			strings.Contains(lower, "douyinvod") ||
+			strings.Contains(lower, "byteimg") ||
+			strings.Contains(lower, "hdslb") ||
+			strings.Contains(lower, "bilivideo") ||
+			strings.Contains(lower, "twimg") ||
+			strings.Contains(lower, "pscp.tv") ||
+			strings.Contains(lower, "periscope.tv") {
+			continue
+		}
+		if idx := strings.IndexAny(tok, "?#"); idx >= 0 {
+			tok = tok[:idx]
+		}
+		if tok != "" {
+			kept = append(kept, tok)
+		}
+	}
+	res := strings.TrimSpace(strings.Join(kept, " "))
+	if utf8.RuneCountInString(res) > maxMissingReasonRunes {
+		res = string([]rune(res)[:maxMissingReasonRunes]) + "…"
+	}
+	return res
 }
 
 func sanitizeDouyinOriginalState(raw string) string {
@@ -2039,7 +2215,13 @@ func ComputeDotState(meta ItemMetadata) DotState {
 }
 
 // expectedPagesIncomplete reports whether a page the item expects has no file.
+// Items whose partial missing records were explicitly accepted by the user
+// (SkipAutoRecheck with non-empty IgnoredMissing and no active Missing) are
+// treated as complete.
 func expectedPagesIncomplete(meta ItemMetadata) bool {
+	if meta.SkipAutoRecheck && len(meta.Missing) == 0 && len(meta.IgnoredMissing) > 0 {
+		return false
+	}
 	for _, page := range meta.ExpectedPages {
 		found := false
 		for _, part := range meta.Parts {
@@ -2193,7 +2375,7 @@ func stripFileExt(rel string) string {
 // already evaluated /oslarge/ for every static slot and are skipped even if some
 // images had no /oslarge/ variant or matched primary SHA-256.
 func WeiboNeedsNoWMBackfill(meta ItemMetadata, removeWatermark bool) bool {
-	if !removeWatermark || meta.CacheStandardVersion >= WeiboNoWMStandardVersion {
+	if !removeWatermark || meta.SkipAutoRecheck || meta.CacheStandardVersion >= WeiboNoWMStandardVersion {
 		return false
 	}
 	return len(WeiboStaticImageSlotsMissingNoWM(meta)) > 0
@@ -2206,7 +2388,7 @@ func WeiboNeedsEditHistoryBackfill(meta ItemMetadata) bool {
 	if !strings.EqualFold(strings.TrimSpace(meta.Site), "weibo") {
 		return false
 	}
-	if meta.IsArchivedSnapshot() || meta.Status != "complete" {
+	if meta.IsArchivedSnapshot() || meta.SkipAutoRecheck || meta.Status != "complete" {
 		return false
 	}
 	if meta.CacheStandardVersion >= WeiboCacheStandardVersion {

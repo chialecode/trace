@@ -8,6 +8,7 @@ import (
 	jitterrand "math/rand/v2"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -54,6 +55,7 @@ type segmentResult struct {
 	totalSize       int64
 	done            bool
 	truncatedToZero bool
+	finalHost       string
 }
 
 type rangeDownloadSpec struct {
@@ -396,7 +398,7 @@ func (m *Manager) downloadRange(
 
 		// Risk control (412 / -352 / -412), rate limit (429), auth required (401), blocked, schema changed, or storage: stop immediately without retry.
 		if errKind == site.ErrKindRiskControl || errKind == site.ErrKindRateLimited || errKind == site.ErrKindAuthRequired || errKind == site.ErrKindBlocked || errKind == site.ErrKindSchemaChanged || isStorageError(err) {
-			m.recordAttempt(t, attemptFile, offset, targetURL, segRetries+1, errKind, httpStatus)
+			m.recordAttemptHost(t, attemptFile, offset, targetURL, res.finalHost, segRetries+1, errKind, httpStatus)
 			return offset, "", "", err
 		}
 
@@ -406,7 +408,7 @@ func (m *Manager) downloadRange(
 			totalSize = -1
 			fullResets++
 			urlIdx++
-			m.recordAttempt(t, attemptFile, offset, targetURL, fullResets, site.ErrKindNetwork, http.StatusOK)
+			m.recordAttemptHost(t, attemptFile, offset, targetURL, res.finalHost, fullResets, site.ErrKindNetwork, http.StatusOK)
 			if fullResets >= 5 {
 				return offset, "", "", &networkPauseError{
 					message: "已暂停（网络）：节点不支持分段续传且重试已达上限",
@@ -420,7 +422,7 @@ func (m *Manager) downloadRange(
 		if errKind == site.ErrKindForbidden || errKind == site.ErrKindUnavailable {
 			segRetries++
 			urlIdx++
-			m.recordAttempt(t, attemptFile, offset, targetURL, segRetries, errKind, httpStatus)
+			m.recordAttemptHost(t, attemptFile, offset, targetURL, res.finalHost, segRetries, errKind, httpStatus)
 			if segRetries >= len(cleanURLs) {
 				return offset, "", "", lastErr
 			}
@@ -434,7 +436,7 @@ func (m *Manager) downloadRange(
 		}
 		segRetries++
 		urlIdx++
-		m.recordAttempt(t, attemptFile, offset, targetURL, segRetries, errKind, httpStatus)
+		m.recordAttemptHost(t, attemptFile, offset, targetURL, res.finalHost, segRetries, errKind, httpStatus)
 		if segRetries >= 5 {
 			return offset, "", "", &networkPauseError{
 				message: "已暂停（网络）：分段重试已达上限",
@@ -497,7 +499,13 @@ func (m *Manager) fetchRangeSegment(
 	endByte int64,
 	knownTotal int64,
 	t *Task,
-) (segmentResult, string, error) {
+) (segRes segmentResult, contentType string, retErr error) {
+	var finalHost string
+	defer func() {
+		if segRes.finalHost == "" && finalHost != "" {
+			segRes.finalHost = finalHost
+		}
+	}()
 	if spec.validateURL != nil {
 		if err := spec.validateURL(targetURL); err != nil {
 			return segmentResult{newOffset: offset}, "", err
@@ -520,12 +528,26 @@ func (m *Manager) fetchRangeSegment(
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", offset, endByte))
 
 	resp, err := spec.doRequest(req)
+	if resp != nil && resp.Request != nil && resp.Request.URL != nil {
+		finalHost = strings.TrimSpace(resp.Request.URL.Hostname())
+	}
 	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		if finalHost == "" {
+			var ue *url.Error
+			if errors.As(err, &ue) && ue.URL != "" {
+				if parsed, pErr := url.Parse(ue.URL); pErr == nil && parsed.Hostname() != "" {
+					finalHost = strings.TrimSpace(parsed.Hostname())
+				}
+			}
+		}
 		var se *site.Error
 		if errors.As(err, &se) {
-			return segmentResult{newOffset: offset}, "", se
+			return segmentResult{newOffset: offset, finalHost: finalHost}, "", se
 		}
-		return segmentResult{newOffset: offset}, "", &site.Error{
+		return segmentResult{newOffset: offset, finalHost: finalHost}, "", &site.Error{
 			Site:     spec.site,
 			Kind:     site.ErrKindNetwork,
 			Endpoint: safeEndpoint,

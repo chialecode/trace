@@ -673,27 +673,63 @@ func (m *Manager) claimNextQueuedLocked() (Task, bool, bool, time.Time) {
 }
 
 func (m *Manager) resetFileProgress(t *Task, relPath string) {
+	if t == nil {
+		return
+	}
 	relID := taskFileIdentity(relPath)
 	for i := range t.Files {
 		if taskFileIdentity(t.Files[i].Path) == relID {
 			t.Files[i].DownloadedBytes = 0
 			t.Files[i].TotalBytes = 0
 			t.Files[i].SpeedBps = 0
+			if t.Files[i].Status == "downloading" || t.Files[i].Status == "verifying" {
+				t.Files[i].Status = "waiting"
+			}
 		}
+	}
+	if t.ProgressOwner != nil {
+		ownerRelID := taskFileIdentity(t.ProgressPrefix + relPath)
+		for i := range t.ProgressOwner.Files {
+			if taskFileIdentity(t.ProgressOwner.Files[i].Path) == ownerRelID {
+				t.ProgressOwner.Files[i].DownloadedBytes = 0
+				t.ProgressOwner.Files[i].TotalBytes = 0
+				t.ProgressOwner.Files[i].SpeedBps = 0
+				if t.ProgressOwner.Files[i].Status == "downloading" || t.ProgressOwner.Files[i].Status == "verifying" {
+					t.ProgressOwner.Files[i].Status = "waiting"
+				}
+			}
+		}
+	}
+	recalculateTaskProgress(t)
+	if t.ProgressOwner != nil && isSwapStageDir(t.ItemDir) {
+		t.ProgressOwner.BytesDownloaded = t.BytesDownloaded
+		t.ProgressOwner.TotalBytes = t.TotalBytes
+		t.ProgressOwner.Progress = t.Progress
 	}
 }
 
 func (m *Manager) setFileProgress(t *Task, role, relPath, status string, downloaded, total, speed int64) {
+	if t == nil {
+		return
+	}
+	inStage := isSwapStageDir(t.ItemDir)
+	relID := taskFileIdentity(relPath)
 	found := false
 	for i := range t.Files {
-		if t.Files[i].Path == relPath {
+		if t.Files[i].Path == relPath || (inStage && taskFileIdentity(t.Files[i].Path) == relID) {
+			t.Files[i].Path = relPath
 			t.Files[i].Role = role
 			t.Files[i].Status = status
 			t.Files[i].DownloadedBytes = downloaded
 			if total > 0 {
 				t.Files[i].TotalBytes = total
+			} else if status == "failed" {
+				t.Files[i].TotalBytes = 0
 			}
 			t.Files[i].SpeedBps = speed
+			if status == "completed" || status == "downloading" || status == "verifying" {
+				t.Files[i].Error = ""
+			}
 			found = true
 			break
 		}
@@ -708,12 +744,375 @@ func (m *Manager) setFileProgress(t *Task, role, relPath, status string, downloa
 			SpeedBps:        speed,
 		})
 	}
+	if status == "completed" && (downloaded > 0 || total > 0) {
+		recalculateTaskProgress(t)
+		if t.ProgressOwner != nil && inStage {
+			t.ProgressOwner.BytesDownloaded = t.BytesDownloaded
+			t.ProgressOwner.TotalBytes = t.TotalBytes
+			t.ProgressOwner.Progress = t.Progress
+		}
+	}
+}
+
+func sanitizeTaskFileError(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	cleaned := library.SanitizeMissingRecords([]library.MissingRecord{{Reason: trimmed}})
+	if len(cleaned) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(cleaned[0].Reason)
+}
+
+func (m *Manager) setFileError(t *Task, role, relPath, rawErr string) {
+	if t == nil {
+		return
+	}
+	cleanErr := sanitizeTaskFileError(rawErr)
+	inStage := isSwapStageDir(t.ItemDir)
+	relID := taskFileIdentity(relPath)
+	found := false
+	for i := range t.Files {
+		if t.Files[i].Path == relPath || (inStage && taskFileIdentity(t.Files[i].Path) == relID) {
+			t.Files[i].Path = relPath
+			if role != "" {
+				t.Files[i].Role = role
+			}
+			t.Files[i].Status = "failed"
+			t.Files[i].DownloadedBytes = 0
+			t.Files[i].TotalBytes = 0
+			t.Files[i].SpeedBps = 0
+			t.Files[i].Error = cleanErr
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Files = append(t.Files, TaskFileProgress{
+			Role:   role,
+			Path:   relPath,
+			Status: "failed",
+			Error:  cleanErr,
+		})
+	}
+	recalculateTaskProgress(t)
+	if t.ProgressOwner != nil && inStage {
+		t.ProgressOwner.BytesDownloaded = t.BytesDownloaded
+		t.ProgressOwner.TotalBytes = t.TotalBytes
+		t.ProgressOwner.Progress = t.Progress
+	}
+}
+
+func isStageSubpath(rel string) bool {
+	return strings.Contains(filepath.ToSlash(rel), library.SwapStageDirPrefix)
+}
+
+func cleanLogicalTaskFilePath(rel string) string {
+	p := filepath.ToSlash(strings.TrimSpace(rel))
+	for strings.HasSuffix(p, storage.TempSuffix) {
+		p = strings.TrimSuffix(p, storage.TempSuffix)
+	}
+	return p
+}
+
+func recalculateTaskProgress(t *Task) {
+	if t == nil {
+		return
+	}
+	var downloaded, total int64
+	var completedFiles, activeFiles, failedFiles, waitingFiles int
+	for _, f := range t.Files {
+		if isSwapStageDir(f.ItemDir) || isStageSubpath(f.Path) {
+			continue
+		}
+		if isTempStagingPath(f.Path) {
+			if (f.Status == "downloading" || f.Status == "verifying") && (f.DownloadedBytes > 0 || f.TotalBytes > 0) {
+				downloaded += f.DownloadedBytes
+				ft := f.TotalBytes
+				if ft < f.DownloadedBytes {
+					ft = f.DownloadedBytes
+				}
+				total += ft
+				activeFiles++
+			}
+			continue
+		}
+		if strings.HasSuffix(filepath.ToSlash(f.Path), storage.TempSuffix) && f.Status == "waiting" && f.DownloadedBytes == 0 && f.TotalBytes == 0 {
+			continue
+		}
+		switch f.Status {
+		case "completed":
+			sz := f.DownloadedBytes
+			if sz <= 0 {
+				sz = f.TotalBytes
+			}
+			if sz > 0 {
+				downloaded += sz
+				total += sz
+			}
+			completedFiles++
+		case "downloading", "verifying":
+			if f.DownloadedBytes > 0 || f.TotalBytes > 0 {
+				downloaded += f.DownloadedBytes
+				ft := f.TotalBytes
+				if ft < f.DownloadedBytes {
+					ft = f.DownloadedBytes
+				}
+				total += ft
+			}
+			activeFiles++
+		case "failed":
+			failedFiles++
+		case "waiting":
+			waitingFiles++
+		}
+	}
+	t.BytesDownloaded = downloaded
+	t.TotalBytes = total
+	totalCounted := completedFiles + activeFiles + failedFiles + waitingFiles
+	switch {
+	case totalCounted == 0 && total == 0:
+		t.Progress = 0
+	case failedFiles > 0 && completedFiles == 0 && activeFiles == 0:
+		t.Progress = 0
+	case total > 0:
+		p := float64(downloaded) / float64(total)
+		if totalCounted > 0 && (failedFiles > 0 || waitingFiles > 0) {
+			fileFrac := float64(completedFiles) / float64(totalCounted)
+			if p > fileFrac {
+				p = fileFrac
+			}
+		}
+		if p > 0.99 && (activeFiles > 0 || failedFiles > 0 || waitingFiles > 0) {
+			p = 0.99
+		}
+		if p < 0 {
+			p = 0
+		}
+		if p > 1.0 {
+			p = 1.0
+		}
+		t.Progress = p
+	case completedFiles > 0 && totalCounted > 0:
+		p := float64(completedFiles) / float64(totalCounted)
+		if p > 0.99 && (activeFiles > 0 || failedFiles > 0 || waitingFiles > 0) {
+			p = 0.99
+		}
+		t.Progress = p
+	default:
+		t.Progress = 0
+	}
+}
+
+func taskFileExistsOnDisk(itemDir string, f TaskFileProgress) bool {
+	root := itemDir
+	rel := f.Path
+	if f.ItemDir != "" {
+		root = f.ItemDir
+	}
+	if strings.TrimSpace(root) == "" || isSwapStageDir(root) {
+		return false
+	}
+	rel = filepath.ToSlash(strings.TrimSpace(rel))
+	if rel == "" || isStageSubpath(rel) {
+		return false
+	}
+	candidates := []string{rel}
+	if !strings.HasSuffix(rel, storage.TempSuffix) {
+		candidates = append(candidates, rel+storage.TempSuffix)
+	}
+	for _, cand := range candidates {
+		full, err := library.ResolveItemPath(root, cand)
+		if err != nil {
+			continue
+		}
+		if info, sErr := os.Lstat(full); sErr == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+// syncStageSubtaskToOwner copies attempts and clean logical file progress/errors
+// from a temporary .trace-stage-* subtask back onto owner without leaking dead
+// stage directory paths or temporary .part entries.
+func syncStageSubtaskToOwner(owner, stageSub *Task, runErr error) {
+	if owner == nil || stageSub == nil {
+		return
+	}
+	owner.Attempts = stageSub.Attempts
+
+	// Drop any stale .trace-stage-* or temp staging entries previously accumulated on owner.
+	cleanedOwner := make([]TaskFileProgress, 0, len(owner.Files))
+	for _, f := range owner.Files {
+		if isSwapStageDir(f.ItemDir) || isStageSubpath(f.Path) || isTempStagingPath(f.Path) {
+			continue
+		}
+		if strings.HasSuffix(filepath.ToSlash(f.Path), storage.TempSuffix) && !taskFileExistsOnDisk(owner.ItemDir, f) {
+			continue
+		}
+		cleanedOwner = append(cleanedOwner, f)
+	}
+	owner.Files = cleanedOwner
+
+	fallbackErr := ""
+	if runErr != nil {
+		fallbackErr = sanitizeTaskFileError(runErr.Error())
+	}
+
+	for _, f := range stageSub.Files {
+		if isTempStagingPath(f.Path) || isStageSubpath(f.Path) {
+			continue
+		}
+		logicalPath := cleanLogicalTaskFilePath(f.Path)
+		if logicalPath == "" {
+			continue
+		}
+		if f.Status == "waiting" && f.DownloadedBytes == 0 && f.TotalBytes == 0 && strings.TrimSpace(f.Error) == "" {
+			continue
+		}
+		cp := f
+		cp.Path = logicalPath
+		cp.ItemDir = ""
+		cp.Owned = false
+		cp.Error = sanitizeTaskFileError(cp.Error)
+		if runErr != nil && (cp.Status == "downloading" || cp.Status == "verifying") {
+			cp.Status = "failed"
+			cp.DownloadedBytes = 0
+			cp.TotalBytes = 0
+			cp.SpeedBps = 0
+			if cp.Error == "" {
+				cp.Error = fallbackErr
+			}
+		}
+		if cp.Status == "failed" {
+			cp.DownloadedBytes = 0
+			cp.TotalBytes = 0
+			cp.SpeedBps = 0
+		}
+		merged := false
+		for i := range owner.Files {
+			if taskFileIdentity(owner.Files[i].Path) == taskFileIdentity(cp.Path) {
+				owner.Files[i] = cp
+				merged = true
+				break
+			}
+		}
+		if !merged {
+			owner.Files = append(owner.Files, cp)
+		}
+	}
+	recalculateTaskProgress(owner)
+}
+
+// pruneTaskFilesForRetry removes stale .trace-stage-*, orphaned .part/temp rows,
+// and dead downloading/waiting ghost rows from t.Files when resuming or retrying a
+// task, while preserving valid completed rows and owned resumable .part checkpoints
+// that still exist on disk.
+func pruneTaskFilesForRetry(t Task) ([]TaskFileProgress, bool) {
+	if len(t.Files) == 0 {
+		return nil, false
+	}
+	isFailedOrPartial := t.Status == "failed" || t.Status == "partial"
+	out := make([]TaskFileProgress, 0, len(t.Files))
+	changed := false
+	for _, f := range t.Files {
+		if isSwapStageDir(f.ItemDir) || isStageSubpath(f.Path) {
+			changed = true
+			continue
+		}
+		onDisk := taskFileExistsOnDisk(t.ItemDir, f)
+		if isTempStagingPath(f.Path) {
+			if isFailedOrPartial || !onDisk {
+				changed = true
+				continue
+			}
+		}
+		if strings.HasSuffix(filepath.ToSlash(f.Path), storage.TempSuffix) && !onDisk {
+			changed = true
+			continue
+		}
+		if (f.Status == "waiting" || f.Status == "downloading" || f.Status == "verifying") && (isFailedOrPartial || !onDisk) {
+			if onDisk && taskFileOwned(f) {
+				f.Status = "waiting"
+				f.SpeedBps = 0
+				f.Error = ""
+				changed = true
+				out = append(out, f)
+			} else {
+				changed = true
+			}
+			continue
+		}
+		if f.Status == "failed" {
+			if isFailedOrPartial && !onDisk {
+				changed = true
+				continue
+			}
+			if f.Error != "" {
+				f.Error = ""
+				changed = true
+			}
+		}
+		out = append(out, f)
+	}
+	return out, changed
+}
+
+// sanitizeAndRecomputeTerminalTask removes dead staging rows from a terminal
+// task (failed, partial, completed) while keeping any owned on-disk temp files
+// needed by cleanTaskPartFiles/claimTaskFile, then recalculates task-level
+// bytes and progress.
+func sanitizeAndRecomputeTerminalTask(t *Task) {
+	if t == nil {
+		return
+	}
+	if len(t.Files) > 0 {
+		filtered := make([]TaskFileProgress, 0, len(t.Files))
+		for _, f := range t.Files {
+			if isSwapStageDir(f.ItemDir) || isStageSubpath(f.Path) {
+				continue
+			}
+			if isTempStagingPath(f.Path) && !taskFileExistsOnDisk(t.ItemDir, f) {
+				continue
+			}
+			if strings.HasSuffix(filepath.ToSlash(f.Path), storage.TempSuffix) && !taskFileExistsOnDisk(t.ItemDir, f) {
+				continue
+			}
+			if (f.Status == "waiting" || f.Status == "downloading" || f.Status == "verifying") && !taskFileExistsOnDisk(t.ItemDir, f) {
+				continue
+			}
+			if f.Error != "" {
+				f.Error = sanitizeTaskFileError(f.Error)
+			}
+			filtered = append(filtered, f)
+		}
+		t.Files = filtered
+	}
+	recalculateTaskProgress(t)
 }
 
 func (m *Manager) recordAttempt(t *Task, relFile string, offset int64, rawURL string, attempt int, errKind string, httpStatus int) {
-	host := ""
-	if u, err := url.Parse(rawURL); err == nil {
-		host = u.Hostname()
+	m.recordAttemptHost(t, relFile, offset, rawURL, "", attempt, errKind, httpStatus)
+}
+
+func (m *Manager) recordAttemptHost(t *Task, relFile string, offset int64, rawURL, finalHost string, attempt int, errKind string, httpStatus int) {
+	host := strings.TrimSpace(finalHost)
+	if host != "" {
+		if u, err := url.Parse(host); err == nil && u.Hostname() != "" {
+			host = u.Hostname()
+		} else if u, err := url.Parse("https://" + host); err == nil && u.Hostname() != "" {
+			host = u.Hostname()
+		} else {
+			host = ""
+		}
+	}
+	if host == "" {
+		if u, err := url.Parse(rawURL); err == nil {
+			host = u.Hostname()
+		}
 	}
 	entry := TaskAttempt{
 		Time:       time.Now().UTC().Format(time.RFC3339),
@@ -744,12 +1143,35 @@ func (m *Manager) recordAttempt(t *Task, relFile string, offset int64, rawURL st
 func (m *Manager) saveTaskProgress(t Task) error {
 	if t.ProgressOwner != nil {
 		owner := t.ProgressOwner
+		stagedSub := isSwapStageDir(t.ItemDir)
+		if stagedSub {
+			cleaned := owner.Files[:0]
+			for _, f := range owner.Files {
+				if !isSwapStageDir(f.ItemDir) && !isStageSubpath(f.Path) {
+					cleaned = append(cleaned, f)
+				}
+			}
+			owner.Files = cleaned
+		}
 		for _, file := range t.Files {
-			file.Path = t.ProgressPrefix + file.Path
-			file.ItemDir = t.ItemDir
+			if stagedSub {
+				if isTempStagingPath(file.Path) || isStageSubpath(file.Path) {
+					continue
+				}
+				if strings.HasSuffix(filepath.ToSlash(file.Path), storage.TempSuffix) && file.Status == "waiting" && file.DownloadedBytes == 0 && file.TotalBytes == 0 && strings.TrimSpace(file.Error) == "" {
+					continue
+				}
+				file.Path = t.ProgressPrefix + cleanLogicalTaskFilePath(file.Path)
+				file.ItemDir = ""
+				file.Owned = false
+			} else {
+				file.Path = t.ProgressPrefix + file.Path
+				file.ItemDir = t.ItemDir
+			}
+			file.Error = sanitizeTaskFileError(file.Error)
 			found := false
 			for i := range owner.Files {
-				if owner.Files[i].Path == file.Path {
+				if owner.Files[i].Path == file.Path || (stagedSub && taskFileIdentity(owner.Files[i].Path) == taskFileIdentity(file.Path)) {
 					owner.Files[i], found = file, true
 					break
 				}
@@ -758,7 +1180,11 @@ func (m *Manager) saveTaskProgress(t Task) error {
 				owner.Files = append(owner.Files, file)
 			}
 		}
-		if t.BytesDownloaded > 0 || t.TotalBytes > 0 {
+		if stagedSub {
+			owner.BytesDownloaded = t.BytesDownloaded
+			owner.TotalBytes = t.TotalBytes
+			owner.Progress = t.Progress
+		} else if t.BytesDownloaded > 0 || t.TotalBytes > 0 {
 			owner.BytesDownloaded = t.BytesDownloaded
 			owner.TotalBytes = t.TotalBytes
 			owner.Progress = t.Progress
