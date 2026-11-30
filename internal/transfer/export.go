@@ -32,13 +32,45 @@ type ExportSummary struct {
 	Errors  []string `json:"errors,omitempty"`
 }
 
-func pathsOverlap(a, b string) bool {
-	ca, cb := filepath.Clean(a), filepath.Clean(b)
-	if ea, err := filepath.EvalSymlinks(ca); err == nil {
-		ca = filepath.Clean(ea)
+// canonicalizePathForOverlap returns a cleaned absolute path whose deepest
+// existing ancestor has been resolved via filepath.EvalSymlinks (expanding
+// symlinks as well as Windows 8.3 short names) with any non-existent trailing
+// path segments rejoined cleanly.
+func canonicalizePathForOverlap(p string) string {
+	if p == "" {
+		return ""
 	}
-	if eb, err := filepath.EvalSymlinks(cb); err == nil {
-		cb = filepath.Clean(eb)
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	} else {
+		p = filepath.Clean(p)
+	}
+	cur := p
+	var missing []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			res := filepath.Clean(resolved)
+			for i := len(missing) - 1; i >= 0; i-- {
+				res = filepath.Join(res, missing[i])
+			}
+			return filepath.Clean(res)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(p)
+		}
+		missing = append(missing, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func pathsOverlap(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	ca, cb := canonicalizePathForOverlap(a), canonicalizePathForOverlap(b)
+	if runtime.GOOS == "windows" {
+		ca, cb = strings.ToLower(ca), strings.ToLower(cb)
 	}
 	within := func(base, target string) bool {
 		rel, err := filepath.Rel(base, target)
@@ -49,9 +81,6 @@ func pathsOverlap(a, b string) bool {
 			return true
 		}
 		return rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) && !filepath.IsAbs(rel)
-	}
-	if runtime.GOOS == "windows" {
-		ca, cb = strings.ToLower(ca), strings.ToLower(cb)
 	}
 	return within(ca, cb) || within(cb, ca)
 }
