@@ -562,15 +562,28 @@ func TestScheduledCheckBackoffQuotaAndAutoCache(t *testing.T) {
 		t.Fatalf("expected DeferredByBackoff=true while in backoff, got %+v", sumDeferred)
 	}
 
-	// 3. Test 200 req/hr token bucket exhaustion.
+	// 3. Test 200 req/hr token bucket partial-batch clamping & full exhaustion.
 	now = now.Add(3 * time.Hour) // past backoff, and previous tokens > 1h old are pruned
+	failRisk.Store(false)
 	if !mgr.ConsumeQuotaTokens(190) {
 		t.Fatalf("expected 190 tokens to succeed")
 	}
-	// Next scheduled round needs 30 tokens (190 + 30 = 220 > 200) -> deferred by quota!
+	// With 10 tokens remaining, Bilibili clamps to 5 oldest accounts (ceil(1.5*5)+2 = 10 <= 10) instead of deferring all 30.
+	sumPartial, err := mgr.RunScheduledRound(ctx)
+	if err != nil {
+		t.Fatalf("RunScheduledRound partial quota: %v", err)
+	}
+	if sumPartial.DeferredByQuota || sumPartial.TotalCreators != 5 {
+		t.Fatalf("expected partial batch of 5 accounts with 10 tokens left, got %+v", sumPartial)
+	}
+	// Exhaust remaining tokens so fewer than 4 (minimum for 1 Bilibili account) remain -> deferred by quota!
+	now = now.Add(2 * time.Hour)
+	if !mgr.ConsumeQuotaTokens(197) {
+		t.Fatalf("expected 197 tokens to succeed")
+	}
 	sumQuota, _ := mgr.RunScheduledRound(ctx)
 	if !sumQuota.DeferredByQuota {
-		t.Fatalf("expected DeferredByQuota=true when 190+30 > 200 tokens, got %+v", sumQuota)
+		t.Fatalf("expected DeferredByQuota=true when only 3 tokens remain (< 4 for 1 account), got %+v", sumQuota)
 	}
 }
 

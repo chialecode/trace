@@ -16,6 +16,7 @@ import (
 	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/site/douyin"
 	"github.com/chialecode/trace/internal/site/weibo"
+	"github.com/chialecode/trace/internal/site/x"
 )
 
 type backfillMatchedItem struct {
@@ -23,6 +24,13 @@ type backfillMatchedItem struct {
 	title       string
 	overrides   []download.WeiboBackfillSlotOverride
 	remoteLinks []TextLinkDTO
+}
+
+type siteBackfillMatchedItem struct {
+	itemKey string
+	meta    library.ItemMetadata
+	douyin  *douyin.WorkDetail
+	xPost   *x.Post
 }
 
 type weiboBackfillBuckets struct {
@@ -46,8 +54,12 @@ func weiboNeedsLegacyLinkUpgrade(meta library.ItemMetadata) bool {
 }
 
 func (b *Backend) subscribedWeiboUIDSet() map[string]bool {
+	return b.subscribedSiteUIDSet(site.Weibo)
+}
+
+func (b *Backend) subscribedSiteUIDSet(siteID site.ID) map[string]bool {
 	out := make(map[string]bool)
-	if b == nil || b.subs == nil {
+	if b == nil || b.subs == nil || !siteID.Valid() {
 		return out
 	}
 	subs, err := b.subs.List()
@@ -56,14 +68,47 @@ func (b *Backend) subscribedWeiboUIDSet() map[string]bool {
 	}
 	for _, sub := range subs {
 		for _, acc := range sub.Accounts {
-			if strings.EqualFold(strings.TrimSpace(acc.Site), string(site.Weibo)) {
-				if norm, uErr := site.NormalizeUID(site.Weibo, acc.UID); uErr == nil && norm != "" {
+			if strings.EqualFold(strings.TrimSpace(acc.Site), string(siteID)) {
+				if norm, uErr := site.NormalizeUID(siteID, acc.UID); uErr == nil && norm != "" {
 					out[norm] = true
 				}
 			}
 		}
 	}
 	return out
+}
+
+func (b *Backend) groupSiteBackfillSubscribed(siteID site.ID, cands []library.ItemMetadata) ([]string, map[string][]library.ItemMetadata) {
+	byUID := make(map[string][]library.ItemMetadata)
+	subSet := b.subscribedSiteUIDSet(siteID)
+	if len(subSet) == 0 {
+		return nil, byUID
+	}
+	for _, meta := range cands {
+		ownerUID := ""
+		if meta.Via != nil && strings.TrimSpace(meta.Via.UID) != "" {
+			if norm, err := site.NormalizeUID(siteID, meta.Via.UID); err == nil && subSet[norm] {
+				ownerUID = norm
+			}
+		}
+		if ownerUID == "" {
+			if norm, err := site.NormalizeUID(siteID, itemAuthorUIDString(meta)); err == nil && subSet[norm] {
+				ownerUID = norm
+			}
+		}
+		if ownerUID != "" {
+			byUID[ownerUID] = append(byUID[ownerUID], meta)
+		}
+	}
+	if len(byUID) == 0 {
+		return nil, byUID
+	}
+	uids := make([]string, 0, len(byUID))
+	for u := range byUID {
+		uids = append(uids, u)
+	}
+	sort.Strings(uids)
+	return uids, byUID
 }
 
 func (b *Backend) scanWeiboBackfillBuckets(excludeKeys map[string]bool) (weiboBackfillBuckets, error) {
@@ -934,13 +979,31 @@ func (m *cacheQueueManager) completeBackfillLocked(entry *cacheQueueEntry) cache
 	entry.rec.HasMore = false
 	entry.rec.BackfillPhase = ""
 	entry.rec.BackfillSubCursor = ""
+	entry.rec.BackfillConsecRiskStops = 0
 	entry.rec.Note = fmt.Sprintf("已补全 %d 条，跳过 %d 条", entry.rec.CachedCount, entry.rec.SkippedCount)
 	entry.rec.UpdatedAt = nowStr
 	entry.rt.backfillMatched = nil
+	entry.rt.siteBackfillMatched = nil
+	resetSiteBackfillSubCountersLocked(entry)
 	entry.rt.backfillPendingCursor = ""
 	entry.rt.backfillPendingUIDDone = false
 	m.saveLoggedLocked("backfill_complete")
 	return entry.rec
+}
+
+const (
+	siteBackfillSubMaxPages          = 20
+	siteBackfillSubMaxZeroMatchPages = 8
+	siteBackfillSubTimeCutoffSlack   = 24 * time.Hour
+)
+
+func resetSiteBackfillSubCountersLocked(entry *cacheQueueEntry) {
+	if entry == nil {
+		return
+	}
+	entry.rt.siteBackfillSubTotal = 0
+	entry.rt.siteBackfillSubPages = 0
+	entry.rt.siteBackfillSubZeroPages = 0
 }
 
 func (m *cacheQueueManager) scheduleFastCDNWaitLocked(entry *cacheQueueEntry, phase, reason string) cacheQueueRecord {
@@ -1421,7 +1484,7 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 			entry.rt.manualProbeOnce = false
 		} else if blocked, _ := m.siteBackoffOrQuotaEnd(site.Weibo, m.clock.Now()); blocked {
 			kind := site.ErrKindBackoff
-			if m.b.subs != nil && !m.b.subs.CanUseSiteQuotaTokens(string(site.Weibo), 1) {
+			if !m.backgroundQuotaAvailable(site.Weibo) {
 				kind = site.ErrKindQuota
 			}
 			rec := m.enterWaitingBackoffLocked(entry, site.Weibo, kind)
@@ -1486,7 +1549,7 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 				if isProbe {
 					rec = m.enterWaitingBackoffFromProbeLocked(entry, site.Weibo, kind, fetchErr)
 				} else {
-					rec = m.enterWaitingBackoffLocked(entry, site.Weibo, kind)
+					rec = m.enterWaitingBackoffWithErrLocked(entry, site.Weibo, kind, fetchErr)
 				}
 				m.mu.Unlock()
 				m.notifyState(rec)
@@ -1582,7 +1645,7 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 		entry.rt.manualProbeOnce = false
 	} else if blocked, _ := m.siteBackoffOrQuotaEnd(site.Weibo, m.clock.Now()); blocked {
 		kind := site.ErrKindBackoff
-		if m.b.subs != nil && !m.b.subs.CanUseSiteQuotaTokens(string(site.Weibo), 1) {
+		if !m.backgroundQuotaAvailable(site.Weibo) {
 			kind = site.ErrKindQuota
 		}
 		rec := m.enterWaitingBackoffLocked(entry, site.Weibo, kind)
@@ -1790,7 +1853,7 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 			if isProbe {
 				rec = m.enterWaitingBackoffFromProbeLocked(entry, site.Weibo, kind, getErr)
 			} else {
-				rec = m.enterWaitingBackoffLocked(entry, site.Weibo, kind)
+				rec = m.enterWaitingBackoffWithErrLocked(entry, site.Weibo, kind, getErr)
 			}
 			m.mu.Unlock()
 			m.notifyState(rec)
@@ -2197,12 +2260,357 @@ func (m *cacheQueueManager) advanceSiteBackfillStep(ctx context.Context, entry *
 		return
 	}
 
+	// --- Tier C1 (Douyin & X): Drain buffered timeline matches with 0 detail API calls ---
+	if (siteID == site.Douyin || siteID == site.X) && len(entry.rt.siteBackfillMatched) > 0 {
+		match := entry.rt.siteBackfillMatched[0]
+		entry.rt.siteBackfillMatched = entry.rt.siteBackfillMatched[1:]
+		commitCursor := len(entry.rt.siteBackfillMatched) == 0
+		title := trimQueueSummaryTitle(firstNonEmpty(match.meta.Title, match.meta.Text, match.meta.RawID))
+		entry.rec.BackfillPhase = backfillPhaseSubscribedTimeline
+		entry.rec.ActiveItemKey = sanitizeItemKey(match.itemKey)
+		entry.rec.ActiveTitle = sanitizeQueueText(title)
+		entry.rec.UpdatedAt = m.nowRFC3339()
+		stepCtx, stepCancel := context.WithCancel(site.WithAutomaticRequests(ctx, "cache_queue"))
+		entry.rt.stepCancel = stepCancel
+		m.mu.Unlock()
+
+		enq, postInspect, conflictRec, stepErr := m.b.executeMatchedSiteBackfillItem(stepCtx, siteID, match)
+		if postInspect != nil {
+			postInspect()
+		}
+
+		m.mu.Lock()
+		stepCancel()
+		entry.rt.stepCancel = nil
+		if entry.rec.Status != CacheQueueRunning || ctx.Err() != nil {
+			if stepErr != nil && ctx.Err() == nil {
+				entry.rt.siteBackfillMatched = append([]siteBackfillMatchedItem{match}, entry.rt.siteBackfillMatched...)
+			}
+			m.mu.Unlock()
+			return
+		}
+		if commitCursor {
+			if entry.rt.backfillPendingUIDDone {
+				entry.rec.BackfillSubIndex++
+				entry.rec.BackfillSubCursor = ""
+				resetSiteBackfillSubCountersLocked(entry)
+			} else if entry.rt.backfillPendingCursor != "" {
+				entry.rec.BackfillSubCursor = sanitizeQueueCursorForSite(siteID, entry.rt.backfillPendingCursor)
+			}
+			entry.rt.backfillPendingCursor = ""
+			entry.rt.backfillPendingUIDDone = false
+		}
+		if stepErr != nil {
+			kind := site.KindOf(stepErr)
+			if kind == site.ErrKindAuthRequired {
+				m.mu.Unlock()
+				m.pauseForSite(siteID, "auth_required", "登录已失效，重新登录后自动继续")
+				return
+			}
+			if isBackoffOrQuotaKind(kind) {
+				rec := m.handleSiteBackfillBackoffLocked(entry, siteID, kind, stepErr, false)
+				m.mu.Unlock()
+				m.notifyState(rec)
+				return
+			}
+			if isBackfillStorageError(stepErr) {
+				entry.rec.Status = CacheQueuePaused
+				entry.rec.PauseReason = "storage"
+				entry.rec.StopReason = "存储空间不足或写入失败，已暂停补全"
+				entry.rec.NextRunAt = ""
+				entry.rec.UpdatedAt = m.nowRFC3339()
+				m.saveLoggedLocked("site_backfill_storage_pause")
+				rec := entry.rec
+				m.mu.Unlock()
+				m.notifyState(rec)
+				return
+			}
+			m.markBackfillProcessedLocked(entry, match.itemKey)
+			entry.rt.lastItemZeroAPI = true
+			entry.rec.ActiveTitle = ""
+			rec := m.finishItemOutcomeLocked(entry, false)
+			m.mu.Unlock()
+			if ctx.Err() == nil && isRemoteDegradedOrUnavailableError(stepErr) {
+				m.b.advanceVersionReleasedSkipAutoRecheck(match.itemKey)
+			}
+			m.notifyState(rec)
+			return
+		}
+
+		entry.rec.BackfillConsecRiskStops = 0
+		var notifyConflict *cacheConflictRecord
+		if conflictRec != nil && m.b.conflicts != nil {
+			if saved, changed, cErr := m.b.conflicts.recordOrUpdate(*conflictRec); cErr == nil && changed {
+				notifyConflict = &saved
+			}
+		}
+		m.markBackfillProcessedLocked(entry, match.itemKey)
+		if len(enq.taskIDs) > 0 {
+			entry.rec.ActiveDownloadIDs = append([]string(nil), enq.taskIDs...)
+			entry.rec.ActivePendingPages = append([]int(nil), enq.pendingPages...)
+			entry.rt.nextPartEnqueuers = enq.nextParts
+			entry.rt.lastItemZeroAPI = enq.reusedListPlan
+			entry.rec.ActiveItemKey = sanitizeItemKey(firstNonEmpty(enq.itemKey, match.itemKey))
+			entry.rec.ActiveTitle = sanitizeQueueText(firstNonEmpty(enq.title, title))
+			entry.rec.UpdatedAt = m.nowRFC3339()
+			m.saveLoggedLocked("site_backfill_timeline_enqueued")
+			rec := entry.rec
+			m.mu.Unlock()
+			if notifyConflict != nil && m.b.events != nil {
+				m.b.events.PublishSite(EventCacheConflictsChanged, notifyConflict.Site, notifyConflict.ItemKey)
+			}
+			m.notifyState(rec)
+			return
+		}
+
+		didUpgrade := !enq.probedNoTask && postInspect != nil && conflictRec == nil
+		entry.rt.lastItemZeroAPI = true
+		entry.rec.ActiveTitle = ""
+		if didUpgrade {
+			m.appendBackfillRecentLocked(entry, match.itemKey, title, m.nowRFC3339())
+		}
+		rec := m.finishItemOutcomeLocked(entry, didUpgrade)
+		m.mu.Unlock()
+		if notifyConflict != nil && m.b.events != nil {
+			m.b.events.PublishSite(EventCacheConflictsChanged, notifyConflict.Site, notifyConflict.ItemKey)
+		}
+		m.notifyState(rec)
+		return
+	}
+
+	// --- Tier C1 (Douyin & X): Subscribed creator timeline batch matching (18–20 items/call) ---
+	if siteID == site.Douyin || siteID == site.X {
+		subscribedUIDs, subByUID := m.b.groupSiteBackfillSubscribed(siteID, cands)
+		if len(entry.rec.BackfillSubUIDs) == 0 && len(subscribedUIDs) > 0 && entry.rec.BackfillPhase != backfillPhaseFallbackDetail {
+			entry.rec.BackfillSubUIDs = append([]string(nil), subscribedUIDs...)
+			entry.rec.BackfillSubIndex = 0
+			entry.rec.BackfillSubCursor = ""
+			resetSiteBackfillSubCountersLocked(entry)
+		}
+		for entry.rec.BackfillSubIndex < len(entry.rec.BackfillSubUIDs) {
+			uid := entry.rec.BackfillSubUIDs[entry.rec.BackfillSubIndex]
+			if len(subByUID[uid]) > 0 {
+				break
+			}
+			entry.rec.BackfillSubIndex++
+			entry.rec.BackfillSubCursor = ""
+			resetSiteBackfillSubCountersLocked(entry)
+		}
+		if entry.rec.BackfillSubIndex < len(entry.rec.BackfillSubUIDs) {
+			isProbe := entry.rt.manualProbeOnce
+			if isProbe {
+				entry.rt.manualProbeOnce = false
+			} else if blocked, _ := m.siteBackoffOrQuotaEnd(siteID, m.clock.Now()); blocked {
+				kind := site.ErrKindBackoff
+				if !m.backgroundQuotaAvailable(siteID) {
+					kind = site.ErrKindQuota
+				}
+				rec := m.enterWaitingBackoffLocked(entry, siteID, kind)
+				m.mu.Unlock()
+				m.notifyState(rec)
+				return
+			}
+
+			uid := entry.rec.BackfillSubUIDs[entry.rec.BackfillSubIndex]
+			cur := entry.rec.BackfillSubCursor
+			totalFetched := entry.rt.siteBackfillSubTotal
+			pendingForUID := make(map[string]library.ItemMetadata, len(subByUID[uid]))
+			for _, it := range subByUID[uid] {
+				if rawID := strings.TrimSpace(it.RawID); rawID != "" {
+					pendingForUID[rawID] = it
+				}
+			}
+
+			entry.rec.BackfillPhase = backfillPhaseSubscribedTimeline
+			entry.rec.ActiveItemKey = ""
+			entry.rec.ActiveTitle = sanitizeQueueText("按已订阅列表批量匹配历史条目 · " + uid)
+			entry.rec.UpdatedAt = m.nowRFC3339()
+			baseStepCtx := site.WithAutomaticRequests(ctx, "cache_queue")
+			if isProbe {
+				baseStepCtx = site.WithManualProbe(ctx)
+			}
+			stepCtx, stepCancel := context.WithCancel(baseStepCtx)
+			entry.rt.stepCancel = stepCancel
+			m.mu.Unlock()
+
+			var (
+				matched               []siteBackfillMatchedItem
+				nextCur               string
+				hasMore               bool
+				uncertainEmpty        bool
+				fetchedCount          int
+				pageMaxNonPinnedPubTs int64
+				fetchErr              error
+			)
+			switch siteID {
+			case site.Douyin:
+				res, details, err := m.b.douyinUserWorks(stepCtx, uid, cur, nil)
+				fetchErr = err
+				if err == nil {
+					uncertainEmpty = res.UncertainEmpty
+					hasMore = res.HasMore && res.NextCursor != ""
+					nextCur = res.NextCursor
+					fetchedCount = len(details)
+					for i := range details {
+						if !details[i].IsTop && details[i].CreateTime > pageMaxNonPinnedPubTs {
+							pageMaxNonPinnedPubTs = details[i].CreateTime
+						}
+						id := strings.TrimSpace(details[i].ID)
+						meta, ok := pendingForUID[id]
+						if !ok {
+							continue
+						}
+						delete(pendingForUID, id)
+						cp := cloneDouyinWorkDetail(&details[i])
+						matched = append(matched, siteBackfillMatchedItem{
+							itemKey: meta.ItemKey,
+							meta:    meta,
+							douyin:  &cp,
+						})
+					}
+				}
+			case site.X:
+				pg, err := m.b.x.GetUserTweets(stepCtx, x.UserTweetsRequest{
+					RestID:            uid,
+					Cursor:            strings.TrimSpace(cur),
+					CrossCheckProfile: strings.TrimSpace(cur) == "",
+					TotalFetched:      totalFetched,
+				})
+				fetchErr = err
+				if err == nil && pg != nil {
+					uncertainEmpty = pg.UncertainEmpty
+					hasMore = pg.HasMore && !pg.ReachedVisibleLimit && !pg.BottomTipsVisible && strings.TrimSpace(pg.NextCursor) != ""
+					nextCur = strings.TrimSpace(pg.NextCursor)
+					fetchedCount = len(pg.Posts)
+					for i := range pg.Posts {
+						if !pg.Posts[i].Pinned && pg.Posts[i].CreatedAt > pageMaxNonPinnedPubTs {
+							pageMaxNonPinnedPubTs = pg.Posts[i].CreatedAt
+						}
+						id := strings.TrimSpace(pg.Posts[i].ID)
+						meta, ok := pendingForUID[id]
+						if !ok {
+							continue
+						}
+						delete(pendingForUID, id)
+						cp := pg.Posts[i]
+						matched = append(matched, siteBackfillMatchedItem{
+							itemKey: meta.ItemKey,
+							meta:    meta,
+							xPost:   &cp,
+						})
+					}
+				}
+			}
+			if fetchErr == nil && !uncertainEmpty && m.b != nil {
+				if isProbe {
+					m.b.onManualSiteRequestSuccess(siteID)
+				} else {
+					m.recordQueueAutomaticSuccess(siteID)
+				}
+			}
+
+			m.mu.Lock()
+			stepCancel()
+			entry.rt.stepCancel = nil
+			if entry.rec.Status != CacheQueueRunning || ctx.Err() != nil {
+				m.mu.Unlock()
+				return
+			}
+			if fetchErr != nil {
+				kind := site.KindOf(fetchErr)
+				if kind == site.ErrKindAuthRequired {
+					m.mu.Unlock()
+					m.pauseForSite(siteID, "auth_required", "登录已失效，重新登录后自动继续")
+					return
+				}
+				if isBackoffOrQuotaKind(kind) {
+					rec := m.handleSiteBackfillBackoffLocked(entry, siteID, kind, fetchErr, isProbe)
+					m.mu.Unlock()
+					m.notifyState(rec)
+					return
+				}
+				// Non-fatal account error on timeline: move on to next subscribed UID so
+				// unmatched items fall back cleanly to Tier C2 detail lookup.
+				entry.rec.BackfillSubIndex++
+				entry.rec.BackfillSubCursor = ""
+				resetSiteBackfillSubCountersLocked(entry)
+				rec := m.enterSkippedPageWaitLocked(entry, siteID, "跳过异常博主，等待下一次列表匹配")
+				m.mu.Unlock()
+				m.notifyState(rec)
+				return
+			}
+			if uncertainEmpty {
+				entry.rec.BackfillSubIndex++
+				entry.rec.BackfillSubCursor = ""
+				resetSiteBackfillSubCountersLocked(entry)
+				rec := m.enterSkippedPageWaitLocked(entry, siteID, "该博主列表暂为空，等待下一次列表匹配")
+				m.mu.Unlock()
+				m.notifyState(rec)
+				return
+			}
+
+			entry.rec.BackfillConsecRiskStops = 0
+			entry.rt.siteBackfillSubTotal += fetchedCount
+			entry.rt.siteBackfillSubPages++
+			if len(matched) > 0 {
+				entry.rt.siteBackfillSubZeroPages = 0
+			} else {
+				entry.rt.siteBackfillSubZeroPages++
+			}
+			var minPendingPubTs int64
+			allPendingHavePubTs := len(pendingForUID) > 0
+			for _, pm := range pendingForUID {
+				if pm.PubTs <= 0 {
+					allPendingHavePubTs = false
+					break
+				}
+				if minPendingPubTs == 0 || pm.PubTs < minPendingPubTs {
+					minPendingPubTs = pm.PubTs
+				}
+			}
+			olderThanCutoff := allPendingHavePubTs && minPendingPubTs > 0 &&
+				pageMaxNonPinnedPubTs > 0 &&
+				pageMaxNonPinnedPubTs < minPendingPubTs-int64(siteBackfillSubTimeCutoffSlack/time.Second)
+			hitPageCap := entry.rt.siteBackfillSubPages >= siteBackfillSubMaxPages ||
+				entry.rt.siteBackfillSubZeroPages >= siteBackfillSubMaxZeroMatchPages
+			cleanNext := sanitizeQueueCursorForSite(siteID, nextCur)
+			uidDone := !hasMore || cleanNext == "" || cleanNext == cur || len(pendingForUID) == 0 || olderThanCutoff || hitPageCap
+
+			if len(matched) > 0 {
+				entry.rt.siteBackfillMatched = matched
+				entry.rt.backfillPendingCursor = cleanNext
+				entry.rt.backfillPendingUIDDone = uidDone
+				entry.rec.UpdatedAt = m.nowRFC3339()
+				m.saveLoggedLocked("site_backfill_sub_matched")
+				rec := entry.rec
+				m.mu.Unlock()
+				m.notifyState(rec)
+				return
+			}
+
+			if uidDone {
+				entry.rec.BackfillSubIndex++
+				entry.rec.BackfillSubCursor = ""
+				resetSiteBackfillSubCountersLocked(entry)
+			} else {
+				entry.rec.BackfillSubCursor = cleanNext
+			}
+			rec := m.enterSkippedPageWaitLocked(entry, siteID, "正在按已订阅博主列表匹配历史条目")
+			m.mu.Unlock()
+			m.notifyState(rec)
+			return
+		}
+		if len(entry.rec.BackfillSubUIDs) > 0 {
+			entry.rec.BackfillPhase = backfillPhaseFallbackDetail
+		}
+	}
+
 	isProbe := entry.rt.manualProbeOnce
 	if isProbe {
 		entry.rt.manualProbeOnce = false
 	} else if blocked, _ := m.siteBackoffOrQuotaEnd(siteID, m.clock.Now()); blocked {
 		kind := site.ErrKindBackoff
-		if m.b.subs != nil && !m.b.subs.CanUseSiteQuotaTokens(string(siteID), 1) {
+		if !m.backgroundQuotaAvailable(siteID) {
 			kind = site.ErrKindQuota
 		}
 		rec := m.enterWaitingBackoffLocked(entry, siteID, kind)
@@ -2213,7 +2621,9 @@ func (m *cacheQueueManager) advanceSiteBackfillStep(ctx context.Context, entry *
 
 	item := cands[0]
 	title := trimQueueSummaryTitle(firstNonEmpty(item.Title, item.Text, item.RawID))
-	entry.rec.BackfillPhase = backfillPhaseSiteStandard
+	if entry.rec.BackfillPhase != backfillPhaseFallbackDetail {
+		entry.rec.BackfillPhase = backfillPhaseSiteStandard
+	}
 	entry.rec.ActiveItemKey = sanitizeItemKey(item.ItemKey)
 	entry.rec.ActiveTitle = sanitizeQueueText(title)
 	entry.rec.UpdatedAt = m.nowRFC3339()
@@ -2254,12 +2664,7 @@ func (m *cacheQueueManager) advanceSiteBackfillStep(ctx context.Context, entry *
 			return
 		}
 		if isBackoffOrQuotaKind(kind) {
-			var rec cacheQueueRecord
-			if isProbe {
-				rec = m.enterWaitingBackoffFromProbeLocked(entry, siteID, kind, stepErr)
-			} else {
-				rec = m.enterWaitingBackoffLocked(entry, siteID, kind)
-			}
+			rec := m.handleSiteBackfillBackoffLocked(entry, siteID, kind, stepErr, isProbe)
 			m.mu.Unlock()
 			m.notifyState(rec)
 			return
@@ -2286,6 +2691,8 @@ func (m *cacheQueueManager) advanceSiteBackfillStep(ctx context.Context, entry *
 		m.notifyState(rec)
 		return
 	}
+
+	entry.rec.BackfillConsecRiskStops = 0
 
 	var notifyConflict *cacheConflictRecord
 	if conflictRec != nil && m.b.conflicts != nil {
@@ -2480,4 +2887,100 @@ func (b *Backend) executeOneSiteBackfillItem(
 		}
 	}
 	return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true}, nil, nil, nil
+}
+
+// executeMatchedSiteBackfillItem processes one Douyin or X backfill item using
+// the payload already returned by Tier C1 subscribed-timeline paging (0 extra
+// aweme/detail or TweetDetail calls).
+func (b *Backend) executeMatchedSiteBackfillItem(
+	ctx context.Context,
+	siteID site.ID,
+	match siteBackfillMatchedItem,
+) (queueEnqueued, func(), *cacheConflictRecord, error) {
+	meta := match.meta
+	if fresh, ok, err := b.lib.GetItem(meta.ItemKey); err == nil && ok {
+		meta = fresh
+	}
+	if meta.IsArchivedSnapshot() || library.IsAutoRecheckSkipped(meta) {
+		return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, nil, nil, nil
+	}
+	switch siteID {
+	case site.Douyin:
+		if match.douyin == nil {
+			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, nil, nil, nil
+		}
+		detail := match.douyin
+		forUID := itemAuthorUIDString(meta)
+		forName := meta.Author.Name
+		if meta.Via != nil && meta.Via.UID != "" {
+			forUID = meta.Via.UID
+			forName = firstNonEmpty(meta.Via.Name, forName)
+		}
+		dec := b.inspectDouyinCachedWorkDeferred(*detail, meta, CacheQueueOriginBackfill, forUID, forName)
+		switch dec.action {
+		case inspectConflict:
+			c := dec.conflict
+			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, dec.postInspect, &c, nil
+		case inspectEnqueue, inspectProbePaced:
+			var planPtr *download.WorkDownloadPlan
+			if built, bErr := b.buildDouyinWorkPlanFromDetail(ctx, detail, b.currentWorkPlanOptions()); bErr == nil {
+				planPtr = &built
+			}
+			t, reused, eErr := b.enqueueDouyinWorkWithPlanInfo(ctx, meta.RawID, "queue", forUID, forName, planPtr)
+			if eErr != nil {
+				return queueEnqueued{}, dec.postInspect, nil, eErr
+			}
+			return queueEnqueued{
+				taskIDs:        []string{t.TaskID},
+				itemKey:        firstNonEmpty(t.ItemKey, meta.ItemKey),
+				title:          trimQueueSummaryTitle(firstNonEmpty(t.Title, detail.Title, meta.Title)),
+				reusedListPlan: reused,
+			}, dec.postInspect, nil, nil
+		default:
+			return queueEnqueued{
+				itemKey:        meta.ItemKey,
+				probedNoTask:   dec.postInspect == nil || dec.postInspectRefreezeOnly,
+				reusedListPlan: true,
+			}, dec.postInspect, nil, nil
+		}
+
+	case site.X:
+		if match.xPost == nil {
+			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, nil, nil, nil
+		}
+		post := match.xPost
+		dec := b.inspectXCachedPostDeferred(*post, meta, CacheQueueOriginBackfill)
+		switch dec.action {
+		case inspectConflict:
+			c := dec.conflict
+			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, dec.postInspect, &c, nil
+		case inspectEnqueue, inspectProbePaced:
+			var planPtr *download.WorkDownloadPlan
+			if built, bErr := b.buildXWorkPlanFromPost(post); bErr == nil {
+				planPtr = &built
+			}
+			var viaCopy *library.ItemVia
+			if meta.Via != nil {
+				cp := *meta.Via
+				viaCopy = &cp
+			}
+			t, reused, eErr := b.enqueueXPostWithSourceInfo(ctx, meta.RawID, "queue", viaCopy, planPtr)
+			if eErr != nil {
+				return queueEnqueued{}, dec.postInspect, nil, eErr
+			}
+			return queueEnqueued{
+				taskIDs:        []string{t.TaskID},
+				itemKey:        firstNonEmpty(t.ItemKey, meta.ItemKey),
+				title:          trimQueueSummaryTitle(firstNonEmpty(t.Title, post.Text, meta.Title)),
+				reusedListPlan: reused,
+			}, dec.postInspect, nil, nil
+		default:
+			return queueEnqueued{
+				itemKey:        meta.ItemKey,
+				probedNoTask:   dec.postInspect == nil || dec.postInspectRefreezeOnly,
+				reusedListPlan: true,
+			}, dec.postInspect, nil, nil
+		}
+	}
+	return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, nil, nil, nil
 }

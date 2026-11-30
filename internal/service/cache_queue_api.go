@@ -193,17 +193,69 @@ func (b *Backend) enqueueCacheQueueWithPager(
 	}
 
 	entry := &cacheQueueEntry{rec: rec, rt: rt}
-	m.tasks = append(m.tasks, entry)
+	insertAt := len(m.tasks)
+	for i, existing := range m.tasks {
+		if existing.rec.Site == string(normSite) && isUnfinishedQueueStatus(existing.rec.Status) && isBackfillQueueRecord(existing.rec) {
+			insertAt = i
+			break
+		}
+	}
+	var prevCooldown time.Time
+	type entrySnap struct {
+		entry  *cacheQueueEntry
+		rec    cacheQueueRecord
+		resume bool
+	}
+	var snaps []entrySnap
+	insertedBeforeBackfill := insertAt < len(m.tasks)
+	if insertedBeforeBackfill {
+		prevCooldown = m.siteCooldownUntil[normSite]
+		for _, e := range m.tasks {
+			if e.rec.Site == string(normSite) {
+				snaps = append(snaps, entrySnap{entry: e, rec: e.rec, resume: e.rt.resumePendingDownloads})
+			}
+		}
+		m.tasks = append(m.tasks, nil)
+		copy(m.tasks[insertAt+1:], m.tasks[insertAt:])
+		m.tasks[insertAt] = entry
+	} else {
+		m.tasks = append(m.tasks, entry)
+	}
+	var reconciled []cacheQueueRecord
+	if insertedBeforeBackfill {
+		reconciled = m.reconcileSiteOrderLocked(normSite)
+	}
 	if err := m.saveLocked(); err != nil {
 		m.tasks = prevTasks
+		if len(snaps) > 0 {
+			if prevCooldown.IsZero() {
+				delete(m.siteCooldownUntil, normSite)
+			} else {
+				m.siteCooldownUntil[normSite] = prevCooldown
+			}
+			for _, s := range snaps {
+				s.entry.rec = s.rec
+				s.entry.rt.resumePendingDownloads = s.resume
+			}
+		}
 		m.mu.Unlock()
 		return CacheQueueTask{}, err
 	}
-	notifyRec := entry.rec
+	notifyRecs := reconciled
+	hasNew := false
+	for _, r := range notifyRecs {
+		if r.ID == entry.rec.ID {
+			hasNew = true
+			break
+		}
+	}
+	if !hasNew {
+		notifyRecs = append([]cacheQueueRecord{entry.rec}, notifyRecs...)
+	}
 	dto := m.toDTOLocked(entry)
 	m.mu.Unlock()
 
-	m.notifyState(notifyRec)
+	m.notifyStates(notifyRecs)
 	m.wakeSite(normSite)
 	return dto, nil
 }
@@ -418,11 +470,25 @@ func (m *cacheQueueManager) recordSiteCooldownLocked(siteID site.ID, nextAt time
 }
 
 func (m *cacheQueueManager) hasEarlierRunnableOnSiteLocked(siteID site.ID, target *cacheQueueEntry) bool {
+	targetIsBackfill := target != nil && isBackfillQueueRecord(target.rec)
+	if targetIsBackfill {
+		for _, e := range m.tasks {
+			if e == target {
+				continue
+			}
+			if e.rec.Site == string(siteID) && isRunnableQueueStatus(e.rec.Status) && !isBackfillQueueRecord(e.rec) {
+				return true
+			}
+		}
+	}
 	for _, e := range m.tasks {
 		if e == target {
 			return false
 		}
 		if e.rec.Site == string(siteID) && isRunnableQueueStatus(e.rec.Status) {
+			if !targetIsBackfill && isBackfillQueueRecord(e.rec) {
+				continue
+			}
 			return true
 		}
 	}
@@ -589,6 +655,7 @@ func (b *Backend) ResumeCacheQueue(id string) (CacheQueueTask, error) {
 		entry.rec.PauseReason = ""
 		entry.rec.StopReason = ""
 		entry.rec.NextRunAt = ""
+		entry.rec.BackfillConsecRiskStops = 0
 		entry.rec.UpdatedAt = m.nowRFC3339()
 		entry.rt.resumePendingDownloads = len(entry.rec.ActiveDownloadIDs) > 0
 		entry.rt.manualProbeOnce = true
@@ -597,6 +664,7 @@ func (b *Backend) ResumeCacheQueue(id string) (CacheQueueTask, error) {
 		entry.rec.PauseReason = ""
 		entry.rec.StopReason = ""
 		entry.rec.NextRunAt = ""
+		entry.rec.BackfillConsecRiskStops = 0
 		entry.rec.UpdatedAt = m.nowRFC3339()
 		entry.rt.resumePendingDownloads = len(entry.rec.ActiveDownloadIDs) > 0
 		reconciled = m.reconcileSiteOrderLocked(siteID)

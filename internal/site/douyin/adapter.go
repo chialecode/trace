@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"strings"
+	"sync"
 
 	"github.com/chialecode/trace/internal/site"
 )
@@ -22,11 +23,25 @@ var (
 // DownloadPlanner, LiveProvider, and SubscriptionFetcher interfaces.
 type Adapter struct {
 	client *Client
+
+	onListWorksMu sync.RWMutex
+	onListWorksFn func([]WorkDetail)
 }
 
 // NewAdapter constructs a cross-site Adapter backed by client.
 func NewAdapter(client *Client) *Adapter {
 	return &Adapter{client: client}
+}
+
+// SetOnListWorksFetched registers a nil-safe callback invoked with the parsed
+// WorkDetail slice whenever FetchCreatorPosts loads a non-empty works page.
+func (a *Adapter) SetOnListWorksFetched(fn func([]WorkDetail)) {
+	if a == nil {
+		return
+	}
+	a.onListWorksMu.Lock()
+	a.onListWorksFn = fn
+	a.onListWorksMu.Unlock()
 }
 
 // Client returns the underlying Douyin protocol Client.
@@ -193,9 +208,21 @@ func (a *Adapter) CheckLiveStatus(ctx context.Context, uid string, cachedWebRID 
 	return a.client.CheckLiveStatus(ctx, uid, cachedWebRID)
 }
 
+// CheckLiveStatusWithStream checks live status and builds the FLV stream plan from
+// the same single live API response when the room is live, avoiding a second request.
+func (a *Adapter) CheckLiveStatusWithStream(ctx context.Context, uid string, cachedWebRID string, codecOrder []string) (site.LiveStatus, site.LiveStreamPlan, error) {
+	return a.client.CheckLiveStatusWithStream(ctx, uid, cachedWebRID, codecOrder)
+}
+
 // SelectLiveStream implements site.LiveProvider.
 func (a *Adapter) SelectLiveStream(ctx context.Context, uid string, roomOrWebRID string, codecOrder []string) (site.LiveStreamPlan, error) {
 	return a.client.SelectLiveStream(ctx, uid, roomOrWebRID, codecOrder)
+}
+
+// SelectLiveStreamWithStatus resolves both the FLV stream plan and display/state
+// metadata in a single live API call.
+func (a *Adapter) SelectLiveStreamWithStatus(ctx context.Context, uid string, roomOrWebRID string, codecOrder []string) (site.LiveStreamPlan, site.LiveStatus, error) {
+	return a.client.SelectLiveStreamWithStatus(ctx, uid, roomOrWebRID, codecOrder)
 }
 
 // ResolvePlayRedirect resolves an authenticated Douyin play redirector URL into a cookieless CDN URL.
@@ -254,6 +281,15 @@ func (a *Adapter) FetchCreatorPosts(ctx context.Context, uid string, cursor stri
 			}, nil
 		}
 		page = page2
+	}
+
+	if len(page.Works) > 0 {
+		a.onListWorksMu.RLock()
+		onList := a.onListWorksFn
+		a.onListWorksMu.RUnlock()
+		if onList != nil {
+			onList(page.Works)
+		}
 	}
 
 	posts := make([]site.CreatorPost, 0, len(page.Works))

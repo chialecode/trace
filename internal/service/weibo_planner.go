@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	weiboPostCacheMaxEntries = 128
-	weiboPostCacheTTL        = 5 * time.Minute
+	weiboPostCacheMaxEntries = 512
+	weiboPostCacheTTL        = 15 * time.Minute
 )
 
 type cachedWeiboPostEntry struct {
@@ -34,10 +34,11 @@ type cachedWeiboEditHistoryEntry struct {
 // in memory so CacheWeiboPost and full-cache queue runs can reuse list/detail
 // payloads without issuing duplicate requests or persisting signed URLs to disk.
 type weiboPostPlanCache struct {
-	mu          sync.Mutex
-	entries     map[string]cachedWeiboPostEntry
-	editHistory map[string]cachedWeiboEditHistoryEntry
-	now         func() time.Time
+	mu              sync.Mutex
+	entries         map[string]cachedWeiboPostEntry
+	longTextPending map[string]cachedWeiboPostEntry
+	editHistory     map[string]cachedWeiboEditHistoryEntry
+	now             func() time.Time
 }
 
 func newWeiboPostPlanCache(nowFn func() time.Time) *weiboPostPlanCache {
@@ -45,29 +46,70 @@ func newWeiboPostPlanCache(nowFn func() time.Time) *weiboPostPlanCache {
 		nowFn = time.Now
 	}
 	return &weiboPostPlanCache{
-		entries:     make(map[string]cachedWeiboPostEntry),
-		editHistory: make(map[string]cachedWeiboEditHistoryEntry),
-		now:         nowFn,
+		entries:         make(map[string]cachedWeiboPostEntry),
+		longTextPending: make(map[string]cachedWeiboPostEntry),
+		editHistory:     make(map[string]cachedWeiboEditHistoryEntry),
+		now:             nowFn,
 	}
 }
 
 func (c *weiboPostPlanCache) put(post *weibo.Post, codec string, maxRes int, removeWatermark bool) {
-	if c == nil || !canReuseWeiboPostPlan(post) {
+	if c == nil || post == nil {
 		return
 	}
 	mid := strings.TrimSpace(post.Mid)
 	if mid == "" {
 		return
 	}
+	fullReusable := canReuseWeiboPostPlan(post)
+	longTextOnly := !fullReusable && canReuseWeiboPostMedia(post) && weiboPostNeedsLongTextOnly(post)
+	if !fullReusable && !longTextOnly {
+		return
+	}
 	now := c.now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.entries) >= weiboPostCacheMaxEntries {
+	if fullReusable {
+		delete(c.longTextPending, mid)
+		if len(c.entries) >= weiboPostCacheMaxEntries {
+			c.evictExpiredLocked(now)
+			for len(c.entries) >= weiboPostCacheMaxEntries {
+				var oldestKey string
+				var oldestAt time.Time
+				for k, v := range c.entries {
+					if oldestKey == "" || v.capturedAt.Before(oldestAt) {
+						oldestKey, oldestAt = k, v.capturedAt
+					}
+				}
+				if oldestKey == "" {
+					break
+				}
+				delete(c.entries, oldestKey)
+			}
+		}
+		c.entries[mid] = cachedWeiboPostEntry{
+			post:            *post,
+			codec:           codec,
+			maxRes:          maxRes,
+			removeWatermark: removeWatermark,
+			capturedAt:      now,
+		}
+		return
+	}
+	// Do not downgrade an already complete cached entry back to longTextPending.
+	if ent, ok := c.entries[mid]; ok && now.Sub(ent.capturedAt) <= weiboPostCacheTTL &&
+		ent.codec == codec && ent.maxRes == maxRes && ent.removeWatermark == removeWatermark {
+		return
+	}
+	if c.longTextPending == nil {
+		c.longTextPending = make(map[string]cachedWeiboPostEntry)
+	}
+	if len(c.longTextPending) >= weiboPostCacheMaxEntries {
 		c.evictExpiredLocked(now)
-		for len(c.entries) >= weiboPostCacheMaxEntries {
+		for len(c.longTextPending) >= weiboPostCacheMaxEntries {
 			var oldestKey string
 			var oldestAt time.Time
-			for k, v := range c.entries {
+			for k, v := range c.longTextPending {
 				if oldestKey == "" || v.capturedAt.Before(oldestAt) {
 					oldestKey, oldestAt = k, v.capturedAt
 				}
@@ -75,10 +117,10 @@ func (c *weiboPostPlanCache) put(post *weibo.Post, codec string, maxRes int, rem
 			if oldestKey == "" {
 				break
 			}
-			delete(c.entries, oldestKey)
+			delete(c.longTextPending, oldestKey)
 		}
 	}
-	c.entries[mid] = cachedWeiboPostEntry{
+	c.longTextPending[mid] = cachedWeiboPostEntry{
 		post:            *post,
 		codec:           codec,
 		maxRes:          maxRes,
@@ -104,6 +146,32 @@ func (c *weiboPostPlanCache) get(mid, codec string, maxRes int, removeWatermark 
 	}
 	if now.Sub(ent.capturedAt) > weiboPostCacheTTL {
 		delete(c.entries, mid)
+		return nil, false
+	}
+	if ent.codec != codec || ent.maxRes != maxRes || ent.removeWatermark != removeWatermark {
+		return nil, false
+	}
+	cp := ent.post
+	return &cp, true
+}
+
+func (c *weiboPostPlanCache) getLongTextPending(mid, codec string, maxRes int, removeWatermark bool) (*weibo.Post, bool) {
+	if c == nil {
+		return nil, false
+	}
+	mid = strings.TrimSpace(mid)
+	if mid == "" {
+		return nil, false
+	}
+	now := c.now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ent, ok := c.longTextPending[mid]
+	if !ok {
+		return nil, false
+	}
+	if now.Sub(ent.capturedAt) > weiboPostCacheTTL {
+		delete(c.longTextPending, mid)
 		return nil, false
 	}
 	if ent.codec != codec || ent.maxRes != maxRes || ent.removeWatermark != removeWatermark {
@@ -198,6 +266,7 @@ func (c *weiboPostPlanCache) clear() {
 	}
 	c.mu.Lock()
 	clear(c.entries)
+	clear(c.longTextPending)
 	clear(c.editHistory)
 	c.mu.Unlock()
 }
@@ -208,6 +277,11 @@ func (c *weiboPostPlanCache) evictExpiredLocked(now time.Time) {
 			delete(c.entries, k)
 		}
 	}
+	for k, v := range c.longTextPending {
+		if now.Sub(v.capturedAt) > weiboPostCacheTTL {
+			delete(c.longTextPending, k)
+		}
+	}
 	for k, v := range c.editHistory {
 		if now.Sub(v.capturedAt) > weiboPostCacheTTL {
 			delete(c.editHistory, k)
@@ -215,10 +289,9 @@ func (c *weiboPostPlanCache) evictExpiredLocked(now time.Time) {
 	}
 }
 
-// canReuseWeiboPostPlan reports whether an already-fetched Weibo Post carries
-// complete text and playable media URLs suitable for direct download planning
-// without issuing an extra statuses/show request.
-func canReuseWeiboPostPlan(post *weibo.Post) bool {
+// canReuseWeiboPostMedia reports whether an already-fetched Weibo Post carries
+// complete media/origin metadata (independent of whether long text has been expanded).
+func canReuseWeiboPostMedia(post *weibo.Post) bool {
 	if post == nil || strings.TrimSpace(post.Mid) == "" || post.Unavailable {
 		return false
 	}
@@ -249,12 +322,6 @@ func canReuseWeiboPostPlan(post *weibo.Post) bool {
 			}
 		}
 	}
-	if post.IsLongText && !post.LongTextFetched {
-		return false
-	}
-	if post.Retweeted != nil && post.Retweeted.IsLongText && !post.Retweeted.LongTextFetched {
-		return false
-	}
 	if post.Video != nil && (post.Video.Selected == nil || strings.TrimSpace(post.Video.Selected.URL) == "" || post.Video.LegacyFallback) {
 		return false
 	}
@@ -262,6 +329,42 @@ func canReuseWeiboPostPlan(post *weibo.Post) bool {
 		return false
 	}
 	return true
+}
+
+func weiboPostNeedsLongTextOnly(post *weibo.Post) bool {
+	if post == nil {
+		return false
+	}
+	if post.IsLongText && !post.LongTextFetched {
+		return true
+	}
+	if post.Retweeted != nil && post.Retweeted.IsLongText && !post.Retweeted.LongTextFetched {
+		return true
+	}
+	return false
+}
+
+// canReuseWeiboPostPlan reports whether an already-fetched Weibo Post carries
+// complete text and playable media URLs suitable for direct download planning
+// without issuing an extra statuses/show request.
+func canReuseWeiboPostPlan(post *weibo.Post) bool {
+	return canReuseWeiboPostMedia(post) && !weiboPostNeedsLongTextOnly(post)
+}
+
+// enrichWeiboLongTextOnly attempts to expand long text via Client.EnrichLongText
+// without issuing a redundant statuses/show call when media/origin are already complete.
+func (b *Backend) enrichWeiboLongTextOnly(ctx context.Context, post *weibo.Post) (*weibo.Post, bool, error) {
+	if b == nil || b.weibo == nil || post == nil || !canReuseWeiboPostMedia(post) || !weiboPostNeedsLongTextOnly(post) {
+		return nil, false, nil
+	}
+	enriched, err := b.weibo.EnrichLongText(ctx, *post)
+	if err != nil {
+		return nil, true, err
+	}
+	if b.weiboPostCache != nil {
+		b.weiboPostCache.put(&enriched, b.preferredWeiboCodec(), b.currentWeiboMaxResolution(), b.weiboRemoveWatermarkEnabled())
+	}
+	return &enriched, true, nil
 }
 
 type weiboWorkPlanner struct {
@@ -331,9 +434,26 @@ func (p *weiboWorkPlanner) PlanWorkDownload(ctx context.Context, targetID string
 		return plan, nil
 	}
 
-	post, err := p.backend.weibo.GetPost(ctx, cleanTarget, postOpt)
-	if err != nil {
-		return download.WorkDownloadPlan{}, err
+	var post *weibo.Post
+	var err error
+	if p.backend.weiboPostCache != nil {
+		if pending, ok := p.backend.weiboPostCache.getLongTextPending(cleanTarget, prefCodec, maxRes, p.backend.weiboRemoveWatermarkEnabled()); ok {
+			if enriched, usedEnricher, eErr := p.backend.enrichWeiboLongTextOnly(ctx, pending); usedEnricher {
+				if eErr != nil {
+					if isWeiboEditHistorySiteStopError(ctx, eErr) {
+						return download.WorkDownloadPlan{}, eErr
+					}
+				} else if enriched != nil {
+					post = enriched
+				}
+			}
+		}
+	}
+	if post == nil {
+		post, err = p.backend.weibo.GetPost(ctx, cleanTarget, postOpt)
+		if err != nil {
+			return download.WorkDownloadPlan{}, err
+		}
 	}
 	plan, err := p.backend.buildWeiboWorkPlanFromPost(post)
 	if err != nil {

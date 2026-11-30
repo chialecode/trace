@@ -397,22 +397,22 @@ func TestEmptyUserProfileAndShellTruthTable(t *testing.T) {
 				wantKind:   site.ErrKindRiskControl,
 			},
 			{
-				name:        "subsequent_page_bare_guest_shell_still_auth_required",
+				name:        "subsequent_page_bare_shell_classified_as_risk_control",
 				cursor:      "1763000500000",
 				httpStatus:  http.StatusOK,
 				body:        `{"status_code":0}`,
 				known:       zeroKnown,
-				wantKind:    site.ErrKindAuthRequired,
-				wantExpired: true,
+				wantKind:    site.ErrKindRiskControl,
+				wantExpired: false,
 			},
 			{
-				name:        "subsequent_page_missing_aweme_list_still_auth_required",
+				name:        "subsequent_page_missing_aweme_list_classified_as_risk_control",
 				cursor:      "1763000500000",
 				httpStatus:  http.StatusOK,
 				body:        `{"status_code":0,"has_more":0}`,
 				known:       zeroKnown,
-				wantKind:    site.ErrKindAuthRequired,
-				wantExpired: true,
+				wantKind:    site.ErrKindRiskControl,
+				wantExpired: false,
 			},
 		}
 

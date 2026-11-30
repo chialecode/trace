@@ -889,10 +889,10 @@ func TestBilibiliVideosThreeGateCooldownAndConflictResolution(t *testing.T) {
 		t.Fatalf("EnqueueCacheQueue bilibili videos: %v", err)
 	}
 
-	// Item #1 and #2 skip with 0 timers; Item #3 probes and arms a 40s pacing timer before Item #4 probes!
+	// Item #1 and #2 skip with 0 timers; Item #3 probes and arms a 20s pacing timer (Bilibili Balanced QueueItemMinSec) before Item #4 probes!
 	d1, _ := clock.WaitForPendingTimer(t, 20*time.Second)
-	if d1 != 40*time.Second {
-		t.Fatalf("expected 40s pacing timer after Bilibili probe #3, got %v", d1)
+	if d1 != 20*time.Second {
+		t.Fatalf("expected 20s pacing timer after Bilibili probe #3, got %v", d1)
 	}
 	clock.Advance(d1)
 

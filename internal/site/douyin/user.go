@@ -275,11 +275,11 @@ func (c *Client) ListUserPosts(ctx context.Context, req UserPostsRequest) (*User
 		if isSubsequentPage && (!hasListKey || !hasMoreKey) {
 			se := &site.Error{
 				Site:     site.Douyin,
-				Kind:     site.ErrKindAuthRequired,
+				Kind:     site.ErrKindRiskControl,
 				Endpoint: c.endpoints.AwemePost,
-				Message:  "抖音登录已失效（翻页遇到访客空壳拦截），请在设置页重新粘贴 Cookie",
+				Message:  "抖音作品列表翻页载荷缺失，疑似触发风控静默拦截",
 			}
-			c.onClassifiedError(ctx, se, true)
+			c.ReportAutomaticError(ctx, se)
 			return nil, se
 		}
 		se := &site.Error{

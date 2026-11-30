@@ -13,7 +13,24 @@ import (
 	"github.com/chialecode/trace/internal/site/bilibili"
 )
 
+const autoCachePerSiteRoundCap = 20
+
 func (m *Manager) evaluateAutoCacheRulesForSites(ctx context.Context, abortedSites map[string]string) (createdTasks int, totalBacklog int, result error) {
+	created, backlogBySub, backlog, _, err := m.evaluateAutoCacheCandidates(ctx, "", abortedSites)
+	if err != nil {
+		return created, backlog, err
+	}
+	if err := m.persistAutoCacheBacklogs(backlogBySub); err != nil {
+		return created, backlog, err
+	}
+	return created, backlog, nil
+}
+
+func (m *Manager) evaluateAutoCacheCandidates(
+	ctx context.Context,
+	onlySite string,
+	abortedSites map[string]string,
+) (createdTasks int, backlogBySub map[string]int, totalBacklog int, siteHalts map[string]string, result error) {
 	m.mu.Lock()
 	subs, err := m.listSubsOnlyLocked()
 	hasEnqueuers := len(m.autoCacheEnqueuers) > 0
@@ -21,11 +38,12 @@ func (m *Manager) evaluateAutoCacheRulesForSites(ctx context.Context, abortedSit
 	globalAutoCacheScope := m.subSettings.AutoCacheScope
 	gate := m.autoCacheGate
 	m.mu.Unlock()
+	backlogBySub = make(map[string]int)
 	if err != nil {
-		return 0, 0, err
+		return 0, backlogBySub, 0, nil, err
 	}
 	if dl == nil && !hasEnqueuers {
-		return 0, 0, nil
+		return 0, backlogBySub, 0, nil, nil
 	}
 
 	type candidate struct {
@@ -75,6 +93,9 @@ func (m *Manager) evaluateAutoCacheRulesForSites(ctx context.Context, abortedSit
 			if !site.ID(accSite).Valid() {
 				continue
 			}
+			if onlySite != "" && accSite != onlySite {
+				continue
+			}
 			if abortedSites != nil && abortedSites[accSite] != "" {
 				continue
 			}
@@ -110,7 +131,7 @@ func (m *Manager) evaluateAutoCacheRulesForSites(ctx context.Context, abortedSit
 			}
 			m.mu.Unlock()
 			if qErr != nil {
-				return createdTasks, totalBacklog, qErr
+				return createdTasks, backlogBySub, totalBacklog, siteHalts, qErr
 			}
 		}
 	}
@@ -122,13 +143,14 @@ func (m *Manager) evaluateAutoCacheRulesForSites(ctx context.Context, abortedSit
 		return allCandidates[i].dynID < allCandidates[j].dynID
 	})
 
-	backlogBySub := make(map[string]int)
 	haltedSites := make(map[string]string, len(abortedSites))
 	for k, v := range abortedSites {
 		if v != "" {
 			haltedSites[k] = v
 		}
 	}
+	siteHalts = make(map[string]string)
+	createdBySite := make(map[string]int, 4)
 	gateClosed := gate != nil && gate() != nil
 
 	handleEnqueueErr := func(c candidate, enqErr error) error {
@@ -143,13 +165,15 @@ func (m *Manager) evaluateAutoCacheRulesForSites(ctx context.Context, abortedSit
 		case site.ErrKindRiskControl, site.ErrKindRateLimited, site.ErrKindAuthRequired, site.ErrKindQuota, site.ErrKindBackoff:
 			// INV-10: halt automatic caching for this site immediately. Only
 			// circuit-breaker / auth stops persist automatic stop state (quota
-			// exhaustion and existing backoff must not advance exponential backoff).
+			// exhaustion, existing backoff, and local proactive single-op
+			// rate limits must not escalate site-wide backoff).
 			if haltedSites[c.site] == "" {
 				haltedSites[c.site] = kind
+				siteHalts[c.site] = kind
 				if abortedSites != nil && abortedSites[c.site] == "" {
 					abortedSites[c.site] = kind
 				}
-				if kind == site.ErrKindRiskControl || kind == site.ErrKindRateLimited || kind == site.ErrKindAuthRequired {
+				if (kind == site.ErrKindRiskControl || kind == site.ErrKindRateLimited || kind == site.ErrKindAuthRequired) && !IsLocalRateLimitError(enqErr) {
 					m.RecordSiteAutomaticStopUntil(c.site, kind, extractRateLimitResetAt(enqErr))
 				}
 			}
@@ -158,6 +182,7 @@ func (m *Manager) evaluateAutoCacheRulesForSites(ctx context.Context, abortedSit
 		case site.ErrKindSchemaChanged:
 			if c.site == string(site.X) && haltedSites[c.site] == "" {
 				haltedSites[c.site] = kind
+				siteHalts[c.site] = kind
 				if abortedSites != nil && abortedSites[c.site] == "" {
 					abortedSites[c.site] = kind
 				}
@@ -181,11 +206,11 @@ func (m *Manager) evaluateAutoCacheRulesForSites(ctx context.Context, abortedSit
 
 	for _, c := range allCandidates {
 		if err := ctx.Err(); err != nil {
-			return createdTasks, totalBacklog, err
+			return createdTasks, backlogBySub, totalBacklog, siteHalts, err
 		}
 		if cachedKey := m.findCachedLibraryKey(c.site, c.dynID); cachedKey != "" {
 			if err := m.setUpdateItemTaskID(c.site, c.uid, c.dynID, "cached:"+cachedKey); err != nil {
-				return createdTasks, totalBacklog, err
+				return createdTasks, backlogBySub, totalBacklog, siteHalts, err
 			}
 			continue
 		}
@@ -193,9 +218,9 @@ func (m *Manager) evaluateAutoCacheRulesForSites(ctx context.Context, abortedSit
 			continue
 		}
 
-		// A closed gate (remote export folder nearly full), per-round 20-task
-		// cap, or a halted site defers remaining items to backlog.
-		if createdTasks >= 20 || gateClosed || haltedSites[c.site] != "" {
+		// A closed gate (remote export folder nearly full), per-site per-round
+		// 20-task cap, or a halted site defers remaining items to backlog.
+		if createdBySite[c.site] >= autoCachePerSiteRoundCap || gateClosed || haltedSites[c.site] != "" {
 			backlogBySub[c.subID]++
 			totalBacklog++
 			continue
@@ -216,14 +241,15 @@ func (m *Manager) evaluateAutoCacheRulesForSites(ctx context.Context, abortedSit
 			})
 			if err != nil {
 				if hErr := handleEnqueueErr(c, err); hErr != nil {
-					return createdTasks, totalBacklog, hErr
+					return createdTasks, backlogBySub, totalBacklog, siteHalts, hErr
 				}
 				continue
 			}
 			if taskID != "" {
 				createdTasks++
+				createdBySite[c.site]++
 				if err := m.setUpdateItemTaskID(c.site, c.uid, c.dynID, taskID); err != nil {
-					return createdTasks, totalBacklog, err
+					return createdTasks, backlogBySub, totalBacklog, siteHalts, err
 				}
 			}
 			continue
@@ -234,14 +260,15 @@ func (m *Manager) evaluateAutoCacheRulesForSites(ctx context.Context, abortedSit
 				tasks, err := dl.EnqueueVideo(ctx, download.VideoEnqueueRequest{BVID: c.dynID, Source: "auto", ForMid: parseBiliMid(c.uid)})
 				if err != nil {
 					if hErr := handleEnqueueErr(c, err); hErr != nil {
-						return createdTasks, totalBacklog, hErr
+						return createdTasks, backlogBySub, totalBacklog, siteHalts, hErr
 					}
 					continue
 				}
 				if len(tasks) > 0 {
 					createdTasks++
+					createdBySite[c.site]++
 					if err := m.setUpdateItemTaskID(c.site, c.uid, c.dynID, tasks[0].TaskID); err != nil {
-						return createdTasks, totalBacklog, err
+						return createdTasks, backlogBySub, totalBacklog, siteHalts, err
 					}
 				}
 			} else {
@@ -252,7 +279,7 @@ func (m *Manager) evaluateAutoCacheRulesForSites(ctx context.Context, abortedSit
 				}
 				if itemPtr != nil && itemPtr.Blocked {
 					if err := m.setUpdateItemTaskID(c.site, c.uid, c.dynID, "forbidden"); err != nil {
-						return createdTasks, totalBacklog, err
+						return createdTasks, backlogBySub, totalBacklog, siteHalts, err
 					}
 					continue
 				}
@@ -264,23 +291,28 @@ func (m *Manager) evaluateAutoCacheRulesForSites(ctx context.Context, abortedSit
 				})
 				if err != nil {
 					if hErr := handleEnqueueErr(c, err); hErr != nil {
-						return createdTasks, totalBacklog, hErr
+						return createdTasks, backlogBySub, totalBacklog, siteHalts, hErr
 					}
 					continue
 				}
 				createdTasks++
+				createdBySite[c.site]++
 				if err := m.setUpdateItemTaskID(c.site, c.uid, c.dynID, task.TaskID); err != nil {
-					return createdTasks, totalBacklog, err
+					return createdTasks, backlogBySub, totalBacklog, siteHalts, err
 				}
 			}
 		}
 	}
 
+	return createdTasks, backlogBySub, totalBacklog, siteHalts, nil
+}
+
+func (m *Manager) persistAutoCacheBacklogs(backlogBySub map[string]int) error {
 	m.mu.Lock()
 	current, listErr := m.listSubsOnlyLocked()
 	if listErr != nil {
 		m.mu.Unlock()
-		return createdTasks, totalBacklog, listErr
+		return listErr
 	}
 	backlogChanged := false
 	for i := range current {
@@ -290,7 +322,7 @@ func (m *Manager) evaluateAutoCacheRulesForSites(ctx context.Context, abortedSit
 			backlogChanged = true
 			if err := m.upsertRowLocked(current[i]); err != nil {
 				m.mu.Unlock()
-				return createdTasks, totalBacklog, err
+				return err
 			}
 		}
 	}
@@ -299,8 +331,7 @@ func (m *Manager) evaluateAutoCacheRulesForSites(ctx context.Context, abortedSit
 		writeErr = m.writeSubscriptionsToDiskLocked()
 	}
 	m.mu.Unlock()
-
-	return createdTasks, totalBacklog, writeErr
+	return writeErr
 }
 
 func (m *Manager) findCachedLibraryKey(siteName, dynID string) string {

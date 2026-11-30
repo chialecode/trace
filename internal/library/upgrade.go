@@ -125,7 +125,9 @@ func (s *Store) CheckUpgradeKeys(ctx context.Context, client *bilibili.Client, k
 			}
 		}
 
-		// Probe all cached parts (P1..PN) respecting opts.TargetQn.
+		// Probe cached parts (P1..PN) respecting opts.TargetQn.
+		// When force is false (e.g. UpgradeCheckOnOpen), skip parts already at
+		// stream ceiling (Gate B parity) so opening ceiling videos emits 0 PlayURL calls.
 		var hints []string
 		probedAny := false
 		for idx := range meta.Parts {
@@ -134,6 +136,9 @@ func (s *Store) CheckUpgradeKeys(ctx context.Context, client *bilibili.Client, k
 			}
 			part := &meta.Parts[idx]
 			if part.CID <= 0 {
+				continue
+			}
+			if !force && !meta.UpgradeAvailable && bilibiliPartAtStreamCeiling(meta, *part, opts, now) {
 				continue
 			}
 			partOpts := opts
@@ -233,4 +238,69 @@ func audioPriority(id int) int {
 	default:
 		return 0
 	}
+}
+
+const bilibiliUpgradeRecentUploadAge = 14 * 24 * time.Hour
+
+// bilibiliPartAtStreamCeiling reports whether part already satisfies the user's
+// configured video/audio quality target (matching service Gate B ceiling rules)
+// so automatic open-time upgrade checks avoid redundant PlayURL requests.
+func bilibiliPartAtStreamCeiling(meta ItemMetadata, part VideoPartRecord, opts bilibili.PlaySelectionOptions, now time.Time) bool {
+	if part.Available.Downgraded {
+		return false
+	}
+	if meta.PubTs > 0 {
+		pubTime := time.Unix(meta.PubTs, 0).UTC()
+		if now.After(pubTime) && now.Sub(pubTime) < bilibiliUpgradeRecentUploadAge {
+			return false
+		}
+	}
+	capQn := opts.TargetQn
+	if bilibili.AdvertisedQualityExceedsLocal(
+		part.Available.AcceptQuality, part.Available.Returned,
+		part.Video.Quality, part.Video.Width, part.Video.Height, capQn,
+	) {
+		return false
+	}
+	effectiveTarget := 0
+	if part.Available.BestVideo > 0 {
+		effectiveTarget = bilibili.BestReturnedQnForCap(part.Available.BestVideo, part.Available.Returned, capQn)
+		if effectiveTarget > 0 && bilibili.CompareVideoQualityToTarget(
+			part.Video.Quality, part.Video.Width, part.Video.Height,
+			effectiveTarget, part.Available.Returned,
+		) < 0 {
+			return false
+		}
+	}
+	atVideoCeiling := bilibili.VideoAtUnprobedCapCeiling(part.Video.Quality, part.Video.Width, part.Video.Height, capQn) ||
+		(part.Available.ProbedAt != "" && part.Available.BestVideo > 0 &&
+			(effectiveTarget <= 0 || bilibili.CompareVideoQualityToTarget(
+				part.Video.Quality, part.Video.Width, part.Video.Height,
+				effectiveTarget, part.Available.Returned,
+			) >= 0))
+	if !atVideoCeiling {
+		return false
+	}
+	if opts.PreferLosslessAudio && part.Available.HasFlac && part.Audio.Quality != 30251 {
+		return false
+	}
+	if opts.PreferDolbyAudio && !(opts.PreferLosslessAudio && part.Available.HasFlac) && part.Available.HasDolby && part.Audio.Quality != 30250 {
+		return false
+	}
+	if part.Available.BestAudio > 0 {
+		desiredAudio := part.Available.BestAudio
+		if desiredAudio == 30251 && !opts.PreferLosslessAudio {
+			if opts.PreferDolbyAudio && part.Available.HasDolby {
+				desiredAudio = 30250
+			} else {
+				desiredAudio = 30280
+			}
+		} else if desiredAudio == 30250 && !opts.PreferDolbyAudio {
+			desiredAudio = 30280
+		}
+		if audioPriority(part.Audio.Quality) < audioPriority(desiredAudio) {
+			return false
+		}
+	}
+	return true
 }

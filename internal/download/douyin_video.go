@@ -353,10 +353,11 @@ type mp4PrefixProbe struct {
 }
 
 type douyinOriginalPreProbeResult struct {
-	buf        []byte
-	totalBytes int64
-	complete   bool
-	matchedIdx int
+	buf         []byte
+	totalBytes  int64
+	complete    bool
+	matchedIdx  int
+	resolvedURL string
 }
 
 // parseMP4PrefixFromBytes scans top-level ISO BMFF boxes in a prefix buffer
@@ -596,6 +597,14 @@ func (m *Manager) probeDouyinOriginalHeader(
 			return douyinOriginalPreProbeResult{}, ctErr, true
 		}
 
+		resolvedURL := ""
+		if resp.Request != nil && resp.Request.URL != nil {
+			finalStr := strings.TrimSpace(resp.Request.URL.String())
+			if finalStr != "" && finalStr != cand.rawURL {
+				resolvedURL = finalStr
+			}
+		}
+
 		wrapped := site.WrapIdleReadCloser(resp.Body, 20*time.Second, func() error {
 			return errors.New("media read idle timeout")
 		})
@@ -642,10 +651,11 @@ func (m *Manager) probeDouyinOriginalHeader(
 				}, true
 			}
 			return douyinOriginalPreProbeResult{
-				buf:        buf,
-				totalBytes: total,
-				complete:   complete,
-				matchedIdx: cand.origIdx,
+				buf:         buf,
+				totalBytes:  total,
+				complete:    complete,
+				matchedIdx:  cand.origIdx,
+				resolvedURL: resolvedURL,
 			}, nil, true
 
 		case http.StatusOK:
@@ -688,14 +698,15 @@ func (m *Manager) probeDouyinOriginalHeader(
 			}
 			if complete {
 				return douyinOriginalPreProbeResult{
-					buf:        buf,
-					totalBytes: total,
-					complete:   true,
-					matchedIdx: cand.origIdx,
+					buf:         buf,
+					totalBytes:  total,
+					complete:    true,
+					matchedIdx:  cand.origIdx,
+					resolvedURL: resolvedURL,
 				}, nil, true
 			}
 			// Server ignored Range and started sending a >64 KiB body; proceed cleanly with full download.
-			return douyinOriginalPreProbeResult{matchedIdx: cand.origIdx}, nil, true
+			return douyinOriginalPreProbeResult{matchedIdx: cand.origIdx, resolvedURL: resolvedURL}, nil, true
 
 		default:
 			return douyinOriginalPreProbeResult{}, nil, true
@@ -869,20 +880,45 @@ func (m *Manager) cacheDouyinOriginalFile(
 				return MuxTrackSummary{}, err
 			}
 			downloadedComplete = true
-		} else if len(probeRes.buf) > 0 && probeRes.totalBytes > int64(len(probeRes.buf)) {
-			if err := writeSeededOrigFile(false, probeRes.buf, probeRes.totalBytes); err != nil {
-				discard()
-				return MuxTrackSummary{}, err
+		} else {
+			if len(probeRes.buf) > 0 && probeRes.totalBytes > int64(len(probeRes.buf)) {
+				if err := writeSeededOrigFile(false, probeRes.buf, probeRes.totalBytes); err != nil {
+					discard()
+					return MuxTrackSummary{}, err
+				}
 			}
+			ordered := origURLs
 			if probeRes.matchedIdx > 0 && probeRes.matchedIdx < len(origURLs) {
-				dlURLs = make([]string, 0, len(origURLs))
-				dlURLs = append(dlURLs, origURLs[probeRes.matchedIdx:]...)
-				dlURLs = append(dlURLs, origURLs[:probeRes.matchedIdx]...)
+				ordered = make([]string, 0, len(origURLs))
+				ordered = append(ordered, origURLs[probeRes.matchedIdx:]...)
+				ordered = append(ordered, origURLs[:probeRes.matchedIdx]...)
 			}
-		} else if probeRes.matchedIdx > 0 && probeRes.matchedIdx < len(origURLs) {
-			dlURLs = make([]string, 0, len(origURLs))
-			dlURLs = append(dlURLs, origURLs[probeRes.matchedIdx:]...)
-			dlURLs = append(dlURLs, origURLs[:probeRes.matchedIdx]...)
+			// Reuse the 302-resolved CDN URL directly for the byte-65536 continuation
+			// so aweme.snssdk.com/aweme/v1/play/ is not hit a second time, while keeping
+			// the original redirector URLs right behind it as automatic fallback.
+			if resolved := strings.TrimSpace(probeRes.resolvedURL); resolved != "" {
+				canReuse := origTransport.ValidateURL(resolved) == nil
+				if !canReuse && origTransport.ValidateRedirectURL(resolved) == nil {
+					if ru, uErr := url.Parse(resolved); uErr == nil && ru.Hostname() != "" && ru.Path != "" && ru.Path == ru.EscapedPath() {
+						origTransport.AllowedInitialHostPaths = append(
+							append([]site.ExactInitialURLRule(nil), origTransport.AllowedInitialHostPaths...),
+							site.ExactInitialURLRule{Host: ru.Hostname(), Path: ru.Path},
+						)
+						canReuse = origTransport.ValidateURL(resolved) == nil
+					}
+				}
+				if canReuse {
+					withResolved := make([]string, 0, len(ordered)+1)
+					withResolved = append(withResolved, resolved)
+					for _, u := range ordered {
+						if strings.TrimSpace(u) != resolved {
+							withResolved = append(withResolved, u)
+						}
+					}
+					ordered = withResolved
+				}
+			}
+			dlURLs = ordered
 		}
 	}
 

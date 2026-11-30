@@ -26,38 +26,40 @@ import (
 )
 
 type queueDualHarness struct {
-	loc          appdirs.Locations
-	clock        *fakeQueueClock
-	biliSrv      *httptest.Server
-	dySrv        *httptest.Server
-	biliAPIReqs  *atomic.Int64
-	dyAPIReqs    *atomic.Int64
-	biliMode     *atomic.Value // "ok", "risk", "ratelimit", "expired"
-	dyMode       *atomic.Value // "ok", "risk", "ratelimit", "expired"
-	biliTotal    int
-	biliPageSize int
-	dyTotal      int
-	dyPageSize   int
-	blockBiliID  *atomic.Value // string dynamic ID to block inside image download for in-flight testing
-	unblockCh    chan struct{}
+	loc               appdirs.Locations
+	clock             *fakeQueueClock
+	biliSrv           *httptest.Server
+	dySrv             *httptest.Server
+	biliAPIReqs       *atomic.Int64
+	biliDynDetailReqs *atomic.Int64
+	dyAPIReqs         *atomic.Int64
+	biliMode          *atomic.Value // "ok", "risk", "ratelimit", "expired"
+	dyMode            *atomic.Value // "ok", "risk", "ratelimit", "expired"
+	biliTotal         int
+	biliPageSize      int
+	dyTotal           int
+	dyPageSize        int
+	blockBiliID       *atomic.Value // string dynamic ID to block inside image download for in-flight testing
+	unblockCh         chan struct{}
 }
 
 func newQueueDualHarness(t *testing.T, biliTotal, biliPageSize, dyTotal, dyPageSize int) *queueDualHarness {
 	t.Helper()
 
 	h := &queueDualHarness{
-		loc:          testLocations(t),
-		clock:        newFakeQueueClock(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)),
-		biliAPIReqs:  &atomic.Int64{},
-		dyAPIReqs:    &atomic.Int64{},
-		biliMode:     &atomic.Value{},
-		dyMode:       &atomic.Value{},
-		biliTotal:    biliTotal,
-		biliPageSize: max(biliPageSize, 1),
-		dyTotal:      dyTotal,
-		dyPageSize:   max(dyPageSize, 1),
-		blockBiliID:  &atomic.Value{},
-		unblockCh:    make(chan struct{}),
+		loc:               testLocations(t),
+		clock:             newFakeQueueClock(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)),
+		biliAPIReqs:       &atomic.Int64{},
+		biliDynDetailReqs: &atomic.Int64{},
+		dyAPIReqs:         &atomic.Int64{},
+		biliMode:          &atomic.Value{},
+		dyMode:            &atomic.Value{},
+		biliTotal:         biliTotal,
+		biliPageSize:      max(biliPageSize, 1),
+		dyTotal:           dyTotal,
+		dyPageSize:        max(dyPageSize, 1),
+		blockBiliID:       &atomic.Value{},
+		unblockCh:         make(chan struct{}),
 	}
 	h.biliMode.Store("ok")
 	h.dyMode.Store("ok")
@@ -167,6 +169,7 @@ func newQueueDualHarness(t *testing.T, biliTotal, biliPageSize, dyTotal, dyPageS
 			})
 
 		case "/x/polymer/web-dynamic/v1/detail":
+			h.biliDynDetailReqs.Add(1)
 			dynID := strings.TrimSpace(r.URL.Query().Get("id"))
 			midVal := int64(1001)
 			if len(dynID) > 6 {
@@ -504,33 +507,31 @@ func TestCacheQueue300ItemsPacingAndSingleDownloadConcurrency(t *testing.T) {
 	h.blockBiliID.Store("")
 	close(h.unblockCh)
 
-	expectedThreshold := oracleRandInclusive(15, 25) // initial RestThreshold drawn on EnqueueCacheQueue
-	sinceRest := 0
-	longRestCount := 0
+	// Consume the initial RestThreshold draw from EnqueueCacheQueue so oracleRNG stays aligned.
+	_ = oracleRandInclusive(25, 45)
 	ordinaryDelaySet := make(map[time.Duration]bool)
+	quotaWaits := 0
 
-	// Drive all 299 waits between items 1..300.
-	for itemNum := 1; itemNum < totalItems; itemNum++ {
+	// Drive all 299 waits between items 1..300 (plus any hourly quota recovery waits,
+	// since 6-15s 0-API pacing processes ~200 items well within a single hour).
+	// Bilibili dynamics reuse list-cached payloads (0 per-item API calls), so under Balanced
+	// policy they pace on QueueZeroAPIMinSec..MaxSec [6s, 15s] and NEVER trigger API Long Rests.
+	for itemNum := 1; itemNum < totalItems; {
 		dur, _ := h.clock.WaitForPendingTimer(t, 4*time.Second)
-		sinceRest++
-		if sinceRest >= expectedThreshold {
-			wantSec := oracleRandInclusive(int(DefaultCacheQueuePacing.LongRestMinDelay/time.Second), int(DefaultCacheQueuePacing.LongRestMaxDelay/time.Second))
-			wantDur := time.Duration(wantSec) * time.Second
-			expectedThreshold = oracleRandInclusive(15, 25)
-			sinceRest = 0
-			longRestCount++
-			if dur < 10*time.Minute || dur > 25*time.Minute || dur != wantDur {
-				t.Fatalf("item %d long rest = %v, want %v in [10m, 25m]", itemNum, dur, wantDur)
-			}
-		} else {
-			wantSec := oracleRandInclusive(int(DefaultCacheQueuePacing.ItemMinDelay/time.Second), int(DefaultCacheQueuePacing.ItemMaxDelay/time.Second))
-			wantDur := time.Duration(wantSec) * time.Second
-			ordinaryDelaySet[dur] = true
-			if dur < 40*time.Second || dur > 150*time.Second || dur != wantDur {
-				t.Fatalf("item %d inter-item delay = %v, want %v in [40s, 150s]", itemNum, dur, wantDur)
-			}
+		if cur, ok := b.FindCacheQueueTask("bilibili", "1001", "dynamics"); ok && cur.Status == CacheQueueWaitingBackoff {
+			quotaWaits++
+			_ = oracleRandInclusive(5, 30) // QuotaCoolMinDelay..QuotaCoolMaxDelay draw
+			h.clock.Advance(dur)
+			continue
+		}
+		wantSec := oracleRandInclusive(6, 15)
+		wantDur := time.Duration(wantSec) * time.Second
+		ordinaryDelaySet[dur] = true
+		if dur < 6*time.Second || dur > 15*time.Second || dur != wantDur {
+			t.Fatalf("item %d 0-API inter-item delay = %v, want %v in [6s, 15s]", itemNum, dur, wantDur)
 		}
 		h.clock.Advance(dur)
+		itemNum++
 	}
 
 	final := waitQueuePredicate(t, b, created.ID, "300 items completed", func(qt CacheQueueTask) bool {
@@ -543,11 +544,17 @@ func TestCacheQueue300ItemsPacingAndSingleDownloadConcurrency(t *testing.T) {
 	if gotMax := maxActiveDownloads.Load(); gotMax != 1 {
 		t.Fatalf("max concurrent active downloads in download.Manager = %d, want strictly 1", gotMax)
 	}
-	if longRestCount < 11 || longRestCount > 20 {
-		t.Fatalf("unexpected longRestCount = %d across 300 items", longRestCount)
+	if len(ordinaryDelaySet) < 8 {
+		t.Fatalf("0-API delays were not randomized across [6s, 15s]: distinct=%d", len(ordinaryDelaySet))
 	}
-	if len(ordinaryDelaySet) < 20 {
-		t.Fatalf("ordinary delays were not randomized across [40s, 150s]: distinct=%d", len(ordinaryDelaySet))
+	if got := h.biliDynDetailReqs.Load(); got != 0 {
+		t.Fatalf("expected all 300 list-cached dynamics to skip DynamicDetail, got %d detail calls", got)
+	}
+	if quotaWaits != 0 {
+		t.Fatalf("expected 300 list-reused dynamics (paging-only API tokens) to stay within hourly quota, got %d quota waits", quotaWaits)
+	}
+	if gotAPI := h.biliAPIReqs.Load(); gotAPI > 15 {
+		t.Fatalf("expected paging-only API volume (<=15 requests for 300 dynamics / 10 pages + nav), got %d", gotAPI)
 	}
 	if len(final.RecentItems) != maxCacheQueueRecentItems || final.RecentItems[0].ItemKey != "bilibili:dynamic:1001000300" {
 		t.Fatalf("unexpected RecentItems: len=%d first=%+v", len(final.RecentItems), final.RecentItems)

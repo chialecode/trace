@@ -14,6 +14,10 @@ import (
 
 // Status queries live status for the given UIDs using a 60-second in-memory cache and <=50 UID batching (live.md §1).
 func (m *Manager) Status(ctx context.Context, uids []int64) (map[int64]bilibili.LiveUserStatus, error) {
+	return m.statusWithTTL(ctx, uids, statusCacheTTL)
+}
+
+func (m *Manager) statusWithTTL(ctx context.Context, uids []int64, ttl time.Duration) (map[int64]bilibili.LiveUserStatus, error) {
 	if err := m.client.RequireAuth("live:status"); err != nil {
 		return nil, err
 	}
@@ -28,7 +32,7 @@ func (m *Manager) Status(ctx context.Context, uids []int64) (map[int64]bilibili.
 			continue
 		}
 		seen[uid] = true
-		if entry, ok := m.statusCache[uid]; ok && now.Sub(entry.fetchedAt) < statusCacheTTL {
+		if entry, ok := m.statusCache[uid]; ok && ttl > 0 && now.Sub(entry.fetchedAt) < ttl {
 			result[uid] = entry.status
 		} else {
 			uncached = append(uncached, uid)
@@ -130,6 +134,10 @@ func collectBilibiliRefreshTargets(subList []subscription.Subscription, selected
 }
 
 func (m *Manager) refreshAccounts(ctx context.Context, selected []int64, filterToSelected, force, autoRecord bool) ([]RoomState, error) {
+	return m.refreshAccountsWithTTL(ctx, selected, filterToSelected, force, autoRecord, statusCacheTTL)
+}
+
+func (m *Manager) refreshAccountsWithTTL(ctx context.Context, selected []int64, filterToSelected, force, autoRecord bool, cacheTTL time.Duration) ([]RoomState, error) {
 	if err := m.client.RequireAuth("live:poll"); err != nil {
 		return nil, err
 	}
@@ -154,7 +162,7 @@ func (m *Manager) refreshAccounts(ctx context.Context, selected []int64, filterT
 	if force {
 		statusMap, err = m.client.LiveStatusByUIDs(ctx, uids)
 	} else {
-		statusMap, err = m.Status(ctx, uids)
+		statusMap, err = m.statusWithTTL(ctx, uids, cacheTTL)
 	}
 	if err != nil {
 		return nil, err

@@ -199,13 +199,18 @@ func isValidSpaceAccessID(id string) bool {
 	return true
 }
 
+const (
+	spaceWebIDCacheTTL = 4 * time.Hour
+	spaceWebIDCacheMax = 256
+)
+
 func (c *Client) ensureSpaceWebID(ctx context.Context, mid int64) (string, error) {
 	now := c.nowFunc()
 	c.webIDMu.Lock()
 	if c.webIDCache == nil {
 		c.webIDCache = make(map[int64]cachedWebID)
 	}
-	if entry, ok := c.webIDCache[mid]; ok && now.Sub(entry.FetchedAt) < 30*time.Minute {
+	if entry, ok := c.webIDCache[mid]; ok && now.Sub(entry.FetchedAt) < spaceWebIDCacheTTL {
 		c.webIDMu.Unlock()
 		return entry.Value, nil
 	}
@@ -236,7 +241,7 @@ func (c *Client) ensureSpaceWebID(ctx context.Context, mid int64) (string, error
 	}
 
 	c.webIDMu.Lock()
-	if len(c.webIDCache) >= 16 {
+	if len(c.webIDCache) >= spaceWebIDCacheMax {
 		var oldestMid int64
 		var oldestTime time.Time
 		for k, v := range c.webIDCache {
@@ -419,10 +424,11 @@ func (c *Client) UserVideos(ctx context.Context, mid int64, pn, ps int, order, k
 	params.Set("platform", "web")
 	params.Set("web_location", "1550101")
 	params.Set("order_avoided", "true")
+	dmImgStr, dmCoverStr, dmImgInter := c.spaceDMImgParams()
 	params.Set("dm_img_list", "[]")
-	params.Set("dm_img_str", "bm8gd2ViZ2")
-	params.Set("dm_cover_img_str", "bm8gd2ViZ2")
-	params.Set("dm_img_inter", `{"ds":[],"wh":[0,0,0],"of":[0,0,0]}`)
+	params.Set("dm_img_str", dmImgStr)
+	params.Set("dm_cover_img_str", dmCoverStr)
+	params.Set("dm_img_inter", dmImgInter)
 	webID, err := c.ensureSpaceWebID(ctx, mid)
 	if err != nil {
 		return UserVideosPage{}, err

@@ -126,6 +126,50 @@ func TestCheckUpgradeKeysProbesAllPartsAndRespectsTargetQn(t *testing.T) {
 	if strings.Contains(upgradable[0].UpgradeHint, "P01") || !strings.Contains(upgradable[0].UpgradeHint, "P02") {
 		t.Fatalf("expected hint for P02 only (respecting 1080 cap on P01), got %q", upgradable[0].UpgradeHint)
 	}
+
+	// Now verify non-forced CheckUpgradeKeys (UpgradeCheckOnOpen) skips parts already
+	// at stream ceiling with 0 PlayURL calls once older than 14 days.
+	ceilingDir := filepath.Join(store.CacheDir(), "bilibili", "1001", "videos", "BV1upCeiling1")
+	if err := os.MkdirAll(ceilingDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ceilingDir, "P01.mp4"), []byte("synthetic-ceil"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ceilItem, err := store.SaveItem(ceilingDir, ItemMetadata{
+		Version: 1, ID: "video:BV1upCeiling1", Site: "bilibili", Kind: "video", Status: "complete",
+		Title: "已达上限视频", URL: "https://www.bilibili.com/video/BV1upCeiling1",
+		PubTs:  1700000000, // well older than 14d
+		Author: ItemAuthor{Site: "bilibili", Mid: 1001, UID: "1001", Name: "UP"},
+		Media:  []MediaFile{{Role: "video", Path: "P01.mp4", Bytes: 14}},
+		Parts: []VideoPartRecord{
+			{
+				CID: 7099, Page: 1, Title: "P1", File: "P01.mp4",
+				Video: PartVideoInfo{Quality: 120, Width: 3840, Height: 2160, QualityName: "4K 超清"},
+				Audio: PartAudioInfo{Quality: 30280, Name: "192K 高音质"},
+				Available: PartAvailableInfo{
+					AcceptQuality: []int{120, 116, 80},
+					Returned:      []int{120, 116, 80},
+					BestVideo:     120,
+					BestAudio:     30280,
+					ProbedAt:      "2026-01-01T00:00:00Z",
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	probedBefore := len(probedCIDs)
+	ceilUp, err := store.CheckUpgradeKeys(context.Background(), client, []string{ceilItem.ItemKey}, false, bilibili.PlaySelectionOptions{
+		TargetQn: bilibili.TargetQnForSetting("best"),
+	})
+	if err != nil {
+		t.Fatalf("CheckUpgradeKeys(ceiling, force=false): %v", err)
+	}
+	if len(ceilUp) != 0 || len(probedCIDs) != probedBefore {
+		t.Fatalf("expected 0 PlayURL probes on ceiling item with force=false, got up=%+v probedDelta=%d", ceilUp, len(probedCIDs)-probedBefore)
+	}
 }
 
 func TestRecheckedStandardVersionSanitizeMergeAndPortableManifest(t *testing.T) {

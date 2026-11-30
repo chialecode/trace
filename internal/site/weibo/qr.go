@@ -493,6 +493,11 @@ func (c *Client) completeQRLogin(ctx context.Context, flowID string, active *qrF
 	if verifyErr != nil {
 		return QRPollResult{}, verifyErr
 	}
+	// Best-effort non-fatal warm-up on weibo.com homepage if WBPSESS or XSRF-TOKEN
+	// is still missing after cross-domain hops and PC verification.
+	if mergedCookies["WBPSESS"] == "" || mergedCookies["XSRF-TOKEN"] == "" {
+		c.warmWeiboHomepageCookies(ctx, mergedCookies)
+	}
 	if ssoUID != "" && prof.UID != ssoUID {
 		return QRPollResult{}, &site.Error{
 			Site:     site.Weibo,
@@ -728,6 +733,48 @@ func (c *Client) doSSOGet(ctx context.Context, rawEndpoint string, query url.Val
 	return rawResp, nil
 }
 
+func (c *Client) warmWeiboHomepageCookies(ctx context.Context, cookies map[string]string) {
+	if len(cookies) == 0 || cookies["SUB"] == "" {
+		return
+	}
+	baseURL, err := url.Parse(strings.TrimSpace(c.endpoints.PCBasicInfo))
+	if err != nil || baseURL.Host == "" {
+		return
+	}
+	homeURL := &url.URL{
+		Scheme: baseURL.Scheme,
+		Host:   baseURL.Host,
+		Path:   "/",
+	}
+	if err := c.validateAPIURL(homeURL); err != nil {
+		return
+	}
+	warmCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(warmCtx, http.MethodGet, homeURL.String(), nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("User-Agent", c.profile.UserAgent)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+	c.profile.ApplyClientHints(req.Header)
+	req.Header.Set("Sec-Fetch-Site", "none")
+	req.Header.Set("Sec-Fetch-Mode", "navigate")
+	req.Header.Set("Sec-Fetch-Dest", "document")
+	req.Header.Set("Cookie", formatCookieHeader(cookies))
+
+	resp, err := c.qrClient.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 256*1024))
+	if resp.StatusCode >= 200 && resp.StatusCode < 400 {
+		mergeWeiboDomainSetCookies(cookies, homeURL, resp.Header, c.allowLocalhost)
+	}
+}
+
 func (c *Client) doSSOGetAllowRedirect(ctx context.Context, rawEndpoint string, query url.Values, cookieHeader string) (*apiRawResponse, error) {
 	parsedURL, err := validateSSOCrossDomainURL(rawEndpoint, c.allowLocalhost)
 	if err != nil {
@@ -760,6 +807,9 @@ func (c *Client) doSSOGetAllowRedirect(ctx context.Context, rawEndpoint string, 
 	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
 	req.Header.Set("Referer", DefaultReferer)
 	c.profile.ApplyClientHints(req.Header)
+	req.Header.Set("Sec-Fetch-Site", c.secFetchSite(DefaultReferer, parsedURL))
+	req.Header.Set("Sec-Fetch-Mode", "no-cors")
+	req.Header.Set("Sec-Fetch-Dest", "script")
 	if cookieHeader != "" {
 		req.Header.Set("Cookie", cookieHeader)
 	} else {

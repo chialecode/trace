@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/chialecode/trace/internal/site"
@@ -621,36 +622,33 @@ func (m *Manager) executeMultiSiteRound(ctx context.Context, targetMid int64, is
 			}
 		}
 		if isScheduled {
-			hourlyLimit := m.SiteHourlyQuota(siteName)
-			var requiredTokens int
-			switch site.ID(siteName) {
-			case site.Bilibili:
-				if hourlyLimit > 0 && 3*len(candidates)+2 > hourlyLimit {
-					maxFits := max(1, (hourlyLimit-2)/3)
-					if len(candidates) > maxFits {
-						candidates = candidates[:maxFits]
-					}
+			used, hourlyLimit, _ := m.SiteQuotaUsage(siteName)
+			avail := 0
+			if hourlyLimit > 0 {
+				avail = hourlyLimit - used
+				if avail < 0 {
+					avail = 0
 				}
-				requiredTokens = 3*len(candidates) + 2
-			case site.Douyin, site.Weibo, site.X:
-				if hourlyLimit > 0 && 2*len(candidates) > hourlyLimit {
-					maxFits := max(1, hourlyLimit/2)
-					if len(candidates) > maxFits {
-						candidates = candidates[:maxFits]
-					}
+			}
+			fit := 0
+			for n := len(candidates); n >= 1; n-- {
+				req := scheduledRoundTokensRequired(site.ID(siteName), n)
+				if hourlyLimit > 0 && req > hourlyLimit {
+					req = hourlyLimit
 				}
-				requiredTokens = 2 * len(candidates)
-			default:
-				requiredTokens = 1
+				if req <= avail {
+					fit = n
+					break
+				}
 			}
-			if hourlyLimit > 0 && requiredTokens > hourlyLimit {
-				requiredTokens = hourlyLimit
-			}
-			if !m.CanUseSiteQuotaTokens(siteName, requiredTokens) {
+			if fit == 0 {
 				summary.DeferredByQuota = true
 				summary.SiteDeferredByQuota = append(summary.SiteDeferredByQuota, siteName)
 				abortedSites[siteName] = site.ErrKindQuota
 				continue
+			}
+			if fit < len(candidates) {
+				candidates = candidates[:fit]
 			}
 		}
 
@@ -660,28 +658,35 @@ func (m *Manager) executeMultiSiteRound(ctx context.Context, targetMid int64, is
 
 	if summary.TotalCreators == 0 && (summary.DeferredByBackoff || summary.DeferredByQuota) {
 		summary.FinishedAt = m.nowFunc().UTC().Format(time.RFC3339)
-		m.publishProgress(summary)
+		m.publishProgress(cloneCheckSummary(summary))
 		return summary, nil
 	}
 
-	m.publishProgress(summary)
+	m.publishProgress(cloneCheckSummary(summary))
 
-	consecutiveNetFailures := 0
-	wholeRoundAborted := false
-	var checkedAccounts []AccountRef
-	checkedCountBySite := make(map[string]int)
-	siteStopResetAt := make(map[string]time.Time)
-	subsDirtyDisk := false
+	var (
+		roundMu            sync.Mutex
+		wholeRoundAborted  bool
+		subsDirtyDisk      bool
+		firstFatalErr      error
+		evaluatedAutoSites = make(map[string]bool, len(siteOrder))
+		mergedBacklogBySub = make(map[string]int)
+	)
 
 	flushSubsDisk := func() error {
-		if !subsDirtyDisk {
+		roundMu.Lock()
+		dirty := subsDirtyDisk
+		roundMu.Unlock()
+		if !dirty {
 			return nil
 		}
 		m.mu.Lock()
 		err := m.writeSubscriptionsToDiskLocked()
 		m.mu.Unlock()
 		if err == nil {
+			roundMu.Lock()
 			subsDirtyDisk = false
+			roundMu.Unlock()
 		}
 		return err
 	}
@@ -701,194 +706,360 @@ func (m *Manager) executeMultiSiteRound(ctx context.Context, targetMid int64, is
 		}
 	}
 
-	for _, siteName := range siteOrder {
-		if wholeRoundAborted {
-			break
+	applyAutoCacheHaltsLocked := func(halts map[string]string) {
+		for sName, reason := range halts {
+			if reason == "" {
+				continue
+			}
+			if abortedSites[sName] == "" {
+				abortedSites[sName] = reason
+			}
+			switch reason {
+			case site.ErrKindRiskControl, site.ErrKindRateLimited, site.ErrKindAuthRequired:
+				summary.StoppedByRiskControl = true
+				if summary.SiteStopped == nil {
+					summary.SiteStopped = make(map[string]string)
+				}
+				if summary.SiteStopped[sName] == "" {
+					summary.SiteStopped[sName] = reason
+				}
+			case site.ErrKindSchemaChanged:
+				if summary.SiteStopped == nil {
+					summary.SiteStopped = make(map[string]string)
+				}
+				if summary.SiteStopped[sName] == "" {
+					summary.SiteStopped[sName] = reason
+				}
+			case site.ErrKindQuota:
+				summary.DeferredByQuota = true
+				summary.SiteDeferredByQuota = appendUniqueString(summary.SiteDeferredByQuota, sName)
+			case site.ErrKindBackoff:
+				summary.DeferredByBackoff = true
+				summary.SiteDeferredByBackoff = appendUniqueString(summary.SiteDeferredByBackoff, sName)
+			}
 		}
-		targets := activeBySite[siteName]
+	}
+
+	// Execute all active sites in parallel so slow-paced sites (e.g. X 5s interval)
+	// never delay fast sites (e.g. Weibo/Bilibili) or their immediate auto-cache pass.
+	var siteWG sync.WaitGroup
+	for _, sName := range siteOrder {
+		targets := activeBySite[sName]
 		if len(targets) == 0 {
 			continue
 		}
-		siteInterval := m.SiteAccountInterval(siteName)
+		siteWG.Add(1)
+		go func(siteName string, targets []roundAccountTarget) {
+			defer siteWG.Done()
+			siteInterval := m.SiteAccountInterval(siteName)
+			consecutiveNetFailures := 0
+			var siteCheckedAccounts []AccountRef
+			siteCheckedCount := 0
+			siteStopKind := ""
+			var siteResetAt time.Time
+			siteStopLocalRL := false
+			wasManualBackoff := manualWasBackedOff[siteName]
 
-		for idx, tgt := range targets {
-			if roundCtx.Err() != nil {
+			recordFatal := func(err error) {
+				roundMu.Lock()
+				if firstFatalErr == nil {
+					firstFatalErr = err
+				}
 				wholeRoundAborted = true
-				summary.Canceled = true
-				break
+				roundMu.Unlock()
 			}
-			if idx > 0 && siteInterval > 0 {
-				if err := sleepFn(roundCtx, siteInterval); err != nil {
+
+			for idx, tgt := range targets {
+				roundMu.Lock()
+				aborted := wholeRoundAborted
+				roundMu.Unlock()
+				if aborted {
+					break
+				}
+				if roundCtx.Err() != nil {
+					roundMu.Lock()
 					wholeRoundAborted = true
 					summary.Canceled = true
+					roundMu.Unlock()
 					break
 				}
-			}
-			if roundCtx.Err() != nil {
-				wholeRoundAborted = true
-				summary.Canceled = true
-				break
-			}
-
-			summary.CurrentUID = tgt.acc.UID
-			m.publishProgress(summary)
-
-			sub := &subs[tgt.subIndex]
-			m.mu.Lock()
-			accState, _, stateErr := m.getAccountStateLocked(siteName, tgt.acc.UID)
-			m.mu.Unlock()
-			if stateErr != nil {
-				_ = flushSubsDisk()
-				return summary, stateErr
-			}
-
-			summary.CheckedCreators++
-			checkedCountBySite[siteName]++
-			isBaseline := accState.BaselineAt == ""
-
-			outcome, checkErr := m.checkAccountBySite(siteCheckCtx, sub, tgt.acc, &accState, isBaseline, globalAutoCache)
-			if roundCtx.Err() != nil {
-				wholeRoundAborted = true
-				summary.Canceled = true
-				break
-			}
-
-			nowStr := m.nowFunc().UTC().Format(time.RFC3339)
-			sub.LastCheckedAt = nowStr
-			accState.LastCheckedAt = nowStr
-
-			if checkErr != nil {
-				errKind := site.KindOf(checkErr)
-				accState.LastKind = errKind
-				sub.ConsecutiveFailures++
-				sub.LastError = checkErr.Error()
-				summary.FailedCreators++
-				summary.Errors = append(summary.Errors, fmt.Sprintf("%s:%s (%s): %v", siteName, tgt.acc.UID, tgt.acc.Name, checkErr))
-
-				m.mu.Lock()
-				persistErr := m.saveAccountStateLocked(accState)
-				m.mu.Unlock()
-				if persistErr != nil {
-					_ = flushSubsDisk()
-					return summary, persistErr
-				}
-				if err := m.saveSubStateDB(*sub); err != nil {
-					_ = flushSubsDisk()
-					return summary, err
-				}
-				subsDirtyDisk = true
-
-				if errKind == site.ErrKindRiskControl || errKind == site.ErrKindRateLimited || errKind == site.ErrKindAuthRequired {
-					summary.StoppedByRiskControl = true
-					if summary.SiteStopped == nil {
-						summary.SiteStopped = make(map[string]string)
-					}
-					summary.SiteStopped[siteName] = errKind
-					abortedSites[siteName] = errKind
-					if resetAt := extractRateLimitResetAt(checkErr); !resetAt.IsZero() {
-						siteStopResetAt[siteName] = resetAt
-					}
-					break
-				}
-				if siteName == string(site.X) && errKind == site.ErrKindSchemaChanged {
-					if summary.SiteStopped == nil {
-						summary.SiteStopped = make(map[string]string)
-					}
-					summary.SiteStopped[siteName] = errKind
-					abortedSites[siteName] = errKind
-					break
-				}
-				if errKind == site.ErrKindQuota || errKind == site.ErrKindBackoff {
-					abortedSites[siteName] = errKind
-					if errKind == site.ErrKindQuota {
-						summary.DeferredByQuota = true
-						summary.SiteDeferredByQuota = appendUniqueString(summary.SiteDeferredByQuota, siteName)
-					} else {
-						summary.DeferredByBackoff = true
-						summary.SiteDeferredByBackoff = appendUniqueString(summary.SiteDeferredByBackoff, siteName)
-					}
-					break
-				}
-				if errKind == site.ErrKindNetwork {
-					consecutiveNetFailures++
-					if consecutiveNetFailures >= 3 {
+				if idx > 0 && siteInterval > 0 {
+					if err := sleepFn(roundCtx, siteInterval); err != nil {
+						roundMu.Lock()
 						wholeRoundAborted = true
-						abortedSites[siteName] = site.ErrKindNetwork
+						summary.Canceled = true
+						roundMu.Unlock()
 						break
 					}
-				} else {
-					consecutiveNetFailures = 0
 				}
-				continue
-			}
+				if roundCtx.Err() != nil {
+					roundMu.Lock()
+					wholeRoundAborted = true
+					summary.Canceled = true
+					roundMu.Unlock()
+					break
+				}
 
-			consecutiveNetFailures = 0
-			checkedAccounts = append(checkedAccounts, tgt.acc)
-			if !isScheduled && manualWasBackedOff[siteName] && !outcome.incomplete {
-				m.ClearSiteBackoff(siteName)
-				delete(manualWasBackedOff, siteName)
-			} else if isScheduled && !outcome.incomplete {
-				m.RecordSiteAutomaticSuccessByPolicy(siteName)
-			}
+				roundMu.Lock()
+				summary.CurrentUID = tgt.acc.UID
+				progSnap := cloneCheckSummary(summary)
+				roundMu.Unlock()
+				m.publishProgress(progSnap)
 
-			if outcome.incomplete {
-				accState.LastKind = "incomplete"
-				accState.Note = outcome.incompleteNote
-				summary.IncompleteAccounts = append(summary.IncompleteAccounts, siteName+":"+tgt.acc.UID)
+				subCopy := cloneSubscriptionForRound(subs[tgt.subIndex])
+				m.mu.Lock()
+				accState, _, stateErr := m.getAccountStateLocked(siteName, tgt.acc.UID)
+				m.mu.Unlock()
+				if stateErr != nil {
+					recordFatal(stateErr)
+					return
+				}
+
+				roundMu.Lock()
+				summary.CheckedCreators++
+				roundMu.Unlock()
+				siteCheckedCount++
+				isBaseline := accState.BaselineAt == ""
+
+				outcome, checkErr := m.checkAccountBySite(siteCheckCtx, &subCopy, tgt.acc, &accState, isBaseline, globalAutoCache)
+				if roundCtx.Err() != nil {
+					roundMu.Lock()
+					wholeRoundAborted = true
+					summary.Canceled = true
+					roundMu.Unlock()
+					break
+				}
+
+				nowStr := m.nowFunc().UTC().Format(time.RFC3339)
+				subCopy.LastCheckedAt = nowStr
+				accState.LastCheckedAt = nowStr
+
+				if checkErr != nil {
+					errKind := site.KindOf(checkErr)
+					accState.LastKind = errKind
+					subCopy.ConsecutiveFailures++
+					subCopy.LastError = checkErr.Error()
+
+					roundMu.Lock()
+					summary.FailedCreators++
+					summary.Errors = append(summary.Errors, fmt.Sprintf("%s:%s (%s): %v", siteName, tgt.acc.UID, tgt.acc.Name, checkErr))
+					roundMu.Unlock()
+
+					m.mu.Lock()
+					persistErr := m.saveAccountStateLocked(accState)
+					m.mu.Unlock()
+					if persistErr != nil {
+						recordFatal(persistErr)
+						return
+					}
+					if err := m.saveSubStateDBForAccount(subCopy, siteName, tgt.acc.UID, subCheckSaveFailure); err != nil {
+						recordFatal(err)
+						return
+					}
+					roundMu.Lock()
+					subsDirtyDisk = true
+					roundMu.Unlock()
+
+					if errKind == site.ErrKindRiskControl || errKind == site.ErrKindRateLimited || errKind == site.ErrKindAuthRequired {
+						isLocalRL := IsLocalRateLimitError(checkErr)
+						siteStopKind = errKind
+						siteStopLocalRL = isLocalRL
+						if resetAt := extractRateLimitResetAt(checkErr); !resetAt.IsZero() {
+							siteResetAt = resetAt
+						}
+						roundMu.Lock()
+						abortedSites[siteName] = errKind
+						if !isLocalRL {
+							summary.StoppedByRiskControl = true
+							if summary.SiteStopped == nil {
+								summary.SiteStopped = make(map[string]string)
+							}
+							summary.SiteStopped[siteName] = errKind
+						}
+						roundMu.Unlock()
+						break
+					}
+					if siteName == string(site.X) && errKind == site.ErrKindSchemaChanged {
+						siteStopKind = errKind
+						roundMu.Lock()
+						if summary.SiteStopped == nil {
+							summary.SiteStopped = make(map[string]string)
+						}
+						summary.SiteStopped[siteName] = errKind
+						abortedSites[siteName] = errKind
+						roundMu.Unlock()
+						break
+					}
+					if errKind == site.ErrKindQuota || errKind == site.ErrKindBackoff {
+						siteStopKind = errKind
+						roundMu.Lock()
+						abortedSites[siteName] = errKind
+						if errKind == site.ErrKindQuota {
+							summary.DeferredByQuota = true
+							summary.SiteDeferredByQuota = appendUniqueString(summary.SiteDeferredByQuota, siteName)
+						} else {
+							summary.DeferredByBackoff = true
+							summary.SiteDeferredByBackoff = appendUniqueString(summary.SiteDeferredByBackoff, siteName)
+						}
+						roundMu.Unlock()
+						break
+					}
+					if errKind == site.ErrKindNetwork {
+						consecutiveNetFailures++
+						if consecutiveNetFailures >= 3 {
+							siteStopKind = site.ErrKindNetwork
+							roundMu.Lock()
+							wholeRoundAborted = true
+							abortedSites[siteName] = site.ErrKindNetwork
+							roundMu.Unlock()
+							break
+						}
+					} else {
+						consecutiveNetFailures = 0
+					}
+					continue
+				}
+
+				consecutiveNetFailures = 0
+				siteCheckedAccounts = append(siteCheckedAccounts, tgt.acc)
+				if !isScheduled && wasManualBackoff && !outcome.incomplete {
+					m.ClearSiteBackoff(siteName)
+					wasManualBackoff = false
+				} else if isScheduled && !outcome.incomplete {
+					m.RecordSiteAutomaticSuccessByPolicy(siteName)
+				}
+
+				if outcome.incomplete {
+					accState.LastKind = "incomplete"
+					accState.Note = outcome.incompleteNote
+					m.mu.Lock()
+					persistErr := m.saveAccountStateLocked(accState)
+					m.mu.Unlock()
+					if persistErr != nil {
+						recordFatal(persistErr)
+						return
+					}
+					if err := m.saveSubStateDBForAccount(subCopy, siteName, tgt.acc.UID, subCheckSaveIncomplete); err != nil {
+						recordFatal(err)
+						return
+					}
+					roundMu.Lock()
+					summary.IncompleteAccounts = append(summary.IncompleteAccounts, siteName+":"+tgt.acc.UID)
+					subsDirtyDisk = true
+					progSnap := cloneCheckSummary(summary)
+					roundMu.Unlock()
+					m.publishProgress(progSnap)
+					continue
+				}
+
+				accState.LastKind = "ok"
+				if outcome.gapDetected {
+					accState.Note = "可能还有更早的更新没有拿到"
+				} else {
+					accState.Note = ""
+				}
+				if isBaseline && accState.BaselineAt == "" {
+					accState.BaselineAt = nowStr
+				}
 				m.mu.Lock()
 				persistErr := m.saveAccountStateLocked(accState)
 				m.mu.Unlock()
 				if persistErr != nil {
-					_ = flushSubsDisk()
-					return summary, persistErr
+					recordFatal(persistErr)
+					return
 				}
-				if err := m.saveSubStateDB(*sub); err != nil {
-					_ = flushSubsDisk()
-					return summary, err
+
+				subCopy.LastSuccessAt = nowStr
+				subCopy.ConsecutiveFailures = 0
+				subCopy.LastError = ""
+				if err := m.saveSubStateDBForAccount(subCopy, siteName, tgt.acc.UID, subCheckSaveSuccess); err != nil {
+					recordFatal(err)
+					return
+				}
+
+				roundMu.Lock()
+				if !isBaseline {
+					summary.NewVideos += outcome.newVideos
+					summary.NewDynamics += outcome.newDynamics
+					summary.AutoCacheTasks += outcome.autoCacheTasks
+				}
+				if outcome.gapDetected {
+					summary.GapAccounts = append(summary.GapAccounts, siteName+":"+tgt.acc.UID)
+				}
+				if isBaseline {
+					summary.BaselineInitialized++
 				}
 				subsDirtyDisk = true
-				m.publishProgress(summary)
-				continue
+				progSnap = cloneCheckSummary(summary)
+				roundMu.Unlock()
+				m.publishProgress(progSnap)
 			}
 
-			if !isBaseline {
-				summary.NewVideos += outcome.newVideos
-				summary.NewDynamics += outcome.newDynamics
-				summary.AutoCacheTasks += outcome.autoCacheTasks
+			// Per-site post-round live check (Bilibili only; Douyin/Weibo/X excluded).
+			roundMu.Lock()
+			abortedNow := wholeRoundAborted
+			roundMu.Unlock()
+			if !abortedNow && roundCtx.Err() == nil && siteStopKind == "" && len(siteCheckedAccounts) > 0 {
+				liveAborted := make(map[string]string)
+				var liveSummary CheckSummary
+				m.runPostRoundLiveCheck(siteCheckCtx, siteCheckedAccounts, liveAborted, &liveSummary)
+				if liveAborted[siteName] != "" {
+					siteStopKind = liveAborted[siteName]
+				}
+				roundMu.Lock()
+				if len(liveSummary.Errors) > 0 {
+					summary.Errors = append(summary.Errors, liveSummary.Errors...)
+				}
+				if liveSummary.StoppedByRiskControl {
+					summary.StoppedByRiskControl = true
+				}
+				for s, k := range liveSummary.SiteStopped {
+					if summary.SiteStopped == nil {
+						summary.SiteStopped = make(map[string]string)
+					}
+					summary.SiteStopped[s] = k
+				}
+				for s, k := range liveAborted {
+					abortedSites[s] = k
+				}
+				roundMu.Unlock()
 			}
 
-			accState.LastKind = "ok"
-			if outcome.gapDetected {
-				accState.Note = "可能还有更早的更新没有拿到"
-				summary.GapAccounts = append(summary.GapAccounts, siteName+":"+tgt.acc.UID)
-			} else {
-				accState.Note = ""
-			}
-			if isBaseline && accState.BaselineAt == "" {
-				accState.BaselineAt = nowStr
-			}
-			m.mu.Lock()
-			persistErr := m.saveAccountStateLocked(accState)
-			m.mu.Unlock()
-			if persistErr != nil {
-				_ = flushSubsDisk()
-				return summary, persistErr
+			// Finalize this site's scheduler state immediately (skipping escalation for local proactive rate limits).
+			roundMu.Lock()
+			abortedNow = wholeRoundAborted
+			roundMu.Unlock()
+			if !siteStopLocalRL {
+				if err := m.finalizeSiteRoundSchedulerState(siteName, roundStart, siteStopKind, siteResetAt, siteCheckedCount, abortedNow, isScheduled); err != nil {
+					recordFatal(err)
+					return
+				}
 			}
 
-			sub.LastSuccessAt = nowStr
-			sub.ConsecutiveFailures = 0
-			sub.LastError = ""
-			if err := m.saveSubStateDB(*sub); err != nil {
-				_ = flushSubsDisk()
-				return summary, err
+			// Immediately trigger auto-cache for this site without waiting on slower sites.
+			if !abortedNow && roundCtx.Err() == nil && siteStopKind == "" {
+				addedTasks, siteBacklogBySub, siteBacklogTotal, siteHalts, acErr := m.evaluateAutoCacheCandidates(roundCtx, siteName, nil)
+				if acErr != nil {
+					recordFatal(acErr)
+					return
+				}
+				roundMu.Lock()
+				evaluatedAutoSites[siteName] = true
+				summary.AutoCacheTasks += addedTasks
+				summary.AutoCacheBacklog += siteBacklogTotal
+				for subKey, cnt := range siteBacklogBySub {
+					mergedBacklogBySub[subKey] += cnt
+				}
+				applyAutoCacheHaltsLocked(siteHalts)
+				roundMu.Unlock()
 			}
-			subsDirtyDisk = true
+		}(sName, targets)
+	}
+	siteWG.Wait()
 
-			if isBaseline {
-				summary.BaselineInitialized++
-			}
-			m.publishProgress(summary)
-		}
+	if firstFatalErr != nil {
+		_ = flushSubsDisk()
+		return summary, firstFatalErr
 	}
 
 	// Flush accumulated subscription profile/status changes to subscriptions.json once per round.
@@ -897,69 +1068,65 @@ func (m *Manager) executeMultiSiteRound(ctx context.Context, targetMid int64, is
 	}
 
 	if !wholeRoundAborted && roundCtx.Err() == nil {
-		m.runPostRoundLiveCheck(siteCheckCtx, checkedAccounts, abortedSites, &summary)
-	}
-
-	for _, siteName := range siteOrder {
-		if len(activeBySite[siteName]) == 0 {
-			continue
-		}
-		stopKind := abortedSites[siteName]
-		if err := m.finalizeSiteRoundSchedulerState(siteName, roundStart, stopKind, siteStopResetAt[siteName], checkedCountBySite[siteName], wholeRoundAborted, isScheduled); err != nil {
-			return summary, err
-		}
-	}
-
-	if !wholeRoundAborted && roundCtx.Err() == nil {
-		hasNonAbortedSite := false
-		for _, siteName := range siteOrder {
-			if len(activeBySite[siteName]) > 0 && abortedSites[siteName] == "" {
-				hasNonAbortedSite = true
-				break
+		// Evaluate any non-aborted sites not yet evaluated (for example when a round had
+		// 0 active sites, or a single-site manual check leaves other sites' backlog).
+		skipSites := make(map[string]string, len(abortedSites)+len(evaluatedAutoSites))
+		for k, v := range abortedSites {
+			if v != "" {
+				skipSites[k] = v
 			}
 		}
-		if hasNonAbortedSite || len(siteOrder) == 0 {
-			addedTasks, backlog, err := m.evaluateAutoCacheRulesForSites(roundCtx, abortedSites)
+		for k, done := range evaluatedAutoSites {
+			if done {
+				skipSites[k] = "evaluated"
+			}
+		}
+		hasNonAbortedSite := len(evaluatedAutoSites) > 0 || len(siteOrder) == 0
+		if hasNonAbortedSite {
+			addedTasks, extraBacklogBySub, extraBacklogTotal, extraHalts, err := m.evaluateAutoCacheCandidates(roundCtx, "", skipSites)
 			if err != nil {
 				return summary, err
 			}
 			summary.AutoCacheTasks += addedTasks
-			summary.AutoCacheBacklog = backlog
-			for sName, reason := range abortedSites {
-				switch reason {
-				case site.ErrKindRiskControl, site.ErrKindRateLimited, site.ErrKindAuthRequired:
-					summary.StoppedByRiskControl = true
-					if summary.SiteStopped == nil {
-						summary.SiteStopped = make(map[string]string)
-					}
-					if summary.SiteStopped[sName] == "" {
-						summary.SiteStopped[sName] = reason
-					}
-				case site.ErrKindSchemaChanged:
-					if summary.SiteStopped == nil {
-						summary.SiteStopped = make(map[string]string)
-					}
-					if summary.SiteStopped[sName] == "" {
-						summary.SiteStopped[sName] = reason
-					}
-				case site.ErrKindQuota:
-					summary.DeferredByQuota = true
-					summary.SiteDeferredByQuota = appendUniqueString(summary.SiteDeferredByQuota, sName)
-				case site.ErrKindBackoff:
-					summary.DeferredByBackoff = true
-					summary.SiteDeferredByBackoff = appendUniqueString(summary.SiteDeferredByBackoff, sName)
-				}
+			summary.AutoCacheBacklog += extraBacklogTotal
+			for subKey, cnt := range extraBacklogBySub {
+				mergedBacklogBySub[subKey] += cnt
+			}
+			applyAutoCacheHaltsLocked(extraHalts)
+			if err := m.persistAutoCacheBacklogs(mergedBacklogBySub); err != nil {
+				return summary, err
 			}
 		}
 	}
 
 	summary.CurrentUID = ""
 	summary.FinishedAt = m.nowFunc().UTC().Format(time.RFC3339)
-	m.publishProgress(summary)
+	m.publishProgress(cloneCheckSummary(summary))
 	return summary, nil
 }
 
+func cloneSubscriptionForRound(sub Subscription) Subscription {
+	cp := sub
+	cp.Accounts = append([]AccountRef(nil), sub.Accounts...)
+	cp.Tags = append([]string(nil), sub.Tags...)
+	cp.Rules.AutoCache.Types = append([]string(nil), sub.Rules.AutoCache.Types...)
+	return cp
+}
+
+type subCheckSaveOutcome int
+
+const (
+	subCheckSaveLegacy subCheckSaveOutcome = iota
+	subCheckSaveSuccess
+	subCheckSaveIncomplete
+	subCheckSaveFailure
+)
+
 func (m *Manager) saveSubStateDB(sub Subscription) error {
+	return m.saveSubStateDBForAccount(sub, "", "", subCheckSaveLegacy)
+}
+
+func (m *Manager) saveSubStateDBForAccount(sub Subscription, onlySite, onlyUID string, outcome subCheckSaveOutcome) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.nowFunc()
@@ -971,8 +1138,15 @@ func (m *Manager) saveSubStateDB(sub Subscription) error {
 		return nil
 	}
 	for i := range current.Accounts {
+		curSite := normalizeLegacyAccountSite(current.Accounts[i].Site)
+		if onlySite != "" && curSite != onlySite {
+			continue
+		}
+		if onlyUID != "" && current.Accounts[i].UID != onlyUID {
+			continue
+		}
 		for _, account := range sub.Accounts {
-			if current.Accounts[i].Site == account.Site && current.Accounts[i].UID == account.UID {
+			if normalizeLegacyAccountSite(account.Site) == curSite && current.Accounts[i].UID == account.UID {
 				if account.Name != "" {
 					current.Accounts[i].Name = account.Name
 				}
@@ -990,11 +1164,69 @@ func (m *Manager) saveSubStateDB(sub Subscription) error {
 			}
 		}
 	}
-	current.LastCheckedAt, current.LastSuccessAt, current.LastError, current.ConsecutiveFailures = sub.LastCheckedAt, sub.LastSuccessAt, sub.LastError, sub.ConsecutiveFailures
-	current.LastDynamicID, current.LastDynamicPubTs, current.LastVideoBVID, current.LastVideoPubTs = sub.LastDynamicID, sub.LastDynamicPubTs, sub.LastVideoBVID, sub.LastVideoPubTs
+	switch outcome {
+	case subCheckSaveFailure:
+		current.LastCheckedAt = maxRFC3339(current.LastCheckedAt, sub.LastCheckedAt)
+		current.LastError = sub.LastError
+		current.ConsecutiveFailures++
+	case subCheckSaveIncomplete:
+		current.LastCheckedAt = maxRFC3339(current.LastCheckedAt, sub.LastCheckedAt)
+	case subCheckSaveSuccess:
+		current.LastCheckedAt = maxRFC3339(current.LastCheckedAt, sub.LastCheckedAt)
+		current.LastSuccessAt = maxRFC3339(current.LastSuccessAt, sub.LastSuccessAt)
+		current.ConsecutiveFailures = 0
+		current.LastError = ""
+	default:
+		current.LastCheckedAt, current.LastSuccessAt, current.LastError, current.ConsecutiveFailures = sub.LastCheckedAt, sub.LastSuccessAt, sub.LastError, sub.ConsecutiveFailures
+	}
+	if onlySite == "" || onlySite == string(site.Bilibili) {
+		if outcome == subCheckSaveLegacy {
+			current.LastDynamicID, current.LastDynamicPubTs, current.LastVideoBVID, current.LastVideoPubTs = sub.LastDynamicID, sub.LastDynamicPubTs, sub.LastVideoBVID, sub.LastVideoPubTs
+		} else {
+			if sub.LastDynamicID != "" {
+				advanceDyn := current.LastDynamicID == "" ||
+					sub.LastDynamicPubTs > current.LastDynamicPubTs ||
+					(sub.LastDynamicPubTs == current.LastDynamicPubTs && compareNumericID(sub.LastDynamicID, current.LastDynamicID) > 0)
+				if advanceDyn {
+					current.LastDynamicID = sub.LastDynamicID
+					current.LastDynamicPubTs = sub.LastDynamicPubTs
+				}
+			}
+			if sub.LastVideoBVID != "" {
+				advanceVid := current.LastVideoBVID == "" ||
+					sub.LastVideoPubTs > current.LastVideoPubTs ||
+					(sub.LastVideoPubTs == current.LastVideoPubTs && current.LastVideoPubTs == 0 && sub.LastVideoBVID != current.LastVideoBVID)
+				if advanceVid {
+					current.LastVideoBVID = sub.LastVideoBVID
+					current.LastVideoPubTs = sub.LastVideoPubTs
+				}
+			}
+		}
+	}
 	current.UpdatedAt = now.UTC().Format(time.RFC3339)
 	syncSubFields(&current, now)
 	return m.upsertRowLocked(current)
+}
+
+func maxRFC3339(a, b string) string {
+	if a == "" {
+		return b
+	}
+	if b == "" {
+		return a
+	}
+	ta, errA := time.Parse(time.RFC3339, a)
+	tb, errB := time.Parse(time.RFC3339, b)
+	if errA != nil {
+		return b
+	}
+	if errB != nil {
+		return a
+	}
+	if tb.After(ta) {
+		return b
+	}
+	return a
 }
 
 func (m *Manager) runPostRoundLiveCheck(
@@ -1011,8 +1243,8 @@ func (m *Manager) runPostRoundLiveCheck(
 	var eligible []AccountRef
 	for _, a := range checkedAccounts {
 		s := normalizeLegacyAccountSite(a.Site)
-		if s == string(site.Weibo) || s == string(site.X) || !site.ID(s).Valid() {
-			continue // Weibo and X live status checks are unsupported (0 requests).
+		if s == string(site.Douyin) || s == string(site.Weibo) || s == string(site.X) || !site.ID(s).Valid() {
+			continue // Douyin relies on aweme/post room_id hints + auto_record poller (live.md); Weibo/X unsupported.
 		}
 		if abortedSites[s] != "" {
 			continue
@@ -1139,6 +1371,7 @@ func (m *Manager) finalizeSiteRoundSchedulerState(
 				schedSt.LastStopReason = stopKind
 				schedSt.LastStopAt = now.Format(time.RFC3339)
 				schedSt.BackoffUntil = until.Format(time.RFC3339)
+				m.setExplicitResetUntilLocked(normalizeSchedulerSite(siteName), until)
 				return m.saveSiteSchedulerStateLocked(siteName, schedSt)
 			}
 			// Avoid double-incrementing if the site client's automatic breaker already recorded this stop during the round.
@@ -1151,6 +1384,7 @@ func (m *Manager) finalizeSiteRoundSchedulerState(
 			schedSt.LastStopAt = now.Format(time.RFC3339)
 			backoffDur := m.siteBackoffDurationLocked(siteName, schedSt.BackoffLevel)
 			schedSt.BackoffUntil = now.Add(backoffDur).Format(time.RFC3339)
+			m.setExplicitResetUntilLocked(normalizeSchedulerSite(siteName), time.Time{})
 			return m.saveSiteSchedulerStateLocked(siteName, schedSt)
 		}
 
@@ -1165,6 +1399,7 @@ func (m *Manager) finalizeSiteRoundSchedulerState(
 			schedSt.ConsecutiveFailures = 0
 			schedSt.BackoffLevel = 0
 			schedSt.BackoffUntil = ""
+			m.setExplicitResetUntilLocked(normalizeSchedulerSite(siteName), time.Time{})
 			if err := m.saveSiteSchedulerStateLocked(siteName, schedSt); err != nil {
 				return err
 			}

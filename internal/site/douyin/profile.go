@@ -2,7 +2,10 @@
 package douyin
 
 import (
+	"fmt"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/site/douyin/sign"
@@ -41,6 +44,8 @@ type BrowserProfile struct {
 	BrowserPlatform string
 	ScreenWidth     string
 	ScreenHeight    string
+	CPUCoreNum      string
+	DeviceMemory    string
 	BrowserInfo     string
 	SecCHUA         string
 	SecCHUAMobile   string
@@ -65,11 +70,80 @@ func DeriveBrowserProfile(ua string) BrowserProfile {
 		BrowserPlatform: bp.BrowserPlatform,
 		ScreenWidth:     bp.ScreenWidth,
 		ScreenHeight:    bp.ScreenHeight,
+		CPUCoreNum:      "12",
+		DeviceMemory:    "8",
 		BrowserInfo:     bp.BrowserInfo,
 		SecCHUA:         bp.SecCHUA,
 		SecCHUAMobile:   bp.SecCHUAMobile,
 		SecCHUAPlatform: bp.SecCHUAPlatform,
 	}
+}
+
+func parsePositiveBoundedInt(raw string, minVal, maxVal int) (int, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, false
+	}
+	v, err := strconv.Atoi(s)
+	if err != nil || v < minVal || v > maxVal {
+		return 0, false
+	}
+	return v, true
+}
+
+// WithCookieHardware aligns screen_width, screen_height, cpu_core_num, device_memory,
+// and a_bogus browser_info with dy_swidth, dy_sheight, device_web_cpu_core, and
+// device_web_memory_size from the active Cookie when present and valid, falling back
+// to coherent 1920x1080 / 12 / 8 defaults otherwise.
+func (p BrowserProfile) WithCookieHardware(lookup func(string) string) BrowserProfile {
+	out := p
+	if out.ScreenWidth == "" {
+		out.ScreenWidth = "1920"
+	}
+	if out.ScreenHeight == "" {
+		out.ScreenHeight = "1080"
+	}
+	if out.CPUCoreNum == "" {
+		out.CPUCoreNum = "12"
+	}
+	if out.DeviceMemory == "" {
+		out.DeviceMemory = "8"
+	}
+	if lookup == nil {
+		return out
+	}
+
+	sw, swOK := parsePositiveBoundedInt(lookup("dy_swidth"), 320, 7680)
+	sh, shOK := parsePositiveBoundedInt(lookup("dy_sheight"), 240, 4320)
+	if swOK && shOK {
+		out.ScreenWidth = strconv.Itoa(sw)
+		out.ScreenHeight = strconv.Itoa(sh)
+		platform := out.BrowserPlatform
+		if platform == "" {
+			platform = "Win32"
+		}
+		if sw == 1920 && sh == 1080 {
+			out.BrowserInfo = fmt.Sprintf("1920|947|1920|1032|1920|1032|1920|1080|%s", platform)
+		} else {
+			availH := sh - 48
+			if minAvail := sh * 9 / 10; availH < minAvail {
+				availH = minAvail
+			}
+			innerH := sh - 133
+			if minInner := sh * 8 / 10; innerH < minInner {
+				innerH = minInner
+			}
+			out.BrowserInfo = fmt.Sprintf("%d|%d|%d|%d|%d|%d|%d|%d|%s", sw, innerH, sw, availH, sw, availH, sw, sh, platform)
+		}
+	}
+
+	if cpu, ok := parsePositiveBoundedInt(lookup("device_web_cpu_core"), 1, 256); ok {
+		out.CPUCoreNum = strconv.Itoa(cpu)
+	}
+	if mem, ok := parsePositiveBoundedInt(lookup("device_web_memory_size"), 1, 1024); ok {
+		out.DeviceMemory = strconv.Itoa(mem)
+	}
+	return out
 }
 
 // ApplyClientHints applies Chromium Sec-Ch-Ua* headers on h and strips them for non-Chromium UAs.
@@ -86,6 +160,14 @@ func (p BrowserProfile) ApplyClientHints(h http.Header) {
 // CommonWebParams builds ordered common query parameters for www.douyin.com/aweme/v1/web/* endpoints,
 // appending businessParams and placing msToken immediately before signature attachment.
 func (p BrowserProfile) CommonWebParams(webID, msToken string, businessParams ...sign.Pair) []sign.Pair {
+	cpuCore := p.CPUCoreNum
+	if cpuCore == "" {
+		cpuCore = "12"
+	}
+	devMem := p.DeviceMemory
+	if devMem == "" {
+		devMem = "8"
+	}
 	pairs := make([]sign.Pair, 0, 26+len(businessParams))
 	pairs = append(pairs,
 		sign.Pair{Key: "device_platform", Value: "webapp"},
@@ -106,8 +188,8 @@ func (p BrowserProfile) CommonWebParams(webID, msToken string, businessParams ..
 		sign.Pair{Key: "engine_version", Value: p.EngineVersion},
 		sign.Pair{Key: "os_name", Value: p.OSName},
 		sign.Pair{Key: "os_version", Value: p.OSVersion},
-		sign.Pair{Key: "cpu_core_num", Value: "12"},
-		sign.Pair{Key: "device_memory", Value: "8"},
+		sign.Pair{Key: "cpu_core_num", Value: cpuCore},
+		sign.Pair{Key: "device_memory", Value: devMem},
 		sign.Pair{Key: "platform", Value: p.Platform},
 		sign.Pair{Key: "downlink", Value: "10"},
 		sign.Pair{Key: "effective_type", Value: "4g"},

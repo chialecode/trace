@@ -54,10 +54,18 @@ type partCacheOutcome struct {
 }
 
 func (m *Manager) executeVideoTask(ctx context.Context, task *Task) error {
-	return m.cacheVideoPart(ctx, task, false, true, nil)
+	return m.cacheVideoPartWithDetail(ctx, task, false, true, nil, nil)
+}
+
+func (m *Manager) executeVideoTaskWithDetail(ctx context.Context, task *Task, prefetched *bilibili.VideoDetail) error {
+	return m.cacheVideoPartWithDetail(ctx, task, false, true, nil, prefetched)
 }
 
 func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade, allowStandardStamp bool, outcome *partCacheOutcome) (result error) {
+	return m.cacheVideoPartWithDetail(ctx, t, upgrade, allowStandardStamp, outcome, nil)
+}
+
+func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade, allowStandardStamp bool, outcome *partCacheOutcome, prefetched *bilibili.VideoDetail) (result error) {
 	unlock, err := m.lockItem(ctx, t.TargetID)
 	if err != nil {
 		return err
@@ -80,12 +88,22 @@ func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade, allowSta
 		preMeta, preExists, _ = m.lib.GetItem(t.TargetID)
 	}
 
-	detail, err := m.client.VideoDetail(ctx, t.TargetID)
-	if err != nil {
-		if preExists && localHasProtectedContent(preMeta) && isDegradedSiteError(err) {
-			return wrapRemoteDegraded(err)
+	var detail bilibili.VideoDetail
+	switch {
+	case prefetched != nil:
+		detail = *prefetched
+	default:
+		if cached, ok := m.takeTaskVideoDetail(t.TaskID); ok {
+			detail = cached
+		} else {
+			detail, err = m.client.VideoDetail(ctx, t.TargetID)
+			if err != nil {
+				if preExists && localHasProtectedContent(preMeta) && isDegradedSiteError(err) {
+					return wrapRemoteDegraded(err)
+				}
+				return err
+			}
 		}
-		return err
 	}
 
 	meta, exists, err := m.lib.GetItem(detail.BVID)
@@ -265,7 +283,13 @@ func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade, allowSta
 			Height:  old.Video.Height,
 		}
 	}
-	plan, err := m.client.PlayURL(ctx, detail.BVID, page.CID, opts)
+	var plan bilibili.PlayPlan
+	if cachedPlan, ok := m.takeCachedBilibiliPlayPlan(detail.BVID, page.CID, opts); ok {
+		plan = cachedPlan
+		err = nil
+	} else {
+		plan, err = m.client.PlayURL(ctx, detail.BVID, page.CID, opts)
+	}
 	if err != nil {
 		if hasProtectedLocal && isDegradedSiteError(err) {
 			if outcome != nil {
@@ -1187,6 +1211,18 @@ func (m *Manager) executeUpgradeTask(ctx context.Context, t *Task) error {
 		return m.executeBilibiliVideoConflictReplace(ctx, t, detail, meta, mode, selectedPages)
 	}
 
+	var prefetchedDetail *bilibili.VideoDetail
+	if len(meta.Parts) > 0 {
+		detail, dErr := m.client.VideoDetail(ctx, meta.RawID)
+		if dErr != nil {
+			if localHasProtectedContent(meta) && isDegradedSiteError(dErr) {
+				return wrapRemoteDegraded(dErr)
+			}
+			return dErr
+		}
+		prefetchedDetail = &detail
+	}
+
 	var (
 		upgradedCount    int
 		anyPartDowngrade bool
@@ -1196,7 +1232,7 @@ func (m *Manager) executeUpgradeTask(ctx context.Context, t *Task) error {
 		child := Task{Site: "bilibili", Kind: "video", TargetID: meta.RawID, CID: part.CID, Page: part.Page, Source: t.Source, ConflictResolution: mode, LinkedVideo: !meta.DirectCached, ProgressOwner: t, Attempts: t.Attempts}
 		var outcome partCacheOutcome
 		allowStamp := (i == len(meta.Parts)-1) && !anyPartDowngrade
-		if err := m.cacheVideoPart(ctx, &child, true, allowStamp, &outcome); err != nil {
+		if err := m.cacheVideoPartWithDetail(ctx, &child, true, allowStamp, &outcome, prefetchedDetail); err != nil {
 			t.Attempts = child.Attempts
 			if outcome.partDegraded && errors.Is(err, ErrRemoteDegradedRefused) {
 				anyPartDowngrade = true

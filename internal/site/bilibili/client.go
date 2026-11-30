@@ -3,6 +3,7 @@ package bilibili
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -30,6 +31,8 @@ const (
 	DefaultPacingMinWait   = 500 * time.Millisecond
 	DefaultPacingJitterMax = 200 * time.Millisecond
 	MaxAPIResponseBytes    = 4 * 1024 * 1024
+	wbiKeyCacheTTL         = 6 * time.Hour
+	wbiRetryMinKeyAge      = 60 * time.Second
 )
 
 // Endpoints holds configurable base URLs so unit tests can point everything to 127.0.0.1 httptest servers.
@@ -115,6 +118,18 @@ type Client struct {
 
 	webIDMu    sync.Mutex
 	webIDCache map[int64]cachedWebID
+
+	danmakuWBIMu   sync.Mutex
+	danmakuUseWBI  bool
+	danmakuCredSig string
+
+	dmImgMu    sync.Mutex
+	dmImgStr   string
+	dmCoverStr string
+	dmImgInter string
+
+	liveMaxQNMu sync.Mutex
+	liveMaxQN   map[int64]int
 }
 
 type cachedWebID struct {
@@ -373,6 +388,12 @@ func (c *Client) FetchImageLimited(ctx context.Context, rawURL string, maxBytes 
 		return nil, &SiteError{Kind: ErrKindBadRequest, Message: "图片地址无效"}
 	}
 	req.Header.Set("User-Agent", c.profile.UserAgent)
+	req.Header.Set("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+	c.profile.ApplyClientHints(req.Header)
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	req.Header.Set("Sec-Fetch-Mode", "no-cors")
+	req.Header.Set("Sec-Fetch-Dest", "image")
 	resp, err := c.mediaClient.Do(req)
 	if err != nil {
 		return nil, &SiteError{Kind: ErrKindNetwork, Message: "原图加载失败，请重试", Err: site.UnwrapURLError(err)}
@@ -857,7 +878,7 @@ func (c *Client) doWBIGet(ctx context.Context, path string, params url.Values, o
 }
 
 func (c *Client) doWBIGetWithReferer(ctx context.Context, path string, params url.Values, out any, referer string) error {
-	mixin, err := c.ensureMixinKey(ctx, false)
+	mixin, fromCache, keyAge, err := c.ensureMixinKeyWithAge(ctx, false)
 	if err != nil {
 		return err
 	}
@@ -871,8 +892,9 @@ func (c *Client) doWBIGetWithReferer(ctx context.Context, path string, params ur
 	}
 
 	var se *SiteError
-	if errors.As(err, &se) && se.Code == -352 && !strings.Contains(se.Message, "v_voucher") {
-		// Refresh WBI keys once and retry once before tripping automatic backoff.
+	if errors.As(err, &se) && se.Code == -352 && !strings.Contains(se.Message, "v_voucher") && fromCache && keyAge > wbiRetryMinKeyAge {
+		// Refresh WBI keys once and retry once when the cached key is older than 60s;
+		// a -352 on a brand-new key (<60s old) signals genuine risk control and stops immediately.
 		mixin2, rErr := c.ensureMixinKey(ctx, true)
 		if rErr != nil {
 			c.ReportAutomaticError(ctx, err)
@@ -888,28 +910,40 @@ func (c *Client) doWBIGetWithReferer(ctx context.Context, path string, params ur
 }
 
 func (c *Client) ensureMixinKey(ctx context.Context, forceRefresh bool) (string, error) {
-	mixin, _, err := c.ensureMixinKeyWithSource(ctx, forceRefresh)
+	mixin, _, _, err := c.ensureMixinKeyWithAge(ctx, forceRefresh)
 	return mixin, err
 }
 
 func (c *Client) ensureMixinKeyWithSource(ctx context.Context, forceRefresh bool) (string, bool, error) {
+	mixin, fromCache, _, err := c.ensureMixinKeyWithAge(ctx, forceRefresh)
+	return mixin, fromCache, err
+}
+
+func (c *Client) ensureMixinKeyWithAge(ctx context.Context, forceRefresh bool) (string, bool, time.Duration, error) {
+	now := c.nowFunc()
 	c.wbiMu.Lock()
 	current := c.mixinKey
 	fetchedAt := c.wbiFetchedAt
 	c.wbiMu.Unlock()
-	if current != "" && !forceRefresh && c.nowFunc().Sub(fetchedAt) < 30*time.Minute {
-		return current, true, nil
+	if current != "" && !forceRefresh {
+		age := now.Sub(fetchedAt)
+		if age < 0 {
+			age = 0
+		}
+		if age < wbiKeyCacheTTL {
+			return current, true, age, nil
+		}
 	}
 
 	nav, err := c.fetchNav(ctx)
 	if err != nil {
-		return "", false, err
+		return "", false, 0, err
 	}
 	imgKey := ExtractWBIKey(nav.WbiImg.ImgURL)
 	subKey := ExtractWBIKey(nav.WbiImg.SubURL)
 	mixin := MixinKey(imgKey, subKey)
 	if mixin == "" {
-		return "", false, &SiteError{
+		return "", false, 0, &SiteError{
 			Kind:     ErrKindSchemaChanged,
 			Endpoint: "/x/web-interface/nav",
 			Message:  "无法从 nav 接口提取有效的 WBI 密钥",
@@ -922,17 +956,19 @@ func (c *Client) ensureMixinKeyWithSource(ctx context.Context, forceRefresh bool
 	c.mixinKey = mixin
 	c.wbiFetchedAt = c.nowFunc()
 	c.wbiMu.Unlock()
-	return mixin, false, nil
+	return mixin, false, 0, nil
 }
 
 // SetWBIKeys sets WBI img_key and sub_key directly (useful in unit tests).
+// The timestamp is seeded just past wbiRetryMinKeyAge (2m old, well within the 6h TTL)
+// so pre-seeded keys behave like valid cached keys that still permit one -352 refresh.
 func (c *Client) SetWBIKeys(imgKey, subKey string) {
 	c.wbiMu.Lock()
 	defer c.wbiMu.Unlock()
 	c.imgKey = imgKey
 	c.subKey = subKey
 	c.mixinKey = MixinKey(imgKey, subKey)
-	c.wbiFetchedAt = c.nowFunc()
+	c.wbiFetchedAt = c.nowFunc().Add(-2 * time.Minute)
 }
 
 type navData struct {
@@ -1039,22 +1075,135 @@ func (c *Client) ValidateCandidateCookies(ctx context.Context, cookies map[strin
 		}
 	}
 	if imgKey, subKey := ExtractWBIKey(data.WbiImg.ImgURL), ExtractWBIKey(data.WbiImg.SubURL); imgKey != "" && subKey != "" {
-		c.SetWBIKeys(imgKey, subKey)
+		c.setWBIKeysFresh(imgKey, subKey)
 	}
 	return data.Mid, data.Uname, NormalizeImageURL(data.Face), nil
 }
 
-// ClearCaches resets cached WBI keys and space w_webid entries on login/logout.
+func (c *Client) setWBIKeysFresh(imgKey, subKey string) {
+	c.wbiMu.Lock()
+	defer c.wbiMu.Unlock()
+	c.imgKey = imgKey
+	c.subKey = subKey
+	c.mixinKey = MixinKey(imgKey, subKey)
+	c.wbiFetchedAt = c.nowFunc()
+}
+
+// ClearCaches resets cached WBI keys, space w_webid entries, danmaku WBI mode, and room QN hints on login/logout.
 func (c *Client) ClearCaches() {
 	c.wbiMu.Lock()
 	c.imgKey = ""
 	c.subKey = ""
 	c.mixinKey = ""
+	c.wbiFetchedAt = time.Time{}
 	c.wbiMu.Unlock()
 
 	c.webIDMu.Lock()
 	c.webIDCache = make(map[int64]cachedWebID)
 	c.webIDMu.Unlock()
+
+	c.danmakuWBIMu.Lock()
+	c.danmakuUseWBI = false
+	c.danmakuCredSig = ""
+	c.danmakuWBIMu.Unlock()
+
+	c.liveMaxQNMu.Lock()
+	c.liveMaxQN = nil
+	c.liveMaxQNMu.Unlock()
+}
+
+func (c *Client) currentCredSig() string {
+	if c == nil || c.credStore == nil {
+		return ""
+	}
+	return c.credStore.CookieHeader()
+}
+
+func (c *Client) shouldUseDanmakuWBI() bool {
+	sig := c.currentCredSig()
+	c.danmakuWBIMu.Lock()
+	defer c.danmakuWBIMu.Unlock()
+	if c.danmakuCredSig != sig {
+		c.danmakuUseWBI = false
+		c.danmakuCredSig = sig
+		return false
+	}
+	return c.danmakuUseWBI
+}
+
+func (c *Client) markDanmakuUseWBI() {
+	sig := c.currentCredSig()
+	c.danmakuWBIMu.Lock()
+	c.danmakuUseWBI = true
+	c.danmakuCredSig = sig
+	c.danmakuWBIMu.Unlock()
+}
+
+func (c *Client) cachedLiveMaxQN(roomID int64) int {
+	if roomID <= 0 {
+		return 0
+	}
+	c.liveMaxQNMu.Lock()
+	defer c.liveMaxQNMu.Unlock()
+	if c.liveMaxQN == nil {
+		return 0
+	}
+	return c.liveMaxQN[roomID]
+}
+
+func (c *Client) setCachedLiveMaxQN(roomID int64, qn int) {
+	if roomID <= 0 {
+		return
+	}
+	c.liveMaxQNMu.Lock()
+	defer c.liveMaxQNMu.Unlock()
+	if qn <= 10000 {
+		if c.liveMaxQN != nil {
+			delete(c.liveMaxQN, roomID)
+		}
+		return
+	}
+	if c.liveMaxQN == nil {
+		c.liveMaxQN = make(map[int64]int)
+	}
+	if len(c.liveMaxQN) >= 256 {
+		clear(c.liveMaxQN)
+	}
+	c.liveMaxQN[roomID] = qn
+}
+
+// spaceDMImgParams returns realistic, session-consistent WebGL/viewport telemetry
+// parameters for /x/space/wbi/arc/search instead of a static "no webgl" / [0,0,0] stub.
+func (c *Client) spaceDMImgParams() (imgStr, coverStr, imgInter string) {
+	c.dmImgMu.Lock()
+	defer c.dmImgMu.Unlock()
+	if c.dmImgStr != "" && c.dmCoverStr != "" && c.dmImgInter != "" {
+		return c.dmImgStr, c.dmCoverStr, c.dmImgInter
+	}
+	encodeTruncBase64 := func(s string) string {
+		b64 := base64.StdEncoding.EncodeToString([]byte(s))
+		if len(b64) > 2 {
+			return b64[:len(b64)-2]
+		}
+		return b64
+	}
+	renderers := []string{
+		"ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)",
+		"ANGLE (Intel, Intel(R) UHD Graphics 770 Direct3D11 vs_5_0 ps_5_0, D3D11)",
+		"ANGLE (AMD, AMD Radeon RX 6700 XT Direct3D11 vs_5_0 ps_5_0, D3D11)",
+		"ANGLE (NVIDIA, NVIDIA GeForce GTX 1660 SUPER Direct3D11 vs_5_0 ps_5_0, D3D11)",
+	}
+	var rnd [4]byte
+	_, _ = rand.Read(rnd[:])
+	renderer := renderers[int(rnd[0])%len(renderers)]
+	w := 1440 + int(rnd[1]%48)*10
+	h := 820 + int(rnd[2]%26)*10
+	depth := 24 + int(rnd[3]%8)*4
+
+	c.dmImgStr = encodeTruncBase64("WebGL 1.0 (OpenGL ES 2.0 Chromium)")
+	c.dmCoverStr = encodeTruncBase64(renderer + "Google Inc. (ANGLE)")
+	c.dmImgInter = fmt.Sprintf(`{"ds":[],"wh":[%d,%d,%d],"of":[0,0]}`, w, h, depth)
+	return c.dmImgStr, c.dmCoverStr, c.dmImgInter
 }
 
 // VerifyCredential calls /x/web-interface/nav to verify that current cookies are valid and updates the cached profile.
@@ -1091,7 +1240,7 @@ func (c *Client) VerifyCredential(ctx context.Context) (credential.Status, error
 		return c.currentAccountStatus(), &SiteError{Kind: ErrKindSchemaChanged, Endpoint: safeEndpoint, Message: "登录校验缺少有效的账号 ID"}
 	}
 	if imgKey, subKey := ExtractWBIKey(data.WbiImg.ImgURL), ExtractWBIKey(data.WbiImg.SubURL); imgKey != "" && subKey != "" {
-		c.SetWBIKeys(imgKey, subKey)
+		c.setWBIKeysFresh(imgKey, subKey)
 	}
 	if c.credStore == nil {
 		return c.currentAccountStatus(), nil

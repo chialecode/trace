@@ -61,6 +61,9 @@ type Backend struct {
 	weiboFollowingSeen          map[string]map[string]bool
 	weiboPreviewRT              http.RoundTripper
 	weiboPreviewWrap            func(http.RoundTripper) http.RoundTripper
+	weiboPreviewMu              sync.Mutex
+	weiboPreviewClients         map[bool]*http.Client
+	weiboPreviewTransports      map[bool]*http.Transport
 	xPostCache                  *xPostPlanCache
 	xMemMu                      sync.Mutex
 	xMemGen                     uint64
@@ -396,6 +399,34 @@ func NewBackend(opts Options) (*Backend, error) {
 	b.douyinAdapter = dyAdapter
 	b.weiboAdapter = wbAdapter
 	b.xAdapter = xAdapter
+	dyAdapter.SetOnListWorksFetched(func(works []douyin.WorkDetail) {
+		if b.douyinWorkCache == nil || len(works) == 0 {
+			return
+		}
+		codec := b.preferredDouyinCodec()
+		for i := range works {
+			b.douyinWorkCache.put(&works[i], codec)
+		}
+	})
+	wbAdapter.SetOnListPostsFetched(func(posts []weibo.Post) {
+		if b.weiboPostCache == nil || len(posts) == 0 {
+			return
+		}
+		codec := b.preferredWeiboCodec()
+		maxRes := b.currentWeiboMaxResolution()
+		removeWM := b.weiboRemoveWatermarkEnabled()
+		for i := range posts {
+			b.weiboPostCache.put(&posts[i], codec, maxRes, removeWM)
+		}
+	})
+	xAdapter.SetOnListPostsFetched(func(posts []x.Post) {
+		if b.xPostCache == nil || len(posts) == 0 {
+			return
+		}
+		for i := range posts {
+			b.xPostCache.put(&posts[i], false)
+		}
+	})
 	b.registry = site.NewRegistry(biliAdapter, dyAdapter, wbAdapter, xAdapter)
 
 	taskLog := newTaskStatusLog()
@@ -804,6 +835,7 @@ func (b *Backend) Close() error {
 	if b.remote != nil {
 		b.remote.closeClient()
 	}
+	b.closeWeiboPreviewHTTPClients()
 	if b.previewDir != "" {
 		_ = os.RemoveAll(b.previewDir)
 	}
@@ -860,6 +892,12 @@ func (b *Backend) recordXAutomaticStop(err error) {
 	if b == nil || b.subs == nil || err == nil {
 		return
 	}
+	if subscription.IsLocalRateLimitError(err) {
+		return
+	}
+	if b.x != nil {
+		b.x.ClearProfileCache()
+	}
 	kind := site.KindOf(err)
 	if until := extractManualProbeResetAt(site.X, kind, err); !until.IsZero() {
 		b.subs.RecordSiteAutomaticStopUntil(string(site.X), kind, until)
@@ -882,7 +920,7 @@ func extractManualProbeResetAt(sid site.ID, kind string, err error) time.Time {
 			}
 		}
 	}
-	return time.Time{}
+	return subscription.ExtractRateLimitResetAt(err)
 }
 
 func wrapStillInBackoffProbeError(sid site.ID, kind string, err error) error {
@@ -928,6 +966,9 @@ func (b *Backend) recordManualSiteProbeFailure(sid site.ID, err error) {
 	kind := site.KindOf(err)
 	if kind != site.ErrKindRiskControl && kind != site.ErrKindRateLimited {
 		return
+	}
+	if sid == site.X && b.x != nil {
+		b.x.ClearProfileCache()
 	}
 	resetAt := extractManualProbeResetAt(sid, kind, err)
 	b.subs.RecordSiteManualProbeFailure(string(sid), kind, resetAt)

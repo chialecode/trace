@@ -127,6 +127,14 @@ func (c *Client) GetUserByRestId(ctx context.Context, restID string) (*UserProfi
 			Message: "无效的 X 用户 rest_id",
 		}
 	}
+	if authErr := c.RequireAuth(c.endpoints.GraphQLBase + "/" + OpUserByRestId); authErr != nil {
+		return nil, authErr
+	}
+	if !shouldBypassProfileCache(ctx) {
+		if cached, ok := c.getCachedUserByRestID(normID); ok {
+			return cached, nil
+		}
+	}
 
 	gqlResp, err := c.doGraphQL(ctx, graphqlRequest{
 		operation: OpUserByRestId,
@@ -134,7 +142,7 @@ func (c *Client) GetUserByRestId(ctx context.Context, restID string) (*UserProfi
 			"userId":                   normID,
 			"withSafetyModeUserFields": true,
 		},
-		referer: "https://x.com/i/user/" + normID,
+		referer: c.userProfileReferer(normID, "", ""),
 	})
 	if err != nil {
 		return nil, err
@@ -145,22 +153,33 @@ func (c *Client) GetUserByRestId(ctx context.Context, restID string) (*UserProfi
 	if pErr != nil {
 		return nil, pErr
 	}
+	c.rememberUserHandle(prof.RestID, prof.ScreenName)
 	return prof, nil
 }
 
 // GetUserByScreenName resolves a mutable @handle into a UserProfile with permanent rest_id
-// via GraphQL UserByScreenName (1 API request).
+// via GraphQL UserByScreenName (1 API request, cached briefly in memory for 2m / max 32 entries).
 func (c *Client) GetUserByScreenName(ctx context.Context, screenName string) (*UserProfile, error) {
-	return c.getUserByScreenNameWithCandidate(ctx, screenName, nil)
+	return c.getUserByScreenNameWithCandidate(ctx, screenName, nil, false)
 }
 
-func (c *Client) getUserByScreenNameWithCandidate(ctx context.Context, screenName string, candidate *candidateCookieCarrier) (*UserProfile, error) {
+func (c *Client) getUserByScreenNameWithCandidate(ctx context.Context, screenName string, candidate *candidateCookieCarrier, bypassCache bool) (*UserProfile, error) {
 	handle := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(screenName), "@"))
 	if !reValidXScreenName.MatchString(handle) {
 		return nil, &site.Error{
 			Site:    SiteID,
 			Kind:    site.ErrKindBadRequest,
 			Message: "无效的 X 用户名（screen_name）",
+		}
+	}
+	if candidate == nil {
+		if authErr := c.RequireAuth(c.endpoints.GraphQLBase + "/" + OpUserByScreenName); authErr != nil {
+			return nil, authErr
+		}
+		if !bypassCache && !shouldBypassProfileCache(ctx) {
+			if cached, ok := c.getCachedUserByScreenName(handle); ok {
+				return cached, nil
+			}
 		}
 	}
 
@@ -182,6 +201,9 @@ func (c *Client) getUserByScreenNameWithCandidate(ctx context.Context, screenNam
 	prof, pErr := c.parseUserProfileData(ctx, gqlResp.data, endpoint, "")
 	if pErr != nil {
 		return nil, pErr
+	}
+	if candidate == nil {
+		c.putCachedUserProfile(prof)
 	}
 	return prof, nil
 }
@@ -329,7 +351,7 @@ func (c *Client) GetUserTabTweets(ctx context.Context, req UserTweetsRequest) (*
 		vars = map[string]any{
 			"userId":                 normID,
 			"count":                  count,
-			"includePromotedContent": false,
+			"includePromotedContent": true,
 			"withCommunity":          true,
 			"withVoice":              true,
 			"withV2Timeline":         true,
@@ -338,7 +360,7 @@ func (c *Client) GetUserTabTweets(ctx context.Context, req UserTweetsRequest) (*
 		vars = map[string]any{
 			"userId":                 normID,
 			"count":                  count,
-			"includePromotedContent": false,
+			"includePromotedContent": true,
 			"withClientEventToken":   false,
 			"withBirdwatchNotes":     false,
 			"withVoice":              true,
@@ -348,7 +370,7 @@ func (c *Client) GetUserTabTweets(ctx context.Context, req UserTweetsRequest) (*
 		vars = map[string]any{
 			"userId":                 normID,
 			"count":                  count,
-			"includePromotedContent": false,
+			"includePromotedContent": true,
 			"withBirdwatchNotes":     true,
 			"withVoice":              true,
 			"withV2Timeline":         true,
@@ -357,7 +379,7 @@ func (c *Client) GetUserTabTweets(ctx context.Context, req UserTweetsRequest) (*
 		vars = map[string]any{
 			"userId":                 normID,
 			"count":                  count,
-			"includePromotedContent": false,
+			"includePromotedContent": true,
 			"withVoice":              true,
 			"withV2Timeline":         true,
 		}
@@ -366,8 +388,8 @@ func (c *Client) GetUserTabTweets(ctx context.Context, req UserTweetsRequest) (*
 		vars = map[string]any{
 			"userId":                                 normID,
 			"count":                                  count,
-			"includePromotedContent":                 false,
-			"withQuickPromoteEligibilityTweetFields": false,
+			"includePromotedContent":                 true,
+			"withQuickPromoteEligibilityTweetFields": true,
 			"withVoice":                              true,
 			"withV2Timeline":                         true,
 		}
@@ -376,17 +398,30 @@ func (c *Client) GetUserTabTweets(ctx context.Context, req UserTweetsRequest) (*
 		vars["cursor"] = reqCursor
 	}
 
+	knownHandle := ""
+	if req.KnownProfile != nil {
+		knownHandle = req.KnownProfile.ScreenName
+		c.rememberUserHandle(normID, knownHandle)
+	}
+
 	gqlResp, err := c.doGraphQL(ctx, graphqlRequest{
 		operation:    opName,
 		variables:    vars,
 		fieldToggles: toggles,
-		referer:      "https://x.com/i/user/" + normID,
+		referer:      c.userProfileReferer(normID, knownHandle, normTab),
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	return c.parseUserTimelineData(ctx, gqlResp.data, normID, normTab, opName, req)
+	page, parseErr := c.parseUserTimelineData(ctx, gqlResp.data, normID, normTab, opName, req)
+	if parseErr != nil {
+		return nil, parseErr
+	}
+	if page != nil && page.Author != nil {
+		c.rememberUserHandle(page.Author.RestID, page.Author.ScreenName)
+	}
+	return page, nil
 }
 
 func (c *Client) parseUserTimelineData(ctx context.Context, rawData json.RawMessage, normID, tab, opName string, req UserTweetsRequest) (*UserTweetsPage, error) {

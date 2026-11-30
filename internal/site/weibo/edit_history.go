@@ -16,6 +16,8 @@ const (
 	maxEditHistoryPages = 5
 	// maxEditHistoryRevisions caps collected revisions per post to protect memory and UI.
 	maxEditHistoryRevisions = 100
+	// defaultEditHistoryPageSize is Weibo's standard editHistory page size when total is omitted.
+	defaultEditHistoryPageSize = 10
 )
 
 // EditRevision represents one historical snapshot returned by
@@ -71,7 +73,7 @@ func (c *Client) GetEditHistory(ctx context.Context, idOrMblogID string, opts ..
 		opt.ImageURLRewriter = c.imageURLRewriter
 	}
 
-	reqMid, _, ok := parsePostIdentifier(idOrMblogID)
+	reqMid, reqMblogID, ok := parsePostIdentifier(idOrMblogID)
 	if !ok || !reMidDigits.MatchString(reqMid) {
 		return nil, &site.Error{
 			Site:    site.Weibo,
@@ -83,6 +85,8 @@ func (c *Client) GetEditHistory(ctx context.Context, idOrMblogID string, opts ..
 	var collected []EditRevision
 	seen := make(map[string]bool)
 	reportedTotal := 0
+	firstPageCount := 0
+	postReferer := contextualPostReferer(opt.AuthorUID, reqMblogID, reqMid)
 
 	for page := 1; page <= maxEditHistoryPages; page++ {
 		q := url.Values{}
@@ -92,7 +96,7 @@ func (c *Client) GetEditHistory(ctx context.Context, idOrMblogID string, opts ..
 		rawResp, err := c.doAPIRequest(ctx, apiRequestSpec{
 			endpoint: c.endpoints.StatusesEditHistory,
 			query:    q,
-			referer:  DefaultReferer,
+			referer:  postReferer,
 		})
 		if err != nil {
 			if page > 1 && len(collected) > 0 && !site.IsRoundStop(err) {
@@ -114,9 +118,16 @@ func (c *Client) GetEditHistory(ctx context.Context, idOrMblogID string, opts ..
 		if len(pageRevs) == 0 {
 			break
 		}
+		if page == 1 {
+			firstPageCount = len(pageRevs)
+		}
 
 		added := 0
+		hitVersionOne := false
 		for _, rev := range pageRevs {
+			if rev.Version == 1 {
+				hitVersionOne = true
+			}
 			sig := editRevisionDedupKey(rev)
 			if seen[sig] {
 				continue
@@ -134,6 +145,20 @@ func (c *Client) GetEditHistory(ctx context.Context, idOrMblogID string, opts ..
 		}
 		if reportedTotal > 0 && len(collected) >= reportedTotal {
 			break
+		}
+		if opt.ExpectedEditCount > 0 && len(collected) >= opt.ExpectedEditCount+1 {
+			break
+		}
+		if hitVersionOne {
+			break
+		}
+		// When upstream omits total/total_number/count and caller has no ExpectedEditCount,
+		// stop once a short page (< standard page size or fewer entries than page 1) signals
+		// the final page instead of firing an extra empty trailing page-2 request.
+		if reportedTotal == 0 && opt.ExpectedEditCount == 0 {
+			if len(pageRevs) < defaultEditHistoryPageSize || (page > 1 && firstPageCount > 0 && len(pageRevs) < firstPageCount) {
+				break
+			}
 		}
 	}
 

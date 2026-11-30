@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/chialecode/trace/internal/site"
@@ -24,12 +25,25 @@ var (
 // Adapter wraps *Client to implement internal/site's cross-site Resolver, URLMatcher,
 // DownloadPlanner, and SubscriptionFetcher interfaces.
 type Adapter struct {
-	client *Client
+	client             *Client
+	mu                 sync.RWMutex
+	onListPostsFetched func([]Post)
 }
 
 // NewAdapter constructs a cross-site Adapter backed by client.
 func NewAdapter(client *Client) *Adapter {
 	return &Adapter{client: client}
+}
+
+// SetOnListPostsFetched registers an optional callback invoked with the full parsed
+// mymblog posts whenever FetchCreatorPosts returns a non-empty page.
+func (a *Adapter) SetOnListPostsFetched(fn func([]Post)) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.onListPostsFetched = fn
+	a.mu.Unlock()
 }
 
 // Client returns the underlying Weibo protocol Client.
@@ -465,6 +479,17 @@ func (a *Adapter) FetchCreatorPosts(ctx context.Context, uid string, cursor stri
 	})
 	if err != nil {
 		return site.CreatorPostsPage{}, err
+	}
+
+	if len(page.Posts) > 0 {
+		a.mu.RLock()
+		onFetched := a.onListPostsFetched
+		a.mu.RUnlock()
+		if onFetched != nil {
+			cp := make([]Post, len(page.Posts))
+			copy(cp, page.Posts)
+			onFetched(cp)
+		}
 	}
 
 	posts := make([]site.CreatorPost, 0, len(page.Posts))

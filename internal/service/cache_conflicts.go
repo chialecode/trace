@@ -408,9 +408,11 @@ func (b *Backend) executeConflictResolution(ctx context.Context, rec cacheConfli
 			if !localMetaHasVerifiedPartCID(localMeta, vd.Pages[0].CID) {
 				probeOpts := b.bilibiliPlaySelectionOpts()
 				probeOpts.ExpectedDurationSec = vd.Pages[0].Duration
-				if _, pErr := b.bili.PlayURL(resCtx, vd.BVID, vd.Pages[0].CID, probeOpts); pErr != nil {
+				playPlan, pErr := b.bili.PlayURL(resCtx, vd.BVID, vd.Pages[0].CID, probeOpts)
+				if pErr != nil {
 					return wrapDegradedIfRemoteInvalid(pErr)
 				}
+				b.cacheBilibiliPlayPlan(vd.BVID, vd.Pages[0].CID, probeOpts, &playPlan)
 			}
 			var forMid int64
 			if via != nil && via.Reason == library.ViaCollab {
@@ -512,10 +514,24 @@ func (b *Backend) executeConflictResolution(ctx context.Context, rec cacheConfli
 			if vr == nil || (vr.HostPost == nil && (vr.Video == nil || vr.Video.Selected == nil || strings.TrimSpace(vr.Video.Selected.URL) == "")) {
 				return fmt.Errorf("%w：源站微博视频已失效", ErrRemoteDegradedRefused)
 			}
-			t, err := b.CacheWeiboVideo(resCtx, oid)
+			var plan download.WorkDownloadPlan
+			if vr.HostPost != nil {
+				plan, err = b.buildWeiboWorkPlanFromPost(vr.HostPost)
+				if err == nil {
+					_, _, _ = b.attachWeiboEditHistoryBestEffort(resCtx, vr.HostPost, &plan)
+				}
+			} else {
+				plan, err = b.buildWeiboWorkPlanFromStandaloneVideo(vr)
+			}
 			if err != nil {
 				return wrapDegradedIfRemoteInvalid(err)
 			}
+			plan.ConflictResolution = choice
+			t, err := b.enqueueWeiboVideoWithPlan(resCtx, oid, &plan)
+			if err != nil {
+				return wrapDegradedIfRemoteInvalid(err)
+			}
+			b.onManualSiteRequestSuccess(site.Weibo)
 			return b.waitConflictTasks(resCtx, []string{t.TaskID})
 		}
 
@@ -4620,6 +4636,7 @@ func (b *Backend) probeBilibiliCachedVideo(
 			}
 			return queueEnqueued{}, pErr
 		}
+		b.cacheBilibiliPlayPlan(bvid, lp.CID, partOpts, &playPlan)
 		audioFloor := bilibili.EffectiveAudioFloor(lp.Audio.Quality, partOpts, playPlan.Available)
 		videoCmp := bilibili.CompareVideoQuality(
 			playPlan.Video.Quality, playPlan.Video.Width, playPlan.Video.Height,
@@ -4737,4 +4754,12 @@ func bilibiliVideoCanStampStandardMeta(meta library.ItemMetadata) bool {
 		}
 	}
 	return true
+}
+
+func (b *Backend) cacheBilibiliPlayPlan(bvid string, cid int64, opts bilibili.PlaySelectionOptions, plan *bilibili.PlayPlan) {
+	if b == nil || b.dl == nil || plan == nil || cid <= 0 || strings.TrimSpace(bvid) == "" {
+		return
+	}
+	cp := *plan
+	b.dl.CacheBilibiliPlayPlan(bvid, cid, opts, &cp)
 }

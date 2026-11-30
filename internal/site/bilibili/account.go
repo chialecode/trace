@@ -300,7 +300,7 @@ func (c *Client) ToView(ctx context.Context, pn int, unfinishedOnly bool) (ToVie
 			} `json:"owner"`
 		} `json:"list"`
 	}
-	if err := c.doWBIGet(ctx, ep, q, nullableData{&raw}); err != nil {
+	if err := c.doWBIGetWithReferer(ctx, ep, q, nullableData{&raw}, "https://www.bilibili.com/watchlater/"); err != nil {
 		return ToViewPage{}, err
 	}
 	fetched := (pn-1)*accountPageSize + len(raw.List)
@@ -418,7 +418,7 @@ func (c *Client) WatchHistory(ctx context.Context, cursor HistoryCursor) (Histor
 			} `json:"history"`
 		} `json:"list"`
 	}
-	if _, err := c.doBiliJSON(ctx, http.MethodGet, c.apiURL(ep, q), nil, "", true, &raw); err != nil {
+	if _, err := c.doBiliJSONWithOptions(ctx, http.MethodGet, c.apiURL(ep, q), nil, "", true, &raw, true, apiRequestOptions{referer: "https://www.bilibili.com/account/history"}); err != nil {
 		return HistoryPage{}, err
 	}
 	next := HistoryCursor{Max: raw.Cursor.Max, ViewAt: raw.Cursor.ViewAt, Business: raw.Cursor.Business}
