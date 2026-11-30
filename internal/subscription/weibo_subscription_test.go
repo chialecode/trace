@@ -1065,8 +1065,9 @@ func TestWeiboHourlyQuotaRoundCapPacingMaxPagesManualBypassAndCheckPlan(t *testi
 		t.Fatalf("expected gap recorded when 2 pages do not reach baseline, got %+v", sum2Pages)
 	}
 
-	// 4. Hourly 180 quota exhaustion defers scheduled Weibo round, while manual check bypasses quota (DEC-089)!
-	// 25 tokens already used in round 1; consume 140 more -> 165 used (15 left < 2*25=50 required).
+	// 4. Hourly 180 quota partial-batch clamping & full exhaustion, while manual check bypasses quota (DEC-089)!
+	// 25 tokens already used in round 1; consume 140 more -> 165 used (15 left).
+	// Partial-batch clamping checks 11 accounts (ceil(1.2*11)+1 = 15 <= 15) instead of deferring all 25.
 	if !mgr.ConsumeSiteQuotaTokens("weibo", 140) {
 		t.Fatalf("expected 140 Weibo tokens to fit within remaining 155")
 	}
@@ -1074,17 +1075,29 @@ func TestWeiboHourlyQuotaRoundCapPacingMaxPagesManualBypassAndCheckPlan(t *testi
 		t.Fatalf("165 + 16 = 181 must exceed Weibo 180/hr bucket")
 	}
 	wbFetcher.resetCalls()
+	sumPartial, err := mgr.RunScheduledRound(ctx)
+	if err != nil {
+		t.Fatalf("RunScheduledRound partial quota: %v", err)
+	}
+	if len(wbFetcher.callSnapshot()) != 11 || sumPartial.CheckedCreators != 11 {
+		t.Fatalf("expected 11 clamped Weibo calls with 15 tokens left, got sum=%+v calls=%v", sumPartial, wbFetcher.callSnapshot())
+	}
+	// Now 176/180 used (4 left); consume 2 more -> 178/180 used (2 left < 3 needed for 1 account) -> deferred with 0 calls!
+	if !mgr.ConsumeSiteQuotaTokens("weibo", 2) {
+		t.Fatalf("expected 2 more tokens to reach 178/180")
+	}
+	wbFetcher.resetCalls()
 	sumQuota, err := mgr.RunScheduledRound(ctx)
 	if err != nil {
 		t.Fatalf("RunScheduledRound quota deferred: %v", err)
 	}
 	if !sumQuota.DeferredByQuota || !slices.Contains(sumQuota.SiteDeferredByQuota, "weibo") || len(wbFetcher.callSnapshot()) != 0 {
-		t.Fatalf("expected Weibo deferred by 180/hr quota with 0 calls, got sum=%+v calls=%v", sumQuota, wbFetcher.callSnapshot())
+		t.Fatalf("expected Weibo deferred by 180/hr quota with 0 calls when < 3 tokens left, got sum=%+v calls=%v", sumQuota, wbFetcher.callSnapshot())
 	}
 
-	// Exhaust remaining 15 tokens completely (180/180 used), then verify manual check STILL succeeds without consuming quota!
-	if !mgr.ConsumeSiteQuotaTokens("weibo", 15) {
-		t.Fatalf("expected final 15 tokens to succeed")
+	// Exhaust remaining 2 tokens completely (180/180 used), then verify manual check STILL succeeds without consuming quota!
+	if !mgr.ConsumeSiteQuotaTokens("weibo", 2) {
+		t.Fatalf("expected final 2 tokens to succeed")
 	}
 	if mgr.CanUseSiteQuotaTokens("weibo", 1) {
 		t.Fatalf("expected Weibo bucket completely full at 180/180")

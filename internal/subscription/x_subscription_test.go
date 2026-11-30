@@ -1136,11 +1136,23 @@ func TestXSchedulerQuotaRoundCapPacingResetBackoffAndManualCheckRules(t *testing
 		}
 	}
 
-	// 2. Pre-flight requiredTokens = 2*15 = 30 against DefaultXHourlyQuota bucket.
-	// Leaving 29 tokens (< 30) -> scheduled round must defer X with 0 calls.
-	consumeToDefer := DefaultXHourlyQuota - 2*DefaultXRoundAccountCap + 1
-	if !mgr.ConsumeSiteQuotaTokens("x", consumeToDefer) {
-		t.Fatalf("consume %d tokens failed", consumeToDefer)
+	// 2. Pre-flight partial-batch clamping & full quota deferral against DefaultXHourlyQuota bucket.
+	// Leaving 10 tokens -> clamps to 7 accounts (ceil(1.2*7)+1 = 10 <= 10).
+	consumeToClamp := DefaultXHourlyQuota - 10
+	if !mgr.ConsumeSiteQuotaTokens("x", consumeToClamp) {
+		t.Fatalf("consume %d tokens failed", consumeToClamp)
+	}
+	xFetcher.resetCalls()
+	sumPartial, err := mgr.RunScheduledRound(ctx)
+	if err != nil {
+		t.Fatalf("RunScheduledRound partial quota: %v", err)
+	}
+	if sumPartial.DeferredByQuota || len(xFetcher.callSnapshot()) != 7 {
+		t.Fatalf("expected 7 clamped X calls with 10 tokens left, got sum=%+v calls=%v", sumPartial, xFetcher.callSnapshot())
+	}
+	// Leaving only 2 tokens (< 3 needed for 1 account) -> scheduled round defers X with 0 calls!
+	if !mgr.ConsumeSiteQuotaTokens("x", 8) {
+		t.Fatalf("consume 8 tokens to leave 2 failed")
 	}
 	xFetcher.resetCalls()
 	sumQuota, err := mgr.RunScheduledRound(ctx)
@@ -1148,12 +1160,12 @@ func TestXSchedulerQuotaRoundCapPacingResetBackoffAndManualCheckRules(t *testing
 		t.Fatalf("RunScheduledRound under quota: %v", err)
 	}
 	if !sumQuota.DeferredByQuota || !slices.Contains(sumQuota.SiteDeferredByQuota, "x") || len(xFetcher.callSnapshot()) != 0 {
-		t.Fatalf("expected X deferred by quota with 0 calls, got sum=%+v calls=%v", sumQuota, xFetcher.callSnapshot())
+		t.Fatalf("expected X deferred by quota with 0 calls when only 2 tokens remain, got sum=%+v calls=%v", sumQuota, xFetcher.callSnapshot())
 	}
 
 	// Fill bucket completely to DefaultXHourlyQuota -> manual check still succeeds and adds 0 quota tokens!
-	if !mgr.ConsumeSiteQuotaTokens("x", DefaultXHourlyQuota-consumeToDefer) {
-		t.Fatalf("fill remaining X tokens failed")
+	if !mgr.ConsumeSiteQuotaTokens("x", 2) {
+		t.Fatalf("fill remaining 2 X tokens failed")
 	}
 	if mgr.CanUseSiteQuotaTokens("x", 1) {
 		t.Fatalf("expected X bucket full at %d/%d", DefaultXHourlyQuota, DefaultXHourlyQuota)

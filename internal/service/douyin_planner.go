@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	douyinWorkCacheMaxEntries = 128
-	douyinWorkCacheTTL        = 5 * time.Minute
+	douyinWorkCacheMaxEntries = 512
+	douyinWorkCacheTTL        = 15 * time.Minute
 )
 
 type cachedDouyinWorkEntry struct {

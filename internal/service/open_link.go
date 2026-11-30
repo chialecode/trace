@@ -703,7 +703,7 @@ func (b *Backend) openWeiboLink(ctx context.Context, normalizedInput string) (*O
 }
 
 func (b *Backend) openXLink(ctx context.Context, normalizedInput string) (*OpenLinkResult, error) {
-	probeCtx := b.manualProbeContext(ctx)
+	probeCtx := b.xProfileProbeContext(ctx)
 	target, err := b.x.ResolveLink(probeCtx, normalizedInput)
 	if err != nil {
 		err = b.finishManualSiteRequest(ctx, site.X, err)
@@ -1739,7 +1739,7 @@ func (b *Backend) XUser(ctx context.Context, restID string) (*XUserDTO, error) {
 	if err := b.requireSiteLogin(site.X); err != nil {
 		return nil, err
 	}
-	probeCtx := b.manualProbeContext(ctx)
+	probeCtx := b.xProfileProbeContext(ctx)
 	targetUID := strings.TrimSpace(restID)
 	if targetUID == "" || strings.EqualFold(targetUID, "self") {
 		targetUID = b.xCred.Status().UID
@@ -1766,7 +1766,7 @@ func (b *Backend) XUserByScreenName(ctx context.Context, screenName string) (*XU
 	if err := b.requireSiteLogin(site.X); err != nil {
 		return nil, err
 	}
-	prof, err := b.x.GetUserByScreenName(b.manualProbeContext(ctx), strings.TrimSpace(screenName))
+	prof, err := b.x.GetUserByScreenName(b.xProfileProbeContext(ctx), strings.TrimSpace(screenName))
 	if err != nil {
 		err = b.finishManualSiteRequest(ctx, site.X, err)
 		b.logError("XUserByScreenName", err)
@@ -1843,7 +1843,7 @@ func (b *Backend) xUserTabPosts(
 	callCtx := ctx
 	if site.AutomaticRequestSource(ctx) == "" && b.subs != nil {
 		if inBackoff, _ := b.subs.IsSiteInBackoff(string(site.X)); inBackoff {
-			callCtx = b.manualProbeContext(ctx)
+			callCtx = x.WithBypassProfileCache(b.manualProbeContext(ctx))
 		}
 	}
 
@@ -1956,10 +1956,20 @@ func (b *Backend) xUserTabPosts(
 	}, page.Posts, nil
 }
 
+func (b *Backend) xProfileProbeContext(ctx context.Context) context.Context {
+	probeCtx := b.manualProbeContext(ctx)
+	if b != nil && b.subs != nil {
+		if inBackoff, _ := b.subs.IsSiteInBackoff(string(site.X)); inBackoff {
+			return x.WithBypassProfileCache(probeCtx)
+		}
+	}
+	return probeCtx
+}
+
 func (b *Backend) xManualCallContext(ctx context.Context) context.Context {
 	if site.AutomaticRequestSource(ctx) == "" && b.subs != nil {
 		if inBackoff, _ := b.subs.IsSiteInBackoff(string(site.X)); inBackoff {
-			return b.manualProbeContext(ctx)
+			return x.WithBypassProfileCache(b.manualProbeContext(ctx))
 		}
 	}
 	return ctx
@@ -2686,35 +2696,64 @@ func (b *Backend) resolveWeiboForwarderHintName(hintUID, postAuthorUID, postAuth
 }
 
 func (b *Backend) weiboPreviewHTTPClient(spec site.MediaTransportSpec) (*http.Client, func()) {
-	var rt http.RoundTripper
-	var ownedTransport *http.Transport
 	if b.weiboPreviewRT != nil {
-		rt = b.weiboPreviewRT
-	} else {
-		mediaGuard := site.NewGuardedMediaDialer(
-			site.Weibo,
-			spec.AllowLocalhost,
-			&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second},
-			"媒体地址解析到受限的本地或内网地址",
-		)
-		ownedTransport = &http.Transport{
-			Proxy:                 mediaGuard.Proxy,
-			DialContext:           mediaGuard.DialContext,
-			ResponseHeaderTimeout: 15 * time.Second,
+		rt := b.weiboPreviewRT
+		if b.weiboPreviewWrap != nil {
+			rt = b.weiboPreviewWrap(rt)
 		}
-		rt = ownedTransport
-		if spec.AllowLocalhost {
-			rt = site.LoopbackTransport(ownedTransport)
-		}
+		return &http.Client{Transport: rt, Timeout: 0}, nil
+	}
+	b.weiboPreviewMu.Lock()
+	defer b.weiboPreviewMu.Unlock()
+	if b.weiboPreviewClients == nil {
+		b.weiboPreviewClients = make(map[bool]*http.Client, 2)
+		b.weiboPreviewTransports = make(map[bool]*http.Transport, 2)
+	}
+	if cli, ok := b.weiboPreviewClients[spec.AllowLocalhost]; ok && cli != nil {
+		return cli, nil
+	}
+	mediaGuard := site.NewGuardedMediaDialer(
+		site.Weibo,
+		spec.AllowLocalhost,
+		&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second},
+		"媒体地址解析到受限的本地或内网地址",
+	)
+	ownedTransport := &http.Transport{
+		Proxy:                 mediaGuard.Proxy,
+		DialContext:           mediaGuard.DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       90 * time.Second,
+		ResponseHeaderTimeout: 15 * time.Second,
+	}
+	var rt http.RoundTripper = ownedTransport
+	if spec.AllowLocalhost {
+		rt = site.LoopbackTransport(ownedTransport)
 	}
 	if b.weiboPreviewWrap != nil {
 		rt = b.weiboPreviewWrap(rt)
 	}
-	var cleanup func()
-	if ownedTransport != nil {
-		cleanup = ownedTransport.CloseIdleConnections
+	cli := &http.Client{Transport: rt, Timeout: 0}
+	b.weiboPreviewTransports[spec.AllowLocalhost] = ownedTransport
+	b.weiboPreviewClients[spec.AllowLocalhost] = cli
+	return cli, nil
+}
+
+func (b *Backend) closeWeiboPreviewHTTPClients() {
+	if b == nil {
+		return
 	}
-	return &http.Client{Transport: rt, Timeout: 0}, cleanup
+	b.weiboPreviewMu.Lock()
+	transports := b.weiboPreviewTransports
+	b.weiboPreviewTransports = nil
+	b.weiboPreviewClients = nil
+	b.weiboPreviewMu.Unlock()
+	for _, tr := range transports {
+		if tr != nil {
+			tr.CloseIdleConnections()
+		}
+	}
 }
 
 func (b *Backend) streamPreviewToTempFile(

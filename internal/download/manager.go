@@ -129,6 +129,74 @@ type keyedLock struct {
 	refs int
 }
 
+const (
+	taskMetadataCacheTTL = 5 * time.Minute
+	taskMetadataCacheMax = 128
+	biliPlayPlanCacheTTL = 3 * time.Minute
+	biliPlayPlanCacheMax = 64
+)
+
+type cachedBiliVideoDetail struct {
+	detail   bilibili.VideoDetail
+	storedAt time.Time
+}
+
+type cachedBiliDynamicItem struct {
+	item     bilibili.DynamicItem
+	storedAt time.Time
+}
+
+type biliPlayPlanKey struct {
+	bvid    string
+	cid     int64
+	optsSig string
+}
+
+func biliPlaySelectionSignature(opts bilibili.PlaySelectionOptions) string {
+	targetQn := opts.TargetQn
+	if targetQn <= 0 {
+		targetQn = 127
+	}
+	var b strings.Builder
+	b.WriteString("qn=")
+	b.WriteString(strconv.Itoa(targetQn))
+	b.WriteString("|pref=")
+	b.WriteString(strings.ToLower(strings.TrimSpace(opts.PreferredCodec)))
+	b.WriteString("|ord=")
+	for i, c := range opts.CodecOrder {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(strings.ToLower(strings.TrimSpace(c)))
+	}
+	b.WriteString("|ll=")
+	if opts.PreferLosslessAudio {
+		b.WriteByte('1')
+	} else {
+		b.WriteByte('0')
+	}
+	b.WriteString("|db=")
+	if opts.PreferDolbyAudio {
+		b.WriteByte('1')
+	} else {
+		b.WriteByte('0')
+	}
+	if opts.PreserveVideoCeiling != nil {
+		b.WriteString("|ceil=")
+		b.WriteString(strconv.Itoa(opts.PreserveVideoCeiling.Quality))
+		b.WriteByte('x')
+		b.WriteString(strconv.Itoa(opts.PreserveVideoCeiling.Width))
+		b.WriteByte('x')
+		b.WriteString(strconv.Itoa(opts.PreserveVideoCeiling.Height))
+	}
+	return b.String()
+}
+
+type cachedBiliPlayPlan struct {
+	plan     bilibili.PlayPlan
+	storedAt time.Time
+}
+
 // Manager coordinates queued and active download tasks with concurrency limits and circuit breaking.
 type Manager struct {
 	mu                sync.Mutex
@@ -154,6 +222,9 @@ type Manager struct {
 	planners            map[site.ID]WorkPlanner
 	initialPlans        map[string]WorkDownloadPlan
 	supplementDetails   map[string]bilibili.VideoDetail
+	taskVideoDetails    map[string]cachedBiliVideoDetail
+	taskDynamicItems    map[string]cachedBiliDynamicItem
+	biliPlayPlans       map[biliPlayPlanKey]cachedBiliPlayPlan
 	conflictResolutions map[string]string
 	conflictPages       map[string][]int
 	forceOverwrites     map[string]bool
@@ -198,6 +269,9 @@ func NewManager(
 		transports:          make(map[mediaTransportKey]*http.Transport),
 		planners:            make(map[site.ID]WorkPlanner),
 		initialPlans:        make(map[string]WorkDownloadPlan),
+		taskVideoDetails:    make(map[string]cachedBiliVideoDetail),
+		taskDynamicItems:    make(map[string]cachedBiliDynamicItem),
+		biliPlayPlans:       make(map[biliPlayPlanKey]cachedBiliPlayPlan),
 		conflictResolutions: make(map[string]string),
 		conflictPages:       make(map[string][]int),
 		forceOverwrites:     make(map[string]bool),
@@ -566,9 +640,13 @@ func (m *Manager) PauseAll(reason, message string) {
 	m.mu.Lock()
 	for id, fn := range m.activeRun {
 		delete(m.initialPlans, id)
+		m.clearTaskCachedMetadataLocked(id)
 		fn()
 	}
 	clear(m.initialPlans)
+	clear(m.taskVideoDetails)
+	clear(m.taskDynamicItems)
+	clear(m.biliPlayPlans)
 	if reason == "" {
 		reason = "user"
 	}
@@ -597,6 +675,7 @@ func (m *Manager) PauseForSite(siteID site.ID, reason, message string) {
 	for id, fn := range m.activeRun {
 		if m.activeSite[id] == targetSite {
 			delete(m.initialPlans, id)
+			m.clearTaskCachedMetadataLocked(id)
 			pausedIDs = append(pausedIDs, id)
 			fn()
 		}
@@ -605,6 +684,11 @@ func (m *Manager) PauseForSite(siteID site.ID, reason, message string) {
 		if string(plan.Site) == targetSite {
 			delete(m.initialPlans, id)
 		}
+	}
+	if strings.EqualFold(targetSite, string(site.Bilibili)) {
+		clear(m.taskVideoDetails)
+		clear(m.taskDynamicItems)
+		clear(m.biliPlayPlans)
 	}
 	if reason == "" {
 		reason = "user"
@@ -633,8 +717,20 @@ func (m *Manager) UpdateSettings(s settings.DownloadSettings) {
 		s.MaxConcurrentTasks = 2
 	}
 	m.dlSettings = s
+	clear(m.biliPlayPlans)
 	m.mu.Unlock()
 	m.notifyWake()
+}
+
+// ClearBilibiliPlayPlans evicts all short-lived cached Bilibili PlayPlans
+// (for example after Bilibili login, logout, cookie refresh, or account switch).
+func (m *Manager) ClearBilibiliPlayPlans() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	clear(m.biliPlayPlans)
+	m.mu.Unlock()
 }
 
 // EnqueueVideo resolves video pages and enqueues download tasks (deduplicating active/queued tasks by site+kind+targetId+cid).
@@ -739,12 +835,16 @@ func (m *Manager) EnqueueVideo(ctx context.Context, req VideoEnqueueRequest) ([]
 		if forceOverwrite {
 			m.storeTaskForceOverwrite(t.TaskID, true)
 		}
+		if canReuseBilibiliVideoDetail(*detail) {
+			m.storeTaskVideoDetail(t.TaskID, *detail)
+		}
 		m.markManualProbeIfBackedOff(ctx, t.TaskID, t.Site)
 		m.notifyWake()
 		return []Task{t}, nil
 	}
 
 	var tasks []Task
+	canReuseDetail := canReuseBilibiliVideoDetail(*detail)
 	for _, vp := range detail.Pages {
 		if len(pageSet) == 0 && multiPart == "first" && vp.Page != 1 {
 			continue
@@ -774,6 +874,9 @@ func (m *Manager) EnqueueVideo(ctx context.Context, req VideoEnqueueRequest) ([]
 		}
 		if mode != "" {
 			m.storeTaskResolutionAndPages(t.TaskID, mode, nil)
+		}
+		if canReuseDetail {
+			m.storeTaskVideoDetail(t.TaskID, *detail)
 		}
 		tasks = append(tasks, t)
 	}
@@ -852,6 +955,9 @@ func (m *Manager) EnqueueDynamic(ctx context.Context, req DynamicEnqueueRequest)
 	}
 	if forceOverwrite {
 		m.storeTaskForceOverwrite(t.TaskID, true)
+	}
+	if canReuseBilibiliDynamicItem(*dyn) {
+		m.storeTaskDynamicItem(t.TaskID, *dyn)
 	}
 	m.markManualProbeIfBackedOff(ctx, t.TaskID, t.Site)
 	m.notifyWake()
@@ -950,6 +1056,243 @@ func (m *Manager) takeSupplementDetail(taskID string) (bilibili.VideoDetail, boo
 	d, ok := m.supplementDetails[taskID]
 	delete(m.supplementDetails, taskID)
 	return d, ok
+}
+
+func canReuseBilibiliVideoDetail(d bilibili.VideoDetail) bool {
+	return strings.TrimSpace(d.BVID) != "" && len(d.Pages) > 0 && strings.TrimSpace(d.CanonicalURL) != ""
+}
+
+func canReuseBilibiliDynamicItem(d bilibili.DynamicItem) bool {
+	if strings.TrimSpace(d.ID) == "" || d.Author.Mid <= 0 || d.Degraded || d.Blocked {
+		return false
+	}
+	if strings.TrimSpace(d.Type) == "" || strings.TrimSpace(d.CanonicalURL) == "" {
+		return false
+	}
+	if strings.EqualFold(d.Type, "DYNAMIC_TYPE_FORWARD") && d.Origin == nil {
+		return false
+	}
+	return true
+}
+
+func cloneBilibiliDynamicItem(d bilibili.DynamicItem) bilibili.DynamicItem {
+	cp := d
+	if len(d.Links) > 0 {
+		cp.Links = append([]site.TextLink(nil), d.Links...)
+	}
+	if len(d.Images) > 0 {
+		cp.Images = append([]bilibili.DynamicMedia(nil), d.Images...)
+	}
+	if len(d.Videos) > 0 {
+		cp.Videos = append([]bilibili.DynamicVideoRef(nil), d.Videos...)
+	}
+	if d.Card != nil {
+		cardCopy := *d.Card
+		cp.Card = &cardCopy
+	}
+	if d.Origin != nil {
+		originCopy := cloneBilibiliDynamicItem(*d.Origin)
+		cp.Origin = &originCopy
+	}
+	return cp
+}
+
+func cloneBilibiliPlayPlan(p bilibili.PlayPlan) bilibili.PlayPlan {
+	cp := p
+	if len(p.Video.URLs) > 0 {
+		cp.Video.URLs = append([]string(nil), p.Video.URLs...)
+	}
+	if p.Audio != nil {
+		audioCopy := *p.Audio
+		if len(p.Audio.URLs) > 0 {
+			audioCopy.URLs = append([]string(nil), p.Audio.URLs...)
+		}
+		cp.Audio = &audioCopy
+	}
+	if p.FallbackAudio != nil {
+		fbCopy := *p.FallbackAudio
+		if len(p.FallbackAudio.URLs) > 0 {
+			fbCopy.URLs = append([]string(nil), p.FallbackAudio.URLs...)
+		}
+		cp.FallbackAudio = &fbCopy
+	}
+	if len(p.Available.AcceptQuality) > 0 {
+		cp.Available.AcceptQuality = append([]int(nil), p.Available.AcceptQuality...)
+	}
+	if len(p.Available.Formats) > 0 {
+		cp.Available.Formats = append([]string(nil), p.Available.Formats...)
+	}
+	return cp
+}
+
+func (m *Manager) clearTaskCachedMetadataLocked(taskID string) {
+	if taskID == "" {
+		return
+	}
+	delete(m.taskVideoDetails, taskID)
+	delete(m.taskDynamicItems, taskID)
+}
+
+func (m *Manager) storeTaskVideoDetail(taskID string, detail bilibili.VideoDetail) {
+	if taskID == "" {
+		return
+	}
+	now := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.taskVideoDetails == nil {
+		m.taskVideoDetails = make(map[string]cachedBiliVideoDetail)
+	}
+	for id, entry := range m.taskVideoDetails {
+		if now.Sub(entry.storedAt) > taskMetadataCacheTTL {
+			delete(m.taskVideoDetails, id)
+		}
+	}
+	if len(m.taskVideoDetails) >= taskMetadataCacheMax {
+		var oldestID string
+		var oldestAt time.Time
+		for id, entry := range m.taskVideoDetails {
+			if oldestID == "" || entry.storedAt.Before(oldestAt) {
+				oldestID = id
+				oldestAt = entry.storedAt
+			}
+		}
+		if oldestID != "" {
+			delete(m.taskVideoDetails, oldestID)
+		}
+	}
+	m.taskVideoDetails[taskID] = cachedBiliVideoDetail{detail: detail, storedAt: now}
+}
+
+func (m *Manager) takeTaskVideoDetail(taskID string) (bilibili.VideoDetail, bool) {
+	if taskID == "" {
+		return bilibili.VideoDetail{}, false
+	}
+	now := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.taskVideoDetails == nil {
+		return bilibili.VideoDetail{}, false
+	}
+	entry, ok := m.taskVideoDetails[taskID]
+	delete(m.taskVideoDetails, taskID)
+	if !ok || now.Sub(entry.storedAt) > taskMetadataCacheTTL {
+		return bilibili.VideoDetail{}, false
+	}
+	return entry.detail, true
+}
+
+func (m *Manager) storeTaskDynamicItem(taskID string, item bilibili.DynamicItem) {
+	if taskID == "" {
+		return
+	}
+	now := time.Now()
+	cloned := cloneBilibiliDynamicItem(item)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.taskDynamicItems == nil {
+		m.taskDynamicItems = make(map[string]cachedBiliDynamicItem)
+	}
+	for id, entry := range m.taskDynamicItems {
+		if now.Sub(entry.storedAt) > taskMetadataCacheTTL {
+			delete(m.taskDynamicItems, id)
+		}
+	}
+	if len(m.taskDynamicItems) >= taskMetadataCacheMax {
+		var oldestID string
+		var oldestAt time.Time
+		for id, entry := range m.taskDynamicItems {
+			if oldestID == "" || entry.storedAt.Before(oldestAt) {
+				oldestID = id
+				oldestAt = entry.storedAt
+			}
+		}
+		if oldestID != "" {
+			delete(m.taskDynamicItems, oldestID)
+		}
+	}
+	m.taskDynamicItems[taskID] = cachedBiliDynamicItem{item: cloned, storedAt: now}
+}
+
+func (m *Manager) takeTaskDynamicItem(taskID string) (bilibili.DynamicItem, bool) {
+	if taskID == "" {
+		return bilibili.DynamicItem{}, false
+	}
+	now := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.taskDynamicItems == nil {
+		return bilibili.DynamicItem{}, false
+	}
+	entry, ok := m.taskDynamicItems[taskID]
+	delete(m.taskDynamicItems, taskID)
+	if !ok || now.Sub(entry.storedAt) > taskMetadataCacheTTL {
+		return bilibili.DynamicItem{}, false
+	}
+	return cloneBilibiliDynamicItem(entry.item), true
+}
+
+// CacheBilibiliPlayPlan seeds a short-TTL (3m, max 64 entries) one-shot PlayPlan
+// keyed by (bvid, cid, optsSignature) so a download/upgrade task scheduled right
+// after a live quality probe reuses the probed playurl without firing a duplicate
+// PlayURL request, while never serving stale stream options across settings changes.
+func (m *Manager) CacheBilibiliPlayPlan(bvid string, cid int64, opts bilibili.PlaySelectionOptions, plan *bilibili.PlayPlan) {
+	if m == nil || plan == nil {
+		return
+	}
+	bvid = strings.TrimSpace(bvid)
+	if bvid == "" || cid <= 0 || plan.Video.Quality <= 0 || len(plan.Video.URLs) == 0 {
+		return
+	}
+	now := time.Now()
+	cloned := cloneBilibiliPlayPlan(*plan)
+	key := biliPlayPlanKey{bvid: bvid, cid: cid, optsSig: biliPlaySelectionSignature(opts)}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.biliPlayPlans == nil {
+		m.biliPlayPlans = make(map[biliPlayPlanKey]cachedBiliPlayPlan)
+	}
+	for k, entry := range m.biliPlayPlans {
+		if now.Sub(entry.storedAt) > biliPlayPlanCacheTTL {
+			delete(m.biliPlayPlans, k)
+		}
+	}
+	if _, exists := m.biliPlayPlans[key]; !exists && len(m.biliPlayPlans) >= biliPlayPlanCacheMax {
+		var oldestKey biliPlayPlanKey
+		var oldestAt time.Time
+		first := true
+		for k, entry := range m.biliPlayPlans {
+			if first || entry.storedAt.Before(oldestAt) {
+				oldestKey = k
+				oldestAt = entry.storedAt
+				first = false
+			}
+		}
+		if !first {
+			delete(m.biliPlayPlans, oldestKey)
+		}
+	}
+	m.biliPlayPlans[key] = cachedBiliPlayPlan{plan: cloned, storedAt: now}
+}
+
+func (m *Manager) takeCachedBilibiliPlayPlan(bvid string, cid int64, opts bilibili.PlaySelectionOptions) (bilibili.PlayPlan, bool) {
+	bvid = strings.TrimSpace(bvid)
+	if bvid == "" || cid <= 0 {
+		return bilibili.PlayPlan{}, false
+	}
+	now := time.Now()
+	key := biliPlayPlanKey{bvid: bvid, cid: cid, optsSig: biliPlaySelectionSignature(opts)}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.biliPlayPlans == nil {
+		return bilibili.PlayPlan{}, false
+	}
+	entry, ok := m.biliPlayPlans[key]
+	delete(m.biliPlayPlans, key)
+	if !ok || now.Sub(entry.storedAt) > biliPlayPlanCacheTTL {
+		return bilibili.PlayPlan{}, false
+	}
+	return cloneBilibiliPlayPlan(entry.plan), true
 }
 
 // Upgrade enqueues a manual upgrade task for a cached item.
@@ -1071,6 +1414,7 @@ func (m *Manager) WithIdleTasks(work func() error) error {
 func (m *Manager) Pause(taskID string) (Task, error) {
 	m.mu.Lock()
 	delete(m.initialPlans, taskID)
+	m.clearTaskCachedMetadataLocked(taskID)
 	delete(m.manualProbeTasks, taskID)
 	if cancel, ok := m.activeRun[taskID]; ok {
 		cancel()
@@ -1119,6 +1463,7 @@ func (m *Manager) resumeInternal(taskID string, manualProbe bool) (Task, error) 
 	currentStatus := currentTask.Status
 	if currentStatus != "queued" {
 		delete(m.initialPlans, taskID)
+		m.clearTaskCachedMetadataLocked(taskID)
 	}
 	_, storageFault := m.taskFaults.Load(taskID)
 	if storageFault {
@@ -1410,6 +1755,7 @@ func (m *Manager) RetryActionable(allowedSites map[string]bool) (BatchRetryResul
 				}
 			}
 			delete(m.initialPlans, cand.taskID)
+			m.clearTaskCachedMetadataLocked(cand.taskID)
 			m.taskFaults.Delete(cand.taskID)
 			// Batch retry limits backed-off sites to at most 1 single-shot manual probe task
 			// (accounting for any already active or queued probe on that site) so retrying
@@ -1445,6 +1791,7 @@ func (m *Manager) RetryActionable(allowedSites map[string]bool) (BatchRetryResul
 func (m *Manager) Cancel(taskID string) (Task, error) {
 	m.mu.Lock()
 	delete(m.initialPlans, taskID)
+	m.clearTaskCachedMetadataLocked(taskID)
 	delete(m.manualProbeTasks, taskID)
 	if cancel, ok := m.activeRun[taskID]; ok {
 		cancel()
@@ -1514,6 +1861,7 @@ func (m *Manager) Remove(taskID string) error {
 		return err
 	}
 	delete(m.initialPlans, taskID)
+	m.clearTaskCachedMetadataLocked(taskID)
 	delete(m.manualProbeTasks, taskID)
 	m.clearTaskResolutionStateLocked(taskID)
 	m.taskFaults.Delete(taskID)
@@ -1682,6 +2030,7 @@ func (m *Manager) RemoveNonActiveByItemKeys(itemKeys []string) (int, error) {
 	m.notifyMu.Lock()
 	for _, t := range matched {
 		delete(m.initialPlans, t.TaskID)
+		m.clearTaskCachedMetadataLocked(t.TaskID)
 		delete(m.manualProbeTasks, t.TaskID)
 		m.clearTaskResolutionStateLocked(t.TaskID)
 		m.taskFaults.Delete(t.TaskID)
@@ -1790,6 +2139,7 @@ func (m *Manager) launchAvailableWorkers() time.Time {
 			delete(m.activeRun, t.TaskID)
 			delete(m.activeSite, t.TaskID)
 			delete(m.initialPlans, t.TaskID)
+			m.clearTaskCachedMetadataLocked(t.TaskID)
 			if m.activeProbeSite[sid] == t.TaskID {
 				delete(m.activeProbeSite, sid)
 			}
@@ -1982,6 +2332,7 @@ func (m *Manager) pauseSitePeers(siteID, triggeringTaskID, pauseReason, errKind,
 	for id, fn := range m.activeRun {
 		if id != triggeringTaskID && m.activeSite[id] == siteID {
 			delete(m.initialPlans, id)
+			m.clearTaskCachedMetadataLocked(id)
 			fn()
 		}
 	}

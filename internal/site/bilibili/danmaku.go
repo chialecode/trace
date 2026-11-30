@@ -73,7 +73,7 @@ func (c *Client) DanmakuXMLWithOptions(ctx context.Context, cid int64, durationS
 	}
 
 	var all []DanmakuElem
-	useWBI := false
+	useWBI := c.shouldUseDanmakuWBI()
 	for segIdx := 1; segIdx <= segCount; segIdx++ {
 		q := url.Values{}
 		q.Set("type", "1")
@@ -135,7 +135,9 @@ func (c *Client) fetchDanmakuSegment(ctx context.Context, q url.Values, videoID 
 		if raw[0] == '{' && bytes.Contains(raw, []byte(`"code"`)) {
 			if _, envErr := c.decodeBiliEnvelope(raw, safeEndpoint, true); envErr != nil {
 				if isRetryableWBI352(envErr) {
-					// Retry this segment (and all subsequent segments) via WBI-signed endpoint.
+					// Remember WBI requirement on Client so subsequent videos go WBI-first
+					// instead of hitting a guaranteed -352 on every video's segment 1.
+					c.markDanmakuUseWBI()
 					wbiRaw, wbiEndpoint, wbiDone, wbiErr := c.fetchDanmakuSegmentWBI(ctx, q, reqOpts, segIdx)
 					return wbiRaw, wbiEndpoint, wbiDone, true, wbiErr
 				}
@@ -165,7 +167,7 @@ func (c *Client) fetchDanmakuSegmentWBI(ctx context.Context, baseParams url.Valu
 	// Obtain WBI key outside the request retry helper so a nav error (e.g. -352,
 	// 412, or v_voucher) stops immediately without retrying nav or double-reporting
 	// to the automatic breaker (fetchNav already reports its own error).
-	mixin, fromCache, err := c.ensureMixinKeyWithSource(ctx, false)
+	mixin, fromCache, keyAge, err := c.ensureMixinKeyWithAge(ctx, false)
 	if err != nil {
 		return nil, "/x/web-interface/nav", false, err
 	}
@@ -203,9 +205,8 @@ func (c *Client) fetchDanmakuSegmentWBI(ctx context.Context, baseParams url.Valu
 		return raw, safeEndpoint, done, nil
 	}
 	// Only refresh nav and retry once when wbi/web/seg.so itself returned a retryable -352
-	// AND the first attempt used a previously cached WBI key (a cold-cache fetch already
-	// used a brand-new key from nav, so -352 indicates real risk control).
-	if isRetryableWBI352(err) && fromCache {
+	// AND the first attempt used a cached WBI key older than wbiRetryMinKeyAge (60s).
+	if isRetryableWBI352(err) && fromCache && keyAge > wbiRetryMinKeyAge {
 		mixin2, rErr := c.ensureMixinKey(ctx, true)
 		if rErr != nil {
 			// fetchNav already reported risk_control / rate_limited errors.

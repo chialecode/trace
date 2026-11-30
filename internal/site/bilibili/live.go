@@ -45,6 +45,7 @@ type LivePlaySelection struct {
 	RoomID      int64    `json:"roomId"`
 	UID         int64    `json:"uid"`
 	LiveStatus  int      `json:"liveStatus"`
+	LiveTime    int64    `json:"liveTime,omitempty"`
 	Protocol    string   `json:"protocol"` // "http_hls" or "http_stream"
 	Format      string   `json:"format"`   // "fmp4", "ts", "flv"
 	Codec       string   `json:"codec"`    // "avc", "hevc", "av1"
@@ -231,6 +232,7 @@ type rawLiveRoomPlayInfo struct {
 	ShortID         int64 `json:"short_id"`
 	UID             int64 `json:"uid"`
 	LiveStatus      int   `json:"live_status"`
+	LiveTime        int64 `json:"live_time"`
 	Encrypted       bool  `json:"encrypted"`
 	PwdVerified     bool  `json:"pwd_verified"`
 	AllSpecialTypes []int `json:"all_special_types"`
@@ -283,13 +285,53 @@ func (c *Client) fetchRoomPlayInfoRaw(ctx context.Context, roomID int64, qn int)
 	q.Set("dolby", "5")
 	q.Set("panorama", "1")
 	q.Set("hdr_type", "0,1")
-	fullURL := strings.TrimRight(c.endpoints.LiveAPIBase, "/") + "/xlive/web-room/v2/index/getRoomPlayInfo?" + q.Encode()
+	base := strings.TrimRight(c.endpoints.LiveAPIBase, "/") + "/xlive/web-room/v2/index/getRoomPlayInfo?"
+	fullURL := base + q.Encode()
+	reqOpts := apiRequestOptions{referer: DefaultLiveReferer}
 
 	var raw rawLiveRoomPlayInfo
-	if _, err := c.doBiliJSONWithOptions(ctx, http.MethodGet, fullURL, nil, "", true, &raw, true, apiRequestOptions{referer: DefaultLiveReferer}); err != nil {
-		return rawLiveRoomPlayInfo{}, fullURL, err
+	_, err := c.doBiliJSONWithOptions(ctx, http.MethodGet, fullURL, nil, "", true, &raw, false, reqOpts)
+	if err == nil {
+		return raw, fullURL, nil
 	}
-	return raw, fullURL, nil
+	// Fallback to WBI-signed getRoomPlayInfo once when unsigned returns retryable -352.
+	if isRetryableWBI352(err) {
+		mixin, fromCache, keyAge, kErr := c.ensureMixinKeyWithAge(ctx, false)
+		if kErr != nil {
+			if kind := KindOf(kErr); kind != ErrKindRiskControl && kind != ErrKindRateLimited {
+				c.ReportAutomaticError(ctx, err)
+				return rawLiveRoomPlayInfo{}, fullURL, err
+			}
+			return rawLiveRoomPlayInfo{}, fullURL, kErr
+		}
+		signed := SignWBIParams(q, mixin, c.nowFunc().Unix())
+		wbiURL := base + EncodeWBIQuery(signed)
+		var wbiRaw rawLiveRoomPlayInfo
+		_, wbiErr := c.doBiliJSONWithOptions(ctx, http.MethodGet, wbiURL, nil, "", true, &wbiRaw, false, reqOpts)
+		if wbiErr == nil {
+			return wbiRaw, wbiURL, nil
+		}
+		if isRetryableWBI352(wbiErr) && fromCache && keyAge > wbiRetryMinKeyAge {
+			mixin2, rErr := c.ensureMixinKey(ctx, true)
+			if rErr == nil {
+				signed2 := SignWBIParams(q, mixin2, c.nowFunc().Unix())
+				wbiURL2 := base + EncodeWBIQuery(signed2)
+				var wbiRaw2 rawLiveRoomPlayInfo
+				if _, wbiErr2 := c.doBiliJSONWithOptions(ctx, http.MethodGet, wbiURL2, nil, "", true, &wbiRaw2, true, reqOpts); wbiErr2 == nil {
+					return wbiRaw2, wbiURL2, nil
+				} else {
+					return rawLiveRoomPlayInfo{}, wbiURL2, wbiErr2
+				}
+			}
+			if kind := KindOf(rErr); kind == ErrKindRiskControl || kind == ErrKindRateLimited {
+				return rawLiveRoomPlayInfo{}, wbiURL, rErr
+			}
+		}
+		c.ReportAutomaticError(ctx, wbiErr)
+		return rawLiveRoomPlayInfo{}, wbiURL, wbiErr
+	}
+	c.ReportAutomaticError(ctx, err)
+	return rawLiveRoomPlayInfo{}, fullURL, err
 }
 
 func extractLivePlayCandidates(raw rawLiveRoomPlayInfo, codecOrder []string) ([]livePlayCandidate, int) {
@@ -398,7 +440,12 @@ func (c *Client) LiveRoomPlayInfo(ctx context.Context, roomID int64, codecOrder 
 		}
 	}
 
-	raw, fullURL, err := c.fetchRoomPlayInfoRaw(ctx, roomID, 10000)
+	initialQN := 10000
+	if cachedQN := c.cachedLiveMaxQN(roomID); cachedQN > 10000 {
+		initialQN = cachedQN
+	}
+
+	raw, fullURL, err := c.fetchRoomPlayInfoRaw(ctx, roomID, initialQN)
 	if err != nil {
 		return LivePlaySelection{}, err
 	}
@@ -426,10 +473,45 @@ func (c *Client) LiveRoomPlayInfo(ctx context.Context, roomID int64, codecOrder 
 			RoomID:     canonicalRoomID,
 			UID:        raw.UID,
 			LiveStatus: raw.LiveStatus,
+			LiveTime:   raw.LiveTime,
 		}, nil
 	}
 
 	candidates, maxAcceptQn := extractLivePlayCandidates(raw, codecOrder)
+	// If a previously cached high QN (>10000) returned no playable streams, fall back
+	// once to baseline qn=10000 and clear the stale room QN entry.
+	if len(candidates) == 0 && initialQN > 10000 {
+		c.setCachedLiveMaxQN(canonicalRoomID, 0)
+		if canonicalRoomID != roomID {
+			c.setCachedLiveMaxQN(roomID, 0)
+		}
+		if fbRaw, fbURL, fbErr := c.fetchRoomPlayInfoRaw(ctx, roomID, 10000); fbErr == nil {
+			raw, fullURL = fbRaw, fbURL
+			if raw.LiveStatus != 1 || raw.PlayurlInfo == nil || raw.PlayurlInfo.Playurl == nil {
+				return LivePlaySelection{
+					RoomID:     canonicalRoomID,
+					UID:        raw.UID,
+					LiveStatus: raw.LiveStatus,
+					LiveTime:   raw.LiveTime,
+				}, nil
+			}
+			candidates, maxAcceptQn = extractLivePlayCandidates(raw, codecOrder)
+			initialQN = 10000
+		}
+	}
+
+	if maxAcceptQn > 10000 {
+		c.setCachedLiveMaxQN(canonicalRoomID, maxAcceptQn)
+		if canonicalRoomID != roomID {
+			c.setCachedLiveMaxQN(roomID, maxAcceptQn)
+		}
+	} else if maxAcceptQn > 0 {
+		c.setCachedLiveMaxQN(canonicalRoomID, 0)
+		if canonicalRoomID != roomID {
+			c.setCachedLiveMaxQN(roomID, 0)
+		}
+	}
+
 	qnDescs := make(map[int]string, len(raw.PlayurlInfo.Playurl.GQnDesc))
 	for _, d := range raw.PlayurlInfo.Playurl.GQnDesc {
 		if strings.TrimSpace(d.Desc) != "" {
@@ -437,10 +519,10 @@ func (c *Client) LiveRoomPlayInfo(ctx context.Context, roomID int64, codecOrder 
 		}
 	}
 
-	// If accept_qn offers a higher tier than 10000 (e.g. 15000 2K / 20000 4K /
-	// 25000 原画真彩 / 30000 杜比) and the initial response has not already
+	// If accept_qn offers a higher tier than what we already queried (e.g. 15000 2K /
+	// 20000 4K / 25000 原画真彩 / 30000 杜比) and the initial response has not already
 	// delivered it, perform ONE bounded follow-up query for maxAcceptQn.
-	if maxAcceptQn > 10000 && (len(candidates) == 0 || candidates[0].qn < maxAcceptQn) {
+	if maxAcceptQn > 10000 && initialQN != maxAcceptQn && (len(candidates) == 0 || candidates[0].qn < maxAcceptQn) {
 		followRaw, _, fErr := c.fetchRoomPlayInfoRaw(ctx, roomID, maxAcceptQn)
 		if fErr != nil {
 			if ctx.Err() != nil {
@@ -451,6 +533,9 @@ func (c *Client) LiveRoomPlayInfo(ctx context.Context, roomID int64, codecOrder 
 				return LivePlaySelection{}, fErr
 			}
 		} else if followRaw.LiveStatus == 1 && !followRaw.Encrypted && followRaw.PlayurlInfo != nil && followRaw.PlayurlInfo.Playurl != nil {
+			if followRaw.LiveTime > 0 && raw.LiveTime <= 0 {
+				raw.LiveTime = followRaw.LiveTime
+			}
 			for _, d := range followRaw.PlayurlInfo.Playurl.GQnDesc {
 				if strings.TrimSpace(d.Desc) != "" {
 					qnDescs[d.Qn] = strings.TrimSpace(d.Desc)
@@ -480,6 +565,7 @@ func (c *Client) LiveRoomPlayInfo(ctx context.Context, roomID int64, codecOrder 
 		RoomID:      canonicalRoomID,
 		UID:         raw.UID,
 		LiveStatus:  raw.LiveStatus,
+		LiveTime:    raw.LiveTime,
 		Protocol:    best.protocol,
 		Format:      best.format,
 		Codec:       best.codec,

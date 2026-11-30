@@ -37,7 +37,9 @@ const (
 	DefaultFrontendRefreshCooldown = 10 * time.Minute
 
 	// DefaultFrontendMetadataTTL is the in-memory session cache lifetime for discovered metadata.
-	DefaultFrontendMetadataTTL = 1 * time.Hour
+	// X frontend queryIds and ondemand bundles typically change only every 1-2 weeks; reactive
+	// refresh on GraphQL 404/drift/schema mismatch remains intact.
+	DefaultFrontendMetadataTTL = 12 * time.Hour
 
 	// DefaultStaticAssetTimeout is the per-request timeout for fetching static JS bundles.
 	DefaultStaticAssetTimeout = 15 * time.Second

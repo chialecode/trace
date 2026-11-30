@@ -739,7 +739,28 @@ type rateLimitResetProvider interface {
 	RateLimitResetAt() time.Time
 }
 
-func extractRateLimitResetAt(err error) time.Time {
+type rateLimitResetOKProvider interface {
+	RateLimitResetAt() (time.Time, bool)
+}
+
+type localRateLimitMarker interface {
+	IsLocalRateLimit() bool
+}
+
+// IsLocalRateLimitError reports whether err is a local proactive per-operation
+// rate-limit throttle (e.g. X client pre-emptive guard) that should pause only
+// the affected operation until resetAt without escalating site-wide backoff.
+func IsLocalRateLimitError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var m localRateLimitMarker
+	return errors.As(err, &m) && m != nil && m.IsLocalRateLimit()
+}
+
+// ExtractRateLimitResetAt extracts a rate-limit reset timestamp from err when
+// supported by either RateLimitResetAt() time.Time or RateLimitResetAt() (time.Time, bool).
+func ExtractRateLimitResetAt(err error) time.Time {
 	if err == nil {
 		return time.Time{}
 	}
@@ -747,7 +768,181 @@ func extractRateLimitResetAt(err error) time.Time {
 	if errors.As(err, &p) && p != nil {
 		return p.RateLimitResetAt()
 	}
+	var pOK rateLimitResetOKProvider
+	if errors.As(err, &pOK) && pOK != nil {
+		if t, ok := pOK.RateLimitResetAt(); ok {
+			return t
+		}
+	}
 	return time.Time{}
+}
+
+func extractRateLimitResetAt(err error) time.Time {
+	return ExtractRateLimitResetAt(err)
+}
+
+// scheduledRoundTokensRequired estimates the hourly automatic request tokens
+// needed to run a scheduled check for n accounts on siteID.
+// Bilibili: ceil(1.5*N) + 2; Douyin/Weibo/X: ceil(1.2*N) + 1.
+func scheduledRoundTokensRequired(siteID site.ID, n int) int {
+	if n <= 0 {
+		return 0
+	}
+	switch siteID {
+	case site.Bilibili:
+		return (3*n+1)/2 + 2
+	case site.Douyin, site.Weibo, site.X:
+		return (6*n+4)/5 + 1
+	default:
+		return 1
+	}
+}
+
+func (m *Manager) siteScheduledCheckQuotaReserveLocked(normSite string) int {
+	if normSite == "" {
+		return 0
+	}
+	if !m.subSettings.Enabled || strings.EqualFold(strings.TrimSpace(m.subSettings.Mode), "manual") {
+		return 0
+	}
+	limit := m.siteHourlyQuotaLocked(normSite)
+	if limit <= 1 {
+		return 0
+	}
+	subs, err := m.listSubsOnlyLocked()
+	if err != nil || len(subs) == 0 {
+		return 0
+	}
+	seen := make(map[string]struct{})
+	for _, s := range subs {
+		if !s.Rules.ScheduledCheck {
+			continue
+		}
+		for _, acc := range s.Accounts {
+			if normalizeLegacyAccountSite(acc.Site) != normSite {
+				continue
+			}
+			if uid := strings.TrimSpace(acc.UID); uid != "" {
+				seen[uid] = struct{}{}
+			}
+		}
+	}
+	activeAccounts := len(seen)
+	if activeAccounts == 0 {
+		return 0
+	}
+	if capN := m.siteRoundAccountCapLocked(normSite); capN > 0 && activeAccounts > capN {
+		activeAccounts = capN
+	}
+	pctReserve := limit / 4
+	needed := scheduledRoundTokensRequired(site.ID(normSite), activeAccounts)
+	reserve := min(pctReserve, needed)
+	if reserve >= limit {
+		reserve = limit - 1
+	}
+	if reserve < 0 {
+		return 0
+	}
+	return reserve
+}
+
+// SiteScheduledCheckQuotaReserve returns the number of hourly automatic request
+// tokens reserved for timely scheduled update checks on siteName so background
+// cache queues and backfill jobs cannot starve scheduled checks.
+func (m *Manager) SiteScheduledCheckQuotaReserve(siteName string) int {
+	normSite := normalizeSchedulerSite(siteName)
+	if normSite == "" {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.siteScheduledCheckQuotaReserveLocked(normSite)
+}
+
+// SiteBackgroundQuotaStatus reports whether background cache-queue/backfill work
+// may consume n hourly tokens on siteName while keeping SiteScheduledCheckQuotaReserve
+// intact for scheduled update checks. When allowed is false, recoverAt is the
+// earliest timestamp at which enough tokens above the reserve will age out.
+func (m *Manager) SiteBackgroundQuotaStatus(siteName string, n int) (allowed bool, recoverAt time.Time) {
+	normSite := normalizeSchedulerSite(siteName)
+	if normSite == "" {
+		return false, time.Time{}
+	}
+	if n <= 0 {
+		return true, time.Time{}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	limit := m.siteHourlyQuotaLocked(normSite)
+	if limit <= 0 {
+		return false, time.Time{}
+	}
+	reserve := m.siteScheduledCheckQuotaReserveLocked(normSite)
+	effectiveLimit := limit - reserve
+	if effectiveLimit < 1 {
+		effectiveLimit = 1
+	}
+	st := m.getSiteSchedulerStateLocked(normSite)
+	now := m.nowFunc().UTC()
+	cutoff := now.Add(-time.Hour).Unix()
+	var valid []int64
+	for _, ts := range st.TokenTimestamps {
+		if ts > cutoff {
+			valid = append(valid, ts)
+		}
+	}
+	if len(valid)+n <= effectiveLimit {
+		return true, time.Time{}
+	}
+	if len(valid) == 0 {
+		return false, now.Add(time.Hour)
+	}
+	slices.Sort(valid)
+	drop := len(valid) + n - effectiveLimit
+	expireIdx := drop - 1
+	if expireIdx < 0 {
+		expireIdx = 0
+	}
+	if expireIdx >= len(valid) {
+		expireIdx = len(valid) - 1
+	}
+	return false, time.Unix(valid[expireIdx]+3600, 0).UTC()
+}
+
+// HasExplicitRateLimitBackoff reports whether siteName's active backoff was
+// anchored to an explicit server RateLimitResetAt timestamp (so callers should
+// not stack an extra 10–30m generic backoff cooldown on top of resetAt).
+func (m *Manager) HasExplicitRateLimitBackoff(siteName string) bool {
+	normSite := normalizeSchedulerSite(siteName)
+	if normSite == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.siteExplicitResetUntil == nil {
+		return false
+	}
+	until, ok := m.siteExplicitResetUntil[normSite]
+	if !ok || until.IsZero() {
+		return false
+	}
+	return m.nowFunc().UTC().Before(until)
+}
+
+func (m *Manager) setExplicitResetUntilLocked(normSite string, until time.Time) {
+	if normSite == "" {
+		return
+	}
+	if until.IsZero() {
+		if m.siteExplicitResetUntil != nil {
+			delete(m.siteExplicitResetUntil, normSite)
+		}
+		return
+	}
+	if m.siteExplicitResetUntil == nil {
+		m.siteExplicitResetUntil = make(map[string]time.Time)
+	}
+	m.siteExplicitResetUntil[normSite] = until.UTC()
 }
 
 func defaultRateLimitJitter() time.Duration {
@@ -825,6 +1020,7 @@ func (m *Manager) maybeDecaySiteBackoffLocked(normSite string, state *SchedulerS
 	state.ConsecutiveFailures = 0
 	state.BackoffLevel = 0
 	state.BackoffUntil = ""
+	m.setExplicitResetUntilLocked(normSite, time.Time{})
 	return true
 }
 
@@ -845,6 +1041,7 @@ func (m *Manager) ClearSiteBackoff(siteName string) bool {
 		st.ConsecutiveFailures = 0
 		_ = m.saveSiteSchedulerStateLocked(normSite, st)
 	}
+	m.setExplicitResetUntilLocked(normSite, time.Time{})
 	cb := m.onBackoffCleared
 	m.mu.Unlock()
 	if wasActive && cb != nil {
@@ -872,6 +1069,7 @@ func (m *Manager) RecordSiteAutomaticSuccess(siteName string) {
 	st.ConsecutiveFailures = 0
 	st.BackoffLevel = 0
 	st.BackoffUntil = ""
+	m.setExplicitResetUntilLocked(normSite, time.Time{})
 	_ = m.saveSiteSchedulerStateLocked(normSite, st)
 }
 
@@ -926,6 +1124,7 @@ func (m *Manager) recordSiteManualProbeFailureLocked(siteName, kind string, rese
 			}
 			if until.After(existingUntil) {
 				state.BackoffUntil = until.Format(time.RFC3339)
+				m.setExplicitResetUntilLocked(normSite, until)
 			}
 		}
 		_ = m.saveSiteSchedulerStateLocked(normSite, state)
@@ -990,6 +1189,7 @@ func (m *Manager) recordSiteAutomaticStopLocked(siteName, kind string, resetAt t
 			state.BackoffLevel = 1
 		}
 		state.BackoffUntil = until.Format(time.RFC3339)
+		m.setExplicitResetUntilLocked(normSite, until)
 		_ = m.saveSiteSchedulerStateLocked(normSite, state)
 		return
 	}
@@ -997,6 +1197,7 @@ func (m *Manager) recordSiteAutomaticStopLocked(siteName, kind string, resetAt t
 	state.BackoffLevel = state.ConsecutiveFailures
 	duration := m.siteBackoffDurationLocked(normSite, state.BackoffLevel)
 	state.BackoffUntil = now.Add(duration).Format(time.RFC3339)
+	m.setExplicitResetUntilLocked(normSite, time.Time{})
 	_ = m.saveSiteSchedulerStateLocked(normSite, state)
 }
 

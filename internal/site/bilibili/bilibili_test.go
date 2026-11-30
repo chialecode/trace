@@ -545,12 +545,12 @@ func TestWBISigningFixedVectorAndSingle352Refresh(t *testing.T) {
 		t.Fatalf("unexpected call counts: nav=%d view=%d", navCalls.Load(), viewCalls.Load())
 	}
 
-	// Persistent -352 must fail after 1 retry and not loop infinitely.
+	// Persistent -352 within 60s of the fresh nav key must NOT double-fire nav + retry.
 	if _, err := client.VideoDetail(ctx, "BV17x411w7KC"); !IsKind(err, ErrKindRiskControl) {
 		t.Fatalf("expected risk_control on persistent -352, got %v", err)
 	}
-	if viewCalls.Load() != 4 {
-		t.Fatalf("viewCalls after second VideoDetail = %d, want 4 (initial + 1 retry)", viewCalls.Load())
+	if navCalls.Load() != 1 || viewCalls.Load() != 3 {
+		t.Fatalf("after fresh-key -352: nav=%d view=%d, want nav=1 view=3 (no redundant nav+retry within 60s)", navCalls.Load(), viewCalls.Load())
 	}
 }
 

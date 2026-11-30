@@ -443,15 +443,15 @@ func TestCacheQueueManualReorderPersistsAcrossRestartAndRespectsPacing(t *testin
 		t.Fatalf("q3 bypassed pacing cooldown and cached early: %+v", q3Promoted)
 	}
 
-	// Advance clock by 20s (< 40s cooldown): q3 MUST STILL wait!
-	h.clock.Advance(20 * time.Second)
+	// Advance clock by 3s (< 6s Bilibili 0-API cooldown): q3 MUST STILL wait!
+	h.clock.Advance(3 * time.Second)
 	time.Sleep(30 * time.Millisecond)
 	if still, _ := b2.FindCacheQueueTask("bilibili", "5003", "dynamics"); still.Status != CacheQueueWaiting || still.CachedCount != 0 {
-		t.Fatalf("q3 ran before inherited 40s cooldown elapsed: %+v", still)
+		t.Fatalf("q3 ran before inherited 6s cooldown elapsed: %+v", still)
 	}
 
-	// Advance remaining 25s -> q3 caches item #1 and enters waiting.
-	h.clock.Advance(25 * time.Second)
+	// Advance remaining 5s -> q3 caches item #1 and enters waiting.
+	h.clock.Advance(5 * time.Second)
 	_, _ = h.clock.WaitForPendingTimer(t, 3*time.Second)
 	waitQueuePredicate(t, b2, q3.ID, "q3 cached 1st item", func(qt CacheQueueTask) bool {
 		return qt.CachedCount == 1 && qt.Status == CacheQueueWaiting

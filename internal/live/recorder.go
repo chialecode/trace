@@ -63,6 +63,7 @@ func nextPartNumber(meta library.ItemMetadata) int {
 
 func (m *Manager) runRecordingSession(ctx context.Context, sess *recordSession, initial bilibili.LivePlaySelection, codecOrder []string) {
 	selection := initial
+	lastPartCleanEOF := false
 	m.runSessionLoop(ctx, sess, sessionDriver{
 		siteID: site.Bilibili,
 		unregister: func() {
@@ -106,14 +107,18 @@ func (m *Manager) runRecordingSession(ctx context.Context, sess *recordSession, 
 			orderedURLs := m.orderSessionURLs(sess, selection.URLs)
 			if nextTransport == string(site.LiveTransportHTTPFLV) {
 				m.beginSessionPart(sess, sess.nextPart, partPath, nextTransport)
-				return m.recordBilibiliFLVPart(ctx, sess, orderedURLs, flvConn, partPath)
+				n, err := m.recordBilibiliFLVPart(ctx, sess, orderedURLs, flvConn, partPath)
+				lastPartCleanEOF = err == nil
+				return n, err
 			}
 			if *flvConn != nil {
 				_ = (*flvConn).Close()
 				*flvConn = nil
 			}
 			m.beginSessionPart(sess, sess.nextPart, partPath, nextTransport)
-			return m.recordHLSSegment(ctx, sess, orderedURLs, partPath, true)
+			n, err := m.recordHLSSegment(ctx, sess, orderedURLs, partPath, true)
+			lastPartCleanEOF = err == nil
+			return n, err
 		},
 		reportStopError: func(ctx context.Context, err error, reason string) {
 			if m.client != nil {
@@ -133,18 +138,46 @@ func (m *Manager) runRecordingSession(ctx context.Context, sess *recordSession, 
 			}
 			m.mu.Unlock()
 
-			leave := sess.enterExternal()
-			room, err := m.client.RoomInit(ctx, sess.roomID)
-			leave()
-			if err == nil && (room.LiveStatus != 1 || (room.LiveTime > 0 && room.LiveTime != liveSince)) {
-				return reconnectEnded, nil
-			}
-			var fresh bilibili.LivePlaySelection
-			if err == nil {
-				leave = sess.enterExternal()
-				fresh, err = m.client.LiveRoomPlayInfo(ctx, sess.roomID, codecOrder)
+			// On a clean stream EOF (#EXT-X-ENDLIST / FLV EOF), check lightweight
+			// RoomInit first so an ended broadcast stops without triggering a
+			// redundant getRoomPlayInfo call. On a mid-stream disconnect, query
+			// getRoomPlayInfo directly because it already returns live_status and
+			// live_time alongside fresh stream URLs (1 call instead of 2).
+			if lastPartCleanEOF {
+				leave := sess.enterExternal()
+				room, rErr := m.client.RoomInit(ctx, sess.roomID)
 				leave()
+				if rErr != nil {
+					if liveStopReason(rErr) != "" {
+						return reconnectStop, rErr
+					}
+					return reconnectRetry, rErr
+				}
+				if room.LiveStatus != 1 || (room.LiveTime > 0 && room.LiveTime != liveSince) {
+					return reconnectEnded, nil
+				}
+				leave = sess.enterExternal()
+				fresh, err := m.client.LiveRoomPlayInfo(ctx, sess.roomID, codecOrder)
+				leave()
+				if err != nil {
+					if liveStopReason(err) != "" {
+						return reconnectStop, err
+					}
+					return reconnectRetry, err
+				}
+				if fresh.LiveStatus != 1 || len(fresh.URLs) == 0 {
+					return reconnectEnded, nil
+				}
+				selection = fresh
+				m.mu.Lock()
+				sess.selectionWroteMedia = false
+				m.mu.Unlock()
+				return reconnectOK, nil
 			}
+
+			leave := sess.enterExternal()
+			fresh, err := m.client.LiveRoomPlayInfo(ctx, sess.roomID, codecOrder)
+			leave()
 			if err != nil {
 				if liveStopReason(err) != "" {
 					return reconnectStop, err
@@ -153,6 +186,26 @@ func (m *Manager) runRecordingSession(ctx context.Context, sess *recordSession, 
 			}
 			if fresh.LiveStatus != 1 || len(fresh.URLs) == 0 {
 				return reconnectEnded, nil
+			}
+			if fresh.LiveTime > 0 {
+				if liveSince > 0 && fresh.LiveTime != liveSince {
+					return reconnectEnded, nil
+				}
+			} else if liveSince > 0 {
+				// Fallback only when getRoomPlayInfo omits live_time so we still detect
+				// broadcast rollovers and auth failures reported on room_init.
+				leave = sess.enterExternal()
+				room, rErr := m.client.RoomInit(ctx, sess.roomID)
+				leave()
+				if rErr != nil {
+					if liveStopReason(rErr) != "" {
+						return reconnectStop, rErr
+					}
+					return reconnectRetry, rErr
+				}
+				if room.LiveStatus != 1 || (room.LiveTime > 0 && room.LiveTime != liveSince) {
+					return reconnectEnded, nil
+				}
 			}
 			selection = fresh
 			m.mu.Lock()

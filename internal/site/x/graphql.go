@@ -225,7 +225,7 @@ func (c *Client) doGraphQL(ctx context.Context, req graphqlRequest) (*graphqlRes
 		}
 
 		safeEndpoint := site.SanitizeEndpoint(c.endpoints.GraphQLBase + "/" + req.operation)
-		endpoint, query, buildErr := c.buildGraphQLRequestURL(spec, req.variables, req.fieldToggles)
+		endpoint, rawQuery, buildErr := c.buildGraphQLRequestURL(spec, req.variables, req.fieldToggles)
 		if buildErr != nil {
 			return nil, buildErr
 		}
@@ -235,10 +235,10 @@ func (c *Client) doGraphQL(ctx context.Context, req graphqlRequest) (*graphqlRes
 			method:          http.MethodGet,
 			operation:       req.operation,
 			endpoint:        endpoint,
-			query:           query,
+			rawQuery:        rawQuery,
+			contentType:     "application/json",
 			bearerHeader:    meta.BearerHeader(),
 			referer:         req.referer,
-			origin:          DefaultOrigin,
 			guestNoCookie:   req.guestNoCookie,
 			candidate:       req.candidate,
 			skipStoreExpire: req.skipStoreExpire,
@@ -256,6 +256,10 @@ func (c *Client) doGraphQL(ctx context.Context, req graphqlRequest) (*graphqlRes
 			if errors.As(execErr, &se) && se != nil && spec.QueryID != "" && strings.Contains(se.Endpoint, spec.QueryID) {
 				cp := *se
 				cp.Endpoint = safeEndpoint
+				var lrl *localRateLimitError
+				if errors.As(execErr, &lrl) && lrl != nil {
+					return nil, &localRateLimitError{siteErr: &cp, rlErr: lrl.rlErr}
+				}
 				return nil, &cp
 			}
 			return nil, execErr
@@ -341,13 +345,13 @@ func (c *Client) buildGraphQLRequestURL(
 	spec GraphQLOperationSpec,
 	variables map[string]any,
 	extraFieldToggles map[string]bool,
-) (string, url.Values, error) {
+) (string, string, error) {
 	if variables == nil {
 		variables = map[string]any{}
 	}
 	varsBytes, err := json.Marshal(variables)
 	if err != nil {
-		return "", nil, &site.Error{
+		return "", "", &site.Error{
 			Site:    SiteID,
 			Kind:    site.ErrKindBadRequest,
 			Message: "序列化 X GraphQL variables 参数失败",
@@ -360,7 +364,7 @@ func (c *Client) buildGraphQLRequestURL(
 	}
 	featBytes, err := json.Marshal(feats)
 	if err != nil {
-		return "", nil, &site.Error{
+		return "", "", &site.Error{
 			Site:    SiteID,
 			Kind:    site.ErrKindBadRequest,
 			Message: "序列化 X GraphQL features 参数失败",
@@ -368,9 +372,12 @@ func (c *Client) buildGraphQLRequestURL(
 		}
 	}
 
-	q := url.Values{}
-	q.Set("variables", string(varsBytes))
-	q.Set("features", string(featBytes))
+	// Browser X web GraphQL GET requests serialize variables before features (and fieldToggles last).
+	var qb strings.Builder
+	qb.WriteString("variables=")
+	qb.WriteString(url.QueryEscape(string(varsBytes)))
+	qb.WriteString("&features=")
+	qb.WriteString(url.QueryEscape(string(featBytes)))
 
 	mergedToggles := make(map[string]bool, len(spec.FieldToggles)+len(extraFieldToggles))
 	for k, v := range spec.FieldToggles {
@@ -382,17 +389,18 @@ func (c *Client) buildGraphQLRequestURL(
 	if len(mergedToggles) > 0 {
 		toggBytes, tErr := json.Marshal(mergedToggles)
 		if tErr != nil {
-			return "", nil, &site.Error{
+			return "", "", &site.Error{
 				Site:    SiteID,
 				Kind:    site.ErrKindBadRequest,
 				Message: "序列化 X GraphQL fieldToggles 参数失败",
 				Err:     tErr,
 			}
 		}
-		q.Set("fieldToggles", string(toggBytes))
+		qb.WriteString("&fieldToggles=")
+		qb.WriteString(url.QueryEscape(string(toggBytes)))
 	}
 
 	base := strings.TrimRight(strings.TrimSpace(c.endpoints.GraphQLBase), "/")
 	endpoint := base + "/" + spec.QueryID + "/" + spec.OperationName
-	return endpoint, q, nil
+	return endpoint, qb.String(), nil
 }

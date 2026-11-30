@@ -214,6 +214,10 @@ func (b *Backend) CacheWeiboPost(ctx context.Context, mid string, via *library.I
 // When the video has a host post, the planner normalizes it to weibo:dynamic:<mid>;
 // otherwise it caches under weibo:video:1034_<id>.
 func (b *Backend) CacheWeiboVideo(ctx context.Context, oid string) (download.Task, error) {
+	return b.enqueueWeiboVideoWithPlan(ctx, oid, nil)
+}
+
+func (b *Backend) enqueueWeiboVideoWithPlan(ctx context.Context, oid string, explicitPlan *download.WorkDownloadPlan) (download.Task, error) {
 	if err := b.requireDesktop(); err != nil {
 		return download.Task{}, err
 	}
@@ -229,6 +233,7 @@ func (b *Backend) CacheWeiboVideo(ctx context.Context, oid string) (download.Tas
 		TargetID: cleanOID,
 		Kind:     "video",
 		Source:   "manual",
+		Plan:     explicitPlan,
 	})
 	if err != nil {
 		if k := site.KindOf(err); k == site.ErrKindRiskControl || k == site.ErrKindRateLimited {
@@ -238,7 +243,9 @@ func (b *Backend) CacheWeiboVideo(ctx context.Context, oid string) (download.Tas
 		return download.Task{}, err
 	}
 	b.clearCacheExclusion(library.CanonicalItemKey(string(site.Weibo), "video", cleanOID), t.ItemKey)
-	b.onManualSiteRequestSuccess(site.Weibo)
+	if explicitPlan == nil {
+		b.onManualSiteRequestSuccess(site.Weibo)
+	}
 	b.events.PublishSite(EventTaskUpdated, string(site.Weibo), "enqueued:"+t.TargetID)
 	return t, nil
 }
@@ -283,7 +290,10 @@ func (b *Backend) enqueueWeiboPostWithSourceInfo(
 	var editHistoryErr error
 	var editHistoryStopErr error
 	if plan == nil && mode == "" && !force && b.weiboPostCache != nil {
-		if cachedPost, ok := b.weiboPostCache.get(cleanMid, b.preferredWeiboCodec(), b.currentWeiboMaxResolution(), b.weiboRemoveWatermarkEnabled()); ok {
+		prefCodec := b.preferredWeiboCodec()
+		maxRes := b.currentWeiboMaxResolution()
+		removeWM := b.weiboRemoveWatermarkEnabled()
+		if cachedPost, ok := b.weiboPostCache.get(cleanMid, prefCodec, maxRes, removeWM); ok {
 			if built, bErr := b.buildWeiboWorkPlanFromPost(cachedPost); bErr == nil {
 				calledAPI, ehErr, stopErr := b.attachWeiboEditHistoryBestEffort(ctx, cachedPost, &built)
 				calledEditHistoryAPI = calledAPI
@@ -294,6 +304,26 @@ func (b *Backend) enqueueWeiboPostWithSourceInfo(
 				}
 				plan = &built
 				usedCachedPostPlan = true
+			}
+		} else if pendingPost, ok := b.weiboPostCache.getLongTextPending(cleanMid, prefCodec, maxRes, removeWM); ok {
+			if enriched, usedEnricher, eErr := b.enrichWeiboLongTextOnly(ctx, pendingPost); usedEnricher {
+				if eErr != nil {
+					if isWeiboEditHistorySiteStopError(ctx, eErr) {
+						return download.Task{}, false, eErr
+					}
+				} else if enriched != nil {
+					if built, bErr := b.buildWeiboWorkPlanFromPost(enriched); bErr == nil {
+						_, ehErr, stopErr := b.attachWeiboEditHistoryBestEffort(ctx, enriched, &built)
+						calledEditHistoryAPI = true // EnrichLongText issued an API call
+						editHistoryErr = ehErr
+						editHistoryStopErr = stopErr
+						if stopErr != nil && !isManual {
+							return download.Task{}, false, stopErr
+						}
+						plan = &built
+						usedCachedPostPlan = true
+					}
+				}
 			}
 		}
 	}

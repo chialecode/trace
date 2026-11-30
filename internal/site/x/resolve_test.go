@@ -180,7 +180,8 @@ func TestResolveLinkAllShapesMirrorsReservedAndUnsupportedZeroRequests(t *testin
 		})
 	}
 
-	// 6. /<handle> and /intent/user?screen_name= resolve to rest_id in EXACTLY 1 UserByScreenName call each!
+	// 6. /<handle> and /intent/user?screen_name= resolve to rest_id in 1 UserByScreenName call on cold cache
+	// and reuse the 2m profile cache (0 extra calls) on immediate repeat / subsequent GetUserByRestId.
 	for _, tc := range []struct {
 		name  string
 		input string
@@ -191,6 +192,7 @@ func TestResolveLinkAllShapesMirrorsReservedAndUnsupportedZeroRequests(t *testin
 		{"intent screen_name", "https://x.com/intent/user?screen_name=example_user"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			client.clearUserProfileCache()
 			before := userScreenCalls.Load()
 			target, err := client.ResolveLink(context.Background(), tc.input)
 			if err != nil {
@@ -201,6 +203,13 @@ func TestResolveLinkAllShapesMirrorsReservedAndUnsupportedZeroRequests(t *testin
 			}
 			if userScreenCalls.Load()-before != 1 {
 				t.Fatalf("UserByScreenName calls = %d, want 1", userScreenCalls.Load()-before)
+			}
+			// Immediate repeat on same handle reuses short-TTL cache (0 extra API calls).
+			if target2, err := client.ResolveLink(context.Background(), tc.input); err != nil || target2.ID != "1000000000000000042" {
+				t.Fatalf("cached ResolveLink(%q) = (%+v, %v)", tc.input, target2, err)
+			}
+			if userScreenCalls.Load()-before != 1 {
+				t.Fatalf("cached ResolveLink unexpectedly called upstream: calls = %d, want 1", userScreenCalls.Load()-before)
 			}
 		})
 	}

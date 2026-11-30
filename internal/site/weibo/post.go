@@ -52,6 +52,8 @@ type StreamSelectOptions struct {
 // PostOptions configures GetPost and GetVideo behavior.
 type PostOptions struct {
 	StreamOptions           StreamSelectOptions
+	AuthorUID               string // optional author UID for contextual weibo.com/<uid>/<mblogid> Referer
+	ExpectedEditCount       int    // optional post.EditCount hint to avoid trailing editHistory page fetches
 	SkipLongTextFetch       bool
 	SkipOriginFetch         bool
 	SkipHostPostLookup      bool
@@ -538,7 +540,7 @@ func (c *Client) GetPost(ctx context.Context, idOrMblogID string, opts ...PostOp
 	rawResp, err := c.doAPIRequest(ctx, apiRequestSpec{
 		endpoint:      c.endpoints.StatusesShow,
 		query:         q,
-		referer:       DefaultReferer,
+		referer:       contextualPostReferer(opt.AuthorUID, reqMblogID, reqMid),
 		guestNoCookie: opt.UnauthenticatedCall,
 	})
 	if err != nil {
@@ -574,12 +576,19 @@ func (c *Client) GetPost(ctx context.Context, idOrMblogID string, opts ...PostOp
 		return nil, err
 	}
 
+	// When statuses/show (with isGetLongText=true) already returned full non-truncated
+	// text_raw (>140 runes without truncation markers), mark LongTextFetched=true and
+	// skip a redundant /ajax/statuses/longtext call.
+	if post.IsLongText && !post.LongTextFetched && !needsLongTextFetchFromShow(&rp) {
+		post.LongTextFetched = true
+	}
+
 	// Expand long text and enrich abbreviated retweeted_status when not inlined by isGetLongText=true.
 	// Skip on UnauthenticatedCall (e.g. ACT-022 V-09 guest video probes) so unauthenticated probes
 	// never leak stored cookies or fail on auth-gated endpoints.
 	if !opt.UnauthenticatedCall {
-		if !opt.SkipLongTextFetch && needsLongTextFetch(&rp) && post.MblogID != "" {
-			lt, ltErr := c.GetLongText(ctx, post.MblogID)
+		if !opt.SkipLongTextFetch && needsLongTextFetchFromShow(&rp) && post.MblogID != "" {
+			lt, ltErr := c.getLongTextWithReferer(ctx, post.MblogID, contextualPostReferer(post.Author.UID, post.MblogID, post.Mid))
 			if ltErr != nil {
 				if site.IsRoundStop(ltErr) {
 					return nil, ltErr
@@ -603,6 +612,7 @@ func (c *Client) GetPost(ctx context.Context, idOrMblogID string, opts ...PostOp
 			if !opt.SkipOriginFetch && needMedia && rtID != "" && c.canCallEndpoint(c.endpoints.StatusesShow) {
 				originOpt := opt
 				originOpt.SkipOriginFetch = true
+				originOpt.AuthorUID = post.Retweeted.Author.UID
 				enriched, oErr := c.GetPost(ctx, rtID, originOpt)
 				if oErr != nil {
 					if site.IsRoundStop(oErr) {
@@ -625,7 +635,7 @@ func (c *Client) GetPost(ctx context.Context, idOrMblogID string, opts ...PostOp
 			// Expand retweeted long post separately when not yet expanded (including >140 runes
 			// where isLongText=true without inlined longText, or fallback when origin GetPost degraded).
 			if !opt.SkipLongTextFetch && needLong && rtID != "" {
-				lt, ltErr := c.GetLongText(ctx, rtID)
+				lt, ltErr := c.getLongTextWithReferer(ctx, rtID, contextualPostReferer(post.Retweeted.Author.UID, post.Retweeted.MblogID, post.Retweeted.Mid))
 				if ltErr != nil {
 					if site.IsRoundStop(ltErr) {
 						return nil, ltErr
@@ -691,8 +701,38 @@ type LongTextData struct {
 	topicCandidates []weiboTopicCandidate
 }
 
+// contextualPostReferer returns a browser-like Referer URL for a Weibo post API request:
+// https://weibo.com/<uid>/<mblogid> when both are known, https://weibo.com/detail/<mid>
+// when only mid is known, else DefaultReferer ("https://weibo.com/").
+func contextualPostReferer(uid, mblogID, mid string) string {
+	cleanUID := strings.TrimSpace(uid)
+	cleanMblog := strings.TrimSpace(mblogID)
+	cleanMid := strings.TrimSpace(mid)
+	if cleanUID != "" && !strings.ContainsAny(cleanUID, "/?# \t\r\n") {
+		if cleanMblog != "" && !strings.ContainsAny(cleanMblog, "/?# \t\r\n") {
+			return "https://weibo.com/" + cleanUID + "/" + cleanMblog
+		}
+		if cleanMid != "" && !strings.ContainsAny(cleanMid, "/?# \t\r\n") {
+			return "https://weibo.com/" + cleanUID + "/" + cleanMid
+		}
+	}
+	if cleanMid != "" && !strings.ContainsAny(cleanMid, "/?# \t\r\n") {
+		return "https://weibo.com/detail/" + cleanMid
+	}
+	return DefaultReferer
+}
+
 // GetLongText fetches full text for a long Weibo post via GET /ajax/statuses/longtext?id=<mblogid>.
 func (c *Client) GetLongText(ctx context.Context, mblogIDOrMid string) (*LongTextData, error) {
+	reqMid, reqMblogID, ok := parsePostIdentifier(mblogIDOrMid)
+	ref := DefaultReferer
+	if ok {
+		ref = contextualPostReferer("", reqMblogID, reqMid)
+	}
+	return c.getLongTextWithReferer(ctx, mblogIDOrMid, ref)
+}
+
+func (c *Client) getLongTextWithReferer(ctx context.Context, mblogIDOrMid, referer string) (*LongTextData, error) {
 	id := strings.TrimSpace(mblogIDOrMid)
 	if id == "" {
 		return nil, &site.Error{
@@ -707,13 +747,16 @@ func (c *Client) GetLongText(ctx context.Context, mblogIDOrMid string) (*LongTex
 			id = mb
 		}
 	}
+	if strings.TrimSpace(referer) == "" {
+		referer = DefaultReferer
+	}
 
 	q := url.Values{}
 	q.Set("id", id)
 	rawResp, err := c.doAPIRequest(ctx, apiRequestSpec{
 		endpoint: c.endpoints.StatusesLong,
 		query:    q,
-		referer:  DefaultReferer,
+		referer:  referer,
 	})
 	if err != nil {
 		return nil, err
@@ -748,6 +791,50 @@ func (c *Client) GetLongText(ctx context.Context, mblogIDOrMid string) (*LongTex
 		rawURLStruct:    env.Data.URLStruct,
 		topicCandidates: parseWeiboTopicAndTagStructs(env.Data.TopicStruct, env.Data.TagStruct, c.allowLocalhost),
 	}, nil
+}
+
+// EnrichLongText expands missing long text on a mymblog Post (and its retweeted
+// origin when applicable) by calling ONLY /ajax/statuses/longtext without issuing
+// a redundant /ajax/statuses/show request.
+func (c *Client) EnrichLongText(ctx context.Context, post Post) (Post, error) {
+	if post.IsLongText && !post.LongTextFetched {
+		id := strings.TrimSpace(post.MblogID)
+		if id == "" {
+			id = strings.TrimSpace(post.Mid)
+		}
+		if id != "" {
+			lt, err := c.getLongTextWithReferer(ctx, id, contextualPostReferer(post.Author.UID, post.MblogID, post.Mid))
+			if err != nil {
+				return post, err
+			}
+			if lt != nil && strings.TrimSpace(lt.LongTextContent) != "" {
+				c.applyLongText(&post, lt, c.imageURLRewriter)
+			}
+		}
+	}
+
+	if post.Retweeted != nil && !post.Retweeted.Unavailable && post.Retweeted.IsLongText && !post.Retweeted.LongTextFetched {
+		rtCopy := *post.Retweeted
+		post.Retweeted = &rtCopy
+		rtID := strings.TrimSpace(rtCopy.MblogID)
+		if rtID == "" {
+			rtID = strings.TrimSpace(rtCopy.Mid)
+		}
+		if rtID != "" {
+			lt, err := c.getLongTextWithReferer(ctx, rtID, contextualPostReferer(rtCopy.Author.UID, rtCopy.MblogID, rtCopy.Mid))
+			if err != nil {
+				return post, err
+			}
+			if lt != nil && strings.TrimSpace(lt.LongTextContent) != "" {
+				c.applyLongText(post.Retweeted, lt, c.imageURLRewriter)
+				if !post.Retweeted.MediaIncomplete {
+					post.OriginIncomplete = false
+				}
+			}
+		}
+	}
+
+	return post, nil
 }
 
 // GetVideo resolves an independent video page (1034:<media_id>) via POST /tv/api/component?page=/tv/show/<oid>.
@@ -1384,6 +1471,28 @@ func classifyPostRuleType(p *Post) string {
 		return RuleTypeVideo
 	}
 	return RuleTypeWord
+}
+
+// needsLongTextFetchFromShow reports whether a /ajax/statuses/show?isGetLongText=true
+// response still needs a separate /ajax/statuses/longtext fetch. Unlike mymblog list
+// payloads, statuses/show with isGetLongText=true often returns the complete >140-rune
+// text directly in text_raw while leaving a stale continue_tag object; checking for
+// explicit truncation markers avoids a redundant /ajax/statuses/longtext call.
+func needsLongTextFetchFromShow(rp *rawPost) bool {
+	if rp == nil || !parseJSONBoolOrInt(rp.IsLongText) {
+		return false
+	}
+	if rp.LongText != nil && strings.TrimSpace(rp.LongText.LongTextContent) != "" {
+		return false
+	}
+	if strings.Contains(rp.Text, `class="expand"`) || strings.Contains(rp.Text, ">展开<") || strings.Contains(rp.Text, "展开全文") {
+		return true
+	}
+	trimmed := strings.TrimSpace(rp.TextRaw)
+	if trimmed == "" || strings.HasSuffix(trimmed, "...") || strings.HasSuffix(trimmed, "…") || strings.HasSuffix(trimmed, "全文") || strings.HasSuffix(trimmed, "展开") {
+		return true
+	}
+	return utf8.RuneCountInString(trimmed) <= 140
 }
 
 func needsLongTextFetch(rp *rawPost) bool {

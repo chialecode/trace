@@ -194,6 +194,7 @@ type Manager struct {
 	rateLimitJitterFunc    func() time.Duration
 	siteIntervals          map[string]time.Duration
 	sitePolicies           map[string]settings.SiteRequestPolicy
+	siteExplicitResetUntil map[string]time.Time
 	accountIntervalTouched bool
 
 	accountInterval      time.Duration

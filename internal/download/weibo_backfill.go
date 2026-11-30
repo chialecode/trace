@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path"
@@ -201,8 +202,10 @@ func (m *Manager) BackfillWeiboNoWMCompanions(
 	}
 	var stagedCompanions []stagedBackfillCompanion
 
+	const maxConsecutive404Slots = 3
 	allSlotsAttempted := true
-	for _, slot := range slots {
+	consecutive404Slots := 0
+	for i, slot := range slots {
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}
@@ -229,7 +232,7 @@ func (m *Manager) BackfillWeiboNoWMCompanions(
 			}
 		}
 
-		savedMedia, stagedFull, finalFull, dlErr := m.stageWeiboOSLargeBackfillSlot(ctx, &stageTask, stageDir, meta.ItemDir, spec, slot, primarySHA, cands)
+		savedMedia, stagedFull, finalFull, slotNotFound, dlErr := m.stageWeiboOSLargeBackfillSlot(ctx, &stageTask, stageDir, meta.ItemDir, spec, slot, primarySHA, cands)
 		if dlErr != nil {
 			if ctx.Err() != nil {
 				return res, ctx.Err()
@@ -244,8 +247,23 @@ func (m *Manager) BackfillWeiboNoWMCompanions(
 		}
 		if savedMedia == nil {
 			res.SkippedSlots++
+			if slotNotFound {
+				consecutive404Slots++
+				// Stop probing remaining slots on the same post once repeated 404/410
+				// responses confirm /oslarge/ is unavailable for this post.
+				if consecutive404Slots >= maxConsecutive404Slots && len(stagedCompanions) == 0 {
+					remaining := len(slots) - i - 1
+					if remaining > 0 {
+						res.SkippedSlots += remaining
+					}
+					break
+				}
+			} else {
+				consecutive404Slots = 0
+			}
 			continue
 		}
+		consecutive404Slots = 0
 		stagedCompanions = append(stagedCompanions, stagedBackfillCompanion{
 			slot:       slot,
 			media:      *savedMedia,
@@ -477,6 +495,12 @@ func wrapWeiboBackfillStorageErr(err error) error {
 	}
 }
 
+const (
+	// maxOSLargeProbesPerSlot bounds total HTTP attempts for one missing /oslarge/ slot
+	// so unavailable images never generate 4-8 sequential CDN 404s per image.
+	maxOSLargeProbesPerSlot = 2
+)
+
 func (m *Manager) stageWeiboOSLargeBackfillSlot(
 	ctx context.Context,
 	stageTask *Task,
@@ -485,14 +509,14 @@ func (m *Manager) stageWeiboOSLargeBackfillSlot(
 	slot library.WeiboStaticImageSlot,
 	primarySHA string,
 	candidates []string,
-) (*library.MediaFile, string, string, error) {
+) (*library.MediaFile, string, string, bool, error) {
 	tempRel := slot.NoWMStem + imgSuffix
 	tempFull, err := library.ResolveItemPath(stageDir, tempRel)
 	if err != nil {
-		return nil, "", "", err
+		return nil, "", "", false, err
 	}
 	if err := os.MkdirAll(filepath.Dir(tempFull), 0o700); err != nil {
-		return nil, "", "", err
+		return nil, "", "", false, err
 	}
 	cleanupTemp := func() {
 		_ = os.Remove(tempFull)
@@ -502,19 +526,41 @@ func (m *Manager) stageWeiboOSLargeBackfillSlot(
 	defer cleanupTemp()
 
 	allNetworkFailed := len(candidates) > 0
+	sawNotFound := false
+	notFoundPaths := make(map[string]bool, 2)
+	probes := 0
 	var lastNetErr error
 	for _, cand := range candidates {
-		if err := ctx.Err(); err != nil {
-			return nil, "", "", err
+		if probes >= maxOSLargeProbesPerSlot {
+			break
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, "", "", false, err
+		}
+		// All wx1..wx4.sinaimg.cn mirrors back the same /oslarge/<picID>.<ext> object:
+		// once a path returns 404/410 on one mirror, probing alternate wx* hosts is futile.
+		candPath := weiboOSLargeCandPath(cand)
+		if candPath != "" && notFoundPaths[candPath] {
+			continue
+		}
+		probes++
 		cleanupTemp()
 		n, sha, ct, dlErr := m.downloadRange(ctx, spec, []string{cand}, tempFull, stageTask)
 		if dlErr != nil {
 			if ctx.Err() != nil {
-				return nil, "", "", ctx.Err()
+				return nil, "", "", false, ctx.Err()
 			}
 			if isSiteStopError(dlErr) || isStorageError(dlErr) {
-				return nil, "", "", dlErr
+				return nil, "", "", false, dlErr
+			}
+			var se *site.Error
+			if errors.As(dlErr, &se) && (se.HTTPStatus == http.StatusNotFound || se.HTTPStatus == http.StatusGone) {
+				allNetworkFailed = false
+				sawNotFound = true
+				if candPath != "" {
+					notFoundPaths[candPath] = true
+				}
+				continue
 			}
 			var np *networkPauseError
 			if errors.As(dlErr, &np) || site.IsKind(dlErr, site.ErrKindNetwork) {
@@ -526,6 +572,10 @@ func (m *Manager) stageWeiboOSLargeBackfillSlot(
 		}
 		allNetworkFailed = false
 		if site.LooksLikeExpiredPlaceholderImageFile(tempFull, cand, 0, 0, false) {
+			sawNotFound = true
+			if candPath != "" {
+				notFoundPaths[candPath] = true
+			}
 			continue
 		}
 		ext, sErr := sniffImageExtension(tempFull, ct)
@@ -538,30 +588,30 @@ func (m *Manager) stageWeiboOSLargeBackfillSlot(
 		}
 		// Deduplicate when /oslarge/ is byte-identical to the primary original image.
 		if primarySHA != "" && strings.EqualFold(sha, primarySHA) {
-			return nil, "", "", nil
+			return nil, "", "", false, nil
 		}
 
 		finalRel := slot.NoWMStem + ext
 		finalFull, rErr := library.ResolveItemPath(itemDir, finalRel)
 		if rErr != nil {
-			return nil, "", "", rErr
+			return nil, "", "", false, rErr
 		}
 		// Pre-check INV-09 conflict without mutating itemDir yet.
 		if _, stErr := os.Lstat(finalFull); stErr == nil {
-			return nil, "", "", nil
+			return nil, "", "", false, nil
 		} else if !os.IsNotExist(stErr) {
-			return nil, "", "", stErr
+			return nil, "", "", false, stErr
 		}
 
 		stagedFull, srErr := library.ResolveItemPath(stageDir, finalRel)
 		if srErr != nil {
-			return nil, "", "", srErr
+			return nil, "", "", false, srErr
 		}
 		if err := os.MkdirAll(filepath.Dir(stagedFull), 0o700); err != nil {
-			return nil, "", "", err
+			return nil, "", "", false, err
 		}
 		if err := os.Rename(tempFull, stagedFull); err != nil {
-			return nil, "", "", err
+			return nil, "", "", false, err
 		}
 		return &library.MediaFile{
 			Role:       "image_nowm",
@@ -571,17 +621,25 @@ func (m *Manager) stageWeiboOSLargeBackfillSlot(
 			SHA256:     sha,
 			Width:      w,
 			Height:     h,
-		}, stagedFull, finalFull, nil
+		}, stagedFull, finalFull, false, nil
 	}
 	if allNetworkFailed && lastNetErr != nil {
-		return nil, "", "", &site.Error{Site: site.Weibo, Kind: site.ErrKindNetwork, Message: lastNetErr.Error(), Err: lastNetErr}
+		return nil, "", "", false, &site.Error{Site: site.Weibo, Kind: site.ErrKindNetwork, Message: lastNetErr.Error(), Err: lastNetErr}
 	}
-	return nil, "", "", nil
+	return nil, "", "", sawNotFound, nil
+}
+
+func weiboOSLargeCandPath(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(u.Path))
 }
 
 func buildWeiboOSLargeBackfillURLs(picID, primaryPath, overrideURL string) []string {
 	var out []string
-	seen := make(map[string]bool, 8)
+	seen := make(map[string]bool, 4)
 	add := func(raw string) {
 		raw = strings.TrimSpace(raw)
 		if raw == "" || seen[raw] {
@@ -590,20 +648,21 @@ func buildWeiboOSLargeBackfillURLs(picID, primaryPath, overrideURL string) []str
 		seen[raw] = true
 		out = append(out, raw)
 	}
-	altHosts := []string{"wx1.sinaimg.cn", "wx2.sinaimg.cn", "wx3.sinaimg.cn", "wx4.sinaimg.cn"}
+	canonicalHost := "wx1.sinaimg.cn"
+	backupHost := "wx2.sinaimg.cn"
 	if overrideURL != "" {
 		add(overrideURL)
 		if u, err := url.Parse(overrideURL); err == nil && strings.EqualFold(u.Scheme, "https") {
 			host := strings.ToLower(u.Hostname())
-			if host == "wx1.sinaimg.cn" || host == "wx2.sinaimg.cn" || host == "wx3.sinaimg.cn" || host == "wx4.sinaimg.cn" {
-				for _, h := range altHosts {
-					if h == host {
-						continue
-					}
-					cp := *u
-					cp.Host = h
-					add(cp.String())
+			switch host {
+			case "wx1.sinaimg.cn", "wx2.sinaimg.cn", "wx3.sinaimg.cn", "wx4.sinaimg.cn":
+				canonicalHost = host
+				if host == "wx2.sinaimg.cn" {
+					backupHost = "wx1.sinaimg.cn"
 				}
+				cp := *u
+				cp.Host = backupHost
+				add(cp.String())
 			}
 		}
 	}
@@ -621,11 +680,12 @@ func buildWeiboOSLargeBackfillURLs(picID, primaryPath, overrideURL string) []str
 	case ".jpg", "":
 		exts = []string{".jpg"}
 	}
+	// Canonical host first for each extension, then at most one mirror host for
+	// transient network failover (404s short-circuit alternate mirrors in stageWeiboOSLargeBackfillSlot).
 	for _, e := range exts {
-		for _, h := range altHosts {
-			add("https://" + h + "/oslarge/" + cleanPicID + e)
-		}
+		add("https://" + canonicalHost + "/oslarge/" + cleanPicID + e)
 	}
+	add("https://" + backupHost + "/oslarge/" + cleanPicID + exts[0])
 	return out
 }
 

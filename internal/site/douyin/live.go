@@ -204,7 +204,6 @@ func (c *Client) EnterLiveRoom(ctx context.Context, webRID string, expectedSecUI
 	rawResp, err := c.doAPIRequest(ctx, apiRequestSpec{
 		endpoint:    c.endpoints.LiveWebEnter,
 		referer:     DefaultLiveReferer,
-		origin:      DefaultLiveOrigin,
 		params:      params,
 		requireSign: true,
 	})
@@ -575,9 +574,16 @@ func (c *Client) CheckRoomsAlive(ctx context.Context, roomIDs []string) (map[str
 // If cachedWebRID is stale, unavailable (4001038), or belongs to another sec_uid, it clears the cache
 // and falls back to the room_id route with AT MOST 1 extra request while preserving AccountUID = sec_uid.
 func (c *Client) CheckLiveStatus(ctx context.Context, secUID string, cachedWebRID string) (site.LiveStatus, error) {
+	st, _, err := c.CheckLiveStatusWithStream(ctx, secUID, cachedWebRID, nil)
+	return st, err
+}
+
+// CheckLiveStatusWithStream checks a creator's live status and, when live with an HTTP-FLV
+// stream present in the same response, returns the selected LiveStreamPlan with 0 extra requests.
+func (c *Client) CheckLiveStatusWithStream(ctx context.Context, secUID string, cachedWebRID string, codecOrder []string) (site.LiveStatus, site.LiveStreamPlan, error) {
 	secUID = strings.TrimSpace(secUID)
 	if !reValidSecUID.MatchString(secUID) {
-		return site.LiveStatus{}, &site.Error{
+		return site.LiveStatus{}, site.LiveStreamPlan{}, &site.Error{
 			Site:    site.Douyin,
 			Kind:    site.ErrKindBadRequest,
 			Message: "无效的抖音主播 sec_uid",
@@ -592,26 +598,27 @@ func (c *Client) CheckLiveStatus(ctx context.Context, secUID string, cachedWebRI
 	if webRID != "" {
 		room, err := c.EnterLiveRoom(ctx, webRID, secUID)
 		if err == nil {
-			return c.roomToLiveStatus(secUID, room, false), nil
+			st, plan := c.roomToLiveStatusAndPlan(secUID, room, false, codecOrder)
+			return st, plan, nil
 		}
 		// Propagate round-stop, quota/backoff, schema, or transient network errors without wiping cached web_rid.
 		if site.IsRoundStop(err) || site.IsKind(err, site.ErrKindNetwork) || site.IsKind(err, site.ErrKindQuota) || site.IsKind(err, site.ErrKindBackoff) || site.IsKind(err, site.ErrKindSchemaChanged) {
-			return site.LiveStatus{}, err
+			return site.LiveStatus{}, site.LiveStreamPlan{}, err
 		}
 
 		// Invalidated or mismatched web_rid -> clear cache and fall back to profile/other (<= 1 extra request!).
 		c.clearCachedWebRID(secUID)
-		return c.checkLiveViaProfile(ctx, secUID, true, false)
+		return c.checkLiveViaProfileWithStream(ctx, secUID, true, false, codecOrder)
 	}
 
 	// No cached web_rid yet -> check via profile/other; if live and missing web_rid, allow <= 1 reflow/info request.
-	return c.checkLiveViaProfile(ctx, secUID, false, true)
+	return c.checkLiveViaProfileWithStream(ctx, secUID, false, true, codecOrder)
 }
 
-func (c *Client) checkLiveViaProfile(ctx context.Context, secUID string, invalidated bool, allowReflowLookup bool) (site.LiveStatus, error) {
+func (c *Client) checkLiveViaProfileWithStream(ctx context.Context, secUID string, invalidated bool, allowReflowLookup bool, codecOrder []string) (site.LiveStatus, site.LiveStreamPlan, error) {
 	prof, err := c.GetUserProfile(ctx, secUID)
 	if err != nil {
-		return site.LiveStatus{}, err
+		return site.LiveStatus{}, site.LiveStreamPlan{}, err
 	}
 
 	if prof.RoomID == "" || prof.RoomID == "0" {
@@ -624,7 +631,7 @@ func (c *Client) checkLiveViaProfile(ctx context.Context, secUID string, invalid
 			Uname:             prof.Nickname,
 			Face:              prof.AvatarURL,
 			InvalidatedWebRID: invalidated,
-		}, nil
+		}, site.LiveStreamPlan{}, nil
 	}
 
 	// Try parsing embedded room_data first (0 extra requests!).
@@ -650,11 +657,17 @@ func (c *Client) checkLiveViaProfile(ctx context.Context, secUID string, invalid
 			}
 			var qID int
 			var qLabel, codec string
+			var plan site.LiveStreamPlan
 			if !audioOnly && embedded.StreamURL != nil {
-				if plan, sErr := selectFLVFromStreamURL(embedded.StreamURL, nil, c.LiveTransport(), c.allowLocalhost); sErr == nil {
-					qID = plan.Quality
-					qLabel = plan.QualityName
-					codec = plan.Codec
+				if p, sErr := selectFLVFromStreamURL(embedded.StreamURL, codecOrder, c.LiveTransport(), c.allowLocalhost); sErr == nil {
+					p.AccountUID = secUID
+					p.WebRID = webRID
+					p.RoomID = prof.RoomID
+					p.Status = site.LiveStateLive
+					plan = p
+					qID = p.Quality
+					qLabel = p.QualityName
+					codec = p.Codec
 				}
 			}
 			return site.LiveStatus{
@@ -672,17 +685,18 @@ func (c *Client) checkLiveViaProfile(ctx context.Context, secUID string, invalid
 				QualityName:       qLabel,
 				Codec:             codec,
 				InvalidatedWebRID: invalidated,
-			}, nil
+			}, plan, nil
 		}
 	}
 
 	if allowReflowLookup && c.canCallEndpoint(c.endpoints.LiveReflowInfo) {
 		reflowRoom, rErr := c.ReflowRoomInfo(ctx, prof.RoomID, secUID)
 		if rErr == nil {
-			return c.roomToLiveStatus(secUID, reflowRoom, invalidated), nil
+			st, plan := c.roomToLiveStatusAndPlan(secUID, reflowRoom, invalidated, codecOrder)
+			return st, plan, nil
 		}
 		if site.IsRoundStop(rErr) {
-			return site.LiveStatus{}, rErr
+			return site.LiveStatus{}, site.LiveStreamPlan{}, rErr
 		}
 	}
 
@@ -695,29 +709,39 @@ func (c *Client) checkLiveViaProfile(ctx context.Context, secUID string, invalid
 		Uname:             prof.Nickname,
 		Face:              prof.AvatarURL,
 		InvalidatedWebRID: invalidated,
-	}, nil
+	}, site.LiveStreamPlan{}, nil
 }
 
 func (c *Client) roomToLiveStatus(secUID string, room *LiveRoomDetail, invalidated bool) site.LiveStatus {
+	st, _ := c.roomToLiveStatusAndPlan(secUID, room, invalidated, nil)
+	return st
+}
+
+func (c *Client) roomToLiveStatusAndPlan(secUID string, room *LiveRoomDetail, invalidated bool, codecOrder []string) (site.LiveStatus, site.LiveStreamPlan) {
 	if room == nil {
 		return site.LiveStatus{
 			Site:              site.Douyin,
 			AccountUID:        secUID,
 			Status:            site.LiveStateOffline,
 			InvalidatedWebRID: invalidated,
-		}
+		}, site.LiveStreamPlan{}
 	}
 
 	state := site.LiveStateOffline
 	var qID int
 	var qLabel, codec string
+	var selectedPlan site.LiveStreamPlan
 	if room.RoomStatus == 2 && room.RoomID != "" {
 		if room.AudioOnly {
 			state = site.LiveStateAudioOnly
 		} else {
 			state = site.LiveStateLive
 			if room.StreamURL != nil {
-				if plan, err := selectFLVFromStreamURL(room.StreamURL, nil, c.LiveTransport(), c.allowLocalhost); err == nil {
+				if plan, err := SelectFLVStreamFromRoom(room, codecOrder, c.LiveTransport(), c.allowLocalhost); err == nil {
+					if plan.AccountUID == "" {
+						plan.AccountUID = secUID
+					}
+					selectedPlan = plan
 					qID = plan.Quality
 					qLabel = plan.QualityName
 					codec = plan.Codec
@@ -728,7 +752,7 @@ func (c *Client) roomToLiveStatus(secUID string, room *LiveRoomDetail, invalidat
 
 	return site.LiveStatus{
 		Site:              site.Douyin,
-		AccountUID:        secUID,
+		AccountUID:        firstNonEmpty(secUID, room.OwnerSecUID),
 		WebRID:            room.PreferredWebRID(),
 		RoomID:            room.RoomID,
 		Status:            state,
@@ -742,13 +766,22 @@ func (c *Client) roomToLiveStatus(secUID string, room *LiveRoomDetail, invalidat
 		QualityName:       qLabel,
 		Codec:             codec,
 		InvalidatedWebRID: invalidated,
-	}
+	}, selectedPlan
 }
 
 // SelectLiveStream resolves the target room and selects the highest-quality HTTP-FLV stream
 // (origin > uhd > hd > sd > ld), excluding only_audio=1 and reporting clear Chinese errors
 // on audio-only or HLS-only rooms (DEC-043).
 func (c *Client) SelectLiveStream(ctx context.Context, secUID string, roomOrWebRID string, codecOrder []string) (site.LiveStreamPlan, error) {
+	plan, _, err := c.SelectLiveStreamWithStatus(ctx, secUID, roomOrWebRID, codecOrder)
+	return plan, err
+}
+
+// SelectLiveStreamWithStatus resolves the target room and returns BOTH the selected HTTP-FLV
+// LiveStreamPlan and the parsed LiveStatus (Title, Cover, Uname, LiveSince, WebRID, Status)
+// from a single live API response. When the room is offline or audio-only, LiveStatus reflects
+// that state alongside the descriptive error so callers need not make a second CheckLiveStatus call.
+func (c *Client) SelectLiveStreamWithStatus(ctx context.Context, secUID string, roomOrWebRID string, codecOrder []string) (site.LiveStreamPlan, site.LiveStatus, error) {
 	secUID = strings.TrimSpace(secUID)
 	target := strings.TrimSpace(roomOrWebRID)
 	if target == "" && secUID != "" {
@@ -771,10 +804,18 @@ func (c *Client) SelectLiveStream(ctx context.Context, secUID string, roomOrWebR
 			c.clearCachedWebRID(secUID)
 			prof, pErr := c.GetUserProfile(ctx, secUID)
 			if pErr != nil {
-				return site.LiveStreamPlan{}, pErr
+				return site.LiveStreamPlan{}, site.LiveStatus{}, pErr
 			}
 			if prof.RoomID == "" || prof.RoomID == "0" {
-				return site.LiveStreamPlan{}, &site.Error{
+				return site.LiveStreamPlan{}, site.LiveStatus{
+					Site:              site.Douyin,
+					AccountUID:        secUID,
+					WebRID:            prof.WebRID,
+					Status:            site.LiveStateOffline,
+					Uname:             prof.Nickname,
+					Face:              prof.AvatarURL,
+					InvalidatedWebRID: true,
+				}, &site.Error{
 					Site:    site.Douyin,
 					Kind:    site.ErrKindUnavailable,
 					Message: "主播当前未开播",
@@ -786,10 +827,17 @@ func (c *Client) SelectLiveStream(ctx context.Context, secUID string, roomOrWebR
 	case secUID != "":
 		prof, pErr := c.GetUserProfile(ctx, secUID)
 		if pErr != nil {
-			return site.LiveStreamPlan{}, pErr
+			return site.LiveStreamPlan{}, site.LiveStatus{}, pErr
 		}
 		if prof.RoomID == "" || prof.RoomID == "0" {
-			return site.LiveStreamPlan{}, &site.Error{
+			return site.LiveStreamPlan{}, site.LiveStatus{
+				Site:       site.Douyin,
+				AccountUID: secUID,
+				WebRID:     prof.WebRID,
+				Status:     site.LiveStateOffline,
+				Uname:      prof.Nickname,
+				Face:       prof.AvatarURL,
+			}, &site.Error{
 				Site:    site.Douyin,
 				Kind:    site.ErrKindUnavailable,
 				Message: "主播当前未开播",
@@ -798,7 +846,7 @@ func (c *Client) SelectLiveStream(ctx context.Context, secUID string, roomOrWebR
 		room, err = c.ReflowRoomInfo(ctx, prof.RoomID, secUID)
 
 	default:
-		return site.LiveStreamPlan{}, &site.Error{
+		return site.LiveStreamPlan{}, site.LiveStatus{}, &site.Error{
 			Site:    site.Douyin,
 			Kind:    site.ErrKindBadRequest,
 			Message: "缺少抖音直播间标识或主播 sec_uid",
@@ -806,10 +854,15 @@ func (c *Client) SelectLiveStream(ctx context.Context, secUID string, roomOrWebR
 	}
 
 	if err != nil {
-		return site.LiveStreamPlan{}, err
+		return site.LiveStreamPlan{}, site.LiveStatus{}, err
 	}
 
-	return SelectFLVStreamFromRoom(room, codecOrder, c.LiveTransport(), c.allowLocalhost)
+	status, _ := c.roomToLiveStatusAndPlan(secUID, room, false, codecOrder)
+	plan, selErr := SelectFLVStreamFromRoom(room, codecOrder, c.LiveTransport(), c.allowLocalhost)
+	if selErr != nil {
+		return site.LiveStreamPlan{}, status, selErr
+	}
+	return plan, status, nil
 }
 
 // SelectFLVStreamFromRoom selects the best HTTP-FLV stream from a parsed LiveRoomDetail.

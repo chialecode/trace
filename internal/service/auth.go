@@ -392,6 +392,9 @@ func (b *Backend) PollQRLogin(ctx context.Context, flowID string) (bilibili.QRPo
 	}
 	if res.State == "confirmed" {
 		b.bili.ClearCaches()
+		if b.dl != nil {
+			b.dl.ClearBilibiliPlayPlans()
+		}
 		select {
 		case b.renewalWake <- struct{}{}:
 		default:
@@ -494,6 +497,9 @@ func (b *Backend) ImportCookie(ctx context.Context, rawCookie, rawRefreshToken s
 	}
 	// Note: bilibili.Client.LoginWithCookie already invokes SetAccountReplacingHandler
 	// when replacing a different logged-in account, so we do not pause a second time here.
+	if b.dl != nil {
+		b.dl.ClearBilibiliPlayPlans()
+	}
 	switched := prev.LoggedIn && prev.Mid != 0 && prev.Mid != st.Mid
 	b.logInfo(fmt.Sprintf("manual cookie imported: state=%s mid=%d", st.State, st.Mid))
 	b.finishSiteLogin(site.Bilibili, st.LoggedIn, st.State, switched, prevAuthPaused)
@@ -593,6 +599,9 @@ func (b *Backend) RefreshCookie(ctx context.Context) (credential.Status, error) 
 		}
 	}
 	if err == nil && st.LoggedIn && b.cred.CookieHeader() != before {
+		if b.dl != nil {
+			b.dl.ClearBilibiliPlayPlans()
+		}
 		// Renewal replaced the Cookie; the old one stops working, so the
 		// remote gets the new one (DEC-062 ③).
 		b.afterLocalLogin(site.Bilibili)
@@ -603,6 +612,9 @@ func (b *Backend) RefreshCookie(ctx context.Context) (credential.Status, error) 
 
 // Logout pauses Bilibili active tasks and live recordings, cancels any active QR login flow, and clears Bilibili credentials.
 func (b *Backend) Logout() (credential.Status, error) {
+	if b.dl != nil {
+		b.dl.ClearBilibiliPlayPlans()
+	}
 	b.pauseSiteActiveWork(site.Bilibili, "auth_required", "已退出哔哩哔哩登录，任务已暂停")
 	err := b.bili.LogoutCredential()
 	st := b.cred.Status()

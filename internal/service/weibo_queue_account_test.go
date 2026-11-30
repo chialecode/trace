@@ -302,10 +302,18 @@ func TestWeiboFullCacheQueueOriginalOnlyReuseBottomTipsAndSweep(t *testing.T) {
 			t.Fatalf("retweet/fast-retweet %s must NOT be cached by full cache", mid)
 		}
 	}
-	// Plain post and host post were complete in mymblog list -> reused from memory cache without calling statuses/show!
-	// Only longtext post (synthWeiboMidLong) needed statuses/show (+ longtext).
-	if got := h.wbShowReqs.Load(); got != 1 {
-		t.Fatalf("statuses/show calls = %d, want 1 (only truncated longtext post; complete list posts reused from memory)", got)
+	// Plain and host posts were complete in mymblog list -> 0-API reuse from memory cache;
+	// truncated longtext post (synthWeiboMidLong) expanded via Client.EnrichLongText (longtext only, 0 statuses/show)!
+	if got := h.wbShowReqs.Load(); got != 0 {
+		t.Fatalf("statuses/show calls = %d, want 0 (complete list posts reused from memory; truncated longtext expanded via longtext only)", got)
+	}
+	if got := h.wbLongTextReqs.Load(); got != 1 {
+		t.Fatalf("statuses/longtext calls = %d, want 1 (only truncated longtext post expanded)", got)
+	}
+	if longMeta, ok, err := h.backend.LibraryStore().GetItem("weibo:dynamic:" + synthWeiboMidLong); err != nil || !ok {
+		t.Fatalf("GetItem(long): ok=%v err=%v", ok, err)
+	} else if rawMeta, rErr := os.ReadFile(filepath.Join(longMeta.ItemDir, "item.json")); rErr != nil || !strings.Contains(string(rawMeta), "完整展开的合成长微博正文") {
+		t.Fatalf("expected expanded longtext in cached item.json, err=%v", rErr)
 	}
 	// Verify cache-queue.json on disk contains ZERO signed URLs or secrets.
 	queueRaw, err := os.ReadFile(filepath.Join(h.loc.DataDir, cacheQueueFileName))

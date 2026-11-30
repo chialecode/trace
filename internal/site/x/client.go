@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -60,6 +62,16 @@ const (
 
 	// OpAccountSettings is the rate-limit bucket key for GET api.x.com/1.1/account/settings.json.
 	OpAccountSettings = "AccountSettings"
+
+	// DefaultUserProfileCacheTTL bounds the short-lived in-memory GetUserByScreenName cache
+	// so ResolveLink -> XUser avoids issuing a duplicate GraphQL profile lookup.
+	DefaultUserProfileCacheTTL = 2 * time.Minute
+
+	// DefaultUserProfileCacheMaxEntries bounds the in-memory user profile cache size.
+	DefaultUserProfileCacheMaxEntries = 32
+
+	// maxKnownUserHandles caps the in-memory rest_id -> screen_name Referer lookup table.
+	maxKnownUserHandles = 256
 )
 
 // Endpoints holds configurable X web API URLs for production and httptest fixtures.
@@ -167,6 +179,13 @@ type Client struct {
 	rlMu                    sync.Mutex
 	rateLimits              map[string]RateLimitState
 	consecutiveHeaderless88 int
+
+	profCacheMu      sync.Mutex
+	profCacheSession string
+	profCacheSeq     uint64
+	profByHandle     map[string]cachedUserProfile
+	profByRestID     map[string]cachedUserProfile
+	handleByRestID   map[string]string
 
 	cbMu             sync.RWMutex
 	autoBudget       func(ctx context.Context, source string, endpoint string) error
@@ -330,6 +349,9 @@ func NewClient(opts ClientOptions) *Client {
 		sleepFn:              sleepFn,
 		entropy:              ent,
 		rateLimits:           make(map[string]RateLimitState),
+		profByHandle:         make(map[string]cachedUserProfile),
+		profByRestID:         make(map[string]cachedUserProfile),
+		handleByRestID:       make(map[string]string),
 		onCT0Updated:         opts.OnCT0Updated,
 		onFrontendCharge:     opts.OnFrontendCharge,
 	}
@@ -548,6 +570,7 @@ func (c *Client) checkOperationRateLimit(ctx context.Context, operation, endpoin
 			ResetAt:      st.ResetAt,
 			BlockedUntil: st.BlockedUntil,
 			RetryAfter:   wait,
+			Local:        true,
 		}
 		se := &site.Error{
 			Site:     SiteID,
@@ -556,10 +579,30 @@ func (c *Client) checkOperationRateLimit(ctx context.Context, operation, endpoin
 			Message:  FormatRateLimitMessage(wait),
 			Err:      rlErr,
 		}
-		c.ReportAutomaticError(ctx, se)
-		return se
+		// Local proactive single-operation braking must NOT invoke ReportAutomaticError
+		// so unrelated X operations and site-wide ConsecutiveFailures are not escalated.
+		return &localRateLimitError{siteErr: se, rlErr: rlErr}
 	}
 	return nil
+}
+
+func (c *Client) softRateLimitMinInterval(ctx context.Context, operation string, base time.Duration) time.Duration {
+	if operation == "" || base <= 0 || site.IsManualProbe(ctx) {
+		return base
+	}
+	c.rlMu.Lock()
+	st, ok := c.rateLimits[operation]
+	c.rlMu.Unlock()
+	if !ok || st.Remaining <= 1 || st.Remaining > 5 {
+		return base
+	}
+	now := c.nowFn().UTC()
+	if !st.ResetAt.IsZero() && !now.Before(st.ResetAt) {
+		return base
+	}
+	// Smoothly slow pacing as an operation approaches the proactive brake:
+	// Remaining 5 -> 1.5x, 4 -> 2.0x, 3 -> 2.5x, 2 -> 3.0x base interval.
+	return base * time.Duration(8-st.Remaining) / 2
 }
 
 func (c *Client) recordOperationRateLimit(operation string, hdr http.Header) ParsedRateLimitHeaders {
@@ -614,6 +657,10 @@ func (c *Client) updateHeaderless88Counter(statusCode int, rlHeaders ParsedRateL
 // ---------- Serial Gate, Pacing & Quota Hooks ----------
 
 func (c *Client) acquireSlotAndPace(ctx context.Context) (func(), error) {
+	return c.acquireSlotAndPaceForOp(ctx, "")
+}
+
+func (c *Client) acquireSlotAndPaceForOp(ctx context.Context, operation string) (func(), error) {
 	select {
 	case <-ctx.Done():
 		return nil, &site.Error{
@@ -634,7 +681,7 @@ func (c *Client) acquireSlotAndPace(ctx context.Context) (func(), error) {
 	}
 
 	c.paceMu.Lock()
-	minInterval := c.minInterval
+	minInterval := c.softRateLimitMinInterval(ctx, operation, c.minInterval)
 	if minInterval > 0 {
 		now := c.nowFn()
 		var wait time.Duration
@@ -961,6 +1008,8 @@ type apiRequestSpec struct {
 	operation       string
 	endpoint        string
 	query           url.Values
+	rawQuery        string
+	contentType     string
 	bearerHeader    string
 	referer         string
 	origin          string
@@ -1109,7 +1158,9 @@ func (c *Client) executeRawAPIRequest(ctx context.Context, spec apiRequestSpec) 
 	if err := c.validateAPIURL(parsedURL); err != nil {
 		return nil, err
 	}
-	if len(spec.query) > 0 {
+	if spec.rawQuery != "" {
+		parsedURL.RawQuery = spec.rawQuery
+	} else if len(spec.query) > 0 {
 		q := parsedURL.Query()
 		for k, vals := range spec.query {
 			q.Del(k)
@@ -1140,7 +1191,7 @@ func (c *Client) executeRawAPIRequest(ctx context.Context, spec apiRequestSpec) 
 			return nil, err
 		}
 
-		release, err := c.acquireSlotAndPace(ctx)
+		release, err := c.acquireSlotAndPaceForOp(ctx, spec.operation)
 		if err != nil {
 			return nil, err
 		}
@@ -1273,17 +1324,29 @@ func (c *Client) applyAPIHeaders(req *http.Request, spec apiRequestSpec, cookieH
 	if ref == "" {
 		ref = DefaultReferer
 	}
+	secFetchSite := c.secFetchSite(ref, req.URL)
 	req.Header.Set("Referer", ref)
 	req.Header.Set("Sec-Fetch-Dest", "empty")
 	req.Header.Set("Sec-Fetch-Mode", "cors")
-	req.Header.Set("Sec-Fetch-Site", c.secFetchSite(ref, req.URL))
+	req.Header.Set("Sec-Fetch-Site", secFetchSite)
 	req.Header.Set("x-twitter-active-user", "yes")
 	req.Header.Set("x-twitter-client-language", c.clientLanguage)
-	orig := spec.origin
-	if orig == "" {
-		orig = DefaultOrigin
+	if spec.contentType != "" {
+		req.Header.Set("Content-Type", spec.contentType)
+	} else {
+		req.Header.Del("Content-Type")
 	}
-	req.Header.Set("Origin", orig)
+	// Real desktop Chrome never sends Origin on same-origin GET requests (only on cross-origin
+	// CORS such as x.com -> api.x.com or non-GET methods).
+	if req.Method != http.MethodGet || secFetchSite != "same-origin" {
+		orig := spec.origin
+		if orig == "" {
+			orig = DefaultOrigin
+		}
+		req.Header.Set("Origin", orig)
+	} else {
+		req.Header.Del("Origin")
+	}
 
 	if spec.bearerHeader != "" {
 		req.Header.Set("Authorization", spec.bearerHeader)
@@ -1359,6 +1422,7 @@ func (c *Client) markAuthExpired(reason string) {
 	if strings.TrimSpace(reason) == "" {
 		reason = "X 登录状态已失效，请重新粘贴 Cookie 登录"
 	}
+	c.clearUserProfileCache()
 	if c.cred != nil {
 		_, _ = c.cred.MarkState("expired", reason)
 	}
@@ -1367,6 +1431,253 @@ func (c *Client) markAuthExpired(reason string) {
 	c.cbMu.RUnlock()
 	if cb != nil {
 		cb(reason)
+	}
+}
+
+// ---------- Short-TTL In-Memory User Profile & Handle Referer Cache ----------
+
+type cachedUserProfile struct {
+	profile   *UserProfile
+	expiresAt time.Time
+	seq       uint64
+}
+
+func cloneUserProfile(p *UserProfile) *UserProfile {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	if len(p.PinnedTweetIDs) > 0 {
+		cp.PinnedTweetIDs = append([]string(nil), p.PinnedTweetIDs...)
+	}
+	return &cp
+}
+
+func (c *Client) currentProfileCacheSession() string {
+	if c.cred == nil {
+		return ""
+	}
+	cleaned := credential.CleanXCookieMap(c.cred.Cookies())
+	authToken := strings.TrimSpace(cleaned["auth_token"])
+	twid := strings.TrimSpace(cleaned["twid"])
+	if authToken == "" && twid == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(authToken + "\x00" + twid))
+	return hex.EncodeToString(sum[:16])
+}
+
+type bypassProfileCacheCtxKey struct{}
+
+// WithBypassProfileCache returns a derived context instructing GetUserByRestId
+// and GetUserByScreenName to bypass the 2m in-memory profile cache and perform a
+// live upstream request (for example when probing out of active site-wide backoff).
+func WithBypassProfileCache(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, bypassProfileCacheCtxKey{}, true)
+}
+
+func shouldBypassProfileCache(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(bypassProfileCacheCtxKey{}).(bool)
+	return v
+}
+
+// ClearProfileCache evicts all entries from the short-lived in-memory user profile cache.
+func (c *Client) ClearProfileCache() {
+	if c == nil {
+		return
+	}
+	c.clearUserProfileCache()
+}
+
+func (c *Client) clearUserProfileCache() {
+	c.profCacheMu.Lock()
+	clear(c.profByHandle)
+	clear(c.profByRestID)
+	clear(c.handleByRestID)
+	c.profCacheSession = ""
+	c.profCacheMu.Unlock()
+}
+
+func (c *Client) syncProfileCacheSessionLocked() string {
+	session := c.currentProfileCacheSession()
+	if session != c.profCacheSession {
+		clear(c.profByHandle)
+		clear(c.profByRestID)
+		clear(c.handleByRestID)
+		c.profCacheSession = session
+	}
+	return session
+}
+
+func (c *Client) getCachedUserByScreenName(handle string) (*UserProfile, bool) {
+	key := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(handle, "@")))
+	if key == "" {
+		return nil, false
+	}
+	now := c.nowFn().UTC()
+	c.profCacheMu.Lock()
+	defer c.profCacheMu.Unlock()
+	if c.syncProfileCacheSessionLocked() == "" {
+		return nil, false
+	}
+	entry, ok := c.profByHandle[key]
+	if !ok || entry.profile == nil {
+		return nil, false
+	}
+	if !now.Before(entry.expiresAt) {
+		delete(c.profByHandle, key)
+		if cur, hasID := c.profByRestID[entry.profile.RestID]; hasID && cur.seq == entry.seq {
+			delete(c.profByRestID, entry.profile.RestID)
+		}
+		return nil, false
+	}
+	return cloneUserProfile(entry.profile), true
+}
+
+func (c *Client) getCachedUserByRestID(restID string) (*UserProfile, bool) {
+	id := strings.TrimSpace(restID)
+	if id == "" {
+		return nil, false
+	}
+	now := c.nowFn().UTC()
+	c.profCacheMu.Lock()
+	defer c.profCacheMu.Unlock()
+	if c.syncProfileCacheSessionLocked() == "" {
+		return nil, false
+	}
+	entry, ok := c.profByRestID[id]
+	if !ok || entry.profile == nil {
+		return nil, false
+	}
+	if !now.Before(entry.expiresAt) {
+		delete(c.profByRestID, id)
+		hKey := strings.ToLower(strings.TrimSpace(entry.profile.ScreenName))
+		if hKey != "" {
+			if cur, hasH := c.profByHandle[hKey]; hasH && cur.seq == entry.seq {
+				delete(c.profByHandle, hKey)
+			}
+		}
+		return nil, false
+	}
+	return cloneUserProfile(entry.profile), true
+}
+
+func (c *Client) putCachedUserProfile(prof *UserProfile) {
+	if prof == nil {
+		return
+	}
+	hKey := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(prof.ScreenName, "@")))
+	idKey := strings.TrimSpace(prof.RestID)
+	if hKey == "" || idKey == "" {
+		return
+	}
+	now := c.nowFn().UTC()
+	c.profCacheMu.Lock()
+	defer c.profCacheMu.Unlock()
+	if c.syncProfileCacheSessionLocked() == "" {
+		return
+	}
+	// Purge expired entries before enforcing the 32-entry cap.
+	for k, e := range c.profByHandle {
+		if !now.Before(e.expiresAt) {
+			delete(c.profByHandle, k)
+			if e.profile != nil {
+				if cur, ok := c.profByRestID[e.profile.RestID]; ok && cur.seq == e.seq {
+					delete(c.profByRestID, e.profile.RestID)
+				}
+			}
+		}
+	}
+	if _, exists := c.profByHandle[hKey]; !exists && len(c.profByHandle) >= DefaultUserProfileCacheMaxEntries {
+		var oldestKey string
+		var oldestEntry cachedUserProfile
+		first := true
+		for k, e := range c.profByHandle {
+			if first || e.seq < oldestEntry.seq {
+				first = false
+				oldestKey = k
+				oldestEntry = e
+			}
+		}
+		if oldestKey != "" {
+			delete(c.profByHandle, oldestKey)
+			if oldestEntry.profile != nil {
+				if cur, ok := c.profByRestID[oldestEntry.profile.RestID]; ok && cur.seq == oldestEntry.seq {
+					delete(c.profByRestID, oldestEntry.profile.RestID)
+				}
+			}
+		}
+	}
+	c.profCacheSeq++
+	entry := cachedUserProfile{
+		profile:   cloneUserProfile(prof),
+		expiresAt: now.Add(DefaultUserProfileCacheTTL),
+		seq:       c.profCacheSeq,
+	}
+	c.profByHandle[hKey] = entry
+	c.profByRestID[idKey] = entry
+	c.rememberUserHandleLocked(idKey, prof.ScreenName)
+}
+
+func (c *Client) rememberUserHandle(restID, screenName string) {
+	id := strings.TrimSpace(restID)
+	handle := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(screenName), "@"))
+	if id == "" || handle == "" || !reValidXScreenName.MatchString(handle) {
+		return
+	}
+	c.profCacheMu.Lock()
+	c.syncProfileCacheSessionLocked()
+	c.rememberUserHandleLocked(id, handle)
+	c.profCacheMu.Unlock()
+}
+
+func (c *Client) rememberUserHandleLocked(restID, screenName string) {
+	handle := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(screenName), "@"))
+	if restID == "" || handle == "" || !reValidXScreenName.MatchString(handle) {
+		return
+	}
+	if _, exists := c.handleByRestID[restID]; !exists && len(c.handleByRestID) >= maxKnownUserHandles {
+		clear(c.handleByRestID)
+	}
+	c.handleByRestID[restID] = handle
+}
+
+func (c *Client) knownUserHandle(restID string) string {
+	id := strings.TrimSpace(restID)
+	if id == "" {
+		return ""
+	}
+	c.profCacheMu.Lock()
+	defer c.profCacheMu.Unlock()
+	c.syncProfileCacheSessionLocked()
+	return c.handleByRestID[id]
+}
+
+func (c *Client) userProfileReferer(restID, knownHandle, tab string) string {
+	handle := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(knownHandle), "@"))
+	if handle == "" || !reValidXScreenName.MatchString(handle) {
+		handle = c.knownUserHandle(restID)
+	}
+	if handle == "" {
+		return "https://x.com/i/user/" + restID
+	}
+	switch tab {
+	case ProfileTabReplies:
+		return "https://x.com/" + handle + "/with_replies"
+	case ProfileTabMedia:
+		return "https://x.com/" + handle + "/media"
+	case ProfileTabHighlights:
+		return "https://x.com/" + handle + "/highlights"
+	case ProfileTabArticles:
+		return "https://x.com/" + handle + "/articles"
+	default:
+		return "https://x.com/" + handle
 	}
 }
 

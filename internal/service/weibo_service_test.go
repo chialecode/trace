@@ -96,12 +96,13 @@ type weiboThreeSiteHarness struct {
 	dyReqs   atomic.Int64
 	wbReqs   atomic.Int64
 
-	wbShowReqs   atomic.Int64
-	wbMyMblogReq atomic.Int64
-	wbCDNReqs    atomic.Int64
-	wbGroupReqs  atomic.Int64
-	wbFavReqs    atomic.Int64
-	wbLikeReqs   atomic.Int64
+	wbShowReqs     atomic.Int64
+	wbLongTextReqs atomic.Int64
+	wbMyMblogReq   atomic.Int64
+	wbCDNReqs      atomic.Int64
+	wbGroupReqs    atomic.Int64
+	wbFavReqs      atomic.Int64
+	wbLikeReqs     atomic.Int64
 
 	wbMode          atomic.Value // "ok", "expired", "risk418", "mismatch"
 	wbBottomTips    atomic.Bool
@@ -260,6 +261,7 @@ func newWeiboThreeSiteHarness(t *testing.T, extraOpts ...func(*Options)) *weiboT
 			_, _ = fmt.Fprint(w, h.weiboPostJSON(id, cdn))
 
 		case "/ajax/statuses/longtext":
+			h.wbLongTextReqs.Add(1)
 			id := r.URL.Query().Get("id")
 			_, _ = fmt.Fprintf(w, `{"ok":1,"data":{"longTextContent":"完整展开的合成长微博正文 %s 含多段文字。"}}`, id)
 

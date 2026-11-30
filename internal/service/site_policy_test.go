@@ -29,8 +29,8 @@ func TestBackendSitePoliciesLiveApplyQueueWakeAndSnapshotSync(t *testing.T) {
 	if gotMin, gotJit := b.x.Pacing(); gotMin != 4000*time.Millisecond || gotJit != 2000*time.Millisecond {
 		t.Fatalf("initial X client pacing = (%v, %v), want (4s, 2s)", gotMin, gotJit)
 	}
-	if gotMin, gotJit := b.bili.Pacing(); gotMin != 500*time.Millisecond || gotJit != 0 {
-		t.Fatalf("initial Bilibili client pacing = (%v, %v), want (500ms, 0)", gotMin, gotJit)
+	if gotMin, gotJit := b.bili.Pacing(); gotMin != 500*time.Millisecond || gotJit != 250*time.Millisecond {
+		t.Fatalf("initial Bilibili client pacing = (%v, %v), want (500ms, 250ms)", gotMin, gotJit)
 	}
 	statuses := b.SchedulerStatuses()
 	if statuses["x"].HourlyQuotaLimit != 150 || statuses["x"].RoundAccountCap != 15 {

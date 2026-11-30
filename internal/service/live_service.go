@@ -101,11 +101,20 @@ func (b *Backend) LiveStatuses(ctx context.Context, accountKeys []string) ([]Liv
 			}
 		} else {
 			for _, secUID := range douyinUIDs {
+				if ctx.Err() != nil {
+					if firstErr == nil {
+						firstErr = ctx.Err()
+					}
+					break
+				}
 				cachedWebRID := b.lookupAccountWebRID(secUID)
 				rs, err := b.live.CheckAccountLiveStatus(ctx, site.Douyin, secUID, cachedWebRID, false)
 				if err != nil {
 					if firstErr == nil {
 						firstErr = err
+					}
+					if site.IsRoundStop(err) {
+						break
 					}
 					continue
 				}

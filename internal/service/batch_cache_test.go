@@ -303,11 +303,11 @@ func TestCacheQueueSkipsCachedDuplicatesAndOrdinaryItemErrors(t *testing.T) {
 	}
 
 	// Drive 4 inter-item waits (after d1, after the failed d4, after d5, after p1-a); p1-b is the
-	// last item so the task completes immediately.
+	// last item so the task completes immediately. Default Bilibili Balanced QueueItemMinSec is 20s.
 	for step := 0; step < 4; step++ {
 		dur, _ := clock.WaitForPendingTimer(t, 2*time.Second)
-		if dur != 40*time.Second {
-			t.Fatalf("step %d timer = %v, want 40s", step, dur)
+		if dur != 20*time.Second {
+			t.Fatalf("step %d timer = %v, want 20s", step, dur)
 		}
 		clock.Advance(dur)
 	}

@@ -45,6 +45,19 @@ func TestSiteRequestPolicyDefaultsPresetsAndBackwardCompatibility(t *testing.T) 
 	if wb := got.SitePolicy(site.Weibo); wb.BackoffStrategy != BackoffStrategyGentle || wb.QueueZeroAPIMinSec != 8 || wb.QueueZeroAPIMaxSec != 20 {
 		t.Fatalf("weibo default policy did not preserve DEC-089 defaults: %+v", wb)
 	}
+	if bili := got.SitePolicy(site.Bilibili); bili.APIJitterMaxMs != 250 ||
+		bili.QueueItemMinSec != 20 || bili.QueueItemMaxSec != 50 ||
+		bili.QueueZeroAPIMinSec != 6 || bili.QueueZeroAPIMaxSec != 15 ||
+		bili.QueueLongRestMinItems != 25 || bili.QueueLongRestMaxItems != 45 ||
+		bili.QueueLongRestMinMin != 3 || bili.QueueLongRestMaxMin != 8 {
+		t.Fatalf("bilibili default policy mismatch: %+v", bili)
+	}
+	if dy := got.SitePolicy(site.Douyin); dy.QueueZeroAPIMinSec != 6 || dy.QueueZeroAPIMaxSec != 15 {
+		t.Fatalf("douyin default policy missing 0-API pacing: %+v", dy)
+	}
+	if xp := got.SitePolicy(site.X); xp.QueueZeroAPIMinSec != 6 || xp.QueueZeroAPIMaxSec != 15 {
+		t.Fatalf("x default policy missing 0-API pacing: %+v", xp)
+	}
 
 	// Verify all 3 presets normalize cleanly for every site and round-trip their Preset label.
 	for _, sid := range site.All() {

@@ -542,9 +542,17 @@ func (m *Manager) pollLoop(ctx context.Context) {
 		// Rounds start an interval apart: the Douyin checks spaced through
 		// the round do not push the next one back.
 		roundStart := time.Now()
+		sec := cfg.PollIntervalSeconds
+		if sec < 60 {
+			sec = 60
+		}
+		// Honor statusCacheTTL when pollLoop overlaps with a recent subscription-round
+		// or manual refresh, while leaving a 5s margin below the poll interval so
+		// scheduled 60s ticks never accidentally hit their own previous cache entry.
+		pollCacheTTL := min(statusCacheTTL, max(time.Duration(sec)*time.Second-5*time.Second, 5*time.Second))
 		if (cfg.PollEnabled || hasBiliAuto) && m.client != nil && m.client.HasAuth() && len(biliUIDs) > 0 {
 			if !m.isSiteInBackoff(site.Bilibili) {
-				_, _ = m.refreshAccounts(bilibili.WithAutomaticRequests(ctx, "live"), biliUIDs, true, true, true)
+				_, _ = m.refreshAccountsWithTTL(bilibili.WithAutomaticRequests(ctx, "live"), biliUIDs, true, false, true, pollCacheTTL)
 			}
 		}
 
@@ -554,10 +562,6 @@ func (m *Manager) pollLoop(ctx context.Context) {
 			}
 		}
 
-		sec := cfg.PollIntervalSeconds
-		if sec < 60 {
-			sec = 60
-		}
 		timer := time.NewTimer(max(time.Duration(sec)*time.Second-time.Since(roundStart), time.Second))
 		select {
 		case <-ctx.Done():
