@@ -2801,21 +2801,6 @@ func (m *Manager) materializeWeiboEditHistory(
 	return library.SanitizeItemEditHistory(out), nil
 }
 
-// weiboPlanHasStaticImagePages reports whether this Weibo plan contains at least
-// one static (non-GIF, non-video) image page that could carry a watermark.
-func weiboPlanHasStaticImagePages(plan WorkDownloadPlan) bool {
-	for _, p := range plan.Pages {
-		k := strings.ToLower(strings.TrimSpace(p.Kind))
-		if k == "gif" || k == "video" {
-			continue
-		}
-		if len(p.ImageURLs) > 0 || strings.TrimSpace(p.WatermarkFreeURL) != "" {
-			return true
-		}
-	}
-	return false
-}
-
 // weiboPlanRanNoWMStandard reports whether this Weibo post plan includes at least
 // one static (non-GIF, non-video) page whose /oslarge/ watermark-free companion
 // URL was evaluated during this cache run (DEC-079).
@@ -2851,36 +2836,95 @@ func applyWeiboPostStandardAndNoWMState(
 	if meta == nil {
 		return
 	}
-	hasStatic := weiboPlanHasStaticImagePages(plan) || library.WeiboHasStaticImageSlots(*meta)
+	hasLocalStatic := library.WeiboHasStaticImageSlots(*meta)
+	isComplete := meta.Status == "complete" && len(meta.Missing) == 0
 	ranNoWM := weiboPlanRanNoWMStandard(plan)
 	missingSlots := library.WeiboStaticImageSlotsMissingNoWM(*meta)
 
 	if anyNoWMDeferred {
-		meta.WeiboNoWMState = library.WeiboNoWMStatePending
-		if canCarryPrevNoWM &&
-			meta.Status == "complete" && len(meta.Missing) == 0 &&
+		if hasLocalStatic || len(missingSlots) > 0 {
+			meta.WeiboNoWMState = library.WeiboNoWMStatePending
+		}
+		if canCarryPrevNoWM && isComplete &&
 			previous.CacheStandardVersion >= library.WeiboCacheStandardVersion {
 			meta.CacheStandardVersion = library.WeiboCacheStandardVersion
 		}
 		return
 	}
 
-	if meta.Status == "complete" && len(meta.Missing) == 0 {
+	if isComplete {
 		meta.CacheStandardVersion = library.WeiboCacheStandardVersion
 	}
 
-	if !hasStatic && len(missingSlots) == 0 {
+	if !hasLocalStatic {
+		// Zero static images on disk (pure text/video/GIF, or a partial stub where
+		// every planned static image failed to download): never fabricate "checked".
 		return
 	}
-	if ranNoWM || len(missingSlots) == 0 {
-		meta.WeiboNoWMState = library.WeiboNoWMStateChecked
+	if ranNoWM {
+		// Only mark "checked" when all non-permanently-unavailable planned static
+		// pages were saved and evaluated; transient partial failures stay "" so they
+		// never override another node's "pending" state during MergeItemMetadata.
+		if isComplete || weiboAllNonDeadPlannedStaticPagesSaved(plan, *meta) {
+			meta.WeiboNoWMState = library.WeiboNoWMStateChecked
+		}
 		return
 	}
-	if canCarryPrevNoWM && weiboPrevEvaluatedAllMissingNoWMSlots(previous, missingSlots) {
+	if len(missingSlots) == 0 {
+		// All static slots already have companions; only mark "checked" when all
+		// non-permanently-unavailable planned static pages were saved so a transient
+		// partial failure never suppresses later merges.
+		if isComplete || weiboAllNonDeadPlannedStaticPagesSaved(plan, *meta) {
+			meta.WeiboNoWMState = library.WeiboNoWMStateChecked
+		}
+		return
+	}
+	if canCarryPrevNoWM && (isComplete || weiboAllNonDeadPlannedStaticPagesSaved(plan, *meta)) &&
+		weiboPrevEvaluatedAllMissingNoWMSlots(previous, missingSlots) {
 		meta.WeiboNoWMState = library.WeiboNoWMStateChecked
 		return
 	}
 	meta.WeiboNoWMState = library.WeiboNoWMStatePending
+}
+
+func weiboAllNonDeadPlannedStaticPagesSaved(plan WorkDownloadPlan, meta library.ItemMetadata) bool {
+	if len(plan.Pages) == 0 {
+		return true
+	}
+	savedByIdx := make(map[int]string, len(meta.NotePages))
+	for i, pg := range meta.NotePages {
+		idx := pg.Index
+		if idx <= 0 {
+			idx = i + 1
+		}
+		savedByIdx[idx] = strings.TrimSpace(pg.Image)
+	}
+	deadByItem := make(map[string]bool, len(meta.Missing))
+	for _, m := range meta.Missing {
+		if strings.Contains(m.Reason, WeiboImageUnavailableReason) {
+			deadByItem[strings.ToLower(strings.TrimSpace(m.Item))] = true
+		}
+	}
+	for i, p := range plan.Pages {
+		k := strings.ToLower(strings.TrimSpace(p.Kind))
+		if k == "gif" || k == "video" {
+			continue
+		}
+		if len(p.ImageURLs) == 0 && strings.TrimSpace(p.WatermarkFreeURL) == "" {
+			continue
+		}
+		idx := p.Index
+		if idx <= 0 {
+			idx = i + 1
+		}
+		if savedByIdx[idx] != "" {
+			continue
+		}
+		if !deadByItem[fmt.Sprintf("page_%02d", idx)] {
+			return false
+		}
+	}
+	return true
 }
 
 func weiboPrevEvaluatedAllMissingNoWMSlots(previous library.ItemMetadata, missingSlots []library.WeiboStaticImageSlot) bool {

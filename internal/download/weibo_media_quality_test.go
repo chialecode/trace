@@ -1272,3 +1272,216 @@ func TestWeiboNoWMStateDecoupledStampingAndV6PendingFastCDNBackfill(t *testing.T
 			gotLeg.CacheStandardVersion, gotLeg.WeiboNoWMState, gotLeg.NotePages)
 	}
 }
+
+func TestWeiboNoWMPartialStubsNeverFabricateCheckedState(t *testing.T) {
+	fullJPG := makeWatermarkTestJPEG(t, 1080, 1440, color.RGBA{R: 60, G: 130, B: 210, A: 255})
+	nowmJPG := makeWatermarkTestJPEG(t, 1080, 1440, color.RGBA{R: 90, G: 190, B: 100, A: 255})
+	placeholderGIF := syntheticWeiboPlaceholderGIF480x360(t)
+
+	mgr, libStore, _, dbPath, _ := setupDouyinDownloadTestEnv(t, http.NotFoundHandler(), 2)
+	cacheDir := filepath.Join(filepath.Dir(dbPath), "cache")
+	mgr.SetImageCDNFallbackProviders(nil)
+	mgr.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
+		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			p := req.URL.Path
+			switch {
+			case strings.Contains(p, "transient_503"):
+				return &http.Response{
+					StatusCode: http.StatusServiceUnavailable,
+					Header:     http.Header{"Content-Type": []string{"text/plain"}},
+					Body:       io.NopCloser(strings.NewReader("503")),
+				}, nil
+			case strings.Contains(p, "dead_placeholder"):
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					ContentLength: int64(len(placeholderGIF)),
+					Header:        http.Header{"Content-Type": []string{"image/gif"}},
+					Body:          io.NopCloser(bytes.NewReader(placeholderGIF)),
+				}, nil
+			case strings.Contains(p, "/oslarge/"):
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Header:     http.Header{"Content-Type": []string{"text/plain"}},
+					Body:       io.NopCloser(strings.NewReader("404")),
+				}, nil
+			case strings.Contains(p, "/large/"):
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					ContentLength: int64(len(fullJPG)),
+					Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+					Body:          io.NopCloser(bytes.NewReader(fullJPG)),
+				}, nil
+			default:
+				return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("404"))}, nil
+			}
+		})
+	})
+
+	// A. removeWM=false: sole planned static image returns 503 -> 0-image partial stub MUST keep WeiboNoWMState == ""
+	// (never fabricate "checked", so multi-node MergeItemMetadata with a complete "pending" node preserves "pending").
+	planA := WorkDownloadPlanFromSite(site.DownloadPlan{
+		Site:         site.Weibo,
+		ItemKey:      "weibo:dynamic:5099800000000021",
+		TargetID:     "5099800000000021",
+		Kind:         "image_note",
+		CanonicalURL: "https://weibo.com/1000000001/O00098021",
+		AuthorUID:    "1000000001",
+		AuthorName:   "合成博主",
+		Title:        "单图瞬时失败残缺桩",
+		Desc:         "单图瞬时失败残缺桩",
+		Images: []site.MediaImageAsset{
+			{Index: 1, MediaRole: "image", Width: 1080, Height: 1440, ImageURLs: []string{"https://wx1.sinaimg.cn/large/transient_503_a.jpg"}},
+		},
+		Media: site.WeiboMediaTransport("Mozilla/5.0 Test", false),
+	})
+	planA.Pages[0].MediaID = "transient_503_a"
+	tA, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: planA.TargetID, Kind: "dynamic", Plan: &planA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft := waitForTaskTerminal(t, mgr, tA.TaskID, 10*time.Second); ft.Status != "partial" {
+		t.Fatalf("Subcase A expected partial task, got %+v", ft)
+	}
+	gotA, ok, _ := libStore.GetItem(planA.ItemKey)
+	if !ok || gotA.Status != "partial" || gotA.WeiboNoWMState != "" || gotA.CacheStandardVersion >= library.WeiboCacheStandardVersion {
+		t.Fatalf("Subcase A 0-image partial stub must stay state=\"\" and <v6, got status=%q std=%d state=%q pages=%+v",
+			gotA.Status, gotA.CacheStandardVersion, gotA.WeiboNoWMState, gotA.NotePages)
+	}
+	peerPending := gotA
+	peerPending.Status = "complete"
+	peerPending.Missing = nil
+	peerPending.CacheStandardVersion = library.WeiboCacheStandardVersion
+	peerPending.WeiboNoWMState = library.WeiboNoWMStatePending
+	peerPending.NotePages = []library.NotePageRecord{{Index: 1, Kind: "image", Image: "images/01.jpg", MediaID: "transient_503_a", Width: 1080, Height: 1440}}
+	mergedA, _ := library.MergeItemMetadata(gotA, peerPending, library.MergeKeepLocal, nil)
+	if mergedA.WeiboNoWMState != library.WeiboNoWMStatePending {
+		t.Fatalf("Subcase A merging partial stub with complete pending peer must yield pending, got %q", mergedA.WeiboNoWMState)
+	}
+
+	// B. removeWM=false: 2-page post where page 1 already has NoWM companion on disk and page 2 transiently fails (503).
+	// Even though missingSlots==0 on disk, post is partial with a transient static-page failure -> WeiboNoWMState MUST stay "".
+	dirB := filepath.Join(cacheDir, "weibo", "100001", "posts", "5099800000000022")
+	if err := os.MkdirAll(filepath.Join(dirB, "images"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dirB, "images", "01.jpg"), fullJPG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dirB, "images", "01_nowm.jpg"), nowmJPG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := libStore.SaveItem(dirB, library.ItemMetadata{
+		Site: "weibo", Kind: "dynamic", ID: "5099800000000022", RawID: "5099800000000022",
+		Title: "双图局部瞬时失败", Text: "双图局部瞬时失败", Status: "partial",
+		CacheStandardVersion: 2,
+		Author:               library.ItemAuthor{Site: "weibo", UID: "100001", Name: "合成博主"},
+		Media: []library.MediaFile{
+			{Role: "image", Path: "images/01.jpg", Bytes: int64(len(fullJPG)), SHA256: sha256HexBytes(fullJPG), Width: 1080, Height: 1440},
+			{Role: "image_nowm", Path: "images/01_nowm.jpg", Bytes: int64(len(nowmJPG)), SHA256: sha256HexBytes(nowmJPG), Width: 1080, Height: 1440},
+		},
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "image", Image: "images/01.jpg", NoWatermark: "images/01_nowm.jpg", MediaID: "ok_page_01", Width: 1080, Height: 1440},
+		},
+		Missing: []library.MissingRecord{{Item: "page_02", Reason: "第 02 张图片下载失败"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	planB := WorkDownloadPlanFromSite(site.DownloadPlan{
+		Site:         site.Weibo,
+		ItemKey:      "weibo:dynamic:5099800000000022",
+		TargetID:     "5099800000000022",
+		Kind:         "image_note",
+		CanonicalURL: "https://weibo.com/1000000001/O00098022",
+		AuthorUID:    "1000000001",
+		AuthorName:   "合成博主",
+		Title:        "双图局部瞬时失败",
+		Desc:         "双图局部瞬时失败",
+		Images: []site.MediaImageAsset{
+			{Index: 1, MediaRole: "image", Width: 1080, Height: 1440, ImageURLs: []string{"https://wx1.sinaimg.cn/large/ok_page_01.jpg"}},
+			{Index: 2, MediaRole: "image", Width: 1080, Height: 1440, ImageURLs: []string{"https://wx1.sinaimg.cn/large/transient_503_b2.jpg"}},
+		},
+		Media: site.WeiboMediaTransport("Mozilla/5.0 Test", false),
+	})
+	planB.Pages[0].MediaID = "ok_page_01"
+	planB.Pages[1].MediaID = "transient_503_b2"
+	tB, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: planB.TargetID, Kind: "dynamic", Source: "queue", Plan: &planB})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft := waitForTaskTerminal(t, mgr, tB.TaskID, 10*time.Second); ft.Status != "partial" {
+		t.Fatalf("Subcase B expected partial task, got %+v", ft)
+	}
+	gotB, _, _ := libStore.GetItem(planB.ItemKey)
+	if gotB.Status != "partial" || gotB.WeiboNoWMState != "" {
+		t.Fatalf("Subcase B partial post with transient page_02 failure must keep WeiboNoWMState=\"\", got status=%q state=%q",
+			gotB.Status, gotB.WeiboNoWMState)
+	}
+
+	// C. removeWM=true (ranNoWM): page 1 succeeds (/oslarge/ 404), page 2 fails transiently (503) -> WeiboNoWMState MUST stay "".
+	planC := WorkDownloadPlanFromSite(site.DownloadPlan{
+		Site:         site.Weibo,
+		ItemKey:      "weibo:dynamic:5099800000000023",
+		TargetID:     "5099800000000023",
+		Kind:         "image_note",
+		CanonicalURL: "https://weibo.com/1000000001/O00098023",
+		AuthorUID:    "1000000001",
+		AuthorName:   "合成博主",
+		Title:        "开启无水印部分瞬时失败",
+		Desc:         "开启无水印部分瞬时失败",
+		Images: []site.MediaImageAsset{
+			{Index: 1, MediaRole: "image", Width: 1080, Height: 1440, ImageURLs: []string{"https://wx1.sinaimg.cn/large/ok_page_c1.jpg"}, WatermarkFreeURL: "https://wx1.sinaimg.cn/oslarge/ok_page_c1.jpg"},
+			{Index: 2, MediaRole: "image", Width: 1080, Height: 1440, ImageURLs: []string{"https://wx1.sinaimg.cn/large/transient_503_c2.jpg"}, WatermarkFreeURL: "https://wx1.sinaimg.cn/oslarge/transient_503_c2.jpg"},
+		},
+		Media: site.WeiboMediaTransport("Mozilla/5.0 Test", false),
+	})
+	planC.Pages[0].MediaID = "ok_page_c1"
+	planC.Pages[1].MediaID = "transient_503_c2"
+	tC, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: planC.TargetID, Kind: "dynamic", Plan: &planC})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft := waitForTaskTerminal(t, mgr, tC.TaskID, 10*time.Second); ft.Status != "partial" {
+		t.Fatalf("Subcase C expected partial task, got %+v", ft)
+	}
+	gotC, _, _ := libStore.GetItem(planC.ItemKey)
+	if gotC.Status != "partial" || gotC.WeiboNoWMState != "" {
+		t.Fatalf("Subcase C ranNoWM partial post with transient page_02 failure must keep WeiboNoWMState=\"\", got status=%q state=%q",
+			gotC.Status, gotC.WeiboNoWMState)
+	}
+
+	// D. removeWM=true (ranNoWM): page 1 succeeds (/oslarge/ 404), page 2 hits permanent unavailable placeholder GIF ->
+	// all non-dead static pages were evaluated, so WeiboNoWMState MUST become "checked" (no retry loop on page 1).
+	planD := WorkDownloadPlanFromSite(site.DownloadPlan{
+		Site:         site.Weibo,
+		ItemKey:      "weibo:dynamic:5099800000000024",
+		TargetID:     "5099800000000024",
+		Kind:         "image_note",
+		CanonicalURL: "https://weibo.com/1000000001/O00098024",
+		AuthorUID:    "1000000001",
+		AuthorName:   "合成博主",
+		Title:        "开启无水印部分永久失效图",
+		Desc:         "开启无水印部分永久失效图",
+		Images: []site.MediaImageAsset{
+			{Index: 1, MediaRole: "image", Width: 1080, Height: 1440, ImageURLs: []string{"https://wx1.sinaimg.cn/large/ok_page_d1.jpg"}, WatermarkFreeURL: "https://wx1.sinaimg.cn/oslarge/ok_page_d1.jpg"},
+			{Index: 2, MediaRole: "image", Width: 1080, Height: 1440, ImageURLs: []string{"https://wx1.sinaimg.cn/large/dead_placeholder_d2.jpg"}, WatermarkFreeURL: "https://wx1.sinaimg.cn/oslarge/dead_placeholder_d2.jpg"},
+		},
+		Media: site.WeiboMediaTransport("Mozilla/5.0 Test", false),
+	})
+	planD.Pages[0].MediaID = "ok_page_d1"
+	planD.Pages[1].MediaID = "dead_placeholder_d2"
+	tD, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: planD.TargetID, Kind: "dynamic", Plan: &planD})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft := waitForTaskTerminal(t, mgr, tD.TaskID, 10*time.Second); ft.Status != "partial" {
+		t.Fatalf("Subcase D expected partial task, got %+v", ft)
+	}
+	gotD, _, _ := libStore.GetItem(planD.ItemKey)
+	if gotD.Status != "partial" || gotD.WeiboNoWMState != library.WeiboNoWMStateChecked {
+		t.Fatalf("Subcase D ranNoWM partial post with only permanent dead page_02 must mark checked, got status=%q state=%q missing=%+v",
+			gotD.Status, gotD.WeiboNoWMState, gotD.Missing)
+	}
+	if library.WeiboNeedsNoWMBackfill(gotD, true) {
+		t.Fatalf("Subcase D checked partial post must not loop in WeiboNeedsNoWMBackfill: %+v", gotD)
+	}
+}

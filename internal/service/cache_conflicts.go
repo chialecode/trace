@@ -1724,7 +1724,7 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 				changed = true
 			}
 			if weiboCanStampV4Tier0(fresh, removeWM, editCountCopy) {
-				stampWeiboStandardAndNoWMState(&fresh, removeWM)
+				stampWeiboStandardAndNoWMState(&fresh)
 				changed = true
 			}
 			if !changed {
@@ -2269,7 +2269,7 @@ func weiboVideoMetricsDiffer(a, b library.DouyinVideoInfo) bool {
 }
 
 func weiboCanStampV4Tier0(meta library.ItemMetadata, removeWM bool, remoteEditCount int) bool {
-	if meta.Status != "complete" || len(meta.Missing) > 0 || meta.CacheStandardVersion >= library.WeiboCacheStandardVersion {
+	if meta.SkipAutoRecheck || meta.Status != "complete" || len(meta.Missing) > 0 || meta.CacheStandardVersion >= library.WeiboCacheStandardVersion {
 		return false
 	}
 	if weiboHasPlaceholderGIFOnDisk(meta) {
@@ -2289,18 +2289,18 @@ func weiboCanStampV4Tier0(meta library.ItemMetadata, removeWM bool, remoteEditCo
 
 // stampWeiboStandardAndNoWMState records WeiboNoWMState based on the item's
 // pre-stamp evaluation state and advances CacheStandardVersion to
-// WeiboCacheStandardVersion (v6). Evaluating WeiboNoWMAlreadyEvaluated before
-// bumping CacheStandardVersion ensures legacy v0-v2 static-image manifests
-// stamped while removeWM==false become "pending" instead of appearing as
-// legacy v3+ "checked" items.
-func stampWeiboStandardAndNoWMState(meta *library.ItemMetadata, removeWM bool) {
+// WeiboCacheStandardVersion (v6). Pure offline Tier 0 / Tier A paths never
+// probe /oslarge/, so missing static slots are marked "checked" ONLY when
+// WeiboNoWMAlreadyEvaluated was already true prior to stamping; otherwise they
+// become "pending" so enabling WeiboRemoveWatermark later still backfills them.
+func stampWeiboStandardAndNoWMState(meta *library.ItemMetadata) {
 	if meta == nil {
 		return
 	}
 	alreadyEval := library.WeiboNoWMAlreadyEvaluated(*meta)
 	missingNoWM := len(library.WeiboStaticImageSlotsMissingNoWM(*meta)) > 0
 	if missingNoWM {
-		if removeWM || alreadyEval {
+		if alreadyEval {
 			meta.WeiboNoWMState = library.WeiboNoWMStateChecked
 		} else {
 			meta.WeiboNoWMState = library.WeiboNoWMStatePending

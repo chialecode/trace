@@ -509,10 +509,14 @@ func MergeItemMetadata(local, imported ItemMetadata, mode string, sameContent fu
 	if imported.RemotePartCount > out.RemotePartCount {
 		out.RemotePartCount = imported.RemotePartCount
 	}
+	localLegacyNoWMEval := WeiboHasStaticImageSlots(local) && WeiboNoWMAlreadyEvaluated(local)
+	importedLegacyNoWMEval := WeiboHasStaticImageSlots(imported) && WeiboNoWMAlreadyEvaluated(imported)
 	if imported.CacheStandardVersion > out.CacheStandardVersion {
 		out.CacheStandardVersion = imported.CacheStandardVersion
 	}
-	if weiboNoWMStateRank(imported.WeiboNoWMState) > weiboNoWMStateRank(out.WeiboNoWMState) {
+	if localLegacyNoWMEval || importedLegacyNoWMEval {
+		out.WeiboNoWMState = WeiboNoWMStateChecked
+	} else if weiboNoWMStateRank(imported.WeiboNoWMState) > weiboNoWMStateRank(out.WeiboNoWMState) {
 		out.WeiboNoWMState = imported.WeiboNoWMState
 	}
 	if imported.RecheckedStandardVersion > out.RecheckedStandardVersion {

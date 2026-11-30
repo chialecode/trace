@@ -352,6 +352,47 @@ func TestWeiboNoWMStateSanitizeMergeAndPortableRoundTrip(t *testing.T) {
 		t.Fatalf("MergeUseImported did not scrub invalid WeiboNoWMState: %q", useImpBad.WeiboNoWMState)
 	}
 
+	// 2b. Legacy v3-v6 (WeiboNoWMState=="") static-image item merged with v6+"pending" preserves "checked" in both directions,
+	// while v2+"" or 0-image partial stub merged with v6+"pending" preserves "pending".
+	staticPages := []NotePageRecord{{Index: 1, Kind: "image", Image: "images/01.jpg", Width: 1080, Height: 1440}}
+	legacyV5 := ItemMetadata{
+		Version: 1, ID: "dynamic:5099900000000003", Site: "weibo", Kind: "dynamic", Status: "complete",
+		CacheStandardVersion: 5, WeiboNoWMState: "", NotePages: staticPages,
+	}
+	v6Pending := ItemMetadata{
+		Version: 1, ID: "dynamic:5099900000000003", Site: "weibo", Kind: "dynamic", Status: "complete",
+		CacheStandardVersion: WeiboCacheStandardVersion, WeiboNoWMState: WeiboNoWMStatePending, NotePages: staticPages,
+	}
+	v2Unchecked := ItemMetadata{
+		Version: 1, ID: "dynamic:5099900000000003", Site: "weibo", Kind: "dynamic", Status: "complete",
+		CacheStandardVersion: 2, WeiboNoWMState: "", NotePages: staticPages,
+	}
+	partialZeroImg := ItemMetadata{
+		Version: 1, ID: "dynamic:5099900000000003", Site: "weibo", Kind: "dynamic", Status: "partial",
+		CacheStandardVersion: 0, WeiboNoWMState: "", NotePages: []NotePageRecord{{Index: 1, Kind: "image", Image: ""}},
+	}
+	for _, mode := range []string{MergeKeepLocal, MergeUnion} {
+		m1, _ := MergeItemMetadata(legacyV5, v6Pending, mode, nil)
+		if m1.CacheStandardVersion != WeiboCacheStandardVersion || m1.WeiboNoWMState != WeiboNoWMStateChecked {
+			t.Fatalf("%s(legacyV5, v6Pending) = std=%d state=%q, want std=%d state=%q",
+				mode, m1.CacheStandardVersion, m1.WeiboNoWMState, WeiboCacheStandardVersion, WeiboNoWMStateChecked)
+		}
+		m2, _ := MergeItemMetadata(v6Pending, legacyV5, mode, nil)
+		if m2.CacheStandardVersion != WeiboCacheStandardVersion || m2.WeiboNoWMState != WeiboNoWMStateChecked {
+			t.Fatalf("%s(v6Pending, legacyV5) = std=%d state=%q, want std=%d state=%q",
+				mode, m2.CacheStandardVersion, m2.WeiboNoWMState, WeiboCacheStandardVersion, WeiboNoWMStateChecked)
+		}
+		m3, _ := MergeItemMetadata(v2Unchecked, v6Pending, mode, nil)
+		if m3.CacheStandardVersion != WeiboCacheStandardVersion || m3.WeiboNoWMState != WeiboNoWMStatePending {
+			t.Fatalf("%s(v2Unchecked, v6Pending) = std=%d state=%q, want std=%d state=%q",
+				mode, m3.CacheStandardVersion, m3.WeiboNoWMState, WeiboCacheStandardVersion, WeiboNoWMStatePending)
+		}
+		m4, _ := MergeItemMetadata(partialZeroImg, v6Pending, mode, nil)
+		if m4.WeiboNoWMState != WeiboNoWMStatePending {
+			t.Fatalf("%s(partialZeroImg, v6Pending) = state=%q, want %q", mode, m4.WeiboNoWMState, WeiboNoWMStatePending)
+		}
+	}
+
 	// 3. PortableManifest round-trip preserves valid Weibo state and cleans invalid/non-Weibo values.
 	for _, st := range []string{WeiboNoWMStatePending, WeiboNoWMStateChecked} {
 		src := withState(st)

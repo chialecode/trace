@@ -1082,7 +1082,7 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 			}
 			if !weiboHasPlaceholderGIFOnDisk(cleaned) && !weiboNeedsQualityBackfill(cleaned, removeWM) && weiboCanStampV4Tier0(cleaned, removeWM, cleaned.EditCount) {
 				syncWeiboLocalMediaMetricsInMeta(&cleaned)
-				stampWeiboStandardAndNoWMState(&cleaned, removeWM)
+				stampWeiboStandardAndNoWMState(&cleaned)
 			}
 			if _, sErr := m.b.lib.SaveItemMetadataOnly(fresh.ItemDir, cleaned); sErr != nil {
 				m.b.logError("backfill.offline_links", sErr)

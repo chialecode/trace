@@ -1732,3 +1732,74 @@ func TestWeiboNoWMDecoupledRemoveWMFalseQualityBackfillThenToggleTrueFastCDN(t *
 		t.Fatalf("removeWM=true did not converge to 0 after Fast CDN backfill: %+v", sumOnAfter)
 	}
 }
+
+func TestWeiboTier0SkipAutoRecheckAndOfflineStampNeverFabricatesChecked(t *testing.T) {
+	// 1. weiboCanStampV4Tier0 MUST refuse items with SkipAutoRecheck == true regardless of removeWM.
+	skipMeta := library.ItemMetadata{
+		Version:              1,
+		ID:                   "dynamic:5099800000000031",
+		Site:                 "weibo",
+		Kind:                 "dynamic",
+		Status:               "complete",
+		CacheStandardVersion: 2,
+		SkipAutoRecheck:      true,
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "image", MediaID: "skip_pic_01", Image: "images/01.jpg", Width: 1200, Height: 1600},
+		},
+	}
+	if weiboCanStampV4Tier0(skipMeta, false, 0) || weiboCanStampV4Tier0(skipMeta, true, 0) {
+		t.Fatal("weiboCanStampV4Tier0 must return false when SkipAutoRecheck is true")
+	}
+
+	// 2. stampWeiboStandardAndNoWMState on a < v3 static-image item missing NoWM NEVER fabricates "checked";
+	//    it MUST stamp v6 + "pending" so toggling WeiboRemoveWatermark=true later still catches it.
+	v2Missing := skipMeta
+	v2Missing.SkipAutoRecheck = false
+	stampWeiboStandardAndNoWMState(&v2Missing)
+	if v2Missing.CacheStandardVersion != library.WeiboCacheStandardVersion || v2Missing.WeiboNoWMState != library.WeiboNoWMStatePending {
+		t.Fatalf("offline stamp on <v3 missing-NoWM static post must produce v6+pending, got std=%d state=%q",
+			v2Missing.CacheStandardVersion, v2Missing.WeiboNoWMState)
+	}
+	if !library.WeiboNeedsNoWMBackfill(v2Missing, true) {
+		t.Fatal("offline-stamped v6+pending item must still need NoWM backfill when removeWM=true")
+	}
+
+	// 3. stampWeiboStandardAndNoWMState on a legacy v5 static-image item (WeiboNoWMAlreadyEvaluated==true)
+	//    preserves evaluated status by stamping v6 + "checked".
+	v5Legacy := v2Missing
+	v5Legacy.CacheStandardVersion = 5
+	v5Legacy.WeiboNoWMState = ""
+	stampWeiboStandardAndNoWMState(&v5Legacy)
+	if v5Legacy.CacheStandardVersion != library.WeiboCacheStandardVersion || v5Legacy.WeiboNoWMState != library.WeiboNoWMStateChecked {
+		t.Fatalf("offline stamp on legacy v5 static post must produce v6+checked, got std=%d state=%q",
+			v5Legacy.CacheStandardVersion, v5Legacy.WeiboNoWMState)
+	}
+
+	// 4. stampWeiboStandardAndNoWMState on a < v3 static-image item whose slots already have NoWM stamps v6 + "checked".
+	v2HasNoWM := skipMeta
+	v2HasNoWM.SkipAutoRecheck = false
+	v2HasNoWM.NotePages = []library.NotePageRecord{
+		{Index: 1, Kind: "image", MediaID: "has_nowm_01", Image: "images/01.jpg", NoWatermark: "images/01_nowm.jpg", Width: 1200, Height: 1600},
+	}
+	stampWeiboStandardAndNoWMState(&v2HasNoWM)
+	if v2HasNoWM.CacheStandardVersion != library.WeiboCacheStandardVersion || v2HasNoWM.WeiboNoWMState != library.WeiboNoWMStateChecked {
+		t.Fatalf("offline stamp on <v3 static post with existing NoWM must produce v6+checked, got std=%d state=%q",
+			v2HasNoWM.CacheStandardVersion, v2HasNoWM.WeiboNoWMState)
+	}
+
+	// 5. stampWeiboStandardAndNoWMState on a pure video post (zero static slots) stamps v6 and leaves WeiboNoWMState == "".
+	v2Video := library.ItemMetadata{
+		Version:              1,
+		ID:                   "dynamic:5099800000000032",
+		Site:                 "weibo",
+		Kind:                 "dynamic",
+		Status:               "complete",
+		CacheStandardVersion: 2,
+		DouyinVideo:          &library.DouyinVideoInfo{MediaID: "1034:5099800000000032", File: "video.mp4", Width: 1920, Height: 1080},
+	}
+	stampWeiboStandardAndNoWMState(&v2Video)
+	if v2Video.CacheStandardVersion != library.WeiboCacheStandardVersion || v2Video.WeiboNoWMState != "" {
+		t.Fatalf("offline stamp on pure video post must produce v6+\"\", got std=%d state=%q",
+			v2Video.CacheStandardVersion, v2Video.WeiboNoWMState)
+	}
+}
