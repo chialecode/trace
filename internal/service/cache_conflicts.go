@@ -4760,10 +4760,6 @@ func (b *Backend) cacheBilibiliPlayPlan(bvid string, cid int64, plan *bilibili.P
 	if b == nil || b.dl == nil || plan == nil || cid <= 0 || strings.TrimSpace(bvid) == "" {
 		return
 	}
-	if c, ok := any(b.dl).(interface {
-		CacheBilibiliPlayPlan(string, int64, *bilibili.PlayPlan)
-	}); ok {
-		cp := *plan
-		c.CacheBilibiliPlayPlan(bvid, cid, &cp)
-	}
+	cp := *plan
+	b.dl.CacheBilibiliPlayPlan(bvid, cid, &cp)
 }

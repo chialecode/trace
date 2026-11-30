@@ -357,13 +357,7 @@ func (b *Backend) enrichWeiboLongTextOnly(ctx context.Context, post *weibo.Post)
 	if b == nil || b.weibo == nil || post == nil || !canReuseWeiboPostMedia(post) || !weiboPostNeedsLongTextOnly(post) {
 		return nil, false, nil
 	}
-	enricher, ok := any(b.weibo).(interface {
-		EnrichLongText(context.Context, weibo.Post) (weibo.Post, error)
-	})
-	if !ok {
-		return nil, false, nil
-	}
-	enriched, err := enricher.EnrichLongText(ctx, *post)
+	enriched, err := b.weibo.EnrichLongText(ctx, *post)
 	if err != nil {
 		return nil, true, err
 	}

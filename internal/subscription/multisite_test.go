@@ -1051,9 +1051,9 @@ func (e *syntheticLocalRateLimitErr) Error() string {
 	return "x [rate_limited]: local proactive op throttle"
 }
 
-func (e *syntheticLocalRateLimitErr) SiteKind() string          { return site.ErrKindRateLimited }
+func (e *syntheticLocalRateLimitErr) SiteKind() string            { return site.ErrKindRateLimited }
 func (e *syntheticLocalRateLimitErr) RateLimitResetAt() time.Time { return e.resetAt }
-func (e *syntheticLocalRateLimitErr) IsLocalRateLimit() bool    { return true }
+func (e *syntheticLocalRateLimitErr) IsLocalRateLimit() bool      { return true }
 
 func TestParallelSiteChecksPerSiteAutoCacheCapDouyinLiveExclusionAndQuotaReserve(t *testing.T) {
 	ctx := context.Background()

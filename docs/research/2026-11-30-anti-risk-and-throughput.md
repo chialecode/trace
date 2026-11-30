@@ -92,8 +92,8 @@
    - `library.CheckUpgradeKeys` 非强制模式下跳过已达流规格上限的 B 站分 P（与 Gate B 一致）。
 
 ### 3.2 各站点客户端与下载/直播侧协同优化（同步纳入 `#265`）
-- **抖音 / X**：持久化 `cookie_ttwidinfo_webid`、修复第 2+ 页风控空壳误标过期、对齐 `dy_swidth`/硬件参数与 `version_code`、去除同源 GET `Origin`、X `FrontendDiscovery` TTL 拉长至 12–24h 并按需刷新、X 操作桶主动限流与全站熔断解耦、抖音 64KiB 原画预探复用 302 CDN 地址、抖音直播开播/重连合并取流与巡检加抖动。
-- **微博 / 哔哩哔哩**：微博完整 `Set-Cookie` 轮换同步、`SINAGLOBAL` 白名单、`editHistory` 尾页修复、`/oslarge/` 404 探测收敛；B 站 `download.Manager` 缓存预取 `VideoDetail`/`DynamicItem`/`PlayPlan` 消除 `1+P` 与 100% 重复、WBI TTL 延至 6h+ / `webIDCache` 扩容、弹幕记住 WBI 状态不再每视频先撞 `-352`、字幕 `.hdslb.com` 移出 `beginAPI`、直播减少 `getRoomPlayInfo` 双查。
+- **抖音 / X**：持久化 `cookie_ttwidinfo_webid` 并绑定 `ttwid` 单飞预热、修复第 2+ 页风控空壳误标过期、对齐 `dy_swidth`/硬件参数与 `a_bogus` 耗时抖动、去除同源 GET `Origin`、X `FrontendDiscovery` TTL 拉长至 `12h`、`GetUserByScreenName` 2 分钟内存缓存、X 操作桶主动限流与全站熔断解耦、抖音 64KiB 原画预探复用 302 CDN 地址、抖音直播开播/重连合并取流与巡检加抖动。
+- **微博 / 哔哩哔哩**：微博运行期 `Set-Cookie`（`WBPSESS`/`SUB`/`SUBP`/`SCF`/`ALF`/`XSRF-TOKEN`）内存轮换覆盖同步、裸 `ok == -100` 二次探活防误判、上下文 `Referer` 与扫码后首页热身、`editHistory` 尾页与 `GetPost` 重复 `longtext` 修复、`/oslarge/` 404 探测收敛；B 站 `download.Manager` 缓存预取 `VideoDetail`/`DynamicItem`/`PlayPlan` 消除 `1+P` 与 100% 重复、WBI TTL 延至 `6h` 与 `-352` 60 秒重试门控 / `webIDCache` 扩容至 `256/4h`、弹幕记住 WBI 状态不再每视频先撞 `-352`、字幕 `.hdslb.com` 移出 `beginAPI`、直播减少 `getRoomPlayInfo` 双查（`internal/credential` 侧 Cookie 白名单调整不纳入 Phase A，留待 Phase B 独立高风险评审）。
 
 ---
 

@@ -215,14 +215,14 @@ type cacheQueueFile struct {
 }
 
 type cacheQueueRecord struct {
-	ID                 string                 `json:"id"`
-	Site               string                 `json:"site"`
-	User               string                 `json:"user"`
-	UserName           string                 `json:"userName,omitempty"`
-	AvatarKey          string                 `json:"avatarKey,omitempty"`
-	List               string                 `json:"list"`
-	Kind               string                 `json:"kind,omitempty"`
-	Origin             string                 `json:"origin,omitempty"`
+	ID                      string                 `json:"id"`
+	Site                    string                 `json:"site"`
+	User                    string                 `json:"user"`
+	UserName                string                 `json:"userName,omitempty"`
+	AvatarKey               string                 `json:"avatarKey,omitempty"`
+	List                    string                 `json:"list"`
+	Kind                    string                 `json:"kind,omitempty"`
+	Origin                  string                 `json:"origin,omitempty"`
 	BackfillPhase           string                 `json:"backfillPhase,omitempty"`
 	BackfillTotal           int                    `json:"backfillTotal,omitempty"`
 	BackfillSubUIDs         []string               `json:"backfillSubUids,omitempty"`

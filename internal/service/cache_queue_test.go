@@ -26,38 +26,40 @@ import (
 )
 
 type queueDualHarness struct {
-	loc          appdirs.Locations
-	clock        *fakeQueueClock
-	biliSrv      *httptest.Server
-	dySrv        *httptest.Server
-	biliAPIReqs  *atomic.Int64
-	dyAPIReqs    *atomic.Int64
-	biliMode     *atomic.Value // "ok", "risk", "ratelimit", "expired"
-	dyMode       *atomic.Value // "ok", "risk", "ratelimit", "expired"
-	biliTotal    int
-	biliPageSize int
-	dyTotal      int
-	dyPageSize   int
-	blockBiliID  *atomic.Value // string dynamic ID to block inside image download for in-flight testing
-	unblockCh    chan struct{}
+	loc               appdirs.Locations
+	clock             *fakeQueueClock
+	biliSrv           *httptest.Server
+	dySrv             *httptest.Server
+	biliAPIReqs       *atomic.Int64
+	biliDynDetailReqs *atomic.Int64
+	dyAPIReqs         *atomic.Int64
+	biliMode          *atomic.Value // "ok", "risk", "ratelimit", "expired"
+	dyMode            *atomic.Value // "ok", "risk", "ratelimit", "expired"
+	biliTotal         int
+	biliPageSize      int
+	dyTotal           int
+	dyPageSize        int
+	blockBiliID       *atomic.Value // string dynamic ID to block inside image download for in-flight testing
+	unblockCh         chan struct{}
 }
 
 func newQueueDualHarness(t *testing.T, biliTotal, biliPageSize, dyTotal, dyPageSize int) *queueDualHarness {
 	t.Helper()
 
 	h := &queueDualHarness{
-		loc:          testLocations(t),
-		clock:        newFakeQueueClock(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)),
-		biliAPIReqs:  &atomic.Int64{},
-		dyAPIReqs:    &atomic.Int64{},
-		biliMode:     &atomic.Value{},
-		dyMode:       &atomic.Value{},
-		biliTotal:    biliTotal,
-		biliPageSize: max(biliPageSize, 1),
-		dyTotal:      dyTotal,
-		dyPageSize:   max(dyPageSize, 1),
-		blockBiliID:  &atomic.Value{},
-		unblockCh:    make(chan struct{}),
+		loc:               testLocations(t),
+		clock:             newFakeQueueClock(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)),
+		biliAPIReqs:       &atomic.Int64{},
+		biliDynDetailReqs: &atomic.Int64{},
+		dyAPIReqs:         &atomic.Int64{},
+		biliMode:          &atomic.Value{},
+		dyMode:            &atomic.Value{},
+		biliTotal:         biliTotal,
+		biliPageSize:      max(biliPageSize, 1),
+		dyTotal:           dyTotal,
+		dyPageSize:        max(dyPageSize, 1),
+		blockBiliID:       &atomic.Value{},
+		unblockCh:         make(chan struct{}),
 	}
 	h.biliMode.Store("ok")
 	h.dyMode.Store("ok")
@@ -167,6 +169,7 @@ func newQueueDualHarness(t *testing.T, biliTotal, biliPageSize, dyTotal, dyPageS
 			})
 
 		case "/x/polymer/web-dynamic/v1/detail":
+			h.biliDynDetailReqs.Add(1)
 			dynID := strings.TrimSpace(r.URL.Query().Get("id"))
 			midVal := int64(1001)
 			if len(dynID) > 6 {
@@ -544,8 +547,14 @@ func TestCacheQueue300ItemsPacingAndSingleDownloadConcurrency(t *testing.T) {
 	if len(ordinaryDelaySet) < 8 {
 		t.Fatalf("0-API delays were not randomized across [6s, 15s]: distinct=%d", len(ordinaryDelaySet))
 	}
-	if quotaWaits == 0 {
-		t.Fatalf("expected 300 fast 0-API items to hit hourly quota at least once, got 0 quota waits")
+	if got := h.biliDynDetailReqs.Load(); got != 0 {
+		t.Fatalf("expected all 300 list-cached dynamics to skip DynamicDetail, got %d detail calls", got)
+	}
+	if quotaWaits != 0 {
+		t.Fatalf("expected 300 list-reused dynamics (paging-only API tokens) to stay within hourly quota, got %d quota waits", quotaWaits)
+	}
+	if gotAPI := h.biliAPIReqs.Load(); gotAPI > 15 {
+		t.Fatalf("expected paging-only API volume (<=15 requests for 300 dynamics / 10 pages + nav), got %d", gotAPI)
 	}
 	if len(final.RecentItems) != maxCacheQueueRecentItems || final.RecentItems[0].ItemKey != "bilibili:dynamic:1001000300" {
 		t.Fatalf("unexpected RecentItems: len=%d first=%+v", len(final.RecentItems), final.RecentItems)

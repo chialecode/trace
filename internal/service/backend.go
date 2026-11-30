@@ -399,40 +399,34 @@ func NewBackend(opts Options) (*Backend, error) {
 	b.douyinAdapter = dyAdapter
 	b.weiboAdapter = wbAdapter
 	b.xAdapter = xAdapter
-	if h, ok := any(dyAdapter).(interface{ SetOnListWorksFetched(func([]douyin.WorkDetail)) }); ok {
-		h.SetOnListWorksFetched(func(works []douyin.WorkDetail) {
-			if b.douyinWorkCache == nil || len(works) == 0 {
-				return
-			}
-			codec := b.preferredDouyinCodec()
-			for i := range works {
-				b.douyinWorkCache.put(&works[i], codec)
-			}
-		})
-	}
-	if h, ok := any(wbAdapter).(interface{ SetOnListPostsFetched(func([]weibo.Post)) }); ok {
-		h.SetOnListPostsFetched(func(posts []weibo.Post) {
-			if b.weiboPostCache == nil || len(posts) == 0 {
-				return
-			}
-			codec := b.preferredWeiboCodec()
-			maxRes := b.currentWeiboMaxResolution()
-			removeWM := b.weiboRemoveWatermarkEnabled()
-			for i := range posts {
-				b.weiboPostCache.put(&posts[i], codec, maxRes, removeWM)
-			}
-		})
-	}
-	if h, ok := any(xAdapter).(interface{ SetOnListPostsFetched(func([]x.Post)) }); ok {
-		h.SetOnListPostsFetched(func(posts []x.Post) {
-			if b.xPostCache == nil || len(posts) == 0 {
-				return
-			}
-			for i := range posts {
-				b.xPostCache.put(&posts[i], false)
-			}
-		})
-	}
+	dyAdapter.SetOnListWorksFetched(func(works []douyin.WorkDetail) {
+		if b.douyinWorkCache == nil || len(works) == 0 {
+			return
+		}
+		codec := b.preferredDouyinCodec()
+		for i := range works {
+			b.douyinWorkCache.put(&works[i], codec)
+		}
+	})
+	wbAdapter.SetOnListPostsFetched(func(posts []weibo.Post) {
+		if b.weiboPostCache == nil || len(posts) == 0 {
+			return
+		}
+		codec := b.preferredWeiboCodec()
+		maxRes := b.currentWeiboMaxResolution()
+		removeWM := b.weiboRemoveWatermarkEnabled()
+		for i := range posts {
+			b.weiboPostCache.put(&posts[i], codec, maxRes, removeWM)
+		}
+	})
+	xAdapter.SetOnListPostsFetched(func(posts []x.Post) {
+		if b.xPostCache == nil || len(posts) == 0 {
+			return
+		}
+		for i := range posts {
+			b.xPostCache.put(&posts[i], false)
+		}
+	})
 	b.registry = site.NewRegistry(biliAdapter, dyAdapter, wbAdapter, xAdapter)
 
 	taskLog := newTaskStatusLog()
