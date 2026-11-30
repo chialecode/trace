@@ -185,6 +185,10 @@ func TestOriginalURLsNetworkFailureDoesNotPoisonTaskStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := waitForTaskStatus(t, mgr, task.TaskID, "completed", 8*time.Second)
+	// Wait for the worker to exit runTask so saveTaskProgress -> emitUpdate("completed") has returned.
+	if err := mgr.WaitTasks(ctx, task.TaskID); err != nil {
+		t.Fatalf("WaitTasks: %v", err)
+	}
 	if origHits.Load() < 5 {
 		t.Fatalf("expected OriginalURLs to exhaust 5 retries, got %d hits", origHits.Load())
 	}
@@ -279,6 +283,8 @@ func TestDownloadStreamRefreshPropagatesAuthRequiredAndPausesConcurrentSiteTasks
 		// Wait until sibling worker is also actively running so we verify running-sibling cancellation.
 		select {
 		case <-siblingStarted:
+		case <-r.Context().Done():
+			return
 		case <-time.After(3 * time.Second):
 		}
 		w.WriteHeader(http.StatusForbidden)
@@ -332,6 +338,12 @@ func TestDownloadStreamRefreshPropagatesAuthRequiredAndPausesConcurrentSiteTasks
 	if done1.PauseReason != "auth_required" {
 		t.Fatalf("expected concurrent running sibling task paused(auth_required), got %+v", done1)
 	}
+	// Wait for both workers to exit runTask: pauseTasksWhereLocked commits the
+	// sibling's paused row to SQLite before pauseSitePeers runs emitBatchTasks ->
+	// onTaskUpdate, so WaitTasks on the triggering task establishes happens-before
+	// with the sibling onTaskUpdate callback.
+	_ = mgr.WaitTasks(ctx, t2[0].TaskID)
+	_ = mgr.WaitTasks(ctx, t1[0].TaskID)
 	notifyMu.Lock()
 	defer notifyMu.Unlock()
 	if pausedEvents[t1[0].TaskID] != "auth_required" || pausedEvents[t2[0].TaskID] != "auth_required" {

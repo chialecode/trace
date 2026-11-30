@@ -138,6 +138,12 @@ func (f *fakeHost) OpenExternal(string) error                         { return n
 func (f *fakeHost) RefreshStatus()                                    {}
 func (f *fakeHost) Unpair()                                           {}
 
+func (f *fakeHost) setOnUpdate(fn func()) {
+	f.mu.Lock()
+	f.onUpdate = fn
+	f.mu.Unlock()
+}
+
 func (f *fakeHost) Update(fn func()) {
 	if fn != nil {
 		fn()
@@ -221,6 +227,18 @@ func (m *mockPlaybackHandle) Destroy() {
 	m.mu.Lock()
 	m.destroyed = true
 	m.mu.Unlock()
+}
+
+func (m *mockPlaybackHandle) isDestroyed() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.destroyed
+}
+
+func (m *mockPlaybackHandle) getLastSeek() time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastSeek
 }
 
 func (m *mockPlaybackHandle) NativeView() ui.NativeWebView { return nil }
@@ -580,14 +598,14 @@ func TestImageViewerWeiboNoWatermarkOriginalAndLivePhoto(t *testing.T) {
 		v.View(c)
 	}
 
-	tt := ui.NewTester(view, 412, 915)
 	notify := make(chan struct{}, 16)
-	fh.onUpdate = func() {
+	fh.setOnUpdate(func() {
 		select {
 		case notify <- struct{}{}:
 		default:
 		}
-	}
+	})
+	tt := ui.NewTester(view, 412, 915)
 	// Let initial image load.
 	for range 10 {
 		tt.Frame()
@@ -882,12 +900,12 @@ func TestVideoPlayerDanmakuSubtitlesChaptersAndLivePreview(t *testing.T) {
 	defer vp.Close()
 
 	notify := make(chan struct{}, 32)
-	fh.onUpdate = func() {
+	fh.setOnUpdate(func() {
 		select {
 		case notify <- struct{}{}:
 		default:
 		}
-	}
+	})
 
 	tt := ui.NewTester(func(c *ui.Context) {
 		c.SetTheme(theme.TraceTheme())
@@ -972,8 +990,8 @@ func TestVideoPlayerDanmakuSubtitlesChaptersAndLivePreview(t *testing.T) {
 		t.Fatalf("click chapter 2: %v", err)
 	}
 	tt.Frame()
-	if handle.lastSeek != 60*time.Second {
-		t.Fatalf("expected seek to 60s on chapter tap, got %v", handle.lastSeek)
+	if gotSeek := handle.getLastSeek(); gotSeek != 60*time.Second {
+		t.Fatalf("expected seek to 60s on chapter tap, got %v", gotSeek)
 	}
 	if got := vp.ActiveSubtitle(); got != "这里是正片内容" {
 		t.Fatalf("expected chapter 2 subtitle after chapter seek, got %q", got)
@@ -1044,7 +1062,7 @@ func TestVideoPlayerDanmakuSubtitlesChaptersAndLivePreview(t *testing.T) {
 	assertNoHorizontalOverflow(t, ttPrev, 360)
 
 	CloseAllActive()
-	if !revoked || !previewHandle.destroyed {
+	if !revoked || !previewHandle.isDestroyed() {
 		t.Fatalf("expected CloseAllActive to destroy live preview handle and close window")
 	}
 }
