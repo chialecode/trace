@@ -14,9 +14,27 @@ import (
 	"github.com/chialecode/trace/internal/site/bilibili"
 )
 
+// douyinLiveStatusStreamProvider is an optional extension on site.LiveProvider
+// implemented by internal/site/douyin.Adapter so live status checks, recording
+// starts, and FLV reconnects obtain both room metadata and stream URLs in a
+// single live API request instead of 2-3 sequential calls.
+type douyinLiveStatusStreamProvider interface {
+	CheckLiveStatusWithStream(ctx context.Context, uid string, cachedWebRID string, codecOrder []string) (site.LiveStatus, site.LiveStreamPlan, error)
+	SelectLiveStreamWithStatus(ctx context.Context, uid string, roomOrWebRID string, codecOrder []string) (site.LiveStreamPlan, site.LiveStatus, error)
+}
+
 // StartDouyinRecording starts an HTTP-FLV live recording into
 // <cache_dir>/douyin/<sha256(sec_uid)[:12]>/lives/<room_id>/ with item key douyin:live:<room_id>.
 func (m *Manager) StartDouyinRecording(ctx context.Context, uid, roomOrWebRID string) (RoomState, error) {
+	return m.startDouyinRecordingWithPlan(ctx, uid, roomOrWebRID, nil, nil)
+}
+
+func (m *Manager) startDouyinRecordingWithPlan(
+	ctx context.Context,
+	uid, roomOrWebRID string,
+	prefetchedPlan *site.LiveStreamPlan,
+	prefetchedStatus *site.LiveStatus,
+) (RoomState, error) {
 	uid = strings.TrimSpace(uid)
 	target := strings.TrimSpace(roomOrWebRID)
 	if uid == "" && target == "" {
@@ -76,9 +94,30 @@ func (m *Manager) StartDouyinRecording(ctx context.Context, uid, roomOrWebRID st
 		return RoomState{}, err
 	}
 
-	plan, err := provider.SelectLiveStream(opCtx, uid, target, codecOrder)
-	if err != nil {
-		return RoomState{}, err
+	var (
+		plan        site.LiveStreamPlan
+		fetchedMeta *site.LiveStatus
+	)
+	if prefetchedPlan != nil && len(prefetchedPlan.URLs) > 0 && prefetchedPlan.Status == site.LiveStateLive {
+		plan = *prefetchedPlan
+		if prefetchedStatus != nil {
+			stCopy := *prefetchedStatus
+			fetchedMeta = &stCopy
+		}
+	} else if combined, hasCombined := provider.(douyinLiveStatusStreamProvider); hasCombined {
+		var meta site.LiveStatus
+		plan, meta, err = combined.SelectLiveStreamWithStatus(opCtx, uid, target, codecOrder)
+		if err != nil {
+			return RoomState{}, err
+		}
+		if meta.RoomID != "" || meta.Title != "" || meta.Uname != "" || meta.Cover != "" || meta.LiveSince > 0 {
+			fetchedMeta = &meta
+		}
+	} else {
+		plan, err = provider.SelectLiveStream(opCtx, uid, target, codecOrder)
+		if err != nil {
+			return RoomState{}, err
+		}
 	}
 	if plan.Status == site.LiveStateAudioOnly {
 		return RoomState{}, &site.Error{
@@ -129,9 +168,21 @@ func (m *Manager) StartDouyinRecording(ctx context.Context, uid, roomOrWebRID st
 	m.mu.Unlock()
 
 	subAcc := m.findDouyinSubAccount(secUID)
-	// Populate room display metadata from cache or CheckLiveStatus.
-	st, okCached := m.CachedAccountState(site.Douyin, secUID)
-	if !okCached || st.RoomIDStr != roomID || st.Title == "" {
+	// Populate room display metadata from already-fetched status, cache, or fallback CheckLiveStatus.
+	var (
+		st       RoomState
+		okCached bool
+	)
+	if fetchedMeta != nil {
+		if fetchedMeta.AccountUID == "" {
+			fetchedMeta.AccountUID = secUID
+		}
+		st = m.applyDouyinLiveStatus(*fetchedMeta, firstNonEmpty(plan.WebRID, target), subAcc, m.now())
+		okCached = st.RoomIDStr == roomID
+	} else {
+		st, okCached = m.CachedAccountState(site.Douyin, secUID)
+	}
+	if (!okCached || st.RoomIDStr != roomID || st.Title == "") && fetchedMeta == nil {
 		forceFresh := !okCached || st.RoomIDStr != roomID
 		if freshSt, cErr := m.checkAccountLiveStatus(opCtx, site.Douyin, secUID, firstNonEmpty(plan.WebRID, target), forceFresh, false); cErr == nil {
 			st = freshSt
@@ -486,42 +537,76 @@ func (m *Manager) runDouyinRecordingSession(ctx context.Context, sess *recordSes
 			curWebRID := sess.webRID
 			m.mu.Unlock()
 
-			// Never reuse an expired/disconnected FLV URL; check room state and re-select stream.
-			leave := sess.enterExternal()
-			liveSt, statusErr := provider.CheckLiveStatus(ctx, sess.accountUID, curWebRID)
-			leave()
-			if statusErr == nil {
-				if liveSt.Status != site.LiveStateLive || (liveSt.RoomID != "" && liveSt.RoomID != sess.roomIDStr) {
-					return reconnectEnded, nil
-				}
+			// Never reuse an expired/disconnected FLV URL; when supported, fetch both
+			// room state and fresh stream URLs in a single API call.
+			var (
+				freshPlan site.LiveStreamPlan
+				selErr    error
+			)
+			if combined, hasCombined := provider.(douyinLiveStatusStreamProvider); hasCombined {
+				leave := sess.enterExternal()
+				var liveSt site.LiveStatus
+				freshPlan, liveSt, selErr = combined.SelectLiveStreamWithStatus(ctx, sess.accountUID, firstNonEmpty(curWebRID, sess.roomIDStr), codecOrder)
+				leave()
 				if liveSt.WebRID != "" {
 					m.mu.Lock()
 					sess.webRID = liveSt.WebRID
 					curWebRID = liveSt.WebRID
 					m.mu.Unlock()
 				}
-			} else if liveStopReason(statusErr) != "" {
-				return reconnectStop, statusErr
-			}
-
-			leave = sess.enterExternal()
-			freshPlan, selErr := provider.SelectLiveStream(ctx, sess.accountUID, firstNonEmpty(curWebRID, sess.roomIDStr), codecOrder)
-			leave()
-			if selErr != nil {
-				var sErr *site.Error
-				if errors.As(selErr, &sErr) && sErr.Kind == site.ErrKindUnavailable && !sErr.Unsupported {
-					// Room went offline right between CheckLiveStatus and SelectLiveStream.
-					leave = sess.enterExternal()
-					st2, sErr2 := provider.CheckLiveStatus(ctx, sess.accountUID, curWebRID)
-					leave()
-					if sErr2 == nil && st2.Status != site.LiveStateLive {
-						return reconnectEnded, nil
+				if liveSt.Status == site.LiveStateAudioOnly {
+					return reconnectStop, &site.Error{
+						Site:    site.Douyin,
+						Kind:    site.ErrKindBlocked,
+						Message: "直播间已切换为不支持录制的流格式",
 					}
 				}
-				if liveStopReason(selErr) != "" {
-					return reconnectStop, selErr
+				if liveSt.Status != "" && (liveSt.Status != site.LiveStateLive || (liveSt.RoomID != "" && liveSt.RoomID != sess.roomIDStr)) {
+					return reconnectEnded, nil
 				}
-				return reconnectRetry, selErr
+				if selErr != nil {
+					if liveStopReason(selErr) != "" {
+						return reconnectStop, selErr
+					}
+					return reconnectRetry, selErr
+				}
+			} else {
+				leave := sess.enterExternal()
+				liveSt, statusErr := provider.CheckLiveStatus(ctx, sess.accountUID, curWebRID)
+				leave()
+				if statusErr == nil {
+					if liveSt.Status != site.LiveStateLive || (liveSt.RoomID != "" && liveSt.RoomID != sess.roomIDStr) {
+						return reconnectEnded, nil
+					}
+					if liveSt.WebRID != "" {
+						m.mu.Lock()
+						sess.webRID = liveSt.WebRID
+						curWebRID = liveSt.WebRID
+						m.mu.Unlock()
+					}
+				} else if liveStopReason(statusErr) != "" {
+					return reconnectStop, statusErr
+				}
+
+				leave = sess.enterExternal()
+				freshPlan, selErr = provider.SelectLiveStream(ctx, sess.accountUID, firstNonEmpty(curWebRID, sess.roomIDStr), codecOrder)
+				leave()
+				if selErr != nil {
+					var sErr *site.Error
+					if errors.As(selErr, &sErr) && sErr.Kind == site.ErrKindUnavailable && !sErr.Unsupported {
+						// Room went offline right between CheckLiveStatus and SelectLiveStream.
+						leave = sess.enterExternal()
+						st2, sErr2 := provider.CheckLiveStatus(ctx, sess.accountUID, curWebRID)
+						leave()
+						if sErr2 == nil && st2.Status != site.LiveStateLive {
+							return reconnectEnded, nil
+						}
+					}
+					if liveStopReason(selErr) != "" {
+						return reconnectStop, selErr
+					}
+					return reconnectRetry, selErr
+				}
 			}
 			if freshPlan.Status == site.LiveStateAudioOnly || (freshPlan.Transport != "" && freshPlan.Transport != site.LiveTransportHTTPFLV) || strings.EqualFold(freshPlan.Format, "ts") {
 				return reconnectStop, &site.Error{

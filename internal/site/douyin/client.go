@@ -113,6 +113,11 @@ type ClientOptions struct {
 	Sleep                     func(ctx context.Context, d time.Duration) error
 	Entropy                   io.Reader
 	PreferredCodec            func() string
+	// WarmupServerWebID overrides whether signed authenticated API calls warm up
+	// cookie_ttwidinfo_webid via a single-flight profile/self once per ttwid.
+	// When nil, warmup is enabled for production clients (default endpoints without
+	// custom Transport or AllowLocalhost) and stays opt-in for unit tests.
+	WarmupServerWebID *bool
 }
 
 type liveWebRIDEntry struct {
@@ -167,6 +172,7 @@ type Client struct {
 	webIDWarmupHash string
 	webIDWarmupCall *webIDWarmupCall
 	webIDGen        uint64
+	autoWarmupWebID bool
 
 	guardMu        sync.Mutex
 	ephemeralGuard *guard.State
@@ -278,7 +284,7 @@ func NewClient(opts ClientOptions) *Client {
 	if signer == nil {
 		signer = sign.NewSigner(sign.Options{
 			Now:     nowFn,
-			Entropy: ent,
+			Entropy: opts.Entropy,
 		})
 	}
 
@@ -370,6 +376,11 @@ func NewClient(opts ClientOptions) *Client {
 		fallbackWrap = opts.WrapTransport
 	}
 
+	autoWarmupWebID := opts.Transport == nil && !opts.AllowLocalhost && strings.TrimSpace(opts.Endpoints.ProfileSelf) == ""
+	if opts.WarmupServerWebID != nil {
+		autoWarmupWebID = *opts.WarmupServerWebID
+	}
+
 	c := &Client{
 		cred:                 opts.CredStore,
 		endpoints:            opts.Endpoints.withDefaults(),
@@ -390,6 +401,7 @@ func NewClient(opts ClientOptions) *Client {
 		entropy:              ent,
 		prefCodecFn:          opts.PreferredCodec,
 		webRIDByUser:         make(map[string]liveWebRIDEntry),
+		autoWarmupWebID:      autoWarmupWebID,
 	}
 	c.httpClient = &http.Client{
 		Transport:     apiTransport,
@@ -818,6 +830,8 @@ type apiRequestSpec struct {
 	// with a 0-byte body: the endpoint answers every non-browser request that
 	// way, so it says nothing about the session and must not stop the site.
 	emptyMeans string
+	// skipWebIDWarmup prevents recursive profile/self warmup calls.
+	skipWebIDWarmup bool
 }
 
 const formContentType = "application/x-www-form-urlencoded"
@@ -937,13 +951,18 @@ func (c *Client) recordSyncedWebID(ttwidHash, webID string, expectedGen uint64) 
 		return
 	}
 	webID = strings.TrimSpace(webID)
+	shouldPersist := false
 	c.webIDMu.Lock()
 	if c.webIDGen == expectedGen {
 		c.syncedWebID = webID
 		c.syncedTTWIDHash = ttwidHash
 		c.webIDWarmupHash = ttwidHash
+		shouldPersist = true
 	}
 	c.webIDMu.Unlock()
+	if shouldPersist && c.cred != nil && c.cred.Site() == credential.SiteDouyin {
+		_ = c.cred.SaveDouyinWebID(webID)
+	}
 }
 
 func (c *Client) markWebIDWarmupTried(ttwidHash string, expectedGen uint64) {
@@ -986,6 +1005,10 @@ func (c *Client) applyLoginSyncedWebID(sentTTWIDHash, savedTTWIDHash, syncedWebI
 // read-only profile/self call on cold start when the active Cookie has a ttwid that has not
 // yet synced or attempted warmup. Concurrent callers for the same ttwid share one warmup call.
 func (c *Client) ensureServerWebIDForFavorites(ctx context.Context) error {
+	return c.ensureServerWebID(ctx)
+}
+
+func (c *Client) ensureServerWebID(ctx context.Context) error {
 	for {
 		if c.cred == nil || !c.cred.HasActiveCredential() {
 			return nil
@@ -1338,7 +1361,30 @@ func (c *Client) resolveCookieContext(spec apiRequestSpec) (resolvedCookieContex
 	}
 }
 
+func (c *Client) profileForRequest(spec apiRequestSpec) BrowserProfile {
+	switch {
+	case spec.guestNoCookie || spec.omitCookie:
+		return c.profile
+	case spec.candidateCookie != nil:
+		return c.profile.WithCookieHardware(func(key string) string {
+			return spec.candidateCookie[key]
+		})
+	case c.cred != nil:
+		return c.profile.WithCookieHardware(c.cred.CookieValue)
+	default:
+		return c.profile
+	}
+}
+
 func (c *Client) doAPIRequest(ctx context.Context, spec apiRequestSpec) (*apiRawResponse, error) {
+	if c.autoWarmupWebID && spec.requireSign && !spec.skipWebIDWarmup &&
+		!spec.guestNoCookie && !spec.omitCookie && spec.candidateCookie == nil &&
+		spec.endpoint != c.endpoints.ProfileSelf {
+		if wErr := c.ensureServerWebID(ctx); wErr != nil {
+			return nil, wErr
+		}
+	}
+
 	// Sample webIDGen BEFORE reading the credential store so any concurrent logout,
 	// expiry, or account switch (which mutates c.cred first and then advances webIDGen)
 	// strictly linearizes after this generation and prevents stale responses from
@@ -1382,8 +1428,15 @@ func (c *Client) doAPIRequest(ctx context.Context, spec apiRequestSpec) (*apiRaw
 		return nil, err
 	}
 
+	hwProfile := c.profileForRequest(spec)
 	params := make([]sign.Pair, 0, len(spec.params)+1)
 	params = append(params, spec.params...)
+	if len(params) > 0 {
+		replaceSignPair(params, "screen_width", hwProfile.ScreenWidth)
+		replaceSignPair(params, "screen_height", hwProfile.ScreenHeight)
+		replaceSignPair(params, "cpu_core_num", hwProfile.CPUCoreNum)
+		replaceSignPair(params, "device_memory", hwProfile.DeviceMemory)
+	}
 	webIDSynced := false
 	if !spec.guestNoCookie && !spec.omitCookie && reqCtx.ttwidHash != "" {
 		if synced := c.syncedWebIDFor(reqCtx.ttwidHash); synced != "" {
@@ -1406,8 +1459,8 @@ func (c *Client) doAPIRequest(ctx context.Context, spec apiRequestSpec) (*apiRaw
 			Params:      params,
 			Body:        formBody,
 			ContentType: contentType,
-			UserAgent:   c.profile.UserAgent,
-			BrowserInfo: c.profile.BrowserInfo,
+			UserAgent:   hwProfile.UserAgent,
+			BrowserInfo: hwProfile.BrowserInfo,
 			UIFID:       uifid,
 			VerifyFp:    verifyFp,
 		})

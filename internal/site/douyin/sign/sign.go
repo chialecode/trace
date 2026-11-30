@@ -117,13 +117,15 @@ type Signer interface {
 
 // Options configures a Signer with injectable clock and entropy sources.
 type Options struct {
-	Now     func() time.Time
-	Entropy io.Reader
+	Now          func() time.Time
+	Entropy      io.Reader
+	TimingJitter *bool
 }
 
 type nativeSigner struct {
-	now     func() time.Time
-	entropy io.Reader
+	now          func() time.Time
+	entropy      io.Reader
+	timingJitter *bool
 }
 
 // NewSigner returns a clean-room Signer backed by the Go standard library.
@@ -137,8 +139,9 @@ func NewSigner(opts Options) Signer {
 		ent = rand.Reader
 	}
 	return &nativeSigner{
-		now:     nowFn,
-		entropy: ent,
+		now:          nowFn,
+		entropy:      ent,
+		timingJitter: opts.TimingJitter,
 	}
 }
 
@@ -205,7 +208,11 @@ func (s *nativeSigner) Sign(ctx context.Context, in SignInput) (SignResult, erro
 		effectiveBody = ""
 	}
 
-	sig1, err := buildABogus(stage1Query, effectiveBody, ua, browserInfo, nowMs, pageID, aid, ent)
+	jitterTiming := ent == rand.Reader
+	if s.timingJitter != nil {
+		jitterTiming = *s.timingJitter
+	}
+	sig1, err := buildABogus(stage1Query, effectiveBody, ua, browserInfo, nowMs, pageID, aid, ent, jitterTiming)
 	if err != nil {
 		return SignResult{}, err
 	}
@@ -520,7 +527,7 @@ func GenerateWebID(entropy io.Reader) (string, error) {
 	return b.String(), nil
 }
 
-func buildABogus(query, body, ua, browserInfo string, nowMs int64, pageID, aid uint32, entropy io.Reader) (string, error) {
+func buildABogus(query, body, ua, browserInfo string, nowMs int64, pageID, aid uint32, entropy io.Reader, jitterTiming bool) (string, error) {
 	dq := doubleSM3String(query + abogusSalt)
 	db := doubleSM3String(body + abogusSalt)
 
@@ -529,10 +536,21 @@ func buildABogus(query, body, ua, browserInfo string, nowMs int64, pageID, aid u
 	uaEncoded := encodeCustomBase64(alphabetUA, uaCipher)
 	dua := SumSM3([]byte(uaEncoded))
 
-	infoBytes := encodeUTF16Units(browserInfo)
-	tailBytes := encodeUTF16Units(strconv.FormatInt((nowMs+3)&0xFF, 10) + ",")
+	inkDelta := int64(1)
+	elapsed := byte(3)
+	if jitterTiming {
+		var timingEnt [2]byte
+		if _, err := io.ReadFull(entropy, timingEnt[:]); err != nil {
+			return "", fmt.Errorf("douyin/sign: read timing entropy: %w", err)
+		}
+		inkDelta = int64(1 + (timingEnt[0] % 8))
+		elapsed = byte(1 + (timingEnt[1] % 7))
+	}
 
-	scalars := packScalarBlock(nowMs, pageID, aid, len(infoBytes), len(tailBytes), dq, db, dua)
+	infoBytes := encodeUTF16Units(browserInfo)
+	tailBytes := encodeUTF16Units(strconv.FormatInt((nowMs+int64(elapsed))&0xFF, 10) + ",")
+
+	scalars := packScalarBlockWithTiming(nowMs, nowMs-inkDelta, elapsed, pageID, aid, len(infoBytes), len(tailBytes), dq, db, dua)
 	rawBodyLen := len(scalars) + len(infoBytes) + len(tailBytes) + 1
 	fullGroups := rawBodyLen / 3
 
@@ -599,8 +617,12 @@ func pickCanaryByte(digest [32]byte, start int, sentinel, fallback byte) byte {
 }
 
 func packScalarBlock(nowMs int64, pageID, aid uint32, infoLen, tailLen int, dq, db, dua [32]byte) [50]byte {
+	return packScalarBlockWithTiming(nowMs, nowMs-1, 3, pageID, aid, infoLen, tailLen, dq, db, dua)
+}
+
+func packScalarBlockWithTiming(nowMs, inkMs int64, elapsed byte, pageID, aid uint32, infoLen, tailLen int, dq, db, dua [32]byte) [50]byte {
 	fortnights := byte(((nowMs - fortnightEpochMs) / fortnightSpanMs) & 0xFF)
-	ink := uint64(nowMs - 1)
+	ink := uint64(inkMs)
 	ts := uint64(nowMs)
 
 	q0, q1, qc := dq[9], dq[18], pickCanaryByte(dq, 3, 11, 12)
@@ -622,7 +644,7 @@ func packScalarBlock(nowMs int64, pageID, aid uint32, infoLen, tailLen int, dq, 
 		3,                  // 11: S_tripLock
 		qc,                 // 12: S_query[2]
 		byte(pageID >> 8),  // 13: S_page[1]
-		3,                  // 14: S_elapsed
+		elapsed,            // 14: S_elapsed
 		q0,                 // 15: S_query[0]
 		byte(ink >> 32),    // 16: S_ink[4]
 		0,                  // 17: S_detect[3]

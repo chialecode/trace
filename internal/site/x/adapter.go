@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/chialecode/trace/internal/site"
@@ -25,11 +26,25 @@ var (
 // DownloadPlanner, and SubscriptionFetcher interfaces.
 type Adapter struct {
 	client *Client
+
+	onListPostsMu sync.RWMutex
+	onListPostsFn func([]Post)
 }
 
 // NewAdapter constructs a cross-site Adapter backed by client.
 func NewAdapter(client *Client) *Adapter {
 	return &Adapter{client: client}
+}
+
+// SetOnListPostsFetched registers a nil-safe callback invoked with the parsed
+// Post slice whenever FetchCreatorPosts loads a non-empty posts page.
+func (a *Adapter) SetOnListPostsFetched(fn func([]Post)) {
+	if a == nil {
+		return
+	}
+	a.onListPostsMu.Lock()
+	a.onListPostsFn = fn
+	a.onListPostsMu.Unlock()
 }
 
 // Client returns the underlying X protocol Client.
@@ -350,6 +365,15 @@ func (a *Adapter) FetchCreatorPosts(ctx context.Context, uid string, cursor stri
 	})
 	if err != nil {
 		return site.CreatorPostsPage{}, err
+	}
+
+	if len(page.Posts) > 0 {
+		a.onListPostsMu.RLock()
+		onList := a.onListPostsFn
+		a.onListPostsMu.RUnlock()
+		if onList != nil {
+			onList(page.Posts)
+		}
 	}
 
 	posts := make([]site.CreatorPost, 0, len(page.Posts))

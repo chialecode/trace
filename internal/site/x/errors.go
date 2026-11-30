@@ -27,6 +27,7 @@ type RateLimitError struct {
 	ResetAt      time.Time     `json:"resetAt,omitempty"`
 	BlockedUntil time.Time     `json:"blockedUntil,omitempty"`
 	RetryAfter   time.Duration `json:"retryAfter"`
+	Local        bool          `json:"local,omitempty"`
 }
 
 func (e *RateLimitError) Error() string {
@@ -34,6 +35,13 @@ func (e *RateLimitError) Error() string {
 		return ""
 	}
 	return FormatRateLimitMessage(e.RetryAfter)
+}
+
+// IsLocalRateLimit reports whether this rate-limit error was raised locally by
+// the per-operation proactive brake (x-rate-limit-remaining <= 1) rather than
+// an upstream HTTP 429/88 response.
+func (e *RateLimitError) IsLocalRateLimit() bool {
+	return e != nil && e.Local
 }
 
 // RateLimitResetAt exposes the upstream x-rate-limit-reset timestamp for
@@ -46,6 +54,39 @@ func (e *RateLimitError) RateLimitResetAt() time.Time {
 		return e.ResetAt
 	}
 	return e.BlockedUntil
+}
+
+// localRateLimitError wraps a *site.Error + *RateLimitError for proactive per-operation
+// local braking so both direct interface type assertions (IsLocalRateLimit / RateLimitResetAt)
+// and errors.As(*site.Error / *RateLimitError) work across packages without tripping site-wide backoff.
+type localRateLimitError struct {
+	siteErr *site.Error
+	rlErr   *RateLimitError
+}
+
+func (e *localRateLimitError) Error() string {
+	if e == nil || e.siteErr == nil {
+		return ""
+	}
+	return e.siteErr.Error()
+}
+
+func (e *localRateLimitError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.siteErr
+}
+
+func (e *localRateLimitError) IsLocalRateLimit() bool {
+	return e != nil
+}
+
+func (e *localRateLimitError) RateLimitResetAt() time.Time {
+	if e == nil || e.rlErr == nil {
+		return time.Time{}
+	}
+	return e.rlErr.RateLimitResetAt()
 }
 
 // RateLimitDetails extracts structured rate-limit metadata from err when present.

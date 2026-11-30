@@ -3,6 +3,7 @@ package live
 import (
 	"context"
 	"math"
+	"math/rand/v2"
 	"sort"
 	"time"
 
@@ -10,6 +11,22 @@ import (
 	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/subscription"
 )
+
+const douyinLiveGapJitterMaxFraction = 0.35
+
+// jitterDouyinLiveGap adds randomized 0..+35% jitter onto gap so live status
+// polling avoids metronomic fixed-second beacons while preserving gap as the
+// lower bound.
+func jitterDouyinLiveGap(gap time.Duration) time.Duration {
+	if gap <= 0 {
+		return 0
+	}
+	maxExtra := int64(float64(gap) * douyinLiveGapJitterMaxFraction)
+	if maxExtra <= 0 {
+		return gap
+	}
+	return gap + time.Duration(rand.Int64N(maxExtra+1))
+}
 
 // douyinLiveChecksPerRoundLocked is how many Douyin live requests one poll
 // round may make: as many as fit in the round at the live check gap.
@@ -21,7 +38,7 @@ func (m *Manager) douyinLiveChecksPerRoundLocked() int {
 	return max(1, int(time.Duration(sec)*time.Second/m.douyinLiveGap))
 }
 
-// waitDouyinLiveGap waits the gap before a round's next live check; false
+// waitDouyinLiveGap waits the jittered gap before a round's next live check; false
 // when ctx ends first.
 func (m *Manager) waitDouyinLiveGap(ctx context.Context) bool {
 	m.mu.Lock()
@@ -33,7 +50,7 @@ func (m *Manager) waitDouyinLiveGap(ctx context.Context) bool {
 	if wait != nil {
 		return wait(ctx, gap)
 	}
-	t := time.NewTimer(gap)
+	t := time.NewTimer(jitterDouyinLiveGap(gap))
 	defer t.Stop()
 	select {
 	case <-ctx.Done():
@@ -174,12 +191,17 @@ func (m *Manager) pollDouyinAutoRecord(ctx context.Context) ([]RoomState, error)
 	m.mu.Lock()
 	minInterval := m.douyinPollMinInterval
 	notifyGlobal := m.liveSettings.NotifyOnStart
+	codecOrder := append([]string(nil), m.liveSettings.CodecOrder...)
 	m.mu.Unlock()
+
+	streamStatusProvider, hasStreamStatus := provider.(douyinLiveStatusStreamProvider)
 
 	var notifications []Notification
 	type startReq struct {
 		uid    string
 		webRID string
+		plan   *site.LiveStreamPlan
+		status *site.LiveStatus
 	}
 	var toStart []startReq
 
@@ -217,7 +239,18 @@ func (m *Manager) pollDouyinAutoRecord(ctx context.Context) ([]RoomState, error)
 		m.douyinLastAutoPoll[uid] = now
 		m.mu.Unlock()
 
-		liveSt, cErr := provider.CheckLiveStatus(ctx, uid, webRIDHint)
+		var (
+			liveSt        site.LiveStatus
+			prefetched    site.LiveStreamPlan
+			hasPrefetched bool
+			cErr          error
+		)
+		if hasStreamStatus {
+			liveSt, prefetched, cErr = streamStatusProvider.CheckLiveStatusWithStream(ctx, uid, webRIDHint, codecOrder)
+			hasPrefetched = cErr == nil && prefetched.Status == site.LiveStateLive && len(prefetched.URLs) > 0
+		} else {
+			liveSt, cErr = provider.CheckLiveStatus(ctx, uid, webRIDHint)
+		}
 		if cErr != nil {
 			if site.IsRoundStop(cErr) {
 				if rep, rOK := provider.(LiveErrorReporter); rOK {
@@ -257,7 +290,14 @@ func (m *Manager) pollDouyinAutoRecord(ctx context.Context) ([]RoomState, error)
 		m.mu.Unlock()
 
 		if shouldStart {
-			toStart = append(toStart, startReq{uid: uid, webRID: firstNonEmpty(roomState.WebRID, liveSt.RoomID)})
+			reqItem := startReq{uid: uid, webRID: firstNonEmpty(roomState.WebRID, liveSt.RoomID)}
+			if hasPrefetched {
+				planCopy := prefetched
+				stCopy := liveSt
+				reqItem.plan = &planCopy
+				reqItem.status = &stCopy
+			}
+			toStart = append(toStart, reqItem)
 		}
 	}
 
@@ -267,7 +307,7 @@ func (m *Manager) pollDouyinAutoRecord(ctx context.Context) ([]RoomState, error)
 		}
 	}
 	for _, req := range toStart {
-		if _, sErr := m.StartDouyinRecording(bilibili.WithAutomaticRequests(ctx, "live"), req.uid, req.webRID); sErr != nil {
+		if _, sErr := m.startDouyinRecordingWithPlan(bilibili.WithAutomaticRequests(ctx, "live"), req.uid, req.webRID, req.plan, req.status); sErr != nil {
 			m.mu.Lock()
 			for k, st := range m.douyinStates {
 				if st.AccountUID == req.uid {

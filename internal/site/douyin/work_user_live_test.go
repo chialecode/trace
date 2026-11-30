@@ -474,9 +474,10 @@ func TestUserProfileAndAwemePostTruthTable(t *testing.T) {
 			}
 		}
 
-		// Row 2: max_cursor > 0, bare {"status_code":0} -> auth_required + store marked expired.
+		// Row 2: max_cursor > 0, bare {"status_code":0} -> risk_control (never expires valid cookies) + automatic breaker notified.
 		{
 			store := openTestDouyinCredStore(t, true)
+			var breakerFired bool
 			client := NewClient(ClientOptions{
 				CredStore:   store,
 				MinInterval: -1,
@@ -485,12 +486,21 @@ func TestUserProfileAndAwemePostTruthTable(t *testing.T) {
 					return jsonHTTPResponse(http.StatusOK, `{"status_code":0}`, nil), nil
 				}),
 			})
-			_, err := client.ListUserPosts(ctx, UserPostsRequest{SecUID: targetSecUID, MaxCursor: "1763000500000"})
-			if !site.IsKind(err, site.ErrKindAuthRequired) {
-				t.Fatalf("Row 2 (subsequent page bare shell) kind = %q, want auth_required", site.KindOf(err))
+			client.SetAutomaticRequestHandlers(nil, func(_ string, err error) {
+				if site.IsKind(err, site.ErrKindRiskControl) {
+					breakerFired = true
+				}
+			})
+			autoCtx := site.WithAutomaticRequests(ctx, "subscription")
+			_, err := client.ListUserPosts(autoCtx, UserPostsRequest{SecUID: targetSecUID, MaxCursor: "1763000500000"})
+			if !site.IsKind(err, site.ErrKindRiskControl) {
+				t.Fatalf("Row 2 (subsequent page bare shell) kind = %q, want risk_control", site.KindOf(err))
 			}
-			if store.Status().State != "expired" {
-				t.Fatalf("Row 2 expected store state=expired, got %q", store.Status().State)
+			if !breakerFired {
+				t.Fatalf("Row 2 expected automatic risk_control breaker notification")
+			}
+			if store.Status().State != "logged_in" {
+				t.Fatalf("Row 2 must NOT expire credential on risk_control shell, got %q", store.Status().State)
 			}
 		}
 

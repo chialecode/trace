@@ -22,6 +22,7 @@ type decodedABogus struct {
 	TripwireNoise byte
 	NowMs         int64
 	InkMs         int64
+	Elapsed       byte
 	Fortnights    byte
 	PageID        uint32
 	AID           uint32
@@ -155,8 +156,8 @@ func decodeABogus(sig string) (*decodedABogus, error) {
 	if sc[43] != 41 {
 		return nil, fmt.Errorf("marker slot = %d, want 41", sc[43])
 	}
-	if sc[14] != 3 {
-		return nil, fmt.Errorf("elapsed slot = %d, want 3", sc[14])
+	if sc[14] < 1 || sc[14] > 7 {
+		return nil, fmt.Errorf("elapsed slot = %d, want in [1, 7]", sc[14])
 	}
 	if sc[28] != 6 {
 		return nil, fmt.Errorf("bucket slot = %d, want 6", sc[28])
@@ -194,8 +195,8 @@ func decodeABogus(sig string) (*decodedABogus, error) {
 		(uint64(sc[16]) << 32) |
 		(uint64(sc[40]) << 40))
 
-	if inkMs != nowMs-1 {
-		return nil, fmt.Errorf("inkMs %d != nowMs-1 (%d)", inkMs, nowMs-1)
+	if inkDelta := nowMs - inkMs; inkDelta < 1 || inkDelta > 8 {
+		return nil, fmt.Errorf("inkMs %d outside [nowMs-8, nowMs-1] (nowMs=%d)", inkMs, nowMs)
 	}
 	wantFortnights := byte(((nowMs - fortnightEpochMs) / fortnightSpanMs) & 0xFF)
 	if sc[20] != wantFortnights {
@@ -237,6 +238,12 @@ func decodeABogus(sig string) (*decodedABogus, error) {
 		return nil, fmt.Errorf("unexpected unpacked length %d, want %d", len(unpacked), expectedFullLen)
 	}
 
+	tailBytes := append([]byte(nil), unpacked[50+infoLen:end]...)
+	wantTail := strconv.FormatInt((nowMs+int64(sc[14]))&0xFF, 10) + ","
+	if string(tailBytes) != wantTail {
+		return nil, fmt.Errorf("tail = %q, want %q", string(tailBytes), wantTail)
+	}
+
 	return &decodedABogus{
 		HeaderMagic:   [2]byte{hm0, hm1},
 		HeaderNoise:   [2]byte{hn0, hn1},
@@ -245,6 +252,7 @@ func decodeABogus(sig string) (*decodedABogus, error) {
 		TripwireNoise: nTripwire,
 		NowMs:         nowMs,
 		InkMs:         inkMs,
+		Elapsed:       sc[14],
 		Fortnights:    sc[20],
 		PageID:        pageID,
 		AID:           aid,
@@ -252,7 +260,7 @@ func decodeABogus(sig string) (*decodedABogus, error) {
 		BodySlots:     [3]byte{sc[33], sc[38], sc[21]},
 		UASlots:       [3]byte{sc[2], sc[32], sc[24]},
 		BrowserInfo:   append([]byte(nil), unpacked[50:50+infoLen]...),
-		Tail:          append([]byte(nil), unpacked[50+infoLen:end]...),
+		Tail:          tailBytes,
 		Checksum:      expectedChecksum,
 		ZeroOmitted:   zeroOmitted,
 	}, nil
@@ -802,4 +810,66 @@ func TestPickCanaryByteAndPackScalarBlockSlots(t *testing.T) {
 			t.Fatalf("fallback canary slots = (%d,%d,%d), want (12,9,13)", scFB[12], scFB[21], scFB[24])
 		}
 	})
+}
+
+func TestABogusTimingJitterBoundsAndDeterminism(t *testing.T) {
+	ctx := context.Background()
+	const nowMs int64 = 1763000000123
+
+	// 1. Explicit TimingJitter=true varies inkDelta in [1..8] and elapsed in [1..7] with matching tail.
+	jitterOn := true
+	sJitter := NewSigner(Options{
+		TimingJitter: &jitterOn,
+		Now:          func() time.Time { return time.UnixMilli(nowMs) },
+	})
+	seenInk := make(map[int64]bool)
+	seenElapsed := make(map[byte]bool)
+	for i := 0; i < 48; i++ {
+		res, err := sJitter.Sign(ctx, SignInput{
+			Endpoint:  "/aweme/v1/web/aweme/post/",
+			RawQuery:  "device_platform=webapp&aid=6383",
+			UserAgent: testDesktopChromeUA,
+		})
+		if err != nil {
+			t.Fatalf("Sign(jitter=true)[%d] failed: %v", i, err)
+		}
+		dec, err := decodeABogus(res.Signature)
+		if err != nil {
+			t.Fatalf("decodeABogus[%d] failed: %v", i, err)
+		}
+		inkDelta := dec.NowMs - dec.InkMs
+		if inkDelta < 1 || inkDelta > 8 {
+			t.Fatalf("inkDelta = %d, want in [1, 8]", inkDelta)
+		}
+		if dec.Elapsed < 1 || dec.Elapsed > 7 {
+			t.Fatalf("elapsed = %d, want in [1, 7]", dec.Elapsed)
+		}
+		seenInk[inkDelta] = true
+		seenElapsed[dec.Elapsed] = true
+	}
+	if len(seenInk) < 2 || len(seenElapsed) < 2 {
+		t.Fatalf("expected timing jitter to vary inkDelta (%v) and elapsed (%v)", seenInk, seenElapsed)
+	}
+
+	// 2. Explicit TimingJitter=false pins inkMs=nowMs-1 and elapsed=3 deterministically.
+	jitterOff := false
+	sDet := NewSigner(Options{
+		TimingJitter: &jitterOff,
+		Now:          func() time.Time { return time.UnixMilli(nowMs) },
+	})
+	res, err := sDet.Sign(ctx, SignInput{
+		Endpoint:  "/aweme/v1/web/aweme/post/",
+		RawQuery:  "device_platform=webapp&aid=6383",
+		UserAgent: testDesktopChromeUA,
+	})
+	if err != nil {
+		t.Fatalf("Sign(jitter=false) failed: %v", err)
+	}
+	dec, err := decodeABogus(res.Signature)
+	if err != nil {
+		t.Fatalf("decodeABogus(jitter=false) failed: %v", err)
+	}
+	if dec.InkMs != nowMs-1 || dec.Elapsed != 3 {
+		t.Fatalf("deterministic timing = (ink=%d, elapsed=%d), want (%d, 3)", dec.InkMs, dec.Elapsed, nowMs-1)
+	}
 }

@@ -62,12 +62,16 @@ func (c *Client) LoginWithCookie(ctx context.Context, rawCookie string) (credent
 		}, nil
 	}
 
-	return c.cred.SaveVerifiedXManual(mergedCookies, credential.XProfile{
+	st, saveErr := c.cred.SaveVerifiedXManual(mergedCookies, credential.XProfile{
 		RestID:     prof.RestID,
 		ScreenName: prof.ScreenName,
 		Name:       prof.Name,
 		Face:       prof.AvatarURL,
 	})
+	if saveErr == nil {
+		c.clearUserProfileCache()
+	}
+	return st, saveErr
 }
 
 // VerifyCookie validates and strictly verifies a raw pasted X Cookie string via the 2-step
@@ -114,6 +118,7 @@ func (c *Client) VerifyCredential(ctx context.Context) (credential.Status, error
 
 // LogoutCredential clears the stored X credential.
 func (c *Client) LogoutCredential() error {
+	c.clearUserProfileCache()
 	if c.cred == nil {
 		return nil
 	}
@@ -151,7 +156,7 @@ func (c *Client) GetSelfProfile(ctx context.Context) (*SelfProfile, error) {
 		return nil, parseErr
 	}
 
-	prof, err := c.GetUserByScreenName(ctx, settings.ScreenName)
+	prof, err := c.getUserByScreenNameWithCandidate(ctx, settings.ScreenName, nil, true)
 	if err != nil {
 		return nil, err
 	}
@@ -279,7 +284,7 @@ func (c *Client) verifyCandidateCookies(ctx context.Context, cleaned map[string]
 	}
 
 	// Step 2: GraphQL UserByScreenName(screen_name) with the exact same candidate cookie carrier.
-	prof, err := c.getUserByScreenNameWithCandidate(ctx, settings.ScreenName, carrier)
+	prof, err := c.getUserByScreenNameWithCandidate(ctx, settings.ScreenName, carrier, true)
 	if err != nil {
 		return nil, nil, classifyCandidateLoginError(err, site.SanitizeEndpoint(c.endpoints.GraphQLBase+"/"+OpUserByScreenName))
 	}

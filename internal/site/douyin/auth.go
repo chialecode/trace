@@ -12,6 +12,7 @@ import (
 	"github.com/chialecode/trace/internal/credential"
 	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/site/douyin/guard"
+	"github.com/chialecode/trace/internal/site/douyin/sign"
 )
 
 var (
@@ -101,6 +102,7 @@ func (c *Client) LoginWithCookie(ctx context.Context, rawCookie string) (credent
 		}, nil
 	}
 
+	prevTTWIDHash := hashTTWID(c.cred.CookieValue("ttwid"))
 	var credGuard *credential.DouyinGuardState
 	if candGuardPtr != nil {
 		credGuard = toCredGuardState(*candGuardPtr)
@@ -115,8 +117,16 @@ func (c *Client) LoginWithCookie(ctx context.Context, rawCookie string) (credent
 	if saveErr != nil {
 		return credential.Status{}, saveErr
 	}
-	c.applyLoginSyncedWebID(sentTTWIDHash, hashTTWID(refreshedCookies["ttwid"]), syncedWebID)
-	if persisted := c.cred.DouyinWebID(); persisted != "" {
+	savedTTWIDHash := hashTTWID(refreshedCookies["ttwid"])
+	c.applyLoginSyncedWebID(sentTTWIDHash, savedTTWIDHash, syncedWebID)
+	if isValidServerWebID(syncedWebID) && savedTTWIDHash != "" && savedTTWIDHash == sentTTWIDHash {
+		_ = c.cred.SaveDouyinWebID(strings.TrimSpace(syncedWebID))
+	} else if prevTTWIDHash != "" && savedTTWIDHash != "" && prevTTWIDHash != savedTTWIDHash {
+		if freshWebID, gErr := sign.GenerateWebID(c.entropy); gErr == nil && freshWebID != "" {
+			c.setWebID(freshWebID)
+			_ = c.cred.SaveDouyinWebID(freshWebID)
+		}
+	} else if persisted := c.cred.DouyinWebID(); persisted != "" {
 		c.setWebID(persisted)
 	} else {
 		_ = c.cred.SaveDouyinWebID(c.WebID())
@@ -181,10 +191,11 @@ func (c *Client) LogoutCredential() error {
 // GetSelfProfile fetches and strictly validates the currently logged-in user's profile via profile/self.
 func (c *Client) GetSelfProfile(ctx context.Context) (*SelfProfile, error) {
 	rawResp, err := c.doAPIRequest(ctx, apiRequestSpec{
-		endpoint:    c.endpoints.ProfileSelf,
-		referer:     DefaultReferer,
-		params:      c.profile.CommonWebParams(c.WebID(), ""),
-		requireSign: true,
+		endpoint:        c.endpoints.ProfileSelf,
+		referer:         DefaultReferer,
+		params:          c.profile.CommonWebParams(c.WebID(), ""),
+		requireSign:     true,
+		skipWebIDWarmup: true,
 	})
 	if err != nil {
 		return nil, err
