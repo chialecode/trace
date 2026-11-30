@@ -815,8 +815,13 @@ func (m *cacheQueueManager) runSiteLoop(ctx context.Context, siteID site.ID) {
 			m.mu.Unlock()
 			if m.b != nil && m.b.dl != nil {
 				for _, dlID := range activeIDs {
+					// Wait for runTask (and its synchronous onTaskUpdate -> reconcileManualTaskCompletion)
+					// to finish and release activeRun[dlID] BEFORE checking silentDismissTasks or removing.
+					_ = m.b.dl.WaitTasks(ctx, dlID)
+					if ctx.Err() != nil {
+						break
+					}
 					if m.b.consumeSilentDismissTask(dlID) {
-						_ = m.b.dl.WaitTasks(ctx, dlID)
 						_ = m.b.dl.Remove(dlID)
 						if m.b.events != nil {
 							m.b.events.PublishSite(EventTaskUpdated, string(siteID), "auto_refreeze:"+dlID)
@@ -1376,7 +1381,7 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 			entry.rec.ActiveTitle = ""
 			rec := m.finishItemOutcomeLocked(entry, false)
 			m.mu.Unlock()
-			if m.b != nil {
+			if m.b != nil && ctx.Err() == nil && isRemoteDegradedOrUnavailableError(err) {
 				m.b.advanceVersionReleasedSkipAutoRecheck(cand.key)
 			}
 			m.notifyState(rec)

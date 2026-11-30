@@ -3,6 +3,10 @@ package service
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"image/color"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1222,4 +1226,390 @@ func TestVersionedSkipAutoRecheckReleaseAntiLoopAndResumeAPI(t *testing.T) {
 	if evSecondAll != 0 {
 		t.Fatalf("second ResumeAllAutoRecheck emitted %d events, want 0", evSecondAll)
 	}
+}
+
+func TestVersionedSkipAutoRecheckTransientErrorsPauseCancelAndRequireDesktop(t *testing.T) {
+	// 1. Classifier contract: cancellation, timeout, network, auth, rate-limit, and storage errors
+	// must NEVER trigger silent re-freeze; only remote degraded/conflict/unavailable/forbidden/blocked do.
+	for _, nonRefreeze := range []error{
+		nil,
+		context.Canceled,
+		context.DeadlineExceeded,
+		&site.Error{Site: site.Weibo, Kind: site.ErrKindNetwork, Message: "transient dial timeout"},
+		&site.Error{Site: site.Weibo, Kind: site.ErrKindRateLimited, Message: "429"},
+		&site.Error{Site: site.Weibo, Kind: site.ErrKindAuthRequired, Message: "expired"},
+		&site.Error{Site: site.Weibo, Kind: site.ErrKindStorage, Message: "disk full"},
+	} {
+		if isRemoteDegradedOrUnavailableError(nonRefreeze) {
+			t.Fatalf("isRemoteDegradedOrUnavailableError(%v) = true, want false", nonRefreeze)
+		}
+	}
+	for _, refreeze := range []error{
+		download.ErrRemoteDegradedRefused,
+		download.ErrConflictDetected,
+		&site.Error{Site: site.Weibo, Kind: site.ErrKindUnavailable, Message: "deleted"},
+		&site.Error{Site: site.X, Kind: site.ErrKindForbidden, Message: "protected"},
+		&site.Error{Site: site.Douyin, Kind: site.ErrKindBlocked, Message: "blocked"},
+		&bilibili.SiteError{Site: site.Bilibili, Kind: bilibili.ErrKindUnavailable, Message: "gone"},
+		&bilibili.SiteError{Site: site.Bilibili, Kind: bilibili.ErrKindForbidden, Message: "vip"},
+	} {
+		if !isRemoteDegradedOrUnavailableError(refreeze) {
+			t.Fatalf("isRemoteDegradedOrUnavailableError(%v) = false, want true", refreeze)
+		}
+	}
+
+	h := newDualSiteTestHarness(t)
+	b := h.backend
+	ctx := context.Background()
+	if st, err := b.LoginWithCookie(ctx, "bilibili", "SESSDATA=SYNTH_P2_1; DedeUserID=778899; bili_jct=SYNTH_JCT_P2", ""); err != nil || !st.LoggedIn {
+		t.Fatalf("LoginWithCookie: st=%+v err=%v", st, err)
+	}
+
+	// 2. advanceCandidateStep Phase C: transient network / timeout / cancel errors must NOT re-freeze
+	// a version-released item; remote unavailable DOES silently re-freeze it.
+	img := []byte("synth-p2-img")
+	candItem := saveSynthMediaItem(t, b, "bilibili/1001/dynamics/9000000000009101", library.ItemMetadata{
+		Site: "bilibili", Kind: "dynamic", ID: "dynamic:9000000000009101", Status: "complete",
+		Title: "Phase C transient error item", CacheStandardVersion: 1,
+		SkipAutoRecheck: true, SkipAutoRecheckVersion: 0,
+		Author:         library.ItemAuthor{Site: "bilibili", Mid: 1001, UID: "1001", Name: "SynthUP"},
+		Media:          []library.MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: int64(len(img))}},
+		IgnoredMissing: []library.MissingRecord{{Item: "images/02.jpg", Reason: "unavailable"}},
+	}, map[string][]byte{"images/01.jpg": img})
+
+	runPhaseCWithErr := func(stepCtx context.Context, enqErr error) {
+		enqCalled := 0
+		entry := &cacheQueueEntry{
+			rec: cacheQueueRecord{
+				ID:     "q-p2-cand",
+				Site:   string(site.Bilibili),
+				User:   "1001",
+				List:   "dynamics",
+				Origin: QueueOriginFullCache,
+				Status: CacheQueueRunning,
+			},
+			rt: cacheQueueRuntime{
+				seenKeys:   map[string]bool{},
+				pageLoaded: true,
+				pageItems: []queueCandidate{{
+					key:   candItem.ItemKey,
+					title: candItem.Title,
+					inspectCached: func(library.ItemMetadata, string) cachedInspectDecision {
+						return cachedInspectDecision{action: inspectEnqueue}
+					},
+					enqueue: func(context.Context) (queueEnqueued, error) {
+						enqCalled++
+						return queueEnqueued{}, enqErr
+					},
+				}},
+			},
+		}
+		b.queue.mu.Lock()
+		b.queue.advanceCandidateStep(stepCtx, site.Bilibili, entry)
+		if enqCalled != 1 {
+			t.Fatalf("expected enqueue to be invoked once for %v, got %d", enqErr, enqCalled)
+		}
+	}
+
+	for _, transientErr := range []error{
+		&site.Error{Site: site.Bilibili, Kind: site.ErrKindNetwork, Message: "temporary reset"},
+		context.DeadlineExceeded,
+		context.Canceled,
+	} {
+		runPhaseCWithErr(ctx, transientErr)
+		got, ok, err := b.GetLibraryItem(candItem.ItemKey)
+		if err != nil || !ok {
+			t.Fatalf("GetLibraryItem after %v: ok=%v err=%v", transientErr, ok, err)
+		}
+		if got.SkipAutoRecheckVersion != 0 {
+			t.Fatalf("Phase C error %v prematurely re-froze SkipAutoRecheckVersion=%d, want 0", transientErr, got.SkipAutoRecheckVersion)
+		}
+	}
+	// Remote unavailable DOES re-freeze while keeping SkipAutoRecheck=true and IgnoredMissing intact.
+	runPhaseCWithErr(ctx, &site.Error{Site: site.Bilibili, Kind: site.ErrKindUnavailable, Message: "deleted"})
+	gotUnavail, ok, err := b.GetLibraryItem(candItem.ItemKey)
+	if err != nil || !ok {
+		t.Fatalf("GetLibraryItem after unavailable: ok=%v err=%v", ok, err)
+	}
+	if !gotUnavail.SkipAutoRecheck || gotUnavail.SkipAutoRecheckVersion != library.BilibiliDynamicStandardVersion || len(gotUnavail.IgnoredMissing) != 1 {
+		t.Fatalf("after remote unavailable = (skip=%v, ver=%d, ignored=%d), want (true, %d, 1)",
+			gotUnavail.SkipAutoRecheck, gotUnavail.SkipAutoRecheckVersion, len(gotUnavail.IgnoredMissing), library.BilibiliDynamicStandardVersion)
+	}
+
+	// 3. advanceWeiboBackfillStep Tier C1 (backfillMatched) mid-step pause & Tier B (fastCDN) transient network error
+	// must NOT re-freeze a version-released Weibo item.
+	hiResJPG := makeServiceTestJPEG(t, 1200, 800, color.RGBA{R: 40, G: 120, B: 200, A: 255})
+	wbItem := saveSynthMediaItem(t, b, "weibo/500000001/posts/5000000000009102", library.ItemMetadata{
+		Site: "weibo", Kind: "dynamic", ID: "dynamic:5000000000009102", Status: "complete",
+		Title: "Weibo pause/network test", Text: "正文", CacheStandardVersion: 2,
+		SkipAutoRecheck: true, SkipAutoRecheckVersion: 0,
+		Author:         library.ItemAuthor{Site: "weibo", UID: "500000001", Name: "SynthWB"},
+		Media:          []library.MediaFile{{Role: "image", Path: "images/01.jpg", Width: 1200, Height: 800, Bytes: int64(len(hiResJPG))}},
+		NotePages:      []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "pic9102", Image: "images/01.jpg", Width: 1200, Height: 800}},
+		IgnoredMissing: []library.MissingRecord{{Item: "images/02.jpg", Reason: "expired"}},
+	}, map[string][]byte{"images/01.jpg": hiResJPG})
+
+	// 3a. Tier C1 mid-step pause: RoundTrip pauses entry and returns context.Canceled -> item restored to backfillMatched and NOT re-frozen.
+	entryC1 := &cacheQueueEntry{
+		rec: cacheQueueRecord{
+			ID:     "q-p2-wb-c1",
+			Kind:   CacheQueueKindWeiboBackfill,
+			Site:   string(site.Weibo),
+			User:   CacheQueueBackfillUser,
+			List:   CacheQueueListWeiboBackfill,
+			Origin: CacheQueueOriginBackfill,
+			Status: CacheQueueRunning,
+		},
+		rt: cacheQueueRuntime{
+			seenKeys: map[string]bool{},
+			backfillMatched: []backfillMatchedItem{{
+				itemKey: wbItem.ItemKey,
+				title:   wbItem.Title,
+			}},
+		},
+	}
+	b.dl.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
+		return roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			b.queue.mu.Lock()
+			entryC1.rec.Status = CacheQueuePaused
+			cancel := entryC1.rt.stepCancel
+			b.queue.mu.Unlock()
+			if cancel != nil {
+				cancel()
+			}
+			return nil, context.Canceled
+		})
+	})
+	b.queue.mu.Lock()
+	b.queue.advanceWeiboBackfillStep(ctx, entryC1)
+	if len(entryC1.rt.backfillMatched) != 1 || entryC1.rt.backfillMatched[0].itemKey != wbItem.ItemKey {
+		t.Fatalf("paused Tier C1 should restore match to backfillMatched, got %+v", entryC1.rt.backfillMatched)
+	}
+	if afterPause, _, _ := b.GetLibraryItem(wbItem.ItemKey); afterPause.SkipAutoRecheckVersion != 0 {
+		t.Fatalf("paused Tier C1 prematurely re-froze SkipAutoRecheckVersion=%d, want 0", afterPause.SkipAutoRecheckVersion)
+	}
+
+	// 3b. Tier B transient network error: must NOT re-freeze SkipAutoRecheckVersion.
+	b.dl.SetBackoffScale(time.Millisecond)
+	var tierBHits int
+	b.dl.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
+		return roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			tierBHits++
+			return nil, errors.New("synthetic transient tcp reset")
+		})
+	})
+	entryB := &cacheQueueEntry{
+		rec: cacheQueueRecord{
+			ID:     "q-p2-wb-b",
+			Kind:   CacheQueueKindWeiboBackfill,
+			Site:   string(site.Weibo),
+			User:   CacheQueueBackfillUser,
+			List:   CacheQueueListWeiboBackfill,
+			Origin: CacheQueueOriginBackfill,
+			Status: CacheQueueRunning,
+		},
+		rt: cacheQueueRuntime{seenKeys: map[string]bool{}},
+	}
+	b.queue.mu.Lock()
+	b.queue.advanceWeiboBackfillStep(ctx, entryB)
+	if tierBHits == 0 {
+		t.Fatal("expected Tier B fastCDN to attempt media request")
+	}
+	if afterNetB, _, _ := b.GetLibraryItem(wbItem.ItemKey); afterNetB.SkipAutoRecheckVersion != 0 {
+		t.Fatalf("Tier B transient network error prematurely re-froze SkipAutoRecheckVersion=%d, want 0", afterNetB.SkipAutoRecheckVersion)
+	}
+
+	// 3c. Tier C2 GetPost canceled context & transient network failure must NOT re-freeze SkipAutoRecheckVersion.
+	var dropHitsMu sync.Mutex
+	dropHitsByPath := map[string]int{}
+	dropSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ajax/setting/getBasicInfo":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":1,"data":{"uid":500000001,"screen_name":"SynthWB"}}`))
+			return
+		case "/ajax/profile/info":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":1,"data":{"user":{"id":500000001,"idstr":"500000001","screen_name":"SynthWB"}}}`))
+			return
+		}
+		dropHitsMu.Lock()
+		dropHitsByPath[r.URL.Path]++
+		dropHitsMu.Unlock()
+		hj, ok := w.(http.Hijacker)
+		if ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_ = conn.Close()
+				return
+			}
+		}
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+	}))
+	defer dropSrv.Close()
+	wbNoPic := saveSynthMediaItem(t, b, "weibo/500000001/posts/5000000000009103", library.ItemMetadata{
+		Site: "weibo", Kind: "dynamic", ID: "dynamic:5000000000009103", Status: "complete",
+		Title: "Weibo C2 transient test", Text: "正文", CacheStandardVersion: 2, EditCount: 1,
+		SkipAutoRecheck: true, SkipAutoRecheckVersion: 0,
+		Author: library.ItemAuthor{Site: "weibo", UID: "500000001", Name: "SynthWB"},
+		Media:  []library.MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: int64(len(img))}},
+	}, map[string][]byte{"images/01.jpg": img})
+	origWeibo := b.weibo
+	b.weibo = weibo.NewClient(weibo.ClientOptions{
+		CredStore: b.weiboCred,
+		Endpoints: weibo.Endpoints{
+			PCBasicInfo:  dropSrv.URL + "/ajax/setting/getBasicInfo",
+			ProfileInfo:  dropSrv.URL + "/ajax/profile/info",
+			StatusesShow: dropSrv.URL + "/ajax/statuses/show",
+		},
+		MinInterval:    -1,
+		JitterMax:      -1,
+		AllowLocalhost: true,
+	})
+	if st, err := b.LoginWithCookie(ctx, "weibo", "SUB=SYNTH_WB_P2; SUBP=0033", ""); err != nil || !st.LoggedIn {
+		b.weibo = origWeibo
+		t.Fatalf("LoginWithCookie(weibo): st=%+v err=%v", st, err)
+	}
+
+	canceledCtx, cancelNow := context.WithCancel(ctx)
+	cancelNow()
+	entryC2Cancel := &cacheQueueEntry{
+		rec: cacheQueueRecord{
+			ID: "q-p2-wb-c2-cancel", Kind: CacheQueueKindWeiboBackfill, Site: string(site.Weibo),
+			User: CacheQueueBackfillUser, List: CacheQueueListWeiboBackfill, Origin: CacheQueueOriginBackfill, Status: CacheQueueRunning,
+		},
+		rt: cacheQueueRuntime{seenKeys: map[string]bool{wbItem.ItemKey: true}},
+	}
+	b.queue.mu.Lock()
+	b.queue.advanceWeiboBackfillStep(canceledCtx, entryC2Cancel)
+	if afterC2Cancel, _, _ := b.GetLibraryItem(wbNoPic.ItemKey); afterC2Cancel.SkipAutoRecheckVersion != 0 {
+		b.weibo = origWeibo
+		t.Fatalf("Tier C2 canceled ctx prematurely re-froze SkipAutoRecheckVersion=%d, want 0", afterC2Cancel.SkipAutoRecheckVersion)
+	}
+
+	entryC2Net := &cacheQueueEntry{
+		rec: cacheQueueRecord{
+			ID: "q-p2-wb-c2-net", Kind: CacheQueueKindWeiboBackfill, Site: string(site.Weibo),
+			User: CacheQueueBackfillUser, List: CacheQueueListWeiboBackfill, Origin: CacheQueueOriginBackfill, Status: CacheQueueRunning,
+		},
+		rt: cacheQueueRuntime{seenKeys: map[string]bool{wbItem.ItemKey: true}},
+	}
+	b.queue.mu.Lock()
+	b.queue.advanceWeiboBackfillStep(ctx, entryC2Net)
+	b.weibo = origWeibo
+	dropHitsMu.Lock()
+	wbShowHits := dropHitsByPath["/ajax/statuses/show"]
+	dropHitsMu.Unlock()
+	if wbShowHits == 0 {
+		t.Fatal("expected Tier C2 to invoke Weibo /ajax/statuses/show")
+	}
+	if afterC2Net, _, _ := b.GetLibraryItem(wbNoPic.ItemKey); afterC2Net.SkipAutoRecheckVersion != 0 {
+		t.Fatalf("Tier C2 transient network error prematurely re-froze SkipAutoRecheckVersion=%d, want 0", afterC2Net.SkipAutoRecheckVersion)
+	}
+
+	// 4. advanceSiteBackfillStep transient network error on Bilibili dynamic must NOT re-freeze SkipAutoRecheckVersion.
+	biliNetDyn := saveSynthMediaItem(t, b, "bilibili/1001/dynamics/9000000000009104", library.ItemMetadata{
+		Site: "bilibili", Kind: "dynamic", ID: "dynamic:9000000000009104", Status: "complete",
+		Title: "Bili site backfill network test", CacheStandardVersion: 1,
+		SkipAutoRecheck: true, SkipAutoRecheckVersion: 0,
+		Author: library.ItemAuthor{Site: "bilibili", Mid: 1001, UID: "1001", Name: "SynthUP"},
+		Media:  []library.MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: int64(len(img))}},
+	}, map[string][]byte{"images/01.jpg": img})
+	origBili := b.bili
+	b.bili = bilibili.NewClient(bilibili.ClientOptions{
+		CredStore: b.cred,
+		Endpoints: bilibili.Endpoints{
+			APIBase:     dropSrv.URL,
+			DynamicBase: dropSrv.URL,
+		},
+		PacingInterval: time.Millisecond,
+		AllowLocalhost: true,
+	})
+	entrySiteBF := &cacheQueueEntry{
+		rec: cacheQueueRecord{
+			ID: "q-p2-site-bf", Kind: CacheQueueKindSiteBackfill, Site: string(site.Bilibili),
+			User: CacheQueueBackfillUser, List: CacheQueueListSiteBackfill, Origin: CacheQueueOriginBackfill, Status: CacheQueueRunning,
+		},
+		rt: cacheQueueRuntime{seenKeys: map[string]bool{candItem.ItemKey: true}},
+	}
+	b.queue.mu.Lock()
+	b.queue.advanceSiteBackfillStep(ctx, entrySiteBF)
+	b.bili = origBili
+	dropHitsMu.Lock()
+	biliTotalDropHits := 0
+	for p, n := range dropHitsByPath {
+		if p != "/ajax/statuses/show" {
+			biliTotalDropHits += n
+		}
+	}
+	dropHitsMu.Unlock()
+	if biliTotalDropHits == 0 {
+		t.Fatal("expected advanceSiteBackfillStep to attempt Bilibili API request")
+	}
+	if afterSiteBFNet, _, _ := b.GetLibraryItem(biliNetDyn.ItemKey); afterSiteBFNet.SkipAutoRecheckVersion != 0 {
+		t.Fatalf("advanceSiteBackfillStep transient network error prematurely re-froze SkipAutoRecheckVersion=%d, want 0", afterSiteBFNet.SkipAutoRecheckVersion)
+	}
+
+	// 5. Phase B (runSiteLoop): WaitTasks precedes consumeSilentDismissTask -> removes silent-dismiss failed task cleanly
+	// without leaking silentDismissTasks entries.
+	phaseBTaskID := "dl-phaseb-silent-dismiss"
+	insertSynthDownloadTaskRow(t, h.loc.DataDir, phaseBTaskID, "bilibili", "dynamic", "queue", "9000000000009104",
+		"failed", "", "degraded", "远端降级保护", biliNetDyn.ItemKey, biliNetDyn.ItemDir)
+	b.markSilentDismissTask(phaseBTaskID)
+
+	loopCtx, loopCancel := context.WithCancel(ctx)
+	defer loopCancel()
+	phaseBEntry := &cacheQueueEntry{
+		rec: cacheQueueRecord{
+			ID:                "q-p2-phaseb",
+			Site:              string(site.Bilibili),
+			User:              "1001",
+			List:              "dynamics",
+			Origin:            QueueOriginFullCache,
+			Status:            CacheQueueRunning,
+			ActiveDownloadIDs: []string{phaseBTaskID},
+			ActiveItemKey:     biliNetDyn.ItemKey,
+		},
+		rt: cacheQueueRuntime{
+			seenKeys:   map[string]bool{},
+			pageLoaded: true,
+		},
+	}
+	b.queue.Start(loopCtx)
+	defer b.queue.Stop()
+	b.queue.mu.Lock()
+	b.queue.tasks = append(b.queue.tasks, phaseBEntry)
+	b.queue.mu.Unlock()
+	b.queue.wakeSite(site.Bilibili)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, exists, _ := b.TaskDetail(phaseBTaskID); !exists {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	b.queue.Stop()
+	loopCancel()
+	if _, exists, _ := b.TaskDetail(phaseBTaskID); exists {
+		t.Fatalf("Phase B runSiteLoop did not remove silent-dismiss task %s", phaseBTaskID)
+	}
+	b.manualRecacheMu.Lock()
+	leaked := len(b.silentDismissTasks)
+	b.manualRecacheMu.Unlock()
+	if leaked != 0 {
+		t.Fatalf("silentDismissTasks leaked %d entries, want 0", leaked)
+	}
+
+	// 6. requireDesktop() boundary: ResumeItemAutoRecheck and ResumeAllAutoRecheck reject ProfileRemote.
+	prevProfile := b.profile
+	b.profile = ProfileRemote
+	if _, err := b.ResumeItemAutoRecheck(wbItem.ItemKey); err == nil {
+		b.profile = prevProfile
+		t.Fatal("ResumeItemAutoRecheck should reject ProfileRemote via requireDesktop")
+	}
+	if _, err := b.ResumeAllAutoRecheck(); err == nil {
+		b.profile = prevProfile
+		t.Fatal("ResumeAllAutoRecheck should reject ProfileRemote via requireDesktop")
+	}
+	b.profile = prevProfile
 }

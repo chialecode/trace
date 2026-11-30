@@ -966,18 +966,6 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 				return cleanLegacyInlineLinksInItem(meta, match.remoteLinks)
 			},
 		)
-		if bErr == nil {
-			if res.AddedCompanions > 0 || res.LinksCleaned {
-				m.b.clearVersionReleasedSkipAutoRecheck(match.itemKey)
-			} else {
-				m.b.advanceVersionReleasedSkipAutoRecheck(match.itemKey)
-			}
-		} else {
-			kind := site.KindOf(bErr)
-			if kind != site.ErrKindAuthRequired && !isBackfillStorageError(bErr) && !isBackoffOrQuotaKind(kind) {
-				m.b.advanceVersionReleasedSkipAutoRecheck(match.itemKey)
-			}
-		}
 
 		m.mu.Lock()
 		stepCancel()
@@ -1044,6 +1032,17 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 			rec = m.scheduleSlowAPIWaitLocked(entry, backfillPhaseSubscribedTimeline, "等待下一次微博列表检查", false)
 		}
 		m.mu.Unlock()
+		if ctx.Err() == nil {
+			if bErr == nil {
+				if res.AddedCompanions > 0 || res.LinksCleaned {
+					m.b.clearVersionReleasedSkipAutoRecheck(match.itemKey)
+				} else {
+					m.b.advanceVersionReleasedSkipAutoRecheck(match.itemKey)
+				}
+			} else if isRemoteDegradedOrUnavailableError(bErr) {
+				m.b.advanceVersionReleasedSkipAutoRecheck(match.itemKey)
+			}
+		}
 		if bErr == nil && m.b.events != nil {
 			m.b.events.PublishSite(EventLibraryChanged, string(site.Weibo), match.itemKey)
 		}
@@ -1210,18 +1209,6 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 				return cleanLegacyInlineLinksInItem(meta, nil)
 			},
 		)
-		if bErr == nil {
-			if res.AddedCompanions > 0 || res.LinksCleaned {
-				m.b.clearVersionReleasedSkipAutoRecheck(item.ItemKey)
-			} else {
-				m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
-			}
-		} else {
-			kind := site.KindOf(bErr)
-			if kind != site.ErrKindAuthRequired && !isBackfillStorageError(bErr) && !isBackoffOrQuotaKind(kind) {
-				m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
-			}
-		}
 
 		m.mu.Lock()
 		stepCancel()
@@ -1277,6 +1264,17 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 			rec = m.completeBackfillLocked(entry)
 		}
 		m.mu.Unlock()
+		if ctx.Err() == nil {
+			if bErr == nil {
+				if res.AddedCompanions > 0 || res.LinksCleaned {
+					m.b.clearVersionReleasedSkipAutoRecheck(item.ItemKey)
+				} else {
+					m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+				}
+			} else if isRemoteDegradedOrUnavailableError(bErr) {
+				m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+			}
+		}
 		if bErr == nil && m.b.events != nil {
 			m.b.events.PublishSite(EventLibraryChanged, string(site.Weibo), item.ItemKey)
 		}
@@ -1564,11 +1562,8 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 				} else {
 					m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
 				}
-			} else {
-				kind := site.KindOf(backfillErr)
-				if kind != site.ErrKindAuthRequired && !isBackfillStorageError(backfillErr) && !isBackoffOrQuotaKind(kind) {
-					m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
-				}
+			} else if stepCtx.Err() == nil && ctx.Err() == nil && isRemoteDegradedOrUnavailableError(backfillErr) {
+				m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
 			}
 		}
 		switch dec.action {
@@ -1584,7 +1579,9 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 			if dec.conflict.ReasonKind == ConflictReasonText && removeWM && library.WeiboNeedsNoWMBackfill(item, true) {
 				runNoWMCompanionBackfill()
 			}
-			m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+			if stepCtx.Err() == nil && ctx.Err() == nil {
+				m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+			}
 		case inspectEnqueue:
 			images, singleVideo := post.EffectiveMedia()
 			remoteSingleVid := singleVideo != nil && len(images) == 0
@@ -1606,14 +1603,14 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 						dlTask, _, eErr := m.b.enqueueWeiboPostWithSourceInfo(stepCtx, item.RawID, "queue", viaCopy, &built)
 						if eErr != nil {
 							backfillErr = eErr
-							if isRemoteDegradedOrUnavailableError(eErr) {
+							if stepCtx.Err() == nil && ctx.Err() == nil && isRemoteDegradedOrUnavailableError(eErr) {
 								m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
 							}
 						} else {
 							wErr := m.b.dl.WaitTasks(stepCtx, dlTask.TaskID)
 							dismissed := m.b.consumeSilentDismissTask(dlTask.TaskID)
 							if wErr != nil {
-								if isRemoteDegradedOrUnavailableError(wErr) {
+								if stepCtx.Err() == nil && ctx.Err() == nil && isRemoteDegradedOrUnavailableError(wErr) {
 									if m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey) {
 										dismissed = true
 									}
@@ -1634,7 +1631,9 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 				} else {
 					recordAPISuccess()
 					backfillErr = bErr
-					m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+					if stepCtx.Err() == nil && ctx.Err() == nil && isRemoteDegradedOrUnavailableError(bErr) {
+						m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+					}
 				}
 			} else if removeWM && !mediaAbbreviated && library.WeiboNeedsNoWMBackfill(item, true) {
 				// Pure NoWM companion backfill (complete payload, watermark removal enabled,
@@ -1645,7 +1644,9 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 				// Abbreviated payload or watermark removal disabled: do not download /oslarge/
 				// and do not falsely stamp v5.
 				recordAPISuccess()
-				m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+				if stepCtx.Err() == nil && ctx.Err() == nil {
+					m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+				}
 			}
 		default: // inspectSkipNoOp
 			recordAPISuccess()
@@ -1664,12 +1665,6 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 		} else {
 			m.recordQueueAutomaticSuccess(site.Weibo)
 		}
-		m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
-	} else if getErr != nil && m.b != nil {
-		kind := site.KindOf(getErr)
-		if kind != site.ErrKindAuthRequired && !isBackoffOrQuotaKind(kind) && !isBackfillStorageError(getErr) {
-			m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
-		}
 	}
 
 	m.mu.Lock()
@@ -1679,6 +1674,7 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 		m.mu.Unlock()
 		return
 	}
+	refreezeAfterStep := false
 	if getErr != nil {
 		kind := site.KindOf(getErr)
 		if kind == site.ErrKindAuthRequired {
@@ -1710,6 +1706,9 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 			return
 		}
 		// Post deleted / unavailable / forbidden: skip without modifying local files!
+		if isRemoteDegradedOrUnavailableError(getErr) {
+			refreezeAfterStep = true
+		}
 		m.markBackfillProcessedLocked(entry, item.ItemKey)
 		entry.rec.SkippedCount++
 	} else if backfillErr != nil {
@@ -1738,6 +1737,7 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 		m.markBackfillProcessedLocked(entry, item.ItemKey)
 		entry.rec.SkippedCount++
 	} else if post == nil || post.Unavailable {
+		refreezeAfterStep = true
 		m.markBackfillProcessedLocked(entry, item.ItemKey)
 		entry.rec.SkippedCount++
 	} else {
@@ -1757,6 +1757,9 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 		rec = m.scheduleSlowAPIWaitLocked(entry, backfillPhaseFallbackDetail, "等待下一条", didCache)
 	}
 	m.mu.Unlock()
+	if refreezeAfterStep && ctx.Err() == nil && m.b != nil {
+		m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+	}
 	if didCache && m.b.events != nil {
 		m.b.events.PublishSite(EventLibraryChanged, string(site.Weibo), item.ItemKey)
 	}
@@ -2174,7 +2177,9 @@ func (m *cacheQueueManager) advanceSiteBackfillStep(ctx context.Context, entry *
 		entry.rec.ActiveTitle = ""
 		rec := m.finishItemOutcomeLocked(entry, false)
 		m.mu.Unlock()
-		m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+		if ctx.Err() == nil && isRemoteDegradedOrUnavailableError(stepErr) {
+			m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+		}
 		m.notifyState(rec)
 		return
 	}

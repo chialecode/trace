@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path"
@@ -228,6 +229,9 @@ func isRemoteDegradedOrUnavailableTaskErrorKind(kind string) bool {
 
 func isRemoteDegradedOrUnavailableError(err error) bool {
 	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
 	if errors.Is(err, download.ErrRemoteDegradedRefused) || errors.Is(err, download.ErrConflictDetected) {
@@ -791,6 +795,9 @@ func (b *Backend) IgnoreTaskAndExcludeAutoCache(taskID string) error {
 // cached library item (plus any matching cache_exclusions entry), saves via
 // SaveItemMetadataOnly, and emits EventLibraryChanged.
 func (b *Backend) ResumeItemAutoRecheck(itemKey string) (library.ItemMetadata, error) {
+	if err := b.requireDesktop(); err != nil {
+		return library.ItemMetadata{}, err
+	}
 	if err := b.requireAnyLogin(); err != nil {
 		return library.ItemMetadata{}, err
 	}
@@ -827,6 +834,9 @@ func (b *Backend) ResumeItemAutoRecheck(itemKey string) (library.ItemMetadata, e
 // true across all 4 sites, emits at most one coalesced EventLibraryChanged,
 // and returns the count of resumed items.
 func (b *Backend) ResumeAllAutoRecheck() (int, error) {
+	if err := b.requireDesktop(); err != nil {
+		return 0, err
+	}
 	if err := b.requireAnyLogin(); err != nil {
 		return 0, err
 	}

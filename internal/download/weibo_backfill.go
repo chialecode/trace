@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -227,9 +228,9 @@ func (m *Manager) BackfillWeiboNoWMCompanions(
 			if ctx.Err() != nil {
 				return res, ctx.Err()
 			}
-			if isSiteStopError(dlErr) || isStorageError(dlErr) {
-				// Risk control / rate limit / auth / disk error: stop immediately WITHOUT
-				// moving staged companions into itemDir or stamping v3.
+			if isSiteStopError(dlErr) || isStorageError(dlErr) || site.IsKind(dlErr, site.ErrKindNetwork) {
+				// Risk control / rate limit / auth / disk / transient network error: stop immediately
+				// WITHOUT moving staged companions into itemDir or stamping CacheStandardVersion.
 				return res, wrapWeiboBackfillStorageErr(dlErr)
 			}
 			res.SkippedSlots++
@@ -488,6 +489,8 @@ func (m *Manager) stageWeiboOSLargeBackfillSlot(
 	}
 	defer cleanupTemp()
 
+	allNetworkFailed := len(candidates) > 0
+	var lastNetErr error
 	for _, cand := range candidates {
 		if err := ctx.Err(); err != nil {
 			return nil, "", "", err
@@ -501,8 +504,15 @@ func (m *Manager) stageWeiboOSLargeBackfillSlot(
 			if isSiteStopError(dlErr) || isStorageError(dlErr) {
 				return nil, "", "", dlErr
 			}
+			var np *networkPauseError
+			if errors.As(dlErr, &np) || site.IsKind(dlErr, site.ErrKindNetwork) {
+				lastNetErr = dlErr
+			} else {
+				allNetworkFailed = false
+			}
 			continue
 		}
+		allNetworkFailed = false
 		if site.LooksLikeExpiredPlaceholderImageFile(tempFull, cand, 0, 0, false) {
 			continue
 		}
@@ -550,6 +560,9 @@ func (m *Manager) stageWeiboOSLargeBackfillSlot(
 			Width:      w,
 			Height:     h,
 		}, stagedFull, finalFull, nil
+	}
+	if allNetworkFailed && lastNetErr != nil {
+		return nil, "", "", &site.Error{Site: site.Weibo, Kind: site.ErrKindNetwork, Message: lastNetErr.Error(), Err: lastNetErr}
 	}
 	return nil, "", "", nil
 }
