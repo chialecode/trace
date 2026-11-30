@@ -274,6 +274,13 @@ func TestDouyinUncertainEmptyTriggersBackoffAndEmptyHasMoreAdvances(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Empty page with HasMore=true must arm a skipped-page cooldown before fetching page 2 (no spin-storm).
+	// Wait for t2 itself to enter CacheQueueWaiting (Part 1's Douyin task also has a pending timer on clk).
+	waitQueuePredicate(t, b, t2.ID, "waiting after empty page", func(q CacheQueueTask) bool {
+		return q.Status == CacheQueueWaiting && q.Cursor == "cursor_page_2"
+	})
+	clk.Advance(2 * time.Second)
+
 	got2 := waitQueuePredicate(t, b, t2.ID, "complete after advancing empty page", func(q CacheQueueTask) bool {
 		return q.Status == CacheQueueCompleted
 	})

@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	xPostCacheMaxEntries = 128
-	xPostCacheTTL        = 5 * time.Minute
+	xPostCacheMaxEntries = 512
+	xPostCacheTTL        = 15 * time.Minute
 )
 
 type cachedXPostEntry struct {

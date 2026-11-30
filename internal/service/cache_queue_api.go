@@ -193,7 +193,20 @@ func (b *Backend) enqueueCacheQueueWithPager(
 	}
 
 	entry := &cacheQueueEntry{rec: rec, rt: rt}
-	m.tasks = append(m.tasks, entry)
+	insertAt := len(m.tasks)
+	for i, existing := range m.tasks {
+		if existing.rec.Site == string(normSite) && isUnfinishedQueueStatus(existing.rec.Status) && isBackfillQueueRecord(existing.rec) {
+			insertAt = i
+			break
+		}
+	}
+	if insertAt < len(m.tasks) {
+		m.tasks = append(m.tasks, nil)
+		copy(m.tasks[insertAt+1:], m.tasks[insertAt:])
+		m.tasks[insertAt] = entry
+	} else {
+		m.tasks = append(m.tasks, entry)
+	}
 	if err := m.saveLocked(); err != nil {
 		m.tasks = prevTasks
 		m.mu.Unlock()
@@ -418,11 +431,25 @@ func (m *cacheQueueManager) recordSiteCooldownLocked(siteID site.ID, nextAt time
 }
 
 func (m *cacheQueueManager) hasEarlierRunnableOnSiteLocked(siteID site.ID, target *cacheQueueEntry) bool {
+	targetIsBackfill := target != nil && isBackfillQueueRecord(target.rec)
+	if targetIsBackfill {
+		for _, e := range m.tasks {
+			if e == target {
+				continue
+			}
+			if e.rec.Site == string(siteID) && isRunnableQueueStatus(e.rec.Status) && !isBackfillQueueRecord(e.rec) {
+				return true
+			}
+		}
+	}
 	for _, e := range m.tasks {
 		if e == target {
 			return false
 		}
 		if e.rec.Site == string(siteID) && isRunnableQueueStatus(e.rec.Status) {
+			if !targetIsBackfill && isBackfillQueueRecord(e.rec) {
+				continue
+			}
 			return true
 		}
 	}
@@ -589,6 +616,7 @@ func (b *Backend) ResumeCacheQueue(id string) (CacheQueueTask, error) {
 		entry.rec.PauseReason = ""
 		entry.rec.StopReason = ""
 		entry.rec.NextRunAt = ""
+		entry.rec.BackfillConsecRiskStops = 0
 		entry.rec.UpdatedAt = m.nowRFC3339()
 		entry.rt.resumePendingDownloads = len(entry.rec.ActiveDownloadIDs) > 0
 		entry.rt.manualProbeOnce = true
@@ -597,6 +625,7 @@ func (b *Backend) ResumeCacheQueue(id string) (CacheQueueTask, error) {
 		entry.rec.PauseReason = ""
 		entry.rec.StopReason = ""
 		entry.rec.NextRunAt = ""
+		entry.rec.BackfillConsecRiskStops = 0
 		entry.rec.UpdatedAt = m.nowRFC3339()
 		entry.rt.resumePendingDownloads = len(entry.rec.ActiveDownloadIDs) > 0
 		reconciled = m.reconcileSiteOrderLocked(siteID)

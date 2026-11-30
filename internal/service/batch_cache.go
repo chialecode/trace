@@ -179,13 +179,21 @@ func (b *Backend) buildQueueLoadedAndPager(siteID site.ID, list, normUser string
 			loaded = append(loaded, cand)
 		}
 	case siteID == site.Weibo:
-		for _, p := range req.WeiboPosts {
-			cand, hit := b.weiboPostViewQueueCandidateWithHit(p)
-			if !hit {
-				fallbackRefetch = true
-				break
+		if len(req.WeiboPosts) > 0 {
+			hitCount := 0
+			for _, p := range req.WeiboPosts {
+				cand, hit := b.weiboPostViewQueueCandidateWithHit(p)
+				if hit {
+					hitCount++
+				}
+				loaded = append(loaded, cand)
 			}
-			loaded = append(loaded, cand)
+			// Only discard page 1 and refetch mymblog when ZERO items hit the in-memory
+			// plan cache (e.g. entire snapshot expired). When some items hit cache, retain
+			// all cache hits and handle only individual misses via inspectProbePaced / EnrichLongText.
+			if hitCount == 0 {
+				fallbackRefetch = true
+			}
 		}
 	case siteID == site.X:
 		for _, p := range req.XPosts {
@@ -199,7 +207,7 @@ func (b *Backend) buildQueueLoadedAndPager(siteID site.ID, list, normUser string
 	}
 	if fallbackRefetch {
 		// DEC-096: Never degrade first-page loaded items to inspectCached=nil when
-		// any DTO missed the in-memory plan cache (5min TTL, 128 LRU, setting change,
+		// DTOs miss the in-memory plan cache (15min TTL, 512 LRU, setting change,
 		// or unstitched article/thread); discard the stale snapshot so page 1 refetches fresh.
 		return nil, pager, true, nil
 	}
@@ -692,8 +700,14 @@ func (b *Backend) weiboPostViewQueueCandidate(p WeiboPostView) queueCandidate {
 func (b *Backend) weiboPostViewQueueCandidateWithHit(p WeiboPostView) (queueCandidate, bool) {
 	mid := strings.TrimSpace(p.Mid)
 	if b != nil && b.weiboPostCache != nil && mid != "" {
-		if cached, ok := b.weiboPostCache.get(mid, b.preferredWeiboCodec(), b.currentWeiboMaxResolution(), b.weiboRemoveWatermarkEnabled()); ok {
+		codec := b.preferredWeiboCodec()
+		maxRes := b.currentWeiboMaxResolution()
+		removeWM := b.weiboRemoveWatermarkEnabled()
+		if cached, ok := b.weiboPostCache.get(mid, codec, maxRes, removeWM); ok {
 			return b.weiboPostQueueCandidate(*cached), true
+		}
+		if pending, ok := b.weiboPostCache.getLongTextPending(mid, codec, maxRes, removeWM); ok {
+			return b.weiboPostQueueCandidate(*pending), true
 		}
 	}
 	key := p.CacheKey
@@ -702,10 +716,27 @@ func (b *Backend) weiboPostViewQueueCandidateWithHit(p WeiboPostView) (queueCand
 	}
 	title := trimQueueSummaryTitle(firstNonEmpty(p.Text, p.TextRaw, mid))
 	nonOriginal := isWeiboNonOriginalPost(p.IsRetweet, p.IsFastRetweet, p.Retweeted != nil, p.OriMid, p.RuleType)
+	var inspectFn func(meta library.ItemMetadata, queueOrigin string) cachedInspectDecision
+	if !p.Unavailable && mid != "" {
+		inspectFn = func(meta library.ItemMetadata, queueOrigin string) cachedInspectDecision {
+			if meta.IsArchivedSnapshot() || library.IsAutoRecheckSkipped(meta) {
+				return cachedInspectDecision{action: inspectSkipNoOp}
+			}
+			// Already-cached page-1 miss: probe individually on demand instead of
+			// discarding all other cache-hit posts from page 1 (DEC-096 safe).
+			return cachedInspectDecision{
+				action: inspectProbePaced,
+				enqueue: func(ctx context.Context) (queueEnqueued, error) {
+					return b.probeMissedWeiboCachedPost(ctx, mid, meta, queueOrigin)
+				},
+			}
+		}
+	}
 	return queueCandidate{
-		key:         key,
-		title:       title,
-		uncacheable: nonOriginal || p.Unavailable,
+		key:           key,
+		title:         title,
+		uncacheable:   nonOriginal || p.Unavailable,
+		inspectCached: inspectFn,
 		enqueue: func(ctx context.Context) (queueEnqueued, error) {
 			t, reusedPlan, err := b.enqueueWeiboPostWithSourceInfo(ctx, mid, "queue", nil, nil)
 			if err != nil {
@@ -719,6 +750,65 @@ func (b *Backend) weiboPostViewQueueCandidateWithHit(p WeiboPostView) (queueCand
 			}, nil
 		},
 	}, false
+}
+
+func (b *Backend) probeMissedWeiboCachedPost(ctx context.Context, mid string, meta library.ItemMetadata, queueOrigin string) (queueEnqueued, error) {
+	itemKey := firstNonEmpty(meta.ItemKey, weibo.PostItemKey(mid))
+	post, err := b.weibo.GetPost(ctx, mid, weibo.PostOptions{
+		StreamOptions: weibo.StreamSelectOptions{
+			PreferredCodec: b.preferredWeiboCodec(),
+			MaxResolution:  b.currentWeiboMaxResolution(),
+		},
+	})
+	if err != nil {
+		isBlockedOrForbidden := site.IsKind(err, site.ErrKindForbidden) || site.IsKind(err, site.ErrKindBlocked)
+		if site.IsKind(err, site.ErrKindUnavailable) || isBlockedOrForbidden {
+			b.advanceVersionReleasedSkipAutoRecheck(itemKey)
+			return queueEnqueued{itemKey: itemKey, probedNoTask: true, probeRejected: isBlockedOrForbidden}, nil
+		}
+		return queueEnqueued{}, err
+	}
+	if post == nil || post.Unavailable {
+		b.advanceVersionReleasedSkipAutoRecheck(itemKey)
+		return queueEnqueued{itemKey: itemKey, probedNoTask: true}, nil
+	}
+	dec := b.inspectWeiboCachedPostDeferred(*post, meta, queueOrigin)
+	if dec.postInspect != nil {
+		dec.postInspect()
+	}
+	switch dec.action {
+	case inspectConflict:
+		if b.conflicts != nil {
+			if saved, changed, cErr := b.conflicts.recordOrUpdate(dec.conflict); cErr == nil && changed && b.events != nil {
+				b.events.PublishSite(EventCacheConflictsChanged, saved.Site, saved.ItemKey)
+			}
+		}
+		return queueEnqueued{itemKey: itemKey, probedNoTask: true}, nil
+	case inspectEnqueue, inspectProbePaced:
+		var planPtr *download.WorkDownloadPlan
+		if built, bErr := b.buildWeiboWorkPlanFromPost(post); bErr == nil {
+			if _, _, stopErr := b.attachWeiboEditHistoryBestEffort(ctx, post, &built); stopErr != nil {
+				return queueEnqueued{}, stopErr
+			}
+			planPtr = &built
+		}
+		var existingVia *library.ItemVia
+		if meta.Via != nil {
+			cp := *meta.Via
+			existingVia = &cp
+		}
+		t, _, eErr := b.enqueueWeiboPostWithSourceInfo(ctx, mid, "queue", existingVia, planPtr)
+		if eErr != nil {
+			return queueEnqueued{}, eErr
+		}
+		return queueEnqueued{
+			taskIDs: []string{t.TaskID},
+			itemKey: firstNonEmpty(t.ItemKey, itemKey),
+			title:   trimQueueSummaryTitle(firstNonEmpty(t.Title, post.Text, mid)),
+		}, nil
+	default:
+		return queueEnqueued{itemKey: itemKey, probedNoTask: true}, nil
+	}
 }
 
 // isXNonOriginalPost reports whether an X post is a pure retweet that should be

@@ -729,8 +729,9 @@ func TestPerSiteQuotaPacingRoundCapAndBackoffIsolation(t *testing.T) {
 		t.Fatalf("expected 29 Bilibili 2s sleeps and 19 Douyin 2.5s sleeps, got 2s=%d 2.5s=%d", count2s, count25s)
 	}
 
-	// 2. Douyin 120/hr quota exhaustion defers ONLY Douyin while Bilibili runs normally!
-	// Already used 20 Douyin tokens in round 1; consume 85 more -> 105 used (15 left < 2*20=40 needed for 20 accounts).
+	// 2. Douyin 120/hr quota partial-batch clamping & full exhaustion isolation:
+	// Already used 20 Douyin tokens in round 1; consume 85 more -> 105 used (15 left).
+	// Partial-batch clamping checks 11 Douyin accounts (ceil(1.2*11)+1 = 15 <= 15) alongside 30 Bilibili accounts.
 	if !mgr.ConsumeSiteQuotaTokens("douyin", 85) {
 		t.Fatalf("expected 85 Douyin tokens to fit within remaining 100")
 	}
@@ -738,12 +739,27 @@ func TestPerSiteQuotaPacingRoundCapAndBackoffIsolation(t *testing.T) {
 		t.Fatalf("105 + 16 = 121 must exceed Douyin 120/hr bucket")
 	}
 	dyFetcher.resetCalls()
+	sumPartial, err := mgr.RunScheduledRound(ctx)
+	if err != nil {
+		t.Fatalf("RunScheduledRound Douyin partial quota: %v", err)
+	}
+	if len(dyFetcher.callSnapshot()) != 11 {
+		t.Fatalf("expected 11 clamped Douyin calls with 15 tokens left, got %d", len(dyFetcher.callSnapshot()))
+	}
+	if sumPartial.CheckedCreators != 41 {
+		t.Fatalf("expected 30 Bilibili + 11 Douyin = 41 checked creators, got %+v", sumPartial)
+	}
+	// With 116 used, consume 2 more -> 118 used (only 2 left < 3 needed for 1 account) -> Douyin deferred with 0 calls while Bilibili runs!
+	if !mgr.ConsumeSiteQuotaTokens("douyin", 2) {
+		t.Fatalf("expected 2 more Douyin tokens to reach 118/120")
+	}
+	dyFetcher.resetCalls()
 	sumQuota, err := mgr.RunScheduledRound(ctx)
 	if err != nil {
 		t.Fatalf("RunScheduledRound Douyin quota deferred: %v", err)
 	}
 	if !sumQuota.DeferredByQuota || !slices.Contains(sumQuota.SiteDeferredByQuota, "douyin") {
-		t.Fatalf("expected Douyin deferred by 120/hr quota, got %+v", sumQuota)
+		t.Fatalf("expected Douyin deferred by 120/hr quota when < 3 tokens left, got %+v", sumQuota)
 	}
 	if len(dyFetcher.callSnapshot()) != 0 {
 		t.Fatalf("expected 0 Douyin calls when deferred by quota, got %v", dyFetcher.callSnapshot())
@@ -1024,5 +1040,214 @@ func TestDouyinNewPinnedGapCursorStallSharedAutoCacheCapAndMidRoundQuota(t *test
 	}
 	if st := mgr.GetSiteSchedulerState("douyin"); len(st.TokenTimestamps) > 120 {
 		t.Fatalf("Douyin quota tokens must NEVER exceed 120/hr, got %d", len(st.TokenTimestamps))
+	}
+}
+
+type syntheticLocalRateLimitErr struct {
+	resetAt time.Time
+}
+
+func (e *syntheticLocalRateLimitErr) Error() string {
+	return "x [rate_limited]: local proactive op throttle"
+}
+
+func (e *syntheticLocalRateLimitErr) SiteKind() string          { return site.ErrKindRateLimited }
+func (e *syntheticLocalRateLimitErr) RateLimitResetAt() time.Time { return e.resetAt }
+func (e *syntheticLocalRateLimitErr) IsLocalRateLimit() bool    { return true }
+
+func TestParallelSiteChecksPerSiteAutoCacheCapDouyinLiveExclusionAndQuotaReserve(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, _, _, err := storage.OpenSQLite(filepath.Join(dir, "library.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	updatesDB, _, _, err := storage.OpenSQLite(filepath.Join(dir, "updates.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer updatesDB.Close()
+
+	subCfg := settings.Default(dir).Subscription
+	subCfg.Enabled = true
+	subCfg.Mode = "auto"
+	mgr, err := NewManagerWithUpdatesDB(db, updatesDB, filepath.Join(dir, "subscriptions.json"), nil, nil, nil, subCfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	mgr.SetNowFunc(func() time.Time { return now })
+	mgr.SetSleepFunc(func(context.Context, time.Duration) error { return nil })
+	mgr.SetSiteAuthCheck(func(site.ID) bool { return true })
+
+	dyUID := "MS4wLjABAAAA__ParallelDy_01"
+	wbUID := "2000000001"
+	xUID := "3000000001"
+
+	// Create one multi-site subscription linking Douyin + Weibo + X to also stress-test concurrent sub updates!
+	sub, err := mgr.Create("跨站并行测试", "", []AccountRef{
+		{Site: "douyin", UID: dyUID, Name: "DyAcc"},
+		{Site: "weibo", UID: wbUID, Name: "WbAcc"},
+		{Site: "x", UID: xUID, Name: "XAcc"},
+	}, SubRules{
+		ScheduledCheck: true,
+		AutoCache: AutoCacheRule{
+			Enabled: true,
+			Since:   time.Unix(1700000000, 0).UTC().Format(time.RFC3339),
+			Types:   []string{"video", "draw", "word", "forward"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Create multi-site sub: %v", err)
+	}
+
+	// Verify scheduled check quota reserve protects 25% capped by active accounts' need.
+	if res := mgr.SiteScheduledCheckQuotaReserve("weibo"); res <= 0 {
+		t.Fatalf("expected positive scheduled check reserve for Weibo, got %d", res)
+	}
+	if res := mgr.SiteScheduledCheckQuotaReserve("bilibili"); res != 0 {
+		t.Fatalf("expected 0 reserve for Bilibili with 0 scheduled accounts, got %d", res)
+	}
+	// Background quota status yields before consuming into reserve, while scheduled checks can use full quota.
+	wbReserve := mgr.SiteScheduledCheckQuotaReserve("weibo")
+	wbLimit := mgr.SiteHourlyQuota("weibo")
+	if !mgr.ConsumeSiteQuotaTokens("weibo", wbLimit-wbReserve) {
+		t.Fatal("consume up to background effective limit failed")
+	}
+	if ok, recoverAt := mgr.SiteBackgroundQuotaStatus("weibo", 1); ok || recoverAt.IsZero() {
+		t.Fatalf("expected background quota blocked at reserve boundary, got ok=%v recoverAt=%v", ok, recoverAt)
+	}
+	if !mgr.CanUseSiteQuotaTokens("weibo", wbReserve) {
+		t.Fatalf("expected scheduled checks still able to use reserved %d tokens", wbReserve)
+	}
+	now = now.Add(2 * time.Hour) // expire previous tokens
+
+	// Track post-round live checks: Douyin MUST be excluded (live.md).
+	var liveMu sync.Mutex
+	var postRoundLive []string
+	mgr.SetSiteLiveCheck(func(_ context.Context, accounts []AccountRef) error {
+		liveMu.Lock()
+		for _, a := range accounts {
+			postRoundLive = append(postRoundLive, a.Site+":"+a.UID)
+		}
+		liveMu.Unlock()
+		return nil
+	})
+
+	// Round 1 (baseline): establish baseline on all 3 sites.
+	makeBaselineFetcher := func(s site.ID, postID string) *syntheticSiteFetcher {
+		return &syntheticSiteFetcher{
+			siteID: s,
+			handler: func(_ context.Context, _, _ string) (site.CreatorPostsPage, error) {
+				return site.CreatorPostsPage{
+					Posts: []site.CreatorPost{{ID: postID, PubTs: 1700000100, Type: "video"}},
+				}, nil
+			},
+		}
+	}
+	dyFetcher := makeBaselineFetcher(site.Douyin, "7600000000000000001")
+	wbFetcher := makeBaselineFetcher(site.Weibo, "5000000000000001")
+	xFetcher := makeBaselineFetcher(site.X, "1900000000000000001")
+	mgr.RegisterFetcher(dyFetcher)
+	mgr.RegisterFetcher(wbFetcher)
+	mgr.RegisterFetcher(xFetcher)
+
+	if _, err := mgr.RunScheduledRound(ctx); err != nil {
+		t.Fatalf("baseline round: %v", err)
+	}
+	liveMu.Lock()
+	for _, entry := range postRoundLive {
+		if strings.HasPrefix(entry, "douyin:") {
+			t.Fatalf("Douyin must be excluded from runPostRoundLiveCheck, got %v", postRoundLive)
+		}
+	}
+	liveMu.Unlock()
+
+	// Round 2: Prove parallel execution + immediate per-site auto-cache + per-site 20-task cap!
+	// Weibo returns 25 new posts immediately and auto-caches 20 while X is still blocked in its fetcher!
+	wbAutoReady := make(chan struct{})
+	var wbAutoOnce sync.Once
+	var enqMu sync.Mutex
+	enqueuedBySite := make(map[string]int)
+	mgr.RegisterAutoCacheEnqueuer(site.Weibo, func(_ context.Context, it UpdateItem) (string, error) {
+		enqMu.Lock()
+		enqueuedBySite["weibo"]++
+		cnt := enqueuedBySite["weibo"]
+		enqMu.Unlock()
+		if cnt == 20 {
+			wbAutoOnce.Do(func() { close(wbAutoReady) })
+		}
+		return "wb-" + it.DynID, nil
+	})
+	mgr.RegisterAutoCacheEnqueuer(site.X, func(_ context.Context, it UpdateItem) (string, error) {
+		enqMu.Lock()
+		enqueuedBySite["x"]++
+		enqMu.Unlock()
+		return "x-" + it.DynID, nil
+	})
+	mgr.RegisterAutoCacheEnqueuer(site.Douyin, func(_ context.Context, it UpdateItem) (string, error) {
+		enqMu.Lock()
+		enqueuedBySite["douyin"]++
+		enqMu.Unlock()
+		return "dy-" + it.DynID, nil
+	})
+
+	wbFetcher.handler = func(_ context.Context, _, _ string) (site.CreatorPostsPage, error) {
+		posts := make([]site.CreatorPost, 0, 26)
+		for i := 0; i < 25; i++ {
+			posts = append(posts, site.CreatorPost{ID: fmt.Sprintf("50000000000001%02d", i), PubTs: int64(1700001000 + i), Type: "word"})
+		}
+		posts = append(posts, site.CreatorPost{ID: "5000000000000001", PubTs: 1700000100, Type: "video"})
+		return site.CreatorPostsPage{Posts: posts}, nil
+	}
+	xFetcher.handler = func(ctx context.Context, _, _ string) (site.CreatorPostsPage, error) {
+		// Wait until Weibo has ALREADY finished checking AND completed its 20 auto-cache tasks!
+		// If sites ran sequentially, this would deadlock.
+		select {
+		case <-wbAutoReady:
+		case <-time.After(3 * time.Second):
+			return site.CreatorPostsPage{}, fmt.Errorf("Weibo did not complete auto-cache in parallel while X was checking")
+		}
+		posts := make([]site.CreatorPost, 0, 26)
+		for i := 0; i < 25; i++ {
+			posts = append(posts, site.CreatorPost{ID: fmt.Sprintf("19000000000000010%02d", i), PubTs: int64(1700002000 + i), Type: "word"})
+		}
+		posts = append(posts, site.CreatorPost{ID: "1900000000000000001", PubTs: 1700000100, Type: "video"})
+		return site.CreatorPostsPage{Posts: posts}, nil
+	}
+	dyFetcher.handler = func(_ context.Context, _, _ string) (site.CreatorPostsPage, error) {
+		return site.CreatorPostsPage{
+			Posts: []site.CreatorPost{{ID: "7600000000000000001", PubTs: 1700000100, Type: "video"}},
+		}, nil
+	}
+
+	sum2, err := mgr.RunScheduledRound(ctx)
+	if err != nil {
+		t.Fatalf("parallel round 2: %v", err)
+	}
+	// Per-site cap: 20 Weibo + 20 X = 40 tasks total, 5 + 5 = 10 backlog!
+	if sum2.AutoCacheTasks != 40 || sum2.AutoCacheBacklog != 10 {
+		t.Fatalf("expected 40 per-site auto-cache tasks and 10 backlog, got %+v", sum2)
+	}
+	enqMu.Lock()
+	if enqueuedBySite["weibo"] != 20 || enqueuedBySite["x"] != 20 {
+		t.Fatalf("expected 20 Weibo and 20 X enqueued, got %+v", enqueuedBySite)
+	}
+	enqMu.Unlock()
+	listed, err := mgr.List()
+	if err != nil || len(listed) != 1 || listed[0].ID != sub.ID || listed[0].AutoCacheBacklog != 10 {
+		t.Fatalf("expected persisted merged AutoCacheBacklog=10 on multi-site sub, got %+v err=%v", listed, err)
+	}
+
+	// Round 3: Local proactive op rate limit on X must NOT escalate X site-wide BackoffLevel!
+	xFetcher.handler = func(_ context.Context, _, _ string) (site.CreatorPostsPage, error) {
+		return site.CreatorPostsPage{}, &syntheticLocalRateLimitErr{resetAt: now.Add(5 * time.Minute)}
+	}
+	if _, err := mgr.RunScheduledRound(ctx); err != nil {
+		t.Fatalf("local rate limit round 3: %v", err)
+	}
+	if stX := mgr.GetSiteSchedulerState("x"); stX.BackoffLevel != 0 || stX.ConsecutiveFailures != 0 || stX.BackoffUntil != "" {
+		t.Fatalf("local proactive rate limit must NOT escalate X site-wide backoff, got %+v", stX)
 	}
 }

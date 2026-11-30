@@ -9,6 +9,7 @@ import (
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
+	"github.com/chialecode/trace/internal/subscription"
 )
 
 func (m *cacheQueueManager) wakeSite(siteID site.ID) {
@@ -27,7 +28,7 @@ func (m *cacheQueueManager) onSiteBackoffCleared(siteID site.ID) {
 	m.mu.Lock()
 	delete(m.siteCooldownUntil, siteID)
 	now := m.nowRFC3339()
-	quotaStillBlocked := m.b != nil && m.b.subs != nil && !m.b.subs.CanUseSiteQuotaTokens(string(siteID), 1)
+	quotaStillBlocked := m.b != nil && m.b.subs != nil && !m.backgroundQuotaAvailable(siteID)
 	var notify []cacheQueueRecord
 	changed := false
 	for _, e := range m.tasks {
@@ -61,7 +62,7 @@ func (m *cacheQueueManager) onSiteQuotaAvailable(siteID site.ID) {
 	if active, _ := m.b.subs.IsSiteInBackoff(string(siteID)); active {
 		return
 	}
-	if !m.b.subs.CanUseSiteQuotaTokens(string(siteID), 1) {
+	if !m.backgroundQuotaAvailable(siteID) {
 		return
 	}
 	m.mu.Lock()
@@ -339,6 +340,14 @@ func (m *cacheQueueManager) hasSiteLogin(siteID site.ID) bool {
 	return m.b.credMgr.HasActiveCredential(string(siteID))
 }
 
+func (m *cacheQueueManager) backgroundQuotaAvailable(siteID site.ID) bool {
+	if m.b == nil || m.b.subs == nil {
+		return true
+	}
+	ok, _ := m.b.subs.SiteBackgroundQuotaStatus(string(siteID), 1)
+	return ok
+}
+
 func (m *cacheQueueManager) siteBackoffAndQuotaEnds(siteID site.ID, now time.Time) (inBackoff bool, backoffEnd time.Time, quotaExhausted bool, quotaEnd time.Time) {
 	if m.b == nil || m.b.subs == nil {
 		return false, time.Time{}, false, time.Time{}
@@ -348,9 +357,8 @@ func (m *cacheQueueManager) siteBackoffAndQuotaEnds(siteID site.ID, now time.Tim
 		inBackoff = true
 		backoffEnd = until.UTC()
 	}
-	if !m.b.subs.CanUseSiteQuotaTokens(string(siteID), 1) {
+	if ok, recoverAt := m.b.subs.SiteBackgroundQuotaStatus(string(siteID), 1); !ok {
 		quotaExhausted = true
-		_, _, recoverAt := m.b.subs.SiteQuotaUsage(string(siteID))
 		if !recoverAt.IsZero() {
 			quotaEnd = recoverAt.UTC()
 		} else {
@@ -373,9 +381,24 @@ func (m *cacheQueueManager) siteBackoffOrQuotaEnd(siteID site.ID, now time.Time)
 }
 
 func (m *cacheQueueManager) backoffResumeTimeLocked(siteID site.ID, kind string, now time.Time) time.Time {
+	return m.backoffResumeTimeForErrLocked(siteID, kind, nil, now)
+}
+
+func (m *cacheQueueManager) backoffResumeTimeForErrLocked(siteID site.ID, kind string, err error, now time.Time) time.Time {
 	nowUTC := now.UTC()
 	inBackoff, backoffEnd, quotaExhausted, quotaEnd := m.siteBackoffAndQuotaEnds(siteID, nowUTC)
 	p := m.pacingForSite(siteID)
+	explicitReset := subscription.ExtractRateLimitResetAt(err)
+	if subscription.IsLocalRateLimitError(err) {
+		baseEnd := explicitReset.UTC()
+		if baseEnd.Before(nowUTC) {
+			baseEnd = nowUTC
+		}
+		if quotaExhausted && quotaEnd.After(baseEnd) {
+			baseEnd = quotaEnd
+		}
+		return baseEnd.Add(m.explicitResetJitterLocked(siteID))
+	}
 	if kind == site.ErrKindQuota && !inBackoff {
 		baseEnd := quotaEnd
 		if baseEnd.Before(nowUTC) {
@@ -388,11 +411,21 @@ func (m *cacheQueueManager) backoffResumeTimeLocked(siteID site.ID, kind string,
 		return baseEnd.Add(m.randDurationLocked(coolMin, coolMax))
 	}
 	baseEnd := backoffEnd
+	if !explicitReset.IsZero() && explicitReset.UTC().After(baseEnd) {
+		baseEnd = explicitReset.UTC()
+	}
 	if quotaExhausted && quotaEnd.After(baseEnd) {
 		baseEnd = quotaEnd
 	}
 	if baseEnd.Before(nowUTC) {
 		baseEnd = nowUTC
+	}
+	// Do NOT stack generic 10–30m BackoffCoolMinSec on top of an explicit server
+	// RateLimitResetAt timestamp; wake shortly after resetAt + 5–20s jitter.
+	hasExplicitReset := !explicitReset.IsZero() ||
+		(m.b != nil && m.b.subs != nil && m.b.subs.HasExplicitRateLimitBackoff(string(siteID)))
+	if hasExplicitReset {
+		return baseEnd.Add(m.explicitResetJitterLocked(siteID))
 	}
 	cool := m.randDurationLocked(p.BackoffCoolMinDelay, p.BackoffCoolMaxDelay)
 	return baseEnd.Add(cool)
@@ -419,17 +452,29 @@ func isBackoffOrQuotaKind(kind string) bool {
 	return false
 }
 
+const siteBackfillConsecRiskPauseThreshold = 2
+
 func (m *cacheQueueManager) enterWaitingBackoffLocked(e *cacheQueueEntry, siteID site.ID, kind string) cacheQueueRecord {
-	if (kind == site.ErrKindRiskControl || kind == site.ErrKindRateLimited) && m.b != nil && m.b.subs != nil {
+	return m.enterWaitingBackoffWithErrLocked(e, siteID, kind, nil)
+}
+
+func (m *cacheQueueManager) enterWaitingBackoffWithErrLocked(e *cacheQueueEntry, siteID site.ID, kind string, err error) cacheQueueRecord {
+	isLocalRL := subscription.IsLocalRateLimitError(err)
+	explicitReset := subscription.ExtractRateLimitResetAt(err)
+	if !isLocalRL && (kind == site.ErrKindRiskControl || kind == site.ErrKindRateLimited) && m.b != nil && m.b.subs != nil {
 		if inBackoff, _ := m.b.subs.IsSiteInBackoff(string(siteID)); !inBackoff {
-			m.b.subs.RecordSiteAutomaticStop(string(siteID), kind)
+			m.b.subs.RecordSiteAutomaticStopUntil(string(siteID), kind, explicitReset)
 		}
 	}
 	now := m.clock.Now().UTC()
-	resumeAt := m.backoffResumeTimeLocked(siteID, kind, now)
+	resumeAt := m.backoffResumeTimeForErrLocked(siteID, kind, err, now)
 	e.rec.Status = CacheQueueWaitingBackoff
 	e.rec.PauseReason = ""
-	e.rec.StopReason = backoffReasonText(kind)
+	if isLocalRL {
+		e.rec.StopReason = "操作触发本地限流保护，等待窗口重置"
+	} else {
+		e.rec.StopReason = backoffReasonText(kind)
+	}
 	e.rec.NextRunAt = resumeAt.Format(time.RFC3339)
 	e.rec.UpdatedAt = now.Format(time.RFC3339)
 	e.rt.resumePendingDownloads = len(e.rec.ActiveDownloadIDs) > 0
@@ -438,22 +483,25 @@ func (m *cacheQueueManager) enterWaitingBackoffLocked(e *cacheQueueEntry, siteID
 		if m.b.subs != nil {
 			level = m.b.subs.GetSiteSchedulerState(string(siteID)).BackoffLevel
 		}
-		m.b.logInfo(fmt.Sprintf("cache_queue.backoff site=%s id=%s kind=%s level=%d next=%s",
-			siteID, e.rec.ID, kind, level, resumeAt.Format(time.RFC3339)))
+		m.b.logInfo(fmt.Sprintf("cache_queue.backoff site=%s id=%s kind=%s local_rl=%v level=%d next=%s",
+			siteID, e.rec.ID, kind, isLocalRL, level, resumeAt.Format(time.RFC3339)))
 	}
 	m.saveLoggedLocked("enter_backoff")
 	return e.rec
 }
 
 func (m *cacheQueueManager) enterWaitingBackoffFromProbeLocked(e *cacheQueueEntry, siteID site.ID, kind string, probeErr error) cacheQueueRecord {
-	if (kind == site.ErrKindRiskControl || kind == site.ErrKindRateLimited) && m.b != nil && probeErr != nil {
+	isLocalRL := subscription.IsLocalRateLimitError(probeErr)
+	if !isLocalRL && (kind == site.ErrKindRiskControl || kind == site.ErrKindRateLimited) && m.b != nil && probeErr != nil {
 		m.b.recordManualSiteProbeFailure(siteID, probeErr)
 	}
 	now := m.clock.Now().UTC()
-	resumeAt := m.backoffResumeTimeLocked(siteID, kind, now)
+	resumeAt := m.backoffResumeTimeForErrLocked(siteID, kind, probeErr, now)
 	e.rec.Status = CacheQueueWaitingBackoff
 	e.rec.PauseReason = ""
-	if kind == site.ErrKindQuota {
+	if isLocalRL {
+		e.rec.StopReason = "操作触发本地限流保护，等待窗口重置"
+	} else if kind == site.ErrKindQuota {
 		e.rec.StopReason = backoffReasonText(kind)
 	} else {
 		e.rec.StopReason = "探测仍处于风控或限流中，等待退避结束"
@@ -466,11 +514,49 @@ func (m *cacheQueueManager) enterWaitingBackoffFromProbeLocked(e *cacheQueueEntr
 		if m.b.subs != nil {
 			level = m.b.subs.GetSiteSchedulerState(string(siteID)).BackoffLevel
 		}
-		m.b.logInfo(fmt.Sprintf("cache_queue.backoff_probe site=%s id=%s kind=%s level=%d next=%s",
-			siteID, e.rec.ID, kind, level, resumeAt.Format(time.RFC3339)))
+		m.b.logInfo(fmt.Sprintf("cache_queue.backoff_probe site=%s id=%s kind=%s local_rl=%v level=%d next=%s",
+			siteID, e.rec.ID, kind, isLocalRL, level, resumeAt.Format(time.RFC3339)))
 	}
 	m.saveLoggedLocked("enter_backoff_probe")
 	return e.rec
+}
+
+// handleSiteBackfillBackoffLocked handles backoff/quota stops for site_backfill jobs.
+// After 2 consecutive ErrKindRiskControl stops with 0 progress, the backfill job
+// self-pauses (Status=CacheQueuePaused) so manual ClearSiteBackoff / GetSelfProfile
+// probes never immediately auto-wake it 1s later to re-lock the site and abort live recordings.
+func (m *cacheQueueManager) handleSiteBackfillBackoffLocked(e *cacheQueueEntry, siteID site.ID, kind string, stepErr error, isProbe bool) cacheQueueRecord {
+	if isSiteBackfillRecord(e.rec) && kind == site.ErrKindRiskControl {
+		e.rec.BackfillConsecRiskStops++
+		if e.rec.BackfillConsecRiskStops >= siteBackfillConsecRiskPauseThreshold {
+			if m.b != nil && m.b.subs != nil {
+				if isProbe && stepErr != nil {
+					m.b.recordManualSiteProbeFailure(siteID, stepErr)
+				} else if inBackoff, _ := m.b.subs.IsSiteInBackoff(string(siteID)); !inBackoff {
+					m.b.subs.RecordSiteAutomaticStop(string(siteID), kind)
+				}
+			}
+			now := m.clock.Now().UTC()
+			e.rec.Status = CacheQueuePaused
+			e.rec.PauseReason = "risk_control"
+			e.rec.StopReason = "历史补全连续触发风控，已自动暂停（避免影响定时检查与直播录制，可稍后手动恢复）"
+			e.rec.NextRunAt = ""
+			e.rec.ActiveItemKey = ""
+			e.rec.ActiveTitle = ""
+			e.rec.UpdatedAt = now.Format(time.RFC3339)
+			e.rt.resumePendingDownloads = len(e.rec.ActiveDownloadIDs) > 0
+			if m.b != nil {
+				m.b.logInfo(fmt.Sprintf("cache_queue.backfill_risk_pause site=%s id=%s consec=%d",
+					siteID, e.rec.ID, e.rec.BackfillConsecRiskStops))
+			}
+			m.saveLoggedLocked("backfill_risk_pause")
+			return e.rec
+		}
+	}
+	if isProbe {
+		return m.enterWaitingBackoffFromProbeLocked(e, siteID, kind, stepErr)
+	}
+	return m.enterWaitingBackoffWithErrLocked(e, siteID, kind, stepErr)
 }
 
 func (m *cacheQueueManager) selectActiveSiteEntryLocked(siteID site.ID) (*cacheQueueEntry, []cacheQueueRecord) {
@@ -484,44 +570,52 @@ func (m *cacheQueueManager) selectActiveSiteEntryLocked(siteID site.ID) (*cacheQ
 		}
 	}
 	var notify []cacheQueueRecord
-	for _, e := range m.tasks {
-		if e.rec.Site != string(siteID) || e.rec.Status != CacheQueueQueued {
-			continue
-		}
-		if !m.hasSiteLogin(siteID) && !isWeiboBackfillRecord(e.rec) && !isBilibiliOfflineAudioPhase(e.rec) {
-			e.rec.Status = CacheQueuePaused
-			e.rec.PauseReason = "auth_required"
-			e.rec.StopReason = "未登录或登录已失效，重新登录后自动继续"
+	// Deprioritize historical backfill jobs below user-initiated and full_cache
+	// queues so a multi-day backfill never head-of-line blocks fresh queues.
+	for pass := 0; pass < 2; pass++ {
+		wantBackfill := pass == 1
+		for _, e := range m.tasks {
+			if e.rec.Site != string(siteID) || e.rec.Status != CacheQueueQueued {
+				continue
+			}
+			if isBackfillQueueRecord(e.rec) != wantBackfill {
+				continue
+			}
+			if !m.hasSiteLogin(siteID) && !isWeiboBackfillRecord(e.rec) && !isBilibiliOfflineAudioPhase(e.rec) {
+				e.rec.Status = CacheQueuePaused
+				e.rec.PauseReason = "auth_required"
+				e.rec.StopReason = "未登录或登录已失效，重新登录后自动继续"
+				e.rec.NextRunAt = ""
+				e.rec.UpdatedAt = m.nowRFC3339()
+				m.saveLoggedLocked("select_auth_pause")
+				notify = append(notify, e.rec)
+				continue
+			}
+			if e.rec.RestThreshold <= 0 {
+				e.rec.RestThreshold = m.pickRestThresholdForSiteLocked(siteID)
+			}
+			now := m.clock.Now().UTC()
+			if cooldown := m.siteCooldownUntil[siteID]; cooldown.After(now) {
+				delete(m.siteCooldownUntil, siteID)
+				e.rec.Status = CacheQueueWaiting
+				e.rec.PauseReason = ""
+				e.rec.StopReason = "等待本站点间隔结束"
+				e.rec.NextRunAt = cooldown.Format(time.RFC3339)
+				e.rec.UpdatedAt = now.Format(time.RFC3339)
+				m.saveLoggedLocked("select_waiting_cooldown")
+				notify = append(notify, e.rec)
+				return e, notify
+			}
+			delete(m.siteCooldownUntil, siteID)
+			e.rec.Status = CacheQueueRunning
+			e.rec.PauseReason = ""
+			e.rec.StopReason = ""
 			e.rec.NextRunAt = ""
 			e.rec.UpdatedAt = m.nowRFC3339()
-			m.saveLoggedLocked("select_auth_pause")
-			notify = append(notify, e.rec)
-			continue
-		}
-		if e.rec.RestThreshold <= 0 {
-			e.rec.RestThreshold = m.pickRestThresholdForSiteLocked(siteID)
-		}
-		now := m.clock.Now().UTC()
-		if cooldown := m.siteCooldownUntil[siteID]; cooldown.After(now) {
-			delete(m.siteCooldownUntil, siteID)
-			e.rec.Status = CacheQueueWaiting
-			e.rec.PauseReason = ""
-			e.rec.StopReason = "等待本站点间隔结束"
-			e.rec.NextRunAt = cooldown.Format(time.RFC3339)
-			e.rec.UpdatedAt = now.Format(time.RFC3339)
-			m.saveLoggedLocked("select_waiting_cooldown")
+			m.saveLoggedLocked("select_running")
 			notify = append(notify, e.rec)
 			return e, notify
 		}
-		delete(m.siteCooldownUntil, siteID)
-		e.rec.Status = CacheQueueRunning
-		e.rec.PauseReason = ""
-		e.rec.StopReason = ""
-		e.rec.NextRunAt = ""
-		e.rec.UpdatedAt = m.nowRFC3339()
-		m.saveLoggedLocked("select_running")
-		notify = append(notify, e.rec)
-		return e, notify
 	}
 	return nil, notify
 }
@@ -590,7 +684,7 @@ func (m *cacheQueueManager) runSiteLoop(ctx context.Context, siteID site.ID) {
 			if !pureCDNWaiting {
 				if blocked, _ := m.siteBackoffOrQuotaEnd(siteID, m.clock.Now()); blocked {
 					kind := site.ErrKindBackoff
-					if !m.b.subs.CanUseSiteQuotaTokens(string(siteID), 1) {
+					if !m.backgroundQuotaAvailable(siteID) {
 						kind = site.ErrKindQuota
 					}
 					rec := m.enterWaitingBackoffLocked(entry, siteID, kind)
@@ -773,7 +867,9 @@ func (m *cacheQueueManager) runSiteLoop(ctx context.Context, siteID site.ID) {
 			}
 			if backoffKind != "" {
 				var rec cacheQueueRecord
-				if wasProbe {
+				if isSiteBackfillRecord(entry.rec) {
+					rec = m.handleSiteBackfillBackoffLocked(entry, siteID, backoffKind, nil, wasProbe)
+				} else if wasProbe {
 					rec = m.enterWaitingBackoffFromProbeLocked(entry, siteID, backoffKind, nil)
 				} else {
 					rec = m.enterWaitingBackoffLocked(entry, siteID, backoffKind)
@@ -869,7 +965,7 @@ func (m *cacheQueueManager) advanceMultiPartLocked(ctx context.Context, siteID s
 				return
 			}
 			if isBackoffOrQuotaKind(kind) {
-				rec := m.enterWaitingBackoffLocked(entry, siteID, kind)
+				rec := m.enterWaitingBackoffWithErrLocked(entry, siteID, kind, pErr)
 				m.mu.Unlock()
 				m.notifyState(rec)
 				return
@@ -913,9 +1009,19 @@ func (m *cacheQueueManager) finishItemOutcomeLocked(entry *cacheQueueEntry, cach
 		entry.rec.ProcessedKeys = append(entry.rec.ProcessedKeys, itemKey)
 	}
 
+	zeroAPI := entry.rt.lastItemZeroAPI
+	entry.rt.lastItemZeroAPI = false
+
 	if cached {
 		entry.rec.CachedCount++
-		entry.rec.SinceRestCount++
+		// Only API-consuming items count toward API long rest (0-API list-reused
+		// CDN downloads stay fast without triggering 10–25m API rest pauses).
+		if !zeroAPI {
+			entry.rec.SinceRestCount++
+		}
+		if isSiteBackfillRecord(entry.rec) {
+			entry.rec.BackfillConsecRiskStops = 0
+		}
 		if itemKey != "" {
 			if title == "" && m.b != nil && m.b.lib != nil {
 				if meta, ok, err := m.b.lib.GetItem(itemKey); err == nil && ok && meta.Title != "" {
@@ -948,6 +1054,8 @@ func (m *cacheQueueManager) finishItemOutcomeLocked(entry *cacheQueueEntry, cach
 		entry.rt.pageItems = nil
 		entry.rt.pageIdx = 0
 		entry.rt.pageCompletionNote = ""
+		entry.rt.pageFetchedFromAPI = false
+		entry.rt.pageHadEnqueued = false
 		entry.rec.Status = CacheQueueCompleted
 		entry.rec.PauseReason = ""
 		entry.rec.StopReason = ""
@@ -959,14 +1067,12 @@ func (m *cacheQueueManager) finishItemOutcomeLocked(entry *cacheQueueEntry, cach
 
 	siteID := site.ID(entry.rec.Site)
 	p := m.pacingForSite(siteID)
-	zeroAPI := entry.rt.lastItemZeroAPI
-	entry.rt.lastItemZeroAPI = false
 	if entry.rec.RestThreshold <= 0 {
 		entry.rec.RestThreshold = m.pickRestThresholdForSiteLocked(siteID)
 	}
 	var delay time.Duration
 	reason := "等待下一条"
-	if cached && entry.rec.SinceRestCount >= entry.rec.RestThreshold {
+	if cached && !zeroAPI && entry.rec.SinceRestCount >= entry.rec.RestThreshold {
 		delay = m.randDurationLocked(p.LongRestMinDelay, p.LongRestMaxDelay)
 		entry.rec.SinceRestCount = 0
 		entry.rec.RestThreshold = m.pickRestThresholdForSiteLocked(siteID)
@@ -1027,6 +1133,8 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 		entry.rt.pageItems = nil
 		entry.rt.pageIdx = 0
 		entry.rt.pageCompletionNote = ""
+		entry.rt.pageFetchedFromAPI = false
+		entry.rt.pageHadEnqueued = false
 		entry.rec.UpdatedAt = m.nowRFC3339()
 		if !entry.rec.HasMore {
 			if completionNote != "" {
@@ -1064,7 +1172,7 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 			entry.rt.manualProbeOnce = false
 		} else if blocked, _ := m.siteBackoffOrQuotaEnd(siteID, m.clock.Now()); blocked {
 			kind := site.ErrKindBackoff
-			if !m.b.subs.CanUseSiteQuotaTokens(string(siteID), 1) {
+			if !m.backgroundQuotaAvailable(siteID) {
 				kind = site.ErrKindQuota
 			}
 			rec := m.enterWaitingBackoffLocked(entry, siteID, kind)
@@ -1114,7 +1222,7 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 				if isProbe {
 					rec = m.enterWaitingBackoffFromProbeLocked(entry, siteID, kind, err)
 				} else {
-					rec = m.enterWaitingBackoffLocked(entry, siteID, kind)
+					rec = m.enterWaitingBackoffWithErrLocked(entry, siteID, kind, err)
 				}
 				m.mu.Unlock()
 				m.notifyState(rec)
@@ -1136,9 +1244,9 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 				entry.rec.Cursor = cleanNext
 				entry.rec.HasMore = true
 				entry.rec.ProcessedKeys = nil
-				entry.rec.UpdatedAt = m.nowRFC3339()
-				m.saveLoggedLocked("advance_empty_page")
+				rec := m.enterSkippedPageWaitLocked(entry, siteID, "本页无新增条目，等待读取下一页")
 				m.mu.Unlock()
+				m.notifyState(rec)
 				return
 			}
 			entry.rec.Cursor = cleanNext
@@ -1164,6 +1272,8 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 		entry.rt.pageNextHasMore = nextMore
 		entry.rt.pageCompletionNote = sanitizeQueueText(stepMeta.completionNote)
 		entry.rt.pageLoaded = true
+		entry.rt.pageFetchedFromAPI = true
+		entry.rt.pageHadEnqueued = false
 	}
 
 	// Scan buffered page items: skip cached/uncacheable items immediately without waiting.
@@ -1311,7 +1421,7 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 				entry.rec.UpdatedAt = m.nowRFC3339()
 			}
 			kind := site.ErrKindBackoff
-			if !m.b.subs.CanUseSiteQuotaTokens(string(siteID), 1) {
+			if !m.backgroundQuotaAvailable(siteID) {
 				kind = site.ErrKindQuota
 			}
 			rec := m.enterWaitingBackoffLocked(entry, siteID, kind)
@@ -1321,6 +1431,7 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 			return
 		}
 
+		entry.rt.pageHadEnqueued = true
 		baseStepCtx := site.WithAutomaticRequests(ctx, "cache_queue")
 		if isProbe {
 			baseStepCtx = site.WithManualProbe(ctx)
@@ -1365,7 +1476,7 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 				if isProbe {
 					rec = m.enterWaitingBackoffFromProbeLocked(entry, siteID, kind, err)
 				} else {
-					rec = m.enterWaitingBackoffLocked(entry, siteID, kind)
+					rec = m.enterWaitingBackoffWithErrLocked(entry, siteID, kind, err)
 				}
 				m.mu.Unlock()
 				m.notifyState(rec)
@@ -1430,7 +1541,22 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 	}
 
 	var notify *cacheQueueRecord
-	if skippedAny {
+	if entry.rt.pageLoaded && entry.rt.pageIdx >= len(entry.rt.pageItems) && entry.rt.pageNextHasMore && entry.rt.pageFetchedFromAPI && !entry.rt.pageHadEnqueued {
+		// Every item on this freshly fetched page was already cached or skipped.
+		// Advance cursor and insert a mandatory inter-page cooldown so rapid-fire
+		// pagination can never trip X's 50/15m UserTweets window or hammer any site.
+		entry.rec.Cursor = sanitizeQueueCursorForSite(siteID, entry.rt.pageNextCursor)
+		entry.rec.HasMore = entry.rt.pageNextHasMore
+		entry.rec.ProcessedKeys = nil
+		entry.rt.pageLoaded = false
+		entry.rt.pageItems = nil
+		entry.rt.pageIdx = 0
+		entry.rt.pageCompletionNote = ""
+		entry.rt.pageFetchedFromAPI = false
+		entry.rt.pageHadEnqueued = false
+		rec := m.enterSkippedPageWaitLocked(entry, siteID, "本页条目均已处理，等待读取下一页")
+		notify = &rec
+	} else if skippedAny {
 		entry.rec.UpdatedAt = m.nowRFC3339()
 		m.saveLoggedLocked("skip_page")
 		r := entry.rec
@@ -1441,6 +1567,35 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 	if notify != nil {
 		m.notifyState(*notify)
 	}
+}
+
+func (m *cacheQueueManager) enterSkippedPageWaitLocked(entry *cacheQueueEntry, siteID site.ID, reason string) cacheQueueRecord {
+	now := m.clock.Now().UTC()
+	nowStr := now.Format(time.RFC3339)
+	delay := m.skippedPageDelayLocked(siteID)
+	if delay <= 0 {
+		entry.rec.UpdatedAt = nowStr
+		m.saveLoggedLocked("advance_skipped_page")
+		return entry.rec
+	}
+	nextAt := now.Add(delay)
+	if m.hasEarlierRunnableOnSiteLocked(siteID, entry) {
+		m.recordSiteCooldownLocked(siteID, nextAt)
+		entry.rec.Status = CacheQueueQueued
+		entry.rec.PauseReason = ""
+		entry.rec.StopReason = ""
+		entry.rec.NextRunAt = ""
+		entry.rec.UpdatedAt = nowStr
+		m.saveLoggedLocked("skip_page_yield_reordered")
+		return entry.rec
+	}
+	entry.rec.Status = CacheQueueWaiting
+	entry.rec.PauseReason = ""
+	entry.rec.StopReason = sanitizeQueueText(reason)
+	entry.rec.NextRunAt = nextAt.Format(time.RFC3339)
+	entry.rec.UpdatedAt = nowStr
+	m.saveLoggedLocked("wait_skipped_page")
+	return entry.rec
 }
 
 func (m *cacheQueueManager) recordQueueAutomaticSuccess(siteID site.ID) {

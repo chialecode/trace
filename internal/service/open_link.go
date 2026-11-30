@@ -2686,35 +2686,64 @@ func (b *Backend) resolveWeiboForwarderHintName(hintUID, postAuthorUID, postAuth
 }
 
 func (b *Backend) weiboPreviewHTTPClient(spec site.MediaTransportSpec) (*http.Client, func()) {
-	var rt http.RoundTripper
-	var ownedTransport *http.Transport
 	if b.weiboPreviewRT != nil {
-		rt = b.weiboPreviewRT
-	} else {
-		mediaGuard := site.NewGuardedMediaDialer(
-			site.Weibo,
-			spec.AllowLocalhost,
-			&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second},
-			"媒体地址解析到受限的本地或内网地址",
-		)
-		ownedTransport = &http.Transport{
-			Proxy:                 mediaGuard.Proxy,
-			DialContext:           mediaGuard.DialContext,
-			ResponseHeaderTimeout: 15 * time.Second,
+		rt := b.weiboPreviewRT
+		if b.weiboPreviewWrap != nil {
+			rt = b.weiboPreviewWrap(rt)
 		}
-		rt = ownedTransport
-		if spec.AllowLocalhost {
-			rt = site.LoopbackTransport(ownedTransport)
-		}
+		return &http.Client{Transport: rt, Timeout: 0}, nil
+	}
+	b.weiboPreviewMu.Lock()
+	defer b.weiboPreviewMu.Unlock()
+	if b.weiboPreviewClients == nil {
+		b.weiboPreviewClients = make(map[bool]*http.Client, 2)
+		b.weiboPreviewTransports = make(map[bool]*http.Transport, 2)
+	}
+	if cli, ok := b.weiboPreviewClients[spec.AllowLocalhost]; ok && cli != nil {
+		return cli, nil
+	}
+	mediaGuard := site.NewGuardedMediaDialer(
+		site.Weibo,
+		spec.AllowLocalhost,
+		&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second},
+		"媒体地址解析到受限的本地或内网地址",
+	)
+	ownedTransport := &http.Transport{
+		Proxy:                 mediaGuard.Proxy,
+		DialContext:           mediaGuard.DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       90 * time.Second,
+		ResponseHeaderTimeout: 15 * time.Second,
+	}
+	var rt http.RoundTripper = ownedTransport
+	if spec.AllowLocalhost {
+		rt = site.LoopbackTransport(ownedTransport)
 	}
 	if b.weiboPreviewWrap != nil {
 		rt = b.weiboPreviewWrap(rt)
 	}
-	var cleanup func()
-	if ownedTransport != nil {
-		cleanup = ownedTransport.CloseIdleConnections
+	cli := &http.Client{Transport: rt, Timeout: 0}
+	b.weiboPreviewTransports[spec.AllowLocalhost] = ownedTransport
+	b.weiboPreviewClients[spec.AllowLocalhost] = cli
+	return cli, nil
+}
+
+func (b *Backend) closeWeiboPreviewHTTPClients() {
+	if b == nil {
+		return
 	}
-	return &http.Client{Transport: rt, Timeout: 0}, cleanup
+	b.weiboPreviewMu.Lock()
+	transports := b.weiboPreviewTransports
+	b.weiboPreviewTransports = nil
+	b.weiboPreviewClients = nil
+	b.weiboPreviewMu.Unlock()
+	for _, tr := range transports {
+		if tr != nil {
+			tr.CloseIdleConnections()
+		}
+	}
 }
 
 func (b *Backend) streamPreviewToTempFile(

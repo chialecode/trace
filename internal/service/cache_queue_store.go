@@ -53,6 +53,8 @@ type CacheQueuePacing struct {
 	ItemMaxDelay        time.Duration
 	ZeroAPIItemMinDelay time.Duration
 	ZeroAPIItemMaxDelay time.Duration
+	SkippedPageMinDelay time.Duration
+	SkippedPageMaxDelay time.Duration
 	FastCDNMinDelay     time.Duration
 	FastCDNMaxDelay     time.Duration
 	LongRestMinItems    int
@@ -221,30 +223,31 @@ type cacheQueueRecord struct {
 	List               string                 `json:"list"`
 	Kind               string                 `json:"kind,omitempty"`
 	Origin             string                 `json:"origin,omitempty"`
-	BackfillPhase      string                 `json:"backfillPhase,omitempty"`
-	BackfillTotal      int                    `json:"backfillTotal,omitempty"`
-	BackfillSubUIDs    []string               `json:"backfillSubUids,omitempty"`
-	BackfillSubIndex   int                    `json:"backfillSubIndex,omitempty"`
-	BackfillSubCursor  string                 `json:"backfillSubCursor,omitempty"`
-	Cursor             string                 `json:"cursor,omitempty"`
-	HasMore            bool                   `json:"hasMore"`
-	ProcessedKeys      []string               `json:"processedKeys,omitempty"`
-	CachedCount        int                    `json:"cachedCount"`
-	SkippedCount       int                    `json:"skippedCount"`
-	SinceRestCount     int                    `json:"sinceRestCount,omitempty"`
-	RestThreshold      int                    `json:"restThreshold,omitempty"`
-	ActiveDownloadIDs  []string               `json:"activeDownloadIds,omitempty"`
-	ActivePendingPages []int                  `json:"activePendingPages,omitempty"`
-	ActiveItemKey      string                 `json:"activeItemKey,omitempty"`
-	ActiveTitle        string                 `json:"activeTitle,omitempty"`
-	RecentItems        []CacheQueueRecentItem `json:"recentItems,omitempty"`
-	Status             string                 `json:"status"`
-	PauseReason        string                 `json:"pauseReason,omitempty"`
-	StopReason         string                 `json:"stopReason,omitempty"`
-	Note               string                 `json:"note,omitempty"`
-	NextRunAt          string                 `json:"nextRunAt,omitempty"`
-	CreatedAt          string                 `json:"createdAt"`
-	UpdatedAt          string                 `json:"updatedAt"`
+	BackfillPhase           string                 `json:"backfillPhase,omitempty"`
+	BackfillTotal           int                    `json:"backfillTotal,omitempty"`
+	BackfillSubUIDs         []string               `json:"backfillSubUids,omitempty"`
+	BackfillSubIndex        int                    `json:"backfillSubIndex,omitempty"`
+	BackfillSubCursor       string                 `json:"backfillSubCursor,omitempty"`
+	BackfillConsecRiskStops int                    `json:"backfillConsecRiskStops,omitempty"`
+	Cursor                  string                 `json:"cursor,omitempty"`
+	HasMore                 bool                   `json:"hasMore"`
+	ProcessedKeys           []string               `json:"processedKeys,omitempty"`
+	CachedCount             int                    `json:"cachedCount"`
+	SkippedCount            int                    `json:"skippedCount"`
+	SinceRestCount          int                    `json:"sinceRestCount,omitempty"`
+	RestThreshold           int                    `json:"restThreshold,omitempty"`
+	ActiveDownloadIDs       []string               `json:"activeDownloadIds,omitempty"`
+	ActivePendingPages      []int                  `json:"activePendingPages,omitempty"`
+	ActiveItemKey           string                 `json:"activeItemKey,omitempty"`
+	ActiveTitle             string                 `json:"activeTitle,omitempty"`
+	RecentItems             []CacheQueueRecentItem `json:"recentItems,omitempty"`
+	Status                  string                 `json:"status"`
+	PauseReason             string                 `json:"pauseReason,omitempty"`
+	StopReason              string                 `json:"stopReason,omitempty"`
+	Note                    string                 `json:"note,omitempty"`
+	NextRunAt               string                 `json:"nextRunAt,omitempty"`
+	CreatedAt               string                 `json:"createdAt"`
+	UpdatedAt               string                 `json:"updatedAt"`
 }
 
 type cacheQueueRuntime struct {
@@ -255,6 +258,8 @@ type cacheQueueRuntime struct {
 	pageNextHasMore        bool
 	pageCompletionNote     string
 	pageLoaded             bool
+	pageFetchedFromAPI     bool
+	pageHadEnqueued        bool
 	seenKeys               map[string]bool
 	nextPartEnqueuers      []queuePartEnqueuer
 	resumePendingDownloads bool
@@ -262,6 +267,8 @@ type cacheQueueRuntime struct {
 	manualProbeOnce        bool
 	stepCancel             context.CancelFunc
 	backfillMatched        []backfillMatchedItem
+	siteBackfillMatched    []siteBackfillMatchedItem
+	siteBackfillSubTotal   int
 	backfillPendingCursor  string
 	backfillPendingUIDDone bool
 	offlineAudioDone       map[string]bool
@@ -499,15 +506,28 @@ func sanitizeQueueRecord(r cacheQueueRecord) cacheQueueRecord {
 		r.BackfillSubCursor = sanitizeQueueCursor(r.BackfillSubCursor)
 	} else if r.List == CacheQueueListSiteBackfill {
 		r.Kind = CacheQueueKindSiteBackfill
-		if r.BackfillPhase != backfillPhaseSiteStandard && r.BackfillPhase != backfillPhaseOfflineAudio {
+		switch r.BackfillPhase {
+		case backfillPhaseSiteStandard, backfillPhaseOfflineAudio, backfillPhaseSubscribedTimeline, backfillPhaseFallbackDetail:
+		default:
 			r.BackfillPhase = backfillPhaseSiteStandard
 		}
 		if r.BackfillTotal < 0 {
 			r.BackfillTotal = 0
 		}
-		r.BackfillSubUIDs = nil
-		r.BackfillSubIndex = 0
-		r.BackfillSubCursor = ""
+		if r.BackfillSubIndex < 0 {
+			r.BackfillSubIndex = 0
+		}
+		if r.BackfillConsecRiskStops < 0 {
+			r.BackfillConsecRiskStops = 0
+		}
+		var cleanUIDs []string
+		for _, u := range r.BackfillSubUIDs {
+			if norm, uErr := site.NormalizeUID(siteID, u); uErr == nil && norm != "" && !slices.Contains(cleanUIDs, norm) {
+				cleanUIDs = append(cleanUIDs, norm)
+			}
+		}
+		r.BackfillSubUIDs = cleanUIDs
+		r.BackfillSubCursor = sanitizeQueueCursorForSite(siteID, r.BackfillSubCursor)
 	} else {
 		r.Kind = ""
 		r.BackfillPhase = ""
@@ -515,6 +535,7 @@ func sanitizeQueueRecord(r cacheQueueRecord) cacheQueueRecord {
 		r.BackfillSubUIDs = nil
 		r.BackfillSubIndex = 0
 		r.BackfillSubCursor = ""
+		r.BackfillConsecRiskStops = 0
 	}
 	if !avatarFileRe.MatchString(r.AvatarKey) {
 		r.AvatarKey = ""
@@ -764,6 +785,69 @@ func (m *cacheQueueManager) fastCDNDelayLocked() time.Duration {
 		maxD = minD
 	}
 	return m.randDurationLocked(minD, maxD)
+}
+
+// skippedPageDelayLocked returns the mandatory cooldown inserted when a freshly
+// fetched timeline page yields 0 actionable items (all already cached/skipped
+// or empty with hasMore=true). For X this stays strictly under the 50 req/15m
+// UserTweets window (20–28s/page); other sites use 4–9s with jitter.
+func (m *cacheQueueManager) skippedPageDelayLocked(siteID site.ID) time.Duration {
+	p := m.pacingForSite(siteID)
+	if p.SkippedPageMinDelay > 0 || p.SkippedPageMaxDelay > 0 {
+		minD, maxD := p.SkippedPageMinDelay, p.SkippedPageMaxDelay
+		if maxD < minD {
+			maxD = minD
+		}
+		return m.randDurationLocked(minD, maxD)
+	}
+	minD, maxD := 4*time.Second, 9*time.Second
+	if siteID == site.X {
+		minD, maxD = 20*time.Second, 28*time.Second
+	}
+	if m.customPacing {
+		// Keep fast unit tests with sub-second synthetic pacing responsive.
+		if p.ItemMaxDelay < minD {
+			if p.ItemMaxDelay <= 0 {
+				return 0
+			}
+			cMin := p.ItemMinDelay
+			if cMin < 0 {
+				cMin = 0
+			}
+			return m.randDurationLocked(cMin, p.ItemMaxDelay)
+		}
+	}
+	return m.randDurationLocked(minD, maxD)
+}
+
+// explicitResetJitterLocked returns a short 5–20s jitter added after an explicit
+// server RateLimitResetAt or local proactive op rate-limit window instead of
+// stacking the generic 10–30m BackoffCoolMinSec cooldown.
+func (m *cacheQueueManager) explicitResetJitterLocked(siteID site.ID) time.Duration {
+	minD, maxD := 5*time.Second, 20*time.Second
+	if m.customPacing {
+		p := m.pacingForSite(siteID)
+		if p.BackoffCoolMaxDelay < maxD {
+			maxD = p.BackoffCoolMaxDelay
+			if maxD < 0 {
+				maxD = 0
+			}
+		}
+		if p.BackoffCoolMinDelay < minD {
+			minD = p.BackoffCoolMinDelay
+			if minD < 0 {
+				minD = 0
+			}
+		}
+		if maxD < minD {
+			maxD = minD
+		}
+	}
+	return m.randDurationLocked(minD, maxD)
+}
+
+func isBackfillQueueRecord(r cacheQueueRecord) bool {
+	return isSiteBackfillRecord(r) || isWeiboBackfillRecord(r)
 }
 
 func (m *cacheQueueManager) nowRFC3339() string {
