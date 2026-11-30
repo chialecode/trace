@@ -984,11 +984,26 @@ func (m *cacheQueueManager) completeBackfillLocked(entry *cacheQueueEntry) cache
 	entry.rec.UpdatedAt = nowStr
 	entry.rt.backfillMatched = nil
 	entry.rt.siteBackfillMatched = nil
-	entry.rt.siteBackfillSubTotal = 0
+	resetSiteBackfillSubCountersLocked(entry)
 	entry.rt.backfillPendingCursor = ""
 	entry.rt.backfillPendingUIDDone = false
 	m.saveLoggedLocked("backfill_complete")
 	return entry.rec
+}
+
+const (
+	siteBackfillSubMaxPages          = 20
+	siteBackfillSubMaxZeroMatchPages = 8
+	siteBackfillSubTimeCutoffSlack   = 24 * time.Hour
+)
+
+func resetSiteBackfillSubCountersLocked(entry *cacheQueueEntry) {
+	if entry == nil {
+		return
+	}
+	entry.rt.siteBackfillSubTotal = 0
+	entry.rt.siteBackfillSubPages = 0
+	entry.rt.siteBackfillSubZeroPages = 0
 }
 
 func (m *cacheQueueManager) scheduleFastCDNWaitLocked(entry *cacheQueueEntry, phase, reason string) cacheQueueRecord {
@@ -2278,7 +2293,7 @@ func (m *cacheQueueManager) advanceSiteBackfillStep(ctx context.Context, entry *
 			if entry.rt.backfillPendingUIDDone {
 				entry.rec.BackfillSubIndex++
 				entry.rec.BackfillSubCursor = ""
-				entry.rt.siteBackfillSubTotal = 0
+				resetSiteBackfillSubCountersLocked(entry)
 			} else if entry.rt.backfillPendingCursor != "" {
 				entry.rec.BackfillSubCursor = sanitizeQueueCursorForSite(siteID, entry.rt.backfillPendingCursor)
 			}
@@ -2370,7 +2385,7 @@ func (m *cacheQueueManager) advanceSiteBackfillStep(ctx context.Context, entry *
 			entry.rec.BackfillSubUIDs = append([]string(nil), subscribedUIDs...)
 			entry.rec.BackfillSubIndex = 0
 			entry.rec.BackfillSubCursor = ""
-			entry.rt.siteBackfillSubTotal = 0
+			resetSiteBackfillSubCountersLocked(entry)
 		}
 		for entry.rec.BackfillSubIndex < len(entry.rec.BackfillSubUIDs) {
 			uid := entry.rec.BackfillSubUIDs[entry.rec.BackfillSubIndex]
@@ -2379,7 +2394,7 @@ func (m *cacheQueueManager) advanceSiteBackfillStep(ctx context.Context, entry *
 			}
 			entry.rec.BackfillSubIndex++
 			entry.rec.BackfillSubCursor = ""
-			entry.rt.siteBackfillSubTotal = 0
+			resetSiteBackfillSubCountersLocked(entry)
 		}
 		if entry.rec.BackfillSubIndex < len(entry.rec.BackfillSubUIDs) {
 			isProbe := entry.rt.manualProbeOnce
@@ -2419,12 +2434,13 @@ func (m *cacheQueueManager) advanceSiteBackfillStep(ctx context.Context, entry *
 			m.mu.Unlock()
 
 			var (
-				matched        []siteBackfillMatchedItem
-				nextCur        string
-				hasMore        bool
-				uncertainEmpty bool
-				fetchedCount   int
-				fetchErr       error
+				matched               []siteBackfillMatchedItem
+				nextCur               string
+				hasMore               bool
+				uncertainEmpty        bool
+				fetchedCount          int
+				pageMaxNonPinnedPubTs int64
+				fetchErr              error
 			)
 			switch siteID {
 			case site.Douyin:
@@ -2436,6 +2452,9 @@ func (m *cacheQueueManager) advanceSiteBackfillStep(ctx context.Context, entry *
 					nextCur = res.NextCursor
 					fetchedCount = len(details)
 					for i := range details {
+						if !details[i].IsTop && details[i].CreateTime > pageMaxNonPinnedPubTs {
+							pageMaxNonPinnedPubTs = details[i].CreateTime
+						}
 						id := strings.TrimSpace(details[i].ID)
 						meta, ok := pendingForUID[id]
 						if !ok {
@@ -2464,6 +2483,9 @@ func (m *cacheQueueManager) advanceSiteBackfillStep(ctx context.Context, entry *
 					nextCur = strings.TrimSpace(pg.NextCursor)
 					fetchedCount = len(pg.Posts)
 					for i := range pg.Posts {
+						if !pg.Posts[i].Pinned && pg.Posts[i].CreatedAt > pageMaxNonPinnedPubTs {
+							pageMaxNonPinnedPubTs = pg.Posts[i].CreatedAt
+						}
 						id := strings.TrimSpace(pg.Posts[i].ID)
 						meta, ok := pendingForUID[id]
 						if !ok {
@@ -2511,7 +2533,7 @@ func (m *cacheQueueManager) advanceSiteBackfillStep(ctx context.Context, entry *
 				// unmatched items fall back cleanly to Tier C2 detail lookup.
 				entry.rec.BackfillSubIndex++
 				entry.rec.BackfillSubCursor = ""
-				entry.rt.siteBackfillSubTotal = 0
+				resetSiteBackfillSubCountersLocked(entry)
 				rec := m.enterSkippedPageWaitLocked(entry, siteID, "跳过异常博主，等待下一次列表匹配")
 				m.mu.Unlock()
 				m.notifyState(rec)
@@ -2520,7 +2542,7 @@ func (m *cacheQueueManager) advanceSiteBackfillStep(ctx context.Context, entry *
 			if uncertainEmpty {
 				entry.rec.BackfillSubIndex++
 				entry.rec.BackfillSubCursor = ""
-				entry.rt.siteBackfillSubTotal = 0
+				resetSiteBackfillSubCountersLocked(entry)
 				rec := m.enterSkippedPageWaitLocked(entry, siteID, "该博主列表暂为空，等待下一次列表匹配")
 				m.mu.Unlock()
 				m.notifyState(rec)
@@ -2529,8 +2551,30 @@ func (m *cacheQueueManager) advanceSiteBackfillStep(ctx context.Context, entry *
 
 			entry.rec.BackfillConsecRiskStops = 0
 			entry.rt.siteBackfillSubTotal += fetchedCount
+			entry.rt.siteBackfillSubPages++
+			if len(matched) > 0 {
+				entry.rt.siteBackfillSubZeroPages = 0
+			} else {
+				entry.rt.siteBackfillSubZeroPages++
+			}
+			var minPendingPubTs int64
+			allPendingHavePubTs := len(pendingForUID) > 0
+			for _, pm := range pendingForUID {
+				if pm.PubTs <= 0 {
+					allPendingHavePubTs = false
+					break
+				}
+				if minPendingPubTs == 0 || pm.PubTs < minPendingPubTs {
+					minPendingPubTs = pm.PubTs
+				}
+			}
+			olderThanCutoff := allPendingHavePubTs && minPendingPubTs > 0 &&
+				pageMaxNonPinnedPubTs > 0 &&
+				pageMaxNonPinnedPubTs < minPendingPubTs-int64(siteBackfillSubTimeCutoffSlack/time.Second)
+			hitPageCap := entry.rt.siteBackfillSubPages >= siteBackfillSubMaxPages ||
+				entry.rt.siteBackfillSubZeroPages >= siteBackfillSubMaxZeroMatchPages
 			cleanNext := sanitizeQueueCursorForSite(siteID, nextCur)
-			uidDone := !hasMore || cleanNext == "" || cleanNext == cur || len(pendingForUID) == 0
+			uidDone := !hasMore || cleanNext == "" || cleanNext == cur || len(pendingForUID) == 0 || olderThanCutoff || hitPageCap
 
 			if len(matched) > 0 {
 				entry.rt.siteBackfillMatched = matched
@@ -2547,7 +2591,7 @@ func (m *cacheQueueManager) advanceSiteBackfillStep(ctx context.Context, entry *
 			if uidDone {
 				entry.rec.BackfillSubIndex++
 				entry.rec.BackfillSubCursor = ""
-				entry.rt.siteBackfillSubTotal = 0
+				resetSiteBackfillSubCountersLocked(entry)
 			} else {
 				entry.rec.BackfillSubCursor = cleanNext
 			}

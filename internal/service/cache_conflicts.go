@@ -412,7 +412,7 @@ func (b *Backend) executeConflictResolution(ctx context.Context, rec cacheConfli
 				if pErr != nil {
 					return wrapDegradedIfRemoteInvalid(pErr)
 				}
-				b.cacheBilibiliPlayPlan(vd.BVID, vd.Pages[0].CID, &playPlan)
+				b.cacheBilibiliPlayPlan(vd.BVID, vd.Pages[0].CID, probeOpts, &playPlan)
 			}
 			var forMid int64
 			if via != nil && via.Reason == library.ViaCollab {
@@ -4636,7 +4636,7 @@ func (b *Backend) probeBilibiliCachedVideo(
 			}
 			return queueEnqueued{}, pErr
 		}
-		b.cacheBilibiliPlayPlan(bvid, lp.CID, &playPlan)
+		b.cacheBilibiliPlayPlan(bvid, lp.CID, partOpts, &playPlan)
 		audioFloor := bilibili.EffectiveAudioFloor(lp.Audio.Quality, partOpts, playPlan.Available)
 		videoCmp := bilibili.CompareVideoQuality(
 			playPlan.Video.Quality, playPlan.Video.Width, playPlan.Video.Height,
@@ -4756,10 +4756,10 @@ func bilibiliVideoCanStampStandardMeta(meta library.ItemMetadata) bool {
 	return true
 }
 
-func (b *Backend) cacheBilibiliPlayPlan(bvid string, cid int64, plan *bilibili.PlayPlan) {
+func (b *Backend) cacheBilibiliPlayPlan(bvid string, cid int64, opts bilibili.PlaySelectionOptions, plan *bilibili.PlayPlan) {
 	if b == nil || b.dl == nil || plan == nil || cid <= 0 || strings.TrimSpace(bvid) == "" {
 		return
 	}
 	cp := *plan
-	b.dl.CacheBilibiliPlayPlan(bvid, cid, &cp)
+	b.dl.CacheBilibiliPlayPlan(bvid, cid, opts, &cp)
 }

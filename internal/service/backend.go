@@ -895,6 +895,9 @@ func (b *Backend) recordXAutomaticStop(err error) {
 	if subscription.IsLocalRateLimitError(err) {
 		return
 	}
+	if b.x != nil {
+		b.x.ClearProfileCache()
+	}
 	kind := site.KindOf(err)
 	if until := extractManualProbeResetAt(site.X, kind, err); !until.IsZero() {
 		b.subs.RecordSiteAutomaticStopUntil(string(site.X), kind, until)
@@ -963,6 +966,9 @@ func (b *Backend) recordManualSiteProbeFailure(sid site.ID, err error) {
 	kind := site.KindOf(err)
 	if kind != site.ErrKindRiskControl && kind != site.ErrKindRateLimited {
 		return
+	}
+	if sid == site.X && b.x != nil {
+		b.x.ClearProfileCache()
 	}
 	resetAt := extractManualProbeResetAt(sid, kind, err)
 	b.subs.RecordSiteManualProbeFailure(string(sid), kind, resetAt)

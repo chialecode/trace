@@ -323,6 +323,9 @@ func (c *Client) fetchRoomPlayInfoRaw(ctx context.Context, roomID int64, qn int)
 					return rawLiveRoomPlayInfo{}, wbiURL2, wbiErr2
 				}
 			}
+			if kind := KindOf(rErr); kind == ErrKindRiskControl || kind == ErrKindRateLimited {
+				return rawLiveRoomPlayInfo{}, wbiURL, rErr
+			}
 		}
 		c.ReportAutomaticError(ctx, wbiErr)
 		return rawLiveRoomPlayInfo{}, wbiURL, wbiErr

@@ -130,8 +130,10 @@ func (c *Client) GetUserByRestId(ctx context.Context, restID string) (*UserProfi
 	if authErr := c.RequireAuth(c.endpoints.GraphQLBase + "/" + OpUserByRestId); authErr != nil {
 		return nil, authErr
 	}
-	if cached, ok := c.getCachedUserByRestID(normID); ok {
-		return cached, nil
+	if !shouldBypassProfileCache(ctx) {
+		if cached, ok := c.getCachedUserByRestID(normID); ok {
+			return cached, nil
+		}
 	}
 
 	gqlResp, err := c.doGraphQL(ctx, graphqlRequest{
@@ -174,7 +176,7 @@ func (c *Client) getUserByScreenNameWithCandidate(ctx context.Context, screenNam
 		if authErr := c.RequireAuth(c.endpoints.GraphQLBase + "/" + OpUserByScreenName); authErr != nil {
 			return nil, authErr
 		}
-		if !bypassCache {
+		if !bypassCache && !shouldBypassProfileCache(ctx) {
 			if cached, ok := c.getCachedUserByScreenName(handle); ok {
 				return cached, nil
 			}

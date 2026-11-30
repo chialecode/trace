@@ -147,8 +147,49 @@ type cachedBiliDynamicItem struct {
 }
 
 type biliPlayPlanKey struct {
-	bvid string
-	cid  int64
+	bvid    string
+	cid     int64
+	optsSig string
+}
+
+func biliPlaySelectionSignature(opts bilibili.PlaySelectionOptions) string {
+	targetQn := opts.TargetQn
+	if targetQn <= 0 {
+		targetQn = 127
+	}
+	var b strings.Builder
+	b.WriteString("qn=")
+	b.WriteString(strconv.Itoa(targetQn))
+	b.WriteString("|pref=")
+	b.WriteString(strings.ToLower(strings.TrimSpace(opts.PreferredCodec)))
+	b.WriteString("|ord=")
+	for i, c := range opts.CodecOrder {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(strings.ToLower(strings.TrimSpace(c)))
+	}
+	b.WriteString("|ll=")
+	if opts.PreferLosslessAudio {
+		b.WriteByte('1')
+	} else {
+		b.WriteByte('0')
+	}
+	b.WriteString("|db=")
+	if opts.PreferDolbyAudio {
+		b.WriteByte('1')
+	} else {
+		b.WriteByte('0')
+	}
+	if opts.PreserveVideoCeiling != nil {
+		b.WriteString("|ceil=")
+		b.WriteString(strconv.Itoa(opts.PreserveVideoCeiling.Quality))
+		b.WriteByte('x')
+		b.WriteString(strconv.Itoa(opts.PreserveVideoCeiling.Width))
+		b.WriteByte('x')
+		b.WriteString(strconv.Itoa(opts.PreserveVideoCeiling.Height))
+	}
+	return b.String()
 }
 
 type cachedBiliPlayPlan struct {
@@ -676,8 +717,20 @@ func (m *Manager) UpdateSettings(s settings.DownloadSettings) {
 		s.MaxConcurrentTasks = 2
 	}
 	m.dlSettings = s
+	clear(m.biliPlayPlans)
 	m.mu.Unlock()
 	m.notifyWake()
+}
+
+// ClearBilibiliPlayPlans evicts all short-lived cached Bilibili PlayPlans
+// (for example after Bilibili login, logout, cookie refresh, or account switch).
+func (m *Manager) ClearBilibiliPlayPlans() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	clear(m.biliPlayPlans)
+	m.mu.Unlock()
 }
 
 // EnqueueVideo resolves video pages and enqueues download tasks (deduplicating active/queued tasks by site+kind+targetId+cid).
@@ -1180,9 +1233,10 @@ func (m *Manager) takeTaskDynamicItem(taskID string) (bilibili.DynamicItem, bool
 }
 
 // CacheBilibiliPlayPlan seeds a short-TTL (3m, max 64 entries) one-shot PlayPlan
-// for (bvid, cid) so a download/upgrade task scheduled right after a live quality
-// probe reuses the probed playurl without firing a duplicate PlayURL request.
-func (m *Manager) CacheBilibiliPlayPlan(bvid string, cid int64, plan *bilibili.PlayPlan) {
+// keyed by (bvid, cid, optsSignature) so a download/upgrade task scheduled right
+// after a live quality probe reuses the probed playurl without firing a duplicate
+// PlayURL request, while never serving stale stream options across settings changes.
+func (m *Manager) CacheBilibiliPlayPlan(bvid string, cid int64, opts bilibili.PlaySelectionOptions, plan *bilibili.PlayPlan) {
 	if m == nil || plan == nil {
 		return
 	}
@@ -1192,7 +1246,7 @@ func (m *Manager) CacheBilibiliPlayPlan(bvid string, cid int64, plan *bilibili.P
 	}
 	now := time.Now()
 	cloned := cloneBilibiliPlayPlan(*plan)
-	key := biliPlayPlanKey{bvid: bvid, cid: cid}
+	key := biliPlayPlanKey{bvid: bvid, cid: cid, optsSig: biliPlaySelectionSignature(opts)}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.biliPlayPlans == nil {
@@ -1221,13 +1275,13 @@ func (m *Manager) CacheBilibiliPlayPlan(bvid string, cid int64, plan *bilibili.P
 	m.biliPlayPlans[key] = cachedBiliPlayPlan{plan: cloned, storedAt: now}
 }
 
-func (m *Manager) takeCachedBilibiliPlayPlan(bvid string, cid int64) (bilibili.PlayPlan, bool) {
+func (m *Manager) takeCachedBilibiliPlayPlan(bvid string, cid int64, opts bilibili.PlaySelectionOptions) (bilibili.PlayPlan, bool) {
 	bvid = strings.TrimSpace(bvid)
 	if bvid == "" || cid <= 0 {
 		return bilibili.PlayPlan{}, false
 	}
 	now := time.Now()
-	key := biliPlayPlanKey{bvid: bvid, cid: cid}
+	key := biliPlayPlanKey{bvid: bvid, cid: cid, optsSig: biliPlaySelectionSignature(opts)}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.biliPlayPlans == nil {

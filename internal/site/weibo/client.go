@@ -911,10 +911,11 @@ func (c *Client) executeAPIRequest(ctx context.Context, spec apiRequestSpec, cla
 			spec.endpoint != c.endpoints.PCBasicInfo &&
 			c.canCallEndpoint(c.endpoints.PCBasicInfo) &&
 			isBareOKMinus100Body(rawResp.body) {
-			if reclassified := c.verifyBareMinus100(ctx, se); reclassified != nil {
-				c.onClassifiedError(ctx, reclassified, false)
-				return rawResp, reclassified
+			verifiedErr, confirmedAuth, shouldReport := c.verifyBareMinus100(ctx, se)
+			if shouldReport {
+				c.onClassifiedError(ctx, verifiedErr, confirmedAuth)
 			}
+			return rawResp, verifiedErr
 		}
 		c.onClassifiedError(ctx, se, markExpired)
 		return rawResp, se
@@ -922,41 +923,89 @@ func (c *Client) executeAPIRequest(ctx context.Context, spec apiRequestSpec, cla
 	return rawResp, nil
 }
 
-// verifyBareMinus100 probes /ajax/setting/getBasicInfo once when a non-auth endpoint
-// returns a bare {"ok":-100} without explicit login-redirect or login-expired text.
-// If the session is still authenticated (or getBasicInfo hits risk/rate control), it
-// returns a reclassified error so a healthy cookie is not prematurely marked expired.
-func (c *Client) verifyBareMinus100(ctx context.Context, orig *site.Error) *site.Error {
+// verifyBareMinus100 probes /ajax/setting/getBasicInfo once (with classify=false so
+// automatic error handlers are never invoked twice) when a non-auth endpoint returns a
+// bare {"ok":-100} without explicit login-redirect or login-expired text.
+// Only an explicit auth_required verdict from getBasicInfo confirms credential expiry;
+// risk_control, rate_limited, quota, backoff, network, cancellation, or live-session
+// responses preserve the healthy cookie without premature expiration.
+func (c *Client) verifyBareMinus100(ctx context.Context, orig *site.Error) (verifiedErr *site.Error, confirmedAuth bool, shouldReport bool) {
 	rawBasic, err := c.executeAPIRequest(ctx, apiRequestSpec{
 		endpoint:        c.endpoints.PCBasicInfo,
 		referer:         DefaultReferer,
 		skipStoreExpire: true,
 		skipAuthVerify:  true,
-	}, true)
+	}, false)
 	if err != nil {
-		kind := site.KindOf(err)
-		if kind == site.ErrKindRiskControl || kind == site.ErrKindRateLimited {
+		// Probe did not reach a server auth verdict (e.g. quota, backoff, network, or ctx cancel).
+		// Preserve credentials and avoid double-reporting errors already handled by executeAPIRequest.
+		var se *site.Error
+		if errors.As(err, &se) && se != nil {
+			return se, false, false
+		}
+		return &site.Error{
+			Site:     site.Weibo,
+			Kind:     site.ErrKindNetwork,
+			Endpoint: site.SanitizeEndpoint(c.endpoints.PCBasicInfo),
+			Message:  "微博会话核验未完成，当前登录仍保留",
+			Err:      err,
+		}, false, false
+	}
+	if rawBasic == nil {
+		return &site.Error{
+			Site:     site.Weibo,
+			Kind:     site.ErrKindNetwork,
+			Endpoint: site.SanitizeEndpoint(c.endpoints.PCBasicInfo),
+			Message:  "微博会话核验未返回响应，当前登录仍保留",
+		}, false, false
+	}
+
+	probeEndpoint := site.SanitizeEndpoint(c.endpoints.PCBasicInfo)
+	if probeErr := ClassifyHTTPAndEnvelopeError(EnvelopeErrorContext{
+		Endpoint:   probeEndpoint,
+		StatusCode: rawBasic.statusCode,
+		Header:     rawBasic.header,
+		Body:       rawBasic.body,
+		HasCookie:  true,
+	}); probeErr != nil {
+		switch probeErr.Kind {
+		case site.ErrKindAuthRequired:
+			return orig, true, true
+		case site.ErrKindRiskControl, site.ErrKindRateLimited:
 			cp := *orig
-			cp.Kind = kind
-			if kind == site.ErrKindRateLimited {
+			cp.Kind = probeErr.Kind
+			if probeErr.Kind == site.ErrKindRateLimited {
 				cp.Message = "微博请求过于频繁，已停止请求并进入退避"
 			} else {
 				cp.Message = "微博接口触发风控拦截，当前登录仍保留，已暂停并进入退避"
 			}
-			return &cp
+			return &cp, false, true
+		default:
+			return probeErr, false, true
 		}
-		return nil
 	}
-	if rawBasic == nil {
-		return nil
-	}
-	if _, parseErr := parseStrictBasicInfo(rawBasic.body, site.SanitizeEndpoint(c.endpoints.PCBasicInfo)); parseErr == nil {
+
+	if _, parseErr := parseStrictBasicInfo(rawBasic.body, probeEndpoint); parseErr == nil {
 		cp := *orig
 		cp.Kind = site.ErrKindRiskControl
 		cp.Message = "微博接口返回临时会话拦截（ok=-100），当前登录仍有效，已暂停并进入退避"
-		return &cp
+		return &cp, false, true
+	} else {
+		if site.KindOf(parseErr) == site.ErrKindAuthRequired {
+			return orig, true, true
+		}
+		var se *site.Error
+		if errors.As(parseErr, &se) && se != nil {
+			return se, false, true
+		}
+		return &site.Error{
+			Site:     site.Weibo,
+			Kind:     site.ErrKindSchemaChanged,
+			Endpoint: probeEndpoint,
+			Message:  "微博会话核验响应异常，当前登录仍保留",
+			Err:      parseErr,
+		}, false, true
 	}
-	return nil
 }
 
 func (c *Client) secFetchSite(referer string, target *url.URL) string {

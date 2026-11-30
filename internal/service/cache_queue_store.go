@@ -251,27 +251,29 @@ type cacheQueueRecord struct {
 }
 
 type cacheQueueRuntime struct {
-	pager                  queuePager
-	pageItems              []queueCandidate
-	pageIdx                int
-	pageNextCursor         string
-	pageNextHasMore        bool
-	pageCompletionNote     string
-	pageLoaded             bool
-	pageFetchedFromAPI     bool
-	pageHadEnqueued        bool
-	seenKeys               map[string]bool
-	nextPartEnqueuers      []queuePartEnqueuer
-	resumePendingDownloads bool
-	lastItemZeroAPI        bool
-	manualProbeOnce        bool
-	stepCancel             context.CancelFunc
-	backfillMatched        []backfillMatchedItem
-	siteBackfillMatched    []siteBackfillMatchedItem
-	siteBackfillSubTotal   int
-	backfillPendingCursor  string
-	backfillPendingUIDDone bool
-	offlineAudioDone       map[string]bool
+	pager                    queuePager
+	pageItems                []queueCandidate
+	pageIdx                  int
+	pageNextCursor           string
+	pageNextHasMore          bool
+	pageCompletionNote       string
+	pageLoaded               bool
+	pageFetchedFromAPI       bool
+	pageHadEnqueued          bool
+	seenKeys                 map[string]bool
+	nextPartEnqueuers        []queuePartEnqueuer
+	resumePendingDownloads   bool
+	lastItemZeroAPI          bool
+	manualProbeOnce          bool
+	stepCancel               context.CancelFunc
+	backfillMatched          []backfillMatchedItem
+	siteBackfillMatched      []siteBackfillMatchedItem
+	siteBackfillSubTotal     int
+	siteBackfillSubPages     int
+	siteBackfillSubZeroPages int
+	backfillPendingCursor    string
+	backfillPendingUIDDone   bool
+	offlineAudioDone         map[string]bool
 }
 
 type cacheQueueEntry struct {

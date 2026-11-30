@@ -284,7 +284,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		}
 	}
 	var plan bilibili.PlayPlan
-	if cachedPlan, ok := m.takeCachedBilibiliPlayPlan(detail.BVID, page.CID); ok {
+	if cachedPlan, ok := m.takeCachedBilibiliPlayPlan(detail.BVID, page.CID, opts); ok {
 		plan = cachedPlan
 		err = nil
 	} else {

@@ -200,23 +200,62 @@ func (b *Backend) enqueueCacheQueueWithPager(
 			break
 		}
 	}
-	if insertAt < len(m.tasks) {
+	var prevCooldown time.Time
+	type entrySnap struct {
+		entry  *cacheQueueEntry
+		rec    cacheQueueRecord
+		resume bool
+	}
+	var snaps []entrySnap
+	insertedBeforeBackfill := insertAt < len(m.tasks)
+	if insertedBeforeBackfill {
+		prevCooldown = m.siteCooldownUntil[normSite]
+		for _, e := range m.tasks {
+			if e.rec.Site == string(normSite) {
+				snaps = append(snaps, entrySnap{entry: e, rec: e.rec, resume: e.rt.resumePendingDownloads})
+			}
+		}
 		m.tasks = append(m.tasks, nil)
 		copy(m.tasks[insertAt+1:], m.tasks[insertAt:])
 		m.tasks[insertAt] = entry
 	} else {
 		m.tasks = append(m.tasks, entry)
 	}
+	var reconciled []cacheQueueRecord
+	if insertedBeforeBackfill {
+		reconciled = m.reconcileSiteOrderLocked(normSite)
+	}
 	if err := m.saveLocked(); err != nil {
 		m.tasks = prevTasks
+		if len(snaps) > 0 {
+			if prevCooldown.IsZero() {
+				delete(m.siteCooldownUntil, normSite)
+			} else {
+				m.siteCooldownUntil[normSite] = prevCooldown
+			}
+			for _, s := range snaps {
+				s.entry.rec = s.rec
+				s.entry.rt.resumePendingDownloads = s.resume
+			}
+		}
 		m.mu.Unlock()
 		return CacheQueueTask{}, err
 	}
-	notifyRec := entry.rec
+	notifyRecs := reconciled
+	hasNew := false
+	for _, r := range notifyRecs {
+		if r.ID == entry.rec.ID {
+			hasNew = true
+			break
+		}
+	}
+	if !hasNew {
+		notifyRecs = append([]cacheQueueRecord{entry.rec}, notifyRecs...)
+	}
 	dto := m.toDTOLocked(entry)
 	m.mu.Unlock()
 
-	m.notifyState(notifyRec)
+	m.notifyStates(notifyRecs)
 	m.wakeSite(normSite)
 	return dto, nil
 }

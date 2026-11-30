@@ -703,7 +703,7 @@ func (b *Backend) openWeiboLink(ctx context.Context, normalizedInput string) (*O
 }
 
 func (b *Backend) openXLink(ctx context.Context, normalizedInput string) (*OpenLinkResult, error) {
-	probeCtx := b.manualProbeContext(ctx)
+	probeCtx := b.xProfileProbeContext(ctx)
 	target, err := b.x.ResolveLink(probeCtx, normalizedInput)
 	if err != nil {
 		err = b.finishManualSiteRequest(ctx, site.X, err)
@@ -1739,7 +1739,7 @@ func (b *Backend) XUser(ctx context.Context, restID string) (*XUserDTO, error) {
 	if err := b.requireSiteLogin(site.X); err != nil {
 		return nil, err
 	}
-	probeCtx := b.manualProbeContext(ctx)
+	probeCtx := b.xProfileProbeContext(ctx)
 	targetUID := strings.TrimSpace(restID)
 	if targetUID == "" || strings.EqualFold(targetUID, "self") {
 		targetUID = b.xCred.Status().UID
@@ -1766,7 +1766,7 @@ func (b *Backend) XUserByScreenName(ctx context.Context, screenName string) (*XU
 	if err := b.requireSiteLogin(site.X); err != nil {
 		return nil, err
 	}
-	prof, err := b.x.GetUserByScreenName(b.manualProbeContext(ctx), strings.TrimSpace(screenName))
+	prof, err := b.x.GetUserByScreenName(b.xProfileProbeContext(ctx), strings.TrimSpace(screenName))
 	if err != nil {
 		err = b.finishManualSiteRequest(ctx, site.X, err)
 		b.logError("XUserByScreenName", err)
@@ -1843,7 +1843,7 @@ func (b *Backend) xUserTabPosts(
 	callCtx := ctx
 	if site.AutomaticRequestSource(ctx) == "" && b.subs != nil {
 		if inBackoff, _ := b.subs.IsSiteInBackoff(string(site.X)); inBackoff {
-			callCtx = b.manualProbeContext(ctx)
+			callCtx = x.WithBypassProfileCache(b.manualProbeContext(ctx))
 		}
 	}
 
@@ -1956,10 +1956,20 @@ func (b *Backend) xUserTabPosts(
 	}, page.Posts, nil
 }
 
+func (b *Backend) xProfileProbeContext(ctx context.Context) context.Context {
+	probeCtx := b.manualProbeContext(ctx)
+	if b != nil && b.subs != nil {
+		if inBackoff, _ := b.subs.IsSiteInBackoff(string(site.X)); inBackoff {
+			return x.WithBypassProfileCache(probeCtx)
+		}
+	}
+	return probeCtx
+}
+
 func (b *Backend) xManualCallContext(ctx context.Context) context.Context {
 	if site.AutomaticRequestSource(ctx) == "" && b.subs != nil {
 		if inBackoff, _ := b.subs.IsSiteInBackoff(string(site.X)); inBackoff {
-			return b.manualProbeContext(ctx)
+			return x.WithBypassProfileCache(b.manualProbeContext(ctx))
 		}
 	}
 	return ctx

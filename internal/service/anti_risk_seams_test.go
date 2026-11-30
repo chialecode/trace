@@ -26,8 +26,10 @@ var (
 		EnrichLongText(context.Context, weibo.Post) (weibo.Post, error)
 	} = (*weibo.Client)(nil)
 	_ interface {
-		CacheBilibiliPlayPlan(string, int64, *bilibili.PlayPlan)
+		CacheBilibiliPlayPlan(string, int64, bilibili.PlaySelectionOptions, *bilibili.PlayPlan)
+		ClearBilibiliPlayPlans()
 	} = (*download.Manager)(nil)
+	_ interface{ ClearProfileCache() }          = (*x.Client)(nil)
 	_ interface{ IsLocalRateLimit() bool }      = (*x.RateLimitError)(nil)
 	_ interface{ RateLimitResetAt() time.Time } = (*x.RateLimitError)(nil)
 )

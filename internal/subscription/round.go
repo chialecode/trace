@@ -852,7 +852,7 @@ func (m *Manager) executeMultiSiteRound(ctx context.Context, targetMid int64, is
 						recordFatal(persistErr)
 						return
 					}
-					if err := m.saveSubStateDBForSite(subCopy, siteName); err != nil {
+					if err := m.saveSubStateDBForAccount(subCopy, siteName, tgt.acc.UID, subCheckSaveFailure); err != nil {
 						recordFatal(err)
 						return
 					}
@@ -939,7 +939,7 @@ func (m *Manager) executeMultiSiteRound(ctx context.Context, targetMid int64, is
 						recordFatal(persistErr)
 						return
 					}
-					if err := m.saveSubStateDBForSite(subCopy, siteName); err != nil {
+					if err := m.saveSubStateDBForAccount(subCopy, siteName, tgt.acc.UID, subCheckSaveIncomplete); err != nil {
 						recordFatal(err)
 						return
 					}
@@ -972,7 +972,7 @@ func (m *Manager) executeMultiSiteRound(ctx context.Context, targetMid int64, is
 				subCopy.LastSuccessAt = nowStr
 				subCopy.ConsecutiveFailures = 0
 				subCopy.LastError = ""
-				if err := m.saveSubStateDBForSite(subCopy, siteName); err != nil {
+				if err := m.saveSubStateDBForAccount(subCopy, siteName, tgt.acc.UID, subCheckSaveSuccess); err != nil {
 					recordFatal(err)
 					return
 				}
@@ -1113,11 +1113,20 @@ func cloneSubscriptionForRound(sub Subscription) Subscription {
 	return cp
 }
 
+type subCheckSaveOutcome int
+
+const (
+	subCheckSaveLegacy subCheckSaveOutcome = iota
+	subCheckSaveSuccess
+	subCheckSaveIncomplete
+	subCheckSaveFailure
+)
+
 func (m *Manager) saveSubStateDB(sub Subscription) error {
-	return m.saveSubStateDBForSite(sub, "")
+	return m.saveSubStateDBForAccount(sub, "", "", subCheckSaveLegacy)
 }
 
-func (m *Manager) saveSubStateDBForSite(sub Subscription, onlySite string) error {
+func (m *Manager) saveSubStateDBForAccount(sub Subscription, onlySite, onlyUID string, outcome subCheckSaveOutcome) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.nowFunc()
@@ -1129,11 +1138,15 @@ func (m *Manager) saveSubStateDBForSite(sub Subscription, onlySite string) error
 		return nil
 	}
 	for i := range current.Accounts {
+		curSite := normalizeLegacyAccountSite(current.Accounts[i].Site)
+		if onlySite != "" && curSite != onlySite {
+			continue
+		}
+		if onlyUID != "" && current.Accounts[i].UID != onlyUID {
+			continue
+		}
 		for _, account := range sub.Accounts {
-			if onlySite != "" && normalizeLegacyAccountSite(account.Site) != onlySite {
-				continue
-			}
-			if current.Accounts[i].Site == account.Site && current.Accounts[i].UID == account.UID {
+			if normalizeLegacyAccountSite(account.Site) == curSite && current.Accounts[i].UID == account.UID {
 				if account.Name != "" {
 					current.Accounts[i].Name = account.Name
 				}
@@ -1151,13 +1164,69 @@ func (m *Manager) saveSubStateDBForSite(sub Subscription, onlySite string) error
 			}
 		}
 	}
-	current.LastCheckedAt, current.LastSuccessAt, current.LastError, current.ConsecutiveFailures = sub.LastCheckedAt, sub.LastSuccessAt, sub.LastError, sub.ConsecutiveFailures
+	switch outcome {
+	case subCheckSaveFailure:
+		current.LastCheckedAt = maxRFC3339(current.LastCheckedAt, sub.LastCheckedAt)
+		current.LastError = sub.LastError
+		current.ConsecutiveFailures++
+	case subCheckSaveIncomplete:
+		current.LastCheckedAt = maxRFC3339(current.LastCheckedAt, sub.LastCheckedAt)
+	case subCheckSaveSuccess:
+		current.LastCheckedAt = maxRFC3339(current.LastCheckedAt, sub.LastCheckedAt)
+		current.LastSuccessAt = maxRFC3339(current.LastSuccessAt, sub.LastSuccessAt)
+		current.ConsecutiveFailures = 0
+		current.LastError = ""
+	default:
+		current.LastCheckedAt, current.LastSuccessAt, current.LastError, current.ConsecutiveFailures = sub.LastCheckedAt, sub.LastSuccessAt, sub.LastError, sub.ConsecutiveFailures
+	}
 	if onlySite == "" || onlySite == string(site.Bilibili) {
-		current.LastDynamicID, current.LastDynamicPubTs, current.LastVideoBVID, current.LastVideoPubTs = sub.LastDynamicID, sub.LastDynamicPubTs, sub.LastVideoBVID, sub.LastVideoPubTs
+		if outcome == subCheckSaveLegacy {
+			current.LastDynamicID, current.LastDynamicPubTs, current.LastVideoBVID, current.LastVideoPubTs = sub.LastDynamicID, sub.LastDynamicPubTs, sub.LastVideoBVID, sub.LastVideoPubTs
+		} else {
+			if sub.LastDynamicID != "" {
+				advanceDyn := current.LastDynamicID == "" ||
+					sub.LastDynamicPubTs > current.LastDynamicPubTs ||
+					(sub.LastDynamicPubTs == current.LastDynamicPubTs && compareNumericID(sub.LastDynamicID, current.LastDynamicID) > 0)
+				if advanceDyn {
+					current.LastDynamicID = sub.LastDynamicID
+					current.LastDynamicPubTs = sub.LastDynamicPubTs
+				}
+			}
+			if sub.LastVideoBVID != "" {
+				advanceVid := current.LastVideoBVID == "" ||
+					sub.LastVideoPubTs > current.LastVideoPubTs ||
+					(sub.LastVideoPubTs == current.LastVideoPubTs && current.LastVideoPubTs == 0 && sub.LastVideoBVID != current.LastVideoBVID)
+				if advanceVid {
+					current.LastVideoBVID = sub.LastVideoBVID
+					current.LastVideoPubTs = sub.LastVideoPubTs
+				}
+			}
+		}
 	}
 	current.UpdatedAt = now.UTC().Format(time.RFC3339)
 	syncSubFields(&current, now)
 	return m.upsertRowLocked(current)
+}
+
+func maxRFC3339(a, b string) string {
+	if a == "" {
+		return b
+	}
+	if b == "" {
+		return a
+	}
+	ta, errA := time.Parse(time.RFC3339, a)
+	tb, errB := time.Parse(time.RFC3339, b)
+	if errA != nil {
+		return b
+	}
+	if errB != nil {
+		return a
+	}
+	if tb.After(ta) {
+		return b
+	}
+	return a
 }
 
 func (m *Manager) runPostRoundLiveCheck(

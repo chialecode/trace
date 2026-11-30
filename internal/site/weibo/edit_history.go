@@ -152,10 +152,10 @@ func (c *Client) GetEditHistory(ctx context.Context, idOrMblogID string, opts ..
 		if hitVersionOne {
 			break
 		}
-		// When upstream omits total/total_number/count, stop once a short page
-		// (< standard page size or fewer entries than page 1) signals the final page
-		// instead of firing an extra empty trailing page-2 request.
-		if reportedTotal == 0 {
+		// When upstream omits total/total_number/count and caller has no ExpectedEditCount,
+		// stop once a short page (< standard page size or fewer entries than page 1) signals
+		// the final page instead of firing an extra empty trailing page-2 request.
+		if reportedTotal == 0 && opt.ExpectedEditCount == 0 {
 			if len(pageRevs) < defaultEditHistoryPageSize || (page > 1 && firstPageCount > 0 && len(pageRevs) < firstPageCount) {
 				break
 			}

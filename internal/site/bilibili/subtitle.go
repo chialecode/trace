@@ -268,14 +268,15 @@ func (c *Client) subtitleBytes(ctx context.Context, rawURL string) ([]byte, erro
 	if err != nil {
 		return nil, &SiteError{Kind: ErrKindNetwork, Message: "字幕下载失败", Err: site.UnwrapURLError(err)}
 	}
-	defer resp.Body.Close()
+	idleBody := c.WrapMediaReader(resp.Body)
+	defer idleBody.Close()
 	if resp.StatusCode != http.StatusOK {
 		statusErr := classifyHTTPStatus(resp.StatusCode, "subtitle")
 		c.ReportAutomaticError(ctx, statusErr)
 		return nil, statusErr
 	}
 	const limit = 5 * 1024 * 1024
-	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	body, err := io.ReadAll(io.LimitReader(idleBody, limit+1))
 	if err != nil {
 		return nil, err
 	}

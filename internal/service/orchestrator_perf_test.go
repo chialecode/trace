@@ -17,6 +17,7 @@ import (
 	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/site/douyin"
 	"github.com/chialecode/trace/internal/site/weibo"
+	"github.com/chialecode/trace/internal/site/x"
 	"github.com/chialecode/trace/internal/subscription"
 )
 
@@ -616,5 +617,346 @@ func TestOrchestratorWeiboPartialHitRetentionCacheCapacityPreviewH2AndLiveStopBr
 	}
 	if !errors.Is(nil, nil) {
 		t.Fatal("unreachable")
+	}
+}
+
+func TestXProfileCacheBypassedDuringSiteBackoffAndClearedOnStop(t *testing.T) {
+	h := newXServiceTestHarness(t, nil)
+	ctx := context.Background()
+	if _, err := h.backend.LoginWithCookie(ctx, string(site.X), synthXValidCookie, ""); err != nil {
+		t.Fatalf("LoginWithCookie X: %v", err)
+	}
+
+	var blockWith429 atomic.Bool
+	var profHTTPReqs atomic.Int32
+	h.mu.Lock()
+	h.xHandler = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "" && (filepath.Base(r.URL.Path) == x.OpUserByScreenName || filepath.Base(r.URL.Path) == x.OpUserByRestId) {
+			profHTTPReqs.Add(1)
+			if blockWith429.Load() {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-Rate-Limit-Remaining", "0")
+				w.Header().Set("X-Rate-Limit-Reset", fmt.Sprintf("%d", time.Now().Add(15*time.Minute).Unix()))
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"errors":[{"code":88,"message":"Rate limit exceeded"}]}`))
+				return true
+			}
+		}
+		return false
+	}
+	h.mu.Unlock()
+
+	// 1. Populate the 2m profile cache via XUserByScreenName, verify normal XUser hits cache (0 extra HTTP).
+	if _, err := h.backend.XUserByScreenName(ctx, synthXCreatorHandle); err != nil {
+		t.Fatalf("XUserByScreenName: %v", err)
+	}
+	afterWarm := profHTTPReqs.Load()
+	if afterWarm == 0 {
+		t.Fatal("expected initial XUserByScreenName to issue upstream HTTP request")
+	}
+	if _, err := h.backend.XUser(ctx, synthXCreatorRestID); err != nil {
+		t.Fatalf("cached XUser: %v", err)
+	}
+	if profHTTPReqs.Load() != afterWarm {
+		t.Fatalf("expected XUser to hit 2m profile cache outside backoff, got %d -> %d HTTP calls", afterWarm, profHTTPReqs.Load())
+	}
+
+	// 2. Enter site-wide backoff directly via subs (simulating round/queue backoff) while upstream returns 429.
+	h.backend.subs.RecordSiteAutomaticStop(string(site.X), site.ErrKindRateLimited)
+	blockWith429.Store(true)
+
+	if _, err := h.backend.XUser(ctx, synthXCreatorRestID); err == nil || site.KindOf(err) != site.ErrKindRateLimited {
+		t.Fatalf("XUser during backoff must bypass cache and surface 429, got err=%v", err)
+	}
+	if profHTTPReqs.Load() != afterWarm+1 {
+		t.Fatalf("expected XUser during backoff to perform 1 live HTTP probe, got %d", profHTTPReqs.Load()-afterWarm)
+	}
+	if inBackoff, _ := h.backend.subs.IsSiteInBackoff(string(site.X)); !inBackoff {
+		t.Fatal("X backoff must NOT be cleared when live probe fails with 429")
+	}
+
+	if _, err := h.backend.XUserByScreenName(ctx, synthXCreatorHandle); err == nil || site.KindOf(err) != site.ErrKindRateLimited {
+		t.Fatalf("XUserByScreenName during backoff must bypass cache and surface 429, got err=%v", err)
+	}
+	if profHTTPReqs.Load() != afterWarm+2 {
+		t.Fatalf("expected XUserByScreenName during backoff to perform 1 live HTTP probe, got %d", profHTTPReqs.Load()-afterWarm)
+	}
+	if inBackoff, _ := h.backend.subs.IsSiteInBackoff(string(site.X)); !inBackoff {
+		t.Fatal("X backoff must remain active after failed XUserByScreenName probe")
+	}
+
+	// 3. Re-warm cache after recovery, then verify recordXAutomaticStop proactively clears the profile cache.
+	blockWith429.Store(false)
+	if _, err := h.backend.XUserByScreenName(ctx, synthXCreatorHandle); err != nil {
+		t.Fatalf("recovery XUserByScreenName: %v", err)
+	}
+	beforeStop := profHTTPReqs.Load()
+	h.backend.recordXAutomaticStop(&site.Error{Site: site.X, Kind: site.ErrKindRiskControl, Message: "risk"})
+	h.backend.subs.ClearSiteBackoff(string(site.X))
+	if _, err := h.backend.XUser(ctx, synthXCreatorRestID); err != nil {
+		t.Fatalf("post-clear XUser: %v", err)
+	}
+	if profHTTPReqs.Load() != beforeStop+1 {
+		t.Fatalf("recordXAutomaticStop must clear X profile cache, got %d -> %d HTTP calls", beforeStop, profHTTPReqs.Load())
+	}
+}
+
+func TestSiteBackfillTierC1BoundedByMinPubTsAndZeroMatchCap(t *testing.T) {
+	t.Run("stops_immediately_when_page_older_than_min_pending_pub_ts_minus_24h", func(t *testing.T) {
+		clk := newFakeQueueClock(time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC))
+		subSecUID := "MS4wLjABAAAA_cutoff_uid_01"
+		var postCalls atomic.Int32
+
+		dySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path != "/aweme/post/" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			postCalls.Add(1)
+			// Return non-pinned items all older than pending PubTs (1700500000) - 24h (86400s),
+			// while still advertising has_more=1 & max_cursor=999.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status_code": 0,
+				"has_more":    1,
+				"max_cursor":  999,
+				"aweme_list": []map[string]any{
+					{
+						"aweme_id":    "7600000000000009001",
+						"desc":        "Pinned Recent Item (ignored for cutoff)",
+						"create_time": 1700600000,
+						"is_top":      1,
+						"author":      map[string]any{"sec_uid": subSecUID, "nickname": "CutoffCreator"},
+						"images":      []map[string]any{{"url_list": []string{"http://" + r.Host + "/p.jpg"}}},
+					},
+					{
+						"aweme_id":    "7600000000000009002",
+						"desc":        "Older Non-Pinned Work",
+						"create_time": 1700300000, // 200000s older than 1700500000 (> 24h)
+						"author":      map[string]any{"sec_uid": subSecUID, "nickname": "CutoffCreator"},
+						"images":      []map[string]any{{"url_list": []string{"http://" + r.Host + "/o.jpg"}}},
+					},
+				},
+			})
+		}))
+		defer dySrv.Close()
+
+		b, err := NewBackend(Options{
+			Locations:        testLocations(t),
+			Desktop:          NewMockDesktop(),
+			DisableBgWorkers: true,
+			CacheQueueClock:  clk,
+			CacheQueueRand:   func(int) int { return 0 },
+			DouyinOpts: douyin.ClientOptions{
+				AllowLocalhost: true,
+				MinInterval:    -1,
+				JitterMax:      -1,
+				Endpoints:      douyin.Endpoints{AwemePost: dySrv.URL + "/aweme/post/"},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.Close()
+		seedDouyinLogin(t, b)
+
+		if _, err := b.subs.Create("CutoffSub", "", []subscription.AccountRef{
+			{Site: "douyin", UID: subSecUID, Name: "CutoffCreator"},
+		}, subscription.SubRules{}); err != nil {
+			t.Fatal(err)
+		}
+		itemDir := filepath.Join(b.GetSettings().CacheDir, "douyin", subSecUID, "works", "7600000000000009999")
+		if err := os.MkdirAll(itemDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.lib.SaveItem(itemDir, library.ItemMetadata{
+			Site:                 "douyin",
+			Kind:                 "dynamic",
+			ID:                   "7600000000000009999",
+			RawID:                "7600000000000009999",
+			PubTs:                1700500000,
+			Author:               library.ItemAuthor{Site: "douyin", UID: subSecUID, Name: "CutoffCreator"},
+			Title:                "Missing Recent Item",
+			Status:               "complete",
+			CacheStandardVersion: 0,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		entry := &cacheQueueEntry{
+			rec: cacheQueueRecord{
+				ID:     "site-backfill-douyin-cutoff",
+				Site:   string(site.Douyin),
+				Kind:   CacheQueueKindSiteBackfill,
+				Status: CacheQueueRunning,
+			},
+		}
+		b.queue.mu.Lock()
+		b.queue.tasks = append(b.queue.tasks, entry)
+		b.queue.advanceSiteBackfillStep(context.Background(), entry)
+
+		if postCalls.Load() != 1 {
+			t.Fatalf("aweme/post calls = %d, want 1", postCalls.Load())
+		}
+		b.queue.mu.Lock()
+		subIdx := entry.rec.BackfillSubIndex
+		subLen := len(entry.rec.BackfillSubUIDs)
+		cur := entry.rec.BackfillSubCursor
+		b.queue.mu.Unlock()
+		if subIdx != subLen || cur != "" {
+			t.Fatalf("expected UID finished after minPendingPubTs cutoff, got subIdx=%d/%d cur=%q", subIdx, subLen, cur)
+		}
+	})
+
+	t.Run("caps_consecutive_zero_match_pages_before_fallback", func(t *testing.T) {
+		clk := newFakeQueueClock(time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC))
+		subSecUID := "MS4wLjABAAAA_cap_uid_0002"
+		var postCalls atomic.Int32
+
+		dySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			n := postCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status_code": 0,
+				"has_more":    1,
+				"max_cursor":  1000 + n,
+				"aweme_list": []map[string]any{
+					{
+						"aweme_id":    fmt.Sprintf("760000000000001%04d", n),
+						"desc":        "Unmatched Work",
+						"create_time": 1700500000 - int64(n)*60,
+						"author":      map[string]any{"sec_uid": subSecUID, "nickname": "CapCreator"},
+						"images":      []map[string]any{{"url_list": []string{"http://" + r.Host + "/c.jpg"}}},
+					},
+				},
+			})
+		}))
+		defer dySrv.Close()
+
+		b, err := NewBackend(Options{
+			Locations:        testLocations(t),
+			Desktop:          NewMockDesktop(),
+			DisableBgWorkers: true,
+			CacheQueueClock:  clk,
+			CacheQueueRand:   func(int) int { return 0 },
+			DouyinOpts: douyin.ClientOptions{
+				AllowLocalhost: true,
+				MinInterval:    -1,
+				JitterMax:      -1,
+				Endpoints:      douyin.Endpoints{AwemePost: dySrv.URL + "/aweme/post/"},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.Close()
+		seedDouyinLogin(t, b)
+
+		if _, err := b.subs.Create("CapSub", "", []subscription.AccountRef{
+			{Site: "douyin", UID: subSecUID, Name: "CapCreator"},
+		}, subscription.SubRules{}); err != nil {
+			t.Fatal(err)
+		}
+		itemDir := filepath.Join(b.GetSettings().CacheDir, "douyin", subSecUID, "works", "7600000000000088888")
+		if err := os.MkdirAll(itemDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.lib.SaveItem(itemDir, library.ItemMetadata{
+			Site:                 "douyin",
+			Kind:                 "dynamic",
+			ID:                   "7600000000000088888",
+			RawID:                "7600000000000088888",
+			PubTs:                0, // unknown pubTs -> relies strictly on zero-match page cap
+			Author:               library.ItemAuthor{Site: "douyin", UID: subSecUID, Name: "CapCreator"},
+			Title:                "Deleted Or Unmatched Item",
+			Status:               "complete",
+			CacheStandardVersion: 0,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		entry := &cacheQueueEntry{
+			rec: cacheQueueRecord{
+				ID:     "site-backfill-douyin-cap",
+				Site:   string(site.Douyin),
+				Kind:   CacheQueueKindSiteBackfill,
+				Status: CacheQueueRunning,
+			},
+		}
+		b.queue.mu.Lock()
+		b.queue.tasks = append(b.queue.tasks, entry)
+		b.queue.mu.Unlock()
+
+		for step := 0; step < siteBackfillSubMaxZeroMatchPages+2; step++ {
+			b.queue.mu.Lock()
+			entry.rec.Status = CacheQueueRunning
+			subIdx := entry.rec.BackfillSubIndex
+			subLen := len(entry.rec.BackfillSubUIDs)
+			if subLen > 0 && subIdx >= subLen {
+				b.queue.mu.Unlock()
+				break
+			}
+			b.queue.advanceSiteBackfillStep(context.Background(), entry)
+		}
+
+		if got := int(postCalls.Load()); got != siteBackfillSubMaxZeroMatchPages {
+			t.Fatalf("aweme/post calls = %d, want exactly %d (zero-match cap)", got, siteBackfillSubMaxZeroMatchPages)
+		}
+		b.queue.mu.Lock()
+		subIdx := entry.rec.BackfillSubIndex
+		subLen := len(entry.rec.BackfillSubUIDs)
+		b.queue.mu.Unlock()
+		if subIdx != subLen {
+			t.Fatalf("expected UID completed after hitting zero-match cap, got subIdx=%d/%d", subIdx, subLen)
+		}
+	})
+}
+
+func TestEnqueueBeforeWaitingBackfillPromotesNewTaskWithCooldown(t *testing.T) {
+	clk := newFakeQueueClock(time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC))
+	b, err := NewBackend(Options{
+		Locations:        testLocations(t),
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+		CacheQueueClock:  clk,
+		CacheQueueRand:   func(int) int { return 0 },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	seedDouyinLogin(t, b)
+
+	coolUntil := clk.Now().UTC().Add(30 * time.Second).Format(time.RFC3339)
+	backfillEntry := &cacheQueueEntry{
+		rec: cacheQueueRecord{
+			ID:        "site-backfill-douyin-active-wait",
+			Site:      string(site.Douyin),
+			List:      CacheQueueListSiteBackfill,
+			Kind:      CacheQueueKindSiteBackfill,
+			Status:    CacheQueueWaiting,
+			NextRunAt: coolUntil,
+		},
+	}
+	b.queue.mu.Lock()
+	b.queue.tasks = append(b.queue.tasks, backfillEntry)
+	b.queue.mu.Unlock()
+
+	created, err := b.EnqueueCacheQueue(context.Background(), CacheQueueRequest{
+		Site: "douyin",
+		List: "works",
+		User: "MS4wLjABAAAA_promote_user_01",
+	})
+	if err != nil {
+		t.Fatalf("EnqueueCacheQueue: %v", err)
+	}
+	if created.Status != CacheQueueWaiting || created.NextRunAt != coolUntil {
+		t.Fatalf("expected newly inserted user queue promoted to waiting inheriting cooldown %s, got status=%s nextRunAt=%s", coolUntil, created.Status, created.NextRunAt)
+	}
+	b.queue.mu.Lock()
+	bfStatus := backfillEntry.rec.Status
+	b.queue.mu.Unlock()
+	if bfStatus != CacheQueueQueued {
+		t.Fatalf("expected waiting backfill demoted to queued, got %s", bfStatus)
 	}
 }

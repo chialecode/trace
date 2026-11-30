@@ -1251,3 +1251,157 @@ func TestParallelSiteChecksPerSiteAutoCacheCapDouyinLiveExclusionAndQuotaReserve
 		t.Fatalf("local proactive rate limit must NOT escalate X site-wide backoff, got %+v", stX)
 	}
 }
+
+func TestSaveSubStateDBForAccountPreservesSiblingMetadataWatermarksAndFailures(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, _, _, err := storage.OpenSQLite(filepath.Join(dir, "library.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	updatesDB, _, _, err := storage.OpenSQLite(filepath.Join(dir, "updates.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer updatesDB.Close()
+
+	now := time.Date(2026, 6, 15, 10, 0, 0, 0, time.UTC)
+	subCfg := settings.Default(dir).Subscription
+	mgr, err := NewManagerWithUpdatesDB(db, updatesDB, filepath.Join(dir, "subscriptions.json"), nil, nil, nil, subCfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr.SetNowFunc(func() time.Time { return now })
+	mgr.SetSleepFunc(func(context.Context, time.Duration) error { return nil })
+
+	// Part A: Multi-site subscription — site 1 succeeds, site 2 fails, then both fail.
+	multiSub, err := mgr.Create("MultiMerge", "", []AccountRef{
+		{Site: "douyin", UID: "MS4wLjABAAAA_merge_dy_1", Name: "DyOrig"},
+		{Site: "weibo", UID: "5500000001", Name: "WbOrig"},
+	}, SubRules{ScheduledCheck: true})
+	if err != nil {
+		t.Fatalf("Create multiSub: %v", err)
+	}
+
+	t1 := now.Format(time.RFC3339)
+	t2 := now.Add(5 * time.Second).Format(time.RFC3339)
+	t3 := now.Add(10 * time.Second).Format(time.RFC3339)
+
+	// Pre-round clones taken before either site writes.
+	dyClone := cloneSubscriptionForRound(multiSub)
+	wbClone := cloneSubscriptionForRound(multiSub)
+
+	dyClone.Accounts[0].Name = "DyUpdated"
+	dyClone.Accounts[0].Face = "https://img/dy.jpg"
+	dyClone.LastCheckedAt = t1
+	dyClone.LastSuccessAt = t1
+	if err := mgr.saveSubStateDBForAccount(dyClone, "douyin", "MS4wLjABAAAA_merge_dy_1", subCheckSaveSuccess); err != nil {
+		t.Fatalf("save dy success: %v", err)
+	}
+
+	wbClone.LastCheckedAt = t2
+	wbClone.LastError = "weibo transient err"
+	if err := mgr.saveSubStateDBForAccount(wbClone, "weibo", "5500000001", subCheckSaveFailure); err != nil {
+		t.Fatalf("save wb failure: %v", err)
+	}
+
+	findSub := func(id string) Subscription {
+		t.Helper()
+		list, lErr := mgr.List()
+		if lErr != nil {
+			t.Fatalf("List: %v", lErr)
+		}
+		for _, s := range list {
+			if s.ID == id {
+				return s
+			}
+		}
+		t.Fatalf("subscription %s not found", id)
+		return Subscription{}
+	}
+
+	got := findSub(multiSub.ID)
+	if got.LastSuccessAt != t1 {
+		t.Fatalf("LastSuccessAt = %q, want %q (must not be overwritten backwards by sibling failure)", got.LastSuccessAt, t1)
+	}
+	if got.LastCheckedAt != t2 {
+		t.Fatalf("LastCheckedAt = %q, want %q", got.LastCheckedAt, t2)
+	}
+	if got.ConsecutiveFailures != 1 {
+		t.Fatalf("ConsecutiveFailures = %d, want 1", got.ConsecutiveFailures)
+	}
+	if got.Accounts[0].Name != "DyUpdated" || got.Accounts[0].Face != "https://img/dy.jpg" {
+		t.Fatalf("Douyin account metadata overwritten by sibling save: %+v", got.Accounts[0])
+	}
+
+	// Dual failure in next round from stale clones must increment ConsecutiveFailures by 2 (1 -> 3).
+	dyFail := cloneSubscriptionForRound(got)
+	wbFail := cloneSubscriptionForRound(got)
+	dyFail.LastCheckedAt = t3
+	dyFail.LastError = "dy err"
+	wbFail.LastCheckedAt = t3
+	wbFail.LastError = "wb err"
+	if err := mgr.saveSubStateDBForAccount(dyFail, "douyin", "MS4wLjABAAAA_merge_dy_1", subCheckSaveFailure); err != nil {
+		t.Fatalf("save dy fail: %v", err)
+	}
+	if err := mgr.saveSubStateDBForAccount(wbFail, "weibo", "5500000001", subCheckSaveFailure); err != nil {
+		t.Fatalf("save wb fail: %v", err)
+	}
+	got = findSub(multiSub.ID)
+	if got.ConsecutiveFailures != 3 || got.LastSuccessAt != t1 {
+		t.Fatalf("after dual failure: ConsecutiveFailures=%d (want 3), LastSuccessAt=%q (want %q)", got.ConsecutiveFailures, got.LastSuccessAt, t1)
+	}
+
+	// Part B: Same-site 2 Bilibili accounts on one subscription — account #2's pre-round
+	// stale clone must NOT overwrite account #1's updated Name/Face or newer watermarks!
+	biliSub, err := mgr.Create("DualBili", "", []AccountRef{
+		{Site: "bilibili", UID: "1001", Name: "Bili1Old"},
+		{Site: "bilibili", UID: "1002", Name: "Bili2Old"},
+	}, SubRules{ScheduledCheck: true})
+	if err != nil {
+		t.Fatalf("Create biliSub: %v", err)
+	}
+	b1Clone := cloneSubscriptionForRound(biliSub)
+	b2Clone := cloneSubscriptionForRound(biliSub)
+
+	b1Clone.Accounts[0].Name = "Bili1New"
+	b1Clone.Accounts[0].Face = "https://img/b1.jpg"
+	b1Clone.LastCheckedAt = t1
+	b1Clone.LastSuccessAt = t1
+	b1Clone.LastDynamicID = "9000000002"
+	b1Clone.LastDynamicPubTs = 2000
+	b1Clone.LastVideoBVID = "BV1newer0001"
+	b1Clone.LastVideoPubTs = 2000
+	if err := mgr.saveSubStateDBForAccount(b1Clone, "bilibili", "1001", subCheckSaveSuccess); err != nil {
+		t.Fatalf("save b1: %v", err)
+	}
+
+	// b2Clone still has Bili1Old and older watermarks from before the round.
+	b2Clone.Accounts[1].Name = "Bili2New"
+	b2Clone.Accounts[1].Face = "https://img/b2.jpg"
+	b2Clone.LastCheckedAt = t2
+	b2Clone.LastSuccessAt = t2
+	b2Clone.LastDynamicID = "9000000001"
+	b2Clone.LastDynamicPubTs = 1000
+	b2Clone.LastVideoBVID = "BV1older0001"
+	b2Clone.LastVideoPubTs = 1000
+	if err := mgr.saveSubStateDBForAccount(b2Clone, "bilibili", "1002", subCheckSaveSuccess); err != nil {
+		t.Fatalf("save b2: %v", err)
+	}
+
+	gotBili := findSub(biliSub.ID)
+	if gotBili.Accounts[0].Name != "Bili1New" || gotBili.Accounts[0].Face != "https://img/b1.jpg" {
+		t.Fatalf("account #1 metadata reverted by account #2 save: %+v", gotBili.Accounts[0])
+	}
+	if gotBili.Accounts[1].Name != "Bili2New" || gotBili.Accounts[1].Face != "https://img/b2.jpg" {
+		t.Fatalf("account #2 metadata not persisted: %+v", gotBili.Accounts[1])
+	}
+	if gotBili.LastDynamicID != "9000000002" || gotBili.LastDynamicPubTs != 2000 {
+		t.Fatalf("LastDynamic watermark regressed: id=%q ts=%d", gotBili.LastDynamicID, gotBili.LastDynamicPubTs)
+	}
+	if gotBili.LastVideoBVID != "BV1newer0001" || gotBili.LastVideoPubTs != 2000 {
+		t.Fatalf("LastVideo watermark regressed: bvid=%q ts=%d", gotBili.LastVideoBVID, gotBili.LastVideoPubTs)
+	}
+	_ = ctx
+}

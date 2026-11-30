@@ -1467,6 +1467,34 @@ func (c *Client) currentProfileCacheSession() string {
 	return hex.EncodeToString(sum[:16])
 }
 
+type bypassProfileCacheCtxKey struct{}
+
+// WithBypassProfileCache returns a derived context instructing GetUserByRestId
+// and GetUserByScreenName to bypass the 2m in-memory profile cache and perform a
+// live upstream request (for example when probing out of active site-wide backoff).
+func WithBypassProfileCache(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, bypassProfileCacheCtxKey{}, true)
+}
+
+func shouldBypassProfileCache(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(bypassProfileCacheCtxKey{}).(bool)
+	return v
+}
+
+// ClearProfileCache evicts all entries from the short-lived in-memory user profile cache.
+func (c *Client) ClearProfileCache() {
+	if c == nil {
+		return
+	}
+	c.clearUserProfileCache()
+}
+
 func (c *Client) clearUserProfileCache() {
 	c.profCacheMu.Lock()
 	clear(c.profByHandle)

@@ -419,3 +419,151 @@ func TestQRSSOSecFetchHeadersAndHomepageWarmup(t *testing.T) {
 		t.Fatalf("warm homepage did not populate WBPSESS/XSRF-TOKEN: %+v", cookies)
 	}
 }
+
+func TestBareMinus100ProbeNonAuthDoesNotExpireAndSingleReports(t *testing.T) {
+	t.Run("quota_probe_does_not_expire_or_report_risk", func(t *testing.T) {
+		var budgetCalls atomic.Int32
+		var breakerCalls atomic.Int32
+		client, _ := newPerfWeiboClient(t, "SUB=_2A25_quota_sub; SUBP=0033_q; XSRF-TOKEN=xsrf_q", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/ajax/statuses/mymblog" {
+				_, _ = w.Write([]byte(`{"ok":-100}`))
+				return
+			}
+			t.Errorf("unexpected HTTP call %s when quota gate denied probe", r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+		})
+		client.SetAutomaticRequestHandlers(
+			func(_ context.Context, _ string, _ string) error {
+				if budgetCalls.Add(1) > 1 {
+					return &site.Error{Site: site.Weibo, Kind: site.ErrKindQuota, Message: "hourly quota exhausted"}
+				}
+				return nil
+			},
+			func(_ string, _ error) {
+				breakerCalls.Add(1)
+			},
+		)
+
+		ctx := site.WithAutomaticRequests(context.Background(), "cache_queue")
+		_, err := client.GetUserPosts(ctx, UserPostsRequest{UID: "1000000001"})
+		if err == nil {
+			t.Fatal("expected error when quota exhausted on bare -100 probe")
+		}
+		if site.KindOf(err) != site.ErrKindQuota {
+			t.Fatalf("KindOf(err) = %q, want %q (err=%v)", site.KindOf(err), site.ErrKindQuota, err)
+		}
+		if !client.HasAuth() {
+			t.Fatal("healthy Weibo cookie must NOT be marked expired when getBasicInfo probe hit quota")
+		}
+		if breakerCalls.Load() != 0 {
+			t.Fatalf("autoBreaker calls = %d, want 0 on quota probe failure", breakerCalls.Load())
+		}
+	})
+
+	t.Run("network_500_probe_does_not_expire_cookie", func(t *testing.T) {
+		client, _ := newPerfWeiboClient(t, "SUB=_2A25_net_sub; SUBP=0033_n; XSRF-TOKEN=xsrf_n", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/ajax/statuses/mymblog":
+				_, _ = w.Write([]byte(`{"ok":-100}`))
+			case "/ajax/setting/getBasicInfo":
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"ok":0}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+
+		_, err := client.GetUserPosts(context.Background(), UserPostsRequest{UID: "1000000001"})
+		if err == nil {
+			t.Fatal("expected error when getBasicInfo returned HTTP 500")
+		}
+		if site.KindOf(err) != site.ErrKindNetwork {
+			t.Fatalf("KindOf(err) = %q, want %q (err=%v)", site.KindOf(err), site.ErrKindNetwork, err)
+		}
+		if !client.HasAuth() {
+			t.Fatal("healthy Weibo cookie must NOT be marked expired when getBasicInfo probe returned HTTP 500")
+		}
+	})
+
+	t.Run("risk_418_probe_reports_automatic_error_exactly_once", func(t *testing.T) {
+		var breakerCalls atomic.Int32
+		client, _ := newPerfWeiboClient(t, "SUB=_2A25_risk_sub; SUBP=0033_r; XSRF-TOKEN=xsrf_r", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/ajax/statuses/mymblog":
+				_, _ = w.Write([]byte(`{"ok":-100}`))
+			case "/ajax/setting/getBasicInfo":
+				w.WriteHeader(http.StatusTeapot)
+				_, _ = w.Write([]byte(`<html>waf</html>`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+		client.SetAutomaticRequestHandlers(
+			func(_ context.Context, _ string, _ string) error { return nil },
+			func(_ string, _ error) { breakerCalls.Add(1) },
+		)
+
+		ctx := site.WithAutomaticRequests(context.Background(), "scheduler")
+		_, err := client.GetUserPosts(ctx, UserPostsRequest{UID: "1000000001"})
+		if err == nil {
+			t.Fatal("expected risk_control error")
+		}
+		if site.KindOf(err) != site.ErrKindRiskControl {
+			t.Fatalf("KindOf(err) = %q, want %q (err=%v)", site.KindOf(err), site.ErrKindRiskControl, err)
+		}
+		if !client.HasAuth() {
+			t.Fatal("healthy Weibo cookie must NOT be marked expired when getBasicInfo hit 418 risk control")
+		}
+		if got := breakerCalls.Load(); got != 1 {
+			t.Fatalf("autoBreaker calls = %d, want exactly 1 (must not double-report)", got)
+		}
+	})
+}
+
+func TestEditHistoryExpectedEditCountDoesNotStopEarlyOnShortPage(t *testing.T) {
+	var pageCalls atomic.Int32
+	client, _ := newPerfWeiboClient(t, "SUB=_2A25_edit_sub; SUBP=0033_e; XSRF-TOKEN=xsrf_e", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		pageCalls.Add(1)
+		switch r.URL.Query().Get("page") {
+		case "1":
+			// Upstream omits total and returns 2 items per page (< defaultEditHistoryPageSize=10),
+			// while ExpectedEditCount=3 implies 4 total revisions across 2 pages.
+			_, _ = w.Write([]byte(`{
+				"ok": 1,
+				"statuses": [
+					{"id": 5100000000000100, "idstr": "5100000000000100", "mblogid": "Qedit0100", "created_at": "Sat Nov 21 15:30:00 +0800 2026", "text_raw": "v4"},
+					{"id": 5100000000000100, "idstr": "5100000000000100", "mblogid": "Qedit0100", "created_at": "Sat Nov 21 15:20:00 +0800 2026", "text_raw": "v3"}
+				]
+			}`))
+		case "2":
+			_, _ = w.Write([]byte(`{
+				"ok": 1,
+				"statuses": [
+					{"id": 5100000000000100, "idstr": "5100000000000100", "mblogid": "Qedit0100", "created_at": "Sat Nov 21 15:10:00 +0800 2026", "text_raw": "v2"},
+					{"id": 5100000000000100, "idstr": "5100000000000100", "mblogid": "Qedit0100", "created_at": "Sat Nov 21 15:00:00 +0800 2026", "text_raw": "v1"}
+				]
+			}`))
+		default:
+			t.Errorf("unexpected extra page %q", r.URL.Query().Get("page"))
+			_, _ = w.Write([]byte(`{"ok":1,"statuses":[]}`))
+		}
+	})
+
+	revs, err := client.GetEditHistory(context.Background(), "5100000000000100", PostOptions{
+		AuthorUID:         "1000000001",
+		ExpectedEditCount: 3,
+	})
+	if err != nil {
+		t.Fatalf("GetEditHistory: %v", err)
+	}
+	if pageCalls.Load() != 2 {
+		t.Fatalf("page calls = %d, want 2", pageCalls.Load())
+	}
+	if len(revs) != 4 {
+		t.Fatalf("revs = %d, want 4", len(revs))
+	}
+}

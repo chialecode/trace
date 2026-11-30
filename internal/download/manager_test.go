@@ -92,7 +92,14 @@ func TestEnqueueMultiPartVideoDedupesVideoDetailAndConsumesCachedPlayPlan(t *tes
 	mgr.UpdateSettings(cfg)
 
 	// Seed a probed PlayPlan for P1 (cid=701) via Contract #3 so P1 skips PlayURL!
-	mgr.CacheBilibiliPlayPlan("BV1multi00001", 701, &bilibili.PlayPlan{
+	seedOpts := bilibili.PlaySelectionOptions{
+		PreferredCodec:      cfg.PreferredVideoCodec,
+		CodecOrder:          cfg.CodecOrder,
+		PreferLosslessAudio: cfg.PreferLosslessAudio,
+		PreferDolbyAudio:    cfg.PreferDolbyAudio,
+		TargetQn:            targetQuality(cfg.VideoQuality),
+	}
+	mgr.CacheBilibiliPlayPlan("BV1multi00001", 701, seedOpts, &bilibili.PlayPlan{
 		Mode:     "dash",
 		Duration: 2,
 		Video: bilibili.SelectedVideoStream{
@@ -359,5 +366,73 @@ func TestEnqueueDynamicReusesItemAndDedupesLinkedVideoDetail(t *testing.T) {
 	}
 	if viewCalls.Load() != 1 {
 		t.Fatalf("linked video wbi/view calls = %d, want 1 across 2 parts (previously 1+2=3)", viewCalls.Load())
+	}
+}
+
+func TestBilibiliPlayPlanCacheKeyedByOptionsAndClearedOnSettingsAndClear(t *testing.T) {
+	mux := http.NewServeMux()
+	mgr, _, _ := setupDownloadEnv(t, mux, 1)
+
+	plan := &bilibili.PlayPlan{
+		Mode:     "dash",
+		Duration: 10,
+		Video: bilibili.SelectedVideoStream{
+			Quality:   80,
+			CodecID:   7,
+			CodecName: "avc",
+			Width:     1920,
+			Height:    1080,
+			URLs:      []string{"https://upos-sz-mirror.bilivideo.com/v.m4s"},
+		},
+	}
+
+	optsA := bilibili.PlaySelectionOptions{
+		TargetQn:            80,
+		PreferredCodec:      "avc",
+		CodecOrder:          []string{"avc", "hevc"},
+		PreferLosslessAudio: false,
+		PreferDolbyAudio:    false,
+	}
+	optsDiffQn := optsA
+	optsDiffQn.TargetQn = 120
+	optsDiffCodec := optsA
+	optsDiffCodec.CodecOrder = []string{"av1", "hevc"}
+	optsDiffAudio := optsA
+	optsDiffAudio.PreferLosslessAudio = true
+
+	mgr.CacheBilibiliPlayPlan("BV1keytest001", 801, optsA, plan)
+
+	if _, ok := mgr.takeCachedBilibiliPlayPlan("BV1keytest001", 801, optsDiffQn); ok {
+		t.Fatal("mismatched TargetQn must NOT hit cached PlayPlan")
+	}
+	if _, ok := mgr.takeCachedBilibiliPlayPlan("BV1keytest001", 801, optsDiffCodec); ok {
+		t.Fatal("mismatched CodecOrder must NOT hit cached PlayPlan")
+	}
+	if _, ok := mgr.takeCachedBilibiliPlayPlan("BV1keytest001", 801, optsDiffAudio); ok {
+		t.Fatal("mismatched PreferLosslessAudio must NOT hit cached PlayPlan")
+	}
+	// Matching options hit once and consume the entry.
+	if got, ok := mgr.takeCachedBilibiliPlayPlan("BV1keytest001", 801, optsA); !ok || got.Video.Quality != 80 {
+		t.Fatalf("matching options expected cache hit qn=80, got ok=%v qn=%d", ok, got.Video.Quality)
+	}
+	if _, ok := mgr.takeCachedBilibiliPlayPlan("BV1keytest001", 801, optsA); ok {
+		t.Fatal("cached PlayPlan must be one-shot consumed")
+	}
+
+	// UpdateSettings must clear cached PlayPlans so stale quality/codec plans are never reused.
+	mgr.CacheBilibiliPlayPlan("BV1keytest001", 801, optsA, plan)
+	mgr.mu.Lock()
+	cfg := mgr.dlSettings
+	mgr.mu.Unlock()
+	mgr.UpdateSettings(cfg)
+	if _, ok := mgr.takeCachedBilibiliPlayPlan("BV1keytest001", 801, optsA); ok {
+		t.Fatal("UpdateSettings must clear cached Bilibili PlayPlans")
+	}
+
+	// ClearBilibiliPlayPlans (called on login/logout/refresh) must clear cached PlayPlans.
+	mgr.CacheBilibiliPlayPlan("BV1keytest001", 801, optsA, plan)
+	mgr.ClearBilibiliPlayPlans()
+	if _, ok := mgr.takeCachedBilibiliPlayPlan("BV1keytest001", 801, optsA); ok {
+		t.Fatal("ClearBilibiliPlayPlans must evict all cached Bilibili PlayPlans")
 	}
 }
