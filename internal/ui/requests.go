@@ -25,6 +25,7 @@ func isBackgroundPendingKey(key string) bool {
 		key == "visible-live" ||
 		key == "remote-status" ||
 		key == "file-dialog" ||
+		key == "paused-recheck-list" ||
 		strings.HasPrefix(key, "thumb:") ||
 		strings.HasPrefix(key, "avatar:") ||
 		strings.HasPrefix(key, "hist-thumb:") ||

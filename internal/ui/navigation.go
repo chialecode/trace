@@ -693,26 +693,6 @@ func (a *App) selectLibraryFilter() {
 	a.reloadLibraryItems()
 }
 
-// OpenLibraryPausedAutoRecheck opens the Library filtered to items whose
-// automatic recheck/backfill is actively paused for the current cache standard.
-func (a *App) OpenLibraryPausedAutoRecheck() {
-	a.LibraryKindFilter = ""
-	a.LibrarySiteFilter = "all"
-	a.LibraryCreatorMid = 0
-	a.LibraryAuthorKey = ""
-	a.LibrarySubFilter = ""
-	a.LibrarySearch = ""
-	a.LibraryPausedRecheckOnly = true
-	a.LibraryAuthorMenu = false
-	a.clearLibrarySelection()
-	a.libraryItemsDirty = true
-	a.Navigate(RouteLibrary)
-	if a.CurrentRoute == RouteLibrary && a.libraryItemsDirty {
-		a.libraryItemsDirty = false
-		a.reloadLibraryItems()
-	}
-}
-
 func (a *App) reloadLibraryItems() {
 	a.libraryItemsGen++
 	a.libraryOffset = 0

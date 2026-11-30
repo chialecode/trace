@@ -2,10 +2,13 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
@@ -490,13 +493,28 @@ func TestDetailMenusForceRecacheConfirmModalAllFourSites(t *testing.T) {
 	}
 }
 
-func TestPausedAutoRecheckLibraryFilterAndBackfillBannersUI(t *testing.T) {
+type pausedListCountingBackend struct {
+	service.BackendAPI
+	pausedQueryCalls atomic.Int32
+}
+
+func (b *pausedListCountingBackend) ListLibraryItems(f library.FeedFilter) ([]library.ItemMetadata, error) {
+	if f.PausedAutoRecheckOnly {
+		b.pausedQueryCalls.Add(1)
+	}
+	return b.BackendAPI.ListLibraryItems(f)
+}
+
+func TestPausedAutoRecheckTasksQueueViewerAndSettingsJumpUI(t *testing.T) {
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
 	rawBackend := app.backend.(*service.Backend)
 	_, _ = rawBackend.ImportCookie(context.Background(), "SESSDATA=synth; bili_jct=csrf; DedeUserID=12345", "")
 	cacheRoot := rawBackend.GetSettings().CacheDir
+
+	counting := &pausedListCountingBackend{BackendAPI: rawBackend}
+	app.backend = counting
 
 	saveItem := func(subPath string, meta library.ItemMetadata, files map[string][]byte) library.ItemMetadata {
 		t.Helper()
@@ -520,7 +538,7 @@ func TestPausedAutoRecheckLibraryFilterAndBackfillBannersUI(t *testing.T) {
 		return saved
 	}
 
-	// 1. Seed 2 actively paused items (1 with image, 1 zero-media accepted partial),
+	// 1. Seed 2 actively paused items (1 with image, 1 zero-media accepted partial with RawID fallback),
 	//    1 version-released Bilibili video (shows up in TotalItems, NOT PausedAutoRecheckItems),
 	//    and 1 normal non-paused X item.
 	pausedImg := saveItem("weibo/5001/posts/58000001", library.ItemMetadata{
@@ -535,7 +553,7 @@ func TestPausedAutoRecheckLibraryFilterAndBackfillBannersUI(t *testing.T) {
 
 	pausedZero := saveItem("weibo/5001/posts/58000002", library.ItemMetadata{
 		Version: 1, ID: "dynamic:58000002", RawID: "58000002", Site: "weibo", Kind: "dynamic", Status: "complete",
-		Title: "已暂停零媒体存根条目", Text: "源站附件失效仅留正文", PubTs: 1763801003, CachedAt: "2026-11-29T10:01:00Z",
+		Title: "", Text: "", PubTs: 1763801003, CachedAt: "2026-11-29T10:01:00Z",
 		Author:          library.ItemAuthor{Site: "weibo", UID: "5001", Name: "合成博主"},
 		IgnoredMissing:  []library.MissingRecord{{Item: "images/01.jpg", Reason: "图片已在源站失效"}},
 		SkipAutoRecheck: true, SkipAutoRecheckVersion: library.WeiboCacheStandardVersion,
@@ -567,13 +585,32 @@ func TestPausedAutoRecheckLibraryFilterAndBackfillBannersUI(t *testing.T) {
 	if app.BackfillSummary.TotalItems < 1 {
 		t.Fatalf("BackfillSummary.TotalItems = %d, want >= 1 (released Bilibili video)", app.BackfillSummary.TotalItems)
 	}
+	if got := counting.pausedQueryCalls.Load(); got != 0 {
+		t.Fatalf("startup RefreshData queried PausedAutoRecheckOnly %d times, want 0", got)
+	}
 
-	// 2. Tasks › 缓存队列 (TotalItems > 0 && PausedAutoRecheckItems == 2):
-	//    shows integrated inline row "另有 2 条已暂停自动补全" + 查看 / 全部恢复, zero overflow at 720px and 1280px.
+	// 2. Library has ZERO caching/backfill filters at both 1280px and 720px.
+	app.Navigate(RouteLibrary)
+	for _, w := range []int{720, 1280} {
+		ttLib := ui.NewTester(app.View, w, 900)
+		ttLib.Frame()
+		if _, ok := ttLib.Find("筛选：已暂停自动补全"); ok {
+			t.Fatalf("Library width=%d must NOT render 筛选：已暂停自动补全", w)
+		}
+		if _, ok := ttLib.Find("媒体库已暂停自动补全筛选栏"); ok {
+			t.Fatalf("Library width=%d must NOT render 媒体库已暂停自动补全筛选栏", w)
+		}
+	}
+	if got := counting.pausedQueryCalls.Load(); got != 0 {
+		t.Fatalf("visiting Library queried PausedAutoRecheckOnly %d times, want 0", got)
+	}
+
+	// 3. Tasks › 缓存队列 (TotalItems > 0 && PausedAutoRecheckItems == 2):
+	//    collapsed by default (0 PausedAutoRecheckOnly queries), shows 查看（2） and 全部恢复 with zero overflow.
 	app.Navigate(RouteTasks)
 	app.TasksSection = TasksSectionActive
 	app.TasksActiveTab = "queue"
-	for _, w := range []int{720, 1280} {
+	for _, w := range []int{720, 1000, 1280} {
 		tt := ui.NewTester(app.View, w, 900)
 		tt.Frame()
 		for _, lbl := range []string{"历史缓存补全提示条", "已暂停自动补全提示行", "查看已暂停自动补全条目", "全部恢复自动补全"} {
@@ -585,77 +622,124 @@ func TestPausedAutoRecheckLibraryFilterAndBackfillBannersUI(t *testing.T) {
 				t.Fatalf("Tasks>Queue width=%d control %q overflowed: %+v", w, lbl, r)
 			}
 		}
-		if !tt.HasText("另有 2 条已暂停自动补全") {
-			t.Fatalf("Tasks>Queue width=%d missing 另有 2 条已暂停自动补全 text", w)
+		if !tt.HasText("另有 2 条已暂停自动补全") || !tt.HasText("查看（2）") {
+			t.Fatalf("Tasks>Queue width=%d missing paused count copy or 查看（2）", w)
+		}
+		if _, ok := tt.Find("已暂停自动补全条目列表"); ok {
+			t.Fatalf("Tasks>Queue width=%d paused list must stay collapsed before clicking 查看", w)
 		}
 	}
+	if got := counting.pausedQueryCalls.Load(); got != 0 {
+		t.Fatalf("collapsed Tasks>Queue queried PausedAutoRecheckOnly %d times, want 0", got)
+	}
 
-	// Clicking 查看 navigates to Library with LibraryPausedRecheckOnly active!
+	// 4. Clicking 查看（2） expands inline list lazily ONCE (not per frame!) and shows both paused items.
 	ttWide := ui.NewTester(app.View, 1280, 900)
 	ttWide.Frame()
 	if err := ttWide.Click("查看已暂停自动补全条目"); err != nil {
 		t.Fatalf("click 查看已暂停自动补全条目: %v", err)
 	}
-	ttWide.Frame()
-	if app.CurrentRoute != RouteLibrary || !app.LibraryPausedRecheckOnly {
-		t.Fatalf("after clicking 查看: route=%s pausedOnly=%v, want %s true", app.CurrentRoute, app.LibraryPausedRecheckOnly, RouteLibrary)
+	for i := 0; i < 5; i++ {
+		ttWide.Frame()
+	}
+	if got := counting.pausedQueryCalls.Load(); got != 1 {
+		t.Fatalf("expanding paused list + 5 frames queried PausedAutoRecheckOnly %d times, want 1", got)
+	}
+	if !ttWide.HasText("收起") {
+		t.Fatal("expanded toggle button should switch text to 收起")
+	}
+	if _, ok := ttWide.Find("已暂停自动补全条目列表"); !ok {
+		t.Fatal("expected inline 已暂停自动补全条目列表 after clicking 查看（2）")
+	}
+	for _, wantText := range []string{"已暂停微博配图条目", pausedZero.RawID, "合成博主", "已忽略 1 项缺失", "微博"} {
+		if !ttWide.HasText(wantText) {
+			t.Fatalf("expanded paused list missing text %q", wantText)
+		}
+	}
+	if _, ok := ttWide.Find("已暂停自动补全条目：" + releasedBili.ItemKey); ok {
+		t.Fatalf("version-released item %s must not appear in paused list", releasedBili.ItemKey)
+	}
+	if _, ok := ttWide.Find("已暂停自动补全条目：" + normalX.ItemKey); ok {
+		t.Fatalf("normal item %s must not appear in paused list", normalX.ItemKey)
+	}
+	// Verify zero horizontal overflow across 720, 1000, 1280px when expanded.
+	for _, w := range []int{720, 1000, 1280} {
+		tt := ui.NewTester(app.View, w, 900)
+		tt.Frame()
+		for _, lbl := range []string{
+			"已暂停自动补全条目列表",
+			"已暂停自动补全条目：" + pausedImg.ItemKey,
+			"打开已暂停条目：" + pausedImg.ItemKey,
+			"恢复自动补全：" + pausedImg.ItemKey,
+			"已暂停自动补全条目：" + pausedZero.ItemKey,
+			"打开已暂停条目：" + pausedZero.ItemKey,
+			"恢复自动补全：" + pausedZero.ItemKey,
+		} {
+			r, ok := tt.Find(lbl)
+			if !ok {
+				t.Fatalf("expanded Tasks>Queue width=%d missing %q", w, lbl)
+			}
+			if r.X < -0.5 || r.X+r.W > float32(w)+0.5 || r.W <= 0 || r.H <= 0 {
+				t.Fatalf("expanded Tasks>Queue width=%d control %q overflowed: %+v", w, lbl, r)
+			}
+		}
 	}
 
-	// 3. Library at 1280px: filter lives in 上下文侧栏, lists BOTH paused items (including zero-media) and hides released/normal items.
-	panel, ok := ttWide.Find("上下文侧栏")
-	if !ok {
-		t.Fatal("expected 上下文侧栏 on /library at 1280px")
-	}
-	filterBtn, ok := ttWide.Find("筛选：已暂停自动补全")
-	if !ok || filterBtn.X+filterBtn.W > panel.X+panel.W {
-		t.Fatalf("筛选：已暂停自动补全 should live inside 上下文侧栏: btn=%+v panel=%+v", filterBtn, panel)
-	}
-	if _, ok := ttWide.Find("媒体库已暂停自动补全筛选栏"); !ok {
-		t.Fatal("expected 媒体库已暂停自动补全筛选栏 when paused filter is active")
-	}
-	if _, ok := ttWide.Find("打开媒体：" + pausedImg.ItemKey); !ok {
-		t.Fatalf("paused image item %s missing from paused filter grid", pausedImg.ItemKey)
-	}
-	if _, ok := ttWide.Find("打开媒体：" + pausedZero.ItemKey); !ok {
-		t.Fatalf("paused zero-media item %s missing from paused filter grid", pausedZero.ItemKey)
-	}
-	if _, ok := ttWide.Find("打开媒体：" + releasedBili.ItemKey); ok {
-		t.Fatalf("version-released item %s must not appear in paused filter grid", releasedBili.ItemKey)
-	}
-	if _, ok := ttWide.Find("打开媒体：" + normalX.ItemKey); ok {
-		t.Fatalf("normal item %s must not appear in paused filter grid", normalX.ItemKey)
-	}
-
-	// Clicking zero-media paused tile opens offline detail with 恢复自动补全 strip!
-	if err := ttWide.Click("打开媒体：" + pausedZero.ItemKey); err != nil {
-		t.Fatalf("click zero-media paused tile: %v", err)
+	// 5. Clicking 打开 on zero-media paused row opens offline /library/item detail with quiet notice strip,
+	//    and NavigateBack returns cleanly to Tasks › Queue.
+	if err := ttWide.Click("打开已暂停条目：" + pausedZero.ItemKey); err != nil {
+		t.Fatalf("click 打开已暂停条目: %v", err)
 	}
 	ttWide.Frame()
 	if app.CurrentRoute != RouteLibraryItem || app.CurrentLibraryDetail == nil || app.CurrentLibraryDetail.ItemKey != pausedZero.ItemKey {
-		t.Fatalf("clicking zero-media paused tile opened route=%s detail=%+v", app.CurrentRoute, app.CurrentLibraryDetail)
+		t.Fatalf("clicking 打开 opened route=%s detail=%+v", app.CurrentRoute, app.CurrentLibraryDetail)
+	}
+	if _, ok := ttWide.Find("离线缓存忽略与自动补全提示"); !ok {
+		t.Fatal("offline detail must keep quiet decision strip")
 	}
 	if _, ok := ttWide.Find("恢复自动补全：" + pausedZero.ItemKey); !ok {
-		t.Fatal("zero-media paused detail missing 恢复自动补全 button")
+		t.Fatal("offline detail missing direct 恢复自动补全 button")
+	}
+	app.NavigateBack()
+	ttWide.Frame()
+	if app.CurrentRoute != RouteTasks || !app.isTasksQueueVisible() {
+		t.Fatalf("NavigateBack from offline detail landed on route=%s sec=%s tab=%s, want Tasks>Queue", app.CurrentRoute, app.effectiveTasksSection(), app.effectiveTasksActiveTab())
 	}
 
-	// 4. Narrow Library (720px): panel hidden, filter pill in page with zero overflow.
-	app.OpenLibraryPausedAutoRecheck()
-	ttNarrow := ui.NewTester(app.View, 720, 900)
-	ttNarrow.Frame()
-	if _, ok := ttNarrow.Find("上下文侧栏"); ok {
-		t.Fatal("720px library should hide 上下文侧栏")
+	// 6. Single-item 恢复 inside Tasks › Queue resumes pausedImg and refreshes list + BackfillSummary.
+	if err := ttWide.Click("恢复自动补全：" + pausedImg.ItemKey); err != nil {
+		t.Fatalf("click 恢复自动补全 for pausedImg: %v", err)
 	}
-	for _, lbl := range []string{"筛选：已暂停自动补全", "媒体库已暂停自动补全筛选栏", "媒体库全部恢复自动补全", "退出已暂停自动补全筛选"} {
-		r, ok := ttNarrow.Find(lbl)
-		if !ok {
-			t.Fatalf("720px library missing %q", lbl)
-		}
-		if r.X < -0.5 || r.X+r.W > 720.5 || r.W <= 0 || r.H <= 0 {
-			t.Fatalf("720px library control %q overflowed: %+v", lbl, r)
-		}
+	ttWide.Frame()
+	if app.BackfillSummary.PausedAutoRecheckItems != 1 {
+		t.Fatalf("PausedAutoRecheckItems after single resume = %d, want 1", app.BackfillSummary.PausedAutoRecheckItems)
+	}
+	if _, ok := ttWide.Find("已暂停自动补全条目：" + pausedImg.ItemKey); ok {
+		t.Fatal("resumed item pausedImg should disappear from expanded paused list")
+	}
+	if _, ok := ttWide.Find("已暂停自动补全条目：" + pausedZero.ItemKey); !ok {
+		t.Fatal("remaining paused item pausedZero should stay visible in expanded paused list")
+	}
+	gotResumed, ok, err := rawBackend.GetLibraryItem(pausedImg.ItemKey)
+	if err != nil || !ok || gotResumed.SkipAutoRecheck || gotResumed.SkipAutoRecheckVersion != 0 {
+		t.Fatalf("pausedImg after single resume: ok=%v err=%v skip=%v ver=%d", ok, err, gotResumed.SkipAutoRecheck, gotResumed.SkipAutoRecheckVersion)
 	}
 
-	// 5. Settings › 存储: shows flat 存储已暂停自动补全行 (zero overflow at 720px), both with TotalItems > 0 and TotalItems == 0.
+	// 7. Collapsing via 收起 hides the list; EventLibraryChanged while collapsed performs 0 paused queries.
+	if err := ttWide.Click("查看已暂停自动补全条目"); err != nil {
+		t.Fatalf("click 收起: %v", err)
+	}
+	ttWide.Frame()
+	if _, ok := ttWide.Find("已暂停自动补全条目列表"); ok {
+		t.Fatal("paused list should collapse after clicking 收起")
+	}
+	callsBeforeCollapsedEvt := counting.pausedQueryCalls.Load()
+	app.handleBackendEvent(service.Event{Type: service.EventLibraryChanged})
+	if got := counting.pausedQueryCalls.Load(); got != callsBeforeCollapsedEvt {
+		t.Fatalf("EventLibraryChanged while collapsed triggered %d paused queries, want 0", got-callsBeforeCollapsedEvt)
+	}
+
+	// 8. Settings › 存储: shows flat 存储已暂停自动补全行; clicking 查看 jumps to Tasks › Queue with list expanded!
 	app.Navigate(RouteSettings)
 	app.SettingsCategory = "storage"
 	for _, w := range []int{720, 1280} {
@@ -670,13 +754,42 @@ func TestPausedAutoRecheckLibraryFilterAndBackfillBannersUI(t *testing.T) {
 				t.Fatalf("Settings>Storage width=%d control %q overflowed: %+v", w, lbl, r)
 			}
 		}
-		if !tt.HasText("另有 2 条已暂停自动补全") {
-			t.Fatalf("Settings>Storage width=%d missing 另有 2 条已暂停自动补全", w)
+		if !tt.HasText("另有 1 条已暂停自动补全") {
+			t.Fatalf("Settings>Storage width=%d missing 另有 1 条已暂停自动补全", w)
 		}
 	}
+	ttWide.Frame()
+	if err := ttWide.Click("设置查看已暂停自动补全"); err != nil {
+		t.Fatalf("click 设置查看已暂停自动补全: %v", err)
+	}
+	ttWide.Frame()
+	if app.CurrentRoute != RouteTasks || app.effectiveTasksSection() != TasksSectionActive || app.effectiveTasksActiveTab() != "queue" {
+		t.Fatalf("Settings 查看 landed on route=%s sec=%s tab=%s, want Tasks>Queue", app.CurrentRoute, app.effectiveTasksSection(), app.effectiveTasksActiveTab())
+	}
+	if _, ok := ttWide.Find("已暂停自动补全条目列表"); !ok {
+		t.Fatal("Settings 查看 must jump to Tasks>Queue with 已暂停自动补全条目列表 expanded")
+	}
+	if _, ok := ttWide.Find("已暂停自动补全条目：" + pausedZero.ItemKey); !ok {
+		t.Fatal("Settings 查看 expanded list missing pausedZero")
+	}
 
-	// 6. Standalone paused banner when TotalItems == 0 and queue is empty:
-	//    update releasedBili to current standard so TotalItems becomes 0 while PausedAutoRecheckItems remains 2.
+	// 9. EventLibraryChanged while expanded on Tasks › Queue refreshes the list when another item becomes paused.
+	pausedImg.SkipAutoRecheck = true
+	pausedImg.SkipAutoRecheckVersion = library.WeiboCacheStandardVersion
+	if _, err := rawBackend.LibraryStore().SaveItemMetadataOnly(pausedImg.ItemDir, pausedImg); err != nil {
+		t.Fatalf("re-pause pausedImg: %v", err)
+	}
+	app.handleBackendEvent(service.Event{Type: service.EventLibraryChanged})
+	ttWide.Frame()
+	if app.BackfillSummary.PausedAutoRecheckItems != 2 {
+		t.Fatalf("PausedAutoRecheckItems after EventLibraryChanged = %d, want 2", app.BackfillSummary.PausedAutoRecheckItems)
+	}
+	if _, ok := ttWide.Find("已暂停自动补全条目：" + pausedImg.ItemKey); !ok {
+		t.Fatal("expanded paused list should refresh on EventLibraryChanged and show re-paused pausedImg")
+	}
+
+	// 10. Standalone paused banner when TotalItems == 0 and queue is empty:
+	//     update releasedBili to current standard so TotalItems becomes 0 while PausedAutoRecheckItems remains 2.
 	releasedBili.CacheStandardVersion = library.BilibiliVideoStandardVersion
 	releasedBili.SkipAutoRecheck = false
 	releasedBili.SkipAutoRecheckVersion = 0
@@ -701,7 +814,7 @@ func TestPausedAutoRecheckLibraryFilterAndBackfillBannersUI(t *testing.T) {
 	for _, w := range []int{720, 1280} {
 		tt := ui.NewTester(app.View, w, 900)
 		tt.Frame()
-		for _, lbl := range []string{"已暂停自动补全提示条", "查看已暂停自动补全条目", "全部恢复自动补全"} {
+		for _, lbl := range []string{"已暂停自动补全提示条", "查看已暂停自动补全条目", "全部恢复自动补全", "已暂停自动补全条目列表"} {
 			r, ok := tt.Find(lbl)
 			if !ok {
 				t.Fatalf("Tasks>Queue (TotalItems==0) width=%d missing %q", w, lbl)
@@ -715,7 +828,7 @@ func TestPausedAutoRecheckLibraryFilterAndBackfillBannersUI(t *testing.T) {
 		}
 	}
 
-	// 7. Clicking 全部恢复 clears pause on all items and refreshes BackfillSummary cleanly!
+	// 11. Clicking 全部恢复 clears pause on all items, collapses list, and hides banner in both Tasks>Queue and Settings>Storage.
 	ttWide.Frame()
 	if err := ttWide.Click("全部恢复自动补全"); err != nil {
 		t.Fatalf("click 全部恢复自动补全: %v", err)
@@ -727,10 +840,175 @@ func TestPausedAutoRecheckLibraryFilterAndBackfillBannersUI(t *testing.T) {
 	if _, ok := ttWide.Find("已暂停自动补全提示条"); ok {
 		t.Fatal("已暂停自动补全提示条 should disappear after 全部恢复")
 	}
+	if _, ok := ttWide.Find("已暂停自动补全条目列表"); ok {
+		t.Fatal("已暂停自动补全条目列表 should disappear after 全部恢复")
+	}
+	app.Navigate(RouteSettings)
+	app.SettingsCategory = "storage"
+	ttWide.Frame()
+	if _, ok := ttWide.Find("存储已暂停自动补全行"); ok {
+		t.Fatal("存储已暂停自动补全行 must render nothing when PausedAutoRecheckItems == 0")
+	}
 	for _, key := range []string{pausedImg.ItemKey, pausedZero.ItemKey} {
 		got, ok, err := rawBackend.GetLibraryItem(key)
 		if err != nil || !ok || got.SkipAutoRecheck || got.SkipAutoRecheckVersion != 0 {
 			t.Fatalf("item %s after 全部恢复: ok=%v err=%v skip=%v ver=%d", key, ok, err, got.SkipAutoRecheck, got.SkipAutoRecheckVersion)
 		}
+	}
+}
+
+type asyncPausedListStub struct {
+	service.BackendAPI
+	mu         sync.Mutex
+	calls      int
+	failNext   bool
+	gate       chan struct{}
+	entered    chan struct{}
+	items      []library.ItemMetadata
+	summaryDTO service.BackfillSummaryDTO
+}
+
+func (s *asyncPausedListStub) BackfillSummary() (service.BackfillSummaryDTO, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.summaryDTO, nil
+}
+
+func (s *asyncPausedListStub) ListLibraryItems(f library.FeedFilter) ([]library.ItemMetadata, error) {
+	if !f.PausedAutoRecheckOnly {
+		return s.BackendAPI.ListLibraryItems(f)
+	}
+	s.mu.Lock()
+	s.calls++
+	gate := s.gate
+	entered := s.entered
+	fail := s.failNext
+	s.failNext = false
+	items := append([]library.ItemMetadata(nil), s.items...)
+	s.mu.Unlock()
+	if entered != nil {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+	}
+	if gate != nil {
+		<-gate
+	}
+	if fail {
+		return nil, errors.New("synth paused list io error")
+	}
+	return items, nil
+}
+
+func TestPausedAutoRecheckAsyncLoadAndErrorRetryUI(t *testing.T) {
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+
+	posted := make(chan func(), 32)
+	app.dispatch = func(fn func()) { posted <- fn }
+	drainUntil := func(timeout time.Duration, done func() bool) bool {
+		deadline := time.After(timeout)
+		for !done() {
+			select {
+			case fn := <-posted:
+				fn()
+			case <-deadline:
+				return done()
+			}
+		}
+		return true
+	}
+
+	seedUIFeed(t, app, 0)
+	gate := make(chan struct{})
+	var gateClosed sync.Once
+	closeGate := func() { gateClosed.Do(func() { close(gate) }) }
+	t.Cleanup(closeGate)
+
+	entered := make(chan struct{}, 4)
+	stub := &asyncPausedListStub{
+		BackendAPI: app.backend,
+		failNext:   true,
+		gate:       gate,
+		entered:    entered,
+		summaryDTO: service.BackfillSummaryDTO{PausedAutoRecheckItems: 1},
+		items: []library.ItemMetadata{{
+			ItemKey: "weibo:dynamic:59000001", Site: "weibo", Kind: "dynamic", RawID: "59000001",
+			Title:  "异步加载暂停条目",
+			Author: library.ItemAuthor{Site: "weibo", UID: "5001", Name: "合成作者"},
+		}},
+	}
+	app.backend = stub
+	app.BackfillSummary = stub.summaryDTO
+	app.CacheQueue = nil
+	app.Navigate(RouteTasks)
+	app.TasksSection = TasksSectionActive
+	app.TasksActiveTab = "queue"
+
+	tt := ui.NewTester(app.View, 1280, 900)
+	tt.Frame()
+	if err := tt.Click("查看已暂停自动补全条目"); err != nil {
+		t.Fatalf("click 查看: %v", err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for async paused list goroutine to start")
+	}
+
+	// While in-flight: shows inline loading copy, does not trigger global foreground loading, and does NOT re-query across frames.
+	for i := 0; i < 4; i++ {
+		tt.Frame()
+	}
+	if !tt.HasText("正在加载已暂停自动补全条目…") {
+		t.Fatal("expected inline loading text while paused list query is in flight")
+	}
+	if app.hasForegroundPending() {
+		t.Fatal("paused-recheck-list must be a background pending key so it does not trigger global loading banner")
+	}
+	stub.mu.Lock()
+	inFlightCalls := stub.calls
+	stub.mu.Unlock()
+	if inFlightCalls != 1 {
+		t.Fatalf("in-flight frames issued %d queries, want 1", inFlightCalls)
+	}
+
+	// Release first call -> returns error; subsequent frames must NOT hammer backend until user clicks 重试.
+	closeGate()
+	if !drainUntil(2*time.Second, func() bool { return !app.isPending("paused-recheck-list") }) {
+		t.Fatal("timed out waiting for error dispatch")
+	}
+	for i := 0; i < 4; i++ {
+		tt.Frame()
+	}
+	if !tt.HasText("加载失败：") {
+		t.Fatal("expected error message after failed paused list query")
+	}
+	stub.mu.Lock()
+	errCalls := stub.calls
+	stub.mu.Unlock()
+	if errCalls != 1 {
+		t.Fatalf("error state hammered backend (%d calls), want 1", errCalls)
+	}
+
+	// Clicking 重试 reloads cleanly and renders the item.
+	if err := tt.Click("重试加载已暂停自动补全列表"); err != nil {
+		t.Fatalf("click 重试: %v", err)
+	}
+	if !drainUntil(2*time.Second, func() bool {
+		return !app.isPending("paused-recheck-list") && app.fs().pausedRecheckErr == "" && len(app.fs().pausedRecheckItems) == 1
+	}) {
+		t.Fatal("timed out waiting for retry dispatch")
+	}
+	tt.Frame()
+	if !tt.HasText("异步加载暂停条目") {
+		t.Fatal("retry should render loaded paused item 异步加载暂停条目")
+	}
+	stub.mu.Lock()
+	totalCalls := stub.calls
+	stub.mu.Unlock()
+	if totalCalls != 2 {
+		t.Fatalf("total paused list queries = %d, want 2", totalCalls)
 	}
 }

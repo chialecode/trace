@@ -85,6 +85,15 @@ type featureState struct {
 	subPolicyTags     map[string]bool
 	subPolicyPreset   string
 	subListPolicyHash uint64
+
+	// Lazy-loaded inline paused auto-recheck viewer state for Tasks › Queue.
+	pausedRecheckOpen     bool
+	pausedRecheckLoaded   bool
+	pausedRecheckDirty    bool
+	pausedRecheckDirtyGen uint64
+	pausedRecheckItems    []library.ItemMetadata
+	pausedRecheckErr      string
+	pausedRecheckBackend  service.BackendAPI
 }
 
 type subGridItem struct {
@@ -93,11 +102,10 @@ type subGridItem struct {
 }
 
 type libraryTilesSig struct {
-	rev        int
-	n          int
-	kind       string
-	pausedOnly bool
-	hash       uint64
+	rev  int
+	n    int
+	kind string
+	hash uint64
 }
 
 type subAccountRowsSig struct {

@@ -189,6 +189,12 @@ func (a *App) isLibraryStatisticsVisible() bool {
 	}
 }
 
+func (a *App) isTasksQueueVisible() bool {
+	return a.CurrentRoute == RouteTasks &&
+		a.effectiveTasksSection() == TasksSectionActive &&
+		a.effectiveTasksActiveTab() == "queue"
+}
+
 func (a *App) isBackfillSummaryVisible() bool {
 	if _, hasActive := a.activeBackfillQueue(); hasActive {
 		return false
@@ -196,10 +202,7 @@ func (a *App) isBackfillSummaryVisible() bool {
 	if a.CurrentRoute == RouteSettings && a.SettingsCategory == "storage" {
 		return true
 	}
-	if a.CurrentRoute == RouteTasks && a.effectiveTasksSection() == TasksSectionActive && a.effectiveTasksActiveTab() == "queue" {
-		return true
-	}
-	return false
+	return a.isTasksQueueVisible()
 }
 
 func (a *App) isAccountWorksVisible() bool {
@@ -289,6 +292,7 @@ func (a *App) scheduleLibraryChangedRefresh() {
 	a.markLibraryStatsDirty()
 	a.markBackfillSummaryDirty()
 	a.markAccountWorksDirty()
+	a.markPausedAutoRecheckDirty()
 
 	needStats := a.isLibraryStatisticsVisible()
 	needBackfill := a.isBackfillSummaryVisible()
@@ -296,6 +300,9 @@ func (a *App) scheduleLibraryChangedRefresh() {
 	needLibItems := a.CurrentRoute == RouteLibrary || a.CurrentRoute == RouteLibraryItem
 	if !needLibItems {
 		a.libraryItemsDirty = true
+	}
+	if a.isPausedAutoRecheckViewerVisible() {
+		a.ensurePausedAutoRecheckItemsFresh()
 	}
 	if a.hasDispatcher() {
 		spec := bgRefreshSpec{}
@@ -365,17 +372,16 @@ func (a *App) currentLibraryFeedFilter(limit, offset int) library.FeedFilter {
 		sortOrder = "oldest"
 	}
 	return library.FeedFilter{
-		Site:                  normalizeSiteFilter(a.LibrarySiteFilter),
-		Kind:                  a.LibraryKindFilter,
-		ExcludeForward:        a.LibraryKindFilter == "image" || a.LibraryKindFilter == "video",
-		PausedAutoRecheckOnly: a.LibraryPausedRecheckOnly,
-		Mid:                   a.LibraryCreatorMid,
-		Authors:               authors,
-		AuthorRefs:            authorRefs,
-		Keyword:               a.LibrarySearch,
-		Sort:                  sortOrder,
-		Limit:                 limit,
-		Offset:                offset,
+		Site:           normalizeSiteFilter(a.LibrarySiteFilter),
+		Kind:           a.LibraryKindFilter,
+		ExcludeForward: a.LibraryKindFilter == "image" || a.LibraryKindFilter == "video",
+		Mid:            a.LibraryCreatorMid,
+		Authors:        authors,
+		AuthorRefs:     authorRefs,
+		Keyword:        a.LibrarySearch,
+		Sort:           sortOrder,
+		Limit:          limit,
+		Offset:         offset,
 	}
 }
 
@@ -642,6 +648,9 @@ func (a *App) applyPendingBgRefreshResult() {
 	if res.hasBackfill {
 		if res.backfillErr == nil {
 			a.BackfillSummary = res.backfill
+			if res.backfill.PausedAutoRecheckItems == 0 {
+				a.collapsePausedAutoRecheckViewerIfEmpty()
+			}
 			if res.backfillDirtyGen >= a.backfillSummaryDirtyGen {
 				a.backfillSummaryDirty = false
 			}
