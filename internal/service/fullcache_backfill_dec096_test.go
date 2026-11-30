@@ -1157,9 +1157,30 @@ func TestDEC096WeiboBackfillTierC2BackoffClearOrderAndRemoveWatermarkFalseNoLoop
 		case "/ajax/profile/info":
 			_, _ = fmt.Fprint(w, `{"ok":1,"data":{"user":{"idstr":"888001","screen_name":"合成登录用户","statuses_count":5}}}`)
 		case "/ajax/statuses/show":
-			mblogID, _ := weibo.MidToMblogID("5096300000000001")
+			reqID := strings.TrimSpace(r.URL.Query().Get("id"))
+			mblogID1, _ := weibo.MidToMblogID("5096300000000001")
+			mblogID2, _ := weibo.MidToMblogID("5096300000000002")
+			if reqID == "5096300000000002" || reqID == mblogID2 {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"ok": 1, "idstr": "5096300000000002", "mblogid": mblogID2,
+					"text_raw": "普通静态图转发微博", "created_at": "Mon Jan 01 12:00:00 +0800 2024",
+					"user": map[string]any{"idstr": "888001", "screen_name": "未订阅博主"},
+					"retweeted_status": map[string]any{
+						"idstr": "5096300000000098", "text_raw": "原博正文2",
+						"user":    map[string]any{"idstr": "888098", "screen_name": "原博主"},
+						"pic_ids": []string{"picStaticC2"},
+						"pic_infos": map[string]any{
+							"picStaticC2": map[string]any{
+								"pic_id": "picStaticC2", "type": "pic",
+								"largest": map[string]any{"url": "https://wx1.sinaimg.cn/large/picStaticC2.jpg", "width": 48, "height": 36},
+							},
+						},
+					},
+				})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"ok": 1, "idstr": "5096300000000001", "mblogid": mblogID,
+				"ok": 1, "idstr": "5096300000000001", "mblogid": mblogID1,
 				"text_raw": "带静态图已编辑转发微博", "created_at": "Mon Jan 01 12:00:00 +0800 2024",
 				"edit_count": 1,
 				"user":       map[string]any{"idstr": "888001", "screen_name": "未订阅博主"},
@@ -1242,15 +1263,18 @@ func TestDEC096WeiboBackfillTierC2BackoffClearOrderAndRemoveWatermarkFalseNoLoop
 
 	origJPG := makeServiceTestJPEG(t, 48, 36, color.RGBA{R: 150, G: 80, B: 40, A: 255})
 	fwdVia := &library.ItemVia{Reason: library.ViaForward, Site: "weibo", UID: "888001", Name: "转发者"}
-	// Item 1: Edited static-image forward post (needs EditHistory only when removeWM=false).
+	// Item 1: Edited static-image forward post (newer PubTs so Tier C2 processes it first for Subcase A).
 	item1 := seedWeiboStaticItemForBackfill(t, b, "888001", "5096300000000001", "picStaticC2", origJPG, 2, fwdVia, "带静态图已编辑转发微博", nil, nil)
+	item1.PubTs = 1700000100
 	item1.EditCount = 1
 	item1.Origin = &library.ItemOrigin{ID: "5096300000000099", Text: "原博正文"}
 	if _, err := b.lib.SaveItem(item1.ItemDir, item1); err != nil {
 		t.Fatal(err)
 	}
-	// Item 2: Non-edited static-image forward post (must NOT enter backfill when removeWM=false!).
+	// Item 2: Non-edited static-image forward post (under Issue #252 decoupled WeiboNoWMState,
+	// removeWM=false still backfills historical forwards, stamps v6 + pending, and converges without looping).
 	item2 := seedWeiboStaticItemForBackfill(t, b, "888001", "5096300000000002", "picStaticC2", origJPG, 2, fwdVia, "普通静态图转发微博", nil, nil)
+	item2.PubTs = 1700000000
 	item2.Origin = &library.ItemOrigin{ID: "5096300000000098", Text: "原博正文2"}
 	if _, err := b.lib.SaveItem(item2.ItemDir, item2); err != nil {
 		t.Fatal(err)
@@ -1260,8 +1284,8 @@ func TestDEC096WeiboBackfillTierC2BackoffClearOrderAndRemoveWatermarkFalseNoLoop
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sumBefore.TotalItems != 1 || sumBefore.WeiboMissingEditHistory != 1 {
-		t.Fatalf("with removeWM=false, only edited post (not non-edited static-image forward) should need backfill, got %+v", sumBefore)
+	if sumBefore.TotalItems != 2 || sumBefore.WeiboMissingEditHistory != 1 || sumBefore.WeiboMissingNoWM != 0 {
+		t.Fatalf("with removeWM=false and decoupled WeiboNoWMState, both v2 forwards (1 edited + 1 historical) should enter backfill without NoWM count, got %+v", sumBefore)
 	}
 
 	// Subcase A: Put Weibo into backoff (level 1), fail GetEditHistory with 429 during manual probe.
@@ -1290,20 +1314,34 @@ func TestDEC096WeiboBackfillTierC2BackoffClearOrderAndRemoveWatermarkFalseNoLoop
 	}
 
 	// Subcase B: Let GetEditHistory succeed on next manual probe -> clears backoff, backfills EditHistory,
-	// makes ZERO /oslarge/ requests, and subsequent BackfillSummary().TotalItems == 0 (no infinite loop!).
+	// stamps v6 + pending on both forwards with ZERO /oslarge/ requests, and subsequent BackfillSummary().TotalItems == 0 (no infinite loop!).
 	editHist429.Store(false)
 	if _, err := b.ResumeCacheQueue(started[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	waitQueuePredicate(t, b, started[0].ID, "weibo backfill completed", func(qt CacheQueueTask) bool {
-		return qt.Status == CacheQueueCompleted
-	})
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		list := b.ListCacheQueue()
+		if len(list) == 1 && list[0].Status == CacheQueueCompleted {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for weibo backfill completion; queues=%+v", list)
+		}
+		if _, ok := clock.AdvanceToNextTimer(); !ok {
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
 	if oslargeHits.Load() != 0 {
 		t.Fatalf("removeWM=false must make 0 /oslarge/ downloads, got %d", oslargeHits.Load())
 	}
 	got1, _, _ := b.lib.GetItem(item1.ItemKey)
-	if len(got1.EditHistory) != 1 {
-		t.Fatalf("expected EditHistory backfilled, got %+v", got1.EditHistory)
+	if len(got1.EditHistory) != 1 || got1.CacheStandardVersion != library.WeiboCacheStandardVersion || got1.WeiboNoWMState != library.WeiboNoWMStatePending {
+		t.Fatalf("expected item1 EditHistory backfilled + v6 + pending, got std=%d state=%q hist=%+v", got1.CacheStandardVersion, got1.WeiboNoWMState, got1.EditHistory)
+	}
+	got2, _, _ := b.lib.GetItem(item2.ItemKey)
+	if got2.CacheStandardVersion != library.WeiboCacheStandardVersion || got2.WeiboNoWMState != library.WeiboNoWMStatePending {
+		t.Fatalf("expected item2 stamped v6 + pending, got std=%d state=%q", got2.CacheStandardVersion, got2.WeiboNoWMState)
 	}
 	if inBackoff, _ := b.subs.IsSiteInBackoff(string(site.Weibo)); inBackoff {
 		t.Fatal("Weibo backoff should be cleared after GetPost + GetEditHistory both succeeded")
@@ -1314,6 +1352,18 @@ func TestDEC096WeiboBackfillTierC2BackoffClearOrderAndRemoveWatermarkFalseNoLoop
 	}
 	if sumAfter.TotalItems != 0 {
 		t.Fatalf("subsequent BackfillSummary must be 0 (no infinite loop when removeWM=false), got %+v", sumAfter)
+	}
+	// Toggling removeWM=true immediately exposes both v6+pending forwards via Fast CDN Bucket B!
+	curSet.WeiboRemoveWatermark = true
+	if _, err := b.UpdateSettings(curSet); err != nil {
+		t.Fatal(err)
+	}
+	sumReEnabled, err := b.BackfillSummary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sumReEnabled.WeiboMissingNoWM != 2 || sumReEnabled.WeiboFastCDNCandidates != 2 || sumReEnabled.TotalItems != 2 {
+		t.Fatalf("toggling removeWM=true must catch both v6+pending items via Fast CDN, got %+v", sumReEnabled)
 	}
 }
 
