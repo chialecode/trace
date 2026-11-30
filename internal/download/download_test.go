@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -485,10 +486,21 @@ func TestDynamicCacheLinkedVideosAndPartialRetry(t *testing.T) {
 
 // Queue concurrency limit, deduplication, startup pause ("已暂停（应用关闭）"), and risk_control circuit breaker.
 func TestQueueConcurrencyDedupStartupRecoveryAndCircuitBreaker(t *testing.T) {
+	riskStarted := make(chan struct{})
+	riskRelease := make(chan struct{})
+	var riskStartOnce, riskReleaseOnce sync.Once
+	closeRiskGate := func() { riskReleaseOnce.Do(func() { close(riskRelease) }) }
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/x/web-interface/wbi/view", func(w http.ResponseWriter, r *http.Request) {
 		bvid := r.URL.Query().Get("bvid")
 		if bvid == "BV1risk00001" {
+			riskStartOnce.Do(func() { close(riskStarted) })
+			select {
+			case <-riskRelease:
+			case <-r.Context().Done():
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"code":    -412,
 				"message": "request was banned",
@@ -510,6 +522,8 @@ func TestQueueConcurrencyDedupStartupRecoveryAndCircuitBreaker(t *testing.T) {
 	})
 
 	mgr, _, _ := setupDownloadEnv(t, mux, 1)
+	// Registered after setupDownloadEnv so LIFO t.Cleanup unblocks handlers before srv.Close().
+	t.Cleanup(closeRiskGate)
 	ctx := context.Background()
 
 	// 1. Test task deduplication before starting workers.
@@ -558,7 +572,15 @@ func TestQueueConcurrencyDedupStartupRecoveryAndCircuitBreaker(t *testing.T) {
 		Pages:  []bilibili.VideoPage{{CID: 2002, Page: 1, Title: "P1", Duration: 10}},
 	}
 	rt1, _ := mgr.EnqueueVideo(ctx, VideoEnqueueRequest{BVID: "BV1risk00001", Detail: riskDetail})
+	// Wait until rt1 occupies the sole worker slot before enqueueing rt2 so rt2
+	// deterministically enters SQLite with status='queued' before -412 pauses peers.
+	select {
+	case <-riskStarted:
+	case <-runCtx.Done():
+		t.Fatal("timed out waiting for BV1risk00001 worker to enter /wbi/view")
+	}
 	rt2, _ := mgr.EnqueueVideo(ctx, VideoEnqueueRequest{BVID: "BV1next00002", Detail: nextDetail})
+	closeRiskGate()
 
 	pausedRisk := waitForTaskStatus(t, mgr, rt1[0].TaskID, "paused", 3*time.Second)
 	if pausedRisk.ErrorKind != bilibili.ErrKindRiskControl || pausedRisk.PauseReason != "risk_control" {

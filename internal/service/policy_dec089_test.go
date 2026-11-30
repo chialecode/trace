@@ -607,6 +607,9 @@ func TestXBufferedListPlanQueueRetryProbesRealDownloadBeforeClearingBackoff(t *t
 	waitQueuePredicate(t, h.backend, qTask.ID, "x queue returns to waiting_backoff after failed Phase B probe", func(qt CacheQueueTask) bool {
 		return qt.Status == CacheQueueWaitingBackoff && p2Hits.Load() >= 1
 	})
+	if got := p2Hits.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 Phase B CDN probe request (no duplicate ResumeManualProbe), got %d", got)
+	}
 	if detailHits.Load() != 0 {
 		t.Fatalf("expected 0 TweetDetail calls (reused buffered plan), got %d", detailHits.Load())
 	}
@@ -630,6 +633,125 @@ func TestXBufferedListPlanQueueRetryProbesRealDownloadBeforeClearingBackoff(t *t
 	}
 	if active, _ := h.backend.subs.IsSiteInBackoff("x"); active {
 		t.Fatal("successful Phase B manual probe must clear X backoff")
+	}
+}
+
+// Regression test for Issue #219: when a manual probe on a buffered list plan
+// enqueues a download task that runs, hits 429, and pauses BEFORE advanceCandidateStep
+// hands off to Phase B, Phase B must NOT fire a duplicate ResumeManualProbe (which
+// would lose initialPlans and trigger an unintended TweetDetail request).
+func TestXBufferedListPlanFastFailingProbeDoesNotDoubleProbeOrFetchTweetDetail(t *testing.T) {
+	clk := newFakeQueueClock(time.Now().UTC().Truncate(time.Second))
+	h := newXServiceTestHarness(t, func(o *Options) {
+		o.CacheQueueClock = clk
+		o.CacheQueueRand = func(int) int { return 0 }
+		o.CacheQueuePacing = &CacheQueuePacing{
+			ItemMinDelay:        5 * time.Second,
+			ItemMaxDelay:        5 * time.Second,
+			LongRestMinItems:    50,
+			LongRestMaxItems:    50,
+			LongRestMinDelay:    time.Minute,
+			LongRestMaxDelay:    time.Minute,
+			BackoffCoolMinDelay: time.Minute,
+			BackoffCoolMaxDelay: time.Minute,
+			QuotaCoolMinDelay:   15 * time.Second,
+			QuotaCoolMaxDelay:   15 * time.Second,
+			StartupMinDelay:     0,
+			StartupMaxDelay:     0,
+		}
+	})
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	if err := h.backend.dl.Start(runCtx); err != nil {
+		cancelRun()
+		t.Fatalf("dl.Start: %v", err)
+	}
+	h.backend.queue.Start(runCtx)
+	t.Cleanup(cancelRun)
+	h.loginX(t)
+
+	const postID = "2000000000000089219"
+	var p2Hits atomic.Int32
+	var detailHits atomic.Int32
+
+	h.mu.Lock()
+	h.xHandler = func(w http.ResponseWriter, r *http.Request) bool {
+		if strings.Contains(r.URL.Path, "/xcdn/fast429") {
+			p2Hits.Add(1)
+			w.WriteHeader(http.StatusTooManyRequests)
+			return true
+		}
+		if strings.HasSuffix(r.URL.Path, "/"+x.OpTweetDetail) {
+			detailHits.Add(1)
+			w.WriteHeader(http.StatusTooManyRequests)
+			return true
+		}
+		return false
+	}
+	h.mu.Unlock()
+
+	h.backend.subs.RecordSiteAutomaticStop("x", site.ErrKindRateLimited)
+	origLevel := h.backend.subs.GetSiteSchedulerState("x").BackoffLevel
+
+	post := x.Post{
+		ID:        postID,
+		Text:      "Fast-failing buffered X probe",
+		CreatedAt: 1715904000,
+		Author: x.AuthorSummary{
+			RestID:     synthXCreatorRestID,
+			ScreenName: synthXCreatorHandle,
+			Name:       synthXCreatorName,
+		},
+		Media: []x.MediaItem{{
+			MediaKey: "3_" + postID,
+			Kind:     x.MediaKindPhoto,
+			ImageURL: h.xSrv.URL + "/xcdn/fast429.png",
+			Width:    800,
+			Height:   600,
+		}},
+	}
+	cand := h.backend.xPostQueueCandidate(post)
+	origEnqueue := cand.enqueue
+	cand.enqueue = func(stepCtx context.Context) (queueEnqueued, error) {
+		enq, err := origEnqueue(stepCtx)
+		if err == nil && len(enq.taskIDs) > 0 {
+			// Force the slow-queue / fast-429 interleaving deterministically:
+			// wait for the derived manual-probe download to finish and pause on 429
+			// BEFORE advanceCandidateStep hands off to Phase B.
+			_ = h.backend.dl.WaitTasks(stepCtx, enq.taskIDs[0])
+		}
+		return enq, err
+	}
+
+	qTask, err := h.backend.enqueueCacheQueueWithPager(
+		site.X, "posts", synthXCreatorRestID,
+		CacheQueueRequest{Site: "x", List: "posts", User: synthXCreatorRestID, UserName: synthXCreatorName},
+		[]queueCandidate{cand},
+		func(context.Context, string) ([]queueCandidate, string, bool, error) { return nil, "", false, nil },
+	)
+	if err != nil {
+		t.Fatalf("enqueueCacheQueueWithPager: %v", err)
+	}
+	waitQueuePredicate(t, h.backend, qTask.ID, "x queue enters waiting_backoff before probe", func(qt CacheQueueTask) bool {
+		return qt.Status == CacheQueueWaitingBackoff
+	})
+
+	if _, err := h.backend.ResumeCacheQueue(qTask.ID); err != nil {
+		t.Fatalf("ResumeCacheQueue: %v", err)
+	}
+	waitQueuePredicate(t, h.backend, qTask.ID, "x queue returns to waiting_backoff after fast-failing Phase B probe", func(qt CacheQueueTask) bool {
+		return qt.Status == CacheQueueWaitingBackoff && p2Hits.Load() >= 1
+	})
+	if got := p2Hits.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 CDN probe hit (no duplicate ResumeManualProbe), got %d", got)
+	}
+	if got := detailHits.Load(); got != 0 {
+		t.Fatalf("expected 0 TweetDetail calls when buffered probe fails before Phase B, got %d", got)
+	}
+	if active, _ := h.backend.subs.IsSiteInBackoff("x"); !active {
+		t.Fatal("failed fast Phase B probe must keep X in backoff")
+	}
+	if got := h.backend.subs.GetSiteSchedulerState("x").BackoffLevel; got != origLevel {
+		t.Fatalf("failed fast Phase B probe escalated BackoffLevel: got %d, want %d", got, origLevel)
 	}
 }
 

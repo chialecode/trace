@@ -1247,25 +1247,31 @@ func (m *Manager) emitUpdate(t Task) {
 		t.ErrorMessage = t.LastError
 	}
 	t.LastError = t.ErrorMessage
-	if m.onTaskUpdate != nil && t.TaskID != "" {
-		m.notifyMu.Lock()
-		if m.lastNotify == nil {
-			m.lastNotify = make(map[string]taskNotification)
-		}
-		previous := m.lastNotify[t.TaskID]
-		if previous.status == t.Status && t.Status == "running" && time.Since(previous.at) < time.Second {
-			m.notifyMu.Unlock()
-			return
-		}
-		switch t.Status {
-		case "completed", "failed", "canceled", "partial":
-			delete(m.lastNotify, t.TaskID)
-		default:
-			m.lastNotify[t.TaskID] = taskNotification{status: t.Status, at: time.Now()}
-		}
-		m.notifyMu.Unlock()
-		m.onTaskUpdate(t)
+	if t.TaskID == "" {
+		return
 	}
+	m.notifyMu.Lock()
+	cb := m.onTaskUpdate
+	if cb == nil {
+		m.notifyMu.Unlock()
+		return
+	}
+	if m.lastNotify == nil {
+		m.lastNotify = make(map[string]taskNotification)
+	}
+	previous := m.lastNotify[t.TaskID]
+	if previous.status == t.Status && t.Status == "running" && time.Since(previous.at) < time.Second {
+		m.notifyMu.Unlock()
+		return
+	}
+	switch t.Status {
+	case "completed", "failed", "canceled", "partial":
+		delete(m.lastNotify, t.TaskID)
+	default:
+		m.lastNotify[t.TaskID] = taskNotification{status: t.Status, at: time.Now()}
+	}
+	m.notifyMu.Unlock()
+	cb(t)
 }
 
 type taskNotification struct {

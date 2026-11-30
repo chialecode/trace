@@ -921,6 +921,7 @@ func (m *Manager) CacheSupplementWithDetail(ctx context.Context, bvid, source st
 	if detail != nil && strings.TrimSpace(detail.BVID) != "" {
 		m.storeSupplementDetail(t.TaskID, *detail)
 	}
+	m.markManualProbeIfBackedOff(ctx, t.TaskID, t.Site)
 	m.notifyWake()
 	return t, nil
 }
@@ -1042,6 +1043,7 @@ func (m *Manager) UpgradeWithSource(ctx context.Context, key, source string) (Ta
 	if mode != "" {
 		m.storeTaskResolutionAndPages(t.TaskID, mode, nil)
 	}
+	m.markManualProbeIfBackedOff(ctx, t.TaskID, t.Site)
 	m.notifyWake()
 	return t, nil
 }
@@ -1997,4 +1999,5 @@ func (m *Manager) pauseSitePeers(siteID, triggeringTaskID, pauseReason, errKind,
 	if err == nil {
 		m.emitBatchTasks("pause_site", ids)
 	}
+	m.notifyTaskWaiters()
 }

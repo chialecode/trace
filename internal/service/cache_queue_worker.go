@@ -1412,12 +1412,15 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 		entry.rec.ActivePendingPages = append([]int(nil), enq.pendingPages...)
 		entry.rt.nextPartEnqueuers = enq.nextParts
 		if isProbe && enq.reusedListPlan {
-			// List-reused enqueue made 0 network requests; let Phase B run the derived download as the single manual probe.
+			// List-reused enqueue made 0 network requests; Enqueue* already marked the
+			// derived download as the site's single-shot manual probe via stepCtx
+			// (site.WithManualProbe) and woke download.Manager. Keep manualProbeOnce=true
+			// so Phase B evaluates its outcome as the probe, without setting
+			// resumePendingDownloads=true (which would race with a fast-failing probe
+			// and re-trigger ResumeManualProbe a second time after initialPlans was consumed).
 			entry.rt.manualProbeOnce = true
-			entry.rt.resumePendingDownloads = true
-		} else {
-			entry.rt.resumePendingDownloads = false
 		}
+		entry.rt.resumePendingDownloads = false
 		entry.rec.UpdatedAt = m.nowRFC3339()
 		m.saveLoggedLocked("enqueued_item")
 		rec := entry.rec
