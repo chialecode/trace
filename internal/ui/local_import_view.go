@@ -11,14 +11,16 @@ import (
 
 // LocalImportUIState holds modal state for 媒体库 › ⋯ → 导入本地视频….
 type LocalImportUIState struct {
-	Open     bool
-	Path     string
-	JobID    string
-	Plan     *service.LocalBilibiliScanPlan
-	Selected map[string]bool
-	Filter   string // "" | "ready" | "pending_auto" | "silent_m4s" | "already_cached" | "empty_dir" | "error"
-	Err      string
-	Summary  *service.LocalBilibiliImportSummary
+	Open            bool
+	Path            string
+	JobID           string
+	Plan            *service.LocalBilibiliScanPlan
+	Selected        map[string]bool
+	Filter          string // "" | "ready" | "pending_auto" | "silent_m4s" | "already_cached" | "empty_dir" | "error"
+	SubFilter       string // "" | "sub:<id>" | "unsubscribed"
+	AuthorsExpanded bool
+	Err             string
+	Summary         *service.LocalBilibiliImportSummary
 }
 
 func (a *App) openLocalImportDialog() {
@@ -44,6 +46,8 @@ func (a *App) openLocalImportJob(jobID string) {
 		a.LocalImport.Plan = nil
 		a.LocalImport.Selected = nil
 		a.LocalImport.Filter = ""
+		a.LocalImport.SubFilter = ""
+		a.LocalImport.AuthorsExpanded = false
 	}
 	if job, ok := a.transferJob(jobID); ok {
 		if job.Source != "" {
@@ -81,6 +85,8 @@ func (a *App) startLocalImportScan() {
 	a.LocalImport.Plan = nil
 	a.LocalImport.Selected = nil
 	a.LocalImport.Filter = ""
+	a.LocalImport.SubFilter = ""
+	a.LocalImport.AuthorsExpanded = false
 	a.LocalImport.Summary = nil
 	a.refreshTransferJobs()
 }
@@ -120,6 +126,9 @@ func (a *App) onLocalImportTransferUpdated(jobID string) {
 		}
 		a.LocalImport.Plan = nil
 		a.LocalImport.Selected = nil
+		a.LocalImport.Filter = ""
+		a.LocalImport.SubFilter = ""
+		a.LocalImport.AuthorsExpanded = false
 	case service.TransferFailed:
 		a.LocalImport.Err = job.Error
 	}
@@ -152,7 +161,51 @@ func (a *App) selectAllLocalImportReady(selected bool) {
 		return
 	}
 	for _, c := range plan.Candidates {
-		if c.Status == service.LocalImportStatusReady {
+		if c.Status == service.LocalImportStatusReady && c.IsImportable() {
+			a.LocalImport.Selected[c.ID] = true
+		}
+	}
+}
+
+func (a *App) selectLocalImportSubscription(subFilter string, selected bool) {
+	plan := a.LocalImport.Plan
+	if plan == nil {
+		return
+	}
+	if subFilter == "" {
+		a.selectAllLocalImportReady(selected)
+		return
+	}
+	if a.LocalImport.Selected == nil {
+		a.LocalImport.Selected = make(map[string]bool, plan.ReadyCount)
+	}
+	if !selected {
+		for _, c := range plan.Candidates {
+			if localImportMatchesSubFilter(c, subFilter) {
+				delete(a.LocalImport.Selected, c.ID)
+			}
+		}
+		return
+	}
+	readyInSub := 0
+	pendingInSub := 0
+	for _, c := range plan.Candidates {
+		if !localImportMatchesSubFilter(c, subFilter) || !c.IsImportable() {
+			continue
+		}
+		switch c.Status {
+		case service.LocalImportStatusReady:
+			readyInSub++
+		case service.LocalImportStatusPendingAutoCache:
+			pendingInSub++
+		}
+	}
+	includePending := a.LocalImport.Filter == "pending_auto" || (readyInSub == 0 && pendingInSub > 0)
+	for _, c := range plan.Candidates {
+		if !localImportMatchesSubFilter(c, subFilter) || !c.IsImportable() {
+			continue
+		}
+		if c.Status == service.LocalImportStatusReady || includePending {
 			a.LocalImport.Selected[c.ID] = true
 		}
 	}
@@ -240,6 +293,17 @@ func localImportMatchesFilter(c service.LocalBilibiliCandidate, filter string) b
 	default:
 		return true
 	}
+}
+
+func localImportMatchesSubFilter(c service.LocalBilibiliCandidate, subFilter string) bool {
+	if subFilter == "" {
+		return true
+	}
+	return c.SubscriptionKey() == subFilter
+}
+
+func localImportMatchesFilters(c service.LocalBilibiliCandidate, statusFilter, subFilter string) bool {
+	return localImportMatchesSubFilter(c, subFilter) && localImportMatchesFilter(c, statusFilter)
 }
 
 func (a *App) renderLocalImportOverlay(c *ui.Context, w, h float32) {
@@ -336,6 +400,9 @@ func (a *App) renderLocalImportOverlay(c *ui.Context, w, h float32) {
 							st.JobID = ""
 							st.Plan = nil
 							st.Selected = nil
+							st.Filter = ""
+							st.SubFilter = ""
+							st.AuthorsExpanded = false
 							a.refreshTransferJobs()
 							a.closeLocalImportDialog()
 						}
@@ -470,7 +537,55 @@ func (a *App) renderLocalImportPreviewBody(c *ui.Context, plan *service.LocalBil
 	st := &a.LocalImport
 	selectedCount, selectedBytes := a.localImportSelectedStats()
 
-	// 1. Summary counts & filter chips.
+	// Precompute per-subscription selected counts and active-scope breakdown in a single pass.
+	selectedBySub := make(map[string]int, len(plan.Subscriptions))
+	var (
+		scopeTotal    int
+		scopeReady    int
+		scopeSilent   int
+		scopePending  int
+		scopeCached   int
+		scopeEmpty    int
+		scopeErr      int
+		subSelected   int
+		subImportable int
+	)
+	for _, cand := range plan.Candidates {
+		subKey := cand.SubscriptionKey()
+		if cand.IsImportable() && st.Selected[cand.ID] {
+			selectedBySub[subKey]++
+		}
+		if !localImportMatchesSubFilter(cand, st.SubFilter) {
+			continue
+		}
+		scopeTotal++
+		if cand.IsImportable() {
+			subImportable++
+			if st.Selected[cand.ID] {
+				subSelected++
+			}
+		}
+		switch cand.Status {
+		case service.LocalImportStatusReady:
+			scopeReady++
+			if cand.SilentM4S {
+				scopeSilent++
+			}
+		case service.LocalImportStatusPendingAutoCache:
+			scopePending++
+			if cand.SilentM4S {
+				scopeSilent++
+			}
+		case service.LocalImportStatusAlreadyCached:
+			scopeCached++
+		case service.LocalImportStatusEmptyDir:
+			scopeEmpty++
+		case service.LocalImportStatusError:
+			scopeErr++
+		}
+	}
+
+	// 1. Summary counts, status filter chips & subscription filter chips.
 	ui.Column(c).FillWidth().Gap(8).ClipX().Children(func() {
 		summaryParts := []string{
 			fmt.Sprintf("待导入 %d（约 %s）", plan.ReadyCount, FormatBytes(plan.ReadyBytes)),
@@ -506,97 +621,245 @@ func (a *App) renderLocalImportPreviewBody(c *ui.Context, plan *service.LocalBil
 					st.Filter = key
 				}
 			}
-			chip("", fmt.Sprintf("全部 %d", len(plan.Candidates)))
-			chip("ready", fmt.Sprintf("待导入 %d", plan.ReadyCount))
-			chip("silent_m4s", fmt.Sprintf("静音 .m4s 转换 %d", plan.SilentM4SCount))
-			if plan.PendingAutoCacheCount > 0 {
-				chip("pending_auto", fmt.Sprintf("待自动缓存 %d", plan.PendingAutoCacheCount))
+			chip("", fmt.Sprintf("全部 %d", scopeTotal))
+			chip("ready", fmt.Sprintf("待导入 %d", scopeReady))
+			chip("silent_m4s", fmt.Sprintf("静音 .m4s 转换 %d", scopeSilent))
+			if plan.PendingAutoCacheCount > 0 || scopePending > 0 || st.Filter == "pending_auto" {
+				chip("pending_auto", fmt.Sprintf("待自动缓存 %d", scopePending))
 			}
-			chip("already_cached", fmt.Sprintf("已缓存跳过 %d", plan.AlreadyCachedCount))
-			chip("empty_dir", fmt.Sprintf("空目录跳过 %d", plan.EmptyDirCount))
-			if plan.ErrorCount > 0 {
-				chip("error", fmt.Sprintf("异常 %d", plan.ErrorCount))
+			chip("already_cached", fmt.Sprintf("已缓存跳过 %d", scopeCached))
+			chip("empty_dir", fmt.Sprintf("空目录跳过 %d", scopeEmpty))
+			if plan.ErrorCount > 0 || scopeErr > 0 || st.Filter == "error" {
+				chip("error", fmt.Sprintf("异常 %d", scopeErr))
 			}
 		})
+
+		if len(plan.Subscriptions) > 0 {
+			ui.Column(c).Label("本地导入按订阅筛选栏").FillWidth().Gap(4).ClipX().Children(func() {
+				ui.Text(c, "按订阅筛选").FontSize(11).FontWeight(600).TextColor(ColorTextMuted).SingleLine()
+				ui.Row(c).FillWidth().Gap(6).Wrap().ClipX().Children(func() {
+					subChip := func(key, label, text string) {
+						active := st.SubFilter == key
+						btn := ui.ButtonBase(c).Label(label).Padding(4, 10).Radius(999).Border(1, ColorBorder).MaxWidth(260).ClipX()
+						if active {
+							btn.Background(ColorAccentBg).BorderColor(ColorAccent)
+						} else if btn.Hovered() {
+							btn.Background(ColorHover)
+						}
+						btn.Children(func() {
+							col := ColorTextMuted
+							if active {
+								col = ColorAccent
+							}
+							ui.Text(c, text).FontSize(12).FontWeight(600).TextColor(col).SingleLine().Shrink(1)
+						})
+						if btn.Clicked() {
+							if key == "" || st.SubFilter == key {
+								st.SubFilter = ""
+							} else {
+								st.SubFilter = key
+							}
+						}
+					}
+					subChip("", "本地导入订阅筛选：全部订阅", fmt.Sprintf("全部订阅 (%d)", len(plan.Candidates)))
+					seenSubLabels := make(map[string]int, len(plan.Subscriptions))
+					for _, sub := range plan.Subscriptions {
+						seenSubLabels[sub.Name]++
+						chipLabel := "本地导入订阅筛选：" + sub.Name
+						if seenSubLabels[sub.Name] > 1 {
+							chipLabel = fmt.Sprintf("%s #%d", chipLabel, seenSubLabels[sub.Name])
+						}
+						chipText := fmt.Sprintf("%s %d", sub.Name, sub.TotalCount)
+						if imp := sub.ImportableCount(); imp > 0 {
+							chipText = fmt.Sprintf("%s %d/%d", sub.Name, selectedBySub[sub.Key], imp)
+						}
+						subChip(sub.Key, chipLabel, chipText)
+					}
+				})
+			})
+		}
 	})
 
 	// 2. Per-author breakdown (matched real UID vs local author bucket).
 	if len(plan.Authors) > 0 {
-		ui.Column(c).Label("本地导入作者归属汇总").FillWidth().Padding(10, 12).Radius(12).Background(ColorBgPanel).Border(1, ColorBorder).Gap(6).ClipX().Children(func() {
-			ui.Text(c, fmt.Sprintf("作者归属（%d 组）", len(plan.Authors))).FontSize(12).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-			const maxAuthors = 12
-			for i, au := range plan.Authors {
-				if i >= maxAuthors {
-					ui.Text(c, fmt.Sprintf("其余 %d 组作者已折叠，导入会按归属全部处理。", len(plan.Authors)-maxAuthors)).
-						FontSize(11).TextColor(ColorTextMuted).SingleLine()
-					break
+		visibleAuthors := make([]service.LocalBilibiliAuthorSummary, 0, len(plan.Authors))
+		for _, au := range plan.Authors {
+			if st.SubFilter == "" || au.SubscriptionKey() == st.SubFilter {
+				visibleAuthors = append(visibleAuthors, au)
+			}
+		}
+		if len(visibleAuthors) > 0 {
+			const defaultAuthorLimit = 12
+			limit := len(visibleAuthors)
+			if !st.AuthorsExpanded && limit > defaultAuthorLimit {
+				limit = defaultAuthorLimit
+			}
+			ui.Column(c).Label("本地导入作者归属汇总").FillWidth().Padding(10, 12).Radius(12).Background(ColorBgPanel).Border(1, ColorBorder).Gap(6).ClipX().Children(func() {
+				headerText := fmt.Sprintf("作者归属（%d 组）", len(visibleAuthors))
+				if st.SubFilter != "" && len(visibleAuthors) != len(plan.Authors) {
+					headerText = fmt.Sprintf("作者归属（当前筛选 %d / 共 %d 组）", len(visibleAuthors), len(plan.Authors))
 				}
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().ClipX().Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Grow(1).ClipX().Children(func() {
-						nameText := au.ResolvedName
-						if au.FolderName != "" && au.FolderName != au.ResolvedName {
-							nameText = fmt.Sprintf("%s → %s", au.FolderName, au.ResolvedName)
+					ui.Text(c, headerText).FontSize(12).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+					if len(visibleAuthors) > defaultAuthorLimit {
+						toggleText := fmt.Sprintf("展开全部 %d 组作者", len(visibleAuthors))
+						toggleLabel := "本地导入展开全部作者"
+						if st.AuthorsExpanded {
+							toggleText = "收起作者列表"
+							toggleLabel = "本地导入收起作者列表"
 						}
-						ui.Text(c, nameText).FontSize(12).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-
-						badgeText := fmt.Sprintf("本地分组 · %s", au.ResolvedUID)
-						badgeBg, badgeFg := ColorWarnBg, ColorTextMain
-						if au.ResolvedMid > 0 {
-							badgeText = fmt.Sprintf("UID %d · %s", au.ResolvedMid, localImportUIDSourceLabel(au.UIDSource))
-							badgeBg, badgeFg = ColorInfoBlueBg, ColorInfoBlue
+						toggleBtn := ui.ButtonBase(c).Label(toggleLabel).Padding(2, 8).Radius(999).Border(1, ColorBorder).Shrink(0)
+						if toggleBtn.Hovered() {
+							toggleBtn.Background(ColorHover)
 						}
-						ui.Box(c).Padding(1, 6).Radius(4).Background(badgeBg).Shrink(0).Children(func() {
-							ui.Text(c, badgeText).FontSize(11).FontWeight(600).TextColor(badgeFg).SingleLine()
+						toggleBtn.Children(func() {
+							ui.Text(c, toggleText).FontSize(11).FontWeight(600).TextColor(ColorAccent).SingleLine()
 						})
-						if au.PendingAutoCache {
-							ui.Box(c).Padding(1, 6).Radius(4).Background(ColorWarnBg).Shrink(0).Children(func() {
-								ui.Text(c, "待自动缓存（默认不勾选）").FontSize(11).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+						if toggleBtn.Clicked() {
+							st.AuthorsExpanded = !st.AuthorsExpanded
+						}
+					}
+				})
+				seenAuthorLabels := make(map[string]int, limit)
+				for i := 0; i < limit; i++ {
+					au := visibleAuthors[i]
+					subKey := au.SubscriptionKey()
+					rowActive := st.SubFilter != "" && st.SubFilter == subKey
+					baseLabel := firstNonEmptyStrUI(au.FolderName, au.ResolvedName)
+					seenAuthorLabels[baseLabel]++
+					rowLabel := "按订阅筛选作者：" + baseLabel
+					if seenAuthorLabels[baseLabel] > 1 {
+						rowLabel = fmt.Sprintf("%s #%d", rowLabel, seenAuthorLabels[baseLabel])
+					}
+					rowBtn := ui.ButtonBase(c).
+						Label(rowLabel).
+						FillWidth().
+						Padding(4, 6).
+						Radius(8).
+						AlignItems(ui.Center).
+						Justify(ui.SpaceBetween).
+						Gap(8).
+						Wrap().
+						ClipX()
+					if rowActive {
+						rowBtn.Background(ColorBgMain).Border(1, ColorAccent)
+					} else if rowBtn.Hovered() {
+						rowBtn.Background(ColorHover)
+					}
+					rowBtn.Children(func() {
+						ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Grow(1).Shrink(1).ClipX().Children(func() {
+							nameText := au.ResolvedName
+							if au.FolderName != "" && au.FolderName != au.ResolvedName {
+								nameText = fmt.Sprintf("%s → %s", au.FolderName, au.ResolvedName)
+							}
+							ui.Text(c, nameText).FontSize(12).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+
+							if au.SubscriptionName != "" && au.SubscriptionName != au.ResolvedName {
+								ui.Box(c).Padding(1, 6).Radius(4).Background(ColorAccentBg).Shrink(0).Children(func() {
+									ui.Text(c, "订阅："+au.SubscriptionName).FontSize(11).FontWeight(600).TextColor(ColorAccent).SingleLine()
+								})
+							}
+
+							badgeText := fmt.Sprintf("本地分组 · %s", au.ResolvedUID)
+							badgeBg, badgeFg := ColorWarnBg, ColorTextMain
+							if au.ResolvedMid > 0 {
+								badgeText = fmt.Sprintf("UID %d · %s", au.ResolvedMid, localImportUIDSourceLabel(au.UIDSource))
+								badgeBg, badgeFg = ColorInfoBlueBg, ColorInfoBlue
+							}
+							ui.Box(c).Padding(1, 6).Radius(4).Background(badgeBg).Shrink(0).Children(func() {
+								ui.Text(c, badgeText).FontSize(11).FontWeight(600).TextColor(badgeFg).SingleLine()
 							})
+							if au.PendingAutoCache {
+								ui.Box(c).Padding(1, 6).Radius(4).Background(ColorWarnBg).Shrink(0).Children(func() {
+									ui.Text(c, "待自动缓存（默认不勾选）").FontSize(11).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+								})
+							}
+						})
+						var cntParts []string
+						if au.ReadyCount > 0 {
+							cntParts = append(cntParts, fmt.Sprintf("待导入 %d", au.ReadyCount))
+						}
+						if au.PendingAutoCacheCount > 0 {
+							cntParts = append(cntParts, fmt.Sprintf("待自动缓存 %d", au.PendingAutoCacheCount))
+						}
+						if au.SilentM4SCount > 0 {
+							cntParts = append(cntParts, fmt.Sprintf("静音 %d", au.SilentM4SCount))
+						}
+						if au.AlreadyCachedCount > 0 {
+							cntParts = append(cntParts, fmt.Sprintf("已缓存 %d", au.AlreadyCachedCount))
+						}
+						if au.EmptyDirCount > 0 {
+							cntParts = append(cntParts, fmt.Sprintf("空目录 %d", au.EmptyDirCount))
+						}
+						if len(cntParts) > 0 {
+							ui.Text(c, strings.Join(cntParts, " · ")).FontSize(11).TextColor(ColorTextMuted).SingleLine().Shrink(0)
 						}
 					})
-					var cntParts []string
-					if au.ReadyCount > 0 {
-						cntParts = append(cntParts, fmt.Sprintf("待导入 %d", au.ReadyCount))
+					if rowBtn.Clicked() {
+						if st.SubFilter == subKey {
+							st.SubFilter = ""
+						} else {
+							st.SubFilter = subKey
+						}
 					}
-					if au.PendingAutoCacheCount > 0 {
-						cntParts = append(cntParts, fmt.Sprintf("待自动缓存 %d", au.PendingAutoCacheCount))
+				}
+				if !st.AuthorsExpanded && len(visibleAuthors) > defaultAuthorLimit {
+					moreBtn := ui.ButtonBase(c).Label("本地导入展开剩余作者").Padding(4, 8).Radius(6).ClipX()
+					if moreBtn.Hovered() {
+						moreBtn.Background(ColorHover)
 					}
-					if au.SilentM4SCount > 0 {
-						cntParts = append(cntParts, fmt.Sprintf("静音 %d", au.SilentM4SCount))
+					moreBtn.Children(func() {
+						ui.Text(c, fmt.Sprintf("展开全部 %d 组作者（还有 %d 组）", len(visibleAuthors), len(visibleAuthors)-defaultAuthorLimit)).
+							FontSize(11).FontWeight(600).TextColor(ColorAccent).SingleLine()
+					})
+					if moreBtn.Clicked() {
+						st.AuthorsExpanded = true
 					}
-					if au.AlreadyCachedCount > 0 {
-						cntParts = append(cntParts, fmt.Sprintf("已缓存 %d", au.AlreadyCachedCount))
+				}
+			})
+		}
+	}
+
+	// 3. Selection bar for importable items (global when SubFilter == "", scoped when a subscription is active).
+	if plan.ReadyCount > 0 || plan.PendingAutoCacheCount > 0 {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().ClipX().Children(func() {
+			if st.SubFilter == "" {
+				selText := fmt.Sprintf("已选 %d / %d 项待导入（约 %s）", selectedCount, plan.ReadyCount, FormatBytes(selectedBytes))
+				if plan.PendingAutoCacheCount > 0 {
+					selText = fmt.Sprintf("已选 %d 项（默认待导入 %d · 待自动缓存 %d · 约 %s）",
+						selectedCount, plan.ReadyCount, plan.PendingAutoCacheCount, FormatBytes(selectedBytes))
+				}
+				ui.Text(c, selText).FontSize(12).FontWeight(600).TextColor(ColorTextMain).MaxLines(2)
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().ClipX().Children(func() {
+					if plan.ReadyCount > 0 {
+						if OutlinePillButton(c, "全选待导入", "本地导入全选待导入").Clicked() {
+							a.selectAllLocalImportReady(true)
+						}
 					}
-					if au.EmptyDirCount > 0 {
-						cntParts = append(cntParts, fmt.Sprintf("空目录 %d", au.EmptyDirCount))
+					if OutlinePillButton(c, "取消全选", "本地导入取消全选").Disabled(selectedCount == 0).Clicked() {
+						a.selectAllLocalImportReady(false)
 					}
-					if len(cntParts) > 0 {
-						ui.Text(c, strings.Join(cntParts, " · ")).FontSize(11).TextColor(ColorTextMuted).SingleLine().Shrink(0)
+				})
+			} else {
+				scopePrefix := "当前订阅"
+				if st.SubFilter == service.LocalImportUnsubscribedFilterKey {
+					scopePrefix = "未订阅"
+				}
+				selText := fmt.Sprintf("%s已选 %d / %d 项（总计已选 %d 项，约 %s）",
+					scopePrefix, subSelected, subImportable, selectedCount, FormatBytes(selectedBytes))
+				ui.Text(c, selText).FontSize(12).FontWeight(600).TextColor(ColorTextMain).MaxLines(2)
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().ClipX().Children(func() {
+					if OutlinePillButton(c, "全选当前订阅", "本地导入全选当前订阅").Disabled(subImportable == 0).Clicked() && subImportable > 0 {
+						a.selectLocalImportSubscription(st.SubFilter, true)
+					}
+					if OutlinePillButton(c, "取消当前订阅", "本地导入取消当前订阅").Disabled(subSelected == 0).Clicked() && subSelected > 0 {
+						a.selectLocalImportSubscription(st.SubFilter, false)
+					}
+					if OutlinePillButton(c, "取消全选", "本地导入取消全选").Disabled(selectedCount == 0).Clicked() && selectedCount > 0 {
+						a.selectAllLocalImportReady(false)
 					}
 				})
 			}
-		})
-	}
-
-	// 3. Selection bar for importable items.
-	if plan.ReadyCount > 0 || plan.PendingAutoCacheCount > 0 {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().ClipX().Children(func() {
-			selText := fmt.Sprintf("已选 %d / %d 项待导入（约 %s）", selectedCount, plan.ReadyCount, FormatBytes(selectedBytes))
-			if plan.PendingAutoCacheCount > 0 {
-				selText = fmt.Sprintf("已选 %d 项（默认待导入 %d · 待自动缓存 %d · 约 %s）",
-					selectedCount, plan.ReadyCount, plan.PendingAutoCacheCount, FormatBytes(selectedBytes))
-			}
-			ui.Text(c, selText).FontSize(12).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-				if plan.ReadyCount > 0 {
-					if OutlinePillButton(c, "全选待导入", "本地导入全选待导入").Clicked() {
-						a.selectAllLocalImportReady(true)
-					}
-				}
-				if OutlinePillButton(c, "取消全选", "本地导入取消全选").Disabled(selectedCount == 0).Clicked() {
-					a.selectAllLocalImportReady(false)
-				}
-			})
 		})
 	}
 
@@ -606,7 +869,7 @@ func (a *App) renderLocalImportPreviewBody(c *ui.Context, plan *service.LocalBil
 	ui.Column(c).FillWidth().Gap(6).ClipX().Children(func() {
 		for idx := range plan.Candidates {
 			cand := plan.Candidates[idx]
-			if !localImportMatchesFilter(cand, st.Filter) {
+			if !localImportMatchesFilters(cand, st.Filter, st.SubFilter) {
 				continue
 			}
 			if shown >= maxRows {
@@ -685,6 +948,9 @@ func (a *App) renderLocalImportCandidateRow(c *ui.Context, idx int, cand service
 			} else {
 				meta = append(meta, cand.AuthorName+" (本地分组)")
 			}
+		}
+		if cand.SubscriptionName != "" && cand.SubscriptionName != cand.AuthorName {
+			meta = append(meta, "订阅："+cand.SubscriptionName)
 		}
 		if cand.PubDate != "" {
 			meta = append(meta, cand.PubDate)

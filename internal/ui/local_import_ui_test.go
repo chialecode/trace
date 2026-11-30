@@ -477,3 +477,220 @@ func TestLocalImportModalEndToEndAndPendingAutoCache(t *testing.T) {
 		t.Fatalf("expected inline error for non-existent directory; texts=%v", tt.Texts())
 	}
 }
+
+func TestLocalImportSubscriptionFilterScopedSelectionAndExpandableAuthors(t *testing.T) {
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+
+	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
+		t.Fatalf("ImportCookie: %v", err)
+	}
+	app.CompleteLogin()
+
+	// Create two subscriptions:
+	// 1) "科技观察": 2 Bilibili accounts (multi-account), fullCache disabled so candidates are default Ready.
+	readyRules := subscription.SubRules{ScheduledCheck: true, FullCache: false}
+	subTech, err := app.backend.CreateSubscription("科技观察", "", []subscription.AccountRef{
+		{Site: "bilibili", UID: "81001", Name: "科技主号"},
+		{Site: "bilibili", UID: "81002", Name: "科技小号"},
+	}, readyRules)
+	if err != nil {
+		t.Fatalf("CreateSubscription(tech): %v", err)
+	}
+	// 2) "待首扫频道": fullCache enabled and unswept -> pending_auto_cache (unchecked by default).
+	subPending, err := app.backend.CreateSubscription("待首扫频道", "", []subscription.AccountRef{
+		{Site: "bilibili", UID: "81003", Name: "新订阅作者"},
+	}, subscription.DefaultSubRules())
+	if err != nil {
+		t.Fatalf("CreateSubscription(pending): %v", err)
+	}
+
+	srcRoot := t.TempDir()
+	mp4Tech1 := buildUITestMP4(t, 60)
+	mp4Pend1 := buildUITestMP4(t, 45)
+	mp4Pend2 := buildUITestMP4(t, 50)
+	mp4Unsub := buildUITestMP4(t, 55)
+	m4sTech2, err := download.BuildSyntheticVideoM4S(60, 30)
+	if err != nil {
+		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
+	}
+
+	writeUITestFile(t, filepath.Join(srcRoot, "科技主号", "2024-09-01 科技主号视频", "1 正片.mp4"), mp4Tech1)
+	writeUITestFile(t, filepath.Join(srcRoot, "科技小号", "2024-09-02 科技小号静音流", "1 仅视频.m4s"), m4sTech2)
+	writeUITestFile(t, filepath.Join(srcRoot, "新订阅作者", "2024-09-03 待自动缓存一", "1 正片.mp4"), mp4Pend1)
+	writeUITestFile(t, filepath.Join(srcRoot, "新订阅作者", "2024-09-04 待自动缓存二", "1 正片.mp4"), mp4Pend2)
+	writeUITestFile(t, filepath.Join(srcRoot, "未订阅作者", "2024-09-05 未订阅常规视频", "1 正片.mp4"), mp4Unsub)
+
+	// Bind UI dispatch queue BEFORE any async scan/import for -race safety.
+	_, drainUI, waitIdle := bindTestUIQueue(app)
+	defer waitIdle()
+
+	app.Navigate(RouteLibrary)
+	app.openLocalImportDialog()
+	app.LocalImport.Path = srcRoot
+
+	tt := ui.NewTester(app.View, 1280, 860)
+	clickMust(t, tt, "扫描本地视频文件夹")
+	drainUI()
+	waitLocalImportJobStatus(t, app, drainUI, app.LocalImport.JobID, service.TransferReady)
+	drainUI()
+	tt.Frame()
+
+	plan := app.LocalImport.Plan
+	if plan == nil || len(plan.Subscriptions) != 3 {
+		t.Fatalf("expected 3 subscription groups, got plan=%+v", plan)
+	}
+	// Collect candidate IDs by title for exact assertions.
+	idByTitle := map[string]string{}
+	for _, c := range plan.Candidates {
+		idByTitle[c.Title] = c.ID
+	}
+	// Initial selection: tech1, tech2, unsub checked; pend1, pend2 unchecked.
+	if !app.LocalImport.Selected[idByTitle["科技主号视频"]] ||
+		!app.LocalImport.Selected[idByTitle["科技小号静音流"]] ||
+		!app.LocalImport.Selected[idByTitle["未订阅常规视频"]] ||
+		app.LocalImport.Selected[idByTitle["待自动缓存一"]] ||
+		app.LocalImport.Selected[idByTitle["待自动缓存二"]] {
+		t.Fatalf("unexpected initial selection: %+v", app.LocalImport.Selected)
+	}
+
+	// Render across 1280, 1000, 720 widths without overflow and verify subscription filter bar & badges.
+	for _, w := range []int{1280, 1000, 720} {
+		tw := ui.NewTester(app.View, w, 860)
+		dlg, ok := tw.Find("导入本地视频对话框")
+		if !ok || dlg.X < -0.5 || dlg.X+dlg.W > float32(w)+0.5 {
+			t.Fatalf("width=%d: dialog out of bounds: ok=%v rect=%+v", w, ok, dlg)
+		}
+		if _, ok := tw.Find("本地导入按订阅筛选栏"); !ok {
+			t.Fatalf("width=%d: missing 本地导入按订阅筛选栏", w)
+		}
+		if !tw.HasText("科技观察 2/2") || !tw.HasText("待首扫频道 0/2") || !tw.HasText("未订阅 1/1") {
+			t.Fatalf("width=%d: missing expected subscription chips; texts=%v", w, tw.Texts())
+		}
+		if !tw.HasText("订阅：科技观察") {
+			t.Fatalf("width=%d: expected subscription badge '订阅：科技观察' on author row", w)
+		}
+	}
+
+	// 1. Click subscription filter chip "科技观察" -> narrows candidate list + combines with status filter!
+	clickMust(t, tt, "本地导入订阅筛选：科技观察")
+	if app.LocalImport.SubFilter != "sub:"+subTech.ID {
+		t.Fatalf("SubFilter = %q, want sub:%s", app.LocalImport.SubFilter, subTech.ID)
+	}
+	if !tt.HasText("科技主号视频") || !tt.HasText("科技小号静音流") {
+		t.Fatalf("expected both 科技观察 candidates visible; texts=%v", tt.Texts())
+	}
+	if tt.HasText("待自动缓存一") || tt.HasText("未订阅常规视频") {
+		t.Fatalf("candidates outside 科技观察 should be hidden; texts=%v", tt.Texts())
+	}
+	// Combine with scoped status chip ("静音 .m4s 转换 1").
+	clickMust(t, tt, "本地导入筛选：静音 .m4s 转换 1")
+	if !tt.HasText("科技小号静音流") || tt.HasText("科技主号视频") {
+		t.Fatalf("combined sub+status filter failed; texts=%v", tt.Texts())
+	}
+	clickMust(t, tt, "本地导入筛选：全部 2")
+
+	// 2. "取消当前订阅" deselects ONLY 科技观察 while preserving 未订阅 selection!
+	clickMust(t, tt, "本地导入取消当前订阅")
+	if app.LocalImport.Selected[idByTitle["科技主号视频"]] || app.LocalImport.Selected[idByTitle["科技小号静音流"]] {
+		t.Fatalf("expected 科技观察 items to be deselected, got %+v", app.LocalImport.Selected)
+	}
+	if !app.LocalImport.Selected[idByTitle["未订阅常规视频"]] {
+		t.Fatal("deselecting 科技观察 must preserve 未订阅 selection")
+	}
+	if !tt.HasText("当前订阅已选 0 / 2 项（总计已选 1 项") {
+		t.Fatalf("expected scoped selection summary for 科技观察; texts=%v", tt.Texts())
+	}
+
+	// Clicking the active subscription chip again toggles back to "" (全部订阅).
+	clickMust(t, tt, "本地导入订阅筛选：科技观察")
+	if app.LocalImport.SubFilter != "" {
+		t.Fatalf("expected toggling active chip to reset SubFilter, got %q", app.LocalImport.SubFilter)
+	}
+
+	// 3. Click author row "新订阅作者" to jump straight to 待首扫频道, then 1-click "全选当前订阅"
+	//    on a PendingAutoCache-only subscription!
+	clickMust(t, tt, "按订阅筛选作者：新订阅作者")
+	if app.LocalImport.SubFilter != "sub:"+subPending.ID {
+		t.Fatalf("author row click SubFilter = %q, want sub:%s", app.LocalImport.SubFilter, subPending.ID)
+	}
+	clickMust(t, tt, "本地导入全选当前订阅")
+	if !app.LocalImport.Selected[idByTitle["待自动缓存一"]] || !app.LocalImport.Selected[idByTitle["待自动缓存二"]] {
+		t.Fatalf("expected 全选当前订阅 to select both pending_auto_cache items in 待首扫频道, got %+v", app.LocalImport.Selected)
+	}
+	if app.LocalImport.Selected[idByTitle["科技主号视频"]] || app.LocalImport.Selected[idByTitle["科技小号静音流"]] {
+		t.Fatal("全选当前订阅 on 待首扫频道 must NOT alter 科技观察 selections")
+	}
+	if !app.LocalImport.Selected[idByTitle["未订阅常规视频"]] {
+		t.Fatal("全选当前订阅 on 待首扫频道 must preserve 未订阅 selection")
+	}
+
+	// 4. Starting import passes ONLY the 3 checked items across subscriptions (2 from 待首扫频道 + 1 from 未订阅).
+	clickMust(t, tt, "开始导入本地视频")
+	drainUI()
+	waitLocalImportJobStatus(t, app, drainUI, app.LocalImport.JobID, service.TransferDone)
+	drainUI()
+	tt.Frame()
+	if app.LocalImport.Summary == nil || app.LocalImport.Summary.Imported != 3 || app.LocalImport.Summary.Skipped != 2 {
+		t.Fatalf("expected Imported=3 Skipped=2, got %+v", app.LocalImport.Summary)
+	}
+	if app.LocalImport.SubFilter != "" {
+		t.Fatalf("expected SubFilter reset after completion, got %q", app.LocalImport.SubFilter)
+	}
+	app.reloadLibraryItems()
+	gotTitles := map[string]bool{}
+	for _, it := range app.LibraryItems {
+		gotTitles[it.Title] = true
+	}
+	for _, want := range []string{"待自动缓存一", "待自动缓存二", "未订阅常规视频"} {
+		if !gotTitles[want] {
+			t.Fatalf("expected %q to be imported; gotTitles=%v", want, gotTitles)
+		}
+	}
+	for _, excluded := range []string{"科技主号视频", "科技小号静音流"} {
+		if gotTitles[excluded] {
+			t.Fatalf("deselected item %q must NOT be imported; gotTitles=%v", excluded, gotTitles)
+		}
+	}
+
+	// 5. Verify SubFilter resets on new scan & abandon, and >12 authors expand/collapse toggle works cleanly.
+	manyAuthors := make([]service.LocalBilibiliAuthorSummary, 15)
+	for i := range manyAuthors {
+		name := "批量作者" + string(rune('A'+i))
+		manyAuthors[i] = service.LocalBilibiliAuthorSummary{
+			FolderName:   name,
+			ResolvedUID:  "local_test_" + string(rune('a'+i)),
+			ResolvedName: name,
+			UIDSource:    service.LocalUIDSourceSynthetic,
+			ReadyCount:   1,
+		}
+	}
+	// Start a real scan so TransferJob is Ready, then swap in our synthetic 15-author plan to test UI expand/collapse & abandon reset.
+	app.openLocalImportDialog()
+	app.LocalImport.Path = srcRoot
+	app.startLocalImportScan()
+	waitLocalImportJobStatus(t, app, drainUI, app.LocalImport.JobID, service.TransferReady)
+	drainUI()
+	app.LocalImport.Plan.Authors = manyAuthors
+	app.LocalImport.SubFilter = ""
+	app.LocalImport.AuthorsExpanded = false
+	tt.Frame()
+	if !tt.HasText("展开全部 15 组作者") || tt.HasText("批量作者O") {
+		t.Fatalf("expected >12 authors initially collapsed with expand toggle; texts=%v", tt.Texts())
+	}
+	clickMust(t, tt, "本地导入展开全部作者")
+	if !app.LocalImport.AuthorsExpanded || !tt.HasText("批量作者O") || !tt.HasText("收起作者列表") {
+		t.Fatalf("expected all 15 authors visible after expanding; expanded=%v texts=%v", app.LocalImport.AuthorsExpanded, tt.Texts())
+	}
+	clickMust(t, tt, "本地导入收起作者列表")
+	if app.LocalImport.AuthorsExpanded || tt.HasText("批量作者O") {
+		t.Fatalf("expected authors collapsed again; expanded=%v", app.LocalImport.AuthorsExpanded)
+	}
+	app.LocalImport.SubFilter = service.LocalImportUnsubscribedFilterKey
+	tt.Frame()
+	clickMust(t, tt, "放弃本地导入")
+	drainUI()
+	if app.LocalImport.SubFilter != "" || app.LocalImport.AuthorsExpanded {
+		t.Fatalf("expected abandon to reset SubFilter & AuthorsExpanded, got sub=%q exp=%v", app.LocalImport.SubFilter, app.LocalImport.AuthorsExpanded)
+	}
+}
