@@ -168,6 +168,70 @@ func TestWeiboCacheStandardVersionAndOfflineHelpers(t *testing.T) {
 	if mergedKeep.CacheStandardVersion != WeiboCacheStandardVersion {
 		t.Fatalf("MergeItemMetadata v3+v2 CacheStandardVersion = %d, want %d", mergedKeep.CacheStandardVersion, WeiboCacheStandardVersion)
 	}
+
+	// Decoupled WeiboNoWMState semantics (Issue #252):
+	// 1. v6 + "pending" triggers backfill when removeWM=true, skips when removeWM=false,
+	//    and stops once companions exist or SkipAutoRecheck/ArchivedOf is set.
+	v6Pending := staticMissing
+	v6Pending.CacheStandardVersion = WeiboCacheStandardVersion
+	v6Pending.WeiboNoWMState = WeiboNoWMStatePending
+	if !WeiboNeedsNoWMBackfill(v6Pending, true) {
+		t.Fatal("v6 + WeiboNoWMState=pending must trigger WeiboNeedsNoWMBackfill when removeWatermark=true")
+	}
+	if WeiboNeedsNoWMBackfill(v6Pending, false) {
+		t.Fatal("v6 + WeiboNoWMState=pending must NOT trigger WeiboNeedsNoWMBackfill when removeWatermark=false")
+	}
+	if WeiboNoWMAlreadyEvaluated(v6Pending) {
+		t.Fatal("v6 + WeiboNoWMState=pending must NOT report WeiboNoWMAlreadyEvaluated")
+	}
+	v6PendingSkip := v6Pending
+	v6PendingSkip.SkipAutoRecheck = true
+	if WeiboNeedsNoWMBackfill(v6PendingSkip, true) {
+		t.Fatal("v6 + pending with SkipAutoRecheck=true must return false")
+	}
+	v6PendingArch := v6Pending
+	v6PendingArch.ArchivedOf = "weibo:dynamic:5090000000000001"
+	if WeiboNeedsNoWMBackfill(v6PendingArch, true) {
+		t.Fatal("v6 + pending archived snapshot must return false")
+	}
+	v6PendingHasComp := hasCompanion
+	v6PendingHasComp.CacheStandardVersion = WeiboCacheStandardVersion
+	v6PendingHasComp.WeiboNoWMState = WeiboNoWMStatePending
+	if WeiboNeedsNoWMBackfill(v6PendingHasComp, true) {
+		t.Fatal("v6 + pending with all companions present must return false")
+	}
+
+	// 2. "checked" never triggers backfill even on <v3 or when companions are absent (404 / dedup).
+	checkedItem := staticMissing
+	checkedItem.CacheStandardVersion = 2
+	checkedItem.WeiboNoWMState = WeiboNoWMStateChecked
+	if WeiboNeedsNoWMBackfill(checkedItem, true) || !WeiboNoWMAlreadyEvaluated(checkedItem) {
+		t.Fatal("WeiboNoWMState=checked must suppress backfill and report already evaluated")
+	}
+
+	// 3. Legacy v3/v4/v5/v6 manifests with empty WeiboNoWMState (prior 404) NEVER spuriously re-trigger!
+	for _, legacyVer := range []int{3, 4, 5, 6} {
+		leg := staticMissing
+		leg.CacheStandardVersion = legacyVer
+		leg.WeiboNoWMState = ""
+		if WeiboNeedsNoWMBackfill(leg, true) {
+			t.Fatalf("legacy v%d manifest with empty WeiboNoWMState must NOT spuriously re-trigger NoWM backfill", legacyVer)
+		}
+		if !WeiboNoWMAlreadyEvaluated(leg) {
+			t.Fatalf("legacy v%d manifest with empty WeiboNoWMState must report WeiboNoWMAlreadyEvaluated=true", legacyVer)
+		}
+	}
+	for _, oldVer := range []int{0, 1, 2} {
+		old := staticMissing
+		old.CacheStandardVersion = oldVer
+		old.WeiboNoWMState = ""
+		if !WeiboNeedsNoWMBackfill(old, true) || WeiboNoWMAlreadyEvaluated(old) {
+			t.Fatalf("legacy v%d manifest with empty WeiboNoWMState must remain eligible for NoWM backfill", oldVer)
+		}
+	}
+	if !WeiboHasStaticImageSlots(staticMissing) || !WeiboHasStaticImageSlots(hasCompanion) || WeiboHasStaticImageSlots(gifOnly) {
+		t.Fatal("WeiboHasStaticImageSlots mismatch on static/companion/gif samples")
+	}
 }
 
 func TestListItemsMetaOnlyBySiteNo200Cap(t *testing.T) {

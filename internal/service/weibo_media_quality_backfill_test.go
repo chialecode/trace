@@ -1359,3 +1359,447 @@ func TestWeiboV6E2EBackfillRepairsDefectsAndConvergesWithoutLoop(t *testing.T) {
 		}
 	}
 }
+
+func TestWeiboNoWMDecoupledRemoveWMFalseQualityBackfillThenToggleTrueFastCDN(t *testing.T) {
+	const (
+		uid       = "100252"
+		midLowImg = "5099850000000001"
+		midMixCov = "5099850000000002"
+		midLegV5  = "5099850000000003"
+		midTierA  = "5099850000000004"
+	)
+	mblogLowImg, _ := weibo.MidToMblogID(midLowImg)
+	mblogMixCov, _ := weibo.MidToMblogID(midMixCov)
+	mblogLegV5, _ := weibo.MidToMblogID(midLegV5)
+
+	jpg720 := makeServiceTestJPEG(t, 720, 1280, color.RGBA{R: 120, G: 110, B: 90, A: 255})
+	jpg1080 := makeServiceTestJPEG(t, 1080, 1920, color.RGBA{R: 40, G: 140, B: 210, A: 255})
+	jpg1200 := makeServiceTestJPEG(t, 1200, 1600, color.RGBA{R: 50, G: 150, B: 110, A: 255})
+	nowm1080 := makeServiceTestJPEG(t, 1080, 1920, color.RGBA{R: 200, G: 90, B: 60, A: 255})
+	nowm1200 := makeServiceTestJPEG(t, 1200, 1600, color.RGBA{R: 210, G: 130, B: 40, A: 255})
+	cov480 := makeServiceTestJPEG(t, 480, 853, color.RGBA{R: 160, G: 100, B: 50, A: 255})
+	cov1080 := makeServiceTestJPEG(t, 1080, 1920, color.RGBA{R: 70, G: 190, B: 100, A: 255})
+	mp4Base := makeServiceSyntheticMP4(t, 90, 30)
+
+	var (
+		showCalls   atomic.Int32
+		osLargeHits atomic.Int32
+		legV5Hits   atomic.Int32
+	)
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/ajax/setting/getBasicInfo":
+			_, _ = w.Write([]byte(`{"ok":1,"data":{"screen_name":"合成账号"}}`))
+		case "/ajax/profile/info":
+			_, _ = w.Write([]byte(`{"ok":1,"data":{"user":{"idstr":"100252","screen_name":"合成账号","statuses_count":4}}}`))
+		case "/ajax/statuses/show":
+			showCalls.Add(1)
+			id := strings.TrimSpace(r.URL.Query().Get("id"))
+			switch id {
+			case midLowImg, mblogLowImg:
+				_, _ = w.Write([]byte(fmt.Sprintf(`{
+					"ok":1,"idstr":%q,"mblogid":%q,"text_raw":"关闭无水印低清静图升级",
+					"user":{"idstr":%q,"screen_name":"合成博主"},
+					"pic_ids":["decouple_img_01"],
+					"pic_infos":{"decouple_img_01":{"pic_id":"decouple_img_01","type":"pic","largest":{"url":"https://wx1.sinaimg.cn/large/decouple_img_01.jpg","width":1080,"height":1920}}}
+				}`, midLowImg, mblogLowImg, uid)))
+			case midMixCov, mblogMixCov:
+				_, _ = w.Write([]byte(fmt.Sprintf(`{
+					"ok":1,"idstr":%q,"mblogid":%q,"text_raw":"关闭无水印混排封面升级",
+					"user":{"idstr":%q,"screen_name":"合成博主"},
+					"mix_media_info":{"items":[
+						{
+							"type":"pic","id":"decouple_mix_img",
+							"data":{"pic_id":"decouple_mix_img","largest":{"url":"https://wx1.sinaimg.cn/large/decouple_mix_img.jpg","width":1200,"height":1600}}
+						},
+						{
+							"type":"video","id":"1034:%s",
+							"data":{
+								"object_id":"1034:%s",
+								"media_info":{
+									"duration":3,
+									"big_pic_info":{"largest":{"url":"https://wx2.sinaimg.cn/large/decouple_mix_hd_cov.jpg","width":1080,"height":1920}},
+									"playback_list":[{"meta":{"label":"mp4_720p","quality_index":720,"quality_label":"720P"},"play_info":{"mime":"video/mp4","url":"https://f.video.weibocdn.com/decouple_mix_vid.mp4","width":640,"height":360,"fps":30,"bitrate":8000000,"duration":3}}]
+								}
+							}
+						}
+					]}
+				}`, midMixCov, mblogMixCov, uid, midMixCov, midMixCov)))
+			case midLegV5, mblogLegV5:
+				_, _ = w.Write([]byte(fmt.Sprintf(`{
+					"ok":1,"idstr":%q,"mblogid":%q,"text_raw":"旧v5已检404不重复抓",
+					"user":{"idstr":%q,"screen_name":"合成博主"},
+					"pic_ids":["legacy_v5_404_pic"],
+					"pic_infos":{"legacy_v5_404_pic":{"pic_id":"legacy_v5_404_pic","type":"pic","largest":{"url":"https://wx1.sinaimg.cn/large/legacy_v5_404_pic.jpg","width":1200,"height":1600}}}
+				}`, midLegV5, mblogLegV5, uid)))
+			default:
+				http.NotFound(w, r)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer apiSrv.Close()
+
+	mediaRT := serviceRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		p := r.URL.Path
+		if strings.Contains(p, "legacy_v5_404_pic") {
+			legV5Hits.Add(1)
+		}
+		if strings.Contains(p, "/oslarge/") {
+			osLargeHits.Add(1)
+		}
+		switch {
+		case strings.Contains(p, "/oslarge/decouple_img_01.jpg"):
+			return &http.Response{StatusCode: http.StatusOK, ContentLength: int64(len(nowm1080)), Header: http.Header{"Content-Type": []string{"image/jpeg"}}, Body: io.NopCloser(bytes.NewReader(nowm1080))}, nil
+		case strings.Contains(p, "/oslarge/decouple_tiera_01.jpg"):
+			return &http.Response{StatusCode: http.StatusOK, ContentLength: int64(len(nowm1200)), Header: http.Header{"Content-Type": []string{"image/jpeg"}}, Body: io.NopCloser(bytes.NewReader(nowm1200))}, nil
+		case strings.Contains(p, "/oslarge/"):
+			return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{"Content-Type": []string{"text/plain"}}, Body: io.NopCloser(strings.NewReader("404"))}, nil
+		case strings.Contains(p, "decouple_img_01.jpg"):
+			return &http.Response{StatusCode: http.StatusOK, ContentLength: int64(len(jpg1080)), Header: http.Header{"Content-Type": []string{"image/jpeg"}}, Body: io.NopCloser(bytes.NewReader(jpg1080))}, nil
+		case strings.Contains(p, "decouple_mix_img.jpg"):
+			return &http.Response{StatusCode: http.StatusOK, ContentLength: int64(len(jpg1200)), Header: http.Header{"Content-Type": []string{"image/jpeg"}}, Body: io.NopCloser(bytes.NewReader(jpg1200))}, nil
+		case strings.Contains(p, "decouple_mix_hd_cov.jpg"):
+			return &http.Response{StatusCode: http.StatusOK, ContentLength: int64(len(cov1080)), Header: http.Header{"Content-Type": []string{"image/jpeg"}}, Body: io.NopCloser(bytes.NewReader(cov1080))}, nil
+		case strings.Contains(p, "decouple_mix_vid.mp4"):
+			return &http.Response{StatusCode: http.StatusOK, ContentLength: int64(len(mp4Base)), Header: http.Header{"Content-Type": []string{"video/mp4"}}, Body: io.NopCloser(bytes.NewReader(mp4Base))}, nil
+		default:
+			return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{"Content-Type": []string{"text/plain"}}, Body: io.NopCloser(strings.NewReader("404"))}, nil
+		}
+	})
+
+	clock := newFakeQueueClock(time.Date(2026, 11, 29, 15, 0, 0, 0, time.UTC))
+	b, err := NewBackend(Options{
+		Locations:        testLocations(t),
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+		CacheQueueClock:  clock,
+		CacheQueueRand:   func(n int) int { return n / 2 },
+		CacheQueuePacing: &CacheQueuePacing{
+			ItemMinDelay: 2 * time.Second, ItemMaxDelay: 2 * time.Second,
+			FastCDNMinDelay: time.Second, FastCDNMaxDelay: time.Second,
+			LongRestMinItems: 10, LongRestMaxItems: 10,
+			LongRestMinDelay: time.Minute, LongRestMaxDelay: time.Minute,
+			BackoffCoolMinDelay: time.Minute, BackoffCoolMaxDelay: time.Minute,
+		},
+		WeiboOpts: weibo.ClientOptions{
+			Endpoints: weibo.Endpoints{
+				PCBasicInfo:  apiSrv.URL + "/ajax/setting/getBasicInfo",
+				ProfileInfo:  apiSrv.URL + "/ajax/profile/info",
+				StatusesShow: apiSrv.URL + "/ajax/statuses/show",
+			},
+			MinInterval:    -1,
+			JitterMax:      -1,
+			AllowLocalhost: true,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	ctx := context.Background()
+	if _, err := b.LoginWithCookie(ctx, "weibo", "SUB=SYNTH_DEC252; SUBP=SYNTH_SUBP252", ""); err != nil {
+		t.Fatal(err)
+	}
+	b.dl.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper { return mediaRT })
+	b.dl.SetImageCDNFallbackProviders(nil)
+
+	// Start with WeiboRemoveWatermark = false!
+	cfg := b.GetSettings()
+	cfg.WeiboRemoveWatermark = false
+	if _, err := b.UpdateSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	// Item 1: v2 static-image post with low-res 720x1280 image (missing NoWM).
+	dirLow := filepath.Join(b.lib.CacheDir(), "weibo", uid, "posts", midLowImg)
+	mfLow := writeVerifiedLocalFile(t, dirLow, "images/01.jpg", jpg720, "image", 720, 1280, 0)
+	if _, err := b.lib.SaveItem(dirLow, library.ItemMetadata{
+		Version: 1, ID: "dynamic:" + midLowImg, Site: "weibo", Kind: "dynamic", Status: "complete",
+		Title: "关闭无水印低清静图升级", Text: "关闭无水印低清静图升级", CacheStandardVersion: 2,
+		Author:    library.ItemAuthor{Site: "weibo", UID: uid, Name: "合成博主"},
+		AssetIDs:  []string{"decouple_img_01"},
+		Media:     []library.MediaFile{mfLow},
+		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "decouple_img_01", Image: "images/01.jpg", Width: 720, Height: 1280}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Item 2: v2 mixed post (clean 1200x1600 static image missing NoWM + video with low-res 480x853 cover).
+	dirMix := filepath.Join(b.lib.CacheDir(), "weibo", uid, "posts", midMixCov)
+	mfMixImg := writeVerifiedLocalFile(t, dirMix, "images/01.jpg", jpg1200, "image", 1200, 1600, 0)
+	mfMixCov := writeVerifiedLocalFile(t, dirMix, "images/02.jpg", cov480, "cover", 480, 853, 0)
+	mfMixVid := writeVerifiedLocalFile(t, dirMix, "images/02.mp4", mp4Base, "video", 640, 360, 3)
+	if _, err := b.lib.SaveItem(dirMix, library.ItemMetadata{
+		Version: 1, ID: "dynamic:" + midMixCov, Site: "weibo", Kind: "dynamic", Status: "complete",
+		Title: "关闭无水印混排封面升级", Text: "关闭无水印混排封面升级", CacheStandardVersion: 2,
+		Author:   library.ItemAuthor{Site: "weibo", UID: uid, Name: "合成博主"},
+		AssetIDs: []string{"decouple_mix_img", "1034:" + midMixCov},
+		Media:    []library.MediaFile{mfMixImg, mfMixCov, mfMixVid},
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "image", MediaID: "decouple_mix_img", Image: "images/01.jpg", Width: 1200, Height: 1600},
+			{
+				Index: 2, Kind: "video", MediaID: "1034:" + midMixCov, Cover: "images/02.jpg", Video: "images/02.mp4",
+				Width: 640, Height: 360, Duration: 3,
+				VideoInfo: &library.DouyinVideoInfo{MediaID: "1034:" + midMixCov, File: "images/02.mp4", Width: 640, Height: 360, FPS: 30, Bitrate: 120000},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Item 3: legacy v5 item with WeiboNoWMState=="" and missing NN_nowm (prior 404).
+	dirLeg := filepath.Join(b.lib.CacheDir(), "weibo", uid, "posts", midLegV5)
+	mfLeg := writeVerifiedLocalFile(t, dirLeg, "images/01.jpg", jpg1200, "image", 1200, 1600, 0)
+	legItem, err := b.lib.SaveItem(dirLeg, library.ItemMetadata{
+		Version: 1, ID: "dynamic:" + midLegV5, Site: "weibo", Kind: "dynamic", Status: "complete",
+		Title: "旧v5已检404不重复抓", Text: "旧v5已检404不重复抓", CacheStandardVersion: 5,
+		WeiboNoWMState: "",
+		Author:         library.ItemAuthor{Site: "weibo", UID: uid, Name: "合成博主"},
+		AssetIDs:       []string{"legacy_v5_404_pic"},
+		Media:          []library.MediaFile{mfLeg},
+		NotePages:      []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "legacy_v5_404_pic", Image: "images/01.jpg", Width: 1200, Height: 1600}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Item 4: v2 static-image post with legacy inline URL only (Tier A offline cleanup, clean 1200x1600 image).
+	dirTierA := filepath.Join(b.lib.CacheDir(), "weibo", uid, "posts", midTierA)
+	mfTierA := writeVerifiedLocalFile(t, dirTierA, "images/01.jpg", jpg1200, "image", 1200, 1600, 0)
+	if _, err := b.lib.SaveItem(dirTierA, library.ItemMetadata{
+		Version: 1, ID: "dynamic:" + midTierA, Site: "weibo", Kind: "dynamic", Status: "complete",
+		Title: "离线链接 (https://example.com/252)", Text: "离线链接 (https://example.com/252)", CacheStandardVersion: 2,
+		Author:    library.ItemAuthor{Site: "weibo", UID: uid, Name: "合成博主"},
+		AssetIDs:  []string{"decouple_tiera_01"},
+		Media:     []library.MediaFile{mfTierA},
+		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "decouple_tiera_01", Image: "images/01.jpg", Width: 1200, Height: 1600}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Phase 1 (removeWM == false): BackfillSummary MUST catch low-res static image, mixed video cover, and Tier A link item!
+	sumOffBefore, err := b.BackfillSummary()
+	if err != nil {
+		t.Fatalf("BackfillSummary(removeWM=false before): %v", err)
+	}
+	if sumOffBefore.WeiboMissingNoWM != 0 || sumOffBefore.WeiboQualityItems != 2 || sumOffBefore.WeiboLegacyLinks != 1 || sumOffBefore.TotalItems != 3 {
+		t.Fatalf("removeWM=false BackfillSummary mismatch: got %+v, want Quality=2 LegacyLinks=1 NoWM=0 Total=3", sumOffBefore)
+	}
+
+	if err := b.dl.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	b.queue.Start(ctx)
+	runBackfillToCompletion := func(label string) {
+		t.Helper()
+		started, sErr := b.StartBackfill(ctx)
+		if sErr != nil || len(started) != 1 {
+			t.Fatalf("%s StartBackfill: started=%+v err=%v", label, started, sErr)
+		}
+		deadline := time.Now().Add(20 * time.Second)
+		for {
+			list := b.ListCacheQueue()
+			if len(list) == 1 && list[0].Status == CacheQueueCompleted {
+				break
+			}
+			if len(list) == 1 && (list[0].Status == CacheQueueStopped || list[0].Status == CacheQueuePaused) {
+				t.Fatalf("%s backfill halted unexpectedly: %+v", label, list[0])
+			}
+			if time.Now().After(deadline) {
+				raw, _ := json.Marshal(list)
+				t.Fatalf("%s timed out waiting for backfill; queues=%s", label, string(raw))
+			}
+			if _, ok := clock.AdvanceToNextTimer(); !ok {
+				time.Sleep(15 * time.Millisecond)
+			}
+		}
+	}
+
+	runBackfillToCompletion("phase1-removeWM-false")
+
+	if osLargeHits.Load() != 0 {
+		t.Fatalf("Phase 1 (removeWM=false) must make 0 /oslarge/ requests, got %d", osLargeHits.Load())
+	}
+	afterLow1, _, _ := b.lib.GetItem("weibo:dynamic:" + midLowImg)
+	if afterLow1.CacheStandardVersion != library.WeiboCacheStandardVersion ||
+		afterLow1.WeiboNoWMState != library.WeiboNoWMStatePending ||
+		afterLow1.NotePages[0].Width != 1080 || afterLow1.NotePages[0].Height != 1920 ||
+		afterLow1.NotePages[0].NoWatermark != "" {
+		t.Fatalf("Item 1 after removeWM=false backfill unexpected: std=%d state=%q pages=%+v",
+			afterLow1.CacheStandardVersion, afterLow1.WeiboNoWMState, afterLow1.NotePages)
+	}
+	afterMix1, _, _ := b.lib.GetItem("weibo:dynamic:" + midMixCov)
+	mixCovMF, hasMixCov := weiboFindMediaFileByRole(afterMix1.Media, "cover")
+	if afterMix1.CacheStandardVersion != library.WeiboCacheStandardVersion ||
+		afterMix1.WeiboNoWMState != library.WeiboNoWMStatePending ||
+		!hasMixCov || mixCovMF.Width != 1080 || mixCovMF.Height != 1920 ||
+		afterMix1.NotePages[0].NoWatermark != "" {
+		tasks, _ := b.dl.ListTasks()
+		confs, _ := b.ListCacheConflicts()
+		t.Fatalf("Item 2 mixed cover after removeWM=false backfill unexpected: std=%d state=%q cov=%+v pages=%+v tasks=%+v confs=%+v",
+			afterMix1.CacheStandardVersion, afterMix1.WeiboNoWMState, mixCovMF, afterMix1.NotePages, tasks, confs)
+	}
+	afterTierA1, _, _ := b.lib.GetItem("weibo:dynamic:" + midTierA)
+	if afterTierA1.CacheStandardVersion != library.WeiboCacheStandardVersion ||
+		afterTierA1.WeiboNoWMState != library.WeiboNoWMStatePending ||
+		len(afterTierA1.Links) != 1 {
+		t.Fatalf("Item 4 Tier A after removeWM=false backfill unexpected: std=%d state=%q links=%+v",
+			afterTierA1.CacheStandardVersion, afterTierA1.WeiboNoWMState, afterTierA1.Links)
+	}
+
+	// Convergence check under removeWM=false: 2nd BackfillSummary MUST return 0!
+	sumOffAfter, err := b.BackfillSummary()
+	if err != nil {
+		t.Fatalf("BackfillSummary(removeWM=false after): %v", err)
+	}
+	if sumOffAfter.TotalItems != 0 {
+		t.Fatalf("removeWM=false did not converge to 0 after backfill: %+v", sumOffAfter)
+	}
+
+	// Phase 2: Toggle WeiboRemoveWatermark = true!
+	// Must automatically catch all 3 v6+pending items via Fast CDN Bucket B (0 statuses/show calls!)
+	// while NEVER catching legacy v5 item (WeiboNoWMState=="").
+	cfg.WeiboRemoveWatermark = true
+	if _, err := b.UpdateSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify inspectWeiboCachedPostDeferred catches v6+pending Item 1 and skips legacy v5 Item 3.
+	postLow, err := b.weibo.GetPost(ctx, midLowImg)
+	if err != nil {
+		t.Fatalf("GetPost(midLowImg): %v", err)
+	}
+	if dec := b.inspectWeiboCachedPostDeferred(*postLow, afterLow1, QueueOriginFullCache); dec.action != inspectEnqueue {
+		t.Fatalf("inspectWeiboCachedPostDeferred(v6+pending, removeWM=true) = %+v, want inspectEnqueue", dec)
+	}
+	postLeg, err := b.weibo.GetPost(ctx, midLegV5)
+	if err != nil {
+		t.Fatalf("GetPost(midLegV5): %v", err)
+	}
+	if dec := b.inspectWeiboCachedPostDeferred(*postLeg, legItem, QueueOriginFullCache); dec.action != inspectSkipNoOp {
+		t.Fatalf("inspectWeiboCachedPostDeferred(legacy v5, removeWM=true) = %+v, want inspectSkipNoOp", dec)
+	}
+
+	sumOnBefore, err := b.BackfillSummary()
+	if err != nil {
+		t.Fatalf("BackfillSummary(removeWM=true before): %v", err)
+	}
+	if sumOnBefore.WeiboMissingNoWM != 3 || sumOnBefore.WeiboFastCDNCandidates != 3 || sumOnBefore.TotalItems != 3 {
+		t.Fatalf("toggling removeWM=true must catch 3 v6+pending items in Fast CDN Bucket B (excluding legacy v5), got %+v", sumOnBefore)
+	}
+
+	showCallsBeforePhase2 := showCalls.Load()
+	runBackfillToCompletion("phase2-removeWM-true")
+
+	if showCalls.Load() != showCallsBeforePhase2 {
+		t.Fatalf("Phase 2 Bucket B fast CDN must make 0 statuses/show calls, got %d new calls", showCalls.Load()-showCallsBeforePhase2)
+	}
+	if legV5Hits.Load() != 0 {
+		t.Fatalf("legacy v5 404 item must receive 0 CDN requests, got %d", legV5Hits.Load())
+	}
+
+	afterLow2, _, _ := b.lib.GetItem("weibo:dynamic:" + midLowImg)
+	if afterLow2.CacheStandardVersion != library.WeiboCacheStandardVersion ||
+		afterLow2.WeiboNoWMState != library.WeiboNoWMStateChecked ||
+		afterLow2.NotePages[0].NoWatermark != "images/01_nowm.jpg" {
+		t.Fatalf("Item 1 after Phase 2 unexpected: std=%d state=%q pages=%+v",
+			afterLow2.CacheStandardVersion, afterLow2.WeiboNoWMState, afterLow2.NotePages)
+	}
+	afterMix2, _, _ := b.lib.GetItem("weibo:dynamic:" + midMixCov)
+	if afterMix2.CacheStandardVersion != library.WeiboCacheStandardVersion ||
+		afterMix2.WeiboNoWMState != library.WeiboNoWMStateChecked ||
+		afterMix2.NotePages[0].NoWatermark != "" {
+		t.Fatalf("Item 2 (404 /oslarge/) after Phase 2 must preserve v6 and mark checked, got std=%d state=%q pages=%+v",
+			afterMix2.CacheStandardVersion, afterMix2.WeiboNoWMState, afterMix2.NotePages)
+	}
+	afterTierA2, _, _ := b.lib.GetItem("weibo:dynamic:" + midTierA)
+	if afterTierA2.CacheStandardVersion != library.WeiboCacheStandardVersion ||
+		afterTierA2.WeiboNoWMState != library.WeiboNoWMStateChecked ||
+		afterTierA2.NotePages[0].NoWatermark != "images/01_nowm.jpg" {
+		t.Fatalf("Item 4 after Phase 2 unexpected: std=%d state=%q pages=%+v",
+			afterTierA2.CacheStandardVersion, afterTierA2.WeiboNoWMState, afterTierA2.NotePages)
+	}
+
+	// Final convergence under removeWM=true: BackfillSummary MUST return 0!
+	sumOnAfter, err := b.BackfillSummary()
+	if err != nil {
+		t.Fatalf("BackfillSummary(removeWM=true after): %v", err)
+	}
+	if sumOnAfter.TotalItems != 0 {
+		t.Fatalf("removeWM=true did not converge to 0 after Fast CDN backfill: %+v", sumOnAfter)
+	}
+}
+
+func TestWeiboTier0SkipAutoRecheckAndOfflineStampNeverFabricatesChecked(t *testing.T) {
+	// 1. weiboCanStampV4Tier0 MUST refuse items with SkipAutoRecheck == true regardless of removeWM.
+	skipMeta := library.ItemMetadata{
+		Version:              1,
+		ID:                   "dynamic:5099800000000031",
+		Site:                 "weibo",
+		Kind:                 "dynamic",
+		Status:               "complete",
+		CacheStandardVersion: 2,
+		SkipAutoRecheck:      true,
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "image", MediaID: "skip_pic_01", Image: "images/01.jpg", Width: 1200, Height: 1600},
+		},
+	}
+	if weiboCanStampV4Tier0(skipMeta, false, 0) || weiboCanStampV4Tier0(skipMeta, true, 0) {
+		t.Fatal("weiboCanStampV4Tier0 must return false when SkipAutoRecheck is true")
+	}
+
+	// 2. stampWeiboStandardAndNoWMState on a < v3 static-image item missing NoWM NEVER fabricates "checked";
+	//    it MUST stamp v6 + "pending" so toggling WeiboRemoveWatermark=true later still catches it.
+	v2Missing := skipMeta
+	v2Missing.SkipAutoRecheck = false
+	stampWeiboStandardAndNoWMState(&v2Missing)
+	if v2Missing.CacheStandardVersion != library.WeiboCacheStandardVersion || v2Missing.WeiboNoWMState != library.WeiboNoWMStatePending {
+		t.Fatalf("offline stamp on <v3 missing-NoWM static post must produce v6+pending, got std=%d state=%q",
+			v2Missing.CacheStandardVersion, v2Missing.WeiboNoWMState)
+	}
+	if !library.WeiboNeedsNoWMBackfill(v2Missing, true) {
+		t.Fatal("offline-stamped v6+pending item must still need NoWM backfill when removeWM=true")
+	}
+
+	// 3. stampWeiboStandardAndNoWMState on a legacy v5 static-image item (WeiboNoWMAlreadyEvaluated==true)
+	//    preserves evaluated status by stamping v6 + "checked".
+	v5Legacy := v2Missing
+	v5Legacy.CacheStandardVersion = 5
+	v5Legacy.WeiboNoWMState = ""
+	stampWeiboStandardAndNoWMState(&v5Legacy)
+	if v5Legacy.CacheStandardVersion != library.WeiboCacheStandardVersion || v5Legacy.WeiboNoWMState != library.WeiboNoWMStateChecked {
+		t.Fatalf("offline stamp on legacy v5 static post must produce v6+checked, got std=%d state=%q",
+			v5Legacy.CacheStandardVersion, v5Legacy.WeiboNoWMState)
+	}
+
+	// 4. stampWeiboStandardAndNoWMState on a < v3 static-image item whose slots already have NoWM stamps v6 + "checked".
+	v2HasNoWM := skipMeta
+	v2HasNoWM.SkipAutoRecheck = false
+	v2HasNoWM.NotePages = []library.NotePageRecord{
+		{Index: 1, Kind: "image", MediaID: "has_nowm_01", Image: "images/01.jpg", NoWatermark: "images/01_nowm.jpg", Width: 1200, Height: 1600},
+	}
+	stampWeiboStandardAndNoWMState(&v2HasNoWM)
+	if v2HasNoWM.CacheStandardVersion != library.WeiboCacheStandardVersion || v2HasNoWM.WeiboNoWMState != library.WeiboNoWMStateChecked {
+		t.Fatalf("offline stamp on <v3 static post with existing NoWM must produce v6+checked, got std=%d state=%q",
+			v2HasNoWM.CacheStandardVersion, v2HasNoWM.WeiboNoWMState)
+	}
+
+	// 5. stampWeiboStandardAndNoWMState on a pure video post (zero static slots) stamps v6 and leaves WeiboNoWMState == "".
+	v2Video := library.ItemMetadata{
+		Version:              1,
+		ID:                   "dynamic:5099800000000032",
+		Site:                 "weibo",
+		Kind:                 "dynamic",
+		Status:               "complete",
+		CacheStandardVersion: 2,
+		DouyinVideo:          &library.DouyinVideoInfo{MediaID: "1034:5099800000000032", File: "video.mp4", Width: 1920, Height: 1080},
+	}
+	stampWeiboStandardAndNoWMState(&v2Video)
+	if v2Video.CacheStandardVersion != library.WeiboCacheStandardVersion || v2Video.WeiboNoWMState != "" {
+		t.Fatalf("offline stamp on pure video post must produce v6+\"\", got std=%d state=%q",
+			v2Video.CacheStandardVersion, v2Video.WeiboNoWMState)
+	}
+}
