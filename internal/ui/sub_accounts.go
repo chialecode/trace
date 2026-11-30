@@ -238,13 +238,18 @@ func (a *App) accountWorksText(siteID, uid string) string {
 }
 
 func (a *App) openSubscriptionAccounts() {
-	a.refreshAccountWorks()
 	a.SubDetailOpen = false
 	a.SubAccountsOpen = true
 	a.SubChecksOpen = false
 	a.SubManageMenuOpen = false
 	a.SubAccountMenuKey = ""
 	a.SubManageModalMode = ""
+	if a.hasAsyncRefreshLoop() {
+		a.markAccountWorksDirty()
+		a.ensureAccountWorksFresh()
+	} else {
+		a.refreshAccountWorks()
+	}
 }
 
 // renderSubscriptionAccountsView: every subscribed account under a site

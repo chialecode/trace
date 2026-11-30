@@ -1815,3 +1815,214 @@ func TestWeiboTier0SkipAutoRecheckAndOfflineStampNeverFabricatesChecked(t *testi
 			v2Video.CacheStandardVersion, v2Video.WeiboNoWMState)
 	}
 }
+
+// TestWeiboQualityScanBoundedDirChecksAndBackfillSummaryMemoization verifies
+// Issue #258:
+//  1. Multi-image Weibo backfill scanning validates each itemDir at most once
+//     via the read-path ancestor cache (O(items), never O(images * path_depth)).
+//  2. Zero-I/O manifest fast triggers catch compressed URLs and known low-res
+//     manifest widths without touching disk, while lied-dim high-res manifests
+//     and v6 placeholder GIFs are still 100% caught.
+//  3. BackfillSummary memoizes unchanged scans (0 extra disk dir checks) and
+//     invalidates immediately on MutationSeq, WeiboRemoveWatermark, subscription
+//     membership, or clock TTL changes.
+func TestWeiboQualityScanBoundedDirChecksAndBackfillSummaryMemoization(t *testing.T) {
+	const uid = "100258"
+	clock := newFakeQueueClock(time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC))
+	b, err := NewBackend(Options{
+		Locations:        testLocations(t),
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+		CacheQueueClock:  clock,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+
+	cfg := b.GetSettings()
+	cfg.WeiboRemoveWatermark = false
+	if _, err := b.UpdateSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	jpg1200 := makeServiceTestJPEG(t, 1200, 1600, color.RGBA{R: 50, G: 130, B: 200, A: 255})
+	jpg720 := makeServiceTestJPEG(t, 720, 1280, color.RGBA{R: 130, G: 90, B: 60, A: 255})
+	portraitPH := makeServiceGrayPlaceholderGIF(t, 360, 480, 1)
+
+	// Seed 6 clean < v6 items each with 9 high-res 1200x1600 images (54 images total).
+	var firstDir string
+	for idx := 1; idx <= 6; idx++ {
+		mid := fmt.Sprintf("50998600000000%02d", idx)
+		dir := filepath.Join(b.lib.CacheDir(), "weibo", uid, "posts", mid)
+		if firstDir == "" {
+			firstDir = dir
+		}
+		var media []library.MediaFile
+		var pages []library.NotePageRecord
+		for img := 1; img <= 9; img++ {
+			rel := fmt.Sprintf("images/%02d.jpg", img)
+			mf := writeVerifiedLocalFile(t, dir, rel, jpg1200, "image", 1200, 1600, 0)
+			mf.Source = fmt.Sprintf("https://wx1.sinaimg.cn/large/clean_%02d_%02d.jpg", idx, img)
+			media = append(media, mf)
+			pages = append(pages, library.NotePageRecord{
+				Index: img, Kind: "image", MediaID: fmt.Sprintf("clean_%02d_%02d", idx, img),
+				Image: rel, Width: 1200, Height: 1600,
+			})
+		}
+		if _, err := b.lib.SaveItem(dir, library.ItemMetadata{
+			Version: 1, ID: "dynamic:" + mid, Site: "weibo", Kind: "dynamic", Status: "complete",
+			Title: fmt.Sprintf("多图洁净样本 #%d", idx), Text: fmt.Sprintf("多图洁净样本 #%d", idx),
+			CacheStandardVersion: 5,
+			Author:               library.ItemAuthor{Site: "weibo", UID: uid, Name: "合成博主"},
+			Media:                media,
+			NotePages:            pages,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Seed 1 lied-dim item: manifest claims 2048x3640, disk JPEG is actually 720x1280.
+	liedMid := "5099860000000101"
+	liedDir := filepath.Join(b.lib.CacheDir(), "weibo", uid, "posts", liedMid)
+	liedMF := writeVerifiedLocalFile(t, liedDir, "images/01.jpg", jpg720, "image", 2048, 3640, 0)
+	liedMF.Source = "https://wx1.sinaimg.cn/large/lied_258.jpg"
+	if _, err := b.lib.SaveItem(liedDir, library.ItemMetadata{
+		Version: 1, ID: "dynamic:" + liedMid, Site: "weibo", Kind: "dynamic", Status: "complete",
+		Title: "虚标高宽低清图", Text: "虚标高宽低清图", CacheStandardVersion: 5,
+		Author:    library.ItemAuthor{Site: "weibo", UID: uid, Name: "合成博主"},
+		Media:     []library.MediaFile{liedMF},
+		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "lied_258", Image: "images/01.jpg", Width: 2048, Height: 3640}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed 1 manifest-fast-trigger item: manifest width 720 (should trigger with 0 disk dir checks!).
+	fastMid := "5099860000000102"
+	fastDir := filepath.Join(b.lib.CacheDir(), "weibo", uid, "posts", fastMid)
+	fastMF := writeVerifiedLocalFile(t, fastDir, "images/01.jpg", jpg720, "image", 720, 1280, 0)
+	fastMF.Source = "https://wx1.sinaimg.cn/large/fast_720.jpg"
+	fastItem, err := b.lib.SaveItem(fastDir, library.ItemMetadata{
+		Version: 1, ID: "dynamic:" + fastMid, Site: "weibo", Kind: "dynamic", Status: "complete",
+		Title: "清单快筛720图", Text: "清单快筛720图", CacheStandardVersion: 5,
+		Author:    library.ItemAuthor{Site: "weibo", UID: uid, Name: "合成博主"},
+		Media:     []library.MediaFile{fastMF},
+		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "fast_720", Image: "images/01.jpg", Width: 720, Height: 1280}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed 1 v6 portrait 360x480 placeholder GIF item (must still be caught even at v6!).
+	phMid := "5099860000000103"
+	phDir := filepath.Join(b.lib.CacheDir(), "weibo", uid, "posts", phMid)
+	phMF := writeVerifiedLocalFile(t, phDir, "images/01.gif", portraitPH, "image", 1080, 1440, 0)
+	if _, err := b.lib.SaveItem(phDir, library.ItemMetadata{
+		Version: 1, ID: "dynamic:" + phMid, Site: "weibo", Kind: "dynamic", Status: "complete",
+		Title: "v6占位动图检测", Text: "v6占位动图检测", CacheStandardVersion: library.WeiboCacheStandardVersion,
+		Author:    library.ItemAuthor{Site: "weibo", UID: uid, Name: "合成博主"},
+		Media:     []library.MediaFile{phMF},
+		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "ph_258", Image: "images/01.gif", Width: 1080, Height: 1440}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify manifest-fast-trigger item needs 0 dir-link checks!
+	beforeFast := library.DirLinkCheckCount()
+	if !weiboNeedsQualityBackfill(fastItem, false) {
+		t.Fatal("manifest 720px item must trigger weiboNeedsQualityBackfill")
+	}
+	if checks := library.DirLinkCheckCount() - beforeFast; checks != 0 {
+		t.Fatalf("manifest fast-trigger item ran %d dir-link checks, want 0", checks)
+	}
+
+	// Warm shared parent directory (posts/) via one read validation, then run BackfillSummary.
+	if _, err := library.ValidateItemDirRead(firstDir); err != nil {
+		t.Fatalf("warm parent dir cache: %v", err)
+	}
+	beforeScan := library.DirLinkCheckCount()
+	sum1, err := b.BackfillSummary()
+	if err != nil {
+		t.Fatalf("BackfillSummary #1: %v", err)
+	}
+	scanChecks := library.DirLinkCheckCount() - beforeScan
+	if sum1.WeiboQualityItems != 3 || sum1.TotalItems != 3 {
+		t.Fatalf("BackfillSummary #1 = %+v, want WeiboQualityItems=3 TotalItems=3", sum1)
+	}
+	// 6 clean 9-image items + 1 lied-dim item + 1 v6 placeholder GIF item = 8 disk-inspected items
+	// (fastMid = 0 checks); previously 57 images * ~9 ancestor levels = 500+ checks!
+	if scanChecks != 8 {
+		t.Fatalf("BackfillSummary #1 performed %d dir-link checks across 9 items (57 images), want 8 (1 per disk-inspected item)", scanChecks)
+	}
+
+	// Immediate repeat BackfillSummary hits memoized cache -> 0 dir-link checks!
+	beforeCached := library.DirLinkCheckCount()
+	sum2, err := b.BackfillSummary()
+	if err != nil {
+		t.Fatalf("BackfillSummary #2: %v", err)
+	}
+	if sum2 != sum1 {
+		t.Fatalf("memoized BackfillSummary mismatch: got %+v, want %+v", sum2, sum1)
+	}
+	if checks := library.DirLinkCheckCount() - beforeCached; checks != 0 {
+		t.Fatalf("memoized BackfillSummary ran %d dir-link checks, want 0", checks)
+	}
+
+	// Toggling WeiboRemoveWatermark immediately invalidates memoization!
+	cfg.WeiboRemoveWatermark = true
+	if _, err := b.UpdateSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+	sumOn, err := b.BackfillSummary()
+	if err != nil {
+		t.Fatalf("BackfillSummary(removeWM=true): %v", err)
+	}
+	// Turning removeWM=true keeps quality=3 (none of these v5 items had Pending NoWM;
+	// add a v2 item missing NoWM below to verify MutationSeq invalidation too).
+	if sumOn.WeiboQualityItems != 3 {
+		t.Fatalf("BackfillSummary(removeWM=true) = %+v, want WeiboQualityItems=3", sumOn)
+	}
+
+	// Adding a new v2 item bumps MutationSeq -> immediately invalidates cache!
+	v2Mid := "5099860000000104"
+	v2Dir := filepath.Join(b.lib.CacheDir(), "weibo", uid, "posts", v2Mid)
+	v2MF := writeVerifiedLocalFile(t, v2Dir, "images/01.jpg", jpg1200, "image", 1200, 1600, 0)
+	if _, err := b.lib.SaveItem(v2Dir, library.ItemMetadata{
+		Version: 1, ID: "dynamic:" + v2Mid, Site: "weibo", Kind: "dynamic", Status: "complete",
+		Title: "新入库v2缺无水印", Text: "新入库v2缺无水印", CacheStandardVersion: 2,
+		Author:    library.ItemAuthor{Site: "weibo", UID: uid, Name: "合成博主"},
+		Media:     []library.MediaFile{v2MF},
+		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", Image: "images/01.jpg", Width: 1200, Height: 1600}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sumAfterSave, err := b.BackfillSummary()
+	if err != nil {
+		t.Fatalf("BackfillSummary(after SaveItem): %v", err)
+	}
+	if sumAfterSave.WeiboMissingNoWM != 1 || sumAfterSave.TotalItems != 4 {
+		t.Fatalf("MutationSeq did not invalidate BackfillSummary cache: got %+v, want MissingNoWM=1 Total=4", sumAfterSave)
+	}
+
+	// Subscribing to the author changes subscribedWeiboUIDFingerprint -> immediately invalidates cache!
+	if _, err := b.subs.Create("合成博主", "", []subscription.AccountRef{{Site: "weibo", UID: uid, Name: "合成博主"}}, subscription.SubRules{}); err != nil {
+		t.Fatal(err)
+	}
+	sumAfterSub, err := b.BackfillSummary()
+	if err != nil {
+		t.Fatalf("BackfillSummary(after subscribe): %v", err)
+	}
+	if sumAfterSub.WeiboSubscribedCount != 1 {
+		t.Fatalf("subscription change did not invalidate BackfillSummary cache: got %+v, want WeiboSubscribedCount=1", sumAfterSub)
+	}
+
+	// Advancing clock past backfillSummaryCacheTTL forces fresh re-scan.
+	clock.Advance(backfillSummaryCacheTTL + time.Second)
+	beforeTTL := library.DirLinkCheckCount()
+	if _, err := b.BackfillSummary(); err != nil {
+		t.Fatalf("BackfillSummary(after TTL): %v", err)
+	}
+	if checks := library.DirLinkCheckCount() - beforeTTL; checks == 0 {
+		t.Fatal("expected BackfillSummary after TTL expiry to re-scan instead of serving stale cache")
+	}
+}

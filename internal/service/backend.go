@@ -112,6 +112,8 @@ type Backend struct {
 	frameExtractor              func(ctx context.Context, videoPath, outJPEGPath string, atSec float64) error
 	transferOnce                sync.Once
 	transferState               *transferJobs
+	backfillSummaryMu           sync.Mutex
+	backfillSummaryCache        backfillSummaryCacheEntry
 }
 
 // NewBackend initializes all storage, credential, site, library, download, subscription, and live components.

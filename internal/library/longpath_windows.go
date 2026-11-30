@@ -13,9 +13,21 @@ func longPathName(p string) string {
 	if err != nil {
 		return p
 	}
-	buf := make([]uint16, windows.MAX_LONG_PATH)
-	n, err := windows.GetLongPathName(in, &buf[0], uint32(len(buf)))
-	if err != nil || n == 0 || int(n) > len(buf) {
+	var stackBuf [windows.MAX_PATH]uint16
+	n, err := windows.GetLongPathName(in, &stackBuf[0], uint32(len(stackBuf)))
+	if err != nil || n == 0 {
+		return p
+	}
+	if int(n) < len(stackBuf) {
+		return windows.UTF16ToString(stackBuf[:n])
+	}
+	size := int(n)
+	if size > windows.MAX_LONG_PATH {
+		return p
+	}
+	buf := make([]uint16, size)
+	n, err = windows.GetLongPathName(in, &buf[0], uint32(len(buf)))
+	if err != nil || n == 0 || int(n) >= len(buf) {
 		return p
 	}
 	return windows.UTF16ToString(buf[:n])
