@@ -233,19 +233,20 @@ func seedLibraryVideo(t *testing.T, b *Backend, mid int64, authorName, rawID, ti
 		})
 	}
 	meta := library.ItemMetadata{
-		Version:         1,
-		ID:              "video:" + rawID,
-		Site:            "bilibili",
-		Kind:            "video",
-		Title:           title,
-		Status:          "complete",
-		PubTs:           pubTs,
-		CachedAt:        time.Now().UTC().Format(time.RFC3339),
-		Duration:        duration,
-		DirectCached:    true,
-		SkipAutoRecheck: true,
-		ExpectedPages:   []int{1},
-		Author:          library.ItemAuthor{Mid: mid, Name: authorName},
+		Version:                1,
+		ID:                     "video:" + rawID,
+		Site:                   "bilibili",
+		Kind:                   "video",
+		Title:                  title,
+		Status:                 "complete",
+		PubTs:                  pubTs,
+		CachedAt:               time.Now().UTC().Format(time.RFC3339),
+		Duration:               duration,
+		DirectCached:           true,
+		SkipAutoRecheck:        true,
+		SkipAutoRecheckVersion: library.SiteCacheStandardVersion("bilibili", "video"),
+		ExpectedPages:          []int{1},
+		Author:                 library.ItemAuthor{Mid: mid, Name: authorName},
 		Parts: []library.VideoPartRecord{
 			{Page: 1, Title: title, Duration: duration, File: "P01.mp4"},
 		},
@@ -496,8 +497,8 @@ func TestScanAndApplyMultiPGapsDedupStrayCoverFastStartAndSidecars(t *testing.T)
 	if err != nil || !ok {
 		t.Fatalf("GetItem(%s): ok=%v err=%v", cand.ItemKey, ok, err)
 	}
-	if meta.Version != 1 || meta.Status != "complete" || !meta.DirectCached || !meta.SkipAutoRecheck {
-		t.Fatalf("meta flags = version:%d status:%q direct:%v skipRecheck:%v", meta.Version, meta.Status, meta.DirectCached, meta.SkipAutoRecheck)
+	if meta.Version != 1 || meta.Status != "complete" || !meta.DirectCached || !meta.SkipAutoRecheck || meta.SkipAutoRecheckVersion != library.BilibiliVideoStandardVersion {
+		t.Fatalf("meta flags = version:%d status:%q direct:%v skipRecheck:%v skipVer:%d", meta.Version, meta.Status, meta.DirectCached, meta.SkipAutoRecheck, meta.SkipAutoRecheckVersion)
 	}
 	if meta.URL != "" || !strings.HasPrefix(meta.ID, "video:legacy_") {
 		t.Fatalf("meta id/url = %q / %q", meta.ID, meta.URL)

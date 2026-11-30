@@ -3,6 +3,10 @@ package service
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"image/color"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -144,8 +148,8 @@ func TestKeepLocalAndDismissTaskCompleteAndPartialAndValidation(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("GetLibraryItem(complete): ok=%v err=%v", ok, err)
 	}
-	if !gotComplete.SkipAutoRecheck || gotComplete.RecheckedAt == "" || gotComplete.Status != "complete" {
-		t.Fatalf("updated complete item = %+v, want SkipAutoRecheck=true RecheckedAt!='' Status=complete", gotComplete)
+	if !gotComplete.SkipAutoRecheck || gotComplete.SkipAutoRecheckVersion != library.WeiboCacheStandardVersion || gotComplete.RecheckedAt == "" || gotComplete.Status != "complete" {
+		t.Fatalf("updated complete item = %+v, want SkipAutoRecheck=true SkipAutoRecheckVersion=%d RecheckedAt!='' Status=complete", gotComplete, library.WeiboCacheStandardVersion)
 	}
 	if raw, err := os.ReadFile(filepath.Join(completeItem.ItemDir, "images", "01.jpg")); err != nil || string(raw) != string(imgBytes) {
 		t.Fatalf("media file mutated or missing: err=%v len=%d", err, len(raw))
@@ -178,7 +182,7 @@ func TestKeepLocalAndDismissTaskCompleteAndPartialAndValidation(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("GetLibraryItem(partial): ok=%v err=%v", ok, err)
 	}
-	if gotPartial.Status != "complete" || !gotPartial.SkipAutoRecheck || len(gotPartial.Missing) != 0 || len(gotPartial.IgnoredMissing) != 1 || gotPartial.IgnoredMissing[0].Item != "images/02.jpg" {
+	if gotPartial.Status != "complete" || !gotPartial.SkipAutoRecheck || gotPartial.SkipAutoRecheckVersion != library.WeiboCacheStandardVersion || len(gotPartial.Missing) != 0 || len(gotPartial.IgnoredMissing) != 1 || gotPartial.IgnoredMissing[0].Item != "images/02.jpg" {
 		t.Fatalf("updated partial item = %+v", gotPartial)
 	}
 	if dot := b.States([]string{partialItem.ItemKey})[partialItem.ItemKey]; dot.Dot != "green" {
@@ -254,7 +258,10 @@ func TestKeepLocalAllDegradedTasksCoalescesEventsAndSkipsMissingLocal(t *testing
 			t.Fatalf("expected %s to remain", id)
 		}
 	}
-	if m2, ok, _ := b.GetLibraryItem(item2.ItemKey); !ok || m2.Status != "complete" || !m2.SkipAutoRecheck || len(m2.IgnoredMissing) != 1 || len(m2.Missing) != 0 {
+	if m1, ok, _ := b.GetLibraryItem(item1.ItemKey); !ok || !m1.SkipAutoRecheck || m1.SkipAutoRecheckVersion != library.WeiboCacheStandardVersion {
+		t.Fatalf("item1 after batch = %+v, want SkipAutoRecheckVersion=%d", m1, library.WeiboCacheStandardVersion)
+	}
+	if m2, ok, _ := b.GetLibraryItem(item2.ItemKey); !ok || m2.Status != "complete" || !m2.SkipAutoRecheck || m2.SkipAutoRecheckVersion != library.XCacheStandardVersion || len(m2.IgnoredMissing) != 1 || len(m2.Missing) != 0 {
 		t.Fatalf("item2 after batch = %+v", m2)
 	}
 
@@ -323,7 +330,7 @@ func TestAcceptPartialTaskMultiFileAndZeroMediaStub(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("GetLibraryItem(multi): ok=%v err=%v", ok, err)
 	}
-	if gotMulti.Status != "complete" || !gotMulti.SkipAutoRecheck || len(gotMulti.Missing) != 0 || len(gotMulti.IgnoredMissing) != 1 {
+	if gotMulti.Status != "complete" || !gotMulti.SkipAutoRecheck || gotMulti.SkipAutoRecheckVersion != library.WeiboCacheStandardVersion || len(gotMulti.Missing) != 0 || len(gotMulti.IgnoredMissing) != 1 {
 		t.Fatalf("multi item after accept = %+v", gotMulti)
 	}
 	if _, exists, _ := b.TaskDetail("dl-part-multi"); exists {
@@ -343,7 +350,7 @@ func TestAcceptPartialTaskMultiFileAndZeroMediaStub(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("GetLibraryItem(zero): ok=%v err=%v", ok, err)
 	}
-	if gotZero.Status != "complete" || !gotZero.SkipAutoRecheck || len(gotZero.Missing) != 0 || len(gotZero.IgnoredMissing) != 2 {
+	if gotZero.Status != "complete" || !gotZero.SkipAutoRecheck || gotZero.SkipAutoRecheckVersion != library.WeiboCacheStandardVersion || len(gotZero.Missing) != 0 || len(gotZero.IgnoredMissing) != 2 {
 		t.Fatalf("zero-media item after accept = %+v", gotZero)
 	}
 	if dot := b.States([]string{zeroItem.ItemKey})[zeroItem.ItemKey]; dot.Dot != "green" {
@@ -465,6 +472,33 @@ func TestIgnoreTaskAndExcludeAutoCacheAndManualClear(t *testing.T) {
 	if excluded, err := b.subs.IsCacheExcluded(itemKey); err != nil || excluded {
 		t.Fatalf("after manual EnqueueDynamicCache, IsCacheExcluded = (%v, %v), want (false, nil)", excluded, err)
 	}
+
+	// Cached-item branch of IgnoreTaskAndExcludeAutoCache also stamps SkipAutoRecheck + SkipAutoRecheckVersion
+	// and publishes EventLibraryChanged alongside EventTaskUpdated.
+	cachedImg := []byte("synth-cached-excl")
+	cachedItem := saveSynthMediaItem(t, b, "weibo/500000001/posts/5000000000004055", library.ItemMetadata{
+		Site: "weibo", Kind: "dynamic", ID: "dynamic:5000000000004055", Status: "complete", Title: "已缓存被忽略条目",
+		Author: library.ItemAuthor{Site: "weibo", UID: "500000001", Name: "SynthWB"},
+		Media:  []library.MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: int64(len(cachedImg))}},
+	}, map[string][]byte{"images/01.jpg": cachedImg})
+	insertSynthDownloadTaskRow(t, h.loc.DataDir, "dl-excl-cached", "weibo", "dynamic", "queue", "5000000000004055",
+		"failed", "", "forbidden", "权限不足", cachedItem.ItemKey, cachedItem.ItemDir)
+	mu.Lock()
+	libEvents, taskEvents = 0, 0
+	mu.Unlock()
+	if err := b.IgnoreTaskAndExcludeAutoCache("dl-excl-cached"); err != nil {
+		t.Fatalf("IgnoreTaskAndExcludeAutoCache(cached): %v", err)
+	}
+	gotCached, ok, err := b.GetLibraryItem(cachedItem.ItemKey)
+	if err != nil || !ok || !gotCached.SkipAutoRecheck || gotCached.SkipAutoRecheckVersion != library.WeiboCacheStandardVersion {
+		t.Fatalf("cached item after IgnoreTaskAndExcludeAutoCache = ok=%v err=%v skip=%v ver=%d", ok, err, gotCached.SkipAutoRecheck, gotCached.SkipAutoRecheckVersion)
+	}
+	mu.Lock()
+	gotLib2, gotTask2 := libEvents, taskEvents
+	mu.Unlock()
+	if gotLib2 != 1 || gotTask2 != 1 {
+		t.Fatalf("IgnoreTaskAndExcludeAutoCache(cached) events lib=%d task=%d, want 1, 1", gotLib2, gotTask2)
+	}
 }
 
 func TestDeleteLibraryItemAndBatchCleanUpNonActiveTasksOnly(t *testing.T) {
@@ -561,17 +595,19 @@ func TestSkipAutoRecheckShortCircuitsAllInspectAndBackfillAndClearsOnManualCompl
 		t.Fatalf("LoginWithCookie: st=%+v err=%v", st, err)
 	}
 
-	// 1. All 5 inspect*Cached* functions must return inspectSkipNoOp when SkipAutoRecheck == true,
+	// 1. All 5 inspect*Cached* functions must return inspectSkipNoOp when actively paused
+	// at the current site standard version (SkipAutoRecheck == true && SkipAutoRecheckVersion >= targetStd),
 	// including every Weibo fall-through trigger (mediaAbbreviated && std<4, NeedsCompletion, empty Motion, NoWM, EditHistory).
 	wbMeta := library.ItemMetadata{
-		Site:                 "weibo",
-		Kind:                 "dynamic",
-		ID:                   "dynamic:5000000000006001",
-		ItemKey:              "weibo:dynamic:5000000000006001",
-		Status:               "partial",
-		CacheStandardVersion: 1,
-		SkipAutoRecheck:      true,
-		Missing:              []library.MissingRecord{{Item: "images/02.jpg", Reason: "forbidden"}},
+		Site:                   "weibo",
+		Kind:                   "dynamic",
+		ID:                     "dynamic:5000000000006001",
+		ItemKey:                "weibo:dynamic:5000000000006001",
+		Status:                 "partial",
+		CacheStandardVersion:   1,
+		SkipAutoRecheck:        true,
+		SkipAutoRecheckVersion: library.SiteCacheStandardVersion("weibo", "dynamic"),
+		Missing:                []library.MissingRecord{{Item: "images/02.jpg", Reason: "forbidden"}},
 		NotePages: []library.NotePageRecord{
 			{Index: 1, Kind: "motion", MediaID: "lp01", Image: "images/01.jpg", Motion: ""},
 		},
@@ -595,15 +631,16 @@ func TestSkipAutoRecheckShortCircuitsAllInspectAndBackfillAndClearsOnManualCompl
 	}
 
 	dyMeta := library.ItemMetadata{
-		Site:                 "douyin",
-		Kind:                 "dynamic",
-		ID:                   "dynamic:7300000000006002",
-		ItemKey:              "douyin:dynamic:7300000000006002",
-		Status:               "partial",
-		CacheStandardVersion: 1,
-		SkipAutoRecheck:      true,
-		Missing:              []library.MissingRecord{{Item: "images/01_live.mp4", Reason: "unavailable"}},
-		NotePages:            []library.NotePageRecord{{Index: 1, Kind: "motion", Image: "images/01.jpg", Motion: ""}},
+		Site:                   "douyin",
+		Kind:                   "dynamic",
+		ID:                     "dynamic:7300000000006002",
+		ItemKey:                "douyin:dynamic:7300000000006002",
+		Status:                 "partial",
+		CacheStandardVersion:   1,
+		SkipAutoRecheck:        true,
+		SkipAutoRecheckVersion: library.SiteCacheStandardVersion("douyin", "dynamic"),
+		Missing:                []library.MissingRecord{{Item: "images/01_live.mp4", Reason: "unavailable"}},
+		NotePages:              []library.NotePageRecord{{Index: 1, Kind: "motion", Image: "images/01.jpg", Motion: ""}},
 	}
 	dyDetail := douyin.WorkDetail{
 		ID:   "7300000000006002",
@@ -619,14 +656,15 @@ func TestSkipAutoRecheckShortCircuitsAllInspectAndBackfillAndClearsOnManualCompl
 	}
 
 	xMeta := library.ItemMetadata{
-		Site:                 "x",
-		Kind:                 "dynamic",
-		ID:                   "dynamic:1900000000000006003",
-		ItemKey:              "x:dynamic:1900000000000006003",
-		Status:               "partial",
-		CacheStandardVersion: 1,
-		SkipAutoRecheck:      true,
-		Missing:              []library.MissingRecord{{Item: "images/01.jpg", Reason: "unavailable"}},
+		Site:                   "x",
+		Kind:                   "dynamic",
+		ID:                     "dynamic:1900000000000006003",
+		ItemKey:                "x:dynamic:1900000000000006003",
+		Status:                 "partial",
+		CacheStandardVersion:   1,
+		SkipAutoRecheck:        true,
+		SkipAutoRecheckVersion: library.SiteCacheStandardVersion("x", "dynamic"),
+		Missing:                []library.MissingRecord{{Item: "images/01.jpg", Reason: "unavailable"}},
 	}
 	xPost := x.Post{
 		ID:    "1900000000000006003",
@@ -638,14 +676,15 @@ func TestSkipAutoRecheckShortCircuitsAllInspectAndBackfillAndClearsOnManualCompl
 	}
 
 	biliDynMeta := library.ItemMetadata{
-		Site:                 "bilibili",
-		Kind:                 "dynamic",
-		ID:                   "dynamic:9000000000006004",
-		ItemKey:              "bilibili:dynamic:9000000000006004",
-		Status:               "partial",
-		CacheStandardVersion: 1,
-		SkipAutoRecheck:      true,
-		Missing:              []library.MissingRecord{{Item: "images/01_live.mp4", Reason: "unavailable"}},
+		Site:                   "bilibili",
+		Kind:                   "dynamic",
+		ID:                     "dynamic:9000000000006004",
+		ItemKey:                "bilibili:dynamic:9000000000006004",
+		Status:                 "partial",
+		CacheStandardVersion:   1,
+		SkipAutoRecheck:        true,
+		SkipAutoRecheckVersion: library.SiteCacheStandardVersion("bilibili", "dynamic"),
+		Missing:                []library.MissingRecord{{Item: "images/01_live.mp4", Reason: "unavailable"}},
 	}
 	biliDyn := bilibili.DynamicItem{
 		ID:   "9000000000006004",
@@ -656,55 +695,58 @@ func TestSkipAutoRecheckShortCircuitsAllInspectAndBackfillAndClearsOnManualCompl
 	}
 
 	biliVidMeta := library.ItemMetadata{
-		Site:                 "bilibili",
-		Kind:                 "video",
-		ID:                   "video:BV1SkipVid001",
-		ItemKey:              "bilibili:video:BV1SkipVid001",
-		Status:               "partial",
-		CacheStandardVersion: 1,
-		SkipAutoRecheck:      true,
-		Missing:              []library.MissingRecord{{Item: "P01.danmaku.xml", Reason: "network"}},
+		Site:                   "bilibili",
+		Kind:                   "video",
+		ID:                     "video:BV1SkipVid001",
+		ItemKey:                "bilibili:video:BV1SkipVid001",
+		Status:                 "partial",
+		CacheStandardVersion:   1,
+		SkipAutoRecheck:        true,
+		SkipAutoRecheckVersion: library.SiteCacheStandardVersion("bilibili", "video"),
+		Missing:                []library.MissingRecord{{Item: "P01.danmaku.xml", Reason: "network"}},
 	}
 	biliVid := bilibili.UserVideoItem{BVID: "BV1SkipVid001", Title: "Changed Title", DurationSec: 999}
 	if dec := b.inspectBilibiliCachedVideo(biliVid, biliVidMeta, "full_cache", 1001); dec.action != inspectSkipNoOp {
 		t.Fatalf("inspectBilibiliCachedVideo(SkipAutoRecheck) = %v, want inspectSkipNoOp", dec.action)
 	}
 
-	// 2. Backfill scans & BackfillSummary must skip SkipAutoRecheck items across all 4 sites.
+	// 2. Backfill scans & BackfillSummary must skip actively-paused items across all 4 sites and count PausedAutoRecheckItems.
 	img := []byte("synth-backfill-skip")
 	savedWB := saveSynthMediaItem(t, b, "weibo/500000001/posts/5000000000006010", library.ItemMetadata{
-		Site:                 "weibo",
-		Kind:                 "dynamic",
-		ID:                   "dynamic:5000000000006010",
-		Status:               "complete",
-		Title:                "Weibo skip backfill",
-		Text:                 "看这个 https://t.cn/A6SynthLink",
-		CacheStandardVersion: 1,
-		EditCount:            2,
-		SkipAutoRecheck:      true,
-		Author:               library.ItemAuthor{Site: "weibo", UID: "500000001", Name: "SynthWB"},
-		Media:                []library.MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: int64(len(img))}},
-		NotePages:            []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "pic10", Image: "images/01.jpg"}},
+		Site:                   "weibo",
+		Kind:                   "dynamic",
+		ID:                     "dynamic:5000000000006010",
+		Status:                 "complete",
+		Title:                  "Weibo skip backfill",
+		Text:                   "看这个 https://t.cn/A6SynthLink",
+		CacheStandardVersion:   1,
+		EditCount:              2,
+		SkipAutoRecheck:        true,
+		SkipAutoRecheckVersion: library.SiteCacheStandardVersion("weibo", "dynamic"),
+		Author:                 library.ItemAuthor{Site: "weibo", UID: "500000001", Name: "SynthWB"},
+		Media:                  []library.MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: int64(len(img))}},
+		NotePages:              []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "pic10", Image: "images/01.jpg"}},
 	}, map[string][]byte{"images/01.jpg": img})
 	savedBili := saveSynthMediaItem(t, b, "bilibili/1001/videos/BV1SkipBF0001", library.ItemMetadata{
-		Site:                 "bilibili",
-		Kind:                 "video",
-		ID:                   "video:BV1SkipBF0001",
-		Status:               "complete",
-		Title:                "Bili skip backfill",
-		CacheStandardVersion: 1,
-		SkipAutoRecheck:      true,
-		Author:               library.ItemAuthor{Site: "bilibili", Mid: 1001, UID: "1001", Name: "SynthUP"},
-		Media:                []library.MediaFile{{Role: "video", Path: "P01.mp4", Bytes: int64(len(img))}, {Role: "danmaku", Path: "P01.danmaku.xml", Bytes: int64(len(img))}},
-		Parts:                []library.VideoPartRecord{{Page: 1, CID: 101, File: "P01.mp4", Danmaku: "P01.danmaku.xml", DanmakuState: "saved", SubtitleState: "skipped"}},
+		Site:                   "bilibili",
+		Kind:                   "video",
+		ID:                     "video:BV1SkipBF0001",
+		Status:                 "complete",
+		Title:                  "Bili skip backfill",
+		CacheStandardVersion:   1,
+		SkipAutoRecheck:        true,
+		SkipAutoRecheckVersion: library.SiteCacheStandardVersion("bilibili", "video"),
+		Author:                 library.ItemAuthor{Site: "bilibili", Mid: 1001, UID: "1001", Name: "SynthUP"},
+		Media:                  []library.MediaFile{{Role: "video", Path: "P01.mp4", Bytes: int64(len(img))}, {Role: "danmaku", Path: "P01.danmaku.xml", Bytes: int64(len(img))}},
+		Parts:                  []library.VideoPartRecord{{Page: 1, CID: 101, File: "P01.mp4", Danmaku: "P01.danmaku.xml", DanmakuState: "saved", SubtitleState: "skipped"}},
 		IgnoredMissing: []library.MissingRecord{
 			{Item: "P01.danmaku.xml", Reason: "network"},
 			{Item: "P02.mp4", Reason: "unavailable"},
 		},
 	}, map[string][]byte{"P01.mp4": img, "P01.danmaku.xml": img})
 
-	if sum, err := b.BackfillSummary(); err != nil || sum.TotalItems != 0 {
-		t.Fatalf("BackfillSummary with only SkipAutoRecheck items = (%+v, %v), want TotalItems=0", sum, err)
+	if sum, err := b.BackfillSummary(); err != nil || sum.TotalItems != 0 || sum.PausedAutoRecheckItems != 2 {
+		t.Fatalf("BackfillSummary with only actively paused items = (%+v, %v), want TotalItems=0 PausedAutoRecheckItems=2", sum, err)
 	}
 	if _, err := b.StartBackfill(ctx); !site.IsKind(err, site.ErrKindBadRequest) {
 		t.Fatalf("StartBackfill with only SkipAutoRecheck items err = %v, want bad_request", err)
@@ -713,7 +755,7 @@ func TestSkipAutoRecheckShortCircuitsAllInspectAndBackfillAndClearsOnManualCompl
 		t.Fatalf("queueShouldCache should skip SkipAutoRecheck item")
 	}
 
-	// 3. Explicit manual re-cache completion clears SkipAutoRecheck and prunes recovered IgnoredMissing
+	// 3. Explicit manual re-cache completion clears SkipAutoRecheck & SkipAutoRecheckVersion and prunes recovered IgnoredMissing
 	// (P01.danmaku.xml is now present -> pruned; P02.mp4 still absent -> preserved).
 	b.reconcileManualTaskCompletion(download.Task{
 		TaskID:  "dl-manual-recache",
@@ -727,14 +769,14 @@ func TestSkipAutoRecheckShortCircuitsAllInspectAndBackfillAndClearsOnManualCompl
 	if err != nil || !ok {
 		t.Fatalf("GetLibraryItem after manual completion: ok=%v err=%v", ok, err)
 	}
-	if afterManual.SkipAutoRecheck {
-		t.Fatalf("expected SkipAutoRecheck cleared after manual completion")
+	if afterManual.SkipAutoRecheck || afterManual.SkipAutoRecheckVersion != 0 {
+		t.Fatalf("expected SkipAutoRecheck & SkipAutoRecheckVersion cleared after manual completion, got (%v, %d)", afterManual.SkipAutoRecheck, afterManual.SkipAutoRecheckVersion)
 	}
 	if len(afterManual.IgnoredMissing) != 1 || afterManual.IgnoredMissing[0].Item != "P02.mp4" {
 		t.Fatalf("expected recovered P01.danmaku.xml pruned and P02.mp4 kept, got %+v", afterManual.IgnoredMissing)
 	}
 
-	// Automatic task completion must NOT clear SkipAutoRecheck.
+	// Automatic task completion on same-version paused item must NOT clear SkipAutoRecheck.
 	b.reconcileManualTaskCompletion(download.Task{
 		TaskID:  "dl-auto-task",
 		Site:    "weibo",
@@ -744,8 +786,8 @@ func TestSkipAutoRecheckShortCircuitsAllInspectAndBackfillAndClearsOnManualCompl
 		Status:  "completed",
 	})
 	afterAuto, _, _ := b.GetLibraryItem(savedWB.ItemKey)
-	if !afterAuto.SkipAutoRecheck {
-		t.Fatalf("automatic task must NOT clear SkipAutoRecheck")
+	if !afterAuto.SkipAutoRecheck || afterAuto.SkipAutoRecheckVersion != library.WeiboCacheStandardVersion {
+		t.Fatalf("same-version automatic task must NOT clear SkipAutoRecheck, got (%v, %d)", afterAuto.SkipAutoRecheck, afterAuto.SkipAutoRecheckVersion)
 	}
 }
 
@@ -834,8 +876,8 @@ func TestKeepLocalAndAcceptPartialMultiPartEmptyMissingTurnsGreen(t *testing.T) 
 	if err != nil || !ok {
 		t.Fatalf("GetItem(accept): ok=%v err=%v", ok, err)
 	}
-	if gotAccept.Status != "complete" || !gotAccept.SkipAutoRecheck || library.NeedsCompletion(gotAccept) {
-		t.Fatalf("AcceptPartialTask multi-part state = status=%q skip=%v needsCompletion=%v", gotAccept.Status, gotAccept.SkipAutoRecheck, library.NeedsCompletion(gotAccept))
+	if gotAccept.Status != "complete" || !gotAccept.SkipAutoRecheck || gotAccept.SkipAutoRecheckVersion != library.BilibiliVideoStandardVersion || library.NeedsCompletion(gotAccept) {
+		t.Fatalf("AcceptPartialTask multi-part state = status=%q skip=%v ver=%d needsCompletion=%v", gotAccept.Status, gotAccept.SkipAutoRecheck, gotAccept.SkipAutoRecheckVersion, library.NeedsCompletion(gotAccept))
 	}
 	if dot := library.ComputeDotState(gotAccept); dot.Dot != "green" {
 		t.Fatalf("AcceptPartialTask multi-part dot = %+v, want green", dot)
@@ -865,8 +907,8 @@ func TestKeepLocalAndAcceptPartialMultiPartEmptyMissingTurnsGreen(t *testing.T) 
 	if err != nil || !ok {
 		t.Fatalf("GetItem(keep): ok=%v err=%v", ok, err)
 	}
-	if gotKeep.Status != "complete" || !gotKeep.SkipAutoRecheck || library.NeedsCompletion(gotKeep) {
-		t.Fatalf("KeepLocal multi-part state = status=%q skip=%v needsCompletion=%v", gotKeep.Status, gotKeep.SkipAutoRecheck, library.NeedsCompletion(gotKeep))
+	if gotKeep.Status != "complete" || !gotKeep.SkipAutoRecheck || gotKeep.SkipAutoRecheckVersion != library.BilibiliVideoStandardVersion || library.NeedsCompletion(gotKeep) {
+		t.Fatalf("KeepLocal multi-part state = status=%q skip=%v ver=%d needsCompletion=%v", gotKeep.Status, gotKeep.SkipAutoRecheck, gotKeep.SkipAutoRecheckVersion, library.NeedsCompletion(gotKeep))
 	}
 	if dot := library.ComputeDotState(gotKeep); dot.Dot != "green" {
 		t.Fatalf("KeepLocal multi-part dot = %+v, want green", dot)
@@ -874,4 +916,700 @@ func TestKeepLocalAndAcceptPartialMultiPartEmptyMissingTurnsGreen(t *testing.T) 
 	if len(gotKeep.IgnoredMissing) != 1 || gotKeep.IgnoredMissing[0].Item != "page_02" {
 		t.Fatalf("KeepLocal multi-part IgnoredMissing = %+v, want synthesized page_02", gotKeep.IgnoredMissing)
 	}
+}
+
+func TestVersionedSkipAutoRecheckReleaseAntiLoopAndResumeAPI(t *testing.T) {
+	h := newDualSiteTestHarness(t)
+	b := h.backend
+	ctx := context.Background()
+	if st, err := b.LoginWithCookie(ctx, "bilibili", "SESSDATA=SYNTH_VER_1; DedeUserID=778899; bili_jct=SYNTH_JCT_VER", ""); err != nil || !st.LoggedIn {
+		t.Fatalf("LoginWithCookie: st=%+v err=%v", st, err)
+	}
+
+	// Part A: Version-released items (legacy version 0 AND targetStd-1) are auto-released across all 5 inspect*Cached* functions.
+	for _, olderVer := range []int{0, 1} {
+		wbRel := library.ItemMetadata{
+			Site: "weibo", Kind: "dynamic", ID: "dynamic:5000000000008001", ItemKey: "weibo:dynamic:5000000000008001",
+			Status: "partial", CacheStandardVersion: 1, SkipAutoRecheck: true, SkipAutoRecheckVersion: olderVer,
+			Missing: []library.MissingRecord{{Item: "images/02.jpg", Reason: "forbidden"}},
+		}
+		wbPost := weibo.Post{
+			Mid: "5000000000008001", Text: "正文",
+			Images: []weibo.ImageAsset{{Index: 1, PicID: "pic01", Kind: weibo.MediaKindImage, URL: "https://wx1.sinaimg.cn/large/pic01.jpg"}},
+		}
+		if dec := b.inspectWeiboCachedPostDeferred(wbPost, wbRel, "full_cache"); dec.action == inspectSkipNoOp {
+			t.Fatalf("ver=%d: inspectWeiboCachedPostDeferred did not release version-bumped item", olderVer)
+		}
+
+		dyRel := library.ItemMetadata{
+			Site: "douyin", Kind: "dynamic", ID: "dynamic:7300000000008002", ItemKey: "douyin:dynamic:7300000000008002",
+			Status: "partial", CacheStandardVersion: 1, SkipAutoRecheck: true, SkipAutoRecheckVersion: olderVer,
+			Missing:   []library.MissingRecord{{Item: "images/01_live.mp4", Reason: "unavailable"}},
+			NotePages: []library.NotePageRecord{{Index: 1, Kind: "motion", Image: "images/01.jpg", Motion: ""}},
+		}
+		dyDetail := douyin.WorkDetail{
+			ID: "7300000000008002", Kind: douyin.WorkKindNote,
+			Pages: []douyin.NotePage{{
+				Index: 1, Kind: douyin.NotePageLivePhoto,
+				VideoStream: &douyin.SelectedVODStream{URLs: []string{"https://example.invalid/live.mp4"}},
+			}},
+		}
+		if dec := b.inspectDouyinCachedWorkDeferred(dyDetail, dyRel, "full_cache", "MS4w_SYNTH", "SynthDY"); dec.action == inspectSkipNoOp {
+			t.Fatalf("ver=%d: inspectDouyinCachedWorkDeferred did not release version-bumped item", olderVer)
+		}
+
+		xRel := library.ItemMetadata{
+			Site: "x", Kind: "dynamic", ID: "dynamic:1900000000000008003", ItemKey: "x:dynamic:1900000000000008003",
+			Status: "partial", CacheStandardVersion: 1, SkipAutoRecheck: true, SkipAutoRecheckVersion: olderVer,
+			Missing: []library.MissingRecord{{Item: "images/01.jpg", Reason: "unavailable"}},
+		}
+		xPost := x.Post{
+			ID: "1900000000000008003", Text: "Updated X",
+			Media: []x.MediaItem{{Kind: x.MediaKindPhoto, MediaKey: "3_8003", ImageURL: "https://example.invalid/p.jpg"}},
+		}
+		if dec := b.inspectXCachedPostDeferred(xPost, xRel, "full_cache"); dec.action == inspectSkipNoOp {
+			t.Fatalf("ver=%d: inspectXCachedPostDeferred did not release version-bumped item", olderVer)
+		}
+
+		biliDynRel := library.ItemMetadata{
+			Site: "bilibili", Kind: "dynamic", ID: "dynamic:9000000000008004", ItemKey: "bilibili:dynamic:9000000000008004",
+			Status: "partial", CacheStandardVersion: 1, SkipAutoRecheck: true, SkipAutoRecheckVersion: olderVer,
+			Missing: []library.MissingRecord{{Item: "images/01_live.mp4", Reason: "unavailable"}},
+		}
+		if dec := b.inspectBilibiliCachedDynamicDeferred(bilibili.DynamicItem{ID: "9000000000008004", Text: "Updated"}, biliDynRel, "full_cache"); dec.action == inspectSkipNoOp {
+			t.Fatalf("ver=%d: inspectBilibiliCachedDynamicDeferred did not release version-bumped item", olderVer)
+		}
+
+		biliVidRel := library.ItemMetadata{
+			Site: "bilibili", Kind: "video", ID: "video:BV1RelVid0001", ItemKey: "bilibili:video:BV1RelVid0001",
+			Status: "partial", CacheStandardVersion: 1, SkipAutoRecheck: true, SkipAutoRecheckVersion: olderVer,
+			Missing: []library.MissingRecord{{Item: "P01.danmaku.xml", Reason: "network"}},
+		}
+		if dec := b.inspectBilibiliCachedVideo(bilibili.UserVideoItem{BVID: "BV1RelVid0001", Title: "New Title"}, biliVidRel, "full_cache", 1001); dec.action == inspectSkipNoOp {
+			t.Fatalf("ver=%d: inspectBilibiliCachedVideo did not release version-bumped item", olderVer)
+		}
+	}
+
+	// Part B: Anti-loop on version-released inspectSkipNoOp -> postInspectRefreezeOnly silently advances
+	// SkipAutoRecheckVersion to targetStd (preserving SkipAutoRecheck=true and IgnoredMissing) so BackfillSummary drops to 0.
+	img := []byte("synth-version-recheck-img")
+	wbRefreeze := saveSynthMediaItem(t, b, "weibo/500000001/posts/5000000000008010", library.ItemMetadata{
+		Site: "weibo", Kind: "dynamic", ID: "dynamic:5000000000008010", Status: "complete",
+		Title: "Weibo refreeze test", Text: "相同正文", CacheStandardVersion: 2,
+		SkipAutoRecheck: true, SkipAutoRecheckVersion: 0,
+		Author:         library.ItemAuthor{Site: "weibo", UID: "500000001", Name: "SynthWB"},
+		Media:          []library.MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: int64(len(img))}},
+		NotePages:      []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "pic8010", Image: "images/01.jpg"}},
+		IgnoredMissing: []library.MissingRecord{{Item: "images/02.jpg", Reason: "源站已失效"}},
+	}, map[string][]byte{"images/01.jpg": img})
+
+	if sum, err := b.BackfillSummary(); err != nil || sum.TotalItems != 1 || sum.PausedAutoRecheckItems != 0 {
+		t.Fatalf("BackfillSummary before refreeze = (%+v, %v), want TotalItems=1 PausedAutoRecheckItems=0", sum, err)
+	}
+	if !b.queueShouldCache(wbRefreeze.ItemKey, library.DotState{Key: wbRefreeze.ItemKey, Dot: "red"}) {
+		t.Fatalf("queueShouldCache should allow version-released item")
+	}
+	// Remote post has identical text and no better media -> inspectSkipNoOp wraps refreeze postInspect!
+	decNoOp := b.inspectWeiboCachedPostDeferred(weibo.Post{
+		Mid:             "5000000000008010",
+		Text:            "相同正文",
+		LongTextFetched: true,
+		Images: []weibo.ImageAsset{{
+			Index: 1, PicID: "pic8010", Kind: weibo.MediaKindImage, URL: "https://wx1.sinaimg.cn/large/pic8010.jpg",
+		}},
+	}, wbRefreeze, "full_cache")
+	if decNoOp.postInspect == nil {
+		t.Fatalf("expected postInspect hook to re-freeze version-released item on inspect action=%v", decNoOp.action)
+	}
+	decNoOp.postInspect()
+	afterRefreeze, ok, err := b.GetLibraryItem(wbRefreeze.ItemKey)
+	if err != nil || !ok {
+		t.Fatalf("GetLibraryItem after refreeze: ok=%v err=%v", ok, err)
+	}
+	if !afterRefreeze.SkipAutoRecheck || afterRefreeze.SkipAutoRecheckVersion != library.WeiboCacheStandardVersion {
+		t.Fatalf("after refreeze = (skip=%v, ver=%d), want (true, %d)", afterRefreeze.SkipAutoRecheck, afterRefreeze.SkipAutoRecheckVersion, library.WeiboCacheStandardVersion)
+	}
+	if len(afterRefreeze.IgnoredMissing) != 1 || afterRefreeze.IgnoredMissing[0].Item != "images/02.jpg" {
+		t.Fatalf("refreeze must preserve IgnoredMissing, got %+v", afterRefreeze.IgnoredMissing)
+	}
+	if sum, err := b.BackfillSummary(); err != nil || sum.TotalItems != 0 || sum.PausedAutoRecheckItems != 1 {
+		t.Fatalf("BackfillSummary after refreeze = (%+v, %v), want TotalItems=0 PausedAutoRecheckItems=1 (zero infinite loop)", sum, err)
+	}
+
+	// Direct advanceVersionReleasedSkipAutoRecheck (used when remote fetch returns unavailable/forbidden).
+	xUnavailable := saveSynthMediaItem(t, b, "x/900000001/posts/1900000000000008011", library.ItemMetadata{
+		Site: "x", Kind: "dynamic", ID: "dynamic:1900000000000008011", Status: "complete",
+		Title: "X unavailable refreeze", CacheStandardVersion: 2,
+		SkipAutoRecheck: true, SkipAutoRecheckVersion: library.XCacheStandardVersion - 1,
+		Author:         library.ItemAuthor{Site: "x", UID: "900000001", Name: "SynthX"},
+		Media:          []library.MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: int64(len(img))}},
+		IgnoredMissing: []library.MissingRecord{{Item: "images/02.jpg", Reason: "forbidden"}},
+	}, map[string][]byte{"images/01.jpg": img})
+	if !b.advanceVersionReleasedSkipAutoRecheck(xUnavailable.ItemKey) {
+		t.Fatalf("advanceVersionReleasedSkipAutoRecheck returned false for version-released X item")
+	}
+	gotXRefreeze, _, _ := b.GetLibraryItem(xUnavailable.ItemKey)
+	if !gotXRefreeze.SkipAutoRecheck || gotXRefreeze.SkipAutoRecheckVersion != library.XCacheStandardVersion || len(gotXRefreeze.IgnoredMissing) != 1 {
+		t.Fatalf("X item after unavailable refreeze = %+v", gotXRefreeze)
+	}
+	// Second call is a no-op (already at targetStd).
+	if b.advanceVersionReleasedSkipAutoRecheck(xUnavailable.ItemKey) {
+		t.Fatalf("second advanceVersionReleasedSkipAutoRecheck should return false")
+	}
+
+	// Part C: Version-released automatic task completion / degraded-failure / partial reconciliation.
+	// C1: Automatic upgrade task succeeds -> clears SkipAutoRecheck + SkipAutoRecheckVersion and prunes recovered IgnoredMissing.
+	biliUpgrade := saveSynthMediaItem(t, b, "bilibili/1001/videos/BV1RelUp00001", library.ItemMetadata{
+		Site: "bilibili", Kind: "video", ID: "video:BV1RelUp00001", Status: "complete",
+		Title: "Version-released upgrade success", CacheStandardVersion: library.BilibiliVideoStandardVersion,
+		SkipAutoRecheck: true, SkipAutoRecheckVersion: library.BilibiliVideoStandardVersion - 1,
+		Author: library.ItemAuthor{Site: "bilibili", Mid: 1001, UID: "1001", Name: "SynthUP"},
+		Media:  []library.MediaFile{{Role: "video", Path: "P01.mp4", Bytes: int64(len(img))}, {Role: "danmaku", Path: "P01.danmaku.xml", Bytes: int64(len(img))}},
+		Parts:  []library.VideoPartRecord{{Page: 1, CID: 101, File: "P01.mp4", Danmaku: "P01.danmaku.xml", DanmakuState: "saved", SubtitleState: "skipped"}},
+		IgnoredMissing: []library.MissingRecord{
+			{Item: "P01.danmaku.xml", Reason: "network"},
+			{Item: "P02.mp4", Reason: "unavailable"},
+		},
+	}, map[string][]byte{"P01.mp4": img, "P01.danmaku.xml": img})
+	b.reconcileManualTaskCompletion(download.Task{
+		TaskID: "dl-rel-ok", Site: "bilibili", Kind: "video", Source: "queue", ItemKey: biliUpgrade.ItemKey, Status: "completed",
+	})
+	gotUp, _, _ := b.GetLibraryItem(biliUpgrade.ItemKey)
+	if gotUp.SkipAutoRecheck || gotUp.SkipAutoRecheckVersion != 0 {
+		t.Fatalf("version-released completed task should clear pause, got skip=%v ver=%d", gotUp.SkipAutoRecheck, gotUp.SkipAutoRecheckVersion)
+	}
+	if len(gotUp.IgnoredMissing) != 1 || gotUp.IgnoredMissing[0].Item != "P02.mp4" {
+		t.Fatalf("version-released completed task should prune recovered P01.danmaku.xml and keep P02.mp4, got %+v", gotUp.IgnoredMissing)
+	}
+
+	// C2: Automatic upgrade fails with degraded -> silently advances SkipAutoRecheckVersion and marks task for silent dismissal.
+	wbDeg := saveSynthMediaItem(t, b, "weibo/500000001/posts/5000000000008020", library.ItemMetadata{
+		Site: "weibo", Kind: "dynamic", ID: "dynamic:5000000000008020", Status: "complete",
+		Title: "Version-released degraded fail", CacheStandardVersion: 2,
+		SkipAutoRecheck: true, SkipAutoRecheckVersion: 0,
+		Author:         library.ItemAuthor{Site: "weibo", UID: "500000001", Name: "SynthWB"},
+		Media:          []library.MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: int64(len(img))}},
+		IgnoredMissing: []library.MissingRecord{{Item: "images/02.jpg", Reason: "expired"}},
+	}, map[string][]byte{"images/01.jpg": img})
+	// Transient network error must NOT refreeze or mark silent dismiss.
+	b.reconcileManualTaskCompletion(download.Task{
+		TaskID: "dl-rel-net", Site: "weibo", Kind: "dynamic", Source: "queue", ItemKey: wbDeg.ItemKey, Status: "failed", ErrorKind: "network",
+	})
+	if b.consumeSilentDismissTask("dl-rel-net") {
+		t.Fatalf("transient network error must not mark silent dismiss")
+	}
+	if afterNet, _, _ := b.GetLibraryItem(wbDeg.ItemKey); afterNet.SkipAutoRecheckVersion != 0 {
+		t.Fatalf("transient network error must not advance SkipAutoRecheckVersion, got %d", afterNet.SkipAutoRecheckVersion)
+	}
+	// Degraded error refreezes and marks silent dismiss.
+	b.reconcileManualTaskCompletion(download.Task{
+		TaskID: "dl-rel-deg", Site: "weibo", Kind: "dynamic", Source: "queue", ItemKey: wbDeg.ItemKey, Status: "failed", ErrorKind: "degraded",
+	})
+	if !b.consumeSilentDismissTask("dl-rel-deg") {
+		t.Fatalf("degraded failure on version-released item must mark silent dismiss")
+	}
+	if afterDeg, _, _ := b.GetLibraryItem(wbDeg.ItemKey); !afterDeg.SkipAutoRecheck || afterDeg.SkipAutoRecheckVersion != library.WeiboCacheStandardVersion || len(afterDeg.IgnoredMissing) != 1 {
+		t.Fatalf("after degraded refreeze = %+v", afterDeg)
+	}
+
+	// C3: Automatic upgrade ends partial where all active Missing are already in IgnoredMissing ->
+	// restores complete status, clears Missing, advances SkipAutoRecheckVersion, and marks silent dismiss.
+	wbPart := saveSynthMediaItem(t, b, "weibo/500000001/posts/5000000000008021", library.ItemMetadata{
+		Site: "weibo", Kind: "dynamic", ID: "dynamic:5000000000008021", Status: "partial",
+		Title: "Version-released partial covered by IgnoredMissing", CacheStandardVersion: 2,
+		SkipAutoRecheck: true, SkipAutoRecheckVersion: 0,
+		Author:         library.ItemAuthor{Site: "weibo", UID: "500000001", Name: "SynthWB"},
+		Media:          []library.MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: int64(len(img))}},
+		Missing:        []library.MissingRecord{{Item: "images/02.jpg", Reason: "unavailable"}},
+		IgnoredMissing: []library.MissingRecord{{Item: "images/02.jpg", Reason: "unavailable"}},
+	}, map[string][]byte{"images/01.jpg": img})
+	b.reconcileManualTaskCompletion(download.Task{
+		TaskID: "dl-rel-part", Site: "weibo", Kind: "dynamic", Source: "queue", ItemKey: wbPart.ItemKey, Status: "partial",
+	})
+	if !b.consumeSilentDismissTask("dl-rel-part") {
+		t.Fatalf("partial covered by IgnoredMissing on version-released item must mark silent dismiss")
+	}
+	if afterPart, _, _ := b.GetLibraryItem(wbPart.ItemKey); afterPart.Status != "complete" || len(afterPart.Missing) != 0 || !afterPart.SkipAutoRecheck || afterPart.SkipAutoRecheckVersion != library.WeiboCacheStandardVersion {
+		t.Fatalf("after partial refreeze = %+v", afterPart)
+	}
+
+	// Part D: ResumeItemAutoRecheck & ResumeAllAutoRecheck service APIs + event coalescing + archived snapshot preservation.
+	if _, err := b.ResumeItemAutoRecheck("   "); !site.IsKind(err, site.ErrKindBadRequest) {
+		t.Fatalf("ResumeItemAutoRecheck(empty) err = %v, want bad_request", err)
+	}
+	if _, err := b.ResumeItemAutoRecheck("weibo:dynamic:nonexistent9999"); !site.IsKind(err, site.ErrKindUnavailable) {
+		t.Fatalf("ResumeItemAutoRecheck(missing) err = %v, want unavailable", err)
+	}
+
+	// Currently actively paused live items: wbRefreeze, xUnavailable, wbDeg, wbPart (4 items).
+	// Archive a snapshot of wbRefreeze -> archived snapshot must NOT be counted or modified by ResumeAllAutoRecheck!
+	archivedSnap, err := b.lib.ArchiveItemSnapshot(wbRefreeze.ItemKey, time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("ArchiveItemSnapshot: %v", err)
+	}
+	if err := b.subs.AddCacheExclusion(wbRefreeze.ItemKey, "weibo", "test"); err != nil {
+		t.Fatalf("AddCacheExclusion: %v", err)
+	}
+	if sum, err := b.BackfillSummary(); err != nil || sum.PausedAutoRecheckItems != 4 {
+		t.Fatalf("BackfillSummary before Resume APIs = (%+v, %v), want PausedAutoRecheckItems=4", sum, err)
+	}
+
+	var mu sync.Mutex
+	libEvents := 0
+	unsub := b.SubscribeEvents(func(ev Event) {
+		if ev.Type == EventLibraryChanged {
+			mu.Lock()
+			libEvents++
+			mu.Unlock()
+		}
+	})
+	defer unsub()
+
+	resumedOne, err := b.ResumeItemAutoRecheck(wbRefreeze.ItemKey)
+	if err != nil {
+		t.Fatalf("ResumeItemAutoRecheck: %v", err)
+	}
+	if resumedOne.SkipAutoRecheck || resumedOne.SkipAutoRecheckVersion != 0 || len(resumedOne.IgnoredMissing) != 1 {
+		t.Fatalf("resumedOne = %+v, want SkipAutoRecheck=false Version=0 IgnoredMissing preserved", resumedOne)
+	}
+	if excl, err := b.subs.IsCacheExcluded(wbRefreeze.ItemKey); err != nil || excl {
+		t.Fatalf("ResumeItemAutoRecheck should clear cache_exclusions, got (%v, %v)", excl, err)
+	}
+	mu.Lock()
+	evAfterOne := libEvents
+	libEvents = 0
+	mu.Unlock()
+	if evAfterOne != 1 {
+		t.Fatalf("ResumeItemAutoRecheck libEvents = %d, want 1", evAfterOne)
+	}
+	// Idempotent second call emits 0 events.
+	if _, err := b.ResumeItemAutoRecheck(wbRefreeze.ItemKey); err != nil {
+		t.Fatalf("second ResumeItemAutoRecheck: %v", err)
+	}
+	mu.Lock()
+	evIdemp := libEvents
+	mu.Unlock()
+	if evIdemp != 0 {
+		t.Fatalf("idempotent ResumeItemAutoRecheck emitted %d events, want 0", evIdemp)
+	}
+
+	// ResumeAllAutoRecheck resumes the remaining 3 items with ONE coalesced EventLibraryChanged.
+	resumedCount, err := b.ResumeAllAutoRecheck()
+	if err != nil {
+		t.Fatalf("ResumeAllAutoRecheck: %v", err)
+	}
+	if resumedCount != 3 {
+		t.Fatalf("ResumeAllAutoRecheck count = %d, want 3", resumedCount)
+	}
+	mu.Lock()
+	evAfterAll := libEvents
+	libEvents = 0
+	mu.Unlock()
+	if evAfterAll != 1 {
+		t.Fatalf("ResumeAllAutoRecheck coalesced libEvents = %d, want 1", evAfterAll)
+	}
+	if sum, err := b.BackfillSummary(); err != nil || sum.PausedAutoRecheckItems != 0 {
+		t.Fatalf("BackfillSummary after ResumeAllAutoRecheck = (%+v, %v), want PausedAutoRecheckItems=0", sum, err)
+	}
+	// Archived snapshot remains untouched.
+	gotSnap, ok, err := b.GetLibraryItem(archivedSnap.ItemKey)
+	if err != nil || !ok || !gotSnap.SkipAutoRecheck {
+		t.Fatalf("archived snapshot should remain untouched: ok=%v err=%v skip=%v", ok, err, gotSnap.SkipAutoRecheck)
+	}
+	// Second ResumeAllAutoRecheck returns 0 and emits 0 events.
+	if count2, err := b.ResumeAllAutoRecheck(); err != nil || count2 != 0 {
+		t.Fatalf("second ResumeAllAutoRecheck = (%d, %v), want (0, nil)", count2, err)
+	}
+	mu.Lock()
+	evSecondAll := libEvents
+	mu.Unlock()
+	if evSecondAll != 0 {
+		t.Fatalf("second ResumeAllAutoRecheck emitted %d events, want 0", evSecondAll)
+	}
+}
+
+func TestVersionedSkipAutoRecheckTransientErrorsPauseCancelAndRequireDesktop(t *testing.T) {
+	// 1. Classifier contract: cancellation, timeout, network, auth, rate-limit, and storage errors
+	// must NEVER trigger silent re-freeze; only remote degraded/conflict/unavailable/forbidden/blocked do.
+	for _, nonRefreeze := range []error{
+		nil,
+		context.Canceled,
+		context.DeadlineExceeded,
+		&site.Error{Site: site.Weibo, Kind: site.ErrKindNetwork, Message: "transient dial timeout"},
+		&site.Error{Site: site.Weibo, Kind: site.ErrKindRateLimited, Message: "429"},
+		&site.Error{Site: site.Weibo, Kind: site.ErrKindAuthRequired, Message: "expired"},
+		&site.Error{Site: site.Weibo, Kind: site.ErrKindStorage, Message: "disk full"},
+	} {
+		if isRemoteDegradedOrUnavailableError(nonRefreeze) {
+			t.Fatalf("isRemoteDegradedOrUnavailableError(%v) = true, want false", nonRefreeze)
+		}
+	}
+	for _, refreeze := range []error{
+		download.ErrRemoteDegradedRefused,
+		download.ErrConflictDetected,
+		&site.Error{Site: site.Weibo, Kind: site.ErrKindUnavailable, Message: "deleted"},
+		&site.Error{Site: site.X, Kind: site.ErrKindForbidden, Message: "protected"},
+		&site.Error{Site: site.Douyin, Kind: site.ErrKindBlocked, Message: "blocked"},
+		&bilibili.SiteError{Site: site.Bilibili, Kind: bilibili.ErrKindUnavailable, Message: "gone"},
+		&bilibili.SiteError{Site: site.Bilibili, Kind: bilibili.ErrKindForbidden, Message: "vip"},
+	} {
+		if !isRemoteDegradedOrUnavailableError(refreeze) {
+			t.Fatalf("isRemoteDegradedOrUnavailableError(%v) = false, want true", refreeze)
+		}
+	}
+
+	h := newDualSiteTestHarness(t)
+	b := h.backend
+	ctx := context.Background()
+	if st, err := b.LoginWithCookie(ctx, "bilibili", "SESSDATA=SYNTH_P2_1; DedeUserID=778899; bili_jct=SYNTH_JCT_P2", ""); err != nil || !st.LoggedIn {
+		t.Fatalf("LoginWithCookie: st=%+v err=%v", st, err)
+	}
+
+	// 2. advanceCandidateStep Phase C: transient network / timeout / cancel errors must NOT re-freeze
+	// a version-released item; remote unavailable DOES silently re-freeze it.
+	img := []byte("synth-p2-img")
+	candItem := saveSynthMediaItem(t, b, "bilibili/1001/dynamics/9000000000009101", library.ItemMetadata{
+		Site: "bilibili", Kind: "dynamic", ID: "dynamic:9000000000009101", Status: "complete",
+		Title: "Phase C transient error item", CacheStandardVersion: 1,
+		SkipAutoRecheck: true, SkipAutoRecheckVersion: 0,
+		Author:         library.ItemAuthor{Site: "bilibili", Mid: 1001, UID: "1001", Name: "SynthUP"},
+		Media:          []library.MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: int64(len(img))}},
+		IgnoredMissing: []library.MissingRecord{{Item: "images/02.jpg", Reason: "unavailable"}},
+	}, map[string][]byte{"images/01.jpg": img})
+
+	runPhaseCWithErr := func(stepCtx context.Context, enqErr error) {
+		enqCalled := 0
+		entry := &cacheQueueEntry{
+			rec: cacheQueueRecord{
+				ID:     "q-p2-cand",
+				Site:   string(site.Bilibili),
+				User:   "1001",
+				List:   "dynamics",
+				Origin: QueueOriginFullCache,
+				Status: CacheQueueRunning,
+			},
+			rt: cacheQueueRuntime{
+				seenKeys:   map[string]bool{},
+				pageLoaded: true,
+				pageItems: []queueCandidate{{
+					key:   candItem.ItemKey,
+					title: candItem.Title,
+					inspectCached: func(library.ItemMetadata, string) cachedInspectDecision {
+						return cachedInspectDecision{action: inspectEnqueue}
+					},
+					enqueue: func(context.Context) (queueEnqueued, error) {
+						enqCalled++
+						return queueEnqueued{}, enqErr
+					},
+				}},
+			},
+		}
+		b.queue.mu.Lock()
+		b.queue.advanceCandidateStep(stepCtx, site.Bilibili, entry)
+		if enqCalled != 1 {
+			t.Fatalf("expected enqueue to be invoked once for %v, got %d", enqErr, enqCalled)
+		}
+	}
+
+	for _, transientErr := range []error{
+		&site.Error{Site: site.Bilibili, Kind: site.ErrKindNetwork, Message: "temporary reset"},
+		context.DeadlineExceeded,
+		context.Canceled,
+	} {
+		runPhaseCWithErr(ctx, transientErr)
+		got, ok, err := b.GetLibraryItem(candItem.ItemKey)
+		if err != nil || !ok {
+			t.Fatalf("GetLibraryItem after %v: ok=%v err=%v", transientErr, ok, err)
+		}
+		if got.SkipAutoRecheckVersion != 0 {
+			t.Fatalf("Phase C error %v prematurely re-froze SkipAutoRecheckVersion=%d, want 0", transientErr, got.SkipAutoRecheckVersion)
+		}
+	}
+	// Remote unavailable DOES re-freeze while keeping SkipAutoRecheck=true and IgnoredMissing intact.
+	runPhaseCWithErr(ctx, &site.Error{Site: site.Bilibili, Kind: site.ErrKindUnavailable, Message: "deleted"})
+	gotUnavail, ok, err := b.GetLibraryItem(candItem.ItemKey)
+	if err != nil || !ok {
+		t.Fatalf("GetLibraryItem after unavailable: ok=%v err=%v", ok, err)
+	}
+	if !gotUnavail.SkipAutoRecheck || gotUnavail.SkipAutoRecheckVersion != library.BilibiliDynamicStandardVersion || len(gotUnavail.IgnoredMissing) != 1 {
+		t.Fatalf("after remote unavailable = (skip=%v, ver=%d, ignored=%d), want (true, %d, 1)",
+			gotUnavail.SkipAutoRecheck, gotUnavail.SkipAutoRecheckVersion, len(gotUnavail.IgnoredMissing), library.BilibiliDynamicStandardVersion)
+	}
+
+	// 3. advanceWeiboBackfillStep Tier C1 (backfillMatched) mid-step pause & Tier B (fastCDN) transient network error
+	// must NOT re-freeze a version-released Weibo item.
+	hiResJPG := makeServiceTestJPEG(t, 1200, 800, color.RGBA{R: 40, G: 120, B: 200, A: 255})
+	wbItem := saveSynthMediaItem(t, b, "weibo/500000001/posts/5000000000009102", library.ItemMetadata{
+		Site: "weibo", Kind: "dynamic", ID: "dynamic:5000000000009102", Status: "complete",
+		Title: "Weibo pause/network test", Text: "正文", CacheStandardVersion: 2,
+		SkipAutoRecheck: true, SkipAutoRecheckVersion: 0,
+		Author:         library.ItemAuthor{Site: "weibo", UID: "500000001", Name: "SynthWB"},
+		Media:          []library.MediaFile{{Role: "image", Path: "images/01.jpg", Width: 1200, Height: 800, Bytes: int64(len(hiResJPG))}},
+		NotePages:      []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "pic9102", Image: "images/01.jpg", Width: 1200, Height: 800}},
+		IgnoredMissing: []library.MissingRecord{{Item: "images/02.jpg", Reason: "expired"}},
+	}, map[string][]byte{"images/01.jpg": hiResJPG})
+
+	// 3a. Tier C1 mid-step pause: RoundTrip pauses entry and returns context.Canceled -> item restored to backfillMatched and NOT re-frozen.
+	entryC1 := &cacheQueueEntry{
+		rec: cacheQueueRecord{
+			ID:     "q-p2-wb-c1",
+			Kind:   CacheQueueKindWeiboBackfill,
+			Site:   string(site.Weibo),
+			User:   CacheQueueBackfillUser,
+			List:   CacheQueueListWeiboBackfill,
+			Origin: CacheQueueOriginBackfill,
+			Status: CacheQueueRunning,
+		},
+		rt: cacheQueueRuntime{
+			seenKeys: map[string]bool{},
+			backfillMatched: []backfillMatchedItem{{
+				itemKey: wbItem.ItemKey,
+				title:   wbItem.Title,
+			}},
+		},
+	}
+	b.dl.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
+		return roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			b.queue.mu.Lock()
+			entryC1.rec.Status = CacheQueuePaused
+			cancel := entryC1.rt.stepCancel
+			b.queue.mu.Unlock()
+			if cancel != nil {
+				cancel()
+			}
+			return nil, context.Canceled
+		})
+	})
+	b.queue.mu.Lock()
+	b.queue.advanceWeiboBackfillStep(ctx, entryC1)
+	if len(entryC1.rt.backfillMatched) != 1 || entryC1.rt.backfillMatched[0].itemKey != wbItem.ItemKey {
+		t.Fatalf("paused Tier C1 should restore match to backfillMatched, got %+v", entryC1.rt.backfillMatched)
+	}
+	if afterPause, _, _ := b.GetLibraryItem(wbItem.ItemKey); afterPause.SkipAutoRecheckVersion != 0 {
+		t.Fatalf("paused Tier C1 prematurely re-froze SkipAutoRecheckVersion=%d, want 0", afterPause.SkipAutoRecheckVersion)
+	}
+
+	// 3b. Tier B transient network error: must NOT re-freeze SkipAutoRecheckVersion.
+	b.dl.SetBackoffScale(time.Millisecond)
+	var tierBHits int
+	b.dl.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
+		return roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			tierBHits++
+			return nil, errors.New("synthetic transient tcp reset")
+		})
+	})
+	entryB := &cacheQueueEntry{
+		rec: cacheQueueRecord{
+			ID:     "q-p2-wb-b",
+			Kind:   CacheQueueKindWeiboBackfill,
+			Site:   string(site.Weibo),
+			User:   CacheQueueBackfillUser,
+			List:   CacheQueueListWeiboBackfill,
+			Origin: CacheQueueOriginBackfill,
+			Status: CacheQueueRunning,
+		},
+		rt: cacheQueueRuntime{seenKeys: map[string]bool{}},
+	}
+	b.queue.mu.Lock()
+	b.queue.advanceWeiboBackfillStep(ctx, entryB)
+	if tierBHits == 0 {
+		t.Fatal("expected Tier B fastCDN to attempt media request")
+	}
+	if afterNetB, _, _ := b.GetLibraryItem(wbItem.ItemKey); afterNetB.SkipAutoRecheckVersion != 0 {
+		t.Fatalf("Tier B transient network error prematurely re-froze SkipAutoRecheckVersion=%d, want 0", afterNetB.SkipAutoRecheckVersion)
+	}
+
+	// 3c. Tier C2 GetPost canceled context & transient network failure must NOT re-freeze SkipAutoRecheckVersion.
+	var dropHitsMu sync.Mutex
+	dropHitsByPath := map[string]int{}
+	dropSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ajax/setting/getBasicInfo":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":1,"data":{"uid":500000001,"screen_name":"SynthWB"}}`))
+			return
+		case "/ajax/profile/info":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":1,"data":{"user":{"id":500000001,"idstr":"500000001","screen_name":"SynthWB"}}}`))
+			return
+		}
+		dropHitsMu.Lock()
+		dropHitsByPath[r.URL.Path]++
+		dropHitsMu.Unlock()
+		hj, ok := w.(http.Hijacker)
+		if ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_ = conn.Close()
+				return
+			}
+		}
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+	}))
+	defer dropSrv.Close()
+	wbNoPic := saveSynthMediaItem(t, b, "weibo/500000001/posts/5000000000009103", library.ItemMetadata{
+		Site: "weibo", Kind: "dynamic", ID: "dynamic:5000000000009103", Status: "complete",
+		Title: "Weibo C2 transient test", Text: "正文", CacheStandardVersion: 2, EditCount: 1,
+		SkipAutoRecheck: true, SkipAutoRecheckVersion: 0,
+		Author: library.ItemAuthor{Site: "weibo", UID: "500000001", Name: "SynthWB"},
+		Media:  []library.MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: int64(len(img))}},
+	}, map[string][]byte{"images/01.jpg": img})
+	origWeibo := b.weibo
+	b.weibo = weibo.NewClient(weibo.ClientOptions{
+		CredStore: b.weiboCred,
+		Endpoints: weibo.Endpoints{
+			PCBasicInfo:  dropSrv.URL + "/ajax/setting/getBasicInfo",
+			ProfileInfo:  dropSrv.URL + "/ajax/profile/info",
+			StatusesShow: dropSrv.URL + "/ajax/statuses/show",
+		},
+		MinInterval:    -1,
+		JitterMax:      -1,
+		AllowLocalhost: true,
+	})
+	if st, err := b.LoginWithCookie(ctx, "weibo", "SUB=SYNTH_WB_P2; SUBP=0033", ""); err != nil || !st.LoggedIn {
+		b.weibo = origWeibo
+		t.Fatalf("LoginWithCookie(weibo): st=%+v err=%v", st, err)
+	}
+
+	canceledCtx, cancelNow := context.WithCancel(ctx)
+	cancelNow()
+	entryC2Cancel := &cacheQueueEntry{
+		rec: cacheQueueRecord{
+			ID: "q-p2-wb-c2-cancel", Kind: CacheQueueKindWeiboBackfill, Site: string(site.Weibo),
+			User: CacheQueueBackfillUser, List: CacheQueueListWeiboBackfill, Origin: CacheQueueOriginBackfill, Status: CacheQueueRunning,
+		},
+		rt: cacheQueueRuntime{seenKeys: map[string]bool{wbItem.ItemKey: true}},
+	}
+	b.queue.mu.Lock()
+	b.queue.advanceWeiboBackfillStep(canceledCtx, entryC2Cancel)
+	if afterC2Cancel, _, _ := b.GetLibraryItem(wbNoPic.ItemKey); afterC2Cancel.SkipAutoRecheckVersion != 0 {
+		b.weibo = origWeibo
+		t.Fatalf("Tier C2 canceled ctx prematurely re-froze SkipAutoRecheckVersion=%d, want 0", afterC2Cancel.SkipAutoRecheckVersion)
+	}
+
+	entryC2Net := &cacheQueueEntry{
+		rec: cacheQueueRecord{
+			ID: "q-p2-wb-c2-net", Kind: CacheQueueKindWeiboBackfill, Site: string(site.Weibo),
+			User: CacheQueueBackfillUser, List: CacheQueueListWeiboBackfill, Origin: CacheQueueOriginBackfill, Status: CacheQueueRunning,
+		},
+		rt: cacheQueueRuntime{seenKeys: map[string]bool{wbItem.ItemKey: true}},
+	}
+	b.queue.mu.Lock()
+	b.queue.advanceWeiboBackfillStep(ctx, entryC2Net)
+	b.weibo = origWeibo
+	dropHitsMu.Lock()
+	wbShowHits := dropHitsByPath["/ajax/statuses/show"]
+	dropHitsMu.Unlock()
+	if wbShowHits == 0 {
+		t.Fatal("expected Tier C2 to invoke Weibo /ajax/statuses/show")
+	}
+	if afterC2Net, _, _ := b.GetLibraryItem(wbNoPic.ItemKey); afterC2Net.SkipAutoRecheckVersion != 0 {
+		t.Fatalf("Tier C2 transient network error prematurely re-froze SkipAutoRecheckVersion=%d, want 0", afterC2Net.SkipAutoRecheckVersion)
+	}
+
+	// 4. advanceSiteBackfillStep transient network error on Bilibili dynamic must NOT re-freeze SkipAutoRecheckVersion.
+	biliNetDyn := saveSynthMediaItem(t, b, "bilibili/1001/dynamics/9000000000009104", library.ItemMetadata{
+		Site: "bilibili", Kind: "dynamic", ID: "dynamic:9000000000009104", Status: "complete",
+		Title: "Bili site backfill network test", CacheStandardVersion: 1,
+		SkipAutoRecheck: true, SkipAutoRecheckVersion: 0,
+		Author: library.ItemAuthor{Site: "bilibili", Mid: 1001, UID: "1001", Name: "SynthUP"},
+		Media:  []library.MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: int64(len(img))}},
+	}, map[string][]byte{"images/01.jpg": img})
+	origBili := b.bili
+	b.bili = bilibili.NewClient(bilibili.ClientOptions{
+		CredStore: b.cred,
+		Endpoints: bilibili.Endpoints{
+			APIBase:     dropSrv.URL,
+			DynamicBase: dropSrv.URL,
+		},
+		PacingInterval: time.Millisecond,
+		AllowLocalhost: true,
+	})
+	entrySiteBF := &cacheQueueEntry{
+		rec: cacheQueueRecord{
+			ID: "q-p2-site-bf", Kind: CacheQueueKindSiteBackfill, Site: string(site.Bilibili),
+			User: CacheQueueBackfillUser, List: CacheQueueListSiteBackfill, Origin: CacheQueueOriginBackfill, Status: CacheQueueRunning,
+		},
+		rt: cacheQueueRuntime{seenKeys: map[string]bool{candItem.ItemKey: true}},
+	}
+	b.queue.mu.Lock()
+	b.queue.advanceSiteBackfillStep(ctx, entrySiteBF)
+	b.bili = origBili
+	dropHitsMu.Lock()
+	biliTotalDropHits := 0
+	for p, n := range dropHitsByPath {
+		if p != "/ajax/statuses/show" {
+			biliTotalDropHits += n
+		}
+	}
+	dropHitsMu.Unlock()
+	if biliTotalDropHits == 0 {
+		t.Fatal("expected advanceSiteBackfillStep to attempt Bilibili API request")
+	}
+	if afterSiteBFNet, _, _ := b.GetLibraryItem(biliNetDyn.ItemKey); afterSiteBFNet.SkipAutoRecheckVersion != 0 {
+		t.Fatalf("advanceSiteBackfillStep transient network error prematurely re-froze SkipAutoRecheckVersion=%d, want 0", afterSiteBFNet.SkipAutoRecheckVersion)
+	}
+
+	// 5. Phase B (runSiteLoop): WaitTasks precedes consumeSilentDismissTask -> removes silent-dismiss failed task cleanly
+	// without leaking silentDismissTasks entries.
+	phaseBTaskID := "dl-phaseb-silent-dismiss"
+	insertSynthDownloadTaskRow(t, h.loc.DataDir, phaseBTaskID, "bilibili", "dynamic", "queue", "9000000000009104",
+		"failed", "", "degraded", "远端降级保护", biliNetDyn.ItemKey, biliNetDyn.ItemDir)
+	b.markSilentDismissTask(phaseBTaskID)
+
+	loopCtx, loopCancel := context.WithCancel(ctx)
+	defer loopCancel()
+	phaseBEntry := &cacheQueueEntry{
+		rec: cacheQueueRecord{
+			ID:                "q-p2-phaseb",
+			Site:              string(site.Bilibili),
+			User:              "1001",
+			List:              "dynamics",
+			Origin:            QueueOriginFullCache,
+			Status:            CacheQueueRunning,
+			ActiveDownloadIDs: []string{phaseBTaskID},
+			ActiveItemKey:     biliNetDyn.ItemKey,
+		},
+		rt: cacheQueueRuntime{
+			seenKeys:   map[string]bool{},
+			pageLoaded: true,
+		},
+	}
+	b.queue.Start(loopCtx)
+	defer b.queue.Stop()
+	b.queue.mu.Lock()
+	b.queue.tasks = append(b.queue.tasks, phaseBEntry)
+	b.queue.mu.Unlock()
+	b.queue.wakeSite(site.Bilibili)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, exists, _ := b.TaskDetail(phaseBTaskID); !exists {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	b.queue.Stop()
+	loopCancel()
+	if _, exists, _ := b.TaskDetail(phaseBTaskID); exists {
+		t.Fatalf("Phase B runSiteLoop did not remove silent-dismiss task %s", phaseBTaskID)
+	}
+	b.manualRecacheMu.Lock()
+	leaked := len(b.silentDismissTasks)
+	b.manualRecacheMu.Unlock()
+	if leaked != 0 {
+		t.Fatalf("silentDismissTasks leaked %d entries, want 0", leaked)
+	}
+
+	// 6. requireDesktop() boundary: ResumeItemAutoRecheck and ResumeAllAutoRecheck reject ProfileRemote.
+	prevProfile := b.profile
+	b.profile = ProfileRemote
+	if _, err := b.ResumeItemAutoRecheck(wbItem.ItemKey); err == nil {
+		b.profile = prevProfile
+		t.Fatal("ResumeItemAutoRecheck should reject ProfileRemote via requireDesktop")
+	}
+	if _, err := b.ResumeAllAutoRecheck(); err == nil {
+		b.profile = prevProfile
+		t.Fatal("ResumeAllAutoRecheck should reject ProfileRemote via requireDesktop")
+	}
+	b.profile = prevProfile
 }

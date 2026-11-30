@@ -155,6 +155,29 @@ func appendSiteAndAuthorClausesVia(clauses []string, args []any, colPrefix, site
 	return clauses, args
 }
 
+// pausedAutoRecheckActiveSQL matches library_items rows where automatic recheck
+// is actively paused under the current SiteCacheStandardVersion(site, kind).
+func pausedAutoRecheckActiveSQL() string {
+	return fmt.Sprintf(`(
+		COALESCE(json_extract(json_data, '$.skipAutoRecheck'), 0) = 1
+		AND COALESCE(json_extract(json_data, '$.skipAutoRecheckVersion'), 0) >= CASE
+			WHEN LOWER(COALESCE(NULLIF(TRIM(site), ''), 'bilibili')) = 'bilibili' AND LOWER(TRIM(kind)) = 'video' THEN %d
+			WHEN LOWER(COALESCE(NULLIF(TRIM(site), ''), 'bilibili')) = 'bilibili' AND LOWER(TRIM(kind)) = 'dynamic' THEN %d
+			WHEN LOWER(TRIM(site)) = 'douyin' AND LOWER(TRIM(kind)) IN ('video', 'dynamic', 'note') THEN %d
+			WHEN LOWER(TRIM(site)) = 'weibo' AND LOWER(TRIM(kind)) IN ('video', 'dynamic') THEN %d
+			WHEN LOWER(TRIM(site)) = 'x' AND LOWER(TRIM(kind)) IN ('dynamic', 'video') THEN %d
+			ELSE %d
+		END
+	)`,
+		BilibiliVideoStandardVersion,
+		BilibiliDynamicStandardVersion,
+		DouyinCacheStandardVersion,
+		WeiboCacheStandardVersion,
+		XCacheStandardVersion,
+		CurrentCacheStandardVersion,
+	)
+}
+
 // maxItemKeySQLParams caps direct IN (?,?,...) placeholders before switching to
 // json_each(?) so ListItems never overflows SQLite bind-parameter limits.
 const maxItemKeySQLParams = 400
@@ -213,6 +236,10 @@ func (s *Store) ListItems(filter FeedFilter) ([]ItemMetadata, error) {
 			clauses = append(clauses, "NOT "+forwardContentSQL)
 		}
 	}
+	if filter.PausedAutoRecheckOnly {
+		clauses = append(clauses, notArchivedSnapshotSQL)
+		clauses = append(clauses, pausedAutoRecheckActiveSQL())
+	}
 	clauses, args = appendLibrarySiteAndAuthorClauses(clauses, args, filter.Site, filter.Mid, filter.AuthorUID, filter.Authors, filter.AuthorRefs)
 	if kw := strings.TrimSpace(filter.Keyword); kw != "" {
 		clauses = append(clauses, `(title LIKE ? ESCAPE '\' OR summary LIKE ? ESCAPE '\' OR author_name LIKE ? ESCAPE '\' OR raw_id LIKE ? ESCAPE '\')`)
@@ -263,6 +290,9 @@ func (s *Store) ListItems(filter FeedFilter) ([]ItemMetadata, error) {
 		meta.TotalBytes = totalBytes
 		meta.UpgradeAvailable = upAvail == 1
 		meta.UpgradeHint = upHint
+		if filter.PausedAutoRecheckOnly && (meta.IsArchivedSnapshot() || !IsAutoRecheckSkipped(meta)) {
+			continue
+		}
 		out = append(out, meta)
 	}
 	rowErr := rows.Err()

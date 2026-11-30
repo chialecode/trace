@@ -623,6 +623,8 @@ func (m *Manager) commitStagedItemSwap(
 		placedV2 = append(placedV2, vs.liveFull)
 	}
 
+	preserveUserRecheckDecisions(&v2Meta, v1Meta, existsV1, mode)
+
 	swapTargetStd := library.SiteCacheStandardVersion(v2Meta.Site, v2Meta.Kind)
 	if strings.EqualFold(v2Meta.Site, "weibo") {
 		swapTargetStd = library.CurrentCacheStandardVersion
@@ -648,6 +650,24 @@ func (m *Manager) commitStagedItemSwap(
 	_ = library.RemoveTempSubdirSafe(itemDir, prevDir)
 	removeEmptyItemSubdirs(itemDir)
 	return saved, nil
+}
+
+// preserveUserRecheckDecisions carries forward user-set IgnoredMissing and
+// versioned SkipAutoRecheck metadata across non-conflict in-place updates so
+// service-layer task completion reconciliation can clear version-released
+// pauses, prune recovered IgnoredMissing entries, and preserve still-missing
+// ones without losing user decisions during download manifest reconstruction.
+func preserveUserRecheckDecisions(dst *library.ItemMetadata, prev library.ItemMetadata, exists bool, mode string) {
+	if !exists || mode != "" || dst == nil {
+		return
+	}
+	if len(dst.IgnoredMissing) == 0 && len(prev.IgnoredMissing) > 0 {
+		dst.IgnoredMissing = append([]library.MissingRecord(nil), prev.IgnoredMissing...)
+	}
+	if !dst.SkipAutoRecheck && prev.SkipAutoRecheck {
+		dst.SkipAutoRecheck = true
+		dst.SkipAutoRecheckVersion = prev.SkipAutoRecheckVersion
+	}
 }
 
 func removeEmptyItemSubdirs(itemDir string) {

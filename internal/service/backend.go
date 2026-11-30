@@ -90,6 +90,7 @@ type Backend struct {
 	syncStateMu                 sync.Mutex
 	manualRecacheMu             sync.Mutex
 	manualRecacheTasks          map[string]bool
+	silentDismissTasks          map[string]bool
 	avatarInflight              sync.Map
 	logPath                     string
 	previewDir                  string

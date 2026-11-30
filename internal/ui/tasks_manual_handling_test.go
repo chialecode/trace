@@ -650,19 +650,20 @@ func TestOfflineDetailQuietIgnoredMissingAndSkipAutoRecheckNotice(t *testing.T) 
 		t.Fatal(err)
 	}
 	wbSaved, err := rawBackend.LibraryStore().SaveItem(wbDir, library.ItemMetadata{
-		Version:         1,
-		ID:              "53000001",
-		RawID:           "53000001",
-		Site:            "weibo",
-		Kind:            "dynamic",
-		Status:          "complete",
-		Title:           "已忽略缺失的微博离线条目",
-		Text:            "正文完整保留，部分源站失效附件已被用户手动忽略。",
-		PubTs:           1710010000,
-		CachedAt:        "2026-11-29T10:00:00Z",
-		Author:          library.ItemAuthor{Site: "weibo", UID: "5001", Name: "合成微博作者"},
-		Media:           []library.MediaFile{{Role: "image", Path: "img_01.jpg"}},
-		SkipAutoRecheck: true,
+		Version:                1,
+		ID:                     "53000001",
+		RawID:                  "53000001",
+		Site:                   "weibo",
+		Kind:                   "dynamic",
+		Status:                 "complete",
+		Title:                  "已忽略缺失的微博离线条目",
+		Text:                   "正文完整保留，部分源站失效附件已被用户手动忽略。",
+		PubTs:                  1710010000,
+		CachedAt:               "2026-11-29T10:00:00Z",
+		Author:                 library.ItemAuthor{Site: "weibo", UID: "5001", Name: "合成微博作者"},
+		Media:                  []library.MediaFile{{Role: "image", Path: "img_01.jpg"}},
+		SkipAutoRecheck:        true,
+		SkipAutoRecheckVersion: library.SiteCacheStandardVersion("weibo", "dynamic"),
 		IgnoredMissing: []library.MissingRecord{
 			{Item: "images/02_live.mp4", Reason: "第 2 张实况片段源站失效 (unavailable)"},
 			{Item: "images/05.jpg", Reason: "V+ 专属原图受限 (forbidden)"},
@@ -681,25 +682,83 @@ func TestOfflineDetailQuietIgnoredMissingAndSkipAutoRecheckNotice(t *testing.T) 
 		t.Fatal(err)
 	}
 	xSaved, err := rawBackend.LibraryStore().SaveItem(xDir, library.ItemMetadata{
-		Version:         1,
-		ID:              "1900005001",
-		RawID:           "1900005001",
-		Site:            "x",
-		Kind:            "dynamic",
-		Status:          "complete",
-		Title:           "仅暂停自动补全的 X 离线条目",
-		Text:            "已保留本地完好缓存，暂停自动补全检查。",
-		PubTs:           1710010500,
-		CachedAt:        "2026-11-29T10:05:00Z",
-		Author:          library.ItemAuthor{Site: "x", UID: "9001", UniqueID: "synth_x", Name: "合成X作者"},
-		Media:           []library.MediaFile{{Role: "image", Path: "img_01.jpg"}},
-		SkipAutoRecheck: true,
+		Version:                1,
+		ID:                     "1900005001",
+		RawID:                  "1900005001",
+		Site:                   "x",
+		Kind:                   "dynamic",
+		Status:                 "complete",
+		Title:                  "仅暂停自动补全的 X 离线条目",
+		Text:                   "已保留本地完好缓存，暂停自动补全检查。",
+		PubTs:                  1710010500,
+		CachedAt:               "2026-11-29T10:05:00Z",
+		Author:                 library.ItemAuthor{Site: "x", UID: "9001", UniqueID: "synth_x", Name: "合成X作者"},
+		Media:                  []library.MediaFile{{Role: "image", Path: "img_01.jpg"}},
+		SkipAutoRecheck:        true,
+		SkipAutoRecheckVersion: library.SiteCacheStandardVersion("x", "dynamic"),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// 1. Weibo offline /library/item shows quiet muted strip & expands IgnoredMissing list.
+	// Seed version-released items (legacy version 0 < current standard):
+	// (a) without IgnoredMissing -> must NOT falsely claim paused;
+	// (b) with IgnoredMissing -> shows quiet pending-recheck hint without resume button.
+	relCleanDir := filepath.Join(cacheRoot, "x", "9001_synth", "posts", "1900005002")
+	if err := os.MkdirAll(relCleanDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(relCleanDir, "img_01.jpg"), []byte("synth-img"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	xReleasedClean, err := rawBackend.LibraryStore().SaveItem(relCleanDir, library.ItemMetadata{
+		Version:                1,
+		ID:                     "1900005002",
+		RawID:                  "1900005002",
+		Site:                   "x",
+		Kind:                   "dynamic",
+		Status:                 "complete",
+		Title:                  "旧标准已释放的 X 离线条目",
+		Text:                   "缓存标准已更新，等待自动复查一次。",
+		PubTs:                  1710010600,
+		CachedAt:               "2026-11-29T10:06:00Z",
+		Author:                 library.ItemAuthor{Site: "x", UID: "9001", UniqueID: "synth_x", Name: "合成X作者"},
+		Media:                  []library.MediaFile{{Role: "image", Path: "img_01.jpg"}},
+		SkipAutoRecheck:        true,
+		SkipAutoRecheckVersion: 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	relIgnDir := filepath.Join(cacheRoot, "weibo", "5001_synth", "posts", "53000002")
+	if err := os.MkdirAll(relIgnDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(relIgnDir, "img_01.jpg"), []byte("synth-img"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wbReleasedIgnored, err := rawBackend.LibraryStore().SaveItem(relIgnDir, library.ItemMetadata{
+		Version:                1,
+		ID:                     "53000002",
+		RawID:                  "53000002",
+		Site:                   "weibo",
+		Kind:                   "dynamic",
+		Status:                 "complete",
+		Title:                  "旧标准已释放且含忽略项的微博",
+		Text:                   "等待新标准自动复查。",
+		PubTs:                  1710010700,
+		CachedAt:               "2026-11-29T10:07:00Z",
+		Author:                 library.ItemAuthor{Site: "weibo", UID: "5001", Name: "合成微博作者"},
+		Media:                  []library.MediaFile{{Role: "image", Path: "img_01.jpg"}},
+		SkipAutoRecheck:        true,
+		SkipAutoRecheckVersion: 0,
+		IgnoredMissing:         []library.MissingRecord{{Item: "images/03.jpg", Reason: "原图已失效"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Weibo offline /library/item shows quiet muted strip, resume button, and expands IgnoredMissing list.
 	app.OpenLibraryItemDetail(wbSaved)
 	tt := ui.NewTester(app.View, 1280, 900)
 	tt.Frame()
@@ -709,6 +768,12 @@ func TestOfflineDetailQuietIgnoredMissingAndSkipAutoRecheckNotice(t *testing.T) 
 	if !tt.HasText("已忽略 2 项失效/受限附件 · 已暂停自动补全") {
 		t.Fatal("missing IgnoredMissing + SkipAutoRecheck headline on Weibo /library/item")
 	}
+	if !tt.HasText("当前缓存标准下将跳过自动补全") {
+		t.Fatal("missing versioned standard-pause explanation subtitle on Weibo /library/item")
+	}
+	if _, ok := tt.Find("恢复自动补全：" + wbSaved.ItemKey); !ok {
+		t.Fatal("missing direct 恢复自动补全 button on paused Weibo /library/item")
+	}
 	if err := tt.Click("展开已忽略缺失明细：" + wbSaved.ItemKey); err != nil {
 		t.Fatalf("click expand ignored missing list: %v", err)
 	}
@@ -717,11 +782,43 @@ func TestOfflineDetailQuietIgnoredMissingAndSkipAutoRecheckNotice(t *testing.T) 
 		t.Fatal("expanded IgnoredMissing list must show every ignored target and reason")
 	}
 
-	// 2. X offline /library/item with SkipAutoRecheck only shows calm retention notice.
+	// 2. X offline /library/item with SkipAutoRecheck only shows calm retention notice + one-click resume.
+	app.refreshBackfillSummary()
+	if app.BackfillSummary.PausedAutoRecheckItems != 2 {
+		t.Fatalf("initial PausedAutoRecheckItems = %d, want 2 (only actively paused wbSaved and xSaved)", app.BackfillSummary.PausedAutoRecheckItems)
+	}
 	app.OpenLibraryItemDetail(xSaved)
 	tt.Frame()
 	if !tt.HasText("已保留本地缓存 · 已暂停自动补全") {
 		t.Fatal("missing SkipAutoRecheck-only headline on X /library/item")
+	}
+	if err := tt.Click("恢复自动补全：" + xSaved.ItemKey); err != nil {
+		t.Fatalf("click 恢复自动补全 on X /library/item: %v", err)
+	}
+	tt.Frame()
+	if app.CurrentLibraryDetail == nil || app.CurrentLibraryDetail.SkipAutoRecheck || app.CurrentLibraryDetail.SkipAutoRecheckVersion != 0 {
+		t.Fatalf("CurrentLibraryDetail after resume = %+v, want SkipAutoRecheck=false Version=0", app.CurrentLibraryDetail)
+	}
+	if _, ok := tt.Find("离线缓存忽略与自动补全提示"); ok {
+		t.Fatal("offline strip should disappear after resuming auto-recheck on item without IgnoredMissing")
+	}
+	if app.BackfillSummary.PausedAutoRecheckItems != 1 {
+		t.Fatalf("BackfillSummary.PausedAutoRecheckItems after resume = %d, want 1", app.BackfillSummary.PausedAutoRecheckItems)
+	}
+
+	// 2b. Version-released items must not falsely claim paused.
+	app.OpenLibraryItemDetail(xReleasedClean)
+	tt.Frame()
+	if _, ok := tt.Find("离线缓存忽略与自动补全提示"); ok {
+		t.Fatal("version-released item without IgnoredMissing must not falsely show paused strip")
+	}
+	app.OpenLibraryItemDetail(wbReleasedIgnored)
+	tt.Frame()
+	if !tt.HasText("已忽略 1 项失效/受限附件 · 等待新标准复查") {
+		t.Fatal("version-released item with IgnoredMissing should show 等待新标准复查 headline")
+	}
+	if _, ok := tt.Find("恢复自动补全：" + wbReleasedIgnored.ItemKey); ok {
+		t.Fatal("version-released item must not show 恢复自动补全 button")
 	}
 
 	// 3. Home feed PostCard MUST stay clean (zero extra offline cache strip noise).
@@ -735,43 +832,46 @@ func TestOfflineDetailQuietIgnoredMissingAndSkipAutoRecheckNotice(t *testing.T) 
 	// 4. Verify Douyin & Bilibili (video + dynamic) offline routes also render the quiet strip cleanly with zero 720px overflow.
 	extraItems := []library.ItemMetadata{
 		{
-			Version:         1,
-			ItemKey:         "douyin:video:7388009001",
-			ID:              "7388009001",
-			RawID:           "7388009001",
-			Site:            "douyin",
-			Kind:            "video",
-			Status:          "complete",
-			Title:           "抖音离线保留本地示例",
-			Author:          library.ItemAuthor{Site: "douyin", UID: "sec_synth_1", Name: "合成抖音作者"},
-			SkipAutoRecheck: true,
+			Version:                1,
+			ItemKey:                "douyin:video:7388009001",
+			ID:                     "7388009001",
+			RawID:                  "7388009001",
+			Site:                   "douyin",
+			Kind:                   "video",
+			Status:                 "complete",
+			Title:                  "抖音离线保留本地示例",
+			Author:                 library.ItemAuthor{Site: "douyin", UID: "sec_synth_1", Name: "合成抖音作者"},
+			SkipAutoRecheck:        true,
+			SkipAutoRecheckVersion: library.SiteCacheStandardVersion("douyin", "video"),
 		},
 		{
-			Version:         1,
-			ItemKey:         "bilibili:video:BV1skip0001",
-			ID:              "BV1skip0001",
-			RawID:           "BV1skip0001",
-			Site:            "bilibili",
-			Kind:            "video",
-			Status:          "complete",
-			Title:           "B站视频离线忽略缺失示例",
-			Author:          library.ItemAuthor{Site: "bilibili", Mid: 20001, UID: "20001", Name: "合成UP"},
-			Parts:           []library.VideoPartRecord{{Page: 1, CID: 101, File: "P01.mp4", Title: "P1", Duration: 60}},
-			SkipAutoRecheck: true,
-			IgnoredMissing:  []library.MissingRecord{{Item: "P02.mp4", Reason: "分P 2 暂不可用"}},
+			Version:                1,
+			ItemKey:                "bilibili:video:BV1skip0001",
+			ID:                     "BV1skip0001",
+			RawID:                  "BV1skip0001",
+			Site:                   "bilibili",
+			Kind:                   "video",
+			Status:                 "complete",
+			Title:                  "B站视频离线忽略缺失示例",
+			Author:                 library.ItemAuthor{Site: "bilibili", Mid: 20001, UID: "20001", Name: "合成UP"},
+			Parts:                  []library.VideoPartRecord{{Page: 1, CID: 101, File: "P01.mp4", Title: "P1", Duration: 60}},
+			SkipAutoRecheck:        true,
+			SkipAutoRecheckVersion: library.SiteCacheStandardVersion("bilibili", "video"),
+			IgnoredMissing:         []library.MissingRecord{{Item: "P02.mp4", Reason: "分P 2 暂不可用"}},
 		},
 		{
-			Version:         1,
-			ItemKey:         "bilibili:dynamic:99000001",
-			ID:              "99000001",
-			RawID:           "99000001",
-			Site:            "bilibili",
-			Kind:            "dynamic",
-			Status:          "complete",
-			Title:           "B站动态离线保留本地示例",
-			Text:            "动态本地正文已保留",
-			Author:          library.ItemAuthor{Site: "bilibili", Mid: 20001, UID: "20001", Name: "合成UP"},
-			SkipAutoRecheck: true,
+			Version:                1,
+			ItemKey:                "bilibili:dynamic:99000001",
+			ID:                     "99000001",
+			RawID:                  "99000001",
+			Site:                   "bilibili",
+			Kind:                   "dynamic",
+			Status:                 "complete",
+			Title:                  "B站动态离线保留本地示例",
+			Text:                   "动态本地正文已保留",
+			Author:                 library.ItemAuthor{Site: "bilibili", Mid: 20001, UID: "20001", Name: "合成UP"},
+			SkipAutoRecheck:        true,
+			SkipAutoRecheckVersion: library.SiteCacheStandardVersion("bilibili", "dynamic"),
 		},
 	}
 	stub := &manualTaskBackendStub{

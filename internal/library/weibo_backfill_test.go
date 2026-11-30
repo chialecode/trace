@@ -186,8 +186,15 @@ func TestWeiboCacheStandardVersionAndOfflineHelpers(t *testing.T) {
 	}
 	v6PendingSkip := v6Pending
 	v6PendingSkip.SkipAutoRecheck = true
+	v6PendingSkip.SkipAutoRecheckVersion = WeiboCacheStandardVersion
 	if WeiboNeedsNoWMBackfill(v6PendingSkip, true) {
-		t.Fatal("v6 + pending with SkipAutoRecheck=true must return false")
+		t.Fatal("v6 + pending with active versioned SkipAutoRecheck must return false")
+	}
+	v6PendingReleased := v6Pending
+	v6PendingReleased.SkipAutoRecheck = true
+	v6PendingReleased.SkipAutoRecheckVersion = WeiboCacheStandardVersion - 1
+	if !WeiboNeedsNoWMBackfill(v6PendingReleased, true) {
+		t.Fatal("v6 + pending with older-standard SkipAutoRecheckVersion must auto-release and return true")
 	}
 	v6PendingArch := v6Pending
 	v6PendingArch.ArchivedOf = "weibo:dynamic:5090000000000001"

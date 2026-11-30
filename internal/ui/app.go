@@ -633,17 +633,18 @@ type App struct {
 	queueCovers    map[string][2]string
 	queueCoversRev int
 	// dismissedLive caches ui-state's DismissedLiveSessions (nil: not loaded).
-	dismissedLive     map[string]bool
-	LibraryKindFilter string // "" | "image" | "video" | "dynamic" | "live" | "forward"
-	LibrarySiteFilter string // "all" | "bilibili" | "douyin"
-	LibraryCreatorMid int64
-	LibraryAuthorKey  string // "<site>:<uid>"
-	LibrarySubFilter  string
-	LibrarySort       string // "pub_ts" | "oldest"
-	LibrarySearch     string
-	LibraryHasMore    bool
-	LibraryError      string
-	libraryStatistics library.Statistics
+	dismissedLive            map[string]bool
+	LibraryKindFilter        string // "" | "image" | "video" | "dynamic" | "live" | "forward"
+	LibraryPausedRecheckOnly bool
+	LibrarySiteFilter        string // "all" | "bilibili" | "douyin"
+	LibraryCreatorMid        int64
+	LibraryAuthorKey         string // "<site>:<uid>"
+	LibrarySubFilter         string
+	LibrarySort              string // "pub_ts" | "oldest"
+	LibrarySearch            string
+	LibraryHasMore           bool
+	LibraryError             string
+	libraryStatistics        library.Statistics
 	// accountWorks is each subscribed account's works total (from its last
 	// parse) and cached count, keyed "site:uid" (DEC-061).
 	accountWorks map[string]service.AccountWorks

@@ -504,13 +504,14 @@ func (b *Backend) stageOneLocalCandidate(
 			Mid:  authorMid,
 			Name: authorName,
 		},
-		Media:                mediaFiles,
-		Parts:                partRecords,
-		ExpectedPages:        expectedPages,
-		IgnoredMissing:       ignoredMissing,
-		SkipAutoRecheck:      true,
-		DirectCached:         true,
-		CacheStandardVersion: 0,
+		Media:                  mediaFiles,
+		Parts:                  partRecords,
+		ExpectedPages:          expectedPages,
+		IgnoredMissing:         ignoredMissing,
+		SkipAutoRecheck:        true,
+		SkipAutoRecheckVersion: library.SiteCacheStandardVersion("bilibili", "video"),
+		DirectCached:           true,
+		CacheStandardVersion:   0,
 	}
 
 	rawManifest, err := library.PortableManifest(meta)

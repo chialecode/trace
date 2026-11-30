@@ -626,6 +626,14 @@ func (a *App) renderLibraryPanel(c *ui.Context) {
 				}
 			}
 
+			ui.Box(c).FillWidth().Padding(4, 10).Children(func() {
+				ui.Box(c).FillWidth().Height(1).Background(ColorBorder)
+			})
+			if panelIconItem(c, "pause", "已暂停自动补全", "筛选：已暂停自动补全", a.LibraryPausedRecheckOnly) {
+				a.LibraryPausedRecheckOnly = !a.LibraryPausedRecheckOnly
+				a.selectLibraryFilter()
+			}
+
 			ui.Row(c).FillWidth().Padding(14, 10, 4, 10).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).ClipX().Children(func() {
 				ui.Text(c, "来源").FontSize(12).FontWeight(500).TextColor(ColorTextMuted).SingleLine()
 				a.renderLibrarySourceSortToggle(c)

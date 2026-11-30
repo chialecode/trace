@@ -1053,3 +1053,39 @@ func TestMonotonicBilibiliUpgradeWindowsFileLockRollbackAndQueueQuota(t *testing
 		t.Fatalf("expected AutomaticRequestSource=download for Source=queue, got %q", got)
 	}
 }
+
+func TestPreserveUserRecheckDecisions(t *testing.T) {
+	prev := library.ItemMetadata{
+		SkipAutoRecheck:        true,
+		SkipAutoRecheckVersion: 3,
+		IgnoredMissing:         []library.MissingRecord{{Item: "images/02.jpg", Reason: "unavailable"}},
+	}
+
+	// Non-conflict in-place update carries forward IgnoredMissing and versioned SkipAutoRecheck cleanly.
+	var inPlace library.ItemMetadata
+	preserveUserRecheckDecisions(&inPlace, prev, true, "")
+	if !inPlace.SkipAutoRecheck || inPlace.SkipAutoRecheckVersion != 3 || len(inPlace.IgnoredMissing) != 1 || inPlace.IgnoredMissing[0].Item != "images/02.jpg" {
+		t.Fatalf("in-place preserveUserRecheckDecisions = %+v, want preserved prev fields", inPlace)
+	}
+	// Clone independence.
+	inPlace.IgnoredMissing[0].Reason = "mutated"
+	if prev.IgnoredMissing[0].Reason != "unavailable" {
+		t.Fatal("preserveUserRecheckDecisions aliased prev.IgnoredMissing slice")
+	}
+
+	// Conflict replacement modes (e.g., use_remote / keep_both) or non-existent prev must NOT carry forward stale pause flags.
+	for _, tc := range []struct {
+		exists bool
+		mode   string
+	}{
+		{false, ""},
+		{true, ConflictResolveUseRemote},
+		{true, ConflictResolveKeepBoth},
+	} {
+		var dst library.ItemMetadata
+		preserveUserRecheckDecisions(&dst, prev, tc.exists, tc.mode)
+		if dst.SkipAutoRecheck || dst.SkipAutoRecheckVersion != 0 || len(dst.IgnoredMissing) != 0 {
+			t.Fatalf("exists=%v mode=%q should not carry forward: got %+v", tc.exists, tc.mode, dst)
+		}
+	}
+}

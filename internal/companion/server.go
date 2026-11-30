@@ -1158,7 +1158,7 @@ func (s *Server) handleLibraryItem(w http.ResponseWriter, key string) {
 		Live:            mapLiveInfo(meta.Live),
 		Missing:         mapMissing(meta.Missing),
 		IgnoredMissing:  mapMissing(meta.IgnoredMissing),
-		SkipAutoRecheck: meta.SkipAutoRecheck,
+		SkipAutoRecheck: library.IsAutoRecheckSkipped(meta),
 		Via:             mapVia(meta.Via),
 		Origin:          mapOrigin(meta.Origin),
 		InReplyTo:       mapReplyTarget(meta.InReplyTo),

@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -38,15 +39,16 @@ func TestIgnoredMissingAndSkipAutoRecheckSanitizeMergeAndPortable(t *testing.T) 
 	}
 
 	meta := ItemMetadata{
-		Version:         1,
-		ID:              "dynamic:5900000000000001",
-		Site:            "weibo",
-		Kind:            "dynamic",
-		Status:          "complete",
-		Title:           "Synthetic Weibo Post",
-		PubTs:           1763800000,
-		CachedAt:        "2026-11-29T10:00:00Z",
-		SkipAutoRecheck: true,
+		Version:                1,
+		ID:                     "dynamic:5900000000000001",
+		Site:                   "weibo",
+		Kind:                   "dynamic",
+		Status:                 "complete",
+		Title:                  "Synthetic Weibo Post",
+		PubTs:                  1763800000,
+		CachedAt:               "2026-11-29T10:00:00Z",
+		SkipAutoRecheck:        true,
+		SkipAutoRecheckVersion: SiteCacheStandardVersion("weibo", "dynamic"),
 		IgnoredMissing: []MissingRecord{
 			{Item: "page_05", Reason: "第 05 张图片已在源站失效"},
 			{Item: "page_05", Reason: "第 05 张图片已在源站失效"}, // duplicate
@@ -62,8 +64,19 @@ func TestIgnoredMissingAndSkipAutoRecheckSanitizeMergeAndPortable(t *testing.T) 
 	if meta.Version != 1 {
 		t.Fatalf("item.json version bumped: got %d, want 1", meta.Version)
 	}
-	if !meta.SkipAutoRecheck {
-		t.Fatal("SkipAutoRecheck should stay true after SanitizeItemMetadata")
+	if !meta.SkipAutoRecheck || meta.SkipAutoRecheckVersion != WeiboCacheStandardVersion {
+		t.Fatalf("SkipAutoRecheck=(%v,%d), want (true,%d)", meta.SkipAutoRecheck, meta.SkipAutoRecheckVersion, WeiboCacheStandardVersion)
+	}
+	// Sanitize clamping: negative version -> 0; SkipAutoRecheck=false zeroes version.
+	negMeta := ItemMetadata{Version: 1, ID: "dynamic:5900000000000099", Site: "weibo", Kind: "dynamic", SkipAutoRecheck: true, SkipAutoRecheckVersion: -7}
+	SanitizeItemMetadata(&negMeta)
+	if negMeta.SkipAutoRecheckVersion != 0 {
+		t.Fatalf("negative SkipAutoRecheckVersion clamped to %d, want 0", negMeta.SkipAutoRecheckVersion)
+	}
+	unpausedMeta := ItemMetadata{Version: 1, ID: "dynamic:5900000000000098", Site: "weibo", Kind: "dynamic", SkipAutoRecheck: false, SkipAutoRecheckVersion: 6}
+	SanitizeItemMetadata(&unpausedMeta)
+	if unpausedMeta.SkipAutoRecheckVersion != 0 {
+		t.Fatalf("unpaused SkipAutoRecheckVersion = %d, want 0", unpausedMeta.SkipAutoRecheckVersion)
 	}
 	if len(meta.IgnoredMissing) != 4 {
 		t.Fatalf("IgnoredMissing len = %d, want 4: %+v", len(meta.IgnoredMissing), meta.IgnoredMissing)
@@ -92,17 +105,28 @@ func TestIgnoredMissingAndSkipAutoRecheckSanitizeMergeAndPortable(t *testing.T) 
 		t.Fatalf("ComputeDotState = %+v, want green with empty Missing", dot)
 	}
 
-	// Backfill helpers must respect SkipAutoRecheck.
+	// Backfill helpers must respect versioned SkipAutoRecheck:
+	// same-version skips, while legacy 0 or older version auto-releases.
 	metaWithStatic := meta
 	metaWithStatic.CacheStandardVersion = 2
 	metaWithStatic.EditCount = 1
 	metaWithStatic.Media = []MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: 128}}
 	metaWithStatic.NotePages = []NotePageRecord{{Index: 1, Kind: "image", Image: "images/01.jpg"}}
 	if WeiboNeedsNoWMBackfill(metaWithStatic, true) {
-		t.Fatal("WeiboNeedsNoWMBackfill must return false when SkipAutoRecheck is true")
+		t.Fatal("WeiboNeedsNoWMBackfill must return false when SkipAutoRecheck is active for current standard")
 	}
 	if WeiboNeedsEditHistoryBackfill(metaWithStatic) {
-		t.Fatal("WeiboNeedsEditHistoryBackfill must return false when SkipAutoRecheck is true")
+		t.Fatal("WeiboNeedsEditHistoryBackfill must return false when SkipAutoRecheck is active for current standard")
+	}
+	for _, olderVer := range []int{0, WeiboCacheStandardVersion - 1} {
+		released := metaWithStatic
+		released.SkipAutoRecheckVersion = olderVer
+		if !WeiboNeedsNoWMBackfill(released, true) {
+			t.Fatalf("WeiboNeedsNoWMBackfill(skipVer=%d) = false, want true (auto-released on standard bump)", olderVer)
+		}
+		if !WeiboNeedsEditHistoryBackfill(released) {
+			t.Fatalf("WeiboNeedsEditHistoryBackfill(skipVer=%d) = false, want true (auto-released on standard bump)", olderVer)
+		}
 	}
 
 	// Multi-part video with accepted missing page shows green and NeedsCompletion=false.
@@ -152,8 +176,16 @@ func TestIgnoredMissingAndSkipAutoRecheckSanitizeMergeAndPortable(t *testing.T) 
 		Media:   []MediaFile{{Role: "motion", Path: "images/03_live.mp4", Bytes: 2048}},
 	}
 	merged, _ := MergeItemMetadata(localBare, meta, MergeKeepLocal, nil)
-	if !merged.SkipAutoRecheck {
-		t.Fatal("MergeKeepLocal should adopt SkipAutoRecheck=true from imported")
+	if !merged.SkipAutoRecheck || merged.SkipAutoRecheckVersion != WeiboCacheStandardVersion {
+		t.Fatalf("MergeKeepLocal should adopt SkipAutoRecheck=(true,%d), got (%v,%d)", WeiboCacheStandardVersion, merged.SkipAutoRecheck, merged.SkipAutoRecheckVersion)
+	}
+	// MergeKeepLocal keeps max SkipAutoRecheckVersion when both sides are paused.
+	localOlderPause := localBare
+	localOlderPause.SkipAutoRecheck = true
+	localOlderPause.SkipAutoRecheckVersion = 2
+	mergedMax, _ := MergeItemMetadata(localOlderPause, meta, MergeKeepLocal, nil)
+	if mergedMax.SkipAutoRecheckVersion != WeiboCacheStandardVersion {
+		t.Fatalf("MergeKeepLocal max SkipAutoRecheckVersion = %d, want %d", mergedMax.SkipAutoRecheckVersion, WeiboCacheStandardVersion)
 	}
 	for _, rec := range merged.IgnoredMissing {
 		if rec.Item == "images/03_live.mp4" {
@@ -172,13 +204,13 @@ func TestIgnoredMissingAndSkipAutoRecheckSanitizeMergeAndPortable(t *testing.T) 
 	}
 	merged.IgnoredMissing[0] = origFirst
 
-	// MergeUseImported preserves imported IgnoredMissing & SkipAutoRecheck.
+	// MergeUseImported preserves imported IgnoredMissing & SkipAutoRecheckVersion.
 	useImp, _ := MergeItemMetadata(localBare, meta, MergeUseImported, nil)
-	if !useImp.SkipAutoRecheck || !reflect.DeepEqual(useImp.IgnoredMissing, meta.IgnoredMissing) {
-		t.Fatalf("MergeUseImported mismatch: skip=%v ignored=%+v", useImp.SkipAutoRecheck, useImp.IgnoredMissing)
+	if !useImp.SkipAutoRecheck || useImp.SkipAutoRecheckVersion != WeiboCacheStandardVersion || !reflect.DeepEqual(useImp.IgnoredMissing, meta.IgnoredMissing) {
+		t.Fatalf("MergeUseImported mismatch: skip=%v ver=%d ignored=%+v", useImp.SkipAutoRecheck, useImp.SkipAutoRecheckVersion, useImp.IgnoredMissing)
 	}
 
-	// PortableManifest round-trip preserves IgnoredMissing & SkipAutoRecheck without runtime fields.
+	// PortableManifest round-trip preserves IgnoredMissing & SkipAutoRecheckVersion without runtime fields.
 	portRaw, err := PortableManifest(merged)
 	if err != nil {
 		t.Fatalf("PortableManifest: %v", err)
@@ -187,18 +219,18 @@ func TestIgnoredMissingAndSkipAutoRecheckSanitizeMergeAndPortable(t *testing.T) 
 	if err != nil {
 		t.Fatalf("ParseItemMetadata(PortableManifest): %v", err)
 	}
-	if !reparsed.SkipAutoRecheck || !reflect.DeepEqual(reparsed.IgnoredMissing, merged.IgnoredMissing) {
-		t.Fatalf("PortableManifest round-trip mismatch: skip=%v ignored=%+v", reparsed.SkipAutoRecheck, reparsed.IgnoredMissing)
+	if !reparsed.SkipAutoRecheck || reparsed.SkipAutoRecheckVersion != WeiboCacheStandardVersion || !reflect.DeepEqual(reparsed.IgnoredMissing, merged.IgnoredMissing) {
+		t.Fatalf("PortableManifest round-trip mismatch: skip=%v ver=%d ignored=%+v", reparsed.SkipAutoRecheck, reparsed.SkipAutoRecheckVersion, reparsed.IgnoredMissing)
 	}
 
-	// Zero-value omitempty check: clean item.json does not emit ignoredMissing or skipAutoRecheck.
+	// Zero-value omitempty check: clean item.json does not emit ignoredMissing, skipAutoRecheck, or skipAutoRecheckVersion.
 	cleanPort, err := PortableManifest(ItemMetadata{
 		Version: 1, ID: "dynamic:5900000000000002", Site: "weibo", Kind: "dynamic", Status: "complete",
 	})
 	if err != nil {
 		t.Fatalf("PortableManifest(clean): %v", err)
 	}
-	if strings.Contains(string(cleanPort), "ignoredMissing") || strings.Contains(string(cleanPort), "skipAutoRecheck") {
+	if strings.Contains(string(cleanPort), "ignoredMissing") || strings.Contains(string(cleanPort), "skipAutoRecheck") || strings.Contains(string(cleanPort), "skipAutoRecheckVersion") {
 		t.Fatalf("clean PortableManifest should omit zero fields: %s", string(cleanPort))
 	}
 }
@@ -368,8 +400,9 @@ func TestSaveItemMetadataOnlyMultiFileAndZeroMediaAndUpgradeCandidatesSkip(t *te
 		t.Fatalf("zero-media video with SkipAutoRecheck=true demoted to %q, want complete", savedZeroVidEmpty2.Status)
 	}
 
-	// 4. UpgradeCandidates must exclude Bilibili videos with SkipAutoRecheck=true.
-	saveBiliVid := func(bvid string, skip bool) ItemMetadata {
+	// 4. UpgradeCandidates must exclude Bilibili videos actively paused at the current standard
+	// while releasing legacy (version=0) and older-version pauses for one recheck.
+	saveBiliVid := func(bvid string, skip bool, skipVer int) ItemMetadata {
 		dir := filepath.Join(cacheDir, "bilibili", "20001", "videos", bvid)
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
@@ -379,32 +412,208 @@ func TestSaveItemMetadataOnlyMultiFileAndZeroMediaAndUpgradeCandidatesSkip(t *te
 			t.Fatal(err)
 		}
 		m, err := store.SaveItem(dir, ItemMetadata{
-			Version:         1,
-			ID:              "video:" + bvid,
-			Site:            "bilibili",
-			Kind:            "video",
-			Status:          "complete",
-			Title:           "Video " + bvid,
-			PubTs:           1763800010,
-			CachedAt:        "2026-11-29T10:00:00Z",
-			Author:          ItemAuthor{Site: "bilibili", Mid: 20001, UID: "20001", Name: "UP"},
-			Parts:           []VideoPartRecord{{Page: 1, CID: 501, File: "P01.mp4"}},
-			Media:           []MediaFile{{Role: "video", Path: "P01.mp4", Bytes: int64(len(mp4))}},
-			SkipAutoRecheck: skip,
+			Version:                1,
+			ID:                     "video:" + bvid,
+			Site:                   "bilibili",
+			Kind:                   "video",
+			Status:                 "complete",
+			Title:                  "Video " + bvid,
+			PubTs:                  1763800010,
+			CachedAt:               "2026-11-29T10:00:00Z",
+			Author:                 ItemAuthor{Site: "bilibili", Mid: 20001, UID: "20001", Name: "UP"},
+			Parts:                  []VideoPartRecord{{Page: 1, CID: 501, File: "P01.mp4"}},
+			Media:                  []MediaFile{{Role: "video", Path: "P01.mp4", Bytes: int64(len(mp4))}},
+			SkipAutoRecheck:        skip,
+			SkipAutoRecheckVersion: skipVer,
 		})
 		if err != nil {
 			t.Fatalf("SaveItem %s: %v", bvid, err)
 		}
 		return m
 	}
-	keepVid := saveBiliVid("BV1keepAuto01", false)
-	_ = saveBiliVid("BV1skipAuto02", true)
+	keepVid := saveBiliVid("BV1keepAuto01", false, 0)
+	_ = saveBiliVid("BV1skipAuto02", true, BilibiliVideoStandardVersion)
+	relOldVid := saveBiliVid("BV1relOld0003", true, BilibiliVideoStandardVersion-1)
+	relLegacyVid := saveBiliVid("BV1relLeg0004", true, 0)
 
 	cands, err := store.UpgradeCandidates(50)
 	if err != nil {
 		t.Fatalf("UpgradeCandidates: %v", err)
 	}
-	if len(cands) != 1 || cands[0].ItemKey != keepVid.ItemKey {
-		t.Fatalf("UpgradeCandidates = %+v, want only %s", cands, keepVid.ItemKey)
+	gotKeys := make(map[string]bool, len(cands))
+	for _, c := range cands {
+		gotKeys[c.ItemKey] = true
+	}
+	if len(cands) != 3 || !gotKeys[keepVid.ItemKey] || !gotKeys[relOldVid.ItemKey] || !gotKeys[relLegacyVid.ItemKey] {
+		t.Fatalf("UpgradeCandidates = %+v, want [%s, %s, %s]", cands, keepVid.ItemKey, relOldVid.ItemKey, relLegacyVid.ItemKey)
+	}
+}
+
+func TestVersionedSkipAutoRecheckHelpersAndPausedFeedFilter(t *testing.T) {
+	// 1. Unit checks for IsAutoRecheckSkippedForStandard / IsAutoRecheckSkipped / IsAutoRecheckVersionReleased.
+	cases := []struct {
+		name      string
+		meta      ItemMetadata
+		targetStd int
+		want      bool
+	}{
+		{"unpaused_ignored_version", ItemMetadata{SkipAutoRecheck: false, SkipAutoRecheckVersion: 99}, 4, false},
+		{"target_zero_paused", ItemMetadata{SkipAutoRecheck: true, SkipAutoRecheckVersion: 0}, 0, true},
+		{"target_zero_unpaused", ItemMetadata{SkipAutoRecheck: false, SkipAutoRecheckVersion: 0}, 0, false},
+		{"legacy_zero_released", ItemMetadata{SkipAutoRecheck: true, SkipAutoRecheckVersion: 0}, 4, false},
+		{"older_version_released", ItemMetadata{SkipAutoRecheck: true, SkipAutoRecheckVersion: 3}, 4, false},
+		{"equal_version_paused", ItemMetadata{SkipAutoRecheck: true, SkipAutoRecheckVersion: 4}, 4, true},
+		{"future_version_paused", ItemMetadata{SkipAutoRecheck: true, SkipAutoRecheckVersion: 5}, 4, true},
+	}
+	for _, tc := range cases {
+		if got := IsAutoRecheckSkippedForStandard(tc.meta, tc.targetStd); got != tc.want {
+			t.Errorf("%s: IsAutoRecheckSkippedForStandard(%+v, %d) = %v, want %v", tc.name, tc.meta, tc.targetStd, got, tc.want)
+		}
+	}
+
+	siteKinds := []struct {
+		site string
+		kind string
+		std  int
+	}{
+		{"bilibili", "video", BilibiliVideoStandardVersion},
+		{"bilibili", "dynamic", BilibiliDynamicStandardVersion},
+		{"douyin", "video", DouyinCacheStandardVersion},
+		{"weibo", "dynamic", WeiboCacheStandardVersion},
+		{"x", "dynamic", XCacheStandardVersion},
+	}
+	for _, sk := range siteKinds {
+		paused := ItemMetadata{Site: sk.site, Kind: sk.kind, SkipAutoRecheck: true, SkipAutoRecheckVersion: sk.std}
+		if !IsAutoRecheckSkipped(paused) || IsAutoRecheckVersionReleased(paused) {
+			t.Errorf("%s/%s paused at v%d: skipped=%v released=%v", sk.site, sk.kind, sk.std, IsAutoRecheckSkipped(paused), IsAutoRecheckVersionReleased(paused))
+		}
+		released := ItemMetadata{Site: sk.site, Kind: sk.kind, SkipAutoRecheck: true, SkipAutoRecheckVersion: sk.std - 1}
+		if IsAutoRecheckSkipped(released) || !IsAutoRecheckVersionReleased(released) {
+			t.Errorf("%s/%s released at v%d: skipped=%v released=%v", sk.site, sk.kind, sk.std-1, IsAutoRecheckSkipped(released), IsAutoRecheckVersionReleased(released))
+		}
+	}
+
+	// 2. Store.ListItems(FeedFilter{PausedAutoRecheckOnly: true}) must match IsAutoRecheckSkipped
+	// across all 4 sites, distinguish Bilibili video vs dynamic standards, exclude archived snapshots,
+	// and paginate accurately in SQLite.
+	store, cacheDir := openTestLibraryStore(t)
+	saveOne := func(subDir string, m ItemMetadata) ItemMetadata {
+		t.Helper()
+		dir := filepath.Join(cacheDir, filepath.FromSlash(subDir))
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if len(m.Media) > 0 {
+			for _, f := range m.Media {
+				full := filepath.Join(dir, filepath.FromSlash(f.Path))
+				if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(full, []byte("synth"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		saved, err := store.SaveItem(dir, m)
+		if err != nil {
+			t.Fatalf("SaveItem %s: %v", subDir, err)
+		}
+		return saved
+	}
+
+	pBiliVid := saveOne("bilibili/1001/videos/BV1paused0001", ItemMetadata{
+		Version: 1, ID: "video:BV1paused0001", Site: "bilibili", Kind: "video", Status: "complete",
+		Title: "Paused Bili Video", PubTs: 1763800105, CachedAt: "2026-11-29T10:00:00Z",
+		Author:          ItemAuthor{Site: "bilibili", Mid: 1001, UID: "1001", Name: "UP"},
+		Parts:           []VideoPartRecord{{Page: 1, CID: 1, File: "P01.mp4"}},
+		Media:           []MediaFile{{Role: "video", Path: "P01.mp4", Bytes: 5}},
+		SkipAutoRecheck: true, SkipAutoRecheckVersion: BilibiliVideoStandardVersion,
+	})
+	pBiliDyn := saveOne("bilibili/1001/dynamics/900001", ItemMetadata{
+		Version: 1, ID: "dynamic:900001", Site: "bilibili", Kind: "dynamic", Status: "complete",
+		Title: "Paused Bili Dyn", PubTs: 1763800104, CachedAt: "2026-11-29T10:00:00Z",
+		Author:          ItemAuthor{Site: "bilibili", Mid: 1001, UID: "1001", Name: "UP"},
+		Media:           []MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: 5}},
+		SkipAutoRecheck: true, SkipAutoRecheckVersion: BilibiliDynamicStandardVersion,
+	})
+	pDouyin := saveOne("douyin/sec1/videos/730001", ItemMetadata{
+		Version: 1, ID: "video:730001", Site: "douyin", Kind: "video", Status: "complete",
+		Title: "Paused Douyin", PubTs: 1763800103, CachedAt: "2026-11-29T10:00:00Z",
+		Author:          ItemAuthor{Site: "douyin", UID: "sec1", Name: "DY"},
+		Media:           []MediaFile{{Role: "video", Path: "video.mp4", Bytes: 5}},
+		SkipAutoRecheck: true, SkipAutoRecheckVersion: DouyinCacheStandardVersion,
+	})
+	pWeibo := saveOne("weibo/5001/posts/590001", ItemMetadata{
+		Version: 1, ID: "dynamic:590001", Site: "weibo", Kind: "dynamic", Status: "complete",
+		Title: "Paused Weibo", PubTs: 1763800102, CachedAt: "2026-11-29T10:00:00Z",
+		Author:          ItemAuthor{Site: "weibo", UID: "5001", Name: "WB"},
+		Media:           []MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: 5}},
+		SkipAutoRecheck: true, SkipAutoRecheckVersion: WeiboCacheStandardVersion,
+	})
+	pX := saveOne("x/9001/posts/190001", ItemMetadata{
+		Version: 1, ID: "dynamic:190001", Site: "x", Kind: "dynamic", Status: "complete",
+		Title: "Paused X", PubTs: 1763800101, CachedAt: "2026-11-29T10:00:00Z",
+		Author:          ItemAuthor{Site: "x", UID: "9001", Name: "X"},
+		Media:           []MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: 5}},
+		SkipAutoRecheck: true, SkipAutoRecheckVersion: XCacheStandardVersion,
+	})
+
+	// Non-matching items: version-released Bilibili video (v3 < v4), legacy 0 Weibo, unpaused X, and archived snapshot.
+	_ = saveOne("bilibili/1001/videos/BV1rel0000001", ItemMetadata{
+		Version: 1, ID: "video:BV1rel0000001", Site: "bilibili", Kind: "video", Status: "complete",
+		Title: "Released Bili Video", PubTs: 1763800200, CachedAt: "2026-11-29T10:00:00Z",
+		Author:          ItemAuthor{Site: "bilibili", Mid: 1001, UID: "1001", Name: "UP"},
+		Parts:           []VideoPartRecord{{Page: 1, CID: 2, File: "P01.mp4"}},
+		Media:           []MediaFile{{Role: "video", Path: "P01.mp4", Bytes: 5}},
+		SkipAutoRecheck: true, SkipAutoRecheckVersion: BilibiliVideoStandardVersion - 1,
+	})
+	_ = saveOne("weibo/5001/posts/590002", ItemMetadata{
+		Version: 1, ID: "dynamic:590002", Site: "weibo", Kind: "dynamic", Status: "complete",
+		Title: "Legacy Zero Weibo", PubTs: 1763800201, CachedAt: "2026-11-29T10:00:00Z",
+		Author:          ItemAuthor{Site: "weibo", UID: "5001", Name: "WB"},
+		Media:           []MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: 5}},
+		SkipAutoRecheck: true, SkipAutoRecheckVersion: 0,
+	})
+	_ = saveOne("x/9001/posts/190002", ItemMetadata{
+		Version: 1, ID: "dynamic:190002", Site: "x", Kind: "dynamic", Status: "complete",
+		Title: "Normal X", PubTs: 1763800202, CachedAt: "2026-11-29T10:00:00Z",
+		Author: ItemAuthor{Site: "x", UID: "9001", Name: "X"},
+		Media:  []MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: 5}},
+	})
+	// Archived snapshot of an actively paused item must NOT appear in paused filter.
+	if _, err := store.ArchiveItemSnapshot(pWeibo.ItemKey, time.Date(2026, 11, 29, 10, 5, 0, 0, time.UTC)); err != nil {
+		t.Fatalf("ArchiveItemSnapshot: %v", err)
+	}
+
+	allPaused, err := store.ListItems(FeedFilter{PausedAutoRecheckOnly: true, Limit: 50})
+	if err != nil {
+		t.Fatalf("ListItems(PausedAutoRecheckOnly): %v", err)
+	}
+	wantOrder := []string{pBiliVid.ItemKey, pBiliDyn.ItemKey, pDouyin.ItemKey, pWeibo.ItemKey, pX.ItemKey}
+	if len(allPaused) != len(wantOrder) {
+		t.Fatalf("ListItems(PausedAutoRecheckOnly) len=%d, want %d: %+v", len(allPaused), len(wantOrder), allPaused)
+	}
+	for i, wantKey := range wantOrder {
+		if allPaused[i].ItemKey != wantKey {
+			t.Fatalf("allPaused[%d] = %s, want %s", i, allPaused[i].ItemKey, wantKey)
+		}
+	}
+
+	// Verify pagination (LIMIT/OFFSET in SQL matches exact filtered set).
+	page2, err := store.ListItems(FeedFilter{PausedAutoRecheckOnly: true, Limit: 2, Offset: 2})
+	if err != nil {
+		t.Fatalf("ListItems(PausedAutoRecheckOnly page2): %v", err)
+	}
+	if len(page2) != 2 || page2[0].ItemKey != pDouyin.ItemKey || page2[1].ItemKey != pWeibo.ItemKey {
+		t.Fatalf("page2 = %+v, want [%s, %s]", page2, pDouyin.ItemKey, pWeibo.ItemKey)
+	}
+
+	// Verify site filter composes with PausedAutoRecheckOnly.
+	wbOnly, err := store.ListItems(FeedFilter{Site: "weibo", PausedAutoRecheckOnly: true, Limit: 50})
+	if err != nil {
+		t.Fatalf("ListItems(weibo + PausedAutoRecheckOnly): %v", err)
+	}
+	if len(wbOnly) != 1 || wbOnly[0].ItemKey != pWeibo.ItemKey {
+		t.Fatalf("wbOnly = %+v, want [%s]", wbOnly, pWeibo.ItemKey)
 	}
 }

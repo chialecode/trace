@@ -103,6 +103,7 @@ func (m *Manager) executeDouyinVideoTask(ctx context.Context, t *Task, plan Work
 		DirectCached: true,
 		Via:          m.douyinItemVia(t, previous, exists, itemDir),
 	}
+	preserveUserRecheckDecisions(&meta, previous, exists, mode)
 
 	finalSaved := false
 	defer func() {

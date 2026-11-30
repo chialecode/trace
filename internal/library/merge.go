@@ -542,6 +542,9 @@ func MergeItemMetadata(local, imported ItemMetadata, mode string, sameContent fu
 	}
 	if !out.SkipAutoRecheck && imported.SkipAutoRecheck {
 		out.SkipAutoRecheck = true
+		out.SkipAutoRecheckVersion = imported.SkipAutoRecheckVersion
+	} else if out.SkipAutoRecheck && imported.SkipAutoRecheck && imported.SkipAutoRecheckVersion > out.SkipAutoRecheckVersion {
+		out.SkipAutoRecheckVersion = imported.SkipAutoRecheckVersion
 	}
 	out.IgnoredMissing = mergeIgnoredMissingForManifest(out.IgnoredMissing, imported.IgnoredMissing, out)
 	if out.Music == nil && imported.Music != nil {

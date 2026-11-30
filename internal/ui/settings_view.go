@@ -1031,6 +1031,43 @@ func (a *App) renderStorageSettings(c *ui.Context) {
 					}
 				}
 			})
+			if a.BackfillSummary.PausedAutoRecheckItems > 0 {
+				resumingAll := a.isPending("resume-all-recheck")
+				pausedHeadline := fmt.Sprintf("已暂停自动补全 %d 条", a.BackfillSummary.PausedAutoRecheckItems)
+				if a.BackfillSummary.TotalItems > 0 {
+					pausedHeadline = fmt.Sprintf("另有 %d 条已暂停自动补全", a.BackfillSummary.PausedAutoRecheckItems)
+				}
+				ui.Row(c).
+					Label("存储已暂停自动补全行").
+					FillWidth().
+					Padding(8, 0, 0, 0).
+					BorderWidth(1, 0, 0, 0).
+					BorderColor(ColorBorder).
+					AlignItems(ui.Center).
+					Justify(ui.SpaceBetween).
+					Gap(8).
+					Wrap().
+					ClipX().
+					Children(func() {
+						ui.Column(c).Grow(1).Shrink(1).Gap(2).ClipX().Children(func() {
+							ui.Text(c, pausedHeadline).FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+							ui.Text(c, "当前缓存标准下已跳过自动复查；标准升级时会自动复查一次，也可立即查看或恢复。").
+								FontSize(12).TextColor(ColorTextMuted).MaxLines(2)
+						})
+						ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Shrink(0).Children(func() {
+							if OutlinePillButton(c, "查看", "设置查看已暂停自动补全").Clicked() {
+								a.OpenLibraryPausedAutoRecheck()
+							}
+							btnText := "全部恢复"
+							if resumingAll {
+								btnText = "正在恢复…"
+							}
+							if OutlinePillButton(c, btnText, "设置全部恢复自动补全").Disabled(resumingAll).Clicked() && !resumingAll {
+								a.resumeAllAutoRecheck()
+							}
+						})
+					})
+			}
 		})
 
 		// Change Cache Directory

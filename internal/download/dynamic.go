@@ -371,6 +371,7 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 		Missing: missing,
 	}
 	stampCacheStandardAndAssets(&meta, 0, 0, dynAssets)
+	preserveUserRecheckDecisions(&meta, previous, exists, "")
 
 	savedMeta, saveErr := m.lib.SaveItem(itemDir, meta)
 	if saveErr != nil {

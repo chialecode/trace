@@ -212,6 +212,7 @@ type BackfillSummaryDTO struct {
 	DouyinItems              int `json:"douyinItems,omitempty"`
 	XItems                   int `json:"xItems,omitempty"`
 	TotalItems               int `json:"totalItems"`
+	PausedAutoRecheckItems   int `json:"pausedAutoRecheckItems,omitempty"`
 }
 
 // CacheService defines download queue, background list cache queue, supplement, and quality upgrade operations.
@@ -256,6 +257,8 @@ type CacheService interface {
 	KeepLocalAllDegradedTasks() (int, error)
 	AcceptPartialTask(taskID string) error
 	IgnoreTaskAndExcludeAutoCache(taskID string) error
+	ResumeItemAutoRecheck(itemKey string) (library.ItemMetadata, error)
+	ResumeAllAutoRecheck() (int, error)
 	States(keys []string) map[string]library.DotState
 	UpgradeCandidates(limit int) ([]library.ItemMetadata, error)
 	CheckUpgradeKeys(ctx context.Context, keys []string, force bool) ([]library.ItemMetadata, error)

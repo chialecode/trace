@@ -513,6 +513,7 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 		Via:          m.douyinItemVia(t, previous, exists, itemDir),
 	}
 	stampCacheStandardAndAssets(&meta, plan.EditTs, plan.EditCount, buildPlanAssetIDs(plan))
+	preserveUserRecheckDecisions(&meta, previous, exists, mode)
 
 	if hasProtectedLocal {
 		saved, sErr := m.commitStagedItemSwap(itemDir, previous, true, meta, workDir, mode)
