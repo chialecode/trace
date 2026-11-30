@@ -61,6 +61,10 @@ const (
 	LocalUIDSourceUnknown        = "unknown"
 )
 
+// LocalImportUnsubscribedFilterKey is the subscription filter key for candidates
+// that do not match any subscribed Bilibili account.
+const LocalImportUnsubscribedFilterKey = "unsubscribed"
+
 // LocalBilibiliScanOptions configures a read-only local Bilibili video directory scan.
 type LocalBilibiliScanOptions struct {
 	// AuthorUIDOverrides maps an exact folder author name to a positive numeric Bilibili UID.
@@ -118,6 +122,8 @@ type LocalBilibiliCandidate struct {
 	AuthorMid         int64               `json:"authorMid,omitempty"`
 	AuthorName        string              `json:"authorName,omitempty"`
 	UIDSource         string              `json:"uidSource,omitempty"`
+	SubscriptionID    string              `json:"subscriptionId,omitempty"`
+	SubscriptionName  string              `json:"subscriptionName,omitempty"`
 	RawID             string              `json:"rawId,omitempty"`
 	ItemKey           string              `json:"itemKey,omitempty"`
 	IDKind            string              `json:"idKind,omitempty"` // "bvid", "av_converted", "synthetic_hash"
@@ -154,6 +160,15 @@ func (c LocalBilibiliCandidate) IsImportable() bool {
 	return c.Status == LocalImportStatusReady || c.Status == LocalImportStatusPendingAutoCache
 }
 
+// SubscriptionKey returns the canonical subscription filter key for this candidate:
+// "sub:<id>" when linked to a subscription, or LocalImportUnsubscribedFilterKey otherwise.
+func (c LocalBilibiliCandidate) SubscriptionKey() string {
+	if c.SubscriptionID != "" {
+		return "sub:" + c.SubscriptionID
+	}
+	return LocalImportUnsubscribedFilterKey
+}
+
 // LocalBilibiliAuthorSummary aggregates discovered candidates per folder author group.
 type LocalBilibiliAuthorSummary struct {
 	FolderName             string `json:"folderName"`
@@ -161,6 +176,8 @@ type LocalBilibiliAuthorSummary struct {
 	ResolvedMid            int64  `json:"resolvedMid,omitempty"`
 	ResolvedName           string `json:"resolvedName"`
 	UIDSource              string `json:"uidSource"`
+	SubscriptionID         string `json:"subscriptionId,omitempty"`
+	SubscriptionName       string `json:"subscriptionName,omitempty"`
 	PendingAutoCache       bool   `json:"pendingAutoCache,omitempty"`
 	PendingAutoCacheReason string `json:"pendingAutoCacheReason,omitempty"`
 	ReadyCount             int    `json:"readyCount"`
@@ -172,20 +189,54 @@ type LocalBilibiliAuthorSummary struct {
 	TotalBytes             int64  `json:"totalBytes"`
 }
 
+// SubscriptionKey returns the canonical subscription filter key for this author group.
+func (a LocalBilibiliAuthorSummary) SubscriptionKey() string {
+	if a.SubscriptionID != "" {
+		return "sub:" + a.SubscriptionID
+	}
+	return LocalImportUnsubscribedFilterKey
+}
+
+// LocalBilibiliSubscriptionSummary aggregates discovered candidates by owning
+// subscription (or into a single "unsubscribed" bucket when unsubscribed items exist).
+type LocalBilibiliSubscriptionSummary struct {
+	Key                   string `json:"key"`
+	SubscriptionID        string `json:"subscriptionId,omitempty"`
+	Name                  string `json:"name"`
+	Unsubscribed          bool   `json:"unsubscribed,omitempty"`
+	PendingAutoCache      bool   `json:"pendingAutoCache,omitempty"`
+	AuthorCount           int    `json:"authorCount"`
+	TotalCount            int    `json:"totalCount"`
+	ReadyCount            int    `json:"readyCount"`
+	PendingAutoCacheCount int    `json:"pendingAutoCacheCount,omitempty"`
+	SilentM4SCount        int    `json:"silentM4sCount,omitempty"`
+	AlreadyCachedCount    int    `json:"alreadyCachedCount"`
+	EmptyDirCount         int    `json:"emptyDirCount"`
+	ErrorCount            int    `json:"errorCount"`
+	TotalBytes            int64  `json:"totalBytes"`
+}
+
+// ImportableCount returns the total number of importable items (ready + pending_auto_cache)
+// in this subscription group.
+func (s LocalBilibiliSubscriptionSummary) ImportableCount() int {
+	return s.ReadyCount + s.PendingAutoCacheCount
+}
+
 // LocalBilibiliScanPlan is the read-only dry-run preview produced by ScanLocalBilibiliVideos.
 type LocalBilibiliScanPlan struct {
-	Root                  string                       `json:"root"`
-	Layout                string                       `json:"layout"`
-	ScannedAt             string                       `json:"scannedAt"`
-	Candidates            []LocalBilibiliCandidate     `json:"candidates"`
-	Authors               []LocalBilibiliAuthorSummary `json:"authors,omitempty"`
-	ReadyCount            int                          `json:"readyCount"`
-	PendingAutoCacheCount int                          `json:"pendingAutoCacheCount,omitempty"`
-	SilentM4SCount        int                          `json:"silentM4sCount"`
-	AlreadyCachedCount    int                          `json:"alreadyCachedCount"`
-	EmptyDirCount         int                          `json:"emptyDirCount"`
-	ErrorCount            int                          `json:"errorCount"`
-	ReadyBytes            int64                        `json:"readyBytes"`
+	Root                  string                             `json:"root"`
+	Layout                string                             `json:"layout"`
+	ScannedAt             string                             `json:"scannedAt"`
+	Candidates            []LocalBilibiliCandidate           `json:"candidates"`
+	Authors               []LocalBilibiliAuthorSummary       `json:"authors,omitempty"`
+	Subscriptions         []LocalBilibiliSubscriptionSummary `json:"subscriptions,omitempty"`
+	ReadyCount            int                                `json:"readyCount"`
+	PendingAutoCacheCount int                                `json:"pendingAutoCacheCount,omitempty"`
+	SilentM4SCount        int                                `json:"silentM4sCount"`
+	AlreadyCachedCount    int                                `json:"alreadyCachedCount"`
+	EmptyDirCount         int                                `json:"emptyDirCount"`
+	ErrorCount            int                                `json:"errorCount"`
+	ReadyBytes            int64                              `json:"readyBytes"`
 }
 
 // LocalBilibiliScanSummary holds compact scan counts for TransferJob display.
@@ -265,6 +316,11 @@ type localVideoDirTarget struct {
 	FolderAuthor string
 }
 
+type localSubInfo struct {
+	ID   string
+	Name string
+}
+
 type existingLibraryIndex struct {
 	byItemKey            map[string]library.ItemMetadata
 	byVideoSHA           map[string]library.ItemMetadata
@@ -273,6 +329,7 @@ type existingLibraryIndex struct {
 	midsByAuthor         map[string]map[int64]string // trimmed author_name -> mid -> canonical name
 	nameByMid            map[int64]string
 	subMidsByName        map[string]map[int64]string // subscriptions.json acc.Name -> mid -> acc.Name
+	subByMid             map[int64]localSubInfo      // bilibili numeric mid -> owning subscription
 	pendingAutoCacheMids map[int64]string            // mid -> reason when subscribed account awaits initial fullCache sweep
 }
 
@@ -383,7 +440,8 @@ func (b *Backend) ScanLocalBilibiliVideos(
 	// Normalize overrides map.
 	overrides := normalizeAuthorOverrides(opts.AuthorUIDOverrides)
 
-	// Resolve author UID/Mid/Name for every candidate using the 5-level offline hierarchy.
+	// Resolve author UID/Mid/Name for every candidate using the 5-level offline hierarchy,
+	// then link any resolved positive Bilibili numeric mid to its owning subscription.
 	for i := range candidates {
 		c := &candidates[i]
 		uid, mid, name, source := resolveLocalCandidateAuthor(*c, overrides, siblingVotes, idx)
@@ -391,6 +449,12 @@ func (b *Backend) ScanLocalBilibiliVideos(
 		c.AuthorMid = mid
 		c.AuthorName = name
 		c.UIDSource = source
+		if mid > 0 {
+			if subInfo, ok := idx.subByMid[mid]; ok {
+				c.SubscriptionID = subInfo.ID
+				c.SubscriptionName = subInfo.Name
+			}
+		}
 	}
 
 	// Deduplicate identical ItemKeys within the same scan (keep first ready candidate).
@@ -437,10 +501,13 @@ func (b *Backend) ScanLocalBilibiliVideos(
 		return candidates[i].RelDir < candidates[j].RelDir
 	})
 
-	// Ensure unique stable candidate IDs and compute summary counts + author breakdown.
+	// Ensure unique stable candidate IDs and compute summary counts + author/subscription breakdown.
 	usedIDs := make(map[string]bool, len(candidates))
 	authorMap := make(map[string]*LocalBilibiliAuthorSummary)
 	var authorOrder []string
+	subMap := make(map[string]*LocalBilibiliSubscriptionSummary)
+	subAuthors := make(map[string]map[string]bool)
+	var subOrder []string
 
 	for i := range candidates {
 		c := &candidates[i]
@@ -489,6 +556,8 @@ func (b *Backend) ScanLocalBilibiliVideos(
 				ResolvedMid:            c.AuthorMid,
 				ResolvedName:           c.AuthorName,
 				UIDSource:              c.UIDSource,
+				SubscriptionID:         c.SubscriptionID,
+				SubscriptionName:       c.SubscriptionName,
 				PendingAutoCache:       pendingReason != "",
 				PendingAutoCacheReason: pendingReason,
 			}
@@ -515,6 +584,56 @@ func (b *Backend) ScanLocalBilibiliVideos(
 		case LocalImportStatusError:
 			as.ErrorCount++
 		}
+
+		subKey := c.SubscriptionKey()
+		ss, ok := subMap[subKey]
+		if !ok {
+			if c.SubscriptionID != "" {
+				ss = &LocalBilibiliSubscriptionSummary{
+					Key:            subKey,
+					SubscriptionID: c.SubscriptionID,
+					Name:           firstNonEmpty(c.SubscriptionName, c.AuthorName, c.SubscriptionID),
+				}
+			} else {
+				ss = &LocalBilibiliSubscriptionSummary{
+					Key:          LocalImportUnsubscribedFilterKey,
+					Name:         "未订阅",
+					Unsubscribed: true,
+				}
+			}
+			subMap[subKey] = ss
+			subAuthors[subKey] = make(map[string]bool)
+			subOrder = append(subOrder, subKey)
+		}
+		ss.TotalCount++
+		authorKey := firstNonEmpty(c.AuthorUID, groupKey)
+		if !subAuthors[subKey][authorKey] {
+			subAuthors[subKey][authorKey] = true
+			ss.AuthorCount++
+		}
+		if c.PendingAutoCache || (c.AuthorMid > 0 && idx.pendingAutoCacheMids[c.AuthorMid] != "") {
+			ss.PendingAutoCache = true
+		}
+		switch c.Status {
+		case LocalImportStatusReady:
+			ss.ReadyCount++
+			ss.TotalBytes += c.TotalBytes
+			if c.SilentM4S {
+				ss.SilentM4SCount++
+			}
+		case LocalImportStatusPendingAutoCache:
+			ss.PendingAutoCacheCount++
+			ss.TotalBytes += c.TotalBytes
+			if c.SilentM4S {
+				ss.SilentM4SCount++
+			}
+		case LocalImportStatusAlreadyCached:
+			ss.AlreadyCachedCount++
+		case LocalImportStatusEmptyDir:
+			ss.EmptyDirCount++
+		case LocalImportStatusError:
+			ss.ErrorCount++
+		}
 	}
 
 	authors := make([]LocalBilibiliAuthorSummary, 0, len(authorOrder))
@@ -531,8 +650,31 @@ func (b *Backend) ScanLocalBilibiliVideos(
 		return authors[i].ResolvedName < authors[j].ResolvedName
 	})
 
+	subscriptions := make([]LocalBilibiliSubscriptionSummary, 0, len(subOrder))
+	for _, k := range subOrder {
+		subscriptions = append(subscriptions, *subMap[k])
+	}
+	sort.SliceStable(subscriptions, func(i, j int) bool {
+		if subscriptions[i].Unsubscribed != subscriptions[j].Unsubscribed {
+			return !subscriptions[i].Unsubscribed
+		}
+		impI := subscriptions[i].ImportableCount()
+		impJ := subscriptions[j].ImportableCount()
+		if impI != impJ {
+			return impI > impJ
+		}
+		if subscriptions[i].TotalCount != subscriptions[j].TotalCount {
+			return subscriptions[i].TotalCount > subscriptions[j].TotalCount
+		}
+		if subscriptions[i].Name != subscriptions[j].Name {
+			return subscriptions[i].Name < subscriptions[j].Name
+		}
+		return subscriptions[i].Key < subscriptions[j].Key
+	})
+
 	plan.Candidates = candidates
 	plan.Authors = authors
+	plan.Subscriptions = subscriptions
 
 	progress(transfer.Progress{
 		Phase: "scan",
@@ -551,6 +693,7 @@ func (b *Backend) buildExistingBilibiliIndex() (*existingLibraryIndex, error) {
 		midsByAuthor:         make(map[string]map[int64]string),
 		nameByMid:            make(map[int64]string),
 		subMidsByName:        make(map[string]map[int64]string),
+		subByMid:             make(map[int64]localSubInfo),
 		pendingAutoCacheMids: make(map[int64]string),
 	}
 
@@ -622,6 +765,8 @@ func (b *Backend) buildExistingBilibiliIndex() (*existingLibraryIndex, error) {
 		if subs, err := b.subs.List(); err == nil {
 			for _, sub := range subs {
 				hasFullCache := sub.Rules.FullCache || slices.Contains(sub.Tags, subscription.TagFullCache)
+				subID := strings.TrimSpace(sub.ID)
+				subName := strings.TrimSpace(sub.Name)
 				for _, acc := range sub.Accounts {
 					if !strings.EqualFold(strings.TrimSpace(acc.Site), string(site.Bilibili)) {
 						continue
@@ -631,6 +776,14 @@ func (b *Backend) buildExistingBilibiliIndex() (*existingLibraryIndex, error) {
 						continue
 					}
 					name := strings.TrimSpace(acc.Name)
+					if subID != "" {
+						if _, exists := idx.subByMid[mid]; !exists {
+							idx.subByMid[mid] = localSubInfo{
+								ID:   subID,
+								Name: firstNonEmpty(subName, name, strconv.FormatInt(mid, 10)),
+							}
+						}
+					}
 					if name != "" {
 						idx.nameByMid[mid] = name
 						if idx.subMidsByName[name] == nil {

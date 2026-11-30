@@ -1082,6 +1082,188 @@ func TestLocalBilibiliImportJobLifecycleAndCoalescedEvent(t *testing.T) {
 	}
 }
 
+func TestScanLocalBilibiliSubscriptionGroupingAndMultiAccount(t *testing.T) {
+	b, httpCalls := localImportTestBackend(t, nil)
+
+	mp4SibCached := buildSyntheticLocalMP4(t, 60, true, false)
+	mp4SibNew := buildSyntheticLocalMP4(t, 45, true, false)
+	mp4Sub2 := buildSyntheticLocalMP4(t, 50, true, false)
+	mp4Override := buildSyntheticLocalMP4(t, 40, true, false)
+	mp4Sidecar := buildSyntheticLocalMP4(t, 42, true, false)
+	mp4LibSeed := buildSyntheticLocalMP4(t, 44, true, false)
+	mp4LibName := buildSyntheticLocalMP4(t, 46, true, false)
+	mp4Pending := buildSyntheticLocalMP4(t, 48, true, false)
+	mp4UnsubSyn := buildSyntheticLocalMP4(t, 52, true, false)
+	mp4UnsubMid := buildSyntheticLocalMP4(t, 54, true, false)
+	m4sSilent, err := download.BuildSyntheticVideoM4S(60, 30)
+	if err != nil {
+		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
+	}
+	coverSib := buildSyntheticJPEG(t, 320, 180, 19)
+
+	may10 := time.Date(2024, 5, 10, 12, 0, 0, 0, localImportShanghaiLoc).Unix()
+	// Seed library sibling for renamed account (UID 61001) and unique library-name account (UID 61005).
+	seedLibraryVideo(t, b, 61001, "现用主号", "BV1ab411c7mD", "已有兄弟视频", may10, 2, mp4SibCached, coverSib)
+	seedLibraryVideo(t, b, 61005, "仅库内昵称", "BV1cd411c7mD", "库内已有作品", may10, 2, mp4LibSeed, nil)
+
+	// 1. Multi-account subscription whose subscription name differs from both Bilibili account names.
+	subMulti, err := b.subs.Create("双号科技观察", "", []subscription.AccountRef{
+		{Site: "bilibili", UID: "61001", Name: "现用主号"},
+		{Site: "bilibili", UID: "61002", Name: "科技副号"},
+	}, subscription.DefaultSubRules())
+	if err != nil {
+		t.Fatalf("subs.Create(multi): %v", err)
+	}
+	// 2. Subscription covering override, sidecar, and library_name UID resolution sources.
+	subExtra, err := b.subs.Create("覆盖与侧车订阅", "", []subscription.AccountRef{
+		{Site: "bilibili", UID: "61003", Name: "覆盖账号"},
+		{Site: "bilibili", UID: "61004", Name: "侧车账号"},
+		{Site: "bilibili", UID: "61005", Name: "库名订阅账号"},
+	}, subscription.DefaultSubRules())
+	if err != nil {
+		t.Fatalf("subs.Create(extra): %v", err)
+	}
+	// Mark completed fullCache sweep on 61001..61005 so they classify as ready.
+	for _, uid := range []string{"61001", "61002", "61003", "61004", "61005"} {
+		if err := b.subs.MarkFullCacheSweep("bilibili", uid, time.Now().Add(-2*time.Hour)); err != nil {
+			t.Fatalf("MarkFullCacheSweep(%s): %v", uid, err)
+		}
+		if err := b.subs.RecordAccountWorks("bilibili", uid, 10); err != nil {
+			t.Fatalf("RecordAccountWorks(%s): %v", uid, err)
+		}
+	}
+	// 3. PendingAutoCache subscription (not swept yet).
+	subPending, err := b.subs.Create("待首扫订阅", "", []subscription.AccountRef{
+		{Site: "bilibili", UID: "61006", Name: "待首扫账号"},
+	}, subscription.DefaultSubRules())
+	if err != nil {
+		t.Fatalf("subs.Create(pending): %v", err)
+	}
+
+	root := t.TempDir()
+	// Account 1 (renamed folder "曾用旧名" -> library_sibling UID 61001 -> subMulti): 1 cached, 1 ready, 1 silent ready.
+	writeTestFile(t, filepath.Join(root, "曾用旧名", "2024-05-10 已有兄弟视频", "1 正片.mp4"), mp4SibCached)
+	writeTestFile(t, filepath.Join(root, "曾用旧名", "2024-05-10 已有兄弟视频", "1 正片.jpg"), coverSib)
+	writeTestFile(t, filepath.Join(root, "曾用旧名", "2024-05-11 改名后新视频", "1 正片.mp4"), mp4SibNew)
+	writeTestFile(t, filepath.Join(root, "曾用旧名", "2024-05-12 改名静音片段", "1 无音频.m4s"), m4sSilent)
+	// Account 2 (folder "科技副号" -> subscription UID 61002 -> subMulti): 1 ready, 1 empty dir.
+	writeTestFile(t, filepath.Join(root, "科技副号", "2024-05-13 副号新视频", "1 正片.mp4"), mp4Sub2)
+	if err := os.MkdirAll(filepath.Join(root, "科技副号", "2024-05-14 副号空目录"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Extra subscription: override (61003), sidecar (61004), library_name (61005).
+	writeTestFile(t, filepath.Join(root, "手工目录", "2024-05-15 覆盖条目", "1 正片.mp4"), mp4Override)
+	writeTestFile(t, filepath.Join(root, "侧车目录", "2024-05-16 侧车条目", "1 正片.mp4"), mp4Sidecar)
+	writeTestFile(t, filepath.Join(root, "侧车目录", "2024-05-16 侧车条目", "1 正片.info.json"),
+		[]byte(`{"uploader_id":"61004","uploader":"侧车账号","title":"侧车条目"}`))
+	writeTestFile(t, filepath.Join(root, "仅库内昵称", "2024-05-17 库名条目", "1 正片.mp4"), mp4LibName)
+	// Pending subscription: 1 pending_auto_cache.
+	writeTestFile(t, filepath.Join(root, "待首扫账号", "2024-05-18 待自动下载", "1 正片.mp4"), mp4Pending)
+	// Unsubscribed: 1 synthetic local author + 1 unsubscribed numeric UID via sidecar.
+	writeTestFile(t, filepath.Join(root, "纯本地未订阅作者", "2024-05-19 纯本地条目", "1 正片.mp4"), mp4UnsubSyn)
+	writeTestFile(t, filepath.Join(root, "未订阅数字作者", "2024-05-20 未订阅数字条目", "1 正片.mp4"), mp4UnsubMid)
+	writeTestFile(t, filepath.Join(root, "未订阅数字作者", "2024-05-20 未订阅数字条目", "1 正片.info.json"),
+		[]byte(`{"uploader_id":"69999","uploader":"未订阅数字作者","title":"未订阅数字条目"}`))
+
+	plan, err := b.ScanLocalBilibiliVideos(context.Background(), root, LocalBilibiliScanOptions{
+		AuthorUIDOverrides: map[string]string{"手工目录": "61003"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("ScanLocalBilibiliVideos: %v", err)
+	}
+
+	// Verify candidate-level SubscriptionID/SubscriptionName across all 5 resolved UID sources + unsubscribed.
+	byFolder := map[string][]LocalBilibiliCandidate{}
+	for _, c := range plan.Candidates {
+		byFolder[c.FolderAuthor] = append(byFolder[c.FolderAuthor], c)
+	}
+	expectSub := func(folder, wantSrc, wantSubID, wantSubName string) {
+		t.Helper()
+		list := byFolder[folder]
+		if len(list) == 0 {
+			t.Fatalf("missing candidates for folder %q", folder)
+		}
+		for _, c := range list {
+			if c.UIDSource != wantSrc || c.SubscriptionID != wantSubID || c.SubscriptionName != wantSubName {
+				t.Fatalf("folder %q (%s): src=%q subID=%q subName=%q, want src=%q subID=%q subName=%q",
+					folder, c.Title, c.UIDSource, c.SubscriptionID, c.SubscriptionName, wantSrc, wantSubID, wantSubName)
+			}
+		}
+	}
+	expectSub("曾用旧名", LocalUIDSourceLibrarySibling, subMulti.ID, "双号科技观察")
+	expectSub("科技副号", LocalUIDSourceSubscription, subMulti.ID, "双号科技观察")
+	expectSub("手工目录", LocalUIDSourceOverride, subExtra.ID, "覆盖与侧车订阅")
+	expectSub("侧车目录", LocalUIDSourceSidecar, subExtra.ID, "覆盖与侧车订阅")
+	expectSub("仅库内昵称", LocalUIDSourceLibraryName, subExtra.ID, "覆盖与侧车订阅")
+	expectSub("待首扫账号", LocalUIDSourceSubscription, subPending.ID, "待首扫订阅")
+	expectSub("纯本地未订阅作者", LocalUIDSourceSynthetic, "", "")
+	expectSub("未订阅数字作者", LocalUIDSourceSidecar, "", "")
+
+	// Verify AuthorSummary carries SubscriptionID and SubscriptionName.
+	authorByFolder := map[string]LocalBilibiliAuthorSummary{}
+	for _, au := range plan.Authors {
+		authorByFolder[au.FolderName] = au
+	}
+	if au := authorByFolder["曾用旧名"]; au.SubscriptionID != subMulti.ID || au.SubscriptionName != "双号科技观察" {
+		t.Fatalf("author 曾用旧名 subscription = %q/%q, want %q/双号科技观察", au.SubscriptionID, au.SubscriptionName, subMulti.ID)
+	}
+
+	// Verify deterministic subscription ordering: subscribed by importable desc -> total desc -> name asc, then "未订阅" last.
+	if len(plan.Subscriptions) != 4 {
+		t.Fatalf("len(Subscriptions) = %d, want 4: %+v", len(plan.Subscriptions), plan.Subscriptions)
+	}
+	// 1. 双号科技观察: 3 importable (3 ready, 1 silent), 5 total (1 cached, 1 empty), 2 authors.
+	s0 := plan.Subscriptions[0]
+	if s0.Key != "sub:"+subMulti.ID || s0.SubscriptionID != subMulti.ID || s0.Name != "双号科技观察" ||
+		s0.Unsubscribed || s0.PendingAutoCache || s0.AuthorCount != 2 || s0.TotalCount != 5 ||
+		s0.ReadyCount != 3 || s0.SilentM4SCount != 1 || s0.AlreadyCachedCount != 1 || s0.EmptyDirCount != 1 {
+		t.Fatalf("Subscriptions[0] = %+v", s0)
+	}
+	// 2. 覆盖与侧车订阅: 3 importable (3 ready), 3 total, 3 authors.
+	s1 := plan.Subscriptions[1]
+	if s1.Key != "sub:"+subExtra.ID || s1.Name != "覆盖与侧车订阅" ||
+		s1.Unsubscribed || s1.AuthorCount != 3 || s1.TotalCount != 3 || s1.ReadyCount != 3 {
+		t.Fatalf("Subscriptions[1] = %+v", s1)
+	}
+	// 3. 待首扫订阅: 1 importable (1 pending_auto_cache), 1 total, PendingAutoCache == true.
+	s2 := plan.Subscriptions[2]
+	if s2.Key != "sub:"+subPending.ID || s2.Name != "待首扫订阅" ||
+		s2.Unsubscribed || !s2.PendingAutoCache || s2.PendingAutoCacheCount != 1 || s2.ReadyCount != 0 || s2.TotalCount != 1 {
+		t.Fatalf("Subscriptions[2] = %+v", s2)
+	}
+	// 4. 未订阅: ALWAYS last even though it has 2 ready items (> s2's 1).
+	s3 := plan.Subscriptions[3]
+	if s3.Key != LocalImportUnsubscribedFilterKey || s3.SubscriptionID != "" || s3.Name != "未订阅" ||
+		!s3.Unsubscribed || s3.AuthorCount != 2 || s3.ReadyCount != 2 || s3.TotalCount != 2 {
+		t.Fatalf("Subscriptions[3] = %+v", s3)
+	}
+
+	// When every candidate belongs to a subscription, "unsubscribed" MUST be omitted.
+	allSubRoot := t.TempDir()
+	writeTestFile(t, filepath.Join(allSubRoot, "科技副号", "2024-05-21 仅已订阅", "1 正片.mp4"), mp4Sub2)
+	jobAllSub, err := b.StartLocalBilibiliScan(allSubRoot, LocalBilibiliScanOptions{})
+	if err != nil {
+		t.Fatalf("StartLocalBilibiliScan(allSub): %v", err)
+	}
+	waitTransfer(t, b, jobAllSub.ID, TransferReady)
+	planAllSub, ok := b.LocalBilibiliScanPlan(jobAllSub.ID)
+	if !ok {
+		t.Fatal("expected ready scan plan for all-subscribed scan")
+	}
+	if len(planAllSub.Subscriptions) != 1 || planAllSub.Subscriptions[0].Unsubscribed || planAllSub.Subscriptions[0].Key != "sub:"+subMulti.ID {
+		t.Fatalf("all-subscribed Subscriptions = %+v, want only sub:%s", planAllSub.Subscriptions, subMulti.ID)
+	}
+	// Verify cloneLocalBilibiliScanPlan deep-copies Subscriptions slice.
+	planAllSub.Subscriptions[0].Name = "mutated"
+	planAllSub2, ok := b.LocalBilibiliScanPlan(jobAllSub.ID)
+	if !ok || planAllSub2.Subscriptions[0].Name != "双号科技观察" {
+		t.Fatalf("plan Subscriptions not deep-copied: got %+v", planAllSub2.Subscriptions)
+	}
+	if httpCalls.Load() != 0 {
+		t.Fatalf("expected zero network requests, got %d", httpCalls.Load())
+	}
+}
+
 func keysOf(m map[string]LocalBilibiliCandidate) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {

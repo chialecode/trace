@@ -125,6 +125,9 @@ func cloneLocalBilibiliScanPlan(p LocalBilibiliScanPlan) LocalBilibiliScanPlan {
 	if len(p.Authors) > 0 {
 		p.Authors = append([]LocalBilibiliAuthorSummary(nil), p.Authors...)
 	}
+	if len(p.Subscriptions) > 0 {
+		p.Subscriptions = append([]LocalBilibiliSubscriptionSummary(nil), p.Subscriptions...)
+	}
 	if len(p.Candidates) > 0 {
 		cands := make([]LocalBilibiliCandidate, len(p.Candidates))
 		for i, c := range p.Candidates {
