@@ -57,3 +57,26 @@ func TestShortPathNamesAreNotLinksButJunctionsAre(t *testing.T) {
 		t.Fatal("a junction was not rejected")
 	}
 }
+
+func TestLongPathNameAvoids64KiBHeapAllocOnStandardPaths(t *testing.T) {
+	dir := t.TempDir()
+	// Verify correctness on existing and non-existent paths.
+	if got := longPathName(dir); got == "" {
+		t.Fatal("longPathName returned empty string for existing dir")
+	}
+	missing := filepath.Join(dir, "does-not-exist")
+	if got := longPathName(missing); got != missing {
+		t.Fatalf("longPathName(missing) = %q, want %q", got, missing)
+	}
+	// Stack [windows.MAX_PATH]uint16 fast path avoids the 64 KiB MAX_LONG_PATH
+	// heap allocation per call.
+	res := testing.Benchmark(func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			_ = longPathName(dir)
+		}
+	})
+	if res.AllocedBytesPerOp() >= 4096 {
+		t.Fatalf("longPathName allocated %d B/op on standard path (want < 4096 B/op, no 64 KiB heap buffer)", res.AllocedBytesPerOp())
+	}
+}

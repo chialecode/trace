@@ -62,6 +62,14 @@ func TestJunctionInsideItemIsNeitherServedNorDeleted(t *testing.T) {
 	if _, err := ResolveItemPath(itemDir, "images/01.jpg"); err == nil {
 		t.Fatal("ResolveItemPath accepted a path through a junction")
 	}
+	if _, err := ResolveItemPathRead(itemDir, "images/01.jpg"); err == nil {
+		t.Fatal("ResolveItemPathRead accepted a path through a junction")
+	}
+	if verified, vErr := ValidateItemDirRead(itemDir); vErr == nil {
+		if _, err := ResolveVerifiedItemPathRead(verified, "images/01.jpg"); err == nil {
+			t.Fatal("ResolveVerifiedItemPathRead accepted a path through a junction")
+		}
+	}
 	plan, err := store.PlanDelete(key)
 	if err != nil {
 		t.Fatalf("PlanDelete: %v", err)
@@ -154,6 +162,12 @@ func TestRebuildAndAddRootIgnoreWindowsJunction(t *testing.T) {
 	}
 	if _, err := ResolveItemPath(swapDir, "a.mp4"); err == nil {
 		t.Fatal("ResolveItemPath trusted cached dir after swap to junction")
+	}
+	if _, err := ValidateItemDirRead(swapDir); err == nil {
+		t.Fatal("ValidateItemDirRead cached itemDir itself after swap to junction")
+	}
+	if _, err := ResolveItemPathRead(swapDir, "a.mp4"); err == nil {
+		t.Fatal("ResolveItemPathRead cached itemDir itself after swap to junction")
 	}
 	if safeRegisteredPathRead(swapDir, "a.mp4") {
 		t.Fatal("safeRegisteredPathRead cached itemDir itself after swap to junction")

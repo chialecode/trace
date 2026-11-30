@@ -105,6 +105,7 @@ func (a *App) clearPendingEventLoopState() {
 	a.libraryStatsRequestedGen = 0
 	a.backfillSummaryRequestedGen = 0
 	a.accountWorksRequestedGen = 0
+	a.libraryItemsLoading = false
 }
 
 // enqueueBackendEvent coalesces incoming backend events and ensures at most one
@@ -226,7 +227,7 @@ func (a *App) markAccountWorksDirty() {
 }
 
 func (a *App) ensureLibraryStatisticsFresh() {
-	if !a.libraryStatsDirty || a.backend == nil || !a.backend.HasAnyLogin() || !a.isLibraryStatisticsVisible() {
+	if a.deferInitialRefresh || !a.libraryStatsDirty || a.backend == nil || !a.backend.HasAnyLogin() || !a.isLibraryStatisticsVisible() {
 		return
 	}
 	if !a.hasDispatcher() {
@@ -244,7 +245,7 @@ func (a *App) ensureLibraryStatisticsFresh() {
 }
 
 func (a *App) ensureBackfillSummaryFresh() {
-	if !a.backfillSummaryDirty || a.backend == nil || !a.isBackfillSummaryVisible() {
+	if a.deferInitialRefresh || !a.backfillSummaryDirty || a.backend == nil || !a.isBackfillSummaryVisible() {
 		return
 	}
 	if !a.hasDispatcher() {
@@ -262,7 +263,7 @@ func (a *App) ensureBackfillSummaryFresh() {
 }
 
 func (a *App) ensureAccountWorksFresh() {
-	if !a.accountWorksDirty || a.backend == nil || !a.backend.HasAnyLogin() || !a.isAccountWorksVisible() {
+	if a.deferInitialRefresh || !a.accountWorksDirty || a.backend == nil || !a.backend.HasAnyLogin() || !a.isAccountWorksVisible() {
 		return
 	}
 	if !a.hasDispatcher() {
@@ -283,6 +284,82 @@ func (a *App) ensureVisibleDerivedDataFresh() {
 	a.ensureLibraryStatisticsFresh()
 	a.ensureBackfillSummaryFresh()
 	a.ensureAccountWorksFresh()
+}
+
+// StartInitialAsyncRefresh exits deferred-bootstrap mode and schedules one
+// single-flight background refresh (or synchronous fallback when no dispatcher
+// is bound) ONLY for dirty derived datasets visible on the active route.
+func (a *App) StartInitialAsyncRefresh() {
+	a.deferInitialRefresh = false
+	if a.backend == nil || !a.backend.HasAnyLogin() || a.isClosed() {
+		return
+	}
+	needStats := a.libraryStatsDirty && a.isLibraryStatisticsVisible()
+	needBackfill := a.backfillSummaryDirty && a.isBackfillSummaryVisible()
+	needWorks := a.accountWorksDirty && a.isAccountWorksVisible()
+	needLibItems := a.libraryItemsDirty && (a.CurrentRoute == RouteLibrary || a.CurrentRoute == RouteLibraryItem)
+	if !needStats && !needBackfill && !needWorks && !needLibItems {
+		return
+	}
+	if a.hasDispatcher() {
+		spec := bgRefreshSpec{}
+		if needStats {
+			a.libraryStatsRequestedGen = a.libraryStatsDirtyGen
+			spec.wantStats = true
+			spec.statsDirtyGen = a.libraryStatsDirtyGen
+		}
+		if needBackfill {
+			a.backfillSummaryRequestedGen = a.backfillSummaryDirtyGen
+			spec.wantBackfill = true
+			spec.backfillDirtyGen = a.backfillSummaryDirtyGen
+		}
+		if needWorks {
+			a.accountWorksRequestedGen = a.accountWorksDirtyGen
+			spec.wantAccountWorks = true
+			spec.accountWorksDirtyGen = a.accountWorksDirtyGen
+		}
+		if needLibItems {
+			a.libraryItemsLoading = true
+			spec.wantLibraryItems = true
+			spec.libraryItemsGen = a.libraryItemsGen
+			spec.libraryFilter = a.currentLibraryFeedFilter(a.libraryInPlaceLimit(), 0)
+			if a.CurrentRoute == RouteLibraryItem && a.CurrentLibraryDetail != nil {
+				spec.libraryDetailKey = a.CurrentLibraryDetail.ItemKey
+			}
+		}
+		a.scheduleAsyncRefresh(spec)
+		return
+	}
+	if needStats {
+		a.refreshLibraryStatistics()
+	}
+	if needBackfill {
+		a.refreshBackfillSummary()
+	}
+	if needWorks {
+		a.refreshAccountWorks()
+	}
+	if needLibItems {
+		a.libraryItemsDirty = false
+		a.reloadLibraryItems()
+	}
+}
+
+func (a *App) scheduleLibraryItemsAsyncRefresh() {
+	if a.backend == nil || !a.backend.HasAnyLogin() || !a.hasDispatcher() {
+		return
+	}
+	a.libraryItemsGen++
+	a.libraryItemsLoading = true
+	spec := bgRefreshSpec{
+		wantLibraryItems: true,
+		libraryItemsGen:  a.libraryItemsGen,
+		libraryFilter:    a.currentLibraryFeedFilter(a.libraryInPlaceLimit(), 0),
+	}
+	if a.CurrentRoute == RouteLibraryItem && a.CurrentLibraryDetail != nil {
+		spec.libraryDetailKey = a.CurrentLibraryDetail.ItemKey
+	}
+	a.scheduleAsyncRefresh(spec)
 }
 
 // scheduleLibraryChangedRefresh marks derived library/subscription/backfill
@@ -322,7 +399,8 @@ func (a *App) scheduleLibraryChangedRefresh() {
 			spec.accountWorksDirtyGen = a.accountWorksDirtyGen
 		}
 		if needLibItems {
-			a.libraryItemsDirty = false
+			a.libraryItemsDirty = true
+			a.libraryItemsLoading = true
 			spec.wantLibraryItems = true
 			spec.libraryItemsGen = a.libraryItemsGen
 			spec.libraryFilter = a.currentLibraryFeedFilter(a.libraryInPlaceLimit(), 0)
@@ -361,6 +439,17 @@ func (a *App) scheduleLibraryChangedRefresh() {
 func (a *App) hasDispatcher() bool {
 	a.mu.Lock()
 	ok := a.dispatch != nil
+	a.mu.Unlock()
+	return ok
+}
+
+// hasAsyncRefreshLoop reports whether BindEventLoop has attached a live UI
+// event loop (desktop windows and event-loop tests). Headless unit tests that
+// only inject a.dispatch directly for requestGuarded callbacks without calling
+// BindEventLoop keep synchronous RefreshData / Navigate behavior.
+func (a *App) hasAsyncRefreshLoop() bool {
+	a.mu.Lock()
+	ok := a.eventLoopBound && a.dispatch != nil
 	a.mu.Unlock()
 	return ok
 }
@@ -662,20 +751,22 @@ func (a *App) applyPendingBgRefreshResult() {
 			a.accountWorksDirty = false
 		}
 	}
-	if res.hasLibraryItems &&
-		(a.CurrentRoute == RouteLibrary || a.CurrentRoute == RouteLibraryItem) &&
-		res.libraryItemsGen == a.libraryItemsGen {
-		curLimit := a.libraryInPlaceLimit()
-		curFilter := a.currentLibraryFeedFilter(curLimit, 0)
-		if libraryFeedFilterCriteriaEqual(curFilter, res.libraryFilter) && res.libraryFilter.Limit >= curLimit {
-			if res.libraryItemsErr != nil {
-				a.LibraryError = userErrorText(res.libraryItemsErr)
-			} else {
-				a.LibraryError = ""
-				a.LibraryItems = res.libraryItems
-				a.libraryOffset = len(res.libraryItems)
-				a.LibraryHasMore = len(res.libraryItems) == res.libraryFilter.Limit
-				a.libraryItemsDirty = false
+	if res.hasLibraryItems && res.libraryItemsGen == a.libraryItemsGen {
+		a.libraryItemsLoading = false
+		if a.CurrentRoute == RouteLibrary || a.CurrentRoute == RouteLibraryItem {
+			curLimit := a.libraryInPlaceLimit()
+			curFilter := a.currentLibraryFeedFilter(curLimit, 0)
+			if libraryFeedFilterCriteriaEqual(curFilter, res.libraryFilter) && res.libraryFilter.Limit >= curLimit {
+				if res.libraryItemsErr != nil {
+					a.LibraryError = userErrorText(res.libraryItemsErr)
+					a.libraryItemsDirty = false
+				} else {
+					a.LibraryError = ""
+					a.LibraryItems = res.libraryItems
+					a.libraryOffset = len(res.libraryItems)
+					a.LibraryHasMore = len(res.libraryItems) == res.libraryFilter.Limit
+					a.libraryItemsDirty = false
+				}
 			}
 		}
 	}

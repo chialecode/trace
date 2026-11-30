@@ -9,6 +9,7 @@ import (
 
 	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
+	"github.com/chialecode/trace/internal/player"
 	"github.com/chialecode/trace/internal/service"
 	"github.com/chialecode/trace/internal/uistate"
 	"github.com/egoist/mygo/ui"
@@ -22,6 +23,7 @@ type slowEventCountingBackend struct {
 	backfillCalls atomic.Int32
 	worksCalls    atomic.Int32
 	listLibCalls  atomic.Int32
+	feedPageCalls atomic.Int32
 	taskListCalls atomic.Int32
 	queueCalls    atomic.Int32
 
@@ -128,6 +130,11 @@ func (b *slowEventCountingBackend) ListCacheQueue() []service.CacheQueueTask {
 func (b *slowEventCountingBackend) ListDownloadTasks() ([]download.Task, error) {
 	b.taskListCalls.Add(1)
 	return b.BackendAPI.ListDownloadTasks()
+}
+
+func (b *slowEventCountingBackend) FeedPage(req library.FeedPageRequest) (library.FeedPageResult, error) {
+	b.feedPageCalls.Add(1)
+	return b.BackendAPI.FeedPage(req)
 }
 
 // TestBindEventLoopCoalescesBurstAndPreventsMainThreadStarvation reproduces the
@@ -745,4 +752,147 @@ func TestBindEventLoopCoalescingPreservesArrivalOrderAcrossInterleavedKeys(t *te
 			t.Fatalf("CheckDone/CheckTotal = %d/%d, want 2/7", app.CheckDone, app.CheckTotal)
 		}
 	})
+}
+
+// TestNewAppDeferredAndAsyncRefreshDataNeverStallMainThread verifies Issue #258:
+//  1. NewAppDeferred performs ZERO synchronous BackfillSummary, LibraryStatistics,
+//     SubscriptionAccountWorks, or ListLibraryItems calls (and skips FeedPage off /home).
+//  2. On /library, initial pre-refresh rendering shows a calm loading state rather
+//     than flashing the empty-library placeholder, and StartInitialAsyncRefresh
+//     populates visible datasets off the UI thread without blocking.
+//  3. App.RefreshData with a bound dispatcher routes heavy datasets asynchronously
+//     through scheduleLibraryChangedRefresh instead of stalling the UI thread.
+func TestNewAppDeferredAndAsyncRefreshDataNeverStallMainThread(t *testing.T) {
+	baseApp, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+	seedUIFeed(t, baseApp, 3)
+
+	if _, err := baseApp.backend.MutateUIState(func(st *uistate.State) {
+		st.LastRoute = RouteLibrary
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	statsEntered := make(chan struct{})
+	statsRelease := make(chan struct{})
+	defer func() {
+		select {
+		case <-statsRelease:
+		default:
+			close(statsRelease)
+		}
+	}()
+
+	stub := &slowEventCountingBackend{
+		BackendAPI:   baseApp.backend,
+		statsEntered: statsEntered,
+		statsRelease: statsRelease,
+	}
+
+	app := NewAppDeferred(stub, player.NewNullAudioSink())
+	defer app.Close()
+
+	if app.CurrentRoute != RouteLibrary {
+		t.Fatalf("NewAppDeferred CurrentRoute = %q, want %q", app.CurrentRoute, RouteLibrary)
+	}
+	if stub.backfillCalls.Load() != 0 || stub.statsCalls.Load() != 0 || stub.worksCalls.Load() != 0 || stub.listLibCalls.Load() != 0 || stub.feedPageCalls.Load() != 0 {
+		t.Fatalf("NewAppDeferred executed heavy sync queries: backfill=%d stats=%d works=%d lib=%d feed=%d",
+			stub.backfillCalls.Load(), stub.statsCalls.Load(), stub.worksCalls.Load(), stub.listLibCalls.Load(), stub.feedPageCalls.Load())
+	}
+
+	// Pre-refresh frame on /library renders calm loading text (never empty-library flash).
+	tt := ui.NewTester(app.View, 1280, 860)
+	tt.Frame()
+	if _, ok := tt.Find("正在加载媒体库…"); !ok {
+		t.Fatal("expected calm loading text on /library before initial async refresh completes")
+	}
+	if _, ok := tt.Find("还没有符合筛选的媒体"); ok {
+		t.Fatal("must not flash empty-library placeholder while initial async library load is pending")
+	}
+
+	mainQueue := make(chan func(), 64)
+	app.BindEventLoop(func(fn func()) { mainQueue <- fn })
+
+	// StartInitialAsyncRefresh returns immediately even while LibraryStatistics is blocked.
+	startDone := make(chan struct{})
+	go func() {
+		app.StartInitialAsyncRefresh()
+		close(startDone)
+	}()
+	select {
+	case <-startDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("StartInitialAsyncRefresh blocked waiting for slow LibraryStatistics()")
+	}
+	select {
+	case <-statsEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected StartInitialAsyncRefresh to launch background LibraryStatistics()")
+	}
+
+	close(statsRelease)
+	select {
+	case applyFn := <-mainQueue:
+		applyFn()
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for StartInitialAsyncRefresh apply callback")
+	}
+
+	if stub.statsCalls.Load() != 1 || stub.listLibCalls.Load() != 1 || stub.backfillCalls.Load() != 0 || stub.worksCalls.Load() != 0 {
+		t.Fatalf("unexpected StartInitialAsyncRefresh(/library) counts: stats=%d lib=%d backfill=%d works=%d",
+			stub.statsCalls.Load(), stub.listLibCalls.Load(), stub.backfillCalls.Load(), stub.worksCalls.Load())
+	}
+	if app.libraryItemsDirty || app.libraryItemsLoading {
+		t.Fatalf("expected libraryItemsDirty=false libraryItemsLoading=false after apply, got dirty=%v loading=%v",
+			app.libraryItemsDirty, app.libraryItemsLoading)
+	}
+	if len(app.LibraryItems) == 0 {
+		t.Fatal("expected async initial refresh to populate LibraryItems on /library")
+	}
+
+	// RefreshData with a bound dispatcher on /home must NOT block on slow LibraryStatistics
+	// and must skip off-route BackfillSummary, SubscriptionAccountWorks, and ListLibraryItems.
+	app.Navigate(RouteHome)
+	statsEntered2 := make(chan struct{})
+	statsRelease2 := make(chan struct{})
+	defer func() {
+		select {
+		case <-statsRelease2:
+		default:
+			close(statsRelease2)
+		}
+	}()
+	stub2 := &slowEventCountingBackend{
+		BackendAPI:   baseApp.backend,
+		statsEntered: statsEntered2,
+		statsRelease: statsRelease2,
+	}
+	app.backend = stub2
+
+	refreshDone := make(chan struct{})
+	go func() {
+		app.RefreshData()
+		close(refreshDone)
+	}()
+	select {
+	case <-refreshDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("RefreshData() with bound dispatcher blocked on slow LibraryStatistics()")
+	}
+	select {
+	case <-statsEntered2:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected async RefreshData() to invoke LibraryStatistics() off the UI thread")
+	}
+	close(statsRelease2)
+	select {
+	case applyFn := <-mainQueue:
+		applyFn()
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for async RefreshData() apply callback")
+	}
+	if stub2.statsCalls.Load() != 1 || stub2.backfillCalls.Load() != 0 || stub2.worksCalls.Load() != 0 || stub2.listLibCalls.Load() != 0 {
+		t.Fatalf("unexpected async RefreshData(/home) counts: stats=%d backfill=%d works=%d lib=%d (want 1/0/0/0)",
+			stub2.statsCalls.Load(), stub2.backfillCalls.Load(), stub2.worksCalls.Load(), stub2.listLibCalls.Load())
+	}
 }

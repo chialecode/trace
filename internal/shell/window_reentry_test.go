@@ -8,6 +8,9 @@ import (
 	"time"
 
 	"github.com/chialecode/trace/internal/appdirs"
+	"github.com/chialecode/trace/internal/library"
+	"github.com/chialecode/trace/internal/service"
+	"github.com/chialecode/trace/internal/ui"
 	"github.com/chialecode/trace/internal/uistate"
 	"github.com/egoist/mygo"
 )
@@ -400,4 +403,202 @@ func TestRequestQuitQueriesActiveWorkOffShellMutex(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("quitConfirmOpen was not cleared after cancel")
+}
+
+type restoreCountingBackend struct {
+	service.BackendAPI
+	loggedIn        bool
+	backfillCalls   atomic.Int32
+	statsCalls      atomic.Int32
+	worksCalls      atomic.Int32
+	listLibCalls    atomic.Int32
+	feedPageCalls   atomic.Int32
+	mutateStateCall atomic.Int32
+}
+
+func (b *restoreCountingBackend) HasAnyLogin() bool {
+	if b.loggedIn {
+		return true
+	}
+	return b.BackendAPI.HasAnyLogin()
+}
+
+func (b *restoreCountingBackend) BackfillSummary() (service.BackfillSummaryDTO, error) {
+	b.backfillCalls.Add(1)
+	return service.BackfillSummaryDTO{}, nil
+}
+
+func (b *restoreCountingBackend) LibraryStatistics() (library.Statistics, error) {
+	b.statsCalls.Add(1)
+	return library.Statistics{}, nil
+}
+
+func (b *restoreCountingBackend) SubscriptionAccountWorks() map[string]service.AccountWorks {
+	b.worksCalls.Add(1)
+	return map[string]service.AccountWorks{}
+}
+
+func (b *restoreCountingBackend) ListLibraryItems(f library.FeedFilter) ([]library.ItemMetadata, error) {
+	b.listLibCalls.Add(1)
+	return nil, nil
+}
+
+func (b *restoreCountingBackend) FeedPage(req library.FeedPageRequest) (library.FeedPageResult, error) {
+	b.feedPageCalls.Add(1)
+	return library.FeedPageResult{}, nil
+}
+
+func (b *restoreCountingBackend) MutateUIState(fn func(*uistate.State)) (uistate.State, error) {
+	b.mutateStateCall.Add(1)
+	return b.BackendAPI.MutateUIState(fn)
+}
+
+// TestRestoreFromTrayDefersHeavyQueriesUntilAfterShow verifies Issue #258:
+// RestoreFromTray creates the window with ui.NewAppDeferred and avoids redundant
+// Navigate(lastRoute), making ZERO synchronous calls to BackfillSummary,
+// LibraryStatistics, SubscriptionAccountWorks, off-route ListLibraryItems, or
+// MutateUIState before win.Show(), then refreshes ONLY datasets visible on the
+// active route asynchronously once BindEventLoop + Show complete.
+func TestRestoreFromTrayDefersHeavyQueriesUntilAfterShow(t *testing.T) {
+	cases := []struct {
+		name           string
+		lastRoute      string
+		wantShowFeed   int32
+		wantAfterStats int32
+		wantAfterLib   int32
+		wantAfterWorks int32
+		wantAfterBF    int32
+	}{
+		{
+			name:           "library",
+			lastRoute:      ui.RouteLibrary,
+			wantShowFeed:   0,
+			wantAfterStats: 1,
+			wantAfterLib:   1,
+			wantAfterWorks: 0,
+			wantAfterBF:    0,
+		},
+		{
+			name:           "home",
+			lastRoute:      ui.RouteHome,
+			wantShowFeed:   1,
+			wantAfterStats: 1,
+			wantAfterLib:   0,
+			wantAfterWorks: 0,
+			wantAfterBF:    0,
+		},
+		{
+			name:           "subscriptions_accounts",
+			lastRoute:      ui.RouteSubscriptions + "/accounts",
+			wantShowFeed:   0,
+			wantAfterStats: 0,
+			wantAfterLib:   0,
+			wantAfterWorks: 1,
+			wantAfterBF:    0,
+		},
+		{
+			name:           "tasks_downloads",
+			lastRoute:      ui.RouteTasks,
+			wantShowFeed:   0,
+			wantAfterStats: 0,
+			wantAfterLib:   0,
+			wantAfterWorks: 0,
+			wantAfterBF:    0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			loc, b := newTestShellBackend(t, "dev")
+			if _, err := b.MutateUIState(func(st *uistate.State) {
+				st.LastRoute = tc.lastRoute
+				st.TrayNotified = true
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			counting := &restoreCountingBackend{BackendAPI: b, loggedIn: true}
+			s := NewShell(loc, b)
+			s.quiet = ""
+			s.uiBackend = counting
+
+			var (
+				fw             *fakeShellWindow
+				atShowBackfill int32
+				atShowStats    int32
+				atShowWorks    int32
+				atShowLib      int32
+				atShowFeed     int32
+				atShowMutate   int32
+			)
+			s.newMainWindow = func(opts mygo.WindowOptions) shellWindow {
+				fw = &fakeShellWindow{opts: opts}
+				fw.onShow = func() {
+					atShowBackfill = counting.backfillCalls.Load()
+					atShowStats = counting.statsCalls.Load()
+					atShowWorks = counting.worksCalls.Load()
+					atShowLib = counting.listLibCalls.Load()
+					atShowFeed = counting.feedPageCalls.Load()
+					atShowMutate = counting.mutateStateCall.Load()
+				}
+				return fw
+			}
+
+			runBounded(t, "RestoreFromTray "+tc.name, func() {
+				s.RestoreFromTray()
+			})
+			if fw == nil || fw.showCalls != 1 {
+				t.Fatalf("expected Show() called once, got fw=%v", fw)
+			}
+
+			// 1. ZERO heavy scans and ZERO redundant MutateUIState before Show().
+			if atShowBackfill != 0 || atShowStats != 0 || atShowWorks != 0 || atShowLib != 0 {
+				t.Fatalf("heavy synchronous calls before Show(): backfill=%d stats=%d works=%d listLib=%d (want all 0)",
+					atShowBackfill, atShowStats, atShowWorks, atShowLib)
+			}
+			if atShowMutate != 0 {
+				t.Fatalf("redundant MutateUIState before Show() = %d, want 0", atShowMutate)
+			}
+			if atShowFeed != tc.wantShowFeed {
+				t.Fatalf("FeedPage calls before Show() = %d, want %d", atShowFeed, tc.wantShowFeed)
+			}
+
+			// 2. Wait for single-flight async refresh (if any visible datasets exist) and drain UI apply callbacks.
+			wantAsync := tc.wantAfterStats > 0 || tc.wantAfterLib > 0 || tc.wantAfterWorks > 0 || tc.wantAfterBF > 0
+			deadline := time.Now().Add(2 * time.Second)
+			for time.Now().Before(deadline) {
+				fw.drainUpdates()
+				if counting.statsCalls.Load() == tc.wantAfterStats &&
+					counting.listLibCalls.Load() == tc.wantAfterLib &&
+					counting.worksCalls.Load() == tc.wantAfterWorks &&
+					counting.backfillCalls.Load() == tc.wantAfterBF {
+					if !wantAsync || fw.updateCalls.Load() >= 1 {
+						break
+					}
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if !wantAsync {
+				// Give any accidental goroutine a brief window to surface.
+				time.Sleep(40 * time.Millisecond)
+				fw.drainUpdates()
+			}
+
+			if got := counting.statsCalls.Load(); got != tc.wantAfterStats {
+				t.Fatalf("post-Show LibraryStatistics calls = %d, want %d", got, tc.wantAfterStats)
+			}
+			if got := counting.listLibCalls.Load(); got != tc.wantAfterLib {
+				t.Fatalf("post-Show ListLibraryItems calls = %d, want %d", got, tc.wantAfterLib)
+			}
+			if got := counting.worksCalls.Load(); got != tc.wantAfterWorks {
+				t.Fatalf("post-Show SubscriptionAccountWorks calls = %d, want %d", got, tc.wantAfterWorks)
+			}
+			if got := counting.backfillCalls.Load(); got != tc.wantAfterBF {
+				t.Fatalf("post-Show BackfillSummary calls = %d, want %d", got, tc.wantAfterBF)
+			}
+
+			s.CloseToTray()
+			fw.drainUpdates()
+		})
+	}
 }

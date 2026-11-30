@@ -193,15 +193,16 @@ func weiboNeedsQualityBackfill(meta library.ItemMetadata, _ bool) bool {
 	if meta.Status != "complete" && meta.Status != "partial" {
 		return false
 	}
+	dirCache := verifiedItemDirCache{rawDir: meta.ItemDir}
 	// WB-2: Deleted-image placeholder GIF on disk is self-clearing (replaced by real
 	// image or explicit unavailable MissingRecord, removing the placeholder file).
-	if weiboHasPlaceholderGIFOnDisk(meta) {
+	if weiboHasPlaceholderGIFOnDiskWithDir(meta, &dirCache) {
 		return true
 	}
 	if meta.CacheStandardVersion >= library.WeiboCacheStandardVersion {
 		return false
 	}
-	if weiboHasSelfClearingGIFFlagDefect(meta) {
+	if weiboHasSelfClearingGIFFlagDefectWithDir(meta, &dirCache) {
 		return true
 	}
 	if weiboHasNonGIFFormatInGIFSlot(meta) {
@@ -210,10 +211,10 @@ func weiboNeedsQualityBackfill(meta library.ItemMetadata, _ bool) bool {
 	if weiboHasVideoMedia(meta) {
 		return true
 	}
-	if weiboHasCoverUpgradeCandidate(meta) {
+	if weiboHasCoverUpgradeCandidateWithDir(meta, &dirCache) {
 		return true
 	}
-	if weiboHasLowResStaticImageCandidate(meta) {
+	if weiboHasLowResStaticImageCandidateWithDir(meta, &dirCache) {
 		return true
 	}
 	if weiboHasInlinePicCandidate(meta) {
@@ -223,17 +224,29 @@ func weiboNeedsQualityBackfill(meta library.ItemMetadata, _ bool) bool {
 }
 
 func weiboHasSelfClearingGIFFlagDefect(meta library.ItemMetadata) bool {
+	dirCache := verifiedItemDirCache{rawDir: meta.ItemDir}
+	return weiboHasSelfClearingGIFFlagDefectWithDir(meta, &dirCache)
+}
+
+func weiboHasSelfClearingGIFFlagDefectWithDir(meta library.ItemMetadata, dirCache *verifiedItemDirCache) bool {
 	mediaByPath := make(map[string]library.MediaFile, len(meta.Media))
 	for _, mf := range meta.Media {
 		if mf.Path != "" {
 			mediaByPath[mf.Path] = mf
 		}
 	}
+	isPlaceholder := func(rel, src string, w, h int) bool {
+		verified, err := dirCache.ensureVerified()
+		if err != nil {
+			return false
+		}
+		return download.IsWeiboLocalPlaceholderImageInVerifiedDir(verified, rel, src, w, h, false)
+	}
 	if len(meta.NotePages) > 0 {
 		for _, pg := range meta.NotePages {
 			if strings.HasSuffix(strings.ToLower(strings.TrimSpace(pg.Image)), ".gif") && !pg.GIF {
 				mf := mediaByPath[pg.Image]
-				if download.IsWeiboLocalPlaceholderImage(meta.ItemDir, pg.Image, mf.Source, firstPositiveInt(mf.Width, pg.Width), firstPositiveInt(mf.Height, pg.Height), false) {
+				if isPlaceholder(pg.Image, mf.Source, firstPositiveInt(mf.Width, pg.Width), firstPositiveInt(mf.Height, pg.Height)) {
 					continue
 				}
 				return true
@@ -243,7 +256,7 @@ func weiboHasSelfClearingGIFFlagDefect(meta library.ItemMetadata) bool {
 	}
 	for _, mf := range meta.Media {
 		if strings.HasSuffix(strings.ToLower(strings.TrimSpace(mf.Path)), ".gif") && !mf.GIF {
-			if download.IsWeiboLocalPlaceholderImage(meta.ItemDir, mf.Path, mf.Source, mf.Width, mf.Height, false) {
+			if isPlaceholder(mf.Path, mf.Source, mf.Width, mf.Height) {
 				continue
 			}
 			return true
@@ -281,6 +294,11 @@ func weiboHasCardCover(meta library.ItemMetadata) bool {
 }
 
 func weiboHasCoverUpgradeCandidate(meta library.ItemMetadata) bool {
+	dirCache := verifiedItemDirCache{rawDir: meta.ItemDir}
+	return weiboHasCoverUpgradeCandidateWithDir(meta, &dirCache)
+}
+
+func weiboHasCoverUpgradeCandidateWithDir(meta library.ItemMetadata, dirCache *verifiedItemDirCache) bool {
 	if weiboHasCardCover(meta) {
 		return true
 	}
@@ -291,7 +309,7 @@ func weiboHasCoverUpgradeCandidate(meta library.ItemMetadata) bool {
 		if weiboURLPathLooksCompressed(mf.Source) {
 			return true
 		}
-		cw, ch, decoded := weiboEffectiveLocalImageDims(meta.ItemDir, mf.Path, mf.Width, mf.Height)
+		cw, ch, decoded := weiboEffectiveLocalImageDimsWithDir(dirCache, mf.Path, mf.Width, mf.Height)
 		if !decoded || cw <= 0 || ch <= 0 || minPositiveIntService(cw, ch) <= 480 {
 			return true
 		}
@@ -300,6 +318,11 @@ func weiboHasCoverUpgradeCandidate(meta library.ItemMetadata) bool {
 }
 
 func weiboHasLowResStaticImageCandidate(meta library.ItemMetadata) bool {
+	dirCache := verifiedItemDirCache{rawDir: meta.ItemDir}
+	return weiboHasLowResStaticImageCandidateWithDir(meta, &dirCache)
+}
+
+func weiboHasLowResStaticImageCandidateWithDir(meta library.ItemMetadata, dirCache *verifiedItemDirCache) bool {
 	mediaByPath := make(map[string]library.MediaFile, len(meta.Media))
 	for _, mf := range meta.Media {
 		if mf.Path != "" {
@@ -310,7 +333,15 @@ func weiboHasLowResStaticImageCandidate(meta library.ItemMetadata) bool {
 		if weiboURLPathLooksCompressed(src) {
 			return true
 		}
-		dw, dh, decoded := weiboEffectiveLocalImageDims(meta.ItemDir, relPath, manifestW, manifestH)
+		// Zero-I/O manifest fast triggers: known Weibo compressed/low-res manifest
+		// widths qualify immediately without touching disk. When manifest dims are
+		// high or zero, decode disk dims so lied-dim files (e.g. 720px marked
+		// 2048px in manifest) are still caught 100%.
+		switch manifestW {
+		case 440, 690, 720, 960, 1080:
+			return true
+		}
+		dw, dh, decoded := weiboEffectiveLocalImageDimsWithDir(dirCache, relPath, manifestW, manifestH)
 		if dw == 0 || dh == 0 {
 			return true
 		}
@@ -475,31 +506,109 @@ func (b *Backend) scanSiteBackfillCandidatesWithPaused(siteID site.ID, excludeKe
 	return out, pausedCount, nil
 }
 
+const backfillSummaryCacheTTL = 10 * time.Second
+
+type backfillSummaryCacheKey struct {
+	libSeq   uint64
+	removeWM bool
+	subUIDFP string
+}
+
+type backfillSummaryCacheEntry struct {
+	valid      bool
+	key        backfillSummaryCacheKey
+	computedAt time.Time
+	summary    BackfillSummaryDTO
+}
+
+func subscribedWeiboUIDFingerprint(subUIDs map[string]bool) string {
+	if len(subUIDs) == 0 {
+		return ""
+	}
+	uids := make([]string, 0, len(subUIDs))
+	for uid := range subUIDs {
+		uids = append(uids, uid)
+	}
+	sort.Strings(uids)
+	return strings.Join(uids, ",")
+}
+
+func (b *Backend) backfillClockNow() time.Time {
+	if b != nil && b.queue != nil && b.queue.clock != nil {
+		return b.queue.clock.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
 // BackfillSummary computes offline statistics of historical cache items eligible
 // for standard upgrades across all 4 sites with zero network requests (DEC-079, DEC-096).
+// Results are safely memoized in memory keyed by (library.MutationSeq, removeWM,
+// subscribed Weibo UID fingerprint) with a short TTL so repeated reads against
+// an unchanged library return immediately without re-walking disk.
 func (b *Backend) BackfillSummary() (BackfillSummaryDTO, error) {
 	if b == nil || b.profile == ProfileRemote || b.lib == nil {
 		return BackfillSummaryDTO{}, nil
 	}
+	now := b.backfillClockNow()
+	startKey := backfillSummaryCacheKey{
+		libSeq:   b.lib.MutationSeq(),
+		removeWM: b.weiboRemoveWatermarkEnabled(),
+		subUIDFP: subscribedWeiboUIDFingerprint(b.subscribedWeiboUIDSet()),
+	}
+	b.backfillSummaryMu.Lock()
+	if b.backfillSummaryCache.valid &&
+		b.backfillSummaryCache.key == startKey &&
+		!now.Before(b.backfillSummaryCache.computedAt) &&
+		now.Sub(b.backfillSummaryCache.computedAt) < backfillSummaryCacheTTL {
+		cached := b.backfillSummaryCache.summary
+		b.backfillSummaryMu.Unlock()
+		return cached, nil
+	}
+	b.backfillSummaryMu.Unlock()
+
 	buckets, err := b.scanWeiboBackfillBuckets(nil)
 	if err != nil {
 		return BackfillSummaryDTO{}, err
 	}
 	sum := buckets.summary
+	allOK := true
 	if bili, paused, bErr := b.scanSiteBackfillCandidatesWithPaused(site.Bilibili, nil); bErr == nil {
 		sum.BilibiliItems = len(bili)
 		sum.TotalItems += len(bili)
 		sum.PausedAutoRecheckItems += paused
+	} else {
+		allOK = false
 	}
 	if dy, paused, dErr := b.scanSiteBackfillCandidatesWithPaused(site.Douyin, nil); dErr == nil {
 		sum.DouyinItems = len(dy)
 		sum.TotalItems += len(dy)
 		sum.PausedAutoRecheckItems += paused
+	} else {
+		allOK = false
 	}
 	if xp, paused, xErr := b.scanSiteBackfillCandidatesWithPaused(site.X, nil); xErr == nil {
 		sum.XItems = len(xp)
 		sum.TotalItems += len(xp)
 		sum.PausedAutoRecheckItems += paused
+	} else {
+		allOK = false
+	}
+	if allOK {
+		endKey := backfillSummaryCacheKey{
+			libSeq:   b.lib.MutationSeq(),
+			removeWM: b.weiboRemoveWatermarkEnabled(),
+			subUIDFP: subscribedWeiboUIDFingerprint(b.subscribedWeiboUIDSet()),
+		}
+		if endKey == startKey {
+			b.backfillSummaryMu.Lock()
+			b.backfillSummaryCache = backfillSummaryCacheEntry{
+				valid:      true,
+				key:        startKey,
+				computedAt: b.backfillClockNow(),
+				summary:    sum,
+			}
+			b.backfillSummaryMu.Unlock()
+		}
 	}
 	return sum, nil
 }
