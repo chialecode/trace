@@ -208,6 +208,7 @@ type App struct {
 	ctx                  context.Context
 	cancel               context.CancelFunc
 	dispatch             func(func())
+	eventLoopBound       bool
 	pending              map[string]bool
 	closed               bool
 	fullscreen           func(bool)
@@ -251,6 +252,8 @@ type App struct {
 	accountWorksDirtyGen        uint64
 	accountWorksRequestedGen    uint64
 	libraryItemsGen             uint64
+	deferInitialRefresh         bool
+	libraryItemsLoading         bool
 
 	// Cached diagnostics/update metadata to avoid per-frame SQLite & Registry reads.
 	cachedDiag           service.Diagnostics
@@ -747,9 +750,24 @@ func newCompanionAudioSink(primary player.AudioSink) player.AudioSink {
 	return player.NewNullAudioSink()
 }
 
-// NewApp creates a new TRACE UI application bound to backend.
+// NewApp creates a new TRACE UI application bound to backend and synchronously
+// populates initial local data (used by headless UI tests and uishots).
 // In tests and tools, audioSink is Player NullAudioSink so no audio device is opened.
 func NewApp(backend service.BackendAPI, audioSink player.AudioSink) *App {
+	return newApp(backend, audioSink, false)
+}
+
+// NewAppDeferred creates a new TRACE UI application for desktop window launch
+// and tray restore (DEC-030) without blocking the UI main thread on heavy local
+// SQLite/disk queries (BackfillSummary, LibraryStatistics,
+// SubscriptionAccountWorks, ListLibraryItems) before the window is created and
+// shown. Callers must invoke BindEventLoop and then StartInitialAsyncRefresh
+// after showing the window so visible derived datasets refresh asynchronously.
+func NewAppDeferred(backend service.BackendAPI, audioSink player.AudioSink) *App {
+	return newApp(backend, audioSink, true)
+}
+
+func newApp(backend service.BackendAPI, audioSink player.AudioSink, deferred bool) *App {
 	if audioSink == nil {
 		audioSink = player.NewMyGoAudioSink()
 	}
@@ -849,8 +867,20 @@ func NewApp(backend service.BackendAPI, audioSink player.AudioSink) *App {
 	app.resetFeedListState()
 	app.resetSubFeedListState()
 	app.UserDynListState, app.UserVidListState, app.DouyinUserListState, app.WeiboUserListState, app.XUserListState = &ui.ListState{}, &ui.ListState{}, &ui.ListState{}, &ui.ListState{}, &ui.ListState{}
-	app.RefreshData()
-	app.applyInitialSubscriptionRoute(uiSt.LastRoute)
+	if deferred {
+		app.deferInitialRefresh = true
+		if app.backend.HasAnyLogin() {
+			app.refreshLightweightData()
+			app.markLibraryStatsDirty()
+			app.markBackfillSummaryDirty()
+			app.markAccountWorksDirty()
+			app.libraryItemsDirty = true
+		}
+		app.applyInitialSubscriptionRoute(uiSt.LastRoute)
+	} else {
+		app.RefreshData()
+		app.applyInitialSubscriptionRoute(uiSt.LastRoute)
+	}
 	return app
 }
 
@@ -941,6 +971,7 @@ func (a *App) ReleaseBitmapsLocked() {
 func (a *App) BindEventLoop(updateFn func(func())) {
 	a.mu.Lock()
 	a.dispatch = updateFn
+	a.eventLoopBound = updateFn != nil
 	a.mu.Unlock()
 	if updateFn != nil {
 		// A frame decoded off the UI thread after a paused seek needs a
@@ -1069,15 +1100,65 @@ func (a *App) handleBackendEvent(ev service.Event) {
 	}
 }
 
+func (a *App) syncSelectedSubscriptionRules() {
+	if a.SelectedSubID == "" && len(a.Subscriptions) > 0 {
+		a.SelectedSubMid = a.Subscriptions[0].Mid
+		a.syncSelectedSubRules(a.Subscriptions[0])
+	} else if a.SelectedSubID != "" {
+		for _, sub := range a.Subscriptions {
+			if sub.ID == a.SelectedSubID {
+				a.SubRules = sub.Rules
+				break
+			}
+		}
+	}
+}
+
+// refreshLightweightData refreshes only low-latency local stores (< ~10-20ms)
+// safe to execute synchronously on the UI main thread. Heavy scans
+// (LibraryStatistics, BackfillSummary, SubscriptionAccountWorks, ListLibraryItems)
+// are left to scheduleLibraryChangedRefresh / StartInitialAsyncRefresh.
+func (a *App) refreshLightweightData() {
+	a.postCards = nil
+	a.cacheStateRev++
+	a.libraryRev++
+	a.libraryItemsGen++
+	a.subFeedDirty = true
+	a.cachedDiagAt = time.Time{}
+	a.HistoryItems = a.backend.ListHistory()
+	if len(a.FeedItems) == 0 && a.CurrentRoute == RouteHome {
+		a.loadInitialFeed()
+	}
+	a.refreshSubscriptionsListOnly()
+	a.syncSelectedSubscriptionRules()
+	a.LiveRooms = bilibiliLiveRooms(a.backend.ListLiveRooms())
+	a.syncLiveAccountsFromBackend()
+	a.liveLibItemsCacheRev = 0
+	a.refreshTasks()
+	a.refreshCacheConflicts()
+	a.refreshTransferJobs()
+}
+
 // RefreshData reloads lists from local SQLite / stores without making network requests.
+// When an async UI event loop is bound (desktop window), heavy derived datasets
+// (LibraryStatistics, BackfillSummary, SubscriptionAccountWorks, ListLibraryItems)
+// are routed through scheduleLibraryChangedRefresh (lazy + async) so UI clicks
+// never block the main thread; headless callers without a bound event loop keep
+// the synchronous fallback.
 func (a *App) RefreshData() {
 	if !a.backend.HasAnyLogin() {
+		return
+	}
+	if a.hasAsyncRefreshLoop() {
+		a.refreshLightweightData()
+		a.scheduleLibraryChangedRefresh()
 		return
 	}
 	a.postCards = nil
 	a.cacheStateRev++
 	a.libraryRev++
 	a.libraryItemsDirty = false
+	a.libraryItemsLoading = false
 	a.libraryItemsGen++
 	a.subFeedDirty = true
 	a.cachedDiagAt = time.Time{}
@@ -1092,17 +1173,7 @@ func (a *App) RefreshData() {
 		a.loadInitialFeed()
 	}
 	a.refreshSubscriptions()
-	if a.SelectedSubID == "" && len(a.Subscriptions) > 0 {
-		a.SelectedSubMid = a.Subscriptions[0].Mid
-		a.syncSelectedSubRules(a.Subscriptions[0])
-	} else if a.SelectedSubID != "" {
-		for _, sub := range a.Subscriptions {
-			if sub.ID == a.SelectedSubID {
-				a.SubRules = sub.Rules
-				break
-			}
-		}
-	}
+	a.syncSelectedSubscriptionRules()
 	a.LiveRooms = bilibiliLiveRooms(a.backend.ListLiveRooms())
 	a.syncLiveAccountsFromBackend()
 	a.liveLibItemsCacheRev = 0

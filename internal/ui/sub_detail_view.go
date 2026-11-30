@@ -84,7 +84,14 @@ func (a *App) applySubscriptionRouteNavigate(rawRoute string) {
 		a.SubDetailOpen = false
 		a.SubAccountsOpen = true
 		a.SubChecksOpen = false
-		a.refreshAccountWorks()
+		if !a.deferInitialRefresh {
+			if a.hasAsyncRefreshLoop() {
+				a.markAccountWorksDirty()
+				a.ensureAccountWorksFresh()
+			} else {
+				a.refreshAccountWorks()
+			}
+		}
 		return
 	}
 	if strings.EqualFold(subID, "checks") {
@@ -106,7 +113,14 @@ func (a *App) applySubscriptionRouteNavigate(rawRoute string) {
 					a.SubFeedAccountKey = subscriptionAccountKey(acc)
 				}
 			}
-			a.refreshAccountWorks()
+			if !a.deferInitialRefresh {
+				if a.hasAsyncRefreshLoop() {
+					a.markAccountWorksDirty()
+					a.ensureAccountWorksFresh()
+				} else {
+					a.refreshAccountWorks()
+				}
+			}
 			a.syncSelectedSubRules(sub)
 			a.ensureSubscriptionFeedLoaded(&sub)
 			return

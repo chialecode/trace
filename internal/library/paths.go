@@ -51,6 +51,12 @@ var verifiedDirs sync.Map // pathKey(dir) -> time.Time verified
 
 var dirLinkCheckCount atomic.Int64
 
+// DirLinkCheckCount returns the cumulative number of individual directory
+// symlink/junction verification checks executed in this process.
+func DirLinkCheckCount() int64 {
+	return dirLinkCheckCount.Load()
+}
+
 func checkSingleDirLink(current string) (exists bool, err error) {
 	dirLinkCheckCount.Add(1)
 	info, err := os.Lstat(current)
@@ -111,6 +117,17 @@ func rejectDirectoryLinks(dir string) error {
 
 func rejectDirectoryLinksRecent(dir string) error {
 	return checkDirectoryLinks(dir, true)
+}
+
+// ValidateItemDirRead checks ancestors strictly above root via the 3-second
+// read-path ancestor cache and ALWAYS checks root itself fresh via
+// checkSingleDirLink (data-and-cache.md §3). Callers performing read-only
+// inspection of multiple files inside the same item folder call this once per
+// item and pair it with ResolveVerifiedItemPathRead instead of repeating
+// EvalSymlinks / GetLongPathNameW per file. Write/delete paths must continue to
+// use strict ResolveItemPath without any ancestor cache.
+func ValidateItemDirRead(root string) (string, error) {
+	return validateItemDirRead(root)
 }
 
 // validateItemDirRead checks ancestors above root via the recent-dir cache and
@@ -201,6 +218,14 @@ func ResolveItemPath(root, rel string) (string, error) {
 	return EnsureWithinRoot(root, filepath.Join(root, filepath.FromSlash(rel)))
 }
 
+// ResolveItemPathRead validates an item-relative path for read-only inspection
+// using the 3-second ancestor cache strictly above root while always checking
+// root itself and every relative path segment fresh (data-and-cache.md §3, INV-08).
+// Write, rename, delete, and migration paths must use strict ResolveItemPath.
+func ResolveItemPathRead(root, rel string) (string, error) {
+	return resolveItemPathRead(root, rel)
+}
+
 func resolveItemPathRead(root, rel string) (string, error) {
 	if !safeRegisteredPathRead(root, rel) {
 		return "", fmt.Errorf("library: unsafe item-relative path")
@@ -208,9 +233,19 @@ func resolveItemPathRead(root, rel string) (string, error) {
 	return EnsureWithinRoot(root, filepath.Join(root, filepath.FromSlash(rel)))
 }
 
+// ResolveVerifiedItemPathRead validates every relative segment fresh via Lstat
+// against verifiedRoot already validated by ValidateItemDirRead within the same
+// read-only item inspection (data-and-cache.md §3, INV-08).
+func ResolveVerifiedItemPathRead(verifiedRoot, rel string) (string, error) {
+	return resolveVerifiedItemPathRead(verifiedRoot, rel)
+}
+
 // resolveVerifiedItemPathRead validates every relative segment fresh against a
 // root already checked by validateItemDirRead within the same item verification.
 func resolveVerifiedItemPathRead(verifiedRoot, rel string) (string, error) {
+	if strings.TrimSpace(verifiedRoot) == "" {
+		return "", fmt.Errorf("library: unsafe item-relative path")
+	}
 	if !safeRelativeSegments(verifiedRoot, rel) {
 		return "", fmt.Errorf("library: unsafe item-relative path")
 	}

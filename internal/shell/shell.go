@@ -143,6 +143,7 @@ type Shell struct {
 	saveFileDialog    func(mygo.SaveDialogOptions) (string, error)
 	newMainWindow     func(mygo.WindowOptions) shellWindow
 	checkActiveWork   func() bool
+	uiBackend         service.BackendAPI // optional test override; defaults to s.backend
 	trayLastTooltip   string
 	trayHasState      bool
 	trayWantTooltip   string
@@ -461,6 +462,10 @@ func (s *Shell) openOrRestoreMainWindow() {
 
 	s.openingWindow = true
 	backend := s.backend
+	var uiBackend service.BackendAPI = backend
+	if s.uiBackend != nil {
+		uiBackend = s.uiBackend
+	}
 	updates := s.updates
 	comp := s.companion
 	offlineNotice := s.pendingOfflineLiveNotice
@@ -482,14 +487,18 @@ func (s *Shell) openOrRestoreMainWindow() {
 	// window calls: Windows ShowWindow / UI Automation COM STA loops can
 	// re-entrantly dispatch tray clicks or RunOnMain callbacks on the main
 	// thread, which would self-deadlock on s.mu.
-	uiApp := ui.NewApp(backend, audioSinkForQuiet(quiet))
+	// Use NewAppDeferred so heavy local SQLite/disk scans (BackfillSummary,
+	// LibraryStatistics, SubscriptionAccountWorks, ListLibraryItems) never
+	// stall window creation or Show(); StartInitialAsyncRefresh schedules only
+	// visible-route datasets off the main thread once BindEventLoop + Show run.
+	uiApp := ui.NewAppDeferred(uiBackend, audioSinkForQuiet(quiet))
 	if updates != nil {
 		uiApp.BindUpdater(updates)
 	}
 	if comp != nil {
 		uiApp.BindCompanion(comp)
 	}
-	if lastRoute != "" {
+	if lastRoute != "" && !uiApp.IsAtRoute(lastRoute) {
 		uiApp.Navigate(lastRoute)
 	}
 	if offlineNotice != nil {
@@ -600,6 +609,7 @@ func (s *Shell) openOrRestoreMainWindow() {
 	stillOpen := !s.quitting && s.win == win
 	s.mu.Unlock()
 	if stillOpen {
+		uiApp.StartInitialAsyncRefresh()
 		s.recordRuntimeWindowState(quiet != "hidden")
 	}
 	s.checkForegroundSafety("open_window")

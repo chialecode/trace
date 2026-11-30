@@ -372,6 +372,10 @@ func (a *App) renderLibraryRoute(c *ui.Context) {
 	}
 	if len(tiles) == 0 {
 		ui.Column(c).FillWidth().Grow(1).Padding(40, 16).Gap(10).Center().Children(func() {
+			if a.libraryItemsLoading || (a.libraryItemsDirty && a.deferInitialRefresh) {
+				ui.Text(c, "正在加载媒体库…").FontSize(15).FontWeight(500).TextColor(ColorTextMuted)
+				return
+			}
 			ui.Text(c, "还没有符合筛选的媒体").FontSize(16).FontWeight(600).TextColor(ColorTextMain)
 			ui.Text(c, "缓存图片、视频或直播录像后，它们会出现在这里。").FontSize(13).TextColor(ColorTextMuted)
 			if a.LibraryHasMore && OutlinePillButton(c, "继续加载", "媒体库继续加载").Clicked() {

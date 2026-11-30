@@ -116,6 +116,15 @@ func (s *Store) LibraryRoots() []string {
 	return s.allRootsLocked()
 }
 
+// MutationSeq returns the monotonic counter incremented on every committed
+// item, index, root, or feed mutation in this Store.
+func (s *Store) MutationSeq() uint64 {
+	s.mu.RLock()
+	seq := s.mutationSeq
+	s.mu.RUnlock()
+	return seq
+}
+
 func (s *Store) loadRootsLocked() error {
 	if s.rootsFilePath == "" {
 		return nil

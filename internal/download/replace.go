@@ -147,12 +147,30 @@ func urlHasStaticImageExt(rawURL string) bool {
 // matches Sina's expired/deleted-image placeholder GIF heuristic (including
 // Signal 2 when the source URL was a static image and Signal 3 for both 480x360
 // landscape and 360x480 portrait single-frame grayscale placeholders).
+// Uses read-path ancestor caching (data-and-cache.md §3) while always verifying
+// itemDir and every relative path segment fresh.
 func IsWeiboLocalPlaceholderImage(itemDir, relPath, hintURL string, expectedW, expectedH int, isGIFSlot bool) bool {
 	relPath = strings.TrimSpace(relPath)
 	if strings.TrimSpace(itemDir) == "" || !strings.EqualFold(filepath.Ext(relPath), ".gif") {
 		return false
 	}
-	full, err := library.ResolveItemPath(itemDir, relPath)
+	full, err := library.ResolveItemPathRead(itemDir, relPath)
+	if err != nil {
+		return false
+	}
+	effectiveGIF := isGIFSlot && !urlHasStaticImageExt(hintURL)
+	return site.LooksLikeExpiredPlaceholderImageFile(full, hintURL, expectedW, expectedH, effectiveGIF)
+}
+
+// IsWeiboLocalPlaceholderImageInVerifiedDir is like IsWeiboLocalPlaceholderImage
+// for callers that have already verified verifiedItemDir via
+// library.ValidateItemDirRead once for the current read-only item inspection.
+func IsWeiboLocalPlaceholderImageInVerifiedDir(verifiedItemDir, relPath, hintURL string, expectedW, expectedH int, isGIFSlot bool) bool {
+	relPath = strings.TrimSpace(relPath)
+	if strings.TrimSpace(verifiedItemDir) == "" || !strings.EqualFold(filepath.Ext(relPath), ".gif") {
+		return false
+	}
+	full, err := library.ResolveVerifiedItemPathRead(verifiedItemDir, relPath)
 	if err != nil {
 		return false
 	}

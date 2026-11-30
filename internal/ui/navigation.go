@@ -331,6 +331,26 @@ func (a *App) currentReturnRoute() string {
 	return a.CurrentRoute
 }
 
+// IsAtRoute reports whether the app is already positioned at rawRoute (or
+// redirected to /login with SavedRoute matching rawRoute while logged out).
+func (a *App) IsAtRoute(rawRoute string) bool {
+	trimmed := strings.TrimSpace(rawRoute)
+	if trimmed == "" {
+		return true
+	}
+	if trimmed == a.CurrentRoute || trimmed == a.currentReturnRoute() {
+		return true
+	}
+	norm := normalizeAppRoute(trimmed)
+	if norm == RouteLibraryItem && a.CurrentRoute == RouteLibrary {
+		return true
+	}
+	if a.CurrentRoute == RouteLogin && a.backend != nil && !a.backend.HasAnyLogin() && norm != RouteSettings && norm != RouteLogin {
+		return norm == a.SavedRoute || (norm == RouteLibraryItem && a.SavedRoute == RouteLibrary)
+	}
+	return false
+}
+
 func (a *App) pushPreviousRoute(from string) {
 	if from == "" || normalizeAppRoute(from) == RouteLogin {
 		return
@@ -427,11 +447,17 @@ func (a *App) navigate(rawRoute string, fromBack bool) {
 		a.pushPreviousRoute(from)
 	}
 	a.CurrentRoute = route
-	if (route == RouteLibrary || route == RouteLibraryItem) && a.libraryItemsDirty && a.backend.HasAnyLogin() {
-		a.libraryItemsDirty = false
-		a.reloadLibraryItems()
+	if !a.deferInitialRefresh {
+		if (route == RouteLibrary || route == RouteLibraryItem) && a.libraryItemsDirty && a.backend.HasAnyLogin() {
+			if a.hasAsyncRefreshLoop() {
+				a.scheduleLibraryItemsAsyncRefresh()
+			} else {
+				a.libraryItemsDirty = false
+				a.reloadLibraryItems()
+			}
+		}
+		a.ensureVisibleDerivedDataFresh()
 	}
-	a.ensureVisibleDerivedDataFresh()
 	if route == RouteHome && a.backend.HasAnyLogin() {
 		if len(a.FeedItems) == 0 {
 			a.loadInitialFeed()
@@ -460,7 +486,12 @@ func (a *App) OpenSubscriptionDetail(sub subscription.Subscription) {
 	a.SubFeedAccountKey = ""
 	a.closeSubLinksModal()
 	a.SubDetailTab = normalizeSubDetailTab(a.SubDetailTab)
-	a.refreshAccountWorks()
+	if a.hasAsyncRefreshLoop() {
+		a.markAccountWorksDirty()
+		a.ensureAccountWorksFresh()
+	} else {
+		a.refreshAccountWorks()
+	}
 	a.syncSelectedSubRules(sub)
 	a.ensureSubscriptionFeedLoaded(&sub)
 }
@@ -704,6 +735,8 @@ func (a *App) reloadLibraryItems() {
 // changes without violently resetting the user's scroll position to the top.
 func (a *App) reloadLibraryItemsInPlace() {
 	a.libraryItemsGen++
+	a.libraryItemsLoading = false
+	a.libraryItemsDirty = false
 	limit := a.libraryInPlaceLimit()
 	items, err := a.backend.ListLibraryItems(a.currentLibraryFeedFilter(limit, 0))
 	if err != nil {
@@ -775,6 +808,8 @@ func parseLocalLibraryAuthorKey(key string) (site.ID, string, bool) {
 
 func (a *App) loadLibraryPage(reset bool) {
 	a.libraryItemsGen++
+	a.libraryItemsLoading = false
+	a.libraryItemsDirty = false
 	items, err := a.backend.ListLibraryItems(a.currentLibraryFeedFilter(60, a.libraryOffset))
 	if err != nil {
 		a.LibraryError = userErrorText(err)

@@ -1956,9 +1956,39 @@ func weiboFindMediaFileByRole(media []library.MediaFile, role string) (library.M
 	return library.MediaFile{}, false
 }
 
+// verifiedItemDirCache validates an item directory lazily at most once per item
+// via library.ValidateItemDirRead (3s ancestor cache strictly above itemDir,
+// fresh check on itemDir itself) so multi-image read-only inspections execute
+// O(items) directory-link checks instead of O(images * path_depth).
+type verifiedItemDirCache struct {
+	rawDir   string
+	checked  bool
+	verified string
+	err      error
+}
+
+func (c *verifiedItemDirCache) ensureVerified() (string, error) {
+	if c == nil || strings.TrimSpace(c.rawDir) == "" {
+		return "", fmt.Errorf("library: empty item directory")
+	}
+	if !c.checked {
+		c.checked = true
+		c.verified, c.err = library.ValidateItemDirRead(c.rawDir)
+	}
+	return c.verified, c.err
+}
+
+func (c *verifiedItemDirCache) resolveRead(relPath string) (string, error) {
+	verified, err := c.ensureVerified()
+	if err != nil {
+		return "", err
+	}
+	return library.ResolveVerifiedItemPathRead(verified, relPath)
+}
+
 func weiboEffectiveLocalImageDims(itemDir, relPath string, manifestW, manifestH int) (w, h int, decoded bool) {
 	if strings.TrimSpace(itemDir) != "" && strings.TrimSpace(relPath) != "" {
-		if full, err := library.ResolveItemPath(itemDir, relPath); err == nil {
+		if full, err := library.ResolveItemPathRead(itemDir, relPath); err == nil {
 			if dw, dh, ok := download.DecodeImageDimensions(full); ok {
 				return dw, dh, true
 			}
@@ -1967,9 +1997,54 @@ func weiboEffectiveLocalImageDims(itemDir, relPath string, manifestW, manifestH 
 	return manifestW, manifestH, false
 }
 
+func weiboEffectiveLocalImageDimsWithDir(dirCache *verifiedItemDirCache, relPath string, manifestW, manifestH int) (w, h int, decoded bool) {
+	if dirCache != nil && strings.TrimSpace(relPath) != "" {
+		if full, err := dirCache.resolveRead(relPath); err == nil {
+			if dw, dh, ok := download.DecodeImageDimensions(full); ok {
+				return dw, dh, true
+			}
+		}
+	}
+	return manifestW, manifestH, false
+}
+
+func weiboRelPathIsGIF(relPath string) bool {
+	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(relPath)), ".gif")
+}
+
 func weiboHasPlaceholderGIFOnDisk(meta library.ItemMetadata) bool {
-	if strings.TrimSpace(meta.ItemDir) == "" {
+	dirCache := verifiedItemDirCache{rawDir: meta.ItemDir}
+	return weiboHasPlaceholderGIFOnDiskWithDir(meta, &dirCache)
+}
+
+func weiboHasPlaceholderGIFOnDiskWithDir(meta library.ItemMetadata, dirCache *verifiedItemDirCache) bool {
+	if dirCache == nil || strings.TrimSpace(meta.ItemDir) == "" {
 		return false
+	}
+	type gifCheckKey struct {
+		rel   string
+		src   string
+		w, h  int
+		isGIF bool
+	}
+	var checked map[gifCheckKey]bool
+	checkGIF := func(rel, src string, w, h int, isGIF bool) bool {
+		if !weiboRelPathIsGIF(rel) {
+			return false
+		}
+		k := gifCheckKey{rel: rel, src: src, w: w, h: h, isGIF: isGIF}
+		if checked != nil && checked[k] {
+			return false
+		}
+		verified, err := dirCache.ensureVerified()
+		if err != nil {
+			return false
+		}
+		if checked == nil {
+			checked = make(map[gifCheckKey]bool, 4)
+		}
+		checked[k] = true
+		return download.IsWeiboLocalPlaceholderImageInVerifiedDir(verified, rel, src, w, h, isGIF)
 	}
 	mediaByPath := make(map[string]library.MediaFile, len(meta.Media))
 	for _, mf := range meta.Media {
@@ -1977,20 +2052,20 @@ func weiboHasPlaceholderGIFOnDisk(meta library.ItemMetadata) bool {
 			mediaByPath[mf.Path] = mf
 		}
 		if (mf.Role == "image" || mf.Role == "cover") &&
-			download.IsWeiboLocalPlaceholderImage(meta.ItemDir, mf.Path, mf.Source, mf.Width, mf.Height, mf.GIF) {
+			checkGIF(mf.Path, mf.Source, mf.Width, mf.Height, mf.GIF) {
 			return true
 		}
 	}
 	for _, pg := range meta.NotePages {
 		if pg.Image != "" {
 			mf := mediaByPath[pg.Image]
-			if download.IsWeiboLocalPlaceholderImage(meta.ItemDir, pg.Image, mf.Source, firstPositiveInt(mf.Width, pg.Width), firstPositiveInt(mf.Height, pg.Height), pg.GIF || mf.GIF) {
+			if checkGIF(pg.Image, mf.Source, firstPositiveInt(mf.Width, pg.Width), firstPositiveInt(mf.Height, pg.Height), pg.GIF || mf.GIF) {
 				return true
 			}
 		}
 		if pg.Cover != "" {
 			mf := mediaByPath[pg.Cover]
-			if download.IsWeiboLocalPlaceholderImage(meta.ItemDir, pg.Cover, mf.Source, mf.Width, mf.Height, false) {
+			if checkGIF(pg.Cover, mf.Source, mf.Width, mf.Height, false) {
 				return true
 			}
 		}
