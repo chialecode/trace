@@ -742,9 +742,35 @@ func (a *App) libraryAuthorFilter() (authors []int64, authorRefs []library.Autho
 	if a.LibraryAuthorKey != "" {
 		if siteID, uid, err := site.ParseAccountKey(a.LibraryAuthorKey); err == nil {
 			authorRefs = append(authorRefs, library.AuthorRef{Site: string(siteID), UID: uid})
+		} else if siteID, uid, ok := parseLocalLibraryAuthorKey(a.LibraryAuthorKey); ok {
+			authorRefs = append(authorRefs, library.AuthorRef{Site: string(siteID), UID: uid})
 		}
 	}
 	return authors, authorRefs
+}
+
+// parseLocalLibraryAuthorKey accepts safe non-numeric local author buckets
+// ("<site>:local_<hash>" or "<site>:unknown") for desktop library filtering,
+// keeping behavior consistent with internal/companion/server.go.
+func parseLocalLibraryAuthorKey(key string) (site.ID, string, bool) {
+	if key == "" || key != strings.TrimSpace(key) {
+		return "", "", false
+	}
+	rawSite, rawUID, ok := strings.Cut(key, ":")
+	if !ok || rawSite == "" || rawUID == "" || rawUID != strings.TrimSpace(rawUID) {
+		return "", "", false
+	}
+	siteID, valid := site.ParseID(rawSite)
+	if !valid || string(siteID) != rawSite {
+		return "", "", false
+	}
+	if !strings.HasPrefix(rawUID, "local_") && rawUID != "unknown" {
+		return "", "", false
+	}
+	if err := library.ValidateSafeIDSegment(rawUID); err != nil {
+		return "", "", false
+	}
+	return siteID, rawUID, true
 }
 
 func (a *App) loadLibraryPage(reset bool) {

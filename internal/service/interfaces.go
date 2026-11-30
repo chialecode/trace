@@ -54,6 +54,10 @@ type Options struct {
 	// LogMirror also receives every line written to trace.log (the remote
 	// writes them to standard error for journald).
 	LogMirror io.Writer
+	// FrameExtractor optionally extracts a single JPEG frame from a video file
+	// when importing coverless local videos (wired by internal/shell using
+	// internal/player on desktop; nil on headless trace-server).
+	FrameExtractor func(ctx context.Context, videoPath, outJPEGPath string, atSec float64) error
 }
 
 // OpenLinkResult contains the resolved target and fetched detail payload for UI navigation.

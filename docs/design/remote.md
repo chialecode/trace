@@ -116,6 +116,16 @@
 - **位置**：导入的条目放在本地当前保存位置的同一相对路径；作者文件夹按 `item.json` 的归属（合作视频的 `via` 等，DEC-056、DEC-061）不变。
 - **进度**：扫描与导入都是后台任务，任务页侧栏“导入导出”列出进度、速度与结果摘要（新增、补充、跳过、冲突处理、未传完的条数，没完成的条目与原因）；扫描完等待确认的任务可以从这里“查看预览”回到导入页或“放弃”。任务列表只保留本次运行的。
 
+<a id="local-import"></a>
+#### 6.3.1 本地视频目录导入（DEC-101）
+
+面向尚无 `item.json` 的第三方本地哔哩哔哩视频目录，在 `internal/service` 提供纯离线、零网络请求的只读扫描与原子导入能力（`ScanLocalBilibiliVideos`、`ApplyLocalBilibiliImport` 与 `TransferService` 后台任务接口），不增加任何跨包对 `internal/site/bilibili` 的依赖。
+
+- **目录布局与安全**：自动识别三种结构——多作者根目录（`<作者目录>/<YYYY-MM-DD 标题>/<分 P>.mp4`）、单作者目录（`<YYYY-MM-DD 标题>/...`）与单视频目录；根目录及遍历过程中通过 `library.RejectDirectoryLinks` / `os.Lstat` 跳过符号链接与联接点；发布时间仅采信合法范围（`2009-06-26` 至当天）的 `YYYY-MM-DD` 目录日期前缀（转东八区 `12:00:00` Unix 秒），缺失或非法时记 `0`，绝不借用当前时间或文件修改时间。
+- **媒体识别、封面与伴随文件**：支持保留非连续分 P 编号（如 `[1, 3]`）与同目录字节一致重复 `.mp4` 去重；目录中已存在合并 `.mp4` 时自动忽略残留 `.m4s`，仅存在无音频流视频 `.m4s` 时标记为静音封装候选（解析 `moof/traf/trun` 精确估算时长，拒绝 CENC 加密分段）；封面严格优先精确匹配主视频文件主干名，避免误采其他分 P 或游离图片；支持发现 `.srt`/`.vtt` 字幕与 `.xml` 弹幕以及可选的 `.nfo`/`.info.json` 侧车元数据。
+- **零网络 5 级作者匹配、待自动缓存识别与去重**：按显式 UID 覆盖映射 → 侧车元数据 → 本机媒体库同作者目录下兄弟条目一致性投票（以封面哈希或标题+日期+时长对齐，全部命中兄弟一致指向唯一数字 UID 时自动归并至当前 TRACE 作者名与 UID，覆盖改名 UP 主与多账号订阅）→ `subscriptions.json` 哔哩哔哩账号名精确匹配 → `library.db` 唯一 `author_name` → 确定性本地桶 `local_<sha256[:8]>`（或 `unknown`）绑定作者。通过真实 BV/AV 号、既有 `legacy_<12hex>` 条目键（由排序后的源文件 SHA-256 算出以保证重扫幂等）及封面 SHA-256 + `≤1.0s` 时长 + `≤1 天` 日期（附加标题与分 P 数量护栏，防止复用封面或同日不同剪辑误判）自动将已缓存条目归类为跳过，空目录标记为跳过；对已匹配到开启 `full_cache` 但 `account_works.full_cache_at` 尚为空、或正在执行该账号视频缓存队列、或当天新加入且尚未完成首扫的订阅账号，条目归类为 `pending_auto_cache`（默认不勾选，等待 TRACE 自动下载；用户仍可在预览中手动勾选强制导入）。
+- **无损暂存、桌面抽帧解耦与原子入库**：确认后在系统临时目录中逐条暂存（退出时清理，绝不改动来源目录）：常规 `.mp4` 经 `download.EnsureSingleMP4Context` 无损重排 `moov`-before-`mdat`；无音频 `.m4s` 经 `download.MuxDASHFilesContext` 无损封装为单轨静音渐进式 `P01.mp4`（音频标注“无音轨”，在 `ignoredMissing` 记录来源仅含视频流）；`.srt` 无损转换为 WebVTT 并保留原 `.srt`；缺失封面时调用 `service.Options.FrameExtractor` 可选回调提取 `cover.jpg`（桌面壳由 `internal/shell` 注入 `internal/player.ExtractVideoFrameJPEG`，保持 `cmd/trace-server` 不依赖 `internal/player`，回调为空时优雅跳过并记入 `ignoredMissing`）。暂存生成的标准 `item.json`（v1，不变更 schema 版本）将无真实 BV/AV 号条目的 `url` 置空、写 `status: "complete"`、`directCached: true`、`skipAutoRecheck: true`、`available: {}`，最终交由既有 `transfer.Scan` + `transfer.Apply`（`DeleteSource: false`）完成校验、`.part` 原子写入与 `library.db`/`feed_items` 索引，并在结束时合并发布单次 `EventLibraryChanged`。
+
 <a id="export-local"></a>
 ### 6.4 本地导出
 

@@ -582,6 +582,8 @@ type App struct {
 	Transfer          TransferUIState
 	transferImportGen uint64
 	transferExportGen uint64
+	LocalImport       LocalImportUIState
+	localImportGen    uint64
 	SubFile           SubFileUIState
 	subExportGen      uint64
 	subImportGen      uint64
@@ -1341,6 +1343,9 @@ func (a *App) View(c *ui.Context) {
 	if a.Transfer.ExportOpen {
 		a.renderExportOverlay(c, w, h)
 	}
+	if a.LocalImport.Open {
+		a.renderLocalImportOverlay(c, w, h)
+	}
 	if a.SubFile.ExportOpen {
 		a.renderSubExportOverlay(c, w, h)
 	}
@@ -1386,6 +1391,7 @@ func (a *App) hasOpenModalOverlay() bool {
 		a.SubscribePicker.Open ||
 		a.LibraryRefresh.Open ||
 		a.Transfer.ExportOpen ||
+		a.LocalImport.Open ||
 		a.SubFile.ExportOpen ||
 		a.SubFile.ImportOpen ||
 		a.ConflictDiff.Open ||

@@ -254,6 +254,7 @@ func Run() error {
 		Locations:           loc,
 		InstalledDevVersion: service.ReadSystemInstalledDevVersion,
 		AutostartRegistry:   autostartReg,
+		FrameExtractor:      player.ExtractVideoFrameJPEG,
 	})
 	if err != nil {
 		if storage.IsNewerData(err) {

@@ -26,6 +26,14 @@ type TransferService interface {
 	// StartExport copies the items of a media library filter (everything
 	// when empty; Limit and Offset are ignored) into a folder.
 	StartExport(target string, filter library.FeedFilter) (TransferJob, error)
+	// StartLocalBilibiliScan scans a local Bilibili video directory (read-only)
+	// in the background and prepares a dry-run preview plan.
+	StartLocalBilibiliScan(path string, opts LocalBilibiliScanOptions) (TransferJob, error)
+	// LocalBilibiliScanPlan returns the scanned plan of a ready local import job.
+	LocalBilibiliScanPlan(jobID string) (LocalBilibiliScanPlan, bool)
+	// StartLocalBilibiliImport stages and imports selected local Bilibili videos
+	// into the active library without modifying source files.
+	StartLocalBilibiliImport(jobID string, opts LocalBilibiliImportOptions) (TransferJob, error)
 	TransferJobs() []TransferJob
 	// CancelTransfer stops a scan, import or export; a ready plan is
 	// dropped.
@@ -46,19 +54,21 @@ const (
 
 // TransferJob is one import or export.
 type TransferJob struct {
-	ID         string                    `json:"id"`
-	Kind       string                    `json:"kind"` // "import" or "export"
-	Status     string                    `json:"status"`
-	Source     string                    `json:"source,omitempty"`
-	Target     string                    `json:"target,omitempty"`
-	Progress   transfer.Progress         `json:"progress"`
-	SpeedBps   int64                     `json:"speedBps"`
-	Counts     map[transfer.Category]int `json:"counts,omitempty"`
-	Summary    *transfer.Summary         `json:"summary,omitempty"`
-	Export     *transfer.ExportSummary   `json:"export,omitempty"`
-	Error      string                    `json:"error,omitempty"`
-	StartedAt  string                    `json:"startedAt"`
-	FinishedAt string                    `json:"finishedAt,omitempty"`
+	ID           string                      `json:"id"`
+	Kind         string                      `json:"kind"` // "import", "export", or "local_import"
+	Status       string                      `json:"status"`
+	Source       string                      `json:"source,omitempty"`
+	Target       string                      `json:"target,omitempty"`
+	Progress     transfer.Progress           `json:"progress"`
+	SpeedBps     int64                       `json:"speedBps"`
+	Counts       map[transfer.Category]int   `json:"counts,omitempty"`
+	Summary      *transfer.Summary           `json:"summary,omitempty"`
+	LocalScan    *LocalBilibiliScanSummary   `json:"localScan,omitempty"`
+	LocalSummary *LocalBilibiliImportSummary `json:"localSummary,omitempty"`
+	Export       *transfer.ExportSummary     `json:"export,omitempty"`
+	Error        string                      `json:"error,omitempty"`
+	StartedAt    string                      `json:"startedAt"`
+	FinishedAt   string                      `json:"finishedAt,omitempty"`
 }
 
 // Active reports whether the job is still working.
@@ -73,12 +83,13 @@ type transferJobs struct {
 }
 
 type transferJobState struct {
-	job      TransferJob
-	plan     *transfer.Plan
-	cancel   context.CancelFunc
-	lastAt   time.Time
-	lastByte int64
-	lastPub  time.Time
+	job       TransferJob
+	plan      *transfer.Plan
+	localPlan *LocalBilibiliScanPlan
+	cancel    context.CancelFunc
+	lastAt    time.Time
+	lastByte  int64
+	lastPub   time.Time
 }
 
 func (b *Backend) transfers() *transferJobs {
@@ -100,6 +111,14 @@ func cloneTransferJob(j TransferJob) TransferJob {
 			s.Errors = append([]string(nil), s.Errors...)
 		}
 		j.Summary = &s
+	}
+	if j.LocalScan != nil {
+		ls := *j.LocalScan
+		j.LocalScan = &ls
+	}
+	if j.LocalSummary != nil {
+		ls := cloneLocalImportSummary(*j.LocalSummary)
+		j.LocalSummary = &ls
 	}
 	if j.Export != nil {
 		e := *j.Export
@@ -183,6 +202,7 @@ func (b *Backend) finishTransfer(st *transferJobState, err error, fn func(j *Tra
 		}
 		if j.Status != TransferReady {
 			st.plan = nil
+			st.localPlan = nil
 		}
 	})
 }
@@ -408,7 +428,7 @@ func (b *Backend) CancelTransfer(jobID string) error {
 		return nil
 	}
 	if st.job.Status == TransferReady {
-		st.job.Status, st.plan = TransferCanceled, nil
+		st.job.Status, st.plan, st.localPlan = TransferCanceled, nil, nil
 		st.job.FinishedAt = time.Now().UTC().Format(time.RFC3339)
 	}
 	cancel := st.cancel

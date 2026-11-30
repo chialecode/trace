@@ -198,6 +198,7 @@ func (a *App) onTransferUpdated(jobID string) {
 			a.loadImportPlan(jobID)
 		}
 	}
+	a.onLocalImportTransferUpdated(jobID)
 }
 
 func (a *App) transferJob(id string) (service.TransferJob, bool) {
@@ -244,12 +245,15 @@ func (a *App) startImport() {
 	a.selectTasksTransfers()
 }
 
-// renderLibraryMoreMenu is 媒体库 › ⋯ (导入… / 导出…).
+// renderLibraryMoreMenu is 媒体库 › ⋯ (导入… / 导入本地视频… / 导出…).
 func (a *App) renderLibraryMoreMenu(c *ui.Context) {
 	open := a.Transfer.MenuOpen
 	MoreMenuButton(c, "媒体库更多菜单", 32, &open, func(m *ui.Menu) {
 		if m.Item("导入…").Chosen() {
 			a.openImportPage()
+		}
+		if m.Item("导入本地视频…").Chosen() {
+			a.openLocalImportDialog()
 		}
 		if m.Item("导出…").Chosen() {
 			a.openExportDialog()
@@ -603,6 +607,20 @@ func transferStatusText(j service.TransferJob) string {
 
 // transferResultText is the summary line of a finished job.
 func transferResultText(j service.TransferJob) string {
+	if s := j.LocalSummary; s != nil {
+		line := fmt.Sprintf("新增 %d · 补充 %d · 跳过 %d · 写入 %d 个文件（%s）",
+			s.Imported, s.Supplemented, s.Skipped, s.Files, FormatBytes(s.Bytes))
+		if s.SilentM4SConverted > 0 {
+			line += fmt.Sprintf(" · 静音 .m4s %d", s.SilentM4SConverted)
+		}
+		if s.FastStartRelocated > 0 {
+			line += fmt.Sprintf(" · 快启优化 %d", s.FastStartRelocated)
+		}
+		if s.CoversExtracted > 0 {
+			line += fmt.Sprintf(" · 抽帧封面 %d", s.CoversExtracted)
+		}
+		return line
+	}
 	if s := j.Summary; s != nil {
 		line := fmt.Sprintf("新增 %d · 补充 %d · 跳过 %d · 处理冲突 %d · 未传完 %d · 复制 %d 个文件（%s）",
 			s.Imported, s.Supplemented, s.Skipped, s.Conflicts, s.Incomplete, s.Files, FormatBytes(s.Bytes))
@@ -618,6 +636,13 @@ func transferResultText(j service.TransferJob) string {
 		}
 		return line
 	}
+	if s := j.LocalScan; s != nil {
+		line := fmt.Sprintf("待导入 %d（约 %s）· 静音 .m4s %d", s.ReadyCount, FormatBytes(s.ReadyBytes), s.SilentM4SCount)
+		if s.PendingAutoCacheCount > 0 {
+			line += fmt.Sprintf(" · 待自动缓存 %d", s.PendingAutoCacheCount)
+		}
+		return line + fmt.Sprintf(" · 已缓存跳过 %d · 空目录跳过 %d", s.AlreadyCachedCount, s.EmptyDirCount)
+	}
 	if len(j.Counts) > 0 {
 		var parts []string
 		for _, cat := range transfer.Categories {
@@ -631,6 +656,9 @@ func transferResultText(j service.TransferJob) string {
 }
 
 func transferErrors(j service.TransferJob) []string {
+	if j.LocalSummary != nil {
+		return j.LocalSummary.Errors
+	}
 	if j.Summary != nil {
 		return j.Summary.Errors
 	}
@@ -661,8 +689,11 @@ func (a *App) renderTasksTransfersView(c *ui.Context) {
 func (a *App) renderTransferJob(c *ui.Context, j service.TransferJob) {
 	kind := "导入"
 	path := j.Source
-	if j.Kind == "export" {
+	switch j.Kind {
+	case "export":
 		kind, path = "导出", j.Target
+	case service.TransferKindLocalImport:
+		kind = "导入本地视频"
 	}
 	ui.Column(c).Label("导入导出任务："+j.ID).FillWidth().Padding(14).Radius(16).Background(ColorBgMain).Border(1, ColorBorder).Gap(8).ClipX().Children(func() {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).ClipX().Children(func() {
@@ -720,14 +751,21 @@ func (a *App) renderTransferJob(c *ui.Context, j service.TransferJob) {
 						a.Transfer.JobID, a.Transfer.Plan = "", nil
 						a.planBytesPlan = nil
 					}
+					if a.LocalImport.JobID == j.ID {
+						a.LocalImport.JobID, a.LocalImport.Plan, a.LocalImport.Selected = "", nil, nil
+					}
 				}
 				if AccentPillButton(c, "查看预览", "查看导入预览："+j.ID).Clicked() {
-					if a.Transfer.JobID != j.ID {
-						a.Transfer.JobID, a.Transfer.Plan = j.ID, nil
-						a.planBytesPlan = nil
-						a.Transfer.Choices, a.Transfer.AllConflicts, a.Transfer.Filter = map[string]string{}, "", ""
+					if j.Kind == service.TransferKindLocalImport {
+						a.openLocalImportJob(j.ID)
+					} else {
+						if a.Transfer.JobID != j.ID {
+							a.Transfer.JobID, a.Transfer.Plan = j.ID, nil
+							a.planBytesPlan = nil
+							a.Transfer.Choices, a.Transfer.AllConflicts, a.Transfer.Filter = map[string]string{}, "", ""
+						}
+						a.openImportPage()
 					}
-					a.openImportPage()
 				}
 			})
 		}

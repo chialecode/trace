@@ -106,7 +106,11 @@ func (a *App) renderVideoRoute(c *ui.Context) {
 								ui.Text(c, vd.Author.Name).FontSize(15).FontWeight(600).TextColor(nameCol).SingleLine()
 								ui.Row(c).AlignItems(ui.Center).Gap(4).ClipX().Children(func() {
 									renderSiteSmallBadge(c, "bilibili", "视频详情站点标记")
-									ui.Text(c, fmt.Sprintf("· UID %d", vd.Author.Mid)).FontSize(12).TextColor(ColorTextMuted).SingleLine()
+									if vd.Author.Mid > 0 {
+										ui.Text(c, fmt.Sprintf("· UID %d", vd.Author.Mid)).FontSize(12).TextColor(ColorTextMuted).SingleLine()
+									} else {
+										ui.Text(c, "· 本地导入").FontSize(12).TextColor(ColorTextMuted).SingleLine()
+									}
 								})
 							})
 						}
@@ -363,6 +367,9 @@ func (a *App) renderVideoRoute(c *ui.Context) {
 
 				// 6. Publish Time · Partition · Actions (including cache maintenance: "补存弹幕和字幕")
 				metaParts := []string{"BVID: " + vd.BVID}
+				if isSyntheticLocalID(vd.BVID) {
+					metaParts = []string{"本地存档: " + vd.BVID}
+				}
 				if cachedItem != nil && cachedItem.Kind == "live" {
 					roomStr := vd.BVID
 					if cachedItem.Live != nil && cachedItem.Live.RoomID > 0 {

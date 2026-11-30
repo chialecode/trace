@@ -45,7 +45,7 @@ func buildAllScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 	lastSetup := last.Setup
 	last.Setup = func() {
 		env.backend.remote = remoteFixture{}
-		app.Transfer, app.SubFile, app.Remote, app.Mobile = ui.TransferUIState{}, ui.SubFileUIState{}, ui.RemoteUIState{}, ui.MobileUIState{}
+		app.Transfer, app.LocalImport, app.SubFile, app.Remote, app.Mobile = ui.TransferUIState{}, ui.LocalImportUIState{}, ui.SubFileUIState{}, ui.RemoteUIState{}, ui.MobileUIState{}
 		app.BindCompanion(nil)
 		lastSetup()
 	}

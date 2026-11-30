@@ -783,12 +783,23 @@ func (a *App) cachedDetailPost(item library.ItemMetadata) PostCardData {
 	return post
 }
 
+func isSyntheticLocalID(rawID string) bool {
+	s := strings.ToLower(strings.TrimSpace(rawID))
+	if idx := strings.LastIndex(s, ":"); idx >= 0 {
+		s = strings.TrimSpace(s[idx+1:])
+	}
+	return strings.HasPrefix(s, "legacy_")
+}
+
 func libraryItemParseInput(item library.ItemMetadata) string {
 	if u := strings.TrimSpace(item.URL); u != "" {
 		return u
 	}
 	siteID := normalizeSiteIDUI(item.Site)
 	rawID := strings.TrimSpace(firstNonEmptyStrUI(item.RawID, item.ID))
+	if isSyntheticLocalID(rawID) {
+		return ""
+	}
 	if siteID == "douyin" {
 		switch item.Kind {
 		case "dynamic", "note":
@@ -856,10 +867,16 @@ func (a *App) openInParseFromLibrary(item library.ItemMetadata) {
 func (a *App) renderLibraryItemMoreMenu(c *ui.Context, item library.ItemMetadata, size float32) {
 	menuKey := "lib-detail:" + item.ItemKey
 	open := a.PostMenuKey == menuKey
-	canonicalURL, hasURL := ValidateSafeJumpURL(libraryItemParseInput(item))
+	parseInput := libraryItemParseInput(item)
+	canonicalURL, hasURL := ValidateSafeJumpURL(parseInput)
+	if parseInput == "" && !hasURL {
+		return
+	}
 	MoreMenuButton(c, "本机详情更多", size, &open, func(m *ui.Menu) {
-		if m.Item("在解析页打开").Chosen() {
-			a.openInParseFromLibrary(item)
+		if parseInput != "" {
+			if m.Item("在解析页打开").Chosen() {
+				a.openInParseFromLibrary(item)
+			}
 		}
 		if hasURL {
 			if m.Item("在浏览器中打开").Chosen() {
