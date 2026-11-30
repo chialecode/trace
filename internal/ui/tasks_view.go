@@ -118,6 +118,21 @@ func (a *App) OpenCacheQueueTask(taskID string) {
 	a.selectTasksQueue(taskID)
 }
 
+// OpenTasksQueuePausedAutoRecheck navigates to Tasks › 进行中 › 缓存队列
+// with the inline paused auto-recheck list expanded and lazily loaded.
+func (a *App) OpenTasksQueuePausedAutoRecheck() {
+	st := a.fs()
+	st.pausedRecheckOpen = true
+	a.markPausedAutoRecheckDirty()
+	a.Navigate(RouteTasks)
+	a.selectTasksQueue("")
+	if a.BackfillSummary.PausedAutoRecheckItems == 0 {
+		a.markBackfillSummaryDirty()
+	}
+	a.ensureBackfillSummaryFresh()
+	a.ensurePausedAutoRecheckItemsFresh()
+}
+
 func (a *App) activeLiveRecordingCount() int {
 	count := 0
 	for _, r := range a.LiveRooms {

@@ -821,12 +821,18 @@ func TestOfflineDetailQuietIgnoredMissingAndSkipAutoRecheckNotice(t *testing.T) 
 		t.Fatal("version-released item must not show 恢复自动补全 button")
 	}
 
-	// 3. Home feed PostCard MUST stay clean (zero extra offline cache strip noise).
+	// 3. Home feed PostCard MUST stay clean (zero extra offline cache strip noise),
+	//    and Library grid MUST NOT expose caching/backfill filters.
 	app.RefreshData()
 	app.Navigate(RouteHome)
 	tt.Frame()
 	if _, ok := tt.Find("离线缓存忽略与自动补全提示"); ok {
 		t.Fatal("Home feed PostCard must NOT show offline cache decision strip")
+	}
+	app.Navigate(RouteLibrary)
+	tt.Frame()
+	if _, ok := tt.Find("筛选：已暂停自动补全"); ok {
+		t.Fatal("Library must NOT expose 筛选：已暂停自动补全 filter")
 	}
 
 	// 4. Verify Douyin & Bilibili (video + dynamic) offline routes also render the quiet strip cleanly with zero 720px overflow.

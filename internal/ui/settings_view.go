@@ -1056,7 +1056,7 @@ func (a *App) renderStorageSettings(c *ui.Context) {
 						})
 						ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Shrink(0).Children(func() {
 							if OutlinePillButton(c, "查看", "设置查看已暂停自动补全").Clicked() {
-								a.OpenLibraryPausedAutoRecheck()
+								a.OpenTasksQueuePausedAutoRecheck()
 							}
 							btnText := "全部恢复"
 							if resumingAll {

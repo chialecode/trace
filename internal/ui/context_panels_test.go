@@ -30,6 +30,9 @@ func TestLibraryFiltersLiveInTheContextPanel(t *testing.T) {
 	if _, dup := tt.Find("媒体库作者筛选"); dup {
 		t.Fatal("the page repeats the source filter the panel holds")
 	}
+	if _, leaked := tt.Find("筛选：已暂停自动补全"); leaked {
+		t.Fatal("Library context panel must NOT contain caching/backfill filter 筛选：已暂停自动补全")
+	}
 	if err := tt.Click("筛选类型：视频"); err != nil {
 		t.Fatal(err)
 	}
@@ -47,6 +50,9 @@ func TestLibraryFiltersLiveInTheContextPanel(t *testing.T) {
 		if _, ok := narrow.Find(label); !ok {
 			t.Fatalf("without the panel the page lost %s", label)
 		}
+	}
+	if _, leaked := narrow.Find("筛选：已暂停自动补全"); leaked {
+		t.Fatal("narrow Library route must NOT render 筛选：已暂停自动补全 pill")
 	}
 }
 
