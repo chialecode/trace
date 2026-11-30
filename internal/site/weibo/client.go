@@ -190,6 +190,10 @@ type Client struct {
 	authExpired func(reason string)
 	onXSRFToken func(token string)
 	prefCodecFn func() string
+
+	sessionCookieMu      sync.RWMutex
+	sessionStoreSig      string
+	sessionCookieOverlay map[string]string
 }
 
 // NewClient constructs a configured Weibo protocol Client.
@@ -566,6 +570,7 @@ type apiRequestSpec struct {
 	extraHeaders    map[string]string
 	emptyMeans      string
 	skipStoreExpire bool
+	skipAuthVerify  bool
 }
 
 // RawProbeResult captures raw HTTP response telemetry for bounded verification tools (e.g. ACT-022).
@@ -582,30 +587,114 @@ type apiRawResponse struct {
 	body       []byte
 }
 
-func (c *Client) resolveCookieContext(spec apiRequestSpec) (cookieHeader, xsrfToken string, usingStore bool, err error) {
+func (c *Client) resolveCookieContext(spec apiRequestSpec) (cookieHeader, xsrfToken, storeSig string, usingStore bool, err error) {
 	switch {
 	case spec.guestNoCookie:
-		return "", "", false, nil
+		return "", "", "", false, nil
 
 	case spec.candidateCookie != nil:
 		cleaned := credential.CleanWeiboCookieMap(spec.candidateCookie)
-		return formatCookieHeader(cleaned), strings.TrimSpace(cleaned["XSRF-TOKEN"]), false, nil
+		return formatCookieHeader(cleaned), strings.TrimSpace(cleaned["XSRF-TOKEN"]), "", false, nil
 
 	default:
 		if authErr := c.RequireAuth(spec.endpoint); authErr != nil {
-			return "", "", false, authErr
+			return "", "", "", false, authErr
 		}
 		cookieHdr := c.cred.CookieHeader()
 		if cookieHdr == "" {
-			return "", "", false, &site.Error{
+			return "", "", "", false, &site.Error{
 				Site:     site.Weibo,
 				Kind:     site.ErrKindAuthRequired,
 				Endpoint: site.SanitizeEndpoint(spec.endpoint),
 				Message:  "请先登录微博",
 			}
 		}
-		return cookieHdr, strings.TrimSpace(c.cred.XSRFToken()), true, nil
+		sig := weiboStoreCookieSig(cookieHdr)
+		mergedHdr, mergedXSRF := c.applySessionCookieOverlay(cookieHdr, sig, strings.TrimSpace(c.cred.XSRFToken()))
+		return mergedHdr, mergedXSRF, sig, true, nil
 	}
+}
+
+func parseCookieHeaderMap(hdr string) map[string]string {
+	out := make(map[string]string)
+	for _, part := range strings.Split(hdr, ";") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if k != "" && v != "" {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// weiboStoreCookieSig computes a signature of the persisted store CookieHeader
+// excluding XSRF-TOKEN so XSRF updates via MergeContextCookies do not discard
+// live in-memory rotated session cookies (WBPSESS/SUB/SUBP/SCF/ALF), while
+// re-login or logout cleanly invalidates the overlay.
+func weiboStoreCookieSig(cookieHdr string) string {
+	m := parseCookieHeaderMap(cookieHdr)
+	delete(m, "XSRF-TOKEN")
+	return formatCookieHeader(m)
+}
+
+func (c *Client) applySessionCookieOverlay(baseHdr, sig, fallbackXSRF string) (string, string) {
+	c.sessionCookieMu.RLock()
+	hasOverlay := c.sessionStoreSig == sig && len(c.sessionCookieOverlay) > 0
+	var overlay map[string]string
+	if hasOverlay {
+		overlay = make(map[string]string, len(c.sessionCookieOverlay))
+		for k, v := range c.sessionCookieOverlay {
+			overlay[k] = v
+		}
+	}
+	c.sessionCookieMu.RUnlock()
+
+	if !hasOverlay {
+		return baseHdr, fallbackXSRF
+	}
+	merged := parseCookieHeaderMap(baseHdr)
+	for k, v := range overlay {
+		if k != "" && v != "" {
+			merged[k] = v
+		}
+	}
+	xsrf := strings.TrimSpace(merged["XSRF-TOKEN"])
+	if xsrf == "" {
+		xsrf = fallbackXSRF
+	}
+	return formatCookieHeader(merged), xsrf
+}
+
+func (c *Client) recordSessionCookies(sig string, rotated map[string]string) {
+	if sig == "" || len(rotated) == 0 {
+		return
+	}
+	c.sessionCookieMu.Lock()
+	if c.sessionStoreSig != sig || c.sessionCookieOverlay == nil {
+		c.sessionStoreSig = sig
+		c.sessionCookieOverlay = make(map[string]string, len(rotated))
+	}
+	for k, v := range rotated {
+		if k != "" && v != "" {
+			c.sessionCookieOverlay[k] = v
+		}
+	}
+	c.sessionCookieMu.Unlock()
+}
+
+func (c *Client) clearSessionCookieOverlay() {
+	c.sessionCookieMu.Lock()
+	c.sessionStoreSig = ""
+	c.sessionCookieOverlay = nil
+	c.sessionCookieMu.Unlock()
 }
 
 func formatCookieHeader(cookies map[string]string) string {
@@ -667,7 +756,7 @@ func (c *Client) ProbeRaw(ctx context.Context, method, endpoint string, query ur
 }
 
 func (c *Client) executeAPIRequest(ctx context.Context, spec apiRequestSpec, classify bool) (*apiRawResponse, error) {
-	cookieHeader, xsrfToken, usingStore, err := c.resolveCookieContext(spec)
+	cookieHeader, xsrfToken, storeSig, usingStore, err := c.resolveCookieContext(spec)
 	if err != nil {
 		c.ReportAutomaticError(ctx, err)
 		return nil, err
@@ -712,7 +801,14 @@ func (c *Client) executeAPIRequest(ctx context.Context, spec apiRequestSpec, cla
 	if err != nil {
 		return nil, err
 	}
-	defer release()
+	released := false
+	releaseOnce := func() {
+		if !released {
+			released = true
+			release()
+		}
+	}
+	defer releaseOnce()
 
 	method := spec.method
 	if method == "" {
@@ -773,9 +869,14 @@ func (c *Client) executeAPIRequest(ctx context.Context, spec apiRequestSpec, cla
 		return nil, netErr
 	}
 
-	// Sync refreshed XSRF-TOKEN from Set-Cookie (never mutates core identity cookies).
+	// Sync rotated session cookies (WBPSESS/SUB/SUBP/SCF/ALF/XSRF-TOKEN) from Set-Cookie
+	// into the live in-memory session overlay, and persist XSRF-TOKEN updates to the store.
 	if !spec.guestNoCookie {
-		if refreshedXSRF := extractXSRFTokenFromCookies(resp.Cookies()); refreshedXSRF != "" {
+		rotated := extractRotatedSessionCookies(resp.Cookies())
+		if usingStore && len(rotated) > 0 {
+			c.recordSessionCookies(storeSig, rotated)
+		}
+		if refreshedXSRF := rotated["XSRF-TOKEN"]; refreshedXSRF != "" {
 			c.notifyXSRFUpdated(refreshedXSRF, usingStore)
 		}
 	}
@@ -785,6 +886,10 @@ func (c *Client) executeAPIRequest(ctx context.Context, spec apiRequestSpec, cla
 		header:     resp.Header.Clone(),
 		body:       body,
 	}
+
+	// Release the serial gate before classification/verification so a bare ok==-100
+	// verification probe against getBasicInfo never deadlocks on serialGate.
+	releaseOnce()
 
 	if !classify {
 		return rawResp, nil
@@ -798,10 +903,60 @@ func (c *Client) executeAPIRequest(ctx context.Context, spec apiRequestSpec, cla
 		HasCookie:  cookieHeader != "",
 		EmptyMeans: spec.emptyMeans,
 	}); se != nil {
-		c.onClassifiedError(ctx, se, usingStore && !spec.skipStoreExpire)
+		markExpired := usingStore && !spec.skipStoreExpire
+		if markExpired &&
+			se.Kind == site.ErrKindAuthRequired &&
+			se.Code == -100 &&
+			!spec.skipAuthVerify &&
+			spec.endpoint != c.endpoints.PCBasicInfo &&
+			c.canCallEndpoint(c.endpoints.PCBasicInfo) &&
+			isBareOKMinus100Body(rawResp.body) {
+			if reclassified := c.verifyBareMinus100(ctx, se); reclassified != nil {
+				c.onClassifiedError(ctx, reclassified, false)
+				return rawResp, reclassified
+			}
+		}
+		c.onClassifiedError(ctx, se, markExpired)
 		return rawResp, se
 	}
 	return rawResp, nil
+}
+
+// verifyBareMinus100 probes /ajax/setting/getBasicInfo once when a non-auth endpoint
+// returns a bare {"ok":-100} without explicit login-redirect or login-expired text.
+// If the session is still authenticated (or getBasicInfo hits risk/rate control), it
+// returns a reclassified error so a healthy cookie is not prematurely marked expired.
+func (c *Client) verifyBareMinus100(ctx context.Context, orig *site.Error) *site.Error {
+	rawBasic, err := c.executeAPIRequest(ctx, apiRequestSpec{
+		endpoint:        c.endpoints.PCBasicInfo,
+		referer:         DefaultReferer,
+		skipStoreExpire: true,
+		skipAuthVerify:  true,
+	}, true)
+	if err != nil {
+		kind := site.KindOf(err)
+		if kind == site.ErrKindRiskControl || kind == site.ErrKindRateLimited {
+			cp := *orig
+			cp.Kind = kind
+			if kind == site.ErrKindRateLimited {
+				cp.Message = "微博请求过于频繁，已停止请求并进入退避"
+			} else {
+				cp.Message = "微博接口触发风控拦截，当前登录仍保留，已暂停并进入退避"
+			}
+			return &cp
+		}
+		return nil
+	}
+	if rawBasic == nil {
+		return nil
+	}
+	if _, parseErr := parseStrictBasicInfo(rawBasic.body, site.SanitizeEndpoint(c.endpoints.PCBasicInfo)); parseErr == nil {
+		cp := *orig
+		cp.Kind = site.ErrKindRiskControl
+		cp.Message = "微博接口返回临时会话拦截（ok=-100），当前登录仍有效，已暂停并进入退避"
+		return &cp
+	}
+	return nil
 }
 
 func (c *Client) secFetchSite(referer string, target *url.URL) string {
@@ -854,20 +1009,31 @@ func (c *Client) applyAPIHeaders(req *http.Request, spec apiRequestSpec, cookieH
 	}
 }
 
-func extractXSRFTokenFromCookies(cookies []*http.Cookie) string {
-	var token string
+func extractRotatedSessionCookies(cookies []*http.Cookie) map[string]string {
+	var out map[string]string
 	for _, ck := range cookies {
-		if ck == nil {
+		if ck == nil || ck.MaxAge < 0 {
 			continue
 		}
-		if ck.Name == "XSRF-TOKEN" {
-			v := strings.TrimSpace(ck.Value)
-			if v != "" && !strings.ContainsAny(v, "\r\n;") {
-				token = v
-			}
+		switch ck.Name {
+		case "WBPSESS", "SUB", "SUBP", "SCF", "ALF", "XSRF-TOKEN":
+		default:
+			continue
 		}
+		v := strings.TrimSpace(ck.Value)
+		if v == "" || strings.EqualFold(v, "deleted") || v == `""` || strings.ContainsAny(v, "\r\n;") {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]string, 4)
+		}
+		out[ck.Name] = v
 	}
-	return token
+	return out
+}
+
+func extractXSRFTokenFromCookies(cookies []*http.Cookie) string {
+	return extractRotatedSessionCookies(cookies)["XSRF-TOKEN"]
 }
 
 func (c *Client) notifyXSRFUpdated(token string, usingStore bool) {
@@ -897,6 +1063,7 @@ func (c *Client) onClassifiedError(ctx context.Context, se *site.Error, markExpi
 }
 
 func (c *Client) markAuthExpired(reason string) {
+	c.clearSessionCookieOverlay()
 	if strings.TrimSpace(reason) == "" {
 		reason = "微博登录状态已失效，请重新粘贴 Cookie 登录"
 	}

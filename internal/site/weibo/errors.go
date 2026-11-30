@@ -372,6 +372,35 @@ func tryClassifyExplicitForbiddenJSON(endpoint string, statusCode int, body []by
 	return nil
 }
 
+// isBareOKMinus100Body reports whether raw JSON body represents a bare {"ok":-100}
+// response without explicit login-redirect URL or login-expired message text.
+// Such responses can be transient WAF/session friction on PC Ajax endpoints rather
+// than a truly expired cookie, so the caller verifies via /ajax/setting/getBasicInfo
+// before expiring stored credentials.
+func isBareOKMinus100Body(body []byte) bool {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return false
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &top); err != nil {
+		return false
+	}
+	okVal := parseJSONInt(top["ok"])
+	if _, hasOK := top["ok"]; !hasOK || okVal != -100 {
+		return false
+	}
+	msg := extractEnvelopeMessage(top)
+	redirURL := strings.ToLower(extractEnvelopeURL(top))
+	if isLoginRedirectLocation(redirURL) || isLoginMessage(msg) {
+		return false
+	}
+	if isRiskRedirectLocation(redirURL) || isRiskMessage(msg) {
+		return false
+	}
+	return true
+}
+
 func classifyWeiboOKError(endpoint string, statusCode int, okVal int, top map[string]json.RawMessage) *site.Error {
 	msg := extractEnvelopeMessage(top)
 	redirURL := strings.ToLower(extractEnvelopeURL(top))

@@ -132,6 +132,7 @@ func (c *Client) VerifyCredential(ctx context.Context) (credential.Status, error
 // LogoutCredential cancels any active Weibo QR login flow and clears the stored Weibo credential.
 func (c *Client) LogoutCredential() error {
 	c.CancelQR("")
+	c.clearSessionCookieOverlay()
 	if c.cred == nil {
 		return nil
 	}
@@ -286,8 +287,8 @@ func mergeResponseXSRF(dst map[string]string, hdr http.Header) {
 		return
 	}
 	resp := &http.Response{Header: hdr}
-	if xsrf := extractXSRFTokenFromCookies(resp.Cookies()); xsrf != "" {
-		dst["XSRF-TOKEN"] = xsrf
+	for k, v := range extractRotatedSessionCookies(resp.Cookies()) {
+		dst[k] = v
 	}
 }
 

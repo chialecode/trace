@@ -250,20 +250,21 @@ func (c *Client) subtitleBytes(ctx context.Context, rawURL string) ([]byte, erro
 	if !(c.allowLocalhost && site.IsLoopbackHost(host)) && host != "hdslb.com" && !strings.HasSuffix(host, ".hdslb.com") {
 		return nil, &SiteError{Kind: ErrKindBadRequest, Message: "字幕地址不受支持"}
 	}
-	endAPI, err := c.beginAPI(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer endAPI()
+	// Subtitle JSON files are served from static CDN (*.hdslb.com), so fetch via
+	// mediaClient without consuming the serialized API gate or API hourly quota.
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", c.profile.UserAgent)
 	req.Header.Set("Accept", "application/json, text/plain, */*")
-	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
+	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+	req.Header.Set("Referer", DefaultReferer)
 	c.profile.ApplyClientHints(req.Header)
-	resp, err := c.apiClient.Do(req)
+	req.Header.Set("Sec-Fetch-Site", site.DeriveSecFetchSite(DefaultReferer, rawURL))
+	req.Header.Set("Sec-Fetch-Mode", "cors")
+	req.Header.Set("Sec-Fetch-Dest", "empty")
+	resp, err := c.mediaClient.Do(req)
 	if err != nil {
 		return nil, &SiteError{Kind: ErrKindNetwork, Message: "字幕下载失败", Err: site.UnwrapURLError(err)}
 	}

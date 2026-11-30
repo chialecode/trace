@@ -47,12 +47,15 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 	}
 	hasProtectedLocal := exists && localHasProtectedContent(previous)
 
-	dyn, err := m.client.DynamicDetail(ctx, t.TargetID)
-	if err != nil {
-		if hasProtectedLocal && isDegradedSiteError(err) {
-			return wrapRemoteDegraded(err)
+	dyn, reusedDyn := m.takeTaskDynamicItem(t.TaskID)
+	if !reusedDyn {
+		dyn, err = m.client.DynamicDetail(ctx, t.TargetID)
+		if err != nil {
+			if hasProtectedLocal && isDegradedSiteError(err) {
+				return wrapRemoteDegraded(err)
+			}
+			return err
 		}
-		return err
 	}
 	if dyn.Blocked {
 		msg := strings.TrimSpace(dyn.BlockedHint)
@@ -313,7 +316,7 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 					vidTask.ItemDir = dir
 				}
 			}
-			if err := m.executeVideoTask(ctx, &vidTask); err != nil {
+			if err := m.executeVideoTaskWithDetail(ctx, &vidTask, &detail); err != nil {
 				t.Attempts = vidTask.Attempts
 				if isStopError(err) || isStorageError(err) || ctx.Err() != nil {
 					return err
@@ -821,7 +824,7 @@ func (m *Manager) executeBilibiliDynamicStaged(
 					vidTask.ItemDir = dir
 				}
 			}
-			if err := m.executeVideoTask(ctx, &vidTask); err != nil {
+			if err := m.executeVideoTaskWithDetail(ctx, &vidTask, &detail); err != nil {
 				t.Attempts = vidTask.Attempts
 				if errors.Is(err, ErrConflictDetected) || errors.Is(err, ErrRemoteDegradedRefused) || isStopError(err) || isStorageError(err) || ctx.Err() != nil {
 					return err
