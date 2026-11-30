@@ -16,12 +16,14 @@ import (
 // and synthetic scans answered from memory; nothing connects anywhere.
 
 type remoteFixture struct {
-	conn    *service.RemoteConnectionInfo
-	view    *service.RemoteView
-	err     error
-	jobs    []service.TransferJob
-	plan    *transfer.Plan
-	planJob string
+	conn         *service.RemoteConnectionInfo
+	view         *service.RemoteView
+	err          error
+	jobs         []service.TransferJob
+	plan         *transfer.Plan
+	planJob      string
+	localPlan    *service.LocalBilibiliScanPlan
+	localPlanJob string
 }
 
 func (b *screenshotBackend) RemoteConnection() (service.RemoteConnectionInfo, bool) {
@@ -50,6 +52,13 @@ func (b *screenshotBackend) ImportPlan(jobID string) (transfer.Plan, bool) {
 		return *b.remote.plan, true
 	}
 	return transfer.Plan{}, false
+}
+
+func (b *screenshotBackend) LocalBilibiliScanPlan(jobID string) (service.LocalBilibiliScanPlan, bool) {
+	if b.remote.localPlan != nil && jobID == b.remote.localPlanJob {
+		return *b.remote.localPlan, true
+	}
+	return service.LocalBilibiliScanPlan{}, false
 }
 
 func shotRemoteConn() *service.RemoteConnectionInfo {
@@ -145,6 +154,168 @@ func shotSubPreview() *subscription.ImportPreview {
 	}
 }
 
+func shotLocalImportPlan() *service.LocalBilibiliScanPlan {
+	return &service.LocalBilibiliScanPlan{
+		Root:                  `D:\Videos\local-archive`,
+		Layout:                service.LocalImportLayoutMultiAuthor,
+		ScannedAt:             time.Now().UTC().Format(time.RFC3339),
+		ReadyCount:            3,
+		PendingAutoCacheCount: 1,
+		SilentM4SCount:        1,
+		AlreadyCachedCount:    1,
+		EmptyDirCount:         1,
+		ReadyBytes:            780 << 20,
+		Authors: []service.LocalBilibiliAuthorSummary{
+			{
+				FolderName:         "旧昵称频道",
+				ResolvedUID:        "20001",
+				ResolvedMid:        20001,
+				ResolvedName:       "科技演示频道",
+				UIDSource:          service.LocalUIDSourceLibrarySibling,
+				ReadyCount:         2,
+				SilentM4SCount:     1,
+				AlreadyCachedCount: 1,
+				TotalBytes:         520 << 20,
+			},
+			{
+				FolderName:    "本地存档作者",
+				ResolvedUID:   "local_8f3a12bc",
+				ResolvedMid:   0,
+				ResolvedName:  "本地存档作者",
+				UIDSource:     service.LocalUIDSourceSynthetic,
+				ReadyCount:    1,
+				EmptyDirCount: 1,
+				TotalBytes:    260 << 20,
+			},
+			{
+				FolderName:             "新订阅待扫频道",
+				ResolvedUID:            "20002",
+				ResolvedMid:            20002,
+				ResolvedName:           "新订阅待扫频道",
+				UIDSource:              service.LocalUIDSourceSubscription,
+				PendingAutoCache:       true,
+				PendingAutoCacheReason: "待自动缓存（默认不勾选，尚未完成首次全部缓存扫描，等待 TRACE 自动下载）",
+				PendingAutoCacheCount:  1,
+				TotalBytes:             180 << 20,
+			},
+		},
+		Candidates: []service.LocalBilibiliCandidate{
+			{
+				ID:             "bilibili:video:legacy_a1b2c3d4e5f6",
+				Status:         service.LocalImportStatusReady,
+				Selected:       true,
+				SourceDir:      `D:\Videos\local-archive\旧昵称频道\2024-08-12 城市延时合集`,
+				RelDir:         "旧昵称频道/2024-08-12 城市延时合集",
+				FolderAuthor:   "旧昵称频道",
+				AuthorUID:      "20001",
+				AuthorMid:      20001,
+				AuthorName:     "科技演示频道",
+				UIDSource:      service.LocalUIDSourceLibrarySibling,
+				RawID:          "legacy_a1b2c3d4e5f6",
+				ItemKey:        "bilibili:video:legacy_a1b2c3d4e5f6",
+				Title:          "合成视频：城市延时合集",
+				PubDate:        "2024-08-12",
+				Duration:       320,
+				TotalBytes:     360 << 20,
+				NeedsFastStart: true,
+				SubtitleCount:  1,
+				Parts:          []service.LocalBilibiliPart{{Page: 1, Title: "上篇"}, {Page: 3, Title: "下篇"}},
+			},
+			{
+				ID:                "bilibili:video:legacy_112233445566",
+				Status:            service.LocalImportStatusReady,
+				Selected:          true,
+				SourceDir:         `D:\Videos\local-archive\旧昵称频道\2024-08-15 仅视频流片段`,
+				RelDir:            "旧昵称频道/2024-08-15 仅视频流片段",
+				FolderAuthor:      "旧昵称频道",
+				AuthorUID:         "20001",
+				AuthorMid:         20001,
+				AuthorName:        "科技演示频道",
+				UIDSource:         service.LocalUIDSourceLibrarySibling,
+				RawID:             "legacy_112233445566",
+				ItemKey:           "bilibili:video:legacy_112233445566",
+				Title:             "合成视频：纯视频 .m4s 静音封装示例",
+				PubDate:           "2024-08-15",
+				Duration:          145,
+				TotalBytes:        160 << 20,
+				SilentM4S:         true,
+				NeedsFrameExtract: true,
+				Reason:            "无音频流，将无损封装为静音 MP4",
+				Parts:             []service.LocalBilibiliPart{{Page: 1, Title: "仅视频流", IsSilentM4S: true}},
+			},
+			{
+				ID:               "bilibili:video:legacy_77889900aabb",
+				Status:           service.LocalImportStatusPendingAutoCache,
+				Selected:         false,
+				PendingAutoCache: true,
+				SourceDir:        `D:\Videos\local-archive\新订阅待扫频道\2024-09-01 新订阅待缓存示例`,
+				RelDir:           "新订阅待扫频道/2024-09-01 新订阅待缓存示例",
+				FolderAuthor:     "新订阅待扫频道",
+				AuthorUID:        "20002",
+				AuthorMid:        20002,
+				AuthorName:       "新订阅待扫频道",
+				UIDSource:        service.LocalUIDSourceSubscription,
+				RawID:            "legacy_77889900aabb",
+				ItemKey:          "bilibili:video:legacy_77889900aabb",
+				Title:            "合成视频：待自动缓存示例（默认不勾选）",
+				PubDate:          "2024-09-01",
+				Duration:         210,
+				TotalBytes:       180 << 20,
+				Reason:           "待自动缓存（默认不勾选，尚未完成首次全部缓存扫描，等待 TRACE 自动下载）",
+				Parts:            []service.LocalBilibiliPart{{Page: 1, Title: "正片"}},
+			},
+			{
+				ID:           "bilibili:video:legacy_ccddeeff0011",
+				Status:       service.LocalImportStatusReady,
+				Selected:     true,
+				SourceDir:    `D:\Videos\local-archive\本地存档作者\2024-07-02 本地独立存档`,
+				RelDir:       "本地存档作者/2024-07-02 本地独立存档",
+				FolderAuthor: "本地存档作者",
+				AuthorUID:    "local_8f3a12bc",
+				AuthorMid:    0,
+				AuthorName:   "本地存档作者",
+				UIDSource:    service.LocalUIDSourceSynthetic,
+				RawID:        "legacy_ccddeeff0011",
+				ItemKey:      "bilibili:video:legacy_ccddeeff0011",
+				Title:        "合成视频：本地分组归属示例",
+				PubDate:      "2024-07-02",
+				Duration:     190,
+				TotalBytes:   260 << 20,
+				Parts:        []service.LocalBilibiliPart{{Page: 1, Title: "正片"}},
+			},
+			{
+				ID:           "bilibili:video:BV1same12345",
+				Status:       service.LocalImportStatusAlreadyCached,
+				Selected:     false,
+				SourceDir:    `D:\Videos\local-archive\旧昵称频道\2024-08-01 已缓存示例`,
+				RelDir:       "旧昵称频道/2024-08-01 已缓存示例",
+				FolderAuthor: "旧昵称频道",
+				AuthorUID:    "20001",
+				AuthorMid:    20001,
+				AuthorName:   "科技演示频道",
+				UIDSource:    service.LocalUIDSourceLibrarySibling,
+				Title:        "合成视频：已在媒体库中的视频",
+				PubDate:      "2024-08-01",
+				Reason:       "媒体库已存在相同视频",
+			},
+			{
+				ID:           "dir_empty001",
+				Status:       service.LocalImportStatusEmptyDir,
+				Selected:     false,
+				SourceDir:    `D:\Videos\local-archive\本地存档作者\2024-07-03 空目录`,
+				RelDir:       "本地存档作者/2024-07-03 空目录",
+				FolderAuthor: "本地存档作者",
+				AuthorUID:    "local_8f3a12bc",
+				AuthorMid:    0,
+				AuthorName:   "本地存档作者",
+				UIDSource:    service.LocalUIDSourceSynthetic,
+				Title:        "2024-07-03 空目录",
+				Reason:       "目录内无可导入的 .mp4/.m4s 视频文件",
+			},
+		},
+	}
+}
+
 func remoteShotScenes(app *ui.App, fb *screenshotBackend) []sceneSpec {
 	reset := func() {
 		fb.remote = remoteFixture{}
@@ -152,6 +323,7 @@ func remoteShotScenes(app *ui.App, fb *screenshotBackend) []sceneSpec {
 		app.ConflictDiff.Open = false
 		app.Remote = ui.RemoteUIState{}
 		app.Transfer = ui.TransferUIState{}
+		app.LocalImport = ui.LocalImportUIState{}
 		app.SubFile = ui.SubFileUIState{}
 	}
 	settings := func() {
@@ -198,6 +370,42 @@ func remoteShotScenes(app *ui.App, fb *screenshotBackend) []sceneSpec {
 			p, _ := fb.ImportPlan("import-shot")
 			app.Transfer.Plan = &p
 		}, RequiredLabels: []string{"返回媒体库", "导入文件夹路径", "选择导入文件夹", "全部冲突的处理", "冲突处理：bilibili:video:BV1conf", "导入后删除来源开关", "开始导入"}},
+		{Name: "library-local-import-preview", Setup: func() {
+			reset()
+			lp := shotLocalImportPlan()
+			fb.remote.localPlan, fb.remote.localPlanJob = lp, "local-import-shot"
+			fb.remote.jobs = []service.TransferJob{{
+				ID:     "local-import-shot",
+				Kind:   service.TransferKindLocalImport,
+				Status: service.TransferReady,
+				Source: lp.Root,
+				LocalScan: &service.LocalBilibiliScanSummary{
+					ReadyCount:            lp.ReadyCount,
+					PendingAutoCacheCount: lp.PendingAutoCacheCount,
+					SilentM4SCount:        lp.SilentM4SCount,
+					AlreadyCachedCount:    lp.AlreadyCachedCount,
+					EmptyDirCount:         lp.EmptyDirCount,
+					ReadyBytes:            lp.ReadyBytes,
+				},
+			}}
+			app.Navigate(ui.RouteLibrary)
+			app.Transfer.Jobs = fb.remote.jobs
+			sel := make(map[string]bool, lp.ReadyCount)
+			for _, c := range lp.Candidates {
+				if c.Status == service.LocalImportStatusReady && c.Selected {
+					sel[c.ID] = true
+				}
+			}
+			app.LocalImport = ui.LocalImportUIState{
+				Open:     true,
+				Path:     lp.Root,
+				JobID:    "local-import-shot",
+				Plan:     lp,
+				Selected: sel,
+			}
+		}, RequiredLabels: []string{"导入本地视频对话框", "本地视频文件夹路径", "选择本地视频文件夹", "扫描本地视频文件夹", "本地导入扫描摘要", "本地导入作者归属汇总", "开始导入本地视频"},
+			RequiredTexts: []string{"导入本地视频", "静音 .m4s", "待自动缓存（默认不勾选）", "源目录只读：绝不修改或删除原始文件"},
+		},
 		{Name: "library-export-dialog", Setup: func() {
 			reset()
 			app.Navigate(ui.RouteLibrary)

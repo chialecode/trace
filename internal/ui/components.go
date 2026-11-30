@@ -1112,7 +1112,7 @@ func (a *App) renderPostCardHeaderRow(c *ui.Context, post PostCardData, homeSub 
 				if post.LibItem != nil {
 					a.renderLibraryItemMoreMenu(c, *post.LibItem, 28)
 				}
-			} else if !post.InHomeFeed && post.Key != "" {
+			} else if !post.InHomeFeed && post.Key != "" && postHasMenuItems(post) {
 				open := a.PostMenuKey == post.Key
 				MoreMenuButton(c, "帖子更多："+post.Key, 28, &open, func(m *ui.Menu) {
 					a.postMenuItems(c, m, post)
@@ -1866,16 +1866,12 @@ func dotRank(status string) int {
 	}
 }
 
-// postMenuItems fills a post's "⋯" menu: caching an uncached post, then the
-// browser and the link. Posts carry no text buttons of their own.
-func (a *App) postMenuItems(c *ui.Context, m *ui.Menu, post PostCardData) {
-	if !post.Blocked && !post.Cached && (post.DotStatus == "" || post.DotStatus == "none") && post.CacheBtnLabel != "" {
-		if m.Item("缓存").Chosen() {
-			a.cachePost(post)
-		}
-	}
-	targetURL := post.URL
+func postTargetURL(post PostCardData) string {
+	targetURL := strings.TrimSpace(post.URL)
 	if targetURL == "" && post.RawID != "" {
+		if isSyntheticLocalID(post.RawID) {
+			return ""
+		}
 		switch normalizeSiteIDUI(post.Site) {
 		case "douyin":
 			switch post.Kind {
@@ -1909,6 +1905,25 @@ func (a *App) postMenuItems(c *ui.Context, m *ui.Menu, post PostCardData) {
 			}
 		}
 	}
+	return targetURL
+}
+
+func postHasMenuItems(post PostCardData) bool {
+	if !post.Blocked && !post.Cached && (post.DotStatus == "" || post.DotStatus == "none") && post.CacheBtnLabel != "" {
+		return true
+	}
+	return postTargetURL(post) != ""
+}
+
+// postMenuItems fills a post's "⋯" menu: caching an uncached post, then the
+// browser and the link. Posts carry no text buttons of their own.
+func (a *App) postMenuItems(c *ui.Context, m *ui.Menu, post PostCardData) {
+	if !post.Blocked && !post.Cached && (post.DotStatus == "" || post.DotStatus == "none") && post.CacheBtnLabel != "" {
+		if m.Item("缓存").Chosen() {
+			a.cachePost(post)
+		}
+	}
+	targetURL := postTargetURL(post)
 	if targetURL == "" {
 		return
 	}

@@ -108,6 +108,7 @@ type Backend struct {
 	startedAt                   time.Time
 	remote                      *remoteLink
 	cacheGate                   func() error
+	frameExtractor              func(ctx context.Context, videoPath, outJPEGPath string, atSec float64) error
 	transferOnce                sync.Once
 	transferState               *transferJobs
 }
@@ -342,6 +343,7 @@ func NewBackend(opts Options) (*Backend, error) {
 		autostartVersion:            opts.AutostartVersion,
 		autostartGOOS:               opts.AutostartGOOS,
 		heartbeatInterval:           opts.HeartbeatInterval,
+		frameExtractor:              opts.FrameExtractor,
 	}
 	if err := b.initUpdateHistory(opts); err != nil {
 		return nil, err
