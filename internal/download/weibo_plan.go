@@ -702,6 +702,7 @@ func (m *Manager) executeWeiboSingleVideoTask(
 		Links:        buildWeiboItemLinks(plan.Links, previous.Links),
 		EditHistory:  library.SanitizeItemEditHistory(previous.EditHistory),
 	}
+	preserveUserRecheckDecisions(&meta, previous, exists, mode)
 
 	finalSaved := false
 	defer func() {
@@ -1825,6 +1826,7 @@ func (m *Manager) executeWeiboPostTask(
 	}
 	stampCacheStandardAndAssets(&meta, plan.EditTs, plan.EditCount, buildPlanAssetIDs(plan))
 	applyWeiboPostStandardAndNoWMState(&meta, plan, previous, exists && !isConflict && !forceOverwrite, anyNoWMDeferred)
+	preserveUserRecheckDecisions(&meta, previous, exists, mode)
 
 	if hasProtectedLocal {
 		saved, sErr := m.commitStagedItemSwap(itemDir, previous, true, meta, workDir, mode)

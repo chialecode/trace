@@ -1734,27 +1734,38 @@ func TestWeiboNoWMDecoupledRemoveWMFalseQualityBackfillThenToggleTrueFastCDN(t *
 }
 
 func TestWeiboTier0SkipAutoRecheckAndOfflineStampNeverFabricatesChecked(t *testing.T) {
-	// 1. weiboCanStampV4Tier0 MUST refuse items with SkipAutoRecheck == true regardless of removeWM.
+	// 1. weiboCanStampV4Tier0 MUST refuse items with active versioned SkipAutoRecheck regardless of removeWM,
+	//    while allowing version-released items (older SkipAutoRecheckVersion < current standard) when removeWM == false.
 	skipMeta := library.ItemMetadata{
-		Version:              1,
-		ID:                   "dynamic:5099800000000031",
-		Site:                 "weibo",
-		Kind:                 "dynamic",
-		Status:               "complete",
-		CacheStandardVersion: 2,
-		SkipAutoRecheck:      true,
+		Version:                1,
+		ID:                     "dynamic:5099800000000031",
+		Site:                   "weibo",
+		Kind:                   "dynamic",
+		Status:                 "complete",
+		CacheStandardVersion:   2,
+		SkipAutoRecheck:        true,
+		SkipAutoRecheckVersion: library.WeiboCacheStandardVersion,
 		NotePages: []library.NotePageRecord{
 			{Index: 1, Kind: "image", MediaID: "skip_pic_01", Image: "images/01.jpg", Width: 1200, Height: 1600},
 		},
 	}
 	if weiboCanStampV4Tier0(skipMeta, false, 0) || weiboCanStampV4Tier0(skipMeta, true, 0) {
-		t.Fatal("weiboCanStampV4Tier0 must return false when SkipAutoRecheck is true")
+		t.Fatal("weiboCanStampV4Tier0 must return false when versioned SkipAutoRecheck is active")
+	}
+	releasedMeta := skipMeta
+	releasedMeta.SkipAutoRecheckVersion = library.WeiboCacheStandardVersion - 1
+	if !weiboCanStampV4Tier0(releasedMeta, false, 0) {
+		t.Fatal("weiboCanStampV4Tier0 must allow version-released item when removeWM=false")
+	}
+	if weiboCanStampV4Tier0(releasedMeta, true, 0) {
+		t.Fatal("weiboCanStampV4Tier0 must still refuse version-released item missing NoWM when removeWM=true")
 	}
 
 	// 2. stampWeiboStandardAndNoWMState on a < v3 static-image item missing NoWM NEVER fabricates "checked";
 	//    it MUST stamp v6 + "pending" so toggling WeiboRemoveWatermark=true later still catches it.
 	v2Missing := skipMeta
 	v2Missing.SkipAutoRecheck = false
+	v2Missing.SkipAutoRecheckVersion = 0
 	stampWeiboStandardAndNoWMState(&v2Missing)
 	if v2Missing.CacheStandardVersion != library.WeiboCacheStandardVersion || v2Missing.WeiboNoWMState != library.WeiboNoWMStatePending {
 		t.Fatalf("offline stamp on <v3 missing-NoWM static post must produce v6+pending, got std=%d state=%q",
@@ -1778,6 +1789,7 @@ func TestWeiboTier0SkipAutoRecheckAndOfflineStampNeverFabricatesChecked(t *testi
 	// 4. stampWeiboStandardAndNoWMState on a < v3 static-image item whose slots already have NoWM stamps v6 + "checked".
 	v2HasNoWM := skipMeta
 	v2HasNoWM.SkipAutoRecheck = false
+	v2HasNoWM.SkipAutoRecheckVersion = 0
 	v2HasNoWM.NotePages = []library.NotePageRecord{
 		{Index: 1, Kind: "image", MediaID: "has_nowm_01", Image: "images/01.jpg", NoWatermark: "images/01_nowm.jpg", Width: 1200, Height: 1600},
 	}

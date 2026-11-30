@@ -118,11 +118,12 @@ func (a *App) closeExportDialog() {
 // libraryExportFilter is the media library's current filter without paging.
 func (a *App) libraryExportFilter() library.FeedFilter {
 	f := library.FeedFilter{
-		Site:           normalizeSiteFilter(a.LibrarySiteFilter),
-		Kind:           a.LibraryKindFilter,
-		ExcludeForward: a.LibraryKindFilter == "image" || a.LibraryKindFilter == "video",
-		Mid:            a.LibraryCreatorMid,
-		Keyword:        a.LibrarySearch,
+		Site:                  normalizeSiteFilter(a.LibrarySiteFilter),
+		Kind:                  a.LibraryKindFilter,
+		ExcludeForward:        a.LibraryKindFilter == "image" || a.LibraryKindFilter == "video",
+		PausedAutoRecheckOnly: a.LibraryPausedRecheckOnly,
+		Mid:                   a.LibraryCreatorMid,
+		Keyword:               a.LibrarySearch,
 	}
 	f.Authors, f.AuthorRefs = a.libraryAuthorFilter()
 	return f
@@ -133,6 +134,7 @@ func (a *App) libraryFilterActive() bool {
 	site := normalizeSiteFilter(a.LibrarySiteFilter)
 	return (site != "" && site != "all") ||
 		(a.LibraryKindFilter != "" && a.LibraryKindFilter != "all") ||
+		a.LibraryPausedRecheckOnly ||
 		a.LibraryCreatorMid != 0 ||
 		a.LibrarySubFilter != "" ||
 		a.LibraryAuthorKey != "" ||

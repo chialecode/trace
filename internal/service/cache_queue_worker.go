@@ -813,6 +813,22 @@ func (m *cacheQueueManager) runSiteLoop(ctx context.Context, siteID site.ID) {
 
 			rec := m.finishItemOutcomeLocked(entry, allSucceeded)
 			m.mu.Unlock()
+			if m.b != nil && m.b.dl != nil {
+				for _, dlID := range activeIDs {
+					// Wait for runTask (and its synchronous onTaskUpdate -> reconcileManualTaskCompletion)
+					// to finish and release activeRun[dlID] BEFORE checking silentDismissTasks or removing.
+					_ = m.b.dl.WaitTasks(ctx, dlID)
+					if ctx.Err() != nil {
+						break
+					}
+					if m.b.consumeSilentDismissTask(dlID) {
+						_ = m.b.dl.Remove(dlID)
+						if m.b.events != nil {
+							m.b.events.PublishSite(EventTaskUpdated, string(siteID), "auto_refreeze:"+dlID)
+						}
+					}
+				}
+			}
 			if allSucceeded && wasProbe && m.b != nil {
 				m.b.onManualSiteRequestSuccess(siteID)
 			}
@@ -1226,7 +1242,7 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 		handledCached := false
 		if cand.inspectCached != nil && m.b != nil && m.b.profile != ProfileRemote && m.b.lib != nil {
 			if localMeta, exists := lookupQueueExistingItem(m.b, cand.key); exists {
-				if localMeta.IsArchivedSnapshot() || localMeta.SkipAutoRecheck {
+				if localMeta.IsArchivedSnapshot() || library.IsAutoRecheckSkipped(localMeta) {
 					entry.rt.seenKeys[cand.key] = true
 					entry.rt.pageIdx++
 					entry.rec.SkippedCount++
@@ -1365,6 +1381,9 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 			entry.rec.ActiveTitle = ""
 			rec := m.finishItemOutcomeLocked(entry, false)
 			m.mu.Unlock()
+			if m.b != nil && ctx.Err() == nil && isRemoteDegradedOrUnavailableError(err) {
+				m.b.advanceVersionReleasedSkipAutoRecheck(cand.key)
+			}
 			m.notifyState(rec)
 			return
 		}
@@ -1471,14 +1490,14 @@ func (b *Backend) queueShouldCache(key string, st library.DotState) bool {
 		if err != nil {
 			return false
 		}
-		if ok && (meta.IsArchivedSnapshot() || meta.SkipAutoRecheck) {
+		if ok && (meta.IsArchivedSnapshot() || library.IsAutoRecheckSkipped(meta)) {
 			return false
 		}
 		// A partial task without an indexed item yet still needs caching.
 		return !ok || library.NeedsCompletion(meta)
 	}
 	if b != nil && b.lib != nil && key != "" {
-		if meta, ok, err := b.lib.GetItem(key); err == nil && ok && (meta.IsArchivedSnapshot() || meta.SkipAutoRecheck) {
+		if meta, ok, err := b.lib.GetItem(key); err == nil && ok && (meta.IsArchivedSnapshot() || library.IsAutoRecheckSkipped(meta)) {
 			return false
 		}
 	}

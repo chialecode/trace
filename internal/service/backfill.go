@@ -35,7 +35,7 @@ type weiboBackfillBuckets struct {
 }
 
 func weiboNeedsLegacyLinkUpgrade(meta library.ItemMetadata) bool {
-	if !strings.EqualFold(strings.TrimSpace(meta.Site), string(site.Weibo)) || meta.IsArchivedSnapshot() || meta.SkipAutoRecheck {
+	if !strings.EqualFold(strings.TrimSpace(meta.Site), string(site.Weibo)) || meta.IsArchivedSnapshot() || library.IsAutoRecheckSkipped(meta) {
 		return false
 	}
 	if meta.Status != "complete" && meta.Status != "partial" {
@@ -80,7 +80,14 @@ func (b *Backend) scanWeiboBackfillBuckets(excludeKeys map[string]bool) (weiboBa
 	subUIDs := b.subscribedWeiboUIDSet()
 
 	for _, meta := range items {
-		if meta.IsArchivedSnapshot() || meta.SkipAutoRecheck || (meta.Status != "complete" && meta.Status != "partial") {
+		if meta.IsArchivedSnapshot() {
+			continue
+		}
+		if library.IsAutoRecheckSkipped(meta) {
+			out.summary.PausedAutoRecheckItems++
+			continue
+		}
+		if meta.Status != "complete" && meta.Status != "partial" {
 			continue
 		}
 		if len(excludeKeys) > 0 && excludeKeys[meta.ItemKey] {
@@ -145,7 +152,7 @@ func (b *Backend) scanWeiboBackfillBuckets(excludeKeys map[string]bool) (weiboBa
 // CacheStandardVersion, removeWM == false never blocks historical backfill and
 // converges by stamping v6 + WeiboNoWMState="pending".
 func weiboNeedsHistoricalOtherBackfill(meta library.ItemMetadata, isSubscribed bool, _ bool) bool {
-	if meta.SkipAutoRecheck || meta.CacheStandardVersion >= library.WeiboCacheStandardVersion {
+	if library.IsAutoRecheckSkipped(meta) || meta.CacheStandardVersion >= library.WeiboCacheStandardVersion {
 		return false
 	}
 	isForward := library.WeiboIsForwardItem(meta)
@@ -180,7 +187,7 @@ func weiboNeedsHistoricalOtherBackfill(meta library.ItemMetadata, isSubscribed b
 // Because WeiboNoWMState decouples /oslarge/ evaluation from CacheStandardVersion,
 // removeWM == false never skips quality backfill.
 func weiboNeedsQualityBackfill(meta library.ItemMetadata, _ bool) bool {
-	if !strings.EqualFold(strings.TrimSpace(meta.Site), string(site.Weibo)) || meta.IsArchivedSnapshot() || meta.SkipAutoRecheck {
+	if !strings.EqualFold(strings.TrimSpace(meta.Site), string(site.Weibo)) || meta.IsArchivedSnapshot() || library.IsAutoRecheckSkipped(meta) {
 		return false
 	}
 	if meta.Status != "complete" && meta.Status != "partial" {
@@ -412,20 +419,33 @@ func weiboTierC2NeedsFullReenqueue(
 // is below SiteCacheStandardVersion (including historical cached forwards and
 // items belonging to unsubscribed creators; DEC-096).
 func (b *Backend) scanSiteBackfillCandidates(siteID site.ID, excludeKeys map[string]bool) ([]library.ItemMetadata, error) {
+	cands, _, err := b.scanSiteBackfillCandidatesWithPaused(siteID, excludeKeys)
+	return cands, err
+}
+
+func (b *Backend) scanSiteBackfillCandidatesWithPaused(siteID site.ID, excludeKeys map[string]bool) ([]library.ItemMetadata, int, error) {
 	if b == nil || b.profile == ProfileRemote || b.lib == nil {
-		return nil, nil
+		return nil, 0, nil
 	}
 	items, err := b.lib.ListItemsMetaOnlyBySite(string(siteID))
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	now := time.Now().UTC()
 	if b.queue != nil && b.queue.clock != nil {
 		now = b.queue.clock.Now().UTC()
 	}
+	pausedCount := 0
 	var out []library.ItemMetadata
 	for _, meta := range items {
-		if meta.IsArchivedSnapshot() || meta.SkipAutoRecheck || (meta.Status != "complete" && meta.Status != "partial") {
+		if meta.IsArchivedSnapshot() {
+			continue
+		}
+		if library.IsAutoRecheckSkipped(meta) {
+			pausedCount++
+			continue
+		}
+		if meta.Status != "complete" && meta.Status != "partial" {
 			continue
 		}
 		if len(excludeKeys) > 0 && excludeKeys[meta.ItemKey] {
@@ -452,7 +472,7 @@ func (b *Backend) scanSiteBackfillCandidates(siteID site.ID, excludeKeys map[str
 		}
 		out = append(out, meta)
 	}
-	return out, nil
+	return out, pausedCount, nil
 }
 
 // BackfillSummary computes offline statistics of historical cache items eligible
@@ -466,17 +486,20 @@ func (b *Backend) BackfillSummary() (BackfillSummaryDTO, error) {
 		return BackfillSummaryDTO{}, err
 	}
 	sum := buckets.summary
-	if bili, bErr := b.scanSiteBackfillCandidates(site.Bilibili, nil); bErr == nil {
+	if bili, paused, bErr := b.scanSiteBackfillCandidatesWithPaused(site.Bilibili, nil); bErr == nil {
 		sum.BilibiliItems = len(bili)
 		sum.TotalItems += len(bili)
+		sum.PausedAutoRecheckItems += paused
 	}
-	if dy, dErr := b.scanSiteBackfillCandidates(site.Douyin, nil); dErr == nil {
+	if dy, paused, dErr := b.scanSiteBackfillCandidatesWithPaused(site.Douyin, nil); dErr == nil {
 		sum.DouyinItems = len(dy)
 		sum.TotalItems += len(dy)
+		sum.PausedAutoRecheckItems += paused
 	}
-	if xp, xErr := b.scanSiteBackfillCandidates(site.X, nil); xErr == nil {
+	if xp, paused, xErr := b.scanSiteBackfillCandidatesWithPaused(site.X, nil); xErr == nil {
 		sum.XItems = len(xp)
 		sum.TotalItems += len(xp)
+		sum.PausedAutoRecheckItems += paused
 	}
 	return sum, nil
 }
@@ -1003,6 +1026,17 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 			rec = m.scheduleSlowAPIWaitLocked(entry, backfillPhaseSubscribedTimeline, "等待下一次微博列表检查", false)
 		}
 		m.mu.Unlock()
+		if ctx.Err() == nil {
+			if bErr == nil {
+				if res.AddedCompanions > 0 || res.LinksCleaned {
+					m.b.clearVersionReleasedSkipAutoRecheck(match.itemKey)
+				} else {
+					m.b.advanceVersionReleasedSkipAutoRecheck(match.itemKey)
+				}
+			} else if isRemoteDegradedOrUnavailableError(bErr) {
+				m.b.advanceVersionReleasedSkipAutoRecheck(match.itemKey)
+			}
+		}
 		if bErr == nil && m.b.events != nil {
 			m.b.events.PublishSite(EventLibraryChanged, string(site.Weibo), match.itemKey)
 		}
@@ -1077,12 +1111,20 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 			}
 			cleaned, hadLegacy := cleanLegacyInlineLinksInItem(fresh, nil)
 			if !hadLegacy {
+				m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
 				processedKeys = append(processedKeys, item.ItemKey)
 				continue
 			}
 			if !weiboHasPlaceholderGIFOnDisk(cleaned) && !weiboNeedsQualityBackfill(cleaned, removeWM) && weiboCanStampV4Tier0(cleaned, removeWM, cleaned.EditCount) {
 				syncWeiboLocalMediaMetricsInMeta(&cleaned)
 				stampWeiboStandardAndNoWMState(&cleaned)
+				if library.IsAutoRecheckVersionReleased(cleaned) {
+					cleaned.SkipAutoRecheck = false
+					cleaned.SkipAutoRecheckVersion = 0
+					cleaned.IgnoredMissing = pruneRecoveredIgnoredMissing(cleaned)
+				}
+			} else if library.IsAutoRecheckVersionReleased(cleaned) {
+				cleaned.SkipAutoRecheckVersion = library.WeiboCacheStandardVersion
 			}
 			if _, sErr := m.b.lib.SaveItemMetadataOnly(fresh.ItemDir, cleaned); sErr != nil {
 				m.b.logError("backfill.offline_links", sErr)
@@ -1216,6 +1258,17 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 			rec = m.completeBackfillLocked(entry)
 		}
 		m.mu.Unlock()
+		if ctx.Err() == nil {
+			if bErr == nil {
+				if res.AddedCompanions > 0 || res.LinksCleaned {
+					m.b.clearVersionReleasedSkipAutoRecheck(item.ItemKey)
+				} else {
+					m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+				}
+			} else if isRemoteDegradedOrUnavailableError(bErr) {
+				m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+			}
+		}
 		if bErr == nil && m.b.events != nil {
 			m.b.events.PublishSite(EventLibraryChanged, string(site.Weibo), item.ItemKey)
 		}
@@ -1497,6 +1550,15 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 			if backfillErr == nil && (backfillRes.AddedCompanions > 0 || backfillRes.LinksCleaned || backfillRes.StampedStandard) {
 				didCache = true
 			}
+			if backfillErr == nil {
+				if backfillRes.AddedCompanions > 0 || backfillRes.LinksCleaned {
+					m.b.clearVersionReleasedSkipAutoRecheck(item.ItemKey)
+				} else {
+					m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+				}
+			} else if stepCtx.Err() == nil && ctx.Err() == nil && isRemoteDegradedOrUnavailableError(backfillErr) {
+				m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+			}
 		}
 		switch dec.action {
 		case inspectConflict:
@@ -1510,6 +1572,9 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 			// so a text-only conflict still allows completing missing NoWM companions safely.
 			if dec.conflict.ReasonKind == ConflictReasonText && removeWM && library.WeiboNeedsNoWMBackfill(item, true) {
 				runNoWMCompanionBackfill()
+			}
+			if stepCtx.Err() == nil && ctx.Err() == nil {
+				m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
 			}
 		case inspectEnqueue:
 			images, singleVideo := post.EffectiveMedia()
@@ -1532,19 +1597,37 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 						dlTask, _, eErr := m.b.enqueueWeiboPostWithSourceInfo(stepCtx, item.RawID, "queue", viaCopy, &built)
 						if eErr != nil {
 							backfillErr = eErr
+							if stepCtx.Err() == nil && ctx.Err() == nil && isRemoteDegradedOrUnavailableError(eErr) {
+								m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+							}
 						} else {
-							if wErr := m.b.dl.WaitTasks(stepCtx, dlTask.TaskID); wErr != nil {
-								if !errors.Is(wErr, download.ErrConflictDetected) && !errors.Is(wErr, download.ErrRemoteDegradedRefused) {
+							wErr := m.b.dl.WaitTasks(stepCtx, dlTask.TaskID)
+							dismissed := m.b.consumeSilentDismissTask(dlTask.TaskID)
+							if wErr != nil {
+								if stepCtx.Err() == nil && ctx.Err() == nil && isRemoteDegradedOrUnavailableError(wErr) {
+									if m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey) {
+										dismissed = true
+									}
+								} else {
 									backfillErr = wErr
 								}
 							} else {
 								didCache = true
+							}
+							if dismissed {
+								_ = m.b.dl.Remove(dlTask.TaskID)
+								if m.b.events != nil {
+									m.b.events.PublishSite(EventTaskUpdated, string(site.Weibo), "auto_refreeze:"+dlTask.TaskID)
+								}
 							}
 						}
 					}
 				} else {
 					recordAPISuccess()
 					backfillErr = bErr
+					if stepCtx.Err() == nil && ctx.Err() == nil && isRemoteDegradedOrUnavailableError(bErr) {
+						m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+					}
 				}
 			} else if removeWM && !mediaAbbreviated && library.WeiboNeedsNoWMBackfill(item, true) {
 				// Pure NoWM companion backfill (complete payload, watermark removal enabled,
@@ -1555,6 +1638,9 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 				// Abbreviated payload or watermark removal disabled: do not download /oslarge/
 				// and do not falsely stamp v5.
 				recordAPISuccess()
+				if stepCtx.Err() == nil && ctx.Err() == nil {
+					m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+				}
 			}
 		default: // inspectSkipNoOp
 			recordAPISuccess()
@@ -1562,7 +1648,9 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 				runNoWMCompanionBackfill()
 			} else if dec.postInspect != nil {
 				dec.postInspect()
-				didCache = true
+				if !dec.postInspectRefreezeOnly {
+					didCache = true
+				}
 			}
 		}
 	} else if getErr == nil && m.b != nil {
@@ -1580,6 +1668,7 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 		m.mu.Unlock()
 		return
 	}
+	refreezeAfterStep := false
 	if getErr != nil {
 		kind := site.KindOf(getErr)
 		if kind == site.ErrKindAuthRequired {
@@ -1611,6 +1700,9 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 			return
 		}
 		// Post deleted / unavailable / forbidden: skip without modifying local files!
+		if isRemoteDegradedOrUnavailableError(getErr) {
+			refreezeAfterStep = true
+		}
 		m.markBackfillProcessedLocked(entry, item.ItemKey)
 		entry.rec.SkippedCount++
 	} else if backfillErr != nil {
@@ -1639,6 +1731,7 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 		m.markBackfillProcessedLocked(entry, item.ItemKey)
 		entry.rec.SkippedCount++
 	} else if post == nil || post.Unavailable {
+		refreezeAfterStep = true
 		m.markBackfillProcessedLocked(entry, item.ItemKey)
 		entry.rec.SkippedCount++
 	} else {
@@ -1658,6 +1751,9 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 		rec = m.scheduleSlowAPIWaitLocked(entry, backfillPhaseFallbackDetail, "等待下一条", didCache)
 	}
 	m.mu.Unlock()
+	if refreezeAfterStep && ctx.Err() == nil && m.b != nil {
+		m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+	}
 	if didCache && m.b.events != nil {
 		m.b.events.PublishSite(EventLibraryChanged, string(site.Weibo), item.ItemKey)
 	}
@@ -1804,6 +1900,11 @@ func (b *Backend) repairBilibiliOfflineSidecars(ctx context.Context, meta librar
 		bilibiliVideoExtrasSatisfied(fresh, dlCfg) {
 		fresh.CacheStandardVersion = library.BilibiliVideoStandardVersion
 		stampedV4 = true
+		if library.IsAutoRecheckVersionReleased(fresh) {
+			fresh.SkipAutoRecheck = false
+			fresh.SkipAutoRecheckVersion = 0
+			fresh.IgnoredMissing = pruneRecoveredIgnoredMissing(fresh)
+		}
 	}
 
 	if repairedCount > 0 || stampedV4 {
@@ -2070,6 +2171,9 @@ func (m *cacheQueueManager) advanceSiteBackfillStep(ctx context.Context, entry *
 		entry.rec.ActiveTitle = ""
 		rec := m.finishItemOutcomeLocked(entry, false)
 		m.mu.Unlock()
+		if ctx.Err() == nil && isRemoteDegradedOrUnavailableError(stepErr) {
+			m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+		}
 		m.notifyState(rec)
 		return
 	}
@@ -2132,7 +2236,7 @@ func (b *Backend) executeOneSiteBackfillItem(
 	if err == nil && ok {
 		meta = fresh
 	}
-	if meta.IsArchivedSnapshot() || meta.SkipAutoRecheck {
+	if meta.IsArchivedSnapshot() || library.IsAutoRecheckSkipped(meta) {
 		return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true}, nil, nil, nil
 	}
 	switch siteID {
@@ -2152,6 +2256,7 @@ func (b *Backend) executeOneSiteBackfillItem(
 			if bilibili.IsKind(dErr, bilibili.ErrKindUnavailable) ||
 				site.IsKind(dErr, site.ErrKindUnavailable) ||
 				isBlockedOrForbidden {
+				b.advanceVersionReleasedSkipAutoRecheck(meta.ItemKey)
 				return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, probeRejected: isBlockedOrForbidden}, nil, nil, nil
 			}
 			return queueEnqueued{}, nil, nil, dErr
@@ -2181,7 +2286,7 @@ func (b *Backend) executeOneSiteBackfillItem(
 				title:   trimQueueSummaryTitle(firstNonEmpty(t.Title, dynCopy.Title, meta.Title)),
 			}, dec.postInspect, nil, nil
 		default:
-			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: dec.postInspect == nil}, dec.postInspect, nil, nil
+			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: dec.postInspect == nil || dec.postInspectRefreezeOnly}, dec.postInspect, nil, nil
 		}
 
 	case site.Douyin:
@@ -2192,6 +2297,7 @@ func (b *Backend) executeOneSiteBackfillItem(
 			isBlockedOrForbidden := site.IsKind(dErr, site.ErrKindForbidden) ||
 				site.IsKind(dErr, site.ErrKindBlocked)
 			if site.IsKind(dErr, site.ErrKindUnavailable) || isBlockedOrForbidden {
+				b.advanceVersionReleasedSkipAutoRecheck(meta.ItemKey)
 				return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, probeRejected: isBlockedOrForbidden}, nil, nil, nil
 			}
 			return queueEnqueued{}, nil, nil, dErr
@@ -2222,7 +2328,7 @@ func (b *Backend) executeOneSiteBackfillItem(
 				title:   trimQueueSummaryTitle(firstNonEmpty(t.Title, detail.Title, meta.Title)),
 			}, dec.postInspect, nil, nil
 		default:
-			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: dec.postInspect == nil}, dec.postInspect, nil, nil
+			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: dec.postInspect == nil || dec.postInspectRefreezeOnly}, dec.postInspect, nil, nil
 		}
 
 	case site.X:
@@ -2231,6 +2337,7 @@ func (b *Backend) executeOneSiteBackfillItem(
 			isBlockedOrForbidden := site.IsKind(gErr, site.ErrKindForbidden) ||
 				site.IsKind(gErr, site.ErrKindBlocked)
 			if site.IsKind(gErr, site.ErrKindUnavailable) || isBlockedOrForbidden {
+				b.advanceVersionReleasedSkipAutoRecheck(meta.ItemKey)
 				return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, probeRejected: isBlockedOrForbidden}, nil, nil, nil
 			}
 			return queueEnqueued{}, nil, nil, gErr
@@ -2260,7 +2367,7 @@ func (b *Backend) executeOneSiteBackfillItem(
 				title:   trimQueueSummaryTitle(firstNonEmpty(t.Title, post.Text, meta.Title)),
 			}, dec.postInspect, nil, nil
 		default:
-			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: dec.postInspect == nil}, dec.postInspect, nil, nil
+			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: dec.postInspect == nil || dec.postInspectRefreezeOnly}, dec.postInspect, nil, nil
 		}
 	}
 	return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true}, nil, nil, nil

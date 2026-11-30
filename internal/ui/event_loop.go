@@ -365,16 +365,17 @@ func (a *App) currentLibraryFeedFilter(limit, offset int) library.FeedFilter {
 		sortOrder = "oldest"
 	}
 	return library.FeedFilter{
-		Site:           normalizeSiteFilter(a.LibrarySiteFilter),
-		Kind:           a.LibraryKindFilter,
-		ExcludeForward: a.LibraryKindFilter == "image" || a.LibraryKindFilter == "video",
-		Mid:            a.LibraryCreatorMid,
-		Authors:        authors,
-		AuthorRefs:     authorRefs,
-		Keyword:        a.LibrarySearch,
-		Sort:           sortOrder,
-		Limit:          limit,
-		Offset:         offset,
+		Site:                  normalizeSiteFilter(a.LibrarySiteFilter),
+		Kind:                  a.LibraryKindFilter,
+		ExcludeForward:        a.LibraryKindFilter == "image" || a.LibraryKindFilter == "video",
+		PausedAutoRecheckOnly: a.LibraryPausedRecheckOnly,
+		Mid:                   a.LibraryCreatorMid,
+		Authors:               authors,
+		AuthorRefs:            authorRefs,
+		Keyword:               a.LibrarySearch,
+		Sort:                  sortOrder,
+		Limit:                 limit,
+		Offset:                offset,
 	}
 }
 
@@ -382,6 +383,7 @@ func libraryFeedFilterCriteriaEqual(x, y library.FeedFilter) bool {
 	return x.Site == y.Site &&
 		x.Kind == y.Kind &&
 		x.ExcludeForward == y.ExcludeForward &&
+		x.PausedAutoRecheckOnly == y.PausedAutoRecheckOnly &&
 		x.Mid == y.Mid &&
 		x.Keyword == y.Keyword &&
 		x.Sort == y.Sort &&
