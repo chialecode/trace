@@ -14,12 +14,16 @@ func (a *App) refreshBackfillSummary() {
 		a.BackfillSummary = service.BackfillSummaryDTO{}
 		a.backfillSummaryDirty = false
 		a.backfillSummaryRequestedGen = a.backfillSummaryDirtyGen
+		a.collapsePausedAutoRecheckViewerIfEmpty()
 		return
 	}
 	if sum, err := a.backend.BackfillSummary(); err == nil {
 		a.BackfillSummary = sum
 		a.backfillSummaryDirty = false
 		a.backfillSummaryRequestedGen = a.backfillSummaryDirtyGen
+		if sum.PausedAutoRecheckItems == 0 {
+			a.collapsePausedAutoRecheckViewerIfEmpty()
+		}
 	}
 }
 
@@ -170,6 +174,121 @@ func formatBackfillSummaryDetail(sum service.BackfillSummaryDTO) string {
 	return fmt.Sprintf("%s（%s）", headline, detail)
 }
 
+const pausedAutoRecheckListLimit = 200
+
+func (a *App) isPausedAutoRecheckViewerVisible() bool {
+	return a.fs().pausedRecheckOpen && a.isTasksQueueVisible()
+}
+
+func (a *App) markPausedAutoRecheckDirty() {
+	st := a.fs()
+	st.pausedRecheckDirty = true
+	st.pausedRecheckDirtyGen++
+}
+
+func (a *App) collapsePausedAutoRecheckViewerIfEmpty() {
+	st := a.fs()
+	st.pausedRecheckOpen = false
+	st.pausedRecheckLoaded = false
+	st.pausedRecheckItems = nil
+	st.pausedRecheckErr = ""
+}
+
+func (a *App) resetPausedAutoRecheckViewer() {
+	st := a.fs()
+	st.pausedRecheckOpen = false
+	st.pausedRecheckLoaded = false
+	st.pausedRecheckItems = nil
+	st.pausedRecheckErr = ""
+	a.markPausedAutoRecheckDirty()
+}
+
+func (a *App) removePausedAutoRecheckItemInMemory(itemKey string) {
+	st := a.fs()
+	if len(st.pausedRecheckItems) == 0 {
+		return
+	}
+	filtered := st.pausedRecheckItems[:0]
+	for _, it := range st.pausedRecheckItems {
+		if it.ItemKey != itemKey {
+			filtered = append(filtered, it)
+		}
+	}
+	st.pausedRecheckItems = filtered
+}
+
+func (a *App) togglePausedAutoRecheckList() {
+	st := a.fs()
+	st.pausedRecheckOpen = !st.pausedRecheckOpen
+	if st.pausedRecheckOpen {
+		if st.pausedRecheckErr != "" {
+			a.markPausedAutoRecheckDirty()
+		}
+		a.ensurePausedAutoRecheckItemsFresh()
+	}
+}
+
+func (a *App) ensurePausedAutoRecheckItemsFresh() {
+	st := a.fs()
+	if !st.pausedRecheckOpen || a.backend == nil || !a.isTasksQueueVisible() {
+		return
+	}
+	if st.pausedRecheckBackend != a.backend {
+		st.pausedRecheckBackend = a.backend
+		st.pausedRecheckLoaded = false
+		st.pausedRecheckDirty = true
+		st.pausedRecheckItems = nil
+		st.pausedRecheckErr = ""
+	}
+	if st.pausedRecheckLoaded && !st.pausedRecheckDirty {
+		return
+	}
+	a.loadPausedAutoRecheckItems()
+}
+
+func (a *App) loadPausedAutoRecheckItems() {
+	if a.backend == nil || a.isPending("paused-recheck-list") {
+		return
+	}
+	st := a.fs()
+	st.pausedRecheckBackend = a.backend
+	backend := a.backend
+	reqGen := st.pausedRecheckDirtyGen
+	requestGuarded(a, "paused-recheck-list", func() bool {
+		return a.backend == backend
+	}, func(context.Context) ([]library.ItemMetadata, error) {
+		return backend.ListLibraryItems(library.FeedFilter{
+			PausedAutoRecheckOnly: true,
+			Limit:                 pausedAutoRecheckListLimit,
+		})
+	}, func(items []library.ItemMetadata) {
+		st.pausedRecheckItems = items
+		st.pausedRecheckErr = ""
+		st.pausedRecheckLoaded = true
+		if st.pausedRecheckDirtyGen == reqGen {
+			st.pausedRecheckDirty = false
+		} else if a.isPausedAutoRecheckViewerVisible() {
+			a.loadPausedAutoRecheckItems()
+		}
+	}, func(err error) {
+		st.pausedRecheckErr = userErrorText(err)
+		st.pausedRecheckLoaded = true
+		if st.pausedRecheckDirtyGen == reqGen {
+			st.pausedRecheckDirty = false
+		}
+	})
+}
+
+func (a *App) openPausedAutoRecheckItem(item library.ItemMetadata) {
+	if a.backend != nil && strings.TrimSpace(item.ItemKey) != "" {
+		if full, ok, err := a.backend.GetLibraryItem(item.ItemKey); err == nil && ok {
+			a.OpenLibraryItemDetail(full)
+			return
+		}
+	}
+	a.OpenLibraryItemDetail(item)
+}
+
 func (a *App) refreshBackfillSummaryAfterRecheckMutation() {
 	a.markBackfillSummaryDirty()
 	if !a.hasDispatcher() {
@@ -215,7 +334,10 @@ func (a *App) resumeItemAutoRecheck(itemKey string) {
 			}
 			a.libraryItemsDirty = true
 		}
+		a.removePausedAutoRecheckItemInMemory(updated.ItemKey)
+		a.markPausedAutoRecheckDirty()
 		a.refreshBackfillSummaryAfterRecheckMutation()
+		a.ensurePausedAutoRecheckItemsFresh()
 		a.notifyInfo("已恢复该条目的自动补全")
 	}, func(err error) {
 		a.showError(err)
@@ -246,6 +368,7 @@ func (a *App) resumeAllAutoRecheck() {
 		} else {
 			a.libraryItemsDirty = true
 		}
+		a.resetPausedAutoRecheckViewer()
 		a.refreshBackfillSummaryAfterRecheckMutation()
 		if resumed > 0 {
 			a.notifyInfo(fmt.Sprintf("已恢复 %d 条内容的自动补全", resumed))

@@ -243,6 +243,12 @@ func (a *App) renderTasksQueueView(c *ui.Context) {
 			}
 			_, hasActiveBackfill := a.activeBackfillQueue()
 			resumingAll := a.isPending("resume-all-recheck")
+			pausedCount := a.BackfillSummary.PausedAutoRecheckItems
+			pausedOpen := a.fs().pausedRecheckOpen
+			pausedToggleText := fmt.Sprintf("查看（%d）", pausedCount)
+			if pausedOpen {
+				pausedToggleText = "收起"
+			}
 			if !hasActiveBackfill && a.BackfillSummary.TotalItems > 0 {
 				startingBackfill := a.isPending("start-backfill")
 				ui.Column(c).
@@ -279,68 +285,86 @@ func (a *App) renderTasksQueueView(c *ui.Context) {
 									a.startBackfill()
 								}
 							})
-						if a.BackfillSummary.PausedAutoRecheckItems > 0 {
-							ui.Row(c).
-								Label("已暂停自动补全提示行").
+						if pausedCount > 0 {
+							ui.Column(c).
 								FillWidth().
 								Padding(8, 0, 0, 0).
 								BorderWidth(1, 0, 0, 0).
 								BorderColor(ColorBorder).
-								AlignItems(ui.Center).
-								Justify(ui.SpaceBetween).
 								Gap(8).
-								Wrap().
 								ClipX().
 								Children(func() {
-									ui.Text(c, fmt.Sprintf("另有 %d 条已暂停自动补全（当前标准下跳过，标准升级时自动复查一次）", a.BackfillSummary.PausedAutoRecheckItems)).
-										FontSize(12).TextColor(ColorTextMuted).MaxLines(2).Grow(1).Shrink(1)
-									ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Shrink(0).Children(func() {
-										if OutlinePillButton(c, "查看", "查看已暂停自动补全条目").Clicked() {
-											a.OpenLibraryPausedAutoRecheck()
-										}
-										resumeText := "全部恢复"
-										if resumingAll {
-											resumeText = "正在恢复…"
-										}
-										if OutlinePillButton(c, resumeText, "全部恢复自动补全").Disabled(resumingAll).Clicked() && !resumingAll {
-											a.resumeAllAutoRecheck()
-										}
-									})
+									ui.Row(c).
+										Label("已暂停自动补全提示行").
+										FillWidth().
+										AlignItems(ui.Center).
+										Justify(ui.SpaceBetween).
+										Gap(8).
+										Wrap().
+										ClipX().
+										Children(func() {
+											ui.Text(c, fmt.Sprintf("另有 %d 条已暂停自动补全（当前标准下跳过，标准升级时自动复查一次）", pausedCount)).
+												FontSize(12).TextColor(ColorTextMuted).MaxLines(2).Grow(1).Shrink(1)
+											ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Shrink(0).Children(func() {
+												if OutlinePillButton(c, pausedToggleText, "查看已暂停自动补全条目").Clicked() {
+													a.togglePausedAutoRecheckList()
+												}
+												resumeText := "全部恢复"
+												if resumingAll {
+													resumeText = "正在恢复…"
+												}
+												if OutlinePillButton(c, resumeText, "全部恢复自动补全").Disabled(resumingAll).Clicked() && !resumingAll {
+													a.resumeAllAutoRecheck()
+												}
+											})
+										})
+									if a.fs().pausedRecheckOpen {
+										a.renderPausedAutoRecheckList(c, resumingAll)
+									}
 								})
 						}
 					})
-			} else if a.BackfillSummary.PausedAutoRecheckItems > 0 {
-				ui.Row(c).
+			} else if pausedCount > 0 {
+				ui.Column(c).
 					Label("已暂停自动补全提示条").
 					FillWidth().
 					Padding(10, 14).
 					Radius(12).
 					Background(ColorBgSecondary).
 					Border(1, ColorBorder).
-					AlignItems(ui.Center).
-					Justify(ui.SpaceBetween).
-					Gap(10).
-					Wrap().
+					Gap(8).
 					ClipX().
 					Children(func() {
-						ui.Column(c).Grow(1).Shrink(1).Gap(2).ClipX().Children(func() {
-							ui.Text(c, fmt.Sprintf("已暂停自动补全 %d 条", a.BackfillSummary.PausedAutoRecheckItems)).
-								FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-							ui.Text(c, "当前缓存标准下已暂停自动复查；新标准发布后会自动复查一次，也可在此查看或恢复。").
-								FontSize(12).TextColor(ColorTextMuted).MaxLines(2)
-						})
-						ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Shrink(0).Children(func() {
-							if OutlinePillButton(c, "查看", "查看已暂停自动补全条目").Clicked() {
-								a.OpenLibraryPausedAutoRecheck()
-							}
-							resumeText := "全部恢复"
-							if resumingAll {
-								resumeText = "正在恢复…"
-							}
-							if OutlinePillButton(c, resumeText, "全部恢复自动补全").Disabled(resumingAll).Clicked() && !resumingAll {
-								a.resumeAllAutoRecheck()
-							}
-						})
+						ui.Row(c).
+							FillWidth().
+							AlignItems(ui.Center).
+							Justify(ui.SpaceBetween).
+							Gap(10).
+							Wrap().
+							ClipX().
+							Children(func() {
+								ui.Column(c).Grow(1).Shrink(1).Gap(2).ClipX().Children(func() {
+									ui.Text(c, fmt.Sprintf("已暂停自动补全 %d 条", pausedCount)).
+										FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+									ui.Text(c, "当前缓存标准下已暂停自动复查；新标准发布后会自动复查一次，也可在此查看或恢复。").
+										FontSize(12).TextColor(ColorTextMuted).MaxLines(2)
+								})
+								ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Shrink(0).Children(func() {
+									if OutlinePillButton(c, pausedToggleText, "查看已暂停自动补全条目").Clicked() {
+										a.togglePausedAutoRecheckList()
+									}
+									resumeText := "全部恢复"
+									if resumingAll {
+										resumeText = "正在恢复…"
+									}
+									if OutlinePillButton(c, resumeText, "全部恢复自动补全").Disabled(resumingAll).Clicked() && !resumingAll {
+										a.resumeAllAutoRecheck()
+									}
+								})
+							})
+						if a.fs().pausedRecheckOpen {
+							a.renderPausedAutoRecheckList(c, resumingAll)
+						}
 					})
 			}
 			if len(a.CacheQueue) == 0 {
@@ -503,6 +527,109 @@ func (a *App) renderTasksQueueView(c *ui.Context) {
 			}
 		})
 	})
+}
+
+func pausedRecheckItemTitle(item library.ItemMetadata) string {
+	if t := strings.TrimSpace(item.Title); t != "" {
+		return t
+	}
+	if line, _, _ := strings.Cut(strings.TrimSpace(firstNonEmptyStrUI(item.Text, item.Desc)), "\n"); line != "" {
+		return line
+	}
+	return firstNonEmptyStrUI(item.RawID, item.ID, item.ItemKey)
+}
+
+func (a *App) renderPausedAutoRecheckList(c *ui.Context, resumingAll bool) {
+	a.ensurePausedAutoRecheckItemsFresh()
+	st := a.fs()
+	loading := a.isPending("paused-recheck-list")
+
+	ui.Column(c).
+		Label("已暂停自动补全条目列表").
+		FillWidth().
+		Padding(8, 0, 0, 0).
+		BorderWidth(1, 0, 0, 0).
+		BorderColor(ColorBorder).
+		Gap(2).
+		ClipX().
+		Children(func() {
+			if loading && !st.pausedRecheckLoaded {
+				ui.Text(c, "正在加载已暂停自动补全条目…").
+					FontSize(12).TextColor(ColorTextMuted).SingleLine().Padding(4, 2)
+				return
+			}
+			if st.pausedRecheckErr != "" {
+				ui.Row(c).FillWidth().Padding(4, 2).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().ClipX().Children(func() {
+					ui.Text(c, "加载失败："+st.pausedRecheckErr).
+						FontSize(12).TextColor(ColorError).MaxLines(2).Grow(1).Shrink(1)
+					if OutlinePillButton(c, "重试", "重试加载已暂停自动补全列表").Clicked() {
+						a.markPausedAutoRecheckDirty()
+						a.loadPausedAutoRecheckItems()
+					}
+				})
+				return
+			}
+			if len(st.pausedRecheckItems) == 0 {
+				ui.Text(c, "当前没有已暂停自动补全的条目").
+					FontSize(12).TextColor(ColorTextMuted).SingleLine().Padding(4, 2)
+				return
+			}
+			for idx, item := range st.pausedRecheckItems {
+				it := item
+				itemKey := firstNonEmptyStrUI(it.ItemKey, it.RawID, it.ID)
+				title := pausedRecheckItemTitle(it)
+				authorName := strings.TrimSpace(it.Author.Name)
+				ignoredCount := len(it.IgnoredMissing)
+				itemPending := a.isPending("resume-recheck:" + itemKey)
+				disableResume := itemPending || resumingAll
+
+				row := ui.Row(c).
+					Label("已暂停自动补全条目："+itemKey).
+					FillWidth().
+					Padding(6, 2).
+					AlignItems(ui.Center).
+					Justify(ui.SpaceBetween).
+					Gap(8).
+					Wrap().
+					ClipX()
+				if idx > 0 {
+					row.BorderWidth(1, 0, 0, 0).BorderColor(ColorBorder)
+				}
+				row.Children(func() {
+					ui.Column(c).Grow(1).Shrink(1).Gap(2).ClipX().Children(func() {
+						ui.Text(c, title).
+							FontSize(13).FontWeight(500).TextColor(ColorTextMain).SingleLine()
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().ClipX().Children(func() {
+							renderSiteSmallBadge(c, it.Site, "已暂停条目站点："+itemKey)
+							if authorName != "" {
+								ui.Text(c, "· "+authorName).
+									FontSize(12).TextColor(ColorTextMuted).SingleLine().Shrink(1)
+							}
+							if ignoredCount > 0 {
+								ui.Text(c, fmt.Sprintf("· 已忽略 %d 项缺失", ignoredCount)).
+									FontSize(12).TextColor(ColorTextMuted).SingleLine().Shrink(0)
+							}
+						})
+					})
+					ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Shrink(0).Children(func() {
+						if OutlinePillButton(c, "打开", "打开已暂停条目："+itemKey).Clicked() {
+							a.openPausedAutoRecheckItem(it)
+						}
+						resumeLabel := "恢复"
+						if itemPending {
+							resumeLabel = "恢复中…"
+						}
+						if OutlinePillButton(c, resumeLabel, "恢复自动补全："+itemKey).Disabled(disableResume).Clicked() && !disableResume {
+							a.resumeItemAutoRecheck(itemKey)
+						}
+					})
+				})
+			}
+			if len(st.pausedRecheckItems) >= pausedAutoRecheckListLimit && a.BackfillSummary.PausedAutoRecheckItems > len(st.pausedRecheckItems) {
+				ui.Text(c, fmt.Sprintf("已显示前 %d 条（共 %d 条），可使用上方「全部恢复」一次恢复全部。", len(st.pausedRecheckItems), a.BackfillSummary.PausedAutoRecheckItems)).
+					FontSize(11).TextColor(ColorTextMuted).MaxLines(2).Padding(6, 2, 2, 2)
+			}
+		})
 }
 
 func (a *App) finishCacheQueueAction(err error) {
