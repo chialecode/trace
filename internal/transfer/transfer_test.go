@@ -624,6 +624,13 @@ func TestExportRejectsLibraryOverlapAndFiltersMissingFiles(t *testing.T) {
 	if _, err := Export(ctx, []library.ItemMetadata{it}, lib, filepath.Join(lib.CacheDir(), "nested"), nil); err == nil {
 		t.Fatal("Export accepted subdirectory of CacheDir as destination")
 	}
+	deepNested := filepath.Join(lib.CacheDir(), "a", "b", "c")
+	if _, err := Export(ctx, []library.ItemMetadata{it}, lib, deepNested, nil); err == nil {
+		t.Fatal("Export accepted deeply nested non-existent subdirectory of CacheDir as destination")
+	}
+	if _, err := os.Stat(filepath.Join(lib.CacheDir(), "a")); !os.IsNotExist(err) {
+		t.Fatalf("Export created directory under CacheDir despite overlap rejection: %v", err)
+	}
 
 	// Remove P02.mp4 locally: exported item.json must not claim P02.mp4 exists.
 	_ = os.Remove(filepath.Join(it.ItemDir, "P02.mp4"))
@@ -748,4 +755,47 @@ func TestTransferWeiboRetweetPreservesOriginAndFromOrigin(t *testing.T) {
 	if got.Via == nil || got.Via.Reason != library.ViaForward || got.Via.UID != fwdUID {
 		t.Fatalf("imported Via mismatch: %+v", got.Via)
 	}
+}
+
+func TestPathsOverlapNonExistentSubdirsAndSymlinkAncestor(t *testing.T) {
+	ctx := context.Background()
+	lib := newLib(t)
+	it := localItem(t, lib, "bilibili/1001_UP/videos/BVovlp", video("BVovlp", "重叠校验"),
+		file{path: "P01.mp4", role: "video", data: []byte("p1")})
+
+	cacheDir := lib.CacheDir()
+	deepNested := filepath.Join(cacheDir, "a", "b", "c")
+	if !pathsOverlap(deepNested, cacheDir) || !pathsOverlap(cacheDir, deepNested) {
+		t.Fatalf("pathsOverlap failed for deeply nested non-existent subdir %q vs %q", deepNested, cacheDir)
+	}
+	if !pathsOverlap(filepath.Dir(cacheDir), cacheDir) {
+		t.Fatalf("pathsOverlap failed for parent of CacheDir")
+	}
+	if _, err := Export(ctx, []library.ItemMetadata{it}, lib, filepath.Dir(cacheDir), nil); err == nil {
+		t.Fatal("Export accepted parent of CacheDir as destination")
+	}
+
+	// Non-overlapping sibling sharing a string prefix must not be rejected.
+	sibling := cacheDir + "-export"
+	if pathsOverlap(sibling, cacheDir) || pathsOverlap(filepath.Join(sibling, "a", "b"), cacheDir) {
+		t.Fatalf("pathsOverlap falsely reported overlap for sibling %q vs %q", sibling, cacheDir)
+	}
+	if pathsOverlap("", cacheDir) || pathsOverlap(cacheDir, "") {
+		t.Fatal("pathsOverlap falsely reported overlap with empty path")
+	}
+
+	// Symlinked ancestor pointing to CacheDir with a non-existent nested suffix.
+	t.Run("symlink_ancestor", func(t *testing.T) {
+		link := filepath.Join(t.TempDir(), "cache-link")
+		if err := os.Symlink(cacheDir, link); err != nil {
+			t.Skipf("symlinks unavailable in this environment: %v", err)
+		}
+		viaLink := filepath.Join(link, "a", "b", "c")
+		if !pathsOverlap(viaLink, cacheDir) || !pathsOverlap(cacheDir, viaLink) {
+			t.Fatalf("pathsOverlap failed for symlinked ancestor %q vs %q", viaLink, cacheDir)
+		}
+		if _, err := Export(ctx, []library.ItemMetadata{it}, lib, viaLink, nil); err == nil {
+			t.Fatal("Export accepted non-existent subdir under symlinked CacheDir")
+		}
+	})
 }
