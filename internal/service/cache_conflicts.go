@@ -1761,7 +1761,7 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 				changed = true
 			}
 			if weiboCanStampV4Tier0(fresh, removeWM, editCountCopy) {
-				fresh.CacheStandardVersion = library.WeiboCacheStandardVersion
+				stampWeiboStandardAndNoWMState(&fresh)
 				changed = true
 			}
 			if !changed {
@@ -2306,7 +2306,7 @@ func weiboVideoMetricsDiffer(a, b library.DouyinVideoInfo) bool {
 }
 
 func weiboCanStampV4Tier0(meta library.ItemMetadata, removeWM bool, remoteEditCount int) bool {
-	if meta.Status != "complete" || len(meta.Missing) > 0 || meta.CacheStandardVersion >= library.WeiboCacheStandardVersion {
+	if library.IsAutoRecheckSkipped(meta) || meta.Status != "complete" || len(meta.Missing) > 0 || meta.CacheStandardVersion >= library.WeiboCacheStandardVersion {
 		return false
 	}
 	if weiboHasPlaceholderGIFOnDisk(meta) {
@@ -2318,17 +2318,34 @@ func weiboCanStampV4Tier0(meta library.ItemMetadata, removeWM bool, remoteEditCo
 	if meta.EditCount > 0 && len(meta.EditHistory) == 0 {
 		return false
 	}
-	if len(library.WeiboStaticImageSlotsMissingNoWM(meta)) > 0 {
-		if !removeWM {
-			// Watermark removal is off: do not stamp v3/v6 on static-image posts so
-			// enabling watermark removal later still triggers NoWM backfill.
-			return false
-		}
-		if meta.CacheStandardVersion < library.WeiboNoWMStandardVersion {
-			return false
-		}
+	if removeWM && library.WeiboNeedsNoWMBackfill(meta, true) {
+		return false
 	}
 	return true
+}
+
+// stampWeiboStandardAndNoWMState records WeiboNoWMState based on the item's
+// pre-stamp evaluation state and advances CacheStandardVersion to
+// WeiboCacheStandardVersion (v6). Pure offline Tier 0 / Tier A paths never
+// probe /oslarge/, so missing static slots are marked "checked" ONLY when
+// WeiboNoWMAlreadyEvaluated was already true prior to stamping; otherwise they
+// become "pending" so enabling WeiboRemoveWatermark later still backfills them.
+func stampWeiboStandardAndNoWMState(meta *library.ItemMetadata) {
+	if meta == nil {
+		return
+	}
+	alreadyEval := library.WeiboNoWMAlreadyEvaluated(*meta)
+	missingNoWM := len(library.WeiboStaticImageSlotsMissingNoWM(*meta)) > 0
+	if missingNoWM {
+		if alreadyEval {
+			meta.WeiboNoWMState = library.WeiboNoWMStateChecked
+		} else {
+			meta.WeiboNoWMState = library.WeiboNoWMStatePending
+		}
+	} else if library.WeiboHasStaticImageSlots(*meta) {
+		meta.WeiboNoWMState = library.WeiboNoWMStateChecked
+	}
+	meta.CacheStandardVersion = library.WeiboCacheStandardVersion
 }
 
 func weiboTextLooksTruncated(localBody, remoteText string, remoteLongFetched bool) bool {

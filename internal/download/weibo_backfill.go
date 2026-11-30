@@ -151,6 +151,12 @@ func (m *Manager) BackfillWeiboNoWMCompanions(
 	slots := library.WeiboStaticImageSlotsMissingNoWM(meta)
 	if len(slots) == 0 {
 		needSave := res.LinksCleaned || assetIDsUpdated || dimsSynced
+		if meta.WeiboNoWMState == library.WeiboNoWMStatePending ||
+			(meta.WeiboNoWMState == "" && library.WeiboHasStaticImageSlots(meta)) {
+			meta.WeiboNoWMState = library.WeiboNoWMStateChecked
+			res.StampedStandard = true
+			needSave = true
+		}
 		if meta.CacheStandardVersion < targetWeiboStd {
 			meta.CacheStandardVersion = targetWeiboStd
 			res.StampedStandard = true
@@ -285,9 +291,15 @@ func (m *Manager) BackfillWeiboNoWMCompanions(
 		res.AddedCompanions++
 	}
 
-	if allSlotsAttempted && meta.CacheStandardVersion < targetWeiboStd {
-		meta.CacheStandardVersion = targetWeiboStd
-		res.StampedStandard = true
+	if allSlotsAttempted {
+		if meta.WeiboNoWMState != library.WeiboNoWMStateChecked {
+			meta.WeiboNoWMState = library.WeiboNoWMStateChecked
+			res.StampedStandard = true
+		}
+		if meta.CacheStandardVersion < targetWeiboStd {
+			meta.CacheStandardVersion = targetWeiboStd
+			res.StampedStandard = true
+		}
 	}
 
 	if res.AddedCompanions > 0 || res.LinksCleaned || res.StampedStandard || assetIDsUpdated || dimsSynced {

@@ -51,6 +51,10 @@ const (
 	// WeiboNoWMStandardVersion = 3 is the historical baseline that introduced
 	// dual-save watermark-free (/oslarge/) companion images (DEC-078/DEC-079).
 	WeiboNoWMStandardVersion = 3
+	// WeiboNoWMStatePending and WeiboNoWMStateChecked decouple Weibo /oslarge/
+	// companion evaluation from CacheStandardVersion (item.json stays v1).
+	WeiboNoWMStatePending = "pending"
+	WeiboNoWMStateChecked = "checked"
 	// WeiboCacheStandardVersion = 6 covers v3 (/oslarge/ companions + legacy link
 	// cleanup), v4 (DEC-094 editHistory backfill, EditCount sync, structured
 	// Links/Origin.Links, uniform stamping), v5 (top-stream-only video mirror
@@ -197,6 +201,10 @@ type ItemMetadata struct {
 	// CacheStandardVersion records the cache capability baseline under which
 	// this item was cached or verified; 0 means an older manifest.
 	CacheStandardVersion int `json:"cacheStandardVersion,omitempty"`
+	// WeiboNoWMState tracks Weibo watermark-free (/oslarge/) companion
+	// evaluation independently of CacheStandardVersion ("", "pending",
+	// "checked"; item.json stays v1, library.db stays v2).
+	WeiboNoWMState string `json:"weiboNoWMState,omitempty"`
 	// RecheckedAt is the RFC3339 timestamp of the last full-cache / deep
 	// update inspection for this item.
 	RecheckedAt string `json:"recheckedAt,omitempty"`
@@ -1050,6 +1058,7 @@ func sanitizeManifestConflictFields(meta *ItemMetadata) {
 	if meta.CacheStandardVersion < 0 {
 		meta.CacheStandardVersion = 0
 	}
+	meta.WeiboNoWMState = sanitizeWeiboNoWMState(meta.Site, meta.WeiboNoWMState)
 	if meta.RecheckedStandardVersion < 0 {
 		meta.RecheckedStandardVersion = 0
 	}
@@ -1287,6 +1296,20 @@ func sanitizeMissingRecordReason(raw string) string {
 		res = string([]rune(res)[:maxMissingReasonRunes]) + "…"
 	}
 	return res
+}
+
+func sanitizeWeiboNoWMState(site, raw string) string {
+	if !strings.EqualFold(strings.TrimSpace(site), "weibo") {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case WeiboNoWMStatePending:
+		return WeiboNoWMStatePending
+	case WeiboNoWMStateChecked:
+		return WeiboNoWMStateChecked
+	default:
+		return ""
+	}
 }
 
 func sanitizeDouyinOriginalState(raw string) string {
@@ -2525,16 +2548,92 @@ func stripFileExt(rel string) string {
 	return rel
 }
 
-// WeiboNeedsNoWMBackfill reports whether a cached Weibo image post should be
-// backfilled for watermark-free (/oslarge/) companion images under DEC-078/DEC-079.
-// Items already stamped with CacheStandardVersion >= WeiboNoWMStandardVersion (3)
-// already evaluated /oslarge/ for every static slot and are skipped even if some
-// images had no /oslarge/ variant or matched primary SHA-256.
-func WeiboNeedsNoWMBackfill(meta ItemMetadata, removeWatermark bool) bool {
-	if !removeWatermark || IsAutoRecheckSkipped(meta) || meta.CacheStandardVersion >= WeiboNoWMStandardVersion {
+// WeiboHasStaticImageSlots reports whether a cached Weibo post contains at least
+// one static (non-GIF, non-video) primary image slot.
+func WeiboHasStaticImageSlots(meta ItemMetadata) bool {
+	if !strings.EqualFold(strings.TrimSpace(meta.Site), "weibo") || meta.Kind != "dynamic" || meta.IsArchivedSnapshot() {
 		return false
 	}
-	return len(WeiboStaticImageSlotsMissingNoWM(meta)) > 0
+	mediaByPath := make(map[string]MediaFile, len(meta.Media))
+	for _, mf := range meta.Media {
+		if rel := strings.TrimSpace(mf.Path); rel != "" {
+			mediaByPath[strings.ToLower(rel)] = mf
+		}
+	}
+	if len(meta.NotePages) > 0 {
+		for _, pg := range meta.NotePages {
+			imgPath := strings.TrimSpace(pg.Image)
+			if imgPath == "" || pg.GIF {
+				continue
+			}
+			kind := strings.ToLower(strings.TrimSpace(pg.Kind))
+			if kind == "video" || kind == "gif" || strings.HasSuffix(strings.ToLower(imgPath), ".gif") {
+				continue
+			}
+			if mf := mediaByPath[strings.ToLower(imgPath)]; mf.GIF {
+				continue
+			}
+			return true
+		}
+		return false
+	}
+	for _, mf := range meta.Media {
+		if mf.Role == "image" && strings.TrimSpace(mf.Path) != "" && !mf.GIF && !strings.HasSuffix(strings.ToLower(mf.Path), ".gif") {
+			return true
+		}
+	}
+	return false
+}
+
+// WeiboNoWMAlreadyEvaluated reports whether a cached Weibo post already had its
+// static image slots evaluated for /oslarge/ watermark-free companions, either
+// explicitly via WeiboNoWMState == "checked" or via a legacy v3+ manifest with
+// empty WeiboNoWMState.
+func WeiboNoWMAlreadyEvaluated(meta ItemMetadata) bool {
+	if !strings.EqualFold(strings.TrimSpace(meta.Site), "weibo") || meta.Kind != "dynamic" || meta.IsArchivedSnapshot() {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(meta.WeiboNoWMState)) {
+	case WeiboNoWMStateChecked:
+		return true
+	case WeiboNoWMStatePending:
+		return false
+	default:
+		return meta.CacheStandardVersion >= WeiboNoWMStandardVersion
+	}
+}
+
+// WeiboNeedsNoWMBackfill reports whether a cached Weibo image post should be
+// backfilled for watermark-free (/oslarge/) companion images under DEC-078/DEC-079.
+//
+// Evaluation state is tracked independently of CacheStandardVersion via
+// ItemMetadata.WeiboNoWMState:
+//   - "checked": already evaluated /oslarge/ for every static slot -> false.
+//   - "pending": cached or verified while WeiboRemoveWatermark == false (or after
+//     retryable /oslarge/ deferral) -> true while static slots lack image_nowm.
+//   - "": legacy manifest; falls back to CacheStandardVersion < WeiboNoWMStandardVersion (3)
+//     so legacy v3-v6 items whose /oslarge/ returned 404 never spuriously re-fetch.
+func WeiboNeedsNoWMBackfill(meta ItemMetadata, removeWatermark bool) bool {
+	if !removeWatermark || IsAutoRecheckSkipped(meta) || meta.IsArchivedSnapshot() {
+		return false
+	}
+	if !strings.EqualFold(strings.TrimSpace(meta.Site), "weibo") || meta.Kind != "dynamic" {
+		return false
+	}
+	if meta.Status != "complete" && meta.Status != "partial" {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(meta.WeiboNoWMState)) {
+	case WeiboNoWMStateChecked:
+		return false
+	case WeiboNoWMStatePending:
+		return len(WeiboStaticImageSlotsMissingNoWM(meta)) > 0
+	default:
+		if meta.CacheStandardVersion >= WeiboNoWMStandardVersion {
+			return false
+		}
+		return len(WeiboStaticImageSlotsMissingNoWM(meta)) > 0
+	}
 }
 
 // WeiboNeedsEditHistoryBackfill reports whether a cached Weibo post records

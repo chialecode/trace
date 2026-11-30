@@ -509,8 +509,15 @@ func MergeItemMetadata(local, imported ItemMetadata, mode string, sameContent fu
 	if imported.RemotePartCount > out.RemotePartCount {
 		out.RemotePartCount = imported.RemotePartCount
 	}
+	localLegacyNoWMEval := WeiboHasStaticImageSlots(local) && WeiboNoWMAlreadyEvaluated(local)
+	importedLegacyNoWMEval := WeiboHasStaticImageSlots(imported) && WeiboNoWMAlreadyEvaluated(imported)
 	if imported.CacheStandardVersion > out.CacheStandardVersion {
 		out.CacheStandardVersion = imported.CacheStandardVersion
+	}
+	if localLegacyNoWMEval || importedLegacyNoWMEval {
+		out.WeiboNoWMState = WeiboNoWMStateChecked
+	} else if weiboNoWMStateRank(imported.WeiboNoWMState) > weiboNoWMStateRank(out.WeiboNoWMState) {
+		out.WeiboNoWMState = imported.WeiboNoWMState
 	}
 	if imported.RecheckedStandardVersion > out.RecheckedStandardVersion {
 		out.RecheckedStandardVersion = imported.RecheckedStandardVersion
@@ -724,6 +731,17 @@ func MergeItemMetadata(local, imported ItemMetadata, mode string, sameContent fu
 	out.PendingParts = nil
 	sanitizeManifestConflictFields(&out)
 	return out, renames
+}
+
+func weiboNoWMStateRank(state string) int {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case WeiboNoWMStateChecked:
+		return 2
+	case WeiboNoWMStatePending:
+		return 1
+	default:
+		return 0
+	}
 }
 
 func sameSegment(a, b LiveSegmentInfo) bool {
