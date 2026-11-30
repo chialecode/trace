@@ -1,0 +1,479 @@
+package ui
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/chialecode/trace/internal/download"
+	"github.com/chialecode/trace/internal/library"
+	"github.com/chialecode/trace/internal/service"
+	"github.com/chialecode/trace/internal/subscription"
+	"github.com/egoist/mygo/ui"
+)
+
+func buildUITestMP4(t *testing.T, frames int) []byte {
+	t.Helper()
+	dir := t.TempDir()
+	vBytes, err := download.BuildSyntheticVideoM4S(frames, 30)
+	if err != nil {
+		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
+	}
+	aBytes, err := download.BuildSyntheticAudioM4S(94)
+	if err != nil {
+		t.Fatalf("BuildSyntheticAudioM4S: %v", err)
+	}
+	vPath := filepath.Join(dir, "v.m4s")
+	aPath := filepath.Join(dir, "a.m4s")
+	outPath := filepath.Join(dir, "out.mp4")
+	if err := os.WriteFile(vPath, vBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(aPath, aBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := download.MuxDASHFiles(vPath, aPath, outPath); err != nil {
+		t.Fatalf("MuxDASHFiles: %v", err)
+	}
+	raw, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func writeUITestFile(t *testing.T, path string, data []byte) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func bindTestUIQueue(app *App) (chan func(), func(), func()) {
+	queue := make(chan func(), 256)
+	app.BindEventLoop(func(fn func()) {
+		if fn == nil {
+			return
+		}
+		select {
+		case queue <- fn:
+		default:
+		}
+	})
+	drain := func() {
+		for {
+			select {
+			case fn := <-queue:
+				fn()
+			default:
+				return
+			}
+		}
+	}
+	waitIdle := func() {
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			drain()
+			app.bgRefreshMu.Lock()
+			busy := app.bgRefreshRunning || app.bgRefreshPending || app.bgRefreshApplyQueued
+			app.bgRefreshMu.Unlock()
+			if !busy {
+				drain()
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	return queue, drain, waitIdle
+}
+
+func waitLocalImportJobStatus(t *testing.T, app *App, drain func(), jobID, want string) service.TransferJob {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if drain != nil {
+			drain()
+		}
+		app.refreshTransferJobs()
+		if job, ok := app.transferJob(jobID); ok && !job.Active() {
+			if drain != nil {
+				drain()
+			}
+			app.onLocalImportTransferUpdated(jobID)
+			if job.Status != want {
+				t.Fatalf("local import job %s: status=%q want %q, err=%q", jobID, job.Status, want, job.Error)
+			}
+			return job
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("local import job %s did not reach %q", jobID, want)
+	return service.TransferJob{}
+}
+
+func TestLocalImportedItemUICompatibility(t *testing.T) {
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+
+	// 1. Validate safe local_* / unknown author keys and rejection of unsafe segments.
+	if s, uid, ok := parseLocalLibraryAuthorKey("bilibili:local_a1b2c3d4"); !ok || string(s) != "bilibili" || uid != "local_a1b2c3d4" {
+		t.Fatalf("expected valid local_* author ref, got site=%q uid=%q ok=%v", s, uid, ok)
+	}
+	if s, uid, ok := parseLocalLibraryAuthorKey("bilibili:unknown"); !ok || string(s) != "bilibili" || uid != "unknown" {
+		t.Fatalf("expected valid unknown author ref, got site=%q uid=%q ok=%v", s, uid, ok)
+	}
+	if _, _, ok := parseLocalLibraryAuthorKey("bilibili:local_../escape"); ok {
+		t.Fatal("unsafe traversal local_* key must be rejected")
+	}
+
+	// Sign in with mock cookie so library queries succeed.
+	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
+		t.Fatalf("ImportCookie: %v", err)
+	}
+	app.CompleteLogin()
+
+	// Seed two synthetic local-imported items into the real library:
+	// 1) local_* author bucket, Mid == 0, synthetic legacy_* ID, empty URL
+	// 2) real BVID item (positive control for 本机详情更多 and UID rendering)
+	srcRoot := t.TempDir()
+	mp4Bytes := buildUITestMP4(t, 60)
+	mp4RealBV := buildUITestMP4(t, 45)
+	writeUITestFile(t, filepath.Join(srcRoot, "纯本地测试UP", "2024-08-15 离线合成视频", "1 正片.mp4"), mp4Bytes)
+	writeUITestFile(t, filepath.Join(srcRoot, "真实UID作者", "2024-08-16 真实BV视频 BV1xx411c7mD", "1 正片.mp4"), mp4RealBV)
+
+	// Bind a buffered UI dispatch queue before starting async background jobs so
+	// all App event mutations execute strictly on the test goroutine (race-safe).
+	_, drainUI, waitIdle := bindTestUIQueue(app)
+	defer waitIdle()
+
+	scanJob, err := app.backend.StartLocalBilibiliScan(srcRoot, service.LocalBilibiliScanOptions{
+		AuthorUIDOverrides: map[string]string{"真实UID作者": "8888"},
+	})
+	if err != nil {
+		t.Fatalf("StartLocalBilibiliScan: %v", err)
+	}
+	waitLocalImportJobStatus(t, app, drainUI, scanJob.ID, service.TransferReady)
+	plan, ok := app.backend.LocalBilibiliScanPlan(scanJob.ID)
+	if !ok || len(plan.Candidates) != 2 {
+		t.Fatalf("unexpected scan plan: ok=%v len=%d", ok, len(plan.Candidates))
+	}
+	var cand, realCand service.LocalBilibiliCandidate
+	for _, c := range plan.Candidates {
+		if strings.HasPrefix(c.RawID, "legacy_") {
+			cand = c
+		} else if c.RawID == "BV1xx411c7mD" {
+			realCand = c
+		}
+	}
+	if !strings.HasPrefix(cand.AuthorUID, "local_") || cand.AuthorMid != 0 || !strings.HasPrefix(cand.RawID, "legacy_") {
+		t.Fatalf("expected local_* / Mid=0 / legacy_* candidate, got %+v", cand)
+	}
+	if realCand.AuthorMid != 8888 || realCand.RawID != "BV1xx411c7mD" {
+		t.Fatalf("expected positive-control real BV candidate, got %+v", realCand)
+	}
+
+	if _, err := app.backend.StartLocalBilibiliImport(scanJob.ID, service.LocalBilibiliImportOptions{
+		AuthorUIDOverrides: map[string]string{"真实UID作者": "8888"},
+	}); err != nil {
+		t.Fatalf("StartLocalBilibiliImport: %v", err)
+	}
+	waitLocalImportJobStatus(t, app, drainUI, scanJob.ID, service.TransferDone)
+	drainUI()
+
+	// 2. Desktop library filtering with bilibili:local_* must populate AuthorRefs & find ONLY the local_* item.
+	app.Navigate(RouteLibrary)
+	app.LibraryAuthorKey = "bilibili:" + cand.AuthorUID
+	_, authorRefs := app.libraryAuthorFilter()
+	if len(authorRefs) != 1 || authorRefs[0].Site != "bilibili" || authorRefs[0].UID != cand.AuthorUID {
+		t.Fatalf("libraryAuthorFilter() = %+v, want bilibili:%s", authorRefs, cand.AuthorUID)
+	}
+	app.reloadLibraryItems()
+	if len(app.LibraryItems) != 1 || app.LibraryItems[0].ItemKey != cand.ItemKey {
+		t.Fatalf("filtered LibraryItems = %+v, want itemKey=%s", app.LibraryItems, cand.ItemKey)
+	}
+
+	// 3. Synthetic legacy_* URL & parse input helpers must NEVER fabricate a fake bilibili.com/video/legacy_* URL,
+	//    including when RawID is empty and fallback ID carries the "video:legacy_..." prefix.
+	meta := app.LibraryItems[0]
+	if got := libraryItemParseInput(meta); got != "" {
+		t.Fatalf("libraryItemParseInput(legacy_*) = %q, want empty", got)
+	}
+	if got := libraryItemParseInput(library.ItemMetadata{Site: "bilibili", Kind: "video", ID: "video:legacy_abcdef123456", RawID: "", URL: ""}); got != "" {
+		t.Fatalf("libraryItemParseInput(ID=video:legacy_*, RawID='') = %q, want empty", got)
+	}
+	if got := postTargetURL(PostCardData{Site: meta.Site, Kind: meta.Kind, RawID: meta.RawID, URL: meta.URL}); got != "" {
+		t.Fatalf("postTargetURL(legacy_*) = %q, want empty", got)
+	}
+	if got := postTargetURL(PostCardData{Site: "bilibili", Kind: "video", RawID: "video:legacy_abcdef123456", URL: ""}); got != "" {
+		t.Fatalf("postTargetURL(video:legacy_*) = %q, want empty", got)
+	}
+
+	// 4. Offline video detail view must render "· 本地导入" (never "· UID 0"),
+	//    render "本地存档: legacy_..." (never "BVID: legacy_..."),
+	//    and hide "本机详情更多" ("在解析页打开" / "复制链接" / "在浏览器中打开").
+	app.OpenLibraryItemDetail(meta)
+	tt := ui.NewTester(app.View, 1280, 860)
+	texts := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(texts, "· 本地导入") {
+		t.Fatalf("expected '· 本地导入' in offline detail for Mid==0; texts:\n%s", texts)
+	}
+	if strings.Contains(texts, "UID 0") {
+		t.Fatalf("offline detail must NOT show 'UID 0'; texts:\n%s", texts)
+	}
+	if !strings.Contains(texts, "本地存档:") || strings.Contains(texts, "BVID: legacy_") {
+		t.Fatalf("offline detail should label legacy_* as 本地存档; texts:\n%s", texts)
+	}
+	if strings.Contains(texts, "bilibili.com/video/legacy_") {
+		t.Fatalf("offline detail fabricated fake legacy_ URL; texts:\n%s", texts)
+	}
+	// Detail header more-menu button ("本机详情更多") must be hidden when there are no parse/link actions.
+	if _, found := tt.Find("本机详情更多"); found {
+		t.Fatal("expected 本机详情更多 to be hidden for legacy_* item without source URL")
+	}
+	if tt.HasText("在解析页打开") || tt.HasText("复制链接") || tt.HasText("在浏览器中打开") {
+		t.Fatalf("legacy_* item must hide parse/copy/browser actions; texts:\n%s", texts)
+	}
+
+	// 5. Positive control: a real BVID offline video item persisted in library MUST render "本机详情更多" and "· UID 8888".
+	realMeta, foundReal, err := app.backend.GetLibraryItem(realCand.ItemKey)
+	if err != nil || !foundReal {
+		t.Fatalf("GetLibraryItem(%s): found=%v err=%v", realCand.ItemKey, foundReal, err)
+	}
+	app.OpenLibraryItemDetail(realMeta)
+	tt.Frame()
+	if _, found := tt.Find("本机详情更多"); !found {
+		t.Fatal("expected 本机详情更多 to be present for real BVID offline video item (positive control)")
+	}
+	if !tt.HasText("· UID 8888") {
+		t.Fatalf("expected '· UID 8888' for positive-control real BVID item; texts=%v", tt.Texts())
+	}
+}
+
+func TestLocalImportModalEndToEndAndPendingAutoCache(t *testing.T) {
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+
+	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
+		t.Fatalf("ImportCookie: %v", err)
+	}
+	app.CompleteLogin()
+
+	// Create a newly subscribed Bilibili UP with fullCache enabled & no completed sweep yet.
+	if _, err := app.backend.CreateSubscription("新订阅待缓存", "", []subscription.AccountRef{
+		{Site: "bilibili", UID: "77001", Name: "新订阅UP"},
+	}, subscription.DefaultSubRules()); err != nil {
+		t.Fatalf("CreateSubscription: %v", err)
+	}
+
+	// Build a synthetic local directory with:
+	// - Regular MP4 (ready)
+	// - Video-only .m4s (ready, silent_m4s)
+	// - Empty folder (empty_dir)
+	// - Pending auto-cache UP folder (pending_auto_cache, unchecked by default!)
+	srcRoot := t.TempDir()
+	mp4Ready := buildUITestMP4(t, 60)
+	mp4Pending := buildUITestMP4(t, 45)
+	m4sSilent, err := download.BuildSyntheticVideoM4S(60, 30)
+	if err != nil {
+		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
+	}
+	writeUITestFile(t, filepath.Join(srcRoot, "未匹配作者", "2024-09-01 常规视频", "1 正片.mp4"), mp4Ready)
+	writeUITestFile(t, filepath.Join(srcRoot, "未匹配作者", "2024-09-02 纯视频流片段", "1 无音频.m4s"), m4sSilent)
+	if err := os.MkdirAll(filepath.Join(srcRoot, "未匹配作者", "2024-09-03 空目录"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeUITestFile(t, filepath.Join(srcRoot, "新订阅UP", "2024-09-04 等待自动下载视频", "1 视频.mp4"), mp4Pending)
+
+	// Wire injectable folder picker.
+	var mu sync.Mutex
+	nextPickPath := srcRoot
+	var nextPickErr error
+	var blockCh chan struct{}
+	app.BindFileDialog(func(opts FileDialogOptions) (string, error) {
+		mu.Lock()
+		ch := blockCh
+		p := nextPickPath
+		e := nextPickErr
+		mu.Unlock()
+		if ch != nil {
+			<-ch
+		}
+		return p, e
+	})
+
+	// 1. Open modal from 媒体库 › ⋯ → 导入本地视频….
+	app.Navigate(RouteLibrary)
+	tt := ui.NewTester(app.View, 1280, 860)
+	clickMust(t, tt, "媒体库更多菜单")
+	clickMust(t, tt, "导入本地视频…")
+	if !app.LocalImport.Open {
+		t.Fatal("expected LocalImport modal to be open")
+	}
+	if _, ok := tt.Find("导入本地视频对话框"); !ok {
+		t.Fatal("expected 导入本地视频对话框 to render")
+	}
+
+	// 2. Folder picker: success, cancel, error, and stale-generation discard after close.
+	clickMust(t, tt, "选择本地视频文件夹")
+	if app.LocalImport.Path != srcRoot || app.LocalImport.Err != "" {
+		t.Fatalf("picker success: path=%q err=%q, want %q", app.LocalImport.Path, app.LocalImport.Err, srcRoot)
+	}
+	// Cancel preserves path.
+	mu.Lock()
+	nextPickPath, nextPickErr = "", nil
+	mu.Unlock()
+	clickMust(t, tt, "选择本地视频文件夹")
+	if app.LocalImport.Path != srcRoot || app.LocalImport.Err != "" {
+		t.Fatalf("picker cancel altered state: path=%q err=%q", app.LocalImport.Path, app.LocalImport.Err)
+	}
+	// Error displays inline & keeps path.
+	mu.Lock()
+	nextPickPath, nextPickErr = "", errors.New("picker mock error")
+	mu.Unlock()
+	clickMust(t, tt, "选择本地视频文件夹")
+	if app.LocalImport.Path != srcRoot || !strings.Contains(app.LocalImport.Err, "picker mock error") {
+		t.Fatalf("picker error: path=%q err=%q", app.LocalImport.Path, app.LocalImport.Err)
+	}
+	// Stale generation discard: bind a buffered UI dispatch queue (and keep it bound
+	// for all subsequent async scan/import jobs so App mutations stay serialized on
+	// the test goroutine under -race), start picker, close & reopen modal before result returns.
+	uiQueue, drainUI, waitIdle := bindTestUIQueue(app)
+	defer waitIdle()
+	started := make(chan struct{}, 1)
+	ch := make(chan struct{})
+	app.BindFileDialog(func(opts FileDialogOptions) (string, error) {
+		started <- struct{}{}
+		<-ch
+		return filepath.Join(t.TempDir(), "stale"), nil
+	})
+	app.pickLocalImportDir()
+	<-started
+	app.closeLocalImportDialog()
+	app.openLocalImportDialog()
+	close(ch)
+	pickerDeadline := time.After(2 * time.Second)
+	for app.fileDialogBusy() {
+		select {
+		case fn := <-uiQueue:
+			fn()
+		case <-pickerDeadline:
+			t.Fatal("timed out waiting for stale picker callback")
+		}
+	}
+	drainUI()
+	if app.LocalImport.Path != srcRoot {
+		t.Fatalf("stale picker result overwrote path: got %q, want %q", app.LocalImport.Path, srcRoot)
+	}
+	tt.Frame()
+
+	// 3. Scan directory & verify preview state across 720, 1000, 1280 widths!
+	clickMust(t, tt, "扫描本地视频文件夹")
+	drainUI()
+	if app.LocalImport.JobID == "" {
+		t.Fatal("expected scan JobID to be assigned")
+	}
+	waitLocalImportJobStatus(t, app, drainUI, app.LocalImport.JobID, service.TransferReady)
+	if app.LocalImport.Plan == nil {
+		t.Fatal("expected LocalImport.Plan to be loaded")
+	}
+	plan := app.LocalImport.Plan
+	if plan.ReadyCount != 2 || plan.SilentM4SCount != 1 || plan.PendingAutoCacheCount != 1 || plan.EmptyDirCount != 1 {
+		t.Fatalf("unexpected plan counts: ready=%d silent=%d pending=%d empty=%d",
+			plan.ReadyCount, plan.SilentM4SCount, plan.PendingAutoCacheCount, plan.EmptyDirCount)
+	}
+
+	var pendingCand service.LocalBilibiliCandidate
+	for _, c := range plan.Candidates {
+		if c.Status == service.LocalImportStatusPendingAutoCache {
+			pendingCand = c
+		}
+	}
+	if pendingCand.ID == "" {
+		t.Fatal("expected one pending_auto_cache candidate")
+	}
+	if app.LocalImport.Selected[pendingCand.ID] {
+		t.Fatal("pending_auto_cache candidate must start unchecked by default")
+	}
+
+	// Render across 1280, 1000, 720 widths without overflow.
+	for _, w := range []int{1280, 1000, 720} {
+		tw := ui.NewTester(app.View, w, 860)
+		dlg, ok := tw.Find("导入本地视频对话框")
+		if !ok || dlg.X < -0.5 || dlg.X+dlg.W > float32(w)+0.5 {
+			t.Fatalf("width=%d: dialog out of bounds: ok=%v rect=%+v", w, ok, dlg)
+		}
+		if !tw.HasText("待自动缓存（默认不勾选）") {
+			t.Fatalf("width=%d: expected 待自动缓存（默认不勾选） badge in preview", w)
+		}
+	}
+
+	// Filter chip for pending_auto works and manual checkbox toggle works!
+	tt.Frame()
+	clickMust(t, tt, "本地导入筛选：待自动缓存 1")
+	if app.LocalImport.Filter != "pending_auto" {
+		t.Fatalf("Filter = %q, want pending_auto", app.LocalImport.Filter)
+	}
+	// Manually toggle pending_auto_cache item ON, then OFF again.
+	clickMust(t, tt, "选择本地导入条目："+pendingCand.ID)
+	if !app.LocalImport.Selected[pendingCand.ID] {
+		t.Fatal("expected manual toggle on pending_auto_cache candidate to check it")
+	}
+	clickMust(t, tt, "选择本地导入条目："+pendingCand.ID)
+	if app.LocalImport.Selected[pendingCand.ID] {
+		t.Fatal("expected second click on pending_auto_cache candidate to uncheck it")
+	}
+	clickMust(t, tt, "本地导入筛选：全部 4")
+
+	// 4. Start import -> verify completion summary & library refresh.
+	clickMust(t, tt, "开始导入本地视频")
+	drainUI()
+	waitLocalImportJobStatus(t, app, drainUI, app.LocalImport.JobID, service.TransferDone)
+	drainUI()
+	tt.Frame()
+	if _, ok := tt.Find("本地导入完成摘要"); !ok {
+		t.Fatal("expected 本地导入完成摘要 after completion")
+	}
+	if !tt.HasText("导入完成：新增 2") || !tt.HasText("静音 .m4s 转换 1") {
+		t.Fatalf("unexpected completion texts: %v", tt.Texts())
+	}
+	clickMust(t, tt, "导入后查看媒体库")
+	drainUI()
+	if app.LocalImport.Open {
+		t.Fatal("expected modal to close after clicking 查看媒体库")
+	}
+	if len(app.LibraryItems) != 2 {
+		t.Fatalf("expected 2 imported items in library (excluding unchecked pending_auto_cache), got %d", len(app.LibraryItems))
+	}
+
+	// 5. Empty directory state & invalid path error state.
+	app.openLocalImportDialog()
+	app.LocalImport.Path = t.TempDir()
+	tt.Frame()
+	clickMust(t, tt, "扫描本地视频文件夹")
+	drainUI()
+	waitLocalImportJobStatus(t, app, drainUI, app.LocalImport.JobID, service.TransferReady)
+	drainUI()
+	tt.Frame()
+	if _, ok := tt.Find("本地导入空结果"); !ok || !tt.HasText("未发现可导入的本地视频目录") {
+		t.Fatalf("expected empty-dir preview message; texts=%v", tt.Texts())
+	}
+
+	app.LocalImport.Path = filepath.Join(t.TempDir(), "does-not-exist")
+	tt.Frame()
+	clickMust(t, tt, "扫描本地视频文件夹")
+	drainUI()
+	waitLocalImportJobStatus(t, app, drainUI, app.LocalImport.JobID, service.TransferFailed)
+	drainUI()
+	tt.Frame()
+	if _, ok := tt.Find("本地导入错误"); !ok {
+		t.Fatalf("expected inline error for non-existent directory; texts=%v", tt.Texts())
+	}
+}

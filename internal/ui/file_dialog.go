@@ -170,6 +170,33 @@ func (a *App) pickTransferExportDir() {
 	})
 }
 
+func (a *App) pickLocalImportDir() {
+	gen := a.localImportGen
+	opts := FileDialogOptions{
+		Kind:        FileDialogPickDirectory,
+		Title:       "选择本地视频文件夹",
+		DefaultPath: a.LocalImport.Path,
+	}
+	current := func() bool {
+		if !a.LocalImport.Open || a.localImportGen != gen {
+			return false
+		}
+		if job, ok := a.transferJob(a.LocalImport.JobID); ok && job.Active() {
+			return false
+		}
+		return true
+	}
+	a.pickFilePath(opts, current, func(picked string) {
+		a.LocalImport.Path = picked
+		a.LocalImport.Err = ""
+		a.LocalImport.Plan = nil
+		a.LocalImport.Selected = nil
+		a.LocalImport.Summary = nil
+	}, func(err error) {
+		a.LocalImport.Err = userErrorText(err)
+	})
+}
+
 func (a *App) pickSubExportFile() {
 	gen := a.subExportGen
 	opts := FileDialogOptions{
