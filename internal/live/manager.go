@@ -25,6 +25,7 @@ const (
 	defaultHLSPlaylistTimeout = 8 * time.Second
 	defaultHLSSegmentTimeout  = 12 * time.Second
 	defaultHLSIdleTimeout     = 8 * time.Second
+	defaultReconnectWait      = 15 * time.Second
 	failedHostTTL             = 5 * time.Minute
 )
 
@@ -141,6 +142,10 @@ type recordSession struct {
 	pendingReconnectAt       time.Time
 	pendingReconnectHadMedia bool
 	failedHosts              map[string]time.Time
+	lastPartSourceURL        string
+	lastPartURLCount         int
+	lastPartSawSlow          bool
+	lastPartDurationSec      float64
 	avgExtinfSec             float64
 	extinfSamples            int
 	// inExternal tracks active external site-client / callback invocations on this
@@ -235,6 +240,8 @@ type Manager struct {
 	maxStreamLossDur   time.Duration
 	minFreeBytes       uint64
 	freeBytesFunc      func(dir string) (uint64, error)
+	flvSyncFunc        func(PartTarget) error
+	reconnectSleepFunc func(ctx context.Context, d time.Duration) bool
 }
 
 // NewManager creates a live status and recording Manager.
@@ -289,7 +296,7 @@ func NewManager(
 		hlsPlaylistTimeout:    defaultHLSPlaylistTimeout,
 		hlsSegmentTimeout:     defaultHLSSegmentTimeout,
 		hlsIdleTimeout:        defaultHLSIdleTimeout,
-		reconnectWait:         6 * time.Second,
+		reconnectWait:         defaultReconnectWait,
 		noSegmentTimeout:      10 * time.Second,
 		maxStreamLossDur:      5 * time.Minute,
 		minFreeBytes:          defaultMinFreeBytes,
