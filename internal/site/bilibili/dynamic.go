@@ -34,6 +34,21 @@ type DynamicVideoRef struct {
 	DurationSec  int    `json:"durationSec,omitempty"`
 }
 
+// DynamicLiveInfo describes live room metadata embedded in a
+// DYNAMIC_TYPE_LIVE_RCMD or DYNAMIC_TYPE_LIVE dynamic.
+type DynamicLiveInfo struct {
+	RoomID         int64  `json:"roomId,omitempty"`
+	Title          string `json:"title,omitempty"`
+	Cover          string `json:"cover,omitempty"`
+	AreaName       string `json:"areaName,omitempty"`
+	ParentAreaName string `json:"parentAreaName,omitempty"`
+	WatchedText    string `json:"watchedText,omitempty"`
+	BadgeText      string `json:"badgeText,omitempty"`
+	LiveStatus     int    `json:"liveStatus,omitempty"` // 0 = offline, 1 = live, 2 = round
+	LiveStartTime  int64  `json:"liveStartTime,omitempty"`
+	URL            string `json:"url,omitempty"`
+}
+
 // DynamicItem represents a parsed Bilibili dynamic post.
 type DynamicItem struct {
 	ID           string                `json:"id"`
@@ -41,10 +56,12 @@ type DynamicItem struct {
 	TypeLabel    string                `json:"typeLabel"`
 	Author       AuthorInfo            `json:"author"`
 	PubTs        int64                 `json:"pubTs"`
+	PubAction    string                `json:"pubAction,omitempty"`
 	Title        string                `json:"title"`
 	Text         string                `json:"text"`
 	Links        []site.TextLink       `json:"links,omitempty"`
 	Card         *site.RichCardSummary `json:"card,omitempty"`
+	Live         *DynamicLiveInfo      `json:"live,omitempty"`
 	Images       []DynamicMedia        `json:"images,omitempty"`
 	Videos       []DynamicVideoRef     `json:"videos,omitempty"`
 	Origin       *DynamicItem          `json:"origin,omitempty"`
@@ -209,10 +226,11 @@ type rawDynamicEntry struct {
 			Text string `json:"text"`
 		} `json:"module_tag"`
 		ModuleAuthor struct {
-			Mid   int64       `json:"mid"`
-			Name  string      `json:"name"`
-			Face  string      `json:"face"`
-			PubTs json.Number `json:"pub_ts"`
+			Mid       int64       `json:"mid"`
+			Name      string      `json:"name"`
+			Face      string      `json:"face"`
+			PubTs     json.Number `json:"pub_ts"`
+			PubAction string      `json:"pub_action"`
 		} `json:"module_author"`
 		ModuleDynamic struct {
 			Topic *struct {
@@ -305,10 +323,16 @@ type rawDynamicEntry struct {
 					JumpURL string      `json:"jump_url"`
 				} `json:"courses"`
 				Live *struct {
-					ID      json.Number `json:"id"`
-					Title   string      `json:"title"`
-					Cover   string      `json:"cover"`
-					JumpURL string      `json:"jump_url"`
+					ID         json.Number `json:"id"`
+					Title      string      `json:"title"`
+					Cover      string      `json:"cover"`
+					JumpURL    string      `json:"jump_url"`
+					DescFirst  string      `json:"desc_first"`
+					DescSecond string      `json:"desc_second"`
+					LiveState  json.Number `json:"live_state"`
+					Badge      *struct {
+						Text string `json:"text"`
+					} `json:"badge"`
 				} `json:"live"`
 				LiveRcmd *struct {
 					Content string `json:"content"`
@@ -403,6 +427,63 @@ func resolveBilibiliMajorJumpURL(rawJump string, fallback func() string) string 
 		return normalizeBilibiliSafeWebURL(fallback())
 	}
 	return ""
+}
+
+func joinBiliLiveMeta(parts ...string) string {
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		trimmed := strings.TrimSpace(part)
+		if trimmed == "" {
+			continue
+		}
+		dup := false
+		for _, existing := range out {
+			if existing == trimmed {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			out = append(out, trimmed)
+		}
+	}
+	return strings.Join(out, " · ")
+}
+
+func bilibiliLiveBadgeLabel(badgeText string, liveStatus int) string {
+	if trimmed := strings.TrimSpace(badgeText); trimmed != "" {
+		return trimmed
+	}
+	switch liveStatus {
+	case 1:
+		return "直播中"
+	case 2:
+		return "轮播中"
+	default:
+		return "直播"
+	}
+}
+
+func extractBiliLiveRoomIDFromURL(rawURL string) int64 {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || !strings.EqualFold(u.Hostname(), "live.bilibili.com") {
+		return 0
+	}
+	seg := strings.Trim(u.Path, "/")
+	if strings.HasPrefix(strings.ToLower(seg), "h5/") {
+		seg = strings.TrimPrefix(seg[3:], "/")
+	}
+	if idx := strings.IndexByte(seg, '/'); idx >= 0 {
+		seg = seg[:idx]
+	}
+	if !rePureNum.MatchString(seg) {
+		return 0
+	}
+	id, err := strconv.ParseInt(seg, 10, 64)
+	if err != nil || id <= 0 {
+		return 0
+	}
+	return id
 }
 
 func appendRichTextNodeLinks(links []site.TextLink, seen map[string]bool, nodes []rawDynamicRichTextNode) []site.TextLink {
@@ -502,6 +583,7 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 			Face: NormalizeImageURL(raw.Modules.ModuleAuthor.Face),
 		},
 		PubTs:        pubTs,
+		PubAction:    strings.TrimSpace(raw.Modules.ModuleAuthor.PubAction),
 		Pinned:       raw.Modules.ModuleTag != nil && strings.Contains(raw.Modules.ModuleTag.Text, "置顶"),
 		IsOnlyFans:   raw.Basic != nil && bool(raw.Basic.IsOnlyFans),
 		CanonicalURL: fmt.Sprintf("https://t.bilibili.com/%s", raw.IDStr),
@@ -709,11 +791,13 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 			setCard("webpage", "课程", major.Courses.Title, major.Courses.Desc, courseURL)
 		}
 		if major.Live != nil {
+			liveTitle := strings.TrimSpace(major.Live.Title)
+			liveCover := NormalizeImageURL(major.Live.Cover)
 			if item.Title == "" {
-				item.Title = strings.TrimSpace(major.Live.Title)
+				item.Title = liveTitle
 			}
-			if major.Live.Cover != "" {
-				item.Images = appendDynamicImageDedup(item.Images, DynamicMedia{URL: major.Live.Cover})
+			if liveCover != "" {
+				item.Images = appendDynamicImageDedup(item.Images, DynamicMedia{URL: liveCover})
 			}
 			roomID, _ := major.Live.ID.Int64()
 			liveURL := resolveBilibiliMajorJumpURL(major.Live.JumpURL, func() string {
@@ -722,32 +806,100 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 				}
 				return ""
 			})
-			setCard("live", "直播", major.Live.Title, "", liveURL)
+			if roomID <= 0 && liveURL != "" {
+				roomID = extractBiliLiveRoomIDFromURL(liveURL)
+			}
+			areaName := strings.TrimSpace(major.Live.DescFirst)
+			watchedText := strings.TrimSpace(major.Live.DescSecond)
+			liveState, _ := parseJSONInt(major.Live.LiveState)
+			badgeText := ""
+			if major.Live.Badge != nil {
+				badgeText = strings.TrimSpace(major.Live.Badge.Text)
+			}
+			cardDesc := joinBiliLiveMeta(areaName, watchedText)
+			cardLabel := bilibiliLiveBadgeLabel(badgeText, liveState)
+			if roomID > 0 || liveTitle != "" || liveCover != "" || liveURL != "" || cardDesc != "" {
+				item.Live = &DynamicLiveInfo{
+					RoomID:      roomID,
+					Title:       liveTitle,
+					Cover:       liveCover,
+					AreaName:    areaName,
+					WatchedText: watchedText,
+					BadgeText:   badgeText,
+					LiveStatus:  liveState,
+					URL:         liveURL,
+				}
+			}
+			setCard("live", cardLabel, liveTitle, cardDesc, liveURL)
 		}
 		if major.LiveRcmd != nil && strings.TrimSpace(major.LiveRcmd.Content) != "" {
 			var rcmd struct {
 				LivePlayInfo struct {
-					RoomID json.Number `json:"room_id"`
-					Title  string      `json:"title"`
-					Cover  string      `json:"cover"`
-					Link   string      `json:"link"`
+					RoomID         json.Number `json:"room_id"`
+					Title          string      `json:"title"`
+					Cover          string      `json:"cover"`
+					Link           string      `json:"link"`
+					AreaName       string      `json:"area_name"`
+					ParentAreaName string      `json:"parent_area_name"`
+					LiveStatus     json.Number `json:"live_status"`
+					LiveStartTime  json.Number `json:"live_start_time"`
+					WatchedShow    *struct {
+						TextLarge string      `json:"text_large"`
+						TextSmall string      `json:"text_small"`
+						Num       json.Number `json:"num"`
+					} `json:"watched_show"`
 				} `json:"live_play_info"`
 			}
 			if err := json.Unmarshal([]byte(major.LiveRcmd.Content), &rcmd); err == nil {
+				info := rcmd.LivePlayInfo
+				liveTitle := strings.TrimSpace(info.Title)
+				liveCover := NormalizeImageURL(info.Cover)
 				if item.Title == "" {
-					item.Title = strings.TrimSpace(rcmd.LivePlayInfo.Title)
+					item.Title = liveTitle
 				}
-				if rcmd.LivePlayInfo.Cover != "" {
-					item.Images = appendDynamicImageDedup(item.Images, DynamicMedia{URL: rcmd.LivePlayInfo.Cover})
+				if liveCover != "" {
+					item.Images = appendDynamicImageDedup(item.Images, DynamicMedia{URL: liveCover})
 				}
-				roomID, _ := rcmd.LivePlayInfo.RoomID.Int64()
-				liveURL := resolveBilibiliMajorJumpURL(rcmd.LivePlayInfo.Link, func() string {
+				roomID, _ := info.RoomID.Int64()
+				liveURL := resolveBilibiliMajorJumpURL(info.Link, func() string {
 					if roomID > 0 {
 						return fmt.Sprintf("https://live.bilibili.com/%d", roomID)
 					}
 					return ""
 				})
-				setCard("live", "直播", rcmd.LivePlayInfo.Title, "", liveURL)
+				if roomID <= 0 && liveURL != "" {
+					roomID = extractBiliLiveRoomIDFromURL(liveURL)
+				}
+				areaName := strings.TrimSpace(info.AreaName)
+				parentAreaName := strings.TrimSpace(info.ParentAreaName)
+				displayArea := firstNonEmptyBili(areaName, parentAreaName)
+				watchedText := ""
+				if info.WatchedShow != nil {
+					watchedText = firstNonEmptyBili(info.WatchedShow.TextLarge, info.WatchedShow.TextSmall)
+					if watchedText == "" {
+						if n, nErr := info.WatchedShow.Num.Int64(); nErr == nil && n > 0 {
+							watchedText = fmt.Sprintf("%d人看过", n)
+						}
+					}
+				}
+				liveStatus, _ := parseJSONInt(info.LiveStatus)
+				liveStartTime, _ := info.LiveStartTime.Int64()
+				cardDesc := joinBiliLiveMeta(displayArea, watchedText)
+				cardLabel := bilibiliLiveBadgeLabel("", liveStatus)
+				if roomID > 0 || liveTitle != "" || liveCover != "" || liveURL != "" || cardDesc != "" {
+					item.Live = &DynamicLiveInfo{
+						RoomID:         roomID,
+						Title:          liveTitle,
+						Cover:          liveCover,
+						AreaName:       displayArea,
+						ParentAreaName: parentAreaName,
+						WatchedText:    watchedText,
+						LiveStatus:     liveStatus,
+						LiveStartTime:  liveStartTime,
+						URL:            liveURL,
+					}
+				}
+				setCard("live", cardLabel, liveTitle, cardDesc, liveURL)
 			}
 		}
 		if major.Opus != nil && len(major.Opus.Summary.RichTextNodes) > 0 {
@@ -845,6 +997,16 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 		item.TypeLabel = "文字动态"
 	case "DYNAMIC_TYPE_ARTICLE":
 		item.TypeLabel = "专栏动态"
+	case "DYNAMIC_TYPE_LIVE_RCMD":
+		item.TypeLabel = "直播动态"
+		if item.Live == nil && item.Card == nil {
+			item.Degraded = true
+		}
+	case "DYNAMIC_TYPE_LIVE":
+		item.TypeLabel = "直播分享"
+		if item.Live == nil && item.Card == nil {
+			item.Degraded = true
+		}
 	case "DYNAMIC_TYPE_FORWARD":
 		item.TypeLabel = "转发动态"
 		if len(raw.Origin) > 0 && string(raw.Origin) != "null" {

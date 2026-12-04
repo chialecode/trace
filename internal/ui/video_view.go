@@ -560,7 +560,11 @@ func (a *App) renderVideoRoute(c *ui.Context) {
 
 			if a.CurrentDynamic != nil {
 				dyn := a.CurrentDynamic
-				post := a.dynamicItemToPostCard(*dyn, "", "缓存该动态")
+				cacheLabel := "缓存该动态"
+				if strings.EqualFold(strings.TrimSpace(dyn.Type), "DYNAMIC_TYPE_LIVE_RCMD") {
+					cacheLabel = ""
+				}
+				post := a.dynamicItemToPostCard(*dyn, "", cacheLabel)
 				a.renderPostCard(c, post)
 				return
 			}

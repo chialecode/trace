@@ -926,6 +926,15 @@ func (m *Manager) EnqueueDynamic(ctx context.Context, req DynamicEnqueueRequest)
 		}
 		return Task{}, m.wrapDegradedIfLocalProtected(candKey, mode, blockedErr)
 	}
+	if strings.EqualFold(strings.TrimSpace(dyn.Type), "DYNAMIC_TYPE_LIVE_RCMD") {
+		return Task{}, &site.Error{
+			Site:        site.Bilibili,
+			Kind:        site.ErrKindUnsupportedLink,
+			Unsupported: true,
+			Endpoint:    "/x/polymer/web-dynamic/v1/detail",
+			Message:     "直播推送动态不支持作为内容缓存",
+		}
+	}
 
 	var planHint *WorkDownloadPlan
 	if mode != "" || forceOverwrite {
