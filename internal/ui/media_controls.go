@@ -57,8 +57,10 @@ func (a *App) closeImageViewer() {
 		a.imageViewerCancel()
 		a.imageViewerCancel = nil
 	}
+	a.clearImageViewerSession()
 	a.ImageViewer.Open = false
 	a.ImageViewer.Bitmaps = nil
+	a.ImageViewer.Errors = nil
 	a.ImageViewer.NoWatermarkPaths = nil
 	a.ImageViewer.NoWatermarkBitmaps = nil
 	a.ImageViewer.NoWatermarkErrors = nil
