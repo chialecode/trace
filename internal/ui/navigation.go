@@ -1454,6 +1454,9 @@ func (a *App) applyParseResult(res *service.OpenLinkResult) {
 		a.CurrentVideoItemKey = ""
 		a.CurrentDynamic = res.Dynamic
 		a.CurrentVideo = nil
+		if res.Dynamic != nil && (res.Dynamic.Live != nil || (res.Dynamic.Origin != nil && res.Dynamic.Origin.Live != nil)) {
+			a.LiveRooms = bilibiliLiveRooms(a.backend.ListLiveRooms())
+		}
 		if a.CurrentRoute != RouteVideo {
 			a.pushPreviousRoute(a.currentReturnRoute())
 		}

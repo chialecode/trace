@@ -776,6 +776,18 @@ func (a *App) cachedDetailPost(item library.ItemMetadata) PostCardData {
 				v.BVID = ""
 				p.Video = &v
 			}
+			if p.BiliLive != nil {
+				lv := *p.BiliLive
+				lv.CoverURL = ""
+				p.BiliLive = &lv
+			}
+			if p.Origin != nil && p.Origin.BiliLive != nil {
+				origCopy := *p.Origin
+				lv := *origCopy.BiliLive
+				lv.CoverURL = ""
+				origCopy.BiliLive = &lv
+				p.Origin = &origCopy
+			}
 		}
 		return p
 	})

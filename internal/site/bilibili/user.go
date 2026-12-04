@@ -345,6 +345,66 @@ func parseJSONInt(raw any) (int, bool) {
 	}
 }
 
+func parseJSONInt64(raw any) (int64, bool) {
+	switch v := raw.(type) {
+	case nil:
+		return 0, false
+	case int:
+		return int64(v), true
+	case int64:
+		return v, true
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, false
+		}
+		if v >= float64(math.MaxInt64) {
+			return math.MaxInt64, true
+		}
+		if v <= float64(math.MinInt64) {
+			return math.MinInt64, true
+		}
+		return int64(v), true
+	case json.Number:
+		s := strings.TrimSpace(v.String())
+		if s == "" {
+			return 0, false
+		}
+		if iv, err := strconv.ParseInt(s, 10, 64); err == nil {
+			return iv, true
+		}
+		if fv, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(fv) && !math.IsInf(fv, 0) {
+			if fv >= float64(math.MaxInt64) {
+				return math.MaxInt64, true
+			}
+			if fv <= float64(math.MinInt64) {
+				return math.MinInt64, true
+			}
+			return int64(fv), true
+		}
+		return 0, false
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" {
+			return 0, false
+		}
+		if iv, err := strconv.ParseInt(s, 10, 64); err == nil {
+			return iv, true
+		}
+		if fv, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(fv) && !math.IsInf(fv, 0) {
+			if fv >= float64(math.MaxInt64) {
+				return math.MaxInt64, true
+			}
+			if fv <= float64(math.MinInt64) {
+				return math.MinInt64, true
+			}
+			return int64(fv), true
+		}
+		return 0, false
+	default:
+		return 0, false
+	}
+}
+
 func parseUserVideoZones(raw json.RawMessage) []UserVideoZone {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || trimmed[0] != '{' {

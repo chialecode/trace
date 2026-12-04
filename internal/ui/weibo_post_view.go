@@ -454,34 +454,56 @@ func weiboMediaToNotePagesScoped(items []service.WeiboMediaItemDTO, cached *libr
 }
 
 func weiboCardKindLabel(card *service.WeiboRichCardDTO) string {
+	return richCardKindLabelForSite("weibo", card)
+}
+
+func richCardKindLabelForSite(siteID string, card *service.WeiboRichCardDTO) string {
 	if card == nil {
 		return ""
 	}
 	if strings.TrimSpace(card.Label) != "" {
 		return strings.TrimSpace(card.Label)
 	}
+	isWeibo := normalizeSiteIDUI(siteID) == "weibo"
 	switch strings.ToLower(strings.TrimSpace(card.Kind)) {
 	case "article":
-		return "头条文章"
+		if isWeibo {
+			return "头条文章"
+		}
+		return "专栏"
 	case "vote":
 		return "投票"
 	case "music":
 		return "音乐"
 	case "live":
-		return "微博直播"
+		if isWeibo {
+			return "微博直播"
+		}
+		return "直播"
 	default:
 		return "外链卡片"
 	}
 }
 
 func (a *App) renderWeiboRichCard(c *ui.Context, card *service.WeiboRichCardDTO, offline bool) {
+	a.renderRichCardForSite(c, "weibo", card, offline)
+}
+
+func (a *App) renderRichCardForSite(c *ui.Context, siteID string, card *service.WeiboRichCardDTO, offline bool) {
 	if card == nil {
 		return
 	}
+	isWeibo := normalizeSiteIDUI(siteID) == "weibo"
 	kind := strings.ToLower(strings.TrimSpace(card.Kind))
-	label := weiboCardKindLabel(card)
+	label := richCardKindLabelForSite(siteID, card)
+	cardLabel := "微博卡片：" + kind
+	openLabel := "微博卡片在浏览器中打开：" + kind
+	if !isWeibo {
+		cardLabel = "外部卡片：" + kind
+		openLabel = "卡片在浏览器中打开：" + kind
+	}
 	ui.Column(c).
-		Label("微博卡片："+kind).
+		Label(cardLabel).
 		FillWidth().
 		Padding(12, 14).
 		Radius(12).
@@ -508,7 +530,7 @@ func (a *App) renderWeiboRichCard(c *ui.Context, card *service.WeiboRichCardDTO,
 					}
 				})
 			})
-			if kind == "live" {
+			if isWeibo && kind == "live" {
 				ui.Box(c).Label("微博直播不支持提示").FillWidth().Children(func() {
 					ui.Text(c, "微博直播暂不支持录制，可以在浏览器中打开").
 						FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(2)
@@ -517,7 +539,7 @@ func (a *App) renderWeiboRichCard(c *ui.Context, card *service.WeiboRichCardDTO,
 			if strings.TrimSpace(card.URL) != "" {
 				targetURL := card.URL
 				ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-					if OutlinePillButton(c, "在浏览器中打开", "微博卡片在浏览器中打开："+kind).Clicked() {
+					if OutlinePillButton(c, "在浏览器中打开", openLabel).Clicked() {
 						a.openExternalURL(targetURL)
 					}
 				})
