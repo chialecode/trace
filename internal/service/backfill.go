@@ -125,7 +125,7 @@ func (b *Backend) scanWeiboBackfillBuckets(excludeKeys map[string]bool) (weiboBa
 	subUIDs := b.subscribedWeiboUIDSet()
 
 	for _, meta := range items {
-		if meta.IsArchivedSnapshot() {
+		if meta.IsArchivedSnapshot() || meta.IsSyntheticLocal() {
 			continue
 		}
 		if library.IsAutoRecheckSkipped(meta) {
@@ -514,7 +514,7 @@ func (b *Backend) scanSiteBackfillCandidatesWithPaused(siteID site.ID, excludeKe
 	pausedCount := 0
 	var out []library.ItemMetadata
 	for _, meta := range items {
-		if meta.IsArchivedSnapshot() {
+		if meta.IsArchivedSnapshot() || meta.IsSyntheticLocal() {
 			continue
 		}
 		if library.IsAutoRecheckSkipped(meta) {
@@ -2752,7 +2752,7 @@ func (b *Backend) executeOneSiteBackfillItem(
 	if err == nil && ok {
 		meta = fresh
 	}
-	if meta.IsArchivedSnapshot() || library.IsAutoRecheckSkipped(meta) {
+	if meta.IsArchivedSnapshot() || meta.IsSyntheticLocal() || library.IsAutoRecheckSkipped(meta) {
 		return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true}, nil, nil, nil
 	}
 	switch siteID {

@@ -32,13 +32,14 @@ func (b *Backend) StartLocalBilibiliScan(path string, opts LocalBilibiliScanOpti
 				cp := cloneLocalBilibiliScanPlan(plan)
 				st.localPlan = &cp
 				j.LocalScan = &LocalBilibiliScanSummary{
-					ReadyCount:            plan.ReadyCount,
-					PendingAutoCacheCount: plan.PendingAutoCacheCount,
-					SilentM4SCount:        plan.SilentM4SCount,
-					AlreadyCachedCount:    plan.AlreadyCachedCount,
-					EmptyDirCount:         plan.EmptyDirCount,
-					ErrorCount:            plan.ErrorCount,
-					ReadyBytes:            plan.ReadyBytes,
+					ReadyCount:             plan.ReadyCount,
+					PendingAutoCacheCount:  plan.PendingAutoCacheCount,
+					PossibleDuplicateCount: plan.PossibleDuplicateCount,
+					SilentM4SCount:         plan.SilentM4SCount,
+					AlreadyCachedCount:     plan.AlreadyCachedCount,
+					EmptyDirCount:          plan.EmptyDirCount,
+					ErrorCount:             plan.ErrorCount,
+					ReadyBytes:             plan.ReadyBytes,
 				}
 			}
 		})
@@ -65,6 +66,58 @@ func (b *Backend) LocalBilibiliScanPlan(jobID string) (LocalBilibiliScanPlan, bo
 		return LocalBilibiliScanPlan{}, false
 	}
 	return cloneLocalBilibiliScanPlan(*st.localPlan), true
+}
+
+// UpdateLocalBilibiliScanOverrides re-applies author UID overrides onto an
+// existing ready scan plan in memory (zero disk re-hashing, zero network) so
+// the preview immediately reflects newly bound subscriptions, pending-auto-cache
+// status, and same-author duplicate checks before import starts.
+func (b *Backend) UpdateLocalBilibiliScanOverrides(jobID string, overrides map[string]string) (LocalBilibiliScanPlan, error) {
+	if err := b.requireDesktop(); err != nil {
+		return LocalBilibiliScanPlan{}, err
+	}
+	t := b.transfers()
+	t.mu.Lock()
+	st, ok := t.jobs[jobID]
+	if !ok || st.localPlan == nil || st.job.Status != TransferReady {
+		t.mu.Unlock()
+		return LocalBilibiliScanPlan{}, errors.New("这次扫描已失效，请重新扫描")
+	}
+	basePlan := cloneLocalBilibiliScanPlan(*st.localPlan)
+	t.mu.Unlock()
+
+	updated, err := b.classifyLocalBilibiliCandidates(
+		basePlan.Candidates,
+		overrides,
+		basePlan.Root,
+		basePlan.Layout,
+		basePlan.ScannedAt,
+	)
+	if err != nil {
+		return LocalBilibiliScanPlan{}, err
+	}
+
+	t.mu.Lock()
+	st, ok = t.jobs[jobID]
+	if !ok || st.localPlan == nil || st.job.Status != TransferReady {
+		t.mu.Unlock()
+		return LocalBilibiliScanPlan{}, errors.New("这次扫描已失效，请重新扫描")
+	}
+	cp := cloneLocalBilibiliScanPlan(updated)
+	st.localPlan = &cp
+	st.job.LocalScan = &LocalBilibiliScanSummary{
+		ReadyCount:             updated.ReadyCount,
+		PendingAutoCacheCount:  updated.PendingAutoCacheCount,
+		PossibleDuplicateCount: updated.PossibleDuplicateCount,
+		SilentM4SCount:         updated.SilentM4SCount,
+		AlreadyCachedCount:     updated.AlreadyCachedCount,
+		EmptyDirCount:          updated.EmptyDirCount,
+		ErrorCount:             updated.ErrorCount,
+		ReadyBytes:             updated.ReadyBytes,
+	}
+	t.mu.Unlock()
+	b.events.Publish(EventTransferUpdated, jobID)
+	return updated, nil
 }
 
 // StartLocalBilibiliImport runs lossless staging and atomic library import for

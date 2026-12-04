@@ -815,6 +815,9 @@ func (b *Backend) ResumeItemAutoRecheck(itemKey string) (library.ItemMetadata, e
 	if !ok || strings.TrimSpace(meta.ItemDir) == "" {
 		return library.ItemMetadata{}, &site.Error{Kind: site.ErrKindUnavailable, Message: "未找到该已缓存条目"}
 	}
+	if meta.IsSyntheticLocal() {
+		return library.ItemMetadata{}, &site.Error{Kind: site.ErrKindBadRequest, Message: "本地导入的离线归档条目没有原站视频编号，不参与源站自动补全"}
+	}
 	b.clearCacheExclusion(meta.ItemKey, cleanKey)
 	if !meta.SkipAutoRecheck && meta.SkipAutoRecheckVersion == 0 {
 		return meta, nil
@@ -857,7 +860,7 @@ func (b *Backend) ResumeAllAutoRecheck() (int, error) {
 			continue
 		}
 		for _, meta := range items {
-			if meta.IsArchivedSnapshot() || !library.IsAutoRecheckSkipped(meta) {
+			if meta.IsArchivedSnapshot() || meta.IsSyntheticLocal() || !library.IsAutoRecheckSkipped(meta) {
 				continue
 			}
 			fresh, ok, gErr := b.lib.GetItem(meta.ItemKey)
@@ -867,7 +870,7 @@ func (b *Backend) ResumeAllAutoRecheck() (int, error) {
 				}
 				continue
 			}
-			if !ok || strings.TrimSpace(fresh.ItemDir) == "" || fresh.IsArchivedSnapshot() || !library.IsAutoRecheckSkipped(fresh) {
+			if !ok || strings.TrimSpace(fresh.ItemDir) == "" || fresh.IsArchivedSnapshot() || fresh.IsSyntheticLocal() || !library.IsAutoRecheckSkipped(fresh) {
 				continue
 			}
 			fresh.SkipAutoRecheck = false

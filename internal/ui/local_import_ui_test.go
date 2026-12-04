@@ -241,6 +241,13 @@ func TestLocalImportedItemUICompatibility(t *testing.T) {
 	if tt.HasText("在解析页打开") || tt.HasText("复制链接") || tt.HasText("在浏览器中打开") {
 		t.Fatalf("legacy_* item must hide parse/copy/browser actions; texts:\n%s", texts)
 	}
+	// Offline cache decision strip must show quiet offline-archive notice and NEVER expose "恢复自动补全".
+	if !strings.Contains(texts, "本地导入的离线归档 · 不参与源站补全") {
+		t.Fatalf("expected quiet offline-archive strip for legacy_* item; texts:\n%s", texts)
+	}
+	if tt.HasText("恢复自动补全") || strings.Contains(texts, "已暂停自动补全") {
+		t.Fatalf("legacy_* item must NOT render auto-recheck resume controls; texts:\n%s", texts)
+	}
 
 	// 5. Positive control: a real BVID offline video item persisted in library MUST render "本机详情更多" and "· UID 8888".
 	realMeta, foundReal, err := app.backend.GetLibraryItem(realCand.ItemKey)
@@ -692,5 +699,274 @@ func TestLocalImportSubscriptionFilterScopedSelectionAndExpandableAuthors(t *tes
 	drainUI()
 	if app.LocalImport.SubFilter != "" || app.LocalImport.AuthorsExpanded {
 		t.Fatalf("expected abandon to reset SubFilter & AuthorsExpanded, got sub=%q exp=%v", app.LocalImport.SubFilter, app.LocalImport.AuthorsExpanded)
+	}
+}
+
+func TestLocalImportAuthorUIDOverrideAndPossibleDuplicateUI(t *testing.T) {
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+
+	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
+		t.Fatalf("ImportCookie: %v", err)
+	}
+	app.CompleteLogin()
+
+	// Create a subscribed Bilibili account with a new display name (fullCache=false).
+	sub, err := app.backend.CreateSubscription("改名订阅", "", []subscription.AccountRef{
+		{Site: "bilibili", UID: "82001", Name: "新昵称UP"},
+	}, subscription.SubRules{ScheduledCheck: true, FullCache: false})
+	if err != nil {
+		t.Fatalf("CreateSubscription: %v", err)
+	}
+	app.RefreshData()
+
+	srcRoot := t.TempDir()
+	mp4A := buildUITestMP4(t, 45)
+	mp4B := buildUITestMP4(t, 60)
+	// Renamed folder "旧昵称目录" (no match -> local_*) with 2P + 1P overlapping subset,
+	// plus a second unmatched folder "另一旧目录" to verify multi-folder bindings survive job re-open!
+	writeUITestFile(t, filepath.Join(srcRoot, "旧昵称目录", "2025-07-01 A双P合集", "1 第一段.mp4"), mp4A)
+	writeUITestFile(t, filepath.Join(srcRoot, "旧昵称目录", "2025-07-01 A双P合集", "2 第二段.mp4"), mp4B)
+	writeUITestFile(t, filepath.Join(srcRoot, "旧昵称目录", "2025-07-01 B单P重复", "1 第一段.mp4"), mp4A)
+	writeUITestFile(t, filepath.Join(srcRoot, "另一旧目录", "2025-07-02 C独立视频", "1 正片.mp4"), buildUITestMP4(t, 75))
+
+	_, drainUI, waitIdle := bindTestUIQueue(app)
+	defer waitIdle()
+
+	app.Navigate(RouteLibrary)
+	app.openLocalImportDialog()
+	app.LocalImport.Path = srcRoot
+
+	tt := ui.NewTester(app.View, 1280, 860)
+	clickMust(t, tt, "扫描本地视频文件夹")
+	drainUI()
+	waitLocalImportJobStatus(t, app, drainUI, app.LocalImport.JobID, service.TransferReady)
+	drainUI()
+	tt.Frame()
+
+	plan := app.LocalImport.Plan
+	if plan == nil || plan.PossibleDuplicateCount != 1 {
+		t.Fatalf("expected PossibleDuplicateCount=1, got %+v", plan)
+	}
+	if !tt.HasText("疑似重复 1") || !tt.HasText("疑似重复") {
+		t.Fatalf("expected 疑似重复 filter chip and badge; texts=%v", tt.Texts())
+	}
+	// Verify suspected duplicate starts unchecked while non-duplicate starts checked.
+	idByTitle := map[string]string{}
+	for _, c := range plan.Candidates {
+		idByTitle[c.Title] = c.ID
+	}
+	if !app.LocalImport.Selected[idByTitle["A双P合集"]] || app.LocalImport.Selected[idByTitle["B单P重复"]] {
+		t.Fatalf("expected A双P合集 checked and B单P重复 unchecked, got %+v", app.LocalImport.Selected)
+	}
+
+	// Open inline UID binding editor for "旧昵称目录".
+	clickMust(t, tt, "绑定作者 UID：旧昵称目录")
+	if app.LocalImport.EditingAuthor != "旧昵称目录" {
+		t.Fatalf("expected EditingAuthor=旧昵称目录, got %q", app.LocalImport.EditingAuthor)
+	}
+
+	// Verify 720, 1000, 1280 widths render with zero horizontal overflow while editor is open.
+	for _, w := range []int{1280, 1000, 720} {
+		tw := ui.NewTester(app.View, w, 860)
+		dlg, ok := tw.Find("导入本地视频对话框")
+		if !ok || dlg.X < -0.5 || dlg.X+dlg.W > float32(w)+0.5 {
+			t.Fatalf("width=%d: dialog out of bounds with override editor open: ok=%v rect=%+v", w, ok, dlg)
+		}
+		if _, ok := tw.Find("作者 UID 绑定面板：旧昵称目录"); !ok {
+			t.Fatalf("width=%d: missing override editor panel", w)
+		}
+	}
+
+	// Invalid UID input shows inline error and keeps editor open.
+	app.LocalImport.EditingUIDInput = "not-a-uid"
+	tt.Frame()
+	clickMust(t, tt, "确认绑定作者 UID：旧昵称目录")
+	if app.LocalImport.EditingErr == "" || app.LocalImport.EditingAuthor != "旧昵称目录" {
+		t.Fatalf("expected inline validation error for invalid UID, got err=%q editing=%q", app.LocalImport.EditingErr, app.LocalImport.EditingAuthor)
+	}
+
+	// Enter subscribed numeric UID 82001 and confirm binding.
+	app.LocalImport.EditingUIDInput = "82001"
+	tt.Frame()
+	clickMust(t, tt, "确认绑定作者 UID：旧昵称目录")
+	drainUI()
+	tt.Frame()
+
+	if app.LocalImport.EditingAuthor != "" || app.LocalImport.AuthorUIDOverrides["旧昵称目录"] != "82001" {
+		t.Fatalf("expected override committed and editor closed, got editing=%q overrides=%+v", app.LocalImport.EditingAuthor, app.LocalImport.AuthorUIDOverrides)
+	}
+	if !tt.HasText("UID 82001 · 手动指定") {
+		t.Fatalf("expected updated author badge 'UID 82001 · 手动指定'; texts=%v", tt.Texts())
+	}
+	if len(app.LocalImport.Plan.Subscriptions) != 2 || app.LocalImport.Plan.Subscriptions[0].SubscriptionID != sub.ID {
+		t.Fatalf("expected plan linked to subscription %s (+ unsubscribed), got %+v", sub.ID, app.LocalImport.Plan.Subscriptions)
+	}
+
+	// Simulate closing and re-opening the ready job from Tasks › 记录 (wipes UI JobID first):
+	// loadLocalImportPlan MUST reconstruct AuthorUIDOverrides from plan.Authors so "清除绑定"
+	// stays visible and binding a second folder does NOT erase the first folder's binding!
+	readyJobID := app.LocalImport.JobID
+	app.LocalImport.JobID = ""
+	app.LocalImport.Plan = nil
+	app.LocalImport.AuthorUIDOverrides = nil
+	app.openLocalImportJob(readyJobID)
+	tt.Frame()
+	if app.LocalImport.AuthorUIDOverrides["旧昵称目录"] != "82001" {
+		t.Fatalf("expected re-opened job to restore override for 旧昵称目录, got %+v", app.LocalImport.AuthorUIDOverrides)
+	}
+	clickMust(t, tt, "绑定作者 UID：旧昵称目录")
+	if _, ok := tt.Find("清除作者 UID 绑定：旧昵称目录"); !ok {
+		t.Fatalf("expected 清除绑定 button visible after re-opening ready job; texts=%v", tt.Texts())
+	}
+	// Bind the second folder "另一旧目录" -> must preserve "旧昵称目录": "82001"!
+	clickMust(t, tt, "绑定作者 UID：另一旧目录")
+	app.LocalImport.EditingUIDInput = "82002"
+	tt.Frame()
+	clickMust(t, tt, "确认绑定作者 UID：另一旧目录")
+	drainUI()
+	tt.Frame()
+	if app.LocalImport.AuthorUIDOverrides["旧昵称目录"] != "82001" || app.LocalImport.AuthorUIDOverrides["另一旧目录"] != "82002" {
+		t.Fatalf("expected both overrides preserved after binding second folder, got %+v", app.LocalImport.AuthorUIDOverrides)
+	}
+	// Error path: committing an override when backend rejects the job must NOT mutate AuthorUIDOverrides.
+	savedJobID := app.LocalImport.JobID
+	app.LocalImport.JobID = "nonexistent-job-id"
+	app.commitLocalImportAuthorOverride("另一旧目录", "99999")
+	if app.LocalImport.AuthorUIDOverrides["另一旧目录"] != "82002" || app.LocalImport.EditingErr == "" {
+		t.Fatalf("expected failed override apply to keep old override & report error, got overrides=%+v err=%q", app.LocalImport.AuthorUIDOverrides, app.LocalImport.EditingErr)
+	}
+	app.LocalImport.JobID = savedJobID
+	app.LocalImport.EditingErr = ""
+	// Clear override on "旧昵称目录" -> reverts to synthetic local_*, then re-bind and run import.
+	clickMust(t, tt, "绑定作者 UID：旧昵称目录")
+	clickMust(t, tt, "清除作者 UID 绑定：旧昵称目录")
+	drainUI()
+	tt.Frame()
+	if _, stillHas := app.LocalImport.AuthorUIDOverrides["旧昵称目录"]; stillHas || app.LocalImport.AuthorUIDOverrides["另一旧目录"] != "82002" {
+		t.Fatalf("expected only 旧昵称目录 cleared, got overrides=%+v", app.LocalImport.AuthorUIDOverrides)
+	}
+	for _, au := range app.LocalImport.Plan.Authors {
+		if au.FolderName == "旧昵称目录" && au.ResolvedMid != 0 {
+			t.Fatalf("expected 旧昵称目录 reverted to synthetic local_*, got %+v", au)
+		}
+	}
+
+	clickMust(t, tt, "绑定作者 UID：旧昵称目录")
+	app.LocalImport.EditingUIDInput = "82001"
+	tt.Frame()
+	clickMust(t, tt, "确认绑定作者 UID：旧昵称目录")
+	drainUI()
+	tt.Frame()
+
+	// Run import (A双P合集 -> 82001 and C独立视频 -> 82002 are selected; B单P重复 remains unchecked).
+	clickMust(t, tt, "开始导入本地视频")
+	drainUI()
+	waitLocalImportJobStatus(t, app, drainUI, app.LocalImport.JobID, service.TransferDone)
+	drainUI()
+	app.reloadLibraryItems()
+	if len(app.LibraryItems) != 2 {
+		t.Fatalf("expected 2 imported items (excluding unchecked possible dup), got %+v", app.LibraryItems)
+	}
+	mids := map[int64]bool{}
+	for _, it := range app.LibraryItems {
+		mids[it.Author.Mid] = true
+	}
+	if !mids[82001] || !mids[82002] {
+		t.Fatalf("expected imported items bound to UIDs 82001 and 82002, got %+v", app.LibraryItems)
+	}
+}
+
+func TestTransferImportUnrecognizedCrossHintToLocalImport(t *testing.T) {
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+
+	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
+		t.Fatalf("ImportCookie: %v", err)
+	}
+	app.CompleteLogin()
+
+	// Plain third-party local video folder without any item.json.
+	srcRoot := t.TempDir()
+	writeUITestFile(t, filepath.Join(srcRoot, "普通本地UP", "2025-08-01 无清单视频", "1 正片.mp4"), buildUITestMP4(t, 45))
+
+	_, drainUI, waitIdle := bindTestUIQueue(app)
+	defer waitIdle()
+
+	app.openImportPage()
+	app.Transfer.ImportPath = srcRoot
+	tt := ui.NewTester(app.View, 1280, 860)
+	clickMust(t, tt, "扫描导入文件夹")
+	drainUI()
+
+	// Wait for transfer scan job to reach TransferReady.
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		drainUI()
+		app.refreshTransferJobs()
+		if j, ok := app.transferJob(app.Transfer.JobID); ok && !j.Active() {
+			if j.Status != service.TransferReady {
+				t.Fatalf("transfer scan status=%q err=%q", j.Status, j.Error)
+			}
+			app.loadImportPlan(j.ID)
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	tt.Frame()
+
+	// Verify cross-hint card renders cleanly across 1280, 1000, and 720 widths.
+	for _, w := range []int{1280, 1000, 720} {
+		tw := ui.NewTester(app.View, w, 860)
+		hint, ok := tw.Find("本地视频目录导入提示")
+		if !ok || hint.X < -0.5 || hint.X+hint.W > float32(w)+0.5 {
+			t.Fatalf("width=%d: missing or overflowing 本地视频目录导入提示: ok=%v rect=%+v", w, ok, hint)
+		}
+		if _, ok := tw.Find("切换到导入本地视频"); !ok {
+			t.Fatalf("width=%d: missing 切换到导入本地视频 button", w)
+		}
+	}
+
+	// Click "改用「导入本地视频…」" -> switches directly to local import dialog and scans srcRoot!
+	clickMust(t, tt, "切换到导入本地视频")
+	drainUI()
+	if app.Transfer.ImportPage {
+		t.Fatal("expected Transfer.ImportPage to close after switching to local import")
+	}
+	if !app.LocalImport.Open || app.LocalImport.Path != srcRoot || app.LocalImport.JobID == "" {
+		t.Fatalf("expected LocalImport dialog open and scanning %q, got open=%v path=%q jobID=%q",
+			srcRoot, app.LocalImport.Open, app.LocalImport.Path, app.LocalImport.JobID)
+	}
+	waitLocalImportJobStatus(t, app, drainUI, app.LocalImport.JobID, service.TransferReady)
+	drainUI()
+	if app.LocalImport.Plan == nil || app.LocalImport.Plan.ReadyCount != 1 {
+		t.Fatalf("expected local import scan to find 1 ready video, got %+v", app.LocalImport.Plan)
+	}
+
+	// Negative control: a TRACE export folder with malformed/newer-version item.json MUST NOT show the missing-item.json cross-hint!
+	app.closeLocalImportDialog()
+	badExportRoot := t.TempDir()
+	writeUITestFile(t, filepath.Join(badExportRoot, "bilibili", "1001_UP", "videos", "BV1bad", "item.json"), []byte("{not-json"))
+	app.openImportPage()
+	app.Transfer.ImportPath = badExportRoot
+	tt.Frame()
+	clickMust(t, tt, "扫描导入文件夹")
+	drainUI()
+	deadline2 := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline2) {
+		drainUI()
+		app.refreshTransferJobs()
+		if j, ok := app.transferJob(app.Transfer.JobID); ok && !j.Active() {
+			if j.Status != service.TransferReady {
+				t.Fatalf("bad export transfer scan status=%q err=%q", j.Status, j.Error)
+			}
+			app.loadImportPlan(j.ID)
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("本地视频目录导入提示"); ok {
+		t.Fatalf("malformed item.json export must NOT trigger missing-item.json local-import cross-hint")
 	}
 }

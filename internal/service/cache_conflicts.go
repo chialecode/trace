@@ -4337,7 +4337,7 @@ func (b *Backend) probeBilibiliCachedVideo(
 ) (queueEnqueued, error) {
 	bvid := strings.TrimSpace(firstNonEmpty(v.BVID, meta.RawID))
 	itemKey := firstNonEmpty(meta.ItemKey, library.CanonicalItemKey("bilibili", "video", bvid))
-	if meta.IsArchivedSnapshot() || library.IsAutoRecheckSkipped(meta) {
+	if meta.IsArchivedSnapshot() || meta.IsSyntheticLocal() || library.IsSyntheticLocalID(bvid) || library.IsAutoRecheckSkipped(meta) {
 		return queueEnqueued{itemKey: itemKey, probedNoTask: true}, nil
 	}
 	probeCtx := ctx
