@@ -1,10 +1,12 @@
 package library
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -92,8 +94,10 @@ func TestIsSyntheticLocalIDAndFeedUpgradeExclusions(t *testing.T) {
 		return saved
 	}
 
-	_ = saveVideo("legacy_aaaa11112222", true, BilibiliVideoStandardVersion)
-	_ = saveVideo("legacy_bbbb33334444", false, 0)
+	legacyPaused := saveVideo("legacy_aaaa11112222", true, BilibiliVideoStandardVersion)
+	legacyUnpaused := saveVideo("legacy_bbbb33334444", false, 0)
+	// Wildcard-escape regression guard: "legacyX..." must NOT match SQL LIKE 'legacy\_%' ESCAPE '\'.
+	nonUnderscorePaused := saveVideo("legacyX123", true, BilibiliVideoStandardVersion)
 	realPaused := saveVideo("BV17x411w7KC", true, BilibiliVideoStandardVersion)
 	realActive := saveVideo("BV1xx411c7mD", false, 0)
 
@@ -101,8 +105,13 @@ func TestIsSyntheticLocalIDAndFeedUpgradeExclusions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListItems(PausedAutoRecheckOnly): %v", err)
 	}
-	if len(pausedItems) != 1 || pausedItems[0].ItemKey != realPaused.ItemKey {
-		t.Fatalf("PausedAutoRecheckOnly returned %d items (%+v), want only %s", len(pausedItems), pausedItems, realPaused.ItemKey)
+	if len(pausedItems) != 2 {
+		t.Fatalf("PausedAutoRecheckOnly returned %d items (%+v), want 2 (%s, %s)", len(pausedItems), pausedItems, realPaused.ItemKey, nonUnderscorePaused.ItemKey)
+	}
+	for _, it := range pausedItems {
+		if it.IsSyntheticLocal() {
+			t.Fatalf("PausedAutoRecheckOnly leaked synthetic item %s", it.ItemKey)
+		}
 	}
 
 	upgradeItems, err := store.UpgradeCandidates(50)
@@ -111,5 +120,15 @@ func TestIsSyntheticLocalIDAndFeedUpgradeExclusions(t *testing.T) {
 	}
 	if len(upgradeItems) != 1 || upgradeItems[0].ItemKey != realActive.ItemKey {
 		t.Fatalf("UpgradeCandidates returned %d items (%+v), want only %s", len(upgradeItems), upgradeItems, realActive.ItemKey)
+	}
+
+	// Explicit-key CheckUpgradeKeys must ignore synthetic legacy_* items without any HTTP call.
+	client := bilibili.NewClient(bilibili.ClientOptions{
+		Endpoints:      bilibili.Endpoints{APIBase: "http://127.0.0.1:1"},
+		AllowLocalhost: true,
+	})
+	upgradable, err := store.CheckUpgradeKeys(context.Background(), client, []string{legacyPaused.ItemKey, legacyUnpaused.ItemKey}, true, bilibili.PlaySelectionOptions{})
+	if err != nil || len(upgradable) != 0 {
+		t.Fatalf("CheckUpgradeKeys(legacy keys): got len=%d err=%v, want 0, nil", len(upgradable), err)
 	}
 }

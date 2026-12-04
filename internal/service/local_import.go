@@ -805,6 +805,25 @@ func (b *Backend) classifyLocalBilibiliCandidates(
 	return plan, nil
 }
 
+// isLocalImportLibraryVideo mirrors library.FeedFilter{Kind: "video"} in memory
+// without hitting the filesystem (matches Kind=="video" or non-GIF video Media/NotePages).
+func isLocalImportLibraryVideo(it library.ItemMetadata) bool {
+	if strings.EqualFold(strings.TrimSpace(it.Kind), "video") {
+		return true
+	}
+	for _, m := range it.Media {
+		if m.Role == "video" && !m.GIF {
+			return true
+		}
+	}
+	for _, p := range it.NotePages {
+		if p.Kind == "video" && !p.GIF {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *Backend) buildExistingBilibiliIndex() (*existingLibraryIndex, error) {
 	idx := &existingLibraryIndex{
 		byItemKey:            make(map[string]library.ItemMetadata),
@@ -821,12 +840,15 @@ func (b *Backend) buildExistingBilibiliIndex() (*existingLibraryIndex, error) {
 
 	cachedCountByMid := make(map[int64]int)
 	if b.lib != nil {
-		items, err := exportItems(b.lib, library.FeedFilter{Site: "bilibili", Kind: "video"})
+		// Use ListItemsMetaOnlyBySite (single SQLite query, 0 disk os.Stat calls)
+		// because buildExistingBilibiliIndex runs both during scans and on live
+		// UI AuthorUIDOverrides reclassification.
+		items, err := b.lib.ListItemsMetaOnlyBySite("bilibili")
 		if err != nil {
 			return nil, err
 		}
 		for _, it := range items {
-			if it.IsArchivedSnapshot() {
+			if it.IsArchivedSnapshot() || !isLocalImportLibraryVideo(it) {
 				continue
 			}
 			if it.ItemKey != "" {

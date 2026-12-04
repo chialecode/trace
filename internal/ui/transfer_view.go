@@ -350,6 +350,18 @@ func (a *App) renderImportActions(c *ui.Context) {
 	})
 }
 
+func isAllMissingItemJSONPlan(plan *transfer.Plan) bool {
+	if plan == nil || len(plan.Entries) == 0 || plan.Counts[transfer.CategoryUnrecognized] != len(plan.Entries) {
+		return false
+	}
+	for _, e := range plan.Entries {
+		if e.Category != transfer.CategoryUnrecognized || e.Reason != "没有 item.json" {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *App) renderImportPreview(c *ui.Context, plan *transfer.Plan) {
 	t := &a.Transfer
 	conflicts := plan.Counts[transfer.CategoryConflict]
@@ -358,7 +370,7 @@ func (a *App) renderImportPreview(c *ui.Context, plan *transfer.Plan) {
 	ui.Text(c, fmt.Sprintf("扫描到 %d 个条目：%d 个会导入（约 %s），%d 个冲突等你决定", len(plan.Entries), toImport, FormatBytes(copyBytes), conflicts)).
 		FontSize(13).FontWeight(600).TextColor(ColorTextMain).MaxLines(2)
 
-	if len(plan.Entries) > 0 && plan.Counts[transfer.CategoryUnrecognized] == len(plan.Entries) {
+	if isAllMissingItemJSONPlan(plan) {
 		ui.Column(c).
 			Label("本地视频目录导入提示").
 			FillWidth().

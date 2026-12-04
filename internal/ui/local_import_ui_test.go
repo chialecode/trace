@@ -723,10 +723,12 @@ func TestLocalImportAuthorUIDOverrideAndPossibleDuplicateUI(t *testing.T) {
 	srcRoot := t.TempDir()
 	mp4A := buildUITestMP4(t, 45)
 	mp4B := buildUITestMP4(t, 60)
-	// Renamed folder "旧昵称目录" (no match -> local_*) with 2P + 1P overlapping subset!
+	// Renamed folder "旧昵称目录" (no match -> local_*) with 2P + 1P overlapping subset,
+	// plus a second unmatched folder "另一旧目录" to verify multi-folder bindings survive job re-open!
 	writeUITestFile(t, filepath.Join(srcRoot, "旧昵称目录", "2025-07-01 A双P合集", "1 第一段.mp4"), mp4A)
 	writeUITestFile(t, filepath.Join(srcRoot, "旧昵称目录", "2025-07-01 A双P合集", "2 第二段.mp4"), mp4B)
 	writeUITestFile(t, filepath.Join(srcRoot, "旧昵称目录", "2025-07-01 B单P重复", "1 第一段.mp4"), mp4A)
+	writeUITestFile(t, filepath.Join(srcRoot, "另一旧目录", "2025-07-02 C独立视频", "1 正片.mp4"), buildUITestMP4(t, 75))
 
 	_, drainUI, waitIdle := bindTestUIQueue(app)
 	defer waitIdle()
@@ -797,17 +799,57 @@ func TestLocalImportAuthorUIDOverrideAndPossibleDuplicateUI(t *testing.T) {
 	if !tt.HasText("UID 82001 · 手动指定") {
 		t.Fatalf("expected updated author badge 'UID 82001 · 手动指定'; texts=%v", tt.Texts())
 	}
-	if len(app.LocalImport.Plan.Subscriptions) != 1 || app.LocalImport.Plan.Subscriptions[0].SubscriptionID != sub.ID {
-		t.Fatalf("expected plan linked to subscription %s, got %+v", sub.ID, app.LocalImport.Plan.Subscriptions)
+	if len(app.LocalImport.Plan.Subscriptions) != 2 || app.LocalImport.Plan.Subscriptions[0].SubscriptionID != sub.ID {
+		t.Fatalf("expected plan linked to subscription %s (+ unsubscribed), got %+v", sub.ID, app.LocalImport.Plan.Subscriptions)
 	}
 
-	// Clear override -> reverts to synthetic local_*, then re-bind and run import.
+	// Simulate closing and re-opening the ready job from Tasks › 记录 (wipes UI JobID first):
+	// loadLocalImportPlan MUST reconstruct AuthorUIDOverrides from plan.Authors so "清除绑定"
+	// stays visible and binding a second folder does NOT erase the first folder's binding!
+	readyJobID := app.LocalImport.JobID
+	app.LocalImport.JobID = ""
+	app.LocalImport.Plan = nil
+	app.LocalImport.AuthorUIDOverrides = nil
+	app.openLocalImportJob(readyJobID)
+	tt.Frame()
+	if app.LocalImport.AuthorUIDOverrides["旧昵称目录"] != "82001" {
+		t.Fatalf("expected re-opened job to restore override for 旧昵称目录, got %+v", app.LocalImport.AuthorUIDOverrides)
+	}
+	clickMust(t, tt, "绑定作者 UID：旧昵称目录")
+	if _, ok := tt.Find("清除作者 UID 绑定：旧昵称目录"); !ok {
+		t.Fatalf("expected 清除绑定 button visible after re-opening ready job; texts=%v", tt.Texts())
+	}
+	// Bind the second folder "另一旧目录" -> must preserve "旧昵称目录": "82001"!
+	clickMust(t, tt, "绑定作者 UID：另一旧目录")
+	app.LocalImport.EditingUIDInput = "82002"
+	tt.Frame()
+	clickMust(t, tt, "确认绑定作者 UID：另一旧目录")
+	drainUI()
+	tt.Frame()
+	if app.LocalImport.AuthorUIDOverrides["旧昵称目录"] != "82001" || app.LocalImport.AuthorUIDOverrides["另一旧目录"] != "82002" {
+		t.Fatalf("expected both overrides preserved after binding second folder, got %+v", app.LocalImport.AuthorUIDOverrides)
+	}
+	// Error path: committing an override when backend rejects the job must NOT mutate AuthorUIDOverrides.
+	savedJobID := app.LocalImport.JobID
+	app.LocalImport.JobID = "nonexistent-job-id"
+	app.commitLocalImportAuthorOverride("另一旧目录", "99999")
+	if app.LocalImport.AuthorUIDOverrides["另一旧目录"] != "82002" || app.LocalImport.EditingErr == "" {
+		t.Fatalf("expected failed override apply to keep old override & report error, got overrides=%+v err=%q", app.LocalImport.AuthorUIDOverrides, app.LocalImport.EditingErr)
+	}
+	app.LocalImport.JobID = savedJobID
+	app.LocalImport.EditingErr = ""
+	// Clear override on "旧昵称目录" -> reverts to synthetic local_*, then re-bind and run import.
 	clickMust(t, tt, "绑定作者 UID：旧昵称目录")
 	clickMust(t, tt, "清除作者 UID 绑定：旧昵称目录")
 	drainUI()
 	tt.Frame()
-	if len(app.LocalImport.AuthorUIDOverrides) != 0 || app.LocalImport.Plan.Authors[0].ResolvedMid != 0 {
-		t.Fatalf("expected override cleared back to synthetic local_*, got overrides=%+v authors=%+v", app.LocalImport.AuthorUIDOverrides, app.LocalImport.Plan.Authors)
+	if _, stillHas := app.LocalImport.AuthorUIDOverrides["旧昵称目录"]; stillHas || app.LocalImport.AuthorUIDOverrides["另一旧目录"] != "82002" {
+		t.Fatalf("expected only 旧昵称目录 cleared, got overrides=%+v", app.LocalImport.AuthorUIDOverrides)
+	}
+	for _, au := range app.LocalImport.Plan.Authors {
+		if au.FolderName == "旧昵称目录" && au.ResolvedMid != 0 {
+			t.Fatalf("expected 旧昵称目录 reverted to synthetic local_*, got %+v", au)
+		}
 	}
 
 	clickMust(t, tt, "绑定作者 UID：旧昵称目录")
@@ -817,14 +859,21 @@ func TestLocalImportAuthorUIDOverrideAndPossibleDuplicateUI(t *testing.T) {
 	drainUI()
 	tt.Frame()
 
-	// Run import (only A双P合集 is selected; B单P重复 remains unchecked).
+	// Run import (A双P合集 -> 82001 and C独立视频 -> 82002 are selected; B单P重复 remains unchecked).
 	clickMust(t, tt, "开始导入本地视频")
 	drainUI()
 	waitLocalImportJobStatus(t, app, drainUI, app.LocalImport.JobID, service.TransferDone)
 	drainUI()
 	app.reloadLibraryItems()
-	if len(app.LibraryItems) != 1 || app.LibraryItems[0].Author.Mid != 82001 || app.LibraryItems[0].Author.UID != "82001" {
-		t.Fatalf("expected 1 imported item bound to UID 82001, got %+v", app.LibraryItems)
+	if len(app.LibraryItems) != 2 {
+		t.Fatalf("expected 2 imported items (excluding unchecked possible dup), got %+v", app.LibraryItems)
+	}
+	mids := map[int64]bool{}
+	for _, it := range app.LibraryItems {
+		mids[it.Author.Mid] = true
+	}
+	if !mids[82001] || !mids[82002] {
+		t.Fatalf("expected imported items bound to UIDs 82001 and 82002, got %+v", app.LibraryItems)
 	}
 }
 
@@ -892,5 +941,32 @@ func TestTransferImportUnrecognizedCrossHintToLocalImport(t *testing.T) {
 	drainUI()
 	if app.LocalImport.Plan == nil || app.LocalImport.Plan.ReadyCount != 1 {
 		t.Fatalf("expected local import scan to find 1 ready video, got %+v", app.LocalImport.Plan)
+	}
+
+	// Negative control: a TRACE export folder with malformed/newer-version item.json MUST NOT show the missing-item.json cross-hint!
+	app.closeLocalImportDialog()
+	badExportRoot := t.TempDir()
+	writeUITestFile(t, filepath.Join(badExportRoot, "bilibili", "1001_UP", "videos", "BV1bad", "item.json"), []byte("{not-json"))
+	app.openImportPage()
+	app.Transfer.ImportPath = badExportRoot
+	tt.Frame()
+	clickMust(t, tt, "扫描导入文件夹")
+	drainUI()
+	deadline2 := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline2) {
+		drainUI()
+		app.refreshTransferJobs()
+		if j, ok := app.transferJob(app.Transfer.JobID); ok && !j.Active() {
+			if j.Status != service.TransferReady {
+				t.Fatalf("bad export transfer scan status=%q err=%q", j.Status, j.Error)
+			}
+			app.loadImportPlan(j.ID)
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("本地视频目录导入提示"); ok {
+		t.Fatalf("malformed item.json export must NOT trigger missing-item.json local-import cross-hint")
 	}
 }

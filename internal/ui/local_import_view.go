@@ -153,12 +153,14 @@ func (a *App) commitLocalImportAuthorOverride(folderName, rawUID string) {
 		st.EditingErr = "请输入有效的正整数 B 站 UID"
 		return
 	}
-	if st.AuthorUIDOverrides == nil {
-		st.AuthorUIDOverrides = make(map[string]string)
+	nextOverrides := cloneLocalImportOverrides(st.AuthorUIDOverrides)
+	if nextOverrides == nil {
+		nextOverrides = make(map[string]string)
 	}
-	st.AuthorUIDOverrides[folder] = normUID
+	nextOverrides[folder] = normUID
 	st.EditingErr = ""
-	if a.applyLocalImportAuthorOverrides() {
+	if a.applyLocalImportAuthorOverrides(nextOverrides) {
+		st.AuthorUIDOverrides = nextOverrides
 		a.resetLocalImportOverrideEditor()
 	}
 }
@@ -169,14 +171,20 @@ func (a *App) clearLocalImportAuthorOverride(folderName string) {
 	if folder == "" {
 		return
 	}
-	delete(st.AuthorUIDOverrides, folder)
+	nextOverrides := cloneLocalImportOverrides(st.AuthorUIDOverrides)
+	delete(nextOverrides, folder)
 	st.EditingErr = ""
-	if a.applyLocalImportAuthorOverrides() {
+	if a.applyLocalImportAuthorOverrides(nextOverrides) {
+		if len(nextOverrides) == 0 {
+			st.AuthorUIDOverrides = nil
+		} else {
+			st.AuthorUIDOverrides = nextOverrides
+		}
 		a.resetLocalImportOverrideEditor()
 	}
 }
 
-func (a *App) applyLocalImportAuthorOverrides() bool {
+func (a *App) applyLocalImportAuthorOverrides(overrides map[string]string) bool {
 	st := &a.LocalImport
 	if st.JobID == "" || st.Plan == nil {
 		return true
@@ -190,7 +198,7 @@ func (a *App) applyLocalImportAuthorOverrides() bool {
 		prevSel[k] = v
 	}
 
-	updated, err := a.backend.UpdateLocalBilibiliScanOverrides(st.JobID, cloneLocalImportOverrides(st.AuthorUIDOverrides))
+	updated, err := a.backend.UpdateLocalBilibiliScanOverrides(st.JobID, cloneLocalImportOverrides(overrides))
 	if err != nil {
 		st.EditingErr = userErrorText(err)
 		return false
@@ -330,6 +338,18 @@ func (a *App) loadLocalImportPlan(jobID string) {
 		}
 	}
 	a.LocalImport.Selected = sel
+	rebuilt := make(map[string]string)
+	for _, au := range plan.Authors {
+		folder := strings.TrimSpace(au.FolderName)
+		if au.UIDSource == service.LocalUIDSourceOverride && folder != "" && au.ResolvedMid > 0 {
+			rebuilt[folder] = strconv.FormatInt(au.ResolvedMid, 10)
+		}
+	}
+	if len(rebuilt) > 0 {
+		a.LocalImport.AuthorUIDOverrides = rebuilt
+	} else {
+		a.LocalImport.AuthorUIDOverrides = nil
+	}
 }
 
 func (a *App) onLocalImportTransferUpdated(jobID string) {

@@ -158,7 +158,7 @@ func appendSiteAndAuthorClausesVia(clauses []string, args []any, colPrefix, site
 // notSyntheticLocalSQL excludes offline local-imported synthetic legacy_* items
 // that have no remote source-site entity and must never enter auto-recheck or
 // upgrade candidate queries.
-const notSyntheticLocalSQL = `(LOWER(TRIM(COALESCE(raw_id, ''))) NOT LIKE 'legacy_%' AND LOWER(TRIM(COALESCE(item_key, ''))) NOT LIKE '%:legacy_%')`
+const notSyntheticLocalSQL = `(LOWER(TRIM(COALESCE(raw_id, ''))) NOT LIKE 'legacy\_%' ESCAPE '\' AND LOWER(TRIM(COALESCE(item_key, ''))) NOT LIKE '%:legacy\_%' ESCAPE '\')`
 
 // pausedAutoRecheckActiveSQL matches library_items rows where automatic recheck
 // is actively paused under the current SiteCacheStandardVersion(site, kind).

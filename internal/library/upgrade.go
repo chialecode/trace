@@ -100,7 +100,7 @@ func (s *Store) CheckUpgradeKeys(ctx context.Context, client *bilibili.Client, k
 			if err != nil {
 				return nil, &bilibili.SiteError{Kind: "storage", Message: "读取缓存记录失败", Err: err}
 			}
-			if ok && m.Kind == "video" && !m.IsArchivedSnapshot() {
+			if ok && m.Kind == "video" && !m.IsArchivedSnapshot() && !m.IsSyntheticLocal() {
 				candidates = append(candidates, m)
 			}
 		}
