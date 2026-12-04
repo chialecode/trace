@@ -1424,15 +1424,21 @@ func (m *Manager) stageSingleBilibiliPart(
 		}
 		return fresh, rErr
 	}
-	videoURLs := func() ([]string, error) {
-		fresh, rErr := refresh()
-		if rErr != nil {
-			return nil, rErr
+	videoURLsFor := func(cand bilibili.SelectedVideoStream) func() ([]string, error) {
+		return func() ([]string, error) {
+			fresh, rErr := refresh()
+			if rErr != nil {
+				return nil, rErr
+			}
+			if fresh.Mode != plan.Mode {
+				return nil, &bilibili.SiteError{Kind: bilibili.ErrKindUnavailable, Message: "续传地址画质变化"}
+			}
+			matched, ok := fresh.VideoStreamMatching(cand.Quality, cand.CodecID, cand.Codecs)
+			if !ok {
+				return nil, &bilibili.SiteError{Kind: bilibili.ErrKindUnavailable, Message: "续传地址画质变化"}
+			}
+			return matched.URLs, nil
 		}
-		if fresh.Mode != plan.Mode || fresh.Video.Quality != plan.Video.Quality || fresh.Video.CodecID != plan.Video.CodecID {
-			return nil, &bilibili.SiteError{Kind: bilibili.ErrKindUnavailable, Message: "续传地址画质变化"}
-		}
-		return fresh.Video.URLs, nil
 	}
 	audioURLs := func(orig *bilibili.SelectedAudioStream, fallback bool) func() ([]string, error) {
 		return func() ([]string, error) {
@@ -1472,9 +1478,49 @@ func (m *Manager) stageSingleBilibiliPart(
 
 	var summary MuxTrackSummary
 	if plan.Mode == "dash" {
-		vPath := filepath.Join(stageDir, fmt.Sprintf("%sP%02d.video-%d-%d.m4s", storage.TempPrefix, page.Page, plan.Video.Quality, plan.Video.CodecID))
-		if _, _, err := m.downloadStreamWithRefresh(ctx, plan.Video.URLs, vPath, &subTask, videoURLs); err != nil {
-			return library.VideoPartRecord{}, nil, err
+		videoCandidates := make([]bilibili.SelectedVideoStream, 0, 1+len(plan.FallbackVideos))
+		videoCandidates = append(videoCandidates, plan.Video)
+		videoCandidates = append(videoCandidates, plan.FallbackVideos...)
+
+		var (
+			chosenVideo bilibili.SelectedVideoStream
+			vPath       string
+			firstErr    error
+			lastErr     error
+			downloaded  bool
+		)
+		for idx, cand := range videoCandidates {
+			candPath := filepath.Join(stageDir, fmt.Sprintf("%sP%02d.video-%d-%d.m4s", storage.TempPrefix, page.Page, cand.Quality, cand.CodecID))
+			if _, _, dErr := m.downloadStreamWithRefresh(ctx, cand.URLs, candPath, &subTask, videoURLsFor(cand)); dErr == nil {
+				chosenVideo = cand
+				vPath = candPath
+				downloaded = true
+				break
+			} else {
+				if firstErr == nil {
+					firstErr = dErr
+				}
+				lastErr = dErr
+				if idx+1 >= len(videoCandidates) || !shouldFallbackBilibiliVideoCodec(ctx, candPath, dErr) {
+					break
+				}
+				nextCand := videoCandidates[idx+1]
+				_ = os.Remove(candPath + ".part")
+				m.logf("INFO", "download codec fallback: site=bilibili task=%s page=P%02d qn=%d from_codec=%d to_codec=%d",
+					taskLogID(parentTask), page.Page, cand.Quality, cand.CodecID, nextCand.CodecID)
+			}
+		}
+		if !downloaded {
+			return library.VideoPartRecord{}, nil, selectBilibiliVideoFallbackError(firstErr, lastErr)
+		}
+		part.Video = library.PartVideoInfo{
+			Quality:     chosenVideo.Quality,
+			QualityName: chosenVideo.QualityName,
+			CodecID:     chosenVideo.CodecID,
+			Codecs:      chosenVideo.Codecs,
+			Width:       chosenVideo.Width,
+			Height:      chosenVideo.Height,
+			FrameRate:   chosenVideo.FrameRate,
 		}
 		var aPath string
 		if plan.Audio != nil {
@@ -1562,7 +1608,7 @@ func (m *Manager) stageSingleBilibiliPart(
 		}
 	} else {
 		rawStage := mp4Staged + stageSuffix
-		if _, _, err := m.downloadStreamWithRefresh(ctx, plan.Video.URLs, rawStage, &subTask, videoURLs); err != nil {
+		if _, _, err := m.downloadStreamWithRefresh(ctx, plan.Video.URLs, rawStage, &subTask, videoURLsFor(plan.Video)); err != nil {
 			return library.VideoPartRecord{}, nil, err
 		}
 		summary, err = EnsureSingleMP4Context(ctx, rawStage, float64(page.Duration))

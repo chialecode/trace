@@ -1,0 +1,170 @@
+package bilibili
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"testing"
+
+	"github.com/chialecode/trace/internal/site"
+)
+
+func TestMediaClientCheckRedirectReturnsStructuredBlockedError(t *testing.T) {
+	prod := NewClient(ClientOptions{AllowLocalhost: false})
+	mediaClient, _ := prod.MediaHTTPClient()
+	if mediaClient == nil || mediaClient.CheckRedirect == nil {
+		t.Fatal("MediaHTTPClient missing CheckRedirect policy")
+	}
+
+	// Off-allowlist VOD redirect must return structured *site.Error{Kind: ErrKindBlocked}
+	// and strip Cookie, Authorization, and X-Csrf-Token.
+	offAllowReq, err := http.NewRequest(http.MethodGet, "https://edge-vendor.example.net/v.m4s?deadline=1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offAllowReq.Header.Set("Cookie", "SESSDATA=secret")
+	offAllowReq.Header.Set("Authorization", "Bearer secret")
+	offAllowReq.Header.Set("X-Csrf-Token", "csrf_secret")
+
+	rErr := mediaClient.CheckRedirect(offAllowReq, []*http.Request{offAllowReq})
+	if !IsKind(rErr, ErrKindBlocked) {
+		t.Fatalf("CheckRedirect(off-allowlist) = %T (%v), want *site.Error{Kind: blocked}", rErr, rErr)
+	}
+	if offAllowReq.Header.Get("Cookie") != "" || offAllowReq.Header.Get("Authorization") != "" || offAllowReq.Header.Get("X-Csrf-Token") != "" {
+		t.Fatalf("CheckRedirect leaked sensitive headers: %+v", offAllowReq.Header)
+	}
+
+	// Allowed official CDN redirect still succeeds with sensitive headers stripped.
+	okReq, _ := http.NewRequest(http.MethodGet, "https://cn-edge-01.bilivideo.com/v.m4s", nil)
+	okReq.Header.Set("Cookie", "SESSDATA=secret")
+	okReq.Header.Set("X-Csrf-Token", "csrf_secret")
+	if err := mediaClient.CheckRedirect(okReq, []*http.Request{okReq}); err != nil {
+		t.Fatalf("CheckRedirect(official CDN) rejected: %v", err)
+	}
+	if okReq.Header.Get("Cookie") != "" || okReq.Header.Get("X-Csrf-Token") != "" {
+		t.Fatalf("CheckRedirect(official CDN) leaked sensitive headers: %+v", okReq.Header)
+	}
+
+	// Redirect hop limit (>=3) must also return structured ErrKindBlocked.
+	threeHops := []*http.Request{okReq, okReq, okReq}
+	if err := mediaClient.CheckRedirect(okReq, threeHops); !IsKind(err, ErrKindBlocked) {
+		t.Fatalf("CheckRedirect(3 hops) = %T (%v), want *site.Error{Kind: blocked}", err, err)
+	}
+	if got := site.SiteOf(rErr); got != site.Bilibili {
+		t.Fatalf("SiteOf(CheckRedirect err) = %q, want %q", got, site.Bilibili)
+	}
+}
+
+func TestPlayURLPopulatesSameRankFallbackVideosAndMatches(t *testing.T) {
+	client, _, _ := newTestLoggedClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/x/player/wbi/playurl" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"quality":        120,
+				"timelength":     15000,
+				"accept_format":  "dash",
+				"accept_quality": []int{120, 116, 80},
+				"dash": map[string]any{
+					"duration": 15,
+					"video": []map[string]any{
+						{
+							"id":        120,
+							"codecid":   7,
+							"codecs":    "avc1.640034",
+							"width":     2160,
+							"height":    3840,
+							"bandwidth": 13000000,
+							"frameRate": "60.000",
+							"baseUrl":   "https://upos-sz-mirrorhw.bilivideo.com/v120-avc-hi.m4s",
+						},
+						{
+							// Duplicate same-codec lower bitrate at qn=120 must NOT appear in FallbackVideos.
+							"id":        120,
+							"codecid":   7,
+							"codecs":    "avc1.640034",
+							"width":     2160,
+							"height":    3840,
+							"bandwidth": 9000000,
+							"frameRate": "60.000",
+							"baseUrl":   "https://upos-sz-mirrorhw.bilivideo.com/v120-avc-lo.m4s",
+						},
+						{
+							"id":        120,
+							"codecid":   12,
+							"codecs":    "hvc1.1.6.L153.90",
+							"width":     2160,
+							"height":    3840,
+							"bandwidth": 5200000,
+							"frameRate": "60.000",
+							"baseUrl":   "https://cn-edge-01.bilivideo.com/v120-hevc.m4s",
+						},
+						{
+							"id":        120,
+							"codecid":   13,
+							"codecs":    "av01.0.13M.08",
+							"width":     2160,
+							"height":    3840,
+							"bandwidth": 2800000,
+							"frameRate": "60.000",
+							"baseUrl":   "https://cn-edge-03.bilivideo.com/v120-av1.m4s",
+						},
+						{
+							// Lower quality tier must NOT be included in same-rank FallbackVideos.
+							"id":        116,
+							"codecid":   7,
+							"codecs":    "avc1.640032",
+							"width":     1080,
+							"height":    1920,
+							"bandwidth": 4000000,
+							"frameRate": "60.000",
+							"baseUrl":   "https://cn-edge-02.bilivideo.com/v116-avc.m4s",
+						},
+					},
+					"audio": []map[string]any{
+						{
+							"id":        30280,
+							"codecs":    "mp4a.40.2",
+							"bandwidth": 192000,
+							"baseUrl":   "https://cn-edge-01.bilivideo.com/a192.m4s",
+						},
+					},
+				},
+			},
+		})
+	}), -1)
+
+	plan, err := client.PlayURL(context.Background(), "BV1synth0001", 10001, PlaySelectionOptions{
+		PreferredCodec: "avc",
+		CodecOrder:     []string{"avc", "av1", "hevc"},
+		TargetQn:       127,
+	})
+	if err != nil {
+		t.Fatalf("PlayURL: %v", err)
+	}
+	if plan.Video.Quality != 120 || plan.Video.CodecID != 7 {
+		t.Fatalf("primary Video = (qn=%d codec=%d), want (120, 7)", plan.Video.Quality, plan.Video.CodecID)
+	}
+	if len(plan.FallbackVideos) != 2 {
+		t.Fatalf("len(FallbackVideos) = %d, want 2: %+v", len(plan.FallbackVideos), plan.FallbackVideos)
+	}
+	if plan.FallbackVideos[0].Quality != 120 || plan.FallbackVideos[0].CodecID != 13 {
+		t.Fatalf("FallbackVideos[0] = (qn=%d codec=%d), want (120, 13 av1)", plan.FallbackVideos[0].Quality, plan.FallbackVideos[0].CodecID)
+	}
+	if plan.FallbackVideos[1].Quality != 120 || plan.FallbackVideos[1].CodecID != 12 {
+		t.Fatalf("FallbackVideos[1] = (qn=%d codec=%d), want (120, 12 hevc)", plan.FallbackVideos[1].Quality, plan.FallbackVideos[1].CodecID)
+	}
+
+	if m, ok := plan.VideoStreamMatching(120, 13, "av01.0.13M.08"); !ok || len(m.URLs) != 1 {
+		t.Fatalf("VideoStreamMatching(120, 13) = (%+v, %v), want matched", m, ok)
+	}
+	if m, ok := plan.VideoStreamMatching(120, 12, "hvc1.1.6.L153.90"); !ok || len(m.URLs) != 1 {
+		t.Fatalf("VideoStreamMatching(120, 12) = (%+v, %v), want matched", m, ok)
+	}
+	if _, ok := plan.VideoStreamMatching(116, 7, "avc1.640032"); ok {
+		t.Fatal("VideoStreamMatching(116, 7) unexpectedly matched lower-rank track")
+	}
+}
