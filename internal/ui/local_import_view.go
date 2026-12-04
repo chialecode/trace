@@ -3,24 +3,246 @@ package ui
 import (
 	"fmt"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/chialecode/trace/internal/service"
+	"github.com/chialecode/trace/internal/site"
 	"github.com/egoist/mygo/ui"
 )
 
 // LocalImportUIState holds modal state for 媒体库 › ⋯ → 导入本地视频….
 type LocalImportUIState struct {
-	Open            bool
-	Path            string
-	JobID           string
-	Plan            *service.LocalBilibiliScanPlan
-	Selected        map[string]bool
-	Filter          string // "" | "ready" | "pending_auto" | "silent_m4s" | "already_cached" | "empty_dir" | "error"
-	SubFilter       string // "" | "sub:<id>" | "unsubscribed"
-	AuthorsExpanded bool
-	Err             string
-	Summary         *service.LocalBilibiliImportSummary
+	Open               bool
+	Path               string
+	LastScannedPath    string
+	JobID              string
+	Plan               *service.LocalBilibiliScanPlan
+	Selected           map[string]bool
+	Filter             string // "" | "ready" | "pending_auto" | "possible_dup" | "silent_m4s" | "already_cached" | "empty_dir" | "error"
+	SubFilter          string // "" | "sub:<id>" | "unsubscribed"
+	AuthorsExpanded    bool
+	AuthorUIDOverrides map[string]string // exact folderAuthor -> numeric Bilibili UID
+	EditingAuthor      string            // folderAuthor currently editing UID binding
+	EditingUIDInput    string            // numeric UID input buffer
+	EditingSubChoice   string            // selected subscribed Bilibili account dropdown label
+	EditingErr         string            // inline validation error for UID binding
+	Err                string
+	Summary            *service.LocalBilibiliImportSummary
+}
+
+func cloneLocalImportOverrides(src map[string]string) map[string]string {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(src))
+	for k, v := range src {
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if k != "" && v != "" {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func (a *App) resetLocalImportOverrideEditor() {
+	a.LocalImport.EditingAuthor = ""
+	a.LocalImport.EditingUIDInput = ""
+	a.LocalImport.EditingSubChoice = ""
+	a.LocalImport.EditingErr = ""
+}
+
+type localImportSubAccountOpt struct {
+	UID     string
+	AccName string
+	SubName string
+	Label   string
+}
+
+func (a *App) subscribedBilibiliAccountsForLocalImport() []localImportSubAccountOpt {
+	if len(a.Subscriptions) == 0 && a.backend != nil {
+		if subs, err := a.backend.ListSubscriptions(); err == nil {
+			a.Subscriptions = subs
+		}
+	}
+	seen := make(map[string]bool)
+	var out []localImportSubAccountOpt
+	for _, sub := range a.Subscriptions {
+		subName := strings.TrimSpace(sub.Name)
+		for _, acc := range sub.Accounts {
+			if !strings.EqualFold(strings.TrimSpace(acc.Site), string(site.Bilibili)) {
+				continue
+			}
+			uid := strings.TrimSpace(acc.UID)
+			if mid, err := strconv.ParseInt(uid, 10, 64); err != nil || mid <= 0 {
+				continue
+			}
+			if seen[uid] {
+				continue
+			}
+			seen[uid] = true
+			accName := firstNonEmptyStrUI(strings.TrimSpace(acc.Name), subName, "UID "+uid)
+			label := fmt.Sprintf("%s (UID %s)", accName, uid)
+			if subName != "" && subName != accName {
+				label = fmt.Sprintf("%s · 订阅：%s (UID %s)", accName, subName, uid)
+			}
+			out = append(out, localImportSubAccountOpt{
+				UID:     uid,
+				AccName: accName,
+				SubName: subName,
+				Label:   label,
+			})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].AccName != out[j].AccName {
+			return out[i].AccName < out[j].AccName
+		}
+		return out[i].UID < out[j].UID
+	})
+	return out
+}
+
+func (a *App) openLocalImportAuthorBindEditor(au service.LocalBilibiliAuthorSummary) {
+	st := &a.LocalImport
+	folder := strings.TrimSpace(au.FolderName)
+	if folder == "" {
+		return
+	}
+	if st.EditingAuthor == folder {
+		a.resetLocalImportOverrideEditor()
+		return
+	}
+	st.EditingAuthor = folder
+	st.EditingErr = ""
+	if ov := strings.TrimSpace(st.AuthorUIDOverrides[folder]); ov != "" {
+		st.EditingUIDInput = ov
+	} else if au.ResolvedMid > 0 {
+		st.EditingUIDInput = strconv.FormatInt(au.ResolvedMid, 10)
+	} else {
+		st.EditingUIDInput = ""
+	}
+	st.EditingSubChoice = "选择已订阅 B 站账号…"
+	if st.EditingUIDInput != "" {
+		for _, opt := range a.subscribedBilibiliAccountsForLocalImport() {
+			if opt.UID == st.EditingUIDInput {
+				st.EditingSubChoice = opt.Label
+				break
+			}
+		}
+	}
+}
+
+func (a *App) commitLocalImportAuthorOverride(folderName, rawUID string) {
+	st := &a.LocalImport
+	folder := strings.TrimSpace(folderName)
+	if folder == "" {
+		return
+	}
+	normUID, err := site.NormalizeUID(site.Bilibili, strings.TrimSpace(rawUID))
+	if err != nil {
+		st.EditingErr = "请输入有效的正整数 B 站 UID"
+		return
+	}
+	if mid, pErr := strconv.ParseInt(normUID, 10, 64); pErr != nil || mid <= 0 {
+		st.EditingErr = "请输入有效的正整数 B 站 UID"
+		return
+	}
+	nextOverrides := cloneLocalImportOverrides(st.AuthorUIDOverrides)
+	if nextOverrides == nil {
+		nextOverrides = make(map[string]string)
+	}
+	nextOverrides[folder] = normUID
+	st.EditingErr = ""
+	if a.applyLocalImportAuthorOverrides(nextOverrides) {
+		st.AuthorUIDOverrides = nextOverrides
+		a.resetLocalImportOverrideEditor()
+	}
+}
+
+func (a *App) clearLocalImportAuthorOverride(folderName string) {
+	st := &a.LocalImport
+	folder := strings.TrimSpace(folderName)
+	if folder == "" {
+		return
+	}
+	nextOverrides := cloneLocalImportOverrides(st.AuthorUIDOverrides)
+	delete(nextOverrides, folder)
+	st.EditingErr = ""
+	if a.applyLocalImportAuthorOverrides(nextOverrides) {
+		if len(nextOverrides) == 0 {
+			st.AuthorUIDOverrides = nil
+		} else {
+			st.AuthorUIDOverrides = nextOverrides
+		}
+		a.resetLocalImportOverrideEditor()
+	}
+}
+
+func (a *App) applyLocalImportAuthorOverrides(overrides map[string]string) bool {
+	st := &a.LocalImport
+	if st.JobID == "" || st.Plan == nil {
+		return true
+	}
+	prevByID := make(map[string]service.LocalBilibiliCandidate, len(st.Plan.Candidates))
+	for _, c := range st.Plan.Candidates {
+		prevByID[c.ID] = c
+	}
+	prevSel := make(map[string]bool, len(st.Selected))
+	for k, v := range st.Selected {
+		prevSel[k] = v
+	}
+
+	updated, err := a.backend.UpdateLocalBilibiliScanOverrides(st.JobID, cloneLocalImportOverrides(overrides))
+	if err != nil {
+		st.EditingErr = userErrorText(err)
+		return false
+	}
+
+	st.Plan = &updated
+	nextSel := make(map[string]bool, updated.ReadyCount)
+	for _, c := range updated.Candidates {
+		if !c.IsImportable() {
+			continue
+		}
+		prev, hadPrev := prevByID[c.ID]
+		becamePending := c.Status == service.LocalImportStatusPendingAutoCache && (!hadPrev || prev.Status != service.LocalImportStatusPendingAutoCache)
+		becameDup := c.PossibleDuplicate && (!hadPrev || !prev.PossibleDuplicate)
+		becameCleanReady := c.Status == service.LocalImportStatusReady && !c.PossibleDuplicate && hadPrev && (prev.Status != service.LocalImportStatusReady || prev.PossibleDuplicate)
+		switch {
+		case becamePending || becameDup:
+			// Default unchecked when newly flagged pending auto-cache or possible duplicate.
+		case becameCleanReady:
+			nextSel[c.ID] = true
+		case hadPrev:
+			if prevSel[c.ID] {
+				nextSel[c.ID] = true
+			}
+		case c.Status == service.LocalImportStatusReady && c.Selected:
+			nextSel[c.ID] = true
+		}
+	}
+	st.Selected = nextSel
+
+	if st.SubFilter != "" {
+		foundSub := false
+		for _, sub := range updated.Subscriptions {
+			if sub.Key == st.SubFilter {
+				foundSub = true
+				break
+			}
+		}
+		if !foundSub {
+			st.SubFilter = ""
+		}
+	}
+	a.refreshTransferJobs()
+	return true
 }
 
 func (a *App) openLocalImportDialog() {
@@ -41,6 +263,7 @@ func (a *App) openLocalImportJob(jobID string) {
 	a.LocalImport.Open = true
 	a.LocalImport.Err = ""
 	a.LocalImport.Summary = nil
+	a.resetLocalImportOverrideEditor()
 	if a.LocalImport.JobID != jobID {
 		a.LocalImport.JobID = jobID
 		a.LocalImport.Plan = nil
@@ -48,10 +271,12 @@ func (a *App) openLocalImportJob(jobID string) {
 		a.LocalImport.Filter = ""
 		a.LocalImport.SubFilter = ""
 		a.LocalImport.AuthorsExpanded = false
+		a.LocalImport.AuthorUIDOverrides = nil
 	}
 	if job, ok := a.transferJob(jobID); ok {
 		if job.Source != "" {
 			a.LocalImport.Path = job.Source
+			a.LocalImport.LastScannedPath = job.Source
 		}
 		if job.Status == service.TransferReady && a.LocalImport.Plan == nil {
 			a.loadLocalImportPlan(jobID)
@@ -67,20 +292,29 @@ func (a *App) closeLocalImportDialog() {
 	a.localImportGen++
 	a.LocalImport.Open = false
 	a.LocalImport.Err = ""
+	a.resetLocalImportOverrideEditor()
 	if a.LocalImport.Summary != nil {
 		a.LocalImport.Summary = nil
 		a.LocalImport.JobID = ""
+		a.LocalImport.AuthorUIDOverrides = nil
 	}
 }
 
 func (a *App) startLocalImportScan() {
 	path := strings.Trim(strings.TrimSpace(a.LocalImport.Path), `"`)
-	job, err := a.backend.StartLocalBilibiliScan(path, service.LocalBilibiliScanOptions{})
+	if !strings.EqualFold(path, strings.TrimSpace(a.LocalImport.LastScannedPath)) {
+		a.LocalImport.AuthorUIDOverrides = nil
+	}
+	a.resetLocalImportOverrideEditor()
+	job, err := a.backend.StartLocalBilibiliScan(path, service.LocalBilibiliScanOptions{
+		AuthorUIDOverrides: cloneLocalImportOverrides(a.LocalImport.AuthorUIDOverrides),
+	})
 	if err != nil {
 		a.LocalImport.Err = userErrorText(err)
 		return
 	}
 	a.LocalImport.Err = ""
+	a.LocalImport.LastScannedPath = path
 	a.LocalImport.JobID = job.ID
 	a.LocalImport.Plan = nil
 	a.LocalImport.Selected = nil
@@ -104,6 +338,18 @@ func (a *App) loadLocalImportPlan(jobID string) {
 		}
 	}
 	a.LocalImport.Selected = sel
+	rebuilt := make(map[string]string)
+	for _, au := range plan.Authors {
+		folder := strings.TrimSpace(au.FolderName)
+		if au.UIDSource == service.LocalUIDSourceOverride && folder != "" && au.ResolvedMid > 0 {
+			rebuilt[folder] = strconv.FormatInt(au.ResolvedMid, 10)
+		}
+	}
+	if len(rebuilt) > 0 {
+		a.LocalImport.AuthorUIDOverrides = rebuilt
+	} else {
+		a.LocalImport.AuthorUIDOverrides = nil
+	}
 }
 
 func (a *App) onLocalImportTransferUpdated(jobID string) {
@@ -129,6 +375,8 @@ func (a *App) onLocalImportTransferUpdated(jobID string) {
 		a.LocalImport.Filter = ""
 		a.LocalImport.SubFilter = ""
 		a.LocalImport.AuthorsExpanded = false
+		a.LocalImport.AuthorUIDOverrides = nil
+		a.resetLocalImportOverrideEditor()
 	case service.TransferFailed:
 		a.LocalImport.Err = job.Error
 	}
@@ -160,8 +408,18 @@ func (a *App) selectAllLocalImportReady(selected bool) {
 		clear(a.LocalImport.Selected)
 		return
 	}
+	includePossibleDup := a.LocalImport.Filter == "possible_dup"
 	for _, c := range plan.Candidates {
-		if c.Status == service.LocalImportStatusReady && c.IsImportable() {
+		if !c.IsImportable() {
+			continue
+		}
+		if includePossibleDup {
+			if c.PossibleDuplicate {
+				a.LocalImport.Selected[c.ID] = true
+			}
+			continue
+		}
+		if c.Status == service.LocalImportStatusReady && !c.PossibleDuplicate {
 			a.LocalImport.Selected[c.ID] = true
 		}
 	}
@@ -187,7 +445,8 @@ func (a *App) selectLocalImportSubscription(subFilter string, selected bool) {
 		}
 		return
 	}
-	readyInSub := 0
+	cleanReadyInSub := 0
+	possibleDupInSub := 0
 	pendingInSub := 0
 	for _, c := range plan.Candidates {
 		if !localImportMatchesSubFilter(c, subFilter) || !c.IsImportable() {
@@ -195,17 +454,26 @@ func (a *App) selectLocalImportSubscription(subFilter string, selected bool) {
 		}
 		switch c.Status {
 		case service.LocalImportStatusReady:
-			readyInSub++
+			if c.PossibleDuplicate {
+				possibleDupInSub++
+			} else {
+				cleanReadyInSub++
+			}
 		case service.LocalImportStatusPendingAutoCache:
 			pendingInSub++
 		}
 	}
-	includePending := a.LocalImport.Filter == "pending_auto" || (readyInSub == 0 && pendingInSub > 0)
+	includePending := a.LocalImport.Filter == "pending_auto" || (cleanReadyInSub == 0 && possibleDupInSub == 0 && pendingInSub > 0)
+	includePossibleDup := a.LocalImport.Filter == "possible_dup" || (cleanReadyInSub == 0 && possibleDupInSub > 0)
 	for _, c := range plan.Candidates {
 		if !localImportMatchesSubFilter(c, subFilter) || !c.IsImportable() {
 			continue
 		}
-		if c.Status == service.LocalImportStatusReady || includePending {
+		if c.Status == service.LocalImportStatusReady {
+			if !c.PossibleDuplicate || includePossibleDup {
+				a.LocalImport.Selected[c.ID] = true
+			}
+		} else if includePending {
 			a.LocalImport.Selected[c.ID] = true
 		}
 	}
@@ -227,13 +495,15 @@ func (a *App) startLocalImportApply() {
 		return
 	}
 	if _, err := a.backend.StartLocalBilibiliImport(a.LocalImport.JobID, service.LocalBilibiliImportOptions{
-		SelectedIDs: ids,
+		SelectedIDs:        ids,
+		AuthorUIDOverrides: cloneLocalImportOverrides(a.LocalImport.AuthorUIDOverrides),
 	}); err != nil {
 		a.LocalImport.Err = userErrorText(err)
 		return
 	}
 	a.LocalImport.Err = ""
 	a.LocalImport.Summary = nil
+	a.resetLocalImportOverrideEditor()
 	a.refreshTransferJobs()
 }
 
@@ -282,6 +552,8 @@ func localImportMatchesFilter(c service.LocalBilibiliCandidate, filter string) b
 		return c.Status == service.LocalImportStatusReady
 	case "pending_auto":
 		return c.Status == service.LocalImportStatusPendingAutoCache
+	case "possible_dup":
+		return c.IsImportable() && c.PossibleDuplicate
 	case "silent_m4s":
 		return c.IsImportable() && c.SilentM4S
 	case "already_cached":
@@ -403,6 +675,8 @@ func (a *App) renderLocalImportOverlay(c *ui.Context, w, h float32) {
 							st.Filter = ""
 							st.SubFilter = ""
 							st.AuthorsExpanded = false
+							st.AuthorUIDOverrides = nil
+							a.resetLocalImportOverrideEditor()
 							a.refreshTransferJobs()
 							a.closeLocalImportDialog()
 						}
@@ -540,15 +814,16 @@ func (a *App) renderLocalImportPreviewBody(c *ui.Context, plan *service.LocalBil
 	// Precompute per-subscription selected counts and active-scope breakdown in a single pass.
 	selectedBySub := make(map[string]int, len(plan.Subscriptions))
 	var (
-		scopeTotal    int
-		scopeReady    int
-		scopeSilent   int
-		scopePending  int
-		scopeCached   int
-		scopeEmpty    int
-		scopeErr      int
-		subSelected   int
-		subImportable int
+		scopeTotal       int
+		scopeReady       int
+		scopeSilent      int
+		scopePending     int
+		scopePossibleDup int
+		scopeCached      int
+		scopeEmpty       int
+		scopeErr         int
+		subSelected      int
+		subImportable    int
 	)
 	for _, cand := range plan.Candidates {
 		subKey := cand.SubscriptionKey()
@@ -563,6 +838,9 @@ func (a *App) renderLocalImportPreviewBody(c *ui.Context, plan *service.LocalBil
 			subImportable++
 			if st.Selected[cand.ID] {
 				subSelected++
+			}
+			if cand.PossibleDuplicate {
+				scopePossibleDup++
 			}
 		}
 		switch cand.Status {
@@ -593,6 +871,9 @@ func (a *App) renderLocalImportPreviewBody(c *ui.Context, plan *service.LocalBil
 		}
 		if plan.PendingAutoCacheCount > 0 {
 			summaryParts = append(summaryParts, fmt.Sprintf("待自动缓存 %d（默认不勾选）", plan.PendingAutoCacheCount))
+		}
+		if plan.PossibleDuplicateCount > 0 {
+			summaryParts = append(summaryParts, fmt.Sprintf("疑似重复 %d（默认不勾选）", plan.PossibleDuplicateCount))
 		}
 		summaryParts = append(summaryParts,
 			fmt.Sprintf("已缓存跳过 %d", plan.AlreadyCachedCount),
@@ -626,6 +907,9 @@ func (a *App) renderLocalImportPreviewBody(c *ui.Context, plan *service.LocalBil
 			chip("silent_m4s", fmt.Sprintf("静音 .m4s 转换 %d", scopeSilent))
 			if plan.PendingAutoCacheCount > 0 || scopePending > 0 || st.Filter == "pending_auto" {
 				chip("pending_auto", fmt.Sprintf("待自动缓存 %d", scopePending))
+			}
+			if plan.PossibleDuplicateCount > 0 || scopePossibleDup > 0 || st.Filter == "possible_dup" {
+				chip("possible_dup", fmt.Sprintf("疑似重复 %d", scopePossibleDup))
 			}
 			chip("already_cached", fmt.Sprintf("已缓存跳过 %d", scopeCached))
 			chip("empty_dir", fmt.Sprintf("空目录跳过 %d", scopeEmpty))
@@ -721,6 +1005,7 @@ func (a *App) renderLocalImportPreviewBody(c *ui.Context, plan *service.LocalBil
 					}
 				})
 				seenAuthorLabels := make(map[string]int, limit)
+				subAccOpts := a.subscribedBilibiliAccountsForLocalImport()
 				for i := 0; i < limit; i++ {
 					au := visibleAuthors[i]
 					subKey := au.SubscriptionKey()
@@ -731,76 +1016,120 @@ func (a *App) renderLocalImportPreviewBody(c *ui.Context, plan *service.LocalBil
 					if seenAuthorLabels[baseLabel] > 1 {
 						rowLabel = fmt.Sprintf("%s #%d", rowLabel, seenAuthorLabels[baseLabel])
 					}
-					rowBtn := ui.ButtonBase(c).
-						Label(rowLabel).
-						FillWidth().
-						Padding(4, 6).
-						Radius(8).
-						AlignItems(ui.Center).
-						Justify(ui.SpaceBetween).
-						Gap(8).
-						Wrap().
-						ClipX()
-					if rowActive {
-						rowBtn.Background(ColorBgMain).Border(1, ColorAccent)
-					} else if rowBtn.Hovered() {
-						rowBtn.Background(ColorHover)
-					}
-					rowBtn.Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Grow(1).Shrink(1).ClipX().Children(func() {
-							nameText := au.ResolvedName
-							if au.FolderName != "" && au.FolderName != au.ResolvedName {
-								nameText = fmt.Sprintf("%s → %s", au.FolderName, au.ResolvedName)
-							}
-							ui.Text(c, nameText).FontSize(12).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).ClipX().Children(func() {
+						rowBtn := ui.ButtonBase(c).
+							Label(rowLabel).
+							Grow(1).
+							Shrink(1).
+							Padding(4, 6).
+							Radius(8).
+							AlignItems(ui.Center).
+							Justify(ui.SpaceBetween).
+							Gap(8).
+							Wrap().
+							ClipX()
+						if rowActive {
+							rowBtn.Background(ColorBgMain).Border(1, ColorAccent)
+						} else if rowBtn.Hovered() {
+							rowBtn.Background(ColorHover)
+						}
+						rowBtn.Children(func() {
+							ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Grow(1).Shrink(1).ClipX().Children(func() {
+								nameText := au.ResolvedName
+								if au.FolderName != "" && au.FolderName != au.ResolvedName {
+									nameText = fmt.Sprintf("%s → %s", au.FolderName, au.ResolvedName)
+								}
+								ui.Text(c, nameText).FontSize(12).FontWeight(600).TextColor(ColorTextMain).SingleLine()
 
-							if au.SubscriptionName != "" && au.SubscriptionName != au.ResolvedName {
-								ui.Box(c).Padding(1, 6).Radius(4).Background(ColorAccentBg).Shrink(0).Children(func() {
-									ui.Text(c, "订阅："+au.SubscriptionName).FontSize(11).FontWeight(600).TextColor(ColorAccent).SingleLine()
+								if au.SubscriptionName != "" && au.SubscriptionName != au.ResolvedName {
+									ui.Box(c).Padding(1, 6).Radius(4).Background(ColorAccentBg).Shrink(0).Children(func() {
+										ui.Text(c, "订阅："+au.SubscriptionName).FontSize(11).FontWeight(600).TextColor(ColorAccent).SingleLine()
+									})
+								}
+
+								badgeText := fmt.Sprintf("本地分组 · %s", au.ResolvedUID)
+								badgeBg, badgeFg := ColorWarnBg, ColorTextMain
+								if au.ResolvedMid > 0 {
+									badgeText = fmt.Sprintf("UID %d · %s", au.ResolvedMid, localImportUIDSourceLabel(au.UIDSource))
+									badgeBg, badgeFg = ColorInfoBlueBg, ColorInfoBlue
+								}
+								ui.Box(c).Padding(1, 6).Radius(4).Background(badgeBg).Shrink(0).Children(func() {
+									ui.Text(c, badgeText).FontSize(11).FontWeight(600).TextColor(badgeFg).SingleLine()
 								})
-							}
-
-							badgeText := fmt.Sprintf("本地分组 · %s", au.ResolvedUID)
-							badgeBg, badgeFg := ColorWarnBg, ColorTextMain
-							if au.ResolvedMid > 0 {
-								badgeText = fmt.Sprintf("UID %d · %s", au.ResolvedMid, localImportUIDSourceLabel(au.UIDSource))
-								badgeBg, badgeFg = ColorInfoBlueBg, ColorInfoBlue
-							}
-							ui.Box(c).Padding(1, 6).Radius(4).Background(badgeBg).Shrink(0).Children(func() {
-								ui.Text(c, badgeText).FontSize(11).FontWeight(600).TextColor(badgeFg).SingleLine()
+								if au.PendingAutoCache {
+									ui.Box(c).Padding(1, 6).Radius(4).Background(ColorWarnBg).Shrink(0).Children(func() {
+										ui.Text(c, "待自动缓存（默认不勾选）").FontSize(11).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+									})
+								}
 							})
-							if au.PendingAutoCache {
-								ui.Box(c).Padding(1, 6).Radius(4).Background(ColorWarnBg).Shrink(0).Children(func() {
-									ui.Text(c, "待自动缓存（默认不勾选）").FontSize(11).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-								})
+							var cntParts []string
+							if au.ReadyCount > 0 {
+								cntParts = append(cntParts, fmt.Sprintf("待导入 %d", au.ReadyCount))
+							}
+							if au.PossibleDuplicateCount > 0 {
+								cntParts = append(cntParts, fmt.Sprintf("疑似重复 %d", au.PossibleDuplicateCount))
+							}
+							if au.PendingAutoCacheCount > 0 {
+								cntParts = append(cntParts, fmt.Sprintf("待自动缓存 %d", au.PendingAutoCacheCount))
+							}
+							if au.SilentM4SCount > 0 {
+								cntParts = append(cntParts, fmt.Sprintf("静音 %d", au.SilentM4SCount))
+							}
+							if au.AlreadyCachedCount > 0 {
+								cntParts = append(cntParts, fmt.Sprintf("已缓存 %d", au.AlreadyCachedCount))
+							}
+							if au.EmptyDirCount > 0 {
+								cntParts = append(cntParts, fmt.Sprintf("空目录 %d", au.EmptyDirCount))
+							}
+							if len(cntParts) > 0 {
+								ui.Text(c, strings.Join(cntParts, " · ")).FontSize(11).TextColor(ColorTextMuted).SingleLine().Shrink(0)
 							}
 						})
-						var cntParts []string
-						if au.ReadyCount > 0 {
-							cntParts = append(cntParts, fmt.Sprintf("待导入 %d", au.ReadyCount))
+						if rowBtn.Clicked() {
+							if st.SubFilter == subKey {
+								st.SubFilter = ""
+							} else {
+								st.SubFilter = subKey
+							}
 						}
-						if au.PendingAutoCacheCount > 0 {
-							cntParts = append(cntParts, fmt.Sprintf("待自动缓存 %d", au.PendingAutoCacheCount))
-						}
-						if au.SilentM4SCount > 0 {
-							cntParts = append(cntParts, fmt.Sprintf("静音 %d", au.SilentM4SCount))
-						}
-						if au.AlreadyCachedCount > 0 {
-							cntParts = append(cntParts, fmt.Sprintf("已缓存 %d", au.AlreadyCachedCount))
-						}
-						if au.EmptyDirCount > 0 {
-							cntParts = append(cntParts, fmt.Sprintf("空目录 %d", au.EmptyDirCount))
-						}
-						if len(cntParts) > 0 {
-							ui.Text(c, strings.Join(cntParts, " · ")).FontSize(11).TextColor(ColorTextMuted).SingleLine().Shrink(0)
+
+						if folder := strings.TrimSpace(au.FolderName); folder != "" {
+							editingThis := st.EditingAuthor == folder
+							hasOverride := strings.TrimSpace(st.AuthorUIDOverrides[folder]) != ""
+							bindText := "绑定 UID"
+							if editingThis {
+								bindText = "收起"
+							} else if hasOverride {
+								bindText = "已绑定"
+							} else if au.ResolvedMid > 0 {
+								bindText = "改绑"
+							}
+							bindBtn := ui.ButtonBase(c).
+								Label("绑定作者 UID："+folder).
+								Padding(2, 8).
+								Radius(999).
+								Border(1, ColorBorder).
+								Shrink(0)
+							if editingThis || hasOverride {
+								bindBtn.Background(ColorAccentBg).BorderColor(ColorAccent)
+							} else if bindBtn.Hovered() {
+								bindBtn.Background(ColorHover)
+							}
+							bindBtn.Children(func() {
+								col := ColorTextMuted
+								if editingThis || hasOverride || au.ResolvedMid <= 0 {
+									col = ColorAccent
+								}
+								ui.Text(c, bindText).FontSize(11).FontWeight(600).TextColor(col).SingleLine()
+							})
+							if bindBtn.Clicked() {
+								a.openLocalImportAuthorBindEditor(au)
+							}
 						}
 					})
-					if rowBtn.Clicked() {
-						if st.SubFilter == subKey {
-							st.SubFilter = ""
-						} else {
-							st.SubFilter = subKey
-						}
+
+					if folder := strings.TrimSpace(au.FolderName); folder != "" && st.EditingAuthor == folder {
+						a.renderLocalImportAuthorOverrideEditor(c, folder, subAccOpts)
 					}
 				}
 				if !st.AuthorsExpanded && len(visibleAuthors) > defaultAuthorLimit {
@@ -929,6 +1258,11 @@ func (a *App) renderLocalImportCandidateRow(c *ui.Context, idx int, cand service
 			ui.Box(c).Padding(1, 6).Radius(4).Background(badgeBg).Shrink(0).Children(func() {
 				ui.Text(c, badgeText).FontSize(11).FontWeight(600).TextColor(badgeFg).SingleLine()
 			})
+			if cand.PossibleDuplicate {
+				ui.Box(c).Padding(1, 6).Radius(4).Background(ColorWarnBg).Shrink(0).Children(func() {
+					ui.Text(c, "疑似重复").FontSize(11).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+				})
+			}
 			if cand.Status == service.LocalImportStatusPendingAutoCache && cand.SilentM4S {
 				ui.Box(c).Padding(1, 6).Radius(4).Background(ColorBgSecondary).Shrink(0).Children(func() {
 					ui.Text(c, "静音 .m4s").FontSize(11).FontWeight(600).TextColor(ColorTextMuted).SingleLine()
@@ -973,6 +1307,9 @@ func (a *App) renderLocalImportCandidateRow(c *ui.Context, idx int, cand service
 		if cand.DanmakuCount > 0 {
 			meta = append(meta, fmt.Sprintf("弹幕 %d", cand.DanmakuCount))
 		}
+		if cand.DuplicateHint != "" {
+			meta = append(meta, cand.DuplicateHint)
+		}
 		if cand.Reason != "" {
 			meta = append(meta, cand.Reason)
 		}
@@ -980,4 +1317,67 @@ func (a *App) renderLocalImportCandidateRow(c *ui.Context, idx int, cand service
 			ui.Text(c, strings.Join(meta, " · ")).FontSize(11).TextColor(ColorTextMuted).MaxLines(2)
 		}
 	})
+}
+
+func (a *App) renderLocalImportAuthorOverrideEditor(c *ui.Context, folder string, subAccOpts []localImportSubAccountOpt) {
+	st := &a.LocalImport
+	ui.Column(c).
+		Label("作者 UID 绑定面板："+folder).
+		FillWidth().
+		Padding(8, 10).
+		Radius(8).
+		Background(ColorBgMain).
+		Border(1, ColorBorder).
+		Gap(6).
+		ClipX().
+		Children(func() {
+			ui.Text(c, fmt.Sprintf("将文件夹「%s」绑定到指定 B 站 UP 主 UID（用于改名 UP 或未自动匹配的作者）：", folder)).
+				FontSize(11).TextColor(ColorTextMuted).MaxLines(2)
+			if len(subAccOpts) > 0 {
+				const placeholderOpt = "选择已订阅 B 站账号…"
+				labels := make([]string, 0, len(subAccOpts)+1)
+				labels = append(labels, placeholderOpt)
+				byLabel := make(map[string]string, len(subAccOpts))
+				for _, opt := range subAccOpts {
+					labels = append(labels, opt.Label)
+					byLabel[opt.Label] = opt.UID
+				}
+				if st.EditingSubChoice == "" {
+					st.EditingSubChoice = placeholderOpt
+				}
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().ClipX().Children(func() {
+					ui.Text(c, "从已订阅选择").FontSize(11).TextColor(ColorTextMuted).SingleLine().Shrink(0)
+					sel := ui.Select(c, &st.EditingSubChoice, labels).Label("选择关联订阅账号：" + folder)
+					if sel.Changed() {
+						if uid, ok := byLabel[st.EditingSubChoice]; ok {
+							st.EditingUIDInput = uid
+							st.EditingErr = ""
+						}
+					}
+				})
+			}
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().ClipX().Children(func() {
+				inp := ui.TextInput(c, &st.EditingUIDInput).
+					Label("输入作者数字 UID：" + folder).
+					Placeholder("输入 B 站数字 UID（例如 123456）").
+					Grow(1)
+				if inp.Submitted() && !inp.Composing() {
+					a.commitLocalImportAuthorOverride(folder, st.EditingUIDInput)
+				}
+				if AccentPillButton(c, "确认绑定", "确认绑定作者 UID："+folder).Shrink(0).Clicked() {
+					a.commitLocalImportAuthorOverride(folder, st.EditingUIDInput)
+				}
+				if strings.TrimSpace(st.AuthorUIDOverrides[folder]) != "" {
+					if OutlinePillButton(c, "清除绑定", "清除作者 UID 绑定："+folder).Shrink(0).Clicked() {
+						a.clearLocalImportAuthorOverride(folder)
+					}
+				}
+				if OutlinePillButton(c, "取消", "取消绑定作者 UID").Shrink(0).Clicked() {
+					a.resetLocalImportOverrideEditor()
+				}
+			})
+			if st.EditingErr != "" {
+				ui.Text(c, st.EditingErr).Label("作者 UID 绑定错误").FontSize(11).TextColor(ColorError).MaxLines(2)
+			}
+		})
 }

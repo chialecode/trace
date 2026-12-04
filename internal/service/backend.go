@@ -548,7 +548,7 @@ func NewBackend(opts Options) (*Backend, error) {
 	})
 	liveMgr.RegisterSiteProvider(dyAdapter)
 	liveMgr.SetSiteBackoffChecker(func(siteID site.ID) (bool, time.Time) {
-		return subMgr.IsSiteInBackoff(string(siteID))
+		return subMgr.IsSiteLiveInBackoff(string(siteID))
 	})
 	dlMgr.SetSiteBackoffChecker(func(siteID site.ID) (bool, time.Time) {
 		return subMgr.IsSiteInBackoff(string(siteID))
@@ -598,21 +598,39 @@ func NewBackend(opts Options) (*Backend, error) {
 	biliClient.SetAccountReplacingHandler(func() {
 		b.pauseSiteActiveWorkAsync(site.Bilibili, "auth_required", "哔哩哔哩登录账号已变更，任务已暂停")
 	})
-	biliClient.SetAutomaticRequestHandlers(subMgr.AutomaticRequestAllowed, subMgr.RecordAutomaticStop)
+	biliClient.SetAutomaticRequestHandlersFor(
+		func(source string) error {
+			return subMgr.SiteAutomaticRequestAllowedFor(string(site.Bilibili), source)
+		},
+		func(source, kind string) {
+			if source == "cache_queue" && kind == site.ErrKindRiskControl && b.queue != nil && b.queue.isRunningSiteBackfill(site.Bilibili) {
+				return
+			}
+			subMgr.RecordSiteAutomaticStopFor(string(site.Bilibili), source, kind)
+		},
+	)
 	dyClient.SetAutomaticRequestHandlers(
 		func(_ context.Context, source string, _ string) error {
 			return subMgr.SiteAutomaticRequestAllowedFor(string(site.Douyin), source)
 		},
-		func(_ string, err error) {
-			subMgr.RecordSiteAutomaticStop(string(site.Douyin), site.KindOf(err))
+		func(source string, err error) {
+			kind := site.KindOf(err)
+			if source == "cache_queue" && kind == site.ErrKindRiskControl && b.queue != nil && b.queue.isRunningSiteBackfill(site.Douyin) {
+				return
+			}
+			subMgr.RecordSiteAutomaticStopFor(string(site.Douyin), source, kind)
 		},
 	)
 	wbClient.SetAutomaticRequestHandlers(
 		func(_ context.Context, source string, _ string) error {
 			return subMgr.SiteAutomaticRequestAllowedFor(string(site.Weibo), source)
 		},
-		func(_ string, err error) {
-			subMgr.RecordSiteAutomaticStop(string(site.Weibo), site.KindOf(err))
+		func(source string, err error) {
+			kind := site.KindOf(err)
+			if source == "cache_queue" && kind == site.ErrKindRiskControl && b.queue != nil && b.queue.isRunningSiteBackfill(site.Weibo) {
+				return
+			}
+			subMgr.RecordSiteAutomaticStopFor(string(site.Weibo), source, kind)
 		},
 	)
 	xClient.SetAutomaticRequestHandlers(
@@ -955,7 +973,9 @@ func (b *Backend) onManualSiteRequestSuccess(sid site.ID) {
 	if b == nil || b.subs == nil || !sid.Valid() {
 		return
 	}
-	if active, _ := b.subs.IsSiteInBackoff(string(sid)); active {
+	active, _ := b.subs.IsSiteInBackoff(string(sid))
+	liveActive, _ := b.subs.IsSiteLiveInBackoff(string(sid))
+	if active || liveActive {
 		b.subs.ClearSiteBackoff(string(sid))
 	}
 }

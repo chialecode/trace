@@ -790,11 +790,7 @@ func (a *App) cachedDetailPost(item library.ItemMetadata) PostCardData {
 }
 
 func isSyntheticLocalID(rawID string) bool {
-	s := strings.ToLower(strings.TrimSpace(rawID))
-	if idx := strings.LastIndex(s, ":"); idx >= 0 {
-		s = strings.TrimSpace(s[idx+1:])
-	}
-	return strings.HasPrefix(s, "legacy_")
+	return library.IsSyntheticLocalID(rawID)
 }
 
 func libraryItemParseInput(item library.ItemMetadata) string {
@@ -905,15 +901,18 @@ func (a *App) renderOfflineCacheDecisionStrip(c *ui.Context, item library.ItemMe
 	if a.CurrentRoute != RouteLibraryItem {
 		return
 	}
-	isPaused := library.IsAutoRecheckSkipped(item)
-	isVersionReleased := library.IsAutoRecheckVersionReleased(item)
+	isSynthetic := item.IsSyntheticLocal()
+	isPaused := !isSynthetic && library.IsAutoRecheckSkipped(item)
+	isVersionReleased := !isSynthetic && library.IsAutoRecheckVersionReleased(item)
 	hasIgnored := len(item.IgnoredMissing) > 0
-	if !hasIgnored && !isPaused {
+	if !isSynthetic && !hasIgnored && !isPaused {
 		return
 	}
 
 	var headline string
 	switch {
+	case isSynthetic:
+		headline = "本地导入的离线归档 · 不参与源站补全"
 	case hasIgnored && isPaused:
 		headline = fmt.Sprintf("已忽略 %d 项失效/受限附件 · 已暂停自动补全", len(item.IgnoredMissing))
 	case isPaused:
@@ -926,6 +925,8 @@ func (a *App) renderOfflineCacheDecisionStrip(c *ui.Context, item library.ItemMe
 
 	var subtitle string
 	switch {
+	case isSynthetic:
+		subtitle = "此条目来自本地视频目录导入，没有原站视频编号，仅在本地保留播放与管理。"
 	case isPaused:
 		subtitle = "当前缓存标准下将跳过自动补全；若后续缓存标准升级会自动复查一次，也可随时在此恢复自动补全。"
 	case isVersionReleased:

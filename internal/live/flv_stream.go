@@ -3,6 +3,7 @@ package live
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -20,10 +21,29 @@ import (
 )
 
 const (
-	defaultFLVConnectTimeout = 10 * time.Second
-	defaultFLVIdleTimeout    = 15 * time.Second
-	flvReadBufferSize        = 64 << 10 // 64 KiB buffered reader over FLV stream
+	defaultFLVConnectTimeout      = 10 * time.Second
+	defaultFLVMultiConnectTimeout = 6 * time.Second
+	defaultFLVIdleTimeout         = 15 * time.Second
+	flvReadBufferSize             = 64 << 10 // 64 KiB buffered reader over FLV stream
 )
+
+var (
+	flvConnectTimeout      = defaultFLVConnectTimeout
+	flvMultiConnectTimeout = defaultFLVMultiConnectTimeout
+)
+
+func flvCandidateConnectTimeout(index, total int) time.Duration {
+	if total > 1 && index < total-1 {
+		if flvMultiConnectTimeout > 0 {
+			return flvMultiConnectTimeout
+		}
+		return defaultFLVMultiConnectTimeout
+	}
+	if flvConnectTimeout > 0 {
+		return flvConnectTimeout
+	}
+	return defaultFLVConnectTimeout
+}
 
 type activeFLVConn struct {
 	body      io.ReadCloser
@@ -80,11 +100,26 @@ func (m *Manager) recordFLVPartWithTransport(
 	partPath string,
 ) (written int64, result error) {
 	partBase := filepath.Base(partPath)
+	m.mu.Lock()
+	sess.lastPartURLCount = len(urls)
+	sess.lastPartSawSlow = false
+	sess.lastPartDurationSec = 0
+	if *connPtr != nil {
+		sess.lastPartSourceURL = (*connPtr).sourceURL
+	} else if len(urls) > 0 {
+		sess.lastPartSourceURL = urls[0]
+	} else {
+		sess.lastPartSourceURL = ""
+	}
+	m.mu.Unlock()
 	if *connPtr == nil {
 		m.mu.Lock()
 		idleDur := m.flvIdleTimeout
 		m.mu.Unlock()
 		body, openedURL, err := openHTTPFLVStreamWithCallback(ctx, transport, urls, idleDur, func(failedURL string) {
+			m.mu.Lock()
+			sess.lastPartSourceURL = failedURL
+			m.mu.Unlock()
 			if ctx.Err() == nil {
 				m.noteSessionFailedHost(sess, failedURL)
 			}
@@ -92,6 +127,9 @@ func (m *Manager) recordFLVPartWithTransport(
 		if err != nil {
 			return 0, err
 		}
+		m.mu.Lock()
+		sess.lastPartSourceURL = openedURL
+		m.mu.Unlock()
 		m.markSessionReconnected(sess, m.now(), true, partBase)
 		remuxer := NewFLVRemuxer(bufio.NewReaderSize(body, flvReadBufferSize), FLVRemuxOptions{})
 		*connPtr = &activeFLVConn{
@@ -111,13 +149,39 @@ func (m *Manager) recordFLVPartWithTransport(
 
 	_, _, _, cpInterval := m.hlsTimeouts()
 	var checkpointedBytes int64
+	var syncedBytes int64
 	var lastCheckpointAt time.Time
 	var lastCPCodec string
 	var lastCPDur float64
 	var lastCPIncidents int
 	var lastCPSlow bool
 
+	syncFLVFile := func(bytesWritten int64) error {
+		m.mu.Lock()
+		syncFn := m.flvSyncFunc
+		m.mu.Unlock()
+		syncStart := time.Now()
+		var sErr error
+		if syncFn != nil {
+			sErr = syncFn(f)
+		} else {
+			sErr = f.Sync()
+		}
+		if sErr != nil {
+			return sErr
+		}
+		syncedBytes = bytesWritten
+		if dur := time.Since(syncStart); dur >= slowLiveIOThreshold {
+			m.logEvent("WARN", "live slow_io: op=flv_fsync site=%s room=%s part=%s bytes=%d dur_ms=%d",
+				liveLogSite(sess), liveLogRoom(sess), partBase, bytesWritten, dur.Milliseconds())
+		}
+		return nil
+	}
+
 	flushFLVCheckpoint := func(bytesWritten int64, durSec float64, codec string) error {
+		if err := syncFLVFile(bytesWritten); err != nil {
+			return err
+		}
 		if err := m.saveCheckpoint(sess, func(meta *library.ItemMetadata) {
 			if codec != "" {
 				meta.Live.Codec = codec
@@ -139,16 +203,13 @@ func (m *Manager) recordFLVPartWithTransport(
 	}
 
 	defer func() {
-		syncStart := time.Now()
-		if sErr := f.Sync(); sErr != nil && result == nil {
-			result = sErr
-		} else if dur := time.Since(syncStart); dur >= slowLiveIOThreshold {
-			m.logEvent("WARN", "live slow_io: op=flv_fsync site=%s room=%s part=%s bytes=%d dur_ms=%d",
-				liveLogSite(sess), liveLogRoom(sess), partBase, written, dur.Milliseconds())
-		}
 		if written > checkpointedBytes {
 			if cpErr := flushFLVCheckpoint(written, lastCPDur, lastCPCodec); cpErr != nil && result == nil {
 				result = cpErr
+			}
+		} else if written > syncedBytes {
+			if sErr := syncFLVFile(written); sErr != nil && result == nil {
+				result = sErr
 			}
 		}
 		if cErr := f.Close(); cErr != nil && result == nil {
@@ -167,7 +228,7 @@ func (m *Manager) recordFLVPartWithTransport(
 		delta := cp.BytesWritten - prevBytes
 		deltaDur := cp.DurationSec - prevDur
 		if delta > 0 {
-			m.observeTransferSpeed(sess, prevCheckAt, checkNow, delta, deltaDur, partBase)
+			m.observeFLVTransferSpeed(sess, prevCheckAt, checkNow, delta, deltaDur, partBase)
 			prevBytes = cp.BytesWritten
 			written = cp.BytesWritten
 			m.addSessionBytes(sess, delta)
@@ -180,6 +241,9 @@ func (m *Manager) recordFLVPartWithTransport(
 		m.mu.Lock()
 		sess.wroteMedia = true
 		sess.selectionWroteMedia = true
+		if cp.DurationSec > sess.lastPartDurationSec {
+			sess.lastPartDurationSec = cp.DurationSec
+		}
 		// Keep HTTP-FLV GOP chunk numbering isolated from HLS MEDIA-SEQUENCE tracking.
 		sess.lastSequence = 0
 		sess.hasSequence = false
@@ -189,6 +253,9 @@ func (m *Manager) recordFLVPartWithTransport(
 		}
 		incCount := len(sess.incidents)
 		slowActive := sess.slow.activeIdx >= 0
+		if slowActive {
+			sess.lastPartSawSlow = true
+		}
 		m.mu.Unlock()
 
 		m.commitSessionPart(sess, cp.BytesWritten, cp.DurationSec)
@@ -204,8 +271,8 @@ func (m *Manager) recordFLVPartWithTransport(
 		} else if cp.Codec != "" {
 			lastCPCodec = cp.Codec
 		}
-		// Advance prevCheckAt after checkpoint persistence so local disk/manifest I/O
-		// wait is never charged against the next chunk's network download speed.
+		// Advance prevCheckAt after fsync and checkpoint persistence so local disk
+		// or manifest I/O wait is never charged against the next chunk's network speed.
 		prevCheckAt = m.now()
 		return nil
 	})
@@ -216,6 +283,11 @@ func (m *Manager) recordFLVPartWithTransport(
 	if cp.DurationSec > lastCPDur {
 		lastCPDur = cp.DurationSec
 	}
+	m.mu.Lock()
+	if lastCPDur > sess.lastPartDurationSec {
+		sess.lastPartDurationSec = lastCPDur
+	}
+	m.mu.Unlock()
 	if cp.Codec != "" {
 		lastCPCodec = cp.Codec
 	}
@@ -259,11 +331,13 @@ func openHTTPFLVStreamWithCallback(ctx context.Context, transport site.MediaTran
 		return nil, "", &site.Error{Site: transport.Site, Kind: site.ErrKindUnavailable, Message: "直播拉流地址列表为空"}
 	}
 
-	httpClient, tr := newLiveTransportClientWithTransport(transport, defaultFLVConnectTimeout)
 	var lastErr error
-	for _, targetURL := range cleanURLs {
+	for idx, targetURL := range cleanURLs {
+		connectTimeout := flvCandidateConnectTimeout(idx, len(cleanURLs))
+		httpClient, tr := newFLVTransportClientWithTransport(transport, connectTimeout)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 		if err != nil {
+			tr.CloseIdleConnections()
 			lastErr = &site.Error{
 				Site:    transport.Site,
 				Kind:    site.ErrKindNetwork,
@@ -276,11 +350,11 @@ func openHTTPFLVStreamWithCallback(ctx context.Context, transport site.MediaTran
 
 		resp, err := httpClient.Do(req)
 		if err != nil {
+			tr.CloseIdleConnections()
 			var se *site.Error
 			if errors.As(err, &se) {
 				lastErr = se
 				if site.IsRoundStop(se) {
-					tr.CloseIdleConnections()
 					return nil, "", se
 				}
 				if onFail != nil {
@@ -303,10 +377,10 @@ func openHTTPFLVStreamWithCallback(ctx context.Context, transport site.MediaTran
 		if resp.StatusCode != http.StatusOK {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
+			tr.CloseIdleConnections()
 			se := mapLiveHTTPStatus(transport.Site, resp.StatusCode)
 			lastErr = se
 			if site.IsRoundStop(se) {
-				tr.CloseIdleConnections()
 				return nil, "", se
 			}
 			if onFail != nil {
@@ -317,9 +391,14 @@ func openHTTPFLVStreamWithCallback(ctx context.Context, transport site.MediaTran
 
 		ct := strings.TrimSpace(resp.Header.Get("Content-Type"))
 		if badErr := checkLiveFLVContentType(transport.Site, ct); badErr != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
 			tr.CloseIdleConnections()
-			return nil, "", badErr
+			lastErr = badErr
+			if onFail != nil {
+				onFail(targetURL)
+			}
+			continue
 		}
 
 		timeoutSec := max(1, int(idleTimeout.Seconds()))
@@ -332,11 +411,17 @@ func openHTTPFLVStreamWithCallback(ctx context.Context, transport site.MediaTran
 		})
 		return &transportCloseReadCloser{ReadCloser: idleBody, tr: tr}, targetURL, nil
 	}
-	tr.CloseIdleConnections()
 	if lastErr != nil {
 		return nil, "", lastErr
 	}
 	return nil, "", &site.Error{Site: transport.Site, Kind: site.ErrKindNetwork, Message: "无法连接任何直播流节点"}
+}
+
+func newFLVTransportClientWithTransport(spec site.MediaTransportSpec, connectTimeout time.Duration) (*http.Client, *http.Transport) {
+	client, tr := newLiveTransportClientWithTransport(spec, connectTimeout)
+	tr.ForceAttemptHTTP2 = false
+	tr.TLSNextProto = make(map[string]func(authority string, c *tls.Conn) http.RoundTripper)
+	return client, tr
 }
 
 func newLiveTransportClient(spec site.MediaTransportSpec, connectTimeout time.Duration) *http.Client {

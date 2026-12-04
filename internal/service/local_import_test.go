@@ -24,6 +24,7 @@ import (
 	"github.com/chialecode/trace/internal/appdirs"
 	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
+	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/subscription"
 )
@@ -1270,4 +1271,211 @@ func keysOf(m map[string]LocalBilibiliCandidate) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+func TestLocalImportSyntheticLegacyExcludedFromBackfillResumeAndProbe(t *testing.T) {
+	b, httpCalls := localImportTestBackend(t, nil)
+	// Seed a mock logged-in Bilibili credential so Resume*AutoRecheck auth gate passes.
+	if _, err := b.cred.SaveManual("SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
+		t.Fatalf("SaveManual: %v", err)
+	}
+
+	// 1. Import a metadata-less local Bilibili video (generates synthetic legacy_<12hex>).
+	srcRoot := t.TempDir()
+	mp4Bytes := buildSyntheticLocalMP4(t, 60, true, false)
+	writeTestFile(t, filepath.Join(srcRoot, "离线存档作者", "2024-06-15 离线合成视频", "1 正片.mp4"), mp4Bytes)
+
+	plan, err := b.ScanLocalBilibiliVideos(context.Background(), srcRoot, LocalBilibiliScanOptions{}, nil)
+	if err != nil {
+		t.Fatalf("ScanLocalBilibiliVideos: %v", err)
+	}
+	if len(plan.Candidates) != 1 || !library.IsSyntheticLocalID(plan.Candidates[0].RawID) {
+		t.Fatalf("expected 1 synthetic legacy_* candidate, got %+v", plan.Candidates)
+	}
+	legacyKey := plan.Candidates[0].ItemKey
+
+	sum, err := b.ApplyLocalBilibiliImport(context.Background(), plan, LocalBilibiliImportOptions{}, nil)
+	if err != nil || sum.Imported != 1 {
+		t.Fatalf("ApplyLocalBilibiliImport: sum=%+v err=%v", sum, err)
+	}
+
+	// 2. Seed one real BVID video that is legitimately paused (positive control).
+	realKey := seedLibraryVideo(t, b, 9001, "真实作者", "BV17x411w7KC", "真实暂停视频",
+		time.Date(2024, 6, 16, 12, 0, 0, 0, localImportShanghaiLoc).Unix(), 2, mp4Bytes, nil)
+
+	// 3. BackfillSummary MUST NOT count synthetic legacy_* items in PausedAutoRecheckItems or BilibiliItems.
+	bfSum, err := b.BackfillSummary()
+	if err != nil {
+		t.Fatalf("BackfillSummary: %v", err)
+	}
+	if bfSum.BilibiliItems != 0 || bfSum.PausedAutoRecheckItems != 1 {
+		t.Fatalf("BackfillSummary = %+v, want BilibiliItems=0 PausedAutoRecheckItems=1 (excluding legacy_*)", bfSum)
+	}
+
+	// 4. ResumeItemAutoRecheck must reject synthetic legacy_* items cleanly.
+	if _, err := b.ResumeItemAutoRecheck(legacyKey); !site.IsKind(err, site.ErrKindBadRequest) {
+		t.Fatalf("ResumeItemAutoRecheck(legacy) err=%v, want ErrKindBadRequest", err)
+	}
+
+	// 5. ResumeAllAutoRecheck must resume ONLY the real BVID item, never synthetic legacy_*.
+	resumed, err := b.ResumeAllAutoRecheck()
+	if err != nil || resumed != 1 {
+		t.Fatalf("ResumeAllAutoRecheck: resumed=%d err=%v, want resumed=1", resumed, err)
+	}
+	legacyMeta, ok, err := b.lib.GetItem(legacyKey)
+	if err != nil || !ok {
+		t.Fatalf("GetItem(legacy): ok=%v err=%v", ok, err)
+	}
+	if !legacyMeta.SkipAutoRecheck {
+		t.Fatal("ResumeAllAutoRecheck must not clear SkipAutoRecheck on synthetic legacy_* item")
+	}
+	realMeta, ok, err := b.lib.GetItem(realKey)
+	if err != nil || !ok || realMeta.SkipAutoRecheck {
+		t.Fatalf("expected real BVID item to be resumed, got ok=%v skip=%v err=%v", ok, realMeta.SkipAutoRecheck, err)
+	}
+
+	// 6. Simulate a future BilibiliVideoStandardVersion bump (or manually cleared SkipAutoRecheck):
+	//    legacy_* item MUST STILL be hard-excluded from backfill scan, execution, and video probing with 0 HTTP calls!
+	legacyMeta.SkipAutoRecheck = false
+	legacyMeta.SkipAutoRecheckVersion = 0
+	legacyMeta.CacheStandardVersion = 0
+	if _, err := b.lib.SaveItemMetadataOnly(legacyMeta.ItemDir, legacyMeta); err != nil {
+		t.Fatalf("SaveItemMetadataOnly(legacy): %v", err)
+	}
+
+	cands, paused, err := b.scanSiteBackfillCandidatesWithPaused(site.Bilibili, nil)
+	if err != nil {
+		t.Fatalf("scanSiteBackfillCandidatesWithPaused: %v", err)
+	}
+	for _, c := range cands {
+		if c.ItemKey == legacyKey || c.IsSyntheticLocal() {
+			t.Fatalf("synthetic legacy_* item leaked into backfill candidates: %+v", c)
+		}
+	}
+	if paused != 0 {
+		t.Fatalf("expected paused=0 after real item resumed, got %d", paused)
+	}
+
+	enq, postInspect, conflict, err := b.executeOneSiteBackfillItem(context.Background(), site.Bilibili, legacyMeta)
+	if err != nil || !enq.probedNoTask || postInspect != nil || conflict != nil {
+		t.Fatalf("executeOneSiteBackfillItem(legacy): enq=%+v post=%v conflict=%v err=%v", enq, postInspect != nil, conflict, err)
+	}
+	enq2, err := b.probeBilibiliCachedVideo(context.Background(), bilibili.UserVideoItem{BVID: legacyMeta.RawID, Title: legacyMeta.Title}, legacyMeta, CacheQueueOriginBackfill, legacyMeta.Author.Mid)
+	if err != nil || !enq2.probedNoTask {
+		t.Fatalf("probeBilibiliCachedVideo(legacy): enq=%+v err=%v", enq2, err)
+	}
+	if got := httpCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 HTTP calls for synthetic legacy_* backfill/probe, got %d", got)
+	}
+}
+
+func TestLocalImportFuzzyLibraryDedupCrossFolderOverlapAndLiveOverrides(t *testing.T) {
+	b, httpCalls := localImportTestBackend(t, nil)
+
+	// Subscribed author (fullCache=false so items classify as Ready, not PendingAutoCache).
+	sub, err := b.subs.Create("测试绑定订阅", "", []subscription.AccountRef{
+		{Site: "bilibili", UID: "91001", Name: "新昵称作者"},
+	}, subscription.SubRules{ScheduledCheck: true, FullCache: false})
+	if err != nil {
+		t.Fatalf("subs.Create: %v", err)
+	}
+
+	// Seed an existing cached video under mid=91001 with cover A and duration ~2s.
+	mp4Lib := buildSyntheticLocalMP4(t, 60, true, false)
+	covLib := buildSyntheticJPEG(t, 64, 36, 1)
+	pubTs := time.Date(2025, 6, 10, 12, 0, 0, 0, localImportShanghaiLoc).Unix()
+	libKey := seedLibraryVideo(t, b, 91001, "新昵称作者", "BV17x411w7KC", "测试高相似度标题", pubTs, 2, mp4Lib, covLib)
+
+	// Build local directory with:
+	// 1. Renamed author folder "旧昵称目录" containing:
+	//    - same-day extended title + DIFFERENT cover bytes + DIFFERENT MP4 bytes (same duration 60 frames = 2s)
+	//    - same-day completely different title (negative control -> must NOT be flagged as duplicate!)
+	// 2. Overlapping cross-folder parts in "独立作者":
+	//    - 2P folder: P1 (mp4A) + P2 (mp4B)
+	//    - 1P folder: P1 (identical bytes to mp4A!) -> strict subset -> PossibleDuplicate!
+	//    - Another 2P folder: P1 (mp4C) + P2 (identical bytes to mp4B!) -> partial overlap -> PossibleDuplicate!
+	srcRoot := t.TempDir()
+	mp4LocalSimilar := buildSyntheticLocalMP4(t, 60, true, true) // moov after mdat => distinct SHA from mp4Lib, same 2s duration
+	covLocalDiff := buildSyntheticJPEG(t, 64, 36, 9)             // distinct cover bytes from covLib
+	mp4Unrelated := buildSyntheticLocalMP4(t, 63, true, false)   // distinct SHA from mp4Lib (~2.1s, still within 1.5s)
+	mp4Part1 := buildSyntheticLocalMP4(t, 45, true, false)
+	mp4Part2 := buildSyntheticLocalMP4(t, 75, true, false)
+	mp4Part3 := buildSyntheticLocalMP4(t, 90, true, false)
+
+	writeTestFile(t, filepath.Join(srcRoot, "旧昵称目录", "2025-06-10 测试高相似度标题——扩展副标题", "1 正片.mp4"), mp4LocalSimilar)
+	writeTestFile(t, filepath.Join(srcRoot, "旧昵称目录", "2025-06-10 测试高相似度标题——扩展副标题", "1 正片.jpg"), covLocalDiff)
+	writeTestFile(t, filepath.Join(srcRoot, "旧昵称目录", "2025-06-10 完全不相关的日常记录", "1 正片.mp4"), mp4Unrelated)
+
+	writeTestFile(t, filepath.Join(srcRoot, "独立作者", "2025-06-15 A合集双P", "1 第一段.mp4"), mp4Part1)
+	writeTestFile(t, filepath.Join(srcRoot, "独立作者", "2025-06-15 A合集双P", "2 第二段.mp4"), mp4Part2)
+	writeTestFile(t, filepath.Join(srcRoot, "独立作者", "2025-06-15 B单P重复切片", "1 第一段.mp4"), mp4Part1)
+	writeTestFile(t, filepath.Join(srcRoot, "独立作者", "2025-06-15 C部分重叠双P", "1 第三段.mp4"), mp4Part3)
+	writeTestFile(t, filepath.Join(srcRoot, "独立作者", "2025-06-15 C部分重叠双P", "2 第二段.mp4"), mp4Part2)
+
+	// Start scan WITHOUT overrides first.
+	job, err := b.StartLocalBilibiliScan(srcRoot, LocalBilibiliScanOptions{})
+	if err != nil {
+		t.Fatalf("StartLocalBilibiliScan: %v", err)
+	}
+	waitTransfer(t, b, job.ID, TransferReady)
+	plan, ok := b.LocalBilibiliScanPlan(job.ID)
+	if !ok {
+		t.Fatal("expected ready scan plan")
+	}
+
+	byTitle := map[string]LocalBilibiliCandidate{}
+	for _, c := range plan.Candidates {
+		byTitle[c.Title] = c
+	}
+
+	// Before override: "旧昵称目录" is unmatched synthetic local_*, so fuzzy library dedup has no AuthorMid yet.
+	simBefore := byTitle["测试高相似度标题——扩展副标题"]
+	if simBefore.AuthorMid != 0 || simBefore.UIDSource != LocalUIDSourceSynthetic || simBefore.PossibleDuplicate {
+		t.Fatalf("before override: expected synthetic non-dup candidate, got %+v", simBefore)
+	}
+
+	// Cross-folder overlap MUST already be detected:
+	// A合集双P stays clean & selected; B单P重复切片 (subset) and C部分重叠双P (partial) are flagged & unchecked.
+	if c := byTitle["A合集双P"]; c.PossibleDuplicate || !c.Selected {
+		t.Fatalf("A合集双P should be clean & selected, got %+v", c)
+	}
+	if c := byTitle["B单P重复切片"]; !c.PossibleDuplicate || c.Selected || !strings.Contains(c.DuplicateHint, "A合集双P") {
+		t.Fatalf("B单P重复切片 should be flagged as subset duplicate of A合集双P, got %+v", c)
+	}
+	if c := byTitle["C部分重叠双P"]; !c.PossibleDuplicate || c.Selected || !strings.Contains(c.DuplicateHint, "A合集双P") {
+		t.Fatalf("C部分重叠双P should be flagged as partial overlap with A合集双P, got %+v", c)
+	}
+	if plan.PossibleDuplicateCount != 2 {
+		t.Fatalf("PossibleDuplicateCount before override = %d, want 2", plan.PossibleDuplicateCount)
+	}
+
+	// Now apply live in-memory AuthorUIDOverrides binding "旧昵称目录" -> 91001!
+	updated, err := b.UpdateLocalBilibiliScanOverrides(job.ID, map[string]string{"旧昵称目录": "91001"})
+	if err != nil {
+		t.Fatalf("UpdateLocalBilibiliScanOverrides: %v", err)
+	}
+	byTitleAfter := map[string]LocalBilibiliCandidate{}
+	for _, c := range updated.Candidates {
+		byTitleAfter[c.Title] = c
+	}
+
+	simAfter := byTitleAfter["测试高相似度标题——扩展副标题"]
+	if simAfter.AuthorMid != 91001 || simAfter.UIDSource != LocalUIDSourceOverride || simAfter.SubscriptionID != sub.ID {
+		t.Fatalf("after override: expected mid=91001 sub=%s, got %+v", sub.ID, simAfter)
+	}
+	if !simAfter.PossibleDuplicate || simAfter.Selected || simAfter.MatchedLibraryKey != libKey || !strings.Contains(simAfter.DuplicateHint, "BV17x411w7KC") {
+		t.Fatalf("after override: expected fuzzy library PossibleDuplicate matching %s, got %+v", libKey, simAfter)
+	}
+
+	// Negative control: same author, same day, same duration, totally different title MUST remain clean & selected.
+	unrelAfter := byTitleAfter["完全不相关的日常记录"]
+	if unrelAfter.AuthorMid != 91001 || unrelAfter.PossibleDuplicate || !unrelAfter.Selected {
+		t.Fatalf("negative control should stay clean & selected after override, got %+v", unrelAfter)
+	}
+	if updated.PossibleDuplicateCount != 3 {
+		t.Fatalf("PossibleDuplicateCount after override = %d, want 3", updated.PossibleDuplicateCount)
+	}
+	if got := httpCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 HTTP requests throughout scan & override re-classification, got %d", got)
+	}
 }

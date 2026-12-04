@@ -926,8 +926,9 @@ func summarizeLocalItem(meta library.ItemMetadata) string {
 
 	case meta.Site == "bilibili" && meta.Kind == "dynamic":
 		imgs := countMediaByRole(meta.Media, "image")
-		if imgs > 0 || len(meta.Videos) > 0 {
-			return fmt.Sprintf("动态附件（%d 张图片、%d 个关联视频）", imgs, len(meta.Videos))
+		dedupVideos, _ := library.DedupeVideoRefs(meta.Videos)
+		if imgs > 0 || len(dedupVideos) > 0 {
+			return fmt.Sprintf("动态附件（%d 张图片、%d 个关联视频）", imgs, len(dedupVideos))
 		}
 		return "纯文字动态"
 	}
@@ -1090,6 +1091,11 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 			remoteLinks := extractSafeLinksFromDiffText(detail.Desc, "douyin")
 			appendPostInspect(func() {
 				b.reconcileLiveLegacyTextConflict(itemKeyCopy, remoteLinks)
+			})
+		} else if _, hadPlaceholder := library.StripSyntheticPlaceholderBody(meta); hadPlaceholder && strings.TrimSpace(detail.Desc) == "" {
+			itemKeyCopy := meta.ItemKey
+			appendPostInspect(func() {
+				b.cleanLocalLegacyTextMetadata(string(site.Douyin), itemKeyCopy, nil)
 			})
 		}
 	}
@@ -1623,7 +1629,7 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 			}
 		}
 
-		localBody := firstNonEmpty(meta.Text, meta.Desc)
+		localBody := library.EffectiveBodyText(meta)
 		fullRemoteTextAvailable := !post.IsLongText || post.LongTextFetched
 		editAdvanced := post.EditCount > 0 && meta.EditCount > 0 && post.EditCount > meta.EditCount
 		if editAdvanced {
@@ -1641,7 +1647,7 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 		if fullRemoteTextAvailable && !substantiveTextChanged(localBody, post.Text) {
 			remoteLinks := MapSiteTextLinks(post.Links)
 			hasPendingTextConflict := b.conflicts != nil && b.conflicts.hasPendingTextConflictForItem(meta.ItemKey)
-			if cleanedMeta, hadLegacy := cleanLegacyInlineLinksInItem(meta, remoteLinks); hadLegacy {
+			if cleanedMeta, hadLegacy := cleanLegacyTextInItem(meta, remoteLinks); hadLegacy {
 				itemKeyCopy := meta.ItemKey
 				linksCopy := append([]TextLinkDTO(nil), remoteLinks...)
 				meta = cleanedMeta
@@ -1650,20 +1656,13 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 						_, _ = b.reconcileLiveLegacyTextConflict(itemKeyCopy, linksCopy)
 						return
 					}
-					if b.lib == nil {
-						return
-					}
-					fresh, ok, gErr := b.lib.GetItem(itemKeyCopy)
-					if gErr != nil || !ok || strings.TrimSpace(fresh.ItemDir) == "" {
-						return
-					}
-					cleaned, stillLegacy := cleanLegacyInlineLinksInItem(fresh, linksCopy)
-					if !stillLegacy {
-						return
-					}
-					if _, sErr := b.lib.SaveItemMetadataOnly(fresh.ItemDir, cleaned); sErr == nil && b.events != nil {
-						b.events.PublishSite(EventLibraryChanged, string(site.Weibo), itemKeyCopy)
-					}
+					b.cleanLocalLegacyTextMetadata(string(site.Weibo), itemKeyCopy, linksCopy)
+				})
+			} else if hasPendingTextConflict {
+				itemKeyCopy := meta.ItemKey
+				linksCopy := append([]TextLinkDTO(nil), remoteLinks...)
+				appendPostInspect(func() {
+					b.reconcileLiveLegacyTextConflict(itemKeyCopy, linksCopy)
 				})
 			}
 		}
@@ -2692,7 +2691,7 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 	// and align localFocalText whenever meta.Thread holds multi-part concatenated text.
 	unstitchedThreadOnList := strings.TrimSpace(post.SelfThreadID) != "" &&
 		len(post.Thread) == 0 && len(post.ThreadAncestors) == 0 && len(meta.Thread) > 1
-	localFocalText := firstNonEmpty(meta.Text, meta.Desc)
+	localFocalText := library.EffectiveBodyText(meta)
 	localComparePages := meta.NotePages
 	if len(meta.Thread) > 1 {
 		for _, tp := range meta.Thread {
@@ -2789,13 +2788,27 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 				return makeConflict(ConflictReasonText, "源站帖子正文已编辑")
 			}
 		}
-		if !unstitchedThreadOnList && !substantiveTextChanged(localFocalText, post.Text) &&
-			b.conflicts != nil && b.conflicts.hasPendingTextConflictForItem(meta.ItemKey) {
-			itemKeyCopy := meta.ItemKey
+		if !unstitchedThreadOnList && !substantiveTextChanged(localFocalText, post.Text) {
 			remoteLinks := MapSiteTextLinks(x.BuildPostLinks(&post))
-			appendPostInspect(func() {
-				b.reconcileLiveLegacyTextConflict(itemKeyCopy, remoteLinks)
-			})
+			hasPendingTextConflict := b.conflicts != nil && b.conflicts.hasPendingTextConflictForItem(meta.ItemKey)
+			if cleanedMeta, hadLegacy := cleanLegacyTextInItem(meta, remoteLinks); hadLegacy {
+				itemKeyCopy := meta.ItemKey
+				linksCopy := append([]TextLinkDTO(nil), remoteLinks...)
+				meta = cleanedMeta
+				appendPostInspect(func() {
+					if hasPendingTextConflict {
+						_, _ = b.reconcileLiveLegacyTextConflict(itemKeyCopy, linksCopy)
+						return
+					}
+					b.cleanLocalLegacyTextMetadata(string(site.X), itemKeyCopy, linksCopy)
+				})
+			} else if hasPendingTextConflict {
+				itemKeyCopy := meta.ItemKey
+				linksCopy := append([]TextLinkDTO(nil), remoteLinks...)
+				appendPostInspect(func() {
+					b.reconcileLiveLegacyTextConflict(itemKeyCopy, linksCopy)
+				})
+			}
 		}
 	}
 
@@ -3518,6 +3531,7 @@ func (b *Backend) inspectBilibiliCachedDynamicDeferred(d bilibili.DynamicItem, m
 			}
 		}
 
+		localVideos, hadDupVideos := library.DedupeVideoRefs(meta.Videos)
 		needSupersetEnrichment := false
 		if isSafeBilibiliDynamicSupersetEnrichmentService(meta, localImgs, effImgs, remoteBVIDs) {
 			needSupersetEnrichment = true
@@ -3534,7 +3548,7 @@ func (b *Backend) inspectBilibiliCachedDynamicDeferred(d bilibili.DynamicItem, m
 					}
 				}
 			}
-			if !slices.Equal(meta.Videos, remoteBVIDs) && (len(meta.Videos) > 0 || len(remoteBVIDs) > 0) {
+			if !slices.Equal(localVideos, remoteBVIDs) && (len(localVideos) > 0 || len(remoteBVIDs) > 0) {
 				return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站动态关联视频变更为 %d 个", len(remoteBVIDs)))
 			}
 		}
@@ -3551,6 +3565,18 @@ func (b *Backend) inspectBilibiliCachedDynamicDeferred(d bilibili.DynamicItem, m
 		}
 		if titleChanged || substantiveTextChanged(meta.Text, d.Text) {
 			return makeConflict(ConflictReasonText, "源站动态标题或正文已修改")
+		}
+		if hadDupVideos && !needSupersetEnrichment {
+			itemKeyCopy := meta.ItemKey
+			hasPendingDup := b.conflicts != nil && b.conflicts.hasPendingBilibiliDupVideoConflictForItem(itemKeyCopy)
+			meta.Videos = localVideos
+			appendPostInspect(func() {
+				if hasPendingDup {
+					_, _ = b.reconcileLiveBilibiliDupVideosConflict(itemKeyCopy)
+					return
+				}
+				b.cleanLocalBilibiliDupVideosMetadata(itemKeyCopy)
+			})
 		}
 		if b.conflicts != nil && b.conflicts.hasPendingTextConflictForItem(meta.ItemKey) {
 			itemKeyCopy := meta.ItemKey
@@ -4053,10 +4079,11 @@ func isSafeBilibiliDynamicSupersetEnrichmentService(meta library.ItemMetadata, l
 	if meta.CacheStandardVersion >= library.BilibiliDynamicStandardVersion {
 		return false
 	}
-	if len(effImgs) < len(localImgs) || len(remoteBVIDs) < len(meta.Videos) {
+	localVideos, _ := library.DedupeVideoRefs(meta.Videos)
+	if len(effImgs) < len(localImgs) || len(remoteBVIDs) < len(localVideos) {
 		return false
 	}
-	if len(effImgs) == len(localImgs) && len(remoteBVIDs) == len(meta.Videos) {
+	if len(effImgs) == len(localImgs) && len(remoteBVIDs) == len(localVideos) {
 		return false
 	}
 	rIdx := 0
@@ -4079,7 +4106,7 @@ func isSafeBilibiliDynamicSupersetEnrichmentService(meta library.ItemMetadata, l
 		}
 	}
 	vIdx := 0
-	for _, lv := range meta.Videos {
+	for _, lv := range localVideos {
 		matched := false
 		for vIdx < len(remoteBVIDs) {
 			rv := remoteBVIDs[vIdx]
@@ -4337,7 +4364,7 @@ func (b *Backend) probeBilibiliCachedVideo(
 ) (queueEnqueued, error) {
 	bvid := strings.TrimSpace(firstNonEmpty(v.BVID, meta.RawID))
 	itemKey := firstNonEmpty(meta.ItemKey, library.CanonicalItemKey("bilibili", "video", bvid))
-	if meta.IsArchivedSnapshot() || library.IsAutoRecheckSkipped(meta) {
+	if meta.IsArchivedSnapshot() || meta.IsSyntheticLocal() || library.IsSyntheticLocalID(bvid) || library.IsAutoRecheckSkipped(meta) {
 		return queueEnqueued{itemKey: itemKey, probedNoTask: true}, nil
 	}
 	probeCtx := ctx

@@ -834,7 +834,7 @@ func resolveCachedXThreadParts(
 		focalIdx = 0
 	} else {
 		// Synthetic/historical form: item.Thread only holds continuation replies.
-		focalText := stripThreadSuffixText(firstNonEmptyStrUI(item.Text, item.Desc, item.Title), rawSegs)
+		focalText := stripThreadSuffixText(xOfflineItemBodyText(item), rawSegs)
 		focalSeg := library.ItemThreadPart{
 			ID:    rawID,
 			PubTs: item.PubTs,
@@ -2192,7 +2192,7 @@ func (a *App) renderXOfflineDetail(c *ui.Context, item library.ItemMetadata) {
 					a.renderXOfflineVideoCard(c, itemCopy, outerRelCover, outerDur, outerVidRel, isGIF)
 				}
 			} else {
-				if body := strings.TrimSpace(firstNonEmptyStrUI(item.Text, item.Desc, item.Title)); body != "" {
+				if body := xOfflineItemBodyText(item); body != "" {
 					a.renderRichText(c, body, service.MapItemLinksToDTO(item.Links), richTextOptions{
 						Label:            "X离线正文",
 						FontSize:         15,
@@ -2604,4 +2604,26 @@ func xPostLinksUI(p *service.XPostDTO, cached *library.ItemMetadata, fromOrigin 
 		}
 	}
 	return out
+}
+
+func xOfflineItemBodyText(item library.ItemMetadata) string {
+	if body := library.EffectiveBodyText(item); body != "" {
+		return body
+	}
+	title := strings.TrimSpace(item.Title)
+	if title == "" {
+		return ""
+	}
+	rawID := strings.TrimSpace(item.RawID)
+	if rawID == "" {
+		if idx := strings.LastIndexByte(item.ID, ':'); idx >= 0 {
+			rawID = strings.TrimSpace(item.ID[idx+1:])
+		} else {
+			rawID = strings.TrimSpace(item.ID)
+		}
+	}
+	if library.IsSyntheticPlaceholderText("x", rawID, title) {
+		return ""
+	}
+	return title
 }

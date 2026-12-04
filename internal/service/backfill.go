@@ -125,7 +125,7 @@ func (b *Backend) scanWeiboBackfillBuckets(excludeKeys map[string]bool) (weiboBa
 	subUIDs := b.subscribedWeiboUIDSet()
 
 	for _, meta := range items {
-		if meta.IsArchivedSnapshot() {
+		if meta.IsArchivedSnapshot() || meta.IsSyntheticLocal() {
 			continue
 		}
 		if library.IsAutoRecheckSkipped(meta) {
@@ -514,7 +514,7 @@ func (b *Backend) scanSiteBackfillCandidatesWithPaused(siteID site.ID, excludeKe
 	pausedCount := 0
 	var out []library.ItemMetadata
 	for _, meta := range items {
-		if meta.IsArchivedSnapshot() {
+		if meta.IsArchivedSnapshot() || meta.IsSyntheticLocal() {
 			continue
 		}
 		if library.IsAutoRecheckSkipped(meta) {
@@ -1545,12 +1545,7 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 				return
 			}
 			if isBackoffOrQuotaKind(kind) {
-				var rec cacheQueueRecord
-				if isProbe {
-					rec = m.enterWaitingBackoffFromProbeLocked(entry, site.Weibo, kind, fetchErr)
-				} else {
-					rec = m.enterWaitingBackoffWithErrLocked(entry, site.Weibo, kind, fetchErr)
-				}
+				rec := m.handleSiteBackfillBackoffLocked(entry, site.Weibo, kind, fetchErr, isProbe)
 				m.mu.Unlock()
 				m.notifyState(rec)
 				return
@@ -1564,6 +1559,7 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 			m.notifyState(rec)
 			return
 		}
+		entry.rec.BackfillConsecRiskStops = 0
 		if pg.UncertainEmpty {
 			// DEC-089: never upgrade single-account UncertainEmpty to site-wide risk_control;
 			// skip this UID's timeline so unmatched items fall back to Tier C2 cleanly.
@@ -1849,12 +1845,7 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 			return
 		}
 		if isBackoffOrQuotaKind(kind) {
-			var rec cacheQueueRecord
-			if isProbe {
-				rec = m.enterWaitingBackoffFromProbeLocked(entry, site.Weibo, kind, getErr)
-			} else {
-				rec = m.enterWaitingBackoffWithErrLocked(entry, site.Weibo, kind, getErr)
-			}
+			rec := m.handleSiteBackfillBackoffLocked(entry, site.Weibo, kind, getErr, isProbe)
 			m.mu.Unlock()
 			m.notifyState(rec)
 			return
@@ -1907,6 +1898,7 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 		m.markBackfillProcessedLocked(entry, item.ItemKey)
 		entry.rec.SkippedCount++
 	} else {
+		entry.rec.BackfillConsecRiskStops = 0
 		m.markBackfillProcessedLocked(entry, item.ItemKey)
 		if didCache {
 			entry.rec.CachedCount++
@@ -2752,7 +2744,7 @@ func (b *Backend) executeOneSiteBackfillItem(
 	if err == nil && ok {
 		meta = fresh
 	}
-	if meta.IsArchivedSnapshot() || library.IsAutoRecheckSkipped(meta) {
+	if meta.IsArchivedSnapshot() || meta.IsSyntheticLocal() || library.IsAutoRecheckSkipped(meta) {
 		return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true}, nil, nil, nil
 	}
 	switch siteID {
