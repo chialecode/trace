@@ -3076,7 +3076,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 						Progress:        0.25,
 					},
 				}
-				app.TaskRemoveConfirmID = "task_demo_fail"
+				app.TaskRemoveConfirmID = ""
 				app.ExpandedTaskID = ""
 			},
 			RequiredLabels: []string{
@@ -3102,6 +3102,9 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			ForbiddenLabels: []string{
 				"录制站点：bilibili:9002",
 				"任务侧栏：检查计划",
+				"任务站点：task_demo_fail",
+				"批量重试失败或已暂停的任务",
+				"下载任务：全部保留本地",
 			},
 		},
 		{
