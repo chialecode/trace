@@ -1589,8 +1589,11 @@ func TestPerfVirtualizedDownloadsQueueCoversOffRouteLibraryAndFinishTaskAction(t
 	app.Tasks = tasks
 	tt.Frame()
 
-	if _, ok := tt.Find("批量重试失败或已暂停的任务"); !ok {
-		t.Fatal("pinned batch retry button missing on virtualized downloads view")
+	if _, ok := tt.Find("批量重试失败或已暂停的任务"); ok {
+		t.Fatal("duplicate batch retry button must NOT render on virtualized downloads view")
+	}
+	if _, ok := tt.Find("展开任务详情：perf-task-0000"); ok {
+		t.Fatal("failed task perf-task-0000 must NOT appear on 进行中 › 下载任务")
 	}
 	if _, ok := tt.Find("清除已结束的任务"); !ok {
 		t.Fatal("pinned remove finished button missing on virtualized downloads view")

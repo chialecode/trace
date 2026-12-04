@@ -84,30 +84,35 @@ func TestTasksBatchRetryCountVisibilityAndNarrowLayout(t *testing.T) {
 	app.Navigate(RouteTasks)
 	app.TasksSection = "downloads"
 
-	// Wide (1280x860): count must match download.IsRetryableTask (4), finished = 2.
+	// 进行中 › 下载任务 must NOT duplicate 批量重试; only 清除已结束（2） appears here.
 	ttWide := ui.NewTester(app.View, 1280, 860)
 	ttWide.Frame()
-	if _, ok := ttWide.Find("批量重试失败或已暂停的任务"); !ok {
-		t.Fatal("missing batch retry button when 4 retryable tasks exist")
-	}
-	if !ttWide.HasText("批量重试（4）") {
-		t.Fatal("expected batch retry button text 批量重试（4）")
+	if _, ok := ttWide.Find("批量重试失败或已暂停的任务"); ok {
+		t.Fatal("进行中 › 下载任务 must NOT render duplicate 批量重试 button")
 	}
 	if _, ok := ttWide.Find("清除已结束的任务"); !ok || !ttWide.HasText("清除已结束（2）") {
-		t.Fatal("expected finished tasks clear button 清除已结束（2） alongside batch retry")
+		t.Fatal("expected finished tasks clear button 清除已结束（2） on 进行中 › 下载任务")
 	}
 
-	// Narrow (720x860): zero horizontal overflow for both action buttons.
+	// Narrow (720x860) on downloads: zero horizontal overflow for 清除已结束.
 	ttNarrow := ui.NewTester(app.View, 720, 860)
 	ttNarrow.Frame()
-	for _, label := range []string{"批量重试失败或已暂停的任务", "清除已结束的任务"} {
-		r, ok := ttNarrow.Find(label)
-		if !ok {
-			t.Fatalf("narrow 720px missing %q", label)
-		}
-		if r.X < -0.5 || r.X+r.W > 720.5 || r.W <= 0 || r.H <= 0 {
-			t.Fatalf("narrow 720px %q overflowed viewport: rect=%+v", label, r)
-		}
+	if r, ok := ttNarrow.Find("清除已结束的任务"); !ok || r.X < -0.5 || r.X+r.W > 720.5 || r.W <= 0 || r.H <= 0 {
+		t.Fatalf("narrow 720px 清除已结束的任务 missing or overflowed: ok=%v rect=%+v", ok, r)
+	}
+
+	// Switch to 待处理: batch retry count must match download.IsRetryableTask (4), zero 720px overflow.
+	app.selectTasksAttention()
+	ttWide.Frame()
+	if _, ok := ttWide.Find("待处理：批量重试"); !ok {
+		t.Fatal("missing batch retry button on 待处理 when 4 retryable tasks exist")
+	}
+	if !ttWide.HasText("批量重试（4）") {
+		t.Fatal("expected batch retry button text 批量重试（4） on 待处理")
+	}
+	ttNarrow.Frame()
+	if r, ok := ttNarrow.Find("待处理：批量重试"); !ok || r.X < -0.5 || r.X+r.W > 720.5 || r.W <= 0 || r.H <= 0 {
+		t.Fatalf("narrow 720px 待处理：批量重试 missing or overflowed: ok=%v rect=%+v", ok, r)
 	}
 
 	// Hidden when retryable == 0 (only user-paused, queued, running, completed, canceled).
@@ -119,11 +124,13 @@ func TestTasksBatchRetryCountVisibilityAndNarrowLayout(t *testing.T) {
 		{TaskID: "tk-canceled", Site: "bilibili", Kind: "video", TargetID: "BV1X", Title: "已取消", Status: "canceled"},
 	}
 	ttWide.Frame()
-	if _, ok := ttWide.Find("批量重试失败或已暂停的任务"); ok {
-		t.Fatal("batch retry button must be hidden when retryable == 0")
+	if _, ok := ttWide.Find("待处理：批量重试"); ok {
+		t.Fatal("batch retry button must be hidden on 待处理 when retryable == 0")
 	}
+	app.selectTasksDownloads()
+	ttWide.Frame()
 	if _, ok := ttWide.Find("清除已结束的任务"); !ok {
-		t.Fatal("clear finished button should remain visible when finished > 0")
+		t.Fatal("clear finished button should remain visible on 进行中 › 下载任务 when finished > 0")
 	}
 }
 
@@ -144,7 +151,7 @@ func TestTasksBatchRetryClickFeedbackAndErrors(t *testing.T) {
 	}
 	app.backend = stub
 	app.Navigate(RouteTasks)
-	app.TasksSection = "downloads"
+	app.TasksSection = TasksSectionAttention
 	tt := ui.NewTester(app.View, 1280, 860)
 
 	cases := []struct {
@@ -214,7 +221,7 @@ func TestTasksBatchRetryClickFeedbackAndErrors(t *testing.T) {
 			app.TaskActionError = "旧错误"
 
 			tt.Frame()
-			if err := tt.Click("批量重试失败或已暂停的任务"); err != nil {
+			if err := tt.Click("待处理：批量重试"); err != nil {
 				t.Fatalf("click batch retry: %v", err)
 			}
 			tt.Frame()

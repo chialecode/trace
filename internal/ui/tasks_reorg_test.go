@@ -191,6 +191,18 @@ func TestTasksFourSectionsCountsAttentionAggregationAndResponsiveOverflow(t *tes
 	if _, ok := tt.Find("检查画质升级"); !ok {
 		t.Fatal("expected 检查画质更新 header action on 进行中")
 	}
+	// 进行中 › 下载任务 must show only non-attention tasks (t_run, t_pause_user)
+	// and never duplicate failed/error-paused tasks (t_fail, t_pause_net) or batch-retry buttons.
+	for _, wantOnActive := range []string{"展开任务详情：t_run", "展开任务详情：t_pause_user"} {
+		if _, ok := tt.Find(wantOnActive); !ok {
+			t.Fatalf("进行中 › 下载任务 missing %q", wantOnActive)
+		}
+	}
+	for _, forbiddenOnActive := range []string{"展开任务详情：t_fail", "展开任务详情：t_pause_net", "批量重试失败或已暂停的任务", "下载任务：全部保留本地"} {
+		if _, ok := tt.Find(forbiddenOnActive); ok {
+			t.Fatalf("进行中 › 下载任务 must NOT render %q", forbiddenOnActive)
+		}
+	}
 
 	// Switch to 待处理: verifies all 3 aggregated groups render together.
 	if err := tt.Click("任务侧栏：待处理"); err != nil {
@@ -393,5 +405,161 @@ func TestSubscriptionsSidebarAndNarrowCheckPlanNavigation(t *testing.T) {
 	narrow.Frame()
 	if app.SubAccountsOpen || app.SubChecksOpen || app.SubDetailOpen {
 		t.Fatalf("switching narrow 全部订阅 failed: detail=%v accounts=%v checks=%v", app.SubDetailOpen, app.SubAccountsOpen, app.SubChecksOpen)
+	}
+}
+
+func TestTasksInProgressAndAttentionStrictMutualExclusionAndEmptyJump(t *testing.T) {
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+
+	rawBackend := app.backend.(*service.Backend)
+	_, _ = rawBackend.ImportCookie(context.Background(), "SESSDATA=synth; bili_jct=csrf; DedeUserID=12345", "")
+
+	localDeg := seedLibraryControlItem(t, app, library.ItemMetadata{
+		Version: 1,
+		ID:      "56000001",
+		RawID:   "56000001",
+		Site:    "weibo",
+		Kind:    "dynamic",
+		Status:  "complete",
+		Title:   "合成降级保护本地条目",
+		Text:    "本地正文已保留",
+		Author:  library.ItemAuthor{Site: "weibo", UID: "5001", Name: "合成博主"},
+		Media:   []library.MediaFile{{Role: "image", Path: "img_01.jpg"}},
+	})
+
+	allTasks := []download.Task{
+		// Non-attention tasks (belong exclusively in 进行中 › 下载任务):
+		{TaskID: "dl_running", Site: "bilibili", Kind: "video", TargetID: "BV1RUN01", Title: "进行中视频", Status: "running", Progress: 0.4, TotalBytes: 4096},
+		{TaskID: "dl_queued", Site: "douyin", Kind: "video", TargetID: "730101", Title: "排队中作品", Status: "queued", TotalBytes: 2048},
+		{TaskID: "dl_pause_user", Site: "bilibili", Kind: "video", TargetID: "BV1USR01", Title: "用户手动暂停", Status: "paused", PauseReason: "user", Progress: 0.3},
+		{TaskID: "dl_completed", Site: "x", Kind: "dynamic", TargetID: "190001", Title: "已完成帖子", Status: "completed", Progress: 1.0},
+		{TaskID: "dl_canceled", Site: "weibo", Kind: "dynamic", TargetID: "560009", Title: "已取消微博", Status: "canceled"},
+		// Attention tasks (belong exclusively in 待处理 › 失败 / 未完成的下载任务):
+		{TaskID: "dl_pause_net", Site: "bilibili", Kind: "video", TargetID: "BV1NET01", Title: "网络中断暂停", Status: "paused", PauseReason: "network", ErrorKind: "network"},
+		{TaskID: "dl_partial", Site: "weibo", Kind: "dynamic", TargetID: "560002", Title: "部分完成微博", Status: "partial", LastError: "第 2 张图片已失效"},
+		{TaskID: "dl_fail_net", Site: "x", Kind: "dynamic", TargetID: "190002", Title: "网络超时失败", Status: "failed", ErrorKind: "network", LastError: "连接超时"},
+		{TaskID: "dl_fail_deg", Site: "weibo", Kind: "dynamic", TargetID: localDeg.RawID, ItemKey: localDeg.ItemKey, Title: localDeg.Title, Status: "failed", ErrorKind: "degraded", LastError: "源站占位图已保护本地"},
+		{TaskID: "dl_fail_conf", Site: "bilibili", Kind: "video", TargetID: "BV1CNF01", Title: "内容冲突失败", Status: "failed", ErrorKind: "conflict", LastError: "源站内容已修改"},
+	}
+
+	app.Tasks = append([]download.Task(nil), allTasks...)
+	app.CacheQueue = []service.CacheQueueTask{
+		{ID: "cq_active_1", Site: "x", User: "9001", UserName: "合成创作者", List: "posts", ListLabel: "帖子", Status: service.CacheQueueWaiting},
+	}
+
+	// 1. Mathematical partition check: intersection = empty, union = len(app.Tasks).
+	activeList := app.activeDownloadTasks()
+	attentionList := app.retryableDownloadTasks()
+	seen := make(map[string]bool, len(allTasks))
+	for _, tk := range activeList {
+		seen[tk.TaskID] = true
+	}
+	for _, tk := range attentionList {
+		if seen[tk.TaskID] {
+			t.Fatalf("task %q appeared in BOTH activeDownloadTasks and retryableDownloadTasks", tk.TaskID)
+		}
+		seen[tk.TaskID] = true
+	}
+	if len(seen) != len(allTasks) || len(activeList) != 5 || len(attentionList) != 5 {
+		t.Fatalf("partition mismatch: active=%d attention=%d union=%d total=%d", len(activeList), len(attentionList), len(seen), len(allTasks))
+	}
+
+	// Badge counts stay strictly DEC-072 & DEC-081 compliant.
+	if got := app.activeWorkCount(); got != 2 {
+		t.Fatalf("activeWorkCount() = %d, want 2 (running + queued only)", got)
+	}
+	if got := app.activeTasksSectionCount(); got != 3 {
+		t.Fatalf("activeTasksSectionCount() = %d, want 3 (2 active downloads + 1 unfinished queue)", got)
+	}
+	if got := app.attentionItemCount(); got != 5 {
+		t.Fatalf("attentionItemCount() = %d, want 5 (all IsAttentionTask downloads)", got)
+	}
+
+	// 2. Render 进行中 › 下载任务: only non-attention cards + 清除已结束（2）, zero attention cards/buttons.
+	app.Navigate(RouteTasks)
+	app.selectTasksDownloads()
+	tt := ui.NewTester(app.View, 1280, 1600)
+	tt.Frame()
+
+	for _, id := range []string{"dl_running", "dl_queued", "dl_pause_user", "dl_completed", "dl_canceled"} {
+		if _, ok := tt.Find("展开任务详情：" + id); !ok {
+			t.Fatalf("进行中 › 下载任务 missing non-attention task %q", id)
+		}
+	}
+	for _, id := range []string{"dl_pause_net", "dl_partial", "dl_fail_net", "dl_fail_deg", "dl_fail_conf"} {
+		if _, ok := tt.Find("展开任务详情：" + id); ok {
+			t.Fatalf("进行中 › 下载任务 leaked attention task %q", id)
+		}
+	}
+	if !tt.HasText("清除已结束（2）") {
+		t.Fatal("进行中 › 下载任务 missing 清除已结束（2）")
+	}
+	for _, dupBtn := range []string{"批量重试失败或已暂停的任务", "待处理：批量重试", "下载任务：全部保留本地"} {
+		if _, ok := tt.Find(dupBtn); ok {
+			t.Fatalf("进行中 › 下载任务 must NOT show %q", dupBtn)
+		}
+	}
+
+	// 3. Render 待处理: only attention cards + 全部保留本地（1） + 批量重试（3）, zero non-attention cards.
+	app.selectTasksAttention()
+	tt.Frame()
+
+	for _, id := range []string{"dl_pause_net", "dl_partial", "dl_fail_net", "dl_fail_deg", "dl_fail_conf"} {
+		if _, ok := tt.Find("待处理下载卡片：" + id); !ok {
+			t.Fatalf("待处理 missing attention task %q", id)
+		}
+	}
+	for _, id := range []string{"dl_running", "dl_queued", "dl_pause_user", "dl_completed", "dl_canceled"} {
+		if _, ok := tt.Find("待处理下载卡片：" + id); ok {
+			t.Fatalf("待处理 leaked non-attention task %q", id)
+		}
+	}
+	if !tt.HasText("全部保留本地（1）") || !tt.HasText("批量重试（3）") {
+		t.Fatal("待处理 missing expected 全部保留本地（1） / 批量重试（3） toolbar counts")
+	}
+
+	// 4. Empty 进行中 › 下载任务 while attention tasks exist: shows calm redirect + jump button, zero overflow at 720/1000/1280.
+	app.Tasks = append([]download.Task(nil), allTasks[5:]...)
+	app.selectTasksDownloads()
+	for _, w := range []int{720, 1000, 1280} {
+		tw := ui.NewTester(app.View, w, 860)
+		tw.Frame()
+		if !tw.HasText("当前没有进行中的下载任务") || !tw.HasText("另有 5 个失败或未完成的下载任务等待处理") {
+			t.Fatalf("width=%d missing empty-state attention redirect copy", w)
+		}
+		if _, ok := tw.Find("清除已结束的任务"); ok {
+			t.Fatalf("width=%d must not show 清除已结束 when no finished downloads exist", w)
+		}
+		for _, lbl := range []string{"下载任务空状态", "下载空态跳转待处理", "下载空态跳转缓存队列"} {
+			r, ok := tw.Find(lbl)
+			if !ok {
+				t.Fatalf("width=%d missing %q", w, lbl)
+			}
+			if r.X < -0.5 || r.X+r.W > float32(w)+0.5 || r.W <= 0 || r.H <= 0 {
+				t.Fatalf("width=%d %q overflowed viewport: rect=%+v", w, lbl, r)
+			}
+		}
+	}
+	ttJump := ui.NewTester(app.View, 1280, 860)
+	ttJump.Frame()
+	if err := ttJump.Click("下载空态跳转待处理"); err != nil {
+		t.Fatalf("click 下载空态跳转待处理: %v", err)
+	}
+	ttJump.Frame()
+	if app.effectiveTasksSection() != TasksSectionAttention {
+		t.Fatalf("clicking 下载空态跳转待处理 landed on section %q, want %q", app.effectiveTasksSection(), TasksSectionAttention)
+	}
+
+	// 5. Completely empty state (0 tasks, 0 queues): shows standard empty copy without redirect buttons.
+	app.Tasks = nil
+	app.CacheQueue = nil
+	app.selectTasksDownloads()
+	ttJump.Frame()
+	if !ttJump.HasText("当前没有缓存任务") {
+		t.Fatal("expected 当前没有缓存任务 when both tasks and cache queues are empty")
+	}
+	if _, ok := ttJump.Find("下载空态跳转待处理"); ok {
+		t.Fatal("must not show 下载空态跳转待处理 when attentionDL == 0")
 	}
 }

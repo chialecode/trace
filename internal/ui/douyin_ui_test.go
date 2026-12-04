@@ -1726,6 +1726,7 @@ func TestTasksDownloadsLongTitleAndPartialReasonDoNotClip(t *testing.T) {
 	tt := ui.NewTester(app.View, 960, 720)
 
 	app.Navigate(RouteTasks)
+	app.selectTasksAttention()
 	app.Tasks = []download.Task{
 		{
 			TaskID:          "t_partial_long",
