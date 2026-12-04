@@ -174,7 +174,7 @@ func (m *Manager) evaluateAutoCacheCandidates(
 					abortedSites[c.site] = kind
 				}
 				if (kind == site.ErrKindRiskControl || kind == site.ErrKindRateLimited || kind == site.ErrKindAuthRequired) && !IsLocalRateLimitError(enqErr) {
-					m.RecordSiteAutomaticStopUntil(c.site, kind, extractRateLimitResetAt(enqErr))
+					m.RecordSiteAutomaticStopForUntil(c.site, "auto", kind, extractRateLimitResetAt(enqErr))
 				}
 			}
 			backlogBySub[c.subID]++
@@ -186,7 +186,7 @@ func (m *Manager) evaluateAutoCacheCandidates(
 				if abortedSites != nil && abortedSites[c.site] == "" {
 					abortedSites[c.site] = kind
 				}
-				m.RecordSiteAutomaticStop(c.site, kind)
+				m.RecordSiteAutomaticStopFor(c.site, "auto", kind)
 			}
 			backlogBySub[c.subID]++
 			totalBacklog++

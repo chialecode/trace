@@ -644,6 +644,33 @@ func (m *Manager) saveSiteSchedulerStateLocked(siteName string, st SchedulerStat
 	return err
 }
 
+// IsSiteLiveInBackoff reports whether live room status polling and recording
+// reconnects for siteName are paused due to live-scoped (or site-wide unspecified)
+// backoff. Non-live stops (e.g. subscription checks, cache queues, historical
+// backfill) are tracked separately so they never interrupt live recordings (DEC-060 ⑤).
+func (m *Manager) IsSiteLiveInBackoff(siteName string) (bool, time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.isSiteLiveInBackoffLocked(siteName)
+}
+
+func (m *Manager) isSiteLiveInBackoffLocked(siteName string) (bool, time.Time) {
+	normSite := normalizeSchedulerSite(siteName)
+	if normSite == "" || m.siteLiveBackoff == nil {
+		return false, time.Time{}
+	}
+	st, ok := m.siteLiveBackoff[normSite]
+	if !ok || st.BackoffUntil == "" {
+		return false, time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339, st.BackoffUntil)
+	if err != nil {
+		return false, time.Time{}
+	}
+	now := m.nowFunc().UTC()
+	return now.Before(t), t
+}
+
 // IsSiteInBackoff reports whether automatic jobs for siteName are paused due to backoff.
 func (m *Manager) IsSiteInBackoff(siteName string) (bool, time.Time) {
 	m.mu.Lock()
@@ -864,11 +891,27 @@ func (m *Manager) SiteScheduledCheckQuotaReserve(siteName string) int {
 // intact for scheduled update checks. When allowed is false, recoverAt is the
 // earliest timestamp at which enough tokens above the reserve will age out.
 func (m *Manager) SiteBackgroundQuotaStatus(siteName string, n int) (allowed bool, recoverAt time.Time) {
+	return m.siteBackgroundQuotaCheck(siteName, n, n)
+}
+
+// SiteBackgroundQuotaRecoveryAt checks whether background work can consume 1 token
+// right now (above the scheduled-check reserve), and if quota is exhausted returns
+// the earliest timestamp when at least min(batch, effectiveLimit) tokens will be
+// available again so background workers do not thrash waking every 1–2 minutes for
+// a single token.
+func (m *Manager) SiteBackgroundQuotaRecoveryAt(siteName string, batch int) (allowed bool, recoverAt time.Time) {
+	if batch < 1 {
+		batch = 1
+	}
+	return m.siteBackgroundQuotaCheck(siteName, 1, batch)
+}
+
+func (m *Manager) siteBackgroundQuotaCheck(siteName string, needNow int, recoverBatch int) (allowed bool, recoverAt time.Time) {
 	normSite := normalizeSchedulerSite(siteName)
 	if normSite == "" {
 		return false, time.Time{}
 	}
-	if n <= 0 {
+	if needNow <= 0 {
 		return true, time.Time{}
 	}
 	m.mu.Lock()
@@ -891,14 +934,21 @@ func (m *Manager) SiteBackgroundQuotaStatus(siteName string, n int) (allowed boo
 			valid = append(valid, ts)
 		}
 	}
-	if len(valid)+n <= effectiveLimit {
+	if len(valid)+needNow <= effectiveLimit {
 		return true, time.Time{}
 	}
 	if len(valid) == 0 {
 		return false, now.Add(time.Hour)
 	}
 	slices.Sort(valid)
-	drop := len(valid) + n - effectiveLimit
+	targetBatch := recoverBatch
+	if targetBatch < needNow {
+		targetBatch = needNow
+	}
+	if targetBatch > effectiveLimit {
+		targetBatch = effectiveLimit
+	}
+	drop := len(valid) + targetBatch - effectiveLimit
 	expireIdx := drop - 1
 	if expireIdx < 0 {
 		expireIdx = 0
@@ -1024,6 +1074,28 @@ func (m *Manager) maybeDecaySiteBackoffLocked(normSite string, state *SchedulerS
 	return true
 }
 
+func (m *Manager) maybeDecaySiteLiveBackoffLocked(state *SchedulerState, now time.Time) bool {
+	if state == nil || (state.ConsecutiveFailures == 0 && state.BackoffLevel == 0 && state.BackoffUntil == "") {
+		return false
+	}
+	if state.BackoffUntil != "" {
+		if until, err := time.Parse(time.RFC3339, state.BackoffUntil); err == nil && now.Before(until) {
+			return false
+		}
+	}
+	if state.LastStopAt == "" {
+		return false
+	}
+	lastStop, err := time.Parse(time.RFC3339, state.LastStopAt)
+	if err != nil || now.Sub(lastStop) < ShortBackoffDecayWindow {
+		return false
+	}
+	state.ConsecutiveFailures = 0
+	state.BackoffLevel = 0
+	state.BackoffUntil = ""
+	return true
+}
+
 // ClearSiteBackoff clears active and escalated backoff state for siteName and wakes
 // registered background consumers when an active backoff window was cleared (DEC-089).
 func (m *Manager) ClearSiteBackoff(siteName string) bool {
@@ -1033,6 +1105,7 @@ func (m *Manager) ClearSiteBackoff(siteName string) bool {
 	}
 	m.mu.Lock()
 	wasActive, _ := m.isSiteInBackoffLocked(normSite)
+	wasLiveActive, _ := m.isSiteLiveInBackoffLocked(normSite)
 	st := m.getSiteSchedulerStateLocked(normSite)
 	changed := wasActive || st.BackoffUntil != "" || st.BackoffLevel > 0 || st.ConsecutiveFailures > 0
 	if changed {
@@ -1041,13 +1114,17 @@ func (m *Manager) ClearSiteBackoff(siteName string) bool {
 		st.ConsecutiveFailures = 0
 		_ = m.saveSiteSchedulerStateLocked(normSite, st)
 	}
+	if m.siteLiveBackoff != nil {
+		delete(m.siteLiveBackoff, normSite)
+	}
 	m.setExplicitResetUntilLocked(normSite, time.Time{})
 	cb := m.onBackoffCleared
 	m.mu.Unlock()
-	if wasActive && cb != nil {
+	clearedAny := wasActive || wasLiveActive
+	if clearedAny && cb != nil {
 		cb(site.ID(normSite))
 	}
-	return wasActive
+	return clearedAny
 }
 
 // RecordSiteAutomaticSuccess resets an elapsed site backoff ladder once an automatic
@@ -1130,12 +1207,12 @@ func (m *Manager) recordSiteManualProbeFailureLocked(siteName, kind string, rese
 		_ = m.saveSiteSchedulerStateLocked(normSite, state)
 		return
 	}
-	m.recordSiteAutomaticStopLocked(normSite, kind, resetAt)
+	m.recordSiteAutomaticStopForLocked(normSite, "manual", kind, resetAt)
 }
 
 // RecordSiteAutomaticStop records a risk-control or rate-limit stop for siteName and advances its exponential backoff.
 func (m *Manager) RecordSiteAutomaticStop(siteName, kind string) {
-	m.RecordSiteAutomaticStopUntil(siteName, kind, time.Time{})
+	m.RecordSiteAutomaticStopForUntil(siteName, "", kind, time.Time{})
 }
 
 // RecordSiteAutomaticStopUntil records a stop for siteName. When kind is
@@ -1143,34 +1220,77 @@ func (m *Manager) RecordSiteAutomaticStop(siteName, kind string) {
 // 0..60s jitter (capped at 24h) instead of doubling exponentially; risk_control
 // and unanchored rate limits use the per-site backoff ladder.
 func (m *Manager) RecordSiteAutomaticStopUntil(siteName, kind string, resetAt time.Time) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.recordSiteAutomaticStopLocked(siteName, kind, resetAt)
+	m.RecordSiteAutomaticStopForUntil(siteName, "", kind, resetAt)
 }
 
-func (m *Manager) recordSiteAutomaticStopLocked(siteName, kind string, resetAt time.Time) {
+// RecordSiteAutomaticStopFor records a source-scoped automatic stop for siteName.
+// Live stops ("live") advance only the live-domain backoff so they do not block
+// subscription checks or cache queues; non-live stops ("subscription", "cache_queue",
+// "auto", "download", etc.) advance only the non-live site scheduler backoff so they
+// do not interrupt live status polling or recording reconnects. An empty source keeps
+// legacy behavior and applies to both domains.
+func (m *Manager) RecordSiteAutomaticStopFor(siteName, source, kind string) {
+	m.RecordSiteAutomaticStopForUntil(siteName, source, kind, time.Time{})
+}
+
+// RecordSiteAutomaticStopForUntil is RecordSiteAutomaticStopFor with an optional
+// explicit upstream rate-limit reset timestamp.
+func (m *Manager) RecordSiteAutomaticStopForUntil(siteName, source, kind string, resetAt time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.recordSiteAutomaticStopForLocked(siteName, source, kind, resetAt)
+}
+
+func (m *Manager) recordSiteAutomaticStopForLocked(siteName, source, kind string, resetAt time.Time) {
 	normSite := normalizeSchedulerSite(siteName)
 	if normSite == "" {
 		return
 	}
-	state := m.getSiteSchedulerStateLocked(normSite)
 	now := m.nowFunc().UTC()
-	m.maybeDecaySiteBackoffLocked(normSite, &state, now)
+	var jitter time.Duration
+	if kind == site.ErrKindRateLimited && !resetAt.IsZero() {
+		jitter = m.nextRateLimitJitterLocked()
+	}
+	normSource := strings.TrimSpace(source)
+	updateLive := normSource == "" || normSource == "live"
+	updateNonLive := normSource != "live"
+
+	if updateNonLive {
+		state := m.getSiteSchedulerStateLocked(normSite)
+		if m.advanceBackoffStateLocked(normSite, &state, kind, resetAt, jitter, now, true, false) {
+			_ = m.saveSiteSchedulerStateLocked(normSite, state)
+		}
+	}
+	if updateLive {
+		if m.siteLiveBackoff == nil {
+			m.siteLiveBackoff = make(map[string]SchedulerState)
+		}
+		liveState := m.siteLiveBackoff[normSite]
+		if m.advanceBackoffStateLocked(normSite, &liveState, kind, resetAt, jitter, now, false, true) {
+			m.siteLiveBackoff[normSite] = liveState
+		}
+	}
+}
+
+func (m *Manager) advanceBackoffStateLocked(normSite string, state *SchedulerState, kind string, resetAt time.Time, jitter time.Duration, now time.Time, trackExplicitReset bool, liveDomain bool) bool {
+	if liveDomain {
+		m.maybeDecaySiteLiveBackoffLocked(state, now)
+	} else {
+		m.maybeDecaySiteBackoffLocked(normSite, state, now)
+	}
 	if previous, err := time.Parse(time.RFC3339, state.LastStopAt); err == nil && now.Sub(previous) < time.Second && state.LastStopReason == kind {
 		if resetAt.IsZero() {
-			return
+			return false
 		}
 		if curUntil, uErr := time.Parse(time.RFC3339, state.BackoffUntil); uErr == nil && !curUntil.Before(resetAt.UTC()) {
-			return
+			return false
 		}
 	}
 	state.LastStopReason, state.LastStopAt = kind, now.Format(time.RFC3339)
 	if kind != site.ErrKindRiskControl && kind != site.ErrKindRateLimited {
-		_ = m.saveSiteSchedulerStateLocked(normSite, state)
-		return
+		return true
 	}
 	if kind == site.ErrKindRateLimited && !resetAt.IsZero() {
-		jitter := m.nextRateLimitJitterLocked()
 		until := resetAt.UTC().Add(jitter)
 		if !until.After(now) {
 			until = now.Add(max(jitter, time.Second))
@@ -1189,16 +1309,19 @@ func (m *Manager) recordSiteAutomaticStopLocked(siteName, kind string, resetAt t
 			state.BackoffLevel = 1
 		}
 		state.BackoffUntil = until.Format(time.RFC3339)
-		m.setExplicitResetUntilLocked(normSite, until)
-		_ = m.saveSiteSchedulerStateLocked(normSite, state)
-		return
+		if trackExplicitReset {
+			m.setExplicitResetUntilLocked(normSite, until)
+		}
+		return true
 	}
 	state.ConsecutiveFailures++
 	state.BackoffLevel = state.ConsecutiveFailures
 	duration := m.siteBackoffDurationLocked(normSite, state.BackoffLevel)
 	state.BackoffUntil = now.Add(duration).Format(time.RFC3339)
-	m.setExplicitResetUntilLocked(normSite, time.Time{})
-	_ = m.saveSiteSchedulerStateLocked(normSite, state)
+	if trackExplicitReset {
+		m.setExplicitResetUntilLocked(normSite, time.Time{})
+	}
+	return true
 }
 
 // SiteAutomaticRequestAllowed checks backoff and charges 1 hourly quota token for siteName.
@@ -1218,10 +1341,10 @@ func (m *Manager) SiteAutomaticRequestAllowed(siteName string) error {
 
 // SiteAutomaticRequestAllowedFor is SiteAutomaticRequestAllowed for a
 // request of the given automatic source. Live work ("live": status checks
-// and starting or resuming a recording) still stops in backoff but does not
-// take the hourly quota: it keeps its own pace (Douyin live checks at least
-// 6 seconds apart), so update checks and automatic caching keep the whole
-// quota and live checks need not wait for it (DEC-060 ⑤).
+// and starting or resuming a recording) stops only on live-scoped backoff
+// (isolated from non-live aweme/backfill backoff) and does not take the
+// hourly quota: it keeps its own pace, so update checks and automatic caching
+// keep the whole quota and live checks need not wait for it (DEC-060 ⑤).
 func (m *Manager) SiteAutomaticRequestAllowedFor(siteName, source string) error {
 	normSite := normalizeSchedulerSite(siteName)
 	if normSite == "" {
@@ -1230,7 +1353,7 @@ func (m *Manager) SiteAutomaticRequestAllowedFor(siteName, source string) error 
 	if source != "live" {
 		return m.SiteAutomaticRequestAllowed(normSite)
 	}
-	if active, _ := m.IsSiteInBackoff(normSite); active {
+	if active, _ := m.IsSiteLiveInBackoff(normSite); active {
 		return &site.Error{Site: site.ID(normSite), Kind: site.ErrKindBackoff, Message: "自动请求仍在退避期"}
 	}
 	return nil

@@ -333,8 +333,12 @@ func TestPerOperationRateLimitBrakeZeroUpstreamRequests(t *testing.T) {
 	if !ok || rl.Operation != OpUserByRestId || !rl.ResetAt.Equal(resetTime) || rl.RetryAfter != 5*time.Minute+30*time.Second {
 		t.Fatalf("RateLimitDetails = (%+v, %v)", rl, ok)
 	}
-	if !rl.RateLimitResetAt().Equal(resetTime) {
-		t.Fatalf("RateLimitResetAt = %v, want %v", rl.RateLimitResetAt(), resetTime)
+	wantBlockedUntil := resetTime.Add(30 * time.Second)
+	if !rl.BlockedUntil.Equal(wantBlockedUntil) {
+		t.Fatalf("BlockedUntil = %v, want %v", rl.BlockedUntil, wantBlockedUntil)
+	}
+	if !rl.RateLimitResetAt().Equal(wantBlockedUntil) {
+		t.Fatalf("RateLimitResetAt = %v, want %v (BlockedUntil)", rl.RateLimitResetAt(), wantBlockedUntil)
 	}
 
 	// Another operation (UserByScreenName) has its own independent bucket and still succeeds.
@@ -706,5 +710,30 @@ func TestXClearRateLimitsAndHeaderlessManualProbe200(t *testing.T) {
 	}
 	if hits.Load() != beforeAfterClear+1 {
 		t.Fatalf("expected 1 real HTTP hit after ClearRateLimits, got %d", hits.Load()-beforeAfterClear)
+	}
+}
+
+func TestRateLimitErrorResetAtPrefersBlockedUntil(t *testing.T) {
+	reset := time.Date(2026, 12, 2, 18, 5, 0, 0, time.UTC)
+	blockedLater := reset.Add(42 * time.Second)
+	blockedEarlier := reset.Add(-10 * time.Second)
+
+	cases := []struct {
+		name string
+		err  *RateLimitError
+		want time.Time
+	}{
+		{name: "nil", err: nil, want: time.Time{}},
+		{name: "blocked_after_reset", err: &RateLimitError{ResetAt: reset, BlockedUntil: blockedLater}, want: blockedLater},
+		{name: "blocked_only", err: &RateLimitError{BlockedUntil: blockedLater}, want: blockedLater},
+		{name: "reset_only", err: &RateLimitError{ResetAt: reset}, want: reset},
+		{name: "blocked_before_reset", err: &RateLimitError{ResetAt: reset, BlockedUntil: blockedEarlier}, want: reset},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.err.RateLimitResetAt(); !got.Equal(tc.want) {
+				t.Fatalf("RateLimitResetAt() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

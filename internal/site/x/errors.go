@@ -44,11 +44,17 @@ func (e *RateLimitError) IsLocalRateLimit() bool {
 	return e != nil && e.Local
 }
 
-// RateLimitResetAt exposes the upstream x-rate-limit-reset timestamp for
-// cross-package schedulers (e.g. internal/subscription) without importing internal/site/x.
+// RateLimitResetAt exposes the effective wake timestamp for cross-package
+// schedulers (e.g. internal/subscription and internal/service) without importing
+// internal/site/x. When BlockedUntil extends past the raw upstream
+// x-rate-limit-reset header (due to proactive local brake jitter), BlockedUntil
+// is preferred so callers wake after the local brake actually releases.
 func (e *RateLimitError) RateLimitResetAt() time.Time {
 	if e == nil {
 		return time.Time{}
+	}
+	if !e.BlockedUntil.IsZero() && (e.ResetAt.IsZero() || e.BlockedUntil.After(e.ResetAt)) {
+		return e.BlockedUntil
 	}
 	if !e.ResetAt.IsZero() {
 		return e.ResetAt
