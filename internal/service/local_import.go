@@ -136,6 +136,8 @@ type LocalBilibiliCandidate struct {
 	Parts             []LocalBilibiliPart `json:"parts,omitempty"`
 	SilentM4S         bool                `json:"silentM4s,omitempty"`
 	PendingAutoCache  bool                `json:"pendingAutoCache,omitempty"`
+	PossibleDuplicate bool                `json:"possibleDuplicate,omitempty"`
+	DuplicateHint     string              `json:"duplicateHint,omitempty"`
 	NeedsFastStart    bool                `json:"needsFastStart,omitempty"`
 	CoverSourcePath   string              `json:"coverSourcePath,omitempty"`
 	CoverSHA256       string              `json:"coverSha256,omitempty"`
@@ -182,6 +184,7 @@ type LocalBilibiliAuthorSummary struct {
 	PendingAutoCacheReason string `json:"pendingAutoCacheReason,omitempty"`
 	ReadyCount             int    `json:"readyCount"`
 	PendingAutoCacheCount  int    `json:"pendingAutoCacheCount,omitempty"`
+	PossibleDuplicateCount int    `json:"possibleDuplicateCount,omitempty"`
 	SilentM4SCount         int    `json:"silentM4sCount,omitempty"`
 	AlreadyCachedCount     int    `json:"alreadyCachedCount"`
 	EmptyDirCount          int    `json:"emptyDirCount"`
@@ -200,20 +203,21 @@ func (a LocalBilibiliAuthorSummary) SubscriptionKey() string {
 // LocalBilibiliSubscriptionSummary aggregates discovered candidates by owning
 // subscription (or into a single "unsubscribed" bucket when unsubscribed items exist).
 type LocalBilibiliSubscriptionSummary struct {
-	Key                   string `json:"key"`
-	SubscriptionID        string `json:"subscriptionId,omitempty"`
-	Name                  string `json:"name"`
-	Unsubscribed          bool   `json:"unsubscribed,omitempty"`
-	PendingAutoCache      bool   `json:"pendingAutoCache,omitempty"`
-	AuthorCount           int    `json:"authorCount"`
-	TotalCount            int    `json:"totalCount"`
-	ReadyCount            int    `json:"readyCount"`
-	PendingAutoCacheCount int    `json:"pendingAutoCacheCount,omitempty"`
-	SilentM4SCount        int    `json:"silentM4sCount,omitempty"`
-	AlreadyCachedCount    int    `json:"alreadyCachedCount"`
-	EmptyDirCount         int    `json:"emptyDirCount"`
-	ErrorCount            int    `json:"errorCount"`
-	TotalBytes            int64  `json:"totalBytes"`
+	Key                    string `json:"key"`
+	SubscriptionID         string `json:"subscriptionId,omitempty"`
+	Name                   string `json:"name"`
+	Unsubscribed           bool   `json:"unsubscribed,omitempty"`
+	PendingAutoCache       bool   `json:"pendingAutoCache,omitempty"`
+	AuthorCount            int    `json:"authorCount"`
+	TotalCount             int    `json:"totalCount"`
+	ReadyCount             int    `json:"readyCount"`
+	PendingAutoCacheCount  int    `json:"pendingAutoCacheCount,omitempty"`
+	PossibleDuplicateCount int    `json:"possibleDuplicateCount,omitempty"`
+	SilentM4SCount         int    `json:"silentM4sCount,omitempty"`
+	AlreadyCachedCount     int    `json:"alreadyCachedCount"`
+	EmptyDirCount          int    `json:"emptyDirCount"`
+	ErrorCount             int    `json:"errorCount"`
+	TotalBytes             int64  `json:"totalBytes"`
 }
 
 // ImportableCount returns the total number of importable items (ready + pending_auto_cache)
@@ -224,30 +228,32 @@ func (s LocalBilibiliSubscriptionSummary) ImportableCount() int {
 
 // LocalBilibiliScanPlan is the read-only dry-run preview produced by ScanLocalBilibiliVideos.
 type LocalBilibiliScanPlan struct {
-	Root                  string                             `json:"root"`
-	Layout                string                             `json:"layout"`
-	ScannedAt             string                             `json:"scannedAt"`
-	Candidates            []LocalBilibiliCandidate           `json:"candidates"`
-	Authors               []LocalBilibiliAuthorSummary       `json:"authors,omitempty"`
-	Subscriptions         []LocalBilibiliSubscriptionSummary `json:"subscriptions,omitempty"`
-	ReadyCount            int                                `json:"readyCount"`
-	PendingAutoCacheCount int                                `json:"pendingAutoCacheCount,omitempty"`
-	SilentM4SCount        int                                `json:"silentM4sCount"`
-	AlreadyCachedCount    int                                `json:"alreadyCachedCount"`
-	EmptyDirCount         int                                `json:"emptyDirCount"`
-	ErrorCount            int                                `json:"errorCount"`
-	ReadyBytes            int64                              `json:"readyBytes"`
+	Root                   string                             `json:"root"`
+	Layout                 string                             `json:"layout"`
+	ScannedAt              string                             `json:"scannedAt"`
+	Candidates             []LocalBilibiliCandidate           `json:"candidates"`
+	Authors                []LocalBilibiliAuthorSummary       `json:"authors,omitempty"`
+	Subscriptions          []LocalBilibiliSubscriptionSummary `json:"subscriptions,omitempty"`
+	ReadyCount             int                                `json:"readyCount"`
+	PendingAutoCacheCount  int                                `json:"pendingAutoCacheCount,omitempty"`
+	PossibleDuplicateCount int                                `json:"possibleDuplicateCount,omitempty"`
+	SilentM4SCount         int                                `json:"silentM4sCount"`
+	AlreadyCachedCount     int                                `json:"alreadyCachedCount"`
+	EmptyDirCount          int                                `json:"emptyDirCount"`
+	ErrorCount             int                                `json:"errorCount"`
+	ReadyBytes             int64                              `json:"readyBytes"`
 }
 
 // LocalBilibiliScanSummary holds compact scan counts for TransferJob display.
 type LocalBilibiliScanSummary struct {
-	ReadyCount            int   `json:"readyCount"`
-	PendingAutoCacheCount int   `json:"pendingAutoCacheCount,omitempty"`
-	SilentM4SCount        int   `json:"silentM4sCount,omitempty"`
-	AlreadyCachedCount    int   `json:"alreadyCachedCount"`
-	EmptyDirCount         int   `json:"emptyDirCount"`
-	ErrorCount            int   `json:"errorCount,omitempty"`
-	ReadyBytes            int64 `json:"readyBytes"`
+	ReadyCount             int   `json:"readyCount"`
+	PendingAutoCacheCount  int   `json:"pendingAutoCacheCount,omitempty"`
+	PossibleDuplicateCount int   `json:"possibleDuplicateCount,omitempty"`
+	SilentM4SCount         int   `json:"silentM4sCount,omitempty"`
+	AlreadyCachedCount     int   `json:"alreadyCachedCount"`
+	EmptyDirCount          int   `json:"emptyDirCount"`
+	ErrorCount             int   `json:"errorCount,omitempty"`
+	ReadyBytes             int64 `json:"readyBytes"`
 }
 
 // LocalBilibiliImportSummary reports the results of ApplyLocalBilibiliImport.
@@ -326,7 +332,8 @@ type existingLibraryIndex struct {
 	byVideoSHA           map[string]library.ItemMetadata
 	byCoverSHA           map[string][]library.ItemMetadata
 	byNormTitleDate      map[string][]library.ItemMetadata
-	midsByAuthor         map[string]map[int64]string // trimmed author_name -> mid -> canonical name
+	byMidDay             map[string][]library.ItemMetadata // "<mid>\x00<YYYY-MM-DD>" -> items owned by mid
+	midsByAuthor         map[string]map[int64]string       // trimmed author_name -> mid -> canonical name
 	nameByMid            map[int64]string
 	subMidsByName        map[string]map[int64]string // subscriptions.json acc.Name -> mid -> acc.Name
 	subByMid             map[int64]localSubInfo      // bilibili numeric mid -> owning subscription
@@ -373,19 +380,8 @@ func (b *Backend) ScanLocalBilibiliVideos(
 		return LocalBilibiliScanPlan{}, err
 	}
 
-	idx, err := b.buildExistingBilibiliIndex()
-	if err != nil {
-		return LocalBilibiliScanPlan{}, err
-	}
-
 	nowSH := time.Now().In(localImportShanghaiLoc)
 	todayEnd := time.Date(nowSH.Year(), nowSH.Month(), nowSH.Day(), 23, 59, 59, 0, localImportShanghaiLoc)
-
-	plan := LocalBilibiliScanPlan{
-		Root:      absRoot,
-		Layout:    layout,
-		ScannedAt: time.Now().UTC().Format(time.RFC3339),
-	}
 
 	total := len(targets)
 	candidates := make([]LocalBilibiliCandidate, 0, total)
@@ -403,6 +399,103 @@ func (b *Backend) ScanLocalBilibiliVideos(
 		cand := scanOneLocalVideoDir(ctx, absRoot, target, todayEnd)
 		candidates = append(candidates, cand)
 	}
+
+	plan, err := b.classifyLocalBilibiliCandidates(
+		candidates,
+		opts.AuthorUIDOverrides,
+		absRoot,
+		layout,
+		time.Now().UTC().Format(time.RFC3339),
+	)
+	if err != nil {
+		return LocalBilibiliScanPlan{}, err
+	}
+
+	progress(transfer.Progress{
+		Phase: "scan",
+		Done:  total,
+		Total: total,
+	})
+	return plan, nil
+}
+
+// classifyLocalBilibiliCandidates runs the pure in-memory/index classification
+// pass (dedup, sibling author voting, UID resolution, cross-folder overlap,
+// fuzzy library duplicate warning, pending_auto_cache, and summary aggregation)
+// with zero source-disk re-hashing and zero network requests.
+func (b *Backend) classifyLocalBilibiliCandidates(
+	rawCandidates []LocalBilibiliCandidate,
+	rawAuthorOverrides map[string]string,
+	root, layout, scannedAt string,
+) (LocalBilibiliScanPlan, error) {
+	idx, err := b.buildExistingBilibiliIndex()
+	if err != nil {
+		return LocalBilibiliScanPlan{}, err
+	}
+
+	plan := LocalBilibiliScanPlan{
+		Root:      root,
+		Layout:    layout,
+		ScannedAt: scannedAt,
+	}
+
+	candidates := make([]LocalBilibiliCandidate, len(rawCandidates))
+	for i, c := range rawCandidates {
+		if len(c.Parts) > 0 {
+			parts := make([]LocalBilibiliPart, len(c.Parts))
+			for j, part := range c.Parts {
+				if len(part.Codecs) > 0 {
+					part.Codecs = append([]string(nil), part.Codecs...)
+				}
+				if len(part.Handlers) > 0 {
+					part.Handlers = append([]string(nil), part.Handlers...)
+				}
+				if len(part.Subtitles) > 0 {
+					part.Subtitles = append([]LocalBilibiliSubtitle(nil), part.Subtitles...)
+				}
+				parts[j] = part
+			}
+			c.Parts = parts
+		}
+		if len(c.Parts) > 0 && c.Status != LocalImportStatusEmptyDir && c.Status != LocalImportStatusError {
+			c.Status = LocalImportStatusReady
+			c.Selected = true
+			c.PendingAutoCache = false
+			c.PossibleDuplicate = false
+			c.DuplicateHint = ""
+			c.MatchedLibraryKey = ""
+			c.AuthorUID = ""
+			c.AuthorMid = 0
+			c.AuthorName = ""
+			c.UIDSource = ""
+			c.SubscriptionID = ""
+			c.SubscriptionName = ""
+			if c.SilentM4S {
+				c.Reason = "无音频流，将无损封装为静音 MP4"
+			} else {
+				c.Reason = ""
+			}
+		} else {
+			c.AuthorUID = ""
+			c.AuthorMid = 0
+			c.AuthorName = ""
+			c.UIDSource = ""
+			c.SubscriptionID = ""
+			c.SubscriptionName = ""
+			c.PendingAutoCache = false
+			c.PossibleDuplicate = false
+			c.DuplicateHint = ""
+		}
+		candidates[i] = c
+	}
+
+	// Sort deterministically by FolderAuthor, RelDir before dedup/overlap checks.
+	sort.SliceStable(candidates, func(i, j int) bool {
+		if candidates[i].FolderAuthor != candidates[j].FolderAuthor {
+			return candidates[i].FolderAuthor < candidates[j].FolderAuthor
+		}
+		return candidates[i].RelDir < candidates[j].RelDir
+	})
 
 	// Count cover SHA-256 reuse across the entire scan so reused covers require title parity.
 	coverScanCount := make(map[string]int, len(candidates))
@@ -438,7 +531,7 @@ func (b *Backend) ScanLocalBilibiliVideos(
 	}
 
 	// Normalize overrides map.
-	overrides := normalizeAuthorOverrides(opts.AuthorUIDOverrides)
+	overrides := normalizeAuthorOverrides(rawAuthorOverrides)
 
 	// Resolve author UID/Mid/Name for every candidate using the 5-level offline hierarchy,
 	// then link any resolved positive Bilibili numeric mid to its owning subscription.
@@ -476,6 +569,30 @@ func (b *Backend) ScanLocalBilibiliVideos(
 		seenItemKey[c.ItemKey] = i
 	}
 
+	// Flag cross-folder part SHA-256 subset/partial overlaps within the same scan
+	// (e.g., a 1P folder whose video matches P1 of a 2P folder in the same scan).
+	markCrossFolderPartOverlaps(candidates)
+
+	// Flag potential duplicates against already-cached items of the same author
+	// when cover bytes differ or cover is missing (same author + date +-1d +
+	// duration within 1.5s + high title similarity).
+	for i := range candidates {
+		c := &candidates[i]
+		if c.Status != LocalImportStatusReady || c.PossibleDuplicate || c.AuthorMid <= 0 {
+			continue
+		}
+		if matched, ok := matchExistingForPossibleDedup(*c, idx); ok {
+			c.PossibleDuplicate = true
+			c.Selected = false
+			c.MatchedLibraryKey = matched.ItemKey
+			matchLabel := firstNonEmpty(strings.TrimSpace(matched.Title), matched.RawID)
+			if matched.RawID != "" && matched.RawID != matchLabel {
+				matchLabel = fmt.Sprintf("%s（%s）", matchLabel, matched.RawID)
+			}
+			c.DuplicateHint = "疑似与媒体库已有视频重复：" + matchLabel + "，默认不勾选"
+		}
+	}
+
 	// Mark candidates whose subscribed UP account has not yet completed its
 	// initial fullCache sweep (or has an active videos cache queue) as
 	// pending_auto_cache (default unselected, manually toggleable) so local
@@ -492,14 +609,6 @@ func (b *Backend) ScanLocalBilibiliVideos(
 			c.Reason = reason
 		}
 	}
-
-	// Sort deterministically by FolderAuthor, RelDir.
-	sort.SliceStable(candidates, func(i, j int) bool {
-		if candidates[i].FolderAuthor != candidates[j].FolderAuthor {
-			return candidates[i].FolderAuthor < candidates[j].FolderAuthor
-		}
-		return candidates[i].RelDir < candidates[j].RelDir
-	})
 
 	// Ensure unique stable candidate IDs and compute summary counts + author/subscription breakdown.
 	usedIDs := make(map[string]bool, len(candidates))
@@ -530,10 +639,16 @@ func (b *Backend) ScanLocalBilibiliVideos(
 			if c.SilentM4S {
 				plan.SilentM4SCount++
 			}
+			if c.PossibleDuplicate {
+				plan.PossibleDuplicateCount++
+			}
 		case LocalImportStatusPendingAutoCache:
 			plan.PendingAutoCacheCount++
 			if c.SilentM4S {
 				plan.SilentM4SCount++
+			}
+			if c.PossibleDuplicate {
+				plan.PossibleDuplicateCount++
 			}
 		case LocalImportStatusAlreadyCached:
 			plan.AlreadyCachedCount++
@@ -571,11 +686,17 @@ func (b *Backend) ScanLocalBilibiliVideos(
 			if c.SilentM4S {
 				as.SilentM4SCount++
 			}
+			if c.PossibleDuplicate {
+				as.PossibleDuplicateCount++
+			}
 		case LocalImportStatusPendingAutoCache:
 			as.PendingAutoCacheCount++
 			as.TotalBytes += c.TotalBytes
 			if c.SilentM4S {
 				as.SilentM4SCount++
+			}
+			if c.PossibleDuplicate {
+				as.PossibleDuplicateCount++
 			}
 		case LocalImportStatusAlreadyCached:
 			as.AlreadyCachedCount++
@@ -621,11 +742,17 @@ func (b *Backend) ScanLocalBilibiliVideos(
 			if c.SilentM4S {
 				ss.SilentM4SCount++
 			}
+			if c.PossibleDuplicate {
+				ss.PossibleDuplicateCount++
+			}
 		case LocalImportStatusPendingAutoCache:
 			ss.PendingAutoCacheCount++
 			ss.TotalBytes += c.TotalBytes
 			if c.SilentM4S {
 				ss.SilentM4SCount++
+			}
+			if c.PossibleDuplicate {
+				ss.PossibleDuplicateCount++
 			}
 		case LocalImportStatusAlreadyCached:
 			ss.AlreadyCachedCount++
@@ -675,12 +802,6 @@ func (b *Backend) ScanLocalBilibiliVideos(
 	plan.Candidates = candidates
 	plan.Authors = authors
 	plan.Subscriptions = subscriptions
-
-	progress(transfer.Progress{
-		Phase: "scan",
-		Done:  total,
-		Total: total,
-	})
 	return plan, nil
 }
 
@@ -690,6 +811,7 @@ func (b *Backend) buildExistingBilibiliIndex() (*existingLibraryIndex, error) {
 		byVideoSHA:           make(map[string]library.ItemMetadata),
 		byCoverSHA:           make(map[string][]library.ItemMetadata),
 		byNormTitleDate:      make(map[string][]library.ItemMetadata),
+		byMidDay:             make(map[string][]library.ItemMetadata),
 		midsByAuthor:         make(map[string]map[int64]string),
 		nameByMid:            make(map[int64]string),
 		subMidsByName:        make(map[string]map[int64]string),
@@ -737,10 +859,22 @@ func (b *Backend) buildExistingBilibiliIndex() (*existingLibraryIndex, error) {
 					idx.byCoverSHA[sha] = append(idx.byCoverSHA[sha], it)
 				}
 			}
-			if normT := normalizeLocalImportTitle(it.Title); normT != "" && it.PubTs > 0 {
+			if it.PubTs > 0 {
 				dayKey := shanghaiDayKey(it.PubTs)
-				k := normT + "\x00" + dayKey
-				idx.byNormTitleDate[k] = append(idx.byNormTitleDate[k], it)
+				if normT := normalizeLocalImportTitle(it.Title); normT != "" {
+					k := normT + "\x00" + dayKey
+					idx.byNormTitleDate[k] = append(idx.byNormTitleDate[k], it)
+				}
+				if it.Author.Mid > 0 {
+					mk := strconv.FormatInt(it.Author.Mid, 10) + "\x00" + dayKey
+					idx.byMidDay[mk] = append(idx.byMidDay[mk], it)
+				}
+				if it.Via != nil && it.Via.UID != "" {
+					if viaMid, err := strconv.ParseInt(strings.TrimSpace(it.Via.UID), 10, 64); err == nil && viaMid > 0 && viaMid != it.Author.Mid {
+						mk := strconv.FormatInt(viaMid, 10) + "\x00" + dayKey
+						idx.byMidDay[mk] = append(idx.byMidDay[mk], it)
+					}
+				}
 			}
 		}
 	}
@@ -2299,6 +2433,172 @@ func matchExistingForDedup(
 		}
 	}
 	return library.ItemMetadata{}, false
+}
+
+// matchExistingForPossibleDedup detects likely duplicates against already-cached
+// library items of the same author when cover bytes differ slightly or cover is
+// missing: same author + publish date within +-1 day + compatible part count +
+// duration within 1.5s + high title similarity.
+func matchExistingForPossibleDedup(
+	cand LocalBilibiliCandidate,
+	idx *existingLibraryIndex,
+) (library.ItemMetadata, bool) {
+	if idx == nil || cand.AuthorMid <= 0 || cand.PubTs <= 0 {
+		return library.ItemMetadata{}, false
+	}
+	candDur := candidateExactDurationSec(cand)
+	if candDur <= 0 {
+		return library.ItemMetadata{}, false
+	}
+	midPrefix := strconv.FormatInt(cand.AuthorMid, 10) + "\x00"
+	for _, delta := range []int64{0, -86400, 86400} {
+		dayKey := shanghaiDayKey(cand.PubTs + delta)
+		for _, ex := range idx.byMidDay[midPrefix+dayKey] {
+			if !partCountCompatible(cand, ex) {
+				continue
+			}
+			exDur := existingDurationSec(ex)
+			if exDur <= 0 || math.Abs(candDur-exDur) > 1.5 {
+				continue
+			}
+			if !localTitlesHighlySimilar(cand.Title, ex.Title) {
+				continue
+			}
+			return ex, true
+		}
+	}
+	return library.ItemMetadata{}, false
+}
+
+// markCrossFolderPartOverlaps flags ready candidates within the same scan whose
+// part video SHA-256 hashes are a strict subset of (or partially overlap with)
+// another candidate in the same scan, preventing silent double-import of P1
+// across overlapping 1P and multi-P directories.
+func markCrossFolderPartOverlaps(candidates []LocalBilibiliCandidate) {
+	partSets := make([]map[string]bool, len(candidates))
+	for i := range candidates {
+		c := &candidates[i]
+		if c.Status != LocalImportStatusReady || len(c.Parts) == 0 {
+			continue
+		}
+		set := make(map[string]bool, len(c.Parts))
+		for _, p := range c.Parts {
+			sha := strings.ToLower(strings.TrimSpace(p.SourceSHA256))
+			if sha != "" {
+				set[sha] = true
+			}
+		}
+		if len(set) > 0 {
+			partSets[i] = set
+		}
+	}
+
+	// Pass 1: strict subset (e.g., 1P folder whose SHA is already part of a 2P folder).
+	for i := range candidates {
+		setI := partSets[i]
+		if len(setI) == 0 {
+			continue
+		}
+		bestSuper := -1
+		for j := range candidates {
+			if i == j || len(partSets[j]) <= len(setI) {
+				continue
+			}
+			allIn := true
+			for sha := range setI {
+				if !partSets[j][sha] {
+					allIn = false
+					break
+				}
+			}
+			if allIn {
+				if bestSuper < 0 || len(partSets[j]) > len(partSets[bestSuper]) {
+					bestSuper = j
+				}
+			}
+		}
+		if bestSuper >= 0 {
+			candidates[i].PossibleDuplicate = true
+			candidates[i].Selected = false
+			candidates[i].DuplicateHint = "视频内容已包含在本次扫描的 " + candidates[bestSuper].RelDir + " 中，默认不勾选"
+		}
+	}
+
+	// Pass 2: partial non-subset overlap between two remaining candidates (flag the later one).
+	shaOwner := make(map[string]int)
+	for i := range candidates {
+		setI := partSets[i]
+		if len(setI) == 0 || candidates[i].PossibleDuplicate {
+			continue
+		}
+		overlapIdx := -1
+		for _, p := range candidates[i].Parts {
+			sha := strings.ToLower(strings.TrimSpace(p.SourceSHA256))
+			if sha == "" {
+				continue
+			}
+			if owner, exists := shaOwner[sha]; exists && owner != i {
+				overlapIdx = owner
+				break
+			}
+		}
+		if overlapIdx >= 0 {
+			candidates[i].PossibleDuplicate = true
+			candidates[i].Selected = false
+			candidates[i].DuplicateHint = "部分分 P 与本次扫描的 " + candidates[overlapIdx].RelDir + " 字节完全相同，默认不勾选"
+			continue
+		}
+		for sha := range setI {
+			shaOwner[sha] = i
+		}
+	}
+}
+
+func localTitlesHighlySimilar(a, b string) bool {
+	normA := normalizeLocalImportTitle(a)
+	normB := normalizeLocalImportTitle(b)
+	ra := []rune(normA)
+	rb := []rune(normB)
+	if len(ra) == 0 || len(rb) == 0 {
+		return false
+	}
+	if normA == normB && len(ra) >= 2 {
+		return true
+	}
+	shortR, longR := ra, rb
+	shortS, longS := normA, normB
+	if len(shortR) > len(longR) {
+		shortR, longR = rb, ra
+		shortS, longS = normB, normA
+	}
+	if len(shortR) >= 4 {
+		if strings.HasPrefix(longS, shortS) && len(shortR)*2 >= len(longR) {
+			return true
+		}
+		if strings.Contains(longS, shortS) && len(shortR)*3 >= len(longR)*2 {
+			return true
+		}
+		// Rune-bigram Jaccard similarity for minor mid-title edits.
+		bigramsA := make(map[string]struct{}, len(ra)-1)
+		for i := 0; i+1 < len(ra); i++ {
+			bigramsA[string(ra[i:i+2])] = struct{}{}
+		}
+		bigramsB := make(map[string]struct{}, len(rb)-1)
+		for i := 0; i+1 < len(rb); i++ {
+			bigramsB[string(rb[i:i+2])] = struct{}{}
+		}
+		inter := 0
+		for bg := range bigramsA {
+			if _, ok := bigramsB[bg]; ok {
+				inter++
+			}
+		}
+		union := len(bigramsA) + len(bigramsB) - inter
+		if union > 0 && float64(inter)/float64(union) >= 0.65 {
+			return true
+		}
+	}
+	return false
 }
 
 func matchExistingForSiblingVote(cand LocalBilibiliCandidate, idx *existingLibraryIndex) (library.ItemMetadata, bool) {

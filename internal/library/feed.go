@@ -155,6 +155,11 @@ func appendSiteAndAuthorClausesVia(clauses []string, args []any, colPrefix, site
 	return clauses, args
 }
 
+// notSyntheticLocalSQL excludes offline local-imported synthetic legacy_* items
+// that have no remote source-site entity and must never enter auto-recheck or
+// upgrade candidate queries.
+const notSyntheticLocalSQL = `(LOWER(TRIM(COALESCE(raw_id, ''))) NOT LIKE 'legacy_%' AND LOWER(TRIM(COALESCE(item_key, ''))) NOT LIKE '%:legacy_%')`
+
 // pausedAutoRecheckActiveSQL matches library_items rows where automatic recheck
 // is actively paused under the current SiteCacheStandardVersion(site, kind).
 func pausedAutoRecheckActiveSQL() string {
@@ -238,6 +243,7 @@ func (s *Store) ListItems(filter FeedFilter) ([]ItemMetadata, error) {
 	}
 	if filter.PausedAutoRecheckOnly {
 		clauses = append(clauses, notArchivedSnapshotSQL)
+		clauses = append(clauses, notSyntheticLocalSQL)
 		clauses = append(clauses, pausedAutoRecheckActiveSQL())
 	}
 	clauses, args = appendLibrarySiteAndAuthorClauses(clauses, args, filter.Site, filter.Mid, filter.AuthorUID, filter.Authors, filter.AuthorRefs)
@@ -290,7 +296,7 @@ func (s *Store) ListItems(filter FeedFilter) ([]ItemMetadata, error) {
 		meta.TotalBytes = totalBytes
 		meta.UpgradeAvailable = upAvail == 1
 		meta.UpgradeHint = upHint
-		if filter.PausedAutoRecheckOnly && (meta.IsArchivedSnapshot() || !IsAutoRecheckSkipped(meta)) {
+		if filter.PausedAutoRecheckOnly && (meta.IsArchivedSnapshot() || meta.IsSyntheticLocal() || !IsAutoRecheckSkipped(meta)) {
 			continue
 		}
 		out = append(out, meta)

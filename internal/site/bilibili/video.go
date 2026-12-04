@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/chialecode/trace/internal/site"
 )
+
+var reVideoDetailBVID = regexp.MustCompile(`^(?i)BV1[0-9A-Za-z]{1,20}$`)
 
 // UpowerLockedMessage explains why an unpurchased charging-exclusive video cannot be cached.
 const UpowerLockedMessage = "充电专属：当前登录账号未开通该 UP 主充电权益，暂不支持缓存"
@@ -105,20 +108,35 @@ func (d VideoDetail) IsUpowerUnlocked() bool {
 
 // VideoDetail fetches video details from /x/web-interface/wbi/view.
 func (c *Client) VideoDetail(ctx context.Context, bvidOrAid string) (VideoDetail, error) {
-	if err := c.RequireAuth("/x/web-interface/wbi/view"); err != nil {
-		return VideoDetail{}, err
-	}
-
 	params := url.Values{}
 	trimmed := strings.TrimSpace(bvidOrAid)
-	if strings.HasPrefix(strings.ToLower(trimmed), "bv1") {
+	switch {
+	case reVideoDetailBVID.MatchString(trimmed):
 		params.Set("bvid", normalizeBVID(trimmed))
-	} else if strings.HasPrefix(strings.ToLower(trimmed), "av") {
-		params.Set("aid", strings.TrimPrefix(strings.ToLower(trimmed), "av"))
-	} else if rePureNum.MatchString(trimmed) {
+	case strings.HasPrefix(strings.ToLower(trimmed), "av"):
+		aid := strings.TrimPrefix(strings.ToLower(trimmed), "av")
+		if !rePureNum.MatchString(aid) {
+			return VideoDetail{}, &SiteError{
+				Site:     site.Bilibili,
+				Kind:     ErrKindBadRequest,
+				Endpoint: "/x/web-interface/wbi/view",
+				Message:  "无效的哔哩哔哩视频编号",
+			}
+		}
+		params.Set("aid", aid)
+	case rePureNum.MatchString(trimmed):
 		params.Set("aid", trimmed)
-	} else {
-		params.Set("bvid", trimmed)
+	default:
+		return VideoDetail{}, &SiteError{
+			Site:     site.Bilibili,
+			Kind:     ErrKindBadRequest,
+			Endpoint: "/x/web-interface/wbi/view",
+			Message:  "无效的哔哩哔哩视频编号",
+		}
+	}
+
+	if err := c.RequireAuth("/x/web-interface/wbi/view"); err != nil {
+		return VideoDetail{}, err
 	}
 
 	var raw struct {

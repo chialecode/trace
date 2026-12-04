@@ -31,6 +31,9 @@ type TransferService interface {
 	StartLocalBilibiliScan(path string, opts LocalBilibiliScanOptions) (TransferJob, error)
 	// LocalBilibiliScanPlan returns the scanned plan of a ready local import job.
 	LocalBilibiliScanPlan(jobID string) (LocalBilibiliScanPlan, bool)
+	// UpdateLocalBilibiliScanOverrides re-applies author UID overrides onto a
+	// ready scan plan in memory without re-hashing source files.
+	UpdateLocalBilibiliScanOverrides(jobID string, overrides map[string]string) (LocalBilibiliScanPlan, error)
 	// StartLocalBilibiliImport stages and imports selected local Bilibili videos
 	// into the active library without modifying source files.
 	StartLocalBilibiliImport(jobID string, opts LocalBilibiliImportOptions) (TransferJob, error)

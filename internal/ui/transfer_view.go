@@ -358,6 +358,40 @@ func (a *App) renderImportPreview(c *ui.Context, plan *transfer.Plan) {
 	ui.Text(c, fmt.Sprintf("扫描到 %d 个条目：%d 个会导入（约 %s），%d 个冲突等你决定", len(plan.Entries), toImport, FormatBytes(copyBytes), conflicts)).
 		FontSize(13).FontWeight(600).TextColor(ColorTextMain).MaxLines(2)
 
+	if len(plan.Entries) > 0 && plan.Counts[transfer.CategoryUnrecognized] == len(plan.Entries) {
+		ui.Column(c).
+			Label("本地视频目录导入提示").
+			FillWidth().
+			Padding(12, 14).
+			Radius(12).
+			Background(ColorWarnBg).
+			Border(1, ColorBorder).
+			Gap(6).
+			ClipX().
+			Children(func() {
+				ui.Text(c, "未找到含 item.json 的 TRACE 导出条目").
+					FontSize(13).FontWeight(600).TextColor(ColorTextMain).MaxLines(2)
+				ui.Text(c, "「导入…」用于导入另一台 TRACE 或网盘同步下来的资源库目录。如果这是无元数据的普通本地哔哩哔哩视频目录，请改用「导入本地视频…」进行只读扫描与导入。").
+					FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(3)
+				ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
+					if AccentPillButton(c, "改用「导入本地视频…」", "切换到导入本地视频").Clicked() {
+						srcPath := firstNonEmptyStrUI(plan.Root, t.ImportPath)
+						if t.JobID != "" {
+							_ = a.backend.CancelTransfer(t.JobID)
+						}
+						t.JobID, t.Plan, t.ImportPage = "", nil, false
+						a.planBytesPlan = nil
+						a.refreshTransferJobs()
+						a.openLocalImportDialog()
+						a.LocalImport.Path = srcPath
+						if strings.TrimSpace(srcPath) != "" {
+							a.startLocalImportScan()
+						}
+					}
+				})
+			})
+	}
+
 	// Category chips: every category with its count; click to filter.
 	ui.Row(c).FillWidth().Gap(6).Wrap().ClipX().Children(func() {
 		chip := func(cat transfer.Category, text string) {
@@ -640,6 +674,9 @@ func transferResultText(j service.TransferJob) string {
 		line := fmt.Sprintf("待导入 %d（约 %s）· 静音 .m4s %d", s.ReadyCount, FormatBytes(s.ReadyBytes), s.SilentM4SCount)
 		if s.PendingAutoCacheCount > 0 {
 			line += fmt.Sprintf(" · 待自动缓存 %d", s.PendingAutoCacheCount)
+		}
+		if s.PossibleDuplicateCount > 0 {
+			line += fmt.Sprintf(" · 疑似重复 %d", s.PossibleDuplicateCount)
 		}
 		return line + fmt.Sprintf(" · 已缓存跳过 %d · 空目录跳过 %d", s.AlreadyCachedCount, s.EmptyDirCount)
 	}
