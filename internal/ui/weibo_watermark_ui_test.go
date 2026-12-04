@@ -264,8 +264,29 @@ func TestWeiboImageViewerToggleOriginalAndNoWatermark(t *testing.T) {
 	app.LibraryItems = []library.ItemMetadata{saved}
 	app.cacheStateRev++
 
-	posted := make(chan func(), 4)
+	posted := make(chan func(), 8)
 	app.dispatch = func(fn func()) { posted <- fn }
+	drainPosted := func(waitFirst bool) int {
+		ran := 0
+		if waitFirst {
+			select {
+			case apply := <-posted:
+				apply()
+				ran++
+			case <-time.After(3 * time.Second):
+				t.Fatal("viewer bitmaps did not finish decoding")
+			}
+		}
+		for {
+			select {
+			case apply := <-posted:
+				apply()
+				ran++
+			default:
+				return ran
+			}
+		}
+	}
 
 	tiles := app.libraryTiles()
 	if len(tiles) != 2 {
@@ -273,11 +294,13 @@ func TestWeiboImageViewerToggleOriginalAndNoWatermark(t *testing.T) {
 	}
 	app.openLibraryTile(tiles[0])
 
+	// First callback decodes only the active slide (index 0) and resolves its _nowm
+	// companion path, while leaving NoWatermarkBitmaps[0] nil until toggled on.
 	select {
 	case apply := <-posted:
 		apply()
 	case <-time.After(3 * time.Second):
-		t.Fatal("viewer bitmaps did not finish decoding")
+		t.Fatal("viewer slide 1 did not finish decoding")
 	}
 
 	if !app.ImageViewer.Open || app.ImageViewer.ShowNoWatermark {
@@ -286,16 +309,15 @@ func TestWeiboImageViewerToggleOriginalAndNoWatermark(t *testing.T) {
 	if len(app.ImageViewer.NoWatermarkPaths) != 2 || app.ImageViewer.NoWatermarkPaths[0] == "" || app.ImageViewer.NoWatermarkPaths[1] != "" {
 		t.Fatalf("unexpected NoWatermarkPaths: %+v", app.ImageViewer.NoWatermarkPaths)
 	}
-	if len(app.ImageViewer.Bitmaps) != 2 || app.ImageViewer.Bitmaps[0] == nil || app.ImageViewer.Bitmaps[1] == nil {
-		t.Fatalf("primary bitmaps missing: %+v", app.ImageViewer.Bitmaps)
+	if len(app.ImageViewer.Bitmaps) != 2 || app.ImageViewer.Bitmaps[0] == nil {
+		t.Fatalf("active primary bitmap missing: %+v", app.ImageViewer.Bitmaps)
 	}
-	if len(app.ImageViewer.NoWatermarkBitmaps) != 2 || app.ImageViewer.NoWatermarkBitmaps[0] == nil || app.ImageViewer.NoWatermarkBitmaps[1] != nil {
-		t.Fatalf("companion bitmaps unexpected: %+v", app.ImageViewer.NoWatermarkBitmaps)
+	if len(app.ImageViewer.NoWatermarkBitmaps) != 2 || app.ImageViewer.NoWatermarkBitmaps[0] != nil || app.ImageViewer.NoWatermarkBitmaps[1] != nil {
+		t.Fatalf("expected lazy _nowm decode (nil before toggle), got: %+v", app.ImageViewer.NoWatermarkBitmaps)
 	}
 	bw0, bh0 := app.ImageViewer.Bitmaps[0].Size()
-	nw0, nh0 := app.ImageViewer.NoWatermarkBitmaps[0].Size()
-	if bw0 != 40 || bh0 != 30 || nw0 != 20 || nh0 != 15 {
-		t.Fatalf("decoded sizes mismatch: orig=%dx%d nowm=%dx%d", bw0, bh0, nw0, nh0)
+	if bw0 != 40 || bh0 != 30 {
+		t.Fatalf("decoded original size mismatch: orig=%dx%d, want 40x30", bw0, bh0)
 	}
 
 	tt := ui.NewTester(app.View, 1280, 860)
@@ -307,13 +329,28 @@ func TestWeiboImageViewerToggleOriginalAndNoWatermark(t *testing.T) {
 		t.Fatal("expected both 原图 and 无水印 labels in top floating bar")
 	}
 
-	// Click "无水印" -> switches immediately to companion.
+	// Click "无水印" -> switches to companion and lazily decodes _nowm bitmap.
 	if err := tt.Click("看图显示无水印"); err != nil {
 		t.Fatalf("click 看图显示无水印: %v", err)
 	}
 	tt.Frame()
 	if !app.ImageViewer.ShowNoWatermark {
 		t.Fatal("expected ShowNoWatermark=true after clicking 看图显示无水印")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for app.ImageViewer.NoWatermarkBitmaps[0] == nil && time.Now().Before(deadline) {
+		select {
+		case apply := <-posted:
+			apply()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if app.ImageViewer.NoWatermarkBitmaps[0] == nil || app.ImageViewer.NoWatermarkBitmaps[1] != nil {
+		t.Fatalf("companion bitmaps after toggle unexpected: %+v", app.ImageViewer.NoWatermarkBitmaps)
+	}
+	nw0, nh0 := app.ImageViewer.NoWatermarkBitmaps[0].Size()
+	if nw0 != 20 || nh0 != 15 {
+		t.Fatalf("decoded companion size mismatch: nowm=%dx%d, want 20x15", nw0, nh0)
 	}
 
 	// Advance to slide 2 (has no companion) -> toggle hides, shows slide 2 original cleanly with zero error.
@@ -324,6 +361,18 @@ func TestWeiboImageViewerToggleOriginalAndNoWatermark(t *testing.T) {
 	if app.ImageViewer.Index != 1 {
 		t.Fatalf("Index = %d, want 1", app.ImageViewer.Index)
 	}
+	deadline = time.Now().Add(3 * time.Second)
+	for app.ImageViewer.Bitmaps[1] == nil && time.Now().Before(deadline) {
+		select {
+		case apply := <-posted:
+			apply()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if app.ImageViewer.Bitmaps[1] == nil {
+		t.Fatal("expected slide 2 primary bitmap decoded")
+	}
+	tt.Frame()
 	if _, ok := tt.Find("看图切换原图无水印"); ok {
 		t.Fatal("toggle capsule must not render on slide 2 without companion")
 	}
@@ -343,16 +392,32 @@ func TestWeiboImageViewerToggleOriginalAndNoWatermark(t *testing.T) {
 	if app.ImageViewer.ShowNoWatermark {
 		t.Fatal("expected ShowNoWatermark=false after clicking 看图显示原图")
 	}
+	drainPosted(false)
 
-	// Verify OpenItemImageViewer (stem fallback path) also associates 01_nowm.png cleanly.
+	// Verify OpenItemImageViewer (stem fallback path) also associates 01_nowm.png cleanly
+	// and hits the reopen cache without re-decoding when reopening the same library revision.
 	app.OpenItemImageViewer(saved.ItemKey, nil, []string{"images/01.png", "images/02.png"}, 0)
-	select {
-	case apply := <-posted:
-		apply()
-	case <-time.After(3 * time.Second):
-		t.Fatal("OpenItemImageViewer bitmaps did not finish decoding")
+	if app.ImageViewer.Bitmaps[0] == nil {
+		drainPosted(true)
 	}
 	if len(app.ImageViewer.NoWatermarkPaths) != 2 || app.ImageViewer.NoWatermarkPaths[0] == "" || app.ImageViewer.NoWatermarkPaths[1] != "" {
 		t.Fatalf("OpenItemImageViewer NoWatermarkPaths = %+v", app.ImageViewer.NoWatermarkPaths)
+	}
+	// Also verify cold OpenItemImageViewer resolution after library revision bump.
+	app.libraryRev++
+	app.OpenItemImageViewer(saved.ItemKey, nil, []string{"images/01.png", "images/02.png"}, 0)
+	deadline = time.Now().Add(3 * time.Second)
+	for app.ImageViewer.Bitmaps[0] == nil && time.Now().Before(deadline) {
+		select {
+		case apply := <-posted:
+			apply()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	if len(app.ImageViewer.NoWatermarkPaths) != 2 || app.ImageViewer.NoWatermarkPaths[0] == "" || app.ImageViewer.NoWatermarkPaths[1] != "" {
+		t.Fatalf("cold OpenItemImageViewer NoWatermarkPaths = %+v", app.ImageViewer.NoWatermarkPaths)
+	}
+	if app.ImageViewer.Bitmaps[0] == nil || app.ImageViewer.NoWatermarkBitmaps[0] != nil {
+		t.Fatalf("expected cold reopen to decode active slide lazily: bitmaps=%+v nowm=%+v", app.ImageViewer.Bitmaps, app.ImageViewer.NoWatermarkBitmaps)
 	}
 }

@@ -14,10 +14,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/player"
+	"github.com/chialecode/trace/internal/service"
 	"github.com/egoist/mygo/ui"
 	xdraw "golang.org/x/image/draw"
 )
@@ -29,6 +31,21 @@ const (
 	thumbMaxEdge    = 960
 	gridThumbEdge   = 480
 	avatarThumbEdge = 256
+
+	// viewerFitMaxEdge caps initial Fit-to-viewport decoding to 2560 px (2x HiDPI
+	// panel) so large 16-60 MP photos decode fast and MyGo avoids main-thread
+	// Bitmap.smaller() halve() passes on first paint. Zooming (>1x or 1:1) upgrades
+	// the active slide asynchronously to viewerMaxBitmapEdge / viewerMaxBitmapPixels.
+	viewerFitMaxEdge = 2560
+	// viewerWindowRadius keeps decoded bitmaps on ImageViewerState within
+	// [Index-2 .. Index+2] so large multi-image posts stay bounded in memory.
+	viewerWindowRadius = 2
+	// viewerCacheMaxEntries / viewerCacheMaxBytes bound the per-App reopen LRU
+	// cache of decoded viewer bitmaps without evicting Home thumbnails in App.images.
+	viewerCacheMaxEntries = 10
+	viewerCacheMaxBytes   = 96 << 20
+	// viewerNoWMCacheMaxEntries bounds cached companion path resolutions.
+	viewerNoWMCacheMaxEntries = 128
 )
 
 // lookupLocalBitmap returns a registered local image as a thumbnail. The
@@ -218,8 +235,8 @@ func findCompanionNoWatermarkRel(item *library.ItemMetadata, imageRel string) st
 	return ""
 }
 
-func (a *App) resolveCompanionNoWatermarkPath(itemKey string, item *library.ItemMetadata, imageRel, noWMRel string) string {
-	if a.backend == nil || strings.TrimSpace(itemKey) == "" {
+func resolveCompanionNoWatermarkPathBackend(backend service.BackendAPI, itemKey string, item *library.ItemMetadata, imageRel, noWMRel string) string {
+	if backend == nil || strings.TrimSpace(itemKey) == "" {
 		return ""
 	}
 	candRel := strings.TrimSpace(filepath.ToSlash(noWMRel))
@@ -229,7 +246,7 @@ func (a *App) resolveCompanionNoWatermarkPath(itemKey string, item *library.Item
 	if candRel == "" {
 		return ""
 	}
-	full, err := a.backend.MediaPath(itemKey, candRel)
+	full, err := backend.MediaPath(itemKey, candRel)
 	if err != nil || full == "" {
 		return ""
 	}
@@ -238,6 +255,252 @@ func (a *App) resolveCompanionNoWatermarkPath(itemKey string, item *library.Item
 		return ""
 	}
 	return full
+}
+
+type viewerBitmapCacheEntry struct {
+	bmp     *ui.Bitmap
+	fullRes bool
+	used    uint64
+	bytes   int64
+}
+
+type viewerBitmapLRU struct {
+	entries map[string]*viewerBitmapCacheEntry
+	tick    uint64
+	bytes   int64
+}
+
+func (c *viewerBitmapLRU) get(key string) (*ui.Bitmap, bool, bool) {
+	if c == nil || key == "" {
+		return nil, false, false
+	}
+	e, ok := c.entries[key]
+	if !ok || e == nil || e.bmp == nil {
+		return nil, false, false
+	}
+	c.tick++
+	e.used = c.tick
+	return e.bmp, e.fullRes, true
+}
+
+func (c *viewerBitmapLRU) put(key string, bmp *ui.Bitmap, fullRes bool) {
+	if c == nil || key == "" || bmp == nil {
+		return
+	}
+	if c.entries == nil {
+		c.entries = make(map[string]*viewerBitmapCacheEntry)
+	}
+	if old, ok := c.entries[key]; ok {
+		if old.fullRes && !fullRes {
+			// Never downgrade a cached full-resolution bitmap to a Fit-capped one.
+			c.tick++
+			old.used = c.tick
+			return
+		}
+		c.bytes -= old.bytes
+	}
+	c.tick++
+	e := &viewerBitmapCacheEntry{
+		bmp:     bmp,
+		fullRes: fullRes,
+		used:    c.tick,
+		bytes:   bitmapBytes(bmp),
+	}
+	c.entries[key] = e
+	c.bytes += e.bytes
+	c.evict(key)
+}
+
+func (c *viewerBitmapLRU) evict(keep string) {
+	for len(c.entries) > viewerCacheMaxEntries || c.bytes > viewerCacheMaxBytes {
+		oldestKey, oldest := "", uint64(0)
+		for k, e := range c.entries {
+			if k == keep {
+				continue
+			}
+			if oldestKey == "" || e.used < oldest {
+				oldestKey, oldest = k, e.used
+			}
+		}
+		if oldestKey == "" {
+			return
+		}
+		c.bytes -= c.entries[oldestKey].bytes
+		delete(c.entries, oldestKey)
+	}
+}
+
+func (c *viewerBitmapLRU) clear() {
+	c.entries = nil
+	c.bytes = 0
+}
+
+type imageViewerSlideKey struct {
+	index   int
+	noWM    bool
+	fullRes bool
+}
+
+type imageViewerSession struct {
+	revision   uint64
+	ctx        context.Context
+	cancel     context.CancelFunc
+	total      int
+	itemKey    string
+	relPaths   []string
+	noWMRels   []string
+	inlineRels []string
+	localPaths []string
+	noWMPaths  []string
+	urls       []string
+	fallbacks  [][]string
+	libRev     int
+
+	fullRes     []bool
+	noWMFullRes []bool
+	loading     map[imageViewerSlideKey]bool
+}
+
+func (s *imageViewerSession) slideCacheKey(idx int, noWM bool) string {
+	if s == nil || idx < 0 || idx >= s.total {
+		return ""
+	}
+	if noWM {
+		if s.itemKey != "" && idx < len(s.noWMRels) && s.noWMRels[idx] != "" {
+			return fmt.Sprintf("nowm:%d:%s::%s", s.libRev, s.itemKey, s.noWMRels[idx])
+		}
+		if idx < len(s.noWMPaths) && s.noWMPaths[idx] != "" {
+			return fmt.Sprintf("nowmfile:%d:%s", s.libRev, s.noWMPaths[idx])
+		}
+		return ""
+	}
+	if s.itemKey != "" && idx < len(s.relPaths) && s.relPaths[idx] != "" {
+		return fmt.Sprintf("item:%d:%s::%s", s.libRev, s.itemKey, s.relPaths[idx])
+	}
+	if idx < len(s.localPaths) && s.localPaths[idx] != "" {
+		return fmt.Sprintf("file:%d:%s", s.libRev, s.localPaths[idx])
+	}
+	if idx < len(s.urls) && s.urls[idx] != "" {
+		return "url:" + s.urls[idx]
+	}
+	return ""
+}
+
+func (s *imageViewerSession) noWMPathCacheKey(idx int) string {
+	if s == nil || s.itemKey == "" || idx < 0 || idx >= len(s.noWMRels) || s.noWMRels[idx] == "" {
+		return ""
+	}
+	return fmt.Sprintf("%d:%s::%s", s.libRev, s.itemKey, s.noWMRels[idx])
+}
+
+type imageViewerRuntime struct {
+	mu            sync.Mutex
+	cache         viewerBitmapLRU
+	noWMPathCache map[string]string // key -> resolved path ("" marks verified missing)
+	session       *imageViewerSession
+}
+
+var viewerRuntimes sync.Map // *App -> *imageViewerRuntime
+
+func (a *App) viewerRuntime() *imageViewerRuntime {
+	if a == nil {
+		return &imageViewerRuntime{}
+	}
+	if existing, ok := viewerRuntimes.Load(a); ok {
+		return existing.(*imageViewerRuntime)
+	}
+	rt := &imageViewerRuntime{}
+	actual, loaded := viewerRuntimes.LoadOrStore(a, rt)
+	if !loaded {
+		a.mu.Lock()
+		ctx := a.ctx
+		a.mu.Unlock()
+		if ctx != nil {
+			context.AfterFunc(ctx, func() {
+				if val, ok := viewerRuntimes.LoadAndDelete(a); ok {
+					r := val.(*imageViewerRuntime)
+					r.mu.Lock()
+					if r.session != nil && r.session.cancel != nil {
+						r.session.cancel()
+					}
+					r.session = nil
+					r.cache.clear()
+					r.noWMPathCache = nil
+					r.mu.Unlock()
+				}
+			})
+		}
+	}
+	return actual.(*imageViewerRuntime)
+}
+
+func (a *App) clearImageViewerSession() {
+	if a == nil {
+		return
+	}
+	val, ok := viewerRuntimes.Load(a)
+	if !ok {
+		return
+	}
+	rt := val.(*imageViewerRuntime)
+	rt.mu.Lock()
+	if rt.session != nil && rt.session.cancel != nil {
+		rt.session.cancel()
+	}
+	rt.session = nil
+	rt.mu.Unlock()
+}
+
+type imageViewerOpenSpec struct {
+	itemKey          string
+	inlineSite       string
+	urls             []string
+	fallbackURLs     [][]string
+	relPaths         []string
+	localPaths       []string
+	noWMRels         []string
+	noWMPaths        []string
+	inlinePageKinds  []string
+	inlineMediaRels  []string
+	inlineMediaPaths []string
+	inlineMediaURLs  []string
+	inlineDurations  []int
+	inlineLoopMuted  []bool
+	index            int
+}
+
+type viewerSlideTask struct {
+	revision    uint64
+	ctx         context.Context
+	idx         int
+	noWM        bool
+	wantFullRes bool
+	itemKey     string
+	relPath     string
+	localPath   string
+	noWMRel     string
+	noWMPath    string
+	url         string
+	fallbacks   []string
+	cacheKey    string
+	noWMKey     string
+}
+
+type viewerSlideResult struct {
+	bmp               *ui.Bitmap
+	fullRes           bool
+	errMsg            string
+	resolvedLocalPath string
+	resolvedNoWMPath  string
+	noWMMissing       bool
+}
+
+func padStringSlice(src []string, n int) []string {
+	out := make([]string, n)
+	for i := 0; i < n && i < len(src); i++ {
+		out[i] = strings.TrimSpace(src[i])
+	}
+	return out
 }
 
 // OpenItemImageViewer resolves registered relative media paths via Backend.MediaPath (INV-08) and opens the image viewer.
@@ -250,30 +513,29 @@ func (a *App) OpenItemImageViewer(itemKey string, urls []string, relPaths []stri
 // online motion clip (实况) when the post is not cached; a cached clip is
 // looked up in the library item and preferred. Live photos get the viewer's
 // play button and play in place, cached or not (DEC-046 ①).
+//
+// Metadata lookup uses GetLibraryItemMetaOnly (no per-file disk scan) and
+// per-slide MediaPath + companion stat checks run off the UI thread so opening
+// a multi-image dynamic never stalls the click frame.
 func (a *App) openPostImageViewer(itemKey, siteID string, urls, relPaths, liveURLs []string, index int) {
 	n := maxInt(len(urls), len(relPaths))
 	if n == 0 {
 		return
 	}
-	resolved := make([]string, len(relPaths))
-	for i, rel := range relPaths {
-		if rel == "" {
-			continue
-		}
-		if a.backend != nil && itemKey != "" {
-			if p, err := a.backend.MediaPath(itemKey, rel); err == nil {
-				resolved[i] = p
-			}
-		}
+	if index < 0 {
+		index = 0
 	}
+	index = min(index, n-1)
+
 	kinds := make([]string, n)
+	inlineRels := make([]string, n)
 	inlinePaths := make([]string, n)
 	inlineURLs := make([]string, n)
 	durations := make([]int, n)
-	noWMPaths := make([]string, n)
+	noWMRels := make([]string, n)
 	hasLive := false
 	if a.backend != nil && itemKey != "" {
-		if item, ok, err := a.backend.GetLibraryItem(itemKey); err == nil && ok {
+		if item, ok, err := a.backend.GetLibraryItemMetaOnly(itemKey); err == nil && ok {
 			if siteID == "" {
 				siteID = item.Site
 			}
@@ -282,15 +544,13 @@ func (a *App) openPostImageViewer(itemKey, siteID string, urls, relPaths, liveUR
 				if rel == "" {
 					continue
 				}
-				noWMPaths[i] = a.resolveCompanionNoWatermarkPath(itemKey, &item, rel, "")
+				noWMRels[i] = findCompanionNoWatermarkRel(&item, rel)
 				for _, m := range item.Media {
 					if m.Path != rel || m.Motion == "" {
 						continue
 					}
-					if p, err := a.backend.MediaPath(itemKey, m.Motion); err == nil {
-						inlinePaths[i] = p
-						hasLive = true
-					}
+					inlineRels[i] = m.Motion
+					hasLive = true
 					for _, clip := range item.Media {
 						if clip.Path == m.Motion {
 							durations[i] = clip.Duration
@@ -306,24 +566,47 @@ func (a *App) openPostImageViewer(itemKey, siteID string, urls, relPaths, liveUR
 			hasLive = true
 		}
 	}
-	a.openImageViewerWithCompanions(urls, nil, resolved, noWMPaths, index)
-	if !a.ImageViewer.Open {
-		return
-	}
-	a.ImageViewer.ItemKey = itemKey
-	a.ImageViewer.RelPaths = relPaths
+
+	var specInlineKinds, specInlineRels, specInlinePaths, specInlineURLs []string
+	var specInlineDurations []int
+	var specInlineSite string
 	if hasLive {
 		for i := range kinds {
 			kinds[i] = "image"
-			if inlinePaths[i] != "" || inlineURLs[i] != "" {
+			if inlineRels[i] != "" || inlineURLs[i] != "" {
 				kinds[i] = "live_photo"
 			}
 		}
-		a.ImageViewer.InlinePageKinds = kinds
-		a.ImageViewer.InlineMediaPaths = inlinePaths
-		a.ImageViewer.InlineMediaURLs = inlineURLs
-		a.ImageViewer.InlineDurations = durations
-		a.ImageViewer.InlineSite = normalizeSiteIDUI(siteID)
+		if viewerPageAutoplays(kinds[index]) && inlineRels[index] != "" && a.backend != nil && itemKey != "" {
+			if p, err := a.backend.MediaPath(itemKey, inlineRels[index]); err == nil {
+				inlinePaths[index] = p
+			}
+		}
+		specInlineKinds = kinds
+		specInlineRels = inlineRels
+		specInlinePaths = inlinePaths
+		specInlineURLs = inlineURLs
+		specInlineDurations = durations
+		specInlineSite = normalizeSiteIDUI(siteID)
+	}
+
+	a.openImageViewerSpec(imageViewerOpenSpec{
+		itemKey:          itemKey,
+		inlineSite:       specInlineSite,
+		urls:             urls,
+		relPaths:         relPaths,
+		noWMRels:         noWMRels,
+		inlinePageKinds:  specInlineKinds,
+		inlineMediaRels:  specInlineRels,
+		inlineMediaPaths: specInlinePaths,
+		inlineMediaURLs:  specInlineURLs,
+		inlineDurations:  specInlineDurations,
+		index:            index,
+	})
+	if !a.ImageViewer.Open {
+		return
+	}
+	if hasLive {
 		if idx := a.ImageViewer.Index; idx >= 0 && idx < len(kinds) && viewerPageAutoplays(kinds[idx]) {
 			a.startViewerInlinePage(idx)
 		}
@@ -341,13 +624,31 @@ func (a *App) OpenImageViewerWithFallbacks(urls []string, fallbackURLs [][]strin
 }
 
 func (a *App) openImageViewerWithCompanions(urls []string, fallbackURLs [][]string, localPaths []string, noWatermarkPaths []string, index int) {
-	if len(urls) == 0 && len(localPaths) == 0 {
+	a.openImageViewerSpec(imageViewerOpenSpec{
+		urls:         urls,
+		fallbackURLs: fallbackURLs,
+		localPaths:   localPaths,
+		noWMPaths:    noWatermarkPaths,
+		index:        index,
+	})
+}
+
+func (a *App) openImageViewerSpec(spec imageViewerOpenSpec) {
+	total := maxInt(len(spec.urls), maxInt(len(spec.relPaths), len(spec.localPaths)))
+	if total == 0 {
 		return
 	}
 	a.closeImageViewer()
 	revision := a.imageViewerRevision
-	ctx, cancel := context.WithCancel(a.ctx)
+	a.mu.Lock()
+	parentCtx := a.ctx
+	a.mu.Unlock()
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parentCtx)
 	a.imageViewerCancel = cancel
+
 	sanitizeViewerURL := func(u string) string {
 		u = strings.TrimSpace(u)
 		if strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "http://127.0.0.1") && !strings.HasPrefix(u, "http://localhost") {
@@ -356,15 +657,14 @@ func (a *App) openImageViewerWithCompanions(urls []string, fallbackURLs [][]stri
 		return u
 	}
 	// Ensure URLs use https and never leak external Referer.
-	cleanURLs := make([]string, len(urls))
-	localPaths = append([]string(nil), localPaths...)
-	for i, u := range urls {
+	cleanURLs := make([]string, len(spec.urls))
+	for i, u := range spec.urls {
 		cleanURLs[i] = sanitizeViewerURL(u)
 	}
 	var cleanFallbacks [][]string
-	if len(fallbackURLs) > 0 {
-		cleanFallbacks = make([][]string, len(fallbackURLs))
-		for i, list := range fallbackURLs {
+	if len(spec.fallbackURLs) > 0 {
+		cleanFallbacks = make([][]string, len(spec.fallbackURLs))
+		for i, list := range spec.fallbackURLs {
 			if len(list) == 0 {
 				continue
 			}
@@ -377,150 +677,686 @@ func (a *App) openImageViewerWithCompanions(urls []string, fallbackURLs [][]stri
 			cleanFallbacks[i] = cands
 		}
 	}
+	index := spec.index
 	if index < 0 {
 		index = 0
 	}
-	total := maxInt(len(cleanURLs), len(localPaths))
 	index = min(index, total-1)
-	cleanNoWM := make([]string, total)
-	for i := 0; i < total && i < len(noWatermarkPaths); i++ {
-		cleanNoWM[i] = strings.TrimSpace(noWatermarkPaths[i])
+
+	cleanRelPaths := padStringSlice(spec.relPaths, total)
+	cleanLocalPaths := padStringSlice(spec.localPaths, total)
+	cleanNoWMRels := padStringSlice(spec.noWMRels, total)
+	cleanNoWMPaths := padStringSlice(spec.noWMPaths, total)
+	cleanInlineRels := padStringSlice(spec.inlineMediaRels, total)
+
+	var cleanInlinePaths []string
+	if len(spec.inlineMediaPaths) > 0 || len(spec.inlineMediaRels) > 0 {
+		cleanInlinePaths = padStringSlice(spec.inlineMediaPaths, total)
 	}
+
 	a.ImageViewer = ImageViewerState{
-		Open:             true,
-		URLs:             cleanURLs,
-		FallbackURLs:     cleanFallbacks,
-		LocalPaths:       localPaths,
-		NoWatermarkPaths: cleanNoWM,
-		ShowNoWatermark:  false,
-		Index:            index,
-		Zoom:             1,
-		Fit:              true,
-		InlinePageIndex:  -1,
+		Open:               true,
+		ItemKey:            strings.TrimSpace(spec.itemKey),
+		RelPaths:           cleanRelPaths,
+		URLs:               cleanURLs,
+		FallbackURLs:       cleanFallbacks,
+		LocalPaths:         cleanLocalPaths,
+		NoWatermarkPaths:   cleanNoWMPaths,
+		ShowNoWatermark:    false,
+		InlineSite:         spec.inlineSite,
+		InlinePageKinds:    spec.inlinePageKinds,
+		InlineMediaPaths:   cleanInlinePaths,
+		InlineMediaURLs:    spec.inlineMediaURLs,
+		InlineDurations:    spec.inlineDurations,
+		InlineLoopMuted:    spec.inlineLoopMuted,
+		InlinePageIndex:    -1,
+		Index:              index,
+		Zoom:               1,
+		Fit:                true,
+		Bitmaps:            make([]*ui.Bitmap, total),
+		Errors:             make([]string, total),
+		NoWatermarkBitmaps: make([]*ui.Bitmap, total),
+		NoWatermarkErrors:  make([]string, total),
 	}
-	backend := a.backend
-	requestGuarded(a, fmt.Sprintf("image-%d", revision), func() bool {
-		return a.ImageViewer.Open && a.imageViewerRevision == revision && backend.HasAnyLogin()
-	}, func(context.Context) (ImageViewerState, error) {
-		defer cancel()
-		bitmaps := make([]*ui.Bitmap, total)
-		errors := make([]string, total)
-		noWMBitmaps := make([]*ui.Bitmap, total)
-		noWMErrors := make([]string, total)
-		for i := 0; i < total; i++ {
-			if ctx.Err() != nil {
-				break
-			}
-			if i < len(localPaths) && localPaths[i] != "" {
-				bitmaps[i] = loadBitmapFromFile(localPaths[i])
-				if bitmaps[i] == nil {
-					errors[i] = "本机图片无法读取或格式不支持"
-				}
+
+	sess := &imageViewerSession{
+		revision:    revision,
+		ctx:         ctx,
+		cancel:      cancel,
+		total:       total,
+		itemKey:     a.ImageViewer.ItemKey,
+		relPaths:    cleanRelPaths,
+		noWMRels:    cleanNoWMRels,
+		inlineRels:  cleanInlineRels,
+		localPaths:  cleanLocalPaths,
+		noWMPaths:   cleanNoWMPaths,
+		urls:        cleanURLs,
+		fallbacks:   cleanFallbacks,
+		libRev:      a.libraryRev,
+		fullRes:     make([]bool, total),
+		noWMFullRes: make([]bool, total),
+		loading:     make(map[imageViewerSlideKey]bool),
+	}
+
+	rt := a.viewerRuntime()
+	rt.mu.Lock()
+	rt.session = sess
+	// Pre-populate cached companion path availability for the active slide so
+	// reopening a Weibo image shows the 原图/无水印 toggle with zero disk I/O.
+	if noWMKey := sess.noWMPathCacheKey(index); noWMKey != "" && a.ImageViewer.NoWatermarkPaths[index] == "" {
+		if resolved, ok := rt.noWMPathCache[noWMKey]; ok {
+			if resolved != "" {
+				a.ImageViewer.NoWatermarkPaths[index] = resolved
 			} else {
-				var cands []string
-				seen := make(map[string]bool)
-				addCand := func(u string) {
-					if u != "" && !seen[u] {
-						seen[u] = true
-						cands = append(cands, u)
+				sess.noWMRels[index] = ""
+			}
+		}
+	}
+	rt.mu.Unlock()
+
+	// Decode ONLY the clicked slide first; neighbors prefetch asynchronously once
+	// the clicked slide is on screen, and _nowm companions decode lazily on toggle.
+	a.loadViewerSlide(index, false, false, true)
+}
+
+func (a *App) viewerWantsFullRes() bool {
+	return !a.ImageViewer.Fit || a.ImageViewer.Zoom > 1.001
+}
+
+func (a *App) viewerHasNoWatermark(idx int) bool {
+	if idx < 0 {
+		return false
+	}
+	if idx < len(a.ImageViewer.NoWatermarkPaths) && a.ImageViewer.NoWatermarkPaths[idx] != "" {
+		return true
+	}
+	val, ok := viewerRuntimes.Load(a)
+	if !ok {
+		return false
+	}
+	rt := val.(*imageViewerRuntime)
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.session == nil || rt.session.revision != a.imageViewerRevision || idx >= len(rt.session.noWMRels) {
+		return false
+	}
+	return rt.session.noWMRels[idx] != ""
+}
+
+func (a *App) viewerHasInlineMedia(idx int) bool {
+	if idx < 0 {
+		return false
+	}
+	if idx < len(a.ImageViewer.InlineMediaPaths) && a.ImageViewer.InlineMediaPaths[idx] != "" {
+		return true
+	}
+	if idx < len(a.ImageViewer.InlineMediaURLs) && a.ImageViewer.InlineMediaURLs[idx] != "" {
+		return true
+	}
+	return a.viewerInlineRel(idx) != ""
+}
+
+func (a *App) viewerInlineRel(idx int) string {
+	if idx < 0 {
+		return ""
+	}
+	val, ok := viewerRuntimes.Load(a)
+	if !ok {
+		return ""
+	}
+	rt := val.(*imageViewerRuntime)
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.session == nil || rt.session.revision != a.imageViewerRevision || idx >= len(rt.session.inlineRels) {
+		return ""
+	}
+	return rt.session.inlineRels[idx]
+}
+
+func (a *App) viewerSlideIsLoading(idx int, noWM bool) bool {
+	if idx < 0 {
+		return false
+	}
+	val, ok := viewerRuntimes.Load(a)
+	if !ok {
+		return false
+	}
+	rt := val.(*imageViewerRuntime)
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.session == nil || rt.session.revision != a.imageViewerRevision {
+		return false
+	}
+	return rt.session.loading[imageViewerSlideKey{index: idx, noWM: noWM, fullRes: false}] ||
+		rt.session.loading[imageViewerSlideKey{index: idx, noWM: noWM, fullRes: true}]
+}
+
+// lookupImageViewerPreviewBitmap returns an already-decoded Home/Library/remote
+// thumbnail from App.images (pure in-memory map lookup, zero I/O) so Frame 0
+// renders an immediate preview while the viewer slide decodes off-thread.
+func (a *App) lookupImageViewerPreviewBitmap(idx int) *ui.Bitmap {
+	if idx < 0 {
+		return nil
+	}
+	var keys [3]string
+	n := 0
+	if a.ImageViewer.ItemKey != "" && idx < len(a.ImageViewer.RelPaths) && a.ImageViewer.RelPaths[idx] != "" {
+		base := a.ImageViewer.ItemKey + "::" + a.ImageViewer.RelPaths[idx]
+		keys[n] = base
+		n++
+		keys[n] = base + "@" + strconv.Itoa(gridThumbEdge)
+		n++
+	}
+	if idx < len(a.ImageViewer.URLs) && a.ImageViewer.URLs[idx] != "" {
+		keys[n] = "public-image:" + a.ImageViewer.URLs[idx]
+		n++
+	}
+	if n == 0 {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for i := 0; i < n; i++ {
+		if bmp, ok := a.images.get(keys[i]); ok && bmp != nil {
+			return bmp
+		}
+	}
+	return nil
+}
+
+func (a *App) evictDistantViewerBitmaps() {
+	cur := a.ImageViewer.Index
+	n := len(a.ImageViewer.Bitmaps)
+	if n <= viewerWindowRadius*2+1 {
+		return
+	}
+	val, hasRT := viewerRuntimes.Load(a)
+	var rt *imageViewerRuntime
+	if hasRT {
+		rt = val.(*imageViewerRuntime)
+		rt.mu.Lock()
+		defer rt.mu.Unlock()
+	}
+	for i := 0; i < n; i++ {
+		if i >= cur-viewerWindowRadius && i <= cur+viewerWindowRadius {
+			continue
+		}
+		a.ImageViewer.Bitmaps[i] = nil
+		if i < len(a.ImageViewer.NoWatermarkBitmaps) {
+			a.ImageViewer.NoWatermarkBitmaps[i] = nil
+		}
+		if rt != nil && rt.session != nil && rt.session.revision == a.imageViewerRevision {
+			if i < len(rt.session.fullRes) {
+				rt.session.fullRes[i] = false
+			}
+			if i < len(rt.session.noWMFullRes) {
+				rt.session.noWMFullRes[i] = false
+			}
+		}
+	}
+}
+
+func (a *App) ensureViewerSlideLoaded(idx int, wantFullRes bool) {
+	a.loadViewerSlide(idx, false, wantFullRes, true)
+}
+
+func (a *App) ensureViewerNoWatermarkLoaded(idx int, wantFullRes bool) {
+	a.loadViewerSlide(idx, true, wantFullRes, false)
+}
+
+func (a *App) maybeUpgradeCurrentViewerSlideFullRes() {
+	if !a.ImageViewer.Open || !a.viewerWantsFullRes() {
+		return
+	}
+	idx := a.ImageViewer.Index
+	if a.ImageViewer.ShowNoWatermark && a.viewerHasNoWatermark(idx) {
+		a.ensureViewerNoWatermarkLoaded(idx, true)
+		return
+	}
+	a.ensureViewerSlideLoaded(idx, true)
+}
+
+func (a *App) onImageViewerPageChanged(nextIdx int) {
+	a.evictDistantViewerBitmaps()
+	a.ensureViewerSlideLoaded(nextIdx, false)
+	if a.ImageViewer.ShowNoWatermark && a.viewerHasNoWatermark(nextIdx) {
+		a.ensureViewerNoWatermarkLoaded(nextIdx, false)
+	}
+}
+
+func (a *App) prefetchViewerNeighbors(center int) {
+	if !a.ImageViewer.Open || !a.hasDispatcher() {
+		return
+	}
+	total := len(a.ImageViewer.Bitmaps)
+	if total <= 1 {
+		return
+	}
+	candidates := [2]int{center + 1, center - 1}
+	rt := a.viewerRuntime()
+
+	// First satisfy any neighbor already present in the reopen LRU cache with zero goroutines.
+	var nextToFetch = -1
+	for _, nb := range candidates {
+		if nb < 0 || nb >= total {
+			continue
+		}
+		if a.ImageViewer.Bitmaps[nb] != nil || (nb < len(a.ImageViewer.Errors) && a.ImageViewer.Errors[nb] != "") {
+			continue
+		}
+		rt.mu.Lock()
+		sess := rt.session
+		if sess == nil || sess.revision != a.imageViewerRevision {
+			rt.mu.Unlock()
+			return
+		}
+		if key := sess.slideCacheKey(nb, false); key != "" {
+			if bmp, fullRes, ok := rt.cache.get(key); ok {
+				a.ImageViewer.Bitmaps[nb] = bmp
+				sess.fullRes[nb] = fullRes
+				if noWMKey := sess.noWMPathCacheKey(nb); noWMKey != "" && a.ImageViewer.NoWatermarkPaths[nb] == "" {
+					if resolved, ok := rt.noWMPathCache[noWMKey]; ok {
+						if resolved != "" {
+							a.ImageViewer.NoWatermarkPaths[nb] = resolved
+						} else {
+							sess.noWMRels[nb] = ""
+						}
 					}
 				}
-				if i < len(cleanURLs) {
-					addCand(cleanURLs[i])
+				rt.mu.Unlock()
+				continue
+			}
+		}
+		// Keep at most one neighbor prefetch in flight at a time.
+		if sess.loading[imageViewerSlideKey{index: nb, noWM: false, fullRes: false}] ||
+			sess.loading[imageViewerSlideKey{index: nb, noWM: false, fullRes: true}] {
+			rt.mu.Unlock()
+			return
+		}
+		rt.mu.Unlock()
+		if nextToFetch < 0 {
+			nextToFetch = nb
+		}
+	}
+	if nextToFetch >= 0 {
+		a.loadViewerSlide(nextToFetch, false, false, true)
+	}
+}
+
+func (a *App) loadViewerSlide(idx int, noWM bool, wantFullRes bool, triggerPrefetch bool) {
+	if !a.ImageViewer.Open || idx < 0 {
+		return
+	}
+	rt := a.viewerRuntime()
+	rt.mu.Lock()
+	sess := rt.session
+	if sess == nil || sess.revision != a.imageViewerRevision || idx >= sess.total {
+		rt.mu.Unlock()
+		return
+	}
+	if !noWM {
+		if idx < len(a.ImageViewer.Bitmaps) && a.ImageViewer.Bitmaps[idx] != nil && (!wantFullRes || sess.fullRes[idx]) {
+			needNoWMResolve := sess.noWMRels[idx] != "" && a.ImageViewer.NoWatermarkPaths[idx] == ""
+			if !needNoWMResolve {
+				rt.mu.Unlock()
+				if triggerPrefetch && idx == a.ImageViewer.Index {
+					a.prefetchViewerNeighbors(idx)
 				}
-				if i < len(cleanFallbacks) {
-					for _, fb := range cleanFallbacks[i] {
-						addCand(fb)
-					}
+				return
+			}
+		}
+	} else {
+		if idx < len(a.ImageViewer.NoWatermarkBitmaps) && a.ImageViewer.NoWatermarkBitmaps[idx] != nil && (!wantFullRes || sess.noWMFullRes[idx]) {
+			rt.mu.Unlock()
+			return
+		}
+	}
+
+	cacheKey := sess.slideCacheKey(idx, noWM)
+	noWMKey := sess.noWMPathCacheKey(idx)
+	if !noWM && noWMKey != "" && a.ImageViewer.NoWatermarkPaths[idx] == "" {
+		if resolved, ok := rt.noWMPathCache[noWMKey]; ok {
+			if resolved != "" {
+				a.ImageViewer.NoWatermarkPaths[idx] = resolved
+			} else {
+				sess.noWMRels[idx] = ""
+			}
+		}
+	}
+
+	if cacheKey != "" {
+		if bmp, fullRes, ok := rt.cache.get(cacheKey); ok && (!wantFullRes || fullRes) {
+			needNoWMResolve := !noWM && sess.noWMRels[idx] != "" && a.ImageViewer.NoWatermarkPaths[idx] == ""
+			if noWM {
+				a.ImageViewer.NoWatermarkBitmaps[idx] = bmp
+				a.ImageViewer.NoWatermarkErrors[idx] = ""
+				sess.noWMFullRes[idx] = fullRes
+				rt.mu.Unlock()
+				a.evictDistantViewerBitmaps()
+				return
+			}
+			a.ImageViewer.Bitmaps[idx] = bmp
+			a.ImageViewer.Errors[idx] = ""
+			sess.fullRes[idx] = fullRes
+			if !needNoWMResolve {
+				rt.mu.Unlock()
+				a.evictDistantViewerBitmaps()
+				if triggerPrefetch && idx == a.ImageViewer.Index {
+					a.prefetchViewerNeighbors(idx)
 				}
-				if len(cands) == 0 {
-					errors[i] = "图片未登记或路径不可访问"
-					continue
-				}
-				lastErr := ""
-				for _, candURL := range cands {
-					if ctx.Err() != nil {
-						break
+				return
+			}
+		}
+	}
+
+	sKey := imageViewerSlideKey{index: idx, noWM: noWM, fullRes: wantFullRes}
+	if sess.loading[sKey] || (!wantFullRes && sess.loading[imageViewerSlideKey{index: idx, noWM: noWM, fullRes: true}]) {
+		rt.mu.Unlock()
+		return
+	}
+	sess.loading[sKey] = true
+
+	var fbCopy []string
+	if idx < len(sess.fallbacks) && len(sess.fallbacks[idx]) > 0 {
+		fbCopy = append([]string(nil), sess.fallbacks[idx]...)
+	}
+	localPath := ""
+	if idx < len(a.ImageViewer.LocalPaths) {
+		localPath = a.ImageViewer.LocalPaths[idx]
+	}
+	noWMPath := ""
+	if idx < len(a.ImageViewer.NoWatermarkPaths) {
+		noWMPath = a.ImageViewer.NoWatermarkPaths[idx]
+	}
+	urlStr := ""
+	if idx < len(sess.urls) {
+		urlStr = sess.urls[idx]
+	}
+	task := viewerSlideTask{
+		revision:    sess.revision,
+		ctx:         sess.ctx,
+		idx:         idx,
+		noWM:        noWM,
+		wantFullRes: wantFullRes,
+		itemKey:     sess.itemKey,
+		relPath:     sess.relPaths[idx],
+		localPath:   localPath,
+		noWMRel:     sess.noWMRels[idx],
+		noWMPath:    noWMPath,
+		url:         urlStr,
+		fallbacks:   fbCopy,
+		cacheKey:    cacheKey,
+		noWMKey:     noWMKey,
+	}
+	rt.mu.Unlock()
+
+	backend := a.backend
+	reqKey := fmt.Sprintf("image-%d-%d-%t-%t", task.revision, idx, noWM, wantFullRes)
+	requestGuarded(a, reqKey, func() bool {
+		return a.ImageViewer.Open && a.imageViewerRevision == task.revision
+	}, func(context.Context) (viewerSlideResult, error) {
+		res := executeViewerSlideLoad(task.ctx, backend, task)
+		rt.mu.Lock()
+		if res.bmp != nil && task.cacheKey != "" && task.ctx.Err() == nil {
+			rt.cache.put(task.cacheKey, res.bmp, res.fullRes)
+		}
+		if task.noWMKey != "" && task.ctx.Err() == nil && (res.resolvedNoWMPath != "" || res.noWMMissing) {
+			if rt.noWMPathCache == nil {
+				rt.noWMPathCache = make(map[string]string)
+			}
+			if len(rt.noWMPathCache) >= viewerNoWMCacheMaxEntries {
+				clear(rt.noWMPathCache)
+			}
+			if res.resolvedNoWMPath != "" {
+				rt.noWMPathCache[task.noWMKey] = res.resolvedNoWMPath
+			} else {
+				rt.noWMPathCache[task.noWMKey] = ""
+			}
+		}
+		if task.ctx.Err() != nil && rt.session != nil && rt.session.revision == task.revision {
+			delete(rt.session.loading, sKey)
+		}
+		rt.mu.Unlock()
+		return res, nil
+	}, func(res viewerSlideResult) {
+		rt.mu.Lock()
+		activeSess := rt.session
+		if activeSess != nil && activeSess.revision == task.revision {
+			delete(activeSess.loading, sKey)
+		}
+		if task.noWM {
+			if idx < len(a.ImageViewer.NoWatermarkPaths) {
+				if res.resolvedNoWMPath != "" {
+					a.ImageViewer.NoWatermarkPaths[idx] = res.resolvedNoWMPath
+				} else if res.noWMMissing {
+					a.ImageViewer.NoWatermarkPaths[idx] = ""
+					if activeSess != nil && activeSess.revision == task.revision && idx < len(activeSess.noWMRels) {
+						activeSess.noWMRels[idx] = ""
 					}
-					raw, err := backend.FetchImage(ctx, candURL)
-					if err != nil {
-						lastErr = userErrorText(err)
-						continue
-					}
-					if bmp := decodeImageBytesToBitmap(raw); bmp != nil {
-						bitmaps[i] = bmp
-						lastErr = ""
-						break
-					}
-					lastErr = "图片格式不支持或文件损坏"
-				}
-				if bitmaps[i] == nil && lastErr != "" {
-					errors[i] = lastErr
 				}
 			}
-			if i < len(cleanNoWM) && cleanNoWM[i] != "" && ctx.Err() == nil {
-				noWMBitmaps[i] = loadBitmapFromFile(cleanNoWM[i])
-				if noWMBitmaps[i] == nil {
-					noWMErrors[i] = "无水印伴侣图无法读取或格式不支持"
+			if idx < len(a.ImageViewer.NoWatermarkBitmaps) {
+				if res.bmp != nil {
+					if a.ImageViewer.NoWatermarkBitmaps[idx] == nil || res.fullRes || activeSess == nil || !activeSess.noWMFullRes[idx] {
+						a.ImageViewer.NoWatermarkBitmaps[idx] = res.bmp
+						if idx < len(a.ImageViewer.NoWatermarkErrors) {
+							a.ImageViewer.NoWatermarkErrors[idx] = ""
+						}
+						if activeSess != nil && activeSess.revision == task.revision && idx < len(activeSess.noWMFullRes) {
+							activeSess.noWMFullRes[idx] = res.fullRes
+						}
+					}
+				} else if res.errMsg != "" && idx < len(a.ImageViewer.NoWatermarkErrors) {
+					a.ImageViewer.NoWatermarkErrors[idx] = res.errMsg
+				}
+			}
+			rt.mu.Unlock()
+			a.evictDistantViewerBitmaps()
+			if a.ImageViewer.Index == idx && a.ImageViewer.ShowNoWatermark && res.bmp != nil && !res.fullRes && a.viewerWantsFullRes() {
+				a.ensureViewerNoWatermarkLoaded(idx, true)
+			}
+			return
+		}
+
+		if idx < len(a.ImageViewer.LocalPaths) && res.resolvedLocalPath != "" {
+			a.ImageViewer.LocalPaths[idx] = res.resolvedLocalPath
+		}
+		if idx < len(a.ImageViewer.NoWatermarkPaths) {
+			if res.resolvedNoWMPath != "" {
+				a.ImageViewer.NoWatermarkPaths[idx] = res.resolvedNoWMPath
+			} else if res.noWMMissing {
+				a.ImageViewer.NoWatermarkPaths[idx] = ""
+				if activeSess != nil && activeSess.revision == task.revision && idx < len(activeSess.noWMRels) {
+					activeSess.noWMRels[idx] = ""
 				}
 			}
 		}
-		return ImageViewerState{
-			Open:               true,
-			URLs:               cleanURLs,
-			FallbackURLs:       cleanFallbacks,
-			LocalPaths:         localPaths,
-			NoWatermarkPaths:   cleanNoWM,
-			Index:              index,
-			Zoom:               1,
-			Fit:                true,
-			Bitmaps:            bitmaps,
-			Errors:             errors,
-			NoWatermarkBitmaps: noWMBitmaps,
-			NoWatermarkErrors:  noWMErrors,
-		}, nil
-	}, func(state ImageViewerState) {
-		a.ImageViewer.Bitmaps = state.Bitmaps
-		a.ImageViewer.Errors = state.Errors
-		a.ImageViewer.NoWatermarkBitmaps = state.NoWatermarkBitmaps
-		a.ImageViewer.NoWatermarkErrors = state.NoWatermarkErrors
-		a.imageViewerCancel = nil
+		if idx < len(a.ImageViewer.Bitmaps) {
+			if res.bmp != nil {
+				if a.ImageViewer.Bitmaps[idx] == nil || res.fullRes || activeSess == nil || !activeSess.fullRes[idx] {
+					a.ImageViewer.Bitmaps[idx] = res.bmp
+					if idx < len(a.ImageViewer.Errors) {
+						a.ImageViewer.Errors[idx] = ""
+					}
+					if activeSess != nil && activeSess.revision == task.revision && idx < len(activeSess.fullRes) {
+						activeSess.fullRes[idx] = res.fullRes
+					}
+				}
+			} else if res.errMsg != "" && idx < len(a.ImageViewer.Errors) {
+				a.ImageViewer.Errors[idx] = res.errMsg
+			}
+		}
+		rt.mu.Unlock()
+
+		a.evictDistantViewerBitmaps()
+		if a.ImageViewer.Index == idx && res.bmp != nil && !res.fullRes && a.viewerWantsFullRes() {
+			a.ensureViewerSlideLoaded(idx, true)
+		}
+		if triggerPrefetch {
+			a.prefetchViewerNeighbors(a.ImageViewer.Index)
+		}
 	}, nil)
 }
 
+func executeViewerSlideLoad(ctx context.Context, backend service.BackendAPI, task viewerSlideTask) viewerSlideResult {
+	var res viewerSlideResult
+	if ctx.Err() != nil {
+		return res
+	}
+	maxEdge := viewerFitMaxEdge
+	if task.wantFullRes {
+		maxEdge = viewerMaxBitmapEdge
+	}
+
+	if task.noWM {
+		path := task.noWMPath
+		if path == "" && task.noWMRel != "" && task.itemKey != "" && backend != nil {
+			path = resolveCompanionNoWatermarkPathBackend(backend, task.itemKey, nil, task.relPath, task.noWMRel)
+			if path != "" {
+				res.resolvedNoWMPath = path
+			} else {
+				res.noWMMissing = true
+			}
+		}
+		if ctx.Err() != nil {
+			return res
+		}
+		if path == "" {
+			res.errMsg = "无水印伴侣图无法读取或格式不支持"
+			return res
+		}
+		bmp, fullRes := loadBitmapFromFileCapped(path, maxEdge, viewerMaxBitmapPixels)
+		if bmp == nil {
+			res.errMsg = "无水印伴侣图无法读取或格式不支持"
+			return res
+		}
+		res.bmp = bmp
+		res.fullRes = fullRes
+		return res
+	}
+
+	localPath := task.localPath
+	if localPath == "" && task.relPath != "" && task.itemKey != "" && backend != nil {
+		if p, err := backend.MediaPath(task.itemKey, task.relPath); err == nil && p != "" {
+			localPath = p
+			res.resolvedLocalPath = p
+		}
+	}
+	if task.noWMPath == "" && task.noWMRel != "" && task.itemKey != "" && backend != nil && ctx.Err() == nil {
+		if p := resolveCompanionNoWatermarkPathBackend(backend, task.itemKey, nil, task.relPath, task.noWMRel); p != "" {
+			res.resolvedNoWMPath = p
+		} else {
+			res.noWMMissing = true
+		}
+	}
+	if ctx.Err() != nil {
+		return res
+	}
+
+	if localPath != "" {
+		bmp, fullRes := loadBitmapFromFileCapped(localPath, maxEdge, viewerMaxBitmapPixels)
+		if bmp == nil {
+			res.errMsg = "本机图片无法读取或格式不支持"
+			return res
+		}
+		res.bmp = bmp
+		res.fullRes = fullRes
+		return res
+	}
+
+	var cands []string
+	seen := make(map[string]bool)
+	addCand := func(u string) {
+		if u != "" && !seen[u] {
+			seen[u] = true
+			cands = append(cands, u)
+		}
+	}
+	addCand(task.url)
+	for _, fb := range task.fallbacks {
+		addCand(fb)
+	}
+	if len(cands) == 0 {
+		res.errMsg = "图片未登记或路径不可访问"
+		return res
+	}
+	if backend == nil {
+		res.errMsg = "图片加载失败"
+		return res
+	}
+	lastErr := ""
+	for _, candURL := range cands {
+		if ctx.Err() != nil {
+			return res
+		}
+		raw, err := backend.FetchImage(ctx, candURL)
+		if err != nil {
+			lastErr = userErrorText(err)
+			continue
+		}
+		if bmp, fullRes := decodeImageBytesToBitmapCapped(raw, maxEdge, viewerMaxBitmapPixels); bmp != nil {
+			res.bmp = bmp
+			res.fullRes = fullRes
+			return res
+		}
+		lastErr = "图片格式不支持或文件损坏"
+	}
+	if lastErr != "" {
+		res.errMsg = lastErr
+	}
+	return res
+}
+
 func loadBitmapFromFile(path string) *ui.Bitmap {
+	bmp, _ := loadBitmapFromFileCapped(path, viewerMaxBitmapEdge, viewerMaxBitmapPixels)
+	return bmp
+}
+
+func loadBitmapFromFileCapped(path string, maxEdge int, maxPixels int64) (*ui.Bitmap, bool) {
 	raw := readBoundedImageFile(path)
 	if len(raw) == 0 {
-		return nil
+		return nil, false
 	}
-	return decodeImageBytesToBitmap(raw)
+	return decodeImageBytesToBitmapCapped(raw, maxEdge, maxPixels)
 }
 
 func decodeImageBytesToBitmap(raw []byte) *ui.Bitmap {
+	bmp, _ := decodeImageBytesToBitmapCapped(raw, viewerMaxBitmapEdge, viewerMaxBitmapPixels)
+	return bmp
+}
+
+func decodeImageBytesToBitmapCapped(raw []byte, maxEdge int, maxPixels int64) (*ui.Bitmap, bool) {
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxImageDecodePixels {
-		return nil
+		return nil, false
 	}
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil || img == nil {
-		return nil
+		return nil, false
 	}
 	b := img.Bounds()
-	w, h := b.Dx(), b.Dy()
-	if w <= 0 || h <= 0 {
-		return nil
+	srcW, srcH := b.Dx(), b.Dy()
+	if srcW <= 0 || srcH <= 0 {
+		return nil, false
 	}
-	if w > viewerMaxBitmapEdge {
-		h, w = max(1, int(int64(h)*viewerMaxBitmapEdge/int64(w))), viewerMaxBitmapEdge
+	if maxEdge <= 0 || maxEdge > viewerMaxBitmapEdge {
+		maxEdge = viewerMaxBitmapEdge
 	}
-	if h > viewerMaxBitmapEdge {
-		w, h = max(1, int(int64(w)*viewerMaxBitmapEdge/int64(h))), viewerMaxBitmapEdge
+	if maxPixels <= 0 || maxPixels > viewerMaxBitmapPixels {
+		maxPixels = viewerMaxBitmapPixels
 	}
-	if int64(w)*int64(h) > viewerMaxBitmapPixels {
-		ratio := math.Sqrt(float64(viewerMaxBitmapPixels) / float64(int64(w)*int64(h)))
+	w, h := srcW, srcH
+	if w > maxEdge {
+		h, w = max(1, int(int64(h)*int64(maxEdge)/int64(w))), maxEdge
+	}
+	if h > maxEdge {
+		w, h = max(1, int(int64(w)*int64(maxEdge)/int64(h))), maxEdge
+	}
+	if int64(w)*int64(h) > maxPixels {
+		ratio := math.Sqrt(float64(maxPixels) / float64(int64(w)*int64(h)))
 		w = max(1, int(float64(w)*ratio))
 		h = max(1, int(float64(h)*ratio))
-		for int64(w)*int64(h) > viewerMaxBitmapPixels {
+		for int64(w)*int64(h) > maxPixels {
 			if w >= h && w > 1 {
 				w--
 			} else if h > 1 {
@@ -530,17 +1366,18 @@ func decodeImageBytesToBitmap(raw []byte) *ui.Bitmap {
 			}
 		}
 	}
-	if w == b.Dx() && h == b.Dy() {
+	fullRes := (w == srcW && h == srcH) || (maxEdge >= viewerMaxBitmapEdge && maxPixels >= viewerMaxBitmapPixels)
+	if w == srcW && h == srcH {
 		if rgba, ok := img.(*image.RGBA); ok && b.Min == (image.Point{}) {
-			return ui.NewBitmap(rgba)
+			return ui.NewBitmap(rgba), true
 		}
 		rgba := image.NewRGBA(image.Rect(0, 0, w, h))
 		draw.Draw(rgba, rgba.Bounds(), img, b.Min, draw.Src)
-		return ui.NewBitmap(rgba)
+		return ui.NewBitmap(rgba), true
 	}
 	rgba := image.NewRGBA(image.Rect(0, 0, w, h))
 	xdraw.ApproxBiLinear.Scale(rgba, rgba.Bounds(), img, b, xdraw.Src, nil)
-	return ui.NewBitmap(rgba)
+	return ui.NewBitmap(rgba), fullRes
 }
 
 // OpenPlayerOverlay opens the in-app media player overlay for an item, loading its registered MP4, danmaku XML, and subtitles via Backend.MediaPath.

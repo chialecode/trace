@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -332,7 +333,9 @@ func (a *App) startViewerInlinePage(pageIndex int) {
 	if pageIndex < len(a.ImageViewer.InlineMediaURLs) {
 		remoteURL = a.ImageViewer.InlineMediaURLs[pageIndex]
 	}
-	if localPath == "" && remoteURL == "" {
+	inlineRel := a.viewerInlineRel(pageIndex)
+	itemKey := a.ImageViewer.ItemKey
+	if localPath == "" && inlineRel == "" && remoteURL == "" {
 		return
 	}
 
@@ -361,12 +364,26 @@ func (a *App) startViewerInlinePage(pageIndex int) {
 	}
 	requestGuardedCleanup(a, fmt.Sprintf("viewer-inline-%d", seq), isCurrent, func(ctx context.Context) (inlineOpened, error) {
 		mediaPath := localPath
-		if mediaPath == "" {
+		if mediaPath == "" && inlineRel != "" && itemKey != "" && backend != nil {
+			p, err := backend.MediaPath(itemKey, inlineRel)
+			if err == nil && p != "" {
+				mediaPath = p
+			} else if remoteURL == "" {
+				if err != nil {
+					return inlineOpened{}, err
+				}
+				return inlineOpened{}, os.ErrNotExist
+			}
+		}
+		if mediaPath == "" && remoteURL != "" {
 			p, err := backend.StagePreviewMedia(ctx, inlineSite, remoteURL, ".mp4")
 			if err != nil {
 				return inlineOpened{}, err
 			}
 			mediaPath = p
+		}
+		if mediaPath == "" {
+			return inlineOpened{}, os.ErrNotExist
 		}
 		if ctx.Err() != nil {
 			return inlineOpened{}, ctx.Err()
@@ -382,6 +399,9 @@ func (a *App) startViewerInlinePage(pageIndex int) {
 		return inlineOpened{path: mediaPath, dec: dec}, nil
 	}, func(res inlineOpened) {
 		a.ImageViewer.InlineLoading = false
+		if pageIndex < len(a.ImageViewer.InlineMediaPaths) && a.ImageViewer.InlineMediaPaths[pageIndex] == "" && res.path != "" {
+			a.ImageViewer.InlineMediaPaths[pageIndex] = res.path
+		}
 		if a.viewerPlayer == nil {
 			if res.dec != nil {
 				_ = res.dec.Close()
@@ -431,16 +451,22 @@ func (a *App) openNotePagesViewer(itemKey, siteID string, pages []douyinNoteRend
 	if len(pages) == 0 {
 		return
 	}
-	urls := make([]string, len(pages))
-	fallbackURLs := make([][]string, len(pages))
-	localStills := make([]string, len(pages))
-	noWMPaths := make([]string, len(pages))
-	rels := make([]string, len(pages))
-	kinds := make([]string, len(pages))
-	inlinePaths := make([]string, len(pages))
-	inlineURLs := make([]string, len(pages))
-	inlineDurs := make([]int, len(pages))
-	inlineLoopMuted := make([]bool, len(pages))
+	n := len(pages)
+	if index < 0 {
+		index = 0
+	}
+	index = min(index, n-1)
+
+	urls := make([]string, n)
+	fallbackURLs := make([][]string, n)
+	rels := make([]string, n)
+	noWMRels := make([]string, n)
+	kinds := make([]string, n)
+	inlineRels := make([]string, n)
+	inlinePaths := make([]string, n)
+	inlineURLs := make([]string, n)
+	inlineDurs := make([]int, n)
+	inlineLoopMuted := make([]bool, n)
 
 	var cachedItem *library.ItemMetadata
 	if itemKey != "" && a.backend != nil {
@@ -452,7 +478,7 @@ func (a *App) openNotePagesViewer(itemKey, siteID string, pages []douyinNoteRend
 			}
 		}
 		if needLookup {
-			if it, ok, err := a.backend.GetLibraryItem(itemKey); err == nil && ok {
+			if it, ok, err := a.backend.GetLibraryItemMetaOnly(itemKey); err == nil && ok {
 				cachedItem = &it
 			}
 		}
@@ -467,11 +493,10 @@ func (a *App) openNotePagesViewer(itemKey, siteID string, pages []douyinNoteRend
 			}
 		}
 		rels[i] = pg.ImageRel
-		if itemKey != "" && pg.ImageRel != "" && a.backend != nil {
-			if p, err := a.backend.MediaPath(itemKey, pg.ImageRel); err == nil {
-				localStills[i] = p
-			}
-			noWMPaths[i] = a.resolveCompanionNoWatermarkPath(itemKey, cachedItem, pg.ImageRel, pg.NoWatermarkRel)
+		if pg.NoWatermarkRel != "" {
+			noWMRels[i] = pg.NoWatermarkRel
+		} else if cachedItem != nil && pg.ImageRel != "" {
+			noWMRels[i] = findCompanionNoWatermarkRel(cachedItem, pg.ImageRel)
 		}
 		normKind := pg.Kind
 		if normKind == "motion" {
@@ -482,36 +507,44 @@ func (a *App) openNotePagesViewer(itemKey, siteID string, pages []douyinNoteRend
 		inlineLoopMuted[i] = pg.IsGIF && normKind == "video"
 		switch normKind {
 		case "live_photo":
-			if itemKey != "" && pg.MotionRel != "" && a.backend != nil {
-				if p, err := a.backend.MediaPath(itemKey, pg.MotionRel); err == nil {
-					inlinePaths[i] = p
-				}
-			}
+			inlineRels[i] = pg.MotionRel
 			if !offline {
 				inlineURLs[i] = pg.MotionURL
 			}
 		case "video":
-			if itemKey != "" && pg.VideoRel != "" && a.backend != nil {
-				if p, err := a.backend.MediaPath(itemKey, pg.VideoRel); err == nil {
-					inlinePaths[i] = p
-				}
-			}
+			inlineRels[i] = pg.VideoRel
 			if !offline {
 				inlineURLs[i] = pg.VideoURL
 			}
 		}
 	}
 
-	a.openImageViewerWithCompanions(urls, fallbackURLs, localStills, noWMPaths, index)
-	a.ImageViewer.ItemKey = itemKey
-	a.ImageViewer.RelPaths = rels
-	a.ImageViewer.InlinePageKinds = kinds
-	a.ImageViewer.InlineMediaPaths = inlinePaths
-	a.ImageViewer.InlineMediaURLs = inlineURLs
-	a.ImageViewer.InlineDurations = inlineDurs
-	a.ImageViewer.InlineLoopMuted = inlineLoopMuted
-	a.ImageViewer.InlineLoopPaused = false
-	a.ImageViewer.InlineSite = firstNonEmptyStrUI(siteID, "douyin")
+	// Only resolve the clicked slide's inline motion/video path synchronously when
+	// it autoplays on open; all other slides resolve MediaPath and _nowm off-thread.
+	if viewerPageAutoplays(kinds[index]) && inlineRels[index] != "" && itemKey != "" && a.backend != nil {
+		if p, err := a.backend.MediaPath(itemKey, inlineRels[index]); err == nil {
+			inlinePaths[index] = p
+		}
+	}
+
+	a.openImageViewerSpec(imageViewerOpenSpec{
+		itemKey:          itemKey,
+		inlineSite:       firstNonEmptyStrUI(siteID, "douyin"),
+		urls:             urls,
+		fallbackURLs:     fallbackURLs,
+		relPaths:         rels,
+		noWMRels:         noWMRels,
+		inlinePageKinds:  kinds,
+		inlineMediaRels:  inlineRels,
+		inlineMediaPaths: inlinePaths,
+		inlineMediaURLs:  inlineURLs,
+		inlineDurations:  inlineDurs,
+		inlineLoopMuted:  inlineLoopMuted,
+		index:            index,
+	})
+	if !a.ImageViewer.Open {
+		return
+	}
 
 	idx := a.ImageViewer.Index
 	if idx >= 0 && idx < len(kinds) && viewerPageAutoplays(kinds[idx]) {
@@ -644,8 +677,8 @@ func (a *App) renderNotePagesGrid(c *ui.Context, itemKey, siteID string, pages [
 	if n == 0 {
 		return
 	}
-	pageBitmap := func(pg douyinNoteRenderPage) *ui.Bitmap {
-		if bmp := a.lookupLocalBitmap(itemKey, pg.ImageRel); bmp != nil {
+	pageBitmap := func(pg douyinNoteRenderPage, maxEdge int) *ui.Bitmap {
+		if bmp := a.lookupLocalBitmapEdge(itemKey, pg.ImageRel, maxEdge); bmp != nil {
 			return bmp
 		}
 		return a.lookupRemoteBitmapWithFallbacks(pg.ImageURL, pg.FallbackImageURLs)
@@ -698,7 +731,7 @@ func (a *App) renderNotePagesGrid(c *ui.Context, itemKey, siteID string, pages [
 
 	if n == 1 {
 		pg := pages[0]
-		bmp := pageBitmap(pg)
+		bmp := pageBitmap(pg, thumbMaxEdge)
 		ratio := imageRatio(PostImage{Width: pg.Width, Height: pg.Height}, bmp)
 		cell := ui.ButtonBase(c).Label("查看图文页 1").Radius(8).Clip().Shrink(0)
 		if ratio < 1 {
@@ -728,7 +761,7 @@ func (a *App) renderNotePagesGrid(c *ui.Context, itemKey, siteID string, pages [
 			pg := pages[pageIdx]
 			cell := ui.ButtonBase(c).Label(fmt.Sprintf("查看图文页 %d", pageIdx+1)).AspectRatio(1).Radius(6).Clip()
 			cell.Children(func() {
-				renderCell(pageBitmap(pg), pg, pageIdx+1)
+				renderCell(pageBitmap(pg, gridThumbEdge), pg, pageIdx+1)
 				if extra > 0 && pageIdx == shown-1 {
 					ui.Row(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Background(ui.RGBA(0, 0, 0, 0.55)).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, fmt.Sprintf("+%d", extra)).FontSize(18).FontWeight(600).TextColor(ColorWhite).SingleLine()
