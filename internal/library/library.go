@@ -418,6 +418,12 @@ func upsertItemRowTx(tx *sql.Tx, meta ItemMetadata) error {
 		upAvail = 1
 	}
 	_, authorUID := NormalizeAuthorUID(meta.Site, meta.Author.UID, meta.Author.Mid)
+	authorMid := meta.Author.Mid
+	if meta.Site == "bilibili" && authorMid <= 0 && authorUID != "" {
+		if n, parseErr := strconv.ParseInt(authorUID, 10, 64); parseErr == nil && n > 0 {
+			authorMid = n
+		}
+	}
 
 	_, err = tx.Exec(`
 		INSERT INTO library_items (
@@ -444,7 +450,7 @@ func upsertItemRowTx(tx *sql.Tx, meta ItemMetadata) error {
 			json_data = excluded.json_data
 	`,
 		meta.ItemKey, meta.Site, meta.Kind, meta.RawID,
-		meta.Author.Mid, authorUID, meta.Author.Name, meta.Author.Face,
+		authorMid, authorUID, meta.Author.Name, meta.Author.Face,
 		meta.Title, summary, coverPath, meta.URL, meta.PubTs, meta.CachedAt,
 		meta.Status, meta.ItemDir, meta.TotalBytes, upAvail, meta.UpgradeHint, string(jsonBytes),
 	)
@@ -498,7 +504,7 @@ func upsertItemRowTx(tx *sql.Tx, meta ItemMetadata) error {
 			cover_url = CASE WHEN feed_items.cover_url = '' THEN excluded.cover_url ELSE feed_items.cover_url END
 	`,
 		meta.ItemKey, meta.Site, meta.Kind, meta.RawID,
-		meta.Author.Mid, authorUID, meta.Author.Name, meta.Author.Face,
+		authorMid, authorUID, meta.Author.Name, meta.Author.Face,
 		meta.Title, summary, coverPath, meta.URL, meta.PubTs, meta.CachedAt,
 		meta.Status, meta.ItemKey,
 	)
