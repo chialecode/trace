@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/chialecode/trace/internal/library"
@@ -92,6 +93,10 @@ func (m *Manager) StartRecording(ctx context.Context, roomOrShortID int64) (Room
 		return st, err
 	}
 
+	authorName, authorFace := m.resolveBilibiliAuthor(st.RoomID, st.UID, st.Uname, st.Face)
+	st.Uname = authorName
+	st.Face = authorFace
+
 	meta := library.ItemMetadata{
 		Version:  1,
 		ID:       "live:" + sessionID,
@@ -104,8 +109,8 @@ func (m *Manager) StartRecording(ctx context.Context, roomOrShortID int64) (Room
 		CachedAt: now.Format(time.RFC3339),
 		Author: library.ItemAuthor{
 			Mid:  st.UID,
-			Name: st.Uname,
-			Face: st.Face,
+			Name: authorName,
+			Face: authorFace,
 		},
 	}
 	// Look up by the canonical key: "live:<room>:<since>" has two colons and
@@ -134,6 +139,23 @@ func (m *Manager) StartRecording(ctx context.Context, roomOrShortID int64) (Room
 			itemDir = existing.ItemDir
 		}
 		meta.Status = "recording"
+		if meta.Author.Mid <= 0 && st.UID > 0 {
+			meta.Author.Mid = st.UID
+		}
+		if isPlaceholderBilibiliUname(meta.Author.Name, st.UID) {
+			if !isPlaceholderBilibiliUname(authorName, st.UID) {
+				meta.Author.Name = authorName
+			} else if strings.TrimSpace(meta.Author.Name) == "" {
+				meta.Author.Name = authorName
+			}
+		} else {
+			st.Uname = strings.TrimSpace(meta.Author.Name)
+		}
+		if strings.TrimSpace(meta.Author.Face) == "" && authorFace != "" {
+			meta.Author.Face = authorFace
+		} else if strings.TrimSpace(meta.Author.Face) != "" {
+			st.Face = strings.TrimSpace(meta.Author.Face)
+		}
 	}
 	if hook := m.testBeforeStartSave; hook != nil {
 		hook(itemDir)

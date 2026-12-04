@@ -198,6 +198,8 @@ func parseSessionRefTime(startedAt, endedAt, cachedAt string, pubTs int64, incid
 func (a *App) liveSessionsFingerprint() uint64 {
 	h := newFNV64a()
 	fnvWriteInt64(h, int64(a.cacheStateRev))
+	fnvWriteInt64(h, int64(a.subsRev))
+	fnvWriteInt64(h, int64(len(a.Subscriptions)))
 	fnvWriteInt64(h, int64(a.liveLibItemsCacheRev))
 	fnvWriteInt64(h, int64(len(a.liveLibItemsCache)))
 	fnvWriteInt64(h, int64(len(a.LibraryItems)))
@@ -206,6 +208,7 @@ func (a *App) liveSessionsFingerprint() uint64 {
 		r := &a.LiveRooms[i]
 		fnvWriteInt64(h, r.RoomID)
 		fnvWriteInt64(h, r.UID)
+		fnvWriteStr(h, r.Uname)
 		if r.Recording {
 			fnvWriteInt64(h, 1)
 		} else {
@@ -245,6 +248,7 @@ func (a *App) liveSessionsFingerprint() uint64 {
 		}
 		fnvWriteStr(h, it.ItemKey)
 		fnvWriteStr(h, it.Status)
+		fnvWriteStr(h, it.Author.Name)
 		if it.Live != nil {
 			fnvWriteInt64(h, int64(len(it.Live.Incidents)))
 		}
@@ -350,7 +354,7 @@ func (a *App) collectLiveSessions() []liveIncidentSession {
 			} else if matched.Live != nil && len(matched.Live.Incidents) == 0 && len(in.incidents) > 0 {
 				matched.Live.Incidents = library.SanitizeLiveIncidents(in.incidents)
 			}
-			sessions = append(sessions, buildSessionFromLibraryItem(*matched))
+			sessions = append(sessions, a.buildSessionFromLibraryItem(*matched))
 			return
 		}
 
@@ -375,6 +379,8 @@ func (a *App) collectLiveSessions() []liveIncidentSession {
 		if refTime.IsZero() {
 			refTime = time.Now()
 		}
+		uname := a.resolveDisplayAuthorName(in.site, in.uid, in.mid, in.uname, matched)
+		face := a.resolveDisplayAuthorFace(in.site, in.uid, in.mid, in.face, matched)
 		sessions = append(sessions, liveIncidentSession{
 			Key:         key,
 			RecKey:      in.recKey,
@@ -382,9 +388,9 @@ func (a *App) collectLiveSessions() []liveIncidentSession {
 			Site:        in.site,
 			UID:         in.uid,
 			Mid:         in.mid,
-			Face:        in.face,
+			Face:        face,
 			RoomID:      in.roomID,
-			Uname:       in.uname,
+			Uname:       uname,
 			Title:       in.title,
 			QualSpec:    in.qualSpec,
 			Recording:   in.recording,
@@ -409,8 +415,9 @@ func (a *App) collectLiveSessions() []liveIncidentSession {
 			itemDir:     room.RecordItemDir,
 			uid:         uidStr,
 			mid:         room.UID,
+			face:        a.resolveDisplayAuthorFace("bilibili", uidStr, room.UID, room.Face, nil),
 			roomID:      roomDec,
-			uname:       firstNonEmptyStrUI(room.Uname, fmt.Sprintf("UID %d", room.UID)),
+			uname:       firstNonEmptyStrUI(a.resolveDisplayAuthorName("bilibili", uidStr, room.UID, room.Uname, nil), fmt.Sprintf("UID %d", room.UID)),
 			title:       firstNonEmptyStrUI(room.Title, "哔哩哔哩直播"),
 			qualSpec:    bilibili.FormatLiveQualitySpec(room.QualityName, room.Quality, room.Codec),
 			recording:   room.Recording,
@@ -449,7 +456,7 @@ func (a *App) collectLiveSessions() []liveIncidentSession {
 		if matchedLibIdx[i] {
 			continue
 		}
-		sessions = append(sessions, buildSessionFromLibraryItem(it))
+		sessions = append(sessions, a.buildSessionFromLibraryItem(it))
 	}
 
 	sort.SliceStable(sessions, func(i, j int) bool {
@@ -468,7 +475,7 @@ func (a *App) collectLiveSessions() []liveIncidentSession {
 	return sessions
 }
 
-func buildSessionFromLibraryItem(it library.ItemMetadata) liveIncidentSession {
+func (a *App) buildSessionFromLibraryItem(it library.ItemMetadata) liveIncidentSession {
 	siteID := normalizeSiteIDUI(it.Site)
 	var startedAt, endedAt, roomID, qualSpec string
 	var incs []library.LiveIncident
@@ -503,9 +510,9 @@ func buildSessionFromLibraryItem(it library.ItemMetadata) liveIncidentSession {
 		Site:        siteID,
 		UID:         uid,
 		Mid:         it.Author.Mid,
-		Face:        it.Author.Face,
+		Face:        a.resolveDisplayAuthorFace(siteID, uid, it.Author.Mid, it.Author.Face, nil),
 		RoomID:      roomID,
-		Uname:       firstNonEmptyStrUI(it.Author.Name, uid, "主播"),
+		Uname:       firstNonEmptyStrUI(a.resolveDisplayAuthorName(siteID, uid, it.Author.Mid, it.Author.Name, nil), uid, "主播"),
 		Title:       firstNonEmptyStrUI(it.Title, "直播录像"),
 		QualSpec:    qualSpec,
 		Recording:   false,

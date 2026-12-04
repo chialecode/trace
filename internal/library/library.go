@@ -532,6 +532,22 @@ func upsertItemRowTx(tx *sql.Tx, meta ItemMetadata) error {
 		ON CONFLICT(feed_key) DO UPDATE SET
 			mid = excluded.mid,
 			author_uid = excluded.author_uid,
+			author_name = CASE
+				WHEN excluded.author_name != ''
+				  AND NOT (excluded.site = 'bilibili' AND excluded.mid > 0 AND excluded.author_name = ('UID ' || CAST(excluded.mid AS TEXT)))
+				  AND (
+				      feed_items.author_name = ''
+				      OR (feed_items.site = 'bilibili' AND feed_items.mid > 0 AND feed_items.author_name = ('UID ' || CAST(feed_items.mid AS TEXT)))
+				      OR (excluded.site = 'bilibili' AND excluded.mid > 0 AND feed_items.author_name = ('UID ' || CAST(excluded.mid AS TEXT)))
+				  )
+				THEN excluded.author_name
+				ELSE feed_items.author_name
+			END,
+			author_face = CASE
+				WHEN feed_items.author_face = '' AND excluded.author_face != ''
+				THEN excluded.author_face
+				ELSE feed_items.author_face
+			END,
 			cached = 1,
 			cache_status = excluded.cache_status,
 			item_key = excluded.item_key,
@@ -611,7 +627,14 @@ func (s *Store) UpsertFeedEntry(entry FeedEntry) error {
 		ON CONFLICT(feed_key) DO UPDATE SET
 			mid = excluded.mid,
 			author_uid = CASE WHEN excluded.author_uid != '' THEN excluded.author_uid ELSE feed_items.author_uid END,
-			author_name = excluded.author_name,
+			author_name = CASE
+				WHEN excluded.author_name != ''
+				  AND NOT (excluded.site = 'bilibili' AND excluded.mid > 0 AND excluded.author_name = ('UID ' || CAST(excluded.mid AS TEXT)))
+				THEN excluded.author_name
+				WHEN feed_items.author_name != ''
+				THEN feed_items.author_name
+				ELSE excluded.author_name
+			END,
 			author_face = CASE WHEN excluded.author_face != '' THEN excluded.author_face ELSE feed_items.author_face END,
 			title = excluded.title,
 			summary = CASE WHEN excluded.summary != '' THEN excluded.summary ELSE feed_items.summary END,

@@ -482,7 +482,7 @@ func (a *App) renderLibraryTile(c *ui.Context, tile libraryTile, thumbSize float
 			}
 		}
 
-		authorLine := item.Author.Name
+		authorLine := a.resolveDisplayAuthorName(item.Site, item.Author.UID, item.Author.Mid, item.Author.Name, nil)
 		var liveSpec string
 		if item.Live != nil {
 			liveSpec = formatLiveRecordingSpec(item.Live, tile.file.Path)
@@ -720,7 +720,7 @@ func (a *App) OpenLibraryItemDetail(item library.ItemMetadata) {
 		CanonicalURL: item.URL,
 		Author: bilibili.AuthorInfo{
 			Mid:  item.Author.Mid,
-			Name: item.Author.Name,
+			Name: a.resolveDisplayAuthorName(item.Site, item.Author.UID, item.Author.Mid, item.Author.Name, nil),
 		},
 		Pages: pages,
 	}
@@ -740,7 +740,8 @@ func (a *App) cachedDetailPost(item library.ItemMetadata) PostCardData {
 		}
 		p := a.buildFeedPostCard(library.FeedEntry{
 			FeedKey: item.ItemKey, ItemKey: item.ItemKey, Site: item.Site, Kind: item.Kind, RawID: item.RawID,
-			Mid: item.Author.Mid, AuthorName: item.Author.Name, AuthorFace: authorFace,
+			Mid: item.Author.Mid, AuthorUID: item.Author.UID,
+			AuthorName: a.resolveDisplayAuthorName(item.Site, item.Author.UID, item.Author.Mid, item.Author.Name, nil), AuthorFace: authorFace,
 			Title: item.Title, Summary: firstNonEmptyStrUI(item.Text, item.Desc), PubTs: item.PubTs,
 			CanonicalURL: item.URL, Cached: true, CacheStatus: library.ComputeDotState(item).Dot,
 		})
