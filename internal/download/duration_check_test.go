@@ -29,3 +29,44 @@ func TestValidateVideoOutputToleratesShortTranscode(t *testing.T) {
 		t.Fatal("2-second floor")
 	}
 }
+
+func TestSingleMP4DurationMismatchAsymmetricTolerance(t *testing.T) {
+	cases := []struct {
+		name        string
+		gotSec      float64
+		expectedSec float64
+		wantReject  bool
+	}{
+		// Strict lower bound: truncated or preview MP4s must still fail.
+		{name: "truncated_short_2_5s", gotSec: 2.0, expectedSec: 4.5, wantReject: true},
+		{name: "truncated_medium_3_5s", gotSec: 25.5, expectedSec: 29.0, wantReject: true},
+		{name: "truncated_long_over_3pct", gotSec: 95.0, expectedSec: 100.0, wantReject: true},
+		{name: "slightly_short_within_floor", gotSec: 8.5, expectedSec: 10.0, wantReject: false},
+		{name: "slightly_short_within_3pct", gotSec: 126.5, expectedSec: 129.0, wantReject: false},
+
+		// Relaxed upper bound for structurally complete progressive MP4s (+max(5s, 10%)).
+		{name: "positive_drift_3_3s_short_video", gotSec: 6.3, expectedSec: 3.0, wantReject: false},
+		{name: "positive_drift_3_5s_medium_video", gotSec: 34.5, expectedSec: 31.0, wantReject: false},
+		{name: "positive_drift_2_7s_long_video", gotSec: 80.7, expectedSec: 78.0, wantReject: false},
+		{name: "positive_drift_within_10pct", gotSec: 109.0, expectedSec: 100.0, wantReject: false},
+
+		// Extreme positive drift still fails (wrong or malformed container).
+		{name: "extreme_positive_drift_short", gotSec: 15.0, expectedSec: 3.0, wantReject: true},
+		{name: "extreme_positive_drift_long", gotSec: 120.0, expectedSec: 100.0, wantReject: true},
+
+		// Missing expected duration skips check.
+		{name: "no_expected_duration", gotSec: 42.0, expectedSec: 0, wantReject: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			msg := singleMP4DurationMismatch(tc.gotSec, tc.expectedSec)
+			if tc.wantReject && msg == "" {
+				t.Fatalf("singleMP4DurationMismatch(%.2f, %.2f) = empty, want rejection", tc.gotSec, tc.expectedSec)
+			}
+			if !tc.wantReject && msg != "" {
+				t.Fatalf("singleMP4DurationMismatch(%.2f, %.2f) = %q, want accept", tc.gotSec, tc.expectedSec, msg)
+			}
+		})
+	}
+}

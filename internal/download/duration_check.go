@@ -28,6 +28,35 @@ func durationMismatch(gotSec, expectedSec float64) string {
 	return fmt.Sprintf("MP4 时长 %.1f 秒与站点给的 %.1f 秒相差超过 %.1f 秒", gotSec, expectedSec, tol)
 }
 
+// singleMP4UpperDurationTolerance allows positive duration drift on complete
+// progressive single-file MP4s that already passed Content-Length and MP4 box,
+// track, and sample-offset validation. Some sites (notably X) publish
+// duration_millis values ~2.7–3.5 s shorter than the delivered container/track
+// duration even though the progressive MP4 is intact.
+func singleMP4UpperDurationTolerance(expectedSec float64) float64 {
+	return math.Max(5, expectedSec*0.10)
+}
+
+// singleMP4DurationMismatch checks a structurally validated progressive MP4's
+// effective duration against expectedSec. The lower bound stays strict at
+// durationTolerance (max(2 s, 3%)) to reject truncated files and previews,
+// while the upper bound allows singleMP4UpperDurationTolerance (max(5 s, 10%))
+// so complete files with slightly longer container metadata are not rejected.
+func singleMP4DurationMismatch(gotSec, expectedSec float64) string {
+	if expectedSec <= 0 {
+		return ""
+	}
+	lowerTol := durationTolerance(expectedSec)
+	if gotSec < expectedSec-lowerTol {
+		return fmt.Sprintf("MP4 时长 %.1f 秒与站点给的 %.1f 秒相差超过 %.1f 秒", gotSec, expectedSec, lowerTol)
+	}
+	upperTol := singleMP4UpperDurationTolerance(expectedSec)
+	if gotSec > expectedSec+upperTol {
+		return fmt.Sprintf("MP4 时长 %.1f 秒与站点给的 %.1f 秒相差超过 %.1f 秒", gotSec, expectedSec, upperTol)
+	}
+	return ""
+}
+
 // trackLengthsDisagree reports whether the muxed audio and video tracks differ
 // by more than durationTolerance of the longer one. A fixed 2 s limit refused
 // whole long videos: Bilibili's separately transcoded streams can differ by a

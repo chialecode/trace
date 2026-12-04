@@ -111,6 +111,7 @@ func openAndVerifySQLite(dbPath string) (*sql.DB, error) {
 	pragmas := []string{
 		"PRAGMA busy_timeout = 5000;",
 		"PRAGMA journal_mode = WAL;",
+		"PRAGMA journal_size_limit = 8388608;",
 		"PRAGMA synchronous = NORMAL;",
 		"PRAGMA foreign_keys = ON;",
 	}

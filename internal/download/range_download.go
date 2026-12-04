@@ -184,27 +184,107 @@ func (m *Manager) downloadRangeWithRefresh(
 	t *Task,
 	refreshURLs func() ([]string, error),
 ) (int64, string, string, error) {
-	n, sha, ct, err := m.downloadRange(ctx, spec, urls, finalPath, t)
+	n, sha, ct, failedHosts, err := m.downloadRangeAttempt(ctx, spec, urls, finalPath, t)
 	if err == nil {
 		return n, sha, ct, nil
 	}
-	// If all URLs expired (403, 404, 410), refresh at most once and resume from byte offset (data-and-cache.md §2.4).
-	if refreshURLs != nil && (site.IsKind(err, site.ErrKindForbidden) || site.IsKind(err, site.ErrKindUnavailable)) {
+	if refreshURLs == nil || ctx.Err() != nil {
+		return 0, "", "", err
+	}
+	isUnavailable := site.IsKind(err, site.ErrKindUnavailable)
+	isExpired := site.IsKind(err, site.ErrKindForbidden) || isUnavailable
+	isZeroByteNet := isZeroByteNetworkRetryExhausted(n, err, failedHosts)
+	// Refresh at most once when URLs expired (403, 404, 410) or when all initial
+	// CDN mirrors failed with network errors at 0 bytes (dead-mirror recovery).
+	if isExpired || isZeroByteNet {
 		freshURLs, rErr := refreshURLs()
 		if rErr != nil {
 			if ctx.Err() != nil {
 				return 0, "", "", ctx.Err()
 			}
-			if isSiteStopError(rErr) || isStorageError(rErr) || site.IsKind(rErr, site.ErrKindUnavailable) {
+			if isSiteStopError(rErr) || isStorageError(rErr) || (isExpired && site.IsKind(rErr, site.ErrKindUnavailable)) {
 				return 0, "", "", rErr
 			}
 			return 0, "", "", err
 		}
-		if len(freshURLs) > 0 {
-			return m.downloadRange(ctx, spec, freshURLs, finalPath, t)
+		if len(freshURLs) == 0 {
+			return 0, "", "", err
 		}
+		// Skip redundant second downloadRange when refresh returned only URLs
+		// that already failed (e.g. identical 404 URLs or unchanged dead mirrors).
+		if (isUnavailable || isZeroByteNet) && allURLsAlreadyTried(freshURLs, urls) {
+			return 0, "", "", err
+		}
+		ordered := deprioritizeFailedHosts(freshURLs, failedHosts)
+		return m.downloadRange(ctx, spec, ordered, finalPath, t)
 	}
 	return 0, "", "", err
+}
+
+func isZeroByteNetworkRetryExhausted(offset int64, err error, failedHosts map[string]bool) bool {
+	if offset != 0 || err == nil || len(failedHosts) == 0 {
+		return false
+	}
+	var np *networkPauseError
+	if errors.As(err, &np) {
+		return true
+	}
+	return classifyDownloadError(err) == site.ErrKindNetwork
+}
+
+func allURLsAlreadyTried(freshURLs, triedURLs []string) bool {
+	tried := make(map[string]bool, len(triedURLs))
+	for _, u := range triedURLs {
+		if u = strings.TrimSpace(u); u != "" {
+			tried[u] = true
+		}
+	}
+	hasFresh := false
+	for _, u := range freshURLs {
+		if u = strings.TrimSpace(u); u != "" {
+			hasFresh = true
+			if !tried[u] {
+				return false
+			}
+		}
+	}
+	return hasFresh
+}
+
+func deprioritizeFailedHosts(urls []string, failedHosts map[string]bool) []string {
+	if len(urls) <= 1 || len(failedHosts) == 0 {
+		return urls
+	}
+	healthy := make([]string, 0, len(urls))
+	failed := make([]string, 0, len(urls))
+	for _, raw := range urls {
+		if urlMatchesFailedHost(raw, failedHosts) {
+			failed = append(failed, raw)
+		} else {
+			healthy = append(healthy, raw)
+		}
+	}
+	if len(healthy) == 0 || len(failed) == 0 {
+		return urls
+	}
+	return append(healthy, failed...)
+}
+
+func urlMatchesFailedHost(raw string, failedHosts map[string]bool) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	if host := strings.ToLower(strings.TrimSpace(u.Host)); host != "" && failedHosts[host] {
+		return true
+	}
+	port := u.Port()
+	if port == "" || port == "80" || port == "443" {
+		if hostname := strings.ToLower(strings.TrimSpace(u.Hostname())); hostname != "" && failedHosts[hostname] {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Manager) downloadRange(
@@ -214,6 +294,17 @@ func (m *Manager) downloadRange(
 	finalPath string,
 	t *Task,
 ) (int64, string, string, error) {
+	n, sha, ct, _, err := m.downloadRangeAttempt(ctx, spec, urls, finalPath, t)
+	return n, sha, ct, err
+}
+
+func (m *Manager) downloadRangeAttempt(
+	ctx context.Context,
+	spec rangeDownloadSpec,
+	urls []string,
+	finalPath string,
+	t *Task,
+) (int64, string, string, map[string]bool, error) {
 	var cleanURLs []string
 	var lastValidateErr error
 	rejectedNodes := 0
@@ -234,17 +325,17 @@ func (m *Manager) downloadRange(
 	if len(cleanURLs) == 0 {
 		if rejectedNodes > 0 {
 			if spec.allRejectedMsg != "" {
-				return 0, "", "", &site.Error{
+				return 0, "", "", nil, &site.Error{
 					Site:    spec.site,
 					Kind:    site.ErrKindUnavailable,
 					Message: spec.allRejectedMsg,
 				}
 			}
 			if lastValidateErr != nil {
-				return 0, "", "", lastValidateErr
+				return 0, "", "", nil, lastValidateErr
 			}
 		}
-		return 0, "", "", &site.Error{
+		return 0, "", "", nil, &site.Error{
 			Site:    spec.site,
 			Kind:    site.ErrKindUnavailable,
 			Message: "下载地址列表为空",
@@ -256,21 +347,21 @@ func (m *Manager) downloadRange(
 		root = t.ItemDir
 		r, err := filepath.Rel(root, finalPath)
 		if err != nil {
-			return 0, "", "", err
+			return 0, "", "", nil, err
 		}
 		rel = filepath.ToSlash(r)
 	}
 	if _, err := library.ResolveItemPath(root, rel); err != nil {
-		return 0, "", "", err
+		return 0, "", "", nil, err
 	}
 	if _, err := library.ResolveItemPath(root, rel+".part"); err != nil {
-		return 0, "", "", err
+		return 0, "", "", nil, err
 	}
 	if err := m.claimTaskFile(t, root, rel, finalPath); err != nil {
-		return 0, "", "", err
+		return 0, "", "", nil, err
 	}
 	if err := ctx.Err(); err != nil {
-		return 0, "", "", err
+		return 0, "", "", nil, err
 	}
 
 	relID := taskFileIdentity(rel)
@@ -283,13 +374,13 @@ func (m *Manager) downloadRange(
 		for _, file := range t.Files {
 			if taskFileIdentity(file.Path) == relID && file.TotalBytes > 0 && library.VerifyMediaFile(root, library.MediaFile{Path: rel, Bytes: file.TotalBytes, SHA256: file.SHA256}, true) {
 				sha, sz, err := hashFileSHA256(finalPath)
-				return sz, sha, "", err
+				return sz, sha, "", nil, err
 			}
 		}
 	}
 
 	if err := os.MkdirAll(filepath.Dir(finalPath), 0o700); err != nil {
-		return 0, "", "", err
+		return 0, "", "", nil, err
 	}
 
 	m.mu.Lock()
@@ -337,7 +428,7 @@ func (m *Manager) downloadRange(
 	}
 	if totalSize > 0 && offset > totalSize {
 		if err := os.Truncate(partPath, 0); err != nil {
-			return 0, "", "", err
+			return 0, "", "", nil, err
 		}
 		offset = 0
 		totalSize = -1
@@ -348,10 +439,28 @@ func (m *Manager) downloadRange(
 	segRetries := 0
 	fullResets := 0
 	var lastErr error
+	var failedHosts map[string]bool
+	recordFailedHost := func(rawURL, finalHost string) {
+		if failedHosts == nil {
+			failedHosts = make(map[string]bool)
+		}
+		if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil {
+			if h := strings.ToLower(strings.TrimSpace(u.Host)); h != "" {
+				failedHosts[h] = true
+			}
+			if fh := strings.ToLower(strings.TrimSpace(finalHost)); fh != "" && fh != strings.ToLower(strings.TrimSpace(u.Hostname())) {
+				failedHosts[fh] = true
+			}
+			return
+		}
+		if fh := strings.ToLower(strings.TrimSpace(finalHost)); fh != "" {
+			failedHosts[fh] = true
+		}
+	}
 
 	for {
 		if ctx.Err() != nil {
-			return offset, "", "", ctx.Err()
+			return offset, "", "", failedHosts, ctx.Err()
 		}
 		if totalSize > 0 && offset == totalSize {
 			break
@@ -400,7 +509,7 @@ func (m *Manager) downloadRange(
 		// Risk control (412 / -352 / -412), rate limit (429), auth required (401), blocked, schema changed, or storage: stop immediately without retry.
 		if errKind == site.ErrKindRiskControl || errKind == site.ErrKindRateLimited || errKind == site.ErrKindAuthRequired || errKind == site.ErrKindBlocked || errKind == site.ErrKindSchemaChanged || isStorageError(err) {
 			m.recordAttemptHost(t, attemptFile, offset, targetURL, res.finalHost, segRetries+1, errKind, httpStatus)
-			return offset, "", "", err
+			return offset, "", "", failedHosts, err
 		}
 
 		// Subsequent segment returned 200 OK instead of 206 or 416: truncate .part, rotate URL, and count towards 5-reset limit.
@@ -409,9 +518,10 @@ func (m *Manager) downloadRange(
 			totalSize = -1
 			fullResets++
 			urlIdx++
+			recordFailedHost(targetURL, res.finalHost)
 			m.recordAttemptHost(t, attemptFile, offset, targetURL, res.finalHost, fullResets, site.ErrKindNetwork, http.StatusOK)
 			if fullResets >= 5 {
-				return offset, "", "", &networkPauseError{
+				return offset, "", "", failedHosts, &networkPauseError{
 					message: "已暂停（网络）：节点不支持分段续传且重试已达上限",
 					err:     lastErr,
 				}
@@ -423,9 +533,10 @@ func (m *Manager) downloadRange(
 		if errKind == site.ErrKindForbidden || errKind == site.ErrKindUnavailable {
 			segRetries++
 			urlIdx++
+			recordFailedHost(targetURL, res.finalHost)
 			m.recordAttemptHost(t, attemptFile, offset, targetURL, res.finalHost, segRetries, errKind, httpStatus)
 			if segRetries >= len(cleanURLs) {
-				return offset, "", "", lastErr
+				return offset, "", "", failedHosts, lastErr
 			}
 			continue
 		}
@@ -437,9 +548,10 @@ func (m *Manager) downloadRange(
 		}
 		segRetries++
 		urlIdx++
+		recordFailedHost(targetURL, res.finalHost)
 		m.recordAttemptHost(t, attemptFile, offset, targetURL, res.finalHost, segRetries, errKind, httpStatus)
 		if segRetries >= 5 {
-			return offset, "", "", &networkPauseError{
+			return offset, "", "", failedHosts, &networkPauseError{
 				message: "已暂停（网络）：分段重试已达上限",
 				err:     lastErr,
 			}
@@ -454,17 +566,17 @@ func (m *Manager) downloadRange(
 		sleepDur = time.Duration(float64(sleepDur) * (0.8 + 0.4*jitterrand.Float64()))
 		select {
 		case <-ctx.Done():
-			return offset, "", "", ctx.Err()
+			return offset, "", "", failedHosts, ctx.Err()
 		case <-time.After(sleepDur):
 		}
 	}
 
 	shaHex, actualSize, err := hashFileSHA256(partPath)
 	if err != nil {
-		return offset, "", "", err
+		return offset, "", "", failedHosts, err
 	}
 	if totalSize > 0 && actualSize != totalSize {
-		return actualSize, "", "", &site.Error{
+		return actualSize, "", "", failedHosts, &site.Error{
 			Site:    spec.site,
 			Kind:    site.ErrKindNetwork,
 			Message: fmt.Sprintf("文件大小校验不一致: 实际 %d != 预期 %d", actualSize, totalSize),
@@ -472,7 +584,7 @@ func (m *Manager) downloadRange(
 	}
 
 	if err := os.Rename(partPath, finalPath); err != nil {
-		return actualSize, "", "", err
+		return actualSize, "", "", failedHosts, err
 	}
 	for i := range t.Files {
 		if taskFileIdentity(t.Files[i].Path) == relID {
@@ -486,7 +598,7 @@ func (m *Manager) downloadRange(
 	if spec.updateFinalRow || spec.reuseVerified {
 		m.persistTaskProgress(*t)
 	}
-	return actualSize, shaHex, contentType, nil
+	return actualSize, shaHex, contentType, failedHosts, nil
 }
 
 func (m *Manager) fetchRangeSegment(
