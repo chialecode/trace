@@ -395,6 +395,8 @@ func (s *imageViewerSession) noWMPathCacheKey(idx int) string {
 
 type imageViewerRuntime struct {
 	mu            sync.Mutex
+	disposed      bool
+	stopAfterFunc func() bool
 	cache         viewerBitmapLRU
 	noWMPathCache map[string]string // key -> resolved path ("" marks verified missing)
 	session       *imageViewerSession
@@ -404,34 +406,66 @@ var viewerRuntimes sync.Map // *App -> *imageViewerRuntime
 
 func (a *App) viewerRuntime() *imageViewerRuntime {
 	if a == nil {
-		return &imageViewerRuntime{}
+		return &imageViewerRuntime{disposed: true}
 	}
 	if existing, ok := viewerRuntimes.Load(a); ok {
 		return existing.(*imageViewerRuntime)
 	}
+	a.mu.Lock()
+	closed := a.closed
+	ctx := a.ctx
+	a.mu.Unlock()
+	if closed {
+		return &imageViewerRuntime{disposed: true}
+	}
 	rt := &imageViewerRuntime{}
 	actual, loaded := viewerRuntimes.LoadOrStore(a, rt)
 	if !loaded {
-		a.mu.Lock()
-		ctx := a.ctx
-		a.mu.Unlock()
 		if ctx != nil {
-			context.AfterFunc(ctx, func() {
-				if val, ok := viewerRuntimes.LoadAndDelete(a); ok {
-					r := val.(*imageViewerRuntime)
-					r.mu.Lock()
-					if r.session != nil && r.session.cancel != nil {
-						r.session.cancel()
-					}
-					r.session = nil
-					r.cache.clear()
-					r.noWMPathCache = nil
-					r.mu.Unlock()
-				}
-			})
+			stop := context.AfterFunc(ctx, a.disposeImageViewerRuntime)
+			rt.mu.Lock()
+			if rt.disposed {
+				rt.mu.Unlock()
+				stop()
+			} else {
+				rt.stopAfterFunc = stop
+				rt.mu.Unlock()
+			}
+		}
+		if a.isClosed() {
+			a.disposeImageViewerRuntime()
 		}
 	}
 	return actual.(*imageViewerRuntime)
+}
+
+// disposeImageViewerRuntime synchronously cancels any active viewer session,
+// clears cached viewer bitmaps, and removes the per-App runtime entry so
+// CloseToTray() GC and working-set trimming reclaim memory immediately
+// (DEC-030, INV-13).
+func (a *App) disposeImageViewerRuntime() {
+	if a == nil {
+		return
+	}
+	val, ok := viewerRuntimes.LoadAndDelete(a)
+	if !ok {
+		return
+	}
+	r := val.(*imageViewerRuntime)
+	r.mu.Lock()
+	r.disposed = true
+	stop := r.stopAfterFunc
+	r.stopAfterFunc = nil
+	if r.session != nil && r.session.cancel != nil {
+		r.session.cancel()
+	}
+	r.session = nil
+	r.cache.clear()
+	r.noWMPathCache = nil
+	r.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
 }
 
 func (a *App) clearImageViewerSession() {
@@ -1097,20 +1131,22 @@ func (a *App) loadViewerSlide(idx int, noWM bool, wantFullRes bool, triggerPrefe
 	}, func(context.Context) (viewerSlideResult, error) {
 		res := executeViewerSlideLoad(task.ctx, backend, task)
 		rt.mu.Lock()
-		if res.bmp != nil && task.cacheKey != "" && task.ctx.Err() == nil {
-			rt.cache.put(task.cacheKey, res.bmp, res.fullRes)
-		}
-		if task.noWMKey != "" && task.ctx.Err() == nil && (res.resolvedNoWMPath != "" || res.noWMMissing) {
-			if rt.noWMPathCache == nil {
-				rt.noWMPathCache = make(map[string]string)
+		if !rt.disposed && task.ctx.Err() == nil {
+			if res.bmp != nil && task.cacheKey != "" {
+				rt.cache.put(task.cacheKey, res.bmp, res.fullRes)
 			}
-			if len(rt.noWMPathCache) >= viewerNoWMCacheMaxEntries {
-				clear(rt.noWMPathCache)
-			}
-			if res.resolvedNoWMPath != "" {
-				rt.noWMPathCache[task.noWMKey] = res.resolvedNoWMPath
-			} else {
-				rt.noWMPathCache[task.noWMKey] = ""
+			if task.noWMKey != "" && (res.resolvedNoWMPath != "" || res.noWMMissing) {
+				if rt.noWMPathCache == nil {
+					rt.noWMPathCache = make(map[string]string)
+				}
+				if len(rt.noWMPathCache) >= viewerNoWMCacheMaxEntries {
+					clear(rt.noWMPathCache)
+				}
+				if res.resolvedNoWMPath != "" {
+					rt.noWMPathCache[task.noWMKey] = res.resolvedNoWMPath
+				} else {
+					rt.noWMPathCache[task.noWMKey] = ""
+				}
 			}
 		}
 		if task.ctx.Err() != nil && rt.session != nil && rt.session.revision == task.revision {

@@ -495,3 +495,76 @@ func TestNotePagesGridUsesGridThumbEdgeForMultiImage(t *testing.T) {
 	}
 	_ = context.Background()
 }
+
+func TestImageViewerCloseReleasesRuntimeAndBitmapsSynchronously(t *testing.T) {
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
+		t.Fatal(err)
+	}
+	saved := seedWeiboDualSavedItem(t, app)
+
+	posted := make(chan func(), 16)
+	app.dispatch = func(fn func()) { posted <- fn }
+
+	app.OpenItemImageViewer(saved.ItemKey, nil, []string{"images/01.png", "images/02.png"}, 0)
+	waitForPostedUntil(t, posted, func() bool { return app.ImageViewer.Bitmaps[0] != nil }, "original slide 0 decode")
+
+	// Also decode the lazy _nowm companion so both Bitmaps and NoWatermarkBitmaps + cache + noWMPathCache are populated.
+	app.ImageViewer.ShowNoWatermark = true
+	app.ensureViewerNoWatermarkLoaded(0, false)
+	waitForPostedUntil(t, posted, func() bool { return app.ImageViewer.NoWatermarkBitmaps[0] != nil }, "companion _nowm decode")
+
+	rtVal, ok := viewerRuntimes.Load(app)
+	if !ok {
+		t.Fatal("expected viewerRuntimes entry while viewer is active")
+	}
+	rt := rtVal.(*imageViewerRuntime)
+	rt.mu.Lock()
+	cachedBefore := len(rt.cache.entries)
+	noWMCachedBefore := len(rt.noWMPathCache)
+	rt.mu.Unlock()
+	if cachedBefore == 0 || noWMCachedBefore == 0 {
+		t.Fatalf("expected populated viewer caches before Close: bitmaps=%d noWMPaths=%d", cachedBefore, noWMCachedBefore)
+	}
+
+	// Close must release viewerRuntimes, LRU cache, and both bitmap slices synchronously
+	// before returning (no race with CloseToTray() GC / TrimWorkingSet()).
+	app.Close()
+
+	if _, stillPresent := viewerRuntimes.Load(app); stillPresent {
+		t.Fatal("viewerRuntimes still pins *App immediately after app.Close()")
+	}
+	rt.mu.Lock()
+	disposed := rt.disposed
+	sess := rt.session
+	entriesAfter := len(rt.cache.entries)
+	bytesAfter := rt.cache.bytes
+	noWMAfter := len(rt.noWMPathCache)
+	rt.mu.Unlock()
+	if !disposed || sess != nil || entriesAfter != 0 || bytesAfter != 0 || noWMAfter != 0 {
+		t.Fatalf("viewer runtime not cleared synchronously: disposed=%v sess=%v entries=%d bytes=%d noWM=%d",
+			disposed, sess != nil, entriesAfter, bytesAfter, noWMAfter)
+	}
+	if app.ImageViewer.Bitmaps != nil || app.ImageViewer.NoWatermarkBitmaps != nil {
+		t.Fatalf("expected ImageViewer bitmaps nil after Close, got bitmaps=%v nowm=%v",
+			app.ImageViewer.Bitmaps, app.ImageViewer.NoWatermarkBitmaps)
+	}
+
+	// Calling viewerRuntime() on a closed App must not re-insert into viewerRuntimes.
+	_ = app.viewerRuntime()
+	if _, reinserted := viewerRuntimes.Load(app); reinserted {
+		t.Fatal("viewerRuntime() re-inserted closed *App into viewerRuntimes")
+	}
+
+	// An App whose ctx is nil when viewerRuntime() is first called must still clean up cleanly on dispose.
+	nilCtxApp := &App{}
+	_ = nilCtxApp.viewerRuntime()
+	if _, stored := viewerRuntimes.Load(nilCtxApp); !stored {
+		t.Fatal("expected viewerRuntime() to store entry for open nil-ctx App")
+	}
+	nilCtxApp.disposeImageViewerRuntime()
+	if _, leaked := viewerRuntimes.Load(nilCtxApp); leaked {
+		t.Fatal("nil-ctx App leaked in viewerRuntimes after disposeImageViewerRuntime")
+	}
+}
