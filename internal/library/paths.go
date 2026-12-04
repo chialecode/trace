@@ -272,7 +272,10 @@ func (s *Store) MediaPath(key, relPath string) (string, error) {
 		}
 	}
 
-	meta, ok, err := s.GetItem(key)
+	// Use GetItemMetaOnly so resolving one registered path never triggers a full
+	// O(M) verifyItemFiles scan over sibling files; the target itself is still
+	// validated below against the manifest whitelist, Lstat, and EvalSymlinks (INV-08).
+	meta, ok, err := s.GetItemMetaOnly(key)
 	if err != nil {
 		return "", err
 	}

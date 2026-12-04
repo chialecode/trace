@@ -939,6 +939,7 @@ func (a *App) Close() {
 	a.ReleaseBitmapsLocked()
 	a.imageRetry = nil
 	a.mu.Unlock()
+	a.disposeImageViewerRuntime()
 	a.clearPendingEventLoopState()
 
 	if qrFlowID != "" {
@@ -963,6 +964,7 @@ func (a *App) ReleaseBitmapsLocked() {
 	a.QRBitmap = nil
 	a.WeiboQRBitmap = nil
 	a.ImageViewer.Bitmaps = nil
+	a.ImageViewer.NoWatermarkBitmaps = nil
 	a.images.reset()
 	a.postCards = nil
 }

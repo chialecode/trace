@@ -48,6 +48,9 @@ func (a *App) renderImageViewerOverlay(c *ui.Context, w, h float32) {
 	if len(a.ImageViewer.LocalPaths) > total {
 		total = len(a.ImageViewer.LocalPaths)
 	}
+	if len(a.ImageViewer.RelPaths) > total {
+		total = len(a.ImageViewer.RelPaths)
+	}
 	if total == 0 {
 		total = 1
 	}
@@ -59,7 +62,7 @@ func (a *App) renderImageViewerOverlay(c *ui.Context, w, h float32) {
 	}
 
 	curIdx := a.ImageViewer.Index
-	hasNoWM := curIdx >= 0 && curIdx < len(a.ImageViewer.NoWatermarkPaths) && a.ImageViewer.NoWatermarkPaths[curIdx] != ""
+	hasNoWM := a.viewerHasNoWatermark(curIdx)
 	showingNoWM := hasNoWM && a.ImageViewer.ShowNoWatermark
 
 	switchViewerPage := func(nextIdx int) {
@@ -72,6 +75,10 @@ func (a *App) renderImageViewerOverlay(c *ui.Context, w, h float32) {
 		a.ImageViewer.PanX = 0
 		a.ImageViewer.PanY = 0
 		a.ImageViewer.Fit = true
+		a.onImageViewerPageChanged(nextIdx)
+		curIdx = nextIdx
+		hasNoWM = a.viewerHasNoWatermark(curIdx)
+		showingNoWM = hasNoWM && a.ImageViewer.ShowNoWatermark
 		if nextIdx < len(a.ImageViewer.InlinePageKinds) && viewerPageAutoplays(a.ImageViewer.InlinePageKinds[nextIdx]) {
 			a.startViewerInlinePage(nextIdx)
 		}
@@ -98,6 +105,7 @@ func (a *App) renderImageViewerOverlay(c *ui.Context, w, h float32) {
 		if modal.OverlayShortcut(0, ui.KeyEqual) {
 			a.wakeImageViewerControls(now)
 			a.ImageViewer.Zoom = min(4.0, a.ImageViewer.Zoom+0.25)
+			a.maybeUpgradeCurrentViewerSlideFullRes()
 		}
 		if modal.OverlayShortcut(0, ui.KeyMinus) {
 			a.wakeImageViewerControls(now)
@@ -157,15 +165,27 @@ func (a *App) renderImageViewerOverlay(c *ui.Context, w, h float32) {
 								}
 							} else {
 								var bmp *ui.Bitmap
-								if showingNoWM && curIdx < len(a.ImageViewer.NoWatermarkBitmaps) && a.ImageViewer.NoWatermarkBitmaps[curIdx] != nil {
-									bmp = a.ImageViewer.NoWatermarkBitmaps[curIdx]
+								isPreview := false
+								if showingNoWM {
+									if curIdx < len(a.ImageViewer.NoWatermarkBitmaps) && a.ImageViewer.NoWatermarkBitmaps[curIdx] != nil {
+										bmp = a.ImageViewer.NoWatermarkBitmaps[curIdx]
+									} else if curIdx >= 0 && curIdx < len(a.ImageViewer.Bitmaps) {
+										// Keep the original slide visible while the lazy _nowm companion decodes.
+										bmp = a.ImageViewer.Bitmaps[curIdx]
+									}
 								} else if curIdx >= 0 && curIdx < len(a.ImageViewer.Bitmaps) {
 									bmp = a.ImageViewer.Bitmaps[curIdx]
+								}
+								if bmp == nil {
+									if preview := a.lookupImageViewerPreviewBitmap(curIdx); preview != nil {
+										bmp = preview
+										isPreview = true
+									}
 								}
 								if bmp != nil {
 									bw, bh := bmp.Size()
 									scale := a.ImageViewer.Zoom
-									if a.ImageViewer.Fit && bw > 0 && bh > 0 {
+									if (a.ImageViewer.Fit || isPreview) && bw > 0 && bh > 0 {
 										scale *= min((w-64)/float32(bw), (h-64)/float32(bh))
 									}
 									dispW, dispH := float32(bw)*scale, float32(bh)*scale
@@ -176,6 +196,26 @@ func (a *App) renderImageViewerOverlay(c *ui.Context, w, h float32) {
 										Left((w-dispW)/2 + a.ImageViewer.PanX).
 										Top((h-dispH)/2 + a.ImageViewer.PanY)
 								}
+								hasErr := false
+								if showingNoWM {
+									hasErr = curIdx < len(a.ImageViewer.NoWatermarkErrors) && a.ImageViewer.NoWatermarkErrors[curIdx] != ""
+								} else {
+									hasErr = curIdx < len(a.ImageViewer.Errors) && a.ImageViewer.Errors[curIdx] != ""
+								}
+								showImageSpinner := false
+								if !inlineShowing && !hasErr {
+									if showingNoWM {
+										noWMReady := curIdx < len(a.ImageViewer.NoWatermarkBitmaps) && a.ImageViewer.NoWatermarkBitmaps[curIdx] != nil
+										showImageSpinner = !noWMReady && a.viewerSlideIsLoading(curIdx, true)
+									} else {
+										showImageSpinner = bmp == nil && a.viewerSlideIsLoading(curIdx, false)
+									}
+								}
+								if showImageSpinner {
+									ui.Column(c).Absolute().Top(0).Left(0).Size(w, h).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+										ui.Spinner(c).Label("看图图片加载中").Size(26, 26)
+									})
+								}
 							}
 							if inlineShowing && a.ImageViewer.InlineLoading {
 								ui.Column(c).Absolute().Top(0).Left(0).Size(w, h).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
@@ -185,6 +225,8 @@ func (a *App) renderImageViewerOverlay(c *ui.Context, w, h float32) {
 							errText := ""
 							if inlineShowing && a.ImageViewer.InlineError != "" {
 								errText = a.ImageViewer.InlineError
+							} else if showingNoWM && curIdx < len(a.ImageViewer.NoWatermarkErrors) && a.ImageViewer.NoWatermarkErrors[curIdx] != "" {
+								errText = a.ImageViewer.NoWatermarkErrors[curIdx]
 							} else if a.ImageViewer.Index < len(a.ImageViewer.Errors) && a.ImageViewer.Errors[a.ImageViewer.Index] != "" {
 								errText = a.ImageViewer.Errors[a.ImageViewer.Index]
 							}
@@ -273,6 +315,7 @@ func (a *App) renderImageViewerOverlay(c *ui.Context, w, h float32) {
 													a.wakeImageViewerControls(now)
 													a.stopViewerInlinePlayback()
 													a.ImageViewer.ShowNoWatermark = false
+													a.ensureViewerSlideLoaded(curIdx, a.viewerWantsFullRes())
 												}
 
 												nowmBtn := ui.ButtonBase(c).
@@ -293,6 +336,7 @@ func (a *App) renderImageViewerOverlay(c *ui.Context, w, h float32) {
 													a.wakeImageViewerControls(now)
 													a.stopViewerInlinePlayback()
 													a.ImageViewer.ShowNoWatermark = true
+													a.ensureViewerNoWatermarkLoaded(curIdx, a.viewerWantsFullRes())
 												}
 											})
 									}
@@ -350,10 +394,10 @@ func (a *App) renderImageViewerOverlay(c *ui.Context, w, h float32) {
 									a.ImageViewer.Fit = false
 									a.ImageViewer.PanX = 0
 									a.ImageViewer.PanY = 0
+									a.maybeUpgradeCurrentViewerSlideFullRes()
 								}
 								i := a.ImageViewer.Index
-								hasInlineMedia := (i >= 0 && i < len(a.ImageViewer.InlineMediaPaths) && a.ImageViewer.InlineMediaPaths[i] != "") ||
-									(i >= 0 && i < len(a.ImageViewer.InlineMediaURLs) && a.ImageViewer.InlineMediaURLs[i] != "")
+								hasInlineMedia := a.viewerHasInlineMedia(i)
 								if hasInlineMedia {
 									inlinePlaying := a.ImageViewer.InlineActive && a.ImageViewer.InlinePageIndex == i && playerPlaying(a.viewerPlayer)
 									icon := "play"
@@ -394,9 +438,11 @@ func (a *App) imageInput(ev ui.InputEvent) bool {
 			a.ImageViewer.Zoom /= 1.12
 		}
 		a.ImageViewer.Zoom = max(0.15, min(8, a.ImageViewer.Zoom))
+		a.maybeUpgradeCurrentViewerSlideFullRes()
 		return true
 	case ui.InputZoom:
 		a.ImageViewer.Zoom = max(0.15, min(8, a.ImageViewer.Zoom*ev.Scale))
+		a.maybeUpgradeCurrentViewerSlideFullRes()
 		return true
 	case ui.InputPointerDown:
 		if ev.Button != 0 {
@@ -411,6 +457,7 @@ func (a *App) imageInput(ev ui.InputEvent) bool {
 			a.ImageViewer.Zoom = 1
 			a.ImageViewer.PanX = 0
 			a.ImageViewer.PanY = 0
+			a.maybeUpgradeCurrentViewerSlideFullRes()
 		}
 		a.ImageViewer.Dragging = true
 		a.ImageViewer.PointerX = ev.X
