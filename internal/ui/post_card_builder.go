@@ -318,7 +318,13 @@ func (a *App) buildFeedPostCard(entry library.FeedEntry) PostCardData {
 	}
 
 	if (normSite == "weibo" || normSite == "x") && entry.Kind == "dynamic" && libPtr != nil {
-		text = firstNonEmptyStrUI(libPtr.Text, text)
+		text = firstNonEmptyStrUI(library.EffectiveBodyText(*libPtr), text)
+	}
+	if library.IsSyntheticPlaceholderText(normSite, entry.RawID, text) {
+		text = ""
+	}
+	if (normSite == "weibo" || normSite == "x" || normSite == "douyin") && entry.Kind == "dynamic" && title != "" && library.IsSyntheticPlaceholderText(normSite, entry.RawID, title) {
+		title = ""
 	}
 	if (normSite == "weibo" || normSite == "x") && entry.Kind == "dynamic" && text != "" && title != "" {
 		if textStartsWithTitleSummary(text, title) {
@@ -328,7 +334,10 @@ func (a *App) buildFeedPostCard(entry library.FeedEntry) PostCardData {
 	if libPtr != nil && libPtr.Origin != nil {
 		orig := libPtr.Origin
 		if normSite == "weibo" || normSite == "x" {
-			text = firstNonEmptyStrUI(libPtr.Text, entry.Summary)
+			text = firstNonEmptyStrUI(library.EffectiveBodyText(*libPtr), entry.Summary)
+			if library.IsSyntheticPlaceholderText(normSite, entry.RawID, text) {
+				text = ""
+			}
 			if title == text || textStartsWithTitleSummary(text, title) || (orig.Title != "" && title == orig.Title) {
 				title = ""
 			}
@@ -342,7 +351,7 @@ func (a *App) buildFeedPostCard(entry library.FeedEntry) PostCardData {
 		outerLinks = service.MapItemLinksToDTO(libPtr.Links)
 		inReplyTo = libPtr.InReplyTo
 		if text == "" && entry.Kind == "dynamic" {
-			text = libPtr.Text
+			text = library.EffectiveBodyText(*libPtr)
 		}
 	}
 

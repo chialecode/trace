@@ -20,16 +20,22 @@ var (
 	reLegacySuperTopicInClean = regexp.MustCompile(`#([^#\r\n\[\]\s]+)\[超话\]#`)
 )
 
-// reconcileLegacyInlineURLConflicts inspects pending text_edited conflicts and
-// automatically reconciles pre-DEC-073 false positives whose only local-vs-remote
-// difference is legacy inline parenthesized URLs (e.g. "名称超话 (sinaweibo://...)").
+// reconcileLegacyInlineURLConflicts inspects pending legacy false-positive
+// conflicts and automatically reconciles:
+//  1. pre-DEC-073 text_edited conflicts whose only difference is inline
+//     parenthesized URLs (e.g. "名称超话 (sinaweibo://...)"),
+//  2. synthetic placeholder body text conflicts where meta.Text stored a
+//     fallback title (e.g. "X 帖子 <id>") while meta.Desc and remote text are empty,
+//  3. Bilibili dynamic media_changed conflicts caused solely by legacy duplicate
+//     entries in meta.Videos.
+//
 // Offline reconciliation requires an exact SHA-256 match against rec.RemoteFingerprint
-// so genuine text edits are never dismissed.
+// so genuine text edits or media replacements are never dismissed.
 func (b *Backend) reconcileLegacyInlineURLConflicts() {
 	if b == nil || b.profile == ProfileRemote || b.conflicts == nil || b.lib == nil {
 		return
 	}
-	candidates := b.conflicts.pendingTextConflictCandidates()
+	candidates := b.conflicts.pendingLegacyReconcileCandidates()
 	if len(candidates) == 0 {
 		return
 	}
@@ -42,7 +48,20 @@ func (b *Backend) reconcileLegacyInlineURLConflicts() {
 			b.conflicts.markNonLegacyTextConflict(rec.ID, rec.RemoteFingerprint)
 			continue
 		}
-		cleanedMeta, hadLegacy := cleanLegacyInlineLinksInItem(localMeta, nil)
+		var cleanedMeta library.ItemMetadata
+		var hadLegacy bool
+		switch rec.ReasonKind {
+		case ConflictReasonText:
+			cleanedMeta, hadLegacy = cleanLegacyTextInItem(localMeta, nil)
+		case ConflictReasonMedia:
+			if strings.EqualFold(strings.TrimSpace(rec.Site), "bilibili") && strings.EqualFold(strings.TrimSpace(rec.Kind), "dynamic") {
+				if deduped, changed := library.DedupeVideoRefs(localMeta.Videos); changed {
+					cleanedMeta = localMeta
+					cleanedMeta.Videos = deduped
+					hadLegacy = true
+				}
+			}
+		}
 		if !hadLegacy {
 			b.conflicts.markNonLegacyTextConflict(rec.ID, rec.RemoteFingerprint)
 			continue
@@ -58,7 +77,7 @@ func (b *Backend) reconcileLegacyInlineURLConflicts() {
 			b.logError("conflicts.reconcile_legacy_save", saveErr)
 			continue
 		}
-		if b.conflicts.removePendingIfMatching(rec.ID, rec.RemoteFingerprint) {
+		if b.conflicts.removePendingByReasonIfMatching(rec.ID, rec.ReasonKind, rec.RemoteFingerprint) {
 			resolvedSites = append(resolvedSites, rec.Site)
 			resolvedKeys = append(resolvedKeys, rec.ItemKey)
 		}
@@ -85,8 +104,8 @@ func (b *Backend) reconcileLegacyInlineURLConflicts() {
 
 // reconcileLiveLegacyTextConflict reconciles an existing pending text_edited conflict
 // when a live comparison (fullCache inspection or ConflictDiff review) confirms that
-// media is unchanged and normalized local/remote text are identical under
-// NormalizeConflictText, differing only by pre-DEC-073 inline URL formatting.
+// media is unchanged and normalized local/remote text are identical, differing only
+// by pre-DEC-073 inline URL formatting or legacy synthetic placeholder body text.
 func (b *Backend) reconcileLiveLegacyTextConflict(itemKey string, remoteLinks []TextLinkDTO) (library.ItemMetadata, bool) {
 	if b == nil || b.profile == ProfileRemote || b.conflicts == nil || b.lib == nil {
 		return library.ItemMetadata{}, false
@@ -99,7 +118,7 @@ func (b *Backend) reconcileLiveLegacyTextConflict(itemKey string, remoteLinks []
 	if err != nil || !exists || strings.TrimSpace(localMeta.ItemDir) == "" {
 		return library.ItemMetadata{}, false
 	}
-	cleanedMeta, hadLegacy := cleanLegacyInlineLinksInItem(localMeta, remoteLinks)
+	cleanedMeta, hadLegacy := cleanLegacyTextInItem(localMeta, remoteLinks)
 	if !hadLegacy {
 		return library.ItemMetadata{}, false
 	}
@@ -116,6 +135,88 @@ func (b *Backend) reconcileLiveLegacyTextConflict(itemKey string, remoteLinks []
 		b.events.PublishSite(EventLibraryChanged, rec.Site, rec.ItemKey)
 	}
 	return saved, true
+}
+
+// cleanLocalLegacyTextMetadata silently upgrades legacy inline URLs or clears
+// synthetic placeholder body text on disk when live inspection confirms remote
+// text matches without needing a conflict record.
+func (b *Backend) cleanLocalLegacyTextMetadata(siteID, itemKey string, remoteLinks []TextLinkDTO) {
+	if b == nil || b.profile == ProfileRemote || b.lib == nil || strings.TrimSpace(itemKey) == "" {
+		return
+	}
+	fresh, ok, err := b.lib.GetItem(itemKey)
+	if err != nil || !ok || strings.TrimSpace(fresh.ItemDir) == "" {
+		return
+	}
+	cleaned, changed := cleanLegacyTextInItem(fresh, remoteLinks)
+	if !changed {
+		return
+	}
+	if _, sErr := b.lib.SaveItemMetadataOnly(fresh.ItemDir, cleaned); sErr == nil && b.events != nil {
+		b.events.PublishSite(EventLibraryChanged, siteID, itemKey)
+	}
+}
+
+// reconcileLiveBilibiliDupVideosConflict reconciles a pending Bilibili dynamic
+// media_changed conflict when live inspection confirms that deduplicating legacy
+// duplicate meta.Videos entries matches the remote dynamic exactly.
+func (b *Backend) reconcileLiveBilibiliDupVideosConflict(itemKey string) (library.ItemMetadata, bool) {
+	if b == nil || b.profile == ProfileRemote || b.conflicts == nil || b.lib == nil {
+		return library.ItemMetadata{}, false
+	}
+	rec, ok := b.conflicts.pendingBilibiliDupVideoConflictForItem(itemKey)
+	if !ok {
+		return library.ItemMetadata{}, false
+	}
+	localMeta, exists, err := b.lib.GetItem(rec.ItemKey)
+	if err != nil || !exists || strings.TrimSpace(localMeta.ItemDir) == "" {
+		return library.ItemMetadata{}, false
+	}
+	deduped, changed := library.DedupeVideoRefs(localMeta.Videos)
+	if !changed {
+		return library.ItemMetadata{}, false
+	}
+	cleanedMeta := localMeta
+	cleanedMeta.Videos = deduped
+	saved, saveErr := b.lib.SaveItemMetadataOnly(localMeta.ItemDir, cleanedMeta)
+	if saveErr != nil {
+		b.logError("conflicts.reconcile_live_bili_dup_videos_save", saveErr)
+		return library.ItemMetadata{}, false
+	}
+	if !b.conflicts.removePendingByReasonIfMatching(rec.ID, ConflictReasonMedia, rec.RemoteFingerprint) {
+		return saved, false
+	}
+	if b.events != nil {
+		b.events.PublishSite(EventCacheConflictsChanged, rec.Site, rec.ItemKey)
+		b.events.PublishSite(EventLibraryChanged, rec.Site, rec.ItemKey)
+	}
+	return saved, true
+}
+
+func (b *Backend) cleanLocalBilibiliDupVideosMetadata(itemKey string) {
+	if b == nil || b.profile == ProfileRemote || b.lib == nil || strings.TrimSpace(itemKey) == "" {
+		return
+	}
+	fresh, ok, err := b.lib.GetItem(itemKey)
+	if err != nil || !ok || strings.TrimSpace(fresh.ItemDir) == "" {
+		return
+	}
+	deduped, changed := library.DedupeVideoRefs(fresh.Videos)
+	if !changed {
+		return
+	}
+	fresh.Videos = deduped
+	if _, sErr := b.lib.SaveItemMetadataOnly(fresh.ItemDir, fresh); sErr == nil && b.events != nil {
+		b.events.PublishSite(EventLibraryChanged, "bilibili", itemKey)
+	}
+}
+
+// cleanLegacyTextInItem combines legacy synthetic placeholder body stripping
+// and pre-DEC-073 inline parenthesized URL cleanup.
+func cleanLegacyTextInItem(meta library.ItemMetadata, extraRemoteLinks []TextLinkDTO) (library.ItemMetadata, bool) {
+	cleaned, stripped := library.StripSyntheticPlaceholderBody(meta)
+	cleaned, hadInline := cleanLegacyInlineLinksInItem(cleaned, extraRemoteLinks)
+	return cleaned, stripped || hadInline
 }
 
 func matchesLegacyInlineOnlyConflictFingerprint(rec cacheConflictRecord, localMeta, cleanedMeta library.ItemMetadata) bool {
@@ -189,6 +290,12 @@ func computeLocalCandidateFingerprints(rec cacheConflictRecord, localMeta, clean
 					siteID, "video", targetID, assets, ec, 0, localMeta.Duration, focalText,
 				))
 			}
+			if siteID == "x" && !localSingleVid && len(localMeta.NotePages) == 1 &&
+				normalizeStoredNotePageKind(localMeta.NotePages[0].Kind, localMeta.NotePages[0].GIF) == "video" {
+				fps = append(fps, download.WorkConflictFingerprint(
+					siteID, "video", targetID, assets, ec, 0, localMeta.NotePages[0].Duration, focalText,
+				))
+			}
 		}
 		return fps
 
@@ -213,7 +320,7 @@ func computeLocalCandidateFingerprints(rec cacheConflictRecord, localMeta, clean
 			}
 		}
 		return []string{
-			download.BilibiliDynamicConflictFingerprint(targetID, imgURLs, localMeta.Videos, cleanedMeta.Title, cleanedMeta.Text),
+			download.BilibiliDynamicConflictFingerprint(targetID, imgURLs, cleanedMeta.Videos, cleanedMeta.Title, cleanedMeta.Text),
 		}
 	}
 	return nil

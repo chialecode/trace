@@ -568,6 +568,32 @@ func (s *cacheConflictStore) pendingTextConflictCandidates() []cacheConflictReco
 	return out
 }
 
+func (s *cacheConflictStore) pendingLegacyReconcileCandidates() []cacheConflictRecord {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []cacheConflictRecord
+	for _, r := range s.records {
+		if r.State != ConflictStatePending {
+			continue
+		}
+		isText := r.ReasonKind == ConflictReasonText
+		isBiliDynMedia := r.ReasonKind == ConflictReasonMedia &&
+			strings.EqualFold(strings.TrimSpace(r.Site), "bilibili") &&
+			strings.EqualFold(strings.TrimSpace(r.Kind), "dynamic")
+		if !isText && !isBiliDynMedia {
+			continue
+		}
+		if checkedFP, ok := s.checkedNonLegacy[r.ID]; ok && checkedFP == r.RemoteFingerprint {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
 func (s *cacheConflictStore) markNonLegacyTextConflict(id, fingerprint string) {
 	if s == nil || id == "" {
 		return
@@ -599,7 +625,34 @@ func (s *cacheConflictStore) hasPendingTextConflictForItem(itemKey string) bool 
 	return ok
 }
 
+func (s *cacheConflictStore) pendingBilibiliDupVideoConflictForItem(itemKey string) (cacheConflictRecord, bool) {
+	if s == nil || strings.TrimSpace(itemKey) == "" {
+		return cacheConflictRecord{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.records {
+		if r.ItemKey == itemKey &&
+			r.State == ConflictStatePending &&
+			r.ReasonKind == ConflictReasonMedia &&
+			strings.EqualFold(strings.TrimSpace(r.Site), "bilibili") &&
+			strings.EqualFold(strings.TrimSpace(r.Kind), "dynamic") {
+			return r, true
+		}
+	}
+	return cacheConflictRecord{}, false
+}
+
+func (s *cacheConflictStore) hasPendingBilibiliDupVideoConflictForItem(itemKey string) bool {
+	_, ok := s.pendingBilibiliDupVideoConflictForItem(itemKey)
+	return ok
+}
+
 func (s *cacheConflictStore) removePendingIfMatching(id, fingerprint string) bool {
+	return s.removePendingByReasonIfMatching(id, ConflictReasonText, fingerprint)
+}
+
+func (s *cacheConflictStore) removePendingByReasonIfMatching(id, reasonKind, fingerprint string) bool {
 	if s == nil || strings.TrimSpace(id) == "" {
 		return false
 	}
@@ -607,7 +660,7 @@ func (s *cacheConflictStore) removePendingIfMatching(id, fingerprint string) boo
 	defer s.mu.Unlock()
 	for i := range s.records {
 		r := s.records[i]
-		if r.ID != id || r.State != ConflictStatePending || r.ReasonKind != ConflictReasonText {
+		if r.ID != id || r.State != ConflictStatePending || r.ReasonKind != reasonKind {
 			continue
 		}
 		if fingerprint != "" && r.RemoteFingerprint != fingerprint {
