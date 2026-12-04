@@ -1758,10 +1758,11 @@ func isSafeBilibiliDynamicSupersetEnrichment(local library.ItemMetadata, localIm
 	if targetStd <= 0 || local.CacheStandardVersion >= targetStd {
 		return false
 	}
-	if len(dynImages) < len(localImages) || len(videoRefs) < len(local.Videos) {
+	localVideos, _ := library.DedupeVideoRefs(local.Videos)
+	if len(dynImages) < len(localImages) || len(videoRefs) < len(localVideos) {
 		return false
 	}
-	if len(dynImages) == len(localImages) && len(videoRefs) == len(local.Videos) {
+	if len(dynImages) == len(localImages) && len(videoRefs) == len(localVideos) {
 		return false
 	}
 	rIdx := 0
@@ -1784,7 +1785,7 @@ func isSafeBilibiliDynamicSupersetEnrichment(local library.ItemMetadata, localIm
 		}
 	}
 	vIdx := 0
-	for _, lv := range local.Videos {
+	for _, lv := range localVideos {
 		matched := false
 		for vIdx < len(videoRefs) {
 			rv := videoRefs[vIdx]
@@ -1828,6 +1829,7 @@ func classifyBilibiliDynamicVsLocal(local library.ItemMetadata, dyn bilibili.Dyn
 		}
 	}
 
+	localVideos, _ := library.DedupeVideoRefs(local.Videos)
 	isPartial := local.Status != "complete" || len(local.Missing) > 0
 	safeSuperset := isSafeBilibiliDynamicSupersetEnrichment(local, localImages, dyn.Images, videoRefs)
 	reasonKind := ""
@@ -1854,7 +1856,7 @@ func classifyBilibiliDynamicVsLocal(local library.ItemMetadata, dyn bilibili.Dyn
 			}
 		}
 
-		if reasonKind == "" && !equalStringSlices(local.Videos, videoRefs) {
+		if reasonKind == "" && !equalStringSlices(localVideos, videoRefs) {
 			reasonKind = ConflictReasonMedia
 			diffDesc = "关联投稿视频列表已变更"
 		}
@@ -1888,7 +1890,7 @@ func classifyBilibiliDynamicVsLocal(local library.ItemMetadata, dyn bilibili.Dyn
 		Title:             firstNonEmptyStr(dyn.Title, dyn.Text, local.Title, dyn.ID),
 		Origin:            conflictOriginFromTask(t),
 		ReasonKind:        reasonKind,
-		LocalSummary:      fmt.Sprintf("已缓存 %d 张图、%d 个视频", len(localImages), len(local.Videos)),
+		LocalSummary:      fmt.Sprintf("已缓存 %d 张图、%d 个视频", len(localImages), len(localVideos)),
 		RemoteSummary:     fmt.Sprintf("源站当前 %d 张图、%d 个视频（%s）", len(dyn.Images), len(videoRefs), diffDesc),
 		RemoteFingerprint: fp,
 		Via:               local.Via,
@@ -2471,7 +2473,7 @@ func checkWorkPlanDegradedVsLocal(local library.ItemMetadata, plan WorkDownloadP
 }
 
 func extractLocalRootText(local library.ItemMetadata) string {
-	txt := strings.TrimSpace(firstNonEmptyStr(local.Text, local.Desc))
+	txt := strings.TrimSpace(library.EffectiveBodyText(local))
 	if local.Site == string(site.X) && len(local.Thread) > 0 {
 		for _, seg := range local.Thread {
 			if seg.ID == local.RawID && strings.TrimSpace(seg.Text) != "" {
@@ -2493,7 +2495,13 @@ func extractPlanFocalText(plan WorkDownloadPlan, rawID string) string {
 			}
 		}
 	}
-	return firstNonEmptyStr(plan.Desc, plan.Title)
+	if desc := strings.TrimSpace(plan.Desc); desc != "" {
+		return desc
+	}
+	if title := strings.TrimSpace(plan.Title); title != "" && !library.IsSyntheticPlaceholderText(string(plan.Site), rawID, title) {
+		return title
+	}
+	return ""
 }
 
 func extractPlanFocalShapeForFingerprint(plan WorkDownloadPlan, rawID string, planAssets []string) (remoteKind string, assets []string, pageCount int, singleVidDur int) {

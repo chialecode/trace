@@ -422,7 +422,7 @@ func (m *Manager) executeWeiboSingleVideoTask(
 		(plan.EditTs > 0 && previous.EditTs > 0 && plan.EditTs > previous.EditTs)
 	desc := plan.Desc
 	if hasProtectedLocal && !isConflict && !forceOverwrite {
-		desc = preserveMonotonicText(firstNonEmptyStr(previous.Text, previous.Desc), desc, editAdvanced)
+		desc = preserveMonotonicText(library.EffectiveBodyText(previous), desc, editAdvanced)
 	}
 	title := firstNonEmptyStr(plan.Title, desc, t.Title, "微博视频 "+rawID)
 	canonicalURL := firstNonEmptyStr(sanitizeStoredURL(plan.CanonicalURL), weiboFallbackCanonicalURL(itemKind, rawID))
@@ -637,7 +637,7 @@ func (m *Manager) executeWeiboSingleVideoTask(
 			Status:      status,
 			Title:       title,
 			Desc:        desc,
-			Text:        firstNonEmptyStr(desc, title),
+			Text:        desc,
 			DynamicType: dynType,
 			TypeLabel:   typeLabel,
 			URL:         canonicalURL,
@@ -680,7 +680,7 @@ func (m *Manager) executeWeiboSingleVideoTask(
 		Status:      "partial",
 		Title:       title,
 		Desc:        desc,
-		Text:        firstNonEmptyStr(desc, title),
+		Text:        desc,
 		DynamicType: dynType,
 		TypeLabel:   typeLabel,
 		URL:         canonicalURL,
@@ -920,7 +920,7 @@ func (m *Manager) executeWeiboPostTask(
 		(plan.EditTs > 0 && previous.EditTs > 0 && plan.EditTs > previous.EditTs)
 	desc := plan.Desc
 	if hasProtectedLocal && !isConflict && !forceOverwrite {
-		desc = preserveMonotonicText(firstNonEmptyStr(previous.Text, previous.Desc), desc, editAdvanced)
+		desc = preserveMonotonicText(library.EffectiveBodyText(previous), desc, editAdvanced)
 	}
 	title := firstNonEmptyStr(plan.Title, desc, t.Title, "微博 "+rawID)
 	canonicalURL := firstNonEmptyStr(sanitizeStoredURL(plan.CanonicalURL), weiboFallbackCanonicalURL(itemKind, rawID))
@@ -990,7 +990,7 @@ func (m *Manager) executeWeiboPostTask(
 			Status:      "partial",
 			Title:       title,
 			Desc:        plan.Desc,
-			Text:        firstNonEmptyStr(plan.Desc, plan.Title),
+			Text:        plan.Desc,
 			DynamicType: dynType,
 			TypeLabel:   typeLabel,
 			URL:         canonicalURL,
@@ -1801,7 +1801,7 @@ func (m *Manager) executeWeiboPostTask(
 		Status:      status,
 		Title:       title,
 		Desc:        desc,
-		Text:        firstNonEmptyStr(desc, title),
+		Text:        desc,
 		DynamicType: dynType,
 		TypeLabel:   typeLabel,
 		URL:         canonicalURL,

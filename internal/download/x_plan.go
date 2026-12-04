@@ -397,7 +397,7 @@ func (m *Manager) executeXSingleVideoTask(
 		(plan.EditTs > 0 && previous.EditTs > 0 && plan.EditTs > previous.EditTs)
 	fullText, threadParts := buildXTextAndThread(rawID, plan, previous, isConflict, forceOverwrite)
 	if hasProtectedLocal && !isConflict && !forceOverwrite {
-		fullText = preserveMonotonicText(previous.Text, fullText, editAdvanced)
+		fullText = preserveMonotonicText(library.EffectiveBodyText(previous), fullText, editAdvanced)
 	}
 	title := firstNonEmptyStr(plan.Title, plan.Desc, fullText, t.Title, "X 视频 "+rawID)
 	canonicalURL := firstNonEmptyStr(sanitizeXCanonicalPageURL(plan.CanonicalURL), xFallbackCanonicalURL(rawID))
@@ -899,7 +899,7 @@ func (m *Manager) executeXPostTask(
 		fullText = mergeXArticleFallbackText(fullText, plan.Article)
 	}
 	if hasProtectedLocal && !isConflict && !forceOverwrite {
-		fullText = preserveMonotonicText(previous.Text, fullText, editAdvanced)
+		fullText = preserveMonotonicText(library.EffectiveBodyText(previous), fullText, editAdvanced)
 	}
 	articleTitle := ""
 	if plan.Article != nil {
@@ -2474,7 +2474,7 @@ func buildXTextAndThread(rawID string, plan WorkDownloadPlan, previous library.I
 		}
 	}
 
-	fullText := strings.TrimSpace(firstNonEmptyStr(plan.Desc, plan.Title))
+	fullText := strings.TrimSpace(plan.Desc)
 	for _, seg := range thread {
 		if seg.Text == "" {
 			continue
