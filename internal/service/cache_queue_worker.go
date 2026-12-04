@@ -2,7 +2,10 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"slices"
 	"strings"
 	"time"
@@ -348,6 +351,56 @@ func (m *cacheQueueManager) backgroundQuotaAvailable(siteID site.ID) bool {
 	return ok
 }
 
+const backgroundQuotaRecoveryBatch = 5
+
+var cacheQueuePagerNetworkRetryDelays = []time.Duration{
+	30 * time.Second,
+	1 * time.Minute,
+	2 * time.Minute,
+	5 * time.Minute,
+}
+
+func isTransientQueueNetworkError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if site.IsKind(err, site.ErrKindNetwork) {
+		return true
+	}
+	var se *site.Error
+	if errors.As(err, &se) && se != nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr)
+}
+
+func (m *cacheQueueManager) isRunningSiteBackfill(siteID site.ID) bool {
+	if m == nil || !siteID.Valid() {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range m.tasks {
+		if e.rec.Site == string(siteID) && e.rec.Status == CacheQueueRunning && isBackfillQueueRecord(e.rec) {
+			return true
+		}
+	}
+	return false
+}
+
+// isIsolatedSiteBackfillRisk reports whether a risk_control stop on a historical
+// backfill task (site_backfill or weibo_backfill) should stay scoped to the
+// backfill task itself instead of poisoning site-wide backoff for scheduled
+// subscription checks and live recording. X keeps site-wide escalation because
+// account-level locks affect every endpoint.
+func isIsolatedSiteBackfillRisk(rec cacheQueueRecord, siteID site.ID, kind string) bool {
+	return isBackfillQueueRecord(rec) && kind == site.ErrKindRiskControl && siteID != site.X
+}
+
 func (m *cacheQueueManager) siteBackoffAndQuotaEnds(siteID site.ID, now time.Time) (inBackoff bool, backoffEnd time.Time, quotaExhausted bool, quotaEnd time.Time) {
 	if m.b == nil || m.b.subs == nil {
 		return false, time.Time{}, false, time.Time{}
@@ -357,7 +410,7 @@ func (m *cacheQueueManager) siteBackoffAndQuotaEnds(siteID site.ID, now time.Tim
 		inBackoff = true
 		backoffEnd = until.UTC()
 	}
-	if ok, recoverAt := m.b.subs.SiteBackgroundQuotaStatus(string(siteID), 1); !ok {
+	if ok, recoverAt := m.b.subs.SiteBackgroundQuotaRecoveryAt(string(siteID), backgroundQuotaRecoveryBatch); !ok {
 		quotaExhausted = true
 		if !recoverAt.IsZero() {
 			quotaEnd = recoverAt.UTC()
@@ -461,9 +514,10 @@ func (m *cacheQueueManager) enterWaitingBackoffLocked(e *cacheQueueEntry, siteID
 func (m *cacheQueueManager) enterWaitingBackoffWithErrLocked(e *cacheQueueEntry, siteID site.ID, kind string, err error) cacheQueueRecord {
 	isLocalRL := subscription.IsLocalRateLimitError(err)
 	explicitReset := subscription.ExtractRateLimitResetAt(err)
-	if !isLocalRL && (kind == site.ErrKindRiskControl || kind == site.ErrKindRateLimited) && m.b != nil && m.b.subs != nil {
+	isolatedBackfillRisk := isIsolatedSiteBackfillRisk(e.rec, siteID, kind)
+	if !isLocalRL && !isolatedBackfillRisk && (kind == site.ErrKindRiskControl || kind == site.ErrKindRateLimited) && m.b != nil && m.b.subs != nil {
 		if inBackoff, _ := m.b.subs.IsSiteInBackoff(string(siteID)); !inBackoff {
-			m.b.subs.RecordSiteAutomaticStopUntil(string(siteID), kind, explicitReset)
+			m.b.subs.RecordSiteAutomaticStopForUntil(string(siteID), "cache_queue", kind, explicitReset)
 		}
 	}
 	now := m.clock.Now().UTC()
@@ -483,8 +537,8 @@ func (m *cacheQueueManager) enterWaitingBackoffWithErrLocked(e *cacheQueueEntry,
 		if m.b.subs != nil {
 			level = m.b.subs.GetSiteSchedulerState(string(siteID)).BackoffLevel
 		}
-		m.b.logInfo(fmt.Sprintf("cache_queue.backoff site=%s id=%s kind=%s local_rl=%v level=%d next=%s",
-			siteID, e.rec.ID, kind, isLocalRL, level, resumeAt.Format(time.RFC3339)))
+		m.b.logInfo(fmt.Sprintf("cache_queue.backoff site=%s id=%s kind=%s local_rl=%v isolated=%v level=%d next=%s",
+			siteID, e.rec.ID, kind, isLocalRL, isolatedBackfillRisk, level, resumeAt.Format(time.RFC3339)))
 	}
 	m.saveLoggedLocked("enter_backoff")
 	return e.rec
@@ -492,8 +546,15 @@ func (m *cacheQueueManager) enterWaitingBackoffWithErrLocked(e *cacheQueueEntry,
 
 func (m *cacheQueueManager) enterWaitingBackoffFromProbeLocked(e *cacheQueueEntry, siteID site.ID, kind string, probeErr error) cacheQueueRecord {
 	isLocalRL := subscription.IsLocalRateLimitError(probeErr)
+	isolatedBackfillRisk := isIsolatedSiteBackfillRisk(e.rec, siteID, kind)
 	if !isLocalRL && (kind == site.ErrKindRiskControl || kind == site.ErrKindRateLimited) && m.b != nil && probeErr != nil {
-		m.b.recordManualSiteProbeFailure(siteID, probeErr)
+		if !isolatedBackfillRisk {
+			m.b.recordManualSiteProbeFailure(siteID, probeErr)
+		} else if m.b.subs != nil {
+			if inBackoff, _ := m.b.subs.IsSiteInBackoff(string(siteID)); inBackoff {
+				m.b.recordManualSiteProbeFailure(siteID, probeErr)
+			}
+		}
 	}
 	now := m.clock.Now().UTC()
 	resumeAt := m.backoffResumeTimeForErrLocked(siteID, kind, probeErr, now)
@@ -514,8 +575,8 @@ func (m *cacheQueueManager) enterWaitingBackoffFromProbeLocked(e *cacheQueueEntr
 		if m.b.subs != nil {
 			level = m.b.subs.GetSiteSchedulerState(string(siteID)).BackoffLevel
 		}
-		m.b.logInfo(fmt.Sprintf("cache_queue.backoff_probe site=%s id=%s kind=%s local_rl=%v level=%d next=%s",
-			siteID, e.rec.ID, kind, isLocalRL, level, resumeAt.Format(time.RFC3339)))
+		m.b.logInfo(fmt.Sprintf("cache_queue.backoff_probe site=%s id=%s kind=%s local_rl=%v isolated=%v level=%d next=%s",
+			siteID, e.rec.ID, kind, isLocalRL, isolatedBackfillRisk, level, resumeAt.Format(time.RFC3339)))
 	}
 	m.saveLoggedLocked("enter_backoff_probe")
 	return e.rec
@@ -526,14 +587,21 @@ func (m *cacheQueueManager) enterWaitingBackoffFromProbeLocked(e *cacheQueueEntr
 // self-pauses (Status=CacheQueuePaused) so manual ClearSiteBackoff / GetSelfProfile
 // probes never immediately auto-wake it 1s later to re-lock the site and abort live recordings.
 func (m *cacheQueueManager) handleSiteBackfillBackoffLocked(e *cacheQueueEntry, siteID site.ID, kind string, stepErr error, isProbe bool) cacheQueueRecord {
-	if isSiteBackfillRecord(e.rec) && kind == site.ErrKindRiskControl {
+	if isBackfillQueueRecord(e.rec) && kind == site.ErrKindRiskControl {
 		e.rec.BackfillConsecRiskStops++
 		if e.rec.BackfillConsecRiskStops >= siteBackfillConsecRiskPauseThreshold {
+			isolatedBackfillRisk := isIsolatedSiteBackfillRisk(e.rec, siteID, kind)
 			if m.b != nil && m.b.subs != nil {
 				if isProbe && stepErr != nil {
-					m.b.recordManualSiteProbeFailure(siteID, stepErr)
-				} else if inBackoff, _ := m.b.subs.IsSiteInBackoff(string(siteID)); !inBackoff {
-					m.b.subs.RecordSiteAutomaticStop(string(siteID), kind)
+					if !isolatedBackfillRisk {
+						m.b.recordManualSiteProbeFailure(siteID, stepErr)
+					} else if inBackoff, _ := m.b.subs.IsSiteInBackoff(string(siteID)); inBackoff {
+						m.b.recordManualSiteProbeFailure(siteID, stepErr)
+					}
+				} else if !isolatedBackfillRisk {
+					if inBackoff, _ := m.b.subs.IsSiteInBackoff(string(siteID)); !inBackoff {
+						m.b.subs.RecordSiteAutomaticStopFor(string(siteID), "cache_queue", kind)
+					}
 				}
 			}
 			now := m.clock.Now().UTC()
@@ -546,8 +614,8 @@ func (m *cacheQueueManager) handleSiteBackfillBackoffLocked(e *cacheQueueEntry, 
 			e.rec.UpdatedAt = now.Format(time.RFC3339)
 			e.rt.resumePendingDownloads = len(e.rec.ActiveDownloadIDs) > 0
 			if m.b != nil {
-				m.b.logInfo(fmt.Sprintf("cache_queue.backfill_risk_pause site=%s id=%s consec=%d",
-					siteID, e.rec.ID, e.rec.BackfillConsecRiskStops))
+				m.b.logInfo(fmt.Sprintf("cache_queue.backfill_risk_pause site=%s id=%s consec=%d isolated=%v",
+					siteID, e.rec.ID, e.rec.BackfillConsecRiskStops, isolatedBackfillRisk))
 			}
 			m.saveLoggedLocked("backfill_risk_pause")
 			return e.rec
@@ -1019,9 +1087,10 @@ func (m *cacheQueueManager) finishItemOutcomeLocked(entry *cacheQueueEntry, cach
 		if !zeroAPI {
 			entry.rec.SinceRestCount++
 		}
-		if isSiteBackfillRecord(entry.rec) {
+		if isBackfillQueueRecord(entry.rec) {
 			entry.rec.BackfillConsecRiskStops = 0
 		}
+		entry.rt.pagerNetworkRetries = 0
 		if itemKey != "" {
 			if title == "" && m.b != nil && m.b.lib != nil {
 				if meta, ok, err := m.b.lib.GetItem(itemKey); err == nil && ok && meta.Title != "" {
@@ -1228,6 +1297,28 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 				m.notifyState(rec)
 				return
 			}
+			if isTransientQueueNetworkError(err) && entry.rt.pagerNetworkRetries < len(cacheQueuePagerNetworkRetryDelays) {
+				delay := cacheQueuePagerNetworkRetryDelays[entry.rt.pagerNetworkRetries]
+				entry.rt.pagerNetworkRetries++
+				now := m.clock.Now().UTC()
+				nextAt := now.Add(delay)
+				entry.rec.Status = CacheQueueWaiting
+				entry.rec.PauseReason = ""
+				entry.rec.StopReason = fmt.Sprintf("网络异常，等待重试（第 %d/%d 次）", entry.rt.pagerNetworkRetries, len(cacheQueuePagerNetworkRetryDelays))
+				entry.rec.NextRunAt = nextAt.Format(time.RFC3339)
+				entry.rec.UpdatedAt = now.Format(time.RFC3339)
+				if m.b != nil {
+					m.b.logInfo(fmt.Sprintf("cache_queue.network_retry site=%s id=%s attempt=%d/%d next=%s err=%s",
+						siteID, entry.rec.ID, entry.rt.pagerNetworkRetries, len(cacheQueuePagerNetworkRetryDelays),
+						nextAt.Format(time.RFC3339), sanitizeQueueText(err.Error())))
+				}
+				m.saveLoggedLocked("pager_network_retry")
+				rec := entry.rec
+				m.mu.Unlock()
+				m.notifyState(rec)
+				return
+			}
+			entry.rt.pagerNetworkRetries = 0
 			entry.rec.Status = CacheQueueStopped
 			entry.rec.StopReason = sanitizeQueueText("读取列表失败：" + err.Error())
 			entry.rec.NextRunAt = ""
@@ -1238,6 +1329,7 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 			m.notifyState(rec)
 			return
 		}
+		entry.rt.pagerNetworkRetries = 0
 		if len(items) == 0 {
 			cleanNext := sanitizeQueueCursorForSite(siteID, nextCursor)
 			if nextMore && cleanNext != "" && cleanNext != entry.rec.Cursor {

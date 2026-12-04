@@ -1545,12 +1545,7 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 				return
 			}
 			if isBackoffOrQuotaKind(kind) {
-				var rec cacheQueueRecord
-				if isProbe {
-					rec = m.enterWaitingBackoffFromProbeLocked(entry, site.Weibo, kind, fetchErr)
-				} else {
-					rec = m.enterWaitingBackoffWithErrLocked(entry, site.Weibo, kind, fetchErr)
-				}
+				rec := m.handleSiteBackfillBackoffLocked(entry, site.Weibo, kind, fetchErr, isProbe)
 				m.mu.Unlock()
 				m.notifyState(rec)
 				return
@@ -1564,6 +1559,7 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 			m.notifyState(rec)
 			return
 		}
+		entry.rec.BackfillConsecRiskStops = 0
 		if pg.UncertainEmpty {
 			// DEC-089: never upgrade single-account UncertainEmpty to site-wide risk_control;
 			// skip this UID's timeline so unmatched items fall back to Tier C2 cleanly.
@@ -1849,12 +1845,7 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 			return
 		}
 		if isBackoffOrQuotaKind(kind) {
-			var rec cacheQueueRecord
-			if isProbe {
-				rec = m.enterWaitingBackoffFromProbeLocked(entry, site.Weibo, kind, getErr)
-			} else {
-				rec = m.enterWaitingBackoffWithErrLocked(entry, site.Weibo, kind, getErr)
-			}
+			rec := m.handleSiteBackfillBackoffLocked(entry, site.Weibo, kind, getErr, isProbe)
 			m.mu.Unlock()
 			m.notifyState(rec)
 			return
@@ -1907,6 +1898,7 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 		m.markBackfillProcessedLocked(entry, item.ItemKey)
 		entry.rec.SkippedCount++
 	} else {
+		entry.rec.BackfillConsecRiskStops = 0
 		m.markBackfillProcessedLocked(entry, item.ItemKey)
 		if didCache {
 			entry.rec.CachedCount++
