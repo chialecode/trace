@@ -145,6 +145,38 @@ func (m *Manager) enqueueSingleTaskWithPlan(in Task, initialPlan *WorkDownloadPl
 		return existing, nil
 	}
 
+	priorRows, err := m.findSupersedableFailedTasksLocked(in.Site, in.Kind, in.TargetID, in.CID)
+	if err != nil {
+		return Task{}, err
+	}
+
+	keptIdentities := make(map[string]bool, len(in.Files))
+	for _, f := range in.Files {
+		keptIdentities[taskFileIdentity(f.Path)] = true
+	}
+	inheritedFiles := false
+	for _, old := range priorRows {
+		if old.ItemDir == "" || (in.ItemDir != "" && !sameTaskDir(old.ItemDir, in.ItemDir)) {
+			continue
+		}
+		pruned, _ := pruneTaskFilesForRetry(old)
+		for _, f := range pruned {
+			if !taskFileOwned(f) || !taskFileExistsOnDisk(old.ItemDir, f) {
+				continue
+			}
+			id := taskFileIdentity(f.Path)
+			if keptIdentities[id] {
+				continue
+			}
+			if in.ItemDir == "" {
+				in.ItemDir = old.ItemDir
+			}
+			in.Files = append(in.Files, f)
+			keptIdentities[id] = true
+			inheritedFiles = true
+		}
+	}
+
 	now := time.Now().UTC().Format(time.RFC3339)
 	var rnd [6]byte
 	_, _ = rand.Read(rnd[:])
@@ -155,6 +187,13 @@ func (m *Manager) enqueueSingleTaskWithPlan(in Task, initialPlan *WorkDownloadPl
 	}
 	in.CreatedAt = now
 	in.UpdatedAt = now
+	if inheritedFiles {
+		recalculateTaskProgress(&in)
+	} else {
+		in.BytesDownloaded = 0
+		in.TotalBytes = 0
+		in.Progress = 0
+	}
 
 	linkedInt := 0
 	if in.CacheLinkedVideos {
@@ -164,21 +203,64 @@ func (m *Manager) enqueueSingleTaskWithPlan(in Task, initialPlan *WorkDownloadPl
 	filesJSON, _ := json.Marshal(in.Files)
 	attemptsJSON, _ := json.Marshal(in.Attempts)
 
-	_, err = m.db.Exec(`
+	const insertTaskSQL = `
 		INSERT INTO download_tasks (
 			task_id, site, kind, source, target_id, cid, page, title, part_title,
 			mid, author_uid, author_name, author_face, cover_url, cache_linked_videos,
 			status, pause_reason, error_kind, error_message, quality_hint,
 			bytes_downloaded, total_bytes, progress, item_key, item_dir,
 			files_json, attempts_json, created_at, updated_at, via_json
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', '', '', 0, 0, 0, ?, ?, ?, ?, ?, ?, ?)
-	`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', '', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`
+	insertArgs := []any{
 		in.TaskID, in.Site, in.Kind, in.Source, in.TargetID, in.CID, in.Page, in.Title, in.PartTitle,
 		in.Mid, in.AuthorUID, in.AuthorName, in.AuthorFace, in.CoverURL, linkedInt,
-		in.Status, in.ItemKey, in.ItemDir, string(filesJSON), string(attemptsJSON), in.CreatedAt, in.UpdatedAt, viaJSON(in.Via),
-	)
-	if err != nil {
-		return Task{}, err
+		in.Status, in.BytesDownloaded, in.TotalBytes, in.Progress, in.ItemKey, in.ItemDir,
+		string(filesJSON), string(attemptsJSON), in.CreatedAt, in.UpdatedAt, viaJSON(in.Via),
+	}
+
+	if len(priorRows) > 0 {
+		tx, txErr := m.db.Begin()
+		if txErr != nil {
+			return Task{}, txErr
+		}
+		defer tx.Rollback()
+		for _, old := range priorRows {
+			if _, err := tx.Exec(`DELETE FROM task_attempts WHERE task_id = ?`, old.TaskID); err != nil {
+				return Task{}, err
+			}
+			if _, err := tx.Exec(`DELETE FROM download_tasks WHERE task_id = ? AND status IN ('failed', 'partial')`, old.TaskID); err != nil {
+				return Task{}, err
+			}
+		}
+		if _, err := tx.Exec(insertTaskSQL, insertArgs...); err != nil {
+			return Task{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return Task{}, err
+		}
+		for _, old := range priorRows {
+			if sameTaskDir(old.ItemDir, in.ItemDir) {
+				cleanTaskPartFilesExcluding(old, keptIdentities)
+			} else {
+				cleanTaskPartFiles(old)
+			}
+			delete(m.initialPlans, old.TaskID)
+			m.clearTaskCachedMetadataLocked(old.TaskID)
+			delete(m.manualProbeTasks, old.TaskID)
+			m.clearTaskResolutionStateLocked(old.TaskID)
+			m.taskFaults.Delete(old.TaskID)
+			m.clearTaskOutcome(old.TaskID)
+		}
+		m.notifyMu.Lock()
+		for _, old := range priorRows {
+			delete(m.lastNotify, old.TaskID)
+		}
+		m.notifyMu.Unlock()
+	} else {
+		if _, err := m.db.Exec(insertTaskSQL, insertArgs...); err != nil {
+			return Task{}, err
+		}
 	}
 	if initialPlan != nil {
 		m.initialPlans[in.TaskID] = *initialPlan
@@ -270,6 +352,47 @@ func (m *Manager) findActiveOrQueuedLocked(siteID, kind, targetID string, cid in
 		return Task{}, false, err
 	}
 	return t, true, nil
+}
+
+// findSupersedableFailedTasksLocked returns prior non-running failed/partial rows
+// for the exact same (site, kind, target_id, cid), ordered newest first, so
+// re-enqueuing the target replaces stale failures instead of piling up duplicates.
+// Caller must hold m.mu.
+func (m *Manager) findSupersedableFailedTasksLocked(siteID, kind, targetID string, cid int64) ([]Task, error) {
+	rows, err := m.db.Query(`SELECT`+taskSelectColumns+`
+		FROM download_tasks
+		WHERE site = ? AND kind = ? AND target_id = ? AND cid = ?
+		  AND status IN ('failed', 'partial')
+		ORDER BY julianday(updated_at) DESC, rowid DESC
+	`, siteID, kind, targetID, cid)
+	if err != nil {
+		return nil, err
+	}
+	var out []Task
+	for rows.Next() {
+		t, scanErr := scanTask(rows)
+		if scanErr != nil {
+			_ = rows.Close()
+			return nil, scanErr
+		}
+		if _, running := m.activeRun[t.TaskID]; running {
+			continue
+		}
+		out = append(out, t)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func sameTaskDir(a, b string) bool {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return false
+	}
+	return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
 }
 
 // ListTasks returns active tasks first, then tasks needing action, then finished
@@ -1468,10 +1591,17 @@ func isTempStagingPath(rel string) bool {
 }
 
 func cleanTaskPartFiles(t Task) {
+	cleanTaskPartFilesExcluding(t, nil)
+}
+
+func cleanTaskPartFilesExcluding(t Task, excludeIdentities map[string]bool) {
 	if t.ItemDir == "" {
 		return
 	}
 	for _, file := range t.Files {
+		if len(excludeIdentities) > 0 && excludeIdentities[taskFileIdentity(file.Path)] {
+			continue
+		}
 		root, rel := t.ItemDir, file.Path
 		if file.ItemDir != "" {
 			root, rel = file.ItemDir, filepath.Base(file.Path)
