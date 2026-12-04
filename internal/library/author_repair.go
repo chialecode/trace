@@ -299,6 +299,7 @@ func (s *Store) listPlaceholderLibraryItemsLocked() ([]placeholderLibCandidate, 
 		WHERE site = 'bilibili'
 		  AND mid > 0
 		  AND status != 'recording'
+		  AND ` + notArchivedSnapshotSQL + `
 		  AND (author_name = '' OR author_name = ('UID ' || CAST(mid AS TEXT)))
 	`)
 	if err != nil {
@@ -318,11 +319,13 @@ func (s *Store) listPlaceholderLibraryItemsLocked() ([]placeholderLibCandidate, 
 
 func (s *Store) listPlaceholderFeedItemsLocked() ([]placeholderFeedCandidate, error) {
 	rows, err := s.db.Query(`
-		SELECT feed_key, mid, author_uid
-		FROM feed_items
-		WHERE site = 'bilibili'
-		  AND mid > 0
-		  AND (author_name = '' OR author_name = ('UID ' || CAST(mid AS TEXT)))
+		SELECT f.feed_key, f.mid, f.author_uid
+		FROM feed_items f
+		LEFT JOIN library_items l ON l.item_key = f.feed_key
+		WHERE f.site = 'bilibili'
+		  AND f.mid > 0
+		  AND (f.author_name = '' OR f.author_name = ('UID ' || CAST(f.mid AS TEXT)))
+		  AND (l.item_key IS NULL OR COALESCE(json_extract(l.json_data, '$.archivedOf'), '') = '')
 	`)
 	if err != nil {
 		return nil, err
@@ -347,7 +350,7 @@ func (s *Store) repairSingleLibraryItemAuthor(itemKey, resolvedName, resolvedFac
 	if err != nil || !ok {
 		return false, err
 	}
-	if meta.Site != "bilibili" || meta.Status == "recording" {
+	if meta.Site != "bilibili" || meta.Status == "recording" || meta.IsArchivedSnapshot() {
 		return false, nil
 	}
 	if !IsPlaceholderBilibiliAuthorName(meta.Author.Name, meta.Author.Mid) {
@@ -361,7 +364,7 @@ func (s *Store) repairSingleLibraryItemAuthor(itemKey, resolvedName, resolvedFac
 	writeDisk := true
 	if raw, rErr := os.ReadFile(itemJSONPath); rErr == nil {
 		diskMeta, pErr := ParseItemMetadata(raw)
-		if pErr != nil || diskMeta.ItemKey != meta.ItemKey || diskMeta.Status == "recording" {
+		if pErr != nil || diskMeta.ItemKey != meta.ItemKey || diskMeta.Status == "recording" || diskMeta.IsArchivedSnapshot() {
 			return false, nil
 		}
 		// Start from the on-disk manifest while preserving indexed runtime fields.

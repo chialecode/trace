@@ -127,6 +127,44 @@ func TestRefreshIndexRepairsDriftedFeedAuthorName(t *testing.T) {
 	if store.MutationSeq() != seqBefore {
 		t.Fatalf("RefreshIndex #2 mutated index unexpectedly: seq %d -> %d", seqBefore, store.MutationSeq())
 	}
+
+	// Bilibili item with Author.Mid==0 and numeric Author.UID must align Go feedAuthorNeedsRepair
+	// with SQL upsertItemRowTx CASE and converge cleanly without looping on subsequent RefreshIndex.
+	uidOnlyDir := filepath.Join(store.CacheDir(), "bilibili", "synth", "video_uid_only")
+	if err := os.MkdirAll(uidOnlyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(uidOnlyDir, "P01.mp4"), []byte("mp4"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	uidOnlySaved, err := store.SaveItem(uidOnlyDir, ItemMetadata{
+		Version: 1, ID: "BV1synthUID099", Site: "bilibili", Kind: "video", Status: "complete",
+		Title: "仅数字UID视频", PubTs: 1794041500,
+		Author: ItemAuthor{Mid: 0, UID: "510099", Name: "合成仅UID主播", Face: "https://i0.hdslb.com/bfs/face/synth_510099.jpg"},
+		Media:  []MediaFile{{Path: "P01.mp4", Role: "video", Bytes: 3}},
+	})
+	if err != nil {
+		t.Fatalf("SaveItem(uid-only): %v", err)
+	}
+	if _, err := store.db.Exec(`UPDATE feed_items SET mid = 0, author_uid = '510099', author_name = 'UID 510099', author_face = '' WHERE feed_key = ?`, uidOnlySaved.ItemKey); err != nil {
+		t.Fatalf("simulate uid-only feed drift: %v", err)
+	}
+	if _, err := store.RefreshIndex(); err != nil {
+		t.Fatalf("RefreshIndex(uid-only #1): %v", err)
+	}
+	if err := store.db.QueryRow(`SELECT author_name, author_face FROM feed_items WHERE feed_key = ?`, uidOnlySaved.ItemKey).Scan(&feedName, &feedFace); err != nil {
+		t.Fatalf("query uid-only feed_items: %v", err)
+	}
+	if feedName != "合成仅UID主播" || feedFace != "https://i0.hdslb.com/bfs/face/synth_510099.jpg" {
+		t.Fatalf("after RefreshIndex uid-only feed_items = (%q, %q), want (合成仅UID主播, synth_510099)", feedName, feedFace)
+	}
+	seqBefore = store.MutationSeq()
+	if _, err := store.RefreshIndex(); err != nil {
+		t.Fatalf("RefreshIndex(uid-only #2): %v", err)
+	}
+	if store.MutationSeq() != seqBefore {
+		t.Fatalf("RefreshIndex(uid-only #2) mutated index unexpectedly: seq %d -> %d", seqBefore, store.MutationSeq())
+	}
 }
 
 func TestRepairPlaceholderAuthorNamesSkipsRecordingAndIsIdempotent(t *testing.T) {
@@ -167,6 +205,24 @@ func TestRepairPlaceholderAuthorNamesSkipsRecordingAndIsIdempotent(t *testing.T)
 	// 5. Unresolvable completed item with "UID 510007".
 	unresItem, _ := seedSyntheticLiveItem(t, store, 51007, 1794042400, 510007, "complete", "UID 510007", "")
 
+	// 6. Archived prior-version snapshot ("保留两版") with placeholder "UID 510008" -> must remain immutable!
+	archDir := filepath.Join(store.CacheDir(), "bilibili", "synth", "video_arch_v1")
+	if err := os.MkdirAll(archDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(archDir, "P01.mp4"), []byte("mp4-v1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archItem, err := store.SaveItem(archDir, ItemMetadata{
+		Version: 1, ID: "BV1synthArch__v1-1794042500", Site: "bilibili", Kind: "video", Status: "complete",
+		Title: "归档旧版快照", PubTs: 1794042500, ArchivedOf: "bilibili:video:BV1synthArch",
+		Author: ItemAuthor{Mid: 510008, Name: "UID 510008", Face: ""},
+		Media:  []MediaFile{{Path: "P01.mp4", Role: "video", Bytes: 6}},
+	})
+	if err != nil {
+		t.Fatalf("seed archived snapshot: %v", err)
+	}
+
 	resolve := func(siteID string, mid int64, authorUID string) (string, string) {
 		switch mid {
 		case 510003:
@@ -175,6 +231,8 @@ func TestRepairPlaceholderAuthorNamesSkipsRecordingAndIsIdempotent(t *testing.T)
 			return "录制中不改磁盘主播", "https://i0.hdslb.com/bfs/face/synth_510005.jpg"
 		case 510006:
 			return "合成信息流主播", "https://i0.hdslb.com/bfs/face/synth_510006.jpg"
+		case 510008:
+			return "归档不应被改写主播", "https://i0.hdslb.com/bfs/face/synth_510008.jpg"
 		default:
 			return "", ""
 		}
@@ -253,6 +311,30 @@ func TestRepairPlaceholderAuthorNamesSkipsRecordingAndIsIdempotent(t *testing.T)
 	idxUnres, ok, err := store.GetItemMetaOnly(unresItem.ItemKey)
 	if err != nil || !ok || idxUnres.Author.Name != "UID 510007" {
 		t.Fatalf("unresolvable item changed unexpectedly: %q", idxUnres.Author.Name)
+	}
+
+	// Check archived snapshot stayed immutable on disk, in library_items, and in feed_items.
+	rawArch, err := os.ReadFile(filepath.Join(archDir, "item.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	diskArch, err := ParseItemMetadata(rawArch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diskArch.Author.Name != "UID 510008" {
+		t.Fatalf("archived snapshot item.json modified unexpectedly: %q", diskArch.Author.Name)
+	}
+	idxArch, ok, err := store.GetItemMetaOnly(archItem.ItemKey)
+	if err != nil || !ok || idxArch.Author.Name != "UID 510008" {
+		t.Fatalf("archived snapshot library_items modified unexpectedly: %q", idxArch.Author.Name)
+	}
+	var archFeedName string
+	if err := store.db.QueryRow(`SELECT author_name FROM feed_items WHERE feed_key = ?`, archItem.ItemKey).Scan(&archFeedName); err != nil {
+		t.Fatalf("query archived snapshot feed_items: %v", err)
+	}
+	if archFeedName != "UID 510008" {
+		t.Fatalf("archived snapshot feed_items modified unexpectedly: %q", archFeedName)
 	}
 
 	// Second run must be strictly idempotent (0 repairs).
