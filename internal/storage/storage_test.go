@@ -219,3 +219,31 @@ func TestOpenHistoryNewerVersionAndPathSecretSanitize(t *testing.T) {
 		t.Fatalf("path secret was not sanitized: %+v", items)
 	}
 }
+
+func TestOpenSQLiteSetsJournalSizeLimit(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "wal-limit.db")
+	db, recovered, backupPath, err := OpenSQLite(dbPath)
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer db.Close()
+	if recovered || backupPath != "" {
+		t.Fatalf("unexpected recovery on fresh db: recovered=%v backup=%q", recovered, backupPath)
+	}
+
+	var mode string
+	if err := db.QueryRow("PRAGMA journal_mode;").Scan(&mode); err != nil {
+		t.Fatalf("PRAGMA journal_mode: %v", err)
+	}
+	if !strings.EqualFold(strings.TrimSpace(mode), "wal") {
+		t.Fatalf("journal_mode = %q, want wal", mode)
+	}
+
+	var limit int64
+	if err := db.QueryRow("PRAGMA journal_size_limit;").Scan(&limit); err != nil {
+		t.Fatalf("PRAGMA journal_size_limit: %v", err)
+	}
+	if limit != 8388608 {
+		t.Fatalf("journal_size_limit = %d, want 8388608", limit)
+	}
+}

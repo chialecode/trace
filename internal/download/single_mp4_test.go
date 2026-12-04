@@ -3,6 +3,7 @@ package download
 import (
 	"bytes"
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -460,6 +461,177 @@ func TestSingleMP4RejectsNoVideoDurationDiffAndEncryptedCENC(t *testing.T) {
 		_, err := EnsureSingleMP4(path, 2.0)
 		if !IsEncryptedMedia(err) {
 			t.Fatalf("expected EncryptedMediaError for enca CENC track, got %v", err)
+		}
+	})
+}
+
+func buildProgressiveWithDuration(t *testing.T, videoFrames int, fps int, withAudio bool, elstSec float64) []byte {
+	t.Helper()
+	dir := t.TempDir()
+	vBytes, err := BuildSyntheticVideoM4S(videoFrames, fps)
+	if err != nil {
+		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
+	}
+	vPath := filepath.Join(dir, "v.m4s")
+	if err := os.WriteFile(vPath, vBytes, 0o600); err != nil {
+		t.Fatalf("write v.m4s: %v", err)
+	}
+	aPath := ""
+	if withAudio {
+		durSec := float64(videoFrames) / float64(fps)
+		audioFrames := int(math.Round(durSec * 48000.0 / 1024.0))
+		if audioFrames < 1 {
+			audioFrames = 1
+		}
+		aBytes, err := BuildSyntheticAudioM4S(audioFrames)
+		if err != nil {
+			t.Fatalf("BuildSyntheticAudioM4S: %v", err)
+		}
+		aPath = filepath.Join(dir, "a.m4s")
+		if err := os.WriteFile(aPath, aBytes, 0o600); err != nil {
+			t.Fatalf("write a.m4s: %v", err)
+		}
+	}
+	muxOut := filepath.Join(dir, "prog.mp4")
+	if _, err := MuxDASHFiles(vPath, aPath, muxOut); err != nil {
+		t.Fatalf("MuxDASHFiles: %v", err)
+	}
+	rawProg, err := os.ReadFile(muxOut)
+	if err != nil {
+		t.Fatalf("ReadFile prog.mp4: %v", err)
+	}
+	parsed, err := mp4.DecodeFile(bytes.NewReader(rawProg))
+	if err != nil {
+		t.Fatalf("DecodeFile prog.mp4: %v", err)
+	}
+	origMoovSize := parsed.Moov.Size()
+	mvhdScale := uint32(1000)
+	if parsed.Moov.Mvhd != nil && parsed.Moov.Mvhd.Timescale > 0 {
+		mvhdScale = parsed.Moov.Mvhd.Timescale
+	}
+	for _, trak := range parsed.Moov.Traks {
+		if elstSec <= 0 {
+			if trak.Edts != nil {
+				var filtered []mp4.Box
+				for _, ch := range trak.Children {
+					if ch.Type() != "edts" {
+						filtered = append(filtered, ch)
+					}
+				}
+				trak.Children = filtered
+				trak.Edts = nil
+			}
+			continue
+		}
+		segDur := uint64(math.Round(elstSec * float64(mvhdScale)))
+		elst := &mp4.ElstBox{
+			Version: 0,
+			Entries: []mp4.ElstEntry{
+				{
+					SegmentDuration:   segDur,
+					MediaTime:         0,
+					MediaRateInteger:  1,
+					MediaRateFraction: 0,
+				},
+			},
+		}
+		edts := &mp4.EdtsBox{Elst: []*mp4.ElstBox{elst}}
+		edts.AddChild(elst)
+		var filtered []mp4.Box
+		inserted := false
+		for _, ch := range trak.Children {
+			if ch.Type() == "edts" {
+				continue
+			}
+			filtered = append(filtered, ch)
+			if ch.Type() == "tkhd" && !inserted {
+				filtered = append(filtered, edts)
+				inserted = true
+			}
+		}
+		if !inserted {
+			filtered = append([]mp4.Box{edts}, filtered...)
+		}
+		trak.Children = filtered
+		trak.Edts = edts
+	}
+	newMoovSize := parsed.Moov.Size()
+	delta := int64(newMoovSize) - int64(origMoovSize)
+	if delta != 0 {
+		for _, trak := range parsed.Moov.Traks {
+			stbl := trak.Mdia.Minf.Stbl
+			if stbl.Stco != nil {
+				for i := range stbl.Stco.ChunkOffset {
+					stbl.Stco.ChunkOffset[i] = uint32(int64(stbl.Stco.ChunkOffset[i]) + delta)
+				}
+			}
+			if stbl.Co64 != nil {
+				for i := range stbl.Co64.ChunkOffset {
+					stbl.Co64.ChunkOffset[i] = uint64(int64(stbl.Co64.ChunkOffset[i]) + delta)
+				}
+			}
+		}
+	}
+	var out bytes.Buffer
+	if err := parsed.Encode(&out); err != nil {
+		t.Fatalf("Encode progressive MP4: %v", err)
+	}
+	return out.Bytes()
+}
+
+func TestSingleMP4PositiveDurationDriftAndElstPresentation(t *testing.T) {
+	t.Run("PositiveDrift3Point5sPasses", func(t *testing.T) {
+		raw := buildProgressiveWithDuration(t, 165, 30, true, 0) // 5.5s actual
+		path := filepath.Join(t.TempDir(), "positive-drift.mp4")
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		summary, err := EnsureSingleMP4(path, 2.0) // +3.5s positive drift within +max(5s, 10%)
+		if err != nil {
+			t.Fatalf("EnsureSingleMP4 rejected complete +3.5s MP4: %v", err)
+		}
+		if summary.DurationSec < 5.4 || summary.DurationSec > 5.6 {
+			t.Fatalf("unexpected duration %.2fs", summary.DurationSec)
+		}
+	})
+
+	t.Run("NegativeTruncation3Point5sFails", func(t *testing.T) {
+		raw := buildProgressiveWithDuration(t, 60, 30, true, 0) // 2.0s actual
+		path := filepath.Join(t.TempDir(), "truncated.mp4")
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := EnsureSingleMP4(path, 5.5) // -3.5s truncation must still fail
+		if err == nil || !IsSingleMP4ValidationError(err) {
+			t.Fatalf("expected SingleMP4ValidationError for -3.5s truncation, got %v", err)
+		}
+	})
+
+	t.Run("ExtremePositiveDriftRejected", func(t *testing.T) {
+		raw := buildProgressiveWithDuration(t, 240, 30, true, 0) // 8.0s actual
+		path := filepath.Join(t.TempDir(), "too-long.mp4")
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := EnsureSingleMP4(path, 2.0) // +6.0s exceeds +max(5s, 10%)
+		if err == nil || !IsSingleMP4ValidationError(err) {
+			t.Fatalf("expected SingleMP4ValidationError for +6.0s mismatch, got %v", err)
+		}
+	})
+
+	t.Run("ElstPresentationDurationHonored", func(t *testing.T) {
+		// Raw media is 10.0s, but elst trims playback to 4.0s.
+		raw := buildProgressiveWithDuration(t, 300, 30, true, 4.0)
+		path := filepath.Join(t.TempDir(), "elst-trimmed.mp4")
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := EnsureSingleMP4(path, 4.0); err != nil {
+			t.Fatalf("EnsureSingleMP4 failed for matching elst presentation duration: %v", err)
+		}
+		// Expecting raw 10.0s must fail because elst presentation is only 4.0s (-6.0s truncated).
+		if _, err := EnsureSingleMP4(path, 10.0); err == nil || !IsSingleMP4ValidationError(err) {
+			t.Fatalf("expected SingleMP4ValidationError when elst presentation 4.0s << expected 10.0s, got %v", err)
 		}
 	})
 }
