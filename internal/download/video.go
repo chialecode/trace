@@ -453,7 +453,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		m.setFileProgress(t, "video_stream", vRel, "downloading", 0, 0, 0)
 		n, hash, err := m.downloadStreamWithRefresh(ctx, plan.Video.URLs, vPath, t, videoURLs)
 		if err != nil {
-			m.setFileProgress(t, "video_stream", vRel, "failed", t.BytesDownloaded, t.TotalBytes, 0)
+			m.markVideoDownloadInterrupted(ctx, t, "video_stream", vRel, err)
 			return err
 		}
 		intermediate = append(intermediate, library.MediaFile{Role: "video_stream", Path: vRel, Bytes: n, SHA256: hash})
@@ -500,7 +500,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 					rawN, rawHash, err := m.downloadStreamWithRefresh(ctx, plan.Audio.URLs, rawHighPath, t, audioURLs(plan.Audio, false))
 					if err != nil {
 						_ = os.Remove(rawHighPath)
-						m.setFileProgress(t, "audio", rel, "failed", 0, 0, 0)
+						m.markVideoDownloadInterrupted(ctx, t, "audio", rel, err)
 						return err
 					}
 					m.setFileProgress(t, "audio", rel, "verifying", rawN, rawN, 0)
@@ -549,7 +549,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 				m.setFileProgress(t, "audio_stream", rel, "downloading", 0, 0, 0)
 				n, hash, err := m.downloadStreamWithRefresh(ctx, mainAudio.URLs, aPath, t, audioURLs(mainAudio, useFallbackAudio))
 				if err != nil {
-					m.setFileProgress(t, "audio_stream", rel, "failed", 0, 0, 0)
+					m.markVideoDownloadInterrupted(ctx, t, "audio_stream", rel, err)
 					return err
 				}
 				intermediate = append(intermediate, library.MediaFile{Role: "audio_stream", Path: rel, Bytes: n, SHA256: hash})
@@ -581,7 +581,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 			if ctx.Err() == nil && !fileOrPartExists(stagePath) {
 				m.removeTempTaskProgress(t, stageRel)
 			}
-			m.setFileProgress(t, "video", mp4Rel, "failed", 0, 0, 0)
+			m.markVideoDownloadInterrupted(ctx, t, "video", mp4Rel, err)
 			return err
 		}
 		m.setFileProgress(t, "video", mp4Rel, "verifying", 0, 0, 0)

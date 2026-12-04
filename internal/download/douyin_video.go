@@ -195,7 +195,7 @@ func (m *Manager) executeDouyinVideoTask(ctx context.Context, t *Task, plan Work
 				_ = os.Remove(stagingPath + ".part")
 				m.removeTempTaskProgress(t, rawRel)
 			case ctx.Err() != nil || site.IsRoundStop(oErr) || isStorageError(oErr):
-				m.setFileProgress(t, "video", videoRel, "failed", t.BytesDownloaded, t.TotalBytes, 0)
+				m.markVideoDownloadInterrupted(ctx, t, "video", videoRel, oErr)
 				return oErr
 			default:
 				if isPermanentDouyinOriginalError(oErr) {
@@ -210,7 +210,7 @@ func (m *Manager) executeDouyinVideoTask(ctx context.Context, t *Task, plan Work
 				if ctx.Err() == nil && !fileOrPartExists(stagingPath) {
 					m.removeTempTaskProgress(t, rawRel)
 				}
-				m.setFileProgress(t, "video", videoRel, "failed", t.BytesDownloaded, t.TotalBytes, 0)
+				m.markVideoDownloadInterrupted(ctx, t, "video", videoRel, dlErr)
 				return dlErr
 			}
 
