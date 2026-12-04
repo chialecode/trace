@@ -319,21 +319,32 @@ func (b *Backend) InspectCacheConflictDiff(ctx context.Context, id string) (Cach
 	out.RemoteLinks = sanitizeConflictDiffLinks(out.RemoteLinks)
 	populateTextDiffs(&out, true)
 
-	// Auto-resolve pre-DEC-073 legacy inline-URL false-positive text conflicts during live review.
+	// Auto-resolve legacy false-positive text (inline-URL / synthetic placeholder)
+	// and Bilibili duplicate-Videos media conflicts during live review.
 	if rec.State == ConflictStatePending &&
-		rec.ReasonKind == ConflictReasonText &&
 		!out.Remote.Unavailable &&
 		out.RemoteError == "" &&
 		!out.TitleChanged &&
 		!out.TextChanged &&
 		allConflictMediaPairsSame(out.MediaPairs) {
-		if savedMeta, resolved := b.reconcileLiveLegacyTextConflict(rec.ItemKey, out.RemoteLinks); resolved {
-			newTitle, newText := extractLocalDiffText(savedMeta)
-			out.Local.Title = newTitle
-			out.Local.Text = newText
-			out.LocalLinks = extractLocalDiffLinks(savedMeta, newText)
-			populateTextDiffs(&out, true)
-			out.AutoResolved = true
+		switch {
+		case rec.ReasonKind == ConflictReasonText:
+			if savedMeta, resolved := b.reconcileLiveLegacyTextConflict(rec.ItemKey, out.RemoteLinks); resolved {
+				newTitle, newText := extractLocalDiffText(savedMeta)
+				out.Local.Title = newTitle
+				out.Local.Text = newText
+				out.LocalLinks = extractLocalDiffLinks(savedMeta, newText)
+				populateTextDiffs(&out, true)
+				out.AutoResolved = true
+			}
+		case rec.ReasonKind == ConflictReasonMedia &&
+			strings.EqualFold(strings.TrimSpace(rec.Site), "bilibili") &&
+			strings.EqualFold(strings.TrimSpace(rec.Kind), "dynamic"):
+			if savedMeta, resolved := b.reconcileLiveBilibiliDupVideosConflict(rec.ItemKey); resolved {
+				out.Local.Summary = summarizeLocalItem(savedMeta)
+				out.MediaPairs = alignConflictMediaPairs(extractLocalDiffMedia(savedMeta), remoteMedia)
+				out.AutoResolved = true
+			}
 		}
 	}
 	return out, nil
@@ -447,7 +458,7 @@ func extractLocalDiffText(meta library.ItemMetadata) (title, body string) {
 			return title, strings.Join(parts, "\n\n")
 		}
 	}
-	body = strings.TrimSpace(firstNonEmpty(meta.Text, meta.Desc))
+	body = strings.TrimSpace(library.EffectiveBodyText(meta))
 	return title, body
 }
 
@@ -638,7 +649,8 @@ func extractLocalDiffMedia(meta library.ItemMetadata) []ConflictMediaSideDTO {
 		}
 	}
 	// Bilibili dynamics store linked video references ("video:BV...") in meta.Videos.
-	for _, ref := range meta.Videos {
+	dedupVideos, _ := library.DedupeVideoRefs(meta.Videos)
+	for _, ref := range dedupVideos {
 		bvid := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ref), "video:"))
 		if bvid == "" {
 			continue

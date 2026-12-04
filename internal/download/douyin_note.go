@@ -45,7 +45,11 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 	desc := plan.Desc
 	if hasProtectedLocal && !isConflict && !forceOverwrite {
 		title = preserveMonotonicText(previous.Title, title, false)
-		desc = preserveMonotonicText(previous.Desc, desc, false)
+		prevDesc := previous.Desc
+		if library.IsSyntheticPlaceholderText("douyin", t.TargetID, prevDesc) {
+			prevDesc = ""
+		}
+		desc = preserveMonotonicText(prevDesc, desc, false)
 	}
 	canonicalURL := firstNonEmptyStr(sanitizeStoredURL(plan.CanonicalURL), "https://www.douyin.com/note/"+t.TargetID)
 	t.Title = title
@@ -97,7 +101,7 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 			Status:      "partial",
 			Title:       title,
 			Desc:        plan.Desc,
-			Text:        firstNonEmptyStr(plan.Desc, plan.Title),
+			Text:        plan.Desc,
 			Links:       buildSiteItemLinks(plan.Links, previous.Links),
 			DynamicType: "draw",
 			TypeLabel:   "图文",
@@ -491,7 +495,7 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 		Status:      status,
 		Title:       title,
 		Desc:        desc,
-		Text:        firstNonEmptyStr(desc, title),
+		Text:        desc,
 		Links:       buildSiteItemLinks(plan.Links, prevLinks),
 		DynamicType: "draw",
 		TypeLabel:   "图文",
