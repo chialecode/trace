@@ -379,6 +379,9 @@ func (a *App) buildFeedPostCard(entry library.FeedEntry) PostCardData {
 		}
 	}
 
+	authorName := a.resolveDisplayAuthorName(entry.Site, authorUID, entry.Mid, entry.AuthorName, libPtr)
+	authorFace := a.resolveDisplayAuthorFace(entry.Site, authorUID, entry.Mid, entry.AuthorFace, libPtr)
+
 	return PostCardData{
 		Key:               entry.FeedKey,
 		ItemKey:           entry.ItemKey,
@@ -387,9 +390,9 @@ func (a *App) buildFeedPostCard(entry library.FeedEntry) PostCardData {
 		RawID:             entry.RawID,
 		Mid:               entry.Mid,
 		AuthorUID:         authorUID,
-		AuthorName:        entry.AuthorName,
+		AuthorName:        authorName,
 		AuthorHandle:      authorHandle,
-		AuthorFace:        entry.AuthorFace,
+		AuthorFace:        authorFace,
 		PubTs:             entry.PubTs,
 		TypeLabel:         typeLabel,
 		Title:             title,

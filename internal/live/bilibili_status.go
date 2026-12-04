@@ -7,10 +7,199 @@ import (
 	"strings"
 	"time"
 
+	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/subscription"
 )
+
+func isPlaceholderBilibiliUname(name string, uid int64) bool {
+	return library.IsPlaceholderBilibiliAuthorName(name, uid)
+}
+
+func nonPlaceholderBilibiliUname(name string, uid int64) string {
+	trimmed := strings.TrimSpace(name)
+	if isPlaceholderBilibiliUname(trimmed, uid) {
+		return ""
+	}
+	return trimmed
+}
+
+func bilibiliSubAccountIdentity(s subscription.Subscription, acc *subscription.AccountRef, uid int64) (string, string) {
+	var name, face string
+	if acc != nil {
+		name = nonPlaceholderBilibiliUname(acc.Name, uid)
+		face = strings.TrimSpace(acc.Face)
+	}
+	isLegacySingle := len(s.Accounts) <= 1
+	matchesParentMid := s.Mid == uid && (s.Site == "" || strings.EqualFold(strings.TrimSpace(s.Site), string(site.Bilibili)))
+	if name == "" {
+		if matchesParentMid || isLegacySingle {
+			name = nonPlaceholderBilibiliUname(s.Uname, uid)
+		}
+		if name == "" && isLegacySingle {
+			name = nonPlaceholderBilibiliUname(s.Name, uid)
+		}
+	}
+	if face == "" && (matchesParentMid || isLegacySingle) {
+		face = strings.TrimSpace(s.Face)
+	}
+	return name, face
+}
+
+func (m *Manager) findBilibiliSubAccount(uid int64) subscription.AccountRef {
+	if m.subs == nil || uid <= 0 {
+		return subscription.AccountRef{}
+	}
+	list, err := m.subs.List()
+	if err != nil {
+		return subscription.AccountRef{}
+	}
+	uidStr := strconv.FormatInt(uid, 10)
+	var best subscription.AccountRef
+	for _, s := range list {
+		var matchedAcc *subscription.AccountRef
+		for i := range s.Accounts {
+			acc := &s.Accounts[i]
+			accSite := strings.ToLower(strings.TrimSpace(acc.Site))
+			if accSite != "" && accSite != string(site.Bilibili) {
+				continue
+			}
+			if strings.TrimSpace(acc.UID) == uidStr {
+				matchedAcc = acc
+				break
+			}
+		}
+		if matchedAcc != nil {
+			name, face := bilibiliSubAccountIdentity(s, matchedAcc, uid)
+			if best.UID == "" {
+				best = *matchedAcc
+				best.Site = string(site.Bilibili)
+				best.UID = uidStr
+				best.Name = name
+				best.Face = face
+			} else {
+				if best.Name == "" && name != "" {
+					best.Name = name
+				}
+				if best.Face == "" && face != "" {
+					best.Face = face
+				}
+			}
+			if best.Name != "" && best.Face != "" {
+				return best
+			}
+			continue
+		}
+		if s.Mid == uid && (s.Site == "" || strings.EqualFold(strings.TrimSpace(s.Site), string(site.Bilibili))) {
+			name, face := bilibiliSubAccountIdentity(s, nil, uid)
+			if best.UID == "" {
+				best = subscription.AccountRef{
+					Site: string(site.Bilibili),
+					UID:  uidStr,
+					Name: name,
+					Face: face,
+				}
+			} else {
+				if best.Name == "" && name != "" {
+					best.Name = name
+				}
+				if best.Face == "" && face != "" {
+					best.Face = face
+				}
+			}
+			if best.Name != "" && best.Face != "" {
+				return best
+			}
+		}
+	}
+	return best
+}
+
+func (m *Manager) lookupBilibiliLibraryAuthor(uid int64) (string, string) {
+	if m.lib == nil || uid <= 0 {
+		return "", ""
+	}
+	return m.lib.LookupKnownAuthor(string(site.Bilibili), strconv.FormatInt(uid, 10), uid)
+}
+
+func (m *Manager) existingBilibiliAuthorLocked(roomID, uid int64) (name, face string) {
+	merge := func(candName, candFace string) {
+		if name == "" {
+			name = nonPlaceholderBilibiliUname(candName, uid)
+		}
+		if face == "" {
+			face = strings.TrimSpace(candFace)
+		}
+	}
+	if roomID > 0 {
+		if st, ok := m.states[roomID]; ok {
+			merge(st.Uname, st.Face)
+		}
+		if sess := m.sessions[roomID]; sess != nil {
+			merge(sess.uname, sess.face)
+		}
+	}
+	if uid > 0 && (name == "" || face == "") {
+		if st, ok := m.states[-uid]; ok {
+			merge(st.Uname, st.Face)
+		}
+		if name == "" || face == "" {
+			for _, st := range m.states {
+				if st.UID == uid {
+					merge(st.Uname, st.Face)
+					if name != "" && face != "" {
+						break
+					}
+				}
+			}
+		}
+		if name == "" || face == "" {
+			if cached, ok := m.statusCache[uid]; ok {
+				merge(cached.status.Uname, cached.status.Face)
+			}
+		}
+	}
+	return name, face
+}
+
+func (m *Manager) resolveBilibiliAuthor(roomID, uid int64, candName, candFace string) (string, string) {
+	name := nonPlaceholderBilibiliUname(candName, uid)
+	face := strings.TrimSpace(candFace)
+	if uid > 0 && (name == "" || face == "") {
+		subAcc := m.findBilibiliSubAccount(uid)
+		if name == "" {
+			name = nonPlaceholderBilibiliUname(subAcc.Name, uid)
+		}
+		if face == "" {
+			face = strings.TrimSpace(subAcc.Face)
+		}
+	}
+	if (roomID > 0 || uid > 0) && (name == "" || face == "") {
+		m.mu.Lock()
+		exName, exFace := m.existingBilibiliAuthorLocked(roomID, uid)
+		m.mu.Unlock()
+		if name == "" {
+			name = exName
+		}
+		if face == "" {
+			face = exFace
+		}
+	}
+	if uid > 0 && (name == "" || face == "") {
+		libName, libFace := m.lookupBilibiliLibraryAuthor(uid)
+		if name == "" {
+			name = nonPlaceholderBilibiliUname(libName, uid)
+		}
+		if face == "" {
+			face = strings.TrimSpace(libFace)
+		}
+	}
+	if name == "" && uid > 0 {
+		name = fmt.Sprintf("UID %d", uid)
+	}
+	return name, face
+}
 
 // Status queries live status for the given UIDs using a 60-second in-memory cache and <=50 UID batching (live.md §1).
 func (m *Manager) Status(ctx context.Context, uids []int64) (map[int64]bilibili.LiveUserStatus, error) {
@@ -50,6 +239,16 @@ func (m *Manager) statusWithTTL(ctx context.Context, uids []int64, ttl time.Dura
 			st := fetched[uid]
 			if st.UID == 0 {
 				st.UID = uid
+			}
+			if prev, ok := m.statusCache[uid]; ok {
+				if nonPlaceholderBilibiliUname(st.Uname, uid) == "" {
+					if prevName := nonPlaceholderBilibiliUname(prev.status.Uname, uid); prevName != "" {
+						st.Uname = prevName
+					}
+				}
+				if strings.TrimSpace(st.Face) == "" && strings.TrimSpace(prev.status.Face) != "" {
+					st.Face = prev.status.Face
+				}
 			}
 			m.statusCache[uid] = cachedStatusEntry{
 				status:    st,
@@ -94,7 +293,7 @@ func collectBilibiliRefreshTargets(subList []subscription.Subscription, selected
 			existing.LiveAutoRecord = existing.LiveAutoRecord || s.LiveAutoRecord
 			existing.Rules.AutoRecord = existing.Rules.AutoRecord || s.Rules.AutoRecord
 			existing.LiveNotify = existing.LiveNotify || s.LiveNotify
-			existing.Uname = firstNonEmpty(existing.Uname, s.Uname)
+			existing.Uname = firstNonEmpty(nonPlaceholderBilibiliUname(existing.Uname, uid), nonPlaceholderBilibiliUname(s.Uname, uid))
 			existing.Face = firstNonEmpty(existing.Face, s.Face)
 			if existing.RoomID <= 0 && s.RoomID > 0 {
 				existing.RoomID = s.RoomID
@@ -107,17 +306,25 @@ func collectBilibiliRefreshTargets(subList []subscription.Subscription, selected
 	}
 
 	for _, s := range subList {
-		for _, acc := range s.Accounts {
+		for i := range s.Accounts {
+			acc := &s.Accounts[i]
 			accSite := strings.ToLower(strings.TrimSpace(acc.Site))
 			if accSite != "" && accSite != string(site.Bilibili) {
 				continue
 			}
 			if uid, pErr := strconv.ParseInt(acc.UID, 10, 64); pErr == nil && uid > 0 {
-				mergeSub(uid, s)
+				accSub := s
+				accSub.Uname, accSub.Face = bilibiliSubAccountIdentity(s, acc, uid)
+				if s.Mid > 0 && s.Mid != uid {
+					accSub.RoomID = 0
+				}
+				mergeSub(uid, accSub)
 			}
 		}
 		if s.Mid > 0 && (s.Site == "" || strings.EqualFold(strings.TrimSpace(s.Site), string(site.Bilibili))) {
-			mergeSub(s.Mid, s)
+			legacySub := s
+			legacySub.Uname, legacySub.Face = bilibiliSubAccountIdentity(s, nil, s.Mid)
+			mergeSub(s.Mid, legacySub)
 		}
 	}
 	// A user page can show a creator before they are subscribed. Explicit UI
@@ -177,6 +384,7 @@ func (m *Manager) refreshAccountsWithTTL(ctx context.Context, selected []int64, 
 	notifyGlobal := m.liveSettings.NotifyOnStart
 	for _, uid := range uids {
 		sub := subByUID[uid]
+		prevCached, hasPrevCached := m.statusCache[uid]
 		st, ok := statusMap[uid]
 		if !ok {
 			st = bilibili.LiveUserStatus{
@@ -185,6 +393,25 @@ func (m *Manager) refreshAccountsWithTTL(ctx context.Context, selected []int64, 
 				Uname:      sub.Uname,
 				Face:       sub.Face,
 				LiveStatus: 0,
+			}
+		}
+		if nonPlaceholderBilibiliUname(st.Uname, uid) == "" {
+			if hasPrevCached {
+				if prevName := nonPlaceholderBilibiliUname(prevCached.status.Uname, uid); prevName != "" {
+					st.Uname = prevName
+				}
+			}
+			if nonPlaceholderBilibiliUname(st.Uname, uid) == "" {
+				if subName := nonPlaceholderBilibiliUname(sub.Uname, uid); subName != "" {
+					st.Uname = subName
+				}
+			}
+		}
+		if strings.TrimSpace(st.Face) == "" {
+			if hasPrevCached && strings.TrimSpace(prevCached.status.Face) != "" {
+				st.Face = prevCached.status.Face
+			} else if strings.TrimSpace(sub.Face) != "" {
+				st.Face = sub.Face
 			}
 		}
 		if force {
@@ -207,7 +434,7 @@ func (m *Manager) refreshAccountsWithTTL(ctx context.Context, selected []int64, 
 					UID:        uid,
 					RoomID:     st.RoomID,
 					RoomIDStr:  strconv.FormatInt(st.RoomID, 10),
-					Uname:      firstNonEmpty(st.Uname, sub.Uname),
+					Uname:      firstNonEmpty(nonPlaceholderBilibiliUname(st.Uname, uid), nonPlaceholderBilibiliUname(sub.Uname, uid)),
 					Title:      st.Title,
 					StartedAt:  nowStr,
 				})
@@ -245,8 +472,8 @@ func (m *Manager) refreshAccountsWithTTL(ctx context.Context, selected []int64, 
 			UID:         uid,
 			RoomID:      st.RoomID,
 			ShortID:     st.ShortID,
-			Uname:       firstNonEmpty(st.Uname, sub.Uname),
-			Face:        firstNonEmpty(st.Face, sub.Face),
+			Uname:       firstNonEmpty(nonPlaceholderBilibiliUname(st.Uname, uid), firstNonEmpty(nonPlaceholderBilibiliUname(sub.Uname, uid), nonPlaceholderBilibiliUname(existing.Uname, uid))),
+			Face:        firstNonEmpty(st.Face, firstNonEmpty(sub.Face, existing.Face)),
 			Title:       st.Title,
 			Cover:       st.Cover,
 			AreaName:    st.AreaName,
@@ -334,18 +561,43 @@ func (m *Manager) OpenRoom(ctx context.Context, roomOrShortID int64) (RoomState,
 		userSt = stMap[info.UID]
 	}
 
+	resolvedName, resolvedFace := m.resolveBilibiliAuthor(info.RoomID, info.UID, userSt.Uname, userSt.Face)
+
 	now := m.now().UTC()
 	nowStr := now.Format(time.RFC3339)
 	m.mu.Lock()
 	existing := m.states[info.RoomID]
 	recSess := m.sessions[info.RoomID]
+	exName, exFace := m.existingBilibiliAuthorLocked(info.RoomID, info.UID)
+	if isPlaceholderBilibiliUname(resolvedName, info.UID) && exName != "" {
+		resolvedName = exName
+	}
+	if resolvedFace == "" && exFace != "" {
+		resolvedFace = exFace
+	}
+	if info.UID > 0 {
+		if cached, ok := m.statusCache[info.UID]; ok {
+			changed := false
+			if nonPlaceholderBilibiliUname(cached.status.Uname, info.UID) == "" && !isPlaceholderBilibiliUname(resolvedName, info.UID) {
+				cached.status.Uname = resolvedName
+				changed = true
+			}
+			if strings.TrimSpace(cached.status.Face) == "" && resolvedFace != "" {
+				cached.status.Face = resolvedFace
+				changed = true
+			}
+			if changed {
+				m.statusCache[info.UID] = cached
+			}
+		}
+	}
 	st := RoomState{
 		Site:        string(site.Bilibili),
 		UID:         info.UID,
 		RoomID:      info.RoomID,
 		ShortID:     info.ShortID,
-		Uname:       firstNonEmpty(userSt.Uname, fmt.Sprintf("UID %d", info.UID)),
-		Face:        userSt.Face,
+		Uname:       resolvedName,
+		Face:        resolvedFace,
 		Title:       firstNonEmpty(userSt.Title, fmt.Sprintf("直播间 %d", info.RoomID)),
 		Cover:       userSt.Cover,
 		AreaName:    userSt.AreaName,
