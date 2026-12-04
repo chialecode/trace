@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
@@ -624,5 +625,243 @@ func TestBilibiliConflictReplaceZeroByteFallbackToSameTierCodec(t *testing.T) {
 	}
 	if len(files) == 0 {
 		t.Fatal("expected staged video media file")
+	}
+}
+
+func TestDownloadRangeMixedRecoverableAndBlockedRedirectRefreshesAndResumes(t *testing.T) {
+	payload := bytes.Repeat([]byte("synthetic-mixed-recovery-"), 128)
+
+	t.Run("403ThenOffAllowlist302RefreshesSameHostFreshSig", func(t *testing.T) {
+		var mirror403Calls, redirCalls atomic.Int32
+		mirror403 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mirror403Calls.Add(1)
+			if r.URL.Query().Get("sig") == "fresh" {
+				w.Header().Set("Content-Type", "video/mp4")
+				http.ServeContent(w, r, "stream.m4s", time.Time{}, bytes.NewReader(payload))
+				return
+			}
+			w.WriteHeader(http.StatusForbidden)
+		}))
+		defer mirror403.Close()
+
+		redirMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			redirCalls.Add(1)
+			http.Redirect(w, r, "https://blocked-edge.example.net/v.m4s", http.StatusFound)
+		}))
+		defer redirMirror.Close()
+
+		mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
+		mgr.SetBackoffScale(time.Millisecond)
+		dir := t.TempDir()
+		task, err := mgr.enqueueSingleTask(Task{Site: "bilibili", Kind: "video", TargetID: "BV1mix403a", ItemDir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var refreshCalls atomic.Int32
+		n, _, err := mgr.downloadStreamWithRefresh(
+			context.Background(),
+			[]string{mirror403.URL + "/v.m4s?sig=expired", redirMirror.URL + "/v.m4s?sig=expired"},
+			filepath.Join(dir, ".trace-P01.video-120-7.m4s"),
+			&task,
+			func() ([]string, error) {
+				refreshCalls.Add(1)
+				return []string{mirror403.URL + "/v.m4s?sig=fresh"}, nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("expected 403+302 mix to trigger refresh and succeed, got: %v", err)
+		}
+		if n != int64(len(payload)) || refreshCalls.Load() != 1 || mirror403Calls.Load() != 2 || redirCalls.Load() != 1 {
+			t.Fatalf("unexpected counts n=%d refresh=%d m403=%d redir=%d", n, refreshCalls.Load(), mirror403Calls.Load(), redirCalls.Load())
+		}
+	})
+
+	t.Run("503ThenOffAllowlist302RefreshesToHealthyMirror", func(t *testing.T) {
+		var mirror503Calls, redirCalls, healthyCalls atomic.Int32
+		mirror503 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mirror503Calls.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		defer mirror503.Close()
+
+		redirMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			redirCalls.Add(1)
+			http.Redirect(w, r, "https://blocked-edge.example.net/v.m4s", http.StatusFound)
+		}))
+		defer redirMirror.Close()
+
+		healthyMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			healthyCalls.Add(1)
+			w.Header().Set("Content-Type", "video/mp4")
+			http.ServeContent(w, r, "stream.m4s", time.Time{}, bytes.NewReader(payload))
+		}))
+		defer healthyMirror.Close()
+
+		mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
+		mgr.SetBackoffScale(time.Millisecond)
+		dir := t.TempDir()
+		task, err := mgr.enqueueSingleTask(Task{Site: "bilibili", Kind: "video", TargetID: "BV1mix503a", ItemDir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var refreshCalls atomic.Int32
+		n, _, err := mgr.downloadStreamWithRefresh(
+			context.Background(),
+			[]string{mirror503.URL + "/v.m4s?sig=1", redirMirror.URL + "/v.m4s?sig=1"},
+			filepath.Join(dir, ".trace-P01.video-120-7.m4s"),
+			&task,
+			func() ([]string, error) {
+				refreshCalls.Add(1)
+				return []string{healthyMirror.URL + "/v.m4s?sig=2"}, nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("expected 503+302 mix to trigger refresh and succeed, got: %v", err)
+		}
+		if n != int64(len(payload)) || refreshCalls.Load() != 1 || mirror503Calls.Load() != 1 || redirCalls.Load() != 1 || healthyCalls.Load() != 1 {
+			t.Fatalf("unexpected counts n=%d refresh=%d m503=%d redir=%d healthy=%d",
+				n, refreshCalls.Load(), mirror503Calls.Load(), redirCalls.Load(), healthyCalls.Load())
+		}
+	})
+
+	t.Run("MidStreamOffsetGt0AllBlockedRedirectRefreshesAndResumes", func(t *testing.T) {
+		var seg1Calls, healthyCalls atomic.Int32
+		flakyMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if seg1Calls.Add(1) == 1 {
+				w.Header().Set("Content-Type", "video/mp4")
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-1023/%d", len(payload)))
+				w.Header().Set("Content-Length", "1024")
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write(payload[:1024])
+				return
+			}
+			http.Redirect(w, r, "https://blocked-edge.example.net/v.m4s", http.StatusFound)
+		}))
+		defer flakyMirror.Close()
+
+		healthyMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			healthyCalls.Add(1)
+			w.Header().Set("Content-Type", "video/mp4")
+			http.ServeContent(w, r, "stream.m4s", time.Time{}, bytes.NewReader(payload))
+		}))
+		defer healthyMirror.Close()
+
+		mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
+		mgr.SetChunkSize(1024)
+		mgr.SetBackoffScale(time.Millisecond)
+		dir := t.TempDir()
+		task, err := mgr.enqueueSingleTask(Task{Site: "bilibili", Kind: "video", TargetID: "BV1mid302a", ItemDir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var refreshCalls atomic.Int32
+		finalPath := filepath.Join(dir, ".trace-P01.video-120-7.m4s")
+		n, _, err := mgr.downloadStreamWithRefresh(
+			context.Background(),
+			[]string{flakyMirror.URL + "/v.m4s?sig=1"},
+			finalPath,
+			&task,
+			func() ([]string, error) {
+				refreshCalls.Add(1)
+				return []string{healthyMirror.URL + "/v.m4s?sig=2"}, nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("expected offset>0 blocked redirect to refresh and resume, got: %v", err)
+		}
+		if n != int64(len(payload)) || refreshCalls.Load() != 1 || healthyCalls.Load() < 1 {
+			t.Fatalf("unexpected counts n=%d refresh=%d healthy=%d", n, refreshCalls.Load(), healthyCalls.Load())
+		}
+		got, err := os.ReadFile(finalPath)
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("resumed file bytes mismatch: err=%v len=%d", err, len(got))
+		}
+	})
+}
+
+func TestDownloadRangeDialTimePrivateIPBlockStopsImmediatelyWithoutRotation(t *testing.T) {
+	var secondCandidateHits atomic.Int32
+	goodMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		secondCandidateHits.Add(1)
+		w.Header().Set("Content-Type", "video/mp4")
+		_, _ = w.Write([]byte("must-not-be-reached"))
+	}))
+	defer goodMirror.Close()
+
+	mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
+	mgr.SetBackoffScale(time.Millisecond)
+	dir := t.TempDir()
+	task, err := mgr.enqueueSingleTask(Task{Site: "bilibili", Kind: "video", TargetID: "BV1privip1", ItemDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	spec := mgr.bilibiliRangeSpec()
+	spec.validateURL = nil
+	spec.doRequest = func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "private-target.bilivideo.com" {
+			// Simulate GuardedMediaDialer private/loopback IP block (resp == nil, redirectBlocked == false).
+			return nil, &site.Error{Site: site.Bilibili, Kind: site.ErrKindBlocked, Message: "已拦截内网或回环媒体节点地址"}
+		}
+		return http.DefaultClient.Do(req)
+	}
+
+	_, _, _, _, err = mgr.downloadRangeAttempt(
+		context.Background(),
+		spec,
+		[]string{"https://private-target.bilivideo.com/v.m4s", goodMirror.URL + "/v.m4s"},
+		filepath.Join(dir, ".trace-P01.video-120-7.m4s"),
+		&task,
+	)
+	if !site.IsKind(err, site.ErrKindBlocked) {
+		t.Fatalf("err = %v, want ErrKindBlocked", err)
+	}
+	if got := secondCandidateHits.Load(); got != 0 {
+		t.Fatalf("secondCandidateHits = %d, want 0 (dial-time private-IP block must stop immediately without rotation)", got)
+	}
+}
+
+func TestFailedHostNormalizationAndRefreshDeduplication(t *testing.T) {
+	// Explicit :443 failed host must match refreshed bare host, and vice versa.
+	failedFromExplicit443 := make(map[string]bool)
+	addFailedHost(failedFromExplicit443, "https://upos-sz-mirrorhw.bilivideo.com:443/v.m4s?sig=old", "upos-sz-mirrorhw.bilivideo.com")
+	if !allValidURLsOnFailedHosts([]string{"https://upos-sz-mirrorhw.bilivideo.com/v.m4s?sig=new"}, failedFromExplicit443, nil) {
+		t.Fatal("expected :443 failed host to match refreshed bare host")
+	}
+	if allValidURLsOnFailedHosts([]string{
+		"https://upos-sz-mirrorhw.bilivideo.com/v.m4s?sig=new",
+		"https://cn-edge-01.bilivideo.com/v.m4s?sig=new",
+	}, failedFromExplicit443, nil) {
+		t.Fatal("healthy different host must NOT be treated as already failed")
+	}
+
+	failedFromBare := make(map[string]bool)
+	addFailedHost(failedFromBare, "https://upos-sz-mirrorhw.bilivideo.com/v.m4s?sig=old", "upos-sz-mirrorhw.bilivideo.com")
+	if !allValidURLsOnFailedHosts([]string{"https://upos-sz-mirrorhw.bilivideo.com:443/v.m4s?sig=new"}, failedFromBare, nil) {
+		t.Fatal("expected bare failed host to match refreshed :443 host")
+	}
+
+	// Non-default ports (e.g. :8080 vs :8081 or ephemeral localhost ports) stay distinct.
+	failedNonDefault := make(map[string]bool)
+	addFailedHost(failedNonDefault, "http://127.0.0.1:50001/v.m4s", "127.0.0.1")
+	if !allValidURLsOnFailedHosts([]string{"http://127.0.0.1:50001/v.m4s?sig=new"}, failedNonDefault, nil) {
+		t.Fatal("expected exact non-default port host to match")
+	}
+	if allValidURLsOnFailedHosts([]string{"http://127.0.0.1:50002/v.m4s?sig=new"}, failedNonDefault, nil) {
+		t.Fatal("different non-default port must NOT be treated as already failed")
+	}
+}
+
+func TestSanitizeDownloadLogCauseTruncatesByUTF8Runes(t *testing.T) {
+	longCJK := errors.New(strings.Repeat("媒体节点跳转被拦截原因", 40)) // 400 runes (> 240)
+	got := sanitizeDownloadLogCause(longCJK)
+	if !utf8.ValidString(got) {
+		t.Fatalf("sanitizeDownloadLogCause produced invalid UTF-8: %q", got)
+	}
+	if gotRunes := len([]rune(got)); gotRunes != 240 {
+		t.Fatalf("rune length = %d, want 240", gotRunes)
 	}
 }
