@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -115,6 +116,15 @@ func (m *Manager) runRecordingSession(ctx context.Context, sess *recordSession, 
 				_ = (*flvConn).Close()
 				*flvConn = nil
 			}
+			m.mu.Lock()
+			sess.lastPartURLCount = len(orderedURLs)
+			sess.lastPartSourceURL = ""
+			sess.lastPartSawSlow = false
+			sess.lastPartDurationSec = 0
+			if len(orderedURLs) > 0 {
+				sess.lastPartSourceURL = orderedURLs[0]
+			}
+			m.mu.Unlock()
 			m.beginSessionPart(sess, sess.nextPart, partPath, nextTransport)
 			n, err := m.recordHLSSegment(ctx, sess, orderedURLs, partPath, true)
 			lastPartCleanEOF = err == nil
@@ -251,16 +261,22 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 		if reason == "" {
 			reason = "storage"
 		}
-		m.setSessionStop(sess, reason, err)
+		if reason != site.ErrKindBackoff {
+			m.setSessionStop(sess, reason, err)
+		}
 	}
 
 	initPM := driver.currentMeta()
 	m.logEvent("INFO", "live record start: site=%s room=%s transport=%s codec=%s qn=%d",
 		liveLogSite(sess), liveLogRoom(sess), firstNonEmpty(sess.streamTransport, "-"), firstNonEmpty(initPM.codec, "-"), initPM.quality)
 
-	const maxConsecutiveTransientHLSSchemaRetries = 2
+	const (
+		maxConsecutiveTransientHLSSchemaRetries = 2
+		degradedCleanEOFShortPartThreshold      = 30 * time.Second
+	)
 	hasRecordedMedia := len(sess.segments) > 0
 	consecutiveTransientSchema := 0
+	reconnectAttempt := 0
 	var lostAt time.Time
 	for ctx.Err() == nil {
 		m.mu.Lock()
@@ -323,6 +339,7 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 		sess.wroteMedia = false
 		m.mu.Unlock()
 
+		partStartAt := m.now()
 		n, recordErr := driver.recordPart(ctx, &flvConn, path)
 		partEndAt := m.now()
 		m.endSessionPart(sess)
@@ -336,6 +353,11 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 		wroteMedia := sess.wroteMedia
 		stoppedNow := sess.stopReason != ""
 		maxLoss := m.maxStreamLossDur
+		partSourceURL := sess.lastPartSourceURL
+		partURLCount := sess.lastPartURLCount
+		partSawSlow := sess.lastPartSawSlow || sess.slow.activeIdx >= 0
+		partMediaDur := sess.lastPartDurationSec
+		partTransport := sess.streamTransport
 		m.mu.Unlock()
 
 		nextHasRecordedMedia := hasRecordedMedia || (n > 0 && wroteMedia)
@@ -347,7 +369,7 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 		}
 		willContinue := ctx.Err() == nil && !stoppedNow
 		if willContinue && recordErr != nil && !errors.Is(recordErr, errSegmentRollover) {
-			if reason := liveStopReason(recordErr); reason != "" {
+			if reason := liveStopReason(recordErr); reason != "" && reason != site.ErrKindBackoff {
 				if !(isTransientHLSSchemaError(recordErr) && nextHasRecordedMedia && nextConsecTransient < maxConsecutiveTransientHLSSchemaRetries) {
 					willContinue = false
 				}
@@ -380,6 +402,7 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 			hasRecordedMedia = true
 			lostAt = time.Time{}
 			consecutiveTransientSchema = 0
+			reconnectAttempt = 0
 		} else {
 			_ = removeFileWithRetry(path)
 			m.mu.Lock()
@@ -404,6 +427,7 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 			break
 		}
 		if errors.Is(recordErr, errSegmentRollover) {
+			m.closeSessionSlowIncident(sess, partEndAt)
 			continue
 		}
 		if recordErr != nil {
@@ -416,7 +440,9 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 				}, true)
 			}
 			if reason := liveStopReason(recordErr); reason != "" {
-				if isTransientHLSSchemaError(recordErr) && hasRecordedMedia && consecutiveTransientSchema < maxConsecutiveTransientHLSSchemaRetries {
+				if reason == site.ErrKindBackoff {
+					consecutiveTransientSchema = 0
+				} else if isTransientHLSSchemaError(recordErr) && hasRecordedMedia && consecutiveTransientSchema < maxConsecutiveTransientHLSSchemaRetries {
 					consecutiveTransientSchema++
 				} else {
 					driver.reportStopError(ctx, recordErr, reason)
@@ -437,19 +463,34 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 				m.setSessionStop(sess, "stream_timeout", recordErr)
 				break
 			}
-			m.logEvent("WARN", "live disconnect: site=%s room=%s part=%s kind=%s err=%s",
-				liveLogSite(sess), liveLogRoom(sess), pending, firstNonEmpty(site.KindOf(recordErr), "network"), sanitizeLiveError(recordErr))
+			host := liveLogHost(partSourceURL)
+			cause := sanitizeLiveCause(recordErr)
+			if cause != "" {
+				m.logEvent("WARN", "live disconnect: site=%s room=%s part=%s host=%s urls=%d kind=%s err=%s cause=%s",
+					liveLogSite(sess), liveLogRoom(sess), pending, host, partURLCount, firstNonEmpty(site.KindOf(recordErr), "network"), sanitizeLiveError(recordErr), cause)
+			} else {
+				m.logEvent("WARN", "live disconnect: site=%s room=%s part=%s host=%s urls=%d kind=%s err=%s",
+					liveLogSite(sess), liveLogRoom(sess), pending, host, partURLCount, firstNonEmpty(site.KindOf(recordErr), "network"), sanitizeLiveError(recordErr))
+			}
 		} else {
-			m.logEvent("INFO", "live disconnect: site=%s room=%s part=%s kind=eof",
-				liveLogSite(sess), liveLogRoom(sess), pending)
+			m.logEvent("INFO", "live disconnect: site=%s room=%s part=%s host=%s urls=%d kind=eof",
+				liveLogSite(sess), liveLogRoom(sess), pending, liveLogHost(partSourceURL), partURLCount)
 		}
 
 		// Inner reconnect loop: keep retrying wait + status check + stream
 		// re-selection until a fresh valid stream is acquired or the session stops,
 		// so transient errors never reuse an expired URL or zeroed selection.
+		partWallDur := partEndAt.Sub(partStartAt)
+		degradedCleanEOF := recordErr == nil &&
+			partTransport == string(site.LiveTransportHTTPFLV) &&
+			partSourceURL != "" &&
+			(partSawSlow || (wroteMedia && partWallDur < degradedCleanEOFShortPartThreshold && partMediaDur < degradedCleanEOFShortPartThreshold.Seconds()))
 		m.markSessionDisconnected(sess, partEndAt)
-		if !m.reconnectSessionLoop(ctx, sess, driver, &lostAt) {
+		if !m.reconnectSessionLoop(ctx, sess, driver, &lostAt, &reconnectAttempt) {
 			break
+		}
+		if degradedCleanEOF {
+			m.noteSessionFailedHost(sess, partSourceURL)
 		}
 	}
 
@@ -526,8 +567,12 @@ func reconnectBackoffDelay(attempt int, maxWait time.Duration) time.Duration {
 		step = 2 * time.Second
 	case 2:
 		step = 4 * time.Second
+	case 3:
+		step = 6 * time.Second
+	case 4:
+		step = 10 * time.Second
 	default:
-		step = maxWait
+		step = 15 * time.Second
 	}
 	if step > maxWait {
 		return maxWait
@@ -540,26 +585,38 @@ func (m *Manager) reconnectSessionLoop(
 	sess *recordSession,
 	driver sessionDriver,
 	lostAt *time.Time,
+	attempt *int,
 ) bool {
-	attempt := 0
+	localAttempt := 0
+	if attempt == nil {
+		attempt = &localAttempt
+	}
+	loggedBackoff := false
 	for {
 		m.mu.Lock()
 		maxWait := m.reconnectWait
 		maxLoss := m.maxStreamLossDur
 		stopped := sess.stopReason != ""
+		sleepFn := m.reconnectSleepFunc
 		m.mu.Unlock()
 		if stopped || ctx.Err() != nil {
 			return false
 		}
-		wait := reconnectBackoffDelay(attempt, maxWait)
-		attempt++
+		wait := reconnectBackoffDelay(*attempt, maxWait)
+		(*attempt)++
 		if wait > 0 {
-			timer := time.NewTimer(wait)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return false
-			case <-timer.C:
+			if sleepFn != nil {
+				if !sleepFn(ctx, wait) {
+					return false
+				}
+			} else {
+				timer := time.NewTimer(wait)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return false
+				case <-timer.C:
+				}
 			}
 		}
 		if ctx.Err() != nil {
@@ -570,13 +627,36 @@ func (m *Manager) reconnectSessionLoop(
 		switch outcome {
 		case reconnectOK:
 			m.logEvent("INFO", "live reconnect ok: site=%s room=%s attempts=%d",
-				liveLogSite(sess), liveLogRoom(sess), attempt)
+				liveLogSite(sess), liveLogRoom(sess), *attempt)
 			return true
 		case reconnectEnded:
 			m.setSessionStop(sess, "ended", nil)
 			return false
 		case reconnectStop:
 			reason := liveStopReason(err)
+			if reason == site.ErrKindBackoff {
+				// Keep an already-active live recording alive across transient
+				// site-level backoff instead of terminating it immediately.
+				if !loggedBackoff {
+					loggedBackoff = true
+					m.logEvent("WARN", "live reconnect deferred: site=%s room=%s attempts=%d kind=backoff err=%s",
+						liveLogSite(sess), liveLogRoom(sess), *attempt, sanitizeLiveError(err))
+				}
+				if err != nil {
+					m.mu.Lock()
+					sess.lastErr = sanitizeLiveError(err)
+					m.mu.Unlock()
+				}
+				now := m.now()
+				if lostAt.IsZero() {
+					*lostAt = now
+				}
+				if maxLoss > 0 && now.Sub(*lostAt) >= maxLoss {
+					m.setSessionStop(sess, "stream_timeout", err)
+					return false
+				}
+				continue
+			}
 			if reason == "" {
 				reason = site.ErrKindBlocked
 			}
@@ -665,6 +745,45 @@ func sanitizeLiveError(err error) string {
 		return clean
 	}
 	return "直播请求失败"
+}
+
+var (
+	liveCauseURL         = regexp.MustCompile(`(?i)https?://[^\s"<>]+`)
+	liveCauseSecretParam = regexp.MustCompile(`(?i)\b(?:cookie|authorization|sessdata|bili_jct|sid|token|sign|expires|x-expires|auth_key|access_key|csrf|ttwid|sessionid|sub|kid|bearer)["'\\]*\s*[=:]\S*`)
+)
+
+func sanitizeLiveCause(err error) string {
+	if err == nil {
+		return ""
+	}
+	var raw string
+	var se *site.Error
+	if errors.As(err, &se) {
+		if se.Err != nil {
+			unwrapped := site.UnwrapURLError(se.Err)
+			if unwrapped == nil {
+				unwrapped = se.Err
+			}
+			raw = unwrapped.Error()
+		} else if se.HTTPStatus > 0 {
+			return fmt.Sprintf("http_%d", se.HTTPStatus)
+		} else {
+			return ""
+		}
+	} else {
+		unwrapped := site.UnwrapURLError(err)
+		if unwrapped == nil || unwrapped == err {
+			return ""
+		}
+		raw = unwrapped.Error()
+	}
+	raw = liveCauseURL.ReplaceAllString(raw, "")
+	raw = liveCauseSecretParam.ReplaceAllString(raw, "")
+	clean := strings.Join(strings.Fields(library.SanitizeLiveIncidentText(raw)), " ")
+	if len(clean) > 160 {
+		clean = strings.TrimSpace(clean[:160])
+	}
+	return clean
 }
 
 func (m *Manager) noteSessionFailedHost(sess *recordSession, rawURL string) {

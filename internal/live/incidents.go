@@ -16,13 +16,28 @@ import (
 const (
 	incidentCoalesceWindow     = time.Minute
 	slowSpeedThresholdDuration = 30 * time.Second
+	flvSlowRatioThreshold      = 0.80
+	flvSlowRecoveryDuration    = 10 * time.Second
 )
+
+type flvSlowSample struct {
+	start    time.Time
+	end      time.Time
+	mediaSec float64
+	wallSec  float64
+}
 
 type slowDetector struct {
 	slowSince       time.Time
 	lastSlow        time.Time
 	activeIdx       int
 	baseDurationSec float64
+	flvEpisodeMedia float64
+	flvEpisodeWall  float64
+	flvLastSlowWall float64
+	flvRecent       []flvSlowSample
+	flvRecentMedia  float64
+	flvRecentWall   float64
 }
 
 func newSlowDetector() slowDetector {
@@ -279,10 +294,11 @@ func (m *Manager) markSessionReconnected(sess *recordSession, recoveredAt time.T
 		cp := st
 		notify = &cp
 	}
+	reconnHost := liveLogHost(sess.lastPartSourceURL)
 	m.mu.Unlock()
 
-	m.logEvent("INFO", "live reconnected: site=%s room=%s part=%s gap_sec=%.1f",
-		liveLogSite(sess), liveLogRoom(sess), partBase, roundDurationSec(gapSec))
+	m.logEvent("INFO", "live reconnected: site=%s room=%s part=%s host=%s gap_sec=%.1f",
+		liveLogSite(sess), liveLogRoom(sess), partBase, reconnHost, roundDurationSec(gapSec))
 
 	if notify != nil && m.onState != nil {
 		leave := sess.enterExternal()
@@ -382,6 +398,138 @@ func (m *Manager) observeTransferSpeed(
 	}
 }
 
+// observeFLVTransferSpeed tracks HTTP-FLV real-time ingest lag over a continuous
+// rolling episode window (sumMediaDur / sumWallSec < 0.80 for >= 30s of network
+// wall time) so normal 1.0x encoder pacing and single-GOP jitter never trigger
+// false slow incidents while sustained real-time lag is detected accurately.
+func (m *Manager) observeFLVTransferSpeed(
+	sess *recordSession,
+	spanStart time.Time,
+	spanEnd time.Time,
+	bytesTransferred int64,
+	mediaDurationSec float64,
+	partBase string,
+) {
+	if sess == nil || bytesTransferred <= 0 {
+		return
+	}
+	wallSec := spanEnd.Sub(spanStart).Seconds()
+	if wallSec <= 0 {
+		return
+	}
+
+	var notify *RoomState
+	m.mu.Lock()
+
+	effectiveMedia := mediaDurationSec
+	if effectiveMedia <= 0 {
+		if sess.nominalByteRate > 0 && wallSec >= 0.2 {
+			effectiveMedia = float64(bytesTransferred) / sess.nominalByteRate
+		} else {
+			m.mu.Unlock()
+			return
+		}
+	}
+
+	sampleRatio := effectiveMedia / wallSec
+	sample := flvSlowSample{
+		start:    spanStart,
+		end:      spanEnd,
+		mediaSec: effectiveMedia,
+		wallSec:  wallSec,
+	}
+
+	if sess.slow.slowSince.IsZero() {
+		if sampleRatio >= flvSlowRatioThreshold {
+			m.mu.Unlock()
+			return
+		}
+		sess.slow.slowSince = spanStart
+		sess.slow.lastSlow = spanEnd
+		sess.slow.flvEpisodeMedia = effectiveMedia
+		sess.slow.flvEpisodeWall = wallSec
+		sess.slow.flvLastSlowWall = wallSec
+		sess.slow.flvRecent = []flvSlowSample{sample}
+		sess.slow.flvRecentMedia = effectiveMedia
+		sess.slow.flvRecentWall = wallSec
+	} else {
+		sess.slow.flvEpisodeMedia += effectiveMedia
+		sess.slow.flvEpisodeWall += wallSec
+		sess.slow.flvRecent = append(sess.slow.flvRecent, sample)
+		sess.slow.flvRecentMedia += effectiveMedia
+		sess.slow.flvRecentWall += wallSec
+		recWindowSec := flvSlowRecoveryDuration.Seconds()
+		for len(sess.slow.flvRecent) > 1 && sess.slow.flvRecentWall-sess.slow.flvRecent[0].wallSec >= recWindowSec {
+			sess.slow.flvRecentMedia -= sess.slow.flvRecent[0].mediaSec
+			sess.slow.flvRecentWall -= sess.slow.flvRecent[0].wallSec
+			sess.slow.flvRecent = sess.slow.flvRecent[1:]
+		}
+		if sampleRatio < flvSlowRatioThreshold {
+			sess.slow.lastSlow = spanEnd
+			sess.slow.flvLastSlowWall = sess.slow.flvEpisodeWall
+		}
+	}
+
+	cumRatio := sess.slow.flvEpisodeMedia / sess.slow.flvEpisodeWall
+	recovered := cumRatio >= flvSlowRatioThreshold ||
+		(sess.slow.flvRecentWall >= flvSlowRecoveryDuration.Seconds() &&
+			sess.slow.flvRecentMedia/sess.slow.flvRecentWall >= flvSlowRatioThreshold)
+	if recovered {
+		m.closeSessionSlowLocked(sess, sess.slow.lastSlow)
+		m.mu.Unlock()
+		return
+	}
+
+	if sess.slow.flvLastSlowWall >= slowSpeedThresholdDuration.Seconds() {
+		opened := false
+		durSec := sess.slow.flvLastSlowWall
+		endAt := sess.slow.lastSlow
+		if endAt.IsZero() {
+			endAt = spanEnd
+		}
+		if sess.slow.activeIdx >= 0 && sess.slow.activeIdx < len(sess.incidents) && sess.incidents[sess.slow.activeIdx].Kind == library.LiveIncidentSlow {
+			idx := sess.slow.activeIdx
+			sess.incidents[idx].DurationSec = roundDurationSec(sess.slow.baseDurationSec + durSec)
+			sess.incidents[idx].EndedAt = endAt.UTC().Format(time.RFC3339)
+			if partBase != "" {
+				sess.incidents[idx].Part = filepath.Base(partBase)
+			}
+		} else {
+			var idx int
+			var baseDur float64
+			sess.incidents, idx, baseDur = appendCoalescedIncident(sess.incidents, library.LiveIncident{
+				Kind:        library.LiveIncidentSlow,
+				At:          sess.slow.slowSince.UTC().Format(time.RFC3339),
+				EndedAt:     endAt.UTC().Format(time.RFC3339),
+				DurationSec: durSec,
+				Count:       1,
+				Part:        partBase,
+				Reason:      "连续 30 秒以上下载速度低于直播流码率",
+			})
+			sess.slow.activeIdx = idx
+			sess.slow.baseDurationSec = baseDur
+			opened = idx >= 0
+		}
+		if sess.slow.activeIdx >= 0 {
+			sess.lastPartSawSlow = true
+		}
+		if sess.itemMeta.Live != nil {
+			sess.itemMeta.Live.Incidents = cloneIncidents(sess.incidents)
+		}
+		if st, ok := m.syncSessionRoomStateLocked(sess); ok && opened {
+			cp := st
+			notify = &cp
+		}
+	}
+	m.mu.Unlock()
+
+	if notify != nil && m.onState != nil {
+		leave := sess.enterExternal()
+		m.onState(*notify)
+		leave()
+	}
+}
+
 func (m *Manager) closeSessionSlowIncident(sess *recordSession, now time.Time) {
 	if sess == nil {
 		return
@@ -397,10 +545,15 @@ func (m *Manager) closeSessionSlowLocked(sess *recordSession, now time.Time) {
 	}
 	if sess.slow.activeIdx >= 0 && sess.slow.activeIdx < len(sess.incidents) && sess.incidents[sess.slow.activeIdx].Kind == library.LiveIncidentSlow {
 		endAt := sess.slow.lastSlow
-		if now.After(endAt) {
-			endAt = now
+		var dur float64
+		if sess.slow.flvLastSlowWall > 0 {
+			dur = sess.slow.flvLastSlowWall
+		} else {
+			if now.After(endAt) {
+				endAt = now
+			}
+			dur = endAt.Sub(sess.slow.slowSince).Seconds()
 		}
-		dur := endAt.Sub(sess.slow.slowSince).Seconds()
 		if dur > 0 {
 			sess.incidents[sess.slow.activeIdx].DurationSec = roundDurationSec(sess.slow.baseDurationSec + dur)
 			sess.incidents[sess.slow.activeIdx].EndedAt = endAt.UTC().Format(time.RFC3339)

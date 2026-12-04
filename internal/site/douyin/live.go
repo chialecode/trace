@@ -967,12 +967,43 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 		return uStr, true
 	}
 
-	collectPullData := func(pd *rawLivePullData) int {
+	sameLiveTier := func(a, b liveQualityTierSpec) bool {
+		if a.sdkKey != "" && b.sdkKey != "" {
+			return strings.EqualFold(a.sdkKey, b.sdkKey)
+		}
+		if a.legacyKey != "" && b.legacyKey != "" && strings.EqualFold(a.legacyKey, b.legacyKey) {
+			return a.rank == b.rank
+		}
+		return a.qualityID != 0 && a.qualityID == b.qualityID && a.rank == b.rank
+	}
+
+	mergeBackupURLsForTier := func(spec liveQualityTierSpec, explicitCodec string, extraURLs []string) int {
+		if len(extraURLs) == 0 {
+			return 0
+		}
+		added := 0
+		for i := range candidates {
+			if !sameLiveTier(candidates[i].tier, spec) {
+				continue
+			}
+			if explicitCodec != "" && candidates[i].codec != "" && !strings.EqualFold(explicitCodec, candidates[i].codec) {
+				continue
+			}
+			before := len(candidates[i].urls)
+			candidates[i].urls = dedupStrings(append(candidates[i].urls, extraURLs...))
+			added += len(candidates[i].urls) - before
+		}
+		return added
+	}
+
+	collectPullData := func(pd *rawLivePullData, appendOnlyToExisting bool) int {
 		if pd == nil || strings.TrimSpace(pd.StreamData) == "" {
 			return 0
 		}
 		qualOpts := buildLiveQualityOptionMap(pd)
-		mergeQualOpts(qualOpts)
+		if !appendOnlyToExisting {
+			mergeQualOpts(qualOpts)
+		}
 		var sd rawSDKStreamData
 		if json.Unmarshal([]byte(pd.StreamData), &sd) != nil || len(sd.Data) == 0 {
 			return 0
@@ -988,7 +1019,9 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 			lineMap := sd.Data[tierKey]
 			lowerTier := strings.ToLower(strings.TrimSpace(tierKey))
 			if lowerTier == "ao" || lowerTier == "audio" {
-				sawAudioOnlyURL = true
+				if !appendOnlyToExisting {
+					sawAudioOnlyURL = true
+				}
 				continue
 			}
 			spec, optBitrateBps, ok := resolveLiveTierSpec(lowerTier, qualOpts)
@@ -1016,7 +1049,7 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 				if !exists {
 					continue
 				}
-				if strings.TrimSpace(line.HLS) != "" && !isAudioOnlyStreamURL(line.HLS) {
+				if !appendOnlyToExisting && strings.TrimSpace(line.HLS) != "" && !isAudioOnlyStreamURL(line.HLS) {
 					sawHLSURL = true
 					tierHasHLS = true
 				}
@@ -1035,6 +1068,14 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 			}
 			urls = dedupStrings(urls)
 			if len(urls) > 0 {
+				if appendOnlyToExisting {
+					explicitCodec := codec
+					if explicitCodec == "" && inferLiveURLCodec(urls[0]) == "hevc" {
+						explicitCodec = "hevc"
+					}
+					added += mergeBackupURLsForTier(spec, explicitCodec, urls)
+					continue
+				}
 				if codec == "" {
 					codec = inferLiveURLCodec(urls[0])
 				}
@@ -1059,25 +1100,35 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 
 	// 1. Parse live_core_sdk_data.pull_data.stream_data (double-escaped JSON).
 	if s.LiveCoreSDK != nil && s.LiveCoreSDK.PullData != nil {
-		collectPullData(s.LiveCoreSDK.PullData)
+		collectPullData(s.LiveCoreSDK.PullData, false)
 	}
 
-	// 1b. Fallback to stream_url.pull_datas (dual-screen / multi-stream rooms) when primary pull_data yielded no FLV candidates.
-	if len(candidates) == 0 && len(s.PullDatas) > 0 {
+	// 1b. Parse stream_url.pull_datas: when primary pull_data yielded no FLV candidates,
+	// use the first pull_datas entry with FLV tiers; when primary already yielded candidates,
+	// append deduplicated matching-tier backup URLs from pull_datas for CDN failover.
+	if len(s.PullDatas) > 0 {
 		pdKeys := make([]string, 0, len(s.PullDatas))
 		for k := range s.PullDatas {
 			pdKeys = append(pdKeys, k)
 		}
 		sort.Strings(pdKeys)
-		for _, k := range pdKeys {
-			if collectPullData(s.PullDatas[k]) > 0 {
-				break
+		if len(candidates) == 0 {
+			for _, k := range pdKeys {
+				if collectPullData(s.PullDatas[k], false) > 0 {
+					break
+				}
+			}
+		} else {
+			for _, k := range pdKeys {
+				collectPullData(s.PullDatas[k], true)
 			}
 		}
 	}
 
-	// 2. Fallback to legacy flv_pull_url map when stream_data yielded no FLV candidates.
-	if len(candidates) == 0 && len(s.FLVPullURL) > 0 {
+	// 2. Parse legacy flv_pull_url map: fallback when stream_data yielded no FLV candidates,
+	// or append deduplicated matching-tier backup URLs to existing candidates for CDN failover.
+	if len(s.FLVPullURL) > 0 {
+		hasPrimaryCandidates := len(candidates) > 0
 		flvKeys := make([]string, 0, len(s.FLVPullURL))
 		for k := range s.FLVPullURL {
 			flvKeys = append(flvKeys, k)
@@ -1087,7 +1138,9 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 			rawURL := s.FLVPullURL[legacyKey]
 			upperKey := strings.ToUpper(strings.TrimSpace(legacyKey))
 			if upperKey == "AO" || upperKey == "AUDIO" {
-				sawAudioOnlyURL = true
+				if !hasPrimaryCandidates {
+					sawAudioOnlyURL = true
+				}
 				continue
 			}
 			spec, ok := matchLiveTierByLegacyKey(upperKey)
@@ -1103,6 +1156,14 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 				continue
 			}
 			if uStr, valid := checkURL(rawURL); valid {
+				if hasPrimaryCandidates {
+					explicitCodec := ""
+					if inferLiveURLCodec(uStr) == "hevc" {
+						explicitCodec = "hevc"
+					}
+					mergeBackupURLsForTier(spec, explicitCodec, []string{uStr})
+					continue
+				}
 				candidates = append(candidates, flvTierCandidate{
 					tier:  spec,
 					codec: inferLiveURLCodec(uStr),

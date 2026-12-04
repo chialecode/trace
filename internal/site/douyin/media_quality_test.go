@@ -514,6 +514,83 @@ func TestDouyinLivePullDatasNon5KeysAndHLSOnlyOriginDowngradeHint(t *testing.T) 
 	}
 }
 
+func TestDouyinSelectFLVMergesMatchingTierBackupURLs(t *testing.T) {
+	mediaSpec := site.DouyinLiveTransport("Mozilla/5.0 Test", false)
+
+	// stream_data yields origin main on edge-f11; pull_datas yields matching origin edge-l1 (plus a duplicate of f11
+	// and an explicit HEVC variant that must NOT merge into AVC origin); flv_pull_url yields matching ORIGIN on edge-f26
+	// (http -> upgraded https) and lower FULL_HD1 tier that must NOT merge into origin.
+	mergedJSON := `{
+		"live_core_sdk_data": {
+			"pull_data": {
+				"options": {
+					"qualities": [
+						{"name": "原画", "sdk_key": "origin", "level": 5, "v_bit_rate": 8000},
+						{"name": "蓝光", "sdk_key": "uhd", "level": 4, "v_bit_rate": 4000}
+					]
+				},
+				"stream_data": "{\"data\":{\"origin\":{\"main\":{\"flv\":\"https://pull-flv-f11.douyincdn.com/stage/stream-1.flv\",\"sdk_params\":\"{\\\"VCodec\\\":\\\"h264\\\"}\"}},\"uhd\":{\"main\":{\"flv\":\"https://pull-flv-f11.douyincdn.com/stage/stream-uhd.flv\",\"sdk_params\":\"{\\\"VCodec\\\":\\\"h264\\\"}\"}}}}"
+			}
+		},
+		"pull_datas": {
+			"1": {
+				"stream_data": "{\"data\":{\"origin\":{\"main\":{\"flv\":\"http://pull-flv-f11.douyincdn.com/stage/stream-1.flv\"},\"backup\":{\"flv\":\"https://pull-flv-l1.douyincdn.com/stage/stream-1.flv\",\"sdk_params\":\"{\\\"VCodec\\\":\\\"h264\\\"}\"}}}}"
+			},
+			"2": {
+				"stream_data": "{\"data\":{\"origin\":{\"main\":{\"flv\":\"https://pull-flv-l2.douyincdn.com/stage/stream-h265.flv\",\"sdk_params\":\"{\\\"VCodec\\\":\\\"h265\\\"}\"}}}}"
+			}
+		},
+		"flv_pull_url": {
+			"ORIGIN": "http://pull-flv-f26.douyincdn.com/stage/stream-1.flv",
+			"FULL_HD1": "https://pull-flv-f26.douyincdn.com/stage/stream-uhd.flv"
+		}
+	}`
+	var stream rawLiveStreamURL
+	if err := json.Unmarshal([]byte(mergedJSON), &stream); err != nil {
+		t.Fatalf("unmarshal mergedJSON: %v", err)
+	}
+	plan, err := selectFLVFromStreamURL(&stream, []string{"avc", "hevc"}, mediaSpec, false)
+	if err != nil {
+		t.Fatalf("selectFLVFromStreamURL: %v", err)
+	}
+	wantURLs := []string{
+		"https://pull-flv-f11.douyincdn.com/stage/stream-1.flv",
+		"https://pull-flv-l1.douyincdn.com/stage/stream-1.flv",
+		"https://pull-flv-f26.douyincdn.com/stage/stream-1.flv",
+	}
+	if len(plan.URLs) != len(wantURLs) {
+		t.Fatalf("plan.URLs = %v (len=%d), want %v (len=%d)", plan.URLs, len(plan.URLs), wantURLs, len(wantURLs))
+	}
+	for i := range wantURLs {
+		if plan.URLs[i] != wantURLs[i] {
+			t.Fatalf("plan.URLs[%d] = %q, want %q (all=%v)", i, plan.URLs[i], wantURLs[i], plan.URLs)
+		}
+	}
+
+	// Duplicate http:// URL in flv_pull_url matching https:// main must deduplicate to 1 URL.
+	dupJSON := `{
+		"live_core_sdk_data": {
+			"pull_data": {
+				"stream_data": "{\"data\":{\"origin\":{\"main\":{\"flv\":\"https://pull-flv-f11.douyincdn.com/stage/same.flv\"}}}}"
+			}
+		},
+		"flv_pull_url": {
+			"ORIGIN": "http://pull-flv-f11.douyincdn.com/stage/same.flv"
+		}
+	}`
+	var dupStream rawLiveStreamURL
+	if err := json.Unmarshal([]byte(dupJSON), &dupStream); err != nil {
+		t.Fatalf("unmarshal dupJSON: %v", err)
+	}
+	dupPlan, err := selectFLVFromStreamURL(&dupStream, []string{"avc"}, mediaSpec, false)
+	if err != nil {
+		t.Fatalf("selectFLVFromStreamURL(dup): %v", err)
+	}
+	if len(dupPlan.URLs) != 1 || dupPlan.URLs[0] != "https://pull-flv-f11.douyincdn.com/stage/same.flv" {
+		t.Fatalf("expected deduplicated single URL, got %v", dupPlan.URLs)
+	}
+}
+
 func TestDouyinAudioExtraURIFallbackAndFormatRanking(t *testing.T) {
 	// 1. music.extra original_song_url / original_sound_url fallback & format ranking (.flac > .m4a > .mp3).
 	nodeExtra := &rawMusicNode{

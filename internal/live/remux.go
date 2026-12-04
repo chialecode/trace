@@ -800,9 +800,9 @@ func (ps *partWriterState) writeAndCheckpointFragment(frag *mp4.Fragment) error 
 	if err != nil {
 		return err
 	}
-	if err := ps.target.Sync(); err != nil {
-		return err
-	}
+	// Disk Sync() is intentionally deferred to the caller's throttled checkpoint
+	// flusher and part-exit path so per-GOP FlushFileBuffers latency neither stalls
+	// live FLV ingestion nor inflates network transfer speed measurements.
 
 	var remBytes int64
 	for _, s := range ps.vBuf {
