@@ -557,12 +557,36 @@ type AvailableStreams struct {
 
 // PlayPlan contains the selected video/audio streams and full availability diagnostics.
 type PlayPlan struct {
-	Mode          string               `json:"mode"` // "dash" or "durl"
-	Duration      float64              `json:"duration,omitempty"`
-	Video         SelectedVideoStream  `json:"video"`
-	Audio         *SelectedAudioStream `json:"audio,omitempty"`
-	FallbackAudio *SelectedAudioStream `json:"fallbackAudio,omitempty"`
-	Available     AvailableStreams     `json:"available"`
+	Mode           string                `json:"mode"` // "dash" or "durl"
+	Duration       float64               `json:"duration,omitempty"`
+	Video          SelectedVideoStream   `json:"video"`
+	FallbackVideos []SelectedVideoStream `json:"fallbackVideos,omitempty"`
+	Audio          *SelectedAudioStream  `json:"audio,omitempty"`
+	FallbackAudio  *SelectedAudioStream  `json:"fallbackAudio,omitempty"`
+	Available      AvailableStreams      `json:"available"`
+}
+
+// VideoStreamMatching finds the primary or same-rank fallback video stream
+// matching quality, codecID, and codecs (when non-empty).
+func (p PlayPlan) VideoStreamMatching(quality, codecID int, codecs string) (SelectedVideoStream, bool) {
+	matches := func(v SelectedVideoStream) bool {
+		if v.Quality != quality || v.CodecID != codecID {
+			return false
+		}
+		if codecs != "" && v.Codecs != "" && v.Codecs != codecs {
+			return false
+		}
+		return len(v.URLs) > 0
+	}
+	if matches(p.Video) {
+		return p.Video, true
+	}
+	for _, fb := range p.FallbackVideos {
+		if matches(fb) {
+			return fb, true
+		}
+	}
+	return SelectedVideoStream{}, false
 }
 
 type rawDashTrack struct {
@@ -721,7 +745,7 @@ func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64, opts PlayS
 		avail.HasFlac = hasFlac
 		avail.HasDolby = hasDolby
 
-		selectedVideo := selectDashVideoOrder(raw.Dash.Video, opts.PreferredCodec, opts.TargetQn, opts.CodecOrder, opts.PreserveVideoCeiling)
+		selectedVideo, fallbackVideos := selectDashVideosOrder(raw.Dash.Video, opts.PreferredCodec, opts.TargetQn, opts.CodecOrder, opts.PreserveVideoCeiling)
 		if len(selectedVideo.URLs) == 0 {
 			return PlayPlan{}, &SiteError{Kind: ErrKindUnavailable, Message: "接口未返回可用的视频流"}
 		}
@@ -735,12 +759,13 @@ func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64, opts PlayS
 		applyPlayURLDowngrade(&avail, raw.AcceptQuality, raw.SupportFormats, returnedSet, opts.TargetQn, opts.PreserveVideoCeiling, selectedVideo)
 
 		return PlayPlan{
-			Mode:          "dash",
-			Duration:      durationSec,
-			Video:         selectedVideo,
-			Audio:         selectedAudio,
-			FallbackAudio: fallbackAudio,
-			Available:     avail,
+			Mode:           "dash",
+			Duration:       durationSec,
+			Video:          selectedVideo,
+			FallbackVideos: fallbackVideos,
+			Audio:          selectedAudio,
+			FallbackAudio:  fallbackAudio,
+			Available:      avail,
 		}, nil
 	}
 
@@ -842,7 +867,31 @@ func formatDowngradeHint(maxAccept int, selected SelectedVideoStream, supportByQ
 	)
 }
 
+func buildSelectedVideoStream(chosen rawDashTrack) SelectedVideoStream {
+	fr := chosen.FrameRate
+	if fr == "" {
+		fr = chosen.Frame2
+	}
+	return SelectedVideoStream{
+		Quality:     chosen.ID,
+		QualityName: QualityName(chosen.ID),
+		CodecID:     chosen.CodecID,
+		CodecName:   codecNameFromTrack(chosen),
+		Codecs:      chosen.Codecs,
+		Width:       chosen.Width,
+		Height:      chosen.Height,
+		FrameRate:   fr,
+		Bandwidth:   chosen.Bandwidth,
+		URLs:        collectTrackURLs(chosen),
+	}
+}
+
 func selectDashVideoOrder(tracks []rawDashTrack, preferredCodec string, targetQn int, order []string, preserveCeiling *VideoQualityCeiling) SelectedVideoStream {
+	primary, _ := selectDashVideosOrder(tracks, preferredCodec, targetQn, order, preserveCeiling)
+	return primary
+}
+
+func selectDashVideosOrder(tracks []rawDashTrack, preferredCodec string, targetQn int, order []string, preserveCeiling *VideoQualityCeiling) (SelectedVideoStream, []SelectedVideoStream) {
 	preferredCodec = strings.ToLower(strings.TrimSpace(preferredCodec))
 	if preferredCodec == "" {
 		preferredCodec = "avc"
@@ -871,7 +920,7 @@ func selectDashVideoOrder(tracks []rawDashTrack, preferredCodec string, targetQn
 		}
 	}
 	if len(candidates) == 0 {
-		return SelectedVideoStream{}
+		return SelectedVideoStream{}, nil
 	}
 
 	// Sort candidates by (pixelTier, dynamicRange, QualityRank), then codec preference, then bandwidth descending.
@@ -890,22 +939,28 @@ func selectDashVideoOrder(tracks []rawDashTrack, preferredCodec string, targetQn
 	})
 
 	chosen := candidates[0]
-	fr := chosen.FrameRate
-	if fr == "" {
-		fr = chosen.Frame2
+	primary := buildSelectedVideoStream(chosen)
+	chosenKey := videoTrackRankKey(chosen.ID, chosen.Width, chosen.Height)
+
+	// Keep remaining distinct-codec streams at the exact same quality rank (zero
+	// resolution/dynamic-range downgrade) ordered by codec preference as fallbacks
+	// when the primary codec's CDN nodes fail at 0 bytes.
+	seenCodecs := map[string]bool{codecNameFromTrack(chosen): true}
+	var fallbacks []SelectedVideoStream
+	for _, cand := range candidates[1:] {
+		if compareVideoRankKey(videoTrackRankKey(cand.ID, cand.Width, cand.Height), chosenKey) != 0 {
+			break
+		}
+		cname := codecNameFromTrack(cand)
+		if seenCodecs[cname] {
+			continue
+		}
+		seenCodecs[cname] = true
+		if stream := buildSelectedVideoStream(cand); len(stream.URLs) > 0 {
+			fallbacks = append(fallbacks, stream)
+		}
 	}
-	return SelectedVideoStream{
-		Quality:     chosen.ID,
-		QualityName: QualityName(chosen.ID),
-		CodecID:     chosen.CodecID,
-		CodecName:   codecNameFromTrack(chosen),
-		Codecs:      chosen.Codecs,
-		Width:       chosen.Width,
-		Height:      chosen.Height,
-		FrameRate:   fr,
-		Bandwidth:   chosen.Bandwidth,
-		URLs:        collectTrackURLs(chosen),
-	}
+	return primary, fallbacks
 }
 
 func selectDashAudio(

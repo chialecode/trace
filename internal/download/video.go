@@ -360,15 +360,21 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		}
 		return fresh, err
 	}
-	videoURLs := func() ([]string, error) {
-		fresh, err := refresh()
-		if err != nil {
-			return nil, err
+	videoURLsFor := func(cand bilibili.SelectedVideoStream) func() ([]string, error) {
+		return func() ([]string, error) {
+			fresh, err := refresh()
+			if err != nil {
+				return nil, err
+			}
+			if fresh.Mode != plan.Mode {
+				return nil, &bilibili.SiteError{Kind: bilibili.ErrKindUnavailable, Message: "续传地址的画质或编码发生变化，已保留断点"}
+			}
+			matched, ok := fresh.VideoStreamMatching(cand.Quality, cand.CodecID, cand.Codecs)
+			if !ok {
+				return nil, &bilibili.SiteError{Kind: bilibili.ErrKindUnavailable, Message: "续传地址的画质或编码发生变化，已保留断点"}
+			}
+			return matched.URLs, nil
 		}
-		if fresh.Mode != plan.Mode || fresh.Video.Quality != plan.Video.Quality || fresh.Video.CodecID != plan.Video.CodecID || fresh.Video.Codecs != plan.Video.Codecs {
-			return nil, &bilibili.SiteError{Kind: bilibili.ErrKindUnavailable, Message: "续传地址的画质或编码发生变化，已保留断点"}
-		}
-		return fresh.Video.URLs, nil
 	}
 	audioURLs := func(original *bilibili.SelectedAudioStream, fallback bool) func() ([]string, error) {
 		return func() ([]string, error) {
@@ -443,20 +449,68 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 	var stagedReadyPath string
 	var stageRelToClean string
 	if plan.Mode == "dash" {
-		// The DASH streams are only material for the MP4: they carry a
-		// temporary name the whole time, so an export folder never shows a
-		// finished-looking file that is not part of the item (remote.md §6.1).
-		legacyV := fmt.Sprintf("P%02d.video-%d-%d.m4s", page.Page, plan.Video.Quality, plan.Video.CodecID)
-		vRel := storage.TempPrefix + legacyV
-		m.adoptLegacyName(t, meta.ItemDir, legacyV, vRel)
-		vPath = filepath.Join(meta.ItemDir, vRel)
-		m.setFileProgress(t, "video_stream", vRel, "downloading", 0, 0, 0)
-		n, hash, err := m.downloadStreamWithRefresh(ctx, plan.Video.URLs, vPath, t, videoURLs)
-		if err != nil {
-			m.markVideoDownloadInterrupted(ctx, t, "video_stream", vRel, err)
-			return err
+		videoCandidates := make([]bilibili.SelectedVideoStream, 0, 1+len(plan.FallbackVideos))
+		videoCandidates = append(videoCandidates, plan.Video)
+		videoCandidates = append(videoCandidates, plan.FallbackVideos...)
+
+		var (
+			chosenVideo bilibili.SelectedVideoStream
+			chosenRel   string
+			n           int64
+			hash        string
+			firstErr    error
+			lastErr     error
+			lastRel     string
+			downloaded  bool
+		)
+		for idx, cand := range videoCandidates {
+			// The DASH streams are only material for the MP4: they carry a
+			// temporary name the whole time, so an export folder never shows a
+			// finished-looking file that is not part of the item (remote.md §6.1).
+			legacyV := fmt.Sprintf("P%02d.video-%d-%d.m4s", page.Page, cand.Quality, cand.CodecID)
+			vRel := storage.TempPrefix + legacyV
+			m.adoptLegacyName(t, meta.ItemDir, legacyV, vRel)
+			candPath := filepath.Join(meta.ItemDir, vRel)
+			m.setFileProgress(t, "video_stream", vRel, "downloading", 0, 0, 0)
+			gotN, gotHash, dErr := m.downloadStreamWithRefresh(ctx, cand.URLs, candPath, t, videoURLsFor(cand))
+			if dErr == nil {
+				chosenVideo = cand
+				chosenRel = vRel
+				vPath = candPath
+				n = gotN
+				hash = gotHash
+				downloaded = true
+				break
+			}
+			if firstErr == nil {
+				firstErr = dErr
+			}
+			lastErr = dErr
+			lastRel = vRel
+			if idx+1 >= len(videoCandidates) || !shouldFallbackBilibiliVideoCodec(ctx, candPath, dErr) {
+				break
+			}
+			nextCand := videoCandidates[idx+1]
+			_ = os.Remove(candPath + ".part")
+			m.removeTempTaskProgress(t, vRel)
+			m.logf("INFO", "download codec fallback: site=bilibili task=%s page=P%02d qn=%d from_codec=%d to_codec=%d",
+				taskLogID(t), page.Page, cand.Quality, cand.CodecID, nextCand.CodecID)
 		}
-		intermediate = append(intermediate, library.MediaFile{Role: "video_stream", Path: vRel, Bytes: n, SHA256: hash})
+		if !downloaded {
+			retErr := selectBilibiliVideoFallbackError(firstErr, lastErr)
+			m.markVideoDownloadInterrupted(ctx, t, "video_stream", lastRel, retErr)
+			return retErr
+		}
+		part.Video = library.PartVideoInfo{
+			Quality:     chosenVideo.Quality,
+			QualityName: chosenVideo.QualityName,
+			CodecID:     chosenVideo.CodecID,
+			Codecs:      chosenVideo.Codecs,
+			Width:       chosenVideo.Width,
+			Height:      chosenVideo.Height,
+			FrameRate:   chosenVideo.FrameRate,
+		}
+		intermediate = append(intermediate, library.MediaFile{Role: "video_stream", Path: chosenRel, Bytes: n, SHA256: hash})
 		if !hasProtectedLocal {
 			meta.Media = mergeMediaFiles(meta.Media, append(newMedia, intermediate...))
 		}
@@ -577,7 +631,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		stageRel := mp4Rel + stageSuffix
 		stagePath := mp4Path + stageSuffix
 		m.setFileProgress(t, "video", mp4Rel, "downloading", 0, 0, 0)
-		if _, _, err = m.downloadStreamWithRefresh(ctx, plan.Video.URLs, stagePath, t, videoURLs); err != nil {
+		if _, _, err = m.downloadStreamWithRefresh(ctx, plan.Video.URLs, stagePath, t, videoURLsFor(plan.Video)); err != nil {
 			if ctx.Err() == nil && !fileOrPartExists(stagePath) {
 				m.removeTempTaskProgress(t, stageRel)
 			}
@@ -671,6 +725,40 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		stamp = stamp && !anyPartAvailableDowngraded(meta.Parts) && !HasPendingBilibiliAudioSidecarDefrag(meta)
 	}
 	return m.saveVideoManifest(t, &meta, stamp)
+}
+
+func hasNonEmptyPartFile(finalPath string) bool {
+	info, err := os.Stat(finalPath + ".part")
+	return err == nil && !info.IsDir() && info.Size() > 0
+}
+
+func shouldFallbackBilibiliVideoCodec(ctx context.Context, finalPath string, err error) bool {
+	if err == nil || ctx.Err() != nil || isStopError(err) || isStorageError(err) {
+		return false
+	}
+	if hasNonEmptyPartFile(finalPath) {
+		return false
+	}
+	switch classifyDownloadError(err) {
+	case bilibili.ErrKindNetwork, bilibili.ErrKindUnavailable, bilibili.ErrKindForbidden:
+		return true
+	default:
+		return false
+	}
+}
+
+func selectBilibiliVideoFallbackError(firstErr, lastErr error) error {
+	if lastErr == nil {
+		return firstErr
+	}
+	if isStopError(lastErr) || isStorageError(lastErr) {
+		return lastErr
+	}
+	var firstNetPause *networkPauseError
+	if firstErr != nil && errors.As(firstErr, &firstNetPause) && classifyDownloadError(lastErr) == bilibili.ErrKindUnavailable {
+		return firstErr
+	}
+	return lastErr
 }
 
 func allPartsExtrasReady(meta library.ItemMetadata, cfg settings.DownloadSettings) bool {

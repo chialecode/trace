@@ -282,12 +282,17 @@ func NewClient(opts ClientOptions) *Client {
 		Transport: mediaTransport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 3 {
-				return errors.New("bilibili: media redirect limit exceeded")
+				return &SiteError{
+					Site:    site.Bilibili,
+					Kind:    ErrKindBlocked,
+					Message: "媒体重定向超过 3 跳上限",
+				}
 			}
 			req.Header.Del("Cookie")
 			req.Header.Del("Authorization")
+			req.Header.Del("X-Csrf-Token")
 			if err := c.ValidateMediaURL(req.URL.String()); err != nil {
-				return fmt.Errorf("bilibili: blocked media redirect host %s", req.URL.Host)
+				return err
 			}
 			return nil
 		},

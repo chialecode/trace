@@ -209,6 +209,7 @@ type Manager struct {
 	onTaskUpdate      func(Task)
 	onTaskBatchUpdate func(action string, tasks []Task)
 	onConflict        func(ConflictNotice)
+	logFn             func(level, msg string)
 	notifyMu          sync.Mutex
 	lastNotify        map[string]taskNotification
 	taskFaults        sync.Map
@@ -371,6 +372,25 @@ func (m *Manager) SetManualProbeResultHandler(fn func(siteID site.ID, err error)
 	m.mu.Lock()
 	m.onManualProbeResult = fn
 	m.mu.Unlock()
+}
+
+// SetLogFunc registers a runtime log sink for sanitized download diagnostics.
+func (m *Manager) SetLogFunc(fn func(level, msg string)) {
+	m.mu.Lock()
+	m.logFn = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) logf(level, format string, args ...any) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	fn := m.logFn
+	m.mu.Unlock()
+	if fn != nil {
+		fn(level, fmt.Sprintf(format, args...))
+	}
 }
 
 // Wake nudges the download dispatcher (for example right after a site's backoff

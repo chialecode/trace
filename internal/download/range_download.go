@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -57,6 +58,8 @@ type segmentResult struct {
 	done            bool
 	truncatedToZero bool
 	finalHost       string
+	redirectBlocked bool
+	redirectStatus  int
 }
 
 type rangeDownloadSpec struct {
@@ -194,8 +197,10 @@ func (m *Manager) downloadRangeWithRefresh(
 	isUnavailable := site.IsKind(err, site.ErrKindUnavailable)
 	isExpired := site.IsKind(err, site.ErrKindForbidden) || isUnavailable
 	isZeroByteNet := isZeroByteNetworkRetryExhausted(n, err, failedHosts)
-	// Refresh at most once when URLs expired (403, 404, 410) or when all initial
-	// CDN mirrors failed with network errors at 0 bytes (dead-mirror recovery).
+	isRedirectBlocked := isUnavailable && isRedirectBlockedUnavailable(err)
+	// Refresh at most once when URLs expired (403, 404, 410), all CDN
+	// candidates redirected off-allowlist, or all initial CDN mirrors
+	// failed with network errors at 0 bytes (dead-mirror recovery).
 	if isExpired || isZeroByteNet {
 		freshURLs, rErr := refreshURLs()
 		if rErr != nil {
@@ -211,8 +216,12 @@ func (m *Manager) downloadRangeWithRefresh(
 			return 0, "", "", err
 		}
 		// Skip redundant second downloadRange when refresh returned only URLs
-		// that already failed (e.g. identical 404 URLs or unchanged dead mirrors).
+		// that already failed (e.g. identical 404 URLs, or freshly signed URLs
+		// targeting the exact same dead/redirect-blocked hosts).
 		if (isUnavailable || isZeroByteNet) && allURLsAlreadyTried(freshURLs, urls) {
+			return 0, "", "", err
+		}
+		if (isZeroByteNet || isRedirectBlocked) && allValidURLsOnFailedHosts(freshURLs, failedHosts, spec.validateURL) {
 			return 0, "", "", err
 		}
 		ordered := deprioritizeFailedHosts(freshURLs, failedHosts)
@@ -230,6 +239,138 @@ func isZeroByteNetworkRetryExhausted(offset int64, err error, failedHosts map[st
 		return true
 	}
 	return classifyDownloadError(err) == site.ErrKindNetwork
+}
+
+func isRedirectBlockedUnavailable(err error) bool {
+	var se *site.Error
+	if !errors.As(err, &se) || se == nil || se.Kind != site.ErrKindUnavailable || se.Err == nil {
+		return false
+	}
+	return site.IsKind(se.Err, site.ErrKindBlocked)
+}
+
+func allValidURLsOnFailedHosts(freshURLs []string, failedHosts map[string]bool, validateURL func(string) error) bool {
+	if len(failedHosts) == 0 {
+		return false
+	}
+	for _, raw := range freshURLs {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if validateURL != nil && validateURL(raw) != nil {
+			continue
+		}
+		if !urlMatchesFailedHost(raw, failedHosts) {
+			return false
+		}
+	}
+	// Every valid refreshed URL landed on a host already proven failed (or all
+	// refreshed URLs failed validation), so a second full attempt is redundant.
+	return true
+}
+
+var reDownloadLogURL = regexp.MustCompile(`(?i)https?://[^\s"'<>` + "`" + `]+`)
+
+func sanitizeDownloadLogCause(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := ""
+	var se *site.Error
+	if errors.As(err, &se) && se != nil {
+		msg = se.Error()
+		if se.Err != nil {
+			inner := site.UnwrapURLError(se.Err).Error()
+			if inner != "" && !strings.Contains(msg, inner) {
+				msg += ": " + inner
+			}
+		}
+	} else {
+		msg = site.UnwrapURLError(err).Error()
+	}
+	msg = reDownloadLogURL.ReplaceAllString(msg, "[URL]")
+	msg = strings.Join(strings.Fields(msg), " ")
+	if runes := []rune(msg); len(runes) > 240 {
+		msg = string(runes[:240])
+	}
+	return msg
+}
+
+func addFailedHost(failedHosts map[string]bool, rawURL, finalHost string) {
+	if failedHosts == nil {
+		return
+	}
+	if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil {
+		if h := strings.ToLower(strings.TrimSpace(u.Host)); h != "" {
+			failedHosts[h] = true
+		}
+		port := u.Port()
+		if port == "" || port == "80" || port == "443" {
+			if hn := strings.ToLower(strings.TrimSpace(u.Hostname())); hn != "" {
+				failedHosts[hn] = true
+			}
+		}
+		if fh := strings.ToLower(strings.TrimSpace(finalHost)); fh != "" && fh != strings.ToLower(strings.TrimSpace(u.Hostname())) {
+			failedHosts[fh] = true
+		}
+		return
+	}
+	if fh := strings.ToLower(strings.TrimSpace(finalHost)); fh != "" {
+		failedHosts[fh] = true
+	}
+}
+
+func taskLogID(t *Task) string {
+	if t == nil {
+		return "-"
+	}
+	if id := strings.TrimSpace(t.TaskID); id != "" {
+		return id
+	}
+	if t.ProgressOwner != nil {
+		if id := strings.TrimSpace(t.ProgressOwner.TaskID); id != "" {
+			return id
+		}
+	}
+	return "-"
+}
+
+func (m *Manager) logDownloadAttemptFailure(
+	siteID site.ID,
+	t *Task,
+	relFile string,
+	offset int64,
+	rawURL string,
+	finalHost string,
+	attempt int,
+	errKind string,
+	httpStatus int,
+	err error,
+) {
+	originHost := ""
+	if u, pErr := url.Parse(strings.TrimSpace(rawURL)); pErr == nil {
+		originHost = strings.ToLower(strings.TrimSpace(u.Hostname()))
+	}
+	host := strings.ToLower(strings.TrimSpace(finalHost))
+	if host == "" {
+		host = originHost
+	}
+	if host == "" {
+		host = "-"
+	}
+	siteLabel := strings.TrimSpace(string(siteID))
+	if siteLabel == "" {
+		siteLabel = "-"
+	}
+	cause := sanitizeDownloadLogCause(err)
+	if originHost != "" && originHost != host {
+		m.logf("WARN", "download segment fail: site=%s task=%s file=%s host=%s origin_host=%s offset=%d attempt=%d kind=%s http=%d cause=%s",
+			siteLabel, taskLogID(t), relFile, host, originHost, offset, attempt, errKind, httpStatus, cause)
+		return
+	}
+	m.logf("WARN", "download segment fail: site=%s task=%s file=%s host=%s offset=%d attempt=%d kind=%s http=%d cause=%s",
+		siteLabel, taskLogID(t), relFile, host, offset, attempt, errKind, httpStatus, cause)
 }
 
 func allURLsAlreadyTried(freshURLs, triedURLs []string) bool {
@@ -437,25 +578,16 @@ func (m *Manager) downloadRangeAttempt(
 	var contentType string
 	urlIdx := 0
 	segRetries := 0
+	redirectBlockedCount := 0
 	fullResets := 0
 	var lastErr error
+	var lastRecoverableErr error
 	var failedHosts map[string]bool
 	recordFailedHost := func(rawURL, finalHost string) {
 		if failedHosts == nil {
 			failedHosts = make(map[string]bool)
 		}
-		if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil {
-			if h := strings.ToLower(strings.TrimSpace(u.Host)); h != "" {
-				failedHosts[h] = true
-			}
-			if fh := strings.ToLower(strings.TrimSpace(finalHost)); fh != "" && fh != strings.ToLower(strings.TrimSpace(u.Hostname())) {
-				failedHosts[fh] = true
-			}
-			return
-		}
-		if fh := strings.ToLower(strings.TrimSpace(finalHost)); fh != "" {
-			failedHosts[fh] = true
-		}
+		addFailedHost(failedHosts, rawURL, finalHost)
 	}
 
 	for {
@@ -492,6 +624,8 @@ func (m *Manager) downloadRangeAttempt(
 				}
 			}
 			segRetries = 0
+			redirectBlockedCount = 0
+			lastRecoverableErr = nil
 			if res.done || (totalSize > 0 && offset >= totalSize) {
 				break
 			}
@@ -506,9 +640,43 @@ func (m *Manager) downloadRangeAttempt(
 			httpStatus = se.HTTPStatus
 		}
 
+		// Per-candidate blocked redirect (e.g. a VOD mirror returning 302 to an
+		// off-allowlist third-party domain): record the actual blocked redirect
+		// target host and rotate single-pass across remaining candidate URLs
+		// without sleeping. Dial-time private/loopback IP blocks have
+		// redirectBlocked == false and still stop immediately below.
+		if res.redirectBlocked {
+			if httpStatus == 0 && res.redirectStatus > 0 {
+				httpStatus = res.redirectStatus
+			}
+			segRetries++
+			urlIdx++
+			redirectBlockedCount++
+			recordFailedHost(targetURL, res.finalHost)
+			m.recordAttemptHost(t, attemptFile, offset, targetURL, res.finalHost, segRetries, errKind, httpStatus)
+			m.logDownloadAttemptFailure(spec.site, t, attemptFile, offset, targetURL, res.finalHost, segRetries, errKind, httpStatus, err)
+			if segRetries >= len(cleanURLs) {
+				if redirectBlockedCount == segRetries && spec.allRejectedMsg != "" {
+					return offset, "", "", failedHosts, &site.Error{
+						Site:       spec.site,
+						Kind:       site.ErrKindUnavailable,
+						HTTPStatus: httpStatus,
+						Message:    spec.allRejectedMsg,
+						Err:        lastErr,
+					}
+				}
+				if lastRecoverableErr != nil {
+					return offset, "", "", failedHosts, lastRecoverableErr
+				}
+				return offset, "", "", failedHosts, lastErr
+			}
+			continue
+		}
+
 		// Risk control (412 / -352 / -412), rate limit (429), auth required (401), blocked, schema changed, or storage: stop immediately without retry.
 		if errKind == site.ErrKindRiskControl || errKind == site.ErrKindRateLimited || errKind == site.ErrKindAuthRequired || errKind == site.ErrKindBlocked || errKind == site.ErrKindSchemaChanged || isStorageError(err) {
 			m.recordAttemptHost(t, attemptFile, offset, targetURL, res.finalHost, segRetries+1, errKind, httpStatus)
+			m.logDownloadAttemptFailure(spec.site, t, attemptFile, offset, targetURL, res.finalHost, segRetries+1, errKind, httpStatus, err)
 			return offset, "", "", failedHosts, err
 		}
 
@@ -518,8 +686,10 @@ func (m *Manager) downloadRangeAttempt(
 			totalSize = -1
 			fullResets++
 			urlIdx++
+			lastRecoverableErr = err
 			recordFailedHost(targetURL, res.finalHost)
 			m.recordAttemptHost(t, attemptFile, offset, targetURL, res.finalHost, fullResets, site.ErrKindNetwork, http.StatusOK)
+			m.logDownloadAttemptFailure(spec.site, t, attemptFile, offset, targetURL, res.finalHost, fullResets, site.ErrKindNetwork, http.StatusOK, err)
 			if fullResets >= 5 {
 				return offset, "", "", failedHosts, &networkPauseError{
 					message: "已暂停（网络）：节点不支持分段续传且重试已达上限",
@@ -533,8 +703,10 @@ func (m *Manager) downloadRangeAttempt(
 		if errKind == site.ErrKindForbidden || errKind == site.ErrKindUnavailable {
 			segRetries++
 			urlIdx++
+			lastRecoverableErr = err
 			recordFailedHost(targetURL, res.finalHost)
 			m.recordAttemptHost(t, attemptFile, offset, targetURL, res.finalHost, segRetries, errKind, httpStatus)
+			m.logDownloadAttemptFailure(spec.site, t, attemptFile, offset, targetURL, res.finalHost, segRetries, errKind, httpStatus, err)
 			if segRetries >= len(cleanURLs) {
 				return offset, "", "", failedHosts, lastErr
 			}
@@ -548,8 +720,10 @@ func (m *Manager) downloadRangeAttempt(
 		}
 		segRetries++
 		urlIdx++
+		lastRecoverableErr = err
 		recordFailedHost(targetURL, res.finalHost)
 		m.recordAttemptHost(t, attemptFile, offset, targetURL, res.finalHost, segRetries, errKind, httpStatus)
+		m.logDownloadAttemptFailure(spec.site, t, attemptFile, offset, targetURL, res.finalHost, segRetries, errKind, httpStatus, err)
 		if segRetries >= 5 {
 			return offset, "", "", failedHosts, &networkPauseError{
 				message: "已暂停（网络）：分段重试已达上限",
@@ -645,10 +819,15 @@ func (m *Manager) fetchRangeSegment(
 		finalHost = strings.TrimSpace(resp.Request.URL.Hostname())
 	}
 	if err != nil {
+		isRedirectResp := resp != nil && resp.StatusCode >= 300 && resp.StatusCode < 400
+		redirectStatus := 0
+		if isRedirectResp {
+			redirectStatus = resp.StatusCode
+		}
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
 		}
-		if finalHost == "" {
+		if isRedirectResp || finalHost == "" {
 			var ue *url.Error
 			if errors.As(err, &ue) && ue.URL != "" {
 				if parsed, pErr := url.Parse(ue.URL); pErr == nil && parsed.Hostname() != "" {
@@ -658,7 +837,12 @@ func (m *Manager) fetchRangeSegment(
 		}
 		var se *site.Error
 		if errors.As(err, &se) {
-			return segmentResult{newOffset: offset, finalHost: finalHost}, "", se
+			return segmentResult{
+				newOffset:       offset,
+				finalHost:       finalHost,
+				redirectBlocked: isRedirectResp && se.Kind == site.ErrKindBlocked,
+				redirectStatus:  redirectStatus,
+			}, "", se
 		}
 		return segmentResult{newOffset: offset, finalHost: finalHost}, "", &site.Error{
 			Site:     spec.site,
