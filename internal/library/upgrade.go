@@ -24,6 +24,7 @@ func (s *Store) UpgradeCandidates(limit int) ([]ItemMetadata, error) {
 		FROM library_items
 		WHERE site = 'bilibili' AND kind = 'video'
 			AND ` + notArchivedSnapshotSQL + `
+			AND ` + notSyntheticLocalSQL + `
 			AND NOT ` + pausedAutoRecheckActiveSQL() + `
 	`)
 	if err != nil {
@@ -49,7 +50,7 @@ func (s *Store) UpgradeCandidates(limit int) ([]ItemMetadata, error) {
 		meta.TotalBytes = totalBytes
 		meta.UpgradeAvailable = upAvail == 1
 		meta.UpgradeHint = upHint
-		if IsAutoRecheckSkipped(meta) {
+		if meta.IsSyntheticLocal() || IsAutoRecheckSkipped(meta) {
 			continue
 		}
 		items = append(items, meta)
@@ -99,7 +100,7 @@ func (s *Store) CheckUpgradeKeys(ctx context.Context, client *bilibili.Client, k
 			if err != nil {
 				return nil, &bilibili.SiteError{Kind: "storage", Message: "读取缓存记录失败", Err: err}
 			}
-			if ok && m.Kind == "video" && !m.IsArchivedSnapshot() {
+			if ok && m.Kind == "video" && !m.IsArchivedSnapshot() && !m.IsSyntheticLocal() {
 				candidates = append(candidates, m)
 			}
 		}
