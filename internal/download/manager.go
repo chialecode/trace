@@ -1498,7 +1498,9 @@ func (m *Manager) resumeInternal(taskID string, manualProbe bool) (Task, error) 
 	if err == nil {
 		n, _ := res.RowsAffected()
 		if n > 0 && hasCurrentRow && filesChanged {
-			cleanPrunedTaskPartFiles(prevTask, prunedFiles)
+			if _, running := m.activeRun[taskID]; !running {
+				cleanPrunedTaskPartFiles(prevTask, prunedFiles)
+			}
 		}
 		if manualProbe && (n > 0 || currentStatus == "queued") {
 			if m.manualProbeTasks == nil {
@@ -1700,6 +1702,7 @@ func (m *Manager) RetryActionable(allowedSites map[string]bool) (BatchRetryResul
 		}
 		now := time.Now().UTC().Format(time.RFC3339)
 		type prunedCleanup struct {
+			taskID string
 			before Task
 			kept   []TaskFileProgress
 		}
@@ -1751,16 +1754,13 @@ func (m *Manager) RetryActionable(allowedSites map[string]bool) (BatchRetryResul
 				updated = append(updated, cand)
 				retriedIDs = append(retriedIDs, cand.taskID)
 				if scanErr == nil && filesChanged {
-					toClean = append(toClean, prunedCleanup{before: prevRow, kept: prunedFiles})
+					toClean = append(toClean, prunedCleanup{taskID: cand.taskID, before: prevRow, kept: prunedFiles})
 				}
 			}
 		}
 		if commitErr := tx.Commit(); commitErr != nil {
 			m.mu.Unlock()
 			return BatchRetryResult{}, commitErr
-		}
-		for _, item := range toClean {
-			cleanPrunedTaskPartFiles(item.before, item.kept)
 		}
 		probedBackedOffSite := make(map[site.ID]bool)
 		nowCheck := time.Now().UTC()
@@ -1790,6 +1790,11 @@ func (m *Manager) RetryActionable(allowedSites map[string]bool) (BatchRetryResul
 						probedBackedOffSite[sid] = true
 					}
 				}
+			}
+		}
+		for _, item := range toClean {
+			if _, running := m.activeRun[item.taskID]; !running {
+				cleanPrunedTaskPartFiles(item.before, item.kept)
 			}
 		}
 		res.Retried = len(retriedIDs)

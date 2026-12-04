@@ -1066,7 +1066,7 @@ func isPauseOrStopDownloadError(ctx context.Context, err error) bool {
 // without clobbering it to "failed" or copying task-level cover bytes, while
 // real failures record a sanitized per-file error.
 func (m *Manager) markVideoDownloadInterrupted(ctx context.Context, t *Task, role, relPath string, err error) {
-	if t == nil {
+	if t == nil || err == nil {
 		return
 	}
 	if isPauseOrStopDownloadError(ctx, err) {
@@ -1230,7 +1230,7 @@ func pruneTaskFilesForRetry(t Task) ([]TaskFileProgress, bool) {
 		}
 		onDisk := taskFileExistsOnDisk(t.ItemDir, f)
 		if isTempStagingPath(f.Path) {
-			if f.Status != "failed" && onDisk && taskFileOwned(f) {
+			if (!isFailedOrPartial || f.Status != "failed") && onDisk && taskFileOwned(f) {
 				if !f.Owned || f.Status != "waiting" || f.SpeedBps != 0 || f.Error != "" {
 					f.Owned = true
 					f.Status = "waiting"
