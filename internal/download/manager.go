@@ -1476,6 +1476,7 @@ func (m *Manager) resumeInternal(taskID string, manualProbe bool) (Task, error) 
 		res sql.Result
 		err error
 	)
+	prevTask := currentTask
 	prunedFiles, filesChanged := pruneTaskFilesForRetry(currentTask)
 	if hasCurrentRow && (filesChanged || currentStatus == "failed" || currentStatus == "partial") {
 		currentTask.Files = prunedFiles
@@ -1496,6 +1497,11 @@ func (m *Manager) resumeInternal(taskID string, manualProbe bool) (Task, error) 
 	}
 	if err == nil {
 		n, _ := res.RowsAffected()
+		if n > 0 && hasCurrentRow && filesChanged {
+			if _, running := m.activeRun[taskID]; !running {
+				cleanPrunedTaskPartFiles(prevTask, prunedFiles)
+			}
+		}
 		if manualProbe && (n > 0 || currentStatus == "queued") {
 			if m.manualProbeTasks == nil {
 				m.manualProbeTasks = make(map[string]bool)
@@ -1695,13 +1701,20 @@ func (m *Manager) RetryActionable(allowedSites map[string]bool) (BatchRetryResul
 			return BatchRetryResult{}, txErr
 		}
 		now := time.Now().UTC().Format(time.RFC3339)
+		type prunedCleanup struct {
+			taskID string
+			before Task
+			kept   []TaskFileProgress
+		}
 		var updated []retryCandidate
+		var toClean []prunedCleanup
 		for _, cand := range candidates {
 			var (
 				execRes sql.Result
 				execErr error
 			)
 			candRow, scanErr := scanTask(tx.QueryRow(`SELECT`+taskSelectColumns+` FROM download_tasks WHERE task_id = ?`, cand.taskID))
+			prevRow := candRow
 			prunedFiles, filesChanged := pruneTaskFilesForRetry(candRow)
 			if scanErr == nil && (filesChanged || candRow.Status == "failed" || candRow.Status == "partial") {
 				candRow.Files = prunedFiles
@@ -1740,6 +1753,9 @@ func (m *Manager) RetryActionable(allowedSites map[string]bool) (BatchRetryResul
 			if n, _ := execRes.RowsAffected(); n > 0 {
 				updated = append(updated, cand)
 				retriedIDs = append(retriedIDs, cand.taskID)
+				if scanErr == nil && filesChanged {
+					toClean = append(toClean, prunedCleanup{taskID: cand.taskID, before: prevRow, kept: prunedFiles})
+				}
 			}
 		}
 		if commitErr := tx.Commit(); commitErr != nil {
@@ -1774,6 +1790,11 @@ func (m *Manager) RetryActionable(allowedSites map[string]bool) (BatchRetryResul
 						probedBackedOffSite[sid] = true
 					}
 				}
+			}
+		}
+		for _, item := range toClean {
+			if _, running := m.activeRun[item.taskID]; !running {
+				cleanPrunedTaskPartFiles(item.before, item.kept)
 			}
 		}
 		res.Retried = len(retriedIDs)

@@ -1043,6 +1043,66 @@ func recalculateTaskProgress(t *Task) {
 	}
 }
 
+func isPauseOrStopDownloadError(ctx context.Context, err error) bool {
+	if ctx != nil && ctx.Err() != nil {
+		return true
+	}
+	if err == nil {
+		return false
+	}
+	var netPause *networkPauseError
+	if errors.As(err, &netPause) {
+		return true
+	}
+	if isSiteStopError(err) {
+		return true
+	}
+	k := classifyDownloadError(err)
+	return k == site.ErrKindQuota || k == site.ErrKindBackoff
+}
+
+// markVideoDownloadInterrupted updates video file progress after a download
+// interruption: pause/stop errors preserve the file's own byte checkpoint
+// without clobbering it to "failed" or copying task-level cover bytes, while
+// real failures record a sanitized per-file error.
+func (m *Manager) markVideoDownloadInterrupted(ctx context.Context, t *Task, role, relPath string, err error) {
+	if t == nil || err == nil {
+		return
+	}
+	if isPauseOrStopDownloadError(ctx, err) {
+		relID := taskFileIdentity(relPath)
+		for i := range t.Files {
+			fid := taskFileIdentity(t.Files[i].Path)
+			if fid == relID || trimStagingSuffixes(t.Files[i].Path) == relID {
+				t.Files[i].SpeedBps = 0
+			}
+		}
+		return
+	}
+	m.setFileError(t, role, relPath, err.Error())
+}
+
+func taskExactFileExistsOnDisk(itemDir string, f TaskFileProgress) bool {
+	root := itemDir
+	rel := f.Path
+	if f.ItemDir != "" {
+		root = f.ItemDir
+	}
+	if strings.TrimSpace(root) == "" || isSwapStageDir(root) {
+		return false
+	}
+	rel = filepath.ToSlash(strings.TrimSpace(rel))
+	if rel == "" || isStageSubpath(rel) {
+		return false
+	}
+	full, err := library.ResolveItemPath(root, rel)
+	if err != nil {
+		return false
+	}
+	info, sErr := os.Lstat(full)
+	return sErr == nil && !info.IsDir()
+}
+
 func taskFileExistsOnDisk(itemDir string, f TaskFileProgress) bool {
 	root := itemDir
 	rel := f.Path
@@ -1057,8 +1117,16 @@ func taskFileExistsOnDisk(itemDir string, f TaskFileProgress) bool {
 		return false
 	}
 	candidates := []string{rel}
-	if !strings.HasSuffix(rel, storage.TempSuffix) {
+	if !strings.HasSuffix(rel, storage.TempSuffix+storage.TempSuffix) {
 		candidates = append(candidates, rel+storage.TempSuffix)
+	}
+	if !isTempStagingPath(rel) && !strings.HasSuffix(rel, storage.TempSuffix) && taskFileOwned(f) {
+		candidates = append(candidates,
+			rel+stageSuffix,
+			rel+stageSuffix+storage.TempSuffix,
+			rel+origSuffix,
+			rel+origSuffix+storage.TempSuffix,
+		)
 	}
 	for _, cand := range candidates {
 		full, err := library.ResolveItemPath(root, cand)
@@ -1162,10 +1230,19 @@ func pruneTaskFilesForRetry(t Task) ([]TaskFileProgress, bool) {
 		}
 		onDisk := taskFileExistsOnDisk(t.ItemDir, f)
 		if isTempStagingPath(f.Path) {
-			if isFailedOrPartial || !onDisk {
+			if (!isFailedOrPartial || f.Status != "failed") && onDisk && taskFileOwned(f) {
+				if !f.Owned || f.Status != "waiting" || f.SpeedBps != 0 || f.Error != "" {
+					f.Owned = true
+					f.Status = "waiting"
+					f.SpeedBps = 0
+					f.Error = ""
+					changed = true
+				}
+				out = append(out, f)
+			} else {
 				changed = true
-				continue
 			}
+			continue
 		}
 		if strings.HasSuffix(filepath.ToSlash(f.Path), storage.TempSuffix) && !onDisk {
 			changed = true
@@ -1173,6 +1250,7 @@ func pruneTaskFilesForRetry(t Task) ([]TaskFileProgress, bool) {
 		}
 		if (f.Status == "waiting" || f.Status == "downloading" || f.Status == "verifying") && (isFailedOrPartial || !onDisk) {
 			if onDisk && taskFileOwned(f) {
+				f.Owned = true
 				f.Status = "waiting"
 				f.SpeedBps = 0
 				f.Error = ""
@@ -1184,6 +1262,19 @@ func pruneTaskFilesForRetry(t Task) ([]TaskFileProgress, bool) {
 			continue
 		}
 		if f.Status == "failed" {
+			if onDisk && taskFileOwned(f) {
+				f.Owned = true
+				f.Status = "waiting"
+				f.SpeedBps = 0
+				f.Error = ""
+				if !taskExactFileExistsOnDisk(t.ItemDir, f) {
+					f.DownloadedBytes = 0
+					f.TotalBytes = 0
+				}
+				changed = true
+				out = append(out, f)
+				continue
+			}
 			if isFailedOrPartial && !onDisk {
 				changed = true
 				continue
@@ -1212,8 +1303,14 @@ func sanitizeAndRecomputeTerminalTask(t *Task) {
 			if isSwapStageDir(f.ItemDir) || isStageSubpath(f.Path) {
 				continue
 			}
-			if isTempStagingPath(f.Path) && !taskFileExistsOnDisk(t.ItemDir, f) {
-				continue
+			if isTempStagingPath(f.Path) {
+				if !taskFileExistsOnDisk(t.ItemDir, f) {
+					continue
+				}
+				if f.Status == "downloading" || f.Status == "verifying" {
+					f.Status = "waiting"
+					f.SpeedBps = 0
+				}
 			}
 			if strings.HasSuffix(filepath.ToSlash(f.Path), storage.TempSuffix) && !taskFileExistsOnDisk(t.ItemDir, f) {
 				continue
@@ -1437,15 +1534,46 @@ func (m *Manager) fillPartialReason(task *Task) {
 // Register task ownership before creating any file. A pre-existing name with
 // no task checkpoint or manifest is a user file, and must never be replaced.
 func (m *Manager) claimTaskFile(t *Task, root, rel, finalPath string) error {
+	relID := taskFileIdentity(rel)
+	baseRel := ""
+	baseID := ""
+	if isTempStagingPath(rel) {
+		if trimmed := trimStagingSuffixes(rel); trimmed != "" && trimmed != rel {
+			baseRel = trimmed
+			baseID = taskFileIdentity(trimmed)
+		}
+	}
+	matchesRelOrOwnedBase := func(existingPath string) bool {
+		id := taskFileIdentity(existingPath)
+		return id == relID || (baseID != "" && id == baseID)
+	}
+
 	owned := false
+	sameTaskRoot := t.ItemDir == "" || sameTaskDir(t.ItemDir, root)
 	for _, file := range t.Files {
-		if taskFileIdentity(file.Path) == taskFileIdentity(rel) && taskFileOwned(file) {
+		fileRoot := t.ItemDir
+		if file.ItemDir != "" {
+			fileRoot = file.ItemDir
+		}
+		if fileRoot != "" && !sameTaskDir(fileRoot, root) {
+			continue
+		}
+		if !sameTaskRoot && file.ItemDir == "" {
+			continue
+		}
+		if matchesRelOrOwnedBase(file.Path) && taskFileOwned(file) {
 			owned = true
 		}
 	}
 	if t.ProgressOwner != nil {
+		ownerRelID := taskFileIdentity(t.ProgressPrefix + rel)
+		ownerBaseID := ""
+		if baseRel != "" {
+			ownerBaseID = taskFileIdentity(t.ProgressPrefix + baseRel)
+		}
 		for _, file := range t.ProgressOwner.Files {
-			if taskFileIdentity(file.Path) == taskFileIdentity(t.ProgressPrefix+rel) && strings.EqualFold(file.ItemDir, root) && taskFileOwned(file) {
+			id := taskFileIdentity(file.Path)
+			if (id == ownerRelID || (ownerBaseID != "" && id == ownerBaseID)) && sameTaskDir(file.ItemDir, root) && taskFileOwned(file) {
 				owned = true
 			}
 		}
@@ -1453,9 +1581,9 @@ func (m *Manager) claimTaskFile(t *Task, root, rel, finalPath string) error {
 	if m.lib != nil {
 		if meta, ok, err := m.lib.GetItem(t.ItemKey); err != nil {
 			return err
-		} else if ok && strings.EqualFold(meta.ItemDir, root) {
+		} else if ok && sameTaskDir(meta.ItemDir, root) {
 			for _, file := range meta.Media {
-				if taskFileIdentity(file.Path) == taskFileIdentity(rel) {
+				if matchesRelOrOwnedBase(file.Path) {
 					owned = true
 				}
 			}
@@ -1464,7 +1592,11 @@ func (m *Manager) claimTaskFile(t *Task, root, rel, finalPath string) error {
 	if !owned {
 		for _, p := range []string{finalPath, finalPath + ".part"} {
 			if _, err := os.Lstat(p); err == nil {
-				return &bilibili.SiteError{Kind: "storage", Message: "目标文件已存在且未由本任务登记，已保留原文件"}
+				return &site.Error{
+					Site:    normalizeDownloadSite(t.Site),
+					Kind:    site.ErrKindStorage,
+					Message: "目标文件已存在且未由本任务登记，已保留原文件",
+				}
 			} else if !os.IsNotExist(err) {
 				return err
 			}
@@ -1472,7 +1604,7 @@ func (m *Manager) claimTaskFile(t *Task, root, rel, finalPath string) error {
 	}
 	found := false
 	for i := range t.Files {
-		if taskFileIdentity(t.Files[i].Path) == taskFileIdentity(rel) {
+		if taskFileIdentity(t.Files[i].Path) == relID {
 			t.Files[i].Owned = true
 			found = true
 		}
@@ -1594,6 +1726,17 @@ func cleanTaskPartFiles(t Task) {
 	cleanTaskPartFilesExcluding(t, nil)
 }
 
+func cleanPrunedTaskPartFiles(before Task, kept []TaskFileProgress) {
+	if before.ItemDir == "" || len(before.Files) == 0 {
+		return
+	}
+	keptIdentities := make(map[string]bool, len(kept))
+	for _, f := range kept {
+		keptIdentities[taskFileIdentity(f.Path)] = true
+	}
+	cleanTaskPartFilesExcluding(before, keptIdentities)
+}
+
 func cleanTaskPartFilesExcluding(t Task, excludeIdentities map[string]bool) {
 	if t.ItemDir == "" {
 		return
@@ -1613,11 +1756,23 @@ func cleanTaskPartFilesExcluding(t Task, excludeIdentities map[string]bool) {
 		if !taskFileOwned(file) || file.Status == "skipped" || (file.Status == "completed" && !isTemp) {
 			continue
 		}
-		candidates := []string{rel + ".part", rel + ".part.part", rel + ".raw", rel + ".raw.part", rel + stageSuffix, rel + stageSuffix + ".part"}
+		candidates := []string{
+			rel + ".part",
+			rel + ".part.part",
+			rel + ".raw",
+			rel + ".raw.part",
+			rel + stageSuffix,
+			rel + stageSuffix + ".part",
+			rel + origSuffix,
+			rel + origSuffix + ".part",
+		}
 		if isTemp {
 			candidates = append(candidates, rel)
 		}
 		for _, pending := range candidates {
+			if len(excludeIdentities) > 0 && (excludeIdentities[taskFileIdentity(pending)] || excludeIdentities[taskFileIdentity(taskFileIdentity(pending))]) {
+				continue
+			}
 			partPath, err := library.ResolveItemPath(root, pending)
 			if err == nil {
 				_ = os.Remove(partPath)

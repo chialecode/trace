@@ -764,7 +764,7 @@ func (m *Manager) executeXSingleVideoTask(
 			if ctx.Err() == nil && !fileOrPartExists(stagingPath) {
 				m.removeTempTaskProgress(t, rawRel)
 			}
-			m.setFileProgress(t, "video", videoRel, "failed", t.BytesDownloaded, t.TotalBytes, 0)
+			m.markVideoDownloadInterrupted(ctx, t, "video", videoRel, dlErr)
 			return dlErr
 		}
 
