@@ -616,6 +616,13 @@ func TestSubscriptionGridParseStatusLogsAndTaskRemoval(t *testing.T) {
 	}
 	app.Navigate(RouteTasks)
 	tt.Frame()
+	if _, ok := tt.Find("移除任务：task-fail-1"); ok {
+		t.Fatal("failed task must NOT appear on 进行中 › 下载任务")
+	}
+	if err := tt.Click("下载空态跳转待处理"); err != nil {
+		t.Fatalf("expected empty-state jump to 待处理 on 进行中 › 下载任务: %v", err)
+	}
+	tt.Frame()
 	if _, ok := tt.Find("原因 [network]：分段连接超时"); !ok {
 		t.Fatal("expected inline LastError reason on failed task row")
 	}

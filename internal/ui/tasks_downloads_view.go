@@ -435,25 +435,40 @@ func (a *App) ignoreTaskAndExcludeAction(taskID string) {
 	a.finishTaskAction(err)
 }
 
+// activeDownloadTasks returns download tasks shown in Tasks › 进行中 › 下载任务:
+// strictly mutually exclusive with download.IsAttentionTask (待处理), keeping
+// running, queued, user-paused, completed, and canceled tasks so no task is
+// duplicated across 进行中 and 待处理 or dropped from the UI.
+func (a *App) activeDownloadTasks() []download.Task {
+	var out []download.Task
+	for _, t := range a.Tasks {
+		if !download.IsAttentionTask(t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func (a *App) attentionDownloadTaskCount() int {
+	n := 0
+	for _, t := range a.Tasks {
+		if download.IsAttentionTask(t) {
+			n++
+		}
+	}
+	return n
+}
+
 func (a *App) renderTasksDownloadsView(c *ui.Context) {
 	ui.Column(c).Grow(1).FillWidth().ClipX().Children(func() {
-		retryable := 0
-		degradedLocal := 0
+		visibleTasks := a.activeDownloadTasks()
 		finished := 0
-		for _, t := range a.Tasks {
-			if download.IsBatchRetryableTask(t) {
-				retryable++
-			}
-			if download.IsDegradedTask(t) {
-				if _, hasLocal := a.lookupTaskLocalItemMeta(t); hasLocal {
-					degradedLocal++
-				}
-			}
+		for _, t := range visibleTasks {
 			if t.Status == "completed" || t.Status == "canceled" {
 				finished++
 			}
 		}
-		hasToolbar := len(a.UpgradeCandidates) > 0 || a.TaskActionError != "" || retryable > 0 || degradedLocal > 0 || finished > 0
+		hasToolbar := len(a.UpgradeCandidates) > 0 || a.TaskActionError != "" || finished > 0
 		if hasToolbar {
 			ui.Column(c).FillWidth().Padding(16, 16, 8, 16).Gap(10).Shrink(0).ClipX().Children(func() {
 				if len(a.UpgradeCandidates) > 0 {
@@ -483,44 +498,50 @@ func (a *App) renderTasksDownloadsView(c *ui.Context) {
 				if a.TaskActionError != "" {
 					renderErrorBanner(c, "", a.TaskActionError, nil)
 				}
-				if retryable > 0 || degradedLocal > 0 || finished > 0 {
+				if finished > 0 {
 					ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Gap(8).Wrap().ClipX().Children(func() {
-						if degradedLocal > 0 {
-							if OutlinePillButton(c, fmt.Sprintf("全部保留本地（%d）", degradedLocal), "下载任务：全部保留本地").Clicked() {
-								a.keepLocalAllDegradedTasksAction()
-							}
-						}
-						if retryable > 0 {
-							if AccentPillButton(c, fmt.Sprintf("批量重试（%d）", retryable), "批量重试失败或已暂停的任务").Clicked() {
-								a.retryAllTasksAction()
-							}
-						}
-						if finished > 0 {
-							if OutlinePillButton(c, fmt.Sprintf("清除已结束（%d）", finished), "清除已结束的任务").Clicked() {
-								a.clearTaskInlineConfirms()
-								_, err := a.backend.RemoveFinishedTasks()
-								a.finishTaskAction(err)
-							}
+						if OutlinePillButton(c, fmt.Sprintf("清除已结束（%d）", finished), "清除已结束的任务").Clicked() {
+							a.clearTaskInlineConfirms()
+							_, err := a.backend.RemoveFinishedTasks()
+							a.finishTaskAction(err)
 						}
 					})
 				}
 			})
 		}
 
-		if len(a.Tasks) == 0 {
-			ui.Column(c).FillWidth().Padding(40, 16).AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Text(c, "当前没有缓存任务").FontSize(15).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-				ui.Text(c, "在动态、帖子或视频详情上点「缓存」后，下载进度与子文件详情会显示在这里。").FontSize(13).TextColor(ColorTextMuted)
-				if len(a.CacheQueue) > 0 {
-					if OutlinePillButton(c, fmt.Sprintf("查看缓存队列（%d）", len(a.CacheQueue)), "下载空态跳转缓存队列").Clicked() {
-						a.selectTasksQueue("")
-					}
+		if len(visibleTasks) == 0 {
+			attentionDL := a.attentionDownloadTaskCount()
+			emptyTitle := "当前没有进行中的下载任务"
+			if attentionDL == 0 && len(a.CacheQueue) == 0 {
+				emptyTitle = "当前没有缓存任务"
+			}
+			emptySub := "在动态、帖子或视频详情上点「缓存」后，下载进度与子文件详情会显示在这里。"
+			if attentionDL > 0 {
+				emptySub = fmt.Sprintf("另有 %d 个失败或未完成的下载任务等待处理", attentionDL)
+			}
+			ui.Column(c).Label("下载任务空状态").FillWidth().Padding(40, 16).AlignItems(ui.Center).Gap(8).ClipX().Children(func() {
+				ui.Text(c, emptyTitle).FontSize(15).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+				ui.Text(c, emptySub).FontSize(13).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(2)
+				if attentionDL > 0 || len(a.CacheQueue) > 0 {
+					ui.Row(c).FillWidth().Justify(ui.Center).AlignItems(ui.Center).Gap(8).Wrap().ClipX().Children(func() {
+						if attentionDL > 0 {
+							if OutlinePillButton(c, fmt.Sprintf("前往「待处理」（%d）", attentionDL), "下载空态跳转待处理").Clicked() {
+								a.selectTasksAttention()
+							}
+						}
+						if len(a.CacheQueue) > 0 {
+							if OutlinePillButton(c, fmt.Sprintf("查看缓存队列（%d）", len(a.CacheQueue)), "下载空态跳转缓存队列").Clicked() {
+								a.selectTasksQueue("")
+							}
+						}
+					})
 				}
 			})
 			return
 		}
 
-		tasks := a.Tasks
+		tasks := visibleTasks
 		queuedOrderPos := make(map[string]int)
 		queuedTotal := 0
 		for _, tk := range tasks {
