@@ -176,6 +176,12 @@ func (m *Manager) isSiteInBackoff(siteID site.ID) bool {
 		return inBackoff
 	}
 	if m.subs != nil {
+		if perSiteLive, ok := any(m.subs).(interface {
+			IsSiteLiveInBackoff(site string) (bool, time.Time)
+		}); ok {
+			inBackoff, _ := perSiteLive.IsSiteLiveInBackoff(string(siteID))
+			return inBackoff
+		}
 		if perSite, ok := any(m.subs).(interface {
 			IsSiteInBackoff(site string) (bool, time.Time)
 		}); ok {
@@ -192,6 +198,12 @@ func (m *Manager) isSiteInBackoff(siteID site.ID) bool {
 
 func (m *Manager) recordSiteAutoStop(siteID site.ID, reason string) {
 	if m.subs == nil {
+		return
+	}
+	if perSiteFor, ok := any(m.subs).(interface {
+		RecordSiteAutomaticStopFor(site, source, reason string)
+	}); ok {
+		perSiteFor.RecordSiteAutomaticStopFor(string(siteID), "live", reason)
 		return
 	}
 	if perSite, ok := any(m.subs).(interface {

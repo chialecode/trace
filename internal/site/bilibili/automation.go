@@ -19,6 +19,17 @@ func AutomaticRequestSource(ctx context.Context) string {
 func (c *Client) SetAutomaticRequestHandlers(guard func() error, stopped func(string)) {
 	c.automationMu.Lock()
 	c.automaticGuard, c.automaticStopped = guard, stopped
+	c.automaticSourceGuard, c.automaticSourceStopped = nil, nil
+	c.automationMu.Unlock()
+}
+
+// SetAutomaticRequestHandlersFor wires source-aware automatic request guard and
+// circuit-breaker callbacks so callers can distinguish live polling ("live") from
+// scheduled checks and background cache queues (DEC-060 ⑤).
+func (c *Client) SetAutomaticRequestHandlersFor(guard func(source string) error, stopped func(source, kind string)) {
+	c.automationMu.Lock()
+	c.automaticSourceGuard, c.automaticSourceStopped = guard, stopped
+	c.automaticGuard, c.automaticStopped = nil, nil
 	c.automationMu.Unlock()
 }
 
@@ -32,20 +43,30 @@ func (c *Client) ReportAutomaticError(ctx context.Context, err error) {
 		return
 	}
 	c.automationMu.RLock()
+	sourceStopped := c.automaticSourceStopped
 	stopped := c.automaticStopped
 	c.automationMu.RUnlock()
+	if sourceStopped != nil {
+		sourceStopped(source, kind)
+		return
+	}
 	if stopped != nil {
 		stopped(kind)
 	}
 }
 
 func (c *Client) allowAutomaticRequest(ctx context.Context) error {
-	if source := site.AutomaticRequestSource(ctx); source == "" {
+	source := site.AutomaticRequestSource(ctx)
+	if source == "" {
 		return nil
 	}
 	c.automationMu.RLock()
+	sourceGuard := c.automaticSourceGuard
 	guard := c.automaticGuard
 	c.automationMu.RUnlock()
+	if sourceGuard != nil {
+		return sourceGuard(source)
+	}
 	if guard != nil {
 		return guard()
 	}

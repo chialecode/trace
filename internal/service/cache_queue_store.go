@@ -265,6 +265,7 @@ type cacheQueueRuntime struct {
 	resumePendingDownloads   bool
 	lastItemZeroAPI          bool
 	manualProbeOnce          bool
+	pagerNetworkRetries      int
 	stepCancel               context.CancelFunc
 	backfillMatched          []backfillMatchedItem
 	siteBackfillMatched      []siteBackfillMatchedItem

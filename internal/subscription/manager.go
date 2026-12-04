@@ -195,6 +195,7 @@ type Manager struct {
 	siteIntervals          map[string]time.Duration
 	sitePolicies           map[string]settings.SiteRequestPolicy
 	siteExplicitResetUntil map[string]time.Time
+	siteLiveBackoff        map[string]SchedulerState
 	accountIntervalTouched bool
 
 	accountInterval      time.Duration
@@ -263,6 +264,7 @@ func NewManagerWithUpdatesDB(
 		rateLimitJitterFunc: defaultRateLimitJitter,
 		siteIntervals:       make(map[string]time.Duration),
 		sitePolicies:        settings.DefaultSitePolicies(),
+		siteLiveBackoff:     make(map[string]SchedulerState),
 		accountInterval:     DefaultBilibiliAccountInterval,
 		schedWake:           make(chan struct{}, 1),
 	}

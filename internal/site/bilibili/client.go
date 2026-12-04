@@ -98,18 +98,20 @@ type Client struct {
 	fallbackWrap         func(http.RoundTripper) http.RoundTripper
 	nowFunc              func() time.Time
 
-	paceMu           sync.Mutex
-	sequenceMu       sync.RWMutex
-	apiGate          chan struct{}
-	automationMu     sync.RWMutex
-	automaticGuard   func() error
-	automaticStopped func(string)
-	accountReplacing func()
-	lastReq          time.Time
-	wbiMu            sync.Mutex
-	imgKey           string
-	subKey           string
-	mixinKey         string
+	paceMu                 sync.Mutex
+	sequenceMu             sync.RWMutex
+	apiGate                chan struct{}
+	automationMu           sync.RWMutex
+	automaticGuard         func() error
+	automaticStopped       func(string)
+	automaticSourceGuard   func(string) error
+	automaticSourceStopped func(string, string)
+	accountReplacing       func()
+	lastReq                time.Time
+	wbiMu                  sync.Mutex
+	imgKey                 string
+	subKey                 string
+	mixinKey               string
 
 	qrMu       sync.Mutex
 	qrRevision uint64

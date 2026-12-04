@@ -659,6 +659,7 @@ func (b *Backend) ResumeCacheQueue(id string) (CacheQueueTask, error) {
 		entry.rec.UpdatedAt = m.nowRFC3339()
 		entry.rt.resumePendingDownloads = len(entry.rec.ActiveDownloadIDs) > 0
 		entry.rt.manualProbeOnce = true
+		entry.rt.pagerNetworkRetries = 0
 	} else {
 		entry.rec.Status = CacheQueueQueued
 		entry.rec.PauseReason = ""
@@ -667,6 +668,7 @@ func (b *Backend) ResumeCacheQueue(id string) (CacheQueueTask, error) {
 		entry.rec.BackfillConsecRiskStops = 0
 		entry.rec.UpdatedAt = m.nowRFC3339()
 		entry.rt.resumePendingDownloads = len(entry.rec.ActiveDownloadIDs) > 0
+		entry.rt.pagerNetworkRetries = 0
 		reconciled = m.reconcileSiteOrderLocked(siteID)
 	}
 	if err := m.saveLocked(); err != nil {
