@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"fmt"
+	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/chialecode/trace/internal/library"
@@ -107,6 +110,7 @@ func (a *App) buildFeedPostCard(entry library.FeedEntry) PostCardData {
 	var origNotePages []douyinNoteRenderPage
 	var weiboCard *service.WeiboRichCardDTO
 	var xCard *service.XRichCardDTO
+	var biliLive *PostBiliLiveCard
 	var libArticle *library.ItemArticle
 	var hlsOnlyNotice string
 	var threadCount int
@@ -142,6 +146,9 @@ func (a *App) buildFeedPostCard(entry library.FeedEntry) PostCardData {
 					xCard = nil
 				}
 				hlsOnlyNotice = xMissingHLSNotice(item.Missing)
+			} else if normSite == "bilibili" && item.Card != nil && strings.EqualFold(strings.TrimSpace(item.Card.Kind), "live") {
+				// Routed to native Bilibili live card below after local cover resolution;
+				// never fall into renderWeiboRichCard.
 			} else {
 				weiboCard = libraryRichCardToWeiboDTO(item.Card)
 			}
@@ -186,6 +193,14 @@ func (a *App) buildFeedPostCard(entry library.FeedEntry) PostCardData {
 						})
 					}
 				}
+			}
+			if normSite == "bilibili" && item.Card != nil && strings.EqualFold(strings.TrimSpace(item.Card.Kind), "live") {
+				liveRelCover := relCover
+				if liveRelCover == "" && len(images) > 0 {
+					liveRelCover = images[0].RelPath
+					images = images[1:]
+				}
+				biliLive = buildBiliLiveCardFromLibrary(entry.ItemKey, item.Card, liveRelCover, firstNonEmptyStrUI(item.Title, entry.Title))
 			}
 			if len(item.Parts) > 0 {
 				p0 := item.Parts[0]
@@ -411,6 +426,7 @@ func (a *App) buildFeedPostCard(entry library.FeedEntry) PostCardData {
 		Images:            images,
 		NotePages:         notePages,
 		Video:             videoCard,
+		BiliLive:          biliLive,
 		WeiboCard:         weiboCard,
 		WeiboMid:          entry.RawID,
 		XCard:             xCard,
@@ -477,8 +493,16 @@ func buildCachedOriginCard(
 	}
 	var origWeiboCard *service.WeiboRichCardDTO
 	var origXCard *service.XRichCardDTO
+	var origBiliLive *PostBiliLiveCard
 	if origNorm == "x" {
 		origXCard = libraryRichCardToXDTO(orig.Card)
+	} else if origNorm == "bilibili" && orig.Card != nil && strings.EqualFold(strings.TrimSpace(orig.Card.Kind), "live") {
+		liveRelCover := ""
+		if len(origImages) > 0 {
+			liveRelCover = origImages[0].RelPath
+			origImages = origImages[1:]
+		}
+		origBiliLive = buildBiliLiveCardFromLibrary(entryItemKey, orig.Card, liveRelCover, orig.Title)
 	} else {
 		origWeiboCard = libraryRichCardToWeiboDTO(orig.Card)
 	}
@@ -515,6 +539,7 @@ func buildCachedOriginCard(
 		NotePages:         origNotePages,
 		Images:            origImages,
 		Video:             origVideo,
+		BiliLive:          origBiliLive,
 		WeiboCard:         origWeiboCard,
 		XCard:             origXCard,
 		InReplyTo:         orig.InReplyTo,
@@ -574,11 +599,21 @@ func (a *App) buildDynamicPostCard(d bilibili.DynamicItem, openLabel, cacheLabel
 			}
 		}
 	}
+	itemKey := library.CanonicalItemKey("bilibili", "dynamic", d.ID)
+	biliLive := buildBiliLiveCardFromDynamic(d, itemKey)
+	if biliLive != nil && biliLive.CoverURL != "" {
+		imgs = removePostImageByURL(imgs, biliLive.CoverURL)
+	}
+
 	var orig *PostCardData
 	if d.Origin != nil {
 		o := a.buildDynamicPostCard(*d.Origin, "", "")
 		// Bilibili's dynamic parser hoists origin images/videos onto the outer
-		// DynamicItem; avoid rendering them twice inside the origin quote box.
+		// DynamicItem; avoid rendering them twice inside the origin quote box
+		// or duplicating a forwarded live cover as a raw image grid.
+		if o.BiliLive != nil && o.BiliLive.CoverURL != "" {
+			imgs = removePostImageByURL(imgs, o.BiliLive.CoverURL)
+		}
 		if len(imgs) > 0 && len(o.Images) > 0 {
 			o.Images = nil
 		}
@@ -589,7 +624,6 @@ func (a *App) buildDynamicPostCard(d bilibili.DynamicItem, openLabel, cacheLabel
 	}
 
 	dotStatus := ""
-	itemKey := library.CanonicalItemKey("bilibili", "dynamic", d.ID)
 	var hasItem bool
 	dynLinks := service.MapSiteTextLinks(d.Links)
 	if it, ok, err := a.backend.GetLibraryItemMetaOnly(itemKey); err == nil && ok {
@@ -601,6 +635,9 @@ func (a *App) buildDynamicPostCard(d bilibili.DynamicItem, openLabel, cacheLabel
 	}
 	if st, ok := a.backend.States([]string{itemKey})[itemKey]; ok && st.Dot != "" && st.Dot != "none" {
 		dotStatus = st.Dot
+	}
+	if strings.EqualFold(strings.TrimSpace(d.Type), "DYNAMIC_TYPE_LIVE_RCMD") {
+		cacheLabel = ""
 	}
 
 	dCopy := d
@@ -628,9 +665,169 @@ func (a *App) buildDynamicPostCard(d bilibili.DynamicItem, openLabel, cacheLabel
 		DotStatus:     dotStatus,
 		Images:        imgs,
 		Video:         vid,
+		BiliLive:      biliLive,
 		Origin:        orig,
 		DynItem:       &dCopy,
 		OpenBtnLabel:  openLabel,
 		CacheBtnLabel: cacheLabel,
+	}
+}
+
+func extractBilibiliLiveRoomIDUI(rawURL string) int64 {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || !strings.EqualFold(u.Hostname(), "live.bilibili.com") {
+		return 0
+	}
+	seg := strings.Trim(u.Path, "/")
+	if strings.HasPrefix(strings.ToLower(seg), "h5/") {
+		seg = strings.TrimPrefix(seg[3:], "/")
+	}
+	if idx := strings.IndexByte(seg, '/'); idx >= 0 {
+		seg = seg[:idx]
+	}
+	if seg == "" {
+		return 0
+	}
+	id, err := strconv.ParseInt(seg, 10, 64)
+	if err != nil || id <= 0 {
+		return 0
+	}
+	return id
+}
+
+func joinBiliLiveDescUI(parts ...string) string {
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			continue
+		}
+		dup := false
+		for _, prev := range out {
+			if prev == trimmed {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			out = append(out, trimmed)
+		}
+	}
+	return strings.Join(out, " · ")
+}
+
+func removePostImageByURL(imgs []PostImage, targetURL string) []PostImage {
+	target := bilibili.NormalizeImageURL(targetURL)
+	if target == "" || len(imgs) == 0 {
+		return imgs
+	}
+	filtered := make([]PostImage, 0, len(imgs))
+	for _, img := range imgs {
+		if bilibili.NormalizeImageURL(img.URL) == target {
+			continue
+		}
+		filtered = append(filtered, img)
+	}
+	if len(filtered) == 0 {
+		return nil
+	}
+	return filtered
+}
+
+func buildBiliLiveCardFromDynamic(d bilibili.DynamicItem, itemKey string) *PostBiliLiveCard {
+	if d.Live != nil {
+		lv := d.Live
+		cardTitle, cardDesc, cardLabel, cardURL := "", "", "", ""
+		if d.Card != nil {
+			cardTitle = strings.TrimSpace(d.Card.Title)
+			cardDesc = strings.TrimSpace(d.Card.Desc)
+			cardLabel = strings.TrimSpace(d.Card.Label)
+			cardURL = strings.TrimSpace(d.Card.URL)
+		}
+		liveURL := firstNonEmptyStrUI(lv.URL, cardURL)
+		roomID := lv.RoomID
+		if roomID <= 0 && liveURL != "" {
+			roomID = extractBilibiliLiveRoomIDUI(liveURL)
+		}
+		if liveURL == "" && roomID > 0 {
+			liveURL = fmt.Sprintf("https://live.bilibili.com/%d", roomID)
+		}
+		coverURL := strings.TrimSpace(lv.Cover)
+		if coverURL == "" && len(d.Images) > 0 {
+			coverURL = strings.TrimSpace(d.Images[0].URL)
+		}
+		desc := cardDesc
+		if desc == "" {
+			desc = joinBiliLiveDescUI(firstNonEmptyStrUI(lv.AreaName, lv.ParentAreaName), lv.WatchedText)
+		}
+		badge := strings.TrimSpace(lv.BadgeText)
+		if badge == "" {
+			switch lv.LiveStatus {
+			case 1:
+				badge = "直播中"
+			case 2:
+				badge = "轮播中"
+			default:
+				badge = firstNonEmptyStrUI(cardLabel, "直播")
+			}
+		}
+		return &PostBiliLiveCard{
+			RoomID:        roomID,
+			Title:         firstNonEmptyStrUI(lv.Title, cardTitle, d.Title),
+			Desc:          desc,
+			BadgeText:     badge,
+			LiveStatus:    lv.LiveStatus,
+			LiveStartTime: lv.LiveStartTime,
+			CoverURL:      coverURL,
+			ItemKey:       itemKey,
+			URL:           liveURL,
+		}
+	}
+	if d.Card != nil && strings.EqualFold(strings.TrimSpace(d.Card.Kind), "live") {
+		liveURL := strings.TrimSpace(d.Card.URL)
+		roomID := extractBilibiliLiveRoomIDUI(liveURL)
+		if liveURL == "" && roomID > 0 {
+			liveURL = fmt.Sprintf("https://live.bilibili.com/%d", roomID)
+		}
+		coverURL := ""
+		if len(d.Images) > 0 {
+			coverURL = strings.TrimSpace(d.Images[0].URL)
+		}
+		badge := firstNonEmptyStrUI(d.Card.Label, "直播")
+		liveStatus := 0
+		if badge == "直播中" {
+			liveStatus = 1
+		}
+		return &PostBiliLiveCard{
+			RoomID:     roomID,
+			Title:      firstNonEmptyStrUI(d.Card.Title, d.Title),
+			Desc:       strings.TrimSpace(d.Card.Desc),
+			BadgeText:  badge,
+			LiveStatus: liveStatus,
+			CoverURL:   coverURL,
+			ItemKey:    itemKey,
+			URL:        liveURL,
+		}
+	}
+	return nil
+}
+
+func buildBiliLiveCardFromLibrary(itemKey string, card *library.ItemRichCard, relCover string, fallbackTitle string) *PostBiliLiveCard {
+	if card == nil {
+		return nil
+	}
+	liveURL := strings.TrimSpace(card.URL)
+	roomID := extractBilibiliLiveRoomIDUI(liveURL)
+	if liveURL == "" && roomID > 0 {
+		liveURL = fmt.Sprintf("https://live.bilibili.com/%d", roomID)
+	}
+	return &PostBiliLiveCard{
+		RoomID:    roomID,
+		Title:     firstNonEmptyStrUI(card.Title, fallbackTitle),
+		Desc:      strings.TrimSpace(card.Desc),
+		BadgeText: firstNonEmptyStrUI(card.Label, "直播"),
+		RelCover:  relCover,
+		ItemKey:   itemKey,
+		URL:       liveURL,
 	}
 }

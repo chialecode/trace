@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/chialecode/trace/internal/library"
+	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/storage"
 )
@@ -71,6 +72,15 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 			return wrapRemoteDegraded(blockedErr)
 		}
 		return blockedErr
+	}
+	if strings.EqualFold(strings.TrimSpace(dyn.Type), "DYNAMIC_TYPE_LIVE_RCMD") {
+		return &site.Error{
+			Site:        site.Bilibili,
+			Kind:        site.ErrKindUnsupportedLink,
+			Unsupported: true,
+			Endpoint:    "/x/polymer/web-dynamic/v1/detail",
+			Message:     "直播推送动态不支持作为内容缓存",
+		}
 	}
 
 	forward := dyn.Origin != nil || strings.EqualFold(dyn.Type, "DYNAMIC_TYPE_FORWARD")

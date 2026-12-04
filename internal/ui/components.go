@@ -8,6 +8,7 @@ import (
 
 	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
+	"github.com/chialecode/trace/internal/live"
 	"github.com/chialecode/trace/internal/service"
 	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/subscription"
@@ -76,6 +77,21 @@ const (
 	xThreadCollapsedPreview = 3
 )
 
+// PostBiliLiveCard represents a native Bilibili live room card embedded in a
+// DYNAMIC_TYPE_LIVE_RCMD or DYNAMIC_TYPE_LIVE PostCard.
+type PostBiliLiveCard struct {
+	RoomID        int64
+	Title         string
+	Desc          string
+	BadgeText     string
+	LiveStatus    int // 1 = live, 2 = round, 0 = offline/unknown
+	LiveStartTime int64
+	CoverURL      string
+	RelCover      string
+	ItemKey       string
+	URL           string
+}
+
 // PostCardData is the unified view-model for rendering social feed posts across
 // /home, /user dynamics, /subscriptions updates, and /subscriptions cached.
 type PostCardData struct {
@@ -107,6 +123,7 @@ type PostCardData struct {
 	Images            []PostImage
 	NotePages         []douyinNoteRenderPage
 	Video             *PostVideo
+	BiliLive          *PostBiliLiveCard
 	Origin            *PostCardData
 	OriginUnavailable string
 	InReplyTo         *library.ItemReplyTarget
@@ -826,7 +843,9 @@ func (a *App) renderPostCard(c *ui.Context, post PostCardData) {
 					}
 				}
 			}
-			if titleText != "" && (post.Video == nil || titleText != post.Video.Title) {
+			if titleText != "" &&
+				(post.Video == nil || titleText != post.Video.Title) &&
+				(post.BiliLive == nil || strings.TrimSpace(titleText) != strings.TrimSpace(post.BiliLive.Title)) {
 				if bodyText == "" {
 					if _, titleHasRich := parseRichTextParagraphsForSite(postSite, titleText, post.Links); titleHasRich {
 						a.renderRichText(c, titleText, post.Links, richTextOptions{
@@ -879,9 +898,14 @@ func (a *App) renderPostCard(c *ui.Context, post PostCardData) {
 				a.renderPostImageGrid(c, post)
 			}
 
-			// 3b. Degraded Weibo Rich Card (article/vote/music/webpage/live — summary + open in browser, NO video cache)
+			// 3a. Native Bilibili Live Dynamic Card (DYNAMIC_TYPE_LIVE_RCMD / DYNAMIC_TYPE_LIVE)
+			if post.BiliLive != nil {
+				a.renderBiliLiveCard(c, post, post.BiliLive, false)
+			}
+
+			// 3b. Rich Card (Weibo live/article/vote/music/webpage; non-Weibo sites omit Weibo-specific copy)
 			if post.WeiboCard != nil {
-				a.renderWeiboRichCard(c, post.WeiboCard, post.Offline || post.LocalManage)
+				a.renderRichCardForSite(c, postSite, post.WeiboCard, post.Offline || post.LocalManage)
 			}
 			// 3c. X Article Preview / Poll / Rich Card / HLS-only Notice / Fallback Thread Hint
 			if post.XArticle != nil || post.LibArticle != nil {
@@ -1636,7 +1660,9 @@ func (a *App) renderPostOriginBoxDepth(c *ui.Context, post PostCardData, depth i
 					}
 				}
 			}
-			if origTitle != "" && (orig.Video == nil || origTitle != orig.Video.Title) {
+			if origTitle != "" &&
+				(orig.Video == nil || origTitle != orig.Video.Title) &&
+				(orig.BiliLive == nil || strings.TrimSpace(origTitle) != strings.TrimSpace(orig.BiliLive.Title)) {
 				if origBody == "" {
 					if _, hasRich := parseRichTextParagraphsForSite(origSite, origTitle, orig.Links); hasRich {
 						a.renderRichText(c, origTitle, orig.Links, richTextOptions{
@@ -1680,8 +1706,19 @@ func (a *App) renderPostOriginBoxDepth(c *ui.Context, post PostCardData, depth i
 				if orig.Video != nil {
 					a.renderPostVideoCard(c, post, orig.Video, true)
 				}
+				if orig.BiliLive != nil {
+					a.renderBiliLiveCard(c, PostCardData{
+						Key:         firstNonEmptyStrUI(orig.Key, post.Key+":orig"),
+						ItemKey:     origItemKey,
+						Site:        origSite,
+						RawID:       firstNonEmptyStrUI(orig.RawID, post.RawID),
+						Offline:     origMediaOffline,
+						LocalManage: post.LocalManage,
+						InHomeFeed:  post.InHomeFeed,
+					}, orig.BiliLive, true)
+				}
 				if orig.WeiboCard != nil {
-					a.renderWeiboRichCard(c, orig.WeiboCard, origMediaOffline)
+					a.renderRichCardForSite(c, origSite, orig.WeiboCard, origMediaOffline)
 				}
 				origFallbackURL := orig.URL
 				if origFallbackURL == "" && origSite == "x" {
@@ -1840,6 +1877,142 @@ func (a *App) renderPostVideoCard(c *ui.Context, post PostCardData, v *PostVideo
 // videoCoverWidth is the width of a video's cover in a post.
 const videoCoverWidth = 200
 
+func (a *App) findBilibiliLiveRoom(roomID int64) (live.RoomState, bool) {
+	if roomID <= 0 {
+		return live.RoomState{}, false
+	}
+	for _, rm := range a.LiveRooms {
+		if rm.RoomID == roomID || (rm.ShortID > 0 && rm.ShortID == roomID) {
+			return rm, true
+		}
+	}
+	return live.RoomState{}, false
+}
+
+// renderBiliLiveCard renders a native Bilibili live dynamic card (16:9 cover with
+// status badge, title, area · watched subtitle, open-in-browser link, and direct
+// record/stop button when online + live).
+func (a *App) renderBiliLiveCard(c *ui.Context, post PostCardData, card *PostBiliLiveCard, isOrigin bool) {
+	if card == nil {
+		return
+	}
+	offline := post.Offline || post.LocalManage || post.InHomeFeed
+	rm, hasRoom := a.findBilibiliLiveRoom(card.RoomID)
+	recording := !offline && hasRoom && rm.Recording
+	isLive := card.LiveStatus == 1
+	targetRoomID := card.RoomID
+	if hasRoom && rm.RoomID > 0 {
+		targetRoomID = rm.RoomID
+	}
+
+	badgeText := strings.TrimSpace(card.BadgeText)
+	if badgeText == "" {
+		switch {
+		case isLive || recording:
+			badgeText = "直播中"
+		case card.LiveStatus == 2:
+			badgeText = "轮播中"
+		default:
+			badgeText = "直播"
+		}
+	}
+	badgeBg := ui.RGBA(0, 0, 0, 0.65)
+	if isLive || recording || badgeText == "直播中" {
+		badgeBg = ColorLive
+	}
+
+	coverW, coverH := float32(160), float32(90)
+	if isOrigin {
+		coverW, coverH = 136, 76
+	}
+	coverRemote := card.CoverURL
+	if offline {
+		coverRemote = ""
+	}
+	targetURL := strings.TrimSpace(card.URL)
+	if targetURL == "" && card.RoomID > 0 {
+		targetURL = fmt.Sprintf("https://live.bilibili.com/%d", card.RoomID)
+	}
+	cleanURL, hasURL := ValidateSafeJumpURL(targetURL)
+
+	title := firstNonEmptyStrUI(card.Title, post.Title, "哔哩哔哩直播")
+	desc := strings.TrimSpace(card.Desc)
+	qualSpec := ""
+	if recording {
+		qualSpec = bilibili.FormatLiveQualitySpec(rm.QualityName, rm.Quality, rm.Codec)
+	}
+	labelKey := firstNonEmptyStrUI(post.RawID, post.Key, strconv.FormatInt(targetRoomID, 10))
+	showRecordBtn := !offline && targetRoomID > 0 && (recording || isLive)
+
+	ui.Column(c).
+		Label("B站直播动态卡片："+labelKey).
+		FillWidth().
+		Radius(12).
+		Background(ColorBgMain).
+		Border(1, ColorBorder).
+		Clip().
+		Children(func() {
+			ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Start).ClipX().Children(func() {
+				ui.Box(c).Size(coverW, coverH).Shrink(0).Children(func() {
+					a.renderMediaThumb(c, card.ItemKey, card.RelCover, "", "", "", false, coverW, coverH, coverRemote)
+					ui.Box(c).Absolute().Top(6).Left(6).Padding(2, 6).Radius(4).Background(badgeBg).Children(func() {
+						ui.Text(c, badgeText).FontSize(11).FontWeight(600).TextColor(ColorWhite).SingleLine()
+					})
+				})
+				ui.Column(c).Grow(1).Basis(0).Padding(10, 12, 8, 0).Gap(4).ClipX().Children(func() {
+					ui.Text(c, title).FontSize(14).LineHeight(LineHeightCompact).FontWeight(600).TextColor(ColorTextMain).MaxLines(2)
+					if desc != "" {
+						ui.Text(c, desc).FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(2)
+					}
+					if card.RoomID > 0 {
+						roomMeta := fmt.Sprintf("直播间 %d", card.RoomID)
+						if qualSpec != "" {
+							roomMeta += " · " + qualSpec
+						}
+						metaCol := ColorTextMuted
+						if recording {
+							metaCol = ColorLive
+						}
+						ui.Text(c, roomMeta).FontSize(12).TextColor(metaCol).SingleLine()
+					}
+				})
+			})
+			if showRecordBtn || hasURL {
+				ui.Row(c).
+					FillWidth().
+					Padding(8, 12).
+					BorderWidth(1, 0, 0, 0).
+					BorderColor(ColorBorder).
+					Background(ColorBgSecondary).
+					AlignItems(ui.Center).
+					Justify(ui.End).
+					Gap(8).
+					Wrap().
+					ClipX().
+					Children(func() {
+						if showRecordBtn {
+							if recording {
+								stopKey := fmt.Sprintf("live-stop-%d", targetRoomID)
+								if DangerOutlinePillButton(c, "停止录制", "直播动态停止录制："+labelKey).Disabled(a.isPending(stopKey)).Clicked() {
+									a.stopLiveRecording(targetRoomID)
+								}
+							} else {
+								startKey := fmt.Sprintf("live-start-%d", targetRoomID)
+								if AccentPillButton(c, "录制", "直播动态开始录制："+labelKey).Disabled(a.isPending(startKey)).Clicked() {
+									a.startLiveRecording(targetRoomID)
+								}
+							}
+						}
+						if hasURL {
+							if OutlinePillButton(c, "在浏览器中打开", "直播动态在浏览器中打开："+labelKey).Clicked() {
+								a.openExternalURL(cleanURL)
+							}
+						}
+					})
+			}
+		})
+}
+
 // postDotStatus is the single status shown for a post: the worse of the
 // post's own state and its video's (failed, then caching, then partial, then
 // complete). A post whose video is only partly cached is yellow.
@@ -1908,8 +2081,18 @@ func postTargetURL(post PostCardData) string {
 	return targetURL
 }
 
+func postIsUncacheable(post PostCardData) bool {
+	if post.Blocked {
+		return true
+	}
+	if post.DynItem != nil && strings.EqualFold(strings.TrimSpace(post.DynItem.Type), "DYNAMIC_TYPE_LIVE_RCMD") {
+		return true
+	}
+	return false
+}
+
 func postHasMenuItems(post PostCardData) bool {
-	if !post.Blocked && !post.Cached && (post.DotStatus == "" || post.DotStatus == "none") && post.CacheBtnLabel != "" {
+	if !postIsUncacheable(post) && !post.Cached && (post.DotStatus == "" || post.DotStatus == "none") && post.CacheBtnLabel != "" {
 		return true
 	}
 	return postTargetURL(post) != ""
@@ -1918,7 +2101,7 @@ func postHasMenuItems(post PostCardData) bool {
 // postMenuItems fills a post's "⋯" menu: caching an uncached post, then the
 // browser and the link. Posts carry no text buttons of their own.
 func (a *App) postMenuItems(c *ui.Context, m *ui.Menu, post PostCardData) {
-	if !post.Blocked && !post.Cached && (post.DotStatus == "" || post.DotStatus == "none") && post.CacheBtnLabel != "" {
+	if !postIsUncacheable(post) && !post.Cached && (post.DotStatus == "" || post.DotStatus == "none") && post.CacheBtnLabel != "" {
 		if m.Item("缓存").Chosen() {
 			a.cachePost(post)
 		}
@@ -1939,6 +2122,9 @@ func (a *App) postMenuItems(c *ui.Context, m *ui.Menu, post PostCardData) {
 // cachePost queues an uncached post off the UI thread: a Douyin work,
 // a Weibo post/video, a Bilibili dynamic with its linked videos, or a Bilibili video.
 func (a *App) cachePost(post PostCardData) {
+	if postIsUncacheable(post) {
+		return
+	}
 	switch normalizeSiteIDUI(post.Site) {
 	case "douyin":
 		if post.RawID != "" {

@@ -145,7 +145,8 @@ func TestDynamicParsingRichTextPicsUGCSeasonAndCardCovers(t *testing.T) {
 		t.Fatalf("expected UGC_SEASON video extracted, got %+v", parsedSeason.Videos)
 	}
 
-	// 3. Card covers across COMMON / MUSIC / PGC / COURSES / LIVE / LIVE_RCMD.
+	// 3. Card covers across unsupported card types (COMMON / MUSIC / PGC / COURSES)
+	// remain Degraded=true, while LIVE and LIVE_RCMD parse natively (Degraded=false).
 	cardCases := []struct {
 		name    string
 		payload string
@@ -171,16 +172,6 @@ func TestDynamicParsingRichTextPicsUGCSeasonAndCardCovers(t *testing.T) {
 			payload: `{"id_str":"c4","type":"DYNAMIC_TYPE_COURSES_SEASON","modules":{"module_author":{"mid":1,"name":"u"},"module_dynamic":{"major":{"type":"MAJOR_TYPE_COURSES","courses":{"id":88,"title":"课程","cover":"http://i0.hdslb.com/bfs/k1.jpg@300w.webp"}}}}}`,
 			wantURL: "https://i0.hdslb.com/bfs/k1.jpg",
 		},
-		{
-			name:    "live",
-			payload: `{"id_str":"c5","type":"DYNAMIC_TYPE_LIVE","modules":{"module_author":{"mid":1,"name":"u"},"module_dynamic":{"major":{"type":"MAJOR_TYPE_LIVE","live":{"id":77,"title":"直播","cover":"http://i0.hdslb.com/bfs/l1.jpg@300w.webp"}}}}}`,
-			wantURL: "https://i0.hdslb.com/bfs/l1.jpg",
-		},
-		{
-			name:    "live_rcmd",
-			payload: `{"id_str":"c6","type":"DYNAMIC_TYPE_LIVE_RCMD","modules":{"module_author":{"mid":1,"name":"u"},"module_dynamic":{"major":{"type":"MAJOR_TYPE_LIVE_RCMD","live_rcmd":{"content":"{\"live_play_info\":{\"title\":\"开播中\",\"cover\":\"http://i0.hdslb.com/bfs/lr1.png@400w.webp\"}}"}}}}}`,
-			wantURL: "https://i0.hdslb.com/bfs/lr1.png",
-		},
 	}
 	for _, tc := range cardCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -197,6 +188,113 @@ func TestDynamicParsingRichTextPicsUGCSeasonAndCardCovers(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("live_native", func(t *testing.T) {
+		var entry rawDynamicEntry
+		payload := `{
+			"id_str": "c5",
+			"type": "DYNAMIC_TYPE_LIVE",
+			"modules": {
+				"module_author": {"mid": 1, "name": "合成主播", "pub_ts": 1700000100, "pub_action": "分享了直播"},
+				"module_dynamic": {
+					"desc": {"text": "今晚一起聊天"},
+					"major": {
+						"type": "MAJOR_TYPE_LIVE",
+						"live": {
+							"id": 778899,
+							"title": "合成直播分享标题",
+							"cover": "http://i0.hdslb.com/bfs/l1.jpg@300w.webp",
+							"jump_url": "//live.bilibili.com/778899?live_from=85001",
+							"desc_first": "娱乐",
+							"desc_second": "642人看过",
+							"live_state": 1,
+							"badge": {"text": "直播中"}
+						}
+					}
+				}
+			}
+		}`
+		if err := json.Unmarshal([]byte(payload), &entry); err != nil {
+			t.Fatal(err)
+		}
+		got := parseDynamicEntry(entry)
+		if got.Degraded {
+			t.Fatalf("DYNAMIC_TYPE_LIVE should parse natively (Degraded=false), got %+v", got)
+		}
+		if got.TypeLabel != "直播分享" || got.PubAction != "分享了直播" {
+			t.Fatalf("unexpected TypeLabel/PubAction: %+v", got)
+		}
+		if len(got.Images) != 1 || got.Images[0].URL != "https://i0.hdslb.com/bfs/l1.jpg" {
+			t.Fatalf("live cover = %+v, want normalized URL", got.Images)
+		}
+		if got.Card == nil || got.Card.Kind != "live" || got.Card.Label != "直播中" ||
+			got.Card.Title != "合成直播分享标题" || got.Card.Desc != "娱乐 · 642人看过" ||
+			got.Card.URL != "https://live.bilibili.com/778899?live_from=85001" {
+			t.Fatalf("unexpected live Card: %+v", got.Card)
+		}
+		if got.Live == nil || got.Live.RoomID != 778899 || got.Live.Title != "合成直播分享标题" ||
+			got.Live.Cover != "https://i0.hdslb.com/bfs/l1.jpg" || got.Live.AreaName != "娱乐" ||
+			got.Live.WatchedText != "642人看过" || got.Live.BadgeText != "直播中" ||
+			got.Live.LiveStatus != 1 || got.Live.URL != "https://live.bilibili.com/778899?live_from=85001" {
+			t.Fatalf("unexpected DynamicItem.Live: %+v", got.Live)
+		}
+	})
+
+	t.Run("live_rcmd_native", func(t *testing.T) {
+		var entry rawDynamicEntry
+		payload := `{
+			"id_str": "c6",
+			"type": "DYNAMIC_TYPE_LIVE_RCMD",
+			"modules": {
+				"module_author": {"mid": 2, "name": "合成主播B", "pub_ts": 1700000600, "pub_action": "直播了"},
+				"module_dynamic": {
+					"major": {
+						"type": "MAJOR_TYPE_LIVE_RCMD",
+						"live_rcmd": {
+							"content": "{\"live_play_info\":{\"room_id\":1008601,\"title\":\"合成开播动态标题\",\"cover\":\"http://i0.hdslb.com/bfs/lr1.png@400w.webp\",\"link\":\"//live.bilibili.com/1008601?live_from=85002\",\"area_name\":\"音乐\",\"parent_area_name\":\"娱乐\",\"live_status\":1,\"live_start_time\":1700000000,\"watched_show\":{\"text_large\":\"1214人看过\",\"text_small\":\"1214\",\"num\":1214}}}"
+						}
+					}
+				}
+			}
+		}`
+		if err := json.Unmarshal([]byte(payload), &entry); err != nil {
+			t.Fatal(err)
+		}
+		got := parseDynamicEntry(entry)
+		if got.Degraded {
+			t.Fatalf("DYNAMIC_TYPE_LIVE_RCMD should parse natively (Degraded=false), got %+v", got)
+		}
+		if got.TypeLabel != "直播动态" || got.PubAction != "直播了" {
+			t.Fatalf("unexpected TypeLabel/PubAction: %+v", got)
+		}
+		if len(got.Images) != 1 || got.Images[0].URL != "https://i0.hdslb.com/bfs/lr1.png" {
+			t.Fatalf("live_rcmd cover = %+v, want normalized URL", got.Images)
+		}
+		if got.Card == nil || got.Card.Kind != "live" || got.Card.Label != "直播中" ||
+			got.Card.Title != "合成开播动态标题" || got.Card.Desc != "音乐 · 1214人看过" ||
+			got.Card.URL != "https://live.bilibili.com/1008601?live_from=85002" {
+			t.Fatalf("unexpected live_rcmd Card: %+v", got.Card)
+		}
+		if got.Live == nil || got.Live.RoomID != 1008601 || got.Live.Title != "合成开播动态标题" ||
+			got.Live.Cover != "https://i0.hdslb.com/bfs/lr1.png" || got.Live.AreaName != "音乐" ||
+			got.Live.ParentAreaName != "娱乐" || got.Live.WatchedText != "1214人看过" ||
+			got.Live.LiveStatus != 1 || got.Live.LiveStartTime != 1700000000 ||
+			got.Live.URL != "https://live.bilibili.com/1008601?live_from=85002" {
+			t.Fatalf("unexpected live_rcmd DynamicItem.Live: %+v", got.Live)
+		}
+	})
+
+	t.Run("live_rcmd_malformed_degrades_gracefully", func(t *testing.T) {
+		var entry rawDynamicEntry
+		payload := `{"id_str":"c7","type":"DYNAMIC_TYPE_LIVE_RCMD","modules":{"module_author":{"mid":3,"name":"u"},"module_dynamic":{"major":{"type":"MAJOR_TYPE_LIVE_RCMD","live_rcmd":{"content":"{bad-json"}}}}}`
+		if err := json.Unmarshal([]byte(payload), &entry); err != nil {
+			t.Fatal(err)
+		}
+		got := parseDynamicEntry(entry)
+		if !got.Degraded || got.TypeLabel != "直播动态" || got.Live != nil {
+			t.Fatalf("expected malformed live_rcmd to degrade cleanly, got %+v", got)
+		}
+	})
 }
 
 func TestLiveRoomPlayInfoQnFirstAcceptQnFollowUpHDRTypeAndFallbackNames(t *testing.T) {

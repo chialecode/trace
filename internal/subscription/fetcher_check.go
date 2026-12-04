@@ -808,6 +808,10 @@ func normalizeDynamicType(rawType string) string {
 		return "forward"
 	case "DYNAMIC_TYPE_ARTICLE", "ARTICLE":
 		return "article"
+	case "DYNAMIC_TYPE_LIVE_RCMD", "LIVE_RCMD":
+		return "live_rcmd"
+	case "DYNAMIC_TYPE_LIVE", "LIVE":
+		return "live"
 	default:
 		return "other"
 	}
