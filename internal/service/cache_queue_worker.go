@@ -385,7 +385,7 @@ func (m *cacheQueueManager) isRunningSiteBackfill(siteID site.ID) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, e := range m.tasks {
-		if e.rec.Site == string(siteID) && e.rec.Status == CacheQueueRunning && isSiteBackfillRecord(e.rec) {
+		if e.rec.Site == string(siteID) && e.rec.Status == CacheQueueRunning && isBackfillQueueRecord(e.rec) {
 			return true
 		}
 	}
@@ -393,11 +393,12 @@ func (m *cacheQueueManager) isRunningSiteBackfill(siteID site.ID) bool {
 }
 
 // isIsolatedSiteBackfillRisk reports whether a risk_control stop on a historical
-// site_backfill task should stay scoped to the backfill task itself instead of
-// poisoning site-wide backoff for scheduled subscription checks and live recording.
-// X keeps site-wide escalation because account-level locks affect every endpoint.
+// backfill task (site_backfill or weibo_backfill) should stay scoped to the
+// backfill task itself instead of poisoning site-wide backoff for scheduled
+// subscription checks and live recording. X keeps site-wide escalation because
+// account-level locks affect every endpoint.
 func isIsolatedSiteBackfillRisk(rec cacheQueueRecord, siteID site.ID, kind string) bool {
-	return isSiteBackfillRecord(rec) && kind == site.ErrKindRiskControl && siteID != site.X
+	return isBackfillQueueRecord(rec) && kind == site.ErrKindRiskControl && siteID != site.X
 }
 
 func (m *cacheQueueManager) siteBackoffAndQuotaEnds(siteID site.ID, now time.Time) (inBackoff bool, backoffEnd time.Time, quotaExhausted bool, quotaEnd time.Time) {
@@ -586,7 +587,7 @@ func (m *cacheQueueManager) enterWaitingBackoffFromProbeLocked(e *cacheQueueEntr
 // self-pauses (Status=CacheQueuePaused) so manual ClearSiteBackoff / GetSelfProfile
 // probes never immediately auto-wake it 1s later to re-lock the site and abort live recordings.
 func (m *cacheQueueManager) handleSiteBackfillBackoffLocked(e *cacheQueueEntry, siteID site.ID, kind string, stepErr error, isProbe bool) cacheQueueRecord {
-	if isSiteBackfillRecord(e.rec) && kind == site.ErrKindRiskControl {
+	if isBackfillQueueRecord(e.rec) && kind == site.ErrKindRiskControl {
 		e.rec.BackfillConsecRiskStops++
 		if e.rec.BackfillConsecRiskStops >= siteBackfillConsecRiskPauseThreshold {
 			isolatedBackfillRisk := isIsolatedSiteBackfillRisk(e.rec, siteID, kind)
@@ -1086,7 +1087,7 @@ func (m *cacheQueueManager) finishItemOutcomeLocked(entry *cacheQueueEntry, cach
 		if !zeroAPI {
 			entry.rec.SinceRestCount++
 		}
-		if isSiteBackfillRecord(entry.rec) {
+		if isBackfillQueueRecord(entry.rec) {
 			entry.rec.BackfillConsecRiskStops = 0
 		}
 		entry.rt.pagerNetworkRetries = 0

@@ -972,7 +972,9 @@ func (b *Backend) onManualSiteRequestSuccess(sid site.ID) {
 	if b == nil || b.subs == nil || !sid.Valid() {
 		return
 	}
-	if active, _ := b.subs.IsSiteInBackoff(string(sid)); active {
+	active, _ := b.subs.IsSiteInBackoff(string(sid))
+	liveActive, _ := b.subs.IsSiteLiveInBackoff(string(sid))
+	if active || liveActive {
 		b.subs.ClearSiteBackoff(string(sid))
 	}
 }

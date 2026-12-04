@@ -19,6 +19,7 @@ import (
 	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/site/douyin"
+	"github.com/chialecode/trace/internal/site/weibo"
 	"github.com/chialecode/trace/internal/site/x"
 	"github.com/chialecode/trace/internal/subscription"
 )
@@ -140,6 +141,98 @@ func TestAudit1DouyinSiteBackfillRiskIsolatedFromSiteAndLiveBackoff(t *testing.T
 	}
 	if err := b.subs.SiteAutomaticRequestAllowedFor(string(site.Douyin), "live"); !site.IsKind(err, site.ErrKindBackoff) {
 		t.Fatalf("Douyin live under live backoff = %v, want backoff", err)
+	}
+
+	// Manual request recovery must clear live-only backoff even when non-live backoff is inactive.
+	b.subs.ClearSiteBackoff(string(site.Douyin))
+	b.douyin.ReportAutomaticError(site.WithAutomaticRequests(ctx, "live"), riskErr)
+	if active, _ := b.subs.IsSiteInBackoff(string(site.Douyin)); active {
+		t.Fatal("expected non-live Douyin backoff inactive after live-only risk_control")
+	}
+	if active, _ := b.subs.IsSiteLiveInBackoff(string(site.Douyin)); !active {
+		t.Fatal("expected Douyin live backoff active")
+	}
+	b.onManualSiteRequestSuccess(site.Douyin)
+	if active, _ := b.subs.IsSiteLiveInBackoff(string(site.Douyin)); active {
+		t.Fatal("onManualSiteRequestSuccess must clear live-only backoff")
+	}
+	if err := b.subs.SiteAutomaticRequestAllowedFor(string(site.Douyin), "live"); err != nil {
+		t.Fatalf("Douyin live after manual recovery = %v, want nil", err)
+	}
+}
+
+func TestAudit1WeiboBackfillRiskIsolatedAndTwoStrikeSelfPause(t *testing.T) {
+	now := time.Date(2026, 12, 2, 13, 0, 0, 0, time.UTC)
+	clk := newFakeQueueClock(now)
+
+	var showCalls atomic.Int32
+	wbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/ajax/statuses/show") {
+			showCalls.Add(1)
+			w.WriteHeader(http.StatusTeapot)
+			_, _ = w.Write([]byte(`{"ok":-100,"msg":"risk control"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer wbSrv.Close()
+
+	b, err := NewBackend(Options{
+		Locations:        testLocations(t),
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+		CacheQueueClock:  clk,
+		CacheQueueRand:   func(int) int { return 0 },
+		WeiboOpts: weibo.ClientOptions{
+			AllowLocalhost: true,
+			MinInterval:    -1,
+			JitterMax:      -1,
+			Endpoints: weibo.Endpoints{
+				StatusesShow: wbSrv.URL + "/ajax/statuses/show",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	b.subs.SetNowFunc(func() time.Time { return clk.Now() })
+	seedWeiboCookieCred(t, b)
+
+	// Seed an outdated Weibo item without picID so it enters weibo_backfill Tier C2 (statuses/show).
+	seedWeiboStaticItemForBackfill(t, b, "6000001001", "5099000000008001", "", historyThumbnailPNG(t, 48, 36), 0, nil, "Legacy Weibo Post", nil, nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b.queue.Start(ctx)
+	started, err := b.StartBackfill(ctx)
+	if err != nil || len(started) != 1 || started[0].List != CacheQueueListWeiboBackfill {
+		t.Fatalf("StartBackfill(weibo) = (%+v, %v), want 1 weibo_backfill task", started, err)
+	}
+	wbTask := started[0]
+
+	// Strike 1: weibo_backfill enters local waiting_backoff WITHOUT poisoning Weibo site-wide backoff.
+	waitQueuePredicate(t, b, wbTask.ID, "weibo_backfill strike 1 waiting_backoff", func(q CacheQueueTask) bool {
+		return q.Status == CacheQueueWaitingBackoff && showCalls.Load() >= 1
+	})
+	if active, _ := b.subs.IsSiteInBackoff(string(site.Weibo)); active {
+		t.Fatal("weibo_backfill strike 1 risk_control must NOT poison Weibo site-wide backoff")
+	}
+	if err := b.subs.SiteAutomaticRequestAllowedFor(string(site.Weibo), "subscription"); err != nil {
+		t.Fatalf("Weibo subscription blocked after weibo_backfill strike 1: %v", err)
+	}
+
+	// Strike 2: advances past local wait -> self-pauses (PauseReason="risk_control") without poisoning site backoff!
+	d1, _ := clk.WaitForPendingTimer(t, 2*time.Second)
+	clk.Advance(d1)
+	waitQueuePredicate(t, b, wbTask.ID, "weibo_backfill strike 2 self-paused", func(q CacheQueueTask) bool {
+		return q.Status == CacheQueuePaused && q.PauseReason == "risk_control"
+	})
+	if active, _ := b.subs.IsSiteInBackoff(string(site.Weibo)); active {
+		t.Fatal("weibo_backfill strike 2 risk_control must NOT poison Weibo site-wide backoff")
+	}
+	if showCalls.Load() != 2 {
+		t.Fatalf("showCalls = %d, want 2", showCalls.Load())
 	}
 }
 
