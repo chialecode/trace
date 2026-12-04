@@ -22,12 +22,14 @@ type spyBiliLiveDynamicBackend struct {
 	startedRooms []int64
 	stoppedRooms []int64
 	rooms        map[int64]live.RoomState
+	shortToReal  map[int64]int64
 }
 
 func newSpyBiliLiveDynamicBackend(base service.BackendAPI) *spyBiliLiveDynamicBackend {
 	return &spyBiliLiveDynamicBackend{
-		BackendAPI: base,
-		rooms:      make(map[int64]live.RoomState),
+		BackendAPI:  base,
+		rooms:       make(map[int64]live.RoomState),
+		shortToReal: make(map[int64]int64),
 	}
 }
 
@@ -35,14 +37,23 @@ func (b *spyBiliLiveDynamicBackend) StartLiveRecording(_ context.Context, roomID
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.startedRooms = append(b.startedRooms, roomID)
-	st := b.rooms[roomID]
+	canonicalID := roomID
+	shortID := int64(0)
+	if realID, ok := b.shortToReal[roomID]; ok {
+		canonicalID = realID
+		shortID = roomID
+	}
+	st := b.rooms[canonicalID]
 	st.Site = "bilibili"
-	st.RoomID = roomID
+	st.RoomID = canonicalID
+	if shortID > 0 {
+		st.ShortID = shortID
+	}
 	st.LiveStatus = 1
 	st.Recording = true
 	st.QualityName = "原画"
 	st.Codec = "avc"
-	b.rooms[roomID] = st
+	b.rooms[canonicalID] = st
 	return st, nil
 }
 
@@ -438,5 +449,90 @@ func TestCachedBilibiliLiveCardNeverShowsWeiboUnsupportedCopy(t *testing.T) {
 	wbCardTester.Frame()
 	if !wbCardTester.HasText("微博直播暂不支持录制，可以在浏览器中打开") {
 		t.Fatal("renderWeiboRichCard(weibo, live) should keep Weibo live unsupported notice")
+	}
+}
+
+func TestBilibiliLiveDynamicShortRoomIDResolvesCanonicalStop(t *testing.T) {
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+
+	spy := newSpyBiliLiveDynamicBackend(app.backend)
+	spy.shortToReal[100] = 21452505
+	app.backend = spy
+	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
+		t.Fatal(err)
+	}
+	app.CompleteLogin()
+	app.LiveRooms = nil
+
+	shortLiveDyn := bilibili.DynamicItem{
+		ID:           "900000000000009099",
+		Type:         "DYNAMIC_TYPE_LIVE_RCMD",
+		TypeLabel:    "直播动态",
+		Author:       bilibili.AuthorInfo{Mid: 50099, Name: "合成短号主播"},
+		PubTs:        1710009000,
+		Title:        "短号直播间",
+		CanonicalURL: "https://t.bilibili.com/900000000000009099",
+		Card: &site.RichCardSummary{
+			Kind:  "live",
+			Label: "直播中",
+			Title: "短号直播间",
+			Desc:  "娱乐 · 500人看过",
+			URL:   "https://live.bilibili.com/100",
+		},
+		Live: &bilibili.DynamicLiveInfo{
+			RoomID:      100,
+			Title:       "短号直播间",
+			AreaName:    "娱乐",
+			WatchedText: "500人看过",
+			LiveStatus:  1,
+			URL:         "https://live.bilibili.com/100",
+		},
+	}
+
+	app.CurrentVideo = nil
+	app.CurrentLibraryDetail = nil
+	app.CurrentDynamic = &shortLiveDyn
+	app.CurrentRoute = RouteVideo
+
+	tt := ui.NewTester(app.View, 1000, 800)
+	tt.Frame()
+
+	// Start with short ID 100; backend resolves canonical RoomID 21452505 with ShortID 100.
+	if err := tt.Click("直播动态开始录制：900000000000009099"); err != nil {
+		t.Fatalf("click start recording for short room ID: %v", err)
+	}
+	settle(tt, 3)
+
+	// Card must match rm.ShortID == 100 and flip to "停止录制".
+	if _, ok := tt.Find("直播动态停止录制：900000000000009099"); !ok {
+		t.Fatalf("expected short-ID live card to flip to 停止录制; LiveRooms=%+v", app.LiveRooms)
+	}
+
+	// Clicking "停止录制" must pass canonical RoomID 21452505 (not short ID 100) to StopLiveRecording.
+	if err := tt.Click("直播动态停止录制：900000000000009099"); err != nil {
+		t.Fatalf("click stop recording for short room ID: %v", err)
+	}
+	settle(tt, 3)
+
+	started, stopped := spy.counts()
+	if !slices.Equal(started, []int64{100}) {
+		t.Fatalf("expected StartLiveRecording called with [100], got %v", started)
+	}
+	if !slices.Equal(stopped, []int64{21452505}) {
+		t.Fatalf("expected StopLiveRecording called with canonical [21452505], got %v", stopped)
+	}
+	if _, ok := tt.Find("直播动态开始录制：900000000000009099"); !ok {
+		t.Fatal("expected card to flip back to 录制 after stopping canonical room")
+	}
+
+	// Second start with known ShortID->RoomID mapping uses canonical RoomID 21452505 directly.
+	if err := tt.Click("直播动态开始录制：900000000000009099"); err != nil {
+		t.Fatalf("click second start recording for short room ID: %v", err)
+	}
+	settle(tt, 3)
+	started, stopped = spy.counts()
+	if !slices.Equal(started, []int64{100, 21452505}) || !slices.Equal(stopped, []int64{21452505}) {
+		t.Fatalf("after warm restart: started=%v stopped=%v", started, stopped)
 	}
 }

@@ -195,3 +195,168 @@ func TestParseLiveShareDynamicOfflineFallback(t *testing.T) {
 		t.Fatalf("unexpected Card: %+v", got.Card)
 	}
 }
+
+func TestParseLiveDynamicToleratesEmptyNonNumericAndNegativeFields(t *testing.T) {
+	t.Run("live_rcmd_empty_and_placeholder_numeric_strings", func(t *testing.T) {
+		inner := `{
+			"live_play_info": {
+				"room_id": "",
+				"title": "合成容错直播",
+				"cover": "http://i0.hdslb.com/bfs/live/tolerant.jpg",
+				"link": "//live.bilibili.com/665544?live_from=85002",
+				"area_name": "聊天",
+				"live_status": "--",
+				"live_start_time": "",
+				"watched_show": {"text_large": "", "text_small": "", "num": "--"}
+			}
+		}`
+		innerBytes, err := json.Marshal(inner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawJSON := `{
+			"id_str": "900000000000001006",
+			"type": "DYNAMIC_TYPE_LIVE_RCMD",
+			"modules": {
+				"module_author": {"mid": 10006, "name": "合成容错UP", "pub_ts": 1710005000},
+				"module_dynamic": {
+					"major": {
+						"type": "MAJOR_TYPE_LIVE_RCMD",
+						"live_rcmd": {"content": ` + string(innerBytes) + `}
+					}
+				}
+			}
+		}`
+		var raw rawDynamicEntry
+		if err := json.Unmarshal([]byte(rawJSON), &raw); err != nil {
+			t.Fatal(err)
+		}
+		got := parseDynamicEntry(raw)
+		if got.Degraded || got.Live == nil {
+			t.Fatalf("empty/placeholder optional numeric fields must not degrade live_rcmd: %+v", got)
+		}
+		if got.Live.RoomID != 665544 || got.Live.LiveStatus != 0 || got.Live.LiveStartTime != 0 || got.Live.WatchedText != "" {
+			t.Fatalf("unexpected tolerant live_rcmd Live fields: %+v", got.Live)
+		}
+		if got.Card == nil || got.Card.Kind != "live" || got.Card.Desc != "聊天" {
+			t.Fatalf("unexpected tolerant live_rcmd Card: %+v", got.Card)
+		}
+	})
+
+	t.Run("major_live_empty_state_and_id_does_not_fail_page_unmarshal", func(t *testing.T) {
+		rawJSON := `{
+			"id_str": "900000000000001007",
+			"type": "DYNAMIC_TYPE_LIVE",
+			"modules": {
+				"module_author": {"mid": 10007, "name": "合成分享UP", "pub_ts": 1710005100},
+				"module_dynamic": {
+					"major": {
+						"type": "MAJOR_TYPE_LIVE",
+						"live": {
+							"id": "",
+							"title": "合成直播分享容错",
+							"cover": "http://i0.hdslb.com/bfs/live/share_tolerant.jpg",
+							"jump_url": "//live.bilibili.com/776655",
+							"desc_first": "娱乐",
+							"live_state": ""
+						}
+					}
+				}
+			}
+		}`
+		var raw rawDynamicEntry
+		if err := json.Unmarshal([]byte(rawJSON), &raw); err != nil {
+			t.Fatalf("empty major.live id/live_state must not fail unmarshal: %v", err)
+		}
+		got := parseDynamicEntry(raw)
+		if got.Degraded || got.Live == nil || got.Live.RoomID != 776655 || got.Live.LiveStatus != 0 {
+			t.Fatalf("unexpected tolerant major.live result: %+v", got)
+		}
+	})
+
+	t.Run("negative_room_id_and_start_time_clamped_to_zero", func(t *testing.T) {
+		inner := `{"live_play_info":{"room_id":-42,"title":"负值测试","cover":"http://i0.hdslb.com/bfs/live/neg.jpg","link":"","live_status":1,"live_start_time":-999}}`
+		innerBytes, err := json.Marshal(inner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawRcmdJSON := `{
+			"id_str": "900000000000001008",
+			"type": "DYNAMIC_TYPE_LIVE_RCMD",
+			"modules": {
+				"module_author": {"mid": 10008, "name": "负值测试UP", "pub_ts": 1710005200},
+				"module_dynamic": {
+					"major": {
+						"type": "MAJOR_TYPE_LIVE_RCMD",
+						"live_rcmd": {"content": ` + string(innerBytes) + `}
+					}
+				}
+			}
+		}`
+		var rawRcmd rawDynamicEntry
+		if err := json.Unmarshal([]byte(rawRcmdJSON), &rawRcmd); err != nil {
+			t.Fatal(err)
+		}
+		gotRcmd := parseDynamicEntry(rawRcmd)
+		if gotRcmd.Live == nil || gotRcmd.Live.RoomID != 0 || gotRcmd.Live.LiveStartTime != 0 {
+			t.Fatalf("negative live_rcmd room_id/live_start_time must clamp to 0: %+v", gotRcmd.Live)
+		}
+
+		rawShareJSON := `{
+			"id_str": "900000000000001009",
+			"type": "DYNAMIC_TYPE_LIVE",
+			"modules": {
+				"module_author": {"mid": 10009, "name": "负值分享UP", "pub_ts": 1710005300},
+				"module_dynamic": {
+					"major": {
+						"type": "MAJOR_TYPE_LIVE",
+						"live": {"id": -10, "title": "负值分享", "jump_url": ""}
+					}
+				}
+			}
+		}`
+		var rawShare rawDynamicEntry
+		if err := json.Unmarshal([]byte(rawShareJSON), &rawShare); err != nil {
+			t.Fatal(err)
+		}
+		gotShare := parseDynamicEntry(rawShare)
+		if gotShare.Live == nil || gotShare.Live.RoomID != 0 {
+			t.Fatalf("negative major.live id must clamp to 0: %+v", gotShare.Live)
+		}
+	})
+
+	t.Run("broken_live_major_with_non_live_additional_still_degrades", func(t *testing.T) {
+		rawJSON := `{
+			"id_str": "900000000000001010",
+			"type": "DYNAMIC_TYPE_LIVE_RCMD",
+			"modules": {
+				"module_author": {"mid": 10010, "name": "损坏负载UP", "pub_ts": 1710005400},
+				"module_dynamic": {
+					"major": {
+						"type": "MAJOR_TYPE_LIVE_RCMD",
+						"live_rcmd": {"content": "{bad-json"}
+					},
+					"additional": {
+						"type": "ADDITIONAL_TYPE_COMMON",
+						"common": {
+							"head_text": "相关活动",
+							"title": "活动链接",
+							"jump_url": "https://www.bilibili.com/blackboard/synth-event.html"
+						}
+					}
+				}
+			}
+		}`
+		var raw rawDynamicEntry
+		if err := json.Unmarshal([]byte(rawJSON), &raw); err != nil {
+			t.Fatal(err)
+		}
+		got := parseDynamicEntry(raw)
+		if !got.Degraded || got.Live != nil {
+			t.Fatalf("broken live_rcmd with non-live additional card must still set Degraded=true: %+v", got)
+		}
+		if got.Card == nil || got.Card.Kind != "webpage" {
+			t.Fatalf("expected non-live additional card preserved, got %+v", got.Card)
+		}
+	})
+}

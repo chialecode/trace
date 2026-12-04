@@ -323,13 +323,13 @@ type rawDynamicEntry struct {
 					JumpURL string      `json:"jump_url"`
 				} `json:"courses"`
 				Live *struct {
-					ID         json.Number `json:"id"`
-					Title      string      `json:"title"`
-					Cover      string      `json:"cover"`
-					JumpURL    string      `json:"jump_url"`
-					DescFirst  string      `json:"desc_first"`
-					DescSecond string      `json:"desc_second"`
-					LiveState  json.Number `json:"live_state"`
+					ID         any    `json:"id"`
+					Title      string `json:"title"`
+					Cover      string `json:"cover"`
+					JumpURL    string `json:"jump_url"`
+					DescFirst  string `json:"desc_first"`
+					DescSecond string `json:"desc_second"`
+					LiveState  any    `json:"live_state"`
 					Badge      *struct {
 						Text string `json:"text"`
 					} `json:"badge"`
@@ -799,7 +799,10 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 			if liveCover != "" {
 				item.Images = appendDynamicImageDedup(item.Images, DynamicMedia{URL: liveCover})
 			}
-			roomID, _ := major.Live.ID.Int64()
+			roomID, _ := parseJSONInt64(major.Live.ID)
+			if roomID < 0 {
+				roomID = 0
+			}
 			liveURL := resolveBilibiliMajorJumpURL(major.Live.JumpURL, func() string {
 				if roomID > 0 {
 					return fmt.Sprintf("https://live.bilibili.com/%d", roomID)
@@ -835,22 +838,24 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 		if major.LiveRcmd != nil && strings.TrimSpace(major.LiveRcmd.Content) != "" {
 			var rcmd struct {
 				LivePlayInfo struct {
-					RoomID         json.Number `json:"room_id"`
-					Title          string      `json:"title"`
-					Cover          string      `json:"cover"`
-					Link           string      `json:"link"`
-					AreaName       string      `json:"area_name"`
-					ParentAreaName string      `json:"parent_area_name"`
-					LiveStatus     json.Number `json:"live_status"`
-					LiveStartTime  json.Number `json:"live_start_time"`
+					RoomID         any    `json:"room_id"`
+					Title          string `json:"title"`
+					Cover          string `json:"cover"`
+					Link           string `json:"link"`
+					AreaName       string `json:"area_name"`
+					ParentAreaName string `json:"parent_area_name"`
+					LiveStatus     any    `json:"live_status"`
+					LiveStartTime  any    `json:"live_start_time"`
 					WatchedShow    *struct {
-						TextLarge string      `json:"text_large"`
-						TextSmall string      `json:"text_small"`
-						Num       json.Number `json:"num"`
+						TextLarge string `json:"text_large"`
+						TextSmall string `json:"text_small"`
+						Num       any    `json:"num"`
 					} `json:"watched_show"`
 				} `json:"live_play_info"`
 			}
-			if err := json.Unmarshal([]byte(major.LiveRcmd.Content), &rcmd); err == nil {
+			dec := json.NewDecoder(strings.NewReader(major.LiveRcmd.Content))
+			dec.UseNumber()
+			if err := dec.Decode(&rcmd); err == nil {
 				info := rcmd.LivePlayInfo
 				liveTitle := strings.TrimSpace(info.Title)
 				liveCover := NormalizeImageURL(info.Cover)
@@ -860,7 +865,10 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 				if liveCover != "" {
 					item.Images = appendDynamicImageDedup(item.Images, DynamicMedia{URL: liveCover})
 				}
-				roomID, _ := info.RoomID.Int64()
+				roomID, _ := parseJSONInt64(info.RoomID)
+				if roomID < 0 {
+					roomID = 0
+				}
 				liveURL := resolveBilibiliMajorJumpURL(info.Link, func() string {
 					if roomID > 0 {
 						return fmt.Sprintf("https://live.bilibili.com/%d", roomID)
@@ -877,13 +885,16 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 				if info.WatchedShow != nil {
 					watchedText = firstNonEmptyBili(info.WatchedShow.TextLarge, info.WatchedShow.TextSmall)
 					if watchedText == "" {
-						if n, nErr := info.WatchedShow.Num.Int64(); nErr == nil && n > 0 {
+						if n, nOK := parseJSONInt64(info.WatchedShow.Num); nOK && n > 0 {
 							watchedText = fmt.Sprintf("%d人看过", n)
 						}
 					}
 				}
 				liveStatus, _ := parseJSONInt(info.LiveStatus)
-				liveStartTime, _ := info.LiveStartTime.Int64()
+				liveStartTime, _ := parseJSONInt64(info.LiveStartTime)
+				if liveStartTime < 0 {
+					liveStartTime = 0
+				}
 				cardDesc := joinBiliLiveMeta(displayArea, watchedText)
 				cardLabel := bilibiliLiveBadgeLabel("", liveStatus)
 				if roomID > 0 || liveTitle != "" || liveCover != "" || liveURL != "" || cardDesc != "" {
@@ -999,12 +1010,12 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 		item.TypeLabel = "专栏动态"
 	case "DYNAMIC_TYPE_LIVE_RCMD":
 		item.TypeLabel = "直播动态"
-		if item.Live == nil && item.Card == nil {
+		if item.Live == nil && (item.Card == nil || !strings.EqualFold(item.Card.Kind, "live")) {
 			item.Degraded = true
 		}
 	case "DYNAMIC_TYPE_LIVE":
 		item.TypeLabel = "直播分享"
-		if item.Live == nil && item.Card == nil {
+		if item.Live == nil && (item.Card == nil || !strings.EqualFold(item.Card.Kind, "live")) {
 			item.Degraded = true
 		}
 	case "DYNAMIC_TYPE_FORWARD":

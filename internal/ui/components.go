@@ -1882,7 +1882,7 @@ func (a *App) findBilibiliLiveRoom(roomID int64) (live.RoomState, bool) {
 		return live.RoomState{}, false
 	}
 	for _, rm := range a.LiveRooms {
-		if rm.RoomID == roomID {
+		if rm.RoomID == roomID || (rm.ShortID > 0 && rm.ShortID == roomID) {
 			return rm, true
 		}
 	}
@@ -1900,6 +1900,10 @@ func (a *App) renderBiliLiveCard(c *ui.Context, post PostCardData, card *PostBil
 	rm, hasRoom := a.findBilibiliLiveRoom(card.RoomID)
 	recording := !offline && hasRoom && rm.Recording
 	isLive := card.LiveStatus == 1
+	targetRoomID := card.RoomID
+	if hasRoom && rm.RoomID > 0 {
+		targetRoomID = rm.RoomID
+	}
 
 	badgeText := strings.TrimSpace(card.BadgeText)
 	if badgeText == "" {
@@ -1937,8 +1941,8 @@ func (a *App) renderBiliLiveCard(c *ui.Context, post PostCardData, card *PostBil
 	if recording {
 		qualSpec = bilibili.FormatLiveQualitySpec(rm.QualityName, rm.Quality, rm.Codec)
 	}
-	labelKey := firstNonEmptyStrUI(post.RawID, post.Key, strconv.FormatInt(card.RoomID, 10))
-	showRecordBtn := !offline && card.RoomID > 0 && (recording || isLive)
+	labelKey := firstNonEmptyStrUI(post.RawID, post.Key, strconv.FormatInt(targetRoomID, 10))
+	showRecordBtn := !offline && targetRoomID > 0 && (recording || isLive)
 
 	ui.Column(c).
 		Label("B站直播动态卡片："+labelKey).
@@ -1988,14 +1992,14 @@ func (a *App) renderBiliLiveCard(c *ui.Context, post PostCardData, card *PostBil
 					Children(func() {
 						if showRecordBtn {
 							if recording {
-								stopKey := fmt.Sprintf("live-stop-%d", card.RoomID)
+								stopKey := fmt.Sprintf("live-stop-%d", targetRoomID)
 								if DangerOutlinePillButton(c, "停止录制", "直播动态停止录制："+labelKey).Disabled(a.isPending(stopKey)).Clicked() {
-									a.stopLiveRecording(card.RoomID)
+									a.stopLiveRecording(targetRoomID)
 								}
 							} else {
-								startKey := fmt.Sprintf("live-start-%d", card.RoomID)
+								startKey := fmt.Sprintf("live-start-%d", targetRoomID)
 								if AccentPillButton(c, "录制", "直播动态开始录制："+labelKey).Disabled(a.isPending(startKey)).Clicked() {
-									a.startLiveRecording(card.RoomID)
+									a.startLiveRecording(targetRoomID)
 								}
 							}
 						}
