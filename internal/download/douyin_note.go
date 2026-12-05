@@ -467,8 +467,10 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 			musicTransport := plan.Transport
 			musicTransport.PublicRedirects = true
 			musicMedia, mErr := m.cacheDouyinSniffedAudio(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, "music", plan.Music.PlayURLs, plan.Music.DurationSec, musicTransport, refreshMusic)
-			if mErr != nil && hasProtectedLocal && sameMusic && ctx.Err() == nil && !isStorageError(mErr) {
-				if copied, rErr := copyLocalMediaToStageAs(previous, previous.Music.File, previous.Music.File, "audio", workDir); rErr == nil {
+			if mErr != nil && hasProtectedLocal && !forceOverwrite && previous.Music != nil && previous.Music.File != "" &&
+				(!isConflict || (previous.Music.ID != "" && plan.Music.ID == previous.Music.ID)) &&
+				mediaIsValidOrLocallyModified(previous, previous.Music.File) && ctx.Err() == nil && !isStorageError(mErr) {
+				if copied, rErr := copyLocalMediaToStageAllowModified(previous, previous.Music.File, previous.Music.File, "audio", workDir); rErr == nil {
 					musicMedia, mErr = copied, nil
 				}
 			}
@@ -549,7 +551,7 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 	preserveUserRecheckDecisions(&meta, previous, exists, mode)
 
 	if hasProtectedLocal {
-		saved, sErr := m.commitStagedItemSwap(itemDir, previous, true, meta, workDir, mode)
+		saved, sErr := m.commitStagedItemSwap(itemDir, previous, true, meta, workDir, mode, forceOverwrite)
 		if sErr != nil {
 			return sErr
 		}
@@ -684,8 +686,8 @@ func (m *Manager) stageOrUpgradeDouyinImageSlot(
 	}
 
 	imgMedia, imgErr := m.cacheDouyinSniffedImage(ctx, t, workDir, previous, false, role, dstStem, candidateURLs, plannedW, plannedH, transport, refreshURLs)
-	if imgErr != nil && !forceOverwrite && hasValidLocal && ctx.Err() == nil && !isStorageError(imgErr) && !isSiteStopError(imgErr) {
-		if copied, rErr := copyLocalMediaToStageAs(previous, localRel, dstStem, role, workDir); rErr == nil {
+	if imgErr != nil && !forceOverwrite && canReuseLocal && localRel != "" && mediaIsValidOrLocallyModified(previous, localRel) && ctx.Err() == nil && !isStorageError(imgErr) && !isSiteStopError(imgErr) {
+		if copied, rErr := copyLocalMediaToStageAllowModified(previous, localRel, dstStem, role, workDir); rErr == nil {
 			m.setFileProgress(t, role, copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 			return copied, nil
 		}
@@ -924,8 +926,8 @@ func (m *Manager) cacheDouyinNotePageVideo(
 	})
 	media, vErr := m.cacheDouyinSingleMP4(ctx, t, workDir, previous, exists && !hasProtectedLocal, role, relPath, page.VideoURLs, page.NeedSetToken, page.DurationSec, vidW, vidH, transport, planner, refreshPageVideo)
 	if vErr != nil {
-		if hasValidLocal && !forceOverwrite && ctx.Err() == nil && !isStorageError(vErr) && !isSiteStopError(vErr) {
-			if copied, rErr := copyLocalMediaToStageAs(previous, reusablePath, relPath, role, workDir); rErr == nil {
+		if hasProtectedLocal && canReuseLocal && reusablePath != "" && mediaIsValidOrLocallyModified(previous, reusablePath) && !forceOverwrite && ctx.Err() == nil && !isStorageError(vErr) && !isSiteStopError(vErr) {
+			if copied, rErr := copyLocalMediaToStageAllowModified(previous, reusablePath, relPath, role, workDir); rErr == nil {
 				m.setFileProgress(t, role, relPath, "completed", copied.Bytes, copied.Bytes, 0)
 				return copied, buildReusedInfo(copied, originalUnavailable), nil
 			}

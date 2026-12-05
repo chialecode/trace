@@ -631,12 +631,17 @@ func (m *Manager) executeBilibiliDynamicStaged(
 
 	var prevLocalImages []library.MediaFile
 	localBySource := make(map[string]library.MediaFile, len(previous.Media))
+	localModifiedBySource := make(map[string]library.MediaFile)
 	if !forceOverwrite {
 		for _, mf := range previous.Media {
 			if mf.Role == "image" && mediaIsValid(previous, mf.Path) {
 				prevLocalImages = append(prevLocalImages, mf)
 				if mf.Source != "" {
 					localBySource[bilibiliSourceKey(mf.Source)] = mf
+				}
+			} else if mf.Role == "image" && mediaFileIsValidOrModified(previous, mf) {
+				if mf.Source != "" {
+					localModifiedBySource[bilibiliSourceKey(mf.Source)] = mf
 				}
 			}
 		}
@@ -733,9 +738,20 @@ func (m *Manager) executeBilibiliDynamicStaged(
 				// Invariant #3 & lossless upgrade safety: reuse verified non-placeholder local image on
 				// mixed V2 edits when CDN expired or when an upgrade candidate fails/downgrades!
 				if hasSameSource && !localImgSuspectedPH && !forceOverwrite {
-					if copied, cErr := copyLocalMediaToStageAs(previous, localImg.Path, reuseRel, "image", stageDir); cErr == nil {
+					if copied, cErr := copyLocalMediaToStageAllowModified(previous, localImg.Path, reuseRel, "image", stageDir); cErr == nil {
 						still = *copied
 						reusedStill = true
+					}
+				} else if !hasSameSource && !isConflict && !forceOverwrite {
+					if modImg, hasMod := localModifiedBySource[cleanSrc]; hasMod {
+						modReuseRel := relName
+						if localExt := strings.ToLower(path.Ext(modImg.Path)); localExt != "" {
+							modReuseRel = relStem + localExt
+						}
+						if copied, cErr := copyLocalMediaToStageAllowModified(previous, modImg.Path, modReuseRel, "image", stageDir); cErr == nil {
+							still = *copied
+							reusedStill = true
+						}
 					}
 				}
 				if !reusedStill {
@@ -1014,7 +1030,7 @@ func (m *Manager) executeBilibiliDynamicStaged(
 	}
 	stampCacheStandardAndAssets(&v2Meta, 0, 0, finalAssets)
 
-	saved, err := m.commitStagedItemSwap(itemDir, previous, true, v2Meta, stageDir, mode)
+	saved, err := m.commitStagedItemSwap(itemDir, previous, true, v2Meta, stageDir, mode, forceOverwrite)
 	if err != nil {
 		return err
 	}

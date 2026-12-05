@@ -172,7 +172,7 @@ func TestSwapConcurrentReadDuringPlaceV2(t *testing.T) {
 	}
 	t.Cleanup(func() { testSwapHook = nil })
 
-	_, swapErr := mgr.commitStagedItemSwap(itemDir, v1Meta, true, v2Meta, stageDir, ConflictResolveUseRemote)
+	_, swapErr := mgr.commitStagedItemSwap(itemDir, v1Meta, true, v2Meta, stageDir, ConflictResolveUseRemote, false)
 	testSwapHook = nil
 
 	if !triggered {
@@ -237,7 +237,7 @@ func TestSwapConcurrentReadsAllPhases(t *testing.T) {
 			}
 			t.Cleanup(func() { testSwapHook = nil })
 
-			_, swapErr := mgr.commitStagedItemSwap(itemDir, v1Meta, true, v2Meta, stageDir, ConflictResolveUseRemote)
+			_, swapErr := mgr.commitStagedItemSwap(itemDir, v1Meta, true, v2Meta, stageDir, ConflictResolveUseRemote, false)
 			testSwapHook = nil
 
 			if !triggered {
@@ -464,7 +464,7 @@ func TestRollbackAndRestoreOldRefuseToDeleteNonMatchingLiveFile(t *testing.T) {
 		}
 		t.Cleanup(func() { testSwapHook = nil })
 
-		_, err := mgr.commitStagedItemSwap(itemDir, v1Meta, true, v2Meta, stageDir, ConflictResolveUseRemote)
+		_, err := mgr.commitStagedItemSwap(itemDir, v1Meta, true, v2Meta, stageDir, ConflictResolveUseRemote, false)
 		testSwapHook = nil
 		if err == nil {
 			t.Fatal("expected rollback error")

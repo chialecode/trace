@@ -1091,7 +1091,7 @@ func (m *Manager) executeDouyinVideoStaged(
 	// 1. Cover: upgrade local .webp/.heic or lower-res cover when eligible; otherwise reuse verified local cover.
 	localCoverPath := ""
 	for _, mf := range previous.Media {
-		if mf.Role == "cover" && mediaIsValid(previous, mf.Path) {
+		if mf.Role == "cover" && mediaIsValidOrLocallyModified(previous, mf.Path) {
 			localCoverPath = mf.Path
 			break
 		}
@@ -1128,7 +1128,7 @@ func (m *Manager) executeDouyinVideoStaged(
 			v2Media = append(v2Media, *coverMedia)
 		}
 	} else if !isConflict && !forceOverwrite && localCoverPath != "" {
-		if copied, cErr := copyLocalMediaToStageAs(previous, localCoverPath, localCoverPath, "cover", stageDir); cErr == nil {
+		if copied, cErr := copyLocalMediaToStageAllowModified(previous, localCoverPath, localCoverPath, "cover", stageDir); cErr == nil {
 			v2Media = append(v2Media, *copied)
 		}
 	}
@@ -1219,8 +1219,8 @@ func (m *Manager) executeDouyinVideoStaged(
 			})
 			vidMedia, vErr := m.cacheDouyinSingleMP4(ctx, &subTask, stageDir, previous, false, "video", videoRel, plan.VideoURLs, plan.NeedSetToken, plan.DurationSec, plan.Width, plan.Height, plan.Transport, planner, refreshVideoURLs)
 			if vErr != nil {
-				if !forceOverwrite && (!isConflict || sameMediaID) && mediaIsValid(previous, videoRel) && ctx.Err() == nil && !isStorageError(vErr) && !isSiteStopError(vErr) {
-					if copied, cErr := copyLocalMediaToStageAs(previous, videoRel, videoRel, "video", stageDir); cErr == nil {
+				if !forceOverwrite && (!isConflict || sameMediaID) && mediaIsValidOrLocallyModified(previous, videoRel) && ctx.Err() == nil && !isStorageError(vErr) && !isSiteStopError(vErr) {
+					if copied, cErr := copyLocalMediaToStageAllowModified(previous, videoRel, videoRel, "video", stageDir); cErr == nil {
 						v2Media = append(v2Media, *copied)
 						if previous.DouyinVideo != nil {
 							cp := *previous.DouyinVideo
@@ -1339,7 +1339,7 @@ commitVideoSwap:
 	}
 	stampCacheStandardAndAssets(&v2Meta, plan.EditTs, plan.EditCount, buildPlanAssetIDs(plan))
 
-	saved, err := m.commitStagedItemSwap(itemDir, previous, true, v2Meta, stageDir, mode)
+	saved, err := m.commitStagedItemSwap(itemDir, previous, true, v2Meta, stageDir, mode, forceOverwrite)
 	if err != nil {
 		return err
 	}
