@@ -306,6 +306,24 @@ func TestStartupStockSelfHealBiliVideoTextHistoryBackfill(t *testing.T) {
 	// 5. feed_items & history match current -> untouched, zero fabricated history.
 	vSame := seedBiliVideo("BV1HealSame05", "未变化标题", "未变化简介", "未变化标题", "未变化简介")
 
+	// 6. Unchanged video whose desc contains public https:// URL + trailing prose -> zero fabricated history.
+	vSameURL := seedBiliVideo(
+		"BV1HealURL006",
+		"未变化带外链标题",
+		"项目源码：https://github.com/example/repo\n感谢观看",
+		"未变化带外链标题",
+		"项目源码：https://github.com/example/repo\n感谢观看",
+	)
+
+	// 7. Unchanged video whose desc has < 4 chars before public URL -> zero fabricated history.
+	vSameShortURL := seedBiliVideo(
+		"BV1HealURL007",
+		"未变化短前缀外链标题",
+		"见 https://example.com",
+		"未变化短前缀外链标题",
+		"见 https://example.com",
+	)
+
 	_ = db.Close()
 
 	// Seed history.json with authentic titles for BV1HealHist02 (distinct), BV1HealDedp03 (same as feed), and BV1HealSame05 (same as current).
@@ -398,8 +416,20 @@ func TestStartupStockSelfHealBiliVideoTextHistoryBackfill(t *testing.T) {
 		t.Fatalf("vSame must NOT fabricate history, got %+v", gotSame.TextHistory)
 	}
 
+	gotSameURL, _, _ := b1.lib.GetItem(vSameURL.ItemKey)
+	if len(gotSameURL.TextHistory) != 0 {
+		_ = b1.Close()
+		t.Fatalf("vSameURL (unchanged desc with public URL + trailing prose) must NOT fabricate history, got %+v", gotSameURL.TextHistory)
+	}
+
+	gotSameShortURL, _, _ := b1.lib.GetItem(vSameShortURL.ItemKey)
+	if len(gotSameShortURL.TextHistory) != 0 {
+		_ = b1.Close()
+		t.Fatalf("vSameShortURL (unchanged desc with <4 chars before URL) must NOT fabricate history, got %+v", gotSameShortURL.TextHistory)
+	}
+
 	// Verify media files untouched on disk.
-	for _, dir := range []string{vFeed.ItemDir, vHist.ItemDir, vDedup.ItemDir, vTrunc.ItemDir, vSame.ItemDir} {
+	for _, dir := range []string{vFeed.ItemDir, vHist.ItemDir, vDedup.ItemDir, vTrunc.ItemDir, vSame.ItemDir, vSameURL.ItemDir, vSameShortURL.ItemDir} {
 		if _, statErr := os.Stat(filepath.Join(dir, "P01.mp4")); statErr != nil {
 			_ = b1.Close()
 			t.Fatalf("media file missing in %s: %v", dir, statErr)

@@ -98,7 +98,7 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 	runSwapStockHeal := b.selfHeal != nil && !b.selfHeal.hasMarker(selfHealMarkerSwapV1)
 	runLocalModStockHeal := b.selfHeal != nil && !b.selfHeal.hasMarker(selfHealMarkerHashMismatchLocalModifiedV1)
 	runMediaIDBackfillHeal := b.selfHeal != nil && !b.selfHeal.hasMarker(selfHealMarkerMediaIDOfflineBackfillV1)
-	runBiliTextHistoryBackfill := b.selfHeal != nil && !b.selfHeal.hasMarker(selfHealMarkerBiliVideoTextHistoryBackfillV1)
+	runBiliTextHistoryBackfill := b.selfHeal != nil && !b.lib.AllowMovedFiles() && !b.selfHeal.hasMarker(selfHealMarkerBiliVideoTextHistoryBackfillV1)
 	needFullScan := runSwapStockHeal || runLocalModStockHeal || runMediaIDBackfillHeal || runBiliTextHistoryBackfill
 
 	items, err := b.lib.ListAllItemsMetaOnly()

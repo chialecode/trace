@@ -2,6 +2,7 @@ package library
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -188,14 +189,14 @@ func RecordTextHistoryOnUpdate(meta *ItemMetadata, newTitle, newDesc, source str
 			if !now.IsZero() {
 				ts = now.UTC().Format(time.RFC3339)
 			}
-			prevLen := len(meta.TextHistory)
+			prev := append([]ItemTextRevision(nil), meta.TextHistory...)
 			meta.TextHistory = SanitizeTextHistory(append(meta.TextHistory, ItemTextRevision{
 				Title:      cleanOldTitle,
 				Desc:       cleanOldDesc,
 				ReplacedAt: ts,
 				Source:     sanitizeRepairAction(source),
 			}))
-			if len(meta.TextHistory) != prevLen {
+			if !slices.Equal(prev, meta.TextHistory) {
 				historyChanged = true
 			}
 		}
@@ -214,43 +215,64 @@ func AppendBackfilledTextRevision(meta *ItemMetadata, oldTitle, oldDesc, source 
 	}
 	rawID := effectiveItemRawID(*meta)
 
-	knownTitles := make(map[string]bool, len(meta.TextHistory)+1)
-	if n := NormalizeComparableHistoryText(meta.Title); n != "" {
-		knownTitles[n] = true
-	}
-	knownDescs := make(map[string]bool, len(meta.TextHistory)+1)
-	if n := NormalizeComparableHistoryText(meta.Desc); n != "" {
-		knownDescs[n] = true
-	}
-	for _, rev := range meta.TextHistory {
-		if n := NormalizeComparableHistoryText(rev.Title); n != "" {
+	sanitizedCurTitle := sanitizeTextHistoryValue(meta.Title, maxTextHistoryTitleRunes)
+	sanitizedCurDesc := sanitizeTextHistoryValue(meta.Desc, maxTextHistoryDescRunes)
+
+	knownTitles := make(map[string]bool, len(meta.TextHistory)+2)
+	for _, s := range []string{meta.Title, sanitizedCurTitle} {
+		if n := NormalizeComparableHistoryText(s); n != "" {
 			knownTitles[n] = true
 		}
-		if n := NormalizeComparableHistoryText(rev.Desc); n != "" {
+	}
+	knownDescs := make(map[string]bool, len(meta.TextHistory)+2)
+	for _, s := range []string{meta.Desc, sanitizedCurDesc} {
+		if n := NormalizeComparableHistoryText(s); n != "" {
 			knownDescs[n] = true
+		}
+	}
+	for _, rev := range meta.TextHistory {
+		for _, s := range []string{rev.Title, sanitizeTextHistoryValue(rev.Title, maxTextHistoryTitleRunes)} {
+			if n := NormalizeComparableHistoryText(s); n != "" {
+				knownTitles[n] = true
+			}
+		}
+		for _, s := range []string{rev.Desc, sanitizeTextHistoryValue(rev.Desc, maxTextHistoryDescRunes)} {
+			if n := NormalizeComparableHistoryText(s); n != "" {
+				knownDescs[n] = true
+			}
 		}
 	}
 
 	var candTitle string
-	if !IsPlaceholderMetadataText(meta.Site, rawID, oldTitle, false) {
-		cleaned := sanitizeTextHistoryValue(oldTitle, maxTextHistoryTitleRunes)
-		if cleaned != "" &&
-			!IsPlaceholderMetadataText(meta.Site, rawID, cleaned, false) &&
-			!LooksLikeTruncatedTextPrefix(cleaned, meta.Title) {
-			if norm := NormalizeComparableHistoryText(cleaned); norm != "" && !knownTitles[norm] {
-				candTitle = cleaned
+	if !IsPlaceholderMetadataText(meta.Site, rawID, oldTitle, false) &&
+		!LooksLikeTruncatedTextPrefix(oldTitle, meta.Title) {
+		rawNorm := NormalizeComparableHistoryText(oldTitle)
+		if rawNorm != "" && !knownTitles[rawNorm] {
+			cleaned := sanitizeTextHistoryValue(oldTitle, maxTextHistoryTitleRunes)
+			if cleaned != "" &&
+				!IsPlaceholderMetadataText(meta.Site, rawID, cleaned, false) &&
+				!LooksLikeTruncatedTextPrefix(cleaned, meta.Title) &&
+				!LooksLikeTruncatedTextPrefix(cleaned, sanitizedCurTitle) {
+				if norm := NormalizeComparableHistoryText(cleaned); norm != "" && !knownTitles[norm] {
+					candTitle = cleaned
+				}
 			}
 		}
 	}
 
 	var candDesc string
-	if !IsPlaceholderMetadataText(meta.Site, rawID, oldDesc, true) {
-		cleaned := sanitizeTextHistoryValue(oldDesc, maxTextHistoryDescRunes)
-		if cleaned != "" &&
-			!IsPlaceholderMetadataText(meta.Site, rawID, cleaned, true) &&
-			!LooksLikeTruncatedTextPrefix(cleaned, meta.Desc) {
-			if norm := NormalizeComparableHistoryText(cleaned); norm != "" && !knownDescs[norm] {
-				candDesc = cleaned
+	if !IsPlaceholderMetadataText(meta.Site, rawID, oldDesc, true) &&
+		!LooksLikeTruncatedTextPrefix(oldDesc, meta.Desc) {
+		rawNorm := NormalizeComparableHistoryText(oldDesc)
+		if rawNorm != "" && !knownDescs[rawNorm] {
+			cleaned := sanitizeTextHistoryValue(oldDesc, maxTextHistoryDescRunes)
+			if cleaned != "" &&
+				!IsPlaceholderMetadataText(meta.Site, rawID, cleaned, true) &&
+				!LooksLikeTruncatedTextPrefix(cleaned, meta.Desc) &&
+				!LooksLikeTruncatedTextPrefix(cleaned, sanitizedCurDesc) {
+				if norm := NormalizeComparableHistoryText(cleaned); norm != "" && !knownDescs[norm] {
+					candDesc = cleaned
+				}
 			}
 		}
 	}
@@ -263,14 +285,14 @@ func AppendBackfilledTextRevision(meta *ItemMetadata, oldTitle, oldDesc, source 
 	if !at.IsZero() {
 		ts = at.UTC().Format(time.RFC3339)
 	}
-	before := len(meta.TextHistory)
+	before := append([]ItemTextRevision(nil), meta.TextHistory...)
 	meta.TextHistory = SanitizeTextHistory(append(meta.TextHistory, ItemTextRevision{
 		Title:      candTitle,
 		Desc:       candDesc,
 		ReplacedAt: ts,
 		Source:     sanitizeRepairAction(source),
 	}))
-	return len(meta.TextHistory) > before
+	return !slices.Equal(before, meta.TextHistory)
 }
 
 func resolveMonotonicTextUpdate(siteID, rawID, current, incoming string, isDesc bool) (nextVal, replacedOld string, changed bool) {

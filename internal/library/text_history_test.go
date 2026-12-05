@@ -246,3 +246,95 @@ func TestTextHistorySanitizeMergeArchiveAndPortableRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected feed text snapshot: ok=%v snap=%+v", ok, snap)
 	}
 }
+
+func TestAppendBackfilledTextRevisionPublicURLAndCap(t *testing.T) {
+	now := time.Date(2026, 12, 5, 16, 0, 0, 0, time.UTC)
+
+	// 1. Unchanged desc containing public https:// URL + trailing prose must NOT fabricate history.
+	metaWithURL := ItemMetadata{
+		Site:  "bilibili",
+		Kind:  "video",
+		RawID: "BV1URLSame001",
+		Title: "开源项目实战教程 https://example.com/demo 完整版",
+		Desc:  "项目源码：https://github.com/example/repo\n感谢观看",
+	}
+	if AppendBackfilledTextRevision(&metaWithURL, metaWithURL.Title, metaWithURL.Desc, "self_heal_feed", now) {
+		t.Fatalf("unchanged text with public URL must NOT fabricate TextHistory: %+v", metaWithURL.TextHistory)
+	}
+	if len(metaWithURL.TextHistory) != 0 {
+		t.Fatalf("expected 0 TextHistory entries, got %+v", metaWithURL.TextHistory)
+	}
+
+	// 2. Unchanged desc with < 4 chars before URL must NOT fabricate history.
+	metaShortPrefix := ItemMetadata{
+		Site:  "bilibili",
+		Kind:  "video",
+		RawID: "BV1URLSame002",
+		Title: "简短标题",
+		Desc:  "见 https://example.com",
+	}
+	if AppendBackfilledTextRevision(&metaShortPrefix, metaShortPrefix.Title, metaShortPrefix.Desc, "self_heal_feed", now) {
+		t.Fatalf("unchanged short-prefix URL desc must NOT fabricate TextHistory: %+v", metaShortPrefix.TextHistory)
+	}
+	if len(metaShortPrefix.TextHistory) != 0 {
+		t.Fatalf("expected 0 TextHistory entries, got %+v", metaShortPrefix.TextHistory)
+	}
+
+	// 3. Raw truncated prefix containing a URL must NOT enter TextHistory.
+	metaTruncURL := ItemMetadata{
+		Site:  "bilibili",
+		Kind:  "video",
+		RawID: "BV1URLTrunc03",
+		Title: "完整标题",
+		Desc:  "项目源码：https://github.com/example/repo 完整安装步骤与常见问题说明",
+	}
+	if AppendBackfilledTextRevision(&metaTruncURL, "完整标题", "项目源码：https://github.com/example/repo 完整安装...", "self_heal_feed", now) {
+		t.Fatalf("raw truncated prefix with URL must NOT enter TextHistory: %+v", metaTruncURL.TextHistory)
+	}
+	if len(metaTruncURL.TextHistory) != 0 {
+		t.Fatalf("expected 0 TextHistory entries, got %+v", metaTruncURL.TextHistory)
+	}
+
+	// 4. Genuine change where both old and current contain URLs MUST backfill sanitized old prose.
+	metaChangedURL := ItemMetadata{
+		Site:  "bilibili",
+		Kind:  "video",
+		RawID: "BV1URLDiff004",
+		Title: "新版标题",
+		Desc:  "第二版源码：https://github.com/example/v2\n新增功能说明",
+	}
+	if !AppendBackfilledTextRevision(&metaChangedURL, "旧版标题", "第一版源码：https://github.com/example/v1\n初始版本说明", "self_heal_feed", now) {
+		t.Fatalf("expected genuine change with URLs to backfill")
+	}
+	if len(metaChangedURL.TextHistory) != 1 ||
+		metaChangedURL.TextHistory[0].Title != "旧版标题" ||
+		strings.Contains(metaChangedURL.TextHistory[0].Desc, "https://") ||
+		!strings.Contains(metaChangedURL.TextHistory[0].Desc, "初始版本说明") {
+		t.Fatalf("unexpected backfilled URL-sanitized revision: %+v", metaChangedURL.TextHistory)
+	}
+
+	// 5. At cap (MaxTextHistoryRevisions == 20), appending a new revision rotates out oldest and returns true.
+	metaAtCap := ItemMetadata{
+		Site:  "bilibili",
+		Kind:  "video",
+		RawID: "BV1CapRotate5",
+		Title: "当前最终标题",
+		Desc:  "当前最终简介",
+	}
+	for i := 0; i < MaxTextHistoryRevisions; i++ {
+		metaAtCap.TextHistory = append(metaAtCap.TextHistory, ItemTextRevision{
+			Title:      fmt.Sprintf("历史标题-%02d", i),
+			ReplacedAt: now.Add(time.Duration(i) * time.Minute).Format(time.RFC3339),
+			Source:     "queue_probe",
+		})
+	}
+	if !AppendBackfilledTextRevision(&metaAtCap, "第21条新回填标题", "", "self_heal_history", now.Add(time.Hour)) {
+		t.Fatalf("expected AppendBackfilledTextRevision to return true when rotating at cap %d", MaxTextHistoryRevisions)
+	}
+	if len(metaAtCap.TextHistory) != MaxTextHistoryRevisions {
+		t.Fatalf("expected cap=%d, got %d", MaxTextHistoryRevisions, len(metaAtCap.TextHistory))
+	}
+	if metaAtCap.TextHistory[0].Title != "历史标题-01" || metaAtCap.TextHistory[MaxTextHistoryRevisions-1].Title != "第21条新回填标题" {
+		t.Fatalf("unexpected rotated TextHistory boundaries: first=%+v last=%+v", metaAtCap.TextHistory[0], metaAtCap.TextHistory[MaxTextHistoryRevisions-1])
+	}
+}
