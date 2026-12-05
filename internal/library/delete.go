@@ -1,11 +1,13 @@
 package library
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -52,6 +54,195 @@ func (s *Store) writePendingDeletesLocked(list []pendingDeleteRecord) error {
 	return storage.WriteJSONAtomic(s.pendingDeletesPath, list, 0o600)
 }
 
+func canonicalPendingItemKey(raw string) string {
+	k := strings.TrimSpace(raw)
+	if k == "" {
+		return ""
+	}
+	if strings.HasSuffix(k, ":migrated") {
+		return k
+	}
+	lower := strings.ToLower(k)
+	if strings.Count(k, ":") == 1 || strings.HasPrefix(lower, "live:") {
+		return normalizeLookupKey("bilibili:" + k)
+	}
+	return normalizeLookupKey(k)
+}
+
+func relLookupKey(rel string) string {
+	clean := cleanManifestRel(rel)
+	if clean == "" {
+		return ""
+	}
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(clean)
+	}
+	return clean
+}
+
+func manifestOwnedRelSet(meta ItemMetadata) map[string]bool {
+	owned := make(map[string]bool)
+	addRel := func(rel string) {
+		if key := relLookupKey(rel); key != "" {
+			owned[key] = true
+		}
+	}
+	visitManifestFiles(meta, func(f ManifestFile) {
+		addRel(f.Path)
+	})
+	for _, part := range meta.PendingParts {
+		addRel(part)
+		if meta.Kind == "live" && strings.HasPrefix(part, "part-") && strings.HasSuffix(part, ".mp4.part") {
+			addRel(strings.TrimSuffix(part, ".part"))
+		}
+	}
+	if meta.IsForwardContent() || meta.Origin != nil {
+		addRel("orig.json")
+	}
+	return owned
+}
+
+func isRelOwnedByManifest(owned map[string]bool, cleanRel string) bool {
+	if strings.EqualFold(cleanRel, "item.json") {
+		return true
+	}
+	key := relLookupKey(cleanRel)
+	if key == "" {
+		return false
+	}
+	if owned[key] {
+		return true
+	}
+	if strings.HasSuffix(strings.ToLower(cleanRel), ".part") {
+		base := cleanRel[:len(cleanRel)-len(".part")]
+		if baseKey := relLookupKey(base); baseKey != "" && owned[baseKey] {
+			return true
+		}
+	}
+	return false
+}
+
+func isLexicallySafeRelative(root, target string) bool {
+	if _, err := EnsureWithinRoot(root, target); err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return false
+	}
+	relSlash := filepath.ToSlash(rel)
+	if relSlash == "" || relSlash == "." || filepath.IsAbs(relSlash) || strings.ContainsAny(relSlash, "\\:\x00") {
+		return false
+	}
+	for _, part := range strings.Split(relSlash, "/") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func removeRegisteredFileSafe(absPath string) bool {
+	info, err := os.Lstat(absPath)
+	if err != nil {
+		return os.IsNotExist(err)
+	}
+	if isLinkLike(info.Mode()) || !info.Mode().IsRegular() {
+		return false
+	}
+	if err := os.Remove(absPath); err != nil && !os.IsNotExist(err) {
+		return false
+	}
+	return true
+}
+
+func hasValidManifestOnDisk(dir, expectedCanonKey string) bool {
+	cleanDir := filepath.Clean(strings.TrimSpace(dir))
+	if cleanDir == "" || cleanDir == "." {
+		return false
+	}
+	if err := rejectDirectoryLinks(cleanDir); err != nil {
+		return false
+	}
+	itemJSONPath := filepath.Join(cleanDir, "item.json")
+	info, err := os.Lstat(itemJSONPath)
+	if err != nil || isLinkLike(info.Mode()) || !info.Mode().IsRegular() {
+		return false
+	}
+	raw, err := os.ReadFile(itemJSONPath)
+	if err != nil {
+		return false
+	}
+	meta, err := ParseItemMetadata(raw)
+	if err != nil {
+		return false
+	}
+	return meta.ItemKey == expectedCanonKey
+}
+
+func (s *Store) itemIndexedAtDirLocked(canonKey, rawKey, dir string) (bool, error) {
+	if s.db == nil {
+		return false, nil
+	}
+	query := func(k string) (string, bool, error) {
+		if k == "" {
+			return "", false, nil
+		}
+		var itemDir string
+		err := s.db.QueryRow(`SELECT item_dir FROM library_items WHERE item_key = ?`, k).Scan(&itemDir)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return "", false, nil
+			}
+			return "", false, err
+		}
+		return itemDir, true, nil
+	}
+	if itemDir, ok, err := query(canonKey); err != nil {
+		return false, err
+	} else if ok {
+		return samePath(itemDir, dir), nil
+	}
+	if rawKey != "" && rawKey != canonKey {
+		if itemDir, ok, err := query(rawKey); err != nil {
+			return false, err
+		} else if ok {
+			return samePath(itemDir, dir), nil
+		}
+	}
+	return false, nil
+}
+
+func (s *Store) itemIndexedAtOtherDirLocked(canonKey, excludedDir string) (string, bool, error) {
+	if s.db == nil || canonKey == "" {
+		return "", false, nil
+	}
+	var itemDir string
+	err := s.db.QueryRow(`SELECT item_dir FROM library_items WHERE item_key = ?`, canonKey).Scan(&itemDir)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	if strings.TrimSpace(itemDir) == "" || samePath(itemDir, excludedDir) {
+		return "", false, nil
+	}
+	return filepath.Clean(itemDir), true, nil
+}
+
+// CleanupPendingDeletes reconciles pending-deletes.json against on-disk item.json
+// truth and clears any deferred startup cleanup flag on success.
+func (s *Store) CleanupPendingDeletes() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.cleanupPendingDeletesLocked(); err != nil {
+		return err
+	}
+	s.pendingDeletesDeferred = false
+	return nil
+}
+
 func (s *Store) cleanupPendingDeletesLocked() error {
 	pending, err := s.readPendingDeletesLocked()
 	if err != nil {
@@ -63,9 +254,14 @@ func (s *Store) cleanupPendingDeletesLocked() error {
 	roots := s.allRootsLocked()
 	var remaining []pendingDeleteRecord
 	for _, rec := range pending {
+		cleanDir := filepath.Clean(strings.TrimSpace(rec.ItemDir))
+		if cleanDir == "" || cleanDir == "." {
+			remaining = append(remaining, rec)
+			continue
+		}
 		validRoot := false
 		for _, root := range roots {
-			if _, err := EnsureWithinRoot(root, rec.ItemDir); err == nil && !samePath(root, rec.ItemDir) {
+			if _, err := EnsureWithinRoot(root, cleanDir); err == nil && !samePath(root, cleanDir) {
 				validRoot = true
 				break
 			}
@@ -74,31 +270,156 @@ func (s *Store) cleanupPendingDeletesLocked() error {
 			remaining = append(remaining, rec)
 			continue
 		}
-		var exists int
-		if err := s.db.QueryRow(`SELECT COUNT(1) FROM library_items WHERE item_key = ?`, rec.ItemKey).Scan(&exists); err != nil {
-			return err
-		}
-		if exists > 0 {
-			// Re-cached since pending delete was recorded; skip cleanup.
+		if err := rejectDirectoryLinks(cleanDir); err != nil {
+			// Symlink/junction or stat failure: conservatively retain and do not touch disk.
+			remaining = append(remaining, rec)
 			continue
 		}
-		allGone := true
-		for _, f := range rec.RegisteredFiles {
-			rel, err := filepath.Rel(rec.ItemDir, f)
-			if err != nil || !safeRegisteredPathStrict(rec.ItemDir, filepath.ToSlash(rel)) {
-				allGone = false
+		dirInfo, dirErr := os.Lstat(cleanDir)
+		if dirErr != nil {
+			if os.IsNotExist(dirErr) {
+				var unsafeFiles []string
+				for _, f := range rec.RegisteredFiles {
+					if !isLexicallySafeRelative(cleanDir, f) {
+						unsafeFiles = append(unsafeFiles, f)
+					}
+				}
+				if len(unsafeFiles) > 0 {
+					remaining = append(remaining, pendingDeleteRecord{
+						ItemKey:         rec.ItemKey,
+						ItemDir:         rec.ItemDir,
+						RegisteredFiles: unsafeFiles,
+					})
+					continue
+				}
+				removeEmptyAuthorDirs(cleanDir, roots)
 				continue
 			}
-			if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
-				allGone = false
+			remaining = append(remaining, rec)
+			continue
+		}
+		if isLinkLike(dirInfo.Mode()) || !dirInfo.IsDir() {
+			remaining = append(remaining, rec)
+			continue
+		}
+
+		recCanonKey := canonicalPendingItemKey(rec.ItemKey)
+		isMigrated := strings.HasSuffix(recCanonKey, ":migrated")
+
+		// Judge re-cached status by on-disk item.json truth first so an empty or
+		// recovered library.db never causes re-cached files to be deleted (#296).
+		itemJSONPath := filepath.Join(cleanDir, "item.json")
+		manifestInfo, statErr := os.Lstat(itemJSONPath)
+		switch {
+		case statErr == nil:
+			if isLinkLike(manifestInfo.Mode()) || !manifestInfo.Mode().IsRegular() {
+				// Uncertain item.json (symlink or non-regular): retain record, delete nothing.
+				remaining = append(remaining, rec)
+				continue
+			}
+			raw, readErr := os.ReadFile(itemJSONPath)
+			if readErr != nil {
+				// Unreadable item.json: conservatively retain record, delete nothing.
+				remaining = append(remaining, rec)
+				continue
+			}
+			diskMeta, parseErr := ParseItemMetadata(raw)
+			if parseErr != nil {
+				// Corrupt/unparseable item.json: conservatively retain record, delete nothing.
+				remaining = append(remaining, rec)
+				continue
+			}
+
+			if isMigrated {
+				baseKey := canonicalPendingItemKey(strings.TrimSuffix(recCanonKey, ":migrated"))
+				otherDir, ok, dbErr := s.itemIndexedAtOtherDirLocked(baseKey, cleanDir)
+				if dbErr != nil {
+					return dbErr
+				}
+				if !ok || diskMeta.ItemKey != baseKey || !hasValidManifestOnDisk(otherDir, baseKey) {
+					remaining = append(remaining, rec)
+					continue
+				}
+				// Confirmed migrated copy lives at otherDir; proceed to clean oldDir leftovers.
+			} else {
+				if recCanonKey == "" || diskMeta.ItemKey != recCanonKey {
+					// Different or invalid item key in the same folder: uncertain ownership,
+					// conservatively retain record and do not delete disk files.
+					remaining = append(remaining, rec)
+					continue
+				}
+				owned := manifestOwnedRelSet(diskMeta)
+				var leftoverFiles []string
+				deletedAny := false
+				for _, f := range rec.RegisteredFiles {
+					rel, relErr := filepath.Rel(cleanDir, f)
+					relSlash := filepath.ToSlash(rel)
+					if relErr != nil || !safeRegisteredPathStrict(cleanDir, relSlash) {
+						leftoverFiles = append(leftoverFiles, f)
+						continue
+					}
+					cleanRel := cleanManifestRel(relSlash)
+					if isRelOwnedByManifest(owned, cleanRel) {
+						// File is registered in the re-cached manifest (or is item.json itself):
+						// never delete it and drop it from the pending-delete list.
+						continue
+					}
+					if !removeRegisteredFileSafe(f) {
+						leftoverFiles = append(leftoverFiles, f)
+					} else {
+						deletedAny = true
+					}
+				}
+				if deletedAny {
+					removeEmptyDirsBottomUp(cleanDir)
+				}
+				if len(leftoverFiles) > 0 {
+					remaining = append(remaining, pendingDeleteRecord{
+						ItemKey:         rec.ItemKey,
+						ItemDir:         rec.ItemDir,
+						RegisteredFiles: leftoverFiles,
+					})
+				}
+				continue
+			}
+		case os.IsNotExist(statErr):
+			// No item.json on disk in cleanDir. Still guard if library.db indexes
+			// this exact item at this exact cleanDir (e.g. remote allowMovedFiles).
+			if !isMigrated && recCanonKey != "" {
+				indexedSameDir, dbErr := s.itemIndexedAtDirLocked(recCanonKey, rec.ItemKey, cleanDir)
+				if dbErr != nil {
+					return dbErr
+				}
+				if indexedSameDir {
+					continue
+				}
+			}
+		default:
+			// Non-NotExist stat error (permission/I/O): uncertain, retain record and touch nothing.
+			remaining = append(remaining, rec)
+			continue
+		}
+
+		var leftoverFiles []string
+		for _, f := range rec.RegisteredFiles {
+			rel, relErr := filepath.Rel(cleanDir, f)
+			relSlash := filepath.ToSlash(rel)
+			if relErr != nil || !safeRegisteredPathStrict(cleanDir, relSlash) {
+				leftoverFiles = append(leftoverFiles, f)
+				continue
+			}
+			if !removeRegisteredFileSafe(f) {
+				leftoverFiles = append(leftoverFiles, f)
 			}
 		}
-		if rec.ItemDir != "" {
-			removeEmptyDirsBottomUp(rec.ItemDir)
-			removeEmptyAuthorDirs(rec.ItemDir, roots)
-		}
-		if !allGone {
-			remaining = append(remaining, rec)
+		removeEmptyDirsBottomUp(cleanDir)
+		removeEmptyAuthorDirs(cleanDir, roots)
+		if len(leftoverFiles) > 0 {
+			remaining = append(remaining, pendingDeleteRecord{
+				ItemKey:         rec.ItemKey,
+				ItemDir:         rec.ItemDir,
+				RegisteredFiles: leftoverFiles,
+			})
 		}
 	}
 	return s.writePendingDeletesLocked(remaining)
