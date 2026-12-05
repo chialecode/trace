@@ -463,12 +463,22 @@ func isWeiboUserProfileURLUI(rawURL string) bool {
 	if err != nil {
 		return false
 	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
 	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
 	if host != "weibo.com" && host != "www.weibo.com" && host != "m.weibo.cn" && host != "weibo.cn" {
 		return false
 	}
-	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
-	return len(parts) == 2 && (strings.EqualFold(parts[0], "u") || strings.EqualFold(parts[0], "n")) && strings.TrimSpace(parts[1]) != ""
+	rawParts := strings.Split(u.Path, "/")
+	parts := make([]string, 0, len(rawParts))
+	for _, seg := range rawParts {
+		if trimmed := strings.TrimSpace(seg); trimmed != "" {
+			parts = append(parts, trimmed)
+		}
+	}
+	return len(parts) == 2 && (strings.EqualFold(parts[0], "u") || strings.EqualFold(parts[0], "n"))
 }
 
 func richCardURLHostUI(rawURL string) string {
@@ -480,8 +490,29 @@ func richCardURLHostUI(rawURL string) string {
 	return host
 }
 
+func isRootCoverMediaRelPath(rel string) bool {
+	rel = strings.TrimSpace(rel)
+	return rel != "" && !strings.ContainsAny(rel, "/\\")
+}
+
+func itemHasMissingVideoEntry(missing []library.MissingRecord) bool {
+	for _, m := range missing {
+		if strings.EqualFold(strings.TrimSpace(m.Item), "video.mp4") {
+			return true
+		}
+	}
+	return false
+}
+
 func findWeiboLocalCardCover(item *library.ItemMetadata, fromOrigin bool) string {
-	if item == nil {
+	if item == nil || normalizeSiteIDUI(item.Site) != "weibo" {
+		return ""
+	}
+	// Card-only Weibo posts save their card thumbnail as root-level cover.<ext>
+	// (weibo_plan.go: len(plan.Pages)==0 && non-video). Never steal a video cover
+	// or mixed NotePage images/NN.* thumbnail for an unrelated rich card.
+	if item.DouyinVideo != nil || itemHasVideoRole(*item) || len(item.Parts) > 0 ||
+		item.Live != nil || len(item.NotePages) > 0 || itemHasMissingVideoEntry(item.Missing) {
 		return ""
 	}
 	if fromOrigin {
@@ -489,24 +520,24 @@ func findWeiboLocalCardCover(item *library.ItemMetadata, fromOrigin bool) string
 			return ""
 		}
 		for _, mf := range item.Media {
-			if mf.Role == "cover" && mf.FromOrigin && strings.TrimSpace(mf.Path) != "" {
+			if mf.Role == "cover" && mf.FromOrigin && isRootCoverMediaRelPath(mf.Path) {
 				return mf.Path
 			}
 		}
-		if item.Card == nil && item.DouyinVideo == nil {
+		if item.Card == nil {
 			for _, mf := range item.Media {
-				if mf.Role == "cover" && strings.TrimSpace(mf.Path) != "" {
+				if mf.Role == "cover" && isRootCoverMediaRelPath(mf.Path) {
 					return mf.Path
 				}
 			}
 		}
 		return ""
 	}
-	if item.Card == nil || item.DouyinVideo != nil {
+	if item.Card == nil {
 		return ""
 	}
 	for _, mf := range item.Media {
-		if mf.Role == "cover" && !mf.FromOrigin && strings.TrimSpace(mf.Path) != "" {
+		if mf.Role == "cover" && !mf.FromOrigin && isRootCoverMediaRelPath(mf.Path) {
 			return mf.Path
 		}
 	}

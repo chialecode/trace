@@ -906,7 +906,7 @@ func (a *App) renderPostCard(c *ui.Context, post PostCardData) {
 
 			// 3b. Rich Card (Weibo live/article/vote/music/webpage; non-Weibo sites omit Weibo-specific copy)
 			if post.WeiboCard != nil {
-				a.renderRichCardForSiteWithLocalCover(c, postSite, post.WeiboCard, post.Offline || post.LocalManage, post.ItemKey, post.WeiboCardLocalCover)
+				a.renderRichCardForSiteWithLocalCover(c, postSite, post.WeiboCard, post.Offline || post.LocalManage || post.InHomeFeed, post.ItemKey, post.WeiboCardLocalCover)
 			}
 			// 3c. X Article Preview / Poll / Rich Card / HLS-only Notice / Fallback Thread Hint
 			if post.XArticle != nil || post.LibArticle != nil {

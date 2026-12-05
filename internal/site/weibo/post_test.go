@@ -953,11 +953,12 @@ func TestParseWeiboExternalLinkCardContentPromotionCoverAndZeroSignedSerializati
 	if p.Card.Title != "合成博主昵称" || p.Card.Desc != "微博原创视频博主" || p.Card.Label != "微博主页" {
 		t.Fatalf("unexpected user card fields: %+v", p.Card)
 	}
+	const wantSignedAvatar = "https://tvax3.sinaimg.cn/crop.0.0.100.100/synthavatar.jpg?KID=imgbed,tva&Expires=1800000000&ssig=synthsig"
 	if p.Card.CoverURL != "" {
 		t.Fatalf("signed avatar URL must NOT populate serialized CoverURL: %q", p.Card.CoverURL)
 	}
-	if !strings.Contains(p.Card.EffectiveCoverURL(), "synthavatar.jpg") {
-		t.Fatalf("EffectiveCoverURL missing pic_info runtime cover: %q", p.Card.EffectiveCoverURL())
+	if p.Card.EffectiveCoverURL() != wantSignedAvatar {
+		t.Fatalf("EffectiveCoverURL mutated signed cover path:\ngot:  %q\nwant: %q", p.Card.EffectiveCoverURL(), wantSignedAvatar)
 	}
 	// JSON serialization and post snapshot MUST NEVER contain signed query parameters.
 	marshaled, err := json.Marshal(p.Card)
@@ -975,8 +976,13 @@ func TestParseWeiboExternalLinkCardContentPromotionCoverAndZeroSignedSerializati
 	if err != nil {
 		t.Fatalf("PlanDownloadFromPost: %v", err)
 	}
-	if len(plan.CoverURLs) != 1 || !strings.Contains(plan.CoverURLs[0], "synthavatar.jpg") {
-		t.Fatalf("PlanDownloadFromPost did not include runtime card cover for local download: %+v", plan.CoverURLs)
+	if len(plan.CoverURLs) != 1 || plan.CoverURLs[0] != wantSignedAvatar {
+		t.Fatalf("PlanDownloadFromPost cover = %+v, want exact signed URL %q", plan.CoverURLs, wantSignedAvatar)
+	}
+	// Signed /orj480/ cover on wx*.sinaimg.cn must also preserve exact path without breaking signature.
+	const signedOrj = "https://wx1.sinaimg.cn/orj480/synthsigned.jpg?Expires=1800000000&ssig=abc123"
+	if got := promoteSinaimgPreviewToLarge(signedOrj, false); got != signedOrj {
+		t.Fatalf("promoteSinaimgPreviewToLarge mutated signed /orj480/ URL:\ngot:  %q\nwant: %q", got, signedOrj)
 	}
 
 	// 2. Duplicate page_title == content1 falls back desc to content2; unsigned pic_info populates CoverURL.

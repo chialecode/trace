@@ -2182,10 +2182,10 @@ func (c *Client) parsePageInfo(pi *rawPageInfo, opts StreamSelectOptions) (*Vide
 	// NEVER reuse topic/search/place page_pic as post cover!
 	if objType != "" || title != "" || desc != "" || pageURL != "" {
 		rawCover := ""
-		switch objType {
-		case "topic", "search", "place":
+		if objType == "topic" || objType == "search" || objType == "place" ||
+			pageType == "topic" || pageType == "search" || pageType == "place" {
 			rawCover = ""
-		default:
+		} else {
 			rawCover = extractPageInfoCoverURL(pi, c.allowLocalhost)
 		}
 		label := "网页链接"
@@ -2222,6 +2222,10 @@ func (c *Client) parsePageInfo(pi *rawPageInfo, opts StreamSelectOptions) (*Vide
 func isWeiboUserProfileURL(rawURL string) bool {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
 		return false
 	}
 	host := strings.ToLower(strings.TrimSpace(u.Hostname()))

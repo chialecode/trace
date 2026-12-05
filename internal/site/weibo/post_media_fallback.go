@@ -111,7 +111,16 @@ func promoteSinaimgPreviewToLarge(rawURL string, allowLocalhost bool) string {
 	if err != nil || u.Host == "" {
 		return norm
 	}
+	if HasSignedQueryMarker(norm) || strings.TrimSpace(u.RawQuery) != "" {
+		// Never rewrite path segments on query-signed sinaimg URLs (e.g. KID/Expires/ssig),
+		// because Sina's HMAC signature binds the original path and rewriting causes HTTP 403.
+		return norm
+	}
 	host := strings.ToLower(u.Hostname())
+	if strings.HasPrefix(host, "tva") {
+		// Weibo avatar CDN hosts (tva*/tvax*) serve /crop.* paths rather than /large/.
+		return norm
+	}
 	isSinaimg := site.MatchDomainSuffix(host, []string{"sinaimg.cn"})
 	isLoopback := allowLocalhost && site.IsLoopbackHost(host)
 	if !isSinaimg && !isLoopback {
