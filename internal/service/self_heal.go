@@ -40,6 +40,8 @@ type swapSelfHealStats struct {
 	stockQualityRecheckX         int
 	stockBiliProbedRecheck       int
 	stockBiliProbedReleasedGateC int
+	stockDyWbRetryDouyin         int
+	stockDyWbRetryWeibo          int
 }
 
 type adoptedMediaProbe struct {
@@ -118,7 +120,12 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 		b.queue != nil &&
 		b.selfHeal != nil &&
 		!b.selfHeal.hasMarker(selfHealMarkerStockBiliProbedRecheckSeedV1)
-	needFullScan := runSwapStockHeal || runLocalModStockHeal || runMediaIDBackfillHeal || runBiliTextHistoryBackfill || runStockQualityRecheckSeed || runStockBiliProbedRecheckSeed
+	runStockDyWbRetryRecheckSeed := b.profile != ProfileRemote &&
+		!b.lib.AllowMovedFiles() &&
+		b.queue != nil &&
+		b.selfHeal != nil &&
+		!b.selfHeal.hasMarker(selfHealMarkerStockDyWbRetryRecheckSeedV1)
+	needFullScan := runSwapStockHeal || runLocalModStockHeal || runMediaIDBackfillHeal || runBiliTextHistoryBackfill || runStockQualityRecheckSeed || runStockBiliProbedRecheckSeed || runStockDyWbRetryRecheckSeed
 
 	items, err := b.lib.ListAllItemsMetaOnly()
 	if err != nil {
@@ -170,6 +177,10 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 		stockQualityCands = make(map[site.ID][]library.ItemMetadata, 4)
 	}
 	var stockBiliProbedCands []library.ItemMetadata
+	var stockDyWbRetryCands map[site.ID][]library.ItemMetadata
+	if runStockDyWbRetryRecheckSeed {
+		stockDyWbRetryCands = make(map[site.ID][]library.ItemMetadata, 2)
+	}
 	for _, meta := range items {
 		if strings.TrimSpace(meta.ItemDir) == "" || meta.Status == "recording" {
 			continue
@@ -185,10 +196,12 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 			runBiliTextHistoryBackfill,
 			runStockQualityRecheckSeed,
 			runStockBiliProbedRecheckSeed,
+			runStockDyWbRetryRecheckSeed,
 			biliFeedTexts,
 			biliHistoryTitles,
 			stockQualityCands,
 			&stockBiliProbedCands,
+			stockDyWbRetryCands,
 			now,
 			&stats,
 		)
@@ -269,6 +282,45 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 				stockBiliProbedCounts["saveFailed"] = stats.saveFailed
 			}
 			_ = b.selfHeal.markCompleted(selfHealMarkerStockBiliProbedRecheckSeedV1, stockBiliProbedCounts)
+		}
+	}
+
+	if runStockDyWbRetryRecheckSeed {
+		enqueueFailed := false
+		for _, sid := range []site.ID{site.Douyin, site.Weibo} {
+			list := stockDyWbRetryCands[sid]
+			if len(list) == 0 {
+				continue
+			}
+			sort.Slice(list, func(i, j int) bool {
+				if list[i].PubTs != list[j].PubTs {
+					return list[i].PubTs < list[j].PubTs
+				}
+				return list[i].ItemKey < list[j].ItemKey
+			})
+			keys := make([]string, 0, len(list))
+			for _, it := range list {
+				keys = append(keys, it.ItemKey)
+			}
+			if _, eErr := b.EnqueueQualityRecheckKeys(sid, keys, CacheQueueOriginStockRecheck); eErr != nil {
+				enqueueFailed = true
+				b.logError("self-heal stock_dy_wb_retry_recheck_seed_v1", eErr)
+				continue
+			}
+			switch sid {
+			case site.Douyin:
+				stats.stockDyWbRetryDouyin += len(keys)
+			case site.Weibo:
+				stats.stockDyWbRetryWeibo += len(keys)
+			}
+		}
+		if !enqueueFailed && b.selfHeal != nil {
+			totalSeeded := stats.stockDyWbRetryDouyin + stats.stockDyWbRetryWeibo
+			_ = b.selfHeal.markCompleted(selfHealMarkerStockDyWbRetryRecheckSeedV1, map[string]int{
+				"total":  totalSeeded,
+				"douyin": stats.stockDyWbRetryDouyin,
+				"weibo":  stats.stockDyWbRetryWeibo,
+			})
 		}
 	}
 
@@ -392,6 +444,13 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 			))
 		}
 	}
+	if runStockDyWbRetryRecheckSeed {
+		totalSeeded := stats.stockDyWbRetryDouyin + stats.stockDyWbRetryWeibo
+		b.logInfo(fmt.Sprintf(
+			"self-heal stock_dy_wb_retry_recheck_seed_v1 summary: total=%d douyin=%d weibo=%d",
+			totalSeeded, stats.stockDyWbRetryDouyin, stats.stockDyWbRetryWeibo,
+		))
+	}
 }
 
 func (b *Backend) healSingleItemAtStartup(
@@ -402,10 +461,12 @@ func (b *Backend) healSingleItemAtStartup(
 	runBiliTextHistoryBackfill bool,
 	runStockQualityRecheckSeed bool,
 	runStockBiliProbedRecheckSeed bool,
+	runStockDyWbRetryRecheckSeed bool,
 	biliFeedTexts map[string]library.FeedTextSnapshot,
 	biliHistoryTitles map[string]string,
 	stockQualityCands map[site.ID][]library.ItemMetadata,
 	stockBiliProbedCands *[]library.ItemMetadata,
+	stockDyWbRetryCands map[site.ID][]library.ItemMetadata,
 	now time.Time,
 	stats *swapSelfHealStats,
 ) {
@@ -740,6 +801,18 @@ func (b *Backend) healSingleItemAtStartup(
 			metaChanged = true
 		}
 		seedStockBiliProbed = true
+	}
+
+	// 8. One-time stock Douyin OriginalState / Weibo Checked* legacy release (#299):
+	// offline read-only scan of items whose failure reason is unknown (""),
+	// releasing them once into #297's shared quality_recheck queue (0 disk writes
+	// to item.json, 0 network requests, never deletes user files).
+	if runStockDyWbRetryRecheckSeed && stockDyWbRetryCands != nil {
+		if itemNeedsDouyinStockOriginalRecheck(meta) {
+			stockDyWbRetryCands[site.Douyin] = append(stockDyWbRetryCands[site.Douyin], meta)
+		} else if itemNeedsWeiboStockCheckedRecheck(meta) {
+			stockDyWbRetryCands[site.Weibo] = append(stockDyWbRetryCands[site.Weibo], meta)
+		}
 	}
 
 	if !metaChanged {

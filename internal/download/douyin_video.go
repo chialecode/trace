@@ -187,7 +187,7 @@ func (m *Manager) executeDouyinVideoTask(ctx context.Context, t *Task, plan Work
 		})
 		var summary MuxTrackSummary
 		original := false
-		originalUnavailable := false
+		originalFailReason := ""
 		if len(plan.OriginalURLs) > 0 {
 			origSummary, oErr := m.cacheDouyinOriginal(ctx, t, plan, refreshOncePlan, videoRel, videoPath)
 			switch {
@@ -201,9 +201,7 @@ func (m *Manager) executeDouyinVideoTask(ctx context.Context, t *Task, plan Work
 				m.markVideoDownloadInterrupted(ctx, t, "video", videoRel, oErr)
 				return oErr
 			default:
-				if isPermanentDouyinOriginalError(oErr) {
-					originalUnavailable = true
-				}
+				originalFailReason = classifyDouyinOriginalError(oErr)
 			}
 			// Any other failure (including networkPauseError on OriginalURLs) falls back to VideoURLs below.
 		}
@@ -282,9 +280,9 @@ func (m *Manager) executeDouyinVideoTask(ctx context.Context, t *Task, plan Work
 				info.Bitrate = int64(float64(summary.FileBytes*8) / summary.DurationSec)
 			}
 			info.AvailableGears = append([]string{douyinOriginalQuality}, plan.AvailableGears...)
-			info.OriginalState = ""
-		} else if originalUnavailable {
-			meta.DouyinVideo.OriginalState = "unavailable"
+			clearDouyinOriginalUnavailable(info)
+		} else if originalFailReason != "" {
+			applyDouyinOriginalUnavailable(meta.DouyinVideo, previous.DouyinVideo, originalFailReason, m.nowUTC())
 		}
 	}
 
@@ -646,11 +644,13 @@ func (m *Manager) probeDouyinOriginalHeader(
 			complete := total > 0 && int64(len(buf)) == total
 			mp4Probe := parseMP4PrefixFromBytes(buf, complete)
 			if douyinOriginalPreProbeRegresses(mp4Probe, total, true, fallbackW, fallbackH, fallbackSize, fallbackBitrate) {
-				return douyinOriginalPreProbeResult{}, &site.Error{
-					Site:     site.Douyin,
-					Kind:     site.ErrKindUnavailable,
-					Endpoint: safeEndpoint,
-					Message:  "原画流清晰度或码率低于最高档位，已改用最高档位",
+				return douyinOriginalPreProbeResult{}, &douyinOriginalPreflightNotBetterError{
+					inner: &site.Error{
+						Site:     site.Douyin,
+						Kind:     site.ErrKindUnavailable,
+						Endpoint: safeEndpoint,
+						Message:  "原画流清晰度或码率低于最高档位，已改用最高档位",
+					},
 				}, true
 			}
 			return douyinOriginalPreProbeResult{
@@ -692,11 +692,13 @@ func (m *Manager) probeDouyinOriginalHeader(
 			}
 			mp4Probe := parseMP4PrefixFromBytes(prefix, complete)
 			if douyinOriginalPreProbeRegresses(mp4Probe, total, true, fallbackW, fallbackH, fallbackSize, fallbackBitrate) {
-				return douyinOriginalPreProbeResult{}, &site.Error{
-					Site:     site.Douyin,
-					Kind:     site.ErrKindUnavailable,
-					Endpoint: safeEndpoint,
-					Message:  "原画流清晰度或码率低于最高档位，已改用最高档位",
+				return douyinOriginalPreProbeResult{}, &douyinOriginalPreflightNotBetterError{
+					inner: &site.Error{
+						Site:     site.Douyin,
+						Kind:     site.ErrKindUnavailable,
+						Endpoint: safeEndpoint,
+						Message:  "原画流清晰度或码率低于最高档位，已改用最高档位",
+					},
 				}, true
 			}
 			if complete {
@@ -945,7 +947,13 @@ func (m *Manager) cacheDouyinOriginalFile(
 		err = &site.Error{Site: site.Douyin, Kind: site.ErrKindSchemaChanged, Message: "原画文件没有视频轨"}
 	}
 	if err == nil && douyinOriginalRegressesFallback(summary, hasFallback, fallbackW, fallbackH, fallbackSize, fallbackBitrate) {
-		err = &site.Error{Site: site.Douyin, Kind: site.ErrKindUnavailable, Message: "原画流清晰度或码率低于最高档位，已改用最高档位"}
+		err = &douyinOriginalPreflightNotBetterError{
+			inner: &site.Error{
+				Site:    site.Douyin,
+				Kind:    site.ErrKindUnavailable,
+				Message: "原画流清晰度或码率低于最高档位，已改用最高档位",
+			},
+		}
 	}
 	if err == nil {
 		err = ctx.Err()
@@ -1149,7 +1157,8 @@ func (m *Manager) executeDouyinVideoStaged(
 	sameMediaID := localVideoID != "" &&
 		library.MediaIDsMatch("douyin", localVideoID, plan.MediaID, planSingleVideoRemoteURLs(plan)...)
 
-	if !isConflict && !forceOverwrite && ((unverifiedLocalVideo && mediaIsValidOrLocallyModified(previous, videoRel)) || (!planUpgradesSingleVideo(previous, plan) && mediaIsValid(previous, videoRel))) {
+	now := m.nowUTC()
+	if !isConflict && !forceOverwrite && ((unverifiedLocalVideo && mediaIsValidOrLocallyModified(previous, videoRel)) || (!planUpgradesSingleVideoOptsAt(previous, plan, true, now) && mediaIsValid(previous, videoRel))) {
 		var copied *library.MediaFile
 		var err error
 		if unverifiedLocalVideo {
@@ -1180,7 +1189,7 @@ func (m *Manager) executeDouyinVideoStaged(
 		var summary MuxTrackSummary
 		var dlErr error
 		original := false
-		originalUnavailable := false
+		originalFailReason := ""
 		if len(plan.OriginalURLs) > 0 {
 			origSummary, oErr := m.cacheDouyinOriginal(ctx, &subTask, plan, refreshOncePlan, stagedRelPath(videoRel), stagedVideoFull)
 			if oErr == nil {
@@ -1189,9 +1198,7 @@ func (m *Manager) executeDouyinVideoStaged(
 				return oErr
 			} else {
 				dlErr = oErr
-				if isPermanentDouyinOriginalError(oErr) {
-					originalUnavailable = true
-				}
+				originalFailReason = classifyDouyinOriginalError(oErr)
 			}
 		}
 		if !original {
@@ -1215,8 +1222,10 @@ func (m *Manager) executeDouyinVideoStaged(
 					if cp.MediaID == "" {
 						cp.MediaID = library.SanitizeMediaToken(plan.MediaID)
 					}
-					if originalUnavailable {
-						cp.OriginalState = "unavailable"
+					if originalFailReason != "" {
+						applyDouyinOriginalUnavailable(&cp, previous.DouyinVideo, originalFailReason, m.nowUTC())
+					} else if dlErr != nil {
+						refreshDouyinOriginalRetryBackoffOnTransientFailure(&cp, previous.DouyinVideo, m.nowUTC())
 					}
 					dvInfo = &cp
 					if previous.Duration > 0 {
@@ -1235,8 +1244,10 @@ func (m *Manager) executeDouyinVideoStaged(
 						v2Media = append(v2Media, *copied)
 						if previous.DouyinVideo != nil {
 							cp := *previous.DouyinVideo
-							if originalUnavailable {
-								cp.OriginalState = "unavailable"
+							if originalFailReason != "" {
+								applyDouyinOriginalUnavailable(&cp, previous.DouyinVideo, originalFailReason, m.nowUTC())
+							} else if dlErr != nil {
+								refreshDouyinOriginalRetryBackoffOnTransientFailure(&cp, previous.DouyinVideo, m.nowUTC())
 							}
 							dvInfo = &cp
 						}
@@ -1253,12 +1264,6 @@ func (m *Manager) executeDouyinVideoStaged(
 			}
 			v2Media = append(v2Media, *vidMedia)
 			durSec = vidMedia.Duration
-			origState := ""
-			if originalUnavailable {
-				origState = "unavailable"
-			} else if previous.DouyinVideo != nil && len(plan.OriginalURLs) == 0 {
-				origState = previous.DouyinVideo.OriginalState
-			}
 			dvInfo = &library.DouyinVideoInfo{
 				MediaID:        library.SanitizeMediaToken(plan.MediaID),
 				File:           videoRel,
@@ -1270,7 +1275,13 @@ func (m *Manager) executeDouyinVideoStaged(
 				FPS:            plan.FPS,
 				Bitrate:        plan.Bitrate,
 				AvailableGears: append([]string(nil), plan.AvailableGears...),
-				OriginalState:  origState,
+			}
+			if originalFailReason != "" {
+				applyDouyinOriginalUnavailable(dvInfo, previous.DouyinVideo, originalFailReason, m.nowUTC())
+			} else if dlErr != nil {
+				refreshDouyinOriginalRetryBackoffOnTransientFailure(dvInfo, previous.DouyinVideo, m.nowUTC())
+			} else if previous.DouyinVideo != nil && len(plan.OriginalURLs) == 0 {
+				copyDouyinOriginalState(dvInfo, previous.DouyinVideo)
 			}
 			goto commitVideoSwap
 		}
@@ -1570,27 +1581,125 @@ func (m *Manager) downloadDouyinMP4WithFallback(
 	return m.downloadWithTransportRefresh(ctx, transport, urls, stagingPath, role, t, refreshURLs)
 }
 
-// isPermanentDouyinOriginalError reports whether a Douyin OriginalURLs download
-// failed permanently (HTTP 403/404/410 or invalid/non-video payload) rather than
-// due to a transient network/rate-limit/risk-control error (DEC-096).
-func isPermanentDouyinOriginalError(err error) bool {
+type douyinOriginalPreflightNotBetterError struct {
+	inner error
+}
+
+func (e *douyinOriginalPreflightNotBetterError) Error() string {
+	if e == nil || e.inner == nil {
+		return "原画流清晰度或码率低于最高档位，已改用最高档位"
+	}
+	return e.inner.Error()
+}
+
+func (e *douyinOriginalPreflightNotBetterError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.inner
+}
+
+// classifyDouyinOriginalError maps a Douyin OriginalURLs download failure to a
+// persisted OriginalStateReason ("preflight_not_better", "http_403", "http_404",
+// or "schema"), or "" for transient/context/round-stop/storage errors that must
+// not mark OriginalState="unavailable" (#299).
+func classifyDouyinOriginalError(err error) string {
 	if err == nil {
-		return false
+		return ""
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return false
+		return ""
 	}
 	var netPause *networkPauseError
 	if errors.As(err, &netPause) {
-		return false
+		return ""
 	}
 	if site.IsRoundStop(err) || isStorageError(err) {
-		return false
+		return ""
 	}
-	if site.IsKind(err, site.ErrKindUnavailable) ||
-		site.IsKind(err, site.ErrKindForbidden) ||
-		site.IsKind(err, site.ErrKindSchemaChanged) {
-		return true
+	var preflightErr *douyinOriginalPreflightNotBetterError
+	if errors.As(err, &preflightErr) {
+		return library.DouyinOriginalReasonPreflightNotBetter
 	}
-	return false
+	var se *site.Error
+	if errors.As(err, &se) {
+		switch se.HTTPStatus {
+		case http.StatusForbidden:
+			return library.DouyinOriginalReasonHTTP403
+		case http.StatusNotFound, http.StatusGone:
+			return library.DouyinOriginalReasonHTTP404
+		}
+		switch se.Kind {
+		case site.ErrKindForbidden:
+			return library.DouyinOriginalReasonHTTP403
+		case site.ErrKindUnavailable:
+			return library.DouyinOriginalReasonHTTP404
+		case site.ErrKindSchemaChanged:
+			return library.DouyinOriginalReasonSchema
+		}
+	}
+	if site.IsKind(err, site.ErrKindForbidden) {
+		return library.DouyinOriginalReasonHTTP403
+	}
+	if site.IsKind(err, site.ErrKindUnavailable) {
+		return library.DouyinOriginalReasonHTTP404
+	}
+	if site.IsKind(err, site.ErrKindSchemaChanged) {
+		return library.DouyinOriginalReasonSchema
+	}
+	return ""
+}
+
+func applyDouyinOriginalUnavailable(dst, prev *library.DouyinVideoInfo, reason string, now time.Time) {
+	if dst == nil || strings.TrimSpace(reason) == "" {
+		return
+	}
+	dst.OriginalState = "unavailable"
+	dst.OriginalStateReason = reason
+	dst.OriginalStateAt = now.UTC().Format(time.RFC3339)
+	if reason == library.DouyinOriginalReasonPreflightNotBetter {
+		dst.OriginalRetryCount = 0
+		return
+	}
+	priorCount := 0
+	if prev != nil && prev.OriginalRetryCount > 0 {
+		priorCount = prev.OriginalRetryCount
+	}
+	dst.OriginalRetryCount = priorCount + 1
+}
+
+func refreshDouyinOriginalRetryBackoffOnTransientFailure(dst, prev *library.DouyinVideoInfo, now time.Time) {
+	if dst == nil || prev == nil {
+		return
+	}
+	if !library.IsRetryableDouyinOriginalReason(prev.OriginalStateReason) {
+		return
+	}
+	if !library.DouyinOriginalShouldRetry(prev, now) {
+		return
+	}
+	dst.OriginalState = prev.OriginalState
+	dst.OriginalStateReason = prev.OriginalStateReason
+	dst.OriginalStateAt = now.UTC().Format(time.RFC3339)
+	dst.OriginalRetryCount = prev.OriginalRetryCount
+}
+
+func clearDouyinOriginalUnavailable(dst *library.DouyinVideoInfo) {
+	if dst == nil {
+		return
+	}
+	dst.OriginalState = ""
+	dst.OriginalStateReason = ""
+	dst.OriginalStateAt = ""
+	dst.OriginalRetryCount = 0
+}
+
+func copyDouyinOriginalState(dst, prev *library.DouyinVideoInfo) {
+	if dst == nil || prev == nil {
+		return
+	}
+	dst.OriginalState = prev.OriginalState
+	dst.OriginalStateReason = prev.OriginalStateReason
+	dst.OriginalStateAt = prev.OriginalStateAt
+	dst.OriginalRetryCount = prev.OriginalRetryCount
 }

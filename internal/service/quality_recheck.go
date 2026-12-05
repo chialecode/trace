@@ -127,6 +127,238 @@ func itemNeedsBilibiliStockProbedRecheck(meta library.ItemMetadata, now time.Tim
 	return true
 }
 
+func douyinVideoNeedsLegacyOriginalRelease(vi *library.DouyinVideoInfo) bool {
+	return vi != nil &&
+		strings.EqualFold(strings.TrimSpace(vi.OriginalState), "unavailable") &&
+		strings.TrimSpace(vi.OriginalStateReason) == "" &&
+		vi.OriginalRetryCount == 0
+}
+
+func weiboCheckedSlotNeedsStockRelease(reason, checkedAt string, retryCount int) bool {
+	r := strings.ToLower(strings.TrimSpace(reason))
+	at := strings.TrimSpace(checkedAt)
+	switch r {
+	case "":
+		return retryCount == 0
+	case library.WeiboCheckedReasonFetchFailed:
+		return at == "" && retryCount < library.RecheckRetryMaxCount
+	default:
+		return false
+	}
+}
+
+// itemNeedsDouyinStockOriginalRecheck reports whether a cached Douyin item has
+// a legacy OriginalState=="unavailable" with unknown reason (OriginalStateReason=="")
+// eligible for the one-time #299 stock self-heal release.
+func itemNeedsDouyinStockOriginalRecheck(meta library.ItemMetadata) bool {
+	if !strings.EqualFold(strings.TrimSpace(meta.Site), string(site.Douyin)) {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(meta.Kind), "live") {
+		return false
+	}
+	if meta.Status != "complete" && meta.Status != "partial" {
+		return false
+	}
+	if meta.IsArchivedSnapshot() || meta.IsSyntheticLocal() || library.IsAutoRecheckSkipped(meta) {
+		return false
+	}
+	if douyinVideoNeedsLegacyOriginalRelease(meta.DouyinVideo) {
+		return true
+	}
+	for i := range meta.NotePages {
+		if douyinVideoNeedsLegacyOriginalRelease(meta.NotePages[i].VideoInfo) {
+			return true
+		}
+	}
+	return false
+}
+
+// itemNeedsWeiboStockCheckedRecheck reports whether a cached Weibo item has any
+// Checked* ceiling lacking reason or timestamp (excluding permanent verified_ceiling)
+// eligible for the one-time #299 stock self-heal release.
+func itemNeedsWeiboStockCheckedRecheck(meta library.ItemMetadata) bool {
+	if !strings.EqualFold(strings.TrimSpace(meta.Site), string(site.Weibo)) {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(meta.Kind), "live") {
+		return false
+	}
+	if meta.Status != "complete" && meta.Status != "partial" {
+		return false
+	}
+	if meta.IsArchivedSnapshot() || meta.IsSyntheticLocal() || library.IsAutoRecheckSkipped(meta) {
+		return false
+	}
+	if library.DouyinVideoHasCheckedCeiling(meta.DouyinVideo) &&
+		weiboCheckedSlotNeedsStockRelease(meta.DouyinVideo.CheckedReason, meta.DouyinVideo.CheckedAt, meta.DouyinVideo.CheckedRetryCount) {
+		return true
+	}
+	for i := range meta.NotePages {
+		pg := meta.NotePages[i]
+		if library.NotePageHasCheckedCeiling(pg) &&
+			weiboCheckedSlotNeedsStockRelease(pg.CheckedReason, pg.CheckedAt, pg.CheckedRetryCount) {
+			return true
+		}
+		if library.DouyinVideoHasCheckedCeiling(pg.VideoInfo) &&
+			weiboCheckedSlotNeedsStockRelease(pg.VideoInfo.CheckedReason, pg.VideoInfo.CheckedAt, pg.VideoInfo.CheckedRetryCount) {
+			return true
+		}
+	}
+	return false
+}
+
+// itemNeedsDouyinOrWeiboRecheckRetry reports whether meta carries a concrete
+// retryable Douyin original failure ("http_403"/"http_404"/"schema") or Weibo
+// checked fetch failure ("fetch_failed") whose backoff window has elapsed and
+// retry cap has not been reached (#299). Legacy unknown items (reason=="") are
+// handled once by startup self-heal rather than the periodic 10-minute loop.
+func itemNeedsDouyinOrWeiboRecheckRetry(meta library.ItemMetadata, now time.Time, allowDouyinOriginal bool) bool {
+	if strings.EqualFold(strings.TrimSpace(meta.Kind), "live") {
+		return false
+	}
+	if meta.Status != "complete" && meta.Status != "partial" {
+		return false
+	}
+	if meta.IsArchivedSnapshot() || meta.IsSyntheticLocal() || library.IsAutoRecheckSkipped(meta) {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(meta.Site)) {
+	case string(site.Douyin):
+		if !allowDouyinOriginal {
+			return false
+		}
+		if meta.DouyinVideo != nil &&
+			library.IsRetryableDouyinOriginalReason(meta.DouyinVideo.OriginalStateReason) &&
+			library.DouyinOriginalShouldRetry(meta.DouyinVideo, now) {
+			return true
+		}
+		for i := range meta.NotePages {
+			vi := meta.NotePages[i].VideoInfo
+			if vi != nil &&
+				library.IsRetryableDouyinOriginalReason(vi.OriginalStateReason) &&
+				library.DouyinOriginalShouldRetry(vi, now) {
+				return true
+			}
+		}
+		return false
+
+	case string(site.Weibo):
+		if library.DouyinVideoHasCheckedCeiling(meta.DouyinVideo) &&
+			strings.EqualFold(strings.TrimSpace(meta.DouyinVideo.CheckedReason), library.WeiboCheckedReasonFetchFailed) &&
+			library.WeiboCheckedShouldRetry(meta.DouyinVideo.CheckedReason, meta.DouyinVideo.CheckedAt, meta.DouyinVideo.CheckedRetryCount, now) {
+			return true
+		}
+		for i := range meta.NotePages {
+			pg := meta.NotePages[i]
+			if library.NotePageHasCheckedCeiling(pg) &&
+				strings.EqualFold(strings.TrimSpace(pg.CheckedReason), library.WeiboCheckedReasonFetchFailed) &&
+				library.WeiboCheckedShouldRetry(pg.CheckedReason, pg.CheckedAt, pg.CheckedRetryCount, now) {
+				return true
+			}
+			if library.DouyinVideoHasCheckedCeiling(pg.VideoInfo) &&
+				strings.EqualFold(strings.TrimSpace(pg.VideoInfo.CheckedReason), library.WeiboCheckedReasonFetchFailed) &&
+				library.WeiboCheckedShouldRetry(pg.VideoInfo.CheckedReason, pg.VideoInfo.CheckedAt, pg.VideoInfo.CheckedRetryCount, now) {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func (b *Backend) allowDouyinOriginalQuality() bool {
+	if b == nil {
+		return true
+	}
+	capTier := parseDouyinQualityCap(b.currentWorkPlanOptions().VideoQuality)
+	return capTier <= 0 || capTier >= 2160
+}
+
+// recordRecheckRetryNoOpOutcome advances due Douyin original or Weibo checked
+// retry tracking when a quality_recheck step concludes without a successful
+// download write (e.g. remote no longer offers original/higher quality,
+// unavailable/forbidden, degraded refusal, or conflict) so items never loop.
+// Permanent reasons (preflight_not_better / verified_ceiling) are ONLY written
+// after real media probing/decoding in internal/download, never fabricated here.
+func (b *Backend) recordRecheckRetryNoOpOutcome(itemKey string, now time.Time) bool {
+	itemKey = strings.TrimSpace(itemKey)
+	if b == nil || b.lib == nil || itemKey == "" {
+		return false
+	}
+	if b.dl != nil {
+		unlock, err := b.dl.LockItem(context.Background(), itemKey)
+		if err != nil {
+			return false
+		}
+		defer unlock()
+	}
+	fresh, ok, err := b.lib.GetItem(itemKey)
+	if err != nil || !ok || strings.TrimSpace(fresh.ItemDir) == "" {
+		return false
+	}
+	nowUTC := now.UTC()
+	nowStr := nowUTC.Format(time.RFC3339)
+	changed := false
+
+	switch strings.ToLower(strings.TrimSpace(fresh.Site)) {
+	case string(site.Douyin):
+		if !b.allowDouyinOriginalQuality() {
+			return false
+		}
+		advanceDouyin := func(vi *library.DouyinVideoInfo) {
+			if vi == nil || !library.DouyinOriginalShouldRetry(vi, nowUTC) {
+				return
+			}
+			if strings.TrimSpace(vi.OriginalStateReason) == "" {
+				vi.OriginalStateReason = library.DouyinOriginalReasonHTTP404
+				vi.OriginalStateAt = nowStr
+				vi.OriginalRetryCount = 1
+			} else {
+				vi.OriginalStateAt = nowStr
+				vi.OriginalRetryCount++
+			}
+			changed = true
+		}
+		advanceDouyin(fresh.DouyinVideo)
+		for i := range fresh.NotePages {
+			advanceDouyin(fresh.NotePages[i].VideoInfo)
+		}
+
+	case string(site.Weibo):
+		advanceWeibo := func(reason, checkedAt *string, retryCount *int) {
+			if !library.WeiboCheckedShouldRetry(*reason, *checkedAt, *retryCount, nowUTC) {
+				return
+			}
+			*reason = library.WeiboCheckedReasonFetchFailed
+			*checkedAt = nowStr
+			*retryCount++
+			changed = true
+		}
+		if library.DouyinVideoHasCheckedCeiling(fresh.DouyinVideo) {
+			advanceWeibo(&fresh.DouyinVideo.CheckedReason, &fresh.DouyinVideo.CheckedAt, &fresh.DouyinVideo.CheckedRetryCount)
+		}
+		for i := range fresh.NotePages {
+			pg := &fresh.NotePages[i]
+			if library.NotePageHasCheckedCeiling(*pg) {
+				advanceWeibo(&pg.CheckedReason, &pg.CheckedAt, &pg.CheckedRetryCount)
+			}
+			if library.DouyinVideoHasCheckedCeiling(pg.VideoInfo) {
+				advanceWeibo(&pg.VideoInfo.CheckedReason, &pg.VideoInfo.CheckedAt, &pg.VideoInfo.CheckedRetryCount)
+			}
+		}
+	}
+
+	if !changed {
+		return false
+	}
+	if _, err := b.lib.SaveItemMetadataOnly(fresh.ItemDir, fresh); err != nil {
+		return false
+	}
+	return true
+}
+
 func itemHasQualityMedia(meta library.ItemMetadata) bool {
 	if strings.EqualFold(strings.TrimSpace(meta.Kind), "video") {
 		return true
@@ -475,6 +707,7 @@ func (b *Backend) scheduleDueDelayedQualityRechecks(ctx context.Context, now tim
 	if b.requireAnyLogin() != nil {
 		return nil
 	}
+	allowDouyinOriginal := b.allowDouyinOriginalQuality()
 	var started []string
 	for _, sid := range []site.ID{site.Bilibili, site.Douyin, site.Weibo, site.X} {
 		if ctx.Err() != nil {
@@ -490,7 +723,7 @@ func (b *Backend) scheduleDueDelayedQualityRechecks(ctx context.Context, now tim
 		}
 		var due []library.ItemMetadata
 		for _, meta := range items {
-			if itemDelayedQualityRecheckDue(meta, now) {
+			if itemDelayedQualityRecheckDue(meta, now) || itemNeedsDouyinOrWeiboRecheckRetry(meta, now, allowDouyinOriginal) {
 				due = append(due, meta)
 			}
 		}
@@ -683,7 +916,9 @@ func (m *cacheQueueManager) advanceQualityRecheckStep(ctx context.Context, entry
 			postInspect()
 		}
 		if stepErr == nil && len(enq.taskIDs) == 0 && verified {
-			m.b.stampQualityRecheckedAt(match.itemKey, m.clock.Now().UTC())
+			nowUTC := m.clock.Now().UTC()
+			m.b.recordRecheckRetryNoOpOutcome(match.itemKey, nowUTC)
+			m.b.stampQualityRecheckedAt(match.itemKey, nowUTC)
 		}
 
 		m.mu.Lock()
@@ -737,7 +972,9 @@ func (m *cacheQueueManager) advanceQualityRecheckStep(ctx context.Context, entry
 			rec := m.finishItemOutcomeLocked(entry, false)
 			m.mu.Unlock()
 			if ctx.Err() == nil && isRemoteDegradedOrUnavailableError(stepErr) {
-				m.b.stampQualityRecheckedAt(match.itemKey, m.clock.Now().UTC())
+				nowUTC := m.clock.Now().UTC()
+				m.b.recordRecheckRetryNoOpOutcome(match.itemKey, nowUTC)
+				m.b.stampQualityRecheckedAt(match.itemKey, nowUTC)
 			}
 			m.notifyState(rec)
 			return
@@ -799,6 +1036,8 @@ func (m *cacheQueueManager) advanceQualityRecheckStep(ctx context.Context, entry
 	origin := entry.rec.Origin
 	m.mu.Unlock()
 
+	nowForPrune := m.clock.Now().UTC()
+	allowDouyinOriginal := m.b.allowDouyinOriginalQuality()
 	var cands []library.ItemMetadata
 	var dropKeys []string
 	var loadErr error
@@ -817,7 +1056,9 @@ func (m *cacheQueueManager) advanceQualityRecheckStep(ctx context.Context, entry
 			dropKeys = append(dropKeys, key)
 			continue
 		}
-		if origin == CacheQueueOriginDelayedRecheck && strings.TrimSpace(meta.QualityRecheckedAt) != "" {
+		if origin == CacheQueueOriginDelayedRecheck &&
+			strings.TrimSpace(meta.QualityRecheckedAt) != "" &&
+			!itemNeedsDouyinOrWeiboRecheckRetry(meta, nowForPrune, allowDouyinOriginal) {
 			dropKeys = append(dropKeys, key)
 			continue
 		}
@@ -1275,7 +1516,9 @@ func (m *cacheQueueManager) advanceQualityRecheckStep(ctx context.Context, entry
 		postInspect()
 	}
 	if stepErr == nil && len(enq.taskIDs) == 0 {
-		m.b.stampQualityRecheckedAt(item.ItemKey, m.clock.Now().UTC())
+		nowUTC := m.clock.Now().UTC()
+		m.b.recordRecheckRetryNoOpOutcome(item.ItemKey, nowUTC)
+		m.b.stampQualityRecheckedAt(item.ItemKey, nowUTC)
 	}
 
 	m.mu.Lock()
@@ -1314,7 +1557,9 @@ func (m *cacheQueueManager) advanceQualityRecheckStep(ctx context.Context, entry
 		rec := m.finishItemOutcomeLocked(entry, false)
 		m.mu.Unlock()
 		if ctx.Err() == nil && isRemoteDegradedOrUnavailableError(stepErr) {
-			m.b.stampQualityRecheckedAt(item.ItemKey, m.clock.Now().UTC())
+			nowUTC := m.clock.Now().UTC()
+			m.b.recordRecheckRetryNoOpOutcome(item.ItemKey, nowUTC)
+			m.b.stampQualityRecheckedAt(item.ItemKey, nowUTC)
 		}
 		m.notifyState(rec)
 		return
@@ -1722,7 +1967,7 @@ func (b *Backend) executeOneQualityRecheckItem(
 					}
 					return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true}, nil, &c, nil
 				}
-				upgraded, downgraded := compareWeiboVideoQualityInDir(meta.ItemDir, meta.DouyinVideo, vr.Video.Selected)
+				upgraded, downgraded := compareWeiboVideoQualityInDirAt(meta.ItemDir, meta.DouyinVideo, vr.Video.Selected, b.currentQualityRecheckNow())
 				if downgraded || !upgraded {
 					return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true}, nil, nil, nil
 				}

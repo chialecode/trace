@@ -432,7 +432,8 @@ func TestDEC096DouyinInspectionAntiLoopBitrateAndLockFreePostInspect(t *testing.
 		Author: library.ItemAuthor{Site: "douyin", UID: "MS4wLjAB_dy1", Name: "合成抖音"},
 		Media:  []library.MediaFile{vmf, covMF},
 		DouyinVideo: &library.DouyinVideoInfo{
-			File: "video.mp4", Gear: "normal_1080_0", OriginalState: "unavailable",
+			File: "video.mp4", Gear: "normal_1080_0",
+			OriginalState: "unavailable", OriginalStateReason: library.DouyinOriginalReasonPreflightNotBetter,
 			Width: 1080, Height: 1920, Bitrate: 2000000,
 		},
 	})

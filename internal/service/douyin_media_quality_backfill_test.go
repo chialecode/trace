@@ -518,7 +518,7 @@ func TestDouyinMixedNoteVideoSmallerCoverAtV4AntiLoopAndWidescreenCompare(t *tes
 			Video:     "images/01.mp4",
 			Width:     1080,
 			Height:    1920,
-			VideoInfo: &library.DouyinVideoInfo{MediaID: "vid_mix_01", File: "images/01.mp4", Width: 1080, Height: 1920, FPS: 30, Bitrate: 2500000, OriginalState: "unavailable"},
+			VideoInfo: &library.DouyinVideoInfo{MediaID: "vid_mix_01", File: "images/01.mp4", Width: 1080, Height: 1920, FPS: 30, Bitrate: 2500000, OriginalState: "unavailable", OriginalStateReason: library.DouyinOriginalReasonPreflightNotBetter},
 		}},
 	})
 	if err != nil {
@@ -574,7 +574,7 @@ func TestDouyinMixedNoteVideoSmallerCoverAtV4AntiLoopAndWidescreenCompare(t *tes
 			Video:     "images/01.mp4",
 			Width:     1080,
 			Height:    1920,
-			VideoInfo: &library.DouyinVideoInfo{MediaID: "vid_mix_01", File: "images/01.mp4", Width: 1080, Height: 1920, FPS: 30, Bitrate: 2500000, OriginalState: "unavailable"},
+			VideoInfo: &library.DouyinVideoInfo{MediaID: "vid_mix_01", File: "images/01.mp4", Width: 1080, Height: 1920, FPS: 30, Bitrate: 2500000, OriginalState: "unavailable", OriginalStateReason: library.DouyinOriginalReasonPreflightNotBetter},
 		}},
 	})
 	if err != nil {

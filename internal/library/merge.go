@@ -504,6 +504,7 @@ func MergeItemMetadata(local, imported ItemMetadata, mode string, sameContent fu
 		if dst.CheckedHeight == 0 && src.CheckedHeight > 0 {
 			dst.CheckedHeight = src.CheckedHeight
 		}
+		mergeWeiboCheckedMeta(&dst.CheckedReason, &dst.CheckedAt, &dst.CheckedRetryCount, src.CheckedReason, src.CheckedAt, src.CheckedRetryCount)
 		if dst.VideoInfo == nil && src.VideoInfo != nil {
 			vi := *src.VideoInfo
 			dst.VideoInfo = &vi
@@ -1025,6 +1026,11 @@ func mergeDouyinVideoInfoFields(dst, src *DouyinVideoInfo) {
 	}
 	if dst.OriginalState == "" && src.OriginalState != "" {
 		dst.OriginalState = src.OriginalState
+		dst.OriginalStateReason = src.OriginalStateReason
+		dst.OriginalStateAt = src.OriginalStateAt
+		dst.OriginalRetryCount = src.OriginalRetryCount
+	} else if strings.EqualFold(dst.OriginalState, "unavailable") && strings.EqualFold(src.OriginalState, "unavailable") {
+		mergeDouyinOriginalUnavailableMeta(dst, src)
 	}
 	if dst.CheckedWidth == 0 && src.CheckedWidth > 0 {
 		dst.CheckedWidth = src.CheckedWidth
@@ -1043,5 +1049,86 @@ func mergeDouyinVideoInfoFields(dst, src *DouyinVideoInfo) {
 	}
 	if dst.CheckedDynamicRange == "" && src.CheckedDynamicRange != "" {
 		dst.CheckedDynamicRange = src.CheckedDynamicRange
+	}
+	mergeWeiboCheckedMeta(&dst.CheckedReason, &dst.CheckedAt, &dst.CheckedRetryCount, src.CheckedReason, src.CheckedAt, src.CheckedRetryCount)
+}
+
+func mergeRFC3339Later(a, b string) string {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	if a == "" {
+		return b
+	}
+	if b == "" {
+		return a
+	}
+	ta, errA := time.Parse(time.RFC3339, a)
+	tb, errB := time.Parse(time.RFC3339, b)
+	if errA != nil && errB == nil {
+		return b
+	}
+	if errB != nil {
+		return a
+	}
+	if tb.After(ta) {
+		return b
+	}
+	return a
+}
+
+func mergeDouyinOriginalUnavailableMeta(dst, src *DouyinVideoInfo) {
+	dstReason := strings.ToLower(strings.TrimSpace(dst.OriginalStateReason))
+	srcReason := strings.ToLower(strings.TrimSpace(src.OriginalStateReason))
+	if dstReason == DouyinOriginalReasonPreflightNotBetter || srcReason == DouyinOriginalReasonPreflightNotBetter {
+		dst.OriginalStateReason = DouyinOriginalReasonPreflightNotBetter
+		dst.OriginalStateAt = mergeRFC3339Later(dst.OriginalStateAt, src.OriginalStateAt)
+		dst.OriginalRetryCount = 0
+		return
+	}
+	if dstReason == "" && srcReason != "" {
+		dst.OriginalStateReason = srcReason
+		dst.OriginalStateAt = mergeRFC3339Later(dst.OriginalStateAt, src.OriginalStateAt)
+		if src.OriginalRetryCount > dst.OriginalRetryCount {
+			dst.OriginalRetryCount = src.OriginalRetryCount
+		}
+		return
+	}
+	if dstReason != "" && srcReason != "" {
+		later := mergeRFC3339Later(dst.OriginalStateAt, src.OriginalStateAt)
+		if later == strings.TrimSpace(src.OriginalStateAt) && strings.TrimSpace(src.OriginalStateAt) != strings.TrimSpace(dst.OriginalStateAt) {
+			dst.OriginalStateReason = srcReason
+		}
+		dst.OriginalStateAt = later
+	} else {
+		dst.OriginalStateAt = mergeRFC3339Later(dst.OriginalStateAt, src.OriginalStateAt)
+	}
+	if src.OriginalRetryCount > dst.OriginalRetryCount {
+		dst.OriginalRetryCount = src.OriginalRetryCount
+	}
+}
+
+func mergeWeiboCheckedMeta(dstReason, dstAt *string, dstRetry *int, srcReason, srcAt string, srcRetry int) {
+	if dstReason == nil || dstAt == nil || dstRetry == nil {
+		return
+	}
+	dr := strings.ToLower(strings.TrimSpace(*dstReason))
+	sr := strings.ToLower(strings.TrimSpace(srcReason))
+	if dr == WeiboCheckedReasonVerifiedCeiling || sr == WeiboCheckedReasonVerifiedCeiling {
+		*dstReason = WeiboCheckedReasonVerifiedCeiling
+		*dstAt = mergeRFC3339Later(*dstAt, srcAt)
+		*dstRetry = 0
+		return
+	}
+	if dr == "" && sr != "" {
+		*dstReason = sr
+		*dstAt = mergeRFC3339Later(*dstAt, srcAt)
+		if srcRetry > *dstRetry {
+			*dstRetry = srcRetry
+		}
+		return
+	}
+	*dstAt = mergeRFC3339Later(*dstAt, srcAt)
+	if srcRetry > *dstRetry {
+		*dstRetry = srcRetry
 	}
 }
