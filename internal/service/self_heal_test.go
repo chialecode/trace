@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -276,6 +277,9 @@ func TestStartupStockSelfHealFourScenariosAndOneTimeMarker(t *testing.T) {
 			_ = backend.Close()
 		}
 	}()
+	if err := backend.WaitBackgroundSelfHeal(context.Background()); err != nil {
+		t.Fatalf("WaitBackgroundSelfHeal startup #1: %v", err)
+	}
 
 	// Assert Scenario 1: restored from .trace-prev-*.
 	got1, ok, err := backend.lib.GetItem(item1.ItemKey)
@@ -646,6 +650,9 @@ func TestProbeImageForAdoptRejectsExpiredPlaceholderGIFsAndAllowsGenuineGIFs(t *
 			t.Fatalf("NewBackend: %v", err)
 		}
 		defer backend.Close()
+		if err := backend.WaitBackgroundSelfHeal(context.Background()); err != nil {
+			t.Fatalf("WaitBackgroundSelfHeal: %v", err)
+		}
 
 		got, ok, err := backend.lib.GetItem(saved.ItemKey)
 		if err != nil || !ok {

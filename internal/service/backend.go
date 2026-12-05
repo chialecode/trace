@@ -77,6 +77,8 @@ type Backend struct {
 	queue                       *cacheQueueManager
 	conflicts                   *cacheConflictStore
 	selfHeal                    *selfHealStore
+	bgSelfHealMu                sync.Mutex
+	bgSelfHealDone              chan struct{}
 	subs                        *subscription.Manager
 	live                        *live.Manager
 	desktop                     Desktop
@@ -537,9 +539,14 @@ func NewBackend(opts Options) (*Backend, error) {
 	}
 	b.selfHeal = selfHeal
 	dlMgr.SetQuarantineNoticeHandler(b.recordDownloadQuarantineNotice)
-	// Run startup swap recovery + one-time stock self-heal strictly BEFORE
-	// download.Manager starts dispatching, holding the downloader's per-item lock.
-	b.runStartupSwapRecoveryAndSelfHeal()
+	// Phase 1: run fast synchronous interrupted-swap recovery (.trace-prev-* /
+	// .trace-stage-* only, skipping live) and metadata-only one-time stock scans
+	// strictly BEFORE download.Manager starts dispatching (zero full-library
+	// SHA-256 hashing). Heavy full-library SHA-256 verification (swap_recovery_v1
+	// and hash_mismatch_local_modified_v1) is returned as a single-pass plan and
+	// started asynchronously in b.goBg after startup so UI, tray, and liveMgr.Start
+	// are never blocked.
+	bgSelfHealPlan := b.runStartupSwapRecoveryAndSelfHeal()
 	if opts.Profile != ProfileRemote {
 		conflictsPath := filepath.Join(loc.DataDir, cacheConflictsFileName)
 		conflictStore, conflictBackup, cErr := newCacheConflictStore(b, conflictsPath, opts.CacheQueueClock)
@@ -802,6 +809,11 @@ func NewBackend(opts Options) (*Backend, error) {
 		b.bgWg.Add(1)
 		go func() { defer b.bgWg.Done(); _, _ = b.BootstrapAuth(bgCtx) }()
 	}
+
+	// Phase 2: launch cancellable offline background stock hash audit (zero
+	// network requests, skips live items, acquires per-item dlMgr.LockItem)
+	// without blocking NewBackend(), UI/tray startup, or liveMgr.Start().
+	b.startBackgroundStockHashSelfHeal(bgSelfHealPlan)
 
 	initOK = true
 	return b, nil
