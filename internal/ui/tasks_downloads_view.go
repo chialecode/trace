@@ -354,17 +354,15 @@ func (a *App) openConflictForTask(task download.Task) {
 		if candSet[strings.TrimSpace(conf.ItemKey)] ||
 			(taskTarget != "" && normalizeSiteIDUI(conf.Site) == taskSite && strings.TrimSpace(conf.TargetID) == taskTarget) {
 			if a.effectiveTasksSection() != TasksSectionAttention {
-				a.selectTasksAttention()
+				a.selectTasksConflicts()
 			}
 			a.OpenConflictDiffModal(conf)
 			return
 		}
 	}
-	if a.effectiveTasksSection() != TasksSectionAttention {
-		a.selectTasksAttention()
-	}
+	a.selectTasksConflicts()
 	if len(a.CacheConflicts) > 0 {
-		a.notifyInfo("请在上方「内容冲突」区域查看对应条目")
+		a.notifyInfo("已切换到「内容冲突」，请查看对应条目")
 	} else {
 		a.notifyInfo("未找到对应的待处理内容冲突，可能已处理；可移除该失败记录")
 	}
@@ -527,7 +525,7 @@ func (a *App) renderTasksDownloadsView(c *ui.Context) {
 					ui.Row(c).FillWidth().Justify(ui.Center).AlignItems(ui.Center).Gap(8).Wrap().ClipX().Children(func() {
 						if attentionDL > 0 {
 							if OutlinePillButton(c, fmt.Sprintf("前往「待处理」（%d）", attentionDL), "下载空态跳转待处理").Clicked() {
-								a.selectTasksAttention()
+								a.selectTasksAttentionDownloads()
 							}
 						}
 						if len(a.CacheQueue) > 0 {

@@ -38,65 +38,150 @@ func taskPauseReasonText(reason string) string {
 	}
 }
 
-// renderTasksAttentionView aggregates all items requiring user action on Tasks › 待处理:
-// 1. 内容冲突 (cache conflicts)
-// 2. 失败 / 未完成的下载任务 (retryable failed/partial/error-paused tasks)
-// 3. 近期录制异常 (recent 7-day & active live recording incident sessions)
+// renderTasksAttentionView organizes items requiring user action on Tasks › 待处理
+// into 3 pinned category sub-tabs (matching Tasks › 进行中):
+// 1. 失败下载 (retryable failed/partial/error-paused download tasks)
+// 2. 内容冲突 (cache conflicts)
+// 3. 录制异常 (recent 7-day & active live recording incident sessions)
 func (a *App) renderTasksAttentionView(c *ui.Context) {
 	conflicts := a.CacheConflicts
 	retryable := a.retryableDownloadTasks()
 	recentIncidents := a.recentLiveIncidentSessions()
 
-	hasAny := len(conflicts) > 0 || len(retryable) > 0 || len(recentIncidents) > 0
+	dlN := len(retryable)
+	confN := len(conflicts)
+	incN := len(recentIncidents)
+	hasAny := dlN > 0 || confN > 0 || incN > 0
+	activeTab := a.effectiveTasksAttentionTabWithCounts(dlN, confN, incN)
 
-	ui.Scroll(c).Label("待处理列表").Grow(1).FillWidth().ClipX().Children(func() {
-		ui.Column(c).FillWidth().Padding(16).Gap(18).ClipX().Children(func() {
-			if a.ConflictActionError != "" {
-				renderErrorBanner(c, "冲突操作错误", a.ConflictActionError, func() {
-					if OutlinePillButton(c, "关闭", "关闭冲突错误提示").Clicked() {
-						a.ConflictActionError = ""
-					}
+	scrollState := &a.attentionDownloadsScroll
+	switch activeTab {
+	case TasksAttentionTabConflicts:
+		scrollState = &a.attentionConflictsScroll
+	case TasksAttentionTabIncidents:
+		scrollState = &a.attentionIncidentsScroll
+	}
+
+	ui.Column(c).Grow(1).FillWidth().ClipX().Children(func() {
+		ui.Row(c).
+			Label("待处理子标签栏").
+			FillWidth().
+			Padding(10, 16, 8, 16).
+			BorderWidth(0, 0, 1, 0).
+			BorderColor(ColorBorder).
+			Background(ColorBgMain).
+			AlignItems(ui.Center).
+			Justify(ui.SpaceBetween).
+			Gap(8).
+			Wrap().
+			Shrink(0).
+			ClipX().
+			Children(func() {
+				renderSegmentedPills(c, activeTab, []segmentedChoice{
+					{Key: TasksAttentionTabDownloads, Text: fmt.Sprintf("失败下载（%d）", dlN), Label: "待处理子标签：失败下载"},
+					{Key: TasksAttentionTabConflicts, Text: fmt.Sprintf("内容冲突（%d）", confN), Label: "待处理子标签：内容冲突"},
+					{Key: TasksAttentionTabIncidents, Text: fmt.Sprintf("录制异常（%d）", incN), Label: "待处理子标签：录制异常"},
+				}, func(next string) {
+					a.selectTasksAttentionTab(next)
 				})
-			}
-			if a.TaskActionError != "" {
-				renderErrorBanner(c, "", a.TaskActionError, nil)
-			}
+			})
 
-			if !hasAny {
-				ui.Column(c).Label("待处理空状态").FillWidth().Padding(48, 16).AlignItems(ui.Center).Gap(8).Children(func() {
-					ui.Text(c, "目前没有需要处理的事项").FontSize(15).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-					ui.Text(c, "内容冲突、失败或未完成的下载任务，以及最近 7 天的录制异常会汇总在这里。").
-						FontSize(13).
-						LineHeight(LineHeightCompact).
-						TextColor(ColorTextMuted).
-						MaxLines(2)
-				})
-				return
-			}
-
-			sectionsRendered := 0
-			addDividerIfNeeded := func() {
-				if sectionsRendered > 0 {
-					ui.Box(c).FillWidth().Height(1).Background(ColorBorder)
+		ui.Scroll(c).Label("待处理列表").TrackScroll(scrollState).Grow(1).FillWidth().ClipX().Children(func() {
+			ui.Column(c).FillWidth().Padding(16).Gap(16).ClipX().Children(func() {
+				if a.ConflictActionError != "" {
+					renderErrorBanner(c, "冲突操作错误", a.ConflictActionError, func() {
+						if OutlinePillButton(c, "关闭", "关闭冲突错误提示").Clicked() {
+							a.ConflictActionError = ""
+						}
+					})
 				}
-				sectionsRendered++
-			}
+				if a.TaskActionError != "" {
+					renderErrorBanner(c, "", a.TaskActionError, nil)
+				}
 
-			if len(conflicts) > 0 {
-				addDividerIfNeeded()
-				a.renderAttentionConflictsGroup(c, conflicts)
-			}
+				if !hasAny {
+					ui.Column(c).Label("待处理空状态").FillWidth().Padding(48, 16).AlignItems(ui.Center).Gap(8).Children(func() {
+						ui.Text(c, "目前没有需要处理的事项").FontSize(15).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+						ui.Text(c, "失败或未完成的下载任务、内容冲突，以及最近 7 天的录制异常会按分类汇总在这里。").
+							FontSize(13).
+							LineHeight(LineHeightCompact).
+							TextColor(ColorTextMuted).
+							MaxLines(2)
+					})
+					return
+				}
 
-			if len(retryable) > 0 {
-				addDividerIfNeeded()
-				a.renderAttentionFailedTasksGroup(c, retryable)
-			}
-
-			if len(recentIncidents) > 0 {
-				addDividerIfNeeded()
-				a.renderAttentionLiveIncidentsGroup(c, recentIncidents)
-			}
+				switch activeTab {
+				case TasksAttentionTabConflicts:
+					if confN > 0 {
+						a.renderAttentionConflictsGroup(c, conflicts)
+					} else {
+						a.renderAttentionTabEmptyState(c, TasksAttentionTabConflicts, dlN, confN, incN)
+					}
+				case TasksAttentionTabIncidents:
+					if incN > 0 {
+						a.renderAttentionLiveIncidentsGroup(c, recentIncidents)
+					} else {
+						a.renderAttentionTabEmptyState(c, TasksAttentionTabIncidents, dlN, confN, incN)
+					}
+				default:
+					if dlN > 0 {
+						a.renderAttentionFailedTasksGroup(c, retryable)
+					} else {
+						a.renderAttentionTabEmptyState(c, TasksAttentionTabDownloads, dlN, confN, incN)
+					}
+				}
+			})
 		})
+	})
+}
+
+func (a *App) renderAttentionTabEmptyState(c *ui.Context, tab string, dlN, confN, incN int) {
+	title := "当前没有失败或未完成的下载任务"
+	switch tab {
+	case TasksAttentionTabConflicts:
+		title = "当前没有待处理的内容冲突"
+	case TasksAttentionTabIncidents:
+		title = "近 7 天没有录制异常"
+	}
+
+	var others []string
+	if tab != TasksAttentionTabDownloads && dlN > 0 {
+		others = append(others, fmt.Sprintf("%d 个失败或未完成的下载任务", dlN))
+	}
+	if tab != TasksAttentionTabConflicts && confN > 0 {
+		others = append(others, fmt.Sprintf("%d 项内容冲突", confN))
+	}
+	if tab != TasksAttentionTabIncidents && incN > 0 {
+		others = append(others, fmt.Sprintf("%d 场近期录制异常", incN))
+	}
+	subtitle := "其他待处理分类仍有事项等待处理。"
+	if len(others) > 0 {
+		subtitle = "另有 " + strings.Join(others, "、") + " 等待处理"
+	}
+
+	ui.Column(c).Label("待处理分类空状态").FillWidth().Padding(44, 16).AlignItems(ui.Center).Gap(8).ClipX().Children(func() {
+		ui.Text(c, title).FontSize(15).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+		ui.Text(c, subtitle).FontSize(13).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(2)
+		if len(others) > 0 {
+			ui.Row(c).FillWidth().Justify(ui.Center).AlignItems(ui.Center).Gap(8).Wrap().ClipX().Children(func() {
+				if tab != TasksAttentionTabDownloads && dlN > 0 {
+					if OutlinePillButton(c, fmt.Sprintf("查看失败下载（%d）", dlN), "待处理空态跳转：失败下载").Clicked() {
+						a.selectTasksAttentionTab(TasksAttentionTabDownloads)
+					}
+				}
+				if tab != TasksAttentionTabConflicts && confN > 0 {
+					if OutlinePillButton(c, fmt.Sprintf("查看内容冲突（%d）", confN), "待处理空态跳转：内容冲突").Clicked() {
+						a.selectTasksAttentionTab(TasksAttentionTabConflicts)
+					}
+				}
+				if tab != TasksAttentionTabIncidents && incN > 0 {
+					if OutlinePillButton(c, fmt.Sprintf("查看录制异常（%d）", incN), "待处理空态跳转：录制异常").Clicked() {
+						a.selectTasksAttentionTab(TasksAttentionTabIncidents)
+					}
+				}
+			})
+		}
 	})
 }
 

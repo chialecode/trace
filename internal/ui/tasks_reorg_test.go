@@ -204,7 +204,8 @@ func TestTasksFourSectionsCountsAttentionAggregationAndResponsiveOverflow(t *tes
 		}
 	}
 
-	// Switch to 待处理: verifies all 3 aggregated groups render together.
+	// Switch to 待处理: opens directly on 失败下载（2） (no scrolling past conflicts),
+	// with pinned 3-category sub-tabs 失败下载 / 内容冲突 / 录制异常.
 	if err := tt.Click("任务侧栏：待处理"); err != nil {
 		t.Fatal(err)
 	}
@@ -212,32 +213,41 @@ func TestTasksFourSectionsCountsAttentionAggregationAndResponsiveOverflow(t *tes
 	if _, ok := tt.Find("检查画质升级"); ok {
 		t.Fatal("检查画质更新 header action must be hidden on 待处理")
 	}
+	if got := app.effectiveTasksAttentionTab(); got != TasksAttentionTabDownloads {
+		t.Fatalf("default 待处理 tab = %q, want %q", got, TasksAttentionTabDownloads)
+	}
+	for _, wantText := range []string{"失败下载（2）", "内容冲突（1）", "录制异常（2）"} {
+		if !tt.HasText(wantText) {
+			t.Fatalf("待处理 sub-tab bar missing %q", wantText)
+		}
+	}
 	for _, wantLabel := range []string{
-		"待处理分节：内容冲突",
-		"内容冲突卡片：c_bili",
+		"待处理子标签栏",
+		"待处理子标签：失败下载",
+		"待处理子标签：内容冲突",
+		"待处理子标签：录制异常",
 		"待处理分节：失败下载",
 		"待处理：批量重试",
 		"待处理下载卡片：t_fail",
 		"待处理下载卡片：t_pause_net",
-		"待处理分节：录制异常",
-		"录制异常场次：bilibili:live:9201",
-		"录制异常场次：" + endedLive.ItemKey,
 	} {
 		if _, ok := tt.Find(wantLabel); !ok {
-			t.Fatalf("待处理 missing %q", wantLabel)
+			t.Fatalf("待处理 › 失败下载 missing %q", wantLabel)
+		}
+	}
+	for _, hiddenOther := range []string{"待处理分节：内容冲突", "待处理分节：录制异常"} {
+		if _, ok := tt.Find(hiddenOther); ok {
+			t.Fatalf("待处理 › 失败下载 must NOT stack %q above/below downloads", hiddenOther)
 		}
 	}
 	if _, ok := tt.Find("待处理下载卡片：t_pause_user"); ok {
 		t.Fatal("user-paused task must NOT appear in 待处理")
 	}
-	if tt.HasText("超期录制异常") {
-		t.Fatal(">7d recording incident must NOT appear in 待处理")
-	}
 	if !tt.HasText("因网络中断暂停，可继续下载") {
 		t.Fatal("error-paused task should explain pause reason")
 	}
 
-	// Click inline remove on failed task inside 待处理 -> shows inline confirm.
+	// Click inline remove on failed task inside 待处理 › 失败下载 -> shows inline confirm.
 	if err := tt.Click("移除任务：t_fail"); err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +260,47 @@ func TestTasksFourSectionsCountsAttentionAggregationAndResponsiveOverflow(t *tes
 	}
 	tt.Frame()
 
-	// Clicking ended incident session header opens /library/item, and Back returns cleanly to 待处理!
+	// Switch to 内容冲突 sub-tab: shows only conflicts group (hides downloads & incidents).
+	if err := tt.Click("待处理子标签：内容冲突"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if got := app.effectiveTasksAttentionTab(); got != TasksAttentionTabConflicts {
+		t.Fatalf("after clicking 内容冲突 tab, active tab = %q, want %q", got, TasksAttentionTabConflicts)
+	}
+	for _, wantLabel := range []string{"待处理分节：内容冲突", "内容冲突卡片：c_bili"} {
+		if _, ok := tt.Find(wantLabel); !ok {
+			t.Fatalf("待处理 › 内容冲突 missing %q", wantLabel)
+		}
+	}
+	for _, hiddenOther := range []string{"待处理分节：失败下载", "待处理分节：录制异常"} {
+		if _, ok := tt.Find(hiddenOther); ok {
+			t.Fatalf("待处理 › 内容冲突 must NOT render %q", hiddenOther)
+		}
+	}
+
+	// Switch to 录制异常 sub-tab: shows recent 7-day incidents only (excludes >7d).
+	if err := tt.Click("待处理子标签：录制异常"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if got := app.effectiveTasksAttentionTab(); got != TasksAttentionTabIncidents {
+		t.Fatalf("after clicking 录制异常 tab, active tab = %q, want %q", got, TasksAttentionTabIncidents)
+	}
+	for _, wantLabel := range []string{
+		"待处理分节：录制异常",
+		"录制异常场次：bilibili:live:9201",
+		"录制异常场次：" + endedLive.ItemKey,
+	} {
+		if _, ok := tt.Find(wantLabel); !ok {
+			t.Fatalf("待处理 › 录制异常 missing %q", wantLabel)
+		}
+	}
+	if tt.HasText("超期录制异常") {
+		t.Fatal(">7d recording incident must NOT appear in 待处理")
+	}
+
+	// Clicking ended incident session header opens /library/item, and Back returns cleanly to 待处理 › 录制异常!
 	if err := tt.Click("点击打开异常录像：" + endedLive.ItemKey); err != nil {
 		t.Fatal(err)
 	}
@@ -262,8 +312,8 @@ func TestTasksFourSectionsCountsAttentionAggregationAndResponsiveOverflow(t *tes
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if app.CurrentRoute != RouteTasks || app.effectiveTasksSection() != TasksSectionAttention {
-		t.Fatalf("expected Back from /library/item to return to Tasks attention, got route=%q sec=%q", app.CurrentRoute, app.effectiveTasksSection())
+	if app.CurrentRoute != RouteTasks || app.effectiveTasksSection() != TasksSectionAttention || app.effectiveTasksAttentionTab() != TasksAttentionTabIncidents {
+		t.Fatalf("expected Back from /library/item to return to Tasks attention/incidents, got route=%q sec=%q tab=%q", app.CurrentRoute, app.effectiveTasksSection(), app.effectiveTasksAttentionTab())
 	}
 
 	// Clicking "查看正在录制" on active incident session jumps to "直播".
@@ -561,5 +611,151 @@ func TestTasksInProgressAndAttentionStrictMutualExclusionAndEmptyJump(t *testing
 	}
 	if _, ok := ttJump.Find("下载空态跳转待处理"); ok {
 		t.Fatal("must not show 下载空态跳转待处理 when attentionDL == 0")
+	}
+}
+
+func TestTasksAttentionCategorySubTabsAutoLandingScrollIsolationAndEmptyJumps(t *testing.T) {
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+
+	rawBackend := app.backend.(*service.Backend)
+	_, _ = rawBackend.ImportCookie(context.Background(), "SESSDATA=synth; bili_jct=csrf; DedeUserID=12345", "")
+	saved := seedSyntheticLocalConflictItem(t, rawBackend)
+
+	now := time.Now().UTC()
+	recentStart := now.Add(-1 * time.Hour).Format(time.RFC3339)
+
+	stub := &conflictsBackendStub{
+		BackendAPI: rawBackend,
+		raw:        rawBackend,
+		conflicts:  sampleConflictFixtures(saved.ItemKey)[:2],
+	}
+	app.backend = stub
+	app.Navigate(RouteTasks)
+
+	// 1. Legacy TasksSection keys ("conflicts" / "incidents") resolve directly to their sub-tabs.
+	app.TasksSection = "conflicts"
+	app.TasksAttentionTab = TasksAttentionTabDownloads
+	if got := app.effectiveTasksAttentionTab(); got != TasksAttentionTabConflicts {
+		t.Fatalf("legacy TasksSection=conflicts resolved tab %q, want %q", got, TasksAttentionTabConflicts)
+	}
+	app.TasksSection = "incidents"
+	if got := app.effectiveTasksAttentionTab(); got != TasksAttentionTabIncidents {
+		t.Fatalf("legacy TasksSection=incidents resolved tab %q, want %q", got, TasksAttentionTabIncidents)
+	}
+	app.TasksSection = TasksSectionAttention
+	app.TasksAttentionTab = ""
+
+	// 2. Auto-landing priority:
+	// (a) Only conflicts -> lands on conflicts;
+	app.Tasks = nil
+	app.LiveRooms = nil
+	app.selectTasksAttention()
+	if got := app.effectiveTasksAttentionTab(); got != TasksAttentionTabConflicts {
+		t.Fatalf("conflicts-only selectTasksAttention() = %q, want %q", got, TasksAttentionTabConflicts)
+	}
+	// (b) Only incidents -> clears empty conflicts tab and lands on incidents;
+	stub.conflicts = nil
+	app.LiveRooms = []live.RoomState{{
+		RoomID:     9301,
+		UID:        20301,
+		Uname:      "合成异常主播",
+		Title:      "异常测试直播",
+		LiveStatus: 1,
+		Recording:  true,
+		Incidents:  []library.LiveIncident{{Kind: library.LiveIncidentReconnect, At: recentStart, DurationSec: 8, Count: 1}},
+	}}
+	app.selectTasksAttention()
+	if got := app.effectiveTasksAttentionTab(); got != TasksAttentionTabIncidents {
+		t.Fatalf("incidents-only selectTasksAttention() = %q, want %q", got, TasksAttentionTabIncidents)
+	}
+	// (c) All 3 populated -> fresh auto-landing picks downloads first;
+	stub.conflicts = sampleConflictFixtures(saved.ItemKey)[:2]
+	app.Tasks = []download.Task{
+		{TaskID: "att_dl_1", Site: "bilibili", Kind: "video", TargetID: "BV1ATT1", Title: "失败下载卡片", Status: "failed", ErrorKind: "network", LastError: "超时"},
+	}
+	app.TasksAttentionTab = ""
+	app.selectTasksAttention()
+	if got := app.effectiveTasksAttentionTab(); got != TasksAttentionTabDownloads {
+		t.Fatalf("all-3 selectTasksAttention() = %q, want %q", got, TasksAttentionTabDownloads)
+	}
+
+	// 3. Independent per-tab ScrollState: scrolling 内容冲突 does not affect 失败下载.
+	app.attentionConflictsScroll.Y = 320
+	app.attentionDownloadsScroll.Y = 0
+	tt := ui.NewTester(app.View, 1280, 900)
+	tt.Frame()
+	if app.attentionDownloadsScroll.Y != 0 {
+		t.Fatalf("downloads scroll polluted by conflicts scroll: got %v, want 0", app.attentionDownloadsScroll.Y)
+	}
+
+	// 4. Clearing the last failed download while on 失败下载 stays calmly on 失败下载
+	// and displays per-tab empty state with quick-jump pills to 内容冲突 & 录制异常.
+	app.Tasks = nil
+	tt.Frame()
+	if got := app.effectiveTasksAttentionTab(); got != TasksAttentionTabDownloads {
+		t.Fatalf("clearing downloads unexpectedly jumped tab to %q", got)
+	}
+	if _, ok := tt.Find("待处理分类空状态"); !ok || !tt.HasText("当前没有失败或未完成的下载任务") {
+		t.Fatal("expected per-tab empty state on 失败下载 when other attention categories still have items")
+	}
+	if !tt.HasText("另有 2 项内容冲突、1 场近期录制异常 等待处理") {
+		t.Fatal("missing remaining attention summary in per-tab empty state")
+	}
+	if err := tt.Click("待处理空态跳转：内容冲突"); err != nil {
+		t.Fatalf("click quick jump to 内容冲突: %v", err)
+	}
+	tt.Frame()
+	if got := app.effectiveTasksAttentionTab(); got != TasksAttentionTabConflicts {
+		t.Fatalf("after clicking 待处理空态跳转：内容冲突, tab = %q, want %q", got, TasksAttentionTabConflicts)
+	}
+	if _, ok := tt.Find("内容冲突卡片：c_bili"); !ok {
+		t.Fatal("expected 内容冲突 cards after quick jump")
+	}
+
+	// 5. Empty 进行中 › 下载任务 jump button ALWAYS lands directly on 失败下载 even if user was last on 内容冲突.
+	app.Tasks = []download.Task{
+		{TaskID: "att_dl_2", Site: "x", Kind: "dynamic", TargetID: "190002", Title: "失败X帖子", Status: "failed", ErrorKind: "network", LastError: "超时"},
+	}
+	app.selectTasksDownloads()
+	tt.Frame()
+	if err := tt.Click("下载空态跳转待处理"); err != nil {
+		t.Fatalf("click 下载空态跳转待处理: %v", err)
+	}
+	tt.Frame()
+	if app.effectiveTasksSection() != TasksSectionAttention || app.effectiveTasksAttentionTab() != TasksAttentionTabDownloads {
+		t.Fatalf("下载空态跳转待处理 landed on sec=%q tab=%q, want attention/downloads", app.effectiveTasksSection(), app.effectiveTasksAttentionTab())
+	}
+
+	// 6. Zero horizontal overflow at 720 / 1000 / 1280 across all 3 sub-tabs AND per-tab empty state.
+	for _, tab := range []string{TasksAttentionTabDownloads, TasksAttentionTabConflicts, TasksAttentionTabIncidents} {
+		app.selectTasksAttentionTab(tab)
+		for _, w := range []int{720, 1000, 1280} {
+			tw := ui.NewTester(app.View, w, 860)
+			tw.Frame()
+			for _, lbl := range []string{"待处理子标签栏", "待处理子标签：失败下载", "待处理子标签：内容冲突", "待处理子标签：录制异常"} {
+				r, ok := tw.Find(lbl)
+				if !ok {
+					t.Fatalf("tab=%s width=%d missing %q", tab, w, lbl)
+				}
+				if r.X < -0.5 || r.X+r.W > float32(w)+0.5 || r.W <= 0 || r.H <= 0 {
+					t.Fatalf("tab=%s width=%d %q overflowed viewport: rect=%+v", tab, w, lbl, r)
+				}
+			}
+		}
+	}
+	// Per-tab empty state at 720px: quick-jump pills must not overflow.
+	app.Tasks = nil
+	app.selectTasksAttentionTab(TasksAttentionTabDownloads)
+	tw720 := ui.NewTester(app.View, 720, 860)
+	tw720.Frame()
+	for _, lbl := range []string{"待处理分类空状态", "待处理空态跳转：内容冲突", "待处理空态跳转：录制异常"} {
+		r, ok := tw720.Find(lbl)
+		if !ok {
+			t.Fatalf("720px per-tab empty state missing %q", lbl)
+		}
+		if r.X < -0.5 || r.X+r.W > 720.5 || r.W <= 0 || r.H <= 0 {
+			t.Fatalf("720px per-tab empty state %q overflowed viewport: rect=%+v", lbl, r)
+		}
 	}
 }
