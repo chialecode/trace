@@ -161,14 +161,27 @@ type VideoAsset struct {
 
 // RichCard represents a degraded non-video/non-image card attachment (article, vote, music, webpage, live).
 type RichCard struct {
-	Kind        string `json:"kind"` // CardKindArticle, CardKindVote, CardKindMusic, CardKindWebpage, CardKindLive
-	Label       string `json:"label"`
-	Title       string `json:"title,omitempty"`
-	Desc        string `json:"desc,omitempty"`
-	URL         string `json:"url,omitempty"`
-	CoverURL    string `json:"coverUrl,omitempty"`
-	ObjectID    string `json:"objectId,omitempty"`
-	Unsupported bool   `json:"unsupported"`
+	Kind            string `json:"kind"` // CardKindArticle, CardKindVote, CardKindMusic, CardKindWebpage, CardKindLive
+	Label           string `json:"label"`
+	Title           string `json:"title,omitempty"`
+	Desc            string `json:"desc,omitempty"`
+	URL             string `json:"url,omitempty"`
+	CoverURL        string `json:"coverUrl,omitempty"`
+	RuntimeCoverURL string `json:"-"` // transient in-memory download/display URL (never serialized)
+	ObjectID        string `json:"objectId,omitempty"`
+	Unsupported     bool   `json:"unsupported"`
+}
+
+// EffectiveCoverURL returns the best transient cover URL for downloading or
+// online preview without exposing signed query parameters in serialized fields.
+func (c *RichCard) EffectiveCoverURL() string {
+	if c == nil {
+		return ""
+	}
+	if u := strings.TrimSpace(c.RuntimeCoverURL); u != "" {
+		return u
+	}
+	return strings.TrimSpace(c.CoverURL)
 }
 
 // Post represents a normalized Weibo post (weibo.md §4).
@@ -2024,24 +2037,37 @@ func (c *Client) parsePageInfo(pi *rawPageInfo, opts StreamSelectOptions) (*Vide
 	resolvedCardURL := NormalizeWeiboJumpURL(pageURL, c.allowLocalhost)
 	lowerURL := strings.ToLower(pageURL)
 	lowerResolvedURL := strings.ToLower(resolvedCardURL)
-	title := strings.TrimSpace(pi.PageTitle)
+	rawTitle := strings.TrimSpace(pi.PageTitle)
+	title := rawTitle
 	desc := strings.TrimSpace(pi.PageDesc)
-	if desc == "" {
-		desc = strings.TrimSpace(pi.Content1)
+	c1 := strings.TrimSpace(pi.Content1)
+	c2 := strings.TrimSpace(pi.Content2)
+	if title == "" && c1 != "" {
+		title = c1
+		if desc == "" && c2 != "" && c2 != title {
+			desc = c2
+		}
+	} else if desc == "" {
+		if c1 != "" && c1 != title {
+			desc = c1
+		} else if c2 != "" && c2 != title {
+			desc = c2
+		}
 	}
 
 	// 1. Live card MUST NEVER be treated as a downloadable MP4 (weibo.md §4.5 #1, §4.6).
 	if objType == "live" || pageType == "live" || (pi.MediaInfo != nil && parseJSONInt64(pi.MediaInfo.LiveStatus) == 1) {
-		cover := promoteSinaimgPreviewToLarge(extractPagePicURL(pi.PagePic, pi.MediaInfo, c.allowLocalhost), c.allowLocalhost)
+		cover := extractPageInfoCoverURL(pi, c.allowLocalhost)
 		return nil, &RichCard{
-			Kind:        CardKindLive,
-			Label:       "直播（暂不支持录制）",
-			Title:       title,
-			Desc:        desc,
-			URL:         resolvedCardURL,
-			CoverURL:    SafePublicImageURL(cover),
-			ObjectID:    strings.TrimSpace(pi.ObjectID),
-			Unsupported: true,
+			Kind:            CardKindLive,
+			Label:           "直播（暂不支持录制）",
+			Title:           title,
+			Desc:            desc,
+			URL:             resolvedCardURL,
+			CoverURL:        SafePublicImageURL(cover),
+			RuntimeCoverURL: cover,
+			ObjectID:        strings.TrimSpace(pi.ObjectID),
+			Unsupported:     true,
 		}
 	}
 
@@ -2061,16 +2087,17 @@ func (c *Client) parsePageInfo(pi *rawPageInfo, opts StreamSelectOptions) (*Vide
 	if objType == "article" || pageType == "article" || pageType == "24" ||
 		strings.Contains(lowerURL, "card.weibo.com/article/") || strings.Contains(lowerURL, "/ttarticle/") ||
 		strings.Contains(lowerResolvedURL, "card.weibo.com/article/") || strings.Contains(lowerResolvedURL, "/ttarticle/") {
-		cover := promoteSinaimgPreviewToLarge(extractPagePicURL(pi.PagePic, nil, c.allowLocalhost), c.allowLocalhost)
+		cover := extractPageInfoCoverURL(pi, c.allowLocalhost)
 		return nil, &RichCard{
-			Kind:        CardKindArticle,
-			Label:       "头条文章",
-			Title:       title,
-			Desc:        desc,
-			URL:         resolvedCardURL,
-			CoverURL:    SafePublicImageURL(cover),
-			ObjectID:    strings.TrimSpace(pi.ObjectID),
-			Unsupported: true,
+			Kind:            CardKindArticle,
+			Label:           "头条文章",
+			Title:           title,
+			Desc:            desc,
+			URL:             resolvedCardURL,
+			CoverURL:        SafePublicImageURL(cover),
+			RuntimeCoverURL: cover,
+			ObjectID:        strings.TrimSpace(pi.ObjectID),
+			Unsupported:     true,
 		}
 	}
 
@@ -2089,16 +2116,17 @@ func (c *Client) parsePageInfo(pi *rawPageInfo, opts StreamSelectOptions) (*Vide
 
 	// 5. Music / audio card (§4.6).
 	if objType == "audio" || objType == "music" || pageType == "music" || pageType == "audio" {
-		cover := promoteSinaimgPreviewToLarge(extractPagePicURL(pi.PagePic, nil, c.allowLocalhost), c.allowLocalhost)
+		cover := extractPageInfoCoverURL(pi, c.allowLocalhost)
 		return nil, &RichCard{
-			Kind:        CardKindMusic,
-			Label:       "音乐",
-			Title:       title,
-			Desc:        desc,
-			URL:         resolvedCardURL,
-			CoverURL:    SafePublicImageURL(cover),
-			ObjectID:    strings.TrimSpace(pi.ObjectID),
-			Unsupported: true,
+			Kind:            CardKindMusic,
+			Label:           "音乐",
+			Title:           title,
+			Desc:            desc,
+			URL:             resolvedCardURL,
+			CoverURL:        SafePublicImageURL(cover),
+			RuntimeCoverURL: cover,
+			ObjectID:        strings.TrimSpace(pi.ObjectID),
+			Unsupported:     true,
 		}
 	}
 
@@ -2106,12 +2134,15 @@ func (c *Client) parsePageInfo(pi *rawPageInfo, opts StreamSelectOptions) (*Vide
 	if rawPageInfoLooksLikeVideo(pi) {
 		streams, legacy := c.selectVideoStreamsWithPageURLs(pi.MediaInfo, pi.URLs, opts)
 		cover := extractPageInfoCoverURL(pi, c.allowLocalhost)
-		vidTitle := title
+		vidTitle := rawTitle
 		if vidTitle == "" && pi.MediaInfo != nil {
 			vidTitle = strings.TrimSpace(pi.MediaInfo.VideoTitle)
 		}
 		if vidTitle == "" && pi.MediaInfo != nil {
 			vidTitle = strings.TrimSpace(pi.MediaInfo.Name)
+		}
+		if vidTitle == "" {
+			vidTitle = title
 		}
 		durSec := 0
 		if pi.MediaInfo != nil {
@@ -2147,15 +2178,15 @@ func (c *Client) parsePageInfo(pi *rawPageInfo, opts StreamSelectOptions) (*Vide
 		}
 	}
 
-	// 7. Generic webpage / topic / place / search / story / collection card (§4.6).
+	// 7. Generic webpage / user profile / topic / place / search / story / collection card (§4.6).
 	// NEVER reuse topic/search/place page_pic as post cover!
-	if objType != "" || title != "" || pageURL != "" {
-		cover := ""
-		switch objType {
-		case "topic", "search", "place":
-			cover = ""
-		default:
-			cover = SafePublicImageURL(promoteSinaimgPreviewToLarge(extractPagePicURL(pi.PagePic, nil, c.allowLocalhost), c.allowLocalhost))
+	if objType != "" || title != "" || desc != "" || pageURL != "" {
+		rawCover := ""
+		if objType == "topic" || objType == "search" || objType == "place" ||
+			pageType == "topic" || pageType == "search" || pageType == "place" {
+			rawCover = ""
+		} else {
+			rawCover = extractPageInfoCoverURL(pi, c.allowLocalhost)
 		}
 		label := "网页链接"
 		switch objType {
@@ -2165,20 +2196,47 @@ func (c *Client) parsePageInfo(pi *rawPageInfo, opts StreamSelectOptions) (*Vide
 			label = "地点"
 		case "collection":
 			label = "视频合集"
+		case "user":
+			label = "微博主页"
+		default:
+			if isWeiboUserProfileURL(resolvedCardURL) {
+				label = "微博主页"
+			}
 		}
 		return nil, &RichCard{
-			Kind:        CardKindWebpage,
-			Label:       label,
-			Title:       title,
-			Desc:        desc,
-			URL:         resolvedCardURL,
-			CoverURL:    cover,
-			ObjectID:    strings.TrimSpace(pi.ObjectID),
-			Unsupported: true,
+			Kind:            CardKindWebpage,
+			Label:           label,
+			Title:           title,
+			Desc:            desc,
+			URL:             resolvedCardURL,
+			CoverURL:        SafePublicImageURL(rawCover),
+			RuntimeCoverURL: rawCover,
+			ObjectID:        strings.TrimSpace(pi.ObjectID),
+			Unsupported:     true,
 		}
 	}
 
 	return nil, nil
+}
+
+func isWeiboUserProfileURL(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host != "weibo.com" && host != "www.weibo.com" && host != "m.weibo.cn" && host != "weibo.cn" {
+		return false
+	}
+	segs := site.SplitCleanPath(u.Path)
+	if len(segs) == 2 && (strings.EqualFold(segs[0], "u") || strings.EqualFold(segs[0], "n")) && strings.TrimSpace(segs[1]) != "" {
+		return true
+	}
+	return false
 }
 
 func (c *Client) selectVideoStreams(mi *rawMediaInfo, opts StreamSelectOptions) ([]VideoStream, bool) {

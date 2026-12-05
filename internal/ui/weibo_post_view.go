@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/chialecode/trace/internal/library"
@@ -457,14 +458,104 @@ func weiboCardKindLabel(card *service.WeiboRichCardDTO) string {
 	return richCardKindLabelForSite("weibo", card)
 }
 
+func isWeiboUserProfileURLUI(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host != "weibo.com" && host != "www.weibo.com" && host != "m.weibo.cn" && host != "weibo.cn" {
+		return false
+	}
+	rawParts := strings.Split(u.Path, "/")
+	parts := make([]string, 0, len(rawParts))
+	for _, seg := range rawParts {
+		if trimmed := strings.TrimSpace(seg); trimmed != "" {
+			parts = append(parts, trimmed)
+		}
+	}
+	return len(parts) == 2 && (strings.EqualFold(parts[0], "u") || strings.EqualFold(parts[0], "n"))
+}
+
+func richCardURLHostUI(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	host := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(u.Hostname())), "www.")
+	return host
+}
+
+func isRootCoverMediaRelPath(rel string) bool {
+	rel = strings.TrimSpace(rel)
+	return rel != "" && !strings.ContainsAny(rel, "/\\")
+}
+
+func itemHasMissingVideoEntry(missing []library.MissingRecord) bool {
+	for _, m := range missing {
+		if strings.EqualFold(strings.TrimSpace(m.Item), "video.mp4") {
+			return true
+		}
+	}
+	return false
+}
+
+func findWeiboLocalCardCover(item *library.ItemMetadata, fromOrigin bool) string {
+	if item == nil || normalizeSiteIDUI(item.Site) != "weibo" {
+		return ""
+	}
+	// Card-only Weibo posts save their card thumbnail as root-level cover.<ext>
+	// (weibo_plan.go: len(plan.Pages)==0 && non-video). Never steal a video cover
+	// or mixed NotePage images/NN.* thumbnail for an unrelated rich card.
+	if item.DouyinVideo != nil || itemHasVideoRole(*item) || len(item.Parts) > 0 ||
+		item.Live != nil || len(item.NotePages) > 0 || itemHasMissingVideoEntry(item.Missing) {
+		return ""
+	}
+	if fromOrigin {
+		if item.Origin == nil || item.Origin.Card == nil {
+			return ""
+		}
+		for _, mf := range item.Media {
+			if mf.Role == "cover" && mf.FromOrigin && isRootCoverMediaRelPath(mf.Path) {
+				return mf.Path
+			}
+		}
+		if item.Card == nil {
+			for _, mf := range item.Media {
+				if mf.Role == "cover" && isRootCoverMediaRelPath(mf.Path) {
+					return mf.Path
+				}
+			}
+		}
+		return ""
+	}
+	if item.Card == nil {
+		return ""
+	}
+	for _, mf := range item.Media {
+		if mf.Role == "cover" && !mf.FromOrigin && isRootCoverMediaRelPath(mf.Path) {
+			return mf.Path
+		}
+	}
+	return ""
+}
+
 func richCardKindLabelForSite(siteID string, card *service.WeiboRichCardDTO) string {
 	if card == nil {
 		return ""
 	}
-	if strings.TrimSpace(card.Label) != "" {
-		return strings.TrimSpace(card.Label)
-	}
 	isWeibo := normalizeSiteIDUI(siteID) == "weibo"
+	rawLabel := strings.TrimSpace(card.Label)
+	if isWeibo && (rawLabel == "" || rawLabel == "网页链接") && isWeiboUserProfileURLUI(card.URL) {
+		return "微博主页"
+	}
+	if rawLabel != "" {
+		return rawLabel
+	}
 	switch strings.ToLower(strings.TrimSpace(card.Kind)) {
 	case "article":
 		if isWeibo {
@@ -485,63 +576,189 @@ func richCardKindLabelForSite(siteID string, card *service.WeiboRichCardDTO) str
 	}
 }
 
+func richCardPlaceholderIconName(kind, label, rawURL string) string {
+	if label == "微博主页" || isWeiboUserProfileURLUI(rawURL) {
+		return "user"
+	}
+	switch kind {
+	case "live":
+		return "live"
+	case "article":
+		return "bookmark"
+	default:
+		if label == "影视词条" || label == "视频合集" {
+			return "video"
+		}
+		return "link"
+	}
+}
+
+func resolveRichCardDisplayTexts(siteID string, card *service.WeiboRichCardDTO) (label, primaryTitle, secondaryText string, showTopLabel bool) {
+	label = richCardKindLabelForSite(siteID, card)
+	kind := strings.ToLower(strings.TrimSpace(card.Kind))
+	host := richCardURLHostUI(card.URL)
+
+	primaryTitle = strings.TrimSpace(card.Title)
+	subtitle := strings.TrimSpace(card.Desc)
+	if primaryTitle == "" && subtitle != "" {
+		// Promote legacy cached card descriptions (e.g. Weibo user profile cards
+		// saved before content1->Title promotion) to primary bold title.
+		primaryTitle = subtitle
+		subtitle = ""
+	}
+	if primaryTitle == "" {
+		primaryTitle = firstNonEmptyStrUI(host, label)
+	}
+	if subtitle == primaryTitle {
+		subtitle = ""
+	}
+
+	if subtitle != "" {
+		secondaryText = subtitle
+		showTopLabel = kind != "" && kind != "webpage" && label != ""
+		if !showTopLabel && (label == "超话/话题" || label == "地点" || label == "影视词条" || label == "视频合集") {
+			showTopLabel = true
+		}
+	} else {
+		secondaryText = label
+		if host != "" && (label == "网页链接" || label == "外链卡片" || label == "") && !strings.EqualFold(primaryTitle, host) {
+			if label != "" {
+				secondaryText = label + " · " + host
+			} else {
+				secondaryText = host
+			}
+		}
+		if secondaryText == primaryTitle {
+			secondaryText = ""
+		}
+	}
+	return label, primaryTitle, secondaryText, showTopLabel
+}
+
 func (a *App) renderWeiboRichCard(c *ui.Context, card *service.WeiboRichCardDTO, offline bool) {
-	a.renderRichCardForSite(c, "weibo", card, offline)
+	a.renderRichCardForSiteWithLocalCover(c, "weibo", card, offline, "", "")
+}
+
+func (a *App) renderWeiboRichCardWithLocalCover(c *ui.Context, card *service.WeiboRichCardDTO, offline bool, localItemKey, localRelCover string) {
+	a.renderRichCardForSiteWithLocalCover(c, "weibo", card, offline, localItemKey, localRelCover)
 }
 
 func (a *App) renderRichCardForSite(c *ui.Context, siteID string, card *service.WeiboRichCardDTO, offline bool) {
+	a.renderRichCardForSiteWithLocalCover(c, siteID, card, offline, "", "")
+}
+
+func (a *App) renderRichCardForSiteWithLocalCover(c *ui.Context, siteID string, card *service.WeiboRichCardDTO, offline bool, localItemKey, localRelCover string) {
 	if card == nil {
 		return
 	}
 	isWeibo := normalizeSiteIDUI(siteID) == "weibo"
 	kind := strings.ToLower(strings.TrimSpace(card.Kind))
-	label := richCardKindLabelForSite(siteID, card)
+	label, primaryTitle, secondaryText, showTopLabel := resolveRichCardDisplayTexts(siteID, card)
 	cardLabel := "微博卡片：" + kind
 	openLabel := "微博卡片在浏览器中打开：" + kind
 	if !isWeibo {
 		cardLabel = "外部卡片：" + kind
 		openLabel = "卡片在浏览器中打开：" + kind
 	}
+
+	var coverBmp *ui.Bitmap
+	if strings.TrimSpace(localItemKey) != "" && strings.TrimSpace(localRelCover) != "" {
+		coverBmp = a.lookupLocalBitmapEdge(localItemKey, localRelCover, gridThumbEdge)
+	}
+	if coverBmp == nil && !offline && strings.TrimSpace(card.CoverURL) != "" {
+		coverBmp = a.lookupRemoteBitmap(card.CoverURL)
+	}
+
+	targetURL := strings.TrimSpace(card.URL)
+	iconName := richCardPlaceholderIconName(kind, label, targetURL)
+	renderCardRow := func(hovered bool) {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).ClipX().Children(func() {
+			if coverBmp != nil {
+				ui.Box(c).Size(56, 56).Radius(8).Clip().Shrink(0).Background(ColorBgMain).Children(func() {
+					ui.Image(c, coverBmp).Size(56, 56).Fit(ui.Cover)
+				})
+			} else {
+				ui.Box(c).
+					Size(44, 44).
+					Radius(8).
+					Shrink(0).
+					Background(ColorBgMain).
+					Border(1, ColorBorder).
+					AlignItems(ui.Center).
+					Justify(ui.Center).
+					Children(func() {
+						DrawIcon(c, iconName, 18, ColorTextMuted, 1.75)
+					})
+			}
+			ui.Column(c).Grow(1).Gap(2).ClipX().Children(func() {
+				if showTopLabel && label != "" {
+					ui.Text(c, label).FontSize(11).FontWeight(600).TextColor(ColorTextMuted).SingleLine()
+				}
+				if primaryTitle != "" {
+					ui.Text(c, primaryTitle).FontSize(14).LineHeight(LineHeightCompact).FontWeight(600).TextColor(ColorTextMain).MaxLines(2)
+				}
+				if secondaryText != "" {
+					ui.Text(c, secondaryText).FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(2)
+				}
+			})
+			if targetURL != "" {
+				iconCol := ColorTextMuted
+				if hovered {
+					iconCol = ColorInfoBlue
+				}
+				ui.Box(c).Shrink(0).Padding(0, 2).Children(func() {
+					DrawIcon(c, "external-link", 15, iconCol, 1.75)
+				})
+			}
+		})
+	}
+
 	ui.Column(c).
 		Label(cardLabel).
 		FillWidth().
-		Padding(12, 14).
-		Radius(12).
-		Background(ColorBgSecondary).
-		Border(1, ColorBorder).
-		Gap(8).
+		Gap(6).
 		ClipX().
 		Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).ClipX().Children(func() {
-				if !offline && strings.TrimSpace(card.CoverURL) != "" {
-					if bmp := a.lookupRemoteBitmap(card.CoverURL); bmp != nil {
-						ui.Box(c).Size(64, 48).Radius(8).Clip().Shrink(0).Children(func() {
-							ui.Image(c, bmp).Size(64, 48).Fit(ui.Cover)
-						})
-					}
+			if targetURL != "" {
+				tip := "在浏览器中打开"
+				if host := richCardURLHostUI(targetURL); host != "" {
+					tip = "在浏览器中打开 · " + host
 				}
-				ui.Column(c).Grow(1).Gap(3).ClipX().Children(func() {
-					ui.Text(c, label).FontSize(11).FontWeight(600).TextColor(ColorTextMuted).SingleLine()
-					if strings.TrimSpace(card.Title) != "" {
-						ui.Text(c, card.Title).FontSize(14).LineHeight(LineHeightCompact).FontWeight(600).TextColor(ColorTextMain).MaxLines(2)
-					}
-					if strings.TrimSpace(card.Desc) != "" {
-						ui.Text(c, card.Desc).FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(2)
-					}
+				btn := ui.ButtonBase(c).
+					Label(openLabel).
+					Tooltip(tip).
+					FillWidth().
+					Padding(8, 12).
+					Radius(10).
+					Background(ColorBgSecondary).
+					Border(1, ColorBorder).
+					ClipX()
+				hovered := btn.Hovered()
+				if hovered {
+					btn.Background(ColorHover)
+				}
+				btn.Children(func() {
+					renderCardRow(hovered)
 				})
-			})
+				if btn.Clicked() {
+					a.openExternalURL(targetURL)
+				}
+			} else {
+				ui.Box(c).
+					FillWidth().
+					Padding(8, 12).
+					Radius(10).
+					Background(ColorBgSecondary).
+					Border(1, ColorBorder).
+					ClipX().
+					Children(func() {
+						renderCardRow(false)
+					})
+			}
 			if isWeibo && kind == "live" {
-				ui.Box(c).Label("微博直播不支持提示").FillWidth().Children(func() {
+				ui.Box(c).Label("微博直播不支持提示").FillWidth().Padding(0, 4).Children(func() {
 					ui.Text(c, "微博直播暂不支持录制，可以在浏览器中打开").
 						FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(2)
-				})
-			}
-			if strings.TrimSpace(card.URL) != "" {
-				targetURL := card.URL
-				ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-					if OutlinePillButton(c, "在浏览器中打开", openLabel).Clicked() {
-						a.openExternalURL(targetURL)
-					}
 				})
 			}
 		})
@@ -654,21 +871,22 @@ func (a *App) weiboPostToPostCard(p service.WeiboPostView, fallbackUser *service
 				}
 			}
 			origin = &PostCardData{
-				ItemKey:    itemKey,
-				Site:       "weibo",
-				AuthorUID:  rt.Author.UID,
-				AuthorName: firstNonEmptyStrUI(rt.Author.ScreenName, "原博主"),
-				AuthorFace: rt.Author.AvatarURL,
-				PubTs:      rt.CreatedAt,
-				TypeLabel:  weiboPostTypeLabel(*rt),
-				Text:       firstNonEmptyStrUI(rt.Text, rt.TextRaw),
-				Links:      weiboPostLinksUI(rt, cachedItem, true),
-				NotePages:  origNotePages,
-				Video:      origVideo,
-				WeiboCard:  rt.Card,
-				WeiboMid:   rt.Mid,
-				URL:        rt.CanonicalURL,
-				Incomplete: p.OriginIncomplete,
+				ItemKey:             itemKey,
+				Site:                "weibo",
+				AuthorUID:           rt.Author.UID,
+				AuthorName:          firstNonEmptyStrUI(rt.Author.ScreenName, "原博主"),
+				AuthorFace:          rt.Author.AvatarURL,
+				PubTs:               rt.CreatedAt,
+				TypeLabel:           weiboPostTypeLabel(*rt),
+				Text:                firstNonEmptyStrUI(rt.Text, rt.TextRaw),
+				Links:               weiboPostLinksUI(rt, cachedItem, true),
+				NotePages:           origNotePages,
+				Video:               origVideo,
+				WeiboCard:           rt.Card,
+				WeiboCardLocalCover: findWeiboLocalCardCover(cachedItem, true),
+				WeiboMid:            rt.Mid,
+				URL:                 rt.CanonicalURL,
+				Incomplete:          p.OriginIncomplete,
 			}
 		}
 	}
@@ -690,34 +908,35 @@ func (a *App) weiboPostToPostCard(p service.WeiboPostView, fallbackUser *service
 	cacheVia := weiboCacheViaForContext(&postCopy, forUID, forName)
 
 	return PostCardData{
-		Key:               "wb:" + p.Mid,
-		ItemKey:           itemKey,
-		Site:              "weibo",
-		Kind:              "dynamic",
-		RawID:             p.Mid,
-		AuthorUID:         authorUID,
-		AuthorName:        authorName,
-		AuthorFace:        authorFace,
-		PubTs:             p.CreatedAt,
-		TypeLabel:         weiboPostTypeLabel(p),
-		Text:              text,
-		Links:             weiboPostLinksUI(&p, cachedItem, false),
-		URL:               p.CanonicalURL,
-		Pinned:            p.IsTop,
-		VisibleLabel:      p.VisibleLabel,
-		Cached:            cached,
-		DotStatus:         dot,
-		DotLabel:          "已缓存：" + p.Mid,
-		NotePages:         notePages,
-		Video:             videoCard,
-		WeiboCard:         p.Card,
-		WeiboMid:          p.Mid,
-		WeiboCacheVia:     cacheVia,
-		Origin:            origin,
-		OriginUnavailable: originUnavailable,
-		LibItem:           cachedItem,
-		OpenBtnLabel:      "打开微博：" + p.Mid,
-		CacheBtnLabel:     "缓存微博：" + p.Mid,
+		Key:                 "wb:" + p.Mid,
+		ItemKey:             itemKey,
+		Site:                "weibo",
+		Kind:                "dynamic",
+		RawID:               p.Mid,
+		AuthorUID:           authorUID,
+		AuthorName:          authorName,
+		AuthorFace:          authorFace,
+		PubTs:               p.CreatedAt,
+		TypeLabel:           weiboPostTypeLabel(p),
+		Text:                text,
+		Links:               weiboPostLinksUI(&p, cachedItem, false),
+		URL:                 p.CanonicalURL,
+		Pinned:              p.IsTop,
+		VisibleLabel:        p.VisibleLabel,
+		Cached:              cached,
+		DotStatus:           dot,
+		DotLabel:            "已缓存：" + p.Mid,
+		NotePages:           notePages,
+		Video:               videoCard,
+		WeiboCard:           p.Card,
+		WeiboCardLocalCover: findWeiboLocalCardCover(cachedItem, false),
+		WeiboMid:            p.Mid,
+		WeiboCacheVia:       cacheVia,
+		Origin:              origin,
+		OriginUnavailable:   originUnavailable,
+		LibItem:             cachedItem,
+		OpenBtnLabel:        "打开微博：" + p.Mid,
+		CacheBtnLabel:       "缓存微博：" + p.Mid,
 		OnOpenPost: func() {
 			if forUID != "" {
 				a.openWeiboPostForPreview(postCopy.Mid, clampRunes(text, 40), authorName, authorUID, coverPreview, postCopy.CanonicalURL, forUID, forName)
@@ -953,7 +1172,7 @@ func (a *App) renderWeiboOnlinePostDetail(c *ui.Context, post *service.WeiboPost
 
 			// 6. Degraded Rich Card (article, vote, music, webpage, live)
 			if post.Card != nil {
-				a.renderWeiboRichCard(c, post.Card, false)
+				a.renderWeiboRichCardWithLocalCover(c, post.Card, false, itemKey, findWeiboLocalCardCover(cachedItem, false))
 			}
 
 			// 7. Retweet Origin Card (or degraded prompt when deleted/unavailable)
@@ -1186,7 +1405,7 @@ func (a *App) renderWeiboRetweetCard(c *ui.Context, rt *service.WeiboPostView, o
 				a.renderWeiboDetailVideoCard(c, rt.Video, bindKey, bindCached, true, hasOuterVideo, offline, cacheAct)
 			}
 			if rt.Card != nil {
-				a.renderWeiboRichCard(c, rt.Card, offline)
+				a.renderWeiboRichCardWithLocalCover(c, rt.Card, offline, bindKey, findWeiboLocalCardCover(bindCached, true))
 			}
 		})
 }
@@ -1427,7 +1646,7 @@ func (a *App) renderWeiboOfflineDetail(c *ui.Context, item library.ItemMetadata)
 				}, item.ItemKey, &item, false, false, true, previewCacheAction{})
 			}
 			if outerCard := libraryRichCardToWeiboDTO(item.Card); outerCard != nil {
-				a.renderWeiboRichCard(c, outerCard, true)
+				a.renderWeiboRichCardWithLocalCover(c, outerCard, true, item.ItemKey, findWeiboLocalCardCover(&item, false))
 			}
 			if item.Origin != nil {
 				orig := item.Origin

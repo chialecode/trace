@@ -1426,3 +1426,187 @@ func TestMultiSiteBadgesFourWayFilterAndWeiboAccountRowNoRecord(t *testing.T) {
 		t.Fatal("expected 微博 site badge on download task row")
 	}
 }
+
+func TestWeiboExternalLinkCardHorizontalLayoutLegacyFallbackAndOfflineCover(t *testing.T) {
+	app, stub, cleanup := newWeiboUITestHarness(t)
+	defer cleanup()
+	desk := stub.raw.Desktop().(*service.MockDesktop)
+
+	// 1. Fresh Weibo user profile card: compact horizontal clickable card at 720 / 1000 / 1280 widths with zero overflow.
+	profileCard := &service.WeiboRichCardDTO{
+		Kind:        "webpage",
+		Label:       "微博主页",
+		Title:       "合成博主昵称",
+		Desc:        "微博原创视频博主",
+		URL:         "https://weibo.com/u/7788990011",
+		Unsupported: true,
+	}
+	for _, w := range []int{720, 1000, 1280} {
+		tt := ui.NewTester(func(c *ui.Context) {
+			app.renderWeiboRichCard(c, profileCard, false)
+		}, w, 240)
+		tt.Frame()
+		cardRect, ok := tt.Find("微博卡片：webpage")
+		if !ok {
+			t.Fatalf("width %d: missing outer card label", w)
+		}
+		openRect, ok := tt.Find("微博卡片在浏览器中打开：webpage")
+		if !ok {
+			t.Fatalf("width %d: missing clickable horizontal card", w)
+		}
+		if openRect.X+openRect.W > float32(w)+1 {
+			t.Fatalf("width %d: horizontal card overflowed: rect=%+v", w, openRect)
+		}
+		if cardRect.H > 110 {
+			t.Fatalf("width %d: card should stay compact horizontal layout, got height=%.1f", w, cardRect.H)
+		}
+		if !tt.HasText("合成博主昵称") || !tt.HasText("微博原创视频博主") {
+			t.Fatalf("width %d: missing title or subtitle", w)
+		}
+	}
+
+	// Clicking the horizontal card opens the sanitized URL via MockDesktop.
+	before := len(desk.Actions())
+	ttClick := ui.NewTester(func(c *ui.Context) {
+		app.renderWeiboRichCard(c, profileCard, false)
+	}, 720, 240)
+	ttClick.Frame()
+	if err := ttClick.Click("微博卡片在浏览器中打开：webpage"); err != nil {
+		t.Fatalf("click horizontal Weibo card: %v", err)
+	}
+	if len(desk.Actions()) != before+1 {
+		t.Fatalf("expected 1 openExternalURL action, got %+v", desk.Actions()[before:])
+	}
+
+	// 2. Legacy cached user profile card (Title=="", Desc=="旧缓存博主", Label=="网页链接")
+	// promotes Desc to primary bold title and infers "微博主页" as secondary label.
+	lbl, primary, secondary, showTop := resolveRichCardDisplayTexts("weibo", &service.WeiboRichCardDTO{
+		Kind:  "webpage",
+		Label: "网页链接",
+		Title: "",
+		Desc:  "旧缓存博主",
+		URL:   "https://weibo.com/u/7788990011",
+	})
+	if lbl != "微博主页" || primary != "旧缓存博主" || secondary != "微博主页" || showTop {
+		t.Fatalf("legacy profile card resolve = (lbl=%q primary=%q secondary=%q showTop=%v)", lbl, primary, secondary, showTop)
+	}
+
+	// 3. Offline cached card item wires local cover.png without making network requests.
+	itemDir := filepath.Join(stub.raw.LibraryStore().CacheDir(), "weibo", "500000001", "posts", "5000000000000777")
+	if err := os.MkdirAll(itemDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pngBytes := buildTestPNGBytes()
+	if err := os.WriteFile(filepath.Join(itemDir, "cover.png"), pngBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := stub.raw.LibraryStore().SaveItem(itemDir, library.ItemMetadata{
+		Version: 1, Site: "weibo", Kind: "dynamic", ID: "dynamic:5000000000000777", Status: "complete",
+		Title: "快来看看他的主页", Text: "快来看看他的主页",
+		Author: library.ItemAuthor{Site: "weibo", UID: "500000001", Name: "微博作者"},
+		Card:   &library.ItemRichCard{Kind: "webpage", Label: "微博主页", Title: "合成博主昵称", Desc: "微博原创视频博主", URL: "https://weibo.com/u/7788990011"},
+		Media:  []library.MediaFile{{Role: "cover", Path: "cover.png", Bytes: int64(len(pngBytes))}},
+	})
+	if err != nil {
+		t.Fatalf("SaveItem: %v", err)
+	}
+	if gotRel := findWeiboLocalCardCover(&saved, false); gotRel != "cover.png" {
+		t.Fatalf("findWeiboLocalCardCover = %q, want cover.png", gotRel)
+	}
+	ttOffline := ui.NewTester(func(c *ui.Context) {
+		app.renderWeiboRichCardWithLocalCover(c, libraryRichCardToWeiboDTO(saved.Card), true, saved.ItemKey, gotRelOrEmpty(saved))
+	}, 720, 240)
+	ttOffline.Frame()
+	if _, ok := ttOffline.Find("微博卡片：webpage"); !ok || !ttOffline.HasText("合成博主昵称") {
+		t.Fatal("offline Weibo link card failed to render")
+	}
+
+	// 4. Negative guards for findWeiboLocalCardCover: mixed NotePages cover, video cover, missing video.mp4, and non-Weibo items MUST return "".
+	mixedWithCard := library.ItemMetadata{
+		Site: "weibo",
+		Card: &library.ItemRichCard{Kind: "webpage", Label: "超话/话题", Title: "#测试#"},
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "video", Cover: "images/01.jpg", Video: "images/01.mp4"},
+		},
+		Media: []library.MediaFile{
+			{Role: "cover", Path: "images/01.jpg"},
+			{Role: "video", Path: "images/01.mp4"},
+		},
+	}
+	if got := findWeiboLocalCardCover(&mixedWithCard, false); got != "" {
+		t.Fatalf("mixed NotePages item must NOT reuse images/01.jpg for card cover, got %q", got)
+	}
+	partialVidWithCard := library.ItemMetadata{
+		Site:    "weibo",
+		Card:    &library.ItemRichCard{Kind: "webpage", Title: "卡片"},
+		Missing: []library.MissingRecord{{Item: "video.mp4", Reason: "unavailable"}},
+		Media:   []library.MediaFile{{Role: "cover", Path: "cover.jpg"}},
+	}
+	if got := findWeiboLocalCardCover(&partialVidWithCard, false); got != "" {
+		t.Fatalf("partial video item missing video.mp4 must NOT reuse video cover.jpg for card, got %q", got)
+	}
+	biliWithCard := library.ItemMetadata{
+		Site:  "bilibili",
+		Card:  &library.ItemRichCard{Kind: "webpage", Title: "B站卡片"},
+		Media: []library.MediaFile{{Role: "cover", Path: "cover.jpg"}},
+	}
+	if got := findWeiboLocalCardCover(&biliWithCard, false); got != "" {
+		t.Fatalf("non-Weibo item must NOT match findWeiboLocalCardCover, got %q", got)
+	}
+	origWithCard := library.ItemMetadata{
+		Site:   "weibo",
+		Origin: &library.ItemOrigin{ID: "5001", Card: &library.ItemRichCard{Kind: "webpage", Title: "原博主页"}},
+		Media:  []library.MediaFile{{Role: "cover", Path: "cover.png", FromOrigin: true}},
+	}
+	if got := findWeiboLocalCardCover(&origWithCard, true); got != "cover.png" {
+		t.Fatalf("origin card FromOrigin cover = %q, want cover.png", got)
+	}
+	origLegacyCover := library.ItemMetadata{
+		Site:   "weibo",
+		Origin: &library.ItemOrigin{ID: "5002", Card: &library.ItemRichCard{Kind: "webpage", Title: "旧缓存原博主页"}},
+		Media:  []library.MediaFile{{Role: "cover", Path: "cover.png", FromOrigin: false}},
+	}
+	if got := findWeiboLocalCardCover(&origLegacyCover, true); got != "cover.png" {
+		t.Fatalf("legacy origin card fallback cover = %q, want cover.png", got)
+	}
+
+	// 5. Unsafe scheme (javascript:) rejected on full-card click, live card stays overflow-free at 720/1000/1280,
+	// and non-Weibo sites never leak Weibo copy in the new horizontal layout.
+	app.BannerError = ""
+	beforeUnsafe := len(desk.Actions())
+	ttUnsafe := ui.NewTester(func(c *ui.Context) {
+		app.renderWeiboRichCard(c, &service.WeiboRichCardDTO{Kind: "webpage", Title: "非法协议", URL: "javascript:alert(1)"}, false)
+	}, 720, 240)
+	ttUnsafe.Frame()
+	if err := ttUnsafe.Click("微博卡片在浏览器中打开：webpage"); err != nil {
+		t.Fatalf("click unsafe scheme card: %v", err)
+	}
+	if len(desk.Actions()) != beforeUnsafe || app.BannerError == "" {
+		t.Fatalf("javascript: card URL must be rejected without opening browser: actions=%d banner=%q", len(desk.Actions())-beforeUnsafe, app.BannerError)
+	}
+	liveCard := &service.WeiboRichCardDTO{Kind: "live", Title: "合成直播间", Desc: "开播中", URL: "https://weibo.com/l/wblive/p/show/1022:1", Unsupported: true}
+	for _, w := range []int{720, 1000, 1280} {
+		ttLive := ui.NewTester(func(c *ui.Context) {
+			app.renderWeiboRichCard(c, liveCard, false)
+		}, w, 240)
+		ttLive.Frame()
+		r, ok := ttLive.Find("微博卡片：live")
+		if !ok || r.X+r.W > float32(w)+1 {
+			t.Fatalf("width %d: Weibo live card overflow/missing: ok=%v rect=%+v", w, ok, r)
+		}
+		if _, ok := ttLive.Find("微博直播不支持提示"); !ok {
+			t.Fatalf("width %d: missing Weibo live unsupported notice", w)
+		}
+	}
+	ttBili := ui.NewTester(func(c *ui.Context) {
+		app.renderRichCardForSite(c, "bilibili", &service.WeiboRichCardDTO{Kind: "live", Title: "外部直播", URL: "https://live.bilibili.com/1"}, false)
+	}, 720, 240)
+	ttBili.Frame()
+	if _, ok := ttBili.Find("微博直播不支持提示"); ok || ttBili.HasText("微博直播") || ttBili.HasText("微博主页") {
+		t.Fatal("non-Weibo horizontal card leaked Weibo copy")
+	}
+}
+
+func gotRelOrEmpty(item library.ItemMetadata) string {
+	return findWeiboLocalCardCover(&item, false)
+}
