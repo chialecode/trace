@@ -528,8 +528,8 @@ func (m *Manager) executeXSingleVideoTask(
 			})
 			vidMedia, detectedCodec, vErr := m.cacheXSingleMP4(ctx, &stageSub, stageDir, previous, false, videoRel, progressiveURLs, plan.DurationSec, plan.Width, plan.Height, false, plan.Transport, refreshVideoURLs)
 			if vErr != nil {
-				if !forceOverwrite && (!isConflict || sameMediaID) && mediaIsValid(previous, videoRel) && ctx.Err() == nil && !isStorageError(vErr) && !isSiteStopError(vErr) {
-					if copied, cErr := copyLocalMediaToStageAs(previous, videoRel, videoRel, "video", stageDir); cErr == nil {
+				if !forceOverwrite && (!isConflict || sameMediaID) && mediaIsValidOrLocallyModified(previous, videoRel) && ctx.Err() == nil && !isStorageError(vErr) && !isSiteStopError(vErr) {
+					if copied, cErr := copyLocalMediaToStageAllowModified(previous, videoRel, videoRel, "video", stageDir); cErr == nil {
 						v2Media = append(v2Media, *copied)
 						if previous.DouyinVideo != nil {
 							cp := *previous.DouyinVideo
@@ -632,7 +632,7 @@ func (m *Manager) executeXSingleVideoTask(
 			Links:        buildWeiboItemLinks(plan.Links, previous.Links),
 		}
 		stampCacheStandardAndAssets(&v2Meta, plan.EditTs, plan.EditCount, buildPlanAssetIDs(plan))
-		saved, err := m.commitStagedItemSwap(itemDir, previous, true, v2Meta, stageDir, mode)
+		saved, err := m.commitStagedItemSwap(itemDir, previous, true, v2Meta, stageDir, mode, forceOverwrite)
 		if err != nil {
 			return err
 		}
@@ -1271,7 +1271,7 @@ func (m *Manager) executeXPostTask(
 				})
 				vidMedia, detectedCodec, vErr = m.cacheXSingleMP4(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, videoRel, gifURLs, page.DurationSec, page.Width, page.Height, true, plan.Transport, refreshGIFVideo)
 				if vErr != nil && hasProtectedLocal && canReuseLocal && reusableLP.Video != "" && ctx.Err() == nil && !isStorageError(vErr) {
-					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
+					if copied, rErr := copyLocalMediaToStageAllowModified(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
 						copied.GIF = true
 						vidMedia, vErr = copied, nil
 						if reusableLP.VideoInfo != nil {
@@ -1428,7 +1428,7 @@ func (m *Manager) executeXPostTask(
 					}
 				}
 				if vErr != nil && hasProtectedLocal && canReuseLocal && reusableLP.Video != "" && ctx.Err() == nil && !isStorageError(vErr) && !isSiteStopError(vErr) {
-					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
+					if copied, rErr := copyLocalMediaToStageAllowModified(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
 						vidMedia, vErr = copied, nil
 						reusedLocalVideo = true
 					}
@@ -1637,7 +1637,7 @@ func (m *Manager) executeXPostTask(
 	preserveUserRecheckDecisions(&meta, previous, exists, mode)
 
 	if hasProtectedLocal {
-		saved, swapErr := m.commitStagedItemSwap(itemDir, previous, true, meta, workDir, mode)
+		saved, swapErr := m.commitStagedItemSwap(itemDir, previous, true, meta, workDir, mode, forceOverwrite, relocatedPrevArtRels)
 		if swapErr != nil {
 			return swapErr
 		}
@@ -2144,8 +2144,14 @@ func (m *Manager) stageOrUpgradeXImageSlot(
 	imgMedia, imgErr := m.cacheSniffedImageWithUpgradeOpts(
 		ctx, t, workDir, previous, false, role, dstStem, candidateURLs, plannedW, plannedH, transport, refreshURLs, upgradeOpts,
 	)
-	if imgErr != nil && !forceOverwrite && hasValidLocal && ctx.Err() == nil && !isStorageError(imgErr) && !isSiteStopError(imgErr) {
-		if copied, rErr := copyXLocalImageToStage(previous, localRel, dstStem, role, workDir); rErr == nil {
+	if imgErr != nil && !forceOverwrite && canReuseLocal && localRel != "" && mediaIsValidOrLocallyModified(previous, localRel) && ctx.Err() == nil && !isStorageError(imgErr) && !isSiteStopError(imgErr) {
+		if copied, rErr := copyLocalMediaToStageAllowModified(previous, localRel, dstStem, role, workDir); rErr == nil {
+			if srcFull, sErr := library.ResolveItemPath(previous.ItemDir, localRel); sErr == nil {
+				if dw, dh, ok := DecodeImageDimensions(srcFull); ok {
+					copied.Width = dw
+					copied.Height = dh
+				}
+			}
 			m.setFileProgress(t, role, copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 			return copied, nil
 		}

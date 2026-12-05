@@ -737,7 +737,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 
 	// Swap verified MP4 over live path via .trace-prev-* backup & rollback, and
 	// register the validated MP4 before any extra request can fail or expire auth.
-	if err := swapVerifiedFileInPlace(meta.ItemDir, mp4Rel, stagedReadyPath, func() error {
+	if err := m.swapVerifiedFileInPlaceWithGuard(meta.ItemDir, prevSnapshot, mp4Rel, stagedReadyPath, func() error {
 		return m.saveVideoManifest(t, &meta, false)
 	}); err != nil {
 		meta = prevSnapshot

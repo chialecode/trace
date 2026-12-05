@@ -541,6 +541,14 @@ type MediaFile struct {
 	// Motion is the motion clip of a live photo (实况), relative to the item
 	// directory; set on the still image.
 	Motion string `json:"motion,omitempty"`
+	// LocallyModified marks a registered file whose on-disk content diverged
+	// from the original manifest SHA-256 (e.g. rotated/edited locally) yet
+	// probed as valid decodable media. Optional; item.json stays version 1.
+	LocallyModified bool `json:"locallyModified,omitempty"`
+	// PreservedFromV1 marks a registered file carried forward from V1 by the
+	// automatic swap fallback because V2 did not explicitly replace its slot.
+	// Optional; item.json stays version 1.
+	PreservedFromV1 bool `json:"preservedFromV1,omitempty"`
 }
 
 // VideoChapter records one chapter marker (看点) for a video part inside item.json.

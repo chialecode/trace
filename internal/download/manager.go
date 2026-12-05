@@ -200,20 +200,21 @@ type cachedBiliPlayPlan struct {
 
 // Manager coordinates queued and active download tasks with concurrency limits and circuit breaking.
 type Manager struct {
-	mu                sync.Mutex
-	itemLockMu        sync.Mutex
-	itemLocks         map[string]*keyedLock
-	db                *sql.DB
-	lib               *library.Store
-	client            *bilibili.Client
-	dlSettings        settings.DownloadSettings
-	onTaskUpdate      func(Task)
-	onTaskBatchUpdate func(action string, tasks []Task)
-	onConflict        func(ConflictNotice)
-	logFn             func(level, msg string)
-	notifyMu          sync.Mutex
-	lastNotify        map[string]taskNotification
-	taskFaults        sync.Map
+	mu                 sync.Mutex
+	itemLockMu         sync.Mutex
+	itemLocks          map[string]*keyedLock
+	db                 *sql.DB
+	lib                *library.Store
+	client             *bilibili.Client
+	dlSettings         settings.DownloadSettings
+	onTaskUpdate       func(Task)
+	onTaskBatchUpdate  func(action string, tasks []Task)
+	onConflict         func(ConflictNotice)
+	onQuarantineNotice func(QuarantineNotice)
+	logFn              func(level, msg string)
+	notifyMu           sync.Mutex
+	lastNotify         map[string]taskNotification
+	taskFaults         sync.Map
 
 	chunkSize            int64
 	backoffScale         time.Duration
