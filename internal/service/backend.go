@@ -1461,39 +1461,39 @@ func (b *Backend) ActiveWork() (tasks, recordings int) {
 
 // PauseForExit pauses queued and running cache tasks for restart and finalizes active live recordings.
 func (b *Backend) PauseForExit() {
+	b.pauseForExit(0)
+}
+
+func (b *Backend) pauseForExit(timeout time.Duration) bool {
+	var deadline time.Time
+	if timeout > 0 {
+		deadline = time.Now().Add(timeout)
+	}
 	if b.queue != nil {
 		b.queue.pauseForExit()
 	}
 	if b.dl != nil {
 		b.dl.PauseAll("app_closed", "已暂停（应用关闭）")
 	}
+	completed := true
 	if b.live != nil {
-		var wg sync.WaitGroup
-		for _, r := range b.live.ListRooms() {
-			if !r.Recording {
-				continue
+		liveTimeout := timeout
+		if !deadline.IsZero() {
+			liveTimeout = time.Until(deadline)
+			if liveTimeout <= 0 {
+				liveTimeout = time.Millisecond
 			}
-			key := strings.TrimSpace(r.RoomKey)
-			if key == "" && r.RoomID > 0 {
-				key = strconv.FormatInt(r.RoomID, 10)
-			}
-			if key == "" {
-				continue
-			}
-			wg.Add(1)
-			go func(recKey string) {
-				defer wg.Done()
-				if _, err := b.live.StopRecordingByKey(recKey); err != nil {
-					b.logError("PauseForExit.StopRecording", err)
-				}
-			}(key)
 		}
-		wg.Wait()
+		if err := b.live.StopRecordingsForExit(liveTimeout); err != nil {
+			completed = false
+			b.logError("PauseForExit.StopRecordingsForExit", err)
+		}
 	}
 	if b.profile != ProfileRemote {
 		_ = b.RecordLastActiveAt(time.Now().UTC())
 	}
 	b.logInfo("work paused for exit")
+	return completed
 }
 
 // PauseAllActiveWork pauses active download tasks, cache queues, and live

@@ -266,14 +266,13 @@ func (b *Backend) ClearPushedCredential(siteID string) error {
 // ExitGracefully is SIGTERM on the remote: the same path as 退出 in the
 // tray (tasks paused, recordings finalized), bounded by timeout.
 func (b *Backend) ExitGracefully(timeout time.Duration) bool {
-	done := make(chan struct{})
+	done := make(chan bool, 1)
 	go func() {
-		b.PauseForExit()
-		close(done)
+		done <- b.pauseForExit(timeout)
 	}()
 	select {
-	case <-done:
-		return true
+	case ok := <-done:
+		return ok
 	case <-time.After(timeout):
 		return false
 	}

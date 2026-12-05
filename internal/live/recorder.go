@@ -225,7 +225,7 @@ func (m *Manager) runRecordingSession(ctx context.Context, sess *recordSession, 
 		},
 		finalizeState: func(reason string, now time.Time) RoomState {
 			state := m.states[sess.roomID]
-			m.normalizeBilibiliRoomStateLocked(&state)
+			m.populateBilibiliStateIdentityLocked(&state, sess)
 			state.Recording = false
 			state.StopReason = reason
 			state.LastError = sess.lastErr

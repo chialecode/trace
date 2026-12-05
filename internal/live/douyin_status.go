@@ -126,6 +126,14 @@ func (m *Manager) CachedAccountState(siteID site.ID, uid string) (RoomState, boo
 		if mid <= 0 {
 			return RoomState{}, false
 		}
+		for _, sess := range m.sessions {
+			if sess != nil && sess.uid == mid {
+				st := m.states[sess.roomID]
+				m.hydrateBilibiliStateFromSessionLocked(&st, sess)
+				st.AccountUID = normUID
+				return st, true
+			}
+		}
 		for _, st := range m.states {
 			if st.UID == mid {
 				m.normalizeBilibiliRoomStateLocked(&st)
@@ -560,11 +568,64 @@ func (m *Manager) isDouyinAccountRecordingLocked(uid string) bool {
 	return false
 }
 
+func (m *Manager) populateDouyinStateIdentityLocked(st *RoomState, sess *recordSession) {
+	if st == nil || sess == nil {
+		return
+	}
+	wasEmpty := st.RoomIDStr == "" && st.AccountUID == "" && st.StatusText == ""
+	if st.Site == "" {
+		st.Site = string(site.Douyin)
+	}
+	if st.AccountUID == "" && sess.accountUID != "" {
+		st.AccountUID = sess.accountUID
+	}
+	if st.RoomID <= 0 && sess.roomID > 0 {
+		st.RoomID = sess.roomID
+	}
+	if st.RoomIDStr == "" && sess.roomIDStr != "" {
+		st.RoomIDStr = sess.roomIDStr
+	}
+	if st.WebRID == "" && sess.webRID != "" {
+		st.WebRID = sess.webRID
+	}
+	if st.RoomKey == "" {
+		if sess.stateKey != "" {
+			st.RoomKey = sess.stateKey
+		} else if st.RoomIDStr != "" {
+			st.RoomKey = "douyin:live:" + st.RoomIDStr
+		}
+	}
+	if st.Uname == "" && sess.uname != "" {
+		st.Uname = sess.uname
+	}
+	if st.Face == "" && sess.face != "" {
+		st.Face = sess.face
+	}
+	if st.Title == "" && sess.title != "" {
+		st.Title = sess.title
+	}
+	if st.Cover == "" && sess.coverURL != "" {
+		st.Cover = sanitizeLiveURL(sess.coverURL)
+	}
+	if st.LiveSince <= 0 && sess.itemMeta.Live != nil && sess.itemMeta.Live.LiveSince > 0 {
+		st.LiveSince = sess.itemMeta.Live.LiveSince
+	}
+	if st.Source == "" && sess.itemMeta.Live != nil && sess.itemMeta.Live.Source != "" {
+		st.Source = sess.itemMeta.Live.Source
+	}
+	if wasEmpty && st.LiveStatus == 0 {
+		st.LiveStatus = 1
+		st.LiveState = site.LiveStateLive
+		st.StatusText = "直播中"
+	}
+}
+
 func (m *Manager) hydrateDouyinStateLocked(st RoomState) RoomState {
 	if st.Site == "" {
 		st.Site = string(site.Douyin)
 	}
 	if sess := m.douyinSessions[st.RoomIDStr]; sess != nil {
+		m.populateDouyinStateIdentityLocked(&st, sess)
 		st.Recording = true
 		st.RecordSession = sess.sessionID
 		st.RecordDurationSec = m.nowLocked().Sub(sess.startedAt).Seconds()
