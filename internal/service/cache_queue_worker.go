@@ -638,15 +638,16 @@ func (m *cacheQueueManager) selectActiveSiteEntryLocked(siteID site.ID) (*cacheQ
 		}
 	}
 	var notify []cacheQueueRecord
-	// Deprioritize historical backfill jobs below user-initiated and full_cache
-	// queues so a multi-day backfill never head-of-line blocks fresh queues.
+	// Deprioritize historical backfill and delayed quality recheck jobs below
+	// user-initiated and full_cache queues so background sweeps never head-of-line
+	// block fresh queues.
 	for pass := 0; pass < 2; pass++ {
-		wantBackfill := pass == 1
+		wantLowPri := pass == 1
 		for _, e := range m.tasks {
 			if e.rec.Site != string(siteID) || e.rec.Status != CacheQueueQueued {
 				continue
 			}
-			if isBackfillQueueRecord(e.rec) != wantBackfill {
+			if isLowPriorityBackgroundQueueRecord(e.rec) != wantLowPri {
 				continue
 			}
 			if !m.hasSiteLogin(siteID) && !isWeiboBackfillRecord(e.rec) && !isBilibiliOfflineAudioPhase(e.rec) {
@@ -817,6 +818,7 @@ func (m *cacheQueueManager) runSiteLoop(ctx context.Context, siteID site.ID) {
 			var backoffKind string
 			var appClosed bool
 			var userPaused bool
+			var terminalDegradedOrUnavailable bool
 			allSucceeded := true
 
 			if m.b != nil && m.b.dl != nil {
@@ -860,6 +862,8 @@ func (m *cacheQueueManager) runSiteLoop(ctx context.Context, siteID site.ID) {
 							authStopped = true
 						} else if isBackoffOrQuotaKind(t.ErrorKind) {
 							backoffKind = t.ErrorKind
+						} else if isRemoteDegradedOrUnavailableTaskErrorKind(t.ErrorKind) {
+							terminalDegradedOrUnavailable = true
 						}
 					}
 				}
@@ -975,8 +979,10 @@ func (m *cacheQueueManager) runSiteLoop(ctx context.Context, siteID site.ID) {
 				continue
 			}
 
-			rec := m.finishItemOutcomeLocked(entry, allSucceeded)
+			entryIsQualityRecheck := isQualityRecheckRecord(entry.rec)
+			entryOrigin := entry.rec.Origin
 			m.mu.Unlock()
+			silentDismissedAny := false
 			if m.b != nil && m.b.dl != nil {
 				for _, dlID := range activeIDs {
 					// Wait for runTask (and its synchronous onTaskUpdate -> reconcileManualTaskCompletion)
@@ -986,6 +992,7 @@ func (m *cacheQueueManager) runSiteLoop(ctx context.Context, siteID site.ID) {
 						break
 					}
 					if m.b.consumeSilentDismissTask(dlID) {
+						silentDismissedAny = true
 						_ = m.b.dl.Remove(dlID)
 						if m.b.events != nil {
 							m.b.events.PublishSite(EventTaskUpdated, string(siteID), "auto_refreeze:"+dlID)
@@ -993,6 +1000,23 @@ func (m *cacheQueueManager) runSiteLoop(ctx context.Context, siteID site.ID) {
 					}
 				}
 			}
+			if ctx.Err() != nil {
+				return
+			}
+			if m.b != nil && activeItemKey != "" {
+				if entryIsQualityRecheck && (allSucceeded || terminalDegradedOrUnavailable || silentDismissedAny) {
+					m.b.stampQualityRecheckedAt(activeItemKey, m.clock.Now().UTC())
+				} else if entryOrigin == QueueOriginFullCache && (allSucceeded || terminalDegradedOrUnavailable || silentDismissedAny) {
+					m.b.stampQualityRecheckedAtIfDue(activeItemKey, m.clock.Now().UTC())
+				}
+			}
+			m.mu.Lock()
+			if entry.rec.Status != CacheQueueRunning || !slices.Equal(entry.rec.ActiveDownloadIDs, activeIDs) {
+				m.mu.Unlock()
+				continue
+			}
+			rec := m.finishItemOutcomeLocked(entry, allSucceeded)
+			m.mu.Unlock()
 			if allSucceeded && wasProbe && m.b != nil {
 				m.b.onManualSiteRequestSuccess(siteID)
 			}
@@ -1111,6 +1135,15 @@ func (m *cacheQueueManager) finishItemOutcomeLocked(entry *cacheQueueEntry, cach
 		entry.rec.SkippedCount++
 	}
 
+	if isQualityRecheckRecord(entry.rec) {
+		if itemKey != "" {
+			entry.rec.RecheckItemKeys = removeQueueKey(entry.rec.RecheckItemKeys, itemKey)
+		}
+		if len(entry.rec.RecheckItemKeys) == 0 && len(entry.rt.qualityRecheckMatched) == 0 {
+			return m.completeQualityRecheckLocked(entry)
+		}
+	}
+
 	// If the current page buffer is exhausted and there are no further pages, complete immediately.
 	if entry.rt.pageLoaded && entry.rt.pageIdx >= len(entry.rt.pageItems) && !entry.rt.pageNextHasMore {
 		entry.rec.Cursor = sanitizeQueueCursorForSite(site.ID(entry.rec.Site), entry.rt.pageNextCursor)
@@ -1175,6 +1208,10 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 	// Caller holds m.mu on entry; this method unlocks m.mu before returning!
 	if isSiteBackfillRecord(entry.rec) {
 		m.advanceSiteBackfillStep(ctx, entry)
+		return
+	}
+	if isQualityRecheckRecord(entry.rec) {
+		m.advanceQualityRecheckStep(ctx, entry)
 		return
 	}
 	if entry.rt.pager == nil && m.b != nil {

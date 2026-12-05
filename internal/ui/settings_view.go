@@ -717,6 +717,9 @@ func (a *App) renderQualitySettings(c *ui.Context) {
 		if settingSwitchRow(c, "打开已缓存视频时检查画质更新", "", "开关打开时检查升级", &a.DraftSettings.UpgradeCheckOnOpen) {
 			a.saveSettings()
 		}
+		if settingSwitchRow(c, "新缓存条目延迟复查画质", "发布后 72 小时内缓存的条目，会在延迟窗口到期后按站点额度自动复查一次更高画质版本。", "开关新缓存延迟复查画质", &a.DraftSettings.DelayedQualityRecheck) {
+			a.saveSettings()
+		}
 	})
 }
 

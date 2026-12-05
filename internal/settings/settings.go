@@ -24,32 +24,33 @@ type PlayerSettings struct {
 
 // Settings represents the persistent user configuration stored in settings.json.
 type Settings struct {
-	Version              int                  `json:"version"`
-	CacheRoot            string               `json:"cacheRoot"`
-	CacheDir             string               `json:"cacheDir"`
-	VideoQuality         string               `json:"videoQuality"`
-	CodecOrder           []string             `json:"codecOrder"`
-	AudioQuality         string               `json:"audioQuality"`
-	MultiPart            string               `json:"multiPart"`
-	Concurrency          int                  `json:"concurrency"`
-	UpgradeCheckOnOpen   bool                 `json:"upgradeCheckOnOpen"`
-	Danmaku              bool                 `json:"danmaku"`
-	Subtitles            bool                 `json:"subtitles"`
-	AISubtitles          bool                 `json:"aiSubtitles"`
-	WeiboRemoveWatermark bool                 `json:"weiboRemoveWatermark"`
-	ScheduledCheck       bool                 `json:"scheduledCheck"`
-	CheckIntervalMin     int                  `json:"checkIntervalMin"`
-	LiveCheckIntervalMin int                  `json:"liveCheckIntervalMin"`
-	MaxRecordings        int                  `json:"maxRecordings"`
-	Player               PlayerSettings       `json:"player"`
-	CloseAction          string               `json:"closeAction"`
-	Download             DownloadSettings     `json:"download"`
-	Subscription         SubscriptionSettings `json:"subscription"`
-	Live                 LiveSettings         `json:"live"`
-	Window               WindowSettings       `json:"window"`
-	Diagnostics          DiagnosticsSettings  `json:"diagnostics"`
-	Updates              UpdateSettings       `json:"updates"`
-	Network              NetworkSettings      `json:"network"`
+	Version               int                  `json:"version"`
+	CacheRoot             string               `json:"cacheRoot"`
+	CacheDir              string               `json:"cacheDir"`
+	VideoQuality          string               `json:"videoQuality"`
+	CodecOrder            []string             `json:"codecOrder"`
+	AudioQuality          string               `json:"audioQuality"`
+	MultiPart             string               `json:"multiPart"`
+	Concurrency           int                  `json:"concurrency"`
+	UpgradeCheckOnOpen    bool                 `json:"upgradeCheckOnOpen"`
+	DelayedQualityRecheck bool                 `json:"delayedQualityRecheck"`
+	Danmaku               bool                 `json:"danmaku"`
+	Subtitles             bool                 `json:"subtitles"`
+	AISubtitles           bool                 `json:"aiSubtitles"`
+	WeiboRemoveWatermark  bool                 `json:"weiboRemoveWatermark"`
+	ScheduledCheck        bool                 `json:"scheduledCheck"`
+	CheckIntervalMin      int                  `json:"checkIntervalMin"`
+	LiveCheckIntervalMin  int                  `json:"liveCheckIntervalMin"`
+	MaxRecordings         int                  `json:"maxRecordings"`
+	Player                PlayerSettings       `json:"player"`
+	CloseAction           string               `json:"closeAction"`
+	Download              DownloadSettings     `json:"download"`
+	Subscription          SubscriptionSettings `json:"subscription"`
+	Live                  LiveSettings         `json:"live"`
+	Window                WindowSettings       `json:"window"`
+	Diagnostics           DiagnosticsSettings  `json:"diagnostics"`
+	Updates               UpdateSettings       `json:"updates"`
+	Network               NetworkSettings      `json:"network"`
 	// Remote is the connection to trace-server (docs/design/remote.md §3,
 	// §7). Optional; the access token is kept in the credential store,
 	// never here.
@@ -161,23 +162,24 @@ type DiagnosticsSettings struct {
 func Default(defaultCacheDir string) Settings {
 	cleanCache := filepath.Clean(defaultCacheDir)
 	return Settings{
-		Version:              1,
-		CacheRoot:            "",
-		CacheDir:             cleanCache,
-		VideoQuality:         "best",
-		CodecOrder:           []string{"avc", "av1", "hevc"},
-		AudioQuality:         "best",
-		MultiPart:            "all",
-		Concurrency:          2,
-		UpgradeCheckOnOpen:   true,
-		Danmaku:              true,
-		Subtitles:            true,
-		AISubtitles:          true,
-		WeiboRemoveWatermark: true,
-		ScheduledCheck:       false,
-		CheckIntervalMin:     60,
-		LiveCheckIntervalMin: 3,
-		MaxRecordings:        2,
+		Version:               1,
+		CacheRoot:             "",
+		CacheDir:              cleanCache,
+		VideoQuality:          "best",
+		CodecOrder:            []string{"avc", "av1", "hevc"},
+		AudioQuality:          "best",
+		MultiPart:             "all",
+		Concurrency:           2,
+		UpgradeCheckOnOpen:    true,
+		DelayedQualityRecheck: true,
+		Danmaku:               true,
+		Subtitles:             true,
+		AISubtitles:           true,
+		WeiboRemoveWatermark:  true,
+		ScheduledCheck:        false,
+		CheckIntervalMin:      60,
+		LiveCheckIntervalMin:  3,
+		MaxRecordings:         2,
 		Player: PlayerSettings{
 			DanmakuOn:      true,
 			DanmakuOpacity: 80,

@@ -21,6 +21,7 @@ func TestManifestConflictFieldsSanitizeMergeAndPortable(t *testing.T) {
 		CachedAt:             "2026-11-24T10:00:00Z",
 		CacheStandardVersion: CurrentCacheStandardVersion,
 		RecheckedAt:          "2026-11-24T12:00:00Z",
+		QualityRecheckedAt:   "2026-11-25T10:00:00Z",
 		EditTs:               1763850000,
 		EditCount:            2,
 		RemotePartCount:      3,
@@ -120,12 +121,16 @@ func TestManifestConflictFieldsSanitizeMergeAndPortable(t *testing.T) {
 		check := meta
 		check.ArchivedOf = badArchive
 		check.RecheckedAt = "https://example.com/?sessdata=bad"
+		check.QualityRecheckedAt = "https://example.com/?a_bogus=bad"
 		SanitizeItemMetadata(&check)
 		if check.ArchivedOf != "" {
 			t.Fatalf("ArchivedOf(%q) = %q, want empty", badArchive, check.ArchivedOf)
 		}
 		if check.RecheckedAt != "" {
 			t.Fatalf("RecheckedAt with URL was not scrubbed: %q", check.RecheckedAt)
+		}
+		if check.QualityRecheckedAt != "" {
+			t.Fatalf("QualityRecheckedAt with URL was not scrubbed: %q", check.QualityRecheckedAt)
 		}
 	}
 
@@ -157,6 +162,7 @@ func TestManifestConflictFieldsSanitizeMergeAndPortable(t *testing.T) {
 	merged, _ := MergeItemMetadata(bare, meta, MergeKeepLocal, nil)
 	if merged.CacheStandardVersion != CurrentCacheStandardVersion ||
 		merged.RecheckedAt != "2026-11-24T12:00:00Z" ||
+		merged.QualityRecheckedAt != "2026-11-25T10:00:00Z" ||
 		merged.EditTs != 1763850000 ||
 		merged.EditCount != 2 ||
 		merged.RemotePartCount != 3 ||
@@ -181,6 +187,7 @@ func TestManifestConflictFieldsSanitizeMergeAndPortable(t *testing.T) {
 	}
 	if reparsed.CacheStandardVersion != CurrentCacheStandardVersion ||
 		reparsed.RecheckedAt != "2026-11-24T12:00:00Z" ||
+		reparsed.QualityRecheckedAt != "2026-11-25T10:00:00Z" ||
 		reparsed.EditTs != 1763850000 ||
 		reparsed.EditCount != 2 ||
 		reparsed.RemotePartCount != 3 ||
@@ -193,6 +200,20 @@ func TestManifestConflictFieldsSanitizeMergeAndPortable(t *testing.T) {
 		reparsed.NotePages[0].VideoInfo.MediaID != "live_clip_01" ||
 		reparsed.NotePages[0].VideoInfo.OriginalState != "unavailable" {
 		t.Fatalf("PortableManifest round-trip lost fields: %+v", reparsed)
+	}
+
+	// Merge keeps the newer QualityRecheckedAt timestamp when both sides carry one.
+	older := reparsed
+	older.QualityRecheckedAt = "2026-11-25T08:00:00Z"
+	newer := reparsed
+	newer.QualityRecheckedAt = "2026-11-26T09:00:00Z"
+	mergedNewer, _ := MergeItemMetadata(older, newer, MergeKeepLocal, nil)
+	if mergedNewer.QualityRecheckedAt != "2026-11-26T09:00:00Z" {
+		t.Fatalf("MergeItemMetadata QualityRecheckedAt = %q, want newer 2026-11-26T09:00:00Z", mergedNewer.QualityRecheckedAt)
+	}
+	clonedArchive := cloneArchiveMetadata(newer)
+	if clonedArchive.QualityRecheckedAt != "2026-11-26T09:00:00Z" {
+		t.Fatalf("cloneArchiveMetadata lost QualityRecheckedAt: %q", clonedArchive.QualityRecheckedAt)
 	}
 }
 

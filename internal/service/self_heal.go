@@ -9,29 +9,35 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
+	"github.com/chialecode/trace/internal/site"
 )
 
 type swapSelfHealStats struct {
-	repaired                   int
-	restored                   int
-	adopted                    int
-	quarantined                int
-	stillMissing               int
-	protectedStage             int
-	saveFailed                 int
-	localModified              int
-	invalidKept                int
-	mediaIDBackfilled          int
-	mediaIDNeedsRecheck        int
-	biliTextHistoryBackfilled  int
-	biliTextHistoryFromFeed    int
-	biliTextHistoryFromHistory int
+	repaired                    int
+	restored                    int
+	adopted                     int
+	quarantined                 int
+	stillMissing                int
+	protectedStage              int
+	saveFailed                  int
+	localModified               int
+	invalidKept                 int
+	mediaIDBackfilled           int
+	mediaIDNeedsRecheck         int
+	biliTextHistoryBackfilled   int
+	biliTextHistoryFromFeed     int
+	biliTextHistoryFromHistory  int
+	stockQualityRecheckBilibili int
+	stockQualityRecheckDouyin   int
+	stockQualityRecheckWeibo    int
+	stockQualityRecheckX        int
 }
 
 type adoptedMediaProbe struct {
@@ -78,9 +84,9 @@ const (
 // runStartupSwapRecoveryAndSelfHeal runs offline startup swap recovery on every
 // launch and the one-time stock self-heal scans (gated by self-heal.json markers
 // "swap_recovery_v1", "hash_mismatch_local_modified_v1",
-// "media_id_offline_backfill_v1", and "bili_video_text_history_backfill_v1")
-// strictly BEFORE download.Manager starts dispatching, while holding the same
-// per-item lock used by download workers.
+// "media_id_offline_backfill_v1", "bili_video_text_history_backfill_v1", and
+// "stock_quality_recheck_seed_v1") strictly BEFORE download.Manager starts
+// dispatching, while holding the same per-item lock used by download workers.
 //
 // Invariants:
 //   - Strictly offline: zero network requests.
@@ -99,7 +105,13 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 	runLocalModStockHeal := b.selfHeal != nil && !b.selfHeal.hasMarker(selfHealMarkerHashMismatchLocalModifiedV1)
 	runMediaIDBackfillHeal := b.selfHeal != nil && !b.selfHeal.hasMarker(selfHealMarkerMediaIDOfflineBackfillV1)
 	runBiliTextHistoryBackfill := b.selfHeal != nil && !b.lib.AllowMovedFiles() && !b.selfHeal.hasMarker(selfHealMarkerBiliVideoTextHistoryBackfillV1)
-	needFullScan := runSwapStockHeal || runLocalModStockHeal || runMediaIDBackfillHeal || runBiliTextHistoryBackfill
+	runStockQualityRecheckSeed := b.profile != ProfileRemote &&
+		!b.lib.AllowMovedFiles() &&
+		b.queue != nil &&
+		b.selfHeal != nil &&
+		!b.selfHeal.hasMarker(selfHealMarkerStockQualityRecheckSeedV1) &&
+		(b.settings == nil || b.GetSettings().DelayedQualityRecheck)
+	needFullScan := runSwapStockHeal || runLocalModStockHeal || runMediaIDBackfillHeal || runBiliTextHistoryBackfill || runStockQualityRecheckSeed
 
 	items, err := b.lib.ListAllItemsMetaOnly()
 	if err != nil {
@@ -146,6 +158,10 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 	}
 
 	var stats swapSelfHealStats
+	var stockQualityCands map[site.ID][]library.ItemMetadata
+	if runStockQualityRecheckSeed {
+		stockQualityCands = make(map[site.ID][]library.ItemMetadata, 4)
+	}
 	for _, meta := range items {
 		if strings.TrimSpace(meta.ItemDir) == "" || meta.Status == "recording" {
 			continue
@@ -153,7 +169,65 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 		if !needFullScan && !library.HasInterruptedSwapDirs(meta.ItemDir) {
 			continue
 		}
-		b.healSingleItemAtStartup(meta, runSwapStockHeal, runLocalModStockHeal, runMediaIDBackfillHeal, runBiliTextHistoryBackfill, biliFeedTexts, biliHistoryTitles, now, &stats)
+		b.healSingleItemAtStartup(
+			meta,
+			runSwapStockHeal,
+			runLocalModStockHeal,
+			runMediaIDBackfillHeal,
+			runBiliTextHistoryBackfill,
+			runStockQualityRecheckSeed,
+			biliFeedTexts,
+			biliHistoryTitles,
+			stockQualityCands,
+			now,
+			&stats,
+		)
+	}
+
+	if runStockQualityRecheckSeed {
+		enqueueFailed := false
+		for _, sid := range []site.ID{site.Bilibili, site.Douyin, site.Weibo, site.X} {
+			list := stockQualityCands[sid]
+			if len(list) == 0 {
+				continue
+			}
+			sort.Slice(list, func(i, j int) bool {
+				if list[i].PubTs != list[j].PubTs {
+					return list[i].PubTs < list[j].PubTs
+				}
+				return list[i].ItemKey < list[j].ItemKey
+			})
+			keys := make([]string, 0, len(list))
+			for _, it := range list {
+				keys = append(keys, it.ItemKey)
+			}
+			if _, eErr := b.EnqueueQualityRecheckKeys(sid, keys, CacheQueueOriginStockRecheck); eErr != nil {
+				enqueueFailed = true
+				b.logError("self-heal stock_quality_recheck_seed_v1", eErr)
+				continue
+			}
+			switch sid {
+			case site.Bilibili:
+				stats.stockQualityRecheckBilibili += len(keys)
+			case site.Douyin:
+				stats.stockQualityRecheckDouyin += len(keys)
+			case site.Weibo:
+				stats.stockQualityRecheckWeibo += len(keys)
+			case site.X:
+				stats.stockQualityRecheckX += len(keys)
+			}
+		}
+		if !enqueueFailed && b.selfHeal != nil {
+			totalSeeded := stats.stockQualityRecheckBilibili + stats.stockQualityRecheckDouyin +
+				stats.stockQualityRecheckWeibo + stats.stockQualityRecheckX
+			_ = b.selfHeal.markCompleted(selfHealMarkerStockQualityRecheckSeedV1, map[string]int{
+				"total":    totalSeeded,
+				"bilibili": stats.stockQualityRecheckBilibili,
+				"douyin":   stats.stockQualityRecheckDouyin,
+				"weibo":    stats.stockQualityRecheckWeibo,
+				"x":        stats.stockQualityRecheckX,
+			})
+		}
 	}
 
 	if runSwapStockHeal && b.selfHeal != nil {
@@ -254,6 +328,15 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 			))
 		}
 	}
+	if runStockQualityRecheckSeed {
+		totalSeeded := stats.stockQualityRecheckBilibili + stats.stockQualityRecheckDouyin +
+			stats.stockQualityRecheckWeibo + stats.stockQualityRecheckX
+		b.logInfo(fmt.Sprintf(
+			"self-heal stock_quality_recheck_seed_v1 summary: total=%d bilibili=%d douyin=%d weibo=%d x=%d",
+			totalSeeded, stats.stockQualityRecheckBilibili, stats.stockQualityRecheckDouyin,
+			stats.stockQualityRecheckWeibo, stats.stockQualityRecheckX,
+		))
+	}
 }
 
 func (b *Backend) healSingleItemAtStartup(
@@ -262,8 +345,10 @@ func (b *Backend) healSingleItemAtStartup(
 	runLocalModStockHeal bool,
 	runMediaIDBackfillHeal bool,
 	runBiliTextHistoryBackfill bool,
+	runStockQualityRecheckSeed bool,
 	biliFeedTexts map[string]library.FeedTextSnapshot,
 	biliHistoryTitles map[string]string,
+	stockQualityCands map[site.ID][]library.ItemMetadata,
 	now time.Time,
 	stats *swapSelfHealStats,
 ) {
@@ -575,35 +660,45 @@ func (b *Backend) healSingleItemAtStartup(
 	if !metaChanged {
 		stats.invalidKept += itemInvalidKept
 		stats.mediaIDNeedsRecheck += itemMediaIDNeedsRecheck
-		return
-	}
-	if textHistoryOnlyChanged {
-		if _, saveErr := b.lib.SaveItemMetadataOnly(meta.ItemDir, meta); saveErr != nil {
-			stats.saveFailed++
-			b.writeLogLine("WARN", fmt.Sprintf("self-heal startup save item failed (site=%s kind=%s)", meta.Site, meta.Kind))
-			return
-		}
 	} else {
-		if !itemHasStillMissing && len(meta.Missing) == 0 && meta.Status == "missing_files" {
-			meta.Status = "complete"
+		if textHistoryOnlyChanged {
+			if _, saveErr := b.lib.SaveItemMetadataOnly(meta.ItemDir, meta); saveErr != nil {
+				stats.saveFailed++
+				b.writeLogLine("WARN", fmt.Sprintf("self-heal startup save item failed (site=%s kind=%s)", meta.Site, meta.Kind))
+				return
+			}
+		} else {
+			if !itemHasStillMissing && len(meta.Missing) == 0 && meta.Status == "missing_files" {
+				meta.Status = "complete"
+			}
+			if _, saveErr := b.lib.SaveItem(meta.ItemDir, meta); saveErr != nil {
+				stats.saveFailed++
+				b.writeLogLine("WARN", fmt.Sprintf("self-heal startup save item failed (site=%s kind=%s)", meta.Site, meta.Kind))
+				return
+			}
 		}
-		if _, saveErr := b.lib.SaveItem(meta.ItemDir, meta); saveErr != nil {
-			stats.saveFailed++
-			b.writeLogLine("WARN", fmt.Sprintf("self-heal startup save item failed (site=%s kind=%s)", meta.Site, meta.Kind))
-			return
+		stats.restored += itemRestored
+		stats.adopted += itemAdopted
+		stats.repaired += itemRestored + itemAdopted
+		stats.stillMissing += itemStillMissing
+		stats.localModified += itemLocalModified
+		stats.invalidKept += itemInvalidKept
+		stats.mediaIDBackfilled += itemMediaIDBackfilled
+		stats.mediaIDNeedsRecheck += itemMediaIDNeedsRecheck
+		stats.biliTextHistoryBackfilled += itemBiliTextHistoryBackfilled
+		stats.biliTextHistoryFromFeed += itemBiliTextHistoryFromFeed
+		stats.biliTextHistoryFromHistory += itemBiliTextHistoryFromHistory
+	}
+
+	// 6. One-time stock delayed quality recheck seeding (#297): offline scan of
+	// items cached within 72h of publish and never quality-rechecked (zero
+	// network requests, never mutates or deletes media files).
+	if runStockQualityRecheckSeed && stockQualityCands != nil && itemDelayedQualityRecheckDue(meta, now) {
+		sid := site.ID(strings.ToLower(strings.TrimSpace(meta.Site)))
+		if sid.Valid() {
+			stockQualityCands[sid] = append(stockQualityCands[sid], meta)
 		}
 	}
-	stats.restored += itemRestored
-	stats.adopted += itemAdopted
-	stats.repaired += itemRestored + itemAdopted
-	stats.stillMissing += itemStillMissing
-	stats.localModified += itemLocalModified
-	stats.invalidKept += itemInvalidKept
-	stats.mediaIDBackfilled += itemMediaIDBackfilled
-	stats.mediaIDNeedsRecheck += itemMediaIDNeedsRecheck
-	stats.biliTextHistoryBackfilled += itemBiliTextHistoryBackfilled
-	stats.biliTextHistoryFromFeed += itemBiliTextHistoryFromFeed
-	stats.biliTextHistoryFromHistory += itemBiliTextHistoryFromHistory
 }
 
 func markMediaFileLocallyModifiedIfUnset(meta *library.ItemMetadata, relPath string) bool {

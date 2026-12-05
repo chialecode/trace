@@ -806,6 +806,35 @@ func (b *Backend) finalizeVersionReleasedInspectDecision(meta library.ItemMetada
 	return dec
 }
 
+// finalizeDelayedQualityRecheckDecision stamps QualityRecheckedAt in postInspect
+// when a full_cache sweep inspects a recently cached item after its delayed
+// quality window has elapsed, avoiding a redundant quality_recheck probe (#297).
+func (b *Backend) finalizeDelayedQualityRecheckDecision(meta library.ItemMetadata, queueOrigin string, eligible bool, dec cachedInspectDecision) cachedInspectDecision {
+	if b == nil || !eligible || queueOrigin != QueueOriginFullCache {
+		return dec
+	}
+	if dec.action != inspectSkipNoOp && dec.action != inspectConflict {
+		return dec
+	}
+	now := b.currentQualityRecheckNow()
+	if !shouldStampQualityRecheckedAt(meta, now) {
+		return dec
+	}
+	itemKey := strings.TrimSpace(meta.ItemKey)
+	if itemKey == "" {
+		return dec
+	}
+	origPost := dec.postInspect
+	dec.postInspectRefreezeOnly = (origPost == nil || dec.postInspectRefreezeOnly)
+	dec.postInspect = func() {
+		if origPost != nil {
+			origPost()
+		}
+		b.stampQualityRecheckedAtIfDue(itemKey, now)
+	}
+	return dec
+}
+
 func hasValidLocalCache(meta library.ItemMetadata) bool {
 	if meta.Status == "complete" {
 		return true
@@ -1183,12 +1212,15 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 	if meta.IsArchivedSnapshot() || library.IsAutoRecheckSkipped(meta) {
 		return cachedInspectDecision{action: inspectSkipNoOp}
 	}
+	qualityChecked := false
 	defer func() {
 		result = b.finalizeVersionReleasedInspectDecision(meta, result)
+		result = b.finalizeDelayedQualityRecheckDecision(meta, queueOrigin, qualityChecked, result)
 	}()
 	if detail.Uncacheable || detail.Kind == douyin.WorkKindUnsupported {
 		return cachedInspectDecision{action: inspectSkipNoOp}
 	}
+	qualityChecked = true
 	var derivedChanged bool
 	meta, derivedChanged = prepareMetaWithDerivedMediaIDs(meta)
 	remoteKind := "video"
@@ -1826,8 +1858,10 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 	if meta.IsArchivedSnapshot() || library.IsAutoRecheckSkipped(meta) {
 		return cachedInspectDecision{action: inspectSkipNoOp}
 	}
+	qualityChecked := false
 	defer func() {
 		result = b.finalizeVersionReleasedInspectDecision(meta, result)
+		result = b.finalizeDelayedQualityRecheckDecision(meta, queueOrigin, qualityChecked, result)
 	}()
 	if post.Unavailable {
 		return cachedInspectDecision{action: inspectSkipNoOp}
@@ -1840,6 +1874,9 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 
 	images, singleVideo := post.EffectiveMedia()
 	remoteSingleVid := singleVideo != nil && len(images) == 0
+	postAbbrev := post.MediaIncomplete || post.OriginIncomplete || (post.Retweeted != nil && post.Retweeted.MediaIncomplete)
+	legacyListVideo := remoteSingleVid && singleVideo != nil && singleVideo.LegacyFallback && !singleVideo.TVComponentChecked
+	qualityChecked = !postAbbrev && !legacyListVideo
 	var remoteAssets []string
 	fpKind := "dynamic"
 	fpPages := len(images)
@@ -3041,8 +3078,10 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 	if meta.IsArchivedSnapshot() || library.IsAutoRecheckSkipped(meta) {
 		return cachedInspectDecision{action: inspectSkipNoOp}
 	}
+	qualityChecked := false
 	defer func() {
 		result = b.finalizeVersionReleasedInspectDecision(meta, result)
+		result = b.finalizeDelayedQualityRecheckDecision(meta, queueOrigin, qualityChecked, result)
 	}()
 	if post.Unavailable || post.IsPreviewDisplay {
 		return cachedInspectDecision{action: inspectSkipNoOp}
@@ -3053,6 +3092,7 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 	if post.IsQuote && post.Quoted == nil && !post.OriginUnavailable && meta.Origin != nil {
 		return cachedInspectDecision{action: inspectSkipNoOp}
 	}
+	qualityChecked = true
 	origMissingMediaIDs := library.ItemHasMissingMediaIDs(meta)
 	var derivedChanged bool
 	meta, derivedChanged = prepareMetaWithDerivedMediaIDs(meta)
@@ -4120,8 +4160,10 @@ func (b *Backend) inspectBilibiliCachedDynamicDeferred(d bilibili.DynamicItem, m
 	if meta.IsArchivedSnapshot() || library.IsAutoRecheckSkipped(meta) {
 		return cachedInspectDecision{action: inspectSkipNoOp}
 	}
+	qualityChecked := false
 	defer func() {
 		result = b.finalizeVersionReleasedInspectDecision(meta, result)
+		result = b.finalizeDelayedQualityRecheckDecision(meta, queueOrigin, qualityChecked, result)
 	}()
 	if d.Degraded {
 		return cachedInspectDecision{action: inspectSkipNoOp}
@@ -4129,6 +4171,7 @@ func (b *Backend) inspectBilibiliCachedDynamicDeferred(d bilibili.DynamicItem, m
 	if hasSnapshotMedia(meta, "orig.json") && d.Origin == nil {
 		return cachedInspectDecision{action: inspectSkipNoOp}
 	}
+	qualityChecked = true
 
 	effImgs, effVids := effectiveBiliDynamicMedia(d)
 	var remoteImgURLs []string
@@ -5106,7 +5149,7 @@ func (b *Backend) inspectBilibiliCachedVideo(v bilibili.UserVideoItem, meta libr
 		!meta.UpgradeAvailable &&
 		meta.CacheStandardVersion >= library.BilibiliVideoStandardVersion &&
 		bilibiliVideoAtCeiling(meta, dlCfg, now) {
-		return cachedInspectDecision{action: inspectSkipNoOp}
+		return b.finalizeDelayedQualityRecheckDecision(meta, queueOrigin, true, cachedInspectDecision{action: inspectSkipNoOp})
 	}
 
 	// Gate C (7-day RecheckedAt / UpgradeCheckedAt cooldown + cache-queue pacing):
@@ -5313,6 +5356,9 @@ func (b *Backend) probeBilibiliCachedVideo(
 		}
 		fresh.RecheckedAt = nowStr
 		fresh.UpgradeCheckedAt = nowStr
+		if isQualityRecheckOrigin(queueOrigin) || shouldStampQualityRecheckedAt(fresh, now) {
+			fresh.QualityRecheckedAt = nowStr
+		}
 		if fresh.RecheckedStandardVersion < library.BilibiliVideoStandardVersion {
 			fresh.RecheckedStandardVersion = library.BilibiliVideoStandardVersion
 		}
@@ -5481,6 +5527,9 @@ func (b *Backend) probeBilibiliCachedVideo(
 			}
 		}
 		b.advanceVersionReleasedSkipAutoRecheck(itemKey)
+		if isQualityRecheckOrigin(queueOrigin) || shouldStampQualityRecheckedAt(meta, now) {
+			b.stampQualityRecheckedAt(itemKey, now)
+		}
 		return queueEnqueued{itemKey: itemKey, probedNoTask: true}, nil
 	}
 
@@ -5583,7 +5632,13 @@ func (b *Backend) probeBilibiliCachedVideo(
 	// DEC-096 Request-saving optimization: when all cached parts' video/audio
 	// streams are already at ceiling, skip PlayURL completely (0 PlayURL calls)
 	// and pass pre-fetched VideoDetail directly to CacheSupplementWithDetail!
-	if bilibiliVideoStreamsAtCeiling(freshMeta, dlCfg, now) {
+	// For delayed/stock quality rechecks (#297), if parts have not yet been probed
+	// at or after PubTs + 72h, do NOT short-circuit PlayURL via the >=14d ceiling
+	// heuristic so early-cached stock videos actually discover delayed 4K streams.
+	forceQualityRecheckPlayURL := isQualityRecheckOrigin(queueOrigin) &&
+		freshMeta.PubTs > 0 &&
+		!bilibiliAllPartsProbedAtOrAfter(freshMeta, time.Unix(freshMeta.PubTs, 0).UTC().Add(delayedQualityWaitBilibiliVideo))
+	if !forceQualityRecheckPlayURL && bilibiliVideoStreamsAtCeiling(freshMeta, dlCfg, now) {
 		freshMeta.RemotePartCount = len(vd.Pages)
 		library.RecordTextHistoryOnUpdate(&freshMeta, vd.Title, vd.Desc, "queue_probe", now)
 		if needExtras {
@@ -5606,6 +5661,9 @@ func (b *Backend) probeBilibiliCachedVideo(
 		hasPendingSidecarDefrag := download.HasPendingBilibiliAudioSidecarDefrag(freshMeta)
 		freshMeta.UpgradeCheckedAt = nowStr
 		freshMeta.RecheckedAt = nowStr
+		if isQualityRecheckOrigin(queueOrigin) || shouldStampQualityRecheckedAt(freshMeta, now) {
+			freshMeta.QualityRecheckedAt = nowStr
+		}
 		if !hasPendingSidecarDefrag {
 			freshMeta.RecheckedStandardVersion = library.BilibiliVideoStandardVersion
 		}
@@ -5636,7 +5694,7 @@ func (b *Backend) probeBilibiliCachedVideo(
 		if _, onRemote := remoteCIDPage[lp.CID]; !onRemote {
 			continue
 		}
-		if idx > 0 && bilibiliPartStreamAtCeiling(lp, dlCfg) {
+		if idx > 0 && !forceQualityRecheckPlayURL && bilibiliPartStreamAtCeiling(lp, dlCfg) {
 			continue
 		}
 		probedAny = true
@@ -5760,6 +5818,9 @@ func (b *Backend) probeBilibiliCachedVideo(
 	library.RecordTextHistoryOnUpdate(&freshMeta, vd.Title, vd.Desc, "queue_probe", now)
 	freshMeta.UpgradeCheckedAt = nowStr
 	freshMeta.RecheckedAt = nowStr
+	if isQualityRecheckOrigin(queueOrigin) || shouldStampQualityRecheckedAt(freshMeta, now) {
+		freshMeta.QualityRecheckedAt = nowStr
+	}
 	if !hasPendingSidecarDefrag {
 		freshMeta.RecheckedStandardVersion = library.BilibiliVideoStandardVersion
 	}

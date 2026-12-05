@@ -1347,6 +1347,11 @@ func (b *Backend) UpdateSettings(next settings.Settings) (settings.Settings, err
 	b.settingsMu.Unlock()
 
 	if b.queue != nil {
+		if prev.DelayedQualityRecheck && !updated.DelayedQualityRecheck {
+			b.queue.pauseDelayedRechecksForSettingDisabled()
+		} else if !prev.DelayedQualityRecheck && updated.DelayedQualityRecheck {
+			b.queue.resumeDelayedRechecksForSettingEnabled()
+		}
 		for _, sid := range wakeQuotaSites {
 			b.queue.onSiteQuotaAvailable(sid)
 		}
