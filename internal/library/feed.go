@@ -657,3 +657,49 @@ func (s *Store) QueryFeed(filter FeedFilter) ([]FeedEntry, error) {
 	}
 	return out, rows.Err()
 }
+
+// FeedTextSnapshot holds the title and summary stored in library.db's
+// feed_items table for offline self-heal backfill (zero network requests).
+type FeedTextSnapshot struct {
+	Title        string
+	Summary      string
+	DiscoveredAt string
+}
+
+// FeedTextSnapshotsBySiteKind returns all non-empty (title, summary) rows from
+// feed_items for the given site and kind, keyed by canonical feed_key.
+func (s *Store) FeedTextSnapshotsBySiteKind(site, kind string) (map[string]FeedTextSnapshot, error) {
+	normSite := strings.ToLower(strings.TrimSpace(site))
+	normKind := strings.ToLower(strings.TrimSpace(kind))
+	if normSite == "" || normKind == "" {
+		return nil, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.db.Query(
+		`SELECT feed_key, title, summary, discovered_at FROM feed_items WHERE site = ? AND kind = ? AND (title != '' OR summary != '')`,
+		normSite, normKind,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[string]FeedTextSnapshot)
+	for rows.Next() {
+		var key, title, summary, discoveredAt string
+		if err := rows.Scan(&key, &title, &summary, &discoveredAt); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(key) == "" {
+			continue
+		}
+		out[key] = FeedTextSnapshot{
+			Title:        title,
+			Summary:      summary,
+			DiscoveredAt: discoveredAt,
+		}
+	}
+	return out, rows.Err()
+}

@@ -165,6 +165,7 @@ func (a *App) closeAllModalsAndOverlays() {
 	a.MultiTagBatch.Open = false
 	a.SubscribePicker.Open = false
 	a.LibraryRefresh.Open = false
+	a.TextHistoryDialog.Open = false
 	a.Transfer.ExportOpen = false
 	a.SubFile.ExportOpen = false
 	a.SubFile.ImportOpen = false

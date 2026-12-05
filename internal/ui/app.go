@@ -663,6 +663,7 @@ type App struct {
 	ExpandedItemKey         string
 	DeleteConfirm           DeleteConfirmState
 	ForceRecacheConfirm     ForceRecacheConfirmState
+	TextHistoryDialog       TextHistoryDialogState
 	BackfillSummary         service.BackfillSummaryDTO
 
 	// Tasks Page (4 sections: "active" | "live" | "attention" | "records", DEC-081)
@@ -1430,6 +1431,9 @@ func (a *App) View(c *ui.Context) {
 	if a.LibraryRefresh.Open {
 		a.renderLibraryRefreshOverlay(c, w, h)
 	}
+	if a.TextHistoryDialog.Open {
+		a.renderTextHistoryOverlay(c, w, h)
+	}
 	if a.Transfer.ExportOpen {
 		a.renderExportOverlay(c, w, h)
 	}
@@ -1480,6 +1484,7 @@ func (a *App) hasOpenModalOverlay() bool {
 		a.MultiTagBatch.Open ||
 		a.SubscribePicker.Open ||
 		a.LibraryRefresh.Open ||
+		a.TextHistoryDialog.Open ||
 		a.Transfer.ExportOpen ||
 		a.LocalImport.Open ||
 		a.SubFile.ExportOpen ||

@@ -81,6 +81,9 @@ func (a *App) renderVideoRoute(c *ui.Context) {
 				}
 
 				offline := a.CurrentRoute == RouteLibraryItem
+				if offline && cachedItem == nil && a.CurrentLibraryDetail != nil {
+					cachedItem = a.CurrentLibraryDetail
+				}
 				// 1. Creator Row + Cache Button + Status Dot (docs/ui.md §3.4)
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).ClipX().Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(10).Grow(1).ClipX().Children(func() {
@@ -196,6 +199,11 @@ func (a *App) renderVideoRoute(c *ui.Context) {
 								}
 								if m.Item("打开文件夹").Chosen() {
 									a.showError(a.backend.OpenItemFolder(itemKey))
+								}
+								if len(cachedItem.TextHistory) > 0 {
+									if m.Item("历史标题和简介").Chosen() {
+										a.openTextHistoryDialog(*cachedItem)
+									}
 								}
 							})
 							keyedMenuOpen(&a.PostMenuKey, menuKey, open)

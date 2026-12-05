@@ -877,12 +877,147 @@ func (a *App) openInParseFromLibrary(item library.ItemMetadata) {
 	}
 }
 
+// TextHistoryDialogState holds the offline read-only modal state for viewing
+// historical titles and descriptions saved on a cached item (#294).
+type TextHistoryDialogState struct {
+	Open         bool
+	ItemKey      string
+	CurrentTitle string
+	CurrentDesc  string
+	Revisions    []library.ItemTextRevision
+}
+
+func (a *App) openTextHistoryDialog(item library.ItemMetadata) {
+	if len(item.TextHistory) == 0 {
+		return
+	}
+	a.TextHistoryDialog = TextHistoryDialogState{
+		Open:         true,
+		ItemKey:      item.ItemKey,
+		CurrentTitle: strings.TrimSpace(item.Title),
+		CurrentDesc:  strings.TrimSpace(firstNonEmptyStrUI(item.Desc, item.Text)),
+		Revisions:    append([]library.ItemTextRevision(nil), item.TextHistory...),
+	}
+}
+
+func textHistorySourceLabel(src string) string {
+	switch strings.ToLower(strings.TrimSpace(src)) {
+	case "queue_probe":
+		return "队列复查"
+	case "video_cache":
+		return "重新缓存"
+	case "video_supplement":
+		return "补全更新"
+	case "conflict_replace":
+		return "冲突替换"
+	case "force_recache":
+		return "强制重新下载"
+	case "self_heal_feed":
+		return "本机索引回填"
+	case "self_heal_history":
+		return "浏览历史回填"
+	default:
+		return ""
+	}
+}
+
+func (a *App) renderTextHistoryOverlay(c *ui.Context, w, h float32) {
+	st := a.TextHistoryDialog
+	cardW := min(float32(580), max(float32(320), w-40))
+	maxBodyH := max(float32(140), min(float32(460), h-240))
+	renderDialog(c, &a.TextHistoryDialog.Open,
+		"关闭历史标题和简介对话框（点击空白处）", "历史标题和简介对话框",
+		cardW, 0, nil,
+		func() {
+			ui.Column(c).FillWidth().Gap(4).ClipX().Children(func() {
+				ui.Text(c, "历史标题和简介").FontSize(18).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+				ui.Text(c, fmt.Sprintf("已保留 %d 条历史记录（仅读取本机清单，不联网）", len(st.Revisions))).
+					FontSize(12).TextColor(ColorTextMuted).MaxLines(2)
+			})
+			ui.Scroll(c).Label("历史标题和简介列表").FillWidth().MaxHeight(maxBodyH).ClipX().Children(func() {
+				ui.Column(c).FillWidth().Gap(10).ClipX().Children(func() {
+					if st.CurrentTitle != "" || st.CurrentDesc != "" {
+						ui.Column(c).
+							Label("当前标题和简介").
+							FillWidth().
+							Padding(10, 12).
+							Radius(10).
+							Background(ColorBgSecondary).
+							Border(1, ColorBorder).
+							Gap(6).
+							ClipX().
+							Children(func() {
+								ui.Text(c, "当前版本").FontSize(12).FontWeight(600).TextColor(ColorAccent).SingleLine()
+								if st.CurrentTitle != "" {
+									ui.Text(c, st.CurrentTitle).FontSize(13).FontWeight(600).TextColor(ColorTextMain).MaxLines(4)
+								}
+								if st.CurrentDesc != "" {
+									ui.Text(c, st.CurrentDesc).FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(6)
+								}
+							})
+					}
+					for i := len(st.Revisions) - 1; i >= 0; i-- {
+						rev := st.Revisions[i]
+						ordinal := i + 1
+						ui.Column(c).
+							Label(fmt.Sprintf("历史版本卡片：%d", ordinal)).
+							FillWidth().
+							Padding(10, 12).
+							Radius(10).
+							Background(ColorBgMain).
+							Border(1, ColorBorder).
+							Gap(6).
+							ClipX().
+							Children(func() {
+								headerLeft := fmt.Sprintf("历史版本 #%d", ordinal)
+								if srcLabel := textHistorySourceLabel(rev.Source); srcLabel != "" {
+									headerLeft += " · " + srcLabel
+								}
+								timeLabel := ""
+								if ts := formatUpdateHistoryTime(rev.ReplacedAt); ts != "" {
+									if strings.HasPrefix(strings.ToLower(strings.TrimSpace(rev.Source)), "self_heal_") {
+										timeLabel = "回填于 " + ts
+									} else {
+										timeLabel = "替换于 " + ts
+									}
+								}
+								ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().ClipX().Children(func() {
+									ui.Text(c, headerLeft).FontSize(12).FontWeight(600).TextColor(ColorTextMuted).SingleLine()
+									if timeLabel != "" {
+										ui.Text(c, timeLabel).FontSize(11).TextColor(ColorTextMuted).SingleLine()
+									}
+								})
+								if strings.TrimSpace(rev.Title) != "" {
+									ui.Column(c).FillWidth().Gap(2).ClipX().Children(func() {
+										ui.Text(c, "标题").FontSize(11).TextColor(ColorTextMuted).SingleLine()
+										ui.Text(c, rev.Title).FontSize(13).FontWeight(600).TextColor(ColorTextMain).MaxLines(4)
+									})
+								}
+								if strings.TrimSpace(rev.Desc) != "" {
+									ui.Column(c).FillWidth().Gap(2).ClipX().Children(func() {
+										ui.Text(c, "简介").FontSize(11).TextColor(ColorTextMuted).SingleLine()
+										ui.Text(c, rev.Desc).FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(12)
+									})
+								}
+							})
+					}
+				})
+			})
+			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
+				if AccentPillButton(c, "知道了", "关闭历史标题和简介").Clicked() {
+					a.TextHistoryDialog.Open = false
+				}
+			})
+		})
+}
+
 func (a *App) renderLibraryItemMoreMenu(c *ui.Context, item library.ItemMetadata, size float32) {
 	menuKey := "lib-detail:" + item.ItemKey
 	open := a.PostMenuKey == menuKey
 	parseInput := libraryItemParseInput(item)
 	canonicalURL, hasURL := ValidateSafeJumpURL(parseInput)
-	if parseInput == "" && !hasURL {
+	hasTextHistory := len(item.TextHistory) > 0
+	if parseInput == "" && !hasURL && !hasTextHistory {
 		return
 	}
 	MoreMenuButton(c, "本机详情更多", size, &open, func(m *ui.Menu) {
@@ -898,6 +1033,11 @@ func (a *App) renderLibraryItemMoreMenu(c *ui.Context, item library.ItemMetadata
 			if m.Item("复制链接").Chosen() {
 				c.WriteClipboard(canonicalURL)
 				a.notifyInfo("已复制链接")
+			}
+		}
+		if hasTextHistory {
+			if m.Item("历史标题和简介").Chosen() {
+				a.openTextHistoryDialog(item)
 			}
 		}
 	})

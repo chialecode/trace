@@ -1762,6 +1762,10 @@ func classifyBilibiliVideoCIDRelation(cachedParts []library.VideoPartRecord, rem
 	return "", ""
 }
 
+// classifyBilibiliVideoVsLocal checks part CID/ordering/duration conflicts only.
+// Per DEC-076 / #294 (recommended reversible default), Bilibili video title and
+// description changes are NOT escalated to content conflicts; instead replaced
+// titles/descriptions are monotonically retained in ItemMetadata.TextHistory.
 func classifyBilibiliVideoVsLocal(local library.ItemMetadata, detail bilibili.VideoDetail, t *Task) (ConflictNotice, bool, error) {
 	if !localHasProtectedContent(local) {
 		return ConflictNotice{}, false, nil
@@ -2040,8 +2044,9 @@ func (m *Manager) executeBilibiliVideoConflictReplace(
 		Site:            "bilibili",
 		Kind:            "video",
 		Status:          status,
-		Title:           detail.Title,
-		Desc:            detail.Desc,
+		Title:           localMeta.Title,
+		Desc:            localMeta.Desc,
+		TextHistory:     append([]library.ItemTextRevision(nil), localMeta.TextHistory...),
 		Links:           buildSiteItemLinks(detail.Links, nil),
 		URL:             detail.CanonicalURL,
 		PubTs:           detail.PubTs,
@@ -2057,6 +2062,11 @@ func (m *Manager) executeBilibiliVideoConflictReplace(
 		Via:             localMeta.Via,
 		AssetIDs:        bilibiliVideoAssetIDsFromParts(v2Parts),
 	}
+	replaceSource := "conflict_replace"
+	if forceOverwrite {
+		replaceSource = "force_recache"
+	}
+	library.RecordTextHistoryOnUpdate(&v2Meta, detail.Title, detail.Desc, replaceSource, time.Now().UTC())
 	for _, p := range v2Parts {
 		if bilibiliPartHasUpgradeAvailable(p, cfg) {
 			v2Meta.UpgradeAvailable = true

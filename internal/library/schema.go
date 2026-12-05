@@ -220,6 +220,10 @@ type ItemMetadata struct {
 	// EditHistory stores sanitized historical revisions of an edited post
 	// (e.g. Weibo /ajax/statuses/editHistory, DEC-094). Optional; item.json stays version 1.
 	EditHistory []ItemEditRevision `json:"editHistory,omitempty"`
+	// TextHistory monotonically retains replaced titles and descriptions
+	// (e.g. Bilibili video title/description changes, #294). Capped at
+	// MaxTextHistoryRevisions; optional, item.json stays version 1.
+	TextHistory []ItemTextRevision `json:"textHistory,omitempty"`
 	// AssetIDs stores sanitized platform media identifiers (never URLs, query
 	// strings, paths, or credentials) in order for V1-vs-V2 diffing.
 	AssetIDs []string `json:"assetIds,omitempty"`
@@ -1165,6 +1169,7 @@ func sanitizeManifestConflictFields(meta *ItemMetadata) {
 	}
 	meta.IgnoredMissing = sanitizeMissingRecords(meta.IgnoredMissing)
 	meta.RepairRecords = SanitizeRepairRecords(meta.RepairRecords)
+	meta.TextHistory = SanitizeTextHistory(meta.TextHistory)
 	if !IsMediaIDProtectedSite(meta.Site) || meta.Kind == "live" || meta.IsArchivedSnapshot() || meta.IsSyntheticLocal() {
 		meta.NeedsMediaIDBackfill = false
 	} else if meta.NeedsMediaIDBackfill && !ItemHasMissingMediaIDs(*meta) {
