@@ -526,6 +526,7 @@ func NewBackend(opts Options) (*Backend, error) {
 		}
 		b.conflicts = conflictStore
 		b.reconcileLegacyInlineURLConflicts()
+		b.reconcileOrphanConflictTasks()
 		dlMgr.SetConflictHandler(b.recordDownloadConflictNotice)
 	}
 	// Every table of both databases now has the layout of this build.

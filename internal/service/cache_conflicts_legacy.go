@@ -42,10 +42,22 @@ func (b *Backend) reconcileLegacyInlineURLConflicts() {
 
 	var resolvedSites []string
 	var resolvedKeys []string
+	var libraryChangedKeys []string
 	for _, rec := range candidates {
 		localMeta, ok, err := b.lib.GetItem(rec.ItemKey)
 		if err != nil || !ok {
 			b.conflicts.markNonLegacyTextConflict(rec.ID, rec.RemoteFingerprint)
+			continue
+		}
+		if rec.ReasonKind == ConflictReasonMedia && strings.EqualFold(strings.TrimSpace(rec.Site), "x") {
+			if matchesXUnstitchedThreadConflictFingerprint(rec, localMeta) {
+				if b.conflicts.removePendingByReasonIfMatching(rec.ID, ConflictReasonMedia, rec.RemoteFingerprint) {
+					resolvedSites = append(resolvedSites, rec.Site)
+					resolvedKeys = append(resolvedKeys, rec.ItemKey)
+				}
+			} else {
+				b.conflicts.markNonLegacyTextConflict(rec.ID, rec.RemoteFingerprint)
+			}
 			continue
 		}
 		var cleanedMeta library.ItemMetadata
@@ -80,13 +92,19 @@ func (b *Backend) reconcileLegacyInlineURLConflicts() {
 		if b.conflicts.removePendingByReasonIfMatching(rec.ID, rec.ReasonKind, rec.RemoteFingerprint) {
 			resolvedSites = append(resolvedSites, rec.Site)
 			resolvedKeys = append(resolvedKeys, rec.ItemKey)
+			libraryChangedKeys = append(libraryChangedKeys, rec.ItemKey)
 		}
 	}
 
+	if len(resolvedKeys) > 0 {
+		b.cleanupConflictDownloadTasks(resolvedKeys)
+	}
 	if len(resolvedKeys) > 0 && b.events != nil {
 		if len(resolvedKeys) == 1 {
 			b.events.PublishSite(EventCacheConflictsChanged, resolvedSites[0], resolvedKeys[0])
-			b.events.PublishSite(EventLibraryChanged, resolvedSites[0], resolvedKeys[0])
+			if len(libraryChangedKeys) > 0 {
+				b.events.PublishSite(EventLibraryChanged, resolvedSites[0], resolvedKeys[0])
+			}
 		} else {
 			batchSite := resolvedSites[0]
 			for _, s := range resolvedSites[1:] {
@@ -97,9 +115,103 @@ func (b *Backend) reconcileLegacyInlineURLConflicts() {
 			}
 			msg := fmt.Sprintf("reconciled_legacy:%d", len(resolvedKeys))
 			b.events.PublishSite(EventCacheConflictsChanged, batchSite, msg)
-			b.events.PublishSite(EventLibraryChanged, batchSite, msg)
+			if len(libraryChangedKeys) > 0 {
+				b.events.PublishSite(EventLibraryChanged, batchSite, msg)
+			}
 		}
 	}
+}
+
+// matchesXUnstitchedThreadConflictFingerprint verifies bit-for-bit via SHA-256
+// whether a pending X media_changed conflict was caused solely by comparing an
+// unstitched focal tweet from UserTweets (omitting self_thread.id_str) against
+// a locally cached multi-tweet self-reply thread.
+func matchesXUnstitchedThreadConflictFingerprint(rec cacheConflictRecord, localMeta library.ItemMetadata) bool {
+	targetFP := strings.TrimSpace(rec.RemoteFingerprint)
+	if targetFP == "" || len(localMeta.Thread) <= 1 || len(localMeta.NotePages) == 0 {
+		return false
+	}
+	targetID := strings.TrimSpace(firstNonEmpty(rec.TargetID, localMeta.RawID))
+	if targetID == "" {
+		return false
+	}
+	var focal *library.ItemThreadPart
+	for i := range localMeta.Thread {
+		if strings.TrimSpace(localMeta.Thread[i].ID) == targetID {
+			focal = &localMeta.Thread[i]
+			break
+		}
+	}
+	if focal == nil || len(focal.MediaIndexes) == 0 || len(focal.MediaIndexes) >= len(localMeta.NotePages) {
+		return false
+	}
+	var focalPages []library.NotePageRecord
+	var focalAssets []string
+	for _, idx := range focal.MediaIndexes {
+		if idx >= 1 && idx <= len(localMeta.NotePages) {
+			pg := localMeta.NotePages[idx-1]
+			focalPages = append(focalPages, pg)
+			if tok := library.SanitizeMediaToken(pg.MediaID); tok != "" {
+				focalAssets = append(focalAssets, tok)
+			}
+		}
+	}
+	if len(focalPages) == 0 {
+		return false
+	}
+	fpKind := "dynamic"
+	fpPages := len(focalPages)
+	fpVidDur := 0
+	if len(focalPages) == 1 && strings.EqualFold(strings.TrimSpace(focalPages[0].Kind), "video") && !focalPages[0].GIF {
+		fpKind = "video"
+		fpPages = 0
+		fpVidDur = focalPages[0].Duration
+	}
+	var texts []string
+	seenText := make(map[string]bool)
+	addText := func(s string) {
+		if !seenText[s] {
+			seenText[s] = true
+			texts = append(texts, s)
+		}
+	}
+	addText(focal.Text)
+	addText(download.StripLegacyInlineURLSuffixes(focal.Text))
+	if library.IsSyntheticPlaceholderText("x", targetID, focal.Text) {
+		addText("")
+	}
+	editCounts := []int{max(0, localMeta.EditCount)}
+	if localMeta.EditCount != 0 {
+		editCounts = append(editCounts, 0)
+	}
+	for _, txt := range texts {
+		for _, ec := range editCounts {
+			if download.WorkConflictFingerprint("x", fpKind, targetID, focalAssets, ec, fpPages, fpVidDur, txt) == targetFP {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// reconcileLiveNonConflictMedia dismisses a pending media_changed or part_changed
+// conflict when live inspection proves there is no substantive text change and
+// all media are either unchanged/upgradeable or pure deletion (DEC-102).
+func (b *Backend) reconcileLiveNonConflictMedia(rec cacheConflictRecord) bool {
+	if b == nil || b.profile == ProfileRemote || b.conflicts == nil {
+		return false
+	}
+	if rec.State != ConflictStatePending || (rec.ReasonKind != ConflictReasonMedia && rec.ReasonKind != ConflictReasonParts) {
+		return false
+	}
+	if !b.conflicts.removePendingByReasonIfMatching(rec.ID, rec.ReasonKind, rec.RemoteFingerprint) {
+		return false
+	}
+	b.cleanupConflictDownloadTasks([]string{rec.ItemKey})
+	if b.events != nil {
+		b.events.PublishSite(EventCacheConflictsChanged, rec.Site, rec.ItemKey)
+	}
+	return true
 }
 
 // reconcileLiveLegacyTextConflict reconciles an existing pending text_edited conflict
@@ -130,6 +242,7 @@ func (b *Backend) reconcileLiveLegacyTextConflict(itemKey string, remoteLinks []
 	if !b.conflicts.removePendingIfMatching(rec.ID, rec.RemoteFingerprint) {
 		return saved, false
 	}
+	b.cleanupConflictDownloadTasks([]string{rec.ItemKey})
 	if b.events != nil {
 		b.events.PublishSite(EventCacheConflictsChanged, rec.Site, rec.ItemKey)
 		b.events.PublishSite(EventLibraryChanged, rec.Site, rec.ItemKey)
@@ -186,6 +299,7 @@ func (b *Backend) reconcileLiveBilibiliDupVideosConflict(itemKey string) (librar
 	if !b.conflicts.removePendingByReasonIfMatching(rec.ID, ConflictReasonMedia, rec.RemoteFingerprint) {
 		return saved, false
 	}
+	b.cleanupConflictDownloadTasks([]string{rec.ItemKey})
 	if b.events != nil {
 		b.events.PublishSite(EventCacheConflictsChanged, rec.Site, rec.ItemKey)
 		b.events.PublishSite(EventLibraryChanged, rec.Site, rec.ItemKey)

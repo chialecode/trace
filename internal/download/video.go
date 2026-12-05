@@ -145,6 +145,13 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		}
 	}
 
+	remoteCIDs := make(map[int64]bool, len(detail.Pages))
+	for _, rp := range detail.Pages {
+		if rp.CID > 0 {
+			remoteCIDs[rp.CID] = true
+		}
+	}
+
 	var page bilibili.VideoPage
 	for _, candidate := range detail.Pages {
 		if t.CID > 0 && candidate.CID == t.CID || t.CID == 0 && candidate.Page == max(1, t.Page) {
@@ -180,10 +187,41 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 	t.ItemDir, t.ItemKey = meta.ItemDir, library.CanonicalItemKey("bilibili", "video", detail.BVID)
 
 	var old library.VideoPartRecord
-	for _, part := range meta.Parts {
-		if part.Page == page.Page {
-			old = part
-			break
+	if page.CID > 0 {
+		for _, part := range meta.Parts {
+			if part.CID == page.CID {
+				old = part
+				break
+			}
+		}
+	}
+	if old.File == "" && old.CID == 0 {
+		for _, part := range meta.Parts {
+			if part.Page == page.Page && (part.CID == 0 || page.CID == 0 || part.CID == page.CID) {
+				old = part
+				break
+			}
+		}
+	}
+	// DEC-102: Preserve existing local page slot for a CID whose remote page number
+	// shifted after author removed an earlier part, and avoid colliding with a
+	// retained author-removed local part when saving a newly added CID.
+	localPage := page.Page
+	if old.Page > 0 {
+		localPage = old.Page
+	} else if page.CID > 0 {
+		occupiedByOtherCID := false
+		maxExistingPage := 0
+		for _, part := range meta.Parts {
+			if part.Page > maxExistingPage {
+				maxExistingPage = part.Page
+			}
+			if part.Page == localPage && part.CID > 0 && part.CID != page.CID {
+				occupiedByOtherCID = true
+			}
+		}
+		if occupiedByOtherCID {
+			localPage = maxExistingPage + 1
 		}
 	}
 
@@ -210,8 +248,8 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 	}
 	defer func() {
 		if result != nil && !hasProtectedLocal {
-			if !isStopError(result) && !mediaIsValid(meta, fmt.Sprintf("P%02d.mp4", page.Page)) && !mediaIsValid(meta, old.File) {
-				addMissing(&meta, fmt.Sprintf("P%02d.media", page.Page), "分 P 尚未完成 ("+bilibili.KindOf(result)+")")
+			if !isStopError(result) && !mediaIsValid(meta, fmt.Sprintf("P%02d.mp4", localPage)) && !mediaIsValid(meta, old.File) {
+				addMissing(&meta, fmt.Sprintf("P%02d.media", localPage), "分 P 尚未完成 ("+bilibili.KindOf(result)+")")
 			}
 			if saveErr := m.saveVideoManifest(t, &meta, false); saveErr != nil {
 				result = saveErr
@@ -230,10 +268,22 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		meta.RemotePartCount = len(detail.Pages)
 		meta.Author = library.ItemAuthor{Mid: detail.Author.Mid, Name: detail.Author.Name, Face: detail.Author.Face}
 		meta.DirectCached = meta.DirectCached || !t.LinkedVideo
+		localPageByCID := make(map[int64]int, len(meta.Parts))
+		for _, p := range meta.Parts {
+			if p.CID > 0 && p.Page > 0 {
+				localPageByCID[p.CID] = p.Page
+			}
+		}
 		for _, candidate := range detail.Pages {
 			if cfg.MultiPart == "all" || candidate.Page == page.Page {
-				if !containsPage(meta.ExpectedPages, candidate.Page) {
-					meta.ExpectedPages = append(meta.ExpectedPages, candidate.Page)
+				candPage := candidate.Page
+				if lp, ok := localPageByCID[candidate.CID]; ok {
+					candPage = lp
+				} else if candidate.CID == page.CID {
+					candPage = localPage
+				}
+				if !containsPage(meta.ExpectedPages, candPage) {
+					meta.ExpectedPages = append(meta.ExpectedPages, candPage)
 				}
 			}
 		}
@@ -255,7 +305,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 			}
 		}
 		for _, media := range meta.Media {
-			if media.Path == old.File || strings.HasPrefix(media.Path, fmt.Sprintf("P%02d.", page.Page)) {
+			if media.Path == old.File || strings.HasPrefix(media.Path, fmt.Sprintf("P%02d.", localPage)) {
 				m.setFileProgress(t, media.Role, media.Path, "completed", media.Bytes, media.Bytes, 0)
 			}
 		}
@@ -264,7 +314,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		if extraErr != nil {
 			return extraErr
 		}
-		return m.saveVideoManifest(t, &meta, allowStandardStamp && chaptersOK && allPartsExtrasReady(meta, cfg))
+		return m.saveVideoManifest(t, &meta, allowStandardStamp && chaptersOK && allRemotePartsExtrasReady(meta, cfg, remoteCIDs))
 	}
 	opts := bilibili.PlaySelectionOptions{
 		PreferredCodec:      cfg.PreferredVideoCodec,
@@ -332,12 +382,12 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 			if outcome != nil {
 				outcome.availableDowngraded = plan.Available.Downgraded
 			}
-			stamp := allowStandardStamp && chaptersOK && allPartsExtrasReady(meta, cfg) && !anyPartAvailableDowngraded(meta.Parts) && !HasPendingBilibiliAudioSidecarDefrag(meta)
+			stamp := allowStandardStamp && chaptersOK && allRemotePartsExtrasReady(meta, cfg, remoteCIDs) && !anyPartAvailableDowngraded(meta.Parts) && !HasPendingBilibiliAudioSidecarDefrag(meta)
 			return m.saveVideoManifest(t, &meta, stamp)
 		}
 	}
 	t.QualityHint = plan.Available.DowngradeHint
-	mp4Rel := fmt.Sprintf("P%02d.mp4", page.Page)
+	mp4Rel := fmt.Sprintf("P%02d.mp4", localPage)
 	if old.File != "" {
 		mp4Rel = old.File
 	}
@@ -397,7 +447,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 	var intermediate []library.MediaFile
 	part := library.VideoPartRecord{
 		CID:      page.CID,
-		Page:     page.Page,
+		Page:     localPage,
 		Title:    page.Title,
 		Duration: page.Duration,
 		File:     mp4Rel,
@@ -467,7 +517,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 			// The DASH streams are only material for the MP4: they carry a
 			// temporary name the whole time, so an export folder never shows a
 			// finished-looking file that is not part of the item (remote.md §6.1).
-			legacyV := fmt.Sprintf("P%02d.video-%d-%d.m4s", page.Page, cand.Quality, cand.CodecID)
+			legacyV := fmt.Sprintf("P%02d.video-%d-%d.m4s", localPage, cand.Quality, cand.CodecID)
 			vRel := storage.TempPrefix + legacyV
 			m.adoptLegacyName(t, meta.ItemDir, legacyV, vRel)
 			candPath := filepath.Join(meta.ItemDir, vRel)
@@ -520,9 +570,9 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 			isHigh := plan.Audio.Quality == 30250 || plan.Audio.Quality == 30251
 			useFallbackAudio := false
 			if isHigh {
-				rel := fmt.Sprintf("P%02d.audio-%d.m4a", page.Page, plan.Audio.Quality)
+				rel := fmt.Sprintf("P%02d.audio-%d.m4a", localPage, plan.Audio.Quality)
 				sideFull := filepath.Join(meta.ItemDir, rel)
-				rawHighRel := storage.TempPrefix + fmt.Sprintf("P%02d.audio-%d.raw.m4s", page.Page, plan.Audio.Quality)
+				rawHighRel := storage.TempPrefix + fmt.Sprintf("P%02d.audio-%d.raw.m4s", localPage, plan.Audio.Quality)
 				rawHighPath := filepath.Join(meta.ItemDir, rawHighRel)
 				hasRawHigh := false
 				if mediaIsValid(meta, rel) {
@@ -577,7 +627,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 						// instead of failing MP4 creation when no standard AAC fallback exists.
 						aPath = rawHighPath
 						intermediate = append(intermediate, library.MediaFile{Role: "audio_stream", Path: rawHighRel, Bytes: rawN, SHA256: rawHash})
-						clearMissing(&meta, fmt.Sprintf("P%02d.audio", page.Page))
+						clearMissing(&meta, fmt.Sprintf("P%02d.audio", localPage))
 					} else {
 						_ = os.Remove(rawHighPath)
 					}
@@ -596,7 +646,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 				part.Audio = old.Audio
 			}
 			if mainAudio != nil {
-				legacyA := fmt.Sprintf("P%02d.audio-%d.m4s", page.Page, mainAudio.Quality)
+				legacyA := fmt.Sprintf("P%02d.audio-%d.m4s", localPage, mainAudio.Quality)
 				rel := storage.TempPrefix + legacyA
 				m.adoptLegacyName(t, meta.ItemDir, legacyA, rel)
 				aPath = filepath.Join(meta.ItemDir, rel)
@@ -607,7 +657,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 					return err
 				}
 				intermediate = append(intermediate, library.MediaFile{Role: "audio_stream", Path: rel, Bytes: n, SHA256: hash})
-				clearMissing(&meta, fmt.Sprintf("P%02d.audio", page.Page))
+				clearMissing(&meta, fmt.Sprintf("P%02d.audio", localPage))
 			}
 		}
 		m.setFileProgress(t, "video", mp4Rel, "verifying", 0, 0, 0)
@@ -664,7 +714,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 	}
 	// Drop any previously registered intermediate streams for this page (both
 	// legacy Pxx.* and current .trace-Pxx.* names from an earlier quality/codec).
-	legacyPrefix := fmt.Sprintf("P%02d.", page.Page)
+	legacyPrefix := fmt.Sprintf("P%02d.", localPage)
 	tempPrefix := storage.TempPrefix + legacyPrefix
 	for _, media := range meta.Media {
 		if (media.Role == "video_stream" || media.Role == "audio_stream") &&
@@ -674,14 +724,14 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		}
 	}
 	meta.Media = mergeMediaFiles(meta.Media, newMedia)
-	clearMissing(&meta, fmt.Sprintf("P%02d.media", page.Page))
+	clearMissing(&meta, fmt.Sprintf("P%02d.media", localPage))
 	if cfg.SaveDanmaku && !mediaIsValid(meta, part.Danmaku) {
 		part.DanmakuState = "pending"
-		addMissing(&meta, fmt.Sprintf("P%02d.danmaku.xml", page.Page), "等待保存弹幕")
+		addMissing(&meta, fmt.Sprintf("P%02d.danmaku.xml", localPage), "等待保存弹幕")
 	}
 	if cfg.SaveSubtitles && part.SubtitleState != "saved" {
 		part.SubtitleState = "pending"
-		addMissing(&meta, fmt.Sprintf("P%02d.subtitles", page.Page), "等待保存字幕")
+		addMissing(&meta, fmt.Sprintf("P%02d.subtitles", localPage), "等待保存字幕")
 	}
 	meta.Parts = mergePartRecords(meta.Parts, part)
 
@@ -720,7 +770,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		outcome.upgraded = upgrade
 		outcome.availableDowngraded = plan.Available.Downgraded
 	}
-	stamp := allowStandardStamp && chaptersOK && allPartsExtrasReady(meta, cfg)
+	stamp := allowStandardStamp && chaptersOK && allRemotePartsExtrasReady(meta, cfg, remoteCIDs)
 	if upgrade {
 		stamp = stamp && !anyPartAvailableDowngraded(meta.Parts) && !HasPendingBilibiliAudioSidecarDefrag(meta)
 	}
@@ -762,6 +812,10 @@ func selectBilibiliVideoFallbackError(firstErr, lastErr error) error {
 }
 
 func allPartsExtrasReady(meta library.ItemMetadata, cfg settings.DownloadSettings) bool {
+	return allRemotePartsExtrasReady(meta, cfg, nil)
+}
+
+func allRemotePartsExtrasReady(meta library.ItemMetadata, cfg settings.DownloadSettings, remoteCIDs map[int64]bool) bool {
 	if len(meta.Parts) == 0 {
 		return false
 	}
@@ -769,6 +823,10 @@ func allPartsExtrasReady(meta library.ItemMetadata, cfg settings.DownloadSetting
 		return false
 	}
 	for _, part := range meta.Parts {
+		if len(remoteCIDs) > 0 && part.CID > 0 && !remoteCIDs[part.CID] {
+			// DEC-102: Retained author-removed local part does not block stamping surviving remote parts.
+			continue
+		}
 		if part.File == "" {
 			return false
 		}
@@ -1185,10 +1243,17 @@ func (m *Manager) executeSupplementTask(ctx context.Context, t *Task) error {
 	// supplement avoids duplicate VideoDetail requests (DEC-096).
 	var detailCover string
 	var detailAID int64
+	var remoteCIDs map[int64]bool
 	if preDetail, hasPre := m.takeSupplementDetail(t.TaskID); hasPre && len(preDetail.Pages) > 0 {
 		meta.RemotePartCount = len(preDetail.Pages)
 		detailCover = preDetail.Cover
 		detailAID = preDetail.AID
+		remoteCIDs = make(map[int64]bool, len(preDetail.Pages))
+		for _, rp := range preDetail.Pages {
+			if rp.CID > 0 {
+				remoteCIDs[rp.CID] = true
+			}
+		}
 		if len(preDetail.Links) > 0 {
 			meta.Links = buildSiteItemLinks(preDetail.Links, meta.Links)
 		}
@@ -1202,6 +1267,12 @@ func (m *Manager) executeSupplementTask(ctx context.Context, t *Task) error {
 	} else {
 		if len(detail.Pages) > 0 {
 			meta.RemotePartCount = len(detail.Pages)
+			remoteCIDs = make(map[int64]bool, len(detail.Pages))
+			for _, rp := range detail.Pages {
+				if rp.CID > 0 {
+					remoteCIDs[rp.CID] = true
+				}
+			}
 		}
 		if len(detail.Links) > 0 {
 			meta.Links = buildSiteItemLinks(detail.Links, meta.Links)
@@ -1246,6 +1317,10 @@ func (m *Manager) executeSupplementTask(ctx context.Context, t *Task) error {
 		if meta.Parts[i].CID <= 0 {
 			continue
 		}
+		if len(remoteCIDs) > 0 && !remoteCIDs[meta.Parts[i].CID] {
+			// DEC-102: Skip author-removed local part without sending site requests.
+			continue
+		}
 		chaptersOK, err := m.saveVideoExtras(ctx, t, &meta, &meta.Parts[i], cfg, detailAID)
 		allChaptersOK = allChaptersOK && chaptersOK
 		if saveErr := m.saveVideoManifest(t, &meta, false); saveErr != nil {
@@ -1257,12 +1332,15 @@ func (m *Manager) executeSupplementTask(ctx context.Context, t *Task) error {
 	}
 	allSaved := true
 	for _, part := range meta.Parts {
+		if len(remoteCIDs) > 0 && part.CID > 0 && !remoteCIDs[part.CID] {
+			continue
+		}
 		allSaved = allSaved && (part.SubtitleState == "saved" || part.SubtitleState == "skipped")
 	}
 	if allSaved {
 		clearMissing(&meta, "subtitles")
 	}
-	stampV3 := allChaptersOK && allSaved && len(meta.Missing) == 0 && allPartsExtrasReady(meta, cfg) && !anyPartAvailableDowngraded(meta.Parts) && !HasPendingBilibiliAudioSidecarDefrag(meta)
+	stampV3 := allChaptersOK && allSaved && len(meta.Missing) == 0 && allRemotePartsExtrasReady(meta, cfg, remoteCIDs) && !anyPartAvailableDowngraded(meta.Parts) && !HasPendingBilibiliAudioSidecarDefrag(meta)
 	if stampV3 {
 		nowStr := time.Now().UTC().Format(time.RFC3339)
 		meta.RecheckedAt = nowStr
@@ -1300,6 +1378,7 @@ func (m *Manager) executeUpgradeTask(ctx context.Context, t *Task) error {
 	}
 
 	var prefetchedDetail *bilibili.VideoDetail
+	var remoteCIDs map[int64]bool
 	if len(meta.Parts) > 0 {
 		detail, dErr := m.client.VideoDetail(ctx, meta.RawID)
 		if dErr != nil {
@@ -1308,7 +1387,32 @@ func (m *Manager) executeUpgradeTask(ctx context.Context, t *Task) error {
 			}
 			return dErr
 		}
+		if localHasProtectedContent(meta) {
+			notice, isConflict, degErr := classifyBilibiliVideoVsLocal(meta, detail, t)
+			if degErr != nil {
+				return degErr
+			}
+			if isConflict {
+				m.emitConflict(notice)
+				return ErrConflictDetected
+			}
+		}
+		remoteCIDs = make(map[int64]bool, len(detail.Pages))
+		for _, rp := range detail.Pages {
+			if rp.CID > 0 {
+				remoteCIDs[rp.CID] = true
+			}
+		}
 		prefetchedDetail = &detail
+	}
+
+	// DEC-102: Only upgrade parts still present on remote; retain author-removed local parts untouched.
+	partsToUpgrade := make([]library.VideoPartRecord, 0, len(meta.Parts))
+	for _, part := range meta.Parts {
+		if len(remoteCIDs) > 0 && part.CID > 0 && !remoteCIDs[part.CID] {
+			continue
+		}
+		partsToUpgrade = append(partsToUpgrade, part)
 	}
 
 	var (
@@ -1316,10 +1420,10 @@ func (m *Manager) executeUpgradeTask(ctx context.Context, t *Task) error {
 		anyPartDowngrade bool
 		firstDegradedErr error
 	)
-	for i, part := range meta.Parts {
+	for i, part := range partsToUpgrade {
 		child := Task{Site: "bilibili", Kind: "video", TargetID: meta.RawID, CID: part.CID, Page: part.Page, Source: t.Source, ConflictResolution: mode, LinkedVideo: !meta.DirectCached, ProgressOwner: t, Attempts: t.Attempts}
 		var outcome partCacheOutcome
-		allowStamp := (i == len(meta.Parts)-1) && !anyPartDowngrade
+		allowStamp := (i == len(partsToUpgrade)-1) && !anyPartDowngrade
 		if err := m.cacheVideoPartWithDetail(ctx, &child, true, allowStamp, &outcome, prefetchedDetail); err != nil {
 			t.Attempts = child.Attempts
 			if outcome.partDegraded && errors.Is(err, ErrRemoteDegradedRefused) {

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"path"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -178,6 +179,7 @@ func (b *Backend) ResolveCacheConflict(ctx context.Context, id, choice string) e
 			return saveErr
 		}
 		s.mu.Unlock()
+		b.cleanupConflictDownloadTasks([]string{rec.ItemKey})
 		if b.events != nil {
 			b.events.PublishSite(EventCacheConflictsChanged, rec.Site, rec.ItemKey)
 		}
@@ -242,6 +244,7 @@ func (b *Backend) ResolveCacheConflict(ctx context.Context, id, choice string) e
 			}
 		}
 		s.mu.Unlock()
+		b.cleanupConflictDownloadTasks([]string{rec.ItemKey})
 		if b.events != nil {
 			b.events.PublishSite(EventCacheConflictsChanged, rec.Site, rec.ItemKey)
 		}
@@ -263,6 +266,44 @@ func (b *Backend) ResolveCacheConflict(ctx context.Context, id, choice string) e
 		b.events.PublishSite(EventCacheConflictsChanged, rec.Site, rec.ItemKey)
 	}
 	return execErr
+}
+
+func (b *Backend) cleanupConflictDownloadTasks(itemKeys []string) {
+	if b == nil || b.profile == ProfileRemote || b.dl == nil || len(itemKeys) == 0 {
+		return
+	}
+	removed, err := b.dl.RemoveConflictTasksByItemKeys(itemKeys)
+	if err != nil {
+		b.logError("conflicts.cleanup_download_tasks", err)
+		return
+	}
+	if removed > 0 && b.events != nil {
+		b.events.Publish(EventTaskUpdated, "conflict_resolved")
+	}
+}
+
+func (b *Backend) reconcileOrphanConflictTasks() {
+	if b == nil || b.profile == ProfileRemote || b.dl == nil || b.conflicts == nil {
+		return
+	}
+	active := b.conflicts.snapshotSorted()
+	activeKeys := make([]string, 0, len(active)*2)
+	for _, r := range active {
+		if k := strings.TrimSpace(r.ItemKey); k != "" {
+			activeKeys = append(activeKeys, k)
+		}
+		if s := strings.TrimSpace(r.Site); s != "" && strings.TrimSpace(r.Kind) != "" && strings.TrimSpace(r.TargetID) != "" {
+			activeKeys = append(activeKeys, library.CanonicalItemKey(s, r.Kind, r.TargetID))
+		}
+	}
+	removed, err := b.dl.RemoveOrphanConflictTasks(activeKeys)
+	if err != nil {
+		b.logError("conflicts.reconcile_orphan_tasks", err)
+		return
+	}
+	if removed > 0 && b.events != nil {
+		b.events.Publish(EventTaskUpdated, "conflict_orphans_cleaned")
+	}
 }
 
 // ResolveAllCacheConflicts applies choice across all pending/failed conflicts.
@@ -1038,6 +1079,8 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 	}
 
 	needSupersetEnrichment := false
+	isPureDeletion := false
+	compareNotePages := meta.NotePages
 	if hasValidLocalCache(meta) {
 		if remoteKind != meta.Kind {
 			remoteLabel := "视频作品"
@@ -1061,6 +1104,12 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 		} else {
 			if isSafeDouyinSupersetEnrichment(meta, detail) {
 				needSupersetEnrichment = true
+			} else if matchedIdxs, ok := matchDouyinPureDeletionService(meta, detail); ok {
+				isPureDeletion = true
+				compareNotePages = make([]library.NotePageRecord, len(matchedIdxs))
+				for i, li := range matchedIdxs {
+					compareNotePages[i] = meta.NotePages[li]
+				}
 			} else {
 				if len(meta.NotePages) > 0 && len(detail.Pages) != len(meta.NotePages) {
 					return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站图文页数变更为 %d 页", len(detail.Pages)))
@@ -1121,12 +1170,13 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 			}
 		}
 	} else if !needSupersetEnrichment {
-		for i := 0; i < len(meta.NotePages) && i < len(detail.Pages); i++ {
-			if meta.NotePages[i].Motion != "" && detail.Pages[i].Kind == douyin.NotePageImage {
+		for i := 0; i < len(compareNotePages) && i < len(detail.Pages); i++ {
+			if compareNotePages[i].Motion != "" && detail.Pages[i].Kind == douyin.NotePageImage {
 				return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
 			}
 		}
 	}
+	_ = isPureDeletion
 
 	// (b) Safe non-destructive upgrade / enrichment / completion.
 	if needSupersetEnrichment {
@@ -1176,8 +1226,8 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 	}
 	if remoteKind == "dynamic" {
 		belowStd := meta.CacheStandardVersion < library.DouyinCacheStandardVersion
-		for i := 0; i < len(meta.NotePages) && i < len(detail.Pages); i++ {
-			lp := meta.NotePages[i]
+		for i := 0; i < len(compareNotePages) && i < len(detail.Pages); i++ {
+			lp := compareNotePages[i]
 			rp := detail.Pages[i]
 			if rp.Kind == douyin.NotePageLivePhoto && strings.TrimSpace(lp.Motion) == "" {
 				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
@@ -1593,11 +1643,26 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 	mediaAbbreviated := post.MediaIncomplete || post.OriginIncomplete || (post.Retweeted != nil && post.Retweeted.MediaIncomplete)
 	removeWM := b.weiboRemoveWatermarkEnabled()
 	needSupersetEnrichment := false
+	isPureDeletion := false
+	compareMeta := meta
 
 	if hasValidLocalCache(meta) {
 		if !mediaAbbreviated {
 			if isSafeWeiboSupersetEnrichment(meta, post, images, singleVideo, remoteSingleVid) {
 				needSupersetEnrichment = true
+			} else if matchedIdxs, ok := matchWeiboPureDeletionService(meta, images, singleVideo, remoteSingleVid); ok {
+				isPureDeletion = true
+				if !remoteSingleVid {
+					aligned := make([]library.NotePageRecord, len(matchedIdxs))
+					for i, li := range matchedIdxs {
+						aligned[i] = meta.NotePages[li]
+					}
+					compareMeta.NotePages = aligned
+				} else if len(matchedIdxs) == 1 && meta.NotePages[matchedIdxs[0]].VideoInfo != nil {
+					cp := *meta.NotePages[matchedIdxs[0]].VideoInfo
+					compareMeta.DouyinVideo = &cp
+					compareMeta.NotePages = nil
+				}
 			} else {
 				if remoteSingleVid != localSingleVid {
 					return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站媒体结构已变更（图片 %d 项，单视频 %v）", len(images), remoteSingleVid))
@@ -1632,12 +1697,15 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 		localBody := library.EffectiveBodyText(meta)
 		fullRemoteTextAvailable := !post.IsLongText || post.LongTextFetched
 		editAdvanced := post.EditCount > 0 && meta.EditCount > 0 && post.EditCount > meta.EditCount
-		if editAdvanced {
+		editCountIncreased := post.EditCount > 0 && post.EditCount > meta.EditCount
+		if editAdvanced && !(fullRemoteTextAvailable && !substantiveTextChanged(localBody, post.Text) && (needSupersetEnrichment || isPureDeletion)) {
 			return makeConflict(ConflictReasonText, fmt.Sprintf("源站微博已重新编辑（第 %d 次编辑）", post.EditCount))
 		}
 		if fullRemoteTextAvailable && substantiveTextChanged(localBody, post.Text) {
-			isLongTextExpansion := weiboTextLooksTruncated(localBody, post.Text, true)
-			if !isLongTextExpansion && !download.LooksLikeTruncatedTextPrefix(post.Text, localBody) {
+			allowPrefixExpansion := !editCountIncreased || post.IsLongText
+			isLongTextExpansion := allowPrefixExpansion && weiboTextLooksTruncated(localBody, post.Text, true)
+			isRemotePrefixOfLocal := allowPrefixExpansion && download.LooksLikeTruncatedTextPrefix(post.Text, localBody)
+			if !isLongTextExpansion && !isRemotePrefixOfLocal {
 				if post.EditCount > 0 {
 					return makeConflict(ConflictReasonText, fmt.Sprintf("源站微博正文已编辑（第 %d 次编辑）", post.EditCount))
 				}
@@ -1690,7 +1758,7 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 		// Never treat it as a downgrade or stamp v6 over it; enqueue so GetPost resolves real HD streams.
 		if singleVideo.LegacyFallback && !singleVideo.TVComponentChecked {
 			if meta.CacheStandardVersion < library.WeiboCacheStandardVersion ||
-				meta.DouyinVideo == nil ||
+				compareMeta.DouyinVideo == nil ||
 				(library.NeedsCompletion(meta) && !allMissingAreWeiboUnavailable(meta.Missing)) ||
 				weiboHasPlaceholderGIFOnDisk(meta) {
 				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
@@ -1700,8 +1768,8 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 		if singleVideo.Selected == nil || strings.TrimSpace(singleVideo.Selected.URL) == "" {
 			return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
 		}
-		if meta.DouyinVideo != nil {
-			if _, downgraded := compareWeiboVideoQualityInDir(meta.ItemDir, meta.DouyinVideo, singleVideo.Selected); downgraded {
+		if compareMeta.DouyinVideo != nil {
+			if _, downgraded := compareWeiboVideoQualityInDir(compareMeta.ItemDir, compareMeta.DouyinVideo, singleVideo.Selected); downgraded {
 				return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
 			}
 		}
@@ -1717,7 +1785,7 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 			return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 		}
 	}
-	needQualityUpgrade, needGIFFlagTier0 := weiboInspectNeedsQualityUpgrade(meta, post, images, singleVideo, remoteSingleVid, saveCover)
+	needQualityUpgrade, needGIFFlagTier0 := weiboInspectNeedsQualityUpgrade(compareMeta, post, images, singleVideo, remoteSingleVid, saveCover)
 	if needQualityUpgrade {
 		return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 	}
@@ -1727,7 +1795,7 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 			return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 		}
 	}
-	if removeWM && library.WeiboNeedsNoWMBackfill(meta, true) && weiboImagesHaveWatermarkFreeCandidate(images, meta) {
+	if removeWM && library.WeiboNeedsNoWMBackfill(compareMeta, true) && weiboImagesHaveWatermarkFreeCandidate(images, compareMeta) {
 		return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 	}
 	// DEC-094 / DEC-096: Backfill EditHistory once for edited posts below WeiboCacheStandardVersion.
@@ -2689,8 +2757,23 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 
 	// Handle multi-tweet threads on UserTweets list where only the focal tweet is present in post,
 	// and align localFocalText whenever meta.Thread holds multi-part concatenated text.
-	unstitchedThreadOnList := strings.TrimSpace(post.SelfThreadID) != "" &&
-		len(post.Thread) == 0 && len(post.ThreadAncestors) == 0 && len(meta.Thread) > 1
+	// Note: X UserTweets frequently omits self_thread.id_str even for self-reply threads,
+	// so treat any unstitched list item matching a focal segment of meta.Thread (len > 1)
+	// as an unstitched thread list item.
+	hasFocalThreadPart := false
+	if len(meta.Thread) > 1 && len(post.Thread) == 0 && len(post.ThreadAncestors) == 0 {
+		for _, tp := range meta.Thread {
+			if strings.TrimSpace(tp.ID) == strings.TrimSpace(post.ID) {
+				hasFocalThreadPart = true
+				break
+			}
+		}
+	}
+	unstitchedThreadOnList := hasFocalThreadPart ||
+		(strings.TrimSpace(post.SelfThreadID) != "" && len(post.Thread) == 0 && len(post.ThreadAncestors) == 0 && len(meta.Thread) > 1)
+	if unstitchedThreadOnList && singleVideo != nil && len(mediaItems) == 0 {
+		mediaItems = []x.MediaItem{*singleVideo}
+	}
 	localFocalText := library.EffectiveBodyText(meta)
 	localComparePages := meta.NotePages
 	if len(meta.Thread) > 1 {
@@ -2726,6 +2809,7 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 	remoteSingleVid := remoteSingleVidItem != nil
 	needNoteTweetUpgrade := false
 	needSupersetEnrichment := false
+	compareSingleVidInfo := meta.DouyinVideo
 
 	if hasValidLocalCache(meta) {
 		// Check X edit revision history (edit_tweet_ids).
@@ -2743,6 +2827,17 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 
 		if !unstitchedThreadOnList && isSafeXSupersetEnrichment(meta, localComparePages, localSingleVid, mediaItems, remoteSingleVidItem, remoteSingleVid, effArt != nil) {
 			needSupersetEnrichment = true
+		} else if matchedIdxs, ok := matchXPureDeletionService(meta, localComparePages, localSingleVid, mediaItems, remoteSingleVidItem, remoteSingleVid); ok {
+			if !remoteSingleVid {
+				aligned := make([]library.NotePageRecord, len(matchedIdxs))
+				for i, li := range matchedIdxs {
+					aligned[i] = localComparePages[li]
+				}
+				localComparePages = aligned
+			} else if len(matchedIdxs) == 1 && localComparePages[matchedIdxs[0]].VideoInfo != nil {
+				cp := *localComparePages[matchedIdxs[0]].VideoInfo
+				compareSingleVidInfo = &cp
+			}
 		} else {
 			if !unstitchedThreadOnList && remoteSingleVid != localSingleVid {
 				return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站帖子媒体结构已变更（当前 %d 项媒体）", len(mediaItems)))
@@ -2815,16 +2910,16 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 	// (c) Degraded / HLS-only / quality downgrade -> keep V1 untouched.
 	if remoteSingleVid && remoteSingleVidItem != nil {
 		vidItem := *remoteSingleVidItem
-		if (vidItem.HLSOnly || strings.TrimSpace(vidItem.VideoURL) == "") && meta.DouyinVideo != nil && meta.DouyinVideo.File != "" {
+		if (vidItem.HLSOnly || strings.TrimSpace(vidItem.VideoURL) == "") && compareSingleVidInfo != nil && compareSingleVidInfo.File != "" {
 			return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
 		}
-		if meta.DouyinVideo != nil && meta.DouyinVideo.File != "" {
-			localShort := shortEdgePixels(meta.DouyinVideo.Width, meta.DouyinVideo.Height)
+		if compareSingleVidInfo != nil && compareSingleVidInfo.File != "" {
+			localShort := shortEdgePixels(compareSingleVidInfo.Width, compareSingleVidInfo.Height)
 			remoteShort := shortEdgePixels(vidItem.Width, vidItem.Height)
 			if localShort > 0 && remoteShort > 0 && remoteShort < localShort {
 				return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
 			}
-			if localShort == remoteShort && meta.DouyinVideo.Bitrate > 0 && vidItem.VideoBitrate > 0 && vidItem.VideoBitrate < meta.DouyinVideo.Bitrate {
+			if localShort == remoteShort && compareSingleVidInfo.Bitrate > 0 && vidItem.VideoBitrate > 0 && vidItem.VideoBitrate < compareSingleVidInfo.Bitrate {
 				return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
 			}
 		}
@@ -2863,16 +2958,16 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 	saveCover := b == nil || b.GetSettings().Download.SaveCover
 	if remoteSingleVid && remoteSingleVidItem != nil {
 		if !remoteSingleVidItem.HLSOnly && strings.TrimSpace(remoteSingleVidItem.VideoURL) != "" {
-			if meta.DouyinVideo == nil || meta.DouyinVideo.File == "" {
+			if compareSingleVidInfo == nil || compareSingleVidInfo.File == "" {
 				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 			}
-			localShort := shortEdgePixels(meta.DouyinVideo.Width, meta.DouyinVideo.Height)
+			localShort := shortEdgePixels(compareSingleVidInfo.Width, compareSingleVidInfo.Height)
 			remoteShort := shortEdgePixels(remoteSingleVidItem.Width, remoteSingleVidItem.Height)
 			if localShort > 0 && remoteShort > localShort {
 				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 			}
 			if localShort == remoteShort && remoteSingleVidItem.VideoBitrate > 0 &&
-				(meta.DouyinVideo.Bitrate == 0 || remoteSingleVidItem.VideoBitrate > meta.DouyinVideo.Bitrate) {
+				(compareSingleVidInfo.Bitrate == 0 || remoteSingleVidItem.VideoBitrate > compareSingleVidInfo.Bitrate) {
 				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 			}
 		}
@@ -3535,6 +3630,9 @@ func (b *Backend) inspectBilibiliCachedDynamicDeferred(d bilibili.DynamicItem, m
 		needSupersetEnrichment := false
 		if isSafeBilibiliDynamicSupersetEnrichmentService(meta, localImgs, effImgs, remoteBVIDs) {
 			needSupersetEnrichment = true
+		} else if isSafeBilibiliDynamicPureDeletionService(localImgs, localVideos, effImgs, remoteBVIDs) {
+			// DEC-102: Pure deletion (non-empty remote subset in order) keeps author-removed
+			// local media intact without raising a conflict.
 		} else {
 			if len(effImgs) != len(localImgs) {
 				return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站动态图片数量变更为 %d 张", len(effImgs)))
@@ -3892,9 +3990,6 @@ func metaOriginHasArticleCard(orig *library.ItemOrigin, depth int) bool {
 }
 
 func isSafeDouyinSupersetEnrichment(meta library.ItemMetadata, detail douyin.WorkDetail) bool {
-	if meta.CacheStandardVersion >= library.DouyinCacheStandardVersion {
-		return false
-	}
 	if len(meta.NotePages) == 0 {
 		return !hasValidLocalMedia(meta) && len(detail.Pages) > 0
 	}
@@ -3938,13 +4033,52 @@ func isSafeDouyinSupersetEnrichment(meta library.ItemMetadata, detail douyin.Wor
 	return true
 }
 
+func matchDouyinPureDeletionService(meta library.ItemMetadata, detail douyin.WorkDetail) ([]int, bool) {
+	if len(meta.NotePages) == 0 || len(detail.Pages) == 0 || len(detail.Pages) >= len(meta.NotePages) {
+		return nil, false
+	}
+	matched := make([]int, len(detail.Pages))
+	lIdx := 0
+	for r, dp := range detail.Pages {
+		remoteKind := normalizeStoredNotePageKind(dp.Kind, false)
+		rID := douyinPageMediaID(dp)
+		found := false
+		for lIdx < len(meta.NotePages) {
+			cur := lIdx
+			lp := meta.NotePages[cur]
+			lIdx++
+			localKind := normalizeStoredNotePageKind(lp.Kind, lp.GIF)
+			kindOK := localKind == remoteKind || localKind == "unknown" || remoteKind == "unknown" ||
+				(localKind == "image" && remoteKind == "motion") || (localKind == "motion" && remoteKind == "image")
+			if !kindOK {
+				continue
+			}
+			lID := library.SanitizeMediaToken(lp.MediaID)
+			if lID == "" && cur < len(meta.AssetIDs) {
+				lID = library.SanitizeMediaToken(meta.AssetIDs[cur])
+			}
+			if lID != "" && rID != "" {
+				if lID == rID {
+					matched[r] = cur
+					found = true
+					break
+				}
+				continue
+			}
+			if localKind == "video" && lp.Duration > 0 && dp.VideoStream != nil && dp.VideoStream.DurationSec > 0 && !durationDiffExceeds(lp.Duration, dp.VideoStream.DurationSec) {
+				matched[r] = cur
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, false
+		}
+	}
+	return matched, true
+}
+
 func isSafeWeiboSupersetEnrichment(meta library.ItemMetadata, post weibo.Post, images []weibo.ImageAsset, singleVideo *weibo.VideoAsset, remoteSingleVid bool) bool {
-	if meta.CacheStandardVersion >= library.WeiboCacheStandardVersion {
-		return false
-	}
-	if post.EditCount > 0 && post.EditCount > meta.EditCount {
-		return false
-	}
 	localSingleVid := meta.DouyinVideo != nil && len(meta.NotePages) == 0
 	if !localSingleVid && len(meta.NotePages) == 0 && !hasValidLocalMedia(meta) {
 		return remoteSingleVid || len(images) > 0
@@ -4006,10 +4140,75 @@ func isSafeWeiboSupersetEnrichment(meta library.ItemMetadata, post weibo.Post, i
 	return true
 }
 
-func isSafeXSupersetEnrichment(meta library.ItemMetadata, localComparePages []library.NotePageRecord, localSingleVid bool, mediaItems []x.MediaItem, singleVideo *x.MediaItem, remoteSingleVid bool, hasRemoteArticle bool) bool {
-	if meta.CacheStandardVersion >= library.XCacheStandardVersion {
-		return false
+func matchWeiboPureDeletionService(meta library.ItemMetadata, images []weibo.ImageAsset, singleVideo *weibo.VideoAsset, remoteSingleVid bool) ([]int, bool) {
+	if len(meta.NotePages) == 0 {
+		return nil, false
 	}
+	if remoteSingleVid && singleVideo != nil && len(meta.NotePages) > 1 {
+		remoteOID := library.SanitizeMediaToken(singleVideo.ObjectID)
+		for i, lp := range meta.NotePages {
+			if normalizeStoredNotePageKind(lp.Kind, lp.GIF) != "video" {
+				continue
+			}
+			lID := library.SanitizeMediaToken(lp.MediaID)
+			if lID == "" && i < len(meta.AssetIDs) {
+				lID = library.SanitizeMediaToken(meta.AssetIDs[i])
+			}
+			if lID != "" && remoteOID != "" {
+				if lID == remoteOID {
+					return []int{i}, true
+				}
+				continue
+			}
+			if lp.Duration > 0 && singleVideo.DurationSec > 0 && !durationDiffExceeds(lp.Duration, singleVideo.DurationSec) {
+				return []int{i}, true
+			}
+		}
+		return nil, false
+	}
+	if remoteSingleVid || len(images) == 0 || len(images) >= len(meta.NotePages) {
+		return nil, false
+	}
+	matched := make([]int, len(images))
+	lIdx := 0
+	for r, img := range images {
+		remoteIsVid := img.Kind == weibo.MediaKindVideo
+		rID := weiboImageMediaID(img)
+		found := false
+		for lIdx < len(meta.NotePages) {
+			cur := lIdx
+			lp := meta.NotePages[cur]
+			lIdx++
+			localIsVid := normalizeStoredNotePageKind(lp.Kind, lp.GIF) == "video"
+			if localIsVid != remoteIsVid {
+				continue
+			}
+			lID := library.SanitizeMediaToken(lp.MediaID)
+			if lID == "" && cur < len(meta.AssetIDs) {
+				lID = library.SanitizeMediaToken(meta.AssetIDs[cur])
+			}
+			if lID != "" && rID != "" {
+				if lID == rID {
+					matched[r] = cur
+					found = true
+					break
+				}
+				continue
+			}
+			if localIsVid && lp.Duration > 0 && img.VideoStream != nil && img.VideoStream.DurationSec > 0 && !durationDiffExceeds(lp.Duration, img.VideoStream.DurationSec) {
+				matched[r] = cur
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, false
+		}
+	}
+	return matched, true
+}
+
+func isSafeXSupersetEnrichment(meta library.ItemMetadata, localComparePages []library.NotePageRecord, localSingleVid bool, mediaItems []x.MediaItem, singleVideo *x.MediaItem, remoteSingleVid bool, hasRemoteArticle bool) bool {
 	if !localSingleVid && len(localComparePages) == 0 && (!hasValidLocalMedia(meta) || (meta.Article != nil && hasRemoteArticle)) {
 		return remoteSingleVid || len(mediaItems) > 0
 	}
@@ -4075,10 +4274,80 @@ func isSafeXSupersetEnrichment(meta library.ItemMetadata, localComparePages []li
 	return true
 }
 
-func isSafeBilibiliDynamicSupersetEnrichmentService(meta library.ItemMetadata, localImgs []library.MediaFile, effImgs []bilibili.DynamicMedia, remoteBVIDs []string) bool {
-	if meta.CacheStandardVersion >= library.BilibiliDynamicStandardVersion {
-		return false
+func matchXPureDeletionService(meta library.ItemMetadata, localComparePages []library.NotePageRecord, localSingleVid bool, mediaItems []x.MediaItem, singleVideo *x.MediaItem, remoteSingleVid bool) ([]int, bool) {
+	if localSingleVid || len(localComparePages) == 0 {
+		return nil, false
 	}
+	if remoteSingleVid && singleVideo != nil && len(localComparePages) > 1 {
+		remoteKey := library.SanitizeMediaToken(singleVideo.MediaKey)
+		for i, lp := range localComparePages {
+			if normalizeStoredNotePageKind(lp.Kind, lp.GIF) != "video" {
+				continue
+			}
+			lID := library.SanitizeMediaToken(lp.MediaID)
+			if lID == "" && i < len(meta.AssetIDs) {
+				lID = library.SanitizeMediaToken(meta.AssetIDs[i])
+			}
+			if lID != "" && remoteKey != "" {
+				if lID == remoteKey {
+					return []int{i}, true
+				}
+				continue
+			}
+			if lp.Duration > 0 && singleVideo.DurationSec > 0 && !durationDiffExceeds(lp.Duration, singleVideo.DurationSec) {
+				return []int{i}, true
+			}
+		}
+		return nil, false
+	}
+	if remoteSingleVid || len(mediaItems) == 0 || len(mediaItems) >= len(localComparePages) {
+		return nil, false
+	}
+	matched := make([]int, len(mediaItems))
+	lIdx := 0
+	for r, rm := range mediaItems {
+		remoteKind := "image"
+		if rm.GIF || rm.Kind == x.MediaKindGIF {
+			remoteKind = "gif"
+		} else if rm.Kind == x.MediaKindVideo {
+			remoteKind = "video"
+		}
+		rID := library.SanitizeMediaToken(rm.MediaKey)
+		found := false
+		for lIdx < len(localComparePages) {
+			cur := lIdx
+			lp := localComparePages[cur]
+			lIdx++
+			localKind := normalizeStoredNotePageKind(lp.Kind, lp.GIF)
+			if localKind != remoteKind {
+				continue
+			}
+			lID := library.SanitizeMediaToken(lp.MediaID)
+			if lID == "" && cur < len(meta.AssetIDs) {
+				lID = library.SanitizeMediaToken(meta.AssetIDs[cur])
+			}
+			if lID != "" && rID != "" {
+				if lID == rID {
+					matched[r] = cur
+					found = true
+					break
+				}
+				continue
+			}
+			if localKind == "video" && lp.Duration > 0 && rm.DurationSec > 0 && !durationDiffExceeds(lp.Duration, rm.DurationSec) {
+				matched[r] = cur
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, false
+		}
+	}
+	return matched, true
+}
+
+func isSafeBilibiliDynamicSupersetEnrichmentService(meta library.ItemMetadata, localImgs []library.MediaFile, effImgs []bilibili.DynamicMedia, remoteBVIDs []string) bool {
 	localVideos, _ := library.DedupeVideoRefs(meta.Videos)
 	if len(effImgs) < len(localImgs) || len(remoteBVIDs) < len(localVideos) {
 		return false
@@ -4112,6 +4381,53 @@ func isSafeBilibiliDynamicSupersetEnrichmentService(meta library.ItemMetadata, l
 			rv := remoteBVIDs[vIdx]
 			vIdx++
 			if rv == lv {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeBilibiliDynamicPureDeletionService(localImgs []library.MediaFile, localVideos []string, effImgs []bilibili.DynamicMedia, remoteBVIDs []string) bool {
+	if len(effImgs)+len(remoteBVIDs) == 0 {
+		return false
+	}
+	if len(effImgs) > len(localImgs) || len(remoteBVIDs) > len(localVideos) {
+		return false
+	}
+	if len(effImgs) == len(localImgs) && len(remoteBVIDs) == len(localVideos) {
+		return false
+	}
+	lIdx := 0
+	for _, ri := range effImgs {
+		rp := urlCleanPath(ri.URL)
+		if rp == "" {
+			return false
+		}
+		matched := false
+		for lIdx < len(localImgs) {
+			lp := urlCleanPath(localImgs[lIdx].Source)
+			lIdx++
+			if lp != "" && lp == rp {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	lvIdx := 0
+	for _, rv := range remoteBVIDs {
+		matched := false
+		for lvIdx < len(localVideos) {
+			lv := localVideos[lvIdx]
+			lvIdx++
+			if lv == rv {
 				matched = true
 				break
 			}
@@ -4164,9 +4480,15 @@ func (b *Backend) inspectBilibiliCachedVideo(v bilibili.UserVideoItem, meta libr
 	}
 
 	// Gate A (0-call list diff): Title, Description, or |DurationSec - meta.Duration| > 2 changed -> probe immediately!
+	// If local intentionally retained author-removed parts (DEC-102: RemotePartCount < len(Parts))
+	// and has already been rechecked under the current standard, ignore shorter remote total duration
+	// so the 7-day Gate C cooldown still governs repeat sweeps.
 	titleChanged := strings.TrimSpace(v.Title) != "" && substantiveTextChanged(meta.Title, v.Title)
 	descChanged := strings.TrimSpace(v.Description) != "" && substantiveTextChanged(meta.Desc, v.Description)
-	durChanged := v.DurationSec > 0 && meta.Duration > 0 && absInt(v.DurationSec-meta.Duration) > 2
+	hasRetainedRemovedParts := meta.RemotePartCount > 0 && meta.RemotePartCount < len(meta.Parts) &&
+		meta.RecheckedStandardVersion >= library.BilibiliVideoStandardVersion
+	durChanged := v.DurationSec > 0 && meta.Duration > 0 && absInt(v.DurationSec-meta.Duration) > 2 &&
+		!(hasRetainedRemovedParts && v.DurationSec < meta.Duration)
 	if titleChanged || descChanged || durChanged {
 		return cachedInspectDecision{
 			action:  inspectProbePaced,
@@ -4419,42 +4741,115 @@ func (b *Backend) probeBilibiliCachedVideo(
 		return queueEnqueued{itemKey: itemKey, probedNoTask: true}, nil
 	}
 
-	// Build structural fingerprint and compare cached parts' CIDs & ordering.
+	// Build structural fingerprint and compare cached parts' CIDs & ordering (DEC-102).
 	remoteByPage := make(map[int]bilibili.VideoPage, len(vd.Pages))
+	remoteByCID := make(map[int64]bilibili.VideoPage, len(vd.Pages))
 	remoteCIDPage := make(map[int64]int, len(vd.Pages))
-	for _, pg := range vd.Pages {
+	sortedRemote := append([]bilibili.VideoPage(nil), vd.Pages...)
+	sort.Slice(sortedRemote, func(i, j int) bool { return sortedRemote[i].Page < sortedRemote[j].Page })
+	for _, pg := range sortedRemote {
 		remoteByPage[pg.Page] = pg
 		if pg.CID > 0 {
+			remoteByCID[pg.CID] = pg
 			remoteCIDPage[pg.CID] = pg.Page
 		}
 	}
 	fp := download.BilibiliVideoConflictFingerprint(bvid, vd.Pages, vd.Title, vd.Desc)
 
-	var conflictSummary string
 	cachedPages := make(map[int]bool, len(meta.Parts))
+	cachedCIDs := make(map[int64]bool, len(meta.Parts))
+	var localWithCID []library.VideoPartRecord
 	for _, lp := range meta.Parts {
 		if lp.Page > 0 && strings.TrimSpace(lp.File) != "" {
 			cachedPages[lp.Page] = true
 		}
-		if lp.CID <= 0 {
-			continue
+		if lp.CID > 0 && strings.TrimSpace(lp.File) != "" {
+			cachedCIDs[lp.CID] = true
 		}
-		rp, ok := remoteByPage[lp.Page]
-		if !ok {
-			conflictSummary = fmt.Sprintf("源站分P已删减（当前共 %dP，缺少原 P%02d）", len(vd.Pages), lp.Page)
-			break
+		if lp.CID > 0 {
+			localWithCID = append(localWithCID, lp)
 		}
-		if rp.CID != lp.CID {
-			if movedPage, existsElsewhere := remoteCIDPage[lp.CID]; existsElsewhere {
-				conflictSummary = fmt.Sprintf("源站分P顺序已调整（原 P%02d 移至 P%02d，当前共 %dP）", lp.Page, movedPage, len(vd.Pages))
-			} else {
-				conflictSummary = fmt.Sprintf("源站 P%02d 视频源已更换（CID 已变更，当前共 %dP）", lp.Page, len(vd.Pages))
+	}
+	sort.Slice(localWithCID, func(i, j int) bool { return localWithCID[i].Page < localWithCID[j].Page })
+
+	var conflictSummary string
+	if len(localWithCID) > 0 {
+		// Check pure addition / exact match (Local ⊆ Remote at matching page slots, unchanged durations).
+		// Requiring rp.Page == lp.Page prevents a prepended new part from silently shifting existing
+		// P01..PN numbers out of order against local Pxx.mp4 / Pxx.danmaku.xml files.
+		localSubsetRemote := false
+		if len(localWithCID) <= len(sortedRemote) {
+			ok := true
+			for _, lp := range localWithCID {
+				rp, existsAtPage := remoteByPage[lp.Page]
+				if !existsAtPage || rp.CID != lp.CID {
+					ok = false
+					break
+				}
+				if lp.Duration > 0 && rp.Duration > 0 && durationDiffExceeds(lp.Duration, rp.Duration) {
+					conflictSummary = fmt.Sprintf("源站 P%02d 时长变更为 %d 秒（原 %d 秒）", lp.Page, rp.Duration, lp.Duration)
+					ok = false
+					break
+				}
 			}
-			break
+			localSubsetRemote = ok && conflictSummary == ""
 		}
-		if lp.Duration > 0 && rp.Duration > 0 && durationDiffExceeds(lp.Duration, rp.Duration) {
-			conflictSummary = fmt.Sprintf("源站 P%02d 时长变更为 %d 秒（原 %d 秒）", lp.Page, rp.Duration, lp.Duration)
-			break
+
+		// Check pure deletion (Remote ⊂ Local in order, non-empty remote, unchanged durations).
+		remoteSubsetLocal := false
+		if !localSubsetRemote && conflictSummary == "" && len(sortedRemote) > 0 && len(sortedRemote) < len(localWithCID) {
+			lIdx := 0
+			ok := true
+			for _, rp := range sortedRemote {
+				if rp.CID <= 0 {
+					ok = false
+					break
+				}
+				found := false
+				for lIdx < len(localWithCID) {
+					lp := localWithCID[lIdx]
+					lIdx++
+					if lp.CID == rp.CID {
+						if lp.Duration > 0 && rp.Duration > 0 && durationDiffExceeds(lp.Duration, rp.Duration) {
+							conflictSummary = fmt.Sprintf("源站 P%02d 时长变更为 %d 秒（原 %d 秒）", lp.Page, rp.Duration, lp.Duration)
+							ok = false
+							break
+						}
+						found = true
+						break
+					}
+				}
+				if !found || conflictSummary != "" {
+					ok = false
+					break
+				}
+			}
+			remoteSubsetLocal = ok && conflictSummary == ""
+		}
+
+		if !localSubsetRemote && !remoteSubsetLocal && conflictSummary == "" {
+			for _, lp := range localWithCID {
+				if rp, ok := remoteByCID[lp.CID]; ok && lp.Duration > 0 && rp.Duration > 0 && durationDiffExceeds(lp.Duration, rp.Duration) {
+					conflictSummary = fmt.Sprintf("源站 P%02d 时长变更为 %d 秒（原 %d 秒）", lp.Page, rp.Duration, lp.Duration)
+					break
+				}
+			}
+			if conflictSummary == "" {
+				for _, lp := range localWithCID {
+					rp, ok := remoteByPage[lp.Page]
+					if ok && rp.CID != lp.CID {
+						if movedPage, existsElsewhere := remoteCIDPage[lp.CID]; existsElsewhere {
+							conflictSummary = fmt.Sprintf("源站分P顺序已调整（原 P%02d 移至 P%02d，当前共 %dP）", lp.Page, movedPage, len(vd.Pages))
+						} else {
+							conflictSummary = fmt.Sprintf("源站 P%02d 视频源已更换（CID 已变更，当前共 %dP）", lp.Page, len(vd.Pages))
+						}
+						break
+					}
+				}
+			}
+			if conflictSummary == "" {
+				conflictSummary = fmt.Sprintf("源站分P内容或顺序已变更（当前共 %dP）", len(vd.Pages))
+			}
 		}
 	}
 
@@ -4489,15 +4884,21 @@ func (b *Backend) probeBilibiliCachedVideo(
 		return queueEnqueued{itemKey: itemKey, probedNoTask: true}, nil
 	}
 
-	// Detect missing pages (including missing middle pages and MultiPart: first -> all)
-	// or incomplete items while keeping existing P1..PN CIDs intact (DEC-096).
+	// Detect missing pages (including newly added CIDs and MultiPart: first -> all)
+	// while recognizing shifted local CIDs after author removed an earlier part (DEC-102).
 	dlCfg := b.GetSettings().Download
 	var missingPages []int
 	for _, pg := range vd.Pages {
 		if dlCfg.MultiPart == "first" && pg.Page != 1 {
 			continue
 		}
-		if !cachedPages[pg.Page] {
+		alreadyCached := false
+		if pg.CID > 0 {
+			alreadyCached = cachedCIDs[pg.CID]
+		} else {
+			alreadyCached = cachedPages[pg.Page]
+		}
+		if !alreadyCached {
 			missingPages = append(missingPages, pg.Page)
 		}
 	}
@@ -4561,6 +4962,9 @@ func (b *Backend) probeBilibiliCachedVideo(
 	needSubtitles := false
 	for _, lp := range freshMeta.Parts {
 		if lp.CID <= 0 {
+			continue
+		}
+		if _, onRemote := remoteCIDPage[lp.CID]; !onRemote {
 			continue
 		}
 		if !lp.ChaptersChecked && len(lp.Chapters) == 0 && freshMeta.CacheStandardVersion < library.BilibiliVideoStandardVersion {
@@ -4630,6 +5034,9 @@ func (b *Backend) probeBilibiliCachedVideo(
 		if lp.CID <= 0 {
 			continue
 		}
+		if _, onRemote := remoteCIDPage[lp.CID]; !onRemote {
+			continue
+		}
 		if idx > 0 && bilibiliPartStreamAtCeiling(lp, dlCfg) {
 			continue
 		}
@@ -4645,7 +5052,9 @@ func (b *Backend) probeBilibiliCachedVideo(
 			}
 		}
 		expectedDur := lp.Duration
-		if rp, ok := remoteByPage[lp.Page]; ok && rp.Duration > 0 {
+		if rp, ok := remoteByCID[lp.CID]; ok && rp.Duration > 0 {
+			expectedDur = rp.Duration
+		} else if rp, ok := remoteByPage[lp.Page]; ok && rp.Duration > 0 {
 			expectedDur = rp.Duration
 		}
 		partOpts.ExpectedDurationSec = expectedDur
