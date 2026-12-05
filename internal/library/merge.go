@@ -748,6 +748,9 @@ func MergeItemMetadata(local, imported ItemMetadata, mode string, sameContent fu
 	}
 	out.PendingParts = nil
 	out.RepairRecords = MergeRepairRecords(out.RepairRecords, imported.RepairRecords)
+	if out.NeedsMediaIDBackfill || local.NeedsMediaIDBackfill || imported.NeedsMediaIDBackfill {
+		out.NeedsMediaIDBackfill = ItemHasMissingMediaIDs(out)
+	}
 	sanitizeManifestConflictFields(&out)
 	return out, renames
 }

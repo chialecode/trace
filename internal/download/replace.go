@@ -378,6 +378,13 @@ func stampCacheStandardAndAssets(meta *library.ItemMetadata, editTs int64, editC
 	if meta.Status == "complete" && len(meta.Missing) == 0 && meta.CacheStandardVersion < targetStd {
 		meta.CacheStandardVersion = targetStd
 	}
+	if library.IsMediaIDProtectedSite(meta.Site) {
+		if !library.ItemHasMissingMediaIDs(*meta) {
+			meta.NeedsMediaIDBackfill = false
+		}
+	} else {
+		meta.NeedsMediaIDBackfill = false
+	}
 }
 
 // commitStagedItemSwap verifies 100% of v2Meta's registered files inside stageDir
@@ -3419,14 +3426,12 @@ func singleVideoIsDowngraded(local library.ItemMetadata, plan WorkDownloadPlan) 
 	if !mediaIsValid(local, "video.mp4") || local.DouyinVideo == nil {
 		return false
 	}
+	local = withDerivedLocalMediaIDs(local)
 	dv := *local.DouyinVideo
 	// Only enforce stream downgrade when referring to the same underlying video identity.
-	lID := library.SanitizeMediaToken(dv.MediaID)
-	if lID == "" && len(local.AssetIDs) == 1 {
-		lID = library.SanitizeMediaToken(local.AssetIDs[0])
-	}
+	lID := library.SingleVideoMediaID(local)
 	pID := library.SanitizeMediaToken(plan.MediaID)
-	if lID != "" && pID != "" && lID != pID {
+	if lID != "" && library.MediaIDsConflict(string(plan.Site), lID, pID, planSingleVideoRemoteURLs(plan)...) {
 		return false
 	}
 	if durationChangedSubstantively(local.Duration, plan.DurationSec) {
@@ -3588,6 +3593,7 @@ func extractPlanFocalShapeForFingerprint(plan WorkDownloadPlan, rawID string, pl
 }
 
 func classifyWorkPlanVsLocal(local library.ItemMetadata, plan WorkDownloadPlan, itemKey, rawID string, t *Task) (ConflictNotice, bool, error) {
+	local = withDerivedLocalMediaIDs(local)
 	if err := checkWorkPlanDegradedVsLocal(local, plan); err != nil {
 		return ConflictNotice{}, false, err
 	}
@@ -3612,23 +3618,28 @@ func classifyWorkPlanVsLocal(local library.ItemMetadata, plan WorkDownloadPlan, 
 		diffDesc = "媒体形态变更（视频与图文互换）"
 	} else if planIsSingleVideo {
 		if !isPureMediaDeletion {
-			lMediaID := ""
-			if local.DouyinVideo != nil {
-				lMediaID = library.SanitizeMediaToken(local.DouyinVideo.MediaID)
-			}
-			if lMediaID == "" && len(local.AssetIDs) > 0 {
-				lMediaID = library.SanitizeMediaToken(local.AssetIDs[0])
-			}
+			lMediaID := library.SingleVideoMediaID(local)
 			pMediaID := library.SanitizeMediaToken(plan.MediaID)
 			if pMediaID == "" && len(planAssets) > 0 {
 				pMediaID = planAssets[0]
 			}
-			if lMediaID != "" && pMediaID != "" && lMediaID != pMediaID {
+			remURLs := planSingleVideoRemoteURLs(plan)
+			if lMediaID != "" && library.MediaIDsConflict(string(plan.Site), lMediaID, pMediaID, remURLs...) {
 				reasonKind = ConflictReasonMedia
 				diffDesc = "视频源文件已替换"
 			} else if durationChangedSubstantively(local.Duration, plan.DurationSec) {
 				reasonKind = ConflictReasonMedia
 				diffDesc = fmt.Sprintf("视频时长变更（%ds -> %ds）", local.Duration, plan.DurationSec)
+			} else if lMediaID == "" && library.IsMediaIDProtectedSite(string(plan.Site)) && mediaIsValidOrLocallyModified(local, "video.mp4") {
+				// Missing local media ID guard (#295): never silently replace an existing
+				// valid video whose identity cannot be verified; treat upgrade, dimension
+				// mismatch, or new edit revision as a conflict so local V1 stays protected.
+				if localSingleVideoWouldBeReplacedByPlan(local, plan) ||
+					localSingleVideoDimsDifferFromPlan(local, plan) ||
+					(plan.EditCount > 0 && local.EditCount == 0) {
+					reasonKind = ConflictReasonMedia
+					diffDesc = "旧清单缺少媒体标识，无法确认视频是否同源，已保护本地原文件"
+				}
 			}
 		}
 	} else if !isXArticleUpgrade && (len(local.NotePages) > 0 || len(plan.Pages) > 0) {
@@ -3640,16 +3651,17 @@ func classifyWorkPlanVsLocal(local library.ItemMetadata, plan WorkDownloadPlan, 
 				diffDesc = fmt.Sprintf("媒体数量变更（%d 项 -> %d 项）", len(local.NotePages), len(plan.Pages))
 			}
 		} else {
-			if len(local.AssetIDs) > 0 && len(planAssets) > 0 && !equalStringSlices(local.AssetIDs, planAssets) {
+			if len(local.AssetIDs) > 0 && len(planAssets) > 0 && !planAssetsMatchLocalAssets(plan.Site, local, plan, planAssets) {
 				reasonKind = ConflictReasonMedia
 				diffDesc = "媒体条目列表已替换或重排"
 			}
 			for i := 0; reasonKind == "" && i < len(plan.Pages); i++ {
 				lp := local.NotePages[i]
 				pp := plan.Pages[i]
-				lID := library.SanitizeMediaToken(lp.MediaID)
+				lID := library.NotePageMediaID(local, i)
 				pID := library.SanitizeMediaToken(pp.MediaID)
-				if lID != "" && pID != "" && lID != pID {
+				remURLs := planPageRemoteURLs(pp)
+				if lID != "" && library.MediaIDsConflict(string(plan.Site), lID, pID, remURLs...) {
 					reasonKind = ConflictReasonMedia
 					diffDesc = fmt.Sprintf("第 %d 项媒体已替换", i+1)
 					break
@@ -3657,15 +3669,26 @@ func classifyWorkPlanVsLocal(local library.ItemMetadata, plan WorkDownloadPlan, 
 				lKind := normalizeComparablePageKind(plan.Site, lp.Kind, lp.GIF)
 				pKind := normalizeComparablePageKind(plan.Site, pp.Kind, strings.EqualFold(pp.Kind, "gif") || strings.EqualFold(pp.Kind, "animated_gif"))
 				// Upgrading a still image to a LivePhoto motion pair on the same MediaID is safe enrichment.
-				if lKind != pKind && !(lKind == "image" && pKind == "motion" && (lID == "" || pID == "" || lID == pID)) && lKind != "unknown" {
+				if lKind != pKind && !(lKind == "image" && pKind == "motion" && (lID == "" || pID == "" || library.MediaIDsMatch(string(plan.Site), lID, pID, remURLs...))) && lKind != "unknown" {
 					reasonKind = ConflictReasonMedia
 					diffDesc = fmt.Sprintf("第 %d 项媒体类型变更", i+1)
 					break
 				}
-				if lID == "" && pID == "" && lKind == "video" && durationChangedSubstantively(lp.Duration, pp.DurationSec) {
+				if (lID == "" || pID == "") && lKind == "video" && durationChangedSubstantively(lp.Duration, pp.DurationSec) {
 					reasonKind = ConflictReasonMedia
 					diffDesc = fmt.Sprintf("第 %d 项视频时长变更", i+1)
 					break
+				}
+				if lID == "" && library.IsMediaIDProtectedSite(string(plan.Site)) && localPageHasValidNonPlaceholderMedia(local, lp, plan.Site, pp) {
+					// Missing local media ID guard (#295): never silently replace an existing
+					// valid local media slot whose identity cannot be verified.
+					if planPageWouldReplaceUnverifiedLocalPage(local, lp, plan.Site, pp) ||
+						localPageDimsDifferFromPlan(local, lp, plan.Site, pp) ||
+						(plan.EditCount > 0 && local.EditCount == 0) {
+						reasonKind = ConflictReasonMedia
+						diffDesc = fmt.Sprintf("第 %d 项旧缓存缺少媒体标识，无法确认是否同源，已保护本地原文件", i+1)
+						break
+					}
 				}
 			}
 		}
@@ -3754,6 +3777,7 @@ func classifyWorkPlanVsLocal(local library.ItemMetadata, plan WorkDownloadPlan, 
 // media while preserving every existing local media item in order without
 // replacement or deletion (DEC-102: applies at any CacheStandardVersion).
 func isSafeSupersetMediaEnrichment(local library.ItemMetadata, plan WorkDownloadPlan) bool {
+	local = withDerivedLocalMediaIDs(local)
 	planIsSingleVideo := len(plan.Pages) == 0 && (len(plan.VideoURLs) > 0 || len(plan.OriginalURLs) > 0)
 	localIsSingleVideo := len(local.NotePages) == 0 && ((local.DouyinVideo != nil && local.DouyinVideo.File != "") || local.Kind == "video")
 
@@ -3801,13 +3825,14 @@ func localPageMatchesPlanSingleVideo(local library.ItemMetadata, localIdx int, l
 	if lKind != "video" {
 		return false
 	}
-	lID := library.SanitizeMediaToken(lp.MediaID)
-	if lID == "" && localIdx >= 0 && localIdx < len(local.AssetIDs) {
-		lID = library.SanitizeMediaToken(local.AssetIDs[localIdx])
-	}
+	lID := library.NotePageMediaID(local, localIdx)
 	pID := library.SanitizeMediaToken(plan.MediaID)
-	if lID != "" && pID != "" {
-		return lID == pID
+	remURLs := planSingleVideoRemoteURLs(plan)
+	if lID != "" {
+		return library.MediaIDsMatch(string(plan.Site), lID, pID, remURLs...)
+	}
+	if library.IsMediaIDProtectedSite(string(plan.Site)) && pID != "" {
+		return false
 	}
 	if lp.Duration > 0 && plan.DurationSec > 0 {
 		return !durationChangedSubstantively(lp.Duration, plan.DurationSec)
@@ -3820,6 +3845,7 @@ func localPageMatchesPlanSingleVideo(local library.ItemMetadata, localIdx int, l
 // while leaving all remaining items unchanged). Returns the matched local page
 // index in local.NotePages for each remote item.
 func matchWorkPlanPureDeletion(local library.ItemMetadata, plan WorkDownloadPlan) ([]int, bool) {
+	local = withDerivedLocalMediaIDs(local)
 	if len(local.NotePages) == 0 {
 		return nil, false
 	}
@@ -4041,16 +4067,14 @@ func localSingleVideoMatchesPlanPage(local library.ItemMetadata, siteID site.ID,
 	if pKind != "video" {
 		return false
 	}
-	lID := ""
-	if local.DouyinVideo != nil {
-		lID = library.SanitizeMediaToken(local.DouyinVideo.MediaID)
-	}
-	if lID == "" && len(local.AssetIDs) == 1 {
-		lID = library.SanitizeMediaToken(local.AssetIDs[0])
-	}
+	lID := library.SingleVideoMediaID(local)
 	pID := library.SanitizeMediaToken(pp.MediaID)
-	if lID != "" && pID != "" {
-		return lID == pID
+	remURLs := planPageRemoteURLs(pp)
+	if lID != "" {
+		return library.MediaIDsMatch(string(siteID), lID, pID, remURLs...)
+	}
+	if library.IsMediaIDProtectedSite(string(siteID)) && pID != "" {
+		return false
 	}
 	if local.Duration > 0 && pp.DurationSec > 0 {
 		return !durationChangedSubstantively(local.Duration, pp.DurationSec)
@@ -4079,13 +4103,11 @@ func localPageMatchesPlanPage(local library.ItemMetadata, localIdx int, lp libra
 	if lKind != pKind && !(lKind == "image" && pKind == "motion") && lKind != "unknown" {
 		return false
 	}
-	lID := library.SanitizeMediaToken(lp.MediaID)
-	if lID == "" && localIdx >= 0 && localIdx < len(local.AssetIDs) {
-		lID = library.SanitizeMediaToken(local.AssetIDs[localIdx])
-	}
+	lID := library.NotePageMediaID(local, localIdx)
 	pID := library.SanitizeMediaToken(pp.MediaID)
-	if lID != "" && pID != "" {
-		return lID == pID
+	remURLs := planPageRemoteURLs(pp)
+	if lID != "" {
+		return library.MediaIDsMatch(string(siteID), lID, pID, remURLs...)
 	}
 	if lSrc := localPageSourceKey(local, lp); lSrc != "" {
 		for _, u := range pp.ImageURLs {
@@ -4098,6 +4120,9 @@ func localPageMatchesPlanPage(local library.ItemMetadata, localIdx int, lp libra
 				return true
 			}
 		}
+	}
+	if library.IsMediaIDProtectedSite(string(siteID)) && pID != "" {
+		return false
 	}
 	if lKind == "video" && lp.Duration > 0 && pp.DurationSec > 0 {
 		return !durationChangedSubstantively(lp.Duration, pp.DurationSec)
@@ -4198,6 +4223,7 @@ func findXThreadSubsequenceStart(localThread []library.ItemThreadPart, planThrea
 }
 
 func isSafeXThreadAppend(local library.ItemMetadata, plan WorkDownloadPlan) bool {
+	local = withDerivedLocalMediaIDs(local)
 	if plan.Site != site.X || len(plan.Thread) <= len(local.Thread) {
 		return false
 	}
@@ -4248,10 +4274,14 @@ func isSafeXThreadAppend(local library.ItemMetadata, plan WorkDownloadPlan) bool
 				continue
 			}
 			pID := library.SanitizeMediaToken(pp.MediaID)
-			if lMediaID != "" && pID != "" {
-				if lMediaID == pID {
+			remURLs := planPageRemoteURLs(pp)
+			if lMediaID != "" {
+				if library.MediaIDsMatch(string(site.X), lMediaID, pID, remURLs...) {
 					return true
 				}
+				continue
+			}
+			if pID != "" {
 				continue
 			}
 			if !durationChangedSubstantively(local.Duration, pp.DurationSec) {
@@ -4303,14 +4333,15 @@ func isSafeXThreadAppend(local library.ItemMetadata, plan WorkDownloadPlan) bool
 	for i := range local.NotePages {
 		lp := local.NotePages[i]
 		pp := alignedPlanPages[i]
-		lID := library.SanitizeMediaToken(lp.MediaID)
+		lID := library.NotePageMediaID(local, i)
 		pID := library.SanitizeMediaToken(pp.MediaID)
-		if lID != "" && pID != "" && lID != pID {
+		remURLs := planPageRemoteURLs(pp)
+		if lID != "" && library.MediaIDsConflict(string(site.X), lID, pID, remURLs...) {
 			return false
 		}
 		lKind := normalizeComparablePageKind(site.X, lp.Kind, lp.GIF)
 		pKind := normalizeComparablePageKind(site.X, pp.Kind, strings.EqualFold(pp.Kind, "gif") || strings.EqualFold(pp.Kind, "animated_gif"))
-		if lKind != pKind && !(lKind == "image" && pKind == "motion" && (lID == "" || pID == "" || lID == pID)) && lKind != "unknown" {
+		if lKind != pKind && !(lKind == "image" && pKind == "motion" && (lID == "" || pID == "" || library.MediaIDsMatch(string(site.X), lID, pID, remURLs...))) && lKind != "unknown" {
 			return false
 		}
 	}
@@ -4382,20 +4413,17 @@ func buildPlanPageSourceKeySet(page PlannedNotePage) map[string]bool {
 // expand/shift and no identity conflicts exist) so verified local files can be
 // copied into stageDir without data loss or cross-slot misassignment.
 func findReusableLocalPage(localMeta library.ItemMetadata, plan WorkDownloadPlan, page PlannedNotePage, pageIdx int, isConflictReplace bool) (library.NotePageRecord, bool) {
+	localMeta = withDerivedLocalMediaIDs(localMeta)
 	pID := library.SanitizeMediaToken(page.MediaID)
-	// 1. Exact MediaID match on NotePages, then fallback to AssetIDs[i] for legacy lp.MediaID == "".
-	if pID != "" {
-		for _, lp := range localMeta.NotePages {
-			if library.SanitizeMediaToken(lp.MediaID) == pID {
-				return lp, true
-			}
-		}
+	remURLs := planPageRemoteURLs(page)
+	// 1. Site-aware MediaID match on NotePages (including offline-derived X/Weibo/Douyin tokens).
+	if pID != "" || len(remURLs) > 0 {
 		for i, lp := range localMeta.NotePages {
-			if lp.MediaID != "" || i >= len(localMeta.AssetIDs) {
-				continue
-			}
-			if library.SanitizeMediaToken(localMeta.AssetIDs[i]) == pID && pageKindMatchesForReuse(plan.Site, lp, page) {
-				return lp, true
+			lID := library.NotePageMediaID(localMeta, i)
+			if lID != "" && library.MediaIDsMatch(string(plan.Site), lID, pID, remURLs...) {
+				if library.SanitizeMediaToken(lp.MediaID) != "" || pageKindMatchesForReuse(plan.Site, lp, page) {
+					return lp, true
+				}
 			}
 		}
 	}
@@ -4404,11 +4432,8 @@ func findReusableLocalPage(localMeta library.ItemMetadata, plan WorkDownloadPlan
 	planURLKeys := buildPlanPageSourceKeySet(page)
 	if len(planURLKeys) > 0 {
 		for i, lp := range localMeta.NotePages {
-			lID := library.SanitizeMediaToken(lp.MediaID)
-			if lID == "" && i < len(localMeta.AssetIDs) {
-				lID = library.SanitizeMediaToken(localMeta.AssetIDs[i])
-			}
-			if lID != "" && pID != "" && lID != pID {
+			lID := library.NotePageMediaID(localMeta, i)
+			if lID != "" && library.MediaIDsConflict(string(plan.Site), lID, pID, remURLs...) {
 				continue
 			}
 			if !pageKindMatchesForReuse(plan.Site, lp, page) {
@@ -4421,17 +4446,13 @@ func findReusableLocalPage(localMeta library.ItemMetadata, plan WorkDownloadPlan
 	}
 
 	// 2.5. Unique duration match for legacy video pages lacking MediaID/AssetID/Source on expanded plans.
-	if normalizeComparablePageKind(plan.Site, page.Kind, strings.EqualFold(page.Kind, "gif") || strings.EqualFold(page.Kind, "animated_gif")) == "video" && page.DurationSec > 0 {
+	if normalizeComparablePageKind(plan.Site, page.Kind, strings.EqualFold(page.Kind, "gif") || strings.EqualFold(page.Kind, "animated_gif")) == "video" && page.DurationSec > 0 &&
+		!(library.IsMediaIDProtectedSite(string(plan.Site)) && pID != "") {
 		var durMatch library.NotePageRecord
 		durMatches := 0
 		for i, lp := range localMeta.NotePages {
-			if lp.MediaID != "" || lp.Duration <= 0 || !pageKindMatchesForReuse(plan.Site, lp, page) {
+			if library.NotePageMediaID(localMeta, i) != "" || lp.Duration <= 0 || !pageKindMatchesForReuse(plan.Site, lp, page) {
 				continue
-			}
-			if i < len(localMeta.AssetIDs) && pID != "" {
-				if aID := library.SanitizeMediaToken(localMeta.AssetIDs[i]); aID != "" && aID != pID {
-					continue
-				}
 			}
 			if len(planURLKeys) > 0 {
 				if lSrc := localPageSourceKey(localMeta, lp); lSrc != "" && !planURLKeys[lSrc] {
@@ -4477,13 +4498,8 @@ func findReusableLocalPage(localMeta library.ItemMetadata, plan WorkDownloadPlan
 	// and neither AssetIDs nor Source URL contradicts page identity.
 	if !isConflictReplace && len(localMeta.NotePages) == len(plan.Pages) {
 		for i, lp := range localMeta.NotePages {
-			if lp.Index != pageIdx || lp.MediaID != "" {
+			if lp.Index != pageIdx || library.NotePageMediaID(localMeta, i) != "" {
 				continue
-			}
-			if i < len(localMeta.AssetIDs) {
-				if aID := library.SanitizeMediaToken(localMeta.AssetIDs[i]); aID != "" && pID != "" && aID != pID {
-					continue
-				}
 			}
 			if len(planURLKeys) > 0 {
 				if lSrc := localPageSourceKey(localMeta, lp); lSrc != "" && !planURLKeys[lSrc] {
@@ -4660,4 +4676,262 @@ func preserveValidOriginSnapshot(candidate, prev *library.ItemOrigin, isConflict
 // is never overwritten by Origin.Unavailable == true or nil during safe upgrades.
 func preserveValidLocalOrigin(candidate *library.ItemOrigin, previous library.ItemMetadata, isConflictReplace bool) (*library.ItemOrigin, bool) {
 	return preserveValidOriginSnapshot(candidate, previous.Origin, isConflictReplace, false, 0)
+}
+
+func withDerivedLocalMediaIDs(local library.ItemMetadata) library.ItemMetadata {
+	if !library.IsMediaIDProtectedSite(local.Site) {
+		return local
+	}
+	cp := local
+	if len(local.AssetIDs) > 0 {
+		cp.AssetIDs = append([]string(nil), local.AssetIDs...)
+	}
+	if local.DouyinVideo != nil {
+		dv := *local.DouyinVideo
+		cp.DouyinVideo = &dv
+	}
+	if len(local.NotePages) > 0 {
+		cp.NotePages = make([]library.NotePageRecord, len(local.NotePages))
+		for i, np := range local.NotePages {
+			if np.VideoInfo != nil {
+				vi := *np.VideoInfo
+				np.VideoInfo = &vi
+			}
+			cp.NotePages[i] = np
+		}
+	}
+	_, _ = library.DeriveMissingMediaIDsFromDiskIfMissing(&cp)
+	return cp
+}
+
+func planSingleVideoRemoteURLs(plan WorkDownloadPlan) []string {
+	total := len(plan.VideoURLs) + len(plan.OriginalURLs) + len(plan.CoverURLs)
+	if total == 0 {
+		return nil
+	}
+	out := make([]string, 0, total)
+	out = append(out, plan.VideoURLs...)
+	out = append(out, plan.OriginalURLs...)
+	out = append(out, plan.CoverURLs...)
+	return out
+}
+
+func planPageRemoteURLs(pp PlannedNotePage) []string {
+	total := len(pp.ImageURLs) + len(pp.VideoURLs) + len(pp.OriginalURLs)
+	if total == 0 {
+		return nil
+	}
+	out := make([]string, 0, total)
+	out = append(out, pp.ImageURLs...)
+	out = append(out, pp.VideoURLs...)
+	out = append(out, pp.OriginalURLs...)
+	return out
+}
+
+func planAssetsMatchLocalAssets(siteID site.ID, local library.ItemMetadata, plan WorkDownloadPlan, planAssets []string) bool {
+	comparePlanAssets := planAssets
+	if local.Article != nil && plan.Article != nil &&
+		len(local.NotePages) > 0 && len(local.NotePages) == len(plan.Pages) &&
+		len(local.AssetIDs) == len(local.NotePages) && len(planAssets) > len(plan.Pages) {
+		comparePlanAssets = planAssets[:len(plan.Pages)]
+	}
+	if len(local.AssetIDs) != len(comparePlanAssets) {
+		return false
+	}
+	for i := range local.AssetIDs {
+		var remURLs []string
+		if i < len(plan.Pages) {
+			remURLs = planPageRemoteURLs(plan.Pages[i])
+		} else if len(plan.Pages) == 0 && i == 0 {
+			remURLs = planSingleVideoRemoteURLs(plan)
+		}
+		if !library.MediaIDsMatch(string(siteID), local.AssetIDs[i], comparePlanAssets[i], remURLs...) {
+			return false
+		}
+	}
+	return true
+}
+
+func localSingleVideoWouldBeReplacedByPlan(local library.ItemMetadata, plan WorkDownloadPlan) bool {
+	if !mediaIsValidOrLocallyModified(local, "video.mp4") {
+		return false
+	}
+	if planUpgradesSingleVideo(local, plan) {
+		return true
+	}
+	if plan.Site == site.X && xSingleVideoNeedsUpgrade(local, plan) {
+		return true
+	}
+	return false
+}
+
+func localSingleVideoDimsDifferFromPlan(local library.ItemMetadata, plan WorkDownloadPlan) bool {
+	if local.DouyinVideo == nil || !mediaIsValidOrLocallyModified(local, "video.mp4") {
+		return false
+	}
+	if plan.Width <= 0 || plan.Height <= 0 {
+		return false
+	}
+	lw, lh := local.DouyinVideo.Width, local.DouyinVideo.Height
+	if lw <= 0 || lh <= 0 {
+		if mf, ok := findMediaFileByPath(local.Media, "video.mp4"); ok {
+			lw = firstPositiveInt(lw, mf.Width)
+			lh = firstPositiveInt(lh, mf.Height)
+		}
+	}
+	if lw <= 0 || lh <= 0 {
+		return false
+	}
+	return lw != plan.Width || lh != plan.Height
+}
+
+func localPageHasValidNonPlaceholderMedia(local library.ItemMetadata, lp library.NotePageRecord, siteID site.ID, pp PlannedNotePage) bool {
+	if lp.Video != "" && mediaIsValidOrLocallyModified(local, lp.Video) {
+		return true
+	}
+	if lp.Motion != "" && mediaIsValidOrLocallyModified(local, lp.Motion) {
+		return true
+	}
+	if lp.Image != "" && mediaIsValidOrLocallyModified(local, lp.Image) {
+		if siteID == site.Weibo {
+			firstURL := ""
+			if len(pp.ImageURLs) > 0 {
+				firstURL = pp.ImageURLs[0]
+			}
+			isGIF := lp.GIF || strings.EqualFold(pp.Kind, "gif") || strings.EqualFold(pp.Kind, "animated_gif")
+			if IsWeiboLocalPlaceholderImage(local.ItemDir, lp.Image, firstURL, pp.Width, pp.Height, isGIF) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func localPageDimsDifferFromPlan(local library.ItemMetadata, lp library.NotePageRecord, siteID site.ID, pp PlannedNotePage) bool {
+	lKind := normalizeComparablePageKind(siteID, lp.Kind, lp.GIF)
+	if lKind == "video" {
+		rw, rh := pp.effectiveVideoDims()
+		if rw <= 0 || rh <= 0 {
+			return false
+		}
+		lw, lh := 0, 0
+		if lp.VideoInfo != nil {
+			lw, lh = lp.VideoInfo.Width, lp.VideoInfo.Height
+		}
+		lw = firstPositiveInt(lw, lp.Width)
+		lh = firstPositiveInt(lh, lp.Height)
+		if (lw <= 0 || lh <= 0) && lp.Video != "" {
+			if mf, ok := findMediaFileByPath(local.Media, lp.Video); ok {
+				lw = firstPositiveInt(lw, mf.Width)
+				lh = firstPositiveInt(lh, mf.Height)
+			}
+		}
+		return lw > 0 && lh > 0 && (lw != rw || lh != rh)
+	}
+	if lp.Image == "" || pp.Width <= 0 || pp.Height <= 0 || !mediaIsValidOrLocallyModified(local, lp.Image) {
+		return false
+	}
+	mf, _ := findMediaFileByPath(local.Media, lp.Image)
+	mw := firstPositiveInt(lp.Width, mf.Width)
+	mh := firstPositiveInt(lp.Height, mf.Height)
+	var dw, dh int
+	if local.ItemDir != "" {
+		if full, err := library.ResolveItemPathRead(local.ItemDir, lp.Image); err == nil {
+			if w, h, ok := DecodeImageDimensions(full); ok {
+				dw, dh = w, h
+			}
+		}
+	}
+	if mw <= 0 && mh <= 0 && dw <= 0 && dh <= 0 {
+		return false
+	}
+	if mw > 0 && mh > 0 && mw == pp.Width && mh == pp.Height {
+		return false
+	}
+	if dw > 0 && dh > 0 && dw == pp.Width && dh == pp.Height {
+		return false
+	}
+	return true
+}
+
+func planPageWouldReplaceUnverifiedLocalPage(local library.ItemMetadata, lp library.NotePageRecord, siteID site.ID, pp PlannedNotePage) bool {
+	pageKind := strings.ToLower(strings.TrimSpace(pp.Kind))
+	if lp.Video != "" && mediaIsValidOrLocallyModified(local, lp.Video) {
+		switch siteID {
+		case site.Douyin:
+			if lp.VideoInfo != nil {
+				if notePageVideoNeedsUpgrade(lp.VideoInfo, pp) {
+					return true
+				}
+			} else if local.CacheStandardVersion < library.DouyinCacheStandardVersion {
+				vidW, vidH := pp.effectiveVideoDims()
+				localPixels := int64(lp.Width) * int64(lp.Height)
+				remotePixels := int64(vidW) * int64(vidH)
+				if len(pp.OriginalURLs) > 0 || (localPixels > 0 && remotePixels > localPixels) {
+					return true
+				}
+			}
+		case site.Weibo:
+			if lp.GIF && lp.Image == "" && (pageKind == "gif" || pageKind == "animated_gif") && hasWeiboGIFCandidateURL(pp.ImageURLs) {
+				return true
+			}
+			if notePageVideoNeedsUpgradeOpts(site.Weibo, local.ItemDir, lp.VideoInfo, pp, true) {
+				return true
+			}
+		case site.X:
+			if !lp.GIF && pageKind != "gif" && pageKind != "animated_gif" {
+				if lp.VideoInfo == nil || xNotePageVideoNeedsUpgrade(lp.VideoInfo, pp) {
+					return true
+				}
+			}
+		}
+	}
+	if lp.Motion != "" && mediaIsValidOrLocallyModified(local, lp.Motion) && siteID == site.Douyin {
+		if lp.VideoInfo != nil {
+			if notePageVideoNeedsUpgrade(lp.VideoInfo, pp) {
+				return true
+			}
+		} else if local.CacheStandardVersion < library.DouyinCacheStandardVersion && (len(pp.OriginalURLs) > 0 || len(pp.VideoURLs) > 0) {
+			return true
+		}
+	}
+	if lp.Image != "" && mediaIsValidOrLocallyModified(local, lp.Image) && len(pp.ImageURLs) > 0 {
+		mf, _ := findMediaFileByPath(local.Media, lp.Image)
+		localFull, _ := library.ResolveItemPathRead(local.ItemDir, lp.Image)
+		effW := firstPositiveInt(mf.Width, lp.Width)
+		effH := firstPositiveInt(mf.Height, lp.Height)
+		switch siteID {
+		case site.Weibo:
+			firstURL := pp.ImageURLs[0]
+			isGIF := lp.GIF || pageKind == "gif" || pageKind == "animated_gif"
+			if IsWeiboLocalPlaceholderImage(local.ItemDir, lp.Image, firstURL, pp.Width, pp.Height, isGIF) {
+				return false
+			}
+			if (pageKind == "gif" || pageKind == "animated_gif") && !strings.EqualFold(filepath.Ext(lp.Image), ".gif") {
+				return true
+			}
+			if weiboImageSlotShouldAttemptUpgradeOpts(local, mf, lp.Image, lp.Width, lp.Height, lp.CheckedWidth, lp.CheckedHeight, pp.ImageURLs, pp.Width, pp.Height, false, true) {
+				return true
+			}
+		case site.Douyin:
+			if ShouldUpgradeLocalImageSlot(
+				localFull, lp.Image, mf.Source, effW, effH,
+				pp.ImageURLs, pp.Width, pp.Height,
+				douyinImageSlotUpgradeOptions(local.CacheStandardVersion, pp.ImageURLs),
+			) {
+				return true
+			}
+		case site.X:
+			cands := buildXImageCandidateURLs(pp.ImageURLs)
+			if ShouldUpgradeLocalImageSlot(
+				localFull, lp.Image, mf.Source, effW, effH,
+				cands, pp.Width, pp.Height,
+				XImageSlotUpgradeOptions(local.CacheStandardVersion, cands, false),
+			) {
+				return true
+			}
+		}
+	}
+	return false
 }

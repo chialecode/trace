@@ -373,6 +373,10 @@ func (m *Manager) executeXSingleVideoTask(
 	cfg := m.dlSettings
 	m.mu.Unlock()
 
+	if exists {
+		previous = withDerivedLocalMediaIDs(previous)
+	}
+
 	hasProtectedLocal := exists && localHasProtectedContent(previous)
 	mode := effectiveConflictResolution(ctx, t.ConflictResolution, plan.ConflictResolution)
 	forceOverwrite := effectiveForceOverwrite(ctx, t.Source, t.ForceOverwrite, plan.ForceOverwrite)
@@ -453,6 +457,8 @@ func (m *Manager) executeXSingleVideoTask(
 
 		var v2Media []library.MediaFile
 		var v2Missing []library.MissingRecord
+		unverifiedLocalVideo := !isConflict && !forceOverwrite && mode == "" &&
+			library.SingleVideoMediaID(previous) == "" && mediaIsValidOrLocallyModified(previous, "video.mp4")
 		localCoverPath := ""
 		for _, mf := range previous.Media {
 			if mf.Role == "cover" && mediaIsValid(previous, mf.Path) {
@@ -465,8 +471,8 @@ func (m *Manager) executeXSingleVideoTask(
 			refreshCover := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
 				return buildXImageCandidateURLs(fresh.CoverURLs), nil
 			})
-			if coverMedia, cErr := m.stageOrUpgradeXImageSlot(
-				ctx, &stageSub, stageDir, previous, false, true, !isConflict && localCoverPath != "", isConflict, forceOverwrite,
+			if coverMedia, cErr := m.stageOrUpgradeXImageSlotGuarded(
+				ctx, &stageSub, stageDir, previous, false, true, !isConflict && localCoverPath != "", isConflict, forceOverwrite, !unverifiedLocalVideo,
 				"cover", "cover", localCoverPath, 0, 0, coverCandidates, 0, 0, true, plan.Transport, refreshCover,
 			); cErr == nil && coverMedia != nil {
 				coverMedia.FromOrigin = plan.VideoFromOrigin
@@ -483,8 +489,9 @@ func (m *Manager) executeXSingleVideoTask(
 		videoRel := "video.mp4"
 		var dvInfo *library.DouyinVideoInfo
 		durSec := plan.DurationSec
-		sameMediaID := previous.DouyinVideo != nil && previous.DouyinVideo.MediaID != "" && plan.MediaID != "" &&
-			library.SanitizeMediaToken(previous.DouyinVideo.MediaID) == library.SanitizeMediaToken(plan.MediaID)
+		localVideoID := library.SingleVideoMediaID(previous)
+		sameMediaID := localVideoID != "" &&
+			library.MediaIDsMatch("x", localVideoID, plan.MediaID, planSingleVideoRemoteURLs(plan)...)
 
 		prevVidW, prevVidH := 0, 0
 		if previous.DouyinVideo != nil {
@@ -497,16 +504,22 @@ func (m *Manager) executeXSingleVideoTask(
 			}
 		}
 
-		if !isConflict && !forceOverwrite && (!xSingleVideoNeedsUpgrade(previous, plan) || len(progressiveURLs) == 0) && mediaIsValid(previous, videoRel) {
-			copied, cErr := copyLocalMediaToStageAs(previous, videoRel, videoRel, "video", stageDir)
+		if !isConflict && !forceOverwrite && ((unverifiedLocalVideo && mediaIsValidOrLocallyModified(previous, videoRel)) || ((!xSingleVideoNeedsUpgrade(previous, plan) || len(progressiveURLs) == 0) && mediaIsValid(previous, videoRel))) {
+			var copied *library.MediaFile
+			var cErr error
+			if unverifiedLocalVideo {
+				copied, cErr = copyLocalMediaToStageAllowModified(previous, videoRel, videoRel, "video", stageDir)
+			} else {
+				copied, cErr = copyLocalMediaToStageAs(previous, videoRel, videoRel, "video", stageDir)
+			}
 			if cErr != nil {
 				return cErr
 			}
 			v2Media = append(v2Media, *copied)
 			if previous.DouyinVideo != nil {
 				cp := *previous.DouyinVideo
-				if cp.MediaID == "" {
-					cp.MediaID = library.SanitizeMediaToken(plan.MediaID)
+				if cleanPlanID := library.SanitizeMediaToken(plan.MediaID); cleanPlanID != "" && (cp.MediaID == "" || library.IsDerivedXURLMediaID(cp.MediaID)) {
+					cp.MediaID = cleanPlanID
 				}
 				dvInfo = &cp
 			}
@@ -873,6 +886,10 @@ func (m *Manager) executeXPostTask(
 	cfg := m.dlSettings
 	m.mu.Unlock()
 
+	if exists {
+		previous = withDerivedLocalMediaIDs(previous)
+	}
+
 	hasProtectedLocal := exists && localHasProtectedContent(previous)
 	mode := effectiveConflictResolution(ctx, t.ConflictResolution, plan.ConflictResolution)
 	forceOverwrite := effectiveForceOverwrite(ctx, t.Source, t.ForceOverwrite, plan.ForceOverwrite)
@@ -1123,11 +1140,13 @@ func (m *Manager) executeXPostTask(
 			}
 		}
 		prefix := fmt.Sprintf("images/%02d", pageIdx)
-		cleanPageMediaID := library.SanitizeMediaToken(page.MediaID)
 		reusableLP, canReuseLocal := findReusableLocalPage(previous, plan, page, pageIdx, isConflict)
 		if forceOverwrite {
 			canReuseLocal = false
 		}
+		cleanPageMediaID := firstNonEmptyStr(library.SanitizeMediaToken(page.MediaID), library.SanitizeMediaToken(reusableLP.MediaID))
+		unverifiedLocalSlot := hasProtectedLocal && !isConflict && !forceOverwrite && mode == "" && canReuseLocal &&
+			library.SanitizeMediaToken(reusableLP.MediaID) == ""
 		pageKind := strings.ToLower(strings.TrimSpace(page.Kind))
 		if pageKind == "animated_gif" {
 			pageKind = "gif"
@@ -1158,8 +1177,8 @@ func (m *Manager) executeXPostTask(
 				}
 				return nil, nil
 			})
-			imgMedia, imgErr := m.stageOrUpgradeXImageSlot(
-				ctx, workTask, workDir, previous, exists, hasProtectedLocal, canReuseLocal, isConflict, forceOverwrite,
+			imgMedia, imgErr := m.stageOrUpgradeXImageSlotGuarded(
+				ctx, workTask, workDir, previous, exists, hasProtectedLocal, canReuseLocal, isConflict, forceOverwrite, !unverifiedLocalSlot,
 				"image", prefix, reusableLP.Image, reusableLP.Width, reusableLP.Height, imgCandidates, page.Width, page.Height, false, plan.Transport, refreshImg,
 			)
 			if imgErr != nil {
@@ -1199,8 +1218,8 @@ func (m *Manager) executeXPostTask(
 					return nil, nil
 				})
 				// GIF poster covers pass 0,0 (never video/GIF dims) so cover manifest dims reflect real cover pixels.
-				coverMedia, cErr := m.stageOrUpgradeXImageSlot(
-					ctx, workTask, workDir, previous, exists, hasProtectedLocal, canReuseLocal, isConflict, forceOverwrite,
+				coverMedia, cErr := m.stageOrUpgradeXImageSlotGuarded(
+					ctx, workTask, workDir, previous, exists, hasProtectedLocal, canReuseLocal, isConflict, forceOverwrite, !unverifiedLocalSlot,
 					"cover", prefix, reusableLP.Cover, 0, 0, coverCandidates, 0, 0, true, plan.Transport, refreshPageCover,
 				)
 				if cErr != nil {
@@ -1329,8 +1348,8 @@ func (m *Manager) executeXPostTask(
 					return nil, nil
 				})
 				// Video poster covers pass 0,0 (never video dims) so cover manifest dims reflect real cover pixels.
-				coverMedia, cErr := m.stageOrUpgradeXImageSlot(
-					ctx, workTask, workDir, previous, exists, hasProtectedLocal, canReuseLocal, isConflict, forceOverwrite,
+				coverMedia, cErr := m.stageOrUpgradeXImageSlotGuarded(
+					ctx, workTask, workDir, previous, exists, hasProtectedLocal, canReuseLocal, isConflict, forceOverwrite, !unverifiedLocalSlot,
 					"cover", prefix, reusableLP.Cover, 0, 0, coverCandidates, 0, 0, true, plan.Transport, refreshPageCover,
 				)
 				if cErr != nil {
@@ -1396,7 +1415,7 @@ func (m *Manager) executeXPostTask(
 					prevPageH = firstPositiveInt(prevPageH, prevMF.Height)
 				}
 			}
-			pageUpgradesLocal := reusableLP.VideoInfo == nil || xNotePageVideoNeedsUpgrade(reusableLP.VideoInfo, page)
+			pageUpgradesLocal := !unverifiedLocalSlot && (reusableLP.VideoInfo == nil || xNotePageVideoNeedsUpgrade(reusableLP.VideoInfo, page))
 			if hasProtectedLocal && !isConflict && canReuseLocal && reusableLP.Video != "" && !pageUpgradesLocal {
 				vidMedia, _ = copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir)
 				if vidMedia != nil {
@@ -2065,6 +2084,33 @@ func (m *Manager) stageOrUpgradeXImageSlot(
 	transport site.MediaTransportSpec,
 	refreshURLs func() ([]string, error),
 ) (*library.MediaFile, error) {
+	return m.stageOrUpgradeXImageSlotGuarded(
+		ctx, t, workDir, previous, exists, hasProtectedLocal, canReuseLocal, isConflict, forceOverwrite, true,
+		role, dstStem, localRel, localW, localH, candidateURLs, plannedW, plannedH, isCover, transport, refreshURLs,
+	)
+}
+
+func (m *Manager) stageOrUpgradeXImageSlotGuarded(
+	ctx context.Context,
+	t *Task,
+	workDir string,
+	previous library.ItemMetadata,
+	exists bool,
+	hasProtectedLocal bool,
+	canReuseLocal bool,
+	isConflict bool,
+	forceOverwrite bool,
+	allowUpgrade bool,
+	role string,
+	dstStem string,
+	localRel string,
+	localW, localH int,
+	candidateURLs []string,
+	plannedW, plannedH int,
+	isCover bool,
+	transport site.MediaTransportSpec,
+	refreshURLs func() ([]string, error),
+) (*library.MediaFile, error) {
 	upgradeOpts := XImageSlotUpgradeOptions(previous.CacheStandardVersion, candidateURLs, isCover)
 	if !hasProtectedLocal {
 		return m.cacheSniffedImageWithUpgradeOpts(
@@ -2078,7 +2124,7 @@ func (m *Manager) stageOrUpgradeXImageSlot(
 		localFull, _ := library.ResolveItemPath(previous.ItemDir, localRel)
 		effLocalW := firstPositiveInt(localMF.Width, localW)
 		effLocalH := firstPositiveInt(localMF.Height, localH)
-		shouldUpgrade := ShouldUpgradeLocalImageSlot(
+		shouldUpgrade := allowUpgrade && ShouldUpgradeLocalImageSlot(
 			localFull,
 			localRel,
 			localMF.Source,
