@@ -108,8 +108,15 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 	}
 
 	pendingMap := make(map[string]bool, len(pending))
+	pendingDirs := make(map[string]bool, len(pending))
 	for _, p := range pending {
 		pendingMap[p.ItemKey] = true
+		if ck := canonicalPendingItemKey(p.ItemKey); ck != "" {
+			pendingMap[ck] = true
+		}
+		if cleanDir := filepath.Clean(strings.TrimSpace(p.ItemDir)); cleanDir != "" && cleanDir != "." {
+			pendingDirs[pathKey(cleanDir)] = true
+		}
 	}
 
 	if walkHook != nil {
@@ -155,26 +162,33 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 			}
 			report.Scanned++
 
+			itemDir := filepath.Dir(path)
+			inPendingDir := pendingDirs[pathKey(itemDir)]
 			raw, rErr := os.ReadFile(path)
 			if rErr != nil {
-				if os.IsNotExist(rErr) {
+				if os.IsNotExist(rErr) || inPendingDir {
 					return nil
 				}
 				return rErr
 			}
 			meta, pErr := ParseItemMetadata(raw)
 			if pErr != nil {
+				if inPendingDir {
+					// Keep unreadable/corrupt item.json untouched inside a pending-delete
+					// directory so deferred cleanup sees it as uncertain and never deletes
+					// media files in this directory (#296).
+					return nil
+				}
 				backup, bErr := storage.BackupCorruptFile(path)
 				if bErr == nil && backup != "" {
 					report.CorruptBackedUp = append(report.CorruptBackedUp, backup)
 				}
 				return bErr
 			}
-			if pendingMap[meta.ItemKey] || seenKeys[meta.ItemKey] {
+			if seenKeys[meta.ItemKey] {
 				return nil
 			}
 
-			itemDir := filepath.Dir(path)
 			if _, err := EnsureWithinRoot(root, itemDir); err != nil {
 				return err
 			}
@@ -258,15 +272,15 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 		currentPending = make(map[string]bool, len(latestPending))
 		for _, p := range latestPending {
 			currentPending[p.ItemKey] = true
+			if ck := canonicalPendingItemKey(p.ItemKey); ck != "" {
+				currentPending[ck] = true
+			}
 		}
 	}
 
 	toUpsert := make([]scannedItem, 0, len(discovered))
 	for _, sc := range discovered {
 		k := sc.meta.ItemKey
-		if currentPending[k] {
-			continue
-		}
 		if mutatedDuringWalk {
 			if prev, wasInPrev := previous[k]; wasInPrev {
 				cur, stillInCur := current[k]
@@ -276,6 +290,10 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 				}
 			} else if _, nowInCur := current[k]; nowInCur {
 				// Created by a concurrent SaveItem/AddLibraryRoot while we walked.
+				continue
+			}
+			// If a concurrent Delete removed item.json while we walked, never resurrect it.
+			if _, statErr := os.Lstat(sc.path); os.IsNotExist(statErr) {
 				continue
 			}
 			// Even if a concurrent SaveItem wrote identical SQLite metadata while
@@ -322,6 +340,12 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 	}
 
 	if len(toUpsert) == 0 && len(toDelete) == 0 {
+		if s.pendingDeletesDeferred {
+			if err := s.cleanupPendingDeletesLocked(); err != nil {
+				return report, err
+			}
+			s.pendingDeletesDeferred = false
+		}
 		return report, nil
 	}
 
@@ -358,6 +382,12 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 		return report, err
 	}
 	s.mutationSeq++
+	if s.pendingDeletesDeferred {
+		if err := s.cleanupPendingDeletesLocked(); err != nil {
+			return report, err
+		}
+		s.pendingDeletesDeferred = false
+	}
 	return report, nil
 }
 

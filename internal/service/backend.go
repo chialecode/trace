@@ -276,7 +276,10 @@ func NewBackend(opts Options) (*Backend, error) {
 		return nil, err
 	}
 
-	libStore, err := library.OpenWithDataDir(db, curSettings.CacheDir, loc.DataDir)
+	needsRebuild := dbRec || dbWasMissing
+	libStore, err := library.OpenWithOptions(db, curSettings.CacheDir, loc.DataDir, library.OpenOptions{
+		DeferPendingDeletes: needsRebuild,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -290,8 +293,9 @@ func NewBackend(opts Options) (*Backend, error) {
 	}
 
 	// If SQLite was recreated or did not exist on disk before startup, scan CacheDir to rebuild index from item.json files.
-	if dbRec || dbWasMissing {
-		if rep, rErr := libStore.RebuildIndex(); rErr == nil && len(rep.CorruptBackedUp) > 0 {
+	// Pending-delete cleanup was deferred on open and runs automatically only after RebuildIndex succeeds (#296).
+	if needsRebuild {
+		if rep, _ := libStore.RebuildIndex(); len(rep.CorruptBackedUp) > 0 {
 			corruptBackups = append(corruptBackups, rep.CorruptBackedUp...)
 		}
 	}

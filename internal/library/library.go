@@ -39,21 +39,31 @@ type ChangedItem struct {
 	Files   []string `json:"files,omitempty"` // manifest paths that are missing or changed
 }
 
+// OpenOptions configures startup behavior when opening a library Store.
+type OpenOptions struct {
+	// DeferPendingDeletes delays executing pending-deletes.json cleanup until
+	// after index rebuild completes (e.g. when library.db was newly created or
+	// recovered empty from corruption). The ledger is still validated on open so
+	// a corrupt pending-deletes.json fails fast without being overwritten.
+	DeferPendingDeletes bool
+}
+
 // Store manages the local cache library (item.json files + SQLite index + unified feed).
 type Store struct {
-	rebuildMu          sync.Mutex
-	mu                 sync.RWMutex
-	mutationSeq        uint64
-	db                 *sql.DB
-	cacheDir           string
-	dataDir            string
-	extraRoots         []string
-	rootsFilePath      string
-	pendingDeletesPath string
-	node               *ItemNode
-	onSaved            []func(ItemMetadata)
-	onRebuildWalk      func()
-	allowMovedFiles    bool
+	rebuildMu              sync.Mutex
+	mu                     sync.RWMutex
+	mutationSeq            uint64
+	db                     *sql.DB
+	cacheDir               string
+	dataDir                string
+	extraRoots             []string
+	rootsFilePath          string
+	pendingDeletesPath     string
+	pendingDeletesDeferred bool
+	node                   *ItemNode
+	onSaved                []func(ItemMetadata)
+	onRebuildWalk          func()
+	allowMovedFiles        bool
 }
 
 // Open initializes the library SQLite schema in db and sets the active cacheDir.
@@ -63,17 +73,23 @@ func Open(db *sql.DB, cacheDir string) (*Store, error) {
 
 // OpenWithDataDir initializes the library Store with an explicit dataDir for library-roots.json and pending-deletes.json.
 func OpenWithDataDir(db *sql.DB, cacheDir, dataDir string) (*Store, error) {
+	return OpenWithOptions(db, cacheDir, dataDir, OpenOptions{})
+}
+
+// OpenWithOptions initializes the library Store with an explicit dataDir and startup options.
+func OpenWithOptions(db *sql.DB, cacheDir, dataDir string, opts OpenOptions) (*Store, error) {
 	cleanCache := filepath.Clean(cacheDir)
 	cleanData := filepath.Clean(dataDir)
 	if dataDir == "" {
 		cleanData = filepath.Dir(cleanCache)
 	}
 	s := &Store{
-		db:                 db,
-		cacheDir:           cleanCache,
-		dataDir:            cleanData,
-		rootsFilePath:      filepath.Join(cleanData, "library-roots.json"),
-		pendingDeletesPath: filepath.Join(cleanData, "pending-deletes.json"),
+		db:                     db,
+		cacheDir:               cleanCache,
+		dataDir:                cleanData,
+		rootsFilePath:          filepath.Join(cleanData, "library-roots.json"),
+		pendingDeletesPath:     filepath.Join(cleanData, "pending-deletes.json"),
+		pendingDeletesDeferred: opts.DeferPendingDeletes,
 	}
 	if err := s.initSchema(); err != nil {
 		return nil, err
@@ -84,8 +100,14 @@ func OpenWithDataDir(db *sql.DB, cacheDir, dataDir string) (*Store, error) {
 	if err := s.saveRootsLocked(); err != nil {
 		return nil, err
 	}
-	if err := s.cleanupPendingDeletesLocked(); err != nil {
-		return nil, err
+	if s.pendingDeletesDeferred {
+		if _, err := s.readPendingDeletesLocked(); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := s.cleanupPendingDeletesLocked(); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.recoverInterruptedSwapsLocked(); err != nil {
 		return nil, err
