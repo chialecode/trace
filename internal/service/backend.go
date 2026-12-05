@@ -773,6 +773,7 @@ func NewBackend(opts Options) (*Backend, error) {
 			b.bgWg.Add(1)
 			go b.runRuntimeHeartbeat(bgCtx)
 		}
+		b.repairPlaceholderAuthorNamesAsync()
 		b.bgWg.Add(1)
 		go func() { defer b.bgWg.Done(); _, _ = b.BootstrapAuth(bgCtx) }()
 	}
