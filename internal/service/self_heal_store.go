@@ -55,6 +55,12 @@ const (
 	// probe/recheck, releasing Gate B & C once and seeding quality_recheck).
 	selfHealMarkerStockBiliProbedRecheckSeedV1 = "stock_bili_probed_recheck_seed_v1"
 
+	// selfHealMarkerStockDyWbRetryRecheckSeedV1 gates the one-time startup stock
+	// self-heal pass for issue #299 (offline read-only scan of Douyin items with
+	// legacy OriginalState=="unavailable" && OriginalStateReason=="" and Weibo
+	// items with Checked* missing reason/time, seeding quality_recheck once).
+	selfHealMarkerStockDyWbRetryRecheckSeedV1 = "stock_dy_wb_retry_recheck_seed_v1"
+
 	// QuarantineNoticeSourceSwapRecovery identifies quarantine notices produced
 	// by interrupted swap recovery / startup self-heal (#291).
 	QuarantineNoticeSourceSwapRecovery = "swap_recovery"

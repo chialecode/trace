@@ -3194,10 +3194,24 @@ func ProbeWeiboLocalVideoInfo(itemDir string, dv library.DouyinVideoInfo) (effec
 	return effective, inflatedBitrate, true
 }
 
-// WeiboVideoInfoWithCheckedCeiling returns a copy of local with any previously
-// checked higher remote metrics folded in as an anti-loop ceiling for automatic
-// upgrade checks (downgrade checks must still compare against raw disk metrics).
+// WeiboVideoInfoWithCheckedCeiling returns a copy of local with any active
+// previously checked higher remote metrics folded in as an anti-loop ceiling
+// for automatic upgrade checks (downgrade checks must still compare against raw
+// disk metrics). Ceilings that are due for retry under WeiboCheckedShouldRetry
+// are not folded in.
 func WeiboVideoInfoWithCheckedCeiling(local library.DouyinVideoInfo) library.DouyinVideoInfo {
+	return WeiboVideoInfoWithCheckedCeilingAt(local, time.Now().UTC())
+}
+
+// WeiboVideoInfoWithCheckedCeilingAt is the clock-explicit variant of
+// WeiboVideoInfoWithCheckedCeiling.
+func WeiboVideoInfoWithCheckedCeilingAt(local library.DouyinVideoInfo, now time.Time) library.DouyinVideoInfo {
+	if !library.DouyinVideoHasCheckedCeiling(&local) {
+		return local
+	}
+	if library.WeiboCheckedShouldRetry(local.CheckedReason, local.CheckedAt, local.CheckedRetryCount, now) {
+		return local
+	}
 	ceil := local
 	localPixels := int64(ceil.Width) * int64(ceil.Height)
 	checkedPixels := int64(local.CheckedWidth) * int64(local.CheckedHeight)
@@ -3318,10 +3332,14 @@ func originalVideoResolutionNeedsUpgrade(
 }
 
 func planUpgradesSingleVideo(local library.ItemMetadata, plan WorkDownloadPlan) bool {
-	return planUpgradesSingleVideoOpts(local, plan, true)
+	return planUpgradesSingleVideoOptsAt(local, plan, true, time.Now().UTC())
 }
 
 func planUpgradesSingleVideoOpts(local library.ItemMetadata, plan WorkDownloadPlan, respectChecked bool) bool {
+	return planUpgradesSingleVideoOptsAt(local, plan, respectChecked, time.Now().UTC())
+}
+
+func planUpgradesSingleVideoOptsAt(local library.ItemMetadata, plan WorkDownloadPlan, respectChecked bool, now time.Time) bool {
 	if !mediaIsValid(local, "video.mp4") || local.DouyinVideo == nil {
 		return true
 	}
@@ -3333,14 +3351,14 @@ func planUpgradesSingleVideoOpts(local library.ItemMetadata, plan WorkDownloadPl
 		)
 	}
 	if plan.Site == site.Douyin && len(plan.OriginalURLs) > 0 &&
-		!strings.EqualFold(dv.OriginalState, "unavailable") {
+		(!strings.EqualFold(dv.OriginalState, "unavailable") || library.DouyinOriginalShouldRetry(&dv, now)) {
 		return true
 	}
 	requireMargin := false
 	if plan.Site == site.Weibo {
 		dv, _, _ = ProbeWeiboLocalVideoInfo(local.ItemDir, dv)
 		if respectChecked {
-			dv = WeiboVideoInfoWithCheckedCeiling(dv)
+			dv = WeiboVideoInfoWithCheckedCeilingAt(dv, now)
 		}
 		requireMargin = true
 	}
@@ -3352,10 +3370,14 @@ func planUpgradesSingleVideoOpts(local library.ItemMetadata, plan WorkDownloadPl
 }
 
 func notePageVideoNeedsUpgrade(local *library.DouyinVideoInfo, remote PlannedNotePage) bool {
-	return notePageVideoNeedsUpgradeOpts("", "", local, remote, true)
+	return notePageVideoNeedsUpgradeAt("", "", local, remote, true, time.Now().UTC())
 }
 
 func notePageVideoNeedsUpgradeOpts(siteID site.ID, itemDir string, local *library.DouyinVideoInfo, remote PlannedNotePage, respectChecked bool) bool {
+	return notePageVideoNeedsUpgradeAt(siteID, itemDir, local, remote, respectChecked, time.Now().UTC())
+}
+
+func notePageVideoNeedsUpgradeAt(siteID site.ID, itemDir string, local *library.DouyinVideoInfo, remote PlannedNotePage, respectChecked bool, now time.Time) bool {
 	if local == nil {
 		return false
 	}
@@ -3368,14 +3390,14 @@ func notePageVideoNeedsUpgradeOpts(siteID site.ID, itemDir string, local *librar
 		)
 	}
 	if len(remote.OriginalURLs) > 0 &&
-		!strings.EqualFold(dv.OriginalState, "unavailable") {
+		(!strings.EqualFold(dv.OriginalState, "unavailable") || library.DouyinOriginalShouldRetry(&dv, now)) {
 		return true
 	}
 	requireMargin := false
 	if siteID == site.Weibo {
 		dv, _, _ = ProbeWeiboLocalVideoInfo(itemDir, dv)
 		if respectChecked {
-			dv = WeiboVideoInfoWithCheckedCeiling(dv)
+			dv = WeiboVideoInfoWithCheckedCeilingAt(dv, now)
 		}
 		requireMargin = true
 	}
@@ -4924,7 +4946,7 @@ func planPageWouldReplaceUnverifiedLocalPage(local library.ItemMetadata, lp libr
 			if (pageKind == "gif" || pageKind == "animated_gif") && !strings.EqualFold(filepath.Ext(lp.Image), ".gif") {
 				return true
 			}
-			if weiboImageSlotShouldAttemptUpgradeOpts(local, mf, lp.Image, lp.Width, lp.Height, lp.CheckedWidth, lp.CheckedHeight, pp.ImageURLs, pp.Width, pp.Height, false, true) {
+			if weiboImageSlotShouldAttemptUpgradeOpts(local, mf, lp.Image, lp.Width, lp.Height, lp.CheckedWidth, lp.CheckedHeight, lp.CheckedReason, lp.CheckedAt, lp.CheckedRetryCount, pp.ImageURLs, pp.Width, pp.Height, false, true, time.Now().UTC()) {
 				return true
 			}
 		case site.Douyin:

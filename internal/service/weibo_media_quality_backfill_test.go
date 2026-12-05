@@ -1014,6 +1014,7 @@ func TestWeiboV6PlaceholderGuardCoverUpgradeLegacyFallbackAndVideoMetrics(t *tes
 	}
 	// CheckedBitrate ceiling stops re-upgrade loop when remote still advertises 5x bitrate.
 	dvInf.CheckedBitrate = effVid.Bitrate * 5
+	dvInf.CheckedReason = library.WeiboCheckedReasonVerifiedCeiling
 	if up, down := compareWeiboVideoQualityInDir(vidCovDir, &dvInf, &weibo.VideoStream{
 		Width: effVid.Width, Height: effVid.Height, FPS: 30, Bitrate: effVid.Bitrate * 5,
 	}); up || down {

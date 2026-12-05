@@ -1018,7 +1018,11 @@ func (m *cacheQueueManager) runSiteLoop(ctx context.Context, siteID site.ID) {
 			}
 			if m.b != nil && activeItemKey != "" {
 				if entryIsQualityRecheck && (allSucceeded || terminalDegradedOrUnavailable || silentDismissedAny) {
-					m.b.stampQualityRecheckedAt(activeItemKey, m.clock.Now().UTC())
+					nowUTC := m.clock.Now().UTC()
+					if terminalDegradedOrUnavailable {
+						m.b.recordRecheckRetryNoOpOutcome(activeItemKey, nowUTC)
+					}
+					m.b.stampQualityRecheckedAt(activeItemKey, nowUTC)
 				} else if entryOrigin == QueueOriginFullCache && (allSucceeded || terminalDegradedOrUnavailable || silentDismissedAny) {
 					m.b.stampQualityRecheckedAtIfDue(activeItemKey, m.clock.Now().UTC())
 				}
