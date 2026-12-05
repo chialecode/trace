@@ -19,6 +19,43 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func bindTestMainQueue(app *App) func() {
+	mainQueue := make(chan func(), 256)
+	app.BindEventLoop(func(fn func()) {
+		select {
+		case mainQueue <- fn:
+		default:
+		}
+	})
+	return func() {
+		for {
+			select {
+			case fn := <-mainQueue:
+				fn()
+			default:
+				return
+			}
+		}
+	}
+}
+
+func drainTestMainQueueUntilIdle(t *testing.T, app *App, drain func()) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		drain()
+		app.bgRefreshMu.Lock()
+		running := app.bgRefreshRunning
+		app.bgRefreshMu.Unlock()
+		if !running && !app.isPending("storage-migrate-start") && !app.isPending("storage-migrate-cancel") {
+			drain()
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for UI async refresh and migration request callbacks to settle")
+}
+
 func seedUICachedVideoOnDisk(t *testing.T, b service.BackendAPI, bvid string) {
 	t.Helper()
 	cacheDir := b.GetSettings().CacheDir
@@ -41,6 +78,7 @@ func seedUICachedVideoOnDisk(t *testing.T, b service.BackendAPI, bvid string) {
 func TestUICacheMigrationSurvivesCloseToTrayAndReopenShowsProgressAndToast(t *testing.T) {
 	app1, _, cleanup := newTestUIApp(t)
 	defer cleanup()
+	drain1 := bindTestMainQueue(app1)
 
 	seedUIFeed(t, app1, 0)
 	b := app1.backend
@@ -87,7 +125,8 @@ func TestUICacheMigrationSurvivesCloseToTrayAndReopenShowsProgressAndToast(t *te
 		t.Fatal("backend migration did not reach file copy hook after clicking 应用缓存目录")
 	}
 
-	// Sync latest status into app1 and verify live progress UI + zero horizontal overflow across 720/1000/1280.
+	// Drain queued UI callbacks and verify live progress UI + zero horizontal overflow across 720/1000/1280.
+	drainTestMainQueueUntilIdle(t, app1, drain1)
 	app1.syncCacheMigrationStatus(false)
 	for _, w := range []int{720, 1000, 1280} {
 		ttW := ui.NewTester(app1.View, w, 860)
@@ -120,8 +159,9 @@ func TestUICacheMigrationSurvivesCloseToTrayAndReopenShowsProgressAndToast(t *te
 	app2 := NewAppDeferred(b, player.NewNullAudioSink())
 	app2.Navigate(RouteSettings)
 	app2.SettingsCategory = "storage"
-	app2.BindEventLoop(func(fn func()) { fn() })
+	drain2 := bindTestMainQueue(app2)
 	app2.StartInitialAsyncRefresh()
+	drainTestMainQueueUntilIdle(t, app2, drain2)
 
 	tt2 := ui.NewTester(app2.View, 1280, 860)
 	tt2.Frame()
@@ -156,8 +196,9 @@ func TestUICacheMigrationSurvivesCloseToTrayAndReopenShowsProgressAndToast(t *te
 	defer app3.Close()
 	app3.Navigate(RouteSettings)
 	app3.SettingsCategory = "storage"
-	app3.BindEventLoop(func(fn func()) { fn() })
+	drain3 := bindTestMainQueue(app3)
 	app3.StartInitialAsyncRefresh()
+	drainTestMainQueueUntilIdle(t, app3, drain3)
 
 	if !strings.Contains(app3.BannerInfo, "已切换缓存目录") {
 		t.Fatalf("reopened window after tray completion BannerInfo = %q, want completion toast", app3.BannerInfo)
@@ -174,8 +215,9 @@ func TestUICacheMigrationSurvivesCloseToTrayAndReopenShowsProgressAndToast(t *te
 	// 6. Reopening a fourth time must NOT show a duplicate completion toast.
 	app4 := NewAppDeferred(b, player.NewNullAudioSink())
 	defer app4.Close()
-	app4.BindEventLoop(func(fn func()) { fn() })
+	drain4 := bindTestMainQueue(app4)
 	app4.StartInitialAsyncRefresh()
+	drainTestMainQueueUntilIdle(t, app4, drain4)
 	if app4.BannerInfo != "" {
 		t.Fatalf("expected no duplicate toast on subsequent reopen, got %q", app4.BannerInfo)
 	}
@@ -184,6 +226,7 @@ func TestUICacheMigrationSurvivesCloseToTrayAndReopenShowsProgressAndToast(t *te
 func TestUICacheMigrationFailureInTrayShowsErrorToastOnReopenAndCancelWorks(t *testing.T) {
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
+	_ = bindTestMainQueue(app)
 
 	seedUIFeed(t, app, 0)
 	b := app.backend
@@ -237,8 +280,9 @@ func TestUICacheMigrationFailureInTrayShowsErrorToastOnReopenAndCancelWorks(t *t
 	defer reopened.Close()
 	reopened.Navigate(RouteSettings)
 	reopened.SettingsCategory = "storage"
-	reopened.BindEventLoop(func(fn func()) { fn() })
+	drainReopened := bindTestMainQueue(reopened)
 	reopened.StartInitialAsyncRefresh()
+	drainTestMainQueueUntilIdle(t, reopened, drainReopened)
 
 	if !strings.Contains(reopened.BannerError, "缓存位置迁移失败") || !strings.Contains(reopened.BannerError, "synthetic disk full") {
 		t.Fatalf("reopened BannerError = %q, want failure toast", reopened.BannerError)
@@ -272,6 +316,7 @@ func TestUICacheMigrationFailureInTrayShowsErrorToastOnReopenAndCancelWorks(t *t
 	case <-time.After(3 * time.Second):
 		t.Fatal("second migration did not reach copy hook")
 	}
+	drainTestMainQueueUntilIdle(t, reopened, drainReopened)
 	reopened.syncCacheMigrationStatus(false)
 	tt.Frame()
 	if _, ok := tt.Find("取消缓存位置迁移"); !ok {
@@ -282,11 +327,13 @@ func TestUICacheMigrationFailureInTrayShowsErrorToastOnReopenAndCancelWorks(t *t
 
 	cancelDeadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(cancelDeadline) {
+		drainReopened()
 		if cur := b.CacheRootMigrationStatus(); !cur.Running && cur.Status == service.CacheMigrationCanceled {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	drainTestMainQueueUntilIdle(t, reopened, drainReopened)
 	if cur := b.CacheRootMigrationStatus(); cur.Running || cur.Status != service.CacheMigrationCanceled {
 		t.Fatalf("expected canceled migration after UI cancel click, got %+v", cur)
 	}
@@ -329,6 +376,7 @@ func (s *committedFailMigrationStub) GetSettings() settings.Settings {
 func TestUICacheMigrationDeferredCleanupCommittedFailureSyncAndDisabledStorageButtons(t *testing.T) {
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
+	drain1 := bindTestMainQueue(app)
 
 	seedUIFeed(t, app, 0)
 	b := app.backend
@@ -379,6 +427,7 @@ func TestUICacheMigrationDeferredCleanupCommittedFailureSyncAndDisabledStorageBu
 	app.Navigate(RouteSettings)
 	app.SettingsCategory = "storage"
 	app.AddLibraryRootInput = filepath.Join(t.TempDir(), "existing-root")
+	drainTestMainQueueUntilIdle(t, app, drain1)
 	app.syncCacheMigrationStatus(false)
 
 	tt := ui.NewTester(app.View, 1280, 860)
@@ -395,6 +444,7 @@ func TestUICacheMigrationDeferredCleanupCommittedFailureSyncAndDisabledStorageBu
 	if app.isPending("storage-rebuild") || app.isPending("storage-add-root") {
 		t.Fatal("storage mutation buttons must stay disabled while cache migration is running")
 	}
+	drainTestMainQueueUntilIdle(t, app, drain1)
 
 	// 2. Close to tray and finish with locked original file -> reopened window shows truthful deferred-cleanup toast.
 	app.Close()
@@ -413,8 +463,9 @@ func TestUICacheMigrationDeferredCleanupCommittedFailureSyncAndDisabledStorageBu
 	defer reopened.Close()
 	reopened.Navigate(RouteSettings)
 	reopened.SettingsCategory = "storage"
-	reopened.BindEventLoop(func(fn func()) { fn() })
+	drainReopened := bindTestMainQueue(reopened)
 	reopened.StartInitialAsyncRefresh()
+	drainTestMainQueueUntilIdle(t, reopened, drainReopened)
 
 	if reopened.BannerError != "" {
 		t.Fatalf("expected no error toast on deferred cleanup, got %q", reopened.BannerError)
@@ -445,8 +496,9 @@ func TestUICacheMigrationDeferredCleanupCommittedFailureSyncAndDisabledStorageBu
 	defer appFail.Close()
 	appFail.CacheDirInput = oldDir
 	appFail.DraftSettings.CacheDir = oldDir
-	appFail.BindEventLoop(func(fn func()) { fn() })
+	drainFail := bindTestMainQueue(appFail)
 	appFail.syncCacheMigrationStatus(true)
+	drainTestMainQueueUntilIdle(t, appFail, drainFail)
 
 	if !strings.EqualFold(filepath.Clean(appFail.CacheDirInput), filepath.Clean(committedDir)) {
 		t.Fatalf("appFail.CacheDirInput = %q, want %q", appFail.CacheDirInput, committedDir)
