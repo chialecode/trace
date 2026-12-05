@@ -1758,7 +1758,7 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 		// Never treat it as a downgrade or stamp v6 over it; enqueue so GetPost resolves real HD streams.
 		if singleVideo.LegacyFallback && !singleVideo.TVComponentChecked {
 			if meta.CacheStandardVersion < library.WeiboCacheStandardVersion ||
-				meta.DouyinVideo == nil ||
+				compareMeta.DouyinVideo == nil ||
 				(library.NeedsCompletion(meta) && !allMissingAreWeiboUnavailable(meta.Missing)) ||
 				weiboHasPlaceholderGIFOnDisk(meta) {
 				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
@@ -2771,6 +2771,9 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 	}
 	unstitchedThreadOnList := hasFocalThreadPart ||
 		(strings.TrimSpace(post.SelfThreadID) != "" && len(post.Thread) == 0 && len(post.ThreadAncestors) == 0 && len(meta.Thread) > 1)
+	if unstitchedThreadOnList && singleVideo != nil && len(mediaItems) == 0 {
+		mediaItems = []x.MediaItem{*singleVideo}
+	}
 	localFocalText := library.EffectiveBodyText(meta)
 	localComparePages := meta.NotePages
 	if len(meta.Thread) > 1 {
@@ -4477,9 +4480,15 @@ func (b *Backend) inspectBilibiliCachedVideo(v bilibili.UserVideoItem, meta libr
 	}
 
 	// Gate A (0-call list diff): Title, Description, or |DurationSec - meta.Duration| > 2 changed -> probe immediately!
+	// If local intentionally retained author-removed parts (DEC-102: RemotePartCount < len(Parts))
+	// and has already been rechecked under the current standard, ignore shorter remote total duration
+	// so the 7-day Gate C cooldown still governs repeat sweeps.
 	titleChanged := strings.TrimSpace(v.Title) != "" && substantiveTextChanged(meta.Title, v.Title)
 	descChanged := strings.TrimSpace(v.Description) != "" && substantiveTextChanged(meta.Desc, v.Description)
-	durChanged := v.DurationSec > 0 && meta.Duration > 0 && absInt(v.DurationSec-meta.Duration) > 2
+	hasRetainedRemovedParts := meta.RemotePartCount > 0 && meta.RemotePartCount < len(meta.Parts) &&
+		meta.RecheckedStandardVersion >= library.BilibiliVideoStandardVersion
+	durChanged := v.DurationSec > 0 && meta.Duration > 0 && absInt(v.DurationSec-meta.Duration) > 2 &&
+		!(hasRetainedRemovedParts && v.DurationSec < meta.Duration)
 	if titleChanged || descChanged || durChanged {
 		return cachedInspectDecision{
 			action:  inspectProbePaced,
@@ -4765,27 +4774,20 @@ func (b *Backend) probeBilibiliCachedVideo(
 
 	var conflictSummary string
 	if len(localWithCID) > 0 {
-		// Check pure addition / exact match (Local ⊆ Remote in order, unchanged durations).
+		// Check pure addition / exact match (Local ⊆ Remote at matching page slots, unchanged durations).
+		// Requiring rp.Page == lp.Page prevents a prepended new part from silently shifting existing
+		// P01..PN numbers out of order against local Pxx.mp4 / Pxx.danmaku.xml files.
 		localSubsetRemote := false
 		if len(localWithCID) <= len(sortedRemote) {
-			rIdx := 0
 			ok := true
 			for _, lp := range localWithCID {
-				found := false
-				for rIdx < len(sortedRemote) {
-					rp := sortedRemote[rIdx]
-					rIdx++
-					if rp.CID == lp.CID {
-						if lp.Duration > 0 && rp.Duration > 0 && durationDiffExceeds(lp.Duration, rp.Duration) {
-							conflictSummary = fmt.Sprintf("源站 P%02d 时长变更为 %d 秒（原 %d 秒）", lp.Page, rp.Duration, lp.Duration)
-							ok = false
-							break
-						}
-						found = true
-						break
-					}
+				rp, existsAtPage := remoteByPage[lp.Page]
+				if !existsAtPage || rp.CID != lp.CID {
+					ok = false
+					break
 				}
-				if !found || conflictSummary != "" {
+				if lp.Duration > 0 && rp.Duration > 0 && durationDiffExceeds(lp.Duration, rp.Duration) {
+					conflictSummary = fmt.Sprintf("源站 P%02d 时长变更为 %d 秒（原 %d 秒）", lp.Page, rp.Duration, lp.Duration)
 					ok = false
 					break
 				}

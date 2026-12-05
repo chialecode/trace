@@ -281,6 +281,7 @@ func (b *Backend) InspectCacheConflictDiff(ctx context.Context, id string) (Cach
 	}
 
 	var remoteMedia []ConflictMediaSideDTO
+	var extraMediaChanged bool
 	var fetchErr error
 
 	switch siteID {
@@ -291,7 +292,7 @@ func (b *Backend) InspectCacheConflictDiff(ctx context.Context, id string) (Cach
 			remoteMedia, fetchErr = b.inspectBilibiliDynamicDiff(ctx, rec, &out)
 		}
 	case site.Douyin:
-		remoteMedia, fetchErr = b.inspectDouyinDiff(ctx, rec, &out)
+		remoteMedia, extraMediaChanged, fetchErr = b.inspectDouyinDiff(ctx, rec, localMeta, &out)
 	case site.Weibo:
 		remoteMedia, fetchErr = b.inspectWeiboDiff(ctx, rec, &out)
 	case site.X:
@@ -333,10 +334,11 @@ func (b *Backend) InspectCacheConflictDiff(ctx context.Context, id string) (Cach
 		!out.Remote.Unavailable &&
 		out.RemoteError == "" &&
 		!out.TitleChanged &&
-		!out.TextChanged {
-		switch {
-		case rec.ReasonKind == ConflictReasonText && allConflictMediaPairsSame(out.MediaPairs):
-			if savedMeta, resolved := b.reconcileLiveLegacyTextConflict(rec.ItemKey, out.RemoteLinks); resolved {
+		!out.TextChanged &&
+		!extraMediaChanged {
+		resolved := false
+		if rec.ReasonKind == ConflictReasonText && allConflictMediaPairsSame(out.MediaPairs) {
+			if savedMeta, ok := b.reconcileLiveLegacyTextConflict(rec.ItemKey, out.RemoteLinks); ok {
 				newTitle, newText := extractLocalDiffText(savedMeta)
 				out.Local.Title = newTitle
 				out.Local.Text = newText
@@ -344,30 +346,39 @@ func (b *Backend) InspectCacheConflictDiff(ctx context.Context, id string) (Cach
 				populateTextDiffs(&out, true)
 				out.AutoResolved = true
 				out.AutoResolvedMessage = "已自动整理旧缓存超链接并消解该项误报冲突"
+				resolved = true
 			}
-		case rec.ReasonKind == ConflictReasonMedia &&
+		}
+		if !resolved &&
+			rec.ReasonKind == ConflictReasonMedia &&
 			strings.EqualFold(strings.TrimSpace(rec.Site), "bilibili") &&
 			strings.EqualFold(strings.TrimSpace(rec.Kind), "dynamic") &&
-			allConflictMediaPairsSame(out.MediaPairs):
-			if savedMeta, resolved := b.reconcileLiveBilibiliDupVideosConflict(rec.ItemKey); resolved {
+			len(out.MediaPairs) > 0 &&
+			allConflictMediaPairsSame(out.MediaPairs) {
+			if savedMeta, ok := b.reconcileLiveBilibiliDupVideosConflict(rec.ItemKey); ok {
 				out.Local.Summary = summarizeLocalItem(savedMeta)
 				out.MediaPairs = alignConflictMediaPairs(extractLocalDiffMedia(savedMeta), remoteMedia)
 				out.AutoResolved = true
 				out.AutoResolvedMessage = "源站与本地媒体一致，已自动消解该项误报冲突"
-			} else if b.reconcileLiveNonConflictMedia(rec) {
-				out.AutoResolved = true
-				out.AutoResolvedMessage = "源站与本地媒体一致，已自动消解该项误报冲突"
+				resolved = true
 			}
-		case (rec.ReasonKind == ConflictReasonMedia || rec.ReasonKind == ConflictReasonParts) &&
+		}
+		if !resolved &&
+			(rec.ReasonKind == ConflictReasonMedia || rec.ReasonKind == ConflictReasonParts) &&
+			len(out.MediaPairs) > 0 &&
 			allConflictMediaPairsSameOrUpgradeable(out.MediaPairs) &&
-			conflictMediaPreservesOrder(localMedia, remoteMedia, false):
+			conflictMediaPreservesOrder(localMedia, remoteMedia, true) {
 			if b.reconcileLiveNonConflictMedia(rec) {
 				out.AutoResolved = true
 				out.AutoResolvedMessage = "源站与本地媒体一致，已自动消解该项误报冲突"
+				resolved = true
 			}
-		case (rec.ReasonKind == ConflictReasonMedia || rec.ReasonKind == ConflictReasonParts) &&
+		}
+		if !resolved &&
+			(rec.ReasonKind == ConflictReasonMedia || rec.ReasonKind == ConflictReasonParts) &&
+			len(out.MediaPairs) > 0 &&
 			isPureDeletionMediaPairs(out.MediaPairs) &&
-			conflictMediaPreservesOrder(localMedia, remoteMedia, true):
+			conflictMediaPreservesOrder(localMedia, remoteMedia, true) {
 			if b.reconcileLiveNonConflictMedia(rec) {
 				out.AutoResolved = true
 				out.AutoResolvedMessage = "源站仅删减了部分媒体，已保留本地缓存并自动消解该项冲突"
@@ -673,6 +684,10 @@ func extractLocalDiffMedia(meta library.ItemMetadata) []ConflictMediaSideDTO {
 			if pg.GIF {
 				specs = append(specs, "GIF")
 			}
+			mediaID := library.SanitizeMediaToken(pg.MediaID)
+			if mediaID == "" && idx < len(meta.AssetIDs) {
+				mediaID = library.SanitizeMediaToken(meta.AssetIDs[idx])
+			}
 			out = append(out, ConflictMediaSideDTO{
 				Kind:         kind,
 				Label:        label,
@@ -683,7 +698,7 @@ func extractLocalDiffMedia(meta library.ItemMetadata) []ConflictMediaSideDTO {
 				DurationSec:  pg.Duration,
 				Width:        pg.Width,
 				Height:       pg.Height,
-				MediaID:      pg.MediaID,
+				MediaID:      mediaID,
 				LivePhoto:    pg.Kind == "live_photo" || strings.TrimSpace(pg.Motion) != "",
 				GIF:          pg.GIF,
 			})
@@ -704,6 +719,10 @@ func extractLocalDiffMedia(meta library.ItemMetadata) []ConflictMediaSideDTO {
 		if meta.Duration > 0 {
 			specs = append(specs, formatDiffDuration(meta.Duration))
 		}
+		vidMediaID := library.SanitizeMediaToken(v.MediaID)
+		if vidMediaID == "" && len(meta.AssetIDs) > 0 {
+			vidMediaID = library.SanitizeMediaToken(meta.AssetIDs[0])
+		}
 		out = append(out, ConflictMediaSideDTO{
 			Kind:         "video",
 			Label:        "主视频",
@@ -714,7 +733,7 @@ func extractLocalDiffMedia(meta library.ItemMetadata) []ConflictMediaSideDTO {
 			DurationSec:  meta.Duration,
 			Width:        v.Width,
 			Height:       v.Height,
-			MediaID:      v.MediaID,
+			MediaID:      vidMediaID,
 		})
 	}
 	if len(out) > 0 {
@@ -739,6 +758,13 @@ func extractLocalDiffMedia(meta library.ItemMetadata) []ConflictMediaSideDTO {
 			if mf.GIF {
 				specs = append(specs, "GIF")
 			}
+			imgMediaID := diffURLPathToken(mf.Source)
+			if imgMediaID == "" && imgIdx-1 < len(meta.AssetIDs) {
+				cand := strings.TrimSpace(meta.AssetIDs[imgIdx-1])
+				if cand != "" && !strings.HasPrefix(cand, "BV") && !strings.HasPrefix(cand, "video:") {
+					imgMediaID = cand
+				}
+			}
 			out = append(out, ConflictMediaSideDTO{
 				Kind:         "image",
 				Label:        label,
@@ -747,7 +773,7 @@ func extractLocalDiffMedia(meta library.ItemMetadata) []ConflictMediaSideDTO {
 				LocalRelPath: mf.Path,
 				Width:        mf.Width,
 				Height:       mf.Height,
-				MediaID:      diffURLPathToken(mf.Source),
+				MediaID:      imgMediaID,
 				LivePhoto:    strings.TrimSpace(mf.Motion) != "",
 				GIF:          mf.GIF,
 			})
@@ -922,15 +948,15 @@ func (b *Backend) inspectBilibiliDynamicDiff(ctx context.Context, rec cacheConfl
 	return media, nil
 }
 
-func (b *Backend) inspectDouyinDiff(ctx context.Context, rec cacheConflictRecord, out *CacheConflictDiffDTO) ([]ConflictMediaSideDTO, error) {
+func (b *Backend) inspectDouyinDiff(ctx context.Context, rec cacheConflictRecord, localMeta library.ItemMetadata, out *CacheConflictDiffDTO) ([]ConflictMediaSideDTO, bool, error) {
 	if b.douyin == nil {
-		return nil, &site.Error{Site: site.Douyin, Kind: site.ErrKindUnavailable, Message: "抖音客户端不可用"}
+		return nil, false, &site.Error{Site: site.Douyin, Kind: site.ErrKindUnavailable, Message: "抖音客户端不可用"}
 	}
 	detail, err := b.douyin.GetWorkDetail(ctx, rec.TargetID, douyin.StreamSelectOptions{
 		PreferredCodec: b.preferredDouyinCodec(),
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if detail == nil || detail.Uncacheable || detail.Kind == douyin.WorkKindUnsupported {
 		out.Remote.Unavailable = true
@@ -939,13 +965,17 @@ func (b *Backend) inspectDouyinDiff(ctx context.Context, rec cacheConflictRecord
 		} else {
 			out.Remote.Note = "源站作品当前受限或已删除"
 		}
-		return nil, nil
+		return nil, false, nil
 	}
 	out.Remote.Title = strings.TrimSpace(detail.Title)
 	out.Remote.Text = strings.TrimSpace(detail.Desc)
 	out.RemoteLinks = extractSafeLinksFromDiffText(out.Remote.Text, "douyin")
 
-	return extractDouyinRemoteDiffMedia(detail), nil
+	musicChanged := localMeta.Music != nil && detail.Music != nil &&
+		strings.TrimSpace(localMeta.Music.ID) != "" &&
+		strings.TrimSpace(detail.Music.ID) != "" &&
+		strings.TrimSpace(localMeta.Music.ID) != strings.TrimSpace(detail.Music.ID)
+	return extractDouyinRemoteDiffMedia(detail), musicChanged, nil
 }
 
 func extractDouyinRemoteDiffMedia(detail *douyin.WorkDetail) []ConflictMediaSideDTO {

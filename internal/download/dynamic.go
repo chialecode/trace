@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -829,6 +830,24 @@ func (m *Manager) executeBilibiliDynamicStaged(
 			}
 			mediaFiles = append(mediaFiles, keptImg)
 			existingPaths[keptImg.Path] = true
+		}
+		// Keep Role=="image" entries stably ordered by slot index (01, 02, 03...)
+		// so meta.Media, gallery display, and future ordered subsequence checks stay aligned.
+		var imgPositions []int
+		var imgEntries []library.MediaFile
+		for idx, mf := range mediaFiles {
+			if mf.Role == "image" {
+				imgPositions = append(imgPositions, idx)
+				imgEntries = append(imgEntries, mf)
+			}
+		}
+		if len(imgEntries) > 1 {
+			sort.SliceStable(imgEntries, func(a, b int) bool {
+				return parseDynamicImageSlotIndex(imgEntries[a].Path, a) < parseDynamicImageSlotIndex(imgEntries[b].Path, b)
+			})
+			for k, pos := range imgPositions {
+				mediaFiles[pos] = imgEntries[k]
+			}
 		}
 		if len(prevLocalVideos) > len(videoRefs) {
 			seenRef := make(map[string]bool, len(prevLocalVideos))

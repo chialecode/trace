@@ -898,26 +898,23 @@ func classifyBilibiliVideoCIDRelation(cachedParts []library.VideoPartRecord, rem
 	}
 
 	if allHaveCID {
-		// DEC-102: Pure addition or exact match (Local ⊆ Remote in order, unchanged durations).
+		// DEC-102: Pure addition or exact match (Local ⊆ Remote at matching page slots, unchanged durations).
+		// Requiring rp.Page == lp.Page prevents a prepended new part from silently shifting existing
+		// P01..PN numbers out of order against local Pxx.mp4 / Pxx.danmaku.xml files.
 		if len(sortedLocal) <= len(sortedRemote) {
-			rIdx := 0
+			remoteByPage := make(map[int]bilibili.VideoPage, len(sortedRemote))
+			for _, rp := range sortedRemote {
+				remoteByPage[rp.Page] = rp
+			}
 			allMatched := true
 			for _, lp := range sortedLocal {
-				found := false
-				for rIdx < len(sortedRemote) {
-					rp := sortedRemote[rIdx]
-					rIdx++
-					if rp.CID == lp.CID {
-						if durationChangedSubstantively(lp.Duration, rp.Duration) {
-							return ConflictReasonParts, fmt.Sprintf("P%02d 时长变化（%ds -> %ds）", lp.Page, lp.Duration, rp.Duration)
-						}
-						found = true
-						break
-					}
-				}
-				if !found {
+				rp, existsAtPage := remoteByPage[lp.Page]
+				if !existsAtPage || rp.CID != lp.CID {
 					allMatched = false
 					break
+				}
+				if durationChangedSubstantively(lp.Duration, rp.Duration) {
+					return ConflictReasonParts, fmt.Sprintf("P%02d 时长变化（%ds -> %ds）", lp.Page, lp.Duration, rp.Duration)
 				}
 			}
 			if allMatched {

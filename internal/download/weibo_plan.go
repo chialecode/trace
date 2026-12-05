@@ -1159,6 +1159,8 @@ func (m *Manager) executeWeiboPostTask(
 		if isPureMediaDeletion && i < len(pureDelLocalIdxs) {
 			if lpIdx := previous.NotePages[pureDelLocalIdxs[i]].Index; lpIdx > 0 {
 				pageIdx = lpIdx
+			} else {
+				pageIdx = pureDelLocalIdxs[i] + 1
 			}
 		}
 		prefix := fmt.Sprintf("images/%02d", pageIdx)

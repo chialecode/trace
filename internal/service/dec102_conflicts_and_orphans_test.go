@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
@@ -561,5 +562,279 @@ func TestConflictDiffHelpersOrderAndSummary(t *testing.T) {
 	})
 	if !strings.Contains(gotSum, "4 项媒体") || !strings.Contains(gotSum, "4 张图片") {
 		t.Fatalf("summarizeLiveRemoteMedia = %q, want 4 images summary", gotSum)
+	}
+	// Identity-less media MUST NOT pass strict live auto-resolve order check.
+	if conflictMediaPreservesOrder(
+		[]ConflictMediaSideDTO{{Kind: "image"}},
+		[]ConflictMediaSideDTO{{Kind: "image"}},
+		true,
+	) {
+		t.Fatal("identity-less media must NOT pass conflictMediaPreservesOrder with requireIdentity=true")
+	}
+}
+
+func TestXUnstitchedThreadFocalSingleVideoNoFalseConflict(t *testing.T) {
+	b := newDiffTestBackend(t, "")
+	dir := filepath.Join(b.lib.CacheDir(), "x", "990002", "posts", "17400011")
+	if err := os.MkdirAll(filepath.Join(dir, "images"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"images/01.mp4", "images/02.jpg"} {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(rel)), []byte("synth-media"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved, err := b.lib.SaveItem(dir, library.ItemMetadata{
+		Version: 1, Site: "x", Kind: "dynamic", ID: "dynamic:17400011", Status: "complete",
+		Title: "单视频首条串帖", Desc: "单视频首条串帖\n\n续条附图", Text: "单视频首条串帖\n\n续条附图",
+		CacheStandardVersion: library.XCacheStandardVersion,
+		Author:               library.ItemAuthor{Site: "x", UID: "990002", UniqueID: "synth_x_vid", Name: "合成作者"},
+		AssetIDs:             []string{"7_focal_vid", "3_reply_img"},
+		Media: []library.MediaFile{
+			{Role: "video", Path: "images/01.mp4", Bytes: 11},
+			{Role: "image", Path: "images/02.jpg", Bytes: 11},
+		},
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "video", MediaID: "7_focal_vid", Video: "images/01.mp4", Duration: 10},
+			{Index: 2, Kind: "image", MediaID: "3_reply_img", Image: "images/02.jpg"},
+		},
+		Thread: []library.ItemThreadPart{
+			{ID: "17400011", Text: "单视频首条串帖", MediaIndexes: []int{1}},
+			{ID: "17400012", Text: "续条附图", MediaIndexes: []int{2}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveItem: %v", err)
+	}
+	// UserTweets omits SelfThreadID & Thread, returning focal single MP4 video -> MUST NOT conflict!
+	listSame := x.Post{
+		ID: "17400011", Text: "单视频首条串帖", SelfThreadID: "",
+		Media: []x.MediaItem{
+			{Index: 1, Kind: x.MediaKindVideo, MediaKey: "7_focal_vid", VideoURL: "https://video.twimg.com/ext_tw_video/1/pu/vid/720x1280/a.mp4", DurationSec: 10},
+		},
+	}
+	if dec := b.inspectXCachedPostDeferred(listSame, saved, QueueOriginFullCache); dec.action == inspectConflict {
+		t.Fatalf("unstitched single-video focal X thread triggered false conflict: %+v", dec.conflict)
+	}
+	// Replaced focal video MediaKey -> MUST STILL conflict!
+	listReplaced := listSame
+	listReplaced.Media = []x.MediaItem{
+		{Index: 1, Kind: x.MediaKindVideo, MediaKey: "7_other_vid", VideoURL: "https://video.twimg.com/ext_tw_video/2/pu/vid/720x1280/b.mp4", DurationSec: 10},
+	}
+	if dec := b.inspectXCachedPostDeferred(listReplaced, saved, QueueOriginFullCache); dec.action != inspectConflict {
+		t.Fatalf("replaced focal video in X thread = %v, want inspectConflict", dec.action)
+	}
+}
+
+func TestInspectCacheConflictDiffGuardsReorderIdentityLessAndDouyinMusic(t *testing.T) {
+	// 1. Bilibili dynamic reordered images [A, B] -> [B, A] MUST NOT auto-resolve!
+	biliSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/x/web-interface/nav":
+			_, _ = fmt.Fprint(w, `{"code":0,"data":{"isLogin":true,"mid":778899,"uname":"测试登录用户","wbi_img":{"img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}}`)
+		case "/x/polymer/web-dynamic/v1/detail":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"item": map[string]any{
+						"id_str": "88009911",
+						"type":   "DYNAMIC_TYPE_DRAW",
+						"modules": map[string]any{
+							"module_author": map[string]any{"mid": 20001, "name": "UP_Reord", "pub_ts": 1700000100},
+							"module_dynamic": map[string]any{
+								"desc": map[string]any{"text": "重排测试动态"},
+								"major": map[string]any{
+									"type": "MAJOR_TYPE_DRAW",
+									"draw": map[string]any{
+										"items": []map[string]any{
+											{"src": "https://i0.hdslb.com/bfs/new_dyn/img_b.jpg", "width": 800, "height": 600},
+											{"src": "https://i0.hdslb.com/bfs/new_dyn/img_a.jpg", "width": 800, "height": 600},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer biliSrv.Close()
+
+	b := newDiffTestBackend(t, biliSrv.URL)
+	if _, err := b.ImportCookie(context.Background(), "SESSDATA=synth_dyn_reord; bili_jct=csrf; DedeUserID=778899", ""); err != nil {
+		t.Fatal(err)
+	}
+	dynDir := filepath.Join(b.lib.CacheDir(), "bilibili", "20001", "dynamics", "88009911")
+	if err := os.MkdirAll(filepath.Join(dynDir, "images"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"images/01.jpg", "images/02.jpg"} {
+		if err := os.WriteFile(filepath.Join(dynDir, filepath.FromSlash(rel)), []byte("img"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := b.lib.SaveItem(dynDir, library.ItemMetadata{
+		Version: 1, Site: "bilibili", Kind: "dynamic", ID: "dynamic:88009911", Status: "complete",
+		Title: "重排测试动态", Text: "重排测试动态",
+		Author: library.ItemAuthor{Site: "bilibili", Mid: 20001, Name: "UP_Reord"},
+		Media: []library.MediaFile{
+			{Role: "image", Path: "images/01.jpg", Width: 800, Height: 600, Source: "https://i0.hdslb.com/bfs/new_dyn/img_a.jpg"},
+			{Role: "image", Path: "images/02.jpg", Width: 800, Height: 600, Source: "https://i0.hdslb.com/bfs/new_dyn/img_b.jpg"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	recDyn, _, err := b.conflicts.recordOrUpdate(cacheConflictRecord{
+		ItemKey: "bilibili:dynamic:88009911", Site: "bilibili", Kind: "dynamic", TargetID: "88009911",
+		ReasonKind: ConflictReasonMedia, LocalSummary: "2 张图片", RemoteSummary: "配图顺序变更",
+		RemoteFingerprint: "fp_dyn_reord", State: ConflictStatePending,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	diffDyn, err := b.InspectCacheConflictDiff(context.Background(), recDyn.ID)
+	if err != nil {
+		t.Fatalf("InspectCacheConflictDiff(dyn reorder): %v", err)
+	}
+	if diffDyn.AutoResolved {
+		t.Fatalf("Bilibili dynamic image reorder MUST NOT auto-resolve, got %+v", diffDyn)
+	}
+
+	// 2. extractLocalDiffMedia falls back to meta.AssetIDs when NotePages[].MediaID is empty.
+	extracted := extractLocalDiffMedia(library.ItemMetadata{
+		ItemKey:  "weibo:dynamic:500001",
+		AssetIDs: []string{"pic_asset_1"},
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "image", Image: "images/01.jpg", Width: 800, Height: 600},
+		},
+	})
+	if len(extracted) != 1 || extracted[0].MediaID != "pic_asset_1" {
+		t.Fatalf("extractLocalDiffMedia did not fall back to AssetIDs: %+v", extracted)
+	}
+
+	// 3. Weibo mixed post pure-deleted to single video with LegacyFallback at current std does NOT endlessly enqueue.
+	wbMixLocal := library.ItemMetadata{
+		ItemKey: "weibo:dynamic:4900999", Site: "weibo", Kind: "dynamic", ID: "dynamic:4900999",
+		Status: "complete", Text: "混排转单视频", CacheStandardVersion: library.WeiboCacheStandardVersion,
+		Media: []library.MediaFile{
+			{Role: "image", Path: "images/01.jpg"},
+			{Role: "video", Path: "images/02.mp4"},
+		},
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "image", MediaID: "pic_del", Image: "images/01.jpg"},
+			{Index: 2, Kind: "video", MediaID: "1034:500999", Video: "images/02.mp4", Duration: 20, VideoInfo: &library.DouyinVideoInfo{File: "images/02.mp4", MediaID: "1034:500999", Width: 1920, Height: 1080}},
+		},
+	}
+	wbSingleLegacy := weibo.Post{
+		Mid: "4900999", Text: "混排转单视频",
+		Video: &weibo.VideoAsset{
+			ObjectID: "1034:500999", DurationSec: 20, LegacyFallback: true, TVComponentChecked: false,
+			Selected: &weibo.VideoStream{URL: "https://f.video.weibocdn.com/legacy.mp4", Width: 1280, Height: 720},
+		},
+	}
+	if dec := b.inspectWeiboCachedPostDeferred(wbSingleLegacy, wbMixLocal, QueueOriginFullCache); dec.action != inspectSkipNoOp {
+		t.Fatalf("Weibo pure-deleted LegacyFallback single video at std = %v, want inspectSkipNoOp", dec.action)
+	}
+
+	// 4. Bilibili Gate A ignores shorter remote duration when local already retained author-removed parts within 7d cooldown.
+	biliCooldownMeta := library.ItemMetadata{
+		ItemKey: "bilibili:video:BV1COOL102", Site: "bilibili", Kind: "video", ID: "video:BV1COOL102",
+		Title: "合集", Desc: "简介", Status: "complete", Duration: 180, RemotePartCount: 2,
+		CacheStandardVersion:     library.BilibiliVideoStandardVersion,
+		RecheckedStandardVersion: library.BilibiliVideoStandardVersion,
+		RecheckedAt:              time.Now().UTC().Format(time.RFC3339),
+		Parts: []library.VideoPartRecord{
+			{Page: 1, CID: 101, Duration: 60, File: "P01.mp4", ChaptersChecked: true, DanmakuState: "saved", SubtitleState: "saved", SubtitleIncludesAI: true},
+			{Page: 2, CID: 102, Duration: 60, File: "P02.mp4", ChaptersChecked: true, DanmakuState: "saved", SubtitleState: "saved", SubtitleIncludesAI: true},
+			{Page: 3, CID: 103, Duration: 60, File: "P03.mp4", ChaptersChecked: true, DanmakuState: "saved", SubtitleState: "saved", SubtitleIncludesAI: true},
+		},
+	}
+	if dec := b.inspectBilibiliCachedVideo(bilibili.UserVideoItem{BVID: "BV1COOL102", Title: "合集", Description: "简介", DurationSec: 120}, biliCooldownMeta, QueueOriginFullCache, 0); dec.action != inspectSkipNoOp {
+		t.Fatalf("Gate A bypassed 7d cooldown for retained author-removed Bilibili parts: got %v, want inspectSkipNoOp", dec.action)
+	}
+
+	// 5. Douyin note with identical images but changed Music.ID MUST NOT auto-resolve during live diff!
+	dySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/aweme/v1/web/user/profile/self/":
+			_, _ = fmt.Fprint(w, `{"status_code":0,"user":{"uid":"1001","sec_uid":"MS4wLjABAAAA_synth_dy_self_dec102","nickname":"抖音登录号"}}`)
+		case "/aweme/v1/web/aweme/detail/":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status_code": 0,
+				"aweme_detail": map[string]any{
+					"aweme_id":    "7390001122",
+					"aweme_type":  68,
+					"desc":        "配乐变更测试",
+					"create_time": 1700000100,
+					"author":      map[string]any{"uid": "2002", "sec_uid": "MS4wLjABAAAA_synth_dy_auth_dec102", "nickname": "抖音博主"},
+					"music":       map[string]any{"id_str": "music_v2_new", "title": "新配乐"},
+					"images": []map[string]any{
+						{"uri": "uri_img_1", "width": 1080, "height": 1440, "url_list": []string{"https://p3-sign.douyinpic.com/uri_img_1.jpeg"}},
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer dySrv.Close()
+
+	bDy, err := NewBackend(Options{
+		Locations:        testLocations(t),
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+		DouyinOpts: douyin.ClientOptions{
+			Endpoints: douyin.Endpoints{
+				ProfileSelf: dySrv.URL + "/aweme/v1/web/user/profile/self/",
+				AwemeDetail: dySrv.URL + "/aweme/v1/web/aweme/detail/",
+			},
+			MinInterval: -1, JitterMax: -1, AllowLocalhost: true,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bDy.Close()
+	if _, err := bDy.LoginWithCookie(context.Background(), "douyin", "sessionid=synth_dy_music; ttwid=t1", ""); err != nil {
+		t.Fatal(err)
+	}
+	dyDir := filepath.Join(bDy.lib.CacheDir(), "douyin", "MS4wLjABAAAA_dy_auth", "works", "7390001122")
+	if err := os.MkdirAll(filepath.Join(dyDir, "images"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dyDir, "images", "01.jpg"), []byte("img"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bDy.lib.SaveItem(dyDir, library.ItemMetadata{
+		Version: 1, Site: "douyin", Kind: "dynamic", ID: "dynamic:7390001122", Status: "complete",
+		Title: "配乐变更测试", Desc: "配乐变更测试",
+		Author: library.ItemAuthor{Site: "douyin", UID: "MS4wLjABAAAA_dy_auth", Name: "抖音博主"},
+		Music:  &library.MusicInfo{ID: "music_v1_old", Title: "旧配乐"},
+		Media:  []library.MediaFile{{Role: "image", Path: "images/01.jpg", Width: 1080, Height: 1440}},
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "image", MediaID: "uri_img_1", Image: "images/01.jpg", Width: 1080, Height: 1440},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	recDy, _, err := bDy.conflicts.recordOrUpdate(cacheConflictRecord{
+		ItemKey: "douyin:dynamic:7390001122", Site: "douyin", Kind: "dynamic", TargetID: "7390001122",
+		ReasonKind: ConflictReasonMedia, LocalSummary: "1 张图片", RemoteSummary: "图集配乐已更换",
+		RemoteFingerprint: "fp_dy_music_chg", State: ConflictStatePending,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	diffDy, err := bDy.InspectCacheConflictDiff(context.Background(), recDy.ID)
+	if err != nil {
+		t.Fatalf("InspectCacheConflictDiff(douyin music changed): %v", err)
+	}
+	if diffDy.AutoResolved {
+		t.Fatalf("Douyin music replacement conflict MUST NOT auto-resolve, got %+v", diffDy)
 	}
 }
