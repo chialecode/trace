@@ -340,8 +340,10 @@ func (a *App) openTaskInParse(input string) {
 }
 
 func (a *App) openConflictForTask(task download.Task) {
+	refreshed := false
 	if a.backend != nil && len(a.CacheConflicts) == 0 {
 		a.refreshCacheConflicts()
+		refreshed = true
 	}
 	cands := taskCandidateItemKeys(task)
 	candSet := make(map[string]bool, len(cands))
@@ -350,24 +352,41 @@ func (a *App) openConflictForTask(task download.Task) {
 	}
 	taskSite := normalizeSiteIDUI(task.Site)
 	taskTarget := strings.TrimSpace(task.TargetID)
-	for _, conf := range a.CacheConflicts {
-		if candSet[strings.TrimSpace(conf.ItemKey)] ||
-			(taskTarget != "" && normalizeSiteIDUI(conf.Site) == taskSite && strings.TrimSpace(conf.TargetID) == taskTarget) {
+	findMatch := func() (service.CacheConflictDTO, bool) {
+		for _, conf := range a.CacheConflicts {
+			if candSet[strings.TrimSpace(conf.ItemKey)] ||
+				(taskTarget != "" && normalizeSiteIDUI(conf.Site) == taskSite && strings.TrimSpace(conf.TargetID) == taskTarget) {
+				return conf, true
+			}
+		}
+		return service.CacheConflictDTO{}, false
+	}
+	if conf, ok := findMatch(); ok {
+		if a.effectiveTasksSection() != TasksSectionAttention {
+			a.selectTasksConflicts()
+		}
+		a.OpenConflictDiffModal(conf)
+		return
+	}
+	if a.backend != nil && !refreshed {
+		a.refreshCacheConflicts()
+		if conf, ok := findMatch(); ok {
 			if a.effectiveTasksSection() != TasksSectionAttention {
-				a.selectTasksAttention()
+				a.selectTasksConflicts()
 			}
 			a.OpenConflictDiffModal(conf)
 			return
 		}
 	}
-	if a.effectiveTasksSection() != TasksSectionAttention {
-		a.selectTasksAttention()
-	}
 	if len(a.CacheConflicts) > 0 {
-		a.notifyInfo("请在上方「内容冲突」区域查看对应条目")
-	} else {
-		a.notifyInfo("未找到对应的待处理内容冲突，可能已处理；可移除该失败记录")
+		a.selectTasksConflicts()
+		a.notifyInfo("已切换到「内容冲突」，请查看对应条目")
+		return
 	}
+	if a.effectiveTasksSection() != TasksSectionAttention {
+		a.selectTasksAttentionDownloads()
+	}
+	a.notifyInfo("未找到对应的待处理内容冲突，可能已处理；可移除该失败记录")
 }
 
 func (a *App) retryAllTasksAction() {
@@ -527,7 +546,7 @@ func (a *App) renderTasksDownloadsView(c *ui.Context) {
 					ui.Row(c).FillWidth().Justify(ui.Center).AlignItems(ui.Center).Gap(8).Wrap().ClipX().Children(func() {
 						if attentionDL > 0 {
 							if OutlinePillButton(c, fmt.Sprintf("前往「待处理」（%d）", attentionDL), "下载空态跳转待处理").Clicked() {
-								a.selectTasksAttention()
+								a.selectTasksAttentionDownloads()
 							}
 						}
 						if len(a.CacheQueue) > 0 {

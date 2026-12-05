@@ -3226,13 +3226,15 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 					app.CacheConflicts = app.CacheConflicts[:1]
 					app.CacheConflictPendingCount = 1
 				}
+				app.TasksAttentionTab = ui.TasksAttentionTabDownloads
 				app.LiveAccounts = nil
 				app.SelectedLiveIncidentKey = "bilibili:live:9002"
 			},
 			RequiredLabels: []string{
-				"待处理分节：内容冲突",
-				"内容冲突顶部栏",
-				"内容冲突卡片：conflict_shot_bili",
+				"待处理子标签栏",
+				"待处理子标签：失败下载",
+				"待处理子标签：内容冲突",
+				"待处理子标签：录制异常",
 				"待处理分节：失败下载",
 				"待处理：全部保留本地",
 				"待处理：批量重试",
@@ -3240,12 +3242,11 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"任务本地已保留标记：task_demo_degraded",
 				"保留本地缓存：task_demo_degraded",
 				"查看本地：task_demo_degraded",
-				"待处理分节：录制异常",
-				"录制异常场次：bilibili:live:9002",
-				"异常场次站点：bilibili:live:9002",
-				"查看异常正在录制：bilibili:live:9002",
 			},
 			RequiredTexts: []string{
+				"失败下载（1）",
+				"内容冲突（1）",
+				"录制异常（2）",
 				"全部保留本地（1）",
 				"批量重试（0）",
 				"本地缓存已保留",
@@ -3264,6 +3265,67 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			},
 			ForbiddenLabels: []string{
 				"待处理空状态",
+				"待处理分节：内容冲突",
+				"待处理分节：录制异常",
+				"直播实时预览面板",
+			},
+		},
+		{
+			Name: "tasks-attention-incidents",
+			Setup: func() {
+				seedRecentAndLive()
+				app.ConflictBatchChoice = service.DefaultConflictChoice
+				app.ConflictBatchConfirmOpen = false
+				app.ConflictReplaceConfirmID = ""
+				app.ConflictActionError = ""
+				app.TaskActionError = ""
+				app.TaskRemoveConfirmID = ""
+				app.TaskAcceptConfirmID = ""
+				app.TaskExcludeConfirmID = ""
+				app.ExpandedTaskID = ""
+				app.PostMenuKey = ""
+				app.Tasks = nil
+				app.OpenTasksConflicts()
+				if len(app.CacheConflicts) > 1 {
+					app.CacheConflicts = app.CacheConflicts[:1]
+					app.CacheConflictPendingCount = 1
+				}
+				app.TasksAttentionTab = ui.TasksAttentionTabIncidents
+				app.LiveAccounts = nil
+				app.SelectedLiveIncidentKey = "bilibili:live:9002"
+			},
+			RequiredLabels: []string{
+				"待处理子标签栏",
+				"待处理子标签：失败下载",
+				"待处理子标签：内容冲突",
+				"待处理子标签：录制异常",
+				"待处理分节：录制异常",
+				"录制异常场次：bilibili:live:9002",
+				"异常场次站点：bilibili:live:9002",
+				"查看异常正在录制：bilibili:live:9002",
+			},
+			RequiredTexts: []string{
+				"失败下载（0）",
+				"内容冲突（1）",
+				"录制异常（2）",
+				"近期录制异常（2）",
+			},
+			PanelRequiredLabels: []string{
+				"任务侧栏：进行中",
+				"任务侧栏：直播",
+				"任务侧栏：待处理",
+				"任务侧栏：记录",
+			},
+			NarrowRequiredLabels: []string{
+				"任务分段：进行中",
+				"任务分段：直播",
+				"任务分段：待处理",
+				"任务分段：记录",
+			},
+			ForbiddenLabels: []string{
+				"待处理空状态",
+				"待处理分节：内容冲突",
+				"待处理分节：失败下载",
 				"直播实时预览面板",
 			},
 		},
@@ -3333,6 +3395,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 					},
 				}
 				app.OpenTasksConflicts()
+				app.TasksAttentionTab = ui.TasksAttentionTabDownloads
 				app.CacheConflicts = nil
 				app.CacheConflictPendingCount = 0
 				app.LiveRooms = nil

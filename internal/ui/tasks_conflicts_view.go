@@ -45,7 +45,7 @@ func (a *App) effectiveConflictBatchChoice() string {
 }
 
 func (a *App) selectTasksConflicts() {
-	a.selectTasksAttention()
+	a.selectTasksAttentionTab(TasksAttentionTabConflicts)
 }
 
 // OpenTasksConflicts navigates to /tasks and opens the 待处理 section (containing 内容冲突).

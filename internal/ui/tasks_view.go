@@ -16,6 +16,13 @@ const (
 	TasksSectionRecords   = "records"
 )
 
+// Canonical Tasks › 待处理 category sub-tab keys.
+const (
+	TasksAttentionTabDownloads = "downloads"
+	TasksAttentionTabConflicts = "conflicts"
+	TasksAttentionTabIncidents = "incidents"
+)
+
 // effectiveTasksSection normalizes canonical and legacy TasksSection keys
 // into the 4 sections (DEC-081) while staying backward-compatible with old state/callers.
 func (a *App) effectiveTasksSection() string {
@@ -47,6 +54,46 @@ func (a *App) effectiveTasksActiveTab() string {
 		return "queue"
 	}
 	return "downloads"
+}
+
+func firstNonEmptyAttentionTab(downloadN, conflictN, incidentN int) string {
+	switch {
+	case downloadN > 0:
+		return TasksAttentionTabDownloads
+	case conflictN > 0:
+		return TasksAttentionTabConflicts
+	case incidentN > 0:
+		return TasksAttentionTabIncidents
+	default:
+		return TasksAttentionTabDownloads
+	}
+}
+
+// effectiveTasksAttentionTabWithCounts returns the active category sub-tab
+// ("downloads", "conflicts", or "incidents") inside Tasks › 待处理, honoring
+// legacy direct writes to TasksSection ("conflicts" / "incidents") and
+// defaulting to the first non-empty category (失败下载 -> 内容冲突 -> 录制异常)
+// when no sub-tab has been pinned yet.
+func (a *App) effectiveTasksAttentionTabWithCounts(downloadN, conflictN, incidentN int) string {
+	switch a.TasksSection {
+	case "conflicts":
+		return TasksAttentionTabConflicts
+	case "incidents":
+		return TasksAttentionTabIncidents
+	}
+	switch a.TasksAttentionTab {
+	case TasksAttentionTabDownloads, TasksAttentionTabConflicts, TasksAttentionTabIncidents:
+		return a.TasksAttentionTab
+	}
+	return firstNonEmptyAttentionTab(downloadN, conflictN, incidentN)
+}
+
+func (a *App) effectiveTasksAttentionTab() string {
+	return a.effectiveTasksAttentionTabWithCounts(
+		a.attentionDownloadTaskCount(),
+		len(a.CacheConflicts),
+		a.recentLiveIncidentSessionCount(),
+	)
 }
 
 // effectiveSelectedQueueID is the queue whose card is open on the 缓存队列
@@ -97,13 +144,60 @@ func (a *App) selectTasksLive() {
 func (a *App) selectTasksAttention() {
 	a.TasksSection = TasksSectionAttention
 	a.closeLivePreview()
+	a.clearTaskInlineConfirms()
+	a.ConflictBatchConfirmOpen = false
+	a.ConflictReplaceConfirmID = ""
 	a.refreshCacheConflicts()
 	a.conflictsLoadedOnTasks = true
+
+	dlN := a.attentionDownloadTaskCount()
+	confN := len(a.CacheConflicts)
+	incN := a.recentLiveIncidentSessionCount()
+	if dlN > 0 || confN > 0 || incN > 0 {
+		curEmpty := false
+		switch a.TasksAttentionTab {
+		case TasksAttentionTabDownloads:
+			curEmpty = dlN == 0
+		case TasksAttentionTabConflicts:
+			curEmpty = confN == 0
+		case TasksAttentionTabIncidents:
+			curEmpty = incN == 0
+		default:
+			curEmpty = true
+		}
+		if curEmpty {
+			a.TasksAttentionTab = firstNonEmptyAttentionTab(dlN, confN, incN)
+		}
+	} else {
+		a.TasksAttentionTab = ""
+	}
+}
+
+func (a *App) selectTasksAttentionTab(tab string) {
+	a.TasksSection = TasksSectionAttention
+	a.closeLivePreview()
+	a.clearTaskInlineConfirms()
+	a.ConflictBatchConfirmOpen = false
+	a.ConflictReplaceConfirmID = ""
+	switch tab {
+	case TasksAttentionTabDownloads, TasksAttentionTabConflicts, TasksAttentionTabIncidents:
+		a.TasksAttentionTab = tab
+	default:
+		a.TasksAttentionTab = ""
+	}
+	if !a.conflictsLoadedOnTasks || tab == TasksAttentionTabConflicts {
+		a.refreshCacheConflicts()
+		a.conflictsLoadedOnTasks = true
+	}
+}
+
+func (a *App) selectTasksAttentionDownloads() {
+	a.selectTasksAttentionTab(TasksAttentionTabDownloads)
 }
 
 func (a *App) selectTasksIncidents(focusKey string) {
 	a.SelectedLiveIncidentKey = strings.TrimSpace(focusKey)
-	a.selectTasksAttention()
+	a.selectTasksAttentionTab(TasksAttentionTabIncidents)
 }
 
 func (a *App) selectTasksRecords() {

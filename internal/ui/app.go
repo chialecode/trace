@@ -668,6 +668,10 @@ type App struct {
 	// Tasks Page (4 sections: "active" | "live" | "attention" | "records", DEC-081)
 	TasksSection              string // "active" | "live" | "attention" | "records" (legacy keys normalized in effectiveTasksSection)
 	TasksActiveTab            string // "downloads" | "queue" sub-tab inside "active"
+	TasksAttentionTab         string // "" (auto first non-empty) | "downloads" | "conflicts" | "incidents" sub-tab inside "attention"
+	attentionDownloadsScroll  ui.ScrollState
+	attentionConflictsScroll  ui.ScrollState
+	attentionIncidentsScroll  ui.ScrollState
 	TasksQueueSiteFilter      string // "" | "all" | "bilibili" | "douyin" | "weibo" | "x"
 	SelectedCacheQueueID      string
 	SelectedLiveIncidentKey   string
