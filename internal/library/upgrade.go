@@ -139,7 +139,7 @@ func (s *Store) CheckUpgradeKeys(ctx context.Context, client *bilibili.Client, k
 			if part.CID <= 0 {
 				continue
 			}
-			if !force && !meta.UpgradeAvailable && bilibiliPartAtStreamCeiling(meta, *part, opts, now) {
+			if !force && !meta.UpgradeAvailable && bilibiliPartAtStreamCeiling(meta, *part, opts) {
 				continue
 			}
 			partOpts := opts
@@ -241,20 +241,54 @@ func audioPriority(id int) int {
 	}
 }
 
-const bilibiliUpgradeRecentUploadAge = 14 * 24 * time.Hour
+// BilibiliCeilingMinProbeAge is the minimum time after publish that a Bilibili
+// video part's Available.ProbedAt must be recorded before Gate B and open-time
+// upgrade checks may treat the part as confirmed at stream ceiling (#298).
+const BilibiliCeilingMinProbeAge = 72 * time.Hour
+
+// BilibiliPartProbedAfterPublishWindow reports whether part.Available.ProbedAt
+// was recorded at least BilibiliCeilingMinProbeAge (72h) after pubTs.
+// When pubTs <= 0 (unknown publish time on legacy manifests), this returns true
+// so callers fall back to checking ProbedAt presence as before.
+func BilibiliPartProbedAfterPublishWindow(pubTs int64, part VideoPartRecord) bool {
+	if pubTs <= 0 {
+		return true
+	}
+	raw := strings.TrimSpace(part.Available.ProbedAt)
+	if raw == "" {
+		return false
+	}
+	probedAt, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return false
+	}
+	cutoff := time.Unix(pubTs, 0).UTC().Add(BilibiliCeilingMinProbeAge)
+	return !probedAt.UTC().Before(cutoff)
+}
+
+// BilibiliAllPartsProbedAfterPublishWindow reports whether meta has at least
+// one part and every part satisfies BilibiliPartProbedAfterPublishWindow.
+func BilibiliAllPartsProbedAfterPublishWindow(meta ItemMetadata) bool {
+	if len(meta.Parts) == 0 {
+		return false
+	}
+	for _, part := range meta.Parts {
+		if !BilibiliPartProbedAfterPublishWindow(meta.PubTs, part) {
+			return false
+		}
+	}
+	return true
+}
 
 // bilibiliPartAtStreamCeiling reports whether part already satisfies the user's
 // configured video/audio quality target (matching service Gate B ceiling rules)
 // so automatic open-time upgrade checks avoid redundant PlayURL requests.
-func bilibiliPartAtStreamCeiling(meta ItemMetadata, part VideoPartRecord, opts bilibili.PlaySelectionOptions, now time.Time) bool {
+func bilibiliPartAtStreamCeiling(meta ItemMetadata, part VideoPartRecord, opts bilibili.PlaySelectionOptions) bool {
 	if part.Available.Downgraded {
 		return false
 	}
-	if meta.PubTs > 0 {
-		pubTime := time.Unix(meta.PubTs, 0).UTC()
-		if now.After(pubTime) && now.Sub(pubTime) < bilibiliUpgradeRecentUploadAge {
-			return false
-		}
+	if !BilibiliPartProbedAfterPublishWindow(meta.PubTs, part) {
+		return false
 	}
 	capQn := opts.TargetQn
 	if bilibili.AdvertisedQualityExceedsLocal(
