@@ -446,6 +446,12 @@ func weiboBackfillHasUnresolvedV6Defects(meta library.ItemMetadata) bool {
 		}
 		isGIFFile := strings.EqualFold(filepath.Ext(mf.Path), ".gif")
 		if isGIFFile {
+			if IsWeiboLocalPlaceholderImage(meta.ItemDir, mf.Path, mf.Source, mf.Width, mf.Height, mf.GIF) {
+				if slotKey := weiboLegacyImageMissingKey(mf.Path); slotKey != "" && unavailableSlot(slotKey) {
+					continue
+				}
+				return true
+			}
 			if !mf.GIF {
 				return true
 			}
@@ -459,6 +465,31 @@ func weiboBackfillHasUnresolvedV6Defects(meta library.ItemMetadata) bool {
 		}
 	}
 	return false
+}
+
+func weiboLegacyImageMissingKey(rel string) string {
+	clean := filepath.ToSlash(strings.TrimSpace(rel))
+	if !strings.HasPrefix(clean, "images/") {
+		return ""
+	}
+	rest := strings.TrimPrefix(clean, "images/")
+	n := 0
+	digits := 0
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		if c < '0' || c > '9' {
+			break
+		}
+		n = n*10 + int(c-'0')
+		digits++
+		if digits > 6 {
+			return ""
+		}
+	}
+	if digits == 0 || n <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("page_%02d", n)
 }
 
 func syncWeiboStaticDiskDimsInMeta(meta *library.ItemMetadata) bool {

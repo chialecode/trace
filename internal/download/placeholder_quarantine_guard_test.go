@@ -782,3 +782,157 @@ func TestStockSelfHealPreviouslyMissingSlotRetriesAndRecoversViaCDNFallback(t *t
 		t.Fatalf("unexpected manifest after stock recovery: ok=%v err=%v status=%q missing=%+v pages=%+v", ok, err, after.Status, after.Missing, after.NotePages)
 	}
 }
+
+func TestPreserveValidPreviousImagesDoesNotResurrectGIFReplacedByMP4(t *testing.T) {
+	itemDir := t.TempDir()
+	stageDir := filepath.Join(itemDir, ".trace-stage-test-gif-mp4")
+	if err := os.MkdirAll(filepath.Join(itemDir, "images"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(stageDir, "images"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	placeholderGIF := syntheticWeiboPlaceholderGIF480x360(t)
+	realStillPNG := buildQuarantineTestPNG(t, 640, 480)
+	realCoverPNG := buildQuarantineTestPNG(t, 320, 240)
+	fakeMP4 := []byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 0, 0, 'i', 's', 'o', 'm', 'm', 'p', '4', '1'}
+
+	// Old manifest has:
+	// - images/01.gif (Role="image"): placeholder GIF on slot 1, now replaced by images/01.mp4
+	// - images/02.png (Role="image"): genuine LivePhoto still on slot 2 (paired with images/02_live.mp4)
+	// - images/03.png (Role="cover"): video cover on slot 3 (paired with images/03.mp4)
+	writeFile := func(full string, data []byte) (int64, string) {
+		t.Helper()
+		if err := os.WriteFile(full, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sha, sz, err := hashFileSHA256(full)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sz, sha
+	}
+	gifSz, gifSHA := writeFile(filepath.Join(itemDir, "images", "01.gif"), placeholderGIF)
+	liveImgSz, liveImgSHA := writeFile(filepath.Join(itemDir, "images", "02.png"), realStillPNG)
+	covSz, covSHA := writeFile(filepath.Join(itemDir, "images", "03.png"), realCoverPNG)
+
+	mp4Sz1, mp4SHA1 := writeFile(filepath.Join(stageDir, "images", "01.mp4"), fakeMP4)
+	mp4Sz2, mp4SHA2 := writeFile(filepath.Join(stageDir, "images", "02_live.mp4"), fakeMP4)
+	mp4Sz3, mp4SHA3 := writeFile(filepath.Join(stageDir, "images", "03.mp4"), fakeMP4)
+
+	previous := library.ItemMetadata{
+		Version: 1,
+		Site:    string(site.Weibo),
+		Kind:    "image_note",
+		ID:      "5000000293099",
+		ItemDir: itemDir,
+		Status:  "complete",
+		Media: []library.MediaFile{
+			{Path: "images/01.gif", Role: "image", Bytes: gifSz, SHA256: gifSHA, Width: 480, Height: 360, Source: "https://wx1.sinaimg.cn/large/001ReplacedByMP4.jpg"},
+			{Path: "images/02.png", Role: "image", Bytes: liveImgSz, SHA256: liveImgSHA, Width: 640, Height: 480, Source: "https://wx1.sinaimg.cn/large/002LiveStill.png"},
+			{Path: "images/03.png", Role: "cover", Bytes: covSz, SHA256: covSHA, Width: 320, Height: 240, Source: "https://wx1.sinaimg.cn/large/003VideoCover.png"},
+		},
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "image", Image: "images/01.gif", Width: 480, Height: 360},
+			{Index: 2, Kind: "live_photo", Image: "images/02.png", Width: 640, Height: 480},
+			{Index: 3, Kind: "video", Cover: "images/03.png", Width: 320, Height: 240},
+		},
+	}
+
+	// New stage result replaced slot 1 with images/01.mp4 (GIFVideoURL), has LivePhoto motion
+	// images/02_live.mp4 (suppose still image refetch failed), and video images/03.mp4 (cover refetch failed).
+	newMedia := []library.MediaFile{
+		{Path: "images/01.mp4", Role: "video", Bytes: mp4Sz1, SHA256: mp4SHA1, Width: 640, Height: 480},
+		{Path: "images/02_live.mp4", Role: "video", Bytes: mp4Sz2, SHA256: mp4SHA2, Width: 640, Height: 480},
+		{Path: "images/03.mp4", Role: "video", Bytes: mp4Sz3, SHA256: mp4SHA3, Width: 640, Height: 480},
+	}
+	newPages := []library.NotePageRecord{
+		{Index: 1, Kind: "gif", Video: "images/01.mp4", GIF: true, Width: 640, Height: 480},
+		{Index: 2, Kind: "live_photo", Motion: "images/02_live.mp4", Width: 640, Height: 480},
+		{Index: 3, Kind: "video", Video: "images/03.mp4", Width: 640, Height: 480},
+	}
+
+	outMedia, outPages := preserveValidPreviousImagesForStage(itemDir, stageDir, previous, true, newMedia, newPages)
+
+	hasPath := func(p string) bool {
+		for _, mf := range outMedia {
+			if mf.Path == p {
+				return true
+			}
+		}
+		return false
+	}
+	if hasPath("images/01.gif") {
+		t.Fatalf("replaced images/01.gif MUST NOT be resurrected when images/01.mp4 replaces slot 1; media=%+v", outMedia)
+	}
+	if _, err := os.Stat(filepath.Join(stageDir, "images", "01.gif")); !os.IsNotExist(err) {
+		t.Fatalf("replaced images/01.gif MUST NOT be copied into stageDir, stat err=%v", err)
+	}
+	if !hasPath("images/02.png") {
+		t.Fatalf("LivePhoto still images/02.png must be preserved (images/02_live.mp4 has distinct stem); media=%+v", outMedia)
+	}
+	if !hasPath("images/03.png") {
+		t.Fatalf("video cover images/03.png (Role=cover) must be preserved when images/03.mp4 is present; media=%+v", outMedia)
+	}
+	if outPages[0].Image != "" || outPages[0].Video != "images/01.mp4" {
+		t.Fatalf("slot 1 page should remain video-only MP4, got %+v", outPages[0])
+	}
+	if outPages[1].Image != "images/02.png" {
+		t.Fatalf("slot 2 LivePhoto page should retain preserved still images/02.png, got %+v", outPages[1])
+	}
+
+	// Also verify findExistingValidImageSlotWithSuspected respects hintURL ending in .gif
+	// even when manifest mf.Source is empty and mf.GIF is false (protects legacy GIF slots
+	// against both Signal 2 and Signal 3).
+	gifHintDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(gifHintDir, "images"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hintGIFSz, hintGIFSHA := writeFile(filepath.Join(gifHintDir, "images", "01.gif"), placeholderGIF)
+	hintPrev := library.ItemMetadata{
+		Version: 1,
+		Site:    string(site.Weibo),
+		Kind:    "image_note",
+		ID:      "5000000293097",
+		ItemDir: gifHintDir,
+		Status:  "complete",
+		Media: []library.MediaFile{
+			{Path: "images/01.gif", Role: "image", Bytes: hintGIFSz, SHA256: hintGIFSHA, Width: 480, Height: 360},
+		},
+	}
+	var mgr Manager
+	keptHint, susHint, okHint := mgr.findExistingValidImageSlotWithSuspected(
+		&Task{Site: string(site.Weibo)},
+		gifHintDir,
+		hintPrev,
+		true,
+		"image",
+		"images/01",
+		"https://wx1.sinaimg.cn/large/001LegacyGifHint.gif",
+		800, 600,
+		false,
+	)
+	if !okHint || keptHint == nil || susHint != nil {
+		t.Fatalf("legacy GIF slot identified via hintURL=.gif must be preserved valid (ok=%v kept=%v sus=%v)", okHint, keptHint, susHint)
+	}
+
+	// Also verify legacy no-NotePages unavailable placeholder slot skips infinite backfill loop.
+	legacyMeta := library.ItemMetadata{
+		Version: 1,
+		Site:    string(site.Weibo),
+		Kind:    "image_note",
+		ID:      "5000000293098",
+		ItemDir: itemDir,
+		Status:  "partial",
+		Media: []library.MediaFile{
+			{Path: "images/01.gif", Role: "image", Bytes: gifSz, SHA256: gifSHA, Width: 480, Height: 360, Source: "https://wx1.sinaimg.cn/large/001LegacyDead.jpg"},
+		},
+		Missing: []library.MissingRecord{
+			{Item: "page_01", Reason: WeiboImageUnavailableReason},
+		},
+	}
+	if weiboBackfillHasUnresolvedV6Defects(legacyMeta) {
+		t.Fatalf("legacy no-NotePages manifest with preserved unavailable placeholder in Missing must not trigger infinite backfill loop")
+	}
+}

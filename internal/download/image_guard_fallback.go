@@ -23,6 +23,7 @@ import (
 )
 
 var candidateImageExts = []string{".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".heic"}
+var candidateVideoExts = []string{".mp4", ".mov", ".m4v", ".mkv", ".webm"}
 
 // SetImageCDNFallbackProviders overrides the public CDN cache / archive providers
 // used when origin image URLs fail with 403/404/410 or return expired placeholders.
@@ -50,6 +51,16 @@ func (m *Manager) imageCDNFallbackConfig(siteID site.ID, allowLocalhost bool, us
 func trimKnownImageExt(rel string) string {
 	ext := strings.ToLower(path.Ext(rel))
 	for _, known := range candidateImageExts {
+		if ext == known {
+			return rel[:len(rel)-len(ext)]
+		}
+	}
+	return rel
+}
+
+func trimKnownVideoExt(rel string) string {
+	ext := strings.ToLower(path.Ext(rel))
+	for _, known := range candidateVideoExts {
 		if ext == known {
 			return rel[:len(rel)-len(ext)]
 		}
@@ -170,7 +181,7 @@ func (m *Manager) findExistingValidImageSlotWithSuspected(
 			full, rErr := library.ResolveItemPath(itemDir, mf.Path)
 			if rErr == nil {
 				checkURL := firstNonEmptyStr(hintURL, mf.Source)
-				slotIsGIF := isGIFSlot || mf.GIF || notePageGIFForPath(previous, mf.Path) || site.URLExplicitlyNamesGIFImage(mf.Source)
+				slotIsGIF := isGIFSlot || mf.GIF || notePageGIFForPath(previous, mf.Path) || site.URLExplicitlyNamesGIFImage(mf.Source) || site.URLExplicitlyNamesGIFImage(checkURL)
 				if site.LooksLikeExpiredPlaceholderImageFileForSite(siteID, full, checkURL, width, height, slotIsGIF) {
 					if suspected == nil {
 						cp := mf
@@ -257,7 +268,7 @@ func (m *Manager) findExistingValidImageSlotWithSuspected(
 		}
 		diskMF, hasDiskMF := findDiskMedia(rel)
 		checkURL := firstNonEmptyStr(hintURL, diskMF.Source)
-		slotIsGIF := isGIFSlot || notePageGIFForPath(previous, rel) || (hasDiskMF && (diskMF.GIF || site.URLExplicitlyNamesGIFImage(diskMF.Source)))
+		slotIsGIF := isGIFSlot || notePageGIFForPath(previous, rel) || site.URLExplicitlyNamesGIFImage(checkURL) || (hasDiskMF && (diskMF.GIF || site.URLExplicitlyNamesGIFImage(diskMF.Source)))
 		if site.LooksLikeExpiredPlaceholderImageFileForSite(siteID, full, checkURL, width, height, slotIsGIF) {
 			if suspected == nil {
 				suspected = &suspectedLocalImage{
@@ -351,12 +362,12 @@ func preserveValidPreviousImages(
 			coveredStems[mf.Role+":"+trimKnownImageExt(mf.Path)] = true
 		}
 		if mf.Role == "video" {
-			videoCoveredStems[trimKnownImageExt(mf.Path)] = true
+			videoCoveredStems[trimKnownVideoExt(mf.Path)] = true
 		}
 	}
 	for _, pg := range notePages {
 		if strings.TrimSpace(pg.Video) != "" {
-			videoCoveredStems[trimKnownImageExt(pg.Video)] = true
+			videoCoveredStems[trimKnownVideoExt(pg.Video)] = true
 		}
 	}
 
