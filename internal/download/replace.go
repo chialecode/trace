@@ -839,8 +839,13 @@ func (m *Manager) commitStagedItemSwap(
 								preserved.SHA256 = prevSHA
 								preserved.PreservedFromV1 = true
 							}
+							var probePtr *LocalMediaProbe
 							if contentMismatch {
 								preserved.LocallyModified = true
+								if probeOK {
+									pCopy := probe
+									probePtr = &pCopy
+								}
 								if probe.Width > 0 {
 									preserved.Width = probe.Width
 								}
@@ -852,7 +857,7 @@ func (m *Manager) commitStagedItemSwap(
 								}
 							}
 							v2Meta.Media = append(v2Meta.Media, preserved)
-							syncPreservedV1References(&v2Meta, v1Meta, preserved)
+							syncPreservedV1References(&v2Meta, v1Meta, preserved, probePtr)
 							continue
 						}
 					}
@@ -972,6 +977,108 @@ func (m *Manager) quarantineSwapLeftovers(itemDir string, meta library.ItemMetad
 	return allMoved
 }
 
+// quarantineLocallyModifiedBeforeInPlaceReplace checks whether finalFull on disk
+// is a locally-modified registered file in previous whose bytes differ from
+// newSHA. If so, it moves finalFull into ".trace-quarantine-*" BEFORE overwrite
+// so the user's edited copy is never deleted; on error the caller must abort the
+// overwrite and leave finalFull untouched. On success, the caller invokes commit
+// after os.Rename succeeds (to emit the Tasks › 待处理 notice) or rollback if
+// os.Rename fails (to restore finalFull from quarantine).
+func (m *Manager) quarantineLocallyModifiedBeforeInPlaceReplace(
+	itemDir string,
+	previous library.ItemMetadata,
+	exists bool,
+	role, finalRel, finalFull, newSHA string,
+	forceOverwrite bool,
+) (commit func(), rollback func(), err error) {
+	if !exists || forceOverwrite || strings.TrimSpace(finalFull) == "" || strings.TrimSpace(newSHA) == "" {
+		return nil, nil, nil
+	}
+	info, sErr := os.Lstat(finalFull)
+	if sErr != nil || info.IsDir() || library.IsLinkLike(info.Mode()) || !info.Mode().IsRegular() {
+		return nil, nil, nil
+	}
+	norm := strings.ToLower(filepath.ToSlash(strings.TrimSpace(finalRel)))
+	var prevMF library.MediaFile
+	hasPrevMF := false
+	for _, mf := range previous.Media {
+		if strings.ToLower(filepath.ToSlash(strings.TrimSpace(mf.Path))) == norm {
+			prevMF = mf
+			hasPrevMF = true
+			break
+		}
+	}
+	if !hasPrevMF {
+		return nil, nil, nil
+	}
+	oldSHA, oldBytes, hErr := hashFileSHA256(finalFull)
+	if hErr != nil || strings.EqualFold(oldSHA, newSHA) {
+		return nil, nil, nil
+	}
+	prevMeta := previous
+	if strings.TrimSpace(prevMeta.ItemDir) == "" {
+		prevMeta.ItemDir = itemDir
+	}
+	v1Reg := library.ManifestFile{
+		Path:   prevMF.Path,
+		Role:   firstNonEmptyStr(prevMF.Role, role),
+		Bytes:  prevMF.Bytes,
+		SHA256: prevMF.SHA256,
+	}
+	if !isPrevFileLocallyModifiedValid(prevMeta, prevMF, v1Reg, finalFull, oldBytes, oldSHA) {
+		return nil, nil, nil
+	}
+	if hook := testSwapHook; hook != nil {
+		if hErr := hook("quarantine_locally_modified", finalFull, itemDir); hErr != nil {
+			return nil, nil, hErr
+		}
+	}
+	qDir, qErr := library.CreateQuarantineDir(itemDir, time.Now().UTC())
+	if qErr != nil {
+		return nil, nil, qErr
+	}
+	qRel, qErr := library.QuarantineFile(itemDir, qDir, finalFull, finalRel)
+	if qErr != nil {
+		_ = os.Remove(qDir)
+		return nil, nil, qErr
+	}
+	qFull := filepath.Join(qDir, filepath.FromSlash(qRel))
+	qDirBase := filepath.Base(qDir)
+	reason := "本地已改动的旧文件在被新版替换前已移入条目隔离目录（未删除）"
+	if strings.EqualFold(role, "cover") {
+		reason = "本地已改动的旧封面在被新版替换前已移入条目隔离目录（未删除）"
+	}
+	commit = func() {
+		itemKey := prevMeta.ItemKey
+		if itemKey == "" {
+			itemKey = library.CanonicalItemKey(prevMeta.Site, prevMeta.Kind, library.NormalizeRawID(prevMeta.Kind, prevMeta.ID))
+		}
+		m.emitQuarantineNotice(QuarantineNotice{
+			ItemKey:       itemKey,
+			Site:          prevMeta.Site,
+			Kind:          prevMeta.Kind,
+			Title:         firstNonEmptyStr(prevMeta.Title, prevMeta.Desc, prevMeta.Text, prevMeta.Kind),
+			QuarantineDir: qDirBase,
+			Files:         []string{qRel},
+			Reason:        reason,
+			Source:        QuarantineNoticeSourceLocallyModified,
+		})
+	}
+	rollback = func() {
+		if _, lErr := os.Lstat(finalFull); os.IsNotExist(lErr) {
+			if rErr := os.Rename(qFull, finalFull); rErr == nil {
+				for dir := filepath.Dir(qFull); dir != qDir && strings.HasPrefix(dir, qDir+string(filepath.Separator)); dir = filepath.Dir(dir) {
+					if os.Remove(dir) != nil {
+						break
+					}
+				}
+				_ = os.Remove(qDir)
+			}
+		}
+	}
+	return commit, rollback, nil
+}
+
 func isRelocatedV1Rel(relocatedSets []map[string]bool, rel string) bool {
 	for _, set := range relocatedSets {
 		if len(set) == 0 {
@@ -1040,12 +1147,44 @@ func markV2MediaLocallyModified(v2Meta *library.ItemMetadata, relPath, shaHex st
 	}
 }
 
-func syncPreservedV1References(v2Meta *library.ItemMetadata, v1Meta library.ItemMetadata, preserved library.MediaFile) {
+func syncPreservedV1References(v2Meta *library.ItemMetadata, v1Meta library.ItemMetadata, preserved library.MediaFile, probe *LocalMediaProbe) {
 	if v2Meta == nil || preserved.Path == "" {
 		return
 	}
 	norm := strings.ToLower(filepath.ToSlash(strings.TrimSpace(preserved.Path)))
 	clearMissingByRelOrRole(v2Meta, preserved)
+	syncVideoInfoFromPreserved := func(vi *library.DouyinVideoInfo) {
+		if vi == nil {
+			return
+		}
+		if preserved.LocallyModified || vi.Width == 0 {
+			if preserved.Width > 0 {
+				vi.Width = preserved.Width
+			}
+		}
+		if preserved.LocallyModified || vi.Height == 0 {
+			if preserved.Height > 0 {
+				vi.Height = preserved.Height
+			}
+		}
+		if probe != nil {
+			if probe.Width > 0 {
+				vi.Width = probe.Width
+			}
+			if probe.Height > 0 {
+				vi.Height = probe.Height
+			}
+			if probe.Bitrate > 0 {
+				vi.Bitrate = probe.Bitrate
+			}
+			if probe.FPS > 0 {
+				vi.FPS = probe.FPS
+			}
+			if probe.Codec != "" {
+				vi.Codec = probe.Codec
+			}
+		}
+	}
 
 	if v1Meta.Music != nil && strings.ToLower(filepath.ToSlash(strings.TrimSpace(v1Meta.Music.File))) == norm {
 		if v2Meta.Music == nil {
@@ -1058,15 +1197,11 @@ func syncPreservedV1References(v2Meta *library.ItemMetadata, v1Meta library.Item
 	if v1Meta.DouyinVideo != nil && strings.ToLower(filepath.ToSlash(strings.TrimSpace(v1Meta.DouyinVideo.File))) == norm {
 		if v2Meta.DouyinVideo == nil {
 			cp := *v1Meta.DouyinVideo
-			if preserved.Width > 0 {
-				cp.Width = preserved.Width
-			}
-			if preserved.Height > 0 {
-				cp.Height = preserved.Height
-			}
+			syncVideoInfoFromPreserved(&cp)
 			v2Meta.DouyinVideo = &cp
 		} else if v2Meta.DouyinVideo.File == "" {
 			v2Meta.DouyinVideo.File = preserved.Path
+			syncVideoInfoFromPreserved(v2Meta.DouyinVideo)
 		}
 	}
 
@@ -1079,6 +1214,13 @@ func syncPreservedV1References(v2Meta *library.ItemMetadata, v1Meta library.Item
 		if !matchImage && !matchNoWM && !matchCover && !matchMotion && !matchVideo {
 			continue
 		}
+		// Match #291/#292 primary-slot dimension semantics:
+		//   - mixed video page (oldPage.Video != ""): video resolution, NOT cover dims
+		//   - live photo page (oldPage.Image != "" && oldPage.Motion != ""): still image dims,
+		//     while motion clip dims live in VideoInfo
+		//   - cover-only / motion-only pages use cover / motion dims as primary.
+		oldHasVideo := strings.TrimSpace(oldPage.Video) != ""
+		oldHasImage := strings.TrimSpace(oldPage.Image) != ""
 		foundIdx := -1
 		for i := range v2Meta.NotePages {
 			if v2Meta.NotePages[i].Index == oldPage.Index {
@@ -1090,11 +1232,11 @@ func syncPreservedV1References(v2Meta *library.ItemMetadata, v1Meta library.Item
 			dst := &v2Meta.NotePages[foundIdx]
 			if matchImage && dst.Image == "" {
 				dst.Image = preserved.Path
-				if preserved.Width > 0 {
-					dst.Width = preserved.Width
+				if w := firstPositiveInt(preserved.Width, oldPage.Width); w > 0 {
+					dst.Width = w
 				}
-				if preserved.Height > 0 {
-					dst.Height = preserved.Height
+				if h := firstPositiveInt(preserved.Height, oldPage.Height); h > 0 {
+					dst.Height = h
 				}
 			}
 			if matchNoWM && dst.NoWatermark == "" {
@@ -1102,27 +1244,77 @@ func syncPreservedV1References(v2Meta *library.ItemMetadata, v1Meta library.Item
 			}
 			if matchCover && dst.Cover == "" {
 				dst.Cover = preserved.Path
+				if strings.TrimSpace(dst.Video) == "" && strings.TrimSpace(dst.Image) == "" && !oldHasVideo && !oldHasImage {
+					if preserved.Width > 0 {
+						dst.Width = preserved.Width
+					}
+					if preserved.Height > 0 {
+						dst.Height = preserved.Height
+					}
+				}
 			}
 			if matchMotion && dst.Motion == "" {
 				dst.Motion = preserved.Path
+				if strings.TrimSpace(dst.Image) == "" && !oldHasImage {
+					if w := firstPositiveInt(preserved.Width, oldPage.Width); w > 0 {
+						dst.Width = w
+					}
+					if h := firstPositiveInt(preserved.Height, oldPage.Height); h > 0 {
+						dst.Height = h
+					}
+				}
+				if d := firstPositiveInt(preserved.Duration, oldPage.Duration); d > 0 {
+					dst.Duration = d
+				}
+				if oldPage.VideoInfo != nil && strings.EqualFold(filepath.ToSlash(strings.TrimSpace(oldPage.VideoInfo.File)), norm) {
+					if dst.VideoInfo == nil {
+						vi := *oldPage.VideoInfo
+						dst.VideoInfo = &vi
+					}
+					syncVideoInfoFromPreserved(dst.VideoInfo)
+				}
 			}
 			if matchVideo && dst.Video == "" {
 				dst.Video = preserved.Path
-				if oldPage.VideoInfo != nil && dst.VideoInfo == nil {
-					vi := *oldPage.VideoInfo
-					dst.VideoInfo = &vi
+				if w := firstPositiveInt(preserved.Width, oldPage.Width); w > 0 {
+					dst.Width = w
+				}
+				if h := firstPositiveInt(preserved.Height, oldPage.Height); h > 0 {
+					dst.Height = h
+				}
+				if d := firstPositiveInt(preserved.Duration, oldPage.Duration); d > 0 {
+					dst.Duration = d
+				}
+				if oldPage.VideoInfo != nil {
+					if dst.VideoInfo == nil {
+						vi := *oldPage.VideoInfo
+						dst.VideoInfo = &vi
+					}
+					syncVideoInfoFromPreserved(dst.VideoInfo)
 				}
 			}
 		} else {
+			isPrimaryDims := matchImage || matchVideo ||
+				(matchCover && !oldHasVideo && !oldHasImage) ||
+				(matchMotion && !oldHasImage)
+			cpWidth, cpHeight := oldPage.Width, oldPage.Height
+			if isPrimaryDims {
+				cpWidth = firstPositiveInt(preserved.Width, oldPage.Width)
+				cpHeight = firstPositiveInt(preserved.Height, oldPage.Height)
+			}
+			cpDuration := oldPage.Duration
+			if matchVideo || matchMotion {
+				cpDuration = firstPositiveInt(preserved.Duration, oldPage.Duration)
+			}
 			cp := library.NotePageRecord{
 				Index:      oldPage.Index,
 				Kind:       oldPage.Kind,
 				GIF:        oldPage.GIF,
 				MediaID:    oldPage.MediaID,
 				FromOrigin: oldPage.FromOrigin,
-				Width:      firstPositiveInt(preserved.Width, oldPage.Width),
-				Height:     firstPositiveInt(preserved.Height, oldPage.Height),
-				Duration:   firstPositiveInt(preserved.Duration, oldPage.Duration),
+				Width:      cpWidth,
+				Height:     cpHeight,
+				Duration:   cpDuration,
 			}
 			if matchImage {
 				cp.Image = preserved.Path
@@ -1135,11 +1327,17 @@ func syncPreservedV1References(v2Meta *library.ItemMetadata, v1Meta library.Item
 			}
 			if matchMotion {
 				cp.Motion = preserved.Path
+				if oldPage.VideoInfo != nil && strings.EqualFold(filepath.ToSlash(strings.TrimSpace(oldPage.VideoInfo.File)), norm) {
+					vi := *oldPage.VideoInfo
+					syncVideoInfoFromPreserved(&vi)
+					cp.VideoInfo = &vi
+				}
 			}
 			if matchVideo {
 				cp.Video = preserved.Path
 				if oldPage.VideoInfo != nil {
 					vi := *oldPage.VideoInfo
+					syncVideoInfoFromPreserved(&vi)
 					cp.VideoInfo = &vi
 				}
 			}
@@ -1984,6 +2182,14 @@ func filesHaveSameSHA256(a, b string) bool {
 // running commitManifest, and rolling back immediately if any rename or manifest
 // write fails.
 func swapVerifiedFileInPlace(itemDir, liveRel, stagedReadyPath string, commitManifest func() error) error {
+	return swapVerifiedFileInPlaceInternal(itemDir, liveRel, stagedReadyPath, commitManifest, nil)
+}
+
+func swapVerifiedFileInPlaceInternal(
+	itemDir, liveRel, stagedReadyPath string,
+	commitManifest func() error,
+	beforeCleanPrev func(prevFull, v2SHA string) bool,
+) error {
 	itemDir = filepath.Clean(itemDir)
 	liveFull, err := library.ResolveItemPath(itemDir, liveRel)
 	if err != nil {
@@ -2082,16 +2288,22 @@ func swapVerifiedFileInPlace(itemDir, liveRel, stagedReadyPath string, commitMan
 	}
 
 	if prevDir != "" {
-		_ = library.RemoveTempSubdirSafe(itemDir, prevDir)
+		canCleanPrev := true
+		if prevFull != "" && beforeCleanPrev != nil {
+			canCleanPrev = beforeCleanPrev(prevFull, v2SHA)
+		}
+		if canCleanPrev {
+			_ = library.RemoveTempSubdirSafe(itemDir, prevDir)
+		}
 	}
 	return nil
 }
 
-// swapVerifiedFileInPlaceWithGuard wraps swapVerifiedFileInPlace so that when
-// the replaced live file was locally modified (hash-mismatched valid decodable
-// media or LocallyModified=true) and differs from the newly staged V2 file, the
-// old file is quarantined into ".trace-quarantine-*" with a Tasks › 待处理 notice
-// before removing ".trace-prev-*".
+// swapVerifiedFileInPlaceWithGuard wraps swapVerifiedFileInPlaceInternal so that
+// when the replaced live file was locally modified (hash-mismatched valid
+// decodable media or LocallyModified=true) and differs from the newly staged V2
+// file, the old file is quarantined into ".trace-quarantine-*" with a
+// Tasks › 待处理 notice before removing ".trace-prev-*".
 func (m *Manager) swapVerifiedFileInPlaceWithGuard(
 	itemDir string,
 	prevMeta library.ItemMetadata,
@@ -2099,127 +2311,27 @@ func (m *Manager) swapVerifiedFileInPlaceWithGuard(
 	stagedReadyPath string,
 	commitManifest func() error,
 ) error {
-	itemDir = filepath.Clean(itemDir)
-	liveFull, err := library.ResolveItemPath(itemDir, liveRel)
-	if err != nil {
-		return err
-	}
-	v2SHA, v2Bytes, err := hashFileSHA256(stagedReadyPath)
-	if err != nil {
-		return err
-	}
-	hasOld := false
-	if info, sErr := os.Lstat(liveFull); sErr == nil && !info.IsDir() {
-		hasOld = true
-	} else if sErr != nil && !os.IsNotExist(sErr) {
-		return sErr
-	}
-
-	var prevDir, prevFull string
-	if hasOld {
-		prevDir = filepath.Join(itemDir, library.SwapPrevDirPrefix+newSwapToken())
-		if err := os.MkdirAll(prevDir, 0o700); err != nil {
-			return err
-		}
-		prevFull, err = library.ResolveItemPath(prevDir, stagedRelPath(liveRel))
-		if err != nil {
-			_ = library.RemoveTempSubdirSafe(itemDir, prevDir)
-			return err
-		}
-		if err := os.MkdirAll(filepath.Dir(prevFull), 0o700); err != nil {
-			_ = library.RemoveTempSubdirSafe(itemDir, prevDir)
-			return err
-		}
-		if hook := testSwapHook; hook != nil {
-			if hErr := hook("backup_v1", liveFull, prevFull); hErr != nil {
-				_ = library.RemoveTempSubdirSafe(itemDir, prevDir)
-				return hErr
-			}
-		}
-		if err := os.Rename(liveFull, prevFull); err != nil {
-			_ = library.RemoveTempSubdirSafe(itemDir, prevDir)
-			return err
-		}
-	}
-
-	v2Placed := false
-	restoreOld := func() {
-		if v2Placed && fileMatchesExpectedIdentity(liveFull, v2Bytes, v2SHA) {
-			canRemove := true
-			if hasOld && prevFull != "" {
-				if _, pErr := os.Lstat(prevFull); pErr != nil {
-					canRemove = false
+	return swapVerifiedFileInPlaceInternal(itemDir, liveRel, stagedReadyPath, commitManifest, func(prevFull, v2SHA string) bool {
+		if prevSHA, prevBytes, hErr := hashFileSHA256(prevFull); hErr == nil && !strings.EqualFold(prevSHA, v2SHA) {
+			var v1MF library.MediaFile
+			for _, mf := range prevMeta.Media {
+				if strings.EqualFold(filepath.ToSlash(mf.Path), filepath.ToSlash(liveRel)) {
+					v1MF = mf
+					break
 				}
 			}
-			if canRemove {
-				_ = os.Remove(liveFull)
+			v1Reg := library.ManifestFile{Path: liveRel, Role: firstNonEmptyStr(v1MF.Role, "video"), Bytes: v1MF.Bytes, SHA256: v1MF.SHA256}
+			if isPrevFileLocallyModifiedValid(prevMeta, v1MF, v1Reg, prevFull, prevBytes, prevSHA) {
+				return m.quarantineSwapLeftovers(itemDir, prevMeta, []swapQuarantinePending{{
+					rel:      liveRel,
+					prevFull: prevFull,
+					source:   QuarantineNoticeSourceLocallyModified,
+					reason:   "本地已改动的旧文件在被新版替换前已移入条目隔离目录（未删除）",
+				}})
 			}
 		}
-		if hasOld && prevFull != "" {
-			if _, lErr := os.Lstat(liveFull); os.IsNotExist(lErr) {
-				if rErr := os.Rename(prevFull, liveFull); rErr == nil {
-					_ = library.RemoveTempSubdirSafe(itemDir, prevDir)
-				}
-			} else if lErr == nil && filesHaveSameSHA256(liveFull, prevFull) {
-				_ = os.Remove(prevFull)
-				_ = library.RemoveTempSubdirSafe(itemDir, prevDir)
-			}
-		}
-	}
-
-	if hook := testSwapHook; hook != nil {
-		if hErr := hook("place_v2", stagedReadyPath, liveFull); hErr != nil {
-			_ = os.Remove(stagedReadyPath)
-			restoreOld()
-			return hErr
-		}
-	}
-	if err := os.Rename(stagedReadyPath, liveFull); err != nil {
-		restoreOld()
-		return err
-	}
-	v2Placed = true
-
-	if commitManifest != nil {
-		if hook := testSwapHook; hook != nil {
-			if hErr := hook("save_manifest", itemDir, filepath.Join(itemDir, "item.json")); hErr != nil {
-				restoreOld()
-				return hErr
-			}
-		}
-		if err := commitManifest(); err != nil {
-			restoreOld()
-			return err
-		}
-	}
-
-	if prevDir != "" {
-		canCleanPrev := true
-		if prevFull != "" {
-			if prevSHA, prevBytes, hErr := hashFileSHA256(prevFull); hErr == nil && !strings.EqualFold(prevSHA, v2SHA) {
-				var v1MF library.MediaFile
-				for _, mf := range prevMeta.Media {
-					if strings.EqualFold(filepath.ToSlash(mf.Path), filepath.ToSlash(liveRel)) {
-						v1MF = mf
-						break
-					}
-				}
-				v1Reg := library.ManifestFile{Path: liveRel, Role: firstNonEmptyStr(v1MF.Role, "video"), Bytes: v1MF.Bytes, SHA256: v1MF.SHA256}
-				if isPrevFileLocallyModifiedValid(prevMeta, v1MF, v1Reg, prevFull, prevBytes, prevSHA) {
-					canCleanPrev = m.quarantineSwapLeftovers(itemDir, prevMeta, []swapQuarantinePending{{
-						rel:      liveRel,
-						prevFull: prevFull,
-						source:   QuarantineNoticeSourceLocallyModified,
-						reason:   "本地已改动的旧文件在被新版替换前已移入条目隔离目录（未删除）",
-					}})
-				}
-			}
-		}
-		if canCleanPrev {
-			_ = library.RemoveTempSubdirSafe(itemDir, prevDir)
-		}
-	}
-	return nil
+		return true
+	})
 }
 
 func (m *Manager) stageSingleBilibiliPart(

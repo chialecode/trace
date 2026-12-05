@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/chialecode/trace/internal/library"
+	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/site"
 )
 
@@ -917,6 +918,285 @@ func TestHashMismatchedValidLocalMediaProtectedAcrossRemoteFailureAndReplacement
 		got, err := os.ReadFile(filepath.Join(dir, "images", "01.jpg"))
 		if err != nil || !bytes.Equal(got, editedImgB) {
 			t.Fatalf("single edited image was modified/deleted: err=%v", err)
+		}
+	})
+}
+
+// TestSaveVideoCoverSameExtLocallyModifiedQuarantinesBeforeReplace verifies
+// that an in-place same-extension Bilibili cover upgrade (cover.jpg -> cover.jpg)
+// quarantines a LocallyModified cover into .trace-quarantine-* with a
+// locally_modified_replace notice before overwriting, and aborts overwrite
+// leaving the original cover untouched when quarantine fails.
+func TestSaveVideoCoverSameExtLocallyModifiedQuarantinesBeforeReplace(t *testing.T) {
+	oldCover := makeSyntheticJPEG(t, 480, 270, color.RGBA{R: 180, G: 60, B: 40, A: 255})
+	newCover := makeSyntheticJPEG(t, 1280, 720, color.RGBA{R: 40, G: 120, B: 220, A: 255})
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/bfs/archive/cover292.jpg", func(w http.ResponseWriter, r *http.Request) {
+		serveRangeBytes(w, r, newCover, "image/jpeg", 0, nil)
+	})
+
+	t.Run("same_ext_upgrade_quarantines_locally_modified_cover", func(t *testing.T) {
+		mgr, libStore, srv := setupDownloadEnv(t, mux, 1)
+		var notices []QuarantineNotice
+		mgr.SetQuarantineNoticeHandler(func(n QuarantineNotice) {
+			notices = append(notices, n)
+		})
+
+		itemDir := filepath.Join(libStore.CacheDir(), "bilibili", "1001", "videos", "BV1Cov292AA1")
+		writeSwapTestFile(t, filepath.Join(itemDir, "cover.jpg"), oldCover)
+		meta, err := libStore.SaveItem(itemDir, library.ItemMetadata{
+			Version: 1, Site: "bilibili", Kind: "video", ID: "BV1Cov292AA1", Status: "complete",
+			Title: "LocallyModified cover upgrade", PubTs: 1700005001, CachedAt: "2026-12-01T00:00:00Z",
+			Author: library.ItemAuthor{Mid: 1001, UID: "1001", Name: "Creator"},
+			Media: []library.MediaFile{
+				{
+					Role: "cover", Path: "cover.jpg",
+					Bytes: int64(len(oldCover)), SHA256: sha256HexBytes292(oldCover),
+					Source: srv.URL + "/bfs/archive/cover292.jpg@480w_270h.jpg",
+					Width:  480, Height: 270, LocallyModified: true,
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		tk := &Task{
+			Site:     "bilibili",
+			Kind:     "video",
+			TargetID: "BV1Cov292AA1",
+			ItemKey:  meta.ItemKey,
+			ItemDir:  itemDir,
+			Source:   "manual",
+		}
+		cfg := settings.DownloadSettings{SaveCover: true}
+		if err := mgr.saveVideoCover(context.Background(), tk, &meta, srv.URL+"/bfs/archive/cover292.jpg", cfg); err != nil {
+			t.Fatalf("saveVideoCover: %v", err)
+		}
+
+		// Live cover.jpg is now the upgraded full-res cover.
+		gotLive, err := os.ReadFile(filepath.Join(itemDir, "cover.jpg"))
+		if err != nil || !bytes.Equal(gotLive, newCover) {
+			t.Fatalf("upgraded cover.jpg mismatch: err=%v len=%d want=%d", err, len(gotLive), len(newCover))
+		}
+		// Old LocallyModified cover was quarantined (NEVER deleted) with notice.
+		if len(notices) != 1 || notices[0].Source != QuarantineNoticeSourceLocallyModified {
+			t.Fatalf("expected 1 locally_modified_replace notice, got %+v", notices)
+		}
+		if len(notices[0].Files) != 1 || notices[0].Files[0] != "cover.jpg" {
+			t.Fatalf("unexpected quarantined files in notice: %+v", notices[0])
+		}
+		qBytes, err := os.ReadFile(filepath.Join(itemDir, notices[0].QuarantineDir, "cover.jpg"))
+		if err != nil || !bytes.Equal(qBytes, oldCover) {
+			t.Fatalf("quarantined old cover missing or corrupted: err=%v", err)
+		}
+	})
+
+	t.Run("same_ext_upgrade_aborts_overwrite_when_quarantine_fails", func(t *testing.T) {
+		mgr, libStore, srv := setupDownloadEnv(t, mux, 1)
+		var notices []QuarantineNotice
+		mgr.SetQuarantineNoticeHandler(func(n QuarantineNotice) {
+			notices = append(notices, n)
+		})
+
+		itemDir := filepath.Join(libStore.CacheDir(), "bilibili", "1001", "videos", "BV1Cov292AA2")
+		writeSwapTestFile(t, filepath.Join(itemDir, "cover.jpg"), oldCover)
+		meta, err := libStore.SaveItem(itemDir, library.ItemMetadata{
+			Version: 1, Site: "bilibili", Kind: "video", ID: "BV1Cov292AA2", Status: "complete",
+			Title: "Quarantine failure keeps cover", PubTs: 1700005002, CachedAt: "2026-12-01T00:00:00Z",
+			Author: library.ItemAuthor{Mid: 1001, UID: "1001", Name: "Creator"},
+			Media: []library.MediaFile{
+				{
+					Role: "cover", Path: "cover.jpg",
+					Bytes: int64(len(oldCover)), SHA256: sha256HexBytes292(oldCover),
+					Source: srv.URL + "/bfs/archive/cover292.jpg@480w_270h.jpg",
+					Width:  480, Height: 270, LocallyModified: true,
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		prevHook := testSwapHook
+		testSwapHook = func(stage, _, _ string) error {
+			if stage == "quarantine_locally_modified" {
+				return errors.New("simulated quarantine failure")
+			}
+			return nil
+		}
+		defer func() { testSwapHook = prevHook }()
+
+		tk := &Task{
+			Site:     "bilibili",
+			Kind:     "video",
+			TargetID: "BV1Cov292AA2",
+			ItemKey:  meta.ItemKey,
+			ItemDir:  itemDir,
+			Source:   "manual",
+		}
+		cfg := settings.DownloadSettings{SaveCover: true}
+		if err := mgr.saveVideoCover(context.Background(), tk, &meta, srv.URL+"/bfs/archive/cover292.jpg", cfg); err != nil {
+			t.Fatalf("saveVideoCover should retain existing cover cleanly on upgrade quarantine failure, got err=%v", err)
+		}
+
+		gotLive, err := os.ReadFile(filepath.Join(itemDir, "cover.jpg"))
+		if err != nil || !bytes.Equal(gotLive, oldCover) {
+			t.Fatalf("original locally-modified cover was overwritten despite quarantine failure: err=%v len=%d", err, len(gotLive))
+		}
+		if len(notices) != 0 {
+			t.Fatalf("expected 0 notices when quarantine failed, got %+v", notices)
+		}
+	})
+}
+
+// TestAutoSwapFallbackPreservesMixedVideoNotePagePrimaryDimensions verifies that
+// when V2 omits a mixed video NotePage (or live photo NotePage) and v1Meta.Media
+// lists cover before video (or motion before still image), commitStagedItemSwap's
+// automatic fallback restores both files while preserving primary-slot dimensions
+// on NotePageRecord.Width/Height (and syncing VideoInfo for locally modified video).
+func TestAutoSwapFallbackPreservesMixedVideoNotePagePrimaryDimensions(t *testing.T) {
+	mgr, libStore, _ := setupDownloadEnv(t, http.NewServeMux(), 1)
+
+	imgA := makeSyntheticJPEG(t, 100, 80, color.RGBA{R: 30, G: 90, B: 180, A: 255})
+	vidCover := makeSyntheticJPEG(t, 640, 360, color.RGBA{R: 100, G: 100, B: 100, A: 255})
+	vidMP4 := makeSyntheticMP4Bytes292(t, 30)
+	editedVidMP4 := makeSyntheticMP4Bytes292(t, 45)
+	liveStill := makeSyntheticJPEG(t, 300, 400, color.RGBA{R: 80, G: 180, B: 120, A: 255})
+	liveMotion := makeSyntheticMP4Bytes292(t, 20)
+
+	t.Run("cover_before_video_preserves_video_dims_and_live_motion_before_still_preserves_still_dims", func(t *testing.T) {
+		itemDir := filepath.Join(libStore.CacheDir(), "weibo", "2920050", "posts", "5929200000000050")
+		writeSwapTestFile(t, filepath.Join(itemDir, "images", "01.jpg"), imgA)
+		writeSwapTestFile(t, filepath.Join(itemDir, "images", "02.jpg"), vidCover)
+		writeSwapTestFile(t, filepath.Join(itemDir, "images", "02.mp4"), vidMP4)
+		writeSwapTestFile(t, filepath.Join(itemDir, "images", "03_live.mp4"), liveMotion)
+		writeSwapTestFile(t, filepath.Join(itemDir, "images", "03.jpg"), liveStill)
+
+		v1Meta, err := libStore.SaveItem(itemDir, library.ItemMetadata{
+			Version: 1, Site: "weibo", Kind: "dynamic", ID: "dynamic:5929200000000050", Status: "complete",
+			Title: "Mixed video + live photo fallback", PubTs: 1763802950, CachedAt: "2026-12-01T00:00:00Z",
+			Author: library.ItemAuthor{Site: "weibo", UID: "2920050", Name: "Synth292"},
+			Media: []library.MediaFile{
+				{Role: "image", Path: "images/01.jpg", Bytes: int64(len(imgA)), SHA256: sha256HexBytes292(imgA), Width: 100, Height: 80},
+				// Cover intentionally precedes video, matching real site download order.
+				{Role: "cover", Path: "images/02.jpg", Bytes: int64(len(vidCover)), SHA256: sha256HexBytes292(vidCover), Width: 640, Height: 360},
+				{Role: "video", Path: "images/02.mp4", Bytes: int64(len(vidMP4)), SHA256: sha256HexBytes292(vidMP4), Width: 1920, Height: 1080, Duration: 10},
+				// Motion intentionally precedes still image.
+				{Role: "motion", Path: "images/03_live.mp4", Bytes: int64(len(liveMotion)), SHA256: sha256HexBytes292(liveMotion), Width: 720, Height: 960, Duration: 2},
+				{Role: "image", Path: "images/03.jpg", Bytes: int64(len(liveStill)), SHA256: sha256HexBytes292(liveStill), Width: 300, Height: 400},
+			},
+			NotePages: []library.NotePageRecord{
+				{Index: 1, Kind: "image", MediaID: "m1", Image: "images/01.jpg", Width: 100, Height: 80},
+				{
+					Index: 2, Kind: "video", MediaID: "m2",
+					Cover: "images/02.jpg", Video: "images/02.mp4",
+					Width: 1920, Height: 1080, Duration: 10,
+					VideoInfo: &library.DouyinVideoInfo{File: "images/02.mp4", Width: 1920, Height: 1080, Codec: "avc"},
+				},
+				{
+					Index: 3, Kind: "live", MediaID: "m3",
+					Image: "images/03.jpg", Motion: "images/03_live.mp4",
+					Width: 300, Height: 400, Duration: 2,
+					VideoInfo: &library.DouyinVideoInfo{File: "images/03_live.mp4", Width: 720, Height: 960, Codec: "avc"},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// V2 stages ONLY page 1, omitting mixed video page 2 and live photo page 3.
+		stageDir := filepath.Join(itemDir, library.SwapStageDirPrefix+"mixeddims292")
+		writeSwapTestFile(t, filepath.Join(stageDir, "images", "01.jpg.part"), imgA)
+		v2Meta := v1Meta
+		v2Meta.Media = []library.MediaFile{v1Meta.Media[0]}
+		v2Meta.NotePages = []library.NotePageRecord{v1Meta.NotePages[0]}
+
+		saved, err := mgr.commitStagedItemSwap(itemDir, v1Meta, true, v2Meta, stageDir, "", false)
+		if err != nil {
+			t.Fatalf("commitStagedItemSwap: %v", err)
+		}
+		if len(saved.NotePages) != 3 {
+			t.Fatalf("expected 3 NotePages after fallback, got %d: %+v", len(saved.NotePages), saved.NotePages)
+		}
+		p2 := saved.NotePages[1]
+		if p2.Index != 2 || p2.Cover != "images/02.jpg" || p2.Video != "images/02.mp4" {
+			t.Fatalf("unexpected page 2 refs: %+v", p2)
+		}
+		if p2.Width != 1920 || p2.Height != 1080 {
+			t.Fatalf("mixed video page 2 primary dims polluted by cover: got %dx%d, want 1920x1080", p2.Width, p2.Height)
+		}
+		if p2.VideoInfo == nil || p2.VideoInfo.Width != 1920 || p2.VideoInfo.Height != 1080 {
+			t.Fatalf("mixed video page 2 VideoInfo wrong: %+v", p2.VideoInfo)
+		}
+		p3 := saved.NotePages[2]
+		if p3.Index != 3 || p3.Image != "images/03.jpg" || p3.Motion != "images/03_live.mp4" {
+			t.Fatalf("unexpected page 3 refs: %+v", p3)
+		}
+		if p3.Width != 300 || p3.Height != 400 {
+			t.Fatalf("live photo page 3 still dims polluted by motion: got %dx%d, want 300x400", p3.Width, p3.Height)
+		}
+		if p3.VideoInfo == nil || p3.VideoInfo.Width != 720 || p3.VideoInfo.Height != 960 {
+			t.Fatalf("live photo page 3 VideoInfo wrong: %+v", p3.VideoInfo)
+		}
+	})
+
+	t.Run("locally_modified_mixed_video_syncs_probed_dims_and_videoinfo", func(t *testing.T) {
+		itemDir := filepath.Join(libStore.CacheDir(), "weibo", "2920051", "posts", "5929200000000051")
+		writeSwapTestFile(t, filepath.Join(itemDir, "images", "01.jpg"), imgA)
+		writeSwapTestFile(t, filepath.Join(itemDir, "images", "02.jpg"), vidCover)
+		writeSwapTestFile(t, filepath.Join(itemDir, "images", "02.mp4"), vidMP4)
+
+		v1Meta, err := libStore.SaveItem(itemDir, library.ItemMetadata{
+			Version: 1, Site: "weibo", Kind: "dynamic", ID: "dynamic:5929200000000051", Status: "complete",
+			Title: "Locally modified mixed video fallback", PubTs: 1763802951, CachedAt: "2026-12-01T00:00:00Z",
+			Author: library.ItemAuthor{Site: "weibo", UID: "2920051", Name: "Synth292"},
+			Media: []library.MediaFile{
+				{Role: "image", Path: "images/01.jpg", Bytes: int64(len(imgA)), SHA256: sha256HexBytes292(imgA), Width: 100, Height: 80},
+				{Role: "cover", Path: "images/02.jpg", Bytes: int64(len(vidCover)), SHA256: sha256HexBytes292(vidCover), Width: 640, Height: 360},
+				{Role: "video", Path: "images/02.mp4", Bytes: int64(len(vidMP4)), SHA256: sha256HexBytes292(vidMP4), Width: 1920, Height: 1080, Duration: 1},
+			},
+			NotePages: []library.NotePageRecord{
+				{Index: 1, Kind: "image", MediaID: "m1", Image: "images/01.jpg", Width: 100, Height: 80},
+				{
+					Index: 2, Kind: "video", MediaID: "m2",
+					Cover: "images/02.jpg", Video: "images/02.mp4",
+					Width: 1920, Height: 1080, Duration: 1,
+					VideoInfo: &library.DouyinVideoInfo{File: "images/02.mp4", Width: 1920, Height: 1080, Codec: "avc"},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Replace images/02.mp4 on disk with a different valid MP4 (hash mismatch -> probed on fallback).
+		writeSwapTestFile(t, filepath.Join(itemDir, "images", "02.mp4"), editedVidMP4)
+		editedSummary, err := InspectMP4StructureContext(context.Background(), filepath.Join(itemDir, "images", "02.mp4"))
+		if err != nil || editedSummary.Width <= 0 || editedSummary.Height <= 0 {
+			t.Fatalf("InspectMP4StructureContext(editedVidMP4): summary=%+v err=%v", editedSummary, err)
+		}
+
+		stageDir := filepath.Join(itemDir, library.SwapStageDirPrefix+"mixededit292")
+		writeSwapTestFile(t, filepath.Join(stageDir, "images", "01.jpg.part"), imgA)
+		v2Meta := v1Meta
+		v2Meta.Media = []library.MediaFile{v1Meta.Media[0]}
+		v2Meta.NotePages = []library.NotePageRecord{v1Meta.NotePages[0]}
+
+		saved, err := mgr.commitStagedItemSwap(itemDir, v1Meta, true, v2Meta, stageDir, "", false)
+		if err != nil {
+			t.Fatalf("commitStagedItemSwap: %v", err)
+		}
+		if len(saved.NotePages) != 2 {
+			t.Fatalf("expected 2 NotePages, got %+v", saved.NotePages)
+		}
+		p2 := saved.NotePages[1]
+		if p2.Width != editedSummary.Width || p2.Height != editedSummary.Height {
+			t.Fatalf("locally-modified video page 2 dims = %dx%d, want probed %dx%d (cover was 640x360)", p2.Width, p2.Height, editedSummary.Width, editedSummary.Height)
+		}
+		if p2.VideoInfo == nil || p2.VideoInfo.Width != editedSummary.Width || p2.VideoInfo.Height != editedSummary.Height {
+			t.Fatalf("locally-modified video VideoInfo dims = %+v, want %dx%d", p2.VideoInfo, editedSummary.Width, editedSummary.Height)
 		}
 	})
 }

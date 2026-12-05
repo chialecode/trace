@@ -126,6 +126,10 @@ func TestMediaFileLocallyModifiedAndPreservedFromV1RoundTrip(t *testing.T) {
 	if mergedDiff.Media[1].LocallyModified || mergedDiff.Media[1].PreservedFromV1 {
 		t.Fatalf("MergeItemMetadata(different local content) should not taint local flags: %+v", mergedDiff.Media[1])
 	}
+	mergedDiffNilCB, _ := MergeItemMetadata(localDiff, saved, MergeKeepLocal, nil)
+	if mergedDiffNilCB.Media[1].LocallyModified || mergedDiffNilCB.Media[1].PreservedFromV1 {
+		t.Fatalf("MergeItemMetadata(sameContent=nil, differing SHA256) should not taint local flags: %+v", mergedDiffNilCB.Media[1])
+	}
 	mergedImported, _ := MergeItemMetadata(localBare, saved, MergeUseImported, nil)
 	if !mergedImported.Media[1].LocallyModified || !mergedImported.Media[1].PreservedFromV1 {
 		t.Fatalf("MergeItemMetadata(MergeUseImported) lost flags: %+v", mergedImported.Media[1])

@@ -80,7 +80,7 @@ func (m *Manager) saveVideoCover(ctx context.Context, task *Task, meta *library.
 			if oldFull, rErr := library.ResolveItemPath(meta.ItemDir, file.Path); rErr == nil {
 				oldSHA, oldBytes, hErr := hashFileSHA256(oldFull)
 				v1Reg := library.ManifestFile{Path: file.Path, Role: "cover", Bytes: file.Bytes, SHA256: file.SHA256}
-				if hErr == nil && !strings.EqualFold(oldSHA, saved.SHA256) && isPrevFileLocallyModifiedValid(*meta, file, v1Reg, oldFull, oldBytes, oldSHA) {
+				if (task == nil || !task.ForceOverwrite) && hErr == nil && !strings.EqualFold(oldSHA, saved.SHA256) && isPrevFileLocallyModifiedValid(*meta, file, v1Reg, oldFull, oldBytes, oldSHA) {
 					if !m.quarantineSwapLeftovers(meta.ItemDir, *meta, []swapQuarantinePending{{
 						rel:      file.Path,
 						prevFull: oldFull,

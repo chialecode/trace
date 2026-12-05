@@ -888,7 +888,23 @@ func (m *Manager) downloadBilibiliImageStagedWithUpgrade(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	var commitLocalMod, rollbackLocalMod func()
+	if !inSwapStage {
+		forceOverwrite := t != nil && t.ForceOverwrite
+		var qErr error
+		commitLocalMod, rollbackLocalMod, qErr = m.quarantineLocallyModifiedBeforeInPlaceReplace(itemDir, previous, exists, role, finalRel, finalFull, sha, forceOverwrite)
+		if qErr != nil {
+			if ctx.Err() == nil {
+				_ = os.Remove(tempFull)
+				m.removeTempTaskProgress(t, tempRel)
+			}
+			return nil, qErr
+		}
+	}
 	if err := os.Rename(tempFull, finalFull); err != nil {
+		if rollbackLocalMod != nil {
+			rollbackLocalMod()
+		}
 		if ctx.Err() == nil {
 			_ = os.Remove(tempFull)
 			m.removeTempTaskProgress(t, tempRel)
@@ -896,6 +912,9 @@ func (m *Manager) downloadBilibiliImageStagedWithUpgrade(
 		return nil, err
 	}
 	committed = true
+	if commitLocalMod != nil {
+		commitLocalMod()
+	}
 	if quarantined != nil {
 		quarantined.CommitReplaced()
 	}
