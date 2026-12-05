@@ -34,6 +34,7 @@ type swapSelfHealStats struct {
 	quarantined    int
 	stillMissing   int
 	protectedStage int
+	saveFailed     int
 }
 
 type adoptedMediaProbe struct {
@@ -93,21 +94,32 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 	}
 
 	if runFullStockHeal && b.selfHeal != nil {
-		_ = b.selfHeal.markCompleted(selfHealMarkerSwapV1, map[string]int{
+		summaryCounts := map[string]int{
 			"repaired":       stats.repaired,
 			"restored":       stats.restored,
 			"adopted":        stats.adopted,
 			"quarantined":    stats.quarantined,
 			"stillMissing":   stats.stillMissing,
 			"protectedStage": stats.protectedStage,
-		})
+		}
+		if stats.saveFailed > 0 {
+			summaryCounts["saveFailed"] = stats.saveFailed
+		}
+		_ = b.selfHeal.markCompleted(selfHealMarkerSwapV1, summaryCounts)
 	}
 
-	if runFullStockHeal || stats.repaired > 0 || stats.quarantined > 0 || stats.stillMissing > 0 || stats.protectedStage > 0 {
-		b.logInfo(fmt.Sprintf(
-			"self-heal swap_recovery_v1 summary: fullScan=%t repaired=%d restored=%d adopted=%d quarantined=%d stillMissing=%d protectedStages=%d",
-			runFullStockHeal, stats.repaired, stats.restored, stats.adopted, stats.quarantined, stats.stillMissing, stats.protectedStage,
-		))
+	if runFullStockHeal || stats.repaired > 0 || stats.quarantined > 0 || stats.stillMissing > 0 || stats.protectedStage > 0 || stats.saveFailed > 0 {
+		if stats.saveFailed > 0 {
+			b.writeLogLine("WARN", fmt.Sprintf(
+				"self-heal swap_recovery_v1 summary: fullScan=%t repaired=%d restored=%d adopted=%d quarantined=%d stillMissing=%d protectedStages=%d saveFailed=%d",
+				runFullStockHeal, stats.repaired, stats.restored, stats.adopted, stats.quarantined, stats.stillMissing, stats.protectedStage, stats.saveFailed,
+			))
+		} else {
+			b.logInfo(fmt.Sprintf(
+				"self-heal swap_recovery_v1 summary: fullScan=%t repaired=%d restored=%d adopted=%d quarantined=%d stillMissing=%d protectedStages=%d",
+				runFullStockHeal, stats.repaired, stats.restored, stats.adopted, stats.quarantined, stats.stillMissing, stats.protectedStage,
+			))
+		}
 	}
 }
 
@@ -144,6 +156,9 @@ func (b *Backend) healSingleItemAtStartup(
 
 	nowStr := now.UTC().Format(time.RFC3339)
 	metaChanged := false
+	itemRestored := 0
+	itemAdopted := 0
+	itemStillMissing := 0
 
 	// 1. Recover .trace-prev-* / unowned .trace-stage-* without deleting unmatched files.
 	if library.HasInterruptedSwapDirs(meta.ItemDir) {
@@ -159,8 +174,7 @@ func (b *Backend) healSingleItemAtStartup(
 		if rErr == nil {
 			stats.protectedStage += len(recRes.ProtectedStage)
 			if len(recRes.RestoredFiles) > 0 {
-				stats.restored += len(recRes.RestoredFiles)
-				stats.repaired += len(recRes.RestoredFiles)
+				itemRestored += len(recRes.RestoredFiles)
 				for _, rel := range recRes.RestoredFiles {
 					meta.Missing = removeMissingRecordByItem(meta.Missing, rel)
 					meta.RepairRecords = append(meta.RepairRecords, library.ItemRepairRecord{
@@ -214,7 +228,7 @@ func (b *Backend) healSingleItemAtStartup(
 			info, sErr := os.Lstat(liveFull)
 			if os.IsNotExist(sErr) {
 				itemHasStillMissing = true
-				stats.stillMissing++
+				itemStillMissing++
 				meta.Missing = upsertMissingRecord(meta.Missing, mf.Path, library.SwapLostMissingReason)
 				meta.Status = "missing_files"
 				meta.RepairRecords = append(meta.RepairRecords, library.ItemRepairRecord{
@@ -253,13 +267,12 @@ func (b *Backend) healSingleItemAtStartup(
 					Path:   mf.Path,
 					Reason: "正式位置文件与清单 SHA-256 不符但为完整有效媒体，已按实际内容更新清单",
 				})
-				stats.adopted++
-				stats.repaired++
+				itemAdopted++
 				metaChanged = true
 			} else {
 				// Invalid/corrupt media: NEVER delete; record missing truthfully.
 				itemHasStillMissing = true
-				stats.stillMissing++
+				itemStillMissing++
 				meta.Missing = upsertMissingRecord(meta.Missing, mf.Path, swapSelfHealInvalidMediaReason)
 				meta.Status = "missing_files"
 				meta.RepairRecords = append(meta.RepairRecords, library.ItemRepairRecord{
@@ -279,7 +292,15 @@ func (b *Backend) healSingleItemAtStartup(
 	if !itemHasStillMissing && len(meta.Missing) == 0 && meta.Status == "missing_files" {
 		meta.Status = "complete"
 	}
-	_, _ = b.lib.SaveItem(meta.ItemDir, meta)
+	if _, saveErr := b.lib.SaveItem(meta.ItemDir, meta); saveErr != nil {
+		stats.saveFailed++
+		b.writeLogLine("WARN", fmt.Sprintf("self-heal swap_recovery_v1 save item failed (site=%s kind=%s)", meta.Site, meta.Kind))
+		return
+	}
+	stats.restored += itemRestored
+	stats.adopted += itemAdopted
+	stats.repaired += itemRestored + itemAdopted
+	stats.stillMissing += itemStillMissing
 }
 
 func hashFileSHA256SelfHeal(fullPath string) (string, error) {
@@ -367,16 +388,39 @@ func probeImageForAdopt(
 	actualBytes int64,
 	actualSHA string,
 ) (adoptedMediaProbe, bool) {
-	isGIFSlot := strings.EqualFold(filepath.Ext(mf.Path), ".gif")
+	// Determine GIF slot strictly from manifest slot semantics (Media[].GIF,
+	// NotePages[].GIF / Kind=="gif", or explicit .gif/format=gif source URL),
+	// matching image_guard_fallback.go — NEVER from filepath.Ext(mf.Path) alone,
+	// so Sina's 480x360/360x480 grayscale placeholder GIF stored as images/01.gif
+	// on a non-GIF Weibo slot is properly rejected rather than adopted.
+	normPath := strings.ToLower(filepath.ToSlash(strings.TrimSpace(mf.Path)))
+	isGIFSlot := false
+	requestedURL := ""
 	for _, m := range meta.Media {
-		if strings.EqualFold(filepath.ToSlash(m.Path), filepath.ToSlash(mf.Path)) && m.GIF {
-			isGIFSlot = true
-			break
+		if strings.ToLower(filepath.ToSlash(strings.TrimSpace(m.Path))) == normPath {
+			if m.GIF {
+				isGIFSlot = true
+			}
+			if requestedURL == "" && strings.TrimSpace(m.Source) != "" {
+				requestedURL = strings.TrimSpace(m.Source)
+			}
 		}
 	}
-	// Apply Weibo expired-placeholder heuristic strictly scoped to Weibo non-GIF
-	// slots (#293) so other sites' genuine grayscale GIFs are never misclassified.
-	sniffedExt, _, _, valid := site.ValidateExistingImageFileForSite(site.ID(meta.Site), fullPath, "", 0, 0, isGIFSlot)
+	for _, np := range meta.NotePages {
+		if strings.ToLower(filepath.ToSlash(strings.TrimSpace(np.Image))) == normPath ||
+			strings.ToLower(filepath.ToSlash(strings.TrimSpace(np.Cover))) == normPath {
+			if np.GIF || strings.EqualFold(strings.TrimSpace(np.Kind), "gif") {
+				isGIFSlot = true
+			}
+		}
+	}
+	if site.URLExplicitlyNamesGIFImage(requestedURL) {
+		isGIFSlot = true
+	}
+	// Apply site-scoped expired-placeholder heuristic (#293) with source URL so
+	// both Signal 1 (non-GIF URL returning static GIF) and Signal 3 (Weibo
+	// non-GIF slot 480x360/360x480 grayscale placeholder GIF) stay active.
+	sniffedExt, _, _, valid := site.ValidateExistingImageFileForSite(site.ID(meta.Site), fullPath, requestedURL, 0, 0, isGIFSlot)
 	if !valid {
 		return adoptedMediaProbe{}, false
 	}
@@ -604,12 +648,18 @@ func applyAdoptedMediaProbe(meta *library.ItemMetadata, relPath string, probe ad
 	}
 	for i := range meta.NotePages {
 		np := &meta.NotePages[i]
-		matchImage := strings.ToLower(filepath.ToSlash(strings.TrimSpace(np.Image))) == norm ||
-			strings.ToLower(filepath.ToSlash(strings.TrimSpace(np.Cover))) == norm
-		matchVideo := strings.ToLower(filepath.ToSlash(strings.TrimSpace(np.Video))) == norm ||
-			strings.ToLower(filepath.ToSlash(strings.TrimSpace(np.Motion))) == norm ||
-			(np.VideoInfo != nil && strings.ToLower(filepath.ToSlash(strings.TrimSpace(np.VideoInfo.File))) == norm)
-		if matchImage {
+		matchImage := strings.ToLower(filepath.ToSlash(strings.TrimSpace(np.Image))) == norm
+		matchCover := strings.ToLower(filepath.ToSlash(strings.TrimSpace(np.Cover))) == norm
+		matchVideo := strings.ToLower(filepath.ToSlash(strings.TrimSpace(np.Video))) == norm
+		matchMotion := strings.ToLower(filepath.ToSlash(strings.TrimSpace(np.Motion))) == norm
+		matchVideoInfo := np.VideoInfo != nil && strings.ToLower(filepath.ToSlash(strings.TrimSpace(np.VideoInfo.File))) == norm
+
+		// NotePageRecord.Width/Height stores the primary slot's dimensions:
+		//   - mixed video page (np.Video != ""): video resolution, NOT cover dims
+		//   - live photo page (np.Image != "" && np.Motion != ""): still image dims,
+		//     while motion clip dims live in np.VideoInfo
+		//   - cover-only page (np.Video == "" && np.Image == ""): cover dims
+		if matchImage || (matchCover && strings.TrimSpace(np.Video) == "" && strings.TrimSpace(np.Image) == "") {
 			if probe.width > 0 {
 				np.Width = probe.width
 			}
@@ -617,12 +667,14 @@ func applyAdoptedMediaProbe(meta *library.ItemMetadata, relPath string, probe ad
 				np.Height = probe.height
 			}
 		}
-		if matchVideo {
-			if probe.width > 0 {
-				np.Width = probe.width
-			}
-			if probe.height > 0 {
-				np.Height = probe.height
+		if matchVideo || matchMotion || matchVideoInfo {
+			if matchVideo || ((matchMotion || matchVideoInfo) && strings.TrimSpace(np.Image) == "") {
+				if probe.width > 0 {
+					np.Width = probe.width
+				}
+				if probe.height > 0 {
+					np.Height = probe.height
+				}
 			}
 			if durSec > 0 {
 				np.Duration = durSec

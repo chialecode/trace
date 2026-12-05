@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"image"
 	"image/color"
+	"image/gif"
 	"image/jpeg"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
+	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -470,3 +472,296 @@ type fixedClock struct {
 }
 
 func (c *fixedClock) Now() time.Time { return c.t }
+
+func makeSelfHealGrayscaleGIF(t *testing.T, w, h, frames int) []byte {
+	t.Helper()
+	pal := color.Palette{
+		color.RGBA{R: 0xEE, G: 0xEE, B: 0xEE, A: 0xFF},
+		color.RGBA{R: 0x80, G: 0x80, B: 0x80, A: 0xFF},
+	}
+	anim := &gif.GIF{}
+	for i := 0; i < frames; i++ {
+		img := image.NewPaletted(image.Rect(0, 0, w, h), pal)
+		img.SetColorIndex(i%w, 0, 1)
+		anim.Image = append(anim.Image, img)
+		anim.Delay = append(anim.Delay, 10)
+	}
+	var buf bytes.Buffer
+	if err := gif.EncodeAll(&buf, anim); err != nil {
+		t.Fatalf("gif.EncodeAll: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestProbeImageForAdoptRejectsExpiredPlaceholderGIFsAndAllowsGenuineGIFs(t *testing.T) {
+	placeholderGIF := makeSelfHealGrayscaleGIF(t, 480, 360, 1)
+	animatedGIF := makeSelfHealGrayscaleGIF(t, 480, 360, 2)
+
+	tmp := t.TempDir()
+	placeholderPath := filepath.Join(tmp, "placeholder.gif")
+	animatedPath := filepath.Join(tmp, "animated.gif")
+	writeTestBytes(t, placeholderPath, placeholderGIF)
+	writeTestBytes(t, animatedPath, animatedGIF)
+
+	placeholderSHA := sha256HexSelfHealTest(placeholderGIF)
+	animatedSHA := sha256HexSelfHealTest(animatedGIF)
+
+	t.Run("weibo_non_gif_slot_stored_as_dot_gif_rejected", func(t *testing.T) {
+		meta := library.ItemMetadata{
+			Site: string(site.Weibo),
+			Kind: "dynamic",
+			Media: []library.MediaFile{
+				{Role: "image", Path: "images/01.gif", GIF: false},
+			},
+			NotePages: []library.NotePageRecord{
+				{Index: 1, Kind: "image", Image: "images/01.gif", GIF: false},
+			},
+		}
+		mf := library.ManifestFile{Role: "image", Path: "images/01.gif"}
+		if _, ok := probeImageForAdopt(meta, mf, placeholderPath, int64(len(placeholderGIF)), placeholderSHA); ok {
+			t.Fatal("expected Weibo non-GIF slot storing 480x360 grayscale placeholder GIF to be rejected")
+		}
+	})
+
+	t.Run("non_weibo_jpg_source_returning_static_gif_rejected_signal1", func(t *testing.T) {
+		meta := library.ItemMetadata{
+			Site: string(site.Bilibili),
+			Kind: "dynamic",
+			Media: []library.MediaFile{
+				{Role: "image", Path: "images/01.gif", Source: "https://i0.hdslb.com/bfs/new_dyn/sample.jpg", GIF: false},
+			},
+		}
+		mf := library.ManifestFile{Role: "image", Path: "images/01.gif"}
+		if _, ok := probeImageForAdopt(meta, mf, placeholderPath, int64(len(placeholderGIF)), placeholderSHA); ok {
+			t.Fatal("expected non-GIF .jpg source URL with static GIF payload on disk to be rejected by Signal 1")
+		}
+	})
+
+	t.Run("weibo_explicit_gif_slot_adopted", func(t *testing.T) {
+		meta := library.ItemMetadata{
+			Site: string(site.Weibo),
+			Kind: "dynamic",
+			Media: []library.MediaFile{
+				{Role: "image", Path: "images/01.gif", GIF: true},
+			},
+			NotePages: []library.NotePageRecord{
+				{Index: 1, Kind: "gif", Image: "images/01.gif", GIF: true},
+			},
+		}
+		mf := library.ManifestFile{Role: "image", Path: "images/01.gif"}
+		probe, ok := probeImageForAdopt(meta, mf, placeholderPath, int64(len(placeholderGIF)), placeholderSHA)
+		if !ok || probe.width != 480 || probe.height != 360 {
+			t.Fatalf("expected explicit GIF slot to be adopted, got ok=%v probe=%+v", ok, probe)
+		}
+	})
+
+	t.Run("weibo_multiframe_animated_gif_adopted", func(t *testing.T) {
+		meta := library.ItemMetadata{
+			Site: string(site.Weibo),
+			Kind: "dynamic",
+			Media: []library.MediaFile{
+				{Role: "image", Path: "images/01.gif", GIF: false},
+			},
+		}
+		mf := library.ManifestFile{Role: "image", Path: "images/01.gif"}
+		probe, ok := probeImageForAdopt(meta, mf, animatedPath, int64(len(animatedGIF)), animatedSHA)
+		if !ok || probe.width != 480 || probe.height != 360 {
+			t.Fatalf("expected multi-frame animated GIF to be adopted, got ok=%v probe=%+v", ok, probe)
+		}
+	})
+
+	t.Run("startup_self_heal_rejects_weibo_placeholder_keeps_file_and_marks_missing", func(t *testing.T) {
+		base := t.TempDir()
+		dataDir := filepath.Join(base, "data")
+		cacheDir := filepath.Join(base, "cache")
+		loc := appdirs.Locations{
+			AppName:         "trace-test",
+			Channel:         "test",
+			Mode:            "test",
+			DataDir:         dataDir,
+			DefaultCacheDir: cacheDir,
+			CredentialsDir:  filepath.Join(dataDir, "credentials"),
+			LogsDir:         filepath.Join(dataDir, "logs"),
+		}
+		if err := appdirs.EnsureDirectories(loc); err != nil {
+			t.Fatal(err)
+		}
+		setStore, _, _, err := settings.Open(filepath.Join(dataDir, "settings.json"), cacheDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = setStore
+		db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		libStore, err := library.OpenWithOptions(db, cacheDir, dataDir, library.OpenOptions{DeferSwapRecovery: true})
+		if err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
+
+		origBytes := makeSelfHealJPEG(t, 64, 48, color.RGBA{R: 10, G: 20, B: 30, A: 255})
+		itemDir := filepath.Join(cacheDir, "weibo", "u1", "2026-12-05_placeholder")
+		writeTestBytes(t, filepath.Join(itemDir, "images", "01.gif"), origBytes)
+		meta := library.ItemMetadata{
+			Version: 1,
+			Site:    string(site.Weibo),
+			Kind:    "dynamic",
+			ID:      "5000001",
+			Title:   "Weibo non-GIF slot",
+			Author:  library.ItemAuthor{UID: "70001", Name: "wbuser"},
+			Status:  "complete",
+			Media: []library.MediaFile{
+				{
+					Role:   "image",
+					Path:   "images/01.gif",
+					Bytes:  int64(len(origBytes)),
+					SHA256: sha256HexSelfHealTest(origBytes),
+					Width:  64,
+					Height: 48,
+					GIF:    false,
+				},
+			},
+			NotePages: []library.NotePageRecord{
+				{Index: 1, Kind: "image", Image: "images/01.gif", Width: 64, Height: 48, GIF: false},
+			},
+		}
+		saved, err := libStore.SaveItem(itemDir, meta)
+		if err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
+		// Overwrite on disk with Sina 480x360 grayscale placeholder GIF (mismatched SHA-256).
+		writeTestBytes(t, filepath.Join(itemDir, "images", "01.gif"), placeholderGIF)
+		db.Close()
+
+		backend, err := NewBackend(Options{
+			Locations:        loc,
+			Desktop:          NewMockDesktop(),
+			DisableBgWorkers: true,
+			CacheQueueClock:  &fixedClock{t: time.Date(2026, 12, 5, 13, 0, 0, 0, time.UTC)},
+		})
+		if err != nil {
+			t.Fatalf("NewBackend: %v", err)
+		}
+		defer backend.Close()
+
+		got, ok, err := backend.lib.GetItem(saved.ItemKey)
+		if err != nil || !ok {
+			t.Fatalf("GetItem: ok=%v err=%v", ok, err)
+		}
+		if got.Status != "missing_files" || !library.NeedsCompletion(got) || len(got.Missing) == 0 {
+			t.Fatalf("expected placeholder GIF to be marked missing_files (NOT adopted), got status=%q missing=%+v", got.Status, got.Missing)
+		}
+		if got.Media[0].SHA256 == placeholderSHA {
+			t.Fatal("placeholder GIF SHA-256 was wrongly adopted into manifest")
+		}
+		stillOnDisk, err := os.ReadFile(filepath.Join(itemDir, "images", "01.gif"))
+		if err != nil || !bytes.Equal(stillOnDisk, placeholderGIF) {
+			t.Fatalf("placeholder GIF on disk must never be deleted: err=%v", err)
+		}
+	})
+}
+
+func TestApplyAdoptedMediaProbePreservesNotePagePrimaryDimensions(t *testing.T) {
+	meta := library.ItemMetadata{
+		Site: string(site.Weibo),
+		Kind: "dynamic",
+		Media: []library.MediaFile{
+			{Role: "cover", Path: "images/01_cover.jpg", Width: 320, Height: 180},
+			{Role: "video", Path: "images/01.mp4", Width: 1920, Height: 1080},
+			{Role: "image", Path: "images/02.jpg", Width: 3024, Height: 4032},
+			{Role: "motion", Path: "images/02_live.mp4", Width: 720, Height: 960},
+			{Role: "cover", Path: "images/03_cover.jpg", Width: 100, Height: 100},
+			{Role: "motion", Path: "images/04_live.mp4", Width: 480, Height: 640},
+		},
+		NotePages: []library.NotePageRecord{
+			{
+				Index: 1,
+				Kind:  "video",
+				Video: "images/01.mp4",
+				Cover: "images/01_cover.jpg",
+				Width: 1920, Height: 1080,
+				VideoInfo: &library.DouyinVideoInfo{File: "images/01.mp4", Width: 1920, Height: 1080},
+			},
+			{
+				Index:  2,
+				Kind:   "live",
+				Image:  "images/02.jpg",
+				Motion: "images/02_live.mp4",
+				Width:  3024, Height: 4032,
+				VideoInfo: &library.DouyinVideoInfo{File: "images/02_live.mp4", Width: 720, Height: 960},
+			},
+			{
+				Index: 3,
+				Kind:  "image",
+				Cover: "images/03_cover.jpg",
+				Width: 100, Height: 100,
+			},
+			{
+				Index:     4,
+				Kind:      "live",
+				Motion:    "images/04_live.mp4",
+				Width:     480,
+				Height:    640,
+				VideoInfo: &library.DouyinVideoInfo{File: "images/04_live.mp4", Width: 480, Height: 640},
+			},
+		},
+	}
+
+	// 1. Adopting mixed video cover updates Media[cover], NOT NotePages[0].Width/Height.
+	applyAdoptedMediaProbe(&meta, "images/01_cover.jpg", adoptedMediaProbe{
+		bytes: 1234, sha256: strings.Repeat("a", 64), width: 640, height: 360,
+	})
+	if meta.Media[0].Width != 640 || meta.Media[0].Height != 360 {
+		t.Fatalf("Media[cover] dims = %dx%d, want 640x360", meta.Media[0].Width, meta.Media[0].Height)
+	}
+	if meta.NotePages[0].Width != 1920 || meta.NotePages[0].Height != 1080 {
+		t.Fatalf("mixed video NotePage dims polluted by cover: got %dx%d, want 1920x1080", meta.NotePages[0].Width, meta.NotePages[0].Height)
+	}
+
+	// 2. Adopting live photo motion clip updates Duration & VideoInfo, NOT NotePages[1].Width/Height (still dims).
+	applyAdoptedMediaProbe(&meta, "images/02_live.mp4", adoptedMediaProbe{
+		bytes: 5678, sha256: strings.Repeat("b", 64), width: 1080, height: 1440,
+		durationSec: 2.6, bitrate: 2500000, fps: 30, codec: "avc",
+	})
+	if meta.NotePages[1].Width != 3024 || meta.NotePages[1].Height != 4032 {
+		t.Fatalf("live photo NotePage still dims polluted by motion: got %dx%d, want 3024x4032", meta.NotePages[1].Width, meta.NotePages[1].Height)
+	}
+	if meta.NotePages[1].Duration != 3 ||
+		meta.NotePages[1].VideoInfo.Width != 1080 ||
+		meta.NotePages[1].VideoInfo.Height != 1440 ||
+		meta.NotePages[1].VideoInfo.Bitrate != 2500000 ||
+		meta.NotePages[1].VideoInfo.FPS != 30 ||
+		meta.NotePages[1].VideoInfo.Codec != "avc" {
+		t.Fatalf("live photo motion VideoInfo/Duration not updated: dur=%d vi=%+v", meta.NotePages[1].Duration, meta.NotePages[1].VideoInfo)
+	}
+
+	// 3. Adopting mixed video itself updates NotePages[0].Width/Height and VideoInfo.
+	applyAdoptedMediaProbe(&meta, "images/01.mp4", adoptedMediaProbe{
+		bytes: 9999, sha256: strings.Repeat("c", 64), width: 1280, height: 720,
+		durationSec: 12.2, bitrate: 1800000, fps: 60, codec: "hevc",
+	})
+	if meta.NotePages[0].Width != 1280 || meta.NotePages[0].Height != 720 || meta.NotePages[0].Duration != 12 ||
+		meta.NotePages[0].VideoInfo.Width != 1280 || meta.NotePages[0].VideoInfo.Height != 720 || meta.NotePages[0].VideoInfo.Codec != "hevc" {
+		t.Fatalf("mixed video adopt did not update primary dims/VideoInfo: np=%+v vi=%+v", meta.NotePages[0], meta.NotePages[0].VideoInfo)
+	}
+
+	// 4. Cover-only page (no Video, no Image) allows Cover to update NotePage dims.
+	applyAdoptedMediaProbe(&meta, "images/03_cover.jpg", adoptedMediaProbe{
+		bytes: 4321, sha256: strings.Repeat("d", 64), width: 800, height: 600,
+	})
+	if meta.NotePages[2].Width != 800 || meta.NotePages[2].Height != 600 {
+		t.Fatalf("cover-only NotePage dims = %dx%d, want 800x600", meta.NotePages[2].Width, meta.NotePages[2].Height)
+	}
+
+	// 5. Motion-only page (no Image) allows Motion to update NotePage dims and VideoInfo.
+	applyAdoptedMediaProbe(&meta, "images/04_live.mp4", adoptedMediaProbe{
+		bytes: 4322, sha256: strings.Repeat("e", 64), width: 900, height: 1200, durationSec: 1.8, codec: "avc",
+	})
+	if meta.NotePages[3].Width != 900 || meta.NotePages[3].Height != 1200 || meta.NotePages[3].Duration != 2 ||
+		meta.NotePages[3].VideoInfo.Width != 900 || meta.NotePages[3].VideoInfo.Height != 1200 {
+		t.Fatalf("motion-only NotePage dims/VideoInfo = %+v / %+v", meta.NotePages[3], meta.NotePages[3].VideoInfo)
+	}
+}

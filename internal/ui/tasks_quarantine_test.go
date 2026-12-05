@@ -107,9 +107,21 @@ func TestTasksAttentionQuarantineNoticesRenderDismissAndResponsiveLayout(t *test
 		}
 	}
 
-	// Clicking reveal calls RevealQuarantineNoticeDir.
+	// Clicking "查看本地" when the local item is missing writes to QuarantineActionError,
+	// NEVER polluting ConflictActionError.
 	tt := ui.NewTester(app.View, 1280, 760)
 	tt.Frame()
+	if err := tt.Click("隔离提醒查看本地：qn_0123456789abcdef0123"); err != nil {
+		t.Fatalf("failed to click open-local button: %v", err)
+	}
+	if app.QuarantineActionError == "" {
+		t.Fatal("expected missing local item error in QuarantineActionError")
+	}
+	if app.ConflictActionError != "" {
+		t.Fatalf("ConflictActionError polluted by quarantine open-local action: %q", app.ConflictActionError)
+	}
+
+	// Clicking reveal calls RevealQuarantineNoticeDir.
 	if err := tt.Click("隔离提醒显示目录：qn_0123456789abcdef0123"); err != nil {
 		t.Fatalf("failed to click reveal button: %v", err)
 	}

@@ -314,6 +314,12 @@ func (a *App) dismissQuarantineNoticeAction(id string) {
 	a.refreshQuarantineNotices()
 }
 
+func (a *App) openQuarantineLocalItem(itemKey string) {
+	a.openLocalItemWithErrorTarget(itemKey, func(msg string) {
+		a.QuarantineActionError = msg
+	})
+}
+
 func (a *App) revealQuarantineNoticeDirAction(id string) {
 	if a.backend == nil || strings.TrimSpace(id) == "" {
 		return
@@ -427,7 +433,7 @@ func (a *App) renderAttentionQuarantineNoticesGroup(c *ui.Context, notices []ser
 						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().ClipX().Children(func() {
 							if strings.TrimSpace(notice.ItemKey) != "" {
 								if OutlinePillButton(c, "查看本地", "隔离提醒查看本地："+notice.ID).Clicked() {
-									a.openConflictLocalItem(notice.ItemKey)
+									a.openQuarantineLocalItem(notice.ItemKey)
 								}
 							}
 							if OutlinePillButton(c, "在资源管理器中显示", "隔离提醒显示目录："+notice.ID).Clicked() {
