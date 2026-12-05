@@ -99,13 +99,26 @@ func TestInspectSupersetEnrichmentAndRTQuoteXArticleService(t *testing.T) {
 	}
 	wbAtStd := wbLocal
 	wbAtStd.CacheStandardVersion = library.WeiboCacheStandardVersion
-	if dec := b.inspectWeiboCachedPostDeferred(wbSuperset, wbAtStd, QueueOriginFullCache); dec.action != inspectConflict {
-		t.Fatalf("Weibo count change at v4 = %v, want inspectConflict", dec.action)
+	if dec := b.inspectWeiboCachedPostDeferred(wbSuperset, wbAtStd, QueueOriginFullCache); dec.action != inspectEnqueue {
+		t.Fatalf("DEC-102: Weibo pure addition at current standard = %v, want inspectEnqueue", dec.action)
+	}
+	wbReplaced := wbSuperset
+	wbReplaced.Images = []weibo.ImageAsset{
+		{PicID: "pic999", Kind: weibo.MediaKindImage, URL: "https://wx1.sinaimg.cn/large/pic999.jpg"},
+		{PicID: "pic002", Kind: weibo.MediaKindImage, URL: "https://wx1.sinaimg.cn/large/pic002.jpg"},
+	}
+	if dec := b.inspectWeiboCachedPostDeferred(wbReplaced, wbAtStd, QueueOriginFullCache); dec.action != inspectConflict {
+		t.Fatalf("DEC-102: Weibo replaced image at current standard = %v, want inspectConflict", dec.action)
 	}
 	wbEditedSuperset := wbSuperset
 	wbEditedSuperset.EditCount = 1
-	if dec := b.inspectWeiboCachedPostDeferred(wbEditedSuperset, wbLocal, QueueOriginFullCache); dec.action != inspectConflict {
-		t.Fatalf("Weibo edited superset (meta.EditCount=0, post.EditCount=1) = %v, want inspectConflict", dec.action)
+	if dec := b.inspectWeiboCachedPostDeferred(wbEditedSuperset, wbLocal, QueueOriginFullCache); dec.action != inspectEnqueue {
+		t.Fatalf("DEC-102: Weibo edit purely adding photo with unchanged text = %v, want inspectEnqueue", dec.action)
+	}
+	wbEditedText := wbEditedSuperset
+	wbEditedText.Text = "微博测试正文已修改"
+	if dec := b.inspectWeiboCachedPostDeferred(wbEditedText, wbLocal, QueueOriginFullCache); dec.action != inspectConflict {
+		t.Fatalf("Weibo edited text = %v, want inspectConflict", dec.action)
 	}
 
 	// 3. X post: RT / Quote of X Article with meta.Article == nil and CacheStandardVersion < v3 -> inspectEnqueue (no conflict).

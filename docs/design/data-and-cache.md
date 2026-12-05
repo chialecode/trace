@@ -277,11 +277,11 @@ X 内容（FR-X-005、FR-X-006，[X 协议 §5～§6、§15.1](../research/x.md#
 - 弹幕是缓存那一刻的快照，之后不自动更新。
 
 <a id="conflict-protection"></a>
-### 2.10 更新复查、冲突绊线与零数据丢失替换（DEC-076）
+### 2.10 更新复查、冲突绊线与零数据丢失替换（DEC-076、DEC-102）
 
-当本地条目目录已有有效缓存媒体时，不论入口是手动/定期“全部缓存”队列（[订阅 §4](subscriptions.md#full-cache)），还是手动重新缓存、“补全”、“升级缓存”或任务“重试”，下载层与媒体库层共同执行六条零数据丢失不变量（[DEC-076](../decisions.md#dec-076)）：
+当本地条目目录已有有效缓存媒体时，不论入口是手动/定期“全部缓存”队列（[订阅 §4](subscriptions.md#full-cache)），还是手动重新缓存、“补全”、“升级缓存”或任务“重试”，下载层与媒体库层共同执行以下零数据丢失不变量（[DEC-076](../decisions.md#dec-076)、[DEC-102](../decisions.md#dec-102)）：
 
-1. **下载层全入口冲突绊线（`ErrConflictDetected`）**：未携带显式冲突解决模式（`ConflictResolveKeepBoth` / `ConflictResolveUseRemote`）时，下载执行器在修改任何本地文件或 `item.json` 前核对远端与本地结构——若 B 站已缓存分 P 的 `cid` 改变、删减或重排，或抖音/微博/X 条目类型翻转、`mediaId`/`assetIds` 或页数/页类型改变，或编辑计数/时间戳推进且正文实质改写，立即中止写入，经 `Manager.SetConflictHandler`（`emitConflict`）把脱敏冲突通知记入 `cache-conflicts.json` 并发出 `conflicts:changed` 事件，返回 `ErrConflictDetected`，本地 V1 原封不动。
+1. **下载层全入口冲突绊线（`ErrConflictDetected`）与纯增删放行（[DEC-102](../decisions.md#dec-102)）**：未携带显式冲突解决模式（`ConflictResolveKeepBoth` / `ConflictResolveUseRemote`）时，下载执行器在修改任何本地文件或 `item.json` 前核对远端与本地结构——**仅当已有媒体文件不一致**（B 站分 P `cid` 替换/重排/时长显著变更，抖音/微博/X 媒体替换/重排/类型翻转/混删加）或正文实质改写时中止写入，经 `Manager.SetConflictHandler`（`emitConflict`）把脱敏冲突通知记入 `cache-conflicts.json` 并发出 `conflicts:changed` 事件，返回 `ErrConflictDetected`，本地 V1 原封不动。反之，若源站仅**纯新增**媒体（`Local ⊂ Remote` 且既有媒体按原序正向标识匹配，不受 `cacheStandardVersion` 限制），直接增量缓存新增媒体并保留既有本地文件；若源站仅**纯删减**媒体（`Remote ⊂ Local` 且远端非空、留存媒体按原序正向标识匹配且未修改），不触发冲突，四站写入器在常规路径（`mode == ""`）下将移位的远端媒体保持映射至原本地槽位并无损保留已被作者移除的本地媒体文件与 `NotePages`/`Parts`/`Media`/`AssetIDs` 记录（显式 `keep_both`/`use_remote` 仍严格按 V2 目标页集合写入，不掺入已删除的 V1 附件）。冲突被手动解决或离线/实况自动消解后，服务层立即通过 `RemoveConflictTasksByItemKeys` 清理对应条目的 `failed [conflict]` 下载任务，并在启动时调用 `RemoveOrphanConflictTasks` 清理无待处理冲突对应的孤儿冲突任务。
 2. **远端失效、受限与降级硬拦截（`ErrRemoteDegradedRefused`）**：只要本地已有有效媒体，而执行当刻远端已删除/不可见、仅返回试看/付费未购/加密流、地域受限、微博单帧灰度失效占位 GIF、仅剩 HLS 分段流、返回清晰度低于本地已缓存档位，或有效媒体数为 0，**即使上下文显式传入 `use_remote`（“用新版替换”）或 `keep_both` 也一律硬拦截**，返回 `ErrRemoteDegradedRefused`，绝不覆盖或清空本地 V1。其中微博非冲突、非强制覆盖的常规部分重试仅保护本地已有有效文件的槽位与整条帖子级失效——原本即无本地有效文件的缺失槽位遇占位 GIF 时记入 `missing` 并维持 `partial`，不再误报整条 `degraded` 中止，同时在图片与实况分支始终拒绝复用旧版残留占位 GIF。
 3. **同源升级的单调补充与元数据保护**：同一 `cid` / `mediaId` 的安全升级或补全过程中，严禁覆盖或删除本地已校验通过的弹幕快照 `Pxx.danmaku.xml`、已校验字幕文件 `Pxx.<lan>.vtt`/`.srt` 与独立高音质音轨 `Pxx.audio-*.m4a`；转发条目若本地已有有效原帖 `Origin`（含 `fromOrigin` 媒体）而远端原帖后来变为不可见（`Origin == nil` 或 `Origin.Unavailable`），完整保留本地 `Origin` 与原帖媒体；本地已有完整长文（`LongText`）绝不被列表截断文本覆盖。
 4. **混合编辑复用本地已校验附件**：执行 `keep_both` 或 `use_remote` 组装 V2 时，若 V2 保留了未改动的分 P 或图片/视频页（`cid` 或 `mediaId` 与本地 V1 一致，且本地正式文件存在并与 `item.json` 登记的 SHA-256 吻合），当该未改动附件在远端 CDN 已过期失败时，直接把本地已校验 V1 文件复用到 `.trace-stage-<token>/` 中，避免丢失未改动附件。

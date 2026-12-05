@@ -87,9 +87,10 @@ func (a *App) loadConflictDiff(id string) {
 		}
 		if dto.AutoResolved {
 			a.closeConflictDiffModal()
-			a.notifyInfo("已自动整理旧缓存超链接并消解该项误报冲突")
+			a.notifyInfo(firstNonEmptyStrUI(dto.AutoResolvedMessage, "已自动整理旧缓存超链接并消解该项误报冲突"))
 			a.cacheStateRev++
 			a.refreshCacheConflicts()
+			a.refreshTasks()
 			return
 		}
 		cp := dto

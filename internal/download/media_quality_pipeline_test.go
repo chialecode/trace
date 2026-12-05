@@ -656,11 +656,15 @@ func TestBilibiliAtSuffixStripAndSafeSupersetEnrichment(t *testing.T) {
 		t.Fatalf("replaced Bilibili dynamic image must trigger ConflictReasonMedia: conflict=%v notice=%+v err=%v", isConflict, notice, err)
 	}
 
-	// 4. Once at BilibiliDynamicStandardVersion, count change STILL triggers ConflictReasonMedia.
+	// 4. DEC-102: Pure addition (Local ⊂ Remote with unchanged existing items) is
+	// NOT a conflict even at BilibiliDynamicStandardVersion, whereas replacement still is.
 	localDynAtStd := localDyn
 	localDynAtStd.CacheStandardVersion = library.BilibiliDynamicStandardVersion
-	if notice, isConflict, err := classifyBilibiliDynamicVsLocal(localDynAtStd, dynSuperset, nil, nil); err != nil || !isConflict || notice.ReasonKind != ConflictReasonMedia {
-		t.Fatalf("up-to-date dynamic count change must trigger ConflictReasonMedia: conflict=%v notice=%+v err=%v", isConflict, notice, err)
+	if notice, isConflict, err := classifyBilibiliDynamicVsLocal(localDynAtStd, dynSuperset, nil, nil); err != nil || isConflict {
+		t.Fatalf("DEC-102: at-std pure addition must not trigger conflict: conflict=%v notice=%+v err=%v", isConflict, notice, err)
+	}
+	if notice, isConflict, err := classifyBilibiliDynamicVsLocal(localDynAtStd, dynReplaced, nil, nil); err != nil || !isConflict || notice.ReasonKind != ConflictReasonMedia {
+		t.Fatalf("DEC-102: at-std replacement must still trigger ConflictReasonMedia: conflict=%v notice=%+v err=%v", isConflict, notice, err)
 	}
 }
 
@@ -715,11 +719,14 @@ func TestWorkPlanSupersetEnrichmentAndRTQuoteXArticleUpgrade(t *testing.T) {
 		t.Fatalf("replaced media must trigger ConflictReasonMedia: conflict=%v notice=%+v err=%v", isConflict, notice, err)
 	}
 
-	// Already at XCacheStandardVersion: adding a page must STILL trigger ConflictReasonMedia.
+	// DEC-102: Pure addition at XCacheStandardVersion is NOT a conflict; replacement still is.
 	localXAtStd := localX
 	localXAtStd.CacheStandardVersion = library.XCacheStandardVersion
-	if notice, isConflict, err := classifyWorkPlanVsLocal(localXAtStd, planSuperset, "x:dynamic:80001", "80001", nil); err != nil || !isConflict || notice.ReasonKind != ConflictReasonMedia {
-		t.Fatalf("at-std media count change must trigger ConflictReasonMedia: conflict=%v notice=%+v err=%v", isConflict, notice, err)
+	if notice, isConflict, err := classifyWorkPlanVsLocal(localXAtStd, planSuperset, "x:dynamic:80001", "80001", nil); err != nil || isConflict {
+		t.Fatalf("DEC-102: at-std pure addition must not trigger conflict: conflict=%v notice=%+v err=%v", isConflict, notice, err)
+	}
+	if notice, isConflict, err := classifyWorkPlanVsLocal(localXAtStd, planReplaced, "x:dynamic:80001", "80001", nil); err != nil || !isConflict || notice.ReasonKind != ConflictReasonMedia {
+		t.Fatalf("DEC-102: at-std replacement must still trigger ConflictReasonMedia: conflict=%v notice=%+v err=%v", isConflict, notice, err)
 	}
 
 	// 2. Single-video -> multi-page superset containing exact same video MediaID.
