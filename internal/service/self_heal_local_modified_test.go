@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"image/color"
 	"os"
@@ -175,6 +176,9 @@ func TestStartupSelfHealHashMismatchLocalModifiedV1(t *testing.T) {
 			_ = backend.Close()
 		}
 	}()
+	if err := backend.WaitBackgroundSelfHeal(context.Background()); err != nil {
+		t.Fatalf("WaitBackgroundSelfHeal startup #1: %v", err)
+	}
 
 	// Assert Item A: LocallyModified=true, real Bytes/SHA256/Width/Height, repair record written.
 	gotA, ok, err := backend.lib.GetItem(itemA.ItemKey)
