@@ -28,7 +28,9 @@ func (b *Backend) DiagnosticsSnapshot() Diagnostics {
 	b.logMu.Unlock()
 
 	indexStatus := fmt.Sprintf("正常（已索引 %d 项）", stats.Items)
-	if indexErr != nil {
+	if migDiag := formatCacheMigrationDiagStatus(b.CacheRootMigrationStatus()); migDiag != "" {
+		indexStatus = migDiag
+	} else if indexErr != nil {
 		indexStatus = "读取索引失败：" + b.sanitizeLogLine(indexErr.Error())
 	} else if len(corrupt) > 0 {
 		indexStatus = fmt.Sprintf("已保留 %d 个损坏文件，当前已索引 %d 项", len(corrupt), stats.Items)

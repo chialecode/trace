@@ -194,6 +194,7 @@ type Manager struct {
 	siteProviders         map[site.ID]site.LiveProvider
 	webRIDSyncFn          WebRIDSyncFunc
 	siteBackoffFn         SiteBackoffChecker
+	recordingGate         func() error
 	douyinPollMinInterval time.Duration
 	// douyinLiveGap is the least time between two Douyin live checks.
 	douyinLiveGap time.Duration
@@ -341,6 +342,18 @@ func (m *Manager) acquireStartSlot(ctx context.Context, siteID site.ID, key stri
 		if m.stopping {
 			m.mu.Unlock()
 			return nil, &site.Error{Site: siteID, Kind: site.ErrKindUnavailable, Message: "应用正在退出，不能开始新的录制"}
+		}
+		gate := m.recordingGate
+		if gate != nil {
+			m.mu.Unlock()
+			if err := gate(); err != nil {
+				return nil, err
+			}
+			m.mu.Lock()
+			if m.stopping {
+				m.mu.Unlock()
+				return nil, &site.Error{Site: siteID, Kind: site.ErrKindUnavailable, Message: "应用正在退出，不能开始新的录制"}
+			}
 		}
 		if m.starting == nil {
 			m.starting = make(map[string]chan struct{})

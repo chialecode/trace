@@ -93,6 +93,14 @@ func (m *Manager) SetSiteBackoffChecker(fn SiteBackoffChecker) {
 	m.mu.Unlock()
 }
 
+// SetRecordingGate installs an optional predicate checked before starting any
+// live recording (e.g. blocking new recordings during cache root migration).
+func (m *Manager) SetRecordingGate(fn func() error) {
+	m.mu.Lock()
+	m.recordingGate = fn
+	m.mu.Unlock()
+}
+
 // SetDouyinPollMinInterval overrides the 90s minimum per-account auto-record poll interval (used by unit tests).
 func (m *Manager) SetDouyinPollMinInterval(d time.Duration) {
 	m.mu.Lock()

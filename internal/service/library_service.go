@@ -1275,6 +1275,9 @@ func (b *Backend) RebuildLibraryIndex() (library.RebuildReport, error) {
 	if err := b.requireAnyLogin(); err != nil {
 		return library.RebuildReport{}, err
 	}
+	if err := b.cacheMigrationBlockErr(); err != nil {
+		return library.RebuildReport{}, err
+	}
 	rep, err := b.lib.RebuildIndex()
 	if len(rep.CorruptBackedUp) > 0 {
 		b.logMu.Lock()
@@ -1312,6 +1315,9 @@ func (b *Backend) AddLibraryRoot(selectedDir string) (library.AddRootReport, err
 	if err := b.requireAnyLogin(); err != nil {
 		return library.AddRootReport{}, err
 	}
+	if err := b.cacheMigrationBlockErr(); err != nil {
+		return library.AddRootReport{}, err
+	}
 	rep, err := b.lib.AddLibraryRoot(selectedDir)
 	if err == nil {
 		b.events.Publish(EventLibraryChanged, "root_added")
@@ -1322,6 +1328,9 @@ func (b *Backend) AddLibraryRoot(selectedDir string) (library.AddRootReport, err
 // DeleteLibraryItem removes an item from the index and optionally deletes its registered files from disk.
 func (b *Backend) DeleteLibraryItem(itemKey string, deleteFiles bool) error {
 	if err := b.requireAnyLogin(); err != nil {
+		return err
+	}
+	if err := b.cacheMigrationBlockErr(); err != nil {
 		return err
 	}
 	cleanupKeys := []string{itemKey}
@@ -1354,6 +1363,9 @@ func (b *Backend) DeleteLibraryItems(itemKeys []string, deleteFiles bool) (libra
 	if err := b.requireAnyLogin(); err != nil {
 		return library.DeletePlan{}, err
 	}
+	if err := b.cacheMigrationBlockErr(); err != nil {
+		return library.DeletePlan{}, err
+	}
 	plan, err := b.lib.DeleteBatch(itemKeys, deleteFiles)
 	if len(plan.ItemKeys) > 0 {
 		var removedTasks int
@@ -1372,48 +1384,6 @@ func (b *Backend) DeleteLibraryItems(itemKeys []string, deleteFiles bool) (libra
 		}
 	}
 	return plan, err
-}
-
-// MigrateCacheDir changes the active cache directory, optionally moves existing files, and updates settings.json.
-func (b *Backend) MigrateCacheDir(newDir string, moveExisting bool) (library.RebuildReport, error) {
-	if err := b.requireDesktop(); err != nil {
-		return library.RebuildReport{}, err
-	}
-	if err := b.requireAnyLogin(); err != nil {
-		return library.RebuildReport{}, err
-	}
-	if !moveExisting {
-		cur := b.settings.Get()
-		cur.CacheRoot, cur.CacheDir = newDir, newDir
-		_, err := b.UpdateSettings(cur)
-		return library.RebuildReport{}, err
-	}
-	if _, recordings := b.ActiveWork(); recordings > 0 {
-		return library.RebuildReport{}, &site.Error{Kind: site.ErrKindBadRequest, Message: "有直播正在录制，请先停止录制后再迁移缓存目录"}
-	}
-	if b.hasActiveTransferJobs() {
-		return library.RebuildReport{}, &site.Error{Kind: site.ErrKindBadRequest, Message: "有导入或导出任务正在进行，请等待完成后再迁移缓存目录"}
-	}
-	b.settingsMu.Lock()
-	cur := b.settings.Get()
-	cur.CacheDir, cur.CacheRoot = newDir, newDir
-	cur, err := b.settings.PreviewUpdate(cur)
-	if err != nil {
-		b.settingsMu.Unlock()
-		return library.RebuildReport{}, err
-	}
-	var rep library.RebuildReport
-	err = b.dl.WithIdleTasks(func() error {
-		var migrationErr error
-		rep, migrationErr = b.lib.MigrateCacheDirWithPersistence(newDir, true, func() error { _, err := b.settings.Update(cur); return err })
-		return migrationErr
-	})
-	b.settingsMu.Unlock()
-	if err != nil {
-		return rep, err
-	}
-	b.events.Publish(EventLibraryChanged, "migrated")
-	return rep, nil
 }
 
 // UpgradeCandidates returns up to limit cached Bilibili video items ordered by oldest UpgradeCheckedAt.

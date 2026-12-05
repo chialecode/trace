@@ -126,6 +126,9 @@ func (b *Backend) StartLocalBilibiliImport(jobID string, opts LocalBilibiliImpor
 	if err := b.requireDesktop(); err != nil {
 		return TransferJob{}, err
 	}
+	if err := b.cacheMigrationBlockErr(); err != nil {
+		return TransferJob{}, err
+	}
 	t := b.transfers()
 	t.mu.Lock()
 	st, ok := t.jobs[jobID]

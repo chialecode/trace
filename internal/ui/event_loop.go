@@ -78,6 +78,8 @@ func backendEventCoalesceKey(ev service.Event) string {
 		return "cache_conflicts"
 	case service.EventQuarantineNoticesChanged:
 		return "quarantine_notices"
+	case service.EventCacheMigrationUpdated:
+		return "cache_migration"
 	case service.EventLiveUpdated:
 		return "live"
 	case service.EventSettingsChanged:
@@ -293,7 +295,11 @@ func (a *App) ensureVisibleDerivedDataFresh() {
 // is bound) ONLY for dirty derived datasets visible on the active route.
 func (a *App) StartInitialAsyncRefresh() {
 	a.deferInitialRefresh = false
-	if a.backend == nil || !a.backend.HasAnyLogin() || a.isClosed() {
+	if a.backend == nil || a.isClosed() {
+		return
+	}
+	a.syncCacheMigrationStatus(true)
+	if !a.backend.HasAnyLogin() {
 		return
 	}
 	needStats := a.libraryStatsDirty && a.isLibraryStatisticsVisible()

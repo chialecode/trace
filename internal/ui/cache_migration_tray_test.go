@@ -1,0 +1,298 @@
+package ui
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/chialecode/trace/internal/library"
+	"github.com/chialecode/trace/internal/player"
+	"github.com/chialecode/trace/internal/service"
+	"github.com/chialecode/trace/internal/storage"
+	"github.com/egoist/mygo/ui"
+)
+
+func seedUICachedVideoOnDisk(t *testing.T, b service.BackendAPI, bvid string) {
+	t.Helper()
+	cacheDir := b.GetSettings().CacheDir
+	itemDir := filepath.Join(cacheDir, "bilibili", "1001", "videos", bvid)
+	if err := os.MkdirAll(itemDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(itemDir, "P01.mp4"), []byte("synthetic-ui-mig-mp4-"+bvid), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"version":1,"site":"bilibili","kind":"video","id":"` + bvid + `","title":"UI 迁移测试","status":"complete","pubTs":1710000000,"directCached":true,"author":{"site":"bilibili","mid":1001,"uid":"1001","name":"UP"},"media":[{"role":"video","path":"P01.mp4"}],"parts":[{"cid":1,"page":1,"file":"P01.mp4"}]}`
+	if err := storage.WriteFileAtomic(filepath.Join(itemDir, "item.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.RebuildLibraryIndex(); err != nil {
+		t.Fatalf("RebuildLibraryIndex: %v", err)
+	}
+}
+
+func TestUICacheMigrationSurvivesCloseToTrayAndReopenShowsProgressAndToast(t *testing.T) {
+	app1, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+
+	seedUIFeed(t, app1, 0)
+	b := app1.backend
+	seedUICachedVideoOnDisk(t, b, "BV1uiMigTray1")
+	dest := filepath.Join(t.TempDir(), "ui-migrated-cache")
+
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+
+	var blockedOnce atomic.Bool
+	restore := library.SetCacheMigrationHookForTest(func(ctx context.Context, src, dst string) error {
+		if blockedOnce.CompareAndSwap(false, true) {
+			entered <- struct{}{}
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return nil
+	})
+	t.Cleanup(restore)
+
+	// 1. Navigate to Settings > Storage and click "应用缓存目录" with MoveExistingFiles=true.
+	app1.Navigate(RouteSettings)
+	app1.SettingsCategory = "storage"
+	app1.CacheDirInput = dest
+	app1.MoveExistingFiles = true
+
+	tt1 := ui.NewTester(app1.View, 1280, 860)
+	tt1.Frame()
+	if _, ok := tt1.Find("应用缓存目录"); !ok {
+		t.Fatal("missing 应用缓存目录 button")
+	}
+	tt1.Click("应用缓存目录")
+	tt1.Frame()
+
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("backend migration did not reach file copy hook after clicking 应用缓存目录")
+	}
+
+	// Sync latest status into app1 and verify live progress UI + zero horizontal overflow across 720/1000/1280.
+	app1.syncCacheMigrationStatus(false)
+	for _, w := range []int{720, 1000, 1280} {
+		ttW := ui.NewTester(app1.View, w, 860)
+		ttW.Frame()
+		box, ok := ttW.Find("缓存迁移进度区")
+		if !ok {
+			t.Fatalf("width=%d: missing 缓存迁移进度区 while migrating", w)
+		}
+		if box.X < -0.5 || box.X+box.W > float32(w)+0.5 {
+			t.Fatalf("width=%d: 缓存迁移进度区 overflows viewport (x=%.1f w=%.1f)", w, box.X, box.W)
+		}
+		cancelBtn, ok := ttW.Find("取消缓存位置迁移")
+		if !ok {
+			t.Fatalf("width=%d: missing 取消缓存位置迁移 button while migrating", w)
+		}
+		if cancelBtn.X < -0.5 || cancelBtn.X+cancelBtn.W > float32(w)+0.5 {
+			t.Fatalf("width=%d: 取消缓存位置迁移 overflows viewport (x=%.1f w=%.1f)", w, cancelBtn.X, cancelBtn.W)
+		}
+	}
+
+	// 2. Simulate closing the window to tray (destroys app1 and cancels app1.ctx).
+	app1.Close()
+
+	// Backend migration MUST keep running after app1.Close()!
+	if !b.CacheRootMigrationStatus().Running {
+		t.Fatal("App.Close() stopped an ongoing cache root migration")
+	}
+
+	// 3. Reopen window from tray WHILE migration is still running (NewAppDeferred path).
+	app2 := NewAppDeferred(b, player.NewNullAudioSink())
+	app2.Navigate(RouteSettings)
+	app2.SettingsCategory = "storage"
+	app2.BindEventLoop(func(fn func()) { fn() })
+	app2.StartInitialAsyncRefresh()
+
+	tt2 := ui.NewTester(app2.View, 1280, 860)
+	tt2.Frame()
+	if _, ok := tt2.Find("缓存迁移进度区"); !ok {
+		t.Fatal("reopened window while migrating did not immediately show 缓存迁移进度区")
+	}
+	if _, ok := tt2.Find("取消缓存位置迁移"); !ok {
+		t.Fatal("reopened window while migrating did not immediately show 取消缓存位置迁移")
+	}
+
+	// 4. Close app2 to tray again, then unblock migration so it completes WHILE HIDDEN!
+	app2.Close()
+	unblock()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		st := b.CacheRootMigrationStatus()
+		if !st.Running && st.Status == service.CacheMigrationCompleted {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if st := b.CacheRootMigrationStatus(); st.Running || st.Status != service.CacheMigrationCompleted {
+		t.Fatalf("migration did not complete cleanly in tray: %+v", st)
+	}
+	if !strings.EqualFold(filepath.Clean(b.GetSettings().CacheDir), filepath.Clean(dest)) {
+		t.Fatalf("CacheDir = %q, want %q", b.GetSettings().CacheDir, dest)
+	}
+
+	// 5. Reopen window AFTER migration finished in tray: completion toast & updated CacheDir appear immediately.
+	app3 := NewAppDeferred(b, player.NewNullAudioSink())
+	defer app3.Close()
+	app3.Navigate(RouteSettings)
+	app3.SettingsCategory = "storage"
+	app3.BindEventLoop(func(fn func()) { fn() })
+	app3.StartInitialAsyncRefresh()
+
+	if !strings.Contains(app3.BannerInfo, "已切换缓存目录") {
+		t.Fatalf("reopened window after tray completion BannerInfo = %q, want completion toast", app3.BannerInfo)
+	}
+	if !strings.EqualFold(filepath.Clean(app3.CacheDirInput), filepath.Clean(dest)) {
+		t.Fatalf("app3.CacheDirInput = %q, want %q", app3.CacheDirInput, dest)
+	}
+	tt3 := ui.NewTester(app3.View, 1280, 860)
+	tt3.Frame()
+	if _, ok := tt3.Find("缓存迁移结果行"); !ok {
+		t.Fatal("reopened window after completion missing 缓存迁移结果行")
+	}
+
+	// 6. Reopening a fourth time must NOT show a duplicate completion toast.
+	app4 := NewAppDeferred(b, player.NewNullAudioSink())
+	defer app4.Close()
+	app4.BindEventLoop(func(fn func()) { fn() })
+	app4.StartInitialAsyncRefresh()
+	if app4.BannerInfo != "" {
+		t.Fatalf("expected no duplicate toast on subsequent reopen, got %q", app4.BannerInfo)
+	}
+}
+
+func TestUICacheMigrationFailureInTrayShowsErrorToastOnReopenAndCancelWorks(t *testing.T) {
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+
+	seedUIFeed(t, app, 0)
+	b := app.backend
+	seedUICachedVideoOnDisk(t, b, "BV1uiMigFail1")
+	oldDir := b.GetSettings().CacheDir
+	destFail := filepath.Join(t.TempDir(), "ui-fail-dest")
+
+	// Inject failure during copy while window is closed to tray.
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+
+	restore := library.SetCacheMigrationHookForTest(func(ctx context.Context, src, dst string) error {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+			return errors.New("synthetic disk full")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	t.Cleanup(restore)
+
+	st, err := b.StartCacheRootMigration(destFail, true)
+	if err != nil {
+		t.Fatalf("StartCacheRootMigration: %v", err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for copy hook")
+	}
+	app.Close()
+	unblock()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		cur := b.CacheRootMigrationStatus()
+		if cur.RunID == st.RunID && !cur.Running {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	reopened := NewAppDeferred(b, player.NewNullAudioSink())
+	defer reopened.Close()
+	reopened.Navigate(RouteSettings)
+	reopened.SettingsCategory = "storage"
+	reopened.BindEventLoop(func(fn func()) { fn() })
+	reopened.StartInitialAsyncRefresh()
+
+	if !strings.Contains(reopened.BannerError, "缓存位置迁移失败") || !strings.Contains(reopened.BannerError, "synthetic disk full") {
+		t.Fatalf("reopened BannerError = %q, want failure toast", reopened.BannerError)
+	}
+	if !strings.EqualFold(filepath.Clean(b.GetSettings().CacheDir), filepath.Clean(oldDir)) {
+		t.Fatalf("CacheDir changed after failed migration: got %q, want %q", b.GetSettings().CacheDir, oldDir)
+	}
+
+	// Now test clicking "取消缓存位置迁移" directly from the UI cancels and rolls back cleanly.
+	enteredCancel := make(chan struct{}, 2)
+	restoreCancel := library.SetCacheMigrationHookForTest(func(ctx context.Context, src, dst string) error {
+		select {
+		case enteredCancel <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	t.Cleanup(restoreCancel)
+
+	destCancel := filepath.Join(t.TempDir(), "ui-cancel-dest")
+	reopened.CacheDirInput = destCancel
+	reopened.MoveExistingFiles = true
+	tt := ui.NewTester(reopened.View, 1280, 860)
+	tt.Frame()
+	tt.Click("应用缓存目录")
+	tt.Frame()
+
+	select {
+	case <-enteredCancel:
+	case <-time.After(3 * time.Second):
+		t.Fatal("second migration did not reach copy hook")
+	}
+	reopened.syncCacheMigrationStatus(false)
+	tt.Frame()
+	if _, ok := tt.Find("取消缓存位置迁移"); !ok {
+		t.Fatal("missing 取消缓存位置迁移 button during active migration")
+	}
+	tt.Click("取消缓存位置迁移")
+	tt.Frame()
+
+	cancelDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(cancelDeadline) {
+		if cur := b.CacheRootMigrationStatus(); !cur.Running && cur.Status == service.CacheMigrationCanceled {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if cur := b.CacheRootMigrationStatus(); cur.Running || cur.Status != service.CacheMigrationCanceled {
+		t.Fatalf("expected canceled migration after UI cancel click, got %+v", cur)
+	}
+	if !strings.EqualFold(filepath.Clean(b.GetSettings().CacheDir), filepath.Clean(oldDir)) {
+		t.Fatalf("CacheDir changed after UI cancel: got %q, want %q", b.GetSettings().CacheDir, oldDir)
+	}
+	if entries, err := os.ReadDir(destCancel); err != nil || len(entries) != 0 {
+		t.Fatalf("expected destCancel rolled back empty, entries=%d err=%v", len(entries), err)
+	}
+}

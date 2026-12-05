@@ -248,7 +248,20 @@ type Manager struct {
 	queueOrder          []string
 	activeStageMu       sync.Mutex
 	activeStageDirs     map[string]int
+	migrationBlocked    bool
 	wg                  sync.WaitGroup
+}
+
+var errCacheMigrationBlocked = &site.Error{
+	Kind:    site.ErrKindBadRequest,
+	Message: "正在迁移缓存位置，请等待迁移完成后再开始缓存",
+}
+
+func (m *Manager) isMigrationBlocked() bool {
+	m.mu.Lock()
+	blocked := m.migrationBlocked
+	m.mu.Unlock()
+	return blocked
 }
 
 // NewManager creates and initializes a download Manager backed by db.
@@ -973,6 +986,9 @@ func (m *Manager) EnqueueVideo(ctx context.Context, req VideoEnqueueRequest) ([]
 	if err := m.client.RequireAuth("download:video"); err != nil {
 		return nil, err
 	}
+	if m.isMigrationBlocked() {
+		return nil, errCacheMigrationBlocked
+	}
 	source := strings.TrimSpace(req.Source)
 	if source == "" {
 		source = "manual"
@@ -1127,6 +1143,9 @@ func (m *Manager) EnqueueDynamic(ctx context.Context, req DynamicEnqueueRequest)
 	if err := m.client.RequireAuth("download:dynamic"); err != nil {
 		return Task{}, err
 	}
+	if m.isMigrationBlocked() {
+		return Task{}, errCacheMigrationBlocked
+	}
 	source := strings.TrimSpace(req.Source)
 	if source == "" {
 		source = "manual"
@@ -1226,6 +1245,9 @@ func (m *Manager) CacheSupplementWithSource(ctx context.Context, bvid, source st
 func (m *Manager) CacheSupplementWithDetail(ctx context.Context, bvid, source string, detail *bilibili.VideoDetail) (Task, error) {
 	if err := m.client.RequireAuth("download:supplement"); err != nil {
 		return Task{}, err
+	}
+	if m.isMigrationBlocked() {
+		return Task{}, errCacheMigrationBlocked
 	}
 	source = strings.TrimSpace(source)
 	if source == "" {
@@ -1548,6 +1570,9 @@ func (m *Manager) Upgrade(ctx context.Context, keyOrBVID string) (Task, error) {
 // supported sites, recording source ("manual", "queue", or "auto") for quota
 // accounting and propagating any ConflictResolutionFromContext(ctx).
 func (m *Manager) UpgradeWithSource(ctx context.Context, key, source string) (Task, error) {
+	if m.isMigrationBlocked() {
+		return Task{}, errCacheMigrationBlocked
+	}
 	source = strings.TrimSpace(source)
 	if source == "" {
 		source = "manual"
@@ -1635,22 +1660,46 @@ func (m *Manager) UpgradeWithSource(ctx context.Context, key, source string) (Ta
 	return t, nil
 }
 
-// WithIdleTasks keeps cache migration from overlapping a worker that is still
-// exiting after Pause, or an enqueue/start while registered files are moved.
-// work must not call back into Manager.
-func (m *Manager) WithIdleTasks(work func() error) error {
+// AcquireIdleBarrier verifies that no download worker is active and no task is
+// queued or running, then blocks new downloads/resumes/worker launches until
+// the returned release function is invoked. Unlike holding m.mu across a
+// migration, read queries and shutdown paths remain non-blocking.
+func (m *Manager) AcquireIdleBarrier() (func(), error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.migrationBlocked {
+		return nil, &site.Error{Kind: site.ErrKindConflict, Message: "缓存位置迁移正在进行中"}
+	}
 	if len(m.activeRun) > 0 {
-		return fmt.Errorf("迁移前请等待下载任务停止写入")
+		return nil, &site.Error{Kind: site.ErrKindBadRequest, Message: "迁移前请等待下载任务停止写入"}
 	}
 	var busy int
 	if err := m.db.QueryRow("SELECT COUNT(*) FROM download_tasks WHERE status IN ('running', 'queued')").Scan(&busy); err != nil {
-		return err
+		return nil, err
 	}
 	if busy > 0 {
-		return fmt.Errorf("迁移前请暂停下载任务")
+		return nil, &site.Error{Kind: site.ErrKindBadRequest, Message: "迁移前请暂停下载任务"}
 	}
+	m.migrationBlocked = true
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.mu.Lock()
+			m.migrationBlocked = false
+			m.mu.Unlock()
+			m.notifyWake()
+		})
+	}, nil
+}
+
+// WithIdleTasks keeps cache migration from overlapping a worker that is still
+// exiting after Pause, or an enqueue/start while registered files are moved.
+func (m *Manager) WithIdleTasks(work func() error) error {
+	release, err := m.AcquireIdleBarrier()
+	if err != nil {
+		return err
+	}
+	defer release()
 	return work()
 }
 
@@ -1696,6 +1745,10 @@ func (m *Manager) ResumeManualProbe(taskID string) (Task, error) {
 
 func (m *Manager) resumeInternal(taskID string, manualProbe bool) (Task, error) {
 	m.mu.Lock()
+	if m.migrationBlocked {
+		m.mu.Unlock()
+		return Task{}, errCacheMigrationBlocked
+	}
 	var (
 		currentTask   Task
 		hasCurrentRow bool
@@ -1857,6 +1910,10 @@ func (m *Manager) RetryActionable(allowedSites map[string]bool) (BatchRetryResul
 	}
 
 	m.mu.Lock()
+	if m.migrationBlocked {
+		m.mu.Unlock()
+		return BatchRetryResult{}, errCacheMigrationBlocked
+	}
 	rows, err := m.db.Query(`SELECT` + taskSummarySelectColumns + `
 		FROM download_tasks
 		WHERE status NOT IN ('completed', 'canceled')
@@ -2445,7 +2502,7 @@ func (m *Manager) launchAvailableWorkers() time.Time {
 	var earliestBackoffWake time.Time
 	for {
 		m.mu.Lock()
-		if m.ctx == nil || m.ctx.Err() != nil {
+		if m.ctx == nil || m.ctx.Err() != nil || m.migrationBlocked {
 			m.mu.Unlock()
 			return time.Time{}
 		}

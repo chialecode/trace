@@ -22,6 +22,8 @@ const (
 	EventCacheConflictsChanged EventType = "conflicts:changed"
 	// EventQuarantineNoticesChanged notifies the UI that quarantine notices changed.
 	EventQuarantineNoticesChanged EventType = "quarantine:changed"
+	// EventCacheMigrationUpdated notifies the UI that cache root migration state or progress changed.
+	EventCacheMigrationUpdated EventType = "cache_migration.updated"
 )
 
 // Event carries a backend state change notification.

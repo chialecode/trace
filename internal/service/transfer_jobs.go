@@ -258,6 +258,9 @@ func (b *Backend) StartImport(jobID string, choices transfer.Choices) (TransferJ
 	if err := b.requireDesktop(); err != nil {
 		return TransferJob{}, err
 	}
+	if err := b.cacheMigrationBlockErr(); err != nil {
+		return TransferJob{}, err
+	}
 	t := b.transfers()
 	t.mu.Lock()
 	st, ok := t.jobs[jobID]
@@ -299,6 +302,9 @@ func (b *Backend) StartImport(jobID string, choices transfer.Choices) (TransferJ
 // StartExport exports the items of filter into target.
 func (b *Backend) StartExport(target string, filter library.FeedFilter) (TransferJob, error) {
 	if err := b.requireDesktop(); err != nil {
+		return TransferJob{}, err
+	}
+	if err := b.cacheMigrationBlockErr(); err != nil {
 		return TransferJob{}, err
 	}
 	target = strings.TrimSpace(target)

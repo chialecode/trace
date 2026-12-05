@@ -105,7 +105,7 @@ func (a *App) pickCacheDir() {
 	current := func() bool {
 		return a.CurrentRoute == RouteSettings &&
 			a.SettingsCategory == "storage" &&
-			!a.isPending("storage-migrate")
+			!a.isCacheMigrating()
 	}
 	a.pickFilePath(opts, current, func(picked string) {
 		a.CacheDirInput = picked
