@@ -71,6 +71,9 @@ func normalizeCacheQueueTarget(rawSite, rawList, rawUser string) (site.ID, strin
 		if list == CacheQueueListSiteBackfill {
 			return site.Bilibili, CacheQueueListSiteBackfill, CacheQueueBackfillUser, nil
 		}
+		if list == CacheQueueListQualityRecheck {
+			return site.Bilibili, CacheQueueListQualityRecheck, CacheQueueRecheckUser, nil
+		}
 		if list != "dynamics" && list != "videos" {
 			return "", "", "", &site.Error{Site: siteID, Kind: site.ErrKindBadRequest, Message: "不支持的哔哩哔哩列表类型"}
 		}
@@ -86,6 +89,9 @@ func normalizeCacheQueueTarget(rawSite, rawList, rawUser string) (site.ID, strin
 		}
 		if list == CacheQueueListSiteBackfill {
 			return site.Douyin, CacheQueueListSiteBackfill, CacheQueueBackfillUser, nil
+		}
+		if list == CacheQueueListQualityRecheck {
+			return site.Douyin, CacheQueueListQualityRecheck, CacheQueueRecheckUser, nil
 		}
 		if list != "works" {
 			return "", "", "", &site.Error{Site: siteID, Kind: site.ErrKindBadRequest, Message: "不支持的抖音列表类型"}
@@ -103,6 +109,9 @@ func normalizeCacheQueueTarget(rawSite, rawList, rawUser string) (site.ID, strin
 		if list == CacheQueueListWeiboBackfill {
 			return site.Weibo, CacheQueueListWeiboBackfill, CacheQueueBackfillUser, nil
 		}
+		if list == CacheQueueListQualityRecheck {
+			return site.Weibo, CacheQueueListQualityRecheck, CacheQueueRecheckUser, nil
+		}
 		if list != "posts" {
 			return "", "", "", &site.Error{Site: siteID, Kind: site.ErrKindBadRequest, Message: "不支持的微博列表类型"}
 		}
@@ -118,6 +127,9 @@ func normalizeCacheQueueTarget(rawSite, rawList, rawUser string) (site.ID, strin
 		}
 		if list == CacheQueueListSiteBackfill {
 			return site.X, CacheQueueListSiteBackfill, CacheQueueBackfillUser, nil
+		}
+		if list == CacheQueueListQualityRecheck {
+			return site.X, CacheQueueListQualityRecheck, CacheQueueRecheckUser, nil
 		}
 		if list != "posts" {
 			return "", "", "", &site.Error{Site: siteID, Kind: site.ErrKindBadRequest, Message: "不支持的 X 列表类型"}
@@ -137,6 +149,9 @@ func cacheQueueListLabel(siteID, list string) string {
 	cleanList := strings.ToLower(strings.TrimSpace(list))
 	if cleanList == CacheQueueListWeiboBackfill || cleanList == CacheQueueListSiteBackfill {
 		return "历史缓存补全"
+	}
+	if cleanList == CacheQueueListQualityRecheck {
+		return "画质延迟复查"
 	}
 	switch strings.ToLower(strings.TrimSpace(siteID)) {
 	case string(site.Douyin):

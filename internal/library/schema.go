@@ -213,6 +213,10 @@ type ItemMetadata struct {
 	// cooldown applies to already-probed items at the current standard without
 	// hiding older-standard items from a new standard's backfill (item.json stays v1).
 	RecheckedStandardVersion int `json:"recheckedStandardVersion,omitempty"`
+	// QualityRecheckedAt is the RFC3339 timestamp when this item completed its
+	// one-time delayed quality recheck (or was inspected by full_cache after
+	// the delayed window), preventing repeat delayed rechecks (#297; item.json stays v1).
+	QualityRecheckedAt string `json:"qualityRecheckedAt,omitempty"`
 	// EditTs and EditCount record sanitized source edit metadata for detecting
 	// substantive post/work revisions across full-cache sweeps.
 	EditTs    int64 `json:"editTs,omitempty"`
@@ -853,12 +857,13 @@ func ParseItemMetadata(raw []byte) (ItemMetadata, error) {
 			RawWebRID    string `json:"webRid"`
 			RawSnakeWeb  string `json:"web_rid"`
 		} `json:"live"`
-		RawVideos           []any `json:"videos"`
-		RawPubTs            any   `json:"pubTs"`
-		RawCachedAt         any   `json:"cachedAt"`
-		RawUpgradeCheckedAt any   `json:"upgradeCheckedAt"`
-		RawRecheckedAt      any   `json:"recheckedAt"`
-		RawEditTs           any   `json:"editTs"`
+		RawVideos             []any `json:"videos"`
+		RawPubTs              any   `json:"pubTs"`
+		RawCachedAt           any   `json:"cachedAt"`
+		RawUpgradeCheckedAt   any   `json:"upgradeCheckedAt"`
+		RawRecheckedAt        any   `json:"recheckedAt"`
+		RawQualityRecheckedAt any   `json:"qualityRecheckedAt"`
+		RawEditTs             any   `json:"editTs"`
 	}
 	if err := json.Unmarshal(raw, &flex); err != nil {
 		return ItemMetadata{}, err
@@ -906,6 +911,7 @@ func ParseItemMetadata(raw []byte) (ItemMetadata, error) {
 	meta.CachedAt = parseFlexibleTimestamp(flex.RawCachedAt)
 	meta.UpgradeCheckedAt = parseFlexibleTimestamp(flex.RawUpgradeCheckedAt)
 	meta.RecheckedAt = parseFlexibleTimestamp(flex.RawRecheckedAt)
+	meta.QualityRecheckedAt = parseFlexibleTimestamp(flex.RawQualityRecheckedAt)
 	meta.EditTs = parseFlexibleUnix(flex.RawEditTs)
 	if len(flex.RawVideos) > 0 {
 		videos := make([]string, 0, len(flex.RawVideos))
@@ -1117,6 +1123,10 @@ func sanitizeManifestConflictFields(meta *ItemMetadata) {
 	meta.RecheckedAt = strings.TrimSpace(meta.RecheckedAt)
 	if hasSignedOrQueryMarkers(meta.RecheckedAt) || isRemoteOrSignedURL(meta.RecheckedAt) || containsXForbiddenTextMarkers(meta.RecheckedAt) {
 		meta.RecheckedAt = ""
+	}
+	meta.QualityRecheckedAt = strings.TrimSpace(meta.QualityRecheckedAt)
+	if hasSignedOrQueryMarkers(meta.QualityRecheckedAt) || isRemoteOrSignedURL(meta.QualityRecheckedAt) || containsXForbiddenTextMarkers(meta.QualityRecheckedAt) {
+		meta.QualityRecheckedAt = ""
 	}
 	if meta.EditTs < 0 {
 		meta.EditTs = 0

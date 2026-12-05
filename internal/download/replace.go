@@ -1456,6 +1456,9 @@ func preserveUserRecheckDecisions(dst *library.ItemMetadata, prev library.ItemMe
 		dst.SkipAutoRecheck = true
 		dst.SkipAutoRecheckVersion = prev.SkipAutoRecheckVersion
 	}
+	if strings.TrimSpace(dst.QualityRecheckedAt) == "" && strings.TrimSpace(prev.QualityRecheckedAt) != "" {
+		dst.QualityRecheckedAt = prev.QualityRecheckedAt
+	}
 }
 
 func removeEmptyItemSubdirs(itemDir string) {

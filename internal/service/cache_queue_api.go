@@ -93,6 +93,12 @@ func queueListLabel(rec cacheQueueRecord) string {
 	if rec.List == CacheQueueListWeiboBackfill || rec.List == CacheQueueListSiteBackfill {
 		return "历史缓存补全"
 	}
+	if rec.List == CacheQueueListQualityRecheck {
+		if rec.Origin == CacheQueueOriginStockRecheck {
+			return "存量画质复查"
+		}
+		return "画质延迟复查"
+	}
 	label := cacheQueueListLabel(rec.Site, rec.List)
 	if rec.Origin == QueueOriginFullCache {
 		return "定期全部缓存 · " + label
@@ -101,10 +107,12 @@ func queueListLabel(rec cacheQueueRecord) string {
 }
 
 func queueOrigin(o string) string {
-	if o == QueueOriginFullCache || o == CacheQueueOriginBackfill {
+	switch o {
+	case QueueOriginFullCache, CacheQueueOriginBackfill, CacheQueueOriginDelayedRecheck, CacheQueueOriginStockRecheck:
 		return o
+	default:
+		return ""
 	}
-	return ""
 }
 
 func (b *Backend) enqueueCacheQueueWithPager(
@@ -195,7 +203,7 @@ func (b *Backend) enqueueCacheQueueWithPager(
 	entry := &cacheQueueEntry{rec: rec, rt: rt}
 	insertAt := len(m.tasks)
 	for i, existing := range m.tasks {
-		if existing.rec.Site == string(normSite) && isUnfinishedQueueStatus(existing.rec.Status) && isBackfillQueueRecord(existing.rec) {
+		if existing.rec.Site == string(normSite) && isUnfinishedQueueStatus(existing.rec.Status) && isLowPriorityBackgroundQueueRecord(existing.rec) {
 			insertAt = i
 			break
 		}
@@ -470,13 +478,13 @@ func (m *cacheQueueManager) recordSiteCooldownLocked(siteID site.ID, nextAt time
 }
 
 func (m *cacheQueueManager) hasEarlierRunnableOnSiteLocked(siteID site.ID, target *cacheQueueEntry) bool {
-	targetIsBackfill := target != nil && isBackfillQueueRecord(target.rec)
-	if targetIsBackfill {
+	targetIsLowPri := target != nil && isLowPriorityBackgroundQueueRecord(target.rec)
+	if targetIsLowPri {
 		for _, e := range m.tasks {
 			if e == target {
 				continue
 			}
-			if e.rec.Site == string(siteID) && isRunnableQueueStatus(e.rec.Status) && !isBackfillQueueRecord(e.rec) {
+			if e.rec.Site == string(siteID) && isRunnableQueueStatus(e.rec.Status) && !isLowPriorityBackgroundQueueRecord(e.rec) {
 				return true
 			}
 		}
@@ -486,7 +494,7 @@ func (m *cacheQueueManager) hasEarlierRunnableOnSiteLocked(siteID site.ID, targe
 			return false
 		}
 		if e.rec.Site == string(siteID) && isRunnableQueueStatus(e.rec.Status) {
-			if !targetIsBackfill && isBackfillQueueRecord(e.rec) {
+			if !targetIsLowPri && isLowPriorityBackgroundQueueRecord(e.rec) {
 				continue
 			}
 			return true

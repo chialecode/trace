@@ -84,7 +84,9 @@ func (b *Backend) runFullCacheLoop(ctx context.Context) {
 			return
 		case <-timer.C:
 		}
-		b.startDueFullCacheSweeps(ctx, time.Now())
+		now := time.Now()
+		b.startDueFullCacheSweeps(ctx, now)
+		b.scheduleDueDelayedQualityRechecks(ctx, now)
 		wait = fullCacheSweepEvery
 	}
 }
@@ -113,7 +115,7 @@ func (b *Backend) startDueFullCacheSweeps(ctx context.Context, now time.Time) []
 	stored, _ := b.subs.ListAccountWorks()
 	busy := map[site.ID]bool{}
 	for _, t := range b.ListCacheQueue() {
-		if isUnfinishedQueueStatus(t.Status) {
+		if isUnfinishedQueueStatus(t.Status) && !isQualityRecheckTask(t) {
 			busy[site.ID(t.Site)] = true
 		}
 	}
