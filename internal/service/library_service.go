@@ -1295,6 +1295,9 @@ func (b *Backend) RefreshLibrary() (library.RebuildReport, error) {
 	if err := b.requireAnyLogin(); err != nil {
 		return library.RebuildReport{}, err
 	}
+	if err := b.cacheMigrationBlockErr(); err != nil {
+		return library.RebuildReport{}, err
+	}
 	rep, err := b.lib.RefreshIndex()
 	if len(rep.CorruptBackedUp) > 0 {
 		b.logMu.Lock()

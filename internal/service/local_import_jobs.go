@@ -23,7 +23,10 @@ func (b *Backend) StartLocalBilibiliScan(path string, opts LocalBilibiliScanOpti
 	if path == "" {
 		return TransferJob{}, errors.New("请填写要导入的本地视频文件夹")
 	}
-	st, job, ctx, cancel := b.newTransferJob(TransferKindLocalImport, path, b.lib.CacheDir(), TransferScanning)
+	st, job, ctx, cancel, err := b.newTransferJob(TransferKindLocalImport, path, b.lib.CacheDir(), TransferScanning)
+	if err != nil {
+		return TransferJob{}, err
+	}
 	started := b.goBg(func(context.Context) {
 		defer cancel()
 		plan, err := b.ScanLocalBilibiliVideos(ctx, path, opts, b.transferProgress(st))
@@ -126,11 +129,12 @@ func (b *Backend) StartLocalBilibiliImport(jobID string, opts LocalBilibiliImpor
 	if err := b.requireDesktop(); err != nil {
 		return TransferJob{}, err
 	}
-	if err := b.cacheMigrationBlockErr(); err != nil {
-		return TransferJob{}, err
-	}
 	t := b.transfers()
 	t.mu.Lock()
+	if err := b.cacheMigrationBlockErr(); err != nil {
+		t.mu.Unlock()
+		return TransferJob{}, err
+	}
 	st, ok := t.jobs[jobID]
 	if !ok || st.localPlan == nil || st.job.Status != TransferReady {
 		t.mu.Unlock()

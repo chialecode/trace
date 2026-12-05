@@ -24,24 +24,26 @@ const (
 // migration managed by Backend. All text fields are sanitized and contain no
 // credentials, URLs, or secrets.
 type CacheRootMigrationStatus struct {
-	RunID         uint64 `json:"runId"`
-	Running       bool   `json:"running"`
-	Status        string `json:"status"`          // "idle", "running", "completed", "failed", "canceled"
-	Stage         string `json:"stage,omitempty"` // "scanning", "copying", "indexing", "cleaning"
-	MoveExisting  bool   `json:"moveExisting"`
-	TargetDir     string `json:"targetDir,omitempty"`
-	DoneItems     int    `json:"doneItems"`
-	TotalItems    int    `json:"totalItems"`
-	CopiedFiles   int    `json:"copiedFiles"`
-	TotalFiles    int    `json:"totalFiles"`
-	CopiedBytes   int64  `json:"copiedBytes"`
-	TotalBytes    int64  `json:"totalBytes"`
-	IndexedItems  int    `json:"indexedItems"`
-	LastSummary   string `json:"lastSummary,omitempty"`
-	LastError     string `json:"lastError,omitempty"`
-	StartedAt     string `json:"startedAt,omitempty"`
-	FinishedAt    string `json:"finishedAt,omitempty"`
-	NoticePending bool   `json:"noticePending,omitempty"`
+	RunID                uint64 `json:"runId"`
+	Running              bool   `json:"running"`
+	Status               string `json:"status"`          // "idle", "running", "completed", "failed", "canceled"
+	Stage                string `json:"stage,omitempty"` // "scanning", "copying", "indexing", "cleaning"
+	MoveExisting         bool   `json:"moveExisting"`
+	TargetDir            string `json:"targetDir,omitempty"`
+	DoneItems            int    `json:"doneItems"`
+	TotalItems           int    `json:"totalItems"`
+	CopiedFiles          int    `json:"copiedFiles"`
+	TotalFiles           int    `json:"totalFiles"`
+	CopiedBytes          int64  `json:"copiedBytes"`
+	TotalBytes           int64  `json:"totalBytes"`
+	IndexedItems         int    `json:"indexedItems"`
+	DeferredCleanupFiles int    `json:"deferredCleanupFiles,omitempty"`
+	SettingsCommitted    bool   `json:"settingsCommitted,omitempty"`
+	LastSummary          string `json:"lastSummary,omitempty"`
+	LastError            string `json:"lastError,omitempty"`
+	StartedAt            string `json:"startedAt,omitempty"`
+	FinishedAt           string `json:"finishedAt,omitempty"`
+	NoticePending        bool   `json:"noticePending,omitempty"`
 }
 
 type cacheMigrationState struct {
@@ -74,19 +76,6 @@ func (b *Backend) cacheMigrationBlockErr() error {
 		return errCacheMigrationActive
 	}
 	return nil
-}
-
-func (b *Backend) activeLiveRecordingCount() int {
-	if b == nil || b.live == nil {
-		return 0
-	}
-	n := 0
-	for _, r := range b.live.ListRooms() {
-		if r.Recording {
-			n++
-		}
-	}
-	return n
 }
 
 // CacheRootMigrationStatus returns a snapshot of the active or most recent
@@ -132,22 +121,37 @@ func (b *Backend) StartCacheRootMigration(newDir string, moveExisting bool) (Cac
 		return b.CacheRootMigrationStatus(), &site.Error{Kind: site.ErrKindBadRequest, Message: err.Error(), Err: err}
 	}
 
+	doneCh := make(chan struct{})
+	// Reserve Running=true under b.settingsMu -> b.cacheMigMu (matching
+	// UpdateSettings' lock order) so any in-flight UpdateSettings(CacheDir) has
+	// already exited s.ChangeCacheDir before migration starts, preventing any
+	// b.settingsMu <-> s.mu AB-BA lock inversion.
+	b.settingsMu.Lock()
 	b.cacheMigMu.Lock()
 	if b.cacheMig.status.Running {
 		cur := b.cacheMig.status
 		b.cacheMigMu.Unlock()
+		b.settingsMu.Unlock()
 		return cur, &site.Error{Kind: site.ErrKindConflict, Message: "缓存位置迁移正在进行中"}
 	}
 	prevStatus := b.cacheMig.status
-	// Reserve the single-flight slot before inspecting concurrent subsystems so
-	// no new downloads, queue steps, transfers, or recordings can start in the race window.
 	b.cacheMig.status.Running = true
+	b.cacheMig.doneCh = doneCh
+	b.cacheMig.cancel = nil
+	b.cacheMig.shutdownAbort = false
 	b.cacheMigMu.Unlock()
+	b.settingsMu.Unlock()
 
 	abortReservation := func() {
 		b.cacheMigMu.Lock()
 		b.cacheMig.status = prevStatus
+		b.cacheMig.cancel = nil
+		if b.cacheMig.doneCh == doneCh {
+			b.cacheMig.doneCh = nil
+		}
+		b.cacheMig.shutdownAbort = false
 		b.cacheMigMu.Unlock()
+		close(doneCh)
 		if b.queue != nil {
 			b.queue.wakeAllSites()
 		}
@@ -162,20 +166,25 @@ func (b *Backend) StartCacheRootMigration(newDir string, moveExisting bool) (Cac
 		b.cacheMigMu.Lock()
 		runID := prevStatus.RunID + 1
 		b.cacheMig.status = CacheRootMigrationStatus{
-			RunID:         runID,
-			Running:       false,
-			Status:        CacheMigrationCompleted,
-			MoveExisting:  false,
-			TargetDir:     cleanDir,
-			LastSummary:   "已切换缓存保存位置（旧缓存留在原处继续访问）",
-			StartedAt:     now,
-			FinishedAt:    now,
-			NoticePending: true,
+			RunID:             runID,
+			Running:           false,
+			Status:            CacheMigrationCompleted,
+			MoveExisting:      false,
+			TargetDir:         cleanDir,
+			SettingsCommitted: true,
+			LastSummary:       "已切换缓存保存位置（旧缓存留在原处继续访问）",
+			StartedAt:         now,
+			FinishedAt:        now,
+			NoticePending:     true,
 		}
 		b.cacheMig.lastReport = library.RebuildReport{}
 		b.cacheMig.lastRawErr = nil
+		if b.cacheMig.doneCh == doneCh {
+			b.cacheMig.doneCh = nil
+		}
 		snap := b.cacheMig.status
 		b.cacheMigMu.Unlock()
+		close(doneCh)
 
 		if b.queue != nil {
 			b.queue.wakeAllSites()
@@ -186,13 +195,30 @@ func (b *Backend) StartCacheRootMigration(newDir string, moveExisting bool) (Cac
 		return snap, nil
 	}
 
-	if b.activeLiveRecordingCount() > 0 {
+	b.bgMu.Lock()
+	closing := b.bgClosing || b.bgCtx == nil || b.bgCtx.Err() != nil
+	parentCtx := b.bgCtx
+	b.bgMu.Unlock()
+	if closing {
 		abortReservation()
-		return b.CacheRootMigrationStatus(), &site.Error{Kind: site.ErrKindBadRequest, Message: "有直播正在录制，请先停止录制后再迁移缓存目录"}
+		return b.CacheRootMigrationStatus(), &site.Error{Kind: site.ErrKindUnavailable, Message: "后端正在关闭，无法开始迁移"}
 	}
+
+	// Cancel and wait for any startup background stock hash audit (PR #317) so
+	// it cannot concurrently rewrite item.json to oldDir or hold Windows file
+	// handles while files are copied and cleaned.
+	if err := b.cancelBackgroundSelfHealAndWait(parentCtx); err != nil {
+		abortReservation()
+		return b.CacheRootMigrationStatus(), &site.Error{Kind: site.ErrKindUnavailable, Message: "后端正在关闭，无法开始迁移"}
+	}
+
 	if b.hasActiveTransferJobs() {
 		abortReservation()
 		return b.CacheRootMigrationStatus(), &site.Error{Kind: site.ErrKindBadRequest, Message: "有导入或导出任务正在进行，请等待完成后再迁移缓存目录"}
+	}
+	if b.hasActiveConflictResolutions() {
+		abortReservation()
+		return b.CacheRootMigrationStatus(), &site.Error{Kind: site.ErrKindBadRequest, Message: "有内容冲突正在处理，请等待完成后再迁移缓存目录"}
 	}
 	if b.queue != nil && b.queue.hasRunningStep() {
 		abortReservation()
@@ -206,27 +232,46 @@ func (b *Backend) StartCacheRootMigration(newDir string, moveExisting bool) (Cac
 		return b.CacheRootMigrationStatus(), err
 	}
 
+	var releaseLive func()
+	if b.live != nil {
+		var liveErr error
+		releaseLive, liveErr = b.live.AcquireIdleBarrier()
+		if liveErr != nil {
+			abortReservation()
+			return b.CacheRootMigrationStatus(), liveErr
+		}
+	} else {
+		releaseLive = func() {}
+	}
+
 	releaseDL, err := b.dl.AcquireIdleBarrier()
 	if err != nil {
+		releaseLive()
 		abortReservation()
 		return b.CacheRootMigrationStatus(), err
 	}
 
-	b.bgMu.Lock()
-	closing := b.bgClosing || b.bgCtx == nil || b.bgCtx.Err() != nil
-	parentCtx := b.bgCtx
-	b.bgMu.Unlock()
-	if closing {
-		releaseDL()
-		abortReservation()
-		return b.CacheRootMigrationStatus(), &site.Error{Kind: site.ErrKindUnavailable, Message: "后端正在关闭，无法开始迁移"}
-	}
-
 	migCtx, migCancel := context.WithCancel(parentCtx)
-	doneCh := make(chan struct{})
 	now := time.Now().UTC().Format(time.RFC3339)
 
 	b.cacheMigMu.Lock()
+	if b.cacheMig.shutdownAbort {
+		b.cacheMig.status = prevStatus
+		b.cacheMig.cancel = nil
+		if b.cacheMig.doneCh == doneCh {
+			b.cacheMig.doneCh = nil
+		}
+		b.cacheMig.shutdownAbort = false
+		b.cacheMigMu.Unlock()
+		migCancel()
+		releaseDL()
+		releaseLive()
+		close(doneCh)
+		if b.queue != nil {
+			b.queue.wakeAllSites()
+		}
+		return b.CacheRootMigrationStatus(), &site.Error{Kind: site.ErrKindUnavailable, Message: "后端正在关闭，无法开始迁移"}
+	}
 	runID := prevStatus.RunID + 1
 	b.cacheMig.status = CacheRootMigrationStatus{
 		RunID:        runID,
@@ -242,25 +287,17 @@ func (b *Backend) StartCacheRootMigration(newDir string, moveExisting bool) (Cac
 	b.cacheMig.lastReport = library.RebuildReport{}
 	b.cacheMig.lastRawErr = nil
 	b.cacheMig.lastPubAt = time.Now()
-	b.cacheMig.shutdownAbort = false
 	snap := b.cacheMig.status
 	b.cacheMigMu.Unlock()
 
 	started := b.goBg(func(context.Context) {
-		b.runCacheRootMigration(migCtx, migCancel, doneCh, releaseDL, cleanDir)
+		b.runCacheRootMigration(migCtx, migCancel, doneCh, releaseDL, releaseLive, cleanDir)
 	})
 	if !started {
 		migCancel()
 		releaseDL()
-		close(doneCh)
-		b.cacheMigMu.Lock()
-		b.cacheMig.status = prevStatus
-		b.cacheMig.cancel = nil
-		b.cacheMig.doneCh = nil
-		b.cacheMigMu.Unlock()
-		if b.queue != nil {
-			b.queue.wakeAllSites()
-		}
+		releaseLive()
+		abortReservation()
 		return b.CacheRootMigrationStatus(), &site.Error{Kind: site.ErrKindUnavailable, Message: "后端正在关闭，无法开始迁移"}
 	}
 
@@ -297,11 +334,13 @@ func (b *Backend) runCacheRootMigration(
 	migCancel context.CancelFunc,
 	doneCh chan struct{},
 	releaseDL func(),
+	releaseLive func(),
 	cleanDir string,
 ) {
 	defer close(doneCh)
 	defer migCancel()
 	defer releaseDL()
+	defer releaseLive()
 	defer func() {
 		if b.queue != nil {
 			b.queue.wakeAllSites()
@@ -345,20 +384,41 @@ func (b *Backend) runCacheRootMigration(
 
 	rep, err := b.lib.MigrateCacheDirContext(migCtx, cleanDir, true, opts)
 
-	// Release the download idle barrier before publishing terminal events so
-	// callers reacting to completion can immediately start downloads again.
+	// Release idle barriers before publishing terminal events so callers
+	// reacting to completion can immediately start downloads or recordings.
 	releaseDL()
+	releaseLive()
+
+	var committedErr *library.CacheMigrationCommittedError
+	isCommittedErr := errors.As(err, &committedErr) && committedErr != nil
+	deferredOnly := isCommittedErr && committedErr.IndexErr == nil
+	settingsCommitted := err == nil || isCommittedErr
 
 	now := time.Now().UTC().Format(time.RFC3339)
 	b.cacheMigMu.Lock()
 	shutdownAbort := b.cacheMig.shutdownAbort
 	b.cacheMig.cancel = nil
 	b.cacheMig.lastReport = rep
-	b.cacheMig.lastRawErr = err
+	if deferredOnly {
+		b.cacheMig.lastRawErr = nil
+	} else {
+		b.cacheMig.lastRawErr = err
+	}
 	b.cacheMig.status.Running = false
 	b.cacheMig.status.Stage = ""
 	b.cacheMig.status.FinishedAt = now
+	b.cacheMig.status.SettingsCommitted = settingsCommitted
 	switch {
+	case deferredOnly:
+		b.cacheMig.status.Status = CacheMigrationCompleted
+		b.cacheMig.status.IndexedItems = rep.Indexed
+		b.cacheMig.status.DeferredCleanupFiles = committedErr.DeferredCleanupFiles
+		b.cacheMig.status.LastSummary = fmt.Sprintf(
+			"已切换缓存目录，索引 %d 项（另有 %d 个旧文件被占用，将在下次启动时自动清理）",
+			rep.Indexed, committedErr.DeferredCleanupFiles,
+		)
+		b.cacheMig.status.LastError = ""
+		b.cacheMig.status.NoticePending = true
 	case errors.Is(err, context.Canceled):
 		b.cacheMig.status.Status = CacheMigrationCanceled
 		b.cacheMig.status.LastSummary = "已取消缓存位置迁移，原缓存文件已保留"
@@ -372,6 +432,7 @@ func (b *Backend) runCacheRootMigration(
 	default:
 		b.cacheMig.status.Status = CacheMigrationCompleted
 		b.cacheMig.status.IndexedItems = rep.Indexed
+		b.cacheMig.status.DeferredCleanupFiles = 0
 		b.cacheMig.status.LastSummary = fmt.Sprintf("已切换缓存目录，索引 %d 项", rep.Indexed)
 		b.cacheMig.status.LastError = ""
 		b.cacheMig.status.NoticePending = true
@@ -379,17 +440,24 @@ func (b *Backend) runCacheRootMigration(
 	finalStatus := b.cacheMig.status.Status
 	doneItems := b.cacheMig.status.DoneItems
 	copiedFiles := b.cacheMig.status.CopiedFiles
+	deferredFiles := b.cacheMig.status.DeferredCleanupFiles
 	b.cacheMigMu.Unlock()
 
 	if b.queue != nil {
 		b.queue.wakeAllSites()
 	}
 
-	switch finalStatus {
-	case CacheMigrationCompleted:
-		b.logInfo(fmt.Sprintf("cache root migration completed: items=%d files=%d indexed=%d", doneItems, copiedFiles, rep.Indexed))
+	if settingsCommitted {
 		b.events.Publish(EventSettingsChanged, "updated")
 		b.events.Publish(EventLibraryChanged, "migrated")
+	}
+	switch finalStatus {
+	case CacheMigrationCompleted:
+		if deferredFiles > 0 {
+			b.logInfo(fmt.Sprintf("cache root migration completed with deferred cleanup: items=%d files=%d indexed=%d deferred=%d", doneItems, copiedFiles, rep.Indexed, deferredFiles))
+		} else {
+			b.logInfo(fmt.Sprintf("cache root migration completed: items=%d files=%d indexed=%d", doneItems, copiedFiles, rep.Indexed))
+		}
 	case CacheMigrationCanceled:
 		b.logInfo("cache root migration canceled and rolled back")
 	default:

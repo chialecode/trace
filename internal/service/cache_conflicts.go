@@ -100,6 +100,21 @@ func (b *Backend) PendingCacheConflictCount() int {
 	return b.conflicts.count()
 }
 
+func (b *Backend) hasActiveConflictResolutions() bool {
+	if b == nil || b.conflicts == nil {
+		return false
+	}
+	s := b.conflicts
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.records {
+		if s.records[i].State == ConflictStateResolving {
+			return true
+		}
+	}
+	return false
+}
+
 func validateConflictChoice(choice string) (string, error) {
 	switch strings.TrimSpace(choice) {
 	case ConflictKeepLocal:
@@ -186,9 +201,15 @@ func (b *Backend) ResolveCacheConflict(ctx context.Context, id, choice string) e
 		return nil
 	}
 
-	// "保留两版" / "用新版替换": verify site login before touching conflict state or V1!
+	// "保留两版" / "用新版替换": check migration barrier atomically under s.mu
+	// before transitioning state to Resolving, and verify site login before
+	// touching conflict state or V1!
 	s := b.conflicts
 	s.mu.Lock()
+	if err := b.cacheMigrationBlockErr(); err != nil {
+		s.mu.Unlock()
+		return err
+	}
 	idx := -1
 	var rec cacheConflictRecord
 	for i := range s.records {
@@ -323,6 +344,11 @@ func (b *Backend) ResolveAllCacheConflicts(ctx context.Context, choice string) (
 	}
 	if b.conflicts == nil {
 		return ConflictBatchResult{}, nil
+	}
+	if normChoice != ConflictKeepLocal {
+		if err := b.cacheMigrationBlockErr(); err != nil {
+			return ConflictBatchResult{}, err
+		}
 	}
 
 	snapshot := b.conflicts.snapshotSorted()

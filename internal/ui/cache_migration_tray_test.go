@@ -14,6 +14,7 @@ import (
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/player"
 	"github.com/chialecode/trace/internal/service"
+	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/storage"
 	"github.com/egoist/mygo/ui"
 )
@@ -294,5 +295,166 @@ func TestUICacheMigrationFailureInTrayShowsErrorToastOnReopenAndCancelWorks(t *t
 	}
 	if entries, err := os.ReadDir(destCancel); err != nil || len(entries) != 0 {
 		t.Fatalf("expected destCancel rolled back empty, entries=%d err=%v", len(entries), err)
+	}
+}
+
+type committedFailMigrationStub struct {
+	service.BackendAPI
+	mu     sync.Mutex
+	status service.CacheRootMigrationStatus
+	newDir string
+}
+
+func (s *committedFailMigrationStub) CacheRootMigrationStatus() service.CacheRootMigrationStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.status
+}
+
+func (s *committedFailMigrationStub) AckCacheRootMigrationNotice(runID uint64) {
+	s.mu.Lock()
+	if runID == 0 || s.status.RunID == runID {
+		s.status.NoticePending = false
+	}
+	s.mu.Unlock()
+}
+
+func (s *committedFailMigrationStub) GetSettings() settings.Settings {
+	cfg := s.BackendAPI.GetSettings()
+	cfg.CacheDir = s.newDir
+	cfg.CacheRoot = s.newDir
+	return cfg
+}
+
+func TestUICacheMigrationDeferredCleanupCommittedFailureSyncAndDisabledStorageButtons(t *testing.T) {
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+
+	seedUIFeed(t, app, 0)
+	b := app.backend
+	seedUICachedVideoOnDisk(t, b, "BV1uiDefer01")
+	oldDir := b.GetSettings().CacheDir
+	lockedOrig := filepath.Join(oldDir, "bilibili", "1001", "videos", "BV1uiDefer01", "P01.mp4")
+
+	// 1. Verify storage mutation buttons are disabled during an active migration.
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+
+	var blockedOnce atomic.Bool
+	restoreCopy := library.SetCacheMigrationHookForTest(func(ctx context.Context, src, dst string) error {
+		if blockedOnce.CompareAndSwap(false, true) {
+			entered <- struct{}{}
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return nil
+	})
+	t.Cleanup(restoreCopy)
+
+	restoreRemove := library.SetCacheMigrationRemoveHookForTest(func(path string) error {
+		if strings.EqualFold(filepath.Clean(path), filepath.Clean(lockedOrig)) {
+			return os.ErrPermission
+		}
+		return os.Remove(path)
+	})
+	t.Cleanup(restoreRemove)
+
+	dest := filepath.Join(t.TempDir(), "ui-deferred-dest")
+	st, err := b.StartCacheRootMigration(dest, true)
+	if err != nil {
+		t.Fatalf("StartCacheRootMigration: %v", err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for copy hook")
+	}
+
+	app.Navigate(RouteSettings)
+	app.SettingsCategory = "storage"
+	app.AddLibraryRootInput = filepath.Join(t.TempDir(), "existing-root")
+	app.syncCacheMigrationStatus(false)
+
+	tt := ui.NewTester(app.View, 1280, 860)
+	tt.Frame()
+	if _, ok := tt.Find("重建索引"); !ok {
+		t.Fatal("missing 重建索引 button")
+	}
+	if _, ok := tt.Find("从已有文件夹添加"); !ok {
+		t.Fatal("missing 从已有文件夹添加 button")
+	}
+	tt.Click("重建索引")
+	tt.Click("从已有文件夹添加")
+	tt.Frame()
+	if app.isPending("storage-rebuild") || app.isPending("storage-add-root") {
+		t.Fatal("storage mutation buttons must stay disabled while cache migration is running")
+	}
+
+	// 2. Close to tray and finish with locked original file -> reopened window shows truthful deferred-cleanup toast.
+	app.Close()
+	unblock()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		cur := b.CacheRootMigrationStatus()
+		if cur.RunID == st.RunID && !cur.Running {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	reopened := NewAppDeferred(b, player.NewNullAudioSink())
+	defer reopened.Close()
+	reopened.Navigate(RouteSettings)
+	reopened.SettingsCategory = "storage"
+	reopened.BindEventLoop(func(fn func()) { fn() })
+	reopened.StartInitialAsyncRefresh()
+
+	if reopened.BannerError != "" {
+		t.Fatalf("expected no error toast on deferred cleanup, got %q", reopened.BannerError)
+	}
+	if !strings.Contains(reopened.BannerInfo, "将在下次启动时自动清理") {
+		t.Fatalf("BannerInfo = %q, want deferred cleanup summary", reopened.BannerInfo)
+	}
+	if !strings.EqualFold(filepath.Clean(reopened.CacheDirInput), filepath.Clean(dest)) {
+		t.Fatalf("reopened.CacheDirInput = %q, want %q", reopened.CacheDirInput, dest)
+	}
+
+	// 3. When a post-commit indexing failure reports SettingsCommitted=true,
+	//    UI still syncs DraftSettings and CacheDirInput before showing the error toast.
+	committedDir := filepath.Join(t.TempDir(), "committed-index-fail-dest")
+	stub := &committedFailMigrationStub{
+		BackendAPI: b,
+		newDir:     committedDir,
+		status: service.CacheRootMigrationStatus{
+			RunID:             99,
+			Running:           false,
+			Status:            service.CacheMigrationFailed,
+			SettingsCommitted: true,
+			LastError:         "synthetic index error",
+			NoticePending:     true,
+		},
+	}
+	appFail := NewAppDeferred(stub, player.NewNullAudioSink())
+	defer appFail.Close()
+	appFail.CacheDirInput = oldDir
+	appFail.DraftSettings.CacheDir = oldDir
+	appFail.BindEventLoop(func(fn func()) { fn() })
+	appFail.syncCacheMigrationStatus(true)
+
+	if !strings.EqualFold(filepath.Clean(appFail.CacheDirInput), filepath.Clean(committedDir)) {
+		t.Fatalf("appFail.CacheDirInput = %q, want %q", appFail.CacheDirInput, committedDir)
+	}
+	if !strings.EqualFold(filepath.Clean(appFail.DraftSettings.CacheDir), filepath.Clean(committedDir)) {
+		t.Fatalf("appFail.DraftSettings.CacheDir = %q, want %q", appFail.DraftSettings.CacheDir, committedDir)
+	}
+	if !strings.Contains(appFail.BannerError, "synthetic index error") {
+		t.Fatalf("appFail.BannerError = %q, want committed failure toast", appFail.BannerError)
 	}
 }

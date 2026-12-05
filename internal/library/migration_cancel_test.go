@@ -92,3 +92,64 @@ func TestMigrateCacheDirContextCancelRollsBackAndKeepsOriginals(t *testing.T) {
 		t.Fatalf("expected rolled-back destination to be empty, found %d entries", len(entries))
 	}
 }
+
+func TestMigrateCacheDirContextDeferredCleanupReturnsCommittedErrorAndRecordsPendingDeletes(t *testing.T) {
+	store := regressionStore(t)
+	item := regressionItem(t, store, "BV1migLock001")
+	dest := filepath.Join(t.TempDir(), "migrated-locked-cache")
+
+	lockedOrig := filepath.Join(item.ItemDir, "P01.mp4")
+	restoreRemove := SetCacheMigrationRemoveHookForTest(func(path string) error {
+		if samePath(path, lockedOrig) {
+			return os.ErrPermission
+		}
+		return os.Remove(path)
+	})
+	t.Cleanup(restoreRemove)
+
+	persistCalled := false
+	rep, err := store.MigrateCacheDirContext(context.Background(), dest, true, CacheMigrationOptions{
+		Persist: func() error {
+			persistCalled = true
+			return nil
+		},
+	})
+	if !persistCalled {
+		t.Fatal("expected Persist to be called before post-commit cleanup")
+	}
+	var committedErr *CacheMigrationCommittedError
+	if !errors.As(err, &committedErr) || committedErr == nil {
+		t.Fatalf("expected *CacheMigrationCommittedError, got %T (%v)", err, err)
+	}
+	if committedErr.IndexErr != nil {
+		t.Fatalf("expected nil IndexErr on deferred cleanup only, got %v", committedErr.IndexErr)
+	}
+	if committedErr.DeferredCleanupFiles != 1 {
+		t.Fatalf("DeferredCleanupFiles = %d, want 1", committedErr.DeferredCleanupFiles)
+	}
+	if rep.Indexed != 1 {
+		t.Fatalf("RebuildReport.Indexed = %d, want 1", rep.Indexed)
+	}
+	if !samePath(store.CacheDir(), dest) {
+		t.Fatalf("store.CacheDir() = %q, want %q", store.CacheDir(), dest)
+	}
+
+	// Verify pending-deletes.json durably recorded the locked original file.
+	store.mu.Lock()
+	pending, rErr := store.readPendingDeletesLocked()
+	store.mu.Unlock()
+	if rErr != nil {
+		t.Fatalf("readPendingDeletesLocked: %v", rErr)
+	}
+	found := false
+	for _, rec := range pending {
+		for _, p := range rec.RegisteredFiles {
+			if samePath(p, lockedOrig) {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected locked original file recorded in pending-deletes.json, got %+v", pending)
+	}
+}

@@ -10,9 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chialecode/trace/internal/appdirs"
 	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
+	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/site"
+	"github.com/chialecode/trace/internal/storage"
 )
 
 func seedSyntheticCachedVideo(t *testing.T, b *Backend, bvid string) library.ItemMetadata {
@@ -332,5 +335,356 @@ func TestCacheRootMigrationExitGracefullyAndCloseRollBackWithoutDeadlock(t *test
 				t.Fatalf("destination not rolled back after %s: entries=%d err=%v", tc.name, len(entries), err)
 			}
 		})
+	}
+}
+
+func TestCacheRootMigrationCancelsBackgroundSelfHealBeforeCopying(t *testing.T) {
+	loc := testLocations(t)
+	if err := appdirs.EnsureDirectories(loc); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := settings.Open(filepath.Join(loc.DataDir, "settings.json"), loc.DefaultCacheDir); err != nil {
+		t.Fatal(err)
+	}
+	db, _, _, err := storage.OpenSQLite(filepath.Join(loc.DataDir, "library.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	libStore, err := library.OpenWithOptions(db, loc.DefaultCacheDir, loc.DataDir, library.OpenOptions{DeferSwapRecovery: true})
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+
+	itemDir := filepath.Join(loc.DefaultCacheDir, "bilibili", "1001", "videos", "BV1migHeal001")
+	if err := os.MkdirAll(itemDir, 0o700); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	payload := []byte("synthetic-selfheal-race-payload")
+	if err := os.WriteFile(filepath.Join(itemDir, "P01.mp4"), payload, 0o600); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	item, err := libStore.SaveItem(itemDir, library.ItemMetadata{
+		Version:      1,
+		Site:         "bilibili",
+		Kind:         "video",
+		ID:           "BV1migHeal001",
+		Title:        "自愈并发迁移测试",
+		Status:       "complete",
+		PubTs:        1710000001,
+		DirectCached: true,
+		Author:       library.ItemAuthor{Site: "bilibili", Mid: 1001, UID: "1001", Name: "合成作者"},
+		Media:        []library.MediaFile{{Role: "video", Path: "P01.mp4", Bytes: int64(len(payload)), SHA256: sha256HexSelfHealTest(payload)}},
+		Parts:        []library.VideoPartRecord{{CID: 1, Page: 1, File: "P01.mp4"}},
+	})
+	_ = db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	selfHealEntered := make(chan struct{}, 2)
+	var selfHealExited atomic.Bool
+	restoreHash := setSelfHealHashHookForTest(func(ctx context.Context, itemKey, relPath, fullPath string) (string, error) {
+		select {
+		case selfHealEntered <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		selfHealExited.Store(true)
+		return "", ctx.Err()
+	})
+	t.Cleanup(restoreHash)
+
+	b, err := NewBackend(Options{
+		Locations:        loc,
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+	})
+	if err != nil {
+		t.Fatalf("NewBackend: %v", err)
+	}
+	defer b.Close()
+	seedBiliLogin(t, b)
+
+	select {
+	case <-selfHealEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("background stock hash self-heal did not enter hash hook")
+	}
+
+	var sawSelfHealStillRunning atomic.Bool
+	restoreMig := library.SetCacheMigrationHookForTest(func(ctx context.Context, src, dst string) error {
+		if !selfHealExited.Load() {
+			sawSelfHealStillRunning.Store(true)
+		}
+		return nil
+	})
+	t.Cleanup(restoreMig)
+
+	newDir := filepath.Join(t.TempDir(), "migrated-after-selfheal")
+	st, err := b.StartCacheRootMigration(newDir, true)
+	if err != nil {
+		t.Fatalf("StartCacheRootMigration: %v", err)
+	}
+	doneSt := waitMigrationFinished(t, b, st.RunID, 5*time.Second)
+	if doneSt.Status != CacheMigrationCompleted || doneSt.IndexedItems != 1 {
+		t.Fatalf("unexpected migration status: %+v", doneSt)
+	}
+	if sawSelfHealStillRunning.Load() {
+		t.Fatal("cache migration began copying before background self-heal exited")
+	}
+	if b.selfHeal.hasMarker(selfHealMarkerSwapV1) || b.selfHeal.hasMarker(selfHealMarkerHashMismatchLocalModifiedV1) {
+		t.Fatal("cancelled background self-heal must not stamp completion markers prematurely")
+	}
+	moved, ok, err := b.GetLibraryItem(item.ItemKey)
+	if err != nil || !ok || !strings.HasPrefix(moved.ItemDir, newDir) || moved.Status != "complete" {
+		t.Fatalf("moved item = %+v ok=%v err=%v", moved, ok, err)
+	}
+}
+
+func TestCacheRootMigrationBlocksLibraryMutatorsAndConcurrentConflicts(t *testing.T) {
+	b, err := NewBackend(Options{
+		Locations:        testLocations(t),
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	seedBiliLogin(t, b)
+	item := seedSyntheticCachedVideo(t, b, "BV1migGuard01")
+
+	// Active conflict resolution must prevent migration from starting.
+	b.conflicts.mu.Lock()
+	b.conflicts.records = append(b.conflicts.records, cacheConflictRecord{
+		ID:         "cf-active-1",
+		ItemKey:    item.ItemKey,
+		Site:       "bilibili",
+		Kind:       "video",
+		TargetID:   "BV1migGuard01",
+		State:      ConflictStateResolving,
+		DetectedAt: "2026-12-05T00:00:00Z",
+	})
+	b.conflicts.mu.Unlock()
+	if _, err := b.StartCacheRootMigration(filepath.Join(t.TempDir(), "blocked-by-conflict"), true); !site.IsKind(err, site.ErrKindBadRequest) {
+		t.Fatalf("StartCacheRootMigration while conflict resolving err = %v, want ErrKindBadRequest", err)
+	}
+	b.conflicts.mu.Lock()
+	b.conflicts.records[0].State = ConflictStatePending
+	b.conflicts.mu.Unlock()
+
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+
+	var blockedOnce atomic.Bool
+	restore := library.SetCacheMigrationHookForTest(func(ctx context.Context, src, dst string) error {
+		if blockedOnce.CompareAndSwap(false, true) {
+			entered <- struct{}{}
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return nil
+	})
+	t.Cleanup(restore)
+
+	newDir := filepath.Join(t.TempDir(), "guard-dest")
+	st, err := b.StartCacheRootMigration(newDir, true)
+	if err != nil {
+		t.Fatalf("StartCacheRootMigration: %v", err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("migration did not enter copy hook")
+	}
+
+	if _, err := b.StartImportScan(t.TempDir()); !site.IsKind(err, site.ErrKindBadRequest) {
+		t.Fatalf("StartImportScan err = %v, want ErrKindBadRequest", err)
+	}
+	if _, err := b.StartLocalBilibiliScan(t.TempDir(), LocalBilibiliScanOptions{}); !site.IsKind(err, site.ErrKindBadRequest) {
+		t.Fatalf("StartLocalBilibiliScan err = %v, want ErrKindBadRequest", err)
+	}
+	if _, err := b.RefreshLibrary(); !site.IsKind(err, site.ErrKindBadRequest) {
+		t.Fatalf("RefreshLibrary err = %v, want ErrKindBadRequest", err)
+	}
+	if err := b.ClearLiveIncidents(item.ItemKey, "bilibili", "", "1001"); !site.IsKind(err, site.ErrKindBadRequest) {
+		t.Fatalf("ClearLiveIncidents err = %v, want ErrKindBadRequest", err)
+	}
+	if err := b.ResolveCacheConflict(context.Background(), "cf-active-1", ConflictKeepBoth); !site.IsKind(err, site.ErrKindBadRequest) {
+		t.Fatalf("ResolveCacheConflict(keep_both) err = %v, want ErrKindBadRequest", err)
+	}
+	if _, err := b.ResolveAllCacheConflicts(context.Background(), ConflictUseRemote); !site.IsKind(err, site.ErrKindBadRequest) {
+		t.Fatalf("ResolveAllCacheConflicts(use_remote) err = %v, want ErrKindBadRequest", err)
+	}
+	if err := b.KeepLocalAndDismissTask("task-1"); !site.IsKind(err, site.ErrKindBadRequest) {
+		t.Fatalf("KeepLocalAndDismissTask err = %v, want ErrKindBadRequest", err)
+	}
+	if _, err := b.KeepLocalAllDegradedTasks(); !site.IsKind(err, site.ErrKindBadRequest) {
+		t.Fatalf("KeepLocalAllDegradedTasks err = %v, want ErrKindBadRequest", err)
+	}
+	if err := b.AcceptPartialTask("task-1"); !site.IsKind(err, site.ErrKindBadRequest) {
+		t.Fatalf("AcceptPartialTask err = %v, want ErrKindBadRequest", err)
+	}
+	if err := b.IgnoreTaskAndExcludeAutoCache("task-1"); !site.IsKind(err, site.ErrKindBadRequest) {
+		t.Fatalf("IgnoreTaskAndExcludeAutoCache err = %v, want ErrKindBadRequest", err)
+	}
+	if _, err := b.ResumeItemAutoRecheck(item.ItemKey); !site.IsKind(err, site.ErrKindBadRequest) {
+		t.Fatalf("ResumeItemAutoRecheck err = %v, want ErrKindBadRequest", err)
+	}
+	if _, err := b.ResumeAllAutoRecheck(); !site.IsKind(err, site.ErrKindBadRequest) {
+		t.Fatalf("ResumeAllAutoRecheck err = %v, want ErrKindBadRequest", err)
+	}
+
+	unblock()
+	doneSt := waitMigrationFinished(t, b, st.RunID, 5*time.Second)
+	if doneSt.Status != CacheMigrationCompleted {
+		t.Fatalf("expected completed migration, got %+v", doneSt)
+	}
+}
+
+func TestCacheRootMigrationDeferredCleanupReportsCompletedAndPublishesEvents(t *testing.T) {
+	b, err := NewBackend(Options{
+		Locations:        testLocations(t),
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	seedBiliLogin(t, b)
+	item := seedSyntheticCachedVideo(t, b, "BV1migDefer01")
+	lockedOrig := filepath.Join(item.ItemDir, "P01.mp4")
+
+	restoreRemove := library.SetCacheMigrationRemoveHookForTest(func(path string) error {
+		if samePath(path, lockedOrig) {
+			return os.ErrPermission
+		}
+		return os.Remove(path)
+	})
+	t.Cleanup(restoreRemove)
+
+	var (
+		evMu         sync.Mutex
+		sawSettings  bool
+		sawLibrary   bool
+		sawCompleted bool
+	)
+	unsub := b.SubscribeEvents(func(ev Event) {
+		evMu.Lock()
+		defer evMu.Unlock()
+		switch ev.Type {
+		case EventSettingsChanged:
+			sawSettings = true
+		case EventLibraryChanged:
+			sawLibrary = true
+		case EventCacheMigrationUpdated:
+			if ev.Message == CacheMigrationCompleted {
+				sawCompleted = true
+			}
+		}
+	})
+	defer unsub()
+
+	newDir := filepath.Join(t.TempDir(), "deferred-dest")
+	st, err := b.StartCacheRootMigration(newDir, true)
+	if err != nil {
+		t.Fatalf("StartCacheRootMigration: %v", err)
+	}
+	doneSt := waitMigrationFinished(t, b, st.RunID, 5*time.Second)
+	if doneSt.Status != CacheMigrationCompleted || doneSt.Running || !doneSt.NoticePending {
+		t.Fatalf("expected completed status on deferred cleanup, got %+v", doneSt)
+	}
+	if !doneSt.SettingsCommitted || doneSt.DeferredCleanupFiles != 1 || doneSt.LastError != "" {
+		t.Fatalf("unexpected deferred cleanup fields: %+v", doneSt)
+	}
+	if !strings.Contains(doneSt.LastSummary, "将在下次启动时自动清理") {
+		t.Fatalf("LastSummary = %q, want deferred cleanup note", doneSt.LastSummary)
+	}
+	if !samePath(b.GetSettings().CacheDir, newDir) {
+		t.Fatalf("settings CacheDir = %q, want %q", b.GetSettings().CacheDir, newDir)
+	}
+	if tasks, recs := b.ActiveWork(); tasks != 0 || recs != 0 {
+		t.Fatalf("ActiveWork after deferred cleanup = (%d, %d), want (0, 0)", tasks, recs)
+	}
+	evMu.Lock()
+	okEvents := sawSettings && sawLibrary && sawCompleted
+	evMu.Unlock()
+	if !okEvents {
+		t.Fatalf("missing terminal events: settings=%v library=%v completed=%v", sawSettings, sawLibrary, sawCompleted)
+	}
+}
+
+func TestCacheRootMigrationConcurrentUpdateSettingsNoDeadlock(t *testing.T) {
+	b, err := NewBackend(Options{
+		Locations:        testLocations(t),
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	seedBiliLogin(t, b)
+	seedSyntheticCachedVideo(t, b, "BV1migRace001")
+
+	newDir := filepath.Join(t.TempDir(), "race-dest")
+	otherDir := filepath.Join(t.TempDir(), "other-race-dest")
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 40; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			cfg := b.GetSettings()
+			cfg.Download.SaveDanmaku = (i % 2) == 0
+			_, _ = b.UpdateSettings(cfg)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 40; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			cfg := b.GetSettings()
+			cfg.CacheDir = otherDir
+			cfg.CacheRoot = otherDir
+			_, _ = b.UpdateSettings(cfg)
+		}
+	}()
+
+	st, err := b.StartCacheRootMigration(newDir, true)
+	if err != nil {
+		close(stop)
+		wg.Wait()
+		t.Fatalf("StartCacheRootMigration: %v", err)
+	}
+	doneSt := waitMigrationFinished(t, b, st.RunID, 5*time.Second)
+	close(stop)
+	wg.Wait()
+
+	if doneSt.Status != CacheMigrationCompleted {
+		t.Fatalf("expected completed migration under concurrent UpdateSettings, got %+v", doneSt)
+	}
+	if !samePath(b.GetSettings().CacheDir, newDir) && !samePath(b.GetSettings().CacheDir, otherDir) {
+		t.Fatalf("unexpected final CacheDir %q", b.GetSettings().CacheDir)
 	}
 }

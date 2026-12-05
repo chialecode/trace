@@ -121,7 +121,8 @@ func (a *App) pickAddLibraryRoot() {
 	current := func() bool {
 		return a.CurrentRoute == RouteSettings &&
 			a.SettingsCategory == "storage" &&
-			!a.isPending("storage-add-root")
+			!a.isPending("storage-add-root") &&
+			!a.isCacheMigrating()
 	}
 	a.pickFilePath(opts, current, func(picked string) {
 		a.AddLibraryRootInput = picked

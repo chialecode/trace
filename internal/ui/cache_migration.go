@@ -42,6 +42,15 @@ func (a *App) syncCacheMigrationStatus(notify bool) {
 			}
 			a.notifyInfo(msg)
 		case service.CacheMigrationFailed:
+			if st.SettingsCommitted {
+				s := a.backend.GetSettings()
+				a.DraftSettings = s
+				if strings.TrimSpace(s.CacheDir) != "" {
+					a.CacheDirInput = s.CacheDir
+				}
+				a.cachedDiagAt = time.Time{}
+				a.RefreshData()
+			}
 			msg := strings.TrimSpace(st.LastError)
 			if msg == "" {
 				msg = "未知错误"
@@ -56,7 +65,7 @@ func (a *App) syncCacheMigrationStatus(notify bool) {
 		}
 		return
 	}
-	if prev.Running && !st.Running && st.Status == service.CacheMigrationCompleted {
+	if prev.Running && !st.Running && (st.Status == service.CacheMigrationCompleted || st.SettingsCommitted) {
 		s := a.backend.GetSettings()
 		a.DraftSettings = s
 		if strings.TrimSpace(s.CacheDir) != "" {

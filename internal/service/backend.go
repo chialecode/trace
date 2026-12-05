@@ -78,6 +78,7 @@ type Backend struct {
 	conflicts                   *cacheConflictStore
 	selfHeal                    *selfHealStore
 	bgSelfHealMu                sync.Mutex
+	bgSelfHealCancel            context.CancelFunc
 	bgSelfHealDone              chan struct{}
 	subs                        *subscription.Manager
 	live                        *live.Manager
@@ -585,7 +586,6 @@ func NewBackend(opts Options) (*Backend, error) {
 	liveMgr.SetSiteBackoffChecker(func(siteID site.ID) (bool, time.Time) {
 		return subMgr.IsSiteLiveInBackoff(string(siteID))
 	})
-	liveMgr.SetRecordingGate(b.cacheMigrationBlockErr)
 	dlMgr.SetSiteBackoffChecker(func(siteID site.ID) (bool, time.Time) {
 		return subMgr.IsSiteInBackoff(string(siteID))
 	})

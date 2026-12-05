@@ -194,7 +194,7 @@ type Manager struct {
 	siteProviders         map[site.ID]site.LiveProvider
 	webRIDSyncFn          WebRIDSyncFunc
 	siteBackoffFn         SiteBackoffChecker
-	recordingGate         func() error
+	migrationBlocked      bool
 	douyinPollMinInterval time.Duration
 	// douyinLiveGap is the least time between two Douyin live checks.
 	douyinLiveGap time.Duration
@@ -334,6 +334,41 @@ func (m *Manager) withManagerContext(ctx context.Context) (context.Context, cont
 	}
 }
 
+func errLiveMigrationBlocked(siteID site.ID) error {
+	return &site.Error{Site: siteID, Kind: site.ErrKindBadRequest, Message: "正在迁移缓存位置，请等待迁移完成后再开始录制"}
+}
+
+func (m *Manager) isMigrationBlocked() bool {
+	m.mu.Lock()
+	blocked := m.migrationBlocked
+	m.mu.Unlock()
+	return blocked
+}
+
+// AcquireIdleBarrier atomically verifies that no live recording is active,
+// starting, or recovering, then blocks new recording starts and recovery until
+// the returned release function is invoked. Read queries and shutdown remain
+// non-blocking.
+func (m *Manager) AcquireIdleBarrier() (func(), error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.migrationBlocked {
+		return nil, &site.Error{Kind: site.ErrKindConflict, Message: "缓存位置迁移正在进行中"}
+	}
+	if len(m.sessions) > 0 || len(m.douyinSessions) > 0 || len(m.starting) > 0 || len(m.recoveringDirs) > 0 || len(m.dirCommitSlots) > 0 {
+		return nil, &site.Error{Kind: site.ErrKindBadRequest, Message: "有直播正在录制，请先停止录制后再迁移缓存目录"}
+	}
+	m.migrationBlocked = true
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.mu.Lock()
+			m.migrationBlocked = false
+			m.mu.Unlock()
+		})
+	}, nil
+}
+
 // acquireStartSlot serializes concurrent start attempts for the same key without
 // holding a global mutex across blocking network or storage I/O.
 func (m *Manager) acquireStartSlot(ctx context.Context, siteID site.ID, key string) (func(), error) {
@@ -343,17 +378,9 @@ func (m *Manager) acquireStartSlot(ctx context.Context, siteID site.ID, key stri
 			m.mu.Unlock()
 			return nil, &site.Error{Site: siteID, Kind: site.ErrKindUnavailable, Message: "应用正在退出，不能开始新的录制"}
 		}
-		gate := m.recordingGate
-		if gate != nil {
+		if m.migrationBlocked {
 			m.mu.Unlock()
-			if err := gate(); err != nil {
-				return nil, err
-			}
-			m.mu.Lock()
-			if m.stopping {
-				m.mu.Unlock()
-				return nil, &site.Error{Site: siteID, Kind: site.ErrKindUnavailable, Message: "应用正在退出，不能开始新的录制"}
-			}
+			return nil, errLiveMigrationBlocked(siteID)
 		}
 		if m.starting == nil {
 			m.starting = make(map[string]chan struct{})

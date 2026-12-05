@@ -978,7 +978,7 @@ func (a *App) renderStorageSettings(c *ui.Context) {
 					if rebuilding {
 						rebuildText = "正在重建…"
 					}
-					if OutlinePillButton(c, rebuildText, "重建索引").Disabled(rebuilding).Clicked() && !rebuilding {
+					if OutlinePillButton(c, rebuildText, "重建索引").Disabled(rebuilding || migrating).Clicked() && !rebuilding && !migrating {
 						backend := a.backend
 						requestGuarded(a, "storage-rebuild", nil, func(context.Context) (library.RebuildReport, error) {
 							return backend.RebuildLibraryIndex()
@@ -1029,7 +1029,7 @@ func (a *App) renderStorageSettings(c *ui.Context) {
 					if startingBackfill {
 						btnLabel = "正在启动…"
 					}
-					if AccentPillButton(c, btnLabel, "补全历史缓存").Disabled(startingBackfill).Clicked() && !startingBackfill {
+					if AccentPillButton(c, btnLabel, "补全历史缓存").Disabled(startingBackfill || migrating).Clicked() && !startingBackfill && !migrating {
 						a.startBackfill()
 					}
 				}
@@ -1065,7 +1065,7 @@ func (a *App) renderStorageSettings(c *ui.Context) {
 							if resumingAll {
 								btnText = "正在恢复…"
 							}
-							if OutlinePillButton(c, btnText, "设置全部恢复自动补全").Disabled(resumingAll).Clicked() && !resumingAll {
+							if OutlinePillButton(c, btnText, "设置全部恢复自动补全").Disabled(resumingAll || migrating).Clicked() && !resumingAll && !migrating {
 								a.resumeAllAutoRecheck()
 							}
 						})
@@ -1106,14 +1106,14 @@ func (a *App) renderStorageSettings(c *ui.Context) {
 					Placeholder("输入已有缓存根目录或 trace-data 文件夹路径").
 					Label("添加已有文件夹输入框").
 					Grow(1)
-				if OutlinePillButton(c, "选择文件夹…", "选择已有缓存文件夹").Shrink(0).Disabled(addingRoot || picking).Clicked() && !addingRoot && !picking {
+				if OutlinePillButton(c, "选择文件夹…", "选择已有缓存文件夹").Shrink(0).Disabled(addingRoot || picking || migrating).Clicked() && !addingRoot && !picking && !migrating {
 					a.pickAddLibraryRoot()
 				}
 				addText := "从已有文件夹添加"
 				if addingRoot {
 					addText = "正在扫描…"
 				}
-				if AccentOutlinePillButton(c, addText, "从已有文件夹添加").Shrink(0).Disabled(addingRoot).Clicked() && !addingRoot {
+				if AccentOutlinePillButton(c, addText, "从已有文件夹添加").Shrink(0).Disabled(addingRoot || migrating).Clicked() && !addingRoot && !migrating {
 					rootPath := a.AddLibraryRootInput
 					backend := a.backend
 					requestGuarded(a, "storage-add-root", nil, func(context.Context) (library.AddRootReport, error) {

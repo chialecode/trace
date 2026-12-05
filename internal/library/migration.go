@@ -34,9 +34,44 @@ type CacheMigrationOptions struct {
 	OnBeforeFileCopy func(ctx context.Context, src, dst string) error
 }
 
+// CacheMigrationCommittedError reports an error occurring AFTER ChangeCacheDir
+// and settings persistence have already committed the new cache root.
+// When IndexErr == nil and DeferredCleanupFiles > 0, the migration succeeded
+// and locked original files were durably recorded in pending-deletes.json for
+// cleanup on next startup.
+type CacheMigrationCommittedError struct {
+	DeferredCleanupFiles int
+	IndexErr             error
+	CleanupErr           error
+}
+
+func (e *CacheMigrationCommittedError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.IndexErr != nil {
+		return e.IndexErr.Error()
+	}
+	if e.CleanupErr != nil {
+		return e.CleanupErr.Error()
+	}
+	return fmt.Sprintf("library: 迁移后有 %d 个旧文件被占用，将在下次启动时自动清理", e.DeferredCleanupFiles)
+}
+
+func (e *CacheMigrationCommittedError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	if e.IndexErr != nil {
+		return e.IndexErr
+	}
+	return e.CleanupErr
+}
+
 var (
-	cacheMigrationHookMu sync.Mutex
-	cacheMigrationHook   func(ctx context.Context, src, dst string) error
+	cacheMigrationHookMu     sync.Mutex
+	cacheMigrationHook       func(ctx context.Context, src, dst string) error
+	cacheMigrationRemoveHook func(path string) error
 )
 
 // SetCacheMigrationHookForTest installs a deterministic test hook invoked
@@ -53,9 +88,30 @@ func SetCacheMigrationHookForTest(fn func(ctx context.Context, src, dst string) 
 	}
 }
 
+// SetCacheMigrationRemoveHookForTest installs a deterministic test hook used
+// when removing migrated original files during the post-commit cleaning stage.
+func SetCacheMigrationRemoveHookForTest(fn func(path string) error) func() {
+	cacheMigrationHookMu.Lock()
+	prev := cacheMigrationRemoveHook
+	cacheMigrationRemoveHook = fn
+	cacheMigrationHookMu.Unlock()
+	return func() {
+		cacheMigrationHookMu.Lock()
+		cacheMigrationRemoveHook = prev
+		cacheMigrationHookMu.Unlock()
+	}
+}
+
 func getCacheMigrationHook() func(ctx context.Context, src, dst string) error {
 	cacheMigrationHookMu.Lock()
 	fn := cacheMigrationHook
+	cacheMigrationHookMu.Unlock()
+	return fn
+}
+
+func getCacheMigrationRemoveHook() func(path string) error {
+	cacheMigrationHookMu.Lock()
+	fn := cacheMigrationRemoveHook
 	cacheMigrationHookMu.Unlock()
 	return fn
 }
@@ -297,21 +353,27 @@ func (s *Store) moveRegisteredCacheContext(ctx context.Context, newDir string, o
 	emit(progress)
 	report, err := s.RebuildIndex()
 	if err != nil {
-		return report, err
+		return report, &CacheMigrationCommittedError{IndexErr: err}
 	} // Original files remain recoverable on any indexing failure.
 
 	// Clean up migrated originals; never abort mid-way, record any locked files
 	// into pending-deletes.json so they are cleaned on next startup.
 	progress.Stage = "cleaning"
 	emit(progress)
+	removeFile := getCacheMigrationRemoveHook()
+	if removeFile == nil {
+		removeFile = os.Remove
+	}
 	var removeErrs []error
 	var leftover []pendingDeleteRecord
+	deferredCount := 0
 	for _, mi := range migrated {
 		var failedFiles []string
 		for _, path := range mi.files {
-			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			if err := removeFile(path); err != nil && !os.IsNotExist(err) {
 				failedFiles = append(failedFiles, path)
 				removeErrs = append(removeErrs, err)
+				deferredCount++
 			}
 		}
 		if len(failedFiles) > 0 {
@@ -332,7 +394,10 @@ func (s *Store) moveRegisteredCacheContext(ctx context.Context, newDir string, o
 		s.mu.Unlock()
 	}
 	if len(removeErrs) > 0 {
-		return report, errors.Join(removeErrs...)
+		return report, &CacheMigrationCommittedError{
+			DeferredCleanupFiles: deferredCount,
+			CleanupErr:           errors.Join(removeErrs...),
+		}
 	}
 	return report, nil
 }

@@ -293,6 +293,9 @@ func (m *Manager) startDouyinRecordingWithPlan(
 		meta.Live.Source = "auto"
 	}
 
+	if m.isMigrationBlocked() {
+		return RoomState{}, errLiveMigrationBlocked(site.Douyin)
+	}
 	savedMeta, err := m.lib.SaveLiveItem(itemDir, meta)
 	if err != nil {
 		return RoomState{}, err
@@ -387,6 +390,11 @@ func (m *Manager) startDouyinRecordingWithPlan(
 		m.mu.Unlock()
 		recCancel()
 		return RoomState{}, &site.Error{Site: site.Douyin, Kind: site.ErrKindUnavailable, Message: "应用正在退出，不能开始新的录制"}
+	}
+	if m.migrationBlocked {
+		m.mu.Unlock()
+		recCancel()
+		return RoomState{}, errLiveMigrationBlocked(site.Douyin)
 	}
 	if existingSess, already := m.douyinSessions[roomID]; already && existingSess != nil {
 		cur := m.hydrateDouyinStateLocked(m.douyinStates[existingSess.stateKey])
