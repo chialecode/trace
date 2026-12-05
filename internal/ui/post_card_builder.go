@@ -357,7 +357,7 @@ func (a *App) buildFeedPostCard(entry library.FeedEntry) PostCardData {
 				title = ""
 			}
 		}
-		origin, originUnavailable = buildCachedOriginCard(entry.ItemKey, entry.Site, orig, origNotePages, origImages, origVideo, 0)
+		origin, originUnavailable = buildCachedOriginCard(entry.ItemKey, entry.Site, orig, origNotePages, origImages, origVideo, findWeiboLocalCardCover(libPtr, true), 0)
 	}
 
 	var outerLinks []service.TextLinkDTO
@@ -404,42 +404,43 @@ func (a *App) buildFeedPostCard(entry library.FeedEntry) PostCardData {
 	}
 
 	return PostCardData{
-		Key:               entry.FeedKey,
-		ItemKey:           entry.ItemKey,
-		Site:              entry.Site,
-		Kind:              entry.Kind,
-		RawID:             entry.RawID,
-		Mid:               entry.Mid,
-		AuthorUID:         authorUID,
-		AuthorName:        entry.AuthorName,
-		AuthorHandle:      authorHandle,
-		AuthorFace:        entry.AuthorFace,
-		PubTs:             entry.PubTs,
-		TypeLabel:         typeLabel,
-		Title:             title,
-		Text:              text,
-		Links:             outerLinks,
-		URL:               entry.CanonicalURL,
-		Cached:            entry.Cached,
-		DotStatus:         dot,
-		DotLabel:          "已缓存：" + entry.RawID,
-		Images:            images,
-		NotePages:         notePages,
-		Video:             videoCard,
-		BiliLive:          biliLive,
-		WeiboCard:         weiboCard,
-		WeiboMid:          entry.RawID,
-		XCard:             xCard,
-		LibArticle:        libArticle,
-		XStatusID:         entry.RawID,
-		HLSOnlyNotice:     hlsOnlyNotice,
-		ThreadCount:       threadCount,
-		ThreadParts:       threadParts,
-		Origin:            origin,
-		OriginUnavailable: originUnavailable,
-		InReplyTo:         inReplyTo,
-		LibItem:           libPtr,
-		InHomeFeed:        true,
+		Key:                 entry.FeedKey,
+		ItemKey:             entry.ItemKey,
+		Site:                entry.Site,
+		Kind:                entry.Kind,
+		RawID:               entry.RawID,
+		Mid:                 entry.Mid,
+		AuthorUID:           authorUID,
+		AuthorName:          entry.AuthorName,
+		AuthorHandle:        authorHandle,
+		AuthorFace:          entry.AuthorFace,
+		PubTs:               entry.PubTs,
+		TypeLabel:           typeLabel,
+		Title:               title,
+		Text:                text,
+		Links:               outerLinks,
+		URL:                 entry.CanonicalURL,
+		Cached:              entry.Cached,
+		DotStatus:           dot,
+		DotLabel:            "已缓存：" + entry.RawID,
+		Images:              images,
+		NotePages:           notePages,
+		Video:               videoCard,
+		BiliLive:            biliLive,
+		WeiboCard:           weiboCard,
+		WeiboCardLocalCover: findWeiboLocalCardCover(libPtr, false),
+		WeiboMid:            entry.RawID,
+		XCard:               xCard,
+		LibArticle:          libArticle,
+		XStatusID:           entry.RawID,
+		HLSOnlyNotice:       hlsOnlyNotice,
+		ThreadCount:         threadCount,
+		ThreadParts:         threadParts,
+		Origin:              origin,
+		OriginUnavailable:   originUnavailable,
+		InReplyTo:           inReplyTo,
+		LibItem:             libPtr,
+		InHomeFeed:          true,
 	}
 }
 
@@ -466,6 +467,7 @@ func buildCachedOriginCard(
 	origNotePages []douyinNoteRenderPage,
 	origImages []PostImage,
 	origVideo *PostVideo,
+	origWeiboCardLocalCover string,
 	depth int,
 ) (*PostCardData, string) {
 	if orig == nil {
@@ -513,39 +515,40 @@ func buildCachedOriginCard(
 	var nestedOrigin *PostCardData
 	var nestedUnavailable string
 	if depth < 1 && orig.Origin != nil {
-		nestedOrigin, nestedUnavailable = buildCachedOriginCard(entryItemKey, origSite, orig.Origin, nil, nil, nil, depth+1)
+		nestedOrigin, nestedUnavailable = buildCachedOriginCard(entryItemKey, origSite, orig.Origin, nil, nil, nil, "", depth+1)
 	}
 	origMid := orig.Author.Mid
 	if origMid <= 0 {
 		origMid = parseBilibiliMidUI(origSite, orig.Author.UID)
 	}
 	return &PostCardData{
-		ItemKey:           entryItemKey,
-		Site:              origSite,
-		RawID:             orig.ID,
-		Mid:               origMid,
-		AuthorUID:         orig.Author.UID,
-		AuthorName:        firstNonEmptyStrUI(orig.Author.Name, orig.Author.UniqueID, defaultOrigAuthor),
-		AuthorHandle:      orig.Author.UniqueID,
-		AuthorFace:        "",
-		PubTs:             orig.PubTs,
-		TypeLabel:         origType,
-		Title:             orig.Title,
-		Text:              orig.Text,
-		Links:             service.MapItemLinksToDTO(orig.Links),
-		URL:               orig.CanonicalURL,
-		WeiboMid:          orig.ID,
-		XStatusID:         orig.ID,
-		NotePages:         origNotePages,
-		Images:            origImages,
-		Video:             origVideo,
-		BiliLive:          origBiliLive,
-		WeiboCard:         origWeiboCard,
-		XCard:             origXCard,
-		InReplyTo:         orig.InReplyTo,
-		Origin:            nestedOrigin,
-		OriginUnavailable: nestedUnavailable,
-		Offline:           true,
+		ItemKey:             entryItemKey,
+		Site:                origSite,
+		RawID:               orig.ID,
+		Mid:                 origMid,
+		AuthorUID:           orig.Author.UID,
+		AuthorName:          firstNonEmptyStrUI(orig.Author.Name, orig.Author.UniqueID, defaultOrigAuthor),
+		AuthorHandle:        orig.Author.UniqueID,
+		AuthorFace:          "",
+		PubTs:               orig.PubTs,
+		TypeLabel:           origType,
+		Title:               orig.Title,
+		Text:                orig.Text,
+		Links:               service.MapItemLinksToDTO(orig.Links),
+		URL:                 orig.CanonicalURL,
+		WeiboMid:            orig.ID,
+		XStatusID:           orig.ID,
+		NotePages:           origNotePages,
+		Images:              origImages,
+		Video:               origVideo,
+		BiliLive:            origBiliLive,
+		WeiboCard:           origWeiboCard,
+		WeiboCardLocalCover: origWeiboCardLocalCover,
+		XCard:               origXCard,
+		InReplyTo:           orig.InReplyTo,
+		Origin:              nestedOrigin,
+		OriginUnavailable:   nestedUnavailable,
+		Offline:             true,
 	}, ""
 }
 

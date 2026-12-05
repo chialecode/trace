@@ -954,7 +954,7 @@ func resolveCachedXThreadParts(
 		var partLibOrigin *library.ItemOrigin
 		if !isFocal && seg.Origin != nil {
 			partLibOrigin = seg.Origin
-			partOriginCard, partOriginUnavail = buildCachedOriginCard(item.ItemKey, "x", seg.Origin, nil, nil, nil, 0)
+			partOriginCard, partOriginUnavail = buildCachedOriginCard(item.ItemKey, "x", seg.Origin, nil, nil, nil, "", 0)
 		}
 
 		parts[i] = PostThreadPart{

@@ -1012,7 +1012,7 @@ func mapWeiboRichCardDTO(c *weibo.RichCard) *WeiboRichCardDTO {
 		Title:       c.Title,
 		Desc:        c.Desc,
 		URL:         c.URL,
-		CoverURL:    c.CoverURL,
+		CoverURL:    c.EffectiveCoverURL(),
 		ObjectID:    c.ObjectID,
 		Unsupported: c.Unsupported,
 	}

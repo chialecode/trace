@@ -918,3 +918,115 @@ func TestBuildImageAssetFallbacksAreFullResolutionOnly(t *testing.T) {
 		t.Fatalf("fallbacks = %v, want only the same-size /large/ tier", asset.FallbackURLs)
 	}
 }
+
+func TestParseWeiboExternalLinkCardContentPromotionCoverAndZeroSignedSerialization(t *testing.T) {
+	client := NewClient(ClientOptions{MinInterval: -1, JitterMax: -1})
+	adapter := NewAdapter(client)
+
+	// 1. User profile card: empty page_title, content1->Title, content2->Desc,
+	// pic_info signed avatar cover stays runtime-only (never serialized), label="微博主页".
+	rawUserCard := `{
+		"ok": 1,
+		"idstr": "5000000000000301",
+		"mblogid": "O00000301",
+		"text_raw": "快来看看他的主页",
+		"user": {"idstr": "1000000001", "screen_name": "测试用户"},
+		"page_info": {
+			"object_type": "webpage",
+			"page_title": "",
+			"page_desc": "",
+			"content1": "合成博主昵称",
+			"content2": "微博原创视频博主",
+			"page_url": "https://weibo.com/u/7788990011",
+			"pic_info": {
+				"pic_big": {"url": "https://tvax3.sinaimg.cn/crop.0.0.100.100/synthavatar.jpg?KID=imgbed,tva&Expires=1800000000&ssig=synthsig"}
+			}
+		}
+	}`
+	p, err := client.ParseRawPostJSON([]byte(rawUserCard))
+	if err != nil {
+		t.Fatalf("ParseRawPostJSON(user card): %v", err)
+	}
+	if p.Card == nil {
+		t.Fatal("expected parsed RichCard")
+	}
+	if p.Card.Title != "合成博主昵称" || p.Card.Desc != "微博原创视频博主" || p.Card.Label != "微博主页" {
+		t.Fatalf("unexpected user card fields: %+v", p.Card)
+	}
+	if p.Card.CoverURL != "" {
+		t.Fatalf("signed avatar URL must NOT populate serialized CoverURL: %q", p.Card.CoverURL)
+	}
+	if !strings.Contains(p.Card.EffectiveCoverURL(), "synthavatar.jpg") {
+		t.Fatalf("EffectiveCoverURL missing pic_info runtime cover: %q", p.Card.EffectiveCoverURL())
+	}
+	// JSON serialization and post snapshot MUST NEVER contain signed query parameters.
+	marshaled, err := json.Marshal(p.Card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(marshaled), "ssig=") || strings.Contains(string(marshaled), "Expires=") {
+		t.Fatalf("RichCard JSON leaked signed cover URL: %s", string(marshaled))
+	}
+	snap := buildPostSnapshot(p)
+	if snap == nil || snap.Card == nil || snap.Card.CoverURL != "" || snap.Card.RuntimeCoverURL != "" {
+		t.Fatalf("buildPostSnapshot must clear runtime/signed card cover: %+v", snap)
+	}
+	plan, err := adapter.PlanDownloadFromPost(p)
+	if err != nil {
+		t.Fatalf("PlanDownloadFromPost: %v", err)
+	}
+	if len(plan.CoverURLs) != 1 || !strings.Contains(plan.CoverURLs[0], "synthavatar.jpg") {
+		t.Fatalf("PlanDownloadFromPost did not include runtime card cover for local download: %+v", plan.CoverURLs)
+	}
+
+	// 2. Duplicate page_title == content1 falls back desc to content2; unsigned pic_info populates CoverURL.
+	rawDup := `{
+		"ok": 1,
+		"idstr": "5000000000000302",
+		"mblogid": "O00000302",
+		"text_raw": "外链卡片",
+		"user": {"idstr": "1000000001", "screen_name": "测试用户"},
+		"page_info": {
+			"object_type": "webpage",
+			"page_title": "精选专栏",
+			"content1": "精选专栏",
+			"content2": "每日更新技术观察",
+			"page_url": "https://example.com/column/1",
+			"pic_info": {
+				"pic_middle": {"url": "https://wx1.sinaimg.cn/orj480/synthcol.jpg"}
+			}
+		}
+	}`
+	p2, err := client.ParseRawPostJSON([]byte(rawDup))
+	if err != nil {
+		t.Fatalf("ParseRawPostJSON(dup title): %v", err)
+	}
+	if p2.Card == nil || p2.Card.Title != "精选专栏" || p2.Card.Desc != "每日更新技术观察" || p2.Card.Label != "网页链接" {
+		t.Fatalf("unexpected webpage card: %+v", p2.Card)
+	}
+	if p2.Card.CoverURL != "https://wx1.sinaimg.cn/large/synthcol.jpg" {
+		t.Fatalf("unsigned pic_info cover = %q, want promoted large URL", p2.Card.CoverURL)
+	}
+
+	// 3. Topic card still NEVER leaks cover URL via page_pic or pic_info.
+	rawTopic := `{
+		"ok": 1,
+		"idstr": "5000000000000303",
+		"mblogid": "O00000303",
+		"text_raw": "超话测试",
+		"user": {"idstr": "1000000001", "screen_name": "测试用户"},
+		"page_info": {
+			"object_type": "topic",
+			"page_title": "#合成超话#",
+			"page_url": "https://weibo.com/p/1008081",
+			"pic_info": {"pic_big": {"url": "https://wx1.sinaimg.cn/large/topic.jpg"}}
+		}
+	}`
+	p3, err := client.ParseRawPostJSON([]byte(rawTopic))
+	if err != nil {
+		t.Fatalf("ParseRawPostJSON(topic): %v", err)
+	}
+	if p3.Card == nil || p3.Card.CoverURL != "" || p3.Card.EffectiveCoverURL() != "" {
+		t.Fatalf("topic card must never leak cover: %+v", p3.Card)
+	}
+}

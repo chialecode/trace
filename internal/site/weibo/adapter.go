@@ -317,11 +317,11 @@ func (a *Adapter) PlanDownloadFromPost(post *Post) (site.DownloadPlan, error) {
 	if hasLivePhotoHop {
 		mediaSpec = a.client.LivePhotoMediaTransport()
 	}
-	if len(coverURLs) == 0 && post.Card != nil && post.Card.CoverURL != "" {
-		coverURLs = []string{post.Card.CoverURL}
+	if len(coverURLs) == 0 && post.Card != nil && post.Card.EffectiveCoverURL() != "" {
+		coverURLs = []string{post.Card.EffectiveCoverURL()}
 	}
-	if len(coverURLs) == 0 && post.Retweeted != nil && !post.Retweeted.Unavailable && post.Retweeted.Card != nil && post.Retweeted.Card.CoverURL != "" {
-		coverURLs = []string{post.Retweeted.Card.CoverURL}
+	if len(coverURLs) == 0 && post.Retweeted != nil && !post.Retweeted.Unavailable && post.Retweeted.Card != nil && post.Retweeted.Card.EffectiveCoverURL() != "" {
+		coverURLs = []string{post.Retweeted.Card.EffectiveCoverURL()}
 	}
 
 	return site.DownloadPlan{
@@ -608,6 +608,7 @@ func buildPostSnapshot(p *Post) *postSnapshot {
 		cc := *p.Card
 		cc.URL = SafePublicWebURL(cc.URL)
 		cc.CoverURL = SafePublicImageURL(cc.CoverURL)
+		cc.RuntimeCoverURL = ""
 		card = &cc
 	}
 

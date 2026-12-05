@@ -95,62 +95,63 @@ type PostBiliLiveCard struct {
 // PostCardData is the unified view-model for rendering social feed posts across
 // /home, /user dynamics, /subscriptions updates, and /subscriptions cached.
 type PostCardData struct {
-	Key               string
-	ItemKey           string
-	Site              string
-	Kind              string // "video", "dynamic", "live"
-	RawID             string
-	Mid               int64
-	AuthorUID         string
-	AuthorName        string
-	AuthorHandle      string
-	AuthorFace        string
-	PubTs             int64
-	TypeLabel         string
-	Title             string
-	Text              string
-	Links             []service.TextLinkDTO
-	URL               string
-	Pinned            bool
-	IsEdited          bool
-	IsOnlyFans        bool
-	Blocked           bool
-	BlockedHint       string
-	Degraded          bool
-	Cached            bool
-	DotStatus         string
-	DotLabel          string
-	Images            []PostImage
-	NotePages         []douyinNoteRenderPage
-	Video             *PostVideo
-	BiliLive          *PostBiliLiveCard
-	Origin            *PostCardData
-	OriginUnavailable string
-	InReplyTo         *library.ItemReplyTarget
-	Unavailable       bool
-	UnavailableReason string
-	Incomplete        bool
-	VisibleLabel      string
-	WeiboCard         *service.WeiboRichCardDTO
-	WeiboMid          string
-	WeiboCacheVia     *library.ItemVia
-	XCard             *service.XRichCardDTO
-	XArticle          *service.XArticleDTO
-	LibArticle        *library.ItemArticle
-	XPoll             *service.XPollSummaryDTO
-	XStatusID         string
-	XCacheVia         *library.ItemVia
-	HLSOnlyNotice     string
-	ThreadCount       int
-	ThreadParts       []PostThreadPart
-	OnOpenPost        func()
-	DynItem           *bilibili.DynamicItem
-	LibItem           *library.ItemMetadata
-	InHomeFeed        bool
-	Offline           bool
-	LocalManage       bool // cached post with a local-only "⋯" (show in folder, delete)
-	OpenBtnLabel      string
-	CacheBtnLabel     string
+	Key                 string
+	ItemKey             string
+	Site                string
+	Kind                string // "video", "dynamic", "live"
+	RawID               string
+	Mid                 int64
+	AuthorUID           string
+	AuthorName          string
+	AuthorHandle        string
+	AuthorFace          string
+	PubTs               int64
+	TypeLabel           string
+	Title               string
+	Text                string
+	Links               []service.TextLinkDTO
+	URL                 string
+	Pinned              bool
+	IsEdited            bool
+	IsOnlyFans          bool
+	Blocked             bool
+	BlockedHint         string
+	Degraded            bool
+	Cached              bool
+	DotStatus           string
+	DotLabel            string
+	Images              []PostImage
+	NotePages           []douyinNoteRenderPage
+	Video               *PostVideo
+	BiliLive            *PostBiliLiveCard
+	Origin              *PostCardData
+	OriginUnavailable   string
+	InReplyTo           *library.ItemReplyTarget
+	Unavailable         bool
+	UnavailableReason   string
+	Incomplete          bool
+	VisibleLabel        string
+	WeiboCard           *service.WeiboRichCardDTO
+	WeiboCardLocalCover string
+	WeiboMid            string
+	WeiboCacheVia       *library.ItemVia
+	XCard               *service.XRichCardDTO
+	XArticle            *service.XArticleDTO
+	LibArticle          *library.ItemArticle
+	XPoll               *service.XPollSummaryDTO
+	XStatusID           string
+	XCacheVia           *library.ItemVia
+	HLSOnlyNotice       string
+	ThreadCount         int
+	ThreadParts         []PostThreadPart
+	OnOpenPost          func()
+	DynItem             *bilibili.DynamicItem
+	LibItem             *library.ItemMetadata
+	InHomeFeed          bool
+	Offline             bool
+	LocalManage         bool // cached post with a local-only "⋯" (show in folder, delete)
+	OpenBtnLabel        string
+	CacheBtnLabel       string
 }
 
 func parseBilibiliMidUI(siteID, uid string) int64 {
@@ -905,7 +906,7 @@ func (a *App) renderPostCard(c *ui.Context, post PostCardData) {
 
 			// 3b. Rich Card (Weibo live/article/vote/music/webpage; non-Weibo sites omit Weibo-specific copy)
 			if post.WeiboCard != nil {
-				a.renderRichCardForSite(c, postSite, post.WeiboCard, post.Offline || post.LocalManage)
+				a.renderRichCardForSiteWithLocalCover(c, postSite, post.WeiboCard, post.Offline || post.LocalManage, post.ItemKey, post.WeiboCardLocalCover)
 			}
 			// 3c. X Article Preview / Poll / Rich Card / HLS-only Notice / Fallback Thread Hint
 			if post.XArticle != nil || post.LibArticle != nil {
@@ -1718,7 +1719,7 @@ func (a *App) renderPostOriginBoxDepth(c *ui.Context, post PostCardData, depth i
 					}, orig.BiliLive, true)
 				}
 				if orig.WeiboCard != nil {
-					a.renderRichCardForSite(c, origSite, orig.WeiboCard, origMediaOffline)
+					a.renderRichCardForSiteWithLocalCover(c, origSite, orig.WeiboCard, origMediaOffline, origItemKey, orig.WeiboCardLocalCover)
 				}
 				origFallbackURL := orig.URL
 				if origFallbackURL == "" && origSite == "x" {
