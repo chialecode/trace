@@ -18,17 +18,20 @@ import (
 )
 
 type swapSelfHealStats struct {
-	repaired            int
-	restored            int
-	adopted             int
-	quarantined         int
-	stillMissing        int
-	protectedStage      int
-	saveFailed          int
-	localModified       int
-	invalidKept         int
-	mediaIDBackfilled   int
-	mediaIDNeedsRecheck int
+	repaired                   int
+	restored                   int
+	adopted                    int
+	quarantined                int
+	stillMissing               int
+	protectedStage             int
+	saveFailed                 int
+	localModified              int
+	invalidKept                int
+	mediaIDBackfilled          int
+	mediaIDNeedsRecheck        int
+	biliTextHistoryBackfilled  int
+	biliTextHistoryFromFeed    int
+	biliTextHistoryFromHistory int
 }
 
 type adoptedMediaProbe struct {
@@ -74,9 +77,10 @@ const (
 
 // runStartupSwapRecoveryAndSelfHeal runs offline startup swap recovery on every
 // launch and the one-time stock self-heal scans (gated by self-heal.json markers
-// "swap_recovery_v1", "hash_mismatch_local_modified_v1", and
-// "media_id_offline_backfill_v1") strictly BEFORE download.Manager starts
-// dispatching, while holding the same per-item lock used by download workers.
+// "swap_recovery_v1", "hash_mismatch_local_modified_v1",
+// "media_id_offline_backfill_v1", and "bili_video_text_history_backfill_v1")
+// strictly BEFORE download.Manager starts dispatching, while holding the same
+// per-item lock used by download workers.
 //
 // Invariants:
 //   - Strictly offline: zero network requests.
@@ -94,12 +98,46 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 	runSwapStockHeal := b.selfHeal != nil && !b.selfHeal.hasMarker(selfHealMarkerSwapV1)
 	runLocalModStockHeal := b.selfHeal != nil && !b.selfHeal.hasMarker(selfHealMarkerHashMismatchLocalModifiedV1)
 	runMediaIDBackfillHeal := b.selfHeal != nil && !b.selfHeal.hasMarker(selfHealMarkerMediaIDOfflineBackfillV1)
-	needFullScan := runSwapStockHeal || runLocalModStockHeal || runMediaIDBackfillHeal
+	runBiliTextHistoryBackfill := b.selfHeal != nil && !b.selfHeal.hasMarker(selfHealMarkerBiliVideoTextHistoryBackfillV1)
+	needFullScan := runSwapStockHeal || runLocalModStockHeal || runMediaIDBackfillHeal || runBiliTextHistoryBackfill
 
 	items, err := b.lib.ListAllItemsMetaOnly()
 	if err != nil {
 		b.writeLogLine("WARN", "self-heal startup scan skipped: unable to enumerate library index")
 		return
+	}
+
+	var biliFeedTexts map[string]library.FeedTextSnapshot
+	var biliHistoryTitles map[string]string
+	if runBiliTextHistoryBackfill && !b.lib.AllowMovedFiles() {
+		if snaps, fErr := b.lib.FeedTextSnapshotsBySiteKind("bilibili", "video"); fErr == nil {
+			biliFeedTexts = snaps
+		}
+		if b.history != nil {
+			histEntries := b.history.List()
+			biliHistoryTitles = make(map[string]string)
+			for _, he := range histEntries {
+				heSite := strings.ToLower(strings.TrimSpace(he.Site))
+				if heSite != "" && heSite != "bilibili" {
+					continue
+				}
+				if !strings.EqualFold(strings.TrimSpace(he.Kind), "video") {
+					continue
+				}
+				rawID := library.NormalizeRawID("video", he.ID)
+				if rawID == "" {
+					continue
+				}
+				title := strings.TrimSpace(he.Title)
+				if title == "" {
+					continue
+				}
+				canonKey := library.CanonicalItemKey("bilibili", "video", rawID)
+				if _, exists := biliHistoryTitles[canonKey]; !exists {
+					biliHistoryTitles[canonKey] = title
+				}
+			}
+		}
 	}
 
 	now := time.Now().UTC()
@@ -115,7 +153,7 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 		if !needFullScan && !library.HasInterruptedSwapDirs(meta.ItemDir) {
 			continue
 		}
-		b.healSingleItemAtStartup(meta, runSwapStockHeal, runLocalModStockHeal, runMediaIDBackfillHeal, now, &stats)
+		b.healSingleItemAtStartup(meta, runSwapStockHeal, runLocalModStockHeal, runMediaIDBackfillHeal, runBiliTextHistoryBackfill, biliFeedTexts, biliHistoryTitles, now, &stats)
 	}
 
 	if runSwapStockHeal && b.selfHeal != nil {
@@ -151,6 +189,17 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 			mediaIDCounts["saveFailed"] = stats.saveFailed
 		}
 		_ = b.selfHeal.markCompleted(selfHealMarkerMediaIDOfflineBackfillV1, mediaIDCounts)
+	}
+	if runBiliTextHistoryBackfill && b.selfHeal != nil {
+		biliTextHistoryCounts := map[string]int{
+			"backfilled":  stats.biliTextHistoryBackfilled,
+			"fromFeed":    stats.biliTextHistoryFromFeed,
+			"fromHistory": stats.biliTextHistoryFromHistory,
+		}
+		if stats.saveFailed > 0 {
+			biliTextHistoryCounts["saveFailed"] = stats.saveFailed
+		}
+		_ = b.selfHeal.markCompleted(selfHealMarkerBiliVideoTextHistoryBackfillV1, biliTextHistoryCounts)
 	}
 
 	if runSwapStockHeal || stats.repaired > 0 || stats.quarantined > 0 || stats.stillMissing > 0 || stats.protectedStage > 0 || stats.saveFailed > 0 {
@@ -192,6 +241,19 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 			))
 		}
 	}
+	if runBiliTextHistoryBackfill {
+		if stats.saveFailed > 0 {
+			b.writeLogLine("WARN", fmt.Sprintf(
+				"self-heal bili_video_text_history_backfill_v1 summary: backfilled=%d fromFeed=%d fromHistory=%d saveFailed=%d",
+				stats.biliTextHistoryBackfilled, stats.biliTextHistoryFromFeed, stats.biliTextHistoryFromHistory, stats.saveFailed,
+			))
+		} else {
+			b.logInfo(fmt.Sprintf(
+				"self-heal bili_video_text_history_backfill_v1 summary: backfilled=%d fromFeed=%d fromHistory=%d",
+				stats.biliTextHistoryBackfilled, stats.biliTextHistoryFromFeed, stats.biliTextHistoryFromHistory,
+			))
+		}
+	}
 }
 
 func (b *Backend) healSingleItemAtStartup(
@@ -199,6 +261,9 @@ func (b *Backend) healSingleItemAtStartup(
 	runSwapStockHeal bool,
 	runLocalModStockHeal bool,
 	runMediaIDBackfillHeal bool,
+	runBiliTextHistoryBackfill bool,
+	biliFeedTexts map[string]library.FeedTextSnapshot,
+	biliHistoryTitles map[string]string,
 	now time.Time,
 	stats *swapSelfHealStats,
 ) {
@@ -467,18 +532,66 @@ func (b *Backend) healSingleItemAtStartup(
 		}
 	}
 
+	// 5. One-time stock offline Bilibili video text-history backfill (#294):
+	// recover authentic historical titles/descriptions from library.db feed_items
+	// and history.json without network requests or deleting any files.
+	textHistoryOnlyChanged := false
+	itemBiliTextHistoryBackfilled := 0
+	itemBiliTextHistoryFromFeed := 0
+	itemBiliTextHistoryFromHistory := 0
+	if runBiliTextHistoryBackfill &&
+		!b.lib.AllowMovedFiles() &&
+		strings.EqualFold(strings.TrimSpace(meta.Site), "bilibili") &&
+		meta.Kind == "video" &&
+		!meta.IsArchivedSnapshot() &&
+		!meta.IsSyntheticLocal() {
+		backfilledThisItem := false
+		if snap, ok := biliFeedTexts[meta.ItemKey]; ok {
+			if library.AppendBackfilledTextRevision(&meta, snap.Title, snap.Summary, "self_heal_feed", now) {
+				itemBiliTextHistoryFromFeed++
+				backfilledThisItem = true
+			}
+		}
+		if histTitle, ok := biliHistoryTitles[meta.ItemKey]; ok {
+			if library.AppendBackfilledTextRevision(&meta, histTitle, "", "self_heal_history", now) {
+				itemBiliTextHistoryFromHistory++
+				backfilledThisItem = true
+			}
+		}
+		if backfilledThisItem {
+			meta.RepairRecords = append(meta.RepairRecords, library.ItemRepairRecord{
+				At:     nowStr,
+				Action: "backfilled_text_history",
+				Reason: "启动自愈已从本机记录回填历史标题或简介",
+			})
+			itemBiliTextHistoryBackfilled++
+			if !metaChanged {
+				textHistoryOnlyChanged = true
+			}
+			metaChanged = true
+		}
+	}
+
 	if !metaChanged {
 		stats.invalidKept += itemInvalidKept
 		stats.mediaIDNeedsRecheck += itemMediaIDNeedsRecheck
 		return
 	}
-	if !itemHasStillMissing && len(meta.Missing) == 0 && meta.Status == "missing_files" {
-		meta.Status = "complete"
-	}
-	if _, saveErr := b.lib.SaveItem(meta.ItemDir, meta); saveErr != nil {
-		stats.saveFailed++
-		b.writeLogLine("WARN", fmt.Sprintf("self-heal startup save item failed (site=%s kind=%s)", meta.Site, meta.Kind))
-		return
+	if textHistoryOnlyChanged {
+		if _, saveErr := b.lib.SaveItemMetadataOnly(meta.ItemDir, meta); saveErr != nil {
+			stats.saveFailed++
+			b.writeLogLine("WARN", fmt.Sprintf("self-heal startup save item failed (site=%s kind=%s)", meta.Site, meta.Kind))
+			return
+		}
+	} else {
+		if !itemHasStillMissing && len(meta.Missing) == 0 && meta.Status == "missing_files" {
+			meta.Status = "complete"
+		}
+		if _, saveErr := b.lib.SaveItem(meta.ItemDir, meta); saveErr != nil {
+			stats.saveFailed++
+			b.writeLogLine("WARN", fmt.Sprintf("self-heal startup save item failed (site=%s kind=%s)", meta.Site, meta.Kind))
+			return
+		}
 	}
 	stats.restored += itemRestored
 	stats.adopted += itemAdopted
@@ -488,6 +601,9 @@ func (b *Backend) healSingleItemAtStartup(
 	stats.invalidKept += itemInvalidKept
 	stats.mediaIDBackfilled += itemMediaIDBackfilled
 	stats.mediaIDNeedsRecheck += itemMediaIDNeedsRecheck
+	stats.biliTextHistoryBackfilled += itemBiliTextHistoryBackfilled
+	stats.biliTextHistoryFromFeed += itemBiliTextHistoryFromFeed
+	stats.biliTextHistoryFromHistory += itemBiliTextHistoryFromHistory
 }
 
 func markMediaFileLocallyModifiedIfUnset(meta *library.ItemMetadata, relPath string) bool {

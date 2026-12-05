@@ -5077,8 +5077,14 @@ func (b *Backend) inspectBilibiliCachedVideo(v bilibili.UserVideoItem, meta libr
 	// If local intentionally retained author-removed parts (DEC-102: RemotePartCount < len(Parts))
 	// and has already been rechecked under the current standard, ignore shorter remote total duration
 	// so the 7-day Gate C cooldown still governs repeat sweeps.
-	titleChanged := strings.TrimSpace(v.Title) != "" && substantiveTextChanged(meta.Title, v.Title)
-	descChanged := strings.TrimSpace(v.Description) != "" && substantiveTextChanged(meta.Desc, v.Description)
+	titleChanged := strings.TrimSpace(v.Title) != "" &&
+		!library.IsPlaceholderMetadataText("bilibili", meta.RawID, v.Title, false) &&
+		!library.LooksLikeTruncatedTextPrefix(v.Title, meta.Title) &&
+		substantiveTextChanged(meta.Title, v.Title)
+	descChanged := strings.TrimSpace(v.Description) != "" &&
+		!library.IsPlaceholderMetadataText("bilibili", meta.RawID, v.Description, true) &&
+		!library.LooksLikeTruncatedTextPrefix(v.Description, meta.Desc) &&
+		substantiveTextChanged(meta.Desc, v.Description)
 	hasRetainedRemovedParts := meta.RemotePartCount > 0 && meta.RemotePartCount < len(meta.Parts) &&
 		meta.RecheckedStandardVersion >= library.BilibiliVideoStandardVersion
 	durChanged := v.DurationSec > 0 && meta.Duration > 0 && absInt(v.DurationSec-meta.Duration) > 2 &&
@@ -5579,8 +5585,7 @@ func (b *Backend) probeBilibiliCachedVideo(
 	// and pass pre-fetched VideoDetail directly to CacheSupplementWithDetail!
 	if bilibiliVideoStreamsAtCeiling(freshMeta, dlCfg, now) {
 		freshMeta.RemotePartCount = len(vd.Pages)
-		freshMeta.Title = firstNonEmpty(vd.Title, freshMeta.Title)
-		freshMeta.Desc = firstNonEmpty(vd.Desc, freshMeta.Desc)
+		library.RecordTextHistoryOnUpdate(&freshMeta, vd.Title, vd.Desc, "queue_probe", now)
 		if needExtras {
 			// Persist RemotePartCount/header WITHOUT prematurely stamping CacheStandardVersion!
 			if freshMeta.ItemDir != "" {
@@ -5730,8 +5735,7 @@ func (b *Backend) probeBilibiliCachedVideo(
 	// Check missing chapters / danmaku / subtitles across P1..PN WITHOUT prematurely
 	// stamping CacheStandardVersion before CacheSupplement finishes (DEC-096).
 	if needExtras {
-		freshMeta.Title = firstNonEmpty(vd.Title, freshMeta.Title)
-		freshMeta.Desc = firstNonEmpty(vd.Desc, freshMeta.Desc)
+		library.RecordTextHistoryOnUpdate(&freshMeta, vd.Title, vd.Desc, "queue_probe", now)
 		freshMeta.UpgradeCheckedAt = nowStr
 		freshMeta.UpgradeAvailable = false
 		freshMeta.UpgradeHint = ""
@@ -5753,8 +5757,7 @@ func (b *Backend) probeBilibiliCachedVideo(
 
 	// (a) No-op (already at current standard and streams probed): stamp RecheckedAt so subsequent sweeps skip with 0 calls!
 	hasPendingSidecarDefrag := download.HasPendingBilibiliAudioSidecarDefrag(freshMeta)
-	freshMeta.Title = firstNonEmpty(vd.Title, freshMeta.Title)
-	freshMeta.Desc = firstNonEmpty(vd.Desc, freshMeta.Desc)
+	library.RecordTextHistoryOnUpdate(&freshMeta, vd.Title, vd.Desc, "queue_probe", now)
 	freshMeta.UpgradeCheckedAt = nowStr
 	freshMeta.RecheckedAt = nowStr
 	if !hasPendingSidecarDefrag {

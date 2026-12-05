@@ -228,7 +228,12 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 	// Pre-download overwrite guard (Invariant #5): NEVER mutate or save item.json
 	// before media is verified when local item already has valid cached media!
 	if !hasProtectedLocal {
-		meta.Title, meta.Desc, meta.URL, meta.PubTs, meta.Duration = detail.Title, detail.Desc, detail.CanonicalURL, detail.PubTs, detail.Duration
+		if exists {
+			library.RecordTextHistoryOnUpdate(&meta, detail.Title, detail.Desc, "video_cache", time.Now().UTC())
+		} else {
+			meta.Title, meta.Desc = detail.Title, detail.Desc
+		}
+		meta.URL, meta.PubTs, meta.Duration = detail.CanonicalURL, detail.PubTs, detail.Duration
 		meta.Links = buildSiteItemLinks(detail.Links, meta.Links)
 		meta.RemotePartCount = len(detail.Pages)
 		meta.Author = library.ItemAuthor{Mid: detail.Author.Mid, Name: detail.Author.Name, Face: detail.Author.Face}
@@ -261,8 +266,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 	}()
 
 	applyVerifiedHeaderUpdates := func() {
-		meta.Title = preserveMonotonicText(meta.Title, detail.Title, false)
-		meta.Desc = preserveMonotonicText(meta.Desc, detail.Desc, false)
+		library.RecordTextHistoryOnUpdate(&meta, detail.Title, detail.Desc, "video_cache", time.Now().UTC())
 		meta.Links = buildSiteItemLinks(detail.Links, meta.Links)
 		meta.URL, meta.PubTs, meta.Duration = detail.CanonicalURL, detail.PubTs, detail.Duration
 		meta.RemotePartCount = len(detail.Pages)
@@ -1257,6 +1261,7 @@ func (m *Manager) executeSupplementTask(ctx context.Context, t *Task) error {
 		if len(preDetail.Links) > 0 {
 			meta.Links = buildSiteItemLinks(preDetail.Links, meta.Links)
 		}
+		library.RecordTextHistoryOnUpdate(&meta, preDetail.Title, preDetail.Desc, "video_supplement", time.Now().UTC())
 	} else if detail, dErr := m.client.VideoDetail(ctx, meta.RawID); dErr != nil {
 		if localHasProtectedContent(meta) && isDegradedSiteError(dErr) {
 			return wrapRemoteDegraded(dErr)
@@ -1292,6 +1297,7 @@ func (m *Manager) executeSupplementTask(ctx context.Context, t *Task) error {
 				return ErrConflictDetected
 			}
 		}
+		library.RecordTextHistoryOnUpdate(&meta, detail.Title, detail.Desc, "video_supplement", time.Now().UTC())
 	}
 
 	defer func() {
