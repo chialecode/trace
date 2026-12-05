@@ -33,6 +33,11 @@ const (
 	// LocallyModified with actual SHA-256 and dimensions).
 	selfHealMarkerHashMismatchLocalModifiedV1 = "hash_mismatch_local_modified_v1"
 
+	// selfHealMarkerMediaIDOfflineBackfillV1 gates the one-time startup stock
+	// self-heal pass for issue #295 (offline derivation of missing Douyin/Weibo/X
+	// media IDs from Media[].Source and marking un-derivable items NeedsMediaIDBackfill).
+	selfHealMarkerMediaIDOfflineBackfillV1 = "media_id_offline_backfill_v1"
+
 	// QuarantineNoticeSourceSwapRecovery identifies quarantine notices produced
 	// by interrupted swap recovery / startup self-heal (#291).
 	QuarantineNoticeSourceSwapRecovery = "swap_recovery"

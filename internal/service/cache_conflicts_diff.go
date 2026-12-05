@@ -316,7 +316,7 @@ func (b *Backend) InspectCacheConflictDiff(ctx context.Context, id string) (Cach
 		return out, nil
 	}
 
-	out.MediaPairs = alignConflictMediaPairs(localMedia, remoteMedia)
+	out.MediaPairs = alignConflictMediaPairsForSite(rec.Site, localMedia, remoteMedia)
 	out.RemoteLinks = sanitizeConflictDiffLinks(out.RemoteLinks)
 	if !out.Remote.Unavailable {
 		if liveSum := summarizeLiveRemoteMedia(rec, remoteMedia); liveSum != "" {
@@ -357,7 +357,7 @@ func (b *Backend) InspectCacheConflictDiff(ctx context.Context, id string) (Cach
 			allConflictMediaPairsSame(out.MediaPairs) {
 			if savedMeta, ok := b.reconcileLiveBilibiliDupVideosConflict(rec.ItemKey); ok {
 				out.Local.Summary = summarizeLocalItem(savedMeta)
-				out.MediaPairs = alignConflictMediaPairs(extractLocalDiffMedia(savedMeta), remoteMedia)
+				out.MediaPairs = alignConflictMediaPairsForSite(rec.Site, extractLocalDiffMedia(savedMeta), remoteMedia)
 				out.AutoResolved = true
 				out.AutoResolvedMessage = "源站与本地媒体一致，已自动消解该项误报冲突"
 				resolved = true
@@ -367,7 +367,7 @@ func (b *Backend) InspectCacheConflictDiff(ctx context.Context, id string) (Cach
 			(rec.ReasonKind == ConflictReasonMedia || rec.ReasonKind == ConflictReasonParts) &&
 			len(out.MediaPairs) > 0 &&
 			allConflictMediaPairsSameOrUpgradeable(out.MediaPairs) &&
-			conflictMediaPreservesOrder(localMedia, remoteMedia, true) {
+			conflictMediaPreservesOrderForSite(rec.Site, localMedia, remoteMedia, true) {
 			if b.reconcileLiveNonConflictMedia(rec) {
 				out.AutoResolved = true
 				out.AutoResolvedMessage = "源站与本地媒体一致，已自动消解该项误报冲突"
@@ -378,7 +378,7 @@ func (b *Backend) InspectCacheConflictDiff(ctx context.Context, id string) (Cach
 			(rec.ReasonKind == ConflictReasonMedia || rec.ReasonKind == ConflictReasonParts) &&
 			len(out.MediaPairs) > 0 &&
 			isPureDeletionMediaPairs(out.MediaPairs) &&
-			conflictMediaPreservesOrder(localMedia, remoteMedia, true) {
+			conflictMediaPreservesOrderForSite(rec.Site, localMedia, remoteMedia, true) {
 			if b.reconcileLiveNonConflictMedia(rec) {
 				out.AutoResolved = true
 				out.AutoResolvedMessage = "源站仅删减了部分媒体，已保留本地缓存并自动消解该项冲突"
@@ -393,6 +393,10 @@ func (b *Backend) InspectCacheConflictDiff(ctx context.Context, id string) (Cach
 // requireIdentity is true (pure deletion), every remote item must positively
 // match a local item by CID or MediaID.
 func conflictMediaPreservesOrder(local, remote []ConflictMediaSideDTO, requireIdentity bool) bool {
+	return conflictMediaPreservesOrderForSite("", local, remote, requireIdentity)
+}
+
+func conflictMediaPreservesOrderForSite(siteName string, local, remote []ConflictMediaSideDTO, requireIdentity bool) bool {
 	if len(remote) == 0 || len(remote) > len(local) {
 		return false
 	}
@@ -411,7 +415,7 @@ func conflictMediaPreservesOrder(local, remote []ConflictMediaSideDTO, requireId
 				continue
 			}
 			if rem.MediaID != "" && loc.MediaID != "" {
-				if rem.MediaID == loc.MediaID && rem.Kind == loc.Kind {
+				if diffMediaIDsMatch(siteName, loc.MediaID, rem.MediaID, rem.RemoteURL) && rem.Kind == loc.Kind {
 					found = true
 					break
 				}
@@ -427,6 +431,22 @@ func conflictMediaPreservesOrder(local, remote []ConflictMediaSideDTO, requireId
 		}
 	}
 	return true
+}
+
+func diffMediaIDsMatch(siteName, localID, remoteID, remoteURL string) bool {
+	if localID == "" || remoteID == "" {
+		return false
+	}
+	if localID == remoteID {
+		return true
+	}
+	if strings.TrimSpace(siteName) != "" {
+		return library.MediaIDsMatch(siteName, localID, remoteID, remoteURL)
+	}
+	if library.IsDerivedXURLMediaID(localID) || library.IsDerivedXURLMediaID(remoteID) {
+		return library.MediaIDsMatch("x", localID, remoteID, remoteURL)
+	}
+	return false
 }
 
 func summarizeLiveRemoteMedia(rec cacheConflictRecord, remoteMedia []ConflictMediaSideDTO) string {
@@ -603,6 +623,7 @@ func extractLocalDiffMedia(meta library.ItemMetadata) []ConflictMediaSideDTO {
 	if strings.TrimSpace(meta.ItemKey) == "" {
 		return nil
 	}
+	meta, _ = prepareMetaWithDerivedMediaIDs(meta)
 	coverRel := findLocalCoverRel(meta)
 	var out []ConflictMediaSideDTO
 
@@ -1366,6 +1387,10 @@ func xMediaItemToConflictSide(m x.MediaItem, index int, isSingleVideo bool) Conf
 }
 
 func alignConflictMediaPairs(local, remote []ConflictMediaSideDTO) []ConflictMediaPairDTO {
+	return alignConflictMediaPairsForSite("", local, remote)
+}
+
+func alignConflictMediaPairsForSite(siteName string, local, remote []ConflictMediaSideDTO) []ConflictMediaPairDTO {
 	if len(local) == 0 && len(remote) == 0 {
 		return nil
 	}
@@ -1387,7 +1412,7 @@ func alignConflictMediaPairs(local, remote []ConflictMediaSideDTO) []ConflictMed
 		}
 		if matchedIdx < 0 && loc.MediaID != "" {
 			for j := range remote {
-				if !usedRemote[j] && remote[j].MediaID == loc.MediaID && remote[j].Kind == loc.Kind {
+				if !usedRemote[j] && diffMediaIDsMatch(siteName, loc.MediaID, remote[j].MediaID, remote[j].RemoteURL) && remote[j].Kind == loc.Kind {
 					matchedIdx = j
 					break
 				}
@@ -1405,7 +1430,7 @@ func alignConflictMediaPairs(local, remote []ConflictMediaSideDTO) []ConflictMed
 				}
 			} else if remote[i].MediaID != "" {
 				for k := i + 1; k < len(local); k++ {
-					if local[k].MediaID == remote[i].MediaID {
+					if diffMediaIDsMatch(siteName, local[k].MediaID, remote[i].MediaID, remote[i].RemoteURL) {
 						belongsElsewhere = true
 						break
 					}
@@ -1429,7 +1454,7 @@ func alignConflictMediaPairs(local, remote []ConflictMediaSideDTO) []ConflictMed
 		}
 		usedRemote[matchedIdx] = true
 		remCopy := remote[matchedIdx]
-		status := classifyMediaPairStatus(locCopy, remCopy)
+		status := classifyMediaPairStatusForSite(siteName, locCopy, remCopy)
 		pairs = append(pairs, ConflictMediaPairDTO{
 			Index:      len(pairs) + 1,
 			Kind:       firstNonEmpty(locCopy.Kind, remCopy.Kind),
@@ -1457,13 +1482,17 @@ func alignConflictMediaPairs(local, remote []ConflictMediaSideDTO) []ConflictMed
 }
 
 func classifyMediaPairStatus(loc, rem ConflictMediaSideDTO) string {
+	return classifyMediaPairStatusForSite("", loc, rem)
+}
+
+func classifyMediaPairStatusForSite(siteName string, loc, rem ConflictMediaSideDTO) string {
 	if loc.Kind != rem.Kind {
 		return ConflictDiffStatusChanged
 	}
 	if loc.CID > 0 && rem.CID > 0 && loc.CID != rem.CID {
 		return ConflictDiffStatusChanged
 	}
-	if loc.MediaID != "" && rem.MediaID != "" && loc.MediaID != rem.MediaID {
+	if loc.MediaID != "" && rem.MediaID != "" && !diffMediaIDsMatch(siteName, loc.MediaID, rem.MediaID, rem.RemoteURL) {
 		return ConflictDiffStatusChanged
 	}
 	if loc.DurationSec > 0 && rem.DurationSec > 0 {
@@ -1477,7 +1506,8 @@ func classifyMediaPairStatus(loc, rem ConflictMediaSideDTO) string {
 		}
 	}
 	if loc.Width > 0 && rem.Width > 0 && loc.Height > 0 && rem.Height > 0 {
-		if rem.Width >= loc.Width && rem.Height >= loc.Height && (rem.Width > loc.Width || rem.Height > loc.Height) && (loc.CID == rem.CID) && (loc.MediaID == "" || loc.MediaID == rem.MediaID) {
+		sameID := (loc.MediaID == "" && rem.MediaID == "") || diffMediaIDsMatch(siteName, loc.MediaID, rem.MediaID, rem.RemoteURL)
+		if rem.Width >= loc.Width && rem.Height >= loc.Height && (rem.Width > loc.Width || rem.Height > loc.Height) && (loc.CID == rem.CID) && sameID {
 			return ConflictDiffStatusUpgradeable
 		}
 		if loc.Width != rem.Width || loc.Height != rem.Height {

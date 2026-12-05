@@ -223,6 +223,11 @@ type ItemMetadata struct {
 	// AssetIDs stores sanitized platform media identifiers (never URLs, query
 	// strings, paths, or credentials) in order for V1-vs-V2 diffing.
 	AssetIDs []string `json:"assetIds,omitempty"`
+	// NeedsMediaIDBackfill marks a Douyin/Weibo/X item whose existing cached
+	// media still lack verified media IDs (even after offline Source derivation)
+	// so automatic paths only add missing slots and never replace existing valid
+	// local media until IDs are backfilled (#295; item.json stays version 1).
+	NeedsMediaIDBackfill bool `json:"needsMediaIdBackfill,omitempty"`
 	// ArchivedOf is the canonical item key ("<site>:<kind>:<raw_id>") of the
 	// live item when this entry is an independent archived V1 snapshot created
 	// by "保留两版" (keep_both).
@@ -1160,6 +1165,11 @@ func sanitizeManifestConflictFields(meta *ItemMetadata) {
 	}
 	meta.IgnoredMissing = sanitizeMissingRecords(meta.IgnoredMissing)
 	meta.RepairRecords = SanitizeRepairRecords(meta.RepairRecords)
+	if !IsMediaIDProtectedSite(meta.Site) || meta.Kind == "live" || meta.IsArchivedSnapshot() || meta.IsSyntheticLocal() {
+		meta.NeedsMediaIDBackfill = false
+	} else if meta.NeedsMediaIDBackfill && !ItemHasMissingMediaIDs(*meta) {
+		meta.NeedsMediaIDBackfill = false
+	}
 }
 
 // SanitizeRepairRecords returns a cleaned, deduplicated slice of ItemRepairRecord

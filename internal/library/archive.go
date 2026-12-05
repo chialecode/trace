@@ -249,6 +249,7 @@ func (s *Store) ArchiveItemSnapshot(itemKey string, archivedAt time.Time) (ItemM
 	archiveMeta.PendingParts = nil
 	archiveMeta.UpgradeAvailable = false
 	archiveMeta.UpgradeHint = ""
+	archiveMeta.NeedsMediaIDBackfill = false
 	archiveMeta.URL = sanitizeManifestPageURL(origMeta.URL, origMeta.Site, origMeta.Kind, rawID, origMeta.Live)
 	if strings.TrimSpace(archiveMeta.CachedAt) == "" {
 		archiveMeta.CachedAt = archivedAt.UTC().Format(time.RFC3339)
