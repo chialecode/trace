@@ -18,15 +18,17 @@ import (
 )
 
 type swapSelfHealStats struct {
-	repaired       int
-	restored       int
-	adopted        int
-	quarantined    int
-	stillMissing   int
-	protectedStage int
-	saveFailed     int
-	localModified  int
-	invalidKept    int
+	repaired            int
+	restored            int
+	adopted             int
+	quarantined         int
+	stillMissing        int
+	protectedStage      int
+	saveFailed          int
+	localModified       int
+	invalidKept         int
+	mediaIDBackfilled   int
+	mediaIDNeedsRecheck int
 }
 
 type adoptedMediaProbe struct {
@@ -72,9 +74,9 @@ const (
 
 // runStartupSwapRecoveryAndSelfHeal runs offline startup swap recovery on every
 // launch and the one-time stock self-heal scans (gated by self-heal.json markers
-// "swap_recovery_v1" and "hash_mismatch_local_modified_v1") strictly BEFORE
-// download.Manager starts dispatching, while holding the same per-item lock used
-// by download workers.
+// "swap_recovery_v1", "hash_mismatch_local_modified_v1", and
+// "media_id_offline_backfill_v1") strictly BEFORE download.Manager starts
+// dispatching, while holding the same per-item lock used by download workers.
 //
 // Invariants:
 //   - Strictly offline: zero network requests.
@@ -91,7 +93,8 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 
 	runSwapStockHeal := b.selfHeal != nil && !b.selfHeal.hasMarker(selfHealMarkerSwapV1)
 	runLocalModStockHeal := b.selfHeal != nil && !b.selfHeal.hasMarker(selfHealMarkerHashMismatchLocalModifiedV1)
-	needFullScan := runSwapStockHeal || runLocalModStockHeal
+	runMediaIDBackfillHeal := b.selfHeal != nil && !b.selfHeal.hasMarker(selfHealMarkerMediaIDOfflineBackfillV1)
+	needFullScan := runSwapStockHeal || runLocalModStockHeal || runMediaIDBackfillHeal
 
 	items, err := b.lib.ListAllItemsMetaOnly()
 	if err != nil {
@@ -112,7 +115,7 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 		if !needFullScan && !library.HasInterruptedSwapDirs(meta.ItemDir) {
 			continue
 		}
-		b.healSingleItemAtStartup(meta, runSwapStockHeal, runLocalModStockHeal, now, &stats)
+		b.healSingleItemAtStartup(meta, runSwapStockHeal, runLocalModStockHeal, runMediaIDBackfillHeal, now, &stats)
 	}
 
 	if runSwapStockHeal && b.selfHeal != nil {
@@ -138,6 +141,16 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 			localModCounts["saveFailed"] = stats.saveFailed
 		}
 		_ = b.selfHeal.markCompleted(selfHealMarkerHashMismatchLocalModifiedV1, localModCounts)
+	}
+	if runMediaIDBackfillHeal && b.selfHeal != nil {
+		mediaIDCounts := map[string]int{
+			"backfilled":   stats.mediaIDBackfilled,
+			"needsRecheck": stats.mediaIDNeedsRecheck,
+		}
+		if stats.saveFailed > 0 {
+			mediaIDCounts["saveFailed"] = stats.saveFailed
+		}
+		_ = b.selfHeal.markCompleted(selfHealMarkerMediaIDOfflineBackfillV1, mediaIDCounts)
 	}
 
 	if runSwapStockHeal || stats.repaired > 0 || stats.quarantined > 0 || stats.stillMissing > 0 || stats.protectedStage > 0 || stats.saveFailed > 0 {
@@ -166,12 +179,26 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 			))
 		}
 	}
+	if runMediaIDBackfillHeal {
+		if stats.saveFailed > 0 {
+			b.writeLogLine("WARN", fmt.Sprintf(
+				"self-heal media_id_offline_backfill_v1 summary: backfilled=%d needsRecheck=%d saveFailed=%d",
+				stats.mediaIDBackfilled, stats.mediaIDNeedsRecheck, stats.saveFailed,
+			))
+		} else {
+			b.logInfo(fmt.Sprintf(
+				"self-heal media_id_offline_backfill_v1 summary: backfilled=%d needsRecheck=%d",
+				stats.mediaIDBackfilled, stats.mediaIDNeedsRecheck,
+			))
+		}
+	}
 }
 
 func (b *Backend) healSingleItemAtStartup(
 	indexed library.ItemMetadata,
 	runSwapStockHeal bool,
 	runLocalModStockHeal bool,
+	runMediaIDBackfillHeal bool,
 	now time.Time,
 	stats *swapSelfHealStats,
 ) {
@@ -190,8 +217,11 @@ func (b *Backend) healSingleItemAtStartup(
 	if strings.TrimSpace(meta.ItemDir) == "" || meta.Status == "recording" {
 		return
 	}
-	// Prefer disk item.json as source of truth when readable.
+	// Prefer disk item.json as source of truth when readable, extracting legacy
+	// Media[].Source before ParseItemMetadata strips remote URLs.
+	var rawMediaSources map[string]string
 	if raw, rErr := os.ReadFile(filepath.Join(meta.ItemDir, "item.json")); rErr == nil {
+		rawMediaSources = library.ExtractRawMediaSources(raw)
 		if diskMeta, pErr := library.ParseItemMetadata(raw); pErr == nil {
 			diskMeta.ItemDir = meta.ItemDir
 			diskMeta.ItemKey = meta.ItemKey
@@ -387,8 +417,59 @@ func (b *Backend) healSingleItemAtStartup(
 		}
 	}
 
+	// 4. One-time stock offline media-ID backfill for Douyin/Weibo/X (#295):
+	// derive missing MediaID/AssetIDs from legacy Media[].Source with zero
+	// network requests and never deleting files; mark un-derivable items
+	// NeedsMediaIDBackfill=true so automatic paths protect local files until
+	// the next recheck fills IDs.
+	itemMediaIDBackfilled := 0
+	itemMediaIDNeedsRecheck := 0
+	if runMediaIDBackfillHeal &&
+		library.IsMediaIDProtectedSite(meta.Site) &&
+		meta.Kind != "live" &&
+		!meta.IsArchivedSnapshot() &&
+		!meta.IsSyntheticLocal() {
+		hasTrackableMedia := (meta.DouyinVideo != nil && strings.TrimSpace(meta.DouyinVideo.File) != "") ||
+			len(meta.NotePages) > 0 ||
+			library.ItemHasMissingMediaIDs(meta)
+		if hasTrackableMedia {
+			derivedChanged, complete := library.DeriveMissingMediaIDsWithSources(&meta, rawMediaSources)
+			if complete {
+				if meta.NeedsMediaIDBackfill {
+					meta.NeedsMediaIDBackfill = false
+					derivedChanged = true
+				}
+				if derivedChanged {
+					meta.RepairRecords = append(meta.RepairRecords, library.ItemRepairRecord{
+						At:     nowStr,
+						Action: "backfilled_media_id",
+						Reason: "启动自愈已离线推导并补齐媒体标识",
+					})
+					itemMediaIDBackfilled++
+					metaChanged = true
+				}
+			} else {
+				if derivedChanged {
+					meta.RepairRecords = append(meta.RepairRecords, library.ItemRepairRecord{
+						At:     nowStr,
+						Action: "backfilled_media_id",
+						Reason: "启动自愈已离线推导部分媒体标识，其余待重检补齐",
+					})
+					itemMediaIDBackfilled++
+					metaChanged = true
+				}
+				if !meta.NeedsMediaIDBackfill {
+					meta.NeedsMediaIDBackfill = true
+					metaChanged = true
+				}
+				itemMediaIDNeedsRecheck++
+			}
+		}
+	}
+
 	if !metaChanged {
 		stats.invalidKept += itemInvalidKept
+		stats.mediaIDNeedsRecheck += itemMediaIDNeedsRecheck
 		return
 	}
 	if !itemHasStillMissing && len(meta.Missing) == 0 && meta.Status == "missing_files" {
@@ -405,6 +486,8 @@ func (b *Backend) healSingleItemAtStartup(
 	stats.stillMissing += itemStillMissing
 	stats.localModified += itemLocalModified
 	stats.invalidKept += itemInvalidKept
+	stats.mediaIDBackfilled += itemMediaIDBackfilled
+	stats.mediaIDNeedsRecheck += itemMediaIDNeedsRecheck
 }
 
 func markMediaFileLocallyModifiedIfUnset(meta *library.ItemMetadata, relPath string) bool {

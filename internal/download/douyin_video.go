@@ -33,6 +33,9 @@ func (m *Manager) executeDouyinVideoTask(ctx context.Context, t *Task, plan Work
 	if err != nil {
 		return err
 	}
+	if exists {
+		previous = withDerivedLocalMediaIDs(previous)
+	}
 
 	m.mu.Lock()
 	cfg := m.dlSettings
@@ -1088,6 +1091,9 @@ func (m *Manager) executeDouyinVideoStaged(
 	var v2Media []library.MediaFile
 	var v2Missing []library.MissingRecord
 
+	unverifiedLocalVideo := !isConflict && !forceOverwrite && mode == "" &&
+		library.SingleVideoMediaID(previous) == "" && mediaIsValid(previous, "video.mp4")
+
 	// 1. Cover: upgrade local .webp/.heic or lower-res cover when eligible; otherwise reuse verified local cover.
 	localCoverPath := ""
 	for _, mf := range previous.Media {
@@ -1100,7 +1106,7 @@ func (m *Manager) executeDouyinVideoStaged(
 		refreshCover := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
 			return fresh.CoverURLs, nil
 		})
-		coverMedia, cErr := m.stageOrUpgradeDouyinImageSlot(
+		coverMedia, cErr := m.stageOrUpgradeDouyinImageSlotGuarded(
 			ctx,
 			&subTask,
 			stageDir,
@@ -1110,6 +1116,7 @@ func (m *Manager) executeDouyinVideoStaged(
 			localCoverPath != "",
 			isConflict,
 			forceOverwrite,
+			!unverifiedLocalVideo,
 			"cover",
 			"cover",
 			localCoverPath,
@@ -1138,13 +1145,11 @@ func (m *Manager) executeDouyinVideoStaged(
 	var dvInfo *library.DouyinVideoInfo
 	durSec := plan.DurationSec
 
-	sameMediaID := false
-	if previous.DouyinVideo != nil && previous.DouyinVideo.MediaID != "" && plan.MediaID != "" &&
-		library.SanitizeMediaToken(previous.DouyinVideo.MediaID) == library.SanitizeMediaToken(plan.MediaID) {
-		sameMediaID = true
-	}
+	localVideoID := library.SingleVideoMediaID(previous)
+	sameMediaID := localVideoID != "" &&
+		library.MediaIDsMatch("douyin", localVideoID, plan.MediaID, planSingleVideoRemoteURLs(plan)...)
 
-	if !isConflict && !forceOverwrite && !planUpgradesSingleVideo(previous, plan) && mediaIsValid(previous, videoRel) {
+	if !isConflict && !forceOverwrite && (unverifiedLocalVideo || !planUpgradesSingleVideo(previous, plan)) && mediaIsValid(previous, videoRel) {
 		copied, err := copyLocalMediaToStageAs(previous, videoRel, videoRel, "video", stageDir)
 		if err != nil {
 			return err

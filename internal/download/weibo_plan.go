@@ -401,6 +401,10 @@ func (m *Manager) executeWeiboSingleVideoTask(
 	cfg := m.dlSettings
 	m.mu.Unlock()
 
+	if exists {
+		previous = withDerivedLocalMediaIDs(previous)
+	}
+
 	hasProtectedLocal := exists && localHasProtectedContent(previous)
 	mode := effectiveConflictResolution(ctx, t.ConflictResolution, plan.ConflictResolution)
 	forceOverwrite := effectiveForceOverwrite(ctx, t.Source, t.ForceOverwrite, plan.ForceOverwrite)
@@ -475,6 +479,8 @@ func (m *Manager) executeWeiboSingleVideoTask(
 
 		var v2Media []library.MediaFile
 		var v2Missing []library.MissingRecord
+		unverifiedLocalVideo := !isConflict && !forceOverwrite && mode == "" &&
+			library.SingleVideoMediaID(previous) == "" && mediaIsValid(previous, "video.mp4")
 		reusedCover := false
 		var prevCoverMF library.MediaFile
 		var hasPrevCover bool
@@ -495,7 +501,7 @@ func (m *Manager) executeWeiboSingleVideoTask(
 					prevCoverMF = mf
 					hasPrevCover = true
 					localFull, _ := library.ResolveItemPath(previous.ItemDir, mf.Path)
-					wantUpgrade := cfg.SaveCover && len(plan.CoverURLs) > 0 &&
+					wantUpgrade := !unverifiedLocalVideo && cfg.SaveCover && len(plan.CoverURLs) > 0 &&
 						!weiboSamePrimaryImageURL(mf.Source, plan.CoverURLs) &&
 						ShouldUpgradeLocalImageSlot(
 							localFull, mf.Path, mf.Source, mf.Width, mf.Height, plan.CoverURLs, 0, 0,
@@ -559,11 +565,12 @@ func (m *Manager) executeWeiboSingleVideoTask(
 		videoRel := "video.mp4"
 		var dvInfo *library.DouyinVideoInfo
 		durSec := plan.DurationSec
-		sameMediaID := previous.DouyinVideo != nil && previous.DouyinVideo.MediaID != "" && plan.MediaID != "" &&
-			library.SanitizeMediaToken(previous.DouyinVideo.MediaID) == library.SanitizeMediaToken(plan.MediaID)
+		localVideoID := library.SingleVideoMediaID(previous)
+		sameMediaID := localVideoID != "" &&
+			library.MediaIDsMatch("weibo", localVideoID, plan.MediaID, planSingleVideoRemoteURLs(plan)...)
 		respectChecked := t.Source != "manual"
 
-		if !isConflict && !forceOverwrite && (!planUpgradesSingleVideoOpts(previous, plan, respectChecked) || len(plan.VideoURLs) == 0) && mediaIsValid(previous, videoRel) {
+		if !isConflict && !forceOverwrite && (unverifiedLocalVideo || !planUpgradesSingleVideoOpts(previous, plan, respectChecked) || len(plan.VideoURLs) == 0) && mediaIsValid(previous, videoRel) {
 			copied, cErr := copyLocalMediaToStageAs(previous, videoRel, videoRel, "video", stageDir)
 			if cErr != nil {
 				return cErr
@@ -923,6 +930,10 @@ func (m *Manager) executeWeiboPostTask(
 	cfg := m.dlSettings
 	m.mu.Unlock()
 
+	if exists {
+		previous = withDerivedLocalMediaIDs(previous)
+	}
+
 	hasProtectedLocal := exists && localHasProtectedContent(previous)
 	mode := effectiveConflictResolution(ctx, t.ConflictResolution, plan.ConflictResolution)
 	forceOverwrite := effectiveForceOverwrite(ctx, t.Source, t.ForceOverwrite, plan.ForceOverwrite)
@@ -1194,11 +1205,13 @@ func (m *Manager) executeWeiboPostTask(
 			}
 		}
 		prefix := fmt.Sprintf("images/%02d", pageIdx)
-		cleanPageMediaID := library.SanitizeMediaToken(page.MediaID)
 		reusableLP, canReuseLocal := findReusableLocalPage(previous, plan, page, pageIdx, isConflict)
 		if forceOverwrite {
 			canReuseLocal = false
 		}
+		cleanPageMediaID := firstNonEmptyStr(library.SanitizeMediaToken(page.MediaID), library.SanitizeMediaToken(reusableLP.MediaID))
+		unverifiedLocalSlot := hasProtectedLocal && !isConflict && !forceOverwrite && mode == "" && canReuseLocal &&
+			library.SanitizeMediaToken(reusableLP.MediaID) == ""
 		pageKind := strings.ToLower(strings.TrimSpace(page.Kind))
 		if pageKind == "" {
 			if len(page.VideoURLs) > 0 {
@@ -1227,7 +1240,7 @@ func (m *Manager) executeWeiboPostTask(
 			if hasProtectedLocal && !isConflict && canReuseLocal {
 				if hasValidLocalSlot && strings.EqualFold(filepath.Ext(reusableLP.Image), ".gif") {
 					prevGIFImgMF, hasPrevGIFImg = findMediaFileByPath(previous.Media, reusableLP.Image)
-					wantGIFImgUpgrade = weiboImageSlotShouldAttemptUpgradeOpts(previous, prevGIFImgMF, reusableLP.Image, reusableLP.Width, reusableLP.Height, reusableLP.CheckedWidth, reusableLP.CheckedHeight, page.ImageURLs, page.Width, page.Height, false, respectChecked)
+					wantGIFImgUpgrade = !unverifiedLocalSlot && weiboImageSlotShouldAttemptUpgradeOpts(previous, prevGIFImgMF, reusableLP.Image, reusableLP.Width, reusableLP.Height, reusableLP.CheckedWidth, reusableLP.CheckedHeight, page.ImageURLs, page.Width, page.Height, false, respectChecked)
 					if !wantGIFImgUpgrade {
 						if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Image, prefix, "image", workDir); rErr == nil {
 							m.setFileProgress(workTask, "image", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
@@ -1394,7 +1407,7 @@ func (m *Manager) executeWeiboPostTask(
 			hasValidLocalSlot := hasProtectedLocal && canReuseLocal && reusableLP.Image != "" && !isLegacyPlaceholder
 			if hasValidLocalSlot && !isConflict {
 				prevImgMF, hasPrevImg = findMediaFileByPath(previous.Media, reusableLP.Image)
-				wantImgUpgrade = weiboImageSlotShouldAttemptUpgradeOpts(previous, prevImgMF, reusableLP.Image, reusableLP.Width, reusableLP.Height, reusableLP.CheckedWidth, reusableLP.CheckedHeight, page.ImageURLs, page.Width, page.Height, false, respectChecked)
+				wantImgUpgrade = !unverifiedLocalSlot && weiboImageSlotShouldAttemptUpgradeOpts(previous, prevImgMF, reusableLP.Image, reusableLP.Width, reusableLP.Height, reusableLP.CheckedWidth, reusableLP.CheckedHeight, page.ImageURLs, page.Width, page.Height, false, respectChecked)
 				if !wantImgUpgrade {
 					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Image, prefix, "image", workDir); rErr == nil {
 						m.setFileProgress(workTask, "image", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
@@ -1487,7 +1500,7 @@ func (m *Manager) executeWeiboPostTask(
 			hasValidLocalSlot := hasProtectedLocal && canReuseLocal && reusableLP.Image != "" && !isLegacyPlaceholder
 			if hasValidLocalSlot && !isConflict {
 				prevLPImgMF, hasPrevLPImg = findMediaFileByPath(previous.Media, reusableLP.Image)
-				wantLPImgUpgrade = weiboImageSlotShouldAttemptUpgradeOpts(previous, prevLPImgMF, reusableLP.Image, reusableLP.Width, reusableLP.Height, reusableLP.CheckedWidth, reusableLP.CheckedHeight, page.ImageURLs, page.Width, page.Height, false, respectChecked)
+				wantLPImgUpgrade = !unverifiedLocalSlot && weiboImageSlotShouldAttemptUpgradeOpts(previous, prevLPImgMF, reusableLP.Image, reusableLP.Width, reusableLP.Height, reusableLP.CheckedWidth, reusableLP.CheckedHeight, page.ImageURLs, page.Width, page.Height, false, respectChecked)
 				if !wantLPImgUpgrade {
 					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Image, prefix, "image", workDir); rErr == nil {
 						m.setFileProgress(workTask, "image", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
@@ -1622,7 +1635,7 @@ func (m *Manager) executeWeiboPostTask(
 				if hasValidLocalCover && !isConflict {
 					prevPageCoverMF, hasPrevPageCover = findMediaFileByPath(previous.Media, reusableLP.Cover)
 					localFull, _ := library.ResolveItemPath(previous.ItemDir, reusableLP.Cover)
-					wantPageCoverUpgrade = !weiboSamePrimaryImageURL(prevPageCoverMF.Source, page.ImageURLs) && ShouldUpgradeLocalImageSlot(
+					wantPageCoverUpgrade = !unverifiedLocalSlot && !weiboSamePrimaryImageURL(prevPageCoverMF.Source, page.ImageURLs) && ShouldUpgradeLocalImageSlot(
 						localFull, reusableLP.Cover, prevPageCoverMF.Source, prevPageCoverMF.Width, prevPageCoverMF.Height, page.ImageURLs, 0, 0,
 						ImageSlotUpgradeOptions{
 							LocalCacheStandardVersion:  previous.CacheStandardVersion,
@@ -1681,7 +1694,7 @@ func (m *Manager) executeWeiboPostTask(
 			rejectedVideoUpgrade := false
 			var rejectedPrevDV library.DouyinVideoInfo
 			if hasProtectedLocal && !isConflict && canReuseLocal && reusableLP.Video != "" &&
-				!notePageVideoNeedsUpgradeOpts(site.Weibo, previous.ItemDir, reusableLP.VideoInfo, page, respectChecked) {
+				(unverifiedLocalSlot || !notePageVideoNeedsUpgradeOpts(site.Weibo, previous.ItemDir, reusableLP.VideoInfo, page, respectChecked)) {
 				if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
 					m.setFileProgress(workTask, "video", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 					vidMedia = copied
