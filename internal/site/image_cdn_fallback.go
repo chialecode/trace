@@ -33,6 +33,7 @@ type PublicImageCDNProvider struct {
 // In unit tests (AllowLocalhost == true), zero external requests are ever attempted
 // unless Providers is explicitly populated with local 127.0.0.1 httptest endpoints.
 type PublicImageCDNFallbackConfig struct {
+	Site            ID
 	Providers       []PublicImageCDNProvider
 	AllowLocalhost  bool
 	WrapTransport   func(http.RoundTripper) http.RoundTripper
@@ -514,7 +515,7 @@ func FetchPublicImageCDNFallback(
 		if err != nil {
 			continue
 		}
-		raw, ct, valid := readAndValidateFallbackImageResponse(resp, provLimit, idleTimeout, cleanOrigin, expectedW, expectedH, isGIFSlot)
+		raw, ct, valid := readAndValidateFallbackImageResponse(cfg.Site, resp, provLimit, idleTimeout, cleanOrigin, expectedW, expectedH, isGIFSlot)
 		if valid {
 			return raw, ct, prov.Name, true
 		}
@@ -556,6 +557,7 @@ func validateFallbackProviderURL(rawURL string, allowedDomains []string, allowLo
 }
 
 func readAndValidateFallbackImageResponse(
+	siteID ID,
 	resp *http.Response,
 	maxBytes int64,
 	idleTimeout time.Duration,
@@ -594,7 +596,7 @@ func readAndValidateFallbackImageResponse(
 	if !magicOK {
 		return nil, "", false
 	}
-	if LooksLikeExpiredPlaceholderImageBytes(data, cleanOriginURL, expectedW, expectedH, isGIFSlot) {
+	if LooksLikeExpiredPlaceholderImageBytesForSite(siteID, data, cleanOriginURL, expectedW, expectedH, isGIFSlot) {
 		return nil, "", false
 	}
 	if mt == "" || mt == "application/octet-stream" {

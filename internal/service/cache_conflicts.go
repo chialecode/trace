@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"path"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -2095,6 +2096,55 @@ func weiboRelPathIsGIF(relPath string) bool {
 	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(relPath)), ".gif")
 }
 
+func weiboSlotUnavailableInMissing(missing []library.MissingRecord, slotItem string) bool {
+	want := strings.ToLower(strings.TrimSpace(slotItem))
+	if want == "" || len(missing) == 0 {
+		return false
+	}
+	for _, m := range missing {
+		if strings.ToLower(strings.TrimSpace(m.Item)) == want &&
+			strings.Contains(m.Reason, download.WeiboImageUnavailableReason) {
+			return true
+		}
+	}
+	return false
+}
+
+func weiboMediaSlotMissingKey(role, relPath string) string {
+	clean := strings.ToLower(strings.TrimSpace(filepath.ToSlash(relPath)))
+	if role == "cover" {
+		if strings.HasPrefix(clean, "images/") {
+			if idx, ok := parseLeadingPositiveDecimal(strings.TrimPrefix(clean, "images/")); ok {
+				return fmt.Sprintf("page_%02d.cover", idx)
+			}
+		}
+		return "cover"
+	}
+	if role == "image" && strings.HasPrefix(clean, "images/") {
+		if idx, ok := parseLeadingPositiveDecimal(strings.TrimPrefix(clean, "images/")); ok {
+			return fmt.Sprintf("page_%02d", idx)
+		}
+	}
+	return ""
+}
+
+func parseLeadingPositiveDecimal(s string) (int, bool) {
+	n := 0
+	digits := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
+			break
+		}
+		n = n*10 + int(c-'0')
+		digits++
+		if digits > 6 {
+			return 0, false
+		}
+	}
+	return n, digits > 0 && n > 0
+}
+
 func weiboHasPlaceholderGIFOnDisk(meta library.ItemMetadata) bool {
 	dirCache := verifiedItemDirCache{rawDir: meta.ItemDir}
 	return weiboHasPlaceholderGIFOnDiskWithDir(meta, &dirCache)
@@ -2134,19 +2184,27 @@ func weiboHasPlaceholderGIFOnDiskWithDir(meta library.ItemMetadata, dirCache *ve
 		if mf.Path != "" {
 			mediaByPath[mf.Path] = mf
 		}
-		if (mf.Role == "image" || mf.Role == "cover") &&
-			checkGIF(mf.Path, mf.Source, mf.Width, mf.Height, mf.GIF) {
-			return true
+		if mf.Role == "image" || mf.Role == "cover" {
+			if slotKey := weiboMediaSlotMissingKey(mf.Role, mf.Path); slotKey != "" && weiboSlotUnavailableInMissing(meta.Missing, slotKey) {
+				continue
+			}
+			if checkGIF(mf.Path, mf.Source, mf.Width, mf.Height, mf.GIF) {
+				return true
+			}
 		}
 	}
-	for _, pg := range meta.NotePages {
-		if pg.Image != "" {
+	for i, pg := range meta.NotePages {
+		idx := pg.Index
+		if idx <= 0 {
+			idx = i + 1
+		}
+		if pg.Image != "" && !weiboSlotUnavailableInMissing(meta.Missing, fmt.Sprintf("page_%02d", idx)) {
 			mf := mediaByPath[pg.Image]
 			if checkGIF(pg.Image, mf.Source, firstPositiveInt(mf.Width, pg.Width), firstPositiveInt(mf.Height, pg.Height), pg.GIF || mf.GIF) {
 				return true
 			}
 		}
-		if pg.Cover != "" {
+		if pg.Cover != "" && !weiboSlotUnavailableInMissing(meta.Missing, fmt.Sprintf("page_%02d.cover", idx)) {
 			mf := mediaByPath[pg.Cover]
 			if checkGIF(pg.Cover, mf.Source, mf.Width, mf.Height, false) {
 				return true
@@ -2262,7 +2320,8 @@ func weiboInspectNeedsQualityUpgrade(
 			}
 		}
 		// WB-3: Single-video cover upgrade when < v6 and local cover is low-res / thumbnail.
-		if saveCover && strings.TrimSpace(singleVideo.CoverURL) != "" && meta.CacheStandardVersion < library.WeiboCacheStandardVersion {
+		if saveCover && strings.TrimSpace(singleVideo.CoverURL) != "" && meta.CacheStandardVersion < library.WeiboCacheStandardVersion &&
+			!weiboSlotUnavailableInMissing(meta.Missing, "cover") {
 			if covMF, hasCov := weiboFindMediaFileByRole(meta.Media, "cover"); hasCov {
 				vidShort := 0
 				if singleVideo.Selected != nil {
@@ -2281,6 +2340,10 @@ func weiboInspectNeedsQualityUpgrade(
 	for i := 0; i < localPages && i < len(images); i++ {
 		pg := meta.NotePages[i]
 		img := images[i]
+		pageIdx := pg.Index
+		if pageIdx <= 0 {
+			pageIdx = i + 1
+		}
 		if img.Kind == weibo.MediaKindLivePhoto && strings.TrimSpace(pg.Motion) == "" {
 			return true, false
 		}
@@ -2290,7 +2353,8 @@ func weiboInspectNeedsQualityUpgrade(
 					return true, false
 				}
 			}
-			if saveCover && strings.TrimSpace(img.URL) != "" && strings.TrimSpace(pg.Cover) != "" && meta.CacheStandardVersion < library.WeiboCacheStandardVersion {
+			if saveCover && strings.TrimSpace(img.URL) != "" && strings.TrimSpace(pg.Cover) != "" && meta.CacheStandardVersion < library.WeiboCacheStandardVersion &&
+				!weiboSlotUnavailableInMissing(meta.Missing, fmt.Sprintf("page_%02d.cover", pageIdx)) {
 				if covMF, hasCov := weiboFindMediaFileByPath(meta.Media, pg.Cover); hasCov {
 					vidShort := 0
 					if img.VideoStream != nil {
@@ -2318,7 +2382,8 @@ func weiboInspectNeedsQualityUpgrade(
 				needGIFFlagTier0 = true
 			}
 		}
-		if (img.Kind == weibo.MediaKindImage || img.Kind == weibo.MediaKindLivePhoto) && img.Width > 0 && img.Height > 0 && strings.TrimSpace(pg.Image) != "" {
+		if (img.Kind == weibo.MediaKindImage || img.Kind == weibo.MediaKindLivePhoto) && img.Width > 0 && img.Height > 0 && strings.TrimSpace(pg.Image) != "" &&
+			!weiboSlotUnavailableInMissing(meta.Missing, fmt.Sprintf("page_%02d", pageIdx)) {
 			mw, mh := weiboLocalMediaDimsByPath(meta.Media, pg.Image)
 			// WB-1: Compare against actual on-disk decoded pixels (falling back to manifest only if undecodable).
 			lw, lh, _ := weiboEffectiveLocalImageDims(meta.ItemDir, pg.Image, firstPositiveInt(pg.Width, mw), firstPositiveInt(pg.Height, mh))
@@ -2336,7 +2401,8 @@ func weiboInspectNeedsQualityUpgrade(
 			}
 		}
 	}
-	if len(images) == 0 && !remoteSingleVid && saveCover && meta.CacheStandardVersion < library.WeiboCacheStandardVersion {
+	if len(images) == 0 && !remoteSingleVid && saveCover && meta.CacheStandardVersion < library.WeiboCacheStandardVersion &&
+		!weiboSlotUnavailableInMissing(meta.Missing, "cover") {
 		if weiboRemoteCardCoverURL(post) != "" && hasMediaRole(meta.Media, "cover") {
 			return true, false
 		}

@@ -235,7 +235,9 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 		var upgradeTarget *bilibiliImageUpgradeTarget
 		if existingImg != nil && mediaIsValid(previous, existingImg.Path) {
 			if oldFull, rErr := library.ResolveItemPath(itemDir, existingImg.Path); rErr == nil {
-				shouldUpgrade := ShouldUpgradeLocalImageSlot(
+				slotIsGIF := isGIFSlot || existingImg.GIF || site.URLExplicitlyNamesGIFImage(existingImg.Source)
+				isSuspectedPH := site.LooksLikeExpiredPlaceholderImageFileForSite(site.Bilibili, oldFull, firstNonEmptyStr(imgURL, existingImg.Source), img.Width, img.Height, slotIsGIF)
+				shouldUpgrade := !isSuspectedPH && ShouldUpgradeLocalImageSlot(
 					oldFull,
 					existingImg.Path,
 					existingImg.Source,
@@ -678,7 +680,14 @@ func (m *Manager) executeBilibiliDynamicStaged(
 				reuseRel = relStem + localExt
 			}
 		}
-		if !isConflict && !forceOverwrite && hasSameSource {
+		localImgSuspectedPH := false
+		if hasSameSource {
+			if localFull, rErr := library.ResolveItemPath(previous.ItemDir, localImg.Path); rErr == nil {
+				slotIsGIF := isGIFSlot || localImg.GIF || site.URLExplicitlyNamesGIFImage(localImg.Source)
+				localImgSuspectedPH = site.LooksLikeExpiredPlaceholderImageFileForSite(site.Bilibili, localFull, firstNonEmptyStr(imgURL, localImg.Source), img.Width, img.Height, slotIsGIF)
+			}
+		}
+		if !isConflict && !forceOverwrite && hasSameSource && !localImgSuspectedPH {
 			shouldUpgrade := false
 			if localFull, rErr := library.ResolveItemPath(previous.ItemDir, localImg.Path); rErr == nil {
 				shouldUpgrade = ShouldUpgradeLocalImageSlot(
@@ -719,9 +728,9 @@ func (m *Manager) executeBilibiliDynamicStaged(
 				if isStopError(dlErr) || isStorageError(dlErr) || ctx.Err() != nil {
 					return dlErr
 				}
-				// Invariant #3 & lossless upgrade safety: reuse verified local image on
+				// Invariant #3 & lossless upgrade safety: reuse verified non-placeholder local image on
 				// mixed V2 edits when CDN expired or when an upgrade candidate fails/downgrades!
-				if hasSameSource && !forceOverwrite {
+				if hasSameSource && !localImgSuspectedPH && !forceOverwrite {
 					if copied, cErr := copyLocalMediaToStageAs(previous, localImg.Path, reuseRel, "image", stageDir); cErr == nil {
 						still = *copied
 						reusedStill = true

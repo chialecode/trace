@@ -33,12 +33,13 @@ func (m *Manager) SetImageCDNFallbackProviders(providers []site.PublicImageCDNPr
 	m.mu.Unlock()
 }
 
-func (m *Manager) imageCDNFallbackConfig(allowLocalhost bool, userAgent string) site.PublicImageCDNFallbackConfig {
+func (m *Manager) imageCDNFallbackConfig(siteID site.ID, allowLocalhost bool, userAgent string) site.PublicImageCDNFallbackConfig {
 	m.mu.Lock()
 	providers := append([]site.PublicImageCDNProvider(nil), m.cdnFallbackProviders...)
 	wrap := m.mediaWrap
 	m.mu.Unlock()
 	return site.PublicImageCDNFallbackConfig{
+		Site:           siteID,
 		Providers:      providers,
 		AllowLocalhost: allowLocalhost,
 		WrapTransport:  wrap,
@@ -111,10 +112,9 @@ func isOwnedImageCandidate(t *Task, itemDir string, previous library.ItemMetadat
 
 // findExistingValidImageSlot checks both previous.Media and owned files in itemDir
 // on disk for an already-saved regular image matching relStem that is NOT a known
-// expired/deleted placeholder image and passes validation. Legacy placeholder GIFs
-// saved by older builds are removed so they are never mistaken for valid images,
-// whereas genuine valid images on disk are ALWAYS preserved and never overwritten,
-// and unowned user files remain untouched so claimTaskFile enforces INV-09.
+// expired/deleted placeholder image and passes validation. It NEVER deletes files
+// on disk; callers that want to replace a suspected local placeholder safely should
+// use findExistingValidImageSlotWithSuspected + quarantineSuspectedPlaceholderFile.
 func (m *Manager) findExistingValidImageSlot(
 	t *Task,
 	itemDir string,
@@ -126,9 +126,33 @@ func (m *Manager) findExistingValidImageSlot(
 	width, height int,
 	isGIFSlot bool,
 ) (*library.MediaFile, bool) {
+	kept, _, ok := m.findExistingValidImageSlotWithSuspected(t, itemDir, previous, exists, role, relStem, hintURL, width, height, isGIFSlot)
+	return kept, ok
+}
+
+// findExistingValidImageSlotWithSuspected checks both previous.Media and owned files
+// in itemDir on disk for an already-saved regular image matching relStem.
+//
+// Genuine valid images on disk are ALWAYS preserved and returned with ok=true.
+// If an owned local file matches the site-scoped expired placeholder heuristic, it
+// is NEVER deleted here; instead it is returned as suspected so the caller can
+// quarantine it under ".trace-quarantine-<ts>-<token>/" before refetching and only
+// delete the quarantined copy after a replacement has been verified valid.
+func (m *Manager) findExistingValidImageSlotWithSuspected(
+	t *Task,
+	itemDir string,
+	previous library.ItemMetadata,
+	exists bool,
+	role string,
+	relStem string,
+	hintURL string,
+	width, height int,
+	isGIFSlot bool,
+) (*library.MediaFile, *suspectedLocalImage, bool) {
 	if t != nil && t.ForceOverwrite {
-		return nil, false
+		return nil, nil, false
 	}
+	siteID := effectiveImageSiteID(t, previous)
 	stem := trimKnownImageExt(relStem)
 	matchesStem := func(p string) bool {
 		if p == relStem || p == stem {
@@ -137,6 +161,7 @@ func (m *Manager) findExistingValidImageSlot(
 		return strings.HasPrefix(p, stem+".")
 	}
 
+	var suspected *suspectedLocalImage
 	if exists {
 		for _, mf := range previous.Media {
 			if mf.Role != role || !matchesStem(mf.Path) {
@@ -145,15 +170,24 @@ func (m *Manager) findExistingValidImageSlot(
 			full, rErr := library.ResolveItemPath(itemDir, mf.Path)
 			if rErr == nil {
 				checkURL := firstNonEmptyStr(hintURL, mf.Source)
-				if site.LooksLikeExpiredPlaceholderImageFile(full, checkURL, width, height, isGIFSlot) {
-					_ = os.Remove(full)
+				slotIsGIF := isGIFSlot || mf.GIF || notePageGIFForPath(previous, mf.Path) || site.URLExplicitlyNamesGIFImage(mf.Source)
+				if site.LooksLikeExpiredPlaceholderImageFileForSite(siteID, full, checkURL, width, height, slotIsGIF) {
+					if suspected == nil {
+						cp := mf
+						suspected = &suspectedLocalImage{
+							rel:         mf.Path,
+							full:        full,
+							prevMeta:    cp,
+							hasPrevMeta: true,
+						}
+					}
 					continue
 				}
-				if _, sz, sha, ok := site.ValidateExistingImageFile(full, checkURL, width, height, isGIFSlot); ok {
+				if _, sz, sha, ok := site.ValidateExistingImageFileForSite(siteID, full, checkURL, width, height, slotIsGIF); ok {
 					cp := mf
 					cp.Bytes = sz
 					cp.SHA256 = sha
-					if (t != nil && t.Site == string(site.Weibo)) || previous.Site == string(site.Weibo) {
+					if siteID == site.Weibo {
 						if dw, dh, dOK := DecodeImageDimensions(full); dOK {
 							cp.Width = dw
 							cp.Height = dh
@@ -165,24 +199,24 @@ func (m *Manager) findExistingValidImageSlot(
 					if cp.Height == 0 && height > 0 {
 						cp.Height = height
 					}
-					return &cp, true
+					return &cp, nil, true
 				}
 				if library.VerifyMediaFile(itemDir, mf, true) && !fileLooksLikeDisguisedText(full) {
 					cp := mf
-					return &cp, true
+					return &cp, nil, true
 				}
 			}
 			// Preserve remote/export mode where completed files were already uploaded and removed.
 			if m.lib != nil && m.lib.AllowMovedFiles() && mf.Bytes > 0 && mf.SHA256 != "" && rErr == nil {
 				if _, statErr := os.Stat(full); os.IsNotExist(statErr) {
 					cp := mf
-					return &cp, true
+					return &cp, nil, true
 				}
 			}
 		}
 	} else {
 		if dirInfo, err := os.Stat(itemDir); err != nil || !dirInfo.IsDir() {
-			return nil, false
+			return nil, nil, false
 		}
 	}
 
@@ -201,6 +235,14 @@ func (m *Manager) findExistingValidImageSlot(
 	}
 	var diskMedia []library.MediaFile
 	var diskLoaded bool
+	findDiskMedia := func(rel string) (library.MediaFile, bool) {
+		for _, mf := range diskMedia {
+			if taskFileIdentity(mf.Path) == taskFileIdentity(rel) {
+				return mf, true
+			}
+		}
+		return library.MediaFile{}, false
+	}
 	for _, rel := range relCandidates {
 		candQuick := filepath.Join(itemDir, filepath.FromSlash(rel))
 		if fi, lErr := os.Lstat(candQuick); lErr != nil || !fi.Mode().IsRegular() {
@@ -213,16 +255,27 @@ func (m *Manager) findExistingValidImageSlot(
 		if rErr != nil {
 			continue
 		}
-		if site.LooksLikeExpiredPlaceholderImageFile(full, hintURL, width, height, isGIFSlot) {
+		diskMF, hasDiskMF := findDiskMedia(rel)
+		checkURL := firstNonEmptyStr(hintURL, diskMF.Source)
+		slotIsGIF := isGIFSlot || notePageGIFForPath(previous, rel) || (hasDiskMF && (diskMF.GIF || site.URLExplicitlyNamesGIFImage(diskMF.Source)))
+		if site.LooksLikeExpiredPlaceholderImageFileForSite(siteID, full, checkURL, width, height, slotIsGIF) {
+			if suspected == nil {
+				suspected = &suspectedLocalImage{
+					rel:         rel,
+					full:        full,
+					prevMeta:    diskMF,
+					hasPrevMeta: hasDiskMF,
+				}
+			}
 			continue
 		}
-		if _, sz, sha, ok := site.ValidateExistingImageFile(full, hintURL, width, height, isGIFSlot); ok {
+		if _, sz, sha, ok := site.ValidateExistingImageFileForSite(siteID, full, checkURL, width, height, slotIsGIF); ok {
 			src := ""
 			if role == "cover" || strings.HasPrefix(strings.ToLower(hintURL), "https://") {
 				src = sanitizeStoredURL(hintURL)
 			}
 			outW, outH := width, height
-			if (t != nil && t.Site == string(site.Weibo)) || previous.Site == string(site.Weibo) {
+			if siteID == site.Weibo {
 				if dw, dh, dOK := DecodeImageDimensions(full); dOK {
 					outW, outH = dw, dh
 				}
@@ -235,16 +288,49 @@ func (m *Manager) findExistingValidImageSlot(
 				Source: src,
 				Width:  outW,
 				Height: outH,
-			}, true
+				GIF:    slotIsGIF,
+			}, nil, true
 		}
 	}
-	return nil, false
+	return nil, suspected, false
 }
 
-// preserveValidPreviousImages retains any valid non-placeholder image/cover entries
-// from previous.Media (and previous.NotePages when current notePages is empty, e.g.
-// when a retweet's origin post was later deleted on the site) whose stem was not
-// replaced by a newly verified file in mediaFiles.
+func validatePreservableImageFileOnDisk(filePath string) (size int64, shaHex string, ok bool) {
+	info, err := os.Lstat(filePath)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return 0, "", false
+	}
+	if info.Size() <= 0 || info.Size() > site.DefaultMaxImageBytes {
+		return 0, "", false
+	}
+	if fileLooksLikeDisguisedText(filePath) {
+		return 0, "", false
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		return 0, "", false
+	}
+	var head [64]byte
+	nHead, _ := io.ReadFull(f, head[:])
+	_ = f.Close()
+	if nHead <= 0 {
+		return 0, "", false
+	}
+	if _, magicOK := site.SniffImageMagicBytes(head[:nHead]); !magicOK {
+		return 0, "", false
+	}
+	sha, sz, hErr := hashFileSHA256(filePath)
+	if hErr != nil || sz <= 0 {
+		return 0, "", false
+	}
+	return sz, sha, true
+}
+
+// preserveValidPreviousImages retains any unreplaced image/cover entries from
+// previous.Media (and previous.NotePages when current notePages is empty, e.g.
+// when a retweet's origin post was later deleted on the site, or when refetch
+// of a suspected placeholder failed and the original file was preserved on disk)
+// whose stem was not replaced by a newly verified file in mediaFiles.
 func preserveValidPreviousImages(
 	itemDir string,
 	previous library.ItemMetadata,
@@ -255,32 +341,45 @@ func preserveValidPreviousImages(
 	if !exists || len(previous.Media) == 0 {
 		return mediaFiles, notePages
 	}
+	siteID := site.ID(strings.ToLower(strings.TrimSpace(previous.Site)))
 	coveredPaths := make(map[string]bool, len(mediaFiles))
 	coveredStems := make(map[string]bool, len(mediaFiles))
+	videoCoveredStems := make(map[string]bool)
 	for _, mf := range mediaFiles {
 		coveredPaths[mf.Path] = true
 		if mf.Role == "image" || mf.Role == "cover" || mf.Role == "image_nowm" {
 			coveredStems[mf.Role+":"+trimKnownImageExt(mf.Path)] = true
 		}
+		if mf.Role == "video" {
+			videoCoveredStems[trimKnownImageExt(mf.Path)] = true
+		}
+	}
+	for _, pg := range notePages {
+		if strings.TrimSpace(pg.Video) != "" {
+			videoCoveredStems[trimKnownImageExt(pg.Video)] = true
+		}
 	}
 
 	var keptImagePaths map[string]bool
+	keptByRoleStem := make(map[string]library.MediaFile)
 	for _, old := range previous.Media {
 		if old.Role != "image" && old.Role != "cover" && old.Role != "image_nowm" {
 			continue
 		}
-		stemKey := old.Role + ":" + trimKnownImageExt(old.Path)
+		rawStem := trimKnownImageExt(old.Path)
+		stemKey := old.Role + ":" + rawStem
 		if coveredPaths[old.Path] || coveredStems[stemKey] {
+			continue
+		}
+		if old.Role == "image" && videoCoveredStems[rawStem] {
 			continue
 		}
 		full, rErr := library.ResolveItemPath(itemDir, old.Path)
 		if rErr != nil {
 			continue
 		}
-		if site.LooksLikeExpiredPlaceholderImageFile(full, old.Source, old.Width, old.Height, old.GIF) {
-			continue
-		}
-		if _, sz, sha, ok := site.ValidateExistingImageFile(full, old.Source, old.Width, old.Height, old.GIF); ok {
+		slotIsGIF := old.GIF || notePageGIFForPath(previous, old.Path) || site.URLExplicitlyNamesGIFImage(old.Source)
+		if _, sz, sha, ok := site.ValidateExistingImageFileForSite(siteID, full, old.Source, old.Width, old.Height, slotIsGIF); ok {
 			cp := old
 			cp.Bytes = sz
 			cp.SHA256 = sha
@@ -293,6 +392,30 @@ func preserveValidPreviousImages(
 			mediaFiles = append(mediaFiles, cp)
 			coveredPaths[cp.Path] = true
 			coveredStems[stemKey] = true
+			keptByRoleStem[stemKey] = cp
+			if keptImagePaths == nil {
+				keptImagePaths = make(map[string]bool)
+			}
+			keptImagePaths[cp.Path] = true
+			continue
+		}
+		// Even when an unreplaced local image file matched the placeholder heuristic,
+		// refetch did not produce a verified replacement — keep both the original file
+		// and its manifest registration intact (missing reason is already recorded).
+		if sz, sha, ok := validatePreservableImageFileOnDisk(full); ok {
+			cp := old
+			cp.Bytes = sz
+			cp.SHA256 = sha
+			if previous.Site == string(site.Douyin) || previous.Site == string(site.Weibo) || previous.Site == string(site.X) {
+				if dw, dh, dOK := DecodeImageDimensions(full); dOK {
+					cp.Width = dw
+					cp.Height = dh
+				}
+			}
+			mediaFiles = append(mediaFiles, cp)
+			coveredPaths[cp.Path] = true
+			coveredStems[stemKey] = true
+			keptByRoleStem[stemKey] = cp
 			if keptImagePaths == nil {
 				keptImagePaths = make(map[string]bool)
 			}
@@ -304,6 +427,7 @@ func preserveValidPreviousImages(
 			mediaFiles = append(mediaFiles, cp)
 			coveredPaths[cp.Path] = true
 			coveredStems[stemKey] = true
+			keptByRoleStem[stemKey] = cp
 			if keptImagePaths == nil {
 				keptImagePaths = make(map[string]bool)
 			}
@@ -317,8 +441,94 @@ func preserveValidPreviousImages(
 				notePages = append(notePages, pg)
 			}
 		}
+	} else if len(notePages) > 0 && len(keptByRoleStem) > 0 {
+		prevByIdx := make(map[int]library.NotePageRecord, len(previous.NotePages))
+		for i, pg := range previous.NotePages {
+			idx := pg.Index
+			if idx <= 0 {
+				idx = i + 1
+			}
+			prevByIdx[idx] = pg
+		}
+		for i := range notePages {
+			pg := &notePages[i]
+			idx := pg.Index
+			if idx <= 0 {
+				idx = i + 1
+			}
+			prevPG, hasPrevPG := prevByIdx[idx]
+			if pg.Image == "" && pg.Video == "" && !strings.EqualFold(pg.Kind, "video") {
+				var candMF library.MediaFile
+				found := false
+				if hasPrevPG && prevPG.Image != "" {
+					if mf, ok := keptByRoleStem["image:"+trimKnownImageExt(prevPG.Image)]; ok {
+						candMF, found = mf, true
+					}
+				}
+				if !found {
+					if mf, ok := keptByRoleStem["image:"+trimKnownImageExt(formatPageImageStem(idx))]; ok {
+						candMF, found = mf, true
+					}
+				}
+				if found {
+					pg.Image = candMF.Path
+					if candMF.Width > 0 {
+						pg.Width = candMF.Width
+					}
+					if candMF.Height > 0 {
+						pg.Height = candMF.Height
+					}
+				}
+			}
+			if pg.Cover == "" && strings.EqualFold(pg.Kind, "video") {
+				var candMF library.MediaFile
+				found := false
+				if hasPrevPG && prevPG.Cover != "" {
+					if mf, ok := keptByRoleStem["cover:"+trimKnownImageExt(prevPG.Cover)]; ok {
+						candMF, found = mf, true
+					}
+				}
+				if !found {
+					if mf, ok := keptByRoleStem["cover:"+trimKnownImageExt(formatPageImageStem(idx))]; ok {
+						candMF, found = mf, true
+					}
+				}
+				if found {
+					pg.Cover = candMF.Path
+				}
+			}
+			if pg.NoWatermark == "" && pg.Image != "" {
+				if mf, ok := keptByRoleStem["image_nowm:"+trimKnownImageExt(pg.Image)+"_nowm"]; ok {
+					pg.NoWatermark = mf.Path
+				}
+			}
+		}
 	}
 	return mediaFiles, notePages
+}
+
+func formatPageImageStem(pageIdx int) string {
+	if pageIdx < 1 {
+		return ""
+	}
+	if pageIdx < 10 {
+		return "images/0" + string(rune('0'+pageIdx))
+	}
+	return "images/" + intToDecimal(pageIdx)
+}
+
+func intToDecimal(v int) string {
+	if v == 0 {
+		return "0"
+	}
+	var buf [20]byte
+	pos := len(buf)
+	for v > 0 {
+		pos--
+		buf[pos] = byte('0' + v%10)
+		v /= 10
+	}
+	return string(buf[pos:])
 }
 
 // preserveValidPreviousImagesForStage applies preserveValidPreviousImages only when
@@ -336,6 +546,7 @@ func preserveValidPreviousImagesForStage(
 		return mediaFiles, notePages
 	}
 	beforeLen := len(mediaFiles)
+	hadNotePages := len(notePages) > 0
 	mediaFiles, notePages = preserveValidPreviousImages(itemDir, previous, true, mediaFiles, notePages)
 	if workDir != "" && workDir != itemDir && len(mediaFiles) > beforeLen {
 		prevWithDir := previous
@@ -366,12 +577,20 @@ func preserveValidPreviousImagesForStage(
 		if len(notePages) > 0 {
 			filteredPages := notePages[:0]
 			for _, pg := range notePages {
-				if pg.Image == "" || keptPaths[pg.Image] {
-					if pg.NoWatermark != "" && !keptPaths[pg.NoWatermark] {
-						pg.NoWatermark = ""
-					}
-					filteredPages = append(filteredPages, pg)
+				if pg.Cover != "" && !keptPaths[pg.Cover] {
+					pg.Cover = ""
 				}
+				if pg.NoWatermark != "" && !keptPaths[pg.NoWatermark] {
+					pg.NoWatermark = ""
+				}
+				if pg.Image != "" && !keptPaths[pg.Image] {
+					if hadNotePages {
+						pg.Image = ""
+						filteredPages = append(filteredPages, pg)
+					}
+					continue
+				}
+				filteredPages = append(filteredPages, pg)
 			}
 			notePages = filteredPages
 		}
@@ -384,6 +603,7 @@ func preserveValidPreviousImagesForStage(
 // verifying strict image magic bytes and non-placeholder status before returning ok=true.
 func (m *Manager) tryPublicImageCDNFallbackToFile(
 	ctx context.Context,
+	siteID site.ID,
 	candidateURLs []string,
 	width, height int,
 	isGIFSlot bool,
@@ -394,7 +614,7 @@ func (m *Manager) tryPublicImageCDNFallbackToFile(
 	if ctx.Err() != nil || len(candidateURLs) == 0 {
 		return 0, "", "", false
 	}
-	cfg := m.imageCDNFallbackConfig(allowLocalhost, userAgent)
+	cfg := m.imageCDNFallbackConfig(siteID, allowLocalhost, userAgent)
 	seen := make(map[string]bool, len(candidateURLs))
 	for _, raw := range candidateURLs {
 		u := strings.TrimSpace(raw)
@@ -416,7 +636,7 @@ func (m *Manager) tryPublicImageCDNFallbackToFile(
 			_ = os.Remove(tempFull)
 			continue
 		}
-		sniffExt, sz, sha, valid := site.ValidateExistingImageFile(tempFull, u, width, height, isGIFSlot)
+		sniffExt, sz, sha, valid := site.ValidateExistingImageFileForSite(siteID, tempFull, u, width, height, isGIFSlot)
 		if !valid {
 			_ = os.Remove(tempFull)
 			continue
@@ -517,10 +737,25 @@ func (m *Manager) downloadBilibiliImageStagedWithUpgrade(
 	rawURL = bilibili.NormalizeImageURL(rawURL)
 	inSwapStage := isSwapStageDir(itemDir)
 	relStem := trimKnownImageExt(relName)
+	var quarantined *quarantinedImageSlot
+	committed := false
+	defer func() {
+		if quarantined != nil && !committed {
+			quarantined.Restore()
+		}
+	}()
 	if !inSwapStage && upgradeTarget == nil {
-		if kept, ok := m.findExistingValidImageSlot(t, itemDir, previous, exists, role, relStem, rawURL, width, height, isGIFSlot); ok {
+		kept, suspected, ok := m.findExistingValidImageSlotWithSuspected(t, itemDir, previous, exists, role, relStem, rawURL, width, height, isGIFSlot)
+		if ok {
 			m.setFileProgress(t, role, kept.Path, "completed", kept.Bytes, kept.Bytes, 0)
 			return kept, nil
+		}
+		if suspected != nil {
+			q, qErr := quarantineSuspectedPlaceholderFile(itemDir, suspected)
+			if qErr != nil {
+				return nil, qErr
+			}
+			quarantined = q
 		}
 	}
 
@@ -549,10 +784,10 @@ func (m *Manager) downloadBilibiliImageStagedWithUpgrade(
 	n, sha, ct, dlErr := m.downloadRange(ctx, spec, []string{rawURL}, tempFull, t)
 	var sniffedExt string
 	if dlErr == nil {
-		if site.LooksLikeExpiredPlaceholderImageFile(tempFull, rawURL, width, height, isGIFSlot) {
+		if site.LooksLikeExpiredPlaceholderImageFileForSite(site.Bilibili, tempFull, rawURL, width, height, isGIFSlot) {
 			_ = os.Remove(tempFull)
 			dlErr = &bilibili.SiteError{Kind: bilibili.ErrKindUnavailable, Message: WeiboImageUnavailableReason}
-			if fbN, fbSHA, fbExt, fbOK := m.tryPublicImageCDNFallbackToFile(ctx, []string{rawURL}, width, height, isGIFSlot, tempFull, allowLocal, bilibili.DefaultUserAgent); fbOK {
+			if fbN, fbSHA, fbExt, fbOK := m.tryPublicImageCDNFallbackToFile(ctx, site.Bilibili, []string{rawURL}, width, height, isGIFSlot, tempFull, allowLocal, bilibili.DefaultUserAgent); fbOK {
 				n, sha, sniffedExt, dlErr = fbN, fbSHA, fbExt, nil
 			}
 		} else {
@@ -566,7 +801,7 @@ func (m *Manager) downloadBilibiliImageStagedWithUpgrade(
 	} else if !isStopError(dlErr) && !isStorageError(dlErr) && ctx.Err() == nil && site.ShouldAttemptImageCDNFallback(dlErr, false) {
 		_ = os.Remove(tempFull)
 		_ = os.Remove(tempFull + ".part")
-		if fbN, fbSHA, fbExt, fbOK := m.tryPublicImageCDNFallbackToFile(ctx, []string{rawURL}, width, height, isGIFSlot, tempFull, allowLocal, bilibili.DefaultUserAgent); fbOK {
+		if fbN, fbSHA, fbExt, fbOK := m.tryPublicImageCDNFallbackToFile(ctx, site.Bilibili, []string{rawURL}, width, height, isGIFSlot, tempFull, allowLocal, bilibili.DefaultUserAgent); fbOK {
 			n, sha, sniffedExt, dlErr = fbN, fbSHA, fbExt, nil
 		}
 	}
@@ -587,7 +822,8 @@ func (m *Manager) downloadBilibiliImageStagedWithUpgrade(
 
 	outW, outH := width, height
 	if upgradeTarget != nil {
-		vExt, vSz, vSHA, nw, nh, ok := VerifyUpgradedImageNotDowngraded(
+		vExt, vSz, vSHA, nw, nh, ok := VerifyUpgradedImageNotDowngradedForSite(
+			site.Bilibili,
 			upgradeTarget.localFull,
 			upgradeTarget.localW,
 			upgradeTarget.localH,
@@ -643,6 +879,10 @@ func (m *Manager) downloadBilibiliImageStagedWithUpgrade(
 			m.removeTempTaskProgress(t, tempRel)
 		}
 		return nil, err
+	}
+	committed = true
+	if quarantined != nil {
+		quarantined.CommitReplaced()
 	}
 	m.removeTempTaskProgress(t, tempRel)
 	m.setFileProgress(t, role, finalRel, "completed", n, n, 0)
@@ -760,7 +1000,20 @@ func VerifyUpgradedImageNotDowngraded(
 	expectedW, expectedH int,
 	isGIFSlot bool,
 ) (ext string, size int64, shaHex string, newW, newH int, ok bool) {
-	sniffExt, sz, sha, valid := site.ValidateExistingImageFile(newFull, candidateURL, expectedW, expectedH, isGIFSlot)
+	return VerifyUpgradedImageNotDowngradedForSite("", localFull, localW, localH, newFull, candidateURL, expectedW, expectedH, isGIFSlot)
+}
+
+// VerifyUpgradedImageNotDowngradedForSite is like VerifyUpgradedImageNotDowngraded
+// with an explicit siteID for site-scoped placeholder heuristics.
+func VerifyUpgradedImageNotDowngradedForSite(
+	siteID site.ID,
+	localFull string,
+	localW, localH int,
+	newFull, candidateURL string,
+	expectedW, expectedH int,
+	isGIFSlot bool,
+) (ext string, size int64, shaHex string, newW, newH int, ok bool) {
+	sniffExt, sz, sha, valid := site.ValidateExistingImageFileForSite(siteID, newFull, candidateURL, expectedW, expectedH, isGIFSlot)
 	if !valid {
 		return "", 0, "", 0, 0, false
 	}

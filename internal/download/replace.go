@@ -144,9 +144,11 @@ func urlHasStaticImageExt(rawURL string) bool {
 }
 
 // IsWeiboLocalPlaceholderImage reports whether a cached Weibo .gif file on disk
-// matches Sina's expired/deleted-image placeholder GIF heuristic (including
-// Signal 2 when the source URL was a static image and Signal 3 for both 480x360
-// landscape and 360x480 portrait single-frame grayscale placeholders).
+// matches Sina's expired/deleted-image placeholder GIF heuristic on a non-GIF
+// slot (including Signal 1/2 when the source URL was a static image and Signal 3
+// for both 480x360 landscape and 360x480 portrait single-frame grayscale
+// placeholders; user-uploaded GIF slots marked with isGIFSlot or a .gif URL are
+// excluded from Signal 3).
 // Uses read-path ancestor caching (data-and-cache.md §3) while always verifying
 // itemDir and every relative path segment fresh.
 func IsWeiboLocalPlaceholderImage(itemDir, relPath, hintURL string, expectedW, expectedH int, isGIFSlot bool) bool {
@@ -159,7 +161,7 @@ func IsWeiboLocalPlaceholderImage(itemDir, relPath, hintURL string, expectedW, e
 		return false
 	}
 	effectiveGIF := isGIFSlot && !urlHasStaticImageExt(hintURL)
-	return site.LooksLikeExpiredPlaceholderImageFile(full, hintURL, expectedW, expectedH, effectiveGIF)
+	return site.LooksLikeExpiredPlaceholderImageFileForSite(site.Weibo, full, hintURL, expectedW, expectedH, effectiveGIF)
 }
 
 // IsWeiboLocalPlaceholderImageInVerifiedDir is like IsWeiboLocalPlaceholderImage
@@ -175,7 +177,7 @@ func IsWeiboLocalPlaceholderImageInVerifiedDir(verifiedItemDir, relPath, hintURL
 		return false
 	}
 	effectiveGIF := isGIFSlot && !urlHasStaticImageExt(hintURL)
-	return site.LooksLikeExpiredPlaceholderImageFile(full, hintURL, expectedW, expectedH, effectiveGIF)
+	return site.LooksLikeExpiredPlaceholderImageFileForSite(site.Weibo, full, hintURL, expectedW, expectedH, effectiveGIF)
 }
 
 func isLocalWeiboPlaceholderMedia(meta library.ItemMetadata, relPath, hintURL string, w, h int, isGIF bool) bool {
