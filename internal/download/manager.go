@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -243,6 +244,8 @@ type Manager struct {
 	manualProbeTasks    map[string]bool
 	activeProbeSite     map[site.ID]string
 	queueOrder          []string
+	activeStageMu       sync.Mutex
+	activeStageDirs     map[string]int
 	wg                  sync.WaitGroup
 }
 
@@ -283,9 +286,16 @@ func NewManager(
 		activeSite:          make(map[string]string),
 		manualProbeTasks:    make(map[string]bool),
 		activeProbeSite:     make(map[site.ID]string),
+		activeStageDirs:     make(map[string]int),
 	}
 	if err := m.initSchema(); err != nil {
 		return nil, err
+	}
+	if lib != nil {
+		lib.SetItemLocker(func(itemKey string) (func(), error) {
+			return m.LockItem(context.Background(), itemKey)
+		})
+		lib.SetStageDirProtector(m.IsStageDirOwnedByTask)
 	}
 	return m, nil
 }
@@ -328,6 +338,186 @@ func (m *Manager) lockItem(ctx context.Context, key string) (func(), error) {
 		releaseRef()
 		return nil, ctx.Err()
 	}
+}
+
+// ItemLockKeyForItemKey maps a canonical or short library item key
+// ("<site>:<kind>:<rawID>") to the exact per-item lock key used by download
+// workers so startup recovery, RebuildIndex, and download swaps serialize on
+// the same lock.
+func ItemLockKeyForItemKey(itemKey string) string {
+	k := strings.TrimSpace(itemKey)
+	if k == "" {
+		return ""
+	}
+	parts := strings.SplitN(k, ":", 3)
+	if len(parts) == 3 {
+		siteName := strings.ToLower(strings.TrimSpace(parts[0]))
+		kind := strings.ToLower(strings.TrimSpace(parts[1]))
+		rawID := strings.TrimSpace(parts[2])
+		switch siteName {
+		case "bilibili":
+			switch kind {
+			case "video":
+				return library.NormalizeRawID("video", rawID)
+			case "dynamic":
+				return "dynamic:" + library.NormalizeRawID("dynamic", rawID)
+			}
+		case "douyin":
+			return "douyin:" + library.NormalizeRawID(kind, rawID)
+		case "weibo":
+			return "weibo:" + strings.ReplaceAll(library.NormalizeRawID(kind, rawID), ":", "_")
+		case "x":
+			return "x:" + library.NormalizeRawID(kind, rawID)
+		}
+		return k
+	}
+	if len(parts) == 2 {
+		kind := strings.ToLower(strings.TrimSpace(parts[0]))
+		rawID := strings.TrimSpace(parts[1])
+		switch kind {
+		case "video":
+			return library.NormalizeRawID("video", rawID)
+		case "dynamic":
+			return "dynamic:" + library.NormalizeRawID("dynamic", rawID)
+		}
+	}
+	return k
+}
+
+// LockItem acquires the downloader's per-item lock for canonical/short itemKey.
+func (m *Manager) LockItem(ctx context.Context, itemKey string) (func(), error) {
+	if m == nil {
+		return func() {}, nil
+	}
+	lockKey := ItemLockKeyForItemKey(itemKey)
+	if lockKey == "" {
+		return func() {}, nil
+	}
+	return m.lockItem(ctx, lockKey)
+}
+
+func canonicalStageDirKey(dir string) string {
+	clean := filepath.Clean(strings.TrimSpace(dir))
+	if clean == "" || clean == "." {
+		return ""
+	}
+	if os.PathSeparator == '\\' {
+		return strings.ToLower(clean)
+	}
+	return clean
+}
+
+func (m *Manager) trackActiveStageDir(stageDir string) func() {
+	if m == nil {
+		return func() {}
+	}
+	key := canonicalStageDirKey(stageDir)
+	if key == "" {
+		return func() {}
+	}
+	m.activeStageMu.Lock()
+	if m.activeStageDirs == nil {
+		m.activeStageDirs = make(map[string]int)
+	}
+	m.activeStageDirs[key]++
+	m.activeStageMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.activeStageMu.Lock()
+			if m.activeStageDirs[key] <= 1 {
+				delete(m.activeStageDirs, key)
+			} else {
+				m.activeStageDirs[key]--
+			}
+			m.activeStageMu.Unlock()
+		})
+	}
+}
+
+// IsStageDirOwnedByTask reports whether stageDir inside itemDir currently
+// belongs to an active worker in memory or to a queued/running/paused task's
+// persisted staging ownership records in download_tasks (issue #280 / #291).
+func (m *Manager) IsStageDirOwnedByTask(itemDir, stageDir string) bool {
+	if m == nil {
+		return false
+	}
+	cleanStage := filepath.Clean(strings.TrimSpace(stageDir))
+	stageBase := filepath.Base(cleanStage)
+	if !strings.HasPrefix(stageBase, library.SwapStageDirPrefix) {
+		return false
+	}
+	key := canonicalStageDirKey(cleanStage)
+	m.activeStageMu.Lock()
+	active := m.activeStageDirs[key] > 0
+	m.activeStageMu.Unlock()
+	if active {
+		return true
+	}
+	if m.db == nil {
+		return false
+	}
+	rows, err := m.db.Query(`
+		SELECT item_dir, files_json
+		FROM download_tasks
+		WHERE status IN ('queued', 'running', 'paused')
+	`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+
+	inOrSameStage := func(dir string) bool {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			return false
+		}
+		dir = filepath.Clean(dir)
+		if sameTaskDir(dir, cleanStage) {
+			return true
+		}
+		_, err := library.EnsureWithinRoot(cleanStage, dir)
+		return err == nil
+	}
+
+	for rows.Next() {
+		var tDir, filesJSON string
+		if scanErr := rows.Scan(&tDir, &filesJSON); scanErr != nil {
+			continue
+		}
+		if inOrSameStage(tDir) {
+			return true
+		}
+		if strings.TrimSpace(filesJSON) == "" || filesJSON == "[]" {
+			continue
+		}
+		var files []TaskFileProgress
+		if uErr := json.Unmarshal([]byte(filesJSON), &files); uErr != nil {
+			continue
+		}
+		for _, f := range files {
+			if !taskFileOwned(f) {
+				continue
+			}
+			if inOrSameStage(f.ItemDir) {
+				return true
+			}
+			slashPath := strings.TrimLeft(filepath.ToSlash(strings.TrimSpace(f.Path)), "/")
+			if slashPath == stageBase || strings.HasPrefix(slashPath, stageBase+"/") || strings.Contains(slashPath, "/"+stageBase+"/") {
+				if tDir == "" || sameTaskDir(tDir, itemDir) || inOrSameStage(tDir) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (m *Manager) recoverItemSwapLocked(itemDir string, meta library.ItemMetadata) (library.SwapRecoveryResult, error) {
+	return library.RecoverInterruptedItemSwapWithOptions(itemDir, meta, library.SwapRecoveryOptions{
+		ProtectStageDir:     m.IsStageDirOwnedByTask,
+		QuarantineUnmatched: true,
+	})
 }
 
 // SetBackoffScale overrides the 1s base retry backoff unit (used by unit tests for fast deterministic retries).

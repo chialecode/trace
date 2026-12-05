@@ -3,6 +3,7 @@ package library
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -383,6 +384,12 @@ func cloneArchiveMetadata(in ItemMetadata) ItemMetadata {
 	return out
 }
 
+// HasInterruptedSwapDirs reports whether itemDir contains any leftover
+// ".trace-prev-*" or ".trace-stage-*" swap subdirectories.
+func HasInterruptedSwapDirs(itemDir string) bool {
+	return hasInterruptedSwapDirs(itemDir)
+}
+
 func hasInterruptedSwapDirs(itemDir string) bool {
 	itemDir = filepath.Clean(strings.TrimSpace(itemDir))
 	if itemDir == "" || itemDir == "." {
@@ -401,33 +408,68 @@ func hasInterruptedSwapDirs(itemDir string) bool {
 	return false
 }
 
+// SwapRecoveryOptions configures RecoverInterruptedItemSwapWithOptions.
+type SwapRecoveryOptions struct {
+	// ProtectStageDir returns true when stageDir belongs to an active or paused
+	// download task (per task ownership records) and must NOT be modified or removed.
+	ProtectStageDir func(itemDir, stageDir string) bool
+	// QuarantineUnmatched moves unmatched/unowned regular files from
+	// ".trace-prev-*" and unowned ".trace-stage-*" directories into a
+	// ".trace-quarantine-<ts>-<token>/" directory instead of deleting them.
+	QuarantineUnmatched bool
+	// Now overrides the UTC timestamp used when creating a quarantine directory.
+	Now time.Time
+}
+
+// SwapRecoveryResult summarizes files restored, quarantined, or protected
+// during interrupted swap recovery.
+type SwapRecoveryResult struct {
+	RestoredFiles  []string
+	QuarantineDir  string
+	Quarantined    []string
+	ProtectedStage []string
+}
+
 // RecoverInterruptedItemSwap inspects itemDir for leftover ".trace-prev-*" and
 // ".trace-stage-*" subdirectories from an interrupted V2 replacement swap.
-// If any file inside ".trace-prev-*" matches a registered file's SHA-256 in meta
-// while the live path in itemDir is missing (or invalid), it restores that file
-// into itemDir before removing ".trace-prev-*" and ".trace-stage-*".
+// Files inside ".trace-prev-*" matching a registered file's SHA-256 in meta are
+// restored when the live path is missing or invalid; unmatched files are
+// quarantined into ".trace-quarantine-<ts>-<token>/" rather than deleted.
 func RecoverInterruptedItemSwap(itemDir string, meta ItemMetadata) error {
+	_, err := RecoverInterruptedItemSwapWithOptions(itemDir, meta, SwapRecoveryOptions{
+		QuarantineUnmatched: true,
+	})
+	return err
+}
+
+// RecoverInterruptedItemSwapWithOptions recovers interrupted ".trace-prev-*"
+// and ".trace-stage-*" swap directories under caller-specified lock/ownership
+// policies. Callers MUST invoke this only when non-concurrent with active swaps
+// (e.g. startup before downloader dispatch, or while holding the downloader's
+// per-item lock).
+func RecoverInterruptedItemSwapWithOptions(itemDir string, meta ItemMetadata, opts SwapRecoveryOptions) (SwapRecoveryResult, error) {
+	var res SwapRecoveryResult
 	itemDir = filepath.Clean(strings.TrimSpace(itemDir))
 	if itemDir == "" || itemDir == "." {
-		return nil
+		return res, nil
 	}
 	info, err := os.Lstat(itemDir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil
+			return res, nil
 		}
-		return err
+		return res, err
 	}
 	if isLinkLike(info.Mode()) || !info.IsDir() {
-		return fmt.Errorf("library: item directory is not a regular directory")
+		return res, fmt.Errorf("library: item directory is not a regular directory")
 	}
 	if err := RejectDirectoryLinks(itemDir); err != nil {
-		return err
+		return res, err
 	}
 
 	entries, err := os.ReadDir(itemDir)
 	if err != nil {
-		return err
+		return res, err
 	}
 	var prevDirs, stageDirs []string
 	for _, d := range entries {
@@ -437,7 +479,7 @@ func RecoverInterruptedItemSwap(itemDir string, meta ItemMetadata) error {
 		}
 		full := filepath.Join(itemDir, name)
 		if isLinkLike(d.Type()) {
-			return fmt.Errorf("library: swap directory %q is a symlink or junction", name)
+			return res, fmt.Errorf("library: swap directory %q is a symlink or junction", name)
 		}
 		if !d.IsDir() {
 			continue
@@ -449,7 +491,7 @@ func RecoverInterruptedItemSwap(itemDir string, meta ItemMetadata) error {
 		}
 	}
 	if len(prevDirs) == 0 && len(stageDirs) == 0 {
-		return nil
+		return res, nil
 	}
 	sort.Strings(prevDirs)
 	sort.Strings(stageDirs)
@@ -477,9 +519,36 @@ func RecoverInterruptedItemSwap(itemDir string, meta ItemMetadata) error {
 		expected[key] = cur
 	}
 
+	var qDirFull string
+	ensureQuarantineDir := func() (string, error) {
+		if qDirFull != "" {
+			return qDirFull, nil
+		}
+		dir, qErr := CreateQuarantineDir(itemDir, opts.Now)
+		if qErr != nil {
+			return "", qErr
+		}
+		qDirFull = dir
+		res.QuarantineDir = filepath.Base(dir)
+		return qDirFull, nil
+	}
+
+	quarantinePath := func(srcFull, relHint string) error {
+		qDir, qErr := ensureQuarantineDir()
+		if qErr != nil {
+			return qErr
+		}
+		qRel, qErr := QuarantineFile(itemDir, qDir, srcFull, relHint)
+		if qErr != nil {
+			return qErr
+		}
+		res.Quarantined = append(res.Quarantined, qRel)
+		return nil
+	}
+
 	for _, prevDir := range prevDirs {
 		if err := RejectDirectoryLinks(prevDir); err != nil {
-			return err
+			return res, err
 		}
 		walkErr := filepath.WalkDir(prevDir, func(path string, d fs.DirEntry, wErr error) error {
 			if wErr != nil {
@@ -496,55 +565,251 @@ func RecoverInterruptedItemSwap(itemDir string, meta ItemMetadata) error {
 				return rErr
 			}
 			relSlash := cleanManifestRel(filepath.ToSlash(rel))
+			logicalRel := relSlash
+			if strings.HasSuffix(strings.ToLower(logicalRel), storage.TempSuffix) {
+				logicalRel = cleanManifestRel(logicalRel[:len(logicalRel)-len(storage.TempSuffix)])
+			}
 			mf, ok := expected[strings.ToLower(relSlash)]
-			if !ok && strings.HasSuffix(strings.ToLower(relSlash), storage.TempSuffix) {
-				trimmed := relSlash[:len(relSlash)-len(storage.TempSuffix)]
-				mf, ok = expected[strings.ToLower(cleanManifestRel(trimmed))]
-			}
-			if !ok || strings.TrimSpace(mf.SHA256) == "" {
-				return nil
+			if !ok && logicalRel != "" {
+				mf, ok = expected[strings.ToLower(logicalRel)]
 			}
 
-			// Keep valid live files untouched; only restore when the live path is missing or invalid.
-			if VerifyMediaFile(itemDir, MediaFile{Path: mf.Path, Bytes: mf.Bytes, SHA256: mf.SHA256}, true) {
-				return nil
-			}
-			if !verifyFileSHA256(path, mf.SHA256) {
-				return nil
+			if ok && strings.TrimSpace(mf.SHA256) != "" {
+				// Keep valid live files untouched; only restore when the live path is missing or invalid.
+				liveValid := VerifyMediaFile(itemDir, MediaFile{Path: mf.Path, Bytes: mf.Bytes, SHA256: mf.SHA256}, true)
+				backupMatchesManifest := verifyFileSHA256(path, mf.SHA256)
+				if !liveValid && backupMatchesManifest {
+					liveFull, err := ResolveItemPath(itemDir, mf.Path)
+					if err != nil {
+						return err
+					}
+					if _, lStatErr := os.Lstat(liveFull); lStatErr == nil {
+						// Live path is occupied by different bytes; do not overwrite live file, quarantine the backup copy.
+						if opts.QuarantineUnmatched {
+							return quarantinePath(path, mf.Path)
+						}
+						return nil
+					} else if !os.IsNotExist(lStatErr) {
+						return lStatErr
+					}
+					if err := os.MkdirAll(filepath.Dir(liveFull), 0o700); err != nil {
+						return err
+					}
+					if err := RejectDirectoryLinks(filepath.Dir(liveFull)); err != nil {
+						return err
+					}
+					if err := os.Rename(path, liveFull); err != nil {
+						return err
+					}
+					res.RestoredFiles = append(res.RestoredFiles, mf.Path)
+					return nil
+				}
+				if liveValid && backupMatchesManifest {
+					// Byte-identical copy of an already intact live file; remove duplicate temp copy safely.
+					_ = os.Remove(path)
+					return nil
+				}
 			}
 
-			liveFull, err := ResolveItemPath(itemDir, mf.Path)
-			if err != nil {
-				return err
+			// Check if backup is byte-identical to an existing regular file at logicalRel.
+			if logicalRel != "" {
+				if liveFull, lErr := ResolveItemPath(itemDir, logicalRel); lErr == nil {
+					if swapFilesHaveSameSHA256(path, liveFull) {
+						_ = os.Remove(path)
+						return nil
+					}
+				}
 			}
-			if err := os.MkdirAll(filepath.Dir(liveFull), 0o700); err != nil {
-				return err
-			}
-			if err := RejectDirectoryLinks(filepath.Dir(liveFull)); err != nil {
-				return err
-			}
-			if err := os.Rename(path, liveFull); err != nil {
-				return err
+
+			// Unmatched file inside .trace-prev-*: NEVER delete when QuarantineUnmatched is enabled.
+			if opts.QuarantineUnmatched {
+				info, sErr := os.Lstat(path)
+				if sErr == nil && info.Mode().IsRegular() && info.Size() == 0 {
+					_ = os.Remove(path)
+					return nil
+				}
+				return quarantinePath(path, logicalRel)
 			}
 			return nil
 		})
 		if walkErr != nil {
-			return walkErr
+			return res, walkErr
 		}
 	}
 
 	var cleanErrs []error
 	for _, dir := range prevDirs {
-		if err := RemoveTempSubdirSafe(itemDir, dir); err != nil {
+		if opts.QuarantineUnmatched {
+			if err := removeEmptyTempSubdirTree(itemDir, dir); err != nil {
+				cleanErrs = append(cleanErrs, err)
+			}
+		} else if err := RemoveTempSubdirSafe(itemDir, dir); err != nil {
 			cleanErrs = append(cleanErrs, err)
 		}
 	}
 	for _, dir := range stageDirs {
-		if err := RemoveTempSubdirSafe(itemDir, dir); err != nil {
+		if opts.ProtectStageDir != nil && opts.ProtectStageDir(itemDir, dir) {
+			res.ProtectedStage = append(res.ProtectedStage, filepath.Base(dir))
+			continue
+		}
+		if opts.QuarantineUnmatched {
+			if err := RejectDirectoryLinks(dir); err != nil {
+				cleanErrs = append(cleanErrs, err)
+				continue
+			}
+			wErr := filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
+				if walkErr != nil {
+					if os.IsNotExist(walkErr) {
+						return nil
+					}
+					return walkErr
+				}
+				if isLinkLike(d.Type()) {
+					return fmt.Errorf("library: link detected inside swap stage directory")
+				}
+				if d.IsDir() {
+					return nil
+				}
+				fi, sErr := os.Lstat(path)
+				if sErr != nil {
+					if os.IsNotExist(sErr) {
+						return nil
+					}
+					return sErr
+				}
+				if !fi.Mode().IsRegular() {
+					return nil
+				}
+				if fi.Size() == 0 {
+					_ = os.Remove(path)
+					return nil
+				}
+				rel, rErr := filepath.Rel(dir, path)
+				if rErr != nil {
+					return rErr
+				}
+				logicalRel := cleanManifestRel(filepath.ToSlash(rel))
+				for strings.HasSuffix(strings.ToLower(logicalRel), storage.TempSuffix) {
+					logicalRel = cleanManifestRel(logicalRel[:len(logicalRel)-len(storage.TempSuffix)])
+				}
+				if logicalRel != "" {
+					if liveFull, lErr := ResolveItemPath(itemDir, logicalRel); lErr == nil {
+						if swapFilesHaveSameSHA256(path, liveFull) {
+							_ = os.Remove(path)
+							return nil
+						}
+					}
+				}
+				return quarantinePath(path, logicalRel)
+			})
+			if wErr != nil {
+				cleanErrs = append(cleanErrs, wErr)
+				continue
+			}
+			if err := removeEmptyTempSubdirTree(itemDir, dir); err != nil {
+				cleanErrs = append(cleanErrs, err)
+			}
+		} else if err := RemoveTempSubdirSafe(itemDir, dir); err != nil {
 			cleanErrs = append(cleanErrs, err)
 		}
 	}
-	return errors.Join(cleanErrs...)
+	sort.Strings(res.RestoredFiles)
+	sort.Strings(res.Quarantined)
+	sort.Strings(res.ProtectedStage)
+	return res, errors.Join(cleanErrs...)
+}
+
+func swapFilesHaveSameSHA256(a, b string) bool {
+	ia, err := os.Lstat(a)
+	if err != nil || isLinkLike(ia.Mode()) || !ia.Mode().IsRegular() {
+		return false
+	}
+	ib, err := os.Lstat(b)
+	if err != nil || isLinkLike(ib.Mode()) || !ib.Mode().IsRegular() {
+		return false
+	}
+	if ia.Size() != ib.Size() {
+		return false
+	}
+	ha, err := hashFileSHA256Simple(a)
+	if err != nil || ha == "" {
+		return false
+	}
+	hb, err := hashFileSHA256Simple(b)
+	if err != nil || hb == "" {
+		return false
+	}
+	return strings.EqualFold(ha, hb)
+}
+
+func hashFileSHA256Simple(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// removeEmptyTempSubdirTree removes only empty directories inside a
+// ".trace-stage-*" or ".trace-prev-*" directory tree bottom-up without ever
+// deleting any file.
+func removeEmptyTempSubdirTree(itemDir, subDir string) error {
+	itemDir = filepath.Clean(itemDir)
+	subDir = filepath.Clean(subDir)
+	base := filepath.Base(subDir)
+	if !strings.HasPrefix(base, SwapStageDirPrefix) && !strings.HasPrefix(base, SwapPrevDirPrefix) {
+		return fmt.Errorf("library: refusing to clean non-temp directory %q", base)
+	}
+	if _, err := EnsureWithinRoot(itemDir, subDir); err != nil || samePath(itemDir, subDir) {
+		return fmt.Errorf("library: temp directory escapes item directory")
+	}
+	info, err := os.Lstat(subDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if isLinkLike(info.Mode()) || !info.IsDir() {
+		return fmt.Errorf("library: temp directory is not a regular directory")
+	}
+	if err := RejectDirectoryLinks(subDir); err != nil {
+		return err
+	}
+	var dirs []string
+	walkErr := filepath.WalkDir(subDir, func(path string, d fs.DirEntry, wErr error) error {
+		if wErr != nil {
+			if os.IsNotExist(wErr) {
+				return nil
+			}
+			return wErr
+		}
+		if isLinkLike(d.Type()) {
+			return fmt.Errorf("library: link detected in temp directory")
+		}
+		if d.IsDir() {
+			dirs = append(dirs, path)
+		}
+		return nil
+	})
+	if walkErr != nil {
+		return walkErr
+	}
+	sort.Slice(dirs, func(i, j int) bool {
+		return len(dirs[i]) > len(dirs[j])
+	})
+	var errs []error
+	for _, d := range dirs {
+		if rErr := os.Remove(d); rErr != nil && !os.IsNotExist(rErr) {
+			errs = append(errs, rErr)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // RemoveTempSubdirSafe removes regular files and empty subdirectories inside a
@@ -614,6 +879,96 @@ func RemoveTempSubdirSafe(itemDir, subDir string) error {
 	return errors.Join(errs...)
 }
 
+func (s *Store) isStageDirOwnedInDB(itemDir, stageDir string) bool {
+	if s == nil || s.db == nil {
+		return false
+	}
+	cleanStage := filepath.Clean(strings.TrimSpace(stageDir))
+	stageBase := filepath.Base(cleanStage)
+	if !strings.HasPrefix(stageBase, SwapStageDirPrefix) {
+		return false
+	}
+	rows, err := s.db.Query(`
+		SELECT item_dir, files_json
+		FROM download_tasks
+		WHERE status IN ('queued', 'running', 'paused')
+	`)
+	if err != nil {
+		// Table may not exist yet on fresh databases opened before download.NewManager.
+		return false
+	}
+	defer rows.Close()
+
+	type taskFileOwnership struct {
+		Path            string `json:"path"`
+		ItemDir         string `json:"itemDir,omitempty"`
+		DownloadedBytes int64  `json:"downloadedBytes"`
+		TotalBytes      int64  `json:"totalBytes"`
+		SHA256          string `json:"sha256,omitempty"`
+		Owned           bool   `json:"owned,omitempty"`
+	}
+	isOwned := func(f taskFileOwnership) bool {
+		return f.Owned || f.SHA256 != "" || (f.DownloadedBytes > 0 && f.TotalBytes >= f.DownloadedBytes)
+	}
+	inOrSameStage := func(dir string) bool {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			return false
+		}
+		dir = filepath.Clean(dir)
+		if samePath(dir, cleanStage) {
+			return true
+		}
+		_, err := EnsureWithinRoot(cleanStage, dir)
+		return err == nil
+	}
+
+	for rows.Next() {
+		var tDir, filesJSON string
+		if scanErr := rows.Scan(&tDir, &filesJSON); scanErr != nil {
+			continue
+		}
+		if inOrSameStage(tDir) {
+			return true
+		}
+		if strings.TrimSpace(filesJSON) == "" || filesJSON == "[]" {
+			continue
+		}
+		var files []taskFileOwnership
+		if uErr := json.Unmarshal([]byte(filesJSON), &files); uErr != nil {
+			continue
+		}
+		for _, f := range files {
+			if !isOwned(f) {
+				continue
+			}
+			if inOrSameStage(f.ItemDir) {
+				return true
+			}
+			slashPath := strings.TrimLeft(filepath.ToSlash(strings.TrimSpace(f.Path)), "/")
+			if slashPath == stageBase || strings.HasPrefix(slashPath, stageBase+"/") || strings.Contains(slashPath, "/"+stageBase+"/") {
+				if tDir == "" || samePath(tDir, itemDir) || inOrSameStage(tDir) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (s *Store) isStageDirProtected(itemDir, stageDir string) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	protector := s.stageDirProtector
+	s.mu.RUnlock()
+	if protector != nil && protector(itemDir, stageDir) {
+		return true
+	}
+	return s.isStageDirOwnedInDB(itemDir, stageDir)
+}
+
 func (s *Store) recoverInterruptedSwapsLocked() error {
 	rows, err := s.db.Query(`SELECT item_dir, json_data FROM library_items WHERE item_dir != ''`)
 	if err != nil {
@@ -643,7 +998,10 @@ func (s *Store) recoverInterruptedSwapsLocked() error {
 			continue
 		}
 		meta.ItemDir = filepath.Clean(c.dir)
-		_ = RecoverInterruptedItemSwap(meta.ItemDir, meta)
+		_, _ = RecoverInterruptedItemSwapWithOptions(meta.ItemDir, meta, SwapRecoveryOptions{
+			ProtectStageDir:     s.isStageDirOwnedInDB,
+			QuarantineUnmatched: true,
+		})
 	}
 	return nil
 }

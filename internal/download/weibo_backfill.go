@@ -77,7 +77,7 @@ func (m *Manager) BackfillWeiboNoWMCompanions(
 	if !ok || strings.TrimSpace(meta.ItemDir) == "" {
 		return WeiboBackfillResult{}, nil
 	}
-	_ = library.RecoverInterruptedItemSwap(meta.ItemDir, meta)
+	_, _ = m.recoverItemSwapLocked(meta.ItemDir, meta)
 	meta, ok, err = m.lib.GetItem(cleanKey)
 	if err != nil || !ok || strings.TrimSpace(meta.ItemDir) == "" {
 		return WeiboBackfillResult{}, err
@@ -182,7 +182,9 @@ func (m *Manager) BackfillWeiboNoWMCompanions(
 	if err := os.MkdirAll(stageDir, 0o700); err != nil {
 		return res, wrapWeiboBackfillStorageErr(err)
 	}
+	untrackStage := m.trackActiveStageDir(stageDir)
 	defer func() {
+		untrackStage()
 		_ = library.RemoveTempSubdirSafe(meta.ItemDir, stageDir)
 	}()
 

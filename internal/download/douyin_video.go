@@ -1072,7 +1072,9 @@ func (m *Manager) executeDouyinVideoStaged(
 	if err := os.MkdirAll(stageDir, 0o700); err != nil {
 		return err
 	}
+	untrackStage := m.trackActiveStageDir(stageDir)
 	defer func() {
+		untrackStage()
 		_ = library.RemoveTempSubdirSafe(itemDir, stageDir)
 	}()
 

@@ -398,6 +398,15 @@ type AppService interface {
 	PublishFeedSeen(subID string)
 }
 
+// QuarantineNoticeService defines read/dismiss/reveal operations for item-internal
+// quarantine notices surfaced on Tasks › 待处理.
+type QuarantineNoticeService interface {
+	ListQuarantineNotices() ([]QuarantineNoticeDTO, error)
+	PendingQuarantineNoticeCount() int
+	DismissQuarantineNotice(id string) error
+	RevealQuarantineNoticeDir(id string) error
+}
+
 // BackendAPI composes all TRACE domain service interfaces for the UI layer.
 type BackendAPI interface {
 	AuthService
@@ -417,6 +426,7 @@ type BackendAPI interface {
 	SubscriptionTransferService
 	TransferService
 	ConflictService
+	QuarantineNoticeService
 }
 
 var _ BackendAPI = (*Backend)(nil)

@@ -101,6 +101,8 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 		return report, err
 	}
 	walkHook := s.onRebuildWalk
+	deferSwapRecovery := s.deferSwapRecovery
+	itemLocker := s.itemLocker
 	s.mu.RUnlock()
 
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
@@ -152,6 +154,9 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 				return nil
 			}
 			if d.IsDir() {
+				if storage.IsTempName(d.Name()) {
+					return filepath.SkipDir
+				}
 				return nil
 			}
 			if !strings.EqualFold(d.Name(), "item.json") {
@@ -196,9 +201,26 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 			prevStatus := meta.Status
 			prevTotalBytes := meta.TotalBytes
 			missing, totalBytes, missingPaths := verifyItemFilesDetail(meta.ItemDir, &meta, checkHash)
-			if missing && hasInterruptedSwapDirs(meta.ItemDir) {
-				_ = RecoverInterruptedItemSwap(meta.ItemDir, meta)
-				missing, totalBytes, missingPaths = verifyItemFilesDetail(meta.ItemDir, &meta, checkHash)
+			if checkHash && !deferSwapRecovery && missing && hasInterruptedSwapDirs(meta.ItemDir) {
+				var unlock func()
+				locked := true
+				if itemLocker != nil {
+					if u, lErr := itemLocker(meta.ItemKey); lErr == nil {
+						unlock = u
+					} else {
+						locked = false
+					}
+				}
+				if locked {
+					_, _ = RecoverInterruptedItemSwapWithOptions(meta.ItemDir, meta, SwapRecoveryOptions{
+						ProtectStageDir:     s.isStageDirProtected,
+						QuarantineUnmatched: true,
+					})
+					if unlock != nil {
+						unlock()
+					}
+					missing, totalBytes, missingPaths = verifyItemFilesDetail(meta.ItemDir, &meta, checkHash)
+				}
 			}
 			meta.TotalBytes = totalBytes
 			diskWriteNeeded := false
@@ -482,6 +504,9 @@ func (s *Store) AddLibraryRoot(selectedDir string) (AddRootReport, error) {
 			return nil
 		}
 		if d.IsDir() {
+			if storage.IsTempName(d.Name()) {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		if !strings.EqualFold(d.Name(), "item.json") {

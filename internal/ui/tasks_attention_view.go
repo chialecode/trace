@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/chialecode/trace/internal/download"
+	"github.com/chialecode/trace/internal/service"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -47,11 +48,13 @@ func (a *App) renderTasksAttentionView(c *ui.Context) {
 	conflicts := a.CacheConflicts
 	retryable := a.retryableDownloadTasks()
 	recentIncidents := a.recentLiveIncidentSessions()
+	quarantineNotices := a.QuarantineNotices
 
 	dlN := len(retryable)
 	confN := len(conflicts)
 	incN := len(recentIncidents)
-	hasAny := dlN > 0 || confN > 0 || incN > 0
+	qN := len(quarantineNotices)
+	hasAny := dlN > 0 || confN > 0 || incN > 0 || qN > 0
 	activeTab := a.effectiveTasksAttentionTabWithCounts(dlN, confN, incN)
 
 	scrollState := &a.attentionDownloadsScroll
@@ -98,6 +101,13 @@ func (a *App) renderTasksAttentionView(c *ui.Context) {
 				if a.TaskActionError != "" {
 					renderErrorBanner(c, "", a.TaskActionError, nil)
 				}
+				if a.QuarantineActionError != "" {
+					renderErrorBanner(c, "隔离文件操作错误", a.QuarantineActionError, func() {
+						if OutlinePillButton(c, "关闭", "关闭隔离提醒错误提示").Clicked() {
+							a.QuarantineActionError = ""
+						}
+					})
+				}
 
 				if !hasAny {
 					ui.Column(c).Label("待处理空状态").FillWidth().Padding(48, 16).AlignItems(ui.Center).Gap(8).Children(func() {
@@ -109,6 +119,13 @@ func (a *App) renderTasksAttentionView(c *ui.Context) {
 							MaxLines(2)
 					})
 					return
+				}
+
+				if qN > 0 {
+					a.renderAttentionQuarantineNoticesGroup(c, quarantineNotices)
+					if dlN == 0 && confN == 0 && incN == 0 {
+						return
+					}
 				}
 
 				switch activeTab {
@@ -260,6 +277,167 @@ func (a *App) renderAttentionLiveIncidentsGroup(c *ui.Context, sessions []liveIn
 		ui.Column(c).Label("待处理录制异常列表").FillWidth().Gap(10).ClipX().Children(func() {
 			for _, item := range sessions {
 				a.renderLiveIncidentSessionCard(c, item)
+			}
+		})
+	})
+}
+
+func (a *App) refreshQuarantineNotices() {
+	if a.backend == nil {
+		a.QuarantineNotices = nil
+		a.QuarantineNoticePendingCount = 0
+		return
+	}
+	if list, err := a.backend.ListQuarantineNotices(); err == nil {
+		a.QuarantineNotices = list
+	}
+	a.QuarantineNoticePendingCount = a.backend.PendingQuarantineNoticeCount()
+}
+
+func (a *App) effectiveQuarantineNoticeCount() int {
+	if len(a.QuarantineNotices) > 0 {
+		return len(a.QuarantineNotices)
+	}
+	return a.QuarantineNoticePendingCount
+}
+
+func (a *App) dismissQuarantineNoticeAction(id string) {
+	if a.backend == nil || strings.TrimSpace(id) == "" {
+		return
+	}
+	if err := a.backend.DismissQuarantineNotice(id); err != nil {
+		a.backend.LogUserError(err)
+		a.QuarantineActionError = "无法关闭隔离提醒：" + userErrorText(err)
+		return
+	}
+	a.QuarantineActionError = ""
+	a.refreshQuarantineNotices()
+}
+
+func (a *App) revealQuarantineNoticeDirAction(id string) {
+	if a.backend == nil || strings.TrimSpace(id) == "" {
+		return
+	}
+	if err := a.backend.RevealQuarantineNoticeDir(id); err != nil {
+		a.backend.LogUserError(err)
+		a.QuarantineActionError = "无法打开隔离目录：" + userErrorText(err)
+		return
+	}
+	a.QuarantineActionError = ""
+}
+
+func formatQuarantineFilesPreview(files []string) string {
+	if len(files) == 0 {
+		return ""
+	}
+	if len(files) <= 3 {
+		return strings.Join(files, "、")
+	}
+	return fmt.Sprintf("%s 等 %d 个文件", strings.Join(files[:3], "、"), len(files))
+}
+
+func (a *App) renderAttentionQuarantineNoticesGroup(c *ui.Context, notices []service.QuarantineNoticeDTO) {
+	ui.Column(c).Label("待处理分节：已隔离文件提醒").FillWidth().Gap(10).ClipX().Children(func() {
+		ui.Row(c).
+			FillWidth().
+			AlignItems(ui.Center).
+			Justify(ui.SpaceBetween).
+			Gap(8).
+			Wrap().
+			ClipX().
+			Children(func() {
+				ui.Text(c, fmt.Sprintf("已隔离文件提醒（%d）", len(notices))).
+					FontSize(15).
+					FontWeight(600).
+					TextColor(ColorTextMain).
+					SingleLine()
+				ui.Text(c, "仅移入条目内隔离目录，未删除任何文件；点「知道了」只关闭提醒").
+					FontSize(12).
+					TextColor(ColorTextMuted).
+					SingleLine().
+					Shrink(1)
+			})
+
+		ui.Column(c).Label("待处理隔离文件列表").FillWidth().Gap(10).ClipX().Children(func() {
+			for _, item := range notices {
+				notice := item
+				siteID := normalizeSiteIDUI(notice.Site)
+				title := firstNonEmptyStrUI(notice.Title, notice.ItemKey)
+				reason := firstNonEmptyStrUI(notice.Reason, "中断替换残留未匹配文件已移入条目隔离目录（未删除）")
+				filePreview := formatQuarantineFilesPreview(notice.Files)
+
+				ui.Column(c).
+					Label("隔离文件卡片："+notice.ID).
+					FillWidth().
+					Padding(14).
+					Radius(16).
+					Background(ColorBgMain).
+					Border(1, ColorBorder).
+					Gap(8).
+					ClipX().
+					Children(func() {
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).ClipX().Children(func() {
+							ui.Box(c).
+								Label("隔离标签："+notice.ID).
+								Padding(2, 7).
+								Radius(6).
+								Background(ColorWarnBg).
+								Border(1, ui.RGBA(243, 161, 21, 0.35)).
+								Shrink(0).
+								Children(func() {
+									ui.Text(c, "已隔离").FontSize(11).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+								})
+							ui.Text(c, title).
+								FontSize(14).
+								FontWeight(600).
+								TextColor(ColorTextMain).
+								SingleLine().
+								Shrink(1)
+							renderSiteSmallBadgeWithDot(c, siteID, "隔离站点："+notice.ID)
+						})
+
+						ui.Column(c).
+							Label("隔离明细："+notice.ID).
+							FillWidth().
+							Padding(8, 10).
+							Radius(10).
+							Background(ColorBgSecondary).
+							Gap(4).
+							ClipX().
+							Children(func() {
+								ui.Text(c, reason).
+									FontSize(12).
+									LineHeight(LineHeightCompact).
+									TextColor(ColorTextMain).
+									MaxLines(2)
+								detailLine := fmt.Sprintf("隔离目录：%s", notice.QuarantineDir)
+								if filePreview != "" {
+									detailLine += " · " + filePreview
+								}
+								if ts := formatRFC3339Clock(notice.DetectedAt, false); ts != "" {
+									detailLine += " · " + ts
+								}
+								ui.Text(c, detailLine).
+									FontSize(12).
+									LineHeight(LineHeightCompact).
+									TextColor(ColorTextMuted).
+									MaxLines(2)
+							})
+
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().ClipX().Children(func() {
+							if strings.TrimSpace(notice.ItemKey) != "" {
+								if OutlinePillButton(c, "查看本地", "隔离提醒查看本地："+notice.ID).Clicked() {
+									a.openConflictLocalItem(notice.ItemKey)
+								}
+							}
+							if OutlinePillButton(c, "在资源管理器中显示", "隔离提醒显示目录："+notice.ID).Clicked() {
+								a.revealQuarantineNoticeDirAction(notice.ID)
+							}
+							if OutlinePillButton(c, "知道了", "关闭隔离提醒："+notice.ID).Clicked() {
+								a.dismissQuarantineNoticeAction(notice.ID)
+							}
+						})
+					})
 			}
 		})
 	})

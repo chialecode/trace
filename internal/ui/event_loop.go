@@ -76,6 +76,8 @@ func backendEventCoalesceKey(ev service.Event) string {
 		return "cache_queue"
 	case service.EventCacheConflictsChanged:
 		return "cache_conflicts"
+	case service.EventQuarantineNoticesChanged:
+		return "quarantine_notices"
 	case service.EventLiveUpdated:
 		return "live"
 	case service.EventSettingsChanged:
