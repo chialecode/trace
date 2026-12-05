@@ -426,7 +426,7 @@ func (c *Client) FetchImageLimited(ctx context.Context, rawURL string, maxBytes 
 	if int64(len(raw)) > maxBytes {
 		return nil, &SiteError{Kind: ErrKindBadRequest, Message: "图片超过允许的大小上限"}
 	}
-	if site.LooksLikeExpiredPlaceholderImageBytes(raw, u.String(), 0, 0, false) {
+	if site.LooksLikeExpiredPlaceholderImageBytesForSite(site.Bilibili, raw, u.String(), 0, 0, false) {
 		if fbData, ok := c.tryPublicImageCDNFallback(ctx, u.String(), maxBytes); ok {
 			return fbData, nil
 		}
@@ -437,6 +437,7 @@ func (c *Client) FetchImageLimited(ctx context.Context, rawURL string, maxBytes 
 
 func (c *Client) tryPublicImageCDNFallback(ctx context.Context, cleanURL string, maxBytes int64) ([]byte, bool) {
 	fbCfg := site.PublicImageCDNFallbackConfig{
+		Site:            site.Bilibili,
 		Providers:       c.cdnFallbackProviders,
 		AllowLocalhost:  c.allowLocalhost,
 		WrapTransport:   c.fallbackWrap,

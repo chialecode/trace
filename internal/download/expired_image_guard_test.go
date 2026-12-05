@@ -75,7 +75,7 @@ func TestExpiredImagesRecoverViaPublicCDNCacheWithoutLeakingSecrets(t *testing.T
 			w.Header().Set("Content-Length", strconv.Itoa(len(placeholderGIF)))
 			_, _ = w.Write(placeholderGIF)
 
-		case strings.HasSuffix(host, ".sinaimg.cn") && strings.HasSuffix(r.URL.Path, "/001SynthDeadGifSlot.gif"):
+		case strings.HasSuffix(host, ".sinaimg.cn") && (strings.HasSuffix(r.URL.Path, "/001SynthDeadGifSlot.gif") || strings.HasSuffix(r.URL.Path, "/001SynthDeadGifSlot.jpg")):
 			w.Header().Set("Content-Type", "image/gif")
 			w.Header().Set("Content-Length", strconv.Itoa(len(placeholderGIF)))
 			_, _ = w.Write(placeholderGIF)
@@ -211,38 +211,69 @@ func TestExpiredImagesRecoverViaPublicCDNCacheWithoutLeakingSecrets(t *testing.T
 		t.Fatalf("unexpected metaX: ok=%v err=%v status=%q pages=%+v", ok, err, metaX.Status, metaX.NotePages)
 	}
 
-	// (C) Weibo MediaRole="gif" slot returning Sina's 1-frame 480x360 deleted placeholder GIF must be rejected!
-	const midGifDead = "5000000000007102"
-	wbPlanner.setPlan(midGifDead, func(_ int) (site.DownloadPlan, error) {
+	// (C) Weibo non-GIF slot returning Sina's 1-frame 480x360 deleted placeholder GIF (with no fallback hit) must be rejected,
+	// whereas a Weibo MediaRole="gif" slot with a .gif URL MUST NOT be falsely rejected by Signal 3 (#293).
+	const midStaticDead = "5000000000007102"
+	wbPlanner.setPlan(midStaticDead, func(_ int) (site.DownloadPlan, error) {
 		return site.DownloadPlan{
 			Site:       site.Weibo,
-			ItemKey:    "weibo:dynamic:" + midGifDead,
-			TargetID:   midGifDead,
+			ItemKey:    "weibo:dynamic:" + midStaticDead,
+			TargetID:   midStaticDead,
 			Kind:       "image_note",
 			AuthorUID:  "1000000001",
 			AuthorName: "合成博主",
-			Title:      "动图位返回新浪删除占位图",
+			Title:      "静图位返回新浪删除占位图",
 			PubTs:      1763900300,
 			Images: []site.MediaImageAsset{
-				{Index: 1, MediaRole: "gif", Width: 640, Height: 480, ImageURLs: []string{"https://wx1.sinaimg.cn/large/001SynthDeadGifSlot.gif"}},
+				{Index: 1, MediaRole: "image", Width: 640, Height: 480, ImageURLs: []string{"https://wx1.sinaimg.cn/large/001SynthDeadGifSlot.jpg"}},
 			},
 			Media: site.WeiboMediaTransport("TRACE-Test-UA", false),
 		}, nil
 	})
-	tGif, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: midGifDead})
+	tDeadStatic, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: midStaticDead})
 	if err != nil {
-		t.Fatalf("EnqueueWeiboWork(gif dead): %v", err)
+		t.Fatalf("EnqueueWeiboWork(static dead): %v", err)
 	}
-	doneGif := waitForTaskTerminal(t, mgr, tGif.TaskID, 10*time.Second)
-	if doneGif.Status != "partial" {
-		t.Fatalf("dead GIF slot status=%s err=%s, want partial", doneGif.Status, doneGif.ErrorMessage)
+	doneDeadStatic := waitForTaskTerminal(t, mgr, tDeadStatic.TaskID, 10*time.Second)
+	if doneDeadStatic.Status != "partial" {
+		t.Fatalf("dead static slot status=%s err=%s, want partial", doneDeadStatic.Status, doneDeadStatic.ErrorMessage)
 	}
-	metaGif, ok, err := libStore.GetItem("weibo:dynamic:" + midGifDead)
-	if err != nil || !ok || metaGif.Status != "partial" || len(metaGif.Missing) != 1 {
-		t.Fatalf("expected partial missing record on dead GIF slot, got ok=%v err=%v meta=%+v", ok, err, metaGif)
+	metaDeadStatic, ok, err := libStore.GetItem("weibo:dynamic:" + midStaticDead)
+	if err != nil || !ok || metaDeadStatic.Status != "partial" || len(metaDeadStatic.Missing) != 1 {
+		t.Fatalf("expected partial missing record on dead static slot, got ok=%v err=%v meta=%+v", ok, err, metaDeadStatic)
 	}
-	if _, statErr := os.Stat(filepath.Join(metaGif.ItemDir, "images", "01.gif")); !os.IsNotExist(statErr) {
-		t.Fatalf("Sina 480x360 placeholder GIF must NOT be saved on GIF slot (statErr=%v)", statErr)
+	if _, statErr := os.Stat(filepath.Join(metaDeadStatic.ItemDir, "images", "01.gif")); !os.IsNotExist(statErr) {
+		t.Fatalf("Sina 480x360 placeholder GIF must NOT be saved on static image slot (statErr=%v)", statErr)
+	}
+
+	const midGifSlot = "5000000000007104"
+	wbPlanner.setPlan(midGifSlot, func(_ int) (site.DownloadPlan, error) {
+		return site.DownloadPlan{
+			Site:       site.Weibo,
+			ItemKey:    "weibo:dynamic:" + midGifSlot,
+			TargetID:   midGifSlot,
+			Kind:       "image_note",
+			AuthorUID:  "1000000001",
+			AuthorName: "合成博主",
+			Title:      "动图位单帧灰度 GIF 不应被信号 3 误杀",
+			PubTs:      1763900350,
+			Images: []site.MediaImageAsset{
+				{Index: 1, MediaRole: "gif", Width: 480, Height: 360, ImageURLs: []string{"https://wx1.sinaimg.cn/large/001SynthDeadGifSlot.gif"}},
+			},
+			Media: site.WeiboMediaTransport("TRACE-Test-UA", false),
+		}, nil
+	})
+	tGifSlot, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: midGifSlot})
+	if err != nil {
+		t.Fatalf("EnqueueWeiboWork(gif slot): %v", err)
+	}
+	doneGifSlot := waitForTaskTerminal(t, mgr, tGifSlot.TaskID, 10*time.Second)
+	if doneGifSlot.Status != "completed" {
+		t.Fatalf("Weibo GIF slot status=%s err=%s, want completed (Signal 3 must not reject GIF slots)", doneGifSlot.Status, doneGifSlot.ErrorMessage)
+	}
+	metaGifSlot, ok, err := libStore.GetItem("weibo:dynamic:" + midGifSlot)
+	if err != nil || !ok || metaGifSlot.Status != "complete" || len(metaGifSlot.NotePages) != 1 || metaGifSlot.NotePages[0].Image != "images/01.gif" || !metaGifSlot.NotePages[0].GIF {
+		t.Fatalf("unexpected metaGifSlot: ok=%v err=%v meta=%+v", ok, err, metaGifSlot)
 	}
 
 	// (D) HTTP 429 rate-limit and signed Douyin URLs must make ZERO requests to fallback providers.

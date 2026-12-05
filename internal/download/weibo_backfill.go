@@ -356,6 +356,15 @@ func weiboBackfillHasUnresolvedV6Defects(meta library.ItemMetadata) bool {
 	if strings.EqualFold(meta.Kind, "video") || meta.DouyinVideo != nil {
 		return true
 	}
+	unavailableSlot := func(slotItem string) bool {
+		want := strings.ToLower(strings.TrimSpace(slotItem))
+		for _, m := range meta.Missing {
+			if strings.ToLower(strings.TrimSpace(m.Item)) == want && strings.Contains(m.Reason, WeiboImageUnavailableReason) {
+				return true
+			}
+		}
+		return false
+	}
 	mediaByPath := make(map[string]library.MediaFile, len(meta.Media))
 	for _, mf := range meta.Media {
 		if mf.Path != "" {
@@ -365,6 +374,11 @@ func weiboBackfillHasUnresolvedV6Defects(meta library.ItemMetadata) bool {
 			return true
 		}
 		if mf.Role == "image" && IsWeiboLocalPlaceholderImage(meta.ItemDir, mf.Path, mf.Source, mf.Width, mf.Height, mf.GIF) {
+			norm := strings.ToLower(strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(mf.Path)), "images/"))
+			var pageNum int
+			if _, scanErr := fmt.Sscanf(norm, "%d", &pageNum); scanErr == nil && pageNum > 0 && unavailableSlot(fmt.Sprintf("page_%02d", pageNum)) {
+				continue
+			}
 			return true
 		}
 	}
@@ -392,7 +406,11 @@ func weiboBackfillHasUnresolvedV6Defects(meta library.ItemMetadata) bool {
 		return false
 	}
 	if len(meta.NotePages) > 0 {
-		for _, pg := range meta.NotePages {
+		for i, pg := range meta.NotePages {
+			idx := pg.Index
+			if idx <= 0 {
+				idx = i + 1
+			}
 			if pg.Kind == "video" || pg.Video != "" || pg.Cover != "" {
 				return true
 			}
@@ -403,6 +421,9 @@ func weiboBackfillHasUnresolvedV6Defects(meta library.ItemMetadata) bool {
 			isGIFFile := strings.EqualFold(filepath.Ext(pg.Image), ".gif")
 			if isGIFFile {
 				if IsWeiboLocalPlaceholderImage(meta.ItemDir, pg.Image, mf.Source, firstPositiveInt(mf.Width, pg.Width), firstPositiveInt(mf.Height, pg.Height), pg.GIF || mf.GIF) {
+					if unavailableSlot(fmt.Sprintf("page_%02d", idx)) {
+						continue
+					}
 					return true
 				}
 				if !pg.GIF {
@@ -425,6 +446,12 @@ func weiboBackfillHasUnresolvedV6Defects(meta library.ItemMetadata) bool {
 		}
 		isGIFFile := strings.EqualFold(filepath.Ext(mf.Path), ".gif")
 		if isGIFFile {
+			if IsWeiboLocalPlaceholderImage(meta.ItemDir, mf.Path, mf.Source, mf.Width, mf.Height, mf.GIF) {
+				if slotKey := weiboLegacyImageMissingKey(mf.Path); slotKey != "" && unavailableSlot(slotKey) {
+					continue
+				}
+				return true
+			}
 			if !mf.GIF {
 				return true
 			}
@@ -438,6 +465,31 @@ func weiboBackfillHasUnresolvedV6Defects(meta library.ItemMetadata) bool {
 		}
 	}
 	return false
+}
+
+func weiboLegacyImageMissingKey(rel string) string {
+	clean := filepath.ToSlash(strings.TrimSpace(rel))
+	if !strings.HasPrefix(clean, "images/") {
+		return ""
+	}
+	rest := strings.TrimPrefix(clean, "images/")
+	n := 0
+	digits := 0
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		if c < '0' || c > '9' {
+			break
+		}
+		n = n*10 + int(c-'0')
+		digits++
+		if digits > 6 {
+			return ""
+		}
+	}
+	if digits == 0 || n <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("page_%02d", n)
 }
 
 func syncWeiboStaticDiskDimsInMeta(meta *library.ItemMetadata) bool {
@@ -571,7 +623,7 @@ func (m *Manager) stageWeiboOSLargeBackfillSlot(
 			continue
 		}
 		allNetworkFailed = false
-		if site.LooksLikeExpiredPlaceholderImageFile(tempFull, cand, 0, 0, false) {
+		if site.LooksLikeExpiredPlaceholderImageFileForSite(site.Weibo, tempFull, cand, 0, 0, false) {
 			sawNotFound = true
 			if candPath != "" {
 				notFoundPaths[candPath] = true

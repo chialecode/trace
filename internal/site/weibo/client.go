@@ -1274,6 +1274,7 @@ func (c *Client) FetchImageLimited(ctx context.Context, rawURL string, maxBytes 
 	}
 
 	fbCfg := site.PublicImageCDNFallbackConfig{
+		Site:            site.Weibo,
 		Providers:       c.cdnFallbackProviders,
 		AllowLocalhost:  c.allowLocalhost,
 		WrapTransport:   c.fallbackWrap,
@@ -1365,7 +1366,7 @@ func (c *Client) fetchSingleWeiboImage(ctx context.Context, transportSpec site.M
 			Message: "微博图片响应内容疑似伪装页面",
 		}
 	}
-	if site.LooksLikeExpiredPlaceholderImageBytes(data, targetURL, 0, 0, false) {
+	if site.LooksLikeExpiredPlaceholderImageBytesForSite(site.Weibo, data, targetURL, 0, 0, false) {
 		return nil, "", true, &site.Error{
 			Site:    site.Weibo,
 			Kind:    site.ErrKindUnavailable,
