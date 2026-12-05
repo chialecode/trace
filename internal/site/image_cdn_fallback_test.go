@@ -200,12 +200,37 @@ func TestPlaceholderDetectionAndExistingImageValidation(t *testing.T) {
 	anim480 := buildSyntheticGrayPlaceholderGIF480x360(t, 2)
 	realPNG := buildSyntheticColorPNG(t, 64, 64)
 
-	// Single-frame 480x360 grayscale GIF is caught even on a GIF slot or without expected dimensions.
-	if !LooksLikeExpiredPlaceholderImageBytes(placeholder480, "https://wx1.sinaimg.cn/large/001.gif", 0, 0, true) {
-		t.Fatal("expected 1-frame 480x360 grayscale GIF to be flagged as expired placeholder even on GIF slot")
+	// Signal 3 catches 1-frame 480x360 grayscale GIF on Weibo non-GIF slots (even when expected dimensions are unknown).
+	if !LooksLikeExpiredPlaceholderImageBytesForSite(Weibo, placeholder480, "", 0, 0, false) {
+		t.Fatal("expected 1-frame 480x360 grayscale GIF to be flagged as expired placeholder on Weibo non-GIF slot")
+	}
+	if !LooksLikeExpiredPlaceholderImageBytes(placeholder480, "https://wx1.sinaimg.cn/large/001.jpg", 0, 0, false) {
+		t.Fatal("expected 1-frame 480x360 grayscale GIF to be flagged as expired placeholder on Weibo .jpg URL")
+	}
+	// Signal 3 MUST NOT apply to Weibo GIF slots (isGIFSlot=true or .gif source URL) or non-Weibo sites.
+	if LooksLikeExpiredPlaceholderImageBytesForSite(Weibo, placeholder480, "https://wx1.sinaimg.cn/large/001.gif", 0, 0, true) {
+		t.Fatal("Signal 3 must not flag 1-frame 480x360 grayscale GIF on Weibo GIF slot")
+	}
+	if LooksLikeExpiredPlaceholderImageBytesForSite(Weibo, placeholder480, "https://wx1.sinaimg.cn/large/001.gif", 0, 0, false) {
+		t.Fatal("Signal 3 must not flag 1-frame 480x360 grayscale GIF when source URL explicitly names .gif")
+	}
+	for _, otherSite := range []ID{Bilibili, Douyin, X} {
+		if LooksLikeExpiredPlaceholderImageBytesForSite(otherSite, placeholder480, "", 0, 0, false) {
+			t.Fatalf("Signal 3 must not flag 1-frame 480x360 grayscale GIF on non-Weibo site %q", otherSite)
+		}
+		if LooksLikeExpiredPlaceholderImageBytesForSite(otherSite, placeholder480, "https://cdn.example.com/001.gif", 480, 360, false) {
+			t.Fatalf("Signal 3 must not flag matching-dim 480x360 GIF on non-Weibo site %q", otherSite)
+		}
+		// Signal 1 (non-GIF URL) and Signal 2 (dimension mismatch) remain active for non-GIF slots.
+		if !LooksLikeExpiredPlaceholderImageBytesForSite(otherSite, placeholder480, "https://cdn.example.com/001.jpg", 480, 360, false) {
+			t.Fatalf("Signal 1 must remain active for .jpg URL on site %q", otherSite)
+		}
+		if !LooksLikeExpiredPlaceholderImageBytesForSite(otherSite, placeholder480, "", 1080, 1440, false) {
+			t.Fatalf("Signal 2 must remain active for dimension mismatch on site %q", otherSite)
+		}
 	}
 	// Multi-frame 480x360 grayscale animated GIF is NEVER misclassified as placeholder.
-	if LooksLikeExpiredPlaceholderImageBytes(anim480, "https://wx1.sinaimg.cn/large/001.gif", 480, 360, true) {
+	if LooksLikeExpiredPlaceholderImageBytesForSite(Weibo, anim480, "https://wx1.sinaimg.cn/large/001.gif", 480, 360, true) {
 		t.Fatal("genuine multi-frame animated GIF must never be flagged as placeholder")
 	}
 
@@ -283,19 +308,30 @@ func TestPortrait360x480PlaceholderGIFDetection(t *testing.T) {
 	portraitMultiFrame := buildSyntheticGIF(t, 360, 480, 2, grayPalette)
 	portraitColorful := buildSyntheticGIF(t, 360, 480, 1, colorPalette)
 
-	// Portrait 360x480 single-frame grayscale GIF is caught on both static and GIF slots.
-	if !LooksLikeExpiredPlaceholderImageBytes(portraitPlaceholder, "https://wx1.sinaimg.cn/large/001.jpg", 0, 0, false) {
-		t.Fatal("expected 1-frame 360x480 grayscale GIF to be flagged as expired placeholder on static slot")
+	// Portrait 360x480 single-frame grayscale GIF is caught ONLY on Weibo non-GIF slots.
+	if !LooksLikeExpiredPlaceholderImageBytesForSite(Weibo, portraitPlaceholder, "https://wx1.sinaimg.cn/large/001.jpg", 0, 0, false) {
+		t.Fatal("expected 1-frame 360x480 grayscale GIF to be flagged as expired placeholder on Weibo static slot")
 	}
-	if !LooksLikeExpiredPlaceholderImageBytes(portraitPlaceholder, "https://wx1.sinaimg.cn/large/001.gif", 0, 0, true) {
-		t.Fatal("expected 1-frame 360x480 grayscale GIF to be flagged as expired placeholder on GIF slot")
+	if !LooksLikeExpiredPlaceholderImageBytesForSite(Weibo, portraitPlaceholder, "", 0, 0, false) {
+		t.Fatal("expected 1-frame 360x480 grayscale GIF to be flagged as expired placeholder on Weibo static slot with empty URL")
+	}
+	if LooksLikeExpiredPlaceholderImageBytesForSite(Weibo, portraitPlaceholder, "https://wx1.sinaimg.cn/large/001.gif", 0, 0, true) {
+		t.Fatal("Signal 3 must NOT flag 1-frame 360x480 grayscale GIF on Weibo GIF slot")
+	}
+	if LooksLikeExpiredPlaceholderImageBytesForSite(Weibo, portraitPlaceholder, "https://wx1.sinaimg.cn/large/001.gif", 0, 0, false) {
+		t.Fatal("Signal 3 must NOT flag 1-frame 360x480 grayscale GIF when URL explicitly names .gif")
+	}
+	for _, otherSite := range []ID{Bilibili, Douyin, X} {
+		if LooksLikeExpiredPlaceholderImageBytesForSite(otherSite, portraitPlaceholder, "", 0, 0, false) {
+			t.Fatalf("Signal 3 must NOT flag 1-frame 360x480 grayscale GIF on non-Weibo site %q", otherSite)
+		}
 	}
 	// Multi-frame 360x480 grayscale GIF must NOT be misclassified.
-	if LooksLikeExpiredPlaceholderImageBytes(portraitMultiFrame, "https://wx1.sinaimg.cn/large/001.gif", 360, 480, true) {
+	if LooksLikeExpiredPlaceholderImageBytesForSite(Weibo, portraitMultiFrame, "https://wx1.sinaimg.cn/large/001.gif", 360, 480, true) {
 		t.Fatal("genuine multi-frame 360x480 GIF must not be flagged as placeholder")
 	}
-	// Colorful 1-frame 360x480 GIF on a GIF slot must NOT be misclassified by Signal 3.
-	if LooksLikeExpiredPlaceholderImageBytes(portraitColorful, "https://wx1.sinaimg.cn/large/001.gif", 360, 480, true) {
+	// Colorful 1-frame 360x480 GIF must NOT be misclassified by Signal 3.
+	if LooksLikeExpiredPlaceholderImageBytesForSite(Weibo, portraitColorful, "", 0, 0, false) {
 		t.Fatal("colorful 1-frame 360x480 GIF must not be flagged as grayscale placeholder")
 	}
 }

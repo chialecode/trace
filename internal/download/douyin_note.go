@@ -650,7 +650,7 @@ func (m *Manager) stageOrUpgradeDouyinImageSlot(
 				}
 				newStagedFull, sErr := stagedFullPath(workDir, imgMedia.Path)
 				if sErr == nil {
-					if _, sz, sha, newW, newH, ok := VerifyUpgradedImageNotDowngraded(localFull, effLocalW, effLocalH, newStagedFull, firstURL, plannedW, plannedH, false); ok {
+					if _, sz, sha, newW, newH, ok := VerifyUpgradedImageNotDowngradedForSite(site.Douyin, localFull, effLocalW, effLocalH, newStagedFull, firstURL, plannedW, plannedH, false); ok {
 						imgMedia.Bytes = sz
 						imgMedia.SHA256 = sha
 						if newW > 0 {
@@ -986,14 +986,26 @@ func (m *Manager) cacheSniffedImageWithUpgradeOpts(
 	upgradeOpts ImageSlotUpgradeOptions,
 ) (*library.MediaFile, error) {
 	inSwapStage := isSwapStageDir(itemDir)
+	siteID := transport.Site
+	if siteID == "" {
+		siteID = effectiveImageSiteID(t, previous)
+	}
 	firstURL := ""
 	if len(urls) > 0 {
 		firstURL = urls[0]
 	}
 	var upgradeFrom *library.MediaFile
 	var upgradeFromFull string
+	var quarantined *quarantinedImageSlot
+	committed := false
+	defer func() {
+		if quarantined != nil && !committed {
+			quarantined.Restore()
+		}
+	}()
 	if !inSwapStage {
-		if kept, ok := m.findExistingValidImageSlot(t, itemDir, previous, exists, role, relStem, firstURL, width, height, false); ok {
+		kept, suspected, ok := m.findExistingValidImageSlotWithSuspected(t, itemDir, previous, exists, role, relStem, firstURL, width, height, false)
+		if ok {
 			keptFull, _ := library.ResolveItemPath(itemDir, kept.Path)
 			if dw, dh, dOK := DecodeImageDimensions(keptFull); dOK {
 				kept.Width = dw
@@ -1015,6 +1027,12 @@ func (m *Manager) cacheSniffedImageWithUpgradeOpts(
 			}
 			upgradeFrom = kept
 			upgradeFromFull = keptFull
+		} else if suspected != nil {
+			q, qErr := quarantineSuspectedPlaceholderFile(itemDir, suspected)
+			if qErr != nil {
+				return nil, qErr
+			}
+			quarantined = q
 		}
 	}
 
@@ -1038,10 +1056,10 @@ func (m *Manager) cacheSniffedImageWithUpgradeOpts(
 	n, sha, ct, err := m.downloadWithTransportRefreshCT(ctx, transport, urls, tempFull, role, t, refreshURLs)
 	var ext string
 	if err == nil {
-		if site.LooksLikeExpiredPlaceholderImageFile(tempFull, firstURL, width, height, false) {
+		if site.LooksLikeExpiredPlaceholderImageFileForSite(siteID, tempFull, firstURL, width, height, false) {
 			_ = os.Remove(tempFull)
 			err = &site.Error{Site: transport.Site, Kind: site.ErrKindUnavailable, Message: WeiboImageUnavailableReason}
-			if fbN, fbSHA, fbExt, fbOK := m.tryPublicImageCDNFallbackToFile(ctx, urls, width, height, false, tempFull, transport.AllowLocalhost, transport.UserAgent); fbOK {
+			if fbN, fbSHA, fbExt, fbOK := m.tryPublicImageCDNFallbackToFile(ctx, siteID, urls, width, height, false, tempFull, transport.AllowLocalhost, transport.UserAgent); fbOK {
 				n, sha, ext, err = fbN, fbSHA, fbExt, nil
 			}
 		} else {
@@ -1055,7 +1073,7 @@ func (m *Manager) cacheSniffedImageWithUpgradeOpts(
 	} else if !isSiteStopError(err) && !isStorageError(err) && ctx.Err() == nil && site.ShouldAttemptImageCDNFallback(err, false) {
 		_ = os.Remove(tempFull)
 		_ = os.Remove(tempFull + ".part")
-		if fbN, fbSHA, fbExt, fbOK := m.tryPublicImageCDNFallbackToFile(ctx, urls, width, height, false, tempFull, transport.AllowLocalhost, transport.UserAgent); fbOK {
+		if fbN, fbSHA, fbExt, fbOK := m.tryPublicImageCDNFallbackToFile(ctx, siteID, urls, width, height, false, tempFull, transport.AllowLocalhost, transport.UserAgent); fbOK {
 			n, sha, ext, err = fbN, fbSHA, fbExt, nil
 		}
 	}
@@ -1074,7 +1092,7 @@ func (m *Manager) cacheSniffedImageWithUpgradeOpts(
 	}
 	actualW, actualH := width, height
 	if upgradeFrom != nil {
-		vExt, vSz, vSHA, newW, newH, ok := VerifyUpgradedImageNotDowngraded(upgradeFromFull, upgradeFrom.Width, upgradeFrom.Height, tempFull, firstURL, width, height, false)
+		vExt, vSz, vSHA, newW, newH, ok := VerifyUpgradedImageNotDowngradedForSite(siteID, upgradeFromFull, upgradeFrom.Width, upgradeFrom.Height, tempFull, firstURL, width, height, false)
 		if !ok {
 			_ = os.Remove(tempFull)
 			m.removeTempTaskProgress(t, tempRel)
@@ -1120,6 +1138,10 @@ func (m *Manager) cacheSniffedImageWithUpgradeOpts(
 			m.removeTempTaskProgress(t, tempRel)
 		}
 		return nil, err
+	}
+	committed = true
+	if quarantined != nil {
+		quarantined.CommitReplaced()
 	}
 	if upgradeFrom != nil && upgradeFromFull != "" && !strings.EqualFold(upgradeFrom.Path, finalRel) {
 		_ = os.Remove(upgradeFromFull)

@@ -1303,13 +1303,19 @@ func TestWeiboV6E2EBackfillRepairsDefectsAndConvergesWithoutLoop(t *testing.T) {
 		}
 	}
 
-	// Verify Item 1 (WB-2): placeholder GIF removed from disk, marked partial with WeiboImageUnavailableReason!
+	// Verify Item 1 (WB-2 + #293): refetch returned placeholder again -> marked partial with
+	// WeiboImageUnavailableReason, while original images/01.gif and its manifest entry are
+	// preserved on disk (never deleted before a verified replacement succeeds) AND anti-loop still converges!
 	afterPH, ok, _ := b.lib.GetItem("weibo:dynamic:" + midPH)
 	if !ok || afterPH.Status != "partial" || len(afterPH.Missing) != 1 || !allMissingAreWeiboUnavailable(afterPH.Missing) {
-		t.Fatalf("placeholder item must be replaced by partial + WeiboImageUnavailableReason, got status=%q missing=%+v", afterPH.Status, afterPH.Missing)
+		t.Fatalf("placeholder item must be marked partial + WeiboImageUnavailableReason, got status=%q missing=%+v", afterPH.Status, afterPH.Missing)
 	}
-	if _, statErr := os.Stat(filepath.Join(afterPH.ItemDir, "images", "01.gif")); !os.IsNotExist(statErr) {
-		t.Fatalf("poisoned placeholder images/01.gif must be removed from disk, statErr=%v", statErr)
+	gotPHBytes, readErr := os.ReadFile(filepath.Join(afterPH.ItemDir, "images", "01.gif"))
+	if readErr != nil || !bytes.Equal(gotPHBytes, portraitPH) {
+		t.Fatalf("original suspected placeholder images/01.gif must be preserved on refetch failure (err=%v len=%d)", readErr, len(gotPHBytes))
+	}
+	if len(afterPH.NotePages) != 1 || afterPH.NotePages[0].Image != "images/01.gif" {
+		t.Fatalf("preserved placeholder manifest registration must remain intact, got pages=%+v", afterPH.NotePages)
 	}
 
 	// Verify Item 2 (WB-3 + WB-5): cover upgraded to 1080x1920, video measured bitrate & FPS=30 + CheckedBitrate=8Mbps + v6!

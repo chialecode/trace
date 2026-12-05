@@ -973,7 +973,7 @@ func (b *Backend) fetchHistoryThumbForSite(ctx context.Context, siteID site.ID, 
 	if err != nil || len(raw) == 0 || int64(len(raw)) > sourceLimit {
 		return storage.HistoryThumbnail{}
 	}
-	if site.LooksLikeDisguisedImageText(raw) || site.LooksLikeExpiredPlaceholderImageBytes(raw, rawURL, 0, 0, false) {
+	if site.LooksLikeDisguisedImageText(raw) || site.LooksLikeExpiredPlaceholderImageBytesForSite(siteID, raw, rawURL, 0, 0, false) {
 		return storage.HistoryThumbnail{}
 	}
 	if _, ok := site.SniffImageMagicBytes(raw); !ok {

@@ -135,7 +135,21 @@ func LooksLikeDisguisedImageText(head []byte) bool {
 // HTTP-200 single-frame 480x360 landscape or 360x480 portrait grayscale placeholder
 // GIF, or a tiny single-frame static GIF served for a non-GIF image URL). Genuine
 // multi-frame animated GIFs always return false.
+//
+// When the caller knows the target site, prefer LooksLikeExpiredPlaceholderImageBytesForSite
+// so Signal 3 (480x360 / 360x480 single-frame grayscale GIF) is scoped strictly to Weibo
+// non-GIF slots even for loopback URLs or manifests with an empty Source URL.
 func LooksLikeExpiredPlaceholderImageBytes(raw []byte, requestedURL string, expectedW, expectedH int, isGIFSlot bool) bool {
+	return LooksLikeExpiredPlaceholderImageBytesForSite("", raw, requestedURL, expectedW, expectedH, isGIFSlot)
+}
+
+// LooksLikeExpiredPlaceholderImageBytesForSite reports whether raw matches a known
+// site CDN "image deleted / expired" static placeholder response for siteID.
+//
+// Signal 3 (480x360 or 360x480, <= 32 KiB single-frame grayscale GIF) applies ONLY
+// when the effective site is Weibo AND the slot is not a user-uploaded GIF
+// (neither isGIFSlot nor an explicit .gif / format=gif URL).
+func LooksLikeExpiredPlaceholderImageBytesForSite(siteID ID, raw []byte, requestedURL string, expectedW, expectedH int, isGIFSlot bool) bool {
 	if len(raw) == 0 || len(raw) > 128*1024 {
 		return false
 	}
@@ -170,11 +184,15 @@ func LooksLikeExpiredPlaceholderImageBytes(raw []byte, requestedURL string, expe
 	}
 
 	// Signal 3: Canonical 480x360 (landscape) or 360x480 (portrait) small static
-	// grayscale Sina deleted-image placeholder GIF (applies even when expected
-	// dimensions are unknown or the slot was a deleted Weibo GIF).
-	isCanonicalSinaPlaceholderDim := (gifW == 480 && gifH == 360) || (gifW == 360 && gifH == 480)
-	if isCanonicalSinaPlaceholderDim && len(raw) <= 32*1024 && isGrayscaleGIFPalette(decoded) {
-		return true
+	// grayscale Sina deleted-image placeholder GIF. Strictly limited to Weibo
+	// non-GIF slots so genuine single-frame grayscale GIFs on non-Weibo sites or
+	// user-uploaded GIF slots are never misclassified.
+	effectiveSite := inferPlaceholderSiteID(siteID, requestedURL)
+	if effectiveSite == Weibo && !isGIFSlot && !URLExplicitlyNamesGIFImage(requestedURL) {
+		isCanonicalSinaPlaceholderDim := (gifW == 480 && gifH == 360) || (gifW == 360 && gifH == 480)
+		if isCanonicalSinaPlaceholderDim && len(raw) <= 32*1024 && isGrayscaleGIFPalette(decoded) {
+			return true
+		}
 	}
 
 	return false
@@ -183,6 +201,12 @@ func LooksLikeExpiredPlaceholderImageBytes(raw []byte, requestedURL string, expe
 // LooksLikeExpiredPlaceholderImageFile reports whether filePath on disk matches
 // a known site CDN expired/deleted static placeholder image.
 func LooksLikeExpiredPlaceholderImageFile(filePath, requestedURL string, expectedW, expectedH int, isGIFSlot bool) bool {
+	return LooksLikeExpiredPlaceholderImageFileForSite("", filePath, requestedURL, expectedW, expectedH, isGIFSlot)
+}
+
+// LooksLikeExpiredPlaceholderImageFileForSite reports whether filePath on disk
+// matches a known site CDN expired/deleted static placeholder image for siteID.
+func LooksLikeExpiredPlaceholderImageFileForSite(siteID ID, filePath, requestedURL string, expectedW, expectedH int, isGIFSlot bool) bool {
 	info, err := os.Stat(filePath)
 	if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > 128*1024 {
 		return false
@@ -191,7 +215,40 @@ func LooksLikeExpiredPlaceholderImageFile(filePath, requestedURL string, expecte
 	if err != nil {
 		return false
 	}
-	return LooksLikeExpiredPlaceholderImageBytes(raw, requestedURL, expectedW, expectedH, isGIFSlot)
+	return LooksLikeExpiredPlaceholderImageBytesForSite(siteID, raw, requestedURL, expectedW, expectedH, isGIFSlot)
+}
+
+func inferPlaceholderSiteID(siteID ID, requestedURL string) ID {
+	if norm := ID(strings.ToLower(strings.TrimSpace(string(siteID)))); norm != "" {
+		return norm
+	}
+	u, err := url.Parse(strings.TrimSpace(requestedURL))
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "sinaimg.cn" || strings.HasSuffix(host, ".sinaimg.cn") {
+		return Weibo
+	}
+	return ""
+}
+
+// URLExplicitlyNamesGIFImage reports whether rawURL explicitly requests a GIF
+// image via its path extension (.gif, optionally followed by a legacy :size suffix)
+// or format=gif query parameter.
+func URLExplicitlyNamesGIFImage(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	cleanPath := u.Path
+	if idx := strings.IndexByte(cleanPath, ':'); idx >= 0 {
+		cleanPath = cleanPath[:idx]
+	}
+	if strings.EqualFold(path.Ext(cleanPath), ".gif") {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(u.Query().Get("format")), "gif")
 }
 
 func urlExplicitlyNamesNonGIFImage(rawURL string) bool {
@@ -259,6 +316,12 @@ func isGrayscaleGIFPalette(decoded *gif.GIF) bool {
 // signature and is NOT a known expired/deleted placeholder image. When valid, it
 // returns the sniffed extension, byte length, hex SHA-256, and true.
 func ValidateExistingImageFile(filePath, requestedURL string, expectedW, expectedH int, isGIFSlot bool) (ext string, size int64, shaHex string, ok bool) {
+	return ValidateExistingImageFileForSite("", filePath, requestedURL, expectedW, expectedH, isGIFSlot)
+}
+
+// ValidateExistingImageFileForSite is like ValidateExistingImageFile with an
+// explicit siteID for site-scoped placeholder heuristics.
+func ValidateExistingImageFileForSite(siteID ID, filePath, requestedURL string, expectedW, expectedH int, isGIFSlot bool) (ext string, size int64, shaHex string, ok bool) {
 	info, err := os.Lstat(filePath)
 	if err != nil || !info.Mode().IsRegular() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 		return "", 0, "", false
@@ -298,7 +361,7 @@ func ValidateExistingImageFile(filePath, requestedURL string, expectedW, expecte
 		return "", 0, "", false
 	}
 	if info.Size() <= placeholderCheckMax {
-		if LooksLikeExpiredPlaceholderImageBytes(smallBuf.Bytes(), requestedURL, expectedW, expectedH, isGIFSlot) {
+		if LooksLikeExpiredPlaceholderImageBytesForSite(siteID, smallBuf.Bytes(), requestedURL, expectedW, expectedH, isGIFSlot) {
 			return "", 0, "", false
 		}
 	}

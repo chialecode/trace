@@ -1780,6 +1780,7 @@ func (c *Client) FetchImageLimited(ctx context.Context, rawURL string, maxBytes 
 	}
 	if site.ShouldAttemptImageCDNFallback(err, sawPlaceholder) {
 		fbCfg := site.PublicImageCDNFallbackConfig{
+			Site:            SiteID,
 			Providers:       c.cdnFallbackProviders,
 			AllowLocalhost:  c.allowLocalhost,
 			WrapTransport:   c.fallbackWrap,
@@ -1872,7 +1873,7 @@ func (c *Client) fetchSingleXImage(ctx context.Context, transportSpec site.Media
 			Message: "X 图片响应内容疑似伪装页面",
 		}
 	}
-	if site.LooksLikeExpiredPlaceholderImageBytes(data, normalized, 0, 0, false) {
+	if site.LooksLikeExpiredPlaceholderImageBytesForSite(SiteID, data, normalized, 0, 0, false) {
 		return nil, "", true, &site.Error{
 			Site:    SiteID,
 			Kind:    site.ErrKindUnavailable,

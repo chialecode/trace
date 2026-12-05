@@ -325,7 +325,9 @@ func TestWeiboLegacyPlaceholderGIFIsNeverCopiedBackOnStaticOrLivePhoto(t *testin
 		return itemDir
 	}
 
-	// Static image legacy placeholder GIF must NOT be copied back on failure.
+	// Static image legacy suspected placeholder GIF: refetch fails (placeholder again) ->
+	// task & item MUST be partial with truthful missing reason, AND the original file +
+	// manifest registration MUST be preserved on disk (never deleted before replacement succeeds, #293).
 	const staticID = "5920000000000001"
 	staticDir := seedLegacyPlaceholderItem(staticID, "image")
 	planner.setPlan(staticID, func(_ context.Context, _ int) (WorkDownloadPlan, error) {
@@ -351,11 +353,20 @@ func TestWeiboLegacyPlaceholderGIFIsNeverCopiedBackOnStaticOrLivePhoto(t *testin
 	if doneStatic.Status != "partial" {
 		t.Fatalf("static legacy placeholder task status = %q (%q), want partial", doneStatic.Status, doneStatic.ErrorMessage)
 	}
-	if _, err := os.Stat(filepath.Join(staticDir, "images", "02.gif")); !os.IsNotExist(err) {
-		t.Fatalf("legacy static placeholder GIF was copied back onto disk (stat err=%v)", err)
+	gotStaticPH, err := os.ReadFile(filepath.Join(staticDir, "images", "02.gif"))
+	if err != nil || !bytes.Equal(gotStaticPH, placeholderGIF) {
+		t.Fatalf("original static file must be preserved when refetch fails (err=%v len=%d)", err, len(gotStaticPH))
+	}
+	staticMeta, ok, err := libStore.GetItem("weibo:dynamic:" + staticID)
+	if err != nil || !ok || staticMeta.Status != "partial" || len(staticMeta.Missing) != 1 || !strings.Contains(staticMeta.Missing[0].Reason, WeiboImageUnavailableReason) {
+		t.Fatalf("staticMeta must stay partial with truthful missing reason, got ok=%v err=%v status=%q missing=%+v", ok, err, staticMeta.Status, staticMeta.Missing)
+	}
+	if len(staticMeta.NotePages) < 2 || staticMeta.NotePages[1].Image != "images/02.gif" || staticMeta.NotePages[1].GIF {
+		t.Fatalf("staticMeta must retain original manifest registration without falsely setting GIF=true: pages=%+v", staticMeta.NotePages)
 	}
 
-	// LivePhoto still legacy placeholder GIF must ALSO NOT be copied back on failure.
+	// LivePhoto still legacy suspected placeholder GIF: refetch fails -> partial + missing reason
+	// + motion clip saved + original still preserved on disk and registered (#293).
 	const liveID = "5920000000000002"
 	liveDir := seedLegacyPlaceholderItem(liveID, "motion")
 	planner.setPlan(liveID, func(_ context.Context, _ int) (WorkDownloadPlan, error) {
@@ -381,11 +392,23 @@ func TestWeiboLegacyPlaceholderGIFIsNeverCopiedBackOnStaticOrLivePhoto(t *testin
 	if doneLive.Status != "partial" {
 		t.Fatalf("live_photo legacy placeholder task status = %q (%q), want partial", doneLive.Status, doneLive.ErrorMessage)
 	}
-	if _, err := os.Stat(filepath.Join(liveDir, "images", "02.gif")); !os.IsNotExist(err) {
-		t.Fatalf("legacy live_photo placeholder GIF was copied back onto disk (stat err=%v)", err)
+	gotLivePH, err := os.ReadFile(filepath.Join(liveDir, "images", "02.gif"))
+	if err != nil || !bytes.Equal(gotLivePH, placeholderGIF) {
+		t.Fatalf("original live_photo still must be preserved when refetch fails (err=%v len=%d)", err, len(gotLivePH))
+	}
+	liveMeta, ok, err := libStore.GetItem("weibo:dynamic:" + liveID)
+	if err != nil || !ok || liveMeta.Status != "partial" || len(liveMeta.Missing) != 1 {
+		t.Fatalf("liveMeta must stay partial with missing reason, got ok=%v err=%v status=%q missing=%+v", ok, err, liveMeta.Status, liveMeta.Missing)
+	}
+	if len(liveMeta.NotePages) < 2 || liveMeta.NotePages[1].Image != "images/02.gif" || liveMeta.NotePages[1].Motion != "images/02_live.mp4" {
+		t.Fatalf("liveMeta must preserve still registration and motion clip: pages=%+v", liveMeta.NotePages)
 	}
 
-	// GIF slot ("gif") legacy 480x360 single-frame Sina placeholder GIF must ALSO NOT be reused or copied back.
+	// GIF slot ("gif") with a 480x360 single-frame grayscale GIF and .gif URL:
+	// Signal 3 MUST NOT apply to GIF slots (#293), so the file survives untouched.
+	mux.HandleFunc("/media/user_gray.gif", func(w http.ResponseWriter, r *http.Request) {
+		serveRangeBytes(w, r, placeholderGIF, "image/gif", 0, nil)
+	})
 	const gifID = "5920000000000003"
 	gifDir := seedLegacyPlaceholderItem(gifID, "image")
 	planner.setPlan(gifID, func(_ context.Context, _ int) (WorkDownloadPlan, error) {
@@ -399,7 +422,7 @@ func TestWeiboLegacyPlaceholderGIFIsNeverCopiedBackOnStaticOrLivePhoto(t *testin
 			Transport:  localhostTransport(site.Weibo),
 			Pages: []PlannedNotePage{
 				{Index: 1, Kind: "image", MediaID: "legacy_ok_01", Width: 800, Height: 600, ImageURLs: []string{srv.URL + "/media/ok.jpg"}},
-				{Index: 2, Kind: "gif", MediaID: "legacy_ph_02", Width: 480, Height: 360, ImageURLs: []string{srv.URL + "/media/expired.jpg"}},
+				{Index: 2, Kind: "gif", MediaID: "legacy_ph_02", Width: 480, Height: 360, ImageURLs: []string{srv.URL + "/media/user_gray.gif"}},
 			},
 		}, nil
 	})
@@ -408,11 +431,12 @@ func TestWeiboLegacyPlaceholderGIFIsNeverCopiedBackOnStaticOrLivePhoto(t *testin
 		t.Fatal(err)
 	}
 	doneGif := waitForTaskTerminal(t, mgr, tkGif.TaskID, 10*time.Second)
-	if doneGif.Status != "partial" {
-		t.Fatalf("gif legacy placeholder task status = %q (%q), want partial", doneGif.Status, doneGif.ErrorMessage)
+	if doneGif.Status != "completed" {
+		t.Fatalf("gif slot task status = %q (%q), want completed (Signal 3 does not apply to GIF slots)", doneGif.Status, doneGif.ErrorMessage)
 	}
-	if _, err := os.Stat(filepath.Join(gifDir, "images", "02.gif")); !os.IsNotExist(err) {
-		t.Fatalf("legacy gif-slot placeholder GIF was copied back onto disk (stat err=%v)", err)
+	gotGifBytes, err := os.ReadFile(filepath.Join(gifDir, "images", "02.gif"))
+	if err != nil || !bytes.Equal(gotGifBytes, placeholderGIF) {
+		t.Fatalf("GIF slot 480x360 grayscale GIF must survive intact (err=%v len=%d)", err, len(gotGifBytes))
 	}
 }
 

@@ -102,7 +102,7 @@ func (b *Backend) rememberAvatar(siteID, uid, rawFace string, defaultBilibili bo
 		if len(thumb.Data) == 0 || fetchCtx.Err() != nil {
 			return
 		}
-		if ext, ok := site.SniffImageMagicBytes(thumb.Data); !ok || ext != ".png" || site.LooksLikeExpiredPlaceholderImageBytes(thumb.Data, rawFace, 0, 0, false) {
+		if ext, ok := site.SniffImageMagicBytes(thumb.Data); !ok || ext != ".png" || site.LooksLikeExpiredPlaceholderImageBytesForSite(sid, thumb.Data, rawFace, 0, 0, false) {
 			return
 		}
 		if err := os.MkdirAll(dir, 0o700); err != nil {

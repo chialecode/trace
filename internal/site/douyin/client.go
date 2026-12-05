@@ -2273,7 +2273,7 @@ func (c *Client) FetchImageLimited(ctx context.Context, rawURL string, maxBytes 
 			Err:     err,
 		}
 	}
-	if site.LooksLikeExpiredPlaceholderImageBytes(data, normalized, 0, 0, false) {
+	if site.LooksLikeExpiredPlaceholderImageBytesForSite(site.Douyin, data, normalized, 0, 0, false) {
 		if fbData, fbCT, ok := c.tryPublicImageCDNFallback(ctx, normalized, maxBytes); ok {
 			return fbData, fbCT, nil
 		}
@@ -2288,6 +2288,7 @@ func (c *Client) FetchImageLimited(ctx context.Context, rawURL string, maxBytes 
 
 func (c *Client) tryPublicImageCDNFallback(ctx context.Context, normalized string, maxBytes int64) ([]byte, string, bool) {
 	fbCfg := site.PublicImageCDNFallbackConfig{
+		Site:            site.Douyin,
 		Providers:       c.cdnFallbackProviders,
 		AllowLocalhost:  c.allowLocalhost,
 		WrapTransport:   c.fallbackWrap,

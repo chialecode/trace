@@ -2101,7 +2101,8 @@ func (m *Manager) stageOrUpgradeXImageSlot(
 				}
 				newStagedFull, sErr := resolveStageOrItemPath(workDir, imgMedia.Path)
 				if sErr == nil {
-					if _, sz, sha, newW, newH, ok := VerifyUpgradedImageNotDowngraded(
+					if _, sz, sha, newW, newH, ok := VerifyUpgradedImageNotDowngradedForSite(
+						site.X,
 						localFull, effLocalW, effLocalH,
 						newStagedFull, firstNonEmptyStr(imgMedia.Source, firstURL),
 						plannedW, plannedH, false,

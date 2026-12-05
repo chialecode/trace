@@ -7,6 +7,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/settings"
+	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/site/bilibili"
 )
 
@@ -32,7 +33,9 @@ func (m *Manager) saveVideoCover(ctx context.Context, task *Task, meta *library.
 	var upgradeTarget *bilibiliImageUpgradeTarget
 	if existingCover != nil && mediaIsValid(*meta, existingCover.Path) {
 		if oldFull, rErr := library.ResolveItemPath(meta.ItemDir, existingCover.Path); rErr == nil {
-			shouldUpgrade := ShouldUpgradeLocalImageSlot(
+			slotIsGIF := isGIFSlot || existingCover.GIF || site.URLExplicitlyNamesGIFImage(existingCover.Source)
+			isSuspectedPH := site.LooksLikeExpiredPlaceholderImageFileForSite(site.Bilibili, oldFull, firstNonEmptyStr(coverURL, existingCover.Source), 0, 0, slotIsGIF)
+			shouldUpgrade := !isSuspectedPH && ShouldUpgradeLocalImageSlot(
 				oldFull,
 				existingCover.Path,
 				existingCover.Source,

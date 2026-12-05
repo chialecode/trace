@@ -71,7 +71,7 @@ func looksLikeDisguisedTextBody(head []byte) bool {
 // GIF returned instead of a 404 for purged .jpg/.png/.webp assets, typically 480x360 or 360x480 grayscale).
 // Genuine multi-frame animated GIFs and non-GIF files always return false.
 func looksLikeWeiboPlaceholderGIF(filePath, requestedURL string, expectedW, expectedH int) bool {
-	return site.LooksLikeExpiredPlaceholderImageFile(filePath, requestedURL, expectedW, expectedH, false)
+	return site.LooksLikeExpiredPlaceholderImageFileForSite(site.Weibo, filePath, requestedURL, expectedW, expectedH, false)
 }
 
 func sniffImageExtension(filePath, contentType string) (string, error) {

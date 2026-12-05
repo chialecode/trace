@@ -344,11 +344,14 @@ func weiboHasCoverUpgradeCandidate(meta library.ItemMetadata) bool {
 }
 
 func weiboHasCoverUpgradeCandidateWithDir(meta library.ItemMetadata, dirCache *verifiedItemDirCache) bool {
-	if weiboHasCardCover(meta) {
+	if weiboHasCardCover(meta) && !weiboSlotUnavailableInMissing(meta.Missing, "cover") {
 		return true
 	}
 	for _, mf := range meta.Media {
 		if mf.Role != "cover" || strings.TrimSpace(mf.Path) == "" {
+			continue
+		}
+		if slotKey := weiboMediaSlotMissingKey(mf.Role, mf.Path); slotKey != "" && weiboSlotUnavailableInMissing(meta.Missing, slotKey) {
 			continue
 		}
 		if weiboURLPathLooksCompressed(mf.Source) {

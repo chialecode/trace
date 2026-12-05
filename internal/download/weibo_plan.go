@@ -476,6 +476,8 @@ func (m *Manager) executeWeiboSingleVideoTask(
 		reusedCover := false
 		var prevCoverMF library.MediaFile
 		var hasPrevCover bool
+		var suspectedPrevCover library.MediaFile
+		var hasSuspectedPrevCover bool
 		if !isConflict && !forceOverwrite {
 			firstCoverURL := ""
 			if len(plan.CoverURLs) > 0 {
@@ -483,7 +485,9 @@ func (m *Manager) executeWeiboSingleVideoTask(
 			}
 			for _, mf := range previous.Media {
 				if mf.Role == "cover" && mediaIsValid(previous, mf.Path) {
-					if IsWeiboLocalPlaceholderImage(previous.ItemDir, mf.Path, firstNonEmptyStr(firstCoverURL, mf.Source), 0, 0, false) {
+					if IsWeiboLocalPlaceholderImage(previous.ItemDir, mf.Path, firstNonEmptyStr(firstCoverURL, mf.Source), 0, 0, mf.GIF || site.URLExplicitlyNamesGIFImage(mf.Source)) {
+						suspectedPrevCover = mf
+						hasSuspectedPrevCover = true
 						break
 					}
 					prevCoverMF = mf
@@ -526,8 +530,27 @@ func (m *Manager) executeWeiboSingleVideoTask(
 			if cErr == nil && coverMedia != nil {
 				coverMedia.FromOrigin = plan.VideoFromOrigin
 				v2Media = append(v2Media, *coverMedia)
-			} else if cErr != nil && (isSiteStopError(cErr) || isStorageError(cErr) || ctx.Err() != nil) {
-				return cErr
+			} else if cErr != nil {
+				if isSiteStopError(cErr) || isStorageError(cErr) || ctx.Err() != nil {
+					return cErr
+				}
+				if hasSuspectedPrevCover {
+					coverReason := "封面保存失败 (" + classifyDownloadError(cErr) + ")"
+					if isWeiboPlaceholderError(cErr) {
+						coverReason = "封面" + WeiboImageUnavailableReason
+					}
+					m.setFileError(&stageSub, "cover", "cover", coverReason)
+					v2Missing = append(v2Missing, library.MissingRecord{Item: "cover", Reason: coverReason})
+					if copied, rErr := copyLocalMediaToStageAs(previous, suspectedPrevCover.Path, suspectedPrevCover.Path, "cover", stageDir); rErr == nil {
+						copied.FromOrigin = suspectedPrevCover.FromOrigin
+						v2Media = append(v2Media, *copied)
+					}
+				}
+			}
+		} else if !reusedCover && hasSuspectedPrevCover {
+			if copied, rErr := copyLocalMediaToStageAs(previous, suspectedPrevCover.Path, suspectedPrevCover.Path, "cover", stageDir); rErr == nil {
+				copied.FromOrigin = suspectedPrevCover.FromOrigin
+				v2Media = append(v2Media, *copied)
 			}
 		}
 
@@ -1045,7 +1068,7 @@ func (m *Manager) executeWeiboPostTask(
 			}
 			for _, mf := range previous.Media {
 				if mf.Role == "cover" && mediaIsValid(previous, mf.Path) {
-					if IsWeiboLocalPlaceholderImage(previous.ItemDir, mf.Path, firstNonEmptyStr(firstCoverURL, mf.Source), 0, 0, false) {
+					if IsWeiboLocalPlaceholderImage(previous.ItemDir, mf.Path, firstNonEmptyStr(firstCoverURL, mf.Source), 0, 0, mf.GIF || site.URLExplicitlyNamesGIFImage(mf.Source)) {
 						break
 					}
 					prevCoverMF = mf
@@ -1127,12 +1150,15 @@ func (m *Manager) executeWeiboPostTask(
 		}
 	}
 
-	isLegacyLocalPlaceholderImage := func(rel string, urls []string, width, height int, isGIFSlot bool) bool {
+	isLegacyLocalPlaceholderImage := func(rel string, pageGIF bool, urls []string, width, height int, isGIFSlot bool) bool {
 		firstURL := ""
 		if len(urls) > 0 {
 			firstURL = urls[0]
 		}
-		return IsWeiboLocalPlaceholderImage(previous.ItemDir, rel, firstURL, width, height, isGIFSlot)
+		prevMF, hasPrev := findMediaFileByPath(previous.Media, rel)
+		checkURL := firstNonEmptyStr(firstURL, prevMF.Source)
+		slotGIF := isGIFSlot || pageGIF || (hasPrev && (prevMF.GIF || site.URLExplicitlyNamesGIFImage(prevMF.Source)))
+		return IsWeiboLocalPlaceholderImage(previous.ItemDir, rel, checkURL, width, height, slotGIF)
 	}
 	respectChecked := t.Source != "manual"
 
@@ -1190,9 +1216,8 @@ func (m *Manager) executeWeiboPostTask(
 			fetchedFreshGIF := false
 			isLegacyPlaceholder := false
 			if hasProtectedLocal && canReuseLocal && reusableLP.Image != "" {
-				// Never reuse a legacy 480x360 or 360x480 single-frame Sina placeholder GIF
-				// while always preserving genuine multi-frame GIFs.
-				isLegacyPlaceholder = isLegacyLocalPlaceholderImage(reusableLP.Image, page.ImageURLs, page.Width, page.Height, true)
+				// Signal 3 does not apply to GIF slots; only static-URL mismatches can flag a slot.
+				isLegacyPlaceholder = isLegacyLocalPlaceholderImage(reusableLP.Image, reusableLP.GIF, page.ImageURLs, page.Width, page.Height, true)
 			}
 			hasValidLocalSlot := hasProtectedLocal && canReuseLocal && reusableLP.Image != "" && !isLegacyPlaceholder
 			if hasProtectedLocal && !isConflict && canReuseLocal {
@@ -1360,7 +1385,7 @@ func (m *Manager) executeWeiboPostTask(
 			isLegacyPlaceholder := false
 			if hasProtectedLocal && canReuseLocal && reusableLP.Image != "" {
 				// Never reuse a legacy placeholder GIF that slipped into an old build!
-				isLegacyPlaceholder = isLegacyLocalPlaceholderImage(reusableLP.Image, page.ImageURLs, page.Width, page.Height, false)
+				isLegacyPlaceholder = isLegacyLocalPlaceholderImage(reusableLP.Image, reusableLP.GIF, page.ImageURLs, page.Width, page.Height, false)
 			}
 			hasValidLocalSlot := hasProtectedLocal && canReuseLocal && reusableLP.Image != "" && !isLegacyPlaceholder
 			if hasValidLocalSlot && !isConflict {
@@ -1453,7 +1478,7 @@ func (m *Manager) executeWeiboPostTask(
 			fetchedFreshLPImg := false
 			isLegacyPlaceholder := false
 			if hasProtectedLocal && canReuseLocal && reusableLP.Image != "" {
-				isLegacyPlaceholder = isLegacyLocalPlaceholderImage(reusableLP.Image, page.ImageURLs, page.Width, page.Height, false)
+				isLegacyPlaceholder = isLegacyLocalPlaceholderImage(reusableLP.Image, reusableLP.GIF, page.ImageURLs, page.Width, page.Height, false)
 			}
 			hasValidLocalSlot := hasProtectedLocal && canReuseLocal && reusableLP.Image != "" && !isLegacyPlaceholder
 			if hasValidLocalSlot && !isConflict {
@@ -1587,7 +1612,7 @@ func (m *Manager) executeWeiboPostTask(
 				wantPageCoverUpgrade := false
 				isLegacyCoverPlaceholder := false
 				if hasProtectedLocal && canReuseLocal && reusableLP.Cover != "" {
-					isLegacyCoverPlaceholder = isLegacyLocalPlaceholderImage(reusableLP.Cover, page.ImageURLs, 0, 0, false)
+					isLegacyCoverPlaceholder = isLegacyLocalPlaceholderImage(reusableLP.Cover, false, page.ImageURLs, 0, 0, false)
 				}
 				hasValidLocalCover := hasProtectedLocal && canReuseLocal && reusableLP.Cover != "" && !isLegacyCoverPlaceholder
 				if hasValidLocalCover && !isConflict {
@@ -1911,14 +1936,33 @@ func (m *Manager) cacheWeiboStillImageOpts(
 	refreshURLs func() ([]string, error),
 ) (*library.MediaFile, error) {
 	inSwapStage := isSwapStageDir(itemDir)
+	siteID := transport.Site
+	if siteID == "" {
+		siteID = site.Weibo
+	}
 	firstURL := ""
 	if len(urls) > 0 {
 		firstURL = urls[0]
 	}
+	var quarantined *quarantinedImageSlot
+	committed := false
+	defer func() {
+		if quarantined != nil && !committed {
+			quarantined.Restore()
+		}
+	}()
 	if !inSwapStage {
-		if kept, ok := m.findExistingValidImageSlot(t, itemDir, previous, exists, role, relStem, firstURL, width, height, isGIFSlot); ok {
+		kept, suspected, ok := m.findExistingValidImageSlotWithSuspected(t, itemDir, previous, exists, role, relStem, firstURL, width, height, isGIFSlot)
+		if ok {
 			m.setFileProgress(t, role, kept.Path, "completed", kept.Bytes, kept.Bytes, 0)
 			return kept, nil
+		}
+		if suspected != nil {
+			q, qErr := quarantineSuspectedPlaceholderFile(itemDir, suspected)
+			if qErr != nil {
+				return nil, qErr
+			}
+			quarantined = q
 		}
 	}
 
@@ -1974,7 +2018,7 @@ func (m *Manager) cacheWeiboStillImageOpts(
 				lastErr = dlErr
 				continue
 			}
-			if site.LooksLikeExpiredPlaceholderImageFile(tempFull, cand, width, height, isGIFSlot) {
+			if site.LooksLikeExpiredPlaceholderImageFileForSite(siteID, tempFull, cand, width, height, isGIFSlot) {
 				_ = os.Remove(tempFull)
 				m.resetFileProgress(t, tempRel)
 				sawPlaceholder = true
@@ -2045,7 +2089,7 @@ func (m *Manager) cacheWeiboStillImageOpts(
 		if len(fallbackURLPool) == 0 {
 			fallbackURLPool = initialCands
 		}
-		if fbN, fbSHA, fbExt, fbOK := m.tryPublicImageCDNFallbackToFile(ctx, fallbackURLPool, width, height, isGIFSlot, tempFull, transport.AllowLocalhost, transport.UserAgent); fbOK {
+		if fbN, fbSHA, fbExt, fbOK := m.tryPublicImageCDNFallbackToFile(ctx, siteID, fallbackURLPool, width, height, isGIFSlot, tempFull, transport.AllowLocalhost, transport.UserAgent); fbOK {
 			n, sha, ext, ok = fbN, fbSHA, fbExt, true
 			if len(fallbackURLPool) > 0 {
 				usedURL = fallbackURLPool[0]
@@ -2096,6 +2140,10 @@ func (m *Manager) cacheWeiboStillImageOpts(
 			m.removeTempTaskProgress(t, tempRel)
 		}
 		return nil, err
+	}
+	committed = true
+	if quarantined != nil {
+		quarantined.CommitReplaced()
 	}
 	if dw, dh, dOK := DecodeImageDimensions(finalFull); dOK {
 		// Always persist actual decoded on-disk pixels so inflated API dimensions
@@ -2384,7 +2432,7 @@ func (m *Manager) verifyOrFallbackWeiboUpgradedImage(
 		candURL = candidateURLs[0]
 	}
 	if lErr == nil && nErr == nil {
-		if _, _, _, nw, nh, ok := VerifyUpgradedImageNotDowngraded(localFull, prevMF.Width, prevMF.Height, newFull, candURL, expectedW, expectedH, isGIFSlot); ok {
+		if _, _, _, nw, nh, ok := VerifyUpgradedImageNotDowngradedForSite(site.Weibo, localFull, prevMF.Width, prevMF.Height, newFull, candURL, expectedW, expectedH, isGIFSlot); ok {
 			if nw > 0 && nh > 0 {
 				newMedia.Width = nw
 				newMedia.Height = nh
@@ -2508,17 +2556,31 @@ func (m *Manager) cacheWeiboWatermarkFreeCompanion(
 
 	inSwapStage := isSwapStageDir(workDir)
 	forceOverwrite := effectiveForceOverwrite(ctx, workTask.Source, workTask.ForceOverwrite)
+	var quarantined *quarantinedImageSlot
+	committed := false
+	defer func() {
+		if quarantined != nil && !committed {
+			quarantined.Restore()
+		}
+	}()
 	if !forceOverwrite && hasProtectedLocal && !isConflict && canReuseLocal {
 		if reused := tryCopyPrevNoWM(); reused != nil {
 			return reused, false, nil
 		}
 	} else if !forceOverwrite && !inSwapStage {
-		if kept, ok := m.findExistingValidImageSlot(workTask, workDir, previous, inPlaceExists, "image_nowm", nowmStem, page.WatermarkFreeURL, 0, 0, false); ok {
+		kept, suspected, ok := m.findExistingValidImageSlotWithSuspected(workTask, workDir, previous, inPlaceExists, "image_nowm", nowmStem, page.WatermarkFreeURL, 0, 0, false)
+		if ok {
 			if primaryMedia.SHA256 == "" || !strings.EqualFold(kept.SHA256, primaryMedia.SHA256) {
 				m.setFileProgress(workTask, "image_nowm", kept.Path, "completed", kept.Bytes, kept.Bytes, 0)
 				kept.FromOrigin = page.FromOrigin
 				return kept, false, nil
 			}
+		} else if suspected != nil {
+			q, qErr := quarantineSuspectedPlaceholderFile(workDir, suspected)
+			if qErr != nil {
+				return nil, false, qErr
+			}
+			quarantined = q
 		}
 	}
 
@@ -2577,7 +2639,7 @@ func (m *Manager) cacheWeiboWatermarkFreeCompanion(
 		return fallbackPrevOrSkip(deferred)
 	}
 
-	if site.LooksLikeExpiredPlaceholderImageFile(tempFull, cand, 0, 0, false) {
+	if site.LooksLikeExpiredPlaceholderImageFileForSite(site.Weibo, tempFull, cand, 0, 0, false) {
 		discardTemp()
 		return fallbackPrevOrSkip(false)
 	}
@@ -2623,6 +2685,10 @@ func (m *Manager) cacheWeiboWatermarkFreeCompanion(
 			discardTemp()
 		}
 		return nil, false, err
+	}
+	committed = true
+	if quarantined != nil {
+		quarantined.CommitReplaced()
 	}
 	m.removeTempTaskProgress(workTask, tempRel)
 	m.setFileProgress(workTask, "image_nowm", finalRel, "completed", n, n, 0)
@@ -2935,9 +3001,15 @@ func weiboAllNonDeadPlannedStaticPagesSaved(plan WorkDownloadPlan, meta library.
 		savedByIdx[idx] = strings.TrimSpace(pg.Image)
 	}
 	deadByItem := make(map[string]bool, len(meta.Missing))
+	anyMissingByItem := make(map[string]bool, len(meta.Missing))
 	for _, m := range meta.Missing {
+		key := strings.ToLower(strings.TrimSpace(m.Item))
+		if key == "" {
+			continue
+		}
+		anyMissingByItem[key] = true
 		if strings.Contains(m.Reason, WeiboImageUnavailableReason) {
-			deadByItem[strings.ToLower(strings.TrimSpace(m.Item))] = true
+			deadByItem[key] = true
 		}
 	}
 	for i, p := range plan.Pages {
@@ -2952,12 +3024,17 @@ func weiboAllNonDeadPlannedStaticPagesSaved(plan WorkDownloadPlan, meta library.
 		if idx <= 0 {
 			idx = i + 1
 		}
+		slotKey := fmt.Sprintf("page_%02d", idx)
+		if deadByItem[slotKey] {
+			continue
+		}
+		if anyMissingByItem[slotKey] {
+			return false
+		}
 		if savedByIdx[idx] != "" {
 			continue
 		}
-		if !deadByItem[fmt.Sprintf("page_%02d", idx)] {
-			return false
-		}
+		return false
 	}
 	return true
 }
