@@ -872,23 +872,135 @@ func bilibiliVideoAssetIDsFromParts(parts []library.VideoPartRecord) []string {
 	return out
 }
 
+func classifyBilibiliVideoCIDRelation(cachedParts []library.VideoPartRecord, remotePages []bilibili.VideoPage) (string, string) {
+	if len(cachedParts) == 0 {
+		return "", ""
+	}
+	sortedLocal := append([]library.VideoPartRecord(nil), cachedParts...)
+	sort.Slice(sortedLocal, func(i, j int) bool { return sortedLocal[i].Page < sortedLocal[j].Page })
+	sortedRemote := append([]bilibili.VideoPage(nil), remotePages...)
+	sort.Slice(sortedRemote, func(i, j int) bool { return sortedRemote[i].Page < sortedRemote[j].Page })
+
+	allHaveCID := true
+	for _, lp := range sortedLocal {
+		if lp.CID <= 0 {
+			allHaveCID = false
+			break
+		}
+	}
+	if allHaveCID {
+		for _, rp := range sortedRemote {
+			if rp.CID <= 0 {
+				allHaveCID = false
+				break
+			}
+		}
+	}
+
+	if allHaveCID {
+		// DEC-102: Pure addition or exact match (Local ⊆ Remote in order, unchanged durations).
+		if len(sortedLocal) <= len(sortedRemote) {
+			rIdx := 0
+			allMatched := true
+			for _, lp := range sortedLocal {
+				found := false
+				for rIdx < len(sortedRemote) {
+					rp := sortedRemote[rIdx]
+					rIdx++
+					if rp.CID == lp.CID {
+						if durationChangedSubstantively(lp.Duration, rp.Duration) {
+							return ConflictReasonParts, fmt.Sprintf("P%02d 时长变化（%ds -> %ds）", lp.Page, lp.Duration, rp.Duration)
+						}
+						found = true
+						break
+					}
+				}
+				if !found {
+					allMatched = false
+					break
+				}
+			}
+			if allMatched {
+				return "", ""
+			}
+		}
+
+		// DEC-102: Pure deletion (Remote ⊂ Local in order, non-empty remote, unchanged durations).
+		// Local keeps author-removed parts intact without raising a conflict.
+		if len(sortedRemote) > 0 && len(sortedRemote) < len(sortedLocal) {
+			lIdx := 0
+			allMatched := true
+			for _, rp := range sortedRemote {
+				found := false
+				for lIdx < len(sortedLocal) {
+					lp := sortedLocal[lIdx]
+					lIdx++
+					if lp.CID == rp.CID {
+						if durationChangedSubstantively(lp.Duration, rp.Duration) {
+							return ConflictReasonParts, fmt.Sprintf("P%02d 时长变化（%ds -> %ds）", lp.Page, lp.Duration, rp.Duration)
+						}
+						found = true
+						break
+					}
+				}
+				if !found {
+					allMatched = false
+					break
+				}
+			}
+			if allMatched {
+				return "", ""
+			}
+		}
+
+		// Otherwise there is a genuine replacement, reorder, duration change, or mixed delete+add.
+		remoteByPage := make(map[int]bilibili.VideoPage, len(sortedRemote))
+		remoteByCID := make(map[int64]bilibili.VideoPage, len(sortedRemote))
+		for _, vp := range sortedRemote {
+			remoteByPage[vp.Page] = vp
+			remoteByCID[vp.CID] = vp
+		}
+		for _, lp := range sortedLocal {
+			if rp, ok := remoteByCID[lp.CID]; ok && durationChangedSubstantively(lp.Duration, rp.Duration) {
+				return ConflictReasonParts, fmt.Sprintf("P%02d 时长变化（%ds -> %ds）", lp.Page, lp.Duration, rp.Duration)
+			}
+		}
+		for _, lp := range sortedLocal {
+			rp, hasPage := remoteByPage[lp.Page]
+			if hasPage && rp.CID != lp.CID {
+				if moved, wasMoved := remoteByCID[lp.CID]; wasMoved && moved.Page != lp.Page {
+					return ConflictReasonParts, fmt.Sprintf("分 P 顺序变更（原 P%02d 移至 P%02d）", lp.Page, moved.Page)
+				}
+				return ConflictReasonParts, fmt.Sprintf("P%02d 已换源重传（CID 变更）", lp.Page)
+			}
+		}
+		return ConflictReasonParts, fmt.Sprintf("分 P 顺序或内容变更（本地 %dP -> 源站 %dP）", len(sortedLocal), len(sortedRemote))
+	}
+
+	// Legacy CID-less fallback: require positive page alignment; pure deletion without CID
+	// cannot prove remaining parts are unchanged so keep conservative conflict check.
+	remoteByPage := make(map[int]bilibili.VideoPage, len(sortedRemote))
+	for _, vp := range sortedRemote {
+		remoteByPage[vp.Page] = vp
+	}
+	for _, lp := range sortedLocal {
+		rp, hasPage := remoteByPage[lp.Page]
+		if !hasPage {
+			return ConflictReasonParts, fmt.Sprintf("源站已移除第 %d P", lp.Page)
+		}
+		if durationChangedSubstantively(lp.Duration, rp.Duration) {
+			return ConflictReasonParts, fmt.Sprintf("P%02d 时长变化（%ds -> %ds）", lp.Page, lp.Duration, rp.Duration)
+		}
+	}
+	return "", ""
+}
+
 func classifyBilibiliVideoVsLocal(local library.ItemMetadata, detail bilibili.VideoDetail, t *Task) (ConflictNotice, bool, error) {
 	if !localHasProtectedContent(local) {
 		return ConflictNotice{}, false, nil
 	}
 	if len(detail.Pages) == 0 && localHasValidMedia(local) {
 		return ConflictNotice{}, false, wrapRemoteDegradedMsg("源站投稿分 P 列表为空，已保留本地原文件")
-	}
-
-	remoteByPage := make(map[int]bilibili.VideoPage, len(detail.Pages))
-	remoteByCID := make(map[int64]bilibili.VideoPage, len(detail.Pages))
-	var remoteTokens []string
-	for _, vp := range detail.Pages {
-		remoteByPage[vp.Page] = vp
-		if vp.CID > 0 {
-			remoteByCID[vp.CID] = vp
-		}
-		remoteTokens = append(remoteTokens, fmt.Sprintf("P%02d:%d:%d", vp.Page, vp.CID, vp.Duration))
 	}
 
 	var cachedParts []library.VideoPartRecord
@@ -898,44 +1010,13 @@ func classifyBilibiliVideoVsLocal(local library.ItemMetadata, detail bilibili.Vi
 		}
 	}
 
-	reasonKind := ""
-	var diffDetail string
-	for _, lp := range cachedParts {
-		rp, hasPage := remoteByPage[lp.Page]
-		if !hasPage {
-			reasonKind = ConflictReasonParts
-			diffDetail = fmt.Sprintf("源站已移除第 %d P", lp.Page)
-			break
-		}
-		if lp.CID > 0 && rp.CID != lp.CID {
-			if moved, wasMoved := remoteByCID[lp.CID]; wasMoved && moved.Page != lp.Page {
-				reasonKind = ConflictReasonParts
-				diffDetail = fmt.Sprintf("分 P 顺序变更（原 P%02d 移至 P%02d）", lp.Page, moved.Page)
-			} else {
-				reasonKind = ConflictReasonParts
-				diffDetail = fmt.Sprintf("P%02d 已换源重传（CID 变更）", lp.Page)
-			}
-			break
-		}
-		if durationChangedSubstantively(lp.Duration, rp.Duration) {
-			reasonKind = ConflictReasonParts
-			diffDetail = fmt.Sprintf("P%02d 时长变化（%ds -> %ds）", lp.Page, lp.Duration, rp.Duration)
-			break
-		}
-	}
-
-	if reasonKind == "" && len(cachedParts) > 0 && len(detail.Pages) < len(local.ExpectedPages) {
-		reasonKind = ConflictReasonParts
-		diffDetail = fmt.Sprintf("分 P 数量减少（%dP -> %dP）", len(local.ExpectedPages), len(detail.Pages))
-	}
-
+	reasonKind, diffDetail := classifyBilibiliVideoCIDRelation(cachedParts, detail.Pages)
 	if reasonKind == "" {
 		return ConflictNotice{}, false, nil
 	}
 
 	localSum := fmt.Sprintf("已缓存 %d 个分 P（%s）", max(1, len(cachedParts)), firstNonEmptyStr(local.Title, detail.BVID))
 	remoteSum := fmt.Sprintf("源站当前 %d 个分 P，%s", len(detail.Pages), diffDetail)
-	_ = remoteTokens
 	fp := BilibiliVideoConflictFingerprint(detail.BVID, detail.Pages, detail.Title, detail.Desc)
 	return ConflictNotice{
 		ItemKey:           library.CanonicalItemKey("bilibili", "video", detail.BVID),
@@ -1800,10 +1881,6 @@ func bilibiliSourceKey(rawURL string) string {
 }
 
 func isSafeBilibiliDynamicSupersetEnrichment(local library.ItemMetadata, localImages []library.MediaFile, dynImages []bilibili.DynamicMedia, videoRefs []string) bool {
-	targetStd := library.SiteCacheStandardVersion("bilibili", "dynamic")
-	if targetStd <= 0 || local.CacheStandardVersion >= targetStd {
-		return false
-	}
 	localVideos, _ := library.DedupeVideoRefs(local.Videos)
 	if len(dynImages) < len(localImages) || len(videoRefs) < len(localVideos) {
 		return false
@@ -1848,6 +1925,60 @@ func isSafeBilibiliDynamicSupersetEnrichment(local library.ItemMetadata, localIm
 	return true
 }
 
+// matchBilibiliDynamicPureDeletion reports whether remote images/videos are a
+// non-empty ordered subset of localImages/localVideos (DEC-102: author removed
+// some media while leaving all remaining media unchanged). Returns the matched
+// localImages index for each dynImages element.
+func matchBilibiliDynamicPureDeletion(localImages []library.MediaFile, localVideos []string, dynImages []bilibili.DynamicMedia, videoRefs []string) ([]int, bool) {
+	if len(dynImages)+len(videoRefs) == 0 {
+		return nil, false
+	}
+	if len(dynImages) > len(localImages) || len(videoRefs) > len(localVideos) {
+		return nil, false
+	}
+	if len(dynImages) == len(localImages) && len(videoRefs) == len(localVideos) {
+		return nil, false
+	}
+	matchedImgs := make([]int, len(dynImages))
+	lIdx := 0
+	for r, di := range dynImages {
+		rKey := bilibiliSourceKey(di.URL)
+		if rKey == "" {
+			return nil, false
+		}
+		matched := false
+		for lIdx < len(localImages) {
+			lKey := bilibiliSourceKey(localImages[lIdx].Source)
+			curIdx := lIdx
+			lIdx++
+			if lKey != "" && lKey == rKey {
+				matchedImgs[r] = curIdx
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return nil, false
+		}
+	}
+	lvIdx := 0
+	for _, rv := range videoRefs {
+		matched := false
+		for lvIdx < len(localVideos) {
+			lv := localVideos[lvIdx]
+			lvIdx++
+			if lv == rv {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return nil, false
+		}
+	}
+	return matchedImgs, true
+}
+
 func parseDynamicImageSlotIndex(relPath string, fallbackIdx int) int {
 	base := filepath.Base(filepath.FromSlash(strings.TrimSpace(relPath)))
 	stem := strings.TrimSuffix(base, filepath.Ext(base))
@@ -1878,9 +2009,10 @@ func classifyBilibiliDynamicVsLocal(local library.ItemMetadata, dyn bilibili.Dyn
 	localVideos, _ := library.DedupeVideoRefs(local.Videos)
 	isPartial := local.Status != "complete" || len(local.Missing) > 0
 	safeSuperset := isSafeBilibiliDynamicSupersetEnrichment(local, localImages, dyn.Images, videoRefs)
+	_, safePureDeletion := matchBilibiliDynamicPureDeletion(localImages, localVideos, dyn.Images, videoRefs)
 	reasonKind := ""
 	diffDesc := ""
-	if !safeSuperset {
+	if !safeSuperset && !safePureDeletion {
 		if len(dyn.Images) < len(localImages) || (!isPartial && len(localImages) != len(dyn.Images)) {
 			reasonKind = ConflictReasonMedia
 			diffDesc = fmt.Sprintf("配图数量变更（%d 张 -> %d 张）", len(localImages), len(dyn.Images))
@@ -2594,36 +2726,40 @@ func classifyWorkPlanVsLocal(local library.ItemMetadata, plan WorkDownloadPlan, 
 	planIsSingleVideo := len(plan.Pages) == 0 && (len(plan.VideoURLs) > 0 || len(plan.OriginalURLs) > 0)
 	localIsSingleVideo := len(local.NotePages) == 0 && ((local.DouyinVideo != nil && local.DouyinVideo.File != "") || local.Kind == "video")
 	isXArticleUpgrade := isSafeXArticleUpgrade(local, plan)
+	_, isPureMediaDeletion := matchWorkPlanPureDeletion(local, plan)
 
 	if local.Kind != "" && plan.Kind != "" && local.Kind != plan.Kind {
 		reasonKind = ConflictReasonMedia
 		diffDesc = fmt.Sprintf("作品类型变更（%s -> %s）", local.Kind, plan.Kind)
-	} else if !isXArticleUpgrade && localIsSingleVideo != planIsSingleVideo && (localHasValidMedia(local) || planHasAnyMediaURLs(plan)) && !isSafeXThreadAppend(local, plan) && !isSafeSupersetMediaEnrichment(local, plan) {
+	} else if !isXArticleUpgrade && localIsSingleVideo != planIsSingleVideo && (localHasValidMedia(local) || planHasAnyMediaURLs(plan)) && !isSafeXThreadAppend(local, plan) && !isSafeSupersetMediaEnrichment(local, plan) && !isPureMediaDeletion {
 		reasonKind = ConflictReasonMedia
 		diffDesc = "媒体形态变更（视频与图文互换）"
 	} else if planIsSingleVideo {
-		lMediaID := ""
-		if local.DouyinVideo != nil {
-			lMediaID = library.SanitizeMediaToken(local.DouyinVideo.MediaID)
-		}
-		if lMediaID == "" && len(local.AssetIDs) > 0 {
-			lMediaID = library.SanitizeMediaToken(local.AssetIDs[0])
-		}
-		pMediaID := library.SanitizeMediaToken(plan.MediaID)
-		if pMediaID == "" && len(planAssets) > 0 {
-			pMediaID = planAssets[0]
-		}
-		if lMediaID != "" && pMediaID != "" && lMediaID != pMediaID {
-			reasonKind = ConflictReasonMedia
-			diffDesc = "视频源文件已替换"
-		} else if durationChangedSubstantively(local.Duration, plan.DurationSec) {
-			reasonKind = ConflictReasonMedia
-			diffDesc = fmt.Sprintf("视频时长变更（%ds -> %ds）", local.Duration, plan.DurationSec)
+		if !isPureMediaDeletion {
+			lMediaID := ""
+			if local.DouyinVideo != nil {
+				lMediaID = library.SanitizeMediaToken(local.DouyinVideo.MediaID)
+			}
+			if lMediaID == "" && len(local.AssetIDs) > 0 {
+				lMediaID = library.SanitizeMediaToken(local.AssetIDs[0])
+			}
+			pMediaID := library.SanitizeMediaToken(plan.MediaID)
+			if pMediaID == "" && len(planAssets) > 0 {
+				pMediaID = planAssets[0]
+			}
+			if lMediaID != "" && pMediaID != "" && lMediaID != pMediaID {
+				reasonKind = ConflictReasonMedia
+				diffDesc = "视频源文件已替换"
+			} else if durationChangedSubstantively(local.Duration, plan.DurationSec) {
+				reasonKind = ConflictReasonMedia
+				diffDesc = fmt.Sprintf("视频时长变更（%ds -> %ds）", local.Duration, plan.DurationSec)
+			}
 		}
 	} else if !isXArticleUpgrade && (len(local.NotePages) > 0 || len(plan.Pages) > 0) {
 		if len(local.NotePages) != len(plan.Pages) {
-			// Check X self-thread pure append/ancestor prepend or legacy cache-standard superset enrichment.
-			if !isSafeXThreadAppend(local, plan) && !isSafeSupersetMediaEnrichment(local, plan) {
+			// DEC-102: Pure media addition (Local ⊂ Remote) or pure deletion
+			// (Remote ⊂ Local, non-empty) with unchanged identities is not a conflict.
+			if !isSafeXThreadAppend(local, plan) && !isSafeSupersetMediaEnrichment(local, plan) && !isPureMediaDeletion {
 				reasonKind = ConflictReasonMedia
 				diffDesc = fmt.Sprintf("媒体数量变更（%d 项 -> %d 项）", len(local.NotePages), len(plan.Pages))
 			}
@@ -2738,20 +2874,10 @@ func classifyWorkPlanVsLocal(local library.ItemMetadata, plan WorkDownloadPlan, 
 	}, true, nil
 }
 
-// isSafeSupersetMediaEnrichment reports whether plan non-destructively enriches
-// an older cache entry (below the active SiteCacheStandardVersion) by adding
-// newly extracted media while preserving every existing local media item in
-// order without replacement, deletion, or post edits.
+// isSafeSupersetMediaEnrichment reports whether plan non-destructively adds
+// media while preserving every existing local media item in order without
+// replacement or deletion (DEC-102: applies at any CacheStandardVersion).
 func isSafeSupersetMediaEnrichment(local library.ItemMetadata, plan WorkDownloadPlan) bool {
-	targetStd := library.SiteCacheStandardVersion(string(plan.Site), firstNonEmptyStr(plan.Kind, local.Kind))
-	if targetStd <= 0 || local.CacheStandardVersion >= targetStd {
-		return false
-	}
-	if (plan.EditCount > 0 && plan.EditCount > local.EditCount) ||
-		(plan.EditTs > 0 && local.EditTs > 0 && plan.EditTs > local.EditTs) {
-		return false
-	}
-
 	planIsSingleVideo := len(plan.Pages) == 0 && (len(plan.VideoURLs) > 0 || len(plan.OriginalURLs) > 0)
 	localIsSingleVideo := len(local.NotePages) == 0 && ((local.DouyinVideo != nil && local.DouyinVideo.File != "") || local.Kind == "video")
 
@@ -2792,6 +2918,246 @@ func isSafeSupersetMediaEnrichment(local library.ItemMetadata, plan WorkDownload
 		}
 	}
 	return true
+}
+
+func localPageMatchesPlanSingleVideo(local library.ItemMetadata, localIdx int, lp library.NotePageRecord, plan WorkDownloadPlan) bool {
+	lKind := normalizeComparablePageKind(plan.Site, lp.Kind, lp.GIF)
+	if lKind != "video" {
+		return false
+	}
+	lID := library.SanitizeMediaToken(lp.MediaID)
+	if lID == "" && localIdx >= 0 && localIdx < len(local.AssetIDs) {
+		lID = library.SanitizeMediaToken(local.AssetIDs[localIdx])
+	}
+	pID := library.SanitizeMediaToken(plan.MediaID)
+	if lID != "" && pID != "" {
+		return lID == pID
+	}
+	if lp.Duration > 0 && plan.DurationSec > 0 {
+		return !durationChangedSubstantively(lp.Duration, plan.DurationSec)
+	}
+	return false
+}
+
+// matchWorkPlanPureDeletion reports whether plan's non-empty media is a strict
+// ordered subset of local.NotePages (DEC-102: author deleted some media items
+// while leaving all remaining items unchanged). Returns the matched local page
+// index in local.NotePages for each remote item.
+func matchWorkPlanPureDeletion(local library.ItemMetadata, plan WorkDownloadPlan) ([]int, bool) {
+	if len(local.NotePages) == 0 {
+		return nil, false
+	}
+	// Case A: multi-page NotePages reduced to fewer (non-empty) NotePages.
+	if len(plan.Pages) > 0 && len(plan.Pages) < len(local.NotePages) {
+		matched := make([]int, len(plan.Pages))
+		lIdx := 0
+		for i, pp := range plan.Pages {
+			found := false
+			for lIdx < len(local.NotePages) {
+				cur := lIdx
+				lIdx++
+				if localPageMatchesPlanPage(local, cur, local.NotePages[cur], plan.Site, pp) {
+					matched[i] = cur
+					found = true
+					break
+				}
+			}
+			if !found {
+				return nil, false
+			}
+		}
+		return matched, true
+	}
+	// Case B: mixed NotePages reduced to a single video that matches one existing local video page.
+	if len(local.NotePages) > 1 && len(plan.Pages) == 0 && (len(plan.VideoURLs) > 0 || len(plan.OriginalURLs) > 0) {
+		for lIdx, lp := range local.NotePages {
+			if localPageMatchesPlanSingleVideo(local, lIdx, lp, plan) {
+				return []int{lIdx}, true
+			}
+		}
+	}
+	return nil, false
+}
+
+func promoteSingleVideoPlanToSinglePage(plan WorkDownloadPlan) WorkDownloadPlan {
+	cp := plan
+	cp.Pages = []PlannedNotePage{{
+		Index:        1,
+		Kind:         "video",
+		MediaID:      plan.MediaID,
+		FromOrigin:   plan.VideoFromOrigin,
+		ImageURLs:    append([]string(nil), plan.CoverURLs...),
+		VideoURLs:    append([]string(nil), plan.VideoURLs...),
+		OriginalURLs: append([]string(nil), plan.OriginalURLs...),
+		Width:        plan.Width,
+		Height:       plan.Height,
+		DurationSec:  plan.DurationSec,
+		FPS:          plan.FPS,
+		Bitrate:      plan.Bitrate,
+		Codec:        plan.Codec,
+		Gear:         plan.VideoGear,
+		QualityName:  plan.QualityName,
+		DynamicRange: plan.DynamicRange,
+		HLSOnly:      plan.HLSOnly,
+	}}
+	cp.VideoURLs = nil
+	cp.OriginalURLs = nil
+	return cp
+}
+
+// preserveUnmatchedLocalPagesForPureDeletion copies every local NotePage (and
+// all of its valid files: Image, NoWatermark, Motion, Video, Cover) not matched
+// by the shrunken remote plan into workDir at its exact original relative path
+// so author-removed media remain preserved locally (DEC-102).
+func preserveUnmatchedLocalPagesForPureDeletion(
+	itemDir, workDir string,
+	previous library.ItemMetadata,
+	matchedLocalIdx map[int]bool,
+	mediaFiles []library.MediaFile,
+	notePages []library.NotePageRecord,
+) ([]library.MediaFile, []library.NotePageRecord) {
+	if len(previous.NotePages) == 0 {
+		return mediaFiles, notePages
+	}
+	prevWithDir := previous
+	if prevWithDir.ItemDir == "" {
+		prevWithDir.ItemDir = itemDir
+	}
+	inStage := workDir != "" && workDir != prevWithDir.ItemDir
+	prevMediaByPath := make(map[string]library.MediaFile, len(previous.Media))
+	for _, mf := range previous.Media {
+		if mf.Path != "" {
+			prevMediaByPath[mf.Path] = mf
+		}
+	}
+	existingPaths := make(map[string]bool, len(mediaFiles))
+	for _, mf := range mediaFiles {
+		if mf.Path != "" {
+			existingPaths[mf.Path] = true
+		}
+	}
+	copyFile := func(rel, defaultRole string) bool {
+		rel = strings.TrimSpace(rel)
+		if rel == "" {
+			return false
+		}
+		if existingPaths[rel] {
+			return true
+		}
+		if !mediaIsValid(prevWithDir, rel) {
+			return false
+		}
+		origMF, hasOrig := prevMediaByPath[rel]
+		role := defaultRole
+		if hasOrig && origMF.Role != "" {
+			role = origMF.Role
+		}
+		if inStage {
+			copied, err := copyLocalMediaToStageAs(prevWithDir, rel, rel, role, workDir)
+			if err != nil || copied == nil {
+				return false
+			}
+			outMF := *copied
+			if hasOrig {
+				outMF.Source = firstNonEmptyStr(origMF.Source, outMF.Source)
+				outMF.FromOrigin = origMF.FromOrigin
+				outMF.GIF = origMF.GIF
+				outMF.Motion = origMF.Motion
+				if origMF.Width > 0 && outMF.Width == 0 {
+					outMF.Width = origMF.Width
+				}
+				if origMF.Height > 0 && outMF.Height == 0 {
+					outMF.Height = origMF.Height
+				}
+				if origMF.Duration > 0 && outMF.Duration == 0 {
+					outMF.Duration = origMF.Duration
+				}
+			}
+			mediaFiles = append(mediaFiles, outMF)
+			existingPaths[rel] = true
+			return true
+		}
+		if hasOrig {
+			mediaFiles = append(mediaFiles, origMF)
+			existingPaths[rel] = true
+			return true
+		}
+		return false
+	}
+
+	addedAny := false
+	for j, lp := range previous.NotePages {
+		if matchedLocalIdx[j] {
+			continue
+		}
+		kept := lp
+		hasAnyFile := false
+		if kept.Image != "" {
+			if copyFile(kept.Image, "image") {
+				hasAnyFile = true
+			} else {
+				kept.Image = ""
+			}
+		}
+		if kept.NoWatermark != "" {
+			if !copyFile(kept.NoWatermark, "image_nowm") {
+				kept.NoWatermark = ""
+			}
+		}
+		if kept.Motion != "" {
+			if copyFile(kept.Motion, "motion") {
+				hasAnyFile = true
+			} else {
+				kept.Motion = ""
+			}
+		}
+		if kept.Video != "" {
+			if copyFile(kept.Video, "video") {
+				hasAnyFile = true
+			} else {
+				kept.Video = ""
+			}
+		}
+		if kept.Cover != "" {
+			if !copyFile(kept.Cover, "image") {
+				kept.Cover = ""
+			}
+		}
+		if !hasAnyFile {
+			continue
+		}
+		notePages = append(notePages, kept)
+		addedAny = true
+	}
+	if addedAny {
+		sort.SliceStable(notePages, func(i, j int) bool {
+			return notePages[i].Index < notePages[j].Index
+		})
+	}
+	return mediaFiles, notePages
+}
+
+func buildMergedAssetIDsFromPages(plan WorkDownloadPlan, notePages []library.NotePageRecord) []string {
+	if len(notePages) == 0 {
+		return buildPlanAssetIDs(plan)
+	}
+	out := make([]string, 0, len(notePages))
+	for _, pg := range notePages {
+		if tok := library.SanitizeMediaToken(pg.MediaID); tok != "" {
+			out = append(out, tok)
+		}
+	}
+	if plan.Article != nil {
+		for _, blk := range plan.Article.Blocks {
+			if tok := library.SanitizeMediaToken(blk.MediaID); tok != "" {
+				out = append(out, tok)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return buildPlanAssetIDs(plan)
+	}
+	return out
 }
 
 func localSingleVideoMatchesPlanPage(local library.ItemMetadata, siteID site.ID, pp PlannedNotePage) bool {

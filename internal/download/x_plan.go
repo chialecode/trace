@@ -297,6 +297,12 @@ func (m *Manager) executeXTask(ctx context.Context, t *Task) error {
 	}
 
 	if len(plan.Pages) == 0 && (len(plan.VideoURLs) > 0 || isXPlanHLSOnly(plan)) {
+		if exists && !forceOverwrite && mode == "" && len(previous.NotePages) > 1 {
+			if _, ok := matchWorkPlanPureDeletion(previous, plan); ok {
+				plan = promoteSingleVideoPlanToSinglePage(plan)
+				return m.executeXPostTask(ctx, t, plan, planner, rawID, previous, exists, itemDir, resolvedForward, resolvedVia)
+			}
+		}
 		return m.executeXSingleVideoTask(ctx, t, plan, planner, rawID, previous, exists, itemDir, resolvedForward, resolvedVia)
 	}
 	return m.executeXPostTask(ctx, t, plan, planner, rawID, previous, exists, itemDir, resolvedForward, resolvedVia)
@@ -1086,10 +1092,29 @@ func (m *Manager) executeXPostTask(
 		}
 	}
 
+	var pureDelLocalIdxs []int
+	isPureMediaDeletion := false
+	matchedLocalIdxSet := make(map[int]bool)
+	if hasProtectedLocal && !isConflict && !forceOverwrite && mode == "" {
+		if idxs, ok := matchWorkPlanPureDeletion(previous, plan); ok {
+			pureDelLocalIdxs = idxs
+			isPureMediaDeletion = true
+			for _, li := range idxs {
+				matchedLocalIdxSet[li] = true
+			}
+		}
+	}
+
 	for i, page := range plan.Pages {
-		pageIdx := page.Index
-		if pageIdx <= 0 {
-			pageIdx = i + 1
+		remotePageIdx := page.Index
+		if remotePageIdx <= 0 {
+			remotePageIdx = i + 1
+		}
+		pageIdx := remotePageIdx
+		if isPureMediaDeletion && i < len(pureDelLocalIdxs) {
+			if lpIdx := previous.NotePages[pureDelLocalIdxs[i]].Index; lpIdx > 0 {
+				pageIdx = lpIdx
+			}
 		}
 		prefix := fmt.Sprintf("images/%02d", pageIdx)
 		cleanPageMediaID := library.SanitizeMediaToken(page.MediaID)
@@ -1122,7 +1147,7 @@ func (m *Manager) executeXPostTask(
 			}
 			imgCandidates := buildXImageCandidateURLs(page.ImageURLs)
 			refreshImg := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-				if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
+				if p, ok := findPlannedPage(fresh.Pages, remotePageIdx, i); ok {
 					return buildXImageCandidateURLs(p.ImageURLs), nil
 				}
 				return nil, nil
@@ -1162,7 +1187,7 @@ func (m *Manager) executeXPostTask(
 			if len(page.ImageURLs) > 0 {
 				coverCandidates := buildXImageCandidateURLs(page.ImageURLs)
 				refreshPageCover := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-					if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
+					if p, ok := findPlannedPage(fresh.Pages, remotePageIdx, i); ok {
 						return buildXImageCandidateURLs(p.ImageURLs), nil
 					}
 					return nil, nil
@@ -1232,7 +1257,7 @@ func (m *Manager) executeXPostTask(
 			}
 			if vidMedia == nil {
 				refreshGIFVideo := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-					if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
+					if p, ok := findPlannedPage(fresh.Pages, remotePageIdx, i); ok {
 						mp4s, _ := filterProgressiveXVideoURLs(p.VideoURLs)
 						return mp4s, nil
 					}
@@ -1292,7 +1317,7 @@ func (m *Manager) executeXPostTask(
 			if len(page.ImageURLs) > 0 {
 				coverCandidates := buildXImageCandidateURLs(page.ImageURLs)
 				refreshPageCover := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-					if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
+					if p, ok := findPlannedPage(fresh.Pages, remotePageIdx, i); ok {
 						return buildXImageCandidateURLs(p.ImageURLs), nil
 					}
 					return nil, nil
@@ -1374,7 +1399,7 @@ func (m *Manager) executeXPostTask(
 			}
 			if vidMedia == nil {
 				refreshPageVideo := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-					if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
+					if p, ok := findPlannedPage(fresh.Pages, remotePageIdx, i); ok {
 						mp4s, _ := filterProgressiveXVideoURLs(p.VideoURLs)
 						return mp4s, nil
 					}
@@ -1469,7 +1494,7 @@ func (m *Manager) executeXPostTask(
 			if len(page.ImageURLs) > 0 {
 				imgCandidates := buildXImageCandidateURLs(page.ImageURLs)
 				refreshUnknownImg := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-					if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
+					if p, ok := findPlannedPage(fresh.Pages, remotePageIdx, i); ok {
 						return buildXImageCandidateURLs(p.ImageURLs), nil
 					}
 					return nil, nil
@@ -1563,7 +1588,10 @@ func (m *Manager) executeXPostTask(
 		}
 		previousForPreserve.Media = filtered
 	}
-	mediaFiles, notePages = preserveValidPreviousImagesForStage(itemDir, workDir, previousForPreserve, exists && !isConflict && !forceOverwrite, mediaFiles, notePages)
+	if isPureMediaDeletion {
+		mediaFiles, notePages = preserveUnmatchedLocalPagesForPureDeletion(itemDir, workDir, previous, matchedLocalIdxSet, mediaFiles, notePages)
+	}
+	mediaFiles, notePages = preserveValidPreviousImagesForStage(itemDir, workDir, previousForPreserve, exists && !isConflict && !forceOverwrite && mode == "", mediaFiles, notePages)
 
 	meta := library.ItemMetadata{
 		Version:     1,
@@ -1599,7 +1627,7 @@ func (m *Manager) executeXPostTask(
 		Thread:       threadParts,
 		Links:        buildWeiboItemLinks(plan.Links, previous.Links),
 	}
-	stampCacheStandardAndAssets(&meta, plan.EditTs, plan.EditCount, buildPlanAssetIDs(plan))
+	stampCacheStandardAndAssets(&meta, plan.EditTs, plan.EditCount, buildMergedAssetIDsFromPages(plan, notePages))
 	preserveUserRecheckDecisions(&meta, previous, exists, mode)
 
 	if hasProtectedLocal {

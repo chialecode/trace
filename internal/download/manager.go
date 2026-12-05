@@ -1972,20 +1972,7 @@ func normalizeTaskItemKeyForMatch(raw string) string {
 	return lower
 }
 
-// RemoveNonActiveByItemKey removes non-active (failed, partial, canceled)
-// download task records associated with itemKey without touching active
-// (queued, running, paused) or completed tasks.
-func (m *Manager) RemoveNonActiveByItemKey(itemKey string) (int, error) {
-	return m.RemoveNonActiveByItemKeys([]string{itemKey})
-}
-
-// RemoveNonActiveByItemKeys removes non-active (failed, partial, canceled)
-// download task records matching any of itemKeys without touching active
-// (queued, running, paused) or completed tasks.
-func (m *Manager) RemoveNonActiveByItemKeys(itemKeys []string) (int, error) {
-	if len(itemKeys) == 0 {
-		return 0, nil
-	}
+func expandItemKeysForMatch(itemKeys []string) map[string]bool {
 	keySet := make(map[string]bool, len(itemKeys)*3)
 	for _, raw := range itemKeys {
 		trimmed := strings.TrimSpace(raw)
@@ -2003,6 +1990,89 @@ func (m *Manager) RemoveNonActiveByItemKeys(itemKeys []string) (int, error) {
 			}
 		}
 	}
+	return keySet
+}
+
+func taskMatchesItemKeySet(t Task, keySet map[string]bool) bool {
+	if len(keySet) == 0 {
+		return false
+	}
+	if ik := normalizeTaskItemKeyForMatch(t.ItemKey); ik != "" && keySet[ik] {
+		return true
+	}
+	if strings.TrimSpace(t.TargetID) != "" {
+		normSite := normalizeTaskSite(t.Site)
+		normKind := strings.ToLower(strings.TrimSpace(t.Kind))
+		switch normKind {
+		case "upgrade", "supplement":
+			normKind = "video"
+		case "note":
+			if normSite == "douyin" {
+				normKind = "dynamic"
+			}
+		}
+		if normKind == "video" || normKind == "dynamic" || normKind == "live" {
+			derived := normalizeTaskItemKeyForMatch(library.CanonicalItemKey(normSite, normKind, t.TargetID))
+			if derived != "" && keySet[derived] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (m *Manager) deleteMatchedTasksLocked(matched []Task, statusWhereClause string) (int, error) {
+	if len(matched) == 0 {
+		return 0, nil
+	}
+	for _, t := range matched {
+		if t.Status == "failed" || t.Status == "partial" {
+			cleanTaskPartFiles(t)
+		}
+	}
+	tx, err := m.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	for _, t := range matched {
+		if _, err := tx.Exec(`DELETE FROM task_attempts WHERE task_id = ?`, t.TaskID); err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(`DELETE FROM download_tasks WHERE task_id = ? AND `+statusWhereClause, t.TaskID); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	m.notifyMu.Lock()
+	for _, t := range matched {
+		delete(m.initialPlans, t.TaskID)
+		m.clearTaskCachedMetadataLocked(t.TaskID)
+		delete(m.manualProbeTasks, t.TaskID)
+		m.clearTaskResolutionStateLocked(t.TaskID)
+		m.taskFaults.Delete(t.TaskID)
+		m.clearTaskOutcome(t.TaskID)
+		delete(m.lastNotify, t.TaskID)
+	}
+	m.notifyMu.Unlock()
+	m.notifyTaskWaiters()
+	return len(matched), nil
+}
+
+// RemoveNonActiveByItemKey removes non-active (failed, partial, canceled)
+// download task records associated with itemKey without touching active
+// (queued, running, paused) or completed tasks.
+func (m *Manager) RemoveNonActiveByItemKey(itemKey string) (int, error) {
+	return m.RemoveNonActiveByItemKeys([]string{itemKey})
+}
+
+// RemoveNonActiveByItemKeys removes non-active (failed, partial, canceled)
+// download task records matching any of itemKeys without touching active
+// (queued, running, paused) or completed tasks.
+func (m *Manager) RemoveNonActiveByItemKeys(itemKeys []string) (int, error) {
+	keySet := expandItemKeysForMatch(itemKeys)
 	if len(keySet) == 0 {
 		return 0, nil
 	}
@@ -2023,73 +2093,85 @@ func (m *Manager) RemoveNonActiveByItemKeys(itemKeys []string) (int, error) {
 		if _, running := m.activeRun[t.TaskID]; running {
 			continue
 		}
-		hit := false
-		if ik := normalizeTaskItemKeyForMatch(t.ItemKey); ik != "" && keySet[ik] {
-			hit = true
-		}
-		if !hit && strings.TrimSpace(t.TargetID) != "" {
-			normSite := normalizeTaskSite(t.Site)
-			normKind := strings.ToLower(strings.TrimSpace(t.Kind))
-			switch normKind {
-			case "upgrade", "supplement":
-				normKind = "video"
-			case "note":
-				if normSite == "douyin" {
-					normKind = "dynamic"
-				}
-			}
-			if normKind == "video" || normKind == "dynamic" || normKind == "live" {
-				derived := normalizeTaskItemKeyForMatch(library.CanonicalItemKey(normSite, normKind, t.TargetID))
-				if derived != "" && keySet[derived] {
-					hit = true
-				}
-			}
-		}
-		if hit {
+		if taskMatchesItemKeySet(t, keySet) {
 			matched = append(matched, t)
 		}
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return 0, err
 	}
-	if len(matched) == 0 {
+	return m.deleteMatchedTasksLocked(matched, `status IN ('failed', 'partial', 'canceled')`)
+}
+
+// RemoveConflictTasksByItemKeys removes failed [conflict] download tasks
+// associated with any of itemKeys once their content conflict has been resolved
+// or auto-reconciled. Non-conflict tasks and active/running tasks are untouched.
+func (m *Manager) RemoveConflictTasksByItemKeys(itemKeys []string) (int, error) {
+	keySet := expandItemKeysForMatch(itemKeys)
+	if len(keySet) == 0 {
 		return 0, nil
 	}
 
-	for _, t := range matched {
-		if t.Status == "failed" || t.Status == "partial" {
-			cleanTaskPartFiles(t)
-		}
-	}
-	tx, err := m.db.Begin()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rows, err := m.db.Query(`SELECT` + taskSelectColumns + ` FROM download_tasks WHERE status = 'failed' AND error_kind = 'conflict'`)
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback()
-	for _, t := range matched {
-		if _, err := tx.Exec(`DELETE FROM task_attempts WHERE task_id = ?`, t.TaskID); err != nil {
-			return 0, err
+	var matched []Task
+	for rows.Next() {
+		t, scanErr := scanTask(rows)
+		if scanErr != nil {
+			_ = rows.Close()
+			return 0, scanErr
 		}
-		if _, err := tx.Exec(`DELETE FROM download_tasks WHERE task_id = ? AND status IN ('failed', 'partial', 'canceled')`, t.TaskID); err != nil {
-			return 0, err
+		if _, running := m.activeRun[t.TaskID]; running {
+			continue
+		}
+		if IsConflictTask(t) && taskMatchesItemKeySet(t, keySet) {
+			matched = append(matched, t)
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return 0, err
 	}
-	m.notifyMu.Lock()
-	for _, t := range matched {
-		delete(m.initialPlans, t.TaskID)
-		m.clearTaskCachedMetadataLocked(t.TaskID)
-		delete(m.manualProbeTasks, t.TaskID)
-		m.clearTaskResolutionStateLocked(t.TaskID)
-		m.taskFaults.Delete(t.TaskID)
-		m.clearTaskOutcome(t.TaskID)
-		delete(m.lastNotify, t.TaskID)
+	return m.deleteMatchedTasksLocked(matched, `status = 'failed' AND error_kind = 'conflict'`)
+}
+
+// RemoveOrphanConflictTasks removes failed [conflict] download tasks whose
+// item has no active conflict in activeKeys (for example after an earlier
+// version resolved the conflict without cleaning up the failed download row).
+// Non-conflict tasks and active/running tasks are never touched.
+func (m *Manager) RemoveOrphanConflictTasks(activeKeys []string) (int, error) {
+	activeSet := expandItemKeysForMatch(activeKeys)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rows, err := m.db.Query(`SELECT` + taskSelectColumns + ` FROM download_tasks WHERE status = 'failed' AND error_kind = 'conflict'`)
+	if err != nil {
+		return 0, err
 	}
-	m.notifyMu.Unlock()
-	m.notifyTaskWaiters()
-	return len(matched), nil
+	var orphans []Task
+	for rows.Next() {
+		t, scanErr := scanTask(rows)
+		if scanErr != nil {
+			_ = rows.Close()
+			return 0, scanErr
+		}
+		if _, running := m.activeRun[t.TaskID]; running {
+			continue
+		}
+		if !IsConflictTask(t) {
+			continue
+		}
+		if !taskMatchesItemKeySet(t, activeSet) {
+			orphans = append(orphans, t)
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return 0, err
+	}
+	return m.deleteMatchedTasksLocked(orphans, `status = 'failed' AND error_kind = 'conflict'`)
 }
 
 func (m *Manager) notifyWake() {

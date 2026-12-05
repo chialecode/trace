@@ -583,7 +583,9 @@ func (s *cacheConflictStore) pendingLegacyReconcileCandidates() []cacheConflictR
 		isBiliDynMedia := r.ReasonKind == ConflictReasonMedia &&
 			strings.EqualFold(strings.TrimSpace(r.Site), "bilibili") &&
 			strings.EqualFold(strings.TrimSpace(r.Kind), "dynamic")
-		if !isText && !isBiliDynMedia {
+		isXMedia := r.ReasonKind == ConflictReasonMedia &&
+			strings.EqualFold(strings.TrimSpace(r.Site), "x")
+		if !isText && !isBiliDynMedia && !isXMedia {
 			continue
 		}
 		if checkedFP, ok := s.checkedNonLegacy[r.ID]; ok && checkedFP == r.RemoteFingerprint {

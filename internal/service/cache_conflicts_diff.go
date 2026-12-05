@@ -317,18 +317,25 @@ func (b *Backend) InspectCacheConflictDiff(ctx context.Context, id string) (Cach
 
 	out.MediaPairs = alignConflictMediaPairs(localMedia, remoteMedia)
 	out.RemoteLinks = sanitizeConflictDiffLinks(out.RemoteLinks)
+	if !out.Remote.Unavailable {
+		if liveSum := summarizeLiveRemoteMedia(rec, remoteMedia); liveSum != "" {
+			out.Remote.Summary = liveSum
+		}
+	}
 	populateTextDiffs(&out, true)
 
-	// Auto-resolve legacy false-positive text (inline-URL / synthetic placeholder)
-	// and Bilibili duplicate-Videos media conflicts during live review.
+	// Auto-resolve stale false-positive conflicts during live review:
+	//  1. pre-DEC-073 inline-URL / synthetic placeholder text conflicts,
+	//  2. Bilibili dynamic duplicate-Videos conflicts,
+	//  3. stale media/part conflicts whose live media are identical/upgradeable
+	//     (e.g. X unstitched thread count mismatch) or pure deletion (DEC-102).
 	if rec.State == ConflictStatePending &&
 		!out.Remote.Unavailable &&
 		out.RemoteError == "" &&
 		!out.TitleChanged &&
-		!out.TextChanged &&
-		allConflictMediaPairsSame(out.MediaPairs) {
+		!out.TextChanged {
 		switch {
-		case rec.ReasonKind == ConflictReasonText:
+		case rec.ReasonKind == ConflictReasonText && allConflictMediaPairsSame(out.MediaPairs):
 			if savedMeta, resolved := b.reconcileLiveLegacyTextConflict(rec.ItemKey, out.RemoteLinks); resolved {
 				newTitle, newText := extractLocalDiffText(savedMeta)
 				out.Local.Title = newTitle
@@ -336,18 +343,106 @@ func (b *Backend) InspectCacheConflictDiff(ctx context.Context, id string) (Cach
 				out.LocalLinks = extractLocalDiffLinks(savedMeta, newText)
 				populateTextDiffs(&out, true)
 				out.AutoResolved = true
+				out.AutoResolvedMessage = "已自动整理旧缓存超链接并消解该项误报冲突"
 			}
 		case rec.ReasonKind == ConflictReasonMedia &&
 			strings.EqualFold(strings.TrimSpace(rec.Site), "bilibili") &&
-			strings.EqualFold(strings.TrimSpace(rec.Kind), "dynamic"):
+			strings.EqualFold(strings.TrimSpace(rec.Kind), "dynamic") &&
+			allConflictMediaPairsSame(out.MediaPairs):
 			if savedMeta, resolved := b.reconcileLiveBilibiliDupVideosConflict(rec.ItemKey); resolved {
 				out.Local.Summary = summarizeLocalItem(savedMeta)
 				out.MediaPairs = alignConflictMediaPairs(extractLocalDiffMedia(savedMeta), remoteMedia)
 				out.AutoResolved = true
+				out.AutoResolvedMessage = "源站与本地媒体一致，已自动消解该项误报冲突"
+			} else if b.reconcileLiveNonConflictMedia(rec) {
+				out.AutoResolved = true
+				out.AutoResolvedMessage = "源站与本地媒体一致，已自动消解该项误报冲突"
+			}
+		case (rec.ReasonKind == ConflictReasonMedia || rec.ReasonKind == ConflictReasonParts) &&
+			allConflictMediaPairsSameOrUpgradeable(out.MediaPairs) &&
+			conflictMediaPreservesOrder(localMedia, remoteMedia, false):
+			if b.reconcileLiveNonConflictMedia(rec) {
+				out.AutoResolved = true
+				out.AutoResolvedMessage = "源站与本地媒体一致，已自动消解该项误报冲突"
+			}
+		case (rec.ReasonKind == ConflictReasonMedia || rec.ReasonKind == ConflictReasonParts) &&
+			isPureDeletionMediaPairs(out.MediaPairs) &&
+			conflictMediaPreservesOrder(localMedia, remoteMedia, true):
+			if b.reconcileLiveNonConflictMedia(rec) {
+				out.AutoResolved = true
+				out.AutoResolvedMessage = "源站仅删减了部分媒体，已保留本地缓存并自动消解该项冲突"
 			}
 		}
 	}
 	return out, nil
+}
+
+// conflictMediaPreservesOrder verifies that live remoteMedia matches localMedia
+// in strictly increasing order (rejecting reordered CIDs/MediaIDs). When
+// requireIdentity is true (pure deletion), every remote item must positively
+// match a local item by CID or MediaID.
+func conflictMediaPreservesOrder(local, remote []ConflictMediaSideDTO, requireIdentity bool) bool {
+	if len(remote) == 0 || len(remote) > len(local) {
+		return false
+	}
+	lIdx := 0
+	for rIdx, rem := range remote {
+		found := false
+		for lIdx < len(local) {
+			loc := local[lIdx]
+			cur := lIdx
+			lIdx++
+			if rem.CID > 0 && loc.CID > 0 {
+				if rem.CID == loc.CID {
+					found = true
+					break
+				}
+				continue
+			}
+			if rem.MediaID != "" && loc.MediaID != "" {
+				if rem.MediaID == loc.MediaID && rem.Kind == loc.Kind {
+					found = true
+					break
+				}
+				continue
+			}
+			if !requireIdentity && len(local) == len(remote) && cur == rIdx && rem.Kind == loc.Kind {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+func summarizeLiveRemoteMedia(rec cacheConflictRecord, remoteMedia []ConflictMediaSideDTO) string {
+	if len(remoteMedia) == 0 {
+		return ""
+	}
+	if strings.EqualFold(strings.TrimSpace(rec.Site), "bilibili") && strings.EqualFold(strings.TrimSpace(rec.Kind), "video") {
+		return fmt.Sprintf("共 %d P", len(remoteMedia))
+	}
+	imgs, vids := 0, 0
+	for _, m := range remoteMedia {
+		if strings.EqualFold(strings.TrimSpace(m.Kind), "video") {
+			vids++
+		} else {
+			imgs++
+		}
+	}
+	switch {
+	case imgs > 0 && vids > 0:
+		return fmt.Sprintf("共 %d 项媒体（%d 张图片、%d 个视频）", len(remoteMedia), imgs, vids)
+	case imgs > 0:
+		return fmt.Sprintf("共 %d 项媒体（%d 张图片）", len(remoteMedia), imgs)
+	case vids > 0:
+		return fmt.Sprintf("共 %d 项媒体（%d 个视频）", len(remoteMedia), vids)
+	default:
+		return fmt.Sprintf("共 %d 项媒体", len(remoteMedia))
+	}
 }
 
 func allConflictMediaPairsSame(pairs []ConflictMediaPairDTO) bool {
@@ -357,6 +452,37 @@ func allConflictMediaPairsSame(pairs []ConflictMediaPairDTO) bool {
 		}
 	}
 	return true
+}
+
+func allConflictMediaPairsSameOrUpgradeable(pairs []ConflictMediaPairDTO) bool {
+	if len(pairs) == 0 {
+		return false
+	}
+	for _, p := range pairs {
+		if p.Status != ConflictDiffStatusSame && p.Status != ConflictDiffStatusUpgradeable {
+			return false
+		}
+	}
+	return true
+}
+
+func isPureDeletionMediaPairs(pairs []ConflictMediaPairDTO) bool {
+	if len(pairs) == 0 {
+		return false
+	}
+	matchedRemote := 0
+	localOnly := 0
+	for _, p := range pairs {
+		switch p.Status {
+		case ConflictDiffStatusSame, ConflictDiffStatusUpgradeable:
+			matchedRemote++
+		case ConflictDiffStatusLocalOnly:
+			localOnly++
+		default:
+			return false
+		}
+	}
+	return matchedRemote > 0 && localOnly > 0
 }
 
 func extractLocalDiffLinks(meta library.ItemMetadata, bodyText string) []TextLinkDTO {

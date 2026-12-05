@@ -321,6 +321,15 @@ func (m *Manager) executeWeiboTask(ctx context.Context, t *Task) error {
 	}
 
 	if len(plan.Pages) == 0 && len(plan.VideoURLs) > 0 {
+		// DEC-102: When local had mixed NotePages and author removed the other media
+		// leaving only an existing local video page, stay on the post writer so
+		// author-removed local pages remain preserved losslessly.
+		if exists && !forceOverwrite && mode == "" && len(previous.NotePages) > 1 {
+			if _, ok := matchWorkPlanPureDeletion(previous, plan); ok {
+				plan = promoteSingleVideoPlanToSinglePage(plan)
+				return m.executeWeiboPostTask(ctx, t, plan, planner, itemKind, rawID, previous, exists, itemDir, resolvedForward, resolvedVia)
+			}
+		}
 		return m.executeWeiboSingleVideoTask(ctx, t, plan, planner, itemKind, rawID, previous, exists, itemDir, resolvedForward, resolvedVia)
 	}
 	return m.executeWeiboPostTask(ctx, t, plan, planner, itemKind, rawID, previous, exists, itemDir, resolvedForward, resolvedVia)
@@ -1127,11 +1136,30 @@ func (m *Manager) executeWeiboPostTask(
 	}
 	respectChecked := t.Source != "manual"
 
+	var pureDelLocalIdxs []int
+	isPureMediaDeletion := false
+	matchedLocalIdxSet := make(map[int]bool)
+	if hasProtectedLocal && !isConflict && !forceOverwrite && mode == "" {
+		if idxs, ok := matchWorkPlanPureDeletion(previous, plan); ok {
+			pureDelLocalIdxs = idxs
+			isPureMediaDeletion = true
+			for _, li := range idxs {
+				matchedLocalIdxSet[li] = true
+			}
+		}
+	}
+
 	anyNoWMDeferred := false
 	for i, page := range plan.Pages {
-		pageIdx := page.Index
-		if pageIdx <= 0 {
-			pageIdx = i + 1
+		remotePageIdx := page.Index
+		if remotePageIdx <= 0 {
+			remotePageIdx = i + 1
+		}
+		pageIdx := remotePageIdx
+		if isPureMediaDeletion && i < len(pureDelLocalIdxs) {
+			if lpIdx := previous.NotePages[pureDelLocalIdxs[i]].Index; lpIdx > 0 {
+				pageIdx = lpIdx
+			}
 		}
 		prefix := fmt.Sprintf("images/%02d", pageIdx)
 		cleanPageMediaID := library.SanitizeMediaToken(page.MediaID)
@@ -1193,7 +1221,7 @@ func (m *Manager) executeWeiboPostTask(
 				fetchedFreshGIF = true
 				if len(page.ImageURLs) > 0 {
 					refreshImg := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-						if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
+						if p, ok := findPlannedPage(fresh.Pages, remotePageIdx, i); ok {
 							return p.ImageURLs, nil
 						}
 						return nil, nil
@@ -1215,7 +1243,7 @@ func (m *Manager) executeWeiboPostTask(
 						}
 					}
 					refreshGifVid := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-						if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
+						if p, ok := findPlannedPage(fresh.Pages, remotePageIdx, i); ok {
 							return p.VideoURLs, nil
 						}
 						return nil, nil
@@ -1346,7 +1374,7 @@ func (m *Manager) executeWeiboPostTask(
 			if imgMedia == nil {
 				fetchedFreshImg = true
 				refreshImg := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-					if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
+					if p, ok := findPlannedPage(fresh.Pages, remotePageIdx, i); ok {
 						return p.ImageURLs, nil
 					}
 					return nil, nil
@@ -1439,7 +1467,7 @@ func (m *Manager) executeWeiboPostTask(
 			if imgMedia == nil {
 				fetchedFreshLPImg = true
 				refreshImg := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-					if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
+					if p, ok := findPlannedPage(fresh.Pages, remotePageIdx, i); ok {
 						return p.ImageURLs, nil
 					}
 					return nil, nil
@@ -1482,7 +1510,7 @@ func (m *Manager) executeWeiboPostTask(
 			}
 			if motionMedia == nil {
 				refreshMotion := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-					if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
+					if p, ok := findPlannedPage(fresh.Pages, remotePageIdx, i); ok {
 						return p.VideoURLs, nil
 					}
 					return nil, nil
@@ -1580,7 +1608,7 @@ func (m *Manager) executeWeiboPostTask(
 				}
 				if coverMedia == nil {
 					refreshPageCover := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-						if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
+						if p, ok := findPlannedPage(fresh.Pages, remotePageIdx, i); ok {
 							return p.ImageURLs, nil
 						}
 						return nil, nil
@@ -1631,7 +1659,7 @@ func (m *Manager) executeWeiboPostTask(
 			}
 			if vidMedia == nil {
 				refreshPageVideo := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-					if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
+					if p, ok := findPlannedPage(fresh.Pages, remotePageIdx, i); ok {
 						return p.VideoURLs, nil
 					}
 					return nil, nil
@@ -1744,7 +1772,7 @@ func (m *Manager) executeWeiboPostTask(
 			var savedImg string
 			if len(page.ImageURLs) > 0 {
 				refreshUnknownImg := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-					if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
+					if p, ok := findPlannedPage(fresh.Pages, remotePageIdx, i); ok {
 						return p.ImageURLs, nil
 					}
 					return nil, nil
@@ -1786,7 +1814,10 @@ func (m *Manager) executeWeiboPostTask(
 		t.ErrorMessage = summarizeMissingReasons(missing)
 	}
 
-	mediaFiles, notePages = preserveValidPreviousImagesForStage(itemDir, workDir, previous, exists && !isConflict && !forceOverwrite, mediaFiles, notePages)
+	if isPureMediaDeletion {
+		mediaFiles, notePages = preserveUnmatchedLocalPagesForPureDeletion(itemDir, workDir, previous, matchedLocalIdxSet, mediaFiles, notePages)
+	}
+	mediaFiles, notePages = preserveValidPreviousImagesForStage(itemDir, workDir, previous, exists && !isConflict && !forceOverwrite && mode == "", mediaFiles, notePages)
 
 	editHistory, ehErr := m.materializeWeiboEditHistory(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, hasProtectedLocal, forceOverwrite, plan, notePages, &mediaFiles)
 	if ehErr != nil {
@@ -1824,7 +1855,7 @@ func (m *Manager) executeWeiboPostTask(
 		Links:        buildWeiboItemLinks(plan.Links, previous.Links),
 		EditHistory:  editHistory,
 	}
-	stampCacheStandardAndAssets(&meta, plan.EditTs, plan.EditCount, buildPlanAssetIDs(plan))
+	stampCacheStandardAndAssets(&meta, plan.EditTs, plan.EditCount, buildMergedAssetIDsFromPages(plan, notePages))
 	applyWeiboPostStandardAndNoWMState(&meta, plan, previous, exists && !isConflict && !forceOverwrite, anyNoWMDeferred)
 	preserveUserRecheckDecisions(&meta, previous, exists, mode)
 

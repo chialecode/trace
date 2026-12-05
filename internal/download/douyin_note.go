@@ -162,11 +162,33 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 		}
 	}
 
+	// DEC-102: When remote deleted some pages while leaving remaining pages unchanged
+	// in order, keep each matched remote page at its original local slot index so
+	// shifted pages never overwrite author-deleted local files.
+	var pureDelLocalIdxs []int
+	isPureMediaDeletion := false
+	matchedLocalIdxSet := make(map[int]bool)
+	if hasProtectedLocal && !isConflict && !forceOverwrite && mode == "" {
+		if idxs, ok := matchWorkPlanPureDeletion(previous, plan); ok {
+			pureDelLocalIdxs = idxs
+			isPureMediaDeletion = true
+			for _, li := range idxs {
+				matchedLocalIdxSet[li] = true
+			}
+		}
+	}
+
 	// Process ordered pages 1..N.
 	for i, page := range plan.Pages {
-		pageIdx := page.Index
-		if pageIdx <= 0 {
-			pageIdx = i + 1
+		remotePageIdx := page.Index
+		if remotePageIdx <= 0 {
+			remotePageIdx = i + 1
+		}
+		pageIdx := remotePageIdx
+		if isPureMediaDeletion && i < len(pureDelLocalIdxs) {
+			if lpIdx := previous.NotePages[pureDelLocalIdxs[i]].Index; lpIdx > 0 {
+				pageIdx = lpIdx
+			}
 		}
 		prefix := fmt.Sprintf("images/%02d", pageIdx)
 		cleanPageMediaID := library.SanitizeMediaToken(page.MediaID)
@@ -186,7 +208,7 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 		switch pageKind {
 		case "image":
 			refreshImg := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-				if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
+				if p, ok := findPlannedPage(fresh.Pages, remotePageIdx, i); ok {
 					return p.ImageURLs, nil
 				}
 				return nil, nil
@@ -220,7 +242,7 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 
 		case "live_photo", "motion":
 			refreshImg := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-				if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
+				if p, ok := findPlannedPage(fresh.Pages, remotePageIdx, i); ok {
 					return p.ImageURLs, nil
 				}
 				return nil, nil
@@ -283,7 +305,7 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 			var coverRel string
 			if len(page.ImageURLs) > 0 {
 				refreshPageCover := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-					if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
+					if p, ok := findPlannedPage(fresh.Pages, remotePageIdx, i); ok {
 						return p.ImageURLs, nil
 					}
 					return nil, nil
@@ -363,7 +385,7 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 			var savedW, savedH int
 			if len(page.ImageURLs) > 0 {
 				refreshUnknownImg := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-					if p, ok := findPlannedPage(fresh.Pages, pageIdx, i); ok {
+					if p, ok := findPlannedPage(fresh.Pages, remotePageIdx, i); ok {
 						return p.ImageURLs, nil
 					}
 					return nil, nil
@@ -481,7 +503,10 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 		t.ErrorMessage = summarizeMissingReasons(missing)
 	}
 
-	mediaFiles, notePages = preserveValidPreviousImagesForStage(itemDir, workDir, previous, exists && !isConflict && !forceOverwrite, mediaFiles, notePages)
+	if isPureMediaDeletion {
+		mediaFiles, notePages = preserveUnmatchedLocalPagesForPureDeletion(itemDir, workDir, previous, matchedLocalIdxSet, mediaFiles, notePages)
+	}
+	mediaFiles, notePages = preserveValidPreviousImagesForStage(itemDir, workDir, previous, exists && !isConflict && !forceOverwrite && mode == "", mediaFiles, notePages)
 
 	var prevLinks []library.ItemLink
 	if exists && !isConflict && !forceOverwrite {
@@ -516,7 +541,7 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 		DirectCached: true,
 		Via:          m.douyinItemVia(t, previous, exists, itemDir),
 	}
-	stampCacheStandardAndAssets(&meta, plan.EditTs, plan.EditCount, buildPlanAssetIDs(plan))
+	stampCacheStandardAndAssets(&meta, plan.EditTs, plan.EditCount, buildMergedAssetIDsFromPages(plan, notePages))
 	preserveUserRecheckDecisions(&meta, previous, exists, mode)
 
 	if hasProtectedLocal {
@@ -806,7 +831,11 @@ func (m *Manager) cacheDouyinNotePageVideo(
 			return nil, nil, err
 		}
 		refreshOrig := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-			if p, ok := findPlannedPage(fresh.Pages, pageIdx, sliceIdx); ok && len(p.OriginalURLs) > 0 {
+			remoteIdx := page.Index
+			if remoteIdx <= 0 {
+				remoteIdx = sliceIdx + 1
+			}
+			if p, ok := findPlannedPage(fresh.Pages, remoteIdx, sliceIdx); ok && len(p.OriginalURLs) > 0 {
 				return p.OriginalURLs, nil
 			}
 			return nil, &site.Error{Site: site.Douyin, Kind: site.ErrKindUnavailable, Message: "原画地址已不可用"}
@@ -880,7 +909,11 @@ func (m *Manager) cacheDouyinNotePageVideo(
 	}
 
 	refreshPageVideo := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-		if p, ok := findPlannedPage(fresh.Pages, pageIdx, sliceIdx); ok {
+		remoteIdx := page.Index
+		if remoteIdx <= 0 {
+			remoteIdx = sliceIdx + 1
+		}
+		if p, ok := findPlannedPage(fresh.Pages, remoteIdx, sliceIdx); ok {
 			return p.VideoURLs, nil
 		}
 		return nil, nil

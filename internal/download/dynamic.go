@@ -624,11 +624,28 @@ func (m *Manager) executeBilibiliDynamicStaged(
 		}
 	}
 
+	var prevLocalImages []library.MediaFile
 	localBySource := make(map[string]library.MediaFile, len(previous.Media))
 	if !forceOverwrite {
 		for _, mf := range previous.Media {
-			if mf.Role == "image" && mf.Source != "" && mediaIsValid(previous, mf.Path) {
-				localBySource[bilibiliSourceKey(mf.Source)] = mf
+			if mf.Role == "image" && mediaIsValid(previous, mf.Path) {
+				prevLocalImages = append(prevLocalImages, mf)
+				if mf.Source != "" {
+					localBySource[bilibiliSourceKey(mf.Source)] = mf
+				}
+			}
+		}
+	}
+	prevLocalVideos, _ := library.DedupeVideoRefs(previous.Videos)
+	var pureDelLocalImgIdxs []int
+	isPureMediaDeletion := false
+	matchedLocalImgSet := make(map[int]bool)
+	if !isConflict && !forceOverwrite && mode == "" {
+		if idxs, ok := matchBilibiliDynamicPureDeletion(prevLocalImages, prevLocalVideos, dyn.Images, videoRefs); ok {
+			pureDelLocalImgIdxs = idxs
+			isPureMediaDeletion = true
+			for _, li := range idxs {
+				matchedLocalImgSet[li] = true
 			}
 		}
 	}
@@ -642,7 +659,11 @@ func (m *Manager) executeBilibiliDynamicStaged(
 		imgURL := bilibili.NormalizeImageURL(img.URL)
 		ext := guessImageExt(imgURL)
 		isGIFSlot := strings.EqualFold(ext, ".gif")
-		relStem := fmt.Sprintf("images/%02d", idx+1)
+		slotIdx := idx
+		if isPureMediaDeletion && idx < len(pureDelLocalImgIdxs) {
+			slotIdx = parseDynamicImageSlotIndex(prevLocalImages[pureDelLocalImgIdxs[idx]].Path, idx)
+		}
+		relStem := fmt.Sprintf("images/%02d", slotIdx+1)
 		relName := relStem + ext
 		cleanSrc := bilibiliSourceKey(imgURL)
 		localImg, hasSameSource := localBySource[cleanSrc]
@@ -720,12 +741,12 @@ func (m *Manager) executeBilibiliDynamicStaged(
 
 		// LivePhoto motion clip
 		if img.LiveURL != "" {
-			mRel := motionRelName(idx, img.LiveURL)
+			mRel := motionRelName(slotIdx, img.LiveURL)
 			var motionMF *library.MediaFile
 			if hasSameSource && localImg.Motion != "" && mediaIsValid(previous, localImg.Motion) {
 				keepMotionRel := mRel
 				if localMExt := strings.ToLower(path.Ext(localImg.Motion)); localMExt != "" {
-					keepMotionRel = fmt.Sprintf("images/%02d_live%s", idx+1, localMExt)
+					keepMotionRel = fmt.Sprintf("images/%02d_live%s", slotIdx+1, localMExt)
 				}
 				if copiedM, mErr := copyLocalMediaToStageAs(previous, localImg.Motion, keepMotionRel, "motion", stageDir); mErr == nil {
 					motionMF = copiedM
@@ -769,16 +790,63 @@ func (m *Manager) executeBilibiliDynamicStaged(
 				still.Motion = motionMF.Path
 				mediaFiles = append(mediaFiles, *motionMF)
 			} else {
-				partialErrors = append(partialErrors, fmt.Sprintf("img_%02d 实况下载失败", idx+1))
+				partialErrors = append(partialErrors, fmt.Sprintf("img_%02d 实况下载失败", slotIdx+1))
 			}
 		} else if !isConflict && hasSameSource && localImg.Motion != "" && mediaIsValid(previous, localImg.Motion) {
-			mRel := fmt.Sprintf("images/%02d_live%s", idx+1, filepath.Ext(localImg.Motion))
+			mRel := fmt.Sprintf("images/%02d_live%s", slotIdx+1, filepath.Ext(localImg.Motion))
 			if copiedM, mErr := copyLocalMediaToStageAs(previous, localImg.Motion, mRel, "motion", stageDir); mErr == nil {
 				still.Motion = copiedM.Path
 				mediaFiles = append(mediaFiles, *copiedM)
 			}
 		}
 		mediaFiles = append(mediaFiles, still)
+	}
+
+	// DEC-102: Preserve author-removed local dynamic images (+ motion clips) and linked video refs.
+	finalVideoRefs := videoRefs
+	if isPureMediaDeletion {
+		existingPaths := make(map[string]bool, len(mediaFiles))
+		for _, mf := range mediaFiles {
+			existingPaths[mf.Path] = true
+		}
+		for j, li := range prevLocalImages {
+			if matchedLocalImgSet[j] || existingPaths[li.Path] {
+				continue
+			}
+			copiedImg, cErr := copyLocalMediaToStageAs(previous, li.Path, li.Path, "image", stageDir)
+			if cErr != nil || copiedImg == nil {
+				continue
+			}
+			keptImg := *copiedImg
+			keptImg.Source = firstNonEmptyStr(li.Source, keptImg.Source)
+			keptImg.GIF = li.GIF
+			if li.Motion != "" && mediaIsValid(previous, li.Motion) && !existingPaths[li.Motion] {
+				if copiedM, mErr := copyLocalMediaToStageAs(previous, li.Motion, li.Motion, "motion", stageDir); mErr == nil && copiedM != nil {
+					keptImg.Motion = copiedM.Path
+					mediaFiles = append(mediaFiles, *copiedM)
+					existingPaths[copiedM.Path] = true
+				}
+			}
+			mediaFiles = append(mediaFiles, keptImg)
+			existingPaths[keptImg.Path] = true
+		}
+		if len(prevLocalVideos) > len(videoRefs) {
+			seenRef := make(map[string]bool, len(prevLocalVideos))
+			merged := make([]string, 0, len(prevLocalVideos))
+			for _, ref := range prevLocalVideos {
+				if !seenRef[ref] {
+					seenRef[ref] = true
+					merged = append(merged, ref)
+				}
+			}
+			for _, ref := range videoRefs {
+				if !seenRef[ref] {
+					seenRef[ref] = true
+					merged = append(merged, ref)
+				}
+			}
+			finalVideoRefs = merged
+		}
 	}
 
 	preserveCompleteDynamic := !isConflict && !forceOverwrite && previous.Status == "complete"
@@ -862,7 +930,7 @@ func (m *Manager) executeBilibiliDynamicStaged(
 			missing = append(missing, library.MissingRecord{Item: "media", Reason: pe})
 		}
 	}
-	mediaFiles, _ = preserveValidPreviousImagesForStage(itemDir, stageDir, previous, !isConflict && !forceOverwrite, mediaFiles, nil)
+	mediaFiles, _ = preserveValidPreviousImagesForStage(itemDir, stageDir, previous, !isConflict && !forceOverwrite && mode == "", mediaFiles, nil)
 	v2Text := dyn.Text
 	var prevLinks []library.ItemLink
 	var prevCard *library.ItemRichCard
@@ -886,13 +954,35 @@ func (m *Manager) executeBilibiliDynamicStaged(
 		CachedAt:    previous.CachedAt,
 		Author:      library.ItemAuthor{Mid: dyn.Author.Mid, Name: dyn.Author.Name, Face: dyn.Author.Face},
 		Media:       mediaFiles,
-		Videos:      videoRefs,
+		Videos:      finalVideoRefs,
 		Links:       buildSiteItemLinks(dyn.Links, prevLinks),
 		Card:        buildSiteItemRichCard(dyn.Card, prevCard),
 		Missing:     missing,
 		Via:         previous.Via,
 	}
-	stampCacheStandardAndAssets(&v2Meta, 0, 0, dynAssets)
+	finalAssets := dynAssets
+	if isPureMediaDeletion {
+		var mergedAssets []string
+		seenAsset := make(map[string]bool)
+		for _, ref := range finalVideoRefs {
+			if tok := library.SanitizeMediaToken(strings.TrimPrefix(ref, "video:")); tok != "" && !seenAsset[tok] {
+				seenAsset[tok] = true
+				mergedAssets = append(mergedAssets, tok)
+			}
+		}
+		for _, mf := range mediaFiles {
+			if mf.Role == "image" {
+				if tok := cleanBilibiliImageIdentity(mf.Source); tok != "" && !seenAsset[tok] {
+					seenAsset[tok] = true
+					mergedAssets = append(mergedAssets, tok)
+				}
+			}
+		}
+		if len(mergedAssets) > 0 {
+			finalAssets = mergedAssets
+		}
+	}
+	stampCacheStandardAndAssets(&v2Meta, 0, 0, finalAssets)
 
 	saved, err := m.commitStagedItemSwap(itemDir, previous, true, v2Meta, stageDir, mode)
 	if err != nil {

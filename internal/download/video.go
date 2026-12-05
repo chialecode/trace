@@ -180,10 +180,41 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 	t.ItemDir, t.ItemKey = meta.ItemDir, library.CanonicalItemKey("bilibili", "video", detail.BVID)
 
 	var old library.VideoPartRecord
-	for _, part := range meta.Parts {
-		if part.Page == page.Page {
-			old = part
-			break
+	if page.CID > 0 {
+		for _, part := range meta.Parts {
+			if part.CID == page.CID {
+				old = part
+				break
+			}
+		}
+	}
+	if old.File == "" && old.CID == 0 {
+		for _, part := range meta.Parts {
+			if part.Page == page.Page && (part.CID == 0 || page.CID == 0 || part.CID == page.CID) {
+				old = part
+				break
+			}
+		}
+	}
+	// DEC-102: Preserve existing local page slot for a CID whose remote page number
+	// shifted after author removed an earlier part, and avoid colliding with a
+	// retained author-removed local part when saving a newly added CID.
+	localPage := page.Page
+	if old.Page > 0 {
+		localPage = old.Page
+	} else if page.CID > 0 {
+		occupiedByOtherCID := false
+		maxExistingPage := 0
+		for _, part := range meta.Parts {
+			if part.Page > maxExistingPage {
+				maxExistingPage = part.Page
+			}
+			if part.Page == localPage && part.CID > 0 && part.CID != page.CID {
+				occupiedByOtherCID = true
+			}
+		}
+		if occupiedByOtherCID {
+			localPage = maxExistingPage + 1
 		}
 	}
 
@@ -210,8 +241,8 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 	}
 	defer func() {
 		if result != nil && !hasProtectedLocal {
-			if !isStopError(result) && !mediaIsValid(meta, fmt.Sprintf("P%02d.mp4", page.Page)) && !mediaIsValid(meta, old.File) {
-				addMissing(&meta, fmt.Sprintf("P%02d.media", page.Page), "分 P 尚未完成 ("+bilibili.KindOf(result)+")")
+			if !isStopError(result) && !mediaIsValid(meta, fmt.Sprintf("P%02d.mp4", localPage)) && !mediaIsValid(meta, old.File) {
+				addMissing(&meta, fmt.Sprintf("P%02d.media", localPage), "分 P 尚未完成 ("+bilibili.KindOf(result)+")")
 			}
 			if saveErr := m.saveVideoManifest(t, &meta, false); saveErr != nil {
 				result = saveErr
@@ -230,10 +261,22 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		meta.RemotePartCount = len(detail.Pages)
 		meta.Author = library.ItemAuthor{Mid: detail.Author.Mid, Name: detail.Author.Name, Face: detail.Author.Face}
 		meta.DirectCached = meta.DirectCached || !t.LinkedVideo
+		localPageByCID := make(map[int64]int, len(meta.Parts))
+		for _, p := range meta.Parts {
+			if p.CID > 0 && p.Page > 0 {
+				localPageByCID[p.CID] = p.Page
+			}
+		}
 		for _, candidate := range detail.Pages {
 			if cfg.MultiPart == "all" || candidate.Page == page.Page {
-				if !containsPage(meta.ExpectedPages, candidate.Page) {
-					meta.ExpectedPages = append(meta.ExpectedPages, candidate.Page)
+				candPage := candidate.Page
+				if lp, ok := localPageByCID[candidate.CID]; ok {
+					candPage = lp
+				} else if candidate.CID == page.CID {
+					candPage = localPage
+				}
+				if !containsPage(meta.ExpectedPages, candPage) {
+					meta.ExpectedPages = append(meta.ExpectedPages, candPage)
 				}
 			}
 		}
@@ -255,7 +298,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 			}
 		}
 		for _, media := range meta.Media {
-			if media.Path == old.File || strings.HasPrefix(media.Path, fmt.Sprintf("P%02d.", page.Page)) {
+			if media.Path == old.File || strings.HasPrefix(media.Path, fmt.Sprintf("P%02d.", localPage)) {
 				m.setFileProgress(t, media.Role, media.Path, "completed", media.Bytes, media.Bytes, 0)
 			}
 		}
@@ -337,7 +380,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		}
 	}
 	t.QualityHint = plan.Available.DowngradeHint
-	mp4Rel := fmt.Sprintf("P%02d.mp4", page.Page)
+	mp4Rel := fmt.Sprintf("P%02d.mp4", localPage)
 	if old.File != "" {
 		mp4Rel = old.File
 	}
@@ -397,7 +440,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 	var intermediate []library.MediaFile
 	part := library.VideoPartRecord{
 		CID:      page.CID,
-		Page:     page.Page,
+		Page:     localPage,
 		Title:    page.Title,
 		Duration: page.Duration,
 		File:     mp4Rel,
@@ -467,7 +510,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 			// The DASH streams are only material for the MP4: they carry a
 			// temporary name the whole time, so an export folder never shows a
 			// finished-looking file that is not part of the item (remote.md §6.1).
-			legacyV := fmt.Sprintf("P%02d.video-%d-%d.m4s", page.Page, cand.Quality, cand.CodecID)
+			legacyV := fmt.Sprintf("P%02d.video-%d-%d.m4s", localPage, cand.Quality, cand.CodecID)
 			vRel := storage.TempPrefix + legacyV
 			m.adoptLegacyName(t, meta.ItemDir, legacyV, vRel)
 			candPath := filepath.Join(meta.ItemDir, vRel)
@@ -520,9 +563,9 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 			isHigh := plan.Audio.Quality == 30250 || plan.Audio.Quality == 30251
 			useFallbackAudio := false
 			if isHigh {
-				rel := fmt.Sprintf("P%02d.audio-%d.m4a", page.Page, plan.Audio.Quality)
+				rel := fmt.Sprintf("P%02d.audio-%d.m4a", localPage, plan.Audio.Quality)
 				sideFull := filepath.Join(meta.ItemDir, rel)
-				rawHighRel := storage.TempPrefix + fmt.Sprintf("P%02d.audio-%d.raw.m4s", page.Page, plan.Audio.Quality)
+				rawHighRel := storage.TempPrefix + fmt.Sprintf("P%02d.audio-%d.raw.m4s", localPage, plan.Audio.Quality)
 				rawHighPath := filepath.Join(meta.ItemDir, rawHighRel)
 				hasRawHigh := false
 				if mediaIsValid(meta, rel) {
@@ -577,7 +620,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 						// instead of failing MP4 creation when no standard AAC fallback exists.
 						aPath = rawHighPath
 						intermediate = append(intermediate, library.MediaFile{Role: "audio_stream", Path: rawHighRel, Bytes: rawN, SHA256: rawHash})
-						clearMissing(&meta, fmt.Sprintf("P%02d.audio", page.Page))
+						clearMissing(&meta, fmt.Sprintf("P%02d.audio", localPage))
 					} else {
 						_ = os.Remove(rawHighPath)
 					}
@@ -596,7 +639,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 				part.Audio = old.Audio
 			}
 			if mainAudio != nil {
-				legacyA := fmt.Sprintf("P%02d.audio-%d.m4s", page.Page, mainAudio.Quality)
+				legacyA := fmt.Sprintf("P%02d.audio-%d.m4s", localPage, mainAudio.Quality)
 				rel := storage.TempPrefix + legacyA
 				m.adoptLegacyName(t, meta.ItemDir, legacyA, rel)
 				aPath = filepath.Join(meta.ItemDir, rel)
@@ -607,7 +650,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 					return err
 				}
 				intermediate = append(intermediate, library.MediaFile{Role: "audio_stream", Path: rel, Bytes: n, SHA256: hash})
-				clearMissing(&meta, fmt.Sprintf("P%02d.audio", page.Page))
+				clearMissing(&meta, fmt.Sprintf("P%02d.audio", localPage))
 			}
 		}
 		m.setFileProgress(t, "video", mp4Rel, "verifying", 0, 0, 0)
@@ -664,7 +707,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 	}
 	// Drop any previously registered intermediate streams for this page (both
 	// legacy Pxx.* and current .trace-Pxx.* names from an earlier quality/codec).
-	legacyPrefix := fmt.Sprintf("P%02d.", page.Page)
+	legacyPrefix := fmt.Sprintf("P%02d.", localPage)
 	tempPrefix := storage.TempPrefix + legacyPrefix
 	for _, media := range meta.Media {
 		if (media.Role == "video_stream" || media.Role == "audio_stream") &&
@@ -674,14 +717,14 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		}
 	}
 	meta.Media = mergeMediaFiles(meta.Media, newMedia)
-	clearMissing(&meta, fmt.Sprintf("P%02d.media", page.Page))
+	clearMissing(&meta, fmt.Sprintf("P%02d.media", localPage))
 	if cfg.SaveDanmaku && !mediaIsValid(meta, part.Danmaku) {
 		part.DanmakuState = "pending"
-		addMissing(&meta, fmt.Sprintf("P%02d.danmaku.xml", page.Page), "等待保存弹幕")
+		addMissing(&meta, fmt.Sprintf("P%02d.danmaku.xml", localPage), "等待保存弹幕")
 	}
 	if cfg.SaveSubtitles && part.SubtitleState != "saved" {
 		part.SubtitleState = "pending"
-		addMissing(&meta, fmt.Sprintf("P%02d.subtitles", page.Page), "等待保存字幕")
+		addMissing(&meta, fmt.Sprintf("P%02d.subtitles", localPage), "等待保存字幕")
 	}
 	meta.Parts = mergePartRecords(meta.Parts, part)
 

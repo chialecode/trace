@@ -131,20 +131,21 @@ type ConflictDiffSideDTO struct {
 
 // CacheConflictDiffDTO is the full side-by-side diff payload for the Tasks › 内容冲突 modal.
 type CacheConflictDiffDTO struct {
-	Conflict     CacheConflictDTO       `json:"conflict"`
-	Local        ConflictDiffSideDTO    `json:"local"`
-	Remote       ConflictDiffSideDTO    `json:"remote"`
-	TitleChanged bool                   `json:"titleChanged"`
-	LocalTitle   []ConflictTextSegment  `json:"localTitle,omitempty"`
-	RemoteTitle  []ConflictTextSegment  `json:"remoteTitle,omitempty"`
-	TextChanged  bool                   `json:"textChanged"`
-	LocalText    []ConflictTextSegment  `json:"localText,omitempty"`
-	RemoteText   []ConflictTextSegment  `json:"remoteText,omitempty"`
-	LocalLinks   []TextLinkDTO          `json:"localLinks,omitempty"`
-	RemoteLinks  []TextLinkDTO          `json:"remoteLinks,omitempty"`
-	MediaPairs   []ConflictMediaPairDTO `json:"mediaPairs,omitempty"`
-	RemoteError  string                 `json:"remoteError,omitempty"`
-	AutoResolved bool                   `json:"autoResolved,omitempty"`
+	Conflict            CacheConflictDTO       `json:"conflict"`
+	Local               ConflictDiffSideDTO    `json:"local"`
+	Remote              ConflictDiffSideDTO    `json:"remote"`
+	TitleChanged        bool                   `json:"titleChanged"`
+	LocalTitle          []ConflictTextSegment  `json:"localTitle,omitempty"`
+	RemoteTitle         []ConflictTextSegment  `json:"remoteTitle,omitempty"`
+	TextChanged         bool                   `json:"textChanged"`
+	LocalText           []ConflictTextSegment  `json:"localText,omitempty"`
+	RemoteText          []ConflictTextSegment  `json:"remoteText,omitempty"`
+	LocalLinks          []TextLinkDTO          `json:"localLinks,omitempty"`
+	RemoteLinks         []TextLinkDTO          `json:"remoteLinks,omitempty"`
+	MediaPairs          []ConflictMediaPairDTO `json:"mediaPairs,omitempty"`
+	RemoteError         string                 `json:"remoteError,omitempty"`
+	AutoResolved        bool                   `json:"autoResolved,omitempty"`
+	AutoResolvedMessage string                 `json:"autoResolvedMessage,omitempty"`
 }
 
 // ConflictService manages V1-vs-V2 cache conflicts on desktop installations.
