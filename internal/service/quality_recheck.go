@@ -31,7 +31,7 @@ const (
 
 	// delayedQualityWaitBilibiliVideo aligns with #298: Bilibili delayed 4K and
 	// high-bitrate transcoding can lag up to 72h after publish.
-	delayedQualityWaitBilibiliVideo = 72 * time.Hour
+	delayedQualityWaitBilibiliVideo = library.BilibiliCeilingMinProbeAge
 
 	// delayedQualityTimelineMaxPages caps how many subscribed creator timeline
 	// pages Tier 1 scans for one creator before falling back to per-item detail
@@ -74,19 +74,55 @@ func delayedQualityDueAt(meta library.ItemMetadata, pubAt, cachedAt time.Time) t
 	return pubAt.Add(delayedQualityCacheWindow)
 }
 
-func bilibiliAllPartsProbedAtOrAfter(meta library.ItemMetadata, cutoff time.Time) bool {
-	if len(meta.Parts) == 0 {
+// bilibiliVideoPost72hRecheckSatisfied reports whether a Bilibili video already
+// has a post-72h probe or explicit QualityRecheckedAt recorded and no pending
+// upgrade, so delayed/stock quality_recheck and Gate B coordinate with 0
+// duplicate probes (#297/#298). Legacy RecheckedAt/UpgradeCheckedAt alone are
+// intentionally NOT trusted here because pre-#298 0-PlayURL sweeps could stamp
+// them while Available.ProbedAt remained < PubTs + 72h.
+func bilibiliVideoPost72hRecheckSatisfied(meta library.ItemMetadata) bool {
+	if meta.PubTs <= 0 || meta.UpgradeAvailable {
 		return false
 	}
-	for _, part := range meta.Parts {
-		raw := strings.TrimSpace(part.Available.ProbedAt)
-		if raw == "" {
-			return false
-		}
-		probedAt, err := time.Parse(time.RFC3339, raw)
-		if err != nil || probedAt.UTC().Before(cutoff) {
-			return false
-		}
+	if library.BilibiliAllPartsProbedAfterPublishWindow(meta) {
+		return true
+	}
+	cutoff := time.Unix(meta.PubTs, 0).UTC().Add(library.BilibiliCeilingMinProbeAge)
+	if qt, err := time.Parse(time.RFC3339, strings.TrimSpace(meta.QualityRecheckedAt)); err == nil && !qt.UTC().Before(cutoff) {
+		return true
+	}
+	return false
+}
+
+// itemNeedsBilibiliStockProbedRecheck reports whether a stock Bilibili video
+// has passed PubTs + 72h, still has at least one part with missing or pre-72h
+// Available.ProbedAt, and has no explicit post-72h QualityRecheckedAt (#298).
+// Legacy RecheckedAt/UpgradeCheckedAt alone are intentionally NOT trusted here
+// because pre-#298 0-PlayURL >=14d full_cache sweeps could stamp them while
+// Available.ProbedAt remained missing or < PubTs + 72h.
+func itemNeedsBilibiliStockProbedRecheck(meta library.ItemMetadata, now time.Time) bool {
+	if !strings.EqualFold(strings.TrimSpace(meta.Site), string(site.Bilibili)) ||
+		!strings.EqualFold(strings.TrimSpace(meta.Kind), "video") {
+		return false
+	}
+	if meta.Status != "complete" && meta.Status != "partial" {
+		return false
+	}
+	if meta.IsArchivedSnapshot() || meta.IsSyntheticLocal() || library.IsAutoRecheckSkipped(meta) {
+		return false
+	}
+	if len(meta.Parts) == 0 || meta.PubTs <= 0 {
+		return false
+	}
+	cutoff := time.Unix(meta.PubTs, 0).UTC().Add(library.BilibiliCeilingMinProbeAge)
+	if now.UTC().Before(cutoff) {
+		return false
+	}
+	if library.BilibiliAllPartsProbedAfterPublishWindow(meta) {
+		return false
+	}
+	if qt, err := time.Parse(time.RFC3339, strings.TrimSpace(meta.QualityRecheckedAt)); err == nil && !qt.UTC().Before(cutoff) {
+		return false
 	}
 	return true
 }
@@ -152,7 +188,7 @@ func itemAlreadyQualityRechecked(meta library.ItemMetadata, pubAt, cachedAt, due
 	// only trust post-72h ProbedAt on all parts (or explicit QualityRecheckedAt).
 	if strings.EqualFold(strings.TrimSpace(meta.Site), string(site.Bilibili)) &&
 		strings.EqualFold(strings.TrimSpace(meta.Kind), "video") {
-		return bilibiliAllPartsProbedAtOrAfter(meta, pubAt.Add(delayedQualityWaitBilibiliVideo))
+		return !meta.UpgradeAvailable && meta.PubTs > 0 && library.BilibiliAllPartsProbedAfterPublishWindow(meta)
 	}
 	if lastChecked := latestCheckedTime(meta.RecheckedAt, meta.UpgradeCheckedAt); !lastChecked.IsZero() {
 		if !lastChecked.Before(dueAt) && lastChecked.After(cachedAt) {
@@ -183,7 +219,7 @@ func shouldStampQualityRecheckedAt(meta library.ItemMetadata, now time.Time) boo
 	if strings.TrimSpace(meta.QualityRecheckedAt) != "" {
 		return false
 	}
-	pubAt, _, dueAt, ok := itemQualityRecheckEligibleBase(meta)
+	_, _, dueAt, ok := itemQualityRecheckEligibleBase(meta)
 	if !ok {
 		return false
 	}
@@ -192,7 +228,7 @@ func shouldStampQualityRecheckedAt(meta library.ItemMetadata, now time.Time) boo
 	}
 	if strings.EqualFold(strings.TrimSpace(meta.Site), string(site.Bilibili)) &&
 		strings.EqualFold(strings.TrimSpace(meta.Kind), "video") {
-		return bilibiliAllPartsProbedAtOrAfter(meta, pubAt.Add(delayedQualityWaitBilibiliVideo))
+		return !meta.UpgradeAvailable && meta.PubTs > 0 && library.BilibiliAllPartsProbedAfterPublishWindow(meta)
 	}
 	return true
 }
@@ -782,6 +818,12 @@ func (m *cacheQueueManager) advanceQualityRecheckStep(ctx context.Context, entry
 			continue
 		}
 		if origin == CacheQueueOriginDelayedRecheck && strings.TrimSpace(meta.QualityRecheckedAt) != "" {
+			dropKeys = append(dropKeys, key)
+			continue
+		}
+		if strings.EqualFold(meta.Site, string(site.Bilibili)) &&
+			strings.EqualFold(meta.Kind, "video") &&
+			bilibiliVideoPost72hRecheckSatisfied(meta) {
 			dropKeys = append(dropKeys, key)
 			continue
 		}

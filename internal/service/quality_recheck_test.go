@@ -1704,11 +1704,16 @@ func TestDelayedQualityRecheckBilibiliPre72hProbedAtGuard(t *testing.T) {
 	post72hGateB := saveBili(bvidPost72hA, pubAt.Add(75*time.Hour))
 	post72hProbe := saveBili(bvidPost72hB, pubAt.Add(75*time.Hour))
 
-	// 1) Gate B on pre-72h ProbedAt under full_cache: MUST NOT stamp QualityRecheckedAt.
+	// 1) Gate B on pre-72h ProbedAt under full_cache: under #298 Gate B MUST NOT
+	// skip (requires ProbedAt >= PubTs+72h) and shouldStampQualityRecheckedAt MUST
+	// remain false so QualityRecheckedAt is never stamped without a post-72h probe.
 	vPre := bilibili.UserVideoItem{BVID: bvidPre72h, Title: "B站72小时探测守卫测试", Description: "简介", DurationSec: 1}
+	if shouldStampQualityRecheckedAt(pre72hMeta, clock.Now()) {
+		t.Fatal("shouldStampQualityRecheckedAt must return false when Bilibili ProbedAt < PubTs+72h")
+	}
 	decGateBPre := b.inspectBilibiliCachedVideo(vPre, pre72hMeta, QueueOriginFullCache, 9601)
-	if decGateBPre.action != inspectSkipNoOp {
-		t.Fatalf("Gate B pre-72h action = %v, want inspectSkipNoOp", decGateBPre.action)
+	if decGateBPre.action != inspectProbePaced {
+		t.Fatalf("Gate B pre-72h action = %v, want inspectProbePaced (#298)", decGateBPre.action)
 	}
 	if decGateBPre.postInspect != nil {
 		decGateBPre.postInspect()
@@ -1718,29 +1723,47 @@ func TestDelayedQualityRecheckBilibiliPre72hProbedAtGuard(t *testing.T) {
 		t.Fatalf("full_cache Gate B falsely stamped QualityRecheckedAt on pre-72h ProbedAt video: %q", afterGateBPre.QualityRecheckedAt)
 	}
 
-	// 2) probeBilibiliCachedVideo 0-PlayURL ceiling shortcut on pre-72h ProbedAt under full_cache:
-	// MUST NOT call PlayURL and MUST NOT stamp QualityRecheckedAt.
+	// 2) probeBilibiliCachedVideo on pre-72h ProbedAt under full_cache: under #298
+	// MUST NOT take the 0-PlayURL ceiling shortcut; instead probes PlayURL, detects
+	// 4K upgrade, enqueues upgrade without prematurely stamping QualityRecheckedAt,
+	// and keeps itemDelayedQualityRecheckDue true until upgrade completes.
 	hitsBeforeProbe := playHits.Load()
-	if _, err := b.probeBilibiliCachedVideo(ctx, vPre, afterGateBPre, QueueOriginFullCache, 9601); err != nil {
+	enqPre, err := b.probeBilibiliCachedVideo(ctx, vPre, afterGateBPre, QueueOriginFullCache, 9601)
+	if err != nil {
 		t.Fatalf("probeBilibiliCachedVideo(pre-72h full_cache): %v", err)
 	}
-	if playHits.Load() != hitsBeforeProbe {
-		t.Fatalf("expected 0 PlayURL calls during full_cache >=14d ceiling probe, got +%d", playHits.Load()-hitsBeforeProbe)
+	if playHits.Load() != hitsBeforeProbe+1 {
+		t.Fatalf("expected 1 PlayURL call on pre-72h ProbedAt video under #298, got +%d", playHits.Load()-hitsBeforeProbe)
+	}
+	if len(enqPre.taskIDs) != 1 {
+		t.Fatalf("expected pre-72h full_cache probe to enqueue 4K upgrade task, got taskIDs=%v", enqPre.taskIDs)
 	}
 	afterProbePre, _, _ := b.lib.GetItem(pre72hMeta.ItemKey)
 	if afterProbePre.RecheckedAt == "" {
-		t.Fatal("expected full_cache ceiling probe to update RecheckedAt")
+		t.Fatal("expected genuine full_cache PlayURL probe to update RecheckedAt")
 	}
 	if afterProbePre.QualityRecheckedAt != "" {
-		t.Fatalf("full_cache 0-PlayURL ceiling probe falsely stamped QualityRecheckedAt on pre-72h ProbedAt video: %q", afterProbePre.QualityRecheckedAt)
+		t.Fatalf("full_cache PlayURL probe must NOT prematurely stamp QualityRecheckedAt before upgrade completes: %q", afterProbePre.QualityRecheckedAt)
 	}
 	if !itemDelayedQualityRecheckDue(afterProbePre, clock.Now()) {
-		t.Fatal("pre-72h ProbedAt video must remain due for delayed quality recheck after full_cache 0-PlayURL probe")
+		t.Fatal("pre-72h ProbedAt video with pending UpgradeAvailable must remain due until upgrade completes")
+	}
+	if err := b.dl.WaitTasks(ctx, enqPre.taskIDs...); err != nil {
+		t.Fatalf("WaitTasks(pre-72h 4K upgrade): %v", err)
+	}
+	upgradedPre, _, _ := b.lib.GetItem(pre72hMeta.ItemKey)
+	if len(upgradedPre.Parts) == 0 || upgradedPre.Parts[0].Video.Quality != 120 || !library.BilibiliAllPartsProbedAfterPublishWindow(upgradedPre) {
+		t.Fatalf("expected pre-72h video upgraded to 4K with post-72h ProbedAt, got parts=%+v", upgradedPre.Parts)
 	}
 
-	// 3) Gate B & probeBilibiliCachedVideo on post-72h ProbedAt under full_cache: BOTH stamp QualityRecheckedAt.
+	// 3) Gate B & probeBilibiliCachedVideo on post-72h ProbedAt under full_cache:
+	// BOTH skip with 0 PlayURL calls and stamp QualityRecheckedAt.
+	hitsBeforePost := playHits.Load()
 	vPostA := bilibili.UserVideoItem{BVID: bvidPost72hA, Title: "B站72小时探测守卫测试", Description: "简介", DurationSec: 1}
 	decGateBPost := b.inspectBilibiliCachedVideo(vPostA, post72hGateB, QueueOriginFullCache, 9601)
+	if decGateBPost.action != inspectSkipNoOp {
+		t.Fatalf("Gate B post-72h action = %v, want inspectSkipNoOp", decGateBPost.action)
+	}
 	if decGateBPost.postInspect != nil {
 		decGateBPost.postInspect()
 	}
@@ -1751,6 +1774,9 @@ func TestDelayedQualityRecheckBilibiliPre72hProbedAtGuard(t *testing.T) {
 	vPostB := bilibili.UserVideoItem{BVID: bvidPost72hB, Title: "B站72小时探测守卫测试", Description: "简介", DurationSec: 1}
 	if _, err := b.probeBilibiliCachedVideo(ctx, vPostB, post72hProbe, QueueOriginFullCache, 9601); err != nil {
 		t.Fatalf("probeBilibiliCachedVideo(post-72h full_cache): %v", err)
+	}
+	if playHits.Load() != hitsBeforePost {
+		t.Fatalf("expected 0 PlayURL calls on post-72h ceiling shortcut, got +%d", playHits.Load()-hitsBeforePost)
 	}
 	afterProbePost, _, _ := b.lib.GetItem(post72hProbe.ItemKey)
 	if afterProbePost.QualityRecheckedAt == "" {

@@ -20,24 +20,26 @@ import (
 )
 
 type swapSelfHealStats struct {
-	repaired                    int
-	restored                    int
-	adopted                     int
-	quarantined                 int
-	stillMissing                int
-	protectedStage              int
-	saveFailed                  int
-	localModified               int
-	invalidKept                 int
-	mediaIDBackfilled           int
-	mediaIDNeedsRecheck         int
-	biliTextHistoryBackfilled   int
-	biliTextHistoryFromFeed     int
-	biliTextHistoryFromHistory  int
-	stockQualityRecheckBilibili int
-	stockQualityRecheckDouyin   int
-	stockQualityRecheckWeibo    int
-	stockQualityRecheckX        int
+	repaired                     int
+	restored                     int
+	adopted                      int
+	quarantined                  int
+	stillMissing                 int
+	protectedStage               int
+	saveFailed                   int
+	localModified                int
+	invalidKept                  int
+	mediaIDBackfilled            int
+	mediaIDNeedsRecheck          int
+	biliTextHistoryBackfilled    int
+	biliTextHistoryFromFeed      int
+	biliTextHistoryFromHistory   int
+	stockQualityRecheckBilibili  int
+	stockQualityRecheckDouyin    int
+	stockQualityRecheckWeibo     int
+	stockQualityRecheckX         int
+	stockBiliProbedRecheck       int
+	stockBiliProbedReleasedGateC int
 }
 
 type adoptedMediaProbe struct {
@@ -111,7 +113,12 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 		b.selfHeal != nil &&
 		!b.selfHeal.hasMarker(selfHealMarkerStockQualityRecheckSeedV1) &&
 		(b.settings == nil || b.GetSettings().DelayedQualityRecheck)
-	needFullScan := runSwapStockHeal || runLocalModStockHeal || runMediaIDBackfillHeal || runBiliTextHistoryBackfill || runStockQualityRecheckSeed
+	runStockBiliProbedRecheckSeed := b.profile != ProfileRemote &&
+		!b.lib.AllowMovedFiles() &&
+		b.queue != nil &&
+		b.selfHeal != nil &&
+		!b.selfHeal.hasMarker(selfHealMarkerStockBiliProbedRecheckSeedV1)
+	needFullScan := runSwapStockHeal || runLocalModStockHeal || runMediaIDBackfillHeal || runBiliTextHistoryBackfill || runStockQualityRecheckSeed || runStockBiliProbedRecheckSeed
 
 	items, err := b.lib.ListAllItemsMetaOnly()
 	if err != nil {
@@ -162,6 +169,7 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 	if runStockQualityRecheckSeed {
 		stockQualityCands = make(map[site.ID][]library.ItemMetadata, 4)
 	}
+	var stockBiliProbedCands []library.ItemMetadata
 	for _, meta := range items {
 		if strings.TrimSpace(meta.ItemDir) == "" || meta.Status == "recording" {
 			continue
@@ -176,9 +184,11 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 			runMediaIDBackfillHeal,
 			runBiliTextHistoryBackfill,
 			runStockQualityRecheckSeed,
+			runStockBiliProbedRecheckSeed,
 			biliFeedTexts,
 			biliHistoryTitles,
 			stockQualityCands,
+			&stockBiliProbedCands,
 			now,
 			&stats,
 		)
@@ -227,6 +237,38 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 				"weibo":    stats.stockQualityRecheckWeibo,
 				"x":        stats.stockQualityRecheckX,
 			})
+		}
+	}
+
+	if runStockBiliProbedRecheckSeed {
+		enqueueFailed := false
+		if len(stockBiliProbedCands) > 0 {
+			sort.Slice(stockBiliProbedCands, func(i, j int) bool {
+				if stockBiliProbedCands[i].PubTs != stockBiliProbedCands[j].PubTs {
+					return stockBiliProbedCands[i].PubTs < stockBiliProbedCands[j].PubTs
+				}
+				return stockBiliProbedCands[i].ItemKey < stockBiliProbedCands[j].ItemKey
+			})
+			keys := make([]string, 0, len(stockBiliProbedCands))
+			for _, it := range stockBiliProbedCands {
+				keys = append(keys, it.ItemKey)
+			}
+			if _, eErr := b.EnqueueQualityRecheckKeys(site.Bilibili, keys, CacheQueueOriginStockRecheck); eErr != nil {
+				enqueueFailed = true
+				b.logError("self-heal stock_bili_probed_recheck_seed_v1", eErr)
+			} else {
+				stats.stockBiliProbedRecheck += len(keys)
+			}
+		}
+		if !enqueueFailed && b.selfHeal != nil {
+			stockBiliProbedCounts := map[string]int{
+				"total":         stats.stockBiliProbedRecheck,
+				"releasedGateC": stats.stockBiliProbedReleasedGateC,
+			}
+			if stats.saveFailed > 0 {
+				stockBiliProbedCounts["saveFailed"] = stats.saveFailed
+			}
+			_ = b.selfHeal.markCompleted(selfHealMarkerStockBiliProbedRecheckSeedV1, stockBiliProbedCounts)
 		}
 	}
 
@@ -337,6 +379,19 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 			stats.stockQualityRecheckWeibo, stats.stockQualityRecheckX,
 		))
 	}
+	if runStockBiliProbedRecheckSeed {
+		if stats.saveFailed > 0 {
+			b.writeLogLine("WARN", fmt.Sprintf(
+				"self-heal stock_bili_probed_recheck_seed_v1 summary: total=%d releasedGateC=%d saveFailed=%d",
+				stats.stockBiliProbedRecheck, stats.stockBiliProbedReleasedGateC, stats.saveFailed,
+			))
+		} else {
+			b.logInfo(fmt.Sprintf(
+				"self-heal stock_bili_probed_recheck_seed_v1 summary: total=%d releasedGateC=%d",
+				stats.stockBiliProbedRecheck, stats.stockBiliProbedReleasedGateC,
+			))
+		}
+	}
 }
 
 func (b *Backend) healSingleItemAtStartup(
@@ -346,9 +401,11 @@ func (b *Backend) healSingleItemAtStartup(
 	runMediaIDBackfillHeal bool,
 	runBiliTextHistoryBackfill bool,
 	runStockQualityRecheckSeed bool,
+	runStockBiliProbedRecheckSeed bool,
 	biliFeedTexts map[string]library.FeedTextSnapshot,
 	biliHistoryTitles map[string]string,
 	stockQualityCands map[site.ID][]library.ItemMetadata,
+	stockBiliProbedCands *[]library.ItemMetadata,
 	now time.Time,
 	stats *swapSelfHealStats,
 ) {
@@ -620,10 +677,11 @@ func (b *Backend) healSingleItemAtStartup(
 	// 5. One-time stock offline Bilibili video text-history backfill (#294):
 	// recover authentic historical titles/descriptions from library.db feed_items
 	// and history.json without network requests or deleting any files.
-	textHistoryOnlyChanged := false
+	metadataOnlyChanged := false
 	itemBiliTextHistoryBackfilled := 0
 	itemBiliTextHistoryFromFeed := 0
 	itemBiliTextHistoryFromHistory := 0
+	itemStockBiliProbedReleasedGateC := 0
 	if runBiliTextHistoryBackfill &&
 		!b.lib.AllowMovedFiles() &&
 		strings.EqualFold(strings.TrimSpace(meta.Site), "bilibili") &&
@@ -651,17 +709,47 @@ func (b *Backend) healSingleItemAtStartup(
 			})
 			itemBiliTextHistoryBackfilled++
 			if !metaChanged {
-				textHistoryOnlyChanged = true
+				metadataOnlyChanged = true
 			}
 			metaChanged = true
 		}
 	}
 
+	// 6. One-time stock delayed quality recheck seeding (#297): offline scan of
+	// items cached within 72h of publish and never quality-rechecked (zero
+	// network requests, never mutates or deletes media files).
+	if runStockQualityRecheckSeed && stockQualityCands != nil && itemDelayedQualityRecheckDue(meta, now) {
+		sid := site.ID(strings.ToLower(strings.TrimSpace(meta.Site)))
+		if sid.Valid() {
+			stockQualityCands[sid] = append(stockQualityCands[sid], meta)
+		}
+	}
+
+	// 7. One-time stock Bilibili pre-72h ProbedAt recheck seeding (#298):
+	// offline scan of Bilibili videos past PubTs + 72h whose Available.ProbedAt
+	// is missing or < PubTs + 72h with no explicit post-72h QualityRecheckedAt.
+	// Releases stale Gate C cooldown once (Gate B is already released by
+	// ProbedAt < PubTs + 72h) and enqueues into the shared quality_recheck queue.
+	seedStockBiliProbed := false
+	if runStockBiliProbedRecheckSeed && stockBiliProbedCands != nil && itemNeedsBilibiliStockProbedRecheck(meta, now) {
+		if clearStaleBilibiliRecheckCooldown(&meta) {
+			itemStockBiliProbedReleasedGateC++
+			if !metaChanged {
+				metadataOnlyChanged = true
+			}
+			metaChanged = true
+		}
+		seedStockBiliProbed = true
+	}
+
 	if !metaChanged {
 		stats.invalidKept += itemInvalidKept
 		stats.mediaIDNeedsRecheck += itemMediaIDNeedsRecheck
+		if seedStockBiliProbed {
+			*stockBiliProbedCands = append(*stockBiliProbedCands, meta)
+		}
 	} else {
-		if textHistoryOnlyChanged {
+		if metadataOnlyChanged {
 			if _, saveErr := b.lib.SaveItemMetadataOnly(meta.ItemDir, meta); saveErr != nil {
 				stats.saveFailed++
 				b.writeLogLine("WARN", fmt.Sprintf("self-heal startup save item failed (site=%s kind=%s)", meta.Site, meta.Kind))
@@ -688,17 +776,31 @@ func (b *Backend) healSingleItemAtStartup(
 		stats.biliTextHistoryBackfilled += itemBiliTextHistoryBackfilled
 		stats.biliTextHistoryFromFeed += itemBiliTextHistoryFromFeed
 		stats.biliTextHistoryFromHistory += itemBiliTextHistoryFromHistory
-	}
-
-	// 6. One-time stock delayed quality recheck seeding (#297): offline scan of
-	// items cached within 72h of publish and never quality-rechecked (zero
-	// network requests, never mutates or deletes media files).
-	if runStockQualityRecheckSeed && stockQualityCands != nil && itemDelayedQualityRecheckDue(meta, now) {
-		sid := site.ID(strings.ToLower(strings.TrimSpace(meta.Site)))
-		if sid.Valid() {
-			stockQualityCands[sid] = append(stockQualityCands[sid], meta)
+		stats.stockBiliProbedReleasedGateC += itemStockBiliProbedReleasedGateC
+		if seedStockBiliProbed {
+			*stockBiliProbedCands = append(*stockBiliProbedCands, meta)
 		}
 	}
+}
+
+func clearStaleBilibiliRecheckCooldown(meta *library.ItemMetadata) bool {
+	if meta == nil {
+		return false
+	}
+	changed := false
+	if strings.TrimSpace(meta.RecheckedAt) != "" {
+		meta.RecheckedAt = ""
+		changed = true
+	}
+	if strings.TrimSpace(meta.UpgradeCheckedAt) != "" {
+		meta.UpgradeCheckedAt = ""
+		changed = true
+	}
+	if meta.RecheckedStandardVersion > 0 {
+		meta.RecheckedStandardVersion = 0
+		changed = true
+	}
+	return changed
 }
 
 func markMediaFileLocallyModifiedIfUnset(meta *library.ItemMetadata, relPath string) bool {

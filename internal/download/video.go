@@ -1347,11 +1347,9 @@ func (m *Manager) executeSupplementTask(ctx context.Context, t *Task) error {
 		clearMissing(&meta, "subtitles")
 	}
 	stampV3 := allChaptersOK && allSaved && len(meta.Missing) == 0 && allRemotePartsExtrasReady(meta, cfg, remoteCIDs) && !anyPartAvailableDowngraded(meta.Parts) && !HasPendingBilibiliAudioSidecarDefrag(meta)
-	if stampV3 {
-		nowStr := time.Now().UTC().Format(time.RFC3339)
-		meta.RecheckedAt = nowStr
-		meta.UpgradeCheckedAt = nowStr
-	}
+	// Do NOT stamp RecheckedAt or UpgradeCheckedAt here (#298): supplement only
+	// fetches danmaku/subtitles/chapters/cover and never probes PlayURL streams.
+	// Gate C's 7-day cooldown must apply only to genuine quality recheck outcomes.
 	return m.saveVideoManifest(t, &meta, stampV3)
 }
 
@@ -1485,7 +1483,11 @@ func validateVideoOutput(summary MuxTrackSummary, duration int, audio bool) erro
 
 func availableRecord(plan bilibili.PlayPlan) library.PartAvailableInfo {
 	a := plan.Available
-	return library.PartAvailableInfo{AcceptQuality: a.AcceptQuality, Formats: a.Formats, Returned: a.Returned, BestVideo: a.BestVideo, BestAudio: a.BestAudio, HasDolby: a.HasDolby, HasFlac: a.HasFlac, ProbedAt: a.ProbedAt, Downgraded: a.Downgraded, DowngradeHint: a.DowngradeHint}
+	probedAt := strings.TrimSpace(a.ProbedAt)
+	if probedAt == "" {
+		probedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	return library.PartAvailableInfo{AcceptQuality: a.AcceptQuality, Formats: a.Formats, Returned: a.Returned, BestVideo: a.BestVideo, BestAudio: a.BestAudio, HasDolby: a.HasDolby, HasFlac: a.HasFlac, ProbedAt: probedAt, Downgraded: a.Downgraded, DowngradeHint: a.DowngradeHint}
 }
 
 func mediaIsValid(meta library.ItemMetadata, rel string) bool {

@@ -26,7 +26,6 @@ import (
 
 const (
 	bilibiliRecheckCooldown = 7 * 24 * time.Hour
-	bilibiliRecentUploadAge = 14 * 24 * time.Hour
 	conflictUnchangedSuffix = "（本地原文件未改动）"
 )
 
@@ -5154,8 +5153,7 @@ func (b *Backend) inspectBilibiliCachedVideo(v bilibili.UserVideoItem, meta libr
 		!meta.UpgradeAvailable &&
 		meta.CacheStandardVersion >= library.BilibiliVideoStandardVersion &&
 		bilibiliVideoAtCeiling(meta, dlCfg, now) {
-		probedAfter72h := meta.PubTs > 0 &&
-			bilibiliAllPartsProbedAtOrAfter(meta, time.Unix(meta.PubTs, 0).UTC().Add(delayedQualityWaitBilibiliVideo))
+		probedAfter72h := meta.PubTs > 0 && library.BilibiliAllPartsProbedAfterPublishWindow(meta)
 		return b.finalizeDelayedQualityRecheckDecision(meta, queueOrigin, probedAfter72h, cachedInspectDecision{action: inspectSkipNoOp})
 	}
 
@@ -5182,7 +5180,14 @@ func bilibiliVideoAtCeiling(meta library.ItemMetadata, dlCfg settings.DownloadSe
 }
 
 func bilibiliPartStreamAtCeiling(part library.VideoPartRecord, dlCfg settings.DownloadSettings) bool {
+	return bilibiliPartStreamAtCeilingForPubTs(0, part, dlCfg)
+}
+
+func bilibiliPartStreamAtCeilingForPubTs(pubTs int64, part library.VideoPartRecord, dlCfg settings.DownloadSettings) bool {
 	if part.Available.Downgraded {
+		return false
+	}
+	if !library.BilibiliPartProbedAfterPublishWindow(pubTs, part) {
 		return false
 	}
 	capQn := parseBilibiliQualityCap(dlCfg.VideoQuality)
@@ -5238,19 +5243,12 @@ func bilibiliPartStreamAtCeiling(part library.VideoPartRecord, dlCfg settings.Do
 	return true
 }
 
-func bilibiliVideoStreamsAtCeiling(meta library.ItemMetadata, dlCfg settings.DownloadSettings, now time.Time) bool {
+func bilibiliVideoStreamsAtCeiling(meta library.ItemMetadata, dlCfg settings.DownloadSettings, _ time.Time) bool {
 	if len(meta.Parts) == 0 {
 		return false
 	}
-	// Uploads newer than 14 days may still receive delayed 4K transcodes or AI subtitles.
-	if meta.PubTs > 0 {
-		pubTime := time.Unix(meta.PubTs, 0).UTC()
-		if now.After(pubTime) && now.Sub(pubTime) < bilibiliRecentUploadAge {
-			return false
-		}
-	}
 	for _, part := range meta.Parts {
-		if !bilibiliPartStreamAtCeiling(part, dlCfg) {
+		if !bilibiliPartStreamAtCeilingForPubTs(meta.PubTs, part, dlCfg) {
 			return false
 		}
 	}
@@ -5637,17 +5635,11 @@ func (b *Backend) probeBilibiliCachedVideo(
 	needExtras := needChapters || needDanmaku || needSubtitles || needCover
 
 	// DEC-096 Request-saving optimization: when all cached parts' video/audio
-	// streams are already at ceiling, skip PlayURL completely (0 PlayURL calls)
+	// streams are already at ceiling (requiring Available.ProbedAt >= PubTs + 72h
+	// when PubTs > 0, #298), skip PlayURL completely (0 PlayURL calls)
 	// and pass pre-fetched VideoDetail directly to CacheSupplementWithDetail!
-	// For delayed/stock quality rechecks (#297), if parts have not yet been probed
-	// at or after PubTs + 72h, do NOT short-circuit PlayURL via the >=14d ceiling
-	// heuristic so early-cached stock videos actually discover delayed 4K streams.
-	probedAfter72h := freshMeta.PubTs > 0 &&
-		bilibiliAllPartsProbedAtOrAfter(freshMeta, time.Unix(freshMeta.PubTs, 0).UTC().Add(delayedQualityWaitBilibiliVideo))
-	forceQualityRecheckPlayURL := isQualityRecheckOrigin(queueOrigin) &&
-		freshMeta.PubTs > 0 &&
-		!probedAfter72h
-	if !forceQualityRecheckPlayURL && bilibiliVideoStreamsAtCeiling(freshMeta, dlCfg, now) {
+	probedAfter72h := freshMeta.PubTs > 0 && library.BilibiliAllPartsProbedAfterPublishWindow(freshMeta)
+	if bilibiliVideoStreamsAtCeiling(freshMeta, dlCfg, now) {
 		freshMeta.RemotePartCount = len(vd.Pages)
 		library.RecordTextHistoryOnUpdate(&freshMeta, vd.Title, vd.Desc, "queue_probe", now)
 		if needExtras {
@@ -5703,7 +5695,7 @@ func (b *Backend) probeBilibiliCachedVideo(
 		if _, onRemote := remoteCIDPage[lp.CID]; !onRemote {
 			continue
 		}
-		if idx > 0 && !forceQualityRecheckPlayURL && bilibiliPartStreamAtCeiling(lp, dlCfg) {
+		if bilibiliPartStreamAtCeilingForPubTs(freshMeta.PubTs, lp, dlCfg) {
 			continue
 		}
 		probedAny = true
@@ -5738,6 +5730,7 @@ func (b *Backend) probeBilibiliCachedVideo(
 			}
 			return queueEnqueued{}, pErr
 		}
+		playPlan.Available.ProbedAt = nowStr
 		b.cacheBilibiliPlayPlan(bvid, lp.CID, partOpts, &playPlan)
 		audioFloor := bilibili.EffectiveAudioFloor(lp.Audio.Quality, partOpts, playPlan.Available)
 		videoCmp := bilibili.CompareVideoQuality(
@@ -5804,6 +5797,10 @@ func (b *Backend) probeBilibiliCachedVideo(
 	if needExtras {
 		library.RecordTextHistoryOnUpdate(&freshMeta, vd.Title, vd.Desc, "queue_probe", now)
 		freshMeta.UpgradeCheckedAt = nowStr
+		freshMeta.RecheckedAt = nowStr
+		if isQualityRecheckOrigin(queueOrigin) || shouldStampQualityRecheckedAt(freshMeta, now) {
+			freshMeta.QualityRecheckedAt = nowStr
+		}
 		freshMeta.UpgradeAvailable = false
 		freshMeta.UpgradeHint = ""
 		if freshMeta.ItemDir != "" {

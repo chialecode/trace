@@ -49,6 +49,12 @@ const (
 	// tasks in cache-queue.json v3).
 	selfHealMarkerStockQualityRecheckSeedV1 = "stock_quality_recheck_seed_v1"
 
+	// selfHealMarkerStockBiliProbedRecheckSeedV1 gates the one-time startup stock
+	// self-heal pass for issue #298 (offline scan of Bilibili videos past PubTs+72h
+	// with missing or pre-72h Available.ProbedAt and no subsequent post-72h
+	// probe/recheck, releasing Gate B & C once and seeding quality_recheck).
+	selfHealMarkerStockBiliProbedRecheckSeedV1 = "stock_bili_probed_recheck_seed_v1"
+
 	// QuarantineNoticeSourceSwapRecovery identifies quarantine notices produced
 	// by interrupted swap recovery / startup self-heal (#291).
 	QuarantineNoticeSourceSwapRecovery = "swap_recovery"
