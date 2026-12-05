@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -680,13 +681,71 @@ func TestTasksAttentionCategorySubTabsAutoLandingScrollIsolationAndEmptyJumps(t 
 		t.Fatalf("all-3 selectTasksAttention() = %q, want %q", got, TasksAttentionTabDownloads)
 	}
 
-	// 3. Independent per-tab ScrollState: scrolling 内容冲突 does not affect 失败下载.
-	app.attentionConflictsScroll.Y = 320
-	app.attentionDownloadsScroll.Y = 0
-	tt := ui.NewTester(app.View, 1280, 900)
-	tt.Frame()
+	// 3. Independent per-tab ScrollState & clearing inline confirmations on sub-tab switch:
+	// render 内容冲突 in a short viewport so the conflict list genuinely overflows ->
+	// scroll 内容冲突 -> switch to 失败下载 (Y=0) -> switch back to 内容冲突 (Y preserved).
+	app.selectTasksAttentionTab(TasksAttentionTabConflicts)
+	app.ConflictReplaceConfirmID = "c_bili"
+	tScroll := ui.NewTester(app.View, 1280, 360)
+	tScroll.Frame()
+	app.attentionConflictsScroll.Y = 120
+	tScroll.Frame()
+	if app.attentionConflictsScroll.Y < 80 {
+		t.Fatalf("expected 内容冲突 scroll container to remain scrolled in 360px viewport, got Y=%v", app.attentionConflictsScroll.Y)
+	}
+	savedConflictY := app.attentionConflictsScroll.Y
+	app.selectTasksAttentionTab(TasksAttentionTabDownloads)
+	if app.ConflictReplaceConfirmID != "" {
+		t.Fatalf("switching attention sub-tab did not clear ConflictReplaceConfirmID: got %q", app.ConflictReplaceConfirmID)
+	}
+	app.TaskRemoveConfirmID = "att_dl_1"
+	tScroll.Frame()
 	if app.attentionDownloadsScroll.Y != 0 {
 		t.Fatalf("downloads scroll polluted by conflicts scroll: got %v, want 0", app.attentionDownloadsScroll.Y)
+	}
+	app.selectTasksAttentionTab(TasksAttentionTabConflicts)
+	if app.TaskRemoveConfirmID != "" {
+		t.Fatalf("switching attention sub-tab did not clear TaskRemoveConfirmID: got %q", app.TaskRemoveConfirmID)
+	}
+	tScroll.Frame()
+	if app.attentionConflictsScroll.Y != savedConflictY {
+		t.Fatalf("conflicts scroll lost after round-trip to downloads: got %v, want %v", app.attentionConflictsScroll.Y, savedConflictY)
+	}
+	app.selectTasksAttentionTab(TasksAttentionTabDownloads)
+	tt := ui.NewTester(app.View, 1280, 900)
+	tt.Frame()
+
+	// 3b. openConflictForTask fallback behavior:
+	// - When other conflicts exist, unmatched conflict task switches to 内容冲突 and notifies.
+	// - When no conflicts exist, unmatched conflict task stays on 失败下载 so user can immediately click 移除.
+	unmatchedConflictTask := download.Task{
+		TaskID: "att_conf_miss", Site: "x", Kind: "dynamic", TargetID: "999999999",
+		ItemKey: "x:dynamic:999999999", Title: "孤儿冲突任务", Status: "failed", ErrorKind: "conflict",
+	}
+	app.Tasks = []download.Task{unmatchedConflictTask}
+	app.CacheConflicts = append([]service.CacheConflictDTO(nil), stub.conflicts...)
+	app.openConflictForTask(unmatchedConflictTask)
+	if got := app.effectiveTasksAttentionTab(); got != TasksAttentionTabConflicts {
+		t.Fatalf("openConflictForTask with other conflicts landed on %q, want %q", got, TasksAttentionTabConflicts)
+	}
+	if !strings.Contains(app.BannerInfo, "已切换到「内容冲突」") {
+		t.Fatalf("expected switch-to-conflicts notice, got %q", app.BannerInfo)
+	}
+	app.selectTasksAttentionTab(TasksAttentionTabDownloads)
+	stub.conflicts = nil
+	app.CacheConflicts = nil
+	app.BannerInfo = ""
+	app.openConflictForTask(unmatchedConflictTask)
+	if got := app.effectiveTasksAttentionTab(); got != TasksAttentionTabDownloads {
+		t.Fatalf("openConflictForTask with zero conflicts jumped away from 失败下载 to %q", got)
+	}
+	if !strings.Contains(app.BannerInfo, "可移除该失败记录") {
+		t.Fatalf("expected removable hint notice, got %q", app.BannerInfo)
+	}
+	stub.conflicts = sampleConflictFixtures(saved.ItemKey)[:2]
+	app.CacheConflicts = append([]service.CacheConflictDTO(nil), stub.conflicts...)
+	app.Tasks = []download.Task{
+		{TaskID: "att_dl_1", Site: "bilibili", Kind: "video", TargetID: "BV1ATT1", Title: "失败下载卡片", Status: "failed", ErrorKind: "network", LastError: "超时"},
 	}
 
 	// 4. Clearing the last failed download while on 失败下载 stays calmly on 失败下载
