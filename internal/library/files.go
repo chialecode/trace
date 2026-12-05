@@ -397,20 +397,41 @@ func verifyFileSHA256(full, expectedSHA string) bool {
 	return strings.EqualFold(hex.EncodeToString(h.Sum(nil)), expectedSHA)
 }
 
-// VerifyMediaFile checks a registered file without rewriting its expected size.
-func VerifyMediaFile(itemDir string, file MediaFile, checkHash bool) bool {
+// MediaFileVerifyStatus distinguishes a missing/empty/unsafe registered file
+// from an existing regular file whose size or SHA-256 differs from item.json.
+type MediaFileVerifyStatus int
+
+const (
+	MediaFileMissing MediaFileVerifyStatus = iota
+	MediaFileExactMatch
+	MediaFileContentMismatch
+)
+
+// InspectMediaFile checks a registered file without modifying it, returning its
+// verified full path, actual size, and match status so callers can handle
+// hash-mismatched valid local media separately from missing files.
+func InspectMediaFile(itemDir string, file MediaFile, checkHash bool) (string, int64, MediaFileVerifyStatus) {
 	full, err := resolveItemPathRead(itemDir, file.Path)
 	if err != nil {
-		return false
+		return "", 0, MediaFileMissing
 	}
 	info, err := os.Lstat(full)
-	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || file.Bytes > 0 && info.Size() != file.Bytes {
-		return false
+	if err != nil || isLinkLike(info.Mode()) || !info.Mode().IsRegular() || info.Size() <= 0 {
+		return "", 0, MediaFileMissing
 	}
-	if !checkHash || file.SHA256 == "" {
-		return true
+	if file.Bytes > 0 && info.Size() != file.Bytes {
+		return full, info.Size(), MediaFileContentMismatch
 	}
-	return verifyFileSHA256(full, file.SHA256)
+	if checkHash && file.SHA256 != "" && !verifyFileSHA256(full, file.SHA256) {
+		return full, info.Size(), MediaFileContentMismatch
+	}
+	return full, info.Size(), MediaFileExactMatch
+}
+
+// VerifyMediaFile checks a registered file without rewriting its expected size.
+func VerifyMediaFile(itemDir string, file MediaFile, checkHash bool) bool {
+	_, _, status := InspectMediaFile(itemDir, file, checkHash)
+	return status == MediaFileExactMatch
 }
 
 // RemoveItemFile deletes one file of an indexed item after it was uploaded

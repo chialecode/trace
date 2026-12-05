@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/storage"
@@ -27,9 +28,22 @@ const (
 	// for issue #291 (swap recovery / quarantine / missing / adopt).
 	selfHealMarkerSwapV1 = "swap_recovery_v1"
 
+	// selfHealMarkerHashMismatchLocalModifiedV1 gates the one-time startup stock
+	// self-heal pass for issue #292 (mark valid hash-mismatched local media as
+	// LocallyModified with actual SHA-256 and dimensions).
+	selfHealMarkerHashMismatchLocalModifiedV1 = "hash_mismatch_local_modified_v1"
+
 	// QuarantineNoticeSourceSwapRecovery identifies quarantine notices produced
 	// by interrupted swap recovery / startup self-heal (#291).
 	QuarantineNoticeSourceSwapRecovery = "swap_recovery"
+
+	// QuarantineNoticeSourceAutoSwapFallback identifies quarantine notices
+	// produced by commitStagedItemSwap's automatic fallback (#292).
+	QuarantineNoticeSourceAutoSwapFallback = download.QuarantineNoticeSourceAutoSwapFallback
+
+	// QuarantineNoticeSourceLocallyModified identifies quarantine notices
+	// produced when a locally-modified file is quarantined before replacement (#292).
+	QuarantineNoticeSourceLocallyModified = download.QuarantineNoticeSourceLocallyModified
 )
 
 // SelfHealMarkerRecord records one completed one-time startup self-heal pass
@@ -471,6 +485,28 @@ func (s *selfHealStore) dismissQuarantineNotice(id string) (QuarantineNoticeDTO,
 		return QuarantineNoticeDTO{}, false, err
 	}
 	return removed, true, nil
+}
+
+// recordDownloadQuarantineNotice persists a download-layer quarantine notice
+// (e.g. auto-swap fallback or locally-modified file quarantined before replace)
+// into self-heal.json and publishes EventQuarantineNoticesChanged.
+func (b *Backend) recordDownloadQuarantineNotice(n download.QuarantineNotice) {
+	if b == nil || b.selfHeal == nil {
+		return
+	}
+	saved, ok, err := b.selfHeal.addQuarantineNotice(QuarantineNoticeDTO{
+		ItemKey:       n.ItemKey,
+		Site:          n.Site,
+		Kind:          n.Kind,
+		Title:         n.Title,
+		QuarantineDir: n.QuarantineDir,
+		Files:         n.Files,
+		Reason:        n.Reason,
+		Source:        n.Source,
+	})
+	if err == nil && ok && b.events != nil {
+		b.events.PublishSite(EventQuarantineNoticesChanged, saved.Site, saved.ID)
+	}
 }
 
 // ListQuarantineNotices returns all active quarantine notices sorted newest first.

@@ -572,10 +572,14 @@ func preserveValidPreviousImagesForStage(
 				keptPaths[mf.Path] = true
 				continue
 			}
-			if copied, err := copyLocalMediaToStageAs(prevWithDir, mf.Path, mf.Path, mf.Role, workDir); err == nil && copied != nil {
+			if copied, err := copyLocalMediaToStageAllowModified(prevWithDir, mf.Path, mf.Path, mf.Role, workDir); err == nil && copied != nil {
 				cp := mf
 				cp.Bytes = copied.Bytes
 				cp.SHA256 = copied.SHA256
+				if copied.LocallyModified {
+					cp.LocallyModified = true
+				}
+				cp.PreservedFromV1 = true
 				if copied.Width > 0 && copied.Height > 0 {
 					cp.Width = copied.Width
 					cp.Height = copied.Height

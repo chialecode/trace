@@ -524,7 +524,7 @@ func (m *Manager) executeWeiboSingleVideoTask(
 			if cErr == nil && coverMedia != nil && hasPrevCover {
 				coverMedia = m.verifyOrFallbackWeiboUpgradedImage(previous, prevCoverMF, prevCoverMF.Path, "cover", stageDir, coverMedia, plan.CoverURLs, 0, 0, false)
 			} else if cErr != nil && hasPrevCover && ctx.Err() == nil && !isStorageError(cErr) && !isSiteStopError(cErr) {
-				if copied, rErr := copyLocalMediaToStageAs(previous, prevCoverMF.Path, prevCoverMF.Path, "cover", stageDir); rErr == nil {
+				if copied, rErr := copyLocalMediaToStageAllowModified(previous, prevCoverMF.Path, prevCoverMF.Path, "cover", stageDir); rErr == nil {
 					m.setFileProgress(&stageSub, "cover", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 					coverMedia, cErr = copied, nil
 				}
@@ -587,8 +587,8 @@ func (m *Manager) executeWeiboSingleVideoTask(
 			})
 			vidMedia, vidSummary, vErr := m.cacheWeiboSingleMP4WithSummary(ctx, &stageSub, stageDir, previous, false, "video", videoRel, plan.VideoURLs, plan.DurationSec, plan.Width, plan.Height, plan.Transport, refreshVideoURLs, false)
 			if vErr != nil {
-				if !forceOverwrite && (!isConflict || sameMediaID) && mediaIsValid(previous, videoRel) && ctx.Err() == nil && !isStorageError(vErr) && !isSiteStopError(vErr) {
-					if copied, cErr := copyLocalMediaToStageAs(previous, videoRel, videoRel, "video", stageDir); cErr == nil {
+				if !forceOverwrite && (!isConflict || sameMediaID) && mediaIsValidOrLocallyModified(previous, videoRel) && ctx.Err() == nil && !isStorageError(vErr) && !isSiteStopError(vErr) {
+					if copied, cErr := copyLocalMediaToStageAllowModified(previous, videoRel, videoRel, "video", stageDir); cErr == nil {
 						v2Media = append(v2Media, *copied)
 						if previous.DouyinVideo != nil {
 							cp := *previous.DouyinVideo
@@ -698,7 +698,7 @@ func (m *Manager) executeWeiboSingleVideoTask(
 		if v2Meta.Status == "complete" && len(v2Meta.Missing) == 0 && weiboQualifiesForStandardV4(plan, false) {
 			v2Meta.CacheStandardVersion = library.WeiboCacheStandardVersion
 		}
-		saved, err := m.commitStagedItemSwap(itemDir, previous, true, v2Meta, stageDir, mode)
+		saved, err := m.commitStagedItemSwap(itemDir, previous, true, v2Meta, stageDir, mode, forceOverwrite)
 		if err != nil {
 			return err
 		}
@@ -1299,13 +1299,13 @@ func (m *Manager) executeWeiboPostTask(
 				}
 				if imgMedia == nil && gifVidMedia == nil && imgErr != nil && hasProtectedLocal && canReuseLocal && ctx.Err() == nil && !isStorageError(imgErr) && !isSiteStopError(imgErr) {
 					if hasValidLocalSlot {
-						if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Image, prefix, "image", workDir); rErr == nil {
+						if copied, rErr := copyLocalMediaToStageAllowModified(previous, reusableLP.Image, prefix, "image", workDir); rErr == nil {
 							m.setFileProgress(workTask, "image", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 							imgMedia, imgErr = copied, nil
 						}
 					} else if reusableLP.Video != "" {
 						videoRel := fmt.Sprintf("images/%02d.mp4", pageIdx)
-						if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
+						if copied, rErr := copyLocalMediaToStageAllowModified(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
 							m.setFileProgress(workTask, "video", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 							gifVidMedia, imgErr = copied, nil
 						}
@@ -1415,7 +1415,7 @@ func (m *Manager) executeWeiboPostTask(
 					imgMedia = m.verifyOrFallbackWeiboUpgradedImage(previous, prevImgMF, prefix, "image", workDir, imgMedia, page.ImageURLs, page.Width, page.Height, false)
 				}
 				if imgErr != nil && hasValidLocalSlot && ctx.Err() == nil && !isStorageError(imgErr) && !isSiteStopError(imgErr) {
-					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Image, prefix, "image", workDir); rErr == nil {
+					if copied, rErr := copyLocalMediaToStageAllowModified(previous, reusableLP.Image, prefix, "image", workDir); rErr == nil {
 						m.setFileProgress(workTask, "image", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 						imgMedia, imgErr = copied, nil
 					}
@@ -1508,7 +1508,7 @@ func (m *Manager) executeWeiboPostTask(
 					imgMedia = m.verifyOrFallbackWeiboUpgradedImage(previous, prevLPImgMF, prefix, "image", workDir, imgMedia, page.ImageURLs, page.Width, page.Height, false)
 				}
 				if imgErr != nil && hasValidLocalSlot && ctx.Err() == nil && !isStorageError(imgErr) && !isSiteStopError(imgErr) {
-					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Image, prefix, "image", workDir); rErr == nil {
+					if copied, rErr := copyLocalMediaToStageAllowModified(previous, reusableLP.Image, prefix, "image", workDir); rErr == nil {
 						m.setFileProgress(workTask, "image", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 						imgMedia, imgErr = copied, nil
 					}
@@ -1548,7 +1548,7 @@ func (m *Manager) executeWeiboPostTask(
 				})
 				motionMedia, mErr = m.cacheWeiboLivePhotoClip(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, motionRel, page.VideoURLs, page.DurationSec, page.Width, page.Height, livePhotoTransport, refreshMotion)
 				if mErr != nil && hasProtectedLocal && canReuseLocal && reusableLP.Motion != "" && ctx.Err() == nil && !isStorageError(mErr) && !isSiteStopError(mErr) {
-					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Motion, motionRel, "motion", workDir); rErr == nil {
+					if copied, rErr := copyLocalMediaToStageAllowModified(previous, reusableLP.Motion, motionRel, "motion", workDir); rErr == nil {
 						m.setFileProgress(workTask, "motion", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 						motionMedia, mErr = copied, nil
 					}
@@ -1719,7 +1719,7 @@ func (m *Manager) executeWeiboPostTask(
 					}
 				}
 				if vErr != nil && hasProtectedLocal && canReuseLocal && reusableLP.Video != "" && ctx.Err() == nil && !isStorageError(vErr) && !isSiteStopError(vErr) {
-					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
+					if copied, rErr := copyLocalMediaToStageAllowModified(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
 						m.setFileProgress(workTask, "video", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 						vidMedia, vErr = copied, nil
 						reusedLocalVideo = true
@@ -1891,7 +1891,7 @@ func (m *Manager) executeWeiboPostTask(
 	preserveUserRecheckDecisions(&meta, previous, exists, mode)
 
 	if hasProtectedLocal {
-		saved, sErr := m.commitStagedItemSwap(itemDir, previous, true, meta, workDir, mode)
+		saved, sErr := m.commitStagedItemSwap(itemDir, previous, true, meta, workDir, mode, forceOverwrite)
 		if sErr != nil {
 			return sErr
 		}

@@ -78,7 +78,22 @@ func (m *Manager) saveVideoCover(ctx context.Context, task *Task, meta *library.
 	for _, file := range meta.Media {
 		if file.Role == "cover" && file.Path != saved.Path {
 			if oldFull, rErr := library.ResolveItemPath(meta.ItemDir, file.Path); rErr == nil {
-				_ = os.Remove(oldFull)
+				oldSHA, oldBytes, hErr := hashFileSHA256(oldFull)
+				v1Reg := library.ManifestFile{Path: file.Path, Role: "cover", Bytes: file.Bytes, SHA256: file.SHA256}
+				if hErr == nil && !strings.EqualFold(oldSHA, saved.SHA256) && isPrevFileLocallyModifiedValid(*meta, file, v1Reg, oldFull, oldBytes, oldSHA) {
+					if !m.quarantineSwapLeftovers(meta.ItemDir, *meta, []swapQuarantinePending{{
+						rel:      file.Path,
+						prevFull: oldFull,
+						source:   QuarantineNoticeSourceLocallyModified,
+						reason:   "本地已改动的旧封面在被新版替换前已移入条目隔离目录（未删除）",
+					}}) {
+						// Quarantine failed: keep old cover on disk rather than deleting it.
+						kept = append(kept, file)
+						continue
+					}
+				} else {
+					_ = os.Remove(oldFull)
+				}
 			}
 			continue
 		}

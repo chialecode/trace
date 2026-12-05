@@ -1,30 +1,20 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
-	"encoding/xml"
 	"fmt"
-	"image"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
 	"io"
 	"math"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
-	"github.com/chialecode/trace/internal/site"
 )
 
 type swapSelfHealStats struct {
@@ -35,6 +25,8 @@ type swapSelfHealStats struct {
 	stillMissing   int
 	protectedStage int
 	saveFailed     int
+	localModified  int
+	invalidKept    int
 }
 
 type adoptedMediaProbe struct {
@@ -48,32 +40,62 @@ type adoptedMediaProbe struct {
 	codec       string
 }
 
+func (p adoptedMediaProbe) toDownloadProbe() download.LocalMediaProbe {
+	return download.LocalMediaProbe{
+		Bytes:       p.bytes,
+		SHA256:      p.sha256,
+		Width:       p.width,
+		Height:      p.height,
+		DurationSec: p.durationSec,
+		Bitrate:     p.bitrate,
+		FPS:         p.fps,
+		Codec:       p.codec,
+	}
+}
+
+func adoptedProbeFromDownload(p download.LocalMediaProbe) adoptedMediaProbe {
+	return adoptedMediaProbe{
+		bytes:       p.Bytes,
+		sha256:      p.SHA256,
+		width:       p.Width,
+		height:      p.Height,
+		durationSec: p.DurationSec,
+		bitrate:     p.Bitrate,
+		fps:         p.FPS,
+		codec:       p.Codec,
+	}
+}
+
 const (
 	swapSelfHealInvalidMediaReason = "本地文件校验无效（已保留原文件）"
-	maxSelfHealDecodePixels        = 100_000_000
 )
 
 // runStartupSwapRecoveryAndSelfHeal runs offline startup swap recovery on every
-// launch and the one-time stock self-heal scan (gated by self-heal.json marker
-// "swap_recovery_v1") strictly BEFORE download.Manager starts dispatching, while
-// holding the same per-item lock used by download workers.
+// launch and the one-time stock self-heal scans (gated by self-heal.json markers
+// "swap_recovery_v1" and "hash_mismatch_local_modified_v1") strictly BEFORE
+// download.Manager starts dispatching, while holding the same per-item lock used
+// by download workers.
 //
 // Invariants:
 //   - Strictly offline: zero network requests.
 //   - Never deletes user files or unmatched swap leftovers (quarantines into
 //     ".trace-quarantine-<ts>-<8hex>/" instead and records a Tasks › 待处理 notice).
 //   - Never touches ".trace-stage-*" belonging to active or paused download tasks.
-//   - Emits a sanitized diagnostic summary containing counts only (no URLs/IDs/paths).
+//   - Existing missing slots remain retryable (never faked complete).
+//   - Emits sanitized diagnostic summaries containing counts only (no URLs/IDs/paths).
 func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 	if b == nil || b.lib == nil {
 		return
 	}
 	defer b.lib.SetDeferSwapRecovery(false)
 
-	runFullStockHeal := b.selfHeal != nil && !b.selfHeal.hasMarker(selfHealMarkerSwapV1)
+	runSwapStockHeal := b.selfHeal != nil && !b.selfHeal.hasMarker(selfHealMarkerSwapV1)
+	runLocalModStockHeal := b.selfHeal != nil && !b.selfHeal.hasMarker(selfHealMarkerHashMismatchLocalModifiedV1)
+	needFullScan := runSwapStockHeal || runLocalModStockHeal
+
 	items, err := b.lib.ListAllItemsMetaOnly()
 	if err != nil {
-		b.writeLogLine("WARN", "self-heal swap_recovery_v1 skipped: unable to enumerate library index")
+		b.writeLogLine("WARN", "self-heal startup scan skipped: unable to enumerate library index")
 		return
 	}
 
@@ -87,13 +109,13 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 		if strings.TrimSpace(meta.ItemDir) == "" || meta.Status == "recording" {
 			continue
 		}
-		if !runFullStockHeal && !library.HasInterruptedSwapDirs(meta.ItemDir) {
+		if !needFullScan && !library.HasInterruptedSwapDirs(meta.ItemDir) {
 			continue
 		}
-		b.healSingleItemAtStartup(meta, runFullStockHeal, now, &stats)
+		b.healSingleItemAtStartup(meta, runSwapStockHeal, runLocalModStockHeal, now, &stats)
 	}
 
-	if runFullStockHeal && b.selfHeal != nil {
+	if runSwapStockHeal && b.selfHeal != nil {
 		summaryCounts := map[string]int{
 			"repaired":       stats.repaired,
 			"restored":       stats.restored,
@@ -107,17 +129,40 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 		}
 		_ = b.selfHeal.markCompleted(selfHealMarkerSwapV1, summaryCounts)
 	}
+	if runLocalModStockHeal && b.selfHeal != nil {
+		localModCounts := map[string]int{
+			"markedLocallyModified": stats.localModified,
+			"invalidPreserved":      stats.invalidKept,
+		}
+		if stats.saveFailed > 0 {
+			localModCounts["saveFailed"] = stats.saveFailed
+		}
+		_ = b.selfHeal.markCompleted(selfHealMarkerHashMismatchLocalModifiedV1, localModCounts)
+	}
 
-	if runFullStockHeal || stats.repaired > 0 || stats.quarantined > 0 || stats.stillMissing > 0 || stats.protectedStage > 0 || stats.saveFailed > 0 {
+	if runSwapStockHeal || stats.repaired > 0 || stats.quarantined > 0 || stats.stillMissing > 0 || stats.protectedStage > 0 || stats.saveFailed > 0 {
 		if stats.saveFailed > 0 {
 			b.writeLogLine("WARN", fmt.Sprintf(
 				"self-heal swap_recovery_v1 summary: fullScan=%t repaired=%d restored=%d adopted=%d quarantined=%d stillMissing=%d protectedStages=%d saveFailed=%d",
-				runFullStockHeal, stats.repaired, stats.restored, stats.adopted, stats.quarantined, stats.stillMissing, stats.protectedStage, stats.saveFailed,
+				runSwapStockHeal, stats.repaired, stats.restored, stats.adopted, stats.quarantined, stats.stillMissing, stats.protectedStage, stats.saveFailed,
 			))
 		} else {
 			b.logInfo(fmt.Sprintf(
 				"self-heal swap_recovery_v1 summary: fullScan=%t repaired=%d restored=%d adopted=%d quarantined=%d stillMissing=%d protectedStages=%d",
-				runFullStockHeal, stats.repaired, stats.restored, stats.adopted, stats.quarantined, stats.stillMissing, stats.protectedStage,
+				runSwapStockHeal, stats.repaired, stats.restored, stats.adopted, stats.quarantined, stats.stillMissing, stats.protectedStage,
+			))
+		}
+	}
+	if runLocalModStockHeal {
+		if stats.saveFailed > 0 {
+			b.writeLogLine("WARN", fmt.Sprintf(
+				"self-heal hash_mismatch_local_modified_v1 summary: markedLocallyModified=%d invalidPreserved=%d saveFailed=%d",
+				stats.localModified, stats.invalidKept, stats.saveFailed,
+			))
+		} else {
+			b.logInfo(fmt.Sprintf(
+				"self-heal hash_mismatch_local_modified_v1 summary: markedLocallyModified=%d invalidPreserved=%d",
+				stats.localModified, stats.invalidKept,
 			))
 		}
 	}
@@ -125,7 +170,8 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() {
 
 func (b *Backend) healSingleItemAtStartup(
 	indexed library.ItemMetadata,
-	runFullStockHeal bool,
+	runSwapStockHeal bool,
+	runLocalModStockHeal bool,
 	now time.Time,
 	stats *swapSelfHealStats,
 ) {
@@ -159,6 +205,8 @@ func (b *Backend) healSingleItemAtStartup(
 	itemRestored := 0
 	itemAdopted := 0
 	itemStillMissing := 0
+	itemLocalModified := 0
+	itemInvalidKept := 0
 
 	// 1. Recover .trace-prev-* / unowned .trace-stage-* without deleting unmatched files.
 	if library.HasInterruptedSwapDirs(meta.ItemDir) {
@@ -215,10 +263,19 @@ func (b *Backend) healSingleItemAtStartup(
 		}
 	}
 
-	// 2 & 3. One-time stock self-heal: check manifest-registered files for
-	// missing files and SHA-256 mismatches (never run on remote moved-file mode).
+	// 2 & 3. One-time stock self-heal passes (swap_recovery_v1 & hash_mismatch_local_modified_v1):
+	// inspect registered files for missing files and SHA-256 mismatches (offline,
+	// never deleting user files, never run on remote moved-file mode).
 	itemHasStillMissing := false
-	if runFullStockHeal && !b.lib.AllowMovedFiles() {
+	if (runSwapStockHeal || runLocalModStockHeal) && !b.lib.AllowMovedFiles() {
+		priorAdoptedPaths := make(map[string]bool)
+		if runLocalModStockHeal {
+			for _, rec := range meta.RepairRecords {
+				if rec.Action == "adopted_media" && strings.TrimSpace(rec.Path) != "" {
+					priorAdoptedPaths[strings.ToLower(filepath.ToSlash(strings.TrimSpace(rec.Path)))] = true
+				}
+			}
+		}
 		regFiles := library.RegisteredFiles(meta)
 		for _, mf := range regFiles {
 			liveFull, pErr := library.ResolveItemPath(meta.ItemDir, mf.Path)
@@ -228,16 +285,18 @@ func (b *Backend) healSingleItemAtStartup(
 			info, sErr := os.Lstat(liveFull)
 			if os.IsNotExist(sErr) {
 				itemHasStillMissing = true
-				itemStillMissing++
-				meta.Missing = upsertMissingRecord(meta.Missing, mf.Path, library.SwapLostMissingReason)
-				meta.Status = "missing_files"
-				meta.RepairRecords = append(meta.RepairRecords, library.ItemRepairRecord{
-					At:     nowStr,
-					Action: "marked_missing",
-					Path:   mf.Path,
-					Reason: library.SwapLostMissingReason,
-				})
-				metaChanged = true
+				if runSwapStockHeal {
+					itemStillMissing++
+					meta.Missing = upsertMissingRecord(meta.Missing, mf.Path, library.SwapLostMissingReason)
+					meta.Status = "missing_files"
+					meta.RepairRecords = append(meta.RepairRecords, library.ItemRepairRecord{
+						At:     nowStr,
+						Action: "marked_missing",
+						Path:   mf.Path,
+						Reason: library.SwapLostMissingReason,
+					})
+					metaChanged = true
+				}
 				continue
 			}
 			if sErr != nil || library.IsLinkLike(info.Mode()) || !info.Mode().IsRegular() {
@@ -253,40 +312,83 @@ func (b *Backend) healSingleItemAtStartup(
 			hashMismatch := strings.TrimSpace(mf.SHA256) != "" && !strings.EqualFold(actualSHA, mf.SHA256)
 			emptyFile := actualBytes == 0
 			if !sizeMismatch && !hashMismatch && !emptyFile {
+				// Coordinate cleanly with prior #291 swap_recovery_v1 runs that
+				// adopted valid hash-mismatched media before LocallyModified existed.
+				normRel := strings.ToLower(filepath.ToSlash(strings.TrimSpace(mf.Path)))
+				if runLocalModStockHeal && priorAdoptedPaths[normRel] {
+					if markMediaFileLocallyModifiedIfUnset(&meta, mf.Path) {
+						meta.RepairRecords = append(meta.RepairRecords, library.ItemRepairRecord{
+							At:     nowStr,
+							Action: "marked_locally_modified",
+							Path:   mf.Path,
+							Reason: "启动自愈依据历史修复记录补标本地已改动",
+						})
+						itemLocalModified++
+						metaChanged = true
+					}
+				}
 				continue
 			}
 
 			// Formal-path file mismatches manifest: probe validity WITHOUT deleting.
-			probe, valid := probeOnDiskMediaForAdopt(context.Background(), meta, mf, liveFull, actualBytes, actualSHA)
+			probe, valid := download.ProbeOnDiskMedia(context.Background(), meta, mf, liveFull, actualBytes, actualSHA)
 			if valid {
-				applyAdoptedMediaProbe(&meta, mf.Path, probe)
+				applyLocalMediaProbe(&meta, mf.Path, probe, true)
 				meta.Missing = removeMissingRecordByItem(meta.Missing, mf.Path)
-				meta.RepairRecords = append(meta.RepairRecords, library.ItemRepairRecord{
-					At:     nowStr,
-					Action: "adopted_media",
-					Path:   mf.Path,
-					Reason: "正式位置文件与清单 SHA-256 不符但为完整有效媒体，已按实际内容更新清单",
-				})
-				itemAdopted++
+				if runSwapStockHeal {
+					meta.RepairRecords = append(meta.RepairRecords, library.ItemRepairRecord{
+						At:     nowStr,
+						Action: "adopted_media",
+						Path:   mf.Path,
+						Reason: "正式位置文件与清单 SHA-256 不符但为完整有效媒体，已按实际内容更新清单并标记本地已改动",
+					})
+					itemAdopted++
+					itemLocalModified++
+				} else {
+					meta.RepairRecords = append(meta.RepairRecords, library.ItemRepairRecord{
+						At:     nowStr,
+						Action: "marked_locally_modified",
+						Path:   mf.Path,
+						Reason: "本地文件与清单 SHA-256 不符但为完整有效媒体，已更新实际校验和与尺寸并标记本地已改动",
+					})
+					itemLocalModified++
+				}
 				metaChanged = true
 			} else {
 				// Invalid/corrupt media: NEVER delete; record missing truthfully.
 				itemHasStillMissing = true
-				itemStillMissing++
-				meta.Missing = upsertMissingRecord(meta.Missing, mf.Path, swapSelfHealInvalidMediaReason)
-				meta.Status = "missing_files"
-				meta.RepairRecords = append(meta.RepairRecords, library.ItemRepairRecord{
-					At:     nowStr,
-					Action: "marked_missing",
-					Path:   mf.Path,
-					Reason: swapSelfHealInvalidMediaReason,
-				})
-				metaChanged = true
+				itemInvalidKept++
+				if runSwapStockHeal {
+					itemStillMissing++
+					meta.Missing = upsertMissingRecord(meta.Missing, mf.Path, swapSelfHealInvalidMediaReason)
+					meta.Status = "missing_files"
+					meta.RepairRecords = append(meta.RepairRecords, library.ItemRepairRecord{
+						At:     nowStr,
+						Action: "marked_missing",
+						Path:   mf.Path,
+						Reason: swapSelfHealInvalidMediaReason,
+					})
+					metaChanged = true
+				} else {
+					beforeLen := len(meta.Missing)
+					meta.Missing = upsertMissingRecord(meta.Missing, mf.Path, swapSelfHealInvalidMediaReason)
+					if meta.Status != "missing_files" || len(meta.Missing) != beforeLen {
+						meta.Status = "missing_files"
+						meta.RepairRecords = append(meta.RepairRecords, library.ItemRepairRecord{
+							At:     nowStr,
+							Action: "marked_missing",
+							Path:   mf.Path,
+							Reason: swapSelfHealInvalidMediaReason,
+						})
+						metaChanged = true
+					}
+				}
 			}
 		}
 	}
 
 	if !metaChanged {
+		stats.invalidKept += itemInvalidKept
 		return
 	}
 	if !itemHasStillMissing && len(meta.Missing) == 0 && meta.Status == "missing_files" {
@@ -301,6 +403,25 @@ func (b *Backend) healSingleItemAtStartup(
 	stats.adopted += itemAdopted
 	stats.repaired += itemRestored + itemAdopted
 	stats.stillMissing += itemStillMissing
+	stats.localModified += itemLocalModified
+	stats.invalidKept += itemInvalidKept
+}
+
+func markMediaFileLocallyModifiedIfUnset(meta *library.ItemMetadata, relPath string) bool {
+	if meta == nil {
+		return false
+	}
+	norm := strings.ToLower(filepath.ToSlash(strings.TrimSpace(relPath)))
+	changed := false
+	for i := range meta.Media {
+		if strings.ToLower(filepath.ToSlash(strings.TrimSpace(meta.Media[i].Path))) == norm {
+			if !meta.Media[i].LocallyModified {
+				meta.Media[i].LocallyModified = true
+				changed = true
+			}
+		}
+	}
+	return changed
 }
 
 func hashFileSHA256SelfHeal(fullPath string) (string, error) {
@@ -347,40 +468,6 @@ func removeMissingRecordByItem(records []library.MissingRecord, itemRel string) 
 	return out
 }
 
-func probeOnDiskMediaForAdopt(
-	ctx context.Context,
-	meta library.ItemMetadata,
-	mf library.ManifestFile,
-	fullPath string,
-	actualBytes int64,
-	actualSHA string,
-) (adoptedMediaProbe, bool) {
-	if actualBytes <= 0 || actualSHA == "" {
-		return adoptedMediaProbe{}, false
-	}
-	role := strings.ToLower(strings.TrimSpace(mf.Role))
-	ext := strings.ToLower(filepath.Ext(mf.Path))
-
-	switch {
-	case role == "image" || role == "image_nowm" || role == "cover" || role == "edit_image" ||
-		ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".gif" || ext == ".webp" || ext == ".avif" || ext == ".heic":
-		return probeImageForAdopt(meta, mf, fullPath, actualBytes, actualSHA)
-	case role == "video" || role == "motion" || role == "live_segment" ||
-		ext == ".mp4" || ext == ".m4v" || ext == ".mov":
-		return probeMP4VideoForAdopt(ctx, fullPath, actualBytes, actualSHA)
-	case role == "audio" || ext == ".m4a" || ext == ".mp3" || ext == ".flac" || ext == ".wav" || ext == ".aac":
-		return probeAudioForAdopt(ctx, fullPath, ext, actualBytes, actualSHA)
-	case role == "danmaku" || ext == ".xml":
-		return probeXMLForAdopt(fullPath, actualBytes, actualSHA)
-	case role == "subtitle" || ext == ".vtt" || ext == ".srt":
-		return probeSubtitleForAdopt(fullPath, ext, actualBytes, actualSHA)
-	case role == "snapshot" || ext == ".json":
-		return probeJSONForAdopt(fullPath, actualBytes, actualSHA)
-	default:
-		return adoptedMediaProbe{}, false
-	}
-}
-
 func probeImageForAdopt(
 	meta library.ItemMetadata,
 	mf library.ManifestFile,
@@ -388,219 +475,36 @@ func probeImageForAdopt(
 	actualBytes int64,
 	actualSHA string,
 ) (adoptedMediaProbe, bool) {
-	// Determine GIF slot strictly from manifest slot semantics (Media[].GIF,
-	// NotePages[].GIF / Kind=="gif", or explicit .gif/format=gif source URL),
-	// matching image_guard_fallback.go — NEVER from filepath.Ext(mf.Path) alone,
-	// so Sina's 480x360/360x480 grayscale placeholder GIF stored as images/01.gif
-	// on a non-GIF Weibo slot is properly rejected rather than adopted.
-	normPath := strings.ToLower(filepath.ToSlash(strings.TrimSpace(mf.Path)))
-	isGIFSlot := false
-	requestedURL := ""
-	for _, m := range meta.Media {
-		if strings.ToLower(filepath.ToSlash(strings.TrimSpace(m.Path))) == normPath {
-			if m.GIF {
-				isGIFSlot = true
-			}
-			if requestedURL == "" && strings.TrimSpace(m.Source) != "" {
-				requestedURL = strings.TrimSpace(m.Source)
-			}
-		}
+	if mf.Role == "" {
+		mf.Role = "image"
 	}
-	for _, np := range meta.NotePages {
-		if strings.ToLower(filepath.ToSlash(strings.TrimSpace(np.Image))) == normPath ||
-			strings.ToLower(filepath.ToSlash(strings.TrimSpace(np.Cover))) == normPath {
-			if np.GIF || strings.EqualFold(strings.TrimSpace(np.Kind), "gif") {
-				isGIFSlot = true
-			}
-		}
-	}
-	if site.URLExplicitlyNamesGIFImage(requestedURL) {
-		isGIFSlot = true
-	}
-	// Apply site-scoped expired-placeholder heuristic (#293) with source URL so
-	// both Signal 1 (non-GIF URL returning static GIF) and Signal 3 (Weibo
-	// non-GIF slot 480x360/360x480 grayscale placeholder GIF) stay active.
-	sniffedExt, _, _, valid := site.ValidateExistingImageFileForSite(site.ID(meta.Site), fullPath, requestedURL, 0, 0, isGIFSlot)
-	if !valid {
+	probe, ok := download.ProbeOnDiskMedia(context.Background(), meta, mf, fullPath, actualBytes, actualSHA)
+	if !ok {
 		return adoptedMediaProbe{}, false
 	}
-	var w, h int
-	switch sniffedExt {
-	case ".jpg", ".png", ".gif", ".webp":
-		f, err := os.Open(fullPath)
-		if err != nil {
-			return adoptedMediaProbe{}, false
-		}
-		defer f.Close()
-		cfg, _, err := image.DecodeConfig(f)
-		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxSelfHealDecodePixels {
-			return adoptedMediaProbe{}, false
-		}
-		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			return adoptedMediaProbe{}, false
-		}
-		if _, _, err := image.Decode(f); err != nil {
-			return adoptedMediaProbe{}, false
-		}
-		w, h = cfg.Width, cfg.Height
-	default:
-		// AVIF / HEIC: stdlib does not decode full pixels; accept validated header + optional dims.
-		if dw, dh, ok := download.DecodeImageDimensions(fullPath); ok {
-			w, h = dw, dh
-		}
-	}
-	return adoptedMediaProbe{
-		bytes:  actualBytes,
-		sha256: actualSHA,
-		width:  w,
-		height: h,
-	}, true
-}
-
-func probeMP4VideoForAdopt(ctx context.Context, fullPath string, actualBytes int64, actualSHA string) (adoptedMediaProbe, bool) {
-	summary, err := download.InspectMP4StructureContext(ctx, fullPath)
-	if err != nil || summary.FileBytes <= 0 || summary.DurationSec <= 0 {
-		return adoptedMediaProbe{}, false
-	}
-	if !slices.Contains(summary.Handlers, "vide") {
-		return adoptedMediaProbe{}, false
-	}
-	for _, c := range summary.Codecs {
-		lc := strings.ToLower(strings.TrimSpace(c))
-		if lc == "encv" || lc == "enca" || lc == "sinf" {
-			return adoptedMediaProbe{}, false
-		}
-	}
-	return adoptedMediaProbe{
-		bytes:       actualBytes,
-		sha256:      actualSHA,
-		width:       summary.Width,
-		height:      summary.Height,
-		durationSec: summary.DurationSec,
-		bitrate:     summary.Bitrate,
-		fps:         summary.FPS,
-		codec:       canonicalMP4VideoCodec(summary.Codecs),
-	}, true
-}
-
-func probeAudioForAdopt(ctx context.Context, fullPath, ext string, actualBytes int64, actualSHA string) (adoptedMediaProbe, bool) {
-	if ext == ".m4a" || ext == ".mp4" {
-		summary, err := download.InspectMP4StructureContext(ctx, fullPath)
-		if err != nil || summary.FileBytes <= 0 || summary.DurationSec <= 0 || !slices.Contains(summary.Handlers, "soun") {
-			return adoptedMediaProbe{}, false
-		}
-		return adoptedMediaProbe{
-			bytes:       actualBytes,
-			sha256:      actualSHA,
-			durationSec: summary.DurationSec,
-			bitrate:     summary.Bitrate,
-		}, true
-	}
-	f, err := os.Open(fullPath)
-	if err != nil {
-		return adoptedMediaProbe{}, false
-	}
-	defer f.Close()
-	var head [16]byte
-	n, _ := io.ReadFull(f, head[:])
-	if n < 4 {
-		return adoptedMediaProbe{}, false
-	}
-	b := head[:n]
-	validHeader := false
-	switch ext {
-	case ".flac":
-		validHeader = bytes.HasPrefix(b, []byte("fLaC"))
-	case ".wav":
-		validHeader = n >= 12 && bytes.HasPrefix(b, []byte("RIFF")) && bytes.Equal(b[8:12], []byte("WAVE"))
-	case ".mp3":
-		validHeader = bytes.HasPrefix(b, []byte("ID3")) || (b[0] == 0xFF && (b[1]&0xE0) == 0xE0)
-	case ".aac":
-		validHeader = b[0] == 0xFF && (b[1]&0xF0) == 0xF0
-	}
-	if !validHeader {
-		return adoptedMediaProbe{}, false
-	}
-	return adoptedMediaProbe{bytes: actualBytes, sha256: actualSHA}, true
-}
-
-func probeXMLForAdopt(fullPath string, actualBytes int64, actualSHA string) (adoptedMediaProbe, bool) {
-	f, err := os.Open(fullPath)
-	if err != nil {
-		return adoptedMediaProbe{}, false
-	}
-	defer f.Close()
-	dec := xml.NewDecoder(f)
-	sawElement := false
-	for {
-		tok, err := dec.Token()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return adoptedMediaProbe{}, false
-		}
-		if _, ok := tok.(xml.StartElement); ok {
-			sawElement = true
-		}
-	}
-	if !sawElement {
-		return adoptedMediaProbe{}, false
-	}
-	return adoptedMediaProbe{bytes: actualBytes, sha256: actualSHA}, true
-}
-
-func probeSubtitleForAdopt(fullPath, ext string, actualBytes int64, actualSHA string) (adoptedMediaProbe, bool) {
-	raw, err := os.ReadFile(fullPath)
-	if err != nil || len(raw) == 0 || !utf8.Valid(raw) {
-		return adoptedMediaProbe{}, false
-	}
-	trimmed := strings.TrimSpace(strings.TrimPrefix(string(raw), "\uFEFF"))
-	if ext == ".vtt" && !strings.HasPrefix(trimmed, "WEBVTT") {
-		return adoptedMediaProbe{}, false
-	}
-	if ext == ".srt" && !strings.Contains(trimmed, "-->") {
-		return adoptedMediaProbe{}, false
-	}
-	return adoptedMediaProbe{bytes: actualBytes, sha256: actualSHA}, true
-}
-
-func probeJSONForAdopt(fullPath string, actualBytes int64, actualSHA string) (adoptedMediaProbe, bool) {
-	raw, err := os.ReadFile(fullPath)
-	if err != nil || len(raw) == 0 || !json.Valid(raw) {
-		return adoptedMediaProbe{}, false
-	}
-	return adoptedMediaProbe{bytes: actualBytes, sha256: actualSHA}, true
-}
-
-func canonicalMP4VideoCodec(codecs []string) string {
-	for _, c := range codecs {
-		lc := strings.ToLower(strings.TrimSpace(c))
-		switch {
-		case strings.HasPrefix(lc, "avc"):
-			return "avc"
-		case strings.HasPrefix(lc, "hev"), strings.HasPrefix(lc, "hvc"):
-			return "hevc"
-		case strings.HasPrefix(lc, "av01"):
-			return "av1"
-		}
-	}
-	return ""
+	return adoptedProbeFromDownload(probe), true
 }
 
 func applyAdoptedMediaProbe(meta *library.ItemMetadata, relPath string, probe adoptedMediaProbe) {
+	applyLocalMediaProbe(meta, relPath, probe.toDownloadProbe(), false)
+}
+
+func applyLocalMediaProbe(meta *library.ItemMetadata, relPath string, probe download.LocalMediaProbe, markLocallyModified bool) {
 	norm := strings.ToLower(filepath.ToSlash(strings.TrimSpace(relPath)))
-	durSec := int(math.Round(probe.durationSec))
+	durSec := int(math.Round(probe.DurationSec))
 
 	for i := range meta.Media {
 		if strings.ToLower(filepath.ToSlash(strings.TrimSpace(meta.Media[i].Path))) == norm {
-			meta.Media[i].Bytes = probe.bytes
-			meta.Media[i].SHA256 = probe.sha256
-			if probe.width > 0 {
-				meta.Media[i].Width = probe.width
+			meta.Media[i].Bytes = probe.Bytes
+			meta.Media[i].SHA256 = probe.SHA256
+			if markLocallyModified {
+				meta.Media[i].LocallyModified = true
 			}
-			if probe.height > 0 {
-				meta.Media[i].Height = probe.height
+			if probe.Width > 0 {
+				meta.Media[i].Width = probe.Width
+			}
+			if probe.Height > 0 {
+				meta.Media[i].Height = probe.Height
 			}
 			if durSec > 0 {
 				meta.Media[i].Duration = durSec
@@ -609,20 +513,20 @@ func applyAdoptedMediaProbe(meta *library.ItemMetadata, relPath string, probe ad
 	}
 	for i := range meta.Parts {
 		if strings.ToLower(filepath.ToSlash(strings.TrimSpace(meta.Parts[i].File))) == norm {
-			if probe.width > 0 {
-				meta.Parts[i].Video.Width = probe.width
+			if probe.Width > 0 {
+				meta.Parts[i].Video.Width = probe.Width
 			}
-			if probe.height > 0 {
-				meta.Parts[i].Video.Height = probe.height
+			if probe.Height > 0 {
+				meta.Parts[i].Video.Height = probe.Height
 			}
-			if probe.bitrate > 0 {
-				meta.Parts[i].Video.Bitrate = probe.bitrate
+			if probe.Bitrate > 0 {
+				meta.Parts[i].Video.Bitrate = probe.Bitrate
 			}
-			if probe.fps > 0 {
-				meta.Parts[i].Video.FrameRate = strconv.Itoa(probe.fps)
+			if probe.FPS > 0 {
+				meta.Parts[i].Video.FrameRate = strconv.Itoa(probe.FPS)
 			}
-			if probe.codec != "" {
-				meta.Parts[i].Video.Codecs = probe.codec
+			if probe.Codec != "" {
+				meta.Parts[i].Video.Codecs = probe.Codec
 			}
 			if durSec > 0 {
 				meta.Parts[i].Duration = durSec
@@ -630,20 +534,20 @@ func applyAdoptedMediaProbe(meta *library.ItemMetadata, relPath string, probe ad
 		}
 	}
 	if meta.DouyinVideo != nil && strings.ToLower(filepath.ToSlash(strings.TrimSpace(meta.DouyinVideo.File))) == norm {
-		if probe.width > 0 {
-			meta.DouyinVideo.Width = probe.width
+		if probe.Width > 0 {
+			meta.DouyinVideo.Width = probe.Width
 		}
-		if probe.height > 0 {
-			meta.DouyinVideo.Height = probe.height
+		if probe.Height > 0 {
+			meta.DouyinVideo.Height = probe.Height
 		}
-		if probe.bitrate > 0 {
-			meta.DouyinVideo.Bitrate = probe.bitrate
+		if probe.Bitrate > 0 {
+			meta.DouyinVideo.Bitrate = probe.Bitrate
 		}
-		if probe.fps > 0 {
-			meta.DouyinVideo.FPS = probe.fps
+		if probe.FPS > 0 {
+			meta.DouyinVideo.FPS = probe.FPS
 		}
-		if probe.codec != "" {
-			meta.DouyinVideo.Codec = probe.codec
+		if probe.Codec != "" {
+			meta.DouyinVideo.Codec = probe.Codec
 		}
 	}
 	for i := range meta.NotePages {
@@ -660,40 +564,40 @@ func applyAdoptedMediaProbe(meta *library.ItemMetadata, relPath string, probe ad
 		//     while motion clip dims live in np.VideoInfo
 		//   - cover-only page (np.Video == "" && np.Image == ""): cover dims
 		if matchImage || (matchCover && strings.TrimSpace(np.Video) == "" && strings.TrimSpace(np.Image) == "") {
-			if probe.width > 0 {
-				np.Width = probe.width
+			if probe.Width > 0 {
+				np.Width = probe.Width
 			}
-			if probe.height > 0 {
-				np.Height = probe.height
+			if probe.Height > 0 {
+				np.Height = probe.Height
 			}
 		}
 		if matchVideo || matchMotion || matchVideoInfo {
 			if matchVideo || ((matchMotion || matchVideoInfo) && strings.TrimSpace(np.Image) == "") {
-				if probe.width > 0 {
-					np.Width = probe.width
+				if probe.Width > 0 {
+					np.Width = probe.Width
 				}
-				if probe.height > 0 {
-					np.Height = probe.height
+				if probe.Height > 0 {
+					np.Height = probe.Height
 				}
 			}
 			if durSec > 0 {
 				np.Duration = durSec
 			}
 			if np.VideoInfo != nil {
-				if probe.width > 0 {
-					np.VideoInfo.Width = probe.width
+				if probe.Width > 0 {
+					np.VideoInfo.Width = probe.Width
 				}
-				if probe.height > 0 {
-					np.VideoInfo.Height = probe.height
+				if probe.Height > 0 {
+					np.VideoInfo.Height = probe.Height
 				}
-				if probe.bitrate > 0 {
-					np.VideoInfo.Bitrate = probe.bitrate
+				if probe.Bitrate > 0 {
+					np.VideoInfo.Bitrate = probe.Bitrate
 				}
-				if probe.fps > 0 {
-					np.VideoInfo.FPS = probe.fps
+				if probe.FPS > 0 {
+					np.VideoInfo.FPS = probe.FPS
 				}
-				if probe.codec != "" {
-					np.VideoInfo.Codec = probe.codec
+				if probe.Codec != "" {
+					np.VideoInfo.Codec = probe.Codec
 				}
 			}
 		}
@@ -701,19 +605,19 @@ func applyAdoptedMediaProbe(meta *library.ItemMetadata, relPath string, probe ad
 	if meta.Live != nil {
 		for i := range meta.Live.Segments {
 			if strings.ToLower(filepath.ToSlash(strings.TrimSpace(meta.Live.Segments[i].File))) == norm {
-				meta.Live.Segments[i].Bytes = probe.bytes
-				meta.Live.Segments[i].SHA256 = probe.sha256
-				if probe.width > 0 {
-					meta.Live.Segments[i].Width = probe.width
+				meta.Live.Segments[i].Bytes = probe.Bytes
+				meta.Live.Segments[i].SHA256 = probe.SHA256
+				if probe.Width > 0 {
+					meta.Live.Segments[i].Width = probe.Width
 				}
-				if probe.height > 0 {
-					meta.Live.Segments[i].Height = probe.height
+				if probe.Height > 0 {
+					meta.Live.Segments[i].Height = probe.Height
 				}
-				if probe.durationSec > 0 {
-					meta.Live.Segments[i].DurationSec = probe.durationSec
+				if probe.DurationSec > 0 {
+					meta.Live.Segments[i].DurationSec = probe.DurationSec
 				}
-				if probe.codec != "" {
-					meta.Live.Segments[i].Codec = probe.codec
+				if probe.Codec != "" {
+					meta.Live.Segments[i].Codec = probe.Codec
 				}
 			}
 		}

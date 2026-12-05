@@ -535,6 +535,7 @@ func NewBackend(opts Options) (*Backend, error) {
 		b.corruptFiles = append(b.corruptFiles, selfHealBackup)
 	}
 	b.selfHeal = selfHeal
+	dlMgr.SetQuarantineNoticeHandler(b.recordDownloadQuarantineNotice)
 	// Run startup swap recovery + one-time stock self-heal strictly BEFORE
 	// download.Manager starts dispatching, holding the downloader's per-item lock.
 	b.runStartupSwapRecoveryAndSelfHeal()

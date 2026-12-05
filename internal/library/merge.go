@@ -393,6 +393,14 @@ func MergeItemMetadata(local, imported ItemMetadata, mode string, sameContent fu
 			if !out.Media[idx].GIF && m.GIF {
 				out.Media[idx].GIF = true
 			}
+			matchesContent := sameContent == nil || sameContent(m.Path) ||
+				(out.Media[idx].SHA256 != "" && m.SHA256 != "" && strings.EqualFold(out.Media[idx].SHA256, m.SHA256))
+			if !out.Media[idx].LocallyModified && m.LocallyModified && matchesContent {
+				out.Media[idx].LocallyModified = true
+			}
+			if !out.Media[idx].PreservedFromV1 && m.PreservedFromV1 && matchesContent {
+				out.Media[idx].PreservedFromV1 = true
+			}
 		}
 	}
 
