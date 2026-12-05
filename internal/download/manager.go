@@ -212,6 +212,7 @@ type Manager struct {
 	onConflict         func(ConflictNotice)
 	onQuarantineNotice func(QuarantineNotice)
 	logFn              func(level, msg string)
+	nowFn              func() time.Time
 	notifyMu           sync.Mutex
 	lastNotify         map[string]taskNotification
 	taskFaults         sync.Map
@@ -299,6 +300,29 @@ func NewManager(
 		lib.SetStageDirProtector(m.IsStageDirOwnedByTask)
 	}
 	return m, nil
+}
+
+// SetNowFunc overrides the wall clock used for retry/backoff timestamps (e.g.
+// wiring service's CacheQueueClock in tests). Passing nil restores time.Now.
+func (m *Manager) SetNowFunc(fn func() time.Time) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.nowFn = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) nowUTC() time.Time {
+	if m != nil {
+		m.mu.Lock()
+		fn := m.nowFn
+		m.mu.Unlock()
+		if fn != nil {
+			return fn().UTC()
+		}
+	}
+	return time.Now().UTC()
 }
 
 // lockItem acquires a context-cancellable per-item lock so concurrent tasks

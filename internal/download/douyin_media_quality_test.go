@@ -879,6 +879,7 @@ func TestDouyinOriginalUpgradeAndDowngradeGuards(t *testing.T) {
 	local1080Orig := makeLocalMeta(douyinOriginalGear, douyinOriginalQuality, 1080, 1920, 0, 3800000, "")
 	local4KOrig := makeLocalMeta(douyinOriginalGear, douyinOriginalQuality, 2160, 3840, 0, 28000000, "")
 	local1080Upgraded := makeLocalMeta("normal_1080_0", "1080P", 1080, 1920, 30, 3900000, "unavailable")
+	local1080Upgraded.DouyinVideo.OriginalStateReason = library.DouyinOriginalReasonPreflightNotBetter
 
 	plan1080WithOrig := WorkDownloadPlan{
 		Site:         site.Douyin,

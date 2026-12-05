@@ -786,10 +786,11 @@ func (m *Manager) cacheDouyinNotePageVideoGuarded(
 	hasValidLocal := hasProtectedLocal && canReuseLocal && reusablePath != "" && mediaIsValid(previous, reusablePath)
 	vidW, vidH := page.effectiveVideoDims()
 
+	now := m.nowUTC()
 	needsUpgrade := false
 	if hasValidLocal && allowUpgrade {
 		if reusableLP.VideoInfo != nil {
-			needsUpgrade = notePageVideoNeedsUpgrade(reusableLP.VideoInfo, page)
+			needsUpgrade = notePageVideoNeedsUpgradeAt("", "", reusableLP.VideoInfo, page, true, now)
 		} else if previous.CacheStandardVersion < library.DouyinCacheStandardVersion {
 			var localPixels int64
 			if role == "video" {
@@ -804,44 +805,45 @@ func (m *Manager) cacheDouyinNotePageVideoGuarded(
 		}
 	}
 
-	buildReusedInfo := func(copied *library.MediaFile, origUnavailable bool) *library.DouyinVideoInfo {
+	buildReusedInfo := func(copied *library.MediaFile, origFailReason string, origTransientFailed bool) *library.DouyinVideoInfo {
 		if reusableLP.VideoInfo != nil {
 			cp := *reusableLP.VideoInfo
 			cp.File = copied.Path
 			if cleanPageMediaID != "" {
 				cp.MediaID = cleanPageMediaID
 			}
-			if origUnavailable {
-				cp.OriginalState = "unavailable"
+			if origFailReason != "" {
+				applyDouyinOriginalUnavailable(&cp, reusableLP.VideoInfo, origFailReason, m.nowUTC())
+			} else if origTransientFailed {
+				refreshDouyinOriginalRetryBackoffOnTransientFailure(&cp, reusableLP.VideoInfo, m.nowUTC())
 			}
 			return &cp
-		}
-		origState := ""
-		if origUnavailable {
-			origState = "unavailable"
 		}
 		var fallbackLPW, fallbackLPH int
 		if role == "video" {
 			fallbackLPW, fallbackLPH = reusableLP.Width, reusableLP.Height
 		}
-		return &library.DouyinVideoInfo{
-			MediaID:       cleanPageMediaID,
-			File:          copied.Path,
-			Gear:          page.Gear,
-			QualityName:   page.QualityName,
-			Codec:         page.Codec,
-			Width:         firstPositiveInt(copied.Width, fallbackLPW, vidW),
-			Height:        firstPositiveInt(copied.Height, fallbackLPH, vidH),
-			FPS:           page.FPS,
-			Bitrate:       page.Bitrate,
-			OriginalState: origState,
+		vi := &library.DouyinVideoInfo{
+			MediaID:     cleanPageMediaID,
+			File:        copied.Path,
+			Gear:        page.Gear,
+			QualityName: page.QualityName,
+			Codec:       page.Codec,
+			Width:       firstPositiveInt(copied.Width, fallbackLPW, vidW),
+			Height:      firstPositiveInt(copied.Height, fallbackLPH, vidH),
+			FPS:         page.FPS,
+			Bitrate:     page.Bitrate,
 		}
+		if origFailReason != "" {
+			applyDouyinOriginalUnavailable(vi, nil, origFailReason, m.nowUTC())
+		}
+		return vi
 	}
 
 	if hasValidLocal && !isConflict && !forceOverwrite && !needsUpgrade {
 		if copied, rErr := copyLocalMediaToStageAs(previous, reusablePath, relPath, role, workDir); rErr == nil {
 			m.setFileProgress(t, role, relPath, "completed", copied.Bytes, copied.Bytes, 0)
-			return copied, buildReusedInfo(copied, false), nil
+			return copied, buildReusedInfo(copied, "", false), nil
 		}
 	}
 
@@ -854,7 +856,7 @@ func (m *Manager) cacheDouyinNotePageVideoGuarded(
 				break
 			}
 		}
-		if prevVI == nil || !notePageVideoNeedsUpgrade(prevVI, page) {
+		if prevVI == nil || !notePageVideoNeedsUpgradeAt("", "", prevVI, page, true, now) {
 			for _, mf := range previous.Media {
 				if mf.Path == relPath {
 					m.setFileProgress(t, role, relPath, "completed", mf.Bytes, mf.Bytes, 0)
@@ -883,7 +885,8 @@ func (m *Manager) cacheDouyinNotePageVideoGuarded(
 	}
 
 	original := false
-	originalUnavailable := false
+	originalFailReason := ""
+	originalTransientFailed := false
 	var origSummary MuxTrackSummary
 	if len(page.OriginalURLs) > 0 {
 		writeRel := relPath
@@ -919,8 +922,9 @@ func (m *Manager) cacheDouyinNotePageVideoGuarded(
 			m.setFileProgress(t, role, relPath, "failed", 0, 0, 0)
 			return nil, nil, oErr
 		default:
-			if isPermanentDouyinOriginalError(oErr) {
-				originalUnavailable = true
+			originalFailReason = classifyDouyinOriginalError(oErr)
+			if originalFailReason == "" {
+				originalTransientFailed = true
 			}
 		}
 	}
@@ -970,7 +974,7 @@ func (m *Manager) cacheDouyinNotePageVideoGuarded(
 		if sameOrLower {
 			if copied, rErr := copyLocalMediaToStageAs(previous, reusablePath, relPath, role, workDir); rErr == nil {
 				m.setFileProgress(t, role, relPath, "completed", copied.Bytes, copied.Bytes, 0)
-				return copied, buildReusedInfo(copied, originalUnavailable), nil
+				return copied, buildReusedInfo(copied, originalFailReason, originalTransientFailed), nil
 			}
 		}
 	}
@@ -990,29 +994,29 @@ func (m *Manager) cacheDouyinNotePageVideoGuarded(
 		if hasProtectedLocal && canReuseLocal && reusablePath != "" && mediaIsValidOrLocallyModified(previous, reusablePath) && !forceOverwrite && ctx.Err() == nil && !isStorageError(vErr) && !isSiteStopError(vErr) {
 			if copied, rErr := copyLocalMediaToStageAllowModified(previous, reusablePath, relPath, role, workDir); rErr == nil {
 				m.setFileProgress(t, role, relPath, "completed", copied.Bytes, copied.Bytes, 0)
-				return copied, buildReusedInfo(copied, originalUnavailable), nil
+				return copied, buildReusedInfo(copied, originalFailReason, originalTransientFailed), nil
 			}
 		}
 		return nil, nil, vErr
 	}
 
-	origState := ""
-	if originalUnavailable {
-		origState = "unavailable"
-	} else if reusableLP.VideoInfo != nil && len(page.OriginalURLs) == 0 {
-		origState = reusableLP.VideoInfo.OriginalState
-	}
 	vi := &library.DouyinVideoInfo{
-		MediaID:       cleanPageMediaID,
-		File:          media.Path,
-		Gear:          page.Gear,
-		QualityName:   page.QualityName,
-		Codec:         page.Codec,
-		Width:         firstPositiveInt(media.Width, vidW),
-		Height:        firstPositiveInt(media.Height, vidH),
-		FPS:           page.FPS,
-		Bitrate:       page.Bitrate,
-		OriginalState: origState,
+		MediaID:     cleanPageMediaID,
+		File:        media.Path,
+		Gear:        page.Gear,
+		QualityName: page.QualityName,
+		Codec:       page.Codec,
+		Width:       firstPositiveInt(media.Width, vidW),
+		Height:      firstPositiveInt(media.Height, vidH),
+		FPS:         page.FPS,
+		Bitrate:     page.Bitrate,
+	}
+	if originalFailReason != "" {
+		applyDouyinOriginalUnavailable(vi, reusableLP.VideoInfo, originalFailReason, m.nowUTC())
+	} else if originalTransientFailed {
+		refreshDouyinOriginalRetryBackoffOnTransientFailure(vi, reusableLP.VideoInfo, m.nowUTC())
+	} else if reusableLP.VideoInfo != nil && len(page.OriginalURLs) == 0 {
+		copyDouyinOriginalState(vi, reusableLP.VideoInfo)
 	}
 	return media, vi, nil
 }

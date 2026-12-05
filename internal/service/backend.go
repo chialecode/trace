@@ -525,6 +525,7 @@ func NewBackend(opts Options) (*Backend, error) {
 		b.corruptFiles = append(b.corruptFiles, queueLoadBackup)
 	}
 	b.queue = queueMgr
+	dlMgr.SetNowFunc(b.currentQualityRecheckNow)
 	b.applySitePoliciesLocked(nil, curSettings.SitePolicies, true, &opts)
 	selfHealPath := filepath.Join(loc.DataDir, selfHealFileName)
 	selfHeal, selfHealBackup, shErr := newSelfHealStore(b, selfHealPath, opts.CacheQueueClock)

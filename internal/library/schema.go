@@ -493,40 +493,52 @@ type DouyinVideoInfo struct {
 	FPS            int      `json:"fps,omitempty"`
 	Bitrate        int64    `json:"bitrate,omitempty"`
 	AvailableGears []string `json:"availableGears,omitempty"`
-	// OriginalState records permanent original-stream availability status
-	// (e.g. "unavailable" after HTTP 403/404 or non-video rejection) so full-cache
-	// sweeps stop retrying unfetchable original URLs (DEC-096).
-	OriginalState string `json:"originalState,omitempty"`
-	// Checked* optionally record the highest remote stream claim already fetched
-	// when the server returned a lower-metric file on disk (anti-loop ceiling;
-	// omitted when on-disk metrics satisfy the remote claim; item.json stays v1).
+	// OriginalState records original-stream unavailability status ("unavailable")
+	// paired with optional OriginalStateReason/OriginalStateAt/OriginalRetryCount
+	// so proven preflight rejections stay permanent while transient 403/404/schema
+	// rejections retry under bounded backoff (DEC-096, #299; item.json stays v1).
+	OriginalState       string `json:"originalState,omitempty"`
+	OriginalStateReason string `json:"originalStateReason,omitempty"`
+	OriginalStateAt     string `json:"originalStateAt,omitempty"`
+	OriginalRetryCount  int    `json:"originalRetryCount,omitempty"`
+	// Checked* optionally record the highest remote stream claim already checked
+	// when the server returned a lower-metric file on disk or upgrade fetch failed
+	// (anti-loop ceiling; omitted when on-disk metrics satisfy the remote claim;
+	// CheckedReason distinguishes permanent "verified_ceiling" from retryable
+	// "fetch_failed"; item.json stays v1).
 	CheckedWidth        int    `json:"checkedWidth,omitempty"`
 	CheckedHeight       int    `json:"checkedHeight,omitempty"`
 	CheckedTier         int    `json:"checkedTier,omitempty"`
 	CheckedFPS          int    `json:"checkedFps,omitempty"`
 	CheckedBitrate      int64  `json:"checkedBitrate,omitempty"`
 	CheckedDynamicRange string `json:"checkedDynamicRange,omitempty"`
+	CheckedReason       string `json:"checkedReason,omitempty"`
+	CheckedAt           string `json:"checkedAt,omitempty"`
+	CheckedRetryCount   int    `json:"checkedRetryCount,omitempty"`
 }
 
 // NotePageRecord records one ordered page of a Douyin/Weibo/X image or mixed note (image, motion live-photo, video/GIF, or unknown).
 type NotePageRecord struct {
-	Index         int              `json:"index"`
-	Kind          string           `json:"kind"` // "image", "motion", "video", "unknown"
-	MediaID       string           `json:"mediaId,omitempty"`
-	GIF           bool             `json:"gif,omitempty"`
-	FromOrigin    bool             `json:"fromOrigin,omitempty"`
-	UnknownKind   string           `json:"unknownKind,omitempty"`
-	Image         string           `json:"image,omitempty"`
-	NoWatermark   string           `json:"noWatermark,omitempty"`
-	Cover         string           `json:"cover,omitempty"`
-	Motion        string           `json:"motion,omitempty"`
-	Video         string           `json:"video,omitempty"`
-	Width         int              `json:"width,omitempty"`
-	Height        int              `json:"height,omitempty"`
-	CheckedWidth  int              `json:"checkedWidth,omitempty"`
-	CheckedHeight int              `json:"checkedHeight,omitempty"`
-	Duration      int              `json:"duration,omitempty"`
-	VideoInfo     *DouyinVideoInfo `json:"videoInfo,omitempty"`
+	Index             int              `json:"index"`
+	Kind              string           `json:"kind"` // "image", "motion", "video", "unknown"
+	MediaID           string           `json:"mediaId,omitempty"`
+	GIF               bool             `json:"gif,omitempty"`
+	FromOrigin        bool             `json:"fromOrigin,omitempty"`
+	UnknownKind       string           `json:"unknownKind,omitempty"`
+	Image             string           `json:"image,omitempty"`
+	NoWatermark       string           `json:"noWatermark,omitempty"`
+	Cover             string           `json:"cover,omitempty"`
+	Motion            string           `json:"motion,omitempty"`
+	Video             string           `json:"video,omitempty"`
+	Width             int              `json:"width,omitempty"`
+	Height            int              `json:"height,omitempty"`
+	CheckedWidth      int              `json:"checkedWidth,omitempty"`
+	CheckedHeight     int              `json:"checkedHeight,omitempty"`
+	CheckedReason     string           `json:"checkedReason,omitempty"`
+	CheckedAt         string           `json:"checkedAt,omitempty"`
+	CheckedRetryCount int              `json:"checkedRetryCount,omitempty"`
+	Duration          int              `json:"duration,omitempty"`
+	VideoInfo         *DouyinVideoInfo `json:"videoInfo,omitempty"`
 }
 
 // MusicInfo records the background music track of a Douyin note.
@@ -1173,6 +1185,18 @@ func sanitizeManifestConflictFields(meta *ItemMetadata) {
 		if meta.NotePages[i].CheckedHeight < 0 {
 			meta.NotePages[i].CheckedHeight = 0
 		}
+		meta.NotePages[i].CheckedReason = sanitizeWeiboCheckedReason(meta.NotePages[i].CheckedReason)
+		meta.NotePages[i].CheckedAt = sanitizeManifestRFC3339(meta.NotePages[i].CheckedAt)
+		if meta.NotePages[i].CheckedRetryCount < 0 {
+			meta.NotePages[i].CheckedRetryCount = 0
+		}
+		if !NotePageHasCheckedCeiling(meta.NotePages[i]) {
+			meta.NotePages[i].CheckedReason = ""
+			meta.NotePages[i].CheckedAt = ""
+			meta.NotePages[i].CheckedRetryCount = 0
+		} else if meta.NotePages[i].CheckedReason == WeiboCheckedReasonVerifiedCeiling {
+			meta.NotePages[i].CheckedRetryCount = 0
+		}
 		if meta.NotePages[i].VideoInfo != nil {
 			sanitizeDouyinVideoInfoFields(meta.NotePages[i].VideoInfo)
 		}
@@ -1443,6 +1467,43 @@ func sanitizeDouyinOriginalState(raw string) string {
 	}
 }
 
+func sanitizeDouyinOriginalStateReason(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case DouyinOriginalReasonPreflightNotBetter:
+		return DouyinOriginalReasonPreflightNotBetter
+	case DouyinOriginalReasonHTTP403:
+		return DouyinOriginalReasonHTTP403
+	case DouyinOriginalReasonHTTP404:
+		return DouyinOriginalReasonHTTP404
+	case DouyinOriginalReasonSchema:
+		return DouyinOriginalReasonSchema
+	default:
+		return ""
+	}
+}
+
+func sanitizeWeiboCheckedReason(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case WeiboCheckedReasonVerifiedCeiling:
+		return WeiboCheckedReasonVerifiedCeiling
+	case WeiboCheckedReasonFetchFailed:
+		return WeiboCheckedReasonFetchFailed
+	default:
+		return ""
+	}
+}
+
+func sanitizeManifestRFC3339(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || hasSignedOrQueryMarkers(trimmed) || isRemoteOrSignedURL(trimmed) || containsXForbiddenTextMarkers(trimmed) {
+		return ""
+	}
+	if _, err := time.Parse(time.RFC3339, trimmed); err != nil {
+		return ""
+	}
+	return trimmed
+}
+
 func sanitizeDynamicRange(raw string) string {
 	lower := strings.ToLower(strings.TrimSpace(raw))
 	if lower == "" || isRemoteOrSignedURL(raw) || hasSignedOrQueryMarkers(raw) || containsXForbiddenTextMarkers(raw) {
@@ -1470,6 +1531,18 @@ func sanitizeDouyinVideoInfoFields(info *DouyinVideoInfo) {
 	}
 	info.MediaID = SanitizeMediaToken(info.MediaID)
 	info.OriginalState = sanitizeDouyinOriginalState(info.OriginalState)
+	info.OriginalStateReason = sanitizeDouyinOriginalStateReason(info.OriginalStateReason)
+	info.OriginalStateAt = sanitizeManifestRFC3339(info.OriginalStateAt)
+	if info.OriginalRetryCount < 0 {
+		info.OriginalRetryCount = 0
+	}
+	if info.OriginalState == "" {
+		info.OriginalStateReason = ""
+		info.OriginalStateAt = ""
+		info.OriginalRetryCount = 0
+	} else if info.OriginalStateReason == DouyinOriginalReasonPreflightNotBetter {
+		info.OriginalRetryCount = 0
+	}
 	info.DynamicRange = sanitizeDynamicRange(info.DynamicRange)
 	info.CheckedDynamicRange = sanitizeDynamicRange(info.CheckedDynamicRange)
 	if info.CheckedWidth < 0 {
@@ -1486,6 +1559,18 @@ func sanitizeDouyinVideoInfoFields(info *DouyinVideoInfo) {
 	}
 	if info.CheckedBitrate < 0 {
 		info.CheckedBitrate = 0
+	}
+	info.CheckedReason = sanitizeWeiboCheckedReason(info.CheckedReason)
+	info.CheckedAt = sanitizeManifestRFC3339(info.CheckedAt)
+	if info.CheckedRetryCount < 0 {
+		info.CheckedRetryCount = 0
+	}
+	if !DouyinVideoHasCheckedCeiling(info) {
+		info.CheckedReason = ""
+		info.CheckedAt = ""
+		info.CheckedRetryCount = 0
+	} else if info.CheckedReason == WeiboCheckedReasonVerifiedCeiling {
+		info.CheckedRetryCount = 0
 	}
 }
 
