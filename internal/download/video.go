@@ -84,7 +84,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 
 	preMeta, preExists, _ := m.lib.GetItem(t.TargetID)
 	if preExists && preMeta.ItemDir != "" {
-		_ = library.RecoverInterruptedItemSwap(preMeta.ItemDir, preMeta)
+		_, _ = m.recoverItemSwapLocked(preMeta.ItemDir, preMeta)
 		preMeta, preExists, _ = m.lib.GetItem(t.TargetID)
 	}
 
@@ -111,7 +111,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		return err
 	}
 	if exists && meta.ItemDir != "" {
-		_ = library.RecoverInterruptedItemSwap(meta.ItemDir, meta)
+		_, _ = m.recoverItemSwapLocked(meta.ItemDir, meta)
 		meta, exists, err = m.lib.GetItem(detail.BVID)
 		if err != nil {
 			return err

@@ -20,6 +20,8 @@ const (
 	EventTransferUpdated EventType = "transfer.updated"
 	// EventCacheConflictsChanged notifies the UI that pending/failed cache conflicts changed.
 	EventCacheConflictsChanged EventType = "conflicts:changed"
+	// EventQuarantineNoticesChanged notifies the UI that quarantine notices changed.
+	EventQuarantineNoticesChanged EventType = "quarantine:changed"
 )
 
 // Event carries a backend state change notification.

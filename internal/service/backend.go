@@ -76,6 +76,7 @@ type Backend struct {
 	dl                          *download.Manager
 	queue                       *cacheQueueManager
 	conflicts                   *cacheConflictStore
+	selfHeal                    *selfHealStore
 	subs                        *subscription.Manager
 	live                        *live.Manager
 	desktop                     Desktop
@@ -151,6 +152,11 @@ func NewBackend(opts Options) (*Backend, error) {
 			Name:    cacheConflictsFileName,
 			Kind:    storage.SchemaJSON,
 			Current: cacheConflictsSchemaVersion,
+		},
+		storage.SchemaFile{
+			Name:    selfHealFileName,
+			Kind:    storage.SchemaJSON,
+			Current: selfHealSchemaVersion,
 		},
 		storage.SchemaFile{
 			Name:    "companion.json",
@@ -279,6 +285,7 @@ func NewBackend(opts Options) (*Backend, error) {
 	needsRebuild := dbRec || dbWasMissing
 	libStore, err := library.OpenWithOptions(db, curSettings.CacheDir, loc.DataDir, library.OpenOptions{
 		DeferPendingDeletes: needsRebuild,
+		DeferSwapRecovery:   true,
 	})
 	if err != nil {
 		return nil, err
@@ -519,6 +526,18 @@ func NewBackend(opts Options) (*Backend, error) {
 	}
 	b.queue = queueMgr
 	b.applySitePoliciesLocked(nil, curSettings.SitePolicies, true, &opts)
+	selfHealPath := filepath.Join(loc.DataDir, selfHealFileName)
+	selfHeal, selfHealBackup, shErr := newSelfHealStore(b, selfHealPath, opts.CacheQueueClock)
+	if shErr != nil {
+		return nil, shErr
+	}
+	if selfHealBackup != "" {
+		b.corruptFiles = append(b.corruptFiles, selfHealBackup)
+	}
+	b.selfHeal = selfHeal
+	// Run startup swap recovery + one-time stock self-heal strictly BEFORE
+	// download.Manager starts dispatching, holding the downloader's per-item lock.
+	b.runStartupSwapRecoveryAndSelfHeal()
 	if opts.Profile != ProfileRemote {
 		conflictsPath := filepath.Join(loc.DataDir, cacheConflictsFileName)
 		conflictStore, conflictBackup, cErr := newCacheConflictStore(b, conflictsPath, opts.CacheQueueClock)

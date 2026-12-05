@@ -148,6 +148,7 @@ func (a *App) selectTasksAttention() {
 	a.ConflictBatchConfirmOpen = false
 	a.ConflictReplaceConfirmID = ""
 	a.refreshCacheConflicts()
+	a.refreshQuarantineNotices()
 	a.conflictsLoadedOnTasks = true
 
 	dlN := a.attentionDownloadTaskCount()
@@ -187,6 +188,7 @@ func (a *App) selectTasksAttentionTab(tab string) {
 	}
 	if !a.conflictsLoadedOnTasks || tab == TasksAttentionTabConflicts {
 		a.refreshCacheConflicts()
+		a.refreshQuarantineNotices()
 		a.conflictsLoadedOnTasks = true
 	}
 }
@@ -270,7 +272,7 @@ func (a *App) retryableTaskCount() int {
 }
 
 func (a *App) attentionItemCount() int {
-	return a.effectiveConflictCount() + a.retryableTaskCount() + a.recentLiveIncidentSessionCount()
+	return a.effectiveConflictCount() + a.retryableTaskCount() + a.recentLiveIncidentSessionCount() + a.effectiveQuarantineNoticeCount()
 }
 
 func (a *App) attentionNavText() string {
