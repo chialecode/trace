@@ -2,6 +2,7 @@ package live
 
 import (
 	"context"
+	"errors"
 	"math"
 	"math/rand/v2"
 	"sort"
@@ -115,10 +116,47 @@ func (m *Manager) pollDouyinAutoRecord(ctx context.Context) ([]RoomState, error)
 	if len(targets) == 0 {
 		return m.ListRooms(), nil
 	}
-	// The accounts checked longest ago go first (never checked: first of
-	// all), so a round that cannot check them all goes round all of them.
+	const douyinAppClosedResumeWindow = 30 * time.Minute
+	var recentAppClosed map[string]time.Time
+	if m.lib != nil {
+		if raw, rErr := m.lib.RecentAppClosedLiveAuthors(string(site.Douyin), m.now().UTC().Add(-douyinAppClosedResumeWindow)); rErr == nil && len(raw) > 0 {
+			recentAppClosed = make(map[string]time.Time, len(raw))
+			for rawUID, endedAt := range raw {
+				if normUID, nErr := site.NormalizeUID(site.Douyin, rawUID); nErr == nil {
+					if prev, exists := recentAppClosed[normUID]; !exists || endedAt.After(prev) {
+						recentAppClosed[normUID] = endedAt
+					}
+				}
+			}
+		}
+	}
+
+	// Prioritize accounts whose latest Douyin live recording ended recently due
+	// to app_closed (and have not been polled since) so interrupted recordings
+	// resume immediately on restart with zero extra requests. Remaining accounts
+	// are checked longest-ago first (never checked: first of all), so a round
+	// that cannot check them all goes round all of them.
 	m.mu.Lock()
+	priorityAt := func(uid string) (time.Time, bool) {
+		endedAt, ok := recentAppClosed[uid]
+		if !ok {
+			return time.Time{}, false
+		}
+		lastPoll := m.douyinLastAutoPoll[uid]
+		if !lastPoll.IsZero() && !lastPoll.Before(endedAt) {
+			return time.Time{}, false
+		}
+		return endedAt, true
+	}
 	sort.SliceStable(targets, func(i, j int) bool {
+		pi, okI := priorityAt(targets[i].acc.UID)
+		pj, okJ := priorityAt(targets[j].acc.UID)
+		if okI != okJ {
+			return okI
+		}
+		if okI && okJ && !pi.Equal(pj) {
+			return pi.After(pj)
+		}
 		return m.douyinLastAutoPoll[targets[i].acc.UID].Before(m.douyinLastAutoPoll[targets[j].acc.UID])
 	})
 	requests := m.douyinLiveChecksPerRoundLocked()
@@ -196,15 +234,7 @@ func (m *Manager) pollDouyinAutoRecord(ctx context.Context) ([]RoomState, error)
 
 	streamStatusProvider, hasStreamStatus := provider.(douyinLiveStatusStreamProvider)
 
-	var notifications []Notification
-	type startReq struct {
-		uid    string
-		webRID string
-		plan   *site.LiveStreamPlan
-		status *site.LiveStatus
-	}
-	var toStart []startReq
-
+	autoStartStopped := false
 	for _, t := range targets {
 		if ctx.Err() != nil {
 			break
@@ -274,8 +304,9 @@ func (m *Manager) pollDouyinAutoRecord(ctx context.Context) ([]RoomState, error)
 		if liveSt.Status != site.LiveStateLive && liveSt.RoomID != "" {
 			delete(m.douyinStoppedRooms, liveSt.RoomID)
 		}
+		var notify *Notification
 		if liveSt.Status == site.LiveStateLive && prev != site.LiveStateLive && notifyGlobal && t.sub.LiveNotify {
-			notifications = append(notifications, Notification{
+			n := Notification{
 				Site:       string(site.Douyin),
 				AccountUID: uid,
 				RoomID:     roomState.RoomID,
@@ -284,48 +315,53 @@ func (m *Manager) pollDouyinAutoRecord(ctx context.Context) ([]RoomState, error)
 				Uname:      firstNonEmpty(roomState.Uname, t.sub.Name),
 				Title:      roomState.Title,
 				StartedAt:  now.UTC().Format(time.RFC3339),
-			})
+			}
+			notify = &n
 		}
-		shouldStart := m.douyinShouldAutoStartLocked(liveSt)
+		shouldStart := !autoStartStopped && m.douyinShouldAutoStartLocked(liveSt)
 		m.mu.Unlock()
 
+		if notify != nil && m.onNotify != nil {
+			m.onNotify(*notify)
+		}
 		if shouldStart {
-			reqItem := startReq{uid: uid, webRID: firstNonEmpty(roomState.WebRID, liveSt.RoomID)}
+			var planPtr *site.LiveStreamPlan
+			var statusPtr *site.LiveStatus
 			if hasPrefetched {
 				planCopy := prefetched
 				stCopy := liveSt
-				reqItem.plan = &planCopy
-				reqItem.status = &stCopy
+				planPtr = &planCopy
+				statusPtr = &stCopy
 			}
-			toStart = append(toStart, reqItem)
-		}
-	}
-
-	for _, n := range notifications {
-		if m.onNotify != nil {
-			m.onNotify(n)
-		}
-	}
-	for _, req := range toStart {
-		if _, sErr := m.startDouyinRecordingWithPlan(bilibili.WithAutomaticRequests(ctx, "live"), req.uid, req.webRID, req.plan, req.status); sErr != nil {
-			m.mu.Lock()
-			for k, st := range m.douyinStates {
-				if st.AccountUID == req.uid {
-					st.LastError = sanitizeLiveError(sErr)
-					m.douyinStates[k] = st
-				}
-			}
-			m.mu.Unlock()
-			if isAutoStartBatchStopError(sErr) {
-				if site.IsRoundStop(sErr) {
-					if rep, rOK := provider.(LiveErrorReporter); rOK {
-						rep.ReportAutomaticError(ctx, sErr)
+			if _, sErr := m.startDouyinRecordingWithPlan(
+				bilibili.WithAutomaticRequests(ctx, "live"),
+				uid,
+				firstNonEmpty(roomState.WebRID, liveSt.RoomID),
+				planPtr,
+				statusPtr,
+			); sErr != nil {
+				m.mu.Lock()
+				for k, st := range m.douyinStates {
+					if st.AccountUID == uid {
+						st.LastError = sanitizeLiveError(sErr)
+						m.douyinStates[k] = st
 					}
 				}
-				if site.IsCircuitBreak(sErr) {
-					m.recordSiteAutoStop(site.Douyin, site.KindOf(sErr))
+				m.mu.Unlock()
+				if isAutoStartBatchStopError(sErr) {
+					if site.IsRoundStop(sErr) {
+						if rep, rOK := provider.(LiveErrorReporter); rOK {
+							rep.ReportAutomaticError(ctx, sErr)
+						}
+					}
+					if site.IsCircuitBreak(sErr) {
+						m.recordSiteAutoStop(site.Douyin, site.KindOf(sErr))
+					}
+					autoStartStopped = true
+					if site.IsRoundStop(sErr) || errors.Is(sErr, context.Canceled) || errors.Is(sErr, context.DeadlineExceeded) {
+						break
+					}
 				}
-				break
 			}
 		}
 	}

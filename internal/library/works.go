@@ -1,6 +1,9 @@
 package library
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
 // CountCachedWorks returns, for each account, how many of its works are in the
 // library (DEC-061): on Bilibili its videos, including collaboration videos
@@ -150,6 +153,73 @@ func (s *Store) CachedBilibiliDynamicUIDs(uids []string) (map[string]bool, error
 	}
 	if err := rows.Err(); err != nil {
 		return out, err
+	}
+	return out, nil
+}
+
+// RecentAppClosedLiveAuthors returns the most recent EndedAt timestamp per author
+// UID for creators whose latest live recording item on site ended with
+// StopReason == "app_closed" at or after since. It reads only indexed SQLite
+// metadata with zero disk I/O so startup live polling can prioritize resuming
+// interrupted recordings.
+func (s *Store) RecentAppClosedLiveAuthors(site string, since time.Time) (map[string]time.Time, error) {
+	normSite := strings.ToLower(strings.TrimSpace(site))
+	if normSite == "" || s == nil || s.db == nil {
+		return nil, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.db.Query(
+		`SELECT author_uid,
+		        COALESCE(json_extract(json_data, '$.live.stopReason'), ''),
+		        COALESCE(json_extract(json_data, '$.live.recordEndedAt'), '')
+		 FROM library_items
+		 WHERE site = ? AND kind = 'live'
+		   AND `+notArchivedSnapshotSQL+`
+		   AND author_uid != ''
+		 ORDER BY pub_ts DESC, item_key DESC`,
+		normSite,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	seen := make(map[string]bool)
+	out := make(map[string]time.Time)
+	for rows.Next() {
+		var authorUID, stopReason, endedAtStr string
+		if err := rows.Scan(&authorUID, &stopReason, &endedAtStr); err != nil {
+			return nil, err
+		}
+		authorUID = strings.TrimSpace(authorUID)
+		if authorUID == "" || seen[authorUID] {
+			continue
+		}
+		seen[authorUID] = true
+		if stopReason != "app_closed" {
+			continue
+		}
+		endedAtStr = strings.TrimSpace(endedAtStr)
+		if endedAtStr == "" {
+			continue
+		}
+		endedAt, parseErr := time.Parse(time.RFC3339, endedAtStr)
+		if parseErr != nil {
+			endedAt, parseErr = time.Parse(time.RFC3339Nano, endedAtStr)
+			if parseErr != nil {
+				continue
+			}
+		}
+		endedAt = endedAt.UTC()
+		if !since.IsZero() && endedAt.Before(since.UTC()) {
+			continue
+		}
+		out[authorUID] = endedAt
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

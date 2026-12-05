@@ -468,6 +468,117 @@ func (m *Manager) Stop() {
 	}
 }
 
+// StopRecordingsForExit stops all active Bilibili and Douyin recording sessions
+// concurrently for application exit or update, marking stopReason="app_closed"
+// without suppressing future auto-restart and honoring timeout cleanly.
+func (m *Manager) StopRecordingsForExit(timeout time.Duration) error {
+	m.mu.Lock()
+	m.stopping = true
+	if timeout <= 0 {
+		timeout = m.finalizeTimeout
+	}
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	finCut := timeout
+	if finCut >= 2*time.Second {
+		finCut -= 500 * time.Millisecond
+	}
+	deadline := time.Now().Add(finCut)
+	if m.stopDeadline.IsZero() || deadline.Before(m.stopDeadline) {
+		m.stopDeadline = deadline
+	}
+	pollCancel := m.pollCancel
+	m.pollCancel = nil
+	baseCancel := m.baseCancel
+	_ = m.finalizeCtxLocked()
+	finCancel := m.finalizeCancel
+
+	active := make([]*recordSession, 0, len(m.sessions)+len(m.douyinSessions))
+	for _, sess := range m.sessions {
+		if sess == nil {
+			continue
+		}
+		if sess.stopReason == "" {
+			sess.stopReason = "app_closed"
+		}
+		active = append(active, sess)
+	}
+	for _, sess := range m.douyinSessions {
+		if sess == nil {
+			continue
+		}
+		if sess.stopReason == "" {
+			sess.stopReason = "app_closed"
+		}
+		active = append(active, sess)
+	}
+	m.mu.Unlock()
+
+	if pollCancel != nil {
+		pollCancel()
+	}
+	if baseCancel != nil {
+		baseCancel()
+	}
+	for _, sess := range active {
+		if sess.cancel != nil {
+			sess.cancel()
+		}
+	}
+	if len(active) == 0 {
+		return nil
+	}
+
+	var finCutFired atomic.Bool
+	var stopFinTimer *time.Timer
+	if finCancel != nil {
+		stopFinTimer = time.AfterFunc(finCut, func() {
+			finCutFired.Store(true)
+			finCancel()
+		})
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	timedOut := false
+	for _, sess := range active {
+		if timedOut {
+			break
+		}
+		select {
+		case <-sess.doneCh:
+		case <-timer.C:
+			timedOut = true
+		}
+	}
+	if stopFinTimer != nil {
+		stopFinTimer.Stop()
+	}
+	if timedOut {
+		if finCancel != nil {
+			finCutFired.Store(true)
+			finCancel()
+		}
+		// Allow interrupted sessions a brief grace window to persist PendingParts
+		// to item.json cleanly without recording a false convert_failed incident.
+		grace := time.NewTimer(200 * time.Millisecond)
+		for _, sess := range active {
+			select {
+			case <-sess.doneCh:
+			case <-grace.C:
+				grace.Stop()
+				return &site.Error{Kind: site.ErrKindStorage, Message: "录制收尾已到应用退出时间上限，临时片段会在下次启动时恢复"}
+			}
+		}
+		grace.Stop()
+	}
+	if timedOut || finCutFired.Load() {
+		return &site.Error{Kind: site.ErrKindStorage, Message: "录制收尾已到应用退出时间上限，临时片段会在下次启动时恢复"}
+	}
+	return nil
+}
+
 // UpdateSettings updates live polling and recording settings.
 func (m *Manager) UpdateSettings(s settings.LiveSettings) {
 	m.mu.Lock()
@@ -586,11 +697,16 @@ func (m *Manager) ListRooms() []RoomState {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	out := make([]RoomState, 0, len(m.states)+len(m.douyinStates))
-	for _, st := range m.states {
+	out := make([]RoomState, 0, len(m.states)+len(m.sessions)+len(m.douyinStates)+len(m.douyinSessions))
+	seenBiliRooms := make(map[int64]bool, len(m.states)+len(m.sessions))
+	for mapKey, st := range m.states {
+		if st.RoomID <= 0 && mapKey > 0 && m.sessions[mapKey] != nil {
+			st.RoomID = mapKey
+		}
 		m.normalizeBilibiliRoomStateLocked(&st)
 		if sess := m.sessions[st.RoomID]; sess != nil {
 			m.hydrateBilibiliStateFromSessionLocked(&st, sess)
+			seenBiliRooms[st.RoomID] = true
 		} else {
 			st.Recording = false
 			hydrateSessionPreviewFieldsLocked(&st, nil)
@@ -600,7 +716,31 @@ func (m *Manager) ListRooms() []RoomState {
 		}
 		out = append(out, st)
 	}
+	for roomID, sess := range m.sessions {
+		if sess == nil || seenBiliRooms[roomID] {
+			continue
+		}
+		var st RoomState
+		m.hydrateBilibiliStateFromSessionLocked(&st, sess)
+		if st.QualityName == "" && st.Quality > 0 {
+			st.QualityName = bilibili.LiveQualityFallbackName(st.Quality)
+		}
+		out = append(out, st)
+	}
+	seenDouyinRooms := make(map[string]bool, len(m.douyinStates)+len(m.douyinSessions))
 	for _, st := range m.douyinStates {
+		hydrated := m.hydrateDouyinStateLocked(st)
+		if hydrated.RoomIDStr != "" && m.douyinSessions[hydrated.RoomIDStr] != nil {
+			seenDouyinRooms[hydrated.RoomIDStr] = true
+		}
+		out = append(out, hydrated)
+	}
+	for roomID, sess := range m.douyinSessions {
+		if sess == nil || seenDouyinRooms[roomID] {
+			continue
+		}
+		var st RoomState
+		m.populateDouyinStateIdentityLocked(&st, sess)
 		out = append(out, m.hydrateDouyinStateLocked(st))
 	}
 
@@ -655,6 +795,7 @@ func (m *Manager) addSessionBytes(sess *recordSession, delta int64) {
 	switch sess.siteID {
 	case string(site.Douyin):
 		st = m.douyinStates[sess.stateKey]
+		m.populateDouyinStateIdentityLocked(&st, sess)
 		st.RecordBytes = sess.bytesTotal
 		st.RecordDurationSec = now.Sub(sess.startedAt).Seconds()
 		st.RecordSpeedBps = speedBps
@@ -665,7 +806,7 @@ func (m *Manager) addSessionBytes(sess *recordSession, delta int64) {
 		updated = true
 	case "", string(site.Bilibili):
 		st = m.states[sess.roomID]
-		m.normalizeBilibiliRoomStateLocked(&st)
+		m.populateBilibiliStateIdentityLocked(&st, sess)
 		st.RecordBytes = sess.bytesTotal
 		st.RecordDurationSec = now.Sub(sess.startedAt).Seconds()
 		st.RecordSpeedBps = speedBps

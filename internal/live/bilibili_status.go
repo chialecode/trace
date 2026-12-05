@@ -187,41 +187,60 @@ func (m *Manager) refreshAccountsWithTTL(ctx context.Context, selected []int64, 
 				LiveStatus: 0,
 			}
 		}
-		if force {
+		rawRoomID := st.RoomID
+		var recSess *recordSession
+		if st.RoomID > 0 {
+			recSess = m.sessions[st.RoomID]
+		}
+		if recSess == nil {
+			for _, s := range m.sessions {
+				if s != nil && s.uid == uid {
+					recSess = s
+					break
+				}
+			}
+		}
+		missingActiveStatus := recSess != nil && rawRoomID <= 0
+		if missingActiveStatus {
+			st.RoomID = recSess.roomID
+		}
+		if force && !missingActiveStatus {
 			m.statusCache[uid] = cachedStatusEntry{status: st, fetchedAt: now}
 		}
 
-		prev, hadPrev := m.prevLive[uid]
-		m.prevLive[uid] = st.LiveStatus
+		if !missingActiveStatus {
+			prev, hadPrev := m.prevLive[uid]
+			m.prevLive[uid] = st.LiveStatus
 
-		if st.LiveStatus != 1 && st.RoomID > 0 {
-			delete(m.stoppedBroadcasts, st.RoomID)
-		}
-
-		// Transition 0/2 -> 1 triggers notification and auto-record (LiveStatus==2 carousel never triggers).
-		if st.LiveStatus == 1 && (!hadPrev || prev != 1) {
-			if notifyGlobal && sub.LiveNotify {
-				notifications = append(notifications, Notification{
-					Site:       string(site.Bilibili),
-					AccountUID: strconv.FormatInt(uid, 10),
-					UID:        uid,
-					RoomID:     st.RoomID,
-					RoomIDStr:  strconv.FormatInt(st.RoomID, 10),
-					Uname:      firstNonEmpty(st.Uname, sub.Uname),
-					Title:      st.Title,
-					StartedAt:  nowStr,
-				})
-			}
-		}
-
-		autoRecEnabled := sub.LiveAutoRecord || sub.Rules.AutoRecord
-		if st.LiveStatus == 1 && autoRecEnabled && st.RoomID > 0 {
-			if stopped, ok := m.stoppedBroadcasts[st.RoomID]; ok && st.LiveTime > 0 && stopped != st.LiveTime {
+			if st.LiveStatus != 1 && st.RoomID > 0 {
 				delete(m.stoppedBroadcasts, st.RoomID)
 			}
-			_, suppressed := m.stoppedBroadcasts[st.RoomID]
-			if _, already := m.sessions[st.RoomID]; autoRecord && !m.stopping && !already && !suppressed {
-				toAutoRecord = append(toAutoRecord, st.RoomID)
+
+			// Transition 0/2 -> 1 triggers notification and auto-record (LiveStatus==2 carousel never triggers).
+			if st.LiveStatus == 1 && (!hadPrev || prev != 1) {
+				if notifyGlobal && sub.LiveNotify {
+					notifications = append(notifications, Notification{
+						Site:       string(site.Bilibili),
+						AccountUID: strconv.FormatInt(uid, 10),
+						UID:        uid,
+						RoomID:     st.RoomID,
+						RoomIDStr:  strconv.FormatInt(st.RoomID, 10),
+						Uname:      firstNonEmpty(st.Uname, sub.Uname),
+						Title:      st.Title,
+						StartedAt:  nowStr,
+					})
+				}
+			}
+
+			autoRecEnabled := sub.LiveAutoRecord || sub.Rules.AutoRecord
+			if st.LiveStatus == 1 && autoRecEnabled && st.RoomID > 0 {
+				if stopped, ok := m.stoppedBroadcasts[st.RoomID]; ok && st.LiveTime > 0 && stopped != st.LiveTime {
+					delete(m.stoppedBroadcasts, st.RoomID)
+				}
+				_, suppressed := m.stoppedBroadcasts[st.RoomID]
+				if _, already := m.sessions[st.RoomID]; autoRecord && !m.stopping && !already && !suppressed {
+					toAutoRecord = append(toAutoRecord, st.RoomID)
+				}
 			}
 		}
 
@@ -238,7 +257,25 @@ func (m *Manager) refreshAccountsWithTTL(ctx context.Context, selected []int64, 
 				}
 			}
 		}
-		recSess := m.sessions[st.RoomID]
+		if missingActiveStatus {
+			st.Uname = firstNonEmpty(st.Uname, firstNonEmpty(existing.Uname, recSess.uname))
+			st.Face = firstNonEmpty(st.Face, firstNonEmpty(existing.Face, recSess.face))
+			st.Title = firstNonEmpty(st.Title, firstNonEmpty(existing.Title, recSess.title))
+			st.Cover = firstNonEmpty(st.Cover, firstNonEmpty(existing.Cover, recSess.coverURL))
+			st.AreaName = firstNonEmpty(st.AreaName, existing.AreaName)
+			if st.ShortID == 0 {
+				st.ShortID = existing.ShortID
+			}
+			if st.LiveStatus == 0 {
+				st.LiveStatus = max(existing.LiveStatus, 1)
+			}
+			if st.LiveTime == 0 {
+				st.LiveTime = existing.LiveSince
+				if st.LiveTime == 0 && recSess.itemMeta.Live != nil {
+					st.LiveTime = recSess.itemMeta.Live.LiveSince
+				}
+			}
+		}
 		roomState := RoomState{
 			Site:        string(site.Bilibili),
 			AccountUID:  strconv.FormatInt(uid, 10),
@@ -274,6 +311,9 @@ func (m *Manager) refreshAccountsWithTTL(ctx context.Context, selected []int64, 
 		m.states[key] = roomState
 		for oldKey, state := range m.states {
 			if oldKey != key && state.UID == uid {
+				if oldKey > 0 && m.sessions[oldKey] != nil {
+					continue
+				}
 				delete(m.states, oldKey)
 			}
 		}
@@ -400,10 +440,50 @@ func (m *Manager) normalizeBilibiliRoomStateLocked(st *RoomState) {
 	}
 }
 
+func (m *Manager) populateBilibiliStateIdentityLocked(st *RoomState, sess *recordSession) {
+	if st == nil || sess == nil {
+		return
+	}
+	wasEmpty := st.RoomID <= 0 && st.UID <= 0 && st.StatusText == ""
+	if st.Site == "" {
+		st.Site = string(site.Bilibili)
+	}
+	if st.RoomID <= 0 && sess.roomID > 0 {
+		st.RoomID = sess.roomID
+	}
+	if st.UID <= 0 && sess.uid > 0 {
+		st.UID = sess.uid
+	}
+	if st.Uname == "" && sess.uname != "" {
+		st.Uname = sess.uname
+	}
+	if st.Face == "" && sess.face != "" {
+		st.Face = sess.face
+	}
+	if st.Title == "" && sess.title != "" {
+		st.Title = sess.title
+	}
+	if st.Cover == "" && sess.coverURL != "" {
+		st.Cover = sess.coverURL
+	}
+	if st.LiveSince <= 0 && sess.itemMeta.Live != nil && sess.itemMeta.Live.LiveSince > 0 {
+		st.LiveSince = sess.itemMeta.Live.LiveSince
+	}
+	if st.Source == "" && sess.itemMeta.Live != nil && sess.itemMeta.Live.Source != "" {
+		st.Source = sess.itemMeta.Live.Source
+	}
+	if wasEmpty && st.LiveStatus == 0 {
+		st.LiveStatus = 1
+		st.StatusText = LiveStatusText(1)
+	}
+	m.normalizeBilibiliRoomStateLocked(st)
+}
+
 func (m *Manager) hydrateBilibiliStateFromSessionLocked(st *RoomState, sess *recordSession) {
 	if st == nil || sess == nil {
 		return
 	}
+	m.populateBilibiliStateIdentityLocked(st, sess)
 	st.Recording = true
 	st.RecordSession = sess.sessionID
 	st.RecordDurationSec = m.nowLocked().Sub(sess.startedAt).Seconds()

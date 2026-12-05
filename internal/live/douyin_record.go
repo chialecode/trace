@@ -636,6 +636,7 @@ func (m *Manager) runDouyinRecordingSession(ctx context.Context, sess *recordSes
 		},
 		finalizeState: func(reason string, now time.Time) RoomState {
 			state := m.douyinStates[sess.stateKey]
+			m.populateDouyinStateIdentityLocked(&state, sess)
 			state.Recording = false
 			state.StopReason = reason
 			state.LastError = sess.lastErr
