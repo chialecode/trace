@@ -642,6 +642,7 @@ func (a *App) finishCacheQueueAction(err error) {
 func (a *App) renderCacheQueueCard(c *ui.Context, cur service.CacheQueueTask, expanded bool, orderIdx, siteUnfinishedCount int, siteHasRunning bool) {
 	qSite := normalizeSiteIDUI(cur.Site)
 	isBackfill := isBackfillQueueTask(cur)
+	isQualityRecheck := isQualityRecheckQueueTask(cur)
 	unfinished := isUnfinishedCacheQueueStatus(cur.Status)
 	borderCol := ColorBorder
 	if expanded {
@@ -680,6 +681,8 @@ func (a *App) renderCacheQueueCard(c *ui.Context, cur service.CacheQueueTask, ex
 							title := firstNonEmptyStrUI(cur.UserName, cur.User)
 							if isBackfill {
 								title = backfillQueueCardTitle(qSite)
+							} else if isQualityRecheck {
+								title = qualityRecheckQueueCardTitle(cur, qSite)
 							} else if cur.ListLabel != "" {
 								title += " · " + cur.ListLabel
 							}
@@ -717,6 +720,13 @@ func (a *App) renderCacheQueueCard(c *ui.Context, cur service.CacheQueueTask, ex
 									countLine = fmt.Sprintf("· 已补全 %d / %d 条 · 跳过 %d 条", cur.CachedCount, cur.BackfillTotal, cur.SkippedCount)
 								} else {
 									countLine = fmt.Sprintf("· 已补全 %d 条 · 跳过 %d 条", cur.CachedCount, cur.SkippedCount)
+								}
+							} else if isQualityRecheck {
+								checked := cur.CachedCount + cur.SkippedCount
+								if cur.BackfillTotal > 0 {
+									countLine = fmt.Sprintf("· 已升级 %d 条 · 已复查 %d / %d 条", cur.CachedCount, checked, cur.BackfillTotal)
+								} else {
+									countLine = fmt.Sprintf("· 已升级 %d 条 · 已复查 %d 条", cur.CachedCount, checked)
 								}
 							}
 							ui.Text(c, countLine).
@@ -811,6 +821,8 @@ func (a *App) renderCacheQueueCard(c *ui.Context, cur service.CacheQueueTask, ex
 				prefix := "当前正在缓存："
 				if isBackfill {
 					prefix = "当前正在补全："
+				} else if isQualityRecheck {
+					prefix = "当前正在复查："
 				}
 				ui.Text(c, prefix+cur.ActiveTitle).FontSize(12).FontWeight(600).TextColor(ColorAccent).SingleLine()
 			}

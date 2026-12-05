@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/site/bilibili"
@@ -29,15 +30,20 @@ const (
 	CacheQueueCompleted      = "completed"
 	CacheQueueStopped        = "stopped"
 
-	cacheQueueFileName          = "cache-queue.json"
-	cacheQueueSchemaVersion     = 3
-	maxCacheQueueRecentItems    = 30
-	CacheQueueListWeiboBackfill = "weibo_backfill"
-	CacheQueueKindWeiboBackfill = "weibo_backfill"
-	CacheQueueListSiteBackfill  = "site_backfill"
-	CacheQueueKindSiteBackfill  = "site_backfill"
-	CacheQueueOriginBackfill    = "backfill"
-	CacheQueueBackfillUser      = "all"
+	cacheQueueFileName             = "cache-queue.json"
+	cacheQueueSchemaVersion        = 3
+	maxCacheQueueRecentItems       = 30
+	CacheQueueListWeiboBackfill    = "weibo_backfill"
+	CacheQueueKindWeiboBackfill    = "weibo_backfill"
+	CacheQueueListSiteBackfill     = "site_backfill"
+	CacheQueueKindSiteBackfill     = "site_backfill"
+	CacheQueueOriginBackfill       = "backfill"
+	CacheQueueBackfillUser         = "all"
+	CacheQueueListQualityRecheck   = "quality_recheck"
+	CacheQueueKindQualityRecheck   = "quality_recheck"
+	CacheQueueRecheckUser          = "quality_recheck"
+	CacheQueueOriginDelayedRecheck = "delayed_recheck"
+	CacheQueueOriginStockRecheck   = "stock_recheck"
 
 	backfillPhaseOfflineLinks       = "offline_links"
 	backfillPhaseOfflineAudio       = "offline_audio"
@@ -229,6 +235,7 @@ type cacheQueueRecord struct {
 	BackfillSubIndex        int                    `json:"backfillSubIndex,omitempty"`
 	BackfillSubCursor       string                 `json:"backfillSubCursor,omitempty"`
 	BackfillConsecRiskStops int                    `json:"backfillConsecRiskStops,omitempty"`
+	RecheckItemKeys         []string               `json:"recheckItemKeys,omitempty"`
 	Cursor                  string                 `json:"cursor,omitempty"`
 	HasMore                 bool                   `json:"hasMore"`
 	ProcessedKeys           []string               `json:"processedKeys,omitempty"`
@@ -269,6 +276,7 @@ type cacheQueueRuntime struct {
 	stepCancel               context.CancelFunc
 	backfillMatched          []backfillMatchedItem
 	siteBackfillMatched      []siteBackfillMatchedItem
+	qualityRecheckMatched    []qualityRecheckMatchedItem
 	siteBackfillSubTotal     int
 	siteBackfillSubPages     int
 	siteBackfillSubZeroPages int
@@ -483,11 +491,15 @@ func sanitizeQueueRecord(r cacheQueueRecord) cacheQueueRecord {
 	r.User = normUser
 	r.ID = sanitizeCursor(r.ID)
 	r.UserName = sanitizeQueueText(r.UserName)
-	if r.Origin != QueueOriginFullCache && r.Origin != CacheQueueOriginBackfill {
+	if r.Origin != QueueOriginFullCache &&
+		r.Origin != CacheQueueOriginBackfill &&
+		r.Origin != CacheQueueOriginDelayedRecheck &&
+		r.Origin != CacheQueueOriginStockRecheck {
 		r.Origin = ""
 	}
 	if r.List == CacheQueueListWeiboBackfill {
 		r.Kind = CacheQueueKindWeiboBackfill
+		r.RecheckItemKeys = nil
 		switch r.BackfillPhase {
 		case backfillPhaseOfflineLinks, backfillPhaseFastCDN, backfillPhaseSubscribedTimeline, backfillPhaseFallbackDetail:
 		default:
@@ -509,6 +521,7 @@ func sanitizeQueueRecord(r cacheQueueRecord) cacheQueueRecord {
 		r.BackfillSubCursor = sanitizeQueueCursor(r.BackfillSubCursor)
 	} else if r.List == CacheQueueListSiteBackfill {
 		r.Kind = CacheQueueKindSiteBackfill
+		r.RecheckItemKeys = nil
 		switch r.BackfillPhase {
 		case backfillPhaseSiteStandard, backfillPhaseOfflineAudio, backfillPhaseSubscribedTimeline, backfillPhaseFallbackDetail:
 		default:
@@ -531,6 +544,49 @@ func sanitizeQueueRecord(r cacheQueueRecord) cacheQueueRecord {
 		}
 		r.BackfillSubUIDs = cleanUIDs
 		r.BackfillSubCursor = sanitizeQueueCursorForSite(siteID, r.BackfillSubCursor)
+	} else if r.List == CacheQueueListQualityRecheck {
+		r.Kind = CacheQueueKindQualityRecheck
+		if r.Origin != CacheQueueOriginDelayedRecheck && r.Origin != CacheQueueOriginStockRecheck {
+			r.Origin = CacheQueueOriginDelayedRecheck
+		}
+		switch r.BackfillPhase {
+		case "", backfillPhaseSubscribedTimeline, backfillPhaseFallbackDetail, backfillPhaseSiteStandard:
+		default:
+			r.BackfillPhase = ""
+		}
+		if r.BackfillTotal < 0 {
+			r.BackfillTotal = 0
+		}
+		if r.BackfillSubIndex < 0 {
+			r.BackfillSubIndex = 0
+		}
+		if r.BackfillConsecRiskStops < 0 {
+			r.BackfillConsecRiskStops = 0
+		}
+		var cleanUIDs []string
+		for _, u := range r.BackfillSubUIDs {
+			if norm, uErr := site.NormalizeUID(siteID, u); uErr == nil && norm != "" && !slices.Contains(cleanUIDs, norm) {
+				cleanUIDs = append(cleanUIDs, norm)
+			}
+		}
+		r.BackfillSubUIDs = cleanUIDs
+		r.BackfillSubCursor = sanitizeQueueCursorForSite(siteID, r.BackfillSubCursor)
+		prefix := string(siteID) + ":"
+		var cleanKeys []string
+		for _, rawKey := range r.RecheckItemKeys {
+			ck := sanitizeItemKey(rawKey)
+			if ck == "" {
+				continue
+			}
+			canon, ok := library.ValidateCanonicalItemKey(ck)
+			if !ok || !strings.HasPrefix(canon, prefix) {
+				continue
+			}
+			if !slices.Contains(cleanKeys, canon) {
+				cleanKeys = append(cleanKeys, canon)
+			}
+		}
+		r.RecheckItemKeys = cleanKeys
 	} else {
 		r.Kind = ""
 		r.BackfillPhase = ""
@@ -539,6 +595,7 @@ func sanitizeQueueRecord(r cacheQueueRecord) cacheQueueRecord {
 		r.BackfillSubIndex = 0
 		r.BackfillSubCursor = ""
 		r.BackfillConsecRiskStops = 0
+		r.RecheckItemKeys = nil
 	}
 	if !avatarFileRe.MatchString(r.AvatarKey) {
 		r.AvatarKey = ""
@@ -853,6 +910,14 @@ func isBackfillQueueRecord(r cacheQueueRecord) bool {
 	return isSiteBackfillRecord(r) || isWeiboBackfillRecord(r)
 }
 
+func isQualityRecheckRecord(r cacheQueueRecord) bool {
+	return strings.EqualFold(strings.TrimSpace(r.List), CacheQueueListQualityRecheck)
+}
+
+func isLowPriorityBackgroundQueueRecord(r cacheQueueRecord) bool {
+	return isBackfillQueueRecord(r) || isQualityRecheckRecord(r)
+}
+
 func (m *cacheQueueManager) nowRFC3339() string {
 	return m.clock.Now().UTC().Format(time.RFC3339)
 }
@@ -898,6 +963,9 @@ func (m *cacheQueueManager) statusTextLocked(rec cacheQueueRecord) string {
 	case CacheQueueCompleted:
 		if rec.Note != "" {
 			return "已完成（" + rec.Note + "）"
+		}
+		if isQualityRecheckRecord(rec) {
+			return "已完成画质复查"
 		}
 		return "已完成（已到列表末尾）"
 	case CacheQueueStopped:

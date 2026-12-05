@@ -76,6 +76,18 @@ func backfillQueueCardTitle(siteID string) string {
 	return "历史缓存补全 · " + backfillQueueSiteLabel(siteID)
 }
 
+func isQualityRecheckQueueTask(q service.CacheQueueTask) bool {
+	return q.Kind == service.CacheQueueKindQualityRecheck || q.List == service.CacheQueueListQualityRecheck
+}
+
+func qualityRecheckQueueCardTitle(q service.CacheQueueTask, siteID string) string {
+	prefix := "画质延迟复查"
+	if q.Origin == service.CacheQueueOriginStockRecheck {
+		prefix = "存量画质复查"
+	}
+	return prefix + " · " + backfillQueueSiteLabel(siteID)
+}
+
 func (a *App) startBackfill() {
 	if a.backend == nil {
 		return

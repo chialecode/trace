@@ -43,6 +43,12 @@ const (
 	// titles and descriptions from library.db feed_items and history.json).
 	selfHealMarkerBiliVideoTextHistoryBackfillV1 = "bili_video_text_history_backfill_v1"
 
+	// selfHealMarkerStockQualityRecheckSeedV1 gates the one-time startup stock
+	// self-heal pass for issue #297 (offline scan of stock items cached within 72h
+	// of publish and never quality-rechecked, seeding per-site quality_recheck
+	// tasks in cache-queue.json v3).
+	selfHealMarkerStockQualityRecheckSeedV1 = "stock_quality_recheck_seed_v1"
+
 	// QuarantineNoticeSourceSwapRecovery identifies quarantine notices produced
 	// by interrupted swap recovery / startup self-heal (#291).
 	QuarantineNoticeSourceSwapRecovery = "swap_recovery"

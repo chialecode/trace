@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Merge modes of an imported item that conflicts with the local one
@@ -547,6 +548,15 @@ func MergeItemMetadata(local, imported ItemMetadata, mode string, sameContent fu
 	}
 	if out.RecheckedAt == "" && imported.RecheckedAt != "" {
 		out.RecheckedAt = imported.RecheckedAt
+	}
+	if imported.QualityRecheckedAt != "" {
+		if out.QualityRecheckedAt == "" {
+			out.QualityRecheckedAt = imported.QualityRecheckedAt
+		} else if impT, err1 := time.Parse(time.RFC3339, imported.QualityRecheckedAt); err1 == nil {
+			if locT, err2 := time.Parse(time.RFC3339, out.QualityRecheckedAt); err2 != nil || impT.After(locT) {
+				out.QualityRecheckedAt = imported.QualityRecheckedAt
+			}
+		}
 	}
 	if out.EditTs == 0 && imported.EditTs > 0 {
 		out.EditTs = imported.EditTs
