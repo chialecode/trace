@@ -3630,7 +3630,7 @@ func classifyWorkPlanVsLocal(local library.ItemMetadata, plan WorkDownloadPlan, 
 			} else if durationChangedSubstantively(local.Duration, plan.DurationSec) {
 				reasonKind = ConflictReasonMedia
 				diffDesc = fmt.Sprintf("视频时长变更（%ds -> %ds）", local.Duration, plan.DurationSec)
-			} else if lMediaID == "" && library.IsMediaIDProtectedSite(string(plan.Site)) && mediaIsValid(local, "video.mp4") {
+			} else if lMediaID == "" && library.IsMediaIDProtectedSite(string(plan.Site)) && mediaIsValidOrLocallyModified(local, "video.mp4") {
 				// Missing local media ID guard (#295): never silently replace an existing
 				// valid video whose identity cannot be verified; treat upgrade, dimension
 				// mismatch, or new edit revision as a conflict so local V1 stays protected.
@@ -4753,7 +4753,7 @@ func planAssetsMatchLocalAssets(siteID site.ID, local library.ItemMetadata, plan
 }
 
 func localSingleVideoWouldBeReplacedByPlan(local library.ItemMetadata, plan WorkDownloadPlan) bool {
-	if !mediaIsValid(local, "video.mp4") {
+	if !mediaIsValidOrLocallyModified(local, "video.mp4") {
 		return false
 	}
 	if planUpgradesSingleVideo(local, plan) {
@@ -4766,7 +4766,7 @@ func localSingleVideoWouldBeReplacedByPlan(local library.ItemMetadata, plan Work
 }
 
 func localSingleVideoDimsDifferFromPlan(local library.ItemMetadata, plan WorkDownloadPlan) bool {
-	if local.DouyinVideo == nil || !mediaIsValid(local, "video.mp4") {
+	if local.DouyinVideo == nil || !mediaIsValidOrLocallyModified(local, "video.mp4") {
 		return false
 	}
 	if plan.Width <= 0 || plan.Height <= 0 {
@@ -4786,13 +4786,13 @@ func localSingleVideoDimsDifferFromPlan(local library.ItemMetadata, plan WorkDow
 }
 
 func localPageHasValidNonPlaceholderMedia(local library.ItemMetadata, lp library.NotePageRecord, siteID site.ID, pp PlannedNotePage) bool {
-	if lp.Video != "" && mediaIsValid(local, lp.Video) {
+	if lp.Video != "" && mediaIsValidOrLocallyModified(local, lp.Video) {
 		return true
 	}
-	if lp.Motion != "" && mediaIsValid(local, lp.Motion) {
+	if lp.Motion != "" && mediaIsValidOrLocallyModified(local, lp.Motion) {
 		return true
 	}
-	if lp.Image != "" && mediaIsValid(local, lp.Image) {
+	if lp.Image != "" && mediaIsValidOrLocallyModified(local, lp.Image) {
 		if siteID == site.Weibo {
 			firstURL := ""
 			if len(pp.ImageURLs) > 0 {
@@ -4829,7 +4829,7 @@ func localPageDimsDifferFromPlan(local library.ItemMetadata, lp library.NotePage
 		}
 		return lw > 0 && lh > 0 && (lw != rw || lh != rh)
 	}
-	if lp.Image == "" || pp.Width <= 0 || pp.Height <= 0 || !mediaIsValid(local, lp.Image) {
+	if lp.Image == "" || pp.Width <= 0 || pp.Height <= 0 || !mediaIsValidOrLocallyModified(local, lp.Image) {
 		return false
 	}
 	mf, _ := findMediaFileByPath(local.Media, lp.Image)
@@ -4857,7 +4857,7 @@ func localPageDimsDifferFromPlan(local library.ItemMetadata, lp library.NotePage
 
 func planPageWouldReplaceUnverifiedLocalPage(local library.ItemMetadata, lp library.NotePageRecord, siteID site.ID, pp PlannedNotePage) bool {
 	pageKind := strings.ToLower(strings.TrimSpace(pp.Kind))
-	if lp.Video != "" && mediaIsValid(local, lp.Video) {
+	if lp.Video != "" && mediaIsValidOrLocallyModified(local, lp.Video) {
 		switch siteID {
 		case site.Douyin:
 			if lp.VideoInfo != nil {
@@ -4873,6 +4873,9 @@ func planPageWouldReplaceUnverifiedLocalPage(local library.ItemMetadata, lp libr
 				}
 			}
 		case site.Weibo:
+			if lp.GIF && lp.Image == "" && (pageKind == "gif" || pageKind == "animated_gif") && hasWeiboGIFCandidateURL(pp.ImageURLs) {
+				return true
+			}
 			if notePageVideoNeedsUpgradeOpts(site.Weibo, local.ItemDir, lp.VideoInfo, pp, true) {
 				return true
 			}
@@ -4884,7 +4887,7 @@ func planPageWouldReplaceUnverifiedLocalPage(local library.ItemMetadata, lp libr
 			}
 		}
 	}
-	if lp.Motion != "" && mediaIsValid(local, lp.Motion) && siteID == site.Douyin {
+	if lp.Motion != "" && mediaIsValidOrLocallyModified(local, lp.Motion) && siteID == site.Douyin {
 		if lp.VideoInfo != nil {
 			if notePageVideoNeedsUpgrade(lp.VideoInfo, pp) {
 				return true
@@ -4893,7 +4896,7 @@ func planPageWouldReplaceUnverifiedLocalPage(local library.ItemMetadata, lp libr
 			return true
 		}
 	}
-	if lp.Image != "" && mediaIsValid(local, lp.Image) && len(pp.ImageURLs) > 0 {
+	if lp.Image != "" && mediaIsValidOrLocallyModified(local, lp.Image) && len(pp.ImageURLs) > 0 {
 		mf, _ := findMediaFileByPath(local.Media, lp.Image)
 		localFull, _ := library.ResolveItemPathRead(local.ItemDir, lp.Image)
 		effW := firstPositiveInt(mf.Width, lp.Width)

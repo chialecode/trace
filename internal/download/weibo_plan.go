@@ -480,7 +480,7 @@ func (m *Manager) executeWeiboSingleVideoTask(
 		var v2Media []library.MediaFile
 		var v2Missing []library.MissingRecord
 		unverifiedLocalVideo := !isConflict && !forceOverwrite && mode == "" &&
-			library.SingleVideoMediaID(previous) == "" && mediaIsValid(previous, "video.mp4")
+			library.SingleVideoMediaID(previous) == "" && mediaIsValidOrLocallyModified(previous, "video.mp4")
 		reusedCover := false
 		var prevCoverMF library.MediaFile
 		var hasPrevCover bool
@@ -570,8 +570,14 @@ func (m *Manager) executeWeiboSingleVideoTask(
 			library.MediaIDsMatch("weibo", localVideoID, plan.MediaID, planSingleVideoRemoteURLs(plan)...)
 		respectChecked := t.Source != "manual"
 
-		if !isConflict && !forceOverwrite && (unverifiedLocalVideo || !planUpgradesSingleVideoOpts(previous, plan, respectChecked) || len(plan.VideoURLs) == 0) && mediaIsValid(previous, videoRel) {
-			copied, cErr := copyLocalMediaToStageAs(previous, videoRel, videoRel, "video", stageDir)
+		if !isConflict && !forceOverwrite && ((unverifiedLocalVideo && mediaIsValidOrLocallyModified(previous, videoRel)) || ((!planUpgradesSingleVideoOpts(previous, plan, respectChecked) || len(plan.VideoURLs) == 0) && mediaIsValid(previous, videoRel))) {
+			var copied *library.MediaFile
+			var cErr error
+			if unverifiedLocalVideo {
+				copied, cErr = copyLocalMediaToStageAllowModified(previous, videoRel, videoRel, "video", stageDir)
+			} else {
+				copied, cErr = copyLocalMediaToStageAs(previous, videoRel, videoRel, "video", stageDir)
+			}
 			if cErr != nil {
 				return cErr
 			}
@@ -1247,13 +1253,27 @@ func (m *Manager) executeWeiboPostTask(
 							imgMedia = copied
 						}
 					}
-				} else if reusableLP.Video != "" && reusableLP.GIF && !hasWeiboGIFCandidateURL(page.ImageURLs) {
+				} else if reusableLP.Video != "" && reusableLP.GIF && (unverifiedLocalSlot || !hasWeiboGIFCandidateURL(page.ImageURLs)) {
 					videoRel := fmt.Sprintf("images/%02d.mp4", pageIdx)
-					if copied, rErr := copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
+					var copied *library.MediaFile
+					var rErr error
+					if unverifiedLocalSlot {
+						copied, rErr = copyLocalMediaToStageAllowModified(previous, reusableLP.Video, videoRel, "video", workDir)
+					} else {
+						copied, rErr = copyLocalMediaToStageAs(previous, reusableLP.Video, videoRel, "video", workDir)
+					}
+					if rErr == nil {
 						m.setFileProgress(workTask, "video", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 						gifVidMedia = copied
 						if reusableLP.Cover != "" {
-							if copiedCov, cErr := copyLocalMediaToStageAs(previous, reusableLP.Cover, prefix, "cover", workDir); cErr == nil {
+							var copiedCov *library.MediaFile
+							var cErr error
+							if unverifiedLocalSlot {
+								copiedCov, cErr = copyLocalMediaToStageAllowModified(previous, reusableLP.Cover, prefix, "cover", workDir)
+							} else {
+								copiedCov, cErr = copyLocalMediaToStageAs(previous, reusableLP.Cover, prefix, "cover", workDir)
+							}
+							if cErr == nil {
 								m.setFileProgress(workTask, "cover", copiedCov.Path, "completed", copiedCov.Bytes, copiedCov.Bytes, 0)
 								gifCoverMedia = copiedCov
 							}

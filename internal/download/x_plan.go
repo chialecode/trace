@@ -458,7 +458,7 @@ func (m *Manager) executeXSingleVideoTask(
 		var v2Media []library.MediaFile
 		var v2Missing []library.MissingRecord
 		unverifiedLocalVideo := !isConflict && !forceOverwrite && mode == "" &&
-			library.SingleVideoMediaID(previous) == "" && mediaIsValid(previous, "video.mp4")
+			library.SingleVideoMediaID(previous) == "" && mediaIsValidOrLocallyModified(previous, "video.mp4")
 		localCoverPath := ""
 		for _, mf := range previous.Media {
 			if mf.Role == "cover" && mediaIsValid(previous, mf.Path) {
@@ -504,8 +504,14 @@ func (m *Manager) executeXSingleVideoTask(
 			}
 		}
 
-		if !isConflict && !forceOverwrite && (unverifiedLocalVideo || !xSingleVideoNeedsUpgrade(previous, plan) || len(progressiveURLs) == 0) && mediaIsValid(previous, videoRel) {
-			copied, cErr := copyLocalMediaToStageAs(previous, videoRel, videoRel, "video", stageDir)
+		if !isConflict && !forceOverwrite && ((unverifiedLocalVideo && mediaIsValidOrLocallyModified(previous, videoRel)) || ((!xSingleVideoNeedsUpgrade(previous, plan) || len(progressiveURLs) == 0) && mediaIsValid(previous, videoRel))) {
+			var copied *library.MediaFile
+			var cErr error
+			if unverifiedLocalVideo {
+				copied, cErr = copyLocalMediaToStageAllowModified(previous, videoRel, videoRel, "video", stageDir)
+			} else {
+				copied, cErr = copyLocalMediaToStageAs(previous, videoRel, videoRel, "video", stageDir)
+			}
 			if cErr != nil {
 				return cErr
 			}

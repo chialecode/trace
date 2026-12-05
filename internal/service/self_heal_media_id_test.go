@@ -219,6 +219,31 @@ func TestStartupStockSelfHealMediaIDOfflineBackfillAndInspectFlow(t *testing.T) 
 		},
 	}, nil)
 
+	// 7b. Un-derivable Douyin mixed-note video page (douyinpic.com cover + direct douyinvod.com video).
+	//     Must NOT write cover TOS ID into NotePages/AssetIDs; must mark NeedsMediaIDBackfill=true
+	//     so subsequent unchanged recheck avoids false conflict and backfills v0200... cleanly (P2 #2).
+	dyMixVidDir := filepath.Join(cacheDir, "douyin", "secA", "works", "795110")
+	writeTestBytes(t, filepath.Join(dyMixVidDir, "images", "01.jpg"), img)
+	writeTestBytes(t, filepath.Join(dyMixVidDir, "images", "01.mp4"), mp4)
+	dyMixVid := seedRawLegacyItem(dyMixVidDir, library.ItemMetadata{
+		Version: 1, Site: "douyin", Kind: "dynamic", ID: "douyin:dynamic:795110", RawID: "795110",
+		Status: "complete", Title: "抖音混排视频页", Desc: "抖音混排视频页正文", PubTs: 1700000110,
+		CacheStandardVersion: library.DouyinCacheStandardVersion,
+		Author:               library.ItemAuthor{Site: "douyin", UID: "secA", Name: "抖音作者"},
+		NotePages: []library.NotePageRecord{{
+			Index: 1, Kind: "video", Cover: "images/01.jpg", Video: "images/01.mp4",
+			Width: 720, Height: 1280, Duration: 2,
+			VideoInfo: &library.DouyinVideoInfo{File: "images/01.mp4", Width: 720, Height: 1280, Bitrate: 500000},
+		}},
+		Media: []library.MediaFile{
+			{Role: "image", Path: "images/01.jpg", Bytes: int64(len(img)), SHA256: sha256HexSelfHealTest(img), Width: 80, Height: 60},
+			{Role: "video", Path: "images/01.mp4", Bytes: int64(len(mp4)), SHA256: sha256HexSelfHealTest(mp4), Width: 720, Height: 1280},
+		},
+	}, map[string]string{
+		"images/01.jpg": "https://p3-pc-sign.douyinpic.com/tos-cn-i-0813/vidCov110110~noop.image",
+		"images/01.mp4": "https://v26-web.douyinvod.com/abcdef123456/1700000000/video/tos/cn/tos-cn-ve-15/oA1234567890/?a=6383",
+	})
+
 	// 8. Already-complete X item & Bilibili item (must stay untouched).
 	xDoneDir := filepath.Join(cacheDir, "x", "3001", "posts", "1995108")
 	writeTestBytes(t, filepath.Join(xDoneDir, "images", "01.jpg"), img)
@@ -314,6 +339,10 @@ func TestStartupStockSelfHealMediaIDOfflineBackfillAndInspectFlow(t *testing.T) 
 	gotDyNoSrc, ok, err := backend.lib.GetItem(dyNoSrc.ItemKey)
 	if err != nil || !ok || !gotDyNoSrc.NeedsMediaIDBackfill || library.NotePageMediaID(gotDyNoSrc, 0) != "" {
 		t.Fatalf("Douyin un-derivable note should be marked NeedsMediaIDBackfill=true: ok=%v err=%v needs=%v id=%q", ok, err, gotDyNoSrc.NeedsMediaIDBackfill, library.NotePageMediaID(gotDyNoSrc, 0))
+	}
+	gotDyMixVid, ok, err := backend.lib.GetItem(dyMixVid.ItemKey)
+	if err != nil || !ok || !gotDyMixVid.NeedsMediaIDBackfill || library.NotePageMediaID(gotDyMixVid, 0) != "" || len(gotDyMixVid.AssetIDs) != 0 {
+		t.Fatalf("Douyin mixed video with douyinvod.com URL must NOT adopt cover ID and must mark NeedsMediaIDBackfill=true: ok=%v err=%v needs=%v id=%q assets=%v", ok, err, gotDyMixVid.NeedsMediaIDBackfill, library.NotePageMediaID(gotDyMixVid, 0), gotDyMixVid.AssetIDs)
 	}
 
 	// Assert already-complete X item & Bilibili item stayed untouched.
@@ -425,6 +454,30 @@ func TestStartupStockSelfHealMediaIDOfflineBackfillAndInspectFlow(t *testing.T) 
 	}, gotDyAfterBackfill, QueueOriginFullCache, "", "")
 	if decDyAfterSwap.action != inspectConflict || decDyAfterSwap.conflict.ReasonKind != ConflictReasonMedia {
 		t.Fatalf("subsequent swap after Tier-0 ID backfill must conflict, got %+v", decDyAfterSwap)
+	}
+
+	// D3: Douyin mixed-note video page (marked NeedsMediaIDBackfill=true after skipping cover TOS ID):
+	//     unchanged remote detail with pure video URI "v0200fg10000mix110" -> NO false conflict,
+	//     Tier 0 backfills MediaID/AssetIDs and clears NeedsMediaIDBackfill!
+	decDyMixVid := backend.inspectDouyinCachedWorkDeferred(douyin.WorkDetail{
+		ID: "795110", Kind: douyin.WorkKindNote, Desc: "抖音混排视频页正文",
+		Pages: []douyin.NotePage{{
+			Index: 1, Kind: douyin.NotePageVideo, URI: "v0200fg10000mix110",
+			ImageURLs: []string{"https://p3-pc-sign.douyinpic.com/tos-cn-i-0813/vidCov110110.jpg"},
+			Width:     720, Height: 1280,
+			VideoStream: &douyin.SelectedVODStream{
+				URI: "v0200fg10000mix110", Width: 720, Height: 1280, BitRate: 500000, DurationSec: 2,
+				URLs: []string{"https://v26-web.douyinvod.com/abcdef123456/1700000000/video/tos/cn/tos-cn-ve-15/oA1234567890/?a=6383"},
+			},
+		}},
+	}, gotDyMixVid, QueueOriginFullCache, "", "")
+	if decDyMixVid.action != inspectSkipNoOp || decDyMixVid.postInspect == nil {
+		t.Fatalf("Douyin mixed video unchanged detail must Tier-0 backfill without false conflict, got action=%v conflict=%+v postInspect=%v", decDyMixVid.action, decDyMixVid.conflict, decDyMixVid.postInspect != nil)
+	}
+	decDyMixVid.postInspect()
+	gotDyMixVidAfter, ok, err := backend.lib.GetItem(dyMixVid.ItemKey)
+	if err != nil || !ok || gotDyMixVidAfter.NeedsMediaIDBackfill || !slices.Equal(gotDyMixVidAfter.AssetIDs, []string{"v0200fg10000mix110"}) || gotDyMixVidAfter.NotePages[0].MediaID != "v0200fg10000mix110" {
+		t.Fatalf("Douyin mixed video Tier-0 backfill mismatch: ok=%v err=%v needs=%v assets=%v pages=%+v", ok, err, gotDyMixVidAfter.NeedsMediaIDBackfill, gotDyMixVidAfter.AssetIDs, gotDyMixVidAfter.NotePages)
 	}
 
 	// E. Un-derivable NeedsMediaIDBackfill=true Weibo single video + EditCount bump -> MUST conflict!

@@ -477,7 +477,7 @@ func (b *Backend) healSingleItemAtStartup(
 	}
 	if _, saveErr := b.lib.SaveItem(meta.ItemDir, meta); saveErr != nil {
 		stats.saveFailed++
-		b.writeLogLine("WARN", fmt.Sprintf("self-heal swap_recovery_v1 save item failed (site=%s kind=%s)", meta.Site, meta.Kind))
+		b.writeLogLine("WARN", fmt.Sprintf("self-heal startup save item failed (site=%s kind=%s)", meta.Site, meta.Kind))
 		return
 	}
 	stats.restored += itemRestored

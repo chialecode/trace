@@ -689,10 +689,13 @@ func deriveNotePageMediaIDOffline(site string, pg NotePageRecord, deriveFromRel 
 		return deriveFromRel(pg.Image)
 
 	case "douyin":
-		imgTok := deriveFromRel(pg.Image)
-		if imgTok == "" && kind == "video" {
-			imgTok = deriveFromRel(pg.Cover)
+		// Douyin mixed-note video pages use the video stream URI ("v0200..."),
+		// NEVER the cover image TOS object ID ("tos-cn-i-*"), because remote
+		// douyinPageMediaID resolves a pure video URI without a cover half.
+		if kind == "video" {
+			return deriveFromRel(pg.Video)
 		}
+		imgTok := deriveFromRel(pg.Image)
 		vidTok := ""
 		if pg.Motion != "" {
 			vidTok = deriveFromRel(pg.Motion)
@@ -767,13 +770,6 @@ func MediaIDsMatch(site, localID, remoteID string, remoteURLs ...string) bool {
 				}
 			}
 		}
-		if strings.HasPrefix(r, XDerivedMediaIDPrefix) {
-			for _, u := range remoteURLs {
-				if derived := DeriveMediaIDFromSource("x", u); derived != "" && derived == r {
-					return true
-				}
-			}
-		}
 		// Match ext_tw_video ("7_<id>") / amplify_video ("13_<id>") against remote URLs
 		// if remoteID was omitted or differs only by prefix.
 		if r == "" && (strings.HasPrefix(l, "7_") || strings.HasPrefix(l, "13_")) {
@@ -824,6 +820,16 @@ func MediaIDsMatch(site, localID, remoteID string, remoteURLs ...string) bool {
 	}
 }
 
+func xMediaTokensComparable(localTok, derivedTok string) bool {
+	if strings.HasPrefix(localTok, XDerivedMediaIDPrefix) && strings.HasPrefix(derivedTok, XDerivedMediaIDPrefix) {
+		return true
+	}
+	isNumericVideoKey := func(tok string) bool {
+		return strings.HasPrefix(tok, "7_") || strings.HasPrefix(tok, "13_")
+	}
+	return isNumericVideoKey(localTok) && isNumericVideoKey(derivedTok)
+}
+
 // MediaIDsConflict reports whether localID and remoteID (plus remoteURLs)
 // affirmatively disagree (indicating a swapped or reordered media asset).
 // Returns false when localID is empty (missing local IDs are guarded separately).
@@ -834,11 +840,19 @@ func MediaIDsConflict(site, localID, remoteID string, remoteURLs ...string) bool
 	}
 	r := SanitizeMediaToken(remoteID)
 	if r == "" {
+		normSite := strings.ToLower(strings.TrimSpace(site))
 		hasRemoteToken := false
 		for _, u := range remoteURLs {
-			if derived := DeriveMediaIDFromSource(site, u); derived != "" {
+			if derived := DeriveMediaIDFromSource(normSite, u); derived != "" {
+				// On X, only compare derived URL tokens within the same namespace
+				// (xmedia: vs xmedia:, or numeric 7_/13_ vs 7_/13_) so a local
+				// GraphQL photo/GIF key (3_/16_) never false-conflicts against
+				// xmedia: when remote omits MediaKey.
+				if normSite == "x" && !xMediaTokensComparable(l, derived) {
+					continue
+				}
 				hasRemoteToken = true
-				if MediaIDsMatch(site, l, derived, remoteURLs...) {
+				if MediaIDsMatch(normSite, l, derived, remoteURLs...) {
 					return false
 				}
 			}

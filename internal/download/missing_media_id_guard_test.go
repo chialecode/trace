@@ -173,6 +173,54 @@ func TestClassifyWorkPlanMissingMediaIDGuards(t *testing.T) {
 		t.Fatalf("ID-less video must not match superset page by bare duration: conflict=%v notice=%+v err=%v", conflict, notice, err)
 	}
 
+	// 4b. Old ID-less Weibo GIF slot stored as MP4 fallback + remote now offering .gif candidate -> MUST conflict.
+	wbGifDir := writeLocal("wb-gif-mp4", "images/01.mp4", mp4Bytes)
+	wbGifLocal := library.ItemMetadata{
+		Version: 1, Site: "weibo", Kind: "dynamic",
+		ID: "weibo:dynamic:29504", RawID: "29504", ItemKey: "weibo:dynamic:29504",
+		Status: "complete", Text: "动图", ItemDir: wbGifDir,
+		NeedsMediaIDBackfill: true,
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "image", GIF: true, Video: "images/01.mp4", Width: 80, Height: 60},
+		},
+		Media: []library.MediaFile{
+			{Role: "video", Path: "images/01.mp4", GIF: true, Bytes: int64(len(mp4Bytes)), SHA256: sha256HexBytes(mp4Bytes), Width: 80, Height: 60},
+		},
+	}
+	wbGifPlan := WorkDownloadPlan{
+		Site: site.Weibo, Kind: "dynamic", TargetID: "29504", Desc: "动图",
+		Pages: []PlannedNotePage{
+			{Index: 1, Kind: "gif", MediaID: "006gifnew123", ImageURLs: []string{"https://wx1.sinaimg.cn/large/006gifnew123.gif"}, Width: 80, Height: 60},
+		},
+	}
+	if notice, conflict, err := classifyWorkPlanVsLocal(wbGifLocal, wbGifPlan, wbGifLocal.ItemKey, wbGifLocal.RawID, nil); err != nil || !conflict || notice.ReasonKind != ConflictReasonMedia {
+		t.Fatalf("ID-less Weibo MP4-GIF slot replaced by remote .gif must conflict: conflict=%v notice=%+v err=%v", conflict, notice, err)
+	}
+
+	// 4c. Locally-modified valid ID-less image (hash differs from manifest, decodable JPEG) still protected by guard.
+	modImg := buildDistinctSynthJPEG(t, 80, 60, color.RGBA{R: 10, G: 200, B: 200, A: 255})
+	modDir := writeLocal("idless-locally-mod", "images/01.jpg", modImg)
+	modLocal := library.ItemMetadata{
+		Version: 1, Site: "weibo", Kind: "dynamic",
+		ID: "weibo:dynamic:29505", RawID: "29505", ItemKey: "weibo:dynamic:29505",
+		Status: "complete", Text: "本地编辑后", ItemDir: modDir,
+		NeedsMediaIDBackfill: true,
+		NotePages:            []library.NotePageRecord{{Index: 1, Kind: "image", Image: "images/01.jpg", Width: 80, Height: 60}},
+		Media: []library.MediaFile{
+			// Deliberately store stale SHA256 (hash of imgSmall, not modImg) to simulate post-self-heal local edit.
+			{Role: "image", Path: "images/01.jpg", Bytes: int64(len(imgSmall)), SHA256: sha256HexBytes(imgSmall), Width: 80, Height: 60},
+		},
+	}
+	modPlan := WorkDownloadPlan{
+		Site: site.Weibo, Kind: "dynamic", TargetID: "29505", Desc: "本地编辑后",
+		Pages: []PlannedNotePage{
+			{Index: 1, Kind: "image", MediaID: "006modremote", ImageURLs: []string{"https://wx1.sinaimg.cn/large/006modremote.jpg"}, Width: 160, Height: 120},
+		},
+	}
+	if notice, conflict, err := classifyWorkPlanVsLocal(modLocal, modPlan, modLocal.ItemKey, modLocal.RawID, nil); err != nil || !conflict || notice.ReasonKind != ConflictReasonMedia {
+		t.Fatalf("locally-modified valid ID-less image must remain guarded: conflict=%v notice=%+v err=%v", conflict, notice, err)
+	}
+
 	// 5. Offline derivation from raw item.json Media[].Source enables exact same-dims swap detection
 	//    across Douyin, Weibo, and X (and zero false conflicts on X xmedia:<tok> vs GraphQL 3_<id>).
 	deriveCases := []struct {

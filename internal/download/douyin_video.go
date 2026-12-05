@@ -1092,7 +1092,7 @@ func (m *Manager) executeDouyinVideoStaged(
 	var v2Missing []library.MissingRecord
 
 	unverifiedLocalVideo := !isConflict && !forceOverwrite && mode == "" &&
-		library.SingleVideoMediaID(previous) == "" && mediaIsValid(previous, "video.mp4")
+		library.SingleVideoMediaID(previous) == "" && mediaIsValidOrLocallyModified(previous, "video.mp4")
 
 	// 1. Cover: upgrade local .webp/.heic or lower-res cover when eligible; otherwise reuse verified local cover.
 	localCoverPath := ""
@@ -1149,8 +1149,14 @@ func (m *Manager) executeDouyinVideoStaged(
 	sameMediaID := localVideoID != "" &&
 		library.MediaIDsMatch("douyin", localVideoID, plan.MediaID, planSingleVideoRemoteURLs(plan)...)
 
-	if !isConflict && !forceOverwrite && (unverifiedLocalVideo || !planUpgradesSingleVideo(previous, plan)) && mediaIsValid(previous, videoRel) {
-		copied, err := copyLocalMediaToStageAs(previous, videoRel, videoRel, "video", stageDir)
+	if !isConflict && !forceOverwrite && ((unverifiedLocalVideo && mediaIsValidOrLocallyModified(previous, videoRel)) || (!planUpgradesSingleVideo(previous, plan) && mediaIsValid(previous, videoRel))) {
+		var copied *library.MediaFile
+		var err error
+		if unverifiedLocalVideo {
+			copied, err = copyLocalMediaToStageAllowModified(previous, videoRel, videoRel, "video", stageDir)
+		} else {
+			copied, err = copyLocalMediaToStageAs(previous, videoRel, videoRel, "video", stageDir)
+		}
 		if err != nil {
 			return err
 		}

@@ -257,6 +257,31 @@ func TestMediaIDsMatchAndConflictSiteAware(t *testing.T) {
 	if !MediaIDsConflict("x", "xmedia:AbCdEf123456", "3_190111222333", "https://pbs.twimg.com/media/SwApPeD99999?format=jpg&name=orig") {
 		t.Fatal("expected X derived xmedia token to conflict with swapped remote URL")
 	}
+	// X: omitted remote MediaKey (remoteID == "") & right-hand xmedia: regression checks (P2 #1).
+	if MediaIDsMatch("x", "xmedia:AbCdEf123456", "xmedia:SwApPeD99999", "https://pbs.twimg.com/media/SwApPeD99999.jpg") {
+		t.Fatal("expected MediaIDsMatch NOT to self-compare remoteURLs against r")
+	}
+	if !MediaIDsConflict("x", "xmedia:AbCdEf123456", "xmedia:SwApPeD99999", "https://pbs.twimg.com/media/SwApPeD99999.jpg") {
+		t.Fatal("expected differing xmedia: tokens to conflict")
+	}
+	if !MediaIDsConflict("x", "xmedia:AbCdEf123456", "", "https://pbs.twimg.com/media/SwApPeD99999?format=jpg&name=orig") {
+		t.Fatal("expected X derived xmedia token to conflict when remote omits MediaKey and swaps URL")
+	}
+	if MediaIDsConflict("x", "xmedia:AbCdEf123456", "", "https://pbs.twimg.com/media/AbCdEf123456?format=jpg&name=orig") {
+		t.Fatal("expected no conflict when remote omits MediaKey and URL matches derived xmedia token")
+	}
+	if MediaIDsConflict("x", "3_190111222333", "", "https://pbs.twimg.com/media/AnyPhotoToken?format=jpg&name=orig") {
+		t.Fatal("expected no false conflict when local has GraphQL 3_ key and remote omits MediaKey")
+	}
+	if MediaIDsConflict("x", "16_190111222333", "", "https://pbs.twimg.com/tweet_video_thumb/AnyGifToken.jpg") {
+		t.Fatal("expected no false conflict when local has GraphQL 16_ key and remote omits MediaKey")
+	}
+	if !MediaIDsConflict("x", "7_1901234567890", "", "https://video.twimg.com/ext_tw_video/1909999999999/pu/vid/720x1280/a.mp4") {
+		t.Fatal("expected X numeric video key swap to conflict when remote omits MediaKey")
+	}
+	if MediaIDsConflict("x", "7_1901234567890", "", "https://video.twimg.com/ext_tw_video/1901234567890/pu/vid/720x1280/a.mp4") {
+		t.Fatal("expected no conflict when X numeric video key matches remote URL with omitted MediaKey")
+	}
 	// X: derived video ID "7_<id>" matches GraphQL MediaKey "7_<id>" directly and conflicts with different ID.
 	if !MediaIDsMatch("x", "7_1901234567890", "7_1901234567890") {
 		t.Fatal("expected exact X video MediaKey match")
@@ -386,7 +411,50 @@ func TestDeriveMissingMediaIDsWithRawSourcesAndConstraints(t *testing.T) {
 		t.Fatal("expected NeedsMediaIDBackfill to clear once all pages derived")
 	}
 
-	// 4. X Article item: DeriveMissingMediaIDsWithSources must NOT overwrite/build AssetIDs from NotePages alone.
+	// 4. Douyin mixed-note video page: cover douyinpic.com TOS ID MUST NOT populate
+	//    video page MediaID when Video source is a direct douyinvod.com transcode URL (P2 #2).
+	dyMixVidRaw := `{
+		"version": 1,
+		"site": "douyin",
+		"kind": "dynamic",
+		"id": "douyin:dynamic:730002",
+		"rawId": "730002",
+		"status": "complete",
+		"notePages": [
+			{"index": 1, "kind": "video", "cover": "images/01.jpg", "video": "images/01.mp4", "width": 1080, "height": 1920, "duration": 10}
+		],
+		"media": [
+			{"role": "image", "path": "images/01.jpg", "source": "https://p3-pc-sign.douyinpic.com/tos-cn-i-0813/vidCov123456~noop.image", "bytes": 400},
+			{"role": "video", "path": "images/01.mp4", "source": "https://v26-web.douyinvod.com/abcdef123456/1700000000/video/tos/cn/tos-cn-ve-15/oA1234567890/?a=6383", "bytes": 5000}
+		]
+	}`
+	dyMixVidMeta, err := ParseItemMetadata([]byte(dyMixVidRaw))
+	if err != nil {
+		t.Fatalf("ParseItemMetadata douyin mixed video: %v", err)
+	}
+	changed, complete = DeriveMissingMediaIDsWithSources(&dyMixVidMeta, ExtractRawMediaSources([]byte(dyMixVidRaw)))
+	if changed || complete {
+		t.Fatalf("Douyin mixed video cover must not derive video page MediaID: changed=%v complete=%v meta=%+v", changed, complete, dyMixVidMeta)
+	}
+	if NotePageMediaID(dyMixVidMeta, 0) != "" || !ItemHasMissingMediaIDs(dyMixVidMeta) {
+		t.Fatalf("Douyin mixed video should still report missing media ID: id=%q missing=%v", NotePageMediaID(dyMixVidMeta, 0), ItemHasMissingMediaIDs(dyMixVidMeta))
+	}
+	// When the video source itself carries ?video_id=..., Douyin mixed video DOES derive the video URI.
+	dyMixVidPlayRaw := strings.Replace(dyMixVidRaw,
+		"https://v26-web.douyinvod.com/abcdef123456/1700000000/video/tos/cn/tos-cn-ve-15/oA1234567890/?a=6383",
+		"https://aweme.snssdk.com/aweme/v1/play/?video_id=v0200fg10000mixvid",
+		1,
+	)
+	dyMixVidPlayMeta, err := ParseItemMetadata([]byte(dyMixVidPlayRaw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed, complete = DeriveMissingMediaIDsWithSources(&dyMixVidPlayMeta, ExtractRawMediaSources([]byte(dyMixVidPlayRaw)))
+	if !changed || !complete || NotePageMediaID(dyMixVidPlayMeta, 0) != "v0200fg10000mixvid" {
+		t.Fatalf("Douyin mixed video with ?video_id= should derive v0200...: changed=%v complete=%v id=%q", changed, complete, NotePageMediaID(dyMixVidPlayMeta, 0))
+	}
+
+	// 5. X Article item: DeriveMissingMediaIDsWithSources must NOT overwrite/build AssetIDs from NotePages alone.
 	xArt := ItemMetadata{
 		Site: "x", Kind: "dynamic", ID: "x:dynamic:190002", RawID: "190002", Status: "complete",
 		Article: &ItemArticle{Title: "Art", CoverRel: "cover.jpg", Blocks: []ItemArticleBlock{{Type: "image", MediaRel: "images/02.jpg"}}},
