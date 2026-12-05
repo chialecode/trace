@@ -38,6 +38,11 @@ const (
 	// media IDs from Media[].Source and marking un-derivable items NeedsMediaIDBackfill).
 	selfHealMarkerMediaIDOfflineBackfillV1 = "media_id_offline_backfill_v1"
 
+	// selfHealMarkerBiliVideoTextHistoryBackfillV1 gates the one-time startup stock
+	// self-heal pass for issue #294 (offline backfill of historical Bilibili video
+	// titles and descriptions from library.db feed_items and history.json).
+	selfHealMarkerBiliVideoTextHistoryBackfillV1 = "bili_video_text_history_backfill_v1"
+
 	// QuarantineNoticeSourceSwapRecovery identifies quarantine notices produced
 	// by interrupted swap recovery / startup self-heal (#291).
 	QuarantineNoticeSourceSwapRecovery = "swap_recovery"

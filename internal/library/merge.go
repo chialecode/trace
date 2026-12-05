@@ -309,6 +309,7 @@ func cloneItemMetadataSlices(meta ItemMetadata) ItemMetadata {
 	}
 	meta.Article = cloneItemArticle(meta.Article)
 	meta.EditHistory = cloneItemEditHistory(meta.EditHistory)
+	meta.TextHistory = append([]ItemTextRevision(nil), meta.TextHistory...)
 	meta.Links = append([]ItemLink(nil), meta.Links...)
 	meta.InReplyTo = cloneItemReplyTarget(meta.InReplyTo)
 	meta.Origin = cloneItemOrigin(meta.Origin)
@@ -356,6 +357,7 @@ func MergeItemMetadata(local, imported ItemMetadata, mode string, sameContent fu
 		}
 		out.Missing = nil
 		out.RepairRecords = MergeRepairRecords(local.RepairRecords, imported.RepairRecords)
+		out.TextHistory = MergeTextHistory(local.TextHistory, imported.TextHistory)
 		sanitizeManifestConflictFields(&out)
 		return out, nil
 	}
@@ -748,6 +750,7 @@ func MergeItemMetadata(local, imported ItemMetadata, mode string, sameContent fu
 	}
 	out.PendingParts = nil
 	out.RepairRecords = MergeRepairRecords(out.RepairRecords, imported.RepairRecords)
+	out.TextHistory = MergeTextHistory(out.TextHistory, imported.TextHistory)
 	if out.NeedsMediaIDBackfill || local.NeedsMediaIDBackfill || imported.NeedsMediaIDBackfill {
 		out.NeedsMediaIDBackfill = ItemHasMissingMediaIDs(out)
 	}
