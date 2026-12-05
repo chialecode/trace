@@ -328,6 +328,7 @@ func cloneItemMetadataSlices(meta ItemMetadata) ItemMetadata {
 	}
 	meta.Missing = append([]MissingRecord(nil), meta.Missing...)
 	meta.IgnoredMissing = append([]MissingRecord(nil), meta.IgnoredMissing...)
+	meta.RepairRecords = append([]ItemRepairRecord(nil), meta.RepairRecords...)
 	meta.PendingParts = append([]string(nil), meta.PendingParts...)
 	meta.Videos = append([]string(nil), meta.Videos...)
 	meta.AssetIDs = append([]string(nil), meta.AssetIDs...)
@@ -354,6 +355,7 @@ func MergeItemMetadata(local, imported ItemMetadata, mode string, sameContent fu
 			out.CachedBy = &cb
 		}
 		out.Missing = nil
+		out.RepairRecords = MergeRepairRecords(local.RepairRecords, imported.RepairRecords)
 		sanitizeManifestConflictFields(&out)
 		return out, nil
 	}
@@ -729,6 +731,7 @@ func MergeItemMetadata(local, imported ItemMetadata, mode string, sameContent fu
 		}
 	}
 	out.PendingParts = nil
+	out.RepairRecords = MergeRepairRecords(out.RepairRecords, imported.RepairRecords)
 	sanitizeManifestConflictFields(&out)
 	return out, renames
 }

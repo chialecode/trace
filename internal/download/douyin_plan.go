@@ -875,7 +875,7 @@ func (m *Manager) resolveDouyinItemDir(t *Task, kind, normUID, awemeID string) (
 		return library.ItemMetadata{}, false, "", err
 	}
 	if exists && previous.ItemDir != "" {
-		_ = library.RecoverInterruptedItemSwap(previous.ItemDir, previous)
+		_, _ = m.recoverItemSwapLocked(previous.ItemDir, previous)
 		previous, exists, err = m.fetchExistingAnyKind(itemKey)
 		if err != nil {
 			return library.ItemMetadata{}, false, "", err

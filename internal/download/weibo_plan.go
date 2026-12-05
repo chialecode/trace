@@ -346,7 +346,7 @@ func (m *Manager) resolveWeiboItemDir(
 		return library.ItemMetadata{}, false, "", false, nil, err
 	}
 	if exists && previous.ItemDir != "" {
-		_ = library.RecoverInterruptedItemSwap(previous.ItemDir, previous)
+		_, _ = m.recoverItemSwapLocked(previous.ItemDir, previous)
 		previous, exists, err = m.fetchExistingAnyKind(itemKey)
 		if err != nil {
 			return library.ItemMetadata{}, false, "", false, nil, err
@@ -462,7 +462,9 @@ func (m *Manager) executeWeiboSingleVideoTask(
 		if err := os.MkdirAll(stageDir, 0o700); err != nil {
 			return err
 		}
+		untrackStage := m.trackActiveStageDir(stageDir)
 		defer func() {
+			untrackStage()
 			_ = library.RemoveTempSubdirSafe(itemDir, stageDir)
 		}()
 		stageSub := cloneStageSubtask(t, stageDir)
@@ -988,7 +990,9 @@ func (m *Manager) executeWeiboPostTask(
 		if err := os.MkdirAll(workDir, 0o700); err != nil {
 			return err
 		}
+		untrackStage := m.trackActiveStageDir(workDir)
 		defer func() {
+			untrackStage()
 			_ = library.RemoveTempSubdirSafe(itemDir, workDir)
 		}()
 		stageSub = cloneStageSubtask(t, workDir)

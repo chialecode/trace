@@ -67,7 +67,9 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 		if err := os.MkdirAll(workDir, 0o700); err != nil {
 			return err
 		}
+		untrackStage := m.trackActiveStageDir(workDir)
 		defer func() {
+			untrackStage()
 			_ = library.RemoveTempSubdirSafe(itemDir, workDir)
 		}()
 		stageSub = cloneStageSubtask(t, workDir)

@@ -206,6 +206,7 @@ func (a *App) handleSiteAccountLoss(evSite, kind string) {
 		a.liveLibItemsCacheRev = 0
 		a.refreshTasks()
 		a.refreshCacheConflicts()
+		a.refreshQuarantineNotices()
 		a.refreshTransferJobs()
 		a.scheduleLibraryChangedRefresh()
 	} else {

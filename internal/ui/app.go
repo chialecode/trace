@@ -666,50 +666,53 @@ type App struct {
 	BackfillSummary         service.BackfillSummaryDTO
 
 	// Tasks Page (4 sections: "active" | "live" | "attention" | "records", DEC-081)
-	TasksSection              string // "active" | "live" | "attention" | "records" (legacy keys normalized in effectiveTasksSection)
-	TasksActiveTab            string // "downloads" | "queue" sub-tab inside "active"
-	TasksAttentionTab         string // "" (auto first non-empty) | "downloads" | "conflicts" | "incidents" sub-tab inside "attention"
-	attentionDownloadsScroll  ui.ScrollState
-	attentionConflictsScroll  ui.ScrollState
-	attentionIncidentsScroll  ui.ScrollState
-	TasksQueueSiteFilter      string // "" | "all" | "bilibili" | "douyin" | "weibo" | "x"
-	SelectedCacheQueueID      string
-	SelectedLiveIncidentKey   string
-	ExpandedLiveIncidentKeys  map[string]bool
-	liveLibItemsCache         []library.ItemMetadata
-	liveLibItemsCacheRev      int
-	CacheQueue                []service.CacheQueueTask
-	CacheConflicts            []service.CacheConflictDTO
-	CacheConflictPendingCount int
-	conflictsLoadedBackend    service.BackendAPI
-	conflictsLoadedOnTasks    bool
-	ConflictBatchChoice       string
-	ConflictBatchConfirmOpen  bool
-	ConflictReplaceConfirmID  string
-	ConflictActionError       string
-	ConflictDiff              ConflictDiffModalState
-	Tasks                     []download.Task
-	TasksListState            ui.ListState
-	ExpandedTaskID            string
-	TaskRemoveConfirmID       string
-	TaskAcceptConfirmID       string
-	TaskExcludeConfirmID      string
-	TaskActionError           string
-	UpgradeCandidates         []library.ItemMetadata
-	UpgradeDone               int
-	UpgradeTotal              int
-	upgradeCancel             context.CancelFunc
-	LivePreviewKey            string
-	LivePreviewTitle          string
-	LivePreviewPartPath       string
-	LivePreviewPartIndex      int
-	LivePreviewLoading        bool
-	LivePreviewUnsupported    bool
-	LivePreviewReason         string
-	LivePreviewError          string
-	livePreviewOpenSeq        int
-	livePreviewCancel         context.CancelFunc
-	livePreviewOpener         func(ctx context.Context, path string, opts player.LivePreviewOptions) (player.MediaDecoder, error)
+	TasksSection                 string // "active" | "live" | "attention" | "records" (legacy keys normalized in effectiveTasksSection)
+	TasksActiveTab               string // "downloads" | "queue" sub-tab inside "active"
+	TasksAttentionTab            string // "" (auto first non-empty) | "downloads" | "conflicts" | "incidents" sub-tab inside "attention"
+	attentionDownloadsScroll     ui.ScrollState
+	attentionConflictsScroll     ui.ScrollState
+	attentionIncidentsScroll     ui.ScrollState
+	TasksQueueSiteFilter         string // "" | "all" | "bilibili" | "douyin" | "weibo" | "x"
+	SelectedCacheQueueID         string
+	SelectedLiveIncidentKey      string
+	ExpandedLiveIncidentKeys     map[string]bool
+	liveLibItemsCache            []library.ItemMetadata
+	liveLibItemsCacheRev         int
+	CacheQueue                   []service.CacheQueueTask
+	CacheConflicts               []service.CacheConflictDTO
+	CacheConflictPendingCount    int
+	QuarantineNotices            []service.QuarantineNoticeDTO
+	QuarantineNoticePendingCount int
+	QuarantineActionError        string
+	conflictsLoadedBackend       service.BackendAPI
+	conflictsLoadedOnTasks       bool
+	ConflictBatchChoice          string
+	ConflictBatchConfirmOpen     bool
+	ConflictReplaceConfirmID     string
+	ConflictActionError          string
+	ConflictDiff                 ConflictDiffModalState
+	Tasks                        []download.Task
+	TasksListState               ui.ListState
+	ExpandedTaskID               string
+	TaskRemoveConfirmID          string
+	TaskAcceptConfirmID          string
+	TaskExcludeConfirmID         string
+	TaskActionError              string
+	UpgradeCandidates            []library.ItemMetadata
+	UpgradeDone                  int
+	UpgradeTotal                 int
+	upgradeCancel                context.CancelFunc
+	LivePreviewKey               string
+	LivePreviewTitle             string
+	LivePreviewPartPath          string
+	LivePreviewPartIndex         int
+	LivePreviewLoading           bool
+	LivePreviewUnsupported       bool
+	LivePreviewReason            string
+	LivePreviewError             string
+	livePreviewOpenSeq           int
+	livePreviewCancel            context.CancelFunc
+	livePreviewOpener            func(ctx context.Context, path string, opts player.LivePreviewOptions) (player.MediaDecoder, error)
 
 	// Settings Page
 	SettingsCategory      string // "account" | "download" | "quality" | "rules" | "subscription" | "storage" | "general" | "network" | "remote" | "mobile" | "logs" | "update" | "about"
@@ -1066,6 +1069,8 @@ func (a *App) handleBackendEvent(ev service.Event) {
 	case service.EventCacheConflictsChanged:
 		a.cacheStateRev++
 		a.refreshCacheConflicts()
+	case service.EventQuarantineNoticesChanged:
+		a.refreshQuarantineNotices()
 	case service.EventTaskUpdated, service.EventLibraryChanged, service.EventSubscriptionChecked, service.EventLiveUpdated:
 		a.postCards = nil
 		a.cacheStateRev++
@@ -1142,6 +1147,7 @@ func (a *App) refreshLightweightData() {
 	a.liveLibItemsCacheRev = 0
 	a.refreshTasks()
 	a.refreshCacheConflicts()
+	a.refreshQuarantineNotices()
 	a.refreshTransferJobs()
 }
 
@@ -1186,6 +1192,7 @@ func (a *App) RefreshData() {
 	a.reloadLibraryItems()
 	a.refreshTasks()
 	a.refreshCacheConflicts()
+	a.refreshQuarantineNotices()
 	a.refreshTransferJobs()
 }
 
@@ -1313,6 +1320,7 @@ func (a *App) View(c *ui.Context) {
 		if !a.conflictsLoadedOnTasks || a.conflictsLoadedBackend != a.backend {
 			a.conflictsLoadedOnTasks = true
 			a.refreshCacheConflicts()
+			a.refreshQuarantineNotices()
 		}
 	} else {
 		a.conflictsLoadedOnTasks = false

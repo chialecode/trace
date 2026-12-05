@@ -227,6 +227,9 @@ type ItemMetadata struct {
 	// live item when this entry is an independent archived V1 snapshot created
 	// by "保留两版" (keep_both).
 	ArchivedOf string `json:"archivedOf,omitempty"`
+	// RepairRecords records sanitized offline self-heal actions applied to this
+	// item (capped at MaxRepairRecords; item.json stays version 1).
+	RepairRecords []ItemRepairRecord `json:"repairRecords,omitempty"`
 
 	// Runtime-populated fields
 	ItemKey    string `json:"itemKey,omitempty"`
@@ -297,6 +300,24 @@ type LiveSegmentInfo struct {
 type MissingRecord struct {
 	Item   string `json:"item"`
 	Reason string `json:"reason"`
+}
+
+// MaxRepairRecords bounds ItemMetadata.RepairRecords persisted inside item.json.
+const MaxRepairRecords = 50
+
+// SwapLostMissingReason is the canonical MissingRecord.Reason written when
+// offline self-heal detects a manifest-registered file lost during a swap race.
+const SwapLostMissingReason = "本地文件在替换中丢失"
+
+// ItemRepairRecord records a sanitized offline self-heal action applied to an
+// item (e.g. restoring a backed-up file, quarantining a leftover swap file,
+// adopting valid on-disk media metadata, or recording a missing file). It never
+// stores remote URLs, credentials, or local absolute paths; item.json stays v1.
+type ItemRepairRecord struct {
+	At     string `json:"at"`
+	Action string `json:"action"`
+	Path   string `json:"path,omitempty"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // AuthorRef identifies a creator by (site, uid) across Bilibili (decimal mid) and Douyin (sec_uid).
@@ -1130,6 +1151,74 @@ func sanitizeManifestConflictFields(meta *ItemMetadata) {
 		}
 	}
 	meta.IgnoredMissing = sanitizeMissingRecords(meta.IgnoredMissing)
+	meta.RepairRecords = SanitizeRepairRecords(meta.RepairRecords)
+}
+
+// SanitizeRepairRecords returns a cleaned, deduplicated slice of ItemRepairRecord
+// entries capped at MaxRepairRecords (keeping the most recent records) with all
+// remote URLs, query parameters, CDN hostnames, credentials, and absolute paths
+// scrubbed so item.json never leaks sensitive data.
+func SanitizeRepairRecords(records []ItemRepairRecord) []ItemRepairRecord {
+	if len(records) == 0 {
+		return nil
+	}
+	out := make([]ItemRepairRecord, 0, min(len(records), MaxRepairRecords))
+	seen := make(map[string]bool, len(records))
+	for _, rec := range records {
+		at := strings.TrimSpace(rec.At)
+		if hasSignedOrQueryMarkers(at) || isRemoteOrSignedURL(at) || containsXForbiddenTextMarkers(at) {
+			at = ""
+		}
+		action := sanitizeRepairAction(rec.Action)
+		relPath := sanitizeMissingRecordItem(rec.Path)
+		reason := sanitizeMissingRecordReason(rec.Reason)
+		if action == "" && relPath == "" && reason == "" {
+			continue
+		}
+		key := at + "\x00" + action + "\x00" + strings.ToLower(relPath) + "\x00" + reason
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, ItemRepairRecord{
+			At:     at,
+			Action: action,
+			Path:   relPath,
+			Reason: reason,
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	if len(out) > MaxRepairRecords {
+		out = append([]ItemRepairRecord(nil), out[len(out)-MaxRepairRecords:]...)
+	}
+	return out
+}
+
+// MergeRepairRecords combines base and extra ItemRepairRecord slices in stable
+// order, sanitizing, deduplicating, and capping at MaxRepairRecords.
+func MergeRepairRecords(base, extra []ItemRepairRecord) []ItemRepairRecord {
+	if len(base) == 0 && len(extra) == 0 {
+		return nil
+	}
+	combined := make([]ItemRepairRecord, 0, len(base)+len(extra))
+	combined = append(combined, base...)
+	combined = append(combined, extra...)
+	return SanitizeRepairRecords(combined)
+}
+
+func sanitizeRepairAction(raw string) string {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	if trimmed == "" || len(trimmed) > 64 {
+		return ""
+	}
+	for _, r := range trimmed {
+		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-') {
+			return ""
+		}
+	}
+	return trimmed
 }
 
 const (
@@ -2416,12 +2505,13 @@ func expectedPagesIncomplete(meta ItemMetadata) bool {
 }
 
 // NeedsCompletion reports whether a cached item lacks content that caching
-// it again can fill: it is partial, or complete with missing records or
-// expected pages without a file. A better quality being available is not
-// missing content, and paused or failed items are not counted here.
+// it again can fill: it is partial, missing registered files on disk, or
+// complete with missing records or expected pages without a file. A better
+// quality being available is not missing content, and paused or failed items
+// are not counted here.
 func NeedsCompletion(meta ItemMetadata) bool {
 	switch meta.Status {
-	case "partial":
+	case "partial", "missing_files":
 		return true
 	case "complete":
 		return len(meta.Missing) > 0 || expectedPagesIncomplete(meta)

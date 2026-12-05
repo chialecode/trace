@@ -205,6 +205,12 @@ func (a *App) startResolveAllConflicts(choice string) {
 }
 
 func (a *App) openConflictLocalItem(itemKey string) {
+	a.openLocalItemWithErrorTarget(itemKey, func(msg string) {
+		a.ConflictActionError = msg
+	})
+}
+
+func (a *App) openLocalItemWithErrorTarget(itemKey string, setErr func(string)) {
 	itemKey = strings.TrimSpace(itemKey)
 	if itemKey == "" || a.backend == nil {
 		return
@@ -212,7 +218,9 @@ func (a *App) openConflictLocalItem(itemKey string) {
 	item, ok, err := a.backend.GetLibraryItem(itemKey)
 	if err != nil {
 		a.backend.LogUserError(err)
-		a.ConflictActionError = "无法打开本地条目：" + userErrorText(err)
+		if setErr != nil {
+			setErr("无法打开本地条目：" + userErrorText(err))
+		}
 		return
 	}
 	if !ok {
@@ -222,10 +230,14 @@ func (a *App) openConflictLocalItem(itemKey string) {
 		}
 	}
 	if !ok {
-		a.ConflictActionError = "未找到对应的本地已缓存条目"
+		if setErr != nil {
+			setErr("未找到对应的本地已缓存条目")
+		}
 		return
 	}
-	a.ConflictActionError = ""
+	if setErr != nil {
+		setErr("")
+	}
 	a.OpenLibraryItemDetail(item)
 }
 

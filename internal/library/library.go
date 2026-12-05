@@ -46,6 +46,10 @@ type OpenOptions struct {
 	// recovered empty from corruption). The ledger is still validated on open so
 	// a corrupt pending-deletes.json fails fast without being overwritten.
 	DeferPendingDeletes bool
+	// DeferSwapRecovery skips automatic swap recovery inside OpenWithOptions so
+	// service.NewBackend can run coordinated startup recovery + one-time stock
+	// self-heal holding download.Manager's item lock before downloader dispatch.
+	DeferSwapRecovery bool
 }
 
 // Store manages the local cache library (item.json files + SQLite index + unified feed).
@@ -64,6 +68,9 @@ type Store struct {
 	onSaved                []func(ItemMetadata)
 	onRebuildWalk          func()
 	allowMovedFiles        bool
+	deferSwapRecovery      bool
+	itemLocker             func(itemKey string) (unlock func(), err error)
+	stageDirProtector      func(itemDir, stageDir string) bool
 }
 
 // Open initializes the library SQLite schema in db and sets the active cacheDir.
@@ -90,6 +97,7 @@ func OpenWithOptions(db *sql.DB, cacheDir, dataDir string, opts OpenOptions) (*S
 		rootsFilePath:          filepath.Join(cleanData, "library-roots.json"),
 		pendingDeletesPath:     filepath.Join(cleanData, "pending-deletes.json"),
 		pendingDeletesDeferred: opts.DeferPendingDeletes,
+		deferSwapRecovery:      opts.DeferSwapRecovery,
 	}
 	if err := s.initSchema(); err != nil {
 		return nil, err
@@ -109,10 +117,37 @@ func OpenWithOptions(db *sql.DB, cacheDir, dataDir string, opts OpenOptions) (*S
 			return nil, err
 		}
 	}
-	if err := s.recoverInterruptedSwapsLocked(); err != nil {
-		return nil, err
+	if !opts.DeferSwapRecovery {
+		if err := s.recoverInterruptedSwapsLocked(); err != nil {
+			return nil, err
+		}
 	}
 	return s, nil
+}
+
+// SetDeferSwapRecovery controls whether RebuildIndex defers interrupted swap
+// recovery (used by service.NewBackend until startup self-heal finishes).
+func (s *Store) SetDeferSwapRecovery(deferRecovery bool) {
+	s.mu.Lock()
+	s.deferSwapRecovery = deferRecovery
+	s.mu.Unlock()
+}
+
+// SetItemLocker wires the downloader's per-item lock into Store so RebuildIndex
+// swap recovery never races with an active swap on the same item.
+func (s *Store) SetItemLocker(fn func(itemKey string) (unlock func(), err error)) {
+	s.mu.Lock()
+	s.itemLocker = fn
+	s.mu.Unlock()
+}
+
+// SetStageDirProtector registers a predicate that reports whether a
+// ".trace-stage-*" directory belongs to an active or paused download task and
+// must never be deleted or modified by swap recovery.
+func (s *Store) SetStageDirProtector(fn func(itemDir, stageDir string) bool) {
+	s.mu.Lock()
+	s.stageDirProtector = fn
+	s.mu.Unlock()
 }
 
 // SetAllowMovedFiles configures remote/export mode (remote.md §6.1), where
@@ -624,6 +659,43 @@ func (s *Store) GetItemMetaOnly(keyOrID string) (ItemMetadata, bool, error) {
 	return s.getItemLocked(keyOrID)
 }
 
+// ListAllItemsMetaOnly returns all indexed ItemMetadata entries directly from
+// SQLite without performing any disk verification or file mutation.
+func (s *Store) ListAllItemsMetaOnly() ([]ItemMetadata, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.Query(`
+		SELECT json_data, item_dir, status, total_bytes, upgrade_available, upgrade_hint
+		FROM library_items
+		ORDER BY item_key ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []ItemMetadata
+	for rows.Next() {
+		var jsonStr, itemDir, status, upHint string
+		var totalBytes int64
+		var upAvail int
+		if err := rows.Scan(&jsonStr, &itemDir, &status, &totalBytes, &upAvail, &upHint); err != nil {
+			return nil, err
+		}
+		meta, err := ParseItemMetadata([]byte(jsonStr))
+		if err != nil {
+			continue
+		}
+		meta.ItemDir = itemDir
+		meta.Status = status
+		meta.TotalBytes = totalBytes
+		meta.UpgradeAvailable = upAvail == 1
+		meta.UpgradeHint = upHint
+		out = append(out, meta)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) getItemLocked(keyOrID string) (ItemMetadata, bool, error) {
 	keyOrID = strings.TrimSpace(keyOrID)
 	if keyOrID == "" {
@@ -690,16 +762,12 @@ func normalizeLookupKey(k string) string {
 }
 
 func refreshItemFileState(meta *ItemMetadata) {
+	// Strictly read-only: read paths (GetItem, ListItems, FeedPage,
+	// UpgradeCandidates, States) must NEVER move, rename, or delete swap
+	// directories or files on disk (issue #291).
 	if missing, actualBytes := verifyItemFiles(meta.ItemDir, meta, false); missing && meta.Status != "recording" {
-		if hasInterruptedSwapDirs(meta.ItemDir) && RecoverInterruptedItemSwap(meta.ItemDir, *meta) == nil {
-			missing, actualBytes = verifyItemFiles(meta.ItemDir, meta, false)
-		}
-		if missing {
-			meta.Status = "missing_files"
-			meta.TotalBytes = actualBytes
-		} else {
-			meta.TotalBytes = actualBytes
-		}
+		meta.Status = "missing_files"
+		meta.TotalBytes = actualBytes
 	}
 }
 

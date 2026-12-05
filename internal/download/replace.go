@@ -395,7 +395,9 @@ func (m *Manager) commitStagedItemSwap(
 ) (library.ItemMetadata, error) {
 	itemDir = filepath.Clean(itemDir)
 	stageDir = filepath.Clean(stageDir)
+	untrackStage := m.trackActiveStageDir(stageDir)
 	defer func() {
+		untrackStage()
 		_ = library.RemoveTempSubdirSafe(itemDir, stageDir)
 	}()
 
@@ -548,18 +550,46 @@ func (m *Manager) commitStagedItemSwap(
 		liveFull string
 		prevFull string
 	}
+	type placedSwapFile struct {
+		liveFull string
+		bytes    int64
+		sha256   string
+	}
 	var movedV1 []movedBackup
-	var placedV2 []string
+	movedV1ByLive := make(map[string]movedBackup)
+	var placedV2 []placedSwapFile
 	kindFlipped := existsV1 && v1Meta.ItemKey != "" &&
 		library.CanonicalItemKey(v2Meta.Site, v2Meta.Kind, library.NormalizeRawID(v2Meta.Kind, v2Meta.ID)) != v1Meta.ItemKey
 
 	rollback := func() {
 		for i := len(placedV2) - 1; i >= 0; i-- {
-			_ = os.Remove(placedV2[i])
+			pf := placedV2[i]
+			// Guard against deleting a file at liveFull that is NOT the V2
+			// file placed by this swap (or when V1 backup no longer exists).
+			if !fileMatchesExpectedIdentity(pf.liveFull, pf.bytes, pf.sha256) {
+				continue
+			}
+			if mb, hadV1 := movedV1ByLive[canonicalStageDirKey(pf.liveFull)]; hadV1 {
+				if _, pErr := os.Lstat(mb.prevFull); pErr != nil {
+					continue
+				}
+			}
+			_ = os.Remove(pf.liveFull)
 		}
 		allRestored := true
 		for i := len(movedV1) - 1; i >= 0; i-- {
 			mb := movedV1[i]
+			if _, lErr := os.Lstat(mb.liveFull); lErr == nil {
+				if filesHaveSameSHA256(mb.liveFull, mb.prevFull) {
+					_ = os.Remove(mb.prevFull)
+				} else {
+					allRestored = false
+				}
+				continue
+			} else if !os.IsNotExist(lErr) {
+				allRestored = false
+				continue
+			}
 			_ = os.MkdirAll(filepath.Dir(mb.liveFull), 0o700)
 			if rErr := os.Rename(mb.prevFull, mb.liveFull); rErr != nil {
 				allRestored = false
@@ -605,7 +635,9 @@ func (m *Manager) commitStagedItemSwap(
 			rollback()
 			return library.ItemMetadata{}, err
 		}
-		movedV1 = append(movedV1, movedBackup{rel: rel, liveFull: liveFull, prevFull: prevFull})
+		mb := movedBackup{rel: rel, liveFull: liveFull, prevFull: prevFull}
+		movedV1 = append(movedV1, mb)
+		movedV1ByLive[canonicalStageDirKey(liveFull)] = mb
 	}
 
 	if kindFlipped {
@@ -616,7 +648,9 @@ func (m *Manager) commitStagedItemSwap(
 				rollback()
 				return library.ItemMetadata{}, err
 			}
-			movedV1 = append(movedV1, movedBackup{rel: "item.json", liveFull: liveManifest, prevFull: prevManifest})
+			mb := movedBackup{rel: "item.json", liveFull: liveManifest, prevFull: prevManifest}
+			movedV1 = append(movedV1, mb)
+			movedV1ByLive[canonicalStageDirKey(liveManifest)] = mb
 		}
 	}
 
@@ -640,7 +674,11 @@ func (m *Manager) commitStagedItemSwap(
 			rollback()
 			return library.ItemMetadata{}, err
 		}
-		placedV2 = append(placedV2, vs.liveFull)
+		placedV2 = append(placedV2, placedSwapFile{
+			liveFull: vs.liveFull,
+			bytes:    vs.bytes,
+			sha256:   vs.sha256,
+		})
 	}
 
 	preserveUserRecheckDecisions(&v2Meta, v1Meta, existsV1, mode)
@@ -1075,7 +1113,9 @@ func (m *Manager) executeBilibiliVideoConflictReplace(
 	if err := os.MkdirAll(stageDir, 0o700); err != nil {
 		return err
 	}
+	untrackStage := m.trackActiveStageDir(stageDir)
 	defer func() {
+		untrackStage()
 		_ = library.RemoveTempSubdirSafe(itemDir, stageDir)
 	}()
 
@@ -1372,6 +1412,47 @@ func cloneStageSubtask(parent *Task, stageDir string) Task {
 	return sub
 }
 
+func fileMatchesExpectedIdentity(path string, expectedBytes int64, expectedSHA string) bool {
+	if strings.TrimSpace(expectedSHA) == "" || expectedBytes <= 0 {
+		return false
+	}
+	info, err := os.Lstat(path)
+	if err != nil || library.IsLinkLike(info.Mode()) || !info.Mode().IsRegular() {
+		return false
+	}
+	if info.Size() != expectedBytes {
+		return false
+	}
+	gotSHA, gotBytes, err := hashFileSHA256(path)
+	if err != nil {
+		return false
+	}
+	return gotBytes == expectedBytes && strings.EqualFold(gotSHA, expectedSHA)
+}
+
+func filesHaveSameSHA256(a, b string) bool {
+	ia, err := os.Lstat(a)
+	if err != nil || library.IsLinkLike(ia.Mode()) || !ia.Mode().IsRegular() {
+		return false
+	}
+	ib, err := os.Lstat(b)
+	if err != nil || library.IsLinkLike(ib.Mode()) || !ib.Mode().IsRegular() {
+		return false
+	}
+	if ia.Size() != ib.Size() {
+		return false
+	}
+	ha, _, err := hashFileSHA256(a)
+	if err != nil || ha == "" {
+		return false
+	}
+	hb, _, err := hashFileSHA256(b)
+	if err != nil || hb == "" {
+		return false
+	}
+	return strings.EqualFold(ha, hb)
+}
+
 // swapVerifiedFileInPlace atomically swaps a verified new file (currently at
 // stagedReadyPath, e.g. mp4Path+".part") over liveRel inside itemDir by moving
 // any existing live file into ".trace-prev-<token>/<liveRel>.part" first,
@@ -1380,6 +1461,10 @@ func cloneStageSubtask(parent *Task, stageDir string) Task {
 func swapVerifiedFileInPlace(itemDir, liveRel, stagedReadyPath string, commitManifest func() error) error {
 	itemDir = filepath.Clean(itemDir)
 	liveFull, err := library.ResolveItemPath(itemDir, liveRel)
+	if err != nil {
+		return err
+	}
+	v2SHA, v2Bytes, err := hashFileSHA256(stagedReadyPath)
 	if err != nil {
 		return err
 	}
@@ -1417,10 +1502,29 @@ func swapVerifiedFileInPlace(itemDir, liveRel, stagedReadyPath string, commitMan
 		}
 	}
 
+	v2Placed := false
 	restoreOld := func() {
-		_ = os.Remove(liveFull)
+		// Only remove liveFull if this swap actually placed V2 there, its
+		// current content still matches this swap's V2 identity, and (when an
+		// old V1 existed) the V1 backup is still present on disk.
+		if v2Placed && fileMatchesExpectedIdentity(liveFull, v2Bytes, v2SHA) {
+			canRemove := true
+			if hasOld && prevFull != "" {
+				if _, pErr := os.Lstat(prevFull); pErr != nil {
+					canRemove = false
+				}
+			}
+			if canRemove {
+				_ = os.Remove(liveFull)
+			}
+		}
 		if hasOld && prevFull != "" {
-			if rErr := os.Rename(prevFull, liveFull); rErr == nil {
+			if _, lErr := os.Lstat(liveFull); os.IsNotExist(lErr) {
+				if rErr := os.Rename(prevFull, liveFull); rErr == nil {
+					_ = library.RemoveTempSubdirSafe(itemDir, prevDir)
+				}
+			} else if lErr == nil && filesHaveSameSHA256(liveFull, prevFull) {
+				_ = os.Remove(prevFull)
 				_ = library.RemoveTempSubdirSafe(itemDir, prevDir)
 			}
 		}
@@ -1437,6 +1541,7 @@ func swapVerifiedFileInPlace(itemDir, liveRel, stagedReadyPath string, commitMan
 		restoreOld()
 		return err
 	}
+	v2Placed = true
 
 	if commitManifest != nil {
 		if hook := testSwapHook; hook != nil {

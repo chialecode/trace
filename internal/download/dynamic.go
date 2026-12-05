@@ -41,7 +41,7 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 		return err
 	}
 	if exists && previous.ItemDir != "" {
-		_ = library.RecoverInterruptedItemSwap(previous.ItemDir, previous)
+		_, _ = m.recoverItemSwapLocked(previous.ItemDir, previous)
 		previous, exists, err = m.lib.GetItem("dynamic:" + t.TargetID)
 		if err != nil {
 			return err
@@ -602,7 +602,9 @@ func (m *Manager) executeBilibiliDynamicStaged(
 	if err := os.MkdirAll(stageDir, 0o700); err != nil {
 		return err
 	}
+	untrackStage := m.trackActiveStageDir(stageDir)
 	defer func() {
+		untrackStage()
 		_ = library.RemoveTempSubdirSafe(itemDir, stageDir)
 	}()
 
