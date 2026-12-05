@@ -1450,3 +1450,1025 @@ func TestStockQualityRecheckSelfHealSelectionMarkerAndRestartResume(t *testing.T
 		}
 	}
 }
+
+func TestDelayedQualityRecheckBilibiliPre72hProbedAtGuard(t *testing.T) {
+	pubAt := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	nowStart := pubAt.Add(20 * 24 * time.Hour)
+	clock := newFakeQueueClock(nowStart)
+
+	biliVideoM4S, err := download.BuildSyntheticVideoM4S(30, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	biliAudioM4S, err := download.BuildSyntheticAudioM4S(47)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mp4Bytes := synthDouyinMP4WithDims(t, 720, 1280, 0)
+	hMP4 := sha256.Sum256(mp4Bytes)
+	hHex := hex.EncodeToString(hMP4[:])
+
+	const (
+		bvidStock    = "BV1pre7200001"
+		bvidPre72h   = "BV1pre7200002"
+		bvidPost72hA = "BV1post720001"
+		bvidPost72hB = "BV1post720002"
+	)
+
+	var playHits atomic.Int32
+	var biliSrv *httptest.Server
+	biliSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/x/web-interface/nav":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"code":0,"data":{"isLogin":true,"mid":9601,"uname":"合成测试","wbi_img":{"img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}}`)
+		case "/x/web-interface/wbi/view", "/x/web-interface/view":
+			bvid := r.URL.Query().Get("bvid")
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"bvid":     bvid,
+					"aid":      960101,
+					"title":    "B站72小时探测守卫测试",
+					"desc":     "简介",
+					"pubdate":  pubAt.Unix(),
+					"duration": 1,
+					"owner":    map[string]any{"mid": 9601, "name": "合成UP"},
+					"pages":    []map[string]any{{"cid": 96010101, "page": 1, "part": "P1", "duration": 1}},
+				},
+			})
+		case "/x/player/wbi/playurl":
+			playHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"quality":        120,
+					"accept_quality": []int{120, 80, 64},
+					"dash": map[string]any{
+						"duration": 1,
+						"video":    []map[string]any{{"id": 120, "codecid": 7, "codecs": "avc1", "width": 3840, "height": 2160, "baseUrl": biliSrv.URL + "/bili4k.m4s"}},
+						"audio":    []map[string]any{{"id": 30280, "codecs": "mp4a.40.2", "baseUrl": biliSrv.URL + "/biliaac.m4s"}},
+					},
+				},
+			})
+		case "/x/player/wbi/v2":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{"bvid": r.URL.Query().Get("bvid"), "cid": 96010101, "view_points": []any{}},
+			})
+		case "/bili4k.m4s":
+			w.Header().Set("Content-Length", strconv.Itoa(len(biliVideoM4S)))
+			_, _ = w.Write(biliVideoM4S)
+		case "/biliaac.m4s":
+			w.Header().Set("Content-Length", strconv.Itoa(len(biliAudioM4S)))
+			_, _ = w.Write(biliAudioM4S)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer biliSrv.Close()
+
+	// Scenario A: Seed a >14d Bilibili video cached at PubTs+1h (ProbedAt=PubTs+1h, BestVideo=80)
+	// whose RecheckedAt & UpgradeCheckedAt were already written at PubTs+15d by an older 0-PlayURL
+	// full_cache sweep. Startup stock_quality_recheck_seed_v1 MUST still select it and upgrade to 4K.
+	loc := testLocations(t)
+	if err := os.MkdirAll(loc.DataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(loc.DefaultCacheDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db, _, _, err := storage.OpenSQLite(filepath.Join(loc.DataDir, "library.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	libStore, err := library.OpenWithOptions(db, loc.DefaultCacheDir, loc.DataDir, library.OpenOptions{DeferSwapRecovery: true})
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	makeBiliMeta := func(bvid string, probedAt time.Time, recheckedAt string) library.ItemMetadata {
+		return library.ItemMetadata{
+			Version:              1,
+			ID:                   "video:" + bvid,
+			Site:                 "bilibili",
+			Kind:                 "video",
+			Status:               "complete",
+			Title:                "B站72小时探测守卫测试",
+			Desc:                 "简介",
+			Duration:             1,
+			PubTs:                pubAt.Unix(),
+			CachedAt:             pubAt.Add(1 * time.Hour).Format(time.RFC3339),
+			RecheckedAt:          recheckedAt,
+			UpgradeCheckedAt:     recheckedAt,
+			CacheStandardVersion: library.BilibiliVideoStandardVersion,
+			RemotePartCount:      1,
+			Author:               library.ItemAuthor{Site: "bilibili", UID: "9601", Mid: 9601, Name: "合成UP"},
+			Parts: []library.VideoPartRecord{{
+				Page: 1, CID: 96010101, Title: "P1", Duration: 1, File: "P01.mp4",
+				DanmakuState: "skipped", SubtitleState: "skipped", ChaptersChecked: true,
+				Video: library.PartVideoInfo{Quality: 80, QualityName: "1080P", Width: 1920, Height: 1080},
+				Audio: library.PartAudioInfo{Quality: 30280},
+				Available: library.PartAvailableInfo{
+					AcceptQuality: []int{80, 64},
+					Returned:      []int{80, 64},
+					BestVideo:     80,
+					BestAudio:     30280,
+					ProbedAt:      probedAt.Format(time.RFC3339),
+				},
+			}},
+			Media: []library.MediaFile{{
+				Role: "video", Path: "P01.mp4", Bytes: int64(len(mp4Bytes)), SHA256: hHex, Width: 1920, Height: 1080, Duration: 1,
+			}},
+		}
+	}
+	stockDir := filepath.Join(loc.DefaultCacheDir, "bilibili", "9601", "videos", bvidStock)
+	if err := os.MkdirAll(stockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stockDir, "P01.mp4"), mp4Bytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sweptAt := pubAt.Add(15 * 24 * time.Hour).Format(time.RFC3339)
+	stockSaved, err := libStore.SaveItem(stockDir, makeBiliMeta(bvidStock, pubAt.Add(1*time.Hour), sweptAt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	if !itemDelayedQualityRecheckDue(stockSaved, nowStart) {
+		t.Fatal("Bilibili video with ProbedAt=PubTs+1h and old 0-PlayURL RecheckedAt=PubTs+15d MUST still be due")
+	}
+
+	fastPacing := CacheQueuePacing{
+		StartupMinDelay:     time.Millisecond,
+		StartupMaxDelay:     time.Millisecond,
+		ItemMinDelay:        time.Millisecond,
+		ItemMaxDelay:        time.Millisecond,
+		ZeroAPIItemMinDelay: time.Millisecond,
+		ZeroAPIItemMaxDelay: time.Millisecond,
+		LongRestMinItems:    100,
+		LongRestMaxItems:    100,
+		LongRestMinDelay:    time.Millisecond,
+		LongRestMaxDelay:    time.Millisecond,
+		BackoffCoolMinDelay: time.Millisecond,
+		BackoffCoolMaxDelay: time.Millisecond,
+	}
+	b, err := NewBackend(Options{
+		Locations:        loc,
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+		CacheQueueClock:  clock,
+		CacheQueueRand:   func(int) int { return 0 },
+		CacheQueuePacing: &fastPacing,
+		BilibiliOpts: bilibili.ClientOptions{
+			Endpoints: bilibili.Endpoints{
+				APIBase: biliSrv.URL, PassportBase: biliSrv.URL, WWWBase: biliSrv.URL,
+				SpaceBase: biliSrv.URL, DynamicBase: biliSrv.URL, LiveAPIBase: biliSrv.URL, LiveWebBase: biliSrv.URL,
+			},
+			PacingInterval: -1,
+			AllowLocalhost: true,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		cancel()
+		_ = b.Close()
+	}()
+	if marker, ok := b.selfHeal.marker(selfHealMarkerStockQualityRecheckSeedV1); !ok || marker.Stats["bilibili"] != 1 {
+		t.Fatalf("expected stock_quality_recheck_seed_v1 to seed pre-72h Bilibili item despite old RecheckedAt, ok=%v stats=%+v", ok, marker.Stats)
+	}
+	if err := b.dl.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ImportCookie(ctx, "SESSDATA=synth_pre72; bili_jct=csrf_pre72; DedeUserID=9601", ""); err != nil {
+		t.Fatal(err)
+	}
+	curSet := b.GetSettings()
+	curSet.VideoQuality = "best"
+	curSet.Download.VideoQuality = "best"
+	curSet.Download.SaveCover = false
+	curSet.Download.SaveDanmaku = false
+	curSet.Download.SaveSubtitles = false
+	curSet.Download.PreferLosslessAudio = false
+	curSet.Download.PreferDolbyAudio = false
+	if _, err := b.UpdateSettings(curSet); err != nil {
+		t.Fatal(err)
+	}
+	b.queue.Start(ctx)
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		clock.Advance(5 * time.Second)
+		done := false
+		for _, qt := range b.ListCacheQueue() {
+			if qt.Site == "bilibili" && isQualityRecheckTask(qt) && qt.Status == CacheQueueCompleted {
+				done = true
+				break
+			}
+		}
+		if done {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	gotStock, _, _ := b.lib.GetItem(stockSaved.ItemKey)
+	if playHits.Load() == 0 || len(gotStock.Parts) == 0 || gotStock.Parts[0].Video.Quality != 120 || gotStock.QualityRecheckedAt == "" {
+		t.Fatalf("expected stock pre-72h Bilibili item to call PlayURL, upgrade to 4K, and stamp QualityRecheckedAt; playHits=%d parts=%+v stamped=%q",
+			playHits.Load(), gotStock.Parts, gotStock.QualityRecheckedAt)
+	}
+
+	// Scenario B: full_cache 0-PlayURL paths (Gate B AND probeBilibiliCachedVideo ceiling shortcut)
+	// MUST NOT stamp QualityRecheckedAt when ProbedAt < PubTs+72h, and MUST stamp when ProbedAt >= PubTs+72h.
+	saveBili := func(bvid string, probedAt time.Time) library.ItemMetadata {
+		t.Helper()
+		dir := filepath.Join(b.GetSettings().CacheDir, "bilibili", "9601", "videos", bvid)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "P01.mp4"), mp4Bytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		saved, sErr := b.lib.SaveItem(dir, makeBiliMeta(bvid, probedAt, ""))
+		if sErr != nil {
+			t.Fatal(sErr)
+		}
+		return saved
+	}
+	pre72hMeta := saveBili(bvidPre72h, pubAt.Add(1*time.Hour))
+	post72hGateB := saveBili(bvidPost72hA, pubAt.Add(75*time.Hour))
+	post72hProbe := saveBili(bvidPost72hB, pubAt.Add(75*time.Hour))
+
+	// 1) Gate B on pre-72h ProbedAt under full_cache: MUST NOT stamp QualityRecheckedAt.
+	vPre := bilibili.UserVideoItem{BVID: bvidPre72h, Title: "B站72小时探测守卫测试", Description: "简介", DurationSec: 1}
+	decGateBPre := b.inspectBilibiliCachedVideo(vPre, pre72hMeta, QueueOriginFullCache, 9601)
+	if decGateBPre.action != inspectSkipNoOp {
+		t.Fatalf("Gate B pre-72h action = %v, want inspectSkipNoOp", decGateBPre.action)
+	}
+	if decGateBPre.postInspect != nil {
+		decGateBPre.postInspect()
+	}
+	afterGateBPre, _, _ := b.lib.GetItem(pre72hMeta.ItemKey)
+	if afterGateBPre.QualityRecheckedAt != "" {
+		t.Fatalf("full_cache Gate B falsely stamped QualityRecheckedAt on pre-72h ProbedAt video: %q", afterGateBPre.QualityRecheckedAt)
+	}
+
+	// 2) probeBilibiliCachedVideo 0-PlayURL ceiling shortcut on pre-72h ProbedAt under full_cache:
+	// MUST NOT call PlayURL and MUST NOT stamp QualityRecheckedAt.
+	hitsBeforeProbe := playHits.Load()
+	if _, err := b.probeBilibiliCachedVideo(ctx, vPre, afterGateBPre, QueueOriginFullCache, 9601); err != nil {
+		t.Fatalf("probeBilibiliCachedVideo(pre-72h full_cache): %v", err)
+	}
+	if playHits.Load() != hitsBeforeProbe {
+		t.Fatalf("expected 0 PlayURL calls during full_cache >=14d ceiling probe, got +%d", playHits.Load()-hitsBeforeProbe)
+	}
+	afterProbePre, _, _ := b.lib.GetItem(pre72hMeta.ItemKey)
+	if afterProbePre.RecheckedAt == "" {
+		t.Fatal("expected full_cache ceiling probe to update RecheckedAt")
+	}
+	if afterProbePre.QualityRecheckedAt != "" {
+		t.Fatalf("full_cache 0-PlayURL ceiling probe falsely stamped QualityRecheckedAt on pre-72h ProbedAt video: %q", afterProbePre.QualityRecheckedAt)
+	}
+	if !itemDelayedQualityRecheckDue(afterProbePre, clock.Now()) {
+		t.Fatal("pre-72h ProbedAt video must remain due for delayed quality recheck after full_cache 0-PlayURL probe")
+	}
+
+	// 3) Gate B & probeBilibiliCachedVideo on post-72h ProbedAt under full_cache: BOTH stamp QualityRecheckedAt.
+	vPostA := bilibili.UserVideoItem{BVID: bvidPost72hA, Title: "B站72小时探测守卫测试", Description: "简介", DurationSec: 1}
+	decGateBPost := b.inspectBilibiliCachedVideo(vPostA, post72hGateB, QueueOriginFullCache, 9601)
+	if decGateBPost.postInspect != nil {
+		decGateBPost.postInspect()
+	}
+	afterGateBPost, _, _ := b.lib.GetItem(post72hGateB.ItemKey)
+	if afterGateBPost.QualityRecheckedAt == "" {
+		t.Fatal("expected full_cache Gate B to stamp QualityRecheckedAt when ProbedAt >= PubTs+72h")
+	}
+	vPostB := bilibili.UserVideoItem{BVID: bvidPost72hB, Title: "B站72小时探测守卫测试", Description: "简介", DurationSec: 1}
+	if _, err := b.probeBilibiliCachedVideo(ctx, vPostB, post72hProbe, QueueOriginFullCache, 9601); err != nil {
+		t.Fatalf("probeBilibiliCachedVideo(post-72h full_cache): %v", err)
+	}
+	afterProbePost, _, _ := b.lib.GetItem(post72hProbe.ItemKey)
+	if afterProbePost.QualityRecheckedAt == "" {
+		t.Fatal("expected full_cache ceiling probe to stamp QualityRecheckedAt when ProbedAt >= PubTs+72h")
+	}
+}
+
+func TestDelayedQualityRecheckTier1FallbackWeiboRetweetXAndBiliDyn(t *testing.T) {
+	pubAt := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	nowStart := pubAt.Add(5 * 24 * time.Hour)
+	clock := newFakeQueueClock(nowStart)
+
+	dy720 := synthDouyinMP4WithDims(t, 720, 1280, 0)
+	dy1080 := synthDouyinMP4WithDims(t, 1080, 1920, 128<<10)
+	h720 := sha256.Sum256(dy720)
+	h720Hex := hex.EncodeToString(h720[:])
+	imgBytes := synthJPEGBytes(t, 64, 64)
+	hImg := sha256.Sum256(imgBytes)
+	hImgHex := hex.EncodeToString(hImg[:])
+
+	const (
+		wbUID      = "5100009501"
+		wbRetMid   = "5000000000009501"
+		wbOrigMid  = "5000000000009500"
+		wbOrigOID  = "1034:5000000000009500"
+		xPostID    = "1900000000000009502"
+		biliMid    = int64(9503)
+		biliDynID  = "950300000000000001"
+		biliImgTok = "synth_bili_dyn_9503"
+	)
+
+	var (
+		wbMymblogHits atomic.Int32
+		wbShowHits    atomic.Int32
+		wbTVCompHits  atomic.Int32
+		xTweetsHits   atomic.Int32
+		xDetailHits   atomic.Int32
+		biliSpaceHits atomic.Int32
+		biliDetHits   atomic.Int32
+	)
+
+	var wbSrv *httptest.Server
+	wbSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ajax/setting/getBasicInfo":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"ok":1,"data":{"screen_name":"合成测试号"}}`)
+		case "/ajax/profile/info":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"ok":1,"data":{"user":{"idstr":%q,"screen_name":"合成测试号"}}}`, wbUID)
+		case "/ajax/statuses/mymblog":
+			wbMymblogHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			// Retweeted video with legacy fallback ONLY (no playback_list -> LegacyFallback=true, TVComponentChecked=false).
+			_, _ = fmt.Fprintf(w, `{"ok":1,"data":{"since_id":"","total":1,"list":[{
+				"idstr":%q,"mblogid":"Ret9501","created_at":"Sun Nov 01 00:00:00 +0800 2026",
+				"text_raw":"转发测试视频","user":{"idstr":%q,"screen_name":"合成微博博主"},
+				"retweeted_status":{
+					"idstr":%q,"mblogid":"Orig9500","created_at":"Sun Nov 01 00:00:00 +0800 2026",
+					"text_raw":"原博视频","user":{"idstr":"5100009599","screen_name":"原博主"},
+					"page_info":{
+						"object_type":"video","object_id":%q,
+						"media_info":{"duration":2,"mp4_720p_mp4":%q}
+					}
+				}
+			}]}}`, wbRetMid, wbUID, wbOrigMid, wbOrigOID, wbSrv.URL+"/wb720.mp4")
+		case "/ajax/statuses/show":
+			wbShowHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{
+				"ok":1,"idstr":%q,"mblogid":"Ret9501","created_at":"Sun Nov 01 00:00:00 +0800 2026",
+				"text_raw":"转发测试视频","user":{"idstr":%q,"screen_name":"合成微博博主"},
+				"retweeted_status":{
+					"idstr":%q,"mblogid":"Orig9500","created_at":"Sun Nov 01 00:00:00 +0800 2026",
+					"text_raw":"原博视频","user":{"idstr":"5100009599","screen_name":"原博主"},
+					"page_info":{
+						"object_type":"video","object_id":%q,
+						"media_info":{"duration":2,"mp4_720p_mp4":%q}
+					}
+				}
+			}`, wbRetMid, wbUID, wbOrigMid, wbOrigOID, wbSrv.URL+"/wb720.mp4")
+		case "/tv/api/component":
+			wbTVCompHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"code":"100000","data":{"Component_Play_Playinfo":{"mid":%q,"title":"原博视频","author":"原博主","author_id":"5100009599","duration":2,"urls":{"高清 1080P":%q}}}}`,
+				wbOrigMid, wbSrv.URL+"/wb1080.mp4")
+		case "/wb720.mp4":
+			serveSynthRangeMP4(w, r, dy720)
+		case "/wb1080.mp4":
+			serveSynthRangeMP4(w, r, dy1080)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer wbSrv.Close()
+
+	homeBytes := readXSiteTestdata(t, "webpack_home.html")
+	mainBytes := readXSiteTestdata(t, "webpack_main.js")
+	ondemandBytes := readXSiteTestdata(t, "webpack_ondemand.js")
+	var xSrv *httptest.Server
+	xSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/home":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write(homeBytes)
+			return
+		case "/responsive-web/client-web/main.synth01a.js":
+			w.Header().Set("Content-Type", "application/javascript")
+			_, _ = w.Write(mainBytes)
+			return
+		case "/responsive-web/client-web/ondemand.s.synth02a.js":
+			w.Header().Set("Content-Type", "application/javascript")
+			_, _ = w.Write(ondemandBytes)
+			return
+		case "/xcdn/video720.mp4":
+			serveSynthRangeMP4(w, r, dy720)
+			return
+		case "/xcdn/video1080.mp4":
+			serveSynthRangeMP4(w, r, dy1080)
+			return
+		case "/xcdn/poster.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(imgBytes)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/i/api/1.1/account/settings.json":
+			_, _ = w.Write([]byte(`{"screen_name":"` + synthXSelfScreenName + `","protected":false,"language":"en"}`))
+		case strings.HasSuffix(r.URL.Path, "/"+x.OpUserByScreenName):
+			_, _ = w.Write([]byte(synthXUserResultEnvelope(
+				synthXSelfRestID, synthXSelfScreenName, synthXSelfName,
+				xSrv.URL+"/xcdn/self.png", "Self bio", 10,
+			)))
+		case strings.HasSuffix(r.URL.Path, "/"+x.OpUserTweets):
+			xTweetsHits.Add(1)
+			// Return TweetPreviewDisplay (IsPreviewDisplay=true) so Tier 1 MUST skip it and fall back to TweetDetail!
+			previewJSON := fmt.Sprintf(`{
+				"__typename":"TweetPreviewDisplay",
+				"tweet":{
+					"rest_id":%q,
+					"text":"预览态占位",
+					"created_at":"Sun Nov 01 00:00:00 +0000 2026",
+					"core":{"user_results":{"result":%s}}
+				}
+			}`, xPostID, synthXUserCoreJSON(synthXCreatorRestID, synthXCreatorHandle, synthXCreatorName, xSrv.URL+"/xcdn/creator.png", "Creator bio", 10))
+			_, _ = w.Write([]byte(synthXUserTimelineEnvelope(synthXTweetEntry("tweet-"+xPostID, previewJSON))))
+		case strings.HasSuffix(r.URL.Path, "/"+x.OpTweetDetail):
+			xDetailHits.Add(1)
+			fullJSON := fmt.Sprintf(`{
+				"__typename":"Tweet",
+				"rest_id":%q,
+				"core":{"user_results":{"result":%s}},
+				"legacy":{
+					"id_str":%q,
+					"created_at":"Sun Nov 01 00:00:00 +0000 2026",
+					"full_text":"X完整视频帖",
+					"extended_entities":{"media":[{
+						"id_str":"9502",
+						"media_key":"7_9502",
+						"type":"video",
+						"media_url_https":%q,
+						"original_info":{"width":1080,"height":1920},
+						"video_info":{
+							"duration_millis":2000,
+							"variants":[{"bitrate":3900000,"content_type":"video/mp4","url":%q}]
+						}
+					}]}
+				}
+			}`, xPostID, synthXUserCoreJSON(synthXCreatorRestID, synthXCreatorHandle, synthXCreatorName, xSrv.URL+"/xcdn/creator.png", "Creator bio", 10),
+				xPostID, xSrv.URL+"/xcdn/poster.jpg", xSrv.URL+"/xcdn/video1080.mp4")
+			_, _ = w.Write([]byte(synthXTweetDetailEnvelope(synthXTweetEntry("tweet-"+xPostID, fullJSON))))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer xSrv.Close()
+
+	var biliSrv *httptest.Server
+	biliSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/x/web-interface/nav":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"code":0,"data":{"isLogin":true,"mid":9503,"uname":"合成B站测试","wbi_img":{"img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}}`)
+		case "/x/polymer/web-dynamic/v1/feed/space":
+			biliSpaceHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			// Return unsupported dynamic type so parser marks Degraded=true -> Tier 1 MUST skip and fall back to DynamicDetail!
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"has_more": false,
+					"offset":   "",
+					"items": []map[string]any{{
+						"id_str": biliDynID,
+						"type":   "DYNAMIC_TYPE_UNKNOWN_FUTURE",
+						"modules": map[string]any{
+							"module_author": map[string]any{"mid": biliMid, "name": "合成B站UP", "pub_ts": pubAt.Unix()},
+						},
+					}},
+				},
+			})
+		case "/x/polymer/web-dynamic/v1/detail":
+			biliDetHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"item": map[string]any{
+						"id_str": biliDynID,
+						"type":   "DYNAMIC_TYPE_DRAW",
+						"modules": map[string]any{
+							"module_author": map[string]any{"mid": biliMid, "name": "合成B站UP", "pub_ts": pubAt.Unix()},
+							"module_dynamic": map[string]any{
+								"desc": map[string]any{"text": "完整动态图文"},
+								"major": map[string]any{
+									"type": "MAJOR_TYPE_DRAW",
+									"draw": map[string]any{
+										"items": []map[string]any{{
+											"src":    biliSrv.URL + "/" + biliImgTok + ".jpg",
+											"width":  64,
+											"height": 64,
+										}},
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+		case "/" + biliImgTok + ".jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(imgBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer biliSrv.Close()
+
+	fastPacing := CacheQueuePacing{
+		StartupMinDelay:     time.Millisecond,
+		StartupMaxDelay:     time.Millisecond,
+		ItemMinDelay:        time.Millisecond,
+		ItemMaxDelay:        time.Millisecond,
+		ZeroAPIItemMinDelay: time.Millisecond,
+		ZeroAPIItemMaxDelay: time.Millisecond,
+		LongRestMinItems:    100,
+		LongRestMaxItems:    100,
+		LongRestMinDelay:    time.Millisecond,
+		LongRestMaxDelay:    time.Millisecond,
+		BackoffCoolMinDelay: time.Millisecond,
+		BackoffCoolMaxDelay: time.Millisecond,
+	}
+
+	loc := testLocations(t)
+	b, err := NewBackend(Options{
+		Locations:        loc,
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+		CacheQueueClock:  clock,
+		CacheQueueRand:   func(int) int { return 0 },
+		CacheQueuePacing: &fastPacing,
+		BilibiliOpts: bilibili.ClientOptions{
+			Endpoints: bilibili.Endpoints{
+				APIBase: biliSrv.URL, PassportBase: biliSrv.URL, WWWBase: biliSrv.URL,
+				SpaceBase: biliSrv.URL, DynamicBase: biliSrv.URL, LiveAPIBase: biliSrv.URL, LiveWebBase: biliSrv.URL,
+			},
+			PacingInterval: -1,
+			AllowLocalhost: true,
+		},
+		WeiboOpts: weibo.ClientOptions{
+			Endpoints: weibo.Endpoints{
+				PCBasicInfo:     wbSrv.URL + "/ajax/setting/getBasicInfo",
+				ProfileInfo:     wbSrv.URL + "/ajax/profile/info",
+				StatusesMyMblog: wbSrv.URL + "/ajax/statuses/mymblog",
+				StatusesShow:    wbSrv.URL + "/ajax/statuses/show",
+				TVComponent:     wbSrv.URL + "/tv/api/component",
+			},
+			MinInterval:    -1,
+			JitterMax:      -1,
+			AllowLocalhost: true,
+		},
+		XOpts: x.ClientOptions{
+			Endpoints: x.Endpoints{
+				HomeURL:         xSrv.URL + "/home",
+				AccountSettings: xSrv.URL + "/i/api/1.1/account/settings.json",
+				GraphQLBase:     xSrv.URL + "/i/api/graphql",
+			},
+			MinInterval:        -1,
+			RateLimitJitterMax: -1,
+			AllowLocalhost:     true,
+			AssetTransport:     newXAbsRewriteTransport(t, xSrv),
+			Now:                func() time.Time { return nowStart },
+			Sleep:              func(context.Context, time.Duration) error { return nil },
+			TxIDOptions: []x.TxIDOption{
+				x.WithTxIDClock(func() time.Time { return nowStart }),
+				x.WithTxIDRandByte(func() (byte, error) { return 0x42, nil }),
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		cancel()
+		_ = b.Close()
+	}()
+	if err := b.dl.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ImportCookie(ctx, "SESSDATA=synth_t1fb; bili_jct=csrf_t1fb; DedeUserID=9503", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.LoginWithCookie(ctx, "weibo", synthWeiboCookie(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.LoginWithCookie(ctx, "x", "auth_token=SYNTH_X_T1FB; ct0=SynthCT0T1FB", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// Subscribe to all 3 creators (follow_cache, NO full_cache) so Tier 1 timeline batching runs!
+	if _, err := b.subs.Create("三站Tier1回退测试", "", []subscription.AccountRef{
+		{Site: string(site.Weibo), UID: wbUID, Name: "合成微博博主"},
+		{Site: string(site.X), UID: synthXCreatorRestID, Name: synthXCreatorName},
+		{Site: string(site.Bilibili), UID: strconv.FormatInt(biliMid, 10), Name: "合成B站UP"},
+	}, subscription.SubRules{
+		ScheduledCheck: true,
+		AutoCache:      subscription.AutoCacheRule{Enabled: true, Types: []string{"video", "dynamic"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed 1) Weibo retweeted 720p video
+	wbDir := filepath.Join(b.GetSettings().CacheDir, "weibo", wbUID, "posts", wbRetMid)
+	if err := os.MkdirAll(wbDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wbDir, "video.mp4"), dy720, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wbSaved, err := b.lib.SaveItem(wbDir, library.ItemMetadata{
+		Version: 1, ID: "dynamic:" + wbRetMid, Site: "weibo", Kind: "dynamic", Status: "complete",
+		Title: "转发测试视频", Text: "转发测试视频", Duration: 2, PubTs: pubAt.Unix(),
+		CachedAt: pubAt.Add(time.Hour).Format(time.RFC3339), CacheStandardVersion: library.WeiboCacheStandardVersion,
+		Author:   library.ItemAuthor{Site: "weibo", UID: wbUID, Name: "合成微博博主"},
+		Origin:   &library.ItemOrigin{ID: wbOrigMid, Author: library.ItemAuthor{Site: "weibo", UID: "5100009599", Name: "原博主"}, Text: "原博视频"},
+		AssetIDs: []string{wbOrigOID},
+		DouyinVideo: &library.DouyinVideoInfo{
+			MediaID: wbOrigOID, File: "video.mp4", Width: 720, Height: 1280, Bitrate: 1800000,
+		},
+		Media: []library.MediaFile{{
+			Role: "video", Path: "video.mp4", Bytes: int64(len(dy720)), SHA256: h720Hex, Width: 720, Height: 1280, Duration: 2,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed 2) X 720p video post
+	xDir := filepath.Join(b.GetSettings().CacheDir, "x", synthXCreatorRestID, "posts", xPostID)
+	if err := os.MkdirAll(xDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(xDir, "video.mp4"), dy720, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	xSaved, err := b.lib.SaveItem(xDir, library.ItemMetadata{
+		Version: 1, ID: "dynamic:" + xPostID, Site: "x", Kind: "dynamic", Status: "complete",
+		Title: "X完整视频帖", Text: "X完整视频帖", Duration: 2, PubTs: pubAt.Unix(),
+		CachedAt: pubAt.Add(time.Hour).Format(time.RFC3339), CacheStandardVersion: library.XCacheStandardVersion,
+		Author:   library.ItemAuthor{Site: "x", UID: synthXCreatorRestID, Name: synthXCreatorName},
+		AssetIDs: []string{"7_9502"},
+		DouyinVideo: &library.DouyinVideoInfo{
+			MediaID: "7_9502", File: "video.mp4", Width: 720, Height: 1280, Bitrate: 1800000,
+		},
+		Media: []library.MediaFile{{
+			Role: "video", Path: "video.mp4", Bytes: int64(len(dy720)), SHA256: h720Hex, Width: 720, Height: 1280, Duration: 2,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed 3) Bilibili image dynamic
+	biliDynDir := filepath.Join(b.GetSettings().CacheDir, "bilibili", "9503", "dynamics", biliDynID)
+	if err := os.MkdirAll(filepath.Join(biliDynDir, "images"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(biliDynDir, "images", "01.jpg"), imgBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	biliDynSaved, err := b.lib.SaveItem(biliDynDir, library.ItemMetadata{
+		Version: 1, ID: "dynamic:" + biliDynID, Site: "bilibili", Kind: "dynamic", Status: "complete",
+		Title: "完整动态图文", Text: "完整动态图文", PubTs: pubAt.Unix(),
+		CachedAt: pubAt.Add(time.Hour).Format(time.RFC3339), CacheStandardVersion: library.BilibiliDynamicStandardVersion,
+		Author:   library.ItemAuthor{Site: "bilibili", UID: "9503", Mid: biliMid, Name: "合成B站UP"},
+		AssetIDs: []string{biliImgTok},
+		Media: []library.MediaFile{{
+			Role: "image", Path: "images/01.jpg", Bytes: int64(len(imgBytes)), SHA256: hImgHex, Width: 64, Height: 64,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Defense-in-depth unit assertions on executeMatchedQualityRecheckItem:
+	// unverified payloads MUST return verified=false without stamping QualityRecheckedAt.
+	if _, _, _, verified, err := b.executeMatchedQualityRecheckItem(ctx, site.Douyin, CacheQueueOriginDelayedRecheck, qualityRecheckMatchedItem{
+		itemKey: "douyin:video:7630000000000009599",
+		meta:    library.ItemMetadata{ItemKey: "douyin:video:7630000000000009599", Site: "douyin", Kind: "video"},
+		douyin:  &douyin.WorkDetail{ID: "7630000000000009599", Uncacheable: true},
+	}); err != nil || verified {
+		t.Fatalf("expected Douyin Uncacheable to return verified=false, got verified=%v err=%v", verified, err)
+	}
+	if _, _, _, verified, err := b.executeMatchedQualityRecheckItem(ctx, site.Weibo, CacheQueueOriginDelayedRecheck, qualityRecheckMatchedItem{
+		itemKey: wbSaved.ItemKey,
+		meta:    wbSaved,
+		weibo: &weibo.Post{
+			Mid: wbRetMid, Text: "转发测试视频",
+			Retweeted: &weibo.Post{
+				Mid: wbOrigMid,
+				Video: &weibo.VideoAsset{
+					ObjectID: wbOrigOID, DurationSec: 2, LegacyFallback: true, TVComponentChecked: false,
+					Selected: &weibo.VideoStream{Width: 720, Height: 1280, URL: wbSrv.URL + "/wb720.mp4"},
+				},
+			},
+		},
+	}); err != nil || verified {
+		t.Fatalf("expected Weibo retweet LegacyFallback to return verified=false, got verified=%v err=%v", verified, err)
+	}
+	if _, _, _, verified, err := b.executeMatchedQualityRecheckItem(ctx, site.X, CacheQueueOriginDelayedRecheck, qualityRecheckMatchedItem{
+		itemKey: xSaved.ItemKey,
+		meta:    xSaved,
+		xPost:   &x.Post{ID: xPostID, IsPreviewDisplay: true},
+	}); err != nil || verified {
+		t.Fatalf("expected X IsPreviewDisplay to return verified=false, got verified=%v err=%v", verified, err)
+	}
+	if _, _, _, verified, err := b.executeMatchedQualityRecheckItem(ctx, site.Bilibili, CacheQueueOriginDelayedRecheck, qualityRecheckMatchedItem{
+		itemKey: biliDynSaved.ItemKey,
+		meta:    biliDynSaved,
+		biliDyn: &bilibili.DynamicItem{ID: biliDynID, Degraded: true},
+	}); err != nil || verified {
+		t.Fatalf("expected Bilibili Degraded dynamic to return verified=false, got verified=%v err=%v", verified, err)
+	}
+
+	// E2E queue execution across all 3 sites: Tier 1 skips degraded/preview/legacy items,
+	// falls back to Tier 2 detail endpoints, upgrades Weibo retweeted video to 1080p, and stamps all 3!
+	b.queue.Start(ctx)
+	started := b.scheduleDueDelayedQualityRechecks(ctx, clock.Now())
+	if len(started) != 3 {
+		t.Fatalf("expected 3 delayed quality_recheck queues (weibo + x + bilibili), got %v", started)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		clock.Advance(5 * time.Second)
+		allDone := true
+		for _, qt := range b.ListCacheQueue() {
+			if isQualityRecheckTask(qt) && qt.Status != CacheQueueCompleted {
+				allDone = false
+				break
+			}
+		}
+		if allDone {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	for _, qt := range b.ListCacheQueue() {
+		if isQualityRecheckTask(qt) && qt.Status != CacheQueueCompleted {
+			t.Fatalf("queue %s (%s) did not complete: status=%s stop=%q", qt.ID, qt.Site, qt.Status, qt.StopReason)
+		}
+	}
+
+	// Assert Weibo fell back from mymblog -> statuses/show + /tv/api/component and upgraded 720 -> 1080!
+	if wbMymblogHits.Load() != 1 || wbShowHits.Load() != 1 || wbTVCompHits.Load() < 1 {
+		t.Fatalf("Weibo retweet fallback hits: mymblog=%d show=%d tvComp=%d, want 1/1/>=1",
+			wbMymblogHits.Load(), wbShowHits.Load(), wbTVCompHits.Load())
+	}
+	gotWB, _, _ := b.lib.GetItem(wbSaved.ItemKey)
+	if gotWB.DouyinVideo == nil || gotWB.DouyinVideo.Width != 1080 || gotWB.QualityRecheckedAt == "" {
+		t.Fatalf("Weibo retweeted video did not upgrade via Tier 2 fallback: video=%+v stamped=%q", gotWB.DouyinVideo, gotWB.QualityRecheckedAt)
+	}
+
+	// Assert X fell back from UserTweets (TweetPreviewDisplay) -> TweetDetail, upgraded 720 -> 1080, and stamped QualityRecheckedAt!
+	if xTweetsHits.Load() != 1 || xDetailHits.Load() != 1 {
+		t.Fatalf("X preview fallback hits: UserTweets=%d TweetDetail=%d, want 1/1", xTweetsHits.Load(), xDetailHits.Load())
+	}
+	gotX, _, _ := b.lib.GetItem(xSaved.ItemKey)
+	if gotX.DouyinVideo == nil || gotX.DouyinVideo.Width != 1080 || gotX.QualityRecheckedAt == "" {
+		t.Fatalf("X post did not upgrade via Tier 2 TweetDetail fallback: video=%+v stamped=%q", gotX.DouyinVideo, gotX.QualityRecheckedAt)
+	}
+
+	// Assert Bilibili dynamic fell back from UserDynamics (Degraded) -> DynamicDetail and stamped QualityRecheckedAt!
+	if biliSpaceHits.Load() != 1 || biliDetHits.Load() != 1 {
+		t.Fatalf("Bilibili degraded dynamic fallback hits: feed/space=%d detail=%d, want 1/1", biliSpaceHits.Load(), biliDetHits.Load())
+	}
+	gotBiliDyn, _, _ := b.lib.GetItem(biliDynSaved.ItemKey)
+	if gotBiliDyn.QualityRecheckedAt == "" {
+		t.Fatal("Bilibili dynamic missing QualityRecheckedAt after Tier 2 DynamicDetail fallback")
+	}
+}
+
+func TestDelayedQualityRecheckSettingDisabledPersistsAcrossRestartAndPauseForSite(t *testing.T) {
+	pubAt := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	clock := newFakeQueueClock(pubAt.Add(48 * time.Hour))
+	loc := testLocations(t)
+
+	dySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/aweme/v1/web/user/profile/self/" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"status_code":0,"user":{"uid":"9701","sec_uid":"MS4wLjABAAAA_SYNTH_SETDIS","nickname":"测试"}}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer dySrv.Close()
+
+	newOpts := func() Options {
+		return Options{
+			Locations:        loc,
+			Desktop:          NewMockDesktop(),
+			DisableBgWorkers: true,
+			CacheQueueClock:  clock,
+			CacheQueueRand:   func(int) int { return 0 },
+			CacheQueuePacing: &CacheQueuePacing{
+				StartupMinDelay: 10 * time.Minute, StartupMaxDelay: 10 * time.Minute,
+				ItemMinDelay: 10 * time.Minute, ItemMaxDelay: 10 * time.Minute,
+			},
+			DouyinOpts: douyin.ClientOptions{
+				Endpoints: douyin.Endpoints{
+					ProfileSelf:  dySrv.URL + "/aweme/v1/web/user/profile/self/",
+					ProfileOther: dySrv.URL + "/aweme/v1/web/user/profile/other/",
+					AwemeDetail:  dySrv.URL + "/aweme/v1/web/aweme/detail/",
+					AwemePost:    dySrv.URL + "/aweme/v1/web/aweme/post/",
+					PlayOriginal: dySrv.URL + "/aweme/v1/play/",
+				},
+				MinInterval:    -1,
+				JitterMax:      -1,
+				AllowLocalhost: true,
+			},
+		}
+	}
+
+	b1, err := NewBackend(newOpts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx1 := context.Background()
+	if _, err := b1.LoginWithCookie(ctx1, "douyin", "sessionid=synth_sd; ttwid=t1; msToken=m1", ""); err != nil {
+		_ = b1.Close()
+		t.Fatal(err)
+	}
+
+	// Enqueue 1 delayed_recheck task AND 1 separate stock_recheck task (different queue entries via EnqueueQualityRecheckKeys + manual batch).
+	delayedTask, err := b1.EnqueueQualityRecheckKeys(site.Douyin, []string{"douyin:video:7630000000000009701"}, CacheQueueOriginDelayedRecheck)
+	if err != nil {
+		_ = b1.Close()
+		t.Fatal(err)
+	}
+	// Add a normal user cache queue task on the same site and move delayed_recheck to index 0
+	// so Start() visits the setting_disabled entry BEFORE otherTask.
+	otherTask, err := b1.EnqueueCacheQueue(ctx1, CacheQueueRequest{
+		Site:     "douyin",
+		List:     "works",
+		User:     "MS4wLjABAAAA_SYNTH_SETDIS",
+		UserName: "测试",
+		Origin:   "user",
+	})
+	if err != nil {
+		_ = b1.Close()
+		t.Fatal(err)
+	}
+	if _, err := b1.MoveCacheQueue(delayedTask.ID, "top"); err != nil {
+		_ = b1.Close()
+		t.Fatal(err)
+	}
+
+	// Turn off DelayedQualityRecheck -> delayed_recheck pauses with PauseReason="setting_disabled".
+	cfg := b1.GetSettings()
+	cfg.DelayedQualityRecheck = false
+	if _, err := b1.UpdateSettings(cfg); err != nil {
+		_ = b1.Close()
+		t.Fatal(err)
+	}
+
+	// pauseForSite("auth_required") MUST preserve PauseReason="setting_disabled" instead of overwriting it!
+	b1.queue.pauseForSite(site.Douyin, "auth_required", "登录已失效")
+	for _, qt := range b1.ListCacheQueue() {
+		if qt.ID == delayedTask.ID {
+			if qt.Status != CacheQueuePaused || qt.PauseReason != "setting_disabled" {
+				_ = b1.Close()
+				t.Fatalf("pauseForSite overwrote setting_disabled: status=%s reason=%q", qt.Status, qt.PauseReason)
+			}
+		}
+	}
+	// Restore otherTask to queued (simulating re-login before restart), then close & restart!
+	b1.queue.resumeAuthPausedForSite(site.Douyin)
+	_ = b1.Close()
+
+	b2, err := NewBackend(newOpts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer func() {
+		cancel2()
+		_ = b2.Close()
+	}()
+	b2.queue.Start(ctx2)
+
+	var gotDelayed, gotOther CacheQueueTask
+	for _, qt := range b2.ListCacheQueue() {
+		if qt.ID == delayedTask.ID {
+			gotDelayed = qt
+		}
+		if qt.ID == otherTask.ID {
+			gotOther = qt
+		}
+	}
+	if gotDelayed.Status != CacheQueuePaused || gotDelayed.PauseReason != "setting_disabled" {
+		t.Fatalf("after restart, delayed_recheck lost setting_disabled pause: status=%s reason=%q", gotDelayed.Status, gotDelayed.PauseReason)
+	}
+	if gotOther.Status != CacheQueueWaiting {
+		t.Fatalf("setting_disabled delayed_recheck must NOT occupy assignedActive; expected other task waiting, got status=%s", gotOther.Status)
+	}
+}
+
+func TestDelayedQualityRecheckWeiboStandaloneVideoConflictHasFingerprint(t *testing.T) {
+	pubAt := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	clock := newFakeQueueClock(pubAt.Add(48 * time.Hour))
+	mp4Bytes := synthDouyinMP4WithDims(t, 720, 1280, 0)
+	hMP4 := sha256.Sum256(mp4Bytes)
+	hHex := hex.EncodeToString(hMP4[:])
+
+	const (
+		rawOID = "1034_5099000000000099"
+		apiOID = "1034:5099000000000099"
+	)
+
+	var wbSrv *httptest.Server
+	wbSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ajax/setting/getBasicInfo":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"ok":1,"data":{"screen_name":"合成测试号"}}`)
+		case "/ajax/profile/info":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"ok":1,"data":{"user":{"idstr":"5100009801","screen_name":"合成测试号"}}}`)
+		case "/tv/api/component":
+			w.Header().Set("Content-Type", "application/json")
+			// Standalone video (mid == "") whose duration changed from 2s -> 60s (triggers durationDiffExceeds conflict).
+			_, _ = fmt.Fprintf(w, `{"code":"100000","data":{"Component_Play_Playinfo":{"mid":"","title":"独立合成微博视频","author":"合成作者","author_id":"5100009801","duration":60,"urls":{"高清 1080P":%q}}}}`,
+				wbSrv.URL+"/alone1080.mp4")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer wbSrv.Close()
+
+	loc := testLocations(t)
+	b, err := NewBackend(Options{
+		Locations:        loc,
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+		CacheQueueClock:  clock,
+		CacheQueueRand:   func(int) int { return 0 },
+		WeiboOpts: weibo.ClientOptions{
+			Endpoints: weibo.Endpoints{
+				PCBasicInfo: wbSrv.URL + "/ajax/setting/getBasicInfo",
+				ProfileInfo: wbSrv.URL + "/ajax/profile/info",
+				TVComponent: wbSrv.URL + "/tv/api/component",
+			},
+			MinInterval:    -1,
+			JitterMax:      -1,
+			AllowLocalhost: true,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	ctx := context.Background()
+	if _, err := b.LoginWithCookie(ctx, "weibo", synthWeiboCookie(), ""); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := filepath.Join(b.GetSettings().CacheDir, "weibo", "5100009801", "videos", rawOID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "video.mp4"), mp4Bytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := b.lib.SaveItem(dir, library.ItemMetadata{
+		Version: 1, ID: "video:" + rawOID, Site: "weibo", Kind: "video", Status: "complete",
+		Title: "独立合成微博视频", Duration: 2, PubTs: pubAt.Unix(),
+		CachedAt:    pubAt.Add(time.Hour).Format(time.RFC3339),
+		Author:      library.ItemAuthor{Site: "weibo", UID: "5100009801", Name: "合成作者"},
+		AssetIDs:    []string{apiOID},
+		DouyinVideo: &library.DouyinVideoInfo{MediaID: apiOID, File: "video.mp4", Width: 720, Height: 1280},
+		Media:       []library.MediaFile{{Role: "video", Path: "video.mp4", Bytes: int64(len(mp4Bytes)), SHA256: hHex, Width: 720, Height: 1280, Duration: 2}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, conflictRec, err := b.executeOneQualityRecheckItem(ctx, site.Weibo, CacheQueueOriginDelayedRecheck, saved)
+	if err != nil {
+		t.Fatalf("executeOneQualityRecheckItem(weibo standalone video): %v", err)
+	}
+	if conflictRec == nil {
+		t.Fatal("expected duration-change conflict for standalone Weibo video")
+	}
+	if conflictRec.ReasonKind != ConflictReasonMedia {
+		t.Fatalf("ReasonKind = %q, want %q", conflictRec.ReasonKind, ConflictReasonMedia)
+	}
+	if strings.TrimSpace(conflictRec.RemoteFingerprint) == "" {
+		t.Fatalf("standalone Weibo video conflict MUST populate RemoteFingerprint, got %+v", *conflictRec)
+	}
+}

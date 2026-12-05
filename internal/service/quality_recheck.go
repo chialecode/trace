@@ -147,14 +147,15 @@ func itemAlreadyQualityRechecked(meta library.ItemMetadata, pubAt, cachedAt, due
 	if strings.TrimSpace(meta.QualityRecheckedAt) != "" {
 		return true
 	}
-	if lastChecked := latestCheckedTime(meta.RecheckedAt, meta.UpgradeCheckedAt); !lastChecked.IsZero() {
-		if !lastChecked.Before(dueAt) && lastChecked.After(cachedAt) {
-			return true
-		}
-	}
+	// For Bilibili videos, RecheckedAt/UpgradeCheckedAt may have been written by a
+	// 0-PlayURL >=14d full_cache sweep while Available.ProbedAt is still < PubTs+72h;
+	// only trust post-72h ProbedAt on all parts (or explicit QualityRecheckedAt).
 	if strings.EqualFold(strings.TrimSpace(meta.Site), string(site.Bilibili)) &&
 		strings.EqualFold(strings.TrimSpace(meta.Kind), "video") {
-		if bilibiliAllPartsProbedAtOrAfter(meta, pubAt.Add(delayedQualityWaitBilibiliVideo)) {
+		return bilibiliAllPartsProbedAtOrAfter(meta, pubAt.Add(delayedQualityWaitBilibiliVideo))
+	}
+	if lastChecked := latestCheckedTime(meta.RecheckedAt, meta.UpgradeCheckedAt); !lastChecked.IsZero() {
+		if !lastChecked.Before(dueAt) && lastChecked.After(cachedAt) {
 			return true
 		}
 	}
@@ -182,11 +183,18 @@ func shouldStampQualityRecheckedAt(meta library.ItemMetadata, now time.Time) boo
 	if strings.TrimSpace(meta.QualityRecheckedAt) != "" {
 		return false
 	}
-	_, _, dueAt, ok := itemQualityRecheckEligibleBase(meta)
+	pubAt, _, dueAt, ok := itemQualityRecheckEligibleBase(meta)
 	if !ok {
 		return false
 	}
-	return !now.UTC().Before(dueAt)
+	if now.UTC().Before(dueAt) {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(meta.Site), string(site.Bilibili)) &&
+		strings.EqualFold(strings.TrimSpace(meta.Kind), "video") {
+		return bilibiliAllPartsProbedAtOrAfter(meta, pubAt.Add(delayedQualityWaitBilibiliVideo))
+	}
+	return true
 }
 
 func removeQueueKey(keys []string, target string) []string {
@@ -634,11 +642,11 @@ func (m *cacheQueueManager) advanceQualityRecheckStep(ctx context.Context, entry
 		entry.rt.stepCancel = stepCancel
 		m.mu.Unlock()
 
-		enq, postInspect, conflictRec, stepErr := m.b.executeMatchedQualityRecheckItem(stepCtx, siteID, origin, match)
+		enq, postInspect, conflictRec, verified, stepErr := m.b.executeMatchedQualityRecheckItem(stepCtx, siteID, origin, match)
 		if postInspect != nil {
 			postInspect()
 		}
-		if stepErr == nil && len(enq.taskIDs) == 0 {
+		if stepErr == nil && len(enq.taskIDs) == 0 && verified {
 			m.b.stampQualityRecheckedAt(match.itemKey, m.clock.Now().UTC())
 		}
 
@@ -720,6 +728,21 @@ func (m *cacheQueueManager) advanceQualityRecheckStep(ctx context.Context, entry
 			if notifyConflict != nil && m.b.events != nil {
 				m.b.events.PublishSite(EventCacheConflictsChanged, notifyConflict.Site, notifyConflict.ItemKey)
 			}
+			m.notifyState(rec)
+			return
+		}
+
+		// Defense-in-depth: if a Tier 1 timeline payload could not complete a genuine
+		// quality check (e.g., abbreviated/degraded/preview payload), keep the key in
+		// RecheckItemKeys without stamping QualityRecheckedAt so Tier 2 detail lookup
+		// verifies it cleanly.
+		if !verified && conflictRec == nil {
+			entry.rec.ActiveItemKey = ""
+			entry.rec.ActiveTitle = ""
+			entry.rec.UpdatedAt = m.nowRFC3339()
+			m.saveLoggedLocked("quality_recheck_timeline_fallback")
+			rec := entry.rec
+			m.mu.Unlock()
 			m.notifyState(rec)
 			return
 		}
@@ -926,6 +949,10 @@ func (m *cacheQueueManager) advanceQualityRecheckStep(ctx context.Context, entry
 							continue
 						}
 						delete(pendingForUID, id)
+						// Skip uncacheable / unsupported timeline entries so Tier 2 detail confirms.
+						if details[i].Uncacheable || details[i].Kind == douyin.WorkKindUnsupported {
+							continue
+						}
 						cp := cloneDouyinWorkDetail(&details[i])
 						matched = append(matched, qualityRecheckMatchedItem{
 							itemKey: meta.ItemKey,
@@ -965,14 +992,18 @@ func (m *cacheQueueManager) advanceQualityRecheckStep(ctx context.Context, entry
 						if !ok {
 							continue
 						}
-						// Skip abbreviated or LegacyFallback timeline posts so Tier 2
-						// GetPost resolves full media + /tv/api/component HD streams.
+						delete(pendingForUID, id)
+						// Skip unavailable, abbreviated, or LegacyFallback (direct or retweeted)
+						// timeline posts so Tier 2 GetPost resolves full media + /tv/api/component HD streams.
+						images, singleVideo := p.EffectiveMedia()
 						mediaAbbrev := p.MediaIncomplete || p.OriginIncomplete || (p.Retweeted != nil && p.Retweeted.MediaIncomplete)
-						legacyVid := p.Video != nil && p.Video.LegacyFallback && !p.Video.TVComponentChecked
-						if mediaAbbrev || legacyVid {
+						originGone := p.Retweeted != nil && p.Retweeted.Unavailable && meta.Origin != nil && !meta.Origin.Unavailable
+						legacyVid := (p.Video != nil && p.Video.LegacyFallback && !p.Video.TVComponentChecked) ||
+							(p.Retweeted != nil && p.Retweeted.Video != nil && p.Retweeted.Video.LegacyFallback && !p.Retweeted.Video.TVComponentChecked) ||
+							(singleVideo != nil && len(images) == 0 && singleVideo.LegacyFallback && !singleVideo.TVComponentChecked)
+						if p.Unavailable || originGone || mediaAbbrev || legacyVid {
 							continue
 						}
-						delete(pendingForUID, id)
 						cp := p
 						matched = append(matched, qualityRecheckMatchedItem{
 							itemKey: meta.ItemKey,
@@ -1005,7 +1036,14 @@ func (m *cacheQueueManager) advanceQualityRecheckStep(ctx context.Context, entry
 							continue
 						}
 						delete(pendingForUID, id)
-						cp := pg.Posts[i]
+						p := pg.Posts[i]
+						// Skip preview/unavailable/incomplete timeline payloads so Tier 2 GetPost verifies.
+						if p.Unavailable || p.IsPreviewDisplay ||
+							(p.OriginUnavailable && meta.Origin != nil && !meta.Origin.Unavailable) ||
+							(p.IsQuote && p.Quoted == nil && !p.OriginUnavailable && meta.Origin != nil) {
+							continue
+						}
+						cp := p
 						matched = append(matched, qualityRecheckMatchedItem{
 							itemKey: meta.ItemKey,
 							meta:    meta,
@@ -1036,6 +1074,10 @@ func (m *cacheQueueManager) advanceQualityRecheckStep(ctx context.Context, entry
 								continue
 							}
 							delete(pendingForUID, id)
+							// Skip degraded or missing-origin timeline dynamics so Tier 2 DynamicDetail verifies.
+							if d.Degraded || (hasSnapshotMedia(meta, "orig.json") && d.Origin == nil) {
+								continue
+							}
 							cp := d
 							matched = append(matched, qualityRecheckMatchedItem{
 								itemKey: meta.ItemKey,
@@ -1276,30 +1318,30 @@ func (b *Backend) executeMatchedQualityRecheckItem(
 	siteID site.ID,
 	origin string,
 	match qualityRecheckMatchedItem,
-) (queueEnqueued, func(), *cacheConflictRecord, error) {
+) (queueEnqueued, func(), *cacheConflictRecord, bool, error) {
 	meta := match.meta
 	if fresh, ok, err := b.lib.GetItem(meta.ItemKey); err == nil && ok {
 		meta = fresh
 	}
 	if meta.IsArchivedSnapshot() || meta.IsSyntheticLocal() || library.IsAutoRecheckSkipped(meta) {
-		return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, nil, nil, nil
+		return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, nil, nil, true, nil
 	}
 	switch siteID {
 	case site.Bilibili:
 		if match.biliDyn == nil {
-			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, nil, nil, nil
+			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, nil, nil, false, nil
 		}
 		dyn := *match.biliDyn
 		dec := b.inspectBilibiliCachedDynamicDeferred(dyn, meta, origin)
 		switch dec.action {
 		case inspectConflict:
 			c := dec.conflict
-			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, dec.postInspect, &c, nil
+			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, dec.postInspect, &c, true, nil
 		case inspectEnqueue, inspectProbePaced:
 			if dec.enqueue != nil {
 				enq, eErr := dec.enqueue(ctx)
 				enq.reusedListPlan = true
-				return enq, dec.postInspect, nil, eErr
+				return enq, dec.postInspect, nil, true, eErr
 			}
 			dynCopy := dyn
 			t, eErr := b.EnqueueDynamicCache(ctx, download.DynamicEnqueueRequest{
@@ -1308,21 +1350,21 @@ func (b *Backend) executeMatchedQualityRecheckItem(
 				Source:    "queue",
 			})
 			if eErr != nil {
-				return queueEnqueued{}, dec.postInspect, nil, eErr
+				return queueEnqueued{}, dec.postInspect, nil, true, eErr
 			}
 			return queueEnqueued{
 				taskIDs:        []string{t.TaskID},
 				itemKey:        firstNonEmpty(t.ItemKey, meta.ItemKey),
 				title:          trimQueueSummaryTitle(firstNonEmpty(t.Title, dynCopy.Title, meta.Title)),
 				reusedListPlan: true,
-			}, dec.postInspect, nil, nil
+			}, dec.postInspect, nil, true, nil
 		default:
-			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, dec.postInspect, nil, nil
+			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, dec.postInspect, nil, dec.qualityChecked, nil
 		}
 
 	case site.Douyin:
 		if match.douyin == nil {
-			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, nil, nil, nil
+			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, nil, nil, false, nil
 		}
 		detail := match.douyin
 		forUID := itemAuthorUIDString(meta)
@@ -1335,7 +1377,7 @@ func (b *Backend) executeMatchedQualityRecheckItem(
 		switch dec.action {
 		case inspectConflict:
 			c := dec.conflict
-			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, dec.postInspect, &c, nil
+			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, dec.postInspect, &c, true, nil
 		case inspectEnqueue, inspectProbePaced:
 			var planPtr *download.WorkDownloadPlan
 			if built, bErr := b.buildDouyinWorkPlanFromDetail(ctx, detail, b.currentWorkPlanOptions()); bErr == nil {
@@ -1343,32 +1385,32 @@ func (b *Backend) executeMatchedQualityRecheckItem(
 			}
 			t, reused, eErr := b.enqueueDouyinWorkWithPlanInfo(ctx, meta.RawID, "queue", forUID, forName, planPtr)
 			if eErr != nil {
-				return queueEnqueued{}, dec.postInspect, nil, eErr
+				return queueEnqueued{}, dec.postInspect, nil, true, eErr
 			}
 			return queueEnqueued{
 				taskIDs:        []string{t.TaskID},
 				itemKey:        firstNonEmpty(t.ItemKey, meta.ItemKey),
 				title:          trimQueueSummaryTitle(firstNonEmpty(t.Title, detail.Title, meta.Title)),
 				reusedListPlan: reused,
-			}, dec.postInspect, nil, nil
+			}, dec.postInspect, nil, true, nil
 		default:
-			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, dec.postInspect, nil, nil
+			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, dec.postInspect, nil, dec.qualityChecked, nil
 		}
 
 	case site.Weibo:
 		if match.weibo == nil {
-			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, nil, nil, nil
+			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, nil, nil, false, nil
 		}
 		post := match.weibo
 		dec := b.inspectWeiboCachedPostDeferred(*post, meta, origin)
 		switch dec.action {
 		case inspectConflict:
 			c := dec.conflict
-			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, dec.postInspect, &c, nil
+			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, dec.postInspect, &c, true, nil
 		case inspectEnqueue, inspectProbePaced:
 			built, bErr := b.buildWeiboWorkPlanFromPost(post)
 			if bErr != nil {
-				return queueEnqueued{}, dec.postInspect, nil, bErr
+				return queueEnqueued{}, dec.postInspect, nil, true, bErr
 			}
 			var viaCopy *library.ItemVia
 			if meta.Via != nil {
@@ -1377,28 +1419,28 @@ func (b *Backend) executeMatchedQualityRecheckItem(
 			}
 			t, reused, eErr := b.enqueueWeiboPostWithSourceInfo(ctx, meta.RawID, "queue", viaCopy, &built)
 			if eErr != nil {
-				return queueEnqueued{}, dec.postInspect, nil, eErr
+				return queueEnqueued{}, dec.postInspect, nil, true, eErr
 			}
 			return queueEnqueued{
 				taskIDs:        []string{t.TaskID},
 				itemKey:        firstNonEmpty(t.ItemKey, meta.ItemKey),
 				title:          trimQueueSummaryTitle(firstNonEmpty(t.Title, post.Text, meta.Title)),
 				reusedListPlan: reused,
-			}, dec.postInspect, nil, nil
+			}, dec.postInspect, nil, true, nil
 		default:
-			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, dec.postInspect, nil, nil
+			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, dec.postInspect, nil, dec.qualityChecked, nil
 		}
 
 	case site.X:
 		if match.xPost == nil {
-			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, nil, nil, nil
+			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, nil, nil, false, nil
 		}
 		post := match.xPost
 		dec := b.inspectXCachedPostDeferred(*post, meta, origin)
 		switch dec.action {
 		case inspectConflict:
 			c := dec.conflict
-			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, dec.postInspect, &c, nil
+			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, dec.postInspect, &c, true, nil
 		case inspectEnqueue, inspectProbePaced:
 			var planPtr *download.WorkDownloadPlan
 			if built, bErr := b.buildXWorkPlanFromPost(post); bErr == nil {
@@ -1411,19 +1453,19 @@ func (b *Backend) executeMatchedQualityRecheckItem(
 			}
 			t, reused, eErr := b.enqueueXPostWithSourceInfo(ctx, meta.RawID, "queue", viaCopy, planPtr)
 			if eErr != nil {
-				return queueEnqueued{}, dec.postInspect, nil, eErr
+				return queueEnqueued{}, dec.postInspect, nil, true, eErr
 			}
 			return queueEnqueued{
 				taskIDs:        []string{t.TaskID},
 				itemKey:        firstNonEmpty(t.ItemKey, meta.ItemKey),
 				title:          trimQueueSummaryTitle(firstNonEmpty(t.Title, post.Text, meta.Title)),
 				reusedListPlan: reused,
-			}, dec.postInspect, nil, nil
+			}, dec.postInspect, nil, true, nil
 		default:
-			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, dec.postInspect, nil, nil
+			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, dec.postInspect, nil, dec.qualityChecked, nil
 		}
 	}
-	return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, nil, nil, nil
+	return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, nil, nil, false, nil
 }
 
 func (b *Backend) executeOneQualityRecheckItem(
@@ -1597,37 +1639,44 @@ func (b *Backend) executeOneQualityRecheckItem(
 			if meta.DouyinVideo != nil {
 				localOID := metaVideoMediaID(meta)
 				remoteOID := library.SanitizeMediaToken(firstNonEmpty(vr.Video.ObjectID, vr.ObjectID))
+				var remoteAssets []string
+				if remoteOID != "" {
+					remoteAssets = []string{remoteOID}
+				}
+				fp := download.WorkConflictFingerprint("weibo", "video", oid, remoteAssets, 0, 0, vr.Video.DurationSec, vr.Title)
 				if localOID != "" && library.MediaIDsConflict("weibo", localOID, remoteOID) {
 					c := cacheConflictRecord{
-						ItemKey:       meta.ItemKey,
-						Site:          "weibo",
-						Kind:          meta.Kind,
-						TargetID:      oid,
-						AuthorUID:     firstNonEmpty(vr.AuthorUID, itemAuthorUIDString(meta)),
-						AuthorName:    firstNonEmpty(vr.AuthorName, meta.Author.Name),
-						Title:         firstNonEmpty(vr.Title, meta.Title, oid),
-						Origin:        firstNonEmpty(origin, "cache_queue"),
-						ReasonKind:    ConflictReasonMedia,
-						LocalSummary:  summarizeLocalItem(meta),
-						RemoteSummary: "源站微博视频对象已替换",
-						Via:           viaCopy,
+						ItemKey:           meta.ItemKey,
+						Site:              "weibo",
+						Kind:              meta.Kind,
+						TargetID:          oid,
+						AuthorUID:         firstNonEmpty(vr.AuthorUID, itemAuthorUIDString(meta)),
+						AuthorName:        firstNonEmpty(vr.AuthorName, meta.Author.Name),
+						Title:             firstNonEmpty(vr.Title, meta.Title, oid),
+						Origin:            firstNonEmpty(origin, "cache_queue"),
+						ReasonKind:        ConflictReasonMedia,
+						LocalSummary:      summarizeLocalItem(meta),
+						RemoteSummary:     "源站微博视频对象已替换",
+						RemoteFingerprint: fp,
+						Via:               viaCopy,
 					}
 					return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true}, nil, &c, nil
 				}
 				if meta.Duration > 0 && vr.Video.DurationSec > 0 && durationDiffExceeds(meta.Duration, vr.Video.DurationSec) {
 					c := cacheConflictRecord{
-						ItemKey:       meta.ItemKey,
-						Site:          "weibo",
-						Kind:          meta.Kind,
-						TargetID:      oid,
-						AuthorUID:     firstNonEmpty(vr.AuthorUID, itemAuthorUIDString(meta)),
-						AuthorName:    firstNonEmpty(vr.AuthorName, meta.Author.Name),
-						Title:         firstNonEmpty(vr.Title, meta.Title, oid),
-						Origin:        firstNonEmpty(origin, "cache_queue"),
-						ReasonKind:    ConflictReasonMedia,
-						LocalSummary:  summarizeLocalItem(meta),
-						RemoteSummary: fmt.Sprintf("源站微博视频时长变更为 %d 秒", vr.Video.DurationSec),
-						Via:           viaCopy,
+						ItemKey:           meta.ItemKey,
+						Site:              "weibo",
+						Kind:              meta.Kind,
+						TargetID:          oid,
+						AuthorUID:         firstNonEmpty(vr.AuthorUID, itemAuthorUIDString(meta)),
+						AuthorName:        firstNonEmpty(vr.AuthorName, meta.Author.Name),
+						Title:             firstNonEmpty(vr.Title, meta.Title, oid),
+						Origin:            firstNonEmpty(origin, "cache_queue"),
+						ReasonKind:        ConflictReasonMedia,
+						LocalSummary:      summarizeLocalItem(meta),
+						RemoteSummary:     fmt.Sprintf("源站微博视频时长变更为 %d 秒", vr.Video.DurationSec),
+						RemoteFingerprint: fp,
+						Via:               viaCopy,
 					}
 					return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true}, nil, &c, nil
 				}

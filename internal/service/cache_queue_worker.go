@@ -126,7 +126,20 @@ func (m *cacheQueueManager) Start(ctx context.Context) {
 			if e.rec.Site != string(sid) || !isUnfinishedQueueStatus(e.rec.Status) {
 				continue
 			}
-			if e.rec.Status == CacheQueuePaused && e.rec.PauseReason == "user" {
+			if e.rec.Status == CacheQueuePaused && (e.rec.PauseReason == "user" || e.rec.PauseReason == "setting_disabled") {
+				continue
+			}
+			if isQualityRecheckRecord(e.rec) && e.rec.Origin == CacheQueueOriginDelayedRecheck &&
+				m.b != nil && m.b.settings != nil && !m.b.GetSettings().DelayedQualityRecheck {
+				if e.rec.Status != CacheQueuePaused || e.rec.PauseReason != "setting_disabled" {
+					e.rec.Status = CacheQueuePaused
+					e.rec.PauseReason = "setting_disabled"
+					e.rec.StopReason = "已在设置中关闭新缓存条目延迟复查画质"
+					e.rec.NextRunAt = ""
+					e.rec.UpdatedAt = now.Format(time.RFC3339)
+					e.rt.resumePendingDownloads = len(e.rec.ActiveDownloadIDs) > 0
+					changed = true
+				}
 				continue
 			}
 			if !loggedIn && !isWeiboBackfillRecord(e.rec) && !isBilibiliOfflineAudioPhase(e.rec) {
@@ -253,7 +266,7 @@ func (m *cacheQueueManager) pauseForSite(siteID site.ID, reasonCode, reasonMsg s
 		if e.rec.Site != string(siteID) || !isUnfinishedQueueStatus(e.rec.Status) {
 			continue
 		}
-		if e.rec.Status == CacheQueuePaused && e.rec.PauseReason == "user" {
+		if e.rec.Status == CacheQueuePaused && (e.rec.PauseReason == "user" || e.rec.PauseReason == "setting_disabled") {
 			continue
 		}
 		if e.rt.stepCancel != nil {
