@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/chialecode/trace/internal/storage"
 )
@@ -192,5 +193,63 @@ func TestForwardVideoBelongsToForwarderNotUploaderInLibrary(t *testing.T) {
 	}
 	if counts["bilibili:9999"] != 0 {
 		t.Fatalf("CountCachedWorks(uploader) = %d, want 0", counts["bilibili:9999"])
+	}
+}
+
+func TestRecentAppClosedLiveAuthors(t *testing.T) {
+	tmp := t.TempDir()
+	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store, err := OpenWithDataDir(db, filepath.Join(tmp, "cache"), tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 5, 14, 0, 0, 0, time.UTC)
+	saveLive := func(siteID, uid, roomID string, pubTs int64, stopReason string, endedAt time.Time) {
+		t.Helper()
+		dir := filepath.Join(store.CacheDir(), siteID, uid, "lives", SanitizeFileName(roomID))
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.SaveItem(dir, ItemMetadata{
+			Version: 1,
+			ID:      "live:" + roomID,
+			Site:    siteID,
+			Kind:    "live",
+			Status:  "complete",
+			Title:   roomID,
+			PubTs:   pubTs,
+			Author:  ItemAuthor{Site: siteID, UID: uid, Name: uid},
+			Live: &LiveRecordingInfo{
+				RoomIDStr:  roomID,
+				LiveSince:  pubTs,
+				StartedAt:  time.Unix(pubTs, 0).UTC().Format(time.RFC3339),
+				EndedAt:    endedAt.UTC().Format(time.RFC3339),
+				StopReason: stopReason,
+			},
+		}); err != nil {
+			t.Fatalf("SaveItem %s: %v", roomID, err)
+		}
+	}
+
+	saveLive("douyin", "MS4wLjABAAAA_SYNTH_A", "7001", now.Add(-20*time.Minute).Unix(), "app_closed", now.Add(-3*time.Minute))
+	saveLive("douyin", "MS4wLjABAAAA_SYNTH_B", "7002", now.Add(-40*time.Minute).Unix(), "app_closed", now.Add(-45*time.Minute))
+	saveLive("douyin", "MS4wLjABAAAA_SYNTH_C", "7003", now.Add(-15*time.Minute).Unix(), "user_stop", now.Add(-2*time.Minute))
+	saveLive("douyin", "MS4wLjABAAAA_SYNTH_D", "7004", now.Add(-30*time.Minute).Unix(), "app_closed", now.Add(-10*time.Minute))
+	saveLive("douyin", "MS4wLjABAAAA_SYNTH_D", "7005", now.Add(-10*time.Minute).Unix(), "ended", now.Add(-1*time.Minute))
+	saveLive("bilibili", "12345", "8001:100", now.Add(-10*time.Minute).Unix(), "app_closed", now.Add(-2*time.Minute))
+
+	got, err := store.RecentAppClosedLiveAuthors("douyin", now.Add(-30*time.Minute))
+	if err != nil {
+		t.Fatalf("RecentAppClosedLiveAuthors: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("got %+v, want only MS4wLjABAAAA_SYNTH_A", got)
+	}
+	if !got["MS4wLjABAAAA_SYNTH_A"].Equal(now.Add(-3 * time.Minute)) {
+		t.Fatalf("MS4wLjABAAAA_SYNTH_A endedAt = %v, want %v", got["MS4wLjABAAAA_SYNTH_A"], now.Add(-3*time.Minute))
 	}
 }

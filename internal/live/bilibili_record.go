@@ -144,15 +144,25 @@ func (m *Manager) StartRecording(ctx context.Context, roomOrShortID int64) (Room
 	if meta.Live == nil {
 		meta.Live = &library.LiveRecordingInfo{RoomID: st.RoomID, LiveSince: st.LiveSince, StartedAt: now.Format(time.RFC3339)}
 	}
+	priorStopReason := meta.Live.StopReason
 	var resumedSeqAt time.Time
-	if ts, parseErr := time.Parse(time.RFC3339Nano, meta.Live.LastSequenceAt); parseErr == nil && !ts.IsZero() {
-		resumedSeqAt = ts.UTC()
-	} else if ts, parseErr := time.Parse(time.RFC3339, meta.Live.EndedAt); parseErr == nil && !ts.IsZero() {
-		resumedSeqAt = ts.UTC()
-	} else if ts, parseErr := time.Parse(time.RFC3339, meta.Live.StartedAt); parseErr == nil && !ts.IsZero() {
-		resumedSeqAt = ts.UTC()
-	} else if st.LiveSince > 0 {
-		resumedSeqAt = time.Unix(st.LiveSince, 0).UTC()
+	if priorStopReason == "user_stop" {
+		// User manually stopped the recording and later resumed the same broadcast:
+		// clear the prior HLS sequence baseline so the manual pause interval is
+		// never falsely reported as lost_segments.
+		meta.Live.LastSequence = 0
+		meta.Live.HasSequence = false
+		meta.Live.LastSequenceAt = ""
+	} else {
+		if ts, parseErr := time.Parse(time.RFC3339Nano, meta.Live.LastSequenceAt); parseErr == nil && !ts.IsZero() {
+			resumedSeqAt = ts.UTC()
+		} else if ts, parseErr := time.Parse(time.RFC3339, meta.Live.EndedAt); parseErr == nil && !ts.IsZero() {
+			resumedSeqAt = ts.UTC()
+		} else if ts, parseErr := time.Parse(time.RFC3339, meta.Live.StartedAt); parseErr == nil && !ts.IsZero() {
+			resumedSeqAt = ts.UTC()
+		} else if st.LiveSince > 0 {
+			resumedSeqAt = time.Unix(st.LiveSince, 0).UTC()
+		}
 	}
 	meta.Live.EndedAt, meta.Live.StopReason = "", ""
 	meta.Live.Quality = playSel.Quality

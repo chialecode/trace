@@ -176,17 +176,21 @@ func (m *Manager) syncSessionRoomStateLocked(sess *recordSession) (RoomState, bo
 	case string(site.Douyin):
 		st, ok := m.douyinStates[sess.stateKey]
 		if !ok {
-			return RoomState{}, false
+			if m.douyinSessions[sess.roomIDStr] != sess || sess.stateKey == "" {
+				return RoomState{}, false
+			}
 		}
+		m.populateDouyinStateIdentityLocked(&st, sess)
 		st = m.hydrateDouyinStateLocked(st)
 		m.douyinStates[sess.stateKey] = st
 		return st, true
 	case "", string(site.Bilibili):
 		st, ok := m.states[sess.roomID]
 		if !ok {
-			return RoomState{}, false
+			if m.sessions[sess.roomID] != sess || sess.roomID <= 0 {
+				return RoomState{}, false
+			}
 		}
-		m.normalizeBilibiliRoomStateLocked(&st)
 		m.hydrateBilibiliStateFromSessionLocked(&st, sess)
 		m.states[sess.roomID] = st
 		return st, true

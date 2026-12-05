@@ -1,13 +1,24 @@
 package service
 
 import (
+	"bytes"
+	"context"
 	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/mp4ff/mp4"
 	"github.com/chialecode/trace/internal/appdirs"
+	"github.com/chialecode/trace/internal/download"
+	"github.com/chialecode/trace/internal/library"
+	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -121,5 +132,135 @@ func TestPauseForExitKeepsTasksPausedForRestart(t *testing.T) {
 	}
 	if tasks, _ := b.ActiveWork(); tasks != 0 {
 		t.Fatalf("active tasks after exit: %d", tasks)
+	}
+}
+
+func TestPauseForExitStopsLiveRecordingsWithAppClosed(t *testing.T) {
+	const (
+		roomID    int64 = 93001
+		uid       int64 = 23001
+		liveSince int64 = 1796521000
+	)
+	vM4S, err := download.BuildSyntheticVideoM4S(30, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := mp4.DecodeFile(bytes.NewReader(vM4S), mp4.WithDecodeFlags(mp4.DecStartOnMoof))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var initBuf, fragBuf bytes.Buffer
+	_ = parsed.Init.Encode(&initBuf)
+	_ = parsed.Segments[0].Fragments[0].Encode(&fragBuf)
+	initBytes := initBuf.Bytes()
+	fragBytes := fragBuf.Bytes()
+
+	var srvURL string
+	var segHits atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/room/v1/Room/room_init", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{"room_id": roomID, "uid": uid, "live_status": 1, "live_time": liveSince},
+		})
+	})
+	mux.HandleFunc("/room/v1/Room/get_status_info_by_uids", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				fmt.Sprint(uid): map[string]any{
+					"uid":         uid,
+					"room_id":     roomID,
+					"uname":       "SynthExitService",
+					"title":       "SynthExitServiceRoom",
+					"live_status": 1,
+					"live_time":   liveSince,
+				},
+			},
+		})
+	})
+	mux.HandleFunc("/xlive/web-room/v2/index/getRoomPlayInfo", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"room_id":     roomID,
+				"uid":         uid,
+				"live_status": 1,
+				"playurl_info": map[string]any{"playurl": map[string]any{"stream": []map[string]any{{
+					"protocol_name": "http_hls",
+					"format": []map[string]any{{"format_name": "fmp4", "codec": []map[string]any{{
+						"codec_name": "avc", "current_qn": 10000, "base_url": "/hls/index.m3u8",
+						"url_info": []map[string]any{{"host": srvURL, "extra": ""}},
+					}}}},
+				}}}},
+			},
+		})
+	})
+	mux.HandleFunc("/hls/index.m3u8", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-MAP:URI=\"/hls/init.mp4\"\n#EXTINF:1.0,\n/hls/seg1.m4s\n"))
+	})
+	mux.HandleFunc("/hls/init.mp4", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(initBytes) })
+	mux.HandleFunc("/hls/seg1.m4s", func(w http.ResponseWriter, r *http.Request) {
+		segHits.Add(1)
+		_, _ = w.Write(fragBytes)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	srvURL = srv.URL
+
+	loc := testLocations(t)
+	b, err := NewBackend(Options{
+		Locations:        loc,
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+		BilibiliOpts: bilibili.ClientOptions{
+			Endpoints: bilibili.Endpoints{
+				APIBase:     srv.URL,
+				LiveAPIBase: srv.URL,
+				LiveWebBase: srv.URL,
+			},
+			PacingInterval: -1,
+			AllowLocalhost: true,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+
+	seedBiliLogin(t, b)
+	if _, err := b.live.StartRecording(context.Background(), roomID); err != nil {
+		t.Fatalf("StartRecording: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if segHits.Load() > 0 {
+			if pv, ok := b.live.RecordingPreview(fmt.Sprint(roomID)); ok && pv.PartReady {
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if _, recs := b.ActiveWork(); recs != 1 {
+		t.Fatalf("ActiveWork recordings = %d, want 1", recs)
+	}
+
+	if !b.ExitGracefully(5 * time.Second) {
+		t.Fatal("ExitGracefully returned false")
+	}
+	if _, recs := b.ActiveWork(); recs != 0 {
+		t.Fatalf("ActiveWork recordings after exit = %d, want 0", recs)
+	}
+
+	itemKey := library.CanonicalItemKey("bilibili", "live", fmt.Sprintf("%d:%d", roomID, liveSince))
+	meta, ok, err := b.lib.GetItem(itemKey)
+	if err != nil || !ok || meta.Live == nil {
+		t.Fatalf("GetItem after exit: ok=%v err=%v", ok, err)
+	}
+	if meta.Live.StopReason != "app_closed" {
+		t.Fatalf("StopReason after PauseForExit/ExitGracefully = %q, want app_closed", meta.Live.StopReason)
+	}
+	if len(meta.Live.Segments) != 1 || meta.Live.Segments[0].File != "part-001.mp4" {
+		t.Fatalf("segments after exit = %+v, want [part-001.mp4]", meta.Live.Segments)
 	}
 }
