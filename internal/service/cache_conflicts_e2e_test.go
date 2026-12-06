@@ -152,7 +152,6 @@ func TestFullPipelineConflictKeepBothArchiveMixedReuseAndUpgradeProtection(t *te
 	curSet.Download.SaveCover = false
 	curSet.Download.SaveSubtitles = false
 	curSet.Download.SaveDanmaku = true
-	curSet.Download.MultiPart = "all"
 	if _, err := b.UpdateSettings(curSet); err != nil {
 		t.Fatal(err)
 	}

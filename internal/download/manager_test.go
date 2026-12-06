@@ -86,7 +86,6 @@ func TestEnqueueMultiPartVideoDedupesVideoDetailAndConsumesCachedPlayPlan(t *tes
 	mgr.mu.Lock()
 	cfg := mgr.dlSettings
 	mgr.mu.Unlock()
-	cfg.MultiPart = "all"
 	cfg.SaveDanmaku = false
 	cfg.SaveSubtitles = false
 	cfg.SaveCover = false
@@ -223,7 +222,6 @@ func TestExecuteUpgradeMultiPartVideoCallsVideoDetailOnce(t *testing.T) {
 	mgr.mu.Lock()
 	cfg := mgr.dlSettings
 	mgr.mu.Unlock()
-	cfg.MultiPart = "all"
 	cfg.SaveDanmaku = false
 	cfg.SaveSubtitles = false
 	cfg.SaveCover = false
@@ -327,7 +325,6 @@ func TestEnqueueDynamicReusesItemAndDedupesLinkedVideoDetail(t *testing.T) {
 	mgr.mu.Lock()
 	cfg := mgr.dlSettings
 	mgr.mu.Unlock()
-	cfg.MultiPart = "all"
 	cfg.SaveDanmaku = false
 	cfg.SaveSubtitles = false
 	cfg.SaveCover = false

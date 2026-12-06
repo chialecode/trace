@@ -85,7 +85,6 @@ type SnapshotSettings struct {
 	VideoQuality         string                                `json:"videoQuality,omitempty"`
 	CodecOrder           []string                              `json:"codecOrder,omitempty"`
 	AudioQuality         string                                `json:"audioQuality,omitempty"`
-	MultiPart            string                                `json:"multiPart,omitempty"`
 	Concurrency          int                                   `json:"concurrency,omitempty"`
 	Danmaku              bool                                  `json:"danmaku"`
 	Subtitles            bool                                  `json:"subtitles"`

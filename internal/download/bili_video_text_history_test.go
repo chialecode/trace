@@ -95,7 +95,6 @@ func TestBilibiliVideoRecacheSupplementAndForceOverwritePreserveTextHistory(t *t
 	mgr.mu.Lock()
 	cfg := mgr.dlSettings
 	mgr.mu.Unlock()
-	cfg.MultiPart = "all"
 	cfg.SaveDanmaku = false
 	cfg.SaveSubtitles = false
 	cfg.SaveCover = false

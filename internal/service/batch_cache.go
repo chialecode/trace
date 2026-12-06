@@ -475,7 +475,7 @@ func (b *Backend) videoItemQueueCandidate(v bilibili.UserVideoItem, forMid int64
 			}
 			var nextParts []queuePartEnqueuer
 			var pendingPages []int
-			if len(vd.Pages) > 1 && b.GetSettings().Download.MultiPart != "first" {
+			if len(vd.Pages) > 1 {
 				for _, vp := range vd.Pages[1:] {
 					pageNum := vp.Page
 					pendingPages = append(pendingPages, pageNum)

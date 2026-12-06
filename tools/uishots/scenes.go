@@ -1054,8 +1054,10 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				app.SettingsCategory = "download"
 				app.Navigate(ui.RouteSettings)
 			},
-			RequiredTexts:  []string{"微博同时保存无水印版"},
-			RequiredLabels: []string{"开关微博图片去水印"},
+			RequiredTexts:   []string{"微博同时保存无水印版"},
+			RequiredLabels:  []string{"开关微博图片去水印"},
+			ForbiddenLabels: []string{"选择多P策略"},
+			ForbiddenTexts:  []string{"多 P 视频", "只缓存第 1 P"},
 		},
 		{
 			Name: "settings-subscription",

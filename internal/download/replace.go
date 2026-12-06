@@ -1836,9 +1836,6 @@ func (m *Manager) executeBilibiliVideoConflictReplace(
 			}
 			continue
 		}
-		if cfg.MultiPart == "first" && vp.Page != 1 {
-			continue
-		}
 		targetPages = append(targetPages, vp)
 	}
 	if len(targetPages) == 0 {

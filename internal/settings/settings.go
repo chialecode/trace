@@ -30,7 +30,6 @@ type Settings struct {
 	VideoQuality          string               `json:"videoQuality"`
 	CodecOrder            []string             `json:"codecOrder"`
 	AudioQuality          string               `json:"audioQuality"`
-	MultiPart             string               `json:"multiPart"`
 	Concurrency           int                  `json:"concurrency"`
 	UpgradeCheckOnOpen    bool                 `json:"upgradeCheckOnOpen"`
 	DelayedQualityRecheck bool                 `json:"delayedQualityRecheck"`
@@ -115,7 +114,6 @@ type UpdateSettings struct {
 type DownloadSettings struct {
 	VideoQuality        string   `json:"videoQuality,omitempty"`
 	CodecOrder          []string `json:"codecOrder,omitempty"`
-	MultiPart           string   `json:"multiPart,omitempty"`
 	IncludeAI           bool     `json:"includeAI"`
 	MaxConcurrentTasks  int      `json:"maxConcurrentTasks"`
 	PreferredVideoCodec string   `json:"preferredVideoCodec"`
@@ -168,7 +166,6 @@ func Default(defaultCacheDir string) Settings {
 		VideoQuality:          "best",
 		CodecOrder:            []string{"avc", "av1", "hevc"},
 		AudioQuality:          "best",
-		MultiPart:             "all",
 		Concurrency:           2,
 		UpgradeCheckOnOpen:    true,
 		DelayedQualityRecheck: true,
@@ -187,7 +184,7 @@ func Default(defaultCacheDir string) Settings {
 			SubtitleLang:   "zh-CN",
 		},
 		CloseAction: "tray",
-		Download: DownloadSettings{VideoQuality: "best", MultiPart: "all", IncludeAI: true,
+		Download: DownloadSettings{VideoQuality: "best", IncludeAI: true,
 			MaxConcurrentTasks:  2,
 			PreferredVideoCodec: "avc",
 			PreferLosslessAudio: true,
@@ -270,17 +267,6 @@ func Normalize(s Settings, defaultCacheDir string) (Settings, error) {
 	if s.AudioQuality == "192k" {
 		s.Download.PreferLosslessAudio = false
 		s.Download.PreferDolbyAudio = false
-	}
-
-	// MultiPart ("all", "first")
-	mp := strings.ToLower(strings.TrimSpace(s.MultiPart))
-	switch mp {
-	case "all", "first":
-		s.MultiPart = mp
-	case "":
-		s.MultiPart = "all"
-	default:
-		return s, fmt.Errorf("settings: invalid multiPart %q", s.MultiPart)
 	}
 
 	// Concurrency (1..4) and Download.MaxConcurrentTasks
@@ -525,7 +511,6 @@ func Normalize(s Settings, defaultCacheDir string) (Settings, error) {
 
 	s.Download.VideoQuality = s.VideoQuality
 	s.Download.CodecOrder = append([]string(nil), s.CodecOrder...)
-	s.Download.MultiPart = s.MultiPart
 	s.Download.IncludeAI = s.AISubtitles
 
 	return s, nil
