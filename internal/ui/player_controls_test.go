@@ -778,3 +778,193 @@ func TestPlayerBottomToolbarAndPopoversNoOverflowAcrossResponsiveWidths(t *testi
 		}
 	}
 }
+
+func TestPlayerFirstFrameSpaceTogglesPlaybackWithoutClosingBackdrop(t *testing.T) {
+	// 1. Direct non-fullscreen overlay open: first frame focuses video canvas instead of
+	//    mediaBackdrop, so immediately pressing Space toggles play/pause without closing.
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+	setupSynthPlayerOverlay(t, app, 30*time.Second)
+	app.PlayerOverlay.Fullscreen = false
+	app.player.Play()
+
+	tt := ui.NewTester(app.View, 1280, 860)
+	tt.Frame()
+	tt.Key(0, ui.KeySpace)
+	if !app.PlayerOverlay.Open {
+		t.Fatal("pressing Space on first frame closed the non-fullscreen player via mediaBackdrop")
+	}
+	if app.player.IsPlaying() {
+		t.Fatal("first-frame Space did not pause playback")
+	}
+	tt.Key(0, ui.KeySpace)
+	if !app.PlayerOverlay.Open || !app.player.IsPlaying() {
+		t.Fatalf("second Space did not resume playback: open=%v playing=%v", app.PlayerOverlay.Open, app.player.IsPlaying())
+	}
+
+	// 2. Full OpenPlayerOverlay path (openPlayerSegmentAt async load -> ready):
+	//    non-fullscreen first Space toggles pause without closing via mediaBackdrop.
+	app2, _, cleanup2 := newTestUIApp(t)
+	defer cleanup2()
+	if _, err := app2.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
+		t.Fatal(err)
+	}
+	app2.CompleteLogin()
+	multiP, _ := seedMultiPAndLiveItems(t, app2)
+	posted := make(chan func(), 16)
+	app2.dispatch = func(fn func()) { posted <- fn }
+	app2.OpenPlayerOverlay(multiP)
+
+	tt2 := ui.NewTester(app2.View, 1280, 860)
+	tt2.Frame()
+	deadline := time.After(5 * time.Second)
+	for app2.PlayerOverlay.Loading {
+		select {
+		case fn := <-posted:
+			fn()
+		case <-deadline:
+			t.Fatal("timed out waiting for OpenPlayerOverlay load")
+		}
+	}
+	tt2.Frame()
+	wasPlaying := app2.player.IsPlaying()
+	tt2.Key(0, ui.KeySpace)
+	if !app2.PlayerOverlay.Open {
+		t.Fatal("pressing Space immediately after OpenPlayerOverlay closed the player")
+	}
+	if app2.player.IsPlaying() == wasPlaying {
+		t.Fatalf("Space after OpenPlayerOverlay did not toggle playback (was %v)", wasPlaying)
+	}
+}
+
+func TestPlayerPopoverToggleCloseReturnsFocusForSpacePlayback(t *testing.T) {
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+	setupSynthPlayerOverlay(t, app, 30*time.Second)
+	app.player.SetSubtitles([]player.SubtitleTrack{
+		{Lang: "zh-CN", Cues: []player.SubtitleCue{{StartSec: 0, EndSec: 5, Text: "字幕"}}},
+	})
+	app.PlayerOverlay.SubtitleOptions = []string{"关闭", "zh-CN"}
+	app.PlayerOverlay.Segments = []string{"P01.mp4", "P02.mp4"}
+	app.PlayerOverlay.SegmentKind = "part"
+	app.PlayerOverlay.SegmentItems = []PlayerSegmentItem{
+		{File: "P01.mp4", Kind: "part", Number: 1, Label: "P1", Title: "第一集", DurationSec: 30},
+		{File: "P02.mp4", Kind: "part", Number: 2, Label: "P2", Title: "第二集", DurationSec: 30},
+	}
+	app.player.Play()
+
+	tt := ui.NewTester(app.View, 1280, 860)
+	tt.Frame()
+
+	for _, btnLabel := range []string{
+		"播放器选集分段",
+		"播放器倍速",
+		"播放器字幕快捷按钮",
+		"播放器音量",
+		"播放器更多菜单",
+	} {
+		// First click opens popover; second click closes it and returns focus to video canvas.
+		if err := tt.Click(btnLabel); err != nil {
+			t.Fatalf("open %q: %v", btnLabel, err)
+		}
+		if !app.hasAnyPlayerPopoverOpen() {
+			t.Fatalf("%q did not open a popover", btnLabel)
+		}
+		if err := tt.Click(btnLabel); err != nil {
+			t.Fatalf("close %q: %v", btnLabel, err)
+		}
+		if app.hasAnyPlayerPopoverOpen() {
+			t.Fatalf("second click on %q did not close popover", btnLabel)
+		}
+		beforePlaying := app.player.IsPlaying()
+		tt.Key(0, ui.KeySpace)
+		if !app.PlayerOverlay.Open {
+			t.Fatalf("Space after closing %q closed player overlay", btnLabel)
+		}
+		if app.hasAnyPlayerPopoverOpen() {
+			t.Fatalf("Space after closing %q reopened popover instead of toggling playback", btnLabel)
+		}
+		if app.player.IsPlaying() == beforePlaying {
+			t.Fatalf("Space after closing %q did not toggle playback (was %v)", btnLabel, beforePlaying)
+		}
+	}
+
+	// Dismissing the segments popover by clicking the currently active segment row also returns focus.
+	if err := tt.Click("播放器选集分段"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("选择分段 1"); err != nil {
+		t.Fatal(err)
+	}
+	if app.PlayerOverlay.SegmentsMenuOpen {
+		t.Fatal("clicking current segment row did not close segments popover")
+	}
+	beforePlaying := app.player.IsPlaying()
+	tt.Key(0, ui.KeySpace)
+	if !app.PlayerOverlay.Open || app.PlayerOverlay.SegmentsMenuOpen || app.player.IsPlaying() == beforePlaying {
+		t.Fatalf("Space after closing segments popover via current row failed: open=%v segOpen=%v playing=%v (was %v)",
+			app.PlayerOverlay.Open, app.PlayerOverlay.SegmentsMenuOpen, app.player.IsPlaying(), beforePlaying)
+	}
+}
+
+func TestPlayerSeekBarPointerDragAndClickReturnFocusForRightArrowAnd3xBoost(t *testing.T) {
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+	setupSynthPlayerOverlay(t, app, 60*time.Second)
+	app.setPlayerSpeed(1.0, false)
+	app.PlayerOverlay.Volume = 0.5
+	app.applyPlayerVolume(0.5, false)
+	app.player.Play()
+
+	tt := ui.NewTester(app.View, 1280, 860)
+	tt.Frame()
+
+	slider, ok := tt.Find("播放进度条")
+	if !ok {
+		t.Fatal("missing 播放进度条")
+	}
+	midY := slider.Y + slider.H*0.5
+
+	// 1. Mouse drag on seek bar -> release commits seek and returns focus to video canvas.
+	tt.PressButton(0, slider.X+slider.W*0.2, midY)
+	tt.Move(slider.X+slider.W*0.4, midY)
+	tt.ReleaseButton(0, slider.X+slider.W*0.4, midY)
+
+	posAfterDrag := app.player.Snapshot(640, 360).PositionSec
+	if posAfterDrag < 18 || posAfterDrag > 30 {
+		t.Fatalf("seek bar drag did not land near 24s (40%% of 60s), got %.2fs", posAfterDrag)
+	}
+
+	// Short tap Right Arrow must seek +5s (not slider's 1% step = 0.6s).
+	tt.Key(0, ui.KeyRight)
+	posAfterRight := app.player.Snapshot(640, 360).PositionSec
+	if delta := posAfterRight - posAfterDrag; delta < 4.0 || delta > 6.5 {
+		t.Fatalf("short Right Arrow after seek drag moved %.2fs (want +5s; slider retained focus if ~0.6s)", delta)
+	}
+
+	// Long hold Right Arrow (>=280ms) must enter temporary 3.0x boost (not stolen by slider).
+	tt.KeyDown(ui.KeyRight)
+	tt.Advance(300 * time.Millisecond)
+	if !app.PlayerOverlay.SpeedBoostActive || app.player.Speed() != 3.0 {
+		t.Fatalf("long Right Arrow hold after seek drag did not enter 3.0x: boost=%v speed=%v",
+			app.PlayerOverlay.SpeedBoostActive, app.player.Speed())
+	}
+	tt.KeyUp(ui.KeyRight)
+	if app.PlayerOverlay.SpeedBoostActive || app.player.Speed() != 1.0 {
+		t.Fatalf("releasing Right Arrow after seek drag did not restore 1.0x: boost=%v speed=%v",
+			app.PlayerOverlay.SpeedBoostActive, app.player.Speed())
+	}
+
+	// 2. Single pointer click on seek bar also returns focus: Right seeks +5s and Up adjusts volume.
+	tt.ClickAt(slider.X+slider.W*0.25, midY)
+	posAfterClick := app.player.Snapshot(640, 360).PositionSec
+	tt.Key(0, ui.KeyRight)
+	if delta := app.player.Snapshot(640, 360).PositionSec - posAfterClick; delta < 4.0 || delta > 6.5 {
+		t.Fatalf("short Right Arrow after seek click moved %.2fs (want +5s)", delta)
+	}
+	volBefore := app.PlayerOverlay.Volume
+	tt.Key(0, ui.KeyUp)
+	if app.PlayerOverlay.Volume <= volBefore+0.02 {
+		t.Fatalf("Up Arrow after seek click did not adjust volume (was %.2f, now %.2f)", volBefore, app.PlayerOverlay.Volume)
+	}
+}

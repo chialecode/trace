@@ -287,6 +287,7 @@ func (a *App) renderPlayerOverlay(c *ui.Context, w, h float32) {
 	now := c.Now()
 	if a.PlayerOverlay.LastActiveAt.IsZero() {
 		a.PlayerOverlay.LastActiveAt = now
+		a.PlayerOverlay.focusCanvas = true
 	}
 
 	var snap player.StateSnapshot
@@ -544,6 +545,8 @@ func (a *App) renderPlayerOverlay(c *ui.Context, w, h float32) {
 				Background(ColorBlack).
 				Clip().
 				Children(func() {
+					var canvas ui.Element
+					hasCanvas := false
 					// Full-window dark video surface or decoder fallback
 					if a.PlayerOverlay.DecoderMissing {
 						ui.Column(c).Absolute().Top(0).Left(0).Size(w, h).Justify(ui.Center).AlignItems(ui.Center).Padding(32).Children(func() {
@@ -590,7 +593,8 @@ func (a *App) renderPlayerOverlay(c *ui.Context, w, h float32) {
 							}
 						})
 					} else {
-						canvas := ui.Box(c).
+						hasCanvas = true
+						canvas = ui.Box(c).
 							Label("播放画面").
 							Focusable().
 							HandleInput(func(ev ui.InputEvent) bool {
@@ -598,11 +602,11 @@ func (a *App) renderPlayerOverlay(c *ui.Context, w, h float32) {
 								case ui.InputPointerDown:
 									evNow := c.Now()
 									a.wakePlayerControls(evNow)
+									a.PlayerOverlay.focusCanvas = true
 									if a.hasAnyPlayerPopoverOpen() {
 										a.closePlayerPopovers()
 										return true
 									}
-									a.PlayerOverlay.focusCanvas = true
 									switch ev.Button {
 									case 0:
 										if ev.Clicks == 2 {
@@ -693,10 +697,6 @@ func (a *App) renderPlayerOverlay(c *ui.Context, w, h float32) {
 									})
 								}
 							})
-						if a.PlayerOverlay.focusCanvas {
-							a.PlayerOverlay.focusCanvas = false
-							canvas.Focus()
-						}
 					}
 
 					// Top-center 3.0x speed-hold badge or brief keyboard OSD (visible even when controls auto-hide).
@@ -851,6 +851,14 @@ func (a *App) renderPlayerOverlay(c *ui.Context, w, h float32) {
 						// Bottom full-width transparent immersive control dock.
 						a.renderPlayerBottomBar(c, w, now, snap, ready)
 					}
+
+					// Apply deferred canvas focus in the same frame so opening the player,
+					// dismissing a popover, or releasing a pointer drag on the seek bar
+					// immediately returns keyboard focus to the video surface.
+					if a.PlayerOverlay.focusCanvas && hasCanvas {
+						a.PlayerOverlay.focusCanvas = false
+						canvas.Focus()
+					}
 				})
 		})
 	})
@@ -889,10 +897,12 @@ func (a *App) renderPlayerPopovers(c *ui.Context, w, h, popoverBottom float32, n
 					ui.Row(c).Gap(6).Shrink(0).Children(func() {
 						if playerMenuRectButton(c, "", "上一段", "上一段", false, a.PlayerOverlay.Segment <= 0).Clicked() {
 							a.wakePlayerControls(now)
+							a.PlayerOverlay.focusCanvas = true
 							a.switchPlayerSegmentByIndex(a.PlayerOverlay.Segment - 1)
 						}
 						if playerMenuRectButton(c, "", "下一段", "下一段", false, a.PlayerOverlay.Segment+1 >= len(a.PlayerOverlay.Segments)).Clicked() {
 							a.wakePlayerControls(now)
+							a.PlayerOverlay.focusCanvas = true
 							a.switchPlayerSegmentByIndex(a.PlayerOverlay.Segment + 1)
 						}
 					})
@@ -967,6 +977,7 @@ func (a *App) renderPlayerPopovers(c *ui.Context, w, h, popoverBottom float32, n
 							})
 							if rowBtn.Clicked() {
 								a.wakePlayerControls(now)
+								a.PlayerOverlay.focusCanvas = true
 								if !isCurrent {
 									a.switchPlayerSegmentByIndex(idx)
 								} else {
@@ -1400,6 +1411,7 @@ func (a *App) renderPlayerBottomBar(c *ui.Context, w float32, now time.Time, sna
 							})
 							if btn.Clicked() && ready {
 								a.wakePlayerControls(now)
+								a.PlayerOverlay.focusCanvas = true
 								target := float64(chapter.FromSec)
 								if snap.DurationSec > 0 && target > snap.DurationSec {
 									target = snap.DurationSec
@@ -1422,13 +1434,24 @@ func (a *App) renderPlayerBottomBar(c *ui.Context, w float32, now time.Time, sna
 			}
 			target := durSec * a.PlayerOverlay.SeekNormalized
 			_, held := seekBar.PressedButton()
+			if held {
+				a.PlayerOverlay.seekScrubbing = true
+			}
 			switch {
 			case seekBar.Changed() && held && a.player != nil:
 				a.wakePlayerControls(now)
 				a.player.Preview(target)
 			case a.player != nil && (seekBar.Changed() || a.player.Scrubbing() && !held):
+				wasPointerScrub := (a.player.Scrubbing() || a.PlayerOverlay.seekScrubbing) && !held
+				a.PlayerOverlay.seekScrubbing = false
 				a.wakePlayerControls(now)
 				_ = a.player.Seek(target)
+				if wasPointerScrub {
+					a.PlayerOverlay.focusCanvas = true
+				}
+			case a.PlayerOverlay.seekScrubbing && !held:
+				a.PlayerOverlay.seekScrubbing = false
+				a.PlayerOverlay.focusCanvas = true
 			}
 
 			// Bottom controls row: left transport + time, right segment/speed/danmaku/subtitle/volume/more/fullscreen.
@@ -1491,6 +1514,9 @@ func (a *App) renderPlayerBottomBar(c *ui.Context, w float32, now time.Time, sna
 								nextOpen := !a.PlayerOverlay.SegmentsMenuOpen
 								a.closePlayerPopovers()
 								a.PlayerOverlay.SegmentsMenuOpen = nextOpen
+								if !nextOpen {
+									a.PlayerOverlay.focusCanvas = true
+								}
 							}
 						}
 
@@ -1505,6 +1531,9 @@ func (a *App) renderPlayerBottomBar(c *ui.Context, w float32, now time.Time, sna
 							nextOpen := !a.PlayerOverlay.SpeedMenuOpen
 							a.closePlayerPopovers()
 							a.PlayerOverlay.SpeedMenuOpen = nextOpen
+							if !nextOpen {
+								a.PlayerOverlay.focusCanvas = true
+							}
 						}
 
 						if snap.DanmakuCount > 0 {
@@ -1536,6 +1565,9 @@ func (a *App) renderPlayerBottomBar(c *ui.Context, w float32, now time.Time, sna
 								nextOpen := !a.PlayerOverlay.SubtitleMenuOpen
 								a.closePlayerPopovers()
 								a.PlayerOverlay.SubtitleMenuOpen = nextOpen
+								if !nextOpen {
+									a.PlayerOverlay.focusCanvas = true
+								}
 							}
 						}
 
@@ -1550,6 +1582,9 @@ func (a *App) renderPlayerBottomBar(c *ui.Context, w float32, now time.Time, sna
 							nextOpen := !a.PlayerOverlay.VolumeMenuOpen
 							a.closePlayerPopovers()
 							a.PlayerOverlay.VolumeMenuOpen = nextOpen
+							if !nextOpen {
+								a.PlayerOverlay.focusCanvas = true
+							}
 						}
 
 						if playerRectIconButton(c, "more", "播放器更多菜单", "更多播放选项", a.PlayerOverlay.MoreMenuOpen, false, false, 32).Clicked() {
@@ -1557,6 +1592,9 @@ func (a *App) renderPlayerBottomBar(c *ui.Context, w float32, now time.Time, sna
 							nextOpen := !a.PlayerOverlay.MoreMenuOpen
 							a.closePlayerPopovers()
 							a.PlayerOverlay.MoreMenuOpen = nextOpen
+							if !nextOpen {
+								a.PlayerOverlay.focusCanvas = true
+							}
 						}
 
 						fsIcon := "fullscreen"

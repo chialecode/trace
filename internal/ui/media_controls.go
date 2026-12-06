@@ -273,6 +273,10 @@ func (a *App) closePlayerOverlay() {
 	a.PlayerOverlay.PreviewOnCache = nil
 	a.PlayerOverlay.osdText = ""
 	a.PlayerOverlay.osdUntil = time.Time{}
+	a.PlayerOverlay.volumeScrubbing = false
+	a.PlayerOverlay.opacityScrubbing = false
+	a.PlayerOverlay.seekScrubbing = false
+	a.PlayerOverlay.focusCanvas = false
 	if a.player != nil {
 		_ = a.player.Close()
 	}

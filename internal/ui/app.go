@@ -143,6 +143,7 @@ type PlayerOverlayState struct {
 	SpeedBoostActive   bool
 	volumeScrubbing    bool
 	opacityScrubbing   bool
+	seekScrubbing      bool
 
 	rightKeyHeldPending     bool
 	rightKeyHoldStart       time.Time

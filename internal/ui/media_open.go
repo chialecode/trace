@@ -1623,8 +1623,10 @@ func (a *App) openPlayerSegmentAt(item library.ItemMetadata, index int, seekSec 
 	a.PlayerOverlay.Open = true
 	a.PlayerOverlay.LastActiveAt = time.Time{}
 	a.PlayerOverlay.ControlsHidden = false
+	a.PlayerOverlay.focusCanvas = true
 	a.PlayerOverlay.volumeScrubbing = false
 	a.PlayerOverlay.opacityScrubbing = false
+	a.PlayerOverlay.seekScrubbing = false
 	a.PlayerOverlay.osdText = ""
 	a.PlayerOverlay.osdUntil = time.Time{}
 	a.PlayerOverlay.ItemKey = item.ItemKey
@@ -1815,8 +1817,10 @@ func (a *App) openRemoteVideoPreviewWithCache(siteID, title, rawURL string, loop
 	a.PlayerOverlay.Open = true
 	a.PlayerOverlay.LastActiveAt = time.Time{}
 	a.PlayerOverlay.ControlsHidden = false
+	a.PlayerOverlay.focusCanvas = true
 	a.PlayerOverlay.volumeScrubbing = false
 	a.PlayerOverlay.opacityScrubbing = false
+	a.PlayerOverlay.seekScrubbing = false
 	a.PlayerOverlay.osdText = ""
 	a.PlayerOverlay.osdUntil = time.Time{}
 	a.PlayerOverlay.ItemKey = ""
