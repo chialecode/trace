@@ -173,3 +173,68 @@ func TestRebuildAndAddRootIgnoreWindowsJunction(t *testing.T) {
 		t.Fatal("safeRegisteredPathRead cached itemDir itself after swap to junction")
 	}
 }
+
+func TestPruneEmptyMigratedExtraRootsSkipsWindowsJunctions(t *testing.T) {
+	tmp := t.TempDir()
+	activeDir := filepath.Join(tmp, "active-cache")
+	if err := os.MkdirAll(activeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Extra root itself is a junction pointing to a real empty migration shell.
+	juncRootTarget := filepath.Join(tmp, "target-shell")
+	if err := os.MkdirAll(filepath.Join(juncRootTarget, "bilibili"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	juncRoot := filepath.Join(tmp, "junction-extra-root")
+	cmd1 := exec.Command("cmd", "/c", "mklink", "/J", juncRoot, juncRootTarget)
+	cmd1.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	if out, err := cmd1.CombinedOutput(); err != nil {
+		t.Skipf("cannot create junction: %v %s", err, out)
+	}
+
+	// 2. Real extra root whose bilibili subdir is a junction pointing to an empty dir.
+	realRootWithSiteJunc := filepath.Join(tmp, "root-with-site-junction")
+	if err := os.MkdirAll(realRootWithSiteJunc, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	siteJuncTarget := filepath.Join(tmp, "target-empty-site")
+	if err := os.MkdirAll(siteJuncTarget, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	siteJunc := filepath.Join(realRootWithSiteJunc, "bilibili")
+	cmd2 := exec.Command("cmd", "/c", "mklink", "/J", siteJunc, siteJuncTarget)
+	cmd2.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	if out, err := cmd2.CombinedOutput(); err != nil {
+		t.Skipf("cannot create site junction: %v %s", err, out)
+	}
+
+	writeRootsLedgerFixture(t, tmp, []string{activeDir, juncRoot, realRootWithSiteJunc})
+
+	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	store, err := OpenWithDataDir(db, activeDir, tmp)
+	if err != nil {
+		t.Fatalf("OpenWithDataDir: %v", err)
+	}
+	pruned, err := store.PruneEmptyMigratedExtraRoots()
+	if err != nil || pruned != 0 {
+		t.Fatalf("PruneEmptyMigratedExtraRoots = (%d, %v), want (0, nil)", pruned, err)
+	}
+	if _, err := os.Stat(filepath.Join(juncRootTarget, "bilibili")); err != nil {
+		t.Fatalf("junction root target was modified: %v", err)
+	}
+	if _, err := os.Lstat(juncRoot); err != nil {
+		t.Fatalf("junction root itself was removed: %v", err)
+	}
+	if _, err := os.Lstat(siteJunc); err != nil {
+		t.Fatalf("site junction was removed: %v", err)
+	}
+	if _, err := os.Stat(siteJuncTarget); err != nil {
+		t.Fatalf("site junction target was modified: %v", err)
+	}
+}

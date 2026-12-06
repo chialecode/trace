@@ -404,6 +404,9 @@ func (s *Store) moveRegisteredCacheContext(ctx context.Context, newDir string, o
 			CleanupErr:           errors.Join(removeErrs...),
 		}
 	}
+	if len(leftover) == 0 && oldDir != "" && !samePath(oldDir, newDir) {
+		s.cleanupMigratedOldRoot(oldDir, newDir)
+	}
 	return report, nil
 }
 

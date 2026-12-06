@@ -306,10 +306,20 @@ func NewBackend(opts Options) (*Backend, error) {
 
 	// If SQLite was recreated or did not exist on disk before startup, scan CacheDir to rebuild index from item.json files.
 	// Pending-delete cleanup was deferred on open and runs automatically only after RebuildIndex succeeds (#296).
+	var (
+		prunedExtraRoots   int
+		pruneExtraRootsErr error
+	)
 	if needsRebuild {
-		if rep, _ := libStore.RebuildIndex(); len(rep.CorruptBackedUp) > 0 {
+		rep, rebuildErr := libStore.RebuildIndex()
+		if len(rep.CorruptBackedUp) > 0 {
 			corruptBackups = append(corruptBackups, rep.CorruptBackedUp...)
 		}
+		if rebuildErr == nil {
+			prunedExtraRoots, pruneExtraRootsErr = libStore.PruneEmptyMigratedExtraRoots()
+		}
+	} else {
+		prunedExtraRoots, pruneExtraRootsErr = libStore.PruneEmptyMigratedExtraRoots()
 	}
 
 	desk := opts.Desktop
@@ -369,6 +379,12 @@ func NewBackend(opts Options) (*Backend, error) {
 	}
 	if err := b.initUpdateHistory(opts); err != nil {
 		return nil, err
+	}
+	if prunedExtraRoots > 0 {
+		b.logInfo(fmt.Sprintf("pruned %d empty migrated library root(s)", prunedExtraRoots))
+	}
+	if pruneExtraRootsErr != nil {
+		b.logError("PruneEmptyMigratedExtraRoots", pruneExtraRootsErr)
 	}
 
 	biliOpts := opts.BilibiliOpts
