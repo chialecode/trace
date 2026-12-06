@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/chialecode/trace/internal/storage"
 )
@@ -186,8 +187,26 @@ type hashSnapKey struct {
 }
 
 // verifySHA256Hook is an optional test-only hook invoked right before hashing a
-// file on disk so concurrency and TOCTOU tests can synchronize deterministically.
-var verifySHA256Hook func(full string)
+// file on disk so concurrency, performance, and TOCTOU tests can synchronize
+// or observe SHA-256 verification deterministically.
+var (
+	verifySHA256HookMu sync.Mutex
+	verifySHA256Hook   func(full string)
+)
+
+// SetVerifySHA256HookForTest installs a deterministic test hook invoked right
+// before verifyFileSHA256 hashes a file on disk, returning a restore function.
+func SetVerifySHA256HookForTest(fn func(full string)) func() {
+	verifySHA256HookMu.Lock()
+	prev := verifySHA256Hook
+	verifySHA256Hook = fn
+	verifySHA256HookMu.Unlock()
+	return func() {
+		verifySHA256HookMu.Lock()
+		verifySHA256Hook = prev
+		verifySHA256HookMu.Unlock()
+	}
+}
 
 func verifyItemFiles(itemDir string, meta *ItemMetadata, checkHash ...bool) (missing bool, totalBytes int64) {
 	missing, totalBytes, _ = verifyItemFilesDetail(itemDir, meta, len(checkHash) == 0 || checkHash[0])
@@ -382,7 +401,10 @@ func sumItemBytesAllowMoved(itemDir string, meta *ItemMetadata) int64 {
 }
 
 func verifyFileSHA256(full, expectedSHA string) bool {
-	if hook := verifySHA256Hook; hook != nil {
+	verifySHA256HookMu.Lock()
+	hook := verifySHA256Hook
+	verifySHA256HookMu.Unlock()
+	if hook != nil {
 		hook(full)
 	}
 	f, err := os.Open(full)
