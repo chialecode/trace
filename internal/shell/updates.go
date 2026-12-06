@@ -256,7 +256,16 @@ func newUpdateController(backend *service.Backend, onChange func(), restart func
 				backend.Logf("save update check history: %v", err)
 			}
 		},
-		ActiveWork: backend.ActiveWork,
+		ActiveWork: func() (int, int) {
+			tasks, recs := backend.ActiveWork()
+			if backend.CacheRootMigrationStatus().Running && tasks > 0 {
+				tasks--
+			}
+			return tasks, recs
+		},
+		MigratingCache: func() bool {
+			return backend.CacheRootMigrationStatus().Running
+		},
 		Restart:    restart,
 		FirstDelay: firstDelay,
 	})

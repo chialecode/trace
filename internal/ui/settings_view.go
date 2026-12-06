@@ -921,7 +921,7 @@ func (a *App) renderStorageSettings(c *ui.Context) {
 	}
 
 	rebuilding := a.isPending("storage-rebuild")
-	migrating := a.isPending("storage-migrate")
+	migrating := a.isCacheMigrating()
 	addingRoot := a.isPending("storage-add-root")
 	picking := a.fileDialogBusy()
 
@@ -978,7 +978,7 @@ func (a *App) renderStorageSettings(c *ui.Context) {
 					if rebuilding {
 						rebuildText = "正在重建…"
 					}
-					if OutlinePillButton(c, rebuildText, "重建索引").Disabled(rebuilding).Clicked() && !rebuilding {
+					if OutlinePillButton(c, rebuildText, "重建索引").Disabled(rebuilding || migrating).Clicked() && !rebuilding && !migrating {
 						backend := a.backend
 						requestGuarded(a, "storage-rebuild", nil, func(context.Context) (library.RebuildReport, error) {
 							return backend.RebuildLibraryIndex()
@@ -1029,7 +1029,7 @@ func (a *App) renderStorageSettings(c *ui.Context) {
 					if startingBackfill {
 						btnLabel = "正在启动…"
 					}
-					if AccentPillButton(c, btnLabel, "补全历史缓存").Disabled(startingBackfill).Clicked() && !startingBackfill {
+					if AccentPillButton(c, btnLabel, "补全历史缓存").Disabled(startingBackfill || migrating).Clicked() && !startingBackfill && !migrating {
 						a.startBackfill()
 					}
 				}
@@ -1065,7 +1065,7 @@ func (a *App) renderStorageSettings(c *ui.Context) {
 							if resumingAll {
 								btnText = "正在恢复…"
 							}
-							if OutlinePillButton(c, btnText, "设置全部恢复自动补全").Disabled(resumingAll).Clicked() && !resumingAll {
+							if OutlinePillButton(c, btnText, "设置全部恢复自动补全").Disabled(resumingAll || migrating).Clicked() && !resumingAll && !migrating {
 								a.resumeAllAutoRecheck()
 							}
 						})
@@ -1076,7 +1076,7 @@ func (a *App) renderStorageSettings(c *ui.Context) {
 		// Change Cache Directory
 		ui.Column(c).FillWidth().Padding(14, 0).BorderWidth(0, 0, 1, 0).BorderColor(ColorBorder).Gap(8).ClipX().Children(func() {
 			ui.Text(c, "缓存保存位置").FontSize(14).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-			ui.Text(c, "只影响之后的缓存。").FontSize(12).TextColor(ColorTextMuted).SingleLine()
+			ui.Text(c, "只影响之后的缓存；开启迁移时会在后台继续，关闭窗口到托盘不会中断。").FontSize(12).TextColor(ColorTextMuted).MaxLines(2)
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).ClipX().Children(func() {
 				ui.TextInput(c, &a.CacheDirInput).Placeholder("新缓存目录路径").Label("缓存目录输入框").Grow(1)
 				if OutlinePillButton(c, "选择文件夹…", "选择缓存保存位置").Shrink(0).Disabled(migrating || picking).Clicked() && !migrating && !picking {
@@ -1087,23 +1087,14 @@ func (a *App) renderStorageSettings(c *ui.Context) {
 					migrateText = "正在迁移…"
 				}
 				if AccentPillButton(c, migrateText, "应用缓存目录").Shrink(0).Disabled(migrating).Clicked() && !migrating {
-					targetDir := a.CacheDirInput
-					moveFiles := a.MoveExistingFiles
-					backend := a.backend
-					requestGuarded(a, "storage-migrate", nil, func(context.Context) (library.RebuildReport, error) {
-						return backend.MigrateCacheDir(targetDir, moveFiles)
-					}, func(rep library.RebuildReport) {
-						a.RefreshData()
-						a.notifyInfo(fmt.Sprintf("已切换缓存目录，索引 %d 项", rep.Indexed))
-					}, func(err error) {
-						a.showError(err)
-					})
+					a.startCacheRootMigration()
 				}
 			})
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				ui.Text(c, "同时迁移已有缓存文件（关闭则将旧缓存留在原处继续访问）").FontSize(12).TextColor(ColorTextMuted).SingleLine()
-				ui.Switch(c, &a.MoveExistingFiles).Label("迁移已有文件开关")
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
+				ui.Text(c, "同时迁移已有缓存文件（关闭则将旧缓存留在原处继续访问）").FontSize(12).TextColor(ColorTextMuted).MaxLines(2).Grow(1).Shrink(1)
+				ui.Switch(c, &a.MoveExistingFiles).Label("迁移已有文件开关").Disabled(migrating)
 			})
+			a.renderCacheMigrationStatusRow(c)
 		})
 
 		// Add Existing Cache Folder
@@ -1115,14 +1106,14 @@ func (a *App) renderStorageSettings(c *ui.Context) {
 					Placeholder("输入已有缓存根目录或 trace-data 文件夹路径").
 					Label("添加已有文件夹输入框").
 					Grow(1)
-				if OutlinePillButton(c, "选择文件夹…", "选择已有缓存文件夹").Shrink(0).Disabled(addingRoot || picking).Clicked() && !addingRoot && !picking {
+				if OutlinePillButton(c, "选择文件夹…", "选择已有缓存文件夹").Shrink(0).Disabled(addingRoot || picking || migrating).Clicked() && !addingRoot && !picking && !migrating {
 					a.pickAddLibraryRoot()
 				}
 				addText := "从已有文件夹添加"
 				if addingRoot {
 					addText = "正在扫描…"
 				}
-				if AccentOutlinePillButton(c, addText, "从已有文件夹添加").Shrink(0).Disabled(addingRoot).Clicked() && !addingRoot {
+				if AccentOutlinePillButton(c, addText, "从已有文件夹添加").Shrink(0).Disabled(addingRoot || migrating).Clicked() && !addingRoot && !migrating {
 					rootPath := a.AddLibraryRootInput
 					backend := a.backend
 					requestGuarded(a, "storage-add-root", nil, func(context.Context) (library.AddRootReport, error) {

@@ -56,6 +56,9 @@ func (m *Manager) acquireRecoverDir(dir string) (func(), bool) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.migrationBlocked {
+		return nil, false
+	}
 	if m.activeSessionForDirLocked(dir) != nil {
 		return nil, false
 	}

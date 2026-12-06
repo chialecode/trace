@@ -791,8 +791,15 @@ func (s *Shell) RequestQuit(force bool) {
 		if activeCheck == nil {
 			activeCheck = s.hasActiveWork
 		}
-		// Query backend task/recording locks off s.mu to avoid AB-BA lock inversion.
+		// Query backend task/recording/migration state off s.mu to avoid AB-BA lock inversion.
 		if activeCheck() {
+			migrating := s.backend != nil && s.backend.CacheRootMigrationStatus().Running
+			msg := "当前仍有正在运行的缓存任务或直播录制，确定要退出吗？"
+			detail := "退出前会自动暂停任务并安全收尾正在录制的分段。"
+			if migrating {
+				msg = "正在迁移缓存位置，确定要退出吗？"
+				detail = "退出会取消当前迁移并回滚未完成的副本，原有缓存文件与设置不会改变。如需继续迁移，请点取消并关闭窗口到托盘。"
+			}
 			s.mu.Lock()
 			if s.quitting || s.quitConfirmOpen {
 				s.mu.Unlock()
@@ -809,8 +816,8 @@ func (s *Shell) RequestQuit(force bool) {
 				res, err := ask(mygo.MessageOptions{
 					Type:          mygo.MessageWarning,
 					Title:         "确认退出 " + displayName,
-					Message:       "当前仍有正在运行的缓存任务或直播录制，确定要退出吗？",
-					Detail:        "退出前会自动暂停任务并安全收尾正在录制的分段。",
+					Message:       msg,
+					Detail:        detail,
 					Buttons:       []string{"取消", "确认退出"},
 					DefaultButton: 0,
 					CancelButton:  0,

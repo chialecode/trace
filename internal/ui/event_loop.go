@@ -78,6 +78,8 @@ func backendEventCoalesceKey(ev service.Event) string {
 		return "cache_conflicts"
 	case service.EventQuarantineNoticesChanged:
 		return "quarantine_notices"
+	case service.EventCacheMigrationUpdated:
+		return "cache_migration"
 	case service.EventLiveUpdated:
 		return "live"
 	case service.EventSettingsChanged:
@@ -115,6 +117,9 @@ func (a *App) clearPendingEventLoopState() {
 // matches an existing coalescing key, the older slot is removed and the latest
 // event is appended to the tail so arrival order across interleaved keys is preserved.
 func (a *App) enqueueBackendEvent(ev service.Event, updateFn func(func())) {
+	if a.isClosed() {
+		return
+	}
 	if updateFn == nil {
 		a.mu.Lock()
 		updateFn = a.dispatch
@@ -122,9 +127,6 @@ func (a *App) enqueueBackendEvent(ev service.Event, updateFn func(func())) {
 	}
 	if updateFn == nil {
 		a.handleBackendEvent(ev)
-		return
-	}
-	if a.isClosed() {
 		return
 	}
 	key := backendEventCoalesceKey(ev)
@@ -293,7 +295,11 @@ func (a *App) ensureVisibleDerivedDataFresh() {
 // is bound) ONLY for dirty derived datasets visible on the active route.
 func (a *App) StartInitialAsyncRefresh() {
 	a.deferInitialRefresh = false
-	if a.backend == nil || !a.backend.HasAnyLogin() || a.isClosed() {
+	if a.backend == nil || a.isClosed() {
+		return
+	}
+	a.syncCacheMigrationStatus(true)
+	if !a.backend.HasAnyLogin() {
 		return
 	}
 	needStats := a.libraryStatsDirty && a.isLibraryStatisticsVisible()

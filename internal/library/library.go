@@ -1,6 +1,7 @@
 package library
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -959,10 +960,25 @@ func (s *Store) MigrateCacheDir(newDir string, moveExisting bool) (RebuildReport
 // MigrateCacheDirWithPersistence commits the caller's settings before any old
 // registered file is removed. On persistence failure, only new copies roll back.
 func (s *Store) MigrateCacheDirWithPersistence(newDir string, moveExisting bool, persist func() error) (RebuildReport, error) {
-	if !moveExisting {
-		return RebuildReport{}, s.ChangeCacheDir(newDir, persist)
+	return s.MigrateCacheDirContext(context.Background(), newDir, moveExisting, CacheMigrationOptions{
+		Persist: persist,
+	})
+}
+
+// MigrateCacheDirContext changes the active cache directory with context
+// cancellation and live progress reporting. Cancellation before settings are
+// committed rolls back all newly copied files while leaving originals intact.
+func (s *Store) MigrateCacheDirContext(ctx context.Context, newDir string, moveExisting bool, opts CacheMigrationOptions) (RebuildReport, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	return s.moveRegisteredCache(newDir, persist)
+	if !moveExisting {
+		if err := ctx.Err(); err != nil {
+			return RebuildReport{}, err
+		}
+		return RebuildReport{}, s.ChangeCacheDir(newDir, opts.Persist)
+	}
+	return s.moveRegisteredCacheContext(ctx, newDir, opts)
 }
 
 func (s *Store) listAllItemsLocked() ([]ItemMetadata, error) {

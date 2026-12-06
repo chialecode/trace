@@ -116,6 +116,9 @@ func (m *Manager) enqueueSingleTask(in Task) (Task, error) {
 func (m *Manager) enqueueSingleTaskWithPlan(in Task, initialPlan *WorkDownloadPlan) (Task, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.migrationBlocked {
+		return Task{}, errCacheMigrationBlocked
+	}
 
 	in.Site = strings.ToLower(strings.TrimSpace(in.Site))
 	if in.Site == "" {

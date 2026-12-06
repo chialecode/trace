@@ -534,6 +534,9 @@ func (m *Manager) EnqueueDouyinWork(ctx context.Context, req DouyinWorkEnqueueRe
 			return Task{}, err
 		}
 	}
+	if m.isMigrationBlocked() {
+		return Task{}, errCacheMigrationBlocked
+	}
 
 	source := strings.TrimSpace(req.Source)
 	if source == "" {
