@@ -423,7 +423,7 @@ func TestBilibiliDynamicStagedUpgradeAtSuffixLivePhotoMOVAndDowngradeGuard(t *te
 		err = mgr.executeBilibiliDynamicStaged(
 			context.Background(), &task, dyn, prev,
 			itemDir, filepath.Join(lib.CacheDir(), "bilibili", "2003"), lib.CacheDir(),
-			false, "all", nil, nil, ConflictResolveUseRemote, false,
+			false, nil, nil, ConflictResolveUseRemote, false,
 		)
 		if err != nil {
 			t.Fatalf("executeBilibiliDynamicStaged: %v", err)
@@ -709,7 +709,7 @@ func TestBilibiliDynamicStagedUpgradePropagatesStopAndCancelWithoutStampingV4(t 
 			err = mgr.executeBilibiliDynamicStaged(
 				ctx, &task, dyn, prev,
 				itemDir, filepath.Join(lib.CacheDir(), "bilibili", "2009"), lib.CacheDir(),
-				false, "all", nil, nil, ConflictResolveUseRemote, false,
+				false, nil, nil, ConflictResolveUseRemote, false,
 			)
 			if err == nil {
 				t.Fatal("expected stop/cancel error to propagate instead of swallowing and stamping v4")

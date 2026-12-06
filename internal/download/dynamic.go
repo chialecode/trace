@@ -98,10 +98,6 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 	t.AuthorName = dyn.Author.Name
 	t.AuthorFace = dyn.Author.Face
 
-	m.mu.Lock()
-	multiPart := m.dlSettings.MultiPart
-	m.mu.Unlock()
-
 	cacheRoot := m.lib.CacheDir()
 	// Forwards and what they carry live in the forwarder's own forwards/
 	// folder, apart from their own posts (DEC-056).
@@ -158,7 +154,7 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 		if forceOverwrite && effectiveMode == "" {
 			effectiveMode = ConflictResolveUseRemote
 		}
-		return m.executeBilibiliDynamicStaged(ctx, t, dyn, previous, itemDir, authorDir, cacheRoot, forward, multiPart, videoRefs, dynAssets, effectiveMode, isConflict)
+		return m.executeBilibiliDynamicStaged(ctx, t, dyn, previous, itemDir, authorDir, cacheRoot, forward, videoRefs, dynAssets, effectiveMode, isConflict)
 	}
 
 	for idx, img := range dyn.Images {
@@ -310,9 +306,6 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 			continue
 		}
 		for _, page := range detail.Pages {
-			if multiPart == "first" && page.Page != 1 {
-				continue
-			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -592,7 +585,6 @@ func (m *Manager) executeBilibiliDynamicStaged(
 	previous library.ItemMetadata,
 	itemDir, authorDir, cacheRoot string,
 	forward bool,
-	multiPart string,
 	videoRefs []string,
 	dynAssets []string,
 	mode string,
@@ -920,9 +912,6 @@ func (m *Manager) executeBilibiliDynamicStaged(
 			continue
 		}
 		for _, page := range detail.Pages {
-			if multiPart == "first" && page.Page != 1 {
-				continue
-			}
 			vidTask := Task{
 				Site:               "bilibili",
 				Kind:               "video",

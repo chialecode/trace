@@ -108,7 +108,7 @@ type Task struct {
 // VideoEnqueueRequest specifies a video (and optional page subset) to cache.
 type VideoEnqueueRequest struct {
 	BVID   string                `json:"bvid"`
-	Pages  []int                 `json:"pages,omitempty"` // 1-based page numbers; empty means all pages (or first page if MultiPart=="first")
+	Pages  []int                 `json:"pages,omitempty"` // 1-based page numbers; empty means all pages
 	Source string                `json:"source,omitempty"`
 	Detail *bilibili.VideoDetail `json:"-"`
 	// ForMid is the creator the video is cached for (the subscription, user
@@ -1020,9 +1020,6 @@ func (m *Manager) EnqueueVideo(ctx context.Context, req VideoEnqueueRequest) ([]
 		pageSet[p] = true
 	}
 
-	m.mu.Lock()
-	multiPart := m.dlSettings.MultiPart
-	m.mu.Unlock()
 	itemKey := library.CanonicalItemKey("bilibili", "video", detail.BVID)
 	itemDir := ""
 	if existing, exists, gErr := m.lib.GetItem(itemKey); gErr == nil && exists && existing.ItemDir != "" {
@@ -1046,9 +1043,6 @@ func (m *Manager) EnqueueVideo(ctx context.Context, req VideoEnqueueRequest) ([]
 		var selectedPages []int
 		var firstVP bilibili.VideoPage
 		for _, vp := range detail.Pages {
-			if len(pageSet) == 0 && multiPart == "first" && vp.Page != 1 {
-				continue
-			}
 			if len(pageSet) > 0 && !pageSet[vp.Page] {
 				continue
 			}
@@ -1097,9 +1091,6 @@ func (m *Manager) EnqueueVideo(ctx context.Context, req VideoEnqueueRequest) ([]
 	var tasks []Task
 	canReuseDetail := canReuseBilibiliVideoDetail(*detail)
 	for _, vp := range detail.Pages {
-		if len(pageSet) == 0 && multiPart == "first" && vp.Page != 1 {
-			continue
-		}
 		if len(pageSet) > 0 && !pageSet[vp.Page] {
 			continue
 		}

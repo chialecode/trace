@@ -840,7 +840,6 @@ func TestDEC096BilibiliMultiPartV2SinglePartDoesNotStampV3BeforeOldPartChaptersC
 	cfg.SaveCover = false
 	cfg.SaveDanmaku = false
 	cfg.SaveSubtitles = false
-	cfg.MultiPart = "all"
 	mgr.UpdateSettings(cfg)
 
 	ctx := context.Background()
@@ -879,7 +878,7 @@ func TestDEC096BilibiliMultiPartV2SinglePartDoesNotStampV3BeforeOldPartChaptersC
 		t.Fatal(err)
 	}
 
-	// Step 1: MultiPart switched first->all, enqueue ONLY missing P2!
+	// Step 1: Legacy v2 item has only P1 cached; enqueue missing P2!
 	tasksP2, err := mgr.EnqueueVideo(ctx, VideoEnqueueRequest{BVID: "BV1multiV2001", Pages: []int{2}, Source: "queue"})
 	if err != nil {
 		t.Fatalf("EnqueueVideo P2: %v", err)

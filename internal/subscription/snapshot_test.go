@@ -268,6 +268,23 @@ func TestSnapshotImportPreviewAndApply(t *testing.T) {
 	if _, err := ParseSnapshot([]byte(`{"format":"trace-subscriptions","version":2}`)); err == nil {
 		t.Fatal("a newer snapshot version was accepted")
 	}
+
+	// Legacy v1 snapshot carrying removed settings.multiPart="first" parses cleanly and re-marshals without multiPart (DEC-105).
+	legacyMultiPartSnap := `{"format":"trace-subscriptions","version":1,"subscriptions":[{"id":"s_mp","name":"多P测试","tags":["scheduled_check"],"accounts":[{"site":"bilibili","uid":"101","name":"UP101"}]}],"settings":{"videoQuality":"1080","audioQuality":"best","multiPart":"first","concurrency":3,"danmaku":true,"subtitles":true,"aiSubtitles":true}}`
+	parsedMP, err := ParseSnapshot([]byte(legacyMultiPartSnap))
+	if err != nil {
+		t.Fatalf("ParseSnapshot legacy multiPart: %v", err)
+	}
+	if parsedMP.Settings == nil || parsedMP.Settings.VideoQuality != "1080" || parsedMP.Settings.Concurrency != 3 {
+		t.Fatalf("unexpected parsed settings from legacy snapshot: %+v", parsedMP.Settings)
+	}
+	remarshaled, err := marshalForTest(parsedMP)
+	if err != nil {
+		t.Fatalf("marshalForTest: %v", err)
+	}
+	if strings.Contains(remarshaled, "multiPart") {
+		t.Fatalf("remarshaled snapshot must not emit removed multiPart field: %s", remarshaled)
+	}
 }
 
 func marshalForTest(s Snapshot) (string, error) {

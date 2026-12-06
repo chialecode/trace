@@ -71,7 +71,6 @@ func snapshotSettings(s settings.Settings) subscription.SnapshotSettings {
 		VideoQuality:         s.VideoQuality,
 		CodecOrder:           append([]string(nil), s.CodecOrder...),
 		AudioQuality:         s.AudioQuality,
-		MultiPart:            s.MultiPart,
 		Concurrency:          s.Concurrency,
 		Danmaku:              s.Danmaku,
 		Subtitles:            s.Subtitles,
@@ -96,9 +95,6 @@ func applySnapshotSettings(s settings.Settings, in subscription.SnapshotSettings
 	}
 	if in.AudioQuality != "" {
 		s.AudioQuality = in.AudioQuality
-	}
-	if in.MultiPart != "" {
-		s.MultiPart, s.Download.MultiPart = in.MultiPart, in.MultiPart
 	}
 	if in.Concurrency > 0 {
 		s.Concurrency, s.Download.MaxConcurrentTasks = in.Concurrency, in.Concurrency
