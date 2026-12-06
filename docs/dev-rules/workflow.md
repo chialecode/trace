@@ -42,9 +42,9 @@
 
 1. **开工**：`git status --short --branch`；从最新 `main` 切分支 `<type>/<issue号>-<简短描述>`（`feat`、`fix`、`chore`、`docs`、`refactor`、`test`、`ci`、`build`、`perf`）。读受影响的正本和实际代码，找到同类功能已有的实现，复用而不是另开旁路；跨模块或改公共接口（`internal/site` 接口、数据文件结构、远程协议）的改动，先在 issue 里写清方案再动手。技术未知可以做隔离原型，原型不直接当最终架构。
 2. **实现**：完整实现正常流程与关键失败路径（风控、限流、未登录、网络失败、内容不存在分开表达），接口、类型、调用方和文档一起更新；改需求或行为时同步需求与设计。修复按同一类输入或状态的规律处理，不只消除报告里的那个样本。
-3. **验证**：跑 `go run ./tools/check`（[质量门禁](engineering.md#quality-gates)）；改到界面时补 `tools/uishots` 截图，改到打包、安装、更新、签名或发布链路时补对应的打包、冒烟与演练。只改文档时只跑文档检查与 `git diff --check`。失败先定位，不删除断言、不放宽需求来制造通过。
+3. **验证**：日常增量开发与 `pre-push` 跑 `go run ./tools/check -fast`，完整回归或发布前跑全量 `go run ./tools/check`（[质量门禁](engineering.md#quality-gates)）；改到界面时补 `tools/uishots` 截图，改到打包、安装、更新、签名或发布链路时补对应的打包、冒烟与演练。只改文档时只跑文档检查与 `git diff --check`。失败先定位，不删除断言、不放宽需求来制造通过。
 4. **提交**：Conventional Commits（`feat: …`、`fix(live): …`），每个提交 `git commit -s`。一个 PR 只做一件事；PR 合并时 squash 成一个提交，分支里提交几次都可以。
-5. **PR**：push 后建 PR，按模板写关联 issue、做了什么、验证（命令 / 结果 / 未运行项）、风险。碰了高风险清单就加 `risk:high` 标签。
+5. **PR**：push 后建 PR，按模板写关联 issue、做了什么、验证（命令 / 结果 / 未运行项）、风险。PR 正文“验证”一节统一使用普通列表 `- `，不使用 `- [ ]` 任务勾选框（CI 状态由 GitHub Checks 原生跟踪，避免误留未完成任务列表；若显式创建人工待办勾选列表，合并前须通过 `gh pr edit` 将已完成项回填为 `- [x]` 或改为普通列表）。碰了高风险清单就加 `risk:high` 标签。
 6. **审查**：CI `repository-quality` 通过后，由干净上下文的审查者（新开的子代理，或交给另一个 Agent）按 [REVIEW](../../REVIEW.md) 审查完整改动；作者不能自己审自己。阻塞项修完再审。
 7. **审核前更新本机开发版与合并**：凡是需要用户审核或实测的 PR（尤其是 `risk:high` 或界面/行为改动），在请用户审核 PR **之前**先在干净的 PR 分支运行 `go run ./tools/package -install` 更新本机 `TRACE Dev` 供用户先测试，并将 `artifacts/package/install-dev.json` 回执摘要写进 PR 正文或 `Agent：` 评论。低风险且无需用户审核的 PR 由 Agent 在 CI 与独立审查通过后直接 `gh pr merge <号> --squash --match-head-commit <头提交>` 合并；`risk:high` 的 PR 保持打开，等用户测试并批准后再合并。不轮询长挂命令（如 `gh pr checks --watch`）。
 8. **合并后**：本地 `git switch main && git pull --ff-only`，运行[开发版自动安装](engineering.md#dev-install)使本机开发版与 `main` 保持同步；在 issue 或对话里报告结果与一个首选下一步。
@@ -145,7 +145,7 @@ PR 只要碰到下列任一项就是高风险，加 `risk:high`，Agent 不自�
 
 1. **Dependabot**：Go 模块的版本更新 PR（[.github/dependabot.yml](../../.github/dependabot.yml)，DEC-048）CI 通过后按低风险合并，改到构建、打包或运行时主版本的按高风险处理；GitHub Actions 的更新 PR 改的是 `.github/workflows/`，按[高风险](#high-risk)加 `risk:high` 等用户合并。**安全修复随时尽快处理**，不等每周。
 2. **盘点**：运行 `go run ./tools/deps`，它列出直接依赖的模块和 `go.mod` 的 `go` 行里满 7 天的更新版本，以及还没满 7 天的。满 7 天的默认全部升级（`go get <模块>@<版本>`、改 `go` 行后 `go mod tidy`），跑 `go run ./tools/check`；升级失败就回退，在 PR 写明尝试的版本、失败命令与复查条件。Go 模块的新主版本是另一个路径（`/v2`），不在盘点里，需要时看模块自己的发行记录。
-3. **漏洞**：运行 `go run ./tools/deps -audit`（固定版本的 `govulncheck`）。代码调用到的漏洞先升级修复；确实无法修复或不适用的，登记到 `tools/deps/exceptions.json`，写明原因和复查日期 `reviewBy`。只在依赖模块里、代码没调用到的漏洞不算失败。发布前与 `go run ./tools/check` 一起再跑一次，`-audit` 失败（退出码 1）时不发布。两个命令都要联网，跑不起来退出码 2，记为 `not-run`。
+3. **漏洞**：每周定时工作流 `Release Build Check` 会在每周一自动运行 `go run ./tools/deps -audit`（含空闲周）；维护 PR 与发布前亦手动运行 `go run ./tools/deps -audit`（固定版本的 `govulncheck`）。代码调用到的漏洞先升级修复；确实无法修复或不适用的，登记到 `tools/deps/exceptions.json`，写明原因和复查日期 `reviewBy`。只在依赖模块里、代码没调用到的漏洞不算失败。发布前与 `go run ./tools/check` 一起再跑一次，`-audit` 失败（退出码 1）时不发布。两个命令都要联网，跑不起来退出码 2，记为 `not-run`。
 4. **无用文件**：不论是否纳入 Git，按内容决定原样保留、精炼、提炼后删除或直接删除；仍有效的结论先写进正本或 issue。Git 历史就是归档，需要回看时用固定提交链接。构建与测试产物只保留最新一份（[生成物](engineering.md#generated-outputs)）。
 
 不得删除：`.env.local`、Cookie 文件、用户数据与 Profile、人工检查正在用的包、许可证与第三方声明、有效决定。拿不准的先建 `needs-user` issue 问。清理前确认路径在明确的生成目录内、不是指向真实资料的链接；不用 `git clean -fdx` 或跨目录通配删除。

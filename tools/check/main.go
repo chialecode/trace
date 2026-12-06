@@ -2,11 +2,14 @@ package main
 
 import (
 	"bytes"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -15,7 +18,8 @@ import (
 )
 
 const (
-	modulePrefix    = "github.com/chialecode/trace/"
+	modulePath      = "github.com/chialecode/trace"
+	modulePrefix    = modulePath + "/"
 	internalPref    = modulePrefix + "internal/"
 	sitePkg         = internalPref + "site"
 	companionAPIPkg = internalPref + "companionapi"
@@ -110,21 +114,68 @@ var zeroBilibiliDepsPackages = []string{
 	internalPref + "uistate",
 }
 
+type checkStep struct {
+	name string
+	fn   func() error
+}
+
 func main() {
+	fast := flag.Bool("fast", false, "run fast local gate scoped to changed packages with -short (docs-only skips Go checks)")
+	skipTest := flag.Bool("skip-test", false, "skip go test step (used when CI runs a single -race test pass separately)")
+	baseRef := flag.String("base", "", "optional git base ref for -fast change detection (defaults to merge-base HEAD origin/main)")
+	flag.Parse()
+
 	appdirs.LowerCurrentProcessPriority()
 	start := time.Now()
 
-	steps := []struct {
-		name string
-		fn   func() error
-	}{
-		{"gofmt -l", checkGofmt},
-		{"go vet ./...", checkGoVet},
-		{"go test ./...", checkGoTest},
-		{"dependency direction", checkDependencyDirection},
-		{"trace-server linux build", checkServerBuild},
-		{"tools/checkdocs", checkDocs},
-		{"git diff --check HEAD", checkGitDiff},
+	var steps []checkStep
+	if *fast {
+		plan, note := buildFastPlan(*baseRef)
+		if note != "" {
+			fmt.Println(note)
+		}
+		if plan.docsOnly {
+			steps = []checkStep{
+				{"tools/checkdocs", checkDocs},
+				{"git diff --check HEAD", checkGitDiff},
+			}
+		} else {
+			steps = append(steps,
+				checkStep{"gofmt -l", checkGofmt},
+				checkStep{"go vet ./...", checkGoVet},
+			)
+			if !*skipTest {
+				steps = append(steps, checkStep{plan.testLabel, func() error {
+					return checkGoTestFast(plan)
+				}})
+			}
+			steps = append(steps, checkStep{"dependency direction", checkDependencyDirection})
+			if plan.needServerBuild {
+				steps = append(steps, checkStep{"trace-server linux build (fast)", func() error {
+					return checkServerBuild(false)
+				}})
+			}
+			steps = append(steps,
+				checkStep{"tools/checkdocs", checkDocs},
+				checkStep{"git diff --check HEAD", checkGitDiff},
+			)
+		}
+	} else {
+		steps = append(steps,
+			checkStep{"gofmt -l", checkGofmt},
+			checkStep{"go vet ./...", checkGoVet},
+		)
+		if !*skipTest {
+			steps = append(steps, checkStep{"go test ./...", checkGoTest})
+		}
+		steps = append(steps,
+			checkStep{"dependency direction", checkDependencyDirection},
+			checkStep{"trace-server linux build", func() error {
+				return checkServerBuild(true)
+			}},
+			checkStep{"tools/checkdocs", checkDocs},
+			checkStep{"git diff --check HEAD", checkGitDiff},
+		)
 	}
 
 	for _, s := range steps {
@@ -140,13 +191,35 @@ func main() {
 	fmt.Printf("ALL CHECKS PASSED in %s\n", time.Since(start).Round(time.Millisecond))
 }
 
+var gitHookEnvKeys = map[string]bool{
+	"GIT_DIR":                          true,
+	"GIT_WORK_TREE":                    true,
+	"GIT_INDEX_FILE":                   true,
+	"GIT_COMMON_DIR":                   true,
+	"GIT_OBJECT_DIRECTORY":             true,
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES": true,
+	"GIT_PREFIX":                       true,
+}
+
+func cleanGitEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		k, _, ok := strings.Cut(kv, "=")
+		if ok && gitHookEnvKeys[strings.ToUpper(k)] {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
 func runCmd(name string, args ...string) (string, error) {
 	return runCmdWithEnv(nil, name, args...)
 }
 
 func runCmdWithEnv(extraEnv []string, name string, args ...string) (string, error) {
 	cmd := exec.Command(name, args...)
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "TRACE_QUIET=1")
+	cmd.Env = append(cleanGitEnv(os.Environ()), "CGO_ENABLED=0", "TRACE_QUIET=1")
 	cmd.Env = append(cmd.Env, extraEnv...)
 	appdirs.SetSubprocessQuiet(cmd)
 	var out bytes.Buffer
@@ -189,13 +262,428 @@ func goTestParallelism(isCI bool, numCPU int) int {
 	return half
 }
 
+func goTestPerPackageParallel(isCI bool, numCPU int) int {
+	if numCPU < 1 {
+		return 1
+	}
+	if isCI {
+		if numCPU > 8 {
+			return 8
+		}
+		return numCPU
+	}
+	per := numCPU / 3
+	if per < 2 {
+		per = 2
+	}
+	if per > 6 {
+		per = 6
+	}
+	if per > numCPU {
+		return numCPU
+	}
+	return per
+}
+
 func checkGoTest() error {
-	p := goTestParallelism(strings.EqualFold(strings.TrimSpace(os.Getenv("CI")), "true"), runtime.NumCPU())
-	out, err := runCmd("go", "test", "-p", strconv.Itoa(p), "./...")
+	isCI := strings.EqualFold(strings.TrimSpace(os.Getenv("CI")), "true")
+	p := goTestParallelism(isCI, runtime.NumCPU())
+	par := goTestPerPackageParallel(isCI, runtime.NumCPU())
+	out, err := runCmd("go", "test", "-p", strconv.Itoa(p), "-parallel", strconv.Itoa(par), "./...")
 	if err != nil {
 		return fmt.Errorf("%w\n%s", err, out)
 	}
 	fmt.Print(out)
+	return nil
+}
+
+type fastPlan struct {
+	docsOnly         bool
+	fullShort        bool
+	needServerBuild  bool
+	needNSISFullTest bool
+	changedDirs      []string
+	extraPackages    []string
+	testTargets      []string
+	testLabel        string
+}
+
+func normalizeRepoPath(p string) string {
+	s := strings.TrimSpace(filepath.ToSlash(p))
+	for strings.HasPrefix(s, "./") {
+		s = strings.TrimPrefix(s, "./")
+	}
+	return s
+}
+
+// isDocsOnlyFile returns true only for Markdown documents outside .github/.
+// .github/* files (including PULL_REQUEST_TEMPLATE.md and workflows) are always
+// treated as non-docs so tools/release contract tests still run.
+func isDocsOnlyFile(rel string) bool {
+	p := normalizeRepoPath(rel)
+	if p == "" || strings.HasPrefix(p, ".github/") {
+		return false
+	}
+	return strings.HasSuffix(strings.ToLower(p), ".md")
+}
+
+func classifyFastChanges(files []string, hasDeletedGo bool) fastPlan {
+	if len(files) == 0 {
+		return fastPlan{
+			fullShort:       true,
+			needServerBuild: true,
+			testTargets:     []string{"./..."},
+			testLabel:       "go test -short ./...",
+		}
+	}
+
+	allDocs := true
+	for _, raw := range files {
+		if !isDocsOnlyFile(raw) {
+			allDocs = false
+			break
+		}
+	}
+	if allDocs {
+		return fastPlan{docsOnly: true}
+	}
+
+	plan := fastPlan{fullShort: hasDeletedGo, needServerBuild: hasDeletedGo}
+	dirSeen := map[string]bool{}
+	extraSeen := map[string]bool{}
+	addDir := func(d string) {
+		if !dirSeen[d] {
+			dirSeen[d] = true
+			plan.changedDirs = append(plan.changedDirs, d)
+		}
+	}
+	addExtra := func(pkg string) {
+		if !extraSeen[pkg] {
+			extraSeen[pkg] = true
+			plan.extraPackages = append(plan.extraPackages, pkg)
+		}
+	}
+
+	for _, raw := range files {
+		p := normalizeRepoPath(raw)
+		if p == "" || isDocsOnlyFile(p) {
+			continue
+		}
+		switch {
+		case p == "go.mod" || p == "go.sum" || p == "mygo.json" || strings.HasPrefix(p, "tools/check/"):
+			plan.fullShort = true
+			plan.needServerBuild = true
+		case strings.HasPrefix(p, "tools/internal/build/") || strings.HasPrefix(p, "assets/installer/"):
+			plan.needNSISFullTest = true
+			addExtra("./tools/internal/build")
+		case strings.HasPrefix(p, ".github/"):
+			addExtra("./tools/release")
+		case p == "LICENSE" || p == "THIRD-PARTY-NOTICES.txt":
+			addExtra("./tools/internal/build")
+			addExtra("./tools/package")
+			addExtra("./tools/release")
+		case strings.HasPrefix(p, "assets/"):
+			addExtra("./internal/brandicon")
+			addExtra("./tools/internal/build")
+			addExtra("./tools/package")
+		case strings.HasPrefix(p, "tools/deps/"):
+			addExtra("./tools/deps")
+		}
+
+		if strings.HasPrefix(p, "cmd/trace-server/") ||
+			strings.HasPrefix(p, "internal/remoteserver/") ||
+			strings.HasSuffix(p, "_linux.go") ||
+			strings.HasSuffix(p, "_other.go") {
+			plan.needServerBuild = true
+		}
+
+		if strings.HasSuffix(p, ".go") {
+			d := path.Dir(p)
+			if d == "." {
+				d = ""
+			}
+			addDir(d)
+		} else if idx := strings.Index(p, "/testdata/"); idx > 0 {
+			addDir(p[:idx])
+		}
+	}
+
+	sort.Strings(plan.changedDirs)
+	sort.Strings(plan.extraPackages)
+
+	if !plan.fullShort && len(plan.changedDirs) == 0 && len(plan.extraPackages) == 0 {
+		plan.fullShort = true
+	}
+	if plan.fullShort {
+		plan.testTargets = []string{"./..."}
+		plan.testLabel = "go test -short ./..."
+	}
+	return plan
+}
+
+// expandReverseDepPackages resolves changed directories and explicit extra package patterns
+// into the affected package set (changed packages + transitive dependents + test dependents).
+// graphRaw is formatted by `go list -f "{{.ImportPath}}|{{join .Deps \",\"}}|{{join .TestImports \",\"}}|{{join .XTestImports \",\"}}" ./...`.
+func expandReverseDepPackages(changedDirs []string, extraPackages []string, graphRaw string) ([]string, bool, bool) {
+	type pkgNode struct {
+		deps         map[string]bool
+		testImports  []string
+		xTestImports []string
+	}
+	nodes := map[string]*pkgNode{}
+	for _, line := range strings.Split(strings.TrimSpace(graphRaw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.Split(line, "|")
+		if len(parts) < 4 {
+			continue
+		}
+		ip := strings.TrimSpace(parts[0])
+		if ip == "" {
+			continue
+		}
+		n := &pkgNode{
+			deps:         map[string]bool{},
+			testImports:  splitCSVPackages(parts[2]),
+			xTestImports: splitCSVPackages(parts[3]),
+		}
+		for _, dep := range splitCSVPackages(parts[1]) {
+			n.deps[dep] = true
+		}
+		nodes[ip] = n
+	}
+	if len(nodes) == 0 {
+		return []string{"./..."}, true, true
+	}
+
+	seeds := map[string]bool{}
+	for _, d := range changedDirs {
+		ip := modulePath
+		if d != "" {
+			ip = modulePrefix + d
+		}
+		if _, ok := nodes[ip]; !ok {
+			// Changed Go file in a package absent from host go list (e.g. other GOOS): fail open.
+			return []string{"./..."}, true, true
+		}
+		seeds[ip] = true
+	}
+	for _, pat := range extraPackages {
+		trimmed := strings.TrimPrefix(normalizeRepoPath(pat), "./")
+		ip := modulePath
+		if trimmed != "" && trimmed != "." {
+			ip = modulePrefix + trimmed
+		}
+		if _, ok := nodes[ip]; ok {
+			seeds[ip] = true
+		}
+	}
+
+	affected := map[string]bool{}
+	for ip := range seeds {
+		affected[ip] = true
+	}
+	for changed := true; changed; {
+		changed = false
+		for ip, n := range nodes {
+			if affected[ip] {
+				continue
+			}
+			for dep := range n.deps {
+				if affected[dep] {
+					affected[ip] = true
+					changed = true
+					break
+				}
+			}
+		}
+	}
+
+	// Include any package whose tests import an affected package directly or transitively.
+	testAffected := map[string]bool{}
+	for ip := range affected {
+		testAffected[ip] = true
+	}
+	for ip, n := range nodes {
+		if testAffected[ip] {
+			continue
+		}
+		allTestImps := append(append([]string(nil), n.testImports...), n.xTestImports...)
+		for _, ti := range allTestImps {
+			if affected[ti] {
+				testAffected[ip] = true
+				break
+			}
+			if tn, ok := nodes[ti]; ok {
+				for s := range seeds {
+					if tn.deps[s] {
+						testAffected[ip] = true
+						break
+					}
+				}
+			}
+			if testAffected[ip] {
+				break
+			}
+		}
+	}
+
+	touchesServer := affected[serverCmd]
+	targets := make([]string, 0, len(testAffected))
+	for ip := range testAffected {
+		if ip == modulePath {
+			targets = append(targets, ".")
+		} else if strings.HasPrefix(ip, modulePrefix) {
+			targets = append(targets, "./"+strings.TrimPrefix(ip, modulePrefix))
+		}
+	}
+	sort.Strings(targets)
+	if len(targets) == 0 {
+		return []string{"./..."}, true, true
+	}
+	return targets, touchesServer, false
+}
+
+func parseGitNameStatus(raw string) ([]string, bool) {
+	var files []string
+	hasDeletedGo := false
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		fields := strings.Split(line, "\t")
+		if len(fields) < 2 {
+			continue
+		}
+		status := fields[0]
+		if strings.HasPrefix(status, "D") {
+			if strings.HasSuffix(fields[1], ".go") {
+				hasDeletedGo = true
+			}
+			files = append(files, fields[1])
+			continue
+		}
+		if (strings.HasPrefix(status, "R") || strings.HasPrefix(status, "C")) && len(fields) >= 3 {
+			if strings.HasSuffix(fields[1], ".go") && path.Dir(normalizeRepoPath(fields[1])) != path.Dir(normalizeRepoPath(fields[2])) {
+				hasDeletedGo = true
+			}
+			files = append(files, fields[1], fields[2])
+			continue
+		}
+		files = append(files, fields[1])
+	}
+	return files, hasDeletedGo
+}
+
+func collectFastChangedFiles(baseRef string) ([]string, bool, string, error) {
+	base := strings.TrimSpace(baseRef)
+	if base == "" {
+		if out, err := runCmd("git", "merge-base", "HEAD", "origin/main"); err == nil && strings.TrimSpace(out) != "" {
+			base = strings.TrimSpace(out)
+		} else if out, err := runCmd("git", "merge-base", "HEAD", "main"); err == nil && strings.TrimSpace(out) != "" {
+			base = strings.TrimSpace(out)
+		} else {
+			base = "HEAD"
+		}
+	}
+
+	diffOut, err := runCmd("git", "diff", "--name-status", base)
+	if err != nil {
+		return nil, false, base, err
+	}
+	files, hasDeletedGo := parseGitNameStatus(diffOut)
+
+	if untrackedOut, err := runCmd("git", "ls-files", "--others", "--exclude-standard"); err == nil {
+		for _, line := range strings.Split(strings.TrimSpace(untrackedOut), "\n") {
+			if p := strings.TrimSpace(line); p != "" {
+				files = append(files, p)
+			}
+		}
+	}
+
+	seen := map[string]bool{}
+	dedup := make([]string, 0, len(files))
+	for _, f := range files {
+		p := normalizeRepoPath(f)
+		if p != "" && !seen[p] {
+			seen[p] = true
+			dedup = append(dedup, p)
+		}
+	}
+	sort.Strings(dedup)
+	return dedup, hasDeletedGo, base, nil
+}
+
+func buildFastPlan(baseRef string) (fastPlan, string) {
+	files, hasDeletedGo, base, err := collectFastChangedFiles(baseRef)
+	if err != nil {
+		return fastPlan{
+			fullShort:       true,
+			needServerBuild: true,
+			testTargets:     []string{"./..."},
+			testLabel:       "go test -short ./...",
+		}, fmt.Sprintf("[check -fast] git change detection failed (%v); falling back to full -short ./...", err)
+	}
+
+	plan := classifyFastChanges(files, hasDeletedGo)
+	if plan.docsOnly {
+		return plan, fmt.Sprintf("[check -fast] docs-only changes (%d files vs %s); skipping Go build/test", len(files), shortRef(base))
+	}
+	if plan.fullShort {
+		return plan, fmt.Sprintf("[check -fast] %d changed files vs %s -> running full -short ./...", len(files), shortRef(base))
+	}
+
+	graphOut, err := runCmd("go", "list", "-f", "{{.ImportPath}}|{{join .Deps \",\"}}|{{join .TestImports \",\"}}|{{join .XTestImports \",\"}}", "./...")
+	if err != nil {
+		plan.fullShort = true
+		plan.needServerBuild = true
+		plan.testTargets = []string{"./..."}
+		plan.testLabel = "go test -short ./..."
+		return plan, fmt.Sprintf("[check -fast] go list dependency graph failed (%v); falling back to full -short ./...", err)
+	}
+
+	targets, touchesServer, fellOpen := expandReverseDepPackages(plan.changedDirs, plan.extraPackages, graphOut)
+	plan.testTargets = targets
+	if touchesServer {
+		plan.needServerBuild = true
+	}
+	if fellOpen {
+		plan.fullShort = true
+		plan.testLabel = "go test -short ./..."
+		return plan, fmt.Sprintf("[check -fast] %d changed files vs %s -> fail-open to full -short ./...", len(files), shortRef(base))
+	}
+	plan.testLabel = fmt.Sprintf("go test -short (%d pkgs)", len(targets))
+	return plan, fmt.Sprintf("[check -fast] %d changed files vs %s -> testing %d affected packages (serverBuild=%v, nsisFull=%v)", len(files), shortRef(base), len(targets), plan.needServerBuild, plan.needNSISFullTest)
+}
+
+func shortRef(ref string) string {
+	if len(ref) > 12 {
+		return ref[:12]
+	}
+	return ref
+}
+
+func checkGoTestFast(plan fastPlan) error {
+	isCI := strings.EqualFold(strings.TrimSpace(os.Getenv("CI")), "true")
+	p := goTestParallelism(isCI, runtime.NumCPU())
+	par := goTestPerPackageParallel(isCI, runtime.NumCPU())
+	args := append([]string{"test", "-short", "-p", strconv.Itoa(p), "-parallel", strconv.Itoa(par)}, plan.testTargets...)
+	out, err := runCmd("go", args...)
+	if err != nil {
+		return fmt.Errorf("%w\n%s", err, out)
+	}
+	fmt.Print(out)
+	if plan.needNSISFullTest && runtime.GOOS == "windows" {
+		fmt.Println("==> [check] tools/internal/build (full NSIS test) ...")
+		nsisOut, nsisErr := runCmd("go", "test", "./tools/internal/build")
+		if nsisErr != nil {
+			return fmt.Errorf("tools/internal/build full NSIS test: %w\n%s", nsisErr, nsisOut)
+		}
+		fmt.Print(nsisOut)
+	}
 	return nil
 }
 
@@ -467,26 +955,27 @@ func validatePackageDeps(pkg string, imports []string, deps []string) error {
 }
 
 // checkServerBuild cross-compiles trace-server for linux/amd64 and
-// linux/arm64 without cgo and vets the tree for Linux.
-func checkServerBuild() error {
+// linux/arm64 without cgo and optionally vets the tree for Linux.
+func checkServerBuild(includeLinuxVet bool) error {
 	dir, err := os.MkdirTemp("", "trace-check-server-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(dir)
+	baseEnv := cleanGitEnv(os.Environ())
 	for _, arch := range []string{"amd64", "arm64"} {
 		cmd := exec.Command("go", "build", "-trimpath", "-o", filepath.Join(dir, "trace-server-"+arch), "./cmd/trace-server")
-		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch, "TRACE_QUIET=1")
+		cmd.Env = append(append([]string(nil), baseEnv...), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch, "TRACE_QUIET=1")
 		appdirs.SetSubprocessQuiet(cmd)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("linux/%s: %w\n%s", arch, err, out)
 		}
 	}
 	// Skip redundant GOOS=linux GOARCH=amd64 go vet ./... when the host already
-	// ran go vet ./... for linux/amd64 in checkGoVet().
-	if !(runtime.GOOS == "linux" && runtime.GOARCH == "amd64") {
+	// ran go vet ./... for linux/amd64 in checkGoVet() or in -fast mode.
+	if includeLinuxVet && !(runtime.GOOS == "linux" && runtime.GOARCH == "amd64") {
 		cmd := exec.Command("go", "vet", "./...")
-		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64", "TRACE_QUIET=1")
+		cmd.Env = append(append([]string(nil), baseEnv...), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64", "TRACE_QUIET=1")
 		appdirs.SetSubprocessQuiet(cmd)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("GOOS=linux go vet: %w\n%s", err, out)

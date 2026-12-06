@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -40,7 +41,7 @@ func workflowTriggers(t *testing.T, head string) map[string]string {
 	t.Helper()
 	_, afterOn, ok := strings.Cut(head, "\non:\n")
 	if !ok {
-		t.Fatal("release.yml has no on: section")
+		t.Fatal("workflow has no on: section")
 	}
 	triggers := map[string]string{}
 	cur := ""
@@ -67,10 +68,12 @@ func workflowTriggers(t *testing.T, head string) map[string]string {
 // bare workflow_dispatch); check (ubuntu-24.04) and build (windows-2025,
 // release environment) only, no publish job; every action pinned to a full
 // 40-char commit SHA with persist-credentials: false and no setup-go;
-// top-level permissions: {} and contents: read only on every job (zero
-// contents: write); signing secret strictly once in build's release step;
-// retains 7-day upload-artifact with no download-artifact, gh release, or
-// TRACE_RELEASE_PUBLISH.
+// top-level permissions: {} and read-only permissions on every job (zero
+// write permissions); always runs docs check + vulnerability audit, runs heavy
+// Linux checks/uishots and Windows build/rehearsal on active weeks or manual
+// workflow_dispatch (Option A HEAD-changed gate, fail-open); signing secret
+// strictly once in build's release step; retains 7-day upload-artifact with
+// no download-artifact, gh release, or TRACE_RELEASE_PUBLISH.
 func TestReleaseWorkflow(t *testing.T) {
 	full, head, jobs := workflowJobs(t)
 
@@ -124,33 +127,42 @@ func TestReleaseWorkflow(t *testing.T) {
 		t.Fatal("build job must run in the release environment")
 	}
 
-	const mainGuard = "    if: github.ref == 'refs/heads/main'\n"
-	if !strings.Contains(checkJob, mainGuard) {
+	if !strings.Contains(checkJob, "    if: github.ref == 'refs/heads/main'\n") {
 		t.Fatal("check job must guard with if: github.ref == 'refs/heads/main'")
 	}
-	if !strings.Contains(buildJob, mainGuard) {
-		t.Fatal("build job must guard with if: github.ref == 'refs/heads/main'")
+	if !strings.Contains(buildJob, "    if: github.ref == 'refs/heads/main' && needs.check.outputs.run_heavy == 'true'\n") {
+		t.Fatal("build job must guard with main ref and needs.check.outputs.run_heavy == 'true'")
 	}
 	for _, skipGate := range []string{"needs.check.outputs.release", "steps.plan.outputs.release"} {
 		if strings.Contains(full, skipGate) {
-			t.Fatalf("release.yml must not contain skip gate %q", skipGate)
+			t.Fatalf("release.yml must not contain legacy skip gate %q", skipGate)
 		}
 	}
 
-	if !strings.Contains(checkJob, "go run ./tools/release -plan") {
-		t.Fatal("check job must run go run ./tools/release -plan")
-	}
-	if !regexp.MustCompile(`(?m)^      - name: Run quality gates\n        run: go run \./tools/check$`).MatchString(checkJob) {
-		t.Fatal("check job must unconditionally run go run ./tools/check without an if gate")
-	}
-
-	for name, body := range jobs {
-		if !strings.Contains(body, "    permissions:\n      contents: read\n") {
-			t.Errorf("%s job must set permissions: contents: read", name)
+	for _, want := range []string{
+		"go run ./tools/release -plan",
+		`GITHUB_EVENT_NAME}" = "workflow_dispatch"`,
+		"run_heavy=true",
+		"run_heavy=false",
+		"go run ./tools/checkdocs",
+		"go run ./tools/deps -audit",
+		"go run ./tools/check -skip-test",
+		"go run ./tools/smoke -server",
+		"go run ./tools/uishots -out artifacts/uishots",
+	} {
+		if !strings.Contains(checkJob, want) {
+			t.Errorf("check job missing required fragment %q", want)
 		}
 	}
-	if strings.Contains(full, "contents: write") {
-		t.Fatal("release.yml must never grant contents: write")
+
+	if !strings.Contains(checkJob, "    permissions:\n      contents: read\n      actions: read\n") {
+		t.Error("check job must set read-only permissions (contents: read, actions: read)")
+	}
+	if !strings.Contains(buildJob, "    permissions:\n      contents: read\n") {
+		t.Error("build job must set permissions: contents: read")
+	}
+	if regexp.MustCompile(`:\s*write\b`).MatchString(full) {
+		t.Fatal("release.yml must never grant write permissions")
 	}
 
 	all := checkJob + buildJob
@@ -158,22 +170,34 @@ func TestReleaseWorkflow(t *testing.T) {
 	if len(uses) == 0 {
 		t.Fatal("no actions")
 	}
-	pinned := regexp.MustCompile(`^actions/(checkout|upload-artifact)@[0-9a-f]{40}$`)
+	pinned := regexp.MustCompile(`^actions/(checkout|cache|upload-artifact)@[0-9a-f]{40}$`)
 	checkoutCount := 0
+	cacheCount := 0
 	uploadCount := 0
 	for _, u := range uses {
 		if !pinned.MatchString(u[1]) {
 			t.Errorf("action not pinned to a full commit or not allowed in release.yml: %s", u[1])
 		}
-		if strings.HasPrefix(u[1], "actions/checkout@") {
+		switch {
+		case strings.HasPrefix(u[1], "actions/checkout@"):
 			checkoutCount++
-		}
-		if strings.HasPrefix(u[1], "actions/upload-artifact@") {
+		case strings.HasPrefix(u[1], "actions/cache@"):
+			cacheCount++
+		case strings.HasPrefix(u[1], "actions/upload-artifact@"):
 			uploadCount++
 		}
 	}
 	if checkoutCount != 2 {
 		t.Fatalf("expected 2 actions/checkout steps, got %d", checkoutCount)
+	}
+	if cacheCount != 2 {
+		t.Fatalf("expected 2 actions/cache steps (check and build), got %d", cacheCount)
+	}
+	if idxCache, idxPlan := strings.Index(checkJob, "uses: actions/cache@"), strings.Index(checkJob, "go run ./tools/release -plan"); idxCache < 0 || idxPlan < 0 || idxCache >= idxPlan {
+		t.Fatalf("check job must restore Go cache before running go run ./tools/release -plan (cache=%d plan=%d)", idxCache, idxPlan)
+	}
+	if idxCache, idxRel := strings.Index(buildJob, "uses: actions/cache@"), strings.Index(buildJob, "run: go run ./tools/release"); idxCache < 0 || idxRel < 0 || idxCache >= idxRel {
+		t.Fatalf("build job must restore Go/NSIS cache before running go run ./tools/release (cache=%d release=%d)", idxCache, idxRel)
 	}
 	if n := strings.Count(all, "persist-credentials: false"); n != checkoutCount {
 		t.Fatalf("every actions/checkout step must set persist-credentials: false (checkouts=%d, persist-credentials=%d)", checkoutCount, n)
@@ -210,21 +234,43 @@ func TestCIWorkflowHardening(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	head, _, ok := strings.Cut(text, "\njobs:\n")
+	if !ok {
+		t.Fatal("ci.yml has no jobs section")
+	}
 	if !strings.Contains(text, "  repository-quality:\n") {
 		t.Fatal("ci.yml must keep required job name repository-quality")
 	}
-	if !strings.Contains(text, "persist-credentials: false") {
-		t.Fatal("ci.yml checkout must set persist-credentials: false")
+	// Never add on.pull_request.paths / paths-ignore: main-protection ruleset
+	// requires repository-quality to report on every PR.
+	triggers := workflowTriggers(t, head)
+	for trig, body := range triggers {
+		if strings.Contains(body, "paths:") || strings.Contains(body, "paths-ignore:") {
+			t.Fatalf("ci.yml trigger %q must not use paths/paths-ignore (breaks required status check)", trig)
+		}
+	}
+	if !strings.Contains(head, "concurrency:\n  group: ci-${{ github.workflow }}-${{ github.ref }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n") {
+		t.Fatal("ci.yml must configure PR-only cancel-in-progress concurrency")
+	}
+	if !strings.Contains(text, "persist-credentials: false") || !strings.Contains(text, "fetch-depth: 0") {
+		t.Fatal("ci.yml checkout must set fetch-depth: 0 and persist-credentials: false")
 	}
 	uses := regexp.MustCompile(`uses:\s*(\S+)`).FindAllStringSubmatch(text, -1)
 	if len(uses) == 0 {
 		t.Fatal("ci.yml has no actions")
 	}
-	pinned := regexp.MustCompile(`^actions/(checkout|upload-artifact|download-artifact)@[0-9a-f]{40}$`)
+	pinned := regexp.MustCompile(`^actions/(checkout|cache|upload-artifact|download-artifact)@[0-9a-f]{40}$`)
+	hasCache := false
 	for _, u := range uses {
 		if !pinned.MatchString(u[1]) {
 			t.Errorf("ci.yml action not pinned to a full commit or not allowed: %s", u[1])
 		}
+		if strings.HasPrefix(u[1], "actions/cache@") {
+			hasCache = true
+		}
+	}
+	if !hasCache {
+		t.Error("ci.yml must cache Go modules/build via pinned actions/cache")
 	}
 	if strings.Contains(text, "setup-go") {
 		t.Error("ci.yml must not use setup-go")
@@ -232,14 +278,70 @@ func TestCIWorkflowHardening(t *testing.T) {
 	if !strings.Contains(text, "      CGO_ENABLED: \"0\"\n") {
 		t.Fatal("ci.yml must keep job-level CGO_ENABLED: \"0\" for pure-Go checks and remote smoke")
 	}
-	if !strings.Contains(text, "run: go run ./tools/check\n") {
-		t.Fatal("ci.yml must run go run ./tools/check")
+	for _, want := range []string{
+		"id: scope",
+		".github/*)",
+		"steps.scope.outputs.docs_only == 'true'",
+		"steps.scope.outputs.docs_only != 'true'",
+		"go run ./tools/checkdocs",
+		"git diff --check HEAD",
+		"go run ./tools/check -skip-test",
+		"go build ./...",
+		"TestStatisticsAuthorItemCountAndBytesWithViaAnd5000Items",
+		"TestHomeRestoresPositionQuicklyWith5000Posts",
+		"TestLibrary5000ItemsGridFilterSheetViewerAndReadOnlyDetail",
+		"run: go run ./tools/smoke -server\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("ci.yml missing required fragment %q", want)
+		}
 	}
-	if !strings.Contains(text, "run: go run ./tools/smoke -server\n") {
-		t.Fatal("ci.yml must run go run ./tools/smoke -server")
-	}
-	raceStep := regexp.MustCompile(`(?m)^      - name: Run race detector tests\n        env:\n          CGO_ENABLED: "1"\n        run: go test -race -count=1(?: -timeout [0-9]+[ms])? \./\.\.\.\s*$`)
+	raceStep := regexp.MustCompile(`(?m)^      - name: Run race detector tests\n        if: steps\.scope\.outputs\.docs_only != 'true'\n        env:\n          CGO_ENABLED: "1"\n        run: go test -race -count=1(?: -timeout [0-9]+[ms])? \./\.\.\.\s*$`)
 	if !raceStep.MatchString(text) {
 		t.Fatal("ci.yml must run go test -race -count=1 ./... in a dedicated step with CGO_ENABLED: \"1\"")
+	}
+
+	// Verify .github/actions-policy.json mirror includes actions/cache@* and keeps SHA pinning enforced.
+	policyRaw, err := os.ReadFile(filepath.Join("..", "..", ".github", "actions-policy.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var policy struct {
+		Permissions struct {
+			SHAPinningRequired bool `json:"sha_pinning_required"`
+		} `json:"permissions"`
+		SelectedActions struct {
+			GitHubOwnedAllowed bool     `json:"github_owned_allowed"`
+			PatternsAllowed    []string `json:"patterns_allowed"`
+		} `json:"selectedActions"`
+	}
+	if err := json.Unmarshal(policyRaw, &policy); err != nil {
+		t.Fatalf("parse actions-policy.json: %v", err)
+	}
+	if !policy.Permissions.SHAPinningRequired || policy.SelectedActions.GitHubOwnedAllowed {
+		t.Fatalf("actions-policy.json weakened pinning/allowlist: %+v", policy)
+	}
+	allowed := map[string]bool{}
+	for _, p := range policy.SelectedActions.PatternsAllowed {
+		allowed[p] = true
+	}
+	for _, req := range []string{"actions/checkout@*", "actions/cache@*", "actions/upload-artifact@*"} {
+		if !allowed[req] {
+			t.Fatalf("actions-policy.json missing required pattern %q", req)
+		}
+	}
+}
+
+func TestPRTemplateUsesPlainBullets(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", ".github", "PULL_REQUEST_TEMPLATE.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	if regexp.MustCompile(`(?m)^\s*[-*]\s+\[[ xX]\]`).MatchString(text) {
+		t.Fatal("PULL_REQUEST_TEMPLATE.md must not use tasklist checkboxes (- [ ] / - [x]); use plain - bullets instead")
+	}
+	if !strings.Contains(text, "## 验证\n") || !strings.Contains(text, "\n- 通过：") {
+		t.Fatal("PULL_REQUEST_TEMPLATE.md must list verification items as plain - bullets under ## 验证")
 	}
 }

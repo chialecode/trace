@@ -431,7 +431,12 @@ func waitQueuePredicate(t *testing.T, b *Backend, id string, desc string, pred f
 // every 15-25 cached items, and never puts more than 1 active download task into download.Manager.
 func TestCacheQueue300ItemsPacingAndSingleDownloadConcurrency(t *testing.T) {
 	t.Parallel()
-	const totalItems = 300
+	totalItems := 300
+	minDistinctDelays := 8
+	if testing.Short() {
+		totalItems = 10
+		minDistinctDelays = 4
+	}
 	h := newQueueDualHarness(t, totalItems, 30, 0, 20)
 
 	var rngMu sync.Mutex
@@ -545,23 +550,28 @@ func TestCacheQueue300ItemsPacingAndSingleDownloadConcurrency(t *testing.T) {
 	if gotMax := maxActiveDownloads.Load(); gotMax != 1 {
 		t.Fatalf("max concurrent active downloads in download.Manager = %d, want strictly 1", gotMax)
 	}
-	if len(ordinaryDelaySet) < 8 {
-		t.Fatalf("0-API delays were not randomized across [6s, 15s]: distinct=%d", len(ordinaryDelaySet))
+	if len(ordinaryDelaySet) < minDistinctDelays {
+		t.Fatalf("0-API delays were not randomized across [6s, 15s]: distinct=%d want>=%d", len(ordinaryDelaySet), minDistinctDelays)
 	}
 	if got := h.biliDynDetailReqs.Load(); got != 0 {
-		t.Fatalf("expected all 300 list-cached dynamics to skip DynamicDetail, got %d detail calls", got)
+		t.Fatalf("expected all %d list-cached dynamics to skip DynamicDetail, got %d detail calls", totalItems, got)
 	}
 	if quotaWaits != 0 {
-		t.Fatalf("expected 300 list-reused dynamics (paging-only API tokens) to stay within hourly quota, got %d quota waits", quotaWaits)
+		t.Fatalf("expected %d list-reused dynamics (paging-only API tokens) to stay within hourly quota, got %d quota waits", totalItems, quotaWaits)
 	}
 	if gotAPI := h.biliAPIReqs.Load(); gotAPI > 15 {
-		t.Fatalf("expected paging-only API volume (<=15 requests for 300 dynamics / 10 pages + nav), got %d", gotAPI)
+		t.Fatalf("expected paging-only API volume (<=15 requests for %d dynamics + nav), got %d", totalItems, gotAPI)
 	}
-	if len(final.RecentItems) != maxCacheQueueRecentItems || final.RecentItems[0].ItemKey != "bilibili:dynamic:1001000300" {
-		t.Fatalf("unexpected RecentItems: len=%d first=%+v", len(final.RecentItems), final.RecentItems)
+	wantRecent := maxCacheQueueRecentItems
+	if totalItems < wantRecent {
+		wantRecent = totalItems
 	}
-	if _, exists, err := b.GetLibraryItem("bilibili:dynamic:1001000300"); err != nil || !exists {
-		t.Fatalf("300th item missing from local library: exists=%v err=%v", exists, err)
+	lastItemKey := fmt.Sprintf("bilibili:dynamic:%d", 1001000000+totalItems)
+	if len(final.RecentItems) != wantRecent || final.RecentItems[0].ItemKey != lastItemKey {
+		t.Fatalf("unexpected RecentItems: len=%d want=%d first=%+v wantFirst=%s", len(final.RecentItems), wantRecent, final.RecentItems, lastItemKey)
+	}
+	if _, exists, err := b.GetLibraryItem(lastItemKey); err != nil || !exists {
+		t.Fatalf("last item %s missing from local library: exists=%v err=%v", lastItemKey, exists, err)
 	}
 }
 
