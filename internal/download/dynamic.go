@@ -18,7 +18,6 @@ import (
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -51,6 +50,9 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 
 	dyn, reusedDyn := m.takeTaskDynamicItem(t.TaskID)
 	if !reusedDyn {
+		if m.client == nil {
+			return m.requireBiliAuth("download:dynamic")
+		}
 		dyn, err = m.client.DynamicDetail(ctx, t.TargetID)
 		if err != nil {
 			if hasProtectedLocal && isDegradedSiteError(err) {
@@ -64,8 +66,8 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 		if msg == "" {
 			msg = "充电专属动态：当前登录账号未开通该 UP 主充电权益，暂不支持缓存"
 		}
-		blockedErr := &bilibili.SiteError{
-			Kind:     bilibili.ErrKindForbidden,
+		blockedErr := &site.Error{
+			Kind:     site.ErrKindForbidden,
 			Endpoint: "/x/polymer/web-dynamic/v1/detail",
 			Message:  msg,
 		}
@@ -175,7 +177,7 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 			return
 		}
 		// An interruption must retain already completed files and their hashes.
-		missing := []library.MissingRecord{{Item: "dynamic", Reason: "动态缓存尚未完成 (" + bilibili.KindOf(result) + ")"}}
+		missing := []library.MissingRecord{{Item: "dynamic", Reason: "动态缓存尚未完成 (" + site.KindOf(result) + ")"}}
 		meta := library.ItemMetadata{Version: 1, ID: "dynamic:" + dyn.ID, Site: "bilibili", Kind: "dynamic", Status: "partial", Title: dyn.Title, Text: dyn.Text, DynamicType: dyn.Type, TypeLabel: dyn.TypeLabel, URL: dyn.CanonicalURL, PubTs: dyn.PubTs, CachedAt: previous.CachedAt, Author: library.ItemAuthor{Mid: dyn.Author.Mid, Name: dyn.Author.Name, Face: dyn.Author.Face}, Media: mergeMediaFiles(previous.Media, mediaFiles), Videos: videoRefs, Links: buildSiteItemLinks(dyn.Links, previous.Links), Card: buildSiteItemRichCard(dyn.Card, previous.Card), Missing: missing}
 		if _, err := m.lib.SaveItem(itemDir, meta); err != nil {
 			result = err
@@ -208,7 +210,7 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 	}
 
 	for idx, img := range dyn.Images {
-		imgURL := bilibili.NormalizeImageURL(img.URL)
+		imgURL := site.NormalizeBilibiliImageURL(img.URL)
 		ext := guessImageExt(imgURL)
 		isGIFSlot := strings.EqualFold(ext, ".gif")
 		relStem := fmt.Sprintf("images/%02d", idx+1)
@@ -297,12 +299,15 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if m.client == nil {
+			return m.requireBiliAuth("download:video")
+		}
 		detail, err := m.client.VideoDetail(ctx, v.BVID)
 		if err != nil {
 			return err
 		}
 		if detail.IsUpowerLocked() {
-			partialErrors = append(partialErrors, fmt.Sprintf("video %s: %s", v.BVID, bilibili.UpowerLockedMessage))
+			partialErrors = append(partialErrors, fmt.Sprintf("video %s: %s", v.BVID, site.UpowerLockedMessage))
 			continue
 		}
 		for _, page := range detail.Pages {
@@ -533,11 +538,11 @@ func guessImageExt(rawURL string) string {
 	return ".jpg"
 }
 
-func dedupeDynamicImages(in []bilibili.DynamicMedia) []bilibili.DynamicMedia {
+func dedupeDynamicImages(in []site.DynamicMedia) []site.DynamicMedia {
 	indexByKey := make(map[string]int, len(in))
-	out := make([]bilibili.DynamicMedia, 0, len(in))
+	out := make([]site.DynamicMedia, 0, len(in))
 	for _, img := range in {
-		img.URL = bilibili.NormalizeImageURL(img.URL)
+		img.URL = site.NormalizeBilibiliImageURL(img.URL)
 		key := bilibiliSourceKey(img.URL)
 		if key == "" {
 			key = strings.TrimSpace(img.URL)
@@ -565,7 +570,7 @@ func dedupeDynamicImages(in []bilibili.DynamicMedia) []bilibili.DynamicMedia {
 	return out
 }
 
-func dedupeDynamicVideos(in []bilibili.DynamicVideoRef) []bilibili.DynamicVideoRef {
+func dedupeDynamicVideos(in []site.DynamicVideoRef) []site.DynamicVideoRef {
 	seen := make(map[string]bool, len(in))
 	out := in[:0:0]
 	for _, v := range in {
@@ -581,7 +586,7 @@ func dedupeDynamicVideos(in []bilibili.DynamicVideoRef) []bilibili.DynamicVideoR
 func (m *Manager) executeBilibiliDynamicStaged(
 	ctx context.Context,
 	t *Task,
-	dyn bilibili.DynamicItem,
+	dyn site.DynamicItem,
 	previous library.ItemMetadata,
 	itemDir, authorDir, cacheRoot string,
 	forward bool,
@@ -658,7 +663,7 @@ func (m *Manager) executeBilibiliDynamicStaged(
 	}()
 
 	for idx, img := range dyn.Images {
-		imgURL := bilibili.NormalizeImageURL(img.URL)
+		imgURL := site.NormalizeBilibiliImageURL(img.URL)
 		ext := guessImageExt(imgURL)
 		isGIFSlot := strings.EqualFold(ext, ".gif")
 		slotIdx := idx
@@ -895,6 +900,9 @@ func (m *Manager) executeBilibiliDynamicStaged(
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if m.client == nil {
+			return m.requireBiliAuth("download:video")
+		}
 		detail, err := m.client.VideoDetail(ctx, v.BVID)
 		if err != nil {
 			if preserveCompleteDynamic && isDegradedSiteError(err) {
@@ -908,7 +916,7 @@ func (m *Manager) executeBilibiliDynamicStaged(
 			if preserveCompleteDynamic {
 				continue
 			}
-			partialErrors = append(partialErrors, fmt.Sprintf("video %s: %s", v.BVID, bilibili.UpowerLockedMessage))
+			partialErrors = append(partialErrors, fmt.Sprintf("video %s: %s", v.BVID, site.UpowerLockedMessage))
 			continue
 		}
 		for _, page := range detail.Pages {

@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/chialecode/trace/internal/library"
-	"github.com/chialecode/trace/internal/site/bilibili"
+	"github.com/chialecode/trace/internal/site"
 )
 
 func TestBilibiliInitialCacheAndSupplementDoNotStampRecheckedAt(t *testing.T) {
@@ -128,12 +128,12 @@ func TestBilibiliInitialCacheAndSupplementDoNotStampRecheckedAt(t *testing.T) {
 	if _, err := libStore.SaveItem(initial.ItemDir, initial); err != nil {
 		t.Fatal(err)
 	}
-	preDetail := &bilibili.VideoDetail{
+	preDetail := &site.VideoDetail{
 		BVID:  "BV1noRec29801",
 		AID:   298001,
 		Title: "初次缓存不伪记 RecheckedAt",
 		Desc:  "简介",
-		Pages: []bilibili.VideoPage{{CID: 298101, Page: 1, Title: "P1", Duration: 2}},
+		Pages: []site.VideoPage{{CID: 298101, Page: 1, Title: "P1", Duration: 2}},
 	}
 	supTask, err := mgr.CacheSupplementWithDetail(ctx, "BV1noRec29801", "queue", preDetail)
 	if err != nil {

@@ -4,19 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/chialecode/trace/internal/credential"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
-	"github.com/chialecode/trace/internal/site/bilibili"
+	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -32,27 +29,33 @@ type snapshotEnv struct {
 func newSnapshotEnv(t *testing.T) *snapshotEnv {
 	t.Helper()
 	e := &snapshotEnv{posts: map[string][]string{}, asked: map[string]int{}}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/x/polymer/web-dynamic/v1/feed/space" {
-			http.NotFound(w, r)
-			return
-		}
-		uid := r.URL.Query().Get("host_mid")
-		e.mu.Lock()
-		e.asked[uid]++
-		ids := append([]string(nil), e.posts[uid]...)
-		e.mu.Unlock()
-		var items []string
-		for _, id := range ids {
-			ts := 1000
-			if strings.HasSuffix(id, "new") {
-				ts = 2000
+	client := &fakeBiliClient{
+		authed:         true,
+		allowLocalhost: true,
+		userDynamics: func(_ context.Context, mid int64, _ string) (site.UserDynamicsPage, error) {
+			uid := strconv.FormatInt(mid, 10)
+			e.mu.Lock()
+			e.asked[uid]++
+			ids := append([]string(nil), e.posts[uid]...)
+			e.mu.Unlock()
+			var items []site.DynamicItem
+			for _, id := range ids {
+				ts := int64(1000)
+				if strings.HasSuffix(id, "new") {
+					ts = 2000
+				}
+				items = append(items, site.DynamicItem{
+					ID:           id,
+					Type:         "DYNAMIC_TYPE_WORD",
+					Text:         "合成动态",
+					PubTs:        ts,
+					CanonicalURL: "https://t.bilibili.com/" + id,
+					Author:       site.AuthorInfo{Mid: mid},
+				})
 			}
-			items = append(items, fmt.Sprintf(`{"id_str":%q,"type":"DYNAMIC_TYPE_WORD","modules":{"module_author":{"pub_ts":%d},"module_dynamic":{"desc":{"text":"合成动态"}}}}`, id, ts))
-		}
-		_, _ = fmt.Fprintf(w, `{"code":0,"data":{"has_more":false,"items":[%s]}}`, strings.Join(items, ","))
-	}))
-	t.Cleanup(server.Close)
+			return site.UserDynamicsPage{Items: items}, nil
+		},
+	}
 	root := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(root, "library.db"))
 	if err != nil {
@@ -63,13 +66,6 @@ func newSnapshotEnv(t *testing.T) *snapshotEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cred, _, err := credential.Open(filepath.Join(root, "credential.bin"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = cred.SaveManual("SESSDATA=fixture", "")
-	client := bilibili.NewClient(bilibili.ClientOptions{CredStore: cred, Endpoints: bilibili.Endpoints{APIBase: server.URL}, AllowLocalhost: true, PacingInterval: -1})
-	client.SetWBIKeys("7cd084941338484aae1ad9425b84077c", "4932caff0ff746eab6f01bf08b70ac45")
 	e.mgr, err = NewManager(db, lib, nil, client, settings.Default(lib.CacheDir()).Subscription, nil)
 	if err != nil {
 		t.Fatal(err)

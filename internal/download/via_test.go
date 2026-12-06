@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/chialecode/trace/internal/library"
-	"github.com/chialecode/trace/internal/site/bilibili"
+	"github.com/chialecode/trace/internal/site"
 )
 
 // DEC-056 ①: a forward is stored in the forwarder's forwards/ folder, and the
@@ -137,12 +137,12 @@ func samePath(a, b string) bool {
 func TestCollaborationVideoIsStoredUnderTheMemberItWasCachedFor(t *testing.T) {
 	t.Parallel()
 	mgr, lib, _ := setupDownloadEnv(t, http.NewServeMux(), 1)
-	detail := &bilibili.VideoDetail{
+	detail := &site.VideoDetail{
 		BVID:   "BV1co411w7KC",
 		Title:  "Collab",
-		Author: bilibili.AuthorInfo{Mid: 888, Name: "Uploader"},
-		Staff:  []bilibili.AuthorInfo{{Mid: 888, Name: "Uploader"}, {Mid: 777, Name: "Member"}},
-		Pages:  []bilibili.VideoPage{{CID: 1, Page: 1, Title: "P1", Duration: 10}},
+		Author: site.AuthorInfo{Mid: 888, Name: "Uploader"},
+		Staff:  []site.AuthorInfo{{Mid: 888, Name: "Uploader"}, {Mid: 777, Name: "Member"}},
+		Pages:  []site.VideoPage{{CID: 1, Page: 1, Title: "P1", Duration: 10}},
 	}
 	ctx := context.Background()
 	tasks, err := mgr.EnqueueVideo(ctx, VideoEnqueueRequest{BVID: detail.BVID, Detail: detail, ForMid: 777})
@@ -159,7 +159,7 @@ func TestCollaborationVideoIsStoredUnderTheMemberItWasCachedFor(t *testing.T) {
 	}
 
 	other := *detail
-	other.BVID, other.Pages = "BV1ot411w7KC", []bilibili.VideoPage{{CID: 2, Page: 1}}
+	other.BVID, other.Pages = "BV1ot411w7KC", []site.VideoPage{{CID: 2, Page: 1}}
 	for _, forMid := range []int64{0, 888, 999} {
 		tasks, err := mgr.EnqueueVideo(ctx, VideoEnqueueRequest{BVID: other.BVID, Detail: &other, ForMid: forMid})
 		if err != nil || len(tasks) != 1 || tasks[0].ItemDir != "" {
@@ -177,11 +177,11 @@ func TestCollaborationVideoIsStoredUnderTheMemberItWasCachedFor(t *testing.T) {
 
 func TestDedupeDynamicMediaKeepsOrder(t *testing.T) {
 	t.Parallel()
-	imgs := dedupeDynamicImages([]bilibili.DynamicMedia{{URL: "a"}, {URL: "b"}, {URL: "a"}})
+	imgs := dedupeDynamicImages([]site.DynamicMedia{{URL: "a"}, {URL: "b"}, {URL: "a"}})
 	if len(imgs) != 2 || imgs[0].URL != "a" || imgs[1].URL != "b" {
 		t.Fatalf("images = %+v", imgs)
 	}
-	vids := dedupeDynamicVideos([]bilibili.DynamicVideoRef{{BVID: "x"}, {BVID: "x"}, {BVID: "y"}})
+	vids := dedupeDynamicVideos([]site.DynamicVideoRef{{BVID: "x"}, {BVID: "x"}, {BVID: "y"}})
 	if len(vids) != 2 || vids[1].BVID != "y" {
 		t.Fatalf("videos = %+v", vids)
 	}

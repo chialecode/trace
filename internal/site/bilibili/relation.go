@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/chialecode/trace/internal/site"
 )
 
 // RelationTag describes a Bilibili following group (tag).
@@ -15,14 +17,8 @@ type RelationTag struct {
 	Count int    `json:"count"`
 }
 
-// FollowingUser describes a creator in the user's following list.
-type FollowingUser struct {
-	Mid     int64  `json:"mid"`
-	Uname   string `json:"uname"`
-	Face    string `json:"face"`
-	Sign    string `json:"sign"`
-	Special int    `json:"special,omitempty"`
-}
+// FollowingUser aliases site.FollowingUser.
+type FollowingUser = site.FollowingUser
 
 // FollowingsPage holds a page of following users.
 type FollowingsPage struct {

@@ -18,10 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/chialecode/trace/internal/credential"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
-	"github.com/chialecode/trace/internal/site/bilibili"
+	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -43,27 +42,7 @@ func setupDownloadEnv(t *testing.T, handler http.Handler, maxConc int) (*Manager
 		t.Fatalf("library.Open: %v", err)
 	}
 
-	credStore, _, err := credential.Open(filepath.Join(tmp, "cred.dpapi"))
-	if err != nil {
-		t.Fatalf("credential.Open: %v", err)
-	}
-	_, _ = credStore.SaveManual("SESSDATA=s; bili_jct=c; DedeUserID=1001", "rt")
-
-	client := bilibili.NewClient(bilibili.ClientOptions{
-		CredStore: credStore,
-		Endpoints: bilibili.Endpoints{
-			APIBase:      srv.URL,
-			PassportBase: srv.URL,
-			WWWBase:      srv.URL,
-			SpaceBase:    srv.URL,
-			DynamicBase:  srv.URL,
-			LiveAPIBase:  srv.URL,
-			LiveWebBase:  srv.URL,
-		},
-		PacingInterval: -1,
-		AllowLocalhost: true,
-	})
-	client.SetWBIKeys("7cd084941338484aae1ad9425b84077c", "4932caff0ff746eab6f01bf08b70ac45")
+	client := newTestDownloadHTTPClient(srv.URL, 0)
 
 	dlCfg := settings.Default(cacheDir).Download
 	dlCfg.MaxConcurrentTasks = maxConc
@@ -151,7 +130,7 @@ func TestMuxDASHFilesAndVideoCacheEndToEnd(t *testing.T) {
 		})
 	})
 	mux.HandleFunc("/x/v2/dm/web/seg.so", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write(bilibili.EncodeDmSegMobileReply([]bilibili.DanmakuElem{
+		_, _ = w.Write(testEncodeDmSegMobileReply([]testDanmakuElem{
 			{ID: 1, IDStr: "1", Progress: 500, Mode: 1, Fontsize: 25, Color: 0xFFFFFF, Content: "Hello Danmaku"},
 		}))
 	})
@@ -531,11 +510,11 @@ func TestQueueConcurrencyDedupStartupRecoveryAndCircuitBreaker(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. Test task deduplication before starting workers.
-	detail := &bilibili.VideoDetail{
+	detail := &site.VideoDetail{
 		BVID:   "BV1dedup0001",
 		Title:  "Dedup Video",
-		Author: bilibili.AuthorInfo{Mid: 1, Name: "UP"},
-		Pages:  []bilibili.VideoPage{{CID: 1001, Page: 1, Title: "P1", Duration: 10}},
+		Author: site.AuthorInfo{Mid: 1, Name: "UP"},
+		Pages:  []site.VideoPage{{CID: 1001, Page: 1, Title: "P1", Duration: 10}},
 	}
 	t1, err := mgr.EnqueueVideo(ctx, VideoEnqueueRequest{BVID: "BV1dedup0001", Detail: detail})
 	if err != nil || len(t1) != 1 {
@@ -563,17 +542,17 @@ func TestQueueConcurrencyDedupStartupRecoveryAndCircuitBreaker(t *testing.T) {
 	_ = mgr.Start(runCtx)
 	defer mgr.Stop()
 
-	riskDetail := &bilibili.VideoDetail{
+	riskDetail := &site.VideoDetail{
 		BVID:   "BV1risk00001",
 		Title:  "Risk Video",
-		Author: bilibili.AuthorInfo{Mid: 1, Name: "UP"},
-		Pages:  []bilibili.VideoPage{{CID: 2001, Page: 1, Title: "P1", Duration: 10}},
+		Author: site.AuthorInfo{Mid: 1, Name: "UP"},
+		Pages:  []site.VideoPage{{CID: 2001, Page: 1, Title: "P1", Duration: 10}},
 	}
-	nextDetail := &bilibili.VideoDetail{
+	nextDetail := &site.VideoDetail{
 		BVID:   "BV1next00002",
 		Title:  "Next Queued Video",
-		Author: bilibili.AuthorInfo{Mid: 1, Name: "UP"},
-		Pages:  []bilibili.VideoPage{{CID: 2002, Page: 1, Title: "P1", Duration: 10}},
+		Author: site.AuthorInfo{Mid: 1, Name: "UP"},
+		Pages:  []site.VideoPage{{CID: 2002, Page: 1, Title: "P1", Duration: 10}},
 	}
 	rt1, _ := mgr.EnqueueVideo(ctx, VideoEnqueueRequest{BVID: "BV1risk00001", Detail: riskDetail})
 	// Wait until rt1 occupies the sole worker slot before enqueueing rt2 so rt2
@@ -587,11 +566,11 @@ func TestQueueConcurrencyDedupStartupRecoveryAndCircuitBreaker(t *testing.T) {
 	closeRiskGate()
 
 	pausedRisk := waitForTaskStatus(t, mgr, rt1[0].TaskID, "paused", 3*time.Second)
-	if pausedRisk.ErrorKind != bilibili.ErrKindRiskControl || pausedRisk.PauseReason != "risk_control" {
+	if pausedRisk.ErrorKind != site.ErrKindRiskControl || pausedRisk.PauseReason != "risk_control" {
 		t.Fatalf("expected errorKind=risk_control and pauseReason=risk_control, got %+v", pausedRisk)
 	}
 	pausedNext := waitForTaskStatus(t, mgr, rt2[0].TaskID, "paused", 3*time.Second)
-	if pausedNext.ErrorKind != bilibili.ErrKindRiskControl {
+	if pausedNext.ErrorKind != site.ErrKindRiskControl {
 		t.Fatalf("expected queued task auto-paused with risk_control, got %+v", pausedNext)
 	}
 }

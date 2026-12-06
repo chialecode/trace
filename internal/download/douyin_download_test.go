@@ -16,11 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/chialecode/trace/internal/credential"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -112,27 +110,7 @@ func setupDouyinDownloadTestEnv(t *testing.T, handler http.Handler, maxConc int)
 		t.Fatalf("library.Open: %v", err)
 	}
 
-	credStore, _, err := credential.Open(filepath.Join(tmp, "cred.dpapi"))
-	if err != nil {
-		t.Fatalf("credential.Open: %v", err)
-	}
-	_, _ = credStore.SaveManual("SESSDATA=bili_sess_secret; bili_jct=bili_csrf_secret; DedeUserID=1001", "rt_secret")
-
-	client := bilibili.NewClient(bilibili.ClientOptions{
-		CredStore: credStore,
-		Endpoints: bilibili.Endpoints{
-			APIBase:      srv.URL,
-			PassportBase: srv.URL,
-			WWWBase:      srv.URL,
-			SpaceBase:    srv.URL,
-			DynamicBase:  srv.URL,
-			LiveAPIBase:  srv.URL,
-			LiveWebBase:  srv.URL,
-		},
-		PacingInterval: -1,
-		AllowLocalhost: true,
-	})
-	client.SetWBIKeys("7cd084941338484aae1ad9425b84077c", "4932caff0ff746eab6f01bf08b70ac45")
+	client := newTestDownloadHTTPClient(srv.URL, 0)
 
 	var eventMu sync.Mutex
 	var eventBuf bytes.Buffer

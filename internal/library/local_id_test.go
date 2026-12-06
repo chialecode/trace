@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/chialecode/trace/internal/site/bilibili"
+	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -123,12 +123,14 @@ func TestIsSyntheticLocalIDAndFeedUpgradeExclusions(t *testing.T) {
 		t.Fatalf("UpgradeCandidates returned %d items (%+v), want only %s", len(upgradeItems), upgradeItems, realActive.ItemKey)
 	}
 
-	// Explicit-key CheckUpgradeKeys must ignore synthetic legacy_* items without any HTTP call.
-	client := bilibili.NewClient(bilibili.ClientOptions{
-		Endpoints:      bilibili.Endpoints{APIBase: "http://127.0.0.1:1"},
-		AllowLocalhost: true,
-	})
-	upgradable, err := store.CheckUpgradeKeys(context.Background(), client, []string{legacyPaused.ItemKey, legacyUnpaused.ItemKey}, true, bilibili.PlaySelectionOptions{})
+	// Explicit-key CheckUpgradeKeys must ignore synthetic legacy_* items without any PlayURL call.
+	client := fakePlayURLProvider{
+		playURL: func(_ context.Context, bvid string, cid int64, _ site.PlaySelectionOptions) (site.PlayPlan, error) {
+			t.Fatalf("unexpected PlayURL call for synthetic item %s (cid=%d)", bvid, cid)
+			return site.PlayPlan{}, nil
+		},
+	}
+	upgradable, err := store.CheckUpgradeKeys(context.Background(), client, []string{legacyPaused.ItemKey, legacyUnpaused.ItemKey}, true, site.PlaySelectionOptions{})
 	if err != nil || len(upgradable) != 0 {
 		t.Fatalf("CheckUpgradeKeys(legacy keys): got len=%d err=%v, want 0, nil", len(upgradable), err)
 	}

@@ -20,7 +20,6 @@ import (
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -1838,7 +1837,7 @@ func audioRank(id int) int {
 }
 
 func isStopError(err error) bool {
-	return bilibili.IsKind(err, bilibili.ErrKindRiskControl) || bilibili.IsKind(err, bilibili.ErrKindRateLimited) || bilibili.IsKind(err, bilibili.ErrKindAuthRequired)
+	return site.IsKind(err, site.ErrKindRiskControl) || site.IsKind(err, site.ErrKindRateLimited) || site.IsKind(err, site.ErrKindAuthRequired)
 }
 
 func isStorageError(err error) bool {
@@ -1849,10 +1848,9 @@ func isStorageError(err error) bool {
 	var linkErr *os.LinkError
 	return errors.As(err, &pathErr) ||
 		errors.As(err, &linkErr) ||
-		site.IsKind(err, site.ErrKindStorage) ||
-		bilibili.IsKind(err, "storage")
+		site.IsKind(err, site.ErrKindStorage)
 }
 
 func targetQuality(quality string) int {
-	return bilibili.TargetQnForSetting(quality)
+	return site.BilibiliTargetQnForSetting(quality)
 }

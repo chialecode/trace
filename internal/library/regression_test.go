@@ -3,14 +3,11 @@ package library
 import (
 	"context"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"github.com/chialecode/trace/internal/credential"
-	"github.com/chialecode/trace/internal/site/bilibili"
+	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -158,25 +155,29 @@ func TestUpgradeProbeReturnsStorageFailure(t *testing.T) {
 	if _, err := store.SaveItem(item.ItemDir, item); err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"code":0,"data":{"dash":{"video":[{"id":120,"codecid":7,"codecs":"avc1","baseUrl":"https://upos-sz-mirrorcos.bilivideo.com/fixture.m4s"}]}}}`))
-	}))
-	defer server.Close()
-	creds, _, err := credential.Open(filepath.Join(t.TempDir(), "credential.bin"))
-	if err != nil {
-		t.Fatal(err)
+	client := fakePlayURLProvider{
+		playURL: func(_ context.Context, _ string, _ int64, _ site.PlaySelectionOptions) (site.PlayPlan, error) {
+			return site.PlayPlan{
+				Mode: "dash",
+				Video: site.SelectedVideoStream{
+					Quality:     120,
+					QualityName: site.BilibiliQualityName(120),
+					CodecID:     7,
+					Codecs:      "avc1",
+					URLs:        []string{"https://upos-sz-mirrorcos.bilivideo.com/fixture.m4s"},
+				},
+				Available: site.AvailableStreams{
+					Returned:  []int{120},
+					BestVideo: 120,
+				},
+			}, nil
+		},
 	}
-	if _, err := creds.SaveManual("SESSDATA=fixture", ""); err != nil {
-		t.Fatal(err)
-	}
-	client := bilibili.NewClient(bilibili.ClientOptions{CredStore: creds, Endpoints: bilibili.Endpoints{APIBase: server.URL}, PacingInterval: -1, AllowLocalhost: true})
-	client.SetWBIKeys("7cd084941338484aae1ad9425b84077c", "4932caff0ff746eab6f01bf08b70ac45")
 	if _, err := store.db.Exec(`CREATE TEMP TRIGGER fail_upgrade_save BEFORE UPDATE ON library_items BEGIN SELECT RAISE(ABORT, 'synthetic upgrade save failure'); END`); err != nil {
 		t.Fatal(err)
 	}
-	items, err := store.CheckUpgradeKeys(context.Background(), client, []string{item.ItemKey}, true, bilibili.PlaySelectionOptions{})
-	if !bilibili.IsKind(err, "storage") || len(items) != 0 {
+	items, err := store.CheckUpgradeKeys(context.Background(), client, []string{item.ItemKey}, true, site.PlaySelectionOptions{})
+	if !site.IsKind(err, site.ErrKindStorage) || len(items) != 0 {
 		t.Fatalf("failed upgrade persistence was reported as success: %+v, %v", items, err)
 	}
 }

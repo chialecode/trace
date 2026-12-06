@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/chialecode/trace/internal/site/bilibili"
+	"github.com/chialecode/trace/internal/site"
 )
 
 // UpgradeCandidates returns up to 50 cached Bilibili video items ordered by
@@ -82,8 +82,8 @@ func (s *Store) UpgradeCandidates(limit int) ([]ItemMetadata, error) {
 
 // CheckUpgradeKeys probes the given video keys (or all candidates if keys is empty) for quality upgrades.
 // When force is false, items checked within the last 24 hours are skipped without network requests (FR-CACHE-006).
-func (s *Store) CheckUpgradeKeys(ctx context.Context, client *bilibili.Client, keys []string, force bool, opts bilibili.PlaySelectionOptions) ([]ItemMetadata, error) {
-	if client == nil {
+func (s *Store) CheckUpgradeKeys(ctx context.Context, client site.PlayURLProvider, keys []string, force bool, opts site.PlaySelectionOptions) ([]ItemMetadata, error) {
+	if site.IsNilClient(client) {
 		return nil, fmt.Errorf("library: bilibili client is nil")
 	}
 
@@ -98,7 +98,7 @@ func (s *Store) CheckUpgradeKeys(ctx context.Context, client *bilibili.Client, k
 		for _, k := range keys {
 			m, ok, err := s.GetItem(k)
 			if err != nil {
-				return nil, &bilibili.SiteError{Kind: "storage", Message: "读取缓存记录失败", Err: err}
+				return nil, &site.Error{Kind: site.ErrKindStorage, Message: "读取缓存记录失败", Err: err}
 			}
 			if ok && m.Kind == "video" && !m.IsArchivedSnapshot() && !m.IsSyntheticLocal() {
 				candidates = append(candidates, m)
@@ -163,13 +163,13 @@ func (s *Store) CheckUpgradeKeys(ctx context.Context, client *bilibili.Client, k
 				DowngradeHint: plan.Available.DowngradeHint,
 			}
 
-			if bilibili.CompareVideoQuality(
+			if site.BilibiliCompareVideoQuality(
 				plan.Video.Quality, plan.Video.Width, plan.Video.Height,
 				part.Video.Quality, part.Video.Width, part.Video.Height,
 			) > 0 {
 				hints = append(hints, fmt.Sprintf("P%02d 视频可由 %s (%d) 升级至 %s (%d)",
 					part.Page,
-					bilibili.QualityName(part.Video.Quality), part.Video.Quality,
+					site.BilibiliQualityName(part.Video.Quality), part.Video.Quality,
 					plan.Video.QualityName, plan.Video.Quality,
 				))
 			}
@@ -190,7 +190,7 @@ func (s *Store) CheckUpgradeKeys(ctx context.Context, client *bilibili.Client, k
 		meta.UpgradeHint = strings.Join(hints, "；")
 		updated, err := s.SaveItem(meta.ItemDir, meta)
 		if err != nil {
-			return upgradable, &bilibili.SiteError{Kind: "storage", Message: "画质探测结果保存失败", Err: err}
+			return upgradable, &site.Error{Kind: site.ErrKindStorage, Message: "画质探测结果保存失败", Err: err}
 		}
 		if updated.UpgradeAvailable {
 			upgradable = append(upgradable, updated)
@@ -204,7 +204,7 @@ func (s *Store) CheckUpgradeKeys(ctx context.Context, client *bilibili.Client, k
 }
 
 // CheckQualityUpgrade probes cached video items against the Bilibili PlayURL API (with force=true for direct calls).
-func (s *Store) CheckQualityUpgrade(ctx context.Context, client *bilibili.Client, opts bilibili.PlaySelectionOptions) ([]ItemMetadata, error) {
+func (s *Store) CheckQualityUpgrade(ctx context.Context, client site.PlayURLProvider, opts site.PlaySelectionOptions) ([]ItemMetadata, error) {
 	return s.CheckUpgradeKeys(ctx, client, nil, true, opts)
 }
 
@@ -215,10 +215,10 @@ func partVideoBelowBest(siteName string, part VideoPartRecord) bool {
 	if siteName != "" && siteName != "bilibili" {
 		return part.Available.BestVideo > part.Video.Quality
 	}
-	if bilibili.QualityRank(part.Available.BestVideo) == 0 {
+	if site.BilibiliQualityRank(part.Available.BestVideo) == 0 {
 		return part.Available.BestVideo > part.Video.Quality
 	}
-	return bilibili.CompareVideoQualityToTarget(
+	return site.BilibiliCompareVideoQualityToTarget(
 		part.Video.Quality, part.Video.Width, part.Video.Height,
 		part.Available.BestVideo, part.Available.Returned,
 	) < 0
@@ -283,7 +283,7 @@ func BilibiliAllPartsProbedAfterPublishWindow(meta ItemMetadata) bool {
 // bilibiliPartAtStreamCeiling reports whether part already satisfies the user's
 // configured video/audio quality target (matching service Gate B ceiling rules)
 // so automatic open-time upgrade checks avoid redundant PlayURL requests.
-func bilibiliPartAtStreamCeiling(meta ItemMetadata, part VideoPartRecord, opts bilibili.PlaySelectionOptions) bool {
+func bilibiliPartAtStreamCeiling(meta ItemMetadata, part VideoPartRecord, opts site.PlaySelectionOptions) bool {
 	if part.Available.Downgraded {
 		return false
 	}
@@ -291,7 +291,7 @@ func bilibiliPartAtStreamCeiling(meta ItemMetadata, part VideoPartRecord, opts b
 		return false
 	}
 	capQn := opts.TargetQn
-	if bilibili.AdvertisedQualityExceedsLocal(
+	if site.BilibiliAdvertisedQualityExceedsLocal(
 		part.Available.AcceptQuality, part.Available.Returned,
 		part.Video.Quality, part.Video.Width, part.Video.Height, capQn,
 	) {
@@ -299,17 +299,17 @@ func bilibiliPartAtStreamCeiling(meta ItemMetadata, part VideoPartRecord, opts b
 	}
 	effectiveTarget := 0
 	if part.Available.BestVideo > 0 {
-		effectiveTarget = bilibili.BestReturnedQnForCap(part.Available.BestVideo, part.Available.Returned, capQn)
-		if effectiveTarget > 0 && bilibili.CompareVideoQualityToTarget(
+		effectiveTarget = site.BilibiliBestReturnedQnForCap(part.Available.BestVideo, part.Available.Returned, capQn)
+		if effectiveTarget > 0 && site.BilibiliCompareVideoQualityToTarget(
 			part.Video.Quality, part.Video.Width, part.Video.Height,
 			effectiveTarget, part.Available.Returned,
 		) < 0 {
 			return false
 		}
 	}
-	atVideoCeiling := bilibili.VideoAtUnprobedCapCeiling(part.Video.Quality, part.Video.Width, part.Video.Height, capQn) ||
+	atVideoCeiling := site.BilibiliVideoAtUnprobedCapCeiling(part.Video.Quality, part.Video.Width, part.Video.Height, capQn) ||
 		(part.Available.ProbedAt != "" && part.Available.BestVideo > 0 &&
-			(effectiveTarget <= 0 || bilibili.CompareVideoQualityToTarget(
+			(effectiveTarget <= 0 || site.BilibiliCompareVideoQualityToTarget(
 				part.Video.Quality, part.Video.Width, part.Video.Height,
 				effectiveTarget, part.Available.Returned,
 			) >= 0))

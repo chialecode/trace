@@ -18,7 +18,6 @@ import (
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -713,7 +712,7 @@ func BilibiliImageFileHasExtMismatch(itemDir, relPath string) bool {
 // a @... resize/recompression suffix or its filename extension disagrees with
 // its magic bytes on disk).
 func BilibiliImageSlotNeedsUpgrade(itemDir, relPath, sourceURL string) bool {
-	return bilibili.HasImageProcessingSuffix(sourceURL) || BilibiliImageFileHasExtMismatch(itemDir, relPath)
+	return site.HasBilibiliImageProcessingSuffix(sourceURL) || BilibiliImageFileHasExtMismatch(itemDir, relPath)
 }
 
 // downloadBilibiliImageStaged downloads a Bilibili cover or dynamic image via
@@ -749,7 +748,7 @@ func (m *Manager) downloadBilibiliImageStagedWithUpgrade(
 	isGIFSlot bool,
 	upgradeTarget *bilibiliImageUpgradeTarget,
 ) (*library.MediaFile, error) {
-	rawURL = bilibili.NormalizeImageURL(rawURL)
+	rawURL = site.NormalizeBilibiliImageURL(rawURL)
 	inSwapStage := isSwapStageDir(itemDir)
 	relStem := trimKnownImageExt(relName)
 	var quarantined *quarantinedImageSlot
@@ -801,8 +800,8 @@ func (m *Manager) downloadBilibiliImageStagedWithUpgrade(
 	if dlErr == nil {
 		if site.LooksLikeExpiredPlaceholderImageFileForSite(site.Bilibili, tempFull, rawURL, width, height, isGIFSlot) {
 			_ = os.Remove(tempFull)
-			dlErr = &bilibili.SiteError{Kind: bilibili.ErrKindUnavailable, Message: WeiboImageUnavailableReason}
-			if fbN, fbSHA, fbExt, fbOK := m.tryPublicImageCDNFallbackToFile(ctx, site.Bilibili, []string{rawURL}, width, height, isGIFSlot, tempFull, allowLocal, bilibili.DefaultUserAgent); fbOK {
+			dlErr = &site.Error{Kind: site.ErrKindUnavailable, Message: WeiboImageUnavailableReason}
+			if fbN, fbSHA, fbExt, fbOK := m.tryPublicImageCDNFallbackToFile(ctx, site.Bilibili, []string{rawURL}, width, height, isGIFSlot, tempFull, allowLocal, site.DefaultUserAgent); fbOK {
 				n, sha, sniffedExt, dlErr = fbN, fbSHA, fbExt, nil
 			}
 		} else {
@@ -810,13 +809,13 @@ func (m *Manager) downloadBilibiliImageStagedWithUpgrade(
 			sniffedExt, sErr = sniffImageExtension(tempFull, ct)
 			if sErr != nil {
 				_ = os.Remove(tempFull)
-				dlErr = &bilibili.SiteError{Kind: bilibili.ErrKindSchemaChanged, Message: sErr.Error()}
+				dlErr = &site.Error{Kind: site.ErrKindSchemaChanged, Message: sErr.Error()}
 			}
 		}
 	} else if !isStopError(dlErr) && !isStorageError(dlErr) && ctx.Err() == nil && site.ShouldAttemptImageCDNFallback(dlErr, false) {
 		_ = os.Remove(tempFull)
 		_ = os.Remove(tempFull + ".part")
-		if fbN, fbSHA, fbExt, fbOK := m.tryPublicImageCDNFallbackToFile(ctx, site.Bilibili, []string{rawURL}, width, height, isGIFSlot, tempFull, allowLocal, bilibili.DefaultUserAgent); fbOK {
+		if fbN, fbSHA, fbExt, fbOK := m.tryPublicImageCDNFallbackToFile(ctx, site.Bilibili, []string{rawURL}, width, height, isGIFSlot, tempFull, allowLocal, site.DefaultUserAgent); fbOK {
 			n, sha, sniffedExt, dlErr = fbN, fbSHA, fbExt, nil
 		}
 	}

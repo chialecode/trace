@@ -15,7 +15,7 @@ import (
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
-	"github.com/chialecode/trace/internal/site/bilibili"
+	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -23,7 +23,7 @@ import (
 // bilibili/<mid>/forwards/<bvid> is a forwarder's, bilibili/<mid>/videos/<bvid>
 // with mid a collaboration member is that member's (DEC-056). Anything else,
 // including the uploader's own folder, has none.
-func videoVia(root, itemDir string, detail bilibili.VideoDetail, t *Task) *library.ItemVia {
+func videoVia(root, itemDir string, detail site.VideoDetail, t *Task) *library.ItemVia {
 	rel, err := filepath.Rel(root, itemDir)
 	if err != nil {
 		return nil
@@ -57,7 +57,7 @@ func (m *Manager) executeVideoTask(ctx context.Context, task *Task) error {
 	return m.cacheVideoPartWithDetail(ctx, task, false, true, nil, nil)
 }
 
-func (m *Manager) executeVideoTaskWithDetail(ctx context.Context, task *Task, prefetched *bilibili.VideoDetail) error {
+func (m *Manager) executeVideoTaskWithDetail(ctx context.Context, task *Task, prefetched *site.VideoDetail) error {
 	return m.cacheVideoPartWithDetail(ctx, task, false, true, nil, prefetched)
 }
 
@@ -65,7 +65,7 @@ func (m *Manager) cacheVideoPart(ctx context.Context, t *Task, upgrade, allowSta
 	return m.cacheVideoPartWithDetail(ctx, t, upgrade, allowStandardStamp, outcome, nil)
 }
 
-func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade, allowStandardStamp bool, outcome *partCacheOutcome, prefetched *bilibili.VideoDetail) (result error) {
+func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade, allowStandardStamp bool, outcome *partCacheOutcome, prefetched *site.VideoDetail) (result error) {
 	unlock, err := m.lockItem(ctx, t.TargetID)
 	if err != nil {
 		return err
@@ -88,7 +88,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		preMeta, preExists, _ = m.lib.GetItem(t.TargetID)
 	}
 
-	var detail bilibili.VideoDetail
+	var detail site.VideoDetail
 	switch {
 	case prefetched != nil:
 		detail = *prefetched
@@ -96,6 +96,9 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		if cached, ok := m.takeTaskVideoDetail(t.TaskID); ok {
 			detail = cached
 		} else {
+			if m.client == nil {
+				return m.requireBiliAuth("download:video")
+			}
 			detail, err = m.client.VideoDetail(ctx, t.TargetID)
 			if err != nil {
 				if preExists && localHasProtectedContent(preMeta) && isDegradedSiteError(err) {
@@ -120,7 +123,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 	hasProtectedLocal := exists && localHasProtectedContent(meta)
 
 	if detail.IsUpowerLocked() {
-		upowerErr := bilibili.NewUpowerLockedError("/x/web-interface/wbi/view")
+		upowerErr := site.NewUpowerLockedError("/x/web-interface/wbi/view")
 		if hasProtectedLocal {
 			return wrapRemoteDegraded(upowerErr)
 		}
@@ -152,7 +155,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		}
 	}
 
-	var page bilibili.VideoPage
+	var page site.VideoPage
 	for _, candidate := range detail.Pages {
 		if t.CID > 0 && candidate.CID == t.CID || t.CID == 0 && candidate.Page == max(1, t.Page) {
 			page = candidate
@@ -160,7 +163,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		}
 	}
 	if page.CID <= 0 {
-		unavailErr := &bilibili.SiteError{Kind: bilibili.ErrKindUnavailable, Message: "请求的分 P 已不可用"}
+		unavailErr := &site.Error{Kind: site.ErrKindUnavailable, Message: "请求的分 P 已不可用"}
 		if hasProtectedLocal {
 			return wrapRemoteDegraded(unavailErr)
 		}
@@ -252,7 +255,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 	defer func() {
 		if result != nil && !hasProtectedLocal {
 			if !isStopError(result) && !mediaIsValid(meta, fmt.Sprintf("P%02d.mp4", localPage)) && !mediaIsValid(meta, old.File) {
-				addMissing(&meta, fmt.Sprintf("P%02d.media", localPage), "分 P 尚未完成 ("+bilibili.KindOf(result)+")")
+				addMissing(&meta, fmt.Sprintf("P%02d.media", localPage), "分 P 尚未完成 ("+site.KindOf(result)+")")
 			}
 			if saveErr := m.saveVideoManifest(t, &meta, false); saveErr != nil {
 				result = saveErr
@@ -316,7 +319,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		}
 		return m.saveVideoManifest(t, &meta, allowStandardStamp && chaptersOK && allRemotePartsExtrasReady(meta, cfg, remoteCIDs))
 	}
-	opts := bilibili.PlaySelectionOptions{
+	opts := site.PlaySelectionOptions{
 		PreferredCodec:      cfg.PreferredVideoCodec,
 		CodecOrder:          cfg.CodecOrder,
 		PreferLosslessAudio: cfg.PreferLosslessAudio,
@@ -324,20 +327,23 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		TargetQn:            targetQuality(cfg.VideoQuality),
 		ExpectedDurationSec: page.Duration,
 	}
-	localExceedsCap := upgrade && old.Video.Quality > 0 && !bilibili.VideoAllowedByTargetQn(old.Video.Quality, old.Video.Width, old.Video.Height, opts.TargetQn)
+	localExceedsCap := upgrade && old.Video.Quality > 0 && !site.BilibiliVideoAllowedByTargetQn(old.Video.Quality, old.Video.Width, old.Video.Height, opts.TargetQn)
 	if localExceedsCap {
-		opts.TargetQn = bilibili.TargetQnForVideo(old.Video.Quality, old.Video.Width, old.Video.Height)
-		opts.PreserveVideoCeiling = &bilibili.VideoQualityCeiling{
+		opts.TargetQn = site.BilibiliTargetQnForVideo(old.Video.Quality, old.Video.Width, old.Video.Height)
+		opts.PreserveVideoCeiling = &site.VideoQualityCeiling{
 			Quality: old.Video.Quality,
 			Width:   old.Video.Width,
 			Height:  old.Video.Height,
 		}
 	}
-	var plan bilibili.PlayPlan
+	var plan site.PlayPlan
 	if cachedPlan, ok := m.takeCachedBilibiliPlayPlan(detail.BVID, page.CID, opts); ok {
 		plan = cachedPlan
 		err = nil
 	} else {
+		if m.client == nil {
+			return m.requireBiliAuth("download:video")
+		}
 		plan, err = m.client.PlayURL(ctx, detail.BVID, page.CID, opts)
 	}
 	if err != nil {
@@ -350,9 +356,9 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		return err
 	}
 	if upgrade {
-		audioFloor := bilibili.EffectiveAudioFloor(old.Audio.Quality, opts, plan.Available)
+		audioFloor := site.BilibiliEffectiveAudioFloor(old.Audio.Quality, opts, plan.Available)
 		audioDowngraded := audioFloor > 0 && (plan.Audio == nil || audioRank(plan.Audio.Quality) < audioRank(audioFloor))
-		videoCmp := bilibili.CompareVideoQuality(
+		videoCmp := site.BilibiliCompareVideoQuality(
 			plan.Video.Quality, plan.Video.Width, plan.Video.Height,
 			old.Video.Quality, old.Video.Width, old.Video.Height,
 		)
@@ -360,7 +366,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 			if outcome != nil {
 				outcome.partDegraded = true
 			}
-			return wrapRemoteDegraded(&bilibili.SiteError{Kind: bilibili.ErrKindUnavailable, Message: "站点当前无法提供不低于旧缓存的画质与音质，旧文件已保留"})
+			return wrapRemoteDegraded(&site.Error{Kind: site.ErrKindUnavailable, Message: "站点当前无法提供不低于旧缓存的画质与音质，旧文件已保留"})
 		}
 		videoUpgraded := !localExceedsCap && videoCmp > 0
 		if !videoUpgraded && (plan.Audio == nil || audioRank(plan.Audio.Quality) <= audioRank(old.Audio.Quality)) {
@@ -399,10 +405,13 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		return err
 	}
 	m.setFileProgress(t, "video", mp4Rel, "waiting", 0, 0, 0)
-	var refreshed *bilibili.PlayPlan
-	refresh := func() (bilibili.PlayPlan, error) {
+	var refreshed *site.PlayPlan
+	refresh := func() (site.PlayPlan, error) {
 		if refreshed != nil {
 			return *refreshed, nil
+		}
+		if m.client == nil {
+			return site.PlayPlan{}, m.requireBiliAuth("download:video")
 		}
 		fresh, err := m.client.PlayURL(ctx, detail.BVID, page.CID, opts)
 		if err == nil {
@@ -410,23 +419,23 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		}
 		return fresh, err
 	}
-	videoURLsFor := func(cand bilibili.SelectedVideoStream) func() ([]string, error) {
+	videoURLsFor := func(cand site.SelectedVideoStream) func() ([]string, error) {
 		return func() ([]string, error) {
 			fresh, err := refresh()
 			if err != nil {
 				return nil, err
 			}
 			if fresh.Mode != plan.Mode {
-				return nil, &bilibili.SiteError{Kind: bilibili.ErrKindUnavailable, Message: "续传地址的画质或编码发生变化，已保留断点"}
+				return nil, &site.Error{Kind: site.ErrKindUnavailable, Message: "续传地址的画质或编码发生变化，已保留断点"}
 			}
 			matched, ok := fresh.VideoStreamMatching(cand.Quality, cand.CodecID, cand.Codecs)
 			if !ok {
-				return nil, &bilibili.SiteError{Kind: bilibili.ErrKindUnavailable, Message: "续传地址的画质或编码发生变化，已保留断点"}
+				return nil, &site.Error{Kind: site.ErrKindUnavailable, Message: "续传地址的画质或编码发生变化，已保留断点"}
 			}
 			return matched.URLs, nil
 		}
 	}
-	audioURLs := func(original *bilibili.SelectedAudioStream, fallback bool) func() ([]string, error) {
+	audioURLs := func(original *site.SelectedAudioStream, fallback bool) func() ([]string, error) {
 		return func() ([]string, error) {
 			fresh, err := refresh()
 			if err != nil {
@@ -437,7 +446,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 				candidate = fresh.FallbackAudio
 			}
 			if original == nil || candidate == nil || candidate.Quality != original.Quality || candidate.Codecs != original.Codecs {
-				return nil, &bilibili.SiteError{Kind: bilibili.ErrKindUnavailable, Message: "续传地址的音质或编码发生变化，已保留断点"}
+				return nil, &site.Error{Kind: site.ErrKindUnavailable, Message: "续传地址的音质或编码发生变化，已保留断点"}
 			}
 			return candidate.URLs, nil
 		}
@@ -499,12 +508,12 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 	var stagedReadyPath string
 	var stageRelToClean string
 	if plan.Mode == "dash" {
-		videoCandidates := make([]bilibili.SelectedVideoStream, 0, 1+len(plan.FallbackVideos))
+		videoCandidates := make([]site.SelectedVideoStream, 0, 1+len(plan.FallbackVideos))
 		videoCandidates = append(videoCandidates, plan.Video)
 		videoCandidates = append(videoCandidates, plan.FallbackVideos...)
 
 		var (
-			chosenVideo bilibili.SelectedVideoStream
+			chosenVideo site.SelectedVideoStream
 			chosenRel   string
 			n           int64
 			hash        string
@@ -790,7 +799,7 @@ func shouldFallbackBilibiliVideoCodec(ctx context.Context, finalPath string, err
 		return false
 	}
 	switch classifyDownloadError(err) {
-	case bilibili.ErrKindNetwork, bilibili.ErrKindUnavailable, bilibili.ErrKindForbidden:
+	case site.ErrKindNetwork, site.ErrKindUnavailable, site.ErrKindForbidden:
 		return true
 	default:
 		return false
@@ -805,7 +814,7 @@ func selectBilibiliVideoFallbackError(firstErr, lastErr error) error {
 		return lastErr
 	}
 	var firstNetPause *networkPauseError
-	if firstErr != nil && errors.As(firstErr, &firstNetPause) && classifyDownloadError(lastErr) == bilibili.ErrKindUnavailable {
+	if firstErr != nil && errors.As(firstErr, &firstNetPause) && classifyDownloadError(lastErr) == site.ErrKindUnavailable {
 		return firstErr
 	}
 	return lastErr
@@ -867,8 +876,8 @@ func bilibiliDesiredAudioForConfig(avail library.PartAvailableInfo, cfg settings
 func bilibiliPartHasUpgradeAvailable(part library.VideoPartRecord, cfg settings.DownloadSettings) bool {
 	if part.Available.BestVideo > 0 {
 		capQn := targetQuality(cfg.VideoQuality)
-		desiredVideo := bilibili.BestReturnedQnForCap(part.Available.BestVideo, part.Available.Returned, capQn)
-		if desiredVideo > 0 && bilibili.CompareVideoQualityToTarget(
+		desiredVideo := site.BilibiliBestReturnedQnForCap(part.Available.BestVideo, part.Available.Returned, capQn)
+		if desiredVideo > 0 && site.BilibiliCompareVideoQualityToTarget(
 			part.Video.Quality, part.Video.Width, part.Video.Height,
 			desiredVideo, part.Available.Returned,
 		) < 0 {
@@ -1041,11 +1050,11 @@ func (m *Manager) saveVideoExtras(ctx context.Context, t *Task, meta *library.It
 		m.setFileProgress(t, "danmaku", dmRel, "skipped", 0, 0, 0)
 	} else if !mediaIsValid(*meta, part.Danmaku) {
 		m.setFileProgress(t, "danmaku", dmRel, "downloading", 0, 0, 0)
-		raw, err := m.client.DanmakuXMLWithOptions(ctx, part.CID, part.Duration, bilibili.DanmakuOptions{BVID: meta.RawID, AID: aid})
+		raw, err := m.client.DanmakuXMLWithOptions(ctx, part.CID, part.Duration, site.DanmakuOptions{BVID: meta.RawID, AID: aid})
 		if err != nil {
 			part.DanmakuState = "missing"
 			m.setFileProgress(t, "danmaku", dmRel, "failed", 0, 0, 0)
-			addMissing(meta, dmRel, "弹幕保存失败 ("+bilibili.KindOf(err)+")")
+			addMissing(meta, dmRel, "弹幕保存失败 ("+site.KindOf(err)+")")
 			if isStopError(err) || ctx.Err() != nil {
 				return false, err
 			}
@@ -1158,7 +1167,7 @@ func (m *Manager) saveVideoExtras(ctx context.Context, t *Task, meta *library.It
 		part.ChaptersChecked = true
 	}
 	if err != nil {
-		addMissing(meta, prefix+".subtitles", "字幕列表或下载失败 ("+bilibili.KindOf(err)+")")
+		addMissing(meta, prefix+".subtitles", "字幕列表或下载失败 ("+site.KindOf(err)+")")
 		part.SubtitleState = "missing"
 		if isStopError(err) || ctx.Err() != nil {
 			return false, err
@@ -1177,7 +1186,7 @@ func (m *Manager) saveVideoExtras(ctx context.Context, t *Task, meta *library.It
 	return chaptersOK, nil
 }
 
-func convertVideoChapters(in []bilibili.VideoChapter) []library.VideoChapter {
+func convertVideoChapters(in []site.VideoChapter) []library.VideoChapter {
 	if len(in) == 0 {
 		return nil
 	}
@@ -1232,7 +1241,7 @@ func (m *Manager) executeSupplementTask(ctx context.Context, t *Task) error {
 		return err
 	}
 	if !ok {
-		return &bilibili.SiteError{Kind: bilibili.ErrKindUnavailable, Message: "需要先缓存视频再补存弹幕和字幕"}
+		return &site.Error{Kind: site.ErrKindUnavailable, Message: "需要先缓存视频再补存弹幕和字幕"}
 	}
 	t.ItemDir, t.ItemKey = meta.ItemDir, meta.ItemKey
 
@@ -1355,7 +1364,7 @@ func (m *Manager) executeUpgradeTask(ctx context.Context, t *Task) error {
 		return err
 	}
 	if !ok {
-		return &bilibili.SiteError{Kind: bilibili.ErrKindUnavailable, Message: "要升级的视频不在媒体库中"}
+		return &site.Error{Kind: site.ErrKindUnavailable, Message: "要升级的视频不在媒体库中"}
 	}
 	t.ItemDir, t.ItemKey = meta.ItemDir, meta.ItemKey
 
@@ -1377,7 +1386,7 @@ func (m *Manager) executeUpgradeTask(ctx context.Context, t *Task) error {
 		return m.executeBilibiliVideoConflictReplace(ctx, t, detail, meta, mode, selectedPages)
 	}
 
-	var prefetchedDetail *bilibili.VideoDetail
+	var prefetchedDetail *site.VideoDetail
 	var remoteCIDs map[int64]bool
 	if len(meta.Parts) > 0 {
 		detail, dErr := m.client.VideoDetail(ctx, meta.RawID)
@@ -1472,12 +1481,12 @@ func validateVideoOutput(summary MuxTrackSummary, duration int, audio bool) erro
 		reason = durationMismatch(summary.DurationSec, float64(duration))
 	}
 	if reason != "" {
-		return &bilibili.SiteError{Kind: bilibili.ErrKindSchemaChanged, Message: reason + "，已保留旧文件和中间流"}
+		return &site.Error{Kind: site.ErrKindSchemaChanged, Message: reason + "，已保留旧文件和中间流"}
 	}
 	return nil
 }
 
-func availableRecord(plan bilibili.PlayPlan) library.PartAvailableInfo {
+func availableRecord(plan site.PlayPlan) library.PartAvailableInfo {
 	a := plan.Available
 	probedAt := strings.TrimSpace(a.ProbedAt)
 	if probedAt == "" {

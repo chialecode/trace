@@ -14,73 +14,18 @@ import (
 // MaxLiveBatchUIDs is the maximum number of UIDs queried per get_status_info_by_uids call.
 const MaxLiveBatchUIDs = 50
 
-// LiveRoomInit holds canonical room information from /room/v1/Room/room_init.
-type LiveRoomInit struct {
-	RoomID     int64 `json:"roomId"`
-	ShortID    int64 `json:"shortId"`
-	UID        int64 `json:"uid"`
-	LiveStatus int   `json:"liveStatus"` // 0=offline, 1=live, 2=carousel
-	Encrypted  bool  `json:"encrypted"`
-	Locked     bool  `json:"locked"`
-	LiveTime   int64 `json:"liveTime"`
-}
+// LiveRoomInit aliases site.LiveRoomInit.
+type LiveRoomInit = site.LiveRoomInit
 
-// LiveUserStatus holds live broadcast status for a single UID.
-type LiveUserStatus struct {
-	UID        int64  `json:"uid"`
-	RoomID     int64  `json:"roomId"`
-	ShortID    int64  `json:"shortId"`
-	Title      string `json:"title"`
-	Uname      string `json:"uname"`
-	Face       string `json:"face"`
-	Cover      string `json:"cover"`
-	AreaName   string `json:"areaName"`
-	LiveStatus int    `json:"liveStatus"` // 0=offline, 1=live, 2=carousel
-	LiveTime   int64  `json:"liveTime"`
-	Online     int    `json:"online"`
-}
+// LiveUserStatus aliases site.LiveUserStatus.
+type LiveUserStatus = site.LiveUserStatus
 
-// LivePlaySelection holds the chosen live stream protocol, format, codec, quality, and ordered URLs.
-type LivePlaySelection struct {
-	RoomID      int64    `json:"roomId"`
-	UID         int64    `json:"uid"`
-	LiveStatus  int      `json:"liveStatus"`
-	LiveTime    int64    `json:"liveTime,omitempty"`
-	Protocol    string   `json:"protocol"` // "http_hls" or "http_stream"
-	Format      string   `json:"format"`   // "fmp4", "ts", "flv"
-	Codec       string   `json:"codec"`    // "avc", "hevc", "av1"
-	Quality     int      `json:"quality"`
-	QualityName string   `json:"qualityName"`
-	URLs        []string `json:"-"`
-}
+// LivePlaySelection aliases site.LivePlaySelection.
+type LivePlaySelection = site.LivePlaySelection
 
 // LiveQualityFallbackName returns the canonical Chinese live quality label when g_qn_desc is absent.
 func LiveQualityFallbackName(qn int) string {
-	switch qn {
-	case 30000:
-		return "杜比"
-	case 25000:
-		return "原画真彩"
-	case 20000:
-		return "4K"
-	case 15000:
-		return "2K"
-	case 10000:
-		return "原画"
-	case 400:
-		return "蓝光"
-	case 250:
-		return "超清"
-	case 150:
-		return "高清"
-	case 80:
-		return "流畅"
-	default:
-		if qn > 0 {
-			return strconv.Itoa(qn)
-		}
-		return ""
-	}
+	return site.BilibiliLiveQualityFallbackName(qn)
 }
 
 // FormatLiveQualitySpec formats quality name (or qn fallback) and codec into "原画 · AVC".
