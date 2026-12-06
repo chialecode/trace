@@ -33,11 +33,8 @@ type DanmakuElem struct {
 	Attr     int32  `json:"attr,omitempty"`
 }
 
-// DanmakuOptions configures optional metadata for fetching Bilibili danmaku segments.
-type DanmakuOptions struct {
-	BVID string // optional video BVID used for Referer header
-	AID  int64  // optional aid passed as pid query parameter (docs/research/bilibili.md §18)
-}
+// DanmakuOptions aliases site.DanmakuOptions.
+type DanmakuOptions = site.DanmakuOptions
 
 // DanmakuXML fetches all 6-minute protobuf danmaku segments for cid, deduplicates by idStr,
 // sorts by progress ascending, and returns standard Bilibili XML bytes.

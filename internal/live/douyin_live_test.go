@@ -15,12 +15,10 @@ import (
 	"time"
 
 	"github.com/Eyevinn/mp4ff/mp4"
-	"trace.invalid/trace/internal/credential"
 	"trace.invalid/trace/internal/download"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
-	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/storage"
 	"trace.invalid/trace/internal/subscription"
 )
@@ -271,18 +269,8 @@ func setupLiveTestHarness(t *testing.T, handler http.Handler) (*Manager, *librar
 	if err != nil {
 		t.Fatalf("library.Open: %v", err)
 	}
-	cred, _, err := credential.Open(filepath.Join(tmp, "cred.dpapi"))
-	if err != nil {
-		t.Fatalf("credential.Open: %v", err)
-	}
-	_, _ = cred.SaveManual("SESSDATA=bili_live_secret; bili_jct=bili_csrf_secret; DedeUserID=1001", "rt_secret")
 
-	client := bilibili.NewClient(bilibili.ClientOptions{
-		CredStore:      cred,
-		Endpoints:      bilibili.Endpoints{APIBase: srv.URL, LiveAPIBase: srv.URL, LiveWebBase: srv.URL},
-		PacingInterval: -1,
-		AllowLocalhost: true,
-	})
+	client := newTestLiveHTTPClient(srv.URL)
 	subMgr, err := subscription.NewManager(db, lib, nil, client, settings.Default(cacheDir).Subscription, nil)
 	if err != nil {
 		t.Fatalf("subscription.NewManager: %v", err)

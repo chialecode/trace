@@ -15,6 +15,11 @@ var (
 	_ site.URLMatcher          = (*Adapter)(nil)
 	_ site.LiveProvider        = (*Adapter)(nil)
 	_ site.SubscriptionFetcher = (*Adapter)(nil)
+
+	_ site.PlayURLProvider     = (*Client)(nil)
+	_ site.CreatorFeedClient   = (*Client)(nil)
+	_ site.LiveStreamClient    = (*Client)(nil)
+	_ site.VideoDownloadClient = (*Client)(nil)
 )
 
 // Adapter wraps a Bilibili Client to satisfy cross-site interfaces in package site

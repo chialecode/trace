@@ -14,7 +14,6 @@ import (
 	"trace.invalid/trace/internal/download"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
-	"trace.invalid/trace/internal/site/bilibili"
 )
 
 func cleanLiveDirKey(dir string) string {
@@ -312,7 +311,7 @@ func (m *Manager) recoverSingleLiveItem(ctx context.Context, meta library.ItemMe
 				}
 				qName := target.Live.QualityName
 				if qName == "" && target.Live.Quality > 0 && (target.Site == "" || target.Site == string(site.Bilibili)) {
-					qName = bilibili.LiveQualityFallbackName(target.Live.Quality)
+					qName = site.BilibiliLiveQualityFallbackName(target.Live.Quality)
 				}
 				target.Live.QualityName = qName
 				target.Live.Segments = mergeLiveSegment(target.Live.Segments, library.LiveSegmentInfo{

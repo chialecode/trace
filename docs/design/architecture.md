@@ -134,7 +134,7 @@ tools/internal/build/         打包共用：版本号、通道配置、-ldflags
 <a id="site-layer"></a>
 ## 4. 站点客户端
 
-公共层 `internal/site` 只放跨包流动的东西：站点标识（`bilibili`、`douyin`、`weibo`、`x`）与显示名（“B 站”“抖音”“微博”“X”）、`All()` 顺序与 `NormalizeUID`、错误类别、规则请求的上下文标记、账号键 `<site>:<uid>`、直播状态与取流计划（`LiveTransport` 区分 `hls_fmp4` 与 `http_flv`）、媒体传输规格（允许的域名、请求头、首跳精确规则；媒体一律不带 Cookie）、链接分派（分享文本里站内链接与镜像优先于 `t.cn`/`t.co`，纯数字仍归哔哩哔哩，裸 `@handle` 不归 X）。四个站点的浏览数据（视频、动态、作品、单条微博、X 帖子、用户）各用自己包里的类型，服务层按站点分别提供方法，界面按站点渲染各自的页面；下载、录制、订阅与库只经公共层的类型和按站点注册的接口（下载执行器、开播状态与取流、作品列表抓取）使用站点，不直接引用抖音、微博或 X 站点包。哔哩哔哩包保留全部导出与测试，通过薄适配实现这些接口，行为不变。
+公共层 `internal/site` 只放跨包流动的东西：站点标识（`bilibili`、`douyin`、`weibo`、`x`）与显示名（“B 站”“抖音”“微博”“X”）、`All()` 顺序与 `NormalizeUID`、错误类别、规则请求的上下文标记、账号键 `<site>:<uid>`、直播状态与取流计划（`LiveTransport` 区分 `hls_fmp4` 与 `http_flv`）、媒体传输规格（允许的域名、请求头、首跳精确规则；媒体一律不带 Cookie）、链接分派（分享文本里站内链接与镜像优先于 `t.cn`/`t.co`，纯数字仍归哔哩哔哩，裸 `@handle` 不归 X），以及核心层解耦所需的站点客户端抽象接口（`VideoDownloadClient`、`LiveStreamClient`、`CreatorFeedClient`、`PlayURLProvider`）与对应通用数据结构、画质/地址辅助函数。服务层按站点分别提供方法，界面按站点渲染各自的页面；下载、录制、订阅与库只经公共层的类型与接口使用站点，对哔哩哔哩、抖音、微博、X 四个站点包均保持零直接引用。哔哩哔哩包通过类型别名与薄适配保留全部既有导出与测试，实现上述公共接口，行为不变。
 
 <a id="proxy"></a>**代理**（DEC-046 ⑤）：四个站点的接口、媒体与直播录制的 `http.Transport` 都用 `site.Proxy`，按“设置 › 网络”的三种方式取代理：跟随系统（默认）、不用代理、自定义（`http://`、`https://`、`socks5://`；`ParseProxyURL` 拒绝带账号密码的地址，`settings.json` 是明文，凭证只进凭证库）。`internal/site` 只用标准库，默认只认 `HTTP(S)_PROXY`；桌面壳在建后端前用 `site.SetSystemProxyFunc(netproxy.Proxy)` 装上 MyGo 的系统代理读取（Windows 读 WinHTTP 的用户代理设置，含 PAC 与自动检测；设了代理环境变量时以环境变量为准）。回环目标始终直连。服务层在启动和每次保存设置时调用 `site.SetProxy`，下一个请求立即生效，不用重启；媒体的防内网检查（`site.GuardedMediaDialer`）对选中的代理地址直接拨号，经代理时仍先检查媒体主机解析出的地址。更新检查仍走 MyGo 的系统代理。
 

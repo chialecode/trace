@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/site"
-	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/subscription"
 )
 
@@ -44,7 +43,7 @@ func TestLiveManagerStopIsolatesLiveBackoffFromNonLiveBackoff(t *testing.T) {
 	}
 
 	// Real Bilibili auto-record path hits -352 (risk_control) -> liveMgr.recordSiteAutoStop(Bilibili, risk_control).
-	liveCtx := bilibili.WithAutomaticRequests(ctx, "live")
+	liveCtx := site.WithAutomaticRequests(ctx, "live")
 	if _, err := liveMgr.refreshAccountsWithTTL(liveCtx, []int64{20001}, true, false, true, 0); err != nil {
 		t.Fatalf("refreshAccountsWithTTL: %v", err)
 	}

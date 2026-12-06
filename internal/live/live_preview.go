@@ -6,7 +6,6 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
-	"trace.invalid/trace/internal/site/bilibili"
 )
 
 const (
@@ -502,7 +501,7 @@ func (m *Manager) buildPreviewLocked(siteID site.ID, st RoomState, sess *recordS
 		previewReason = sess.previewReason
 	}
 	if !isDouyin && qualityName == "" && quality > 0 {
-		qualityName = bilibili.LiveQualityFallbackName(quality)
+		qualityName = site.BilibiliLiveQualityFallbackName(quality)
 	}
 	if roomStr == "" && roomID > 0 {
 		roomStr = strconv.FormatInt(roomID, 10)

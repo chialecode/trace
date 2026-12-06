@@ -21,7 +21,6 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
-	"trace.invalid/trace/internal/site/bilibili"
 )
 
 func sha256HexBytes(data []byte) string {
@@ -629,7 +628,7 @@ func TestForceOverwriteBilibiliVideoAndDegradedRefusal(t *testing.T) {
 		})
 	})
 	mux.HandleFunc("/x/v2/dm/web/seg.so", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write(bilibili.EncodeDmSegMobileReply([]bilibili.DanmakuElem{
+		_, _ = w.Write(testEncodeDmSegMobileReply([]testDanmakuElem{
 			{ID: 1, IDStr: "1", Progress: 300, Mode: 1, Fontsize: 25, Color: 0xFFFFFF, Content: "dm"},
 		}))
 	})

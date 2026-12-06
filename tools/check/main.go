@@ -78,14 +78,11 @@ var allowedMyGoPackages = map[string]bool{
 }
 
 // Legacy packages permitted to directly import internal/site/bilibili.
-// No new internal package (including storage, settings, uistate, or subpackages) may be added.
+// Core packages (download, library, live, subscription, storage, settings, uistate)
+// must never depend on internal/site/bilibili; no new internal package may be added here.
 var allowedLegacyBilibiliImporters = map[string]bool{
-	internalPref + "download":     true,
-	internalPref + "library":      true,
-	internalPref + "live":         true,
-	internalPref + "service":      true,
-	internalPref + "subscription": true,
-	internalPref + "ui":           true,
+	internalPref + "service": true,
+	internalPref + "ui":      true,
 }
 
 var forbiddenUpperSiteDeps = []string{
@@ -109,6 +106,10 @@ var siteAgnosticCorePackages = []string{
 }
 
 var zeroBilibiliDepsPackages = []string{
+	internalPref + "download",
+	internalPref + "library",
+	internalPref + "live",
+	internalPref + "subscription",
 	internalPref + "storage",
 	internalPref + "settings",
 	internalPref + "uistate",
@@ -700,7 +701,7 @@ func checkDependencyDirection() error {
 		if goos == "linux" {
 			extra = append(extra, "GOARCH=amd64")
 		}
-		return runCmdWithEnv(extra, "go", "list", "-f", "{{.ImportPath}}|{{join .Imports \",\"}}|{{join .Deps \",\"}}", "./cmd/...", "./internal/...", "./tools/...")
+		return runCmdWithEnv(extra, "go", "list", "-f", "{{.ImportPath}}|{{join .Imports \",\"}}|{{join .Deps \",\"}}|{{join .TestImports \",\"}}|{{join .XTestImports \",\"}}", "./cmd/...", "./internal/...", "./tools/...")
 	})
 }
 
@@ -717,8 +718,9 @@ func checkDependencyDirectionWith(targets []string, listFn func(goos string) (st
 	return nil
 }
 
-// validateDependencyOutput validates newline-separated `go list` records formatted either as
-// "pkg|imports|deps" (3 columns) or synthetic "pkg|deps" (2 columns).
+// validateDependencyOutput validates newline-separated `go list` records formatted as
+// "pkg|imports|deps|testImports|xTestImports" (5 columns), "pkg|imports|deps" (3 columns),
+// or synthetic "pkg|deps" (2 columns).
 func validateDependencyOutput(raw string) error {
 	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
 		line = strings.TrimSpace(line)
@@ -733,15 +735,21 @@ func validateDependencyOutput(raw string) error {
 		if pkg == "" {
 			continue
 		}
-		var imports, deps []string
+		var imports, deps, testImports []string
 		if len(parts) == 2 {
 			deps = splitCSVPackages(parts[1])
 			imports = deps
 		} else {
 			imports = splitCSVPackages(parts[1])
 			deps = unionPackages(imports, splitCSVPackages(parts[2]))
+			if len(parts) >= 4 {
+				testImports = splitCSVPackages(parts[3])
+			}
+			if len(parts) >= 5 {
+				testImports = unionPackages(testImports, splitCSVPackages(parts[4]))
+			}
 		}
-		if err := validatePackageDeps(pkg, imports, deps); err != nil {
+		if err := validatePackageDepsWithTests(pkg, imports, deps, testImports); err != nil {
 			return err
 		}
 	}
@@ -790,6 +798,10 @@ func isStdlibImportPath(path string) bool {
 }
 
 func validatePackageDeps(pkg string, imports []string, deps []string) error {
+	return validatePackageDepsWithTests(pkg, imports, deps, nil)
+}
+
+func validatePackageDepsWithTests(pkg string, imports []string, deps []string, testImports []string) error {
 	// 1. MyGo UI boundary (INV-05): only shell, ui, player, locales, tools/uishots, and cmd/trace-mobile/... may depend on MyGo.
 	for _, dep := range deps {
 		if strings.HasPrefix(dep, "github.com/egoist/mygo") && !isAllowedMyGoPackage(pkg) {
@@ -883,7 +895,8 @@ func validatePackageDeps(pkg string, imports []string, deps []string) error {
 		}
 	}
 
-	// 6. Core managers & storage packages must never depend on internal/site/douyin, internal/site/weibo, or internal/site/x.
+	// 6. Core managers & storage packages must never depend on internal/site/douyin, internal/site/weibo, or internal/site/x
+	// (neither in production code nor in test imports).
 	for _, corePkg := range siteAgnosticCorePackages {
 		if hasPkgOrSubpkg(pkg, corePkg) {
 			for _, dep := range deps {
@@ -891,11 +904,16 @@ func validatePackageDeps(pkg string, imports []string, deps []string) error {
 					return fmt.Errorf("decoupling violation: %s depends on %s", pkg, dep)
 				}
 			}
+			for _, timp := range testImports {
+				if hasPkgOrSubpkg(timp, douyinPkg) || hasPkgOrSubpkg(timp, weiboPkg) || hasPkgOrSubpkg(timp, xPkg) {
+					return fmt.Errorf("decoupling violation (test): %s test imports %s", pkg, timp)
+				}
+			}
 		}
 	}
 
-	// 7. Lock internal/site/bilibili importers: no new internal package may import internal/site/bilibili,
-	// and storage/settings/uistate must not depend on internal/site/bilibili at all.
+	// 7. Lock internal/site/bilibili importers: only legacy service/ui may directly import internal/site/bilibili,
+	// and download/library/live/subscription/storage/settings/uistate must have zero bilibili deps (production and tests).
 	if strings.HasPrefix(pkg, internalPref) && !hasPkgOrSubpkg(pkg, bilibiliPkg) {
 		if !allowedLegacyBilibiliImporters[pkg] {
 			for _, imp := range imports {
@@ -909,6 +927,11 @@ func validatePackageDeps(pkg string, imports []string, deps []string) error {
 				for _, dep := range deps {
 					if hasPkgOrSubpkg(dep, bilibiliPkg) {
 						return fmt.Errorf("locked bilibili-dependency violation: %s depends on %s", pkg, dep)
+					}
+				}
+				for _, timp := range testImports {
+					if hasPkgOrSubpkg(timp, bilibiliPkg) {
+						return fmt.Errorf("locked bilibili-dependency violation (test): %s test imports %s", pkg, timp)
 					}
 				}
 			}

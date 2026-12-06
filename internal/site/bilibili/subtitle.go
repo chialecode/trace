@@ -24,29 +24,14 @@ type SubtitleBodyItem struct {
 	Content string  `json:"content"`
 }
 
-// SubtitleTrack holds a downloaded and converted CC subtitle track.
-type SubtitleTrack struct {
-	Lan         string `json:"lan"`
-	LanDoc      string `json:"lanDoc"`
-	SubtitleURL string `json:"-"`
-	AI          bool   `json:"ai,omitempty"`
-	ErrorKind   string `json:"errorKind,omitempty"`
-	VTT         []byte `json:"-"`
-	SRT         []byte `json:"-"`
-}
+// SubtitleTrack aliases site.SubtitleTrack.
+type SubtitleTrack = site.SubtitleTrack
 
-// VideoChapter holds one chapter marker (看点) parsed from /x/player/wbi/v2 data.view_points.
-type VideoChapter struct {
-	FromSec int    `json:"fromSec"`
-	ToSec   int    `json:"toSec"`
-	Title   string `json:"title"`
-}
+// VideoChapter aliases site.VideoChapter.
+type VideoChapter = site.VideoChapter
 
-// PlayerPartExtras holds subtitles and chapter markers returned by a single /x/player/wbi/v2 request.
-type PlayerPartExtras struct {
-	Subtitles []SubtitleTrack `json:"subtitles,omitempty"`
-	Chapters  []VideoChapter  `json:"chapters,omitempty"`
-}
+// PlayerPartExtras aliases site.PlayerPartExtras.
+type PlayerPartExtras = site.PlayerPartExtras
 
 // Subtitles fetches available CC subtitle tracks from /x/player/wbi/v2 and converts each track to WebVTT and SRT.
 func (c *Client) Subtitles(ctx context.Context, bvid string, cid int64, includeAI ...bool) ([]SubtitleTrack, error) {

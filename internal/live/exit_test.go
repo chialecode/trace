@@ -15,11 +15,9 @@ import (
 	"time"
 
 	"github.com/Eyevinn/mp4ff/mp4"
-	"trace.invalid/trace/internal/credential"
 	"trace.invalid/trace/internal/download"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/settings"
-	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/storage"
 	"trace.invalid/trace/internal/subscription"
 )
@@ -118,14 +116,7 @@ func TestStopRecordingWhileLiveFinalizesPlayableFile(t *testing.T) {
 	defer db.Close()
 	cacheDir := filepath.Join(tmp, "cache")
 	lib, _ := library.Open(db, cacheDir)
-	cred, _, _ := credential.Open(filepath.Join(tmp, "cred.dpapi"))
-	_, _ = cred.SaveManual("SESSDATA=s; bili_jct=c", "rt")
-	client := bilibili.NewClient(bilibili.ClientOptions{
-		CredStore:      cred,
-		Endpoints:      bilibili.Endpoints{APIBase: srv.URL, LiveAPIBase: srv.URL},
-		PacingInterval: -1,
-		AllowLocalhost: true,
-	})
+	client := newTestLiveHTTPClient(srv.URL)
 	subMgr, _ := subscription.NewManager(db, lib, nil, client, settings.Default(cacheDir).Subscription, nil)
 	liveMgr := NewManager(lib, subMgr, client, settings.Default(cacheDir).Live, nil, nil)
 	liveMgr.hlsPollInterval = 20 * time.Millisecond

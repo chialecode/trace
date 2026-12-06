@@ -875,7 +875,7 @@ func TestCancelRecordingsPreservesStopReasonAndReentrantStopForSiteNoDeadlock(t 
 	mgr.finalizeTimeout = 10 * time.Second
 
 	// Register re-entrant StopForSite inside Bilibili client's AuthExpiredHandler (mirrors service/backend.go).
-	mgr.client.SetAuthExpiredHandler(func() {
+	mgr.client.(interface{ SetAuthExpiredHandler(func()) }).SetAuthExpiredHandler(func() {
 		if m := mgrRef.Load(); m != nil {
 			m.StopForSite(site.Bilibili, "auth_required")
 			reentrantDone.Store(true)

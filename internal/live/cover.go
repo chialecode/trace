@@ -85,7 +85,7 @@ func (m *Manager) saveLiveCover(ctx context.Context, sess *recordSession) error 
 	m.mu.Lock()
 	coverURL := firstNonEmpty(sess.coverURL, m.states[sess.roomID].Cover)
 	m.mu.Unlock()
-	if coverURL == "" || m.hasVerifiedCover(sess) {
+	if coverURL == "" || m.hasVerifiedCover(sess) || m.client == nil {
 		return nil
 	}
 	leave := sess.enterExternal()

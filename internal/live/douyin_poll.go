@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/site"
-	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/subscription"
 )
 
@@ -334,7 +333,7 @@ func (m *Manager) pollDouyinAutoRecord(ctx context.Context) ([]RoomState, error)
 				statusPtr = &stCopy
 			}
 			if _, sErr := m.startDouyinRecordingWithPlan(
-				bilibili.WithAutomaticRequests(ctx, "live"),
+				site.WithAutomaticRequests(ctx, "live"),
 				uid,
 				firstNonEmpty(roomState.WebRID, liveSt.RoomID),
 				planPtr,

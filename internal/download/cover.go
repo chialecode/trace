@@ -8,11 +8,10 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
-	"trace.invalid/trace/internal/site/bilibili"
 )
 
 func (m *Manager) saveVideoCover(ctx context.Context, task *Task, meta *library.ItemMetadata, coverURL string, cfg settings.DownloadSettings) error {
-	coverURL = bilibili.NormalizeImageURL(coverURL)
+	coverURL = site.NormalizeBilibiliImageURL(coverURL)
 	if !cfg.SaveCover || coverURL == "" {
 		clearMissing(meta, "cover")
 		return nil
@@ -68,7 +67,7 @@ func (m *Manager) saveVideoCover(ctx context.Context, task *Task, meta *library.
 			clearMissing(meta, "cover")
 			return nil
 		}
-		addMissing(meta, "cover", "封面保存失败 ("+bilibili.KindOf(err)+")")
+		addMissing(meta, "cover", "封面保存失败 ("+site.KindOf(err)+")")
 		if isStopError(err) || isStorageError(err) || ctx.Err() != nil {
 			return err
 		}

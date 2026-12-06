@@ -34,37 +34,14 @@ type UserSpace struct {
 	CanonicalURL string `json:"canonicalUrl"`
 }
 
-// UserVideoItem represents an item in a creator's uploaded videos list.
-type UserVideoItem struct {
-	BVID         string `json:"bvid"`
-	AID          int64  `json:"aid"`
-	Title        string `json:"title"`
-	Description  string `json:"description"`
-	Cover        string `json:"cover"`
-	Length       string `json:"length"`
-	DurationSec  int    `json:"durationSec"`
-	PubTs        int64  `json:"pubTs"`
-	PlayCount    int    `json:"playCount"`
-	CommentCount int    `json:"commentCount"`
-	Mid          int64  `json:"mid"`
-	Author       string `json:"author"`
-}
+// UserVideoItem aliases site.UserVideoItem.
+type UserVideoItem = site.UserVideoItem
 
-// UserVideoZone describes one partition bucket in /x/space/wbi/arc/search data.list.tlist.
-type UserVideoZone struct {
-	TID   int    `json:"tid"`
-	Name  string `json:"name"`
-	Count int    `json:"count"`
-}
+// UserVideoZone aliases site.UserVideoZone.
+type UserVideoZone = site.UserVideoZone
 
-// UserVideosPage holds a paginated slice of creator videos.
-type UserVideosPage struct {
-	Page     int             `json:"page"`
-	PageSize int             `json:"pageSize"`
-	Total    int             `json:"total"`
-	Items    []UserVideoItem `json:"items"`
-	Zones    []UserVideoZone `json:"zones,omitempty"`
-}
+// UserVideosPage aliases site.UserVideosPage.
+type UserVideosPage = site.UserVideosPage
 
 // UserCard fetches creator profile info from /x/web-interface/card.
 func (c *Client) UserCard(ctx context.Context, mid int64) (UserSpace, error) {

@@ -14,11 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"trace.invalid/trace/internal/credential"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
-	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/storage"
 	"trace.invalid/trace/internal/uistate"
 )
@@ -376,13 +374,7 @@ func runDataDirStartup(dataDir, cacheDir string) (*openedDataDirServices, error)
 		_ = libDB.Close()
 		return nil, err
 	}
-	cred, _, err := credential.Open(filepath.Join(dataDir, "bilibili.bin"))
-	if err != nil {
-		_ = updDB.Close()
-		_ = libDB.Close()
-		return nil, err
-	}
-	client := bilibili.NewClient(bilibili.ClientOptions{CredStore: cred, PacingInterval: -1})
+	client := &fakeBiliClient{}
 	subMgr, err := NewManagerWithUpdatesDB(
 		libDB,
 		updDB,
@@ -786,12 +778,7 @@ func TestSchemaV2FaultInjectionMatrixAndBackupAbort(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer db.Close()
-		cred, _, err := credential.Open(filepath.Join(dir, "bilibili.bin"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, _ = cred.SaveManual("SESSDATA=synthetic_sess; bili_jct=synthetic_csrf", "")
-		client := bilibili.NewClient(bilibili.ClientOptions{CredStore: cred, AllowLocalhost: true, PacingInterval: -1})
+		client := &fakeBiliClient{authed: true, allowLocalhost: true}
 		mgr, err := NewManagerWithUpdatesDB(db, db, filepath.Join(dir, "subscriptions.json"), nil, nil, client, settings.Default(dir).Subscription, nil)
 		if err != nil {
 			t.Fatal(err)

@@ -16,16 +16,11 @@ import (
 var reVideoDetailBVID = regexp.MustCompile(`^(?i)BV1[0-9A-Za-z]{1,20}$`)
 
 // UpowerLockedMessage explains why an unpurchased charging-exclusive video cannot be cached.
-const UpowerLockedMessage = "充电专属：当前登录账号未开通该 UP 主充电权益，暂不支持缓存"
+const UpowerLockedMessage = site.UpowerLockedMessage
 
 // NewUpowerLockedError constructs a structured ErrKindForbidden error before playurl is requested.
 func NewUpowerLockedError(endpoint string) *SiteError {
-	return &SiteError{
-		Site:     site.Bilibili,
-		Kind:     ErrKindForbidden,
-		Endpoint: site.SanitizeEndpoint(endpoint),
-		Message:  UpowerLockedMessage,
-	}
+	return site.NewUpowerLockedError(endpoint)
 }
 
 type flexBool bool
@@ -43,68 +38,20 @@ func (b *flexBool) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// AuthorInfo holds basic creator metadata (and optional role Title for collaboration staff).
-type AuthorInfo struct {
-	Mid   int64  `json:"mid"`
-	Name  string `json:"name"`
-	Face  string `json:"face"`
-	Title string `json:"title,omitempty"`
-}
+// AuthorInfo aliases site.AuthorInfo.
+type AuthorInfo = site.AuthorInfo
 
-// VideoStaffMember aliases AuthorInfo for collaboration members parsed from data.staff[].
-type VideoStaffMember = AuthorInfo
+// VideoStaffMember aliases site.VideoStaffMember.
+type VideoStaffMember = site.VideoStaffMember
 
-// VideoPage describes a single P (part) of a Bilibili video.
-type VideoPage struct {
-	CID      int64  `json:"cid"`
-	Page     int    `json:"page"`
-	Title    string `json:"title"`
-	Duration int    `json:"duration"`
-	Width    int    `json:"width,omitempty"`
-	Height   int    `json:"height,omitempty"`
-}
+// VideoPage aliases site.VideoPage.
+type VideoPage = site.VideoPage
 
-// VideoStat holds interaction counters for a Bilibili video.
-type VideoStat struct {
-	View     int64 `json:"view"`
-	Danmaku  int64 `json:"danmaku"`
-	Reply    int64 `json:"reply"`
-	Favorite int64 `json:"favorite"`
-	Coin     int64 `json:"coin"`
-	Share    int64 `json:"share"`
-	Like     int64 `json:"like"`
-}
+// VideoStat aliases site.VideoStat.
+type VideoStat = site.VideoStat
 
-// VideoDetail holds metadata and part list for a Bilibili video.
-type VideoDetail struct {
-	BVID              string             `json:"bvid"`
-	AID               int64              `json:"aid"`
-	Title             string             `json:"title"`
-	Desc              string             `json:"desc"`
-	Links             []site.TextLink    `json:"links,omitempty"`
-	Cover             string             `json:"cover"`
-	PubTs             int64              `json:"pubTs"`
-	Duration          int                `json:"duration"`
-	TName             string             `json:"tname,omitempty"`
-	Stat              VideoStat          `json:"stat"`
-	Author            AuthorInfo         `json:"author"`
-	Staff             []VideoStaffMember `json:"staff,omitempty"` // collaboration members (联合投稿), uploader included; empty for single-author videos
-	Pages             []VideoPage        `json:"pages"`
-	IsUpowerExclusive bool               `json:"isUpowerExclusive,omitempty"`
-	IsUpowerPlay      bool               `json:"isUpowerPlay,omitempty"`
-	IsUpowerPreview   bool               `json:"isUpowerPreview,omitempty"`
-	CanonicalURL      string             `json:"canonicalUrl"`
-}
-
-// IsUpowerLocked reports whether this video is charging-exclusive and the signed-in account lacks full playback access.
-func (d VideoDetail) IsUpowerLocked() bool {
-	return d.IsUpowerExclusive && !d.IsUpowerPlay
-}
-
-// IsUpowerUnlocked reports whether this video is charging-exclusive and unlocked for the signed-in account.
-func (d VideoDetail) IsUpowerUnlocked() bool {
-	return d.IsUpowerExclusive && d.IsUpowerPlay
-}
+// VideoDetail aliases site.VideoDetail.
+type VideoDetail = site.VideoDetail
 
 // VideoDetail fetches video details from /x/web-interface/wbi/view.
 func (c *Client) VideoDetail(ctx context.Context, bvidOrAid string) (VideoDetail, error) {
@@ -342,32 +289,6 @@ func staffInfos(raw []rawVideoStaff) []VideoStaffMember {
 	return out
 }
 
-// HasStaffMember reports whether mid is the uploader or a collaboration member.
-func (d VideoDetail) HasStaffMember(mid int64) bool {
-	if mid <= 0 {
-		return false
-	}
-	if d.Author.Mid == mid {
-		return true
-	}
-	for _, m := range d.Staff {
-		if m.Mid == mid {
-			return true
-		}
-	}
-	return false
-}
-
-// StaffMember returns the collaboration member with mid, if any.
-func (d VideoDetail) StaffMember(mid int64) (AuthorInfo, bool) {
-	for _, m := range d.Staff {
-		if m.Mid == mid {
-			return m, true
-		}
-	}
-	return AuthorInfo{}, false
-}
-
 func normalizeHTTPSURL(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if strings.HasPrefix(raw, "//") {
@@ -383,42 +304,13 @@ func normalizeHTTPSURL(raw string) string {
 // and strips Bilibili CDN processing suffixes such as @100w_100h.webp / @...avif / @...jpg
 // from the URL path so downloads always request the original image asset.
 func NormalizeImageURL(raw string) string {
-	norm := normalizeHTTPSURL(raw)
-	if norm == "" {
-		return ""
-	}
-	u, err := url.Parse(norm)
-	if err != nil || u.Path == "" {
-		return norm
-	}
-	lastSlash := strings.LastIndexByte(u.Path, '/')
-	seg := u.Path[lastSlash+1:]
-	if at := strings.IndexByte(seg, '@'); at > 0 {
-		u.Path = u.Path[:lastSlash+1+at]
-		u.RawPath = ""
-		return u.String()
-	}
-	return norm
+	return site.NormalizeBilibiliImageURL(raw)
 }
 
 // HasImageProcessingSuffix reports whether rawURL carries a Bilibili CDN
 // image processing suffix (e.g. @100w_100h.webp, @...avif, @...jpg) in its path.
 func HasImageProcessingSuffix(rawURL string) bool {
-	trimmed := strings.TrimSpace(rawURL)
-	if trimmed == "" {
-		return false
-	}
-	u, err := url.Parse(trimmed)
-	if err == nil && u.Path != "" {
-		lastSlash := strings.LastIndexByte(u.Path, '/')
-		seg := u.Path[lastSlash+1:]
-		return strings.IndexByte(seg, '@') > 0
-	}
-	if idx := strings.IndexAny(trimmed, "?#"); idx >= 0 {
-		trimmed = trimmed[:idx]
-	}
-	lastSlash := strings.LastIndexByte(trimmed, '/')
-	return strings.IndexByte(trimmed[lastSlash+1:], '@') > 0
+	return site.HasBilibiliImageProcessingSuffix(rawURL)
 }
 
 func parseDurationText(length string) int {
