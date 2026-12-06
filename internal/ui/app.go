@@ -644,12 +644,14 @@ type App struct {
 	ImportSubModalOpen  bool
 	ImportPreset        TrackingPresetPickerState
 	importFollowingsSeq uint64
-	ImportSite          string // "bilibili" | "weibo" | "x"
+	importPendingKey    string
+	ImportSite          string // "bilibili" | "douyin" | "weibo" | "x"
 	ImportFollowings    []bilibili.FollowingUser
 	ImportCreators      []service.FollowingCreatorDTO
 	ImportPage          int
 	ImportCursor        string
 	ImportHasMore       bool
+	ImportLoaded        bool
 	ImportGroup         string
 	ImportGroups        []bilibili.RelationTag
 	ImportGroupsDTO     []service.FollowingGroupDTO
@@ -1089,6 +1091,9 @@ func (a *App) handleBackendEvent(ev service.Event) {
 		if ev.Message == "logged_in" || ev.Message == "active" {
 			if a.expiredNoticeShown != nil && evSite != "" {
 				delete(a.expiredNoticeShown, evSite)
+			}
+			if ev.Message == "logged_in" && !a.ImportSubModalOpen {
+				a.clearImportFollowingsState(evSite)
 			}
 			return
 		}

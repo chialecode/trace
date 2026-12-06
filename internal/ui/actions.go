@@ -103,6 +103,8 @@ func (a *App) saveSettings() {
 
 func normalizeImportSite(siteID string) string {
 	switch strings.ToLower(strings.TrimSpace(siteID)) {
+	case string(site.Douyin):
+		return string(site.Douyin)
 	case string(site.Weibo):
 		return string(site.Weibo)
 	case string(site.X):
@@ -115,7 +117,11 @@ func normalizeImportSite(siteID string) string {
 func (a *App) loadImportPage(reset bool) {
 	siteID := normalizeImportSite(a.ImportSite)
 	if !a.backend.StatusOf(siteID).LoggedIn {
-		a.ImportError = "请先登录" + siteFullLabel(siteID)
+		if siteID == string(site.X) {
+			a.ImportError = "请先登录 X"
+		} else {
+			a.ImportError = "请先登录" + siteFullLabel(siteID)
+		}
 		return
 	}
 	page := a.ImportPage + 1
@@ -124,11 +130,14 @@ func (a *App) loadImportPage(reset bool) {
 		page = 1
 		cursor = ""
 		a.ImportCursor = ""
+		a.ImportLoaded = false
 		a.importFollowingsSeq++
 	}
+	a.ImportError = ""
 	seq := a.importFollowingsSeq
 	groupID := ""
-	if siteID != string(site.X) && a.ImportGroup != "" && a.ImportGroup != "全部关注" {
+	useCursor := siteID == string(site.Douyin) || siteID == string(site.X)
+	if !useCursor && a.ImportGroup != "" && a.ImportGroup != "全部关注" {
 		groupID = a.ImportGroup
 		for _, g := range a.ImportGroupsDTO {
 			if g.Name == a.ImportGroup {
@@ -139,15 +148,17 @@ func (a *App) loadImportPage(reset bool) {
 	}
 	group := a.ImportGroup
 	reqKey := fmt.Sprintf("followings:%s:%d:%s:%d:%s", siteID, seq, group, page, cursor)
+	a.importPendingKey = reqKey
 	requestGuarded(a, reqKey, func() bool {
 		return a.ImportSubModalOpen && normalizeImportSite(a.ImportSite) == siteID && a.ImportGroup == group && a.importFollowingsSeq == seq
 	}, func(ctx context.Context) (service.FollowingCreatorsPageDTO, error) {
-		if siteID == string(site.X) {
+		if useCursor {
 			return a.backend.FollowingCreatorsPageWithCursor(ctx, siteID, "", cursor)
 		}
 		return a.backend.FollowingCreatorsPage(ctx, siteID, groupID, page)
 	}, func(pg service.FollowingCreatorsPageDTO) {
 		a.ImportError = ""
+		a.ImportLoaded = true
 		if reset {
 			a.ImportCreators = nil
 			a.ImportFollowings = nil
@@ -189,7 +200,7 @@ func (a *App) loadImportPage(reset bool) {
 			a.ImportPage = page
 		}
 		a.ImportCursor = strings.TrimSpace(pg.NextCursor)
-		a.ImportHasMore = pg.HasMore
+		a.ImportHasMore = pg.HasMore && (!useCursor || a.ImportCursor != "")
 		a.ImportGroupsEnabled = pg.GroupsEnabled && len(a.ImportGroupsDTO) > 0
 	}, func(err error) { a.ImportError = userErrorText(err); a.showError(err) })
 }

@@ -14,7 +14,7 @@ import (
 	"testing"
 
 	"github.com/chialecode/trace/internal/library"
-	"github.com/chialecode/trace/internal/site/bilibili"
+	"github.com/chialecode/trace/internal/site"
 )
 
 func TestBilibiliHighTierAudioSidecarsDefragmentedAndVerified(t *testing.T) {
@@ -283,12 +283,12 @@ func TestBilibiliVideoConflictReplaceCoverSniffSidecarDefragAndMissingFallback(t
 		t.Fatal(err)
 	}
 
-	detail := bilibili.VideoDetail{
+	detail := site.VideoDetail{
 		BVID:   bvid,
 		Title:  "new title",
 		Cover:  base + "/bfs/archive/cover01.jpg@100w.webp",
-		Author: bilibili.AuthorInfo{Mid: 2002, Name: "synth"},
-		Pages:  []bilibili.VideoPage{{CID: 100, Page: 1, Title: "P1", Duration: 1}},
+		Author: site.AuthorInfo{Mid: 2002, Name: "synth"},
+		Pages:  []site.VideoPage{{CID: 100, Page: 1, Title: "P1", Duration: 1}},
 	}
 	task := Task{Kind: "video", TargetID: bvid, CID: 100, Page: 1, ConflictResolution: ConflictResolveUseRemote}
 	if err := mgr.executeBilibiliVideoConflictReplace(context.Background(), &task, detail, localMeta, ConflictResolveUseRemote, nil); err != nil {
@@ -341,7 +341,7 @@ func TestBilibiliDynamicStagedUpgradeAtSuffixLivePhotoMOVAndDowngradeGuard(t *te
 	movBytes, _ := buildSyntheticQuickTimeLivePhotoMov(t, true, true)
 
 	t.Run("dedupe_preserves_live_url_across_at_suffix", func(t *testing.T) {
-		in := []bilibili.DynamicMedia{
+		in := []site.DynamicMedia{
 			{URL: "https://i0.hdslb.com/bfs/new_dyn/pic01.jpg@320w.webp"},
 			{URL: "https://i0.hdslb.com/bfs/new_dyn/pic01.jpg", LiveURL: "https://i0.hdslb.com/bfs/new_dyn/pic01.mov", Width: 1080, Height: 1440},
 		}
@@ -408,13 +408,13 @@ func TestBilibiliDynamicStagedUpgradeAtSuffixLivePhotoMOVAndDowngradeGuard(t *te
 			t.Fatal(err)
 		}
 
-		dyn := bilibili.DynamicItem{
+		dyn := site.DynamicItem{
 			ID:        dynID,
 			Type:      "DYNAMIC_TYPE_DRAW",
 			TypeLabel: "图文动态",
 			Text:      "dyn upgrade",
-			Author:    bilibili.AuthorInfo{Mid: 2003, Name: "synth"},
-			Images: []bilibili.DynamicMedia{
+			Author:    site.AuthorInfo{Mid: 2003, Name: "synth"},
+			Images: []site.DynamicMedia{
 				{URL: base + "/bfs/dyn/img1.jpg", LiveURL: base + "/bfs/dyn/img1.mov"},
 				{URL: base + "/bfs/dyn/img2.png"},
 			},
@@ -646,8 +646,8 @@ func TestBilibiliDynamicStagedUpgradePropagatesStopAndCancelWithoutStampingV4(t 
 		wantErrKind  string
 		wantCanceled bool
 	}{
-		{name: "http_412_risk_control", statusCode: http.StatusPreconditionFailed, wantErrKind: bilibili.ErrKindRiskControl},
-		{name: "http_429_rate_limited", statusCode: http.StatusTooManyRequests, wantErrKind: bilibili.ErrKindRateLimited},
+		{name: "http_412_risk_control", statusCode: http.StatusPreconditionFailed, wantErrKind: site.ErrKindRiskControl},
+		{name: "http_429_rate_limited", statusCode: http.StatusTooManyRequests, wantErrKind: site.ErrKindRateLimited},
 		{name: "context_canceled", statusCode: http.StatusOK, cancelCtx: true, wantCanceled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -691,13 +691,13 @@ func TestBilibiliDynamicStagedUpgradePropagatesStopAndCancelWithoutStampingV4(t 
 				t.Fatal(err)
 			}
 
-			dyn := bilibili.DynamicItem{
+			dyn := site.DynamicItem{
 				ID:        dynID,
 				Type:      "DYNAMIC_TYPE_DRAW",
 				TypeLabel: "图文动态",
 				Text:      "stop error guard",
-				Author:    bilibili.AuthorInfo{Mid: 2009, Name: "synth"},
-				Images:    []bilibili.DynamicMedia{{URL: base + "/bfs/dyn/stop.jpg"}},
+				Author:    site.AuthorInfo{Mid: 2009, Name: "synth"},
+				Images:    []site.DynamicMedia{{URL: base + "/bfs/dyn/stop.jpg"}},
 			}
 			ctx := context.Background()
 			if tc.cancelCtx {
@@ -714,7 +714,7 @@ func TestBilibiliDynamicStagedUpgradePropagatesStopAndCancelWithoutStampingV4(t 
 			if err == nil {
 				t.Fatal("expected stop/cancel error to propagate instead of swallowing and stamping v4")
 			}
-			if tc.wantErrKind != "" && !bilibili.IsKind(err, tc.wantErrKind) {
+			if tc.wantErrKind != "" && !site.IsKind(err, tc.wantErrKind) {
 				t.Fatalf("got err=%v, want kind=%q", err, tc.wantErrKind)
 			}
 			if tc.wantCanceled && !errors.Is(err, context.Canceled) {
@@ -964,7 +964,7 @@ func TestBilibiliUpgradeAudioPreferenceToggleAndDegradationProtection(t *testing
 			if err := os.WriteFile(filepath.Join(itemDir, tc.localSidecarRel), tc.localSidecarBytes, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			audioName, _ := bilibili.AudioQualityInfo(tc.localAudioQuality)
+			audioName, _ := site.BilibiliAudioQualityInfo(tc.localAudioQuality)
 			if _, err := lib.SaveItem(itemDir, library.ItemMetadata{
 				Version:              1,
 				ID:                   "video:" + tc.bvid,
@@ -987,7 +987,7 @@ func TestBilibiliUpgradeAudioPreferenceToggleAndDegradationProtection(t *testing
 					DanmakuState:    "skipped",
 					SubtitleState:   "skipped",
 					ChaptersChecked: true,
-					Video:           library.PartVideoInfo{Quality: 80, QualityName: bilibili.QualityName(80)},
+					Video:           library.PartVideoInfo{Quality: 80, QualityName: site.BilibiliQualityName(80)},
 					Audio:           library.PartAudioInfo{Quality: tc.localAudioQuality, Name: audioName, SavedAs: tc.localSidecarRel},
 				}},
 			}); err != nil {
@@ -1192,14 +1192,14 @@ func TestBilibiliMultiPartUpgradeSkipsDowngradedPartAndUpgradesBetterPart(t *tes
 					{
 						CID: 301, Page: 1, Title: "P1", Duration: 1, File: "P01.mp4",
 						DanmakuState: "skipped", SubtitleState: "skipped", ChaptersChecked: true,
-						Video:     library.PartVideoInfo{Quality: tc.p1LocalQ, QualityName: bilibili.QualityName(tc.p1LocalQ)},
+						Video:     library.PartVideoInfo{Quality: tc.p1LocalQ, QualityName: site.BilibiliQualityName(tc.p1LocalQ)},
 						Audio:     library.PartAudioInfo{Quality: 30280, Name: "192K 高音质", SavedAs: "P01.mp4"},
 						Available: library.PartAvailableInfo{BestVideo: tc.p1LocalQ, BestAudio: 30280},
 					},
 					{
 						CID: 302, Page: 2, Title: "P2", Duration: 1, File: "P02.mp4",
 						DanmakuState: "skipped", SubtitleState: "skipped", ChaptersChecked: true,
-						Video:     library.PartVideoInfo{Quality: tc.p2LocalQ, QualityName: bilibili.QualityName(tc.p2LocalQ)},
+						Video:     library.PartVideoInfo{Quality: tc.p2LocalQ, QualityName: site.BilibiliQualityName(tc.p2LocalQ)},
 						Audio:     library.PartAudioInfo{Quality: 30280, Name: "192K 高音质", SavedAs: "P02.mp4"},
 						Available: library.PartAvailableInfo{BestVideo: tc.p2LocalQ, BestAudio: 30280},
 					},

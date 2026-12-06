@@ -19,7 +19,6 @@ import (
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 )
 
 func TestDownloadRangeBlockedRedirectRotatesToHealthyCandidate(t *testing.T) {
@@ -335,7 +334,7 @@ func TestBilibiliDASHZeroByteFallbackToSameTierCodec(t *testing.T) {
 			})
 			mux.HandleFunc("/x/v2/dm/web/seg.so", func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/octet-stream")
-				_, _ = w.Write(bilibili.EncodeDmSegMobileReply(nil))
+				_, _ = w.Write(testEncodeDmSegMobileReply(nil))
 			})
 			mux.HandleFunc("/x/player/wbi/v2", func(w http.ResponseWriter, r *http.Request) {
 				_ = json.NewEncoder(w).Encode(map[string]any{
@@ -585,7 +584,7 @@ func TestBilibiliConflictReplaceZeroByteFallbackToSameTierCodec(t *testing.T) {
 	})
 	mux.HandleFunc("/x/v2/dm/web/seg.so", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
-		_, _ = w.Write(bilibili.EncodeDmSegMobileReply(nil))
+		_, _ = w.Write(testEncodeDmSegMobileReply(nil))
 	})
 	mux.HandleFunc("/x/player/wbi/v2", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -611,8 +610,8 @@ func TestBilibiliConflictReplaceZeroByteFallbackToSameTierCodec(t *testing.T) {
 		&parent,
 		"BV1replace01",
 		770003,
-		bilibili.VideoPage{CID: 770301, Page: 1, Title: "P1", Duration: 2},
-		bilibili.PlaySelectionOptions{PreferredCodec: "avc", CodecOrder: []string{"avc", "av1", "hevc"}, TargetQn: 127},
+		site.VideoPage{CID: 770301, Page: 1, Title: "P1", Duration: 2},
+		site.PlaySelectionOptions{PreferredCodec: "avc", CodecOrder: []string{"avc", "av1", "hevc"}, TargetQn: 127},
 		cfg,
 		stageDir,
 		false,

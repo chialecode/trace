@@ -13,11 +13,10 @@ import (
 	"time"
 
 	"github.com/Eyevinn/mp4ff/mp4"
-	"github.com/chialecode/trace/internal/credential"
 	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
-	"github.com/chialecode/trace/internal/site/bilibili"
+	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/storage"
 	"github.com/chialecode/trace/internal/subscription"
 )
@@ -156,15 +155,8 @@ func TestLiveTransitionsCarouselFilterAndRecordingRollover(t *testing.T) {
 	defer db.Close()
 	cacheDir := filepath.Join(tmp, "cache")
 	lib, _ := library.Open(db, cacheDir)
-	cred, _, _ := credential.Open(filepath.Join(tmp, "cred.dpapi"))
-	_, _ = cred.SaveManual("SESSDATA=s; bili_jct=c", "rt")
 
-	client := bilibili.NewClient(bilibili.ClientOptions{
-		CredStore:      cred,
-		Endpoints:      bilibili.Endpoints{APIBase: srv.URL, LiveAPIBase: srv.URL},
-		PacingInterval: -1,
-		AllowLocalhost: true,
-	})
+	client := newTestLiveHTTPClient(srv.URL)
 
 	subMgr, _ := subscription.NewManager(db, lib, nil, client, settings.Default(cacheDir).Subscription, nil)
 	_, _ = subMgr.Upsert(subscription.Subscription{
@@ -217,7 +209,7 @@ func TestLiveTransitionsCarouselFilterAndRecordingRollover(t *testing.T) {
 	if stRec.Quality != 10000 || stRec.QualityName != "原画" || stRec.Codec != "avc" {
 		t.Fatalf("expected Quality=10000 QualityName=原画 Codec=avc on RoomState, got %+v", stRec)
 	}
-	if spec := bilibili.FormatLiveQualitySpec(stRec.QualityName, stRec.Quality, stRec.Codec); spec != "原画 · AVC" {
+	if spec := site.FormatLiveQualitySpec(stRec.QualityName, stRec.Quality, stRec.Codec); spec != "原画 · AVC" {
 		t.Fatalf("expected FormatLiveQualitySpec = 原画 · AVC, got %q", spec)
 	}
 
@@ -426,15 +418,8 @@ func TestLiveStatusBatchCacheAndHLSRecorder(t *testing.T) {
 	defer db.Close()
 	cacheDir := filepath.Join(tmp, "cache")
 	lib, _ := library.Open(db, cacheDir)
-	cred, _, _ := credential.Open(filepath.Join(tmp, "cred.dpapi"))
-	_, _ = cred.SaveManual("SESSDATA=s; bili_jct=c", "rt")
 
-	client := bilibili.NewClient(bilibili.ClientOptions{
-		CredStore:      cred,
-		Endpoints:      bilibili.Endpoints{APIBase: srv.URL, LiveAPIBase: srv.URL},
-		PacingInterval: -1,
-		AllowLocalhost: true,
-	})
+	client := newTestLiveHTTPClient(srv.URL)
 
 	subMgr, _ := subscription.NewManager(db, lib, nil, client, settings.Default(cacheDir).Subscription, nil)
 	liveCfg := settings.Default(cacheDir).Live

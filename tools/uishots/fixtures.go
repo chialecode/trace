@@ -210,7 +210,7 @@ func (b *screenshotBackend) HasAnyLogin() bool {
 
 func (b *screenshotBackend) FollowingGroups(_ context.Context, siteID string) ([]service.FollowingGroupDTO, error) {
 	switch strings.ToLower(strings.TrimSpace(siteID)) {
-	case "weibo", "x":
+	case "douyin", "weibo", "x":
 		return nil, nil
 	}
 	return []service.FollowingGroupDTO{
@@ -221,6 +221,18 @@ func (b *screenshotBackend) FollowingGroups(_ context.Context, siteID string) ([
 
 func (b *screenshotBackend) FollowingCreatorsPage(_ context.Context, siteID, _ string, page int) (service.FollowingCreatorsPageDTO, error) {
 	switch strings.ToLower(strings.TrimSpace(siteID)) {
+	case "douyin":
+		return service.FollowingCreatorsPageDTO{
+			Site: "douyin",
+			Page: max(1, page),
+			Items: []service.FollowingCreatorDTO{
+				{Site: "douyin", UID: "MS4wLjABAAAA_synth_douyin_uid_0001", UniqueID: "dy_alpha_synth", Name: "技术频道_抖音", Sign: "系统工程与短视频工作流分享", Subscribed: true, OwnerSubName: "技术频道_Alpha"},
+				{Site: "douyin", UID: "MS4wLjABAAAA_synth_import_dy_02", UniqueID: "synth_dy_import_02", Name: "合成抖音影像志", Sign: "日常光影与器材记录"},
+				{Site: "douyin", UID: "MS4wLjABAAAA_synth_import_dy_03", UniqueID: "synth_dy_import_03", Name: "合成桌面设计课", Sign: "排版细节与界面动效笔记"},
+			},
+			HasMore:       false,
+			GroupsEnabled: false,
+		}, nil
 	case "weibo":
 		return service.FollowingCreatorsPageDTO{
 			Site: "weibo",

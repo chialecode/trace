@@ -22,7 +22,6 @@ import (
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 )
 
 func buildTestJPEGBytes(t *testing.T, r, g, b uint8) []byte {
@@ -250,9 +249,9 @@ func TestDEC096BilibiliChaptersWhenSubtitlesDisabledAndIncludeAIToggle(t *testin
 	}
 	viewBefore := viewCalls.Load()
 	v2Before := playerV2Calls.Load()
-	preDetail := &bilibili.VideoDetail{
+	preDetail := &site.VideoDetail{
 		BVID: "BV1chap000001",
-		Pages: []bilibili.VideoPage{
+		Pages: []site.VideoPage{
 			{CID: 77101, Page: 1, Title: "P1", Duration: 2},
 			{CID: 77102, Page: 2, Title: "P2", Duration: 2},
 		},
@@ -901,9 +900,9 @@ func TestDEC096BilibiliMultiPartV2SinglePartDoesNotStampV3BeforeOldPartChaptersC
 	}
 
 	// Step 2: Run supplement -> skips already ChaptersChecked P2 (0 redundant call!), fetches P1 chapters, and NOW stamps v3!
-	preDetail := &bilibili.VideoDetail{
+	preDetail := &site.VideoDetail{
 		BVID: "BV1multiV2001",
-		Pages: []bilibili.VideoPage{
+		Pages: []site.VideoPage{
 			{CID: 88101, Page: 1, Title: "P1", Duration: 2},
 			{CID: 88102, Page: 2, Title: "P2", Duration: 2},
 		},
@@ -1006,10 +1005,10 @@ func TestDEC096BilibiliCompleteDynamicPreservedWhenLinkedVideoUpowerLockedOrDele
 		t.Fatal(err)
 	}
 
-	dynItem := bilibili.DynamicItem{
+	dynItem := site.DynamicItem{
 		ID: "9500301", Title: "完整动态", Text: "完整动态正文", PubTs: 1700000000,
-		Author: bilibili.AuthorInfo{Mid: 5003, Name: "UP"},
-		Videos: []bilibili.DynamicVideoRef{{BVID: "BV1upowerLk02"}},
+		Author: site.AuthorInfo{Mid: 5003, Name: "UP"},
+		Videos: []site.DynamicVideoRef{{BVID: "BV1upowerLk02"}},
 	}
 	tk, err := mgr.EnqueueDynamic(ctx, DynamicEnqueueRequest{
 		DynamicID: "9500301", Item: &dynItem, CacheLinkedVideos: true, Source: "queue",

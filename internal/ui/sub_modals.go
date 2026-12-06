@@ -106,40 +106,65 @@ func (a *App) renderAddSubOverlay(c *ui.Context, w, h float32) {
 }
 
 func (a *App) renderImportSubOverlay(c *ui.Context, w, h float32) {
-	cardW := min(float32(520), max(float32(320), w-40))
+	cardW := min(float32(560), max(float32(320), w-40))
 	cardH := max(float32(320), h-90)
 	st := a.fs()
 	if st.importFollowingsListState == nil {
 		st.importFollowingsListState = &ui.ListState{}
 	}
 	curSite := normalizeImportSite(a.ImportSite)
-	siteLoggedIn := a.backend.StatusOf(curSite).LoggedIn
+	siteSt := a.backend.StatusOf(curSite)
+	siteLoggedIn := siteSt.LoggedIn
+	loading := a.importPendingKey != "" && a.isPending(a.importPendingKey)
 
 	renderDialog(c, &a.ImportSubModalOpen,
 		"关闭关注导入对话框（点击空白处）", "关注导入对话框",
 		cardW, cardH, nil,
 		func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
-				ui.Text(c, "从关注列表导入").FontSize(18).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-				renderSegmentedPills(c, curSite, []segmentedChoice{
-					{Key: string(site.Bilibili), Text: "哔哩哔哩", Label: "关注导入站点：哔哩哔哩"},
-					{Key: string(site.Weibo), Text: "微博", Label: "关注导入站点：微博"},
-					{Key: string(site.X), Text: "X", Label: "关注导入站点：X"},
-				}, func(next string) {
-					if next != curSite {
-						a.selectImportSite(next)
-					}
+			siteChoices := []segmentedChoice{
+				{Key: string(site.Bilibili), Text: "哔哩哔哩", Label: "关注导入站点：哔哩哔哩"},
+				{Key: string(site.Douyin), Text: "抖音", Label: "关注导入站点：抖音"},
+				{Key: string(site.Weibo), Text: "微博", Label: "关注导入站点：微博"},
+				{Key: string(site.X), Text: "X", Label: "关注导入站点：X"},
+			}
+			onSelectSite := func(next string) {
+				if next != curSite {
+					a.selectImportSite(next)
+				}
+			}
+			if cardW < 460 {
+				ui.Column(c).Label("关注导入标题栏").FillWidth().Gap(8).ClipX().Children(func() {
+					ui.Text(c, "从关注列表导入").FontSize(18).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+					renderSegmentedPills(c, curSite, siteChoices, onSelectSite)
 				})
-			})
+			} else {
+				ui.Row(c).Label("关注导入标题栏").FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
+					ui.Text(c, "从关注列表导入").FontSize(18).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+					renderSegmentedPills(c, curSite, siteChoices, onSelectSite)
+				})
+			}
 
 			if !siteLoggedIn {
-				prompt := "请先登录" + siteFullLabel(curSite)
-				if curSite == string(site.X) {
-					prompt = "请先登录 X"
+				expired := siteSt.State == "expired" || siteSt.State == "refresh_failed" || siteSt.State == "decrypt_failed"
+				var prompt, actionText string
+				if expired {
+					if curSite == string(site.X) {
+						prompt = "X 登录已失效，请重新登录"
+					} else {
+						prompt = siteFullLabel(curSite) + "登录已失效，请重新登录"
+					}
+					actionText = "重新登录"
+				} else {
+					if curSite == string(site.X) {
+						prompt = "请先登录 X"
+					} else {
+						prompt = "请先登录" + siteFullLabel(curSite)
+					}
+					actionText = "去登录"
 				}
-				ui.Column(c).Grow(1).FillWidth().Padding(32, 16).AlignItems(ui.Center).Justify(ui.Center).Gap(12).Children(func() {
-					ui.Text(c, prompt).Label("关注导入未登录提示").FontSize(14).TextColor(ColorTextMuted).SingleLine()
-					if AccentPillButton(c, "去登录", "关注导入去登录").Clicked() {
+				ui.Column(c).Label("关注导入未登录提示").Grow(1).FillWidth().Padding(32, 16).AlignItems(ui.Center).Justify(ui.Center).Gap(12).Children(func() {
+					ui.Text(c, prompt).FontSize(14).TextColor(ColorTextMuted).SingleLine()
+					if AccentPillButton(c, actionText, "关注导入去登录").Clicked() {
 						a.ImportSubModalOpen = false
 						a.OpenLoginForSite(curSite)
 					}
@@ -199,82 +224,117 @@ func (a *App) renderImportSubOverlay(c *ui.Context, w, h float32) {
 				if u.Subscribed {
 					return firstNonEmptyStrUI(u.OwnerSubName, "已有订阅"), true
 				}
+				uSite := normalizeSiteIDUI(firstNonEmptyStrUI(u.Site, curSite))
 				var mid int64
-				if u.Site == string(site.Bilibili) {
+				if uSite == string(site.Bilibili) {
 					mid, _ = strconv.ParseInt(u.UID, 10, 64)
 				}
-				if sub, ok := a.ownerOfAccountInMemory(u.Site, u.UID, mid); ok {
+				if sub, ok := a.ownerOfAccountInMemory(uSite, u.UID, mid); ok {
 					return firstNonEmptyStrUI(sub.Name, sub.ID), true
 				}
 				return "", false
 			}
 
-			totalRows := len(visible)
-			if a.ImportHasMore {
-				totalRows++
-			}
-			st.importFollowingsListState.Key = func(i int) any {
-				if i >= 0 && i < len(visible) {
-					return "imp:" + visible[i].Site + ":" + visible[i].UID
+			switch {
+			case loading && len(a.ImportCreators) == 0:
+				ui.Column(c).Label("关注导入加载中").Grow(1).FillWidth().Padding(24, 16).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+					ui.Text(c, "正在加载关注列表…").FontSize(13).TextColor(ColorTextMuted).SingleLine()
+				})
+			case !loading && a.ImportLoaded && len(a.ImportCreators) == 0 && a.ImportError == "" && !a.ImportHasMore:
+				ui.Column(c).Label("关注导入空状态").Grow(1).FillWidth().Padding(24, 16).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+					ui.Text(c, "还没有关注").FontSize(13).TextColor(ColorTextMuted).SingleLine()
+				})
+			case len(a.ImportCreators) > 0 && len(visible) == 0:
+				ui.Column(c).Label("关注导入无匹配").Grow(1).FillWidth().Padding(24, 16).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+					ui.Text(c, "没有匹配的关注账号").FontSize(13).TextColor(ColorTextMuted).SingleLine()
+				})
+			case len(visible) == 0 && a.ImportError != "":
+				ui.Box(c).Grow(1).FillWidth()
+			default:
+				showMoreFooter := a.ImportHasMore
+				showEndFooter := !a.ImportHasMore && !loading && a.ImportError == "" && (a.ImportLoaded || len(a.ImportCreators) > 0)
+				totalRows := len(visible)
+				if showMoreFooter || showEndFooter {
+					totalRows++
 				}
-				return "imp-more"
-			}
+				st.importFollowingsListState.Key = func(i int) any {
+					if i >= 0 && i < len(visible) {
+						return "imp:" + visible[i].Site + ":" + visible[i].UID
+					}
+					if showMoreFooter {
+						return "imp-more"
+					}
+					return "imp-end"
+				}
 
-			ui.List(c, st.importFollowingsListState, totalRows, func(i int) {
-				if i >= len(visible) {
-					ui.Row(c).FillWidth().Padding(8, 0).Justify(ui.Center).Children(func() {
-						if OutlinePillButton(c, "加载下一页关注", "加载下一页关注").Clicked() {
-							a.loadImportPage(false)
-						}
-					})
-					return
-				}
-				u := visible[i]
-				uSite := normalizeSiteIDUI(firstNonEmptyStrUI(u.Site, curSite))
-				uKey := uSite + ":" + u.UID
-				var mid int64
-				if uSite == string(site.Bilibili) {
-					mid, _ = strconv.ParseInt(u.UID, 10, 64)
-				}
-				ownerName, owned := isOwned(u)
-				selected := a.ImportSelectedKeys[uKey]
-				if !selected && uSite == string(site.Bilibili) && mid > 0 {
-					selected = a.ImportSelectedMids[mid]
-				}
-				ui.Box(c).FillWidth().Padding(0, 0, 6, 0).ClipX().Children(func() {
-					ui.Row(c).
-						FillWidth().
-						Padding(8, 10).
-						Radius(10).
-						Background(ColorBgMain).
-						Border(1, ColorBorder).
-						AlignItems(ui.Center).
-						Gap(10).
-						ClipX().
-						Children(func() {
-							a.renderAccountAvatar(c, uSite, u.Name, u.UID, mid, 34, false, "", nil, u.Face)
-							ui.Column(c).Grow(1).Gap(2).ClipX().Children(func() {
-								ui.Row(c).AlignItems(ui.Center).Gap(6).ClipX().Children(func() {
-									ui.Text(c, firstNonEmptyStrUI(u.Name, u.UniqueID, u.UID)).FontSize(14).FontWeight(600).TextColor(ColorTextMain).SingleLine().Shrink(1)
-									if uSite == string(site.X) && strings.TrimSpace(u.UniqueID) != "" {
-										ui.Text(c, "@"+strings.TrimPrefix(strings.TrimSpace(u.UniqueID), "@")).FontSize(12).TextColor(ColorTextMuted).SingleLine().Shrink(0)
-									}
-								})
-								if u.Sign != "" {
-									ui.Text(c, u.Sign).FontSize(12).TextColor(ColorTextMuted).SingleLine()
+				ui.List(c, st.importFollowingsListState, totalRows, func(i int) {
+					if i >= len(visible) {
+						if showMoreFooter {
+							ui.Row(c).FillWidth().Padding(8, 0).Justify(ui.Center).Children(func() {
+								if loading {
+									ui.Row(c).Label("关注导入加载下一页中").Children(func() {
+										ui.Text(c, "正在加载…").FontSize(13).TextColor(ColorTextMuted).SingleLine()
+									})
+								} else if OutlinePillButton(c, "加载下一页关注", "加载下一页关注").Clicked() {
+									a.loadImportPage(false)
 								}
 							})
-							if owned {
-								ui.Text(c, fmt.Sprintf("已在订阅「%s」中", ownerName)).FontSize(12).TextColor(ColorTextMuted).SingleLine().Shrink(0)
-							} else if ui.Switch(c, &selected).Label("勾选导入 " + u.UID).Changed() {
-								a.ImportSelectedKeys[uKey] = selected
-								if uSite == string(site.Bilibili) && mid > 0 {
-									a.ImportSelectedMids[mid] = selected
+						} else {
+							ui.Row(c).Label("关注导入没有更多").FillWidth().Padding(8, 0).Justify(ui.Center).Children(func() {
+								ui.Text(c, "没有更多了").FontSize(12).TextColor(ColorTextMuted).SingleLine()
+							})
+						}
+						return
+					}
+					u := visible[i]
+					uSite := normalizeSiteIDUI(firstNonEmptyStrUI(u.Site, curSite))
+					uKey := uSite + ":" + u.UID
+					var mid int64
+					if uSite == string(site.Bilibili) {
+						mid, _ = strconv.ParseInt(u.UID, 10, 64)
+					}
+					ownerName, owned := isOwned(u)
+					selected := a.ImportSelectedKeys[uKey]
+					if !selected && uSite == string(site.Bilibili) && mid > 0 {
+						selected = a.ImportSelectedMids[mid]
+					}
+					ui.Box(c).FillWidth().Padding(0, 0, 6, 0).ClipX().Children(func() {
+						ui.Row(c).
+							FillWidth().
+							Padding(8, 10).
+							Radius(10).
+							Background(ColorBgMain).
+							Border(1, ColorBorder).
+							AlignItems(ui.Center).
+							Gap(10).
+							ClipX().
+							Children(func() {
+								a.renderAccountAvatar(c, uSite, u.Name, u.UID, mid, 34, false, "", nil, u.Face)
+								ui.Column(c).Grow(1).Gap(2).ClipX().Children(func() {
+									ui.Row(c).AlignItems(ui.Center).Gap(6).ClipX().Children(func() {
+										ui.Text(c, firstNonEmptyStrUI(u.Name, u.UniqueID, u.UID)).FontSize(14).FontWeight(600).TextColor(ColorTextMain).SingleLine().Shrink(1)
+										if uSite == string(site.X) && strings.TrimSpace(u.UniqueID) != "" {
+											ui.Text(c, "@"+strings.TrimPrefix(strings.TrimSpace(u.UniqueID), "@")).FontSize(12).TextColor(ColorTextMuted).SingleLine().Shrink(0)
+										} else if uSite == string(site.Douyin) && strings.TrimSpace(u.UniqueID) != "" {
+											ui.Text(c, "抖音号 "+strings.TrimSpace(u.UniqueID)).FontSize(12).TextColor(ColorTextMuted).SingleLine().Shrink(0)
+										}
+									})
+									if u.Sign != "" {
+										ui.Text(c, u.Sign).FontSize(12).TextColor(ColorTextMuted).SingleLine()
+									}
+								})
+								if owned {
+									ui.Text(c, fmt.Sprintf("已在订阅「%s」中", ownerName)).FontSize(12).TextColor(ColorTextMuted).SingleLine().Shrink(0)
+								} else if ui.Switch(c, &selected).Label("勾选导入 " + u.UID).Changed() {
+									a.ImportSelectedKeys[uKey] = selected
+									if uSite == string(site.Bilibili) && mid > 0 {
+										a.ImportSelectedMids[mid] = selected
+									}
 								}
-							}
-						})
-				})
-			}).Label("关注导入虚拟列表").Grow(1).FillWidth()
+							})
+					})
+				}).Label("关注导入虚拟列表").Grow(1).FillWidth()
+			}
 
 			selectedCount := 0
 			for _, u := range a.ImportCreators {
@@ -316,6 +376,9 @@ func (a *App) renderImportSubOverlay(c *ui.Context, w, h float32) {
 					if AccentPillButton(c, fmt.Sprintf("导入 %d 个订阅", selectedCount), "确认导入关注").Disabled(selectedCount == 0).Clicked() && selectedCount > 0 {
 						var chosen []service.FollowingCreatorDTO
 						for _, u := range a.ImportCreators {
+							if _, owned := isOwned(u); owned {
+								continue
+							}
 							uSite := normalizeSiteIDUI(firstNonEmptyStrUI(u.Site, curSite))
 							uKey := uSite + ":" + u.UID
 							var mid int64
@@ -329,7 +392,14 @@ func (a *App) renderImportSubOverlay(c *ui.Context, w, h float32) {
 						res, err := a.backend.ImportFollowingCreators(curSite, chosen, a.ImportPreset.SelectedRules())
 						a.showError(err)
 						if err == nil {
-							a.notifyInfo(fmt.Sprintf("已建立 %d 个订阅", res.Created))
+							switch {
+							case res.Created > 0 && res.Skipped > 0:
+								a.notifyInfo(fmt.Sprintf("已建立 %d 个订阅（跳过 %d 个已订阅账号）", res.Created, res.Skipped))
+							case res.Created > 0:
+								a.notifyInfo(fmt.Sprintf("已建立 %d 个订阅", res.Created))
+							default:
+								a.notifyInfo("所选账号均已在订阅中")
+							}
 							a.ImportSubModalOpen = false
 							a.RefreshData()
 						}

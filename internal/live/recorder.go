@@ -14,7 +14,6 @@ import (
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 )
 
 type partStreamMeta struct {
@@ -62,7 +61,7 @@ func nextPartNumber(meta library.ItemMetadata) int {
 	return next
 }
 
-func (m *Manager) runRecordingSession(ctx context.Context, sess *recordSession, initial bilibili.LivePlaySelection, codecOrder []string) {
+func (m *Manager) runRecordingSession(ctx context.Context, sess *recordSession, initial site.LivePlaySelection, codecOrder []string) {
 	selection := initial
 	lastPartCleanEOF := false
 	m.runSessionLoop(ctx, sess, sessionDriver{
@@ -78,7 +77,7 @@ func (m *Manager) runRecordingSession(ctx context.Context, sess *recordSession, 
 		currentMeta: func() partStreamMeta {
 			qName := selection.QualityName
 			if qName == "" && selection.Quality > 0 {
-				qName = bilibili.LiveQualityFallbackName(selection.Quality)
+				qName = site.BilibiliLiveQualityFallbackName(selection.Quality)
 			}
 			return partStreamMeta{
 				codec:       selection.Codec,
@@ -141,6 +140,9 @@ func (m *Manager) runRecordingSession(ctx context.Context, sess *recordSession, 
 			}
 		},
 		reconnect: func(ctx context.Context) (reconnectOutcome, error) {
+			if m.client == nil {
+				return reconnectStop, m.requireBiliAuth("live:reconnect")
+			}
 			m.mu.Lock()
 			var liveSince int64
 			if sess.itemMeta.Live != nil {
@@ -714,14 +716,14 @@ func liveStopReason(err error) string {
 		return "storage"
 	}
 	if IsUnsupportedCodec(err) {
-		return bilibili.ErrKindBlocked
+		return site.ErrKindBlocked
 	}
 	if IsFLVFormatError(err) {
-		return bilibili.ErrKindSchemaChanged
+		return site.ErrKindSchemaChanged
 	}
-	switch bilibili.KindOf(err) {
-	case bilibili.ErrKindRiskControl, bilibili.ErrKindRateLimited, bilibili.ErrKindAuthRequired, bilibili.ErrKindQuota, bilibili.ErrKindBackoff, "storage", bilibili.ErrKindSchemaChanged, bilibili.ErrKindBlocked:
-		return bilibili.KindOf(err)
+	switch site.KindOf(err) {
+	case site.ErrKindRiskControl, site.ErrKindRateLimited, site.ErrKindAuthRequired, site.ErrKindQuota, site.ErrKindBackoff, site.ErrKindStorage, site.ErrKindSchemaChanged, site.ErrKindBlocked:
+		return site.KindOf(err)
 	}
 	return ""
 }

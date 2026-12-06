@@ -9,7 +9,6 @@ import (
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/subscription"
 )
 
@@ -202,16 +201,16 @@ func (m *Manager) resolveBilibiliAuthor(roomID, uid int64, candName, candFace st
 }
 
 // Status queries live status for the given UIDs using a 60-second in-memory cache and <=50 UID batching (live.md §1).
-func (m *Manager) Status(ctx context.Context, uids []int64) (map[int64]bilibili.LiveUserStatus, error) {
+func (m *Manager) Status(ctx context.Context, uids []int64) (map[int64]site.LiveUserStatus, error) {
 	return m.statusWithTTL(ctx, uids, statusCacheTTL)
 }
 
-func (m *Manager) statusWithTTL(ctx context.Context, uids []int64, ttl time.Duration) (map[int64]bilibili.LiveUserStatus, error) {
-	if err := m.client.RequireAuth("live:status"); err != nil {
+func (m *Manager) statusWithTTL(ctx context.Context, uids []int64, ttl time.Duration) (map[int64]site.LiveUserStatus, error) {
+	if err := m.requireBiliAuth("live:status"); err != nil {
 		return nil, err
 	}
 	now := m.now()
-	result := make(map[int64]bilibili.LiveUserStatus, len(uids))
+	result := make(map[int64]site.LiveUserStatus, len(uids))
 	var uncached []int64
 	seen := make(map[int64]bool, len(uids))
 
@@ -345,7 +344,7 @@ func (m *Manager) refreshAccounts(ctx context.Context, selected []int64, filterT
 }
 
 func (m *Manager) refreshAccountsWithTTL(ctx context.Context, selected []int64, filterToSelected, force, autoRecord bool, cacheTTL time.Duration) ([]RoomState, error) {
-	if err := m.client.RequireAuth("live:poll"); err != nil {
+	if err := m.requireBiliAuth("live:poll"); err != nil {
 		return nil, err
 	}
 	var subList []subscription.Subscription
@@ -365,7 +364,7 @@ func (m *Manager) refreshAccountsWithTTL(ctx context.Context, selected []int64, 
 		return m.ListRooms(), nil
 	}
 
-	var statusMap map[int64]bilibili.LiveUserStatus
+	var statusMap map[int64]site.LiveUserStatus
 	if force {
 		statusMap, err = m.client.LiveStatusByUIDs(ctx, uids)
 	} else {
@@ -387,7 +386,7 @@ func (m *Manager) refreshAccountsWithTTL(ctx context.Context, selected []int64, 
 		prevCached, hasPrevCached := m.statusCache[uid]
 		st, ok := statusMap[uid]
 		if !ok {
-			st = bilibili.LiveUserStatus{
+			st = site.LiveUserStatus{
 				UID:        uid,
 				RoomID:     sub.RoomID,
 				Uname:      sub.Uname,
@@ -595,12 +594,15 @@ func (m *Manager) refreshAccountsWithTTL(ctx context.Context, selected []int64, 
 
 // OpenRoom resolves and inspects a single live room by roomID or shortID.
 func (m *Manager) OpenRoom(ctx context.Context, roomOrShortID int64) (RoomState, error) {
+	if m.client == nil {
+		return RoomState{}, m.requireBiliAuth("live:room_init")
+	}
 	info, err := m.client.RoomInit(ctx, roomOrShortID)
 	if err != nil {
 		return RoomState{}, err
 	}
 
-	var userSt bilibili.LiveUserStatus
+	var userSt site.LiveUserStatus
 	if info.UID > 0 {
 		stMap, sErr := m.Status(ctx, []int64{info.UID})
 		if sErr != nil {
@@ -696,7 +698,7 @@ func (m *Manager) normalizeBilibiliRoomStateLocked(st *RoomState) {
 		}
 	}
 	if st.QualityName == "" && st.Quality > 0 {
-		st.QualityName = bilibili.LiveQualityFallbackName(st.Quality)
+		st.QualityName = site.BilibiliLiveQualityFallbackName(st.Quality)
 	}
 }
 

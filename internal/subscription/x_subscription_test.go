@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,11 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/chialecode/trace/internal/credential"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -502,43 +498,27 @@ func TestMixedFourSiteSubscriptionRoundXBaselineDeltaPinnedPromotedTypesAndFault
 	// Synthetic Bilibili httptest server.
 	var biliMu sync.Mutex
 	biliCalls := 0
-	biliDynItems := []map[string]any{
+	biliDynItems := []site.DynamicItem{
 		{
-			"id_str": "900000000000000101",
-			"type":   "DYNAMIC_TYPE_WORD",
-			"modules": map[string]any{
-				"module_author": map[string]any{"mid": 1001, "name": "B站测试号", "pub_ts": 1710000100},
-				"module_dynamic": map[string]any{
-					"desc": map[string]any{"text": "B站基线动态"},
-				},
-			},
+			ID:           "900000000000000101",
+			Type:         "DYNAMIC_TYPE_WORD",
+			Text:         "B站基线动态",
+			PubTs:        1710000100,
+			CanonicalURL: "https://t.bilibili.com/900000000000000101",
+			Author:       site.AuthorInfo{Mid: 1001, Name: "B站测试号"},
 		},
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		biliMu.Lock()
-		biliCalls++
-		items := append([]map[string]any(nil), biliDynItems...)
-		biliMu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"code": 0,
-			"data": map[string]any{"has_more": false, "offset": "", "items": items},
-		})
-	}))
-	defer srv.Close()
-
-	cred, _, err := credential.Open(filepath.Join(tmp, "bilibili.bin"))
-	if err != nil {
-		t.Fatal(err)
+	biliClient := &fakeBiliClient{
+		authed:         true,
+		allowLocalhost: true,
+		userDynamics: func(_ context.Context, _ int64, _ string) (site.UserDynamicsPage, error) {
+			biliMu.Lock()
+			biliCalls++
+			items := append([]site.DynamicItem(nil), biliDynItems...)
+			biliMu.Unlock()
+			return site.UserDynamicsPage{Items: items}, nil
+		},
 	}
-	_, _ = cred.SaveManual("SESSDATA=synth_bili_sess; bili_jct=synth_csrf", "rt")
-	biliClient := bilibili.NewClient(bilibili.ClientOptions{
-		CredStore:      cred,
-		Endpoints:      bilibili.Endpoints{APIBase: srv.URL},
-		PacingInterval: -1,
-		AllowLocalhost: true,
-	})
-	biliClient.SetWBIKeys("7cd084941338484aae1ad9425b84077c", "4932caff0ff746eab6f01bf08b70ac45")
 
 	cfg := settings.Default(tmp).Subscription
 	cfg.Enabled = true

@@ -13,11 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/chialecode/trace/internal/credential"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -29,8 +27,7 @@ func openRuleTestManager(t *testing.T, tmp string) *Manager {
 	}
 	t.Cleanup(func() { db.Close() })
 	lib, _ := library.Open(db, filepath.Join(tmp, "cache"))
-	cred, _, _ := credential.Open(filepath.Join(tmp, "cred.dpapi"))
-	client := bilibili.NewClient(bilibili.ClientOptions{CredStore: cred, PacingInterval: -1})
+	client := &fakeBiliClient{}
 	mgr, err := NewManager(db, lib, nil, client, settings.Default(filepath.Join(tmp, "cache")).Subscription, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -810,8 +807,7 @@ func TestPerSubscriptionSchedulerIgnoresLegacyGlobalEnabledAndWakes(t *testing.T
 	}
 	t.Cleanup(func() { db.Close() })
 	lib, _ := library.Open(db, filepath.Join(tmp, "cache"))
-	cred, _, _ := credential.Open(filepath.Join(tmp, "cred.dpapi"))
-	client := bilibili.NewClient(bilibili.ClientOptions{CredStore: cred, PacingInterval: -1})
+	client := &fakeBiliClient{}
 
 	// Legacy v1 settings.json often has Enabled=false from before DEC-080.
 	legacyCfg := settings.SubscriptionSettings{

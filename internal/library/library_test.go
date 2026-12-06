@@ -2,18 +2,14 @@ package library
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 
-	"github.com/chialecode/trace/internal/credential"
-	"github.com/chialecode/trace/internal/site/bilibili"
+	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -671,60 +667,40 @@ func TestCheckQualityUpgradeDetection(t *testing.T) {
 	}
 
 	var playurlCalls atomic.Int32
-	mux := http.NewServeMux()
-	mux.HandleFunc("/x/player/wbi/playurl", func(w http.ResponseWriter, r *http.Request) {
-		playurlCalls.Add(1)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"code": 0,
-			"data": map[string]any{
-				"quality":        120,
-				"accept_quality": []int{120, 80, 64},
-				"dash": map[string]any{
-					"duration": 120,
-					"video": []map[string]any{
-						{
-							"id":        120,
-							"baseUrl":   "https://upos-sz-mirrorcos.bilivideo.com/v120.m4s",
-							"codecid":   7,
-							"codecs":    "avc1",
-							"width":     3840,
-							"height":    2160,
-							"bandwidth": 8000000,
-						},
-					},
-					"audio": []map[string]any{
-						{
-							"id":        30280,
-							"baseUrl":   "https://upos-sz-mirrorcos.bilivideo.com/a30280.m4s",
-							"bandwidth": 192000,
-						},
-					},
-					"flac": map[string]any{
-						"display": true,
-						"audio": map[string]any{
-							"id":        30251,
-							"baseUrl":   "https://upos-sz-mirrorcos.bilivideo.com/a30251.flac",
-							"bandwidth": 900000,
-						},
-					},
+	client := fakePlayURLProvider{
+		playURL: func(_ context.Context, _ string, _ int64, _ site.PlaySelectionOptions) (site.PlayPlan, error) {
+			playurlCalls.Add(1)
+			return site.PlayPlan{
+				Mode: "dash",
+				Video: site.SelectedVideoStream{
+					Quality:     120,
+					QualityName: site.BilibiliQualityName(120),
+					CodecID:     7,
+					Codecs:      "avc1",
+					Width:       3840,
+					Height:      2160,
+					Bandwidth:   8000000,
+					URLs:        []string{"https://upos-sz-mirrorcos.bilivideo.com/v120.m4s"},
 				},
-			},
-		})
-	})
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
+				Audio: &site.SelectedAudioStream{
+					Quality:   30251,
+					Name:      "Hi-Res 无损",
+					SavedExt:  ".m4a",
+					Bandwidth: 900000,
+					URLs:      []string{"https://upos-sz-mirrorcos.bilivideo.com/a30251.flac"},
+				},
+				Available: site.AvailableStreams{
+					AcceptQuality: []int{120, 80, 64},
+					Returned:      []int{120},
+					BestVideo:     120,
+					BestAudio:     30251,
+					HasFlac:       true,
+				},
+			}, nil
+		},
+	}
 
-	credStore, _, _ := credential.Open(filepath.Join(tmp, "cred.bin"))
-	_, _ = credStore.SaveManual("SESSDATA=s; bili_jct=c", "rt")
-	client := bilibili.NewClient(bilibili.ClientOptions{
-		CredStore:      credStore,
-		Endpoints:      bilibili.Endpoints{APIBase: srv.URL},
-		PacingInterval: -1,
-		AllowLocalhost: true,
-	})
-	client.SetWBIKeys("7cd084941338484aae1ad9425b84077c", "4932caff0ff746eab6f01bf08b70ac45")
-
-	upgradable, err := store.CheckUpgradeKeys(context.Background(), client, nil, false, bilibili.PlaySelectionOptions{
+	upgradable, err := store.CheckUpgradeKeys(context.Background(), client, nil, false, site.PlaySelectionOptions{
 		PreferredCodec:      "avc",
 		PreferLosslessAudio: true,
 	})
@@ -739,7 +715,7 @@ func TestCheckQualityUpgradeDetection(t *testing.T) {
 	}
 
 	// Second call within 24h cooldown (force=false) must make 0 additional playurl requests!
-	upgradable2, err := store.CheckUpgradeKeys(context.Background(), client, nil, false, bilibili.PlaySelectionOptions{
+	upgradable2, err := store.CheckUpgradeKeys(context.Background(), client, nil, false, site.PlaySelectionOptions{
 		PreferredCodec:      "avc",
 		PreferLosslessAudio: true,
 	})

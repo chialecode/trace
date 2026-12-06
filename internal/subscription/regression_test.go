@@ -2,18 +2,14 @@ package subscription
 
 import (
 	"context"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
 
-	"github.com/chialecode/trace/internal/credential"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
-	"github.com/chialecode/trace/internal/site/bilibili"
+	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -25,7 +21,7 @@ func regressionSubscriptions(t *testing.T) *Manager {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	mgr, err := NewManagerWithUpdatesDB(db, db, filepath.Join(dir, "subscriptions.json"), nil, nil, bilibili.NewClient(bilibili.ClientOptions{AllowLocalhost: true, PacingInterval: -1}), settings.Default(dir).Subscription, nil)
+	mgr, err := NewManagerWithUpdatesDB(db, db, filepath.Join(dir, "subscriptions.json"), nil, nil, &fakeBiliClient{allowLocalhost: true}, settings.Default(dir).Subscription, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,16 +134,25 @@ func TestSubscriptionReloadFailureDoesNotEmptyExistingView(t *testing.T) {
 }
 
 func TestNewlyLinkedAccountGetsIndependentBaseline(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/x/polymer/web-dynamic/v1/feed/space" {
-			t.Errorf("unexpected discovery request: %s", r.URL.Path)
-			http.NotFound(w, r)
-			return
-		}
-		uid := r.URL.Query().Get("host_mid")
-		_, _ = fmt.Fprintf(w, `{"code":0,"data":{"has_more":false,"items":[{"id_str":"%s001","type":"DYNAMIC_TYPE_WORD","modules":{"module_author":{"pub_ts":100},"module_dynamic":{"desc":{"text":"old baseline"}}}}]}}`, uid)
-	}))
-	defer server.Close()
+	client := &fakeBiliClient{
+		authed:         true,
+		allowLocalhost: true,
+		userDynamics: func(_ context.Context, mid int64, _ string) (site.UserDynamicsPage, error) {
+			uid := strconv.FormatInt(mid, 10)
+			return site.UserDynamicsPage{
+				Items: []site.DynamicItem{
+					{
+						ID:           uid + "001",
+						Type:         "DYNAMIC_TYPE_WORD",
+						Text:         "old baseline",
+						PubTs:        100,
+						CanonicalURL: "https://t.bilibili.com/" + uid + "001",
+						Author:       site.AuthorInfo{Mid: mid},
+					},
+				},
+			}, nil
+		},
+	}
 	root := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(root, "library.db"))
 	if err != nil {
@@ -158,13 +163,6 @@ func TestNewlyLinkedAccountGetsIndependentBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cred, _, err := credential.Open(filepath.Join(root, "credential.bin"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = cred.SaveManual("SESSDATA=fixture", "")
-	client := bilibili.NewClient(bilibili.ClientOptions{CredStore: cred, Endpoints: bilibili.Endpoints{APIBase: server.URL}, AllowLocalhost: true, PacingInterval: -1})
-	client.SetWBIKeys("7cd084941338484aae1ad9425b84077c", "4932caff0ff746eab6f01bf08b70ac45")
 	mgr, err := NewManager(db, lib, nil, client, settings.Default(lib.CacheDir()).Subscription, nil)
 	if err != nil {
 		t.Fatal(err)

@@ -11,7 +11,6 @@ import (
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 )
 
 func TestEmptyBodyPlaceholderTitleNotCopiedToItemText(t *testing.T) {
@@ -348,11 +347,11 @@ func TestBilibiliDynamicDuplicateLocalVideosDeduplicatedInConflictCheck(t *testi
 		CacheStandardVersion: library.BilibiliDynamicStandardVersion,
 		Videos:               []string{"video:BV1SYN900001", "video:BV1SYN900001"},
 	}
-	dynSame := bilibili.DynamicItem{
+	dynSame := site.DynamicItem{
 		ID:     "9900000001",
 		Title:  "转发动态标题",
 		Text:   "转发动态正文",
-		Videos: []bilibili.DynamicVideoRef{{BVID: "BV1SYN900001"}},
+		Videos: []site.DynamicVideoRef{{BVID: "BV1SYN900001"}},
 	}
 
 	// 1. Legacy duplicate local.Videos ["video:BV1SYN900001", "video:BV1SYN900001"] vs deduplicated remote ["video:BV1SYN900001"] -> NO conflict.
@@ -369,7 +368,7 @@ func TestBilibiliDynamicDuplicateLocalVideosDeduplicatedInConflictCheck(t *testi
 
 	// 3. Genuine video replacement still triggers ConflictReasonMedia with deduplicated LocalSummary count (1 video, not 2).
 	dynChanged := dynSame
-	dynChanged.Videos = []bilibili.DynamicVideoRef{{BVID: "BV1SYN900002"}}
+	dynChanged.Videos = []site.DynamicVideoRef{{BVID: "BV1SYN900002"}}
 	notice, isConflict, err := classifyBilibiliDynamicVsLocal(localDyn, dynChanged, []string{"video:BV1SYN900002"}, nil)
 	if err != nil || !isConflict || notice.ReasonKind != ConflictReasonMedia {
 		t.Fatalf("genuine video replacement must conflict: isConflict=%v notice=%+v err=%v", isConflict, notice, err)

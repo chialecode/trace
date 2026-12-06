@@ -10,7 +10,6 @@ import (
 
 	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 )
 
 const autoCachePerSiteRoundCap = 20
@@ -272,8 +271,8 @@ func (m *Manager) evaluateAutoCacheCandidates(
 					}
 				}
 			} else {
-				var dynItem bilibili.DynamicItem
-				var itemPtr *bilibili.DynamicItem
+				var dynItem site.DynamicItem
+				var itemPtr *site.DynamicItem
 				if c.snapshot != "" && json.Unmarshal([]byte(c.snapshot), &dynItem) == nil && dynItem.ID != "" {
 					itemPtr = &dynItem
 				}

@@ -13,11 +13,9 @@ import (
 	"time"
 
 	"github.com/Eyevinn/mp4ff/mp4"
-	"github.com/chialecode/trace/internal/credential"
 	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
-	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/storage"
 	"github.com/chialecode/trace/internal/subscription"
 )
@@ -102,9 +100,7 @@ func TestRecordingContinuesWhenFinishedSegmentsAreMovedAway(t *testing.T) {
 	cacheDir := filepath.Join(tmp, "cache")
 	lib, _ := library.Open(db, cacheDir)
 	lib.SetAllowMovedFiles(true)
-	cred, _, _ := credential.Open(filepath.Join(tmp, "cred.dpapi"))
-	_, _ = cred.SaveManual("SESSDATA=s; bili_jct=c", "rt")
-	client := bilibili.NewClient(bilibili.ClientOptions{CredStore: cred, Endpoints: bilibili.Endpoints{APIBase: srv.URL, LiveAPIBase: srv.URL}, PacingInterval: -1, AllowLocalhost: true})
+	client := newTestLiveHTTPClient(srv.URL)
 	subMgr, _ := subscription.NewManager(db, lib, nil, client, settings.Default(cacheDir).Subscription, nil)
 	_, _ = subMgr.Upsert(subscription.Subscription{Mid: 1001, Uname: "Streamer1001", Enabled: true, LiveNotify: true})
 	mgr := NewManager(lib, subMgr, client, settings.Default(cacheDir).Live, func(Notification) {}, nil)

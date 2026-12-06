@@ -16,10 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/chialecode/trace/internal/credential"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
-	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -78,18 +76,7 @@ func TestSlowMediaUsesIdleTimeoutNotTotalTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cred, _, err := credential.Open(filepath.Join(tmp, "cred.dpapi"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = cred.SaveManual("SESSDATA=s; bili_jct=c; DedeUserID=1001", "")
-	client := bilibili.NewClient(bilibili.ClientOptions{
-		CredStore:        cred,
-		Endpoints:        bilibili.Endpoints{APIBase: srv.URL},
-		PacingInterval:   -1,
-		AllowLocalhost:   true,
-		MediaIdleTimeout: idle,
-	})
+	client := newTestDownloadHTTPClient(srv.URL, idle)
 	mgr, err := NewManager(db, lib, client, settings.Default(cacheDir).Download, nil)
 	if err != nil {
 		t.Fatal(err)

@@ -6,21 +6,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/chialecode/trace/internal/credential"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -440,30 +437,30 @@ func TestPerSiteBranchValuesUnknownSiteRejectionAndThreeWayIsolation(t *testing.
 
 func TestMixedThreeSiteSubscriptionBaselinePinnedFastRetweetUncertainEmptyAndAutoCache(t *testing.T) {
 	var biliMu sync.Mutex
-	biliDynamics := map[string][]map[string]any{
+	biliDynamics := map[string][]site.DynamicItem{
 		"1001": {
 			{
-				"id_str": "81001",
-				"type":   "DYNAMIC_TYPE_AV",
-				"modules": map[string]any{
-					"module_author":  map[string]any{"mid": 1001, "name": "BiliCreator", "pub_ts": 1700001000},
-					"module_dynamic": map[string]any{"desc": map[string]any{"text": "Bili baseline"}},
-				},
+				ID:           "81001",
+				Type:         "DYNAMIC_TYPE_AV",
+				Text:         "Bili baseline",
+				PubTs:        1700001000,
+				CanonicalURL: "https://t.bilibili.com/81001",
+				Author:       site.AuthorInfo{Mid: 1001, Name: "BiliCreator"},
 			},
 		},
 	}
 	biliCalls := 0
-	biliSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		biliMu.Lock()
-		biliCalls++
-		items := biliDynamics[r.URL.Query().Get("host_mid")]
-		biliMu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"code": 0,
-			"data": map[string]any{"has_more": false, "items": items},
-		})
-	}))
-	defer biliSrv.Close()
+	biliClient := &fakeBiliClient{
+		authed:         true,
+		allowLocalhost: true,
+		userDynamics: func(_ context.Context, mid int64, _ string) (site.UserDynamicsPage, error) {
+			biliMu.Lock()
+			biliCalls++
+			items := append([]site.DynamicItem(nil), biliDynamics[strconv.FormatInt(mid, 10)]...)
+			biliMu.Unlock()
+			return site.UserDynamicsPage{Items: items}, nil
+		},
+	}
 
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
@@ -481,18 +478,6 @@ func TestMixedThreeSiteSubscriptionBaselinePinnedFastRetweetUncertainEmptyAndAut
 	if err != nil {
 		t.Fatal(err)
 	}
-	cred, _, err := credential.Open(filepath.Join(tmp, "bilibili.bin"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = cred.SaveManual("SESSDATA=synth_bili_sess; bili_jct=synth_csrf", "rt")
-	biliClient := bilibili.NewClient(bilibili.ClientOptions{
-		CredStore:      cred,
-		Endpoints:      bilibili.Endpoints{APIBase: biliSrv.URL},
-		PacingInterval: -1,
-		AllowLocalhost: true,
-	})
-	biliClient.SetWBIKeys("7cd084941338484aae1ad9425b84077c", "4932caff0ff746eab6f01bf08b70ac45")
 
 	cfg := settings.Default(tmp).Subscription
 	cfg.Enabled = true
@@ -828,13 +813,13 @@ func TestMixedThreeSiteSubscriptionBaselinePinnedFastRetweetUncertainEmptyAndAut
 	// while Bilibili AND Douyin in the SAME scheduled round proceed unaffected!
 	now = now.Add(10 * time.Minute)
 	biliMu.Lock()
-	biliDynamics["1001"] = append([]map[string]any{{
-		"id_str": "81099",
-		"type":   "DYNAMIC_TYPE_AV",
-		"modules": map[string]any{
-			"module_author":  map[string]any{"mid": 1001, "name": "BiliCreator", "pub_ts": 1700003000},
-			"module_dynamic": map[string]any{"desc": map[string]any{"text": "Bili during Weibo risk"}},
-		},
+	biliDynamics["1001"] = append([]site.DynamicItem{{
+		ID:           "81099",
+		Type:         "DYNAMIC_TYPE_AV",
+		Text:         "Bili during Weibo risk",
+		PubTs:        1700003000,
+		CanonicalURL: "https://t.bilibili.com/81099",
+		Author:       site.AuthorInfo{Mid: 1001, Name: "BiliCreator"},
 	}}, biliDynamics["1001"]...)
 	biliMu.Unlock()
 	dyFetcher.handler = func(_ context.Context, _, _ string) (site.CreatorPostsPage, error) {
@@ -1223,7 +1208,7 @@ func TestWeiboFollowingImportPreservesExistingAndExcludesAutoRecord(t *testing.T
 	}
 
 	// Existing Bilibili ImportCreators behavior stays intact alongside Weibo subscriptions.
-	biliCount, err := mgr.ImportCreators([]bilibili.FollowingUser{
+	biliCount, err := mgr.ImportCreators([]site.FollowingUser{
 		{Mid: 77001, Uname: "B站关注甲", Face: "https://example.invalid/bili.jpg"},
 	}, "both", "inherit", true, false)
 	if err != nil || biliCount != 1 {

@@ -2,18 +2,14 @@ package subscription
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/chialecode/trace/internal/credential"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
-	"github.com/chialecode/trace/internal/site/bilibili"
+	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -23,15 +19,16 @@ func TestCheckRoundSpacesAccountsByInterval(t *testing.T) {
 	const gap = 150 * time.Millisecond
 	var mu sync.Mutex
 	var hits []time.Time
-	mux := http.NewServeMux()
-	mux.HandleFunc("/x/polymer/web-dynamic/v1/feed/space", func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		hits = append(hits, time.Now())
-		mu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"has_more": false, "offset": "", "items": []any{}}})
-	})
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
+	client := &fakeBiliClient{
+		authed:         true,
+		allowLocalhost: true,
+		userDynamics: func(_ context.Context, _ int64, _ string) (site.UserDynamicsPage, error) {
+			mu.Lock()
+			hits = append(hits, time.Now())
+			mu.Unlock()
+			return site.UserDynamicsPage{}, nil
+		},
+	}
 
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
@@ -40,15 +37,6 @@ func TestCheckRoundSpacesAccountsByInterval(t *testing.T) {
 	}
 	defer db.Close()
 	lib, _ := library.Open(db, filepath.Join(tmp, "cache"))
-	cred, _, _ := credential.Open(filepath.Join(tmp, "cred.dpapi"))
-	_, _ = cred.SaveManual("SESSDATA=s; bili_jct=c", "")
-	client := bilibili.NewClient(bilibili.ClientOptions{
-		CredStore:      cred,
-		Endpoints:      bilibili.Endpoints{APIBase: srv.URL},
-		PacingInterval: -1,
-		AllowLocalhost: true,
-	})
-	client.SetWBIKeys("7cd084941338484aae1ad9425b84077c", "4932caff0ff746eab6f01bf08b70ac45")
 	mgr, err := NewManager(db, lib, nil, client, settings.Default(filepath.Join(tmp, "cache")).Subscription, nil)
 	if err != nil {
 		t.Fatal(err)

@@ -14,11 +14,10 @@ import (
 	"time"
 
 	"github.com/Eyevinn/mp4ff/mp4"
-	"github.com/chialecode/trace/internal/credential"
 	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
-	"github.com/chialecode/trace/internal/site/bilibili"
+	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -36,14 +35,7 @@ func regressionRecorder(t *testing.T, handler http.Handler) (*Manager, *library.
 	if err != nil {
 		t.Fatal(err)
 	}
-	cred, _, err := credential.Open(filepath.Join(dir, "credential.bin"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := cred.SaveManual("SESSDATA=synthetic; DedeUserID=1", ""); err != nil {
-		t.Fatal(err)
-	}
-	client := bilibili.NewClient(bilibili.ClientOptions{CredStore: cred, AllowLocalhost: true, PacingInterval: -1, Endpoints: bilibili.Endpoints{APIBase: server.URL, LiveAPIBase: server.URL, WWWBase: server.URL}})
+	client := newTestLiveHTTPClient(server.URL)
 	mgr := NewManager(lib, nil, client, settings.Default(lib.CacheDir()).Live, nil, nil)
 	mgr.minFreeBytes, mgr.hlsPollInterval = 0, time.Millisecond
 	return mgr, lib, server.URL
@@ -192,7 +184,7 @@ func TestInvalidLiveInitNeverRequestsMediaFragment(t *testing.T) {
 	}))
 	session := regressionLiveSession(t, lib)
 	_, err := mgr.recordHLSSegment(context.Background(), session, []string{base + "/index"}, filepath.Join(session.itemDir, "part-001.mp4.part"), true)
-	if !bilibili.IsKind(err, bilibili.ErrKindSchemaChanged) || mediaHits.Load() != 0 {
+	if !site.IsKind(err, site.ErrKindSchemaChanged) || mediaHits.Load() != 0 {
 		t.Fatalf("invalid init accepted or media requested: %v, %d", err, mediaHits.Load())
 	}
 }
@@ -246,7 +238,7 @@ func TestRecordingPreservesUserOwnedTargetName(t *testing.T) {
 	mgr.sessions[42] = session
 	mgr.states[42] = RoomState{RoomID: 42}
 	mgr.wg.Add(1)
-	mgr.runRecordingSession(context.Background(), session, bilibili.LivePlaySelection{}, nil)
+	mgr.runRecordingSession(context.Background(), session, site.LivePlaySelection{}, nil)
 	if raw, err := os.ReadFile(path); err != nil || string(raw) != "personal recording" {
 		t.Fatal("recording overwrote a user target")
 	}
@@ -294,7 +286,7 @@ func TestNestedMultivariantPlaylistStopsWithReason(t *testing.T) {
 	}))
 	session := regressionLiveSession(t, lib)
 	_, err := mgr.recordHLSSegment(context.Background(), session, []string{base + "/index.m3u8"}, filepath.Join(session.itemDir, "part-001.mp4.part"), true)
-	if !bilibili.IsKind(err, bilibili.ErrKindSchemaChanged) || !strings.Contains(err.Error(), "多级索引") {
+	if !site.IsKind(err, site.ErrKindSchemaChanged) || !strings.Contains(err.Error(), "多级索引") {
 		t.Fatalf("nested variants should stop with a clear reason: %v", err)
 	}
 	p := parseM3U8PlaylistDetails("#EXTM3U\n#EXTINF:1,\nseg.m4s\n", base)

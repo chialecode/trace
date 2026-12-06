@@ -162,6 +162,7 @@ func (a *App) logoutSiteAccount(siteID string) {
 	}, func(credential.Status) {
 		a.ConfirmLogoutOpen = false
 		a.ConfirmLogoutSite = ""
+		a.clearImportFollowingsState(targetSite)
 		if !a.backend.HasAnyLogin() {
 			a.LoginSite = targetSite
 			a.Navigate(RouteLogin)
@@ -288,18 +289,22 @@ func (a *App) checkQualityUpgrades() {
 
 func (a *App) openImportFollowingsModal() {
 	biliIn := a.backend.StatusOf(string(site.Bilibili)).LoggedIn
+	dyIn := a.backend.StatusOf(string(site.Douyin)).LoggedIn
 	wbIn := a.backend.StatusOf(string(site.Weibo)).LoggedIn
 	xIn := a.backend.StatusOf(string(site.X)).LoggedIn
-	if !biliIn && !wbIn && !xIn {
+	if !biliIn && !dyIn && !wbIn && !xIn {
 		a.OpenLoginForSite(string(site.Bilibili))
-		a.setLoginError("请先登录哔哩哔哩、微博或 X 账号后再从关注列表导入")
+		a.setLoginError("请先登录哔哩哔哩、抖音、微博或 X 账号后再从关注列表导入")
 		return
 	}
 	targetSite := string(site.Bilibili)
 	if !biliIn {
-		if wbIn {
+		switch {
+		case dyIn:
+			targetSite = string(site.Douyin)
+		case wbIn:
 			targetSite = string(site.Weibo)
-		} else if xIn {
+		case xIn:
 			targetSite = string(site.X)
 		}
 	}
@@ -308,11 +313,14 @@ func (a *App) openImportFollowingsModal() {
 	a.selectImportSite(targetSite)
 }
 
-func (a *App) selectImportSite(siteID string) {
-	norm := normalizeImportSite(siteID)
+func (a *App) clearImportFollowingsState(siteID string) {
+	norm := strings.ToLower(strings.TrimSpace(siteID))
+	if norm != "" && normalizeImportSite(a.ImportSite) != norm {
+		return
+	}
 	a.importFollowingsSeq++
-	a.ImportSite = norm
-	a.ImportGroup = "全部关注"
+	a.importPendingKey = ""
+	a.ImportLoaded = false
 	a.ImportSearch = ""
 	a.ImportError = ""
 	a.ImportCreators = nil
@@ -325,6 +333,13 @@ func (a *App) selectImportSite(siteID string) {
 	a.ImportHasMore = false
 	a.ImportSelectedKeys = make(map[string]bool)
 	a.ImportSelectedMids = make(map[int64]bool)
+}
+
+func (a *App) selectImportSite(siteID string) {
+	norm := normalizeImportSite(siteID)
+	a.ImportSite = norm
+	a.ImportGroup = "全部关注"
+	a.clearImportFollowingsState("")
 
 	if !a.backend.StatusOf(norm).LoggedIn {
 		if norm == string(site.X) {
@@ -334,12 +349,14 @@ func (a *App) selectImportSite(siteID string) {
 		}
 		return
 	}
-	if norm == string(site.X) {
+	if norm == string(site.Douyin) || norm == string(site.X) {
 		a.loadImportPage(true)
 		return
 	}
 	seq := a.importFollowingsSeq
-	requestGuarded(a, fmt.Sprintf("following-groups:%s:%d", norm, seq), func() bool {
+	reqKey := fmt.Sprintf("following-groups:%s:%d", norm, seq)
+	a.importPendingKey = reqKey
+	requestGuarded(a, reqKey, func() bool {
 		return a.ImportSubModalOpen && a.ImportSite == norm && a.importFollowingsSeq == seq
 	}, func(ctx context.Context) ([]service.FollowingGroupDTO, error) {
 		return a.backend.FollowingGroups(ctx, norm)
