@@ -6,6 +6,10 @@
   "icon": "../../assets/icon.png",
   "publisher": "chialecode",
   "copyright": "© 2026 chialecode",
+  "license": "MIT",
+  "resources": [
+    "../../LICENSE"
+  ],
   "android": {
     "minSdk": 26,
     "permissions": [

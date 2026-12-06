@@ -146,20 +146,7 @@ func ThirdPartyNotices(root, outPath string) error {
 	b.WriteString("TRACE Third-Party Notices\n")
 	b.WriteString("=========================\n\n")
 
-	goRootCmd := exec.Command("go", "env", "GOROOT")
-	appdirs.SetSubprocessQuiet(goRootCmd)
-	if goRootOut, err := goRootCmd.Output(); err == nil {
-		goRoot := strings.TrimSpace(string(goRootOut))
-		for _, candidate := range []string{filepath.Join(goRoot, "LICENSE"), filepath.Join(filepath.Dir(goRoot), "LICENSE")} {
-			if raw, rErr := os.ReadFile(candidate); rErr == nil {
-				b.WriteString("------------------------------------------------------------------------\n")
-				b.WriteString(fmt.Sprintf("Component: Go Standard Library (%s)\n", runtime.Version()))
-				b.WriteString("------------------------------------------------------------------------\n")
-				b.WriteString(strings.TrimSpace(string(raw)) + "\n\n")
-				break
-			}
-		}
-	}
+	writeGoStdlibNotice(&b)
 
 	ofl, err := os.ReadFile(filepath.Join(root, "internal", "ui", "fonts", "OFL.txt"))
 	if err != nil || len(bytes.TrimSpace(ofl)) == 0 {
@@ -193,8 +180,38 @@ func ThirdPartyNotices(root, outPath string) error {
 		}
 		mods = append(mods, m)
 	}
+	if err := writeGoModuleNotices(&b, mods); err != nil {
+		return err
+	}
+	return os.WriteFile(outPath, []byte(b.String()), 0o644)
+}
+
+func writeGoStdlibNotice(b *strings.Builder) {
+	goRootCmd := exec.Command("go", "env", "GOROOT")
+	appdirs.SetSubprocessQuiet(goRootCmd)
+	if goRootOut, err := goRootCmd.Output(); err == nil {
+		goRoot := strings.TrimSpace(string(goRootOut))
+		for _, candidate := range []string{filepath.Join(goRoot, "LICENSE"), filepath.Join(filepath.Dir(goRoot), "LICENSE")} {
+			if raw, rErr := os.ReadFile(candidate); rErr == nil {
+				b.WriteString("------------------------------------------------------------------------\n")
+				b.WriteString(fmt.Sprintf("Component: Go Standard Library (%s)\n", runtime.Version()))
+				b.WriteString("------------------------------------------------------------------------\n")
+				b.WriteString(strings.TrimSpace(string(raw)) + "\n\n")
+				break
+			}
+		}
+	}
+}
+
+func writeGoModuleNotices(b *strings.Builder, mods []goModuleInfo) error {
 	sort.Slice(mods, func(i, j int) bool { return mods[i].Path < mods[j].Path })
-	licenseNames := []string{"LICENSE", "LICENSE.md", "LICENSE.txt", "COPYING", "COPYING.md", "COPYING.txt", "NOTICE", "NOTICE.md", "NOTICE.txt", "PATENTS"}
+	licenseNames := []string{
+		"LICENSE", "LICENSE.md", "LICENSE.txt",
+		"LICENSE-GO", "LICENSE-MMAP-GO", "LICENSE-SQLITE", "LICENSE-SQLITE_VEC", "LICENSE-3RD-PARTY.md",
+		"COPYING", "COPYING.md", "COPYING.txt",
+		"NOTICE", "NOTICE.md", "NOTICE.txt",
+		"PATENTS",
+	}
 	for _, m := range mods {
 		b.WriteString("------------------------------------------------------------------------\n")
 		b.WriteString(fmt.Sprintf("Module: %s %s\n", m.Path, m.Version))
@@ -215,7 +232,7 @@ func ThirdPartyNotices(root, outPath string) error {
 			}
 		}
 	}
-	return os.WriteFile(outPath, []byte(b.String()), 0o644)
+	return nil
 }
 
 // SHA256File returns the hex SHA-256 of a file.

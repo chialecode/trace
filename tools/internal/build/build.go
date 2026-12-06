@@ -67,10 +67,11 @@ func IdentityOf(channel string) Identity {
 	}
 }
 
-// Publisher and copyright of the packages.
+// Publisher, copyright and license of the packages.
 const (
 	Publisher = "chialecode"
 	Copyright = "© 2026 chialecode"
+	License   = "MIT"
 )
 
 var tagRe = regexp.MustCompile(`^v(\d+)\.(\d+)\.(\d+)$`)
@@ -223,9 +224,16 @@ func (u *Updates) Feed() string {
 
 // ChannelConfig returns the mygo.json of a channel's build from the
 // repository's mygo.json: the channel's identity, the build's version, the
-// icon, publisher, copyright and Chinese catalogs, and updates only where
-// given (the release channel and the trace-test rehearsal).
+// icon, publisher, copyright, license, resources and Chinese catalogs, and
+// updates only where given (the release channel and the trace-test rehearsal).
 func ChannelConfig(base []byte, channel, version, out string, updates *Updates) ([]byte, error) {
+	return ChannelConfigWithResources(base, channel, version, out, updates, nil)
+}
+
+// ChannelConfigWithResources is ChannelConfig with extra files merged into
+// mygo.json's resources list (deduplicated by base file name, keeping
+// LICENSE first when present).
+func ChannelConfigWithResources(base []byte, channel, version, out string, updates *Updates, extraResources []string) ([]byte, error) {
 	var cfg map[string]any
 	if err := json.Unmarshal(base, &cfg); err != nil {
 		return nil, fmt.Errorf("parse mygo.json: %w", err)
@@ -240,7 +248,11 @@ func ChannelConfig(base []byte, channel, version, out string, updates *Updates) 
 	cfg["icon"] = id.Icon
 	cfg["publisher"] = Publisher
 	cfg["copyright"] = Copyright
+	cfg["license"] = License
 	cfg["i18n"] = map[string]any{"dir": "internal/locales", "source": "zh-Hans"}
+	if merged := mergeResources(cfg["resources"], extraResources); len(merged) > 0 {
+		cfg["resources"] = merged
+	}
 	win, _ := cfg["windows"].(map[string]any)
 	if win == nil {
 		win = map[string]any{}
@@ -258,6 +270,41 @@ func ChannelConfig(base []byte, channel, version, out string, updates *Updates) 
 		return nil, err
 	}
 	return append(raw, '\n'), nil
+}
+
+func mergeResources(existing any, extra []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(raw string) {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			return
+		}
+		base := strings.ToLower(p)
+		if idx := strings.LastIndexAny(base, `/\`); idx >= 0 {
+			base = base[idx+1:]
+		}
+		if seen[base] {
+			return
+		}
+		seen[base] = true
+		out = append(out, p)
+	}
+	if list, ok := existing.([]any); ok {
+		for _, item := range list {
+			if s, ok := item.(string); ok {
+				add(s)
+			}
+		}
+	} else if list, ok := existing.([]string); ok {
+		for _, s := range list {
+			add(s)
+		}
+	}
+	for _, s := range extra {
+		add(s)
+	}
+	return out
 }
 
 // ConfigUpdates reads the updates section of the repository's mygo.json.

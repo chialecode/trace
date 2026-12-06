@@ -159,7 +159,7 @@ func TestSettingsUpdateCategoryOrderAndAboutNavigation(t *testing.T) {
 			t.Fatalf("设置 › 关于 must not keep moved control %q", movedLabel)
 		}
 	}
-	if !tt.HasText("THIRD-PARTY-NOTICES.txt") || !tt.HasText("本地媒体库：") {
+	if !tt.HasText("MIT") || !tt.HasText("LICENSE") || !tt.HasText("THIRD-PARTY-NOTICES.txt") || !tt.HasText("本地媒体库：") {
 		t.Fatal("设置 › 关于 lost diagnostics summary or license notice")
 	}
 	if _, ok := tt.Find("版本与更新见‘更新’"); !ok {

@@ -44,10 +44,13 @@ func newRepo(t *testing.T, pub ed25519.PublicKey) string {
 	t.Helper()
 	dir := t.TempDir()
 	git(t, dir, "init", "-q", "-b", "main")
-	cfg := `{"name":"trace","slug":"trace","identifier":"io.github.chialecode.trace","version":"0.1.0",` +
+	cfg := `{"name":"trace","slug":"trace","identifier":"io.github.chialecode.trace","version":"0.1.0","license":"MIT","resources":["LICENSE"],` +
 		`"updates":{"publicKey":"` + base64.StdEncoding.EncodeToString(pub) + `","github":"chialecode/trace"},` +
 		`"windows":{"displayName":"TRACE","installDirName":"trace"}}`
 	if err := os.WriteFile(filepath.Join(dir, "mygo.json"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "LICENSE"), []byte("MIT License\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "CHANGELOG.md"), []byte(changelogHeader+"\n## 0.1.1\n\n- 第一个正式版\n"), 0o644); err != nil {
@@ -72,14 +75,36 @@ func fakeBuild(t *testing.T, key ed25519.PrivateKey, seen *[]string) func(root, 
 			return "", err
 		}
 		var cfg struct {
-			Version string         `json:"version"`
-			Slug    string         `json:"slug"`
-			Updates *build.Updates `json:"updates"`
+			Version   string         `json:"version"`
+			Slug      string         `json:"slug"`
+			License   string         `json:"license"`
+			Resources []string       `json:"resources"`
+			Updates   *build.Updates `json:"updates"`
 		}
 		if err := json.Unmarshal(raw, &cfg); err != nil {
 			return "", err
 		}
 		*seen = append(*seen, cfg.Version)
+		if cfg.License != "MIT" {
+			t.Errorf("build license = %q, want MIT", cfg.License)
+		}
+		hasLicense, hasNotices := false, false
+		for _, resPath := range cfg.Resources {
+			if resPath == "LICENSE" {
+				hasLicense = true
+			}
+			if filepath.Base(resPath) == "THIRD-PARTY-NOTICES.txt" {
+				hasNotices = true
+				if filepath.IsAbs(resPath) {
+					t.Errorf("notices resource should be repo-relative, got %q", resPath)
+				} else if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(resPath))); err != nil {
+					t.Errorf("notices resource %q missing under repo root: %v", resPath, err)
+				}
+			}
+		}
+		if !hasLicense || !hasNotices {
+			t.Errorf("build resources %v must include LICENSE and THIRD-PARTY-NOTICES.txt", cfg.Resources)
+		}
 		if cfg.Updates == nil || cfg.Updates.Changelog == "" {
 			t.Errorf("build without updates or changelog: %s", raw)
 		} else if filepath.IsAbs(cfg.Updates.Changelog) {
@@ -288,7 +313,7 @@ func TestReleaseFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"THIRD-PARTY-NOTICES.txt", "VERSION.txt", "install.ps1", "trace-0.1.3-windows-amd64.tar.gz", "trace-setup-0.1.3-amd64.exe", manifestName}
+	want := []string{"LICENSE", "THIRD-PARTY-NOTICES.txt", "VERSION.txt", "install.ps1", "trace-0.1.3-windows-amd64.tar.gz", "trace-setup-0.1.3-amd64.exe", manifestName}
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Fatalf("SHA256SUMS lists %v", names)
 	}
