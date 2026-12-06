@@ -48,6 +48,7 @@ type UIShotsReport struct {
 	FiveSegmentFilterNoOverflow bool             `json:"fiveSegmentFilterNoOverflow"`
 	XAccountRowNoLiveNoRecord   bool             `json:"xAccountRowNoLiveNoRecord"`
 	LoginXRiskDisclosureShown   bool             `json:"loginXRiskDisclosureShown"`
+	PlayerControlsBottomBarOK   bool             `json:"playerControlsBottomBarOK"`
 	Assertions                  []SceneAssertion `json:"assertions"`
 	Passed                      bool             `json:"passed"`
 }
@@ -169,6 +170,52 @@ func verifyTagBatchSubNamesVisible(tt *mygoui.Tester, rowPrefix, namePrefix stri
 		if nameRect.W < 160 || nameRect.W < rowRect.W*0.60 {
 			return false
 		}
+	}
+	return true
+}
+
+// verifyPlayerBottomControlsLayout confirms the redesigned player places "播放器更多菜单"
+// in the bottom toolbar alongside volume/speed/fullscreen (not top-right), and keeps all
+// bottom controls within the player panel with zero horizontal overflow.
+func verifyPlayerBottomControlsLayout(tt *mygoui.Tester, width int) bool {
+	panel, okP := tt.Find("播放层")
+	topBar, okTop := tt.Find("播放器顶栏")
+	botBar, okBot := tt.Find("播放器底部控制栏")
+	closeBtn, okClose := tt.Find("关闭播放")
+	moreBtn, okMore := tt.Find("播放器更多菜单")
+	volBtn, okVol := tt.Find("播放器音量")
+	fsBtn, okFS := tt.Find("播放器全屏")
+	speedBtn, okSpeed := tt.Find("播放器倍速")
+	if !okP || !okTop || !okBot || !okClose || !okMore || !okVol || !okFS || !okSpeed {
+		return false
+	}
+	inPanel := func(r mygoui.Rect) bool {
+		return r.W > 0 && r.H > 0 &&
+			r.X >= panel.X-0.5 && r.X+r.W <= panel.X+panel.W+0.5 &&
+			r.X >= -0.5 && r.X+r.W <= float32(width)+0.5 &&
+			r.Y >= panel.Y-0.5 && r.Y+r.H <= panel.Y+panel.H+0.5
+	}
+	for _, r := range []mygoui.Rect{closeBtn, moreBtn, volBtn, fsBtn, speedBtn} {
+		if !inPanel(r) {
+			return false
+		}
+	}
+	// Close stays in top bar; More sits on bottom toolbar row aligned with Volume & Fullscreen.
+	if closeBtn.Y > topBar.Y+topBar.H+1 {
+		return false
+	}
+	if moreBtn.Y < botBar.Y-1 || moreBtn.Y < closeBtn.Y+200 {
+		return false
+	}
+	if dy := moreBtn.Y - fsBtn.Y; dy < -3 || dy > 3 {
+		return false
+	}
+	if dy := moreBtn.Y - volBtn.Y; dy < -3 || dy > 3 {
+		return false
+	}
+	// Right-side controls proceed cleanly left-to-right without overlap: speed -> volume -> more -> fullscreen.
+	if speedBtn.X+speedBtn.W > volBtn.X+0.5 || volBtn.X+volBtn.W > moreBtn.X+0.5 || moreBtn.X+moreBtn.W > fsBtn.X+0.5 {
+		return false
 	}
 	return true
 }
@@ -316,6 +363,8 @@ func runScenesAndWriteReport(outDir string, env *fixtureEnv, app *ui.App, scenes
 	xAccountNoLiveChecked := 0
 	loginXRiskOK := true
 	loginXRiskChecked := 0
+	playerBottomOK := true
+	playerBottomChecked := 0
 	xBadgePlaces := make(map[string]int, 6)
 
 	for _, sc := range scenes {
@@ -429,6 +478,14 @@ func runScenesAndWriteReport(outDir string, env *fixtureEnv, app *ui.App, scenes
 					if !verifyTagBatchSubNamesVisible(tt, "勾选批量订阅：", "批量订阅名称：", []string{"技术频道_Alpha", "独立游戏工坊", "数字影像志"}, w) {
 						a.Passed = false
 					}
+				case "player", "player-options", "player-volume", "player-multip-segments", "player-live-segments", "player-speed", "player-boost-3x":
+					if !verifyPlayerBottomControlsLayout(tt, w) {
+						playerBottomOK = false
+						a.NoHorizontalOver = false
+						a.Passed = false
+					} else {
+						playerBottomChecked++
+					}
 				}
 			}
 			capturePNG := opts.pngScenes == nil || opts.pngScenes[sc.Name]
@@ -476,9 +533,10 @@ func runScenesAndWriteReport(outDir string, env *fixtureEnv, app *ui.App, scenes
 	fiveSegFilterOK = fiveSegFilterOK && fiveSegChecked == 3*len(widths)
 	xAccountNoLiveOK = xAccountNoLiveOK && xAccountNoLiveChecked == 2*len(widths)
 	loginXRiskOK = loginXRiskOK && loginXRiskChecked == len(widths)
+	playerBottomOK = playerBottomOK && playerBottomChecked == 7*len(widths)
 
 	if !siteFiltersOK || !siteBadgesOK || !subGridNoBadgeOK ||
-		!xBadgesInSixPlaces || !fiveSegFilterOK || !xAccountNoLiveOK || !loginXRiskOK {
+		!xBadgesInSixPlaces || !fiveSegFilterOK || !xAccountNoLiveOK || !loginXRiskOK || !playerBottomOK {
 		allPassed = false
 	}
 
@@ -495,6 +553,7 @@ func runScenesAndWriteReport(outDir string, env *fixtureEnv, app *ui.App, scenes
 		FiveSegmentFilterNoOverflow: fiveSegFilterOK,
 		XAccountRowNoLiveNoRecord:   xAccountNoLiveOK,
 		LoginXRiskDisclosureShown:   loginXRiskOK,
+		PlayerControlsBottomBarOK:   playerBottomOK,
 		Assertions:                  assertions,
 		Passed:                      allPassed,
 	}

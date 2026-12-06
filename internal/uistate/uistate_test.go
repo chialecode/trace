@@ -668,3 +668,62 @@ func TestUIStateLastActiveAtOptionalAndNormalized(t *testing.T) {
 		t.Fatalf("malformed LastActiveAt not cleared: %q", cleared.LastActiveAt)
 	}
 }
+
+func TestUIStatePlayerSpeedAndLoopModeOptionalAndNormalized(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ui-state.json")
+
+	// Existing v4 ui-state.json without playbackRate / loopMode loads cleanly at schema v4.
+	if err := os.WriteFile(path, []byte(`{"version":4,"lastRoute":"/library","player":{"volume":0.7,"danmakuVisible":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, recovered, _, err := Open(path)
+	if err != nil || recovered {
+		t.Fatalf("Open without playbackRate/loopMode: recovered=%v err=%v", recovered, err)
+	}
+	st := store.Get()
+	if st.Version != 4 || st.Player.PlaybackRate != 1.0 || st.Player.LoopMode != PlayerLoopOff {
+		t.Fatalf("unexpected defaults: version=%d rate=%v loop=%q", st.Version, st.Player.PlaybackRate, st.Player.LoopMode)
+	}
+
+	// Valid playbackRate and loopMode persist across reopen at schema v4.
+	updated, err := store.Mutate(func(s *State) {
+		s.Player.PlaybackRate = 1.5
+		s.Player.LoopMode = PlayerLoopAutoNext
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Version != 4 || updated.Player.PlaybackRate != 1.5 || updated.Player.LoopMode != PlayerLoopAutoNext {
+		t.Fatalf("unexpected updated player state: %+v", updated.Player)
+	}
+	reopened, _, _, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := reopened.Get()
+	if got.Version != 4 || got.Player.PlaybackRate != 1.5 || got.Player.LoopMode != PlayerLoopAutoNext {
+		t.Fatalf("reopened player state lost speed/loop: %+v", got.Player)
+	}
+
+	// Out-of-range speed and unknown loopMode normalize safely.
+	norm, err := reopened.Mutate(func(s *State) {
+		s.Player.PlaybackRate = 99
+		s.Player.LoopMode = "bogus"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if norm.Player.PlaybackRate != 3.0 || norm.Player.LoopMode != PlayerLoopOff {
+		t.Fatalf("out-of-range speed/loop did not normalize: rate=%v loop=%q", norm.Player.PlaybackRate, norm.Player.LoopMode)
+	}
+	if got := NormalizePlaybackRate(0); got != 1.0 {
+		t.Fatalf("NormalizePlaybackRate(0) = %v, want 1.0", got)
+	}
+	if got := NormalizePlaybackRate(0.1); got != 0.5 {
+		t.Fatalf("NormalizePlaybackRate(0.1) = %v, want 0.5", got)
+	}
+	if got := NormalizePlayerLoopMode(" SINGLE "); got != PlayerLoopSingle {
+		t.Fatalf("NormalizePlayerLoopMode(SINGLE) = %q, want %q", got, PlayerLoopSingle)
+	}
+}

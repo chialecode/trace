@@ -38,6 +38,7 @@ type Options struct {
 	DanmakuDensity string
 	Volume         float64
 	Muted          bool
+	PlaybackRate   float64
 	SubtitleLang   string
 }
 
@@ -56,6 +57,7 @@ type StateSnapshot struct {
 	DurationSec     float64             `json:"durationSec"`
 	Volume          float64             `json:"volume"`
 	Muted           bool                `json:"muted"`
+	PlaybackRate    float64             `json:"playbackRate"`
 	DanmakuVisible  bool                `json:"danmakuVisible"`
 	DanmakuOpacity  float64             `json:"danmakuOpacity"`
 	DanmakuArea     float64             `json:"danmakuArea"`
@@ -84,6 +86,7 @@ type Controller struct {
 	position       time.Duration
 	volume         float64
 	muted          bool
+	playbackRate   float64
 	danmakuVisible bool
 	danmakuOpacity float64
 	danmakuArea    float64
@@ -164,6 +167,7 @@ func NewController(opts Options) *Controller {
 		configuredSink: sink,
 		volume:         vol,
 		muted:          opts.Muted,
+		playbackRate:   NormalizePlaybackSpeed(opts.PlaybackRate),
 		danmakuVisible: opts.DanmakuVisible,
 		danmakuOpacity: op,
 		danmakuArea:    area,
@@ -252,6 +256,11 @@ func (c *Controller) loadDecoderInternal(label string, dec MediaDecoder, forceLi
 		c.sink.SetVolume(0)
 	} else {
 		c.sink.SetVolume(c.volume)
+	}
+	if isLive {
+		c.sink.SetSpeed(DefaultPlaybackSpeed)
+	} else {
+		c.sink.SetSpeed(NormalizePlaybackSpeed(c.playbackRate))
 	}
 
 	if !hasVideo {
@@ -594,6 +603,36 @@ func (c *Controller) SetMuted(muted bool) {
 	}
 }
 
+// SetSpeed updates the media playback speed multiplier (clamped to
+// [MinPlaybackSpeed, MaxPlaybackSpeed]). Real-time live previews ignore custom
+// speed and remain at 1.0x.
+func (c *Controller) SetSpeed(rate float64) {
+	norm := NormalizePlaybackSpeed(rate)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.playbackRate = norm
+	if c.sink != nil {
+		if c.live {
+			c.sink.SetSpeed(DefaultPlaybackSpeed)
+		} else {
+			c.sink.SetSpeed(norm)
+		}
+	}
+	if c.worker != nil {
+		c.worker.signal()
+	}
+}
+
+// Speed returns the effective playback rate (1.0x for live previews).
+func (c *Controller) Speed() float64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.live {
+		return DefaultPlaybackSpeed
+	}
+	return NormalizePlaybackSpeed(c.playbackRate)
+}
+
 // SetDanmakuVisible toggles danmaku overlay visibility.
 func (c *Controller) SetDanmakuVisible(vis bool) {
 	c.mu.Lock()
@@ -648,6 +687,7 @@ func (c *Controller) Snapshot(viewportW, viewportH float32) StateSnapshot {
 		return StateSnapshot{
 			Volume:         c.volume,
 			Muted:          c.muted,
+			PlaybackRate:   NormalizePlaybackSpeed(c.playbackRate),
 			DanmakuVisible: c.danmakuVisible,
 			DanmakuOpacity: c.danmakuOpacity,
 			DanmakuArea:    c.danmakuArea,
@@ -676,6 +716,7 @@ func (c *Controller) Snapshot(viewportW, viewportH float32) StateSnapshot {
 			DurationSec:    0,
 			Volume:         c.volume,
 			Muted:          c.muted,
+			PlaybackRate:   DefaultPlaybackSpeed,
 			DanmakuVisible: false,
 			DanmakuOpacity: c.danmakuOpacity,
 			DanmakuArea:    c.danmakuArea,
@@ -713,6 +754,7 @@ func (c *Controller) Snapshot(viewportW, viewportH float32) StateSnapshot {
 		DurationSec:     c.dec.Duration().Seconds(),
 		Volume:          c.volume,
 		Muted:           c.muted,
+		PlaybackRate:    NormalizePlaybackSpeed(c.playbackRate),
 		DanmakuVisible:  c.danmakuVisible,
 		DanmakuOpacity:  c.danmakuOpacity,
 		DanmakuArea:     c.danmakuArea,

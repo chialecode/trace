@@ -1,6 +1,230 @@
 package ui
 
-import "github.com/chialecode/trace/internal/uistate"
+import (
+	"fmt"
+	"math"
+	"time"
+
+	"github.com/chialecode/trace/internal/uistate"
+)
+
+const (
+	playerFitContain = "contain"
+	playerFitCover   = "cover"
+
+	playerRightHoldThreshold = 280 * time.Millisecond
+	playerRightHoldBoostRate = 3.0
+	playerOSDDuration        = 950 * time.Millisecond
+)
+
+// playerSpeedChoices lists selectable playback rates in descending display
+// order (matching mainstream web video players).
+var playerSpeedChoices = []float64{3.0, 2.0, 1.5, 1.25, 1.0, 0.75, 0.5}
+
+// playerSpeedAscending lists selectable playback rates in ascending order for
+// keyboard stepping.
+var playerSpeedAscending = []float64{0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0}
+
+func formatPlaybackSpeed(rate float64) string {
+	norm := uistate.NormalizePlaybackRate(rate)
+	switch {
+	case math.Abs(norm-0.5) < 0.01:
+		return "0.5x"
+	case math.Abs(norm-0.75) < 0.01:
+		return "0.75x"
+	case math.Abs(norm-1.0) < 0.01:
+		return "1.0x"
+	case math.Abs(norm-1.25) < 0.01:
+		return "1.25x"
+	case math.Abs(norm-1.5) < 0.01:
+		return "1.5x"
+	case math.Abs(norm-2.0) < 0.01:
+		return "2.0x"
+	case math.Abs(norm-3.0) < 0.01:
+		return "3.0x"
+	default:
+		return fmt.Sprintf("%.2gx", norm)
+	}
+}
+
+func samePlaybackSpeed(a, b float64) bool {
+	return math.Abs(a-b) < 0.01
+}
+
+func (a *App) effectiveBasePlaybackRate() float64 {
+	return uistate.NormalizePlaybackRate(a.PlayerOverlay.PlaybackRate)
+}
+
+func (a *App) closePlayerPopovers() {
+	a.PlayerOverlay.MoreMenuOpen = false
+	a.PlayerOverlay.VolumeMenuOpen = false
+	a.PlayerOverlay.SpeedMenuOpen = false
+	a.PlayerOverlay.SegmentsMenuOpen = false
+	a.PlayerOverlay.SubtitleMenuOpen = false
+}
+
+func (a *App) hasAnyPlayerPopoverOpen() bool {
+	return a.PlayerOverlay.MoreMenuOpen ||
+		a.PlayerOverlay.VolumeMenuOpen ||
+		a.PlayerOverlay.SpeedMenuOpen ||
+		a.PlayerOverlay.SegmentsMenuOpen ||
+		a.PlayerOverlay.SubtitleMenuOpen
+}
+
+func (a *App) showPlayerOSD(now time.Time, text string) {
+	if text == "" {
+		return
+	}
+	a.PlayerOverlay.osdText = text
+	a.PlayerOverlay.osdUntil = now.Add(playerOSDDuration)
+}
+
+func (a *App) clearPlayerSpeedBoost() {
+	wasActive := a.PlayerOverlay.SpeedBoostActive
+	restorePause := a.PlayerOverlay.speedBoostPausedRestore
+	a.PlayerOverlay.rightKeyHeldPending = false
+	a.PlayerOverlay.rightKeyHoldStart = time.Time{}
+	a.PlayerOverlay.rightMouseHeldPending = false
+	a.PlayerOverlay.rightMouseHoldStart = time.Time{}
+	a.PlayerOverlay.SpeedBoostActive = false
+	a.PlayerOverlay.speedBoostSource = ""
+	a.PlayerOverlay.speedBoostPausedRestore = false
+	if wasActive && a.player != nil {
+		a.player.SetSpeed(a.effectiveBasePlaybackRate())
+		if restorePause {
+			a.player.Pause()
+			a.PlayerOverlay.LoopPaused = true
+		}
+	}
+}
+
+func (a *App) enterPlayerSpeedBoost(source string, currentlyPlaying bool) {
+	if a.player == nil || a.PlayerOverlay.SpeedBoostActive {
+		return
+	}
+	a.PlayerOverlay.SpeedBoostActive = true
+	a.PlayerOverlay.speedBoostSource = source
+	a.PlayerOverlay.speedBoostPausedRestore = !currentlyPlaying
+	a.player.SetSpeed(playerRightHoldBoostRate)
+	if !currentlyPlaying {
+		a.PlayerOverlay.LoopPaused = false
+		a.player.Play()
+	}
+}
+
+func (a *App) exitPlayerSpeedBoost() {
+	if !a.PlayerOverlay.SpeedBoostActive {
+		return
+	}
+	restorePause := a.PlayerOverlay.speedBoostPausedRestore
+	a.PlayerOverlay.SpeedBoostActive = false
+	a.PlayerOverlay.speedBoostSource = ""
+	a.PlayerOverlay.speedBoostPausedRestore = false
+	if a.player != nil {
+		a.player.SetSpeed(a.effectiveBasePlaybackRate())
+		if restorePause {
+			a.player.Pause()
+			a.PlayerOverlay.LoopPaused = true
+		}
+	}
+}
+
+func (a *App) setPlayerSpeed(rate float64, persist bool) {
+	norm := uistate.NormalizePlaybackRate(rate)
+	a.PlayerOverlay.PlaybackRate = norm
+	if a.player != nil && !a.PlayerOverlay.SpeedBoostActive {
+		a.player.SetSpeed(norm)
+	}
+	if persist && a.backend != nil {
+		if _, err := a.backend.MutateUIState(func(st *uistate.State) {
+			st.Player.PlaybackRate = norm
+		}); err != nil {
+			a.showError(err)
+		}
+	}
+}
+
+func (a *App) stepPlayerSpeed(delta int, now time.Time) {
+	cur := a.effectiveBasePlaybackRate()
+	idx := 2 // 1.0x
+	bestDiff := math.MaxFloat64
+	for i, r := range playerSpeedAscending {
+		if d := math.Abs(r - cur); d < bestDiff {
+			bestDiff = d
+			idx = i
+		}
+	}
+	nextIdx := idx + delta
+	if nextIdx < 0 {
+		nextIdx = 0
+	}
+	if nextIdx >= len(playerSpeedAscending) {
+		nextIdx = len(playerSpeedAscending) - 1
+	}
+	nextRate := playerSpeedAscending[nextIdx]
+	a.setPlayerSpeed(nextRate, true)
+	a.showPlayerOSD(now, "倍速 "+formatPlaybackSpeed(nextRate))
+}
+
+func (a *App) setPlayerLoopMode(mode string, persist bool) {
+	norm := uistate.NormalizePlayerLoopMode(mode)
+	a.PlayerOverlay.LoopMode = norm
+	if persist && a.backend != nil {
+		if _, err := a.backend.MutateUIState(func(st *uistate.State) {
+			st.Player.LoopMode = norm
+		}); err != nil {
+			a.showError(err)
+		}
+	}
+}
+
+func playerLoopModeLabel(mode string) string {
+	switch uistate.NormalizePlayerLoopMode(mode) {
+	case uistate.PlayerLoopSingle:
+		return "单集循环"
+	case uistate.PlayerLoopAutoNext:
+		return "自动连播"
+	default:
+		return "播完暂停"
+	}
+}
+
+func (a *App) switchPlayerSegmentByIndex(index int) bool {
+	if index < 0 || index >= len(a.PlayerOverlay.Segments) || a.PlayerOverlay.ItemKey == "" || a.backend == nil {
+		return false
+	}
+	item, ok, err := a.backend.GetLibraryItem(a.PlayerOverlay.ItemKey)
+	if err != nil {
+		a.showError(err)
+		return false
+	}
+	if !ok {
+		return false
+	}
+	a.openPlayerSegment(item, index)
+	return true
+}
+
+func (a *App) togglePlayerPlay(now time.Time) {
+	if a.player == nil {
+		return
+	}
+	snap := a.player.Snapshot(1, 1)
+	if !snap.Playing && snap.DurationSec > 0 && snap.PositionSec >= snap.DurationSec-0.05 {
+		_ = a.player.Seek(0)
+		a.PlayerOverlay.LoopPaused = false
+		a.player.Play()
+		a.showPlayerOSD(now, "重新播放")
+		return
+	}
+	a.PlayerOverlay.LoopPaused = snap.Playing
+	playing := a.player.TogglePlay()
+	if playing {
+		a.showPlayerOSD(now, "播放")
+	} else {
+		a.showPlayerOSD(now, "已暂停")
+	}
+}
 
 // BindFullscreenHandler connects the player control to the native shell window.
 // Memory-only UI tests inject a recorder instead of creating a window.
@@ -28,14 +252,16 @@ func (a *App) cancelPlayerPreview() {
 func (a *App) closePlayerOverlay() {
 	a.cancelPlayerPreview()
 	a.playerOpenSeq++
+	a.clearPlayerSpeedBoost()
+	a.closePlayerPopovers()
 	a.setPlayerFullscreen(false)
 	a.PlayerOverlay.Open = false
-	a.PlayerOverlay.MoreMenuOpen = false
-	a.PlayerOverlay.VolumeMenuOpen = false
 	a.PlayerOverlay.Loading = false
 	a.PlayerOverlay.LoadError = ""
 	a.PlayerOverlay.DecoderMissing = false
 	a.PlayerOverlay.MissingReason = ""
+	a.PlayerOverlay.SegmentItems = nil
+	a.PlayerOverlay.SegmentKind = ""
 	a.PlayerOverlay.LoopMuted = false
 	a.PlayerOverlay.LoopPaused = false
 	a.PlayerOverlay.PreviewMode = false
@@ -45,6 +271,8 @@ func (a *App) closePlayerOverlay() {
 	a.PlayerOverlay.PreviewCacheQueued = false
 	a.PlayerOverlay.PreviewCacheError = ""
 	a.PlayerOverlay.PreviewOnCache = nil
+	a.PlayerOverlay.osdText = ""
+	a.PlayerOverlay.osdUntil = time.Time{}
 	if a.player != nil {
 		_ = a.player.Close()
 	}

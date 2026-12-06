@@ -1426,10 +1426,7 @@ func (a *App) openPlayerFile(item library.ItemMetadata, selected string) {
 	a.openPlayerFileAt(item, selected, 0)
 }
 
-// openPlayerFileAt opens a registered video file in PlayerOverlay and optionally seeks to seekSec once ready.
-func (a *App) openPlayerFileAt(item library.ItemMetadata, selected string, seekSec float64) {
-	a.pauseBGM()
-	a.setPlayerFullscreen(false)
+func collectPlayableSegments(item library.ItemMetadata, selected string) []string {
 	var segments []string
 	seen := make(map[string]bool)
 	add := func(path string) {
@@ -1440,6 +1437,11 @@ func (a *App) openPlayerFileAt(item library.ItemMetadata, selected string, seekS
 	}
 	for _, part := range item.Parts {
 		add(part.File)
+	}
+	if item.Live != nil {
+		for _, seg := range item.Live.Segments {
+			add(seg.File)
+		}
 	}
 	if item.DouyinVideo != nil {
 		add(item.DouyinVideo.File)
@@ -1455,7 +1457,119 @@ func (a *App) openPlayerFileAt(item library.ItemMetadata, selected string, seekS
 			break
 		}
 	}
+	return segments
+}
+
+func buildPlayerSegmentItems(item library.ItemMetadata, segments []string) (string, []PlayerSegmentItem) {
+	if len(segments) == 0 {
+		return "", nil
+	}
+	partByFile := make(map[string]library.VideoPartRecord, len(item.Parts))
+	for _, p := range item.Parts {
+		if p.File != "" {
+			partByFile[p.File] = p
+		}
+	}
+	liveByFile := make(map[string]library.LiveSegmentInfo)
+	if item.Live != nil {
+		for _, s := range item.Live.Segments {
+			if s.File != "" {
+				liveByFile[s.File] = s
+			}
+		}
+	}
+	mediaByFile := make(map[string]library.MediaFile, len(item.Media))
+	hasLiveMedia := false
+	for _, m := range item.Media {
+		if m.Path != "" {
+			mediaByFile[m.Path] = m
+		}
+		if m.Role == "live_segment" {
+			hasLiveMedia = true
+		}
+	}
+
+	kind := "video"
+	if item.Kind == "live" || item.Live != nil || hasLiveMedia {
+		kind = "live"
+	} else if len(item.Parts) > 0 {
+		kind = "part"
+	}
+
+	out := make([]PlayerSegmentItem, 0, len(segments))
+	for i, path := range segments {
+		mf := mediaByFile[path]
+		switch kind {
+		case "live":
+			ls := liveByFile[path]
+			dur := int(math.Round(ls.DurationSec))
+			if dur <= 0 {
+				dur = mf.Duration
+			}
+			bytes := ls.Bytes
+			if bytes <= 0 {
+				bytes = mf.Bytes
+			}
+			out = append(out, PlayerSegmentItem{
+				File:        path,
+				Kind:        "live",
+				Number:      i + 1,
+				Label:       fmt.Sprintf("第 %d 段", i+1),
+				Title:       fmt.Sprintf("直播分段 %d", i+1),
+				DurationSec: dur,
+				Spec:        formatLiveRecordingSpec(item.Live, path),
+				Bytes:       bytes,
+			})
+		case "part":
+			p := partByFile[path]
+			num := p.Page
+			if num <= 0 {
+				num = i + 1
+			}
+			title := strings.TrimSpace(p.Title)
+			if title == "" {
+				title = fmt.Sprintf("分 P %d", num)
+			}
+			dur := p.Duration
+			if dur <= 0 {
+				dur = mf.Duration
+			}
+			out = append(out, PlayerSegmentItem{
+				File:        path,
+				Kind:        "part",
+				Number:      num,
+				Label:       fmt.Sprintf("P%d", num),
+				Title:       title,
+				DurationSec: dur,
+				Spec:        formatPartQualitySpec(p, true),
+				Bytes:       mf.Bytes,
+			})
+		default:
+			title := fmt.Sprintf("视频 %d", i+1)
+			if len(segments) == 1 && strings.TrimSpace(item.Title) != "" {
+				title = strings.TrimSpace(item.Title)
+			}
+			out = append(out, PlayerSegmentItem{
+				File:        path,
+				Kind:        "video",
+				Number:      i + 1,
+				Label:       fmt.Sprintf("第 %d 段", i+1),
+				Title:       title,
+				DurationSec: mf.Duration,
+				Bytes:       mf.Bytes,
+			})
+		}
+	}
+	return kind, out
+}
+
+// openPlayerFileAt opens a registered video file in PlayerOverlay and optionally seeks to seekSec once ready.
+func (a *App) openPlayerFileAt(item library.ItemMetadata, selected string, seekSec float64) {
+	a.pauseBGM()
+	a.setPlayerFullscreen(false)
+	segments := collectPlayableSegments(item, selected)
 	a.PlayerOverlay.Segments = segments
+	a.PlayerOverlay.SegmentKind, a.PlayerOverlay.SegmentItems = buildPlayerSegmentItems(item, segments)
 	index := 0
 	if selected != "" {
 		index = -1
@@ -1492,19 +1606,27 @@ func (a *App) openPlayerSegment(item library.ItemMetadata, index int) {
 
 func (a *App) openPlayerSegmentAt(item library.ItemMetadata, index int, seekSec float64) {
 	a.cancelPlayerPreview()
+	a.clearPlayerSpeedBoost()
+	a.closePlayerPopovers()
 	a.playerOpenSeq++
 	seq := a.playerOpenSeq
 	a.closeLivePreview()
 	if a.player != nil {
 		_ = a.player.Close()
 	}
+	if len(a.PlayerOverlay.Segments) == 0 {
+		a.PlayerOverlay.Segments = collectPlayableSegments(item, "")
+	}
+	if len(a.PlayerOverlay.SegmentItems) != len(a.PlayerOverlay.Segments) {
+		a.PlayerOverlay.SegmentKind, a.PlayerOverlay.SegmentItems = buildPlayerSegmentItems(item, a.PlayerOverlay.Segments)
+	}
 	a.PlayerOverlay.Open = true
 	a.PlayerOverlay.LastActiveAt = time.Time{}
 	a.PlayerOverlay.ControlsHidden = false
-	a.PlayerOverlay.MoreMenuOpen = false
-	a.PlayerOverlay.VolumeMenuOpen = false
 	a.PlayerOverlay.volumeScrubbing = false
 	a.PlayerOverlay.opacityScrubbing = false
+	a.PlayerOverlay.osdText = ""
+	a.PlayerOverlay.osdUntil = time.Time{}
 	a.PlayerOverlay.ItemKey = item.ItemKey
 	a.PlayerOverlay.Title = item.Title
 	a.PlayerOverlay.Segment = index
@@ -1681,6 +1803,8 @@ func (a *App) openRemoteVideoPreviewWithCache(siteID, title, rawURL string, loop
 		return
 	}
 	a.cancelPlayerPreview()
+	a.clearPlayerSpeedBoost()
+	a.closePlayerPopovers()
 	a.pauseBGM()
 	a.closeLivePreview()
 	a.setPlayerFullscreen(false)
@@ -1691,13 +1815,15 @@ func (a *App) openRemoteVideoPreviewWithCache(siteID, title, rawURL string, loop
 	a.PlayerOverlay.Open = true
 	a.PlayerOverlay.LastActiveAt = time.Time{}
 	a.PlayerOverlay.ControlsHidden = false
-	a.PlayerOverlay.MoreMenuOpen = false
-	a.PlayerOverlay.VolumeMenuOpen = false
 	a.PlayerOverlay.volumeScrubbing = false
 	a.PlayerOverlay.opacityScrubbing = false
+	a.PlayerOverlay.osdText = ""
+	a.PlayerOverlay.osdUntil = time.Time{}
 	a.PlayerOverlay.ItemKey = ""
 	a.PlayerOverlay.Title = firstNonEmptyStrUI(title, "在线视频预览")
 	a.PlayerOverlay.Segments = nil
+	a.PlayerOverlay.SegmentItems = nil
+	a.PlayerOverlay.SegmentKind = ""
 	a.PlayerOverlay.Segment = 0
 	a.PlayerOverlay.Chapters = nil
 	a.PlayerOverlay.PendingSeekSec = 0

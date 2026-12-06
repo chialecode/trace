@@ -332,10 +332,10 @@ func TestUIShotsScenesAndStructuredAssertions(t *testing.T) {
 	if !report.Passed || !report.ComposeGuardPassed || !report.SiteFiltersVerified ||
 		!report.SiteBadgesInSixPlaces || !report.SubscriptionGridNoSiteBadge ||
 		!report.XBadgesInSixPlaces || !report.FiveSegmentFilterNoOverflow ||
-		!report.XAccountRowNoLiveNoRecord || !report.LoginXRiskDisclosureShown {
-		t.Fatalf("unexpected report summary flags: passed=%v compose=%v filters=%v badges=%v subNoBadge=%v xBadges6=%v fiveSeg=%v xNoLive=%v loginXRisk=%v",
+		!report.XAccountRowNoLiveNoRecord || !report.LoginXRiskDisclosureShown || !report.PlayerControlsBottomBarOK {
+		t.Fatalf("unexpected report summary flags: passed=%v compose=%v filters=%v badges=%v subNoBadge=%v xBadges6=%v fiveSeg=%v xNoLive=%v loginXRisk=%v playerBar=%v",
 			report.Passed, report.ComposeGuardPassed, report.SiteFiltersVerified, report.SiteBadgesInSixPlaces, report.SubscriptionGridNoSiteBadge,
-			report.XBadgesInSixPlaces, report.FiveSegmentFilterNoOverflow, report.XAccountRowNoLiveNoRecord, report.LoginXRiskDisclosureShown)
+			report.XBadgesInSixPlaces, report.FiveSegmentFilterNoOverflow, report.XAccountRowNoLiveNoRecord, report.LoginXRiskDisclosureShown, report.PlayerControlsBottomBarOK)
 	}
 
 	requiredScenes := []string{
@@ -432,6 +432,13 @@ func TestUIShotsScenesAndStructuredAssertions(t *testing.T) {
 		"mine-logged-out",
 		"mine-risk-error",
 		"mine-narrow-chooser",
+		"player",
+		"player-options",
+		"player-volume",
+		"player-multip-segments",
+		"player-live-segments",
+		"player-speed",
+		"player-boost-3x",
 	}
 	widths := []int{1280, 1000, 720}
 	bySceneWidth := make(map[string]map[int]SceneAssertion)
