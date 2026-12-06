@@ -36,12 +36,15 @@ type indexedItem struct {
 	feedCached      int
 	feedCacheStatus string
 	feedItemKey     string
+	feedAuthorName  string
+	feedAuthorFace  string
 }
 
 func (s *Store) indexedItemsLocked() (map[string]indexedItem, error) {
 	rows, err := s.db.Query(`
 		SELECT l.item_key, l.site, l.kind, l.title, l.status, l.item_dir, l.total_bytes, l.json_data,
-		       COALESCE(f.cached, 0), COALESCE(f.cache_status, ''), COALESCE(f.item_key, '')
+		       COALESCE(f.cached, 0), COALESCE(f.cache_status, ''), COALESCE(f.item_key, ''),
+		       COALESCE(f.author_name, ''), COALESCE(f.author_face, '')
 		FROM library_items l
 		LEFT JOIN feed_items f ON f.feed_key = l.item_key
 	`)
@@ -56,12 +59,24 @@ func (s *Store) indexedItemsLocked() (map[string]indexedItem, error) {
 		if err := rows.Scan(
 			&key, &it.site, &it.kind, &it.title, &it.status, &it.itemDir, &it.totalBytes, &it.jsonData,
 			&it.feedCached, &it.feedCacheStatus, &it.feedItemKey,
+			&it.feedAuthorName, &it.feedAuthorFace,
 		); err != nil {
 			return nil, err
 		}
 		out[key] = it
 	}
 	return out, rows.Err()
+}
+
+func feedAuthorNeedsRepair(prev indexedItem, meta ItemMetadata) bool {
+	if !IsPlaceholderAuthorName(meta.Site, meta.Author.UID, meta.Author.Mid, meta.Author.Name) &&
+		IsPlaceholderAuthorName(meta.Site, meta.Author.UID, meta.Author.Mid, prev.feedAuthorName) {
+		return true
+	}
+	if strings.TrimSpace(meta.Author.Face) != "" && strings.TrimSpace(prev.feedAuthorFace) == "" {
+		return true
+	}
+	return false
 }
 
 func indexedItemMatches(prev indexedItem, meta ItemMetadata, jsonData string) bool {
@@ -71,7 +86,8 @@ func indexedItemMatches(prev indexedItem, meta ItemMetadata, jsonData string) bo
 		prev.jsonData == jsonData &&
 		prev.feedCached == 1 &&
 		prev.feedCacheStatus == meta.Status &&
-		prev.feedItemKey == meta.ItemKey
+		prev.feedItemKey == meta.ItemKey &&
+		!feedAuthorNeedsRepair(prev, meta)
 }
 
 // rebuildAfterWalkHook is a test-only hook fired after rebuildIndex finishes its
