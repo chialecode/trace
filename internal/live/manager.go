@@ -17,15 +17,18 @@ import (
 )
 
 const (
-	maxM3U8PlaylistBytes      = 1024 * 1024 // 1 MiB playlist limit (live.md §2.3)
-	defaultMinFreeBytes       = 1 << 30     // 1 GiB minimum free disk space (live.md §2.8)
-	statusCacheTTL            = 60 * time.Second
-	defaultCheckpointInterval = 5 * time.Second
-	defaultHLSPlaylistTimeout = 8 * time.Second
-	defaultHLSSegmentTimeout  = 12 * time.Second
-	defaultHLSIdleTimeout     = 8 * time.Second
-	defaultReconnectWait      = 15 * time.Second
-	failedHostTTL             = 5 * time.Minute
+	maxM3U8PlaylistBytes         = 1024 * 1024 // 1 MiB playlist limit (live.md §2.3)
+	defaultMinFreeBytes          = 1 << 30     // 1 GiB minimum free disk space (live.md §2.8)
+	statusCacheTTL               = 60 * time.Second
+	defaultCheckpointInterval    = 5 * time.Second
+	defaultHLSPlaylistTimeout    = 8 * time.Second
+	defaultHLSProbeTimeout       = 4 * time.Second
+	defaultHLSSegmentTimeout     = 12 * time.Second
+	defaultHLSIdleTimeout        = 8 * time.Second
+	defaultHLSWriteQueueMaxBytes = 32 << 20 // 32 MiB bounded in-memory HLS segment buffer
+	defaultHLSMaxInFlightSegs    = 3        // max concurrent steady-state .m4s fetches
+	defaultReconnectWait         = 15 * time.Second
+	failedHostTTL                = 5 * time.Minute
 )
 
 var errSegmentRollover = errors.New("live: segment rollover required")
@@ -218,6 +221,8 @@ type Manager struct {
 	finalizeCancel       context.CancelFunc
 	recoveringDirs       map[string]struct{}
 	dirCommitSlots       map[string]chan struct{}
+	bgConvertSem         chan struct{}
+	failedHosts          map[string]time.Time
 
 	// Optional test hooks for deterministic concurrency regression tests.
 	testBeforeStartSave  func(itemDir string)
@@ -230,18 +235,22 @@ type Manager struct {
 	wg         sync.WaitGroup
 
 	// Configurable intervals and thresholds for deterministic testing
-	hlsPollInterval    time.Duration
-	checkpointInterval time.Duration
-	hlsPlaylistTimeout time.Duration
-	hlsSegmentTimeout  time.Duration
-	hlsIdleTimeout     time.Duration
-	reconnectWait      time.Duration
-	noSegmentTimeout   time.Duration
-	maxStreamLossDur   time.Duration
-	minFreeBytes       uint64
-	freeBytesFunc      func(dir string) (uint64, error)
-	flvSyncFunc        func(PartTarget) error
-	reconnectSleepFunc func(ctx context.Context, d time.Duration) bool
+	hlsPollInterval       time.Duration
+	checkpointInterval    time.Duration
+	hlsPlaylistTimeout    time.Duration
+	hlsProbeTimeout       time.Duration
+	hlsSegmentTimeout     time.Duration
+	hlsIdleTimeout        time.Duration
+	hlsWriteQueueMaxBytes int64
+	hlsMaxInFlight        int
+	reconnectWait         time.Duration
+	noSegmentTimeout      time.Duration
+	maxStreamLossDur      time.Duration
+	minFreeBytes          uint64
+	freeBytesFunc         func(dir string) (uint64, error)
+	hlsSyncFunc           func(PartTarget) error
+	flvSyncFunc           func(PartTarget) error
+	reconnectSleepFunc    func(ctx context.Context, d time.Duration) bool
 }
 
 func (m *Manager) requireBiliAuth(endpoint string) error {
@@ -303,14 +312,19 @@ func NewManager(
 		finalizeCancel:        finCancel,
 		recoveringDirs:        make(map[string]struct{}),
 		dirCommitSlots:        make(map[string]chan struct{}),
+		bgConvertSem:          make(chan struct{}, 1),
+		failedHosts:           make(map[string]time.Time),
 		baseCtx:               baseCtx,
 		baseCancel:            baseCancel,
 		pollWake:              make(chan struct{}, 1),
-		hlsPollInterval:       0, // 0 uses #EXT-X-TARGETDURATION/2 clamped to [500ms, 2s]
+		hlsPollInterval:       0, // 0 uses min(EXT-X-TARGETDURATION, avg EXTINF)/2 clamped to [500ms, 2s]
 		checkpointInterval:    defaultCheckpointInterval,
 		hlsPlaylistTimeout:    defaultHLSPlaylistTimeout,
+		hlsProbeTimeout:       defaultHLSProbeTimeout,
 		hlsSegmentTimeout:     defaultHLSSegmentTimeout,
 		hlsIdleTimeout:        defaultHLSIdleTimeout,
+		hlsWriteQueueMaxBytes: defaultHLSWriteQueueMaxBytes,
+		hlsMaxInFlight:        defaultHLSMaxInFlightSegs,
 		reconnectWait:         defaultReconnectWait,
 		noSegmentTimeout:      10 * time.Second,
 		maxStreamLossDur:      5 * time.Minute,

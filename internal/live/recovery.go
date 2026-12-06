@@ -232,23 +232,29 @@ func (m *Manager) recoverSingleLiveItem(ctx context.Context, meta library.ItemMe
 		}
 		var summary download.MuxTrackSummary
 		if convErr == nil {
-			if os.IsNotExist(partStatErr) {
-				// .part is already gone and finalPath exists on disk: keep full InspectMP4FileContext
-				// because inline SHA-256 did not run.
-				summary, convErr = download.InspectMP4FileContext(finishCtx, finalPath)
-				if convErr == nil && !finalizedLivePart(summary) {
-					// The final name holds the unconverted fragments (for example a
-					// ".part" renamed by hand): convert it instead of accepting it.
-					if convErr = os.Rename(finalPath, partPath); convErr == nil {
-						if summary, convErr = convertPart(finishCtx, partPath, finalPath); convErr == nil {
-							_ = removeFileWithRetry(partPath)
-						} else {
-							_ = os.Rename(partPath, finalPath) // keep the file where the item expects it
+			releaseSlot, slotErr := m.acquireBgConvertSlot(finishCtx)
+			if slotErr != nil {
+				convErr = slotErr
+			} else {
+				if os.IsNotExist(partStatErr) {
+					// .part is already gone and finalPath exists on disk: keep full InspectMP4FileContext
+					// because inline SHA-256 did not run.
+					summary, convErr = download.InspectMP4FileContext(finishCtx, finalPath)
+					if convErr == nil && !finalizedLivePart(summary) {
+						// The final name holds the unconverted fragments (for example a
+						// ".part" renamed by hand): convert it instead of accepting it.
+						if convErr = os.Rename(finalPath, partPath); convErr == nil {
+							if summary, convErr = convertPart(finishCtx, partPath, finalPath); convErr == nil {
+								_ = removeFileWithRetry(partPath)
+							} else {
+								_ = os.Rename(partPath, finalPath) // keep the file where the item expects it
+							}
 						}
 					}
+				} else {
+					summary, convErr = convertPart(finishCtx, partPath, finalPath)
 				}
-			} else {
-				summary, convErr = convertPart(finishCtx, partPath, finalPath)
+				releaseSlot()
 			}
 		}
 		finCtxErr := finishCtx.Err()

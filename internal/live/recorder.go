@@ -413,17 +413,25 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 			m.mu.Unlock()
 		}
 
-		if err := m.saveSession(sess); err != nil {
-			if isDiskFullError(err) {
-				m.recordSessionIncident(sess, library.LiveIncident{
-					Kind:   library.LiveIncidentDisk,
-					At:     m.now().UTC().Format(time.RFC3339),
-					Part:   pending,
-					Reason: "保存位置磁盘空间不足，录制已停止",
-				}, true)
+		// When a valid part has already been checkpointed and handed off to
+		// finishPartAsync while the session continues (rollover or reconnect),
+		// PendingParts and the latest fragment checkpoint are already durable on
+		// disk; skipping a redundant synchronous saveSession avoids an extra
+		// fsync + Store.mu stall right before the next part starts.
+		needPostPartSave := !(n > 0 && wroteMedia && willContinue)
+		if needPostPartSave {
+			if err := m.saveSession(sess); err != nil {
+				if isDiskFullError(err) {
+					m.recordSessionIncident(sess, library.LiveIncident{
+						Kind:   library.LiveIncidentDisk,
+						At:     m.now().UTC().Format(time.RFC3339),
+						Part:   pending,
+						Reason: "保存位置磁盘空间不足，录制已停止",
+					}, true)
+				}
+				m.setSessionStop(sess, "storage", err)
+				break
 			}
-			m.setSessionStop(sess, "storage", err)
-			break
 		}
 		if ctx.Err() != nil {
 			break
@@ -788,6 +796,27 @@ func sanitizeLiveCause(err error) string {
 	return clean
 }
 
+func siteFailedHostKey(siteID, host string) string {
+	s := strings.ToLower(strings.TrimSpace(siteID))
+	if s == "" {
+		s = string(site.Bilibili)
+	}
+	return s + "|" + host
+}
+
+func (m *Manager) setSessionPartSourceURL(sess *recordSession, rawURL string) {
+	if sess == nil {
+		return
+	}
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return
+	}
+	m.mu.Lock()
+	sess.lastPartSourceURL = rawURL
+	m.mu.Unlock()
+}
+
 func (m *Manager) noteSessionFailedHost(sess *recordSession, rawURL string) {
 	if sess == nil {
 		return
@@ -797,21 +826,48 @@ func (m *Manager) noteSessionFailedHost(sess *recordSession, rawURL string) {
 		return
 	}
 	m.mu.Lock()
+	now := m.nowLocked()
 	if sess.failedHosts == nil {
 		sess.failedHosts = make(map[string]time.Time)
 	}
-	sess.failedHosts[host] = m.nowLocked()
+	sess.failedHosts[host] = now
+	if m.failedHosts == nil {
+		m.failedHosts = make(map[string]time.Time)
+	}
+	m.failedHosts[siteFailedHostKey(sess.siteID, host)] = now
+	m.mu.Unlock()
+}
+
+// noteSessionHealthyHost clears a previously penalized host once it successfully
+// delivers validated media, so recovered CDN edge nodes do not remain demoted.
+func (m *Manager) noteSessionHealthyHost(sess *recordSession, rawURL string) {
+	if sess == nil {
+		return
+	}
+	host := liveLogHost(rawURL)
+	if host == "" || host == "-" {
+		return
+	}
+	m.mu.Lock()
+	if sess.failedHosts != nil {
+		delete(sess.failedHosts, host)
+	}
+	if m.failedHosts != nil {
+		delete(m.failedHosts, siteFailedHostKey(sess.siteID, host))
+	}
 	m.mu.Unlock()
 }
 
 // orderSessionURLs deprioritizes CDN hosts that recently failed in this session
-// without changing the initial API order when no host has failed.
+// or in concurrent sessions for the same site without changing the initial API
+// order when no host has failed.
 func (m *Manager) orderSessionURLs(sess *recordSession, urls []string) []string {
 	if len(urls) <= 1 || sess == nil {
 		return urls
 	}
+	sitePrefix := siteFailedHostKey(sess.siteID, "")
 	m.mu.Lock()
-	if len(sess.failedHosts) == 0 {
+	if len(sess.failedHosts) == 0 && len(m.failedHosts) == 0 {
 		m.mu.Unlock()
 		return urls
 	}
@@ -822,6 +878,19 @@ func (m *Manager) orderSessionURLs(sess *recordSession, urls []string) []string 
 			failedCopy[h] = at
 		} else {
 			delete(sess.failedHosts, h)
+		}
+	}
+	for k, at := range m.failedHosts {
+		if now.Sub(at) >= failedHostTTL {
+			delete(m.failedHosts, k)
+			continue
+		}
+		if !strings.HasPrefix(k, sitePrefix) {
+			continue
+		}
+		h := strings.TrimPrefix(k, sitePrefix)
+		if prev, exists := failedCopy[h]; !exists || at.After(prev) {
+			failedCopy[h] = at
 		}
 	}
 	m.mu.Unlock()

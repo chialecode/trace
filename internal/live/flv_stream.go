@@ -239,6 +239,7 @@ func (m *Manager) recordFLVPartWithTransport(
 		sess.segmentDuration = cp.DurationSec
 		lastCPDur = cp.DurationSec
 		m.mu.Lock()
+		firstMedia := !sess.wroteMedia
 		sess.wroteMedia = true
 		sess.selectionWroteMedia = true
 		if cp.DurationSec > sess.lastPartDurationSec {
@@ -257,6 +258,9 @@ func (m *Manager) recordFLVPartWithTransport(
 			sess.lastPartSawSlow = true
 		}
 		m.mu.Unlock()
+		if firstMedia && *connPtr != nil && (*connPtr).sourceURL != "" {
+			m.noteSessionHealthyHost(sess, (*connPtr).sourceURL)
+		}
 
 		m.commitSessionPart(sess, cp.BytesWritten, cp.DurationSec)
 		codecChanged := cp.Codec != "" && cp.Codec != lastCPCodec
