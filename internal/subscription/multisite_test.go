@@ -2,22 +2,18 @@ package subscription
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/chialecode/trace/internal/credential"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -68,7 +64,7 @@ func TestMultiSiteAccountPreviewLinkMoveOwnerAndWebRID(t *testing.T) {
 		filepath.Join(tmp, "subscriptions.json"),
 		nil,
 		nil,
-		bilibili.NewClient(bilibili.ClientOptions{AllowLocalhost: true, PacingInterval: -1}),
+		&fakeBiliClient{allowLocalhost: true},
 		settings.Default(tmp).Subscription,
 		nil,
 	)
@@ -180,39 +176,38 @@ func TestMultiSiteAccountPreviewLinkMoveOwnerAndWebRID(t *testing.T) {
 // while Bilibili proceeds, uncertain empty preserving baseline, unlogged skip note, and live hint piggyback.
 func TestMixedSiteSubscriptionBaselinePinnedAutoCacheRiskIsolationAndUncertainEmpty(t *testing.T) {
 	var biliReqs sync.Mutex
-	var biliDynamics map[string][]map[string]any
+	var biliDynamics map[string][]site.DynamicItem
 
-	setBiliDynamics := func(m map[string][]map[string]any) {
+	setBiliDynamics := func(m map[string][]site.DynamicItem) {
 		biliReqs.Lock()
 		biliDynamics = m
 		biliReqs.Unlock()
 	}
-	setBiliDynamics(map[string][]map[string]any{
+	setBiliDynamics(map[string][]site.DynamicItem{
 		"1001": {
 			{
-				"id_str": "81001",
-				"type":   "DYNAMIC_TYPE_AV",
-				"modules": map[string]any{
-					"module_author":  map[string]any{"mid": 1001, "name": "BiliCreator", "pub_ts": 1700001000},
-					"module_dynamic": map[string]any{"desc": map[string]any{"text": "Bili baseline"}},
-				},
+				ID:           "81001",
+				Type:         "DYNAMIC_TYPE_AV",
+				Text:         "Bili baseline",
+				PubTs:        1700001000,
+				CanonicalURL: "https://t.bilibili.com/81001",
+				Author:       site.AuthorInfo{Mid: 1001, Name: "BiliCreator"},
 			},
 		},
 	})
 
 	var biliCallCount int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		biliReqs.Lock()
-		biliCallCount++
-		mid := r.URL.Query().Get("host_mid")
-		items := biliDynamics[mid]
-		biliReqs.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"code": 0,
-			"data": map[string]any{"has_more": false, "items": items},
-		})
-	}))
-	defer srv.Close()
+	biliClient := &fakeBiliClient{
+		authed:         true,
+		allowLocalhost: true,
+		userDynamics: func(_ context.Context, mid int64, _ string) (site.UserDynamicsPage, error) {
+			biliReqs.Lock()
+			biliCallCount++
+			items := append([]site.DynamicItem(nil), biliDynamics[strconv.FormatInt(mid, 10)]...)
+			biliReqs.Unlock()
+			return site.UserDynamicsPage{Items: items}, nil
+		},
+	}
 
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
@@ -230,19 +225,6 @@ func TestMixedSiteSubscriptionBaselinePinnedAutoCacheRiskIsolationAndUncertainEm
 	if err != nil {
 		t.Fatal(err)
 	}
-	cred, _, err := credential.Open(filepath.Join(tmp, "bili.bin"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = cred.SaveManual("SESSDATA=synth_bili_sess; bili_jct=synth_csrf", "rt")
-
-	biliClient := bilibili.NewClient(bilibili.ClientOptions{
-		CredStore:      cred,
-		Endpoints:      bilibili.Endpoints{APIBase: srv.URL},
-		PacingInterval: -1,
-		AllowLocalhost: true,
-	})
-	biliClient.SetWBIKeys("7cd084941338484aae1ad9425b84077c", "4932caff0ff746eab6f01bf08b70ac45")
 
 	subCfg := settings.Default(tmp).Subscription
 	subCfg.Enabled = true
@@ -524,23 +506,23 @@ func TestMixedSiteSubscriptionBaselinePinnedAutoCacheRiskIsolationAndUncertainEm
 	// Phase 3: Douyin hits risk_control on first Douyin account -> remaining Douyin account (dyUID2) stops immediately
 	// and Douyin enters backoff, while Bilibili in the SAME round succeeds and auto-caches its new video!
 	now = now.Add(10 * time.Minute)
-	setBiliDynamics(map[string][]map[string]any{
+	setBiliDynamics(map[string][]site.DynamicItem{
 		"1001": {
 			{
-				"id_str": "81099",
-				"type":   "DYNAMIC_TYPE_AV",
-				"modules": map[string]any{
-					"module_author":  map[string]any{"mid": 1001, "name": "BiliCreator", "pub_ts": 1700003000},
-					"module_dynamic": map[string]any{"desc": map[string]any{"text": "Bili new video during Douyin risk"}},
-				},
+				ID:           "81099",
+				Type:         "DYNAMIC_TYPE_AV",
+				Text:         "Bili new video during Douyin risk",
+				PubTs:        1700003000,
+				CanonicalURL: "https://t.bilibili.com/81099",
+				Author:       site.AuthorInfo{Mid: 1001, Name: "BiliCreator"},
 			},
 			{
-				"id_str": "81001",
-				"type":   "DYNAMIC_TYPE_AV",
-				"modules": map[string]any{
-					"module_author":  map[string]any{"mid": 1001, "name": "BiliCreator", "pub_ts": 1700001000},
-					"module_dynamic": map[string]any{"desc": map[string]any{"text": "Bili baseline"}},
-				},
+				ID:           "81001",
+				Type:         "DYNAMIC_TYPE_AV",
+				Text:         "Bili baseline",
+				PubTs:        1700001000,
+				CanonicalURL: "https://t.bilibili.com/81001",
+				Author:       site.AuthorInfo{Mid: 1001, Name: "BiliCreator"},
 			},
 		},
 	})
@@ -597,26 +579,25 @@ func TestMixedSiteSubscriptionBaselinePinnedAutoCacheRiskIsolationAndUncertainEm
 // Per-site scheduled cap (Douyin <= 20, Bilibili <= 30), Douyin >= 2.5s spacing,
 // Douyin 120 req/hr quota bucket deferral & mid-round stop, and bidirectional backoff isolation.
 func TestPerSiteQuotaPacingRoundCapAndBackoffIsolation(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mid := r.URL.Query().Get("host_mid")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"code": 0,
-			"data": map[string]any{
-				"has_more": false,
-				"items": []map[string]any{
+	biliClient := &fakeBiliClient{
+		authed:         true,
+		allowLocalhost: true,
+		userDynamics: func(_ context.Context, mid int64, _ string) (site.UserDynamicsPage, error) {
+			midStr := strconv.FormatInt(mid, 10)
+			return site.UserDynamicsPage{
+				Items: []site.DynamicItem{
 					{
-						"id_str": "500" + mid,
-						"type":   "DYNAMIC_TYPE_WORD",
-						"modules": map[string]any{
-							"module_author":  map[string]any{"mid": 1, "name": "UP" + mid, "pub_ts": 1700000100},
-							"module_dynamic": map[string]any{"desc": map[string]any{"text": "ok"}},
-						},
+						ID:           "500" + midStr,
+						Type:         "DYNAMIC_TYPE_WORD",
+						Text:         "ok",
+						PubTs:        1700000100,
+						CanonicalURL: "https://t.bilibili.com/500" + midStr,
+						Author:       site.AuthorInfo{Mid: 1, Name: "UP" + midStr},
 					},
 				},
-			},
-		})
-	}))
-	defer srv.Close()
+			}, nil
+		},
+	}
 
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
@@ -629,16 +610,6 @@ func TestPerSiteQuotaPacingRoundCapAndBackoffIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer updatesDB.Close()
-
-	cred, _, _ := credential.Open(filepath.Join(tmp, "bili.bin"))
-	_, _ = cred.SaveManual("SESSDATA=s; bili_jct=c", "rt")
-	biliClient := bilibili.NewClient(bilibili.ClientOptions{
-		CredStore:      cred,
-		Endpoints:      bilibili.Endpoints{APIBase: srv.URL},
-		PacingInterval: -1,
-		AllowLocalhost: true,
-	})
-	biliClient.SetWBIKeys("7cd084941338484aae1ad9425b84077c", "4932caff0ff746eab6f01bf08b70ac45")
 
 	subCfg := settings.Default(tmp).Subscription
 	subCfg.Enabled = true

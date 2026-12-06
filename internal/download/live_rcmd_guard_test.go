@@ -8,7 +8,6 @@ import (
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 )
 
 func TestEnqueueAndExecuteDynamicRejectsLiveRcmd(t *testing.T) {
@@ -43,11 +42,11 @@ func TestEnqueueAndExecuteDynamicRejectsLiveRcmd(t *testing.T) {
 	for _, rawType := range []string{"DYNAMIC_TYPE_LIVE_RCMD", " dynamic_type_live_rcmd "} {
 		_, err := mgr.EnqueueDynamic(ctx, DynamicEnqueueRequest{
 			DynamicID: "900000000000008800",
-			Item: &bilibili.DynamicItem{
+			Item: &site.DynamicItem{
 				ID:     "900000000000008800",
 				Type:   rawType,
 				Title:  "合成开播推送",
-				Author: bilibili.AuthorInfo{Mid: 70001, Name: "合成主播"},
+				Author: site.AuthorInfo{Mid: 70001, Name: "合成主播"},
 			},
 		})
 		if err == nil || site.KindOf(err) != site.ErrKindUnsupportedLink {

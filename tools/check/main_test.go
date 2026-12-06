@@ -119,11 +119,70 @@ func TestDependencyDirectionRulesSynthetic(t *testing.T) {
 			wantError: "sign purity violation",
 		},
 
-		// Rule 6: download/live/subscription/library/storage/settings/uistate cannot depend on douyin;
-		// existing bilibili importers allowed, new bilibili importers rejected.
+		// Rule 6 & 7: download/live/subscription/library/storage/settings/uistate cannot depend on
+		// bilibili, douyin, weibo, or x (in production or tests); only legacy service/ui may directly import bilibili.
 		{
-			name:   "internal/download using internal/site and legacy bilibili accepted",
-			record: "github.com/chialecode/trace/internal/download|github.com/chialecode/trace/internal/site,github.com/chialecode/trace/internal/site/bilibili|github.com/chialecode/trace/internal/site,github.com/chialecode/trace/internal/site/bilibili",
+			name:   "internal/download using internal/site accepted",
+			record: "github.com/chialecode/trace/internal/download|github.com/chialecode/trace/internal/site|github.com/chialecode/trace/internal/site|github.com/chialecode/trace/internal/site|",
+		},
+		{
+			name:   "internal/service legacy bilibili importer accepted",
+			record: "github.com/chialecode/trace/internal/service|github.com/chialecode/trace/internal/site,github.com/chialecode/trace/internal/site/bilibili|github.com/chialecode/trace/internal/site,github.com/chialecode/trace/internal/site/bilibili",
+		},
+		{
+			name:      "internal/download directly importing bilibili rejected",
+			record:    "github.com/chialecode/trace/internal/download|github.com/chialecode/trace/internal/site,github.com/chialecode/trace/internal/site/bilibili|github.com/chialecode/trace/internal/site,github.com/chialecode/trace/internal/site/bilibili",
+			wantError: "locked bilibili-importer violation",
+		},
+		{
+			name:      "internal/download transitively depending on bilibili rejected",
+			record:    "github.com/chialecode/trace/internal/download|github.com/chialecode/trace/internal/site|github.com/chialecode/trace/internal/site,github.com/chialecode/trace/internal/site/bilibili",
+			wantError: "locked bilibili-dependency violation",
+		},
+		{
+			name:      "internal/download test importing bilibili rejected",
+			record:    "github.com/chialecode/trace/internal/download|github.com/chialecode/trace/internal/site|github.com/chialecode/trace/internal/site|github.com/chialecode/trace/internal/site/bilibili|",
+			wantError: "locked bilibili-dependency violation (test)",
+		},
+		{
+			name:      "internal/live directly importing bilibili rejected",
+			record:    "github.com/chialecode/trace/internal/live|github.com/chialecode/trace/internal/site/bilibili|github.com/chialecode/trace/internal/site/bilibili",
+			wantError: "locked bilibili-importer violation",
+		},
+		{
+			name:      "internal/live xtest importing bilibili rejected",
+			record:    "github.com/chialecode/trace/internal/live|github.com/chialecode/trace/internal/site|github.com/chialecode/trace/internal/site||github.com/chialecode/trace/internal/site/bilibili",
+			wantError: "locked bilibili-dependency violation (test)",
+		},
+		{
+			name:      "internal/subscription directly importing bilibili rejected",
+			record:    "github.com/chialecode/trace/internal/subscription|github.com/chialecode/trace/internal/site/bilibili|github.com/chialecode/trace/internal/site/bilibili",
+			wantError: "locked bilibili-importer violation",
+		},
+		{
+			name:      "internal/subscription test importing bilibili rejected",
+			record:    "github.com/chialecode/trace/internal/subscription|github.com/chialecode/trace/internal/site|github.com/chialecode/trace/internal/site|github.com/chialecode/trace/internal/site/bilibili|",
+			wantError: "locked bilibili-dependency violation (test)",
+		},
+		{
+			name:      "internal/library directly importing bilibili rejected",
+			record:    "github.com/chialecode/trace/internal/library|github.com/chialecode/trace/internal/site/bilibili|github.com/chialecode/trace/internal/site/bilibili",
+			wantError: "locked bilibili-importer violation",
+		},
+		{
+			name:      "internal/library transitively depending on bilibili rejected",
+			record:    "github.com/chialecode/trace/internal/library|github.com/chialecode/trace/internal/site|github.com/chialecode/trace/internal/site,github.com/chialecode/trace/internal/site/bilibili",
+			wantError: "locked bilibili-dependency violation",
+		},
+		{
+			name:      "internal/library test importing bilibili rejected",
+			record:    "github.com/chialecode/trace/internal/library|github.com/chialecode/trace/internal/site|github.com/chialecode/trace/internal/site|github.com/chialecode/trace/internal/site/bilibili|",
+			wantError: "locked bilibili-dependency violation (test)",
+		},
+		{
+			name:      "internal/download test importing douyin rejected",
+			record:    "github.com/chialecode/trace/internal/download|github.com/chialecode/trace/internal/site|github.com/chialecode/trace/internal/site|github.com/chialecode/trace/internal/site/douyin|",
+			wantError: "decoupling violation (test)",
 		},
 		{
 			name:      "internal/download depending on douyin rejected",

@@ -23,7 +23,6 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 )
 
 var (
@@ -672,27 +671,27 @@ func TestBilibiliAtSuffixStripAndSafeSupersetEnrichment(t *testing.T) {
 	}
 
 	// 1. Same image with @... stripped must NOT emit ConflictReasonMedia.
-	dynClean := bilibili.DynamicItem{
+	dynClean := site.DynamicItem{
 		ID: "9901", Title: "动态标题", Text: "动态正文",
-		Images: []bilibili.DynamicMedia{{URL: clean}},
+		Images: []site.DynamicMedia{{URL: clean}},
 	}
 	if notice, isConflict, err := classifyBilibiliDynamicVsLocal(localDyn, dynClean, nil, nil); err != nil || isConflict {
 		t.Fatalf("stripping @... caused false conflict: notice=%+v err=%v", notice, err)
 	}
 
 	// 2. Below BilibiliDynamicStandardVersion: adding newly extracted 2nd image preserving 1st is safe superset enrichment.
-	dynSuperset := bilibili.DynamicItem{
+	dynSuperset := site.DynamicItem{
 		ID: "9901", Title: "动态标题", Text: "动态正文",
-		Images: []bilibili.DynamicMedia{{URL: clean}, {URL: "https://i0.hdslb.com/bfs/new_dyn/synth02def.png"}},
+		Images: []site.DynamicMedia{{URL: clean}, {URL: "https://i0.hdslb.com/bfs/new_dyn/synth02def.png"}},
 	}
 	if notice, isConflict, err := classifyBilibiliDynamicVsLocal(localDyn, dynSuperset, nil, nil); err != nil || isConflict {
 		t.Fatalf("safe Bilibili dynamic superset caused false conflict: notice=%+v err=%v", notice, err)
 	}
 
 	// 3. Replacing image 1 while adding image 2 STILL triggers ConflictReasonMedia.
-	dynReplaced := bilibili.DynamicItem{
+	dynReplaced := site.DynamicItem{
 		ID: "9901", Title: "动态标题", Text: "动态正文",
-		Images: []bilibili.DynamicMedia{{URL: "https://i0.hdslb.com/bfs/new_dyn/replaced99.jpg"}, {URL: "https://i0.hdslb.com/bfs/new_dyn/synth02def.png"}},
+		Images: []site.DynamicMedia{{URL: "https://i0.hdslb.com/bfs/new_dyn/replaced99.jpg"}, {URL: "https://i0.hdslb.com/bfs/new_dyn/synth02def.png"}},
 	}
 	if notice, isConflict, err := classifyBilibiliDynamicVsLocal(localDyn, dynReplaced, nil, nil); err != nil || !isConflict || notice.ReasonKind != ConflictReasonMedia {
 		t.Fatalf("replaced Bilibili dynamic image must trigger ConflictReasonMedia: conflict=%v notice=%+v err=%v", isConflict, notice, err)

@@ -2,18 +2,14 @@ package subscription
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
 
-	"github.com/chialecode/trace/internal/credential"
 	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
-	"github.com/chialecode/trace/internal/site/bilibili"
+	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -23,115 +19,89 @@ func TestAutoCacheSkipsUpowerLockedAndOnlyFansBlockedWithoutRetry(t *testing.T) 
 	var playurlCalls atomic.Int32
 	var dynDetailCalls atomic.Int32
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/x/space/wbi/arc/search", func(w http.ResponseWriter, r *http.Request) {
-		if step.Load() == 1 {
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"code": 0,
-				"data": map[string]any{
-					"list": map[string]any{
-						"vlist": []map[string]any{
-							{"bvid": "BV1base000001", "aid": 1, "title": "Baseline", "created": 1700000100},
-						},
+	client := &fakeBiliClient{
+		authed:         true,
+		allowLocalhost: true,
+		userVideos: func(_ context.Context, _ int64, _, _ int, _, _ string, _ ...int) (site.UserVideosPage, error) {
+			if step.Load() == 1 {
+				return site.UserVideosPage{
+					Total: 1,
+					Items: []site.UserVideoItem{
+						{BVID: "BV1base000001", AID: 1, Title: "Baseline", PubTs: 1700000100},
 					},
-					"page": map[string]any{"pn": 1, "ps": 30, "count": 1},
+				}, nil
+			}
+			return site.UserVideosPage{
+				Total: 2,
+				Items: []site.UserVideoItem{
+					{BVID: "BV1upLock0001", AID: 2, Title: "充电专属视频", PubTs: 1700000500},
+					{BVID: "BV1base000001", AID: 1, Title: "Baseline", PubTs: 1700000100},
 				},
-			})
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"code": 0,
-			"data": map[string]any{
-				"list": map[string]any{
-					"vlist": []map[string]any{
-						{"bvid": "BV1upLock0001", "aid": 2, "title": "充电专属视频", "created": 1700000500},
-						{"bvid": "BV1base000001", "aid": 1, "title": "Baseline", "created": 1700000100},
-					},
-				},
-				"page": map[string]any{"pn": 1, "ps": 30, "count": 2},
-			},
-		})
-	})
-	mux.HandleFunc("/x/polymer/web-dynamic/v1/feed/space", func(w http.ResponseWriter, r *http.Request) {
-		if step.Load() == 1 {
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"code": 0,
-				"data": map[string]any{
-					"has_more": false,
-					"items": []map[string]any{
+			}, nil
+		},
+		userDynamics: func(_ context.Context, _ int64, _ string) (site.UserDynamicsPage, error) {
+			if step.Load() == 1 {
+				return site.UserDynamicsPage{
+					Items: []site.DynamicItem{
 						{
-							"id_str": "10000001",
-							"type":   "DYNAMIC_TYPE_WORD",
-							"modules": map[string]any{
-								"module_author":  map[string]any{"mid": 1002, "name": "UP1002", "pub_ts": 1700000100},
-								"module_dynamic": map[string]any{"desc": map[string]any{"text": "基线动态"}},
-							},
+							ID:           "10000001",
+							Type:         "DYNAMIC_TYPE_WORD",
+							Text:         "基线动态",
+							PubTs:        1700000100,
+							CanonicalURL: "https://t.bilibili.com/10000001",
+							Author:       site.AuthorInfo{Mid: 1002, Name: "UP1002"},
 						},
 					},
-				},
-			})
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"code": 0,
-			"data": map[string]any{
-				"has_more": false,
-				"items": []map[string]any{
+				}, nil
+			}
+			return site.UserDynamicsPage{
+				Items: []site.DynamicItem{
 					{
-						"id_str": "10000002",
-						"type":   "DYNAMIC_TYPE_DRAW",
-						"basic":  map[string]any{"is_only_fans": true},
-						"modules": map[string]any{
-							"module_author": map[string]any{"mid": 1002, "name": "UP1002", "pub_ts": 1700000600},
-							"module_dynamic": map[string]any{
-								"desc": map[string]any{"text": "充电专属图文动态"},
-								"major": map[string]any{
-									"type":    "MAJOR_TYPE_BLOCKED",
-									"blocked": map[string]any{"hint_message": "成为充电会员后查看"},
-								},
-							},
-						},
+						ID:           "10000002",
+						Type:         "DYNAMIC_TYPE_DRAW",
+						Text:         "充电专属图文动态",
+						PubTs:        1700000600,
+						CanonicalURL: "https://t.bilibili.com/10000002",
+						Author:       site.AuthorInfo{Mid: 1002, Name: "UP1002"},
+						IsOnlyFans:   true,
+						Blocked:      true,
+						BlockedHint:  "成为充电会员后查看",
 					},
 					{
-						"id_str": "10000001",
-						"type":   "DYNAMIC_TYPE_WORD",
-						"modules": map[string]any{
-							"module_author":  map[string]any{"mid": 1002, "name": "UP1002", "pub_ts": 1700000100},
-							"module_dynamic": map[string]any{"desc": map[string]any{"text": "基线动态"}},
-						},
+						ID:           "10000001",
+						Type:         "DYNAMIC_TYPE_WORD",
+						Text:         "基线动态",
+						PubTs:        1700000100,
+						CanonicalURL: "https://t.bilibili.com/10000001",
+						Author:       site.AuthorInfo{Mid: 1002, Name: "UP1002"},
 					},
 				},
-			},
-		})
-	})
-	mux.HandleFunc("/x/web-interface/wbi/view", func(w http.ResponseWriter, r *http.Request) {
-		viewCalls.Add(1)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"code": 0,
-			"data": map[string]any{
-				"bvid":                r.URL.Query().Get("bvid"),
-				"aid":                 2,
-				"title":               "充电专属视频",
-				"is_upower_exclusive": true,
-				"is_upower_play":      false,
-				"owner":               map[string]any{"mid": 1001, "name": "UP1001"},
-				"pages":               []map[string]any{{"cid": 2001, "page": 1, "part": "P1", "duration": 60}},
-			},
-		})
-	})
-	mux.HandleFunc("/x/player/wbi/playurl", func(w http.ResponseWriter, r *http.Request) {
-		playurlCalls.Add(1)
-		t.Errorf("unexpected playurl request for locked upower video in auto-cache")
-		w.WriteHeader(http.StatusForbidden)
-	})
-	mux.HandleFunc("/x/polymer/web-dynamic/v1/detail", func(w http.ResponseWriter, r *http.Request) {
-		dynDetailCalls.Add(1)
-		t.Errorf("unexpected dynamic detail request for blocked onlyfans snapshot")
-		w.WriteHeader(http.StatusForbidden)
-	})
-
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
+			}, nil
+		},
+		videoDetail: func(_ context.Context, bvid string) (site.VideoDetail, error) {
+			viewCalls.Add(1)
+			return site.VideoDetail{
+				BVID:              bvid,
+				AID:               2,
+				Title:             "充电专属视频",
+				CanonicalURL:      "https://www.bilibili.com/video/" + bvid,
+				IsUpowerExclusive: true,
+				IsUpowerPlay:      false,
+				Author:            site.AuthorInfo{Mid: 1001, Name: "UP1001"},
+				Pages:             []site.VideoPage{{CID: 2001, Page: 1, Title: "P1", Duration: 60}},
+			}, nil
+		},
+		playURL: func(_ context.Context, _ string, _ int64, _ site.PlaySelectionOptions) (site.PlayPlan, error) {
+			playurlCalls.Add(1)
+			t.Errorf("unexpected playurl request for locked upower video in auto-cache")
+			return site.PlayPlan{}, &site.Error{Site: site.Bilibili, Kind: site.ErrKindForbidden}
+		},
+		dynamicDetail: func(_ context.Context, _ string) (site.DynamicItem, error) {
+			dynDetailCalls.Add(1)
+			t.Errorf("unexpected dynamic detail request for blocked onlyfans snapshot")
+			return site.DynamicItem{}, &site.Error{Site: site.Bilibili, Kind: site.ErrKindForbidden}
+		},
+	}
 
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
@@ -144,19 +114,6 @@ func TestAutoCacheSkipsUpowerLockedAndOnlyFansBlockedWithoutRetry(t *testing.T) 
 	if err != nil {
 		t.Fatalf("library.Open: %v", err)
 	}
-	cred, _, err := credential.Open(filepath.Join(tmp, "cred.dpapi"))
-	if err != nil {
-		t.Fatalf("credential.Open: %v", err)
-	}
-	_, _ = cred.SaveManual("SESSDATA=s; bili_jct=c; DedeUserID=1001", "rt")
-
-	client := bilibili.NewClient(bilibili.ClientOptions{
-		CredStore:      cred,
-		Endpoints:      bilibili.Endpoints{APIBase: srv.URL},
-		PacingInterval: -1,
-		AllowLocalhost: true,
-	})
-	client.SetWBIKeys("7cd084941338484aae1ad9425b84077c", "4932caff0ff746eab6f01bf08b70ac45")
 
 	dlMgr, err := download.NewManager(db, lib, client, settings.Default(cacheDir).Download, nil)
 	if err != nil {

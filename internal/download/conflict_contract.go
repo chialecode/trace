@@ -15,7 +15,6 @@ import (
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 )
 
 // Explicit conflict resolution modes passed into download entrypoints when the
@@ -606,7 +605,7 @@ func ComputeConflictFingerprint(parts ...string) string {
 
 // BilibiliVideoConflictFingerprint computes the canonical structural fingerprint
 // for a Bilibili video across service probes and download tripwires.
-func BilibiliVideoConflictFingerprint(bvid string, pages []bilibili.VideoPage, title, desc string) string {
+func BilibiliVideoConflictFingerprint(bvid string, pages []site.VideoPage, title, desc string) string {
 	tokens := make([]string, 0, len(pages))
 	for _, pg := range pages {
 		tokens = append(tokens, fmt.Sprintf("P%02d:%d:%d", pg.Page, pg.CID, pg.Duration))

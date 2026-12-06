@@ -12,73 +12,20 @@ import (
 	"github.com/chialecode/trace/internal/site"
 )
 
-// DynamicMedia describes an image attached to a dynamic post.
-type DynamicMedia struct {
-	URL    string  `json:"url"`
-	Width  int     `json:"width,omitempty"`
-	Height int     `json:"height,omitempty"`
-	SizeKB float64 `json:"sizeKb,omitempty"`
-	// LiveURL is the motion clip of a live photo (实况); the image is its
-	// still frame.
-	LiveURL string `json:"liveUrl,omitempty"`
-}
+// DynamicMedia aliases site.DynamicMedia.
+type DynamicMedia = site.DynamicMedia
 
-// DynamicVideoRef describes a video referenced inside a dynamic post.
-type DynamicVideoRef struct {
-	BVID         string `json:"bvid"`
-	AID          int64  `json:"aid,omitempty"`
-	Title        string `json:"title"`
-	Cover        string `json:"cover"`
-	Desc         string `json:"desc,omitempty"`
-	DurationText string `json:"durationText,omitempty"`
-	DurationSec  int    `json:"durationSec,omitempty"`
-}
+// DynamicVideoRef aliases site.DynamicVideoRef.
+type DynamicVideoRef = site.DynamicVideoRef
 
-// DynamicLiveInfo describes live room metadata embedded in a
-// DYNAMIC_TYPE_LIVE_RCMD or DYNAMIC_TYPE_LIVE dynamic.
-type DynamicLiveInfo struct {
-	RoomID         int64  `json:"roomId,omitempty"`
-	Title          string `json:"title,omitempty"`
-	Cover          string `json:"cover,omitempty"`
-	AreaName       string `json:"areaName,omitempty"`
-	ParentAreaName string `json:"parentAreaName,omitempty"`
-	WatchedText    string `json:"watchedText,omitempty"`
-	BadgeText      string `json:"badgeText,omitempty"`
-	LiveStatus     int    `json:"liveStatus,omitempty"` // 0 = offline, 1 = live, 2 = round
-	LiveStartTime  int64  `json:"liveStartTime,omitempty"`
-	URL            string `json:"url,omitempty"`
-}
+// DynamicLiveInfo aliases site.DynamicLiveInfo.
+type DynamicLiveInfo = site.DynamicLiveInfo
 
-// DynamicItem represents a parsed Bilibili dynamic post.
-type DynamicItem struct {
-	ID           string                `json:"id"`
-	Type         string                `json:"type"`
-	TypeLabel    string                `json:"typeLabel"`
-	Author       AuthorInfo            `json:"author"`
-	PubTs        int64                 `json:"pubTs"`
-	PubAction    string                `json:"pubAction,omitempty"`
-	Title        string                `json:"title"`
-	Text         string                `json:"text"`
-	Links        []site.TextLink       `json:"links,omitempty"`
-	Card         *site.RichCardSummary `json:"card,omitempty"`
-	Live         *DynamicLiveInfo      `json:"live,omitempty"`
-	Images       []DynamicMedia        `json:"images,omitempty"`
-	Videos       []DynamicVideoRef     `json:"videos,omitempty"`
-	Origin       *DynamicItem          `json:"origin,omitempty"`
-	Pinned       bool                  `json:"pinned,omitempty"`
-	IsOnlyFans   bool                  `json:"isOnlyFans,omitempty"`
-	Blocked      bool                  `json:"blocked,omitempty"`
-	BlockedHint  string                `json:"blockedHint,omitempty"`
-	Degraded     bool                  `json:"degraded,omitempty"`
-	CanonicalURL string                `json:"canonicalUrl"`
-}
+// DynamicItem aliases site.DynamicItem.
+type DynamicItem = site.DynamicItem
 
-// UserDynamicsPage represents a page of user space dynamics.
-type UserDynamicsPage struct {
-	HasMore bool          `json:"hasMore"`
-	Offset  string        `json:"offset"`
-	Items   []DynamicItem `json:"items"`
-}
+// UserDynamicsPage aliases site.UserDynamicsPage.
+type UserDynamicsPage = site.UserDynamicsPage
 
 // UserDynamics fetches a page of user dynamics from /x/polymer/web-dynamic/v1/feed/space.
 func (c *Client) UserDynamics(ctx context.Context, hostMid int64, offset string) (UserDynamicsPage, error) {

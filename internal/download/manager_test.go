@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/chialecode/trace/internal/library"
-	"github.com/chialecode/trace/internal/site/bilibili"
+	"github.com/chialecode/trace/internal/site"
 )
 
 func TestEnqueueMultiPartVideoDedupesVideoDetailAndConsumesCachedPlayPlan(t *testing.T) {
@@ -92,17 +92,17 @@ func TestEnqueueMultiPartVideoDedupesVideoDetailAndConsumesCachedPlayPlan(t *tes
 	mgr.UpdateSettings(cfg)
 
 	// Seed a probed PlayPlan for P1 (cid=701) via Contract #3 so P1 skips PlayURL!
-	seedOpts := bilibili.PlaySelectionOptions{
+	seedOpts := site.PlaySelectionOptions{
 		PreferredCodec:      cfg.PreferredVideoCodec,
 		CodecOrder:          cfg.CodecOrder,
 		PreferLosslessAudio: cfg.PreferLosslessAudio,
 		PreferDolbyAudio:    cfg.PreferDolbyAudio,
 		TargetQn:            targetQuality(cfg.VideoQuality),
 	}
-	mgr.CacheBilibiliPlayPlan("BV1multi00001", 701, seedOpts, &bilibili.PlayPlan{
+	mgr.CacheBilibiliPlayPlan("BV1multi00001", 701, seedOpts, &site.PlayPlan{
 		Mode:     "dash",
 		Duration: 2,
-		Video: bilibili.SelectedVideoStream{
+		Video: site.SelectedVideoStream{
 			Quality:   80,
 			CodecID:   7,
 			CodecName: "avc",
@@ -111,12 +111,12 @@ func TestEnqueueMultiPartVideoDedupesVideoDetailAndConsumesCachedPlayPlan(t *tes
 			Height:    1080,
 			URLs:      []string{srvURL + "/media/v.m4s"},
 		},
-		Audio: &bilibili.SelectedAudioStream{
+		Audio: &site.SelectedAudioStream{
 			Quality:   30280,
 			Bandwidth: 128000,
 			URLs:      []string{srvURL + "/media/a.m4s"},
 		},
-		Available: bilibili.AvailableStreams{
+		Available: site.AvailableStreams{
 			AcceptQuality: []int{80},
 			Returned:      []int{80},
 			BestVideo:     80,
@@ -337,15 +337,15 @@ func TestEnqueueDynamicReusesItemAndDedupesLinkedVideoDetail(t *testing.T) {
 	}
 	defer mgr.Stop()
 
-	dynItem := &bilibili.DynamicItem{
+	dynItem := &site.DynamicItem{
 		ID:           "9800101",
 		Type:         "DYNAMIC_TYPE_AV",
 		TypeLabel:    "投稿视频",
-		Author:       bilibili.AuthorInfo{Mid: 5003, Name: "UP5003"},
+		Author:       site.AuthorInfo{Mid: 5003, Name: "UP5003"},
 		PubTs:        1700000000,
 		Title:        "Linked Two-Part Video",
 		Text:         "动态正文",
-		Videos:       []bilibili.DynamicVideoRef{{BVID: "BV1link000003"}},
+		Videos:       []site.DynamicVideoRef{{BVID: "BV1link000003"}},
 		CanonicalURL: "https://t.bilibili.com/9800101",
 	}
 	tk, err := mgr.EnqueueDynamic(runCtx, DynamicEnqueueRequest{
@@ -374,10 +374,10 @@ func TestBilibiliPlayPlanCacheKeyedByOptionsAndClearedOnSettingsAndClear(t *test
 	mux := http.NewServeMux()
 	mgr, _, _ := setupDownloadEnv(t, mux, 1)
 
-	plan := &bilibili.PlayPlan{
+	plan := &site.PlayPlan{
 		Mode:     "dash",
 		Duration: 10,
-		Video: bilibili.SelectedVideoStream{
+		Video: site.SelectedVideoStream{
 			Quality:   80,
 			CodecID:   7,
 			CodecName: "avc",
@@ -387,7 +387,7 @@ func TestBilibiliPlayPlanCacheKeyedByOptionsAndClearedOnSettingsAndClear(t *test
 		},
 	}
 
-	optsA := bilibili.PlaySelectionOptions{
+	optsA := site.PlaySelectionOptions{
 		TargetQn:            80,
 		PreferredCodec:      "avc",
 		CodecOrder:          []string{"avc", "hevc"},

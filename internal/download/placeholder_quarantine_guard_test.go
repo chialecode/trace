@@ -23,7 +23,6 @@ import (
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -114,16 +113,16 @@ func TestPlaceholderSignal3DoesNotTouchNonWeiboOrWeiboGIFSlot(t *testing.T) {
 	tkBili, err := mgr.EnqueueDynamic(ctx, DynamicEnqueueRequest{
 		DynamicID: biliID,
 		Source:    "auto",
-		Item: &bilibili.DynamicItem{
+		Item: &site.DynamicItem{
 			ID:           biliID,
 			Type:         "DYNAMIC_TYPE_DRAW",
 			TypeLabel:    "图文动态",
-			Author:       bilibili.AuthorInfo{Mid: 100293, Name: "SynthBili"},
+			Author:       site.AuthorInfo{Mid: 100293, Name: "SynthBili"},
 			PubTs:        1763950000,
 			Title:        "B 站单帧灰度 GIF",
 			Text:         "B 站单帧灰度 GIF",
 			CanonicalURL: "https://t.bilibili.com/" + biliID,
-			Images:       []bilibili.DynamicMedia{{URL: srv.URL + "/bili/01.gif", Width: 480, Height: 360}},
+			Images:       []site.DynamicMedia{{URL: srv.URL + "/bili/01.gif", Width: 480, Height: 360}},
 		},
 	})
 	if err != nil {
@@ -569,16 +568,16 @@ func TestPlaceholderQuarantineRestoresOnRefetchFailureAndNeverDeletes(t *testing
 		tk, err := mgr.EnqueueDynamic(ctx, DynamicEnqueueRequest{
 			DynamicID: biliSig1ID,
 			Source:    "manual",
-			Item: &bilibili.DynamicItem{
+			Item: &site.DynamicItem{
 				ID:           biliSig1ID,
 				Type:         "DYNAMIC_TYPE_DRAW",
 				TypeLabel:    "图文动态",
-				Author:       bilibili.AuthorInfo{Mid: 100293, Name: "SynthBili"},
+				Author:       site.AuthorInfo{Mid: 100293, Name: "SynthBili"},
 				PubTs:        1763950000,
 				Title:        "B 站信号 1 隔离恢复",
 				Text:         "B 站信号 1 隔离恢复",
 				CanonicalURL: "https://t.bilibili.com/" + biliSig1ID,
-				Images:       []bilibili.DynamicMedia{{URL: srv.URL + "/wb/not_found.jpg", Width: 800, Height: 600}},
+				Images:       []site.DynamicMedia{{URL: srv.URL + "/wb/not_found.jpg", Width: 800, Height: 600}},
 			},
 		})
 		if err != nil {

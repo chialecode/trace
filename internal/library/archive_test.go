@@ -4,17 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/chialecode/trace/internal/credential"
-	"github.com/chialecode/trace/internal/site/bilibili"
+	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -291,44 +287,38 @@ func TestArchiveIndependentDeleteAndCountsAndUpgrades(t *testing.T) {
 	}
 
 	var checkedBVIDs []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		checkedBVIDs = append(checkedBVIDs, r.URL.Query().Get("bvid"))
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"code": 0,
-			"data": map[string]any{
-				"quality":        80,
-				"accept_format":  "dash",
-				"accept_quality": []int{80},
-				"dash": map[string]any{
-					"duration": 5,
-					"video": []map[string]any{
-						{"id": 80, "baseUrl": "https://upos-sz-mirrorcos.bilivideo.com/v.m4s", "codecid": 7, "codecs": "avc1", "width": 1920, "height": 1080},
-					},
-					"audio": []map[string]any{
-						{"id": 30280, "baseUrl": "https://upos-sz-mirrorcos.bilivideo.com/a.m4s", "codecs": "mp4a"},
-					},
+	client := fakePlayURLProvider{
+		playURL: func(_ context.Context, bvid string, _ int64, _ site.PlaySelectionOptions) (site.PlayPlan, error) {
+			checkedBVIDs = append(checkedBVIDs, bvid)
+			return site.PlayPlan{
+				Mode: "dash",
+				Video: site.SelectedVideoStream{
+					Quality:     80,
+					QualityName: site.BilibiliQualityName(80),
+					CodecID:     7,
+					Codecs:      "avc1",
+					Width:       1920,
+					Height:      1080,
+					URLs:        []string{"https://upos-sz-mirrorcos.bilivideo.com/v.m4s"},
 				},
-			},
-		})
-	}))
-	defer srv.Close()
-	credStore, _, err := credential.Open(filepath.Join(tmp, "cred.dpapi"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = credStore.SaveManual("SESSDATA=s; bili_jct=c; DedeUserID=1001", "rt")
-	biliClient := bilibili.NewClient(bilibili.ClientOptions{
-		CredStore: credStore,
-		Endpoints: bilibili.Endpoints{
-			APIBase: srv.URL, PassportBase: srv.URL, WWWBase: srv.URL,
-			SpaceBase: srv.URL, DynamicBase: srv.URL, LiveAPIBase: srv.URL, LiveWebBase: srv.URL,
+				Audio: &site.SelectedAudioStream{
+					Quality: 30280,
+					Name:    "192K 高音质",
+					Codecs:  "mp4a",
+					URLs:    []string{"https://upos-sz-mirrorcos.bilivideo.com/a.m4s"},
+				},
+				Available: site.AvailableStreams{
+					AcceptQuality: []int{80},
+					Formats:       []string{"dash"},
+					Returned:      []int{80},
+					BestVideo:     80,
+					BestAudio:     30280,
+				},
+			}, nil
 		},
-		PacingInterval: -1,
-		AllowLocalhost: true,
-	})
-	biliClient.SetWBIKeys("7cd084941338484aae1ad9425b84077c", "4932caff0ff746eab6f01bf08b70ac45")
+	}
 
-	upgItems, err := store.CheckUpgradeKeys(context.Background(), biliClient, []string{liveVid.ItemKey, archVid.ItemKey}, true, bilibili.PlaySelectionOptions{})
+	upgItems, err := store.CheckUpgradeKeys(context.Background(), client, []string{liveVid.ItemKey, archVid.ItemKey}, true, site.PlaySelectionOptions{})
 	if err != nil {
 		t.Fatalf("CheckUpgradeKeys: %v", err)
 	}

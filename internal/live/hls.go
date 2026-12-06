@@ -14,7 +14,6 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 )
 
 // hlsSequenceGapSlackSec is how much a sequence gap may exceed the time since
@@ -26,7 +25,7 @@ const hlsSequenceGapSlackSec = 30.0
 // malformed M3U8 playlist or truncated fMP4 media fragment so runSessionLoop
 // can attempt a bounded stream reconnect when media has already been recorded.
 type transientHLSSchemaError struct {
-	err *bilibili.SiteError
+	err *site.Error
 }
 
 func (e *transientHLSSchemaError) Error() string { return e.err.Error() }
@@ -80,7 +79,7 @@ func isTransientHLSSegmentNetErr(err error) bool {
 
 func isGlobalLiveStopErr(err error) bool {
 	switch liveStopReason(err) {
-	case bilibili.ErrKindRiskControl, bilibili.ErrKindRateLimited, bilibili.ErrKindAuthRequired, bilibili.ErrKindQuota, bilibili.ErrKindBackoff, "storage":
+	case site.ErrKindRiskControl, site.ErrKindRateLimited, site.ErrKindAuthRequired, site.ErrKindQuota, site.ErrKindBackoff, site.ErrKindStorage:
 		return true
 	default:
 		return false
@@ -111,6 +110,9 @@ func (m *Manager) fetchLiveLimitedBytesWithTimeout(
 	idleTimeout time.Duration,
 	allowScheduled bool,
 ) ([]byte, string, error) {
+	if m.client == nil {
+		return nil, targetURL, m.requireBiliAuth("live:media")
+	}
 	if err := m.client.ValidateLiveMediaURL(targetURL, allowScheduled); err != nil {
 		return nil, targetURL, err
 	}
@@ -155,22 +157,22 @@ func (m *Manager) fetchLiveLimitedBytesWithTimeout(
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	}
 	if resp.StatusCode == http.StatusPreconditionFailed {
-		return nil, finalURL, &bilibili.SiteError{
+		return nil, finalURL, &site.Error{
 			Site:       site.Bilibili,
-			Kind:       bilibili.ErrKindRiskControl,
+			Kind:       site.ErrKindRiskControl,
 			HTTPStatus: resp.StatusCode,
 			Message:    "直播请求触发风控，已停止录制",
 		}
 	}
 	if resp.StatusCode != http.StatusOK {
-		kind := bilibili.ErrKindNetwork
+		kind := site.ErrKindNetwork
 		if resp.StatusCode == http.StatusTooManyRequests {
-			kind = bilibili.ErrKindRateLimited
+			kind = site.ErrKindRateLimited
 		}
 		if resp.StatusCode == http.StatusUnauthorized {
-			kind = bilibili.ErrKindAuthRequired
+			kind = site.ErrKindAuthRequired
 		}
-		return nil, finalURL, &bilibili.SiteError{
+		return nil, finalURL, &site.Error{
 			Site:       site.Bilibili,
 			Kind:       kind,
 			HTTPStatus: resp.StatusCode,
@@ -203,9 +205,9 @@ func (m *Manager) fetchLiveLimitedBytesWithTimeout(
 		}
 	}
 	if int64(len(data)) > maxBytes {
-		return nil, finalURL, &bilibili.SiteError{
+		return nil, finalURL, &site.Error{
 			Site:    site.Bilibili,
-			Kind:    bilibili.ErrKindSchemaChanged,
+			Kind:    site.ErrKindSchemaChanged,
 			Message: "直播响应超过大小上限",
 		}
 	}
@@ -214,7 +216,7 @@ func (m *Manager) fetchLiveLimitedBytesWithTimeout(
 
 func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, urls []string, partPath string, isFMP4 bool) (written int64, result error) {
 	if len(urls) == 0 || !isFMP4 {
-		return 0, &bilibili.SiteError{Site: site.Bilibili, Kind: bilibili.ErrKindUnavailable, Message: "没有可录制的 HLS fMP4 流"}
+		return 0, &site.Error{Site: site.Bilibili, Kind: site.ErrKindUnavailable, Message: "没有可录制的 HLS fMP4 流"}
 	}
 	if err := os.MkdirAll(filepath.Dir(partPath), 0o700); err != nil {
 		return 0, err
@@ -351,14 +353,17 @@ func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, url
 					continue
 				}
 				noteCandidateFailed(playlistURL)
-				return written, &bilibili.SiteError{Site: site.Bilibili, Kind: bilibili.ErrKindSchemaChanged, Message: "直播播放列表结构不完整（多级索引）"}
+				return written, &site.Error{Site: site.Bilibili, Kind: site.ErrKindSchemaChanged, Message: "直播播放列表结构不完整（多级索引）"}
+			}
+			if m.client == nil {
+				return written, m.requireBiliAuth("live:media")
 			}
 			if err := m.client.ValidateLiveMediaURL(variant.uri, true); err != nil {
 				if tryNextCandidate(playlistURL, "blocked_variant") {
 					continue
 				}
 				noteCandidateFailed(playlistURL)
-				return written, &bilibili.SiteError{Site: site.Bilibili, Kind: bilibili.ErrKindSchemaChanged, Message: "直播播放列表指向不受支持的节点"}
+				return written, &site.Error{Site: site.Bilibili, Kind: site.ErrKindSchemaChanged, Message: "直播播放列表指向不受支持的节点"}
 			}
 			if variant.bandwidth > 0 {
 				m.setSessionNominalBitrateBps(sess, variant.bandwidth)
@@ -367,7 +372,7 @@ func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, url
 			continue
 		}
 		if playlist.encrypted {
-			return written, &bilibili.SiteError{Site: site.Bilibili, Kind: bilibili.ErrKindBlocked, Message: "不支持加密的直播分片"}
+			return written, &site.Error{Site: site.Bilibili, Kind: site.ErrKindBlocked, Message: "不支持加密的直播分片"}
 		}
 		if !playlist.valid {
 			if tryNextCandidate(playlistURL, "invalid_playlist") {
@@ -375,7 +380,7 @@ func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, url
 			}
 			noteCandidateFailed(playlistURL)
 			return written, &transientHLSSchemaError{
-				err: &bilibili.SiteError{Site: site.Bilibili, Kind: bilibili.ErrKindSchemaChanged, Message: "直播播放列表结构不完整：" + playlist.invalidReason},
+				err: &site.Error{Site: site.Bilibili, Kind: site.ErrKindSchemaChanged, Message: "直播播放列表结构不完整：" + playlist.invalidReason},
 			}
 		}
 		m.markSessionReconnected(sess, m.now(), false, partBase)
@@ -455,7 +460,7 @@ func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, url
 					}
 					noteCandidateFailed(segment.mapURI)
 					return written, &transientHLSSchemaError{
-						err: &bilibili.SiteError{Site: site.Bilibili, Kind: bilibili.ErrKindSchemaChanged, Message: "直播初始化分片缺少有效视频轨"},
+						err: &site.Error{Site: site.Bilibili, Kind: site.ErrKindSchemaChanged, Message: "直播初始化分片缺少有效视频轨"},
 					}
 				}
 				initURI = segment.mapURI
@@ -509,7 +514,7 @@ func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, url
 				}
 				noteCandidateFailed(segment.uri)
 				return written, &transientHLSSchemaError{
-					err: &bilibili.SiteError{Site: site.Bilibili, Kind: bilibili.ErrKindSchemaChanged, Message: "直播媒体分片不完整"},
+					err: &site.Error{Site: site.Bilibili, Kind: site.ErrKindSchemaChanged, Message: "直播媒体分片不完整"},
 				}
 			}
 			if !initWritten {
@@ -648,7 +653,7 @@ func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, url
 			lastNew = now
 		} else if noSegTimeout > 0 && now.Sub(lastNew) >= noSegTimeout {
 			noteCandidateFailed(playlistURL)
-			return written, &bilibili.SiteError{Site: site.Bilibili, Kind: bilibili.ErrKindNetwork, Message: "超过 10 秒未收到新直播分片"}
+			return written, &site.Error{Site: site.Bilibili, Kind: site.ErrKindNetwork, Message: "超过 10 秒未收到新直播分片"}
 		}
 		if playlist.endList {
 			return written, nil

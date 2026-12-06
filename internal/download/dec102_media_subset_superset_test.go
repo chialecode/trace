@@ -14,7 +14,6 @@ import (
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 )
 
 func TestDEC102PureDeletionAndPureAdditionClassificationAllSites(t *testing.T) {
@@ -52,9 +51,9 @@ func TestDEC102PureDeletionAndPureAdditionClassificationAllSites(t *testing.T) {
 		},
 	}
 	// Pure addition: [101, 102, 103] -> [101, 102, 103, 104] => NO conflict.
-	if n, c, err := classifyBilibiliVideoVsLocal(localVideo, bilibili.VideoDetail{
+	if n, c, err := classifyBilibiliVideoVsLocal(localVideo, site.VideoDetail{
 		BVID: "BV1DEC102VID", Title: "多P视频",
-		Pages: []bilibili.VideoPage{
+		Pages: []site.VideoPage{
 			{Page: 1, CID: 101, Duration: 60},
 			{Page: 2, CID: 102, Duration: 60},
 			{Page: 3, CID: 103, Duration: 60},
@@ -64,9 +63,9 @@ func TestDEC102PureDeletionAndPureAdditionClassificationAllSites(t *testing.T) {
 		t.Fatalf("Bilibili video pure addition caused conflict: c=%v n=%+v err=%v", c, n, err)
 	}
 	// Pure deletion: [101, 102, 103] -> [101, 103] (author removed P02) => NO conflict.
-	if n, c, err := classifyBilibiliVideoVsLocal(localVideo, bilibili.VideoDetail{
+	if n, c, err := classifyBilibiliVideoVsLocal(localVideo, site.VideoDetail{
 		BVID: "BV1DEC102VID", Title: "多P视频",
-		Pages: []bilibili.VideoPage{
+		Pages: []site.VideoPage{
 			{Page: 1, CID: 101, Duration: 60},
 			{Page: 2, CID: 103, Duration: 60},
 		},
@@ -74,9 +73,9 @@ func TestDEC102PureDeletionAndPureAdditionClassificationAllSites(t *testing.T) {
 		t.Fatalf("Bilibili video pure deletion caused conflict: c=%v n=%+v err=%v", c, n, err)
 	}
 	// Reorder: [101, 102, 103] -> [101, 103, 102] => CONFLICT.
-	if n, c, err := classifyBilibiliVideoVsLocal(localVideo, bilibili.VideoDetail{
+	if n, c, err := classifyBilibiliVideoVsLocal(localVideo, site.VideoDetail{
 		BVID: "BV1DEC102VID", Title: "多P视频",
-		Pages: []bilibili.VideoPage{
+		Pages: []site.VideoPage{
 			{Page: 1, CID: 101, Duration: 60},
 			{Page: 2, CID: 103, Duration: 60},
 			{Page: 3, CID: 102, Duration: 60},
@@ -85,9 +84,9 @@ func TestDEC102PureDeletionAndPureAdditionClassificationAllSites(t *testing.T) {
 		t.Fatalf("Bilibili video reorder must conflict: c=%v n=%+v err=%v", c, n, err)
 	}
 	// Prepending a new part before existing P01 shifts all Pxx slot numbers => CONFLICT (avoid out-of-order P04.mp4).
-	if n, c, err := classifyBilibiliVideoVsLocal(localVideo, bilibili.VideoDetail{
+	if n, c, err := classifyBilibiliVideoVsLocal(localVideo, site.VideoDetail{
 		BVID: "BV1DEC102VID", Title: "多P视频",
-		Pages: []bilibili.VideoPage{
+		Pages: []site.VideoPage{
 			{Page: 1, CID: 99, Duration: 60},
 			{Page: 2, CID: 101, Duration: 60},
 			{Page: 3, CID: 102, Duration: 60},
@@ -97,9 +96,9 @@ func TestDEC102PureDeletionAndPureAdditionClassificationAllSites(t *testing.T) {
 		t.Fatalf("Bilibili video prepended part shifting P01..P03 must conflict: c=%v n=%+v err=%v", c, n, err)
 	}
 	// Mixed delete+add (deleted 102 and added 104): [101, 102, 103] -> [101, 103, 104] => CONFLICT.
-	if n, c, err := classifyBilibiliVideoVsLocal(localVideo, bilibili.VideoDetail{
+	if n, c, err := classifyBilibiliVideoVsLocal(localVideo, site.VideoDetail{
 		BVID: "BV1DEC102VID", Title: "多P视频",
-		Pages: []bilibili.VideoPage{
+		Pages: []site.VideoPage{
 			{Page: 1, CID: 101, Duration: 60},
 			{Page: 2, CID: 103, Duration: 60},
 			{Page: 3, CID: 104, Duration: 60},
@@ -108,7 +107,7 @@ func TestDEC102PureDeletionAndPureAdditionClassificationAllSites(t *testing.T) {
 		t.Fatalf("Bilibili video mixed delete+add must conflict: c=%v n=%+v err=%v", c, n, err)
 	}
 	// Empty remote pages => ErrRemoteDegradedRefused.
-	if _, _, err := classifyBilibiliVideoVsLocal(localVideo, bilibili.VideoDetail{BVID: "BV1DEC102VID"}, nil); err == nil {
+	if _, _, err := classifyBilibiliVideoVsLocal(localVideo, site.VideoDetail{BVID: "BV1DEC102VID"}, nil); err == nil {
 		t.Fatal("Bilibili video empty remote must return degraded error")
 	}
 
@@ -124,18 +123,18 @@ func TestDEC102PureDeletionAndPureAdditionClassificationAllSites(t *testing.T) {
 			{Role: "image", Path: "images/03.jpg", Source: "https://i0.hdslb.com/bfs/new_dyn/c.jpg", Bytes: int64(len(imgBytes))},
 		},
 	}
-	if n, c, err := classifyBilibiliDynamicVsLocal(localDyn, bilibili.DynamicItem{
+	if n, c, err := classifyBilibiliDynamicVsLocal(localDyn, site.DynamicItem{
 		ID: "900102", Title: "动态标题", Text: "动态正文",
-		Images: []bilibili.DynamicMedia{
+		Images: []site.DynamicMedia{
 			{URL: "https://i0.hdslb.com/bfs/new_dyn/a.jpg"},
 			{URL: "https://i0.hdslb.com/bfs/new_dyn/c.jpg"},
 		},
 	}, []string{"video:BV1AAA"}, nil); err != nil || c {
 		t.Fatalf("Bilibili dynamic pure deletion caused conflict: c=%v n=%+v err=%v", c, n, err)
 	}
-	if n, c, err := classifyBilibiliDynamicVsLocal(localDyn, bilibili.DynamicItem{
+	if n, c, err := classifyBilibiliDynamicVsLocal(localDyn, site.DynamicItem{
 		ID: "900102", Title: "动态标题", Text: "动态正文",
-		Images: []bilibili.DynamicMedia{
+		Images: []site.DynamicMedia{
 			{URL: "https://i0.hdslb.com/bfs/new_dyn/a.jpg"},
 			{URL: "https://i0.hdslb.com/bfs/new_dyn/x.jpg"},
 		},
@@ -561,11 +560,11 @@ func TestDEC102BilibiliDynamicPureDeletionPreservesSlotOrder(t *testing.T) {
 	defer mgr.Stop()
 
 	// Step 1: Cache 3-image dynamic [imgA, imgB, imgC].
-	item1 := &bilibili.DynamicItem{
+	item1 := &site.DynamicItem{
 		ID: "99102001", Type: "DYNAMIC_TYPE_DRAW", TypeLabel: "图文动态",
-		Author: bilibili.AuthorInfo{Mid: 5103, Name: "UP5103"}, PubTs: 1700000000,
+		Author: site.AuthorInfo{Mid: 5103, Name: "UP5103"}, PubTs: 1700000000,
 		Title: "B站动态纯删减", Text: "B站动态纯删减",
-		Images: []bilibili.DynamicMedia{
+		Images: []site.DynamicMedia{
 			{URL: srv.URL + "/bfs/new_dyn/imgA.jpg", Width: 40, Height: 30},
 			{URL: srv.URL + "/bfs/new_dyn/imgB.jpg", Width: 44, Height: 32},
 			{URL: srv.URL + "/bfs/new_dyn/imgC.jpg", Width: 48, Height: 36},
@@ -583,7 +582,7 @@ func TestDEC102BilibiliDynamicPureDeletionPreservesSlotOrder(t *testing.T) {
 	// Step 2: Author deletes middle image imgB -> remote has [imgA, imgC].
 	// Re-caching MUST preserve imgB at images/02.jpg AND keep meta.Media image order [01:imgA, 02:imgB, 03:imgC]!
 	item2 := *item1
-	item2.Images = []bilibili.DynamicMedia{
+	item2.Images = []site.DynamicMedia{
 		{URL: srv.URL + "/bfs/new_dyn/imgA.jpg", Width: 40, Height: 30},
 		{URL: srv.URL + "/bfs/new_dyn/imgC.jpg", Width: 48, Height: 36},
 	}

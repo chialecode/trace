@@ -11,13 +11,12 @@ import (
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 )
 
 // StartRecording begins recording a Bilibili live room into <cache_dir>/bilibili/<uid>/lives/<room_id>-<timestamp>/.
 func (m *Manager) StartRecording(ctx context.Context, roomOrShortID int64) (RoomState, error) {
 	if roomOrShortID <= 0 {
-		return RoomState{}, &bilibili.SiteError{Site: site.Bilibili, Kind: site.ErrKindBadRequest, Message: "无效的直播间房间号"}
+		return RoomState{}, &site.Error{Site: site.Bilibili, Kind: site.ErrKindBadRequest, Message: "无效的直播间房间号"}
 	}
 	opCtx, cancelOp := m.withManagerContext(ctx)
 	defer cancelOp()
@@ -51,14 +50,14 @@ func (m *Manager) StartRecording(ctx context.Context, roomOrShortID int64) (Room
 		defer releaseCanon()
 	}
 	if st.LiveStatus != 1 {
-		return st, &bilibili.SiteError{
+		return st, &site.Error{
 			Site:    site.Bilibili,
-			Kind:    bilibili.ErrKindUnavailable,
+			Kind:    site.ErrKindUnavailable,
 			Message: fmt.Sprintf("直播间当前状态为「%s」，仅在直播中时支持录制", st.StatusText),
 		}
 	}
 	if st.LiveSince <= 0 {
-		return st, &bilibili.SiteError{Site: site.Bilibili, Kind: bilibili.ErrKindSchemaChanged, Message: "站点未返回本场直播的开播时间，无法建立录像条目"}
+		return st, &site.Error{Site: site.Bilibili, Kind: site.ErrKindSchemaChanged, Message: "站点未返回本场直播的开播时间，无法建立录像条目"}
 	}
 
 	m.mu.Lock()
@@ -78,12 +77,15 @@ func (m *Manager) StartRecording(ctx context.Context, roomOrShortID int64) (Room
 	}
 
 	// Verify play info is accessible and not encrypted (203) before creating session.
+	if m.client == nil {
+		return st, m.requireBiliAuth("live:playinfo")
+	}
 	playSel, err := m.client.LiveRoomPlayInfo(opCtx, st.RoomID, codecOrder)
 	if err != nil {
 		return st, err
 	}
 	if playSel.QualityName == "" && playSel.Quality > 0 {
-		playSel.QualityName = bilibili.LiveQualityFallbackName(playSel.Quality)
+		playSel.QualityName = site.BilibiliLiveQualityFallbackName(playSel.Quality)
 	}
 
 	now := m.now().UTC()
@@ -191,7 +193,7 @@ func (m *Manager) StartRecording(ctx context.Context, roomOrShortID int64) (Room
 	meta.Live.QualityName = playSel.QualityName
 	meta.Live.Codec = playSel.Codec
 	meta.Live.Source = "manual"
-	if bilibili.AutomaticRequestSource(ctx) != "" {
+	if site.AutomaticRequestSource(ctx) != "" {
 		meta.Live.Source = "auto"
 		st.Source = "auto"
 	}
@@ -205,7 +207,7 @@ func (m *Manager) StartRecording(ctx context.Context, roomOrShortID int64) (Room
 
 	recParent := context.Background()
 	if meta.Live.Source == "auto" {
-		recParent = bilibili.WithAutomaticRequests(recParent, "live")
+		recParent = site.WithAutomaticRequests(recParent, "live")
 	}
 	recCtx, recCancel := context.WithCancel(recParent)
 	initialTransport := string(site.LiveTransportHLSFMP4)
@@ -258,7 +260,7 @@ func (m *Manager) StartRecording(ctx context.Context, roomOrShortID int64) (Room
 	if m.stopping {
 		m.mu.Unlock()
 		recCancel()
-		return RoomState{}, &bilibili.SiteError{Site: site.Bilibili, Kind: bilibili.ErrKindUnavailable, Message: "应用正在退出，不能开始新的录制"}
+		return RoomState{}, &site.Error{Site: site.Bilibili, Kind: site.ErrKindUnavailable, Message: "应用正在退出，不能开始新的录制"}
 	}
 	if m.migrationBlocked {
 		m.mu.Unlock()
@@ -302,7 +304,7 @@ func (m *Manager) StartRecording(ctx context.Context, roomOrShortID int64) (Room
 // suppressing auto-restart for the remainder of the current broadcast (live.md §3).
 func (m *Manager) StopRecording(roomID int64) (RoomState, error) {
 	if roomID <= 0 {
-		return RoomState{}, &bilibili.SiteError{Site: site.Bilibili, Kind: site.ErrKindBadRequest, Message: "无效的直播间房间号"}
+		return RoomState{}, &site.Error{Site: site.Bilibili, Kind: site.ErrKindBadRequest, Message: "无效的直播间房间号"}
 	}
 	return m.stopRecordingInternal(roomID, "user_stop", true)
 }
@@ -334,7 +336,7 @@ func (m *Manager) stopRecordingInternal(roomID int64, reason string, suppressAut
 		m.mu.Lock()
 		state := m.states[roomID]
 		m.mu.Unlock()
-		return state, &bilibili.SiteError{Site: site.Bilibili, Kind: "storage", Message: "录制收尾已到时间上限，临时片段会在下次启动时恢复"}
+		return state, &site.Error{Site: site.Bilibili, Kind: site.ErrKindStorage, Message: "录制收尾已到时间上限，临时片段会在下次启动时恢复"}
 	}
 
 	// runSessionLoop already wrote the finalized RoomState (including any

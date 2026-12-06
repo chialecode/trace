@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 )
 
 // Create creates a new Subscription with one or more accounts, enforcing <= 20 accounts and global <site>:<uid> uniqueness (subscriptions.md §1).
@@ -692,7 +691,7 @@ func (m *Manager) ImportAccountRefs(accounts []AccountRef, rules SubRules) (resu
 }
 
 // ImportCreators idempotently imports a batch of creators without overwriting existing watermarks.
-func (m *Manager) ImportCreators(users []bilibili.FollowingUser, scope, autoCache string, liveNotify, liveAutoRecord bool) (int, error) {
+func (m *Manager) ImportCreators(users []site.FollowingUser, scope, autoCache string, liveNotify, liveAutoRecord bool) (int, error) {
 	if scope == "" {
 		scope = "both"
 	}

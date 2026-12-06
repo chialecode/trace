@@ -22,7 +22,6 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 )
 
 // Live-photo motion clips must stay under a temporary *.part name until
@@ -317,11 +316,11 @@ func TestDownloadStreamRefreshPropagatesAuthRequiredAndPausesConcurrentSiteTasks
 	}
 	defer mgr.Stop()
 
-	detail := func(bvid string) *bilibili.VideoDetail {
-		return &bilibili.VideoDetail{
+	detail := func(bvid string) *site.VideoDetail {
+		return &site.VideoDetail{
 			BVID: bvid, Title: "Auth " + bvid,
-			Author: bilibili.AuthorInfo{Mid: 200, Name: "UP"},
-			Pages:  []bilibili.VideoPage{{CID: 2001, Page: 1, Title: "P1", Duration: 1}},
+			Author: site.AuthorInfo{Mid: 200, Name: "UP"},
+			Pages:  []site.VideoPage{{CID: 2001, Page: 1, Title: "P1", Duration: 1}},
 		}
 	}
 	t1, err := mgr.EnqueueVideo(ctx, VideoEnqueueRequest{BVID: "BV1authSib01", Detail: detail("BV1authSib01")})

@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/chialecode/trace/internal/library"
-	"github.com/chialecode/trace/internal/site/bilibili"
+	"github.com/chialecode/trace/internal/site"
 )
 
 func TestSupplementFailurePreservesMissingState(t *testing.T) {
@@ -113,7 +113,7 @@ func TestShutdownPersistsPausedWork(t *testing.T) {
 	if err := mgr.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	task, err := mgr.EnqueueDynamic(context.Background(), DynamicEnqueueRequest{Item: &bilibili.DynamicItem{ID: "100", Author: bilibili.AuthorInfo{Mid: 1}}})
+	task, err := mgr.EnqueueDynamic(context.Background(), DynamicEnqueueRequest{Item: &site.DynamicItem{ID: "100", Author: site.AuthorInfo{Mid: 1}}})
 	if err != nil {
 		mgr.Stop()
 		t.Fatal(err)
@@ -316,7 +316,7 @@ func TestDynamicRiskStopRetainsCompletedImageAndHash(t *testing.T) {
 	}), 1)
 	base = server.URL
 	task := Task{Kind: "dynamic", TargetID: "123456"}
-	if err := mgr.executeDynamicTask(context.Background(), &task); !bilibili.IsKind(err, bilibili.ErrKindRiskControl) {
+	if err := mgr.executeDynamicTask(context.Background(), &task); !site.IsKind(err, site.ErrKindRiskControl) {
 		t.Fatalf("expected immediate risk stop, got %v", err)
 	}
 	item, ok, err := lib.GetItem("dynamic:123456")
@@ -573,7 +573,7 @@ func TestUnsupportedMediaNodeIsSkippedNotCountedAsFailure(t *testing.T) {
 		t.Fatalf("skipped node was recorded as a failed attempt: %+v", task.Attempts)
 	}
 	_, _, err = manager.downloadFileWithRange(context.Background(), []string{"https://upos-lcdn-example.solseed.cn/media/y.m4s"}, filepath.Join(dir, "y.m4s"), &Task{TaskID: "node2"})
-	if !bilibili.IsKind(err, bilibili.ErrKindUnavailable) {
+	if !site.IsKind(err, site.ErrKindUnavailable) {
 		t.Fatalf("only unsupported nodes: want unavailable, got %v", err)
 	}
 }

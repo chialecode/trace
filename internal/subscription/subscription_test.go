@@ -2,11 +2,8 @@ package subscription
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,11 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/chialecode/trace/internal/credential"
 	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
-	"github.com/chialecode/trace/internal/site/bilibili"
+	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -32,8 +28,7 @@ func TestSubscriptionCRUDLinkMoveAndBackupRecovery(t *testing.T) {
 	defer db.Close()
 
 	lib, _ := library.Open(db, filepath.Join(tmp, "cache"))
-	cred, _, _ := credential.Open(filepath.Join(tmp, "cred.dpapi"))
-	client := bilibili.NewClient(bilibili.ClientOptions{CredStore: cred, PacingInterval: -1})
+	client := &fakeBiliClient{}
 	mgr, err := NewManager(db, lib, nil, client, settings.Default(filepath.Join(tmp, "cache")).Subscription, nil)
 	mgr.SetAccountInterval(0)
 	if err != nil {
@@ -117,15 +112,14 @@ func TestSubscriptionCRUDAndIdempotentImport(t *testing.T) {
 	defer db.Close()
 
 	lib, _ := library.Open(db, filepath.Join(tmp, "cache"))
-	cred, _, _ := credential.Open(filepath.Join(tmp, "cred.dpapi"))
-	client := bilibili.NewClient(bilibili.ClientOptions{CredStore: cred, PacingInterval: -1})
+	client := &fakeBiliClient{}
 	mgr, err := NewManager(db, lib, nil, client, settings.Default(filepath.Join(tmp, "cache")).Subscription, nil)
 	mgr.SetAccountInterval(0)
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
 
-	users := []bilibili.FollowingUser{
+	users := []site.FollowingUser{
 		{Mid: 1001, Uname: "Creator1", Face: "https://i0.hdslb.com/1.jpg"},
 		{Mid: 1002, Uname: "Creator2", Face: "https://i0.hdslb.com/2.jpg"},
 	}
@@ -163,66 +157,44 @@ func TestIncrementalCheckBaselineFailureIsolationAndRiskStop(t *testing.T) {
 	var step atomic.Int32
 	var triggerRisk atomic.Bool
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/x/space/wbi/arc/search", func(w http.ResponseWriter, r *http.Request) {
-		mid := r.URL.Query().Get("mid")
-		if triggerRisk.Load() {
-			_ = json.NewEncoder(w).Encode(map[string]any{"code": -352, "message": "v_voucher risk", "data": map[string]any{"v_voucher": "v_1"}})
-			return
-		}
-		if mid == "2002" {
-			// Creator 2002 returns normal -404 error -> should be isolated without stopping Creator 3003!
-			_ = json.NewEncoder(w).Encode(map[string]any{"code": -404, "message": "not found"})
-			return
-		}
-		items := []map[string]any{
-			{"aid": 170001, "bvid": "BV17x411w7KC", "title": "Initial Video", "created": 1700000100, "length": "01:00", "author": "UP"},
-		}
-		if step.Load() >= 2 && mid == "1001" {
-			items = append([]map[string]any{
-				{"aid": 170002, "bvid": "BV1new000002", "title": "Brand New Video", "created": 1700000900, "length": "02:00", "author": "UP"},
-			}, items...)
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"code": 0,
-			"data": map[string]any{
-				"list": map[string]any{"vlist": items},
-				"page": map[string]any{"pn": 1, "ps": 20, "count": len(items)},
-			},
-		})
-	})
-	mux.HandleFunc("/x/web-interface/wbi/view", func(w http.ResponseWriter, r *http.Request) {
-		bvid := r.URL.Query().Get("bvid")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"code": 0,
-			"data": map[string]any{
-				"bvid":  bvid,
-				"aid":   170002,
-				"title": "Brand New Video",
-				"owner": map[string]any{"mid": 1001, "name": "UP"},
-				"pages": []map[string]any{{"cid": 8001, "page": 1, "part": "P1", "duration": 60}},
-			},
-		})
-	})
-
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
+	client := &fakeBiliClient{
+		authed:         true,
+		allowLocalhost: true,
+		userVideos: func(_ context.Context, mid int64, _, _ int, _, _ string, _ ...int) (site.UserVideosPage, error) {
+			if triggerRisk.Load() {
+				return site.UserVideosPage{}, &site.Error{Site: site.Bilibili, Kind: site.ErrKindRiskControl, Code: -352, Message: "v_voucher risk"}
+			}
+			if mid == 2002 {
+				// Creator 2002 returns normal -404 error -> should be isolated without stopping Creator 3003!
+				return site.UserVideosPage{}, &site.Error{Site: site.Bilibili, Kind: site.ErrKindUnavailable, Code: -404, Message: "not found"}
+			}
+			items := []site.UserVideoItem{
+				{AID: 170001, BVID: "BV17x411w7KC", Title: "Initial Video", PubTs: 1700000100, Length: "01:00", Author: "UP"},
+			}
+			if step.Load() >= 2 && mid == 1001 {
+				items = append([]site.UserVideoItem{
+					{AID: 170002, BVID: "BV1new000002", Title: "Brand New Video", PubTs: 1700000900, Length: "02:00", Author: "UP"},
+				}, items...)
+			}
+			return site.UserVideosPage{Total: len(items), Items: items}, nil
+		},
+		videoDetail: func(_ context.Context, bvid string) (site.VideoDetail, error) {
+			return site.VideoDetail{
+				BVID:         bvid,
+				AID:          170002,
+				Title:        "Brand New Video",
+				CanonicalURL: "https://www.bilibili.com/video/" + bvid,
+				Author:       site.AuthorInfo{Mid: 1001, Name: "UP"},
+				Pages:        []site.VideoPage{{CID: 8001, Page: 1, Title: "P1", Duration: 60}},
+			}, nil
+		},
+	}
 
 	tmp := t.TempDir()
 	db, _, _, _ := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	defer db.Close()
 	cacheDir := filepath.Join(tmp, "cache")
 	lib, _ := library.Open(db, cacheDir)
-	cred, _, _ := credential.Open(filepath.Join(tmp, "cred.dpapi"))
-	_, _ = cred.SaveManual("SESSDATA=s; bili_jct=c", "rt")
-
-	client := bilibili.NewClient(bilibili.ClientOptions{
-		CredStore:      cred,
-		Endpoints:      bilibili.Endpoints{APIBase: srv.URL},
-		PacingInterval: -1,
-		AllowLocalhost: true,
-	})
-	client.SetWBIKeys("7cd084941338484aae1ad9425b84077c", "4932caff0ff746eab6f01bf08b70ac45")
 
 	dlMgr, _ := download.NewManager(db, lib, client, settings.Default(cacheDir).Download, nil)
 	subCfg := settings.Default(cacheDir).Subscription
@@ -293,97 +265,72 @@ func TestIncrementalCheckBaselineFailureIsolationAndRiskStop(t *testing.T) {
 func TestBaselineAndIncrementalCheckThreePageAndMarkSeen(t *testing.T) {
 	var mode atomic.Int32 // 1 = baseline, 2 = 3 pages without hitting baseline (gap), 3 = network failures
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/x/polymer/web-dynamic/v1/feed/space", func(w http.ResponseWriter, r *http.Request) {
-		if mode.Load() == 3 {
-			w.WriteHeader(http.StatusBadGateway)
-			return
-		}
-		offset := r.URL.Query().Get("offset")
-		if mode.Load() == 1 {
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"code": 0,
-				"data": map[string]any{
-					"has_more": false,
-					"offset":   "",
-					"items": []map[string]any{
+	client := &fakeBiliClient{
+		authed:         true,
+		allowLocalhost: true,
+		userDynamics: func(_ context.Context, _ int64, offset string) (site.UserDynamicsPage, error) {
+			if mode.Load() == 3 {
+				return site.UserDynamicsPage{}, &site.Error{Site: site.Bilibili, Kind: site.ErrKindNetwork, HTTPStatus: 502, Message: "bad gateway"}
+			}
+			if mode.Load() == 1 {
+				return site.UserDynamicsPage{
+					Items: []site.DynamicItem{
 						{
-							"id_str": "100",
-							"type":   "DYNAMIC_TYPE_WORD",
-							"modules": map[string]any{
-								"module_author":  map[string]any{"mid": 901, "name": "UP901", "pub_ts": 1700000100},
-								"module_dynamic": map[string]any{"desc": map[string]any{"text": "Baseline post"}},
-							},
+							ID:           "100",
+							Type:         "DYNAMIC_TYPE_WORD",
+							Text:         "Baseline post",
+							PubTs:        1700000100,
+							CanonicalURL: "https://t.bilibili.com/100",
+							Author:       site.AuthorInfo{Mid: 901, Name: "UP901"},
 						},
 					},
-				},
+				}, nil
+			}
+			// Mode 2: 3 pages of newer posts (203, 202, 201) plus a pinned old post (pub_ts=1600000000) that must NOT trigger baseline stop!
+			pageNum := 1
+			nextOff := "p2"
+			dynID := "203"
+			pubTs := int64(1700000400)
+			switch offset {
+			case "p2":
+				pageNum = 2
+				nextOff = "p3"
+				dynID = "202"
+				pubTs = 1700000300
+			case "p3":
+				pageNum = 3
+				nextOff = "p4"
+				dynID = "201"
+				pubTs = 1700000200
+			}
+			var items []site.DynamicItem
+			if pageNum == 1 {
+				items = append(items, site.DynamicItem{
+					ID:           "50",
+					Type:         "DYNAMIC_TYPE_WORD",
+					Text:         "Old pinned post",
+					PubTs:        1600000000,
+					Pinned:       true,
+					CanonicalURL: "https://t.bilibili.com/50",
+					Author:       site.AuthorInfo{Mid: 901, Name: "UP901"},
+				})
+			}
+			items = append(items, site.DynamicItem{
+				ID:           dynID,
+				Type:         "DYNAMIC_TYPE_DRAW",
+				Text:         "New post " + dynID,
+				PubTs:        pubTs,
+				CanonicalURL: "https://t.bilibili.com/" + dynID,
+				Author:       site.AuthorInfo{Mid: 901, Name: "UP901"},
 			})
-			return
-		}
-		// Mode 2: 3 pages of newer posts (203, 202, 201) plus a pinned old post (pub_ts=1600000000) that must NOT trigger baseline stop!
-		pageNum := 1
-		nextOff := "p2"
-		dynID := "203"
-		pubTs := int64(1700000400)
-		switch offset {
-		case "p2":
-			pageNum = 2
-			nextOff = "p3"
-			dynID = "202"
-			pubTs = 1700000300
-		case "p3":
-			pageNum = 3
-			nextOff = "p4"
-			dynID = "201"
-			pubTs = 1700000200
-		}
-		items := []map[string]any{}
-		if pageNum == 1 {
-			items = append(items, map[string]any{
-				"id_str": "50",
-				"type":   "DYNAMIC_TYPE_WORD",
-				"modules": map[string]any{
-					"module_tag":     map[string]any{"text": "置顶"},
-					"module_author":  map[string]any{"mid": 901, "name": "UP901", "pub_ts": 1600000000},
-					"module_dynamic": map[string]any{"desc": map[string]any{"text": "Old pinned post"}},
-				},
-			})
-		}
-		items = append(items, map[string]any{
-			"id_str": dynID,
-			"type":   "DYNAMIC_TYPE_DRAW",
-			"modules": map[string]any{
-				"module_author":  map[string]any{"mid": 901, "name": "UP901", "pub_ts": pubTs},
-				"module_dynamic": map[string]any{"desc": map[string]any{"text": "New post " + dynID}},
-			},
-		})
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"code": 0,
-			"data": map[string]any{
-				"has_more": true,
-				"offset":   nextOff,
-				"items":    items,
-			},
-		})
-	})
-
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
+			return site.UserDynamicsPage{HasMore: true, Offset: nextOff, Items: items}, nil
+		},
+	}
 
 	tmp := t.TempDir()
 	db, _, _, _ := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	defer db.Close()
 	lib, _ := library.Open(db, filepath.Join(tmp, "cache"))
-	cred, _, _ := credential.Open(filepath.Join(tmp, "cred.dpapi"))
-	_, _ = cred.SaveManual("SESSDATA=s; bili_jct=c", "rt")
-
-	client := bilibili.NewClient(bilibili.ClientOptions{
-		CredStore:      cred,
-		Endpoints:      bilibili.Endpoints{APIBase: srv.URL},
-		PacingInterval: -1,
-		AllowLocalhost: true,
-	})
-	client.SetWBIKeys("7cd084941338484aae1ad9425b84077c", "4932caff0ff746eab6f01bf08b70ac45")
 	mgr, _ := NewManager(db, lib, nil, client, settings.Default(filepath.Join(tmp, "cache")).Subscription, nil)
 	mgr.SetAccountInterval(0)
 
@@ -430,64 +377,50 @@ func TestBaselineAndIncrementalCheckThreePageAndMarkSeen(t *testing.T) {
 // Scheduled check 30-account cap, exponential backoff (interval * 2^n up to 24h) in updates.db, 200/hr token bucket, and 20-task auto-cache cap + backlog.
 func TestScheduledCheckBackoffQuotaAndAutoCache(t *testing.T) {
 	var failRisk atomic.Bool
-	var srvURL string
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/x/polymer/web-dynamic/v1/feed/space", func(w http.ResponseWriter, r *http.Request) {
-		if failRisk.Load() {
-			w.WriteHeader(http.StatusPreconditionFailed) // 412 risk_control
-			return
-		}
-		mid := r.URL.Query().Get("host_mid")
-		var items []map[string]any
-		if mid == "1001" {
-			// Return 25 new draw dynamics to test the 20-task per-round auto-cache cap + 5 backlog!
-			for i := 1; i <= 25; i++ {
-				items = append(items, map[string]any{
-					"id_str": fmt.Sprintf("900%02d", i),
-					"type":   "DYNAMIC_TYPE_DRAW",
-					"modules": map[string]any{
-						"module_author":  map[string]any{"mid": 1001, "name": "UP1001", "pub_ts": 1700001000 + i},
-						"module_dynamic": map[string]any{"desc": map[string]any{"text": fmt.Sprintf("Post %d", i)}},
-					},
+	client := &fakeBiliClient{
+		authed:         true,
+		allowLocalhost: true,
+		userDynamics: func(_ context.Context, mid int64, _ string) (site.UserDynamicsPage, error) {
+			if failRisk.Load() {
+				return site.UserDynamicsPage{}, &site.Error{Site: site.Bilibili, Kind: site.ErrKindRiskControl, HTTPStatus: 412, Message: "precondition failed"}
+			}
+			midStr := strconv.FormatInt(mid, 10)
+			var items []site.DynamicItem
+			if mid == 1001 {
+				// Return 25 new draw dynamics to test the 20-task per-round auto-cache cap + 5 backlog!
+				for i := 1; i <= 25; i++ {
+					id := fmt.Sprintf("900%02d", i)
+					items = append(items, site.DynamicItem{
+						ID:           id,
+						Type:         "DYNAMIC_TYPE_DRAW",
+						Text:         fmt.Sprintf("Post %d", i),
+						PubTs:        1700001000 + int64(i),
+						CanonicalURL: "https://t.bilibili.com/" + id,
+						Author:       site.AuthorInfo{Mid: 1001, Name: "UP1001"},
+					})
+				}
+			} else {
+				id := "100" + midStr
+				items = append(items, site.DynamicItem{
+					ID:           id,
+					Type:         "DYNAMIC_TYPE_WORD",
+					Text:         "Baseline",
+					PubTs:        1700000100,
+					CanonicalURL: "https://t.bilibili.com/" + id,
+					Author:       site.AuthorInfo{Mid: 1000, Name: "UP" + midStr},
 				})
 			}
-		} else {
-			items = append(items, map[string]any{
-				"id_str": "100" + mid,
-				"type":   "DYNAMIC_TYPE_WORD",
-				"modules": map[string]any{
-					"module_author":  map[string]any{"mid": 1000, "name": "UP" + mid, "pub_ts": 1700000100},
-					"module_dynamic": map[string]any{"desc": map[string]any{"text": "Baseline"}},
-				},
-			})
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"code": 0,
-			"data": map[string]any{"has_more": false, "items": items},
-		})
-	})
-
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-	srvURL = srv.URL
-	_ = srvURL
+			return site.UserDynamicsPage{Items: items}, nil
+		},
+	}
 
 	tmp := t.TempDir()
 	db, _, _, _ := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	defer db.Close()
 	cacheDir := filepath.Join(tmp, "cache")
 	lib, _ := library.Open(db, cacheDir)
-	cred, _, _ := credential.Open(filepath.Join(tmp, "cred.dpapi"))
-	_, _ = cred.SaveManual("SESSDATA=s; bili_jct=c", "rt")
 
-	client := bilibili.NewClient(bilibili.ClientOptions{
-		CredStore:      cred,
-		Endpoints:      bilibili.Endpoints{APIBase: srv.URL},
-		PacingInterval: -1,
-		AllowLocalhost: true,
-	})
-	client.SetWBIKeys("7cd084941338484aae1ad9425b84077c", "4932caff0ff746eab6f01bf08b70ac45")
 	dlMgr, _ := download.NewManager(db, lib, client, settings.Default(cacheDir).Download, nil)
 	subCfg := settings.Default(cacheDir).Subscription
 	subCfg.IntervalMinutes = 60

@@ -19,7 +19,6 @@ import (
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 )
 
 // networkPauseError signals that segmented range retries or full resets reached
@@ -76,7 +75,13 @@ type rangeDownloadSpec struct {
 }
 
 func (m *Manager) bilibiliRangeSpec() rangeDownloadSpec {
-	mediaClient, _ := m.client.MediaHTTPClient()
+	var mediaClient *http.Client
+	if m.client != nil {
+		mediaClient, _ = m.client.MediaHTTPClient()
+	}
+	if mediaClient == nil {
+		mediaClient = m.transportHTTPClient(site.BilibiliMediaTransport(false))
+	}
 	return rangeDownloadSpec{
 		site: site.Bilibili,
 		validateURL: func(raw string) error {
@@ -86,8 +91,8 @@ func (m *Manager) bilibiliRangeSpec() rangeDownloadSpec {
 			return nil
 		},
 		applyHeaders: func(req *http.Request) {
-			req.Header.Set("User-Agent", bilibili.DefaultUserAgent)
-			req.Header.Set("Referer", bilibili.DefaultReferer)
+			req.Header.Set("User-Agent", site.DefaultUserAgent)
+			req.Header.Set("Referer", site.BilibiliDefaultReferer)
 		},
 		doRequest: mediaClient.Do,
 		wrapBody: func(rc io.ReadCloser) io.ReadCloser {

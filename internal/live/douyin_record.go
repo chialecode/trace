@@ -11,7 +11,6 @@ import (
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 )
 
 // douyinLiveStatusStreamProvider is an optional extension on site.LiveProvider
@@ -289,7 +288,7 @@ func (m *Manager) startDouyinRecordingWithPlan(
 	meta.Live.QualityName = plan.QualityName
 	meta.Live.Codec = plan.Codec
 	meta.Live.Source = "manual"
-	if bilibili.AutomaticRequestSource(ctx) != "" {
+	if site.AutomaticRequestSource(ctx) != "" {
 		meta.Live.Source = "auto"
 	}
 
@@ -308,7 +307,7 @@ func (m *Manager) startDouyinRecordingWithPlan(
 
 	recParent := context.Background()
 	if meta.Live.Source == "auto" {
-		recParent = bilibili.WithAutomaticRequests(recParent, "live")
+		recParent = site.WithAutomaticRequests(recParent, "live")
 	}
 	recCtx, recCancel := context.WithCancel(recParent)
 	stateKey := "douyin:live:" + roomID

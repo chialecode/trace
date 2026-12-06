@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/chialecode/trace/internal/site/bilibili"
+	"github.com/chialecode/trace/internal/site"
 )
 
 func TestBilibiliVideoRecacheSupplementAndForceOverwritePreserveTextHistory(t *testing.T) {
@@ -144,11 +144,11 @@ func TestBilibiliVideoRecacheSupplementAndForceOverwritePreserveTextHistory(t *t
 	remoteDesc = "第二版改写后的完整视频简介，包含新说明"
 	mu.Unlock()
 
-	if n, isConf, degErr := classifyBilibiliVideoVsLocal(metaV1, bilibili.VideoDetail{
+	if n, isConf, degErr := classifyBilibiliVideoVsLocal(metaV1, site.VideoDetail{
 		BVID:  "BV1Hist294Dl1",
 		Title: "第二版改名投稿标题",
 		Desc:  "第二版改写后的完整视频简介，包含新说明",
-		Pages: []bilibili.VideoPage{{Page: 1, CID: 294101, Duration: 2}},
+		Pages: []site.VideoPage{{Page: 1, CID: 294101, Duration: 2}},
 	}, nil); degErr != nil || isConf {
 		t.Fatalf("title/desc change must not conflict: isConf=%v notice=%+v err=%v", isConf, n, degErr)
 	}

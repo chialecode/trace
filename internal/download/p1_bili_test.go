@@ -11,7 +11,6 @@ import (
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 )
 
 var syntheticJPEG = []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xd9}
@@ -67,7 +66,7 @@ func TestVideoCacheSavesViewPointsChaptersWithZeroExtraRequests(t *testing.T) {
 			},
 		})
 	})
-	dmReply := bilibili.EncodeDmSegMobileReply([]bilibili.DanmakuElem{
+	dmReply := testEncodeDmSegMobileReply([]testDanmakuElem{
 		{ID: 1, IDStr: "1", Progress: 500, Mode: 1, Fontsize: 25, Color: 0xFFFFFF, Content: "hello"},
 	})
 	mux.HandleFunc("/x/v2/dm/web/seg.so", func(w http.ResponseWriter, r *http.Request) {
@@ -231,7 +230,7 @@ func TestUpowerLockedInterceptedBeforePlayURLAndUnlockedCachesNormally(t *testin
 			},
 		})
 	})
-	dmReply := bilibili.EncodeDmSegMobileReply([]bilibili.DanmakuElem{
+	dmReply := testEncodeDmSegMobileReply([]testDanmakuElem{
 		{ID: 1, IDStr: "1", Progress: 500, Mode: 1, Fontsize: 25, Color: 0xFFFFFF, Content: "hello"},
 	})
 	mux.HandleFunc("/x/v2/dm/web/seg.so", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(dmReply) })

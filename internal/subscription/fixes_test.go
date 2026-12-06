@@ -2,11 +2,8 @@ package subscription
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -14,15 +11,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/chialecode/trace/internal/credential"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/storage"
 )
 
-func openFixesTestManager(t *testing.T, client *bilibili.Client) (*Manager, string) {
+func openFixesTestManager(t *testing.T, client site.CreatorFeedClient) (*Manager, string) {
 	t.Helper()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
@@ -36,12 +31,7 @@ func openFixesTestManager(t *testing.T, client *bilibili.Client) (*Manager, stri
 		t.Fatalf("library.Open: %v", err)
 	}
 	if client == nil {
-		cred, _, _ := credential.Open(filepath.Join(tmp, "cred.dpapi"))
-		client = bilibili.NewClient(bilibili.ClientOptions{
-			CredStore:      cred,
-			PacingInterval: -1,
-			AllowLocalhost: true,
-		})
+		client = &fakeBiliClient{allowLocalhost: true}
 	}
 	cfg := settings.Default(filepath.Join(tmp, "cache")).Subscription
 	mgr, err := NewManager(db, lib, nil, client, cfg, nil)
@@ -401,77 +391,64 @@ func TestBilibiliBaselineAllPinnedCursorStallAndSanitizedSnapshot(t *testing.T) 
 	var phase atomic.Int32
 	var reqCount atomic.Int32
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/x/polymer/web-dynamic/v1/feed/space", func(w http.ResponseWriter, r *http.Request) {
-		reqCount.Add(1)
-		switch phase.Load() {
-		case 1:
-			// Baseline page 1 contains ONLY a pinned dynamic.
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"code": 0,
-				"data": map[string]any{
-					"has_more": false,
-					"offset":   "",
-					"items": []map[string]any{
+	client := &fakeBiliClient{
+		authed:         true,
+		allowLocalhost: true,
+		userDynamics: func(_ context.Context, _ int64, _ string) (site.UserDynamicsPage, error) {
+			reqCount.Add(1)
+			switch phase.Load() {
+			case 1:
+				// Baseline page 1 contains ONLY a pinned dynamic.
+				return site.UserDynamicsPage{
+					Items: []site.DynamicItem{
 						{
-							"id_str": "pin_100",
-							"type":   "DYNAMIC_TYPE_WORD",
-							"modules": map[string]any{
-								"module_tag":     map[string]any{"text": "置顶"},
-								"module_author":  map[string]any{"mid": 7001, "name": "UP7001", "pub_ts": 1700000100},
-								"module_dynamic": map[string]any{"desc": map[string]any{"text": "Pinned baseline"}},
-							},
+							ID:           "pin_100",
+							Type:         "DYNAMIC_TYPE_WORD",
+							Text:         "Pinned baseline",
+							PubTs:        1700000100,
+							Pinned:       true,
+							CanonicalURL: "https://t.bilibili.com/pin_100",
+							Author:       site.AuthorInfo{Mid: 7001, Name: "UP7001"},
 						},
 					},
-				},
-			})
-		case 2:
-			// Incremental check: returns a new dynamic with signed image URL AND stalls cursor (offset repeats).
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"code": 0,
-				"data": map[string]any{
-					"has_more": true,
-					"offset":   "stall_cursor",
-					"items": []map[string]any{
+				}, nil
+			case 2:
+				// Incremental check: returns a new dynamic with signed image URL AND stalls cursor (offset repeats).
+				return site.UserDynamicsPage{
+					HasMore: true,
+					Offset:  "stall_cursor",
+					Items: []site.DynamicItem{
 						{
-							"id_str": "new_200",
-							"type":   "DYNAMIC_TYPE_DRAW",
-							"modules": map[string]any{
-								"module_author": map[string]any{
-									"mid":    7001,
-									"name":   "UP7001",
-									"face":   "https://i0.hdslb.com/face.jpg?auth_key=SECRET_FACE",
-									"pub_ts": 1700000500,
-								},
-								"module_dynamic": map[string]any{
-									"desc": map[string]any{"text": "New post with signed img"},
-									"major": map[string]any{
-										"type": "MAJOR_TYPE_DRAW",
-										"draw": map[string]any{
-											"items": []map[string]any{
-												{"src": "https://i0.hdslb.com/img.jpg?x-expires=9999&token=SECRET_TOKEN"},
-											},
-										},
-									},
-								},
+							ID:           "new_200",
+							Type:         "DYNAMIC_TYPE_DRAW",
+							Text:         "New post with signed img",
+							PubTs:        1700000500,
+							CanonicalURL: "https://t.bilibili.com/new_200",
+							Author: site.AuthorInfo{
+								Mid:  7001,
+								Name: "UP7001",
+								Face: "https://i0.hdslb.com/face.jpg?auth_key=SECRET_FACE",
+							},
+							Images: []site.DynamicMedia{
+								{URL: "https://i0.hdslb.com/img.jpg?x-expires=9999&token=SECRET_TOKEN"},
 							},
 						},
 						{
-							"id_str": "pin_100",
-							"type":   "DYNAMIC_TYPE_WORD",
-							"modules": map[string]any{
-								"module_tag":     map[string]any{"text": "置顶"},
-								"module_author":  map[string]any{"mid": 7001, "name": "UP7001", "pub_ts": 1700000100},
-								"module_dynamic": map[string]any{"desc": map[string]any{"text": "Pinned baseline"}},
-							},
+							ID:           "pin_100",
+							Type:         "DYNAMIC_TYPE_WORD",
+							Text:         "Pinned baseline",
+							PubTs:        1700000100,
+							Pinned:       true,
+							CanonicalURL: "https://t.bilibili.com/pin_100",
+							Author:       site.AuthorInfo{Mid: 7001, Name: "UP7001"},
 						},
 					},
-				},
-			})
-		}
-	})
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
+				}, nil
+			default:
+				return site.UserDynamicsPage{}, nil
+			}
+		},
+	}
 
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
@@ -480,15 +457,6 @@ func TestBilibiliBaselineAllPinnedCursorStallAndSanitizedSnapshot(t *testing.T) 
 	}
 	defer db.Close()
 	lib, _ := library.Open(db, filepath.Join(tmp, "cache"))
-	cred, _, _ := credential.Open(filepath.Join(tmp, "cred.dpapi"))
-	_, _ = cred.SaveManual("SESSDATA=s; bili_jct=c", "")
-	client := bilibili.NewClient(bilibili.ClientOptions{
-		CredStore:      cred,
-		Endpoints:      bilibili.Endpoints{APIBase: srv.URL},
-		PacingInterval: -1,
-		AllowLocalhost: true,
-	})
-	client.SetWBIKeys("7cd084941338484aae1ad9425b84077c", "4932caff0ff746eab6f01bf08b70ac45")
 	mgr, err := NewManager(db, lib, nil, client, settings.Default(filepath.Join(tmp, "cache")).Subscription, nil)
 	if err != nil {
 		t.Fatal(err)

@@ -18,7 +18,6 @@ import (
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 )
 
 func TestBilibiliPreDownloadPreviewDurationGuardInVideoAndReplace(t *testing.T) {
@@ -94,7 +93,7 @@ func TestBilibiliPreDownloadPreviewDurationGuardInVideoAndReplace(t *testing.T) 
 	// 1. Fresh cacheVideoPart rejects truncated preview before fetching any video/audio stream.
 	freshTask := Task{TaskID: "preview-fresh", Kind: "video", Site: "bilibili", TargetID: "BV1prev000001"}
 	err = mgr.executeVideoTask(ctx, &freshTask)
-	if !bilibili.IsKind(err, bilibili.ErrKindUnavailable) && site.KindOf(err) != site.ErrKindUnavailable {
+	if !site.IsKind(err, site.ErrKindUnavailable) && site.KindOf(err) != site.ErrKindUnavailable {
 		t.Fatalf("expected ErrKindUnavailable for truncated preview in executeVideoTask, got %v", err)
 	}
 	if mediaHits.Load() != 0 {
@@ -215,7 +214,7 @@ func TestBilibiliDanmakuPIDAndWBIFallbackDuringVideoCache(t *testing.T) {
 	mux.HandleFunc("/x/v2/dm/wbi/web/seg.so", func(w http.ResponseWriter, r *http.Request) {
 		wbiHits.Add(1)
 		gotWBIPID.Store(r.URL.Query().Get("pid"))
-		_, _ = w.Write(bilibili.EncodeDmSegMobileReply([]bilibili.DanmakuElem{
+		_, _ = w.Write(testEncodeDmSegMobileReply([]testDanmakuElem{
 			{ID: 7, IDStr: "7", Progress: 500, Content: "wbi-fallback-ok"},
 		}))
 	})
@@ -384,7 +383,7 @@ func TestBilibiliUpgrade4KSDRBeats1080pHDRAndRefusesDowngrade(t *testing.T) {
 		})
 	})
 	mux.HandleFunc("/x/v2/dm/web/seg.so", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write(bilibili.EncodeDmSegMobileReply([]bilibili.DanmakuElem{{ID: 1, IDStr: "1", Progress: 100, Content: "ok"}}))
+		_, _ = w.Write(testEncodeDmSegMobileReply([]testDanmakuElem{{ID: 1, IDStr: "1", Progress: 100, Content: "ok"}}))
 	})
 	mux.HandleFunc("/x/player/wbi/v2", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"bvid": r.URL.Query().Get("bvid"), "cid": 90301, "subtitle": map[string]any{"subtitles": []any{}}}})
@@ -518,7 +517,7 @@ func TestBilibiliUpgradePreservesLocalVideoAboveCapWithoutUnwantedVideoUpgrade(t
 		})
 	})
 	mux.HandleFunc("/x/v2/dm/web/seg.so", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write(bilibili.EncodeDmSegMobileReply([]bilibili.DanmakuElem{{ID: 1, IDStr: "1", Progress: 100, Content: "ok"}}))
+		_, _ = w.Write(testEncodeDmSegMobileReply([]testDanmakuElem{{ID: 1, IDStr: "1", Progress: 100, Content: "ok"}}))
 	})
 	mux.HandleFunc("/x/player/wbi/v2", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"bvid": r.URL.Query().Get("bvid"), "cid": 90401, "subtitle": map[string]any{"subtitles": []any{}}}})

@@ -14,7 +14,6 @@ import (
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 )
 
 // ErrAccountConflict is returned when linking an account that already belongs to another subscription.
@@ -169,7 +168,7 @@ type Manager struct {
 	subsPath    string
 	lib         *library.Store
 	dl          *download.Manager
-	client      *bilibili.Client
+	client      site.CreatorFeedClient
 	subSettings settings.SubscriptionSettings
 	onEvent     func(CheckSummary)
 	liveCheck   func(context.Context, []int64) error
@@ -222,7 +221,7 @@ func NewManager(
 	db *sql.DB,
 	lib *library.Store,
 	dl *download.Manager,
-	client *bilibili.Client,
+	client site.CreatorFeedClient,
 	subSettings settings.SubscriptionSettings,
 	onEvent func(CheckSummary),
 ) (*Manager, error) {
@@ -241,12 +240,15 @@ func NewManagerWithUpdatesDB(
 	subsPath string,
 	lib *library.Store,
 	dl *download.Manager,
-	client *bilibili.Client,
+	client site.CreatorFeedClient,
 	subSettings settings.SubscriptionSettings,
 	onEvent func(CheckSummary),
 ) (*Manager, error) {
 	if updatesDB == nil {
 		updatesDB = db
+	}
+	if site.IsNilClient(client) {
+		client = nil
 	}
 	m := &Manager{
 		db:                  db,

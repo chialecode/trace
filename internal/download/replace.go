@@ -22,7 +22,6 @@ import (
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/storage"
 )
 
@@ -1619,7 +1618,7 @@ func preserveMonotonicText(localText, remoteText string, editAdvanced bool) stri
 
 // --- Bilibili Video & Dynamic Classification + Staged Execution ---
 
-func bilibiliVideoAssetIDsFromPages(pages []bilibili.VideoPage) []string {
+func bilibiliVideoAssetIDsFromPages(pages []site.VideoPage) []string {
 	out := make([]string, 0, len(pages))
 	for _, p := range pages {
 		if p.CID > 0 {
@@ -1645,13 +1644,13 @@ func bilibiliVideoAssetIDsFromParts(parts []library.VideoPartRecord) []string {
 	return out
 }
 
-func classifyBilibiliVideoCIDRelation(cachedParts []library.VideoPartRecord, remotePages []bilibili.VideoPage) (string, string) {
+func classifyBilibiliVideoCIDRelation(cachedParts []library.VideoPartRecord, remotePages []site.VideoPage) (string, string) {
 	if len(cachedParts) == 0 {
 		return "", ""
 	}
 	sortedLocal := append([]library.VideoPartRecord(nil), cachedParts...)
 	sort.Slice(sortedLocal, func(i, j int) bool { return sortedLocal[i].Page < sortedLocal[j].Page })
-	sortedRemote := append([]bilibili.VideoPage(nil), remotePages...)
+	sortedRemote := append([]site.VideoPage(nil), remotePages...)
 	sort.Slice(sortedRemote, func(i, j int) bool { return sortedRemote[i].Page < sortedRemote[j].Page })
 
 	allHaveCID := true
@@ -1675,7 +1674,7 @@ func classifyBilibiliVideoCIDRelation(cachedParts []library.VideoPartRecord, rem
 		// Requiring rp.Page == lp.Page prevents a prepended new part from silently shifting existing
 		// P01..PN numbers out of order against local Pxx.mp4 / Pxx.danmaku.xml files.
 		if len(sortedLocal) <= len(sortedRemote) {
-			remoteByPage := make(map[int]bilibili.VideoPage, len(sortedRemote))
+			remoteByPage := make(map[int]site.VideoPage, len(sortedRemote))
 			for _, rp := range sortedRemote {
 				remoteByPage[rp.Page] = rp
 			}
@@ -1724,8 +1723,8 @@ func classifyBilibiliVideoCIDRelation(cachedParts []library.VideoPartRecord, rem
 		}
 
 		// Otherwise there is a genuine replacement, reorder, duration change, or mixed delete+add.
-		remoteByPage := make(map[int]bilibili.VideoPage, len(sortedRemote))
-		remoteByCID := make(map[int64]bilibili.VideoPage, len(sortedRemote))
+		remoteByPage := make(map[int]site.VideoPage, len(sortedRemote))
+		remoteByCID := make(map[int64]site.VideoPage, len(sortedRemote))
 		for _, vp := range sortedRemote {
 			remoteByPage[vp.Page] = vp
 			remoteByCID[vp.CID] = vp
@@ -1749,7 +1748,7 @@ func classifyBilibiliVideoCIDRelation(cachedParts []library.VideoPartRecord, rem
 
 	// Legacy CID-less fallback: require positive page alignment; pure deletion without CID
 	// cannot prove remaining parts are unchanged so keep conservative conflict check.
-	remoteByPage := make(map[int]bilibili.VideoPage, len(sortedRemote))
+	remoteByPage := make(map[int]site.VideoPage, len(sortedRemote))
 	for _, vp := range sortedRemote {
 		remoteByPage[vp.Page] = vp
 	}
@@ -1769,7 +1768,7 @@ func classifyBilibiliVideoCIDRelation(cachedParts []library.VideoPartRecord, rem
 // Per DEC-076 / #294 (recommended reversible default), Bilibili video title and
 // description changes are NOT escalated to content conflicts; instead replaced
 // titles/descriptions are monotonically retained in ItemMetadata.TextHistory.
-func classifyBilibiliVideoVsLocal(local library.ItemMetadata, detail bilibili.VideoDetail, t *Task) (ConflictNotice, bool, error) {
+func classifyBilibiliVideoVsLocal(local library.ItemMetadata, detail site.VideoDetail, t *Task) (ConflictNotice, bool, error) {
 	if !localHasProtectedContent(local) {
 		return ConflictNotice{}, false, nil
 	}
@@ -1812,7 +1811,7 @@ func classifyBilibiliVideoVsLocal(local library.ItemMetadata, detail bilibili.Vi
 func (m *Manager) executeBilibiliVideoConflictReplace(
 	ctx context.Context,
 	t *Task,
-	detail bilibili.VideoDetail,
+	detail site.VideoDetail,
 	localMeta library.ItemMetadata,
 	mode string,
 	selectedPages []int,
@@ -1828,7 +1827,7 @@ func (m *Manager) executeBilibiliVideoConflictReplace(
 	for _, p := range selectedPages {
 		pageFilter[p] = true
 	}
-	var targetPages []bilibili.VideoPage
+	var targetPages []site.VideoPage
 	for _, vp := range detail.Pages {
 		if len(pageFilter) > 0 {
 			if pageFilter[vp.Page] {
@@ -1839,7 +1838,7 @@ func (m *Manager) executeBilibiliVideoConflictReplace(
 		targetPages = append(targetPages, vp)
 	}
 	if len(targetPages) == 0 {
-		targetPages = []bilibili.VideoPage{detail.Pages[0]}
+		targetPages = []site.VideoPage{detail.Pages[0]}
 	}
 
 	itemDir := localMeta.ItemDir
@@ -1876,7 +1875,7 @@ func (m *Manager) executeBilibiliVideoConflictReplace(
 
 	// Stage cover if enabled.
 	if cfg.SaveCover && detail.Cover != "" {
-		coverURL := bilibili.NormalizeImageURL(detail.Cover)
+		coverURL := site.NormalizeBilibiliImageURL(detail.Cover)
 		guessedExt := guessImageExt(coverURL)
 		coverRel := "cover" + guessedExt
 		isGIFSlot := strings.EqualFold(guessedExt, ".gif")
@@ -1903,12 +1902,12 @@ func (m *Manager) executeBilibiliVideoConflictReplace(
 				}
 			}
 			if !reused {
-				v2Missing = append(v2Missing, library.MissingRecord{Item: "cover", Reason: "封面保存失败 (" + bilibili.KindOf(cErr) + ")"})
+				v2Missing = append(v2Missing, library.MissingRecord{Item: "cover", Reason: "封面保存失败 (" + site.KindOf(cErr) + ")"})
 			}
 		}
 	}
 
-	opts := bilibili.PlaySelectionOptions{
+	opts := site.PlaySelectionOptions{
 		PreferredCodec:      cfg.PreferredVideoCodec,
 		CodecOrder:          cfg.CodecOrder,
 		PreferLosslessAudio: cfg.PreferLosslessAudio,
@@ -1916,7 +1915,7 @@ func (m *Manager) executeBilibiliVideoConflictReplace(
 		TargetQn:            targetQuality(cfg.VideoQuality),
 	}
 
-	reuseLocalPartToStage := func(vp bilibili.VideoPage, lp library.VideoPartRecord) (library.VideoPartRecord, []library.MediaFile, error) {
+	reuseLocalPartToStage := func(vp site.VideoPage, lp library.VideoPartRecord) (library.VideoPartRecord, []library.MediaFile, error) {
 		mp4Rel := fmt.Sprintf("P%02d.mp4", vp.Page)
 		srcMF := localMediaByPath[lp.File]
 		n, sha, err := copyVerifiedFileToStage(itemDir, lp.File, srcMF.SHA256, stageDir)
@@ -2356,8 +2355,8 @@ func (m *Manager) stageSingleBilibiliPart(
 	parentTask *Task,
 	bvid string,
 	aid int64,
-	page bilibili.VideoPage,
-	opts bilibili.PlaySelectionOptions,
+	page site.VideoPage,
+	opts site.PlaySelectionOptions,
 	cfg settings.DownloadSettings,
 	stageDir string,
 	hasSameCID bool,
@@ -2365,6 +2364,9 @@ func (m *Manager) stageSingleBilibiliPart(
 	localItemDir string,
 	localMeta library.ItemMetadata,
 ) (library.VideoPartRecord, []library.MediaFile, error) {
+	if m.client == nil {
+		return library.VideoPartRecord{}, nil, m.requireBiliAuth("download:video")
+	}
 	partOpts := opts
 	partOpts.ExpectedDurationSec = page.Duration
 	plan, err := m.client.PlayURL(ctx, bvid, page.CID, partOpts)
@@ -2372,7 +2374,7 @@ func (m *Manager) stageSingleBilibiliPart(
 		return library.VideoPartRecord{}, nil, err
 	}
 	if hasSameCID && localPart.Video.Quality > 0 {
-		if bilibili.CompareVideoQuality(
+		if site.BilibiliCompareVideoQuality(
 			plan.Video.Quality, plan.Video.Width, plan.Video.Height,
 			localPart.Video.Quality, localPart.Video.Width, localPart.Video.Height,
 		) < 0 {
@@ -2387,8 +2389,8 @@ func (m *Manager) stageSingleBilibiliPart(
 	}
 	subTask := cloneStageSubtask(parentTask, stageDir)
 
-	var refreshed *bilibili.PlayPlan
-	refresh := func() (bilibili.PlayPlan, error) {
+	var refreshed *site.PlayPlan
+	refresh := func() (site.PlayPlan, error) {
 		if refreshed != nil {
 			return *refreshed, nil
 		}
@@ -2398,23 +2400,23 @@ func (m *Manager) stageSingleBilibiliPart(
 		}
 		return fresh, rErr
 	}
-	videoURLsFor := func(cand bilibili.SelectedVideoStream) func() ([]string, error) {
+	videoURLsFor := func(cand site.SelectedVideoStream) func() ([]string, error) {
 		return func() ([]string, error) {
 			fresh, rErr := refresh()
 			if rErr != nil {
 				return nil, rErr
 			}
 			if fresh.Mode != plan.Mode {
-				return nil, &bilibili.SiteError{Kind: bilibili.ErrKindUnavailable, Message: "续传地址画质变化"}
+				return nil, &site.Error{Kind: site.ErrKindUnavailable, Message: "续传地址画质变化"}
 			}
 			matched, ok := fresh.VideoStreamMatching(cand.Quality, cand.CodecID, cand.Codecs)
 			if !ok {
-				return nil, &bilibili.SiteError{Kind: bilibili.ErrKindUnavailable, Message: "续传地址画质变化"}
+				return nil, &site.Error{Kind: site.ErrKindUnavailable, Message: "续传地址画质变化"}
 			}
 			return matched.URLs, nil
 		}
 	}
-	audioURLs := func(orig *bilibili.SelectedAudioStream, fallback bool) func() ([]string, error) {
+	audioURLs := func(orig *site.SelectedAudioStream, fallback bool) func() ([]string, error) {
 		return func() ([]string, error) {
 			fresh, rErr := refresh()
 			if rErr != nil {
@@ -2425,7 +2427,7 @@ func (m *Manager) stageSingleBilibiliPart(
 				cand = fresh.FallbackAudio
 			}
 			if orig == nil || cand == nil || cand.Quality != orig.Quality {
-				return nil, &bilibili.SiteError{Kind: bilibili.ErrKindUnavailable, Message: "续传地址音质变化"}
+				return nil, &site.Error{Kind: site.ErrKindUnavailable, Message: "续传地址音质变化"}
 			}
 			return cand.URLs, nil
 		}
@@ -2452,12 +2454,12 @@ func (m *Manager) stageSingleBilibiliPart(
 
 	var summary MuxTrackSummary
 	if plan.Mode == "dash" {
-		videoCandidates := make([]bilibili.SelectedVideoStream, 0, 1+len(plan.FallbackVideos))
+		videoCandidates := make([]site.SelectedVideoStream, 0, 1+len(plan.FallbackVideos))
 		videoCandidates = append(videoCandidates, plan.Video)
 		videoCandidates = append(videoCandidates, plan.FallbackVideos...)
 
 		var (
-			chosenVideo bilibili.SelectedVideoStream
+			chosenVideo site.SelectedVideoStream
 			vPath       string
 			firstErr    error
 			lastErr     error
@@ -2628,7 +2630,7 @@ func (m *Manager) stageSingleBilibiliPart(
 			outFiles = append(outFiles, library.MediaFile{Role: "danmaku", Path: dmRel, Bytes: dn, SHA256: dsha})
 		}
 	} else {
-		if raw, dErr := m.client.DanmakuXMLWithOptions(ctx, page.CID, page.Duration, bilibili.DanmakuOptions{BVID: bvid, AID: aid}); dErr == nil && len(raw) > 0 {
+		if raw, dErr := m.client.DanmakuXMLWithOptions(ctx, page.CID, page.Duration, site.DanmakuOptions{BVID: bvid, AID: aid}); dErr == nil && len(raw) > 0 {
 			if dn, dsha, wErr := writeBytesToStage(stageDir, dmRel, raw); wErr == nil {
 				part.Danmaku = dmRel
 				part.DanmakuState = "saved"
@@ -2773,7 +2775,7 @@ func bilibiliSourceKey(rawURL string) string {
 	return stripBilibiliImageProcessingSuffix(key)
 }
 
-func isSafeBilibiliDynamicSupersetEnrichment(local library.ItemMetadata, localImages []library.MediaFile, dynImages []bilibili.DynamicMedia, videoRefs []string) bool {
+func isSafeBilibiliDynamicSupersetEnrichment(local library.ItemMetadata, localImages []library.MediaFile, dynImages []site.DynamicMedia, videoRefs []string) bool {
 	localVideos, _ := library.DedupeVideoRefs(local.Videos)
 	if len(dynImages) < len(localImages) || len(videoRefs) < len(localVideos) {
 		return false
@@ -2822,7 +2824,7 @@ func isSafeBilibiliDynamicSupersetEnrichment(local library.ItemMetadata, localIm
 // non-empty ordered subset of localImages/localVideos (DEC-102: author removed
 // some media while leaving all remaining media unchanged). Returns the matched
 // localImages index for each dynImages element.
-func matchBilibiliDynamicPureDeletion(localImages []library.MediaFile, localVideos []string, dynImages []bilibili.DynamicMedia, videoRefs []string) ([]int, bool) {
+func matchBilibiliDynamicPureDeletion(localImages []library.MediaFile, localVideos []string, dynImages []site.DynamicMedia, videoRefs []string) ([]int, bool) {
 	if len(dynImages)+len(videoRefs) == 0 {
 		return nil, false
 	}
@@ -2881,7 +2883,7 @@ func parseDynamicImageSlotIndex(relPath string, fallbackIdx int) int {
 	return fallbackIdx
 }
 
-func classifyBilibiliDynamicVsLocal(local library.ItemMetadata, dyn bilibili.DynamicItem, videoRefs []string, t *Task) (ConflictNotice, bool, error) {
+func classifyBilibiliDynamicVsLocal(local library.ItemMetadata, dyn site.DynamicItem, videoRefs []string, t *Task) (ConflictNotice, bool, error) {
 	if !localHasProtectedContent(local) {
 		return ConflictNotice{}, false, nil
 	}

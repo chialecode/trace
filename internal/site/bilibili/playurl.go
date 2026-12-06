@@ -8,43 +8,22 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/chialecode/trace/internal/site"
 )
 
 // QualityNameMap maps Bilibili qn codes to human-readable descriptions.
-var QualityNameMap = map[int]string{
-	127: "8K 超高清",
-	126: "杜比视界",
-	125: "真彩 HDR",
-	120: "4K 超清",
-	116: "1080P 60帧",
-	112: "1080P 高码率",
-	80:  "1080P 高清",
-	74:  "720P 60帧",
-	64:  "720P 高清",
-	32:  "480P 清晰",
-	16:  "360P 流畅",
-}
+var QualityNameMap = site.BilibiliQualityNameMap
 
 // QualityName returns the label for a Bilibili video quality code.
 func QualityName(qn int) string {
-	if name, ok := QualityNameMap[qn]; ok {
-		return name
-	}
-	return fmt.Sprintf("QN-%d", qn)
+	return site.BilibiliQualityName(qn)
 }
 
 // QualityRank returns a strictly monotonic rank for comparing video quality codes.
 // Future quality tiers above 127 receive a strictly monotonic positive rank > QualityRank(127).
 func QualityRank(qn int) int {
-	for i, quality := range []int{16, 32, 64, 74, 80, 112, 116, 120, 125, 126, 127} {
-		if qn == quality {
-			return i + 1
-		}
-	}
-	if qn > 127 {
-		return 11 + (qn - 127)
-	}
-	return 0
+	return site.BilibiliQualityRank(qn)
 }
 
 // PixelTier maps actual video pixel dimensions (with landscape cinema-widescreen
@@ -52,72 +31,20 @@ func QualityRank(qn int) int {
 // 4320 (8K), 2160 (4K), 1440 (2K), 1080, 720, 540, 480, 360.
 // Returns 0 when width or height is unavailable (<= 0).
 func PixelTier(width, height int) int {
-	if width <= 0 || height <= 0 {
-		return 0
-	}
-	shortEdge := min(width, height)
-	longEdge := max(width, height)
-	isLandscape := width > height
-	switch {
-	case shortEdge >= 4000 || (isLandscape && longEdge >= 7200 && shortEdge >= 2800):
-		return 4320
-	case shortEdge >= 2000 || (isLandscape && longEdge >= 3600 && shortEdge >= 1400):
-		return 2160
-	case shortEdge >= 1350 || (isLandscape && longEdge >= 2500 && shortEdge >= 1000):
-		return 1440
-	case shortEdge >= 960 || (isLandscape && longEdge >= 1800 && shortEdge >= 640):
-		return 1080
-	case shortEdge >= 680 || (isLandscape && longEdge >= 1200 && shortEdge >= 480):
-		return 720
-	case shortEdge >= 500:
-		return 540
-	case shortEdge >= 400:
-		return 480
-	default:
-		return 360
-	}
+	return site.BilibiliPixelTier(width, height)
 }
 
 // DynamicRangeRank returns the dynamic-range priority for a Bilibili qn code:
 // Dolby Vision (126) = 2 > HDR (125) = 1 > SDR = 0.
 func DynamicRangeRank(qn int) int {
-	switch qn {
-	case 126:
-		return 2
-	case 125:
-		return 1
-	default:
-		return 0
-	}
+	return site.BilibiliDynamicRangeRank(qn)
 }
 
 // PixelCapForTargetQn maps a capped Bilibili TargetQn to its normalized pixel-tier cap.
 // Returns 0 when targetQn is uncapped (<= 0 or >= 127) or denotes a resolution-agnostic
 // dynamic-range code (125/126) that falls back to QualityRank.
 func PixelCapForTargetQn(targetQn int) int {
-	switch targetQn {
-	case 120:
-		return 2160
-	case 116, 112, 80:
-		return 1080
-	case 74, 64:
-		return 720
-	case 32:
-		return 480
-	case 16:
-		return 360
-	default:
-		return 0
-	}
-}
-
-func isResolutionBucketCapQn(targetQn int) bool {
-	switch targetQn {
-	case 120, 116, 74, 32, 16:
-		return true
-	default:
-		return false
-	}
+	return site.BilibiliPixelCapForTargetQn(targetQn)
 }
 
 // VideoAllowedByTargetQn reports whether a candidate video track satisfies targetQn.
@@ -127,139 +54,24 @@ func isResolutionBucketCapQn(targetQn int) bool {
 // remain eligible under "2160" and 1080p DoVi/HDR remain eligible under "1080".
 // Falls back to QualityRank(qn) <= QualityRank(targetQn) when dimensions are unavailable.
 func VideoAllowedByTargetQn(qn, width, height, targetQn int) bool {
-	if targetQn <= 0 || targetQn == 127 {
-		return true
-	}
-	pt := PixelTier(width, height)
-	capPixels := PixelCapForTargetQn(targetQn)
-	if pt > 0 && capPixels > 0 {
-		if pt > capPixels {
-			return false
-		}
-		if !isResolutionBucketCapQn(targetQn) && QualityRank(qn) > QualityRank(targetQn) {
-			return false
-		}
-		return true
-	}
-	return QualityRank(qn) <= QualityRank(targetQn)
+	return site.BilibiliVideoAllowedByTargetQn(qn, width, height, targetQn)
 }
 
 // TargetQnForVideo returns the exact TargetQn hint for an already-cached video
 // (preserving exact non-bucket qn codes such as 80/112/64 so callers preserving a
 // cached tier above the user's VideoQuality cap do not widen into higher tiers).
 func TargetQnForVideo(qn, width, height int) int {
-	if qn > 0 {
-		switch qn {
-		case 16, 32, 64, 74, 80, 112, 116, 120, 125, 126, 127:
-			return qn
-		default:
-			if qn > 127 {
-				return qn
-			}
-		}
-	}
-	pt := PixelTier(width, height)
-	switch {
-	case pt >= 4320:
-		return 127
-	case pt >= 1440:
-		return 120
-	case pt >= 1080:
-		return 116
-	case pt >= 720:
-		return 74
-	case pt >= 480:
-		return 32
-	case pt > 0:
-		return 16
-	default:
-		return 127
-	}
+	return site.BilibiliTargetQnForVideo(qn, width, height)
 }
 
-type videoRankKey struct {
-	pixelTier    int
-	dynamicRange int
-	qualityRank  int
-}
-
-func inferredPixelTierForQn(qn int) int {
-	switch {
-	case qn >= 127:
-		return 4320
-	case qn == 126 || qn == 125 || qn == 120:
-		return 2160
-	case qn == 116 || qn == 112 || qn == 80:
-		return 1080
-	case qn == 74 || qn == 64:
-		return 720
-	case qn == 32:
-		return 480
-	case qn == 16:
-		return 360
-	default:
-		return 0
-	}
-}
-
-func inferredDynamicRangePixelTier(qns []int) int {
-	maxSDR := 0
-	for _, q := range qns {
-		if q == 125 || q == 126 {
-			continue
-		}
-		if pt := inferredPixelTierForQn(q); pt > maxSDR {
-			maxSDR = pt
-		}
-	}
-	if maxSDR > 0 {
-		if maxSDR > 2160 {
-			return 2160
-		}
-		return maxSDR
-	}
-	return 2160
-}
-
-func advertisedQnPixelTier(qn int, siblingQns []int) int {
-	if qn == 125 || qn == 126 {
-		return inferredDynamicRangePixelTier(siblingQns)
-	}
-	return inferredPixelTierForQn(qn)
-}
+type videoRankKey = site.BilibiliVideoRankKey
 
 func videoTrackRankKey(qn, w, h int) videoRankKey {
-	pt := PixelTier(w, h)
-	if pt == 0 {
-		pt = inferredPixelTierForQn(qn)
-	}
-	return videoRankKey{
-		pixelTier:    pt,
-		dynamicRange: DynamicRangeRank(qn),
-		qualityRank:  QualityRank(qn),
-	}
+	return site.BilibiliTrackRankKey(qn, w, h)
 }
 
 func compareVideoRankKey(a, b videoRankKey) int {
-	if a.pixelTier != b.pixelTier {
-		if a.pixelTier > b.pixelTier {
-			return 1
-		}
-		return -1
-	}
-	if a.dynamicRange != b.dynamicRange {
-		if a.dynamicRange > b.dynamicRange {
-			return 1
-		}
-		return -1
-	}
-	if a.qualityRank != b.qualityRank {
-		if a.qualityRank > b.qualityRank {
-			return 1
-		}
-		return -1
-	}
-	return 0
+	return site.CompareBilibiliVideoRankKey(a, b)
 }
 
 // CompareVideoQuality compares two video streams by actual resolution tier first
@@ -267,327 +79,78 @@ func compareVideoRankKey(a, b videoRankKey) int {
 // then QualityRank (1080P60 > 1080P+ > 1080P, etc.). Falls back to QualityRank
 // when either stream lacks pixel dimensions.
 func CompareVideoQuality(aQn, aW, aH, bQn, bW, bH int) int {
-	pa := PixelTier(aW, aH)
-	pb := PixelTier(bW, bH)
-	if pa > 0 && pb > 0 {
-		return compareVideoRankKey(
-			videoRankKey{pixelTier: pa, dynamicRange: DynamicRangeRank(aQn), qualityRank: QualityRank(aQn)},
-			videoRankKey{pixelTier: pb, dynamicRange: DynamicRangeRank(bQn), qualityRank: QualityRank(bQn)},
-		)
-	}
-	ra := QualityRank(aQn)
-	rb := QualityRank(bQn)
-	if ra > rb {
-		return 1
-	}
-	if ra < rb {
-		return -1
-	}
-	return 0
+	return site.BilibiliCompareVideoQuality(aQn, aW, aH, bQn, bW, bH)
 }
 
 func advertisedQnAllowedByCap(qn int, siblingQns []int, targetQn int) bool {
-	if targetQn <= 0 || targetQn == 127 {
-		return true
-	}
-	capPixels := PixelCapForTargetQn(targetQn)
-	if capPixels > 0 && isResolutionBucketCapQn(targetQn) {
-		if qn == 125 || qn == 126 {
-			if len(siblingQns) == 0 {
-				return capPixels >= 2160
-			}
-			return advertisedQnPixelTier(qn, siblingQns) <= capPixels
-		}
-		if pt := inferredPixelTierForQn(qn); pt > 0 {
-			return pt <= capPixels
-		}
-	}
-	return QualityRank(qn) <= QualityRank(targetQn)
+	return site.BilibiliAdvertisedQnAllowedByCap(qn, siblingQns, targetQn)
 }
 
 func compareAdvertisedQn(aQn, bQn int, siblingQns []int) int {
-	ka := videoRankKey{
-		pixelTier:    advertisedQnPixelTier(aQn, siblingQns),
-		dynamicRange: DynamicRangeRank(aQn),
-		qualityRank:  QualityRank(aQn),
-	}
-	kb := videoRankKey{
-		pixelTier:    advertisedQnPixelTier(bQn, siblingQns),
-		dynamicRange: DynamicRangeRank(bQn),
-		qualityRank:  QualityRank(bQn),
-	}
-	return compareVideoRankKey(ka, kb)
+	return site.BilibiliCompareAdvertisedQn(aQn, bQn, siblingQns)
 }
 
 // BestReturnedQnForCap returns the highest target qn allowed under capQn given a
 // part's recorded BestVideo and Returned quality list.
 func BestReturnedQnForCap(bestQn int, returned []int, capQn int) int {
-	if bestQn <= 0 {
-		return 0
-	}
-	if capQn <= 0 || capQn == 127 {
-		return bestQn
-	}
-	if advertisedQnAllowedByCap(bestQn, returned, capQn) {
-		return bestQn
-	}
-	bestAllowed := 0
-	for _, q := range returned {
-		if q <= 0 || !advertisedQnAllowedByCap(q, returned, capQn) {
-			continue
-		}
-		if bestAllowed == 0 || compareAdvertisedQn(q, bestAllowed, returned) > 0 {
-			bestAllowed = q
-		}
-	}
-	if bestAllowed > 0 {
-		return bestAllowed
-	}
-	if len(returned) > 0 {
-		return 0
-	}
-	return capQn
+	return site.BilibiliBestReturnedQnForCap(bestQn, returned, capQn)
 }
 
 // CompareVideoQualityToTarget compares a cached local stream (with optional pixel dimensions)
 // against an advertised target qn (from Available.BestVideo / BestReturnedQnForCap) using
 // sibling returned qns to disambiguate 125 (HDR) and 126 (Dolby Vision) resolution tiers.
 func CompareVideoQualityToTarget(localQn, localW, localH, targetQn int, returned []int) int {
-	if localQn == targetQn {
-		return 0
-	}
-	isDynamicRange := func(qn int) bool {
-		return qn == 125 || qn == 126
-	}
-	if localW > 0 && localH > 0 && (isDynamicRange(localQn) || isDynamicRange(targetQn)) {
-		localPT := PixelTier(localW, localH)
-		targetPT := advertisedQnPixelTier(targetQn, returned)
-		if localPT > 0 && targetPT > 0 {
-			return compareVideoRankKey(
-				videoRankKey{pixelTier: localPT, dynamicRange: DynamicRangeRank(localQn), qualityRank: QualityRank(localQn)},
-				videoRankKey{pixelTier: targetPT, dynamicRange: DynamicRangeRank(targetQn), qualityRank: QualityRank(targetQn)},
-			)
-		}
-	}
-	ra := QualityRank(localQn)
-	rb := QualityRank(targetQn)
-	if ra > rb {
-		return 1
-	}
-	if ra < rb {
-		return -1
-	}
-	return 0
+	return site.BilibiliCompareVideoQualityToTarget(localQn, localW, localH, targetQn, returned)
 }
 
 // VideoAtUnprobedCapCeiling reports whether a cached video part has unconditionally
 // reached the user's configured capQn without needing a remote PlayURL probe.
 func VideoAtUnprobedCapCeiling(qn, width, height, capQn int) bool {
-	if capQn <= 0 || capQn == 127 {
-		return QualityRank(qn) >= QualityRank(127)
-	}
-	pt := PixelTier(width, height)
-	capPixels := PixelCapForTargetQn(capQn)
-	if pt > 0 && capPixels > 0 {
-		if pt < capPixels {
-			return false
-		}
-		if pt > capPixels {
-			return true
-		}
-		if isResolutionBucketCapQn(capQn) {
-			return DynamicRangeRank(qn) >= 2
-		}
-		return QualityRank(qn) >= QualityRank(capQn)
-	}
-	if isResolutionBucketCapQn(capQn) {
-		return QualityRank(qn) >= QualityRank(126)
-	}
-	return QualityRank(qn) >= QualityRank(capQn)
+	return site.BilibiliVideoAtUnprobedCapCeiling(qn, width, height, capQn)
 }
 
 // AdvertisedQualityExceedsLocal reports whether acceptQuality advertises a higher
 // video quality than the cached local stream within capQn, without falsely flagging
 // lower-resolution returned HDR/DoVi tiers that were outranked by a higher resolution.
 func AdvertisedQualityExceedsLocal(acceptQuality, returned []int, localQn, localW, localH, capQn int) bool {
-	if len(acceptQuality) == 0 {
-		return false
-	}
-	returnedSet := make(map[int]bool, len(returned))
-	for _, q := range returned {
-		if q > 0 {
-			returnedSet[q] = true
-		}
-	}
-	for _, q := range acceptQuality {
-		if q <= 0 || q == localQn {
-			continue
-		}
-		if !advertisedQnAllowedByCap(q, acceptQuality, capQn) {
-			continue
-		}
-		if returnedSet[q] && (q == 125 || q == 126) && localW > 0 && localH > 0 {
-			continue
-		}
-		if CompareVideoQualityToTarget(localQn, localW, localH, q, acceptQuality) < 0 {
-			return true
-		}
-	}
-	return false
+	return site.BilibiliAdvertisedQualityExceedsLocal(acceptQuality, returned, localQn, localW, localH, capQn)
 }
 
 // IsPreviewDuration reports whether a playurl stream duration appears to be a
 // truncated preview relative to the video part's expected duration
 // (docs/research/bilibili.md §14: expected > 60s, returned > 0, < 50%, and <= 390s).
 func IsPreviewDuration(planDurationSec float64, expectedDurationSec int) bool {
-	return expectedDurationSec > 60 &&
-		planDurationSec > 0 &&
-		planDurationSec < float64(expectedDurationSec)*0.5 &&
-		planDurationSec <= 390
+	return site.BilibiliIsPreviewDuration(planDurationSec, expectedDurationSec)
 }
 
 // TargetQnForSetting maps a user VideoQuality setting ("best", "2160", "1080", "720")
 // or explicit qn string to the maximum Bilibili video qn allowed.
 func TargetQnForSetting(setting string) int {
-	switch strings.ToLower(strings.TrimSpace(setting)) {
-	case "127", "8k", "best", "":
-		return 127
-	case "126":
-		return 126
-	case "125":
-		return 125
-	case "120", "2160", "2160p", "4k":
-		return 120
-	case "116", "1080", "1080p", "1080p60":
-		return 116
-	case "112", "1080p+":
-		return 112
-	case "80":
-		return 80
-	case "74", "720", "720p", "720p60":
-		return 74
-	case "64":
-		return 64
-	case "32", "480", "480p":
-		return 32
-	case "16", "360", "360p":
-		return 16
-	default:
-		if n, err := strconv.Atoi(strings.TrimSpace(setting)); err == nil && n > 0 {
-			return n
-		}
-		return 127
-	}
+	return site.BilibiliTargetQnForSetting(setting)
 }
 
 // AudioQualityInfo returns the label and file extension for a Bilibili DASH audio stream ID.
 func AudioQualityInfo(id int) (name string, ext string) {
-	switch id {
-	case 30251:
-		return "Hi-Res 无损", ".m4a"
-	case 30250:
-		return "杜比全景声", ".m4a"
-	case 30280:
-		return "192K 高音质", ".m4a"
-	case 30232:
-		return "132K 标准", ".m4a"
-	case 30216:
-		return "64K 流畅", ".m4a"
-	default:
-		return fmt.Sprintf("Audio-%d", id), ".m4a"
-	}
+	return site.BilibiliAudioQualityInfo(id)
 }
 
-// VideoQualityCeiling bounds video track selection to streams no higher than an
-// already-cached local video when local exceeds the user's VideoQuality cap.
-type VideoQualityCeiling struct {
-	Quality int
-	Width   int
-	Height  int
-}
+// VideoQualityCeiling aliases site.VideoQualityCeiling.
+type VideoQualityCeiling = site.VideoQualityCeiling
 
-// PlaySelectionOptions specifies user preferences for selecting DASH video and audio tracks.
-type PlaySelectionOptions struct {
-	PreferredCodec       string // "avc", "hevc", "av1"
-	CodecOrder           []string
-	PreferLosslessAudio  bool
-	PreferDolbyAudio     bool
-	TargetQn             int                  // 0 or 127 means highest available
-	ExpectedDurationSec  int                  // optional part duration (seconds) for pre-download preview guard
-	PreserveVideoCeiling *VideoQualityCeiling // optional exact ceiling when local already exceeds user's VideoQuality cap
-}
+// PlaySelectionOptions aliases site.PlaySelectionOptions.
+type PlaySelectionOptions = site.PlaySelectionOptions
 
-// SelectedVideoStream holds the chosen video stream metadata and ordered candidate URLs.
-type SelectedVideoStream struct {
-	Quality     int      `json:"quality"`
-	QualityName string   `json:"qualityName"`
-	CodecID     int      `json:"codecid"`
-	CodecName   string   `json:"codecName"`
-	Codecs      string   `json:"codecs"`
-	Width       int      `json:"width"`
-	Height      int      `json:"height"`
-	FrameRate   string   `json:"frameRate"`
-	Bandwidth   int      `json:"bandwidth"`
-	URLs        []string `json:"-"`
-}
+// SelectedVideoStream aliases site.SelectedVideoStream.
+type SelectedVideoStream = site.SelectedVideoStream
 
-// SelectedAudioStream holds the chosen audio stream metadata and ordered candidate URLs.
-type SelectedAudioStream struct {
-	Quality   int      `json:"quality"`
-	Name      string   `json:"name"`
-	Codecs    string   `json:"codecs"`
-	SavedExt  string   `json:"savedExt"`
-	Bandwidth int      `json:"bandwidth"`
-	URLs      []string `json:"-"`
-}
+// SelectedAudioStream aliases site.SelectedAudioStream.
+type SelectedAudioStream = site.SelectedAudioStream
 
-// AvailableStreams records all qualities returned vs accepted by the platform for item.json and upgrade checks.
-type AvailableStreams struct {
-	AcceptQuality []int    `json:"acceptQuality"`
-	Formats       []string `json:"formats"`
-	Returned      []int    `json:"returned"`
-	BestVideo     int      `json:"bestVideo"`
-	BestAudio     int      `json:"bestAudio"`
-	HasDolby      bool     `json:"hasDolby"`
-	HasFlac       bool     `json:"hasFlac"`
-	ProbedAt      string   `json:"probedAt"`
-	Downgraded    bool     `json:"downgraded,omitempty"`
-	DowngradeHint string   `json:"downgradeHint,omitempty"`
-}
+// AvailableStreams aliases site.AvailableStreams.
+type AvailableStreams = site.AvailableStreams
 
-// PlayPlan contains the selected video/audio streams and full availability diagnostics.
-type PlayPlan struct {
-	Mode           string                `json:"mode"` // "dash" or "durl"
-	Duration       float64               `json:"duration,omitempty"`
-	Video          SelectedVideoStream   `json:"video"`
-	FallbackVideos []SelectedVideoStream `json:"fallbackVideos,omitempty"`
-	Audio          *SelectedAudioStream  `json:"audio,omitempty"`
-	FallbackAudio  *SelectedAudioStream  `json:"fallbackAudio,omitempty"`
-	Available      AvailableStreams      `json:"available"`
-}
-
-// VideoStreamMatching finds the primary or same-rank fallback video stream
-// matching quality, codecID, and codecs (when non-empty).
-func (p PlayPlan) VideoStreamMatching(quality, codecID int, codecs string) (SelectedVideoStream, bool) {
-	matches := func(v SelectedVideoStream) bool {
-		if v.Quality != quality || v.CodecID != codecID {
-			return false
-		}
-		if codecs != "" && v.Codecs != "" && v.Codecs != codecs {
-			return false
-		}
-		return len(v.URLs) > 0
-	}
-	if matches(p.Video) {
-		return p.Video, true
-	}
-	for _, fb := range p.FallbackVideos {
-		if matches(fb) {
-			return fb, true
-		}
-	}
-	return SelectedVideoStream{}, false
-}
+// PlayPlan aliases site.PlayPlan.
+type PlayPlan = site.PlayPlan
 
 type rawDashTrack struct {
 	ID        int      `json:"id"`
@@ -1111,53 +674,14 @@ func applyPlayURLDowngrade(
 
 // AudioRank returns a strictly monotonic rank for comparing Bilibili DASH audio stream IDs.
 func AudioRank(id int) int {
-	switch id {
-	case 30251:
-		return 5
-	case 30250:
-		return 4
-	case 30280:
-		return 3
-	case 30232:
-		return 2
-	case 30216:
-		return 1
-	default:
-		return 0
-	}
+	return site.BilibiliAudioRank(id)
 }
 
 // EffectiveAudioFloor returns the minimum acceptable Bilibili audio quality ID
 // when comparing a newly planned stream against a locally cached part whose
 // audio quality is localAudioID, respecting lowered user audio preferences.
-//
-// If the user previously cached Hi-Res (30251) or Dolby (30250) and later
-// disabled that preference in settings, the floor adjusts to the highest tier
-// still enabled and available (30250 when Dolby remains preferred and offered,
-// otherwise 30280 192K AAC) so legitimate video upgrades are not blocked.
-// Whenever a high-tier preference remains enabled—or for standard AAC tiers—
-// the full localAudioID floor is strictly enforced against remote degradation.
 func EffectiveAudioFloor(localAudioID int, opts PlaySelectionOptions, avail AvailableStreams) int {
-	if localAudioID <= 0 {
-		return 0
-	}
-	switch localAudioID {
-	case 30251:
-		if opts.PreferLosslessAudio {
-			return 30251
-		}
-		if opts.PreferDolbyAudio && avail.HasDolby {
-			return 30250
-		}
-		return 30280
-	case 30250:
-		if opts.PreferDolbyAudio {
-			return 30250
-		}
-		return 30280
-	default:
-		return localAudioID
-	}
+	return site.BilibiliEffectiveAudioFloor(localAudioID, opts, avail)
 }
 
 func codecNameFromTrack(t rawDashTrack) string {

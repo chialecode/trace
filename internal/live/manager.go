@@ -13,7 +13,6 @@ import (
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/subscription"
 )
 
@@ -168,7 +167,7 @@ func (sess *recordSession) enterExternal() func() {
 }
 
 type cachedStatusEntry struct {
-	status    bilibili.LiveUserStatus
+	status    site.LiveUserStatus
 	fetchedAt time.Time
 }
 
@@ -178,7 +177,7 @@ type Manager struct {
 	starting     map[string]chan struct{}
 	lib          *library.Store
 	subs         *subscription.Manager
-	client       *bilibili.Client
+	client       site.LiveStreamClient
 	liveSettings settings.LiveSettings
 	onNotify     func(Notification)
 	onState      func(RoomState)
@@ -245,15 +244,30 @@ type Manager struct {
 	reconnectSleepFunc func(ctx context.Context, d time.Duration) bool
 }
 
+func (m *Manager) requireBiliAuth(endpoint string) error {
+	if m.client == nil {
+		return &site.Error{
+			Site:     site.Bilibili,
+			Kind:     site.ErrKindAuthRequired,
+			Endpoint: endpoint,
+			Message:  "当前处于未登录状态，请先扫码或导入 Cookie 登录哔哩哔哩",
+		}
+	}
+	return m.client.RequireAuth(endpoint)
+}
+
 // NewManager creates a live status and recording Manager.
 func NewManager(
 	lib *library.Store,
 	subs *subscription.Manager,
-	client *bilibili.Client,
+	client site.LiveStreamClient,
 	liveSettings settings.LiveSettings,
 	onNotify func(Notification),
 	onState func(RoomState),
 ) *Manager {
+	if site.IsNilClient(client) {
+		client = nil
+	}
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	finCtx, finCancel := context.WithCancel(context.Background())
 	return &Manager{
@@ -710,13 +724,13 @@ func (m *Manager) pollLoop(ctx context.Context) {
 		pollCacheTTL := min(statusCacheTTL, max(time.Duration(sec)*time.Second-5*time.Second, 5*time.Second))
 		if (cfg.PollEnabled || hasBiliAuto) && m.client != nil && m.client.HasAuth() && len(biliUIDs) > 0 {
 			if !m.isSiteInBackoff(site.Bilibili) {
-				_, _ = m.refreshAccountsWithTTL(bilibili.WithAutomaticRequests(ctx, "live"), biliUIDs, true, false, true, pollCacheTTL)
+				_, _ = m.refreshAccountsWithTTL(site.WithAutomaticRequests(ctx, "live"), biliUIDs, true, false, true, pollCacheTTL)
 			}
 		}
 
 		if hasDouyinAuto && m.subs != nil && m.hasSiteAuth(site.Douyin) {
 			if !m.isSiteInBackoff(site.Douyin) {
-				_, _ = m.pollDouyinAutoRecord(bilibili.WithAutomaticRequests(ctx, "live"))
+				_, _ = m.pollDouyinAutoRecord(site.WithAutomaticRequests(ctx, "live"))
 			}
 		}
 
@@ -752,7 +766,7 @@ func (m *Manager) ListRooms() []RoomState {
 			hydrateSessionPreviewFieldsLocked(&st, nil)
 		}
 		if st.QualityName == "" && st.Quality > 0 {
-			st.QualityName = bilibili.LiveQualityFallbackName(st.Quality)
+			st.QualityName = site.BilibiliLiveQualityFallbackName(st.Quality)
 		}
 		out = append(out, st)
 	}
@@ -763,7 +777,7 @@ func (m *Manager) ListRooms() []RoomState {
 		var st RoomState
 		m.hydrateBilibiliStateFromSessionLocked(&st, sess)
 		if st.QualityName == "" && st.Quality > 0 {
-			st.QualityName = bilibili.LiveQualityFallbackName(st.Quality)
+			st.QualityName = site.BilibiliLiveQualityFallbackName(st.Quality)
 		}
 		out = append(out, st)
 	}

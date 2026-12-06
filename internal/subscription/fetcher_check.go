@@ -10,7 +10,6 @@ import (
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 )
 
 func (m *Manager) checkAccountBySite(
@@ -188,6 +187,14 @@ func (m *Manager) checkSingleAccount(
 	if acc.Site != "" && acc.Site != "bilibili" {
 		return 0, 0, 0, false, nil
 	}
+	if m.client == nil {
+		return 0, 0, 0, false, &site.Error{
+			Site:     site.Bilibili,
+			Kind:     site.ErrKindAuthRequired,
+			Endpoint: "subscription:check",
+			Message:  "当前处于未登录状态，请先扫码或导入 Cookie 登录哔哩哔哩",
+		}
+	}
 	mid, _ := strconv.ParseInt(acc.UID, 10, 64)
 	if mid <= 0 {
 		mid = sub.Mid
@@ -201,7 +208,7 @@ func (m *Manager) checkSingleAccount(
 		vpage, vErr := m.client.UserVideos(ctx, mid, 1, 20, "pubdate", "")
 		if vErr != nil {
 			// If Scope=="both" and the test server only mocks UserDynamics, allow UserDynamics to proceed on 404.
-			if sub.Scope == "video" || bilibili.IsKind(vErr, bilibili.ErrKindRiskControl) || bilibili.IsKind(vErr, bilibili.ErrKindRateLimited) || bilibili.IsKind(vErr, bilibili.ErrKindAuthRequired) || bilibili.IsKind(vErr, bilibili.ErrKindNetwork) {
+			if sub.Scope == "video" || site.IsKind(vErr, site.ErrKindRiskControl) || site.IsKind(vErr, site.ErrKindRateLimited) || site.IsKind(vErr, site.ErrKindAuthRequired) || site.IsKind(vErr, site.ErrKindNetwork) {
 				return 0, 0, 0, false, vErr
 			}
 			if !checkDynamics {

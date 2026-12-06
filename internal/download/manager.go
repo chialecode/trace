@@ -18,7 +18,6 @@ import (
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/chialecode/trace/internal/site/bilibili"
 )
 
 // DefaultRangeChunkSize is the 8 MiB closed-interval segment size required by data-and-cache.md §2.4.
@@ -107,10 +106,10 @@ type Task struct {
 
 // VideoEnqueueRequest specifies a video (and optional page subset) to cache.
 type VideoEnqueueRequest struct {
-	BVID   string                `json:"bvid"`
-	Pages  []int                 `json:"pages,omitempty"` // 1-based page numbers; empty means all pages
-	Source string                `json:"source,omitempty"`
-	Detail *bilibili.VideoDetail `json:"-"`
+	BVID   string            `json:"bvid"`
+	Pages  []int             `json:"pages,omitempty"` // 1-based page numbers; empty means all pages
+	Source string            `json:"source,omitempty"`
+	Detail *site.VideoDetail `json:"-"`
 	// ForMid is the creator the video is cached for (the subscription, user
 	// page or cache queue). When that creator is a collaboration member but
 	// not the uploader, a new item is stored under their folder (DEC-056).
@@ -119,10 +118,10 @@ type VideoEnqueueRequest struct {
 
 // DynamicEnqueueRequest specifies a dynamic post to cache.
 type DynamicEnqueueRequest struct {
-	DynamicID         string                `json:"dynamicId"`
-	CacheLinkedVideos bool                  `json:"cacheLinkedVideos"`
-	Source            string                `json:"source,omitempty"`
-	Item              *bilibili.DynamicItem `json:"-"`
+	DynamicID         string            `json:"dynamicId"`
+	CacheLinkedVideos bool              `json:"cacheLinkedVideos"`
+	Source            string            `json:"source,omitempty"`
+	Item              *site.DynamicItem `json:"-"`
 }
 
 type keyedLock struct {
@@ -138,12 +137,12 @@ const (
 )
 
 type cachedBiliVideoDetail struct {
-	detail   bilibili.VideoDetail
+	detail   site.VideoDetail
 	storedAt time.Time
 }
 
 type cachedBiliDynamicItem struct {
-	item     bilibili.DynamicItem
+	item     site.DynamicItem
 	storedAt time.Time
 }
 
@@ -153,7 +152,7 @@ type biliPlayPlanKey struct {
 	optsSig string
 }
 
-func biliPlaySelectionSignature(opts bilibili.PlaySelectionOptions) string {
+func biliPlaySelectionSignature(opts site.PlaySelectionOptions) string {
 	targetQn := opts.TargetQn
 	if targetQn <= 0 {
 		targetQn = 127
@@ -194,7 +193,7 @@ func biliPlaySelectionSignature(opts bilibili.PlaySelectionOptions) string {
 }
 
 type cachedBiliPlayPlan struct {
-	plan     bilibili.PlayPlan
+	plan     site.PlayPlan
 	storedAt time.Time
 }
 
@@ -205,7 +204,7 @@ type Manager struct {
 	itemLocks          map[string]*keyedLock
 	db                 *sql.DB
 	lib                *library.Store
-	client             *bilibili.Client
+	client             site.VideoDownloadClient
 	dlSettings         settings.DownloadSettings
 	onTaskUpdate       func(Task)
 	onTaskBatchUpdate  func(action string, tasks []Task)
@@ -225,7 +224,7 @@ type Manager struct {
 
 	planners            map[site.ID]WorkPlanner
 	initialPlans        map[string]WorkDownloadPlan
-	supplementDetails   map[string]bilibili.VideoDetail
+	supplementDetails   map[string]site.VideoDetail
 	taskVideoDetails    map[string]cachedBiliVideoDetail
 	taskDynamicItems    map[string]cachedBiliDynamicItem
 	biliPlayPlans       map[biliPlayPlanKey]cachedBiliPlayPlan
@@ -264,14 +263,29 @@ func (m *Manager) isMigrationBlocked() bool {
 	return blocked
 }
 
+func (m *Manager) requireBiliAuth(endpoint string) error {
+	if m.client == nil {
+		return &site.Error{
+			Site:     site.Bilibili,
+			Kind:     site.ErrKindAuthRequired,
+			Endpoint: endpoint,
+			Message:  "当前处于未登录状态，请先扫码或导入 Cookie 登录哔哩哔哩",
+		}
+	}
+	return m.client.RequireAuth(endpoint)
+}
+
 // NewManager creates and initializes a download Manager backed by db.
 func NewManager(
 	db *sql.DB,
 	lib *library.Store,
-	client *bilibili.Client,
+	client site.VideoDownloadClient,
 	dlSettings settings.DownloadSettings,
 	onUpdate func(Task),
 ) (*Manager, error) {
+	if site.IsNilClient(client) {
+		client = nil
+	}
 	if dlSettings.MaxConcurrentTasks < 1 {
 		dlSettings.MaxConcurrentTasks = 2
 	}
@@ -983,7 +997,7 @@ func (m *Manager) ClearBilibiliPlayPlans() {
 
 // EnqueueVideo resolves video pages and enqueues download tasks (deduplicating active/queued tasks by site+kind+targetId+cid).
 func (m *Manager) EnqueueVideo(ctx context.Context, req VideoEnqueueRequest) ([]Task, error) {
-	if err := m.client.RequireAuth("download:video"); err != nil {
+	if err := m.requireBiliAuth("download:video"); err != nil {
 		return nil, err
 	}
 	if m.isMigrationBlocked() {
@@ -1011,7 +1025,7 @@ func (m *Manager) EnqueueVideo(ctx context.Context, req VideoEnqueueRequest) ([]
 		detail = &vd
 	}
 	if detail.IsUpowerLocked() {
-		upowerErr := bilibili.NewUpowerLockedError("/x/web-interface/wbi/view")
+		upowerErr := site.NewUpowerLockedError("/x/web-interface/wbi/view")
 		return nil, m.wrapDegradedIfLocalProtected(candKey, mode, upowerErr)
 	}
 
@@ -1041,7 +1055,7 @@ func (m *Manager) EnqueueVideo(ctx context.Context, req VideoEnqueueRequest) ([]
 	// target pages are staged, verified, and swapped atomically together.
 	if mode == ConflictResolveKeepBoth || mode == ConflictResolveUseRemote || forceOverwrite {
 		var selectedPages []int
-		var firstVP bilibili.VideoPage
+		var firstVP site.VideoPage
 		for _, vp := range detail.Pages {
 			if len(pageSet) > 0 && !pageSet[vp.Page] {
 				continue
@@ -1131,7 +1145,7 @@ func (m *Manager) EnqueueVideo(ctx context.Context, req VideoEnqueueRequest) ([]
 
 // EnqueueDynamic enqueues a dynamic post for local caching (and optionally its linked videos).
 func (m *Manager) EnqueueDynamic(ctx context.Context, req DynamicEnqueueRequest) (Task, error) {
-	if err := m.client.RequireAuth("download:dynamic"); err != nil {
+	if err := m.requireBiliAuth("download:dynamic"); err != nil {
 		return Task{}, err
 	}
 	if m.isMigrationBlocked() {
@@ -1163,9 +1177,9 @@ func (m *Manager) EnqueueDynamic(ctx context.Context, req DynamicEnqueueRequest)
 		if msg == "" {
 			msg = "充电专属动态：当前登录账号未开通该 UP 主充电权益，暂不支持缓存"
 		}
-		blockedErr := &bilibili.SiteError{
+		blockedErr := &site.Error{
 			Site:     site.Bilibili,
-			Kind:     bilibili.ErrKindForbidden,
+			Kind:     site.ErrKindForbidden,
 			Endpoint: "/x/polymer/web-dynamic/v1/detail",
 			Message:  msg,
 		}
@@ -1233,8 +1247,8 @@ func (m *Manager) CacheSupplementWithSource(ctx context.Context, bvid, source st
 // CacheSupplementWithDetail enqueues a supplement task while optionally passing
 // an already-fetched VideoDetail so executeSupplementTask skips a duplicate
 // VideoDetail call and only fetches per-part extras (DEC-096).
-func (m *Manager) CacheSupplementWithDetail(ctx context.Context, bvid, source string, detail *bilibili.VideoDetail) (Task, error) {
-	if err := m.client.RequireAuth("download:supplement"); err != nil {
+func (m *Manager) CacheSupplementWithDetail(ctx context.Context, bvid, source string, detail *site.VideoDetail) (Task, error) {
+	if err := m.requireBiliAuth("download:supplement"); err != nil {
 		return Task{}, err
 	}
 	if m.isMigrationBlocked() {
@@ -1289,37 +1303,37 @@ func (m *Manager) CacheSupplementWithDetail(ctx context.Context, bvid, source st
 	return t, nil
 }
 
-func (m *Manager) storeSupplementDetail(taskID string, detail bilibili.VideoDetail) {
+func (m *Manager) storeSupplementDetail(taskID string, detail site.VideoDetail) {
 	if taskID == "" {
 		return
 	}
 	m.mu.Lock()
 	if m.supplementDetails == nil {
-		m.supplementDetails = make(map[string]bilibili.VideoDetail)
+		m.supplementDetails = make(map[string]site.VideoDetail)
 	}
 	m.supplementDetails[taskID] = detail
 	m.mu.Unlock()
 }
 
-func (m *Manager) takeSupplementDetail(taskID string) (bilibili.VideoDetail, bool) {
+func (m *Manager) takeSupplementDetail(taskID string) (site.VideoDetail, bool) {
 	if taskID == "" {
-		return bilibili.VideoDetail{}, false
+		return site.VideoDetail{}, false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.supplementDetails == nil {
-		return bilibili.VideoDetail{}, false
+		return site.VideoDetail{}, false
 	}
 	d, ok := m.supplementDetails[taskID]
 	delete(m.supplementDetails, taskID)
 	return d, ok
 }
 
-func canReuseBilibiliVideoDetail(d bilibili.VideoDetail) bool {
+func canReuseBilibiliVideoDetail(d site.VideoDetail) bool {
 	return strings.TrimSpace(d.BVID) != "" && len(d.Pages) > 0 && strings.TrimSpace(d.CanonicalURL) != ""
 }
 
-func canReuseBilibiliDynamicItem(d bilibili.DynamicItem) bool {
+func canReuseBilibiliDynamicItem(d site.DynamicItem) bool {
 	if strings.TrimSpace(d.ID) == "" || d.Author.Mid <= 0 || d.Degraded || d.Blocked {
 		return false
 	}
@@ -1332,16 +1346,16 @@ func canReuseBilibiliDynamicItem(d bilibili.DynamicItem) bool {
 	return true
 }
 
-func cloneBilibiliDynamicItem(d bilibili.DynamicItem) bilibili.DynamicItem {
+func cloneBilibiliDynamicItem(d site.DynamicItem) site.DynamicItem {
 	cp := d
 	if len(d.Links) > 0 {
 		cp.Links = append([]site.TextLink(nil), d.Links...)
 	}
 	if len(d.Images) > 0 {
-		cp.Images = append([]bilibili.DynamicMedia(nil), d.Images...)
+		cp.Images = append([]site.DynamicMedia(nil), d.Images...)
 	}
 	if len(d.Videos) > 0 {
-		cp.Videos = append([]bilibili.DynamicVideoRef(nil), d.Videos...)
+		cp.Videos = append([]site.DynamicVideoRef(nil), d.Videos...)
 	}
 	if d.Card != nil {
 		cardCopy := *d.Card
@@ -1354,7 +1368,7 @@ func cloneBilibiliDynamicItem(d bilibili.DynamicItem) bilibili.DynamicItem {
 	return cp
 }
 
-func cloneBilibiliPlayPlan(p bilibili.PlayPlan) bilibili.PlayPlan {
+func cloneBilibiliPlayPlan(p site.PlayPlan) site.PlayPlan {
 	cp := p
 	if len(p.Video.URLs) > 0 {
 		cp.Video.URLs = append([]string(nil), p.Video.URLs...)
@@ -1390,7 +1404,7 @@ func (m *Manager) clearTaskCachedMetadataLocked(taskID string) {
 	delete(m.taskDynamicItems, taskID)
 }
 
-func (m *Manager) storeTaskVideoDetail(taskID string, detail bilibili.VideoDetail) {
+func (m *Manager) storeTaskVideoDetail(taskID string, detail site.VideoDetail) {
 	if taskID == "" {
 		return
 	}
@@ -1421,25 +1435,25 @@ func (m *Manager) storeTaskVideoDetail(taskID string, detail bilibili.VideoDetai
 	m.taskVideoDetails[taskID] = cachedBiliVideoDetail{detail: detail, storedAt: now}
 }
 
-func (m *Manager) takeTaskVideoDetail(taskID string) (bilibili.VideoDetail, bool) {
+func (m *Manager) takeTaskVideoDetail(taskID string) (site.VideoDetail, bool) {
 	if taskID == "" {
-		return bilibili.VideoDetail{}, false
+		return site.VideoDetail{}, false
 	}
 	now := time.Now()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.taskVideoDetails == nil {
-		return bilibili.VideoDetail{}, false
+		return site.VideoDetail{}, false
 	}
 	entry, ok := m.taskVideoDetails[taskID]
 	delete(m.taskVideoDetails, taskID)
 	if !ok || now.Sub(entry.storedAt) > taskMetadataCacheTTL {
-		return bilibili.VideoDetail{}, false
+		return site.VideoDetail{}, false
 	}
 	return entry.detail, true
 }
 
-func (m *Manager) storeTaskDynamicItem(taskID string, item bilibili.DynamicItem) {
+func (m *Manager) storeTaskDynamicItem(taskID string, item site.DynamicItem) {
 	if taskID == "" {
 		return
 	}
@@ -1471,20 +1485,20 @@ func (m *Manager) storeTaskDynamicItem(taskID string, item bilibili.DynamicItem)
 	m.taskDynamicItems[taskID] = cachedBiliDynamicItem{item: cloned, storedAt: now}
 }
 
-func (m *Manager) takeTaskDynamicItem(taskID string) (bilibili.DynamicItem, bool) {
+func (m *Manager) takeTaskDynamicItem(taskID string) (site.DynamicItem, bool) {
 	if taskID == "" {
-		return bilibili.DynamicItem{}, false
+		return site.DynamicItem{}, false
 	}
 	now := time.Now()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.taskDynamicItems == nil {
-		return bilibili.DynamicItem{}, false
+		return site.DynamicItem{}, false
 	}
 	entry, ok := m.taskDynamicItems[taskID]
 	delete(m.taskDynamicItems, taskID)
 	if !ok || now.Sub(entry.storedAt) > taskMetadataCacheTTL {
-		return bilibili.DynamicItem{}, false
+		return site.DynamicItem{}, false
 	}
 	return cloneBilibiliDynamicItem(entry.item), true
 }
@@ -1493,7 +1507,7 @@ func (m *Manager) takeTaskDynamicItem(taskID string) (bilibili.DynamicItem, bool
 // keyed by (bvid, cid, optsSignature) so a download/upgrade task scheduled right
 // after a live quality probe reuses the probed playurl without firing a duplicate
 // PlayURL request, while never serving stale stream options across settings changes.
-func (m *Manager) CacheBilibiliPlayPlan(bvid string, cid int64, opts bilibili.PlaySelectionOptions, plan *bilibili.PlayPlan) {
+func (m *Manager) CacheBilibiliPlayPlan(bvid string, cid int64, opts site.PlaySelectionOptions, plan *site.PlayPlan) {
 	if m == nil || plan == nil {
 		return
 	}
@@ -1532,22 +1546,22 @@ func (m *Manager) CacheBilibiliPlayPlan(bvid string, cid int64, opts bilibili.Pl
 	m.biliPlayPlans[key] = cachedBiliPlayPlan{plan: cloned, storedAt: now}
 }
 
-func (m *Manager) takeCachedBilibiliPlayPlan(bvid string, cid int64, opts bilibili.PlaySelectionOptions) (bilibili.PlayPlan, bool) {
+func (m *Manager) takeCachedBilibiliPlayPlan(bvid string, cid int64, opts site.PlaySelectionOptions) (site.PlayPlan, bool) {
 	bvid = strings.TrimSpace(bvid)
 	if bvid == "" || cid <= 0 {
-		return bilibili.PlayPlan{}, false
+		return site.PlayPlan{}, false
 	}
 	now := time.Now()
 	key := biliPlayPlanKey{bvid: bvid, cid: cid, optsSig: biliPlaySelectionSignature(opts)}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.biliPlayPlans == nil {
-		return bilibili.PlayPlan{}, false
+		return site.PlayPlan{}, false
 	}
 	entry, ok := m.biliPlayPlans[key]
 	delete(m.biliPlayPlans, key)
 	if !ok || now.Sub(entry.storedAt) > biliPlayPlanCacheTTL {
-		return bilibili.PlayPlan{}, false
+		return site.PlayPlan{}, false
 	}
 	return cloneBilibiliPlayPlan(entry.plan), true
 }
@@ -1572,7 +1586,7 @@ func (m *Manager) UpgradeWithSource(ctx context.Context, key, source string) (Ta
 
 	lowerKey := strings.ToLower(strings.TrimSpace(key))
 	if !strings.HasPrefix(lowerKey, "douyin:") && !strings.HasPrefix(lowerKey, "weibo:") && !strings.HasPrefix(lowerKey, "x:") {
-		if err := m.client.RequireAuth("download:upgrade"); err != nil {
+		if err := m.requireBiliAuth("download:upgrade"); err != nil {
 			return Task{}, err
 		}
 	}
@@ -1591,7 +1605,7 @@ func (m *Manager) UpgradeWithSource(ctx context.Context, key, source string) (Ta
 	}
 	switch siteID {
 	case site.Bilibili:
-		if err := m.client.RequireAuth("download:upgrade"); err != nil {
+		if err := m.requireBiliAuth("download:upgrade"); err != nil {
 			return Task{}, err
 		}
 	case site.Douyin, site.Weibo, site.X:
