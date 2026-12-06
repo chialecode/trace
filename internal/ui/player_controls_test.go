@@ -804,16 +804,27 @@ func TestPlayerFirstFrameSpaceTogglesPlaybackWithoutClosingBackdrop(t *testing.T
 
 	// 2. Full OpenPlayerOverlay path (openPlayerSegmentAt async load -> ready):
 	//    non-fullscreen first Space toggles pause without closing via mediaBackdrop.
-	app2, _, cleanup2 := newTestUIApp(t)
+	//    Use a frozen NullAudioSink clock so the 1s synthetic MP4 never reaches EOF
+	//    on slow -race runners, and attach SynthDecoder on platforms without a native
+	//    MP4 decoder (Linux CI) without overriding openPlayerSegmentAt's focusCanvas.
+	app2Base, _, cleanup2 := newTestUIApp(t)
 	defer cleanup2()
-	if _, err := app2.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
+	if _, err := app2Base.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
 		t.Fatal(err)
 	}
+	multiP, _ := seedMultiPAndLiveItems(t, app2Base)
+	sink2 := player.NewNullAudioSink()
+	fixedNow2 := time.Unix(1_700_000_000, 0)
+	sink2.NowFunc = func() time.Time { return fixedNow2 }
+	app2 := NewApp(app2Base.backend, sink2)
+	defer app2.Close()
 	app2.CompleteLogin()
-	multiP, _ := seedMultiPAndLiveItems(t, app2)
 	posted := make(chan func(), 16)
 	app2.dispatch = func(fn func()) { posted <- fn }
 	app2.OpenPlayerOverlay(multiP)
+	if !app2.PlayerOverlay.focusCanvas {
+		t.Fatal("openPlayerSegmentAt did not request initial focus on video canvas")
+	}
 
 	tt2 := ui.NewTester(app2.View, 1280, 860)
 	tt2.Frame()
@@ -826,14 +837,27 @@ func TestPlayerFirstFrameSpaceTogglesPlaybackWithoutClosingBackdrop(t *testing.T
 			t.Fatal("timed out waiting for OpenPlayerOverlay load")
 		}
 	}
+	if app2.PlayerOverlay.DecoderMissing || app2.PlayerOverlay.LoadError != "" {
+		// Linux headless CI has no native MP4 decoder; keep the exact focus established
+		// on frame 1 by openPlayerSegmentAt and attach a synthetic decoder to test Space.
+		if err := app2.player.LoadDecoder("synth-fallback.mp4", player.NewSynthDecoder(320, 180, 30*time.Second, 30)); err != nil {
+			t.Fatalf("LoadDecoder fallback: %v", err)
+		}
+		app2.PlayerOverlay.DecoderMissing = false
+		app2.PlayerOverlay.MissingReason = ""
+		app2.PlayerOverlay.LoadError = ""
+		app2.player.Play()
+	}
 	tt2.Frame()
-	wasPlaying := app2.player.IsPlaying()
+	if !app2.player.IsPlaying() {
+		t.Fatal("expected playback to be active after OpenPlayerOverlay")
+	}
 	tt2.Key(0, ui.KeySpace)
 	if !app2.PlayerOverlay.Open {
 		t.Fatal("pressing Space immediately after OpenPlayerOverlay closed the player")
 	}
-	if app2.player.IsPlaying() == wasPlaying {
-		t.Fatalf("Space after OpenPlayerOverlay did not toggle playback (was %v)", wasPlaying)
+	if app2.player.IsPlaying() {
+		t.Fatal("Space after OpenPlayerOverlay did not pause playback")
 	}
 }
 
