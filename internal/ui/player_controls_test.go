@@ -133,6 +133,21 @@ func seedMultiPAndLiveItems(t *testing.T, app *App) (multiP library.ItemMetadata
 
 func setupSynthPlayerOverlay(t *testing.T, app *App, dur time.Duration) {
 	t.Helper()
+	if app.player != nil {
+		_ = app.player.Close()
+	}
+	sink := player.NewNullAudioSink()
+	fixedNow := time.Unix(1_700_000_000, 0)
+	sink.NowFunc = func() time.Time { return fixedNow }
+	app.player = player.NewController(player.Options{
+		AudioSink:      sink,
+		Volume:         app.PlayerOverlay.Volume,
+		PlaybackRate:   app.effectiveBasePlaybackRate(),
+		DanmakuVisible: app.PlayerOverlay.DanmakuEnabled,
+		DanmakuOpacity: app.PlayerOverlay.DanmakuOpacity,
+		DanmakuArea:    0.5,
+		DanmakuDensity: playerDensityValue(app.PlayerOverlay.DanmakuDensity),
+	})
 	if err := app.player.LoadDecoder("synth.mp4", player.NewSynthDecoder(320, 180, dur, 30)); err != nil {
 		t.Fatalf("LoadDecoder: %v", err)
 	}
@@ -213,24 +228,26 @@ func TestPlayerMultiPAndLiveRecordingSegmentsClearDisplayAndSwitching(t *testing
 	app.CompleteLogin()
 	multiP, liveRec := seedMultiPAndLiveItems(t, app)
 
-	// Make async file-open callbacks apply synchronously inside Tester via dispatch.
-	var queued []func()
-	app.dispatch = func(fn func()) { queued = append(queued, fn) }
+	// Make async file-open callbacks apply synchronously inside Tester via a race-free channel.
+	posted := make(chan func(), 32)
+	app.dispatch = func(fn func()) { posted <- fn }
 	drain := func() {
-		deadline := time.Now().Add(3 * time.Second)
-		for app.PlayerOverlay.Loading && time.Now().Before(deadline) {
-			if len(queued) > 0 {
-				fn := queued[0]
-				queued = queued[1:]
+		deadline := time.After(5 * time.Second)
+		for app.PlayerOverlay.Loading {
+			select {
+			case fn := <-posted:
 				fn()
-			} else {
-				time.Sleep(10 * time.Millisecond)
+			case <-deadline:
+				t.Fatal("timed out waiting for player segment load")
 			}
 		}
-		for len(queued) > 0 {
-			fn := queued[0]
-			queued = queued[1:]
-			fn()
+		for {
+			select {
+			case fn := <-posted:
+				fn()
+			default:
+				return
+			}
 		}
 	}
 
@@ -430,10 +447,14 @@ func TestPlayerHoldRightKey3xBoostShortPressSeekRepeatFilterAndBlurRestore(t *te
 
 	// 3. Long hold (>=280ms) activates 3.0x even when controls have auto-hidden, filters OS key-repeats,
 	//    and release restores base speed 1.25x without seeking.
+	// Pause briefly while advancing 2.1s so headless Tester does not spin 130+ full 60fps invalidation
+	// frames under -race, then resume playback while keeping controls hidden.
+	app.player.Pause()
 	tt.Advance(2100 * time.Millisecond)
 	if !app.PlayerOverlay.ControlsHidden {
 		t.Fatal("expected player controls to auto-hide after inactivity")
 	}
+	app.player.Play()
 	posBeforeHold := app.player.Snapshot(640, 360).PositionSec
 
 	tt.KeyDown(ui.KeyRight)
@@ -713,6 +734,8 @@ func TestPlayerBottomToolbarAndPopoversNoOverflowAcrossResponsiveWidths(t *testi
 
 	for _, width := range []int{1280, 1000, 720} {
 		app.closePlayerPopovers()
+		app.PlayerOverlay.ControlsHidden = false
+		app.PlayerOverlay.LastActiveAt = time.Time{}
 		tt := ui.NewTester(app.View, width, 860)
 		tt.Frame()
 		panel, okP := tt.Find("播放层")
@@ -741,6 +764,8 @@ func TestPlayerBottomToolbarAndPopoversNoOverflowAcrossResponsiveWidths(t *testi
 			{func() { app.closePlayerPopovers(); app.PlayerOverlay.MoreMenuOpen = true }, "播放器更多面板"},
 		}
 		for _, p := range popovers {
+			app.PlayerOverlay.ControlsHidden = false
+			app.PlayerOverlay.LastActiveAt = time.Time{}
 			p.openFn()
 			tt.Frame()
 			r, ok := tt.Find(p.label)
