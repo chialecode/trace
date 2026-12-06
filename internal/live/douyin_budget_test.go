@@ -20,6 +20,7 @@ import (
 // further account, not with a share of a fixed hourly budget. An account newly
 // linked to an auto-record subscription is checked in the next round.
 func TestDouyinLiveChecksPacedThroughRound(t *testing.T) {
+	t.Parallel()
 	mgr, _, subMgr, _, _ := setupLiveTestHarness(t, http.NewServeMux())
 	provider := newFakeDouyinLiveProvider()
 	mgr.RegisterSiteProvider(provider)
@@ -113,6 +114,7 @@ func TestDouyinLiveChecksPacedThroughRound(t *testing.T) {
 }
 
 func TestDouyinLiveGapJitterBounds(t *testing.T) {
+	t.Parallel()
 	base := time.Minute
 	maxAllowed := base + time.Duration(float64(base)*0.35) + time.Nanosecond
 	seen := make(map[time.Duration]bool)
@@ -150,6 +152,7 @@ func (p *combinedFakeDouyinProvider) SelectLiveStreamWithStatus(_ context.Contex
 }
 
 func TestDouyinLiveAutoRecordStartAndReconnectDeduplicatesEnterRoom(t *testing.T) {
+	t.Parallel()
 	flvBytes := buildSyntheticFLVBytes(t, "avc", 8)
 	var flvHits atomic.Int32
 	var releaseSecondStream sync.WaitGroup

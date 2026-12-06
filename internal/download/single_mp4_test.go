@@ -182,6 +182,7 @@ func extractAllTrackChunkPayloads(t *testing.T, raw []byte) [][][]byte {
 }
 
 func TestSingleMP4RelocateMoovBeforeMdatWithoutElstAndVerifySamples(t *testing.T) {
+	t.Parallel()
 	origBytes := buildProgressiveWithoutElst(t, true, true, 0)
 	origSamples := extractAllTrackChunkPayloads(t, origBytes)
 
@@ -236,6 +237,7 @@ func TestSingleMP4RelocateMoovBeforeMdatWithoutElstAndVerifySamples(t *testing.T
 }
 
 func TestSingleMP4BoundedMemoryRelocationAndFailurePreservesOriginal(t *testing.T) {
+	t.Parallel()
 	// Create an ~16 MiB mdat-before-moov MP4 on disk and verify relocation streams on disk
 	// without allocating an in-memory copy of mdat.
 	const padBytes = 16 * 1024 * 1024
@@ -297,6 +299,7 @@ func TestSingleMP4BoundedMemoryRelocationAndFailurePreservesOriginal(t *testing.
 }
 
 func TestSingleMP4StcoToCo64UpgradeNear4GiBBoundary(t *testing.T) {
+	t.Parallel()
 	// Exercise relocateMoovOnDisk's >4 GiB stco -> co64 upgrade path using a sparse file
 	// on disk without hashing 4 GiB.
 	dir := t.TempDir()
@@ -377,6 +380,7 @@ func TestSingleMP4StcoToCo64UpgradeNear4GiBBoundary(t *testing.T) {
 }
 
 func TestSingleMP4MoovFirstFastPathDoesNotRewriteFile(t *testing.T) {
+	t.Parallel()
 	// Video-only progressive MP4 (e.g. Douyin live-photo motion clip) with moov already before mdat and no elst.
 	moovFirst := buildProgressiveWithoutElst(t, false, false, 0)
 	path := filepath.Join(t.TempDir(), "01_live.mp4")
@@ -405,6 +409,7 @@ func TestSingleMP4MoovFirstFastPathDoesNotRewriteFile(t *testing.T) {
 }
 
 func TestSingleMP4RejectsNoVideoDurationDiffAndEncryptedCENC(t *testing.T) {
+	t.Parallel()
 	// 1. Duration mismatch > 2s rejected.
 	t.Run("DurationDiffOver2sRejected", func(t *testing.T) {
 		raw := buildProgressiveWithoutElst(t, true, false, 0) // ~2.0s actual
@@ -580,6 +585,7 @@ func buildProgressiveWithDuration(t *testing.T, videoFrames int, fps int, withAu
 }
 
 func TestSingleMP4PositiveDurationDriftAndElstPresentation(t *testing.T) {
+	t.Parallel()
 	t.Run("PositiveDrift3Point5sPasses", func(t *testing.T) {
 		raw := buildProgressiveWithDuration(t, 165, 30, true, 0) // 5.5s actual
 		path := filepath.Join(t.TempDir(), "positive-drift.mp4")

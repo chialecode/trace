@@ -50,6 +50,7 @@ func setupAct030Root(t *testing.T, rawCookie string, videoMid, dynamicMid int64)
 }
 
 func TestAct030LimitsAndFailClosedAllowlist(t *testing.T) {
+	t.Parallel()
 	sum := 0
 	for _, n := range act030Limits {
 		sum += n
@@ -102,6 +103,7 @@ func TestAct030LimitsAndFailClosedAllowlist(t *testing.T) {
 }
 
 func TestAct030HappyPathZeroLeakAndQuotaCap(t *testing.T) {
+	t.Parallel()
 	const (
 		rawCookie    = "SESSDATA=synth_bili_sess_act030_secret; bili_jct=synth_bili_jct_act030; DedeUserID=55667788"
 		videoMid     = int64(23456789)
@@ -373,6 +375,7 @@ func TestAct030HappyPathZeroLeakAndQuotaCap(t *testing.T) {
 }
 
 func TestAct030ImmediateStopOnHTTP412AndRiskCode352(t *testing.T) {
+	t.Parallel()
 	const (
 		rawCookie  = "SESSDATA=synth_bili_sess_stop; bili_jct=synth_bili_jct_stop; DedeUserID=55667799"
 		videoMid   = int64(23456781)

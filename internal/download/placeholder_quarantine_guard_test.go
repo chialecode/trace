@@ -63,6 +63,7 @@ func findQuarantineDirs(t *testing.T, itemDir string) []string {
 // NOT match Signal 3 and MUST survive auto-completion untouched even if the
 // remote origin returns 404.
 func TestPlaceholderSignal3DoesNotTouchNonWeiboOrWeiboGIFSlot(t *testing.T) {
+	t.Parallel()
 	gray480GIF := syntheticWeiboPlaceholderGIF480x360(t)
 	graySum := sha256.Sum256(gray480GIF)
 	graySHA := hex.EncodeToString(graySum[:])
@@ -676,6 +677,7 @@ func TestPlaceholderQuarantineRestoresOnRefetchFailureAndNeverDeletes(t *testing
 // a missing record in item.json, the slot remains retryable (NeedsCompletion == true)
 // and recovers via DEC-075 public CDN cache fallback when origin still returns 404/placeholder.
 func TestStockSelfHealPreviouslyMissingSlotRetriesAndRecoversViaCDNFallback(t *testing.T) {
+	t.Parallel()
 	placeholderGIF := syntheticWeiboPlaceholderGIF480x360(t)
 	recoveredPNG := buildQuarantineTestPNG(t, 640, 480)
 
@@ -784,6 +786,7 @@ func TestStockSelfHealPreviouslyMissingSlotRetriesAndRecoversViaCDNFallback(t *t
 }
 
 func TestPreserveValidPreviousImagesDoesNotResurrectGIFReplacedByMP4(t *testing.T) {
+	t.Parallel()
 	itemDir := t.TempDir()
 	stageDir := filepath.Join(itemDir, ".trace-stage-test-gif-mp4")
 	if err := os.MkdirAll(filepath.Join(itemDir, "images"), 0o755); err != nil {

@@ -101,6 +101,7 @@ func seedWeiboStaticItemForBackfill(t *testing.T, b *Backend, uid, mid, picID st
 }
 
 func TestBackfillSummaryZeroNetworkAndCounts(t *testing.T) {
+	t.Parallel()
 	loc := testLocations(t)
 	b, err := NewBackend(Options{
 		Locations:        loc,
@@ -181,6 +182,7 @@ func TestBackfillSummaryZeroNetworkAndCounts(t *testing.T) {
 }
 
 func TestFullCacheLinkageWeiboNoWMAndLegacyLinks(t *testing.T) {
+	t.Parallel()
 	clock := newFakeQueueClock(time.Date(2026, 11, 26, 8, 0, 0, 0, time.UTC))
 	b := newBatchTestBackend(t, clock)
 
@@ -242,6 +244,7 @@ func TestFullCacheLinkageWeiboNoWMAndLegacyLinks(t *testing.T) {
 }
 
 func TestWeiboBackfillQueueThreeTierFastCDNQuotaAndRestartRecovery(t *testing.T) {
+	t.Parallel()
 	orig1 := makeServiceTestJPEG(t, 44, 34, color.RGBA{R: 200, G: 60, B: 40, A: 255})
 	nowm1 := makeServiceTestJPEG(t, 30, 22, color.RGBA{R: 30, G: 160, B: 220, A: 255})
 	nowmC1 := makeServiceTestJPEG(t, 32, 24, color.RGBA{R: 60, G: 190, B: 90, A: 255})
@@ -613,6 +616,7 @@ func TestWeiboBackfillQueueThreeTierFastCDNQuotaAndRestartRecovery(t *testing.T)
 }
 
 func TestServiceForceRecacheItemOverwriteAndGuards(t *testing.T) {
+	t.Parallel()
 	v1Img := makeServiceTestJPEG(t, 40, 30, color.RGBA{R: 220, G: 50, B: 50, A: 255})
 	v2Img := makeServiceTestJPEG(t, 44, 34, color.RGBA{R: 40, G: 180, B: 220, A: 255})
 	v2NoWM := makeServiceTestJPEG(t, 28, 20, color.RGBA{R: 50, G: 210, B: 100, A: 255})
@@ -764,6 +768,7 @@ func TestServiceForceRecacheItemOverwriteAndGuards(t *testing.T) {
 }
 
 func TestBackfillTierC1MultiPageMissAndErrorUseSlowAPIPacing(t *testing.T) {
+	t.Parallel()
 	orig1 := makeServiceTestJPEG(t, 40, 30, color.RGBA{R: 200, G: 60, B: 40, A: 255})
 	nowm1 := makeServiceTestJPEG(t, 28, 20, color.RGBA{R: 30, G: 160, B: 220, A: 255})
 
@@ -925,6 +930,7 @@ func TestBackfillTierC1MultiPageMissAndErrorUseSlowAPIPacing(t *testing.T) {
 }
 
 func TestBackfillStorageErrorPausesQueueAndPreservesPendingItem(t *testing.T) {
+	t.Parallel()
 	orig1 := makeServiceTestJPEG(t, 40, 30, color.RGBA{R: 180, G: 70, B: 40, A: 255})
 	nowm1 := makeServiceTestJPEG(t, 28, 20, color.RGBA{R: 40, G: 180, B: 220, A: 255})
 
@@ -1023,6 +1029,7 @@ func TestBackfillStorageErrorPausesQueueAndPreservesPendingItem(t *testing.T) {
 }
 
 func TestFullCacheLegacyLinkInspectionNoDeadlockWithSyncSubscriber(t *testing.T) {
+	t.Parallel()
 	const (
 		uid = "100001"
 		mid = "5099000000000010"

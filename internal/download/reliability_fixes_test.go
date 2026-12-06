@@ -18,6 +18,7 @@ import (
 )
 
 func TestDownloadRangeRefreshesOnZeroByteNetworkDeadMirror(t *testing.T) {
+	t.Parallel()
 	payload := bytes.Repeat([]byte("synthetic-media-payload-"), 256)
 
 	var deadHits atomic.Int32
@@ -99,6 +100,7 @@ func TestDownloadRangeRefreshesOnZeroByteNetworkDeadMirror(t *testing.T) {
 }
 
 func TestDownloadRangeSkipsDuplicateAttemptOnIdentical404Refresh(t *testing.T) {
+	t.Parallel()
 	payload := []byte("synthetic-image-payload")
 	var notFoundHits atomic.Int32
 	var freshHits atomic.Int32
@@ -192,6 +194,7 @@ func TestDownloadRangeSkipsDuplicateAttemptOnIdentical404Refresh(t *testing.T) {
 }
 
 func TestDownloadRangeDoesNotRefreshAfterPartialNetworkProgress(t *testing.T) {
+	t.Parallel()
 	payload := bytes.Repeat([]byte("A"), 4096)
 	var reqCount atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -246,6 +249,7 @@ func TestDownloadRangeDoesNotRefreshAfterPartialNetworkProgress(t *testing.T) {
 }
 
 func TestDownloadRangeZeroByteNetworkPreservesErrWhenRefreshUnavailable(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
@@ -283,6 +287,7 @@ func TestDownloadRangeZeroByteNetworkPreservesErrWhenRefreshUnavailable(t *testi
 }
 
 func TestEnqueueSingleTaskSupersedesPriorFailedAndPartialRows(t *testing.T) {
+	t.Parallel()
 	mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
 
 	itemDir := t.TempDir()

@@ -10,6 +10,7 @@ import (
 // DEC-057: 录制异常 "删除记录" deletes a finished session's incidents and
 // keeps the recording; a session still recording is refused.
 func TestClearLiveIncidentsKeepsTheRecording(t *testing.T) {
+	t.Parallel()
 	b, err := NewBackend(Options{Locations: testLocations(t), Desktop: NewMockDesktop(), DisableBgWorkers: true})
 	if err != nil {
 		t.Fatal(err)

@@ -22,6 +22,7 @@ import (
 )
 
 func TestExpiredImagesRecoverViaPublicCDNCacheWithoutLeakingSecrets(t *testing.T) {
+	t.Parallel()
 	placeholderGIF := syntheticWeiboPlaceholderGIF480x360(t)
 	recoveredPNG := syntheticPNGMini()
 	recoveredJPEG := syntheticJPEGMini()
@@ -341,6 +342,7 @@ func TestExpiredImagesRecoverViaPublicCDNCacheWithoutLeakingSecrets(t *testing.T
 }
 
 func TestValidCachedImagesNeverOverwrittenByExpiredOrDeletedReCache(t *testing.T) {
+	t.Parallel()
 	placeholderGIF := syntheticWeiboPlaceholderGIF480x360(t)
 	origJPG := append([]byte(nil), syntheticJPEGMini()...)
 	origPNG := append([]byte(nil), syntheticPNGMini()...)

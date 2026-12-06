@@ -30,7 +30,7 @@ func git(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid")
+	cmd.Env = append(build.CleanGitEnv(os.Environ()), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid")
 	appdirs.SetSubprocessQuiet(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -505,5 +505,45 @@ func TestReleaseFailsWhenOthersChangedInRehearsal(t *testing.T) {
 	}
 	if saved.Status != "failed" || saved.OthersSame {
 		t.Fatalf("saved rehearsal.json = %+v, want failed with OthersSame=false", saved)
+	}
+}
+
+// Regression for LESSONS.md (git worktree pre-push GIT_DIR inheritance):
+// temporary repo git operations in tests and build.Git must ignore outer
+// GIT_DIR / GIT_WORK_TREE variables injected by git hooks.
+func TestGitIgnoresOuterHookGitDir(t *testing.T) {
+	outerRepo := t.TempDir()
+	git(t, outerRepo, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(outerRepo, "README.md"), []byte("outer\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, outerRepo, "add", ".")
+	git(t, outerRepo, "commit", "-q", "-m", "outer")
+	outerBefore := git(t, outerRepo, "rev-parse", "HEAD")
+
+	t.Setenv("GIT_DIR", filepath.Join(outerRepo, ".git"))
+	t.Setenv("GIT_WORK_TREE", outerRepo)
+
+	pub, _ := testKey(t)
+	innerRepo := newRepo(t, pub)
+	git(t, innerRepo, "tag", "v0.1.1")
+
+	tags, err := build.LocalTags(innerRepo)
+	if err != nil {
+		t.Fatalf("build.LocalTags(innerRepo): %v", err)
+	}
+	if len(tags) != 1 || tags[0] != "v0.1.1" {
+		t.Fatalf("inner tags = %v, want [v0.1.1]", tags)
+	}
+	outerAfter := git(t, outerRepo, "rev-parse", "HEAD")
+	if outerAfter != outerBefore {
+		t.Fatalf("outer HEAD changed from %s to %s", outerBefore, outerAfter)
+	}
+	outerTags, err := build.LocalTags(outerRepo)
+	if err != nil {
+		t.Fatalf("build.LocalTags(outerRepo): %v", err)
+	}
+	if len(outerTags) != 0 {
+		t.Fatalf("outer repo polluted with tags %v", outerTags)
 	}
 }

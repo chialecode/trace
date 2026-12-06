@@ -67,6 +67,7 @@ func overlappingLiveFMP4(t *testing.T) []byte {
 }
 
 func TestFinalizeLivePartTrimsSubFrameFragmentOverlap(t *testing.T) {
+	t.Parallel()
 	raw := overlappingLiveFMP4(t)
 	// mp4ff alone rejects this overlap, which left real recordings as ".part".
 	parsed, err := mp4.DecodeFile(bytes.NewReader(raw), mp4.WithDecodeFlags(mp4.DecStartOnMoof))
@@ -93,6 +94,7 @@ func TestFinalizeLivePartTrimsSubFrameFragmentOverlap(t *testing.T) {
 // A segment whose final name holds raw fragments (a ".part" renamed by hand,
 // then accepted by an older recovery with no duration) is converted at start.
 func TestRecoveryConvertsUnconvertedSegmentUnderFinalName(t *testing.T) {
+	t.Parallel()
 	mgr, lib, _ := regressionRecorder(t, http.NotFoundHandler())
 	session := regressionLiveSession(t, lib)
 	raw := overlappingLiveFMP4(t)

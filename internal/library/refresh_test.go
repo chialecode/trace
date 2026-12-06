@@ -12,6 +12,7 @@ import (
 // a deleted folder leaves the index, a deleted file marks its item — and a
 // second refresh with nothing new reports nothing.
 func TestRefreshIndexReportsFilesDeletedOutsideTrace(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {

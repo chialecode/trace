@@ -35,6 +35,7 @@ var (
 )
 
 func TestXRateLimitErrorCrossPackageSeams(t *testing.T) {
+	t.Parallel()
 	resetAt := time.Now().Add(9 * time.Minute).Truncate(time.Second)
 
 	localWrapped := &site.Error{

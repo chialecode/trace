@@ -18,6 +18,7 @@ import (
 // video it carries goes there too (not under the uploader), recorded as
 // forwarded content for the media library's "转发" filter.
 func TestForwardIsStoredInForwarderFolderApartFromOwnPosts(t *testing.T) {
+	t.Parallel()
 	vBytes, _ := BuildSyntheticVideoM4S(10, 30)
 	aBytes, _ := BuildSyntheticAudioM4S(15)
 	var srvURL string
@@ -134,6 +135,7 @@ func samePath(a, b string) bool {
 // uploader goes under that member's folder; anyone else's request (or no
 // creator) keeps the uploader's folder.
 func TestCollaborationVideoIsStoredUnderTheMemberItWasCachedFor(t *testing.T) {
+	t.Parallel()
 	mgr, lib, _ := setupDownloadEnv(t, http.NewServeMux(), 1)
 	detail := &bilibili.VideoDetail{
 		BVID:   "BV1co411w7KC",
@@ -174,6 +176,7 @@ func TestCollaborationVideoIsStoredUnderTheMemberItWasCachedFor(t *testing.T) {
 }
 
 func TestDedupeDynamicMediaKeepsOrder(t *testing.T) {
+	t.Parallel()
 	imgs := dedupeDynamicImages([]bilibili.DynamicMedia{{URL: "a"}, {URL: "b"}, {URL: "a"}})
 	if len(imgs) != 2 || imgs[0].URL != "a" || imgs[1].URL != "b" {
 		t.Fatalf("images = %+v", imgs)

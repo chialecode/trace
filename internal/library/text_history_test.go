@@ -11,6 +11,7 @@ import (
 )
 
 func TestRecordTextHistoryOnUpdateMonotonicRules(t *testing.T) {
+	t.Parallel()
 	t1 := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
 	t2 := t1.Add(1 * time.Hour)
 	t3 := t1.Add(2 * time.Hour)
@@ -131,6 +132,7 @@ func TestRecordTextHistoryOnUpdateMonotonicRules(t *testing.T) {
 }
 
 func TestTextHistorySanitizeMergeArchiveAndPortableRoundTrip(t *testing.T) {
+	t.Parallel()
 	store, cacheDir := openTestLibraryStore(t)
 	dir := filepath.Join(cacheDir, "bilibili", "1001", "videos", "BV1RoundTrip1")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -248,6 +250,7 @@ func TestTextHistorySanitizeMergeArchiveAndPortableRoundTrip(t *testing.T) {
 }
 
 func TestAppendBackfilledTextRevisionPublicURLAndCap(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 5, 16, 0, 0, 0, time.UTC)
 
 	// 1. Unchanged desc containing public https:// URL + trailing prose must NOT fabricate history.

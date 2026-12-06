@@ -26,6 +26,7 @@ type dec089RTFunc func(*http.Request) (*http.Response, error)
 func (f dec089RTFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestWeiboDedicatedQueuePacingAndQuotaCooldown(t *testing.T) {
+	t.Parallel()
 	m, _, err := newCacheQueueManager(nil, "", nil, func(int) int { return 0 }, nil)
 	if err != nil {
 		t.Fatalf("newCacheQueueManager: %v", err)
@@ -78,6 +79,7 @@ func TestWeiboDedicatedQueuePacingAndQuotaCooldown(t *testing.T) {
 }
 
 func TestWeiboSingleAccountUncertainEmptyAndMutedDoNotTripSiteBackoff(t *testing.T) {
+	t.Parallel()
 	const (
 		uidMuted     = "500000071"
 		uidUncertain = "500000072"
@@ -198,6 +200,7 @@ func TestWeiboSingleAccountUncertainEmptyAndMutedDoNotTripSiteBackoff(t *testing
 }
 
 func TestWeiboBackfillTierBIsolatedFromJSONAPIBackoffAndOptional418(t *testing.T) {
+	t.Parallel()
 	pngBytes := []byte{
 		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
 		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -325,6 +328,7 @@ func TestWeiboBackfillTierBIsolatedFromJSONAPIBackoffAndOptional418(t *testing.T
 }
 
 func TestManualProbeRecoveryAcrossOpenLinkQueueAndSettings(t *testing.T) {
+	t.Parallel()
 	h := newWeiboThreeSiteHarness(t, func(o *Options) {
 		o.CacheQueuePacing = fastTestQueuePacing()
 	})
@@ -412,6 +416,7 @@ func TestManualProbeRecoveryAcrossOpenLinkQueueAndSettings(t *testing.T) {
 }
 
 func TestXBackoffClearedBySettingsProbeUnblocksAutoUserTweets(t *testing.T) {
+	t.Parallel()
 	fixedNow := time.Unix(1795327200, 0).UTC()
 	futureReset := fixedNow.Add(15 * time.Minute).Unix()
 
@@ -485,6 +490,7 @@ func TestXBackoffClearedBySettingsProbeUnblocksAutoUserTweets(t *testing.T) {
 }
 
 func TestXBufferedListPlanQueueRetryProbesRealDownloadBeforeClearingBackoff(t *testing.T) {
+	t.Parallel()
 	clk := newFakeQueueClock(time.Now().UTC().Truncate(time.Second))
 	h := newXServiceTestHarness(t, func(o *Options) {
 		o.CacheQueueClock = clk
@@ -641,6 +647,7 @@ func TestXBufferedListPlanQueueRetryProbesRealDownloadBeforeClearingBackoff(t *t
 // hands off to Phase B, Phase B must NOT fire a duplicate ResumeManualProbe (which
 // would lose initialPlans and trigger an unintended TweetDetail request).
 func TestXBufferedListPlanFastFailingProbeDoesNotDoubleProbeOrFetchTweetDetail(t *testing.T) {
+	t.Parallel()
 	clk := newFakeQueueClock(time.Now().UTC().Truncate(time.Second))
 	h := newXServiceTestHarness(t, func(o *Options) {
 		o.CacheQueueClock = clk
@@ -756,6 +763,7 @@ func TestXBufferedListPlanFastFailingProbeDoesNotDoubleProbeOrFetchTweetDetail(t
 }
 
 func TestManualCacheXPostDuringRateLimitBackoffUsesManualProbe(t *testing.T) {
+	t.Parallel()
 	fixedNow := time.Unix(1795327200, 0).UTC()
 	futureReset := fixedNow.Add(15 * time.Minute).Unix()
 

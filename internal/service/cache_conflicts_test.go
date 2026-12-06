@@ -51,6 +51,7 @@ func writeVerifiedLocalFile(t *testing.T, dir, rel string, data []byte, role str
 }
 
 func TestCacheConflictsSchemaGuardCorruptRecoveryAndRemoteExclusion(t *testing.T) {
+	t.Parallel()
 	// 1. version > 1 in cache-conflicts.json is refused by GuardDataSchemas without modifying the file.
 	locNewer := testLocations(t)
 	if err := os.MkdirAll(locNewer.DataDir, 0o700); err != nil {
@@ -138,6 +139,7 @@ func TestCacheConflictsSchemaGuardCorruptRecoveryAndRemoteExclusion(t *testing.T
 }
 
 func TestCacheConflictsPrivacySentinelTripwireAndIgnoredRevisions(t *testing.T) {
+	t.Parallel()
 	clock := newFakeQueueClock(time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC))
 	b := newBatchTestBackend(t, clock)
 	ctx := context.Background()
@@ -259,6 +261,7 @@ func TestCacheConflictsPrivacySentinelTripwireAndIgnoredRevisions(t *testing.T) 
 }
 
 func TestDouyinWorkPlanCacheAndFourSiteListDiffZeroExtraRequests(t *testing.T) {
+	t.Parallel()
 	clock := newFakeQueueClock(time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC))
 	thumbPNG := historyThumbnailPNG(t, 48, 48)
 	mp4Bytes := synthWeiboMP4Bytes(t)
@@ -650,6 +653,7 @@ func TestDouyinWorkPlanCacheAndFourSiteListDiffZeroExtraRequests(t *testing.T) {
 }
 
 func TestBilibiliVideosThreeGateCooldownAndConflictResolution(t *testing.T) {
+	t.Parallel()
 	nowStart := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
 	clock := newFakeQueueClock(nowStart)
 
@@ -1016,6 +1020,7 @@ func TestBilibiliVideosThreeGateCooldownAndConflictResolution(t *testing.T) {
 }
 
 func TestLegacyInlineURLConflictNormalizationAndAutoResolution(t *testing.T) {
+	t.Parallel()
 	const (
 		cid    = "100808c9a1f5c18abbfc31cecd32f45a14ddc1"
 		oriURL = "sinaweibo://pageinfo?containerid=" + cid + "&extparam=合成超话%23tabbar_follow%3D5012"

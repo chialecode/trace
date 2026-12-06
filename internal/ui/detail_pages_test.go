@@ -44,7 +44,7 @@ func nextPosted(t *testing.T, posted chan func()) func() {
 	select {
 	case fn := <-posted:
 		return fn
-	case <-time.After(2 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("background work did not finish")
 		return nil
 	}

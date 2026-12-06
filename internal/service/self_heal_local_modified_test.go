@@ -19,6 +19,7 @@ import (
 )
 
 func TestStartupSelfHealHashMismatchLocalModifiedV1(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	dataDir := filepath.Join(tmp, "data")
 	cacheDir := filepath.Join(tmp, "cache")

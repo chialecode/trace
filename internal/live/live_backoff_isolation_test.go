@@ -12,6 +12,7 @@ import (
 )
 
 func TestLiveManagerStopIsolatesLiveBackoffFromNonLiveBackoff(t *testing.T) {
+	t.Parallel()
 	liveMgr, _, subMgr, _, _ := setupLiveTestHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {

@@ -233,6 +233,7 @@ func newBatchTestBackend(t *testing.T, clock *fakeQueueClock) *Backend {
 // sent for them), while pacing uncached items one by one until list exhaustion. An ordinary failure
 // already sent site requests, so it is counted as skipped and still waits the normal gap.
 func TestCacheQueueSkipsCachedDuplicatesAndOrdinaryItemErrors(t *testing.T) {
+	t.Parallel()
 	clock := newFakeQueueClock(time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC))
 	b := newBatchTestBackend(t, clock)
 
@@ -340,6 +341,7 @@ func TestCacheQueueSkipsCachedDuplicatesAndOrdinaryItemErrors(t *testing.T) {
 }
 
 func TestEnqueueCacheQueueValidatesRequestAndLoadedList(t *testing.T) {
+	t.Parallel()
 	clock := newFakeQueueClock(time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC))
 	b := newBatchTestBackend(t, clock)
 	ctx := context.Background()
@@ -406,6 +408,7 @@ func TestEnqueueCacheQueueValidatesRequestAndLoadedList(t *testing.T) {
 }
 
 func TestDynamicQueueCandidateSkipsLiveRcmd(t *testing.T) {
+	t.Parallel()
 	clock := newFakeQueueClock(time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC))
 	b := newBatchTestBackend(t, clock)
 

@@ -242,7 +242,6 @@ func writeJSONWithRateLimit(w http.ResponseWriter, payload any) {
 
 func setupAct024MockEnv(t *testing.T, opts act024MockOpts) *act024MockEnv {
 	t.Helper()
-	t.Setenv("TRACE_TEST_X_COOKIE_FILE", "")
 	if opts.targetMode == "" {
 		opts.targetMode = "full"
 	}
@@ -890,6 +889,7 @@ func fixedAct024TxIDOpts() []x.TxIDOption {
 }
 
 func TestAct024PreExistingLedgerPreservedAndOverBudgetBlocked(t *testing.T) {
+	t.Parallel()
 	sum := 0
 	for _, v := range act024APILimits {
 		sum += v
@@ -1141,6 +1141,7 @@ func TestAct024PreExistingLedgerPreservedAndOverBudgetBlocked(t *testing.T) {
 }
 
 func TestAct024StopConditionsHaltImmediatelyWithZeroFurtherRequests(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		wantStop  string
@@ -1287,6 +1288,7 @@ func TestAct024StopConditionsHaltImmediatelyWithZeroFurtherRequests(t *testing.T
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			env := setupAct024MockEnv(t, act024MockOpts{preUsedLogin: 1})
 			var stopTripped atomic.Bool
 			var hitsAfterStop atomic.Int64
@@ -1314,14 +1316,15 @@ func TestAct024StopConditionsHaltImmediatelyWithZeroFurtherRequests(t *testing.T
 
 			outPath := filepath.Join(env.rootDir, "artifacts", "site-check", "act024-"+tc.name+".json")
 			rc, err := runAct024(context.Background(), act024Config{
-				RootDir:        env.rootDir,
-				OutPath:        outPath,
-				MinSpacing:     -1,
-				JitterMax:      -1,
-				Endpoints:      env.endpoints,
-				AssetTransport: env.assetRT,
-				AllowLocalhost: true,
-				TxIDOptions:    fixedAct024TxIDOpts(),
+				RootDir:         env.rootDir,
+				OutPath:         outPath,
+				MinSpacing:      -1,
+				JitterMax:       -1,
+				Endpoints:       env.endpoints,
+				AssetTransport:  env.assetRT,
+				AllowLocalhost:  true,
+				IgnoreEnvCookie: true,
+				TxIDOptions:     fixedAct024TxIDOpts(),
 			})
 			if err == nil || rc.Passed {
 				t.Fatalf("%s: expected stopped/failed run, got err=%v passed=%v", tc.name, err, rc.Passed)
@@ -1353,6 +1356,7 @@ func TestAct024StopConditionsHaltImmediatelyWithZeroFurtherRequests(t *testing.T
 }
 
 func TestAct024EndToEndSyntheticRunFormalCacheAndSecretScan(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		useVite        bool
@@ -1362,6 +1366,7 @@ func TestAct024EndToEndSyntheticRunFormalCacheAndSecretScan(t *testing.T) {
 		{"vite_5posts_preflight_and_formal_cache", true, "vite"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			env := setupAct024MockEnv(t, act024MockOpts{
 				preUsedLogin:    1,
 				useVite:         tc.useVite,
@@ -1371,14 +1376,15 @@ func TestAct024EndToEndSyntheticRunFormalCacheAndSecretScan(t *testing.T) {
 			outPath := filepath.Join(env.rootDir, "artifacts", "site-check", "act024.json")
 
 			rc, err := runAct024(context.Background(), act024Config{
-				RootDir:        env.rootDir,
-				OutPath:        outPath,
-				MinSpacing:     -1,
-				JitterMax:      -1,
-				Endpoints:      env.endpoints,
-				AssetTransport: env.assetRT,
-				AllowLocalhost: true,
-				TxIDOptions:    fixedAct024TxIDOpts(),
+				RootDir:         env.rootDir,
+				OutPath:         outPath,
+				MinSpacing:      -1,
+				JitterMax:       -1,
+				Endpoints:       env.endpoints,
+				AssetTransport:  env.assetRT,
+				AllowLocalhost:  true,
+				IgnoreEnvCookie: true,
+				TxIDOptions:     fixedAct024TxIDOpts(),
 			})
 			if err != nil {
 				t.Fatalf("runAct024 failed: %v (stoppedBy=%q steps=%+v)", err, rc.StoppedBy, rc.Steps)
@@ -1482,14 +1488,15 @@ func TestAct024EndToEndSyntheticRunFormalCacheAndSecretScan(t *testing.T) {
 			// Second run on the same ledger MUST be rejected BEFORE any network call (MaxRuns=1).
 			hitsBefore := env.apiHits.Load() + env.frontendHits.Load()
 			if _, err := runAct024(context.Background(), act024Config{
-				RootDir:        env.rootDir,
-				OutPath:        outPath,
-				MinSpacing:     -1,
-				JitterMax:      -1,
-				Endpoints:      env.endpoints,
-				AssetTransport: env.assetRT,
-				AllowLocalhost: true,
-				TxIDOptions:    fixedAct024TxIDOpts(),
+				RootDir:         env.rootDir,
+				OutPath:         outPath,
+				MinSpacing:      -1,
+				JitterMax:       -1,
+				Endpoints:       env.endpoints,
+				AssetTransport:  env.assetRT,
+				AllowLocalhost:  true,
+				IgnoreEnvCookie: true,
+				TxIDOptions:     fixedAct024TxIDOpts(),
 			}); !errors.Is(err, sitecheck.ErrQuotaExceeded) {
 				t.Fatalf("second run err = %v, want ErrQuotaExceeded", err)
 			}
@@ -1501,7 +1508,9 @@ func TestAct024EndToEndSyntheticRunFormalCacheAndSecretScan(t *testing.T) {
 }
 
 func TestAct024MissingTargetsReportedNotRun(t *testing.T) {
+	t.Parallel()
 	t.Run("real_shape_empty_protected_shortlinks_and_nil_missing", func(t *testing.T) {
+		t.Parallel()
 		env := setupAct024MockEnv(t, act024MockOpts{
 			preUsedLogin:  1,
 			omitTcoInPost: true,
@@ -1510,14 +1519,15 @@ func TestAct024MissingTargetsReportedNotRun(t *testing.T) {
 		outPath := filepath.Join(env.rootDir, "artifacts", "site-check", "act024-realshape.json")
 
 		rc, err := runAct024(context.Background(), act024Config{
-			RootDir:        env.rootDir,
-			OutPath:        outPath,
-			MinSpacing:     -1,
-			JitterMax:      -1,
-			Endpoints:      env.endpoints,
-			AssetTransport: env.assetRT,
-			AllowLocalhost: true,
-			TxIDOptions:    fixedAct024TxIDOpts(),
+			RootDir:         env.rootDir,
+			OutPath:         outPath,
+			MinSpacing:      -1,
+			JitterMax:       -1,
+			Endpoints:       env.endpoints,
+			AssetTransport:  env.assetRT,
+			AllowLocalhost:  true,
+			IgnoreEnvCookie: true,
+			TxIDOptions:     fixedAct024TxIDOpts(),
 		})
 		if err != nil {
 			t.Fatalf("runAct024 failed: %v (steps=%+v)", err, rc.Steps)
@@ -1542,6 +1552,7 @@ func TestAct024MissingTargetsReportedNotRun(t *testing.T) {
 	})
 
 	t.Run("all_targets_empty", func(t *testing.T) {
+		t.Parallel()
 		env := setupAct024MockEnv(t, act024MockOpts{
 			preUsedLogin: 0,
 			targetMode:   "empty",
@@ -1549,14 +1560,15 @@ func TestAct024MissingTargetsReportedNotRun(t *testing.T) {
 		outPath := filepath.Join(env.rootDir, "artifacts", "site-check", "act024-empty.json")
 
 		rc, err := runAct024(context.Background(), act024Config{
-			RootDir:        env.rootDir,
-			OutPath:        outPath,
-			MinSpacing:     -1,
-			JitterMax:      -1,
-			Endpoints:      env.endpoints,
-			AssetTransport: env.assetRT,
-			AllowLocalhost: true,
-			TxIDOptions:    fixedAct024TxIDOpts(),
+			RootDir:         env.rootDir,
+			OutPath:         outPath,
+			MinSpacing:      -1,
+			JitterMax:       -1,
+			Endpoints:       env.endpoints,
+			AssetTransport:  env.assetRT,
+			AllowLocalhost:  true,
+			IgnoreEnvCookie: true,
+			TxIDOptions:     fixedAct024TxIDOpts(),
 		})
 		if err != nil {
 			t.Fatalf("runAct024 with empty targets failed: %v (steps=%+v)", err, rc.Steps)
@@ -1579,6 +1591,7 @@ func TestAct024MissingTargetsReportedNotRun(t *testing.T) {
 }
 
 func TestAct024Single353ReplayWithFreshCT0SucceedsAndRedacts(t *testing.T) {
+	t.Parallel()
 	env := setupAct024MockEnv(t, act024MockOpts{preUsedLogin: 1, targetMode: "full"})
 	var firedOnce atomic.Bool
 
@@ -1595,14 +1608,15 @@ func TestAct024Single353ReplayWithFreshCT0SucceedsAndRedacts(t *testing.T) {
 
 	outPath := filepath.Join(env.rootDir, "artifacts", "site-check", "act024-replay353.json")
 	rc, err := runAct024(context.Background(), act024Config{
-		RootDir:        env.rootDir,
-		OutPath:        outPath,
-		MinSpacing:     -1,
-		JitterMax:      -1,
-		Endpoints:      env.endpoints,
-		AssetTransport: env.assetRT,
-		AllowLocalhost: true,
-		TxIDOptions:    fixedAct024TxIDOpts(),
+		RootDir:         env.rootDir,
+		OutPath:         outPath,
+		MinSpacing:      -1,
+		JitterMax:       -1,
+		Endpoints:       env.endpoints,
+		AssetTransport:  env.assetRT,
+		AllowLocalhost:  true,
+		IgnoreEnvCookie: true,
+		TxIDOptions:     fixedAct024TxIDOpts(),
 	})
 	if err != nil {
 		t.Fatalf("single 353 replay run failed: %v (stoppedBy=%q)", err, rc.StoppedBy)
@@ -1632,14 +1646,15 @@ func TestAct024HLSOnlyFormalCachePanicRecoveryAndEnvCookie(t *testing.T) {
 		})
 		outPath := filepath.Join(env.rootDir, "artifacts", "site-check", "act024-hls.json")
 		rc, err := runAct024(context.Background(), act024Config{
-			RootDir:        env.rootDir,
-			OutPath:        outPath,
-			MinSpacing:     -1,
-			JitterMax:      -1,
-			Endpoints:      env.endpoints,
-			AssetTransport: env.assetRT,
-			AllowLocalhost: true,
-			TxIDOptions:    fixedAct024TxIDOpts(),
+			RootDir:         env.rootDir,
+			OutPath:         outPath,
+			MinSpacing:      -1,
+			JitterMax:       -1,
+			Endpoints:       env.endpoints,
+			AssetTransport:  env.assetRT,
+			AllowLocalhost:  true,
+			IgnoreEnvCookie: true,
+			TxIDOptions:     fixedAct024TxIDOpts(),
 		})
 		if err != nil {
 			t.Fatalf("HLS-only run failed: %v (steps=%+v)", err, rc.Steps)
@@ -1661,14 +1676,15 @@ func TestAct024HLSOnlyFormalCachePanicRecoveryAndEnvCookie(t *testing.T) {
 		env := setupAct024MockEnv(t, act024MockOpts{preUsedLogin: 1, targetMode: "empty"})
 		outPath := filepath.Join(env.rootDir, "artifacts", "site-check", "act024-panic.json")
 		rc, err := runAct024(context.Background(), act024Config{
-			RootDir:        env.rootDir,
-			OutPath:        outPath,
-			MinSpacing:     -1,
-			JitterMax:      -1,
-			Endpoints:      env.endpoints,
-			AssetTransport: env.assetRT,
-			AllowLocalhost: true,
-			TxIDOptions:    fixedAct024TxIDOpts(),
+			RootDir:         env.rootDir,
+			OutPath:         outPath,
+			MinSpacing:      -1,
+			JitterMax:       -1,
+			Endpoints:       env.endpoints,
+			AssetTransport:  env.assetRT,
+			AllowLocalhost:  true,
+			IgnoreEnvCookie: true,
+			TxIDOptions:     fixedAct024TxIDOpts(),
 			StepHook: func(runner *stepRunner) {
 				runner.run("synthetic_panic_step", func(f map[string]any) error {
 					panic("synthetic panic containing " + synthX024AuthToken + " and " + synthX024SelfHandle)
@@ -1708,6 +1724,7 @@ func TestAct024HLSOnlyFormalCachePanicRecoveryAndEnvCookie(t *testing.T) {
 }
 
 func TestAct024RedactorRejectsLeaksAndAllowsSafeSchemaEnums(t *testing.T) {
+	t.Parallel()
 	r := newAct024Redactor()
 	r.addCookieHeader(synthX024CookieRaw)
 	r.addSecrets("SYNTHETIC_WEB_BEARER_TOKEN_0001", "SynthQidTweetDetail04")
@@ -1749,6 +1766,7 @@ func TestAct024RedactorRejectsLeaksAndAllowsSafeSchemaEnums(t *testing.T) {
 }
 
 func TestAct024RedactorExemptsFixedMetadataKeysFromHandleSubstringCheck(t *testing.T) {
+	t.Parallel()
 	r := newAct024Redactor()
 	r.addCookieHeader(synthX024CookieRaw)
 	r.addSecrets("SYNTHETIC_WEB_BEARER_TOKEN_0001", "SynthQidTweetDetail04")
@@ -1825,7 +1843,9 @@ func TestAct024RedactorExemptsFixedMetadataKeysFromHandleSubstringCheck(t *testi
 }
 
 func TestAct024Step1cCSRFProbeCT0ComparisonSyncAndNon353Handling(t *testing.T) {
+	t.Parallel()
 	t.Run("unchanged_ct0_echo_on_home_and_step1c_reports_not_changed", func(t *testing.T) {
+		t.Parallel()
 		env := setupAct024MockEnv(t, act024MockOpts{preUsedLogin: 1, targetMode: "real_shape_no_missing"})
 		homeEchoed := false
 		env.hook = func(w http.ResponseWriter, r *http.Request) bool {
@@ -1839,14 +1859,15 @@ func TestAct024Step1cCSRFProbeCT0ComparisonSyncAndNon353Handling(t *testing.T) {
 
 		outPath := filepath.Join(env.rootDir, "artifacts", "site-check", "act024-ct0-echo.json")
 		rc, err := runAct024(context.Background(), act024Config{
-			RootDir:        env.rootDir,
-			OutPath:        outPath,
-			MinSpacing:     -1,
-			JitterMax:      -1,
-			Endpoints:      env.endpoints,
-			AssetTransport: env.assetRT,
-			AllowLocalhost: true,
-			TxIDOptions:    fixedAct024TxIDOpts(),
+			RootDir:         env.rootDir,
+			OutPath:         outPath,
+			MinSpacing:      -1,
+			JitterMax:       -1,
+			Endpoints:       env.endpoints,
+			AssetTransport:  env.assetRT,
+			AllowLocalhost:  true,
+			IgnoreEnvCookie: true,
+			TxIDOptions:     fixedAct024TxIDOpts(),
 		})
 		if err != nil || !rc.Passed {
 			t.Fatalf("runAct024 failed: err=%v passed=%v stoppedBy=%q", err, rc.Passed, rc.StoppedBy)
@@ -1864,6 +1885,7 @@ func TestAct024Step1cCSRFProbeCT0ComparisonSyncAndNon353Handling(t *testing.T) {
 	})
 
 	t.Run("genuine_ct0_rotation_on_step1c_syncs_for_step2_and_redacts", func(t *testing.T) {
+		t.Parallel()
 		env := setupAct024MockEnv(t, act024MockOpts{preUsedLogin: 1, targetMode: "real_shape_no_missing"})
 		var rotatedOn1c atomic.Bool
 		var step2SawRotatedCT0 atomic.Bool
@@ -1894,14 +1916,15 @@ func TestAct024Step1cCSRFProbeCT0ComparisonSyncAndNon353Handling(t *testing.T) {
 
 		outPath := filepath.Join(env.rootDir, "artifacts", "site-check", "act024-ct0-rot.json")
 		rc, err := runAct024(context.Background(), act024Config{
-			RootDir:        env.rootDir,
-			OutPath:        outPath,
-			MinSpacing:     -1,
-			JitterMax:      -1,
-			Endpoints:      env.endpoints,
-			AssetTransport: env.assetRT,
-			AllowLocalhost: true,
-			TxIDOptions:    fixedAct024TxIDOpts(),
+			RootDir:         env.rootDir,
+			OutPath:         outPath,
+			MinSpacing:      -1,
+			JitterMax:       -1,
+			Endpoints:       env.endpoints,
+			AssetTransport:  env.assetRT,
+			AllowLocalhost:  true,
+			IgnoreEnvCookie: true,
+			TxIDOptions:     fixedAct024TxIDOpts(),
 		})
 		if err != nil || !rc.Passed {
 			t.Fatalf("runAct024 with Step 1c ct0 rotation failed: err=%v passed=%v stoppedBy=%q", err, rc.Passed, rc.StoppedBy)
@@ -1929,6 +1952,7 @@ func TestAct024Step1cCSRFProbeCT0ComparisonSyncAndNon353Handling(t *testing.T) {
 	})
 
 	t.Run("non_353_403_and_non_json_403_on_step1c_do_not_abort_remaining_steps", func(t *testing.T) {
+		t.Parallel()
 		for _, tc := range []struct {
 			name        string
 			contentType string
@@ -1954,14 +1978,15 @@ func TestAct024Step1cCSRFProbeCT0ComparisonSyncAndNon353Handling(t *testing.T) {
 
 				outPath := filepath.Join(env.rootDir, "artifacts", "site-check", "act024-"+tc.name+".json")
 				rc, err := runAct024(context.Background(), act024Config{
-					RootDir:        env.rootDir,
-					OutPath:        outPath,
-					MinSpacing:     -1,
-					JitterMax:      -1,
-					Endpoints:      env.endpoints,
-					AssetTransport: env.assetRT,
-					AllowLocalhost: true,
-					TxIDOptions:    fixedAct024TxIDOpts(),
+					RootDir:         env.rootDir,
+					OutPath:         outPath,
+					MinSpacing:      -1,
+					JitterMax:       -1,
+					Endpoints:       env.endpoints,
+					AssetTransport:  env.assetRT,
+					AllowLocalhost:  true,
+					IgnoreEnvCookie: true,
+					TxIDOptions:     fixedAct024TxIDOpts(),
 				})
 				if err != nil || !rc.Passed || rc.StoppedBy != "" {
 					t.Fatalf("%s: expected clean pass without stop, got err=%v passed=%v stoppedBy=%q", tc.name, err, rc.Passed, rc.StoppedBy)
@@ -1978,6 +2003,7 @@ func TestAct024Step1cCSRFProbeCT0ComparisonSyncAndNon353Handling(t *testing.T) {
 	})
 
 	t.Run("fatal_326_or_challenge_html_on_step1c_still_halts_immediately", func(t *testing.T) {
+		t.Parallel()
 		for _, tc := range []struct {
 			name        string
 			contentType string
@@ -2004,14 +2030,15 @@ func TestAct024Step1cCSRFProbeCT0ComparisonSyncAndNon353Handling(t *testing.T) {
 
 				outPath := filepath.Join(env.rootDir, "artifacts", "site-check", "act024-fatal1c-"+tc.name+".json")
 				rc, err := runAct024(context.Background(), act024Config{
-					RootDir:        env.rootDir,
-					OutPath:        outPath,
-					MinSpacing:     -1,
-					JitterMax:      -1,
-					Endpoints:      env.endpoints,
-					AssetTransport: env.assetRT,
-					AllowLocalhost: true,
-					TxIDOptions:    fixedAct024TxIDOpts(),
+					RootDir:         env.rootDir,
+					OutPath:         outPath,
+					MinSpacing:      -1,
+					JitterMax:       -1,
+					Endpoints:       env.endpoints,
+					AssetTransport:  env.assetRT,
+					AllowLocalhost:  true,
+					IgnoreEnvCookie: true,
+					TxIDOptions:     fixedAct024TxIDOpts(),
 				})
 				if err == nil || rc.Passed || rc.StoppedBy != tc.wantStop {
 					t.Fatalf("%s: got err=%v passed=%v stoppedBy=%q, want stop=%q", tc.name, err, rc.Passed, rc.StoppedBy, tc.wantStop)
@@ -2022,6 +2049,7 @@ func TestAct024Step1cCSRFProbeCT0ComparisonSyncAndNon353Handling(t *testing.T) {
 }
 
 func TestAct024Step2UnavailableOrForbiddenPostContinuesToTcoPost(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		code        int
@@ -2032,6 +2060,7 @@ func TestAct024Step2UnavailableOrForbiddenPostContinuesToTcoPost(t *testing.T) {
 		{"forbidden_post2_code_179", 179, "Sorry, you are not authorized to see this status.", "forbidden"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			env := setupAct024MockEnv(t, act024MockOpts{preUsedLogin: 1, targetMode: "real_shape_no_missing"})
 			env.hook = func(w http.ResponseWriter, r *http.Request) bool {
 				if strings.HasSuffix(r.URL.Path, "/"+x.OpTweetDetail) && r.Header.Get("Cookie") != "" {
@@ -2050,14 +2079,15 @@ func TestAct024Step2UnavailableOrForbiddenPostContinuesToTcoPost(t *testing.T) {
 
 			outPath := filepath.Join(env.rootDir, "artifacts", "site-check", "act024-"+tc.name+".json")
 			rc, err := runAct024(context.Background(), act024Config{
-				RootDir:        env.rootDir,
-				OutPath:        outPath,
-				MinSpacing:     -1,
-				JitterMax:      -1,
-				Endpoints:      env.endpoints,
-				AssetTransport: env.assetRT,
-				AllowLocalhost: true,
-				TxIDOptions:    fixedAct024TxIDOpts(),
+				RootDir:         env.rootDir,
+				OutPath:         outPath,
+				MinSpacing:      -1,
+				JitterMax:       -1,
+				Endpoints:       env.endpoints,
+				AssetTransport:  env.assetRT,
+				AllowLocalhost:  true,
+				IgnoreEnvCookie: true,
+				TxIDOptions:     fixedAct024TxIDOpts(),
 			})
 			if err != nil || !rc.Passed || rc.StoppedBy != "" {
 				t.Fatalf("%s: expected clean pass, got err=%v passed=%v stoppedBy=%q steps=%+v", tc.name, err, rc.Passed, rc.StoppedBy, rc.Steps)
@@ -2099,6 +2129,7 @@ func TestAct024Step2UnavailableOrForbiddenPostContinuesToTcoPost(t *testing.T) {
 }
 
 func TestAct024Step1SchemaChangedImmediatelySkipsRemainingSteps(t *testing.T) {
+	t.Parallel()
 	env := setupAct024MockEnv(t, act024MockOpts{preUsedLogin: 1, targetMode: "full"})
 	brokenMain := strings.ReplaceAll(
 		string(readXTestdataFile(t, "webpack_main.js")),
@@ -2117,14 +2148,15 @@ func TestAct024Step1SchemaChangedImmediatelySkipsRemainingSteps(t *testing.T) {
 
 	outPath := filepath.Join(env.rootDir, "artifacts", "site-check", "act024-step1-schema.json")
 	rc, err := runAct024(context.Background(), act024Config{
-		RootDir:        env.rootDir,
-		OutPath:        outPath,
-		MinSpacing:     -1,
-		JitterMax:      -1,
-		Endpoints:      env.endpoints,
-		AssetTransport: env.assetRT,
-		AllowLocalhost: true,
-		TxIDOptions:    fixedAct024TxIDOpts(),
+		RootDir:         env.rootDir,
+		OutPath:         outPath,
+		MinSpacing:      -1,
+		JitterMax:       -1,
+		Endpoints:       env.endpoints,
+		AssetTransport:  env.assetRT,
+		AllowLocalhost:  true,
+		IgnoreEnvCookie: true,
+		TxIDOptions:     fixedAct024TxIDOpts(),
 	})
 	if err == nil || rc.Passed {
 		t.Fatalf("expected failed run on Step 1 schema_changed, got err=%v passed=%v", err, rc.Passed)
@@ -2170,6 +2202,7 @@ func stripOptionalOpsFromTestMain(mainJS string) string {
 }
 
 func TestAct025SplitChunkWebpackFixtureEndToEndAndBudget(t *testing.T) {
+	t.Parallel()
 	// Verify act025APILimits sums exactly to 32 with frontend == 5 (home + main + ondemand + <=2 lazy chunks).
 	sum := 0
 	for _, v := range act025APILimits {
@@ -2239,13 +2272,14 @@ func TestAct025SplitChunkWebpackFixtureEndToEndAndBudget(t *testing.T) {
 
 		// Omit OutPath to verify default artifacts/site-check/act025.json receipt path!
 		rc, err := runAct025(context.Background(), act024Config{
-			RootDir:        env.rootDir,
-			MinSpacing:     -1,
-			JitterMax:      -1,
-			Endpoints:      env.endpoints,
-			AssetTransport: env.assetRT,
-			AllowLocalhost: true,
-			TxIDOptions:    fixedAct024TxIDOpts(),
+			RootDir:         env.rootDir,
+			MinSpacing:      -1,
+			JitterMax:       -1,
+			Endpoints:       env.endpoints,
+			AssetTransport:  env.assetRT,
+			AllowLocalhost:  true,
+			IgnoreEnvCookie: true,
+			TxIDOptions:     fixedAct024TxIDOpts(),
 		})
 		if err != nil {
 			t.Fatalf("runAct025 split-chunk failed: %v (stoppedBy=%q steps=%+v)", err, rc.StoppedBy, rc.Steps)
@@ -2310,13 +2344,14 @@ func TestAct025SplitChunkWebpackFixtureEndToEndAndBudget(t *testing.T) {
 		// Second run on usage-act025.json MUST fail BEFORE network (MaxRuns=1).
 		hitsBefore := env.apiHits.Load() + env.frontendHits.Load()
 		if _, err := runAct025(context.Background(), act024Config{
-			RootDir:        env.rootDir,
-			MinSpacing:     -1,
-			JitterMax:      -1,
-			Endpoints:      env.endpoints,
-			AssetTransport: env.assetRT,
-			AllowLocalhost: true,
-			TxIDOptions:    fixedAct024TxIDOpts(),
+			RootDir:         env.rootDir,
+			MinSpacing:      -1,
+			JitterMax:       -1,
+			Endpoints:       env.endpoints,
+			AssetTransport:  env.assetRT,
+			AllowLocalhost:  true,
+			IgnoreEnvCookie: true,
+			TxIDOptions:     fixedAct024TxIDOpts(),
 		}); !errors.Is(err, sitecheck.ErrQuotaExceeded) {
 			t.Fatalf("second runAct025 err = %v, want ErrQuotaExceeded", err)
 		}

@@ -661,6 +661,7 @@ func TestCacheRootMigrationDeferredCleanupReportsCompletedAndPublishesEvents(t *
 }
 
 func TestCacheRootMigrationConcurrentUpdateSettingsNoDeadlock(t *testing.T) {
+	t.Parallel()
 	b, err := NewBackend(Options{
 		Locations:        testLocations(t),
 		Desktop:          NewMockDesktop(),

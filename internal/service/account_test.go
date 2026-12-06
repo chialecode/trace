@@ -258,6 +258,7 @@ func TestAccountSectionsLoginGate(t *testing.T) {
 }
 
 func TestAccountBilibiliListsMapping(t *testing.T) {
+	t.Parallel()
 	h := newAccountHarness(t)
 	h.login(t, "bilibili")
 	ctx := context.Background()
@@ -337,6 +338,7 @@ func TestAccountBilibiliListsMapping(t *testing.T) {
 }
 
 func TestAccountDouyinListsMapping(t *testing.T) {
+	t.Parallel()
 	h := newAccountHarness(t)
 	h.login(t, "douyin")
 	ctx := context.Background()
@@ -391,6 +393,7 @@ func TestAccountDouyinListsMapping(t *testing.T) {
 }
 
 func TestAccountBreakerPerSite(t *testing.T) {
+	t.Parallel()
 	h := newAccountHarness(t)
 	h.login(t, "bilibili", "douyin")
 	ctx := context.Background()
@@ -443,6 +446,7 @@ func TestAccountBreakerPerSite(t *testing.T) {
 // A 喜欢 refusal (HTTP 200, empty body) is that list's own limit: it says so
 // and must not pause Douyin, so 收藏 still loads right after (2026-11-14 feedback #4).
 func TestDouyinLikesRefusalLeavesTheSiteRunning(t *testing.T) {
+	t.Parallel()
 	h := newAccountHarness(t)
 	h.login(t, "douyin")
 	ctx := context.Background()
@@ -460,6 +464,7 @@ func TestDouyinLikesRefusalLeavesTheSiteRunning(t *testing.T) {
 }
 
 func TestDouyinAccountFailSanitizedDiagnosticLogNotRedacted(t *testing.T) {
+	t.Parallel()
 	h := newAccountHarness(t)
 	ctx := context.Background()
 	if st, err := h.b.LoginWithCookie(ctx, "douyin", "sessionid=SYNTH_ACCT_DY_LOG_SESS; ttwid=SYNTH_ACCT_DY_LOG_TTWID", ""); err != nil || !st.LoggedIn {
@@ -525,6 +530,7 @@ func TestDouyinAccountFailSanitizedDiagnosticLogNotRedacted(t *testing.T) {
 }
 
 func TestAccountPrivacySentinels(t *testing.T) {
+	t.Parallel()
 	h := newAccountHarness(t)
 	h.login(t, "bilibili", "douyin")
 	ctx := context.Background()
@@ -592,6 +598,7 @@ func scanForSentinels(t *testing.T, b *Backend) {
 }
 
 func TestSafeBrowserURL(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"https://www.bilibili.com/read/cv1": "https://www.bilibili.com/read/cv1",
 		"//www.bilibili.com/bangumi/play/1": "https://www.bilibili.com/bangumi/play/1",

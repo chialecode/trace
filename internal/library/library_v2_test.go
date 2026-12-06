@@ -221,6 +221,7 @@ func TestLibrarySchemaV2UpgradeRollbackAndIdempotency(t *testing.T) {
 }
 
 func TestDouyinKeysDirsManifestsZeroSignedURLsAndAddRoot(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	cacheDir := filepath.Join(dataDir, "cache")
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))

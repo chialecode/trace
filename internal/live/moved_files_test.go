@@ -27,6 +27,7 @@ import (
 // recording goes on, the next segment is finalized normally, and the
 // item.json written then lists both finished segments.
 func TestRecordingContinuesWhenFinishedSegmentsAreMovedAway(t *testing.T) {
+	t.Parallel()
 	vM4S, err := download.BuildSyntheticVideoM4S(30, 30)
 	if err != nil {
 		t.Fatal(err)

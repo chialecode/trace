@@ -18,6 +18,7 @@ import (
 )
 
 func TestCheckUpgradeKeysProbesAllPartsAndRespectsTargetQn(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dir, "library.db"))
 	if err != nil {
@@ -174,6 +175,7 @@ func TestCheckUpgradeKeysProbesAllPartsAndRespectsTargetQn(t *testing.T) {
 }
 
 func TestRecheckedStandardVersionSanitizeMergeAndPortableManifest(t *testing.T) {
+	t.Parallel()
 	// 1. Negative RecheckedStandardVersion is scrubbed to 0 while valid positive values survive.
 	neg := ItemMetadata{
 		Version:                  1,
@@ -230,6 +232,7 @@ func TestRecheckedStandardVersionSanitizeMergeAndPortableManifest(t *testing.T) 
 }
 
 func TestCheckUpgradeKeysRequiresPost72hProbedAtForCeiling(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dir, "library.db"))
 	if err != nil {

@@ -77,6 +77,7 @@ func setupDownloadEnv(t *testing.T, handler http.Handler, maxConc int) (*Manager
 
 // Pure-Go DASH video.m4s + audio.m4s muxing via mp4ff, elst verification, Dolby/FLAC sidecar + AAC fallback, and complete video part caching.
 func TestMuxDASHFilesAndVideoCacheEndToEnd(t *testing.T) {
+	t.Parallel()
 	// Generate 2 seconds (60 video frames @ 30fps, 94 audio frames @ 48kHz) so 1s chunk interleaving produces multiple chunks per track.
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
 	if err != nil {
@@ -265,6 +266,7 @@ func TestMuxDASHFilesAndVideoCacheEndToEnd(t *testing.T) {
 
 // Closed-interval 8 MiB Range resume, Content-Range verification, 200 fallback, per-segment retry + URL rotation, and 403 PlayURL refresh.
 func TestRangeResume206AndFallback200(t *testing.T) {
+	t.Parallel()
 	fullPayload := bytes.Repeat([]byte("0123456789abcdef"), 1024) // 16 KiB
 	wantSum := sha256.Sum256(fullPayload)
 	wantHex := hex.EncodeToString(wantSum[:])
@@ -351,6 +353,7 @@ func TestRangeResume206AndFallback200(t *testing.T) {
 
 // Dynamic caching with linked video and partial image failure + retry recovery.
 func TestDynamicCacheLinkedVideosAndPartialRetry(t *testing.T) {
+	t.Parallel()
 	vBytes, _ := BuildSyntheticVideoM4S(10, 30)
 	aBytes, _ := BuildSyntheticAudioM4S(15)
 
@@ -486,6 +489,7 @@ func TestDynamicCacheLinkedVideosAndPartialRetry(t *testing.T) {
 
 // Queue concurrency limit, deduplication, startup pause ("已暂停（应用关闭）"), and risk_control circuit breaker.
 func TestQueueConcurrencyDedupStartupRecoveryAndCircuitBreaker(t *testing.T) {
+	t.Parallel()
 	riskStarted := make(chan struct{})
 	riskRelease := make(chan struct{})
 	var riskStartOnce, riskReleaseOnce sync.Once
@@ -594,6 +598,9 @@ func TestQueueConcurrencyDedupStartupRecoveryAndCircuitBreaker(t *testing.T) {
 
 func waitForTaskStatus(t *testing.T, mgr *Manager, taskID string, wantStatus string, timeout time.Duration) Task {
 	t.Helper()
+	if timeout < 30*time.Second {
+		timeout = 30 * time.Second
+	}
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		task, ok, err := mgr.GetTask(taskID)

@@ -260,6 +260,7 @@ func seedLibraryVideo(t *testing.T, b *Backend, mid int64, authorName, rawID, ti
 }
 
 func TestScanLocalBilibiliLayoutsDateAndIDParsing(t *testing.T) {
+	t.Parallel()
 	b, httpCalls := localImportTestBackend(t, nil)
 	mp4A := buildSyntheticLocalMP4(t, 60, true, false)
 	mp4B := buildSyntheticLocalMP4(t, 45, true, false)
@@ -364,6 +365,7 @@ func TestScanLocalBilibiliLayoutsDateAndIDParsing(t *testing.T) {
 }
 
 func TestScanLocalBilibiliSymlinkRejection(t *testing.T) {
+	t.Parallel()
 	b, _ := localImportTestBackend(t, nil)
 	mp4A := buildSyntheticLocalMP4(t, 30, true, false)
 
@@ -404,6 +406,7 @@ func TestScanLocalBilibiliSymlinkRejection(t *testing.T) {
 }
 
 func TestScanAndApplyMultiPGapsDedupStrayCoverFastStartAndSidecars(t *testing.T) {
+	t.Parallel()
 	b, httpCalls := localImportTestBackend(t, nil)
 
 	// Build P1 and P3 with moov AFTER mdat.
@@ -578,6 +581,7 @@ func TestScanAndApplyMultiPGapsDedupStrayCoverFastStartAndSidecars(t *testing.T)
 }
 
 func TestScanAndApplySilentM4SAndFrameExtraction(t *testing.T) {
+	t.Parallel()
 	extractedCover := buildSyntheticJPEG(t, 640, 360, 42)
 	var extractCalls atomic.Int32
 	b, httpCalls := localImportTestBackend(t, func(opts *Options) {
@@ -677,6 +681,7 @@ func TestScanAndApplySilentM4SAndFrameExtraction(t *testing.T) {
 }
 
 func TestScanLocalBilibiliAuthorUIDResolutionFiveLevels(t *testing.T) {
+	t.Parallel()
 	b, httpCalls := localImportTestBackend(t, nil)
 
 	mp4Sib1 := buildSyntheticLocalMP4(t, 60, true, false)
@@ -798,6 +803,7 @@ func TestScanLocalBilibiliAuthorUIDResolutionFiveLevels(t *testing.T) {
 }
 
 func TestScanAndApplyPendingAutoCacheSubscribedAccount(t *testing.T) {
+	t.Parallel()
 	b, httpCalls := localImportTestBackend(t, nil)
 
 	mp4New := buildSyntheticLocalMP4(t, 60, true, false)
@@ -925,6 +931,7 @@ func TestScanAndApplyPendingAutoCacheSubscribedAccount(t *testing.T) {
 }
 
 func TestApplyLocalBilibiliImportPartialFailureDoesNotInflateSkipped(t *testing.T) {
+	t.Parallel()
 	b, _ := localImportTestBackend(t, nil)
 	p1Raw := buildSyntheticLocalMP4(t, 45, true, false)
 	p2Raw := buildSyntheticLocalMP4(t, 60, true, false)
@@ -960,6 +967,7 @@ func TestApplyLocalBilibiliImportPartialFailureDoesNotInflateSkipped(t *testing.
 }
 
 func TestScanLocalBilibiliDeduplicationAndNegativeGuards(t *testing.T) {
+	t.Parallel()
 	b, _ := localImportTestBackend(t, nil)
 
 	mp4Seed := buildSyntheticLocalMP4(t, 60, true, false)    // 2.0s seeded in library
@@ -1011,6 +1019,7 @@ func TestScanLocalBilibiliDeduplicationAndNegativeGuards(t *testing.T) {
 }
 
 func TestLocalBilibiliImportJobLifecycleAndCoalescedEvent(t *testing.T) {
+	t.Parallel()
 	b, _ := localImportTestBackend(t, nil)
 	mp4A := buildSyntheticLocalMP4(t, 60, true, false)
 	mp4B := buildSyntheticLocalMP4(t, 45, true, false)
@@ -1084,6 +1093,7 @@ func TestLocalBilibiliImportJobLifecycleAndCoalescedEvent(t *testing.T) {
 }
 
 func TestScanLocalBilibiliSubscriptionGroupingAndMultiAccount(t *testing.T) {
+	t.Parallel()
 	b, httpCalls := localImportTestBackend(t, nil)
 
 	mp4SibCached := buildSyntheticLocalMP4(t, 60, true, false)
@@ -1274,6 +1284,7 @@ func keysOf(m map[string]LocalBilibiliCandidate) []string {
 }
 
 func TestLocalImportSyntheticLegacyExcludedFromBackfillResumeAndProbe(t *testing.T) {
+	t.Parallel()
 	b, httpCalls := localImportTestBackend(t, nil)
 	// Seed a mock logged-in Bilibili credential so Resume*AutoRecheck auth gate passes.
 	if _, err := b.cred.SaveManual("SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -1370,6 +1381,7 @@ func TestLocalImportSyntheticLegacyExcludedFromBackfillResumeAndProbe(t *testing
 }
 
 func TestLocalImportFuzzyLibraryDedupCrossFolderOverlapAndLiveOverrides(t *testing.T) {
+	t.Parallel()
 	b, httpCalls := localImportTestBackend(t, nil)
 
 	// Subscribed author (fullCache=false so items classify as Ready, not PendingAutoCache).

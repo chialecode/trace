@@ -15,6 +15,7 @@ import (
 )
 
 func TestAct011FollowupHappyPathQuotasAndRedaction(t *testing.T) {
+	t.Parallel()
 	env := setupAct010MockEnv(t, true)
 	outPath := filepath.Join(env.rootDir, "artifacts", "site-check", "act011.json")
 
@@ -88,6 +89,7 @@ func TestAct011FollowupHappyPathQuotasAndRedaction(t *testing.T) {
 }
 
 func TestSavedReceiptRedactionWhenPresent(t *testing.T) {
+	t.Parallel()
 	repoRoot := filepath.Join("..", "..")
 	receiptPath := filepath.Join(repoRoot, "artifacts", "site-check", "act010.json")
 	rawBytes, err := os.ReadFile(receiptPath)
@@ -129,6 +131,7 @@ func TestSavedReceiptRedactionWhenPresent(t *testing.T) {
 const tengine302Body = "<!DOCTYPE HTML PUBLIC \"-//IETF//DTD HTML 2.0//EN\">\n<html>\n<head><title>302 Found</title></head>\n<body>\n<h1>302 Found</h1>\n<p>The requested resource has been temporarily moved to a new location.</p>\n<hr/>Powered by Tengine</body>\n</html>\n"
 
 func TestLiveFLVRedirectWithHTMLBodyIsNotAVerifyPage(t *testing.T) {
+	t.Parallel()
 	env := setupAct010MockEnv(t, true)
 	env.liveFLVHook = func(w http.ResponseWriter, r *http.Request) bool {
 		w.Header().Set("Location", "/cdn/live/edge.flv?expire=1&sign=synth")
@@ -176,6 +179,7 @@ func TestLiveFLVRedirectWithHTMLBodyIsNotAVerifyPage(t *testing.T) {
 }
 
 func TestLiveFLVRedirectOutsideProductionPolicyIsReported(t *testing.T) {
+	t.Parallel()
 	env := setupAct010MockEnv(t, true)
 	env.liveFLVHook = func(w http.ResponseWriter, r *http.Request) bool {
 		w.Header().Set("Location", "http://cdn.example.invalid/live/edge.flv")
@@ -212,6 +216,7 @@ func TestLiveFLVRedirectOutsideProductionPolicyIsReported(t *testing.T) {
 }
 
 func TestAct014RepeatsAct012BudgetOnItsOwnLedger(t *testing.T) {
+	t.Parallel()
 	if act014Followup.id == act012Followup.id || act014Followup.id != "act014" {
 		t.Fatalf("act014 must use its own ledger, got %q", act014Followup.id)
 	}

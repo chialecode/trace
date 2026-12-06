@@ -17,6 +17,7 @@ import (
 )
 
 func TestURLCleanPathStripsBilibiliAtSuffix(t *testing.T) {
+	t.Parallel()
 	got := urlCleanPath("https://i0.hdslb.com/bfs/new_dyn/synth_01.jpg@1000w_1000h.webp?foo=1")
 	want := "/bfs/new_dyn/synth_01.jpg"
 	if got != want {
@@ -28,6 +29,7 @@ func TestURLCleanPathStripsBilibiliAtSuffix(t *testing.T) {
 }
 
 func TestInspectSupersetEnrichmentAndRTQuoteXArticleService(t *testing.T) {
+	t.Parallel()
 	b := &Backend{}
 
 	// 1. Bilibili dynamic: stripping @... suffix causes zero conflict; superset enrichment below v3 enqueues.
@@ -209,6 +211,7 @@ func TestInspectSupersetEnrichmentAndRTQuoteXArticleService(t *testing.T) {
 }
 
 func TestProbeBilibiliCachedVideoRejectsMixedDirectionDowngrade(t *testing.T) {
+	t.Parallel()
 	nowStart := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 	clock := newFakeQueueClock(nowStart)
 

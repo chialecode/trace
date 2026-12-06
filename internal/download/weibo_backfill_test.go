@@ -15,6 +15,7 @@ import (
 )
 
 func TestBackfillWeiboOSLargeCapsProbesAndAbortsAfterConsecutive404s(t *testing.T) {
+	t.Parallel()
 	origJPG := makeWatermarkTestJPEG(t, 40, 30, color.RGBA{R: 180, G: 90, B: 60, A: 255})
 
 	var totalProbes atomic.Int32

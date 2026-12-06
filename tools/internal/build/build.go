@@ -357,10 +357,29 @@ func ParseVersionFile(raw string) map[string]string {
 	return out
 }
 
+// CleanGitEnv returns a copy of env with repository-overriding Git hook
+// variables (GIT_DIR, GIT_WORK_TREE, etc.) removed so git commands executed in
+// another directory (including temporary test repos invoked under pre-push in a
+// git worktree) target cmd.Dir instead of the outer hook's repo.
+func CleanGitEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		k, _, _ := strings.Cut(kv, "=")
+		switch strings.ToUpper(k) {
+		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+			"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX":
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
 // Git runs git in dir and returns its trimmed output.
 func Git(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
+	cmd.Env = CleanGitEnv(os.Environ())
 	appdirs.SetSubprocessQuiet(cmd)
 	out, err := cmd.Output()
 	if err != nil {

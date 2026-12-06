@@ -14,6 +14,7 @@ import (
 )
 
 func TestBilibiliReconnectSkipsRoomInitWhenPlayInfoReturnsLiveTime(t *testing.T) {
+	t.Parallel()
 	const (
 		roomID    int64 = 99201
 		uid       int64 = 9201
@@ -129,6 +130,7 @@ func TestBilibiliReconnectSkipsRoomInitWhenPlayInfoReturnsLiveTime(t *testing.T)
 }
 
 func TestBilibiliPollOverlapHonorsStatusCacheWhilePollNowForces(t *testing.T) {
+	t.Parallel()
 	var statusCalls atomic.Int32
 	var clockMu sync.Mutex
 	fakeNow := time.Unix(1700000000, 0).UTC()

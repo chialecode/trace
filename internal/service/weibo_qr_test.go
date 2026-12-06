@@ -35,6 +35,7 @@ func synthServiceQRPNG(t *testing.T) []byte {
 }
 
 func TestWeiboQRLoginServiceLifecycleEventsRedactionAndCancel(t *testing.T) {
+	t.Parallel()
 	const (
 		qridSecret   = "SYNTH_SVC_QRID_SECRET_7788"
 		altSecret    = "SYNTH_SVC_ALT_SECRET_9900"

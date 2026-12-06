@@ -64,6 +64,7 @@ func writeDiskManifestFixture(t *testing.T, itemDir string, meta ItemMetadata, f
 }
 
 func TestPendingDeleteRecachedOnDiskSurvivesEmptyDB(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	cacheDir := filepath.Join(tmp, "cache")
 
@@ -203,6 +204,7 @@ func TestPendingDeleteRecachedOnDiskSurvivesEmptyDB(t *testing.T) {
 }
 
 func TestPendingDeleteSubsetRegisteredProtectsManifestFilesAndCleansStale(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	cacheDir := filepath.Join(tmp, "cache")
 
@@ -305,6 +307,7 @@ func TestPendingDeleteSubsetRegisteredProtectsManifestFilesAndCleansStale(t *tes
 }
 
 func TestPendingDeleteDeferredUntilAfterRebuildOnRecoveredDB(t *testing.T) {
+	t.Parallel()
 	t.Run("defers_on_corrupted_db_then_reconciles_mixed_stock_ledger_after_rebuild", func(t *testing.T) {
 		tmp := t.TempDir()
 		cacheDir := filepath.Join(tmp, "cache")
@@ -560,6 +563,7 @@ func TestPendingDeleteDeferredUntilAfterRebuildOnRecoveredDB(t *testing.T) {
 }
 
 func TestPendingDeleteNormalCleanupRemovesStaleFilesAndEmptyDirsPreservingUserFiles(t *testing.T) {
+	t.Parallel()
 	t.Run("removes_stale_files_and_empty_author_dirs_keeping_site_root", func(t *testing.T) {
 		tmp := t.TempDir()
 		cacheDir := filepath.Join(tmp, "cache")
@@ -703,6 +707,7 @@ func TestPendingDeleteNormalCleanupRemovesStaleFilesAndEmptyDirsPreservingUserFi
 }
 
 func TestPendingDeleteUncertainItemJSONRetainedWithoutDeletingFiles(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		setup func(t *testing.T, itemDir string)
@@ -826,6 +831,7 @@ func TestPendingDeleteUncertainItemJSONRetainedWithoutDeletingFiles(t *testing.T
 }
 
 func TestPendingDeleteCorruptLedgerRefusesOpenAndPreservesFiles(t *testing.T) {
+	t.Parallel()
 	for _, deferCleanup := range []bool{false, true} {
 		name := "immediate"
 		if deferCleanup {
@@ -869,6 +875,7 @@ func TestPendingDeleteCorruptLedgerRefusesOpenAndPreservesFiles(t *testing.T) {
 }
 
 func TestPendingDeleteMigratedLeftoverProtection(t *testing.T) {
+	t.Parallel()
 	t.Run("cleans_old_dir_only_after_new_dir_is_confirmed_on_rebuild", func(t *testing.T) {
 		tmp := t.TempDir()
 		oldRoot := filepath.Join(tmp, "cache-old")

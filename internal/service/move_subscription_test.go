@@ -16,6 +16,7 @@ import (
 )
 
 func TestMoveSubscriptionAccountAndMoveToNewAllSitesZeroNetwork(t *testing.T) {
+	t.Parallel()
 	var httpCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/x/web-interface/nav" {

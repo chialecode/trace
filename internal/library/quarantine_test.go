@@ -14,6 +14,7 @@ import (
 )
 
 func TestQuarantineHelpersAndSafetyGuards(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	dbPath := filepath.Join(tmp, "library.db")
 	cacheDir := filepath.Join(tmp, "cache")
@@ -141,6 +142,7 @@ func TestQuarantineHelpersAndSafetyGuards(t *testing.T) {
 }
 
 func TestItemRepairRecordsSanitizeMergeAndPortableRoundTrip(t *testing.T) {
+	t.Parallel()
 	dirty := ItemMetadata{
 		Version:  1,
 		Site:     "weibo",

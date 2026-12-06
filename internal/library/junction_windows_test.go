@@ -15,6 +15,7 @@ import (
 // Windows junctions report ModeIrregular rather than ModeSymlink. A
 // registered file reached through one must never be served or deleted (INV-08/09).
 func TestJunctionInsideItemIsNeitherServedNorDeleted(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {
@@ -88,6 +89,7 @@ func TestJunctionInsideItemIsNeitherServedNorDeleted(t *testing.T) {
 }
 
 func TestRebuildAndAddRootIgnoreWindowsJunction(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {

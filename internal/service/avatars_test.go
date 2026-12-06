@@ -26,6 +26,7 @@ const avatarTestSecUID = "MS4wLjABAAAA_synth_creator_acct_000002"
 // Douyin account keeps a local PNG instead, without its URL, and loses it
 // with the subscription.
 func TestDouyinSubscriptionKeepsALocalAvatar(t *testing.T) {
+	t.Parallel()
 	h := newDualSiteTestHarness(t)
 	ctx := context.Background()
 	if _, err := h.backend.LoginWithCookie(ctx, "douyin", "sessionid=SYNTH_DY_SESSION_01; sid_guard=SYNTH_SID_GUARD_01; ttwid=SYNTH_TTWID_01", ""); err != nil {
@@ -70,6 +71,7 @@ func TestDouyinSubscriptionKeepsALocalAvatar(t *testing.T) {
 // Mid and Face; it keeps a local avatar too, so the grid does not fall back to
 // a letter (2026-11-15 feedback: new subscriptions had no avatar).
 func TestBilibiliUserPageSubscriptionKeepsALocalAvatar(t *testing.T) {
+	t.Parallel()
 	h := newDualSiteTestHarness(t)
 	if _, err := h.backend.ImportCookie(context.Background(), "SESSDATA=s; bili_jct=j; DedeUserID=778899", ""); err != nil {
 		t.Fatalf("login: %v", err)
@@ -97,6 +99,7 @@ func TestBilibiliUserPageSubscriptionKeepsALocalAvatar(t *testing.T) {
 // subscriptions.json saves the publisher's local avatar PNG; pruneAccountAvatars
 // preserves it while the item exists in library.db and removes it once deleted.
 func TestCoAuthorDouyinWorkPlannerCachesAndPruneRetainsAvatar(t *testing.T) {
+	t.Parallel()
 	h := newDualSiteTestHarness(t)
 	ctx := context.Background()
 	if _, err := h.backend.LoginWithCookie(ctx, "douyin", "sessionid=SYNTH_DY_SESSION_01; sid_guard=SYNTH_SID_GUARD_01; ttwid=SYNTH_TTWID_01", ""); err != nil {
@@ -180,6 +183,7 @@ func TestCoAuthorDouyinWorkPlannerCachesAndPruneRetainsAvatar(t *testing.T) {
 
 // Opening a Douyin user page via DouyinUser caches the creator's local avatar PNG.
 func TestDouyinUserRemembersLocalAvatar(t *testing.T) {
+	t.Parallel()
 	h := newDualSiteTestHarness(t)
 	ctx := context.Background()
 	if _, err := h.backend.LoginWithCookie(ctx, "douyin", "sessionid=SYNTH_DY_SESSION_01; sid_guard=SYNTH_SID_GUARD_01; ttwid=SYNTH_TTWID_01", ""); err != nil {
@@ -200,6 +204,7 @@ func TestDouyinUserRemembersLocalAvatar(t *testing.T) {
 }
 
 func TestStaleLocalAvatarAndHistoryThumbNeverOverwrittenByExpiredPlaceholder(t *testing.T) {
+	t.Parallel()
 	h := newWeiboThreeSiteHarness(t)
 	ctx := context.Background()
 	if _, err := h.backend.LoginWithCookie(ctx, "weibo", synthWeiboCookie(), ""); err != nil {

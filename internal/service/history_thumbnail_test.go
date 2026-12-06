@@ -44,6 +44,7 @@ func historyThumbnailPNG(t *testing.T, width, height int) []byte {
 }
 
 func TestHistoryThumbnailsAreBoundedDecodedAndReencoded(t *testing.T) {
+	t.Parallel()
 	wide, small := historyThumbnailPNG(t, 1600, 800), historyThumbnailPNG(t, 32, 16)
 	oversized := append([]byte(nil), small...)
 	binary.BigEndian.PutUint32(oversized[16:20], 5000)

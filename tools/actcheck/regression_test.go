@@ -20,6 +20,7 @@ import (
 )
 
 func TestCategoryAllowlistBlocksDisallowedEndpointsBeforeGate(t *testing.T) {
+	t.Parallel()
 	noopOK := func(counter *atomic.Int64) http.RoundTripper {
 		return roundTrip(func(r *http.Request) (*http.Response, error) {
 			counter.Add(1)
@@ -204,6 +205,7 @@ func TestCategoryAllowlistBlocksDisallowedEndpointsBeforeGate(t *testing.T) {
 }
 
 func TestLiveFLVReconnectRetryAfterRedirectedAttemptFailure(t *testing.T) {
+	t.Parallel()
 	env := setupAct010MockEnv(t, true)
 	var originHits atomic.Int64
 
@@ -261,6 +263,7 @@ func TestLiveFLVReconnectRetryAfterRedirectedAttemptFailure(t *testing.T) {
 }
 
 func TestProbeOrDownloadMP4Rejects200OnNonZeroRangeOffset(t *testing.T) {
+	t.Parallel()
 	mp4Data := buildSyntheticProgressiveMP4(t, 2, (8<<20)+(256<<10)) // ~8.25 MiB -> 2 chunks
 
 	t.Run("chunk 2 returns 200 OK instead of 206", func(t *testing.T) {
@@ -324,6 +327,7 @@ func TestProbeOrDownloadMP4Rejects200OnNonZeroRangeOffset(t *testing.T) {
 }
 
 func TestSortMotionClipsByBytesNumeric(t *testing.T) {
+	t.Parallel()
 	clips := []map[string]any{
 		{"ext": ".mp4", "bytes": int64(100000)},
 		{"ext": ".mp4", "bytes": int64(20000)},
@@ -342,6 +346,7 @@ func TestSortMotionClipsByBytesNumeric(t *testing.T) {
 }
 
 func TestUnifiedRedactionPreservesHTTPStatusAndTrailingText(t *testing.T) {
+	t.Parallel()
 	cookie := "SESSDATA=secret_sess_987654; bili_jct=csrf_token_1234"
 	msg := `bilibili [risk_control http=200]: GET "https://api.bilibili.com/x/v1?SESSDATA=secret_sess_987654&a=1": context deadline exceeded`
 	got := redact(msg, cookie)
@@ -361,6 +366,7 @@ func TestUnifiedRedactionPreservesHTTPStatusAndTrailingText(t *testing.T) {
 }
 
 func TestFirstCachedPartFileGuard(t *testing.T) {
+	t.Parallel()
 	if _, err := firstCachedPartFile(library.ItemMetadata{}); err == nil {
 		t.Fatal("expected error when item.Parts is empty")
 	}
@@ -374,6 +380,7 @@ func TestFirstCachedPartFileGuard(t *testing.T) {
 }
 
 func TestWriteCleanReceiptScansSecretsAndWritesAtomically(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	leakPath := filepath.Join(dir, "leaked.json")
 	leakedReceipt := receipt{

@@ -14,6 +14,7 @@ import (
 // never stall), skip SQLite writes for unchanged items, reconcile concurrent
 // SaveItem/DeleteItem safely, and only update rows that actually changed.
 func TestRefreshIndexUnlockedWalkConcurrentReadsAndSkipsUnchangedWrites(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {
@@ -535,6 +536,7 @@ func TestVerifyItemFilesChecksItemDirOnceAndGetItemMetaOnlySkipsDisk(t *testing.
 // CountCachedWorks must return exact counts for all 4 sites (bilibili, douyin,
 // weibo, x) including collaboration and forward via semantics in a single grouped query.
 func TestCountCachedWorksGroupedAllFourSitesAndViaSemantics(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {

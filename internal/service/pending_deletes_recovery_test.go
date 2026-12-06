@@ -11,6 +11,7 @@ import (
 )
 
 func TestNewBackendCorruptLibraryDBDefersPendingDeleteCleanupAndPreservesRecachedItem(t *testing.T) {
+	t.Parallel()
 	loc := testLocations(t)
 	if err := os.MkdirAll(loc.DataDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -177,6 +178,7 @@ func TestNewBackendCorruptLibraryDBDefersPendingDeleteCleanupAndPreservesRecache
 }
 
 func TestNewBackendCorruptLibraryDBAndCorruptPendingDeletesPreservesLedger(t *testing.T) {
+	t.Parallel()
 	loc := testLocations(t)
 	if err := os.MkdirAll(loc.DataDir, 0o700); err != nil {
 		t.Fatal(err)

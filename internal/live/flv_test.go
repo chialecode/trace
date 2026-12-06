@@ -248,6 +248,7 @@ func remuxSinglePartAndFinalize(t *testing.T, flvBytes []byte) (FLVCheckpoint, d
 }
 
 func TestFLVRemuxClassicAVCWith2ByteNALUAndSignedCTS(t *testing.T) {
+	t.Parallel()
 	sps := mustHex(t, testAVCSPSHex)
 	pps := mustHex(t, testAVCPPSHex)
 	idr := mustHex(t, testAVCSliceHex)
@@ -307,6 +308,7 @@ func TestFLVRemuxClassicAVCWith2ByteNALUAndSignedCTS(t *testing.T) {
 }
 
 func TestFLVRemuxDomesticCodecID12HEVCAndEnhancedFLVHVC1(t *testing.T) {
+	t.Parallel()
 	vps := mustHex(t, testHEVCVPSHex)
 	sps := mustHex(t, testHEVCSPS1Hex)
 	pps := mustHex(t, testHEVCPPSHex)
@@ -390,6 +392,7 @@ func TestFLVRemuxDomesticCodecID12HEVCAndEnhancedFLVHVC1(t *testing.T) {
 }
 
 func TestFLVTimestamp32BitAnd31BitWrapAndJitterClamp(t *testing.T) {
+	t.Parallel()
 	sps := mustHex(t, testAVCSPSHex)
 	pps := mustHex(t, testAVCPPSHex)
 	idr := mustHex(t, testAVCSliceHex)
@@ -446,6 +449,7 @@ func TestFLVTimestamp32BitAnd31BitWrapAndJitterClamp(t *testing.T) {
 }
 
 func TestFLVPartSplitOnParamSetChangeAndTimestampJump(t *testing.T) {
+	t.Parallel()
 	vps := mustHex(t, testHEVCVPSHex)
 	sps1 := mustHex(t, testHEVCSPS1Hex) // 1280x720
 	sps2 := mustHex(t, testHEVCSPS2Hex) // 960x540
@@ -568,6 +572,7 @@ func TestFLVPartSplitOnParamSetChangeAndTimestampJump(t *testing.T) {
 }
 
 func TestFLVSingleVideoTrack3SecondFallbackWithoutAudio(t *testing.T) {
+	t.Parallel()
 	sps := mustHex(t, testAVCSPSHex)
 	pps := mustHex(t, testAVCPPSHex)
 	idr := mustHex(t, testAVCSliceHex)
@@ -595,6 +600,7 @@ func TestFLVSingleVideoTrack3SecondFallbackWithoutAudio(t *testing.T) {
 }
 
 func TestFLVMalformedParameterSetsAndUnsupportedCodecsNeverPanic(t *testing.T) {
+	t.Parallel()
 	vps := mustHex(t, testHEVCVPSHex)
 	sps := mustHex(t, testHEVCSPS1Hex)
 	pps := mustHex(t, testHEVCPPSHex)
@@ -672,6 +678,7 @@ func TestFLVMalformedParameterSetsAndUnsupportedCodecsNeverPanic(t *testing.T) {
 }
 
 func TestFLVCheckpointTruncatedTailAndOrphanPartRecovery(t *testing.T) {
+	t.Parallel()
 	sps := mustHex(t, testAVCSPSHex)
 	pps := mustHex(t, testAVCPPSHex)
 	idr := mustHex(t, testAVCSliceHex)

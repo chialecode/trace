@@ -14,6 +14,7 @@ import (
 // An error the page shows is also in the run log, with the endpoint path and
 // the decoder's reason but never the signed query; repeats are written once.
 func TestLogUserErrorWritesDetailOnce(t *testing.T) {
+	t.Parallel()
 	b := &Backend{logPath: filepath.Join(t.TempDir(), "trace.log")}
 	var target map[string]struct{ UID int64 }
 	cause := json.Unmarshal([]byte(`[]`), &target)

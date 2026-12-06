@@ -25,6 +25,7 @@ import (
 // Live state transitions (0/2 -> 1 notifies, 2=carousel does NOT notify/record),
 // HLS fMP4 recording, and disconnect rollover into registered part files.
 func TestLiveTransitionsCarouselFilterAndRecordingRollover(t *testing.T) {
+	t.Parallel()
 	vM4S, err := download.BuildSyntheticVideoM4S(30, 30)
 	if err != nil {
 		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
@@ -266,6 +267,7 @@ func TestLiveTransitionsCarouselFilterAndRecordingRollover(t *testing.T) {
 // conversion failure keeping .part as partial, disk space < 1 GiB stop,
 // unlimited concurrent recordings, and manual stop suppressing auto-restart.
 func TestLiveStatusBatchCacheAndHLSRecorder(t *testing.T) {
+	t.Parallel()
 	vM4S, err := download.BuildSyntheticVideoM4S(30, 30)
 	if err != nil {
 		t.Fatalf("BuildSyntheticVideoM4S: %v", err)

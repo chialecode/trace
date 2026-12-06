@@ -12,6 +12,7 @@ import (
 )
 
 func TestBackendSitePoliciesLiveApplyQueueWakeAndSnapshotSync(t *testing.T) {
+	t.Parallel()
 	clk := newFakeQueueClock(time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC))
 	b, err := NewBackend(Options{
 		Locations:        testLocations(t),
@@ -139,6 +140,7 @@ func TestBackendSitePoliciesLiveApplyQueueWakeAndSnapshotSync(t *testing.T) {
 }
 
 func TestCacheQueueAutomaticSuccessFollowsBackoffStrategy(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	clk := newFakeQueueClock(now)
 	b, err := NewBackend(Options{

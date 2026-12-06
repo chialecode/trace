@@ -4,9 +4,20 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/hex"
+	"sync"
 
 	"github.com/Eyevinn/mp4ff/aac"
 	"github.com/Eyevinn/mp4ff/mp4"
+)
+
+type synthVideoM4SKey struct {
+	frameCount int
+	fps        int
+}
+
+var (
+	synthVideoM4SCache sync.Map // synthVideoM4SKey -> []byte
+	synthAudioM4SCache sync.Map // int -> []byte
 )
 
 // Real 640x360 H.264 High Profile SPS, PPS, and non-black IDR I-slice NALU bytes.
@@ -25,6 +36,10 @@ func BuildSyntheticVideoM4S(frameCount int, fps int) ([]byte, error) {
 	}
 	if fps <= 0 {
 		fps = 30
+	}
+	key := synthVideoM4SKey{frameCount: frameCount, fps: fps}
+	if cached, ok := synthVideoM4SCache.Load(key); ok {
+		return bytes.Clone(cached.([]byte)), nil
 	}
 	sps, _ := hex.DecodeString(synthAVCSPSHex)
 	pps, _ := hex.DecodeString(synthAVCPPSHex)
@@ -78,7 +93,9 @@ func BuildSyntheticVideoM4S(frameCount int, fps int) ([]byte, error) {
 	if err := frag.Encode(&buf); err != nil {
 		return nil, err
 	}
-	return buf.Bytes(), nil
+	raw := buf.Bytes()
+	synthVideoM4SCache.Store(key, bytes.Clone(raw))
+	return raw, nil
 }
 
 // BuildSyntheticAudioM4S generates a valid DASH audio .m4s (ftyp + moov + moof + mdat)
@@ -86,6 +103,9 @@ func BuildSyntheticVideoM4S(frameCount int, fps int) ([]byte, error) {
 func BuildSyntheticAudioM4S(frameCount int) ([]byte, error) {
 	if frameCount <= 0 {
 		frameCount = 45
+	}
+	if cached, ok := synthAudioM4SCache.Load(frameCount); ok {
+		return bytes.Clone(cached.([]byte)), nil
 	}
 	timescale := uint32(48000)
 	sampleDur := uint32(1024)
@@ -123,5 +143,7 @@ func BuildSyntheticAudioM4S(frameCount int) ([]byte, error) {
 	if err := frag.Encode(&buf); err != nil {
 		return nil, err
 	}
-	return buf.Bytes(), nil
+	raw := buf.Bytes()
+	synthAudioM4SCache.Store(frameCount, bytes.Clone(raw))
+	return raw, nil
 }

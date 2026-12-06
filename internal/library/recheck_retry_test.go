@@ -6,6 +6,7 @@ import (
 )
 
 func TestDouyinOriginalShouldRetryRules(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	atStr := base.Format(time.RFC3339)
 
@@ -109,6 +110,7 @@ func TestDouyinOriginalShouldRetryRules(t *testing.T) {
 }
 
 func TestWeiboCheckedShouldRetryRules(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	atStr := base.Format(time.RFC3339)
 
@@ -153,6 +155,7 @@ func TestWeiboCheckedShouldRetryRules(t *testing.T) {
 }
 
 func TestRecheckRetryFieldsSanitizeMergePortableAndArchiveRoundTrip(t *testing.T) {
+	t.Parallel()
 	t1 := "2026-11-01T10:00:00Z"
 	t2 := "2026-11-10T10:00:00Z"
 

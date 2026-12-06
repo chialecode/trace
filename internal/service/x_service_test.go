@@ -418,6 +418,7 @@ func scanTreeForSentinels(t *testing.T, root string, sentinels []string) {
 // M7-K03 & M7-K04: 4-site auth isolation, X-only app entry, 0 pre-auth requests,
 // passive ct0 sync, logout pauses ONLY X work, and zero secret leakage.
 func TestXAuthIsolationAndLoginVerification(t *testing.T) {
+	t.Parallel()
 	h := newXServiceTestHarness(t, nil)
 	ctx := context.Background()
 
@@ -757,6 +758,7 @@ func TestXResolveOpenLinkAndMediaPreview(t *testing.T) {
 // single HLS-only degraded partial with 0 HLS fetches, thread + mixed media (photo/GIF),
 // and forward/quote with degraded unavailable origin.
 func TestXCachePostSingleMP4RefreshHLSOnlyGIFThreadAndForward(t *testing.T) {
+	t.Parallel()
 	const (
 		mp4ID    = "1791257321273779001"
 		hlsID    = "1791257321273779002"
@@ -969,6 +971,7 @@ func TestXCachePostSingleMP4RefreshHLSOnlyGIFThreadAndForward(t *testing.T) {
 // M7-K17: Desktop local login/re-login NEVER auto-pushes X cookies to remote & never queues pending;
 // manual PushCredentialToRemote("x") works; remote AcceptPushedCredential/ClearPushedCredential & sync work.
 func TestXRemoteManualPushNeverAutoPushesAndServerAccepts(t *testing.T) {
+	t.Parallel()
 	const remoteToken = "SYNTH_REMOTE_TOKEN_X_0123456789_EXTRA"
 	ctx := context.Background()
 
@@ -1148,6 +1151,7 @@ func TestXRemoteManualPushNeverAutoPushesAndServerAccepts(t *testing.T) {
 // Perf #17: States() uses ListNonTerminalTasks, ListDownloadTasks uses ListTasksSummary,
 // SetOnTaskBatchUpdate coalesces batch pause/retry to 1 EventTaskUpdated, and GetLibraryItemMetaOnly works.
 func TestServicePerfOptimizations(t *testing.T) {
+	t.Parallel()
 	h := newXServiceTestHarness(t, nil)
 	h.loginX(t)
 

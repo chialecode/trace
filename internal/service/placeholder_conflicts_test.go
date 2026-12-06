@@ -21,6 +21,7 @@ import (
 )
 
 func TestOfflineReconcileSyntheticPlaceholderAndBilibiliDupVideoConflicts(t *testing.T) {
+	t.Parallel()
 	clock := newFakeQueueClock(time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC))
 	b := newBatchTestBackend(t, clock)
 
@@ -227,6 +228,7 @@ func TestOfflineReconcileSyntheticPlaceholderAndBilibiliDupVideoConflicts(t *tes
 }
 
 func TestLiveInspectReconcilesLegacyPlaceholderAndBilibiliDupVideos(t *testing.T) {
+	t.Parallel()
 	clock := newFakeQueueClock(time.Date(2026, 9, 12, 12, 0, 0, 0, time.UTC))
 	b := newBatchTestBackend(t, clock)
 	const origCachedAt = "2026-04-02T09:00:00Z"
@@ -419,6 +421,7 @@ func TestLiveInspectReconcilesLegacyPlaceholderAndBilibiliDupVideos(t *testing.T
 }
 
 func TestInspectCacheConflictDiffAutoResolvesXPlaceholderAndBilibiliDupVideos(t *testing.T) {
+	t.Parallel()
 	// Case 1: Legacy std=0 X placeholder conflict auto-resolves during InspectCacheConflictDiff.
 	h := newXServiceTestHarness(t, nil)
 	h.loginX(t)

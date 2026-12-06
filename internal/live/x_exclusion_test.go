@@ -17,6 +17,7 @@ import (
 )
 
 func TestXExcludedFromAutoPollBatchStatusAndRecording(t *testing.T) {
+	t.Parallel()
 	var biliCalls atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/room/v1/Room/get_status_info_by_uids", func(w http.ResponseWriter, r *http.Request) {
@@ -236,6 +237,7 @@ func TestXExcludedFromAutoPollBatchStatusAndRecording(t *testing.T) {
 }
 
 func TestBackgroundPollLoopSendsZeroRequestsForXOnlySubscriptions(t *testing.T) {
+	t.Parallel()
 	var anyHTTP atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {

@@ -6,6 +6,7 @@ import (
 )
 
 func TestAct020ClassifyAndHandles(t *testing.T) {
+	t.Parallel()
 	for path, want := range map[string]string{
 		"https://api.bilibili.com/x/v3/fav/resource/list":           "bili_fav_resources",
 		"https://api.bilibili.com/x/v2/history/toview/web":          "bili_toview",

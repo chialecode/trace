@@ -93,6 +93,7 @@ func waitSchedTaskDone(t *testing.T, mgr *Manager, taskID string) Task {
 // automatic/queue tasks and immediately dispatch healthy Site B tasks; once
 // Site A's backoff expires, the dispatch timer wakes and runs Site A automatically.
 func TestDownloadManagerSkipsBackedOffSiteAndDispatchesHealthySites(t *testing.T) {
+	t.Parallel()
 	jpg := syntheticJPEGMini()
 	var wbHits, dyHits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -182,6 +183,7 @@ func TestDownloadManagerSkipsBackedOffSiteAndDispatchesHealthySites(t *testing.T
 // tasks queued at the head of the queue, the 2nd concurrency slot must be given
 // to Site B (active count 0) instead of starving Site B behind Site A's backlog.
 func TestDownloadManagerPerSiteFairnessPreventsStarvation(t *testing.T) {
+	t.Parallel()
 	jpg := syntheticJPEGMini()
 	wb1Started := make(chan struct{})
 	wb1Release := make(chan struct{})
@@ -291,6 +293,7 @@ func TestDownloadManagerPerSiteFairnessPreventsStarvation(t *testing.T) {
 // updates ListTasks/ListTasksSummary/ListNonTerminalTasks consistently, and controls
 // exact worker dispatch order.
 func TestDownloadManagerMoveQueuedTaskReordersDispatchAndList(t *testing.T) {
+	t.Parallel()
 	jpg := syntheticJPEGMini()
 	var (
 		orderMu    sync.Mutex

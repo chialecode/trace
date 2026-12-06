@@ -14,6 +14,7 @@ import (
 )
 
 func TestBilibiliInitialCacheAndSupplementDoNotStampRecheckedAt(t *testing.T) {
+	t.Parallel()
 	videoM4S, err := BuildSyntheticVideoM4S(60, 30)
 	if err != nil {
 		t.Fatal(err)

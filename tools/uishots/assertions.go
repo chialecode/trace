@@ -185,10 +185,10 @@ func verifyComposeGuard(app *ui.App) bool {
 }
 
 func evaluateScene(tt *mygoui.Tester, sc sceneSpec, width, height int, fileName string) (SceneAssertion, image.Image) {
-	return evaluateSceneWithCheck(tt, sc, width, height, fileName, nil)
+	return evaluateSceneWithCheck(tt, sc, width, height, fileName, true, nil)
 }
 
-func evaluateSceneWithCheck(tt *mygoui.Tester, sc sceneSpec, width, height int, fileName string, preScrollCheck func(tt *mygoui.Tester, a *SceneAssertion)) (SceneAssertion, image.Image) {
+func evaluateSceneWithCheck(tt *mygoui.Tester, sc sceneSpec, width, height int, fileName string, captureImage bool, preScrollCheck func(tt *mygoui.Tester, a *SceneAssertion)) (SceneAssertion, image.Image) {
 	if sc.TitleBar.Height > 0 {
 		tt.SetTitleBar(sc.TitleBar)
 	}
@@ -258,7 +258,10 @@ func evaluateSceneWithCheck(tt *mygoui.Tester, sc sceneSpec, width, height int, 
 		}
 	}
 
-	img := tt.Image()
+	var img image.Image
+	if captureImage {
+		img = tt.Image()
+	}
 	assertion := SceneAssertion{
 		Scene:                   sc.Name,
 		Width:                   width,
@@ -297,9 +300,10 @@ func evaluateSceneWithCheck(tt *mygoui.Tester, sc sceneSpec, width, height int, 
 	return assertion, img
 }
 
-func runScenesAndWriteReport(outDir string, env *fixtureEnv, app *ui.App, scenes []sceneSpec, composeGuardPassed bool) error {
+func runScenesAndWriteReport(outDir string, env *fixtureEnv, app *ui.App, scenes []sceneSpec, composeGuardPassed bool, opts uiShotsOptions) error {
 	widths := []int{1280, 1000, 720}
 	const shotHeight = 860
+	pngEncoder := png.Encoder{CompressionLevel: png.BestSpeed}
 
 	var assertions []SceneAssertion
 	allPassed := composeGuardPassed
@@ -427,7 +431,8 @@ func runScenesAndWriteReport(outDir string, env *fixtureEnv, app *ui.App, scenes
 					}
 				}
 			}
-			assertion, img := evaluateSceneWithCheck(tt, sc, w, shotHeight, fileName, preScroll)
+			capturePNG := opts.pngScenes == nil || opts.pngScenes[sc.Name]
+			assertion, img := evaluateSceneWithCheck(tt, sc, w, shotHeight, fileName, capturePNG, preScroll)
 
 			if sc.Name == "home" || sc.Name == "library" {
 				if !assertion.RequiredControlsVisible {
@@ -445,12 +450,14 @@ func runScenesAndWriteReport(outDir string, env *fixtureEnv, app *ui.App, scenes
 				}
 			}
 
-			var pngBuf bytes.Buffer
-			if err := png.Encode(&pngBuf, img); err != nil {
-				return err
-			}
-			if err := storage.WriteFileAtomic(filepath.Join(outDir, fileName), pngBuf.Bytes(), 0o644); err != nil {
-				return err
+			if capturePNG {
+				var pngBuf bytes.Buffer
+				if err := pngEncoder.Encode(&pngBuf, img); err != nil {
+					return err
+				}
+				if err := storage.WriteFileAtomic(filepath.Join(outDir, fileName), pngBuf.Bytes(), 0o644); err != nil {
+					return err
+				}
 			}
 
 			if !assertion.Passed {

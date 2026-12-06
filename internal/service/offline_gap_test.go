@@ -25,6 +25,7 @@ func (c *countingFailTransport) RoundTrip(*http.Request) (*http.Response, error)
 }
 
 func TestHasAutoRecordLiveSubscriptions(t *testing.T) {
+	t.Parallel()
 	if HasAutoRecordLiveSubscriptions(nil) {
 		t.Fatal("empty subscriptions must return false")
 	}
@@ -96,6 +97,7 @@ func TestHasAutoRecordLiveSubscriptions(t *testing.T) {
 }
 
 func TestEvaluateOfflineLiveGap(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 
 	cases := []struct {
@@ -198,6 +200,7 @@ func TestEvaluateOfflineLiveGap(t *testing.T) {
 }
 
 func TestRuntimeHeartbeatAndExitRecordLastActiveAtWithZeroSiteRequests(t *testing.T) {
+	t.Parallel()
 	loc := testLocations(t)
 	guard := &countingFailTransport{}
 	wrap := func(http.RoundTripper) http.RoundTripper { return guard }

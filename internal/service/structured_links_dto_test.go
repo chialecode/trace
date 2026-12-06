@@ -14,6 +14,7 @@ import (
 )
 
 func TestStructuredLinksDTOMappingAndDouyinPlanPropagation(t *testing.T) {
+	t.Parallel()
 	// 1. XUserDTO maps WebsiteURL and WebsiteDisplayURL.
 	xProf := &x.UserProfile{
 		RestID:            "1000000000000000901",

@@ -15,6 +15,7 @@ import (
 )
 
 func TestUserVideosPageOptionsAndCacheQueueSkipsUpowerAndBlocked(t *testing.T) {
+	t.Parallel()
 	var seenOrder, seenKeyword, seenTID string
 	var playurlCalls atomic.Int32
 	var dynDetailCalls atomic.Int32

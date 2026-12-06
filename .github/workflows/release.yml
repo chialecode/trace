@@ -1,9 +1,12 @@
 name: Release Build Check
 
 # Weekly release build check for TRACE: every Monday 00:00 UTC (08:00
-# Beijing time) or manually via workflow_dispatch on main. Runs quality
-# gates, signed release build, and trace-test rehearsal, retaining the
-# build artifacts for 7 days without creating a GitHub Release or tag.
+# Beijing time) or manually via workflow_dispatch on main. Always runs
+# docs and vulnerability audit; runs full Linux/Windows build checks,
+# uishots render check, signed release build, and trace-test rehearsal
+# when main has new commits since the last successful weekly run (or on
+# manual workflow_dispatch), retaining artifacts for 7 days without
+# creating a GitHub Release or tag.
 on:
   schedule:
     - cron: "0 0 * * 1"
@@ -23,8 +26,10 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      actions: read
     outputs:
       version: ${{ steps.plan.outputs.version }}
+      run_heavy: ${{ steps.plan.outputs.run_heavy }}
     env:
       CGO_ENABLED: "0"
       GOTOOLCHAIN: auto
@@ -36,19 +41,71 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Plan release version
+      - name: Cache Go modules and build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-${{ runner.os }}-
+
+      - name: Plan release version and weekly gate
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-        run: go run ./tools/release -plan
+        run: |
+          set -euo pipefail
+          go run ./tools/release -plan
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            echo "run_heavy=true" >> "$GITHUB_OUTPUT"
+            echo "Manual workflow_dispatch: running full weekly release build check."
+            exit 0
+          fi
+          last_sha="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/release.yml/runs?branch=main&status=success&per_page=10" --jq "[.workflow_runs[] | select(.id != ${GITHUB_RUN_ID} and .conclusion == \"success\")][0].head_sha // empty" 2>/dev/null || true)"
+          if [ -n "${last_sha}" ] && [ "${last_sha}" = "${GITHUB_SHA}" ]; then
+            echo "run_heavy=false" >> "$GITHUB_OUTPUT"
+            echo "Idle week: HEAD (${GITHUB_SHA}) matches last successful weekly check; running docs + vulnerability audit only."
+          else
+            echo "run_heavy=true" >> "$GITHUB_OUTPUT"
+            echo "Active week (or no prior successful weekly run): running full weekly release build check."
+          fi
 
-      - name: Run quality gates
-        run: go run ./tools/check
+      - name: Check docs and public content
+        run: go run ./tools/checkdocs
+
+      - name: Vulnerability audit (govulncheck)
+        run: |
+          set +e
+          go run ./tools/deps -audit
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            exit 0
+          elif [ "$rc" -eq 2 ]; then
+            echo "::warning::tools/deps -audit exited 2 (not-run: transient network or tool error)"
+            exit 0
+          else
+            exit "$rc"
+          fi
+
+      - name: Run static quality gates
+        if: steps.plan.outputs.run_heavy == 'true'
+        run: go run ./tools/check -skip-test
+
+      - name: Remote smoke (trace-server, fake rclone, no network)
+        if: steps.plan.outputs.run_heavy == 'true'
+        run: go run ./tools/smoke -server
+
+      - name: Full UI screenshot render check
+        if: steps.plan.outputs.run_heavy == 'true'
+        run: go run ./tools/uishots -out artifacts/uishots
 
   build:
     name: build
     needs: [check]
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && needs.check.outputs.run_heavy == 'true'
     runs-on: windows-2025
     timeout-minutes: 60
     environment: release
@@ -63,6 +120,17 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Cache Go modules, build cache, and NSIS
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/AppData/Local/go-build
+            ~/AppData/Local/mygo
+          key: go-nsis-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-nsis-${{ runner.os }}-
 
       - name: Build, sign and rehearse the release
         env:

@@ -18,6 +18,7 @@ import (
 // the persisted task; the author's own works and works already cached stay
 // where they are (DEC-063).
 func TestDouyinCoCreationIsStoredUnderTheAccountItWasCachedFor(t *testing.T) {
+	t.Parallel()
 	const (
 		author  = "MS4wLjABAAAA_cocreation_author_000001"
 		member  = "MS4wLjABAAAA_cocreation_member_000002"

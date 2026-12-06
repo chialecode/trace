@@ -207,6 +207,7 @@ func serveRangeBytes(w http.ResponseWriter, r *http.Request, payload []byte, con
 }
 
 func TestDouyinVideoCacheRangeRefreshAndSecretScrub(t *testing.T) {
+	t.Parallel()
 	const (
 		secUID     = "MS4wLjABAAAA_test_author_sec_uid_001"
 		awemeOK    = "7300000000000000001"
@@ -457,6 +458,7 @@ func TestDouyinVideoCacheRangeRefreshAndSecretScrub(t *testing.T) {
 }
 
 func TestDouyinPlainAndMixedNotesMusicAndUnknownPage(t *testing.T) {
+	t.Parallel()
 	const (
 		secUID   = "MS4wLjABAAAA_test_note_author_002"
 		plainID  = "7310000000000000001"
@@ -671,6 +673,7 @@ func TestDouyinPlainAndMixedNotesMusicAndUnknownPage(t *testing.T) {
 }
 
 func TestCrossSiteDownloadCircuitBreakerAndPauseIsolation(t *testing.T) {
+	t.Parallel()
 	const secUID = "MS4wLjABAAAA_test_isolation_author_003"
 	videoMP4 := buildProgressiveWithoutElst(t, true, false, 0)
 
@@ -866,6 +869,7 @@ func TestCrossSiteDownloadCircuitBreakerAndPauseIsolation(t *testing.T) {
 }
 
 func TestDouyinCancelAndRemoveCleanStagingAndPartFiles(t *testing.T) {
+	t.Parallel()
 	const (
 		secUID     = "MS4wLjABAAAA_test_cancel_author_004"
 		vidCancel  = "7330000000000000001"
@@ -991,6 +995,7 @@ func TestDouyinCancelAndRemoveCleanStagingAndPartFiles(t *testing.T) {
 // The untranscoded source (原画) is tried first through the play redirector and
 // recorded as such; when it fails, the best transcoded stream is cached instead.
 func TestDouyinVideoPrefersOriginalThenFallsBack(t *testing.T) {
+	t.Parallel()
 	const (
 		secUID      = "MS4wLjABAAAA_test_author_sec_uid_002"
 		awemeOrig   = "7300000000000000021"

@@ -6,6 +6,7 @@ import (
 )
 
 func TestDownloadFailureLogPassesBackendSanitizerAndRedactsQuery(t *testing.T) {
+	t.Parallel()
 	b := &Backend{}
 
 	// Standard download failure diagnostic line must survive Backend.sanitizeLogLine

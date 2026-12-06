@@ -512,6 +512,7 @@ func TestAsyncStartupRecoveryNonBlockingAndNumericSegmentSort(t *testing.T) {
 
 // Same-URI EXT-X-MAP must be fetched once per part, not re-fetched on every poll.
 func TestHLSFetchesInitMapOncePerPartAcrossPolls(t *testing.T) {
+	t.Parallel()
 	initBytes, fragBytes := regressionLiveSamples(t)
 	var pollHits atomic.Int32
 	var initHits atomic.Int32
@@ -543,6 +544,7 @@ func TestHLSFetchesInitMapOncePerPartAcrossPolls(t *testing.T) {
 
 // Default HLS poll sleep must subtract loop elapsed time from clamp(targetDuration/2, 500ms, 2s).
 func TestHLSPollSleepAccountsForLoopElapsedTime(t *testing.T) {
+	t.Parallel()
 	initBytes, fragBytes := regressionLiveSamples(t)
 	var mu sync.Mutex
 	var pollTimes []time.Time
@@ -589,6 +591,7 @@ func TestHLSPollSleepAccountsForLoopElapsedTime(t *testing.T) {
 
 // Single aged-out .m4s HTTP 404 skips cleanly without reconnect; 3 consecutive 404s escalate.
 func TestHLSSingleSegment404SkipsAndThree404sEscalate(t *testing.T) {
+	t.Parallel()
 	t.Run("single 404 skips without reconnect", func(t *testing.T) {
 		const (
 			roomID    int64 = 71006
@@ -716,6 +719,7 @@ func TestHLSSingleSegment404SkipsAndThree404sEscalate(t *testing.T) {
 // Transient stale lower-sequence polls from an edge CDN must be ignored;
 // a genuine large sequence reset (>10) with EXT-X-MEDIA-SEQUENCE still rolls over.
 func TestHLSStaleLowerSequenceToleratesEdgeLagAndRolloversOnRealReset(t *testing.T) {
+	t.Parallel()
 	t.Run("two stale polls ignored without rollover", func(t *testing.T) {
 		initBytes, fragBytes := regressionLiveSamples(t)
 		var hits atomic.Int32
@@ -774,6 +778,7 @@ func TestHLSStaleLowerSequenceToleratesEdgeLagAndRolloversOnRealReset(t *testing
 
 // Reconnect backoff starts fast (500ms -> 2s -> 4s -> cap) and respects smaller caps.
 func TestHLSReconnectBackoffStartsFastAndCapsAtReconnectWait(t *testing.T) {
+	t.Parallel()
 	want := []time.Duration{
 		500 * time.Millisecond,
 		2 * time.Second,
@@ -796,6 +801,7 @@ func TestHLSReconnectBackoffStartsFastAndCapsAtReconnectWait(t *testing.T) {
 // lost_segments duration uses observed #EXTINF rolling average instead of
 // inflating 2x when EXT-X-TARGETDURATION is 2s for 1s segments.
 func TestHLSLostSegmentsUsesObservedExtinfInsteadOfTargetDuration(t *testing.T) {
+	t.Parallel()
 	initBytes, fragBytes := regressionLiveSamples(t)
 	var hits atomic.Int32
 	mgr, lib, base := regressionRecorder(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -835,6 +841,7 @@ func TestHLSLostSegmentsUsesObservedExtinfInsteadOfTargetDuration(t *testing.T) 
 // Session-level failed host tracking deprioritizes recently failed hosts on
 // subsequent reconnects and expires automatically after failedHostTTL.
 func TestSessionFailedHostDeprioritizedAcrossReconnects(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 24, 18, 0, 0, 0, time.UTC)
 	mgr := &Manager{nowFunc: func() time.Time { return now }}
 	sess := &recordSession{}
@@ -861,6 +868,7 @@ func TestSessionFailedHostDeprioritizedAcrossReconnects(t *testing.T) {
 // Local checkpoint persistence latency in HTTP-FLV recording must not pollute
 // prevCheckAt or trigger false LiveIncidentSlow warnings.
 func TestFLVSlowDetectorExcludesLocalCheckpointWait(t *testing.T) {
+	t.Parallel()
 	flvBytes := buildSyntheticFLVBytes(t, "avc", 90) // 3s of video -> multiple GOP checkpoints
 	mgr, lib, base := regressionRecorder(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/live.flv" {
@@ -1128,6 +1136,7 @@ func TestCommitSessionMetaUnlocksSaveMuBeforeLogging(t *testing.T) {
 // or blocked FLV redirect, and HLS 302 redirects must resolve relative URIs against
 // the final redirected playlist URL.
 func TestLiveCandidateHostFallbackAndPlaylistRedirectRelativeURI(t *testing.T) {
+	t.Parallel()
 	t.Run("HLS falls back from blocked variant host to backup candidate", func(t *testing.T) {
 		initBytes, fragBytes := regressionLiveSamples(t)
 		var fallbackLogged atomic.Bool
@@ -1309,6 +1318,7 @@ func TestLiveCandidateHostFallbackAndPlaylistRedirectRelativeURI(t *testing.T) {
 // the healthy primary host into failedHosts, whereas an immediate 403 on a fresh
 // selection still demotes the broken host.
 func TestHLS403AfterMediaDoesNotDemoteHealthyHost(t *testing.T) {
+	t.Parallel()
 	initBytes, fragBytes := regressionLiveSamples(t)
 
 	t.Run("403 after media served keeps host healthy", func(t *testing.T) {
@@ -1367,6 +1377,7 @@ func TestHLS403AfterMediaDoesNotDemoteHealthyHost(t *testing.T) {
 // and an aged-out front segment (404) on a new part skips to the next segment
 // in the same playlist without reconnecting.
 func TestHLSDeferredInitWritePreventsEmptyPartAndSkipsPostDiscontinuity404(t *testing.T) {
+	t.Parallel()
 	t.Run("first segment truncated after discontinuity never creates init-only convert_failed part", func(t *testing.T) {
 		const (
 			roomID    int64 = 71020
@@ -1505,6 +1516,7 @@ func TestHLSDeferredInitWritePreventsEmptyPartAndSkipsPostDiscontinuity404(t *te
 // files (clearing PendingParts, Missing, and convert_failed incidents) while
 // preserving genuinely corrupt non-MP4 .part files for inspection.
 func TestRecoveryDiscardsStrandedInitOnlyPartAndPreservesCorruptPart(t *testing.T) {
+	t.Parallel()
 	initBytes, fragBytes := regressionLiveSamples(t)
 	mgr, lib, _ := regressionRecorder(t, http.NotFoundHandler())
 	var discardedLogged atomic.Bool
@@ -1626,6 +1638,7 @@ func TestRecoveryDiscardsStrandedInitOnlyPartAndPreservesCorruptPart(t *testing.
 
 // Abnormal live record stop must log a sanitized err= field without leaking signed URLs.
 func TestAbnormalLiveRecordStopLogsSanitizedError(t *testing.T) {
+	t.Parallel()
 	const (
 		roomID    int64 = 71024
 		uid       int64 = 7124

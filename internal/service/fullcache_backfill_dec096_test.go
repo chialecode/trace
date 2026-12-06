@@ -25,6 +25,7 @@ import (
 )
 
 func TestDEC096BilibiliOldVideoChaptersBackfillZeroPlayURLAndUnavailableAntiLoop(t *testing.T) {
+	t.Parallel()
 	nowStart := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
 	clock := newFakeQueueClock(nowStart)
 
@@ -276,6 +277,7 @@ func TestDEC096BilibiliOldVideoChaptersBackfillZeroPlayURLAndUnavailableAntiLoop
 }
 
 func TestDEC096BilibiliPeriodicFullCacheAutoIncludesDynamicsAndInspect(t *testing.T) {
+	t.Parallel()
 	loc := testLocations(t)
 	biliSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -415,6 +417,7 @@ func TestDEC096BilibiliPeriodicFullCacheAutoIncludesDynamicsAndInspect(t *testin
 }
 
 func TestDEC096DouyinInspectionAntiLoopBitrateAndLockFreePostInspect(t *testing.T) {
+	t.Parallel()
 	loc := testLocations(t)
 	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
 	if err != nil {
@@ -524,6 +527,7 @@ func TestDEC096DouyinInspectionAntiLoopBitrateAndLockFreePostInspect(t *testing.
 }
 
 func TestDEC096WeiboV4InspectionMediaIncompleteTruncationEditHistoryAndPostInspect(t *testing.T) {
+	t.Parallel()
 	loc := testLocations(t)
 	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
 	if err != nil {
@@ -599,6 +603,7 @@ func TestDEC096WeiboV4InspectionMediaIncompleteTruncationEditHistoryAndPostInspe
 }
 
 func TestDEC096XV3InspectionArticleMetadataNoteTweetSelfThreadAndPostInspect(t *testing.T) {
+	t.Parallel()
 	loc := testLocations(t)
 	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
 	if err != nil {
@@ -703,6 +708,7 @@ func TestDEC096XV3InspectionArticleMetadataNoteTweetSelfThreadAndPostInspect(t *
 }
 
 func TestDEC096CrossSiteFirstPageCacheMissCachedForwardsAndStartBackfill(t *testing.T) {
+	t.Parallel()
 	nowStart := time.Date(2026, 9, 2, 10, 0, 0, 0, time.UTC)
 	clock := newFakeQueueClock(nowStart)
 
@@ -977,6 +983,7 @@ func TestDEC096CrossSiteFirstPageCacheMissCachedForwardsAndStartBackfill(t *test
 }
 
 func TestDEC096BilibiliManualProbeDuringBackoffRecoversAndForbiddenDoesNotClearBackoff(t *testing.T) {
+	t.Parallel()
 	nowStart := time.Date(2026, 9, 3, 10, 0, 0, 0, time.UTC)
 	clock := newFakeQueueClock(nowStart)
 
@@ -1142,6 +1149,7 @@ func TestDEC096BilibiliManualProbeDuringBackoffRecoversAndForbiddenDoesNotClearB
 }
 
 func TestDEC096WeiboBackfillTierC2BackoffClearOrderAndRemoveWatermarkFalseNoLoop(t *testing.T) {
+	t.Parallel()
 	nowStart := time.Date(2026, 9, 4, 10, 0, 0, 0, time.UTC)
 	clock := newFakeQueueClock(nowStart)
 
@@ -1369,6 +1377,7 @@ func TestDEC096WeiboBackfillTierC2BackoffClearOrderAndRemoveWatermarkFalseNoLoop
 }
 
 func TestDEC096BilibiliDynamicLinkedVideoReusesProbeAndArmsGateCCooldown(t *testing.T) {
+	t.Parallel()
 	nowStart := time.Date(2026, 9, 5, 10, 0, 0, 0, time.UTC)
 	clock := newFakeQueueClock(nowStart)
 

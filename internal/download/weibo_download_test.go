@@ -249,6 +249,7 @@ func samplesInChunk(stsc *mp4.StscBox, chunkNum uint32) uint32 {
 }
 
 func TestLivePhotoQuickTimeMovLosslessRepackaging(t *testing.T) {
+	t.Parallel()
 	t.Run("repackages QuickTime qt mov with wide mdat-first mhlr and v1 wave mp4a losslessly", func(t *testing.T) {
 		movBytes, origSamples := buildSyntheticQuickTimeLivePhotoMov(t, true, true)
 		if len(origSamples) == 0 {
@@ -433,6 +434,7 @@ func TestLivePhotoQuickTimeMovLosslessRepackaging(t *testing.T) {
 }
 
 func TestWeiboSingleVideoAndStandaloneVideoExpiryRangeResumeAndZeroSignedLeak(t *testing.T) {
+	t.Parallel()
 	mp4Payload := buildProgressiveWithoutElst(t, true, true, 12*1024) // mdat-before-moov, >12 KiB for multi-range chunks
 	jpegPayload := syntheticJPEGMini()
 
@@ -734,6 +736,7 @@ func TestWeiboSingleVideoAndStandaloneVideoExpiryRangeResumeAndZeroSignedLeak(t 
 }
 
 func TestWeiboMultiImageGifLivePhotoMixedMediaPartialAndForwards(t *testing.T) {
+	t.Parallel()
 	jpegBytes := syntheticJPEGMini()
 	pngBytes := syntheticPNGMini()
 	webpBytes := syntheticWEBPMini()
@@ -1172,6 +1175,7 @@ func TestWeiboMultiImageGifLivePhotoMixedMediaPartialAndForwards(t *testing.T) {
 }
 
 func TestMultiSiteDispatchUnknownRejectionAndWeiboCircuitBreakerIsolation(t *testing.T) {
+	t.Parallel()
 	mp4Bytes := buildProgressiveWithoutElst(t, true, false, 0)
 	douyinStarted := make(chan struct{}, 1)
 	douyinRelease := make(chan struct{})
@@ -1321,6 +1325,7 @@ func TestMultiSiteDispatchUnknownRejectionAndWeiboCircuitBreakerIsolation(t *tes
 }
 
 func TestWeiboRetweetOriginMetadataAndForwarderDirectoryPlacement(t *testing.T) {
+	t.Parallel()
 	mp4Payload := buildProgressiveWithoutElst(t, true, true, 8*1024)
 	jpegPayload := syntheticJPEGMini()
 	qtMovPayload, _ := buildSyntheticQuickTimeLivePhotoMov(t, true, true)
@@ -1548,6 +1553,9 @@ func TestWeiboRetweetOriginMetadataAndForwarderDirectoryPlacement(t *testing.T) 
 
 func waitForTaskTerminal(t *testing.T, mgr *Manager, taskID string, timeout time.Duration) Task {
 	t.Helper()
+	if timeout < 30*time.Second {
+		timeout = 30 * time.Second
+	}
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		detail, ok, err := mgr.TaskDetail(taskID)
@@ -1632,6 +1640,7 @@ func syntheticWeiboPlaceholderGIF480x360(t *testing.T) []byte {
 }
 
 func TestWeiboPlaceholderGIFDetectionFallbackAndGenuineGIFPreservation(t *testing.T) {
+	t.Parallel()
 	placeholderGIF := syntheticWeiboPlaceholderGIF480x360(t)
 	genuineGIF := syntheticGIFMini()
 	realJPEG := syntheticJPEGMini()
@@ -1808,6 +1817,7 @@ func TestWeiboPlaceholderGIFDetectionFallbackAndGenuineGIFPreservation(t *testin
 }
 
 func TestWeiboLivePhotoPlaceholderStillFrameStillDownloadsMotionClip(t *testing.T) {
+	t.Parallel()
 	placeholderGIF := syntheticWeiboPlaceholderGIF480x360(t)
 	movBytes, origSamples := buildSyntheticQuickTimeLivePhotoMov(t, true, true)
 	const liveSig = "LivePhotoMotionKeepSig001"
@@ -1926,6 +1936,7 @@ func TestWeiboLivePhotoPlaceholderStillFrameStillDownloadsMotionClip(t *testing.
 // real use, 2026-11-23) must not be reused on retry: it is removed and the
 // picture is fetched again.
 func TestWeiboRetryDropsPreviouslySavedPlaceholderGIF(t *testing.T) {
+	t.Parallel()
 	placeholderGIF := syntheticWeiboPlaceholderGIF480x360(t)
 	realJPEG := syntheticJPEGMini()
 
@@ -2017,6 +2028,7 @@ func TestWeiboRetryDropsPreviouslySavedPlaceholderGIF(t *testing.T) {
 // Originals only (user request 2026-11-24): the retry expansion may switch
 // CDN hosts and upgrade to /large/, but never downgrade to a recompressed tier.
 func TestExpandWeiboImageCandidatesNeverDowngrades(t *testing.T) {
+	t.Parallel()
 	got := expandWeiboImageCandidates([]string{
 		"https://wx2.sinaimg.cn/large/SynthPid0002.jpg",
 		"https://wx3.sinaimg.cn/mw2000/SynthPid0002.jpg",

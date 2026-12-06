@@ -287,7 +287,15 @@ func TestUIShotsScenesAndStructuredAssertions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := runUIShots(outDir); err != nil {
+	// Verify all 145+ scenes x 3 widths layout/accessibility assertions while
+	// rasterizing & encoding PNGs for 2 representative scenes (6 PNGs) so `go test`
+	// and `-race` stay fast without encoding 400+ throwaway screenshots; full PNG
+	// generation runs via `go run ./tools/uishots` (and weekly CI).
+	pngScenes := map[string]bool{
+		"home":    true,
+		"login-x": true,
+	}
+	if err := runUIShotsWithOptions(outDir, uiShotsOptions{pngScenes: pngScenes}); err != nil {
 		// If an assertion failed, inspect assertions.json to report exact scene/width.
 		if raw, rErr := os.ReadFile(filepath.Join(outDir, "assertions.json")); rErr == nil {
 			var rep UIShotsReport
@@ -427,18 +435,25 @@ func TestUIShotsScenesAndStructuredAssertions(t *testing.T) {
 	}
 	widths := []int{1280, 1000, 720}
 	bySceneWidth := make(map[string]map[int]SceneAssertion)
+	pngCount := 0
 	for _, a := range report.Assertions {
 		if !a.Passed {
 			t.Fatalf("scene %s (%d) did not pass: %+v", a.Scene, a.Width, a)
 		}
-		info, err := os.Stat(filepath.Join(outDir, a.Screenshot))
-		if err != nil || info.Size() == 0 {
-			t.Fatalf("missing or empty screenshot %s: err=%v", a.Screenshot, err)
+		if pngScenes[a.Scene] {
+			info, err := os.Stat(filepath.Join(outDir, a.Screenshot))
+			if err != nil || info.Size() == 0 {
+				t.Fatalf("missing or empty screenshot %s: err=%v", a.Screenshot, err)
+			}
+			pngCount++
 		}
 		if bySceneWidth[a.Scene] == nil {
 			bySceneWidth[a.Scene] = make(map[int]SceneAssertion)
 		}
 		bySceneWidth[a.Scene][a.Width] = a
+	}
+	if wantPNGs := len(pngScenes) * len(widths); pngCount != wantPNGs {
+		t.Fatalf("encoded %d representative PNGs, want %d", pngCount, wantPNGs)
 	}
 
 	for _, sc := range requiredScenes {

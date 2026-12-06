@@ -13,6 +13,7 @@ import (
 )
 
 func TestRuntimeLogsRedactSignedURLsAndCredentialFields(t *testing.T) {
+	t.Parallel()
 	b := &Backend{logPath: filepath.Join(t.TempDir(), "trace.log")}
 	for _, line := range []string{
 		"subtitle https://fixture.invalid/subtitle.json?auth_key=synthetic-secret",
@@ -62,6 +63,7 @@ func TestRuntimeLogsRedactSignedURLsAndCredentialFields(t *testing.T) {
 }
 
 func TestRecentLogsReadOnlyBoundedTailAndRetainLatestLines(t *testing.T) {
+	t.Parallel()
 	b := &Backend{logPath: filepath.Join(t.TempDir(), "trace.log")}
 	raw := strings.Repeat("x", 2<<20) + "\n状态正常\r\n最后一行\r\n"
 	if err := os.WriteFile(b.logPath, []byte(raw), 0o600); err != nil {
@@ -85,6 +87,7 @@ func TestRecentLogsReadOnlyBoundedTailAndRetainLatestLines(t *testing.T) {
 }
 
 func TestDiagnosticsUsesFullIndexCountAndReportsReadFailures(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	b, err := NewBackend(Options{
 		Locations: appdirs.Locations{
@@ -135,6 +138,7 @@ func TestDiagnosticsUsesFullIndexCountAndReportsReadFailures(t *testing.T) {
 }
 
 func TestLiveDiagnosticLogLinesStayReadableAndLeakFree(t *testing.T) {
+	t.Parallel()
 	b := &Backend{logPath: filepath.Join(t.TempDir(), "trace.log")}
 	samples := []string{
 		"live record start: site=bilibili room=10001 transport=hls_fmp4 codec=avc qn=10000 host=cn-edge.bilivideo.com",

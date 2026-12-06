@@ -90,6 +90,7 @@ func writeTestBytes(t *testing.T, p string, data []byte) {
 }
 
 func TestStartupStockSelfHealFourScenariosAndOneTimeMarker(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	dataDir := filepath.Join(tmp, "data")
 	cacheDir := filepath.Join(tmp, "cache")
@@ -498,6 +499,7 @@ func makeSelfHealGrayscaleGIF(t *testing.T, w, h, frames int) []byte {
 }
 
 func TestProbeImageForAdoptRejectsExpiredPlaceholderGIFsAndAllowsGenuineGIFs(t *testing.T) {
+	t.Parallel()
 	placeholderGIF := makeSelfHealGrayscaleGIF(t, 480, 360, 1)
 	animatedGIF := makeSelfHealGrayscaleGIF(t, 480, 360, 2)
 
@@ -672,6 +674,7 @@ func TestProbeImageForAdoptRejectsExpiredPlaceholderGIFsAndAllowsGenuineGIFs(t *
 }
 
 func TestApplyAdoptedMediaProbePreservesNotePagePrimaryDimensions(t *testing.T) {
+	t.Parallel()
 	meta := library.ItemMetadata{
 		Site: string(site.Weibo),
 		Kind: "dynamic",

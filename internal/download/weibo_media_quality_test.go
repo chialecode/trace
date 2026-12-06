@@ -72,6 +72,7 @@ func buildProgressiveMP4WithSpecs(t *testing.T, w, h, fps int, extraMdatBytes in
 }
 
 func TestWeiboGIFStampsFlagAndFallsBackToGIFVideoURLWithoutConflict(t *testing.T) {
+	t.Parallel()
 	gifBytes := makeWatermarkTestAnimatedGIF(t)
 	posterJPG := makeWatermarkTestJPEG(t, 40, 30, color.RGBA{R: 180, G: 90, B: 40, A: 255})
 	mp4Bytes := buildProgressiveWithoutElst(t, true, true, 8*1024)
@@ -243,6 +244,7 @@ func TestWeiboGIFStampsFlagAndFallsBackToGIFVideoURLWithoutConflict(t *testing.T
 }
 
 func TestWeiboReuseGuardUpgradesCardCoverAndStaticImageWithoutDowngrade(t *testing.T) {
+	t.Parallel()
 	smallJPG := makeWatermarkTestJPEG(t, 40, 30, color.RGBA{R: 100, G: 100, B: 100, A: 255})
 	largeJPG := makeWatermarkTestJPEG(t, 120, 90, color.RGBA{R: 40, G: 180, B: 90, A: 255})
 	tinyJPG := makeWatermarkTestJPEG(t, 16, 12, color.RGBA{R: 200, G: 20, B: 20, A: 255})
@@ -408,6 +410,7 @@ func TestWeiboReuseGuardUpgradesCardCoverAndStaticImageWithoutDowngrade(t *testi
 }
 
 func TestWeiboDimensionlessComponentVideoUpgradeAndPostDownloadPixelNonDowngradeGuard(t *testing.T) {
+	t.Parallel()
 	mp4_720 := buildProgressiveMP4WithDims(t, 1280, 720)
 	mp4_1080 := buildProgressiveMP4WithDims(t, 1920, 1080)
 	mp4_1440 := buildProgressiveMP4WithDims(t, 2560, 1440)
@@ -571,6 +574,7 @@ func TestWeiboDimensionlessComponentVideoUpgradeAndPostDownloadPixelNonDowngrade
 }
 
 func TestWeiboGIFUpgradeSiteStopErrorPropagatesWithoutSwallowingOrStampingV5(t *testing.T) {
+	t.Parallel()
 	posterJPG := makeWatermarkTestJPEG(t, 40, 30, color.RGBA{R: 150, G: 80, B: 60, A: 255})
 	var return429 atomic.Bool
 
@@ -655,6 +659,7 @@ func TestWeiboGIFUpgradeSiteStopErrorPropagatesWithoutSwallowingOrStampingV5(t *
 }
 
 func TestWeiboV6DiskImageDimsAntiLoopMixedCoverAndVideoMetricGuards(t *testing.T) {
+	t.Parallel()
 	// Synthetic JPEGs representing a 720x1280 degraded preview vs a 1080x1920 full-res photo,
 	// plus a 480x853 low-res cover vs a 1080x1920 HD cover.
 	// Use compact proportional synthetic images for fast test execution while exercising real DecodeImageDimensions.
@@ -1031,6 +1036,7 @@ func TestWeiboV6DiskImageDimsAntiLoopMixedCoverAndVideoMetricGuards(t *testing.T
 }
 
 func TestBackfillWeiboNoWMCompanionsCapsAtV3OverUnresolvedV6Defects(t *testing.T) {
+	t.Parallel()
 	mgr, libStore, _, dbPath, _ := setupDouyinDownloadTestEnv(t, http.NotFoundHandler(), 2)
 	cacheDir := filepath.Join(filepath.Dir(dbPath), "cache")
 	mgr.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
@@ -1088,6 +1094,7 @@ func TestBackfillWeiboNoWMCompanionsCapsAtV3OverUnresolvedV6Defects(t *testing.T
 }
 
 func TestWeiboNoWMStateDecoupledStampingAndV6PendingFastCDNBackfill(t *testing.T) {
+	t.Parallel()
 	fullJPG := makeWatermarkTestJPEG(t, 1200, 1600, color.RGBA{R: 50, G: 120, B: 200, A: 255})
 	nowmJPG := makeWatermarkTestJPEG(t, 1200, 1600, color.RGBA{R: 70, G: 180, B: 90, A: 255})
 	vidMP4 := buildProgressiveMP4WithSpecs(t, 1280, 720, 30, 16*1024)
@@ -1274,6 +1281,7 @@ func TestWeiboNoWMStateDecoupledStampingAndV6PendingFastCDNBackfill(t *testing.T
 }
 
 func TestWeiboNoWMPartialStubsNeverFabricateCheckedState(t *testing.T) {
+	t.Parallel()
 	fullJPG := makeWatermarkTestJPEG(t, 1080, 1440, color.RGBA{R: 60, G: 130, B: 210, A: 255})
 	nowmJPG := makeWatermarkTestJPEG(t, 1080, 1440, color.RGBA{R: 90, G: 190, B: 100, A: 255})
 	placeholderGIF := syntheticWeiboPlaceholderGIF480x360(t)

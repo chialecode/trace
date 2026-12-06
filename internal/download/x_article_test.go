@@ -17,6 +17,7 @@ import (
 )
 
 func TestXArticleDownloadCoverInlineImagesDEC075AndZeroRemoteURLsInManifest(t *testing.T) {
+	t.Parallel()
 	jpegPayload := syntheticJPEGMini()
 	const (
 		authorRestID = "1000000000000000001"

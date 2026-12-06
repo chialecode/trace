@@ -35,6 +35,7 @@ func installedChannelLocations(t *testing.T, channel string) appdirs.Locations {
 }
 
 func TestBuildAutostartCommandValidation(t *testing.T) {
+	t.Parallel()
 	got, err := BuildAutostartCommand(`C:\Users\demo user\AppData\Local\Programs\trace-dev\trace.exe`, "windows")
 	if err != nil {
 		t.Fatalf("BuildAutostartCommand valid path: %v", err)
@@ -60,6 +61,7 @@ func TestBuildAutostartCommandValidation(t *testing.T) {
 }
 
 func TestAutostartChannelIsolationAndToggle(t *testing.T) {
+	t.Parallel()
 	reg := NewMemoryAutostartRegistry()
 	stableVal := appdirs.AutostartValueNameForChannel("stable")
 	devVal := appdirs.AutostartValueNameForChannel("dev")
@@ -161,6 +163,7 @@ func TestAutostartChannelIsolationAndToggle(t *testing.T) {
 }
 
 func TestAutostartUnsupportedEnvironments(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		mutateLoc func(*appdirs.Locations)
@@ -392,6 +395,7 @@ func TestAutostartUnsupportedEnvironments(t *testing.T) {
 }
 
 func TestAutostartRegistryFailureAndRollback(t *testing.T) {
+	t.Parallel()
 	reg := NewMemoryAutostartRegistry()
 	loc := installedChannelLocations(t, "stable")
 	exePath := `C:\Users\demo\AppData\Local\Programs\trace\trace.exe`
@@ -454,6 +458,7 @@ func TestAutostartRegistryFailureAndRollback(t *testing.T) {
 }
 
 func TestAutostartDisableHandlesRegistryGetError(t *testing.T) {
+	t.Parallel()
 	reg := NewMemoryAutostartRegistry()
 	loc := installedChannelLocations(t, "stable")
 	exePath := `C:\Users\demo\AppData\Local\Programs\trace\trace.exe`
@@ -512,6 +517,7 @@ func TestAutostartDisableHandlesRegistryGetError(t *testing.T) {
 }
 
 func TestReconcileAutostartUpdatesMovedPath(t *testing.T) {
+	t.Parallel()
 	reg := NewMemoryAutostartRegistry()
 	loc := installedChannelLocations(t, "dev")
 	devVal := appdirs.AutostartValueNameForChannel("dev")

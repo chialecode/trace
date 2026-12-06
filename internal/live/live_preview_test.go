@@ -19,6 +19,7 @@ import (
 )
 
 func TestBilibiliHLSRecordingPreviewStateRolloverAndZeroExtraHTTP(t *testing.T) {
+	t.Parallel()
 	vM4S, err := download.BuildSyntheticVideoM4S(30, 30)
 	if err != nil {
 		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
@@ -200,6 +201,7 @@ func TestBilibiliHLSRecordingPreviewStateRolloverAndZeroExtraHTTP(t *testing.T) 
 }
 
 func TestBilibiliHLSRecordingPreviewSegmentRolloverAdvancesPartIndex(t *testing.T) {
+	t.Parallel()
 	vM4S, err := download.BuildSyntheticVideoM4S(30, 30)
 	if err != nil {
 		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
@@ -350,6 +352,7 @@ func TestBilibiliHLSRecordingPreviewSegmentRolloverAdvancesPartIndex(t *testing.
 }
 
 func TestDouyinHTTPFLVRecordingPreviewAndAudioOnlyUnsupported(t *testing.T) {
+	t.Parallel()
 	const secUID = "MS4wLjABAAAA_preview_dy_creator"
 	flvBytes := buildSyntheticFLVBytes(t, "avc", 75) // 2.5s = >2 GOPs
 

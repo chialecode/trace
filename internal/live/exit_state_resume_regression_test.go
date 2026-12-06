@@ -288,6 +288,7 @@ func TestStopRecordingsForExitHonorsDeadlineWithoutConvertFailed(t *testing.T) {
 }
 
 func TestBilibiliStatusEmptyOrPartialPreservesActiveSessionState(t *testing.T) {
+	t.Parallel()
 	const (
 		roomID    int64 = 92002
 		uid       int64 = 22002
@@ -464,6 +465,7 @@ func TestBilibiliStatusEmptyOrPartialPreservesActiveSessionState(t *testing.T) {
 }
 
 func TestStartRecordingResumeSequenceBaselineByPriorStopReason(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 5, 14, 0, 0, 0, time.UTC)
 
 	t.Run("prior user_stop resets sequence baseline and detects only post-resume drops", func(t *testing.T) {
@@ -635,6 +637,7 @@ func TestStartRecordingResumeSequenceBaselineByPriorStopReason(t *testing.T) {
 }
 
 func TestDouyinPollPrioritizesRecentAppClosedAndStartsImmediately(t *testing.T) {
+	t.Parallel()
 	flvBytes := buildSyntheticFLVBytes(t, "avc", 8)
 	flvDone := make(chan struct{})
 	var closeFlvOnce sync.Once

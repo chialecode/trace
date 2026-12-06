@@ -18,6 +18,7 @@ import (
 )
 
 func TestXMediaQualityPlannerRTQuoteArticleThreadQuotesAndUnifiedLabels(t *testing.T) {
+	t.Parallel()
 	loc := testLocations(t)
 	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
 	if err != nil {
@@ -186,6 +187,7 @@ func TestXMediaQualityPlannerRTQuoteArticleThreadQuotesAndUnifiedLabels(t *testi
 }
 
 func TestXMediaQualityV4BackfillDetectionAndNoFalseConflicts(t *testing.T) {
+	t.Parallel()
 	loc := testLocations(t)
 	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
 	if err != nil {
@@ -441,6 +443,7 @@ func TestXMediaQualityV4BackfillDetectionAndNoFalseConflicts(t *testing.T) {
 }
 
 func TestXArticlePlannerAndDTOSkipEmptyVideoBlocksAndPreserveCaptions(t *testing.T) {
+	t.Parallel()
 	loc := testLocations(t)
 	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
 	if err != nil {
@@ -539,6 +542,7 @@ func TestXArticlePlannerAndDTOSkipEmptyVideoBlocksAndPreserveCaptions(t *testing
 }
 
 func TestXInspectDeferredV5BlindSpotsAndNominalBitrateNonLoop(t *testing.T) {
+	t.Parallel()
 	loc := testLocations(t)
 	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
 	if err != nil {
@@ -764,6 +768,7 @@ func TestXInspectDeferredV5BlindSpotsAndNominalBitrateNonLoop(t *testing.T) {
 }
 
 func TestXBackfillV4ToV5EndToEndUpgradeAndConvergence(t *testing.T) {
+	t.Parallel()
 	smallJPG := synthJPEGBytes(t, 320, 240)
 	fullJPG := synthJPEGBytes(t, 1280, 960)
 	hdCoverPNG := historyThumbnailPNG(t, 1280, 720)

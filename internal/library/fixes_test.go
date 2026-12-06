@@ -9,6 +9,7 @@ import (
 )
 
 func TestAllowMovedFilesPreservesCompleteStatus(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {
@@ -73,6 +74,7 @@ func TestAllowMovedFilesPreservesCompleteStatus(t *testing.T) {
 }
 
 func TestMergeItemMetadataLiveSequentialOrderContentDedupAndSupplement(t *testing.T) {
+	t.Parallel()
 	// 1. Two machines recorded same broadcast: [L1 (001)] + [R1 (001), R2 (002)] -> [L1 (001), R1 (002), R2 (003)].
 	local := ItemMetadata{
 		ItemKey: "bilibili:live:42:100",
@@ -180,6 +182,7 @@ func TestMergeItemMetadataLiveSequentialOrderContentDedupAndSupplement(t *testin
 }
 
 func TestUnsafeManifestPathsRejectsCrossPlatformTraversal(t *testing.T) {
+	t.Parallel()
 	bad := UnsafeManifestPaths(ItemMetadata{
 		Media: []MediaFile{
 			{Path: `..\..\evil.mp4`},
@@ -195,6 +198,7 @@ func TestUnsafeManifestPathsRejectsCrossPlatformTraversal(t *testing.T) {
 }
 
 func TestGetItemLiveShortKeyLikeEscapeAndDotLabel(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {
@@ -259,6 +263,7 @@ func TestGetItemLiveShortKeyLikeEscapeAndDotLabel(t *testing.T) {
 }
 
 func TestPlanDeleteFailsClosedOnDBError(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {

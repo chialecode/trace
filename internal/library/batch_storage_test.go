@@ -48,6 +48,7 @@ func saveSyntheticMediaItem(t *testing.T, store *Store, dir string, meta ItemMet
 }
 
 func TestPlanDeleteBatchAndDeleteBatchSharedVideosAndUserFiles(t *testing.T) {
+	t.Parallel()
 	store, cacheDir := openBatchTestStore(t)
 
 	// Video V_excl: referenced ONLY by D1 and D2 (not directly cached), has a user-owned file.
@@ -377,6 +378,7 @@ func TestStatisticsAuthorItemCountAndBytesWithViaAnd5000Items(t *testing.T) {
 }
 
 func TestListItemsByItemKeysIncludingOver400Boundary(t *testing.T) {
+	t.Parallel()
 	store, _ := openBatchTestStore(t)
 	store.SetAllowMovedFiles(true)
 

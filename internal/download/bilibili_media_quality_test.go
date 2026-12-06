@@ -18,6 +18,7 @@ import (
 )
 
 func TestBilibiliHighTierAudioSidecarsDefragmentedAndVerified(t *testing.T) {
+	t.Parallel()
 	videoM4S, err := BuildSyntheticVideoM4S(30, 30)
 	if err != nil {
 		t.Fatal(err)
@@ -202,6 +203,7 @@ func TestBilibiliHighTierAudioSidecarsDefragmentedAndVerified(t *testing.T) {
 }
 
 func TestBilibiliVideoConflictReplaceCoverSniffSidecarDefragAndMissingFallback(t *testing.T) {
+	t.Parallel()
 	videoM4S, err := BuildSyntheticVideoM4S(30, 30)
 	if err != nil {
 		t.Fatal(err)
@@ -331,6 +333,7 @@ func TestBilibiliVideoConflictReplaceCoverSniffSidecarDefragAndMissingFallback(t
 }
 
 func TestBilibiliDynamicStagedUpgradeAtSuffixLivePhotoMOVAndDowngradeGuard(t *testing.T) {
+	t.Parallel()
 	smallJPG := buildSynthJPEG(t, 64, 64)
 	largePNG := buildSynthPNG(t, 256, 192)
 	v1HighPNG := buildSynthPNG(t, 128, 128)
@@ -463,6 +466,7 @@ func TestBilibiliDynamicStagedUpgradeAtSuffixLivePhotoMOVAndDowngradeGuard(t *te
 }
 
 func TestBilibiliVideoCoverV4UpgradeAndDowngradeProtection(t *testing.T) {
+	t.Parallel()
 	smallJPG := buildSynthJPEG(t, 64, 48)
 	largePNG := buildSynthPNG(t, 240, 160)
 	v1HighPNG := buildSynthPNG(t, 200, 150)
@@ -554,6 +558,7 @@ func TestBilibiliVideoCoverV4UpgradeAndDowngradeProtection(t *testing.T) {
 }
 
 func TestBilibiliAudioQuality192kDoesNotSetPermanentUpgradeAvailable(t *testing.T) {
+	t.Parallel()
 	videoM4S, err := BuildSyntheticVideoM4S(30, 30)
 	if err != nil {
 		t.Fatal(err)
@@ -629,6 +634,7 @@ func TestBilibiliAudioQuality192kDoesNotSetPermanentUpgradeAvailable(t *testing.
 }
 
 func TestBilibiliDynamicStagedUpgradePropagatesStopAndCancelWithoutStampingV4(t *testing.T) {
+	t.Parallel()
 	smallJPG := buildSynthJPEG(t, 64, 64)
 	sum := sha256.Sum256(smallJPG)
 	origSHA := hex.EncodeToString(sum[:])
@@ -730,6 +736,7 @@ func TestBilibiliDynamicStagedUpgradePropagatesStopAndCancelWithoutStampingV4(t 
 }
 
 func TestBilibiliUpgradeAudioPreferenceToggleAndDegradationProtection(t *testing.T) {
+	t.Parallel()
 	videoM4S, err := BuildSyntheticVideoM4S(30, 30)
 	if err != nil {
 		t.Fatal(err)
@@ -1030,6 +1037,7 @@ func TestBilibiliUpgradeAudioPreferenceToggleAndDegradationProtection(t *testing
 }
 
 func TestBilibiliMultiPartUpgradeSkipsDowngradedPartAndUpgradesBetterPart(t *testing.T) {
+	t.Parallel()
 	videoM4S, err := BuildSyntheticVideoM4S(30, 30)
 	if err != nil {
 		t.Fatal(err)

@@ -475,6 +475,7 @@ func assertNoSentinelsInTree(t *testing.T, root string, sentinels []string) {
 }
 
 func TestThreeSiteAuthIsolationAndWeiboCookieVerification(t *testing.T) {
+	t.Parallel()
 	h := newWeiboThreeSiteHarness(t)
 	ctx := context.Background()
 
@@ -661,6 +662,7 @@ func TestThreeSiteAuthIsolationAndWeiboCookieVerification(t *testing.T) {
 }
 
 func TestWeiboOpenLinkDetailUserVideoAndCaching(t *testing.T) {
+	t.Parallel()
 	h := newWeiboThreeSiteHarness(t)
 	runCtx, cancelRun := context.WithCancel(context.Background())
 	if err := h.backend.dl.Start(runCtx); err != nil {
@@ -818,6 +820,7 @@ func TestWeiboOpenLinkDetailUserVideoAndCaching(t *testing.T) {
 }
 
 func TestDouyinZeroPostProfileOpenLinkAndDirectPage(t *testing.T) {
+	t.Parallel()
 	h := newWeiboThreeSiteHarness(t)
 	ctx := context.Background()
 	if _, err := h.backend.LoginWithCookie(ctx, "douyin", "sessionid=synth_dy_zero_sess; ttwid=synth", ""); err != nil {
@@ -873,6 +876,7 @@ func TestDouyinZeroPostProfileOpenLinkAndDirectPage(t *testing.T) {
 
 // Sanity check that JSON-serialized WeiboPostView omits raw cookies and never fails marshaling.
 func TestWeiboPostViewJSONContract(t *testing.T) {
+	t.Parallel()
 	h := newWeiboThreeSiteHarness(t)
 	ctx := context.Background()
 	if _, err := h.backend.LoginWithCookie(ctx, "weibo", synthWeiboCookie(), ""); err != nil {
@@ -947,6 +951,7 @@ func synthWeiboQuickTimeMovBytes(t *testing.T) []byte {
 }
 
 func TestStagePreviewMediaWeiboLivePhotoRedirectAndQuickTimeRepackage(t *testing.T) {
+	t.Parallel()
 	qtMov := synthWeiboQuickTimeMovBytes(t)
 
 	var evilHits atomic.Int32
@@ -1081,6 +1086,7 @@ func TestStagePreviewMediaWeiboLivePhotoRedirectAndQuickTimeRepackage(t *testing
 }
 
 func TestWeiboRetweetPlanCacheRefusalForwarderHintAndVideoPreview(t *testing.T) {
+	t.Parallel()
 	// 1. canReuseWeiboPostPlan refuses incomplete retweets, fast-retweets, and retweets missing Retweeted.
 	if canReuseWeiboPostPlan(&weibo.Post{Mid: "5001", Author: weibo.AuthorSummary{UID: "1001"}, IsRetweet: true, OriginIncomplete: true, Retweeted: &weibo.Post{Mid: "4001"}}) {
 		t.Fatal("canReuseWeiboPostPlan accepted OriginIncomplete retweet")

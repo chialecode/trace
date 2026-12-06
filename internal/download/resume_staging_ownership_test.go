@@ -21,6 +21,7 @@ import (
 )
 
 func TestXRetweetSingleVideoChunkPauseResumePreservesStagePartOwnership(t *testing.T) {
+	t.Parallel()
 	mp4Payload := buildProgressiveWithoutElst(t, true, false, 16*1024)
 	jpegPayload := syntheticJPEGMini()
 	const chunkSize = int64(4096)
@@ -237,6 +238,7 @@ func TestXRetweetSingleVideoChunkPauseResumePreservesStagePartOwnership(t *testi
 }
 
 func TestFailedAndPartialRetryPreservesTempStagingOwnershipAcrossSites(t *testing.T) {
+	t.Parallel()
 	mgr, libStore, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
 	now := time.Now().UTC().Format(time.RFC3339)
 
@@ -420,6 +422,7 @@ func TestFailedAndPartialRetryPreservesTempStagingOwnershipAcrossSites(t *testin
 }
 
 func TestAlreadyWedgedTaskWithStaleCoverBytesAndOrphanedStagePartHealsOnRetry(t *testing.T) {
+	t.Parallel()
 	mp4Payload := buildProgressiveWithoutElst(t, true, false, 16*1024)
 	jpegPayload := syntheticJPEGMini()
 	const partialBytes = int64(4096)
@@ -632,6 +635,7 @@ func TestAlreadyWedgedTaskWithStaleCoverBytesAndOrphanedStagePartHealsOnRetry(t 
 }
 
 func TestClaimTaskFileINV09UnownedFileProtectionAndActualSiteError(t *testing.T) {
+	t.Parallel()
 	mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
 
 	// 1. Unowned user file must be refused with the task's actual site ID (never hardcoded "bilibili").
@@ -722,6 +726,7 @@ func TestClaimTaskFileINV09UnownedFileProtectionAndActualSiteError(t *testing.T)
 }
 
 func TestBilibiliDASHPausedStreamResumesFromByteOffsetWithoutWipingPart(t *testing.T) {
+	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
 	if err != nil {
 		t.Fatalf("BuildSyntheticVideoM4S: %v", err)

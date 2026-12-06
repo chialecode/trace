@@ -252,6 +252,7 @@ func assertSiteAuthRequired(t *testing.T, err error, wantSite site.ID) {
 // grants full app entry (local library/feed/history/subscriptions + Douyin browsing/preview/cache) while
 // rejecting Bilibili inputs and actions with auth_required and zero HTTP requests to Bilibili.
 func TestDouyinOnlyLoginEntersAppAndBlocksBilibiliZeroRequests(t *testing.T) {
+	t.Parallel()
 	h := newDualSiteTestHarness(t)
 	ctx := context.Background()
 
@@ -375,6 +376,7 @@ func TestDouyinOnlyLoginEntersAppAndBlocksBilibiliZeroRequests(t *testing.T) {
 // when only Bilibili is logged in, Douyin share text, short links, video/note/user/live URLs,
 // sec_uid inputs, PreviewAccount, and CacheDouyinWork fail with auth_required and 0 Douyin HTTP requests.
 func TestBilibiliOnlyLoginBlocksDouyinZeroRequests(t *testing.T) {
+	t.Parallel()
 	h := newDualSiteTestHarness(t)
 	ctx := context.Background()
 
@@ -424,6 +426,7 @@ func TestBilibiliOnlyLoginBlocksDouyinZeroRequests(t *testing.T) {
 // pauses ONLY that site's queued/running tasks, emits site-scoped EventAccountChanged, blocks resuming
 // that site's paused tasks, and leaves the other site's credential and active tasks untouched.
 func TestPerSiteExpiryAndLogoutIsolation(t *testing.T) {
+	t.Parallel()
 	h := newDualSiteTestHarness(t)
 	ctx := context.Background()
 
@@ -566,6 +569,7 @@ func TestPerSiteExpiryAndLogoutIsolation(t *testing.T) {
 // failure modes preserve existing credentials without echoing raw secrets, and verifies runtime logs,
 // diagnostics, settings.json, ui-state.json, and history.json contain zero Douyin Cookie or signed-URL sentinels.
 func TestServiceDouyinCookieFailureModesAndSentinelRedaction(t *testing.T) {
+	t.Parallel()
 	h := newDualSiteTestHarness(t)
 	ctx := context.Background()
 
@@ -672,6 +676,7 @@ func TestServiceDouyinCookieFailureModesAndSentinelRedaction(t *testing.T) {
 }
 
 func TestDouyinWorkPlannerStreamSelectionAndDowngrade(t *testing.T) {
+	t.Parallel()
 	h := newDualSiteTestHarness(t)
 	ctx := context.Background()
 
@@ -707,6 +712,7 @@ func TestDouyinWorkPlannerStreamSelectionAndDowngrade(t *testing.T) {
 }
 
 func TestNewBackendPersistsDouyinWebIDAcrossRestarts(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var seenWebIDsMu sync.Mutex
 	var seenWebIDs []string

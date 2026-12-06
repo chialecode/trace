@@ -14,6 +14,7 @@ import (
 // sweep an account again within FullCacheInterval (DEC-061). The works total
 // stays unknown until a parse records it; reading it sends no request.
 func TestFullCacheRuleSweepsAccountsOnePerSite(t *testing.T) {
+	t.Parallel()
 	h := newQueueDualHarness(t, 3, 3, 3, 3)
 	b, cleanup := h.openBackend(t, func(n int) int { return 0 })
 	defer cleanup()

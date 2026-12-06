@@ -10,6 +10,7 @@ import (
 )
 
 func TestXKeysDirectoriesSanitizationRebuildCountsAndMediaFilters(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	cacheDir := filepath.Join(dataDir, "cache")
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
@@ -454,6 +455,7 @@ func TestXKeysDirectoriesSanitizationRebuildCountsAndMediaFilters(t *testing.T) 
 }
 
 func TestXOriginThreadGIFSanitizationMergePortableAndLiveLastSequenceAt(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	cacheDir := filepath.Join(dataDir, "cache")
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
@@ -619,6 +621,7 @@ func TestXOriginThreadGIFSanitizationMergePortableAndLiveLastSequenceAt(t *testi
 }
 
 func TestXReplyContextThreadPartOriginAndNestedOriginDepthCap(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	cacheDir := filepath.Join(dataDir, "cache")
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))

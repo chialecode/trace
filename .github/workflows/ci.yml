@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   repository-quality:
     runs-on: ubuntu-latest
@@ -21,15 +25,89 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Run quality gates
-        run: go run ./tools/check
+      - name: Classify changed files
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          base=""
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            base="${BASE_SHA}"
+          elif [ -n "${BEFORE_SHA}" ] && [ "${BEFORE_SHA}" != "0000000000000000000000000000000000000000" ]; then
+            base="${BEFORE_SHA}"
+          fi
+          if [ -z "${base}" ] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            changed=$(git diff --name-only "${base}...HEAD" || true)
+          else
+            changed=$(git diff --name-only "${base}..HEAD" || true)
+          fi
+          if [ -z "${changed}" ]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          docs_only=true
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              .github/*)
+                docs_only=false
+                break
+                ;;
+              *.md)
+                ;;
+              *)
+                docs_only=false
+                break
+                ;;
+            esac
+          done <<< "${changed}"
+          echo "docs_only=${docs_only}" >> "$GITHUB_OUTPUT"
+
+      - name: Run docs-only quality checks
+        if: steps.scope.outputs.docs_only == 'true'
+        run: |
+          go run ./tools/checkdocs
+          git diff --check HEAD
+
+      - name: Cache Go modules and build cache
+        if: steps.scope.outputs.docs_only != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-${{ runner.os }}-
+
+      - name: Run static quality gates and pure-Go build
+        if: steps.scope.outputs.docs_only != 'true'
+        run: |
+          go run ./tools/check -skip-test
+          go build ./...
+
+      - name: Run non-race performance budget tests
+        if: steps.scope.outputs.docs_only != 'true'
+        run: |
+          go test -count=1 -run '^TestStatisticsAuthorItemCountAndBytesWithViaAnd5000Items$' ./internal/library
+          go test -count=1 -run '^TestHomeRestoresPositionQuicklyWith5000Posts$' ./internal/ui
+          go test -count=1 -run '^TestLibrary5000ItemsGridFilterSheetViewerAndReadOnlyDetail$' ./cmd/trace-mobile/internal/pages/library
 
       - name: Remote smoke (trace-server, fake rclone, no network)
+        if: steps.scope.outputs.docs_only != 'true'
         run: go run ./tools/smoke -server
 
       - name: Run race detector tests
+        if: steps.scope.outputs.docs_only != 'true'
         env:
           CGO_ENABLED: "1"
         run: go test -race -count=1 -timeout 15m ./...

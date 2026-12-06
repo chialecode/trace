@@ -38,6 +38,7 @@ func serveSyntheticBiliMedia(w http.ResponseWriter, r *http.Request, contentType
 }
 
 func TestBilibiliFullCacheDay15ProbesEarlyCachedVideoAndSkipsPost72hCeiling(t *testing.T) {
+	t.Parallel()
 	nowStart := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	clock := newFakeQueueClock(nowStart)
 
@@ -339,6 +340,7 @@ func TestBilibiliFullCacheDay15ProbesEarlyCachedVideoAndSkipsPost72hCeiling(t *t
 }
 
 func TestBilibiliRecheckWindowMultiPartAndGateCGenuineRecheckOnly(t *testing.T) {
+	t.Parallel()
 	nowStart := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	clock := newFakeQueueClock(nowStart)
 	pubDay15 := nowStart.Add(-15 * 24 * time.Hour)
@@ -551,6 +553,7 @@ func TestBilibiliRecheckWindowMultiPartAndGateCGenuineRecheckOnly(t *testing.T) 
 }
 
 func TestBilibiliRecheckCoordinationWithDelayedQualityRecheckZeroDuplicateProbes(t *testing.T) {
+	t.Parallel()
 	pubAt := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	clock := newFakeQueueClock(pubAt.Add(75 * time.Hour)) // Day 3+ (post-72h)
 
@@ -755,6 +758,7 @@ func TestBilibiliRecheckCoordinationWithDelayedQualityRecheckZeroDuplicateProbes
 }
 
 func TestBilibiliStockSelfHealSelectionGateReleaseAndExecution(t *testing.T) {
+	t.Parallel()
 	nowStart := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	clock := newFakeQueueClock(nowStart)
 

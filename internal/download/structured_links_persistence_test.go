@@ -12,6 +12,7 @@ import (
 )
 
 func TestStructuredLinksPersistenceBilibiliDynamicAndVideo(t *testing.T) {
+	t.Parallel()
 	videoM4S, err := BuildSyntheticVideoM4S(30, 30)
 	if err != nil {
 		t.Fatal(err)
@@ -156,6 +157,7 @@ func TestStructuredLinksPersistenceBilibiliDynamicAndVideo(t *testing.T) {
 }
 
 func TestStructuredLinksPersistenceDouyinVideoAndNote(t *testing.T) {
+	t.Parallel()
 	mp4Bytes := buildSynthProgressiveMP4Bytes(t)
 	imgBytes := syntheticJPEGMini()
 

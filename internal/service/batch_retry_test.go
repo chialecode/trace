@@ -14,6 +14,7 @@ import (
 )
 
 func TestBackendRetryAllTasksAuthAndEvents(t *testing.T) {
+	t.Parallel()
 	h := newDualSiteTestHarness(t)
 	b := h.backend
 	ctx := context.Background()

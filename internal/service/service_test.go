@@ -202,6 +202,7 @@ func newTestBiliServer(t *testing.T) *httptest.Server {
 
 // TestServiceAuthIsolationOpenLinkAndRedaction verifies pre-login isolation, credential validation without overwriting existing sessions, link opening, and secret redaction.
 func TestServiceAuthIsolationOpenLinkAndRedaction(t *testing.T) {
+	t.Parallel()
 	srv := newTestBiliServer(t)
 	defer srv.Close()
 

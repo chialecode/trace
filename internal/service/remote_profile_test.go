@@ -66,6 +66,7 @@ func remoteTestBackend(t *testing.T, srvURL string) (*Backend, string) {
 // manual caching returns a clear error, scheduled checking stays on and the
 // save location is the export folder.
 func TestRemoteProfileHasNoRenewalNoFullCacheAndChecksOn(t *testing.T) {
+	t.Parallel()
 	srv, counts := countingBili(t)
 	b, export := remoteTestBackend(t, srv.URL)
 	ctx := context.Background()
@@ -126,6 +127,7 @@ func TestRemoteProfileHasNoRenewalNoFullCacheAndChecksOn(t *testing.T) {
 // Items cached here carry cachedBy with this installation's node,
 // which stays the same after a restart; old items without it still load.
 func TestCachedByNodeIsStableAndOldItemsStillLoad(t *testing.T) {
+	t.Parallel()
 	loc := testLocations(t)
 	open := func() *Backend {
 		b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true, NodeName: "台式机"})

@@ -233,6 +233,7 @@ func TestCacheQueueSchemaV1ToV2MigrationBackupIdempotencyAndNewerRejection(t *te
 }
 
 func TestWeiboFullCacheQueueOriginalOnlyReuseBottomTipsAndSweep(t *testing.T) {
+	t.Parallel()
 	h := newWeiboThreeSiteHarness(t, func(o *Options) {
 		o.CacheQueuePacing = fastTestQueuePacing()
 	})
@@ -611,6 +612,7 @@ func TestMyWeiboAccountListsMemoryOnlyIsolationAndFeatureFlags(t *testing.T) {
 }
 
 func TestWeiboMemorySeenMapsConcurrentAccessAndPostLogoutNoRepopulation(t *testing.T) {
+	t.Parallel()
 	// 1. Concurrent access across AccountPage and FollowingCreatorsPage on the same bucket must not race.
 	h := newWeiboThreeSiteHarness(t)
 	ctx := context.Background()
@@ -731,6 +733,7 @@ func TestWeiboMemorySeenMapsConcurrentAccessAndPostLogoutNoRepopulation(t *testi
 }
 
 func TestWeiboFavoritesAccountPageMediaRetweetCacheStateAndPlanReuseGuard(t *testing.T) {
+	t.Parallel()
 	favSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{

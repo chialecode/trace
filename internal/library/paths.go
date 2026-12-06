@@ -57,46 +57,68 @@ func DirLinkCheckCount() int64 {
 	return dirLinkCheckCount.Load()
 }
 
-func checkSingleDirLink(current string) (exists bool, err error) {
+func checkSingleDirLstat(current string) (exists bool, err error) {
 	dirLinkCheckCount.Add(1)
-	info, err := os.Lstat(current)
+	exists, isDir, isLink, err := inspectPathNoFollow(current)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
 		return false, err
 	}
-	if isLinkLike(info.Mode()) || !info.IsDir() {
+	if !exists {
+		return false, nil
+	}
+	if isLink || !isDir {
 		return true, fmt.Errorf("library: 保存位置含链接或非目录节点")
 	}
-	// EvalSymlinks also expands 8.3 short names (RUNNER~1), which are not links:
-	// compare with the long form of the path.
-	resolved, err := filepath.EvalSymlinks(current)
-	if err != nil || !samePath(resolved, longPathName(current)) {
-		return true, fmt.Errorf("library: 保存位置含目录联接")
+	return true, nil
+}
+
+func checkSingleDirLink(current string) (exists bool, err error) {
+	exists, err = checkSingleDirLstat(current)
+	if err != nil || !exists {
+		return exists, err
+	}
+	if err := verifyResolvedDirNotLink(current); err != nil {
+		return true, err
 	}
 	return true, nil
 }
 
 func checkDirectoryLinks(dir string, useRecentCache bool) error {
+	cleanDir := filepath.Clean(dir)
+	if !filepath.IsAbs(cleanDir) {
+		if abs, err := filepath.Abs(cleanDir); err == nil {
+			cleanDir = abs
+		}
+	}
 	now := time.Now()
 	var walked []string
-	for current := filepath.Clean(dir); ; current = filepath.Dir(current) {
+	var deepestExisting string
+	for current := cleanDir; ; current = filepath.Dir(current) {
 		key := pathKey(current)
 		if useRecentCache {
 			if at, ok := verifiedDirs.Load(key); ok && now.Sub(at.(time.Time)) < verifiedDirTTL {
 				break
 			}
 		}
-		exists, err := checkSingleDirLink(current)
+		exists, err := checkSingleDirLstat(current)
 		if err != nil {
 			return err
 		}
-		if exists && useRecentCache {
-			walked = append(walked, key)
+		if exists {
+			if deepestExisting == "" {
+				deepestExisting = current
+			}
+			if useRecentCache {
+				walked = append(walked, key)
+			}
 		}
 		if filepath.Dir(current) == current {
 			break
+		}
+	}
+	if deepestExisting != "" {
+		if err := verifyResolvedDirNotLink(deepestExisting); err != nil {
+			return err
 		}
 	}
 	for _, key := range walked {
@@ -162,14 +184,14 @@ func safeRelativeSegments(root, rel string) bool {
 			return false
 		}
 		current = filepath.Join(current, part)
-		info, err := os.Lstat(current)
+		exists, _, isLink, err := inspectPathNoFollow(current)
 		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
 			return false
 		}
-		if isLinkLike(info.Mode()) {
+		if !exists {
+			continue
+		}
+		if isLink {
 			return false
 		}
 	}
@@ -192,8 +214,8 @@ func safeRegisteredPathChecked(root, rel string, allowAncestorCache bool) bool {
 	if !safeRelativeSegments(root, rel) {
 		return false
 	}
-	info, err := os.Lstat(root)
-	return err == nil && info.IsDir() && !isLinkLike(info.Mode())
+	exists, isDir, isLink, err := inspectPathNoFollow(root)
+	return err == nil && exists && isDir && !isLink
 }
 
 // safeRegisteredPathStrict checks root, all ancestors, and all segments without
@@ -297,29 +319,9 @@ func (s *Store) MediaPath(key, relPath string) (string, error) {
 		return "", fmt.Errorf("library: media path contains a link or invalid segment")
 	}
 
-	// Check Lstat on meta.ItemDir and fullPath and EvalSymlinks to reject symlinks/junctions.
-	dirInfo, err := os.Lstat(meta.ItemDir)
-	if err != nil {
+	// Check Lstat / reparse-point attributes on meta.ItemDir and fullPath to reject symlinks/junctions.
+	if err := verifyMediaTargetNoLink(meta.ItemDir, fullPath); err != nil {
 		return "", err
-	}
-	if isLinkLike(dirInfo.Mode()) {
-		return "", fmt.Errorf("library: item directory is a symlink")
-	}
-	fileInfo, err := os.Lstat(fullPath)
-	if err != nil {
-		return "", err
-	}
-	if isLinkLike(fileInfo.Mode()) || fileInfo.IsDir() {
-		return "", fmt.Errorf("library: media target is a symlink or directory")
-	}
-
-	evalRoot, err1 := filepath.EvalSymlinks(meta.ItemDir)
-	evalTarget, err2 := filepath.EvalSymlinks(fullPath)
-	if err1 != nil || err2 != nil {
-		return "", fmt.Errorf("library: symlink evaluation failed")
-	}
-	if _, err := EnsureWithinRoot(evalRoot, evalTarget); err != nil {
-		return "", fmt.Errorf("library: symlink target escapes item directory")
 	}
 	return fullPath, nil
 }

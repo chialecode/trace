@@ -25,6 +25,7 @@ import (
 )
 
 func TestSignedURLNeverLeaksIntoErrorsOrRoomState(t *testing.T) {
+	t.Parallel()
 	mgr, _, _, srv, _ := setupLiveTestHarness(t, http.NotFoundHandler())
 	// Close server immediately so Do() fails with a *url.Error carrying the full signed URL.
 	srv.Close()
@@ -67,6 +68,7 @@ func TestSignedURLNeverLeaksIntoErrorsOrRoomState(t *testing.T) {
 }
 
 func TestLiveCoverWriteOrderOwnershipAndSignedDouyinCover(t *testing.T) {
+	t.Parallel()
 	jpegBytes := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xD9}
 	const sigQuery = "x-expires=1999999999&token=COVER_SIG_SECRET"
 
@@ -219,6 +221,7 @@ func TestLiveCoverWriteOrderOwnershipAndSignedDouyinCover(t *testing.T) {
 }
 
 func TestDiskFreeWalksUpAndRecordersRecreateDeletedItemDir(t *testing.T) {
+	t.Parallel()
 	missingNested := filepath.Join(t.TempDir(), "removed-by-rclone", "sub", "itemDir")
 	free, err := getFreeDiskBytes(missingNested)
 	if err != nil || free == 0 {
@@ -304,6 +307,7 @@ func TestOpenHTTPFLVStreamIdleTimeoutUsesSharedHelper(t *testing.T) {
 }
 
 func TestFLVRemuxLongGOPNotKilledAsAudioOnlyAndMetadataType4(t *testing.T) {
+	t.Parallel()
 	sps := mustHex(t, testAVCSPSHex)
 	pps := mustHex(t, testAVCPPSHex)
 	idr := mustHex(t, testAVCSliceHex)
@@ -352,6 +356,7 @@ func TestFLVRemuxLongGOPNotKilledAsAudioOnlyAndMetadataType4(t *testing.T) {
 }
 
 func TestFLVRemuxOutOfWindowInitialAudioDoesNotLoopForever(t *testing.T) {
+	t.Parallel()
 	sps := mustHex(t, testAVCSPSHex)
 	pps := mustHex(t, testAVCPPSHex)
 	idr := mustHex(t, testAVCSliceHex)
@@ -404,6 +409,7 @@ func TestFLVRemuxOutOfWindowInitialAudioDoesNotLoopForever(t *testing.T) {
 }
 
 func TestFinalizeLivePartAcceptsCrossTrackLateAudioOffset(t *testing.T) {
+	t.Parallel()
 	sps, _ := hex.DecodeString(testAVCSPSHex)
 	pps, _ := hex.DecodeString(testAVCPPSHex)
 	init := mp4.CreateEmptyInit()
@@ -466,6 +472,7 @@ func TestFinalizeLivePartAcceptsCrossTrackLateAudioOffset(t *testing.T) {
 }
 
 func TestReconnectInnerRetryNeverReusesExpiredDouyinURL(t *testing.T) {
+	t.Parallel()
 	const secUID = "MS4wLjABAAAA_reconnect_retry_dy"
 	const roomID = "7400000000000008801"
 	flv := buildSyntheticFLVBytes(t, "avc", 35)
@@ -530,6 +537,7 @@ func TestReconnectInnerRetryNeverReusesExpiredDouyinURL(t *testing.T) {
 }
 
 func TestObserveTransferSpeedVBRNotFlaggedSlow(t *testing.T) {
+	t.Parallel()
 	mgr, _, _, _, _ := setupLiveTestHarness(t, http.NotFoundHandler())
 	sess := &recordSession{
 		roomID:          9901,
@@ -560,6 +568,7 @@ func TestObserveTransferSpeedVBRNotFlaggedSlow(t *testing.T) {
 }
 
 func TestShortSegmentClampsDurationAndRecoverySkipsMovedShortSegment(t *testing.T) {
+	t.Parallel()
 	if got := roundedLiveDurationSec(0.2); got != 1 {
 		t.Fatalf("roundedLiveDurationSec(0.2) = %d, want 1", got)
 	}
@@ -603,6 +612,7 @@ func TestShortSegmentClampsDurationAndRecoverySkipsMovedShortSegment(t *testing.
 }
 
 func TestDouyinStatusCacheInvalidationOfflinePreserveAndCacheHitAutoStart(t *testing.T) {
+	t.Parallel()
 	const secUID = "MS4wLjABAAAA_cache_truth_dy"
 	const roomID = "7400000000000007701"
 	flv := buildSyntheticFLVBytes(t, "avc", 35)
@@ -701,6 +711,7 @@ func TestDouyinStatusCacheInvalidationOfflinePreserveAndCacheHitAutoStart(t *tes
 }
 
 func TestRefreshForAccountsFiltersStrictlyToRequestedBilibiliUIDs(t *testing.T) {
+	t.Parallel()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/room/v1/Room/get_status_info_by_uids", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -729,6 +740,7 @@ func TestRefreshForAccountsFiltersStrictlyToRequestedBilibiliUIDs(t *testing.T) 
 }
 
 func TestEmptyTargetAndPrefixGuardsNeverStopWrongRecordingOrMatchIdleRoom(t *testing.T) {
+	t.Parallel()
 	const secUID = "MS4wLjABAAAA_empty_guard_dy"
 	const roomID = "7400000000000006601"
 	flv := buildSyntheticFLVBytes(t, "avc", 45)
@@ -899,6 +911,7 @@ func TestCancelRecordingsPreservesStopReasonAndReentrantStopForSiteNoDeadlock(t 
 }
 
 func TestPerKeyStartDoesNotBlockStopOrOtherRoomsAndHintPrunesUserKey(t *testing.T) {
+	t.Parallel()
 	roomABlocked := make(chan struct{})
 	roomARelease := make(chan struct{})
 	initBytes, fragBytes := splitSyntheticHLSInitAndFrag(t)
@@ -1010,6 +1023,7 @@ func TestPerKeyStartDoesNotBlockStopOrOtherRoomsAndHintPrunesUserKey(t *testing.
 }
 
 func TestM3U8ParserEdgeCasesAndRecoveryDedupAndMultiSubORMerge(t *testing.T) {
+	t.Parallel()
 	// 1. UTF-8 BOM + quoted URI containing comma + sticky EXT-X-KEY encryption + EXT-X-MAP BYTERANGE.
 	p1 := parseM3U8PlaylistDetails("\uFEFF#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://cdn.example/k\"\n#EXT-X-KEY:METHOD=NONE\n#EXT-X-MAP:URI=\"https://cdn.example/a,b/init.mp4\"\n#EXTINF:2.0,\nseg1.m4s\n", "https://cdn.example/live/index.m3u8")
 	if !p1.valid || !p1.encrypted || p1.mapURI != "https://cdn.example/a,b/init.mp4" {
@@ -1122,6 +1136,7 @@ func TestM3U8ParserEdgeCasesAndRecoveryDedupAndMultiSubORMerge(t *testing.T) {
 }
 
 func TestBilibiliReconnectInnerRetryNeverUsesZeroedSelectionAndAudioStallBounded(t *testing.T) {
+	t.Parallel()
 	// 1. Bilibili reconnect inner retry loop survives transient LiveRoomPlayInfo errors without using zeroed selection.
 	initBytes, fragBytes := splitSyntheticHLSInitAndFrag(t)
 	var srvURL string
@@ -1224,6 +1239,7 @@ func TestBilibiliReconnectInnerRetryNeverUsesZeroedSelectionAndAudioStallBounded
 }
 
 func TestFinishPartRetainsPendingPartsOnSaveErrorAndEmitsOnState(t *testing.T) {
+	t.Parallel()
 	initBytes, fragBytes := regressionLiveSamples(t)
 	mgr, lib, _ := regressionRecorder(t, http.NotFoundHandler())
 
@@ -1313,6 +1329,7 @@ func (b *blockingDouyinProvider) SelectLiveStream(ctx context.Context, uid, room
 // its short ID must serialize on the canonical room slot so only one caller
 // runs LiveRoomPlayInfo/SaveItem and both observe the same active session.
 func TestConcurrentStartRecordingCanonicalAndShortIDSerializes(t *testing.T) {
+	t.Parallel()
 	initBytes, fragBytes := splitSyntheticHLSInitAndFrag(t)
 	var srvURL string
 	var playInfoHits atomic.Int32
@@ -1442,6 +1459,7 @@ func TestConcurrentStartRecordingCanonicalAndShortIDSerializes(t *testing.T) {
 // and reject empty "douyin:web:"; StopRecordingByKey must not overwrite a
 // matched Bilibili room ID with a UID scan fallback.
 func TestStartRecordingByKeyHandlesDouyinWebPrefix(t *testing.T) {
+	t.Parallel()
 	flvBytes := buildSyntheticFLVBytes(t, "avc", 30)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/live/web_key.flv", func(w http.ResponseWriter, r *http.Request) {

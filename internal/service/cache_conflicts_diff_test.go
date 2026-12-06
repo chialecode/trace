@@ -45,6 +45,7 @@ func newDiffTestBackend(t *testing.T, biliBaseURL string) *Backend {
 }
 
 func TestDiffTextSideBySideReconstructsVerbatimAndHighlightsEdits(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name        string
 		local       string
@@ -130,6 +131,7 @@ func TestDiffTextSideBySideReconstructsVerbatimAndHighlightsEdits(t *testing.T) 
 }
 
 func TestAlignConflictMediaPairs(t *testing.T) {
+	t.Parallel()
 	local := []ConflictMediaSideDTO{
 		{Kind: "video", Label: "P01 旧版", CID: 101, DurationSec: 120},
 		{Kind: "video", Label: "P02 已保留", CID: 102, DurationSec: 90},
@@ -156,6 +158,7 @@ func TestAlignConflictMediaPairs(t *testing.T) {
 }
 
 func TestInspectCacheConflictDiffRequiresLoginGracefullyAndPreservesLocalSide(t *testing.T) {
+	t.Parallel()
 	b := newDiffTestBackend(t, "")
 	meta := library.ItemMetadata{
 		Version: 1,
@@ -209,6 +212,7 @@ func TestInspectCacheConflictDiffRequiresLoginGracefullyAndPreservesLocalSide(t 
 }
 
 func TestInspectCacheConflictDiffBilibiliVideoSideBySideAndZeroURLPersistence(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -312,6 +316,7 @@ func TestInspectCacheConflictDiffBilibiliVideoSideBySideAndZeroURLPersistence(t 
 }
 
 func TestExtractLocalDiffTextAndMediaSiteParity(t *testing.T) {
+	t.Parallel()
 	// 1. X thread text must not duplicate meta.Text and must suppress synthetic meta.Title.
 	xMeta := library.ItemMetadata{
 		Site:    "x",
@@ -401,6 +406,7 @@ func TestExtractLocalDiffTextAndMediaSiteParity(t *testing.T) {
 }
 
 func TestConflictDiffMediaIDParityForDouyinWeiboAndX(t *testing.T) {
+	t.Parallel()
 	// 1. Douyin live photo note (even if Kind != WorkKindNote when Pages populated) uses douyinPageMediaID(pg),
 	// and single video falls back to Video.URI via douyinDetailMediaID(detail).
 	dyDetail := &douyin.WorkDetail{
@@ -487,6 +493,7 @@ func TestConflictDiffMediaIDParityForDouyinWeiboAndX(t *testing.T) {
 }
 
 func TestInspectCacheConflictDiffWeiboLinksAndLiveLegacyAutoResolve(t *testing.T) {
+	t.Parallel()
 	const cid = "100808c9a1f5c18abbfc31cecd32f45a14ddc1"
 	const oriURL = "sinaweibo://pageinfo?containerid=" + cid + "&extparam=合成超话"
 	const postEditedID = "5090000000000301"

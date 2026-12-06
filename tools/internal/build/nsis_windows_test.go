@@ -23,6 +23,9 @@ import (
 // dedicated test HKCU uninstall key so the host user's real shortcuts and
 // installations are never touched.
 func TestCompiledNSISShortcutBehavior(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping real makensis compile and installer execution in -short mode")
+	}
 	makensis := FindRealMakensis()
 	if makensis == "" {
 		t.Skip("makensis not installed on this host")

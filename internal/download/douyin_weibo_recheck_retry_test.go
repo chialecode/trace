@@ -34,6 +34,7 @@ func makeTestJPEGBytesForRetry(t *testing.T, w, h int, c color.RGBA) []byte {
 }
 
 func TestDouyinOriginal403BackoffUpgradePreflightPermanentAndRetryCap(t *testing.T) {
+	t.Parallel()
 	mp4_1080 := buildDouyinMP4WithDims(t, 1080, 1920, false, 180*1024)
 	mp4_720 := buildDouyinMP4WithDims(t, 720, 1280, false, 120*1024)
 	mp4_4k := buildDouyinMP4WithDims(t, 2160, 3840, false, 260*1024)
@@ -306,6 +307,7 @@ func TestDouyinOriginal403BackoffUpgradePreflightPermanentAndRetryCap(t *testing
 }
 
 func TestWeiboCheckedVerifiedCeilingPermanentAndFetchFailedRetryAndCap(t *testing.T) {
+	t.Parallel()
 	img720 := makeTestJPEGBytesForRetry(t, 720, 1280, color.RGBA{30, 80, 150, 255})
 	img1080 := makeTestJPEGBytesForRetry(t, 1080, 1920, color.RGBA{40, 180, 90, 255})
 	mp4Low := buildDouyinMP4WithDims(t, 720, 1280, false, 120*1024)

@@ -20,6 +20,7 @@ import (
 )
 
 func TestBackendUpdateHistoryNewerVersionRefused(t *testing.T) {
+	t.Parallel()
 	loc := testLocations(t)
 	if err := os.MkdirAll(loc.DataDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -56,6 +57,7 @@ func TestBackendUpdateHistoryNewerVersionRefused(t *testing.T) {
 }
 
 func TestBackendUpdateHistoryCorruptRecoveryAndExistingSchemasUnchanged(t *testing.T) {
+	t.Parallel()
 	// Verify current data schema versions match storage.DataSchemas (ui-state.json v4, subscriptions.json v5).
 	wantSchemas := map[string]int{
 		"settings.json":      1,
@@ -138,6 +140,7 @@ func TestBackendUpdateHistoryCorruptRecoveryAndExistingSchemasUnchanged(t *testi
 }
 
 func TestBackendUpdateHistoryPrivacySentinelAndInstalledDevVersion(t *testing.T) {
+	t.Parallel()
 	const (
 		biliSessSentinel = "SENTINEL_BILI_SESS_u1_901"
 		biliCsrfSentinel = "SENTINEL_BILI_CSRF_u1_902"

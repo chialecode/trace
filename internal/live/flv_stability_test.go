@@ -35,6 +35,7 @@ func (c *countingPartTarget) Sync() error {
 }
 
 func TestFLVRollingSlowDetectorThresholdsRecoveryAndRollover(t *testing.T) {
+	t.Parallel()
 	baseTime := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
 
 	newDetectorHarness := func() (*Manager, *recordSession) {
@@ -269,6 +270,7 @@ func TestFLVFsyncThrottledAndExcludedFromSlowDetection(t *testing.T) {
 }
 
 func TestReconnectBackoffPersistsAcrossEmptyConnectsAndResetsOnMedia(t *testing.T) {
+	t.Parallel()
 	// Direct schedule verification up to 15s cap.
 	wantSchedule := []time.Duration{
 		500 * time.Millisecond,
@@ -381,6 +383,7 @@ func TestReconnectBackoffPersistsAcrossEmptyConnectsAndResetsOnMedia(t *testing.
 }
 
 func TestActiveLiveRecordingSurvivesTransientErrKindBackoff(t *testing.T) {
+	t.Parallel()
 	const secUID = "MS4wLjABAAAA_backoff_survive_01"
 	avcFLV := buildSyntheticFLVBytes(t, "avc", 45)
 	mux := http.NewServeMux()
@@ -802,6 +805,7 @@ func TestFLVTransportFailoverContentTypeTimeoutsAndCleanEOFHostSwitch(t *testing
 }
 
 func TestLiveDisconnectAndReconnectedSanitizedDiagnostics(t *testing.T) {
+	t.Parallel()
 	// Verify sanitizeLiveCause strips URLs and secret tokens while keeping useful transport detail.
 	secretURL := "https://pull-flv-f11.douyincdn.com/stage/s.flv?token=SECRET_TOK_1&sign=SIG_ABC&x-expires=1999999999"
 	wrappedErr := &site.Error{

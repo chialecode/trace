@@ -9,6 +9,7 @@ import (
 // 2026-11-18, BV1tw411t7Pu P1) is a complete download: the merged MP4 is
 // kept. A file far shorter than stated is still refused.
 func TestValidateVideoOutputToleratesShortTranscode(t *testing.T) {
+	t.Parallel()
 	ok := MuxTrackSummary{Handlers: []string{"vide", "soun"}, MoovBeforeMdat: true, HasElst: true, DurationSec: 126.5}
 	if err := validateVideoOutput(ok, 129, true); err != nil {
 		t.Fatalf("126.5 s of a 129 s page refused: %v", err)
@@ -31,6 +32,7 @@ func TestValidateVideoOutputToleratesShortTranscode(t *testing.T) {
 }
 
 func TestSingleMP4DurationMismatchAsymmetricTolerance(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name        string
 		gotSec      float64

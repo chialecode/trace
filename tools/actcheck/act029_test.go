@@ -17,6 +17,7 @@ import (
 )
 
 func TestAct029LimitsAndCategoryAllowlist(t *testing.T) {
+	t.Parallel()
 	sum := 0
 	for _, n := range act029Limits {
 		sum += n
@@ -65,6 +66,7 @@ func TestAct029LimitsAndCategoryAllowlist(t *testing.T) {
 }
 
 func TestAct029ProdChainDPAPIReloadLikesSecretScanAndPanicReceipt(t *testing.T) {
+	t.Parallel()
 	const rawCookie = "sessionid=synth_sess_secret_2901; sid_ucp_v1=1.0.0-synth_ucp_secret_2902; s_v_web_id=verify_synth_2903; UIFID=synth_uifid_secret_2904; d_ticket=synth_dticket_2905; bd_ticket_guard_client_data=poison_2906"
 
 	t.Run("prod_login_dpapi_reload_and_two_pages_zero_secret_leak", func(t *testing.T) {

@@ -12,6 +12,7 @@ import (
 // but keeps the site folder, the root, and any folder that still has files
 // (2026-11-15 user feedback).
 func TestDeletingTheLastItemRemovesTheEmptyAuthorFolder(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {

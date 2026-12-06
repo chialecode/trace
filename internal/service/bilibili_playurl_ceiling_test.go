@@ -18,6 +18,7 @@ import (
 )
 
 func TestBilibiliPartStreamAtCeilingResolutionAwareCaps(t *testing.T) {
+	t.Parallel()
 	probed := time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC).Format(time.RFC3339)
 	cfg2160 := settings.DownloadSettings{VideoQuality: "2160"}
 	cfg1080 := settings.DownloadSettings{VideoQuality: "1080"}
@@ -88,6 +89,7 @@ func TestBilibiliPartStreamAtCeilingResolutionAwareCaps(t *testing.T) {
 }
 
 func TestBackendCheckUpgradeKeysResolutionAware2160CapAnd4KOver1080HDR(t *testing.T) {
+	t.Parallel()
 	var srvURL string
 	biliSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -245,6 +247,7 @@ func TestBackendCheckUpgradeKeysResolutionAware2160CapAnd4KOver1080HDR(t *testin
 }
 
 func TestProbeBilibiliCachedVideoPreservesLocalVideoAboveCap(t *testing.T) {
+	t.Parallel()
 	var srvURL string
 	var playURLCalls atomic.Int32
 	recentPubTs := time.Now().Add(-24 * time.Hour).Unix()

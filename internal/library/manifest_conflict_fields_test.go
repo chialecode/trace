@@ -6,6 +6,7 @@ import (
 )
 
 func TestManifestConflictFieldsSanitizeMergeAndPortable(t *testing.T) {
+	t.Parallel()
 	if CurrentCacheStandardVersion != 2 {
 		t.Fatalf("CurrentCacheStandardVersion = %d, want 2", CurrentCacheStandardVersion)
 	}
@@ -218,6 +219,7 @@ func TestManifestConflictFieldsSanitizeMergeAndPortable(t *testing.T) {
 }
 
 func TestWeiboV6VideoDynamicRangeAndCheckedCeilingSanitizeMergeRoundTrip(t *testing.T) {
+	t.Parallel()
 	meta := ItemMetadata{
 		Version:              1,
 		ID:                   "dynamic:5099800000000001",
@@ -309,6 +311,7 @@ func TestWeiboV6VideoDynamicRangeAndCheckedCeilingSanitizeMergeRoundTrip(t *test
 }
 
 func TestWeiboNoWMStateSanitizeMergeAndPortableRoundTrip(t *testing.T) {
+	t.Parallel()
 	// 1. SanitizeItemMetadata allows only "", "pending", "checked" on Weibo and wipes non-Weibo or invalid values.
 	for _, tc := range []struct {
 		name string
