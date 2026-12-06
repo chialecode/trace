@@ -49,6 +49,21 @@ func seedSyntheticCachedVideo(t *testing.T, b *Backend, bvid string) library.Ite
 
 func waitMigrationFinished(t *testing.T, b *Backend, runID uint64, timeout time.Duration) CacheRootMigrationStatus {
 	t.Helper()
+	b.cacheMigMu.Lock()
+	var doneCh chan struct{}
+	if b.cacheMig.status.RunID == runID {
+		doneCh = b.cacheMig.doneCh
+	}
+	b.cacheMigMu.Unlock()
+	if doneCh != nil {
+		select {
+		case <-doneCh:
+			return b.CacheRootMigrationStatus()
+		case <-time.After(timeout):
+			t.Fatalf("cache root migration run %d did not finish within %s: %+v", runID, timeout, b.CacheRootMigrationStatus())
+			return CacheRootMigrationStatus{}
+		}
+	}
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		st := b.CacheRootMigrationStatus()
@@ -187,16 +202,27 @@ func TestCacheRootMigrationSingleFlightBarrierProgressAndCompletion(t *testing.T
 		t.Fatalf("moved item = %+v ok=%v err=%v (old=%q new=%q)", moved, ok, err, oldDir, newDir)
 	}
 
-	evMu.Lock()
+	evtDeadline := time.Now().Add(3 * time.Second)
 	hasCompletedEvt := false
-	for _, m := range migEvents {
-		if m == CacheMigrationCompleted {
-			hasCompletedEvt = true
+	for time.Now().Before(evtDeadline) {
+		evMu.Lock()
+		for _, m := range migEvents {
+			if m == CacheMigrationCompleted {
+				hasCompletedEvt = true
+				break
+			}
 		}
+		evMu.Unlock()
+		if hasCompletedEvt {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	evMu.Unlock()
 	if !hasCompletedEvt {
-		t.Fatalf("expected EventCacheMigrationUpdated(completed), got %v", migEvents)
+		evMu.Lock()
+		gotEvts := append([]string(nil), migEvents...)
+		evMu.Unlock()
+		t.Fatalf("expected EventCacheMigrationUpdated(completed), got %v", gotEvts)
 	}
 }
 
@@ -616,11 +642,20 @@ func TestCacheRootMigrationDeferredCleanupReportsCompletedAndPublishesEvents(t *
 	if tasks, recs := b.ActiveWork(); tasks != 0 || recs != 0 {
 		t.Fatalf("ActiveWork after deferred cleanup = (%d, %d), want (0, 0)", tasks, recs)
 	}
-	evMu.Lock()
-	okEvents := sawSettings && sawLibrary && sawCompleted
-	evMu.Unlock()
+	evtDeadline := time.Now().Add(3 * time.Second)
+	var okEvents, gotSettings, gotLibrary, gotCompleted bool
+	for time.Now().Before(evtDeadline) {
+		evMu.Lock()
+		gotSettings, gotLibrary, gotCompleted = sawSettings, sawLibrary, sawCompleted
+		okEvents = gotSettings && gotLibrary && gotCompleted
+		evMu.Unlock()
+		if okEvents {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if !okEvents {
-		t.Fatalf("missing terminal events: settings=%v library=%v completed=%v", sawSettings, sawLibrary, sawCompleted)
+		t.Fatalf("missing terminal events: settings=%v library=%v completed=%v", gotSettings, gotLibrary, gotCompleted)
 	}
 }
 

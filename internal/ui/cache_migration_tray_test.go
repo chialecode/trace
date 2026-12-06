@@ -509,4 +509,16 @@ func TestUICacheMigrationDeferredCleanupCommittedFailureSyncAndDisabledStorageBu
 	if !strings.Contains(appFail.BannerError, "synthetic index error") {
 		t.Fatalf("appFail.BannerError = %q, want committed failure toast", appFail.BannerError)
 	}
+	headline := formatCacheMigrationHeadline(service.CacheRootMigrationStatus{
+		Stage:       "copying",
+		DoneItems:   1,
+		TotalItems:  2,
+		CopiedFiles: 3,
+		TotalFiles:  6,
+		CopiedBytes: 512,
+		TotalBytes:  1024,
+	})
+	if !strings.Contains(headline, "50%") {
+		t.Fatalf("formatCacheMigrationHeadline = %q, want integer percentage 50%%", headline)
+	}
 }

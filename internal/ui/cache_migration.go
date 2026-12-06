@@ -117,14 +117,17 @@ func formatCacheMigrationHeadline(st service.CacheRootMigrationStatus) string {
 	case "scanning":
 		return "正在扫描待迁移的缓存文件…"
 	case "copying":
+		pct := min(100, max(0, int(cacheMigrationProgressFraction(st)*100+0.5)))
 		if st.TotalItems > 0 && st.TotalBytes > 0 {
-			return fmt.Sprintf("正在迁移缓存文件 · %d / %d 项（%d / %d 个文件 · %s / %s）",
+			return fmt.Sprintf("正在迁移缓存文件 · %d%%（%d / %d 项 · %d / %d 个文件 · %s / %s）",
+				pct,
 				st.DoneItems, st.TotalItems,
 				st.CopiedFiles, st.TotalFiles,
 				FormatBytes(st.CopiedBytes), FormatBytes(st.TotalBytes))
 		}
 		if st.TotalItems > 0 {
-			return fmt.Sprintf("正在迁移缓存文件 · %d / %d 项（%d / %d 个文件）",
+			return fmt.Sprintf("正在迁移缓存文件 · %d%%（%d / %d 项 · %d / %d 个文件）",
+				pct,
 				st.DoneItems, st.TotalItems, st.CopiedFiles, st.TotalFiles)
 		}
 		return "正在迁移缓存文件…"
