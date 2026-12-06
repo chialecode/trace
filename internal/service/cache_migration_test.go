@@ -723,3 +723,132 @@ func TestCacheRootMigrationConcurrentUpdateSettingsNoDeadlock(t *testing.T) {
 		t.Fatalf("unexpected final CacheDir %q", b.GetSettings().CacheDir)
 	}
 }
+
+func seedSyntheticHashedVideo(t *testing.T, b *Backend, bvid string) library.ItemMetadata {
+	t.Helper()
+	itemDir := filepath.Join(b.lib.CacheDir(), "bilibili", "1001", "videos", bvid)
+	if err := os.MkdirAll(itemDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("synthetic-hashed-mp4-payload-" + bvid)
+	if err := os.WriteFile(filepath.Join(itemDir, "P01.mp4"), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := b.lib.SaveItem(itemDir, library.ItemMetadata{
+		Version:      1,
+		Site:         "bilibili",
+		Kind:         "video",
+		ID:           bvid,
+		Title:        "合成校验视频 " + bvid,
+		Status:       "complete",
+		PubTs:        1710000000,
+		DirectCached: true,
+		Author:       library.ItemAuthor{Site: "bilibili", Mid: 1001, UID: "1001", Name: "合成作者"},
+		Media: []library.MediaFile{{
+			Role:   "video",
+			Path:   "P01.mp4",
+			Bytes:  int64(len(payload)),
+			SHA256: sha256HexSelfHealTest(payload),
+		}},
+		Parts: []library.VideoPartRecord{{CID: 1, Page: 1, File: "P01.mp4"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return meta
+}
+
+func TestCacheRootMigrationSkipsPostCommitRehashWhileRebuildLibraryIndexHashes(t *testing.T) {
+	b, err := NewBackend(Options{
+		Locations:        testLocations(t),
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	seedBiliLogin(t, b)
+
+	// Wait for any startup background self-heal on the empty library to exit before installing hook.
+	if err := b.cancelBackgroundSelfHealAndWait(context.Background()); err != nil {
+		t.Fatalf("cancelBackgroundSelfHealAndWait: %v", err)
+	}
+
+	item1 := seedSyntheticHashedVideo(t, b, "BV1migHash001")
+
+	var hashCalls atomic.Int32
+	restoreHash := library.SetVerifySHA256HookForTest(func(full string) {
+		hashCalls.Add(1)
+	})
+	t.Cleanup(restoreHash)
+
+	// 1. changeCacheRootOnly (moveExisting=false) switches active root with 0 SHA-256 re-hashes.
+	dirNoMove := filepath.Join(t.TempDir(), "svc-no-move-root")
+	stNoMove, err := b.StartCacheRootMigration(dirNoMove, false)
+	if err != nil {
+		t.Fatalf("StartCacheRootMigration(moveExisting=false): %v", err)
+	}
+	if stNoMove.Status != CacheMigrationCompleted || stNoMove.Running || !stNoMove.SettingsCommitted {
+		t.Fatalf("unexpected moveExisting=false status: %+v", stNoMove)
+	}
+	if hashCalls.Load() != 0 {
+		t.Fatalf("changeCacheRootOnly triggered %d verifyFileSHA256 calls, want 0", hashCalls.Load())
+	}
+	if !samePath(b.GetSettings().CacheDir, dirNoMove) {
+		t.Fatalf("settings CacheDir = %q, want %q", b.GetSettings().CacheDir, dirNoMove)
+	}
+	if got1, ok, err := b.GetLibraryItem(item1.ItemKey); err != nil || !ok || !samePath(got1.ItemDir, item1.ItemDir) {
+		t.Fatalf("item1 not preserved at original root: got=%+v ok=%v err=%v", got1, ok, err)
+	}
+	if p1, err := b.MediaPath(item1.ItemKey, "P01.mp4"); err != nil || !samePath(p1, filepath.Join(item1.ItemDir, "P01.mp4")) {
+		t.Fatalf("MediaPath(item1) = %q err=%v", p1, err)
+	}
+
+	// 2. Seed a second hashed item under dirNoMove, then migrate with moveExisting=true.
+	//    SaveItem hashes item2 once; reset counter right after SaveItem.
+	item2 := seedSyntheticHashedVideo(t, b, "BV1migHash002")
+	hashCalls.Store(0)
+
+	dirMoved := filepath.Join(t.TempDir(), "svc-moved-root")
+	stMove, err := b.StartCacheRootMigration(dirMoved, true)
+	if err != nil {
+		t.Fatalf("StartCacheRootMigration(moveExisting=true): %v", err)
+	}
+	doneMove := waitMigrationFinished(t, b, stMove.RunID, 5*time.Second)
+	if doneMove.Status != CacheMigrationCompleted || doneMove.IndexedItems != 2 {
+		t.Fatalf("unexpected moveExisting=true final status: %+v", doneMove)
+	}
+	if hashCalls.Load() != 0 {
+		t.Fatalf("StartCacheRootMigration(moveExisting=true) triggered %d post-commit verifyFileSHA256 calls, want 0", hashCalls.Load())
+	}
+	wantItem2Dir := filepath.Join(dirMoved, "bilibili", "1001", "videos", "BV1migHash002")
+	if got2, ok, err := b.GetLibraryItem(item2.ItemKey); err != nil || !ok || !samePath(got2.ItemDir, wantItem2Dir) {
+		t.Fatalf("moved item2 = %+v ok=%v err=%v, want dir %q", got2, ok, err, wantItem2Dir)
+	}
+	if p2, err := b.MediaPath(item2.ItemKey, "P01.mp4"); err != nil || !samePath(p2, filepath.Join(wantItem2Dir, "P01.mp4")) {
+		t.Fatalf("MediaPath(item2) = %q err=%v", p2, err)
+	}
+
+	// 3. samePath with moveExisting=true also skips full SHA-256 re-hashing.
+	stSame, err := b.StartCacheRootMigration(dirMoved, true)
+	if err != nil {
+		t.Fatalf("StartCacheRootMigration(samePath): %v", err)
+	}
+	doneSame := waitMigrationFinished(t, b, stSame.RunID, 5*time.Second)
+	if doneSame.Status != CacheMigrationCompleted || doneSame.IndexedItems != 2 {
+		t.Fatalf("unexpected samePath status: %+v", doneSame)
+	}
+	if hashCalls.Load() != 0 {
+		t.Fatalf("samePath migration triggered %d verifyFileSHA256 calls, want 0", hashCalls.Load())
+	}
+
+	// 4. Explicit RebuildLibraryIndex ("设置 › 存储 › 重建索引") strictly retains SHA-256 hashing.
+	rep, err := b.RebuildLibraryIndex()
+	if err != nil || rep.Indexed != 2 {
+		t.Fatalf("RebuildLibraryIndex = %+v err=%v, want Indexed=2", rep, err)
+	}
+	if hashCalls.Load() < 2 {
+		t.Fatalf("explicit RebuildLibraryIndex invoked verifyFileSHA256 %d times, want >= 2", hashCalls.Load())
+	}
+}

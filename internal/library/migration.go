@@ -155,7 +155,9 @@ func (s *Store) moveRegisteredCacheContext(ctx context.Context, newDir string, o
 			}
 		}
 		emit(CacheMigrationProgress{Stage: "indexing"})
-		return s.RebuildIndex()
+		// No files were moved; refresh index metadata & sizes without re-hashing
+		// the entire library on disk.
+		return s.RefreshIndex()
 	}
 
 	type plannedFile struct {
@@ -351,7 +353,10 @@ func (s *Store) moveRegisteredCacheContext(ctx context.Context, newDir string, o
 
 	progress.Stage = "indexing"
 	emit(progress)
-	report, err := s.RebuildIndex()
+	// Every copied file's SHA-256 was already streamed and verified in
+	// copyFileAtomicVerifiedContext above; use RefreshIndex to switch SQLite
+	// paths and verify presence/sizes without re-reading the entire cache from disk.
+	report, err := s.RefreshIndex()
 	if err != nil {
 		return report, &CacheMigrationCommittedError{IndexErr: err}
 	} // Original files remain recoverable on any indexing failure.
