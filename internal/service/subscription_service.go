@@ -9,6 +9,7 @@ import (
 
 	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/site/bilibili"
+	"github.com/chialecode/trace/internal/site/douyin"
 	"github.com/chialecode/trace/internal/site/weibo"
 	"github.com/chialecode/trace/internal/site/x"
 	"github.com/chialecode/trace/internal/subscription"
@@ -608,12 +609,10 @@ func (b *Backend) FollowingGroups(ctx context.Context, siteID string) ([]Followi
 		return nil, nil
 
 	case site.Douyin:
-		return nil, &site.Error{
-			Site:        site.Douyin,
-			Kind:        site.ErrKindUnavailable,
-			Unsupported: true,
-			Message:     "抖音暂不支持从关注列表导入订阅",
+		if err := b.requireSiteLogin(site.Douyin); err != nil {
+			return nil, err
 		}
+		return nil, nil
 
 	default:
 		return nil, &site.Error{Kind: site.ErrKindBadRequest, Message: "不支持的站点标识: " + strings.TrimSpace(siteID)}
@@ -780,12 +779,22 @@ func (b *Backend) FollowingCreatorsPage(ctx context.Context, siteID, groupID str
 		return b.xFollowingCreatorsPage(ctx, cursor, page, page <= 1)
 
 	case site.Douyin:
-		return FollowingCreatorsPageDTO{}, &site.Error{
-			Site:        site.Douyin,
-			Kind:        site.ErrKindUnavailable,
-			Unsupported: true,
-			Message:     "抖音暂不支持从关注列表导入订阅",
+		if err := b.requireSiteLogin(site.Douyin); err != nil {
+			return FollowingCreatorsPageDTO{}, err
 		}
+		cursor := ""
+		if page > 1 {
+			cursor = b.getDouyinFollowingCursor(page)
+			if cursor == "" {
+				return FollowingCreatorsPageDTO{
+					Site:          string(site.Douyin),
+					Page:          page,
+					HasMore:       false,
+					GroupsEnabled: false,
+				}, nil
+			}
+		}
+		return b.douyinFollowingCreatorsPage(ctx, cursor, page, page <= 1)
 
 	default:
 		return FollowingCreatorsPageDTO{}, &site.Error{Kind: site.ErrKindBadRequest, Message: "不支持的站点标识: " + strings.TrimSpace(siteID)}
@@ -793,13 +802,23 @@ func (b *Backend) FollowingCreatorsPage(ctx context.Context, siteID, groupID str
 }
 
 // FollowingCreatorsPageWithCursor returns one page of followed creators using an opaque string cursor
-// (used directly by X GraphQL Following pagination; Bilibili/Weibo parse an optional decimal page number).
+// (used directly by Douyin max_time and X GraphQL Following pagination; Bilibili/Weibo parse an optional decimal page number).
 func (b *Backend) FollowingCreatorsPageWithCursor(ctx context.Context, siteID, groupID, cursor string) (FollowingCreatorsPageDTO, error) {
 	id, err := normalizeSiteID(siteID)
 	if err != nil {
 		return FollowingCreatorsPageDTO{}, err
 	}
 	cleanCursor := strings.TrimSpace(cursor)
+	if id == site.Douyin {
+		if err := b.requireSiteLogin(site.Douyin); err != nil {
+			return FollowingCreatorsPageDTO{}, err
+		}
+		pageNum := 1
+		if cleanCursor != "" {
+			pageNum = 0
+		}
+		return b.douyinFollowingCreatorsPage(ctx, cleanCursor, pageNum, cleanCursor == "")
+	}
 	if id == site.X {
 		if err := b.requireSiteLogin(site.X); err != nil {
 			return FollowingCreatorsPageDTO{}, err
@@ -817,6 +836,88 @@ func (b *Backend) FollowingCreatorsPageWithCursor(ctx context.Context, siteID, g
 		}
 	}
 	return b.FollowingCreatorsPage(ctx, siteID, groupID, page)
+}
+
+func (b *Backend) douyinFollowingCreatorsPage(ctx context.Context, cursor string, page int, reset bool) (FollowingCreatorsPageDTO, error) {
+	selfSecUID := ""
+	if b.douyinCred != nil {
+		selfSecUID = strings.TrimSpace(b.douyinCred.Status().SecUID)
+	}
+	if selfSecUID == "" {
+		return FollowingCreatorsPageDTO{}, &site.Error{
+			Site:    site.Douyin,
+			Kind:    site.ErrKindAuthRequired,
+			Message: "缺少登录账号的抖音 sec_uid，请重新登录抖音",
+		}
+	}
+	if b.douyin == nil {
+		return FollowingCreatorsPageDTO{}, &site.Error{
+			Site:    site.Douyin,
+			Kind:    site.ErrKindUnavailable,
+			Message: "抖音客户端未初始化",
+		}
+	}
+	seen, gen := b.snapshotDouyinSeenMap(&b.douyinFollowingSeen, "all", reset)
+	res, err := b.douyin.Followings(b.manualProbeContext(ctx), selfSecUID, cursor)
+	if err != nil {
+		b.Logf("following_import.douyin error=%s", site.KindOf(err))
+		return FollowingCreatorsPageDTO{}, b.finishManualSiteRequest(ctx, site.Douyin, err)
+	}
+	_ = b.finishManualSiteRequest(ctx, site.Douyin, nil)
+	items := make([]FollowingCreatorDTO, 0, len(res.Users))
+	for _, u := range res.Users {
+		secUID := strings.TrimSpace(u.SecUID)
+		if secUID == "" || seen[secUID] {
+			continue
+		}
+		seen[secUID] = true
+		items = append(items, b.mapDouyinFollowingCreatorDTO(u))
+	}
+	b.mergeDouyinSeenMap(&b.douyinFollowingSeen, "all", gen, seen)
+	nextCursor := strings.TrimSpace(res.NextMaxTime)
+	hasMore := res.HasMore && nextCursor != "" && nextCursor != "0"
+	if !hasMore {
+		nextCursor = ""
+	}
+	nextPage := 0
+	if hasMore && page > 0 {
+		nextPage = page + 1
+		b.setDouyinFollowingCursor(nextPage, nextCursor, gen, reset)
+	} else if reset {
+		b.setDouyinFollowingCursor(0, "", gen, true)
+	}
+	b.Logf("following_import.douyin page=%d items=%d more=%v", page, len(items), hasMore)
+	return FollowingCreatorsPageDTO{
+		Site:          string(site.Douyin),
+		Items:         items,
+		Page:          page,
+		NextPage:      nextPage,
+		NextCursor:    nextCursor,
+		Total:         res.Total,
+		HasMore:       hasMore,
+		GroupsEnabled: false,
+	}, nil
+}
+
+func (b *Backend) mapDouyinFollowingCreatorDTO(u douyin.FollowingUser) FollowingCreatorDTO {
+	secUID := strings.TrimSpace(u.SecUID)
+	uniqueID := strings.TrimSpace(u.UniqueID)
+	dto := FollowingCreatorDTO{
+		Site:     string(site.Douyin),
+		UID:      secUID,
+		UniqueID: uniqueID,
+		Name:     firstNonEmpty(u.Nickname, uniqueID, secUID),
+		Face:     u.AvatarURL,
+		Sign:     firstLine(u.Signature),
+	}
+	if b.subs != nil {
+		if owner, owned := b.subs.OwnerOf(string(site.Douyin), secUID); owned {
+			dto.Subscribed = true
+			dto.OwnerSubID = owner.ID
+			dto.OwnerSubName = owner.Name
+		}
+	}
+	return dto
 }
 
 func (b *Backend) xFollowingCreatorsPage(ctx context.Context, cursor string, page int, reset bool) (FollowingCreatorsPageDTO, error) {

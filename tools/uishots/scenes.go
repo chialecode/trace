@@ -717,6 +717,47 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			},
 		},
 		{
+			Name: "import-followings-douyin",
+			Setup: func() {
+				seedRecentAndLive()
+				app.Navigate(ui.RouteSubscriptions)
+				app.SubDetailOpen, app.SubAccountsOpen = false, false
+				app.ImportSubModalOpen = true
+				app.ImportSite = "douyin"
+				app.ImportGroup = "全部关注"
+				app.ImportSearch = ""
+				app.ImportError = ""
+				app.ImportGroupsDTO = nil
+				app.ImportGroupsEnabled = false
+				app.ImportLoaded = true
+				app.ImportCreators = []service.FollowingCreatorDTO{
+					{Site: "douyin", UID: douyinSecUID, UniqueID: "dy_alpha_synth", Name: "技术频道_抖音", Sign: "系统工程与短视频工作流分享", Subscribed: true, OwnerSubName: "技术频道_Alpha"},
+					{Site: "douyin", UID: "MS4wLjABAAAA_synth_import_dy_02", UniqueID: "synth_dy_import_02", Name: "合成抖音影像志", Sign: "日常光影与器材记录"},
+					{Site: "douyin", UID: "MS4wLjABAAAA_synth_import_dy_03", UniqueID: "synth_dy_import_03", Name: "合成桌面设计课", Sign: "排版细节与界面动效笔记"},
+				}
+				app.ImportSelectedKeys = map[string]bool{"douyin:MS4wLjABAAAA_synth_import_dy_02": true}
+				app.ImportHasMore = false
+			},
+			RequiredLabels: []string{
+				"关注导入对话框",
+				"关注导入站点：哔哩哔哩",
+				"关注导入站点：抖音",
+				"关注导入站点：微博",
+				"关注导入站点：X",
+				"关注导入虚拟列表",
+				"勾选导入 MS4wLjABAAAA_synth_import_dy_02",
+			},
+			RequiredTexts: []string{
+				"抖音号 synth_dy_import_02",
+				"已在订阅「技术频道_Alpha」中",
+				"导入 1 个订阅",
+			},
+			ForbiddenLabels: []string{
+				"关注分组",
+				"勾选导入 " + douyinSecUID,
+			},
+		},
+		{
 			Name: "import-followings-weibo",
 			Setup: func() {
 				seedRecentAndLive()
@@ -729,6 +770,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				app.ImportError = ""
 				app.ImportGroupsDTO = nil
 				app.ImportGroupsEnabled = false
+				app.ImportLoaded = true
 				app.ImportCreators = []service.FollowingCreatorDTO{
 					{Site: "weibo", UID: weiboUID, Name: "技术频道_微博", Sign: "系统工程与媒体工具开发笔记", Subscribed: true, OwnerSubName: "技术频道_Alpha"},
 					{Site: "weibo", UID: "500000002", Name: "合成摄影日记", Sign: "胶片与风光摄影日常"},
@@ -740,6 +782,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			RequiredLabels: []string{
 				"关注导入对话框",
 				"关注导入站点：哔哩哔哩",
+				"关注导入站点：抖音",
 				"关注导入站点：微博",
 				"关注导入站点：X",
 				"关注导入虚拟列表",
@@ -763,6 +806,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				app.ImportError = ""
 				app.ImportGroupsDTO = nil
 				app.ImportGroupsEnabled = false
+				app.ImportLoaded = true
 				app.ImportCreators = []service.FollowingCreatorDTO{
 					{Site: "x", UID: xUID, UniqueID: xHandle, Name: "技术频道_X", Sign: "系统工程与跨平台媒体工具实践", Subscribed: true, OwnerSubName: "技术频道_Alpha"},
 					{Site: "x", UID: "1000000000000000004", UniqueID: "synth_x_dev", Name: "合成X开发者", Sign: "每周分享 Go 与桌面界面工程"},
@@ -774,6 +818,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			RequiredLabels: []string{
 				"关注导入对话框",
 				"关注导入站点：哔哩哔哩",
+				"关注导入站点：抖音",
 				"关注导入站点：微博",
 				"关注导入站点：X",
 				"关注导入虚拟列表",
