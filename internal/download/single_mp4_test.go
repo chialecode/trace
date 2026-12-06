@@ -237,7 +237,9 @@ func TestSingleMP4RelocateMoovBeforeMdatWithoutElstAndVerifySamples(t *testing.T
 }
 
 func TestSingleMP4BoundedMemoryRelocationAndFailurePreservesOriginal(t *testing.T) {
-	t.Parallel()
+	// Do not call t.Parallel(): this test asserts on process-global runtime.ReadMemStats
+	// HeapAlloc deltas, which concurrent allocations from other parallel tests in this
+	// package would inflate (especially under -race).
 	// Create an ~16 MiB mdat-before-moov MP4 on disk and verify relocation streams on disk
 	// without allocating an in-memory copy of mdat.
 	const padBytes = 16 * 1024 * 1024
