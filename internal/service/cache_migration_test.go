@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -851,4 +852,231 @@ func TestCacheRootMigrationSkipsPostCommitRehashWhileRebuildLibraryIndexHashes(t
 	if hashCalls.Load() < 2 {
 		t.Fatalf("explicit RebuildLibraryIndex invoked verifyFileSHA256 %d times, want >= 2", hashCalls.Load())
 	}
+}
+
+func TestBackendStartupPrunesEmptyMigratedExtraRootsAndDeferredMigrationShell(t *testing.T) {
+	t.Run("startup_heals_preexisting_empty_shell_and_vanished_root", func(t *testing.T) {
+		loc := testLocations(t)
+		if err := appdirs.EnsureDirectories(loc); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err := settings.Open(filepath.Join(loc.DataDir, "settings.json"), loc.DefaultCacheDir); err != nil {
+			t.Fatal(err)
+		}
+
+		// Plant a healthy item in active cacheDir + a pre-existing 4-site empty shell + a vanished empty root.
+		legacyShell := filepath.Join(t.TempDir(), "legacy-migrated-shell")
+		for _, siteDir := range []string{"bilibili", "douyin", "weibo", "x"} {
+			if err := os.MkdirAll(filepath.Join(legacyShell, siteDir), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		vanishedRoot := filepath.Join(t.TempDir(), "manually-deleted-old-root")
+
+		db, _, _, err := storage.OpenSQLite(filepath.Join(loc.DataDir, "library.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		libStore, err := library.OpenWithDataDir(db, loc.DefaultCacheDir, loc.DataDir)
+		if err != nil {
+			_ = db.Close()
+			t.Fatal(err)
+		}
+		itemDir := filepath.Join(loc.DefaultCacheDir, "bilibili", "1001", "videos", "BV1healRoot01")
+		if err := os.MkdirAll(itemDir, 0o700); err != nil {
+			_ = db.Close()
+			t.Fatal(err)
+		}
+		payload := []byte("synthetic-startup-prune-video")
+		if err := os.WriteFile(filepath.Join(itemDir, "P01.mp4"), payload, 0o600); err != nil {
+			_ = db.Close()
+			t.Fatal(err)
+		}
+		if _, err := libStore.SaveItem(itemDir, library.ItemMetadata{
+			Version: 1, Site: "bilibili", Kind: "video", ID: "BV1healRoot01",
+			Title: "启动自愈测试视频", Status: "complete", PubTs: 1710000900, DirectCached: true,
+			Author: library.ItemAuthor{Site: "bilibili", Mid: 1001, UID: "1001", Name: "合成作者"},
+			Media:  []library.MediaFile{{Role: "video", Path: "P01.mp4", Bytes: int64(len(payload)), SHA256: sha256HexSelfHealTest(payload)}},
+			Parts:  []library.VideoPartRecord{{CID: 1, Page: 1, File: "P01.mp4"}},
+		}); err != nil {
+			_ = db.Close()
+			t.Fatal(err)
+		}
+		_ = db.Close()
+
+		rootsBytes, err := json.Marshal(struct {
+			Version int      `json:"version"`
+			Roots   []string `json:"roots"`
+		}{
+			Version: 1,
+			Roots:   []string{loc.DefaultCacheDir, legacyShell, vanishedRoot},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(loc.DataDir, "library-roots.json"), rootsBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		b, err := NewBackend(Options{
+			Locations:        loc,
+			Desktop:          NewMockDesktop(),
+			DisableBgWorkers: true,
+		})
+		if err != nil {
+			t.Fatalf("NewBackend: %v", err)
+		}
+		defer b.Close()
+		seedBiliLogin(t, b)
+
+		roots := b.lib.LibraryRoots()
+		if len(roots) != 1 || !samePath(roots[0], loc.DefaultCacheDir) {
+			t.Fatalf("LibraryRoots after startup self-heal = %v, want only [%s]", roots, loc.DefaultCacheDir)
+		}
+		if _, statErr := os.Lstat(legacyShell); !os.IsNotExist(statErr) {
+			t.Fatalf("expected legacyShell removed on startup, stat err=%v", statErr)
+		}
+		if rep, err := b.RefreshLibrary(); err != nil || rep.Indexed != 1 {
+			t.Fatalf("RefreshLibrary after startup self-heal = %+v err=%v", rep, err)
+		}
+		if rep, err := b.RebuildLibraryIndex(); err != nil || rep.Indexed != 1 {
+			t.Fatalf("RebuildLibraryIndex after startup self-heal = %+v err=%v", rep, err)
+		}
+	})
+
+	t.Run("restart_clears_deferred_migration_file_and_prunes_old_root", func(t *testing.T) {
+		loc := testLocations(t)
+		b, err := NewBackend(Options{
+			Locations:        loc,
+			Desktop:          NewMockDesktop(),
+			DisableBgWorkers: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedBiliLogin(t, b)
+		item := seedSyntheticCachedVideo(t, b, "BV1migRestart")
+		oldDir := b.lib.CacheDir()
+		lockedOrig := filepath.Join(item.ItemDir, "P01.mp4")
+
+		restoreRemove := library.SetCacheMigrationRemoveHookForTest(func(path string) error {
+			if samePath(path, lockedOrig) {
+				return os.ErrPermission
+			}
+			return os.Remove(path)
+		})
+		t.Cleanup(restoreRemove)
+
+		newDir := filepath.Join(t.TempDir(), "restart-migrated-dest")
+		st, err := b.StartCacheRootMigration(newDir, true)
+		if err != nil {
+			_ = b.Close()
+			t.Fatalf("StartCacheRootMigration: %v", err)
+		}
+		doneSt := waitMigrationFinished(t, b, st.RunID, 5*time.Second)
+		if doneSt.Status != CacheMigrationCompleted || doneSt.DeferredCleanupFiles != 1 {
+			_ = b.Close()
+			t.Fatalf("unexpected deferred migration status: %+v", doneSt)
+		}
+		if len(b.lib.LibraryRoots()) != 2 {
+			_ = b.Close()
+			t.Fatalf("expected oldDir retained while pending delete exists, roots=%v", b.lib.LibraryRoots())
+		}
+		if err := b.Close(); err != nil {
+			t.Fatalf("first Backend.Close: %v", err)
+		}
+
+		// Unlock original file before next startup.
+		restoreRemove()
+
+		b2, err := NewBackend(Options{
+			Locations:        loc,
+			Desktop:          NewMockDesktop(),
+			DisableBgWorkers: true,
+		})
+		if err != nil {
+			t.Fatalf("second NewBackend: %v", err)
+		}
+		defer b2.Close()
+		seedBiliLogin(t, b2)
+
+		roots := b2.lib.LibraryRoots()
+		if len(roots) != 1 || !samePath(roots[0], newDir) {
+			t.Fatalf("LibraryRoots after restart = %v, want only [%s]", roots, newDir)
+		}
+		if _, statErr := os.Lstat(oldDir); !os.IsNotExist(statErr) {
+			t.Fatalf("expected oldDir cleaned on restart after deferred delete finished, stat err=%v", statErr)
+		}
+		if rep, err := b2.RefreshLibrary(); err != nil || rep.Indexed != 1 {
+			t.Fatalf("RefreshLibrary after restart = %+v err=%v", rep, err)
+		}
+	})
+
+	t.Run("corrupt_db_rebuild_then_prunes_empty_migration_shell", func(t *testing.T) {
+		loc := testLocations(t)
+		if err := appdirs.EnsureDirectories(loc); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err := settings.Open(filepath.Join(loc.DataDir, "settings.json"), loc.DefaultCacheDir); err != nil {
+			t.Fatal(err)
+		}
+
+		// Write an item directly on disk in activeDir and a leftover empty shell in extraRoots.
+		itemDir := filepath.Join(loc.DefaultCacheDir, "bilibili", "1001", "videos", "BV1corruptRec")
+		if err := os.MkdirAll(itemDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		payload := []byte("synthetic-corrupt-db-video")
+		if err := os.WriteFile(filepath.Join(itemDir, "P01.mp4"), payload, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		manifest := `{"version":1,"site":"bilibili","kind":"video","id":"BV1corruptRec","title":"损坏库恢复测试","status":"complete","pubTs":1710000910,"directCached":true,"author":{"site":"bilibili","mid":1001,"uid":"1001","name":"合成作者"},"media":[{"role":"video","path":"P01.mp4"}],"parts":[{"cid":1,"page":1,"file":"P01.mp4"}]}`
+		if err := os.WriteFile(filepath.Join(itemDir, "item.json"), []byte(manifest), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		legacyShell := filepath.Join(t.TempDir(), "corrupt-db-empty-shell")
+		if err := os.MkdirAll(filepath.Join(legacyShell, "bilibili"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		rootsBytes, err := json.Marshal(struct {
+			Version int      `json:"version"`
+			Roots   []string `json:"roots"`
+		}{
+			Version: 1,
+			Roots:   []string{loc.DefaultCacheDir, legacyShell},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(loc.DataDir, "library-roots.json"), rootsBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Plant corrupt library.db to force needsRebuild=true.
+		if err := os.WriteFile(filepath.Join(loc.DataDir, "library.db"), []byte("corrupt-sqlite-bytes"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		b, err := NewBackend(Options{
+			Locations:        loc,
+			Desktop:          NewMockDesktop(),
+			DisableBgWorkers: true,
+		})
+		if err != nil {
+			t.Fatalf("NewBackend with corrupt db: %v", err)
+		}
+		defer b.Close()
+
+		got, ok, err := b.lib.GetItem("bilibili:video:BV1corruptRec")
+		if err != nil || !ok || got.Status != "complete" {
+			t.Fatalf("rebuilt item = %+v ok=%v err=%v", got, ok, err)
+		}
+		roots := b.lib.LibraryRoots()
+		if len(roots) != 1 || !samePath(roots[0], loc.DefaultCacheDir) {
+			t.Fatalf("LibraryRoots after corrupt db rebuild + prune = %v, want only [%s]", roots, loc.DefaultCacheDir)
+		}
+		if _, statErr := os.Lstat(legacyShell); !os.IsNotExist(statErr) {
+			t.Fatalf("expected legacyShell removed after corrupt db rebuild, stat err=%v", statErr)
+		}
+	})
 }
