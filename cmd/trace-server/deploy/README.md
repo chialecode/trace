@@ -2,7 +2,7 @@
 
 `trace-server` 是 TRACE 的远程版，放在 Linux VPS（Debian 12、Ubuntu 22.04 一类，amd64 或 arm64）上运行。它只做四件事：按本地同步过去的订阅检查**启动之后**的新内容、按规则缓存、按规则录制直播、用 rclone 把完成的文件上传到网盘（如 Google Drive）。没有界面，本地 TRACE 在“设置 › 远程”查看状态、同步订阅与 Cookie。
 
-包里有：`trace-server`（程序）、`trace-server.service`（systemd 示例）、本说明、`THIRD-PARTY-NOTICES.txt`、`VERSION.txt`。下面的命令按默认布局写：
+包里有：`trace-server`（程序）、`trace-server.service`（systemd 示例）、本说明、`LICENSE`、`THIRD-PARTY-NOTICES.txt`、`VERSION.txt`。下面的命令按默认布局写：
 
 | 用途 | 路径 |
 | --- | --- |

@@ -11,6 +11,6 @@ AI Agent 与程序员遵循同一套规则：开工前先读 [AGENTS](AGENTS.md)
 
 ## 许可、讨论与安全
 
-自有源码和文档采用 [Apache-2.0](LICENSE)，不另签贡献协议，每次提交通过 `git commit -s` 附带 DCO（`Signed-off-by`）声明。安全问题按 [SECURITY](SECURITY.md) 私密报告。
+自有源码和文档采用 [MIT](LICENSE)，不另签贡献协议，每次提交通过 `git commit -s` 附带 DCO（`Signed-off-by`）声明。安全问题按 [SECURITY](SECURITY.md) 私密报告。
 
 Issues 与 Pull Request 只允许协作者创建；外部反馈、问题交流与功能建议请用 [Discussions](https://github.com/chialecode/trace/discussions)。

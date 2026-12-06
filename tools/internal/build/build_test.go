@@ -100,12 +100,14 @@ func TestChannelConfigs(t *testing.T) {
 		t.Fatalf("repository mygo.json updates: %+v %v", up, err)
 	}
 	type cfg struct {
-		Slug       string `json:"slug"`
-		Identifier string `json:"identifier"`
-		Version    string `json:"version"`
-		Icon       string `json:"icon"`
-		Publisher  string `json:"publisher"`
-		Copyright  string `json:"copyright"`
+		Slug       string   `json:"slug"`
+		Identifier string   `json:"identifier"`
+		Version    string   `json:"version"`
+		Icon       string   `json:"icon"`
+		Publisher  string   `json:"publisher"`
+		Copyright  string   `json:"copyright"`
+		License    string   `json:"license"`
+		Resources  []string `json:"resources"`
 		I18n       struct {
 			Dir, Source string
 		} `json:"i18n"`
@@ -142,9 +144,20 @@ func TestChannelConfigs(t *testing.T) {
 		t.Fatalf("stable config: %+v", stable)
 	}
 	for _, c := range []cfg{dev, stable} {
-		if c.Publisher != "chialecode" || c.Copyright != "© 2026 chialecode" || c.I18n.Source != "zh-Hans" || c.I18n.Dir != "internal/locales" {
-			t.Fatalf("publisher, copyright and Chinese catalogs: %+v", c)
+		if c.Publisher != "chialecode" || c.Copyright != "© 2026 chialecode" || c.License != "MIT" || c.I18n.Source != "zh-Hans" || c.I18n.Dir != "internal/locales" {
+			t.Fatalf("publisher, copyright, license and Chinese catalogs: %+v", c)
 		}
+		if len(c.Resources) != 1 || c.Resources[0] != "LICENSE" {
+			t.Fatalf("resources = %v, want [LICENSE]", c.Resources)
+		}
+	}
+	withExtraRaw, err := ChannelConfigWithResources(base, ChannelDev, "0.1.1-dev.202611091530", "dist/x", nil, []string{"LICENSE", "dist/.staging/THIRD-PARTY-NOTICES.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	withExtra := parse(withExtraRaw)
+	if strings.Join(withExtra.Resources, ",") != "LICENSE,dist/.staging/THIRD-PARTY-NOTICES.txt" {
+		t.Fatalf("merged resources = %v", withExtra.Resources)
 	}
 	if dev.Icon == stable.Icon {
 		t.Fatal("the two channels share an icon")
