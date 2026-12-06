@@ -52,9 +52,10 @@ func (a *App) collectActiveLiveRows() []activeLiveRow {
 			Site:         "bilibili",
 			BadgeLabel:   fmt.Sprintf("录制站点：bilibili:%d", room.RoomID),
 			StopBtnLabel: fmt.Sprintf("任务停止录制 %d", room.RoomID),
-			Uname:        firstNonEmptyStrUI(room.Uname, fmt.Sprintf("UID %d", room.UID)),
+			Uname:        firstNonEmptyStrUI(a.resolveDisplayAuthorName("bilibili", uidStr, room.UID, room.Uname, nil), fmt.Sprintf("UID %d", room.UID)),
 			UID:          uidStr,
 			Mid:          room.UID,
+			Face:         a.resolveDisplayAuthorFace("bilibili", uidStr, room.UID, room.Face, nil),
 			RoomID:       room.RoomID,
 			RoomIDStr:    roomDec,
 			Title:        firstNonEmptyStrUI(room.Title, "哔哩哔哩直播"),
@@ -488,7 +489,11 @@ func (a *App) startLivePreview(recKey string, preserveMute bool) {
 		return
 	}
 
-	title := strings.TrimSpace(info.Uname)
+	var previewMid int64
+	if normalizeSiteIDUI(info.Site) == "bilibili" {
+		previewMid, _ = strconv.ParseInt(strings.TrimSpace(info.AccountUID), 10, 64)
+	}
+	title := strings.TrimSpace(a.resolveDisplayAuthorName(info.Site, info.AccountUID, previewMid, info.Uname, nil))
 	if info.Title != "" {
 		if title != "" {
 			title += " · " + info.Title
