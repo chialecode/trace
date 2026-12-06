@@ -83,6 +83,19 @@ type ImageViewerState struct {
 	ControlsHidden     bool
 }
 
+// PlayerSegmentItem describes one playable multi-P part or live recording
+// segment surfaced in the player overlay controls and segment picker.
+type PlayerSegmentItem struct {
+	File        string
+	Kind        string // "part" | "live" | "video"
+	Number      int
+	Label       string
+	Title       string
+	DurationSec int
+	Spec        string
+	Bytes       int64
+}
+
 // PlayerOverlayState holds state for the in-app media player overlay.
 type PlayerOverlayState struct {
 	Open               bool
@@ -93,6 +106,8 @@ type PlayerOverlayState struct {
 	LoadError          string
 	Segment            int
 	Segments           []string
+	SegmentKind        string // "part" | "live" | "video"
+	SegmentItems       []PlayerSegmentItem
 	Chapters           []library.VideoChapter
 	PendingSeekSec     float64
 	DecoderMissing     bool
@@ -106,6 +121,12 @@ type PlayerOverlayState struct {
 	VolumeMenuOpen     bool
 	SubtitleLang       string
 	SubtitleOptions    []string
+	SubtitleMenuOpen   bool
+	PlaybackRate       float64
+	SpeedMenuOpen      bool
+	SegmentsMenuOpen   bool
+	LoopMode           string // "off" | "single" | "auto_next"
+	FitMode            string // "contain" | "cover"
 	MoreMenuOpen       bool
 	Fullscreen         bool
 	LoopMuted          bool
@@ -119,8 +140,20 @@ type PlayerOverlayState struct {
 	PreviewOnCache     func(context.Context) error
 	LastActiveAt       time.Time
 	ControlsHidden     bool
+	SpeedBoostActive   bool
 	volumeScrubbing    bool
 	opacityScrubbing   bool
+	seekScrubbing      bool
+
+	rightKeyHeldPending     bool
+	rightKeyHoldStart       time.Time
+	rightMouseHeldPending   bool
+	rightMouseHoldStart     time.Time
+	speedBoostSource        string
+	speedBoostPausedRestore bool
+	osdText                 string
+	osdUntil                time.Time
+	focusCanvas             bool
 }
 
 // DeleteConfirmState holds state for the library item deletion confirmation modal.
@@ -793,6 +826,7 @@ func newApp(backend service.BackendAPI, audioSink player.AudioSink, deferred boo
 		DanmakuDensity: uiSt.Player.DanmakuDensity,
 		Volume:         uiSt.Player.Volume,
 		Muted:          uiSt.Player.Muted,
+		PlaybackRate:   uiSt.Player.PlaybackRate,
 		SubtitleLang:   uiSt.Player.SubtitleLang,
 	})
 	bgmCtrl := player.NewController(player.Options{
@@ -865,6 +899,9 @@ func newApp(backend service.BackendAPI, audioSink player.AudioSink, deferred boo
 			DanmakuArea:     playerAreaName(uiSt.Player.DanmakuArea),
 			DanmakuDensity:  playerDensityLabel(uiSt.Player.DanmakuDensity),
 			Volume:          uiSt.Player.Volume,
+			PlaybackRate:    uistate.NormalizePlaybackRate(uiSt.Player.PlaybackRate),
+			LoopMode:        uistate.NormalizePlayerLoopMode(uiSt.Player.LoopMode),
+			FitMode:         playerFitContain,
 			SubtitleLang:    playerSubtitleLabel(uiSt.Player.SubtitleLang),
 			SubtitleOptions: []string{"关闭", "zh-CN", "ai-zh"},
 		},
@@ -1286,11 +1323,24 @@ func (a *App) View(c *ui.Context) {
 		snap := a.player.Snapshot(1, 1)
 		if snap.Playing {
 			c.Invalidate()
-		} else if a.PlayerOverlay.LoopMuted && !a.PlayerOverlay.LoopPaused && snap.Open && snap.DurationSec > 0 && snap.PositionSec >= snap.DurationSec-0.05 {
-			a.player.SetMuted(true)
-			a.player.Seek(0)
-			a.player.Play()
-			c.Invalidate()
+		} else if !a.PlayerOverlay.LoopPaused && snap.Open && snap.DurationSec > 0 && snap.PositionSec >= snap.DurationSec-0.05 {
+			switch {
+			case a.PlayerOverlay.LoopMuted:
+				a.player.SetMuted(true)
+				_ = a.player.Seek(0)
+				a.player.Play()
+				c.Invalidate()
+			case a.PlayerOverlay.LoopMode == uistate.PlayerLoopSingle:
+				_ = a.player.Seek(0)
+				a.player.Play()
+				c.Invalidate()
+			case a.PlayerOverlay.LoopMode == uistate.PlayerLoopAutoNext && a.PlayerOverlay.Segment+1 < len(a.PlayerOverlay.Segments) && a.PlayerOverlay.ItemKey != "":
+				next := a.PlayerOverlay.Segment + 1
+				if !a.switchPlayerSegmentByIndex(next) {
+					a.PlayerOverlay.LoopPaused = true
+				}
+				c.Invalidate()
+			}
 		}
 	}
 	if a.ImageViewer.Open && a.ImageViewer.InlineActive && a.viewerPlayer != nil {

@@ -3898,7 +3898,10 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				app.ImageViewer.Open = false
 				app.Navigate(ui.RouteLibrary)
 				app.OpenPlayerOverlay(savedItem)
+				app.PlayerOverlay.PlaybackRate = 1.0
+				app.PlayerOverlay.SpeedBoostActive = false
 			},
+			RequiredLabels: []string{"播放器顶栏", "播放器底部控制栏", "播放进度条", "播放器播放暂停", "播放器倍速", "播放器音量", "播放器更多菜单", "播放器全屏", "关闭播放"},
 		},
 		{
 			Name: "player-missing-decoder",
@@ -3918,7 +3921,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				app.OpenPlayerOverlay(savedItem)
 				app.PlayerOverlay.MoreMenuOpen = true
 			},
-			RequiredLabels: []string{"弹幕开关", "弹幕透明度", "弹幕显示区域", "弹幕密度选择", "字幕语言选择", "用系统播放器打开"},
+			RequiredLabels: []string{"播放器更多面板", "弹幕开关", "弹幕透明度", "弹幕显示区域", "弹幕密度选择", "字幕语言选择", "播放器循环模式：单集循环", "播放器画面比例：适应画面", "用系统播放器打开"},
 		},
 		{
 			Name: "player-volume",
@@ -3928,7 +3931,76 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				app.OpenPlayerOverlay(savedItem)
 				app.PlayerOverlay.VolumeMenuOpen = true
 			},
-			RequiredLabels: []string{"播放器音量调节", "播放器静音"},
+			RequiredLabels: []string{"播放器音量面板", "播放器音量调节", "播放器静音"},
+		},
+		{
+			Name: "player-multip-segments",
+			Setup: func() {
+				app.ImageViewer.Open = false
+				app.Navigate(ui.RouteLibrary)
+				app.OpenPlayerOverlay(savedItem)
+				app.PlayerOverlay.Title = "示例多 P 合集：纯 Go 原生播放器与倍速架构"
+				app.PlayerOverlay.Segments = []string{"P01_第一集.mp4", "P02_第二集.mp4", "P03_第三集.mp4"}
+				app.PlayerOverlay.SegmentKind = "part"
+				app.PlayerOverlay.Segment = 1
+				app.PlayerOverlay.SegmentItems = []ui.PlayerSegmentItem{
+					{File: "P01_第一集.mp4", Kind: "part", Number: 1, Label: "P1", Title: "第一章：纯 Go 容器合成", DurationSec: 120, Spec: "4K · AV1 · Hi-Res 无损"},
+					{File: "P02_第二集.mp4", Kind: "part", Number: 2, Label: "P2", Title: "第二章：原生界面与倍速引擎", DurationSec: 185, Spec: "4K · AV1 · Hi-Res 无损"},
+					{File: "P03_第三集.mp4", Kind: "part", Number: 3, Label: "P3", Title: "第三章：快捷键与长按三倍速", DurationSec: 240, Spec: "4K · AV1 · Hi-Res 无损"},
+				}
+				app.PlayerOverlay.Chapters = []library.VideoChapter{
+					{FromSec: 0, ToSec: 45, Title: "片头与架构"},
+					{FromSec: 45, ToSec: 120, Title: "倍速与音画同步"},
+				}
+				app.PlayerOverlay.SegmentsMenuOpen = true
+			},
+			RequiredLabels: []string{"播放器当前分段提示", "播放器上一段", "播放器下一段", "播放器选集分段", "播放器选集面板", "选择分段 1", "选择分段 2", "选择分段 3", "播放器更多菜单"},
+			RequiredTexts:  []string{"选集列表（共 3 P）", "P2/3", "第二章：原生界面与倍速引擎", "播放中"},
+		},
+		{
+			Name: "player-live-segments",
+			Setup: func() {
+				app.ImageViewer.Open = false
+				app.Navigate(ui.RouteLibrary)
+				app.OpenPlayerOverlay(savedItem)
+				app.PlayerOverlay.Title = "示例直播录像：原画 fMP4 自动分段归档"
+				app.PlayerOverlay.Segments = []string{"seg01.mp4", "seg02.mp4", "seg03.mp4"}
+				app.PlayerOverlay.SegmentKind = "live"
+				app.PlayerOverlay.Segment = 1
+				app.PlayerOverlay.SegmentItems = []ui.PlayerSegmentItem{
+					{File: "seg01.mp4", Kind: "live", Number: 1, Label: "第 1 段", Title: "直播分段 1", DurationSec: 1800, Spec: "原画 · HEVC", Bytes: 420 * 1024 * 1024},
+					{File: "seg02.mp4", Kind: "live", Number: 2, Label: "第 2 段", Title: "直播分段 2", DurationSec: 2140, Spec: "原画 · HEVC", Bytes: 512 * 1024 * 1024},
+					{File: "seg03.mp4", Kind: "live", Number: 3, Label: "第 3 段", Title: "直播分段 3", DurationSec: 1560, Spec: "原画 · HEVC", Bytes: 368 * 1024 * 1024},
+				}
+				app.PlayerOverlay.SegmentsMenuOpen = true
+			},
+			RequiredLabels: []string{"播放器当前分段提示", "播放器上一段", "播放器下一段", "播放器选集分段", "播放器选集面板", "选择分段 1", "选择分段 2", "选择分段 3", "播放器更多菜单"},
+			RequiredTexts:  []string{"直播录制分段（共 3 段）", "直播录像 · 第 2/3 段", "原画 · HEVC", "播放中"},
+		},
+		{
+			Name: "player-speed",
+			Setup: func() {
+				app.ImageViewer.Open = false
+				app.Navigate(ui.RouteLibrary)
+				app.OpenPlayerOverlay(savedItem)
+				app.PlayerOverlay.PlaybackRate = 1.5
+				app.PlayerOverlay.SpeedBoostActive = false
+				app.PlayerOverlay.SpeedMenuOpen = true
+			},
+			RequiredLabels: []string{"播放器倍速", "播放器倍速面板", "倍速 0.5x", "倍速 1.0x", "倍速 1.5x", "倍速 2.0x", "倍速 3.0x", "播放器更多菜单"},
+			RequiredTexts:  []string{"播放倍速", "1.5x", "长按 → 或右键临时 3.0x"},
+		},
+		{
+			Name: "player-boost-3x",
+			Setup: func() {
+				app.ImageViewer.Open = false
+				app.Navigate(ui.RouteLibrary)
+				app.OpenPlayerOverlay(savedItem)
+				app.PlayerOverlay.PlaybackRate = 1.0
+				app.PlayerOverlay.SpeedBoostActive = true
+			},
+			RequiredLabels: []string{"播放器三倍速提示", "播放器倍速", "播放器更多菜单"},
+			RequiredTexts:  []string{"3.0x 倍速播放中", "3.0x"},
 		},
 		{
 			Name: "player-temp-preview",
