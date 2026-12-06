@@ -30,6 +30,7 @@ func synthServiceTestPNG(c color.RGBA) []byte {
 }
 
 func TestServiceWeiboEditHistory_ZeroCallWhenUneditedCacheReuseAndDegrade(t *testing.T) {
+	t.Parallel()
 	pngA := synthServiceTestPNG(color.RGBA{R: 50, G: 100, B: 200, A: 255})
 	pngB := synthServiceTestPNG(color.RGBA{R: 200, G: 90, B: 40, A: 255})
 
@@ -206,6 +207,7 @@ func TestServiceWeiboEditHistory_ZeroCallWhenUneditedCacheReuseAndDegrade(t *tes
 }
 
 func TestServiceWeiboEditHistory_QueueStopErrorsProbeAndReusedListPlan(t *testing.T) {
+	t.Parallel()
 	var mode atomic.Int32 // 0=200, 404=404, 418=418, 429=429, 401=401, 302=visitor redirect
 	var editHistoryHits atomic.Int32
 
@@ -401,6 +403,7 @@ func TestServiceWeiboEditHistory_QueueStopErrorsProbeAndReusedListPlan(t *testin
 }
 
 func TestServiceWeiboEditHistory_ManualCachedPostFailureDoesNotClearBackoff(t *testing.T) {
+	t.Parallel()
 	var mode atomic.Int32 // 0=200, 404=404, 418=418, 429=429, 401=401
 	var editHistoryHits atomic.Int32
 	var postShowHits atomic.Int32
@@ -568,6 +571,7 @@ func TestServiceWeiboEditHistory_ManualCachedPostFailureDoesNotClearBackoff(t *t
 }
 
 func TestServiceWeiboEditHistory_QueueProbePlanWorkDownloadStopsOnEditHistoryError(t *testing.T) {
+	t.Parallel()
 	var mode atomic.Int32
 	var postShowHits atomic.Int32
 	var editHistoryHits atomic.Int32

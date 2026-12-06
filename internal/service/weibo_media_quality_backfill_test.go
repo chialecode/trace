@@ -27,6 +27,7 @@ import (
 )
 
 func TestWeiboStandaloneVideoPlanMirrorContractAndQualityInspection(t *testing.T) {
+	t.Parallel()
 	loc := testLocations(t)
 	b, err := NewBackend(Options{
 		Locations:        loc,
@@ -172,6 +173,7 @@ func TestWeiboStandaloneVideoPlanMirrorContractAndQualityInspection(t *testing.T
 }
 
 func TestWeiboQualityBackfillSummaryAndTierC2UpgradeToV5(t *testing.T) {
+	t.Parallel()
 	const (
 		uidSub = "100099"
 		midVid = "5099300000000001"
@@ -454,6 +456,7 @@ func TestWeiboQualityBackfillSummaryAndTierC2UpgradeToV5(t *testing.T) {
 }
 
 func TestWeiboTierC2AbbreviatedPostAndWatermarkOffNeverFetchesOSLargeOrStampsV5(t *testing.T) {
+	t.Parallel()
 	const (
 		uid = "100188"
 		mid = "5099400000000001"
@@ -608,6 +611,7 @@ func TestWeiboTierC2AbbreviatedPostAndWatermarkOffNeverFetchesOSLargeOrStampsV5(
 }
 
 func TestWeiboDimensionlessComponentVideoInspectConvergesToSkipNoOp(t *testing.T) {
+	t.Parallel()
 	loc := testLocations(t)
 	b, err := NewBackend(Options{
 		Locations:        loc,
@@ -873,6 +877,7 @@ func makeServiceSyntheticMP4(t *testing.T, frames, fps int) []byte {
 }
 
 func TestWeiboV6PlaceholderGuardCoverUpgradeLegacyFallbackAndVideoMetrics(t *testing.T) {
+	t.Parallel()
 	loc := testLocations(t)
 	b, err := NewBackend(Options{
 		Locations:        loc,
@@ -1080,6 +1085,7 @@ func TestWeiboV6PlaceholderGuardCoverUpgradeLegacyFallbackAndVideoMetrics(t *tes
 }
 
 func TestWeiboV6E2EBackfillRepairsDefectsAndConvergesWithoutLoop(t *testing.T) {
+	t.Parallel()
 	portraitPH := makeServiceGrayPlaceholderGIF(t, 360, 480, 1)
 	cov480 := makeServiceTestJPEG(t, 480, 853, color.RGBA{R: 150, G: 80, B: 40, A: 255})
 	cov1080 := makeServiceTestJPEG(t, 1080, 1920, color.RGBA{R: 50, G: 180, B: 110, A: 255})
@@ -1368,6 +1374,7 @@ func TestWeiboV6E2EBackfillRepairsDefectsAndConvergesWithoutLoop(t *testing.T) {
 }
 
 func TestWeiboNoWMDecoupledRemoveWMFalseQualityBackfillThenToggleTrueFastCDN(t *testing.T) {
+	t.Parallel()
 	const (
 		uid       = "100252"
 		midLowImg = "5099850000000001"
@@ -1741,6 +1748,7 @@ func TestWeiboNoWMDecoupledRemoveWMFalseQualityBackfillThenToggleTrueFastCDN(t *
 }
 
 func TestWeiboTier0SkipAutoRecheckAndOfflineStampNeverFabricatesChecked(t *testing.T) {
+	t.Parallel()
 	// 1. weiboCanStampV4Tier0 MUST refuse items with active versioned SkipAutoRecheck regardless of removeWM,
 	//    while allowing version-released items (older SkipAutoRecheckVersion < current standard) when removeWM == false.
 	skipMeta := library.ItemMetadata{

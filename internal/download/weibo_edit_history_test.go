@@ -32,6 +32,7 @@ func synthSolidPNG(w, h int, c color.RGBA) []byte {
 }
 
 func TestWeiboDownload_EditHistoryArchivesUniqueImagesAndDegradesSafely(t *testing.T) {
+	t.Parallel()
 	curPNG := synthSolidPNG(320, 200, color.RGBA{R: 30, G: 110, B: 220, A: 255})
 	oldPNG := synthSolidPNG(240, 320, color.RGBA{R: 220, G: 120, B: 40, A: 255})
 
@@ -224,6 +225,7 @@ func TestWeiboDownload_EditHistoryArchivesUniqueImagesAndDegradesSafely(t *testi
 }
 
 func TestWeiboDownload_PartialFailureDeferPreservesPreviousEditHistory(t *testing.T) {
+	t.Parallel()
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(418)
 		_, _ = w.Write([]byte("blocked"))

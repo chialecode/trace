@@ -19,6 +19,7 @@ import (
 // records broadcasts, without waiting for the next poll round. An account
 // whose subscription does not record is only refreshed.
 func TestManualLiveRefreshStartsAutoRecording(t *testing.T) {
+	t.Parallel()
 	const (
 		secAuto   = "MS4wLjABAAAA_manual_refresh_auto"
 		secPlain  = "MS4wLjABAAAA_manual_refresh_plain"
@@ -128,6 +129,7 @@ func TestManualLiveRefreshStartsAutoRecording(t *testing.T) {
 // without waiting for the account's turn for a live check; a subscription
 // that does not record only shows the account live.
 func TestUpdateCheckLiveHintStartsAutoRecording(t *testing.T) {
+	t.Parallel()
 	const (
 		secAuto  = "MS4wLjABAAAA_hint_auto"
 		secPlain = "MS4wLjABAAAA_hint_plain"

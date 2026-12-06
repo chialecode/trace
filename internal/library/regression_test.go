@@ -46,6 +46,7 @@ func regressionItem(t *testing.T, store *Store, id string) ItemMetadata {
 }
 
 func TestRebuildFailurePreservesRowsAwaitingStaleCleanup(t *testing.T) {
+	t.Parallel()
 	store := regressionStore(t)
 	regressionItem(t, store, "BV1xx411c7mD")
 	stale := regressionItem(t, store, "BV17x411w7KC")
@@ -65,6 +66,7 @@ func TestRebuildFailurePreservesRowsAwaitingStaleCleanup(t *testing.T) {
 }
 
 func TestUnreadableDeletionLedgerStopsMutation(t *testing.T) {
+	t.Parallel()
 	store := regressionStore(t)
 	item := regressionItem(t, store, "BV1xx411c7mD")
 	broken := []byte("{corrupt pending deletion")
@@ -89,6 +91,7 @@ func TestUnreadableDeletionLedgerStopsMutation(t *testing.T) {
 }
 
 func TestRootRegistrationFailureDoesNotImportRows(t *testing.T) {
+	t.Parallel()
 	store := regressionStore(t)
 	other := regressionStore(t)
 	item := regressionItem(t, other, "BV17x411w7KC")
@@ -105,6 +108,7 @@ func TestRootRegistrationFailureDoesNotImportRows(t *testing.T) {
 }
 
 func TestMigrationPersistsSettingsBeforeRemovingOriginals(t *testing.T) {
+	t.Parallel()
 	store := regressionStore(t)
 	item := regressionItem(t, store, "BV1xx411c7mD")
 	oldRoot, dest := store.CacheDir(), filepath.Join(t.TempDir(), "destination")
@@ -128,6 +132,7 @@ func TestMigrationPersistsSettingsBeforeRemovingOriginals(t *testing.T) {
 }
 
 func TestSaveItemPreservesUnclaimedManifest(t *testing.T) {
+	t.Parallel()
 	store := regressionStore(t)
 	dir := filepath.Join(store.CacheDir(), "unclaimed")
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -146,6 +151,7 @@ func TestSaveItemPreservesUnclaimedManifest(t *testing.T) {
 }
 
 func TestUpgradeProbeReturnsStorageFailure(t *testing.T) {
+	t.Parallel()
 	store := regressionStore(t)
 	item := regressionItem(t, store, "BV1xx411c7mD")
 	item.Parts = []VideoPartRecord{{CID: 1, Page: 1, File: "P01.mp4", Video: PartVideoInfo{Quality: 64}}}
@@ -176,6 +182,7 @@ func TestUpgradeProbeReturnsStorageFailure(t *testing.T) {
 }
 
 func TestDeletePlanPreservesUnregisteredPartAndRejectsAbsolutePaths(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "private.txt")
 	_ = os.WriteFile(outside, []byte("keep"), 0600)

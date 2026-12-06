@@ -39,6 +39,7 @@ func seedDouyinLogin(t *testing.T, b *Backend) {
 }
 
 func TestExternalURLValidationRejectsUnsafeSchemes(t *testing.T) {
+	t.Parallel()
 	desk := NewMockDesktop()
 	rejected := []string{
 		"",
@@ -76,6 +77,7 @@ func TestExternalURLValidationRejectsUnsafeSchemes(t *testing.T) {
 }
 
 func TestAvatarFetchRespectsPerSiteAuthGate(t *testing.T) {
+	t.Parallel()
 	var hits atomic.Int32
 	pngBytes := historyThumbnailPNG(t, 16, 16)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -112,6 +114,7 @@ func TestAvatarFetchRespectsPerSiteAuthGate(t *testing.T) {
 }
 
 func TestEventPublishDoesNotHoldServiceOrQueueLocks(t *testing.T) {
+	t.Parallel()
 	clk := newFakeQueueClock(time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC))
 	b := newBatchTestBackend(t, clk)
 	defer b.Close()
@@ -190,6 +193,7 @@ func TestEventPublishDoesNotHoldServiceOrQueueLocks(t *testing.T) {
 }
 
 func TestDouyinUncertainEmptyTriggersBackoffAndEmptyHasMoreAdvances(t *testing.T) {
+	t.Parallel()
 	// Part 1: Douyin UncertainEmpty from page 1 must return ErrKindRiskControl -> waiting_backoff, NOT completed.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -290,6 +294,7 @@ func TestDouyinUncertainEmptyTriggersBackoffAndEmptyHasMoreAdvances(t *testing.T
 }
 
 func TestDouyinLiveIncidentsPreservedAndStoppedPartNotProbed(t *testing.T) {
+	t.Parallel()
 	itemDir := t.TempDir()
 	partFile := filepath.Join(itemDir, "part-001.flv.part")
 	if err := os.WriteFile(partFile, []byte("synthetic-flv-bytes"), 0o600); err != nil {
@@ -326,6 +331,7 @@ func TestDouyinLiveIncidentsPreservedAndStoppedPartNotProbed(t *testing.T) {
 }
 
 func TestCacheQueueSurvivesAppClosedDownloadWithoutExitingLoop(t *testing.T) {
+	t.Parallel()
 	clk := newFakeQueueClock(time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC))
 	b := newBatchTestBackend(t, clk)
 	defer b.Close()
@@ -383,6 +389,7 @@ func TestCacheQueueSurvivesAppClosedDownloadWithoutExitingLoop(t *testing.T) {
 }
 
 func TestMultiPartVideoPersistsPendingPagesAcrossRestart(t *testing.T) {
+	t.Parallel()
 	loc := testLocations(t)
 
 	mux := http.NewServeMux()
@@ -546,6 +553,7 @@ func TestMultiPartVideoPersistsPendingPagesAcrossRestart(t *testing.T) {
 }
 
 func TestRemoteProfileIsolationAndAllowMovedFiles(t *testing.T) {
+	t.Parallel()
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
@@ -589,6 +597,7 @@ func TestRemoteProfileIsolationAndAllowMovedFiles(t *testing.T) {
 }
 
 func TestPauseAllActiveWorkPreservesAuthenticatedSite(t *testing.T) {
+	t.Parallel()
 	clk := newFakeQueueClock(time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC))
 	b := newBatchTestBackend(t, clk)
 	defer b.Close()
@@ -648,6 +657,7 @@ func TestPauseAllActiveWorkPreservesAuthenticatedSite(t *testing.T) {
 }
 
 func TestRemoteSyncStateConcurrencyAndServerStatusWhenLoggedOut(t *testing.T) {
+	t.Parallel()
 	b, err := NewBackend(Options{
 		Locations:        testLocations(t),
 		Profile:          ProfileRemote,
@@ -699,6 +709,7 @@ func TestRemoteSyncStateConcurrencyAndServerStatusWhenLoggedOut(t *testing.T) {
 }
 
 func TestConnectRemotePreservesOldTokenOnFailureAndCloseClosesClient(t *testing.T) {
+	t.Parallel()
 	const goodToken = "SYNTH_GOOD_TOKEN_AAA_1234567890_EXTRA"
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+goodToken {
@@ -743,6 +754,7 @@ func TestConnectRemotePreservesOldTokenOnFailureAndCloseClosesClient(t *testing.
 }
 
 func TestLogRedactionCoversRemoteTokensCSRFAndQRCodeKey(t *testing.T) {
+	t.Parallel()
 	b := &Backend{
 		logPath: filepath.Join(t.TempDir(), "trace.log"),
 		remote:  &remoteLink{token: "SYNTH_ACTIVE_RAW_REMOTE_TOKEN_999"},
@@ -781,6 +793,7 @@ func TestLogRedactionCoversRemoteTokensCSRFAndQRCodeKey(t *testing.T) {
 }
 
 func TestTransferJobsConcurrencyCleanupAndCloseSafety(t *testing.T) {
+	t.Parallel()
 	b, err := NewBackend(Options{
 		Locations:        testLocations(t),
 		Desktop:          NewMockDesktop(),
@@ -857,6 +870,7 @@ func TestTransferJobsConcurrencyCleanupAndCloseSafety(t *testing.T) {
 }
 
 func TestLiveStatusesAndStartRecordingFilterRequestedBilibiliUID(t *testing.T) {
+	t.Parallel()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/room/v1/Room/get_status_info_by_uids", func(w http.ResponseWriter, r *http.Request) {
 		// Return room for uid 100 ONLY; uid 200 has no live room.
@@ -912,6 +926,7 @@ func TestLiveStatusesAndStartRecordingFilterRequestedBilibiliUID(t *testing.T) {
 }
 
 func TestAccountReplacementAndAuthExpiryDoNotDeadlockWithActiveLiveRecording(t *testing.T) {
+	t.Parallel()
 	// Custom fake Bilibili server whose /nav echoes DedeUserID from Cookie so we can switch between two accounts.
 	mux := http.NewServeMux()
 	mux.HandleFunc("/x/web-interface/nav", func(w http.ResponseWriter, r *http.Request) {
@@ -1045,6 +1060,7 @@ func TestAccountReplacementAndAuthExpiryDoNotDeadlockWithActiveLiveRecording(t *
 }
 
 func TestPrunePreviewDirEvictsOldestFilesAndKeepsLatest(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	base := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	var paths []string
@@ -1075,6 +1091,7 @@ func TestPrunePreviewDirEvictsOldestFilesAndKeepsLatest(t *testing.T) {
 }
 
 func TestCheckAccountNormalizesSiteID(t *testing.T) {
+	t.Parallel()
 	b, err := NewBackend(Options{
 		Locations:        testLocations(t),
 		Desktop:          NewMockDesktop(),
@@ -1091,6 +1108,7 @@ func TestCheckAccountNormalizesSiteID(t *testing.T) {
 }
 
 func TestMigrateCacheDirRejectsWhenLiveRecordingActive(t *testing.T) {
+	t.Parallel()
 	h := newDualSiteTestHarness(t)
 	ctx := context.Background()
 	if _, err := h.backend.ImportCookie(ctx, "SESSDATA=SYNTH_SESS_A; bili_jct=SYNTH_JCT_A; DedeUserID=778899", ""); err != nil {
@@ -1106,6 +1124,7 @@ func TestMigrateCacheDirRejectsWhenLiveRecordingActive(t *testing.T) {
 }
 
 func TestDiagnosticsReportsMultiSiteBackoff(t *testing.T) {
+	t.Parallel()
 	b, err := NewBackend(Options{
 		Locations:        testLocations(t),
 		Desktop:          NewMockDesktop(),

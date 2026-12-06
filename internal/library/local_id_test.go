@@ -11,6 +11,7 @@ import (
 )
 
 func TestIsSyntheticLocalIDAndFeedUpgradeExclusions(t *testing.T) {
+	t.Parallel()
 	trueCases := []string{
 		"legacy_a1b2c3d4e5f6",
 		"LEGACY_0001",

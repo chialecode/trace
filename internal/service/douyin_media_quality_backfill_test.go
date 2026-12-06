@@ -56,6 +56,7 @@ func synthVP8LWebPBytes(w, h int) []byte {
 }
 
 func TestDouyinPlanner4KOriginalCapAndUnifiedStreamRanking(t *testing.T) {
+	t.Parallel()
 	detail := &douyin.WorkDetail{
 		ID:           "7630000000000000001",
 		Kind:         douyin.WorkKindVideo,
@@ -143,6 +144,7 @@ func TestDouyinPlanner4KOriginalCapAndUnifiedStreamRanking(t *testing.T) {
 }
 
 func TestDouyinBackfillV4OfflineScanInspectAndTier0AntiLoop(t *testing.T) {
+	t.Parallel()
 	if library.DouyinCacheStandardVersion != 6 {
 		t.Fatalf("DouyinCacheStandardVersion = %d, want 6", library.DouyinCacheStandardVersion)
 	}
@@ -352,6 +354,7 @@ func TestDouyinBackfillV4OfflineScanInspectAndTier0AntiLoop(t *testing.T) {
 }
 
 func TestDouyinBackfillV4EndToEndWebPNoteUpgradesToJPEGAndStops(t *testing.T) {
+	t.Parallel()
 	clock := newFakeQueueClock(time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC))
 	webp32 := synthVP8LWebPBytes(32, 32)
 	jpeg32 := synthJPEGBytes(t, 32, 32)
@@ -479,6 +482,7 @@ func TestDouyinBackfillV4EndToEndWebPNoteUpgradesToJPEGAndStops(t *testing.T) {
 }
 
 func TestDouyinMixedNoteVideoSmallerCoverAtV4AntiLoopAndWidescreenCompare(t *testing.T) {
+	t.Parallel()
 	loc := testLocations(t)
 	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
 	if err != nil {
@@ -601,6 +605,7 @@ func TestDouyinMixedNoteVideoSmallerCoverAtV4AntiLoopAndWidescreenCompare(t *tes
 }
 
 func TestDouyinBackfillV5LivePhotoLyingDimsUpgradeDowngradeGuardAndTier0Sync(t *testing.T) {
+	t.Parallel()
 	clock := newFakeQueueClock(time.Date(2026, 11, 30, 8, 0, 0, 0, time.UTC))
 	// 128x224 on disk vs lying API 64x112 (exact 2:1 ratio matching real 2160x3840 vs 1080x1920).
 	hiResWebP := synthVP8LWebPBytes(128, 224)
@@ -931,6 +936,7 @@ func serveSynthRangeMP4(w http.ResponseWriter, r *http.Request, payload []byte) 
 }
 
 func TestDouyinBackfillV6LowerResOriginalUpgradesAndGenuine4KPreserved(t *testing.T) {
+	t.Parallel()
 	clock := newFakeQueueClock(time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC))
 	regressed720 := synthDouyinMP4WithDims(t, 720, 1280, 180<<10)
 	best1080 := synthDouyinMP4WithDims(t, 1080, 1920, 260<<10)

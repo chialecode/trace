@@ -83,6 +83,7 @@ func regressionLiveSession(t *testing.T, lib *library.Store) *recordSession {
 }
 
 func TestVisibleUnsubscribedCreatorGetsReadOnlyLiveStatus(t *testing.T) {
+	t.Parallel()
 	var requests atomic.Int32
 	mgr, _, _ := regressionRecorder(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/room/v1/Room/get_status_info_by_uids" {
@@ -105,6 +106,7 @@ func TestVisibleUnsubscribedCreatorGetsReadOnlyLiveStatus(t *testing.T) {
 }
 
 func TestVisibleLiveCacheExpiresFromOriginalFetch(t *testing.T) {
+	t.Parallel()
 	for _, readRoom := range []bool{false, true} {
 		t.Run(fmt.Sprintf("read-room-%t", readRoom), func(t *testing.T) {
 			var requests atomic.Int32
@@ -149,6 +151,7 @@ func TestVisibleLiveCacheExpiresFromOriginalFetch(t *testing.T) {
 }
 
 func TestRecorderPersistsCompleteFragmentBoundary(t *testing.T) {
+	t.Parallel()
 	init, fragment := regressionLiveSamples(t)
 	mgr, lib, base := regressionRecorder(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -174,6 +177,7 @@ func TestRecorderPersistsCompleteFragmentBoundary(t *testing.T) {
 }
 
 func TestInvalidLiveInitNeverRequestsMediaFragment(t *testing.T) {
+	t.Parallel()
 	var mediaHits atomic.Int32
 	mgr, lib, base := regressionRecorder(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -194,6 +198,7 @@ func TestInvalidLiveInitNeverRequestsMediaFragment(t *testing.T) {
 }
 
 func TestRecoveryUsesRegisteredPartAndTruncatesAfterCheckpoint(t *testing.T) {
+	t.Parallel()
 	mgr, lib, _ := regressionRecorder(t, http.NotFoundHandler())
 	init, fragment := regressionLiveSamples(t)
 	session := regressionLiveSession(t, lib)
@@ -227,6 +232,7 @@ func TestRecoveryUsesRegisteredPartAndTruncatesAfterCheckpoint(t *testing.T) {
 }
 
 func TestRecordingPreservesUserOwnedTargetName(t *testing.T) {
+	t.Parallel()
 	mgr, lib, _ := regressionRecorder(t, http.NotFoundHandler())
 	session := regressionLiveSession(t, lib)
 	session.itemMeta.PendingParts = nil
@@ -255,6 +261,7 @@ func TestRecordingPreservesUserOwnedTargetName(t *testing.T) {
 // whose entries are relative and carry Bilibili-style EXTINF titles and the
 // site's own #EXT-BILI-AUX tag.
 func TestRecorderFollowsMultivariantPlaylistOnce(t *testing.T) {
+	t.Parallel()
 	init, fragment := regressionLiveSamples(t)
 	var masterHits atomic.Int32
 	mgr, lib, base := regressionRecorder(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -281,6 +288,7 @@ func TestRecorderFollowsMultivariantPlaylistOnce(t *testing.T) {
 }
 
 func TestNestedMultivariantPlaylistStopsWithReason(t *testing.T) {
+	t.Parallel()
 	mgr, lib, base := regressionRecorder(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nnext.m3u8\n"))
 	}))

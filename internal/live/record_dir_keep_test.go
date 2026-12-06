@@ -13,6 +13,7 @@ import (
 // state keeps the last session's folder with its incidents, so Tasks ›
 // 录制异常 does not show them as a second, folderless session.
 func TestStatusRefreshKeepsLastSessionFolder(t *testing.T) {
+	t.Parallel()
 	const roomID, uid = int64(9601), int64(19601)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/room/v1/Room/get_status_info_by_uids", func(w http.ResponseWriter, r *http.Request) {

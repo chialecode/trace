@@ -13,6 +13,7 @@ import (
 )
 
 func TestDownloadTaskIndexSummaryNonTerminalAndBatchCoalescing(t *testing.T) {
+	t.Parallel()
 	mgr, libStore, _ := setupDownloadEnv(t, http.NewServeMux(), 1)
 
 	// 1. Verify idx_download_tasks_status_updated exists on download_tasks.

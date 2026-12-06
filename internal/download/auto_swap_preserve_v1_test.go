@@ -204,6 +204,7 @@ func TestAutoSwapFallbackPreservesUnreplacedV1Files(t *testing.T) {
 }
 
 func TestAutoSwapSameSlotFormatUpgradeCleansOldExtension(t *testing.T) {
+	t.Parallel()
 	mgr, libStore, _ := setupDownloadEnv(t, http.NewServeMux(), 2)
 	var notices []QuarantineNotice
 	mgr.SetQuarantineNoticeHandler(func(n QuarantineNotice) {
@@ -353,6 +354,7 @@ func TestAutoSwapSameSlotFormatUpgradeCleansOldExtension(t *testing.T) {
 }
 
 func TestAutoSwapManualModesAndForceOverwriteUnchanged(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name           string
 		mode           string
@@ -414,6 +416,7 @@ func TestAutoSwapManualModesAndForceOverwriteUnchanged(t *testing.T) {
 }
 
 func TestHashMismatchedValidLocalMediaProtectedAcrossRemoteFailureAndReplacement(t *testing.T) {
+	t.Parallel()
 	validImgA := makeSyntheticJPEG(t, 80, 60, color.RGBA{R: 30, G: 110, B: 220, A: 255})
 	origImgB := makeSyntheticJPEG(t, 80, 60, color.RGBA{R: 220, G: 110, B: 30, A: 255})
 	editedImgB := makeSyntheticJPEG(t, 60, 80, color.RGBA{R: 90, G: 210, B: 90, A: 255}) // user rotated/edited B!
@@ -1057,6 +1060,7 @@ func TestSaveVideoCoverSameExtLocallyModifiedQuarantinesBeforeReplace(t *testing
 // automatic fallback restores both files while preserving primary-slot dimensions
 // on NotePageRecord.Width/Height (and syncing VideoInfo for locally modified video).
 func TestAutoSwapFallbackPreservesMixedVideoNotePagePrimaryDimensions(t *testing.T) {
+	t.Parallel()
 	mgr, libStore, _ := setupDownloadEnv(t, http.NewServeMux(), 1)
 
 	imgA := makeSyntheticJPEG(t, 100, 80, color.RGBA{R: 30, G: 90, B: 180, A: 255})

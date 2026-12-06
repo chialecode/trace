@@ -58,40 +58,54 @@ func mustDecodeHex(t *testing.T, s string) []byte {
 	return raw
 }
 
+var (
+	actSynthMP4BaseCache sync.Map // int (durationSec) -> []byte
+	actSynthHEVCFLVOnce  sync.Once
+	actSynthHEVCFLVBytes []byte
+)
+
 func buildSyntheticProgressiveMP4(t *testing.T, durationSec int, padFreeBytes int) []byte {
 	t.Helper()
-	dir := t.TempDir()
-	vBytes, err := download.BuildSyntheticVideoM4S(durationSec*30, 30)
-	if err != nil {
-		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
-	}
-	vPath := filepath.Join(dir, "v.m4s")
-	if err := os.WriteFile(vPath, vBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	aBytes, err := download.BuildSyntheticAudioM4S(durationSec * 47)
-	if err != nil {
-		t.Fatalf("BuildSyntheticAudioM4S: %v", err)
-	}
-	aPath := filepath.Join(dir, "a.m4s")
-	if err := os.WriteFile(aPath, aBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	outPath := filepath.Join(dir, "prog.mp4")
-	if _, err := download.MuxDASHFiles(vPath, aPath, outPath); err != nil {
-		t.Fatalf("MuxDASHFiles: %v", err)
-	}
-	raw, err := os.ReadFile(outPath)
-	if err != nil {
-		t.Fatal(err)
+	var base []byte
+	if cached, ok := actSynthMP4BaseCache.Load(durationSec); ok {
+		base = cached.([]byte)
+	} else {
+		dir := t.TempDir()
+		vBytes, err := download.BuildSyntheticVideoM4S(durationSec*30, 30)
+		if err != nil {
+			t.Fatalf("BuildSyntheticVideoM4S: %v", err)
+		}
+		vPath := filepath.Join(dir, "v.m4s")
+		if err := os.WriteFile(vPath, vBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		aBytes, err := download.BuildSyntheticAudioM4S(durationSec * 47)
+		if err != nil {
+			t.Fatalf("BuildSyntheticAudioM4S: %v", err)
+		}
+		aPath := filepath.Join(dir, "a.m4s")
+		if err := os.WriteFile(aPath, aBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		outPath := filepath.Join(dir, "prog.mp4")
+		if _, err := download.MuxDASHFiles(vPath, aPath, outPath); err != nil {
+			t.Fatalf("MuxDASHFiles: %v", err)
+		}
+		raw, err := os.ReadFile(outPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		actSynthMP4BaseCache.Store(durationSec, bytes.Clone(raw))
+		base = raw
 	}
 	if padFreeBytes >= 8 {
-		freeBox := make([]byte, padFreeBytes)
-		binary.BigEndian.PutUint32(freeBox[0:4], uint32(padFreeBytes))
-		copy(freeBox[4:8], "free")
-		raw = append(raw, freeBox...)
+		out := make([]byte, len(base)+padFreeBytes)
+		copy(out, base)
+		binary.BigEndian.PutUint32(out[len(base):len(base)+4], uint32(padFreeBytes))
+		copy(out[len(base)+4:len(base)+8], "free")
+		return out
 	}
-	return raw
+	return bytes.Clone(base)
 }
 
 type virtualLargeMP4 struct {
@@ -217,76 +231,105 @@ func serveBytesWithRange(w http.ResponseWriter, r *http.Request, contentType str
 
 func buildSyntheticEnhancedHEVCFLV(t *testing.T) []byte {
 	t.Helper()
-	vps := mustDecodeHex(t, synthHEVCVPSHex)
-	sps := mustDecodeHex(t, synthHEVCSPSHex)
-	pps := mustDecodeHex(t, synthHEVCPPSHex)
-	idr := mustDecodeHex(t, synthHEVCIDRHex)
-	trail := mustDecodeHex(t, synthHEVCTrailHex)
-
-	hvcC, err := hevc.CreateHEVCDecConfRec([][]byte{vps}, [][]byte{sps}, [][]byte{pps}, true, true, true, true)
-	if err != nil {
-		t.Fatalf("CreateHEVCDecConfRec: %v", err)
-	}
-	var cfgRaw bytes.Buffer
-	if err := hvcC.Encode(&cfgRaw); err != nil {
-		t.Fatalf("encode hvcC: %v", err)
-	}
-
-	var flv bytes.Buffer
-	// Header + PreviousTagSize0
-	flv.Write([]byte{'F', 'L', 'V', 0x01, 0x05, 0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0x00})
-
-	writeTag := func(tagType uint8, ts uint32, payload []byte) {
-		var hdr [11]byte
-		sz := uint32(len(payload))
-		hdr[0] = tagType
-		hdr[1] = byte(sz >> 16)
-		hdr[2] = byte(sz >> 8)
-		hdr[3] = byte(sz)
-		hdr[4] = byte(ts >> 16)
-		hdr[5] = byte(ts >> 8)
-		hdr[6] = byte(ts)
-		hdr[7] = byte(ts >> 24)
-		flv.Write(hdr[:])
-		flv.Write(payload)
-		var prev [4]byte
-		binary.BigEndian.PutUint32(prev[:], 11+sz)
-		flv.Write(prev[:])
-	}
-
-	// AAC sequence header (48 kHz stereo)
-	writeTag(8, 0, []byte{0xAF, 0x00, 0x11, 0x90})
-
-	// Enhanced FLV SequenceStart (IsExHeader=1 | FrameType=1(key) | PacketType=0 => 0x90, FourCC="hvc1")
-	seqBody := append([]byte{0x90, 'h', 'v', 'c', '1'}, cfgRaw.Bytes()...)
-	writeTag(9, 0, seqBody)
-
-	packNALU := func(nalu []byte) []byte {
-		out := make([]byte, 4+len(nalu))
-		binary.BigEndian.PutUint32(out[0:4], uint32(len(nalu)))
-		copy(out[4:], nalu)
-		return out
-	}
-
-	// Emit 2 GOPs (0ms..2400ms) so FLVRemuxer flushes complete fragments cleanly.
-	for i := 0; i < 6; i++ {
-		ts := uint32(i * 400)
-		isKey := i%3 == 0
-		var frameHdr byte
-		var nalu []byte
-		if isKey {
-			frameHdr = 0x90 | 0x03 // ExHeader + Keyframe(1<<4) + CodedFramesX(3)
-			nalu = idr
-		} else {
-			frameHdr = 0x80 | 0x20 | 0x03 // ExHeader + Inter(2<<4) + CodedFramesX(3)
-			nalu = trail
+	var buildErr error
+	actSynthHEVCFLVOnce.Do(func() {
+		vps, err := hex.DecodeString(synthHEVCVPSHex)
+		if err != nil {
+			buildErr = err
+			return
 		}
-		vBody := append([]byte{frameHdr, 'h', 'v', 'c', '1'}, packNALU(nalu)...)
-		writeTag(9, ts, vBody)
-		writeTag(8, ts, []byte{0xAF, 0x01, 0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c})
-	}
+		sps, err := hex.DecodeString(synthHEVCSPSHex)
+		if err != nil {
+			buildErr = err
+			return
+		}
+		pps, err := hex.DecodeString(synthHEVCPPSHex)
+		if err != nil {
+			buildErr = err
+			return
+		}
+		idr, err := hex.DecodeString(synthHEVCIDRHex)
+		if err != nil {
+			buildErr = err
+			return
+		}
+		trail, err := hex.DecodeString(synthHEVCTrailHex)
+		if err != nil {
+			buildErr = err
+			return
+		}
 
-	return flv.Bytes()
+		hvcC, err := hevc.CreateHEVCDecConfRec([][]byte{vps}, [][]byte{sps}, [][]byte{pps}, true, true, true, true)
+		if err != nil {
+			buildErr = fmt.Errorf("CreateHEVCDecConfRec: %w", err)
+			return
+		}
+		var cfgRaw bytes.Buffer
+		if err := hvcC.Encode(&cfgRaw); err != nil {
+			buildErr = fmt.Errorf("encode hvcC: %w", err)
+			return
+		}
+
+		var flv bytes.Buffer
+		// Header + PreviousTagSize0
+		flv.Write([]byte{'F', 'L', 'V', 0x01, 0x05, 0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0x00})
+
+		writeTag := func(tagType uint8, ts uint32, payload []byte) {
+			var hdr [11]byte
+			sz := uint32(len(payload))
+			hdr[0] = tagType
+			hdr[1] = byte(sz >> 16)
+			hdr[2] = byte(sz >> 8)
+			hdr[3] = byte(sz)
+			hdr[4] = byte(ts >> 16)
+			hdr[5] = byte(ts >> 8)
+			hdr[6] = byte(ts)
+			hdr[7] = byte(ts >> 24)
+			flv.Write(hdr[:])
+			flv.Write(payload)
+			var prev [4]byte
+			binary.BigEndian.PutUint32(prev[:], 11+sz)
+			flv.Write(prev[:])
+		}
+
+		// AAC sequence header (48 kHz stereo)
+		writeTag(8, 0, []byte{0xAF, 0x00, 0x11, 0x90})
+
+		// Enhanced FLV SequenceStart (IsExHeader=1 | FrameType=1(key) | PacketType=0 => 0x90, FourCC="hvc1")
+		seqBody := append([]byte{0x90, 'h', 'v', 'c', '1'}, cfgRaw.Bytes()...)
+		writeTag(9, 0, seqBody)
+
+		packNALU := func(nalu []byte) []byte {
+			out := make([]byte, 4+len(nalu))
+			binary.BigEndian.PutUint32(out[0:4], uint32(len(nalu)))
+			copy(out[4:], nalu)
+			return out
+		}
+
+		// Emit 2 GOPs (0ms..2400ms) so FLVRemuxer flushes complete fragments cleanly.
+		for i := 0; i < 6; i++ {
+			ts := uint32(i * 400)
+			isKey := i%3 == 0
+			var frameHdr byte
+			var nalu []byte
+			if isKey {
+				frameHdr = 0x90 | 0x03 // ExHeader + Keyframe(1<<4) + CodedFramesX(3)
+				nalu = idr
+			} else {
+				frameHdr = 0x80 | 0x20 | 0x03 // ExHeader + Inter(2<<4) + CodedFramesX(3)
+				nalu = trail
+			}
+			vBody := append([]byte{frameHdr, 'h', 'v', 'c', '1'}, packNALU(nalu)...)
+			writeTag(9, ts, vBody)
+			writeTag(8, ts, []byte{0xAF, 0x01, 0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c})
+		}
+
+		actSynthHEVCFLVBytes = flv.Bytes()
+	})
+	if buildErr != nil {
+		t.Fatal(buildErr)
+	}
+	return bytes.Clone(actSynthHEVCFLVBytes)
 }
 
 type act010MockEnv struct {
@@ -768,6 +811,7 @@ func writeAct010LocalFiles(t *testing.T, rootDir string, tg act010Targets, cooki
 }
 
 func TestAct010HappyPathLiveAndRedaction(t *testing.T) {
+	t.Parallel()
 	env := setupAct010MockEnv(t, true)
 	outPath := filepath.Join(env.rootDir, "artifacts", "site-check", "act010.json")
 
@@ -861,6 +905,7 @@ func TestAct010HappyPathLiveAndRedaction(t *testing.T) {
 }
 
 func TestAct010OfflineLiveRoomMarksV07NotRun(t *testing.T) {
+	t.Parallel()
 	env := setupAct010MockEnv(t, false)
 	outPath := filepath.Join(env.rootDir, "artifacts", "site-check", "act010.json")
 
@@ -889,6 +934,7 @@ func TestAct010OfflineLiveRoomMarksV07NotRun(t *testing.T) {
 }
 
 func TestAct010PreFlightQuotasAndPacing(t *testing.T) {
+	t.Parallel()
 	t.Run("second run refused with 0 HTTP requests", func(t *testing.T) {
 		env := setupAct010MockEnv(t, false)
 		if _, err := runAct010(context.Background(), act010Config{
@@ -1052,6 +1098,7 @@ func TestAct010PreFlightQuotasAndPacing(t *testing.T) {
 }
 
 func TestAct010ZeroToleranceStopConditions(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name        string
 		hook        func(w http.ResponseWriter, r *http.Request) bool
@@ -1160,6 +1207,7 @@ func TestAct010ZeroToleranceStopConditions(t *testing.T) {
 }
 
 func TestAct010RedactorBrowserCookieLiteralsAndHandles(t *testing.T) {
+	t.Parallel()
 	red := newAct010Redactor()
 	red.addCookieHeader(synthCookieRaw + "; theme=false; passport_assist_user=true")
 	red.addHandles("video", "creator_custom_handle")

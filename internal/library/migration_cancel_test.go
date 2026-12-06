@@ -10,6 +10,7 @@ import (
 )
 
 func TestMigrateCacheDirContextCancelRollsBackAndKeepsOriginals(t *testing.T) {
+	t.Parallel()
 	store := regressionStore(t)
 	item1 := regressionItem(t, store, "BV1migCancel01")
 	item2 := regressionItem(t, store, "BV1migCancel02")

@@ -14,6 +14,7 @@ import (
 // with no fresh status in the cache, reads the status without starting a
 // second recording from inside or blocking subsequent status checks and Stop.
 func TestDouyinStartWithoutCachedStatusDoesNotLockItself(t *testing.T) {
+	t.Parallel()
 	const (
 		secUID = "MS4wLjABAAAA_start_reentry_auto"
 		roomID = "7400000000000009401"

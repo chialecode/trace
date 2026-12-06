@@ -19,6 +19,7 @@ import (
 // completes, the moved part is not downloaded again, and the final
 // item.json lists every part.
 func TestCachingContinuesWhenFinishedFilesAreMovedAway(t *testing.T) {
+	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(30, 30)
 	if err != nil {
 		t.Fatal(err)
@@ -134,6 +135,7 @@ func TestCachingContinuesWhenFinishedFilesAreMovedAway(t *testing.T) {
 // name (P01.video-….m4s.part) resumes from its offset under the temporary
 // name, and no old name is left.
 func TestLegacyStreamPartResumesUnderTemporaryName(t *testing.T) {
+	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
 	if err != nil {
 		t.Fatal(err)

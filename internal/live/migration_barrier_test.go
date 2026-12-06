@@ -9,6 +9,7 @@ import (
 )
 
 func TestLiveManagerAcquireIdleBarrierBlocksStartsAndRecovery(t *testing.T) {
+	t.Parallel()
 	mgr, _, _, _, _ := setupLiveTestHarness(t, http.NewServeMux())
 
 	// 1. Busy start slot rejects AcquireIdleBarrier cleanly.

@@ -25,6 +25,7 @@ import (
 )
 
 func TestDouyinOriginalRetryBackoffPreflightAndCapInService(t *testing.T) {
+	t.Parallel()
 	pubAt := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 	t0 := pubAt.Add(10 * 24 * time.Hour) // Well after #297 delayed window; item also already has QualityRecheckedAt.
 	clock := newFakeQueueClock(t0)
@@ -280,6 +281,7 @@ func TestDouyinOriginalRetryBackoffPreflightAndCapInService(t *testing.T) {
 }
 
 func TestWeiboCheckedRetryBackoffVerifiedCeilingAndCapInService(t *testing.T) {
+	t.Parallel()
 	pubAt := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 	t0 := pubAt.Add(10 * 24 * time.Hour)
 	clock := newFakeQueueClock(t0)
@@ -522,6 +524,7 @@ func TestWeiboCheckedRetryBackoffVerifiedCeilingAndCapInService(t *testing.T) {
 }
 
 func TestStockSelfHealDouyinWeiboRetryRecheckSeedOnceAndOffline(t *testing.T) {
+	t.Parallel()
 	pubAt := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
 	nowStart := pubAt.Add(20 * 24 * time.Hour)
 	clock := newFakeQueueClock(nowStart)

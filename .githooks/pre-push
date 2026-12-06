@@ -1,8 +1,11 @@
 #!/bin/sh
 # Local pre-push gate. Enable once per clone: git config --local core.hooksPath .githooks
-# Runs the repository gate (gofmt, go vet, go test, dependency direction, remote build, docs, whitespace).
+# Runs the fast local gate (`tools/check -fast`: changed packages + reverse dependents with -short,
+# dependency direction, checkdocs, git diff --check; docs-only changes run checkdocs + git diff only).
+# Run full `go run ./tools/check` before release or when full cross-package soak is needed.
 # Skip once with `git push --no-verify` and say why in the PR; a hook never replaces
 # the remote `main-protection` ruleset and its required `repository-quality` check.
 set -eu
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX
 cd "$(git rev-parse --show-toplevel)"
-TRACE_QUIET=1 go run ./tools/check
+TRACE_QUIET=1 go run ./tools/check -fast

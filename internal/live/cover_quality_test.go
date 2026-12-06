@@ -30,6 +30,7 @@ func buildSyntheticHEICHeader() []byte {
 }
 
 func TestSniffLiveCoverExtSupportsAVIFAndHEIC(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		raw  []byte
@@ -56,6 +57,7 @@ func TestSniffLiveCoverExtSupportsAVIFAndHEIC(t *testing.T) {
 }
 
 func TestSaveLiveCoverSniffsRealExtBilibiliAndDouyin(t *testing.T) {
+	t.Parallel()
 	pngBytes := append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'}, bytes.Repeat([]byte{0x42}, 32)...)
 	webpBytes := append([]byte("RIFF\x20\x00\x00\x00WEBP"), bytes.Repeat([]byte{0x24}, 24)...)
 	avifBytes := buildSyntheticAVIFHeader()

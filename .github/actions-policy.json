@@ -9,6 +9,7 @@
     "verified_allowed": false,
     "patterns_allowed": [
       "actions/checkout@*",
+      "actions/cache@*",
       "actions/upload-artifact@*",
       "actions/download-artifact@*"
     ]

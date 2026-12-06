@@ -10,6 +10,7 @@ import (
 )
 
 func TestWeiboCacheStandardVersionAndOfflineHelpers(t *testing.T) {
+	t.Parallel()
 	if CurrentCacheStandardVersion != 2 {
 		t.Fatalf("CurrentCacheStandardVersion = %d, want 2 (legacy compatibility constant)", CurrentCacheStandardVersion)
 	}
@@ -242,6 +243,7 @@ func TestWeiboCacheStandardVersionAndOfflineHelpers(t *testing.T) {
 }
 
 func TestListItemsMetaOnlyBySiteNo200Cap(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {
@@ -310,6 +312,7 @@ func TestListItemsMetaOnlyBySiteNo200Cap(t *testing.T) {
 }
 
 func TestHasCachedBilibiliDynamicsAndBatchUIDs(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {

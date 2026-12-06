@@ -93,6 +93,7 @@ func (p *fakeXSitePlanner) PlanWorkDownload(_ context.Context, targetID string, 
 }
 
 func TestXSingleVideoMoovReorderResumeExpiryRefreshCDNSecurityHLSOnlyAndZeroLeak(t *testing.T) {
+	t.Parallel()
 	mp4Payload := buildProgressiveWithoutElst(t, true, true, 12*1024) // tail-moov progressive MP4 (>12 KiB)
 	jpegPayload := syntheticJPEGMini()
 
@@ -513,6 +514,7 @@ func TestXSingleVideoMoovReorderResumeExpiryRefreshCDNSecurityHLSOnlyAndZeroLeak
 }
 
 func TestXMultiImageOrigFallbackGIFMixedThreadPartialForwardsAndNoMove(t *testing.T) {
+	t.Parallel()
 	jpegBytes := syntheticJPEGMini()
 	pngBytes := syntheticPNGMini()
 	webpBytes := syntheticWEBPMini()
@@ -933,6 +935,7 @@ func TestXMultiImageOrigFallbackGIFMixedThreadPartialForwardsAndNoMove(t *testin
 }
 
 func TestXCircuitBreakerIsolatesXOnly(t *testing.T) {
+	t.Parallel()
 	mp4Bytes := buildProgressiveWithoutElst(t, true, false, 0)
 	douyinStarted := make(chan struct{}, 1)
 	douyinRelease := make(chan struct{})
@@ -1035,6 +1038,7 @@ func TestXCircuitBreakerIsolatesXOnly(t *testing.T) {
 }
 
 func TestXQuoteTypeLabelReplyContextThreadPartOriginAndNestedOrigin(t *testing.T) {
+	t.Parallel()
 	mp4Bytes := buildProgressiveWithoutElst(t, true, false, 0)
 	pngBytes := []byte{
 		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
@@ -1213,6 +1217,7 @@ func TestXQuoteTypeLabelReplyContextThreadPartOriginAndNestedOrigin(t *testing.T
 }
 
 func TestXMonotonicOriginProtectionNestedAndThreadPartOrigins(t *testing.T) {
+	t.Parallel()
 	mgr, libStore, _, _, _ := setupDouyinDownloadTestEnv(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	}), 2)

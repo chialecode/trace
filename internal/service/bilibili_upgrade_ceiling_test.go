@@ -20,6 +20,7 @@ import (
 )
 
 func TestBilibiliDurlDowngradeNeverTreatedAsCeilingAndReprobesToUpgrade(t *testing.T) {
+	t.Parallel()
 	nowStart := time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC)
 	clock := newFakeQueueClock(nowStart)
 
@@ -247,6 +248,7 @@ func TestBilibiliDurlDowngradeNeverTreatedAsCeilingAndReprobesToUpgrade(t *testi
 }
 
 func TestBilibiliProbeAudioToggleAndMultiPartPartialDowngradeE2E(t *testing.T) {
+	t.Parallel()
 	nowStart := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
 	clock := newFakeQueueClock(nowStart)
 
@@ -581,6 +583,7 @@ func TestBilibiliProbeAudioToggleAndMultiPartPartialDowngradeE2E(t *testing.T) {
 }
 
 func TestBilibiliProbeStandardVersionStampGuardsBL3(t *testing.T) {
+	t.Parallel()
 	nowStart := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
 	clock := newFakeQueueClock(nowStart)
 

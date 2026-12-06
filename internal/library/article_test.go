@@ -11,6 +11,7 @@ import (
 )
 
 func TestItemArticleSanitizeMergePortableFilesKeepAndDelete(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	cacheDir := filepath.Join(dataDir, "cache")
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))

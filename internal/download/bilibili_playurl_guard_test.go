@@ -22,6 +22,7 @@ import (
 )
 
 func TestBilibiliPreDownloadPreviewDurationGuardInVideoAndReplace(t *testing.T) {
+	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
 	if err != nil {
 		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
@@ -157,6 +158,7 @@ func TestBilibiliPreDownloadPreviewDurationGuardInVideoAndReplace(t *testing.T) 
 }
 
 func TestBilibiliDanmakuPIDAndWBIFallbackDuringVideoCache(t *testing.T) {
+	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
 	if err != nil {
 		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
@@ -258,6 +260,7 @@ func TestBilibiliDanmakuPIDAndWBIFallbackDuringVideoCache(t *testing.T) {
 }
 
 func TestBilibiliPartHasUpgradeAvailableResolutionAwareCaps(t *testing.T) {
+	t.Parallel()
 	cfg2160 := settings.DownloadSettings{VideoQuality: "2160"}
 	cfg1080 := settings.DownloadSettings{VideoQuality: "1080"}
 	cfgBest := settings.DownloadSettings{VideoQuality: "best"}
@@ -317,6 +320,7 @@ func TestBilibiliPartHasUpgradeAvailableResolutionAwareCaps(t *testing.T) {
 }
 
 func TestBilibiliUpgrade4KSDRBeats1080pHDRAndRefusesDowngrade(t *testing.T) {
+	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
 	if err != nil {
 		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
@@ -450,6 +454,7 @@ func TestBilibiliUpgrade4KSDRBeats1080pHDRAndRefusesDowngrade(t *testing.T) {
 }
 
 func TestBilibiliUpgradePreservesLocalVideoAboveCapWithoutUnwantedVideoUpgrade(t *testing.T) {
+	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
 	if err != nil {
 		t.Fatalf("BuildSyntheticVideoM4S: %v", err)

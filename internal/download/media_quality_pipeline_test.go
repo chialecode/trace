@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,8 +26,20 @@ import (
 	"github.com/chialecode/trace/internal/site/bilibili"
 )
 
+var (
+	synthPNGCache            sync.Map // [2]int{w,h} -> []byte
+	synthJPEGCache           sync.Map // [2]int{w,h} -> []byte
+	synthAnimGIFCache        sync.Map // [3]int{w,h,frames} -> []byte
+	synthPlaceholderGIFOnce  sync.Once
+	synthPlaceholderGIFBytes []byte
+)
+
 func buildSynthPNG(t *testing.T, w, h int) []byte {
 	t.Helper()
+	key := [2]int{w, h}
+	if cached, ok := synthPNGCache.Load(key); ok {
+		return bytes.Clone(cached.([]byte))
+	}
 	img := image.NewNRGBA(image.Rect(0, 0, w, h))
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
@@ -37,11 +50,17 @@ func buildSynthPNG(t *testing.T, w, h int) []byte {
 	if err := png.Encode(&buf, img); err != nil {
 		t.Fatalf("png.Encode: %v", err)
 	}
-	return buf.Bytes()
+	raw := buf.Bytes()
+	synthPNGCache.Store(key, bytes.Clone(raw))
+	return raw
 }
 
 func buildSynthJPEG(t *testing.T, w, h int) []byte {
 	t.Helper()
+	key := [2]int{w, h}
+	if cached, ok := synthJPEGCache.Load(key); ok {
+		return bytes.Clone(cached.([]byte))
+	}
 	img := image.NewNRGBA(image.Rect(0, 0, w, h))
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
@@ -52,11 +71,17 @@ func buildSynthJPEG(t *testing.T, w, h int) []byte {
 	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 95}); err != nil {
 		t.Fatalf("jpeg.Encode: %v", err)
 	}
-	return buf.Bytes()
+	raw := buf.Bytes()
+	synthJPEGCache.Store(key, bytes.Clone(raw))
+	return raw
 }
 
 func buildSynthAnimatedGIF(t *testing.T, w, h, frames int) []byte {
 	t.Helper()
+	key := [3]int{w, h, frames}
+	if cached, ok := synthAnimGIFCache.Load(key); ok {
+		return bytes.Clone(cached.([]byte))
+	}
 	pal := color.Palette{
 		color.RGBA{R: 240, G: 240, B: 240, A: 255},
 		color.RGBA{R: 30, G: 120, B: 210, A: 255},
@@ -75,26 +100,36 @@ func buildSynthAnimatedGIF(t *testing.T, w, h, frames int) []byte {
 	if err := gif.EncodeAll(&buf, anim); err != nil {
 		t.Fatalf("gif.EncodeAll: %v", err)
 	}
-	return buf.Bytes()
+	raw := buf.Bytes()
+	synthAnimGIFCache.Store(key, bytes.Clone(raw))
+	return raw
 }
 
 func buildSynthPlaceholderGrayGIF(t *testing.T) []byte {
 	t.Helper()
-	pal := color.Palette{
-		color.RGBA{R: 240, G: 240, B: 240, A: 255},
-		color.RGBA{R: 160, G: 160, B: 160, A: 255},
-	}
-	fr := image.NewPaletted(image.Rect(0, 0, 480, 360), pal)
-	for y := 150; y < 200; y++ {
-		for x := 180; x < 280; x++ {
-			fr.SetColorIndex(x, y, 1)
+	var encErr error
+	synthPlaceholderGIFOnce.Do(func() {
+		pal := color.Palette{
+			color.RGBA{R: 240, G: 240, B: 240, A: 255},
+			color.RGBA{R: 160, G: 160, B: 160, A: 255},
 		}
+		fr := image.NewPaletted(image.Rect(0, 0, 480, 360), pal)
+		for y := 150; y < 200; y++ {
+			for x := 180; x < 280; x++ {
+				fr.SetColorIndex(x, y, 1)
+			}
+		}
+		var buf bytes.Buffer
+		if err := gif.Encode(&buf, fr, nil); err != nil {
+			encErr = err
+			return
+		}
+		synthPlaceholderGIFBytes = buf.Bytes()
+	})
+	if encErr != nil {
+		t.Fatalf("gif.Encode: %v", encErr)
 	}
-	var buf bytes.Buffer
-	if err := gif.Encode(&buf, fr, nil); err != nil {
-		t.Fatalf("gif.Encode: %v", err)
-	}
-	return buf.Bytes()
+	return bytes.Clone(synthPlaceholderGIFBytes)
 }
 
 func buildSynthFragmentedAudioM4SWithCodec(t *testing.T, codec string, frameCount int) []byte {
@@ -140,6 +175,7 @@ func buildSynthFragmentedAudioM4SWithCodec(t *testing.T, codec string, frameCoun
 }
 
 func TestDownloadBilibiliImageStagedSniffsExtAndSkipsPhotonOnGIF(t *testing.T) {
+	t.Parallel()
 	pngBytes := buildSynthPNG(t, 64, 48)
 	animGIF := buildSynthAnimatedGIF(t, 32, 32, 3)
 
@@ -241,6 +277,7 @@ func TestDownloadBilibiliImageStagedSniffsExtAndSkipsPhotonOnGIF(t *testing.T) {
 }
 
 func TestRangeDownloadAllowsOctetStreamImagesWithMagicSniff(t *testing.T) {
+	t.Parallel()
 	pngBytes := buildSynthPNG(t, 40, 40)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/img/octet-valid", func(w http.ResponseWriter, r *http.Request) {
@@ -284,6 +321,7 @@ func TestRangeDownloadAllowsOctetStreamImagesWithMagicSniff(t *testing.T) {
 }
 
 func TestDefragmentAudioM4SContextAndNeedsDefragment(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	// 1. AAC (mp4a), Hi-Res FLAC (fLaC), and Dolby (ec-3) fragmented audio streams.
@@ -405,6 +443,7 @@ func TestDefragmentAudioM4SContextAndNeedsDefragment(t *testing.T) {
 }
 
 func TestBuildISOBMFFFtypRecognizesAV1AndDolbyVision(t *testing.T) {
+	t.Parallel()
 	makeMoov := func(entryType string) *mp4.MoovBox {
 		init := mp4.CreateEmptyInit()
 		trak := init.AddEmptyTrack(90000, "video", "und")
@@ -444,6 +483,7 @@ func TestBuildISOBMFFFtypRecognizesAV1AndDolbyVision(t *testing.T) {
 }
 
 func TestPlanUpgradesSingleVideoFPSAndPixelGuard(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	vidPath := filepath.Join(dir, "video.mp4")
 	if err := os.WriteFile(vidPath, []byte("synthetic-mp4-placeholder"), 0o600); err != nil {
@@ -482,6 +522,7 @@ func TestPlanUpgradesSingleVideoFPSAndPixelGuard(t *testing.T) {
 }
 
 func TestShouldUpgradeAndVerifyLocalImageSlotGuards(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	local1200 := filepath.Join(dir, "local_1200.jpg")
 	new1200 := filepath.Join(dir, "new_1200.jpg")
@@ -592,6 +633,7 @@ func TestShouldUpgradeAndVerifyLocalImageSlotGuards(t *testing.T) {
 }
 
 func TestBilibiliAtSuffixStripAndSafeSupersetEnrichment(t *testing.T) {
+	t.Parallel()
 	withAt := "https://i0.hdslb.com/bfs/new_dyn/synth01abc.jpg@1000w_1000h.webp"
 	clean := "https://i0.hdslb.com/bfs/new_dyn/synth01abc.jpg"
 	if bilibiliSourceKey(withAt) != bilibiliSourceKey(clean) {
@@ -669,6 +711,7 @@ func TestBilibiliAtSuffixStripAndSafeSupersetEnrichment(t *testing.T) {
 }
 
 func TestWorkPlanSupersetEnrichmentAndRTQuoteXArticleUpgrade(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	imgBytes := buildSynthJPEG(t, 40, 40)
 	imgPath := filepath.Join(dir, "images", "01.jpg")
@@ -824,6 +867,7 @@ func buildSynthProgressiveMP4Bytes(t *testing.T) []byte {
 }
 
 func TestSupersetSingleVideoToMultiPagePreservesVideoOn404HLSAndDowngrade(t *testing.T) {
+	t.Parallel()
 	mp4Bytes := buildSynthProgressiveMP4Bytes(t)
 	mp4Sum := sha256.Sum256(mp4Bytes)
 	mp4SHA := hex.EncodeToString(mp4Sum[:])
@@ -979,6 +1023,7 @@ func TestSupersetSingleVideoToMultiPagePreservesVideoOn404HLSAndDowngrade(t *tes
 }
 
 func TestSupersetLegacyBlankMediaIDPrependDoesNotMisassignSlot(t *testing.T) {
+	t.Parallel()
 	m1Bytes := buildSynthJPEG(t, 110, 90)
 	m2Bytes := buildSynthJPEG(t, 150, 130)
 	m2Sum := sha256.Sum256(m2Bytes)

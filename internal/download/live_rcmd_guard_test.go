@@ -12,6 +12,7 @@ import (
 )
 
 func TestEnqueueAndExecuteDynamicRejectsLiveRcmd(t *testing.T) {
+	t.Parallel()
 	inner := `{"live_play_info":{"room_id":880011,"title":"合成开播推送","cover":"http://i0.hdslb.com/bfs/live/rcmd.jpg","link":"//live.bilibili.com/880011?live_from=85002","area_name":"娱乐","live_status":1,"watched_show":{"text_large":"100人看过"}}}`
 	mux := http.NewServeMux()
 	mux.HandleFunc("/x/polymer/web-dynamic/v1/detail", func(w http.ResponseWriter, r *http.Request) {

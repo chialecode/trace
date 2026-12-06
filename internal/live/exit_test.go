@@ -27,6 +27,7 @@ import (
 // A recording that is stopped while the broadcast goes on, as quitting
 // TRACE for an update does, is finalized into a playable file.
 func TestStopRecordingWhileLiveFinalizesPlayableFile(t *testing.T) {
+	t.Parallel()
 	vM4S, err := download.BuildSyntheticVideoM4S(30, 30)
 	if err != nil {
 		t.Fatal(err)

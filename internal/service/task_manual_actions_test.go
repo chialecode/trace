@@ -73,6 +73,7 @@ func saveSynthMediaItem(t *testing.T, b *Backend, subPath string, meta library.I
 }
 
 func TestKeepLocalAndDismissTaskCompleteAndPartialAndValidation(t *testing.T) {
+	t.Parallel()
 	h := newDualSiteTestHarness(t)
 	b := h.backend
 	ctx := context.Background()
@@ -191,6 +192,7 @@ func TestKeepLocalAndDismissTaskCompleteAndPartialAndValidation(t *testing.T) {
 }
 
 func TestKeepLocalAllDegradedTasksCoalescesEventsAndSkipsMissingLocal(t *testing.T) {
+	t.Parallel()
 	h := newDualSiteTestHarness(t)
 	b := h.backend
 	ctx := context.Background()
@@ -279,6 +281,7 @@ func TestKeepLocalAllDegradedTasksCoalescesEventsAndSkipsMissingLocal(t *testing
 }
 
 func TestAcceptPartialTaskMultiFileAndZeroMediaStub(t *testing.T) {
+	t.Parallel()
 	h := newDualSiteTestHarness(t)
 	b := h.backend
 	ctx := context.Background()
@@ -359,6 +362,7 @@ func TestAcceptPartialTaskMultiFileAndZeroMediaStub(t *testing.T) {
 }
 
 func TestIgnoreTaskAndExcludeAutoCacheAndManualClear(t *testing.T) {
+	t.Parallel()
 	h := newDualSiteTestHarness(t)
 	b := h.backend
 	ctx := context.Background()
@@ -502,6 +506,7 @@ func TestIgnoreTaskAndExcludeAutoCacheAndManualClear(t *testing.T) {
 }
 
 func TestDeleteLibraryItemAndBatchCleanUpNonActiveTasksOnly(t *testing.T) {
+	t.Parallel()
 	h := newDualSiteTestHarness(t)
 	b := h.backend
 	ctx := context.Background()
@@ -588,6 +593,7 @@ func TestDeleteLibraryItemAndBatchCleanUpNonActiveTasksOnly(t *testing.T) {
 }
 
 func TestSkipAutoRecheckShortCircuitsAllInspectAndBackfillAndClearsOnManualCompletion(t *testing.T) {
+	t.Parallel()
 	h := newDualSiteTestHarness(t)
 	b := h.backend
 	ctx := context.Background()
@@ -792,6 +798,7 @@ func TestSkipAutoRecheckShortCircuitsAllInspectAndBackfillAndClearsOnManualCompl
 }
 
 func TestCanReuseWeiboPostPlanRejectsEmptyLivePhotoMotionURL(t *testing.T) {
+	t.Parallel()
 	basePost := func() *weibo.Post {
 		return &weibo.Post{
 			Mid:             "5000000000007001",
@@ -846,6 +853,7 @@ func TestCanReuseWeiboPostPlanRejectsEmptyLivePhotoMotionURL(t *testing.T) {
 }
 
 func TestKeepLocalAndAcceptPartialMultiPartEmptyMissingTurnsGreen(t *testing.T) {
+	t.Parallel()
 	h := newDualSiteTestHarness(t)
 	b := h.backend
 	ctx := context.Background()
@@ -919,6 +927,7 @@ func TestKeepLocalAndAcceptPartialMultiPartEmptyMissingTurnsGreen(t *testing.T) 
 }
 
 func TestVersionedSkipAutoRecheckReleaseAntiLoopAndResumeAPI(t *testing.T) {
+	t.Parallel()
 	h := newDualSiteTestHarness(t)
 	b := h.backend
 	ctx := context.Background()
@@ -1229,6 +1238,7 @@ func TestVersionedSkipAutoRecheckReleaseAntiLoopAndResumeAPI(t *testing.T) {
 }
 
 func TestVersionedSkipAutoRecheckTransientErrorsPauseCancelAndRequireDesktop(t *testing.T) {
+	t.Parallel()
 	// 1. Classifier contract: cancellation, timeout, network, auth, rate-limit, and storage errors
 	// must NEVER trigger silent re-freeze; only remote degraded/conflict/unavailable/forbidden/blocked do.
 	for _, nonRefreeze := range []error{

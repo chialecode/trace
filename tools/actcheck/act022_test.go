@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -55,8 +56,18 @@ const (
 	synthWeiboSignedVideoQS = "Expires=1999999999&ssig=SynthSigAct022&KID=unistore,video"
 )
 
+var (
+	actSynthPNGCache    sync.Map // [2]int{w,h} -> []byte
+	actSynthAnimGIFOnce sync.Once
+	actSynthAnimGIFData []byte
+)
+
 func buildSyntheticPNGBytes(t *testing.T, w, h int) []byte {
 	t.Helper()
+	key := [2]int{w, h}
+	if cached, ok := actSynthPNGCache.Load(key); ok {
+		return bytes.Clone(cached.([]byte))
+	}
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
@@ -67,23 +78,33 @@ func buildSyntheticPNGBytes(t *testing.T, w, h int) []byte {
 	if err := png.Encode(&buf, img); err != nil {
 		t.Fatalf("png.Encode: %v", err)
 	}
-	return buf.Bytes()
+	raw := buf.Bytes()
+	actSynthPNGCache.Store(key, bytes.Clone(raw))
+	return raw
 }
 
 func buildSyntheticAnimatedGIFBytes(t *testing.T) []byte {
 	t.Helper()
-	pal := color.Palette{color.Black, color.White}
-	f1 := image.NewPaletted(image.Rect(0, 0, 4, 4), pal)
-	f2 := image.NewPaletted(image.Rect(0, 0, 4, 4), pal)
-	f2.SetColorIndex(1, 1, 1)
-	var buf bytes.Buffer
-	if err := gif.EncodeAll(&buf, &gif.GIF{
-		Image: []*image.Paletted{f1, f2},
-		Delay: []int{10, 10},
-	}); err != nil {
-		t.Fatalf("gif.EncodeAll: %v", err)
+	var encErr error
+	actSynthAnimGIFOnce.Do(func() {
+		pal := color.Palette{color.Black, color.White}
+		f1 := image.NewPaletted(image.Rect(0, 0, 4, 4), pal)
+		f2 := image.NewPaletted(image.Rect(0, 0, 4, 4), pal)
+		f2.SetColorIndex(1, 1, 1)
+		var buf bytes.Buffer
+		if err := gif.EncodeAll(&buf, &gif.GIF{
+			Image: []*image.Paletted{f1, f2},
+			Delay: []int{10, 10},
+		}); err != nil {
+			encErr = err
+			return
+		}
+		actSynthAnimGIFData = buf.Bytes()
+	})
+	if encErr != nil {
+		t.Fatalf("gif.EncodeAll: %v", encErr)
 	}
-	return buf.Bytes()
+	return bytes.Clone(actSynthAnimGIFData)
 }
 
 func buildSyntheticQuickTimeMOV(t *testing.T, baseMP4 []byte) []byte {
@@ -505,6 +526,7 @@ func setupAct022MockEnv(t *testing.T, withPreUsedLogin int, emptyTargets bool) *
 }
 
 func TestAct022LimitsAndPreUsedLedgerMigration(t *testing.T) {
+	t.Parallel()
 	sum := 0
 	for _, v := range act022APILimits {
 		sum += v
@@ -585,6 +607,7 @@ type nopCloser struct{ *bytes.Reader }
 func (nopCloser) Close() error { return nil }
 
 func TestAct022QuotaGateRejectsBeforeHTTPSend(t *testing.T) {
+	t.Parallel()
 	gate, err := sitecheck.OpenGate(t.TempDir(), sitecheck.Limits{
 		ActID:         act022ID,
 		MaxRuns:       1,
@@ -677,6 +700,7 @@ func TestAct022QuotaGateRejectsBeforeHTTPSend(t *testing.T) {
 }
 
 func TestAct022StopConditionsHaltAllRemainingRequests(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		wantStop  string
@@ -711,6 +735,7 @@ func TestAct022StopConditionsHaltAllRemainingRequests(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			env := setupAct022MockEnv(t, 2, false)
 			var hitsAfterTrigger atomic.Int64
 			var triggered atomic.Bool
@@ -760,6 +785,7 @@ func TestAct022StopConditionsHaltAllRemainingRequests(t *testing.T) {
 }
 
 func TestAct022EndToEndSyntheticRunAndRedaction(t *testing.T) {
+	t.Parallel()
 	env := setupAct022MockEnv(t, 2, false)
 	outPath := filepath.Join(env.rootDir, "artifacts", "site-check", "act022.json")
 
@@ -852,6 +878,7 @@ func TestAct022EndToEndSyntheticRunAndRedaction(t *testing.T) {
 }
 
 func TestAct022MissingTargetsMarkedNotRun(t *testing.T) {
+	t.Parallel()
 	env := setupAct022MockEnv(t, 0, true)
 	outPath := filepath.Join(env.rootDir, "artifacts", "site-check", "act022-empty.json")
 
@@ -896,6 +923,7 @@ func TestAct022MissingTargetsMarkedNotRun(t *testing.T) {
 }
 
 func TestAct022RedactorRejectsLeaks(t *testing.T) {
+	t.Parallel()
 	r := newAct022Redactor()
 	r.addCookieHeader(synthWeiboCookieRaw)
 	r.addIDs(synthWeiboActiveUID, synthWeiboMidLong, "O00000001", synthWeiboVideoOID)
@@ -932,7 +960,9 @@ func TestAct022RedactorRejectsLeaks(t *testing.T) {
 }
 
 func TestAct022PreflightResilience(t *testing.T) {
+	t.Parallel()
 	t.Run("shortlink_out_of_allowlist_v10_400_404_json_and_optional_groups_404_html", func(t *testing.T) {
+		t.Parallel()
 		env := setupAct022MockEnv(t, 2, false)
 		var favCalledBeforeGroups atomic.Bool
 		var favCalled atomic.Bool
@@ -1025,6 +1055,7 @@ func TestAct022PreflightResilience(t *testing.T) {
 	})
 
 	t.Run("v12_video_error_still_probes_livephoto_and_watermark_transport_error_no_panic", func(t *testing.T) {
+		t.Parallel()
 		env := setupAct022MockEnv(t, 2, false)
 		var livePhotoHit atomic.Bool
 		var videoProbeFailed atomic.Bool
@@ -1091,6 +1122,7 @@ func TestAct022PreflightResilience(t *testing.T) {
 	})
 
 	t.Run("v10_ok1_empty_data_nonexistent_user_no_typed_nil_panic", func(t *testing.T) {
+		t.Parallel()
 		env := setupAct022MockEnv(t, 2, false)
 		env.hook = func(w http.ResponseWriter, r *http.Request) bool {
 			switch {
@@ -1149,6 +1181,7 @@ func TestAct022PreflightResilience(t *testing.T) {
 }
 
 func TestAct023LimitsAndIndependentLedger(t *testing.T) {
+	t.Parallel()
 	sum := 0
 	for _, v := range act023APILimits {
 		sum += v
@@ -1220,6 +1253,7 @@ func TestAct023LimitsAndIndependentLedger(t *testing.T) {
 }
 
 func TestAct023DefaultWatermarkRewriteAndFallback(t *testing.T) {
+	t.Parallel()
 	// /oslarge/ returns a distinct smaller PNG (modeling real-world 690px-wide watermark-free
 	// companion vs official /large/ original per ACT-023 V-07 & DEC-078).
 	oslargePNG := buildSyntheticPNGBytes(t, 20, 15)
@@ -1234,6 +1268,7 @@ func TestAct023DefaultWatermarkRewriteAndFallback(t *testing.T) {
 		{name: "oslarge_200_dual_save_succeeds", oslargeAvailable: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			env := setupAct022MockEnv(t, 0, false)
 			var oslargeHits, largeHits atomic.Int64
 

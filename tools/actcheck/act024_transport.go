@@ -154,17 +154,18 @@ type parsedAct024Post struct {
 }
 
 type act024Config struct {
-	RootDir        string
-	OutPath        string
-	MinSpacing     time.Duration // 0 => 5s default; <0 => 0s in synthetic tests
-	JitterMax      time.Duration // 0 => 1.5s default; <0 => 0s in synthetic tests
-	Endpoints      x.Endpoints
-	Transport      http.RoundTripper
-	AssetTransport http.RoundTripper
-	MediaTransport http.RoundTripper
-	AllowLocalhost bool
-	TxIDOptions    []x.TxIDOption
-	StepHook       func(runner *stepRunner) // optional test-only hook (e.g. panic recovery test)
+	RootDir         string
+	OutPath         string
+	MinSpacing      time.Duration // 0 => 5s default; <0 => 0s in synthetic tests
+	JitterMax       time.Duration // 0 => 1.5s default; <0 => 0s in synthetic tests
+	Endpoints       x.Endpoints
+	Transport       http.RoundTripper
+	AssetTransport  http.RoundTripper
+	MediaTransport  http.RoundTripper
+	AllowLocalhost  bool
+	IgnoreEnvCookie bool // synthetic tests read cookie strictly from <RootDir>/.env.local without mutating process env
+	TxIDOptions     []x.TxIDOption
+	StepHook        func(runner *stepRunner) // optional test-only hook (e.g. panic recovery test)
 }
 
 var act024AllowedMainHosts = map[string]bool{
@@ -442,8 +443,16 @@ func selectAct024DetailPosts(posts []parsedAct024Post, maxCount int) []parsedAct
 // readAndValidateXCookie reads TRACE_TEST_X_COOKIE_FILE from the process environment
 // first, falling back to <root>/.env.local, and validates via credential.ParseXCookieInput.
 func readAndValidateXCookie(root string) (string, map[string]string, error) {
+	return readAndValidateXCookieWith(root, false)
+}
+
+func readAndValidateXCookieWith(root string, ignoreEnv bool) (string, map[string]string, error) {
 	var cookieStr string
-	if envPath := strings.Trim(strings.TrimSpace(os.Getenv("TRACE_TEST_X_COOKIE_FILE")), `"'`); envPath != "" {
+	envPath := ""
+	if !ignoreEnv {
+		envPath = strings.Trim(strings.TrimSpace(os.Getenv("TRACE_TEST_X_COOKIE_FILE")), `"'`)
+	}
+	if envPath != "" {
 		if !filepath.IsAbs(envPath) {
 			envPath = filepath.Join(root, envPath)
 		}

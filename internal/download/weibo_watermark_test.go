@@ -70,6 +70,7 @@ func makeWatermarkTestAnimatedGIF(t *testing.T) []byte {
 }
 
 func TestWeiboDualSaveCompanionDedupAndSilentSkip(t *testing.T) {
+	t.Parallel()
 	origJPG := makeWatermarkTestJPEG(t, 40, 30, color.RGBA{R: 200, G: 80, B: 40, A: 255})
 	nowmJPG := makeWatermarkTestJPEG(t, 24, 18, color.RGBA{R: 20, G: 120, B: 200, A: 255})
 	placeholderGIF := makeWatermarkTestPlaceholderGIF(t)
@@ -286,6 +287,7 @@ func TestWeiboDualSaveCompanionDedupAndSilentSkip(t *testing.T) {
 }
 
 func TestWeiboDualSaveSkipsGIFAndBackfillsOldCachedItem(t *testing.T) {
+	t.Parallel()
 	origJPG := makeWatermarkTestJPEG(t, 40, 30, color.RGBA{R: 180, G: 60, B: 40, A: 255})
 	nowmJPG := makeWatermarkTestJPEG(t, 24, 18, color.RGBA{R: 30, G: 130, B: 210, A: 255})
 	animGIF := makeWatermarkTestAnimatedGIF(t)
@@ -445,6 +447,7 @@ func TestWeiboDualSaveSkipsGIFAndBackfillsOldCachedItem(t *testing.T) {
 }
 
 func TestWeiboConflictDeleteReorderDoesNotMisbindCompanion(t *testing.T) {
+	t.Parallel()
 	picAOrig := makeWatermarkTestJPEG(t, 40, 30, color.RGBA{R: 210, G: 40, B: 40, A: 255})
 	picANoWM := makeWatermarkTestJPEG(t, 24, 18, color.RGBA{R: 250, G: 120, B: 40, A: 255})
 	picBOrig := makeWatermarkTestJPEG(t, 44, 32, color.RGBA{R: 40, G: 90, B: 210, A: 255})

@@ -38,6 +38,7 @@ func testLocations(t *testing.T) appdirs.Locations {
 }
 
 func TestBackendRefusesDataOfNewerTrace(t *testing.T) {
+	t.Parallel()
 	loc := testLocations(t)
 	if err := appdirs.EnsureDirectories(loc); err != nil {
 		t.Fatal(err)
@@ -63,6 +64,7 @@ func TestBackendRefusesDataOfNewerTrace(t *testing.T) {
 }
 
 func TestBackendStampsAndRefusesNewerDatabase(t *testing.T) {
+	t.Parallel()
 	loc := testLocations(t)
 	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
 	if err != nil {
@@ -88,6 +90,7 @@ func TestBackendStampsAndRefusesNewerDatabase(t *testing.T) {
 }
 
 func TestPauseForExitKeepsTasksPausedForRestart(t *testing.T) {
+	t.Parallel()
 	loc := testLocations(t)
 	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
 	if err != nil {
@@ -136,6 +139,7 @@ func TestPauseForExitKeepsTasksPausedForRestart(t *testing.T) {
 }
 
 func TestPauseForExitStopsLiveRecordingsWithAppClosed(t *testing.T) {
+	t.Parallel()
 	const (
 		roomID    int64 = 93001
 		uid       int64 = 23001

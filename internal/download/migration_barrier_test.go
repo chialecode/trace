@@ -7,6 +7,7 @@ import (
 )
 
 func TestAcquireIdleBarrierBlocksNewWorkWithoutDeadlockingReadsOrPauseAll(t *testing.T) {
+	t.Parallel()
 	mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
 	pausedTask, err := mgr.enqueueSingleTask(Task{Kind: "video", TargetID: "BV1barrier001"})
 	if err != nil {

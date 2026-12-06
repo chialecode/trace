@@ -6,6 +6,7 @@ import (
 )
 
 func TestIsSyntheticPlaceholderTextAndEffectiveBodyText(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		site   string
@@ -78,6 +79,7 @@ func TestIsSyntheticPlaceholderTextAndEffectiveBodyText(t *testing.T) {
 }
 
 func TestDedupeVideoRefs(t *testing.T) {
+	t.Parallel()
 	if got, changed := DedupeVideoRefs(nil); got != nil || changed {
 		t.Fatalf("DedupeVideoRefs(nil) = (%v, %v), want (nil, false)", got, changed)
 	}

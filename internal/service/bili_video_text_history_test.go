@@ -20,6 +20,7 @@ import (
 )
 
 func TestBilibiliVideoQueueRecheckPreservesTextHistoryWithoutConflict(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	remoteTitle := "队列复查新标题 V2"
 	remoteDesc := "队列复查完整新简介 V2：内容已更新"
@@ -212,6 +213,7 @@ func TestBilibiliVideoQueueRecheckPreservesTextHistoryWithoutConflict(t *testing
 }
 
 func TestStartupStockSelfHealBiliVideoTextHistoryBackfill(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	dataDir := filepath.Join(tmp, "data")
 	cacheDir := filepath.Join(tmp, "cache")

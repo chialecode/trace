@@ -26,6 +26,7 @@ import (
 // workers (max 1 active task per site). When one site hits risk control / 418 /
 // backoff, the other 3 sites continue paging and downloading completely unobstructed.
 func TestCacheQueueFourSitesParallelAndCrossSiteBackoffIsolation(t *testing.T) {
+	t.Parallel()
 	h := newQueueDualHarness(t, 1, 1, 1, 1)
 	pngBytes := historyThumbnailPNG(t, 32, 32)
 
@@ -291,6 +292,7 @@ func TestCacheQueueFourSitesParallelAndCrossSiteBackoffIsolation(t *testing.T) {
 // promoting ahead of a waiting task, and lets an in-flight download finish cleanly
 // before switching to the newly prioritized task.
 func TestCacheQueueManualReorderPersistsAcrossRestartAndRespectsPacing(t *testing.T) {
+	t.Parallel()
 	h := newQueueDualHarness(t, 3, 3, 2, 2)
 	rng := func(int) int { return 0 } // deterministic min delays (40s item delay, 60s startup delay)
 	b, cleanup := h.openBackend(t, rng)
@@ -517,6 +519,7 @@ func TestCacheQueueManualReorderPersistsAcrossRestartAndRespectsPacing(t *testin
 //     ResumeCacheQueue(B), must immediately reconcile the site's active slot so A
 //     demotes to queued and B inherits the remaining cooldown and runs next.
 func TestCacheQueueReorderBackoffInheritanceAndResumePreemptsWaiting(t *testing.T) {
+	t.Parallel()
 	h := newQueueDualHarness(t, 2, 2, 1, 1)
 	h.clock = newFakeQueueClock(time.Now().UTC().Truncate(time.Second))
 	rng := func(int) int { return 0 } // deterministic min delays (40s item delay, 10m BackoffCool)

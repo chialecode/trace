@@ -102,6 +102,7 @@ func localhostTransport(s site.ID) site.MediaTransportSpec {
 //     deletes stale V2-only part files (e.g. P02.mp4 when V3 shrinks to 1P), and preserves
 //     unregistered user-placed files.
 func TestBilibiliConflictTripwireKeepBothAndUseRemoteWithWatchNames(t *testing.T) {
+	t.Parallel()
 	v1Bytes, err := BuildSyntheticVideoM4S(60, 30)
 	if err != nil {
 		t.Fatal(err)
@@ -385,6 +386,7 @@ func TestBilibiliConflictTripwireKeepBothAndUseRemoteWithWatchNames(t *testing.T
 // ErrRemoteDegradedRefused even when ConflictResolveUseRemote or ConflictResolveKeepBoth is set,
 // leaving local V1 100% untouched.
 func TestDegradedRemoteRefusedEvenOnUseRemoteAcrossSites(t *testing.T) {
+	t.Parallel()
 	progMP4 := buildProgressiveWithoutElst(t, true, false, 0)
 
 	var srvURL string
@@ -575,6 +577,7 @@ func TestDegradedRemoteRefusedEvenOnUseRemoteAcrossSites(t *testing.T) {
 //     a) Forwarded Weibo post whose Origin later became Unavailable preserves local V1 Origin + fromOrigin media.
 //     b) Truncated Weibo feed snippet does NOT overwrite already-cached full LongText.
 func TestMixedV2AssetReuseAndMonotonicOriginLongTextProtection(t *testing.T) {
+	t.Parallel()
 	var failPic1 atomic.Bool
 	var srvURL string
 	mux := http.NewServeMux()
@@ -1055,6 +1058,7 @@ func TestMonotonicBilibiliUpgradeWindowsFileLockRollbackAndQueueQuota(t *testing
 }
 
 func TestPreserveUserRecheckDecisions(t *testing.T) {
+	t.Parallel()
 	prev := library.ItemMetadata{
 		SkipAutoRecheck:        true,
 		SkipAutoRecheckVersion: 3,

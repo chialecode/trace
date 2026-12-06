@@ -13,6 +13,7 @@ import (
 // member in the feed, the media library author list and the cached-works
 // count (DEC-061).
 func TestCollabVideoBelongsToMemberItWasCachedFor(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {
@@ -88,6 +89,7 @@ func TestCollabVideoBelongsToMemberItWasCachedFor(t *testing.T) {
 // Media Library author list, item list, latest-pub lookup, and cached-works count — never
 // creating a phantom author row for the original uploader.
 func TestForwardVideoBelongsToForwarderNotUploaderInLibrary(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {
@@ -197,6 +199,7 @@ func TestForwardVideoBelongsToForwarderNotUploaderInLibrary(t *testing.T) {
 }
 
 func TestRecentAppClosedLiveAuthors(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {

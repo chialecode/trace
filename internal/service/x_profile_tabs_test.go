@@ -31,6 +31,7 @@ func synthXTimelineTabEnvelope(entriesJSON string) string {
 }
 
 func TestOpenLinkAndXUserTabPostsAcrossTabsBackoffAndRateBrake(t *testing.T) {
+	t.Parallel()
 	fixedNow := time.Unix(1795327200, 0).UTC()
 	h := newXServiceTestHarness(t, func(o *Options) {
 		o.XOpts.Now = func() time.Time { return fixedNow }
@@ -167,6 +168,7 @@ func TestOpenLinkAndXUserTabPostsAcrossTabsBackoffAndRateBrake(t *testing.T) {
 }
 
 func TestCacheXPostsPageSkipsCachedUnsupportedEnforcesCapAndStopsOnSiteError(t *testing.T) {
+	t.Parallel()
 	h := newXServiceTestHarness(t, func(o *Options) {
 		o.DisableBgWorkers = true
 	})

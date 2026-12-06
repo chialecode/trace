@@ -12,6 +12,7 @@ import (
 )
 
 func TestReadRegistryDisplayVersionIsolatedKey(t *testing.T) {
+	t.Parallel()
 	subkey := fmt.Sprintf(`Software\Classes\io.github.chialecode.trace.test-u1-%d-%d`, os.Getpid(), time.Now().UnixNano())
 	if got := readRegistryDisplayVersion(registry.CURRENT_USER, subkey); got != "" {
 		t.Fatalf("missing key returned %q, want empty", got)

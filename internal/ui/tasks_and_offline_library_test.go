@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,16 +27,25 @@ import (
 type spyOfflineLibraryBackend struct {
 	service.BackendAPI
 	siteCalls atomic.Int32
+	mu        sync.Mutex
 	opened    []string
 }
 
 func (b *spyOfflineLibraryBackend) OpenLink(_ context.Context, input string) (*service.OpenLinkResult, error) {
 	b.siteCalls.Add(1)
+	b.mu.Lock()
 	b.opened = append(b.opened, input)
+	b.mu.Unlock()
 	return &service.OpenLinkResult{
 		Site:       "douyin",
 		DouyinUser: &service.DouyinUserView{SecUID: "MS4wLjABAAAA_hist_user", Nickname: "抖音历史作者"},
 	}, nil
+}
+
+func (b *spyOfflineLibraryBackend) openedURLs() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.opened...)
 }
 
 func (b *spyOfflineLibraryBackend) FetchImage(_ context.Context, _ string) ([]byte, error) {
@@ -186,9 +196,10 @@ func TestParsePageCenteredInputAndHistorySidebar(t *testing.T) {
 	if err := tt.Click("历史打开：MS4wLjABAAAA_hist_user"); err != nil {
 		t.Fatal(err)
 	}
-	drainPosted(posted)
-	if len(spy.opened) != 1 || spy.opened[0] != "https://www.douyin.com/user/MS4wLjABAAAA_hist_user" {
-		t.Fatalf("expected clicking history row to open canonical URL, got %v", spy.opened)
+	waitUIIdle(t, app, posted)
+	opened := spy.openedURLs()
+	if len(opened) != 1 || opened[0] != "https://www.douyin.com/user/MS4wLjABAAAA_hist_user" {
+		t.Fatalf("expected clicking history row to open canonical URL, got %v", opened)
 	}
 
 	app.Navigate(RouteParse)

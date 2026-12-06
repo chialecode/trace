@@ -88,6 +88,7 @@ func buildTestMuxedMP4Bytes(t *testing.T) []byte {
 }
 
 func TestDEC096BilibiliChaptersWhenSubtitlesDisabledAndIncludeAIToggle(t *testing.T) {
+	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
 	if err != nil {
 		t.Fatal(err)
@@ -314,6 +315,7 @@ func TestDEC096BilibiliChaptersWhenSubtitlesDisabledAndIncludeAIToggle(t *testin
 }
 
 func TestDEC096DouyinOriginalUnavailableStopsLoopAndTransientPreservesRetry(t *testing.T) {
+	t.Parallel()
 	mp4Bytes := buildTestMuxedMP4Bytes(t)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/orig-403.mp4", func(w http.ResponseWriter, r *http.Request) {
@@ -419,6 +421,7 @@ func TestDEC096DouyinOriginalUnavailableStopsLoopAndTransientPreservesRetry(t *t
 }
 
 func TestDEC096WeiboV4StampingAcrossPostTypesAndEditHistoryGuard(t *testing.T) {
+	t.Parallel()
 	jpgPrimary := buildTestJPEGBytes(t, 120, 40, 40)
 	jpgNoWM := buildTestJPEGBytes(t, 40, 120, 40)
 	gifBytes := buildTestGIFBytes(t)
@@ -586,6 +589,7 @@ func TestDEC096WeiboV4StampingAcrossPostTypesAndEditHistoryGuard(t *testing.T) {
 }
 
 func TestDEC096XArticleUpgradeAndThreadAppendClassification(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	// Helper to create a valid local item directory with an item.json and optional verified files.
 	makeLocal := func(name string, meta library.ItemMetadata, files map[string][]byte) library.ItemMetadata {
@@ -750,6 +754,7 @@ func TestDEC096XArticleUpgradeAndThreadAppendClassification(t *testing.T) {
 }
 
 func TestDEC096BilibiliMultiPartV2SinglePartDoesNotStampV3BeforeOldPartChaptersChecked(t *testing.T) {
+	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
 	if err != nil {
 		t.Fatal(err)
@@ -930,6 +935,7 @@ func TestDEC096BilibiliMultiPartV2SinglePartDoesNotStampV3BeforeOldPartChaptersC
 }
 
 func TestDEC096BilibiliCompleteDynamicPreservedWhenLinkedVideoUpowerLockedOrDeleted(t *testing.T) {
+	t.Parallel()
 	jpgBytes := buildTestJPEGBytes(t, 60, 120, 180)
 	var srvURL string
 	mux := http.NewServeMux()

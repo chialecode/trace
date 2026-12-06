@@ -700,3 +700,128 @@ func TestXDependencyDirectionRules(t *testing.T) {
 		})
 	}
 }
+
+func TestGoTestParallelism(t *testing.T) {
+	if got := goTestParallelism(false, 20); got != 10 {
+		t.Fatalf("local 20 CPUs = %d, want 10", got)
+	}
+	if got := goTestParallelism(false, 1); got != 1 {
+		t.Fatalf("local 1 CPU = %d, want 1", got)
+	}
+	if got := goTestParallelism(true, 4); got != 4 {
+		t.Fatalf("CI 4 CPUs = %d, want 4", got)
+	}
+	if got := goTestParallelism(true, 2); got != 2 {
+		t.Fatalf("CI 2 CPUs = %d, want 2", got)
+	}
+	if got := goTestPerPackageParallel(false, 20); got != 6 {
+		t.Fatalf("local per-pkg 20 CPUs = %d, want 6", got)
+	}
+	if got := goTestPerPackageParallel(false, 1); got != 1 {
+		t.Fatalf("local per-pkg 1 CPU = %d, want 1", got)
+	}
+	if got := goTestPerPackageParallel(true, 4); got != 4 {
+		t.Fatalf("CI per-pkg 4 CPUs = %d, want 4", got)
+	}
+}
+
+func TestIsDocsOnlyFile(t *testing.T) {
+	docsFiles := []string{
+		"README.md",
+		"docs/dev-rules/workflow.md",
+		"CHANGELOG.md",
+		"LESSONS.md",
+	}
+	for _, f := range docsFiles {
+		if !isDocsOnlyFile(f) {
+			t.Fatalf("isDocsOnlyFile(%q) = false, want true", f)
+		}
+	}
+	nonDocs := []string{
+		".github/PULL_REQUEST_TEMPLATE.md",
+		".github/workflows/ci.yml",
+		".github/actions-policy.json",
+		"LICENSE",
+		"go.mod",
+		"internal/service/backend.go",
+		".githooks/pre-push",
+	}
+	for _, f := range nonDocs {
+		if isDocsOnlyFile(f) {
+			t.Fatalf("isDocsOnlyFile(%q) = true, want false", f)
+		}
+	}
+}
+
+func TestClassifyFastChanges(t *testing.T) {
+	if p := classifyFastChanges([]string{"README.md", "docs/dev-rules/engineering.md"}, false); !p.docsOnly {
+		t.Fatalf("expected docsOnly=true, got %+v", p)
+	}
+	if p := classifyFastChanges(nil, false); !p.fullShort || !p.needServerBuild {
+		t.Fatalf("empty diff must fail open to fullShort+needServerBuild, got %+v", p)
+	}
+	if p := classifyFastChanges([]string{"internal/site/douyin/sign/abogus.go"}, false); p.docsOnly || p.fullShort || p.needServerBuild || p.needNSISFullTest {
+		t.Fatalf("leaf package edit should stay scoped, got %+v", p)
+	}
+	if p := classifyFastChanges([]string{"assets/installer/shortcuts.nsh"}, false); !p.needNSISFullTest || strings.Join(p.extraPackages, ",") != "./tools/internal/build" {
+		t.Fatalf("installer script edit must trigger full NSIS test on tools/internal/build, got %+v", p)
+	}
+	if p := classifyFastChanges([]string{".github/PULL_REQUEST_TEMPLATE.md"}, false); p.docsOnly || p.fullShort || strings.Join(p.extraPackages, ",") != "./tools/release" {
+		t.Fatalf(".github edit must not be docsOnly and must test tools/release, got %+v", p)
+	}
+	if p := classifyFastChanges([]string{"go.mod"}, false); !p.fullShort || !p.needServerBuild {
+		t.Fatalf("go.mod change must trigger fullShort+needServerBuild, got %+v", p)
+	}
+	if p := classifyFastChanges([]string{"internal/library/paths_other.go"}, false); !p.needServerBuild {
+		t.Fatalf("*_other.go change must trigger needServerBuild, got %+v", p)
+	}
+	if p := classifyFastChanges([]string{"internal/library/old.go"}, true); !p.fullShort || !p.needServerBuild {
+		t.Fatalf("deleted .go file must fail open to fullShort+needServerBuild, got %+v", p)
+	}
+}
+
+func TestExpandReverseDepPackages(t *testing.T) {
+	graph := strings.Join([]string{
+		"github.com/chialecode/trace/internal/site|fmt||",
+		"github.com/chialecode/trace/internal/service|github.com/chialecode/trace/internal/site||",
+		"github.com/chialecode/trace/internal/ui|github.com/chialecode/trace/internal/service||",
+		"github.com/chialecode/trace/cmd/trace-server|github.com/chialecode/trace/internal/service||",
+		"github.com/chialecode/trace/tools/uishots|github.com/chialecode/trace/internal/ui||",
+		"github.com/chialecode/trace/tools/actcheck|fmt|github.com/chialecode/trace/internal/service|",
+		"github.com/chialecode/trace/tools/checkdocs|fmt||",
+	}, "\n")
+
+	targets, touchesServer, fellOpen := expandReverseDepPackages([]string{"internal/service"}, nil, graph)
+	if fellOpen {
+		t.Fatal("unexpected fail-open")
+	}
+	if !touchesServer {
+		t.Fatal("expected cmd/trace-server dependency to set touchesServer=true")
+	}
+	got := strings.Join(targets, ",")
+	want := "./cmd/trace-server,./internal/service,./internal/ui,./tools/actcheck,./tools/uishots"
+	if got != want {
+		t.Fatalf("targets = %q, want %q", got, want)
+	}
+
+	leafTargets, leafServer, leafOpen := expandReverseDepPackages([]string{"tools/checkdocs"}, nil, graph)
+	if leafOpen || leafServer || strings.Join(leafTargets, ",") != "./tools/checkdocs" {
+		t.Fatalf("leaf checkdocs = targets=%v server=%v open=%v", leafTargets, leafServer, leafOpen)
+	}
+
+	openTargets, openServer, fellOpen2 := expandReverseDepPackages([]string{"internal/linuxonly"}, nil, graph)
+	if !fellOpen2 || !openServer || strings.Join(openTargets, ",") != "./..." {
+		t.Fatalf("missing pkg should fail open: targets=%v server=%v open=%v", openTargets, openServer, fellOpen2)
+	}
+}
+
+func TestParseGitNameStatusAndCleanGitEnv(t *testing.T) {
+	files, delGo := parseGitNameStatus("M\tinternal/ui/app.go\nD\tinternal/ui/old.go\nR100\ta/x.go\tb/x.go\n")
+	if !delGo || len(files) != 4 {
+		t.Fatalf("parseGitNameStatus = files=%v delGo=%v", files, delGo)
+	}
+	cleaned := cleanGitEnv([]string{"PATH=/bin", "GIT_DIR=/tmp/.git", "git_work_tree=/tmp", "TRACE_QUIET=1"})
+	if strings.Join(cleaned, ",") != "PATH=/bin,TRACE_QUIET=1" {
+		t.Fatalf("cleanGitEnv = %v", cleaned)
+	}
+}

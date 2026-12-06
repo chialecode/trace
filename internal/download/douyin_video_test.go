@@ -11,6 +11,7 @@ import (
 )
 
 func TestDouyinOriginalPreProbeReusesResolvedCDNURLAndFallsBack(t *testing.T) {
+	t.Parallel()
 	origVideo := buildProgressiveWithoutElst(t, true, false, 96*1024)
 	fallbackVideo := buildProgressiveWithoutElst(t, true, false, 16*1024)
 	coverJPEG := buildSynthJPEG(t, 32, 32)
