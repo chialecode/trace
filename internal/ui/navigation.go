@@ -151,6 +151,7 @@ func (a *App) closeAllModalsAndOverlays() {
 	a.closeLivePreview()
 	a.stopBGM()
 	a.ImportSubModalOpen = false
+	a.clearImportFollowingsState("")
 	a.ConfirmLogoutOpen = false
 	a.Remote.ConfirmPushXOpen = false
 	a.Mobile.PairDialogOpen = false
@@ -177,7 +178,10 @@ func (a *App) closeAllModalsAndOverlays() {
 }
 
 func (a *App) handleSiteAccountLoss(evSite, kind string) {
-	if a.ImportSubModalOpen && (evSite == normalizeSiteIDUI(a.ImportSite) || evSite == "") {
+	if evSite == "" || evSite == normalizeImportSite(a.ImportSite) {
+		a.clearImportFollowingsState(evSite)
+	}
+	if a.ImportSubModalOpen && (evSite == normalizeImportSite(a.ImportSite) || evSite == "") {
 		a.ImportSubModalOpen = false
 	}
 	if !a.backend.HasAnyLogin() {

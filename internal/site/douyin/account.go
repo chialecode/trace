@@ -100,14 +100,30 @@ func (c *Client) Followings(ctx context.Context, selfSecUID, maxTime string) (*F
 		return nil, err
 	}
 	var rawList json.RawMessage
+	hasListKey := false
 	for _, key := range []string{"followings", "follow_list", "user_list"} {
-		if v, ok := top[key]; ok && !isJSONNull(v) {
-			rawList = v
-			break
+		if v, ok := top[key]; ok {
+			hasListKey = true
+			if !isJSONNull(v) {
+				rawList = v
+				break
+			}
 		}
 	}
 	rawHasMore, hasMoreKey := top["has_more"]
-	if rawList == nil || !hasMoreKey {
+	if !hasListKey || !hasMoreKey {
+		return nil, c.shellError(ctx, ep)
+	}
+	hasMore := parseJSONBoolOrInt(rawHasMore)
+	if rawList == nil {
+		if maxTime != "" && maxTime != "0" && !hasMore {
+			return &FollowingPage{
+				Users:       []FollowingUser{},
+				NextMaxTime: rawNumberOrString(top["min_time"]),
+				HasMore:     false,
+				Total:       int(parseJSONInt(top["total"])),
+			}, nil
+		}
 		return nil, c.shellError(ctx, ep)
 	}
 	var users []rawDouyinAuthor
@@ -115,7 +131,7 @@ func (c *Client) Followings(ctx context.Context, selfSecUID, maxTime string) (*F
 		return nil, schemaErr(ep, "抖音关注列表结构异常", err)
 	}
 	page := &FollowingPage{
-		HasMore:     parseJSONBoolOrInt(rawHasMore),
+		HasMore:     hasMore,
 		NextMaxTime: rawNumberOrString(top["min_time"]),
 		Total:       int(parseJSONInt(top["total"])),
 		Users:       make([]FollowingUser, 0, len(users)),
