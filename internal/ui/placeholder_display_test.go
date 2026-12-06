@@ -9,7 +9,6 @@ import (
 )
 
 func TestBuildFeedPostCardSuppressesSyntheticPlaceholderTitlesAndLegacyText(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -118,7 +117,6 @@ func TestBuildFeedPostCardSuppressesSyntheticPlaceholderTitlesAndLegacyText(t *t
 }
 
 func TestXOfflineItemBodyTextSuppressesSyntheticPlaceholder(t *testing.T) {
-	t.Parallel()
 	const id = "1000000000000009410"
 
 	if got := xOfflineItemBodyText(library.ItemMetadata{

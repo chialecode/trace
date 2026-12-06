@@ -11,7 +11,6 @@ import (
 )
 
 func TestFormatAccountVerifiedTime(t *testing.T) {
-	t.Parallel()
 	loc := time.FixedZone("CST", 8*3600)
 	now := time.Date(2026, 11, 28, 15, 30, 0, 0, loc)
 

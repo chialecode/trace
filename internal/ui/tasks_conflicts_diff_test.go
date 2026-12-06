@@ -33,7 +33,6 @@ func (s *conflictDiffStub) InspectCacheConflictDiff(_ context.Context, _ string)
 }
 
 func TestTasksConflictsDiffModalHighlightsTextAndAlignsMediaSideBySide(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -218,7 +217,6 @@ func TestTasksConflictsDiffModalHighlightsTextAndAlignsMediaSideBySide(t *testin
 }
 
 func TestTasksConflictsDiffModalEscapeClosesTopMediaOverlayFirst(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -319,7 +317,6 @@ func TestTasksConflictsDiffModalEscapeClosesTopMediaOverlayFirst(t *testing.T) {
 }
 
 func TestTasksConflictsDiffModalRendersClickableLinksAndAsymmetry(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 

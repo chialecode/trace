@@ -22,7 +22,6 @@ func (b *refreshReportBackend) RefreshLibrary() (library.RebuildReport, error) {
 // The media library's "刷新" rescans the folders and lists what was deleted
 // outside TRACE: removed items with their folder, missing files by name.
 func TestLibraryRefreshListsDeletedFiles(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 1)

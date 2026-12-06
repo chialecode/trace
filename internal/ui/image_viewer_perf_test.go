@@ -154,7 +154,6 @@ func waitForPostedUntil(t *testing.T, posted <-chan func(), cond func() bool, de
 }
 
 func TestImageViewerOpensCurrentSlideFirstWithoutUIThreadMediaPathStorm(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	saved, rels := seedMultiImageSavedItem(t, app, "01", 10, 48, 36)
@@ -255,7 +254,6 @@ func TestImageViewerOpensCurrentSlideFirstWithoutUIThreadMediaPathStorm(t *testi
 }
 
 func TestImageViewerInstantPreviewBitmapAndSpinner(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	saved, rels := seedMultiImageSavedItem(t, app, "02", 2, 64, 48)
@@ -309,7 +307,6 @@ func TestImageViewerInstantPreviewBitmapAndSpinner(t *testing.T) {
 }
 
 func TestImageViewerOfflineViewingWithoutLogin(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if app.backend.HasAnyLogin() {
@@ -337,7 +334,6 @@ func TestImageViewerOfflineViewingWithoutLogin(t *testing.T) {
 }
 
 func TestImageViewerFitCapAndZoomFullResUpgrade(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	// 2800x40 exceeds viewerFitMaxEdge (2560) while keeping synthetic PNG decode fast even under -race.
@@ -388,7 +384,6 @@ func TestImageViewerFitCapAndZoomFullResUpgrade(t *testing.T) {
 }
 
 func TestImageViewerSlidingWindowEvictionAndReopenCache(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	saved, rels := seedMultiImageSavedItem(t, app, "05", 10, 40, 30)
@@ -459,7 +454,6 @@ drained:
 }
 
 func TestNotePagesGridUsesGridThumbEdgeForMultiImage(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	savedOne, _ := seedMultiImageSavedItem(t, app, "06", 1, 600, 600)

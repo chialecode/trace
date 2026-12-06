@@ -201,7 +201,6 @@ func (s *manualTaskBackendStub) removeLocked(taskID string) {
 }
 
 func TestTasksAttentionHeaderBatchCountsAndKeepLocalAllDegraded(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -309,7 +308,6 @@ func TestTasksAttentionHeaderBatchCountsAndKeepLocalAllDegraded(t *testing.T) {
 }
 
 func TestTasksManualCardActionsDetailsAndMenus(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -636,7 +634,6 @@ func TestTasksManualCardActionsDetailsAndMenus(t *testing.T) {
 }
 
 func TestOfflineDetailQuietIgnoredMissingAndSkipAutoRecheckNotice(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -906,7 +903,6 @@ func TestOfflineDetailQuietIgnoredMissingAndSkipAutoRecheckNotice(t *testing.T) 
 }
 
 func TestTasksCachedNonDegradedFailedCardActionsAndParseLink(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -979,7 +975,6 @@ func TestTasksCachedNonDegradedFailedCardActionsAndParseLink(t *testing.T) {
 }
 
 func TestTasksManualHandlingZeroOverflowAt720_1000_1280(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 

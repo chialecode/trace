@@ -48,7 +48,6 @@ func assertNoHorizontalOverflow(t *testing.T, tt *ui.Tester, width int, labels [
 }
 
 func TestNewSubscriptionEntryPointsDefaultFullArchiveAndPresetSelection(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -238,7 +237,6 @@ func TestNewSubscriptionEntryPointsDefaultFullArchiveAndPresetSelection(t *testi
 }
 
 func TestSubscriptionDetailPresetDropdownDependencyWarningAndEmptyStates(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -410,7 +408,6 @@ func TestSubscriptionDetailPresetDropdownDependencyWarningAndEmptyStates(t *test
 }
 
 func TestFirstCheckBaselineFeedbackMessages(t *testing.T) {
-	t.Parallel()
 	// 1. Pure first-check baseline initialization: NEVER say "新增 0 条动态".
 	pure := checkSummaryMessage(subscription.CheckSummary{
 		TotalCreators:       3,
@@ -471,7 +468,6 @@ func TestFirstCheckBaselineFeedbackMessages(t *testing.T) {
 }
 
 func TestSettingsSubscriptionRemovedGlobalToggleQuickPresetsAndResponsiveWidths(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 

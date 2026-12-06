@@ -28,7 +28,6 @@ func (b *noNetworkTextHistoryBackend) FetchImage(context.Context, string) ([]byt
 }
 
 func TestOfflineDetailMoreMenuAndTextHistoryDialog(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)

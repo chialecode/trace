@@ -143,7 +143,6 @@ func (s *videoPreviewStub) CacheXPost(_ context.Context, statusID string, _ *lib
 }
 
 func TestDouyinUncachedVideoCoverClickOpensPreviewAndCachesToLibrary(t *testing.T) {
-	t.Parallel()
 	app, stub, posted, cleanup := newVideoPreviewHarness(t)
 	defer cleanup()
 
@@ -254,7 +253,6 @@ func TestDouyinUncachedVideoCoverClickOpensPreviewAndCachesToLibrary(t *testing.
 }
 
 func TestWeiboAndXUncachedVideoPreviewCacheCTAAndHLSExclusion(t *testing.T) {
-	t.Parallel()
 	app, stub, posted, cleanup := newVideoPreviewHarness(t)
 	defer cleanup()
 
@@ -414,7 +412,6 @@ func TestWeiboAndXUncachedVideoPreviewCacheCTAAndHLSExclusion(t *testing.T) {
 }
 
 func TestPlayerOverlayPreviewResetOfflineLibraryAndResponsiveWidths(t *testing.T) {
-	t.Parallel()
 	app, stub, posted, cleanup := newVideoPreviewHarness(t)
 	defer cleanup()
 
@@ -560,7 +557,6 @@ func TestPlayerOverlayPreviewResetOfflineLibraryAndResponsiveWidths(t *testing.T
 }
 
 func TestPlayerOverlayPreviewCacheFailureShowsErrorAndAllowsRetry(t *testing.T) {
-	t.Parallel()
 	app, stub, posted, cleanup := newVideoPreviewHarness(t)
 	defer cleanup()
 
@@ -673,7 +669,6 @@ func TestPlayerOverlayPreviewCacheFailureShowsErrorAndAllowsRetry(t *testing.T) 
 }
 
 func TestPlayerOverlayPreviewCancelsInFlightStageOnCloseAndSwitch(t *testing.T) {
-	t.Parallel()
 	app, stub, posted, cleanup := newVideoPreviewHarness(t)
 	defer cleanup()
 
@@ -734,7 +729,6 @@ func TestPlayerOverlayPreviewCancelsInFlightStageOnCloseAndSwitch(t *testing.T) 
 }
 
 func TestPlayerOverlayPreviewErrorRendersWithoutDecoder(t *testing.T) {
-	t.Parallel()
 	app, _, posted, cleanup := newVideoPreviewHarness(t)
 	defer cleanup()
 

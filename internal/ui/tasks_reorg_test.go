@@ -15,7 +15,6 @@ import (
 )
 
 func TestTasksSectionLegacyNormalization(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -54,7 +53,6 @@ func TestTasksSectionLegacyNormalization(t *testing.T) {
 }
 
 func TestTasksFourSectionsCountsAttentionAggregationAndResponsiveOverflow(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -378,7 +376,6 @@ func TestTasksFourSectionsCountsAttentionAggregationAndResponsiveOverflow(t *tes
 }
 
 func TestSubscriptionsSidebarAndNarrowCheckPlanNavigation(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -463,7 +460,6 @@ func TestSubscriptionsSidebarAndNarrowCheckPlanNavigation(t *testing.T) {
 }
 
 func TestTasksInProgressAndAttentionStrictMutualExclusionAndEmptyJump(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -620,7 +616,6 @@ func TestTasksInProgressAndAttentionStrictMutualExclusionAndEmptyJump(t *testing
 }
 
 func TestTasksAttentionCategorySubTabsAutoLandingScrollIsolationAndEmptyJumps(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 

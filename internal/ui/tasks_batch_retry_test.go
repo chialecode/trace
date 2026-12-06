@@ -61,7 +61,6 @@ func (b *batchRetryBackendStub) LogUserError(err error) {
 }
 
 func TestTasksBatchRetryCountVisibilityAndNarrowLayout(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -136,7 +135,6 @@ func TestTasksBatchRetryCountVisibilityAndNarrowLayout(t *testing.T) {
 }
 
 func TestTasksBatchRetryClickFeedbackAndErrors(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 

@@ -557,7 +557,6 @@ func buildTestPNGBytes() []byte {
 // paste-Cookie-only Douyin form, immediate input clearing before async completion,
 // three distinct failure messages without echoing input, and Douyin-only app entry.
 func TestDouyinLoginCookieClearAndThreeFailureModes(t *testing.T) {
-	t.Parallel()
 	app, stub, _, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 
@@ -669,7 +668,6 @@ func TestDouyinLoginCookieClearAndThreeFailureModes(t *testing.T) {
 }
 
 func TestLoginErrorMessagePreservesCookieLimitMessages(t *testing.T) {
-	t.Parallel()
 	cases := []struct {
 		name string
 		fn   func(error) string
@@ -724,7 +722,6 @@ func TestLoginErrorMessagePreservesCookieLimitMessages(t *testing.T) {
 // single-site vs dual-site expiry routing, /settings account two-group layout & per-site logout,
 // per-site scheduler backoff display, and Bilibili-only followings import gate.
 func TestPerSiteAuthRoutingExpirySettingsAndSubscriptionImport(t *testing.T) {
-	t.Parallel()
 	app, stub, _, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 
@@ -930,7 +927,6 @@ func TestPerSiteAuthRoutingExpirySettingsAndSubscriptionImport(t *testing.T) {
 // for Douyin targets + unsupported links (0 requests) and /douyin/user pagination, dedup,
 // page-2 empty-shell "登录已失效", retryable risk_control error, and private account state.
 func TestDouyinParseDispatchAndUserPagePaginationExpiredRetryPrivate(t *testing.T) {
-	t.Parallel()
 	app, stub, _, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 
@@ -1410,7 +1406,6 @@ func TestDouyinWorkVideoNoteBGMAndViewerInlinePlayback(t *testing.T) {
 // 3-segment site filters with ui-state.json persistence, Douyin subscription account preview,
 // all 6 required small-text site badge locations, and ZERO site badges on subscription grid avatars.
 func TestSiteFiltersPersistenceAndSixSiteBadges(t *testing.T) {
-	t.Parallel()
 	app, stub, _, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 
@@ -1642,7 +1637,6 @@ func TestSiteFiltersPersistenceAndSixSiteBadges(t *testing.T) {
 }
 
 func TestDouyinWorkDetailPreservesUserContextForCoCreationCache(t *testing.T) {
-	t.Parallel()
 	app, stub, _, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 
@@ -1717,7 +1711,6 @@ func TestDouyinWorkDetailPreservesUserContextForCoCreationCache(t *testing.T) {
 }
 
 func TestTasksDownloadsLongTitleAndPartialReasonDoNotClip(t *testing.T) {
-	t.Parallel()
 	app, stub, _, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 

@@ -168,7 +168,6 @@ func (f *fakeCompanionAPI) ResetIdentity() error {
 }
 
 func TestMobileSettingsTogglePortPairingAndDevices(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	fake := newFakeCompanionAPI()
@@ -323,7 +322,6 @@ func TestMobileSettingsTogglePortPairingAndDevices(t *testing.T) {
 }
 
 func TestMobileFeedSeenEventSyncsDesktopHomeBaseline(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {

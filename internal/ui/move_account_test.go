@@ -106,7 +106,6 @@ func newMoveTestEnv(t *testing.T) (*App, *service.Backend, *atomic.Int32, func()
 }
 
 func TestMoveAccountFromSubscriptionDetailAllThreeSitesZeroNetwork(t *testing.T) {
-	t.Parallel()
 	app, raw, siteHTTP, cleanup := newMoveTestEnv(t)
 	defer cleanup()
 
@@ -308,7 +307,6 @@ func TestMoveAccountFromSubscriptionDetailAllThreeSitesZeroNetwork(t *testing.T)
 }
 
 func TestMoveAccountFromAllAccountsAndEmptyOtherSubsAndErrorHandling(t *testing.T) {
-	t.Parallel()
 	app, raw, siteHTTP, cleanup := newMoveTestEnv(t)
 	defer cleanup()
 

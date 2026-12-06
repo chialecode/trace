@@ -131,7 +131,6 @@ func assertColorClose(t *testing.T, label string, got, want color.RGBA) {
 }
 
 func TestDouyinCollabAvatarUsesCachedViaAccountOnHomeAndSubDetail(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	raw := app.backend.(*service.Backend)
@@ -306,7 +305,6 @@ func TestDouyinCollabAvatarUsesCachedViaAccountOnHomeAndSubDetail(t *testing.T) 
 }
 
 func TestBilibiliCollabLegacyMidSubscriptionMatchesViaAndRendersViaAvatar(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	raw := app.backend.(*service.Backend)
@@ -398,7 +396,6 @@ func TestBilibiliCollabLegacyMidSubscriptionMatchesViaAndRendersViaAvatar(t *tes
 }
 
 func TestCollabAvatarMultiAccountFallbackAndUnsubscribedClickAndWeiboFastRetweet(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	raw := app.backend.(*service.Backend)
@@ -525,7 +522,6 @@ func TestCollabAvatarMultiAccountFallbackAndUnsubscribedClickAndWeiboFastRetweet
 }
 
 func TestCollabAvatarAsyncDecodeDoesNotPrematurelyFallbackOrFetchRemote(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	raw := app.backend.(*service.Backend)

@@ -74,7 +74,6 @@ func (u *stubNotificationUpdater) Restart() {
 func (u *stubNotificationUpdater) PrefsChanged() {}
 
 func TestFloatingNotificationsDoNotShiftPageLayout(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -179,7 +178,6 @@ func TestFloatingNotificationsDoNotShiftPageLayout(t *testing.T) {
 }
 
 func TestFloatingNotificationsOverlayStackDismissOneByOneAndPassThrough(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -360,7 +358,6 @@ func TestFloatingNotificationsOverlayStackDismissOneByOneAndPassThrough(t *testi
 }
 
 func TestFloatingNotificationsSurviveNavigationAndDetailOpen(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -405,7 +402,6 @@ func TestFloatingNotificationsSurviveNavigationAndDetailOpen(t *testing.T) {
 }
 
 func TestFloatingNotificationsRestartConfirmAboveMediaOverlay(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -453,7 +449,6 @@ func TestFloatingNotificationsRestartConfirmAboveMediaOverlay(t *testing.T) {
 }
 
 func TestFloatingNotificationsInlineErrorNoReboundAndDistinctErrorVisible(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -543,7 +538,6 @@ func TestFloatingNotificationsInlineErrorNoReboundAndDistinctErrorVisible(t *tes
 }
 
 func TestFloatingNotificationsScreenReaderSingleCleanAnnouncement(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -601,7 +595,6 @@ func TestFloatingNotificationsScreenReaderSingleCleanAnnouncement(t *testing.T) 
 }
 
 func TestFloatingNotificationsNeverAutoDismiss(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -635,7 +628,6 @@ func TestFloatingNotificationsNeverAutoDismiss(t *testing.T) {
 }
 
 func TestFloatingNotificationsBoundsLongNotesDedupeAndToastViewport(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {

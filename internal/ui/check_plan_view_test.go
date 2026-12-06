@@ -15,7 +15,6 @@ import (
 // says so, and a subscription that records broadcasts shows its live
 // checks too (DEC-059, moved from Tasks to Subscriptions in DEC-081).
 func TestSubscriptionsCheckPlanSection(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -125,7 +124,6 @@ func TestSubscriptionsCheckPlanSection(t *testing.T) {
 }
 
 func TestFormatPlanTime(t *testing.T) {
-	t.Parallel()
 	now := time.Date(2026, 11, 18, 20, 0, 0, 0, time.Local)
 	for raw, want := range map[string]string{
 		now.Add(time.Hour).UTC().Format(time.RFC3339):       "今天 21:00",
@@ -146,7 +144,6 @@ func TestFormatPlanTime(t *testing.T) {
 // the numbers of the chosen interval: a 3-minute round fits 30 Douyin
 // accounts at the 6-second gap; a 10-minute one, 100.
 func TestLiveCheckRulesInSettings(t *testing.T) {
-	t.Parallel()
 	if got := douyinLiveChecksPerRound(180); got != 30 {
 		t.Fatalf("3-minute round: %d accounts", got)
 	}

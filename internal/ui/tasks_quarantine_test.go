@@ -43,7 +43,6 @@ func (s *quarantineStubBackend) RevealQuarantineNoticeDir(id string) error {
 }
 
 func TestTasksAttentionQuarantineNoticesRenderDismissAndResponsiveLayout(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 

@@ -97,7 +97,6 @@ func scrollHomeTo(app *App, tt *ui.Tester, index int, extra float32) {
 // in view, a deleted post gives way to the nearest older one, and a
 // subscription's feed keeps no position.
 func TestHomeRestoresReadingPositionPerSiteFilter(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedMixedFeed(t, app, 90, 30)
@@ -331,7 +330,6 @@ func homeRowNames(app *App) string {
 // moves it among the read, and content cached during a stay adds a dot without
 // moving rows.
 func TestHomePanelSubscriptionsUnreadOrderAndDots(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	subs := homeSubsFixture(t, app)
@@ -396,7 +394,6 @@ func TestHomePanelSubscriptionsUnreadOrderAndDots(t *testing.T) {
 // First use shows no dots; with only the anchor, newer subscriptions are
 // unread; the Douyin filter lists and sorts by Douyin content only.
 func TestHomePanelFirstUseAnchorAndSiteFilter(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	homeSubsFixture(t, app)
@@ -439,7 +436,6 @@ func TestHomePanelFirstUseAnchorAndSiteFilter(t *testing.T) {
 // titles or status text; going live during a stay moves nothing; the narrow
 // window shows the avatar strip with "全部动态" first.
 func TestHomePanelLiveFirstNoTitlesAndNarrowStrip(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	subs := homeSubsFixture(t, app)
@@ -496,7 +492,6 @@ func TestHomePanelLiveFirstNoTitlesAndNarrowStrip(t *testing.T) {
 // A thousand subscriptions are virtualized and the panel does not read the
 // library while drawing.
 func TestHomePanelThousandSubscriptionsVirtualized(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 3)

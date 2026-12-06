@@ -19,7 +19,6 @@ import (
 )
 
 func TestDouyinZeroPostProfileShowsEmptyNotAuthExpired(t *testing.T) {
-	t.Parallel()
 	app, stub, _, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 
@@ -180,7 +179,6 @@ func (s *multiSiteNavStub) OpenLink(_ context.Context, rawInput string) (*servic
 }
 
 func TestSubscriptionDetailAccountNavigationBackPreservesSubAndTab(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	raw := app.backend.(*service.Backend)
@@ -321,7 +319,6 @@ func TestSubscriptionDetailAccountNavigationBackPreservesSubAndTab(t *testing.T)
 }
 
 func TestHomeHeaderRefreshIconSyncsDiskOffline(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	raw := app.backend.(*service.Backend)

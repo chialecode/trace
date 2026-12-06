@@ -87,7 +87,6 @@ func (b *spyBiliLiveDynamicBackend) counts() (started, stopped []int64) {
 }
 
 func TestBilibiliLiveDynamicOnlineCardMenuAndRecording(t *testing.T) {
-	t.Parallel()
 	app, desk, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -208,7 +207,6 @@ func TestBilibiliLiveDynamicOnlineCardMenuAndRecording(t *testing.T) {
 }
 
 func TestBilibiliLiveDynamicDetailOfflineShareAndForwardedOrigin(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -365,7 +363,6 @@ func TestBilibiliLiveDynamicDetailOfflineShareAndForwardedOrigin(t *testing.T) {
 }
 
 func TestCachedBilibiliLiveCardNeverShowsWeiboUnsupportedCopy(t *testing.T) {
-	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -456,7 +453,6 @@ func TestCachedBilibiliLiveCardNeverShowsWeiboUnsupportedCopy(t *testing.T) {
 }
 
 func TestBilibiliLiveDynamicShortRoomIDResolvesCanonicalStop(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 

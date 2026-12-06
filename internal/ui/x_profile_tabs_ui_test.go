@@ -11,7 +11,6 @@ import (
 )
 
 func TestXUserPageFourTabsLazyLoadPreserveStateAndMenuActions(t *testing.T) {
-	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -219,7 +218,6 @@ func TestXUserPageFourTabsLazyLoadPreserveStateAndMenuActions(t *testing.T) {
 }
 
 func TestXUserPageFourTabsNoHorizontalOverflowAt720_1000_1280(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newXUITestHarness(t)
 	defer cleanup()
 

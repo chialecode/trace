@@ -87,7 +87,6 @@ func (b *spyOfflineLibraryBackend) OpenDouyinUser(_ context.Context, _ string) (
 // while the context sidebar lists recent parses, opens on row click, deletes entry+thumbs,
 // and requires inline confirmation before clearing all.
 func TestParsePageCenteredInputAndHistorySidebar(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -219,7 +218,6 @@ func TestParsePageCenteredInputAndHistorySidebar(t *testing.T) {
 // RouteParse, RouteVideo, and RouteUser share the exact same recent-parse sidebar
 // and highlight the currently open entry.
 func TestVideoUserAndParseShareSameHistorySidebarWithActiveHighlight(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -274,7 +272,6 @@ func TestVideoUserAndParseShareSameHistorySidebarWithActiveHighlight(t *testing.
 // Library has no sort toggle, ignores legacy "cached_at" preference without error,
 // and orders items (including live recordings by start time) newest-first by publish time.
 func TestLibraryHasNoSortToggleAndIgnoresLegacyCachedAtSort(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -331,7 +328,6 @@ func TestLibraryHasNoSortToggleAndIgnoresLegacyCachedAtSort(t *testing.T) {
 // Every click path inside Library and RouteLibraryItem stays on library routes,
 // keeps "媒体库" highlighted in the rail, makes 0 site requests, and preserves filter & scroll on Back.
 func TestLibraryOfflineNavigationNeverLeavesLibraryOrRequestsSite(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -546,7 +542,6 @@ func TestLibraryOfflineNavigationNeverLeavesLibraryOrRequestsSite(t *testing.T) 
 // The icon rail "任务" badge counts ONLY queued and running download tasks,
 // never live recordings, waiting/running cache-queue items, or finished/paused tasks.
 func TestTasksBadgeCountsOnlyActiveDownloadTasks(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -577,7 +572,6 @@ func TestTasksBadgeCountsOnlyActiveDownloadTasks(t *testing.T) {
 // The live manager's room list also carries Douyin states. A Douyin recording
 // must show once, as Douyin, and never again as a Bilibili row.
 func TestDouyinRoomStateNotShownAsBilibiliRecording(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -702,7 +696,6 @@ func (s *tasksQueueAndLiveStub) StopLiveRecording(roomID int64) (live.RoomState,
 // deleting cached items, and narrow windows (<1000px) fall back to the top
 // segmented selector without overflow.
 func TestTasksSidebarSectionsAndCacheQueueDetail(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	posted := make(chan func(), 64)
@@ -944,7 +937,6 @@ func buildGrowingVideoPartChunks(t *testing.T, numChunks int) (initAndFirst []by
 // file grows, shows an honest message on unsupported streams, and immediately releases
 // file handles when leaving the view or stopping the recording so .part rename succeeds.
 func TestTasksLiveRecordingRealTimePreviewAndHandleRelease(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	posted := make(chan func(), 64)

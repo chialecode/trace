@@ -236,7 +236,6 @@ func newMineApp(t *testing.T) (*App, *mineStub, func()) {
 }
 
 func TestMineFoldedPanelAndFirstChoiceRequests(t *testing.T) {
-	t.Parallel()
 	app, stub, cleanup := newMineApp(t)
 	defer cleanup()
 	app.Navigate(RouteMine)
@@ -310,7 +309,6 @@ func TestMineFoldedPanelAndFirstChoiceRequests(t *testing.T) {
 }
 
 func TestMineScrollLoadsNextPageOnceAndKeepsPosition(t *testing.T) {
-	t.Parallel()
 	app, stub, cleanup := newMineApp(t)
 	defer cleanup()
 	app.Navigate(RouteMine)
@@ -390,7 +388,6 @@ func TestMineScrollLoadsNextPageOnceAndKeepsPosition(t *testing.T) {
 }
 
 func TestMineItemsOpenThroughOpenLink(t *testing.T) {
-	t.Parallel()
 	app, stub, cleanup := newMineApp(t)
 	defer cleanup()
 	app.Navigate(RouteMine)
@@ -454,7 +451,6 @@ func TestMineItemsOpenThroughOpenLink(t *testing.T) {
 }
 
 func TestMineErrorsEmptyAndSignOut(t *testing.T) {
-	t.Parallel()
 	app, stub, cleanup := newMineApp(t)
 	defer cleanup()
 	stub.errs["bilibili/toview/all/"] = &site.Error{Site: site.Bilibili, Kind: site.ErrKindRiskControl, Message: "请求触发风控拦截，已停止自动请求"}
@@ -507,7 +503,6 @@ func TestMineErrorsEmptyAndSignOut(t *testing.T) {
 }
 
 func TestMineNarrowWindowChooserAndBack(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newMineApp(t)
 	defer cleanup()
 	app.Navigate(RouteMine)
@@ -545,7 +540,6 @@ func TestMineNarrowWindowChooserAndBack(t *testing.T) {
 }
 
 func TestMineHistoryDateGroups(t *testing.T) {
-	t.Parallel()
 	now := time.Date(2026, 11, 14, 15, 0, 0, 0, time.Local)
 	at := func(d time.Duration) int64 { return now.Add(-d).Unix() }
 	items := []service.AccountItem{{ViewedAt: at(time.Hour)}, {ViewedAt: at(20 * time.Hour)}, {ViewedAt: at(4 * 24 * time.Hour)}, {ViewedAt: at(5 * 24 * time.Hour)}}
@@ -563,7 +557,6 @@ func TestMineHistoryDateGroups(t *testing.T) {
 // A function chosen while another function's folders are on the way must not
 // drop those folders: coming back shows them without asking the site again.
 func TestMineFoldersSurviveChoosingAnotherFunction(t *testing.T) {
-	t.Parallel()
 	app, stub, cleanup := newMineApp(t)
 	defer cleanup()
 	app.Navigate(RouteMine)
@@ -605,7 +598,6 @@ func TestMineFoldersSurviveChoosingAnotherFunction(t *testing.T) {
 
 // A Douyin work TRACE cannot open is a grey card: no open button, no 缓存.
 func TestMineUnsupportedDouyinWorkIsNotClickable(t *testing.T) {
-	t.Parallel()
 	app, stub, cleanup := newMineApp(t)
 	defer cleanup()
 	stub.logged["douyin"] = true
@@ -635,7 +627,6 @@ func TestMineUnsupportedDouyinWorkIsNotClickable(t *testing.T) {
 }
 
 func TestMineWeiboFavoritesPostAndRetweetMediaViewerAndNavigation(t *testing.T) {
-	t.Parallel()
 	app, stub, cleanup := newMineApp(t)
 	defer cleanup()
 	stub.logged["weibo"] = true
@@ -803,7 +794,6 @@ func mineDouyinWorks(prefix string, n int) []service.AccountItem {
 }
 
 func TestMineDouyinWatchHistoryGridPaginationDetailBackAndSignOut(t *testing.T) {
-	t.Parallel()
 	app, stub, cleanup := newMineApp(t)
 	defer cleanup()
 	stub.logged["douyin"] = true
@@ -948,7 +938,6 @@ func TestMineDouyinWatchHistoryGridPaginationDetailBackAndSignOut(t *testing.T) 
 }
 
 func TestMineSameAccountReloginClearsFailedListsAndAutoReloadsActiveView(t *testing.T) {
-	t.Parallel()
 	app, stub, cleanup := newMineApp(t)
 	defer cleanup()
 	stub.mu.Lock()

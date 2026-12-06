@@ -111,7 +111,6 @@ func seedWeiboDualSavedItem(t *testing.T, app *App) library.ItemMetadata {
 }
 
 func TestWeiboWatermarkViewerFallbackOn404HTMLAndCorruptImage(t *testing.T) {
-	t.Parallel()
 	validPNG := makeValidPNGBytes(t, 20, 20)
 
 	cases := []struct {
@@ -200,7 +199,6 @@ func TestWeiboWatermarkViewerFallbackOn404HTMLAndCorruptImage(t *testing.T) {
 }
 
 func TestDownloadSettingsWeiboWatermarkTogglePersists(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -232,7 +230,6 @@ func TestDownloadSettingsWeiboWatermarkTogglePersists(t *testing.T) {
 }
 
 func TestLibraryGridDoesNotDuplicateWeiboNoWatermarkCompanion(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -256,7 +253,6 @@ func TestLibraryGridDoesNotDuplicateWeiboNoWatermarkCompanion(t *testing.T) {
 }
 
 func TestWeiboImageViewerToggleOriginalAndNoWatermark(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {

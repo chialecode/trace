@@ -133,7 +133,6 @@ func (s *fourSiteAccountNavStub) OpenLink(_ context.Context, rawInput string) (*
 }
 
 func TestSubscriptionContentAccountFilterAndDirectProfileNavigation(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	raw := app.backend.(*service.Backend)
@@ -501,7 +500,6 @@ func TestSubscriptionContentAccountFilterAndDirectProfileNavigation(t *testing.T
 }
 
 func TestSubscriptionContentAccountBarResponsiveZeroOverflow(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	raw := app.backend.(*service.Backend)

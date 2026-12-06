@@ -22,7 +22,6 @@ import (
 )
 
 func TestJumpURLBuildersAndValidation(t *testing.T) {
-	t.Parallel()
 	if u, ok := bilibiliSpaceURL(20001); !ok || u != "https://space.bilibili.com/20001" {
 		t.Fatalf("bilibiliSpaceURL(20001) = (%q, %v)", u, ok)
 	}
@@ -77,7 +76,6 @@ func TestJumpURLBuildersAndValidation(t *testing.T) {
 }
 
 func TestNoDirectOpenExternalURLOutsideRichTextHelper(t *testing.T) {
-	t.Parallel()
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatalf("ReadDir: %v", err)
@@ -108,7 +106,6 @@ func TestNoDirectOpenExternalURLOutsideRichTextHelper(t *testing.T) {
 }
 
 func TestBilibiliOriginAuthorStaffLiveBannerAndOfflineJumps(t *testing.T) {
-	t.Parallel()
 	app, desk, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -287,7 +284,6 @@ func TestBilibiliOriginAuthorStaffLiveBannerAndOfflineJumps(t *testing.T) {
 }
 
 func TestDouyinMusicOfflineAuthorLiveRoomAndUserLiveBannerJumps(t *testing.T) {
-	t.Parallel()
 	app, stub, _, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 	desk := stub.raw.Desktop().(*service.MockDesktop)
@@ -402,7 +398,6 @@ func TestDouyinMusicOfflineAuthorLiveRoomAndUserLiveBannerJumps(t *testing.T) {
 }
 
 func TestWeiboStandaloneAuthorAndOfflineDetailJumps(t *testing.T) {
-	t.Parallel()
 	app, stub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 	desk := stub.raw.Desktop().(*service.MockDesktop)
@@ -495,7 +490,6 @@ func TestWeiboStandaloneAuthorAndOfflineDetailJumps(t *testing.T) {
 }
 
 func TestXOriginReplyArticlePollHLSAndMineOriginJumps(t *testing.T) {
-	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 	desk := stub.raw.Desktop().(*service.MockDesktop)
@@ -748,7 +742,6 @@ func TestXOriginReplyArticlePollHLSAndMineOriginJumps(t *testing.T) {
 }
 
 func TestHardenedExternalJumpRejectsUnsafeURLsAcrossViews(t *testing.T) {
-	t.Parallel()
 	app, desk, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -795,7 +788,6 @@ func TestHardenedExternalJumpRejectsUnsafeURLsAcrossViews(t *testing.T) {
 }
 
 func TestHomeFeedAndOnlinePostCardOriginReplyMusicJumps(t *testing.T) {
-	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 	desk := stub.raw.Desktop().(*service.MockDesktop)

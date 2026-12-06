@@ -197,7 +197,6 @@ func (s *featuresAuditStub) States(keys []string) map[string]library.DotState {
 }
 
 func TestLivePreviewDecoderClosedOnAppCloseAndIsActiveStopsWhenBackendDrops(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -263,7 +262,6 @@ func TestLivePreviewDecoderClosedOnAppCloseAndIsActiveStopsWhenBackendDrops(t *t
 }
 
 func TestLibraryCoverlessVideoTileDoesNotReadMP4AsImage(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -327,7 +325,6 @@ func TestLibraryCoverlessVideoTileDoesNotReadMP4AsImage(t *testing.T) {
 }
 
 func TestUpgradeCandidateAsyncReportsErrorAndRemovesOnSuccess(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -378,7 +375,6 @@ func TestUpgradeCandidateAsyncReportsErrorAndRemovesOnSuccess(t *testing.T) {
 }
 
 func TestCacheDouyinWorkAsyncUsesAppContext(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -405,7 +401,6 @@ func TestCacheDouyinWorkAsyncUsesAppContext(t *testing.T) {
 }
 
 func TestMineClearSiteRemovesOrphanFolderSelectionHandlesEmptySiteAndNewAccountFolders(t *testing.T) {
-	t.Parallel()
 	app, stub, cleanup := newMineApp(t)
 	defer cleanup()
 
@@ -473,7 +468,6 @@ func TestMineClearSiteRemovesOrphanFolderSelectionHandlesEmptySiteAndNewAccountF
 }
 
 func TestSubscriptionGridColsMonotonicAcrossWidths(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -496,7 +490,6 @@ func TestSubscriptionGridColsMonotonicAcrossWidths(t *testing.T) {
 }
 
 func TestMultiAccountSubscriptionLivePriorityAndGridBadge(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -538,7 +531,6 @@ func TestMultiAccountSubscriptionLivePriorityAndGridBadge(t *testing.T) {
 }
 
 func TestDouyinLiveRefreshErrorDoesNotStopBilibiliVisibleLive(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -562,7 +554,6 @@ func TestDouyinLiveRefreshErrorDoesNotStopBilibiliVisibleLive(t *testing.T) {
 }
 
 func TestSubscriptionDeleteFailureKeepsDetailAndMoveFailureRollsBack(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -620,7 +611,6 @@ func TestSubscriptionDeleteFailureKeepsDetailAndMoveFailureRollsBack(t *testing.
 }
 
 func TestCacheAllHasMoreWhenPageOneErroredAndPerUserPendingKey(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -652,7 +642,6 @@ func TestCacheAllHasMoreWhenPageOneErroredAndPerUserPendingKey(t *testing.T) {
 }
 
 func TestLiveIncidentsDismissRollbackClearPreservesDouyinAndMemoizedSessions(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -698,7 +687,6 @@ func TestLiveIncidentsDismissRollbackClearPreservesDouyinAndMemoizedSessions(t *
 }
 
 func TestCloseLivePreviewForKeyMatchesBilibiliRoomIDAndPreservesMuteOnRotate(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -751,7 +739,6 @@ func TestCloseLivePreviewForKeyMatchesBilibiliRoomIDAndPreservesMuteOnRotate(t *
 }
 
 func TestFormatPlanTimeDSTAndEarliestMixedOffset(t *testing.T) {
-	t.Parallel()
 	// 23-hour spring-forward boundary simulation: local calendar day delta must still be "明天".
 	// Even with standard local zone, 23 hours across midnight is the next calendar day.
 	now := time.Date(2026, 3, 8, 2, 30, 0, 0, time.Local)
@@ -772,7 +759,6 @@ func TestFormatPlanTimeDSTAndEarliestMixedOffset(t *testing.T) {
 }
 
 func TestSubscribeAsNewClampsLongAccountName(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -793,7 +779,6 @@ func TestSubscribeAsNewClampsLongAccountName(t *testing.T) {
 }
 
 func TestDouyinWorkDetailShowsActiveDownloadDotAndDisablesButton(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -833,7 +818,6 @@ func TestDouyinWorkDetailShowsActiveDownloadDotAndDisablesButton(t *testing.T) {
 }
 
 func TestFeatureStateCachesInvalidateOnMiddleElementMutation(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)

@@ -33,7 +33,6 @@ func (s *libraryReadCounter) GetLibraryItemMetaOnly(key string) (library.ItemMet
 // long scrolling) must not read the library on every frame: that made it
 // stutter (2026-11-15 feedback). A state change re-reads only what is shown.
 func TestDouyinWorkGridDoesNotReadTheLibraryEachFrame(t *testing.T) {
-	t.Parallel()
 	app, stub, _, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 	counter := &libraryReadCounter{douyinStubBackend: stub}

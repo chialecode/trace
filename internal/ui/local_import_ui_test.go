@@ -120,7 +120,6 @@ func waitLocalImportJobStatus(t *testing.T, app *App, drain func(), jobID, want 
 }
 
 func TestLocalImportedItemUICompatibility(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -266,7 +265,6 @@ func TestLocalImportedItemUICompatibility(t *testing.T) {
 }
 
 func TestLocalImportModalEndToEndAndPendingAutoCache(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -488,7 +486,6 @@ func TestLocalImportModalEndToEndAndPendingAutoCache(t *testing.T) {
 }
 
 func TestLocalImportSubscriptionFilterScopedSelectionAndExpandableAuthors(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -706,7 +703,6 @@ func TestLocalImportSubscriptionFilterScopedSelectionAndExpandableAuthors(t *tes
 }
 
 func TestLocalImportAuthorUIDOverrideAndPossibleDuplicateUI(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -882,7 +878,6 @@ func TestLocalImportAuthorUIDOverrideAndPossibleDuplicateUI(t *testing.T) {
 }
 
 func TestTransferImportUnrecognizedCrossHintToLocalImport(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 

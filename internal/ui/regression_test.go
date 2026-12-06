@@ -29,7 +29,6 @@ import (
 )
 
 func TestOriginalImageAndMissingMediaNeverUseSyntheticFallback(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -66,7 +65,6 @@ func TestOriginalImageAndMissingMediaNeverUseSyntheticFallback(t *testing.T) {
 }
 
 func TestAuthGuardAndNamedMultiAccountSubscriptionUI(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if app.CurrentRoute != RouteLogin {
@@ -104,7 +102,6 @@ func TestAuthGuardAndNamedMultiAccountSubscriptionUI(t *testing.T) {
 }
 
 func TestRequestRunsOffWindowAndPublishesOnlyOnDispatcher(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	posted := make(chan func(), 1)
@@ -138,7 +135,6 @@ func TestRequestRunsOffWindowAndPublishesOnlyOnDispatcher(t *testing.T) {
 }
 
 func TestLateRequestErrorDoesNotChangeAnotherUserPage(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	posted, release := make(chan func(), 1), make(chan struct{})
@@ -172,7 +168,6 @@ func (b *failedImageBackend) FetchImage(context.Context, string) ([]byte, error)
 }
 
 func TestUnavailableThumbnailIsNotRetriedEveryFrame(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	backend := &failedImageBackend{BackendAPI: app.backend}
@@ -240,7 +235,6 @@ func seedUIFeed(t *testing.T, app *App, count int) {
 // for DEC-053 ①, which replaces "a new session opens at the newest post": a
 // new session opens where the timeline was read.
 func TestFeedProgressEventsKeepPositionAndRestartOpensAtNewest(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 80)
@@ -295,7 +289,6 @@ func TestFeedProgressEventsKeepPositionAndRestartOpensAtNewest(t *testing.T) {
 }
 
 func TestThumbnailCoverAndPlayOverlayShareFullArea(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	image := image.NewRGBA(image.Rect(0, 0, 4, 4))
@@ -320,7 +313,6 @@ func TestThumbnailCoverAndPlayOverlayShareFullArea(t *testing.T) {
 }
 
 func TestLoginModesAndLogoutConfirmation(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	tester := ui.NewTester(app.View, 1000, 860)
@@ -379,7 +371,6 @@ func (b *upgradeTestBackend) CheckUpgradeKeys(ctx context.Context, _ []string, _
 }
 
 func TestQualityCheckDistinguishesFailureFromCancellationAndCountsUpgrades(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	backend := &upgradeTestBackend{BackendAPI: app.backend, candidates: []library.ItemMetadata{{ItemKey: "fixture"}}, err: errors.New("synthetic network failure")}
@@ -397,7 +388,6 @@ func TestQualityCheckDistinguishesFailureFromCancellationAndCountsUpgrades(t *te
 }
 
 func TestCancelQualityCheckDoesNotRequestRemainingCandidates(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	backend := &upgradeTestBackend{BackendAPI: app.backend, candidates: []library.ItemMetadata{{ItemKey: "one"}, {ItemKey: "two"}, {ItemKey: "three"}}, started: make(chan struct{})}
@@ -425,7 +415,6 @@ func TestCancelQualityCheckDoesNotRequestRemainingCandidates(t *testing.T) {
 }
 
 func TestSubscriptionListVirtualizesAndSearchResetsScroll(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -467,7 +456,6 @@ func TestSubscriptionListVirtualizesAndSearchResetsScroll(t *testing.T) {
 // avatar grid and detail, the parse page status, the logs settings and the
 // confirmation before a failed task is removed.
 func TestSubscriptionGridParseStatusLogsAndTaskRemoval(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -657,7 +645,6 @@ func TestSubscriptionGridParseStatusLogsAndTaskRemoval(t *testing.T) {
 // text buttons, the row of updated accounts, the parse history menu and the
 // library tile menu (DEC-037).
 func TestHomePostsUpdatedRowParseHistoryAndLibraryMenus(t *testing.T) {
-	t.Parallel()
 	app, desk, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {

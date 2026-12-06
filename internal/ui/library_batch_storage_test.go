@@ -57,7 +57,6 @@ func seedLibraryBytesItem(t *testing.T, lib *library.Store, dir string, meta lib
 }
 
 func TestLibrarySidebarStorageUsageSortingFilteringAndOfflineZeroNetwork(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -173,7 +172,6 @@ func TestLibrarySidebarStorageUsageSortingFilteringAndOfflineZeroNetwork(t *test
 }
 
 func TestLibraryMultiSelectTileSyncBatchDeleteAndBatchExport(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)

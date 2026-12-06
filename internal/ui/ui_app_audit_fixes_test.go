@@ -208,7 +208,6 @@ func writeTinyPNG(t *testing.T, path string) {
 }
 
 func TestRemoteConnectClearsSecretsImmediatelyAndOnNavigate(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -258,7 +257,6 @@ func TestRemoteConnectClearsSecretsImmediatelyAndOnNavigate(t *testing.T) {
 }
 
 func TestRemoteRefreshNoSpinWhilePendingAndRespectsInterval(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -309,7 +307,6 @@ func TestRemoteRefreshNoSpinWhilePendingAndRespectsInterval(t *testing.T) {
 }
 
 func TestSubmitParseDroppedAfterNavigateAndAuthExpired(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -339,7 +336,6 @@ func TestSubmitParseDroppedAfterNavigateAndAuthExpired(t *testing.T) {
 }
 
 func TestRequestGuardedCleanupClosesDiscardedResourceOnCloseAndStale(t *testing.T) {
-	t.Parallel()
 	// 1. Stale current() triggers onDiscard.
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
@@ -394,7 +390,6 @@ func TestRequestGuardedCleanupClosesDiscardedResourceOnCloseAndStale(t *testing.
 }
 
 func TestAccountAvatarCachingNegativeMissPurgeAndBoundedRead(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -449,7 +444,6 @@ func TestAccountAvatarCachingNegativeMissPurgeAndBoundedRead(t *testing.T) {
 }
 
 func TestSettingsStorageShowsFullLibraryStatsAndRunsAsync(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -466,7 +460,6 @@ func TestSettingsStorageShowsFullLibraryStatsAndRunsAsync(t *testing.T) {
 }
 
 func TestStaleRemoteStatusAndSubImportPreviewDropped(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -509,7 +502,6 @@ func TestStaleRemoteStatusAndSubImportPreviewDropped(t *testing.T) {
 }
 
 func TestQRLoginCancelledWhenNavigatingAwayFromLogin(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -542,7 +534,6 @@ func TestQRLoginCancelledWhenNavigatingAwayFromLogin(t *testing.T) {
 }
 
 func TestHomeCrossSiteLiveSubscriptionStaysLiveUnderDouyinFilter(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -579,7 +570,6 @@ func TestHomeCrossSiteLiveSubscriptionStaysLiveUnderDouyinFilter(t *testing.T) {
 }
 
 func TestNetworkProxyCanBeClearedToEmptyAndIMEGuard(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -610,7 +600,6 @@ func TestNetworkProxyCanBeClearedToEmptyAndIMEGuard(t *testing.T) {
 }
 
 func TestAuthExpiredClosesAllModalsAndOverlays(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -648,7 +637,6 @@ func TestAuthExpiredClosesAllModalsAndOverlays(t *testing.T) {
 }
 
 func TestDrawStatusDotPausedVariantsRenderYellowPausedLabel(t *testing.T) {
-	t.Parallel()
 	for _, st := range []string{"paused", "paused_user", "paused_auth", "paused_network", "paused_space", "paused_412"} {
 		status := st
 		tt := ui.NewTester(func(c *ui.Context) {
@@ -665,7 +653,6 @@ func TestDrawStatusDotPausedVariantsRenderYellowPausedLabel(t *testing.T) {
 }
 
 func TestRefreshDataLoadsTransferJobs(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -685,7 +672,6 @@ func TestRefreshDataLoadsTransferJobs(t *testing.T) {
 }
 
 func TestSettingsDependentControlsDisabledAndUpdateButtonBusy(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -736,7 +722,6 @@ func TestSettingsDependentControlsDisabledAndUpdateButtonBusy(t *testing.T) {
 }
 
 func TestCheckAccountNowClearsCheckingAccountOnFailure(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -760,7 +745,6 @@ func TestCheckAccountNowClearsCheckingAccountOnFailure(t *testing.T) {
 }
 
 func TestImportConflictRowExplicitSkipOverridesAllConflicts(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -809,7 +793,6 @@ func TestImportConflictRowExplicitSkipOverridesAllConflicts(t *testing.T) {
 }
 
 func TestImageViewerSwitchPageResetsZoomAndPanAndNoZeroFallback(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -849,7 +832,6 @@ func TestImageViewerSwitchPageResetsZoomAndPanAndNoZeroFallback(t *testing.T) {
 }
 
 func TestNavigateClearsCurrentLibraryDetailOnNonDetailRoute(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -863,7 +845,6 @@ func TestNavigateClearsCurrentLibraryDetailOnNonDetailRoute(t *testing.T) {
 }
 
 func TestOwnerOfAccountInMemoryMatchesSubscriptions(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	app.Subscriptions = []subscription.Subscription{
@@ -899,7 +880,6 @@ func TestOwnerOfAccountInMemoryMatchesSubscriptions(t *testing.T) {
 }
 
 func TestQRButtonsDisableWhilePendingKeyMatches(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -946,7 +926,6 @@ func TestQRButtonsDisableWhilePendingKeyMatches(t *testing.T) {
 }
 
 func TestAccountAvatarAndHistoryThumbDecodeOffUIThread(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -990,7 +969,6 @@ func TestAccountAvatarAndHistoryThumbDecodeOffUIThread(t *testing.T) {
 }
 
 func TestDecodeImageBytesToBitmapBoundsTallLongImagesAndHighMegapixelOriginals(t *testing.T) {
-	t.Parallel()
 	encodeSyntheticPNG := func(w, h int) []byte {
 		img := image.NewPaletted(image.Rect(0, 0, w, h), color.Palette{
 			color.RGBA{R: 245, G: 247, B: 250, A: 255},

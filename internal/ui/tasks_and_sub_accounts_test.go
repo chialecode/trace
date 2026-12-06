@@ -27,7 +27,6 @@ import (
 // DEC-057: on Home, an author's avatar opens their subscription, not the
 // user page that a parse opens.
 func TestHomeAvatarOpensTheSubscription(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	subs := homeSubsFixture(t, app)
@@ -46,7 +45,6 @@ func TestHomeAvatarOpensTheSubscription(t *testing.T) {
 // DEC-057: 订阅 › 全部账号 lists every subscribed account by site with the
 // subscription it belongs to; a row opens that subscription.
 func TestSubscriptionAccountsBySite(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	subs := homeSubsFixture(t, app)
@@ -273,7 +271,6 @@ func TestHomeSiteSwitchBackReusesDecodedImages(t *testing.T) {
 // The task page's 最近缓存的内容 shows each item's cover; a dynamic without
 // images shows the cover of the video it links.
 func TestQueueRecentItemsShowCovers(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -326,7 +323,6 @@ func (b staleUIStateBackend) GetUIState() uistate.State { return b.snap }
 // downloaded and waiting for a restart) survives the UI's own writes: the
 // reading position, the route, the site filter and removed recordings.
 func TestUIStateWritesKeepTheUpdatersWrite(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	homeSubsFixture(t, app)
@@ -355,7 +351,6 @@ func TestUIStateWritesKeepTheUpdatersWrite(t *testing.T) {
 // DEC-058: subscribing to an account asks whether to join an existing
 // subscription (found by search) or start a new one.
 func TestSubscribeAsksExistingOrNew(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	subs := homeSubsFixture(t, app)

@@ -23,7 +23,6 @@ import (
 //   - Finished recordings open offline local detail (/library/item) with 0 network requests.
 //   - Narrow window (< 1000) top segmented bar exposes "录制异常（2）" and switches cleanly.
 func TestSettingsNoRecordingLimitAndTasksLiveIncidentsUI(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	posted := make(chan func(), 64)
@@ -408,7 +407,6 @@ func TestSettingsNoRecordingLimitAndTasksLiveIncidentsUI(t *testing.T) {
 // only, not as a second card that starts at the first incident (dev
 // feedback 2026-11-18).
 func TestFinishedRoomIncidentsStayOnTheirSession(t *testing.T) {
-	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	incs := []library.LiveIncident{
