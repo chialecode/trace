@@ -6,6 +6,10 @@
   "icon": "../../assets/icon.png",
   "publisher": "TRACE",
   "copyright": "© 2026 TRACE",
+  "license": "MIT",
+  "resources": [
+    "../../LICENSE"
+  ],
   "android": {
     "minSdk": 26,
     "permissions": [

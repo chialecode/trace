@@ -113,11 +113,6 @@ func buildDev(now time.Time) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := build.ChannelConfig(base, build.ChannelDev, info.Version, "dist", nil)
-	if err != nil {
-		return err
-	}
-
 	if err := os.MkdirAll("dist", 0o755); err != nil {
 		return err
 	}
@@ -127,6 +122,19 @@ func buildDev(now time.Time) error {
 	}
 	defer os.RemoveAll(staging)
 	stagingAbs, err := filepath.Abs(staging)
+	if err != nil {
+		return err
+	}
+
+	stagedNotices := filepath.Join(stagingAbs, "THIRD-PARTY-NOTICES.txt")
+	if err := build.ThirdPartyNotices(root, stagedNotices); err != nil {
+		return fmt.Errorf("generate THIRD-PARTY-NOTICES.txt: %w", err)
+	}
+	relNotices, err := filepath.Rel(root, stagedNotices)
+	if err != nil {
+		return err
+	}
+	cfg, err := build.ChannelConfigWithResources(base, build.ChannelDev, info.Version, "dist", nil, []string{"LICENSE", filepath.ToSlash(relNotices)})
 	if err != nil {
 		return err
 	}
@@ -143,19 +151,16 @@ func buildDev(now time.Time) error {
 
 	builtDir := filepath.Join(staging, "windows-amd64")
 	setup := build.SetupName(build.ChannelDev, info.Version)
-	for _, name := range []string{"trace.exe", setup} {
+	for _, name := range []string{"trace.exe", setup, "LICENSE", "THIRD-PARTY-NOTICES.txt"} {
 		st, err := os.Stat(filepath.Join(builtDir, name))
 		if err != nil || st.Size() == 0 {
 			return fmt.Errorf("missing or empty artifact %s: %v", name, err)
 		}
 	}
-	if err := build.ThirdPartyNotices(root, filepath.Join(builtDir, "THIRD-PARTY-NOTICES.txt")); err != nil {
-		return fmt.Errorf("generate THIRD-PARTY-NOTICES.txt: %w", err)
-	}
 	if err := os.WriteFile(filepath.Join(builtDir, "VERSION.txt"), []byte(build.VersionFile(info)), 0o644); err != nil {
 		return err
 	}
-	files := []string{"trace.exe", setup, "THIRD-PARTY-NOTICES.txt", "VERSION.txt"}
+	files := []string{"trace.exe", setup, "LICENSE", "THIRD-PARTY-NOTICES.txt", "VERSION.txt"}
 	sums, err := build.WriteSums(builtDir, "SHA256SUMS.txt", files)
 	if err != nil {
 		return err

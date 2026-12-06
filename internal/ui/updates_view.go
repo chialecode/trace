@@ -253,6 +253,8 @@ func (a *App) renderAboutSettings(c *ui.Context) {
 		ui.Column(c).FillWidth().Padding(14, 0).Gap(6).ClipX().Children(func() {
 			ui.Text(c, fmt.Sprintf("本地媒体库：%d 项 · 订阅：%d 个 · 缓存任务：%d 个", diag.LibraryCount, diag.SubscriptionCnt, diag.TaskCount)).
 				FontSize(13).TextColor(ColorTextMuted).SingleLine()
+			ui.Text(c, "本软件采用 MIT 许可（LICENSE）。").
+				FontSize(12).TextColor(ColorTextMuted).SingleLine()
 			ui.Text(c, "第三方开源许可声明随安装包附于 THIRD-PARTY-NOTICES.txt。").
 				FontSize(12).TextColor(ColorTextMuted).SingleLine()
 		})

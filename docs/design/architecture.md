@@ -87,7 +87,7 @@ tools/package/                开发版打包（解包文件 + NSIS 按用户安
 tools/release/                本机正式版发布（检查、构建签名、trace-test 升级演练、需当次授权的手动发布）与 release.yml 每周构建检查静态校验
 tools/actcheck/               真实站点有界检查程序（act006 / act007 / act010～020 / act022 / act024 / act025，账本门禁与脱敏回执）
 tools/icons/                  绘制两个通道的应用图标
-tools/internal/build/         打包共用：版本号、通道配置、-ldflags、VERSION.txt、THIRD-PARTY-NOTICES.txt、登记替换、Windows 卸载项与进程读取
+tools/internal/build/         打包共用：版本号、通道配置、-ldflags、VERSION.txt、THIRD-PARTY-NOTICES.txt（含移动端 MobileThirdPartyNotices）、登记替换、Windows 卸载项与进程读取
 ```
 
 测试跟着代码走，按能力命名。具体文件名由 B 按需要调整，层次和依赖方向不变。

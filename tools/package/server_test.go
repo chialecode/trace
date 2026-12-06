@@ -60,3 +60,22 @@ func TestWriteTarGzLayoutModesAndLineEndings(t *testing.T) {
 		t.Fatalf("README line endings = %q", b)
 	}
 }
+
+func TestServerArchiveFilesIncludeLicenseAndNotices(t *testing.T) {
+	files := serverArchiveFiles("/repo", "/tmp/trace-server", "/tmp/THIRD-PARTY-NOTICES.txt", "version=1.0.0\n")
+	names := map[string]string{}
+	for _, f := range files {
+		names[f.name] = f.path
+	}
+	for _, want := range []string{"trace-server", "trace-server.service", "README.md", "LICENSE", "THIRD-PARTY-NOTICES.txt", "VERSION.txt"} {
+		if _, ok := names[want]; !ok {
+			t.Fatalf("serverArchiveFiles missing %q: %v", want, files)
+		}
+	}
+	if names["LICENSE"] != filepath.Join("/repo", "LICENSE") {
+		t.Fatalf("LICENSE path = %q", names["LICENSE"])
+	}
+	if names["THIRD-PARTY-NOTICES.txt"] != "/tmp/THIRD-PARTY-NOTICES.txt" {
+		t.Fatalf("THIRD-PARTY-NOTICES.txt path = %q", names["THIRD-PARTY-NOTICES.txt"])
+	}
+}

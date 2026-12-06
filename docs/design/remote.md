@@ -32,7 +32,7 @@
   - `trace-server upload-test --data <数据目录>`：用当前上传设置传一个小测试文件再删掉，检查 rclone 与网盘配置。
   - `trace-server version`、`trace-server rclone-filter`。
 - **文件**：数据目录放 `server.json`（监听地址、导出目录、节点 ID 与名字、令牌哈希、上传设置）、`tls/`（证书与私钥 `0600`）、`credentials/`（凭证与密钥 `0600`）、`library.db`、`updates.db`、`subscriptions.json`、`settings.json`、`logs/`；数据目录独占锁同桌面版（INV-14）。导出目录就是远程的缓存保存位置，布局与本地媒体库相同（[数据 §1](data-and-cache.md#storage)）。
-- **发行包**：`go run ./tools/package -server` 交叉编译两个架构，输出 `dist/trace-server/` 下每个架构一个 `trace-server-<版本>-linux-<架构>.tar.gz` 与 `SHA256SUMS`（只留最新一份）。包内一个顶层文件夹，含 `trace-server`、`trace-server.service`、`README.md`、`THIRD-PARTY-NOTICES.txt`、`VERSION.txt`；`trace-server.service` 与 `README.md` 的正本在 `cmd/trace-server/deploy/`。
+- **发行包**：`go run ./tools/package -server` 交叉编译两个架构，输出 `dist/trace-server/` 下每个架构一个 `trace-server-<版本>-linux-<架构>.tar.gz` 与 `SHA256SUMS`（只留最新一份）。包内一个顶层文件夹，含 `trace-server`、`trace-server.service`、`README.md`、`LICENSE`、`THIRD-PARTY-NOTICES.txt`、`VERSION.txt`；`trace-server.service` 与 `README.md` 的正本在 `cmd/trace-server/deploy/`。
 - **systemd**：`trace-server.service` 示例用专用用户 `trace`，`Restart=on-failure`、`NoNewPrivileges`、`ProtectSystem=strict`，`ReadWritePaths` 只放 `/var/lib/trace`（数据目录与 rclone 配置）和导出目录，`RCLONE_CONFIG` 指向服务能写的 rclone 配置，`TimeoutStopSec=45` 留够 30 秒收尾。部署说明（`cmd/trace-server/deploy/README.md`）写目录、用户、防火墙、`init`、systemd、rclone 配置与自己的 client_id、外部定时 rclone 的排除规则、凭证保护的边界与换包升级。
 - **日志**：`<数据目录>/logs/trace.log`，同时写标准错误（由 journald 收集）；规则同桌面版，另外不记录令牌、连接码、请求体与 rclone 的输出原文（只记退出码与脱敏后的首行错误）。
 

@@ -63,13 +63,7 @@ func buildServer(now time.Time) error {
 			return fmt.Errorf("missing or empty trace-server for %s: %v", arch, err)
 		}
 		version := serverVersionFile(info, arch)
-		files := []tarFile{
-			{name: "trace-server", path: bin, mode: 0o755},
-			{name: "trace-server.service", path: filepath.Join(root, filepath.FromSlash(serverDeployDir), "trace-server.service"), mode: 0o644},
-			{name: "README.md", path: filepath.Join(root, filepath.FromSlash(serverDeployDir), "README.md"), mode: 0o644},
-			{name: "THIRD-PARTY-NOTICES.txt", path: notices, mode: 0o644},
-			{name: "VERSION.txt", data: []byte(version), mode: 0o644},
-		}
+		files := serverArchiveFiles(root, bin, notices, version)
 		archive := name + ".tar.gz"
 		if err := writeTarGz(filepath.Join(staging, archive), name, files, now); err != nil {
 			return err
@@ -90,6 +84,17 @@ func buildServer(now time.Time) error {
 }
 
 func mib(n int64) string { return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20)) }
+
+func serverArchiveFiles(root, bin, notices, version string) []tarFile {
+	return []tarFile{
+		{name: "trace-server", path: bin, mode: 0o755},
+		{name: "trace-server.service", path: filepath.Join(root, filepath.FromSlash(serverDeployDir), "trace-server.service"), mode: 0o644},
+		{name: "README.md", path: filepath.Join(root, filepath.FromSlash(serverDeployDir), "README.md"), mode: 0o644},
+		{name: "LICENSE", path: filepath.Join(root, "LICENSE"), mode: 0o644},
+		{name: "THIRD-PARTY-NOTICES.txt", path: notices, mode: 0o644},
+		{name: "VERSION.txt", data: []byte(version), mode: 0o644},
+	}
+}
 
 func serverVersionFile(info build.Info, arch string) string {
 	return fmt.Sprintf("version=%s\nchannel=%s\ncommit=%s\nbuilt_at=%s\nos=linux\narch=%s\n", info.Version, info.Channel, info.Commit, info.BuildTime, arch)

@@ -152,7 +152,7 @@ func (r *rehearsal) run() error {
 		v := v
 		if err := r.step("构建 trace-test "+v, func() (string, error) {
 			info := build.Info{Version: v, Channel: build.ChannelTest, Commit: r.in.Commit, BuildTime: time.Now().UTC().Format(time.RFC3339)}
-			dir, _, err := buildChannel(r.in.Root, r.in.Build, r.in.Base, info, up, key, filepath.Join(r.work, v))
+			dir, _, err := buildChannel(r.in.Root, r.in.Build, r.in.Base, info, up, key, filepath.Join(r.work, v), nil)
 			built[v] = dir
 			return dir, err
 		}); err != nil {

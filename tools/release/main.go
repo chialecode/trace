@@ -270,14 +270,30 @@ func run(o options) (releaseResult, error) {
 	cfgUpdates.Deltas = deltas
 	cfgUpdates.Changelog = cfgChangelog
 	logf("==> [release] building and signing TRACE %s...", version)
-	builtDir, files, err := buildChannel(o.root, o.build, base, info, &cfgUpdates, key, staging)
+	if err := o.notices(o.root, staging, info); err != nil {
+		return res, err
+	}
+	relNotices, err := filepath.Rel(o.root, filepath.Join(staging, "THIRD-PARTY-NOTICES.txt"))
 	if err != nil {
 		return res, err
 	}
-	if err := o.notices(o.root, builtDir, info); err != nil {
+	builtDir, files, err := buildChannel(o.root, o.build, base, info, &cfgUpdates, key, staging, []string{"LICENSE", filepath.ToSlash(relNotices)})
+	if err != nil {
 		return res, err
 	}
-	files = append(files, "VERSION.txt", "THIRD-PARTY-NOTICES.txt")
+	for _, item := range []struct{ name, src string }{
+		{"LICENSE", filepath.Join(o.root, "LICENSE")},
+		{"THIRD-PARTY-NOTICES.txt", filepath.Join(staging, "THIRD-PARTY-NOTICES.txt")},
+		{"VERSION.txt", filepath.Join(staging, "VERSION.txt")},
+	} {
+		dst := filepath.Join(builtDir, item.name)
+		if _, err := os.Stat(dst); err != nil {
+			if err := build.CopyFile(item.src, dst); err != nil {
+				return res, fmt.Errorf("stage %s: %w", item.name, err)
+			}
+		}
+		files = appendUnique(files, item.name)
+	}
 	if _, err := build.WriteSums(builtDir, releaseSums, files); err != nil {
 		return res, err
 	}
@@ -324,8 +340,8 @@ func run(o options) (releaseResult, error) {
 // buildChannel builds a channel's package with updates signed by key and
 // TRACE's attestation in the manifest; it returns the directory of the
 // files and their names.
-func buildChannel(root string, buildFn func(root, out, ldflags string, env []string) (string, error), base []byte, info build.Info, up *build.Updates, key ed25519.PrivateKey, out string) (string, []string, error) {
-	cfg, err := build.ChannelConfig(base, info.Channel, info.Version, "dist", up)
+func buildChannel(root string, buildFn func(root, out, ldflags string, env []string) (string, error), base []byte, info build.Info, up *build.Updates, key ed25519.PrivateKey, out string, extraResources []string) (string, []string, error) {
+	cfg, err := build.ChannelConfigWithResources(base, info.Channel, info.Version, "dist", up, extraResources)
 	if err != nil {
 		return "", nil, err
 	}
@@ -374,7 +390,7 @@ func writeNotices(root, dir string, info build.Info) error {
 func checkReleaseFiles(dir, version string) error {
 	want := []string{
 		build.SetupName(build.ChannelStable, version), "trace-" + version + "-windows-amd64.tar.gz",
-		manifestName, "install.ps1", "VERSION.txt", "THIRD-PARTY-NOTICES.txt", releaseSums,
+		manifestName, "install.ps1", "LICENSE", "VERSION.txt", "THIRD-PARTY-NOTICES.txt", releaseSums,
 	}
 	for _, name := range want {
 		st, err := os.Stat(filepath.Join(dir, name))
@@ -386,6 +402,15 @@ func checkReleaseFiles(dir, version string) error {
 		return err
 	}
 	return nil
+}
+
+func appendUnique(items []string, name string) []string {
+	for _, existing := range items {
+		if existing == name {
+			return items
+		}
+	}
+	return append(items, name)
 }
 
 // checkOriginMain fails unless HEAD is the latest commit of origin/main.
