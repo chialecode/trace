@@ -134,6 +134,10 @@ func (c *Controller) runVideoWorker(w *videoWorker, startGen uint64) {
 			return
 		}
 		playing, gen, pos, scrubbing := c.playing, c.seekGen, c.position, c.scrubbing
+		speed := NormalizePlaybackSpeed(c.playbackRate)
+		if c.live {
+			speed = DefaultPlaybackSpeed
+		}
 		holding := c.holdingLocked()
 		holdOver := holding && time.Now().After(c.holdUntil)
 		if playing && !holding {
@@ -201,7 +205,11 @@ func (c *Controller) runVideoWorker(w *videoWorker, startGen uint64) {
 		}
 
 		// Sleep until the decoded frame is due; then the next one is needed.
+		// Convert media time delta to wall clock using the active playback rate.
 		wait := pts - pos
+		if wait > 0 && speed > 0 {
+			wait = time.Duration(float64(wait) / speed)
+		}
 		if err != nil || (!published && !alreadyShown) {
 			wait = 4 * time.Millisecond
 		}

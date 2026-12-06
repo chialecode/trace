@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"sync"
@@ -104,11 +105,48 @@ type FeedFilter struct {
 type PlayerState struct {
 	Volume         float64 `json:"volume"`
 	Muted          bool    `json:"muted"`
+	PlaybackRate   float64 `json:"playbackRate,omitempty"`
+	LoopMode       string  `json:"loopMode,omitempty"`
 	DanmakuVisible bool    `json:"danmakuVisible"`
 	DanmakuOpacity float64 `json:"danmakuOpacity"`
 	DanmakuArea    float64 `json:"danmakuArea"`
 	DanmakuDensity string  `json:"danmakuDensity"`
 	SubtitleLang   string  `json:"subtitleLang"`
+}
+
+// Player loop mode constants persisted optionally in ui-state.json without
+// bumping CurrentSchemaVersion.
+const (
+	PlayerLoopOff      = "off"
+	PlayerLoopSingle   = "single"
+	PlayerLoopAutoNext = "auto_next"
+)
+
+// NormalizePlayerLoopMode normalizes persisted player end-of-item behavior.
+func NormalizePlayerLoopMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case PlayerLoopSingle:
+		return PlayerLoopSingle
+	case PlayerLoopAutoNext:
+		return PlayerLoopAutoNext
+	default:
+		return PlayerLoopOff
+	}
+}
+
+// NormalizePlaybackRate clamps persisted playback speed into [0.5, 3.0],
+// defaulting invalid or zero values to 1.0.
+func NormalizePlaybackRate(rate float64) float64 {
+	if math.IsNaN(rate) || math.IsInf(rate, 0) || rate <= 0 {
+		return 1.0
+	}
+	if rate < 0.5 {
+		return 0.5
+	}
+	if rate > 3.0 {
+		return 3.0
+	}
+	return rate
 }
 
 // CurrentSchemaVersion is the schema version written to ui-state.json.
@@ -195,6 +233,8 @@ func Default() State {
 		Player: PlayerState{
 			Volume:         1.0,
 			Muted:          false,
+			PlaybackRate:   1.0,
+			LoopMode:       PlayerLoopOff,
 			DanmakuVisible: true,
 			DanmakuOpacity: 0.85,
 			DanmakuArea:    0.5,
@@ -271,6 +311,8 @@ func Normalize(st State) State {
 	} else if st.Player.Volume > 1 {
 		st.Player.Volume = 1
 	}
+	st.Player.PlaybackRate = NormalizePlaybackRate(st.Player.PlaybackRate)
+	st.Player.LoopMode = NormalizePlayerLoopMode(st.Player.LoopMode)
 	if st.Player.DanmakuOpacity <= 0 || st.Player.DanmakuOpacity > 1 {
 		st.Player.DanmakuOpacity = 0.85
 	}

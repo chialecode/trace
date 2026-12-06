@@ -466,6 +466,66 @@ func DrawIcon(c *ui.Context, name string, size float32, col ui.Color, strokeWidt
 				MoveTo(x(9), y(20)).LineTo(x(4), y(20)).LineTo(x(4), y(15))
 			p.StrokePath(path, strokeWidth, col)
 
+		case "fullscreen-exit":
+			path := (&ui.Path{}).
+				MoveTo(x(9), y(4)).LineTo(x(9), y(9)).LineTo(x(4), y(9)).
+				MoveTo(x(15), y(4)).LineTo(x(15), y(9)).LineTo(x(20), y(9)).
+				MoveTo(x(20), y(15)).LineTo(x(15), y(15)).LineTo(x(15), y(20)).
+				MoveTo(x(4), y(15)).LineTo(x(9), y(15)).LineTo(x(9), y(20))
+			p.StrokePath(path, strokeWidth, col)
+
+		case "skip-prev":
+			bar := (&ui.Path{}).MoveTo(x(6), y(6)).LineTo(x(6), y(18))
+			tri := (&ui.Path{}).
+				MoveTo(x(18), y(6)).
+				LineTo(x(10), y(12)).
+				LineTo(x(18), y(18)).
+				Close()
+			p.StrokePath(bar, strokeWidth*1.1, col)
+			p.StrokePath(tri, strokeWidth, col)
+
+		case "skip-next":
+			tri := (&ui.Path{}).
+				MoveTo(x(6), y(6)).
+				LineTo(x(14), y(12)).
+				LineTo(x(6), y(18)).
+				Close()
+			bar := (&ui.Path{}).MoveTo(x(18), y(6)).LineTo(x(18), y(18))
+			p.StrokePath(tri, strokeWidth, col)
+			p.StrokePath(bar, strokeWidth*1.1, col)
+
+		case "fast-forward":
+			c1 := (&ui.Path{}).
+				MoveTo(x(4.5), y(6.5)).
+				LineTo(x(11.5), y(12)).
+				LineTo(x(4.5), y(17.5)).
+				Close()
+			c2 := (&ui.Path{}).
+				MoveTo(x(12.5), y(6.5)).
+				LineTo(x(19.5), y(12)).
+				LineTo(x(12.5), y(17.5)).
+				Close()
+			p.StrokePath(c1, strokeWidth, col)
+			p.StrokePath(c2, strokeWidth, col)
+
+		case "list":
+			lines := (&ui.Path{}).
+				MoveTo(x(8.5), y(7)).LineTo(x(20), y(7)).
+				MoveTo(x(8.5), y(12)).LineTo(x(20), y(12)).
+				MoveTo(x(8.5), y(17)).LineTo(x(20), y(17))
+			p.StrokePath(lines, strokeWidth, col)
+			p.Fill(ui.Rect{X: x(4), Y: y(6), W: s(2.2), H: s(2.2)}, col, s(1.1))
+			p.Fill(ui.Rect{X: x(4), Y: y(11), W: s(2.2), H: s(2.2)}, col, s(1.1))
+			p.Fill(ui.Rect{X: x(4), Y: y(16), W: s(2.2), H: s(2.2)}, col, s(1.1))
+
+		case "captions":
+			p.Stroke(ui.Rect{X: x(3), Y: y(5.5), W: s(18), H: s(13)}, col, s(2.5), strokeWidth)
+			lines := (&ui.Path{}).
+				MoveTo(x(6.5), y(12.5)).LineTo(x(11.5), y(12.5)).
+				MoveTo(x(13.5), y(12.5)).LineTo(x(17.5), y(12.5)).
+				MoveTo(x(6.5), y(15.5)).LineTo(x(15.5), y(15.5))
+			p.StrokePath(lines, strokeWidth, col)
+
 		case "volume":
 			cone := (&ui.Path{}).
 				MoveTo(x(4.5), y(9.5)).
