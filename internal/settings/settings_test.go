@@ -31,7 +31,7 @@ func TestSettingsCorruptRecoveryAndUnknownFields(t *testing.T) {
 		t.Fatalf("unexpected Q-006 defaults: scheduledCheck=%v checkIntervalMin=%d liveCheckIntervalMin=%d maxRecordings=%d",
 			got.ScheduledCheck, got.CheckIntervalMin, got.LiveCheckIntervalMin, got.MaxRecordings)
 	}
-	if got.VideoQuality != "best" || got.AudioQuality != "best" || got.MultiPart != "all" || !got.UpgradeCheckOnOpen || !got.DelayedQualityRecheck || !got.AISubtitles || !got.WeiboRemoveWatermark {
+	if got.VideoQuality != "best" || got.AudioQuality != "best" || !got.UpgradeCheckOnOpen || !got.DelayedQualityRecheck || !got.AISubtitles || !got.WeiboRemoveWatermark {
 		t.Fatalf("unexpected media defaults: %+v", got)
 	}
 	if got.Version != 1 || got.Companion.Enabled || got.Companion.PreventSleep {
@@ -67,7 +67,7 @@ func TestSettingsCorruptRecoveryAndUnknownFields(t *testing.T) {
 		t.Fatalf("expected recovered2=false for valid JSON with unknown fields")
 	}
 	got2 := store2.Get()
-	if got2.Concurrency != 3 || got2.Download.MaxConcurrentTasks != 3 || got2.VideoQuality != "1080" || got2.AudioQuality != "192k" || got2.MultiPart != "first" {
+	if got2.Concurrency != 3 || got2.Download.MaxConcurrentTasks != 3 || got2.VideoQuality != "1080" || got2.AudioQuality != "192k" {
 		t.Fatalf("unexpected loaded settings: %+v", got2)
 	}
 	if !got2.ScheduledCheck || got2.CheckIntervalMin != 30 || got2.LiveCheckIntervalMin != 5 || got2.MaxRecordings != 3 || !got2.WeiboRemoveWatermark || !got2.DelayedQualityRecheck {
@@ -245,5 +245,90 @@ func TestSettingsAutoStartOptionalAndKeepsSchemaV1(t *testing.T) {
 	}
 	if got := reopened.Get(); got.Version != 1 || !got.Window.AutoStart {
 		t.Fatalf("reopened settings = %+v, want version=1 autoStart=true", got)
+	}
+}
+
+func TestSettingsLegacyMultiPartIgnoredAndOmittedOnSave(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "legacy first top-level and nested",
+			raw: `{
+  "version": 1,
+  "videoQuality": "1080",
+  "audioQuality": "best",
+  "multiPart": "first",
+  "concurrency": 3,
+  "download": {
+    "videoQuality": "1080",
+    "multiPart": "first",
+    "maxConcurrentTasks": 3,
+    "saveDanmaku": true,
+    "saveSubtitles": true,
+    "saveCover": true
+  }
+}`,
+		},
+		{
+			name: "legacy invalid value still ignored without corrupt recovery",
+			raw: `{
+  "version": 1,
+  "videoQuality": "720",
+  "multiPart": "legacy-unknown-value",
+  "concurrency": 2,
+  "download": {
+    "multiPart": "legacy-unknown-value"
+  }
+}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "settings.json")
+			cacheDir := filepath.Join(dir, "cache")
+			if err := os.WriteFile(path, []byte(tc.raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			store, recovered, backup, err := Open(path, cacheDir)
+			if err != nil {
+				t.Fatalf("Open legacy settings: %v", err)
+			}
+			if recovered || backup != "" {
+				t.Fatalf("expected legacy multiPart to load cleanly without corrupt recovery, got recovered=%v backup=%q", recovered, backup)
+			}
+			cur := store.Get()
+			if cur.Version != 1 {
+				t.Fatalf("version = %d, want 1", cur.Version)
+			}
+
+			// Re-saving must omit legacy multiPart fields while preserving schema v1 and other settings.
+			cur.Danmaku = false
+			updated, err := store.Update(cur)
+			if err != nil {
+				t.Fatalf("Update: %v", err)
+			}
+			if updated.Version != 1 || updated.Danmaku {
+				t.Fatalf("unexpected updated settings: version=%d danmaku=%v", updated.Version, updated.Danmaku)
+			}
+
+			savedRaw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read saved settings.json: %v", err)
+			}
+			if strings.Contains(string(savedRaw), "multiPart") {
+				t.Fatalf("resaved settings.json must not contain legacy multiPart field:\n%s", string(savedRaw))
+			}
+
+			reopened, recovered2, backup2, err := Open(path, cacheDir)
+			if err != nil || recovered2 || backup2 != "" {
+				t.Fatalf("reopen resaved settings: recovered=%v backup=%q err=%v", recovered2, backup2, err)
+			}
+			if rg := reopened.Get(); rg.Version != 1 || rg.VideoQuality != cur.VideoQuality || rg.Danmaku {
+				t.Fatalf("reopened settings mismatch: %+v", rg)
+			}
+		})
 	}
 }

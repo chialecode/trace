@@ -38,7 +38,6 @@ var settingsCategories = []struct {
 
 var (
 	concurrencyChoices          = numberChoices("1", "2", "3", "4")
-	multiPartChoices            = []settingChoice{{"all", "缓存全部分 P"}, {"first", "只缓存第 1 P"}}
 	videoQualityChoices         = []settingChoice{{"best", "能拿到的最高（推荐）"}, {"2160", "不超过 4K"}, {"1080", "不超过 1080P"}, {"720", "不超过 720P"}}
 	audioQualityChoices         = []settingChoice{{"best", "能拿到的最高（推荐）"}, {"192k", "192K"}}
 	subscriptionIntervalChoices = []settingChoice{{"30", "30 分钟"}, {"60", "1 小时"}, {"120", "2 小时"}, {"360", "6 小时"}}
@@ -632,13 +631,6 @@ func (a *App) renderDownloadSettings(c *ui.Context) {
 				a.DraftSettings.Concurrency = v
 				a.saveSettings()
 			}
-		}
-
-		if a.DraftSettings.MultiPart == "" {
-			a.DraftSettings.MultiPart = "all"
-		}
-		if settingChoiceRow(c, "多 P 视频", "", "选择多P策略", &a.DraftSettings.MultiPart, multiPartChoices) {
-			a.saveSettings()
 		}
 
 		if settingSwitchRow(c, "缓存弹幕", "", "开关缓存弹幕", &a.DraftSettings.Download.SaveDanmaku) {

@@ -239,10 +239,8 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		meta.Author = library.ItemAuthor{Mid: detail.Author.Mid, Name: detail.Author.Name, Face: detail.Author.Face}
 		meta.DirectCached = meta.DirectCached || !t.LinkedVideo
 		for _, candidate := range detail.Pages {
-			if cfg.MultiPart == "all" || candidate.Page == page.Page {
-				if !containsPage(meta.ExpectedPages, candidate.Page) {
-					meta.ExpectedPages = append(meta.ExpectedPages, candidate.Page)
-				}
+			if !containsPage(meta.ExpectedPages, candidate.Page) {
+				meta.ExpectedPages = append(meta.ExpectedPages, candidate.Page)
 			}
 		}
 		// Persist the expected pages before media requests on fresh caches, so a
@@ -279,16 +277,14 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 			}
 		}
 		for _, candidate := range detail.Pages {
-			if cfg.MultiPart == "all" || candidate.Page == page.Page {
-				candPage := candidate.Page
-				if lp, ok := localPageByCID[candidate.CID]; ok {
-					candPage = lp
-				} else if candidate.CID == page.CID {
-					candPage = localPage
-				}
-				if !containsPage(meta.ExpectedPages, candPage) {
-					meta.ExpectedPages = append(meta.ExpectedPages, candPage)
-				}
+			candPage := candidate.Page
+			if lp, ok := localPageByCID[candidate.CID]; ok {
+				candPage = lp
+			} else if candidate.CID == page.CID {
+				candPage = localPage
+			}
+			if !containsPage(meta.ExpectedPages, candPage) {
+				meta.ExpectedPages = append(meta.ExpectedPages, candPage)
 			}
 		}
 	}
@@ -823,7 +819,7 @@ func allRemotePartsExtrasReady(meta library.ItemMetadata, cfg settings.DownloadS
 	if len(meta.Parts) == 0 {
 		return false
 	}
-	if cfg.MultiPart != "first" && meta.RemotePartCount > 0 && len(meta.Parts) < meta.RemotePartCount {
+	if meta.RemotePartCount > 0 && len(meta.Parts) < meta.RemotePartCount {
 		return false
 	}
 	for _, part := range meta.Parts {

@@ -5327,7 +5327,7 @@ func bilibiliVideoExtrasSatisfied(meta library.ItemMetadata, dlCfg settings.Down
 	if dlCfg.SaveCover && (!hasMediaRole(meta.Media, "cover") || bilibiliVideoCoverNeedsUpgrade(meta)) {
 		return false
 	}
-	if dlCfg.MultiPart != "first" && meta.RemotePartCount > 0 && len(meta.Parts) < meta.RemotePartCount {
+	if meta.RemotePartCount > 0 && len(meta.Parts) < meta.RemotePartCount {
 		return false
 	}
 	for _, part := range meta.Parts {
@@ -5588,14 +5588,11 @@ func (b *Backend) probeBilibiliCachedVideo(
 		return queueEnqueued{itemKey: itemKey, probedNoTask: true}, nil
 	}
 
-	// Detect missing pages (including newly added CIDs and MultiPart: first -> all)
+	// Detect missing pages (including newly added CIDs and legacy P1-only caches)
 	// while recognizing shifted local CIDs after author removed an earlier part (DEC-102).
 	dlCfg := b.GetSettings().Download
 	var missingPages []int
 	for _, pg := range vd.Pages {
-		if dlCfg.MultiPart == "first" && pg.Page != 1 {
-			continue
-		}
 		alreadyCached := false
 		if pg.CID > 0 {
 			alreadyCached = cachedCIDs[pg.CID]
@@ -5610,9 +5607,6 @@ func (b *Backend) probeBilibiliCachedVideo(
 		var pagesToFetch []int
 		if library.NeedsCompletion(meta) {
 			for _, pg := range vd.Pages {
-				if dlCfg.MultiPart == "first" && pg.Page != 1 {
-					continue
-				}
 				pagesToFetch = append(pagesToFetch, pg.Page)
 			}
 		} else {

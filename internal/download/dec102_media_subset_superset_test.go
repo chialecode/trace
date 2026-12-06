@@ -443,7 +443,6 @@ func TestDEC102BilibiliVideoPureDeletionUpgradeAndSupplement(t *testing.T) {
 	mgr.mu.Lock()
 	cfg := mgr.dlSettings
 	mgr.mu.Unlock()
-	cfg.MultiPart = "all"
 	cfg.SaveDanmaku = true
 	cfg.SaveSubtitles = true
 	cfg.SaveCover = false
