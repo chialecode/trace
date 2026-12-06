@@ -54,6 +54,9 @@ func (m *Manager) EnqueueXWork(ctx context.Context, req XWorkEnqueueRequest) (Ta
 			return Task{}, err
 		}
 	}
+	if m.isMigrationBlocked() {
+		return Task{}, errCacheMigrationBlocked
+	}
 
 	source := strings.TrimSpace(req.Source)
 	if source == "" {

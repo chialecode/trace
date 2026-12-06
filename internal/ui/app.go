@@ -733,6 +733,7 @@ type App struct {
 	CacheDirInput          string
 	AddLibraryRootInput    string
 	MoveExistingFiles      bool
+	CacheMigration         service.CacheRootMigrationStatus
 	ConfirmLogoutOpen      bool
 	ConfirmLogoutSite      string
 	SettingsPasteSite      string // "" | "douyin" | "weibo" | "x"
@@ -855,6 +856,7 @@ func newApp(backend service.BackendAPI, audioSink player.AudioSink, deferred boo
 		DraftSettings:            s,
 		CacheDirInput:            s.CacheDir,
 		MoveExistingFiles:        true,
+		CacheMigration:           backend.CacheRootMigrationStatus(),
 		PlayerOverlay: PlayerOverlayState{
 			DanmakuEnabled:  uiSt.Player.DanmakuVisible,
 			DanmakuOpacity:  uiSt.Player.DanmakuOpacity,
@@ -887,6 +889,7 @@ func newApp(backend service.BackendAPI, audioSink player.AudioSink, deferred boo
 		app.applyInitialSubscriptionRoute(uiSt.LastRoute)
 	} else {
 		app.RefreshData()
+		app.syncCacheMigrationStatus(true)
 		app.applyInitialSubscriptionRoute(uiSt.LastRoute)
 	}
 	return app
@@ -1072,6 +1075,9 @@ func (a *App) handleBackendEvent(ev service.Event) {
 		a.refreshCacheConflicts()
 	case service.EventQuarantineNoticesChanged:
 		a.refreshQuarantineNotices()
+	case service.EventCacheMigrationUpdated:
+		a.cachedDiagAt = time.Time{}
+		a.syncCacheMigrationStatus(true)
 	case service.EventTaskUpdated, service.EventLibraryChanged, service.EventSubscriptionChecked, service.EventLiveUpdated:
 		a.postCards = nil
 		a.cacheStateRev++

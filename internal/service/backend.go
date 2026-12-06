@@ -78,6 +78,7 @@ type Backend struct {
 	conflicts                   *cacheConflictStore
 	selfHeal                    *selfHealStore
 	bgSelfHealMu                sync.Mutex
+	bgSelfHealCancel            context.CancelFunc
 	bgSelfHealDone              chan struct{}
 	subs                        *subscription.Manager
 	live                        *live.Manager
@@ -120,6 +121,8 @@ type Backend struct {
 	transferState               *transferJobs
 	backfillSummaryMu           sync.Mutex
 	backfillSummaryCache        backfillSummaryCacheEntry
+	cacheMigMu                  sync.Mutex
+	cacheMig                    cacheMigrationState
 }
 
 // NewBackend initializes all storage, credential, site, library, download, subscription, and live components.
@@ -1338,6 +1341,13 @@ func (b *Backend) UpdateSettings(next settings.Settings) (settings.Settings, err
 		return err
 	}
 	if !samePath(prev.CacheDir, preview.CacheDir) {
+		if err := b.cacheMigrationBlockErr(); err != nil {
+			if rollbackAutostart != nil {
+				rollbackAutostart()
+			}
+			b.settingsMu.Unlock()
+			return prev, err
+		}
 		err = b.lib.ChangeCacheDir(preview.CacheDir, persist)
 	} else {
 		err = persist()
@@ -1455,8 +1465,8 @@ func (b *Backend) MutateUIState(fn func(*uistate.State)) (uistate.State, error) 
 	return b.uiState.Mutate(fn)
 }
 
-// ActiveWork counts the queued and running cache tasks and the live
-// recordings that quitting would pause or end.
+// ActiveWork counts the queued and running cache tasks (including an active
+// cache root migration) and the live recordings that quitting would pause or end.
 func (b *Backend) ActiveWork() (tasks, recordings int) {
 	if b.dl != nil {
 		if list, err := b.dl.ListNonTerminalTasks(); err == nil {
@@ -1466,6 +1476,9 @@ func (b *Backend) ActiveWork() (tasks, recordings int) {
 				}
 			}
 		}
+	}
+	if b.isCacheMigrationRunning() {
+		tasks++
 	}
 	if b.live != nil {
 		for _, r := range b.live.ListRooms() {
@@ -1477,7 +1490,9 @@ func (b *Backend) ActiveWork() (tasks, recordings int) {
 	return tasks, recordings
 }
 
-// PauseForExit pauses queued and running cache tasks for restart and finalizes active live recordings.
+// PauseForExit cancels any active cache root migration (rolling back incomplete
+// copies), pauses queued and running cache tasks for restart, and finalizes
+// active live recordings.
 func (b *Backend) PauseForExit() {
 	b.pauseForExit(0)
 }
@@ -1487,6 +1502,7 @@ func (b *Backend) pauseForExit(timeout time.Duration) bool {
 	if timeout > 0 {
 		deadline = time.Now().Add(timeout)
 	}
+	b.cancelCacheMigrationAndWait(true)
 	if b.queue != nil {
 		b.queue.pauseForExit()
 	}

@@ -415,6 +415,9 @@ func (b *Backend) LiveRecordingPreview(recKey string) (LiveRecordingPreviewInfo,
 // recording, and the in-memory list of matching rooms that are not recording.
 // The recording files are kept. A session still recording is refused.
 func (b *Backend) ClearLiveIncidents(itemKey, siteID, roomID, uid string) error {
+	if err := b.cacheMigrationBlockErr(); err != nil {
+		return err
+	}
 	itemKey = strings.TrimSpace(itemKey)
 	changed := false
 	if itemKey != "" && b.lib != nil {
