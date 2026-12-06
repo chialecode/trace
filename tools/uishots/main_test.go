@@ -380,6 +380,7 @@ func TestUIShotsScenesAndStructuredAssertions(t *testing.T) {
 		"weibo-post-edit-history-offline",
 		"home-weibo-retweet",
 		"parse-weibo-live",
+		"import-followings-douyin",
 		"import-followings-weibo",
 		"mine-weibo-following",
 		"mine-weibo-favorites",

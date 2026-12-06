@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -45,6 +46,14 @@ type douyinStubBackend struct {
 	schedulers map[string]service.SiteSchedulerStatus
 	cachedFor  string
 	cachedWork string
+
+	followGroups    map[string][]service.FollowingGroupDTO
+	followCursor    map[string]service.FollowingCreatorsPageDTO
+	followErr       map[string]error
+	importedSite    string
+	importedCount   int
+	importedRules   subscription.SubRules
+	importedEntries []service.FollowingCreatorDTO
 }
 
 type douyinPageFixture struct {
@@ -65,11 +74,14 @@ func newDouyinUITestHarness(t *testing.T) (*App, *douyinStubBackend, *atomic.Int
 			Site:  string(site.Douyin),
 			State: "logged_out",
 		},
-		loginMode: "ok",
-		users:     make(map[string]*service.DouyinUserView),
-		userPages: make(map[string]map[string]douyinPageFixture),
-		works:     make(map[string]*service.DouyinWorkView),
-		lives:     make(map[string]*service.DouyinLiveView),
+		loginMode:    "ok",
+		users:        make(map[string]*service.DouyinUserView),
+		userPages:    make(map[string]map[string]douyinPageFixture),
+		works:        make(map[string]*service.DouyinWorkView),
+		lives:        make(map[string]*service.DouyinLiveView),
+		followGroups: make(map[string][]service.FollowingGroupDTO),
+		followCursor: make(map[string]service.FollowingCreatorsPageDTO),
+		followErr:    make(map[string]error),
 	}
 	baseApp.backend = stub
 	baseApp.LoginSite = string(site.Bilibili)
@@ -217,6 +229,80 @@ func (s *douyinStubBackend) LiveStatuses(ctx context.Context, accountKeys []stri
 	}
 	s.mu.Unlock()
 	return s.BackendAPI.LiveStatuses(ctx, accountKeys)
+}
+
+func (s *douyinStubBackend) FollowingGroups(ctx context.Context, siteID string) ([]service.FollowingGroupDTO, error) {
+	norm := strings.ToLower(strings.TrimSpace(siteID))
+	if norm == string(site.Douyin) {
+		if !s.StatusOf(string(site.Douyin)).LoggedIn {
+			return nil, &site.Error{Site: site.Douyin, Kind: site.ErrKindAuthRequired, Message: "请先登录抖音"}
+		}
+		return nil, nil
+	}
+	s.mu.Lock()
+	grps, ok := s.followGroups[norm]
+	s.mu.Unlock()
+	if ok {
+		return grps, nil
+	}
+	return s.BackendAPI.FollowingGroups(ctx, siteID)
+}
+
+func (s *douyinStubBackend) FollowingCreatorsPageWithCursor(ctx context.Context, siteID, groupID, cursor string) (service.FollowingCreatorsPageDTO, error) {
+	norm := strings.ToLower(strings.TrimSpace(siteID))
+	if norm == string(site.Douyin) {
+		if !s.StatusOf(string(site.Douyin)).LoggedIn {
+			return service.FollowingCreatorsPageDTO{}, &site.Error{Site: site.Douyin, Kind: site.ErrKindAuthRequired, Message: "请先登录抖音"}
+		}
+		s.douyinNetCalls.Add(1)
+	}
+	key := norm + "|" + strings.TrimSpace(cursor)
+	s.mu.Lock()
+	err := s.followErr[key]
+	pg, ok := s.followCursor[key]
+	s.mu.Unlock()
+	if err != nil {
+		return service.FollowingCreatorsPageDTO{}, err
+	}
+	if ok {
+		return pg, nil
+	}
+	if norm == string(site.Douyin) {
+		return service.FollowingCreatorsPageDTO{Site: string(site.Douyin)}, nil
+	}
+	return s.BackendAPI.FollowingCreatorsPageWithCursor(ctx, siteID, groupID, cursor)
+}
+
+func (s *douyinStubBackend) FollowingCreatorsPage(ctx context.Context, siteID, groupID string, page int) (service.FollowingCreatorsPageDTO, error) {
+	norm := strings.ToLower(strings.TrimSpace(siteID))
+	if norm == string(site.Douyin) {
+		return s.FollowingCreatorsPageWithCursor(ctx, siteID, groupID, "")
+	}
+	key := norm + "|"
+	s.mu.Lock()
+	pg, ok := s.followCursor[key]
+	s.mu.Unlock()
+	if ok {
+		return pg, nil
+	}
+	return s.BackendAPI.FollowingCreatorsPage(ctx, siteID, groupID, page)
+}
+
+func (s *douyinStubBackend) ImportFollowingCreators(siteID string, creators []service.FollowingCreatorDTO, rules subscription.SubRules) (subscription.ImportAccountRefsResult, error) {
+	norm := strings.ToLower(strings.TrimSpace(siteID))
+	if norm == string(site.Douyin) && !s.StatusOf(string(site.Douyin)).LoggedIn {
+		return subscription.ImportAccountRefsResult{}, &site.Error{Site: site.Douyin, Kind: site.ErrKindAuthRequired, Message: "请先登录抖音"}
+	}
+	s.mu.Lock()
+	s.importedSite = norm
+	s.importedCount = len(creators)
+	s.importedRules = rules
+	s.importedEntries = append([]service.FollowingCreatorDTO(nil), creators...)
+	s.mu.Unlock()
+	if norm == string(site.Douyin) {
+		return subscription.ImportAccountRefsResult{Created: len(creators)}, nil
+	}
+	return s.BackendAPI.ImportFollowingCreators(siteID, creators, rules)
 }
 
 func (s *douyinStubBackend) PreviewAccount(ctx context.Context, input string) (subscription.AccountRef, *subscription.Subscription, error) {
@@ -767,14 +853,30 @@ func TestPerSiteAuthRoutingExpirySettingsAndSubscriptionImport(t *testing.T) {
 		t.Fatalf("expected /login pre-selecting bilibili, got route=%s site=%s", app.CurrentRoute, app.LoginSite)
 	}
 
-	// Clicking "从 B 站关注列表导入" while Bilibili is logged out prompts Bilibili login without opening modal.
+	// Clicking "从关注列表导入" while only Douyin is logged in opens the import modal pre-selecting Douyin;
+	// switching to the logged-out Bilibili tab prompts Bilibili login without calling Bilibili.
 	app.Navigate(RouteSubscriptions)
 	tt.Frame()
 	if err := tt.Click("空状态导入关注"); err != nil {
-		t.Fatalf("click empty-state import Bilibili followings: %v", err)
+		t.Fatalf("click empty-state import followings: %v", err)
+	}
+	waitUIIdle(t, app, posted)
+	tt.Frame()
+	if !app.ImportSubModalOpen || app.ImportSite != string(site.Douyin) {
+		t.Fatalf("expected import modal pre-selecting douyin when only douyin logged in: open=%v site=%s", app.ImportSubModalOpen, app.ImportSite)
+	}
+	if err := tt.Click("关注导入站点：哔哩哔哩"); err != nil {
+		t.Fatalf("switch import modal to logged-out bilibili tab: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("请先登录哔哩哔哩") {
+		t.Fatal("expected logged-out Bilibili prompt inside import modal")
+	}
+	if err := tt.Click("关注导入去登录"); err != nil {
+		t.Fatalf("click go-to-login from Bilibili import tab: %v", err)
 	}
 	if app.ImportSubModalOpen || app.CurrentRoute != RouteLogin || app.LoginSite != "bilibili" {
-		t.Fatalf("expected redirect to Bilibili login instead of opening import modal: modal=%v route=%s site=%s", app.ImportSubModalOpen, app.CurrentRoute, app.LoginSite)
+		t.Fatalf("expected redirect to Bilibili login after clicking 去登录: modal=%v route=%s site=%s", app.ImportSubModalOpen, app.CurrentRoute, app.LoginSite)
 	}
 
 	// 2. Now log into Bilibili ONLY and paste a Douyin link -> 0 Douyin network calls!
@@ -1749,5 +1851,204 @@ func TestTasksDownloadsLongTitleAndPartialReasonDoNotClip(t *testing.T) {
 	}
 	if _, ok := tt.Find("重试任务：t_partial_long"); !ok {
 		t.Fatal("missing Retry button on partial task card")
+	}
+}
+
+func TestDouyinFollowingImportModalFullFlowAndEdgeCases(t *testing.T) {
+	app, stub, _, cleanup := newDouyinUITestHarness(t)
+	defer cleanup()
+
+	if _, err := stub.raw.ImportCookie(context.Background(), "SESSDATA=synth_bili; bili_jct=csrf; DedeUserID=12345", ""); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		ownedSecUID = "MS4wLjABAAAA_ui_dy_owned_0001"
+		new1SecUID  = "MS4wLjABAAAA_ui_dy_new___0002"
+		new2SecUID  = "MS4wLjABAAAA_ui_dy_new___0003"
+	)
+
+	stub.mu.Lock()
+	stub.dyStatus = credential.Status{
+		Site: string(site.Douyin), LoggedIn: true, State: "logged_in", Source: "cookie",
+		UID: "900001", SecUID: "MS4wLjABAAAA_synth_self_user_0001", UniqueID: "trace_dy_demo", Uname: "抖音测试账号",
+	}
+	stub.followGroups["bilibili"] = []service.FollowingGroupDTO{{ID: "-10", Name: "特别关注", Count: 1}}
+	stub.followCursor["bilibili|"] = service.FollowingCreatorsPageDTO{
+		Site: "bilibili", Page: 1, GroupsEnabled: true,
+		Items: []service.FollowingCreatorDTO{{Site: "bilibili", UID: "20001", Name: "B站UP"}},
+	}
+	stub.followCursor["douyin|"] = service.FollowingCreatorsPageDTO{
+		Site: "douyin", Page: 1, HasMore: true, NextCursor: "1700000000", Total: 3, GroupsEnabled: false,
+		Items: []service.FollowingCreatorDTO{
+			{Site: "douyin", UID: ownedSecUID, UniqueID: "dy_owned", Name: "已订阅抖音作者", Sign: "签名0", Subscribed: true, OwnerSubName: "现有抖音订阅"},
+			{Site: "douyin", UID: new1SecUID, UniqueID: "dy_alpha_1", Name: "待导入抖音甲", Sign: "胶片摄影日常"},
+		},
+	}
+	stub.followErr["douyin|1700000000"] = &site.Error{
+		Site: site.Douyin, Kind: site.ErrKindRiskControl, Message: "抖音触发风控，请稍后再试",
+	}
+	stub.mu.Unlock()
+
+	posted := make(chan func(), 64)
+	app.dispatch = func(fn func()) { posted <- fn }
+	app.CompleteLogin()
+	waitUIIdle(t, app, posted)
+
+	tt := ui.NewTester(app.View, 1280, 860)
+	app.Navigate(RouteSubscriptions)
+	app.openImportFollowingsModal()
+	waitUIIdle(t, app, posted)
+	tt.Frame()
+
+	// 1. Switch from Bilibili (has groups) to Douyin (no groups) and verify all 4 site buttons at 1280/1000/720.
+	if _, ok := tt.Find("关注分组"); !ok {
+		t.Fatal("expected group dropdown for Bilibili")
+	}
+	if err := tt.Click("关注导入站点：抖音"); err != nil {
+		t.Fatalf("click 抖音 site switcher: %v", err)
+	}
+	waitUIIdle(t, app, posted)
+	tt.Frame()
+
+	for _, w := range []int{1280, 1000, 720} {
+		tw := ui.NewTester(app.View, w, 860)
+		tw.Frame()
+		panel, okP := tw.Find("关注导入对话框")
+		if !okP || panel.X < -0.5 || panel.X+panel.W > float32(w)+0.5 {
+			t.Fatalf("width %d: import dialog out of bounds: ok=%v rect=%+v", w, okP, panel)
+		}
+		for _, lbl := range []string{"关注导入站点：哔哩哔哩", "关注导入站点：抖音", "关注导入站点：微博", "关注导入站点：X"} {
+			r, ok := tw.Find(lbl)
+			if !ok || r.X < panel.X-0.5 || r.X+r.W > panel.X+panel.W+0.5 {
+				t.Fatalf("width %d: pill %q overflowed panel=%+v rect=%+v ok=%v", w, lbl, panel, r, ok)
+			}
+		}
+	}
+
+	// 2. Douyin hides group dropdown, renders 抖音号, disables already-subscribed row, enables unsubscribed row.
+	if _, ok := tt.Find("关注分组"); ok {
+		t.Fatal("Douyin follow import must NOT show group dropdown")
+	}
+	if !tt.HasText("抖音号 dy_alpha_1") || !tt.HasText("已在订阅「现有抖音订阅」中") {
+		t.Fatal("expected Douyin uniqueId and owned subscription badge")
+	}
+	if _, ok := tt.Find("勾选导入 " + ownedSecUID); ok {
+		t.Fatal("already-subscribed Douyin creator must not be selectable")
+	}
+	if _, ok := tt.Find("勾选导入 " + new1SecUID); !ok {
+		t.Fatal("expected toggle for unsubscribed Douyin creator")
+	}
+
+	// 3. Page 2 error preserves page 1 creators and offers Retry; Retry succeeds and shows 没有更多了.
+	if err := tt.Click("加载下一页关注"); err != nil {
+		t.Fatalf("click load next page: %v", err)
+	}
+	waitUIIdle(t, app, posted)
+	tt.Frame()
+	if len(app.ImportCreators) != 2 || !strings.Contains(app.ImportError, "风控") {
+		t.Fatalf("page 2 error should keep page 1 items and show error: len=%d err=%q", len(app.ImportCreators), app.ImportError)
+	}
+	if _, ok := tt.Find("重试关注列表"); !ok {
+		t.Fatal("expected retry button on page 2 failure")
+	}
+
+	stub.mu.Lock()
+	delete(stub.followErr, "douyin|1700000000")
+	stub.followCursor["douyin|1700000000"] = service.FollowingCreatorsPageDTO{
+		Site: "douyin", HasMore: false, Total: 3, GroupsEnabled: false,
+		Items: []service.FollowingCreatorDTO{
+			{Site: "douyin", UID: new2SecUID, UniqueID: "dy_beta_2", Name: "待导入抖音乙", Sign: "声音设计"},
+		},
+	}
+	stub.mu.Unlock()
+
+	if err := tt.Click("重试关注列表"); err != nil {
+		t.Fatalf("click retry page 2: %v", err)
+	}
+	waitUIIdle(t, app, posted)
+	tt.Frame()
+	tt.Frame()
+	if len(app.ImportCreators) != 3 || app.ImportHasMore || app.ImportError != "" {
+		t.Fatalf("after page 2 retry: len=%d hasMore=%v err=%q", len(app.ImportCreators), app.ImportHasMore, app.ImportError)
+	}
+	hasName, hasUID, hasEnd := tt.HasText("待导入抖音乙"), tt.HasText("抖音号 dy_beta_2"), tt.HasText("没有更多了")
+	_, foundEnd := tt.Find("关注导入没有更多")
+	if !hasName || !hasUID || !hasEnd || !foundEnd {
+		t.Fatalf("expected page 2 creator, 抖音号, and 没有更多了 footer: hasName=%v hasUID=%v hasEnd=%v foundEnd=%v loaded=%v hasMore=%v err=%q",
+			hasName, hasUID, hasEnd, foundEnd, app.ImportLoaded, app.ImportHasMore, app.ImportError)
+	}
+
+	// 4. Local search filters by 抖音号 and shows 无匹配 when nothing matches.
+	app.ImportSearch = "dy_beta_2"
+	tt.Frame()
+	if !tt.HasText("待导入抖音乙") || tt.HasText("待导入抖音甲") {
+		t.Fatal("search by 抖音号 did not filter rows properly")
+	}
+	app.ImportSearch = "nomatch_xyz"
+	tt.Frame()
+	if !tt.HasText("没有匹配的关注账号") {
+		t.Fatal("expected empty search match prompt")
+	}
+	app.ImportSearch = ""
+	tt.Frame()
+
+	// 5. Select all loaded (skips already-owned) and import with DEC-080 default 完整存档 preset.
+	if err := tt.Click("全选已加载"); err != nil {
+		t.Fatalf("click select all: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("已选 2 个") || !tt.HasText("导入 2 个订阅") {
+		t.Fatal("expected 2 unsubscribed Douyin creators selected")
+	}
+	if err := tt.Click("确认导入关注"); err != nil {
+		t.Fatalf("click confirm import: %v", err)
+	}
+	tt.Frame()
+	stub.mu.Lock()
+	gotSite, gotCount, gotRules := stub.importedSite, stub.importedCount, stub.importedRules
+	stub.mu.Unlock()
+	if gotSite != "douyin" || gotCount != 2 {
+		t.Fatalf("ImportFollowingCreators called with site=%q count=%d, want douyin/2", gotSite, gotCount)
+	}
+	if !slices.Equal(subscription.SubRulesToTags(gotRules), subscription.DefaultNewSubTags()) {
+		t.Fatalf("default Douyin import rules tags = %v, want DEC-080 default %v", subscription.SubRulesToTags(gotRules), subscription.DefaultNewSubTags())
+	}
+
+	// 6. Genuine empty Douyin following list shows 还没有关注 (not an error).
+	stub.mu.Lock()
+	stub.followCursor["douyin|"] = service.FollowingCreatorsPageDTO{
+		Site: "douyin", Page: 1, HasMore: false, Items: nil,
+	}
+	stub.mu.Unlock()
+	app.ImportSubModalOpen = true
+	app.selectImportSite("douyin")
+	waitUIIdle(t, app, posted)
+	tt.Frame()
+	if !tt.HasText("还没有关注") {
+		t.Fatal("expected 还没有关注 empty state for empty Douyin following list")
+	}
+
+	// 7. Logout / account loss clears in-memory ImportCreators and closes modal; expired state shows 重新登录.
+	app.ImportCreators = []service.FollowingCreatorDTO{{Site: "douyin", UID: new1SecUID, Name: "隐私敏感昵称"}}
+	app.ImportCursor = "1700000000"
+	app.handleSiteAccountLoss("douyin", "expired")
+	if app.ImportSubModalOpen || len(app.ImportCreators) != 0 || app.ImportCursor != "" {
+		t.Fatalf("handleSiteAccountLoss(douyin) must close modal and clear memory: open=%v creators=%d cursor=%q", app.ImportSubModalOpen, len(app.ImportCreators), app.ImportCursor)
+	}
+
+	stub.mu.Lock()
+	stub.dyStatus = credential.Status{Site: string(site.Douyin), LoggedIn: false, State: "expired"}
+	stub.mu.Unlock()
+	app.ImportSubModalOpen = true
+	app.selectImportSite("douyin")
+	tt.Frame()
+	if !tt.HasText("抖音登录已失效，请重新登录") || !tt.HasText("重新登录") {
+		t.Fatal("expected expired Douyin prompt with 重新登录 button")
+	}
+	if err := tt.Click("关注导入去登录"); err != nil {
+		t.Fatalf("click expired relogin button: %v", err)
+	}
+	if app.ImportSubModalOpen || app.CurrentRoute != RouteLogin || app.LoginSite != "douyin" {
+		t.Fatalf("expected jump to /login pre-selecting douyin: open=%v route=%s site=%s", app.ImportSubModalOpen, app.CurrentRoute, app.LoginSite)
 	}
 }

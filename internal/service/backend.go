@@ -54,6 +54,10 @@ type Backend struct {
 	weiboAdapter                *weibo.Adapter
 	xAdapter                    *x.Adapter
 	douyinWorkCache             *douyinWorkPlanCache
+	douyinMemMu                 sync.Mutex
+	douyinMemGen                uint64
+	douyinFollowingSeen         map[string]map[string]bool
+	douyinFollowingCursors      map[int]string
 	weiboPostCache              *weiboPostPlanCache
 	weiboMemMu                  sync.Mutex
 	weiboMemGen                 uint64
@@ -351,6 +355,8 @@ func NewBackend(opts Options) (*Backend, error) {
 		weiboCred:                   weiboCredStore,
 		xCred:                       xCredStore,
 		douyinWorkCache:             newDouyinWorkPlanCache(nil),
+		douyinFollowingSeen:         make(map[string]map[string]bool),
+		douyinFollowingCursors:      make(map[int]string),
 		weiboPostCache:              newWeiboPostPlanCache(nil),
 		accountWeiboSeen:            make(map[string]map[string]bool),
 		weiboFollowingSeen:          make(map[string]map[string]bool),
@@ -1140,8 +1146,86 @@ func (b *Backend) weiboFullCacheUseFeatureOriginal() bool {
 }
 
 func (b *Backend) clearDouyinMemoryCaches() {
-	if b != nil && b.douyinWorkCache != nil {
+	if b == nil {
+		return
+	}
+	if b.douyinWorkCache != nil {
 		b.douyinWorkCache.clear()
+	}
+	b.douyinMemMu.Lock()
+	b.douyinMemGen++
+	clear(b.douyinFollowingSeen)
+	clear(b.douyinFollowingCursors)
+	b.douyinMemMu.Unlock()
+}
+
+func (b *Backend) snapshotDouyinSeenMap(store *map[string]map[string]bool, bucket string, reset bool) (map[string]bool, uint64) {
+	b.douyinMemMu.Lock()
+	defer b.douyinMemMu.Unlock()
+	gen := b.douyinMemGen
+	if reset {
+		if *store != nil {
+			delete(*store, bucket)
+		}
+		return make(map[string]bool), gen
+	}
+	if *store == nil || (*store)[bucket] == nil {
+		return make(map[string]bool), gen
+	}
+	src := (*store)[bucket]
+	cp := make(map[string]bool, len(src))
+	for k, v := range src {
+		if v {
+			cp[k] = true
+		}
+	}
+	return cp, gen
+}
+
+func (b *Backend) mergeDouyinSeenMap(store *map[string]map[string]bool, bucket string, gen uint64, seen map[string]bool) {
+	if len(seen) == 0 {
+		return
+	}
+	b.douyinMemMu.Lock()
+	defer b.douyinMemMu.Unlock()
+	if b.douyinMemGen != gen {
+		return
+	}
+	if *store == nil {
+		*store = make(map[string]map[string]bool)
+	}
+	dst := (*store)[bucket]
+	if dst == nil {
+		dst = make(map[string]bool, len(seen))
+		(*store)[bucket] = dst
+	}
+	for k, v := range seen {
+		if v {
+			dst[k] = true
+		}
+	}
+}
+
+func (b *Backend) getDouyinFollowingCursor(page int) string {
+	b.douyinMemMu.Lock()
+	defer b.douyinMemMu.Unlock()
+	if page <= 1 || b.douyinFollowingCursors == nil {
+		return ""
+	}
+	return b.douyinFollowingCursors[page]
+}
+
+func (b *Backend) setDouyinFollowingCursor(page int, cursor string, gen uint64, reset bool) {
+	b.douyinMemMu.Lock()
+	defer b.douyinMemMu.Unlock()
+	if b.douyinMemGen != gen {
+		return
+	}
+	if b.douyinFollowingCursors == nil || reset {
+		b.douyinFollowingCursors = make(map[int]string)
+	}
+	if strings.TrimSpace(cursor) != "" {
+		b.douyinFollowingCursors[page] = strings.TrimSpace(cursor)
 	}
 }
 

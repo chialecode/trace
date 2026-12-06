@@ -211,6 +211,58 @@ func TestFollowingsMaxTimeCursorAndStall(t *testing.T) {
 	}
 }
 
+func TestFollowingsEmptyShellAndErrorPaths(t *testing.T) {
+	ctx := context.Background()
+	status := 200
+	body := `{"status_code":0,"followings":[],"has_more":0,"min_time":0,"total":0}`
+	client, _ := accountFixtureClient(t, func(r capturedReq) (int, string) {
+		return status, body
+	})
+
+	// Genuine empty first page: followings: [] with has_more: 0.
+	empty, err := client.Followings(ctx, selfSecUID, "")
+	if err != nil || empty.HasMore || len(empty.Users) != 0 || empty.Total != 0 {
+		t.Fatalf("genuine empty followings = %+v err=%v", empty, err)
+	}
+
+	// Page 2+ explicit null list with has_more: 0 is an empty final page.
+	body = `{"status_code":0,"followings":null,"has_more":0,"min_time":0,"total":20}`
+	lastNull, err := client.Followings(ctx, selfSecUID, "1700000000")
+	if err != nil || lastNull.HasMore || len(lastNull.Users) != 0 {
+		t.Fatalf("page 2 null followings with has_more=0 = %+v err=%v", lastNull, err)
+	}
+
+	// Page 1 shell / null / missing has_more / rate limit / auth loss / verify errors.
+	cases := []struct {
+		name    string
+		maxTime string
+		status  int
+		body    string
+		kind    string
+	}{
+		{"page1_null_list", "", 200, `{"status_code":0,"followings":null,"has_more":0}`, site.ErrKindRiskControl},
+		{"page2_null_with_more", "1700000000", 200, `{"status_code":0,"followings":null,"has_more":1,"min_time":1690000000}`, site.ErrKindRiskControl},
+		{"bare_status", "", 200, `{"status_code":0}`, site.ErrKindRiskControl},
+		{"missing_has_more", "", 200, `{"status_code":0,"followings":[]}`, site.ErrKindRiskControl},
+		{"zero_bytes", "", 200, ``, site.ErrKindRiskControl},
+		{"verify_html", "", 200, `<html>验证码中间页</html>`, site.ErrKindRiskControl},
+		{"rate_limited_429", "", 429, `{}`, site.ErrKindRateLimited},
+		{"argus_403", "", 403, `ArgusSecurityPlugin blocked`, site.ErrKindRiskControl},
+		{"auth_expired", "", 200, `{"status_code":2483,"status_msg":"请先登录"}`, site.ErrKindAuthRequired},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := accountFixtureClient(t, func(r capturedReq) (int, string) {
+				return tc.status, tc.body
+			})
+			_, err := c.Followings(ctx, selfSecUID, tc.maxTime)
+			if !site.IsKind(err, tc.kind) {
+				t.Fatalf("%s: err=%v want kind=%s", tc.name, err, tc.kind)
+			}
+		})
+	}
+}
+
 func TestFavoritesShellVersusEmpty(t *testing.T) {
 	var body string
 	var status = 200

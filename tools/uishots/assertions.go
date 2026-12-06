@@ -429,6 +429,21 @@ func runScenesAndWriteReport(outDir string, env *fixtureEnv, app *ui.App, scenes
 					if !verifyTagBatchSubNamesVisible(tt, "勾选批量订阅：", "批量订阅名称：", []string{"技术频道_Alpha", "独立游戏工坊", "数字影像志"}, w) {
 						a.Passed = false
 					}
+				case "import-followings-douyin", "import-followings-weibo", "import-followings-x":
+					panel, okPanel := tt.Find("关注导入对话框")
+					if !okPanel || panel.X < -0.5 || panel.X+panel.W > float32(w)+0.5 {
+						a.NoHorizontalOver = false
+						a.Passed = false
+						break
+					}
+					for _, lbl := range []string{"关注导入站点：哔哩哔哩", "关注导入站点：抖音", "关注导入站点：微博", "关注导入站点：X"} {
+						r, ok := tt.Find(lbl)
+						if !ok || r.X < panel.X-0.5 || r.X+r.W > panel.X+panel.W+0.5 {
+							a.NoHorizontalOver = false
+							a.Passed = false
+							break
+						}
+					}
 				}
 			}
 			capturePNG := opts.pngScenes == nil || opts.pngScenes[sc.Name]
