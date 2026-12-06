@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
 )
 
@@ -61,10 +62,30 @@ func (m *Manager) finishContext() (context.Context, context.CancelFunc) {
 	return withFinalizeStallTimeout(ctx, stallTimeout), cancel
 }
 
+// acquireBgConvertSlot serializes background part conversions (finishPartAsync
+// and startup recovery) to 1 at a time across the Manager so multi-GB defrags
+// from simultaneous disconnects never thrash the storage volume against active
+// live recordings. Synchronous stop/exit finalizations bypass this gate.
+func (m *Manager) acquireBgConvertSlot(ctx context.Context) (func(), error) {
+	m.mu.Lock()
+	if m.bgConvertSem == nil {
+		m.bgConvertSem = make(chan struct{}, 1)
+	}
+	sem := m.bgConvertSem
+	m.mu.Unlock()
+	select {
+	case sem <- struct{}{}:
+		return func() { <-sem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 // finishPartAsync converts a part while the session records the next one, so
 // converting a long part never stalls playlist polling or loses segments.
-// Parts of a session convert one at a time and in order; the session waits
-// for them before it ends.
+// Parts of a session convert one at a time and in order, and background
+// conversions across sessions serialize via acquireBgConvertSlot; the session
+// waits for them before it ends.
 func (m *Manager) finishPartAsync(sess *recordSession, job partJob) {
 	prev := sess.finishDone
 	done := make(chan struct{})
@@ -74,7 +95,7 @@ func (m *Manager) finishPartAsync(sess *recordSession, job partJob) {
 		if prev != nil {
 			<-prev
 		}
-		if err := m.finishPart(sess, job); err != nil {
+		if err := m.finishPartWithGate(sess, job, true); err != nil {
 			m.setSessionStop(sess, "storage", err)
 			if sess.cancel != nil {
 				sess.cancel()
@@ -95,9 +116,25 @@ func (sess *recordSession) waitPartsFinished() {
 // save succeeds, and the .part file is removed only after commit. A failed
 // conversion keeps the .part and records the incident.
 func (m *Manager) finishPart(sess *recordSession, job partJob) error {
+	return m.finishPartWithGate(sess, job, false)
+}
+
+func (m *Manager) finishPartWithGate(sess *recordSession, job partJob, serializeBg bool) error {
 	startWall := time.Now()
 	finishCtx, cancel := m.finishContext()
-	summary, conversionErr := convertPart(finishCtx, job.path, filepath.Join(sess.itemDir, job.partRel))
+	var summary download.MuxTrackSummary
+	var conversionErr error
+	if serializeBg {
+		releaseSlot, slotErr := m.acquireBgConvertSlot(finishCtx)
+		if slotErr != nil {
+			conversionErr = slotErr
+		} else {
+			summary, conversionErr = convertPart(finishCtx, job.path, filepath.Join(sess.itemDir, job.partRel))
+			releaseSlot()
+		}
+	} else {
+		summary, conversionErr = convertPart(finishCtx, job.path, filepath.Join(sess.itemDir, job.partRel))
+	}
 	ctxErr := finishCtx.Err()
 	cancel()
 	if conversionErr != nil {
@@ -209,6 +246,11 @@ func (m *Manager) commitSessionMeta(
 	m.mu.Lock()
 	if fromLoop && sess.itemMeta.Live != nil {
 		sess.itemMeta.Live.LastSequence, sess.itemMeta.Live.HasSequence = sess.lastSequence, sess.hasSequence
+		if !sess.hasSequence {
+			sess.itemMeta.Live.LastSequenceAt = ""
+		} else if !sess.lastSequenceAt.IsZero() {
+			sess.itemMeta.Live.LastSequenceAt = sess.lastSequenceAt.UTC().Format(time.RFC3339Nano)
+		}
 	}
 	metaCopy := snapshotItemMeta(sess.itemMeta)
 	if metaCopy.Live != nil {

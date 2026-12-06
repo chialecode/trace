@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/Eyevinn/mp4ff/mp4"
@@ -58,6 +60,37 @@ func (m *Manager) hlsTimeouts() (playlistTimeout, segTimeout, idleTimeout, cpInt
 	return playlistTimeout, segTimeout, idleTimeout, cpInterval
 }
 
+func (m *Manager) hlsProbeTimeoutForCandidate(playlistTimeout time.Duration, hasBackup bool) time.Duration {
+	if !hasBackup {
+		return playlistTimeout
+	}
+	m.mu.Lock()
+	probeTimeout := m.hlsProbeTimeout
+	m.mu.Unlock()
+	if probeTimeout <= 0 {
+		probeTimeout = defaultHLSProbeTimeout
+	}
+	if playlistTimeout > 0 && playlistTimeout < probeTimeout {
+		return playlistTimeout
+	}
+	return probeTimeout
+}
+
+func (m *Manager) hlsPipelineConfig() (queueMaxBytes int64, maxInFlight int, syncFn func(PartTarget) error) {
+	m.mu.Lock()
+	queueMaxBytes = m.hlsWriteQueueMaxBytes
+	maxInFlight = m.hlsMaxInFlight
+	syncFn = m.hlsSyncFunc
+	m.mu.Unlock()
+	if queueMaxBytes <= 0 {
+		queueMaxBytes = defaultHLSWriteQueueMaxBytes
+	}
+	if maxInFlight <= 0 {
+		maxInFlight = defaultHLSMaxInFlightSegs
+	}
+	return queueMaxBytes, maxInFlight, syncFn
+}
+
 func httpStatusCodeOf(err error) int {
 	var se *site.Error
 	if errors.As(err, &se) {
@@ -66,12 +99,36 @@ func httpStatusCodeOf(err error) int {
 	return 0
 }
 
+func hlsPollTargetDuration(playlistTargetDuration, observedExtinf float64) time.Duration {
+	td := playlistTargetDuration
+	if td <= 0 {
+		td = 1.0
+	}
+	if observedExtinf > 0 && observedExtinf < td {
+		td = observedExtinf
+	}
+	target := time.Duration(td * 0.5 * float64(time.Second))
+	if target < 500*time.Millisecond {
+		target = 500 * time.Millisecond
+	}
+	if target > 2*time.Second {
+		target = 2 * time.Second
+	}
+	return target
+}
+
 func isTransientHLSSegmentNetErr(err error) bool {
 	if err == nil || liveStopReason(err) != "" {
 		return false
 	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
 	var se *site.Error
 	if !errors.As(err, &se) {
+		return false
+	}
+	if strings.Contains(se.Message, "无数据返回") {
 		return false
 	}
 	return se.Kind == site.ErrKindNetwork && se.HTTPStatus == 0
@@ -98,7 +155,12 @@ func (m *Manager) fetchLiveLimitedBytes(ctx context.Context, targetURL string, m
 }
 
 func (m *Manager) fetchLivePlaylistBytes(ctx context.Context, targetURL string, maxBytes int64, allowScheduled bool) ([]byte, string, error) {
-	playlistTimeout, _, idleTimeout, _ := m.hlsTimeouts()
+	playlistTimeout, _, _, _ := m.hlsTimeouts()
+	return m.fetchLivePlaylistBytesWithTimeout(ctx, targetURL, maxBytes, playlistTimeout, allowScheduled)
+}
+
+func (m *Manager) fetchLivePlaylistBytesWithTimeout(ctx context.Context, targetURL string, maxBytes int64, playlistTimeout time.Duration, allowScheduled bool) ([]byte, string, error) {
+	_, _, idleTimeout, _ := m.hlsTimeouts()
 	return m.fetchLiveLimitedBytesWithTimeout(ctx, targetURL, maxBytes, playlistTimeout, idleTimeout, allowScheduled)
 }
 
@@ -227,62 +289,66 @@ func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, url
 	}
 
 	partBase := filepath.Base(partPath)
-	var writeFailed bool
-	var checkpointedBytes int64
-	var lastCheckpointAt time.Time
-	var lastCPSeq int64
-	var lastCPHasSeq bool
-	var lastCPSeqAt time.Time
-	var lastCPDur float64
+	_, _, _, cpInterval := m.hlsTimeouts()
+	queueMaxBytes, maxInFlight, syncFn := m.hlsPipelineConfig()
+	writer := newHLSPartWriter(m, sess, f, partBase, cpInterval, queueMaxBytes, syncFn)
+	var pipe *hlsSegPipeline
 
-	flushCheckpoint := func() error {
-		syncStart := time.Now()
-		if err := f.Sync(); err != nil {
-			return err
+	finishPartIO := func(abortPipe bool) (int64, error) {
+		var pipeErr error
+		if pipe != nil {
+			pipeErr = pipe.CloseAndWait(abortPipe)
 		}
-		if dur := time.Since(syncStart); dur >= slowLiveIOThreshold {
-			m.logEvent("WARN", "live slow_io: op=hls_fsync site=%s room=%s part=%s bytes=%d dur_ms=%d",
-				liveLogSite(sess), liveLogRoom(sess), partBase, written, dur.Milliseconds())
+		wBytes, wErr := writer.CloseAndWait()
+		if pipeErr != nil {
+			return wBytes, pipeErr
 		}
-		if err := m.saveCheckpoint(sess, func(meta *library.ItemMetadata) {
-			meta.Live.LastSequence, meta.Live.HasSequence = lastCPSeq, lastCPHasSeq
-			if !lastCPSeqAt.IsZero() {
-				meta.Live.LastSequenceAt = lastCPSeqAt.UTC().Format(time.RFC3339Nano)
-			}
-			meta.Live.PendingFile = partBase
-			meta.Live.PendingBytes, meta.Live.PendingDuration = written, lastCPDur
-		}); err != nil {
-			return err
-		}
-		checkpointedBytes = written
-		lastCheckpointAt = m.now()
-		return nil
+		return wBytes, wErr
 	}
 
 	defer func() {
-		if written > checkpointedBytes && !writeFailed && lastCPHasSeq {
-			if cpErr := flushCheckpoint(); cpErr != nil && result == nil {
-				result = cpErr
-			}
-		} else if written > 0 {
-			if sErr := f.Sync(); sErr != nil && result == nil {
-				result = sErr
-			}
+		wBytes, ioErr := finishPartIO(true)
+		if wBytes > written {
+			written = wBytes
 		}
-		if cErr := f.Close(); cErr != nil && result == nil {
-			result = cErr
+		if result == nil && ioErr != nil {
+			result = ioErr
 		}
 	}()
 
 	urlIdx := 0
 	playlistURL, initURI := urls[0], ""
+	m.setSessionPartSourceURL(sess, playlistURL)
 	followedVariant := false
 	var initBytes []byte
-	initWritten := false
+	firstSegValidated := false
+	var lastNewMu sync.Mutex
 	lastNew := m.now()
+	touchLastNew := func(t time.Time) {
+		lastNewMu.Lock()
+		if t.After(lastNew) {
+			lastNew = t
+		}
+		lastNewMu.Unlock()
+	}
+	resetLastNew := func(t time.Time) {
+		lastNewMu.Lock()
+		lastNew = t
+		lastNewMu.Unlock()
+	}
+	getLastNew := func() time.Time {
+		lastNewMu.Lock()
+		t := lastNew
+		lastNewMu.Unlock()
+		return t
+	}
 	staleLowerSeqPolls := 0
 	consecutiveSeg404 := 0
 	skipped404Seq := int64(-1)
+
+	m.mu.Lock()
+	polledSeq, polledHasSeq, lastSeqAt := sess.lastSequence, sess.hasSequence, sess.lastSequenceAt
+	m.mu.Unlock()
 
 	noteCandidateFailed := func(failedURL string) {
 		if ctx.Err() != nil {
@@ -295,18 +361,18 @@ func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, url
 	}
 
 	tryNextCandidate := func(failedURL, reason string) bool {
-		if written > 0 || urlIdx+1 >= len(urls) {
+		if firstSegValidated || urlIdx+1 >= len(urls) {
 			return false
 		}
 		noteCandidateFailed(failedURL)
 		prevHost := liveLogHost(urls[urlIdx])
 		urlIdx++
 		playlistURL = urls[urlIdx]
+		m.setSessionPartSourceURL(sess, playlistURL)
 		followedVariant = false
 		initURI = ""
 		initBytes = nil
-		initWritten = false
-		lastNew = m.now()
+		resetLastNew(m.now())
 		consecutiveSeg404 = 0
 		skipped404Seq = -1
 		staleLowerSeqPolls = 0
@@ -319,21 +385,224 @@ func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, url
 		if httpStatusCodeOf(err) != http.StatusForbidden {
 			return false
 		}
+		if firstSegValidated {
+			return true
+		}
 		m.mu.Lock()
 		served := sess.wroteMedia || sess.selectionWroteMedia
 		m.mu.Unlock()
 		return served
 	}
 
+	fetchSegmentWithRetry := func(fetchCtx context.Context, seg m3u8Segment) ([]byte, time.Time, time.Time, error) {
+		fetchStart := m.now()
+		fragment, err := m.fetchLiveBytes(fetchCtx, seg.uri, true)
+		if err != nil && fetchCtx.Err() == nil && isTransientHLSSegmentNetErr(err) {
+			retryTimer := time.NewTimer(200 * time.Millisecond)
+			select {
+			case <-fetchCtx.Done():
+				retryTimer.Stop()
+				return nil, fetchStart, m.now(), fetchCtx.Err()
+			case <-retryTimer.C:
+			}
+			fetchStart = m.now()
+			fragment, err = m.fetchLiveBytes(fetchCtx, seg.uri, true)
+		}
+		return fragment, fetchStart, m.now(), err
+	}
+
+	recordValidatedSegment := func(
+		segment m3u8Segment,
+		targetDuration float64,
+		fragment []byte,
+		fetchStart time.Time,
+		fetchEnd time.Time,
+		prevSeq int64,
+		prevHasSeq bool,
+		prevSeqAt time.Time,
+	) bool {
+		incidentRecorded := false
+		if !segment.discontinuity && prevHasSeq && segment.seq > prevSeq+1 {
+			dropped := int(segment.seq - prevSeq - 1)
+			var segDur float64
+			m.mu.Lock()
+			if sess.extinfSamples > 0 && sess.avgExtinfSec > 0 {
+				segDur = sess.avgExtinfSec
+			}
+			m.mu.Unlock()
+			if segDur <= 0 && segment.duration > 0 {
+				segDur = segment.duration
+			}
+			if segDur <= 0 && targetDuration > 0 {
+				segDur = targetDuration
+			}
+			if segDur <= 0 {
+				segDur = 1.0
+			}
+			// A gap longer than the wall-clock time since the previous segment
+			// cannot be lost media: the restarted stream numbers its segments
+			// from a new base (seen jumping by 100 million after a reconnect).
+			// Never bypass this guard when lastSequenceAt is unset; fall back to
+			// persisted session anchors and treat unanchored jumps as rebases.
+			refTime := prevSeqAt
+			if refTime.IsZero() {
+				m.mu.Lock()
+				if sess.itemMeta.Live != nil {
+					if ts, parseErr := time.Parse(time.RFC3339Nano, sess.itemMeta.Live.LastSequenceAt); parseErr == nil && !ts.IsZero() {
+						refTime = ts
+					} else if ts, parseErr := time.Parse(time.RFC3339, sess.itemMeta.Live.EndedAt); parseErr == nil && !ts.IsZero() {
+						refTime = ts
+					} else if ts, parseErr := time.Parse(time.RFC3339, sess.itemMeta.Live.StartedAt); parseErr == nil && !ts.IsZero() {
+						refTime = ts
+					} else if sess.itemMeta.Live.LiveSince > 0 {
+						refTime = time.Unix(sess.itemMeta.Live.LiveSince, 0)
+					}
+				}
+				if refTime.IsZero() {
+					refTime = sess.startedAt
+				}
+				m.mu.Unlock()
+			}
+			lostSec := float64(dropped) * segDur
+			if !refTime.IsZero() {
+				elapsedSec := fetchEnd.Sub(refTime).Seconds()
+				if elapsedSec < 0 {
+					elapsedSec = 0
+				}
+				if lostSec <= elapsedSec+hlsSequenceGapSlackSec {
+					atStr := fetchEnd.UTC().Format(time.RFC3339)
+					m.recordSessionIncident(sess, library.LiveIncident{
+						Kind:         library.LiveIncidentLostSegments,
+						At:           atStr,
+						EndedAt:      atStr,
+						DurationSec:  lostSec,
+						LostSegments: dropped,
+						Count:        1,
+						Part:         partBase,
+						Reason:       fmt.Sprintf("HLS 媒体分片序号跳号，丢失 %d 段", dropped),
+					}, true)
+					incidentRecorded = true
+					m.logEvent("WARN", "live hls lost_segments: site=%s room=%s part=%s dropped=%d from_seq=%d to_seq=%d est_sec=%.1f elapsed_sec=%.1f host=%s",
+						liveLogSite(sess), liveLogRoom(sess), partBase, dropped, prevSeq, segment.seq, roundDurationSec(lostSec), roundDurationSec(elapsedSec), liveLogHost(segment.uri))
+				}
+			}
+		}
+		m.observeTransferSpeed(sess, fetchStart, fetchEnd, int64(len(fragment)), segment.duration, partBase)
+
+		if segment.duration > 0 {
+			m.mu.Lock()
+			if sess.extinfSamples == 0 || sess.avgExtinfSec <= 0 {
+				sess.avgExtinfSec = segment.duration
+				sess.extinfSamples = 1
+			} else {
+				const maxExtinfWindow = 20
+				n := sess.extinfSamples
+				if n >= maxExtinfWindow {
+					n = maxExtinfWindow - 1
+				}
+				sess.avgExtinfSec = (sess.avgExtinfSec*float64(n) + segment.duration) / float64(n+1)
+				if sess.extinfSamples < maxExtinfWindow {
+					sess.extinfSamples++
+				}
+			}
+			m.mu.Unlock()
+		}
+		return incidentRecorded
+	}
+
+	startSteadyPipeline := func(startSeq int64, startSeqAt time.Time, activeCandidateURL string) {
+		consumedSeq := startSeq
+		consumedHasSeq := true
+		consumedSeqAt := startSeqAt
+		pipeConsec404 := 0
+		pipe = newHLSSegPipeline(ctx, maxInFlight, writer.ErrCh(), writer.Err, fetchSegmentWithRetry, func(pipeCtx context.Context, notifyPoll func(), job *hlsFetchJob) error {
+			if job.err != nil {
+				status := httpStatusCodeOf(job.err)
+				if status == http.StatusNotFound || status == http.StatusGone {
+					pipeConsec404++
+					if pipeConsec404 < 3 {
+						m.logEvent("WARN", "live hls segment_skip: site=%s room=%s part=%s seq=%d status=%d host=%s",
+							liveLogSite(sess), liveLogRoom(sess), partBase, job.seg.seq, status, liveLogHost(job.seg.uri))
+						notifyPoll()
+						return nil
+					}
+				}
+				expiredHealthy := httpStatusCodeOf(job.err) == http.StatusForbidden
+				if !expiredHealthy && !isGlobalLiveStopErr(job.err) && ctx.Err() == nil {
+					m.noteSessionFailedHost(sess, job.seg.uri)
+					if job.seg.uri != activeCandidateURL {
+						m.noteSessionFailedHost(sess, activeCandidateURL)
+					}
+				}
+				return job.err
+			}
+			pipeConsec404 = 0
+			if !validLiveFragment(job.fragment) {
+				if ctx.Err() == nil {
+					m.noteSessionFailedHost(sess, job.seg.uri)
+					if job.seg.uri != activeCandidateURL {
+						m.noteSessionFailedHost(sess, activeCandidateURL)
+					}
+				}
+				return &transientHLSSchemaError{
+					err: &site.Error{Site: site.Bilibili, Kind: site.ErrKindSchemaChanged, Message: "直播媒体分片不完整"},
+				}
+			}
+			if consumedHasSeq && job.seg.seq-consumedSeq > 4 {
+				m.logEvent("INFO", "live hls rollover: site=%s room=%s part=%s reason=seq_gap from_seq=%d to_seq=%d",
+					liveLogSite(sess), liveLogRoom(sess), partBase, consumedSeq, job.seg.seq)
+				return errSegmentRollover
+			}
+			incidentRecorded := recordValidatedSegment(job.seg, job.targetDuration, job.fragment, job.fetchStart, job.fetchEnd, consumedSeq, consumedHasSeq, consumedSeqAt)
+			touchLastNew(job.fetchEnd)
+			consumedSeq, consumedHasSeq, consumedSeqAt = job.seg.seq, true, job.fetchEnd
+			return writer.Enqueue(pipeCtx, hlsWriteItem{
+				fragment:        job.fragment,
+				seq:             job.seg.seq,
+				hasSeq:          true,
+				seqAt:           job.fetchEnd,
+				segDur:          job.seg.duration,
+				forceCheckpoint: incidentRecorded,
+			})
+		})
+	}
+
 	for ctx.Err() == nil {
+		if wErr := writer.Err(); wErr != nil {
+			return finishPartIO(true)
+		}
+		if pipe != nil {
+			if pErr := pipe.Err(); pErr != nil {
+				return finishPartIO(true)
+			}
+		}
+
 		pollWallStart := time.Now()
 		skipPollSleep := false
 
 		if err := m.checkDiskSpace(sess.itemDir, site.Bilibili); err != nil {
-			return written, err
+			wBytes, _ := finishPartIO(true)
+			return wBytes, err
 		}
-		raw, effectivePlaylistURL, err := m.fetchLivePlaylistBytes(ctx, playlistURL, maxM3U8PlaylistBytes, followedVariant)
+
+		playlistTimeout, _, _, _ := m.hlsTimeouts()
+		reqTimeout := m.hlsProbeTimeoutForCandidate(playlistTimeout, !firstSegValidated && urlIdx+1 < len(urls))
+		pollCtx := ctx
+		if pipe != nil {
+			pollCtx = pipe.ctx
+		}
+		raw, effectivePlaylistURL, err := m.fetchLivePlaylistBytesWithTimeout(pollCtx, playlistURL, maxM3U8PlaylistBytes, reqTimeout, followedVariant)
 		if err != nil {
+			if ctx.Err() == nil {
+				if pipe != nil {
+					if pErr := pipe.Err(); pErr != nil {
+						return finishPartIO(true)
+					}
+				}
+				if wErr := writer.Err(); wErr != nil {
+					return finishPartIO(true)
+				}
+			}
 			expiredHealthy := isExpiredHealthyHost(err)
 			if !expiredHealthy && !isGlobalLiveStopErr(err) && tryNextCandidate(playlistURL, "playlist_fetch") {
 				continue
@@ -341,8 +610,10 @@ func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, url
 			if !expiredHealthy && !isGlobalLiveStopErr(err) {
 				noteCandidateFailed(playlistURL)
 			}
-			return written, err
+			wBytes, _ := finishPartIO(true)
+			return wBytes, err
 		}
+		m.setSessionPartSourceURL(sess, effectivePlaylistURL)
 		playlist := parseM3U8PlaylistDetails(string(raw), effectivePlaylistURL)
 		if len(playlist.variants) > 0 && len(playlist.segments) == 0 && playlist.valid {
 			// Some nodes answer with a multivariant playlist. Follow it once; a
@@ -353,310 +624,230 @@ func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, url
 					continue
 				}
 				noteCandidateFailed(playlistURL)
-				return written, &site.Error{Site: site.Bilibili, Kind: site.ErrKindSchemaChanged, Message: "直播播放列表结构不完整（多级索引）"}
+				wBytes, _ := finishPartIO(true)
+				return wBytes, &site.Error{Site: site.Bilibili, Kind: site.ErrKindSchemaChanged, Message: "直播播放列表结构不完整（多级索引）"}
 			}
 			if m.client == nil {
-				return written, m.requireBiliAuth("live:media")
+				wBytes, _ := finishPartIO(true)
+				return wBytes, m.requireBiliAuth("live:media")
 			}
 			if err := m.client.ValidateLiveMediaURL(variant.uri, true); err != nil {
 				if tryNextCandidate(playlistURL, "blocked_variant") {
 					continue
 				}
 				noteCandidateFailed(playlistURL)
-				return written, &site.Error{Site: site.Bilibili, Kind: site.ErrKindSchemaChanged, Message: "直播播放列表指向不受支持的节点"}
+				wBytes, _ := finishPartIO(true)
+				return wBytes, &site.Error{Site: site.Bilibili, Kind: site.ErrKindSchemaChanged, Message: "直播播放列表指向不受支持的节点"}
 			}
 			if variant.bandwidth > 0 {
 				m.setSessionNominalBitrateBps(sess, variant.bandwidth)
 			}
 			playlistURL, followedVariant = variant.uri, true
+			m.setSessionPartSourceURL(sess, playlistURL)
 			continue
 		}
 		if playlist.encrypted {
-			return written, &site.Error{Site: site.Bilibili, Kind: site.ErrKindBlocked, Message: "不支持加密的直播分片"}
+			wBytes, _ := finishPartIO(true)
+			return wBytes, &site.Error{Site: site.Bilibili, Kind: site.ErrKindBlocked, Message: "不支持加密的直播分片"}
 		}
 		if !playlist.valid {
 			if tryNextCandidate(playlistURL, "invalid_playlist") {
 				continue
 			}
 			noteCandidateFailed(playlistURL)
-			return written, &transientHLSSchemaError{
+			wBytes, _ := finishPartIO(true)
+			return wBytes, &transientHLSSchemaError{
 				err: &site.Error{Site: site.Bilibili, Kind: site.ErrKindSchemaChanged, Message: "直播播放列表结构不完整：" + playlist.invalidReason},
 			}
 		}
 		m.markSessionReconnected(sess, m.now(), false, partBase)
 
-		m.mu.Lock()
-		lastSeq, hasSeq, wroteMedia, lastSeqAt := sess.lastSequence, sess.hasSequence, sess.wroteMedia, sess.lastSequenceAt
-		m.mu.Unlock()
-
-		if hasSeq && len(playlist.segments) > 0 {
+		if polledHasSeq && len(playlist.segments) > 0 {
 			newestSeq := playlist.segments[len(playlist.segments)-1].seq
-			if newestSeq < lastSeq {
+			if newestSeq < polledSeq {
 				staleLowerSeqPolls++
-				if playlist.hasMediaSequence && (lastSeq-newestSeq > 10 || staleLowerSeqPolls >= 3) {
+				if playlist.hasMediaSequence && (polledSeq-newestSeq > 10 || staleLowerSeqPolls >= 3) {
 					// A genuine sequence reset starts a new part even when the same init URI
-					// is reused. Keeping the old watermark would skip the new broadcast data.
-					if written > checkpointedBytes && !writeFailed && lastCPHasSeq {
-						if cpErr := flushCheckpoint(); cpErr != nil {
-							return written, cpErr
-						}
+					// is reused. Drain and checkpoint the current part before clearing the watermark.
+					wBytes, ioErr := finishPartIO(false)
+					if ioErr != nil && !errors.Is(ioErr, errSegmentRollover) {
+						return wBytes, ioErr
 					}
 					m.logEvent("INFO", "live hls rollover: site=%s room=%s part=%s reason=seq_reset from_seq=%d to_seq=%d",
-						liveLogSite(sess), liveLogRoom(sess), partBase, lastSeq, newestSeq)
+						liveLogSite(sess), liveLogRoom(sess), partBase, polledSeq, newestSeq)
 					m.mu.Lock()
 					sess.lastSequence, sess.hasSequence, sess.lastSequenceAt = 0, false, time.Time{}
 					m.mu.Unlock()
-					return written, errSegmentRollover
+					return wBytes, errSegmentRollover
 				}
 				m.logEvent("WARN", "live hls stale_seq_ignored: site=%s room=%s part=%s from_seq=%d to_seq=%d count=%d host=%s",
-					liveLogSite(sess), liveLogRoom(sess), partBase, lastSeq, newestSeq, staleLowerSeqPolls, liveLogHost(playlistURL))
+					liveLogSite(sess), liveLogRoom(sess), partBase, polledSeq, newestSeq, staleLowerSeqPolls, liveLogHost(effectivePlaylistURL))
 			} else {
 				staleLowerSeqPolls = 0
 			}
 		}
 
-		_, _, _, cpInterval := m.hlsTimeouts()
 		newCount := 0
 		switchedCandidate := false
 		for idx, segment := range playlist.segments {
-			if hasSeq && segment.seq <= lastSeq {
+			if polledHasSeq && segment.seq <= polledSeq {
 				continue
 			}
 			if skipped404Seq >= 0 && segment.seq <= skipped404Seq {
 				continue
 			}
-			if wroteMedia && (segment.discontinuity || hasSeq && segment.seq-lastSeq > 4 || segment.mapURI != initURI) {
+			if firstSegValidated && (segment.discontinuity || (polledHasSeq && segment.seq-polledSeq > 4) || segment.mapURI != initURI) {
 				reason := "init_uri_changed"
 				if segment.discontinuity {
 					reason = "discontinuity"
-				} else if hasSeq && segment.seq-lastSeq > 4 {
+				} else if polledHasSeq && segment.seq-polledSeq > 4 {
 					reason = "seq_gap"
 				}
 				m.logEvent("INFO", "live hls rollover: site=%s room=%s part=%s reason=%s from_seq=%d to_seq=%d",
-					liveLogSite(sess), liveLogRoom(sess), partBase, reason, lastSeq, segment.seq)
-				return written, errSegmentRollover
+					liveLogSite(sess), liveLogRoom(sess), partBase, reason, polledSeq, segment.seq)
+				wBytes, ioErr := finishPartIO(false)
+				if ioErr != nil && !errors.Is(ioErr, errSegmentRollover) {
+					return wBytes, ioErr
+				}
+				return wBytes, errSegmentRollover
 			}
-			if !initWritten && initURI != "" && segment.mapURI != initURI {
-				initURI = ""
-				initBytes = nil
-			}
-			if initURI == "" {
-				fetchedInit, initErr := m.fetchLiveBytes(ctx, segment.mapURI, true)
-				if initErr != nil {
-					expiredHealthy := isExpiredHealthyHost(initErr)
-					if !expiredHealthy && !isGlobalLiveStopErr(initErr) && tryNextCandidate(segment.mapURI, "init_fetch") {
-						switchedCandidate = true
-						break
+
+			if !firstSegValidated {
+				if initURI != "" && segment.mapURI != initURI {
+					initURI = ""
+					initBytes = nil
+				}
+				if initURI == "" {
+					fetchedInit, initErr := m.fetchLiveBytes(ctx, segment.mapURI, true)
+					if initErr != nil {
+						expiredHealthy := isExpiredHealthyHost(initErr)
+						if !expiredHealthy && !isGlobalLiveStopErr(initErr) && tryNextCandidate(segment.mapURI, "init_fetch") {
+							switchedCandidate = true
+							break
+						}
+						if !expiredHealthy && !isGlobalLiveStopErr(initErr) {
+							noteCandidateFailed(segment.mapURI)
+						}
+						wBytes, _ := finishPartIO(true)
+						return wBytes, initErr
 					}
-					if !expiredHealthy && !isGlobalLiveStopErr(initErr) {
+					if !validLiveInit(fetchedInit) {
+						if tryNextCandidate(segment.mapURI, "invalid_init") {
+							switchedCandidate = true
+							break
+						}
 						noteCandidateFailed(segment.mapURI)
+						wBytes, _ := finishPartIO(true)
+						return wBytes, &transientHLSSchemaError{
+							err: &site.Error{Site: site.Bilibili, Kind: site.ErrKindSchemaChanged, Message: "直播初始化分片缺少有效视频轨"},
+						}
 					}
-					return written, initErr
+					initURI = segment.mapURI
+					initBytes = fetchedInit
 				}
-				if !validLiveInit(fetchedInit) {
-					if tryNextCandidate(segment.mapURI, "invalid_init") {
-						switchedCandidate = true
-						break
-					}
-					noteCandidateFailed(segment.mapURI)
-					return written, &transientHLSSchemaError{
-						err: &site.Error{Site: site.Bilibili, Kind: site.ErrKindSchemaChanged, Message: "直播初始化分片缺少有效视频轨"},
-					}
-				}
-				initURI = segment.mapURI
-				initBytes = fetchedInit
-			}
-			fetchStart := m.now()
-			fragment, err := m.fetchLiveBytes(ctx, segment.uri, true)
-			if err != nil && ctx.Err() == nil && isTransientHLSSegmentNetErr(err) {
-				retryTimer := time.NewTimer(200 * time.Millisecond)
-				select {
-				case <-ctx.Done():
-					retryTimer.Stop()
-					return written, ctx.Err()
-				case <-retryTimer.C:
-				}
-				fetchStart = m.now()
-				fragment, err = m.fetchLiveBytes(ctx, segment.uri, true)
-			}
-			fetchEnd := m.now()
-			if err != nil {
-				status := httpStatusCodeOf(err)
-				if (status == http.StatusNotFound || status == http.StatusGone) && (wroteMedia || idx+1 < len(playlist.segments)) {
-					consecutiveSeg404++
-					if consecutiveSeg404 < 3 {
-						skipped404Seq = segment.seq
-						m.logEvent("WARN", "live hls segment_skip: site=%s room=%s part=%s seq=%d status=%d host=%s",
-							liveLogSite(sess), liveLogRoom(sess), partBase, segment.seq, status, liveLogHost(segment.uri))
-						if idx+1 < len(playlist.segments) {
+
+				fragment, fetchStart, fetchEnd, segErr := fetchSegmentWithRetry(ctx, segment)
+				if segErr != nil {
+					status := httpStatusCodeOf(segErr)
+					if (status == http.StatusNotFound || status == http.StatusGone) && idx+1 < len(playlist.segments) {
+						consecutiveSeg404++
+						if consecutiveSeg404 < 3 {
+							skipped404Seq = segment.seq
+							m.logEvent("WARN", "live hls segment_skip: site=%s room=%s part=%s seq=%d status=%d host=%s",
+								liveLogSite(sess), liveLogRoom(sess), partBase, segment.seq, status, liveLogHost(segment.uri))
 							continue
 						}
-						skipPollSleep = true
+					}
+					expiredHealthy := isExpiredHealthyHost(segErr)
+					if !expiredHealthy && !isGlobalLiveStopErr(segErr) && tryNextCandidate(segment.uri, "segment_fetch") {
+						switchedCandidate = true
 						break
 					}
+					if !expiredHealthy && !isGlobalLiveStopErr(segErr) {
+						noteCandidateFailed(segment.uri)
+					}
+					wBytes, _ := finishPartIO(true)
+					return wBytes, segErr
 				}
-				expiredHealthy := isExpiredHealthyHost(err)
-				if !expiredHealthy && !isGlobalLiveStopErr(err) && tryNextCandidate(segment.uri, "segment_fetch") {
-					switchedCandidate = true
-					break
-				}
-				if !expiredHealthy && !isGlobalLiveStopErr(err) {
+				consecutiveSeg404 = 0
+				skipped404Seq = -1
+				if !validLiveFragment(fragment) {
+					if tryNextCandidate(segment.uri, "invalid_fragment") {
+						switchedCandidate = true
+						break
+					}
 					noteCandidateFailed(segment.uri)
+					wBytes, _ := finishPartIO(true)
+					return wBytes, &transientHLSSchemaError{
+						err: &site.Error{Site: site.Bilibili, Kind: site.ErrKindSchemaChanged, Message: "直播媒体分片不完整"},
+					}
 				}
-				return written, err
-			}
-			consecutiveSeg404 = 0
-			skipped404Seq = -1
-			if !validLiveFragment(fragment) {
-				if tryNextCandidate(segment.uri, "invalid_fragment") {
-					switchedCandidate = true
-					break
+
+				incidentRecorded := recordValidatedSegment(segment, playlist.targetDuration, fragment, fetchStart, fetchEnd, polledSeq, polledHasSeq, lastSeqAt)
+				m.noteSessionHealthyHost(sess, effectivePlaylistURL)
+				if urls[urlIdx] != effectivePlaylistURL {
+					m.noteSessionHealthyHost(sess, urls[urlIdx])
 				}
-				noteCandidateFailed(segment.uri)
-				return written, &transientHLSSchemaError{
-					err: &site.Error{Site: site.Bilibili, Kind: site.ErrKindSchemaChanged, Message: "直播媒体分片不完整"},
+				if err := writer.Enqueue(ctx, hlsWriteItem{
+					initBytes:       initBytes,
+					fragment:        fragment,
+					seq:             segment.seq,
+					hasSeq:          true,
+					seqAt:           fetchEnd,
+					segDur:          segment.duration,
+					forceCheckpoint: incidentRecorded,
+				}); err != nil {
+					wBytes, _ := finishPartIO(true)
+					return wBytes, err
 				}
-			}
-			if !initWritten {
-				nInit, wErr := f.Write(initBytes)
-				written += int64(nInit)
-				m.addSessionBytes(sess, int64(nInit))
-				if wErr != nil {
-					writeFailed = true
-					return written, wErr
-				}
-				initWritten = true
 				initBytes = nil
-			}
-			n, err := f.Write(fragment)
-			written += int64(n)
-			m.addSessionBytes(sess, int64(n))
-			if err != nil {
-				writeFailed = true
-				return written, err
+				firstSegValidated = true
+				polledSeq, polledHasSeq, lastSeqAt = segment.seq, true, fetchEnd
+				startSteadyPipeline(segment.seq, fetchEnd, urls[urlIdx])
+				newCount++
+				continue
 			}
 
-			incidentRecorded := false
-			if !segment.discontinuity && hasSeq && segment.seq > lastSeq+1 {
-				dropped := int(segment.seq - lastSeq - 1)
-				var segDur float64
-				m.mu.Lock()
-				if sess.extinfSamples > 0 && sess.avgExtinfSec > 0 {
-					segDur = sess.avgExtinfSec
+			// Steady state: dispatch segment download into the bounded ordered
+			// prefetch pipeline so M3U8 polling is never stalled by single-segment jitter.
+			if err := pipe.Submit(segment, playlist.targetDuration); err != nil {
+				wBytes, ioErr := finishPartIO(true)
+				if ioErr != nil {
+					return wBytes, ioErr
 				}
-				m.mu.Unlock()
-				if segDur <= 0 && segment.duration > 0 {
-					segDur = segment.duration
-				}
-				if segDur <= 0 && playlist.targetDuration > 0 {
-					segDur = playlist.targetDuration
-				}
-				if segDur <= 0 {
-					segDur = 1.0
-				}
-				// A gap longer than the wall-clock time since the previous segment
-				// cannot be lost media: the restarted stream numbers its segments
-				// from a new base (seen jumping by 100 million after a reconnect).
-				// Never bypass this guard when lastSequenceAt is unset; fall back to
-				// persisted session anchors and treat unanchored jumps as rebases.
-				refTime := lastSeqAt
-				if refTime.IsZero() {
-					m.mu.Lock()
-					if sess.itemMeta.Live != nil {
-						if ts, parseErr := time.Parse(time.RFC3339Nano, sess.itemMeta.Live.LastSequenceAt); parseErr == nil && !ts.IsZero() {
-							refTime = ts
-						} else if ts, parseErr := time.Parse(time.RFC3339, sess.itemMeta.Live.EndedAt); parseErr == nil && !ts.IsZero() {
-							refTime = ts
-						} else if ts, parseErr := time.Parse(time.RFC3339, sess.itemMeta.Live.StartedAt); parseErr == nil && !ts.IsZero() {
-							refTime = ts
-						} else if sess.itemMeta.Live.LiveSince > 0 {
-							refTime = time.Unix(sess.itemMeta.Live.LiveSince, 0)
-						}
-					}
-					if refTime.IsZero() {
-						refTime = sess.startedAt
-					}
-					m.mu.Unlock()
-				}
-				lostSec := float64(dropped) * segDur
-				if !refTime.IsZero() {
-					elapsedSec := fetchEnd.Sub(refTime).Seconds()
-					if elapsedSec < 0 {
-						elapsedSec = 0
-					}
-					if lostSec <= elapsedSec+hlsSequenceGapSlackSec {
-						atStr := fetchEnd.UTC().Format(time.RFC3339)
-						m.recordSessionIncident(sess, library.LiveIncident{
-							Kind:         library.LiveIncidentLostSegments,
-							At:           atStr,
-							EndedAt:      atStr,
-							DurationSec:  lostSec,
-							LostSegments: dropped,
-							Count:        1,
-							Part:         partBase,
-							Reason:       fmt.Sprintf("HLS 媒体分片序号跳号，丢失 %d 段", dropped),
-						}, true)
-						incidentRecorded = true
-						m.logEvent("WARN", "live hls lost_segments: site=%s room=%s part=%s dropped=%d from_seq=%d to_seq=%d est_sec=%.1f elapsed_sec=%.1f host=%s",
-							liveLogSite(sess), liveLogRoom(sess), partBase, dropped, lastSeq, segment.seq, roundDurationSec(lostSec), roundDurationSec(elapsedSec), liveLogHost(segment.uri))
-					}
-				}
+				return wBytes, err
 			}
-			m.observeTransferSpeed(sess, fetchStart, fetchEnd, int64(len(fragment)), segment.duration, partBase)
-
-			lastSeq, hasSeq, wroteMedia, lastSeqAt = segment.seq, true, true, fetchEnd
-			sess.segmentDuration += segment.duration
-			dur := sess.segmentDuration
-			m.mu.Lock()
-			sess.lastSequence, sess.hasSequence, sess.wroteMedia, sess.selectionWroteMedia, sess.lastSequenceAt = lastSeq, hasSeq, wroteMedia, true, lastSeqAt
-			if segment.duration > 0 {
-				if sess.extinfSamples == 0 || sess.avgExtinfSec <= 0 {
-					sess.avgExtinfSec = segment.duration
-					sess.extinfSamples = 1
-				} else {
-					const maxExtinfWindow = 20
-					n := sess.extinfSamples
-					if n >= maxExtinfWindow {
-						n = maxExtinfWindow - 1
-					}
-					sess.avgExtinfSec = (sess.avgExtinfSec*float64(n) + segment.duration) / float64(n+1)
-					if sess.extinfSamples < maxExtinfWindow {
-						sess.extinfSamples++
-					}
-				}
-			}
-			m.mu.Unlock()
-
-			m.commitSessionPart(sess, written, dur)
-			lastCPSeq, lastCPHasSeq, lastCPSeqAt, lastCPDur = lastSeq, hasSeq, lastSeqAt, dur
-
-			// Persist complete fragments only; throttle fsync + item.json checkpointing
-			// to first segment, every checkpointInterval, on incidents, and on part exit.
-			shouldCheckpoint := checkpointedBytes == 0 || incidentRecorded || cpInterval <= 0 || m.now().Sub(lastCheckpointAt) >= cpInterval
-			if shouldCheckpoint {
-				if err := flushCheckpoint(); err != nil {
-					return written, err
-				}
-			}
+			polledSeq, polledHasSeq = segment.seq, true
 			newCount++
 		}
 		if switchedCandidate {
 			continue
 		}
+		if wErr := writer.Err(); wErr != nil {
+			return finishPartIO(true)
+		}
+		if pipe != nil {
+			if pErr := pipe.Err(); pErr != nil {
+				return finishPartIO(true)
+			}
+		}
+
 		now := m.now()
 		m.mu.Lock()
 		noSegTimeout := m.noSegmentTimeout
 		pollWait := m.hlsPollInterval
+		avgExtinf := sess.avgExtinfSec
 		m.mu.Unlock()
 
 		if newCount > 0 {
-			lastNew = now
-		} else if noSegTimeout > 0 && now.Sub(lastNew) >= noSegTimeout {
+			touchLastNew(now)
+		} else if noSegTimeout > 0 && now.Sub(getLastNew()) >= noSegTimeout {
 			noteCandidateFailed(playlistURL)
-			return written, &site.Error{Site: site.Bilibili, Kind: site.ErrKindNetwork, Message: "超过 10 秒未收到新直播分片"}
+			wBytes, _ := finishPartIO(true)
+			return wBytes, &site.Error{Site: site.Bilibili, Kind: site.ErrKindNetwork, Message: "超过 10 秒未收到新直播分片"}
 		}
 		if playlist.endList {
-			return written, nil
+			return finishPartIO(false)
 		}
 		if skipPollSleep {
 			continue
@@ -665,17 +856,11 @@ func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, url
 		if pollWait > 0 {
 			sleepDur = pollWait
 		} else {
-			td := playlist.targetDuration
-			if td <= 0 {
-				td = 1.0
+			obsDur := avgExtinf
+			if obsDur <= 0 && len(playlist.segments) > 0 {
+				obsDur = playlist.segments[len(playlist.segments)-1].duration
 			}
-			target := time.Duration(td * 0.5 * float64(time.Second))
-			if target < 500*time.Millisecond {
-				target = 500 * time.Millisecond
-			}
-			if target > 2*time.Second {
-				target = 2 * time.Second
-			}
+			target := hlsPollTargetDuration(playlist.targetDuration, obsDur)
 			sleepDur = target - time.Since(pollWallStart)
 			if sleepDur <= 0 {
 				if newCount > 0 {
@@ -685,13 +870,28 @@ func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, url
 			}
 		}
 		timer := time.NewTimer(sleepDur)
+		var wakeCh <-chan struct{}
+		if pipe != nil {
+			wakeCh = pipe.wakePoll
+		}
 		select {
-		case <-ctx.Done():
+		case <-pollCtx.Done():
+			timer.Stop()
+		case <-writer.ErrCh():
+			timer.Stop()
+		case <-wakeCh:
 			timer.Stop()
 		case <-timer.C:
 		}
 	}
-	return written, ctx.Err()
+	wBytes, ioErr := finishPartIO(true)
+	if ctx.Err() != nil {
+		return wBytes, ctx.Err()
+	}
+	if ioErr != nil {
+		return wBytes, ioErr
+	}
+	return wBytes, nil
 }
 
 func validLiveInit(raw []byte) bool {
