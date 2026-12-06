@@ -1,11 +1,43 @@
 package player
 
 import (
+	"math"
 	"sync"
 	"time"
 
 	"github.com/egoist/mygo/audio"
 )
+
+const (
+	// MinPlaybackSpeed is the minimum supported media playback rate.
+	MinPlaybackSpeed = 0.25
+	// MaxPlaybackSpeed is the maximum supported media playback rate.
+	MaxPlaybackSpeed = 4.0
+	// DefaultPlaybackSpeed is the normal 1.0x playback rate.
+	DefaultPlaybackSpeed = 1.0
+)
+
+// NormalizePlaybackSpeed clamps rate into [MinPlaybackSpeed, MaxPlaybackSpeed],
+// defaulting invalid or non-positive values to DefaultPlaybackSpeed.
+func NormalizePlaybackSpeed(rate float64) float64 {
+	if math.IsNaN(rate) || math.IsInf(rate, 0) || rate <= 0 {
+		return DefaultPlaybackSpeed
+	}
+	if rate < MinPlaybackSpeed {
+		return MinPlaybackSpeed
+	}
+	if rate > MaxPlaybackSpeed {
+		return MaxPlaybackSpeed
+	}
+	return rate
+}
+
+func scaleDuration(d time.Duration, rate float64) time.Duration {
+	if d <= 0 {
+		return 0
+	}
+	return time.Duration(math.Round(float64(d) * rate))
+}
 
 // AudioSink abstracts audio playback so automated tests, prototypes, uishots, and smoke
 // use NullAudioSink without ever opening a hardware audio device or emitting sound.
@@ -15,6 +47,7 @@ type AudioSink interface {
 	Pause()
 	Seek(pos time.Duration) error
 	SetVolume(vol float64)
+	SetSpeed(speed float64)
 	Position() time.Duration
 	IsPlaying() bool
 	Close() error
@@ -29,6 +62,7 @@ type NullAudioSink struct {
 	channels   int
 	playing    bool
 	volume     float64
+	speed      float64
 	basePos    time.Duration
 	startedAt  time.Time
 	NowFunc    func() time.Time
@@ -38,6 +72,7 @@ type NullAudioSink struct {
 func NewNullAudioSink() *NullAudioSink {
 	return &NullAudioSink{
 		volume:  1.0,
+		speed:   DefaultPlaybackSpeed,
 		NowFunc: time.Now,
 	}
 }
@@ -74,7 +109,7 @@ func (s *NullAudioSink) Pause() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.playing {
-		s.basePos += s.now().Sub(s.startedAt)
+		s.basePos += scaleDuration(s.now().Sub(s.startedAt), s.effectiveSpeedLocked())
 		s.playing = false
 	}
 }
@@ -107,13 +142,38 @@ func (s *NullAudioSink) SetVolume(vol float64) {
 	s.volume = vol
 }
 
+func (s *NullAudioSink) SetSpeed(speed float64) {
+	norm := NormalizePlaybackSpeed(speed)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.playing {
+		now := s.now()
+		s.basePos += scaleDuration(now.Sub(s.startedAt), s.effectiveSpeedLocked())
+		s.startedAt = now
+	}
+	s.speed = norm
+}
+
+func (s *NullAudioSink) Speed() float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.effectiveSpeedLocked()
+}
+
+func (s *NullAudioSink) effectiveSpeedLocked() float64 {
+	if s.speed <= 0 {
+		return DefaultPlaybackSpeed
+	}
+	return s.speed
+}
+
 func (s *NullAudioSink) Position() time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.playing {
 		return s.basePos
 	}
-	return s.basePos + s.now().Sub(s.startedAt)
+	return s.basePos + scaleDuration(s.now().Sub(s.startedAt), s.effectiveSpeedLocked())
 }
 
 func (s *NullAudioSink) IsPlaying() bool {
@@ -143,11 +203,19 @@ type MyGoAudioSink struct {
 	mu         sync.Mutex
 	player     *audio.Player
 	sampleRate int
+	speed      float64
 }
 
 // NewMyGoAudioSink creates a hardware AudioSink backed by MyGo's audio.Player.
 func NewMyGoAudioSink() *MyGoAudioSink {
-	return &MyGoAudioSink{}
+	return &MyGoAudioSink{speed: DefaultPlaybackSpeed}
+}
+
+func (s *MyGoAudioSink) effectiveSpeedLocked() float64 {
+	if s.speed <= 0 {
+		return DefaultPlaybackSpeed
+	}
+	return s.speed
 }
 
 func (s *MyGoAudioSink) Open(dec audio.Decoder) error {
@@ -158,6 +226,8 @@ func (s *MyGoAudioSink) Open(dec audio.Decoder) error {
 		s.player = nil
 	}
 	s.player = audio.NewPlayer(dec)
+	s.player.SetPreservesPitch(true)
+	s.player.SetSpeed(s.effectiveSpeedLocked())
 	s.sampleRate = dec.SampleRate()
 	if s.sampleRate <= 0 {
 		s.sampleRate = 48000
@@ -197,6 +267,23 @@ func (s *MyGoAudioSink) SetVolume(vol float64) {
 	if s.player != nil {
 		s.player.SetVolume(vol)
 	}
+}
+
+func (s *MyGoAudioSink) SetSpeed(speed float64) {
+	norm := NormalizePlaybackSpeed(speed)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.speed = norm
+	if s.player != nil {
+		s.player.SetPreservesPitch(true)
+		s.player.SetSpeed(norm)
+	}
+}
+
+func (s *MyGoAudioSink) Speed() float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.effectiveSpeedLocked()
 }
 
 func (s *MyGoAudioSink) Position() time.Duration {
