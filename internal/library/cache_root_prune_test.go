@@ -759,4 +759,345 @@ func TestPruneEmptyMigratedExtraRootsSaveFailurePreservesRootOnDisk(t *testing.T
 	if _, statErr := os.Lstat(shell); statErr != nil {
 		t.Fatalf("shell must NOT be deleted on disk when saveRootsLocked fails: %v", statErr)
 	}
+	if _, statErr := os.Lstat(filepath.Join(shell, "bilibili")); statErr != nil {
+		t.Fatalf("shell/bilibili must NOT be deleted on disk when saveRootsLocked fails: %v", statErr)
+	}
+}
+
+func TestMigrateCacheDirPrunesEmptyNestedKindShells(t *testing.T) {
+	store := regressionStore(t)
+	oldRoot := store.CacheDir()
+	dataDir := store.dataDir
+	items := seedAllFourSitesItems(t, store, oldRoot)
+
+	// Plant leftover empty <site>/<author>/<kind> shells across all 4 sites.
+	nestedShells := []string{
+		filepath.Join(oldRoot, "bilibili", "90001", "lives"),
+		filepath.Join(oldRoot, "bilibili", "90002", "dynamics"),
+		filepath.Join(oldRoot, "bilibili", "90002", "videos"),
+		filepath.Join(oldRoot, "bilibili", "90002", "forwards"),
+		filepath.Join(oldRoot, "douyin", "deadbeef0001", "works"),
+		filepath.Join(oldRoot, "douyin", "deadbeef0001", "lives"),
+		filepath.Join(oldRoot, "weibo", "50099", "posts"),
+		filepath.Join(oldRoot, "weibo", "50099", "forwards"),
+		filepath.Join(oldRoot, "x", "80099", "posts"),
+		filepath.Join(oldRoot, "x", "80099", "forwards"),
+	}
+	for _, dir := range nestedShells {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	newRoot := filepath.Join(t.TempDir(), "migrated-nested-kind-dest")
+	rep, err := store.MigrateCacheDirContext(context.Background(), newRoot, true, CacheMigrationOptions{
+		Persist: func() error { return nil },
+	})
+	if err != nil {
+		t.Fatalf("MigrateCacheDirContext: %v", err)
+	}
+	if rep.Indexed != len(items) {
+		t.Fatalf("RebuildReport.Indexed = %d, want %d", rep.Indexed, len(items))
+	}
+
+	roots := store.LibraryRoots()
+	if len(roots) != 1 || !samePath(roots[0], newRoot) {
+		t.Fatalf("LibraryRoots() = %v, want only [%s]", roots, newRoot)
+	}
+	diskRoots := readRootsLedgerFixture(t, dataDir)
+	if len(diskRoots) != 1 || !samePath(diskRoots[0], newRoot) {
+		t.Fatalf("library-roots.json = %v, want only [%s]", diskRoots, newRoot)
+	}
+	if _, statErr := os.Lstat(oldRoot); !os.IsNotExist(statErr) {
+		t.Fatalf("expected oldRoot %s completely removed, stat err=%v", oldRoot, statErr)
+	}
+	if refRep, err := store.RefreshIndex(); err != nil || refRep.Indexed != len(items) {
+		t.Fatalf("RefreshIndex = %+v err=%v, want Indexed=%d", refRep, err, len(items))
+	}
+	if rebRep, err := store.RebuildIndex(); err != nil || rebRep.Indexed != len(items) {
+		t.Fatalf("RebuildIndex = %+v err=%v, want Indexed=%d", rebRep, err, len(items))
+	}
+}
+
+func TestMigrateCacheDirPreservesCustomEmptyAndUserFilesWithNestedKindShells(t *testing.T) {
+	store := regressionStore(t)
+	oldRoot := store.CacheDir()
+	dataDir := store.dataDir
+	_ = regressionItem(t, store, "BV1nestedKeep1")
+
+	// Empty known shell that SHOULD be removed cleanly:
+	emptyLives := filepath.Join(oldRoot, "bilibili", "90001", "lives")
+	if err := os.MkdirAll(emptyLives, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Empty user folder directly inside <site>/ with NO known <kind> subdir -> MUST be preserved!
+	customEmpty := filepath.Join(oldRoot, "bilibili", "custom_empty")
+	if err := os.MkdirAll(customEmpty, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// File inside <site>/<author>/lives/ -> MUST be preserved!
+	livesNoteDir := filepath.Join(oldRoot, "bilibili", "90002", "lives")
+	if err := os.MkdirAll(livesNoteDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	livesNote := filepath.Join(livesNoteDir, "note.txt")
+	if err := os.WriteFile(livesNote, []byte("keep-live-note"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Unknown kind folder inside <site>/<author>/ -> MUST be preserved!
+	unknownKind := filepath.Join(oldRoot, "bilibili", "90003", "custom_kind")
+	if err := os.MkdirAll(unknownKind, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	newRoot := filepath.Join(t.TempDir(), "migrated-preserve-custom-dest")
+	if _, err := store.MigrateCacheDirContext(context.Background(), newRoot, true, CacheMigrationOptions{}); err != nil {
+		t.Fatalf("MigrateCacheDirContext: %v", err)
+	}
+
+	// Empty <author>/lives shell was cleaned cleanly.
+	if _, statErr := os.Lstat(filepath.Join(oldRoot, "bilibili", "90001")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected empty bilibili/90001/lives shell removed, stat err=%v", statErr)
+	}
+	// User-created empty dir, file inside lives/, and unknown kind dir are 100% preserved.
+	if _, statErr := os.Lstat(customEmpty); statErr != nil {
+		t.Fatalf("custom_empty folder must be preserved: %v", statErr)
+	}
+	if raw, err := os.ReadFile(livesNote); err != nil || string(raw) != "keep-live-note" {
+		t.Fatalf("lives/note.txt must be preserved: raw=%q err=%v", string(raw), err)
+	}
+	if _, statErr := os.Lstat(unknownKind); statErr != nil {
+		t.Fatalf("unknown kind folder must be preserved: %v", statErr)
+	}
+	// oldRoot has 0 TRACE items left so it was removed from library-roots.json.
+	if containsRootPath(store.LibraryRoots(), oldRoot) || containsRootPath(readRootsLedgerFixture(t, dataDir), oldRoot) {
+		t.Fatalf("expected oldRoot removed from roots ledger, got %v", store.LibraryRoots())
+	}
+	if rep, err := store.RefreshIndex(); err != nil || rep.Indexed != 1 {
+		t.Fatalf("RefreshIndex = %+v err=%v, want Indexed=1", rep, err)
+	}
+}
+
+func TestPruneEmptyMigratedExtraRootsNestedKindShellsAndProtections(t *testing.T) {
+	tmp := t.TempDir()
+	activeDir := filepath.Join(tmp, "active-cache")
+	// Active cacheDir has an empty bilibili/<author>/lives/ shell -> MUST NEVER be touched!
+	if err := os.MkdirAll(filepath.Join(activeDir, "bilibili", "90001", "lives"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Empty 4-site shell with nested bilibili/<author>/lives/ -> MUST be pruned.
+	nestedLivesShell := filepath.Join(tmp, "nested-lives-shell")
+	for _, sName := range knownSiteDirNames {
+		if err := os.MkdirAll(filepath.Join(nestedLivesShell, sName), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(nestedLivesShell, "bilibili", "90001", "lives"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Empty nested shells across all 4 sites and all known <kind> dirs -> MUST be pruned.
+	nestedAllSitesShell := filepath.Join(tmp, "nested-all-sites-shell")
+	for _, rel := range []string{
+		"bilibili/91001/dynamics",
+		"bilibili/91001/videos",
+		"bilibili/91001/lives",
+		"bilibili/91001/forwards",
+		"douyin/aabbccddeeff/works",
+		"douyin/aabbccddeeff/lives",
+		"weibo/51001/posts",
+		"weibo/51001/forwards",
+		"x/81001/posts",
+		"x/81001/forwards",
+	} {
+		if err := os.MkdirAll(filepath.Join(nestedAllSitesShell, filepath.FromSlash(rel)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 3. Empty custom folder directly under <site>/ (no <kind> subdir) -> MUST be preserved!
+	customEmptyRoot := filepath.Join(tmp, "custom-empty-under-site")
+	if err := os.MkdirAll(filepath.Join(customEmptyRoot, "bilibili", "custom_empty"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. File inside <site>/<author>/lives/note.txt -> MUST be preserved!
+	livesNoteRoot := filepath.Join(tmp, "lives-note-root")
+	livesNotePath := filepath.Join(livesNoteRoot, "bilibili", "92001", "lives", "note.txt")
+	if err := os.MkdirAll(filepath.Dir(livesNotePath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(livesNotePath, []byte("keep-nested-note"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 5. Empty subdir inside <kind> (depth 4, e.g. empty item folder) -> MUST be preserved!
+	livesSubdirRoot := filepath.Join(tmp, "lives-subdir-root")
+	if err := os.MkdirAll(filepath.Join(livesSubdirRoot, "bilibili", "92002", "lives", "empty_room"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// 6. Unknown kind directory / mismatched site-kind -> MUST be preserved!
+	unknownKindRoot := filepath.Join(tmp, "unknown-kind-root")
+	if err := os.MkdirAll(filepath.Join(unknownKindRoot, "bilibili", "92003", "my_custom_dir"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wrongSiteKindRoot := filepath.Join(tmp, "wrong-site-kind-root")
+	if err := os.MkdirAll(filepath.Join(wrongSiteKindRoot, "weibo", "52001", "lives"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// 7. Author dir containing empty lives/ PLUS a user file directly in author dir -> MUST be preserved!
+	mixedAuthorRoot := filepath.Join(tmp, "mixed-author-root")
+	if err := os.MkdirAll(filepath.Join(mixedAuthorRoot, "bilibili", "92004", "lives"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mixedAuthorNote := filepath.Join(mixedAuthorRoot, "bilibili", "92004", "author-note.txt")
+	if err := os.WriteFile(mixedAuthorNote, []byte("keep-author-note"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	allRoots := []string{
+		activeDir,
+		nestedLivesShell,
+		nestedAllSitesShell,
+		customEmptyRoot,
+		livesNoteRoot,
+		livesSubdirRoot,
+		unknownKindRoot,
+		wrongSiteKindRoot,
+		mixedAuthorRoot,
+	}
+
+	// 8. On Unix, test symlinks at <author> and <kind> levels -> MUST be skipped and targets untouched!
+	var symAuthorRoot, symAuthorTarget, symKindRoot, symKindTarget string
+	if runtime.GOOS != "windows" {
+		symAuthorTarget = filepath.Join(tmp, "sym-author-target")
+		if err := os.MkdirAll(filepath.Join(symAuthorTarget, "lives"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		symAuthorRoot = filepath.Join(tmp, "sym-author-root")
+		if err := os.MkdirAll(filepath.Join(symAuthorRoot, "bilibili"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(symAuthorTarget, filepath.Join(symAuthorRoot, "bilibili", "93001")); err != nil {
+			t.Fatalf("os.Symlink author: %v", err)
+		}
+
+		symKindTarget = filepath.Join(tmp, "sym-kind-target")
+		if err := os.MkdirAll(symKindTarget, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		symKindRoot = filepath.Join(tmp, "sym-kind-root")
+		if err := os.MkdirAll(filepath.Join(symKindRoot, "bilibili", "93002"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(symKindTarget, filepath.Join(symKindRoot, "bilibili", "93002", "lives")); err != nil {
+			t.Fatalf("os.Symlink kind: %v", err)
+		}
+		allRoots = append(allRoots, symAuthorRoot, symKindRoot)
+	}
+
+	writeRootsLedgerFixture(t, tmp, allRoots)
+
+	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	store, err := OpenWithDataDir(db, activeDir, tmp)
+	if err != nil {
+		t.Fatalf("OpenWithDataDir: %v", err)
+	}
+
+	pruned, err := store.PruneEmptyMigratedExtraRoots()
+	if err != nil {
+		t.Fatalf("PruneEmptyMigratedExtraRoots: %v", err)
+	}
+	if pruned != 2 {
+		t.Fatalf("PruneEmptyMigratedExtraRoots pruned = %d, want 2 (nestedLivesShell, nestedAllSitesShell)", pruned)
+	}
+
+	gotRoots := store.LibraryRoots()
+	diskRoots := readRootsLedgerFixture(t, tmp)
+	for _, gone := range []string{nestedLivesShell, nestedAllSitesShell} {
+		if containsRootPath(gotRoots, gone) || containsRootPath(diskRoots, gone) {
+			t.Fatalf("expected %s pruned from roots ledger, got mem=%v disk=%v", gone, gotRoots, diskRoots)
+		}
+		if _, statErr := os.Lstat(gone); !os.IsNotExist(statErr) {
+			t.Fatalf("expected %s removed from disk, stat err=%v", gone, statErr)
+		}
+	}
+
+	mustKeep := []string{
+		activeDir,
+		customEmptyRoot,
+		livesNoteRoot,
+		livesSubdirRoot,
+		unknownKindRoot,
+		wrongSiteKindRoot,
+		mixedAuthorRoot,
+	}
+	if symAuthorRoot != "" {
+		mustKeep = append(mustKeep, symAuthorRoot, symKindRoot)
+	}
+	for _, keep := range mustKeep {
+		if !containsRootPath(gotRoots, keep) || !containsRootPath(diskRoots, keep) {
+			t.Fatalf("expected %s preserved in roots ledger, got mem=%v disk=%v", keep, gotRoots, diskRoots)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(activeDir, "bilibili", "90001", "lives")); err != nil {
+		t.Fatalf("active cacheDir nested dir was touched: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(customEmptyRoot, "bilibili", "custom_empty")); err != nil {
+		t.Fatalf("custom_empty folder was touched: %v", err)
+	}
+	if raw, err := os.ReadFile(livesNotePath); err != nil || string(raw) != "keep-nested-note" {
+		t.Fatalf("lives/note.txt damaged: raw=%q err=%v", string(raw), err)
+	}
+	if _, err := os.Stat(filepath.Join(livesSubdirRoot, "bilibili", "92002", "lives", "empty_room")); err != nil {
+		t.Fatalf("empty_room inside lives/ was touched: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(unknownKindRoot, "bilibili", "92003", "my_custom_dir")); err != nil {
+		t.Fatalf("my_custom_dir was touched: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wrongSiteKindRoot, "weibo", "52001", "lives")); err != nil {
+		t.Fatalf("wrong-site kind dir was touched: %v", err)
+	}
+	if raw, err := os.ReadFile(mixedAuthorNote); err != nil || string(raw) != "keep-author-note" {
+		t.Fatalf("mixed author note damaged: raw=%q err=%v", string(raw), err)
+	}
+	if symAuthorTarget != "" {
+		if _, err := os.Stat(filepath.Join(symAuthorTarget, "lives")); err != nil {
+			t.Fatalf("symlink author target was touched: %v", err)
+		}
+		if _, err := os.Stat(symKindTarget); err != nil {
+			t.Fatalf("symlink kind target was touched: %v", err)
+		}
+	}
+
+	// Idempotent second call.
+	if pruned2, err := store.PruneEmptyMigratedExtraRoots(); err != nil || pruned2 != 0 {
+		t.Fatalf("second PruneEmptyMigratedExtraRoots = (%d, %v), want (0, nil)", pruned2, err)
+	}
+
+	// Save failure on a nested shell must leave ALL nested dirs completely untouched on disk.
+	saveFailNested := filepath.Join(tmp, "save-fail-nested-shell")
+	saveFailLives := filepath.Join(saveFailNested, "bilibili", "94001", "lives")
+	if err := os.MkdirAll(saveFailLives, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store.mu.Lock()
+	store.extraRoots = append(store.extraRoots, saveFailNested)
+	store.rootsFilePath = t.TempDir()
+	store.mu.Unlock()
+
+	if pFail, fErr := store.PruneEmptyMigratedExtraRoots(); fErr == nil || pFail != 0 {
+		t.Fatalf("PruneEmptyMigratedExtraRoots with unwritable rootsFilePath = (%d, %v), want (0, non-nil err)", pFail, fErr)
+	}
+	if _, statErr := os.Lstat(saveFailLives); statErr != nil {
+		t.Fatalf("nested lives dir must NOT be deleted when saveRootsLocked fails: %v", statErr)
+	}
 }

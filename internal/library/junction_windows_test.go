@@ -238,3 +238,134 @@ func TestPruneEmptyMigratedExtraRootsSkipsWindowsJunctions(t *testing.T) {
 		t.Fatalf("site junction target was modified: %v", err)
 	}
 }
+
+func TestPruneAndMigrationSkipNestedAuthorAndKindWindowsJunctions(t *testing.T) {
+	tmp := t.TempDir()
+	activeDir := filepath.Join(tmp, "active-cache")
+	if err := os.MkdirAll(activeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Extra root with a junction at the <author> level pointing to a real dir containing empty lives/.
+	authorJuncTarget := filepath.Join(tmp, "target-author-with-lives")
+	if err := os.MkdirAll(filepath.Join(authorJuncTarget, "lives"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rootWithAuthorJunc := filepath.Join(tmp, "root-with-author-junction")
+	if err := os.MkdirAll(filepath.Join(rootWithAuthorJunc, "bilibili"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	authorJunc := filepath.Join(rootWithAuthorJunc, "bilibili", "95001")
+	cmd1 := exec.Command("cmd", "/c", "mklink", "/J", authorJunc, authorJuncTarget)
+	cmd1.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	if out, err := cmd1.CombinedOutput(); err != nil {
+		t.Skipf("cannot create author junction: %v %s", err, out)
+	}
+
+	// 2. Extra root with a junction at the <kind> level (<site>/<author>/lives -> empty target).
+	kindJuncTarget := filepath.Join(tmp, "target-kind-empty")
+	if err := os.MkdirAll(kindJuncTarget, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rootWithKindJunc := filepath.Join(tmp, "root-with-kind-junction")
+	if err := os.MkdirAll(filepath.Join(rootWithKindJunc, "bilibili", "95002"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	kindJunc := filepath.Join(rootWithKindJunc, "bilibili", "95002", "lives")
+	cmd2 := exec.Command("cmd", "/c", "mklink", "/J", kindJunc, kindJuncTarget)
+	cmd2.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	if out, err := cmd2.CombinedOutput(); err != nil {
+		t.Skipf("cannot create kind junction: %v %s", err, out)
+	}
+
+	writeRootsLedgerFixture(t, tmp, []string{activeDir, rootWithAuthorJunc, rootWithKindJunc})
+
+	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	store, err := OpenWithDataDir(db, activeDir, tmp)
+	if err != nil {
+		t.Fatalf("OpenWithDataDir: %v", err)
+	}
+
+	// Startup self-heal must skip both roots and never follow or remove either junction/target.
+	pruned, err := store.PruneEmptyMigratedExtraRoots()
+	if err != nil || pruned != 0 {
+		t.Fatalf("PruneEmptyMigratedExtraRoots = (%d, %v), want (0, nil)", pruned, err)
+	}
+	if _, err := os.Lstat(authorJunc); err != nil {
+		t.Fatalf("author junction was removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(authorJuncTarget, "lives")); err != nil {
+		t.Fatalf("author junction target lives/ was modified: %v", err)
+	}
+	if _, err := os.Lstat(kindJunc); err != nil {
+		t.Fatalf("kind junction was removed: %v", err)
+	}
+	if _, err := os.Stat(kindJuncTarget); err != nil {
+		t.Fatalf("kind junction target was modified: %v", err)
+	}
+
+	// End-to-end MigrateCacheDirContext(moveExisting=true) must also never follow
+	// or delete nested <author>/<kind> junctions or their targets.
+	migOld := filepath.Join(tmp, "mig-old-with-junctions")
+	migNew := filepath.Join(tmp, "mig-new-dest")
+	dbMig, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "mig-junc.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dbMig.Close()
+	migStore, err := OpenWithDataDir(dbMig, migOld, filepath.Join(tmp, "mig-data"))
+	if err != nil {
+		t.Fatalf("OpenWithDataDir mig: %v", err)
+	}
+	vidDir := filepath.Join(migOld, "bilibili", "1001", "videos", "BV1juncMig01")
+	if err := os.MkdirAll(vidDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vidDir, "P01.mp4"), []byte("synthetic-mp4"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migStore.SaveItem(vidDir, ItemMetadata{
+		Version: 1, Site: "bilibili", Kind: "video", ID: "BV1juncMig01", Status: "complete",
+		Author: ItemAuthor{Site: "bilibili", Mid: 1001, UID: "1001", Name: "合成UP"},
+		Media:  []MediaFile{{Role: "video", Path: "P01.mp4"}},
+		Parts:  []VideoPartRecord{{CID: 1, Page: 1, File: "P01.mp4"}},
+	}); err != nil {
+		t.Fatalf("SaveItem: %v", err)
+	}
+	migAuthorJunc := filepath.Join(migOld, "bilibili", "95011")
+	cmd3 := exec.Command("cmd", "/c", "mklink", "/J", migAuthorJunc, authorJuncTarget)
+	cmd3.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	if out, err := cmd3.CombinedOutput(); err != nil {
+		t.Skipf("cannot create migration author junction: %v %s", err, out)
+	}
+	if err := os.MkdirAll(filepath.Join(migOld, "bilibili", "95012"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	migKindJunc := filepath.Join(migOld, "bilibili", "95012", "lives")
+	cmd4 := exec.Command("cmd", "/c", "mklink", "/J", migKindJunc, kindJuncTarget)
+	cmd4.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	if out, err := cmd4.CombinedOutput(); err != nil {
+		t.Skipf("cannot create migration kind junction: %v %s", err, out)
+	}
+
+	if _, err := migStore.MigrateCacheDir(migNew, true); err != nil {
+		t.Fatalf("MigrateCacheDir: %v", err)
+	}
+	if _, err := os.Lstat(migAuthorJunc); err != nil {
+		t.Fatalf("migration deleted author junction: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(authorJuncTarget, "lives")); err != nil {
+		t.Fatalf("migration touched author junction target lives/: %v", err)
+	}
+	if _, err := os.Lstat(migKindJunc); err != nil {
+		t.Fatalf("migration deleted kind junction: %v", err)
+	}
+	if _, err := os.Stat(kindJuncTarget); err != nil {
+		t.Fatalf("migration touched kind junction target: %v", err)
+	}
+}
