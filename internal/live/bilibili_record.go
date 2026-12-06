@@ -173,6 +173,9 @@ func (m *Manager) StartRecording(ctx context.Context, roomOrShortID int64) (Room
 		meta.Live.Source = "auto"
 		st.Source = "auto"
 	}
+	if m.isMigrationBlocked() {
+		return st, errLiveMigrationBlocked(site.Bilibili)
+	}
 	savedMeta, err := m.lib.SaveLiveItem(itemDir, meta)
 	if err != nil {
 		return st, err
@@ -234,6 +237,11 @@ func (m *Manager) StartRecording(ctx context.Context, roomOrShortID int64) (Room
 		m.mu.Unlock()
 		recCancel()
 		return RoomState{}, &bilibili.SiteError{Site: site.Bilibili, Kind: bilibili.ErrKindUnavailable, Message: "应用正在退出，不能开始新的录制"}
+	}
+	if m.migrationBlocked {
+		m.mu.Unlock()
+		recCancel()
+		return RoomState{}, errLiveMigrationBlocked(site.Bilibili)
 	}
 	if existingSess := m.sessions[st.RoomID]; existingSess != nil {
 		cur := m.states[st.RoomID]

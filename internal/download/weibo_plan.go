@@ -78,6 +78,9 @@ func (m *Manager) EnqueueWeiboWork(ctx context.Context, req WeiboWorkEnqueueRequ
 			return Task{}, err
 		}
 	}
+	if m.isMigrationBlocked() {
+		return Task{}, errCacheMigrationBlocked
+	}
 
 	source := strings.TrimSpace(req.Source)
 	if source == "" {

@@ -562,6 +562,9 @@ func (b *Backend) KeepLocalAndDismissTask(taskID string) error {
 	if err := b.requireAnyLogin(); err != nil {
 		return err
 	}
+	if err := b.cacheMigrationBlockErr(); err != nil {
+		return err
+	}
 	if b.dl == nil || b.lib == nil {
 		return &site.Error{Kind: site.ErrKindUnavailable, Message: "下载服务尚未初始化"}
 	}
@@ -610,6 +613,9 @@ func (b *Backend) KeepLocalAndDismissTask(taskID string) error {
 // EventLibraryChanged and ONE coalesced EventTaskUpdated after the loop.
 func (b *Backend) KeepLocalAllDegradedTasks() (int, error) {
 	if err := b.requireAnyLogin(); err != nil {
+		return 0, err
+	}
+	if err := b.cacheMigrationBlockErr(); err != nil {
 		return 0, err
 	}
 	if b.dl == nil || b.lib == nil {
@@ -683,6 +689,9 @@ func (b *Backend) AcceptPartialTask(taskID string) error {
 	if err := b.requireAnyLogin(); err != nil {
 		return err
 	}
+	if err := b.cacheMigrationBlockErr(); err != nil {
+		return err
+	}
 	if b.dl == nil || b.lib == nil {
 		return &site.Error{Kind: site.ErrKindUnavailable, Message: "下载服务尚未初始化"}
 	}
@@ -735,6 +744,9 @@ func (b *Backend) AcceptPartialTask(taskID string) error {
 // stop re-queuing it, removes the task record, and emits one EventTaskUpdated.
 func (b *Backend) IgnoreTaskAndExcludeAutoCache(taskID string) error {
 	if err := b.requireAnyLogin(); err != nil {
+		return err
+	}
+	if err := b.cacheMigrationBlockErr(); err != nil {
 		return err
 	}
 	if b.dl == nil || b.subs == nil {
@@ -801,6 +813,9 @@ func (b *Backend) ResumeItemAutoRecheck(itemKey string) (library.ItemMetadata, e
 	if err := b.requireAnyLogin(); err != nil {
 		return library.ItemMetadata{}, err
 	}
+	if err := b.cacheMigrationBlockErr(); err != nil {
+		return library.ItemMetadata{}, err
+	}
 	if b.lib == nil {
 		return library.ItemMetadata{}, &site.Error{Kind: site.ErrKindUnavailable, Message: "媒体库服务尚未初始化"}
 	}
@@ -841,6 +856,9 @@ func (b *Backend) ResumeAllAutoRecheck() (int, error) {
 		return 0, err
 	}
 	if err := b.requireAnyLogin(); err != nil {
+		return 0, err
+	}
+	if err := b.cacheMigrationBlockErr(); err != nil {
 		return 0, err
 	}
 	if b.lib == nil {

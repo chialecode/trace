@@ -585,22 +585,75 @@ func (b *Backend) logLocalModifiedSummary(markedLocallyModified, invalidPreserve
 }
 
 // startBackgroundStockHashSelfHeal launches Phase 2 (single-pass offline
-// background stock hash audit) on a tracked, cancellable b.goBg goroutine.
+// background stock hash audit) on a tracked, cancellable b.goBg goroutine with
+// a dedicated child context so cache root migration can cancel and wait for it
+// without cancelling b.bgCtx.
 func (b *Backend) startBackgroundStockHashSelfHeal(plan *bgStockHashAuditPlan) {
 	if b == nil || plan == nil || (!plan.runSwapStockHeal && !plan.runLocalModStockHeal) || len(plan.itemKeys) == 0 {
 		return
 	}
+	b.bgMu.Lock()
+	closing := b.bgClosing || b.bgCtx == nil || b.bgCtx.Err() != nil
+	parentCtx := b.bgCtx
+	b.bgMu.Unlock()
+	if closing {
+		return
+	}
+	healCtx, healCancel := context.WithCancel(parentCtx)
 	done := make(chan struct{})
 	b.bgSelfHealMu.Lock()
+	b.bgSelfHealCancel = healCancel
 	b.bgSelfHealDone = done
 	b.bgSelfHealMu.Unlock()
 
-	started := b.goBg(func(ctx context.Context) {
-		defer close(done)
-		b.runBackgroundStockHashAudit(ctx, plan)
+	started := b.goBg(func(context.Context) {
+		defer func() {
+			healCancel()
+			b.bgSelfHealMu.Lock()
+			if b.bgSelfHealDone == done {
+				b.bgSelfHealCancel = nil
+			}
+			b.bgSelfHealMu.Unlock()
+			close(done)
+		}()
+		b.runBackgroundStockHashAudit(healCtx, plan)
 	})
 	if !started {
+		healCancel()
+		b.bgSelfHealMu.Lock()
+		if b.bgSelfHealDone == done {
+			b.bgSelfHealCancel = nil
+		}
+		b.bgSelfHealMu.Unlock()
 		close(done)
+	}
+}
+
+// cancelBackgroundSelfHealAndWait cancels any running startup stock hash audit
+// and waits for it to exit cleanly before cache root migration touches item
+// directories or SQLite index rows.
+func (b *Backend) cancelBackgroundSelfHealAndWait(ctx context.Context) error {
+	if b == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	b.bgSelfHealMu.Lock()
+	cancel := b.bgSelfHealCancel
+	done := b.bgSelfHealDone
+	b.bgSelfHealMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done == nil {
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 

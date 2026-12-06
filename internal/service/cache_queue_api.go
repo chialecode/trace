@@ -65,6 +65,9 @@ func (b *Backend) EnqueueCacheQueue(ctx context.Context, req CacheQueueRequest) 
 	if err := b.requireDesktop(); err != nil {
 		return CacheQueueTask{}, err
 	}
+	if err := b.cacheMigrationBlockErr(); err != nil {
+		return CacheQueueTask{}, err
+	}
 	normSite, normList, normUser, err := normalizeCacheQueueTarget(req.Site, req.List, req.User)
 	if err != nil {
 		return CacheQueueTask{}, err
@@ -582,6 +585,9 @@ func (b *Backend) ResumeCacheQueue(id string) (CacheQueueTask, error) {
 		return CacheQueueTask{}, err
 	}
 	if err := b.requireAnyLogin(); err != nil {
+		return CacheQueueTask{}, err
+	}
+	if err := b.cacheMigrationBlockErr(); err != nil {
 		return CacheQueueTask{}, err
 	}
 	if b.queue == nil {

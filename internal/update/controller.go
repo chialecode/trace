@@ -116,6 +116,8 @@ type Options struct {
 	// ActiveWork counts the cache tasks a restart pauses and the
 	// recordings it ends.
 	ActiveWork func() (tasks, recordings int)
+	// MigratingCache reports whether a cache root migration is currently running.
+	MigratingCache func() bool
 	// FirstDelay replaces FirstCheckDelay (the trace-test identity's rehearsal
 	// checks a few seconds after launch).
 	FirstDelay time.Duration
@@ -462,10 +464,27 @@ func (c *Controller) DismissBanner() {
 
 // RestartPrompt returns what restarting would pause, "" when nothing.
 func (c *Controller) RestartPrompt() string {
-	if c.opts.ActiveWork == nil {
-		return ""
+	var tasks, recordings int
+	if c.opts.ActiveWork != nil {
+		tasks, recordings = c.opts.ActiveWork()
 	}
-	return RestartPrompt(c.opts.ActiveWork())
+	migrating := c.opts.MigratingCache != nil && c.opts.MigratingCache()
+	if !migrating {
+		return RestartPrompt(tasks, recordings)
+	}
+	var parts []string
+	parts = append(parts, "取消当前缓存位置迁移并回滚未完成的副本")
+	if tasks > 0 {
+		parts = append(parts, fmt.Sprintf("暂停 %d 个缓存任务", tasks))
+	}
+	if recordings > 0 {
+		parts = append(parts, fmt.Sprintf("结束 %d 场录制", recordings))
+	}
+	msg := "正在迁移缓存位置，重启会" + strings.Join(parts, "并") + "（原文件保留）"
+	if tasks > 0 {
+		msg += "，重启后可以继续缓存"
+	}
+	return msg + "。"
 }
 
 // RestartPrompt describes what a restart pauses and ends.

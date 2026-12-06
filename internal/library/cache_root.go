@@ -8,15 +8,26 @@ import (
 	"strings"
 )
 
+// ValidateCacheDirPath verifies dir is a clean absolute path without symlink or
+// junction ancestors.
+func ValidateCacheDirPath(dir string) (string, error) {
+	if strings.TrimSpace(dir) == "" || !filepath.IsAbs(dir) {
+		return "", fmt.Errorf("library: 保存位置必须是绝对路径")
+	}
+	dir = filepath.Clean(dir)
+	if err := rejectDirectoryLinks(dir); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
 // ChangeCacheDir prepares a writable root and its durable ledger before the
 // caller persists settings. Existing files and index rows stay at their roots.
 // A crash between the two writes leaves an extra browsable root, never lost data.
 func (s *Store) ChangeCacheDir(dir string, persist func() error) error {
-	if strings.TrimSpace(dir) == "" || !filepath.IsAbs(dir) {
-		return fmt.Errorf("library: 保存位置必须是绝对路径")
-	}
-	dir = filepath.Clean(dir)
-	if err := rejectDirectoryLinks(dir); err != nil {
+	var err error
+	dir, err = ValidateCacheDirPath(dir)
+	if err != nil {
 		return err
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {

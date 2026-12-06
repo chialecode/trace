@@ -24,6 +24,29 @@ func (m *cacheQueueManager) wakeSite(siteID site.ID) {
 	}
 }
 
+func (m *cacheQueueManager) wakeAllSites() {
+	if m == nil {
+		return
+	}
+	for _, sid := range site.All() {
+		m.wakeSite(sid)
+	}
+}
+
+func (m *cacheQueueManager) hasRunningStep() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range m.tasks {
+		if e.rec.Status == CacheQueueRunning {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *cacheQueueManager) onSiteBackoffCleared(siteID site.ID) {
 	if m == nil || !siteID.Valid() {
 		return
@@ -708,8 +731,25 @@ func (m *cacheQueueManager) runSiteLoop(ctx context.Context, siteID site.ID) {
 		if ctx.Err() != nil {
 			return
 		}
+		if m.b != nil && m.b.isCacheMigrationRunning() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-wakeCh:
+				continue
+			}
+		}
 
 		m.mu.Lock()
+		if m.b != nil && m.b.isCacheMigrationRunning() {
+			m.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return
+			case <-wakeCh:
+				continue
+			}
+		}
 		entry, pendingNotify := m.selectActiveSiteEntryLocked(siteID)
 		if entry == nil {
 			m.mu.Unlock()

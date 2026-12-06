@@ -668,6 +668,9 @@ func (b *Backend) StartBackfill(ctx context.Context) ([]CacheQueueTask, error) {
 	if err := b.requireDesktop(); err != nil {
 		return nil, err
 	}
+	if err := b.cacheMigrationBlockErr(); err != nil {
+		return nil, err
+	}
 	if b.queue == nil {
 		return nil, fmt.Errorf("service: cache queue not initialized")
 	}
@@ -802,6 +805,9 @@ func (b *Backend) startSiteBackfillTask(siteID site.ID, total int, initialPhase 
 func (b *Backend) StartWeiboBackfill(ctx context.Context) (CacheQueueTask, error) {
 	_ = ctx
 	if err := b.requireDesktop(); err != nil {
+		return CacheQueueTask{}, err
+	}
+	if err := b.cacheMigrationBlockErr(); err != nil {
 		return CacheQueueTask{}, err
 	}
 	if b.queue == nil {

@@ -292,6 +292,10 @@ type LibraryService interface {
 	RefreshLibrary() (library.RebuildReport, error)
 	AddLibraryRoot(selectedDir string) (library.AddRootReport, error)
 	MigrateCacheDir(newDir string, moveExisting bool) (library.RebuildReport, error)
+	StartCacheRootMigration(newDir string, moveExisting bool) (CacheRootMigrationStatus, error)
+	CacheRootMigrationStatus() CacheRootMigrationStatus
+	CancelCacheRootMigration() (CacheRootMigrationStatus, error)
+	AckCacheRootMigrationNotice(runID uint64)
 	OpenItemFolder(itemKey string) error
 }
 

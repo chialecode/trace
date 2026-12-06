@@ -133,16 +133,19 @@ func cloneTransferJob(j TransferJob) TransferJob {
 	return j
 }
 
-func (b *Backend) newTransferJob(kind, source, target, status string) (*transferJobState, TransferJob, context.Context, context.CancelFunc) {
+func (b *Backend) newTransferJob(kind, source, target, status string) (*transferJobState, TransferJob, context.Context, context.CancelFunc, error) {
 	t := b.transfers()
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if err := b.cacheMigrationBlockErr(); err != nil {
+		return nil, TransferJob{}, nil, nil, err
+	}
 	t.seq++
 	ctx, cancel := context.WithCancel(b.bgCtx)
 	st := &transferJobState{job: TransferJob{ID: fmt.Sprintf("%s-%d-%d", kind, time.Now().Unix(), t.seq), Kind: kind, Status: status, Source: source, Target: target,
 		StartedAt: time.Now().UTC().Format(time.RFC3339)}, cancel: cancel, lastAt: time.Now()}
 	t.jobs[st.job.ID] = st
-	return st, cloneTransferJob(st.job), ctx, cancel
+	return st, cloneTransferJob(st.job), ctx, cancel, nil
 }
 
 func (b *Backend) hasActiveTransferJobs() bool {
@@ -219,7 +222,10 @@ func (b *Backend) StartImportScan(path string) (TransferJob, error) {
 	if path == "" {
 		return TransferJob{}, errors.New("请填写要导入的文件夹")
 	}
-	st, job, ctx, cancel := b.newTransferJob("import", path, b.lib.CacheDir(), TransferScanning)
+	st, job, ctx, cancel, err := b.newTransferJob("import", path, b.lib.CacheDir(), TransferScanning)
+	if err != nil {
+		return TransferJob{}, err
+	}
 	started := b.goBg(func(context.Context) {
 		defer cancel()
 		plan, err := transfer.Scan(ctx, path, b.lib, b.transferProgress(st))
@@ -260,6 +266,10 @@ func (b *Backend) StartImport(jobID string, choices transfer.Choices) (TransferJ
 	}
 	t := b.transfers()
 	t.mu.Lock()
+	if err := b.cacheMigrationBlockErr(); err != nil {
+		t.mu.Unlock()
+		return TransferJob{}, err
+	}
 	st, ok := t.jobs[jobID]
 	if !ok || st.plan == nil || st.job.Status != TransferReady {
 		t.mu.Unlock()
@@ -301,6 +311,9 @@ func (b *Backend) StartExport(target string, filter library.FeedFilter) (Transfe
 	if err := b.requireDesktop(); err != nil {
 		return TransferJob{}, err
 	}
+	if err := b.cacheMigrationBlockErr(); err != nil {
+		return TransferJob{}, err
+	}
 	target = strings.TrimSpace(target)
 	if target == "" {
 		return TransferJob{}, errors.New("请填写导出到的文件夹")
@@ -312,7 +325,10 @@ func (b *Backend) StartExport(target string, filter library.FeedFilter) (Transfe
 	if len(items) == 0 {
 		return TransferJob{}, errors.New("当前范围内没有可导出的内容")
 	}
-	st, job, ctx, cancel := b.newTransferJob("export", b.lib.CacheDir(), target, TransferRunning)
+	st, job, ctx, cancel, err := b.newTransferJob("export", b.lib.CacheDir(), target, TransferRunning)
+	if err != nil {
+		return TransferJob{}, err
+	}
 	started := b.goBg(func(context.Context) {
 		defer cancel()
 		sum, err := transfer.Export(ctx, items, b.lib, target, b.transferProgress(st))
