@@ -27,6 +27,42 @@ func isKnownSiteDirName(name string) bool {
 	}
 }
 
+// isKnownKindDirForSite reports whether kindName is a standard TRACE <kind>
+// directory under <root>/<site>/<author>/ (docs/design/data-and-cache.md §2.1).
+func isKnownKindDirForSite(siteName, kindName string) bool {
+	if runtime.GOOS == "windows" {
+		siteName = strings.ToLower(siteName)
+		kindName = strings.ToLower(kindName)
+	}
+	switch siteName {
+	case "bilibili":
+		switch kindName {
+		case "dynamics", "videos", "lives", "forwards":
+			return true
+		}
+	case "douyin":
+		switch kindName {
+		case "works", "lives":
+			return true
+		}
+	case "weibo", "x":
+		switch kindName {
+		case "posts", "forwards":
+			return true
+		}
+	}
+	return false
+}
+
+func isRealNonLinkDir(path string) bool {
+	info, err := os.Lstat(path)
+	if err != nil || !info.IsDir() || isLinkLike(info.Mode()) {
+		return false
+	}
+	exists, err := checkSingleDirLink(path)
+	return err == nil && exists
+}
+
 func pathWithinRoot(root, target string) bool {
 	root = filepath.Clean(strings.TrimSpace(root))
 	target = filepath.Clean(strings.TrimSpace(target))
@@ -219,64 +255,93 @@ func dirHasAnyManifestNonLink(root string) (bool, error) {
 	return false, nil
 }
 
+// inspectEmptyAuthorKindShell reports whether authorPath is a real non-link
+// directory containing at least one entry, where EVERY entry is a strictly
+// empty, real, non-link known <kind> subdirectory for siteName.
+// An empty directory directly under <site>/ with zero subdirs (e.g. a user's
+// <site>/custom_empty/ folder) returns (nil, false) so user folders stay safe.
+func inspectEmptyAuthorKindShell(siteName, authorPath string) ([]string, bool) {
+	if !isRealNonLinkDir(authorPath) {
+		return nil, false
+	}
+	kindEntries, err := os.ReadDir(authorPath)
+	if err != nil || len(kindEntries) == 0 {
+		return nil, false
+	}
+	kindDirs := make([]string, 0, len(kindEntries))
+	for _, kindEntry := range kindEntries {
+		if !isKnownKindDirForSite(siteName, kindEntry.Name()) {
+			return nil, false
+		}
+		kindPath := filepath.Join(authorPath, kindEntry.Name())
+		if !isRealNonLinkDir(kindPath) {
+			return nil, false
+		}
+		leafEntries, err := os.ReadDir(kindPath)
+		if err != nil || len(leafEntries) != 0 {
+			return nil, false
+		}
+		kindDirs = append(kindDirs, kindPath)
+	}
+	if len(kindDirs) == 0 {
+		return nil, false
+	}
+	return kindDirs, true
+}
+
 // inspectEmptyMigrationShell checks whether root (already verified as a real
-// non-link directory) contains at least one known site subdirectory
-// (bilibili/douyin/weibo/x) and EVERY entry inside root is strictly a
-// completely empty, non-link known site subdirectory.
+// non-link directory with no link ancestors) contains at least one known site
+// subdirectory (bilibili/douyin/weibo/x) and EVERY entry inside root is
+// strictly either:
+//   - a completely empty real non-link known site directory, OR
+//   - a real non-link known site directory containing ONLY real non-link
+//     <author> directories where each <author> directory contains at least one
+//     strictly empty real non-link known <kind> subdirectory for that site and
+//     nothing else.
+//
+// Returns all nested shell directories in deepest-first removal order
+// (<kind> -> <author> -> <site>).
 func inspectEmptyMigrationShell(root string) ([]string, bool) {
 	entries, err := os.ReadDir(root)
 	if err != nil || len(entries) == 0 {
 		return nil, false
 	}
-	siteDirs := make([]string, 0, len(entries))
+	var kindDirs, authorDirs, siteDirs []string
 	for _, entry := range entries {
-		if !isKnownSiteDirName(entry.Name()) {
+		siteName := entry.Name()
+		if !isKnownSiteDirName(siteName) {
 			return nil, false
 		}
-		sitePath := filepath.Join(root, entry.Name())
-		info, err := os.Lstat(sitePath)
-		if err != nil || isLinkLike(info.Mode()) || !info.IsDir() {
+		sitePath := filepath.Join(root, siteName)
+		if !isRealNonLinkDir(sitePath) {
 			return nil, false
 		}
-		if _, err := checkSingleDirLink(sitePath); err != nil {
+		authorEntries, err := os.ReadDir(sitePath)
+		if err != nil {
 			return nil, false
 		}
-		subEntries, err := os.ReadDir(sitePath)
-		if err != nil || len(subEntries) != 0 {
-			return nil, false
+		for _, authorEntry := range authorEntries {
+			authorPath := filepath.Join(sitePath, authorEntry.Name())
+			kDirs, ok := inspectEmptyAuthorKindShell(siteName, authorPath)
+			if !ok {
+				return nil, false
+			}
+			kindDirs = append(kindDirs, kDirs...)
+			authorDirs = append(authorDirs, authorPath)
 		}
 		siteDirs = append(siteDirs, sitePath)
 	}
 	if len(siteDirs) == 0 {
 		return nil, false
 	}
-	return siteDirs, true
+	dirs := make([]string, 0, len(kindDirs)+len(authorDirs)+len(siteDirs))
+	dirs = append(dirs, kindDirs...)
+	dirs = append(dirs, authorDirs...)
+	dirs = append(dirs, siteDirs...)
+	return dirs, true
 }
 
-func removeEmptyKnownSiteDirs(root string) {
-	info, err := os.Lstat(root)
-	if err != nil || !info.IsDir() || isLinkLike(info.Mode()) {
-		return
-	}
-	if rejectDirectoryLinks(root) != nil {
-		return
-	}
-	for _, siteName := range knownSiteDirNames {
-		sitePath := filepath.Join(root, siteName)
-		sInfo, sErr := os.Lstat(sitePath)
-		if sErr != nil || !sInfo.IsDir() || isLinkLike(sInfo.Mode()) {
-			continue
-		}
-		if _, linkErr := checkSingleDirLink(sitePath); linkErr != nil {
-			continue
-		}
-		// Non-recursive os.Remove removes only if completely empty, preserving
-		// any user-placed files or subdirectories (INV-09).
-		_ = os.Remove(sitePath)
-	}
-}
-
-func removeDirIfEmptyNonLink(dir string) {
+func removeEmptyDirNonLink(dir string) {
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() || isLinkLike(info.Mode()) {
 		return
@@ -284,15 +349,47 @@ func removeDirIfEmptyNonLink(dir string) {
 	if rejectDirectoryLinks(dir) != nil {
 		return
 	}
-	// Non-recursive os.Remove removes dir only if completely empty (INV-09).
+	// Strictly non-recursive os.Remove deletes dir ONLY if completely empty (INV-09).
 	_ = os.Remove(dir)
 }
 
-// cleanupMigratedOldRoot removes empty known site subdirs, unregisters oldDir
-// from library-roots.json, and removes oldDir if completely empty after a
-// migration finishes with zero leftover registered files or pending deletes.
-// Any user-placed files in oldDir or its subdirectories are strictly preserved
-// via non-recursive os.Remove (INV-09).
+// removeEmptyKnownSiteShellDirs removes empty known <site>/<author>/<kind>
+// shells and empty known <site> subdirectories directly under root in
+// deepest-first order using non-recursive os.Remove (INV-09). Any user-placed
+// files, unknown folders, or empty folders without known <kind> subdirs are
+// strictly preserved.
+func removeEmptyKnownSiteShellDirs(root string) {
+	if !isRealNonLinkDir(root) || rejectDirectoryLinks(root) != nil {
+		return
+	}
+	for _, siteName := range knownSiteDirNames {
+		sitePath := filepath.Join(root, siteName)
+		if !isRealNonLinkDir(sitePath) {
+			continue
+		}
+		if authorEntries, err := os.ReadDir(sitePath); err == nil {
+			for _, authorEntry := range authorEntries {
+				authorPath := filepath.Join(sitePath, authorEntry.Name())
+				kindDirs, ok := inspectEmptyAuthorKindShell(siteName, authorPath)
+				if !ok {
+					continue
+				}
+				for _, kindPath := range kindDirs {
+					removeEmptyDirNonLink(kindPath)
+				}
+				removeEmptyDirNonLink(authorPath)
+			}
+		}
+		removeEmptyDirNonLink(sitePath)
+	}
+}
+
+// cleanupMigratedOldRoot unregisters oldDir from library-roots.json first,
+// then removes empty known <site>/<author>/<kind> shells, empty known <site>
+// subdirs, and oldDir itself (if completely empty) after a migration finishes
+// with zero leftover registered files or pending deletes. Any user-placed
+// files or non-TRACE folders in oldDir are strictly preserved via non-recursive
+// os.Remove (INV-09).
 func (s *Store) cleanupMigratedOldRoot(oldDir, newDir string) {
 	oldDir = filepath.Clean(strings.TrimSpace(oldDir))
 	newDir = filepath.Clean(strings.TrimSpace(newDir))
@@ -346,11 +443,8 @@ func (s *Store) cleanupMigratedOldRoot(oldDir, newDir string) {
 		}
 	}
 
-	// 1. Remove any completely empty known site subdirectories directly under oldDir.
-	removeEmptyKnownSiteDirs(oldDir)
-
-	// 2. Remove oldDir from extraRoots and persist library-roots.json FIRST.
-	//    If persistence fails, restore extraRoots and do NOT delete oldDir on disk.
+	// 1. Remove oldDir from extraRoots and atomically persist library-roots.json FIRST.
+	//    If persistence fails, restore extraRoots and touch nothing on disk.
 	prevRoots := append([]string(nil), s.extraRoots...)
 	s.removeExtraRootLocked(oldDir)
 	if err := s.saveRootsLocked(); err != nil {
@@ -359,8 +453,10 @@ func (s *Store) cleanupMigratedOldRoot(oldDir, newDir string) {
 	}
 	s.mutationSeq++
 
-	// 3. Remove oldDir itself only if completely empty and non-link.
-	removeDirIfEmptyNonLink(oldDir)
+	// 2. Remove empty known <site>/<author>/<kind> shells, empty known <site>
+	//    subdirs, and oldDir itself deepest-first via non-recursive os.Remove.
+	removeEmptyKnownSiteShellDirs(oldDir)
+	removeEmptyDirNonLink(oldDir)
 }
 
 // PruneEmptyMigratedExtraRoots performs offline, idempotent startup self-heal
@@ -371,14 +467,16 @@ func (s *Store) cleanupMigratedOldRoot(oldDir, newDir string) {
 //     and atomically persist library-roots.json.
 //   - Case 2: root is a real non-link directory containing at least one known
 //     site subdirectory (bilibili/douyin/weibo/x) and strictly nothing else
-//     (every entry is a completely empty non-link known site subdirectory) ->
-//     remove the empty site subdirectories via os.Remove, unregister root from
-//     extraRoots & persist library-roots.json FIRST, then remove root via
-//     non-recursive os.Remove (INV-09).
+//     except empty known site directories and/or empty nested
+//     <site>/<author>/<kind> TRACE layout shells (0 files, 0 unknown folders,
+//     0 symlinks/junctions) -> unregister root from extraRoots & atomically
+//     persist library-roots.json FIRST, then remove deepest-first
+//     (<kind> -> <author> -> <site> -> root) via non-recursive os.Remove (INV-09).
 //
-// Completely blank directories (0 subdirs), directories with any user file or
-// unknown subdirectory, symlink/junction roots, and roots with indexed items or
-// pending deletes are never touched.
+// Completely blank directories (0 subdirs), empty user folders directly inside
+// <site>/ without known <kind> subdirs, directories with any user file or
+// unknown subdirectory, symlink/junction roots or children, and roots with
+// indexed items or pending deletes are never touched.
 func (s *Store) PruneEmptyMigratedExtraRoots() (int, error) {
 	s.rebuildMu.Lock()
 	defer s.rebuildMu.Unlock()
@@ -455,39 +553,16 @@ func (s *Store) PruneEmptyMigratedExtraRoots() (int, error) {
 			continue
 		}
 
-		// Case 2: leftover empty migration shell containing only empty known site subdirs.
-		emptySiteDirs, ok := inspectEmptyMigrationShell(root)
+		// Case 2: leftover empty migration shell containing only empty known
+		// <site> and/or empty <site>/<author>/<kind> shell directories.
+		shellDirs, ok := inspectEmptyMigrationShell(root)
 		if !ok {
 			continue
 		}
 
-		siteRemoveFailed := false
-		for _, sitePath := range emptySiteDirs {
-			sInfo, sErr := os.Lstat(sitePath)
-			if sErr != nil {
-				if os.IsNotExist(sErr) {
-					continue
-				}
-				siteRemoveFailed = true
-				break
-			}
-			if isLinkLike(sInfo.Mode()) || !sInfo.IsDir() {
-				siteRemoveFailed = true
-				break
-			}
-			if _, linkErr := checkSingleDirLink(sitePath); linkErr != nil {
-				siteRemoveFailed = true
-				break
-			}
-			if rErr := os.Remove(sitePath); rErr != nil && !os.IsNotExist(rErr) {
-				siteRemoveFailed = true
-				break
-			}
-		}
-		if siteRemoveFailed {
-			continue
-		}
-
+		// Persist library-roots.json FIRST before deleting any directory on
+		// disk: a write failure leaves disk untouched for later retry, and a
+		// crash after write never leaves a dangling missing root in the ledger.
 		prevRoots := append([]string(nil), s.extraRoots...)
 		s.removeExtraRootLocked(root)
 		if err := s.saveRootsLocked(); err != nil {
@@ -497,7 +572,12 @@ func (s *Store) PruneEmptyMigratedExtraRoots() (int, error) {
 		s.mutationSeq++
 		pruned++
 
-		removeDirIfEmptyNonLink(root)
+		// Remove deepest-first (<kind> -> <author> -> <site> -> root) via
+		// non-recursive os.Remove after fresh Lstat + link check (INV-08/09).
+		for _, d := range shellDirs {
+			removeEmptyDirNonLink(d)
+		}
+		removeEmptyDirNonLink(root)
 	}
 
 	return pruned, nil

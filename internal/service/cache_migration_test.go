@@ -1079,4 +1079,151 @@ func TestBackendStartupPrunesEmptyMigratedExtraRootsAndDeferredMigrationShell(t 
 			t.Fatalf("expected legacyShell removed after corrupt db rebuild, stat err=%v", statErr)
 		}
 	})
+
+	t.Run("startup_heals_nested_author_lives_shell_and_preserves_custom_or_nonempty", func(t *testing.T) {
+		loc := testLocations(t)
+		if err := appdirs.EnsureDirectories(loc); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err := settings.Open(filepath.Join(loc.DataDir, "settings.json"), loc.DefaultCacheDir); err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. Pre-existing migrated shell with 4 site dirs plus nested empty bilibili/<author>/lives/ -> MUST be pruned.
+		nestedShell := filepath.Join(t.TempDir(), "legacy-nested-lives-shell")
+		for _, siteDir := range []string{"bilibili", "douyin", "weibo", "x"} {
+			if err := os.MkdirAll(filepath.Join(nestedShell, siteDir), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.MkdirAll(filepath.Join(nestedShell, "bilibili", "70001", "lives"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		// 2. Extra root with user-created empty folder directly under bilibili/ (no known <kind>) -> MUST stay.
+		customEmptyShell := filepath.Join(t.TempDir(), "custom-empty-folder-root")
+		if err := os.MkdirAll(filepath.Join(customEmptyShell, "bilibili", "custom_empty"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		// 3. Extra root with a user file inside bilibili/<author>/lives/note.txt -> MUST stay.
+		livesNoteShell := filepath.Join(t.TempDir(), "lives-note-root")
+		livesNotePath := filepath.Join(livesNoteShell, "bilibili", "70002", "lives", "note.txt")
+		if err := os.MkdirAll(filepath.Dir(livesNotePath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(livesNotePath, []byte("keep-user-live-note"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		db, _, _, err := storage.OpenSQLite(filepath.Join(loc.DataDir, "library.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		libStore, err := library.OpenWithDataDir(db, loc.DefaultCacheDir, loc.DataDir)
+		if err != nil {
+			_ = db.Close()
+			t.Fatal(err)
+		}
+		itemDir := filepath.Join(loc.DefaultCacheDir, "bilibili", "1001", "videos", "BV1nestedHeal")
+		if err := os.MkdirAll(itemDir, 0o700); err != nil {
+			_ = db.Close()
+			t.Fatal(err)
+		}
+		payload := []byte("synthetic-nested-shell-startup-video")
+		if err := os.WriteFile(filepath.Join(itemDir, "P01.mp4"), payload, 0o600); err != nil {
+			_ = db.Close()
+			t.Fatal(err)
+		}
+		if _, err := libStore.SaveItem(itemDir, library.ItemMetadata{
+			Version: 1, Site: "bilibili", Kind: "video", ID: "BV1nestedHeal",
+			Title: "嵌套空壳启动自愈测试", Status: "complete", PubTs: 1710000920, DirectCached: true,
+			Author: library.ItemAuthor{Site: "bilibili", Mid: 1001, UID: "1001", Name: "合成作者"},
+			Media:  []library.MediaFile{{Role: "video", Path: "P01.mp4", Bytes: int64(len(payload)), SHA256: sha256HexSelfHealTest(payload)}},
+			Parts:  []library.VideoPartRecord{{CID: 1, Page: 1, File: "P01.mp4"}},
+		}); err != nil {
+			_ = db.Close()
+			t.Fatal(err)
+		}
+		_ = db.Close()
+
+		rootsBytes, err := json.Marshal(struct {
+			Version int      `json:"version"`
+			Roots   []string `json:"roots"`
+		}{
+			Version: 1,
+			Roots:   []string{loc.DefaultCacheDir, nestedShell, customEmptyShell, livesNoteShell},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(loc.DataDir, "library-roots.json"), rootsBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		b, err := NewBackend(Options{
+			Locations:        loc,
+			Desktop:          NewMockDesktop(),
+			DisableBgWorkers: true,
+		})
+		if err != nil {
+			t.Fatalf("NewBackend: %v", err)
+		}
+		seedBiliLogin(t, b)
+
+		roots := b.lib.LibraryRoots()
+		hasRoot := func(target string) bool {
+			for _, r := range roots {
+				if samePath(r, target) {
+					return true
+				}
+			}
+			return false
+		}
+		if hasRoot(nestedShell) {
+			_ = b.Close()
+			t.Fatalf("expected nestedShell pruned from LibraryRoots, got %v", roots)
+		}
+		if _, statErr := os.Lstat(nestedShell); !os.IsNotExist(statErr) {
+			_ = b.Close()
+			t.Fatalf("expected nestedShell removed from disk, stat err=%v", statErr)
+		}
+		if !hasRoot(loc.DefaultCacheDir) || !hasRoot(customEmptyShell) || !hasRoot(livesNoteShell) {
+			_ = b.Close()
+			t.Fatalf("expected active + customEmpty + livesNote roots preserved, got %v", roots)
+		}
+		if _, statErr := os.Stat(filepath.Join(customEmptyShell, "bilibili", "custom_empty")); statErr != nil {
+			_ = b.Close()
+			t.Fatalf("custom_empty folder was modified: %v", statErr)
+		}
+		if raw, rErr := os.ReadFile(livesNotePath); rErr != nil || string(raw) != "keep-user-live-note" {
+			_ = b.Close()
+			t.Fatalf("lives/note.txt damaged: raw=%q err=%v", string(raw), rErr)
+		}
+		if rep, err := b.RefreshLibrary(); err != nil || rep.Indexed != 1 {
+			_ = b.Close()
+			t.Fatalf("RefreshLibrary = %+v err=%v", rep, err)
+		}
+		if err := b.Close(); err != nil {
+			t.Fatalf("first Backend.Close: %v", err)
+		}
+
+		// Restart Backend to verify startup self-heal is idempotent.
+		b2, err := NewBackend(Options{
+			Locations:        loc,
+			Desktop:          NewMockDesktop(),
+			DisableBgWorkers: true,
+		})
+		if err != nil {
+			t.Fatalf("second NewBackend: %v", err)
+		}
+		defer b2.Close()
+		seedBiliLogin(t, b2)
+		if len(b2.lib.LibraryRoots()) != 3 {
+			t.Fatalf("LibraryRoots after idempotent restart = %v, want 3 preserved roots", b2.lib.LibraryRoots())
+		}
+		if rep, err := b2.RebuildLibraryIndex(); err != nil || rep.Indexed != 1 {
+			t.Fatalf("RebuildLibraryIndex after restart = %+v err=%v", rep, err)
+		}
+	})
 }
