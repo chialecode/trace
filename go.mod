@@ -3,7 +3,7 @@ module github.com/chialecode/trace
 go 1.27.4
 
 require (
-	github.com/Eyevinn/mp4ff v0.63.0
+	github.com/Eyevinn/mp4ff v0.64.0
 	github.com/egoist/mygo v0.10.0
 	github.com/yeqown/go-qrcode/v2 v2.3.0
 	golang.org/x/image v0.48.0
