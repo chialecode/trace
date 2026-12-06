@@ -32,6 +32,7 @@ func assertNoTempParts(t *testing.T, dir string) {
 }
 
 func TestFinalizeLivePartInlineSHA256MatchesInspectMP4File(t *testing.T) {
+	t.Parallel()
 	raw := overlappingLiveFMP4(t)
 	dir := t.TempDir()
 	partPath := filepath.Join(dir, "part-001.mp4.part")
@@ -82,6 +83,7 @@ func (s *stalledReadSeeker) Seek(offset int64, whence int) (int64, error) {
 }
 
 func TestFinalizeLivePartStallWatchdogCancelsAndCleansTempFile(t *testing.T) {
+	t.Parallel()
 	raw := overlappingLiveFMP4(t)
 	dir := t.TempDir()
 	finalPath := filepath.Join(dir, "part-001.mp4")
@@ -128,6 +130,7 @@ func (c *cancelingReadSeeker) Seek(offset int64, whence int) (int64, error) {
 }
 
 func TestFinalizeLivePartParentCancelNotLabeledStalled(t *testing.T) {
+	t.Parallel()
 	raw := overlappingLiveFMP4(t)
 	dir := t.TempDir()
 	finalPath := filepath.Join(dir, "part-001.mp4")
@@ -169,6 +172,7 @@ func (c *countingReadSeeker) Seek(offset int64, whence int) (int64, error) {
 }
 
 func TestProgressContextReadSeekerSkipsRedundantSeek(t *testing.T) {
+	t.Parallel()
 	base := &countingReadSeeker{r: bytes.NewReader([]byte("0123456789abcdef"))}
 	var last atomic.Int64
 	rs := newProgressContextReadSeeker(base, context.Background(), &last)
@@ -222,6 +226,7 @@ func buildSyntheticTwoTrackInitBytes(t *testing.T) []byte {
 }
 
 func TestFinalizeLivePartDropsEmptyAuxiliaryTrackWithDefragmentTracks(t *testing.T) {
+	t.Parallel()
 	initBytes := buildSyntheticTwoTrackInitBytes(t)
 	sps := mustHex(t, testAVCSPSHex)
 	videoSample := append([]byte{0, 0, 0, byte(len(sps))}, sps...)
@@ -272,6 +277,7 @@ func TestFinalizeLivePartDropsEmptyAuxiliaryTrackWithDefragmentTracks(t *testing
 }
 
 func TestFinalizeLivePartRejectsInitOnlyZeroSamplePart(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	partPath := filepath.Join(dir, "part-001.mp4.part")
 	finalPath := filepath.Join(dir, "part-001.mp4")

@@ -63,6 +63,7 @@ func splitSyntheticHLSInitAndFrag(t *testing.T) ([]byte, []byte) {
 // starting 5 live recordings simultaneously (3 Bilibili HLS + 2 Douyin HTTP-FLV) succeeds for all 5
 // with zero "已达到同时录制上限" errors, and all 5 finalize valid MP4 segments.
 func TestConcurrentRecordingsUnlimited(t *testing.T) {
+	t.Parallel()
 	initBytes, fragBytes := splitSyntheticHLSInitAndFrag(t)
 	flvBytes := buildSyntheticFLVBytes(t, "avc", 45)
 
@@ -269,6 +270,7 @@ func TestConcurrentRecordingsUnlimited(t *testing.T) {
 // real-time visibility while recording, item.json persistence without URL/Cookie leaks,
 // 1-minute per-kind coalescing, and 200-entry cap.
 func TestLiveRecordingIncidentsAllFiveKindsCoalesceAndCap(t *testing.T) {
+	t.Parallel()
 	// --- Part A: Coalescing (<= 60s merges, > 60s separates) & 200-entry cap ---
 	var coalesced []library.LiveIncident
 	baseT := time.Date(2026, 11, 15, 10, 0, 0, 0, time.UTC)

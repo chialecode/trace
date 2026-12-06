@@ -77,6 +77,7 @@ func synthAct026WorkNode(id, title string) string {
 }
 
 func TestAct026LimitsAndCategoryAllowlist(t *testing.T) {
+	t.Parallel()
 	sum := 0
 	for _, n := range act026Limits {
 		sum += n
@@ -122,6 +123,7 @@ func TestAct026LimitsAndCategoryAllowlist(t *testing.T) {
 }
 
 func TestAct026HappyPathZeroByteIsolationStopAndPanicReceipt(t *testing.T) {
+	t.Parallel()
 	const rawCookie = "sessionid=synth_sess_secret_2601; sid_ucp_v1=1.0.0-synth_ucp_secret_2602; s_v_web_id=verify_synth_fp_2603; UIFID=synth_uifid_secret_2604; d_ticket=synth_dticket_2605; custom_ext=ext4; is_staff_user=false; bd_ticket_guard_client_data=poison_2606"
 
 	t.Run("full_happy_path_and_single_run_cap", func(t *testing.T) {

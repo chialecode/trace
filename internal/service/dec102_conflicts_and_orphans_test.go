@@ -21,6 +21,7 @@ import (
 )
 
 func TestXUnstitchedThreadWithoutSelfThreadIDNoFalseConflictAndOfflineReconcile(t *testing.T) {
+	t.Parallel()
 	b := newDiffTestBackend(t, "")
 
 	// Seed a 2-tweet X self-reply thread cached locally:
@@ -144,6 +145,7 @@ func TestXUnstitchedThreadWithoutSelfThreadIDNoFalseConflictAndOfflineReconcile(
 }
 
 func TestConflictResolutionKeepLocalCleansMatchingConflictTask(t *testing.T) {
+	t.Parallel()
 	b := newDiffTestBackend(t, "")
 
 	rec, _, err := b.conflicts.recordOrUpdate(cacheConflictRecord{
@@ -178,6 +180,7 @@ func TestConflictResolutionKeepLocalCleansMatchingConflictTask(t *testing.T) {
 }
 
 func TestServiceInspectionDEC102PureDeletionAndPureAdditionAllSites(t *testing.T) {
+	t.Parallel()
 	b := newDiffTestBackend(t, "")
 
 	// 1. Douyin pure deletion -> no conflict (skipNoOp when remaining media unchanged); pure addition at std -> inspectEnqueue.
@@ -311,6 +314,7 @@ func TestServiceInspectionDEC102PureDeletionAndPureAdditionAllSites(t *testing.T
 }
 
 func TestInspectCacheConflictDiffLiveSummaryRefreshAndDEC102AutoResolve(t *testing.T) {
+	t.Parallel()
 	probedCIDs := map[string]int{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -534,6 +538,7 @@ func mustListConflicts(t *testing.T, b *Backend) []CacheConflictDTO {
 }
 
 func TestConflictDiffHelpersOrderAndSummary(t *testing.T) {
+	t.Parallel()
 	loc := []ConflictMediaSideDTO{
 		{Kind: "image", MediaID: "m1"},
 		{Kind: "image", MediaID: "m2"},
@@ -574,6 +579,7 @@ func TestConflictDiffHelpersOrderAndSummary(t *testing.T) {
 }
 
 func TestXUnstitchedThreadFocalSingleVideoNoFalseConflict(t *testing.T) {
+	t.Parallel()
 	b := newDiffTestBackend(t, "")
 	dir := filepath.Join(b.lib.CacheDir(), "x", "990002", "posts", "17400011")
 	if err := os.MkdirAll(filepath.Join(dir, "images"), 0o700); err != nil {
@@ -627,6 +633,7 @@ func TestXUnstitchedThreadFocalSingleVideoNoFalseConflict(t *testing.T) {
 }
 
 func TestInspectCacheConflictDiffGuardsReorderIdentityLessAndDouyinMusic(t *testing.T) {
+	t.Parallel()
 	// 1. Bilibili dynamic reordered images [A, B] -> [B, A] MUST NOT auto-resolve!
 	biliSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

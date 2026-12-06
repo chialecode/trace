@@ -177,6 +177,7 @@ func (s *weiboRetweetStub) AccountPage(_ context.Context, siteID, kind, _, _ str
 }
 
 func TestMultilineTextLineHeightReadabilityWithoutClipping(t *testing.T) {
+	t.Parallel()
 	if LineHeightBody != 1.6 || LineHeightCompact != 1.45 || LineHeightHeading != 1.35 {
 		t.Fatalf("unexpected line height constants: body=%v compact=%v heading=%v", LineHeightBody, LineHeightCompact, LineHeightHeading)
 	}
@@ -225,6 +226,7 @@ func TestMultilineTextLineHeightReadabilityWithoutClipping(t *testing.T) {
 }
 
 func TestWeiboRetweetDetailOnlineOfflineOuterBindingAndOpenOrigin(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboRetweetHarness(t)
 	defer cleanup()
 	app.CompleteLogin()
@@ -498,6 +500,7 @@ func TestWeiboRetweetDetailOnlineOfflineOuterBindingAndOpenOrigin(t *testing.T) 
 }
 
 func TestHomeAndSubDetailCachedWeiboRetweetOriginAndFastRetweetAvatar(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboRetweetHarness(t)
 	defer cleanup()
 
@@ -668,6 +671,7 @@ func TestHomeAndSubDetailCachedWeiboRetweetOriginAndFastRetweetAvatar(t *testing
 }
 
 func TestWeiboUserProfileRetweetCardOpenForAndMineFavoritesRetweet(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboRetweetHarness(t)
 	defer cleanup()
 	app.CompleteLogin()

@@ -10,6 +10,7 @@ import (
 )
 
 func TestPlanDeleteLiveRecordingExactFileCountWithoutOrigJSON(t *testing.T) {
+	t.Parallel()
 	store, cacheDir := openBatchTestStore(t)
 
 	liveDir := filepath.Join(cacheDir, "bilibili", "10001", "lives", "50001-1700000100")
@@ -90,6 +91,7 @@ func TestPlanDeleteLiveRecordingExactFileCountWithoutOrigJSON(t *testing.T) {
 }
 
 func TestPlanDeleteForwardDynamicOrigJSONHandlingAndSafety(t *testing.T) {
+	t.Parallel()
 	t.Run("forward_dynamic_with_manifest_orig_json", func(t *testing.T) {
 		store, cacheDir := openBatchTestStore(t)
 		dir := filepath.Join(cacheDir, "bilibili", "10002", "forwards", "800001")
@@ -213,6 +215,7 @@ func TestPlanDeleteForwardDynamicOrigJSONHandlingAndSafety(t *testing.T) {
 }
 
 func TestPlanDeleteExcludesMissingFilesAndHandlesPendingPartsAndSubdirParts(t *testing.T) {
+	t.Parallel()
 	t.Run("missing_manifest_file_and_missing_item_json_not_counted", func(t *testing.T) {
 		store, cacheDir := openBatchTestStore(t)
 		dir := filepath.Join(cacheDir, "bilibili", "10005", "lives", "50002-1700000300")
@@ -423,6 +426,7 @@ func TestPlanDeleteExcludesMissingFilesAndHandlesPendingPartsAndSubdirParts(t *t
 }
 
 func TestPlanDeleteBatchExactFileCountAcrossMixedItems(t *testing.T) {
+	t.Parallel()
 	store, cacheDir := openBatchTestStore(t)
 
 	// 1. Live recording with 6 segments + cover.jpg + item.json = 8 files, plus 1 user file.

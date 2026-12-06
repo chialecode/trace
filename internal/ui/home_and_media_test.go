@@ -35,6 +35,7 @@ func (b *libraryCountingBackend) GetLibraryItemMetaOnly(key string) (library.Ite
 // not query the library for every visible post on every frame; a task or
 // library event rebuilds the cards once.
 func TestHomeRedrawsDoNotQueryTheLibraryPerFrame(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 40)
@@ -65,6 +66,7 @@ func TestHomeRedrawsDoNotQueryTheLibraryPerFrame(t *testing.T) {
 // original is not drawn at full size, and the first frame draws the
 // placeholder instead of waiting.
 func TestLocalThumbnailsLoadInTheBackgroundAndAreScaled(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 1)
@@ -157,6 +159,7 @@ func TestPlayerFloatsOverTheAppAndAutoplays(t *testing.T) {
 // presets and expandable 7 atomic tags can be toggled directly in subscription detail,
 // and Settings → 缓存标签 reflects per-tag counts immediately.
 func TestCapabilityTagsToggleInSubscriptionDetailAndCountInSettings(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 1)
@@ -290,6 +293,7 @@ func TestCapabilityTagsToggleInSubscriptionDetailAndCountInSettings(t *testing.T
 // are square cells; a live photo is marked; a video's cover sits left of its
 // title and description.
 func TestPostImagesKeepTheirShapeAndVideosSitBesideTheirText(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	render := func(post PostCardData) *ui.Tester {

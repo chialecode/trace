@@ -115,6 +115,7 @@ func newTestUIApp(t *testing.T) (*App, *service.MockDesktop, func()) {
 // - IME composition (`tt.Compose`) pressing Enter does NOT submit parse
 // - 5000-item virtualized feed list renders cleanly in memory via `ui.NewTester`
 func TestThreeColumnResponsiveFixedSidebarsComposeAndVirtualList(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 

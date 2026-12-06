@@ -145,6 +145,7 @@ func (b *slowEventCountingBackend) FeedPage(req library.FeedPageRequest) (librar
 // 3. Critical distinct events (:storage error, feed_seen:, account expired) are never dropped.
 // 4. Off-route BackfillSummary and SubscriptionAccountWorks scans stay at 0.
 func TestBindEventLoopCoalescesBurstAndPreventsMainThreadStarvation(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 5)
@@ -274,6 +275,7 @@ func TestBindEventLoopCoalescesBurstAndPreventsMainThreadStarvation(t *testing.T
 // queue state ticks during active Weibo backfill never trigger BackfillSummary() full scans,
 // and BackfillSummary refreshes once when the user opens Settings > Storage after completion.
 func TestEventCacheQueueUpdatedSkipsBackfillSummaryAndRefreshesLazilyWhenVisible(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 2)
@@ -344,6 +346,7 @@ func TestEventCacheQueueUpdatedSkipsBackfillSummaryAndRefreshesLazilyWhenVisible
 //     BackfillSummary, SubscriptionAccountWorks, and ListLibraryItems, refreshing each
 //     lazily only when the corresponding view becomes visible.
 func TestEventLibraryChangedOffRouteLazyDirtyRefreshAndFeedSeenFastPath(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 3)
@@ -429,6 +432,7 @@ func TestEventLibraryChangedOffRouteLazyDirtyRefreshAndFeedSeenFastPath(t *testi
 // library reload for an older filter cannot overwrite results after the user
 // switches the library site filter.
 func TestAsyncLibraryRefreshDiscardsStaleFilterResult(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 1)
@@ -493,6 +497,7 @@ func TestAsyncLibraryRefreshDiscardsStaleFilterResult(t *testing.T) {
 // an inline synchronous updateFn (as used in re-entrancy tests) never deadlocks
 // even if handling one event synchronously publishes another event.
 func TestBindEventLoopSynchronousUpdateFnDoesNotSelfDeadlock(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 1)
@@ -522,6 +527,7 @@ func TestBindEventLoopSynchronousUpdateFnDoesNotSelfDeadlock(t *testing.T) {
 // /library list (e.g. 60 -> 80 items) or resurrect items removed by a newer
 // synchronous reload under the exact same filter.
 func TestAsyncLibraryRefreshRejectsStalePaginationAndSyncReload(t *testing.T) {
+	t.Parallel()
 	t.Run("pagination_not_truncated", func(t *testing.T) {
 		app, _, cleanup := newTestUIApp(t)
 		defer cleanup()
@@ -688,6 +694,7 @@ func TestAsyncLibraryRefreshRejectsStalePaginationAndSyncReload(t *testing.T) {
 // in place, so interleaved related events (expired -> logged_in -> expired and
 // progress -> checked -> progress) always leave the UI in the latest arrival state.
 func TestBindEventLoopCoalescingPreservesArrivalOrderAcrossInterleavedKeys(t *testing.T) {
+	t.Parallel()
 	t.Run("account_expired_logged_in_expired_keeps_final_expired", func(t *testing.T) {
 		app, _, cleanup := newTestUIApp(t)
 		defer cleanup()
@@ -763,6 +770,7 @@ func TestBindEventLoopCoalescingPreservesArrivalOrderAcrossInterleavedKeys(t *te
 //  3. App.RefreshData with a bound dispatcher routes heavy datasets asynchronously
 //     through scheduleLibraryChangedRefresh instead of stalling the UI thread.
 func TestNewAppDeferredAndAsyncRefreshDataNeverStallMainThread(t *testing.T) {
+	t.Parallel()
 	baseApp, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, baseApp, 3)

@@ -19,6 +19,7 @@ import (
 // quality available and paused ones (dev 2026-11-20: partial notes were
 // never retried by 全部缓存).
 func TestCacheQueueCompletesIncompleteItems(t *testing.T) {
+	t.Parallel()
 	clock := newFakeQueueClock(time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC))
 	b := newBatchTestBackend(t, clock)
 

@@ -65,6 +65,7 @@ func (b *spyUserVideosBackend) lastCall() userVideosCall {
 }
 
 func TestBilibiliUserVideosSearchIMEGuardSortAndZones(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -155,6 +156,7 @@ func TestBilibiliUserVideosSearchIMEGuardSortAndZones(t *testing.T) {
 }
 
 func TestVideoDetailUpowerBadgesChaptersAndPlayerSeek(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -246,6 +248,7 @@ func TestVideoDetailUpowerBadgesChaptersAndPlayerSeek(t *testing.T) {
 }
 
 func TestBlockedOnlyFansDynamicCardRendersNoticeWithoutCacheAction(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 

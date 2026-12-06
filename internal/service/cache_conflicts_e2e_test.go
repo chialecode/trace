@@ -24,6 +24,7 @@ import (
 )
 
 func TestFullPipelineConflictKeepBothArchiveMixedReuseAndUpgradeProtection(t *testing.T) {
+	t.Parallel()
 	vBytes, err := download.BuildSyntheticVideoM4S(60, 30)
 	if err != nil {
 		t.Fatal(err)
@@ -316,6 +317,7 @@ func TestFullPipelineConflictKeepBothArchiveMixedReuseAndUpgradeProtection(t *te
 }
 
 func TestCrossLayerFingerprintKeepLocalSuppressionLongTextEnrichmentAndQueueSupplementQuota(t *testing.T) {
+	t.Parallel()
 	nowStart := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
 	clock := newFakeQueueClock(nowStart)
 

@@ -16,6 +16,7 @@ import (
 )
 
 func TestSupplementFailurePreservesMissingState(t *testing.T) {
+	t.Parallel()
 	manager, lib, _ := setupDownloadEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusBadGateway) }), 2)
 	dir := filepath.Join(lib.CacheDir(), "item")
 	_ = os.MkdirAll(dir, 0700)
@@ -38,6 +39,7 @@ func TestSupplementFailurePreservesMissingState(t *testing.T) {
 }
 
 func TestCancelOnlyRemovesTaskOwnedParts(t *testing.T) {
+	t.Parallel()
 	mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
 	dir := t.TempDir()
 	for _, name := range []string{"stream.m4s.part", "unclaimed.mp4.part", "personal-draft.part", "finished.mp4"} {
@@ -67,6 +69,7 @@ func TestCancelOnlyRemovesTaskOwnedParts(t *testing.T) {
 }
 
 func TestStoppedTasksRejectLateWorkerProgress(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"pause", "cancel"} {
 		t.Run(action, func(t *testing.T) {
 			mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
@@ -101,6 +104,7 @@ func TestStoppedTasksRejectLateWorkerProgress(t *testing.T) {
 }
 
 func TestShutdownPersistsPausedWork(t *testing.T) {
+	t.Parallel()
 	started := make(chan struct{})
 	mgr, _, _ := setupDownloadEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		close(started)
@@ -128,6 +132,7 @@ func TestShutdownPersistsPausedWork(t *testing.T) {
 }
 
 func TestMultiPartCachePreservesOtherPartFailures(t *testing.T) {
+	t.Parallel()
 	video, err := BuildSyntheticVideoM4S(30, 30)
 	if err != nil {
 		t.Fatal(err)
@@ -179,6 +184,7 @@ func TestMultiPartCachePreservesOtherPartFailures(t *testing.T) {
 }
 
 func TestRangeRejectsUnverifiablePartialContent(t *testing.T) {
+	t.Parallel()
 	for _, header := range []string{"", "bytes 0-9/10", "bytes 0-3/3"} {
 		t.Run(header, func(t *testing.T) {
 			mgr, _, server := setupDownloadEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -197,6 +203,7 @@ func TestRangeRejectsUnverifiablePartialContent(t *testing.T) {
 }
 
 func TestMediaLengthAndImageFailureBoundaries(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"unknown-200", "overlong-206", "image-mime", "image-limit"} {
 		t.Run(scenario, func(t *testing.T) {
 			mgr, _, server := setupDownloadEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -232,6 +239,7 @@ func TestMediaLengthAndImageFailureBoundaries(t *testing.T) {
 }
 
 func TestStorageFaultCanResumeAfterDatabaseRecovers(t *testing.T) {
+	t.Parallel()
 	mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
 	task, err := mgr.enqueueSingleTask(Task{Kind: "video", TargetID: "BV1xx411c7mD"})
 	if err != nil {
@@ -259,6 +267,7 @@ func TestStorageFaultCanResumeAfterDatabaseRecovers(t *testing.T) {
 }
 
 func TestOwnershipUsesDirectoryAndSupportsValidatedMP4Staging(t *testing.T) {
+	t.Parallel()
 	mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "personal"), 0700); err != nil {
@@ -285,6 +294,7 @@ func TestOwnershipUsesDirectoryAndSupportsValidatedMP4Staging(t *testing.T) {
 }
 
 func TestDynamicRiskStopRetainsCompletedImageAndHash(t *testing.T) {
+	t.Parallel()
 	var base string
 	mgr, lib, server := setupDownloadEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -316,6 +326,7 @@ func TestDynamicRiskStopRetainsCompletedImageAndHash(t *testing.T) {
 }
 
 func TestHighAudioWithoutPlayableFallbackNeverCreatesSilentMainVideo(t *testing.T) {
+	t.Parallel()
 	video, err := BuildSyntheticVideoM4S(30, 30)
 	if err != nil {
 		t.Fatal(err)
@@ -423,6 +434,7 @@ func TestHighAudioWithoutPlayableFallbackNeverCreatesSilentMainVideo(t *testing.
 }
 
 func TestUpgradeValidationFailureRetainsOriginalMP4(t *testing.T) {
+	t.Parallel()
 	var base string
 	mgr, lib, server := setupDownloadEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -474,6 +486,7 @@ func TestUpgradeValidationFailureRetainsOriginalMP4(t *testing.T) {
 }
 
 func TestTaskListKeepsActiveAndRecentlyChangedTasksFirst(t *testing.T) {
+	t.Parallel()
 	mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
 	for i, task := range []struct{ status, updated string }{
 		{"completed", "2026-11-08T12:00:00Z"},
@@ -506,6 +519,7 @@ func TestTaskListKeepsActiveAndRecentlyChangedTasksFirst(t *testing.T) {
 }
 
 func TestMigrationWaitsForPausedWorkerToExit(t *testing.T) {
+	t.Parallel()
 	mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
 	task, err := mgr.enqueueSingleTask(Task{Kind: "video", TargetID: "fixture-migration"})
 	if err != nil {
@@ -539,6 +553,7 @@ func TestMigrationWaitsForPausedWorkerToExit(t *testing.T) {
 // the primary URL) is skipped without a failed attempt; an allowlist-only
 // failure is reported as unavailable so playurl is refreshed once.
 func TestUnsupportedMediaNodeIsSkippedNotCountedAsFailure(t *testing.T) {
+	t.Parallel()
 	payload := []byte(strings.Repeat("trace-node", 100))
 	manager, _, srv := setupDownloadEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
@@ -566,6 +581,7 @@ func TestUnsupportedMediaNodeIsSkippedNotCountedAsFailure(t *testing.T) {
 // H-001 feedback: canceling a completed task rewrote it to "canceled", and
 // finished tasks could not be removed. Removal clears only the record.
 func TestFinishedTasksCanBeRemovedButNotCanceled(t *testing.T) {
+	t.Parallel()
 	mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
 	dir := t.TempDir()
 	kept := filepath.Join(dir, "P01.mp4")
@@ -611,6 +627,7 @@ func TestFinishedTasksCanBeRemovedButNotCanceled(t *testing.T) {
 // second run reuses both files. DEC-046 ①: a clip whose moov trails mdat is
 // saved with moov first, so system players preview it as well.
 func TestDynamicLivePhotoKeepsItsMotionClip(t *testing.T) {
+	t.Parallel()
 	var base string
 	clipHits := 0
 	clipBytes := buildProgressiveWithoutElst(t, true, true, 0)
@@ -682,6 +699,7 @@ func TestDynamicLivePhotoKeepsItsMotionClip(t *testing.T) {
 // DEC-046 ①: a motion clip that is not a playable single-file MP4 is not kept
 // as one; the post stays partial and names the clip.
 func TestDynamicLivePhotoRejectsBrokenMotionClip(t *testing.T) {
+	t.Parallel()
 	var base string
 	mgr, lib, server := setupDownloadEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

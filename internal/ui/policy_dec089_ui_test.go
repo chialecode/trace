@@ -77,6 +77,7 @@ func (s *dec089StubBackend) StatusOf(siteID string) credential.Status {
 func (s *dec089StubBackend) HasAnyLogin() bool { return true }
 
 func TestDEC089SettingsProbeQueueRetryAndWeiboMutedBanner(t *testing.T) {
+	t.Parallel()
 	baseApp, rawStub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 

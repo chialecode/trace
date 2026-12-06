@@ -15,6 +15,7 @@ import (
 // followers it approved. TRACE asks for the works anyway: shown when they
 // come back, otherwise the page says the account is private (no error).
 func TestDouyinPrivateAccountShowsWorksVisibleToTheSignedInAccount(t *testing.T) {
+	t.Parallel()
 	const visible, hidden = "MS4wLjABAAAA_synth_private_visible", "MS4wLjABAAAA_synth_private_hidden"
 	const limited = "MS4wLjABAAAA_synth_private_limited"
 	var srv *httptest.Server

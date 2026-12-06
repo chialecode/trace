@@ -55,6 +55,7 @@ func seedHashedVideoItem(t *testing.T, store *Store, rootDir, bvid string, mp4By
 }
 
 func TestMigrateCacheDirContextCopyStrictlyVerifiesSHA256AndRollsBack(t *testing.T) {
+	t.Parallel()
 	store := regressionStore(t)
 	oldRoot := store.CacheDir()
 

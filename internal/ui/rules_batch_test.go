@@ -95,6 +95,7 @@ func seedFiveSubscriptionsForTagBatch(t *testing.T, app *App) [5]subscription.Su
 // in 1 atomic write while preserving each subscription's other tags, and syncs
 // tag counts + subscription detail immediately (DEC-051 ⑧, DEC-070).
 func TestCapabilityTagBatchManageSubscriptions(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -268,6 +269,7 @@ func TestCapabilityTagBatchManageSubscriptions(t *testing.T) {
 // Settings › 缓存标签 and Subscriptions › ⋯ menu, supporting add, remove, and
 // replace (including clearing all tags) in 1 atomic write per operation.
 func TestCapabilityTagMultiBatchAddRemoveReplaceFromSettingsAndSubscriptionsMenu(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -384,6 +386,7 @@ func TestCapabilityTagMultiBatchAddRemoveReplaceFromSettingsAndSubscriptionsMenu
 }
 
 func TestCapabilityTagBatchDialogsErrorRetentionAndDismissShortcuts(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -449,6 +452,7 @@ func TestCapabilityTagBatchDialogsErrorRetentionAndDismissShortcuts(t *testing.T
 // "批量设置标签…" button, all 7 tag names, subscription counts, and "管理订阅…"
 // actions functional across desktop and narrow widths.
 func TestSettingsCacheTagsOmitsExplanatorySubtitles(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -553,6 +557,7 @@ func TestSettingsCacheTagsOmitsExplanatorySubtitles(t *testing.T) {
 // configured tag summary strings, giving subscription names ample width across
 // 1280 / 1000 / 720 widths while keeping note/account search and hover tooltips.
 func TestTagBatchDialogsShowSubscriptionNamesWithoutTagSummaryAcrossWidths(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 

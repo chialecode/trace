@@ -213,6 +213,7 @@ func TestXCacheQueueSchemaV3MigrationBackupAndDowngradeGuard(t *testing.T) {
 // full-cache queue (originals only, skips retweets & quotes, retries partial, stops cleanly at visible limit),
 // periodic full-cache sweep, statuses_count in account_works, and live exclusion (0 reqs).
 func TestXFullCacheQueueOriginalsOnlyVisibleLimitAndSubscriptionFlow(t *testing.T) {
+	t.Parallel()
 	const (
 		origID    = "1791257321273781001"
 		rtID      = "1791257321273781002"
@@ -443,6 +444,7 @@ func TestXFullCacheQueueOriginalsOnlyVisibleLimitAndSubscriptionFlow(t *testing.
 // M7-K16: Mine › X (Following, Bookmarks, Likes) read-only, memory-only, flags off by default,
 // pagination & dedup, rate-limit circuit breaker isolating ONLY X, logout cleanup, and 0 disk/log leakage.
 func TestXMineReadOnlyMemoryOnlyPaginationFlagsAndBreaker(t *testing.T) {
+	t.Parallel()
 	const (
 		sentinelFollowBio = "MINE_X_SENTINEL_FOLLOW_BIO_991"
 		sentinelBookmark  = "MINE_X_SENTINEL_BOOKMARK_TEXT_992"
@@ -601,6 +603,7 @@ func TestXMineReadOnlyMemoryOnlyPaginationFlagsAndBreaker(t *testing.T) {
 }
 
 func TestXPlannerThreadPartOriginNestedQuoteAndReplyContext(t *testing.T) {
+	t.Parallel()
 	b, err := NewBackend(Options{
 		Locations:        testLocations(t),
 		Desktop:          NewMockDesktop(),
@@ -718,6 +721,7 @@ func TestXPlannerThreadPartOriginNestedQuoteAndReplyContext(t *testing.T) {
 }
 
 func TestRealGraphQLRetweetOfQuoteEndToEndSaveItem(t *testing.T) {
+	t.Parallel()
 	const (
 		rtID    = "1791257321273795001"
 		midID   = "1791257321273795002"

@@ -19,6 +19,7 @@ import (
 )
 
 func TestWeiboPartialRetryDoesNotFalseDegradeMissingPageAndResetsPlaceholderProgress(t *testing.T) {
+	t.Parallel()
 	validJPG := syntheticJPEGMini()
 	placeholderGIF := syntheticWeiboPlaceholderGIF480x360(t)
 	validMP4 := buildProgressiveWithoutElst(t, true, false, 0)
@@ -42,7 +43,7 @@ func TestWeiboPartialRetryDoesNotFalseDegradeMissingPageAndResetsPlaceholderProg
 	planner := newFakeGenericWorkPlanner(site.Weibo)
 	mgr.RegisterWorkPlanner(planner)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	if err := mgr.Start(ctx); err != nil {
 		t.Fatal(err)
@@ -261,6 +262,7 @@ func TestWeiboPartialRetryDoesNotFalseDegradeMissingPageAndResetsPlaceholderProg
 }
 
 func TestWeiboLegacyPlaceholderGIFIsNeverCopiedBackOnStaticOrLivePhoto(t *testing.T) {
+	t.Parallel()
 	validJPG := syntheticJPEGMini()
 	placeholderGIF := syntheticWeiboPlaceholderGIF480x360(t)
 	validMP4 := buildProgressiveWithoutElst(t, true, false, 0)
@@ -281,7 +283,7 @@ func TestWeiboLegacyPlaceholderGIFIsNeverCopiedBackOnStaticOrLivePhoto(t *testin
 	planner := newFakeGenericWorkPlanner(site.Weibo)
 	mgr.RegisterWorkPlanner(planner)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	if err := mgr.Start(ctx); err != nil {
 		t.Fatal(err)
@@ -441,6 +443,7 @@ func TestWeiboLegacyPlaceholderGIFIsNeverCopiedBackOnStaticOrLivePhoto(t *testin
 }
 
 func TestResumeAndRetryActionablePruneStaleStageFilesAndPreserveOwnedPart(t *testing.T) {
+	t.Parallel()
 	mgr, libStore, _ := setupDownloadEnv(t, http.NewServeMux(), 1)
 	now := time.Now().UTC().Format(time.RFC3339)
 
@@ -533,6 +536,7 @@ func TestResumeAndRetryActionablePruneStaleStageFilesAndPreserveOwnedPart(t *tes
 }
 
 func TestRecordAttemptCapturesPostRedirectHostWithoutQueryOrSecrets(t *testing.T) {
+	t.Parallel()
 	// Target CDN server returning 404 (we rewrite redirect target to "localhost:<port>"
 	// while initial request goes to "127.0.0.1:<port>" so post-redirect hostname differs!).
 	cdnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -587,6 +591,7 @@ func TestRecordAttemptCapturesPostRedirectHostWithoutQueryOrSecrets(t *testing.T
 }
 
 func TestManagerRemoveNonActiveByItemKeys(t *testing.T) {
+	t.Parallel()
 	mgr, _, _ := setupDownloadEnv(t, http.NewServeMux(), 1)
 	now := time.Now().UTC().Format(time.RFC3339)
 
@@ -688,6 +693,7 @@ func TestManagerRemoveNonActiveByItemKeys(t *testing.T) {
 }
 
 func TestRecalculateTaskProgressPreservesInFlightActiveBytesWhenZeroCompleted(t *testing.T) {
+	t.Parallel()
 	// 0 completed + 1 active (50MB/100MB) + 1 waiting -> must preserve positive in-flight progress (0.25), not clamp to 0.
 	tkWaiting := Task{
 		Files: []TaskFileProgress{

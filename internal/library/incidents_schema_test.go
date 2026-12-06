@@ -8,6 +8,7 @@ import (
 )
 
 func TestLiveIncidentsBackwardCompatibilityAndSanitization(t *testing.T) {
+	t.Parallel()
 	// 1. Legacy item.json without live.incidents parses cleanly with Version == 1 unchanged.
 	legacyJSON := `{
 		"version": 1,

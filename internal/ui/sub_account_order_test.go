@@ -13,6 +13,7 @@ import (
 // render linked accounts in canonical site order (bilibili -> douyin -> weibo -> x)
 // while keeping stable relative order for multiple accounts on the same site.
 func TestSubscriptionAccountsRenderedInCanonicalSiteOrder(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	rawBackend := app.backend.(*service.Backend)

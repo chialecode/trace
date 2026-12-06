@@ -700,3 +700,18 @@ func TestXDependencyDirectionRules(t *testing.T) {
 		})
 	}
 }
+
+func TestGoTestParallelism(t *testing.T) {
+	if got := goTestParallelism(false, 20); got != 10 {
+		t.Fatalf("local 20 CPUs = %d, want 10", got)
+	}
+	if got := goTestParallelism(false, 1); got != 1 {
+		t.Fatalf("local 1 CPU = %d, want 1", got)
+	}
+	if got := goTestParallelism(true, 4); got != 4 {
+		t.Fatalf("CI 4 CPUs = %d, want 4", got)
+	}
+	if got := goTestParallelism(true, 2); got != 2 {
+		t.Fatalf("CI 2 CPUs = %d, want 2", got)
+	}
+}

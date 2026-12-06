@@ -23,6 +23,7 @@ import (
 )
 
 func TestDownloadRangeBlockedRedirectRotatesToHealthyCandidate(t *testing.T) {
+	t.Parallel()
 	payload := bytes.Repeat([]byte("synthetic-bilibili-m4s-"), 128)
 	var badHits atomic.Int32
 	badMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -100,6 +101,7 @@ func TestDownloadRangeBlockedRedirectRotatesToHealthyCandidate(t *testing.T) {
 }
 
 func TestDownloadRangeAllBlockedRedirectsReturnsUnavailableAndSkipsSameHostRefresh(t *testing.T) {
+	t.Parallel()
 	var redirHits atomic.Int32
 	badMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		redirHits.Add(1)
@@ -163,6 +165,7 @@ func TestDownloadRangeAllBlockedRedirectsReturnsUnavailableAndSkipsSameHostRefre
 }
 
 func TestDownloadRangeZeroByteNetworkSkipsSameHostDifferentQueryRefresh(t *testing.T) {
+	t.Parallel()
 	var deadHits atomic.Int32
 	deadMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		deadHits.Add(1)
@@ -209,6 +212,7 @@ func TestDownloadRangeZeroByteNetworkSkipsSameHostDifferentQueryRefresh(t *testi
 }
 
 func TestBilibiliDASHZeroByteFallbackToSameTierCodec(t *testing.T) {
+	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
 	if err != nil {
 		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
@@ -388,6 +392,7 @@ func TestBilibiliDASHZeroByteFallbackToSameTierCodec(t *testing.T) {
 }
 
 func TestBilibiliDASHPartialProgressDoesNotSwitchCodec(t *testing.T) {
+	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
 	if err != nil {
 		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
@@ -506,6 +511,7 @@ func TestBilibiliDASHPartialProgressDoesNotSwitchCodec(t *testing.T) {
 }
 
 func TestBilibiliConflictReplaceZeroByteFallbackToSameTierCodec(t *testing.T) {
+	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
 	if err != nil {
 		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
@@ -629,6 +635,7 @@ func TestBilibiliConflictReplaceZeroByteFallbackToSameTierCodec(t *testing.T) {
 }
 
 func TestDownloadRangeMixedRecoverableAndBlockedRedirectRefreshesAndResumes(t *testing.T) {
+	t.Parallel()
 	payload := bytes.Repeat([]byte("synthetic-mixed-recovery-"), 128)
 
 	t.Run("403ThenOffAllowlist302RefreshesSameHostFreshSig", func(t *testing.T) {
@@ -783,6 +790,7 @@ func TestDownloadRangeMixedRecoverableAndBlockedRedirectRefreshesAndResumes(t *t
 }
 
 func TestDownloadRangeDialTimePrivateIPBlockStopsImmediatelyWithoutRotation(t *testing.T) {
+	t.Parallel()
 	var secondCandidateHits atomic.Int32
 	goodMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		secondCandidateHits.Add(1)
@@ -825,6 +833,7 @@ func TestDownloadRangeDialTimePrivateIPBlockStopsImmediatelyWithoutRotation(t *t
 }
 
 func TestFailedHostNormalizationAndRefreshDeduplication(t *testing.T) {
+	t.Parallel()
 	// Explicit :443 failed host must match refreshed bare host, and vice versa.
 	failedFromExplicit443 := make(map[string]bool)
 	addFailedHost(failedFromExplicit443, "https://upos-sz-mirrorhw.bilivideo.com:443/v.m4s?sig=old", "upos-sz-mirrorhw.bilivideo.com")
@@ -856,6 +865,7 @@ func TestFailedHostNormalizationAndRefreshDeduplication(t *testing.T) {
 }
 
 func TestSanitizeDownloadLogCauseTruncatesByUTF8Runes(t *testing.T) {
+	t.Parallel()
 	longCJK := errors.New(strings.Repeat("媒体节点跳转被拦截原因", 40)) // 400 runes (> 240)
 	got := sanitizeDownloadLogCause(longCJK)
 	if !utf8.ValidString(got) {

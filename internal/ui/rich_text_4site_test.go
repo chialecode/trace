@@ -24,6 +24,7 @@ func collectRichLinkLabelsAndURLs(paras []richParagraph) (labels, urls []string)
 }
 
 func TestFourSiteRichTextParsingAndBoundaryRules(t *testing.T) {
+	t.Parallel()
 	// 1. Weibo: paired #话题# (incl. #名称[超话]# fallback + Pass 2 override), @昵称 (incl. //@昵称:), paired $股票$.
 	t.Run("weibo", func(t *testing.T) {
 		longTopic := "#" + strings.Repeat("字", 41) + "#"
@@ -293,6 +294,7 @@ func TestFourSiteRichTextParsingAndBoundaryRules(t *testing.T) {
 }
 
 func TestFourSiteBiosAndDouyinHeadlineRichTextUI(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -532,6 +534,7 @@ func TestFourSiteBiosAndDouyinHeadlineRichTextUI(t *testing.T) {
 }
 
 func TestFourSiteWeiboLongtextEditHistoryAndHomePostCardsUI(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 

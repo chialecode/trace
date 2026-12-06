@@ -13,6 +13,7 @@ import (
 )
 
 func TestTrackLengthsDisagreeScalesWithLength(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		duration float64
@@ -35,6 +36,7 @@ func TestTrackLengthsDisagreeScalesWithLength(t *testing.T) {
 }
 
 func TestInspectMP4StructureContextMatchesFullInspectAndRejectsInvalid(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	vBytes, err := BuildSyntheticVideoM4S(30, 30)
 	if err != nil {
@@ -111,6 +113,7 @@ func TestInspectMP4StructureContextMatchesFullInspectAndRejectsInvalid(t *testin
 }
 
 func TestMuxTrackSummaryProbesFPSBitrateAndGuardsDegenerateSTTS(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	// 1. 30fps and 60fps MP4s report accurate probed FPS and measured FileBytes*8/DurationSec bitrate.

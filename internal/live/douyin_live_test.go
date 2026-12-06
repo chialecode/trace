@@ -316,6 +316,7 @@ func waitUntilRoomIdle(t *testing.T, mgr *Manager, roomKey string, timeout time.
 }
 
 func TestDouyinHTTPFLVEndToEndCodecsReconnectRolloverAndOrphanRecovery(t *testing.T) {
+	t.Parallel()
 	const (
 		secUID   = "MS4wLjABAAAA_live_creator_001"
 		sigQuery = "?x-expires=1999999999&token=LIVE_SIG_SENTINEL"
@@ -723,6 +724,7 @@ func TestDouyinHTTPFLVEndToEndCodecsReconnectRolloverAndOrphanRecovery(t *testin
 }
 
 func TestBilibiliHTTPFLVFallbackRecordingEndToEnd(t *testing.T) {
+	t.Parallel()
 	avcFLV := buildSyntheticFLVBytes(t, "avc", 45)
 	var roomLive atomic.Bool
 	roomLive.Store(true)
@@ -819,6 +821,7 @@ done:
 }
 
 func TestDouyinLiveStatusLazyCacheWebRIDSyncRoomIdentityAndAutoPoll(t *testing.T) {
+	t.Parallel()
 	const (
 		secAuto   = "MS4wLjABAAAA_auto_creator_010"
 		secManual = "MS4wLjABAAAA_manual_creator_011"
@@ -1092,6 +1095,7 @@ func TestDouyinLiveStatusLazyCacheWebRIDSyncRoomIdentityAndAutoPoll(t *testing.T
 }
 
 func TestDouyinLiveRecorderFollowsPublicCDNRedirect(t *testing.T) {
+	t.Parallel()
 	client := newLiveTransportClient(site.DouyinLiveTransport("", false), time.Second)
 	via := []*http.Request{mustLiveReq(t, "https://pull-flv-f11.douyincdn.com/stage/stream-1.flv")}
 	hop := mustLiveReq(t, "https://edge-7.cdnvendor.example.net/stage/stream-1.flv?sign=synthetic")

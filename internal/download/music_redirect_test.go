@@ -18,6 +18,7 @@ import (
 // port 443 is followed, while plain HTTP, IP literals and local names stay
 // refused. Other media keep the allow list.
 func TestMediaRedirectsFollowPublicHostsOnlyWhenAllowed(t *testing.T) {
+	t.Parallel()
 	hop := func(spec site.MediaTransportSpec, target string) error {
 		t.Helper()
 		client := newTransportHTTPClient(spec)
@@ -47,6 +48,7 @@ func TestMediaRedirectsFollowPublicHostsOnlyWhenAllowed(t *testing.T) {
 
 // The missing-music reason names the class and the site error's words.
 func TestMusicFailureReasonNamesTheCause(t *testing.T) {
+	t.Parallel()
 	err := &site.Error{Site: site.Douyin, Kind: site.ErrKindBlocked, Message: "媒体域名不在允许列表中: edge.example-cdn.net"}
 	got := musicFailureReason(err)
 	if got != "配乐下载失败 (blocked)：媒体域名不在允许列表中: edge.example-cdn.net" {
@@ -58,6 +60,7 @@ func TestMusicFailureReasonNamesTheCause(t *testing.T) {
 }
 
 func TestDouyinBytednsdocMusicHostAllowed(t *testing.T) {
+	t.Parallel()
 	vod := site.DouyinVODTransport("", false)
 	if err := vod.ValidateURL("https://lf3-static.bytednsdoc.com/obj/eden-cn/synthetic/no_sound.mp3"); err != nil {
 		t.Fatalf("bytednsdoc.com HTTPS music URL rejected: %v", err)
@@ -84,6 +87,7 @@ func (p *playRedirectingPlanner) ResolvePlayRedirect(ctx context.Context, playUR
 }
 
 func TestDouyinNeedSetTokenPlayRedirectFallbackAndPartialReason(t *testing.T) {
+	t.Parallel()
 	mp4Bytes := buildProgressiveWithoutElst(t, true, true, 0)
 	coverJPEG := syntheticJPEGMini()
 	musicMP3 := syntheticMP3Mini()

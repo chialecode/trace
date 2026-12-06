@@ -26,6 +26,7 @@ func (b *runtimeLogsBackend) RecentLogs(int) ([]string, error) {
 }
 
 func TestRuntimeLogsRefreshOncePerSecondAndShowReadFailures(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -61,6 +62,7 @@ func TestRuntimeLogsRefreshOncePerSecondAndShowReadFailures(t *testing.T) {
 }
 
 func TestMonospaceFontStackAndDiagnosticsReadouts(t *testing.T) {
+	t.Parallel()
 	if MonoFont != "JetBrains Mono, Cascadia Mono, Consolas" {
 		t.Fatalf("MonoFont = %q, want %q", MonoFont, "JetBrains Mono, Cascadia Mono, Consolas")
 	}

@@ -47,6 +47,7 @@ func assertRectsNoHorizontalOverflow(t *testing.T, tt *ui.Tester, width int, lab
 }
 
 func TestXUserArticlesFifthTabAndPublicListsModalLayout(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -169,6 +170,7 @@ func TestXUserArticlesFifthTabAndPublicListsModalLayout(t *testing.T) {
 }
 
 func TestXArticleOnlineAndOfflineDetailRenderingZeroNetworkAndLegacyFallback(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -307,6 +309,7 @@ func TestXArticleOnlineAndOfflineDetailRenderingZeroNetworkAndLegacyFallback(t *
 }
 
 func TestXListRouteTabsMemberSubscribeBatchImportAndResponsiveLayout(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -483,6 +486,7 @@ func TestXListRouteTabsMemberSubscribeBatchImportAndResponsiveLayout(t *testing.
 }
 
 func TestXArticleOnlineViewAlignsCachedImagesBySlotWhenVideoCaptionPrecedesImages(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 

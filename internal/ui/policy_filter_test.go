@@ -65,6 +65,7 @@ func seedPolicyFilterSubs(t *testing.T, app *App) [5]subscription.Subscription {
 }
 
 func TestSubscriptionsPolicyFilterBarActionBarAndNonPollution(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -277,6 +278,7 @@ func TestSubscriptionsPolicyFilterBarActionBarAndNonPollution(t *testing.T) {
 }
 
 func TestSettingsCacheTagsCountsShortcutsAndCustomPresetJump(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -393,6 +395,7 @@ func TestSettingsCacheTagsCountsShortcutsAndCustomPresetJump(t *testing.T) {
 }
 
 func TestBatchDialogsSavedStateNonJumpingFilterAndAtomicApply(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -585,6 +588,7 @@ func TestBatchDialogsSavedStateNonJumpingFilterAndAtomicApply(t *testing.T) {
 }
 
 func TestPolicyFilterSurfacesNoHorizontalOverflowAcrossWidths(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 

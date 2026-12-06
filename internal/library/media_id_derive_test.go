@@ -13,6 +13,7 @@ import (
 )
 
 func TestDeriveMediaIDFromSourceAllSites(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		site   string
@@ -243,6 +244,7 @@ func TestDeriveMediaIDFromSourceAllSites(t *testing.T) {
 }
 
 func TestMediaIDsMatchAndConflictSiteAware(t *testing.T) {
+	t.Parallel()
 	// X: offline derived "xmedia:<token>" compared against GraphQL MediaKey "3_<id>" + remote URL.
 	if !MediaIDsMatch("x", "xmedia:AbCdEf123456", "3_190111222333", "https://pbs.twimg.com/media/AbCdEf123456?format=jpg&name=orig") {
 		t.Fatal("expected X derived xmedia token to match GraphQL MediaKey with matching remote URL")
@@ -312,6 +314,7 @@ func TestMediaIDsMatchAndConflictSiteAware(t *testing.T) {
 }
 
 func TestDeriveMissingMediaIDsWithRawSourcesAndConstraints(t *testing.T) {
+	t.Parallel()
 	// 1. Weibo single video: cover.jpg sinaimg.cn MUST NOT populate DouyinVideo.MediaID (ObjectID is 1034:xxx).
 	wbVidRaw := `{
 		"version": 1,
@@ -469,6 +472,7 @@ func TestDeriveMissingMediaIDsWithRawSourcesAndConstraints(t *testing.T) {
 }
 
 func TestNeedsMediaIDBackfillSchemaMergePortableAndArchive(t *testing.T) {
+	t.Parallel()
 	// 1. Preserved on incomplete ID Douyin/Weibo/X item, cleared when complete or non-protected site.
 	base := ItemMetadata{
 		Version:              1,

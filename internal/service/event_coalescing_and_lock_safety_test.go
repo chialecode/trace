@@ -27,6 +27,7 @@ func rawCacheQueueTasks(b *Backend) []CacheQueueTask {
 // instead of flooding the UI event loop with N per-item events, while a 1-item
 // batch preserves the exact ItemKey message.
 func TestWeiboBackfillTierABatchCoalescesLibraryEvents(t *testing.T) {
+	t.Parallel()
 	t.Run("batch_many_coalesces_to_single_event", func(t *testing.T) {
 		clock := newFakeQueueClock(time.Now().UTC())
 		b, err := NewBackend(Options{
@@ -184,6 +185,7 @@ func TestWeiboBackfillTierABatchCoalescesLibraryEvents(t *testing.T) {
 // synchronous subscriber re-entering queue/download/subs reads) under concurrent load
 // with a strict fail-fast timeout to lock in acyclic lock ordering.
 func TestBackoffClearAndDownloadQueueConcurrentNoDeadlock(t *testing.T) {
+	t.Parallel()
 	b, err := NewBackend(Options{
 		Locations:        testLocations(t),
 		Desktop:          NewMockDesktop(),

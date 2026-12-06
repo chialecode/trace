@@ -244,6 +244,7 @@ func (b *s1TrackingBackend) OpenLink(_ context.Context, raw string) (*service.Op
 // strictly 0 site HTTP requests, shows proper empty state without extra primary buttons,
 // and guards 0-account subscriptions from querying the entire library (DEC-051 ⑦).
 func TestSubscriptionDetailContentTabCrossSiteZeroRequestsAndEmptyState(t *testing.T) {
+	t.Parallel()
 	var siteHTTPRequests atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/x/web-interface/nav", func(w http.ResponseWriter, r *http.Request) {
@@ -652,6 +653,7 @@ func TestSubscriptionDetailContentTabCrossSiteZeroRequestsAndEmptyState(t *testi
 // for live/recording accounts, puts secondary actions in each row's "⋯" menu, omits
 // duplicate recorded-lives list, and keeps bottom "关联另一个账号" intact.
 func TestSubscriptionDetailAccountsTabLiveRecordingAndMoreMenu(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	rawBackend := app.backend.(*service.Backend)
@@ -898,6 +900,7 @@ func TestSubscriptionDetailAccountsTabLiveRecordingAndMoreMenu(t *testing.T) {
 // Legacy SubDetailTab="live" in ui-state.json, route parameters, or in-memory
 // field normalizes to "accounts", while empty or unknown values default to "content".
 func TestLegacyLiveTabNormalizesToAccounts(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	rawBackend := app.backend.(*service.Backend)
@@ -970,6 +973,7 @@ func TestLegacyLiveTabNormalizesToAccounts(t *testing.T) {
 // Both "内容" and "账号" tabs prefer local avatar copies (0 remote
 // FetchImage calls) and have no horizontal overflow across 1280 / 1000 / 720 widths.
 func TestSubscriptionDetailThreeWidthsAndLocalAvatars(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	rawBackend := app.backend.(*service.Backend)

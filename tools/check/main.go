@@ -175,12 +175,23 @@ func checkGoVet() error {
 	return nil
 }
 
-func checkGoTest() error {
-	halfCores := runtime.NumCPU() / 2
-	if halfCores < 1 {
-		halfCores = 1
+func goTestParallelism(isCI bool, numCPU int) int {
+	if numCPU < 1 {
+		return 1
 	}
-	out, err := runCmd("go", "test", "-p", strconv.Itoa(halfCores), "./...")
+	if isCI {
+		return numCPU
+	}
+	half := numCPU / 2
+	if half < 1 {
+		return 1
+	}
+	return half
+}
+
+func checkGoTest() error {
+	p := goTestParallelism(strings.EqualFold(strings.TrimSpace(os.Getenv("CI")), "true"), runtime.NumCPU())
+	out, err := runCmd("go", "test", "-p", strconv.Itoa(p), "./...")
 	if err != nil {
 		return fmt.Errorf("%w\n%s", err, out)
 	}
@@ -471,11 +482,15 @@ func checkServerBuild() error {
 			return fmt.Errorf("linux/%s: %w\n%s", arch, err, out)
 		}
 	}
-	cmd := exec.Command("go", "vet", "./...")
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64", "TRACE_QUIET=1")
-	appdirs.SetSubprocessQuiet(cmd)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("GOOS=linux go vet: %w\n%s", err, out)
+	// Skip redundant GOOS=linux GOARCH=amd64 go vet ./... when the host already
+	// ran go vet ./... for linux/amd64 in checkGoVet().
+	if !(runtime.GOOS == "linux" && runtime.GOARCH == "amd64") {
+		cmd := exec.Command("go", "vet", "./...")
+		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64", "TRACE_QUIET=1")
+		appdirs.SetSubprocessQuiet(cmd)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("GOOS=linux go vet: %w\n%s", err, out)
+		}
 	}
 	return nil
 }

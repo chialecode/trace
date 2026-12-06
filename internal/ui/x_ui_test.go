@@ -561,6 +561,7 @@ func (s *xStubBackend) PushCredentialToRemote(_ context.Context, siteID string) 
 // ============================================================================
 
 func TestXLoginRiskDisclosureSettingsAndIndependentLogout(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -679,6 +680,7 @@ func TestXLoginRiskDisclosureSettingsAndIndependentLogout(t *testing.T) {
 // ============================================================================
 
 func TestXSiteFilterFiveSegmentsAt720pxAndSixSiteBadgePlaces(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -867,6 +869,7 @@ func TestXSiteFilterFiveSegmentsAt720pxAndSixSiteBadgePlaces(t *testing.T) {
 // ============================================================================
 
 func TestXUserPageHeaderFilterVisibleLimitProtectedAndFakeShellRetry(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -974,6 +977,7 @@ func TestXUserPageHeaderFilterVisibleLimitProtectedAndFakeShellRetry(t *testing.
 // ============================================================================
 
 func TestXPostViewOnlineAndOfflineMediaGIFLoopHLSDegradedCardsAndThread(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -1172,6 +1176,7 @@ func TestXPostViewOnlineAndOfflineMediaGIFLoopHLSDegradedCardsAndThread(t *testi
 // ============================================================================
 
 func TestXMineSubscriptionsNoLiveCheckPlanAndFollowImport(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -1348,6 +1353,7 @@ func TestXMineSubscriptionsNoLiveCheckPlanAndFollowImport(t *testing.T) {
 // ============================================================================
 
 func TestXRemoteManualPushRequiresPerPushRiskConfirmationModal(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -1518,6 +1524,7 @@ func (b *perfCountingBackend) TaskDetail(taskID string) (download.TaskDetail, bo
 }
 
 func TestPerfVirtualizedDownloadsQueueCoversOffRouteLibraryAndFinishTaskAction(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 

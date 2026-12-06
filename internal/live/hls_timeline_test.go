@@ -19,6 +19,7 @@ import (
 // differs from the media timeline (real parts drifted 0.4 s over ten minutes),
 // and recovery clears the part's earlier "convert failed" record.
 func TestRecoveryAcceptsEXTINFDriftAndClearsConvertFailed(t *testing.T) {
+	t.Parallel()
 	mgr, lib, _ := regressionRecorder(t, http.NotFoundHandler())
 	init, fragment := regressionLiveSamples(t)
 	session := regressionLiveSession(t, lib)
@@ -48,6 +49,7 @@ func TestRecoveryAcceptsEXTINFDriftAndClearsConvertFailed(t *testing.T) {
 // A sequence gap longer than the time since the previous segment is a restarted
 // stream's new numbering, not lost segments; a plausible gap is still recorded.
 func TestHLSSequenceResetIsNotLostSegments(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		next     string
@@ -145,6 +147,7 @@ func buildSyntheticAVCFLVBytes(t *testing.T) []byte {
 // to the previous session's EndedAt/StartedAt so a +100,000,201 CDN sequence rebase
 // never records bogus lost_segments, while a genuine small gap within wall time does.
 func TestResumedHLSStartRecordingSequenceRebaseNotLostSegments(t *testing.T) {
+	t.Parallel()
 	const (
 		roomID    int64 = 1966814385
 		uid       int64 = 1001
@@ -347,6 +350,7 @@ func TestResumedHLSStartRecordingSequenceRebaseNotLostSegments(t *testing.T) {
 // Switching between HTTP-FLV and HLS-fMP4 must keep sequence namespaces isolated so
 // FLV GOP chunk counters never pollute HLS MEDIA-SEQUENCE or trigger false lost_segments.
 func TestFLVToHLSTransportSwitchIsolatesSequenceNamespaces(t *testing.T) {
+	t.Parallel()
 	const (
 		roomID    int64 = 1966814386
 		uid       int64 = 1001
@@ -470,6 +474,7 @@ func TestFLVToHLSTransportSwitchIsolatesSequenceNamespaces(t *testing.T) {
 // should recover via stream reconnect; persistent or first-part schema mismatch
 // must still terminate cleanly with stopReason="schema_changed".
 func TestTransientMalformedM3U8AndTruncatedFragmentRecoverViaReconnect(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		mode           string
@@ -649,6 +654,7 @@ func TestTransientMalformedM3U8AndTruncatedFragmentRecoverViaReconnect(t *testin
 // consecutiveTransientSchema on each successful part so a long multi-hour recording
 // does not accumulate lifetime glitches and abort on the 3rd isolated blip.
 func TestIsolatedTransientM3U8GlitchesAfterMediaProgressResetCounter(t *testing.T) {
+	t.Parallel()
 	const (
 		roomID    int64 = 1966814391
 		uid       int64 = 1001

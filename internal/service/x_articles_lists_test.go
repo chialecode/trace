@@ -57,6 +57,7 @@ func synthXArticleTweetServiceJSON(id, uid, handle, coverURL, inlineURL string) 
 }
 
 func TestXArticlesAndPublicListsServiceEndToEnd(t *testing.T) {
+	t.Parallel()
 	fixedNow := time.Unix(1795327200, 0).UTC()
 	baseMain := string(readXSiteTestdata(t, "webpack_main.js")) + `
 ;var __listsNames = {9101:"bundle.UserLists",9201:"shared~lists.common"};

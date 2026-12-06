@@ -148,7 +148,7 @@ func runXAct(parentCtx context.Context, spec xActSpec, cfg act024Config) (act024
 	if err != nil {
 		return rc, err
 	}
-	rawCookie, cleanedInitial, err := readAndValidateXCookie(root)
+	rawCookie, cleanedInitial, err := readAndValidateXCookieWith(root, cfg.IgnoreEnvCookie)
 	if err != nil {
 		return rc, err
 	}

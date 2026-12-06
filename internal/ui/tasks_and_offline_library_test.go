@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,16 +27,25 @@ import (
 type spyOfflineLibraryBackend struct {
 	service.BackendAPI
 	siteCalls atomic.Int32
+	mu        sync.Mutex
 	opened    []string
 }
 
 func (b *spyOfflineLibraryBackend) OpenLink(_ context.Context, input string) (*service.OpenLinkResult, error) {
 	b.siteCalls.Add(1)
+	b.mu.Lock()
 	b.opened = append(b.opened, input)
+	b.mu.Unlock()
 	return &service.OpenLinkResult{
 		Site:       "douyin",
 		DouyinUser: &service.DouyinUserView{SecUID: "MS4wLjABAAAA_hist_user", Nickname: "抖音历史作者"},
 	}, nil
+}
+
+func (b *spyOfflineLibraryBackend) openedURLs() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.opened...)
 }
 
 func (b *spyOfflineLibraryBackend) FetchImage(_ context.Context, _ string) ([]byte, error) {
@@ -77,6 +87,7 @@ func (b *spyOfflineLibraryBackend) OpenDouyinUser(_ context.Context, _ string) (
 // while the context sidebar lists recent parses, opens on row click, deletes entry+thumbs,
 // and requires inline confirmation before clearing all.
 func TestParsePageCenteredInputAndHistorySidebar(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -186,9 +197,10 @@ func TestParsePageCenteredInputAndHistorySidebar(t *testing.T) {
 	if err := tt.Click("历史打开：MS4wLjABAAAA_hist_user"); err != nil {
 		t.Fatal(err)
 	}
-	drainPosted(posted)
-	if len(spy.opened) != 1 || spy.opened[0] != "https://www.douyin.com/user/MS4wLjABAAAA_hist_user" {
-		t.Fatalf("expected clicking history row to open canonical URL, got %v", spy.opened)
+	waitUIIdle(t, app, posted)
+	opened := spy.openedURLs()
+	if len(opened) != 1 || opened[0] != "https://www.douyin.com/user/MS4wLjABAAAA_hist_user" {
+		t.Fatalf("expected clicking history row to open canonical URL, got %v", opened)
 	}
 
 	app.Navigate(RouteParse)
@@ -207,6 +219,7 @@ func TestParsePageCenteredInputAndHistorySidebar(t *testing.T) {
 // RouteParse, RouteVideo, and RouteUser share the exact same recent-parse sidebar
 // and highlight the currently open entry.
 func TestVideoUserAndParseShareSameHistorySidebarWithActiveHighlight(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -261,6 +274,7 @@ func TestVideoUserAndParseShareSameHistorySidebarWithActiveHighlight(t *testing.
 // Library has no sort toggle, ignores legacy "cached_at" preference without error,
 // and orders items (including live recordings by start time) newest-first by publish time.
 func TestLibraryHasNoSortToggleAndIgnoresLegacyCachedAtSort(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -317,6 +331,7 @@ func TestLibraryHasNoSortToggleAndIgnoresLegacyCachedAtSort(t *testing.T) {
 // Every click path inside Library and RouteLibraryItem stays on library routes,
 // keeps "媒体库" highlighted in the rail, makes 0 site requests, and preserves filter & scroll on Back.
 func TestLibraryOfflineNavigationNeverLeavesLibraryOrRequestsSite(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -531,6 +546,7 @@ func TestLibraryOfflineNavigationNeverLeavesLibraryOrRequestsSite(t *testing.T) 
 // The icon rail "任务" badge counts ONLY queued and running download tasks,
 // never live recordings, waiting/running cache-queue items, or finished/paused tasks.
 func TestTasksBadgeCountsOnlyActiveDownloadTasks(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -561,6 +577,7 @@ func TestTasksBadgeCountsOnlyActiveDownloadTasks(t *testing.T) {
 // The live manager's room list also carries Douyin states. A Douyin recording
 // must show once, as Douyin, and never again as a Bilibili row.
 func TestDouyinRoomStateNotShownAsBilibiliRecording(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -685,6 +702,7 @@ func (s *tasksQueueAndLiveStub) StopLiveRecording(roomID int64) (live.RoomState,
 // deleting cached items, and narrow windows (<1000px) fall back to the top
 // segmented selector without overflow.
 func TestTasksSidebarSectionsAndCacheQueueDetail(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	posted := make(chan func(), 64)
@@ -926,6 +944,7 @@ func buildGrowingVideoPartChunks(t *testing.T, numChunks int) (initAndFirst []by
 // file grows, shows an honest message on unsupported streams, and immediately releases
 // file handles when leaving the view or stopping the recording so .part rename succeeds.
 func TestTasksLiveRecordingRealTimePreviewAndHandleRelease(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	posted := make(chan func(), 64)

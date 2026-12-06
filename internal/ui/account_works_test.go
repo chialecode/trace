@@ -22,6 +22,7 @@ func (b *fixedAccountWorksBackend) SubscriptionAccountWorks() map[string]service
 // 订阅 › 全部账号 and a subscription's 账号 tab show each account's works
 // total (from its last parse) and cached count (DEC-061).
 func TestSubscribedAccountsShowWorksNumbers(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -57,6 +58,7 @@ func TestSubscribedAccountsShowWorksNumbers(t *testing.T) {
 // A video opened from a creator's page is cached for that creator, as its
 // row's "缓存" is; opened elsewhere it is cached for its uploader (DEC-061).
 func TestVideoPageCachesForCreatorPageItCameFrom(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)

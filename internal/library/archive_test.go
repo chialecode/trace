@@ -24,6 +24,7 @@ func sha256HexBytes(b []byte) string {
 }
 
 func TestArchiveItemSnapshotAndCollisionSuffixes(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {
@@ -194,6 +195,7 @@ func TestArchiveItemSnapshotAndCollisionSuffixes(t *testing.T) {
 }
 
 func TestArchiveIndependentDeleteAndCountsAndUpgrades(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {
@@ -373,6 +375,7 @@ func TestArchiveIndependentDeleteAndCountsAndUpgrades(t *testing.T) {
 }
 
 func TestRecoverInterruptedItemSwapStartupAndRefresh(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	dbPath := filepath.Join(tmp, "library.db")
 	cacheDir := filepath.Join(tmp, "cache")

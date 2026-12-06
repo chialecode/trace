@@ -24,8 +24,14 @@ import (
 	"github.com/chialecode/trace/internal/site"
 )
 
+var patternedSynthJPEGCache sync.Map
+
 func buildPatternedSynthJPEG(t *testing.T, w, h int) []byte {
 	t.Helper()
+	key := [2]int{w, h}
+	if cached, ok := patternedSynthJPEGCache.Load(key); ok {
+		return bytes.Clone(cached.([]byte))
+	}
 	img := image.NewNRGBA(image.Rect(0, 0, w, h))
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
@@ -41,7 +47,9 @@ func buildPatternedSynthJPEG(t *testing.T, w, h int) []byte {
 	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}); err != nil {
 		t.Fatalf("jpeg.Encode: %v", err)
 	}
-	return buf.Bytes()
+	raw := buf.Bytes()
+	patternedSynthJPEGCache.Store(key, bytes.Clone(raw))
+	return raw
 }
 
 // buildSynthVP8LWebP constructs a minimal valid lossless WebP (VP8L) whose header
@@ -67,6 +75,7 @@ func buildSynthVP8LWebP(w, h int) []byte {
 }
 
 func TestDouyinNoteWebPToJPEGUpgradeAtomicCleanupAndDowngradeFallback(t *testing.T) {
+	t.Parallel()
 	webp32 := buildSynthVP8LWebP(32, 32)
 	jpeg32 := buildSynthJPEG(t, 32, 32)
 	jpeg16 := buildSynthJPEG(t, 16, 16) // lower resolution than local 32x32 WebP -> must be rejected!
@@ -238,6 +247,7 @@ func TestDouyinNoteWebPToJPEGUpgradeAtomicCleanupAndDowngradeFallback(t *testing
 }
 
 func TestDouyinOriginalRegressionGuardAndLivePhotoQuickTimeRepackage(t *testing.T) {
+	t.Parallel()
 	smallMP4 := buildProgressiveWithoutElst(t, true, false, 0)
 	bigMP4 := buildProgressiveWithoutElst(t, true, false, 65536)
 	qtMOV, _ := buildSyntheticQuickTimeLivePhotoMov(t, true, true)
@@ -411,6 +421,7 @@ func TestDouyinOriginalRegressionGuardAndLivePhotoQuickTimeRepackage(t *testing.
 }
 
 func TestDouyinLivePhotoDimensionSeparationOriginalGuardAndDegradeCheck(t *testing.T) {
+	t.Parallel()
 	// Still photo 1024x768 > motion 640x360 (same asymmetry as real 3024x4032 still + 1080x1440 motion),
 	// and smaller still 160x120 < motion 640x360 (same asymmetry as 720x960 still + 1080x1440 motion).
 	largeStill := buildPatternedSynthJPEG(t, 1024, 768)
@@ -569,6 +580,7 @@ func TestDouyinLivePhotoDimensionSeparationOriginalGuardAndDegradeCheck(t *testi
 }
 
 func TestDouyinLivePhotoLyingAPIDimsWebPToJPEGUpgradeAndDowngradeGuard(t *testing.T) {
+	t.Parallel()
 	// Emulate Douyin Live Photo where API reports 1:2 preview/video dims (64x112, analogous to 1080x1920)
 	// while the real CDN still image on disk is 128x224 (analogous to 2160x3840).
 	hiResWebP := buildSynthVP8LWebP(128, 224)
@@ -841,6 +853,7 @@ func buildDouyinMP4WithDims(t *testing.T, width, height int, mdatBeforeMoov bool
 }
 
 func TestDouyinOriginalUpgradeAndDowngradeGuards(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	vidPath := filepath.Join(dir, "video.mp4")
 	vidBytes := []byte("synth-local-video-payload")
@@ -966,6 +979,7 @@ func TestDouyinOriginalUpgradeAndDowngradeGuards(t *testing.T) {
 }
 
 func TestDouyinOriginal64KiBRangePreProbeEarlyAbortAndMoovAtEOF(t *testing.T) {
+	t.Parallel()
 	// Multi-hundred-KiB synthetic progressive MP4 fixtures (> 64 KiB pre-probe window):
 	//   - regressed720: fast-start 720x1280 (~320 KiB)
 	//   - best1080: fast-start 1080x1920 (~420 KiB)

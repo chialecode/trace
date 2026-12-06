@@ -18,6 +18,7 @@ import (
 )
 
 func TestAct027LimitsAndCategoryAllowlist(t *testing.T) {
+	t.Parallel()
 	sum := 0
 	for _, n := range act027Limits {
 		sum += n
@@ -63,6 +64,7 @@ func TestAct027LimitsAndCategoryAllowlist(t *testing.T) {
 }
 
 func TestAct027HandshakeSignedLikesSecretScanAndPanicReceipt(t *testing.T) {
+	t.Parallel()
 	const rawCookie = "sessionid=synth_sess_secret_2701; sid_ucp_v1=1.0.0-synth_ucp_secret_2702; UIFID=synth_uifid_secret_2704; d_ticket=synth_dticket_2705; bd_ticket_guard_client_data=poison_2706"
 	const issuedTicket = "hash.SYNTH_ACT027_ISSUED_TICKET"
 	const issuedTsSign = "ts.2.SYNTH_ACT027_ISSUED_TSSIGN"

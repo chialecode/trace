@@ -16,6 +16,7 @@ import (
 // Windows runners, C:\Users\RUNNER~1\...) is not a link; a junction still
 // is.
 func TestShortPathNamesAreNotLinksButJunctionsAre(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	long := filepath.Join(tmp, "a long directory name for the short form")
 	if err := os.MkdirAll(long, 0o700); err != nil {

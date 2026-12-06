@@ -12,6 +12,7 @@ import (
 // the rail, not repeated in the page; a narrow window without the panel
 // keeps them in the page.
 func TestLibraryFiltersLiveInTheContextPanel(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 3)
@@ -61,6 +62,7 @@ func TestLibraryFiltersLiveInTheContextPanel(t *testing.T) {
 // section; a live row opens that subscription's feed on Home. A live room
 // nobody subscribed to is not listed.
 func TestHomePanelListsLiveRooms(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 2)
@@ -103,6 +105,7 @@ func TestHomePanelListsLiveRooms(t *testing.T) {
 // the post's green dot (no second mark on the video card); one whose video is
 // partly cached shows a single yellow dot.
 func TestPostShowsOneDotForItsWholeContent(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	post := PostCardData{

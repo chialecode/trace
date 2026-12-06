@@ -430,6 +430,7 @@ func waitQueuePredicate(t *testing.T, b *Backend, id string, desc string, pred f
 // "enqueue 1 item -> wait for download to finish -> random 40-150s delay", takes a 10-25m long rest
 // every 15-25 cached items, and never puts more than 1 active download task into download.Manager.
 func TestCacheQueue300ItemsPacingAndSingleDownloadConcurrency(t *testing.T) {
+	t.Parallel()
 	const totalItems = 300
 	h := newQueueDualHarness(t, totalItems, 30, 0, 20)
 
@@ -568,6 +569,7 @@ func TestCacheQueue300ItemsPacingAndSingleDownloadConcurrency(t *testing.T) {
 // waiting_backoff, send zero site requests during backoff, resume after backoff + 10-30m cooldown,
 // and leave the other site completely unaffected.
 func TestCacheQueuePagingQuotaBackoffAndCrossSiteIsolation(t *testing.T) {
+	t.Parallel()
 	h := newQueueDualHarness(t, 4, 2, 3, 2)
 
 	// Fixed RNG returning midpoint offset so cooldowns are deterministic (e.g. +15m on [10m, 30m]).
@@ -737,6 +739,7 @@ func TestCacheQueuePagingQuotaBackoffAndCrossSiteIsolation(t *testing.T) {
 // auth loss pauses and re-login auto-resumes; manual pause, resume, cancel (keeping cached library items);
 // duplicate join keeps a single task; schema version > 1 refused and corrupt file backed up.
 func TestCacheQueueRestartAuthPauseResumeCancelAndDedupe(t *testing.T) {
+	t.Parallel()
 	h := newQueueDualHarness(t, 5, 3, 3, 3)
 
 	rng := func(n int) int { return min(60, n-1) }
@@ -1021,6 +1024,7 @@ func TestCacheQueueRestartAuthPauseResumeCancelAndDedupe(t *testing.T) {
 // Privacy sentinel check verifying cache-queue.json, logs, and events contain zero
 // Cookies, signed URLs, or query strings.
 func TestCacheQueuePrivacySentinel(t *testing.T) {
+	t.Parallel()
 	h := newQueueDualHarness(t, 2, 2, 2, 2)
 	b, cleanup := h.openBackend(t, func(int) int { return 0 })
 	defer cleanup()
@@ -1165,6 +1169,7 @@ func TestCacheQueuePrivacySentinel(t *testing.T) {
 }
 
 func TestLiveRecordingPreviewPassthrough(t *testing.T) {
+	t.Parallel()
 	biliRS := live.RoomState{
 		Site:             "bilibili",
 		UID:              12345,

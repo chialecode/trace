@@ -16,6 +16,7 @@ import (
 )
 
 func TestAuthExpiryClosesMediaOverlaysAndPreservesPage(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -35,6 +36,7 @@ func TestAuthExpiryClosesMediaOverlaysAndPreservesPage(t *testing.T) {
 }
 
 func TestFullscreenControlsCallWindowAndRestoreOnClose(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	var calls []bool
@@ -83,6 +85,7 @@ func (b *delayedViewerBackend) FetchImage(ctx context.Context, _ string) ([]byte
 }
 
 func TestClosedImageViewerRejectsLateFetchAndCancelsWork(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -119,6 +122,7 @@ func TestClosedImageViewerRejectsLateFetchAndCancelsWork(t *testing.T) {
 }
 
 func TestNewImageViewerPreservesInteractionWhenFetchesFinish(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -162,6 +166,7 @@ func (b failedPlayerPreferencesBackend) MutateUIState(func(*uistate.State)) (uis
 }
 
 func TestPlayerOffersVolumeAndDensityAndReportsPreferenceFailure(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	app.PlayerOverlay.Open = true
@@ -182,6 +187,7 @@ func TestPlayerOffersVolumeAndDensityAndReportsPreferenceFailure(t *testing.T) {
 }
 
 func TestPlayerPreferencesRestoreAreaAndSilentVolume(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	st := app.backend.GetUIState()
@@ -201,6 +207,7 @@ func TestPlayerPreferencesRestoreAreaAndSilentVolume(t *testing.T) {
 }
 
 func TestPlayerVolumeAndDensityInputsChangePlaybackAndPersist(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if err := app.player.LoadDecoder("explicit media fixture", player.NewSynthDecoder(16, 16, time.Second, 30)); err != nil {
@@ -287,6 +294,7 @@ func TestPlayerVolumeAndDensityInputsChangePlaybackAndPersist(t *testing.T) {
 }
 
 func TestPlayerMissingSidecarsExplainAndDisableTheirControls(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	app.PlayerOverlay.Open = true
@@ -316,6 +324,7 @@ func TestPlayerMissingSidecarsExplainAndDisableTheirControls(t *testing.T) {
 }
 
 func TestHiddenImageControlsWakeOnOrdinaryKey(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	app.ImageViewer = ImageViewerState{Open: true, Zoom: 1, Fit: true}

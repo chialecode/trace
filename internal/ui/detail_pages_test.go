@@ -44,7 +44,7 @@ func nextPosted(t *testing.T, posted chan func()) func() {
 	select {
 	case fn := <-posted:
 		return fn
-	case <-time.After(2 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("background work did not finish")
 		return nil
 	}
@@ -54,6 +54,7 @@ func nextPosted(t *testing.T, posted chan func()) func() {
 // click wins, a failure stays on the page with a retry, and a page the user
 // left is not brought back by a late result.
 func TestOpeningFromCardShowsPageBeforeOpenLinkReturns(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -196,6 +197,7 @@ func TestPlayerOpensFilesOffTheUIThread(t *testing.T) {
 // A creator's posts fill the column; the header is row 0 and scrolls away
 // instead of leaving the list a fixed strip.
 func TestDetailListsFillTheColumnAndScrollTheirHeader(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -226,6 +228,7 @@ func TestDetailListsFillTheColumnAndScrollTheirHeader(t *testing.T) {
 // Settings: the categories replace the left navigation as names only, and
 // a choice shows its name, never the stored value.
 func TestSettingsSidebarShowsNamesOnly(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)

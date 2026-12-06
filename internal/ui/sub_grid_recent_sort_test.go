@@ -17,6 +17,7 @@ import (
 )
 
 func TestFormatSubGridUpdatedAt(t *testing.T) {
+	t.Parallel()
 	loc := time.FixedZone("CST", 8*3600)
 	now := time.Date(2026, 11, 28, 15, 30, 0, 0, loc)
 
@@ -84,6 +85,7 @@ func assertSubGridCellOrder(t *testing.T, tt *ui.Tester, orderedIDs []string) {
 }
 
 func TestSubscriptionGridTimestampsAndSortPersistence(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -277,6 +279,7 @@ func TestSubscriptionGridTimestampsAndSortPersistence(t *testing.T) {
 //  3. Burst EventLibraryChanged while viewing the subscriptions grid refreshes LibraryStatistics
 //     in a single-flight background goroutine without blocking the UI main thread (LESSONS.md #171).
 func TestSubscriptionGrid500VirtualScrollAndAsyncStatsRefresh(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {

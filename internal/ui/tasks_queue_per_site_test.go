@@ -133,6 +133,7 @@ func (s *perSiteReorderStub) MoveDownloadTask(taskID, direction string) (downloa
 // manual top/up/down reordering for both cache queue and queued download tasks,
 // and keeps zero horizontal overflow across 720 / 1000 / 1280 widths.
 func TestTasksQueuePerSiteGroupingReorderAndResponsiveLayout(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 

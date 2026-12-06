@@ -15,6 +15,7 @@ import (
 )
 
 func TestEmptyBodyPlaceholderTitleNotCopiedToItemText(t *testing.T) {
+	t.Parallel()
 	jpegPayload := syntheticJPEGMini()
 	mp4Payload := buildProgressiveWithoutElst(t, true, true, 12*1024)
 
@@ -207,6 +208,7 @@ func TestEmptyBodyPlaceholderTitleNotCopiedToItemText(t *testing.T) {
 }
 
 func TestRecacheStripsLegacySyntheticPlaceholderTextAndPreservesRealText(t *testing.T) {
+	t.Parallel()
 	jpegPayload := syntheticJPEGMini()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/media/img.jpg", func(w http.ResponseWriter, r *http.Request) {
@@ -328,6 +330,7 @@ func TestRecacheStripsLegacySyntheticPlaceholderTextAndPreservesRealText(t *test
 }
 
 func TestBilibiliDynamicDuplicateLocalVideosDeduplicatedInConflictCheck(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "item.json"), []byte(`{"version":1}`), 0o600); err != nil {
 		t.Fatal(err)

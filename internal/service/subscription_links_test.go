@@ -14,6 +14,7 @@ import (
 )
 
 func TestBackendSubscriptionCustomLinksAndSafeOpenExternalLink(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	loc := appdirs.Locations{
 		Channel:         "dev",

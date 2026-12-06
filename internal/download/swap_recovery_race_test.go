@@ -367,6 +367,7 @@ func TestSwapVerifiedFileInPlaceConcurrentReads(t *testing.T) {
 // and never touch ".trace-stage-*", and that recovery respects #280 task
 // staging ownership records for active/paused tasks.
 func TestReadPathsNeverTouchActiveOrPausedStageDir(t *testing.T) {
+	t.Parallel()
 	mgr, libStore, _ := setupDownloadEnv(t, http.NewServeMux(), 2)
 	v1Img1 := makeSyntheticJPEG(t, 32, 32, color.RGBA{R: 100, G: 50, B: 50, A: 255})
 	v1Img2 := makeSyntheticJPEG(t, 32, 32, color.RGBA{R: 50, G: 100, B: 50, A: 255})

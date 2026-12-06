@@ -17,6 +17,7 @@ import (
 var syntheticJPEG = []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xd9}
 
 func TestVideoCacheSavesViewPointsChaptersWithZeroExtraRequests(t *testing.T) {
+	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
 	if err != nil {
 		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
@@ -136,6 +137,7 @@ func TestVideoCacheSavesViewPointsChaptersWithZeroExtraRequests(t *testing.T) {
 }
 
 func TestUpowerLockedInterceptedBeforePlayURLAndUnlockedCachesNormally(t *testing.T) {
+	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
 	if err != nil {
 		t.Fatalf("BuildSyntheticVideoM4S: %v", err)

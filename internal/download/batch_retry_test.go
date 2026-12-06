@@ -8,6 +8,7 @@ import (
 )
 
 func TestIsRetryableTaskMatrix(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name          string
 		task          Task
@@ -55,6 +56,7 @@ func TestIsRetryableTaskMatrix(t *testing.T) {
 }
 
 func TestManagerRetryActionableMixedStatusesAuthAndDedup(t *testing.T) {
+	t.Parallel()
 	mgr, _, _ := setupDownloadEnv(t, http.NewServeMux(), 1)
 
 	var mu sync.Mutex

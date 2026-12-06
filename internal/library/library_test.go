@@ -19,6 +19,7 @@ import (
 
 // Filename sanitization and path traversal containment.
 func TestSanitizeFileNameAndEnsureWithinRoot(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in   string
 		want string
@@ -52,6 +53,7 @@ func TestSanitizeFileNameAndEnsureWithinRoot(t *testing.T) {
 // Index rebuild from item.json after DB deletion, missing_files detection,
 // corrupt item.json backup, cache dir migration, and safe item deletion preserving user files.
 func TestLibraryIndexRebuildMissingFilesMigrateAndDelete(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	dbPath := filepath.Join(tmp, "library.db")
 	cacheDir := filepath.Join(tmp, "cache1")
@@ -209,6 +211,7 @@ func TestLibraryIndexRebuildMissingFilesMigrateAndDelete(t *testing.T) {
 
 // PlanDelete and Delete preserve user-owned files, protect shared videos, and reject active recordings.
 func TestPlanDeleteAndDeletePreservesUserFiles(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {
@@ -330,6 +333,7 @@ func TestPlanDeleteAndDeletePreservesUserFiles(t *testing.T) {
 
 // INV-08: MediaPath whitelist and traversal/symlink rejection.
 func TestMediaPathWhitelistAndSymlinkRejection(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {
@@ -381,6 +385,7 @@ func TestMediaPathWhitelistAndSymlinkRejection(t *testing.T) {
 
 // State dot inference (green, yellow, red, ring, none).
 func TestStateDotInference(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, _ := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	defer db.Close()
@@ -417,6 +422,7 @@ func TestStateDotInference(t *testing.T) {
 
 // Bidirectional keyset pagination (pub_ts, key) and NewerCount.
 func TestBidirectionalKeysetFeedAndAnchor(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, _ := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	defer db.Close()
@@ -473,6 +479,7 @@ func TestBidirectionalKeysetFeedAndAnchor(t *testing.T) {
 }
 
 func TestFeedAroundTimestampChoosesNearestOlderItemAcrossTies(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(root, "library.db"))
 	if err != nil {
@@ -546,6 +553,7 @@ func TestFeedAroundTimestampChoosesNearestOlderItemAcrossTies(t *testing.T) {
 
 // Filter by type, subscription authors, and creator mid.
 func TestLibraryFilterByTypeSubscriptionAndCreator(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, _ := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	defer db.Close()
@@ -572,6 +580,7 @@ func TestLibraryFilterByTypeSubscriptionAndCreator(t *testing.T) {
 
 // AddLibraryRoot recognizes legacy trace-data folder with library/ and NO settings.json, skipping duplicates.
 func TestAddLibraryRootLegacyWithoutSettingsJSON(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, _ := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	defer db.Close()
@@ -618,6 +627,7 @@ func TestAddLibraryRootLegacyWithoutSettingsJSON(t *testing.T) {
 
 // Quality upgrade detection and 24-hour cooldown.
 func TestCheckQualityUpgradeDetection(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {

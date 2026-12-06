@@ -26,6 +26,7 @@ func (b *capturedLocalVideoCacheBackend) EnqueueVideoCache(_ context.Context, re
 }
 
 func TestCachedVideoDetailRequestsFreshMetadataAndKeepsKnownMissingPages(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -98,6 +99,7 @@ func seedLibraryControlItem(t *testing.T, app *App, item library.ItemMetadata) l
 }
 
 func TestLibraryTitleOpensMediaAndFileChoiceDoesNotDependOnPartOrder(t *testing.T) {
+	t.Parallel()
 	for _, target := range []string{"title", "thumbnail"} {
 		t.Run(target, func(t *testing.T) {
 			app, _, cleanup := newTestUIApp(t)
@@ -129,6 +131,7 @@ func TestLibraryTitleOpensMediaAndFileChoiceDoesNotDependOnPartOrder(t *testing.
 }
 
 func TestCachedDynamicDetailKeepsReferencedVideo(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -148,6 +151,7 @@ func TestCachedDynamicDetailKeepsReferencedVideo(t *testing.T) {
 }
 
 func TestLiveLibraryDetailOnlyOffersRecordingActions(t *testing.T) {
+	t.Parallel()
 	app, desk, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -192,6 +196,7 @@ func (b *offlineHomeBackend) FetchImage(context.Context, string) ([]byte, error)
 }
 
 func TestHomeRenderingAndLocalMediaNeverFetchRemoteImages(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 3)
@@ -247,6 +252,7 @@ func (b historyClearFailureBackend) ClearHistory() error {
 }
 
 func TestHistoryClearFailureKeepsConfirmationAndReportsError(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)

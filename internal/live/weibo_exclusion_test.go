@@ -56,6 +56,7 @@ func (p *spyLiveProvider) totalCalls() int32 {
 }
 
 func TestWeiboExcludedFromAutoPollBatchStatusAndRecording(t *testing.T) {
+	t.Parallel()
 	var biliCalls atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/room/v1/Room/get_status_info_by_uids", func(w http.ResponseWriter, r *http.Request) {
@@ -274,6 +275,7 @@ func TestWeiboExcludedFromAutoPollBatchStatusAndRecording(t *testing.T) {
 }
 
 func TestBackgroundPollLoopSendsZeroRequestsForWeiboOnlySubscriptions(t *testing.T) {
+	t.Parallel()
 	var anyHTTP atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {

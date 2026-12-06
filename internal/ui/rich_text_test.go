@@ -17,6 +17,7 @@ import (
 )
 
 func TestClickableHyperlinksAcrossViewsAndCachedItems(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 
@@ -258,6 +259,7 @@ func TestClickableHyperlinksAcrossViewsAndCachedItems(t *testing.T) {
 }
 
 func TestMinePostRowHyperlinkJumpWithoutNavigatingAway(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newMineApp(t)
 	defer cleanup()
 
@@ -301,6 +303,7 @@ func TestMinePostRowHyperlinkJumpWithoutNavigatingAway(t *testing.T) {
 }
 
 func TestLegacyCachedSinaWeiboAppLinksFallbackOffline(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 
@@ -353,6 +356,7 @@ func TestLegacyCachedSinaWeiboAppLinksFallbackOffline(t *testing.T) {
 }
 
 func TestXHyperlinksEndToEndEdgeCasesAndSecurity(t *testing.T) {
+	t.Parallel()
 	// 1. Unit assertions for ValidateSafeJumpURL security boundary (rejects signed/CDN/unsafe, keeps clean web URLs).
 	for _, bad := range []string{
 		"",
@@ -719,6 +723,7 @@ func TestXHyperlinksEndToEndEdgeCasesAndSecurity(t *testing.T) {
 }
 
 func TestXHyperlinkUnicodeLowercaseAndSelfStatusFilterRegression(t *testing.T) {
+	t.Parallel()
 	// P1a: indexInlineLinkPrefix mixed-case scheme fallback after variable-width Unicode 'İ' (U+0130).
 	paras1, ok1 := parseRichTextParagraphs("İstanbul Http://Example.com/istanbul-ok 结束", nil, false)
 	if !ok1 || len(paras1) != 1 {
@@ -883,6 +888,7 @@ func TestXHyperlinkUnicodeLowercaseAndSelfStatusFilterRegression(t *testing.T) {
 }
 
 func TestXMentionParsingAndBoundaryRules(t *testing.T) {
+	t.Parallel()
 	// 1. IsValidXHandle validation rules.
 	for _, valid := range []string{"a", "x", "user_1", "@alice_99", "＠full_width_1", "abcde12345_6789", "12345"} {
 		if h, ok := IsValidXHandle(valid); !ok || h == "" {
@@ -949,6 +955,7 @@ func TestXMentionParsingAndBoundaryRules(t *testing.T) {
 }
 
 func TestXMentionAndHeaderHyperlinksAcrossAllViews(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -1345,6 +1352,7 @@ func TestXMentionAndHeaderHyperlinksAcrossAllViews(t *testing.T) {
 }
 
 func TestXHashtagParsingAndBoundaryRules(t *testing.T) {
+	t.Parallel()
 	// Verify Japanese katakana prolonged sound mark 'ー' (U+30FC, category Lm) counts as a letter
 	// while katakana middle dot '・' (U+30FB, category Po) terminates hashtags cleanly.
 	if !unicode.IsLetter('ー') {
@@ -1511,6 +1519,7 @@ func TestXHashtagParsingAndBoundaryRules(t *testing.T) {
 }
 
 func TestXHashtagHyperlinksAcrossRegularAndQuotedPosts(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 

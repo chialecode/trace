@@ -18,6 +18,7 @@ import (
 )
 
 func TestXMediaQualityVideoCodecFromContainerVideoSAndMirrorRefresh(t *testing.T) {
+	t.Parallel()
 	mp4Payload := buildSynthProgressiveMP4Bytes(t)
 
 	var expiredHits, freshHits atomic.Int32
@@ -111,6 +112,7 @@ func TestXMediaQualityVideoCodecFromContainerVideoSAndMirrorRefresh(t *testing.T
 }
 
 func TestXMediaQualityCardCoverV3ToV4UpgradeDowngradeAnd404Fallback(t *testing.T) {
+	t.Parallel()
 	smallJPEG := buildSynthJPEG(t, 320, 180)
 	largePNG := buildSynthPNG(t, 1280, 720)
 	tinyPNG := buildSynthPNG(t, 160, 90)
@@ -286,6 +288,7 @@ func TestXMediaQualityCardCoverV3ToV4UpgradeDowngradeAnd404Fallback(t *testing.T
 }
 
 func TestXMediaQualityUnavailableReasonHLSOnlyGIFAndArticleUpgrade(t *testing.T) {
+	t.Parallel()
 	pngBytes := buildSynthPNG(t, 640, 480)
 	mp4Bytes := buildSynthProgressiveMP4Bytes(t)
 
@@ -505,6 +508,7 @@ func TestXMediaQualityUnavailableReasonHLSOnlyGIFAndArticleUpgrade(t *testing.T)
 }
 
 func TestXArticleVideoBeforeImagesUpgradeAndRecachePreservesExactImageIdentity(t *testing.T) {
+	t.Parallel()
 	mp4Bytes := buildSynthProgressiveMP4Bytes(t)
 	coverBytes := buildSynthPNG(t, 120, 68)
 	img1Bytes := buildSynthPNG(t, 40, 30)
@@ -856,6 +860,7 @@ func TestXArticleVideoBeforeImagesUpgradeAndRecachePreservesExactImageIdentity(t
 }
 
 func TestXImageCoverArticleDiskDimUpgradeAndDecodedDimensions(t *testing.T) {
+	t.Parallel()
 	smallJPG := buildSynthJPEG(t, 320, 180)
 	tinyPNG := buildSynthPNG(t, 160, 90)
 	hdCoverPNG := buildSynthPNG(t, 1080, 1440)
@@ -1232,6 +1237,7 @@ func TestXImageCoverArticleDiskDimUpgradeAndDecodedDimensions(t *testing.T) {
 }
 
 func TestXSniffedImageUpgradeOptionsIsolatedFromDouyin(t *testing.T) {
+	t.Parallel()
 	// X-2: Verify Douyin callers keep Douyin's exact upgrade options while X callers
 	// use XImageSlotUpgradeOptions and do NOT invoke site.DouyinImageSlotHasUpgrade.
 	webpBytes := buildSynthVP8LWebP(64, 64)
@@ -1329,6 +1335,7 @@ func TestXSniffedImageUpgradeOptionsIsolatedFromDouyin(t *testing.T) {
 }
 
 func TestXVideoPostDownloadNonDowngradeGuardAndNominalBitrateAntiLoop(t *testing.T) {
+	t.Parallel()
 	mp4_720 := buildProgressiveMP4WithDims(t, 1280, 720)
 	mp4_360 := buildProgressiveMP4WithDims(t, 640, 360)
 

@@ -138,6 +138,7 @@ func (s *backfillAndForceStub) States(keys []string) map[string]library.DotState
 }
 
 func TestSettingsStorageAndTasksQueueBackfillUI(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	posted := make(chan func(), 32)
@@ -294,6 +295,7 @@ func TestSettingsStorageAndTasksQueueBackfillUI(t *testing.T) {
 }
 
 func TestBackfillSummaryFormatsWeiboQualityItems(t *testing.T) {
+	t.Parallel()
 	sum := service.BackfillSummaryDTO{
 		WeiboQualityItems: 3,
 		TotalItems:        3,
@@ -307,6 +309,7 @@ func TestBackfillSummaryFormatsWeiboQualityItems(t *testing.T) {
 }
 
 func TestDetailMenusForceRecacheConfirmModalAllFourSites(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	posted := make(chan func(), 32)
@@ -506,6 +509,7 @@ func (b *pausedListCountingBackend) ListLibraryItems(f library.FeedFilter) ([]li
 }
 
 func TestPausedAutoRecheckTasksQueueViewerAndSettingsJumpUI(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -902,6 +906,7 @@ func (s *asyncPausedListStub) ListLibraryItems(f library.FeedFilter) ([]library.
 }
 
 func TestPausedAutoRecheckAsyncLoadAndErrorRetryUI(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 

@@ -12,6 +12,7 @@ import (
 // of the rail and panel moves the window, and the media panels open below
 // the buttons.
 func TestImmersiveTitleBarKeepsControlsClearOfWindowButtons(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -85,6 +86,7 @@ func TestImmersiveTitleBarKeepsControlsClearOfWindowButtons(t *testing.T) {
 // DEC-046 ⑦: Home lists cached posts only and draws no status dot; the same
 // post elsewhere (user page, subscription) keeps its dot (DEC-039 ⑥).
 func TestHomePostsDrawNoStatusDot(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	render := func(post PostCardData) *ui.Tester {
@@ -106,6 +108,7 @@ func TestHomePostsDrawNoStatusDot(t *testing.T) {
 // keeping page titles and route-specific header actions intact; parsing lives
 // solely on /parse.
 func TestPageHeadersOmitQuickParseAndKeepRouteActions(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {

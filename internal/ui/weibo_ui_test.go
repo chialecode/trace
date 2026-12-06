@@ -453,6 +453,7 @@ func (s *weiboStubBackend) RemoteStatus(context.Context) (service.RemoteView, er
 }
 
 func TestWeiboLoginFormErrorsAndSingleSiteEntry(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 
@@ -596,6 +597,7 @@ func TestWeiboLoginFormErrorsAndSingleSiteEntry(t *testing.T) {
 }
 
 func TestWeiboQRLoginFlowTabsCancelAndSettings(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 
@@ -799,6 +801,7 @@ func TestWeiboQRLoginFlowTabsCancelAndSettings(t *testing.T) {
 }
 
 func TestSettingsAccountThreeGroupsRemoteAndCheckPlanWeibo(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 
@@ -900,6 +903,7 @@ func TestSettingsAccountThreeGroupsRemoteAndCheckPlanWeibo(t *testing.T) {
 }
 
 func TestWeiboUserPagePinnedPaginationVisibilityWindowAndEmptyShell(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 
@@ -1033,6 +1037,7 @@ func TestWeiboUserPagePinnedPaginationVisibilityWindowAndEmptyShell(t *testing.T
 }
 
 func TestWeiboPostDetailMediaRetweetDegradedCardsAndLiveHint(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 
@@ -1153,6 +1158,7 @@ func TestWeiboPostDetailMediaRetweetDegradedCardsAndLiveHint(t *testing.T) {
 }
 
 func TestMineWeiboFollowingFavoritesAndFlags(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 
@@ -1240,6 +1246,7 @@ func TestMineWeiboFollowingFavoritesAndFlags(t *testing.T) {
 }
 
 func TestFollowingImportSiteSwitcherWeiboAndGroupsFlag(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 
@@ -1314,6 +1321,7 @@ func TestFollowingImportSiteSwitcherWeiboAndGroupsFlag(t *testing.T) {
 }
 
 func TestMultiSiteBadgesFourWayFilterAndWeiboAccountRowNoRecord(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 
@@ -1428,6 +1436,7 @@ func TestMultiSiteBadgesFourWayFilterAndWeiboAccountRowNoRecord(t *testing.T) {
 }
 
 func TestWeiboExternalLinkCardHorizontalLayoutLegacyFallbackAndOfflineCover(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 	desk := stub.raw.Desktop().(*service.MockDesktop)

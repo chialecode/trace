@@ -19,6 +19,7 @@ import (
 )
 
 func TestSubscriptionAccountBrowserURLConstructionAndValidation(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		acc  subscription.AccountRef
@@ -145,6 +146,7 @@ func TestSubscriptionAccountBrowserURLConstructionAndValidation(t *testing.T) {
 }
 
 func TestXUserTabBrowserURLReusesHandleSanitizer(t *testing.T) {
+	t.Parallel()
 	if got := xUserTabBrowserURL(&service.XUserDTO{RestID: "1900000000000000226", ScreenName: "@alpha_x"}, "posts"); got != "https://x.com/alpha_x" {
 		t.Fatalf("posts tab URL = %q", got)
 	}

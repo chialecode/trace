@@ -13,6 +13,7 @@ import (
 )
 
 func TestBilibiliVideoRecacheSupplementAndForceOverwritePreserveTextHistory(t *testing.T) {
+	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
 	if err != nil {
 		t.Fatalf("BuildSyntheticVideoM4S: %v", err)

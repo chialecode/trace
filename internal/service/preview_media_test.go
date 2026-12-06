@@ -27,6 +27,7 @@ import (
 )
 
 func TestStagePreviewMediaCacheHitReuseAndStartupSweep(t *testing.T) {
+	t.Parallel()
 	if maxPreviewMediaBytes != 128*1024*1024 {
 		t.Fatalf("maxPreviewMediaBytes = %d, want 128 MiB", maxPreviewMediaBytes)
 	}
@@ -177,6 +178,7 @@ func TestStagePreviewMediaCacheHitReuseAndStartupSweep(t *testing.T) {
 }
 
 func TestStagePreviewMediaStreamingLimitCancelAndVideoFriendlyErrors(t *testing.T) {
+	t.Parallel()
 	cancelGate := make(chan struct{})
 	chunkSent := make(chan struct{}, 1)
 	var closeOnce sync.Once
@@ -330,6 +332,7 @@ func TestStagePreviewMediaStreamingLimitCancelAndVideoFriendlyErrors(t *testing.
 }
 
 func TestStagePreviewMediaDouyinPlayRedirectCookielessAndAllowlist(t *testing.T) {
+	t.Parallel()
 	var playHits atomic.Int32
 	var cdnHits atomic.Int32
 	var evilHits atomic.Int32
@@ -468,6 +471,7 @@ func TestStagePreviewMediaDouyinPlayRedirectCookielessAndAllowlist(t *testing.T)
 }
 
 func TestStagePreviewMediaCredentialAndSignedURLSentinelRedaction(t *testing.T) {
+	t.Parallel()
 	const (
 		dyCookieSentinel = "SYNTH_DY_PREVIEW_SECRET_9911"
 		wbCookieSentinel = "SYNTH_WB_PREVIEW_SECRET_9922"

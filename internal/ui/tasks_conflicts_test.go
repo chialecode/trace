@@ -410,6 +410,7 @@ func TestTasksConflictsRailBadgeExclusionAndResponsiveNav(t *testing.T) {
 }
 
 func TestTasksConflictsBatchDefaultAndDestructiveConfirm(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -508,6 +509,7 @@ func TestTasksConflictsBatchDefaultAndDestructiveConfirm(t *testing.T) {
 }
 
 func TestTasksConflictsPerCardActionsAsyncResolvingAndOfflineLocalDetail(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 

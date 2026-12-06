@@ -34,6 +34,7 @@ func openTestLibraryStore(t *testing.T) (*Store, string) {
 }
 
 func TestIgnoredMissingAndSkipAutoRecheckSanitizeMergeAndPortable(t *testing.T) {
+	t.Parallel()
 	if CurrentSchemaVersion != 2 {
 		t.Fatalf("CurrentSchemaVersion = %d, want 2", CurrentSchemaVersion)
 	}
@@ -236,6 +237,7 @@ func TestIgnoredMissingAndSkipAutoRecheckSanitizeMergeAndPortable(t *testing.T) 
 }
 
 func TestSaveItemMetadataOnlyMultiFileAndZeroMediaAndUpgradeCandidatesSkip(t *testing.T) {
+	t.Parallel()
 	store, cacheDir := openTestLibraryStore(t)
 
 	// 1. Multi-file Weibo item: 2 valid local images + 1 expired page accepted via SaveItemMetadataOnly.
@@ -450,6 +452,7 @@ func TestSaveItemMetadataOnlyMultiFileAndZeroMediaAndUpgradeCandidatesSkip(t *te
 }
 
 func TestVersionedSkipAutoRecheckHelpersAndPausedFeedFilter(t *testing.T) {
+	t.Parallel()
 	// 1. Unit checks for IsAutoRecheckSkippedForStandard / IsAutoRecheckSkipped / IsAutoRecheckVersionReleased.
 	cases := []struct {
 		name      string

@@ -11,6 +11,7 @@ import (
 )
 
 func TestXUserHeaderWebsiteLinkClickAndSafety(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -73,6 +74,7 @@ func TestXUserHeaderWebsiteLinkClickAndSafety(t *testing.T) {
 }
 
 func TestBuildDynamicPostCardPropagatesOnlineStructuredLinks(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 

@@ -25,6 +25,7 @@ func hasPrecheckField(fields []CookiePrecheckField, key string) bool {
 }
 
 func TestPrecheckCookieInputAllSites(t *testing.T) {
+	t.Parallel()
 	// Empty input produces empty severity across all sites.
 	for _, s := range []string{"bilibili", "douyin", "weibo", "x"} {
 		res := PrecheckCookieInput(s, "   \t\n  ")
@@ -133,6 +134,7 @@ func TestPrecheckCookieInputAllSites(t *testing.T) {
 }
 
 func TestPrecheckCookieInputSentinelIsolation(t *testing.T) {
+	t.Parallel()
 	const sentinel = "SENTINEL_PRECHECK_SECRET_987654321"
 	encodedSentinel := url.QueryEscape(sentinel)
 
@@ -172,6 +174,7 @@ func TestPrecheckCookieInputSentinelIsolation(t *testing.T) {
 }
 
 func TestAuthVerifiedAtLifecycleAndSecretIsolation(t *testing.T) {
+	t.Parallel()
 	h := newDualSiteTestHarness(t)
 	ctx := context.Background()
 

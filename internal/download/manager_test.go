@@ -14,6 +14,7 @@ import (
 )
 
 func TestEnqueueMultiPartVideoDedupesVideoDetailAndConsumesCachedPlayPlan(t *testing.T) {
+	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
 	if err != nil {
 		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
@@ -156,6 +157,7 @@ func TestEnqueueMultiPartVideoDedupesVideoDetailAndConsumesCachedPlayPlan(t *tes
 }
 
 func TestExecuteUpgradeMultiPartVideoCallsVideoDetailOnce(t *testing.T) {
+	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
 	if err != nil {
 		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
@@ -257,6 +259,7 @@ func TestExecuteUpgradeMultiPartVideoCallsVideoDetailOnce(t *testing.T) {
 }
 
 func TestEnqueueDynamicReusesItemAndDedupesLinkedVideoDetail(t *testing.T) {
+	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
 	if err != nil {
 		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
@@ -370,6 +373,7 @@ func TestEnqueueDynamicReusesItemAndDedupesLinkedVideoDetail(t *testing.T) {
 }
 
 func TestBilibiliPlayPlanCacheKeyedByOptionsAndClearedOnSettingsAndClear(t *testing.T) {
+	t.Parallel()
 	mux := http.NewServeMux()
 	mgr, _, _ := setupDownloadEnv(t, mux, 1)
 

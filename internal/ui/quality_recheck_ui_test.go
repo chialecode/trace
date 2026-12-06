@@ -8,6 +8,7 @@ import (
 )
 
 func TestSettingsDelayedQualityRecheckToggleAndTasksQueueCard(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 

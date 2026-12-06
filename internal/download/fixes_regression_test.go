@@ -30,6 +30,7 @@ import (
 // images/01_live.mp4 on disk, and a valid trailing-moov clip is relocated
 // before atomic rename.
 func TestLivePhotoMotionStagedBeforeFinalRename(t *testing.T) {
+	t.Parallel()
 	validTrailingMoov := buildProgressiveWithoutElst(t, true, false, 0)
 	jpegBytes := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte("j"), 256)...)
 
@@ -126,6 +127,7 @@ func TestLivePhotoMotionStagedBeforeFinalRename(t *testing.T) {
 // VideoURLs, Task.Status must NOT be poisoned to "paused" in SQLite; the task
 // must finish as "completed" and deliver the completion notification.
 func TestOriginalURLsNetworkFailureDoesNotPoisonTaskStatus(t *testing.T) {
+	t.Parallel()
 	videoBytes := buildProgressiveWithoutElst(t, true, false, 0)
 	var origHits atomic.Int32
 	mux := http.NewServeMux()
@@ -217,6 +219,7 @@ func TestOriginalURLsNetworkFailureDoesNotPoisonTaskStatus(t *testing.T) {
 // 403), pause both the triggering task and other running/queued same-site
 // tasks, and emit onTaskUpdate for the paused sibling tasks.
 func TestDownloadStreamRefreshPropagatesAuthRequiredAndPausesConcurrentSiteTasks(t *testing.T) {
+	t.Parallel()
 	var playHits atomic.Int32
 	var srvURL string
 	siblingStarted := make(chan struct{})
@@ -355,6 +358,7 @@ func TestDownloadStreamRefreshPropagatesAuthRequiredAndPausesConcurrentSiteTasks
 // download, (b) mark the item partial when cover fails with a non-stop error,
 // and (c) share one PlanWorkDownload refresh across all expired pages in a note.
 func TestDouyinNoteCoverErrorsNotSwallowedAndSharedPlanRefresh(t *testing.T) {
+	t.Parallel()
 	jpgBytes := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte("j"), 128)...)
 	var pageHitsAfterRisk atomic.Int32
 
@@ -480,6 +484,7 @@ func TestDouyinNoteCoverErrorsNotSwallowedAndSharedPlanRefresh(t *testing.T) {
 // lockItem must honor context cancellation while waiting and evict keys once
 // all waiters/holders release so the lock map never grows unbounded.
 func TestLockItemIsContextCancellableAndEvictsUnusedKeys(t *testing.T) {
+	t.Parallel()
 	mgr, _, _ := setupDownloadEnv(t, http.NewServeMux(), 1)
 
 	unlock1, err := mgr.lockItem(context.Background(), "BV1lock0001")
@@ -518,6 +523,7 @@ func TestLockItemIsContextCancellableAndEvictsUnusedKeys(t *testing.T) {
 // ensureTrackElst must select elst Version 1 for 64-bit values without 32-bit
 // truncation and must never overwrite an existing non-trivial edit list.
 func TestEnsureTrackElstVersion1AndPreservesExistingElst(t *testing.T) {
+	t.Parallel()
 	moov := &mp4.MoovBox{Mvhd: &mp4.MvhdBox{Timescale: 1000}}
 	trak := &mp4.TrakBox{
 		Tkhd: &mp4.TkhdBox{TrackID: 1},
@@ -557,6 +563,7 @@ func TestEnsureTrackElstVersion1AndPreservesExistingElst(t *testing.T) {
 // *.stage.part) even if they reached "completed" before cancel/failure, while
 // never deleting completed final outputs.
 func TestCleanTaskPartFilesRemovesCompletedTempStagingOnly(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	tempStream := filepath.Join(dir, ".trace-P01.video-80-7.m4s")
 	finalMP4 := filepath.Join(dir, "P01.mp4")
@@ -586,6 +593,7 @@ func TestCleanTaskPartFilesRemovesCompletedTempStagingOnly(t *testing.T) {
 // PauseForSite and PauseAll must emit onTaskUpdate notifications for every
 // affected task so service/UI listeners observe the state change.
 func TestPauseForSiteAndPauseAllEmitTaskUpdates(t *testing.T) {
+	t.Parallel()
 	mgr, _, _ := setupDownloadEnv(t, http.NewServeMux(), 1)
 	var mu sync.Mutex
 	seen := make(map[string]Task)
@@ -629,6 +637,7 @@ func TestPauseForSiteAndPauseAllEmitTaskUpdates(t *testing.T) {
 // sniffAudioExtension must reject unknown binary/error payloads instead of
 // blindly defaulting to .m4a.
 func TestSanitizeMediaEndpointAndRejectUnknownAudio(t *testing.T) {
+	t.Parallel()
 	rawURL := "https://cdn.example.com/media/clip.m4s?sign=super_secret_token&expires=1999999999"
 	se := mapMediaHTTPStatus(site.Bilibili, http.StatusForbidden, rawURL)
 	if strings.Contains(se.Endpoint, "super_secret_token") || strings.Contains(se.Endpoint, "?") {
@@ -650,6 +659,7 @@ func TestSanitizeMediaEndpointAndRejectUnknownAudio(t *testing.T) {
 // In remote allow-moved-files mode, an already-completed cover moved away
 // between multi-part downloads must not be re-downloaded on P2.
 func TestMovedCoverNotRedownloadedWhenAllowMovedFilesEnabled(t *testing.T) {
+	t.Parallel()
 	var coverHits atomic.Int32
 	jpegBytes := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte("c"), 128)...)
 	mux := http.NewServeMux()
@@ -700,6 +710,7 @@ func TestMovedCoverNotRedownloadedWhenAllowMovedFilesEnabled(t *testing.T) {
 
 // Verify that oversized image responses are rejected before creating a .part file.
 func TestOversizedImageRejectedBeforeCreatingPartFile(t *testing.T) {
+	t.Parallel()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/media/huge.jpg", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/jpeg")
@@ -752,6 +763,7 @@ func TestOversizedImageRejectedBeforeCreatingPartFile(t *testing.T) {
 // executeUpgradeTask must propagate network pause exhaustion as paused(network)
 // (not failed) and preserve child attempt records on the parent task.
 func TestUpgradeNetworkExhaustionPausesAndRecordsAttempts(t *testing.T) {
+	t.Parallel()
 	var srvURL string
 	mux := http.NewServeMux()
 	mux.HandleFunc("/x/web-interface/wbi/view", func(w http.ResponseWriter, r *http.Request) {
@@ -841,6 +853,7 @@ func TestUpgradeNetworkExhaustionPausesAndRecordsAttempts(t *testing.T) {
 // while non-HTTPS, IP-literal, non-443, and local redirects stay blocked and fall
 // back cleanly to VideoURLs.
 func TestCacheDouyinOriginalAllowsPublicRedirectsAndRejectsUnsafeRedirects(t *testing.T) {
+	t.Parallel()
 	origMP4 := buildProgressiveWithoutElst(t, true, false, 32<<10)
 	transcodedMP4 := buildProgressiveWithoutElst(t, true, false, 0)
 
@@ -984,6 +997,7 @@ func TestCacheDouyinOriginalAllowsPublicRedirectsAndRejectsUnsafeRedirects(t *te
 // to a smaller transcoded VideoURLs stream, downloadRange must NOT carry over the
 // discarded stream's TotalBytes onto the fresh (offset==0) fallback stream.
 func TestOriginalURLsPartialChunkFailureFallsBackToSmallerVideoURLsWithoutPoisoning(t *testing.T) {
+	t.Parallel()
 	origMP4 := buildProgressiveWithoutElst(t, true, false, 48<<10)
 	transcodedMP4 := buildProgressiveWithoutElst(t, true, false, 0)
 	if len(origMP4) <= len(transcodedMP4) {
@@ -1091,6 +1105,7 @@ func TestOriginalURLsPartialChunkFailureFallsBackToSmallerVideoURLsWithoutPoison
 // with stale larger video.mp4 TotalBytes and no .part file on disk) must auto-heal
 // and complete cleanly upon Retry.
 func TestPrePoisonedDouyinTaskRetriesCleanlyWhenPartFileMissing(t *testing.T) {
+	t.Parallel()
 	transcodedMP4 := buildProgressiveWithoutElst(t, true, false, 0)
 
 	mux := http.NewServeMux()

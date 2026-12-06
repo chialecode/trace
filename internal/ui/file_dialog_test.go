@@ -20,6 +20,7 @@ func clickMust(t *testing.T, tt *ui.Tester, label string) {
 }
 
 func TestFileDialogPickersAllSixInputsSelectionCancelAndError(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -202,6 +203,7 @@ func TestFileDialogPickersAllSixInputsSelectionCancelAndError(t *testing.T) {
 }
 
 func TestFileDialogUnavailableSurfacesCalmError(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -221,6 +223,7 @@ func TestFileDialogUnavailableSurfacesCalmError(t *testing.T) {
 }
 
 func TestFileDialogRunsOffUIThreadAndDropsStaleResults(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -326,6 +329,7 @@ func TestFileDialogRunsOffUIThreadAndDropsStaleResults(t *testing.T) {
 }
 
 func TestFileDialogPickersResponsiveLayoutNoOverflow(t *testing.T) {
+	t.Parallel()
 	widths := []int{1280, 1000, 720}
 	const height = 860
 	longPath := `C:\Users\demo\Documents\very\long\nested\archive\directory\trace-subscriptions.json`

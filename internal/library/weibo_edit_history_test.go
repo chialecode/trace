@@ -7,6 +7,7 @@ import (
 )
 
 func TestItemEditHistory_SanitizePortableVisitAndKeepListed(t *testing.T) {
+	t.Parallel()
 	meta := ItemMetadata{
 		Version:   1,
 		ID:        "5001002003004005",
@@ -124,6 +125,7 @@ func TestItemEditHistory_SanitizePortableVisitAndKeepListed(t *testing.T) {
 }
 
 func TestItemEditHistory_MergeAndClone(t *testing.T) {
+	t.Parallel()
 	local := ItemMetadata{
 		Version:   1,
 		ID:        "5001002003004005",

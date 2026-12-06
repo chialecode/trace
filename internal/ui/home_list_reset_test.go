@@ -13,6 +13,7 @@ import (
 // so the frame finishes instead of dereferencing a cleared one (dev crash
 // 2026-11-18 in ui.listInput).
 func TestHomeAvatarClickInSubscriptionFeedDoesNotCrash(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 12)

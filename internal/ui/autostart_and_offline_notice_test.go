@@ -54,6 +54,7 @@ func newAutostartTestApp(t *testing.T, channel, mode, targetGOOS, version string
 }
 
 func TestSettingsGeneralAutostartToggleErrorAndResponsiveLayout(t *testing.T) {
+	t.Parallel()
 	reg := service.NewMemoryAutostartRegistry()
 	devVal := appdirs.AutostartValueNameForChannel("dev")
 	stableVal := appdirs.AutostartValueNameForChannel("stable")
@@ -148,6 +149,7 @@ func TestSettingsGeneralAutostartToggleErrorAndResponsiveLayout(t *testing.T) {
 }
 
 func TestSettingsGeneralAutostartUnsupportedFeedback(t *testing.T) {
+	t.Parallel()
 	reg := service.NewMemoryAutostartRegistry()
 	app, b, cleanup := newAutostartTestApp(t, "stable", "installed", "linux", "0.1.3", reg)
 	defer cleanup()
@@ -171,6 +173,7 @@ func TestSettingsGeneralAutostartUnsupportedFeedback(t *testing.T) {
 }
 
 func TestOfflineLiveNoticeFloatingStackLayoutPersistenceAndActions(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {

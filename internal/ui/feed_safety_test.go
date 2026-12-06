@@ -30,6 +30,7 @@ func (b *feedFaultBackend) FeedPage(req library.FeedPageRequest) (library.FeedPa
 }
 
 func TestHomePaginationFailureWaitsForExplicitRetry(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 140)
@@ -70,6 +71,7 @@ func TestHomePaginationFailureWaitsForExplicitRetry(t *testing.T) {
 // Reloading the newest posts after a read failure keeps the list and the
 // scroll position the user is looking at.
 func TestHomeLatestFailureKeepsVisiblePosition(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 100)
@@ -122,6 +124,7 @@ func (b *feedFaultBackend) LibraryStatistics() (library.Statistics, error) {
 }
 
 func TestHomeActorReadFailureKeepsMainTimelineAndSeenState(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 80)
@@ -144,6 +147,7 @@ func TestHomeActorReadFailureKeepsMainTimelineAndSeenState(t *testing.T) {
 // Within a session, leaving one person's posts returns to the same place in
 // the main timeline.
 func TestHomeActorReturnRestoresRowAndPixelOffset(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 110)
@@ -172,6 +176,7 @@ func TestHomeActorReturnRestoresRowAndPixelOffset(t *testing.T) {
 }
 
 func TestHomePersistenceFailuresAreVisibleAndKeepOldState(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 80)
@@ -200,6 +205,7 @@ func TestHomePersistenceFailuresAreVisibleAndKeepOldState(t *testing.T) {
 }
 
 func TestHomeStatisticsReadsAreIndependentOfRedraws(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 80)

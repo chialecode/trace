@@ -30,6 +30,7 @@ func sha256HexBytes(data []byte) string {
 }
 
 func TestEffectiveForceOverwriteManualOnlyContract(t *testing.T) {
+	t.Parallel()
 	ctx := WithForceOverwrite(context.Background())
 	if !ForceOverwriteFromContext(ctx) {
 		t.Fatal("ForceOverwriteFromContext should be true")
@@ -55,6 +56,7 @@ func TestEffectiveForceOverwriteManualOnlyContract(t *testing.T) {
 }
 
 func TestBackfillWeiboNoWMCompanionsDirectCDNAndRateLimitStop(t *testing.T) {
+	t.Parallel()
 	orig1 := makeWatermarkTestJPEG(t, 48, 36, color.RGBA{R: 200, G: 60, B: 40, A: 255})
 	nowm1 := makeWatermarkTestJPEG(t, 32, 24, color.RGBA{R: 30, G: 130, B: 210, A: 255})
 	orig2 := makeWatermarkTestJPEG(t, 40, 30, color.RGBA{R: 60, G: 180, B: 80, A: 255})
@@ -246,6 +248,7 @@ func TestBackfillWeiboNoWMCompanionsDirectCDNAndRateLimitStop(t *testing.T) {
 }
 
 func TestForceOverwriteAcrossSitesAndDegradedRefusal(t *testing.T) {
+	t.Parallel()
 	v1Img := makeWatermarkTestJPEG(t, 40, 30, color.RGBA{R: 210, G: 40, B: 40, A: 255})
 	v1NoWM := makeWatermarkTestJPEG(t, 28, 21, color.RGBA{R: 180, G: 80, B: 20, A: 255})
 	v2Img := makeWatermarkTestJPEG(t, 44, 34, color.RGBA{R: 30, G: 160, B: 220, A: 255})
@@ -524,6 +527,7 @@ func TestForceOverwriteAcrossSitesAndDegradedRefusal(t *testing.T) {
 }
 
 func TestForceOverwriteBilibiliVideoAndDegradedRefusal(t *testing.T) {
+	t.Parallel()
 	v1Bytes, err := BuildSyntheticVideoM4S(60, 30)
 	if err != nil {
 		t.Fatal(err)
@@ -730,6 +734,7 @@ func TestForceOverwriteBilibiliVideoAndDegradedRefusal(t *testing.T) {
 }
 
 func TestBackfillWeiboMultiSlotMidAbortNoOrphanAndRetrySucceeds(t *testing.T) {
+	t.Parallel()
 	orig1 := makeWatermarkTestJPEG(t, 44, 34, color.RGBA{R: 200, G: 60, B: 40, A: 255})
 	orig2 := makeWatermarkTestJPEG(t, 40, 30, color.RGBA{R: 60, G: 180, B: 80, A: 255})
 	nowm1 := makeWatermarkTestJPEG(t, 30, 22, color.RGBA{R: 30, G: 130, B: 210, A: 255})

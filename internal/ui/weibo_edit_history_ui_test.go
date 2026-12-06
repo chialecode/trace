@@ -31,6 +31,7 @@ func (s *weiboEditHistoryStub) WeiboPostEditHistory(_ context.Context, _ string)
 }
 
 func TestWeiboOnlineEditHistory_ExpandLoadAndFallback(t *testing.T) {
+	t.Parallel()
 	app, baseStub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 
@@ -168,6 +169,7 @@ func TestWeiboOnlineEditHistory_ExpandLoadAndFallback(t *testing.T) {
 }
 
 func TestWeiboOfflineEditHistory_ZeroNetworkAndResponsiveWidths(t *testing.T) {
+	t.Parallel()
 	app, baseStub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 

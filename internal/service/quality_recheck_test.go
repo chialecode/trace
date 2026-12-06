@@ -28,6 +28,7 @@ import (
 )
 
 func TestDelayedQualityRecheckWindowEligibilityAndFullCacheCoordination(t *testing.T) {
+	t.Parallel()
 	pubAt := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	pubTs := pubAt.Unix()
 
@@ -291,6 +292,7 @@ func TestDelayedQualityRecheckWindowEligibilityAndFullCacheCoordination(t *testi
 }
 
 func TestDelayedQualityRecheckE2EUpgradeNoOpAndDegradedProtection(t *testing.T) {
+	t.Parallel()
 	// Published 20 days ago, cached 1h after publish (covers Bilibili >14d ceiling trap too!).
 	pubAt := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	nowStart := pubAt.Add(20 * 24 * time.Hour)
@@ -678,6 +680,7 @@ func TestDelayedQualityRecheckE2EUpgradeNoOpAndDegradedProtection(t *testing.T) 
 }
 
 func TestDelayedQualityRecheckSettingToggleDisablesAndPauses(t *testing.T) {
+	t.Parallel()
 	pubAt := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	clock := newFakeQueueClock(pubAt.Add(48 * time.Hour))
 	loc := testLocations(t)
@@ -777,6 +780,7 @@ func TestDelayedQualityRecheckSettingToggleDisablesAndPauses(t *testing.T) {
 }
 
 func TestDelayedQualityRecheckQuotaBackoffAndSubscribedTimelineReuse(t *testing.T) {
+	t.Parallel()
 	pubAt := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
 	nowStart := pubAt.Add(48 * time.Hour)
 	clock := newFakeQueueClock(nowStart)
@@ -1052,6 +1056,7 @@ func TestDelayedQualityRecheckQuotaBackoffAndSubscribedTimelineReuse(t *testing.
 }
 
 func TestStockQualityRecheckSelfHealSelectionMarkerAndRestartResume(t *testing.T) {
+	t.Parallel()
 	pubAt := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 	nowStart := pubAt.Add(15 * 24 * time.Hour)
 	clock := newFakeQueueClock(nowStart)
@@ -1452,6 +1457,7 @@ func TestStockQualityRecheckSelfHealSelectionMarkerAndRestartResume(t *testing.T
 }
 
 func TestDelayedQualityRecheckBilibiliPre72hProbedAtGuard(t *testing.T) {
+	t.Parallel()
 	pubAt := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 	nowStart := pubAt.Add(20 * 24 * time.Hour)
 	clock := newFakeQueueClock(nowStart)
@@ -1785,6 +1791,7 @@ func TestDelayedQualityRecheckBilibiliPre72hProbedAtGuard(t *testing.T) {
 }
 
 func TestDelayedQualityRecheckTier1FallbackWeiboRetweetXAndBiliDyn(t *testing.T) {
+	t.Parallel()
 	pubAt := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	nowStart := pubAt.Add(5 * 24 * time.Hour)
 	clock := newFakeQueueClock(nowStart)
@@ -2281,6 +2288,7 @@ func TestDelayedQualityRecheckTier1FallbackWeiboRetweetXAndBiliDyn(t *testing.T)
 }
 
 func TestDelayedQualityRecheckSettingDisabledPersistsAcrossRestartAndPauseForSite(t *testing.T) {
+	t.Parallel()
 	pubAt := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	clock := newFakeQueueClock(pubAt.Add(48 * time.Hour))
 	loc := testLocations(t)
@@ -2406,6 +2414,7 @@ func TestDelayedQualityRecheckSettingDisabledPersistsAcrossRestartAndPauseForSit
 }
 
 func TestDelayedQualityRecheckWeiboStandaloneVideoConflictHasFingerprint(t *testing.T) {
+	t.Parallel()
 	pubAt := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	clock := newFakeQueueClock(pubAt.Add(48 * time.Hour))
 	mp4Bytes := synthDouyinMP4WithDims(t, 720, 1280, 0)

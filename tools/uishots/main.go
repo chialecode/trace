@@ -203,7 +203,17 @@ func prepareCleanOutDir(outDir string) error {
 	return nil
 }
 
+type uiShotsOptions struct {
+	// pngScenes restricts PNG rasterization and encoding to the named scenes
+	// when non-nil; nil encodes PNGs for every scene (CLI default).
+	pngScenes map[string]bool
+}
+
 func runUIShots(outDir string) error {
+	return runUIShotsWithOptions(outDir, uiShotsOptions{})
+}
+
+func runUIShotsWithOptions(outDir string, opts uiShotsOptions) error {
 	defer ui.UseAccent("blue")
 
 	if err := prepareCleanOutDir(outDir); err != nil {
@@ -222,5 +232,5 @@ func runUIShots(outDir string) error {
 	env.seedRecentAndLive(app)
 	composeGuardPassed := verifyComposeGuard(app)
 	scenes := buildAllScenes(env, app)
-	return runScenesAndWriteReport(outDir, env, app, scenes, composeGuardPassed)
+	return runScenesAndWriteReport(outDir, env, app, scenes, composeGuardPassed, opts)
 }

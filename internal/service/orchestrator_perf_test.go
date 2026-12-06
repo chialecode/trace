@@ -49,6 +49,7 @@ func seedWeiboCookieCred(t *testing.T, b *Backend) {
 }
 
 func TestOrchestratorSkippedPageCooldownStopsXSpinStorm(t *testing.T) {
+	t.Parallel()
 	clk := newFakeQueueClock(time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC))
 	b, err := NewBackend(Options{
 		Locations:        testLocations(t),
@@ -130,6 +131,7 @@ func TestOrchestratorSkippedPageCooldownStopsXSpinStorm(t *testing.T) {
 }
 
 func TestOrchestratorZeroAPIDecoupledFromLongRestAndAPILongRestWorks(t *testing.T) {
+	t.Parallel()
 	clk := newFakeQueueClock(time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC))
 	b, err := NewBackend(Options{
 		Locations:        testLocations(t),
@@ -229,6 +231,7 @@ func TestOrchestratorZeroAPIDecoupledFromLongRestAndAPILongRestWorks(t *testing.
 }
 
 func TestOrchestratorExplicitResetNoStackedCoolAndLocalRateLimitNoSiteEscalation(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 	clk := newFakeQueueClock(now)
 	b, err := NewBackend(Options{
@@ -307,6 +310,7 @@ func TestOrchestratorExplicitResetNoStackedCoolAndLocalRateLimitNoSiteEscalation
 }
 
 func TestOrchestratorBackfillDeprioritizedAndTwoStrikeRiskControlSelfPause(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 	clk := newFakeQueueClock(now)
 
@@ -417,6 +421,7 @@ func TestOrchestratorBackfillDeprioritizedAndTwoStrikeRiskControlSelfPause(t *te
 }
 
 func TestOrchestratorTierC1SubscribedTimelineBackfillDouyin(t *testing.T) {
+	t.Parallel()
 	clk := newFakeQueueClock(time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC))
 	subSecUID := "MS4wLjABAAAA_sub_tierc1_01"
 
@@ -523,6 +528,7 @@ func TestOrchestratorTierC1SubscribedTimelineBackfillDouyin(t *testing.T) {
 }
 
 func TestOrchestratorWeiboPartialHitRetentionCacheCapacityPreviewH2AndLiveStopBreak(t *testing.T) {
+	t.Parallel()
 	var dyLiveCalls atomic.Int32
 	dySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		dyLiveCalls.Add(1)
@@ -621,6 +627,7 @@ func TestOrchestratorWeiboPartialHitRetentionCacheCapacityPreviewH2AndLiveStopBr
 }
 
 func TestXProfileCacheBypassedDuringSiteBackoffAndClearedOnStop(t *testing.T) {
+	t.Parallel()
 	h := newXServiceTestHarness(t, nil)
 	ctx := context.Background()
 	if _, err := h.backend.LoginWithCookie(ctx, string(site.X), synthXValidCookie, ""); err != nil {
@@ -702,6 +709,7 @@ func TestXProfileCacheBypassedDuringSiteBackoffAndClearedOnStop(t *testing.T) {
 }
 
 func TestSiteBackfillTierC1BoundedByMinPubTsAndZeroMatchCap(t *testing.T) {
+	t.Parallel()
 	t.Run("stops_immediately_when_page_older_than_min_pending_pub_ts_minus_24h", func(t *testing.T) {
 		clk := newFakeQueueClock(time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC))
 		subSecUID := "MS4wLjABAAAA_cutoff_uid_01"
@@ -913,6 +921,7 @@ func TestSiteBackfillTierC1BoundedByMinPubTsAndZeroMatchCap(t *testing.T) {
 }
 
 func TestEnqueueBeforeWaitingBackfillPromotesNewTaskWithCooldown(t *testing.T) {
+	t.Parallel()
 	clk := newFakeQueueClock(time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC))
 	b, err := NewBackend(Options{
 		Locations:        testLocations(t),

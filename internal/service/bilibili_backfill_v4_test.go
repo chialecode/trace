@@ -66,6 +66,7 @@ func waitBackfillCompleteWithFakeClock(t *testing.T, b *Backend, clock *fakeQueu
 }
 
 func TestBilibiliOfflineZeroAPIAudioSidecarDefragBackfill(t *testing.T) {
+	t.Parallel()
 	nowStart := time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC)
 	clock := newFakeQueueClock(nowStart)
 
@@ -219,6 +220,7 @@ func TestBilibiliOfflineZeroAPIAudioSidecarDefragBackfill(t *testing.T) {
 }
 
 func TestBilibiliBackfillCooldownBypassForLegacyV3AndRespectGateCAtV4(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC()
 	loc := testLocations(t)
 	b, err := NewBackend(Options{
@@ -283,6 +285,7 @@ func TestBilibiliBackfillCooldownBypassForLegacyV3AndRespectGateCAtV4(t *testing
 }
 
 func TestBilibiliBackfillV4CoverAtSuffixUpgradeZeroPlayURL(t *testing.T) {
+	t.Parallel()
 	nowStart := time.Date(2026, 9, 11, 12, 0, 0, 0, time.UTC)
 	clock := newFakeQueueClock(nowStart)
 
@@ -442,6 +445,7 @@ func TestBilibiliBackfillV4CoverAtSuffixUpgradeZeroPlayURL(t *testing.T) {
 }
 
 func TestBilibiliBackfillV4DynamicAtSuffixRichTextPicsAndUGCSeasonNoFalseConflict(t *testing.T) {
+	t.Parallel()
 	nowStart := time.Date(2026, 9, 12, 12, 0, 0, 0, time.UTC)
 	clock := newFakeQueueClock(nowStart)
 
@@ -633,6 +637,7 @@ func TestBilibiliBackfillV4DynamicAtSuffixRichTextPicsAndUGCSeasonNoFalseConflic
 }
 
 func TestBackendCheckUpgradeKeysRespectsVideoQualityCapAndProbesAllParts(t *testing.T) {
+	t.Parallel()
 	var (
 		mu          sync.Mutex
 		probedCIDs  []int64
@@ -790,6 +795,7 @@ func TestBackendCheckUpgradeKeysRespectsVideoQualityCapAndProbesAllParts(t *test
 }
 
 func TestBilibiliFullCacheGateCDoesNotSkipRecentLegacyV3AndEnforcesV4Cooldown(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC)
 	clock := newFakeQueueClock(now)
 	loc := testLocations(t)

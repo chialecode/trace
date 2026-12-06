@@ -12,6 +12,7 @@ import (
 )
 
 func TestWeiboNoWatermarkCompanionLifecycleDeleteMergeArchiveRefresh(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(base, "library.db"))
 	if err != nil {

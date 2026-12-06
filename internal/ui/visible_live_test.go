@@ -38,6 +38,7 @@ func (b *visibleStatusBackend) LiveStatus(_ context.Context, ids []int64) ([]liv
 }
 
 func TestSubscriptionGridRefreshesOnlyVisibleAccountsAndCachesAttempts(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -91,6 +92,7 @@ func TestSubscriptionGridRefreshesOnlyVisibleAccountsAndCachesAttempts(t *testin
 }
 
 func TestSubscriptionGridStopsAutomaticLiveRefreshAfterRiskControl(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -115,6 +117,7 @@ func TestSubscriptionGridStopsAutomaticLiveRefreshAfterRiskControl(t *testing.T)
 }
 
 func TestUserLiveFailureIsVisibleOnlyOnItsCurrentPage(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -150,6 +153,7 @@ func (b failedSubscriptionListBackend) ListSubscriptions() ([]subscription.Subsc
 }
 
 func TestSubscriptionReadFailurePreservesViewAndShowsReason(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {

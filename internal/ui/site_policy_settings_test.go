@@ -11,6 +11,7 @@ import (
 )
 
 func TestNetworkSettingsSitePolicies(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -178,6 +179,7 @@ func TestNetworkSettingsSitePolicies(t *testing.T) {
 }
 
 func TestNetworkSettingsSitePoliciesResponsiveWidths(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {

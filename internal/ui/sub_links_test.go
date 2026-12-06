@@ -14,6 +14,7 @@ import (
 // dialog with strict URL validation and IME composition safety, and wraps
 // cleanly within narrow 720px viewports.
 func TestSubscriptionCustomLinksAddEditRemoveClickIMEAndNarrowLayout(t *testing.T) {
+	t.Parallel()
 	app, desk, cleanup := newTestUIApp(t)
 	defer cleanup()
 	rawBackend := app.backend.(*service.Backend)

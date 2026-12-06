@@ -18,6 +18,7 @@ import (
 )
 
 func TestDEC102PureDeletionAndPureAdditionClassificationAllSites(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	imgBytes := buildSynthJPEG(t, 40, 30)
 	for _, rel := range []string{"images/01.jpg", "images/02.jpg", "images/03.jpg", "P01.mp4", "P02.mp4", "P03.mp4"} {
@@ -197,6 +198,7 @@ func TestDEC102PureDeletionAndPureAdditionClassificationAllSites(t *testing.T) {
 }
 
 func TestDEC102WeiboWriterPreservesAuthorDeletedSlotAndCachesPureAddition(t *testing.T) {
+	t.Parallel()
 	imgA := buildSynthJPEG(t, 40, 30)
 	imgB := buildSynthJPEG(t, 44, 32)
 	imgC := buildSynthJPEG(t, 48, 36)
@@ -295,6 +297,7 @@ func TestDEC102WeiboWriterPreservesAuthorDeletedSlotAndCachesPureAddition(t *tes
 }
 
 func TestManagerRemoveConflictAndOrphanConflictTasks(t *testing.T) {
+	t.Parallel()
 	mgr, _, _, _, _ := setupDouyinDownloadTestEnv(t, http.NotFoundHandler(), 1)
 	now := time.Now().UTC().Format(time.RFC3339)
 	insert := func(tk Task) {
@@ -354,6 +357,7 @@ func TestManagerRemoveConflictAndOrphanConflictTasks(t *testing.T) {
 }
 
 func TestDEC102BilibiliVideoPureDeletionUpgradeAndSupplement(t *testing.T) {
+	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
 	if err != nil {
 		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
@@ -530,6 +534,7 @@ func TestDEC102BilibiliVideoPureDeletionUpgradeAndSupplement(t *testing.T) {
 }
 
 func TestDEC102BilibiliDynamicPureDeletionPreservesSlotOrder(t *testing.T) {
+	t.Parallel()
 	imgA := buildSynthJPEG(t, 40, 30)
 	imgB := buildSynthJPEG(t, 44, 32)
 	imgC := buildSynthJPEG(t, 48, 36)
@@ -611,6 +616,7 @@ func TestDEC102BilibiliDynamicPureDeletionPreservesSlotOrder(t *testing.T) {
 }
 
 func TestDEC102DouyinAndXWritersPureDeletionAndExplicitReplaceIsolation(t *testing.T) {
+	t.Parallel()
 	imgA := buildSynthJPEG(t, 40, 30)
 	imgB := buildSynthJPEG(t, 44, 32)
 	imgC := buildSynthJPEG(t, 48, 36)

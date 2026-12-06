@@ -3,6 +3,7 @@ package library
 import "testing"
 
 func TestComputeDotStateBilibiliPixelTierComparison(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		site      string

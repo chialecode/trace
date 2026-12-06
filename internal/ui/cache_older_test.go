@@ -60,6 +60,7 @@ func (s *cacheQueueMenuStub) EnqueueCacheQueue(_ context.Context, req service.Ca
 // when already queued), has no 10 / 20 / 50 count choices, enqueues without a
 // confirmation dialog, and is absent on private Douyin accounts.
 func TestUserPageCacheAllQueueEntry(t *testing.T) {
+	t.Parallel()
 	app, stub, _, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 	posted := make(chan func(), 32)
@@ -147,6 +148,7 @@ func TestUserPageCacheAllQueueEntry(t *testing.T) {
 // DEC-046 ⑧: 未缓存 hides cached posts of the loaded pages without asking
 // the site, and 全部 brings them back.
 func TestUserPageUncachedFilter(t *testing.T) {
+	t.Parallel()
 	app, stub, netCalls, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 	_, _ = stub.raw.ImportCookie(context.Background(), "SESSDATA=fixture; bili_jct=csrf; DedeUserID=12345", "")

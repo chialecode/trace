@@ -25,6 +25,7 @@ import (
 )
 
 func TestAudit1DouyinSiteBackfillRiskIsolatedFromSiteAndLiveBackoff(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 	clk := newFakeQueueClock(now)
 
@@ -162,6 +163,7 @@ func TestAudit1DouyinSiteBackfillRiskIsolatedFromSiteAndLiveBackoff(t *testing.T
 }
 
 func TestAudit1WeiboBackfillRiskIsolatedAndTwoStrikeSelfPause(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 2, 13, 0, 0, 0, time.UTC)
 	clk := newFakeQueueClock(now)
 
@@ -237,6 +239,7 @@ func TestAudit1WeiboBackfillRiskIsolatedAndTwoStrikeSelfPause(t *testing.T) {
 }
 
 func TestAudit4BilibiliLiveRequestsExemptFromHourlyQuota(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 2, 14, 0, 0, 0, time.UTC)
 	var liveHits atomic.Int32
 	biliSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -314,6 +317,7 @@ func TestAudit4BilibiliLiveRequestsExemptFromHourlyQuota(t *testing.T) {
 }
 
 func TestAudit5CacheQueuePagerNetworkTransientRetryAndReset(t *testing.T) {
+	t.Parallel()
 	t.Run("recovers after transient errors and resets retry counter on page success", func(t *testing.T) {
 		clk := newFakeQueueClock(time.Date(2026, 12, 2, 15, 0, 0, 0, time.UTC))
 		b, err := NewBackend(Options{
@@ -511,6 +515,7 @@ func TestAudit5CacheQueuePagerNetworkTransientRetryAndReset(t *testing.T) {
 }
 
 func TestAudit6XLocalRateLimitWakeAfterBlockedUntilAndBiliQuotaBatchRecovery(t *testing.T) {
+	t.Parallel()
 	t.Run("X local_rl wakes after BlockedUntil with zero bounce-back", func(t *testing.T) {
 		now := time.Date(2026, 12, 2, 18, 0, 0, 0, time.UTC)
 		clk := newFakeQueueClock(now)

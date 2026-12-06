@@ -28,6 +28,7 @@ func minimalDec089PNGBytes() []byte {
 }
 
 func TestWeiboOptionalNoWMCompanion418DoesNotTripBackoffOrFailPrimary(t *testing.T) {
+	t.Parallel()
 	var primaryHits atomic.Int32
 	var nowmHits atomic.Int32
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -93,6 +94,7 @@ func TestWeiboOptionalNoWMCompanion418DoesNotTripBackoffOrFailPrimary(t *testing
 }
 
 func TestDownloadManualProbeBypassAndBatchCap(t *testing.T) {
+	t.Parallel()
 	var cdnHits atomic.Int32
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cdnHits.Add(1)
@@ -225,6 +227,7 @@ func TestDownloadManualProbeBypassAndBatchCap(t *testing.T) {
 }
 
 func TestManualTasksDuringBackoffRespectSingleProbeCapAndNotifyFailure(t *testing.T) {
+	t.Parallel()
 	var inFlight atomic.Int32
 	var maxInFlight atomic.Int32
 	var cdnMode atomic.Value
