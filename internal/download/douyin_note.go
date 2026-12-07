@@ -824,15 +824,16 @@ func (m *Manager) cacheDouyinNotePageVideoGuarded(
 			fallbackLPW, fallbackLPH = reusableLP.Width, reusableLP.Height
 		}
 		vi := &library.DouyinVideoInfo{
-			MediaID:     cleanPageMediaID,
-			File:        copied.Path,
-			Gear:        page.Gear,
-			QualityName: page.QualityName,
-			Codec:       page.Codec,
-			Width:       firstPositiveInt(copied.Width, fallbackLPW, vidW),
-			Height:      firstPositiveInt(copied.Height, fallbackLPH, vidH),
-			FPS:         page.FPS,
-			Bitrate:     page.Bitrate,
+			MediaID:      cleanPageMediaID,
+			File:         copied.Path,
+			Gear:         page.Gear,
+			QualityName:  page.QualityName,
+			Codec:        page.Codec,
+			DynamicRange: page.DynamicRange,
+			Width:        firstPositiveInt(copied.Width, fallbackLPW, vidW),
+			Height:       firstPositiveInt(copied.Height, fallbackLPH, vidH),
+			FPS:          page.FPS,
+			Bitrate:      page.Bitrate,
 		}
 		if origFailReason != "" {
 			applyDouyinOriginalUnavailable(vi, nil, origFailReason, m.nowUTC())
@@ -867,15 +868,16 @@ func (m *Manager) cacheDouyinNotePageVideoGuarded(
 						vi = &vcp
 					} else {
 						vi = &library.DouyinVideoInfo{
-							MediaID:     cleanPageMediaID,
-							File:        relPath,
-							Gear:        page.Gear,
-							QualityName: page.QualityName,
-							Codec:       page.Codec,
-							Width:       firstPositiveInt(cp.Width, vidW),
-							Height:      firstPositiveInt(cp.Height, vidH),
-							FPS:         page.FPS,
-							Bitrate:     page.Bitrate,
+							MediaID:      cleanPageMediaID,
+							File:         relPath,
+							Gear:         page.Gear,
+							QualityName:  page.QualityName,
+							Codec:        page.Codec,
+							DynamicRange: page.DynamicRange,
+							Width:        firstPositiveInt(cp.Width, vidW),
+							Height:       firstPositiveInt(cp.Height, vidH),
+							FPS:          page.FPS,
+							Bitrate:      page.Bitrate,
 						}
 					}
 					return &cp, vi, nil
@@ -950,14 +952,16 @@ func (m *Manager) cacheDouyinNotePageVideoGuarded(
 			Duration: dur,
 		}
 		vi := &library.DouyinVideoInfo{
-			MediaID:     cleanPageMediaID,
-			File:        relPath,
-			Gear:        douyinOriginalGear,
-			QualityName: douyinOriginalQuality,
-			Codec:       firstNonEmptyStr(summaryPrimaryVideoCodec(origSummary), page.Codec),
-			Width:       w,
-			Height:      h,
-			Bitrate:     br,
+			MediaID:      cleanPageMediaID,
+			File:         relPath,
+			Gear:         douyinOriginalGear,
+			QualityName:  douyinOriginalQuality,
+			Codec:        firstNonEmptyStr(summaryPrimaryVideoCodec(origSummary), page.Codec),
+			DynamicRange: page.DynamicRange,
+			Width:        w,
+			Height:       h,
+			FPS:          origSummary.FPS,
+			Bitrate:      br,
 		}
 		m.setFileProgress(t, role, relPath, "completed", origSummary.FileBytes, origSummary.FileBytes, 0)
 		return mf, vi, nil
@@ -1001,15 +1005,16 @@ func (m *Manager) cacheDouyinNotePageVideoGuarded(
 	}
 
 	vi := &library.DouyinVideoInfo{
-		MediaID:     cleanPageMediaID,
-		File:        media.Path,
-		Gear:        page.Gear,
-		QualityName: page.QualityName,
-		Codec:       page.Codec,
-		Width:       firstPositiveInt(media.Width, vidW),
-		Height:      firstPositiveInt(media.Height, vidH),
-		FPS:         page.FPS,
-		Bitrate:     page.Bitrate,
+		MediaID:      cleanPageMediaID,
+		File:         media.Path,
+		Gear:         page.Gear,
+		QualityName:  page.QualityName,
+		Codec:        page.Codec,
+		DynamicRange: page.DynamicRange,
+		Width:        firstPositiveInt(media.Width, vidW),
+		Height:       firstPositiveInt(media.Height, vidH),
+		FPS:          page.FPS,
+		Bitrate:      page.Bitrate,
 	}
 	if originalFailReason != "" {
 		applyDouyinOriginalUnavailable(vi, reusableLP.VideoInfo, originalFailReason, m.nowUTC())

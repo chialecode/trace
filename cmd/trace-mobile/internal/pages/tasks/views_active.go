@@ -712,7 +712,13 @@ func (p *Page) renderDownloadDetailView(c *ui.Context, h pagekit.Host, r *ui.Rou
 							ui.Text(c, "原因："+summary).FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(errCol)
 						}
 						for idx, line := range details {
-							ui.Text(c.Key(idx), line).FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted)
+							renderMobileTaskReasonDetailLine(c.Key(idx), line, idx)
+						}
+						if isDegraded && isMobileLegacyBareDegradedQualityMessage(summary, details) {
+							ui.Box(c).Label("旧版降级记录提示").FillWidth().Padding(4, 0, 0, 0).ClipX().Children(func() {
+								ui.Text(c, "该任务记录生成于旧版本，未保存当时的源站参数；可点击「重试」重新检查以查看完整的本地与源站参数对比。").
+									FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted)
+							})
 						}
 					} else if isPaused && pauseReasonLabel(task.PauseReason) != "" {
 						ui.Text(c, "原因："+pauseReasonLabel(task.PauseReason)).FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorWarnText)
@@ -913,4 +919,66 @@ func splitMobileTaskErrorDisplay(errKind, raw string) (summary string, details [
 		return "", nil
 	}
 	return lines[0], lines[1:]
+}
+
+func renderMobileTaskReasonDetailLine(c *ui.Context, line string, idx int) {
+	switch {
+	case strings.HasPrefix(line, "本地参数："):
+		ui.Box(c).
+			FillWidth().
+			Padding(1, 0, 1, 8).
+			BorderWidth(0, 0, 0, 2).
+			BorderColor(theme.ColorDotGreen).
+			ClipX().
+			Children(func() {
+				ui.Text(c, line).FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMain)
+			})
+	case strings.HasPrefix(line, "源站参数："):
+		ui.Box(c).
+			FillWidth().
+			Padding(1, 0, 1, 8).
+			BorderWidth(0, 0, 0, 2).
+			BorderColor(theme.ColorDotYellow).
+			ClipX().
+			Children(func() {
+				ui.Text(c, line).FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted)
+			})
+	case strings.HasPrefix(line, "· ") && !strings.HasPrefix(line, "· …"):
+		box := ui.Box(c).FillWidth().ClipX()
+		if idx > 0 {
+			box.Padding(4, 0, 0, 0)
+		}
+		box.Children(func() {
+			ui.Text(c, line).FontSize(12).FontWeight(600).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMain)
+		})
+	default:
+		ui.Text(c, line).FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted)
+	}
+}
+
+func isMobileLegacyBareDegradedQualityMessage(summary string, details []string) bool {
+	s := strings.TrimSpace(summary)
+	if s == "" {
+		return false
+	}
+	hasComparison := func(line string) bool {
+		if strings.HasPrefix(line, "本地参数：") || strings.HasPrefix(line, "源站参数：") {
+			return true
+		}
+		return strings.Contains(line, "本地 ") && strings.Contains(line, "源站 ")
+	}
+	if hasComparison(s) {
+		return false
+	}
+	for _, ln := range details {
+		if hasComparison(strings.TrimSpace(ln)) {
+			return false
+		}
+	}
+	for _, phrase := range []string{"低于本地", "不低于旧缓存", "仅剩 HLS", "降级为 HLS", "低于已缓存"} {
+		if strings.Contains(s, phrase) {
+			return true
+		}
+	}
+	return false
 }

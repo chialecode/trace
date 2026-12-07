@@ -2378,7 +2378,15 @@ func (m *Manager) stageSingleBilibiliPart(
 			plan.Video.Quality, plan.Video.Width, plan.Video.Height,
 			localPart.Video.Quality, localPart.Video.Width, localPart.Video.Height,
 		) < 0 {
-			reason := bilibiliPartDowngradeReason(page.Page, localPart.Video, plan.Video, localPart.Audio, 0, plan.Audio, true, false)
+			if parentTask != nil && plan.Available.DowngradeHint != "" && parentTask.QualityHint == "" {
+				parentTask.QualityHint = plan.Available.DowngradeHint
+			}
+			localPartBytes := findBilibiliPartLocalBytes(localMeta, localPart)
+			reason := bilibiliPartDowngradeReason(
+				page.Page, localPart.Video, localPart.Audio, localPartBytes,
+				plan.Mode, plan.Video, 0, plan.Audio,
+				true, false,
+			)
 			return library.VideoPartRecord{}, nil, wrapRemoteDegradedMsg(formatQualityDowngradesMessage([]qualityDowngradeReason{reason}, "已保留本地原文件"))
 		}
 	}
@@ -2449,6 +2457,7 @@ func (m *Manager) stageSingleBilibiliPart(
 			Width:       plan.Video.Width,
 			Height:      plan.Video.Height,
 			FrameRate:   plan.Video.FrameRate,
+			Bitrate:     int64(plan.Video.Bandwidth),
 		},
 		Available: availableRecord(plan),
 	}
@@ -2498,6 +2507,7 @@ func (m *Manager) stageSingleBilibiliPart(
 			Width:       chosenVideo.Width,
 			Height:      chosenVideo.Height,
 			FrameRate:   chosenVideo.FrameRate,
+			Bitrate:     int64(chosenVideo.Bandwidth),
 		}
 		var aPath string
 		if plan.Audio != nil {
@@ -3414,7 +3424,7 @@ func weiboVideoSpecDowngrades(
 	remoteBitrate int64,
 	remoteQuality, remoteGear, remoteDR string,
 ) bool {
-	_, ok := weiboVideoSpecDowngradeReason("视频", local, remoteW, remoteH, remoteFPS, remoteBitrate, remoteQuality, remoteGear, remoteDR)
+	_, ok := weiboVideoSpecDowngradeReason("视频", local, 0, remoteW, remoteH, remoteFPS, remoteBitrate, remoteQuality, remoteGear, "", remoteDR, 0)
 	return ok
 }
 
