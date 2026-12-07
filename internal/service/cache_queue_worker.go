@@ -1201,27 +1201,38 @@ func (m *cacheQueueManager) finishItemOutcomeLocked(entry *cacheQueueEntry, cach
 		}
 	}
 
-	// If the current page buffer is exhausted and there are no further pages, complete immediately.
-	if entry.rt.pageLoaded && entry.rt.pageIdx >= len(entry.rt.pageItems) && !entry.rt.pageNextHasMore {
-		entry.rec.Cursor = sanitizeQueueCursorForSite(site.ID(entry.rec.Site), entry.rt.pageNextCursor)
-		entry.rec.HasMore = false
-		entry.rec.ProcessedKeys = nil
-		if entry.rt.pageCompletionNote != "" {
-			entry.rec.Note = sanitizeQueueText(entry.rt.pageCompletionNote)
+	// If the current page buffer is exhausted and there are no further advanceable pages, complete immediately.
+	if entry.rt.pageLoaded && entry.rt.pageIdx >= len(entry.rt.pageItems) {
+		prevCursor := entry.rec.Cursor
+		cleanNext, canAdvance := canAdvanceQueuePageCursor(
+			site.ID(entry.rec.Site), entry.rec.List, prevCursor,
+			entry.rt.pageNextCursor, entry.rt.pageNextHasMore, entry.rt.pageFetchedFromAPI,
+		)
+		if !canAdvance {
+			if entry.rt.pageNextHasMore && m.b != nil {
+				m.b.logInfo(fmt.Sprintf("cache_queue.cursor_guard_stop site=%s id=%s reason=%s",
+					entry.rec.Site, entry.rec.ID, queueCursorGuardReason(prevCursor, entry.rt.pageNextCursor, cleanNext)))
+			}
+			entry.rec.Cursor = cleanNext
+			entry.rec.HasMore = false
+			entry.rec.ProcessedKeys = nil
+			if entry.rt.pageCompletionNote != "" {
+				entry.rec.Note = sanitizeQueueText(entry.rt.pageCompletionNote)
+			}
+			entry.rt.pageLoaded = false
+			entry.rt.pageItems = nil
+			entry.rt.pageIdx = 0
+			entry.rt.pageCompletionNote = ""
+			entry.rt.pageFetchedFromAPI = false
+			entry.rt.pageHadEnqueued = false
+			entry.rec.Status = CacheQueueCompleted
+			entry.rec.PauseReason = ""
+			entry.rec.StopReason = ""
+			entry.rec.NextRunAt = ""
+			entry.rec.UpdatedAt = nowStr
+			m.saveLoggedLocked("complete_item")
+			return entry.rec
 		}
-		entry.rt.pageLoaded = false
-		entry.rt.pageItems = nil
-		entry.rt.pageIdx = 0
-		entry.rt.pageCompletionNote = ""
-		entry.rt.pageFetchedFromAPI = false
-		entry.rt.pageHadEnqueued = false
-		entry.rec.Status = CacheQueueCompleted
-		entry.rec.PauseReason = ""
-		entry.rec.StopReason = ""
-		entry.rec.NextRunAt = ""
-		entry.rec.UpdatedAt = nowStr
-		m.saveLoggedLocked("complete_item")
-		return entry.rec
 	}
 
 	siteID := site.ID(entry.rec.Site)
@@ -1286,10 +1297,19 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 		entry.rt.pager = pager
 	}
 
-	// Exhausted current buffered page? Advance persistent cursor.
+	// Exhausted current buffered page? Advance persistent cursor (with empty/stalled guard).
 	if entry.rt.pageLoaded && entry.rt.pageIdx >= len(entry.rt.pageItems) {
-		entry.rec.Cursor = sanitizeQueueCursorForSite(siteID, entry.rt.pageNextCursor)
-		entry.rec.HasMore = entry.rt.pageNextHasMore
+		prevCursor := entry.rec.Cursor
+		cleanNext, canAdvance := canAdvanceQueuePageCursor(
+			siteID, entry.rec.List, prevCursor,
+			entry.rt.pageNextCursor, entry.rt.pageNextHasMore, entry.rt.pageFetchedFromAPI,
+		)
+		if entry.rt.pageNextHasMore && !canAdvance && m.b != nil {
+			m.b.logInfo(fmt.Sprintf("cache_queue.cursor_guard_stop site=%s id=%s reason=%s",
+				siteID, entry.rec.ID, queueCursorGuardReason(prevCursor, entry.rt.pageNextCursor, cleanNext)))
+		}
+		entry.rec.Cursor = cleanNext
+		entry.rec.HasMore = canAdvance
 		entry.rec.ProcessedKeys = nil
 		completionNote := entry.rt.pageCompletionNote
 		entry.rt.pageLoaded = false
@@ -1425,8 +1445,9 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 		}
 		entry.rt.pagerNetworkRetries = 0
 		if len(items) == 0 {
+			entry.rt.consecutiveEmptyPages++
 			cleanNext := sanitizeQueueCursorForSite(siteID, nextCursor)
-			if nextMore && cleanNext != "" && cleanNext != entry.rec.Cursor {
+			if nextMore && cleanNext != "" && cleanNext != entry.rec.Cursor && entry.rt.consecutiveEmptyPages <= maxConsecutiveEmptyQueuePages {
 				entry.rec.Cursor = cleanNext
 				entry.rec.HasMore = true
 				entry.rec.ProcessedKeys = nil
@@ -1435,11 +1456,22 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 				m.notifyState(rec)
 				return
 			}
+			note := stepMeta.completionNote
+			if entry.rt.consecutiveEmptyPages > maxConsecutiveEmptyQueuePages {
+				if m.b != nil {
+					m.b.logInfo(fmt.Sprintf("cache_queue.empty_page_cap site=%s id=%s pages=%d",
+						siteID, entry.rec.ID, entry.rt.consecutiveEmptyPages))
+				}
+				if note == "" {
+					note = "连续多页无可缓存条目，已自动停止翻页"
+				}
+			}
+			entry.rt.consecutiveEmptyPages = 0
 			entry.rec.Cursor = cleanNext
 			entry.rec.HasMore = false
 			entry.rec.ProcessedKeys = nil
-			if stepMeta.completionNote != "" {
-				entry.rec.Note = sanitizeQueueText(stepMeta.completionNote)
+			if note != "" {
+				entry.rec.Note = sanitizeQueueText(note)
 			}
 			entry.rec.Status = CacheQueueCompleted
 			entry.rec.PauseReason = ""
@@ -1452,6 +1484,7 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 			m.notifyState(rec)
 			return
 		}
+		entry.rt.consecutiveEmptyPages = 0
 		entry.rt.pageItems = items
 		entry.rt.pageIdx = 0
 		entry.rt.pageNextCursor = nextCursor
@@ -1728,11 +1761,15 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 
 	var notify *cacheQueueRecord
 	if entry.rt.pageLoaded && entry.rt.pageIdx >= len(entry.rt.pageItems) && entry.rt.pageNextHasMore && entry.rt.pageFetchedFromAPI && !entry.rt.pageHadEnqueued {
-		// Every item on this freshly fetched page was already cached or skipped.
-		// Advance cursor and insert a mandatory inter-page cooldown so rapid-fire
-		// pagination can never trip X's 50/15m UserTweets window or hammer any site.
-		entry.rec.Cursor = sanitizeQueueCursorForSite(siteID, entry.rt.pageNextCursor)
-		entry.rec.HasMore = entry.rt.pageNextHasMore
+		prevCursor := entry.rec.Cursor
+		rawNext := entry.rt.pageNextCursor
+		cleanNext, canAdvance := canAdvanceQueuePageCursor(
+			siteID, entry.rec.List, prevCursor,
+			rawNext, entry.rt.pageNextHasMore, entry.rt.pageFetchedFromAPI,
+		)
+		completionNote := entry.rt.pageCompletionNote
+		entry.rec.Cursor = cleanNext
+		entry.rec.HasMore = canAdvance
 		entry.rec.ProcessedKeys = nil
 		entry.rt.pageLoaded = false
 		entry.rt.pageItems = nil
@@ -1740,8 +1777,29 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 		entry.rt.pageCompletionNote = ""
 		entry.rt.pageFetchedFromAPI = false
 		entry.rt.pageHadEnqueued = false
-		rec := m.enterSkippedPageWaitLocked(entry, siteID, "本页条目均已处理，等待读取下一页")
-		notify = &rec
+		if !canAdvance {
+			if m.b != nil {
+				m.b.logInfo(fmt.Sprintf("cache_queue.cursor_guard_stop site=%s id=%s reason=%s",
+					siteID, entry.rec.ID, queueCursorGuardReason(prevCursor, rawNext, cleanNext)))
+			}
+			if completionNote != "" {
+				entry.rec.Note = sanitizeQueueText(completionNote)
+			}
+			entry.rec.Status = CacheQueueCompleted
+			entry.rec.PauseReason = ""
+			entry.rec.StopReason = ""
+			entry.rec.NextRunAt = ""
+			entry.rec.UpdatedAt = m.nowRFC3339()
+			m.saveLoggedLocked("complete_skipped_page_guard")
+			rec := entry.rec
+			notify = &rec
+		} else {
+			// Every item on this freshly fetched page was already cached or skipped.
+			// Advance cursor and insert a mandatory inter-page cooldown so rapid-fire
+			// pagination can never trip X's 50/15m UserTweets window or hammer any site.
+			rec := m.enterSkippedPageWaitLocked(entry, siteID, "本页条目均已处理，等待读取下一页")
+			notify = &rec
+		}
 	} else if skippedAny {
 		entry.rec.UpdatedAt = m.nowRFC3339()
 		m.saveLoggedLocked("skip_page")
@@ -1753,6 +1811,36 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 	if notify != nil {
 		m.notifyState(*notify)
 	}
+}
+
+func canAdvanceQueuePageCursor(siteID site.ID, list, prevCursor, nextCursor string, nextHasMore, pageFetchedFromAPI bool) (cleanNext string, canAdvance bool) {
+	cleanNext = sanitizeQueueCursorForSite(siteID, nextCursor)
+	if !nextHasMore {
+		return cleanNext, false
+	}
+	if cleanNext == "" {
+		if !pageFetchedFromAPI && siteID == site.Bilibili && list == "videos" && strings.TrimSpace(nextCursor) == "" && prevCursor == "" {
+			return "", true
+		}
+		return "", false
+	}
+	if prevCursor != "" && cleanNext == prevCursor {
+		return cleanNext, false
+	}
+	return cleanNext, true
+}
+
+func queueCursorGuardReason(prevCursor, rawNext, cleanNext string) string {
+	if cleanNext == "" {
+		if strings.TrimSpace(rawNext) != "" {
+			return "cursor_sanitized_empty"
+		}
+		return "cursor_empty"
+	}
+	if prevCursor != "" && cleanNext == prevCursor {
+		return "cursor_stalled"
+	}
+	return "no_more"
 }
 
 func (m *cacheQueueManager) enterSkippedPageWaitLocked(entry *cacheQueueEntry, siteID site.ID, reason string) cacheQueueRecord {

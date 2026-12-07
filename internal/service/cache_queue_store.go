@@ -33,6 +33,7 @@ const (
 	cacheQueueFileName             = "cache-queue.json"
 	cacheQueueSchemaVersion        = 3
 	maxCacheQueueRecentItems       = 30
+	maxConsecutiveEmptyQueuePages  = 20
 	CacheQueueListWeiboBackfill    = "weibo_backfill"
 	CacheQueueKindWeiboBackfill    = "weibo_backfill"
 	CacheQueueListSiteBackfill     = "site_backfill"
@@ -273,6 +274,7 @@ type cacheQueueRuntime struct {
 	lastItemZeroAPI          bool
 	manualProbeOnce          bool
 	pagerNetworkRetries      int
+	consecutiveEmptyPages    int
 	stepCancel               context.CancelFunc
 	backfillMatched          []backfillMatchedItem
 	siteBackfillMatched      []siteBackfillMatchedItem
@@ -310,10 +312,11 @@ type cacheQueueManager struct {
 }
 
 var (
-	queueFullURLPattern   = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
-	queueQueryTailPattern = regexp.MustCompile(`\?[A-Za-z0-9_.-]+=[^\s"'<>]*`)
-	queueSecretKVPattern  = regexp.MustCompile(`(?i)\b(?:` + secretKeyNamesPattern + `)["'\\]*\s*[=:][^\s;"'<>]*|\btrace-remote:\S+|\bbearer\s+\S+`)
-	xQueueCursorPattern   = regexp.MustCompile(`^[A-Za-z0-9+/|_.-]{1,512}={0,2}$`)
+	queueFullURLPattern        = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
+	queueQueryTailPattern      = regexp.MustCompile(`\?[A-Za-z0-9_.-]+=[^\s"'<>]*`)
+	queueSecretKVPattern       = regexp.MustCompile(`(?i)\b(?:` + secretKeyNamesPattern + `)["'\\]*\s*[=:][^\s;"'<>]*|\btrace-remote:\S+|\bbearer\s+\S+`)
+	xQueueCursorPattern        = regexp.MustCompile(`^[A-Za-z0-9+/_.-]+={0,2}(?:\|[A-Za-z0-9+/_.-]+={0,2})*$`)
+	xQueueBareSecretKeyPattern = regexp.MustCompile(`(?i)^(?:` + secretKeyNamesPattern + `)$`)
 )
 
 func newCacheQueueManager(b *Backend, path string, clock CacheQueueClock, rng CacheQueueRand, pacing *CacheQueuePacing) (*cacheQueueManager, string, error) {
@@ -456,17 +459,21 @@ func sanitizeQueueCursor(c string) string {
 }
 
 // sanitizeQueueCursorForSite validates site-specific cursors for cache-queue.json.
-// X GraphQL Bottom cursors may use Base64 ("+", "/", trailing "=") or pipe tokens,
-// so site.X accepts a strict printable token pattern while still rejecting URLs,
-// query strings, control characters, and credential key-value substrings.
+// X GraphQL Bottom cursors may use Base64 ("+", "/", trailing "=") or pipe-separated
+// Base64 tokens ("<b64>==|<tail>"). We enforce a strict structural token grammar so
+// valid Base64 endings like "/sub==", "-sid=", "+ct0=", "+alf=", "+kdt=" are preserved,
+// while URLs, whitespace, quotes, non-padding "key=value" parameters (e.g. "auth_token=SECRET"),
+// and bare secret key assignments (e.g. "auth_token=", "ct0=") are rejected.
 func sanitizeQueueCursorForSite(siteID site.ID, c string) string {
 	if siteID == site.X {
 		c = strings.TrimSpace(c)
-		if c == "" || strings.Contains(c, "://") || !xQueueCursorPattern.MatchString(c) {
+		if c == "" || len(c) > 512 || strings.Contains(c, "://") || !xQueueCursorPattern.MatchString(c) {
 			return ""
 		}
-		if queueSecretKVPattern.MatchString(c) {
-			return ""
+		for _, seg := range strings.Split(c, "|") {
+			if strings.HasSuffix(seg, "=") && xQueueBareSecretKeyPattern.MatchString(strings.TrimRight(seg, "=")) {
+				return ""
+			}
 		}
 		return c
 	}

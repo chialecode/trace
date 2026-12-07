@@ -84,6 +84,8 @@ func (b *Backend) EnqueueCacheQueue(ctx context.Context, req CacheQueueRequest) 
 		req.HasMore = true
 		req.CompletionNote = ""
 		loaded = nil
+	} else {
+		b.normalizeQueueInitialCursor(normSite, loaded, &req)
 	}
 	if strings.TrimSpace(req.AvatarURL) != "" {
 		b.rememberQueueAvatar(string(normSite), normUser, req.AvatarURL)

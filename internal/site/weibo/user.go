@@ -541,7 +541,8 @@ func (c *Client) GetUserPosts(ctx context.Context, req UserPostsRequest) (*UserP
 		posts = append(posts, *post)
 	}
 
-	hasMore := !bottomTipsVisible && nextSinceID != ""
+	reachedBottomTips := bottomTipsVisible || bottomTipsText != ""
+	hasMore := !reachedBottomTips && nextSinceID != ""
 	nextPage := 0
 	if hasMore {
 		nextPage = pageNum + 1
@@ -555,7 +556,7 @@ func (c *Client) GetUserPosts(ctx context.Context, req UserPostsRequest) (*UserP
 		Total:             total,
 		StatusVisible:     statusVisible,
 		HasMore:           hasMore,
-		BottomTipsVisible: bottomTipsVisible,
+		BottomTipsVisible: reachedBottomTips,
 		BottomTipsText:    bottomTipsText,
 		Author:            pageAuthor,
 	}, nil

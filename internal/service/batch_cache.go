@@ -229,6 +229,28 @@ func (b *Backend) buildQueueLoadedAndPager(siteID site.ID, list, normUser string
 	return loaded, pager, false, nil
 }
 
+// normalizeQueueInitialCursor guards against passing an incompatible feature=0
+// UI cursor (e.g. "2:<since_id>") into a feature=1 Weibo full-cache pager when
+// FullCacheUseFeatureOriginal is explicitly enabled. Retained UI Page 1 items
+// stay buffered and are deduplicated via seenKeys while API pagination restarts
+// cleanly at page=1 ("1:") so no originals between UI Page 1 and API Page 2 are dropped.
+func (b *Backend) normalizeQueueInitialCursor(normSite site.ID, loaded []queueCandidate, req *CacheQueueRequest) {
+	if normSite != site.Weibo || !b.weiboFullCacheUseFeatureOriginal() || req == nil {
+		return
+	}
+	if len(loaded) > 0 {
+		if req.HasMore {
+			req.Cursor = "1:"
+		} else {
+			req.Cursor = ""
+		}
+		return
+	}
+	if strings.TrimSpace(req.Cursor) != "" {
+		req.Cursor = ""
+	}
+}
+
 // buildQueuePager pages the queue's list; userName is the account's name,
 // recorded on co-creations cached for them.
 func (b *Backend) buildQueuePager(siteID site.ID, list, normUser, userName string) (queuePager, error) {
@@ -264,7 +286,8 @@ func (b *Backend) buildQueuePager(siteID site.ID, list, normUser, userName strin
 			return nil, &site.Error{Site: siteID, Kind: site.ErrKindBadRequest, Message: "用户 UID 无效"}
 		}
 		return func(ctx context.Context, cursor string) ([]queueCandidate, string, bool, error) {
-			res, err := b.bili.UserDynamics(ctx, mid, cursor)
+			cleanCursor := strings.TrimSpace(cursor)
+			res, err := b.bili.UserDynamics(ctx, mid, cleanCursor)
 			if err != nil {
 				return nil, "", false, err
 			}
@@ -272,7 +295,9 @@ func (b *Backend) buildQueuePager(siteID site.ID, list, normUser, userName strin
 			for i := range res.Items {
 				out = append(out, b.dynamicQueueCandidate(res.Items[i]))
 			}
-			return out, res.Offset, res.HasMore && res.Offset != "", nil
+			nextOffset := strings.TrimSpace(res.Offset)
+			hasMore := res.HasMore && nextOffset != "" && nextOffset != cleanCursor
+			return out, nextOffset, hasMore, nil
 		}, nil
 
 	case siteID == site.Douyin:
@@ -280,10 +305,27 @@ func (b *Backend) buildQueuePager(siteID site.ID, list, normUser, userName strin
 		if secUID == "" {
 			return nil, &site.Error{Site: siteID, Kind: site.ErrKindBadRequest, Message: "抖音用户无效"}
 		}
+		consecutiveEmptyFollowups := 0
 		return func(ctx context.Context, cursor string) ([]queueCandidate, string, bool, error) {
-			res, details, err := b.douyinUserWorks(ctx, secUID, cursor, nil)
+			cleanCursor := strings.TrimSpace(cursor)
+			res, details, err := b.douyinUserWorks(ctx, secUID, cleanCursor, nil)
 			if err != nil {
 				return nil, "", false, err
+			}
+			// douyin.md §9.2 row 4 (matching douyin/adapter.go): allow at most 1 consecutive
+			// empty filtered page when has_more == 1 and max_cursor advances; escalate to
+			// ErrKindRiskControl on a 2nd consecutive empty page or stalled cursor.
+			if len(details) == 0 && res.EmptyFollowupSuggested {
+				nextCur := strings.TrimSpace(res.NextCursor)
+				if consecutiveEmptyFollowups == 0 && res.HasMore && nextCur != "" && nextCur != "0" && nextCur != cleanCursor {
+					consecutiveEmptyFollowups = 1
+					return nil, nextCur, true, nil
+				}
+				return nil, "", false, &site.Error{
+					Site:    site.Douyin,
+					Kind:    site.ErrKindRiskControl,
+					Message: "抖音连续两页返回空作品列表，已中止翻页",
+				}
 			}
 			if res.UncertainEmpty {
 				return nil, "", false, &site.Error{
@@ -292,11 +334,20 @@ func (b *Backend) buildQueuePager(siteID site.ID, list, normUser, userName strin
 					Message: firstNonEmpty(res.UncertainReason, "抖音返回空作品列表，可能被拦截或登录已失效"),
 				}
 			}
+			if len(details) == 0 && consecutiveEmptyFollowups > 0 {
+				return nil, "", false, &site.Error{
+					Site:    site.Douyin,
+					Kind:    site.ErrKindRiskControl,
+					Message: "抖音连续两页返回空作品列表，已中止翻页",
+				}
+			}
+			consecutiveEmptyFollowups = 0
 			out := make([]queueCandidate, 0, len(details))
 			for i := range details {
 				out = append(out, b.douyinDetailQueueCandidate(details[i], secUID, userName))
 			}
-			return out, res.NextCursor, res.HasMore && res.NextCursor != "", nil
+			nextCur := strings.TrimSpace(res.NextCursor)
+			return out, nextCur, res.HasMore && nextCur != "" && nextCur != cleanCursor, nil
 		}, nil
 
 	case siteID == site.Weibo:
@@ -340,7 +391,8 @@ func (b *Backend) buildQueuePager(siteID site.ID, list, normUser, userName strin
 					Message: firstNonEmpty(page.UncertainReason, "第 1 页暂无可见微博（可能为全私密、超出可见时间窗或账号受限），已停止该账号队列，不影响其他账号"),
 				}
 			}
-			if page.BottomTipsVisible {
+			reachedBottomTips := page.BottomTipsVisible || strings.TrimSpace(page.BottomTipsText) != ""
+			if reachedBottomTips {
 				setQueueStepCompletionNote(ctx, firstNonEmpty(page.BottomTipsText, "已到达博主设置的可见范围"))
 			}
 			out := make([]queueCandidate, 0, len(page.Posts))
@@ -348,7 +400,7 @@ func (b *Backend) buildQueuePager(siteID site.ID, list, normUser, userName strin
 				out = append(out, b.weiboPostQueueCandidate(page.Posts[i]))
 			}
 			nextCursor := ""
-			hasMore := page.HasMore && !page.BottomTipsVisible
+			hasMore := page.HasMore && !reachedBottomTips
 			if hasMore {
 				nextCursor = weibo.FormatCursor(page.NextPage, page.NextSinceID)
 				if nextCursor == "" {
