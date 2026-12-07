@@ -532,3 +532,96 @@ func TestMobilePartialWithoutLocalItemHidesAcceptAndConflictSheetOmitsRetry(t *t
 	}
 	pg.OnDisconnected()
 }
+
+func TestMobileDegradedBannerPrefixTrimAndDetailQualityBreakdown(t *testing.T) {
+	fullErr := mobileRemoteDegradedBoilerplatePrefix +
+		": 第 2 页实况视频等 2 项分辨率低于本地（如 第 2 页实况视频：本地 原画 1080×1920 → 源站 720P 720×1280），已保留本地原文件\n" +
+		"· 第 2 页实况视频（分辨率）：本地 原画 1080×1920 → 源站 720P 720×1280\n" +
+		"· 第 4 页实况视频（分辨率）：本地 原画 1920×1080 → 源站 720P 1280×720"
+
+	downloads := []companionapi.DownloadTaskDTO{
+		{
+			TaskID:       "dl-deg-detail",
+			Site:         "douyin",
+			Kind:         "dynamic",
+			TargetID:     "7690000011",
+			ItemKey:      "douyin:dynamic:7690000011",
+			Title:        "合成多页实况降级展示",
+			Status:       "failed",
+			ErrorKind:    "degraded",
+			ErrorMessage: fullErr,
+			HasLocalItem: true,
+		},
+	}
+	detailResp := companionapi.DownloadTaskDetailResponse{Task: downloads[0]}
+
+	cli, cleanup := startFakeCompanionServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == companionapi.PathTasksDownloads:
+			_ = json.NewEncoder(w).Encode(companionapi.DownloadTasksResponse{Items: downloads})
+		case r.Method == http.MethodGet && r.URL.Path == companionapi.DownloadTaskPath("dl-deg-detail"):
+			_ = json.NewEncoder(w).Encode(detailResp)
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}})
+		}
+	})
+	defer cleanup()
+
+	host := newFakeHost(cli)
+	pg := New()
+	pg.RefreshThrottle = 20 * time.Millisecond
+	viewFn := func(c *ui.Context) {
+		c.SetTheme(theme.TraceTheme())
+		pg.View(c, host)
+	}
+	tt := ui.NewTester(viewFn, 360, 900)
+
+	pg.OnConnected(host)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		host.drainUpdates()
+		tt.Frame()
+		if pg.downloadsLoaded {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Both Pending and Active compact banners trim redundant boilerplate prefix and show line 1 summary.
+	for _, seg := range []int{segPending, segActive} {
+		pg.activeSeg = seg
+		settleAnim(tt)
+		if tt.HasText(mobileRemoteDegradedBoilerplatePrefix) {
+			t.Fatalf("seg=%d compact banner must trim boilerplate prefix; texts=%v", seg, tt.Texts())
+		}
+		if !tt.HasText("第 2 页实况视频等 2 项分辨率低于本地") {
+			t.Fatalf("seg=%d compact banner missing concrete diff summary; texts=%v", seg, tt.Texts())
+		}
+		assertNoHorizontalOverflow(t, tt, 360)
+	}
+
+	// Detail page /download/{id} renders trimmed summary plus all multi-line per-slot breakdown lines cleanly.
+	pg.openDownloadDetail(host, "dl-deg-detail")
+	host.PushRoute("/download/dl-deg-detail")
+	detailDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(detailDeadline) {
+		host.drainUpdates()
+		tt.Frame()
+		if pg.detailResp != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	settleAnim(tt)
+	for _, want := range []string{
+		"原因：第 2 页实况视频等 2 项分辨率低于本地（如 第 2 页实况视频：本地 原画 1080×1920 → 源站 720P 720×1280），已保留本地原文件",
+		"· 第 2 页实况视频（分辨率）：本地 原画 1080×1920 → 源站 720P 720×1280",
+		"· 第 4 页实况视频（分辨率）：本地 原画 1920×1080 → 源站 720P 1280×720",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("mobile detail page missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+	assertNoHorizontalOverflow(t, tt, 360)
+	pg.OnDisconnected()
+}

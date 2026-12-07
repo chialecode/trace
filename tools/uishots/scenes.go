@@ -3249,7 +3249,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				app.TaskRemoveConfirmID = ""
 				app.TaskAcceptConfirmID = ""
 				app.TaskExcludeConfirmID = ""
-				app.ExpandedTaskID = ""
+				app.ExpandedTaskID = "task_demo_degraded"
 				app.PostMenuKey = ""
 				app.Tasks = []download.Task{
 					{
@@ -3261,8 +3261,8 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 						Title:           "示例源站降级保护任务（待处理汇总展示）",
 						Status:          "failed",
 						ErrorKind:       "degraded",
-						ErrorMessage:    "源站返回失效占位图，已拒绝覆盖本地完好缓存",
-						LastError:       "源站返回失效占位图，已拒绝覆盖本地完好缓存",
+						ErrorMessage:    "远端内容已失效、受限或降级，已拒绝覆盖本地缓存: 第 2 项视频等 2 项清晰度低于本地（如 第 2 项视频：本地 1920×1080 → 源站 1280×720），已保留本地原文件\n· 第 2 项视频（分辨率）：本地 1920×1080 → 源站 1280×720\n· 第 4 项视频（帧率）：本地 1920×1080 60fps → 源站 1920×1080 30fps",
+						LastError:       "远端内容已失效、受限或降级，已拒绝覆盖本地缓存: 第 2 项视频等 2 项清晰度低于本地（如 第 2 项视频：本地 1920×1080 → 源站 1280×720），已保留本地原文件\n· 第 2 项视频（分辨率）：本地 1920×1080 → 源站 1280×720\n· 第 4 项视频（帧率）：本地 1920×1080 60fps → 源站 1920×1080 30fps",
 						BytesDownloaded: 0,
 						TotalBytes:      0,
 						Progress:        0,
@@ -3289,6 +3289,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"任务本地已保留标记：task_demo_degraded",
 				"保留本地缓存：task_demo_degraded",
 				"查看本地：task_demo_degraded",
+				"任务原因详情：task_demo_degraded",
 			},
 			RequiredTexts: []string{
 				"失败下载（1）",
@@ -3297,6 +3298,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"全部保留本地（1）",
 				"批量重试（0）",
 				"本地缓存已保留",
+				"降级保护原因详情",
 			},
 			PanelRequiredLabels: []string{
 				"任务侧栏：进行中",

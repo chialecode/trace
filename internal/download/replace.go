@@ -2378,7 +2378,8 @@ func (m *Manager) stageSingleBilibiliPart(
 			plan.Video.Quality, plan.Video.Width, plan.Video.Height,
 			localPart.Video.Quality, localPart.Video.Width, localPart.Video.Height,
 		) < 0 {
-			return library.VideoPartRecord{}, nil, wrapRemoteDegradedMsg("源站返回画质低于本地已缓存版本")
+			reason := bilibiliPartDowngradeReason(page.Page, localPart.Video, plan.Video, localPart.Audio, 0, plan.Audio, true, false)
+			return library.VideoPartRecord{}, nil, wrapRemoteDegradedMsg(formatQualityDowngradesMessage([]qualityDowngradeReason{reason}, "已保留本地原文件"))
 		}
 	}
 
@@ -3413,84 +3414,13 @@ func weiboVideoSpecDowngrades(
 	remoteBitrate int64,
 	remoteQuality, remoteGear, remoteDR string,
 ) bool {
-	localPixels := int64(local.Width) * int64(local.Height)
-	remotePixels := int64(remoteW) * int64(remoteH)
-	if localPixels > 0 && remotePixels > 0 {
-		if remotePixels < localPixels {
-			return true
-		}
-		if remotePixels > localPixels {
-			return false
-		}
-	} else {
-		localTier := normalizedVideoResolutionTier(local.Width, local.Height, local.QualityName, local.Gear)
-		remoteTier := normalizedVideoResolutionTier(remoteW, remoteH, remoteQuality, remoteGear)
-		if localTier > 0 && remoteTier > 0 {
-			if remoteTier < localTier {
-				return true
-			}
-			if remoteTier > localTier {
-				return false
-			}
-		}
-	}
-	localDR := VideoDynamicRangeRank(local.DynamicRange, local.Gear, local.QualityName)
-	remoteDRRank := VideoDynamicRangeRank(remoteDR, remoteGear, remoteQuality)
-	if remoteDRRank > localDR {
-		return false
-	}
-	if remoteDRRank < localDR {
-		return true
-	}
-	if local.FPS > 0 && remoteFPS > 0 {
-		if remoteFPS > local.FPS {
-			return false
-		}
-		if remoteFPS < local.FPS {
-			return true
-		}
-	}
-	if local.Bitrate > 0 && remoteBitrate > 0 && remoteBitrate*100 < local.Bitrate*95 {
-		return true
-	}
-	return false
+	_, ok := weiboVideoSpecDowngradeReason("视频", local, remoteW, remoteH, remoteFPS, remoteBitrate, remoteQuality, remoteGear, remoteDR)
+	return ok
 }
 
 func singleVideoIsDowngraded(local library.ItemMetadata, plan WorkDownloadPlan) bool {
-	if !mediaIsValid(local, "video.mp4") || local.DouyinVideo == nil {
-		return false
-	}
-	local = withDerivedLocalMediaIDs(local)
-	dv := *local.DouyinVideo
-	// Only enforce stream downgrade when referring to the same underlying video identity.
-	lID := library.SingleVideoMediaID(local)
-	pID := library.SanitizeMediaToken(plan.MediaID)
-	if lID != "" && library.MediaIDsConflict(string(plan.Site), lID, pID, planSingleVideoRemoteURLs(plan)...) {
-		return false
-	}
-	if durationChangedSubstantively(local.Duration, plan.DurationSec) {
-		return false
-	}
-	localPixels := int64(dv.Width) * int64(dv.Height)
-	planPixels := int64(plan.Width) * int64(plan.Height)
-	isLocalOriginal := strings.EqualFold(dv.Gear, douyinOriginalGear) || strings.Contains(dv.QualityName, douyinOriginalQuality)
-	if plan.Site == site.Douyin && isLocalOriginal &&
-		len(plan.OriginalURLs) == 0 && !strings.EqualFold(plan.VideoGear, douyinOriginalGear) &&
-		!(localPixels > 0 && planPixels > localPixels) {
-		return true
-	}
-	if plan.Site == site.Weibo {
-		dv, _, _ = ProbeWeiboLocalVideoInfo(local.ItemDir, dv)
-		return weiboVideoSpecDowngrades(dv, plan.Width, plan.Height, plan.FPS, plan.Bitrate, plan.QualityName, plan.VideoGear, plan.DynamicRange)
-	}
-	if localPixels > 0 && planPixels > 0 && planPixels < localPixels {
-		return true
-	}
-	if plan.Site == site.X && dv.Bitrate > 0 && plan.Bitrate > 0 && plan.Bitrate < dv.Bitrate &&
-		(planPixels == 0 || planPixels <= localPixels) {
-		return true
-	}
-	return false
+	_, ok := singleVideoDowngradeReason(local, plan)
+	return ok
 }
 
 func videoPageDowngradesLocalInfo(siteID site.ID, local *library.DouyinVideoInfo, page PlannedNotePage) bool {
@@ -3498,69 +3428,25 @@ func videoPageDowngradesLocalInfo(siteID site.ID, local *library.DouyinVideoInfo
 }
 
 func videoPageDowngradesLocalInfoInDir(siteID site.ID, itemDir string, local *library.DouyinVideoInfo, page PlannedNotePage) bool {
-	if local == nil {
-		return false
+	isMotion := strings.EqualFold(page.Kind, "live_photo") || strings.EqualFold(page.Kind, "motion")
+	isGIF := strings.EqualFold(page.Kind, "gif") || strings.EqualFold(page.Kind, "animated_gif")
+	pageIdx := page.Index
+	if pageIdx <= 0 {
+		pageIdx = 1
 	}
-	dv := *local
-	pageW, pageH := page.effectiveVideoDims()
-	if siteID == site.Weibo {
-		dv, _, _ = ProbeWeiboLocalVideoInfo(itemDir, dv)
-		return weiboVideoSpecDowngrades(dv, pageW, pageH, page.FPS, page.Bitrate, page.QualityName, page.Gear, page.DynamicRange)
-	}
-	localPixels := int64(dv.Width) * int64(dv.Height)
-	pagePixels := int64(pageW) * int64(pageH)
-	isLocalOriginal := strings.EqualFold(dv.Gear, douyinOriginalGear) || strings.Contains(dv.QualityName, douyinOriginalQuality)
-	if siteID == site.Douyin && isLocalOriginal &&
-		len(page.OriginalURLs) == 0 && !strings.EqualFold(page.Gear, douyinOriginalGear) &&
-		!(localPixels > 0 && pagePixels > localPixels) {
-		return true
-	}
-	if localPixels > 0 && pagePixels > 0 && pagePixels < localPixels {
-		return true
-	}
-	if siteID == site.X && dv.Bitrate > 0 && page.Bitrate > 0 && page.Bitrate < dv.Bitrate &&
-		(pagePixels == 0 || pagePixels <= localPixels) {
-		return true
-	}
-	return false
+	_, ok := videoPageDowngradeReasonInDir(siteID, itemDir, local, page, pageIdx, isMotion, isGIF)
+	return ok
 }
 
 // checkWorkPlanDegradedVsLocal enforces Invariant #2 before any file download or
 // swap starts, even when mode == ConflictResolveUseRemote or ConflictResolveKeepBoth.
 func checkWorkPlanDegradedVsLocal(local library.ItemMetadata, plan WorkDownloadPlan) error {
-	if !localHasProtectedContent(local) {
-		return nil
+	hardErr, pageDowngrades := checkWorkPlanDegradedCandidates(local, plan, time.Now().UTC())
+	if hardErr != nil {
+		return hardErr
 	}
-	if localHasValidMedia(local) && !planHasAnyMediaURLs(plan) {
-		return wrapRemoteDegradedMsg("源站当前无可用媒体，已拒绝覆盖本地缓存")
-	}
-	if plan.Site == site.X && len(plan.Pages) == 0 && isXPlanHLSOnly(plan) && mediaIsValidOrLocallyModified(local, "video.mp4") {
-		return wrapRemoteDegradedMsg("源站当前仅剩 HLS 分段流，已保留本地 MP4")
-	}
-	if len(plan.Pages) == 0 && len(local.NotePages) == 0 && singleVideoIsDowngraded(local, plan) {
-		return wrapRemoteDegradedMsg("源站流清晰度低于本地已缓存版本，已保留本地原文件")
-	}
-	for i, p := range plan.Pages {
-		pageIdx := p.Index
-		if pageIdx <= 0 {
-			pageIdx = i + 1
-		}
-		lp, matched := findReusableLocalPage(local, plan, p, pageIdx, false)
-		if !matched {
-			continue
-		}
-		hasLocalVid := lp.Video != "" && mediaIsValidOrLocallyModified(local, lp.Video)
-		hasLocalMotion := lp.Motion != "" && mediaIsValidOrLocallyModified(local, lp.Motion)
-		if !hasLocalVid && !hasLocalMotion {
-			continue
-		}
-		if hasLocalVid && plan.Site == site.X && (p.HLSOnly || isXPageHLSOnly(p)) {
-			return wrapRemoteDegradedMsg("源站媒体降级为 HLS 分段流，已保留本地 MP4")
-		}
-		if lp.VideoInfo != nil && !durationChangedSubstantively(lp.Duration, p.DurationSec) &&
-			videoPageDowngradesLocalInfoInDir(plan.Site, local.ItemDir, lp.VideoInfo, p) {
-			return wrapRemoteDegradedMsg("源站流清晰度低于本地已缓存版本，已保留本地原文件")
-		}
+	if len(pageDowngrades) > 0 {
+		return formatQualityDowngradesFromCandidates(pageDowngrades)
 	}
 	return nil
 }
@@ -3627,9 +3513,34 @@ func extractPlanFocalShapeForFingerprint(plan WorkDownloadPlan, rawID string, pl
 }
 
 func classifyWorkPlanVsLocal(local library.ItemMetadata, plan WorkDownloadPlan, itemKey, rawID string, t *Task) (ConflictNotice, bool, error) {
+	mode := plan.ConflictResolution
+	src := ""
+	tForce := false
+	if t != nil {
+		if strings.TrimSpace(t.ConflictResolution) != "" {
+			mode = t.ConflictResolution
+		}
+		src = t.Source
+		tForce = t.ForceOverwrite
+	}
+	forceOverwrite := effectiveForceOverwrite(nil, src, tForce, plan.ForceOverwrite)
+	return classifyWorkPlanVsLocalWithMode(local, plan, itemKey, rawID, t, strings.TrimSpace(mode), forceOverwrite, settings.DownloadSettings{}, time.Now().UTC())
+}
+
+func classifyWorkPlanVsLocalWithMode(
+	local library.ItemMetadata,
+	plan WorkDownloadPlan,
+	itemKey, rawID string,
+	t *Task,
+	mode string,
+	forceOverwrite bool,
+	cfg settings.DownloadSettings,
+	now time.Time,
+) (ConflictNotice, bool, error) {
 	local = withDerivedLocalMediaIDs(local)
-	if err := checkWorkPlanDegradedVsLocal(local, plan); err != nil {
-		return ConflictNotice{}, false, err
+	hardErr, pageDowngrades := checkWorkPlanDegradedCandidates(local, plan, now)
+	if hardErr != nil {
+		return ConflictNotice{}, false, hardErr
 	}
 	if !localHasProtectedContent(local) {
 		return ConflictNotice{}, false, nil
@@ -3769,6 +3680,15 @@ func classifyWorkPlanVsLocal(local library.ItemMetadata, plan WorkDownloadPlan, 
 				reasonKind = ConflictReasonText
 				diffDesc = "源站记录了新的编辑版本"
 			}
+		}
+	}
+
+	if len(pageDowngrades) > 0 {
+		safeMultiPageReuse := strings.TrimSpace(mode) == "" && !forceOverwrite && reasonKind == "" &&
+			allPageDowngradesReusedUntouched(pageDowngrades) &&
+			multiPagePlanHasSafeWorkToDo(local, plan, cfg, now)
+		if !safeMultiPageReuse {
+			return ConflictNotice{}, false, formatQualityDowngradesFromCandidates(pageDowngrades)
 		}
 	}
 

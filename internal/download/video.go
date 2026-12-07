@@ -50,6 +50,7 @@ func videoVia(root, itemDir string, detail site.VideoDetail, t *Task) *library.I
 type partCacheOutcome struct {
 	upgraded            bool
 	partDegraded        bool
+	degradedReason      *qualityDowngradeReason
 	availableDowngraded bool
 }
 
@@ -363,10 +364,17 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 			old.Video.Quality, old.Video.Width, old.Video.Height,
 		)
 		if videoCmp < 0 || audioDowngraded {
+			reason := bilibiliPartDowngradeReason(localPage, old.Video, plan.Video, old.Audio, audioFloor, plan.Audio, videoCmp < 0, audioDowngraded)
 			if outcome != nil {
 				outcome.partDegraded = true
+				cp := reason
+				outcome.degradedReason = &cp
 			}
-			return wrapRemoteDegraded(&site.Error{Kind: site.ErrKindUnavailable, Message: "站点当前无法提供不低于旧缓存的画质与音质，旧文件已保留"})
+			return wrapRemoteDegraded(&site.Error{
+				Site:    site.Bilibili,
+				Kind:    site.ErrKindUnavailable,
+				Message: formatQualityDowngradesMessage([]qualityDowngradeReason{reason}, "旧文件已保留"),
+			})
 		}
 		videoUpgraded := !localExceedsCap && videoCmp > 0
 		if !videoUpgraded && (plan.Audio == nil || audioRank(plan.Audio.Quality) <= audioRank(old.Audio.Quality)) {
@@ -1428,6 +1436,7 @@ func (m *Manager) executeUpgradeTask(ctx context.Context, t *Task) error {
 		upgradedCount    int
 		anyPartDowngrade bool
 		firstDegradedErr error
+		degradedReasons  []qualityDowngradeReason
 	)
 	for i, part := range partsToUpgrade {
 		child := Task{Site: "bilibili", Kind: "video", TargetID: meta.RawID, CID: part.CID, Page: part.Page, Source: t.Source, ConflictResolution: mode, LinkedVideo: !meta.DirectCached, ProgressOwner: t, Attempts: t.Attempts}
@@ -1437,6 +1446,9 @@ func (m *Manager) executeUpgradeTask(ctx context.Context, t *Task) error {
 			t.Attempts = child.Attempts
 			if outcome.partDegraded && errors.Is(err, ErrRemoteDegradedRefused) {
 				anyPartDowngrade = true
+				if outcome.degradedReason != nil {
+					degradedReasons = append(degradedReasons, *outcome.degradedReason)
+				}
 				if firstDegradedErr == nil {
 					firstDegradedErr = err
 				}
@@ -1454,6 +1466,13 @@ func (m *Manager) executeUpgradeTask(ctx context.Context, t *Task) error {
 		if child.Status == "partial" {
 			t.Status = "partial"
 		}
+	}
+	if upgradedCount == 0 && len(degradedReasons) > 0 {
+		return wrapRemoteDegraded(&site.Error{
+			Site:    site.Bilibili,
+			Kind:    site.ErrKindUnavailable,
+			Message: formatQualityDowngradesMessage(degradedReasons, "旧文件已保留"),
+		})
 	}
 	if upgradedCount == 0 && firstDegradedErr != nil {
 		return firstDegradedErr

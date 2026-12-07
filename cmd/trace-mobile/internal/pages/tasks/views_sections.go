@@ -452,7 +452,8 @@ func (p *Page) renderPendingDownloadCard(c *ui.Context, h pagekit.Host, task com
 				h.PushRoute("/download/" + url.PathEscape(task.TaskID))
 			}
 
-			reason := firstNonEmpty(task.ErrorMessage, pauseReasonLabel(task.PauseReason))
+			rawReason := firstNonEmpty(task.ErrorMessage, pauseReasonLabel(task.PauseReason))
+			reason, _ := splitMobileTaskErrorDisplay(task.ErrorKind, rawReason)
 			if reason != "" {
 				reasonCol := theme.ColorError
 				if isDegraded || isPartial || isPaused {

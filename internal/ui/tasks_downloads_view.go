@@ -767,11 +767,8 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 					if task.QualityHint != "" {
 						ui.Text(c, "画质与音轨："+task.QualityHint).FontSize(12).FontWeight(600).TextColor(ColorInfoBlue).SingleLine()
 					}
-					lastErr := firstNonEmptyStrUI(task.LastError, task.ErrorMessage)
-					if lastErr == "" && isPaused && strings.TrimSpace(task.PauseReason) != "" && strings.TrimSpace(task.PauseReason) != "user" {
-						lastErr = taskPauseReasonText(task.PauseReason)
-					}
-					if lastErr != "" {
+					bannerErr, _ := formatTaskErrorDisplayUI(task, isPaused)
+					if bannerErr != "" {
 						bannerBg := ColorErrorBg
 						bannerIconCol := ColorError
 						bannerTextCol := ColorError
@@ -782,9 +779,9 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 						}
 						ui.Row(c).FillWidth().Padding(6, 10).Radius(8).Background(bannerBg).AlignItems(ui.Center).Gap(6).ClipX().Children(func() {
 							DrawIcon(c, "alert-circle", 14, bannerIconCol, 1.8)
-							errLine := "原因：" + lastErr
+							errLine := "原因：" + bannerErr
 							if task.ErrorKind != "" {
-								errLine = fmt.Sprintf("原因 [%s]：%s", task.ErrorKind, lastErr)
+								errLine = fmt.Sprintf("原因 [%s]：%s", task.ErrorKind, bannerErr)
 							}
 							ui.Text(c, errLine).
 								FontSize(12).TextColor(bannerTextCol).MaxLines(2).Grow(1).Shrink(1)
@@ -1070,6 +1067,31 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 		})
 }
 
+func formatTaskErrorDisplayUI(task download.Task, isPaused bool) (summary string, details []string) {
+	raw := firstNonEmptyStrUI(task.LastError, task.ErrorMessage)
+	if raw == "" && isPaused && strings.TrimSpace(task.PauseReason) != "" && strings.TrimSpace(task.PauseReason) != "user" {
+		raw = taskPauseReasonText(task.PauseReason)
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	if download.IsDegradedTask(task) || strings.EqualFold(strings.TrimSpace(task.ErrorKind), "degraded") {
+		return download.TrimRemoteDegradedPrefix(raw)
+	}
+	rawLines := strings.Split(raw, "\n")
+	lines := make([]string, 0, len(rawLines))
+	for _, ln := range rawLines {
+		if trimmed := strings.TrimSpace(ln); trimmed != "" {
+			lines = append(lines, trimmed)
+		}
+	}
+	if len(lines) == 0 {
+		return "", nil
+	}
+	return lines[0], lines[1:]
+}
+
 func (a *App) renderDownloadTaskDetail(c *ui.Context, task download.Task, localMeta library.ItemMetadata, hasLocal bool) {
 	detail, ok := a.lookupTaskDetailCached(task)
 	files := task.Files
@@ -1082,6 +1104,8 @@ func (a *App) renderDownloadTaskDetail(c *ui.Context, task download.Task, localM
 			attempts = detail.Attempts
 		}
 	}
+	isPaused := task.Status == "paused" || strings.HasPrefix(task.Status, "paused_")
+	reasonSummary, reasonDetails := formatTaskErrorDisplayUI(task, isPaused)
 
 	ui.Column(c).
 		FillWidth().
@@ -1092,6 +1116,40 @@ func (a *App) renderDownloadTaskDetail(c *ui.Context, task download.Task, localM
 		Gap(6).
 		ClipX().
 		Children(func() {
+			if reasonSummary != "" {
+				heading := "失败原因详情"
+				switch {
+				case download.IsDegradedTask(task):
+					heading = "降级保护原因详情"
+				case isPaused:
+					heading = "暂停原因详情"
+				case task.Status == "partial":
+					heading = "未完成原因详情"
+				}
+				ui.Column(c).
+					Label("任务原因详情："+task.TaskID).
+					FillWidth().
+					Padding(8, 10).
+					Radius(8).
+					Background(ColorBgSecondary).
+					Gap(4).
+					ClipX().
+					Children(func() {
+						ui.Text(c, heading).
+							FontSize(12).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+						ui.Text(c, reasonSummary).
+							FontSize(12).
+							LineHeight(LineHeightCompact).
+							TextColor(ColorTextMain)
+						for idx, line := range reasonDetails {
+							ui.Text(c.Key(idx), line).
+								FontSize(12).
+								LineHeight(LineHeightCompact).
+								TextColor(ColorTextMuted)
+						}
+					})
+			}
+
 			if hasLocal && len(localMeta.Missing) > 0 {
 				ui.Column(c).
 					Label("任务缺失项明细："+task.TaskID).

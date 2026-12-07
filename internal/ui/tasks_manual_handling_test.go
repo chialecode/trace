@@ -1100,3 +1100,90 @@ func TestTasksManualHandlingZeroOverflowAt720_1000_1280(t *testing.T) {
 		t.Fatalf("closeAllModalsAndOverlays left stale inline confirms: accept=%q remove=%q", app.TaskAcceptConfirmID, app.TaskRemoveConfirmID)
 	}
 }
+
+func TestTasksDegradedBannerPrefixTrimAndExpandedQualityDiffDetails(t *testing.T) {
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+
+	rawBackend := app.backend.(*service.Backend)
+	_, _ = rawBackend.ImportCookie(context.Background(), "SESSDATA=synth; bili_jct=csrf; DedeUserID=12345", "")
+	dyItem := seedLibraryControlItem(t, app, library.ItemMetadata{
+		Version: 1,
+		ID:      "7690000010",
+		RawID:   "7690000010",
+		Site:    "douyin",
+		Kind:    "dynamic",
+		Status:  "complete",
+		Title:   "合成多页实况降级展示",
+		Text:    "合成多页实况降级展示",
+		Author:  library.ItemAuthor{Site: "douyin", UID: "sec_synth_01", Name: "合成作者"},
+		Media:   []library.MediaFile{{Role: "image", Path: "images/01.jpg"}},
+	})
+
+	fullErr := download.ErrRemoteDegradedRefused.Error() +
+		": 第 2 页实况视频等 2 项分辨率低于本地（如 第 2 页实况视频：本地 原画 1080×1920 → 源站 720P 720×1280），已保留本地原文件\n" +
+		"· 第 2 页实况视频（分辨率）：本地 原画 1080×1920 → 源站 720P 720×1280\n" +
+		"· 第 4 页实况视频（分辨率）：本地 原画 1920×1080 → 源站 720P 1280×720"
+
+	app.Tasks = []download.Task{
+		{
+			TaskID:       "tk_deg_diff",
+			Site:         "douyin",
+			Kind:         "dynamic",
+			TargetID:     dyItem.RawID,
+			ItemKey:      dyItem.ItemKey,
+			Title:        dyItem.Title,
+			Status:       "failed",
+			ErrorKind:    "degraded",
+			ErrorMessage: fullErr,
+			LastError:    fullErr,
+		},
+	}
+	app.Navigate(RouteTasks)
+	app.TasksSection = TasksSectionAttention
+
+	tt := ui.NewTester(app.View, 1000, 900)
+	tt.Frame()
+
+	// Compact card banner trims boilerplate sentinel prefix and shows concrete diff summary directly.
+	if tt.HasText(download.ErrRemoteDegradedRefused.Error()) {
+		t.Fatalf("collapsed degraded card banner must trim redundant boilerplate prefix; texts=%v", tt.Texts())
+	}
+	wantBanner := "原因 [degraded]：第 2 页实况视频等 2 项分辨率低于本地（如 第 2 页实况视频：本地 原画 1080×1920 → 源站 720P 720×1280），已保留本地原文件"
+	if !tt.HasText(wantBanner) {
+		t.Fatalf("collapsed degraded banner missing concrete summary %q; texts=%v", wantBanner, tt.Texts())
+	}
+
+	// Click 展开详情 -> renders 任务原因详情 box with full summary + per-slot breakdown even with 0 files.
+	if err := tt.Click("展开任务详情：tk_deg_diff"); err != nil {
+		t.Fatalf("click 展开详情: %v", err)
+	}
+	tt.Frame()
+
+	if _, ok := tt.Find("任务原因详情：tk_deg_diff"); !ok {
+		t.Fatal("expanded degraded task must render 任务原因详情 box")
+	}
+	for _, want := range []string{
+		"降级保护原因详情",
+		"第 2 页实况视频等 2 项分辨率低于本地（如 第 2 页实况视频：本地 原画 1080×1920 → 源站 720P 720×1280），已保留本地原文件",
+		"· 第 2 页实况视频（分辨率）：本地 原画 1080×1920 → 源站 720P 720×1280",
+		"· 第 4 页实况视频（分辨率）：本地 原画 1920×1080 → 源站 720P 1280×720",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expanded detail missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+
+	// Zero horizontal overflow at 720 / 1000 / 1280 widths while expanded.
+	for _, w := range []int{720, 1000, 1280} {
+		wTT := ui.NewTester(app.View, w, 1000)
+		wTT.Frame()
+		r, ok := wTT.Find("任务原因详情：tk_deg_diff")
+		if !ok {
+			t.Fatalf("width=%d missing 任务原因详情：tk_deg_diff", w)
+		}
+		if r.X < -0.5 || r.X+r.W > float32(w)+0.5 || r.W <= 0 || r.H <= 0 {
+			t.Fatalf("width=%d 任务原因详情 overflowed viewport: rect=%+v", w, r)
+		}
+	}
+}

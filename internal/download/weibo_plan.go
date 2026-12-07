@@ -420,7 +420,7 @@ func (m *Manager) executeWeiboSingleVideoTask(
 		if mode == "" && !forceOverwrite && previous.Origin != nil && !previous.Origin.Unavailable && plan.OriginUnavailable && mediaIsValid(previous, "video.mp4") {
 			// Safe monotonic preservation below.
 		} else {
-			notice, conflict, degErr := classifyWorkPlanVsLocal(previous, plan, resolvedKey, rawID, t)
+			notice, conflict, degErr := classifyWorkPlanVsLocalWithMode(previous, plan, resolvedKey, rawID, t, mode, forceOverwrite, cfg, m.nowUTC())
 			if degErr != nil {
 				return degErr
 			}
@@ -972,7 +972,7 @@ func (m *Manager) executeWeiboPostTask(
 		if mode == "" && !forceOverwrite && previous.Origin != nil && !previous.Origin.Unavailable && plan.OriginUnavailable {
 			preserveOriginFiles = true
 		} else {
-			notice, conflict, degErr := classifyWorkPlanVsLocal(previous, plan, resolvedKey, rawID, t)
+			notice, conflict, degErr := classifyWorkPlanVsLocalWithMode(previous, plan, resolvedKey, rawID, t, mode, forceOverwrite, cfg, m.nowUTC())
 			if degErr != nil {
 				return degErr
 			}

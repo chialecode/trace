@@ -249,10 +249,11 @@ func (p *Page) renderDownloadTaskCard(c *ui.Context, h pagekit.Host, task compan
 
 				// Failure or non-user pause reason banner.
 				isDegraded := isDegradedDownloadTask(task)
-				reason := strings.TrimSpace(task.ErrorMessage)
-				if reason == "" && isPaused {
-					reason = pauseReasonLabel(task.PauseReason)
+				rawReason := strings.TrimSpace(task.ErrorMessage)
+				if rawReason == "" && isPaused {
+					rawReason = pauseReasonLabel(task.PauseReason)
 				}
+				reason, _ := splitMobileTaskErrorDisplay(task.ErrorKind, rawReason)
 				if reason != "" {
 					bg := theme.ColorErrorBg
 					fg := theme.ColorError
@@ -706,7 +707,13 @@ func (p *Page) renderDownloadDetailView(c *ui.Context, h pagekit.Host, r *ui.Rou
 						if isDegraded || isPartial {
 							errCol = theme.ColorWarnText
 						}
-						ui.Text(c, "原因："+task.ErrorMessage).FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(errCol)
+						summary, details := splitMobileTaskErrorDisplay(task.ErrorKind, task.ErrorMessage)
+						if summary != "" {
+							ui.Text(c, "原因："+summary).FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(errCol)
+						}
+						for idx, line := range details {
+							ui.Text(c.Key(idx), line).FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted)
+						}
 					} else if isPaused && pauseReasonLabel(task.PauseReason) != "" {
 						ui.Text(c, "原因："+pauseReasonLabel(task.PauseReason)).FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorWarnText)
 					}
@@ -875,4 +882,35 @@ func (p *Page) renderDownloadDetailView(c *ui.Context, h pagekit.Host, r *ui.Rou
 			})
 		})
 	})
+}
+
+const mobileRemoteDegradedBoilerplatePrefix = "远端内容已失效、受限或降级，已拒绝覆盖本地缓存"
+
+func splitMobileTaskErrorDisplay(errKind, raw string) (summary string, details []string) {
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		return "", nil
+	}
+	if strings.EqualFold(strings.TrimSpace(errKind), "degraded") {
+		for strings.HasPrefix(text, mobileRemoteDegradedBoilerplatePrefix) {
+			rest := strings.TrimSpace(strings.TrimPrefix(text, mobileRemoteDegradedBoilerplatePrefix))
+			rest = strings.TrimLeft(rest, ":：")
+			rest = strings.TrimSpace(rest)
+			if rest == "" {
+				break
+			}
+			text = rest
+		}
+	}
+	rawLines := strings.Split(text, "\n")
+	lines := make([]string, 0, len(rawLines))
+	for _, ln := range rawLines {
+		if trimmed := strings.TrimSpace(ln); trimmed != "" {
+			lines = append(lines, trimmed)
+		}
+	}
+	if len(lines) == 0 {
+		return "", nil
+	}
+	return lines[0], lines[1:]
 }
