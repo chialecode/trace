@@ -395,15 +395,19 @@ func TestWeiboFullCacheMultiPagePeriodicManualDEC096CursorSafetyAndBottomTipsTex
 		}
 	})
 
-	t.Run("non_empty_bottom_tips_text_without_visible_flag_stops_cleanly", func(t *testing.T) {
+	t.Run("non_empty_bottom_tips_text_without_visible_flag_advances_with_since_id_and_stops_at_eof", func(t *testing.T) {
 		var pageCalls atomic.Int32
 		b, _ := newMultiPageBackend(t, baseHandler(func(w http.ResponseWriter, r *http.Request) {
 			n := pageCalls.Add(1)
 			if n == 1 {
-				_, _ = fmt.Fprintf(w, `{"ok":1,"data":{"since_id":"stale_next_cursor","total":45,"bottom_tips_visible":false,"bottom_tips_text":"博主设置了仅展示半年内的微博","list":[%s]}}`, makeOrig(1))
+				// Intermediate page: bottom_tips_visible=false with non-empty static bottom_tips_text
+				// AND non-empty since_id must NOT truncate!
+				_, _ = fmt.Fprintf(w, `{"ok":1,"data":{"since_id":"since_p2_bt","total":45,"bottom_tips_visible":false,"bottom_tips_text":"博主设置了仅展示半年内的微博","list":[%s]}}`, makeOrig(1))
 				return
 			}
-			_, _ = w.Write([]byte(`{"ok":1,"data":{"since_id":"","total":45,"list":[]}}`))
+			// Final page: bottom_tips_visible=false, empty since_id, and non-empty bottom_tips_text
+			// must stop cleanly and record the visibility note.
+			_, _ = fmt.Fprintf(w, `{"ok":1,"data":{"since_id":"","total":45,"bottom_tips_visible":false,"bottom_tips_text":"博主设置了仅展示半年内的微博","list":[%s]}}`, makeOrig(2))
 		}))
 
 		task, err := b.EnqueueCacheQueue(context.Background(), CacheQueueRequest{
@@ -420,10 +424,16 @@ func TestWeiboFullCacheMultiPagePeriodicManualDEC096CursorSafetyAndBottomTipsTex
 			t.Fatalf("status=%s stop=%s", done.Status, done.StopReason)
 		}
 		if !strings.Contains(done.Note, "半年") {
-			t.Fatalf("expected bottom_tips_text in Note, got %q", done.Note)
+			t.Fatalf("expected bottom_tips_text in Note on final page, got %q", done.Note)
 		}
-		if got := pageCalls.Load(); got != 1 {
-			t.Fatalf("expected exactly 1 mymblog request when bottom_tips_text is non-empty, got %d", got)
+		if got := pageCalls.Load(); got != 2 {
+			t.Fatalf("expected 2 mymblog requests (page 1 advanced, page 2 ended at empty since_id), got %d", got)
+		}
+		for i := 1; i <= 2; i++ {
+			key := fmt.Sprintf("weibo:dynamic:520000000000%04d", i)
+			if it, ok, err := b.LibraryStore().GetItem(key); err != nil || !ok || it.Status != "complete" {
+				t.Fatalf("original #%d missing: ok=%v status=%q err=%v", i, ok, it.Status, err)
+			}
 		}
 	})
 }
@@ -652,6 +662,29 @@ func TestCacheQueueNonEmptyPageCursorGuardsAndEmptyPageCap(t *testing.T) {
 		}
 		if done.Note == "" {
 			t.Fatal("expected completion Note when stopping at consecutive empty page cap")
+		}
+
+		// Contrast: if page 21 (maxConsecutiveEmptyQueuePages + 1) is a genuine EOF (!nextMore),
+		// it must record clean completion without the empty_page_cap note.
+		var eofCalls atomic.Int32
+		eofTask, err := b.enqueueCacheQueueWithPager(site.Bilibili, "dynamics", "53002", CacheQueueRequest{
+			Site: "bilibili", List: "dynamics", User: "53002", UserName: "UPEOF",
+		}, nil, func(_ context.Context, cursor string) ([]queueCandidate, string, bool, error) {
+			n := eofCalls.Add(1)
+			if n <= int32(maxConsecutiveEmptyQueuePages) {
+				return nil, fmt.Sprintf("eof_cur_%d", n), true, nil
+			}
+			return nil, "", false, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		eofDone := waitQueueTerminal(t, b, eofTask.ID)
+		if eofDone.Status != CacheQueueCompleted || eofCalls.Load() != wantCalls {
+			t.Fatalf("exact-21st-page EOF status=%s calls=%d, want completed/%d", eofDone.Status, eofCalls.Load(), wantCalls)
+		}
+		if eofDone.Note != "" {
+			t.Fatalf("exact-21st-page genuine EOF must not set cap Note, got %q", eofDone.Note)
 		}
 	})
 }

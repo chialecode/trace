@@ -391,21 +391,20 @@ func (b *Backend) buildQueuePager(siteID site.ID, list, normUser, userName strin
 					Message: firstNonEmpty(page.UncertainReason, "第 1 页暂无可见微博（可能为全私密、超出可见时间窗或账号受限），已停止该账号队列，不影响其他账号"),
 				}
 			}
-			reachedBottomTips := page.BottomTipsVisible || strings.TrimSpace(page.BottomTipsText) != ""
-			if reachedBottomTips {
-				setQueueStepCompletionNote(ctx, firstNonEmpty(page.BottomTipsText, "已到达博主设置的可见范围"))
-			}
-			out := make([]queueCandidate, 0, len(page.Posts))
-			for i := range page.Posts {
-				out = append(out, b.weiboPostQueueCandidate(page.Posts[i]))
-			}
 			nextCursor := ""
-			hasMore := page.HasMore && !reachedBottomTips
+			hasMore := page.HasMore && !page.BottomTipsVisible
 			if hasMore {
 				nextCursor = weibo.FormatCursor(page.NextPage, page.NextSinceID)
 				if nextCursor == "" {
 					hasMore = false
 				}
+			}
+			if page.BottomTipsVisible || (!hasMore && strings.TrimSpace(page.BottomTipsText) != "") {
+				setQueueStepCompletionNote(ctx, firstNonEmpty(page.BottomTipsText, "已到达博主设置的可见范围"))
+			}
+			out := make([]queueCandidate, 0, len(page.Posts))
+			for i := range page.Posts {
+				out = append(out, b.weiboPostQueueCandidate(page.Posts[i]))
 			}
 			return out, nextCursor, hasMore, nil
 		}, nil

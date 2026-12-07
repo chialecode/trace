@@ -541,7 +541,7 @@ func (c *Client) GetUserPosts(ctx context.Context, req UserPostsRequest) (*UserP
 		posts = append(posts, *post)
 	}
 
-	reachedBottomTips := bottomTipsVisible || bottomTipsText != ""
+	reachedBottomTips := bottomTipsVisible || (nextSinceID == "" && bottomTipsText != "")
 	hasMore := !reachedBottomTips && nextSinceID != ""
 	nextPage := 0
 	if hasMore {

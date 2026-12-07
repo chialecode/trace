@@ -1447,7 +1447,8 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 		if len(items) == 0 {
 			entry.rt.consecutiveEmptyPages++
 			cleanNext := sanitizeQueueCursorForSite(siteID, nextCursor)
-			if nextMore && cleanNext != "" && cleanNext != entry.rec.Cursor && entry.rt.consecutiveEmptyPages <= maxConsecutiveEmptyQueuePages {
+			canAdvanceEmpty := nextMore && cleanNext != "" && cleanNext != entry.rec.Cursor
+			if canAdvanceEmpty && entry.rt.consecutiveEmptyPages <= maxConsecutiveEmptyQueuePages {
 				entry.rec.Cursor = cleanNext
 				entry.rec.HasMore = true
 				entry.rec.ProcessedKeys = nil
@@ -1457,7 +1458,7 @@ func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID sit
 				return
 			}
 			note := stepMeta.completionNote
-			if entry.rt.consecutiveEmptyPages > maxConsecutiveEmptyQueuePages {
+			if canAdvanceEmpty && entry.rt.consecutiveEmptyPages > maxConsecutiveEmptyQueuePages {
 				if m.b != nil {
 					m.b.logInfo(fmt.Sprintf("cache_queue.empty_page_cap site=%s id=%s pages=%d",
 						siteID, entry.rec.ID, entry.rt.consecutiveEmptyPages))

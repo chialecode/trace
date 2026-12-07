@@ -121,11 +121,13 @@ func TestUserPostsFeatureZeroMultiPageAndNonEmptyBottomTipsTextTermination(t *te
 		case page == "1" && since == "":
 			_, _ = w.Write([]byte(`{"ok":1,"data":{"since_id":"c_p2","total":60,"list":[{"idstr":"5000000000000101","mblogid":"O00000101","text_raw":"第一页原创","created_at":"Sat Nov 21 15:00:00 +0800 2026","user":{"idstr":"1000000001","screen_name":"测试博主"}}]}}`))
 		case page == "2" && since == "c_p2":
-			_, _ = w.Write([]byte(`{"ok":1,"data":{"since_id":"c_p3","total":60,"list":[{"idstr":"5000000000000102","mblogid":"O00000102","text_raw":"第二页原创","created_at":"Sat Nov 21 14:00:00 +0800 2026","user":{"idstr":"1000000001","screen_name":"测试博主"}}]}}`))
+			// Intermediate non-empty page with bottom_tips_visible=false, static bottom_tips_text,
+			// and advancing since_id MUST keep HasMore=true and BottomTipsVisible=false (never truncate!).
+			_, _ = w.Write([]byte(`{"ok":1,"data":{"since_id":"c_p3","total":60,"bottom_tips_visible":false,"bottom_tips_text":"仅展示半年内微博","list":[{"idstr":"5000000000000102","mblogid":"O00000102","text_raw":"第二页原创","created_at":"Sat Nov 21 14:00:00 +0800 2026","user":{"idstr":"1000000001","screen_name":"测试博主"}}]}}`))
 		case page == "3" && since == "c_p3":
-			// Non-empty list with bottom_tips_visible=false but explicit non-empty bottom_tips_text
-			// (and even a stale since_id) MUST terminate cleanly with BottomTipsVisible=true and HasMore=false.
-			_, _ = w.Write([]byte(`{"ok":1,"data":{"since_id":"c_p4_ignored","total":60,"bottom_tips_visible":false,"bottom_tips_text":"博主设置了仅展示半年内的微博","list":[{"idstr":"5000000000000103","mblogid":"O00000103","text_raw":"第三页末条","created_at":"Sat Nov 21 13:00:00 +0800 2026","user":{"idstr":"1000000001","screen_name":"测试博主"}}]}}`))
+			// Final non-empty page with bottom_tips_visible=false, empty since_id, and explicit
+			// non-empty bottom_tips_text MUST terminate cleanly with BottomTipsVisible=true and HasMore=false.
+			_, _ = w.Write([]byte(`{"ok":1,"data":{"since_id":"","total":60,"bottom_tips_visible":false,"bottom_tips_text":"仅展示半年内微博","list":[{"idstr":"5000000000000103","mblogid":"O00000103","text_raw":"第三页末条","created_at":"Sat Nov 21 13:00:00 +0800 2026","user":{"idstr":"1000000001","screen_name":"测试博主"}}]}}`))
 		default:
 			t.Errorf("unexpected mymblog query: page=%s feat=%s since=%s", page, feat, since)
 		}
@@ -140,15 +142,15 @@ func TestUserPostsFeatureZeroMultiPageAndNonEmptyBottomTipsTextTermination(t *te
 		t.Fatalf("p1 = (%+v, %v)", p1, err)
 	}
 	p2, err := client.GetUserPosts(context.Background(), UserPostsRequest{UID: "1000000001", Page: p1.NextPage, SinceID: p1.NextSinceID, Feature: FeatureAll, SeenIDs: seen})
-	if err != nil || !p2.HasMore || p2.NextPage != 3 || p2.NextSinceID != "c_p3" || len(p2.Posts) != 1 {
-		t.Fatalf("p2 = (%+v, %v)", p2, err)
+	if err != nil || !p2.HasMore || p2.NextPage != 3 || p2.NextSinceID != "c_p3" || p2.BottomTipsVisible || len(p2.Posts) != 1 {
+		t.Fatalf("p2 with bottom_tips_visible=false and non-empty since_id must advance (HasMore=true, BottomTipsVisible=false), got (%+v, %v)", p2, err)
 	}
 	p3, err := client.GetUserPosts(context.Background(), UserPostsRequest{UID: "1000000001", Page: p2.NextPage, SinceID: p2.NextSinceID, Feature: FeatureAll, SeenIDs: seen})
 	if err != nil {
 		t.Fatalf("p3 err: %v", err)
 	}
-	if len(p3.Posts) != 1 || p3.HasMore || p3.NextPage != 0 || !p3.BottomTipsVisible || p3.BottomTipsText != "博主设置了仅展示半年内的微博" {
-		t.Fatalf("p3 with non-empty bottom_tips_text must terminate cleanly, got %+v", p3)
+	if len(p3.Posts) != 1 || p3.HasMore || p3.NextPage != 0 || !p3.BottomTipsVisible || p3.BottomTipsText != "仅展示半年内微博" {
+		t.Fatalf("p3 with empty since_id and non-empty bottom_tips_text must terminate cleanly, got %+v", p3)
 	}
 	if len(reqLog) != 3 || reqLog[0] != "1:0:" || reqLog[1] != "2:0:c_p2" || reqLog[2] != "3:0:c_p3" {
 		t.Fatalf("unexpected request sequence: %v", reqLog)
