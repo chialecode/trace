@@ -431,7 +431,7 @@
 - **主选（PC Ajax）**：`GET https://weibo.com/ajax/statuses/mymblog?uid=<uid>&page=<1..N>&feature=<0|1|2|3|4|10>&since_id=<cursor>`（第 1 页省略或传空 `since_id`）（`社区资料（2026-11-21）`）。
   - 响应：`{"ok": 1, "data": {"list": [...], "since_id": "<string>", "total": <int>, "status_visible": <int>, "bottom_tips_visible": <bool>, "bottom_tips_text": "<string>"}}`。
   - **翻页规则**：每页约 `20` 条（精确页长列 **V-04**）；下一页同时递增 `page` 并原样透传上一页的 `data.since_id`（必须以 `string` 处理）；跨页按 `idstr` 去重；若 `next_since_id == req_since_id`（游标停滞）立即中止以防死循环。
-- **`feature` 筛选参数**：`0` = 全部（订阅检查默认，交 TRACE 本地缓存规则过滤类型）、`1` = 原创、`2` = 图片、`3` = 视频、`4` = 音乐、`10` = 头条文章（`源码阅读（多站点订阅参考，2026-11-21）`、`社区资料（2026-11-21）`；`feature=1` 是否过滤快转列 **V-05**）。
+- **`feature` 筛选参数**：`0` = 全部（订阅检查、用户页与全部缓存默认，交 TRACE 本地缓存规则过滤类型）、`1` = 原创、`2` = 图片、`3` = 视频、`4` = 音乐、`10` = 头条文章（`源码阅读（多站点订阅参考，2026-11-21）`、`社区资料（2026-11-21）`；`feature=1` 过滤转发已在 **V-05** 确认）。**翻页游标差异（2026-12-07，[#339](https://github.com/chialecode/trace/issues/339)）**：线上 PC `mymblog?feature=1` 按页码翻页、响应不返回 `since_id`（为空或 `0`），不能与 `feature=0` 的 `since_id` 游标混用，亦无法满足 `GetUserPosts` 的 `since_id` 连续翻页与游标停滞判定；因此默认全量缓存统一使用 `feature=0`（`FeatureAll`）并在本地跳过未缓存转发。
 - **高级时段搜索不作主路径**：`/ajax/statuses/searchProfile`（带 `starttime`/`endtime` 及 `hasori`/`hasret`/`hastext`/`haspic`/`hasvideo`/`hasmuisc`[服务端原拼写]）社区实测单窗口到第 60 页即空且易漏博，不纳入默认翻页路径（`社区资料（2026-11-21）`）。
 - **移动 H5 对照**：`m.weibo.cn/api/container/getIndex?containerid=107603<uid>&since_id=...` 混杂非微博杂卡（仅 `card_type == 9 && card.mblog != nil` 为微博），且存在 9 图截断与缺高画质视频，不作主栈（`源码阅读（多站点订阅参考，2026-11-21）`）。
 
@@ -838,7 +838,7 @@ A 按[站点规则](../dev-rules/sources-and-safety.md#site-rules)审阅了第 1
 3. **条目键与目录**：所有微博都是 `weibo:dynamic:<mid>`（视频微博也一样，避免编辑后换键）；没有所属微博的视频页用 `weibo:video:<视频对象 ID，冒号换成下划线>`。目录 `weibo/<uid>/posts/<mid>/`，转发存 `weibo/<uid>/forwards/<mid>/`，作者目录直接用 UID（纯数字、稳定）。文件：只有一个视频的微博存 `video.mp4` 与 `cover.jpg`；图片 `images/NN.<实际扩展名>`；实况片段 `images/NN_live.<mov 或 mp4>`（角色 `motion`）；混排里的视频 `images/NN.mp4` 与封面（角色 `video`，同抖音混排图文）。
 4. **规则类型**：有 `retweeted_status` 或 `ori_mid` 的是 `forward`；唯一的媒体是一个视频的是 `video`；带图片（含混排）的是 `draw`；其余（纯文字，以及只有文章、投票、音乐、外链卡片的）是 `word`。
 5. **快转**：按转发处理；条目键优先用快转条目自己的 `mid`，与 `ori_mid` 相同时用它并在 `via` 里记快转者；V-05 确认 `user` 与 `created_at` 的归属后回写本节。快转与置顶都不参与“到起点就停”。
-6. **全部缓存**：只补博主的原创微博（不含转发与快转）；V-05 确认 `feature=1` 正好排除转发与快转时用它，否则用 `feature=0` 再在本机过滤。复用列表响应生成缓存计划只能在内存里做，`cache-queue.json` 只存 `mid` 与游标；内存里没有计划或签名地址过期时，下载任务按 `mid` 重新取详情。作品数显示站点的 `statuses_count`（含转发），文案写“微博 N”。
+6. **全部缓存**：只补博主的原创微博（不含未缓存转发与快转，已缓存转发按 [DEC-096](../decisions.md#dec-096) 复查）；因线上 PC `mymblog?feature=1` 不返回 `since_id`（[#339](https://github.com/chialecode/trace/issues/339)），默认统一使用 `feature=0`（`FullCacheUseFeatureOriginal = false`）并在本机过滤未缓存转发，与用户页游标保持一致。复用列表响应生成缓存计划只能在内存里做，`cache-queue.json` 只存 `mid` 与游标；内存里没有计划或签名地址过期时，下载任务按 `mid` 重新取详情。作品数显示站点的 `statuses_count`（含转发），文案写“微博 N”。
 7. **检查更新**：没有起点时只读第 1 页；之后每个账号每次最多 2 页；第 6.3、6.5 节的置顶、快转、推广卡片与不确定空结果规则照用。
 8. **请求节奏**：采用第 9.3 节的建议值，写成 [NFR-NET-004](../requirements.md#nfr)。
 9. **媒体白名单**：后缀 `sinaimg.cn`、`weibocdn.com`；`video.weibo.com` 只为实况首跳 `/media/play` 单独放行；`Referer: https://weibo.com/`，不带 Cookie；视频与实况的 `PublicRedirects` 默认关，V-12 发现跳到第三方边缘域名时再照抖音的做法打开。

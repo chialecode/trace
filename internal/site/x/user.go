@@ -833,8 +833,10 @@ func (c *Client) parseUserTimelineData(ctx context.Context, rawData json.RawMess
 		}
 	}()
 
-	// Subsequent page with 0 raw tweet entries or 0 new posts -> end of visible timeline!
-	if reqCursor != "" && (rawTweetCount == 0 || len(posts) == 0) {
+	// Subsequent page with 0 raw tweet entries, or 0 visible posts with no advancing cursor -> end of visible timeline!
+	// When rawTweetCount > 0 && len(posts) == 0 && nextCursor != "" && !cursorStagnated, all tweets on the page
+	// were filtered out locally (e.g. replies/foreign conversation tweets), so keep HasMore=true to advance.
+	if reqCursor != "" && (rawTweetCount == 0 || (len(posts) == 0 && (nextCursor == "" || cursorStagnated))) {
 		hasMore = false
 		nextCursor = ""
 		totalSeen := req.TotalFetched + len(posts)

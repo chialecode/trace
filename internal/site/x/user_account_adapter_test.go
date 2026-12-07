@@ -175,6 +175,83 @@ func TestUserTweetsThreePathsPinnedPaginationStagnationFilteringAndVisibleLimit(
 				p2.HasMore, p2.CursorStagnated, p2.ReachedVisibleLimit, p2.BottomTipsText)
 		}
 	})
+
+	// Filtered-empty subsequent page (rawTweetCount > 0, all filtered out locally as replies,
+	// with advancing Bottom cursor) MUST keep HasMore=true and advance to page 3 instead of
+	// falsely setting ReachedVisibleLimit=true; contrast with rawTweetCount == 0 which MUST stop.
+	t.Run("filtered-empty subsequent page advances while truly empty page stops", func(t *testing.T) {
+		p1ID := "1791257321273778201"
+		reply1ID := "1791257321273778202"
+		reply2ID := "1791257321273778203"
+		p3ID := "1791257321273778204"
+
+		page1JSON := `{"data":{"user":{"result":{"__typename":"User","rest_id":"` + uid + `","timeline_v2":{"timeline":{"instructions":[{"type":"TimelineAddEntries","entries":[` +
+			makeTweetEntry("tweet-"+p1ID, makeTimelineTweet(p1ID, uid, "example_user", "", "Page 1 original")) + `,` +
+			`{"entryId":"cursor-bottom-1","content":{"entryType":"TimelineTimelineCursor","cursorType":"Bottom","value":"CURSOR_P2_REPLIES"}}` +
+			`]}]}}}}}}`
+
+		page2RepliesOnlyJSON := `{"data":{"user":{"result":{"__typename":"User","rest_id":"` + uid + `","timeline_v2":{"timeline":{"instructions":[{"type":"TimelineAddEntries","entries":[` +
+			makeTweetEntry("tweet-"+reply1ID, makeTimelineTweet(reply1ID, uid, "example_user", "1791257321273770001", "Reply 1")) + `,` +
+			makeTweetEntry("tweet-"+reply2ID, makeTimelineTweet(reply2ID, uid, "example_user", "1791257321273770002", "Reply 2")) + `,` +
+			`{"entryId":"cursor-bottom-2","content":{"entryType":"TimelineTimelineCursor","cursorType":"Bottom","value":"CURSOR_P3_ORIG"}}` +
+			`]}]}}}}}}`
+
+		page3OrigJSON := `{"data":{"user":{"result":{"__typename":"User","rest_id":"` + uid + `","timeline_v2":{"timeline":{"instructions":[{"type":"TimelineAddEntries","entries":[` +
+			makeTweetEntry("tweet-"+p3ID, makeTimelineTweet(p3ID, uid, "example_user", "", "Page 3 original")) + `,` +
+			`{"entryId":"cursor-bottom-3","content":{"entryType":"TimelineTimelineCursor","cursorType":"Bottom","value":"CURSOR_P4_RAW_EMPTY"}}` +
+			`]}]}}}}}}`
+
+		page4RawEmptyJSON := `{"data":{"user":{"result":{"__typename":"User","rest_id":"` + uid + `","timeline_v2":{"timeline":{"instructions":[{"type":"TimelineAddEntries","entries":[` +
+			`{"entryId":"cursor-bottom-4","content":{"entryType":"TimelineTimelineCursor","cursorType":"Bottom","value":"CURSOR_P5_UNUSED"}}` +
+			`]}]}}}}}}`
+
+		_, client := newSynthFrontendHarnessWithOpts(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			q := r.URL.RawQuery
+			switch {
+			case strings.Contains(q, "CURSOR_P4_RAW_EMPTY"):
+				_, _ = w.Write([]byte(page4RawEmptyJSON))
+			case strings.Contains(q, "CURSOR_P3_ORIG"):
+				_, _ = w.Write([]byte(page3OrigJSON))
+			case strings.Contains(q, "CURSOR_P2_REPLIES"):
+				_, _ = w.Write([]byte(page2RepliesOnlyJSON))
+			default:
+				_, _ = w.Write([]byte(page1JSON))
+			}
+		}, store, nil)
+
+		seen := make(map[string]bool)
+		knownProf := &UserProfile{RestID: uid, StatusesCount: 500}
+
+		p1, err := client.GetUserTweets(context.Background(), UserTweetsRequest{RestID: uid, SeenIDs: seen, KnownProfile: knownProf})
+		if err != nil || len(p1.Posts) != 1 || !p1.HasMore || p1.NextCursor != "CURSOR_P2_REPLIES" {
+			t.Fatalf("p1 = (%+v, %v)", p1, err)
+		}
+		p2, err := client.GetUserTweets(context.Background(), UserTweetsRequest{
+			RestID: uid, Cursor: p1.NextCursor, SeenIDs: seen, KnownProfile: knownProf, TotalFetched: len(p1.Posts),
+		})
+		if err != nil {
+			t.Fatalf("p2 failed: %v", err)
+		}
+		if len(p2.Posts) != 0 || !p2.HasMore || p2.NextCursor != "CURSOR_P3_ORIG" || p2.ReachedVisibleLimit || p2.BottomTipsVisible {
+			t.Fatalf("filtered-empty p2 with advancing cursor must keep HasMore=true without ReachedVisibleLimit, got %+v", p2)
+		}
+		p3, err := client.GetUserTweets(context.Background(), UserTweetsRequest{
+			RestID: uid, Cursor: p2.NextCursor, SeenIDs: seen, KnownProfile: knownProf, TotalFetched: len(p1.Posts),
+		})
+		if err != nil || len(p3.Posts) != 1 || p3.Posts[0].ID != p3ID || !p3.HasMore || p3.NextCursor != "CURSOR_P4_RAW_EMPTY" {
+			t.Fatalf("p3 = (%+v, %v)", p3, err)
+		}
+		p4, err := client.GetUserTweets(context.Background(), UserTweetsRequest{
+			RestID: uid, Cursor: p3.NextCursor, SeenIDs: seen, KnownProfile: knownProf, TotalFetched: len(p1.Posts) + len(p3.Posts),
+		})
+		if err != nil {
+			t.Fatalf("p4 failed: %v", err)
+		}
+		if p4.HasMore || p4.NextCursor != "" || !p4.ReachedVisibleLimit {
+			t.Fatalf("rawTweetCount==0 subsequent page must still stop immediately with ReachedVisibleLimit=true, got %+v", p4)
+		}
+	})
 }
 
 func TestUserTweetsTruthTableEveryRow(t *testing.T) {

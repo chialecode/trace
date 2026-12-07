@@ -113,7 +113,8 @@ func (a *App) enqueueCacheAll(siteID string) {
 		req.AvatarURL = a.CurrentDouyinUser.AvatarURL
 		req.Works = append(req.Works, a.CurrentDouyinWorks...)
 		req.Cursor = a.DouyinWorksNextCursor
-		req.HasMore = a.DouyinWorksHasMore || (len(a.CurrentDouyinWorks) == 0 && a.DouyinWorksError != "")
+		douyinStoppedByErr := a.DouyinWorksError != "" || a.DouyinWorksAuthExpired
+		req.HasMore = a.DouyinWorksHasMore || ((len(a.CurrentDouyinWorks) == 0 || strings.TrimSpace(req.Cursor) != "") && douyinStoppedByErr)
 	case siteID == "weibo" && a.CurrentWeiboUser != nil:
 		req.List = "posts"
 		req.User = a.CurrentWeiboUser.UID
@@ -121,7 +122,8 @@ func (a *App) enqueueCacheAll(siteID string) {
 		req.AvatarURL = a.CurrentWeiboUser.AvatarURL
 		req.WeiboPosts = append(req.WeiboPosts, a.CurrentWeiboPosts...)
 		req.Cursor = a.WeiboPostsNextCursor
-		req.HasMore = a.WeiboPostsHasMore || (len(a.CurrentWeiboPosts) == 0 && a.WeiboPostsError != "")
+		weiboStoppedByErr := a.WeiboPostsError != "" || a.WeiboPostsAuthExpired || a.WeiboPostsUncertainEmpty
+		req.HasMore = a.WeiboPostsHasMore || ((len(a.CurrentWeiboPosts) == 0 || strings.TrimSpace(req.Cursor) != "") && weiboStoppedByErr)
 		if a.WeiboBottomTipsVisible && a.WeiboBottomTipsText != "" {
 			req.CompletionNote = a.WeiboBottomTipsText
 		}
@@ -138,7 +140,8 @@ func (a *App) enqueueCacheAll(siteID string) {
 		req.AvatarURL = a.CurrentXUser.AvatarURL
 		req.XPosts = append(req.XPosts, a.CurrentXPosts...)
 		req.Cursor = a.XPostsNextCursor
-		req.HasMore = a.XPostsHasMore || (len(a.CurrentXPosts) == 0 && a.XPostsError != "")
+		xStoppedByErr := a.XPostsError != "" || a.XPostsAuthExpired || a.XPostsUncertainEmpty
+		req.HasMore = a.XPostsHasMore || ((len(a.CurrentXPosts) == 0 || strings.TrimSpace(req.Cursor) != "") && xStoppedByErr)
 		if a.XBottomTipsVisible && a.XBottomTipsText != "" {
 			req.CompletionNote = a.XBottomTipsText
 		}
@@ -163,7 +166,7 @@ func (a *App) enqueueCacheAll(siteID string) {
 			req.List = "dynamics"
 			req.Dynamics = append(req.Dynamics, a.UserDynamics...)
 			req.Cursor = a.UserDynamicsNext
-			req.HasMore = a.UserDynamicsHasMore || (len(a.UserDynamics) == 0 && a.UserDynamicsError != "")
+			req.HasMore = a.UserDynamicsHasMore || ((len(a.UserDynamics) == 0 || strings.TrimSpace(req.Cursor) != "") && a.UserDynamicsError != "")
 		}
 	default:
 		return
