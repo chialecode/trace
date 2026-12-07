@@ -1092,6 +1092,54 @@ func formatTaskErrorDisplayUI(task download.Task, isPaused bool) (summary string
 	return lines[0], lines[1:]
 }
 
+func renderTaskReasonDetailLineUI(c *ui.Context, line string, idx int) {
+	switch {
+	case strings.HasPrefix(line, "本地参数："):
+		ui.Box(c).
+			FillWidth().
+			Padding(1, 0, 1, 8).
+			BorderWidth(0, 0, 0, 2).
+			BorderColor(ColorDotGreen).
+			ClipX().
+			Children(func() {
+				ui.Text(c, line).
+					FontSize(12).
+					LineHeight(LineHeightCompact).
+					TextColor(ColorTextMain)
+			})
+	case strings.HasPrefix(line, "源站参数："):
+		ui.Box(c).
+			FillWidth().
+			Padding(1, 0, 1, 8).
+			BorderWidth(0, 0, 0, 2).
+			BorderColor(ColorDotYellow).
+			ClipX().
+			Children(func() {
+				ui.Text(c, line).
+					FontSize(12).
+					LineHeight(LineHeightCompact).
+					TextColor(ColorTextMuted)
+			})
+	case strings.HasPrefix(line, "· ") && !strings.HasPrefix(line, "· …"):
+		box := ui.Box(c).FillWidth().ClipX()
+		if idx > 0 {
+			box.Padding(4, 0, 0, 0)
+		}
+		box.Children(func() {
+			ui.Text(c, line).
+				FontSize(12).
+				FontWeight(600).
+				LineHeight(LineHeightCompact).
+				TextColor(ColorTextMain)
+		})
+	default:
+		ui.Text(c, line).
+			FontSize(12).
+			LineHeight(LineHeightCompact).
+			TextColor(ColorTextMuted)
+	}
+}
+
 func (a *App) renderDownloadTaskDetail(c *ui.Context, task download.Task, localMeta library.ItemMetadata, hasLocal bool) {
 	detail, ok := a.lookupTaskDetailCached(task)
 	files := task.Files
@@ -1117,15 +1165,17 @@ func (a *App) renderDownloadTaskDetail(c *ui.Context, task download.Task, localM
 		ClipX().
 		Children(func() {
 			if reasonSummary != "" {
+				isDegraded := download.IsDegradedTask(task) || strings.EqualFold(strings.TrimSpace(task.ErrorKind), "degraded")
 				heading := "失败原因详情"
 				switch {
-				case download.IsDegradedTask(task):
+				case isDegraded:
 					heading = "降级保护原因详情"
 				case isPaused:
 					heading = "暂停原因详情"
 				case task.Status == "partial":
 					heading = "未完成原因详情"
 				}
+				legacyBareDegraded := isDegraded && download.IsLegacyBareDegradedQualityMessage(reasonSummary, reasonDetails)
 				ui.Column(c).
 					Label("任务原因详情："+task.TaskID).
 					FillWidth().
@@ -1142,10 +1192,48 @@ func (a *App) renderDownloadTaskDetail(c *ui.Context, task download.Task, localM
 							LineHeight(LineHeightCompact).
 							TextColor(ColorTextMain)
 						for idx, line := range reasonDetails {
-							ui.Text(c.Key(idx), line).
-								FontSize(12).
-								LineHeight(LineHeightCompact).
-								TextColor(ColorTextMuted)
+							renderTaskReasonDetailLineUI(c.Key(idx), line, idx)
+						}
+						if legacyBareDegraded {
+							if hasLocal {
+								if cachedLines := download.FormatLocalCachedQualityLines(localMeta); len(cachedLines) > 0 {
+									ui.Column(c).
+										Label("任务本地已缓存参数："+task.TaskID).
+										FillWidth().
+										Padding(4, 0, 0, 0).
+										Gap(3).
+										ClipX().
+										Children(func() {
+											ui.Text(c, "本地已缓存参数").
+												FontSize(12).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+											for idx, line := range cachedLines {
+												ui.Box(c.Key(idx)).
+													FillWidth().
+													Padding(1, 0, 1, 8).
+													BorderWidth(0, 0, 0, 2).
+													BorderColor(ColorDotGreen).
+													ClipX().
+													Children(func() {
+														ui.Text(c, line).
+															FontSize(12).
+															LineHeight(LineHeightCompact).
+															TextColor(ColorTextMain)
+													})
+											}
+										})
+								}
+							}
+							ui.Box(c).
+								Label("旧版降级记录提示："+task.TaskID).
+								FillWidth().
+								Padding(4, 0, 0, 0).
+								ClipX().
+								Children(func() {
+									ui.Text(c, "该任务记录生成于旧版本，未保存当时的源站参数；可在「更多 → 重试」重新检查以查看完整的本地与源站参数对比。").
+										FontSize(12).
+										LineHeight(LineHeightCompact).
+										TextColor(ColorTextMuted)
+								})
 						}
 					})
 			}

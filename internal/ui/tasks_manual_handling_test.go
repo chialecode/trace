@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1184,6 +1185,172 @@ func TestTasksDegradedBannerPrefixTrimAndExpandedQualityDiffDetails(t *testing.T
 		}
 		if r.X < -0.5 || r.X+r.W > float32(w)+0.5 || r.W <= 0 || r.H <= 0 {
 			t.Fatalf("width=%d 任务原因详情 overflowed viewport: rect=%+v", w, r)
+		}
+	}
+}
+
+func TestTasksDegradedFullParamsAndLegacyFallbackDisplay(t *testing.T) {
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+
+	rawBackend := app.backend.(*service.Backend)
+	_, _ = rawBackend.ImportCookie(context.Background(), "SESSDATA=synth; bili_jct=csrf; DedeUserID=12345", "")
+
+	var legacyPages []library.NotePageRecord
+	var legacyMedia []library.MediaFile
+	for i := 1; i <= 8; i++ {
+		rel := fmt.Sprintf("images/%02d_live.mp4", i)
+		legacyPages = append(legacyPages, library.NotePageRecord{
+			Index: i, Kind: "motion", Motion: rel, Width: 1080, Height: 1920,
+			VideoInfo: &library.DouyinVideoInfo{
+				File: rel, Gear: "original", QualityName: "原画",
+				Codec: "hevc", Width: 1080, Height: 1920, FPS: 30, Bitrate: 6_800_000,
+			},
+		})
+		legacyMedia = append(legacyMedia, library.MediaFile{Role: "motion", Path: rel, Bytes: 2 << 20, Width: 1080, Height: 1920})
+	}
+	dyLegacyItem := seedLibraryControlItem(t, app, library.ItemMetadata{
+		Version:   1,
+		ID:        "7690000020",
+		RawID:     "7690000020",
+		Site:      "douyin",
+		Kind:      "dynamic",
+		Status:    "complete",
+		Title:     "合成旧版裸降级记录条目",
+		Text:      "合成旧版裸降级记录条目",
+		Author:    library.ItemAuthor{Site: "douyin", UID: "sec_synth_02", Name: "合成作者"},
+		Media:     legacyMedia,
+		NotePages: legacyPages,
+	})
+	wbAvailItem := seedLibraryControlItem(t, app, library.ItemMetadata{
+		Version: 1,
+		ID:      "5100000022",
+		RawID:   "5100000022",
+		Site:    "weibo",
+		Kind:    "dynamic",
+		Status:  "complete",
+		Title:   "合成微博占位图拦截条目",
+		Text:    "合成微博占位图拦截条目",
+		Author:  library.ItemAuthor{Site: "weibo", UID: "wb_synth_02", Name: "合成微博作者"},
+		Media:   []library.MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: 120 << 10}},
+	})
+
+	fullParamsErr := download.ErrRemoteDegradedRefused.Error() +
+		": 视频分辨率低于本地：本地 原画 2160×3840（24 Mbps） → 源站 1080P 1080×1920（3.8 Mbps）（无原画流），已保留本地原文件\n" +
+		"本地参数：原画 · 2160×3840 · HEVC/H.265 · 60fps · HDR · 24 Mbps · 30 MB\n" +
+		"源站参数：1080P · 1080×1920 · AVC/H.264 · 30fps · SDR · 3.8 Mbps · 预计 5 MB · 原画流：无"
+	legacyBareErr := download.ErrRemoteDegradedRefused.Error() + ": 源站流清晰度低于本地已缓存版本，已保留本地原文件"
+	placeholderErr := download.ErrRemoteDegradedRefused.Error() + ": 源站返回失效占位图，已保留本地缓存"
+
+	app.Tasks = []download.Task{
+		{
+			TaskID:       "tk_full_params",
+			Site:         "douyin",
+			Kind:         "video",
+			TargetID:     dyLegacyItem.RawID,
+			ItemKey:      dyLegacyItem.ItemKey,
+			Title:        "完整本地与源站参数对比任务",
+			Status:       "failed",
+			ErrorKind:    "degraded",
+			ErrorMessage: fullParamsErr,
+			LastError:    fullParamsErr,
+		},
+		{
+			TaskID:       "tk_legacy_bare",
+			Site:         "douyin",
+			Kind:         "dynamic",
+			TargetID:     dyLegacyItem.RawID,
+			ItemKey:      dyLegacyItem.ItemKey,
+			Title:        dyLegacyItem.Title,
+			Status:       "failed",
+			ErrorKind:    "degraded",
+			ErrorMessage: legacyBareErr,
+			LastError:    legacyBareErr,
+		},
+		{
+			TaskID:       "tk_placeholder_deg",
+			Site:         "weibo",
+			Kind:         "dynamic",
+			TargetID:     wbAvailItem.RawID,
+			ItemKey:      wbAvailItem.ItemKey,
+			Title:        wbAvailItem.Title,
+			Status:       "failed",
+			ErrorKind:    "degraded",
+			ErrorMessage: placeholderErr,
+			LastError:    placeholderErr,
+		},
+	}
+	app.Navigate(RouteTasks)
+	app.TasksSection = TasksSectionAttention
+
+	// 1. Expand full-params task: shows explicit 本地参数 / 源站参数 lines, NO legacy hint, zero overflow at 720/1000/1280.
+	app.ExpandedTaskID = "tk_full_params"
+	for _, w := range []int{720, 1000, 1280} {
+		wTT := ui.NewTester(app.View, w, 1200)
+		wTT.Frame()
+		for _, want := range []string{
+			"降级保护原因详情",
+			"本地参数：原画 · 2160×3840 · HEVC/H.265 · 60fps · HDR · 24 Mbps · 30 MB",
+			"源站参数：1080P · 1080×1920 · AVC/H.264 · 30fps · SDR · 3.8 Mbps · 预计 5 MB · 原画流：无",
+		} {
+			if !wTT.HasText(want) {
+				t.Fatalf("width=%d full-params missing %q; texts=%v", w, want, wTT.Texts())
+			}
+		}
+		if _, hasLegacy := wTT.Find("旧版降级记录提示：tk_full_params"); hasLegacy {
+			t.Fatalf("width=%d full-params task must NOT render legacy hint", w)
+		}
+		r, ok := wTT.Find("任务原因详情：tk_full_params")
+		if !ok || r.X < -0.5 || r.X+r.W > float32(w)+0.5 {
+			t.Fatalf("width=%d full-params overflowed viewport: ok=%v rect=%+v", w, ok, r)
+		}
+	}
+
+	// 2. Expand legacy bare degraded task: shows read-only 本地已缓存参数 snapshot (capped + count) & legacy retry hint, zero overflow at 720/1000/1280.
+	app.ExpandedTaskID = "tk_legacy_bare"
+	for _, w := range []int{720, 1000, 1280} {
+		wTT := ui.NewTester(app.View, w, 1400)
+		wTT.Frame()
+		for _, want := range []string{
+			"降级保护原因详情",
+			"源站流清晰度低于本地已缓存版本，已保留本地原文件",
+			"本地已缓存参数",
+			"· 第 1 页实况视频：原画 · 1080×1920 · HEVC/H.265 · 30fps · 6.8 Mbps · 2 MB",
+			"· … 共 8 个实况页",
+			"该任务记录生成于旧版本，未保存当时的源站参数；可在「更多 → 重试」重新检查以查看完整的本地与源站参数对比。",
+		} {
+			if !wTT.HasText(want) {
+				t.Fatalf("width=%d legacy-bare missing %q; texts=%v", w, want, wTT.Texts())
+			}
+		}
+		for _, lbl := range []string{"任务原因详情：tk_legacy_bare", "任务本地已缓存参数：tk_legacy_bare", "旧版降级记录提示：tk_legacy_bare"} {
+			r, ok := wTT.Find(lbl)
+			if !ok || r.X < -0.5 || r.X+r.W > float32(w)+0.5 {
+				t.Fatalf("width=%d %s overflowed viewport: ok=%v rect=%+v", w, lbl, ok, r)
+			}
+		}
+	}
+
+	// 3. Expand non-quality availability/resume/bare-sentinel degraded tasks: must NOT falsely show legacy quality hint.
+	for _, nonQual := range []struct {
+		id  string
+		msg string
+	}{
+		{"tk_placeholder_deg", placeholderErr},
+		{"tk_bare_sentinel", download.ErrRemoteDegradedRefused.Error()},
+		{"tk_resume_drift", download.ErrRemoteDegradedRefused.Error() + ": 续传地址的清晰度档位发生变化，已保留断点"},
+		{"tk_partial_orig_err", download.ErrRemoteDegradedRefused.Error() + ": 新版部分媒体已失效，已保留本地原文件 (原画地址已不可用)"},
+	} {
+		app.Tasks = []download.Task{{
+			TaskID: nonQual.id, Site: "weibo", Kind: "dynamic",
+			TargetID: wbAvailItem.RawID, ItemKey: wbAvailItem.ItemKey, Title: wbAvailItem.Title,
+			Status: "failed", ErrorKind: "degraded", ErrorMessage: nonQual.msg, LastError: nonQual.msg,
+		}}
+		app.ExpandedTaskID = nonQual.id
+		pTT := ui.NewTester(app.View, 1000, 1200)
+		pTT.Frame()
+		if _, hasLegacy := pTT.Find("旧版降级记录提示：" + nonQual.id); hasLegacy {
+			t.Fatalf("non-quality degraded task %s (%q) must NOT show legacy quality hint", nonQual.id, nonQual.msg)
 		}
 	}
 }

@@ -439,8 +439,7 @@ func (m *Manager) executeXSingleVideoTask(
 		progressiveURLs, sawHLS := filterProgressiveXVideoURLs(plan.VideoURLs)
 		if len(progressiveURLs) == 0 && (plan.HLSOnly || sawHLS || isXPlanHLSOnly(plan)) {
 			if mediaIsValid(previous, "video.mp4") {
-				lw, lh := localVideoDimsForDegraded(previous, previous.DouyinVideo, "video.mp4", 0, 0)
-				reason := formatXHLSOnlyReason("视频", lw, lh)
+				reason := buildXSingleHLSOnlyReason(previous, plan)
 				return wrapRemoteDegradedMsg(formatQualityDowngradesMessage([]qualityDowngradeReason{reason}, "已保留本地 MP4"))
 			}
 		}
@@ -1256,8 +1255,7 @@ func (m *Manager) executeXPostTask(
 			gifURLs, sawHLS := filterProgressiveXVideoURLs(page.VideoURLs)
 			if len(gifURLs) == 0 && (page.HLSOnly || sawHLS || isXPageHLSOnly(page)) {
 				if hasProtectedLocal && canReuseLocal && reusableLP.Video != "" && mediaIsValid(previous, reusableLP.Video) {
-					lw, lh := localVideoDimsForDegraded(previous, reusableLP.VideoInfo, reusableLP.Video, reusableLP.Width, reusableLP.Height)
-					reason := formatXHLSOnlyReason(formatNotePageSlotLabel(site.X, pageIdx, false, true), lw, lh)
+					reason := buildXPageHLSOnlyReason(previous, reusableLP, page, pageIdx, true)
 					return wrapRemoteDegradedMsg(formatQualityDowngradesMessage([]qualityDowngradeReason{reason}, "已保留本地 MP4"))
 				}
 				missing = append(missing, library.MissingRecord{Item: videoRel, Reason: XHLSOnlyMissingReason})
@@ -1387,8 +1385,7 @@ func (m *Manager) executeXPostTask(
 			progressiveURLs, sawHLS := filterProgressiveXVideoURLs(page.VideoURLs)
 			if len(progressiveURLs) == 0 && (page.HLSOnly || sawHLS || isXPageHLSOnly(page)) {
 				if hasProtectedLocal && canReuseLocal && reusableLP.Video != "" && mediaIsValid(previous, reusableLP.Video) {
-					lw, lh := localVideoDimsForDegraded(previous, reusableLP.VideoInfo, reusableLP.Video, reusableLP.Width, reusableLP.Height)
-					reason := formatXHLSOnlyReason(formatNotePageSlotLabel(site.X, pageIdx, false, false), lw, lh)
+					reason := buildXPageHLSOnlyReason(previous, reusableLP, page, pageIdx, false)
 					return wrapRemoteDegradedMsg(formatQualityDowngradesMessage([]qualityDowngradeReason{reason}, "已保留本地 MP4"))
 				}
 				missing = append(missing, library.MissingRecord{Item: videoRel, Reason: XHLSOnlyMissingReason})

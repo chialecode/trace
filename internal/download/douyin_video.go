@@ -264,6 +264,7 @@ func (m *Manager) executeDouyinVideoTask(ctx context.Context, t *Task, plan Work
 			Gear:           plan.VideoGear,
 			QualityName:    plan.QualityName,
 			Codec:          firstNonEmptyStr(plan.Codec, summaryPrimaryVideoCodec(summary)),
+			DynamicRange:   plan.DynamicRange,
 			Width:          width,
 			Height:         height,
 			FPS:            plan.FPS,
@@ -274,7 +275,7 @@ func (m *Manager) executeDouyinVideoTask(ctx context.Context, t *Task, plan Work
 			info := meta.DouyinVideo
 			info.Gear, info.QualityName = douyinOriginalGear, douyinOriginalQuality
 			info.Codec = firstNonEmptyStr(summaryPrimaryVideoCodec(summary), plan.Codec)
-			info.FPS = 0
+			info.FPS = summary.FPS
 			info.Bitrate = 0
 			if summary.DurationSec > 0 {
 				info.Bitrate = int64(float64(summary.FileBytes*8) / summary.DurationSec)
@@ -1270,6 +1271,7 @@ func (m *Manager) executeDouyinVideoStaged(
 				Gear:           plan.VideoGear,
 				QualityName:    plan.QualityName,
 				Codec:          plan.Codec,
+				DynamicRange:   plan.DynamicRange,
 				Width:          vidMedia.Width,
 				Height:         vidMedia.Height,
 				FPS:            plan.FPS,
@@ -1315,8 +1317,10 @@ func (m *Manager) executeDouyinVideoStaged(
 			Gear:           douyinOriginalGear,
 			QualityName:    douyinOriginalQuality,
 			Codec:          firstNonEmptyStr(summaryPrimaryVideoCodec(summary), plan.Codec),
+			DynamicRange:   plan.DynamicRange,
 			Width:          w,
 			Height:         h,
+			FPS:            summary.FPS,
 			Bitrate:        br,
 			AvailableGears: append([]string{douyinOriginalQuality}, plan.AvailableGears...),
 		}
