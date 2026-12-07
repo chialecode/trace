@@ -107,8 +107,34 @@ func TestDouyinPlanner4KOriginalCapAndUnifiedStreamRanking(t *testing.T) {
 	if len(planBest.OriginalURLs) != 1 {
 		t.Fatalf("expected OriginalURLs enabled for best, got %v", planBest.OriginalURLs)
 	}
-	if planBest.VideoGear != "hdr_1080_30" || planBest.ExpectedSize != 4900000 {
-		t.Fatalf("expected HDR stream + ExpectedSize=4900000, got gear=%q size=%d", planBest.VideoGear, planBest.ExpectedSize)
+	if planBest.VideoGear != "hdr_1080_30" || planBest.ExpectedSize != 4900000 || planBest.DynamicRange != "HDR" {
+		t.Fatalf("expected HDR stream + ExpectedSize=4900000 + DynamicRange=HDR, got gear=%q size=%d dr=%q", planBest.VideoGear, planBest.ExpectedSize, planBest.DynamicRange)
+	}
+
+	// 1b. Multi-page note also copies SelectedVODStream.HDR -> PlannedNotePage.DynamicRange.
+	noteDetail := &douyin.WorkDetail{
+		ID:     "7630000000000000099",
+		Kind:   douyin.WorkKindNote,
+		Title:  "多页HDR实况规划测试",
+		Author: douyin.AuthorSummary{SecUID: "MS4wLjABAAAA_SYNTH_PLANNER_01", Nickname: "合成作者"},
+		Pages: []douyin.NotePage{
+			{
+				Index: 1, Kind: douyin.NotePageLivePhoto, Width: 1080, Height: 1920,
+				ImageURLs: []string{"https://p3-pc-sign.douyinpic.com/synth/p1.jpg"},
+				VideoStream: &douyin.SelectedVODStream{
+					URI: "v0200fg10000plan099", Tier: 1080, QualityLabel: "1080P", GearName: "hdr_1080_30",
+					Codec: "hevc", HDR: true, Width: 1080, Height: 1920, FPS: 30, BitRate: 4200000,
+					URLs: []string{"https://v26-web.douyinvod.com/synth/p1_hdr.mp4"},
+				},
+			},
+		},
+	}
+	notePlan, err := b.buildDouyinWorkPlanFromDetail(ctx, noteDetail, download.WorkPlanOptions{VideoQuality: "best"})
+	if err != nil {
+		t.Fatalf("buildDouyinWorkPlanFromDetail(note HDR): %v", err)
+	}
+	if len(notePlan.Pages) != 1 || notePlan.Pages[0].DynamicRange != "HDR" {
+		t.Fatalf("expected note page DynamicRange=HDR, got %+v", notePlan.Pages)
 	}
 
 	// 2. Explicit 4K cap ("2160") ALSO enables OriginalURLs so 4K cap doesn't lose 4K原画.

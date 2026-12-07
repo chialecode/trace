@@ -350,6 +350,9 @@ func (b *Backend) buildDouyinWorkPlanFromDetail(ctx context.Context, detail *dou
 		plan.VideoGear = selected.GearName
 		plan.QualityName = selected.QualityLabel
 		plan.Codec = selected.Codec
+		if selected.HDR {
+			plan.DynamicRange = "HDR"
+		}
 		plan.Width = selected.Width
 		plan.Height = selected.Height
 		plan.FPS = selected.FPS
@@ -402,6 +405,9 @@ func (b *Backend) buildDouyinWorkPlanFromDetail(ctx context.Context, detail *dou
 				item.Gear = pg.VideoStream.GearName
 				item.QualityName = pg.VideoStream.QualityLabel
 				item.Codec = pg.VideoStream.Codec
+				if pg.VideoStream.HDR {
+					item.DynamicRange = "HDR"
+				}
 				item.VideoWidth = pg.VideoStream.Width
 				item.VideoHeight = pg.VideoStream.Height
 				item.FPS = pg.VideoStream.FPS

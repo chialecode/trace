@@ -625,3 +625,100 @@ func TestMobileDegradedBannerPrefixTrimAndDetailQualityBreakdown(t *testing.T) {
 	assertNoHorizontalOverflow(t, tt, 360)
 	pg.OnDisconnected()
 }
+
+func TestMobileDegradedFullParamsAndLegacyRetryHint(t *testing.T) {
+	fullErr := mobileRemoteDegradedBoilerplatePrefix +
+		": 第 2 页实况视频分辨率低于本地：本地 原画 1080×1920 → 源站 720P 720×1280，已保留本地原文件\n" +
+		"本地参数：原画 · 1080×1920 · HEVC/H.265 · 30fps · 6.8 Mbps · 2 MB\n" +
+		"源站参数：720P · 720×1280 · AVC/H.264 · 30fps · 1.2 Mbps · 预计 512 KB · 原画流：无"
+	legacyBareErr := mobileRemoteDegradedBoilerplatePrefix + ": 源站流清晰度低于本地已缓存版本，已保留本地原文件"
+	placeholderErr := mobileRemoteDegradedBoilerplatePrefix + ": 源站返回失效占位图，已保留本地缓存"
+
+	downloads := []companionapi.DownloadTaskDTO{
+		{
+			TaskID: "dl-deg-full", Site: "douyin", Kind: "dynamic", TargetID: "7690000031",
+			Title: "完整参数降级展示", Status: "failed", ErrorKind: "degraded", ErrorMessage: fullErr, HasLocalItem: true,
+		},
+		{
+			TaskID: "dl-deg-legacy", Site: "douyin", Kind: "dynamic", TargetID: "7690000032",
+			Title: "旧版裸降级记录展示", Status: "failed", ErrorKind: "degraded", ErrorMessage: legacyBareErr, HasLocalItem: true,
+		},
+		{
+			TaskID: "dl-deg-placeholder", Site: "weibo", Kind: "dynamic", TargetID: "5000000033",
+			Title: "失效占位图降级展示", Status: "failed", ErrorKind: "degraded", ErrorMessage: placeholderErr, HasLocalItem: true,
+		},
+	}
+
+	cli, cleanup := startFakeCompanionServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case companionapi.PathTasksDownloads:
+			_ = json.NewEncoder(w).Encode(companionapi.DownloadTasksResponse{Items: downloads})
+		case companionapi.DownloadTaskPath("dl-deg-full"):
+			_ = json.NewEncoder(w).Encode(companionapi.DownloadTaskDetailResponse{Task: downloads[0]})
+		case companionapi.DownloadTaskPath("dl-deg-legacy"):
+			_ = json.NewEncoder(w).Encode(companionapi.DownloadTaskDetailResponse{Task: downloads[1]})
+		case companionapi.DownloadTaskPath("dl-deg-placeholder"):
+			_ = json.NewEncoder(w).Encode(companionapi.DownloadTaskDetailResponse{Task: downloads[2]})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}})
+		}
+	})
+	defer cleanup()
+
+	host := newFakeHost(cli)
+	pg := New()
+	pg.RefreshThrottle = 20 * time.Millisecond
+	viewFn := func(c *ui.Context) {
+		c.SetTheme(theme.TraceTheme())
+		pg.View(c, host)
+	}
+	tt := ui.NewTester(viewFn, 360, 960)
+	pg.OnConnected(host)
+
+	openAndWait := func(taskID string) {
+		t.Helper()
+		pg.detailResp = nil
+		pg.openDownloadDetail(host, taskID)
+		host.PushRoute("/download/" + taskID)
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			host.drainUpdates()
+			tt.Frame()
+			if pg.detailResp != nil && pg.detailResp.Task.TaskID == taskID {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		settleAnim(tt)
+	}
+
+	// 1. Full params detail renders 本地参数 / 源站参数 cleanly with zero overflow and no legacy hint.
+	openAndWait("dl-deg-full")
+	for _, want := range []string{
+		"本地参数：原画 · 1080×1920 · HEVC/H.265 · 30fps · 6.8 Mbps · 2 MB",
+		"源站参数：720P · 720×1280 · AVC/H.264 · 30fps · 1.2 Mbps · 预计 512 KB · 原画流：无",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("mobile full-params detail missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+	if _, hasLegacy := tt.Find("旧版降级记录提示"); hasLegacy {
+		t.Fatal("mobile full-params detail must NOT render legacy hint")
+	}
+	assertNoHorizontalOverflow(t, tt, 360)
+
+	// 2. Legacy bare degraded detail renders legacy retry hint cleanly with zero overflow at 360dp.
+	openAndWait("dl-deg-legacy")
+	if !tt.HasText("该任务记录生成于旧版本，未保存当时的源站参数；可点击「重试」重新检查以查看完整的本地与源站参数对比。") {
+		t.Fatalf("mobile legacy-bare detail missing retry hint; texts=%v", tt.Texts())
+	}
+	assertNoHorizontalOverflow(t, tt, 360)
+
+	// 3. Non-quality availability degraded detail must NOT show legacy quality hint.
+	openAndWait("dl-deg-placeholder")
+	if _, hasLegacy := tt.Find("旧版降级记录提示"); hasLegacy {
+		t.Fatal("mobile placeholder degraded detail must NOT render legacy quality hint")
+	}
+	assertNoHorizontalOverflow(t, tt, 360)
+	pg.OnDisconnected()
+}

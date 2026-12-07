@@ -364,7 +364,15 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 			old.Video.Quality, old.Video.Width, old.Video.Height,
 		)
 		if videoCmp < 0 || audioDowngraded {
-			reason := bilibiliPartDowngradeReason(localPage, old.Video, plan.Video, old.Audio, audioFloor, plan.Audio, videoCmp < 0, audioDowngraded)
+			if plan.Available.DowngradeHint != "" {
+				t.QualityHint = plan.Available.DowngradeHint
+			}
+			localPartBytes := findBilibiliPartLocalBytes(meta, old)
+			reason := bilibiliPartDowngradeReason(
+				localPage, old.Video, old.Audio, localPartBytes,
+				plan.Mode, plan.Video, audioFloor, plan.Audio,
+				videoCmp < 0, audioDowngraded,
+			)
 			if outcome != nil {
 				outcome.partDegraded = true
 				cp := reason
@@ -476,6 +484,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 			Width:       plan.Video.Width,
 			Height:      plan.Video.Height,
 			FrameRate:   plan.Video.FrameRate,
+			Bitrate:     int64(plan.Video.Bandwidth),
 		},
 		Available: availableRecord(plan),
 	}
@@ -576,6 +585,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 			Width:       chosenVideo.Width,
 			Height:      chosenVideo.Height,
 			FrameRate:   chosenVideo.FrameRate,
+			Bitrate:     int64(chosenVideo.Bandwidth),
 		}
 		intermediate = append(intermediate, library.MediaFile{Role: "video_stream", Path: chosenRel, Bytes: n, SHA256: hash})
 		if !hasProtectedLocal {
@@ -1444,6 +1454,9 @@ func (m *Manager) executeUpgradeTask(ctx context.Context, t *Task) error {
 		allowStamp := (i == len(partsToUpgrade)-1) && !anyPartDowngrade
 		if err := m.cacheVideoPartWithDetail(ctx, &child, true, allowStamp, &outcome, prefetchedDetail); err != nil {
 			t.Attempts = child.Attempts
+			if child.QualityHint != "" && t.QualityHint == "" {
+				t.QualityHint = child.QualityHint
+			}
 			if outcome.partDegraded && errors.Is(err, ErrRemoteDegradedRefused) {
 				anyPartDowngrade = true
 				if outcome.degradedReason != nil {
@@ -1457,6 +1470,9 @@ func (m *Manager) executeUpgradeTask(ctx context.Context, t *Task) error {
 			return err
 		}
 		t.Attempts = child.Attempts
+		if child.QualityHint != "" && t.QualityHint == "" {
+			t.QualityHint = child.QualityHint
+		}
 		if outcome.upgraded {
 			upgradedCount++
 		}
