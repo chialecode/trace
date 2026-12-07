@@ -2050,8 +2050,9 @@ func (a *App) LoadMoreUserDynamics() {
 			}
 		}
 		a.UserDynamicsError = ""
-		a.UserDynamicsNext = page.Offset
-		a.UserDynamicsHasMore = page.HasMore
+		nextOffset := strings.TrimSpace(page.Offset)
+		a.UserDynamicsNext = nextOffset
+		a.UserDynamicsHasMore = page.HasMore && nextOffset != "" && nextOffset != strings.TrimSpace(offset)
 	}, func(err error) { a.UserDynamicsError = userErrorText(err); a.showError(err) })
 }
 
@@ -2151,7 +2152,7 @@ func (a *App) LoadMoreUserVideos() {
 		}
 		a.UserVideosError = ""
 		a.UserVideosPage = pageNum
-		a.UserVideosHasMore = len(a.UserVideos) < page.Total
+		a.UserVideosHasMore = len(page.Items) > 0 && len(a.UserVideos) < page.Total
 	}, func(err error) {
 		if a.CurrentUser == nil || a.CurrentUser.Mid != mid || a.userVideosSeq != seq {
 			return

@@ -268,7 +268,7 @@ func TestWeiboFullCacheQueueOriginalOnlyReuseBottomTipsAndSweep(t *testing.T) {
 		t.Fatalf("SaveItem partial: %v", err)
 	}
 
-	// Start Weibo full-cache queue (DEC-089: default FullCacheUseFeatureOriginal=true -> feature=1).
+	// Start Weibo full-cache queue (default FullCacheUseFeatureOriginal=false -> feature=0).
 	enqTask, err := h.backend.EnqueueCacheQueue(ctx, CacheQueueRequest{
 		Site:     "weibo",
 		User:     synthWeiboUID,
@@ -287,9 +287,9 @@ func TestWeiboFullCacheQueueOriginalOnlyReuseBottomTipsAndSweep(t *testing.T) {
 	if !strings.Contains(done.Note, "半年") || !strings.Contains(done.StatusText, "半年") {
 		t.Fatalf("expected BottomTipsText in Note/StatusText, got note=%q statusText=%q", done.Note, done.StatusText)
 	}
-	// Default flag uses feature=1 (DEC-089).
-	if feat, _ := h.wbLastFeature.Load().(string); feat != "1" {
-		t.Fatalf("default feature param = %q, want 1", feat)
+	// Default flag uses feature=0 (#339: feature=1 omits since_id on live Weibo PC mymblog).
+	if feat, _ := h.wbLastFeature.Load().(string); feat != "0" {
+		t.Fatalf("default feature param = %q, want 0", feat)
 	}
 	// Original posts (plain, long, host) must be cached; retweets & fast-retweets must be skipped!
 	for _, mid := range []string{synthWeiboMidPlain, synthWeiboMidLong, synthWeiboMidHost} {
@@ -327,8 +327,8 @@ func TestWeiboFullCacheQueueOriginalOnlyReuseBottomTipsAndSweep(t *testing.T) {
 		}
 	}
 
-	// Verify SetWeiboFullCacheUseFeatureOriginal(false) switches back to feature=0 on a new sweep.
-	h.backend.SetWeiboFullCacheUseFeatureOriginal(false)
+	// Verify SetWeiboFullCacheUseFeatureOriginal(true) explicitly switches to feature=1 on a new sweep.
+	h.backend.SetWeiboFullCacheUseFeatureOriginal(true)
 	if err := h.backend.RemoveCacheQueue(enqTask.ID); err != nil {
 		t.Fatalf("RemoveCacheQueue: %v", err)
 	}
@@ -354,8 +354,8 @@ func TestWeiboFullCacheQueueOriginalOnlyReuseBottomTipsAndSweep(t *testing.T) {
 	if sweepDone.Site != "weibo" || sweepDone.List != "posts" || sweepDone.Origin != QueueOriginFullCache {
 		t.Fatalf("periodic sweep task = %+v", sweepDone)
 	}
-	if feat, _ := h.wbLastFeature.Load().(string); feat != "0" {
-		t.Fatalf("expected feature=0 after SetWeiboFullCacheUseFeatureOriginal(false), got %q", feat)
+	if feat, _ := h.wbLastFeature.Load().(string); feat != "1" {
+		t.Fatalf("expected feature=1 after SetWeiboFullCacheUseFeatureOriginal(true), got %q", feat)
 	}
 	if aw := h.backend.SubscriptionAccountWorks()["weibo:"+synthWeiboUID]; aw.Total != 42 {
 		t.Fatalf("periodic sweep did not record statuses_count: %+v", aw)

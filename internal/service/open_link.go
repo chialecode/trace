@@ -1337,11 +1337,12 @@ func (b *Backend) douyinUserWorks(ctx context.Context, secUID, cursor string, kn
 		cards = append(cards, mapDouyinWorkCard(page.Works[i]))
 	}
 	return &DouyinUserWorksPage{
-		Works:           cards,
-		NextCursor:      page.NextCursor,
-		HasMore:         page.HasMore,
-		UncertainEmpty:  page.UncertainEmpty,
-		UncertainReason: page.UncertainReason,
+		Works:                  cards,
+		NextCursor:             page.NextCursor,
+		HasMore:                page.HasMore,
+		EmptyFollowupSuggested: page.EmptyFollowupSuggested,
+		UncertainEmpty:         page.UncertainEmpty,
+		UncertainReason:        page.UncertainReason,
 	}, page.Works, nil
 }
 

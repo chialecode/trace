@@ -157,11 +157,12 @@ type DouyinUserView struct {
 
 // DouyinUserWorksPage holds one page of a Douyin creator's works grid.
 type DouyinUserWorksPage struct {
-	Works           []DouyinWorkCardDTO `json:"works"`
-	NextCursor      string              `json:"nextCursor,omitempty"`
-	HasMore         bool                `json:"hasMore"`
-	UncertainEmpty  bool                `json:"uncertainEmpty,omitempty"`
-	UncertainReason string              `json:"uncertainReason,omitempty"`
+	Works                  []DouyinWorkCardDTO `json:"works"`
+	NextCursor             string              `json:"nextCursor,omitempty"`
+	HasMore                bool                `json:"hasMore"`
+	EmptyFollowupSuggested bool                `json:"emptyFollowupSuggested,omitempty"`
+	UncertainEmpty         bool                `json:"uncertainEmpty,omitempty"`
+	UncertainReason        string              `json:"uncertainReason,omitempty"`
 }
 
 // DouyinLiveView holds normalized Douyin live room metadata opened via /live/<web_rid>.

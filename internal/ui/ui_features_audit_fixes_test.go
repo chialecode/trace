@@ -57,6 +57,16 @@ type featuresAuditStub struct {
 	enqueueQueueReqs []service.CacheQueueRequest
 	statesOverride   map[string]library.DotState
 	dyLoggedIn       bool
+	userVideosPage   bilibili.UserVideosPage
+	userDynamicsPage bilibili.UserDynamicsPage
+}
+
+func (s *featuresAuditStub) UserVideosPage(_ context.Context, _ int64, _ int, _ ...service.UserVideosPageOptions) (bilibili.UserVideosPage, error) {
+	return s.userVideosPage, nil
+}
+
+func (s *featuresAuditStub) UserDynamicsPage(_ context.Context, _ int64, _ string) (bilibili.UserDynamicsPage, error) {
+	return s.userDynamicsPage, nil
 }
 
 func (s *featuresAuditStub) StatusOf(siteID string) credential.Status {
@@ -638,6 +648,114 @@ func TestCacheAllHasMoreWhenPageOneErroredAndPerUserPendingKey(t *testing.T) {
 	}
 	if !stub.enqueueQueueReqs[0].HasMore || !stub.enqueueQueueReqs[1].HasMore {
 		t.Fatalf("expected HasMore=true when page 1 errored: %+v", stub.enqueueQueueReqs)
+	}
+}
+
+func TestCacheAllPreservesHasMoreAfterPageTwoErrorAndTrueEOFStaysFalse(t *testing.T) {
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+	seedUIFeed(t, app, 0)
+
+	stub := &featuresAuditStub{BackendAPI: app.backend}
+	app.backend = stub
+
+	// 1. Douyin: 18 works loaded on page 1, page 2 hit AuthExpired/UncertainEmpty -> HasMore=false but NextCursor retained.
+	dyWorks := make([]service.DouyinWorkCardDTO, 18)
+	for i := range dyWorks {
+		dyWorks[i] = service.DouyinWorkCardDTO{ID: "7400000000000009001"}
+	}
+	app.CurrentDouyinUser = &service.DouyinUserView{SecUID: "sec_page2_err", Nickname: "抖音翻页失败作者"}
+	app.CurrentDouyinWorks = dyWorks
+	app.DouyinWorksNextCursor = "1720000000000"
+	app.DouyinWorksHasMore = false
+	app.DouyinWorksAuthExpired = true
+	app.DouyinWorksError = ""
+	app.enqueueCacheAll("douyin")
+
+	// 2. X: 20 posts loaded on page 1, page 2 hit UncertainEmpty -> HasMore=false but NextCursor retained.
+	xPosts := make([]service.XPostDTO, 20)
+	for i := range xPosts {
+		xPosts[i] = service.XPostDTO{ID: "1900000000000009001"}
+	}
+	app.CurrentXUser = &service.XUserDTO{RestID: "900009001", ScreenName: "x_page2_err", Name: "X翻页失败作者"}
+	app.XUserTab = "posts"
+	app.CurrentXPosts = xPosts
+	app.XPostsNextCursor = "DAAHCgAB/sub=="
+	app.XPostsHasMore = false
+	app.XPostsUncertainEmpty = true
+	app.XPostsAuthExpired = false
+	app.XPostsError = "X 返回了异常空列表"
+	app.enqueueCacheAll("x")
+
+	// 3. X: page 2 hit AuthExpired (Error cleared to "") -> HasMore must still be true.
+	app.XPostsUncertainEmpty = false
+	app.XPostsAuthExpired = true
+	app.XPostsError = ""
+	app.enqueueCacheAll("x")
+
+	// 4. Weibo: page 1 loaded, page 2 hit AuthExpired -> HasMore must be true.
+	app.CurrentWeiboUser = &service.WeiboUserView{UID: "5200009001", ScreenName: "微博翻页失败作者"}
+	app.CurrentWeiboPosts = []service.WeiboPostView{{Mid: "5200000000009001"}}
+	app.WeiboPostsNextCursor = "2:since_p2"
+	app.WeiboPostsHasMore = false
+	app.WeiboPostsAuthExpired = true
+	app.WeiboPostsError = ""
+	app.enqueueCacheAll("weibo")
+
+	// 5. True EOF (no error/authExpired/uncertainEmpty, HasMore=false) MUST keep HasMore=false.
+	app.DouyinWorksAuthExpired = false
+	app.DouyinWorksError = ""
+	app.DouyinWorksNextCursor = ""
+	app.enqueueCacheAll("douyin")
+
+	app.XPostsAuthExpired = false
+	app.XPostsUncertainEmpty = false
+	app.XPostsError = ""
+	app.XPostsNextCursor = ""
+	app.enqueueCacheAll("x")
+
+	if len(stub.enqueueQueueReqs) != 6 {
+		t.Fatalf("expected 6 EnqueueCacheQueue requests, got %d", len(stub.enqueueQueueReqs))
+	}
+	if !stub.enqueueQueueReqs[0].HasMore || stub.enqueueQueueReqs[0].Cursor != "1720000000000" {
+		t.Fatalf("Douyin page-2 AuthExpired req = %+v, want HasMore=true & Cursor preserved", stub.enqueueQueueReqs[0])
+	}
+	if !stub.enqueueQueueReqs[1].HasMore || stub.enqueueQueueReqs[1].Cursor != "DAAHCgAB/sub==" {
+		t.Fatalf("X page-2 UncertainEmpty req = %+v, want HasMore=true & Cursor preserved", stub.enqueueQueueReqs[1])
+	}
+	if !stub.enqueueQueueReqs[2].HasMore || stub.enqueueQueueReqs[2].Cursor != "DAAHCgAB/sub==" {
+		t.Fatalf("X page-2 AuthExpired req = %+v, want HasMore=true & Cursor preserved", stub.enqueueQueueReqs[2])
+	}
+	if !stub.enqueueQueueReqs[3].HasMore || stub.enqueueQueueReqs[3].Cursor != "2:since_p2" {
+		t.Fatalf("Weibo page-2 AuthExpired req = %+v, want HasMore=true & Cursor preserved", stub.enqueueQueueReqs[3])
+	}
+	if stub.enqueueQueueReqs[4].HasMore || stub.enqueueQueueReqs[5].HasMore {
+		t.Fatalf("true EOF requests must keep HasMore=false: douyin=%v x=%v", stub.enqueueQueueReqs[4].HasMore, stub.enqueueQueueReqs[5].HasMore)
+	}
+
+	// 6. Bilibili UI pagination guards: empty videos page stops UserVideosHasMore even if len < Total;
+	// repeated dynamics offset stops UserDynamicsHasMore.
+	app.CurrentUser = &bilibili.UserSpace{Mid: 7002, Name: "分页守卫UP"}
+	app.UserVideos = []bilibili.UserVideoItem{{BVID: "BV1GUARD0001", Title: "视频1"}}
+	app.UserVideosPage = 1
+	app.UserVideosHasMore = true
+	stub.userVideosPage = bilibili.UserVideosPage{Items: nil, Total: 50, Page: 2, PageSize: 30}
+	app.LoadMoreUserVideos()
+	if app.UserVideosHasMore {
+		t.Fatal("empty UserVideosPage must clear UserVideosHasMore even when len(UserVideos) < Total")
+	}
+
+	app.UserDynamics = []bilibili.DynamicItem{{ID: "9001", Type: "DYNAMIC_TYPE_WORD", Text: "动态1"}}
+	app.UserDynamicsNext = "off_stalled"
+	app.UserDynamicsHasMore = true
+	stub.userDynamicsPage = bilibili.UserDynamicsPage{
+		Items:   []bilibili.DynamicItem{{ID: "9002", Type: "DYNAMIC_TYPE_WORD", Text: "动态2"}},
+		Offset:  "off_stalled",
+		HasMore: true,
+	}
+	app.LoadMoreUserDynamics()
+	if app.UserDynamicsHasMore {
+		t.Fatal("repeated offset on LoadMoreUserDynamics must clear UserDynamicsHasMore")
 	}
 }
 

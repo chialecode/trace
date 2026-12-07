@@ -364,7 +364,7 @@ func NewBackend(opts Options) (*Backend, error) {
 		accountXSeen:                make(map[string]map[string]bool),
 		xFollowingSeen:              make(map[string]map[string]bool),
 		xFollowingCursors:           make(map[int]string),
-		fullCacheUseFeatureOriginal: true,
+		fullCacheUseFeatureOriginal: opts.FullCacheUseFeatureOriginal,
 		lib:                         libStore,
 		desktop:                     desk,
 		events:                      evBus,
