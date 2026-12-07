@@ -46,7 +46,7 @@ func (m *Manager) executeDouyinVideoTask(ctx context.Context, t *Task, plan Work
 	forceOverwrite := effectiveForceOverwrite(ctx, t.Source, t.ForceOverwrite, plan.ForceOverwrite)
 	isConflict := false
 	if hasProtectedLocal {
-		notice, conflict, degErr := classifyWorkPlanVsLocal(previous, plan, t.ItemKey, t.TargetID, t)
+		notice, conflict, degErr := classifyWorkPlanVsLocalWithMode(previous, plan, t.ItemKey, t.TargetID, t, mode, forceOverwrite, cfg, m.nowUTC())
 		if degErr != nil {
 			return degErr
 		}

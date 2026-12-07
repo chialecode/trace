@@ -30,7 +30,7 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 	forceOverwrite := effectiveForceOverwrite(ctx, t.Source, t.ForceOverwrite, plan.ForceOverwrite)
 	isConflict := false
 	if hasProtectedLocal {
-		notice, conflict, degErr := classifyWorkPlanVsLocal(previous, plan, t.ItemKey, t.TargetID, t)
+		notice, conflict, degErr := classifyWorkPlanVsLocalWithMode(previous, plan, t.ItemKey, t.TargetID, t, mode, forceOverwrite, cfg, m.nowUTC())
 		if degErr != nil {
 			return degErr
 		}

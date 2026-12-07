@@ -391,7 +391,7 @@ func (m *Manager) executeXSingleVideoTask(
 		if mode == "" && !forceOverwrite && previous.Origin != nil && !previous.Origin.Unavailable && plan.OriginUnavailable && mediaIsValid(previous, "video.mp4") {
 			// Safe monotonic preservation below.
 		} else {
-			notice, conflict, degErr := classifyWorkPlanVsLocal(previous, plan, resolvedKey, rawID, t)
+			notice, conflict, degErr := classifyWorkPlanVsLocalWithMode(previous, plan, resolvedKey, rawID, t, mode, forceOverwrite, cfg, m.nowUTC())
 			if degErr != nil {
 				return degErr
 			}
@@ -439,7 +439,9 @@ func (m *Manager) executeXSingleVideoTask(
 		progressiveURLs, sawHLS := filterProgressiveXVideoURLs(plan.VideoURLs)
 		if len(progressiveURLs) == 0 && (plan.HLSOnly || sawHLS || isXPlanHLSOnly(plan)) {
 			if mediaIsValid(previous, "video.mp4") {
-				return wrapRemoteDegradedMsg("源站当前仅剩 HLS 分段流，已保留本地 MP4")
+				lw, lh := localVideoDimsForDegraded(previous, previous.DouyinVideo, "video.mp4", 0, 0)
+				reason := formatXHLSOnlyReason("视频", lw, lh)
+				return wrapRemoteDegradedMsg(formatQualityDowngradesMessage([]qualityDowngradeReason{reason}, "已保留本地 MP4"))
 			}
 		}
 
@@ -905,7 +907,7 @@ func (m *Manager) executeXPostTask(
 		if mode == "" && !forceOverwrite && previous.Origin != nil && !previous.Origin.Unavailable && plan.OriginUnavailable {
 			preserveOriginFiles = true
 		} else {
-			notice, conflict, degErr := classifyWorkPlanVsLocal(previous, plan, resolvedKey, rawID, t)
+			notice, conflict, degErr := classifyWorkPlanVsLocalWithMode(previous, plan, resolvedKey, rawID, t, mode, forceOverwrite, cfg, m.nowUTC())
 			if degErr != nil {
 				return degErr
 			}
@@ -1254,7 +1256,9 @@ func (m *Manager) executeXPostTask(
 			gifURLs, sawHLS := filterProgressiveXVideoURLs(page.VideoURLs)
 			if len(gifURLs) == 0 && (page.HLSOnly || sawHLS || isXPageHLSOnly(page)) {
 				if hasProtectedLocal && canReuseLocal && reusableLP.Video != "" && mediaIsValid(previous, reusableLP.Video) {
-					return wrapRemoteDegradedMsg("源站媒体降级为 HLS 分段流，已保留本地 MP4")
+					lw, lh := localVideoDimsForDegraded(previous, reusableLP.VideoInfo, reusableLP.Video, reusableLP.Width, reusableLP.Height)
+					reason := formatXHLSOnlyReason(formatNotePageSlotLabel(site.X, pageIdx, false, true), lw, lh)
+					return wrapRemoteDegradedMsg(formatQualityDowngradesMessage([]qualityDowngradeReason{reason}, "已保留本地 MP4"))
 				}
 				missing = append(missing, library.MissingRecord{Item: videoRel, Reason: XHLSOnlyMissingReason})
 				partialErrors = append(partialErrors, XHLSOnlyMissingReason)
@@ -1383,7 +1387,9 @@ func (m *Manager) executeXPostTask(
 			progressiveURLs, sawHLS := filterProgressiveXVideoURLs(page.VideoURLs)
 			if len(progressiveURLs) == 0 && (page.HLSOnly || sawHLS || isXPageHLSOnly(page)) {
 				if hasProtectedLocal && canReuseLocal && reusableLP.Video != "" && mediaIsValid(previous, reusableLP.Video) {
-					return wrapRemoteDegradedMsg("源站媒体降级为 HLS 分段流，已保留本地 MP4")
+					lw, lh := localVideoDimsForDegraded(previous, reusableLP.VideoInfo, reusableLP.Video, reusableLP.Width, reusableLP.Height)
+					reason := formatXHLSOnlyReason(formatNotePageSlotLabel(site.X, pageIdx, false, false), lw, lh)
+					return wrapRemoteDegradedMsg(formatQualityDowngradesMessage([]qualityDowngradeReason{reason}, "已保留本地 MP4"))
 				}
 				missing = append(missing, library.MissingRecord{Item: videoRel, Reason: XHLSOnlyMissingReason})
 				partialErrors = append(partialErrors, XHLSOnlyMissingReason)
