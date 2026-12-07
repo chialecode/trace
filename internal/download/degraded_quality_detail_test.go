@@ -341,10 +341,64 @@ func TestDegradedQualityDetailsAllSitesAndDimensions(t *testing.T) {
 		t.Fatalf("unexpected overflow tail line: %q", detailLines[len(detailLines)-1])
 	}
 
-	// Sanitization guard: external strings carrying URLs/tokens/control chars must be stripped.
-	sanitized := formatWeiboDetailSpec("https://evil.invalid/?token=secret", "bad\ngear", 1080, 1920, 1080, "http://x?a=b", 30, "", false, 0, 0, true)
-	if strings.Contains(sanitized, "http") || strings.Contains(sanitized, "secret") || strings.Contains(sanitized, "\n") {
+	// Sanitization guard: external strings carrying URLs/tokens/any control chars must be stripped before matching.
+	sanitized := formatWeiboDetailSpec("https://evil.invalid/?token=secret", "bad\x1bgear", 1080, 1920, 1080, "https://cdn.invalid/hevc?token=secret", 30, "", false, 0, 0, true)
+	if strings.Contains(sanitized, "http") || strings.Contains(sanitized, "secret") || strings.Contains(sanitized, "\x1b") || strings.Contains(sanitized, "HEVC") {
 		t.Fatalf("external URL/control chars leaked into detail spec: %q", sanitized)
+	}
+	for _, dirty := range []string{"1080P\x00", "1080P\x1b[31m", "1080P\x0b", "1080P\x7f", "https://cdn.invalid/hevc?k=v"} {
+		if got := sanitizeQualityLabel(dirty); got != "" {
+			t.Fatalf("sanitizeQualityLabel(%q) = %q, want empty", dirty, got)
+		}
+		if got := formatQualityCodecLabel(0, dirty, dirty); got != "" {
+			t.Fatalf("formatQualityCodecLabel(%q) = %q, want empty", dirty, got)
+		}
+	}
+	for _, dirtyAudio := range []string{"https://cdn.invalid/flac?token=secret", "mp4a\x00.40.2", "aac\x1b[0m"} {
+		if got := formatQualityAudioCodecLabel(dirtyAudio); got != "" {
+			t.Fatalf("formatQualityAudioCodecLabel(%q) = %q, want empty", dirtyAudio, got)
+		}
+	}
+
+	// X multi-page HLS-only with adapter placeholder Codec="hls" must NOT emit "· hls" as video codec.
+	p1Size, p1SHA := seedValidLocalFile(t, dir, "images/01.mp4", vidBytes)
+	xPageHLSLocal := library.ItemMetadata{
+		Version: 1, Site: "x", Kind: "dynamic", Status: "complete", ItemDir: dir,
+		Media: []library.MediaFile{{Role: "video", Path: "images/01.mp4", Bytes: p1Size, SHA256: p1SHA, Width: 1280, Height: 720, Duration: 10}},
+		NotePages: []library.NotePageRecord{{
+			Index: 1, Kind: "video", MediaID: "x_p1", Video: "images/01.mp4", Width: 1280, Height: 720, Duration: 10,
+			VideoInfo: &library.DouyinVideoInfo{MediaID: "x_p1", File: "images/01.mp4", Codec: "avc", Width: 1280, Height: 720, Bitrate: 2_200_000},
+		}},
+	}
+	errXPageHLS := checkWorkPlanDegradedVsLocal(xPageHLSLocal, WorkDownloadPlan{
+		Site: site.X, Kind: "dynamic",
+		Pages: []PlannedNotePage{{
+			Index: 1, Kind: "video", MediaID: "x_p1", HLSOnly: true, Codec: "hls", Width: 1280, Height: 720, DurationSec: 10,
+			VideoURLs: []string{"https://video.twimg.com/synth/master.m3u8"},
+		}},
+	})
+	if !errors.Is(errXPageHLS, ErrRemoteDegradedRefused) {
+		t.Fatalf("expected ErrRemoteDegradedRefused for X multi-page HLS-only, got %v", errXPageHLS)
+	}
+	if strings.Contains(errXPageHLS.Error(), "· hls") || !strings.Contains(errXPageHLS.Error(), "源站参数：仅 HLS 分段流 · 1280×720 · 时长 10s") {
+		t.Fatalf("X multi-page HLS-only leaked transport marker or malformed remote detail:\n%s", errXPageHLS.Error())
+	}
+
+	// Bilibili Quality<=0 with empty QualityName must never leak "QN-0".
+	biliZero := bilibiliPartDowngradeReason(
+		1,
+		library.PartVideoInfo{Quality: 0, QualityName: ""},
+		library.PartAudioInfo{}, 0,
+		"dash",
+		site.SelectedVideoStream{Quality: 0, QualityName: ""},
+		0, nil, true, false,
+	)
+	if strings.Contains(biliZero.LocalSpec, "QN-0") || strings.Contains(biliZero.RemoteSpec, "QN-0") ||
+		strings.Contains(biliZero.LocalDetail, "QN-0") || strings.Contains(biliZero.RemoteDetail, "QN-0") {
+		t.Fatalf("Bilibili Quality=0 leaked QN-0: %+v", biliZero)
+	}
+	if biliZero.LocalDetail != "未知规格" {
+		t.Fatalf("Bilibili empty LocalDetail = %q, want 未知规格", biliZero.LocalDetail)
 	}
 
 	// Bare sentinel remains intact when nothing follows it.
@@ -618,24 +672,44 @@ func TestDouyinMultiPageSafeUpgradeReusesOriginalAndUpgradesPendingPage(t *testi
 func TestLegacyBareDegradedDetectionAndLocalCachedQualityLines(t *testing.T) {
 	t.Parallel()
 
-	// Legacy bare quality-downgrade messages must be detected.
+	// Legacy bare quality/HLS downgrade messages must be detected, while non-quality degraded errors must NOT!
 	for _, tc := range []struct {
 		name    string
 		summary string
 		details []string
 		want    bool
 	}{
-		{"bare_pre_340", "源站流清晰度低于本地已缓存版本，已保留本地原文件", nil, true},
-		{"bare_tier_legacy", "源站当前档位低于本地已缓存版本，已保留本地", nil, true},
-		{"bare_sentinel", ErrRemoteDegradedRefused.Error(), nil, true},
+		{"legacy_douyin_weibo_x_quality", "源站流清晰度低于本地已缓存版本，已保留本地原文件", nil, true},
+		{"legacy_bili_replace_quality", "源站返回画质低于本地已缓存版本", nil, true},
+		{"legacy_bili_upgrade_quality", "站点当前无法提供不低于旧缓存的画质与音质，旧文件已保留", nil, true},
+		{"legacy_x_single_hls", "源站当前仅剩 HLS 分段流，已保留本地 MP4", nil, true},
+		{"legacy_x_page_hls", "源站媒体降级为 HLS 分段流，已保留本地 MP4", nil, true},
+		{"legacy_below_cached", "源站清晰度低于已缓存版本，已保留本地", nil, true},
 		{"new_full_params", "视频分辨率低于本地：本地 1920×1080 → 源站 1280×720，已保留本地原文件", []string{"本地参数：1080P · 1920×1080", "源站参数：720P · 1280×720"}, false},
 		{"pr340_summary_only", "视频分辨率低于本地：本地 原画 1080×1920 → 源站 720P 720×1280，已保留本地原文件", nil, false},
+		{"bare_sentinel_not_quality", ErrRemoteDegradedRefused.Error(), nil, false},
+		{"deleted_404", "远端视频已删除或不可见，已拒绝覆盖本地缓存", nil, false},
 		{"placeholder_refusal", "源站返回失效占位图，已保留本地缓存", nil, false},
 		{"empty_media_refusal", "源站当前无可用媒体，已拒绝覆盖本地缓存", nil, false},
+		{"resume_video_quality_drift", "续传地址画质变化", nil, false},
+		{"resume_audio_quality_drift", "续传地址音质变化", nil, false},
+		{"resume_gear_drift", "续传地址的清晰度档位发生变化，已保留断点", nil, false},
+		{"partial_media_failed_with_orig_err", "新版部分媒体已失效，已保留本地原文件 (原画地址已不可用)", nil, false},
 	} {
 		if got := IsLegacyBareDegradedQualityMessage(tc.summary, tc.details); got != tc.want {
 			t.Fatalf("case %s: IsLegacyBareDegradedQualityMessage = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+
+	// Bilibili PartVideoInfo with Quality==0 & empty QualityName must never leak "QN-0".
+	biliZeroMeta := library.ItemMetadata{
+		Site:  "bilibili",
+		Kind:  "video",
+		Parts: []library.VideoPartRecord{{Page: 1, Video: library.PartVideoInfo{Quality: 0, QualityName: ""}}},
+	}
+	biliZeroLines := FormatLocalCachedQualityLines(biliZeroMeta)
+	if len(biliZeroLines) != 1 || strings.Contains(biliZeroLines[0], "QN-0") || biliZeroLines[0] != "· 分P 1：未知规格" {
+		t.Fatalf("unexpected biliZeroLines: %v", biliZeroLines)
 	}
 
 	// Bilibili multi-part local snapshot (capped at 6 + summary tail).

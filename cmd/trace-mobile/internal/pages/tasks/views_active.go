@@ -958,7 +958,7 @@ func renderMobileTaskReasonDetailLine(c *ui.Context, line string, idx int) {
 
 func isMobileLegacyBareDegradedQualityMessage(summary string, details []string) bool {
 	s := strings.TrimSpace(summary)
-	if s == "" && len(details) == 0 {
+	if s == "" {
 		return false
 	}
 	hasComparison := func(line string) bool {
@@ -975,11 +975,8 @@ func isMobileLegacyBareDegradedQualityMessage(summary string, details []string) 
 			return false
 		}
 	}
-	if s == mobileRemoteDegradedBoilerplatePrefix {
-		return true
-	}
-	for _, kw := range []string{"低于本地", "清晰度", "画质", "音质", "原画", "档位", "分辨率", "帧率", "码率", "动态范围", "传输格式", "HLS"} {
-		if strings.Contains(s, kw) {
+	for _, phrase := range []string{"低于本地", "不低于旧缓存", "仅剩 HLS", "降级为 HLS", "低于已缓存"} {
+		if strings.Contains(s, phrase) {
 			return true
 		}
 	}

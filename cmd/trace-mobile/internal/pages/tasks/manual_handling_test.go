@@ -720,5 +720,28 @@ func TestMobileDegradedFullParamsAndLegacyRetryHint(t *testing.T) {
 		t.Fatal("mobile placeholder degraded detail must NOT render legacy quality hint")
 	}
 	assertNoHorizontalOverflow(t, tt, 360)
+
+	// 4. Exhaustive mobile legacy detection parity check (5 historical phrases vs non-quality degraded errors).
+	for _, tc := range []struct {
+		summary string
+		want    bool
+	}{
+		{"源站流清晰度低于本地已缓存版本，已保留本地原文件", true},
+		{"源站返回画质低于本地已缓存版本", true},
+		{"站点当前无法提供不低于旧缓存的画质与音质，旧文件已保留", true},
+		{"源站当前仅剩 HLS 分段流，已保留本地 MP4", true},
+		{"源站媒体降级为 HLS 分段流，已保留本地 MP4", true},
+		{"源站清晰度低于已缓存版本，已保留本地", true},
+		{mobileRemoteDegradedBoilerplatePrefix, false},
+		{"远端视频已删除或不可见，已拒绝覆盖本地缓存", false},
+		{"续传地址画质变化", false},
+		{"续传地址音质变化", false},
+		{"续传地址的清晰度档位发生变化，已保留断点", false},
+		{"新版部分媒体已失效，已保留本地原文件 (原画地址已不可用)", false},
+	} {
+		if got := isMobileLegacyBareDegradedQualityMessage(tc.summary, nil); got != tc.want {
+			t.Fatalf("isMobileLegacyBareDegradedQualityMessage(%q) = %v, want %v", tc.summary, got, tc.want)
+		}
+	}
 	pg.OnDisconnected()
 }

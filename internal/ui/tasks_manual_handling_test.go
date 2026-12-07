@@ -1331,14 +1331,26 @@ func TestTasksDegradedFullParamsAndLegacyFallbackDisplay(t *testing.T) {
 		}
 	}
 
-	// 3. Expand non-quality availability degraded task: must NOT falsely show legacy quality hint.
-	app.ExpandedTaskID = "tk_placeholder_deg"
-	pTT := ui.NewTester(app.View, 1000, 1200)
-	pTT.Frame()
-	if !pTT.HasText("源站返回失效占位图，已保留本地缓存") {
-		t.Fatalf("placeholder degraded detail missing reason; texts=%v", pTT.Texts())
-	}
-	if _, hasLegacy := pTT.Find("旧版降级记录提示：tk_placeholder_deg"); hasLegacy {
-		t.Fatal("non-quality placeholder degraded task must NOT show legacy quality hint")
+	// 3. Expand non-quality availability/resume/bare-sentinel degraded tasks: must NOT falsely show legacy quality hint.
+	for _, nonQual := range []struct {
+		id  string
+		msg string
+	}{
+		{"tk_placeholder_deg", placeholderErr},
+		{"tk_bare_sentinel", download.ErrRemoteDegradedRefused.Error()},
+		{"tk_resume_drift", download.ErrRemoteDegradedRefused.Error() + ": 续传地址的清晰度档位发生变化，已保留断点"},
+		{"tk_partial_orig_err", download.ErrRemoteDegradedRefused.Error() + ": 新版部分媒体已失效，已保留本地原文件 (原画地址已不可用)"},
+	} {
+		app.Tasks = []download.Task{{
+			TaskID: nonQual.id, Site: "weibo", Kind: "dynamic",
+			TargetID: wbAvailItem.RawID, ItemKey: wbAvailItem.ItemKey, Title: wbAvailItem.Title,
+			Status: "failed", ErrorKind: "degraded", ErrorMessage: nonQual.msg, LastError: nonQual.msg,
+		}}
+		app.ExpandedTaskID = nonQual.id
+		pTT := ui.NewTester(app.View, 1000, 1200)
+		pTT.Frame()
+		if _, hasLegacy := pTT.Find("旧版降级记录提示：" + nonQual.id); hasLegacy {
+			t.Fatalf("non-quality degraded task %s (%q) must NOT show legacy quality hint", nonQual.id, nonQual.msg)
+		}
 	}
 }

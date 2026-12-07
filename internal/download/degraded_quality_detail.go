@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/chialecode/trace/internal/library"
@@ -111,10 +112,30 @@ func formatQualityDuration(sec int) string {
 	return fmt.Sprintf("%d:%02d:%02d", sec/3600, (sec%3600)/60, sec%60)
 }
 
+func hasUnsafeQualityChars(s string) bool {
+	if strings.Contains(s, "://") || strings.ContainsAny(s, "?=/\\") {
+		return true
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
 func formatQualityCodecLabel(codecID int, codecs, codecName string) string {
 	for _, raw := range []string{codecName, codecs} {
-		low := strings.ToLower(strings.TrimSpace(raw))
-		if low == "" {
+		if hasUnsafeQualityChars(raw) {
+			continue
+		}
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		low := strings.ToLower(trimmed)
+		// Transport markers (e.g. X HLS-only placeholder codec="hls") are not video codecs.
+		if low == "hls" || low == "hls_only" || low == "m3u8" {
 			continue
 		}
 		switch {
@@ -137,17 +158,29 @@ func formatQualityCodecLabel(codecID int, codecs, codecName string) string {
 	case 7:
 		return "AVC/H.264"
 	}
-	if lbl := sanitizeQualityLabel(codecName); lbl != "" {
+	for _, raw := range []string{codecName, codecs} {
+		lbl := sanitizeQualityLabel(raw)
+		if lbl == "" {
+			continue
+		}
+		low := strings.ToLower(lbl)
+		if low == "hls" || low == "hls_only" || low == "m3u8" {
+			continue
+		}
 		return lbl
 	}
-	return sanitizeQualityLabel(codecs)
+	return ""
 }
 
 func formatQualityAudioCodecLabel(codecs string) string {
-	low := strings.ToLower(strings.TrimSpace(codecs))
-	if low == "" {
+	if hasUnsafeQualityChars(codecs) {
 		return ""
 	}
+	trimmed := strings.TrimSpace(codecs)
+	if trimmed == "" {
+		return ""
+	}
+	low := strings.ToLower(trimmed)
 	switch {
 	case strings.Contains(low, "flac"):
 		return "FLAC"
@@ -160,7 +193,7 @@ func formatQualityAudioCodecLabel(codecs string) string {
 	case strings.Contains(low, "opus"):
 		return "Opus"
 	default:
-		return sanitizeQualityLabel(codecs)
+		return sanitizeQualityLabel(trimmed)
 	}
 }
 
@@ -243,11 +276,12 @@ func qualityLabelDuplicatesDR(label, dr string) bool {
 }
 
 // IsLegacyBareDegradedQualityMessage reports whether a degraded task's error
-// text lacks recorded parameter comparison lines (e.g. historical pre-update
-// bare "源站流清晰度低于本地已缓存版本，已保留本地原文件").
+// text matches a historical pre-update bare quality/HLS downgrade message that
+// lacks recorded parameter comparison lines (e.g. "源站流清晰度低于本地已缓存版本，已保留本地原文件").
+// Availability/404/empty-media/resume-drift/bare-sentinel errors return false.
 func IsLegacyBareDegradedQualityMessage(summary string, details []string) bool {
 	s := strings.TrimSpace(summary)
-	if s == "" && len(details) == 0 {
+	if s == "" {
 		return false
 	}
 	hasComparison := func(line string) bool {
@@ -264,11 +298,8 @@ func IsLegacyBareDegradedQualityMessage(summary string, details []string) bool {
 			return false
 		}
 	}
-	if s == ErrRemoteDegradedRefused.Error() {
-		return true
-	}
-	for _, kw := range []string{"低于本地", "清晰度", "画质", "音质", "原画", "档位", "分辨率", "帧率", "码率", "动态范围", "传输格式", "HLS"} {
-		if strings.Contains(s, kw) {
+	for _, phrase := range []string{"低于本地", "不低于旧缓存", "仅剩 HLS", "降级为 HLS", "低于已缓存"} {
+		if strings.Contains(s, phrase) {
 			return true
 		}
 	}
@@ -276,11 +307,11 @@ func IsLegacyBareDegradedQualityMessage(summary string, details []string) bool {
 }
 
 func sanitizeQualityLabel(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
+	if hasUnsafeQualityChars(raw) {
 		return ""
 	}
-	if strings.Contains(s, "://") || strings.ContainsAny(s, "?=/\\\r\n\t") {
+	s := strings.TrimSpace(raw)
+	if s == "" {
 		return ""
 	}
 	if utf8.RuneCountInString(s) > 24 {
@@ -621,10 +652,23 @@ func formatNotePageSlotLabel(siteID site.ID, pageIdx int, isMotion, isGIF bool) 
 	return fmt.Sprintf("第 %d 项视频", pageIdx)
 }
 
+func bilibiliQualityLabel(qn int, name string) string {
+	if lbl := sanitizeQualityLabel(name); lbl != "" {
+		return lbl
+	}
+	if qn > 0 {
+		return site.BilibiliQualityName(qn)
+	}
+	return ""
+}
+
 func formatBilibiliVideoSpec(qn int, name string, w, h int) string {
-	lbl := firstNonEmptyStr(sanitizeQualityLabel(name), site.BilibiliQualityName(qn))
+	lbl := bilibiliQualityLabel(qn, name)
 	if dims := formatVideoDims(w, h); dims != "" && !qualityLabelDuplicatesDims(lbl, w, h) {
-		return lbl + " " + dims
+		if lbl != "" {
+			return lbl + " " + dims
+		}
+		return dims
 	}
 	return firstNonEmptyStr(lbl, formatVideoDims(w, h), "未知画质")
 }
@@ -666,7 +710,7 @@ func formatBilibiliLocalDetailSpec(
 	localBytes int64,
 ) string {
 	var parts []string
-	tierLabel := firstNonEmptyStr(sanitizeQualityLabel(localVideo.QualityName), site.BilibiliQualityName(localVideo.Quality))
+	tierLabel := bilibiliQualityLabel(localVideo.Quality, localVideo.QualityName)
 	if tierLabel != "" && !qualityLabelDuplicatesDims(tierLabel, localVideo.Width, localVideo.Height) {
 		parts = append(parts, tierLabel)
 	}
@@ -720,7 +764,7 @@ func formatBilibiliRemoteDetailSpec(
 	case "durl":
 		parts = append(parts, "DURL")
 	}
-	tierLabel := firstNonEmptyStr(sanitizeQualityLabel(remoteVideo.QualityName), site.BilibiliQualityName(remoteVideo.Quality))
+	tierLabel := bilibiliQualityLabel(remoteVideo.Quality, remoteVideo.QualityName)
 	if tierLabel != "" && !qualityLabelDuplicatesDims(tierLabel, remoteVideo.Width, remoteVideo.Height) {
 		parts = append(parts, tierLabel)
 	}
