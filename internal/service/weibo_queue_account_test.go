@@ -50,7 +50,10 @@ func queueRecordsForTest(b *Backend) []cacheQueueRecord {
 
 func waitQueueTerminal(t *testing.T, b *Backend, taskID string) CacheQueueTask {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	// Multi-page full-cache tests serially cache 30+ items with SQLite/JSON writes;
+	// under parallel `go test -race` on CI runners, 10s can expire mid-run.
+	const timeout = 45 * time.Second
+	deadline := time.Now().Add(timeout)
 	for {
 		for _, task := range b.ListCacheQueue() {
 			if task.ID == taskID && (task.Status == CacheQueueCompleted || task.Status == CacheQueueStopped || task.Status == CacheQueuePaused) {
@@ -58,7 +61,7 @@ func waitQueueTerminal(t *testing.T, b *Backend, taskID string) CacheQueueTask {
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("cache queue task %s did not finish; tasks=%+v", taskID, b.ListCacheQueue())
+			t.Fatalf("cache queue task %s did not finish within %s; tasks=%+v", taskID, timeout, b.ListCacheQueue())
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
