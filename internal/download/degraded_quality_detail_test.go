@@ -72,12 +72,23 @@ func TestDegradedQualityDetailsAllSitesAndDimensions(t *testing.T) {
 	}
 	for _, want := range []string{
 		"分辨率低于本地", "原画 2160×3840（24 Mbps）", "1080P 1080×1920（3.8 Mbps）", "无原画流",
-		"本地参数：原画 · 2160×3840 · HEVC/H.265 · 60fps · HDR · 24 Mbps",
-		"源站参数：1080P · 1080×1920 · AVC/H.264 · 30fps · SDR · 3.8 Mbps · 预计 5 MB · 原画流：无",
+		"[更低] 分辨率：本地 2160×3840 → 源站 1080×1920",
+		"[更低] 原画流：本地 有 → 源站 无",
+		"[更低] 档位：本地 原画 → 源站 1080P",
+		"[更低] 动态范围：本地 HDR → 源站 SDR",
+		"[更低] 帧率：本地 60fps → 源站 30fps",
+		"[更低] 码率：本地 24 Mbps → 源站 3.8 Mbps",
+		"[不同] 编码：本地 HEVC/H.265 → 源站 AVC/H.264",
+		"[不同] 文件大小：本地 ", "→ 源站 预计 5 MB",
 	} {
 		if !strings.Contains(errDyRes.Error(), want) {
 			t.Fatalf("Douyin resolution error missing %q: %s", want, errDyRes.Error())
 		}
+	}
+	// Triggering dimension (分辨率) must be at index 0 of diff lines even when 原画流 also dropped.
+	_, dyResLines := TrimRemoteDegradedPrefix(errDyRes.Error())
+	if len(dyResLines) == 0 || dyResLines[0] != "[更低] 分辨率：本地 2160×3840 → 源站 1080×1920" {
+		t.Fatalf("Douyin resolution diffLines[0] = %v, want triggering 分辨率 first", dyResLines)
 	}
 
 	// Douyin single-sided bitrate + MediaFile.Width/Height fallback when dv.Width==0 + OriginalURLs present.
@@ -98,8 +109,11 @@ func TestDegradedQualityDetailsAllSitesAndDimensions(t *testing.T) {
 		t.Fatalf("expected ErrRemoteDegradedRefused for Douyin fallback dims drop, got %v", errDyFallback)
 	}
 	for _, want := range []string{
-		"本地参数：原画 · 2160×3840 · HEVC/H.265 · 12 Mbps",
-		"源站参数：1080P · 1080×1920 · AVC/H.264 · 原画流：有",
+		"[更低] 分辨率：本地 2160×3840 → 源站 1080×1920",
+		"[更低] 档位：本地 原画 → 源站 1080P",
+		"[不同] 编码：本地 HEVC/H.265 → 源站 AVC/H.264",
+		"相同参数：原画流 有",
+		"补充参数：本地 码率 12 Mbps",
 	} {
 		if !strings.Contains(errDyFallback.Error(), want) {
 			t.Fatalf("Douyin fallback/one-sided bitrate error missing %q: %s", want, errDyFallback.Error())
@@ -120,15 +134,23 @@ func TestDegradedQualityDetailsAllSitesAndDimensions(t *testing.T) {
 	}
 	for _, want := range []string{
 		"原画档位缺失", "原画 1080×1920（6.9 Mbps）", "1080P 1080×1920（3.5 Mbps）（无原画流）",
-		"本地参数：原画 · 1080×1920 · HEVC/H.265 · 6.9 Mbps",
-		"源站参数：1080P · 1080×1920 · AVC/H.264 · 30fps · 3.5 Mbps · 原画流：无",
+		"[更低] 原画流：本地 有 → 源站 无",
+		"[更低] 档位：本地 原画 → 源站 1080P",
+		"[更低] 码率：本地 6.9 Mbps → 源站 3.5 Mbps",
+		"[不同] 编码：本地 HEVC/H.265 → 源站 AVC/H.264",
+		"相同参数：分辨率 1080×1920",
+		"补充参数：源站 帧率 30fps",
 	} {
 		if !strings.Contains(errDyOrig.Error(), want) {
 			t.Fatalf("Douyin original-loss error missing %q: %s", want, errDyOrig.Error())
 		}
 	}
+	_, dyOrigLines := TrimRemoteDegradedPrefix(errDyOrig.Error())
+	if len(dyOrigLines) == 0 || dyOrigLines[0] != "[更低] 原画流：本地 有 → 源站 无" {
+		t.Fatalf("Douyin original-loss diffLines[0] = %v, want 原画流 first", dyOrigLines)
+	}
 
-	// 2. Weibo single video: resolution, dimensionless tier, HDR, FPS, bitrate (all include full detail specs!).
+	// 2. Weibo single video: resolution, dimensionless tier, HDR, FPS, bitrate, [更高] secondary dim, and 5% non-triggering tolerance.
 	wbResReason, ok := weiboVideoSpecDowngradeReason("视频", library.DouyinVideoInfo{
 		QualityName: "1080P", Gear: "1080p", Codec: "hevc", Width: 1920, Height: 1080, FPS: 60, Bitrate: 4_500_000,
 	}, 12<<20, 1280, 720, 30, 1_800_000, "720P", "720p", "avc", "", 4<<20)
@@ -137,12 +159,39 @@ func TestDegradedQualityDetailsAllSitesAndDimensions(t *testing.T) {
 	}
 	wbResMsg := formatQualityDowngradesMessage([]qualityDowngradeReason{wbResReason}, "已保留本地原文件")
 	for _, want := range []string{
-		"本地参数：1080P · 1920×1080 · HEVC/H.265 · 60fps · 4.5 Mbps · 12 MB",
-		"源站参数：720P · 1280×720 · AVC/H.264 · 30fps · 1.8 Mbps · 预计 4 MB",
+		"[更低] 分辨率：本地 1920×1080 → 源站 1280×720",
+		"[更低] 档位：本地 1080P → 源站 720P",
+		"[更低] 帧率：本地 60fps → 源站 30fps",
+		"[更低] 码率：本地 4.5 Mbps → 源站 1.8 Mbps",
+		"[不同] 编码：本地 HEVC/H.265 → 源站 AVC/H.264",
+		"[不同] 文件大小：本地 12 MB → 源站 预计 4 MB",
 	} {
 		if !strings.Contains(wbResMsg, want) {
 			t.Fatalf("Weibo resolution msg missing %q: %s", want, wbResMsg)
 		}
+	}
+
+	// Weibo secondary [更高] FPS (local 4K 30fps vs remote 1080P 60fps) + 5% non-triggering bitrate tolerance (4.0 Mbps vs 3.85 Mbps -> [不同], not [更低]).
+	wbHigherFPS, ok := weiboVideoSpecDowngradeReason("视频", library.DouyinVideoInfo{
+		QualityName: "4K", Gear: "4k", Codec: "hevc", Width: 3840, Height: 2160, FPS: 30, Bitrate: 4_000_000,
+	}, 0, 1920, 1080, 60, 3_850_000, "1080P 60帧", "1080p60", "hevc", "", 0)
+	if !ok || wbHigherFPS.Dimension != "分辨率" {
+		t.Fatalf("unexpected Weibo higher-FPS reason: ok=%v %+v", ok, wbHigherFPS)
+	}
+	wbHigherMsg := formatQualityDowngradesMessage([]qualityDowngradeReason{wbHigherFPS}, "已保留本地原文件")
+	for _, want := range []string{
+		"[更低] 分辨率：本地 3840×2160 → 源站 1920×1080",
+		"[更低] 档位：本地 4K → 源站 1080P 60帧",
+		"[不同] 码率：本地 4 Mbps → 源站 3.9 Mbps",
+		"[更高] 帧率：本地 30fps → 源站 60fps",
+		"相同参数：编码 HEVC/H.265",
+	} {
+		if !strings.Contains(wbHigherMsg, want) {
+			t.Fatalf("Weibo higher-FPS / 5%% tolerance msg missing %q:\n%s", want, wbHigherMsg)
+		}
+	}
+	if strings.Contains(wbHigherMsg, "[更低] 码率") {
+		t.Fatalf("Weibo non-triggering bitrate within 5%% tolerance must NOT be labeled [更低]:\n%s", wbHigherMsg)
 	}
 
 	wbTierReason, ok := weiboVideoSpecDowngradeReason("视频", library.DouyinVideoInfo{
@@ -151,9 +200,19 @@ func TestDegradedQualityDetailsAllSitesAndDimensions(t *testing.T) {
 	if !ok || wbTierReason.Dimension != "分辨率档位" || wbTierReason.LocalSpec != "1080P" || wbTierReason.RemoteSpec != "720P" {
 		t.Fatalf("unexpected Weibo tier reason: ok=%v %+v", ok, wbTierReason)
 	}
-	if !strings.Contains(wbTierReason.LocalDetail, "HEVC/H.265 · 60fps · 5 Mbps · 10 MB") ||
-		!strings.Contains(wbTierReason.RemoteDetail, "720P · AVC/H.264 · 30fps · 2 Mbps") {
-		t.Fatalf("Weibo tier detail omitted non-triggering specs: local=%q remote=%q", wbTierReason.LocalDetail, wbTierReason.RemoteDetail)
+	if len(wbTierReason.DiffLines) == 0 || wbTierReason.DiffLines[0] != "[更低] 分辨率档位：本地 1080P → 源站 720P" {
+		t.Fatalf("Weibo tier diffLines[0] = %v, want 分辨率档位 first", wbTierReason.DiffLines)
+	}
+	wbTierMsg := strings.Join(wbTierReason.DiffLines, "\n")
+	for _, want := range []string{
+		"[更低] 帧率：本地 60fps → 源站 30fps",
+		"[更低] 码率：本地 5 Mbps → 源站 2 Mbps",
+		"[不同] 编码：本地 HEVC/H.265 → 源站 AVC/H.264",
+		"补充参数：本地 文件大小 10 MB",
+	} {
+		if !strings.Contains(wbTierMsg, want) {
+			t.Fatalf("Weibo tier diffLines missing %q:\n%s", want, wbTierMsg)
+		}
 	}
 
 	wbDRReason, ok := weiboVideoSpecDowngradeReason("视频", library.DouyinVideoInfo{
@@ -162,20 +221,41 @@ func TestDegradedQualityDetailsAllSitesAndDimensions(t *testing.T) {
 	if !ok || wbDRReason.Dimension != "动态范围" || wbDRReason.LocalSpec != "1920×1080 HDR10" || wbDRReason.RemoteSpec != "1920×1080 SDR" {
 		t.Fatalf("unexpected Weibo HDR reason: ok=%v %+v", ok, wbDRReason)
 	}
-	if !strings.Contains(wbDRReason.LocalDetail, "HEVC/H.265 · 60fps · HDR10 · 6 Mbps") ||
-		!strings.Contains(wbDRReason.RemoteDetail, "AVC/H.264 · 30fps · SDR · 3 Mbps") {
-		t.Fatalf("Weibo HDR detail missing full params: local=%q remote=%q", wbDRReason.LocalDetail, wbDRReason.RemoteDetail)
+	if len(wbDRReason.DiffLines) == 0 || wbDRReason.DiffLines[0] != "[更低] 动态范围：本地 HDR10 → 源站 SDR" {
+		t.Fatalf("Weibo HDR diffLines[0] = %v, want 动态范围 first", wbDRReason.DiffLines)
+	}
+	wbDRJoined := strings.Join(wbDRReason.DiffLines, "\n")
+	for _, want := range []string{
+		"[更低] 帧率：本地 60fps → 源站 30fps",
+		"[更低] 码率：本地 6 Mbps → 源站 3 Mbps",
+		"[不同] 档位：本地 1080P HDR → 源站 1080P",
+		"[不同] 编码：本地 HEVC/H.265 → 源站 AVC/H.264",
+		"相同参数：分辨率 1920×1080",
+	} {
+		if !strings.Contains(wbDRJoined, want) {
+			t.Fatalf("Weibo HDR diffLines missing %q:\n%s", want, wbDRJoined)
+		}
 	}
 
 	wbFPSReason, ok := weiboVideoSpecDowngradeReason("视频", library.DouyinVideoInfo{
-		Width: 1920, Height: 1080, Codec: "hevc", FPS: 60, Bitrate: 5_200_000,
+		QualityName: "1080P 60帧", Width: 1920, Height: 1080, Codec: "hevc", FPS: 60, Bitrate: 5_200_000,
 	}, 0, 1920, 1080, 30, 3_000_000, "1080P", "1080p", "avc", "", 0)
 	if !ok || wbFPSReason.Dimension != "帧率" || wbFPSReason.LocalSpec != "1920×1080 60fps" || wbFPSReason.RemoteSpec != "1920×1080 30fps" {
 		t.Fatalf("unexpected Weibo FPS reason: ok=%v %+v", ok, wbFPSReason)
 	}
-	if !strings.Contains(wbFPSReason.LocalDetail, "HEVC/H.265 · 60fps · 5.2 Mbps") ||
-		!strings.Contains(wbFPSReason.RemoteDetail, "AVC/H.264 · 30fps · 3 Mbps") {
-		t.Fatalf("Weibo FPS detail missing full params: local=%q remote=%q", wbFPSReason.LocalDetail, wbFPSReason.RemoteDetail)
+	if len(wbFPSReason.DiffLines) == 0 || wbFPSReason.DiffLines[0] != "[更低] 帧率：本地 60fps → 源站 30fps" {
+		t.Fatalf("Weibo FPS diffLines[0] = %v, want 帧率 first", wbFPSReason.DiffLines)
+	}
+	wbFPSJoined := strings.Join(wbFPSReason.DiffLines, "\n")
+	for _, want := range []string{
+		"[更低] 码率：本地 5.2 Mbps → 源站 3 Mbps",
+		"[不同] 档位：本地 1080P 60帧 → 源站 1080P",
+		"[不同] 编码：本地 HEVC/H.265 → 源站 AVC/H.264",
+		"相同参数：分辨率 1920×1080",
+	} {
+		if !strings.Contains(wbFPSJoined, want) {
+			t.Fatalf("Weibo FPS diffLines missing %q:\n%s", want, wbFPSJoined)
+		}
 	}
 
 	wbBRReason, ok := weiboVideoSpecDowngradeReason("视频", library.DouyinVideoInfo{
@@ -184,13 +264,18 @@ func TestDegradedQualityDetailsAllSitesAndDimensions(t *testing.T) {
 	if !ok || wbBRReason.Dimension != "码率" || wbBRReason.LocalSpec != "1920×1080 4.5 Mbps" || wbBRReason.RemoteSpec != "1920×1080 2 Mbps" {
 		t.Fatalf("unexpected Weibo bitrate reason: ok=%v %+v", ok, wbBRReason)
 	}
+	if len(wbBRReason.DiffLines) != 2 ||
+		wbBRReason.DiffLines[0] != "[更低] 码率：本地 4.5 Mbps → 源站 2 Mbps" ||
+		wbBRReason.DiffLines[1] != "相同参数：分辨率 1920×1080 · 档位 1080P · 编码 AVC/H.264 · 帧率 30fps" {
+		t.Fatalf("unexpected Weibo bitrate diffLines: %v", wbBRReason.DiffLines)
+	}
 	if _, ok := weiboVideoSpecDowngradeReason("视频", library.DouyinVideoInfo{
 		Width: 1920, Height: 1080, FPS: 30, Bitrate: 4_000_000,
 	}, 0, 1920, 1080, 30, 3_850_000, "1080P", "1080p", "avc", "", 0); ok {
 		t.Fatal("Weibo bitrate within 5% tolerance must not report downgrade")
 	}
 
-	// 3. X single video: HLS-only, resolution, and bitrate.
+	// 3. X single video: HLS-only, resolution, and bitrate (collapsing 5 identical fields cleanly).
 	xLocal := makeSingleLocal(site.X, library.DouyinVideoInfo{
 		MediaID: "x_vid_01", QualityName: "720P", Codec: "avc", Width: 1280, Height: 720, FPS: 30, Bitrate: 2_200_000,
 	})
@@ -203,8 +288,9 @@ func TestDegradedQualityDetailsAllSitesAndDimensions(t *testing.T) {
 	}
 	for _, want := range []string{
 		"传输格式降级", "MP4（1280×720）", "仅 HLS 分段流", "已保留本地 MP4",
-		"本地参数：MP4 · 720P · 1280×720 · AVC/H.264 · 30fps · 2.2 Mbps",
-		"源站参数：仅 HLS 分段流 · 1280×720 · 时长 10s",
+		"[更低] 传输格式：本地 MP4 → 源站 仅 HLS 分段流",
+		"相同参数：分辨率 1280×720 · 时长 10s",
+		"补充参数：本地 档位 720P · 本地 编码 AVC/H.264 · 本地 帧率 30fps · 本地 码率 2.2 Mbps",
 	} {
 		if !strings.Contains(errXHLS.Error(), want) {
 			t.Fatalf("X HLS-only error missing %q: %s", want, errXHLS.Error())
@@ -219,17 +305,14 @@ func TestDegradedQualityDetailsAllSitesAndDimensions(t *testing.T) {
 	if !errors.Is(errXBitrate, ErrRemoteDegradedRefused) {
 		t.Fatalf("expected ErrRemoteDegradedRefused for X bitrate drop, got %v", errXBitrate)
 	}
-	for _, want := range []string{
-		"码率低于本地", "1280×720 2.2 Mbps", "1280×720 800 kbps",
-		"本地参数：MP4 · 720P · 1280×720 · AVC/H.264 · 30fps · 2.2 Mbps",
-		"源站参数：MP4 · 720P · 1280×720 · AVC/H.264 · 30fps · 800 kbps",
-	} {
-		if !strings.Contains(errXBitrate.Error(), want) {
-			t.Fatalf("X bitrate error missing %q: %s", want, errXBitrate.Error())
-		}
+	_, xBRLines := TrimRemoteDegradedPrefix(errXBitrate.Error())
+	if len(xBRLines) < 2 ||
+		xBRLines[0] != "[更低] 码率：本地 2.2 Mbps → 源站 800 kbps" ||
+		xBRLines[1] != "相同参数：传输格式 MP4 · 分辨率 1280×720 · 档位 720P · 编码 AVC/H.264 · 帧率 30fps" {
+		t.Fatalf("X bitrate drop should collapse 5 identical fields into 相同参数; got: %v", xBRLines)
 	}
 
-	// 4. Bilibili part video/audio downgrade reasons with full video+audio+mode+codec+FPS+DR+bitrate+size params.
+	// 4. Bilibili part video/audio downgrade reasons with equal-audio-tier normalization & [更高] audio.
 	biliRes := bilibiliPartDowngradeReason(
 		2,
 		library.PartVideoInfo{Quality: 120, QualityName: "4K 超清", CodecID: 12, Codecs: "hev1.1.6.L150.90", Width: 3840, Height: 2160, FrameRate: "60.000", Bitrate: 14_500_000},
@@ -244,12 +327,20 @@ func TestDegradedQualityDetailsAllSitesAndDimensions(t *testing.T) {
 	biliResMsg := formatQualityDowngradesMessage([]qualityDowngradeReason{biliRes}, "旧文件已保留")
 	for _, want := range []string{
 		"分P 2 分辨率低于本地", "4K 超清 3840×2160", "1080P 高清 1920×1080",
-		"本地参数：4K 超清 · 3840×2160 · HEVC/H.265 · 60fps · SDR · 14.5 Mbps · 音轨：192K 高音质 · 128 MB",
-		"源站参数：DASH · 1080P 高清 · 1920×1080 · AVC/H.264 · 30fps · SDR · 2.4 Mbps · 音轨：192K 高音质（AAC · 192 kbps）",
+		"[更低] 分辨率：本地 3840×2160 → 源站 1920×1080",
+		"[更低] 画质档位：本地 4K 超清 → 源站 1080P 高清",
+		"[更低] 帧率：本地 60fps → 源站 30fps",
+		"[更低] 码率：本地 14.5 Mbps → 源站 2.4 Mbps",
+		"[不同] 编码：本地 HEVC/H.265 → 源站 AVC/H.264",
+		"相同参数：动态范围 SDR · 音质 192K 高音质",
+		"补充参数：源站 传输格式 DASH · 本地 文件大小 128 MB",
 	} {
 		if !strings.Contains(biliResMsg, want) {
-			t.Fatalf("Bilibili video resolution msg missing %q: %s", want, biliResMsg)
+			t.Fatalf("Bilibili video resolution msg missing %q:\n%s", want, biliResMsg)
 		}
+	}
+	if strings.Contains(biliResMsg, "[不同] 音质") || strings.Contains(biliResMsg, "[更低] 音质") {
+		t.Fatalf("Bilibili equal-audio-tier 30280 must land in 相同参数, not diffed:\n%s", biliResMsg)
 	}
 
 	biliDR := bilibiliPartDowngradeReason(
@@ -262,6 +353,9 @@ func TestDegradedQualityDetailsAllSitesAndDimensions(t *testing.T) {
 	)
 	if biliDR.Dimension != "动态范围" {
 		t.Fatalf("Bilibili Dolby Vision -> SDR dimension = %q, want 动态范围", biliDR.Dimension)
+	}
+	if len(biliDR.DiffLines) == 0 || biliDR.DiffLines[0] != "[更低] 动态范围：本地 杜比视界 → 源站 SDR" {
+		t.Fatalf("Bilibili DR diffLines[0] = %v, want 动态范围 first", biliDR.DiffLines)
 	}
 	if strings.Contains(biliDR.LocalDetail, "杜比视界 · 杜比视界") || !strings.Contains(biliDR.RemoteDetail, "SDR") {
 		t.Fatalf("unexpected Bilibili DR detail: local=%q remote=%q", biliDR.LocalDetail, biliDR.RemoteDetail)
@@ -280,11 +374,12 @@ func TestDegradedQualityDetailsAllSitesAndDimensions(t *testing.T) {
 	biliAudioMsg := formatQualityDowngradesMessage([]qualityDowngradeReason{biliAudio}, "旧文件已保留")
 	for _, want := range []string{
 		"分P 1 音质低于本地", "Hi-Res 无损（最低要求 192K 高音质）", "132K 标准",
-		"本地参数：1080P 高清 · 1920×1080 · AV1 · 30fps · SDR · 3 Mbps · 音轨：Hi-Res 无损（最低要求 192K 高音质） · 50 MB",
-		"源站参数：DASH · 1080P 高清 · 1920×1080 · AV1 · 30fps · SDR · 3 Mbps · 音轨：132K 标准（AAC · 132 kbps）",
+		"[更低] 音质：本地 Hi-Res 无损（最低要求 192K 高音质） → 源站 132K 标准（AAC · 132 kbps）",
+		"相同参数：分辨率 1920×1080 · 画质档位 1080P 高清 · 动态范围 SDR · 编码 AV1 · 帧率 30fps · 码率 3 Mbps",
+		"补充参数：源站 传输格式 DASH · 本地 文件大小 50 MB",
 	} {
 		if !strings.Contains(biliAudioMsg, want) {
-			t.Fatalf("Bilibili audio msg missing %q: %s", want, biliAudioMsg)
+			t.Fatalf("Bilibili audio msg missing %q:\n%s", want, biliAudioMsg)
 		}
 	}
 
@@ -301,23 +396,45 @@ func TestDegradedQualityDetailsAllSitesAndDimensions(t *testing.T) {
 	biliBothMsg := formatQualityDowngradesMessage([]qualityDowngradeReason{biliBoth}, "旧文件已保留")
 	for _, want := range []string{
 		"分P 1 画质与音质低于本地", "4K 超清 3840×2160", "1080P 高清 1920×1080", "Hi-Res 无损", "无独立音轨",
-		"源站参数：DURL · 1080P 高清 · 1920×1080 · SDR · 音轨：无独立音轨",
+		"[更低] 分辨率：本地 3840×2160 → 源站 1920×1080",
+		"[更低] 画质档位：本地 4K 超清 → 源站 1080P 高清",
+		"[更低] 音质：本地 Hi-Res 无损 → 源站 无独立音轨",
+		"相同参数：动态范围 SDR",
+		"补充参数：源站 传输格式 DURL",
 	} {
 		if !strings.Contains(biliBothMsg, want) {
-			t.Fatalf("Bilibili combined msg missing %q: %s", want, biliBothMsg)
+			t.Fatalf("Bilibili combined msg missing %q:\n%s", want, biliBothMsg)
 		}
 	}
 
-	// 5. Multi-slot summary & cap (>12 items: 12 slots * 3 lines + 1 overflow tail = 37 detail lines).
+	// Bilibili video downgraded while audio upgraded -> [更高] 音质.
+	biliHigherAudio := bilibiliPartDowngradeReason(
+		1,
+		library.PartVideoInfo{Quality: 120, QualityName: "4K 超清", Width: 3840, Height: 2160},
+		library.PartAudioInfo{Quality: 30280, Name: "192K 高音质"}, 0,
+		"dash",
+		site.SelectedVideoStream{Quality: 80, QualityName: "1080P 高清", Width: 1920, Height: 1080},
+		30280,
+		&site.SelectedAudioStream{Quality: 30251, Codecs: "fLaC", Bandwidth: 960_000},
+		true, false,
+	)
+	biliHigherAudioJoined := strings.Join(biliHigherAudio.DiffLines, "\n")
+	if !strings.Contains(biliHigherAudioJoined, "[更高] 音质：本地 192K 高音质 → 源站 Hi-Res 无损（FLAC · 960 kbps）") {
+		t.Fatalf("Bilibili higher audio missing [更高] row:\n%s", biliHigherAudioJoined)
+	}
+
+	// 5. Multi-slot summary & cap (>12 items: 12 slots * (1 header + 2 diff lines) + 1 overflow tail = 37 detail lines).
 	var many []qualityDowngradeReason
 	for i := 1; i <= 15; i++ {
 		many = append(many, qualityDowngradeReason{
-			Slot:         fmt.Sprintf("第 %d 页实况视频", i),
-			Dimension:    "分辨率",
-			LocalSpec:    "原画 1080×1920",
-			RemoteSpec:   "720P 720×1280",
-			LocalDetail:  "原画 · 1080×1920 · HEVC/H.265 · 6.8 Mbps",
-			RemoteDetail: "720P · 720×1280 · AVC/H.264 · 30fps · 1.2 Mbps · 原画流：无",
+			Slot:       fmt.Sprintf("第 %d 页实况视频", i),
+			Dimension:  "分辨率",
+			LocalSpec:  "原画 1080×1920",
+			RemoteSpec: "720P 720×1280",
+			DiffLines: []string{
+				"[更低] 分辨率：本地 1080×1920 → 源站 720×1280",
+				"[不同] 编码：本地 HEVC/H.265 → 源站 AVC/H.264",
+			},
 		})
 	}
 	manyMsg := formatQualityDowngradesMessage(many, "已保留本地原文件")
@@ -333,8 +450,8 @@ func TestDegradedQualityDetailsAllSitesAndDimensions(t *testing.T) {
 		t.Fatalf("detailLines count = %d, want %d (12 slots * 3 lines + overflow tail): %v", len(detailLines), wantDetailLines, detailLines)
 	}
 	if detailLines[0] != "· 第 1 页实况视频（分辨率）" ||
-		detailLines[1] != "本地参数：原画 · 1080×1920 · HEVC/H.265 · 6.8 Mbps" ||
-		detailLines[2] != "源站参数：720P · 720×1280 · AVC/H.264 · 30fps · 1.2 Mbps · 原画流：无" {
+		detailLines[1] != "[更低] 分辨率：本地 1080×1920 → 源站 720×1280" ||
+		detailLines[2] != "[不同] 编码：本地 HEVC/H.265 → 源站 AVC/H.264" {
 		t.Fatalf("unexpected first multi-slot block: %v", detailLines[:3])
 	}
 	if detailLines[len(detailLines)-1] != "· … 另有 3 项低于本地" {
@@ -345,6 +462,16 @@ func TestDegradedQualityDetailsAllSitesAndDimensions(t *testing.T) {
 	sanitized := formatWeiboDetailSpec("https://evil.invalid/?token=secret", "bad\x1bgear", 1080, 1920, 1080, "https://cdn.invalid/hevc?token=secret", 30, "", false, 0, 0, true)
 	if strings.Contains(sanitized, "http") || strings.Contains(sanitized, "secret") || strings.Contains(sanitized, "\x1b") || strings.Contains(sanitized, "HEVC") {
 		t.Fatalf("external URL/control chars leaked into detail spec: %q", sanitized)
+	}
+	dirtyWeiboReason, ok := weiboVideoSpecDowngradeReason("视频", library.DouyinVideoInfo{
+		QualityName: "1080P", Width: 1920, Height: 1080, Codec: "avc",
+	}, 0, 1280, 720, 30, 0, "https://evil.invalid/?token=secret", "bad\x1bgear", "https://cdn.invalid/hevc?token=secret", "", 0)
+	if !ok {
+		t.Fatal("expected dirtyWeiboReason downgrade")
+	}
+	dirtyWeiboMsg := strings.Join(dirtyWeiboReason.DiffLines, "\n")
+	if strings.Contains(dirtyWeiboMsg, "http") || strings.Contains(dirtyWeiboMsg, "secret") || strings.Contains(dirtyWeiboMsg, "\x1b") || strings.Contains(dirtyWeiboMsg, "HEVC") {
+		t.Fatalf("external URL/control chars leaked into Weibo diffLines: %q", dirtyWeiboMsg)
 	}
 	for _, dirty := range []string{"1080P\x00", "1080P\x1b[31m", "1080P\x0b", "1080P\x7f", "https://cdn.invalid/hevc?k=v"} {
 		if got := sanitizeQualityLabel(dirty); got != "" {
@@ -380,11 +507,14 @@ func TestDegradedQualityDetailsAllSitesAndDimensions(t *testing.T) {
 	if !errors.Is(errXPageHLS, ErrRemoteDegradedRefused) {
 		t.Fatalf("expected ErrRemoteDegradedRefused for X multi-page HLS-only, got %v", errXPageHLS)
 	}
-	if strings.Contains(errXPageHLS.Error(), "· hls") || !strings.Contains(errXPageHLS.Error(), "源站参数：仅 HLS 分段流 · 1280×720 · 时长 10s") {
-		t.Fatalf("X multi-page HLS-only leaked transport marker or malformed remote detail:\n%s", errXPageHLS.Error())
+	if strings.Contains(errXPageHLS.Error(), "· hls") ||
+		strings.Contains(errXPageHLS.Error(), "编码 hls") ||
+		!strings.Contains(errXPageHLS.Error(), "[更低] 传输格式：本地 MP4 → 源站 仅 HLS 分段流") ||
+		!strings.Contains(errXPageHLS.Error(), "相同参数：分辨率 1280×720 · 时长 10s") {
+		t.Fatalf("X multi-page HLS-only leaked transport marker or malformed diffLines:\n%s", errXPageHLS.Error())
 	}
 
-	// Bilibili Quality<=0 with empty QualityName must never leak "QN-0".
+	// Bilibili Quality<=0 with empty QualityName must never leak "QN-0" and must still emit fallback [更低] row.
 	biliZero := bilibiliPartDowngradeReason(
 		1,
 		library.PartVideoInfo{Quality: 0, QualityName: ""},
@@ -393,12 +523,84 @@ func TestDegradedQualityDetailsAllSitesAndDimensions(t *testing.T) {
 		site.SelectedVideoStream{Quality: 0, QualityName: ""},
 		0, nil, true, false,
 	)
+	biliZeroJoined := strings.Join(biliZero.DiffLines, "\n")
 	if strings.Contains(biliZero.LocalSpec, "QN-0") || strings.Contains(biliZero.RemoteSpec, "QN-0") ||
-		strings.Contains(biliZero.LocalDetail, "QN-0") || strings.Contains(biliZero.RemoteDetail, "QN-0") {
+		strings.Contains(biliZero.LocalDetail, "QN-0") || strings.Contains(biliZero.RemoteDetail, "QN-0") ||
+		strings.Contains(biliZeroJoined, "QN-0") {
 		t.Fatalf("Bilibili Quality=0 leaked QN-0: %+v", biliZero)
+	}
+	if len(biliZero.DiffLines) == 0 || biliZero.DiffLines[0] != "[更低] 画质档位：本地 未知画质 → 源站 未知画质" {
+		t.Fatalf("Bilibili Quality=0 fallback diffLines = %v, want [更低] fallback first", biliZero.DiffLines)
 	}
 	if biliZero.LocalDetail != "未知规格" {
 		t.Fatalf("Bilibili empty LocalDetail = %q, want 未知规格", biliZero.LocalDetail)
+	}
+
+	// Fallback [更低] row MUST still be emitted at index 0 even when neutral [不同] rows exist (e.g. codec/size differ while no dimension fell into lowers).
+	biliZeroWithCodecDiff := bilibiliPartDowngradeReason(
+		1,
+		library.PartVideoInfo{Quality: 0, QualityName: "", CodecID: 12},
+		library.PartAudioInfo{}, 10<<20,
+		"durl",
+		site.SelectedVideoStream{Quality: 0, QualityName: "", CodecID: 7},
+		0, nil, true, false,
+	)
+	if len(biliZeroWithCodecDiff.DiffLines) < 2 ||
+		biliZeroWithCodecDiff.DiffLines[0] != "[更低] 画质档位：本地 未知画质 → 源站 未知画质" ||
+		biliZeroWithCodecDiff.DiffLines[1] != "[不同] 编码：本地 HEVC/H.265 → 源站 AVC/H.264" {
+		t.Fatalf("fallback [更低] must sit at index 0 even with non-empty [不同] rows: %v", biliZeroWithCodecDiff.DiffLines)
+	}
+
+	// Bilibili unknown future audio ID (Quality > 0, AudioRank == 0, audioDowngraded == false) must be labeled [不同], not [更低].
+	biliFutureAudio := bilibiliPartDowngradeReason(
+		1,
+		library.PartVideoInfo{Quality: 120, QualityName: "4K 超清", Width: 3840, Height: 2160},
+		library.PartAudioInfo{Quality: 30280, Name: "192K 高音质"}, 0,
+		"dash",
+		site.SelectedVideoStream{Quality: 80, QualityName: "1080P 高清", Width: 1920, Height: 1080},
+		30280,
+		&site.SelectedAudioStream{Quality: 30999, Name: "未来音质"},
+		true, false,
+	)
+	biliFutureAudioJoined := strings.Join(biliFutureAudio.DiffLines, "\n")
+	if !strings.Contains(biliFutureAudioJoined, "[不同] 音质：本地 192K 高音质 → 源站 未来音质") ||
+		strings.Contains(biliFutureAudioJoined, "[更低] 音质") {
+		t.Fatalf("unknown future Bilibili audio ID must be [不同], not [更低]:\n%s", biliFutureAudioJoined)
+	}
+
+	// Weibo 分辨率档位 when local lacks dims and remote QualityName duplicates dims ("1280x720") must still fall back to gear/720P and emit [更低] 分辨率档位.
+	wbDimDupTier, ok := weiboVideoSpecDowngradeReason("视频", library.DouyinVideoInfo{
+		QualityName: "1080P", Gear: "1080p", Codec: "hevc",
+	}, 0, 1280, 720, 30, 0, "1280x720", "", "avc", "", 0)
+	if !ok || wbDimDupTier.Dimension != "分辨率档位" {
+		t.Fatalf("unexpected Weibo dim-dup tier reason: ok=%v %+v", ok, wbDimDupTier)
+	}
+	if len(wbDimDupTier.DiffLines) == 0 || wbDimDupTier.DiffLines[0] != "[更低] 分辨率档位：本地 1080P → 源站 720P" {
+		t.Fatalf("Weibo dim-dup tier diffLines[0] = %v, want [更低] 分辨率档位：本地 1080P → 源站 720P", wbDimDupTier.DiffLines)
+	}
+
+	// Douyin remote lacking OriginalURLs whose QualityName mentions "原画" must still report [更低] 原画流：本地 有 → 源站 无 and never contradict summary with 相同参数：原画流 有.
+	for _, remoteQual := range []string{"原画", "1080P 原画"} {
+		dyFakeOrigReason, ok := workVideoDowngradeReason(
+			site.Douyin, "视频",
+			library.DouyinVideoInfo{Gear: douyinOriginalGear, QualityName: douyinOriginalQuality, Codec: "hevc", Width: 1080, Height: 1920, Bitrate: 6_000_000},
+			1080, 1920, 0,
+			1080, 1920, 30, 3_000_000, 0,
+			remoteQual, "normal_1080_0", "avc", "", false,
+		)
+		if !ok || dyFakeOrigReason.Dimension != "原画档位" {
+			t.Fatalf("remoteQual=%q: expected 原画档位 downgrade, got ok=%v %+v", remoteQual, ok, dyFakeOrigReason)
+		}
+		joined := strings.Join(dyFakeOrigReason.DiffLines, "\n")
+		if len(dyFakeOrigReason.DiffLines) == 0 || dyFakeOrigReason.DiffLines[0] != "[更低] 原画流：本地 有 → 源站 无" {
+			t.Fatalf("remoteQual=%q: diffLines[0] must be [更低] 原画流：本地 有 → 源站 无, got %v", remoteQual, dyFakeOrigReason.DiffLines)
+		}
+		if strings.Contains(joined, "原画流 有") || strings.Contains(joined, "档位 原画") {
+			t.Fatalf("remoteQual=%q: diffLines contradicted missing original stream:\n%s", remoteQual, joined)
+		}
+		if remoteQual == "原画" && !strings.Contains(joined, "[更低] 档位：本地 原画 → 源站 转码流") {
+			t.Fatalf("remoteQual=%q: expected tier fallback to 转码流:\n%s", remoteQual, joined)
+		}
 	}
 
 	// Bare sentinel remains intact when nothing follows it.
@@ -602,8 +804,11 @@ func TestDouyinMultiPageSafeUpgradeReusesOriginalAndUpgradesPendingPage(t *testi
 		"原画 1080×1920",
 		"720P 720×1280",
 		"· 第 2 页实况视频（分辨率）",
-		"本地参数：原画 · 1080×1920 · HEVC/H.265 · 6.8 Mbps",
-		"源站参数：720P · 720×1280 · AVC/H.264 · 30fps · 1.2 Mbps · 原画流：有",
+		"[更低] 分辨率：本地 1080×1920 → 源站 720×1280",
+		"[更低] 档位：本地 原画 → 源站 720P",
+		"[更低] 码率：本地 6.8 Mbps → 源站 1.2 Mbps",
+		"[不同] 编码：本地 HEVC/H.265 → 源站 AVC/H.264",
+		"相同参数：原画流 有",
 		"· 第 3 页实况视频（分辨率）",
 	} {
 		if !strings.Contains(doneTask.ErrorMessage, want) {
@@ -664,8 +869,10 @@ func TestDouyinMultiPageSafeUpgradeReusesOriginalAndUpgradesPendingPage(t *testi
 	if !errors.Is(waitErrE, ErrRemoteDegradedRefused) {
 		t.Fatalf("safe upgrade MUST still refuse when Page 2 genuinely lost OriginalURLs, got %v", waitErrE)
 	}
-	if !strings.Contains(waitErrE.Error(), "无原画流") || !strings.Contains(waitErrE.Error(), "第 2 页实况视频") || !strings.Contains(waitErrE.Error(), "原画流：无") {
-		t.Fatalf("lost-OriginalURLs error missing concrete Page 2 / 无原画流 diff: %v", waitErrE)
+	if !strings.Contains(waitErrE.Error(), "无原画流") ||
+		!strings.Contains(waitErrE.Error(), "第 2 页实况视频") ||
+		!strings.Contains(waitErrE.Error(), "[更低] 原画流：本地 有 → 源站 无") {
+		t.Fatalf("lost-OriginalURLs error missing concrete Page 2 / 原画流 diff: %v", waitErrE)
 	}
 }
 
@@ -685,8 +892,13 @@ func TestLegacyBareDegradedDetectionAndLocalCachedQualityLines(t *testing.T) {
 		{"legacy_x_single_hls", "源站当前仅剩 HLS 分段流，已保留本地 MP4", nil, true},
 		{"legacy_x_page_hls", "源站媒体降级为 HLS 分段流，已保留本地 MP4", nil, true},
 		{"legacy_below_cached", "源站清晰度低于已缓存版本，已保留本地", nil, true},
-		{"new_full_params", "视频分辨率低于本地：本地 1920×1080 → 源站 1280×720，已保留本地原文件", []string{"本地参数：1080P · 1920×1080", "源站参数：720P · 1280×720"}, false},
-		{"pr340_summary_only", "视频分辨率低于本地：本地 原画 1080×1920 → 源站 720P 720×1280，已保留本地原文件", nil, false},
+		{"gen4_lower_diff_only_in_details", "源站流清晰度低于本地已缓存版本，已保留本地原文件", []string{"[更低] 分辨率：本地 1920×1080 → 源站 1280×720"}, false},
+		{"gen4_diff_only_in_details", "源站流清晰度低于本地已缓存版本，已保留本地原文件", []string{"[不同] 编码：本地 HEVC/H.265 → 源站 AVC/H.264"}, false},
+		{"gen4_higher_only_in_details", "源站流清晰度低于本地已缓存版本，已保留本地原文件", []string{"[更高] 帧率：本地 30fps → 源站 60fps"}, false},
+		{"gen4_same_only_in_details", "源站流清晰度低于本地已缓存版本，已保留本地原文件", []string{"相同参数：分辨率 1920×1080"}, false},
+		{"gen4_extra_only_in_details", "源站流清晰度低于本地已缓存版本，已保留本地原文件", []string{"补充参数：源站 传输格式 DASH"}, false},
+		{"gen3_full_params", "视频分辨率低于本地：本地 1920×1080 → 源站 1280×720，已保留本地原文件", []string{"本地参数：1080P · 1920×1080", "源站参数：720P · 1280×720"}, false},
+		{"gen2_summary_only", "视频分辨率低于本地：本地 原画 1080×1920 → 源站 720P 720×1280，已保留本地原文件", nil, false},
 		{"bare_sentinel_not_quality", ErrRemoteDegradedRefused.Error(), nil, false},
 		{"deleted_404", "远端视频已删除或不可见，已拒绝覆盖本地缓存", nil, false},
 		{"placeholder_refusal", "源站返回失效占位图，已保留本地缓存", nil, false},
@@ -896,8 +1108,13 @@ func TestBilibiliDegradedPreservesQualityHintAndPartBitrate(t *testing.T) {
 	}
 	for _, want := range []string{
 		"分P 1 分辨率低于本地",
-		"本地参数：4K 超清 · 3840×2160 · HEVC/H.265 · 60fps · SDR · 14.5 Mbps · 音轨：192K 高音质",
-		"源站参数：DASH · 1080P 高清 · 1920×1080 · AVC/H.264 · 30fps · SDR · 2.4 Mbps · 音轨：192K 高音质（AAC · 192 kbps）",
+		"[更低] 分辨率：本地 3840×2160 → 源站 1920×1080",
+		"[更低] 画质档位：本地 4K 超清 → 源站 1080P 高清",
+		"[更低] 帧率：本地 60fps → 源站 30fps",
+		"[更低] 码率：本地 14.5 Mbps → 源站 2.4 Mbps",
+		"[不同] 编码：本地 HEVC/H.265 → 源站 AVC/H.264",
+		"相同参数：动态范围 SDR · 音质 192K 高音质",
+		"补充参数：源站 传输格式 DASH",
 	} {
 		if !strings.Contains(errDeg.Error(), want) {
 			t.Fatalf("Bilibili degraded error missing %q:\n%s", want, errDeg.Error())
@@ -914,7 +1131,7 @@ func TestBilibiliDegradedPreservesQualityHintAndPartBitrate(t *testing.T) {
 		t.Fatalf("executeUpgradeTask parent QualityHint = %q, want non-empty downgrade hint mentioning 4K", parentTask.QualityHint)
 	}
 
-	// 4. Replace stageSingleBilibiliPart also sets parentTask.QualityHint and emits full params!
+	// 4. Replace stageSingleBilibiliPart also sets parentTask.QualityHint and emits field-by-field diffs!
 	stageTask := Task{TaskID: "bili-deg-stage", Site: "bilibili", Kind: "video", TargetID: "BV1HINTDEG01", Source: "manual"}
 	_, _, errStage := mgr.stageSingleBilibiliPart(
 		ctx, &stageTask, "BV1HINTDEG01", 90123,
@@ -927,7 +1144,8 @@ func TestBilibiliDegradedPreservesQualityHintAndPartBitrate(t *testing.T) {
 	if stageTask.QualityHint == "" || !strings.Contains(stageTask.QualityHint, "4K") {
 		t.Fatalf("stageSingleBilibiliPart parent QualityHint = %q, want non-empty downgrade hint mentioning 4K", stageTask.QualityHint)
 	}
-	if !strings.Contains(errStage.Error(), "本地参数：4K 超清") || !strings.Contains(errStage.Error(), "源站参数：DASH · 1080P 高清") {
-		t.Fatalf("stageSingleBilibiliPart degraded error missing full params:\n%s", errStage.Error())
+	if !strings.Contains(errStage.Error(), "[更低] 分辨率：本地 3840×2160 → 源站 1920×1080") ||
+		!strings.Contains(errStage.Error(), "补充参数：源站 传输格式 DASH") {
+		t.Fatalf("stageSingleBilibiliPart degraded error missing field-by-field diffs:\n%s", errStage.Error())
 	}
 }

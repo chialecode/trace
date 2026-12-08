@@ -253,8 +253,12 @@ func (p *Page) renderDownloadTaskCard(c *ui.Context, h pagekit.Host, task compan
 				if rawReason == "" && isPaused {
 					rawReason = pauseReasonLabel(task.PauseReason)
 				}
-				reason, _ := splitMobileTaskErrorDisplay(task.ErrorKind, rawReason)
+				reason, reasonDetails := splitMobileTaskErrorDisplay(task.ErrorKind, rawReason)
 				if reason != "" {
+					isLegacyDegraded := isDegraded && isMobileLegacyBareDegradedQualityMessage(reason, reasonDetails)
+					if isLegacyDegraded {
+						reason += "（旧版记录未保存源站参数）"
+					}
 					bg := theme.ColorErrorBg
 					fg := theme.ColorError
 					if task.Status == "partial" || isPaused || isDegraded {
@@ -267,7 +271,11 @@ func (p *Page) renderDownloadTaskCard(c *ui.Context, h pagekit.Host, task compan
 						if task.ErrorKind != "" {
 							line = fmt.Sprintf("原因 [%s]：%s", task.ErrorKind, reason)
 						}
-						ui.Text(c, line).FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(fg).MaxLines(2).Grow(1).Shrink(1)
+						maxLines := 2
+						if isLegacyDegraded {
+							maxLines = 3
+						}
+						ui.Text(c, line).FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(fg).MaxLines(maxLines).Grow(1).Shrink(1)
 					})
 				}
 
@@ -708,17 +716,35 @@ func (p *Page) renderDownloadDetailView(c *ui.Context, h pagekit.Host, r *ui.Rou
 							errCol = theme.ColorWarnText
 						}
 						summary, details := splitMobileTaskErrorDisplay(task.ErrorKind, task.ErrorMessage)
+						legacyBareDegraded := isDegraded && isMobileLegacyBareDegradedQualityMessage(summary, details)
+						if legacyBareDegraded {
+							ui.Row(c).
+								Label("旧版降级记录提示").
+								FillWidth().
+								Padding(8, 10).
+								Radius(10).
+								Background(theme.ColorWarnBg).
+								Border(1, theme.ColorWarnBorder).
+								AlignItems(ui.Start).
+								Gap(8).
+								ClipX().
+								Children(func() {
+									ui.Box(c).Padding(2, 0, 0, 0).Shrink(0).Children(func() {
+										theme.DrawIcon(c, "alert-circle", 14, theme.ColorWarnText, 1.8)
+									})
+									ui.Text(c, "旧版本记录未保存源站参数，暂无可对比的源站差异；点击下方「重试」重新检查即可生成逐项参数对比（不会覆盖本地缓存）。").
+										FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorWarnText).Grow(1).Shrink(1)
+								})
+						}
 						if summary != "" {
-							ui.Text(c, "原因："+summary).FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(errCol)
+							sumCol := errCol
+							if legacyBareDegraded {
+								sumCol = theme.ColorTextMuted
+							}
+							ui.Text(c, "原因："+summary).FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(sumCol)
 						}
 						for idx, line := range details {
 							renderMobileTaskReasonDetailLine(c.Key(idx), line, idx)
-						}
-						if isDegraded && isMobileLegacyBareDegradedQualityMessage(summary, details) {
-							ui.Box(c).Label("旧版降级记录提示").FillWidth().Padding(4, 0, 0, 0).ClipX().Children(func() {
-								ui.Text(c, "该任务记录生成于旧版本，未保存当时的源站参数；可点击「重试」重新检查以查看完整的本地与源站参数对比。").
-									FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted)
-							})
 						}
 					} else if isPaused && pauseReasonLabel(task.PauseReason) != "" {
 						ui.Text(c, "原因："+pauseReasonLabel(task.PauseReason)).FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorWarnText)
@@ -921,8 +947,93 @@ func splitMobileTaskErrorDisplay(errKind, raw string) (summary string, details [
 	return lines[0], lines[1:]
 }
 
+func renderMobileTaskDiffDetailRow(
+	c *ui.Context,
+	barCol, badgeFg, badgeBg, badgeBorder, bodyCol ui.Color,
+	badgeText, bodyText string,
+	boldBody bool,
+) {
+	ui.Row(c).
+		FillWidth().
+		Padding(2, 0, 2, 8).
+		BorderWidth(0, 0, 0, 2).
+		BorderColor(barCol).
+		AlignItems(ui.Start).
+		Gap(6).
+		ClipX().
+		Children(func() {
+			ui.Box(c).
+				Shrink(0).
+				Padding(1, 5).
+				Radius(4).
+				Background(badgeBg).
+				Border(1, badgeBorder).
+				Children(func() {
+					ui.Text(c, badgeText).
+						FontSize(10).
+						FontWeight(600).
+						TextColor(badgeFg).
+						SingleLine()
+				})
+			txt := ui.Text(c, bodyText).
+				FontSize(12).
+				LineHeight(theme.LineHeightCompact).
+				TextColor(bodyCol).
+				Grow(1).
+				Shrink(1)
+			if boldBody {
+				txt.FontWeight(600)
+			}
+		})
+}
+
 func renderMobileTaskReasonDetailLine(c *ui.Context, line string, idx int) {
 	switch {
+	case strings.HasPrefix(line, "[更低] "):
+		renderMobileTaskDiffDetailRow(
+			c,
+			theme.ColorDotRed,
+			theme.ColorError, theme.ColorErrorBg, theme.ColorErrorBorder,
+			theme.ColorTextMain,
+			"更低", strings.TrimSpace(strings.TrimPrefix(line, "[更低] ")),
+			true,
+		)
+	case strings.HasPrefix(line, "[不同] "):
+		renderMobileTaskDiffDetailRow(
+			c,
+			theme.ColorDotYellow,
+			theme.ColorWarnText, theme.ColorWarnBg, theme.ColorWarnBorder,
+			theme.ColorTextMain,
+			"不同", strings.TrimSpace(strings.TrimPrefix(line, "[不同] ")),
+			false,
+		)
+	case strings.HasPrefix(line, "[更高] "):
+		renderMobileTaskDiffDetailRow(
+			c,
+			theme.ColorDotGreen,
+			theme.ColorSuccessText, theme.ColorSuccessBg, theme.ColorSuccessBorder,
+			theme.ColorTextMain,
+			"更高", strings.TrimSpace(strings.TrimPrefix(line, "[更高] ")),
+			false,
+		)
+	case strings.HasPrefix(line, "相同参数："):
+		renderMobileTaskDiffDetailRow(
+			c,
+			theme.ColorBorderStrong,
+			theme.ColorTextMuted, theme.ColorBgMain, theme.ColorBorderStrong,
+			theme.ColorTextMuted,
+			"相同", strings.TrimSpace(strings.TrimPrefix(line, "相同参数：")),
+			false,
+		)
+	case strings.HasPrefix(line, "补充参数："):
+		renderMobileTaskDiffDetailRow(
+			c,
+			theme.ColorBorder,
+			theme.ColorTextMuted, theme.ColorBgMain, theme.ColorBorder,
+			theme.ColorTextMuted,
+			"补充", strings.TrimSpace(strings.TrimPrefix(line, "补充参数：")),
+			false,
+		)
 	case strings.HasPrefix(line, "本地参数："):
 		ui.Box(c).
 			FillWidth().
@@ -962,8 +1073,10 @@ func isMobileLegacyBareDegradedQualityMessage(summary string, details []string) 
 		return false
 	}
 	hasComparison := func(line string) bool {
-		if strings.HasPrefix(line, "本地参数：") || strings.HasPrefix(line, "源站参数：") {
-			return true
+		for _, pfx := range []string{"[更低] ", "[不同] ", "[更高] ", "相同参数：", "补充参数：", "本地参数：", "源站参数："} {
+			if strings.HasPrefix(line, pfx) {
+				return true
+			}
 		}
 		return strings.Contains(line, "本地 ") && strings.Contains(line, "源站 ")
 	}

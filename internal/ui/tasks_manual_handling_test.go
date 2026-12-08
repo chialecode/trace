@@ -1235,6 +1235,13 @@ func TestTasksDegradedFullParamsAndLegacyFallbackDisplay(t *testing.T) {
 		Media:   []library.MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: 120 << 10}},
 	})
 
+	gen4DiffErr := download.ErrRemoteDegradedRefused.Error() +
+		": 视频分辨率低于本地：本地 3840×2160 → 源站 1920×1080，已保留本地原文件\n" +
+		"[更低] 分辨率：本地 3840×2160 → 源站 1920×1080\n" +
+		"[不同] 编码：本地 HEVC/H.265 → 源站 AVC/H.264\n" +
+		"[更高] 帧率：本地 30fps → 源站 60fps\n" +
+		"相同参数：动态范围 SDR · 音质 192K 高音质\n" +
+		"补充参数：源站 传输格式 DASH · 本地 文件大小 128 MB"
 	fullParamsErr := download.ErrRemoteDegradedRefused.Error() +
 		": 视频分辨率低于本地：本地 原画 2160×3840（24 Mbps） → 源站 1080P 1080×1920（3.8 Mbps）（无原画流），已保留本地原文件\n" +
 		"本地参数：原画 · 2160×3840 · HEVC/H.265 · 60fps · HDR · 24 Mbps · 30 MB\n" +
@@ -1242,51 +1249,94 @@ func TestTasksDegradedFullParamsAndLegacyFallbackDisplay(t *testing.T) {
 	legacyBareErr := download.ErrRemoteDegradedRefused.Error() + ": 源站流清晰度低于本地已缓存版本，已保留本地原文件"
 	placeholderErr := download.ErrRemoteDegradedRefused.Error() + ": 源站返回失效占位图，已保留本地缓存"
 
-	app.Tasks = []download.Task{
-		{
-			TaskID:       "tk_full_params",
-			Site:         "douyin",
-			Kind:         "video",
-			TargetID:     dyLegacyItem.RawID,
-			ItemKey:      dyLegacyItem.ItemKey,
-			Title:        "完整本地与源站参数对比任务",
-			Status:       "failed",
-			ErrorKind:    "degraded",
-			ErrorMessage: fullParamsErr,
-			LastError:    fullParamsErr,
-		},
-		{
-			TaskID:       "tk_legacy_bare",
-			Site:         "douyin",
-			Kind:         "dynamic",
-			TargetID:     dyLegacyItem.RawID,
-			ItemKey:      dyLegacyItem.ItemKey,
-			Title:        dyLegacyItem.Title,
-			Status:       "failed",
-			ErrorKind:    "degraded",
-			ErrorMessage: legacyBareErr,
-			LastError:    legacyBareErr,
-		},
-		{
-			TaskID:       "tk_placeholder_deg",
-			Site:         "weibo",
-			Kind:         "dynamic",
-			TargetID:     wbAvailItem.RawID,
-			ItemKey:      wbAvailItem.ItemKey,
-			Title:        wbAvailItem.Title,
-			Status:       "failed",
-			ErrorKind:    "degraded",
-			ErrorMessage: placeholderErr,
-			LastError:    placeholderErr,
+	stub := &manualTaskBackendStub{
+		BackendAPI: rawBackend,
+		tasks: []download.Task{
+			{
+				TaskID:       "tk_gen4_diff",
+				Site:         "bilibili",
+				Kind:         "video",
+				TargetID:     dyLegacyItem.RawID,
+				ItemKey:      dyLegacyItem.ItemKey,
+				Title:        "逐项差异对比降级任务",
+				Status:       "failed",
+				ErrorKind:    "degraded",
+				ErrorMessage: gen4DiffErr,
+				LastError:    gen4DiffErr,
+			},
+			{
+				TaskID:       "tk_full_params",
+				Site:         "douyin",
+				Kind:         "video",
+				TargetID:     dyLegacyItem.RawID,
+				ItemKey:      dyLegacyItem.ItemKey,
+				Title:        "完整本地与源站参数对比任务",
+				Status:       "failed",
+				ErrorKind:    "degraded",
+				ErrorMessage: fullParamsErr,
+				LastError:    fullParamsErr,
+			},
+			{
+				TaskID:       "tk_legacy_bare",
+				Site:         "douyin",
+				Kind:         "dynamic",
+				TargetID:     dyLegacyItem.RawID,
+				ItemKey:      dyLegacyItem.ItemKey,
+				Title:        dyLegacyItem.Title,
+				Status:       "failed",
+				ErrorKind:    "degraded",
+				ErrorMessage: legacyBareErr,
+				LastError:    legacyBareErr,
+			},
+			{
+				TaskID:       "tk_placeholder_deg",
+				Site:         "weibo",
+				Kind:         "dynamic",
+				TargetID:     wbAvailItem.RawID,
+				ItemKey:      wbAvailItem.ItemKey,
+				Title:        wbAvailItem.Title,
+				Status:       "failed",
+				ErrorKind:    "degraded",
+				ErrorMessage: placeholderErr,
+				LastError:    placeholderErr,
+			},
 		},
 	}
+	app.backend = stub
+	app.Tasks = append([]download.Task(nil), stub.tasks...)
 	app.Navigate(RouteTasks)
 	app.TasksSection = TasksSectionAttention
 
-	// 1. Expand full-params task: shows explicit 本地参数 / 源站参数 lines, NO legacy hint, zero overflow at 720/1000/1280.
+	// 0. Expand Gen 4 field-by-field diff task: renders all 5 semantic badge rows, NO legacy hint, zero overflow at 720/1000/1280.
+	app.ExpandedTaskID = "tk_gen4_diff"
+	for _, w := range []int{720, 1000, 1280} {
+		wTT := ui.NewTester(app.View, w, 1400)
+		wTT.Frame()
+		for _, want := range []string{
+			"降级保护原因详情",
+			"更低", "分辨率：本地 3840×2160 → 源站 1920×1080",
+			"不同", "编码：本地 HEVC/H.265 → 源站 AVC/H.264",
+			"更高", "帧率：本地 30fps → 源站 60fps",
+			"相同", "动态范围 SDR · 音质 192K 高音质",
+			"补充", "源站 传输格式 DASH · 本地 文件大小 128 MB",
+		} {
+			if !wTT.HasText(want) {
+				t.Fatalf("width=%d gen4-diff missing %q; texts=%v", w, want, wTT.Texts())
+			}
+		}
+		if _, hasLegacy := wTT.Find("旧版降级记录提示：tk_gen4_diff"); hasLegacy {
+			t.Fatalf("width=%d gen4-diff task must NOT render legacy hint", w)
+		}
+		r, ok := wTT.Find("任务原因详情：tk_gen4_diff")
+		if !ok || r.X < -0.5 || r.X+r.W > float32(w)+0.5 {
+			t.Fatalf("width=%d gen4-diff overflowed viewport: ok=%v rect=%+v", w, ok, r)
+		}
+	}
+
+	// 1. Expand Gen 3 full-params task: backward-compat 本地参数 / 源站参数 lines, NO legacy hint, zero overflow at 720/1000/1280.
 	app.ExpandedTaskID = "tk_full_params"
 	for _, w := range []int{720, 1000, 1280} {
-		wTT := ui.NewTester(app.View, w, 1200)
+		wTT := ui.NewTester(app.View, w, 1400)
 		wTT.Frame()
 		for _, want := range []string{
 			"降级保护原因详情",
@@ -1306,32 +1356,65 @@ func TestTasksDegradedFullParamsAndLegacyFallbackDisplay(t *testing.T) {
 		}
 	}
 
-	// 2. Expand legacy bare degraded task: shows read-only 本地已缓存参数 snapshot (capped + count) & legacy retry hint, zero overflow at 720/1000/1280.
+	// 2. Expand legacy bare degraded task: collapsed banner suffix, top-placed amber notice strictly ABOVE muted local snapshot, inline 重新检查 triggers RetryTask, card button budget preserved, zero overflow at 720/1000/1280.
 	app.ExpandedTaskID = "tk_legacy_bare"
 	for _, w := range []int{720, 1000, 1280} {
-		wTT := ui.NewTester(app.View, w, 1400)
+		wTT := ui.NewTester(app.View, w, 1600)
 		wTT.Frame()
 		for _, want := range []string{
+			"原因 [degraded]：源站流清晰度低于本地已缓存版本，已保留本地原文件（旧版记录未保存源站参数，展开可重新检查）",
 			"降级保护原因详情",
+			"旧版本记录未保存源站参数，暂无可对比的源站差异；点击「重新检查」将向源站重新拉取参数并生成逐项对比（不会覆盖本地缓存）。",
+			"重新检查",
 			"源站流清晰度低于本地已缓存版本，已保留本地原文件",
-			"本地已缓存参数",
+			"仅本地已缓存参数（未记录当时源站值，无法直接对比）",
 			"· 第 1 页实况视频：原画 · 1080×1920 · HEVC/H.265 · 30fps · 6.8 Mbps · 2 MB",
 			"· … 共 8 个实况页",
-			"该任务记录生成于旧版本，未保存当时的源站参数；可在「更多 → 重试」重新检查以查看完整的本地与源站参数对比。",
 		} {
 			if !wTT.HasText(want) {
 				t.Fatalf("width=%d legacy-bare missing %q; texts=%v", w, want, wTT.Texts())
 			}
 		}
-		for _, lbl := range []string{"任务原因详情：tk_legacy_bare", "任务本地已缓存参数：tk_legacy_bare", "旧版降级记录提示：tk_legacy_bare"} {
-			r, ok := wTT.Find(lbl)
-			if !ok || r.X < -0.5 || r.X+r.W > float32(w)+0.5 {
-				t.Fatalf("width=%d %s overflowed viewport: ok=%v rect=%+v", w, lbl, ok, r)
+		// Card button row budget strictly preserved (1 primary + 2 secondary + ⋯).
+		for _, cardBtn := range []string{"保留本地缓存：tk_legacy_bare", "查看本地：tk_legacy_bare", "展开任务详情：tk_legacy_bare", "任务更多：tk_legacy_bare"} {
+			if _, ok := wTT.Find(cardBtn); !ok {
+				t.Fatalf("width=%d legacy-bare missing card button %q", w, cardBtn)
+			}
+		}
+		noticeRect, okNotice := wTT.Find("旧版降级记录提示：tk_legacy_bare")
+		recheckRect, okRecheck := wTT.Find("旧版降级重新检查：tk_legacy_bare")
+		localRect, okLocal := wTT.Find("任务本地已缓存参数：tk_legacy_bare")
+		detailRect, okDetail := wTT.Find("任务原因详情：tk_legacy_bare")
+		if !okNotice || !okRecheck || !okLocal || !okDetail {
+			t.Fatalf("width=%d legacy-bare missing rects: notice=%v recheck=%v local=%v detail=%v", w, okNotice, okRecheck, okLocal, okDetail)
+		}
+		if noticeRect.Y+noticeRect.H > localRect.Y+1 {
+			t.Fatalf("width=%d amber legacy notice must sit strictly ABOVE local snapshot: notice=%+v local=%+v", w, noticeRect, localRect)
+		}
+		for name, r := range map[string]ui.Rect{
+			"detail":  detailRect,
+			"notice":  noticeRect,
+			"recheck": recheckRect,
+			"local":   localRect,
+		} {
+			if r.X < -0.5 || r.X+r.W > float32(w)+0.5 || r.W <= 0 || r.H <= 0 {
+				t.Fatalf("width=%d %s overflowed viewport: rect=%+v", w, name, r)
 			}
 		}
 	}
 
-	// 3. Expand non-quality availability/resume/bare-sentinel degraded tasks: must NOT falsely show legacy quality hint.
+	// Clicking inline 重新检查 inside legacy amber notice calls RetryTask(task.TaskID).
+	clickTT := ui.NewTester(app.View, 1000, 1600)
+	clickTT.Frame()
+	if err := clickTT.Click("旧版降级重新检查：tk_legacy_bare"); err != nil {
+		t.Fatalf("click inline 重新检查: %v", err)
+	}
+	clickTT.Frame()
+	if len(stub.retryCalls) != 1 || stub.retryCalls[0] != "tk_legacy_bare" {
+		t.Fatalf("inline 重新检查 RetryTask calls = %v, want [tk_legacy_bare]", stub.retryCalls)
+	}
+
+	// 3. Expand non-quality availability/resume/bare-sentinel degraded tasks: must NOT falsely show legacy quality hint or collapsed suffix.
 	for _, nonQual := range []struct {
 		id  string
 		msg string
@@ -1351,6 +1434,9 @@ func TestTasksDegradedFullParamsAndLegacyFallbackDisplay(t *testing.T) {
 		pTT.Frame()
 		if _, hasLegacy := pTT.Find("旧版降级记录提示：" + nonQual.id); hasLegacy {
 			t.Fatalf("non-quality degraded task %s (%q) must NOT show legacy quality hint", nonQual.id, nonQual.msg)
+		}
+		if pTT.HasText("旧版记录未保存源站参数") {
+			t.Fatalf("non-quality degraded task %s (%q) must NOT show legacy banner suffix", nonQual.id, nonQual.msg)
 		}
 	}
 }

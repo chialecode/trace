@@ -3251,6 +3251,21 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				app.TaskExcludeConfirmID = ""
 				app.ExpandedTaskID = "task_demo_degraded"
 				app.PostMenuKey = ""
+				demoDegradedErr := "远端内容已失效、受限或降级，已拒绝覆盖本地缓存: 第 2 项视频等 2 项清晰度低于本地（如 第 2 项视频：本地 1920×1080 → 源站 1280×720），已保留本地原文件\n" +
+					"· 第 2 项视频（分辨率）\n" +
+					"[更低] 分辨率：本地 1920×1080 → 源站 1280×720\n" +
+					"[更低] 档位：本地 1080P → 源站 720P\n" +
+					"[更低] 帧率：本地 60fps → 源站 30fps\n" +
+					"[更低] 码率：本地 5.2 Mbps → 源站 1.8 Mbps\n" +
+					"[不同] 编码：本地 HEVC/H.265 → 源站 AVC/H.264\n" +
+					"[不同] 文件大小：本地 12.4 MB → 源站 预计 4.2 MB\n" +
+					"· 第 4 项视频（帧率）\n" +
+					"[更低] 帧率：本地 60fps → 源站 30fps\n" +
+					"[更低] 码率：本地 6.1 Mbps → 源站 3.1 Mbps\n" +
+					"[不同] 档位：本地 1080P 60帧 → 源站 1080P\n" +
+					"[不同] 编码：本地 HEVC/H.265 → 源站 AVC/H.264\n" +
+					"相同参数：分辨率 1920×1080\n" +
+					"补充参数：本地 文件大小 18.6 MB"
 				app.Tasks = []download.Task{
 					{
 						TaskID:          "task_demo_degraded",
@@ -3261,8 +3276,8 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 						Title:           "示例源站降级保护任务（待处理汇总展示）",
 						Status:          "failed",
 						ErrorKind:       "degraded",
-						ErrorMessage:    "远端内容已失效、受限或降级，已拒绝覆盖本地缓存: 第 2 项视频等 2 项清晰度低于本地（如 第 2 项视频：本地 1920×1080 → 源站 1280×720），已保留本地原文件\n· 第 2 项视频（分辨率）\n本地参数：1080P · 1920×1080 · HEVC/H.265 · 60fps · 5.2 Mbps · 12.4 MB\n源站参数：720P · 1280×720 · AVC/H.264 · 30fps · 1.8 Mbps · 预计 4.2 MB\n· 第 4 项视频（帧率）\n本地参数：1080P 60帧 · 1920×1080 · HEVC/H.265 · 60fps · 6.1 Mbps · 18.6 MB\n源站参数：1080P · 1920×1080 · AVC/H.264 · 30fps · 3.1 Mbps · 预计 9.5 MB",
-						LastError:       "远端内容已失效、受限或降级，已拒绝覆盖本地缓存: 第 2 项视频等 2 项清晰度低于本地（如 第 2 项视频：本地 1920×1080 → 源站 1280×720），已保留本地原文件\n· 第 2 项视频（分辨率）\n本地参数：1080P · 1920×1080 · HEVC/H.265 · 60fps · 5.2 Mbps · 12.4 MB\n源站参数：720P · 1280×720 · AVC/H.264 · 30fps · 1.8 Mbps · 预计 4.2 MB\n· 第 4 项视频（帧率）\n本地参数：1080P 60帧 · 1920×1080 · HEVC/H.265 · 60fps · 6.1 Mbps · 18.6 MB\n源站参数：1080P · 1920×1080 · AVC/H.264 · 30fps · 3.1 Mbps · 预计 9.5 MB",
+						ErrorMessage:    demoDegradedErr,
+						LastError:       demoDegradedErr,
 						BytesDownloaded: 0,
 						TotalBytes:      0,
 						Progress:        0,
@@ -3299,8 +3314,14 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"批量重试（0）",
 				"本地缓存已保留",
 				"降级保护原因详情",
-				"本地参数：1080P · 1920×1080 · HEVC/H.265 · 60fps · 5.2 Mbps · 12.4 MB",
-				"源站参数：720P · 1280×720 · AVC/H.264 · 30fps · 1.8 Mbps · 预计 4.2 MB",
+				"更低",
+				"分辨率：本地 1920×1080 → 源站 1280×720",
+				"不同",
+				"编码：本地 HEVC/H.265 → 源站 AVC/H.264",
+				"相同",
+				"分辨率 1920×1080",
+				"补充",
+				"本地 文件大小 18.6 MB",
 			},
 			PanelRequiredLabels: []string{
 				"任务侧栏：进行中",

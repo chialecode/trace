@@ -767,8 +767,13 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 					if task.QualityHint != "" {
 						ui.Text(c, "画质与音轨："+task.QualityHint).FontSize(12).FontWeight(600).TextColor(ColorInfoBlue).SingleLine()
 					}
-					bannerErr, _ := formatTaskErrorDisplayUI(task, isPaused)
+					bannerErr, bannerDetails := formatTaskErrorDisplayUI(task, isPaused)
 					if bannerErr != "" {
+						isDegradedBanner := isDegraded || strings.EqualFold(strings.TrimSpace(task.ErrorKind), "degraded")
+						isLegacyDegradedBanner := isDegradedBanner && download.IsLegacyBareDegradedQualityMessage(bannerErr, bannerDetails)
+						if isLegacyDegradedBanner {
+							bannerErr += "（旧版记录未保存源站参数，展开可重新检查）"
+						}
 						bannerBg := ColorErrorBg
 						bannerIconCol := ColorError
 						bannerTextCol := ColorError
@@ -783,8 +788,12 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 							if task.ErrorKind != "" {
 								errLine = fmt.Sprintf("原因 [%s]：%s", task.ErrorKind, bannerErr)
 							}
+							maxLines := 2
+							if isLegacyDegradedBanner {
+								maxLines = 3
+							}
 							ui.Text(c, errLine).
-								FontSize(12).TextColor(bannerTextCol).MaxLines(2).Grow(1).Shrink(1)
+								FontSize(12).TextColor(bannerTextCol).MaxLines(maxLines).Grow(1).Shrink(1)
 						})
 					}
 
@@ -1092,8 +1101,93 @@ func formatTaskErrorDisplayUI(task download.Task, isPaused bool) (summary string
 	return lines[0], lines[1:]
 }
 
+func renderTaskDiffDetailRowUI(
+	c *ui.Context,
+	barCol, badgeFg, badgeBg, badgeBorder, bodyCol ui.Color,
+	badgeText, bodyText string,
+	boldBody bool,
+) {
+	ui.Row(c).
+		FillWidth().
+		Padding(2, 0, 2, 8).
+		BorderWidth(0, 0, 0, 2).
+		BorderColor(barCol).
+		AlignItems(ui.Start).
+		Gap(6).
+		ClipX().
+		Children(func() {
+			ui.Box(c).
+				Shrink(0).
+				Padding(1, 6).
+				Radius(4).
+				Background(badgeBg).
+				Border(1, badgeBorder).
+				Children(func() {
+					ui.Text(c, badgeText).
+						FontSize(11).
+						FontWeight(600).
+						TextColor(badgeFg).
+						SingleLine()
+				})
+			txt := ui.Text(c, bodyText).
+				FontSize(12).
+				LineHeight(LineHeightCompact).
+				TextColor(bodyCol).
+				Grow(1).
+				Shrink(1)
+			if boldBody {
+				txt.FontWeight(600)
+			}
+		})
+}
+
 func renderTaskReasonDetailLineUI(c *ui.Context, line string, idx int) {
 	switch {
+	case strings.HasPrefix(line, "[更低] "):
+		renderTaskDiffDetailRowUI(
+			c,
+			ColorDotRed,
+			ColorError, ColorErrorBg, ColorErrorBorder,
+			ColorTextMain,
+			"更低", strings.TrimSpace(strings.TrimPrefix(line, "[更低] ")),
+			true,
+		)
+	case strings.HasPrefix(line, "[不同] "):
+		renderTaskDiffDetailRowUI(
+			c,
+			ColorDotYellow,
+			ColorWarnText, ColorWarnBg, ColorWarnBorder,
+			ColorTextMain,
+			"不同", strings.TrimSpace(strings.TrimPrefix(line, "[不同] ")),
+			false,
+		)
+	case strings.HasPrefix(line, "[更高] "):
+		renderTaskDiffDetailRowUI(
+			c,
+			ColorDotGreen,
+			ColorSuccessText, ColorSuccessBg, ColorSuccessBorder,
+			ColorTextMain,
+			"更高", strings.TrimSpace(strings.TrimPrefix(line, "[更高] ")),
+			false,
+		)
+	case strings.HasPrefix(line, "相同参数："):
+		renderTaskDiffDetailRowUI(
+			c,
+			ColorBorderStrong,
+			ColorTextMuted, ColorBgMain, ColorBorderStrong,
+			ColorTextMuted,
+			"相同", strings.TrimSpace(strings.TrimPrefix(line, "相同参数：")),
+			false,
+		)
+	case strings.HasPrefix(line, "补充参数："):
+		renderTaskDiffDetailRowUI(
+			c,
+			ColorBorder,
+			ColorTextMuted, ColorBgMain, ColorBorder,
+			ColorTextMuted,
+			"补充", strings.TrimSpace(strings.TrimPrefix(line, "补充参数：")),
+			false,
+		)
 	case strings.HasPrefix(line, "本地参数："):
 		ui.Box(c).
 			FillWidth().
@@ -1187,53 +1281,60 @@ func (a *App) renderDownloadTaskDetail(c *ui.Context, task download.Task, localM
 					Children(func() {
 						ui.Text(c, heading).
 							FontSize(12).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+						if legacyBareDegraded {
+							renderAutoCacheDependencyWarning(
+								c,
+								"旧版降级记录提示："+task.TaskID,
+								"旧版本记录未保存源站参数，暂无可对比的源站差异；点击「重新检查」将向源站重新拉取参数并生成逐项对比（不会覆盖本地缓存）。",
+								func() {
+									btn := OutlinePillButton(c, "重新检查", "旧版降级重新检查："+task.TaskID)
+									btn.Shrink(0)
+									if btn.Clicked() {
+										a.clearTaskInlineConfirms()
+										_, err := a.backend.RetryTask(task.TaskID)
+										a.finishTaskAction(err)
+									}
+								},
+							)
+						}
+						summaryCol := ColorTextMain
+						if legacyBareDegraded {
+							summaryCol = ColorTextMuted
+						}
 						ui.Text(c, reasonSummary).
 							FontSize(12).
 							LineHeight(LineHeightCompact).
-							TextColor(ColorTextMain)
+							TextColor(summaryCol)
 						for idx, line := range reasonDetails {
 							renderTaskReasonDetailLineUI(c.Key(idx), line, idx)
 						}
-						if legacyBareDegraded {
-							if hasLocal {
-								if cachedLines := download.FormatLocalCachedQualityLines(localMeta); len(cachedLines) > 0 {
-									ui.Column(c).
-										Label("任务本地已缓存参数："+task.TaskID).
-										FillWidth().
-										Padding(4, 0, 0, 0).
-										Gap(3).
-										ClipX().
-										Children(func() {
-											ui.Text(c, "本地已缓存参数").
-												FontSize(12).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-											for idx, line := range cachedLines {
-												ui.Box(c.Key(idx)).
-													FillWidth().
-													Padding(1, 0, 1, 8).
-													BorderWidth(0, 0, 0, 2).
-													BorderColor(ColorDotGreen).
-													ClipX().
-													Children(func() {
-														ui.Text(c, line).
-															FontSize(12).
-															LineHeight(LineHeightCompact).
-															TextColor(ColorTextMain)
-													})
-											}
-										})
-								}
+						if legacyBareDegraded && hasLocal {
+							if cachedLines := download.FormatLocalCachedQualityLines(localMeta); len(cachedLines) > 0 {
+								ui.Column(c).
+									Label("任务本地已缓存参数："+task.TaskID).
+									FillWidth().
+									Padding(4, 0, 0, 0).
+									Gap(3).
+									ClipX().
+									Children(func() {
+										ui.Text(c, "仅本地已缓存参数（未记录当时源站值，无法直接对比）").
+											FontSize(12).FontWeight(600).LineHeight(LineHeightCompact).TextColor(ColorTextMuted)
+										for idx, line := range cachedLines {
+											ui.Box(c.Key(idx)).
+												FillWidth().
+												Padding(1, 0, 1, 8).
+												BorderWidth(0, 0, 0, 2).
+												BorderColor(ColorBorderStrong).
+												ClipX().
+												Children(func() {
+													ui.Text(c, line).
+														FontSize(12).
+														LineHeight(LineHeightCompact).
+														TextColor(ColorTextMuted)
+												})
+										}
+									})
 							}
-							ui.Box(c).
-								Label("旧版降级记录提示："+task.TaskID).
-								FillWidth().
-								Padding(4, 0, 0, 0).
-								ClipX().
-								Children(func() {
-									ui.Text(c, "该任务记录生成于旧版本，未保存当时的源站参数；可在「更多 → 重试」重新检查以查看完整的本地与源站参数对比。").
-										FontSize(12).
-										LineHeight(LineHeightCompact).
-										TextColor(ColorTextMuted)
-								})
 						}
 					})
 			}
