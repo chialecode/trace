@@ -23,12 +23,57 @@ const (
 // qualityDowngradeReason captures one concrete slot/stream where remote media
 // quality or transport is lower than the locally cached version.
 type qualityDowngradeReason struct {
-	Slot         string // e.g. "视频", "第 7 页实况视频", "第 16 页视频", "分P 1", "第 2 项视频"
-	Dimension    string // e.g. "分辨率", "分辨率档位", "原画档位", "动态范围", "帧率", "码率", "画质档位", "音质", "传输格式"
-	LocalSpec    string // concise local summary for collapsed banner line 1
-	RemoteSpec   string // concise remote summary for collapsed banner line 1
-	LocalDetail  string // full concrete local parameters for "本地参数：..."
-	RemoteDetail string // full concrete remote parameters for "源站参数：..."
+	Slot         string   // e.g. "视频", "第 7 页实况视频", "第 16 页视频", "分P 1", "第 2 项视频"
+	Dimension    string   // e.g. "分辨率", "分辨率档位", "原画档位", "动态范围", "帧率", "码率", "画质档位", "音质", "传输格式"
+	LocalSpec    string   // concise local summary for collapsed banner line 1
+	RemoteSpec   string   // concise remote summary for collapsed banner line 1
+	LocalDetail  string   // full concrete local parameters for fallback/compat
+	RemoteDetail string   // full concrete remote parameters for fallback/compat
+	DiffLines    []string // structured field-by-field diff lines ([更低]/[不同]/[更高]/相同参数：/补充参数：)
+}
+
+// qualityStreamSpec holds normalized, sanitized stream parameters for one side
+// (local or remote) so compareQualityStreamSpecs can emit field-by-field diffs.
+type qualityStreamSpec struct {
+	Transport     string
+	TransportRank int
+
+	OriginalLabel string
+	OriginalRank  int
+
+	Width         int
+	Height        int
+	UseBiliPixels bool
+
+	TierDim   string
+	TierLabel string
+	TierRank  int
+
+	DRLabel string
+	DRRank  int
+
+	Codec string
+
+	FPSLabel string
+	FPSVal   float64
+
+	Bitrate             int64
+	BitrateLabel        string
+	BitrateTolerancePct int64
+
+	AudioQuality int
+	AudioBase    string
+	AudioDisplay string
+	AudioRank    int
+
+	Bytes        int64
+	BytesLabel   string
+	BytesDisplay string
+
+	DurationSec   int
+	DurationLabel string
+
+	FallbackSpec string
 }
 
 type pageDowngradeCandidate struct {
@@ -75,6 +120,16 @@ func formatQualityBitrate(bps int64) string {
 	if bps >= 1_000_000 {
 		mbps := float64(bps) / 1_000_000.0
 		return strings.TrimSuffix(fmt.Sprintf("%.1f", mbps), ".0") + " Mbps"
+	}
+	if bps >= 1_000 {
+		return fmt.Sprintf("%d kbps", (bps+500)/1000)
+	}
+	return fmt.Sprintf("%d bps", bps)
+}
+
+func formatQualityBitrateExact(bps int64) string {
+	if bps <= 0 {
+		return ""
 	}
 	if bps >= 1_000 {
 		return fmt.Sprintf("%d kbps", (bps+500)/1000)
@@ -197,35 +252,46 @@ func formatQualityAudioCodecLabel(codecs string) string {
 	}
 }
 
-func formatQualityFrameRate(fps int, raw string) string {
+func parseQualityFrameRateValue(fps int, raw string) float64 {
 	if fps > 0 {
-		return fmt.Sprintf("%dfps", fps)
+		return float64(fps)
 	}
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return ""
+		return 0
 	}
 	low := strings.ToLower(s)
 	low = strings.TrimSpace(strings.TrimSuffix(low, "fps"))
 	if low == "" {
-		return ""
+		return 0
 	}
 	var val float64
 	if parts := strings.SplitN(low, "/", 2); len(parts) == 2 {
 		num, err1 := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
 		den, err2 := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
 		if err1 != nil || err2 != nil || num <= 0 || den <= 0 {
-			return ""
+			return 0
 		}
 		val = num / den
 	} else {
 		parsed, err := strconv.ParseFloat(low, 64)
 		if err != nil || parsed <= 0 {
-			return ""
+			return 0
 		}
 		val = parsed
 	}
 	if math.IsNaN(val) || math.IsInf(val, 0) || val <= 0 || val > 1000 {
+		return 0
+	}
+	return val
+}
+
+func formatQualityFrameRate(fps int, raw string) string {
+	if fps > 0 {
+		return fmt.Sprintf("%dfps", fps)
+	}
+	val := parseQualityFrameRateValue(0, raw)
+	if val <= 0 {
 		return ""
 	}
 	if math.Abs(val-math.Round(val)) < 0.05 {
@@ -285,8 +351,10 @@ func IsLegacyBareDegradedQualityMessage(summary string, details []string) bool {
 		return false
 	}
 	hasComparison := func(line string) bool {
-		if strings.HasPrefix(line, "本地参数：") || strings.HasPrefix(line, "源站参数：") {
-			return true
+		for _, pfx := range []string{"[更低] ", "[不同] ", "[更高] ", "相同参数：", "补充参数：", "本地参数：", "源站参数："} {
+			if strings.HasPrefix(line, pfx) {
+				return true
+			}
 		}
 		return strings.Contains(line, "本地 ") && strings.Contains(line, "源站 ")
 	}
@@ -602,6 +670,659 @@ func formatXDetailSpec(
 	return strings.Join(parts, " · ")
 }
 
+func compareQualityStreamSpecs(primaryDim string, local, remote qualityStreamSpec, videoDowngraded, audioDowngraded bool) []string {
+	type diffEntry struct {
+		dim  string
+		line string
+	}
+	var lowers, diffs, highers []diffEntry
+	var sames, extras []string
+
+	addLower := func(dim, l, r string) {
+		lowers = append(lowers, diffEntry{
+			dim:  dim,
+			line: fmt.Sprintf("[更低] %s：本地 %s → 源站 %s", dim, l, r),
+		})
+	}
+	addDiff := func(dim, l, r string) {
+		diffs = append(diffs, diffEntry{
+			dim:  dim,
+			line: fmt.Sprintf("[不同] %s：本地 %s → 源站 %s", dim, l, r),
+		})
+	}
+	addHigher := func(dim, l, r string) {
+		highers = append(highers, diffEntry{
+			dim:  dim,
+			line: fmt.Sprintf("[更高] %s：本地 %s → 源站 %s", dim, l, r),
+		})
+	}
+	addSame := func(dim, val string) {
+		if val != "" {
+			sames = append(sames, dim+" "+val)
+		}
+	}
+	addExtra := func(side, dim, val string) {
+		if val != "" {
+			extras = append(extras, side+" "+dim+" "+val)
+		}
+	}
+
+	// 1. 传输格式
+	switch {
+	case local.Transport != "" && remote.Transport != "":
+		if local.Transport == remote.Transport {
+			addSame("传输格式", local.Transport)
+		} else if local.TransportRank > 0 && remote.TransportRank > 0 {
+			switch {
+			case remote.TransportRank < local.TransportRank:
+				addLower("传输格式", local.Transport, remote.Transport)
+			case remote.TransportRank > local.TransportRank:
+				addHigher("传输格式", local.Transport, remote.Transport)
+			default:
+				addDiff("传输格式", local.Transport, remote.Transport)
+			}
+		} else {
+			addDiff("传输格式", local.Transport, remote.Transport)
+		}
+	case local.Transport != "":
+		addExtra("本地", "传输格式", local.Transport)
+	case remote.Transport != "":
+		addExtra("源站", "传输格式", remote.Transport)
+	}
+
+	// 2. 原画流 (Douyin)
+	switch {
+	case local.OriginalLabel != "" && remote.OriginalLabel != "":
+		if local.OriginalLabel == remote.OriginalLabel {
+			addSame("原画流", local.OriginalLabel)
+		} else if local.OriginalRank > 0 && remote.OriginalRank > 0 {
+			switch {
+			case remote.OriginalRank < local.OriginalRank:
+				addLower("原画流", local.OriginalLabel, remote.OriginalLabel)
+			case remote.OriginalRank > local.OriginalRank:
+				addHigher("原画流", local.OriginalLabel, remote.OriginalLabel)
+			default:
+				addDiff("原画流", local.OriginalLabel, remote.OriginalLabel)
+			}
+		} else {
+			addDiff("原画流", local.OriginalLabel, remote.OriginalLabel)
+		}
+	case local.OriginalLabel != "":
+		addExtra("本地", "原画流", local.OriginalLabel)
+	case remote.OriginalLabel != "":
+		addExtra("源站", "原画流", remote.OriginalLabel)
+	}
+
+	// 3. 分辨率
+	lDims := formatVideoDims(local.Width, local.Height)
+	rDims := formatVideoDims(remote.Width, remote.Height)
+	switch {
+	case lDims != "" && rDims != "":
+		if lDims == rDims {
+			addSame("分辨率", lDims)
+		} else if local.UseBiliPixels || remote.UseBiliPixels {
+			lpt := site.BilibiliPixelTier(local.Width, local.Height)
+			rpt := site.BilibiliPixelTier(remote.Width, remote.Height)
+			switch {
+			case lpt > 0 && rpt > 0 && rpt < lpt:
+				addLower("分辨率", lDims, rDims)
+			case lpt > 0 && rpt > 0 && rpt > lpt:
+				addHigher("分辨率", lDims, rDims)
+			case lpt > 0 && rpt > 0:
+				addDiff("分辨率", lDims, rDims)
+			default:
+				lpx := int64(local.Width) * int64(local.Height)
+				rpx := int64(remote.Width) * int64(remote.Height)
+				switch {
+				case rpx < lpx:
+					addLower("分辨率", lDims, rDims)
+				case rpx > lpx:
+					addHigher("分辨率", lDims, rDims)
+				default:
+					addDiff("分辨率", lDims, rDims)
+				}
+			}
+		} else {
+			lpx := int64(local.Width) * int64(local.Height)
+			rpx := int64(remote.Width) * int64(remote.Height)
+			switch {
+			case rpx < lpx:
+				addLower("分辨率", lDims, rDims)
+			case rpx > lpx:
+				addHigher("分辨率", lDims, rDims)
+			default:
+				addDiff("分辨率", lDims, rDims)
+			}
+		}
+	case lDims != "":
+		addExtra("本地", "分辨率", lDims)
+	case rDims != "":
+		addExtra("源站", "分辨率", rDims)
+	}
+
+	// 4. 档位 / 画质档位 / 分辨率档位
+	tierDim := firstNonEmptyStr(local.TierDim, remote.TierDim, "档位")
+	switch {
+	case local.TierLabel != "" && remote.TierLabel != "":
+		if local.TierLabel == remote.TierLabel {
+			addSame(tierDim, local.TierLabel)
+		} else if local.TierRank > 0 && remote.TierRank > 0 {
+			switch {
+			case remote.TierRank < local.TierRank:
+				addLower(tierDim, local.TierLabel, remote.TierLabel)
+			case remote.TierRank > local.TierRank:
+				addHigher(tierDim, local.TierLabel, remote.TierLabel)
+			default:
+				if videoDowngraded && primaryDim == "画质档位" {
+					addLower(tierDim, local.TierLabel, remote.TierLabel)
+				} else {
+					addDiff(tierDim, local.TierLabel, remote.TierLabel)
+				}
+			}
+		} else if videoDowngraded && (primaryDim == "画质档位" || primaryDim == "分辨率档位" || primaryDim == "原画档位") {
+			addLower(tierDim, local.TierLabel, remote.TierLabel)
+		} else {
+			addDiff(tierDim, local.TierLabel, remote.TierLabel)
+		}
+	case local.TierLabel != "":
+		addExtra("本地", tierDim, local.TierLabel)
+	case remote.TierLabel != "":
+		addExtra("源站", tierDim, remote.TierLabel)
+	}
+
+	// 5. 动态范围
+	switch {
+	case local.DRLabel != "" && remote.DRLabel != "":
+		switch {
+		case remote.DRRank < local.DRRank:
+			addLower("动态范围", local.DRLabel, remote.DRLabel)
+		case remote.DRRank > local.DRRank:
+			addHigher("动态范围", local.DRLabel, remote.DRLabel)
+		case local.DRLabel == remote.DRLabel:
+			addSame("动态范围", local.DRLabel)
+		default:
+			addDiff("动态范围", local.DRLabel, remote.DRLabel)
+		}
+	case local.DRLabel != "":
+		addExtra("本地", "动态范围", local.DRLabel)
+	case remote.DRLabel != "":
+		addExtra("源站", "动态范围", remote.DRLabel)
+	}
+
+	// 6. 编码 (neutral difference)
+	switch {
+	case local.Codec != "" && remote.Codec != "":
+		if local.Codec == remote.Codec {
+			addSame("编码", local.Codec)
+		} else {
+			addDiff("编码", local.Codec, remote.Codec)
+		}
+	case local.Codec != "":
+		addExtra("本地", "编码", local.Codec)
+	case remote.Codec != "":
+		addExtra("源站", "编码", remote.Codec)
+	}
+
+	// 7. 帧率
+	switch {
+	case local.FPSLabel != "" && remote.FPSLabel != "":
+		if local.FPSLabel == remote.FPSLabel {
+			addSame("帧率", local.FPSLabel)
+		} else if local.FPSVal > 0 && remote.FPSVal > 0 {
+			switch {
+			case remote.FPSVal+0.5 < local.FPSVal || (primaryDim == "帧率" && remote.FPSVal < local.FPSVal):
+				addLower("帧率", local.FPSLabel, remote.FPSLabel)
+			case remote.FPSVal > local.FPSVal+0.5:
+				addHigher("帧率", local.FPSLabel, remote.FPSLabel)
+			default:
+				addDiff("帧率", local.FPSLabel, remote.FPSLabel)
+			}
+		} else {
+			addDiff("帧率", local.FPSLabel, remote.FPSLabel)
+		}
+	case local.FPSLabel != "":
+		addExtra("本地", "帧率", local.FPSLabel)
+	case remote.FPSLabel != "":
+		addExtra("源站", "帧率", remote.FPSLabel)
+	}
+
+	// 8. 码率
+	switch {
+	case local.BitrateLabel != "" && remote.BitrateLabel != "":
+		tolPct := max(local.BitrateTolerancePct, remote.BitrateTolerancePct)
+		if local.BitrateLabel == remote.BitrateLabel {
+			if primaryDim == "码率" && local.Bitrate > 0 && remote.Bitrate > 0 && remote.Bitrate < local.Bitrate {
+				addLower("码率", formatQualityBitrateExact(local.Bitrate), formatQualityBitrateExact(remote.Bitrate))
+			} else {
+				addSame("码率", local.BitrateLabel)
+			}
+		} else if local.Bitrate > 0 && remote.Bitrate > 0 {
+			switch {
+			case remote.Bitrate < local.Bitrate:
+				if tolPct > 0 && primaryDim != "码率" && remote.Bitrate*100 >= local.Bitrate*(100-tolPct) {
+					addDiff("码率", local.BitrateLabel, remote.BitrateLabel)
+				} else {
+					addLower("码率", local.BitrateLabel, remote.BitrateLabel)
+				}
+			case remote.Bitrate > local.Bitrate:
+				if tolPct > 0 && local.Bitrate*100 >= remote.Bitrate*(100-tolPct) {
+					addDiff("码率", local.BitrateLabel, remote.BitrateLabel)
+				} else {
+					addHigher("码率", local.BitrateLabel, remote.BitrateLabel)
+				}
+			default:
+				addSame("码率", local.BitrateLabel)
+			}
+		} else {
+			addDiff("码率", local.BitrateLabel, remote.BitrateLabel)
+		}
+	case local.BitrateLabel != "":
+		addExtra("本地", "码率", local.BitrateLabel)
+	case remote.BitrateLabel != "":
+		addExtra("源站", "码率", remote.BitrateLabel)
+	}
+
+	// 9. 音质 (Bilibili)
+	switch {
+	case local.AudioDisplay != "" && remote.AudioDisplay != "":
+		if !audioDowngraded && local.AudioQuality > 0 && remote.AudioQuality > 0 && local.AudioQuality == remote.AudioQuality {
+			addSame("音质", firstNonEmptyStr(local.AudioBase, remote.AudioBase, local.AudioDisplay))
+		} else if audioDowngraded {
+			addLower("音质", local.AudioDisplay, remote.AudioDisplay)
+		} else if local.AudioRank > 0 && (remote.AudioRank > 0 || remote.AudioQuality == 0) && remote.AudioRank < local.AudioRank {
+			addLower("音质", local.AudioDisplay, remote.AudioDisplay)
+		} else if local.AudioRank > 0 && remote.AudioRank > local.AudioRank {
+			addHigher("音质", local.AudioDisplay, remote.AudioDisplay)
+		} else if local.AudioDisplay == remote.AudioDisplay {
+			addSame("音质", local.AudioDisplay)
+		} else {
+			addDiff("音质", local.AudioDisplay, remote.AudioDisplay)
+		}
+	case local.AudioDisplay != "":
+		addExtra("本地", "音质", local.AudioDisplay)
+	case remote.AudioDisplay != "":
+		addExtra("源站", "音质", remote.AudioDisplay)
+	}
+
+	// 10. 文件大小 (neutral difference)
+	switch {
+	case local.BytesDisplay != "" && remote.BytesDisplay != "":
+		if local.BytesLabel != "" && local.BytesLabel == remote.BytesLabel {
+			addSame("文件大小", local.BytesLabel)
+		} else {
+			addDiff("文件大小", local.BytesDisplay, remote.BytesDisplay)
+		}
+	case local.BytesDisplay != "":
+		addExtra("本地", "文件大小", local.BytesDisplay)
+	case remote.BytesDisplay != "":
+		addExtra("源站", "文件大小", remote.BytesDisplay)
+	}
+
+	// 11. 时长 (neutral difference, X HLS-only)
+	switch {
+	case local.DurationLabel != "" && remote.DurationLabel != "":
+		if local.DurationLabel == remote.DurationLabel {
+			addSame("时长", local.DurationLabel)
+		} else {
+			addDiff("时长", local.DurationLabel, remote.DurationLabel)
+		}
+	case local.DurationLabel != "":
+		addExtra("本地", "时长", local.DurationLabel)
+	case remote.DurationLabel != "":
+		addExtra("源站", "时长", remote.DurationLabel)
+	}
+
+	// Promote the slot's triggering Dimension to index 0 of [更低].
+	matchesPrimary := func(entryDim string) bool {
+		if primaryDim == "" {
+			return false
+		}
+		if entryDim == primaryDim {
+			return true
+		}
+		switch primaryDim {
+		case "原画档位":
+			return entryDim == "原画流" || entryDim == "档位"
+		case "分辨率档位", "画质档位":
+			return entryDim == "档位"
+		case "画质与音质":
+			return entryDim == "分辨率" || entryDim == "动态范围" || entryDim == "画质档位"
+		}
+		return false
+	}
+	if len(lowers) > 1 {
+		for i, e := range lowers {
+			if matchesPrimary(e.dim) {
+				if i > 0 {
+					copy(lowers[1:i+1], lowers[0:i])
+					lowers[0] = e
+				}
+				break
+			}
+		}
+	}
+
+	out := make([]string, 0, len(lowers)+len(diffs)+len(highers)+3)
+	for _, e := range lowers {
+		out = append(out, e.line)
+	}
+	for _, e := range diffs {
+		out = append(out, e.line)
+	}
+	for _, e := range highers {
+		out = append(out, e.line)
+	}
+	if len(lowers) == 0 {
+		dim := firstNonEmptyStr(primaryDim, "清晰度")
+		lfb := firstNonEmptyStr(strings.TrimSpace(local.FallbackSpec), "未知规格")
+		rfb := firstNonEmptyStr(strings.TrimSpace(remote.FallbackSpec), "未知规格")
+		out = append([]string{fmt.Sprintf("[更低] %s：本地 %s → 源站 %s", dim, lfb, rfb)}, out...)
+	}
+	if len(sames) > 0 {
+		out = append(out, "相同参数："+strings.Join(sames, " · "))
+	}
+	if len(extras) > 0 {
+		out = append(out, "补充参数："+strings.Join(extras, " · "))
+	}
+	return out
+}
+
+func firstNonDupQualityLabel(w, h int, candidates ...string) string {
+	for _, raw := range candidates {
+		if lbl := sanitizeQualityLabel(raw); lbl != "" && !qualityLabelDuplicatesDims(lbl, w, h) {
+			return lbl
+		}
+	}
+	return ""
+}
+
+func buildDouyinStreamSpec(
+	qualityName, gear string,
+	w, h int,
+	codec string,
+	fps int,
+	dr string,
+	forceShowSDR bool,
+	bitrate, bytes int64,
+	isRemote bool,
+	localIsOriginal bool,
+	hasRemoteOriginal bool,
+	fallbackSpec string,
+) qualityStreamSpec {
+	isOrig := strings.EqualFold(gear, douyinOriginalGear) || (!isRemote && strings.Contains(qualityName, douyinOriginalQuality))
+	tierLabel := ""
+	if isOrig {
+		tierLabel = douyinOriginalQuality
+	} else {
+		tierLabel = firstNonDupQualityLabel(w, h, qualityName, gear)
+	}
+	if isRemote && localIsOriginal && !hasRemoteOriginal && (tierLabel == "" || tierLabel == douyinOriginalQuality) {
+		tierLabel = "转码流"
+	}
+	tierRank := 0
+	if isOrig {
+		tierRank = 100000
+	} else if t := normalizedVideoResolutionTier(w, h, qualityName, gear); t > 0 {
+		tierRank = t
+	} else if tierLabel != "" {
+		tierRank = 1
+	}
+	origLabel := ""
+	origRank := 0
+	if isRemote {
+		if hasRemoteOriginal || isOrig {
+			origLabel = "有"
+			origRank = 2
+		} else {
+			origLabel = "无"
+			origRank = 1
+		}
+	} else if isOrig {
+		origLabel = "有"
+		origRank = 2
+	}
+	sz := formatQualityBytes(bytes)
+	szDisp := sz
+	if isRemote && sz != "" {
+		szDisp = "预计 " + sz
+	}
+	return qualityStreamSpec{
+		OriginalLabel: origLabel,
+		OriginalRank:  origRank,
+		Width:         w,
+		Height:        h,
+		TierDim:       "档位",
+		TierLabel:     tierLabel,
+		TierRank:      tierRank,
+		DRLabel:       formatWorkDynamicRangeDetail(dr, gear, qualityName, forceShowSDR),
+		DRRank:        VideoDynamicRangeRank(dr, gear, qualityName),
+		Codec:         formatQualityCodecLabel(0, codec, ""),
+		FPSLabel:      formatQualityFrameRate(fps, ""),
+		FPSVal:        parseQualityFrameRateValue(fps, ""),
+		Bitrate:       bitrate,
+		BitrateLabel:  formatQualityBitrate(bitrate),
+		Bytes:         bytes,
+		BytesLabel:    sz,
+		BytesDisplay:  szDisp,
+		FallbackSpec:  fallbackSpec,
+	}
+}
+
+func buildWeiboStreamSpec(
+	qualityName, gear string,
+	tier, w, h int,
+	codec string,
+	fps int,
+	dr string,
+	forceShowSDR bool,
+	bitrate, bytes int64,
+	isRemote bool,
+	primaryDim string,
+	fallbackSpec string,
+) qualityStreamSpec {
+	tierLabel := firstNonDupQualityLabel(w, h, qualityName, gear)
+	if tierLabel == "" && tier > 0 {
+		tierLabel = fmt.Sprintf("%dP", tier)
+	}
+	tierDim := "档位"
+	if primaryDim == "分辨率档位" {
+		tierDim = "分辨率档位"
+	}
+	sz := formatQualityBytes(bytes)
+	szDisp := sz
+	if isRemote && sz != "" {
+		szDisp = "预计 " + sz
+	}
+	return qualityStreamSpec{
+		Width:               w,
+		Height:              h,
+		TierDim:             tierDim,
+		TierLabel:           tierLabel,
+		TierRank:            tier,
+		DRLabel:             formatWorkDynamicRangeDetail(dr, gear, qualityName, forceShowSDR),
+		DRRank:              VideoDynamicRangeRank(dr, gear, qualityName),
+		Codec:               formatQualityCodecLabel(0, codec, ""),
+		FPSLabel:            formatQualityFrameRate(fps, ""),
+		FPSVal:              parseQualityFrameRateValue(fps, ""),
+		Bitrate:             bitrate,
+		BitrateLabel:        formatQualityBitrate(bitrate),
+		BitrateTolerancePct: 5,
+		Bytes:               bytes,
+		BytesLabel:          sz,
+		BytesDisplay:        szDisp,
+		FallbackSpec:        fallbackSpec,
+	}
+}
+
+func buildXStreamSpec(
+	hlsOnly bool,
+	qualityName, gear string,
+	w, h int,
+	codec string,
+	fps int,
+	bitrate, bytes int64,
+	durSec int,
+	includeDuration bool,
+	isRemote bool,
+	fallbackSpec string,
+) qualityStreamSpec {
+	transport := "MP4"
+	transportRank := 2
+	if hlsOnly {
+		transport = "仅 HLS 分段流"
+		transportRank = 1
+	}
+	tierLabel := firstNonDupQualityLabel(w, h, qualityName, gear)
+	sz := formatQualityBytes(bytes)
+	szDisp := sz
+	if isRemote && sz != "" {
+		szDisp = "预计 " + sz
+	}
+	durLabel := ""
+	if includeDuration && durSec > 0 {
+		durLabel = formatQualityDuration(durSec)
+	}
+	return qualityStreamSpec{
+		Transport:     transport,
+		TransportRank: transportRank,
+		Width:         w,
+		Height:        h,
+		TierDim:       "档位",
+		TierLabel:     tierLabel,
+		TierRank:      normalizedVideoResolutionTier(0, 0, qualityName, gear),
+		Codec:         formatQualityCodecLabel(0, codec, ""),
+		FPSLabel:      formatQualityFrameRate(fps, ""),
+		FPSVal:        parseQualityFrameRateValue(fps, ""),
+		Bitrate:       bitrate,
+		BitrateLabel:  formatQualityBitrate(bitrate),
+		Bytes:         bytes,
+		BytesLabel:    sz,
+		BytesDisplay:  szDisp,
+		DurationSec:   durSec,
+		DurationLabel: durLabel,
+		FallbackSpec:  fallbackSpec,
+	}
+}
+
+func buildBilibiliLocalStreamSpec(
+	localVideo library.PartVideoInfo,
+	localAudio library.PartAudioInfo,
+	audioFloor int,
+	audioDowngraded bool,
+	localBytes int64,
+	fallbackSpec string,
+) qualityStreamSpec {
+	tierLabel := bilibiliQualityLabel(localVideo.Quality, localVideo.QualityName)
+	if qualityLabelDuplicatesDims(tierLabel, localVideo.Width, localVideo.Height) {
+		tierLabel = ""
+	}
+	var audioQuality, audioRank int
+	var audioBase, audioDisp string
+	if localAudio.Quality > 0 {
+		aName, _ := site.BilibiliAudioQualityInfo(localAudio.Quality)
+		audioBase = firstNonEmptyStr(sanitizeQualityLabel(localAudio.Name), aName)
+		audioDisp = audioBase
+		if audioDowngraded && audioFloor > 0 && audioFloor != localAudio.Quality {
+			floorName, _ := site.BilibiliAudioQualityInfo(audioFloor)
+			audioDisp = fmt.Sprintf("%s（最低要求 %s）", audioBase, floorName)
+		}
+		audioQuality = localAudio.Quality
+		audioRank = site.BilibiliAudioRank(localAudio.Quality)
+	} else if audioDowngraded && audioFloor > 0 {
+		floorName, _ := site.BilibiliAudioQualityInfo(audioFloor)
+		audioBase = floorName
+		audioDisp = "最低要求 " + floorName
+		audioRank = site.BilibiliAudioRank(audioFloor)
+	}
+	sz := formatQualityBytes(localBytes)
+	return qualityStreamSpec{
+		Width:         localVideo.Width,
+		Height:        localVideo.Height,
+		UseBiliPixels: true,
+		TierDim:       "画质档位",
+		TierLabel:     tierLabel,
+		TierRank:      site.BilibiliQualityRank(localVideo.Quality),
+		DRLabel:       formatBilibiliDynamicRangeLabel(localVideo.Quality),
+		DRRank:        site.BilibiliDynamicRangeRank(localVideo.Quality),
+		Codec:         formatQualityCodecLabel(localVideo.CodecID, localVideo.Codecs, ""),
+		FPSLabel:      formatQualityFrameRate(0, localVideo.FrameRate),
+		FPSVal:        parseQualityFrameRateValue(0, localVideo.FrameRate),
+		Bitrate:       localVideo.Bitrate,
+		BitrateLabel:  formatQualityBitrate(localVideo.Bitrate),
+		AudioQuality:  audioQuality,
+		AudioBase:     audioBase,
+		AudioDisplay:  audioDisp,
+		AudioRank:     audioRank,
+		Bytes:         localBytes,
+		BytesLabel:    sz,
+		BytesDisplay:  sz,
+		FallbackSpec:  fallbackSpec,
+	}
+}
+
+func buildBilibiliRemoteStreamSpec(
+	mode string,
+	remoteVideo site.SelectedVideoStream,
+	remoteAudio *site.SelectedAudioStream,
+	localAudioQuality int,
+	audioDowngraded bool,
+	fallbackSpec string,
+) qualityStreamSpec {
+	transport := ""
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "dash":
+		transport = "DASH"
+	case "durl":
+		transport = "DURL"
+	}
+	tierLabel := bilibiliQualityLabel(remoteVideo.Quality, remoteVideo.QualityName)
+	if qualityLabelDuplicatesDims(tierLabel, remoteVideo.Width, remoteVideo.Height) {
+		tierLabel = ""
+	}
+	var audioQuality, audioRank int
+	var audioBase, audioDisp string
+	if remoteAudio != nil && remoteAudio.Quality > 0 {
+		aName, _ := site.BilibiliAudioQualityInfo(remoteAudio.Quality)
+		audioBase = firstNonEmptyStr(sanitizeQualityLabel(remoteAudio.Name), aName)
+		audioDisp = audioBase
+		var aExtras []string
+		if ac := formatQualityAudioCodecLabel(remoteAudio.Codecs); ac != "" {
+			aExtras = append(aExtras, ac)
+		}
+		if ab := formatQualityBitrate(int64(remoteAudio.Bandwidth)); ab != "" {
+			aExtras = append(aExtras, ab)
+		}
+		if len(aExtras) > 0 {
+			audioDisp += fmt.Sprintf("（%s）", strings.Join(aExtras, " · "))
+		}
+		audioQuality = remoteAudio.Quality
+		audioRank = site.BilibiliAudioRank(remoteAudio.Quality)
+	} else if audioDowngraded || localAudioQuality > 0 {
+		audioDisp = "无独立音轨"
+	}
+	return qualityStreamSpec{
+		Transport:     transport,
+		Width:         remoteVideo.Width,
+		Height:        remoteVideo.Height,
+		UseBiliPixels: true,
+		TierDim:       "画质档位",
+		TierLabel:     tierLabel,
+		TierRank:      site.BilibiliQualityRank(remoteVideo.Quality),
+		DRLabel:       formatBilibiliDynamicRangeLabel(remoteVideo.Quality),
+		DRRank:        site.BilibiliDynamicRangeRank(remoteVideo.Quality),
+		Codec:         formatQualityCodecLabel(remoteVideo.CodecID, remoteVideo.Codecs, remoteVideo.CodecName),
+		FPSLabel:      formatQualityFrameRate(0, remoteVideo.FrameRate),
+		FPSVal:        parseQualityFrameRateValue(0, remoteVideo.FrameRate),
+		Bitrate:       int64(remoteVideo.Bandwidth),
+		BitrateLabel:  formatQualityBitrate(int64(remoteVideo.Bandwidth)),
+		AudioQuality:  audioQuality,
+		AudioBase:     audioBase,
+		AudioDisplay:  audioDisp,
+		AudioRank:     audioRank,
+		FallbackSpec:  fallbackSpec,
+	}
+}
+
 func formatXHLSOnlyReason(
 	slot string,
 	local library.DouyinVideoInfo,
@@ -618,11 +1339,22 @@ func formatXHLSOnlyReason(
 	if dims := formatVideoDims(localW, localH); dims != "" {
 		localSpec = fmt.Sprintf("MP4（%s）", dims)
 	}
+	remoteSpec := "仅 HLS 分段流"
+	localStream := buildXStreamSpec(
+		false, local.QualityName, local.Gear,
+		localW, localH, local.Codec, local.FPS, local.Bitrate, localBytes,
+		localDuration, true, false, localSpec,
+	)
+	remoteStream := buildXStreamSpec(
+		true, remoteQuality, remoteGear,
+		remoteW, remoteH, remoteCodec, remoteFPS, remoteBitrate, remoteExpectedSize,
+		remoteDuration, true, true, remoteSpec,
+	)
 	return qualityDowngradeReason{
 		Slot:       firstNonEmptyStr(slot, "视频"),
 		Dimension:  "传输格式",
 		LocalSpec:  localSpec,
-		RemoteSpec: "仅 HLS 分段流",
+		RemoteSpec: remoteSpec,
 		LocalDetail: formatXDetailSpec(
 			false, local.QualityName, local.Gear,
 			localW, localH, local.Codec, local.FPS, local.Bitrate, localBytes,
@@ -633,6 +1365,7 @@ func formatXHLSOnlyReason(
 			remoteW, remoteH, remoteCodec, remoteFPS, remoteBitrate, remoteExpectedSize,
 			remoteDuration, true, true,
 		),
+		DiffLines: compareQualityStreamSpecs("传输格式", localStream, remoteStream, true, false),
 	}
 }
 
@@ -851,15 +1584,22 @@ func bilibiliPartDowngradeReason(
 
 	switch {
 	case videoDowngraded && audioDowngraded:
+		localSpec := fmt.Sprintf("画质 %s / 音质 %s", localVidSpec, localAudioSpec)
+		remoteSpec := fmt.Sprintf("画质 %s / 音质 %s", remoteVidSpec, remoteAudioSpec)
+		localStream := buildBilibiliLocalStreamSpec(localVideo, localAudio, audioFloor, audioDowngraded, localBytes, localSpec)
+		remoteStream := buildBilibiliRemoteStreamSpec(remoteMode, remoteVideo, remoteAudio, localAudio.Quality, audioDowngraded, remoteSpec)
 		return qualityDowngradeReason{
 			Slot:         slot,
 			Dimension:    "画质与音质",
-			LocalSpec:    fmt.Sprintf("画质 %s / 音质 %s", localVidSpec, localAudioSpec),
-			RemoteSpec:   fmt.Sprintf("画质 %s / 音质 %s", remoteVidSpec, remoteAudioSpec),
+			LocalSpec:    localSpec,
+			RemoteSpec:   remoteSpec,
 			LocalDetail:  localDetail,
 			RemoteDetail: remoteDetail,
+			DiffLines:    compareQualityStreamSpecs("画质与音质", localStream, remoteStream, true, true),
 		}
 	case audioDowngraded:
+		localStream := buildBilibiliLocalStreamSpec(localVideo, localAudio, audioFloor, audioDowngraded, localBytes, localAudioSpec)
+		remoteStream := buildBilibiliRemoteStreamSpec(remoteMode, remoteVideo, remoteAudio, localAudio.Quality, audioDowngraded, remoteAudioSpec)
 		return qualityDowngradeReason{
 			Slot:         slot,
 			Dimension:    "音质",
@@ -867,12 +1607,15 @@ func bilibiliPartDowngradeReason(
 			RemoteSpec:   remoteAudioSpec,
 			LocalDetail:  localDetail,
 			RemoteDetail: remoteDetail,
+			DiffLines:    compareQualityStreamSpecs("音质", localStream, remoteStream, false, true),
 		}
 	default:
 		dim := bilibiliVideoDowngradeDimension(
 			remoteVideo.Quality, remoteVideo.Width, remoteVideo.Height,
 			localVideo.Quality, localVideo.Width, localVideo.Height,
 		)
+		localStream := buildBilibiliLocalStreamSpec(localVideo, localAudio, audioFloor, audioDowngraded, localBytes, localVidSpec)
+		remoteStream := buildBilibiliRemoteStreamSpec(remoteMode, remoteVideo, remoteAudio, localAudio.Quality, audioDowngraded, remoteVidSpec)
 		return qualityDowngradeReason{
 			Slot:         slot,
 			Dimension:    dim,
@@ -880,6 +1623,7 @@ func bilibiliPartDowngradeReason(
 			RemoteSpec:   remoteVidSpec,
 			LocalDetail:  localDetail,
 			RemoteDetail: remoteDetail,
+			DiffLines:    compareQualityStreamSpecs(dim, localStream, remoteStream, videoDowngraded, false),
 		}
 	}
 }
@@ -935,6 +1679,9 @@ func formatQualityDowngradesMessage(reasons []qualityDowngradeReason, keepSuffix
 			r.RemoteSpec,
 			keepSuffix,
 		)
+		if len(r.DiffLines) > 0 {
+			return summary + "\n" + strings.Join(r.DiffLines, "\n")
+		}
 		localDetail := firstNonEmptyStr(strings.TrimSpace(r.LocalDetail), strings.TrimSpace(r.LocalSpec), "未知规格")
 		remoteDetail := firstNonEmptyStr(strings.TrimSpace(r.RemoteDetail), strings.TrimSpace(r.RemoteSpec), "未知规格")
 		return fmt.Sprintf("%s\n本地参数：%s\n源站参数：%s", summary, localDetail, remoteDetail)
@@ -973,6 +1720,10 @@ func formatQualityDowngradesMessage(reasons []qualityDowngradeReason, keepSuffix
 		r := reasons[i]
 		slot := firstNonEmptyStr(r.Slot, fmt.Sprintf("第 %d 项", i+1))
 		dim := firstNonEmptyStr(r.Dimension, "清晰度")
+		if len(r.DiffLines) > 0 {
+			fmt.Fprintf(&b, "\n· %s（%s）\n%s", slot, dim, strings.Join(r.DiffLines, "\n"))
+			continue
+		}
 		localDetail := firstNonEmptyStr(strings.TrimSpace(r.LocalDetail), strings.TrimSpace(r.LocalSpec), "未知规格")
 		remoteDetail := firstNonEmptyStr(strings.TrimSpace(r.RemoteDetail), strings.TrimSpace(r.RemoteSpec), "未知规格")
 		fmt.Fprintf(&b, "\n· %s（%s）\n本地参数：%s\n源站参数：%s", slot, dim, localDetail, remoteDetail)
@@ -1004,11 +1755,23 @@ func weiboVideoSpecDowngradeReason(
 
 	buildReason := func(dim string, includeBRInSpec bool) qualityDowngradeReason {
 		forceSDR := showSDR || dim == "动态范围"
+		localSpec := formatWeiboVideoSpec(local.Width, local.Height, localTier, local.FPS, local.Bitrate, local.QualityName, local.Gear, local.DynamicRange, dim, includeBRInSpec)
+		remoteSpec := formatWeiboVideoSpec(remoteW, remoteH, remoteTier, remoteFPS, remoteBitrate, remoteQuality, remoteGear, remoteDR, dim, includeBRInSpec)
+		localStream := buildWeiboStreamSpec(
+			local.QualityName, local.Gear, localTier, local.Width, local.Height,
+			local.Codec, local.FPS, local.DynamicRange, forceSDR,
+			local.Bitrate, localBytes, false, dim, localSpec,
+		)
+		remoteStream := buildWeiboStreamSpec(
+			remoteQuality, remoteGear, remoteTier, remoteW, remoteH,
+			remoteCodec, remoteFPS, remoteDR, forceSDR,
+			remoteBitrate, remoteExpectedSize, true, dim, remoteSpec,
+		)
 		return qualityDowngradeReason{
 			Slot:       slot,
 			Dimension:  dim,
-			LocalSpec:  formatWeiboVideoSpec(local.Width, local.Height, localTier, local.FPS, local.Bitrate, local.QualityName, local.Gear, local.DynamicRange, dim, includeBRInSpec),
-			RemoteSpec: formatWeiboVideoSpec(remoteW, remoteH, remoteTier, remoteFPS, remoteBitrate, remoteQuality, remoteGear, remoteDR, dim, includeBRInSpec),
+			LocalSpec:  localSpec,
+			RemoteSpec: remoteSpec,
 			LocalDetail: formatWeiboDetailSpec(
 				local.QualityName, local.Gear, localTier, local.Width, local.Height,
 				local.Codec, local.FPS, local.DynamicRange, forceSDR,
@@ -1019,6 +1782,7 @@ func weiboVideoSpecDowngradeReason(
 				remoteCodec, remoteFPS, remoteDR, forceSDR,
 				remoteBitrate, remoteExpectedSize, true,
 			),
+			DiffLines: compareQualityStreamSpecs(dim, localStream, remoteStream, true, false),
 		}
 	}
 
@@ -1219,6 +1983,31 @@ func workVideoDowngradeReason(
 			)
 	}
 
+	douyinDiff := func(dim, localSpec, remoteSpec string) []string {
+		ls := buildDouyinStreamSpec(
+			dv.QualityName, dv.Gear, localW, localH,
+			dv.Codec, dv.FPS, dv.DynamicRange, forceShowSDR,
+			dv.Bitrate, localBytes, false, isLocalOriginal, false, localSpec,
+		)
+		rs := buildDouyinStreamSpec(
+			remoteQuality, remoteGear, remoteW, remoteH,
+			remoteCodec, remoteFPS, remoteDR, forceShowSDR,
+			remoteBitrate, remoteExpectedSize, true, isLocalOriginal, hasRemoteOriginal, remoteSpec,
+		)
+		return compareQualityStreamSpecs(dim, ls, rs, true, false)
+	}
+	xDiff := func(dim, localSpec, remoteSpec string) []string {
+		ls := buildXStreamSpec(
+			false, dv.QualityName, dv.Gear, localW, localH,
+			dv.Codec, dv.FPS, dv.Bitrate, localBytes, 0, false, false, localSpec,
+		)
+		rs := buildXStreamSpec(
+			false, remoteQuality, remoteGear, remoteW, remoteH,
+			remoteCodec, remoteFPS, remoteBitrate, remoteExpectedSize, 0, false, true, remoteSpec,
+		)
+		return compareQualityStreamSpecs(dim, ls, rs, true, false)
+	}
+
 	if siteID == site.Douyin && isLocalOriginal &&
 		!hasRemoteOriginal && !strings.EqualFold(remoteGear, douyinOriginalGear) &&
 		!(localPixels > 0 && remotePixels > localPixels) {
@@ -1226,48 +2015,60 @@ func workVideoDowngradeReason(
 		if localPixels > 0 && remotePixels > 0 && remotePixels < localPixels {
 			dim = "分辨率"
 		}
+		localSpec := formatDouyinVideoSpec(dv.QualityName, dv.Gear, localW, localH, dv.Bitrate, bothBR, false)
+		remoteSpec := formatDouyinVideoSpec(remoteQuality, remoteGear, remoteW, remoteH, remoteBitrate, bothBR, true)
 		ld, rd := douyinDetail()
 		return qualityDowngradeReason{
 			Slot:         slot,
 			Dimension:    dim,
-			LocalSpec:    formatDouyinVideoSpec(dv.QualityName, dv.Gear, localW, localH, dv.Bitrate, bothBR, false),
-			RemoteSpec:   formatDouyinVideoSpec(remoteQuality, remoteGear, remoteW, remoteH, remoteBitrate, bothBR, true),
+			LocalSpec:    localSpec,
+			RemoteSpec:   remoteSpec,
 			LocalDetail:  ld,
 			RemoteDetail: rd,
+			DiffLines:    douyinDiff(dim, localSpec, remoteSpec),
 		}, true
 	}
 	if localPixels > 0 && remotePixels > 0 && remotePixels < localPixels {
 		if siteID == site.Douyin {
+			localSpec := formatDouyinVideoSpec(dv.QualityName, dv.Gear, localW, localH, dv.Bitrate, bothBR, false)
+			remoteSpec := formatDouyinVideoSpec(remoteQuality, remoteGear, remoteW, remoteH, remoteBitrate, bothBR, false)
 			ld, rd := douyinDetail()
 			return qualityDowngradeReason{
 				Slot:         slot,
 				Dimension:    "分辨率",
-				LocalSpec:    formatDouyinVideoSpec(dv.QualityName, dv.Gear, localW, localH, dv.Bitrate, bothBR, false),
-				RemoteSpec:   formatDouyinVideoSpec(remoteQuality, remoteGear, remoteW, remoteH, remoteBitrate, bothBR, false),
+				LocalSpec:    localSpec,
+				RemoteSpec:   remoteSpec,
 				LocalDetail:  ld,
 				RemoteDetail: rd,
+				DiffLines:    douyinDiff("分辨率", localSpec, remoteSpec),
 			}, true
 		}
+		localSpec := formatXVideoSpec(localW, localH, dv.Bitrate, "分辨率", bothBR)
+		remoteSpec := formatXVideoSpec(remoteW, remoteH, remoteBitrate, "分辨率", bothBR)
 		ld, rd := xDetail()
 		return qualityDowngradeReason{
 			Slot:         slot,
 			Dimension:    "分辨率",
-			LocalSpec:    formatXVideoSpec(localW, localH, dv.Bitrate, "分辨率", bothBR),
-			RemoteSpec:   formatXVideoSpec(remoteW, remoteH, remoteBitrate, "分辨率", bothBR),
+			LocalSpec:    localSpec,
+			RemoteSpec:   remoteSpec,
 			LocalDetail:  ld,
 			RemoteDetail: rd,
+			DiffLines:    xDiff("分辨率", localSpec, remoteSpec),
 		}, true
 	}
 	if siteID == site.X && dv.Bitrate > 0 && remoteBitrate > 0 && remoteBitrate < dv.Bitrate &&
 		(remotePixels == 0 || remotePixels <= localPixels) {
+		localSpec := formatXVideoSpec(localW, localH, dv.Bitrate, "码率", false)
+		remoteSpec := formatXVideoSpec(remoteW, remoteH, remoteBitrate, "码率", false)
 		ld, rd := xDetail()
 		return qualityDowngradeReason{
 			Slot:         slot,
 			Dimension:    "码率",
-			LocalSpec:    formatXVideoSpec(localW, localH, dv.Bitrate, "码率", false),
-			RemoteSpec:   formatXVideoSpec(remoteW, remoteH, remoteBitrate, "码率", false),
+			LocalSpec:    localSpec,
+			RemoteSpec:   remoteSpec,
 			LocalDetail:  ld,
 			RemoteDetail: rd,
+			DiffLines:    xDiff("码率", localSpec, remoteSpec),
 		}, true
 	}
 	return qualityDowngradeReason{}, false
