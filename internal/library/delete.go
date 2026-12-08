@@ -696,20 +696,40 @@ func collectUniqueItemDirs(items []ItemMetadata) []string {
 	return dirs
 }
 
-func dirKeySetsEqual(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
+func dirKeySetContainsAll(superset, subset []string) bool {
+	if len(subset) == 0 {
+		return true
 	}
-	setA := make(map[string]struct{}, len(a))
-	for _, d := range a {
-		setA[pathKey(d)] = struct{}{}
+	have := make(map[string]struct{}, len(superset))
+	for _, d := range superset {
+		have[pathKey(d)] = struct{}{}
 	}
-	for _, d := range b {
-		if _, ok := setA[pathKey(d)]; !ok {
+	for _, d := range subset {
+		if _, ok := have[pathKey(d)]; !ok {
 			return false
 		}
 	}
 	return true
+}
+
+func mergeDirLists(a, b []string) []string {
+	out := make([]string, 0, len(a)+len(b))
+	seen := make(map[string]struct{}, len(a)+len(b))
+	for _, d := range a {
+		k := pathKey(d)
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			out = append(out, d)
+		}
+	}
+	for _, d := range b {
+		k := pathKey(d)
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 func (s *Store) deleteBatchWithPlan(itemKeys []string, deleteFiles bool) (DeletePlan, error) {
@@ -721,17 +741,18 @@ func (s *Store) deleteBatchWithPlan(itemKeys []string, deleteFiles bool) (Delete
 		callbacks    []func(ItemMetadata, bool)
 		committed    bool
 		delErr       error
-		executed     bool
+		lockedDirs   []string
 	)
-	for attempt := 0; attempt < 4; attempt++ {
-		s.mu.RLock()
-		_, previewItems, err := s.planDeleteBatchLocked(itemKeys)
-		s.mu.RUnlock()
-		if err != nil {
-			return DeletePlan{}, err
-		}
-		previewDirs := collectUniqueItemDirs(previewItems)
-		unlockDirs := s.lockItemDirs(previewDirs)
+	s.mu.RLock()
+	_, previewItems, err := s.planDeleteBatchLocked(itemKeys)
+	s.mu.RUnlock()
+	if err != nil {
+		return DeletePlan{}, err
+	}
+	lockedDirs = collectUniqueItemDirs(previewItems)
+
+	for {
+		unlockDirs := s.lockItemDirs(lockedDirs)
 
 		s.mu.Lock()
 		plan, itemsToDelete, err := s.planDeleteBatchLocked(itemKeys)
@@ -741,7 +762,8 @@ func (s *Store) deleteBatchWithPlan(itemKeys []string, deleteFiles bool) (Delete
 			return DeletePlan{}, err
 		}
 		actualDirs := collectUniqueItemDirs(itemsToDelete)
-		if !dirKeySetsEqual(previewDirs, actualDirs) && attempt+1 < 4 {
+		if !dirKeySetContainsAll(lockedDirs, actualDirs) {
+			lockedDirs = mergeDirLists(lockedDirs, actualDirs)
 			s.mu.Unlock()
 			unlockDirs()
 			continue
@@ -749,22 +771,9 @@ func (s *Store) deleteBatchWithPlan(itemKeys []string, deleteFiles bool) (Delete
 		resPlan, committed, delErr = s.executeDeleteBatchLocked(plan, itemsToDelete, deleteFiles)
 		deletedItems = itemsToDelete
 		callbacks = slices.Clone(s.onDeleted)
-		executed = true
 		s.mu.Unlock()
 		unlockDirs()
 		break
-	}
-	if !executed {
-		s.mu.Lock()
-		plan, itemsToDelete, err := s.planDeleteBatchLocked(itemKeys)
-		if err != nil {
-			s.mu.Unlock()
-			return DeletePlan{}, err
-		}
-		resPlan, committed, delErr = s.executeDeleteBatchLocked(plan, itemsToDelete, deleteFiles)
-		deletedItems = itemsToDelete
-		callbacks = slices.Clone(s.onDeleted)
-		s.mu.Unlock()
 	}
 	if committed && len(callbacks) > 0 && len(deletedItems) > 0 {
 		for _, m := range deletedItems {

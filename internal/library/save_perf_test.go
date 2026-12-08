@@ -613,3 +613,127 @@ func TestSaveItemAndDeleteSameItemDirSerializeAndInvokeOnDeleted(t *testing.T) {
 		t.Fatalf("unexpected OnDeleted calls: %+v", deletedCalls)
 	}
 }
+
+func TestSaveLiveItemAndRepairPlaceholderAuthorSerializeWithoutClobberingDisk(t *testing.T) {
+	store, cacheDir := openSavePerfStore(t)
+
+	dirA := filepath.Join(cacheDir, "bilibili", "1001", "lives", "live_1001_repair_race")
+	if err := os.MkdirAll(dirA, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	part1 := []byte("part-001-bytes")
+	part2 := []byte("part-002-newly-saved-bytes")
+	if err := os.WriteFile(filepath.Join(dirA, "part-001.mp4"), part1, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dirA, "part-002.mp4"), part2, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	initial, err := store.SaveLiveItem(dirA, ItemMetadata{
+		Version: 1,
+		Site:    "bilibili",
+		Kind:    "live",
+		ID:      "1001:repair",
+		Status:  "complete",
+		Title:   "Author Repair Race",
+		Author:  ItemAuthor{Site: "bilibili", Mid: 1001, Name: "UID 1001"},
+		Media:   []MediaFile{{Role: "video", Path: "part-001.mp4", Bytes: int64(len(part1))}},
+		Live:    &LiveRecordingInfo{RoomID: 1001},
+	})
+	if err != nil {
+		t.Fatalf("initial SaveLiveItem: %v", err)
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var enterOnce sync.Once
+	writeItemJSONHookMu.Lock()
+	writeItemJSONHook = func(itemJSONPath string) {
+		if filepath.Clean(filepath.Dir(itemJSONPath)) == filepath.Clean(dirA) {
+			enterOnce.Do(func() { close(entered) })
+			<-release
+		}
+	}
+	writeItemJSONHookMu.Unlock()
+	t.Cleanup(func() {
+		writeItemJSONHookMu.Lock()
+		writeItemJSONHook = nil
+		writeItemJSONHookMu.Unlock()
+	})
+
+	// Goroutine 1: SaveLiveItem adds part-002.mp4 and stalls right before WriteJSONAtomic.
+	saveDone := make(chan error, 1)
+	go func() {
+		_, err := store.SaveLiveItem(dirA, ItemMetadata{
+			Version: 1,
+			Site:    "bilibili",
+			Kind:    "live",
+			ID:      "1001:repair",
+			Status:  "complete",
+			Title:   "Author Repair Race",
+			Author:  ItemAuthor{Site: "bilibili", Mid: 1001, Name: "UID 1001"},
+			Media: []MediaFile{
+				{Role: "video", Path: "part-001.mp4", Bytes: int64(len(part1))},
+				{Role: "video", Path: "part-002.mp4", Bytes: int64(len(part2))},
+			},
+			Live: &LiveRecordingInfo{RoomID: 1001},
+		})
+		saveDone <- err
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("timed out waiting for SaveLiveItem to enter WriteJSONAtomic")
+	}
+
+	// Goroutine 2: RepairPlaceholderAuthorNames runs concurrently on the SAME itemDir.
+	// It must wait on lockItemDir(dirA) until SaveLiveItem finishes writing part-002.mp4.
+	repairDone := make(chan error, 1)
+	go func() {
+		_, err := store.RepairPlaceholderAuthorNames(func(siteID string, mid int64, authorUID string) (string, string) {
+			if siteID == "bilibili" && mid == 1001 {
+				return "ResolvedStreamer", ""
+			}
+			return "", ""
+		})
+		repairDone <- err
+	}()
+
+	select {
+	case err := <-repairDone:
+		close(release)
+		t.Fatalf("RepairPlaceholderAuthorNames finished while SaveLiveItem still held lockItemDir (err=%v)", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(release)
+	if err := <-saveDone; err != nil {
+		t.Fatalf("SaveLiveItem: %v", err)
+	}
+	if err := <-repairDone; err != nil {
+		t.Fatalf("RepairPlaceholderAuthorNames: %v", err)
+	}
+
+	// Verify BOTH on-disk item.json AND SQLite preserve BOTH part-002.mp4 AND ResolvedStreamer!
+	got, ok, err := store.GetItem(initial.ItemKey)
+	if err != nil || !ok {
+		t.Fatalf("GetItem: ok=%v err=%v", ok, err)
+	}
+	if got.Author.Name != "ResolvedStreamer" || len(got.Media) != 2 || got.Media[1].Path != "part-002.mp4" {
+		t.Fatalf("SQLite item lost fields after concurrent save+repair: author=%q media=%+v", got.Author.Name, got.Media)
+	}
+	rawDisk, err := os.ReadFile(filepath.Join(dirA, "item.json"))
+	if err != nil {
+		t.Fatalf("read disk item.json: %v", err)
+	}
+	diskMeta, err := ParseItemMetadata(rawDisk)
+	if err != nil {
+		t.Fatalf("ParseItemMetadata: %v", err)
+	}
+	if diskMeta.Author.Name != "ResolvedStreamer" || len(diskMeta.Media) != 2 || diskMeta.Media[1].Path != "part-002.mp4" {
+		t.Fatalf("disk item.json clobbered after concurrent save+repair: author=%q media=%+v", diskMeta.Author.Name, diskMeta.Media)
+	}
+}

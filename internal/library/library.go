@@ -411,6 +411,142 @@ func (s *Store) isItemDirLocked(itemDir string) bool {
 	return busy
 }
 
+// tryLockItemDir non-blockingly acquires the per-itemDir lock when no other
+// caller holds or waits on itemDir. Because it never blocks on entry.mu, it is
+// safe to call while holding s.mu.Lock() without risking lock-order inversion.
+func (s *Store) tryLockItemDir(itemDir string) (func(), bool) {
+	key := pathKey(filepath.Clean(strings.TrimSpace(itemDir)))
+	if key == "" || key == "." {
+		return func() {}, true
+	}
+	s.dirLocksMu.Lock()
+	if s.dirLocks == nil {
+		s.dirLocks = make(map[string]*dirLockEntry)
+	}
+	if _, busy := s.dirLocks[key]; busy {
+		s.dirLocksMu.Unlock()
+		return nil, false
+	}
+	entry := &dirLockEntry{refs: 1}
+	entry.mu.Lock()
+	s.dirLocks[key] = entry
+	s.dirLocksMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			entry.mu.Unlock()
+			s.dirLocksMu.Lock()
+			entry.refs--
+			if entry.refs == 0 && s.dirLocks[key] == entry {
+				delete(s.dirLocks, key)
+			}
+			s.dirLocksMu.Unlock()
+		})
+	}, true
+}
+
+// withItemDirWriteLock acquires the per-itemDir lock for itemKey strictly BEFORE
+// s.mu.Lock() (re-locking if itemKey's ItemDir changed between lookup and lock)
+// and invokes fn while holding both locks, preserving entry.mu -> s.mu order.
+func (s *Store) withItemDirWriteLock(itemKey string, fn func(meta ItemMetadata, ok bool) error) error {
+	for {
+		s.mu.RLock()
+		meta, ok, err := s.getItemLocked(itemKey)
+		s.mu.RUnlock()
+		if err != nil {
+			return err
+		}
+		if !ok || strings.TrimSpace(meta.ItemDir) == "" {
+			s.mu.Lock()
+			meta, ok, err = s.getItemLocked(itemKey)
+			if err != nil {
+				s.mu.Unlock()
+				return err
+			}
+			if !ok || strings.TrimSpace(meta.ItemDir) == "" {
+				fnErr := fn(meta, ok)
+				s.mu.Unlock()
+				return fnErr
+			}
+			s.mu.Unlock()
+			continue
+		}
+		lockedDir := meta.ItemDir
+		unlockDir := s.lockItemDir(lockedDir)
+		s.mu.Lock()
+		curMeta, curOK, curErr := s.getItemLocked(itemKey)
+		if curErr != nil {
+			s.mu.Unlock()
+			unlockDir()
+			return curErr
+		}
+		if curOK && strings.TrimSpace(curMeta.ItemDir) != "" && pathKey(curMeta.ItemDir) != pathKey(lockedDir) {
+			s.mu.Unlock()
+			unlockDir()
+			continue
+		}
+		fnErr := fn(curMeta, curOK)
+		s.mu.Unlock()
+		unlockDir()
+		return fnErr
+	}
+}
+
+// LiveStagingRef captures one live library item's identity, directory, and
+// pending part filenames read consistently under a single Store.RLock.
+type LiveStagingRef struct {
+	ItemKey      string
+	ItemDir      string
+	PendingParts []string
+	PendingFile  string
+}
+
+// ListLiveStagingRefs returns all indexed live items' staging references
+// (ItemKey, ItemDir, PendingParts, Live.PendingFile) in a single lock-held
+// SQLite query with zero OFFSET pagination drift.
+func (s *Store) ListLiveStagingRefs() ([]LiveStagingRef, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.db.Query(`SELECT item_key, item_dir, json_data FROM library_items WHERE kind = 'live'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []LiveStagingRef
+	for rows.Next() {
+		var (
+			itemKey  string
+			itemDir  string
+			jsonData string
+		)
+		if err := rows.Scan(&itemKey, &itemDir, &jsonData); err != nil {
+			return nil, err
+		}
+		ref := LiveStagingRef{
+			ItemKey: itemKey,
+			ItemDir: itemDir,
+		}
+		if strings.TrimSpace(jsonData) != "" {
+			if meta, pErr := ParseItemMetadata([]byte(jsonData)); pErr == nil {
+				if meta.ItemKey != "" {
+					ref.ItemKey = meta.ItemKey
+				}
+				if len(meta.PendingParts) > 0 {
+					ref.PendingParts = append([]string(nil), meta.PendingParts...)
+				}
+				if meta.Live != nil && strings.TrimSpace(meta.Live.PendingFile) != "" {
+					ref.PendingFile = strings.TrimSpace(meta.Live.PendingFile)
+				}
+			}
+		}
+		out = append(out, ref)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) saveItem(itemDir string, meta ItemMetadata, checkHash bool) (ItemMetadata, error) {
 	baseMeta := normalizeItemMetadataForSave(itemDir, meta)
 	origMedia := slices.Clone(baseMeta.Media)

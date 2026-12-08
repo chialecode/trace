@@ -562,6 +562,7 @@ func TestLiveStagingMidPartLowWaterRolloverZeroLoss(t *testing.T) {
 
 		stagingRoot := LiveStagingRoot(filepath.Join(t.TempDir(), "data"))
 		mgr.SetStagingRoot(stagingRoot)
+		mgr.minFreeBytes = defaultMinFreeBytes
 		mgr.diskCheckInterval = 20 * time.Millisecond
 		mgr.volumeProbeFunc = makeCrossVolumeProbe(stagingRoot, cacheDir, VolumeStorageInfo{
 			VolumeID: "vol:hdd-flv-lw", DriveType: DriveTypeFixed, SeekPenaltyKnown: true, IncursSeekPenalty: true,
@@ -1335,4 +1336,288 @@ func TestLiveStagingRestartDeferAndConcurrentActiveSessionRecovery(t *testing.T)
 	if _, err := os.Stat(StagingDirForItem(stagingRoot, itemKey)); !os.IsNotExist(err) {
 		t.Fatalf("expected staging hash subdir pruned after finalization, stat err=%v", err)
 	}
+}
+
+func TestSweepOrphanStagingProtectsPostScanCreationRecoveringDirsAndOver200LiveItems(t *testing.T) {
+	t.Parallel()
+	mgr, lib, _, _, cacheDir := setupLiveTestHarness(t, http.NotFoundHandler())
+	stagingRoot := LiveStagingRoot(filepath.Join(t.TempDir(), "data"))
+	mgr.SetStagingRoot(stagingRoot)
+	mgr.SetStagingSweepAllowed(true)
+
+	createLive := func(idx int, pending []string) library.ItemMetadata {
+		id := fmt.Sprintf("9001:%04d", idx)
+		dir := filepath.Join(cacheDir, "bilibili", "19001", "lives", fmt.Sprintf("live_%04d", idx))
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := lib.SaveLiveItem(dir, library.ItemMetadata{
+			Version:      1,
+			Site:         "bilibili",
+			Kind:         "live",
+			ID:           id,
+			Status:       "partial",
+			Title:        fmt.Sprintf("Bulk Live %04d", idx),
+			Author:       library.ItemAuthor{Site: "bilibili", Mid: 19001, Name: "BulkHost"},
+			PendingParts: pending,
+			Live:         &library.LiveRecordingInfo{RoomID: 9001},
+		})
+		if err != nil {
+			t.Fatalf("SaveLiveItem(%d): %v", idx, err)
+		}
+		return saved
+	}
+	writeStaged := func(itemKey, rel string) string {
+		p := StagingPartPath(stagingRoot, itemKey, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("staged-payload"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	// (a) Over 200 live items: item #205 has a valid staged PendingPart and must NEVER
+	// be skipped by OFFSET pagination drift even when earlier items exist/are deleted.
+	var item205 library.ItemMetadata
+	for i := 1; i <= 210; i++ {
+		var pending []string
+		if i == 205 {
+			pending = []string{"part-001.mp4.part"}
+		}
+		saved := createLive(i, pending)
+		if i == 205 {
+			item205 = saved
+		}
+	}
+	staged205 := writeStaged(item205.ItemKey, "part-001.mp4.part")
+
+	// (b) Existing hash subdir with a dead orphan part-001.mp4.part, AND during sweep
+	// (after disk candidate scan, before ListLiveStagingRefs) a new session writes a
+	// convert_failed PendingPart part-002.mp4.part into that SAME hash subdir and exits.
+	// Neither part-002.mp4.part nor its parent dir may be deleted; ONLY dead part-001 is swept.
+	raceItem := createLive(999, nil)
+	deadOrphanInSameDir := writeStaged(raceItem.ItemKey, "part-001.mp4.part")
+	var postScanPart string
+
+	// (c) Recovering dir whose DB PendingParts was already cleared by commitRecoveredPart
+	// while its itemDir is still registered in m.recoveringDirs.
+	recItem := createLive(998, nil)
+	stagedRec := writeStaged(recItem.ItemKey, "part-001.mp4.part")
+	recKey := cleanLiveDirKey(recItem.ItemDir)
+	mgr.mu.Lock()
+	mgr.recoveringDirs[recKey] = struct{}{}
+	mgr.testAfterSweepDiskScan = func() {
+		// Simulate a session creating part-002.mp4.part after disk scan and ending with convert_failed.
+		_, err := lib.SaveLiveItem(raceItem.ItemDir, library.ItemMetadata{
+			Version:      1,
+			Site:         "bilibili",
+			Kind:         "live",
+			ID:           raceItem.ID,
+			Status:       "partial",
+			Title:        raceItem.Title,
+			Author:       raceItem.Author,
+			PendingParts: []string{"part-002.mp4.part"},
+			Live:         &library.LiveRecordingInfo{RoomID: 9001},
+		})
+		if err != nil {
+			t.Errorf("SaveLiveItem post-scan: %v", err)
+		}
+		postScanPart = writeStaged(raceItem.ItemKey, "part-002.mp4.part")
+	}
+	mgr.mu.Unlock()
+	t.Cleanup(func() {
+		mgr.mu.Lock()
+		delete(mgr.recoveringDirs, recKey)
+		mgr.testAfterSweepDiskScan = nil
+		mgr.mu.Unlock()
+	})
+
+	mgr.sweepOrphanStaging(context.Background())
+
+	if _, err := os.Stat(deadOrphanInSameDir); !os.IsNotExist(err) {
+		t.Fatalf("expected unreferenced dead orphan part-001 removed, stat err=%v", err)
+	}
+	if _, err := os.Stat(postScanPart); err != nil {
+		t.Fatalf("post-scan PendingPart part-002 in same hash dir was wrongly deleted: err=%v", err)
+	}
+	if _, err := os.Stat(staged205); err != nil {
+		t.Fatalf("live item #205 (>200 items) staged PendingPart was wrongly deleted: err=%v", err)
+	}
+	if _, err := os.Stat(stagedRec); err != nil {
+		t.Fatalf("recoveringDirs staged file was wrongly deleted: err=%v", err)
+	}
+}
+
+func TestFLVAsyncWriterFatalDiskAndHardFloorErrorsOverrideStreamCloseAndRollover(t *testing.T) {
+	t.Parallel()
+
+	t.Run("MidStreamStagingHardFloorReturnsStorageAndDoesNotBlacklistHost", func(t *testing.T) {
+		// Stream 1 GOP (~35 frames) then hold the TCP connection open until client closes it.
+		flvBytes := buildSyntheticFLVBytes(t, "avc", 40)
+		var stagingFree atomic.Uint64
+		stagingFree.Store(12 << 30)
+		firstChunkSent := make(chan struct{})
+		var sentOnce sync.Once
+
+		mgr, lib, base := regressionRecorder(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "video/x-flv")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(flvBytes)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			sentOnce.Do(func() { close(firstChunkSent) })
+			// Hold connection open while client is blocked reading next FLV tag.
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
+		}))
+
+		stagingRoot := LiveStagingRoot(filepath.Join(t.TempDir(), "data"))
+		mgr.SetStagingRoot(stagingRoot)
+		mgr.minFreeBytes = defaultMinFreeBytes
+		mgr.diskCheckInterval = 20 * time.Millisecond
+		cleanStaging := cleanLiveDirKey(stagingRoot)
+		mgr.freeBytesFunc = func(dir string) (uint64, error) {
+			k := cleanLiveDirKey(dir)
+			if k == cleanStaging || strings.HasPrefix(k, cleanStaging+string(filepath.Separator)) {
+				return stagingFree.Load(), nil
+			}
+			return 20 << 30, nil
+		}
+
+		sess := regressionLiveSession(t, lib)
+		spec := site.BilibiliLiveTransport(true)
+		var conn *activeFLVConn
+		defer func() {
+			if conn != nil {
+				_ = conn.Close()
+			}
+		}()
+
+		partPath := StagingPartPath(stagingRoot, sess.itemMeta.ItemKey, "part-001.mp4.part")
+		mgr.registerStagedPart(partPath, sess.itemDir, "vol:hdd-test")
+		defer mgr.unregisterStagedPart(partPath)
+
+		go func() {
+			select {
+			case <-firstChunkSent:
+			case <-time.After(3 * time.Second):
+				return
+			}
+			// Wait a moment so WritePart is blocked reading TCP, then drop staging free < 1 GiB hard floor.
+			time.Sleep(40 * time.Millisecond)
+			stagingFree.Store(512 << 20)
+		}()
+
+		_, err := mgr.recordFLVPartWithTransport(context.Background(), sess, spec, []string{base + "/live.flv"}, &conn, partPath)
+		if err == nil || site.KindOf(err) != site.ErrKindStorage {
+			t.Fatalf("expected ErrKindStorage when staging hits <1 GiB hard floor mid-stream, got %v (kind=%q)", err, site.KindOf(err))
+		}
+		mgr.mu.Lock()
+		failedCount := len(sess.failedHosts) + len(mgr.failedHosts)
+		mgr.mu.Unlock()
+		if failedCount > 0 {
+			t.Fatalf("healthy CDN host must NOT be blacklisted on local storage hard-floor stop: sess=%v mgr=%v", sess.failedHosts, mgr.failedHosts)
+		}
+	})
+
+	t.Run("CloseAndWaitFsyncErrorOverridesSegmentRollover", func(t *testing.T) {
+		// Construct exact 2-chunk FLV: chunk1 triggers initial GOP sync #1 (succeeds),
+		// chunk2 triggers codec_cfg rollover + CloseAndWait sync #2 (fails with injectedErr).
+		vps := mustHex(t, testHEVCVPSHex)
+		sps1 := mustHex(t, testHEVCSPS1Hex)
+		sps2 := mustHex(t, testHEVCSPS2Hex)
+		pps := mustHex(t, testHEVCPPSHex)
+		idr := mustHex(t, testHEVCIDRHex)
+		trail := mustHex(t, testHEVCTrailHex)
+
+		fb1 := newFLVBuilder(0x05)
+		fb1.writeAACConfig(0, testAACConfig48kStereo)
+		fb1.writeClassicVideoConfig(0, flvVideoCodecHEVC, buildHEVCDecConfBytes(t, vps, sps1, pps, 4))
+		audioTS := uint32(0)
+		for i := 0; i <= 31; i++ {
+			vTS := uint32(i * 33)
+			for audioTS <= vTS {
+				fb1.writeAACFrame(audioTS, testAACSilentFrame)
+				audioTS += 21
+			}
+			key := i == 0 || i == 31
+			nalu := trail
+			if key {
+				nalu = idr
+			}
+			fb1.writeClassicVideoFrame(vTS, flvVideoCodecHEVC, key, 0, packLengthPrefixedNALUs(4, nalu))
+		}
+		chunk1 := append([]byte(nil), fb1.buf.Bytes()...)
+
+		fb2 := &flvBuilder{}
+		for i := 32; i < 45; i++ {
+			vTS := uint32(i * 33)
+			for audioTS <= vTS {
+				fb2.writeAACFrame(audioTS, testAACSilentFrame)
+				audioTS += 21
+			}
+			fb2.writeClassicVideoFrame(vTS, flvVideoCodecHEVC, false, 0, packLengthPrefixedNALUs(4, trail))
+		}
+		fb2.writeClassicVideoConfig(45*33, flvVideoCodecHEVC, buildHEVCDecConfBytes(t, vps, sps2, pps, 4))
+		fb2.writeClassicVideoFrame(45*33, flvVideoCodecHEVC, true, 0, packLengthPrefixedNALUs(4, idr))
+		chunk2 := append([]byte(nil), fb2.buf.Bytes()...)
+
+		firstSyncDone := make(chan struct{})
+		var firstSyncOnce sync.Once
+		mgr, lib, base := regressionRecorder(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "video/x-flv")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(chunk1)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			select {
+			case <-firstSyncDone:
+			case <-time.After(2 * time.Second):
+			}
+			_, _ = w.Write(chunk2)
+		}))
+		mgr.checkpointInterval = 5 * time.Second
+
+		injectedErr := errors.New("simulated fsync failure on rollover flush")
+		var syncCount atomic.Int32
+		mgr.flvSyncFunc = func(target PartTarget) error {
+			n := syncCount.Add(1)
+			if n == 1 {
+				err := target.Sync()
+				firstSyncOnce.Do(func() { close(firstSyncDone) })
+				return err
+			}
+			return injectedErr
+		}
+
+		sess := regressionLiveSession(t, lib)
+		spec := site.BilibiliLiveTransport(true)
+		var conn *activeFLVConn
+		defer func() {
+			if conn != nil {
+				_ = conn.Close()
+			}
+		}()
+
+		partPath := filepath.Join(sess.itemDir, "part-001.mp4.part")
+		_, err := mgr.recordFLVPartWithTransport(context.Background(), sess, spec, []string{base + "/live.flv"}, &conn, partPath)
+		if !errors.Is(err, injectedErr) {
+			t.Fatalf("expected CloseAndWait fsync error to override errSegmentRollover, got %v", err)
+		}
+		if errors.Is(err, errSegmentRollover) {
+			t.Fatalf("failed rollover flush must NOT return errSegmentRollover: %v", err)
+		}
+		mgr.mu.Lock()
+		failedCount := len(sess.failedHosts) + len(mgr.failedHosts)
+		mgr.mu.Unlock()
+		if failedCount > 0 {
+			t.Fatalf("healthy CDN host must NOT be blacklisted on local fsync error: sess=%v mgr=%v", sess.failedHosts, mgr.failedHosts)
+		}
+	})
 }

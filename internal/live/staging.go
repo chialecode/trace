@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
 )
 
@@ -486,10 +485,26 @@ func (m *Manager) CleanupStagingForItem(itemKey string) {
 	_ = os.Remove(dir)
 }
 
+type stagingSweepCandidate struct {
+	hashName string
+	subDir   string
+	fileName string
+	fullPath string
+}
+
 // sweepOrphanStaging removes unreferenced .part files left in <DataDir>/cache/live-staging/
 // after startup recoverOrphanParts completes, strictly when library.db is healthy.
-// Files belonging to active sessions, tracked in-flight staged parts, or any live
-// item's recoverable PendingParts are never removed.
+//
+// Safety invariant against concurrent live recordings and recovery:
+//  1. Disk candidates are snapshotted FIRST (ReadDir(root) + ReadDir(subDir)) before
+//     querying library.db and Manager state. Because recorder.go always persists
+//     PendingParts before creating any .part file, any valid .part present in the disk
+//     snapshot MUST already be visible in the subsequent consistent library.db query or
+//     active/recovering state, while any .part created after the disk snapshot is absent
+//     from candidates and never touched.
+//  2. library.db live pending parts are read in a single lock-held SQLite query
+//     (ListLiveStagingRefs) with zero OFFSET pagination drift across >200 live items.
+//  3. Active sessions, tracked stagedParts, and active recoveringDirs are all protected.
 func (m *Manager) sweepOrphanStaging(ctx context.Context) {
 	if ctx != nil && ctx.Err() != nil {
 		return
@@ -499,6 +514,7 @@ func (m *Manager) sweepOrphanStaging(ctx context.Context) {
 	allowed := m.stagingSweepAllowed
 	stopping := m.stopping
 	migBlocked := m.migrationBlocked
+	afterScanHook := m.testAfterSweepDiskScan
 	m.mu.Unlock()
 	if root == "" || !allowed || stopping || migBlocked || m.lib == nil {
 		return
@@ -511,37 +527,96 @@ func (m *Manager) sweepOrphanStaging(ctx context.Context) {
 		return
 	}
 
-	protectedParts := make(map[string]map[string]bool)
-	for offset := 0; ; offset += 200 {
+	// Step 1: Snapshot existing .part candidates and hex16 subdirs on disk FIRST.
+	var candidates []stagingSweepCandidate
+	var hexSubDirs []struct {
+		hashName string
+		subDir   string
+	}
+	for _, sub := range topEntries {
 		if ctx != nil && ctx.Err() != nil {
 			return
 		}
-		items, listErr := m.lib.ListItems(library.FeedFilter{Kind: "live", Limit: 200, Offset: offset})
-		if listErr != nil {
-			// Abort conservatively if library.db query fails.
-			return
+		hashName := sub.Name()
+		if !isHex16(hashName) {
+			continue
 		}
-		for _, meta := range items {
-			h := StagingItemHash(meta.ItemKey)
-			if h == "" {
+		subDir := filepath.Join(root, hashName)
+		if !isSafeRealDir(subDir) {
+			continue
+		}
+		files, rErr := os.ReadDir(subDir)
+		if rErr != nil {
+			continue
+		}
+		hexSubDirs = append(hexSubDirs, struct {
+			hashName string
+			subDir   string
+		}{hashName: hashName, subDir: subDir})
+		for _, f := range files {
+			if ctx != nil && ctx.Err() != nil {
+				return
+			}
+			fileName := f.Name()
+			if !strings.HasSuffix(strings.ToLower(fileName), ".part") {
 				continue
 			}
-			pending := collectRecoverablePendingParts(meta)
-			if len(pending) == 0 {
+			full := filepath.Join(subDir, fileName)
+			if !isSafeRealRegularFile(full) {
 				continue
 			}
-			if protectedParts[h] == nil {
-				protectedParts[h] = make(map[string]bool, len(pending))
-			}
-			for _, rel := range pending {
+			candidates = append(candidates, stagingSweepCandidate{
+				hashName: hashName,
+				subDir:   subDir,
+				fileName: fileName,
+				fullPath: full,
+			})
+		}
+	}
+	if len(hexSubDirs) == 0 {
+		return
+	}
+	if afterScanHook != nil {
+		afterScanHook()
+	}
+
+	// Step 2: Single consistent lock-held read of all live staging refs in library.db
+	// (zero OFFSET pagination drift).
+	if ctx != nil && ctx.Err() != nil {
+		return
+	}
+	refs, listErr := m.lib.ListLiveStagingRefs()
+	if listErr != nil {
+		// Abort conservatively if library.db query fails.
+		return
+	}
+	protectedParts := make(map[string]map[string]bool)
+	dirToHash := make(map[string]string, len(refs))
+	for _, ref := range refs {
+		h := StagingItemHash(ref.ItemKey)
+		if h == "" {
+			continue
+		}
+		if dirKey := cleanLiveDirKey(ref.ItemDir); dirKey != "" {
+			dirToHash[dirKey] = h
+		}
+		if len(ref.PendingParts) == 0 && ref.PendingFile == "" {
+			continue
+		}
+		if protectedParts[h] == nil {
+			protectedParts[h] = make(map[string]bool, len(ref.PendingParts)+1)
+		}
+		for _, rel := range ref.PendingParts {
+			if strings.TrimSpace(rel) != "" {
 				protectedParts[h][strings.ToLower(filepath.Base(rel))] = true
 			}
 		}
-		if len(items) < 200 {
-			break
+		if ref.PendingFile != "" {
+			protectedParts[h][strings.ToLower(filepath.Base(ref.PendingFile))] = true
 		}
 	}
 
+	// Step 3: Snapshot active sessions, tracked staged parts, and active recovery dirs.
 	protectedDirs := make(map[string]bool)
 	m.mu.Lock()
 	if m.stopping || m.migrationBlocked {
@@ -567,54 +642,72 @@ func (m *Manager) sweepOrphanStaging(ctx context.Context) {
 			protectedDirs[filepath.Base(filepath.Dir(tr.partPath))] = true
 		}
 	}
+	for recDir := range m.recoveringDirs {
+		if h, ok := dirToHash[recDir]; ok && h != "" {
+			protectedDirs[h] = true
+		} else {
+			// A recovery directory is active whose item is not mapped in dirToHash:
+			// abort conservatively so we never race with an in-flight recovery.
+			m.mu.Unlock()
+			return
+		}
+	}
 	m.mu.Unlock()
 
+	isHashBusyLocked := func(hashName, fullPath string) bool {
+		if m.stopping || m.migrationBlocked || m.hasActiveSessionForHashLocked(hashName) {
+			return true
+		}
+		if fullPath != "" {
+			if _, tracked := m.stagedParts[cleanLiveDirKey(fullPath)]; tracked {
+				return true
+			}
+		}
+		for recDir := range m.recoveringDirs {
+			h, ok := dirToHash[recDir]
+			if !ok || h == hashName {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Step 4: Remove only unreferenced candidates and prune empty hex16 subdirs.
 	removed := 0
-	for _, sub := range topEntries {
+	for _, cand := range candidates {
 		if ctx != nil && ctx.Err() != nil {
 			return
 		}
-		hashName := sub.Name()
-		if !isHex16(hashName) || protectedDirs[hashName] {
+		if protectedDirs[cand.hashName] || protectedParts[cand.hashName][strings.ToLower(cand.fileName)] {
 			continue
 		}
-		subDir := filepath.Join(root, hashName)
-		if !isSafeRealDir(subDir) {
+		if !isSafeRealRegularFile(cand.fullPath) {
 			continue
 		}
-		files, rErr := os.ReadDir(subDir)
-		if rErr != nil {
+		m.mu.Lock()
+		busy := isHashBusyLocked(cand.hashName, cand.fullPath)
+		m.mu.Unlock()
+		if busy {
 			continue
 		}
-		for _, f := range files {
-			if ctx != nil && ctx.Err() != nil {
-				return
-			}
-			fileName := f.Name()
-			if !strings.HasSuffix(strings.ToLower(fileName), ".part") {
-				continue
-			}
-			if protectedParts[hashName][strings.ToLower(fileName)] {
-				continue
-			}
-			full := filepath.Join(subDir, fileName)
-			if !isSafeRealRegularFile(full) {
-				continue
-			}
-			m.mu.Lock()
-			busy := m.stopping || m.migrationBlocked || m.hasActiveSessionForHashLocked(hashName)
-			if !busy {
-				_, busy = m.stagedParts[cleanLiveDirKey(full)]
-			}
-			m.mu.Unlock()
-			if busy {
-				continue
-			}
-			if err := os.Remove(full); err == nil {
-				removed++
-			}
+		if err := os.Remove(cand.fullPath); err == nil {
+			removed++
 		}
-		_ = os.Remove(subDir)
+	}
+	for _, d := range hexSubDirs {
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
+		if protectedDirs[d.hashName] {
+			continue
+		}
+		m.mu.Lock()
+		busy := isHashBusyLocked(d.hashName, "")
+		m.mu.Unlock()
+		if busy {
+			continue
+		}
+		_ = os.Remove(d.subDir)
 	}
 	if removed > 0 {
 		m.logEvent("INFO", "live staging sweep: removed=%d", removed)

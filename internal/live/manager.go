@@ -243,31 +243,32 @@ type Manager struct {
 	wg         sync.WaitGroup
 
 	// Configurable intervals and thresholds for deterministic testing
-	hlsPollInterval       time.Duration
-	checkpointInterval    time.Duration
-	hlsPlaylistTimeout    time.Duration
-	hlsProbeTimeout       time.Duration
-	hlsSegmentTimeout     time.Duration
-	hlsIdleTimeout        time.Duration
-	hlsWriteQueueMaxBytes int64
-	flvWriteQueueMaxBytes int64
-	hlsMaxInFlight        int
-	diskCheckInterval     time.Duration
-	reconnectWait         time.Duration
-	noSegmentTimeout      time.Duration
-	maxStreamLossDur      time.Duration
-	minFreeBytes          uint64
-	freeBytesFunc         func(dir string) (uint64, error)
-	volumeProbeFunc       func(dir string) VolumeStorageInfo
-	stagingRoot           string
-	stagingSweepAllowed   bool
-	stagingSweepExplicit  bool
-	stagingMinEnterBytes  uint64
-	stagingLowWaterBytes  uint64
-	stagedParts           map[string]*stagedPartTrack
-	hlsSyncFunc           func(PartTarget) error
-	flvSyncFunc           func(PartTarget) error
-	reconnectSleepFunc    func(ctx context.Context, d time.Duration) bool
+	hlsPollInterval        time.Duration
+	checkpointInterval     time.Duration
+	hlsPlaylistTimeout     time.Duration
+	hlsProbeTimeout        time.Duration
+	hlsSegmentTimeout      time.Duration
+	hlsIdleTimeout         time.Duration
+	hlsWriteQueueMaxBytes  int64
+	flvWriteQueueMaxBytes  int64
+	hlsMaxInFlight         int
+	diskCheckInterval      time.Duration
+	reconnectWait          time.Duration
+	noSegmentTimeout       time.Duration
+	maxStreamLossDur       time.Duration
+	minFreeBytes           uint64
+	freeBytesFunc          func(dir string) (uint64, error)
+	volumeProbeFunc        func(dir string) VolumeStorageInfo
+	stagingRoot            string
+	stagingSweepAllowed    bool
+	stagingSweepExplicit   bool
+	stagingMinEnterBytes   uint64
+	stagingLowWaterBytes   uint64
+	stagedParts            map[string]*stagedPartTrack
+	testAfterSweepDiskScan func()
+	hlsSyncFunc            func(PartTarget) error
+	flvSyncFunc            func(PartTarget) error
+	reconnectSleepFunc     func(ctx context.Context, d time.Duration) bool
 }
 
 func (m *Manager) requireBiliAuth(endpoint string) error {

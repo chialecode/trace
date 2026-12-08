@@ -395,13 +395,29 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 		return report, nil
 	}
 
+	var diskUnlocks []func()
+	defer func() {
+		for i := len(diskUnlocks) - 1; i >= 0; i-- {
+			diskUnlocks[i]()
+		}
+	}()
+	filteredUpsert := toUpsert[:0]
 	for _, sc := range toUpsert {
 		if sc.diskWriteNeeded {
+			unlock, locked := s.tryLockItemDir(sc.meta.ItemDir)
+			if !locked {
+				// Another SaveItem/Delete just locked this directory: skip writing
+				// stale scanned metadata over it.
+				continue
+			}
+			diskUnlocks = append(diskUnlocks, unlock)
 			if err := storage.WriteJSONAtomic(sc.path, sc.meta, 0o600); err != nil {
 				return report, err
 			}
 		}
+		filteredUpsert = append(filteredUpsert, sc)
 	}
+	toUpsert = filteredUpsert
 
 	tx, err := s.db.Begin()
 	if err != nil {

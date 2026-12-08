@@ -891,7 +891,7 @@ func (a *App) renderSubscriptionSettings(c *ui.Context) {
 		if settingChoiceRow(
 			c,
 			"直播录制固态暂存",
-			"自动识别机械硬盘、外接 USB 或网络盘，录制时先写入数据盘 SSD，收尾单趟流式转封装至目标盘（零双写）；空间不足自动回退。",
+			"自动识别机械硬盘、USB 或网络盘，先写数据盘 SSD 再单趟流式转存目标盘（零双写）；空间不足自动回退。",
 			"选择直播录制暂存模式",
 			&stagingMode,
 			liveStagingModeChoices,
