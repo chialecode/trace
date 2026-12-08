@@ -21,29 +21,32 @@ import (
 )
 
 type swapSelfHealStats struct {
-	repaired                     int
-	restored                     int
-	adopted                      int
-	quarantined                  int
-	stillMissing                 int
-	protectedStage               int
-	saveFailed                   int
-	swapSaveFailed               int
-	localModified                int
-	invalidKept                  int
-	mediaIDBackfilled            int
-	mediaIDNeedsRecheck          int
-	biliTextHistoryBackfilled    int
-	biliTextHistoryFromFeed      int
-	biliTextHistoryFromHistory   int
-	stockQualityRecheckBilibili  int
-	stockQualityRecheckDouyin    int
-	stockQualityRecheckWeibo     int
-	stockQualityRecheckX         int
-	stockBiliProbedRecheck       int
-	stockBiliProbedReleasedGateC int
-	stockDyWbRetryDouyin         int
-	stockDyWbRetryWeibo          int
+	repaired                        int
+	restored                        int
+	adopted                         int
+	quarantined                     int
+	stillMissing                    int
+	protectedStage                  int
+	saveFailed                      int
+	swapSaveFailed                  int
+	localModified                   int
+	invalidKept                     int
+	mediaIDBackfilled               int
+	mediaIDNeedsRecheck             int
+	biliTextHistoryBackfilled       int
+	biliTextHistoryFromFeed         int
+	biliTextHistoryFromHistory      int
+	stockQualityRecheckBilibili     int
+	stockQualityRecheckDouyin       int
+	stockQualityRecheckWeibo        int
+	stockQualityRecheckX            int
+	stockBiliProbedRecheck          int
+	stockBiliProbedReleasedGateC    int
+	stockDyWbRetryDouyin            int
+	stockDyWbRetryWeibo             int
+	weiboBlockedCardCoverHealed     int
+	weiboBlockedCardCoverTasks      int
+	weiboBlockedCardCoverSaveFailed int
 }
 
 type adoptedMediaProbe struct {
@@ -85,6 +88,7 @@ func adoptedProbeFromDownload(p download.LocalMediaProbe) adoptedMediaProbe {
 
 const (
 	swapSelfHealInvalidMediaReason = "本地文件校验无效（已保留原文件）"
+	weiboBlockedCoverMissingReason = "封面保存失败 (blocked)"
 	selfHealHashChunkSize          = 256 * 1024
 )
 
@@ -161,6 +165,60 @@ func itemEligibleForBiliTextHistoryBackfill(
 	return hasFeed || hasHist
 }
 
+func partialTaskCanonicalItemKey(t download.Task) string {
+	if k := strings.TrimSpace(t.ItemKey); k != "" {
+		return strings.ToLower(k)
+	}
+	if strings.TrimSpace(t.Site) != "" && strings.TrimSpace(t.Kind) != "" && strings.TrimSpace(t.TargetID) != "" {
+		return strings.ToLower(library.CanonicalItemKey(t.Site, t.Kind, t.TargetID))
+	}
+	return ""
+}
+
+func itemHasWeiboBlockedCardCoverOnly(meta library.ItemMetadata) bool {
+	if !strings.EqualFold(strings.TrimSpace(meta.Site), string(site.Weibo)) ||
+		meta.Status != "partial" ||
+		isLiveSelfHealItem(meta) ||
+		meta.IsArchivedSnapshot() ||
+		meta.IsSyntheticLocal() {
+		return false
+	}
+	if len(meta.Media) > 0 || len(meta.NotePages) > 0 || meta.DouyinVideo != nil || len(meta.Parts) > 0 {
+		return false
+	}
+	hasCard := meta.Card != nil || (meta.Origin != nil && meta.Origin.Card != nil)
+	if !hasCard {
+		return false
+	}
+	if len(meta.Missing) != 1 {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(meta.Missing[0].Item), "cover") &&
+		strings.TrimSpace(meta.Missing[0].Reason) == weiboBlockedCoverMissingReason
+}
+
+func itemEligibleForWeiboBlockedCardCoverHeal(meta library.ItemMetadata, partialTasksByKey map[string][]download.Task) bool {
+	if !itemHasWeiboBlockedCardCoverOnly(meta) {
+		return false
+	}
+	tasks := partialTasksByKey[strings.ToLower(strings.TrimSpace(meta.ItemKey))]
+	if len(tasks) == 0 {
+		return true
+	}
+	transport := site.WeiboMediaTransport("", false)
+	for _, t := range tasks {
+		coverURL := strings.TrimSpace(t.CoverURL)
+		if coverURL == "" {
+			continue
+		}
+		err := transport.ValidateURL(coverURL)
+		if err == nil || !site.IsKind(err, site.ErrKindBlocked) {
+			return false
+		}
+	}
+	return true
+}
+
 // runStartupSwapRecoveryAndSelfHeal executes Phase 1 of startup self-heal
 // synchronously BEFORE download.Manager starts dispatching, with ZERO
 // full-library SHA-256 hashing so NewBackend(), UI/tray, and liveMgr.Start()
@@ -208,6 +266,9 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() *bgStockHashAuditPlan {
 		b.queue != nil &&
 		b.selfHeal != nil &&
 		!b.selfHeal.hasMarker(selfHealMarkerStockDyWbRetryRecheckSeedV1)
+	runWeiboBlockedCardCoverHeal := b.selfHeal != nil &&
+		!b.lib.AllowMovedFiles() &&
+		!b.selfHeal.hasMarker(selfHealMarkerWeiboBlockedCardCoverV1)
 	needBgHashAudit := (runSwapStockHeal || runLocalModStockHeal) && !b.lib.AllowMovedFiles()
 
 	items, err := b.lib.ListAllItemsMetaOnly()
@@ -249,6 +310,22 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() *bgStockHashAuditPlan {
 		}
 	}
 
+	var partialWeiboTasksByKey map[string][]download.Task
+	if runWeiboBlockedCardCoverHeal && b.dl != nil {
+		partialTasks, tErr := b.dl.ListPartialTasksBySite(site.Weibo)
+		if tErr != nil {
+			runWeiboBlockedCardCoverHeal = false
+			b.writeLogLine("WARN", "self-heal weibo_blocked_card_cover_v1 skipped: unable to query partial tasks")
+		} else if len(partialTasks) > 0 {
+			partialWeiboTasksByKey = make(map[string][]download.Task, len(partialTasks))
+			for _, pt := range partialTasks {
+				if key := partialTaskCanonicalItemKey(pt); key != "" {
+					partialWeiboTasksByKey[key] = append(partialWeiboTasksByKey[key], pt)
+				}
+			}
+		}
+	}
+
 	now := time.Now().UTC()
 	if b.selfHeal != nil && b.selfHeal.clock != nil {
 		now = b.selfHeal.clock.Now().UTC()
@@ -284,7 +361,8 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() *bgStockHashAuditPlan {
 		needsQualitySeed := runStockQualityRecheckSeed && itemDelayedQualityRecheckDue(meta, now)
 		needsBiliProbed := runStockBiliProbedRecheckSeed && itemNeedsBilibiliStockProbedRecheck(meta, now)
 		needsDyWbRetry := runStockDyWbRetryRecheckSeed && (itemNeedsDouyinStockOriginalRecheck(meta) || itemNeedsWeiboStockCheckedRecheck(meta))
-		if !hasSwapDirs && !needsMediaID && !needsBiliText && !needsQualitySeed && !needsBiliProbed && !needsDyWbRetry {
+		needsWeiboBlockedCardCover := runWeiboBlockedCardCoverHeal && itemEligibleForWeiboBlockedCardCoverHeal(meta, partialWeiboTasksByKey)
+		if !hasSwapDirs && !needsMediaID && !needsBiliText && !needsQualitySeed && !needsBiliProbed && !needsDyWbRetry && !needsWeiboBlockedCardCover {
 			continue
 		}
 		b.healSingleItemPhase1(
@@ -295,8 +373,10 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() *bgStockHashAuditPlan {
 			needsQualitySeed,
 			needsBiliProbed,
 			needsDyWbRetry,
+			needsWeiboBlockedCardCover,
 			biliFeedTexts,
 			biliHistoryTitles,
+			partialWeiboTasksByKey,
 			stockQualityCands,
 			&stockBiliProbedCands,
 			stockDyWbRetryCands,
@@ -443,6 +523,16 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() *bgStockHashAuditPlan {
 		}
 		_ = b.selfHeal.markCompleted(selfHealMarkerBiliVideoTextHistoryBackfillV1, biliTextHistoryCounts)
 	}
+	if runWeiboBlockedCardCoverHeal && b.selfHeal != nil {
+		weiboBlockedCounts := map[string]int{
+			"healedItems": stats.weiboBlockedCardCoverHealed,
+			"healedTasks": stats.weiboBlockedCardCoverTasks,
+		}
+		if stats.weiboBlockedCardCoverSaveFailed > 0 {
+			weiboBlockedCounts["saveFailed"] = stats.weiboBlockedCardCoverSaveFailed
+		}
+		_ = b.selfHeal.markCompleted(selfHealMarkerWeiboBlockedCardCoverV1, weiboBlockedCounts)
+	}
 
 	if runMediaIDBackfillHeal {
 		if stats.saveFailed > 0 {
@@ -498,6 +588,19 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() *bgStockHashAuditPlan {
 			"self-heal stock_dy_wb_retry_recheck_seed_v1 summary: total=%d douyin=%d weibo=%d",
 			totalSeeded, stats.stockDyWbRetryDouyin, stats.stockDyWbRetryWeibo,
 		))
+	}
+	if runWeiboBlockedCardCoverHeal {
+		if stats.weiboBlockedCardCoverSaveFailed > 0 {
+			b.writeLogLine("WARN", fmt.Sprintf(
+				"self-heal weibo_blocked_card_cover_v1 summary: healedItems=%d healedTasks=%d saveFailed=%d",
+				stats.weiboBlockedCardCoverHealed, stats.weiboBlockedCardCoverTasks, stats.weiboBlockedCardCoverSaveFailed,
+			))
+		} else {
+			b.logInfo(fmt.Sprintf(
+				"self-heal weibo_blocked_card_cover_v1 summary: healedItems=%d healedTasks=%d",
+				stats.weiboBlockedCardCoverHealed, stats.weiboBlockedCardCoverTasks,
+			))
+		}
 	}
 
 	// Defer heavy SHA-256 stock hash verification to Phase 2 (background goBg)
@@ -978,8 +1081,10 @@ func (b *Backend) healSingleItemPhase1(
 	runStockQualityRecheckSeed bool,
 	runStockBiliProbedRecheckSeed bool,
 	runStockDyWbRetryRecheckSeed bool,
+	runWeiboBlockedCardCoverHeal bool,
 	biliFeedTexts map[string]library.FeedTextSnapshot,
 	biliHistoryTitles map[string]string,
+	partialWeiboTasksByKey map[string][]download.Task,
 	stockQualityCands map[site.ID][]library.ItemMetadata,
 	stockBiliProbedCands *[]library.ItemMetadata,
 	stockDyWbRetryCands map[site.ID][]library.ItemMetadata,
@@ -1196,6 +1301,29 @@ func (b *Backend) healSingleItemPhase1(
 		}
 	}
 
+	// 7. One-time stock Weibo blocked card cover self-heal (#348):
+	// offline metadata-only repair of card-only Weibo posts left partial solely
+	// by an off-allowlist card cover blocked error (0 network requests, 0 hashing).
+	itemHealedWeiboBlockedCardCover := false
+	if runWeiboBlockedCardCoverHeal &&
+		!b.lib.AllowMovedFiles() &&
+		itemEligibleForWeiboBlockedCardCoverHeal(meta, partialWeiboTasksByKey) {
+		meta.Missing = nil
+		meta.Status = "complete"
+		if meta.CacheStandardVersion < library.WeiboCacheStandardVersion {
+			meta.CacheStandardVersion = library.WeiboCacheStandardVersion
+		}
+		meta.RepairRecords = append(meta.RepairRecords, library.ItemRepairRecord{
+			At:     nowStr,
+			Action: "healed_blocked_card_cover",
+			Path:   "cover",
+			Reason: "启动自愈已跳过非白名单微博卡片封面并恢复为已完成",
+		})
+		itemHealedWeiboBlockedCardCover = true
+		metaChanged = true
+		metaOnlyTouched = true
+	}
+
 	if !metaChanged {
 		stats.mediaIDNeedsRecheck += itemMediaIDNeedsRecheck
 		if seedStockBiliProbed {
@@ -1222,6 +1350,9 @@ func (b *Backend) healSingleItemPhase1(
 		if swapTouched {
 			stats.swapSaveFailed++
 		}
+		if itemHealedWeiboBlockedCardCover {
+			stats.weiboBlockedCardCoverSaveFailed++
+		}
 		b.writeLogLine("WARN", fmt.Sprintf("self-heal startup save item failed (site=%s kind=%s)", meta.Site, meta.Kind))
 		return
 	}
@@ -1233,6 +1364,22 @@ func (b *Backend) healSingleItemPhase1(
 	stats.biliTextHistoryFromFeed += itemBiliTextHistoryFromFeed
 	stats.biliTextHistoryFromHistory += itemBiliTextHistoryFromHistory
 	stats.stockBiliProbedReleasedGateC += itemStockBiliProbedReleasedGateC
+	if itemHealedWeiboBlockedCardCover {
+		stats.weiboBlockedCardCoverHealed++
+		if b.dl != nil {
+			for _, pt := range partialWeiboTasksByKey[strings.ToLower(strings.TrimSpace(meta.ItemKey))] {
+				resolved, rErr := b.dl.ResolveHealedPartialTask(pt.TaskID, true)
+				if rErr != nil {
+					stats.weiboBlockedCardCoverSaveFailed++
+					b.writeLogLine("WARN", "self-heal weibo_blocked_card_cover_v1 resolve partial task failed")
+					continue
+				}
+				if resolved {
+					stats.weiboBlockedCardCoverTasks++
+				}
+			}
+		}
+	}
 	if seedStockBiliProbed {
 		*stockBiliProbedCands = append(*stockBiliProbedCands, meta)
 	}

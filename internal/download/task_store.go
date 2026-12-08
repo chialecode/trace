@@ -442,6 +442,112 @@ func (m *Manager) ListNonTerminalTasks() ([]Task, error) {
 		WHERE status NOT IN ('completed', 'canceled')` + taskListOrderSQL)
 }
 
+// ListPartialTasksBySite returns all currently persisted partial tasks for
+// siteID without deserializing files_json or attempts_json.
+func (m *Manager) ListPartialTasksBySite(siteID site.ID) ([]Task, error) {
+	if m == nil || m.db == nil {
+		return nil, nil
+	}
+	sid := strings.ToLower(strings.TrimSpace(string(siteID)))
+	if sid == "" {
+		return nil, nil
+	}
+	return m.queryTaskSummaries(`SELECT`+taskSummarySelectColumns+`
+		FROM download_tasks
+		WHERE site = ? AND status = 'partial'`+taskListOrderSQL, sid)
+}
+
+// ResolveHealedPartialTask transitions one persisted non-running partial task
+// to completed after startup self-heal has repaired its library item metadata.
+// It strips failed cover placeholder rows, clears error fields, sets progress
+// to 1.0, and optionally clears an off-allowlist cover_url without any schema change.
+func (m *Manager) ResolveHealedPartialTask(taskID string, clearCoverURL bool) (bool, error) {
+	if m == nil || m.db == nil {
+		return false, nil
+	}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return false, nil
+	}
+	nowStr := m.nowUTC().Format(time.RFC3339)
+
+	m.mu.Lock()
+	if _, running := m.activeRun[taskID]; running {
+		m.mu.Unlock()
+		return false, nil
+	}
+	row := m.db.QueryRow(`SELECT`+taskSelectColumns+`
+		FROM download_tasks
+		WHERE task_id = ? AND status = 'partial'
+	`, taskID)
+	t, err := scanTask(row)
+	if err != nil {
+		m.mu.Unlock()
+		if err == sql.ErrNoRows {
+			return false, nil
+		}
+		return false, err
+	}
+
+	if len(t.Files) > 0 {
+		kept := make([]TaskFileProgress, 0, len(t.Files))
+		for _, f := range t.Files {
+			if f.Status == "failed" && (strings.EqualFold(strings.TrimSpace(f.Role), "cover") || strings.EqualFold(strings.TrimSpace(f.Path), "cover")) {
+				continue
+			}
+			kept = append(kept, f)
+		}
+		t.Files = kept
+	}
+	sanitizeAndRecomputeTerminalTask(&t)
+	if t.Files == nil {
+		t.Files = []TaskFileProgress{}
+	}
+	t.Status = "completed"
+	t.PauseReason = ""
+	t.ErrorKind = ""
+	t.ErrorMessage = ""
+	t.LastError = ""
+	t.Progress = 1.0
+	if clearCoverURL {
+		t.CoverURL = ""
+	}
+	t.UpdatedAt = nowStr
+
+	filesJSON, _ := json.Marshal(t.Files)
+	res, err := m.db.Exec(`
+		UPDATE download_tasks
+		SET
+			status = 'completed',
+			pause_reason = '',
+			error_kind = '',
+			error_message = '',
+			cover_url = ?,
+			bytes_downloaded = ?,
+			total_bytes = ?,
+			progress = ?,
+			files_json = ?,
+			updated_at = ?
+		WHERE task_id = ? AND status = 'partial'
+	`, t.CoverURL, t.BytesDownloaded, t.TotalBytes, t.Progress, string(filesJSON), t.UpdatedAt, t.TaskID)
+	if err != nil {
+		m.mu.Unlock()
+		return false, err
+	}
+	changed, _ := res.RowsAffected()
+	if changed > 0 {
+		delete(m.initialPlans, t.TaskID)
+		m.clearTaskCachedMetadataLocked(t.TaskID)
+		delete(m.manualProbeTasks, t.TaskID)
+		m.clearTaskResolutionStateLocked(t.TaskID)
+		m.taskFaults.Delete(t.TaskID)
+		m.clearTaskOutcome(t.TaskID)
+	}
+	m.mu.Unlock()
+
+	return changed > 0, nil
+}
+
 func (m *Manager) queryTaskSummaries(query string, args ...any) ([]Task, error) {
 	rows, err := m.db.Query(query, args...)
 	if err != nil {
