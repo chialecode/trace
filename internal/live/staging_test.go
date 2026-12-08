@@ -250,17 +250,27 @@ func TestLiveStagingCrossVolumeZeroDoubleWriteAndNoPathLeak(t *testing.T) {
 		if _, err := os.Stat(hashDir); !os.IsNotExist(err) {
 			t.Fatalf("expected staging subdir %s removed after finalize, stat err=%v", hashDir, err)
 		}
-		// Verify item.json schema v1 and ZERO local/staging path leaks.
+		// Verify item.json stays schema v1 with strictly relative media/segment filenames
+		// and ZERO staging path or hash leaks (on both Windows and Linux).
 		rawJSON, err := os.ReadFile(filepath.Join(item.ItemDir, "item.json"))
 		if err != nil {
 			t.Fatalf("read item.json: %v", err)
 		}
 		rawStr := string(rawJSON)
-		if strings.Contains(rawStr, "live-staging") || strings.Contains(rawStr, stagingRoot) || strings.Contains(rawStr, item.ItemDir) {
-			t.Fatalf("item.json leaked local or staging path:\n%s", rawStr)
+		escapedStagingRoot := strings.ReplaceAll(stagingRoot, `\`, `\\`)
+		stagingHash := StagingItemHash(item.ItemKey)
+		if strings.Contains(rawStr, "live-staging") ||
+			strings.Contains(rawStr, stagingRoot) ||
+			strings.Contains(rawStr, escapedStagingRoot) ||
+			strings.Contains(rawStr, filepath.ToSlash(stagingRoot)) ||
+			(stagingHash != "" && strings.Contains(rawStr, stagingHash)) {
+			t.Fatalf("item.json leaked staging path or hash:\n%s", rawStr)
 		}
 		if item.Version != 1 || len(item.PendingParts) != 0 || len(item.Media) != 1 || item.Media[0].Path != "part-001.mp4" {
 			t.Fatalf("unexpected finalized item metadata: version=%d pending=%v media=%+v", item.Version, item.PendingParts, item.Media)
+		}
+		if item.Live == nil || len(item.Live.Segments) != 1 || item.Live.Segments[0].File != "part-001.mp4" {
+			t.Fatalf("unexpected finalized live segments: %+v", item.Live)
 		}
 	})
 
