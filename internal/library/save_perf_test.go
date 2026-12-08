@@ -411,3 +411,205 @@ func TestSaveItemTOCTOUDriftRetriesAndRehashes(t *testing.T) {
 		}
 	})
 }
+
+func TestSaveItemDecoupledAcrossDifferentItemDirs(t *testing.T) {
+	store, cacheDir := openSavePerfStore(t)
+
+	dirA := filepath.Join(cacheDir, "bilibili", "1001", "lives", "live_1001_a")
+	dirB := filepath.Join(cacheDir, "douyin", "2002", "lives", "live_2002_b")
+	if err := os.MkdirAll(dirA, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dirB, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var enterOnce sync.Once
+	writeItemJSONHookMu.Lock()
+	writeItemJSONHook = func(itemJSONPath string) {
+		if filepath.Clean(filepath.Dir(itemJSONPath)) == filepath.Clean(dirA) {
+			enterOnce.Do(func() { close(entered) })
+			<-release
+		}
+	}
+	writeItemJSONHookMu.Unlock()
+	t.Cleanup(func() {
+		writeItemJSONHookMu.Lock()
+		writeItemJSONHook = nil
+		writeItemJSONHookMu.Unlock()
+	})
+
+	saveADone := make(chan error, 1)
+	go func() {
+		_, err := store.SaveLiveItem(dirA, ItemMetadata{
+			Version: 1,
+			Site:    "bilibili",
+			Kind:    "live",
+			ID:      "1001:a",
+			Status:  "recording",
+			Title:   "Room A Slow Disk",
+			Author:  ItemAuthor{Site: "bilibili", Mid: 1001, Name: "HostA"},
+			Live:    &LiveRecordingInfo{RoomID: 1001},
+		})
+		saveADone <- err
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("timed out waiting for SaveLiveItem(dirA) to enter WriteJSONAtomic")
+	}
+
+	// While dirA is blocked inside WriteJSONAtomic (f.Sync on slow HDD),
+	// SaveRecordingCheckpoint(dirB), GetItem, and GetItemMetaOnly must not stall!
+	concurrentDone := make(chan error, 1)
+	go func() {
+		savedB, err := store.SaveRecordingCheckpoint(dirB, ItemMetadata{
+			Version: 1,
+			Site:    "douyin",
+			Kind:    "live",
+			ID:      "2002:b",
+			Status:  "recording",
+			Title:   "Room B Concurrent",
+			Author:  ItemAuthor{Site: "douyin", UID: "2002", Name: "HostB"},
+			Live:    &LiveRecordingInfo{RoomID: 2002},
+		})
+		if err != nil {
+			concurrentDone <- err
+			return
+		}
+		if got, ok, err := store.GetItem(savedB.ItemKey); err != nil || !ok || got.Title != "Room B Concurrent" {
+			concurrentDone <- os.ErrInvalid
+			return
+		}
+		if gotMeta, ok, err := store.GetItemMetaOnly(savedB.ItemKey); err != nil || !ok || gotMeta.Status != "recording" {
+			concurrentDone <- os.ErrInvalid
+			return
+		}
+		concurrentDone <- nil
+	}()
+
+	select {
+	case err := <-concurrentDone:
+		if err != nil {
+			close(release)
+			t.Fatalf("concurrent dirB save/read failed while dirA blocked in WriteJSONAtomic: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("concurrent SaveRecordingCheckpoint/GetItem blocked on global Store.mu while dirA was in WriteJSONAtomic")
+	}
+
+	close(release)
+	if err := <-saveADone; err != nil {
+		t.Fatalf("SaveLiveItem(dirA): %v", err)
+	}
+	if _, ok, err := store.GetItem("bilibili:live:1001:a"); err != nil || !ok {
+		t.Fatalf("expected dirA item indexed after release: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestSaveItemAndDeleteSameItemDirSerializeAndInvokeOnDeleted(t *testing.T) {
+	store, cacheDir := openSavePerfStore(t)
+
+	dirA := filepath.Join(cacheDir, "bilibili", "1001", "lives", "live_1001_race")
+	if err := os.MkdirAll(dirA, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := store.SaveLiveItem(dirA, ItemMetadata{
+		Version: 1,
+		Site:    "bilibili",
+		Kind:    "live",
+		ID:      "1001:race",
+		Status:  "complete",
+		Title:   "Live Delete Race",
+		Author:  ItemAuthor{Site: "bilibili", Mid: 1001, Name: "HostRace"},
+		Live:    &LiveRecordingInfo{RoomID: 1001},
+	})
+	if err != nil {
+		t.Fatalf("initial SaveLiveItem: %v", err)
+	}
+
+	var deletedMu sync.Mutex
+	var deletedCalls []struct {
+		key         string
+		deleteFiles bool
+	}
+	store.OnDeleted(func(meta ItemMetadata, deleteFiles bool) {
+		deletedMu.Lock()
+		deletedCalls = append(deletedCalls, struct {
+			key         string
+			deleteFiles bool
+		}{key: meta.ItemKey, deleteFiles: deleteFiles})
+		deletedMu.Unlock()
+	})
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var enterOnce sync.Once
+	writeItemJSONHookMu.Lock()
+	writeItemJSONHook = func(itemJSONPath string) {
+		if filepath.Clean(filepath.Dir(itemJSONPath)) == filepath.Clean(dirA) {
+			enterOnce.Do(func() { close(entered) })
+			<-release
+		}
+	}
+	writeItemJSONHookMu.Unlock()
+	t.Cleanup(func() {
+		writeItemJSONHookMu.Lock()
+		writeItemJSONHook = nil
+		writeItemJSONHookMu.Unlock()
+	})
+
+	saveDone := make(chan error, 1)
+	go func() {
+		_, err := store.SaveLiveItem(dirA, ItemMetadata{
+			Version: 1,
+			Site:    "bilibili",
+			Kind:    "live",
+			ID:      "1001:race",
+			Status:  "complete",
+			Title:   "Live Delete Race Updated",
+			Author:  ItemAuthor{Site: "bilibili", Mid: 1001, Name: "HostRace"},
+			Live:    &LiveRecordingInfo{RoomID: 1001},
+		})
+		saveDone <- err
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("timed out waiting for SaveLiveItem to enter WriteJSONAtomic")
+	}
+
+	delDone := make(chan error, 1)
+	go func() {
+		delDone <- store.DeleteItem(initial.ItemKey, true)
+	}()
+
+	// Give Delete a moment to block on dirA's per-itemDir lock, then release SaveLiveItem.
+	time.Sleep(40 * time.Millisecond)
+	close(release)
+
+	if err := <-saveDone; err != nil {
+		t.Fatalf("SaveLiveItem: %v", err)
+	}
+	if err := <-delDone; err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if _, ok, err := store.GetItem(initial.ItemKey); err != nil || ok {
+		t.Fatalf("expected item deleted without resurrection, got ok=%v err=%v", ok, err)
+	}
+	if _, err := os.Stat(dirA); !os.IsNotExist(err) {
+		t.Fatalf("expected dirA removed on disk, stat err=%v", err)
+	}
+	deletedMu.Lock()
+	defer deletedMu.Unlock()
+	if len(deletedCalls) != 1 || deletedCalls[0].key != initial.ItemKey || !deletedCalls[0].deleteFiles {
+		t.Fatalf("unexpected OnDeleted calls: %+v", deletedCalls)
+	}
+}

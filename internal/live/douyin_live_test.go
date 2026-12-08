@@ -280,6 +280,7 @@ func setupLiveTestHarness(t *testing.T, handler http.Handler) (*Manager, *librar
 	liveCfg.MaxConcurrentRecordings = 3
 	liveMgr := NewManager(lib, subMgr, client, liveCfg, nil, nil)
 	liveMgr.hlsPollInterval = 25 * time.Millisecond
+	liveMgr.diskCheckInterval = 50 * time.Millisecond
 	liveMgr.reconnectWait = 20 * time.Millisecond
 	liveMgr.freeBytesFunc = func(string) (uint64, error) { return 10 << 30, nil }
 	// Live checks are not spaced out in tests.

@@ -17,12 +17,13 @@ var convertPart = finalizeLivePart
 
 // partJob is a recorded part (fMP4 under ".part") to convert to its MP4.
 type partJob struct {
-	path        string // the .part file
+	path        string // the .part file (on itemDir or SSD staging dir)
 	partRel     string // "part-NNN.mp4"
 	pending     string // "part-NNN.mp4.part"
 	codec       string // the stream's codec; empty takes the converted file's
 	quality     int
 	qualityName string
+	staged      bool
 }
 
 func roundedLiveDurationSec(sec float64) int {
@@ -120,6 +121,9 @@ func (m *Manager) finishPart(sess *recordSession, job partJob) error {
 }
 
 func (m *Manager) finishPartWithGate(sess *recordSession, job partJob, serializeBg bool) error {
+	if job.staged {
+		defer m.unregisterStagedPart(job.path)
+	}
 	startWall := time.Now()
 	finishCtx, cancel := m.finishContext()
 	var summary download.MuxTrackSummary
@@ -209,6 +213,9 @@ func (m *Manager) finishPartWithGate(sess *recordSession, job partJob, serialize
 	}
 
 	_ = removeFileWithRetry(job.path)
+	if job.staged {
+		_ = os.Remove(filepath.Dir(job.path))
+	}
 	m.mu.Lock()
 	sess.unmarkPartOwnedLocked(job.pending)
 	m.mu.Unlock()

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,10 +54,25 @@ type OpenOptions struct {
 	DeferSwapRecovery bool
 }
 
+type dirLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// writeItemJSONHook is an optional test-only hook invoked right before
+// WriteJSONAtomic writes item.json on disk so concurrency tests can verify
+// that slow disk fsync in one itemDir never blocks other itemDirs or readers.
+var (
+	writeItemJSONHookMu sync.Mutex
+	writeItemJSONHook   func(itemJSONPath string)
+)
+
 // Store manages the local cache library (item.json files + SQLite index + unified feed).
 type Store struct {
 	rebuildMu              sync.Mutex
 	mu                     sync.RWMutex
+	dirLocksMu             sync.Mutex
+	dirLocks               map[string]*dirLockEntry
 	mutationSeq            uint64
 	db                     *sql.DB
 	cacheDir               string
@@ -67,6 +83,7 @@ type Store struct {
 	pendingDeletesDeferred bool
 	node                   *ItemNode
 	onSaved                []func(ItemMetadata)
+	onDeleted              []func(ItemMetadata, bool)
 	onRebuildWalk          func()
 	allowMovedFiles        bool
 	deferSwapRecovery      bool
@@ -319,104 +336,179 @@ func hasMediaSHA256(media []MediaFile) bool {
 	return false
 }
 
+func (s *Store) lockItemDir(itemDir string) func() {
+	key := pathKey(filepath.Clean(strings.TrimSpace(itemDir)))
+	if key == "" || key == "." {
+		return func() {}
+	}
+	s.dirLocksMu.Lock()
+	if s.dirLocks == nil {
+		s.dirLocks = make(map[string]*dirLockEntry)
+	}
+	entry, ok := s.dirLocks[key]
+	if !ok {
+		entry = &dirLockEntry{}
+		s.dirLocks[key] = entry
+	}
+	entry.refs++
+	s.dirLocksMu.Unlock()
+
+	entry.mu.Lock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			entry.mu.Unlock()
+			s.dirLocksMu.Lock()
+			entry.refs--
+			if entry.refs == 0 && s.dirLocks[key] == entry {
+				delete(s.dirLocks, key)
+			}
+			s.dirLocksMu.Unlock()
+		})
+	}
+}
+
+func (s *Store) lockItemDirs(dirs []string) func() {
+	if len(dirs) == 0 {
+		return func() {}
+	}
+	seen := make(map[string]struct{}, len(dirs))
+	keys := make([]string, 0, len(dirs))
+	byKey := make(map[string]string, len(dirs))
+	for _, d := range dirs {
+		clean := filepath.Clean(strings.TrimSpace(d))
+		k := pathKey(clean)
+		if k == "" || k == "." {
+			continue
+		}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		keys = append(keys, k)
+		byKey[k] = clean
+	}
+	sort.Strings(keys)
+	unlocks := make([]func(), 0, len(keys))
+	for _, k := range keys {
+		unlocks = append(unlocks, s.lockItemDir(byKey[k]))
+	}
+	return func() {
+		for i := len(unlocks) - 1; i >= 0; i-- {
+			unlocks[i]()
+		}
+	}
+}
+
+func (s *Store) isItemDirLocked(itemDir string) bool {
+	key := pathKey(filepath.Clean(strings.TrimSpace(itemDir)))
+	if key == "" || key == "." {
+		return false
+	}
+	s.dirLocksMu.Lock()
+	_, busy := s.dirLocks[key]
+	s.dirLocksMu.Unlock()
+	return busy
+}
+
 func (s *Store) saveItem(itemDir string, meta ItemMetadata, checkHash bool) (ItemMetadata, error) {
 	baseMeta := normalizeItemMetadataForSave(itemDir, meta)
 	origMedia := slices.Clone(baseMeta.Media)
 	needsHash := checkHash && hasMediaSHA256(origMedia)
 
+	// Acquire the per-itemDir lock strictly BEFORE s.mu so slow HDD verification,
+	// item.json read/ownership checks, and WriteJSONAtomic (f.Sync()) never hold
+	// global s.mu.Lock() or stall other recordings/UI queries.
+	unlockDir := s.lockItemDir(baseMeta.ItemDir)
+	defer unlockDir()
+
 	const maxAttempts = 2
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		var (
-			hashSnaps map[hashSnapKey]fileStatSnap
-			didHash   bool
-		)
-		if needsHash {
-			s.mu.RLock()
-			allowMoved := s.allowMovedFiles
-			s.mu.RUnlock()
-
-			if !allowMoved {
-				hashWork := baseMeta
-				hashWork.Media = slices.Clone(origMedia)
-				_, _, hashSnaps = verifyItemFilesWithSnaps(hashWork.ItemDir, &hashWork, true)
-				didHash = true
-			}
+		s.mu.RLock()
+		allowMoved := s.allowMovedFiles
+		var nodeCopy *ItemNode
+		if s.node != nil {
+			n := *s.node
+			nodeCopy = &n
 		}
+		s.mu.RUnlock()
 
-		s.mu.Lock()
 		work := baseMeta
 		work.Media = slices.Clone(origMedia)
 
-		if s.allowMovedFiles {
+		if allowMoved {
 			work.TotalBytes = sumItemBytesAllowMoved(work.ItemDir, &work)
 			if work.Status == "" {
 				work.Status = "complete"
 			}
 		} else if needsHash {
-			if !didHash {
-				// allowMovedFiles transitioned true -> false between RLock and Lock:
-				// unlock and run the unlocked hash pass instead of hashing under s.mu.
+			hashWork := work
+			hashWork.Media = slices.Clone(origMedia)
+			_, _, hashSnaps := verifyItemFilesWithSnaps(hashWork.ItemDir, &hashWork, true)
+
+			statMissing, statBytes, drifted := verifyItemFilesAgainstSnaps(work.ItemDir, &work, hashSnaps)
+			if drifted {
 				if attempt+1 < maxAttempts {
-					s.mu.Unlock()
 					continue
 				}
-				missing, totalBytes := verifyItemFiles(work.ItemDir, &work, false)
-				applyVerifiedStatus(&work, missing || true, totalBytes)
-			} else {
-				statMissing, statBytes, drifted := verifyItemFilesAgainstSnaps(work.ItemDir, &work, hashSnaps)
-				if drifted {
-					if attempt+1 < maxAttempts {
-						s.mu.Unlock()
-						continue
-					}
-					statMissing = true
-				}
-				applyVerifiedStatus(&work, statMissing, statBytes)
+				statMissing = true
 			}
+			applyVerifiedStatus(&work, statMissing, statBytes)
 		} else {
 			missing, totalBytes := verifyItemFiles(work.ItemDir, &work, false)
 			applyVerifiedStatus(&work, missing, totalBytes)
 		}
 
-		saved, err := s.commitSavedItemLocked(work)
+		if work.CachedBy == nil && nodeCopy != nil {
+			work.CachedBy = nodeCopy
+		}
+
+		if err := writeItemManifestToDisk(work); err != nil {
+			return ItemMetadata{}, err
+		}
+
+		s.mu.Lock()
+		if s.allowMovedFiles != allowMoved && attempt+1 < maxAttempts {
+			s.mu.Unlock()
+			continue
+		}
+		if err := s.upsertItemRowLocked(work); err != nil {
+			s.mu.Unlock()
+			return ItemMetadata{}, err
+		}
+		s.mutationSeq++
+		for _, fn := range s.onSaved {
+			fn(work)
+		}
 		s.mu.Unlock()
-		return saved, err
+		return work, nil
 	}
 
 	return ItemMetadata{}, fmt.Errorf("library: 保存条目校验重试超限")
 }
 
-func (s *Store) commitSavedItemLocked(meta ItemMetadata) (ItemMetadata, error) {
+func writeItemManifestToDisk(meta ItemMetadata) error {
 	itemJSONPath := filepath.Join(meta.ItemDir, "item.json")
 	if raw, err := os.ReadFile(itemJSONPath); err == nil {
 		previous, err := ParseItemMetadata(raw)
 		if err != nil || previous.ItemKey != meta.ItemKey {
-			return ItemMetadata{}, fmt.Errorf("library: 目标清单无法确认归属，原文件已保留")
+			return fmt.Errorf("library: 目标清单无法确认归属，原文件已保留")
 		}
 	} else if !os.IsNotExist(err) {
-		return ItemMetadata{}, err
-	}
-	if meta.CachedBy == nil && s.node != nil {
-		n := *s.node
-		meta.CachedBy = &n
+		return err
 	}
 	// The folder may have been emptied and removed by an upload (rclone
 	// move); the manifest is written into a new one (remote.md §6.1).
 	if err := os.MkdirAll(meta.ItemDir, 0o700); err != nil {
-		return ItemMetadata{}, err
+		return err
 	}
-	if err := storage.WriteJSONAtomic(itemJSONPath, meta, 0o600); err != nil {
-		return ItemMetadata{}, err
+	writeItemJSONHookMu.Lock()
+	hook := writeItemJSONHook
+	writeItemJSONHookMu.Unlock()
+	if hook != nil {
+		hook(itemJSONPath)
 	}
-
-	if err := s.upsertItemRowLocked(meta); err != nil {
-		return ItemMetadata{}, err
-	}
-	s.mutationSeq++
-	for _, fn := range s.onSaved {
-		fn(meta)
-	}
-	return meta, nil
+	return storage.WriteJSONAtomic(itemJSONPath, meta, 0o600)
 }
 
 // OnSaved registers fn to run after every manifest SaveItem (and recording
@@ -426,6 +518,18 @@ func (s *Store) OnSaved(fn func(ItemMetadata)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.onSaved = append(s.onSaved, fn)
+}
+
+// OnDeleted registers fn to run after an item deletion commits (with locks
+// released), receiving the deleted item metadata and whether disk files were
+// requested to be deleted.
+func (s *Store) OnDeleted(fn func(meta ItemMetadata, deleteFiles bool)) {
+	if fn == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onDeleted = append(s.onDeleted, fn)
 }
 
 func (s *Store) upsertItemRowLocked(meta ItemMetadata) error {

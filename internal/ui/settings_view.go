@@ -10,6 +10,7 @@ import (
 	"github.com/chialecode/trace/internal/credential"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/service"
+	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/subscription"
 	"github.com/egoist/mygo/ui"
@@ -42,6 +43,7 @@ var (
 	audioQualityChoices         = []settingChoice{{"best", "能拿到的最高（推荐）"}, {"192k", "192K"}}
 	subscriptionIntervalChoices = []settingChoice{{"30", "30 分钟"}, {"60", "1 小时"}, {"120", "2 小时"}, {"360", "6 小时"}}
 	liveIntervalChoices         = []settingChoice{{"1", "1 分钟"}, {"3", "3 分钟"}, {"5", "5 分钟"}, {"10", "10 分钟"}}
+	liveStagingModeChoices      = []settingChoice{{"auto", "自动（推荐）"}, {"on", "始终启用"}, {"off", "关闭"}}
 	closeActionChoices          = []settingChoice{{"tray", "最小化到托盘（推荐）"}, {"quit", "退出"}}
 	codecDescriptions           = map[string]string{
 		"avc":  "AVC (H.264)",
@@ -880,6 +882,23 @@ func (a *App) renderSubscriptionSettings(c *ui.Context) {
 			}
 		}
 		renderLiveCheckRules(c, a.DraftSettings.Live.PollIntervalSeconds)
+
+		ui.Box(c).FillWidth().Height(1).Background(ColorBorder)
+		stagingMode := strings.ToLower(strings.TrimSpace(a.DraftSettings.Live.StagingMode))
+		if stagingMode == "" {
+			stagingMode = settings.LiveStagingAuto
+		}
+		if settingChoiceRow(
+			c,
+			"直播录制固态暂存",
+			"自动识别机械硬盘、外接 USB 或网络盘，录制时先写入数据盘 SSD，收尾单趟流式转封装至目标盘（零双写）；空间不足自动回退。",
+			"选择直播录制暂存模式",
+			&stagingMode,
+			liveStagingModeChoices,
+		) {
+			a.DraftSettings.Live.StagingMode = stagingMode
+			a.saveSettings()
+		}
 	})
 }
 

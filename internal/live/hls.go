@@ -291,7 +291,9 @@ func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, url
 	partBase := filepath.Base(partPath)
 	_, _, _, cpInterval := m.hlsTimeouts()
 	queueMaxBytes, maxInFlight, syncFn := m.hlsPipelineConfig()
-	writer := newHLSPartWriter(m, sess, f, partBase, cpInterval, queueMaxBytes, syncFn)
+	diskCheckInterval := m.diskCheckIntervalDur()
+	partIsStaged := m.isTrackedStagedPart(partPath)
+	writer := newHLSPartWriter(m, sess, f, partBase, site.Bilibili, partIsStaged, cpInterval, diskCheckInterval, queueMaxBytes, syncFn)
 	var pipe *hlsSegPipeline
 
 	finishPartIO := func(abortPipe bool) (int64, error) {
@@ -300,10 +302,13 @@ func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, url
 			pipeErr = pipe.CloseAndWait(abortPipe)
 		}
 		wBytes, wErr := writer.CloseAndWait()
-		if pipeErr != nil {
+		if pipeErr != nil && !errors.Is(pipeErr, context.Canceled) {
 			return wBytes, pipeErr
 		}
-		return wBytes, wErr
+		if wErr != nil {
+			return wBytes, wErr
+		}
+		return wBytes, pipeErr
 	}
 
 	defer func() {
@@ -576,14 +581,18 @@ func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, url
 				return finishPartIO(true)
 			}
 		}
+		if firstSegValidated && writer.RolloverRequested() {
+			m.logEvent("INFO", "live hls rollover: site=%s room=%s part=%s reason=staging_low_space from_seq=%d",
+				liveLogSite(sess), liveLogRoom(sess), partBase, polledSeq)
+			wBytes, ioErr := finishPartIO(false)
+			if ioErr != nil && !errors.Is(ioErr, errSegmentRollover) {
+				return wBytes, ioErr
+			}
+			return wBytes, newSegmentRolloverError("staging_low_space")
+		}
 
 		pollWallStart := time.Now()
 		skipPollSleep := false
-
-		if err := m.checkDiskSpace(sess.itemDir, site.Bilibili); err != nil {
-			wBytes, _ := finishPartIO(true)
-			return wBytes, err
-		}
 
 		playlistTimeout, _, _, _ := m.hlsTimeouts()
 		reqTimeout := m.hlsProbeTimeoutForCandidate(playlistTimeout, !firstSegValidated && urlIdx+1 < len(urls))
@@ -695,6 +704,15 @@ func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, url
 			}
 			if skipped404Seq >= 0 && segment.seq <= skipped404Seq {
 				continue
+			}
+			if firstSegValidated && writer.RolloverRequested() {
+				m.logEvent("INFO", "live hls rollover: site=%s room=%s part=%s reason=staging_low_space from_seq=%d",
+					liveLogSite(sess), liveLogRoom(sess), partBase, polledSeq)
+				wBytes, ioErr := finishPartIO(false)
+				if ioErr != nil && !errors.Is(ioErr, errSegmentRollover) {
+					return wBytes, ioErr
+				}
+				return wBytes, newSegmentRolloverError("staging_low_space")
 			}
 			if firstSegValidated && (segment.discontinuity || (polledHasSeq && segment.seq-polledSeq > 4) || segment.mapURI != initURI) {
 				reason := "init_uri_changed"
@@ -830,6 +848,15 @@ func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, url
 			if pErr := pipe.Err(); pErr != nil {
 				return finishPartIO(true)
 			}
+		}
+		if firstSegValidated && writer.RolloverRequested() {
+			m.logEvent("INFO", "live hls rollover: site=%s room=%s part=%s reason=staging_low_space from_seq=%d",
+				liveLogSite(sess), liveLogRoom(sess), partBase, polledSeq)
+			wBytes, ioErr := finishPartIO(false)
+			if ioErr != nil && !errors.Is(ioErr, errSegmentRollover) {
+				return wBytes, ioErr
+			}
+			return wBytes, newSegmentRolloverError("staging_low_space")
 		}
 
 		now := m.now()

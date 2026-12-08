@@ -319,6 +319,11 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 	toUpsert := make([]scannedItem, 0, len(discovered))
 	for _, sc := range discovered {
 		k := sc.meta.ItemKey
+		if s.isItemDirLocked(sc.meta.ItemDir) {
+			// Skip items with an active saveItem/Delete holding their per-itemDir lock
+			// so RebuildIndex never overwrites or resurrects an in-flight disk commit.
+			continue
+		}
 		if mutatedDuringWalk {
 			if prev, wasInPrev := previous[k]; wasInPrev {
 				cur, stillInCur := current[k]
@@ -365,6 +370,9 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 	toDelete := make([]string, 0, len(stale))
 	for _, k := range stale {
 		prev := previous[k]
+		if s.isItemDirLocked(prev.itemDir) {
+			continue
+		}
 		if mutatedDuringWalk {
 			cur, stillInCur := current[k]
 			if !stillInCur || cur != prev {

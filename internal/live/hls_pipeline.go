@@ -4,9 +4,11 @@ import (
 	"context"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/chialecode/trace/internal/library"
+	"github.com/chialecode/trace/internal/site"
 )
 
 type hlsWriteItem struct {
@@ -26,13 +28,18 @@ type hlsWriteItem struct {
 // f.Write and f.Sync succeed), and coalesces multiple queued segments into a
 // single fsync + checkpoint pass when disk I/O is slow.
 type hlsPartWriter struct {
-	m          *Manager
-	sess       *recordSession
-	f          *os.File
-	partBase   string
-	cpInterval time.Duration
-	maxBytes   int64
-	syncFn     func(PartTarget) error
+	m                 *Manager
+	sess              *recordSession
+	f                 *os.File
+	partBase          string
+	siteID            site.ID
+	isStaged          bool
+	cpInterval        time.Duration
+	diskCheckInterval time.Duration
+	maxBytes          int64
+	syncFn            func(PartTarget) error
+
+	rolloverRequested atomic.Bool
 
 	mu         sync.Mutex
 	queue      []hlsWriteItem
@@ -53,25 +60,34 @@ func newHLSPartWriter(
 	sess *recordSession,
 	f *os.File,
 	partBase string,
+	siteID site.ID,
+	isStaged bool,
 	cpInterval time.Duration,
+	diskCheckInterval time.Duration,
 	maxBytes int64,
 	syncFn func(PartTarget) error,
 ) *hlsPartWriter {
 	if maxBytes <= 0 {
 		maxBytes = defaultHLSWriteQueueMaxBytes
 	}
+	if diskCheckInterval <= 0 {
+		diskCheckInterval = defaultDiskCheckInterval
+	}
 	w := &hlsPartWriter{
-		m:          m,
-		sess:       sess,
-		f:          f,
-		partBase:   partBase,
-		cpInterval: cpInterval,
-		maxBytes:   maxBytes,
-		syncFn:     syncFn,
-		wakeWriter: make(chan struct{}, 1),
-		wakeSender: make(chan struct{}, 1),
-		errCh:      make(chan struct{}),
-		doneCh:     make(chan struct{}),
+		m:                 m,
+		sess:              sess,
+		f:                 f,
+		partBase:          partBase,
+		siteID:            siteID,
+		isStaged:          isStaged,
+		cpInterval:        cpInterval,
+		diskCheckInterval: diskCheckInterval,
+		maxBytes:          maxBytes,
+		syncFn:            syncFn,
+		wakeWriter:        make(chan struct{}, 1),
+		wakeSender:        make(chan struct{}, 1),
+		errCh:             make(chan struct{}),
+		doneCh:            make(chan struct{}),
 	}
 	go w.run()
 	return w
@@ -102,6 +118,10 @@ func (w *hlsPartWriter) Err() error {
 	err := w.fatalErr
 	w.mu.Unlock()
 	return err
+}
+
+func (w *hlsPartWriter) RolloverRequested() bool {
+	return w.rolloverRequested.Load()
 }
 
 // Enqueue submits a validated fragment (and optional deferred init header) to the
@@ -167,11 +187,15 @@ func (w *hlsPartWriter) CloseAndWait() (int64, error) {
 func (w *hlsPartWriter) run() {
 	defer close(w.doneCh)
 
+	diskTicker := time.NewTicker(w.diskCheckInterval)
+	defer diskTicker.Stop()
+
 	var (
 		written           int64
 		syncedBytes       int64
 		checkpointedBytes int64
 		lastCheckpointAt  time.Time
+		lastDiskCheckAt   = w.m.now()
 		lastCPSeq         int64
 		lastCPHasSeq      bool
 		lastCPSeqAt       time.Time
@@ -179,6 +203,7 @@ func (w *hlsPartWriter) run() {
 		totalDur          float64
 		pendingForceCP    bool
 		writeFailed       bool
+		diskFatal         bool
 	)
 
 	syncFile := func() error {
@@ -219,6 +244,37 @@ func (w *hlsPartWriter) run() {
 		return nil
 	}
 
+	// runDiskCheck runs throttled destination and staging disk space checks inside
+	// the async writer goroutine so slow OS volume queries never stall M3U8 polling.
+	// Returns false only on fatal destination/hard-floor disk full; staging low-water
+	// sets rolloverRequested so the HLS loop drains in-flight segments cleanly with zero loss.
+	runDiskCheck := func() bool {
+		lastDiskCheckAt = w.m.now()
+		if err := w.m.checkDiskSpace(w.sess.itemDir, w.siteID); err != nil {
+			diskFatal = true
+			w.setFatal(err)
+			return false
+		}
+		if w.isStaged {
+			low, freeBytes := w.m.checkStagingLowWater()
+			if low {
+				if !w.rolloverRequested.Swap(true) {
+					w.m.logEvent("INFO", "live staging rollover: site=%s room=%s part=%s reason=staging_low_space",
+						liveLogSite(w.sess), liveLogRoom(w.sess), w.partBase)
+				}
+				w.m.mu.Lock()
+				minFree := w.m.minFreeBytes
+				w.m.mu.Unlock()
+				if minFree > 0 && freeBytes < minFree {
+					diskFatal = true
+					w.setFatal(&site.Error{Site: w.siteID, Kind: site.ErrKindStorage, Message: "暂存盘可用空间不足 1 GiB，已停止录制"})
+					return false
+				}
+			}
+		}
+		return true
+	}
+
 	for {
 		w.mu.Lock()
 		batch := w.queue
@@ -236,7 +292,16 @@ func (w *hlsPartWriter) run() {
 			if closed {
 				break
 			}
-			<-w.wakeWriter
+			select {
+			case <-w.wakeWriter:
+			case <-diskTicker.C:
+				if !runDiskCheck() {
+					break
+				}
+			}
+			if diskFatal {
+				break
+			}
 			continue
 		}
 
@@ -284,6 +349,12 @@ func (w *hlsPartWriter) run() {
 		}
 		if writeFailed {
 			break
+		}
+
+		if w.m.now().Sub(lastDiskCheckAt) >= w.diskCheckInterval {
+			if !runDiskCheck() {
+				break
+			}
 		}
 
 		// Coalesce fsync + checkpoint across the entire drained batch so a slow

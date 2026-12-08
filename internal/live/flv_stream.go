@@ -16,7 +16,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
 )
 
@@ -148,110 +147,84 @@ func (m *Manager) recordFLVPartWithTransport(
 	}
 
 	_, _, _, cpInterval := m.hlsTimeouts()
-	var checkpointedBytes int64
-	var syncedBytes int64
-	var lastCheckpointAt time.Time
-	var lastCPCodec string
-	var lastCPDur float64
-	var lastCPIncidents int
-	var lastCPSlow bool
-
-	syncFLVFile := func(bytesWritten int64) error {
-		m.mu.Lock()
-		syncFn := m.flvSyncFunc
-		m.mu.Unlock()
-		syncStart := time.Now()
-		var sErr error
-		if syncFn != nil {
-			sErr = syncFn(f)
-		} else {
-			sErr = f.Sync()
-		}
-		if sErr != nil {
-			return sErr
-		}
-		syncedBytes = bytesWritten
-		if dur := time.Since(syncStart); dur >= slowLiveIOThreshold {
-			m.logEvent("WARN", "live slow_io: op=flv_fsync site=%s room=%s part=%s bytes=%d dur_ms=%d",
-				liveLogSite(sess), liveLogRoom(sess), partBase, bytesWritten, dur.Milliseconds())
-		}
-		return nil
+	m.mu.Lock()
+	flvQueueMax := m.flvWriteQueueMaxBytes
+	flvSyncFn := m.flvSyncFunc
+	m.mu.Unlock()
+	if flvQueueMax <= 0 {
+		flvQueueMax = defaultFLVWriteQueueMaxBytes
 	}
+	diskCheckInterval := m.diskCheckIntervalDur()
+	partIsStaged := m.isTrackedStagedPart(partPath)
+	writer := newFLVPartWriter(m, sess, f, partPath, partBase, transport.Site, partIsStaged, cpInterval, diskCheckInterval, flvQueueMax, flvSyncFn)
 
-	flushFLVCheckpoint := func(bytesWritten int64, durSec float64, codec string) error {
-		if err := syncFLVFile(bytesWritten); err != nil {
-			return err
-		}
-		if err := m.saveCheckpoint(sess, func(meta *library.ItemMetadata) {
-			if codec != "" {
-				meta.Live.Codec = codec
+	partCtx, cancelPart := context.WithCancel(ctx)
+	watchStop := make(chan struct{})
+	watchDone := make(chan struct{})
+	connBody := (*connPtr).body
+	go func() {
+		defer close(watchDone)
+		select {
+		case <-writer.ErrCh():
+			cancelPart()
+			if connBody != nil {
+				_ = connBody.Close()
 			}
-			meta.Live.LastSequence = 0
-			meta.Live.HasSequence = false
-			meta.Live.PendingFile = partBase
-			meta.Live.PendingBytes = bytesWritten
-			meta.Live.PendingDuration = durSec
-		}); err != nil {
-			return err
-		}
-		checkpointedBytes = bytesWritten
-		lastCheckpointAt = m.now()
-		if codec != "" {
-			lastCPCodec = codec
-		}
-		return nil
-	}
-
-	defer func() {
-		if written > checkpointedBytes {
-			if cpErr := flushFLVCheckpoint(written, lastCPDur, lastCPCodec); cpErr != nil && result == nil {
-				result = cpErr
-			}
-		} else if written > syncedBytes {
-			if sErr := syncFLVFile(written); sErr != nil && result == nil {
-				result = sErr
-			}
-		}
-		if cErr := f.Close(); cErr != nil && result == nil {
-			result = cErr
+		case <-watchStop:
+		case <-partCtx.Done():
 		}
 	}()
 
-	var prevBytes int64
-	var prevDur float64
-	prevCheckAt := m.now()
-	cp, wErr := (*connPtr).remuxer.WritePart(ctx, f, func(cp FLVCheckpoint) error {
-		if err := m.checkDiskSpace(sess.itemDir, transport.Site); err != nil {
-			return err
+	finishWriter := func() (int64, error) {
+		cancelPart()
+		select {
+		case <-watchStop:
+		default:
+			close(watchStop)
 		}
+		<-watchDone
+		return writer.CloseAndWait()
+	}
+
+	defer func() {
+		wBytes, ioErr := finishWriter()
+		if wBytes > written {
+			written = wBytes
+		}
+		if result == nil && ioErr != nil {
+			result = ioErr
+		}
+	}()
+
+	remuxer := (*connPtr).remuxer
+	remuxer.SetRolloverCheck(writer.RolloverRequested)
+	defer remuxer.SetRolloverCheck(nil)
+
+	var (
+		prevBytes       int64
+		prevDur         float64
+		lastCPCodec     string
+		lastCPIncidents int
+		lastCPSlow      bool
+		prevCheckAt     = m.now()
+	)
+	_, wErr := remuxer.WritePart(partCtx, writer, func(cp FLVCheckpoint) error {
 		checkNow := m.now()
 		delta := cp.BytesWritten - prevBytes
 		deltaDur := cp.DurationSec - prevDur
 		if delta > 0 {
 			m.observeFLVTransferSpeed(sess, prevCheckAt, checkNow, delta, deltaDur, partBase)
 			prevBytes = cp.BytesWritten
-			written = cp.BytesWritten
-			m.addSessionBytes(sess, delta)
 		}
 		if cp.DurationSec > prevDur {
 			prevDur = cp.DurationSec
 		}
-		sess.segmentDuration = cp.DurationSec
-		lastCPDur = cp.DurationSec
 		m.mu.Lock()
-		firstMedia := !sess.wroteMedia
-		sess.wroteMedia = true
-		sess.selectionWroteMedia = true
-		if cp.DurationSec > sess.lastPartDurationSec {
-			sess.lastPartDurationSec = cp.DurationSec
-		}
+		firstMedia := !sess.wroteMedia && prevBytes == delta
 		// Keep HTTP-FLV GOP chunk numbering isolated from HLS MEDIA-SEQUENCE tracking.
 		sess.lastSequence = 0
 		sess.hasSequence = false
 		sess.lastSequenceAt = time.Time{}
-		if cp.Codec != "" {
-			sess.codec = cp.Codec
-		}
 		incCount := len(sess.incidents)
 		slowActive := sess.slow.activeIdx >= 0
 		if slowActive {
@@ -262,38 +235,30 @@ func (m *Manager) recordFLVPartWithTransport(
 			m.noteSessionHealthyHost(sess, (*connPtr).sourceURL)
 		}
 
-		m.commitSessionPart(sess, cp.BytesWritten, cp.DurationSec)
 		codecChanged := cp.Codec != "" && cp.Codec != lastCPCodec
 		incidentChanged := incCount != lastCPIncidents || slowActive != lastCPSlow
-		shouldCheckpoint := checkpointedBytes == 0 || codecChanged || incidentChanged || cpInterval <= 0 || m.now().Sub(lastCheckpointAt) >= cpInterval
-		if shouldCheckpoint {
-			if err := flushFLVCheckpoint(cp.BytesWritten, cp.DurationSec, cp.Codec); err != nil {
-				return err
-			}
-			lastCPIncidents = incCount
-			lastCPSlow = slowActive
-		} else if cp.Codec != "" {
+		forceCP := codecChanged || incidentChanged
+		if err := writer.EnqueueCheckpoint(partCtx, cp.DurationSec, cp.Codec, forceCP); err != nil {
+			return err
+		}
+		if cp.Codec != "" {
 			lastCPCodec = cp.Codec
 		}
-		// Advance prevCheckAt after fsync and checkpoint persistence so local disk
-		// or manifest I/O wait is never charged against the next chunk's network speed.
+		if forceCP {
+			lastCPIncidents = incCount
+			lastCPSlow = slowActive
+		}
 		prevCheckAt = m.now()
 		return nil
 	})
-	if cp.BytesWritten > written {
-		m.addSessionBytes(sess, cp.BytesWritten-written)
-		written = cp.BytesWritten
+	wBytes, ioErr := finishWriter()
+	written = wBytes
+	if ioErr != nil && (wErr == nil || errors.Is(wErr, context.Canceled)) {
+		wErr = ioErr
 	}
-	if cp.DurationSec > lastCPDur {
-		lastCPDur = cp.DurationSec
-	}
-	m.mu.Lock()
-	if lastCPDur > sess.lastPartDurationSec {
-		sess.lastPartDurationSec = lastCPDur
-	}
-	m.mu.Unlock()
-	if cp.Codec != "" {
-		lastCPCodec = cp.Codec
+	if errors.Is(wErr, errSegmentRollover) {
+		m.logEvent("INFO", "live flv rollover: site=%s room=%s part=%s reason=%s",
+			liveLogSite(sess), liveLogRoom(sess), partBase, segmentRolloverReason(wErr))
 	}
 	if wErr != nil && !errors.Is(wErr, errSegmentRollover) && ctx.Err() == nil && liveStopReason(wErr) == "" {
 		if *connPtr != nil && (*connPtr).sourceURL != "" {

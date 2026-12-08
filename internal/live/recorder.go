@@ -17,6 +17,38 @@ import (
 	"github.com/chialecode/trace/internal/site"
 )
 
+// segmentRolloverError wraps errSegmentRollover with a sanitized reason tag
+// (e.g. ts_jump, codec_cfg, late_audio, seq_end, staging_low_space).
+type segmentRolloverError struct {
+	reason string
+}
+
+func (e *segmentRolloverError) Error() string {
+	if e == nil || e.reason == "" {
+		return errSegmentRollover.Error()
+	}
+	return errSegmentRollover.Error() + " (" + e.reason + ")"
+}
+
+func (e *segmentRolloverError) Unwrap() error {
+	return errSegmentRollover
+}
+
+func newSegmentRolloverError(reason string) error {
+	if reason == "" {
+		return errSegmentRollover
+	}
+	return &segmentRolloverError{reason: reason}
+}
+
+func segmentRolloverReason(err error) string {
+	var re *segmentRolloverError
+	if errors.As(err, &re) && re.reason != "" {
+		return re.reason
+	}
+	return "unknown"
+}
+
 type partStreamMeta struct {
 	codec       string
 	quality     int
@@ -306,12 +338,18 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 
 		partRel := fmt.Sprintf("part-%03d.mp4", sess.nextPart)
 		pending := partRel + ".part"
-		path, err := library.ResolveItemPath(sess.itemDir, pending)
+		itemPartPath, err := library.ResolveItemPath(sess.itemDir, pending)
 		if err != nil {
 			m.setSessionStop(sess, "storage", err)
 			break
 		}
-		for _, candidate := range []string{path, strings.TrimSuffix(path, ".part")} {
+		itemFinalPath := strings.TrimSuffix(itemPartPath, ".part")
+		stagedPath := m.stagingPartPath(sess.itemMeta.ItemKey, pending)
+		candidates := []string{itemPartPath, itemFinalPath}
+		if stagedPath != "" {
+			candidates = append(candidates, stagedPath)
+		}
+		for _, candidate := range candidates {
 			if _, statErr := os.Lstat(candidate); statErr == nil {
 				err = &site.Error{Site: driver.siteID, Kind: site.ErrKindStorage, Message: "录像目标已存在且未登记，原文件已保留"}
 				break
@@ -323,6 +361,10 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 		if err != nil {
 			m.setSessionStop(sess, "storage", err)
 			break
+		}
+		path, isStaged, destVolKey := m.choosePartPath(sess, itemPartPath, stagedPath)
+		if isStaged {
+			m.registerStagedPart(path, sess.itemDir, destVolKey)
 		}
 
 		pm := driver.currentMeta()
@@ -338,6 +380,12 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 		driver.updateStateMeta(pm)
 		m.mu.Unlock()
 		if err := m.saveSession(sess); err != nil {
+			if isStaged {
+				m.unregisterStagedPart(path)
+			}
+			m.mu.Lock()
+			sess.unmarkPartOwnedLocked(pending)
+			m.mu.Unlock()
 			m.setSessionStop(sess, "storage", err)
 			break
 		}
@@ -394,6 +442,7 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 				codec:       actualCodec,
 				quality:     pm.quality,
 				qualityName: pm.qualityName,
+				staged:      isStaged,
 			}
 			if willContinue {
 				// Convert in the background across both rollovers and disconnects so
@@ -414,6 +463,9 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 					partBytes = fi.Size()
 				}
 				if deferRestart {
+					if isStaged {
+						m.unregisterStagedPart(path)
+					}
 					m.logEvent("INFO", "live finalize deferred: site=%s room=%s part=%s bytes=%d reason=restart",
 						liveLogSite(sess), liveLogRoom(sess), pending, partBytes)
 					sess.nextPart++
@@ -421,6 +473,9 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 					break
 				}
 				if stoppingExit && finCanceled {
+					if isStaged {
+						m.unregisterStagedPart(path)
+					}
 					m.logEvent("WARN", "live finalize deferred: site=%s room=%s part=%s bytes=%d reason=app_closed_deadline",
 						liveLogSite(sess), liveLogRoom(sess), pending, partBytes)
 					sess.nextPart++
@@ -428,6 +483,9 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 					break
 				}
 				if stoppingExit && deferThreshold > 0 && partBytes > deferThreshold {
+					if isStaged {
+						m.unregisterStagedPart(path)
+					}
 					m.logEvent("INFO", "live finalize deferred: site=%s room=%s part=%s bytes=%d reason=oversized_exit",
 						liveLogSite(sess), liveLogRoom(sess), pending, partBytes)
 					sess.nextPart++
@@ -447,6 +505,10 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 			reconnectAttempt = 0
 		} else {
 			_ = removeFileWithRetry(path)
+			if isStaged {
+				m.unregisterStagedPart(path)
+				_ = os.Remove(filepath.Dir(path))
+			}
 			m.mu.Lock()
 			sess.itemMeta.PendingParts = removePending(sess.itemMeta.PendingParts, pending)
 			sess.unmarkPartOwnedLocked(pending)
@@ -786,7 +848,12 @@ func (m *Manager) checkDiskSpace(dir string, siteID site.ID) error {
 	if err != nil {
 		return err
 	}
-	if free < minFree {
+	reserved := m.stagedBytesForDir(dir)
+	var effectiveFree uint64
+	if free > reserved {
+		effectiveFree = free - reserved
+	}
+	if effectiveFree < minFree {
 		return &site.Error{Site: siteID, Kind: site.ErrKindStorage, Message: "磁盘空间不足 1 GiB，已停止录制"}
 	}
 	return nil

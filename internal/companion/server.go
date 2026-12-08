@@ -55,6 +55,7 @@ type Server struct {
 	logf             func(format string, args ...any)
 	onFeedSeen       func()
 	pollMaxWait      time.Duration
+	liveStagingRoot  string
 }
 
 // ServerOptions configures a companion HTTP API server.
@@ -76,6 +77,7 @@ type ServerOptions struct {
 	Logf             func(format string, args ...any)
 	OnFeedSeen       func()
 	PollMaxWait      time.Duration
+	LiveStagingRoot  string
 }
 
 // NewServer constructs the companion HTTP handler.
@@ -130,6 +132,7 @@ func NewServer(opt ServerOptions) *Server {
 		logf:             opt.Logf,
 		onFeedSeen:       opt.OnFeedSeen,
 		pollMaxWait:      opt.PollMaxWait,
+		liveStagingRoot:  strings.TrimSpace(opt.LiveStagingRoot),
 	}
 }
 
