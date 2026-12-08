@@ -1117,10 +1117,12 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"退避状态：douyin",
 				"探测恢复退避：douyin",
 				"跳转站点请求策略",
+				"选择直播录制暂存模式",
 			},
 			RequiredTexts: []string{
 				"检查间隔",
 				"已开启定时检查：",
+				"直播录制固态暂存",
 			},
 			ForbiddenLabels: []string{
 				"开关定时订阅",

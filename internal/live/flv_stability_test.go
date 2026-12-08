@@ -182,6 +182,13 @@ func TestFLVFsyncThrottledAndExcludedFromSlowDetection(t *testing.T) {
 	t.Run("RecordFLVPartThrottlesFsyncAndExcludesSyncLatency", func(t *testing.T) {
 		// 10s of AVC video (~10 GOP fragments) with cpInterval=5s.
 		flvBytes := buildSyntheticFLVBytes(t, "avc", 300)
+		var (
+			streamWrote   = make(chan struct{})
+			streamOnce    sync.Once
+			syncEntered   = make(chan struct{})
+			syncEnterOnce sync.Once
+			releaseSync   = make(chan struct{})
+		)
 		mgr, lib, base := regressionRecorder(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != "/live.flv" {
 				http.NotFound(w, r)
@@ -190,6 +197,7 @@ func TestFLVFsyncThrottledAndExcludedFromSlowDetection(t *testing.T) {
 			w.Header().Set("Content-Type", "video/x-flv")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(flvBytes)
+			streamOnce.Do(func() { close(streamWrote) })
 		}))
 
 		clock := newFakeAdvanceClock(time.Date(2026, 12, 3, 1, 0, 0, 0, time.UTC))
@@ -210,11 +218,34 @@ func TestFLVFsyncThrottledAndExcludedFromSlowDetection(t *testing.T) {
 		var syncCalls atomic.Int32
 		mgr.flvSyncFunc = func(target PartTarget) error {
 			syncCalls.Add(1)
-			// Simulate 40s blocking fsync stall on injected clock + real >5ms pause for slow_io log.
-			clock.Advance(40 * time.Second)
+			syncEnterOnce.Do(func() {
+				close(syncEntered)
+				// Stay blocked until the FLV TCP loop has consumed the entire stream,
+				// proving slow HDD fsync is decoupled from HTTP-FLV ingestion.
+				select {
+				case <-releaseSync:
+				case <-time.After(3 * time.Second):
+				}
+			})
+			// Real >5ms pause for slow_io: op=flv_fsync telemetry.
 			time.Sleep(10 * time.Millisecond)
 			return target.Sync()
 		}
+
+		// Release the blocked fsync once both fsync started and the server finished sending all 10 GOPs.
+		go func() {
+			select {
+			case <-syncEntered:
+			case <-time.After(3 * time.Second):
+				close(releaseSync)
+				return
+			}
+			select {
+			case <-streamWrote:
+			case <-time.After(3 * time.Second):
+			}
+			close(releaseSync)
+		}()
 
 		sess := regressionLiveSession(t, lib)
 		spec := site.BilibiliLiveTransport(true)
@@ -230,8 +261,7 @@ func TestFLVFsyncThrottledAndExcludedFromSlowDetection(t *testing.T) {
 		if err != nil || written <= 0 {
 			t.Fatalf("recordFLVPartWithTransport: written=%d err=%v", written, err)
 		}
-		// Because each fsync advances clock by 40s (> 5s cpInterval), verify sync happened,
-		// logged slow_io: op=flv_fsync, and never triggered any false slow incident!
+		// Verify sync happened, logged slow_io: op=flv_fsync, and never triggered any false slow incident!
 		if got := syncCalls.Load(); got == 0 {
 			t.Fatal("expected at least 1 throttled fsync call")
 		}

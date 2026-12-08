@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -657,17 +658,13 @@ func collectRegisteredAndUserFiles(meta ItemMetadata) (registeredAbs []string, u
 
 // Delete executes PlanDelete: removes only registered files and empty directories, never recursive RemoveAll (INV-09).
 func (s *Store) Delete(itemKey string) (DeletePlan, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.deleteBatchWithPlanLocked([]string{itemKey}, true)
+	return s.deleteBatchWithPlan([]string{itemKey}, true)
 }
 
 // DeleteItem removes an item from the index and optionally deletes its registered files from disk (INV-09).
 // It NEVER calls os.RemoveAll on the item directory; user-placed files are strictly preserved.
 func (s *Store) DeleteItem(itemKey string, deleteFiles bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err := s.deleteBatchWithPlanLocked([]string{itemKey}, deleteFiles)
+	_, err := s.deleteBatchWithPlan([]string{itemKey}, deleteFiles)
 	return err
 }
 
@@ -675,17 +672,120 @@ func (s *Store) DeleteItem(itemKey string, deleteFiles bool) error {
 // optionally deletes their registered files from disk (FR-LIB-003, INV-09, DEC-083).
 // It NEVER calls os.RemoveAll on any directory; non-TRACE user files are strictly preserved.
 func (s *Store) DeleteBatch(itemKeys []string, deleteFiles bool) (DeletePlan, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.deleteBatchWithPlanLocked(itemKeys, deleteFiles)
+	return s.deleteBatchWithPlan(itemKeys, deleteFiles)
 }
 
-func (s *Store) deleteBatchWithPlanLocked(itemKeys []string, deleteFiles bool) (DeletePlan, error) {
-	plan, itemsToDelete, err := s.planDeleteBatchLocked(itemKeys)
+func collectUniqueItemDirs(items []ItemMetadata) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(items))
+	dirs := make([]string, 0, len(items))
+	for _, m := range items {
+		if m.ItemDir == "" {
+			continue
+		}
+		clean := filepath.Clean(m.ItemDir)
+		k := pathKey(clean)
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		dirs = append(dirs, clean)
+	}
+	return dirs
+}
+
+func dirKeySetContainsAll(superset, subset []string) bool {
+	if len(subset) == 0 {
+		return true
+	}
+	have := make(map[string]struct{}, len(superset))
+	for _, d := range superset {
+		have[pathKey(d)] = struct{}{}
+	}
+	for _, d := range subset {
+		if _, ok := have[pathKey(d)]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func mergeDirLists(a, b []string) []string {
+	out := make([]string, 0, len(a)+len(b))
+	seen := make(map[string]struct{}, len(a)+len(b))
+	for _, d := range a {
+		k := pathKey(d)
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			out = append(out, d)
+		}
+	}
+	for _, d := range b {
+		k := pathKey(d)
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func (s *Store) deleteBatchWithPlan(itemKeys []string, deleteFiles bool) (DeletePlan, error) {
+	// Acquire per-itemDir locks in sorted order strictly BEFORE s.mu.Lock() so
+	// Delete never races with an in-flight saveItem writing item.json on disk.
+	var (
+		resPlan      DeletePlan
+		deletedItems []ItemMetadata
+		callbacks    []func(ItemMetadata, bool)
+		committed    bool
+		delErr       error
+		lockedDirs   []string
+	)
+	s.mu.RLock()
+	_, previewItems, err := s.planDeleteBatchLocked(itemKeys)
+	s.mu.RUnlock()
 	if err != nil {
 		return DeletePlan{}, err
 	}
+	lockedDirs = collectUniqueItemDirs(previewItems)
 
+	for {
+		unlockDirs := s.lockItemDirs(lockedDirs)
+
+		s.mu.Lock()
+		plan, itemsToDelete, err := s.planDeleteBatchLocked(itemKeys)
+		if err != nil {
+			s.mu.Unlock()
+			unlockDirs()
+			return DeletePlan{}, err
+		}
+		actualDirs := collectUniqueItemDirs(itemsToDelete)
+		if !dirKeySetContainsAll(lockedDirs, actualDirs) {
+			lockedDirs = mergeDirLists(lockedDirs, actualDirs)
+			s.mu.Unlock()
+			unlockDirs()
+			continue
+		}
+		resPlan, committed, delErr = s.executeDeleteBatchLocked(plan, itemsToDelete, deleteFiles)
+		deletedItems = itemsToDelete
+		callbacks = slices.Clone(s.onDeleted)
+		s.mu.Unlock()
+		unlockDirs()
+		break
+	}
+	if committed && len(callbacks) > 0 && len(deletedItems) > 0 {
+		for _, m := range deletedItems {
+			for _, fn := range callbacks {
+				fn(m, deleteFiles)
+			}
+		}
+	}
+	return resPlan, delErr
+}
+
+func (s *Store) executeDeleteBatchLocked(plan DeletePlan, itemsToDelete []ItemMetadata, deleteFiles bool) (DeletePlan, bool, error) {
 	var itemDirs []string
 	seenDirs := make(map[string]bool, len(itemsToDelete))
 	for _, m := range itemsToDelete {
@@ -702,7 +802,7 @@ func (s *Store) deleteBatchWithPlanLocked(itemKeys []string, deleteFiles bool) (
 	if deleteFiles && len(plan.RegisteredFiles) > 0 {
 		pending, err := s.readPendingDeletesLocked()
 		if err != nil {
-			return DeletePlan{}, err
+			return DeletePlan{}, false, err
 		}
 		for _, m := range itemsToDelete {
 			regFiles, _ := collectRegisteredAndUserFiles(m)
@@ -713,29 +813,29 @@ func (s *Store) deleteBatchWithPlanLocked(itemKeys []string, deleteFiles bool) (
 			})
 		}
 		if err := s.writePendingDeletesLocked(pending); err != nil {
-			return DeletePlan{}, err
+			return DeletePlan{}, false, err
 		}
 	}
 
 	// 2. Remove from index and references.
 	tx, err := s.db.Begin()
 	if err != nil {
-		return DeletePlan{}, err
+		return DeletePlan{}, false, err
 	}
 	defer tx.Rollback()
 	for _, k := range plan.ItemKeys {
 		if _, err := tx.Exec(`DELETE FROM library_items WHERE item_key = ?`, k); err != nil {
-			return DeletePlan{}, err
+			return DeletePlan{}, false, err
 		}
 		if _, err := tx.Exec(`DELETE FROM item_refs WHERE from_key = ? OR to_key = ?`, k, k); err != nil {
-			return DeletePlan{}, err
+			return DeletePlan{}, false, err
 		}
 		if _, err := tx.Exec(`UPDATE feed_items SET cached = 0, cache_status = '', item_key = '' WHERE item_key = ?`, k); err != nil {
-			return DeletePlan{}, err
+			return DeletePlan{}, false, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return DeletePlan{}, err
+		return DeletePlan{}, false, err
 	}
 	s.mutationSeq++
 
@@ -758,7 +858,7 @@ func (s *Store) deleteBatchWithPlanLocked(itemKeys []string, deleteFiles bool) (
 			// Clear completed keys from pending-deletes.json.
 			pending, err := s.readPendingDeletesLocked()
 			if err != nil {
-				return plan, err
+				return plan, true, err
 			}
 			doneSet := make(map[string]bool, len(plan.ItemKeys))
 			for _, k := range plan.ItemKeys {
@@ -771,15 +871,15 @@ func (s *Store) deleteBatchWithPlanLocked(itemKeys []string, deleteFiles bool) (
 				}
 			}
 			if err := s.writePendingDeletesLocked(rem); err != nil {
-				return plan, err
+				return plan, true, err
 			}
 		}
 		if !allRemoved {
-			return plan, errors.Join(removeErrors...)
+			return plan, true, errors.Join(removeErrors...)
 		}
 	}
 
-	return plan, nil
+	return plan, true, nil
 }
 
 // removeEmptyDirsBottomUp removes empty subdirectories (such as images/) and the item directory itself

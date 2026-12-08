@@ -158,7 +158,48 @@ func isKnownInitBox(boxType string) bool {
 	}
 }
 
-func safeLivePartPath(info service.LiveRecordingPreviewInfo) (string, bool) {
+func (s *Server) effectiveLiveStagingRoot() string {
+	if dir := strings.TrimSpace(s.liveStagingRoot); dir != "" {
+		return dir
+	}
+	if s.backend != nil {
+		if dataDir := strings.TrimSpace(s.backend.Locations().DataDir); dataDir != "" {
+			return filepath.Join(dataDir, "cache", "live-staging")
+		}
+	}
+	return ""
+}
+
+func pathWithinLiveRoot(root, cleanPart string) bool {
+	root = strings.TrimSpace(root)
+	if root == "" {
+		return false
+	}
+	cleanRoot := filepath.Clean(root)
+	rel, err := filepath.Rel(cleanRoot, cleanPart)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	// If the candidate exists on disk, ensure neither it nor any parent component
+	// escapes cleanRoot via symlinks/junctions.
+	if fi, err := os.Lstat(cleanPart); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+			return false
+		}
+		evalRoot, rErr := filepath.EvalSymlinks(cleanRoot)
+		evalPart, pErr := filepath.EvalSymlinks(cleanPart)
+		if rErr != nil || pErr != nil {
+			return false
+		}
+		evalRel, relErr := filepath.Rel(evalRoot, evalPart)
+		if relErr != nil || evalRel == "." || evalRel == ".." || strings.HasPrefix(evalRel, ".."+string(filepath.Separator)) || filepath.IsAbs(evalRel) {
+			return false
+		}
+	}
+	return true
+}
+
+func safeLivePartPath(info service.LiveRecordingPreviewInfo, stagingRoot string) (string, bool) {
 	partPath := strings.TrimSpace(info.PartPath)
 	if partPath == "" {
 		return "", false
@@ -167,14 +208,15 @@ func safeLivePartPath(info service.LiveRecordingPreviewInfo) (string, bool) {
 	if !strings.HasSuffix(strings.ToLower(cleanPart), ".part") {
 		return "", false
 	}
-	if dir := strings.TrimSpace(info.ItemDir); dir != "" {
-		cleanDir := filepath.Clean(dir)
-		rel, err := filepath.Rel(cleanDir, cleanPart)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-			return "", false
-		}
+	itemDir := strings.TrimSpace(info.ItemDir)
+	stagingDir := strings.TrimSpace(stagingRoot)
+	if itemDir == "" && stagingDir == "" {
+		return "", false
 	}
-	return cleanPart, true
+	if pathWithinLiveRoot(itemDir, cleanPart) || pathWithinLiveRoot(stagingDir, cleanPart) {
+		return cleanPart, true
+	}
+	return "", false
 }
 
 func safeLiveDiskLimit(f *os.File, info service.LiveRecordingPreviewInfo) (int64, error) {
@@ -217,7 +259,7 @@ func (s *Server) lookupLivePreview(w http.ResponseWriter, r *http.Request, recKe
 			return service.LiveRecordingPreviewInfo{}, "", false
 		}
 	}
-	partPath, pathOK := safeLivePartPath(info)
+	partPath, pathOK := safeLivePartPath(info, s.effectiveLiveStagingRoot())
 	if !info.PartReady || !pathOK {
 		w.Header().Set("Retry-After", "1")
 		writeError(w, http.StatusServiceUnavailable, companionapi.CodeUnavailable, firstNonEmpty(info.PreviewReason, "等待首个直播分片写入"), nil)

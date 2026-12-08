@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -211,6 +212,7 @@ func NewManager(opt ManagerOptions) (*Manager, error) {
 		Logf:             opt.Logf,
 		OnFeedSeen:       notify,
 		PollMaxWait:      opt.PollMaxWait,
+		LiveStagingRoot:  filepath.Join(opt.DataDir, "cache", "live-staging"),
 	})
 	return m, nil
 }

@@ -314,13 +314,16 @@ func NewBackend(opts Options) (*Backend, error) {
 	var (
 		prunedExtraRoots   int
 		pruneExtraRootsErr error
+		libraryHealthy     = true
 	)
 	if needsRebuild {
 		rep, rebuildErr := libStore.RebuildIndex()
 		if len(rep.CorruptBackedUp) > 0 {
 			corruptBackups = append(corruptBackups, rep.CorruptBackedUp...)
 		}
-		if rebuildErr == nil {
+		if rebuildErr != nil {
+			libraryHealthy = false
+		} else {
 			prunedExtraRoots, pruneExtraRootsErr = libStore.PruneEmptyMigratedExtraRoots()
 		}
 	} else {
@@ -654,6 +657,15 @@ func NewBackend(opts Options) (*Backend, error) {
 			b.writeLogLine("INFO", msg)
 		}
 	})
+	if loc.DataDir != "" {
+		liveMgr.SetStagingRoot(live.LiveStagingRoot(loc.DataDir))
+		liveMgr.SetStagingSweepAllowed(libraryHealthy)
+		libStore.OnDeleted(func(meta library.ItemMetadata, deleteFiles bool) {
+			if deleteFiles && meta.Kind == "live" {
+				liveMgr.CleanupStagingForItem(meta.ItemKey)
+			}
+		})
+	}
 	b.live = liveMgr
 
 	biliClient.SetAccountReplacingHandler(func() {

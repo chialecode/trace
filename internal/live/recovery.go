@@ -247,7 +247,7 @@ func (m *Manager) recoverSingleLiveItem(ctx context.Context, meta library.ItemMe
 		if !strings.HasPrefix(rel, "part-") || !strings.HasSuffix(rel, ".mp4.part") {
 			continue
 		}
-		partPath, err := library.ResolveItemPath(meta.ItemDir, rel)
+		itemPartPath, err := library.ResolveItemPath(meta.ItemDir, rel)
 		if err != nil {
 			continue
 		}
@@ -257,13 +257,36 @@ func (m *Manager) recoverSingleLiveItem(ctx context.Context, meta library.ItemMe
 			continue
 		}
 
+		// Resolve rel by checking the deterministic SSD staging path first, then itemDir.
+		stagedPartPath := m.stagingPartPath(meta.ItemKey, rel)
+		partPath := itemPartPath
+		isStagedPart := false
+		var partInfo os.FileInfo
+		var partStatErr error
+		if stagedPartPath != "" {
+			if stInfo, stErr := os.Stat(stagedPartPath); stErr == nil {
+				partPath = stagedPartPath
+				partInfo = stInfo
+				partStatErr = nil
+				isStagedPart = true
+			} else {
+				partInfo, partStatErr = os.Stat(itemPartPath)
+			}
+		} else {
+			partInfo, partStatErr = os.Stat(itemPartPath)
+		}
+
 		// If a live session is active in the same directory, skip both the part it
-		// is actively writing AND any part owned by that session (including parts
-		// queued in finishPartAsync), while still recovering pre-existing orphan
-		// parts and merging them cleanly via commitRecoveredPart.
+		// is actively writing (in itemDir or SSD staging) AND any part owned by that
+		// session (including parts queued in finishPartAsync), while still recovering
+		// pre-existing orphan parts and merging them cleanly via commitRecoveredPart.
 		if active := m.activeSessionForDir(meta.ItemDir); active != nil {
 			m.mu.Lock()
-			isOwned := active.isPartOwnedLocked(rel) || cleanLiveDirKey(active.activePartPath) == cleanLiveDirKey(partPath)
+			activeKey := cleanLiveDirKey(active.activePartPath)
+			isOwned := active.isPartOwnedLocked(rel) ||
+				activeKey == cleanLiveDirKey(partPath) ||
+				activeKey == cleanLiveDirKey(itemPartPath) ||
+				(stagedPartPath != "" && activeKey == cleanLiveDirKey(stagedPartPath))
 			stillRecoverable := slices.Contains(collectRecoverablePendingParts(active.itemMeta), rel)
 			m.mu.Unlock()
 			if isOwned || !stillRecoverable {
@@ -277,7 +300,6 @@ func (m *Manager) recoverSingleLiveItem(ctx context.Context, meta library.ItemMe
 			}
 		}
 
-		partInfo, partStatErr := os.Stat(partPath)
 		_, finalStatErr := os.Stat(finalPath)
 		noPositiveCheckpoint := meta.Live == nil || meta.Live.PendingFile != rel || meta.Live.PendingBytes == 0
 		pendingEmpty := (os.IsNotExist(partStatErr) || (partStatErr == nil && partInfo.Size() == 0)) &&
@@ -302,6 +324,9 @@ func (m *Manager) recoverSingleLiveItem(ctx context.Context, meta library.ItemMe
 			if savedOK {
 				if partStatErr == nil {
 					_ = removeFileWithRetry(partPath)
+					if isStagedPart {
+						_ = os.Remove(filepath.Dir(partPath))
+					}
 				}
 				if discardedInitOnly {
 					m.logEvent("INFO", "live recover discarded_empty: site=%s room=%s part=%s bytes=%d",
@@ -331,12 +356,12 @@ func (m *Manager) recoverSingleLiveItem(ctx context.Context, meta library.ItemMe
 					summary, convErr = download.InspectMP4FileContext(finishCtx, finalPath)
 					if convErr == nil && !finalizedLivePart(summary) {
 						// The final name holds the unconverted fragments (for example a
-						// ".part" renamed by hand): convert it instead of accepting it.
-						if convErr = os.Rename(finalPath, partPath); convErr == nil {
-							if summary, convErr = convertPart(finishCtx, partPath, finalPath); convErr == nil {
-								_ = removeFileWithRetry(partPath)
+						// ".part" renamed by hand): keep rename strictly same-volume in itemDir.
+						if convErr = os.Rename(finalPath, itemPartPath); convErr == nil {
+							if summary, convErr = convertPart(finishCtx, itemPartPath, finalPath); convErr == nil {
+								_ = removeFileWithRetry(itemPartPath)
 							} else {
-								_ = os.Rename(partPath, finalPath) // keep the file where the item expects it
+								_ = os.Rename(itemPartPath, finalPath) // keep the file where the item expects it
 							}
 						}
 					}
@@ -437,6 +462,9 @@ func (m *Manager) recoverSingleLiveItem(ctx context.Context, meta library.ItemMe
 		if savedOK {
 			if partStatErr == nil {
 				_ = removeFileWithRetry(partPath)
+				if isStagedPart {
+					_ = os.Remove(filepath.Dir(partPath))
+				}
 			}
 			m.logEvent("INFO", "live recover done: site=%s room=%s part=%s bytes=%d dur_ms=%d",
 				siteLabel, roomLabel, finalRel, summary.FileBytes, time.Since(startWall).Milliseconds())

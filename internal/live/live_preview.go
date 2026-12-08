@@ -121,6 +121,9 @@ func (m *Manager) commitSessionPart(sess *recordSession, bytesWritten int64, dur
 	wasReady := sess.activePartReady
 	sess.activePartBytes = bytesWritten
 	sess.activePartDur = durationSec
+	if sess.activePartPath != "" {
+		m.updateStagedPartBytesLocked(sess.activePartPath, bytesWritten)
+	}
 	if bytesWritten > 0 && sess.previewSupport {
 		sess.activePartReady = true
 		sess.previewReason = ""
