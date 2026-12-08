@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/chialecode/trace/internal/library"
@@ -249,7 +250,11 @@ func (m *Manager) runRecordingSession(ctx context.Context, sess *recordSession, 
 func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, driver sessionDriver) {
 	defer m.wg.Done()
 	defer close(sess.doneCh)
-	defer driver.unregister()
+	var unregisterOnce sync.Once
+	unregister := func() {
+		unregisterOnce.Do(driver.unregister)
+	}
+	defer unregister()
 
 	var flvConn *activeFLVConn
 	defer func() {
@@ -258,7 +263,7 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 		}
 	}()
 
-	if err := driver.saveCover(ctx); err != nil {
+	if err := driver.saveCover(ctx); err != nil && ctx.Err() == nil {
 		reason := liveStopReason(err)
 		if reason == "" {
 			reason = "storage"
@@ -323,6 +328,7 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 		pm := driver.currentMeta()
 		m.mu.Lock()
 		sess.itemMeta.PendingParts = append(sess.itemMeta.PendingParts, pending)
+		sess.markPartOwnedLocked(pending)
 		if sess.itemMeta.Live != nil {
 			sess.itemMeta.Live.Codec = pm.codec
 			sess.itemMeta.Live.Quality = pm.quality
@@ -395,7 +401,41 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 				m.finishPartAsync(sess, job)
 			} else {
 				sess.waitPartsFinished()
-				if err := m.finishPart(sess, job); err != nil {
+				m.mu.Lock()
+				stoppingExit := m.stopping || sess.stopReason == "app_closed"
+				deferRestart := sess.deferExitFinalize
+				deferThreshold := m.exitFinalizeDeferBytes
+				serializeThreshold := m.exitFinalizeSerializeBytes
+				finCanceled := m.finalizeCtx != nil && m.finalizeCtx.Err() != nil
+				m.mu.Unlock()
+
+				partBytes := n
+				if fi, statErr := os.Stat(path); statErr == nil && fi.Size() > partBytes {
+					partBytes = fi.Size()
+				}
+				if deferRestart {
+					m.logEvent("INFO", "live finalize deferred: site=%s room=%s part=%s bytes=%d reason=restart",
+						liveLogSite(sess), liveLogRoom(sess), pending, partBytes)
+					sess.nextPart++
+					hasRecordedMedia = true
+					break
+				}
+				if stoppingExit && finCanceled {
+					m.logEvent("WARN", "live finalize deferred: site=%s room=%s part=%s bytes=%d reason=app_closed_deadline",
+						liveLogSite(sess), liveLogRoom(sess), pending, partBytes)
+					sess.nextPart++
+					hasRecordedMedia = true
+					break
+				}
+				if stoppingExit && deferThreshold > 0 && partBytes > deferThreshold {
+					m.logEvent("INFO", "live finalize deferred: site=%s room=%s part=%s bytes=%d reason=oversized_exit",
+						liveLogSite(sess), liveLogRoom(sess), pending, partBytes)
+					sess.nextPart++
+					hasRecordedMedia = true
+					break
+				}
+				serializeExit := stoppingExit && serializeThreshold > 0 && partBytes > serializeThreshold
+				if err := m.finishPartWithGate(sess, job, serializeExit); err != nil {
 					m.setSessionStop(sess, "storage", err)
 					break
 				}
@@ -409,6 +449,7 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 			_ = removeFileWithRetry(path)
 			m.mu.Lock()
 			sess.itemMeta.PendingParts = removePending(sess.itemMeta.PendingParts, pending)
+			sess.unmarkPartOwnedLocked(pending)
 			clearLiveCheckpoint(&sess.itemMeta, pending)
 			m.mu.Unlock()
 		}
@@ -562,6 +603,34 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 		leave := sess.enterExternal()
 		m.onState(state)
 		leave()
+	}
+
+	// Belt-and-suspenders: if any pre-existing unowned .part (not already marked
+	// convert_failed) remains in PendingParts after this session ends, unregister
+	// first so commitRecoveredPart sees no active session and promotes the item
+	// to complete, then trigger background recovery for this itemDir.
+	var fallbackMeta library.ItemMetadata
+	var fallbackPending []string
+	m.mu.Lock()
+	if !m.stopping && !m.migrationBlocked {
+		var incidents []library.LiveIncident
+		if sess.itemMeta.Live != nil {
+			incidents = sess.itemMeta.Live.Incidents
+		}
+		for _, rel := range collectRecoverablePendingParts(sess.itemMeta) {
+			if sess.isPartOwnedLocked(rel) || hasConvertFailedIncident(incidents, rel) {
+				continue
+			}
+			fallbackPending = append(fallbackPending, rel)
+		}
+		if len(fallbackPending) > 0 {
+			fallbackMeta = snapshotItemMeta(sess.itemMeta)
+		}
+	}
+	m.mu.Unlock()
+	unregister()
+	if len(fallbackPending) > 0 {
+		m.triggerItemRecoveryAsync(fallbackMeta, fallbackPending)
 	}
 }
 

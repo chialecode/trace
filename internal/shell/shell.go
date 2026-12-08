@@ -934,12 +934,13 @@ func (s *Shell) teardown() (windowOpen bool, alreadyQuitting bool) {
 }
 
 // QuitForUpdate saves TRACE's work and quits without asking, for an
-// update: tasks are paused as the tray's Quit pauses them, recordings are
-// finalized, and ui-state.json records why TRACE quit and whether its
-// window was open, so that the next launch reopens it the same way. With
-// relaunch, TRACE then starts again (the downloaded version, for
-// "restart to update"); otherwise tools/package installs the new build
-// and starts it.
+// update: tasks are paused as the tray's Quit pauses them, active live
+// recordings flush and checkpoint immediately while deferring MP4
+// defragmentation to post-restart background recovery, and ui-state.json
+// records why TRACE quit and whether its window was open, so that the next
+// launch reopens it the same way. With relaunch, TRACE then starts again
+// (the downloaded version, for "restart to update"); otherwise tools/package
+// installs the new build and starts it.
 func (s *Shell) QuitForUpdate(reason string, relaunch bool) {
 	windowOpen, alreadyQuitting := s.teardown()
 	if alreadyQuitting {
@@ -951,7 +952,7 @@ func (s *Shell) QuitForUpdate(reason string, relaunch bool) {
 			s.companion.Shutdown(companionapi.ByeReasonUpdate)
 		}
 		if s.backend != nil {
-			if !s.backend.ExitGracefully(quitPauseTimeout) {
+			if !s.backend.ExitForRestart(quitPauseTimeout) {
 				s.backend.Logf("pause for update quit timed out after %s; continuing", quitPauseTimeout)
 			}
 			_, err := s.backend.MutateUIState(func(st *uistate.State) {

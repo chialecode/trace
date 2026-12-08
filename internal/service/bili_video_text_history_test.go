@@ -354,6 +354,10 @@ func TestStartupStockSelfHealBiliVideoTextHistoryBackfill(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewBackend startup #1: %v", err)
 	}
+	if err := b1.WaitBackgroundSelfHeal(context.Background()); err != nil {
+		_ = b1.Close()
+		t.Fatalf("WaitBackgroundSelfHeal startup #1: %v", err)
+	}
 
 	// Verify marker recorded in self-heal.json with accurate counts and zero leaks.
 	rawSH, err := os.ReadFile(filepath.Join(dataDir, selfHealFileName))
@@ -461,6 +465,9 @@ func TestStartupStockSelfHealBiliVideoTextHistoryBackfill(t *testing.T) {
 		t.Fatalf("NewBackend startup #2: %v", err)
 	}
 	defer func() { _ = b2.Close() }()
+	if err := b2.WaitBackgroundSelfHeal(context.Background()); err != nil {
+		t.Fatalf("WaitBackgroundSelfHeal startup #2: %v", err)
+	}
 
 	gotSame2, _, _ := b2.lib.GetItem(vSame.ItemKey)
 	if len(gotSame2.TextHistory) != 0 {

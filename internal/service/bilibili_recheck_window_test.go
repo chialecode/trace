@@ -1011,6 +1011,9 @@ func TestBilibiliStockSelfHealSelectionGateReleaseAndExecution(t *testing.T) {
 			_ = b1.Close()
 		}
 	}()
+	if err := b1.WaitBackgroundSelfHeal(context.Background()); err != nil {
+		t.Fatalf("WaitBackgroundSelfHeal: %v", err)
+	}
 
 	// Verify marker in self-heal.json has accurate counts and zero leaked paths/IDs.
 	rawSH, err := os.ReadFile(filepath.Join(loc.DataDir, selfHealFileName))
