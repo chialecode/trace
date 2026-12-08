@@ -61,6 +61,11 @@ const (
 	// items with Checked* missing reason/time, seeding quality_recheck once).
 	selfHealMarkerStockDyWbRetryRecheckSeedV1 = "stock_dy_wb_retry_recheck_seed_v1"
 
+	// selfHealMarkerWeiboBlockedCardCoverV1 gates the one-time startup stock
+	// self-heal pass for issue #348 (offline metadata-only repair of card-only
+	// Weibo posts left partial solely by an off-allowlist card cover blocked error).
+	selfHealMarkerWeiboBlockedCardCoverV1 = "weibo_blocked_card_cover_v1"
+
 	// QuarantineNoticeSourceSwapRecovery identifies quarantine notices produced
 	// by interrupted swap recovery / startup self-heal (#291).
 	QuarantineNoticeSourceSwapRecovery = "swap_recovery"

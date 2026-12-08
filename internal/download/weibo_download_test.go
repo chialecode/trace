@@ -2051,3 +2051,291 @@ func TestExpandWeiboImageCandidatesNeverDowngrades(t *testing.T) {
 		t.Fatalf("expected alternate CDN host for /large/; got %v", got)
 	}
 }
+
+func TestWeiboCardCoverOffAllowlistSkipRetryHealAndRedirectDegrade(t *testing.T) {
+	t.Parallel()
+
+	var (
+		totalMediaHits  atomic.Int32
+		thirdPartyHits  atomic.Int32
+		sinaimgRedirHit atomic.Int32
+	)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		totalMediaHits.Add(1)
+		host := strings.ToLower(r.Host)
+		if host == "" {
+			host = strings.ToLower(r.URL.Host)
+		}
+		switch {
+		case strings.HasSuffix(host, ".sinaimg.cn") && r.URL.Path == "/large/card_redir.jpg":
+			sinaimgRedirHit.Add(1)
+			http.Redirect(w, r, "https://cdn.thirdparty.example/card_cover.jpg", http.StatusFound)
+		case strings.HasSuffix(host, ".sinaimg.cn") && r.URL.Path == "/large/primary_redir.jpg":
+			sinaimgRedirHit.Add(1)
+			http.Redirect(w, r, "https://cdn.thirdparty.example/primary_img.jpg", http.StatusFound)
+		case host == "cdn.thirdparty.example":
+			thirdPartyHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	mgr, libStore, _, _, _ := setupDouyinDownloadTestEnv(t, http.NotFoundHandler(), 2)
+	mgr.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
+		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			resp := rec.Result()
+			resp.Request = req
+			return resp, nil
+		})
+	})
+	planner := newFakeWeiboSitePlanner()
+	mgr.RegisterSitePlanner(planner)
+	strictTransport := site.WeiboMediaTransport("TRACE-Test-UA", false)
+
+	// 1. Direct WorkDownloadPlan for a card-only post with off-allowlist CoverURLs
+	//    must skip the cover cleanly with 0 HTTP requests and complete at standard v6.
+	const midDirect = "5000000000000501"
+	directPlan := WorkDownloadPlan{
+		Site:         site.Weibo,
+		ItemKey:      "weibo:dynamic:" + midDirect,
+		TargetID:     midDirect,
+		Kind:         "dynamic",
+		CanonicalURL: "https://weibo.com/1000000001/O00000501",
+		AuthorUID:    "1000000001",
+		AuthorName:   "合成博主",
+		Title:        "外链文章分享",
+		Desc:         "分享一篇外部专栏文章",
+		PubTs:        1765100001,
+		Card: &site.RichCardSummary{
+			Kind:  "webpage",
+			Label: "网页链接",
+			Title: "合成外部专栏",
+			URL:   "https://example.com/column/501",
+		},
+		CoverURLs: []string{
+			"https://img.t.sinajs.cn/t6/style/images/face/face_card_longwb.png",
+			"https://pic1.zhimg.com/v2-synth501.jpg",
+		},
+		Transport: strictTransport,
+	}
+	tkDirect, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{
+		TargetID: midDirect,
+		Plan:     &directPlan,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueWeiboWork(direct): %v", err)
+	}
+	if tkDirect.CoverURL != "" {
+		t.Fatalf("enqueued card-only task kept off-allowlist cover_url: %q", tkDirect.CoverURL)
+	}
+	doneDirect := waitForTaskTerminal(t, mgr, tkDirect.TaskID, 10*time.Second)
+	if doneDirect.Status != "completed" || doneDirect.Progress != 1.0 || doneDirect.CoverURL != "" || doneDirect.ErrorMessage != "" {
+		t.Fatalf("direct off-allowlist card task = %+v, want completed/1.0/empty cover/empty err", doneDirect)
+	}
+	if totalMediaHits.Load() != 0 {
+		t.Fatalf("expected 0 HTTP requests for off-allowlist card covers, got %d", totalMediaHits.Load())
+	}
+	metaDirect, ok, err := libStore.GetItem("weibo:dynamic:" + midDirect)
+	if err != nil || !ok {
+		t.Fatalf("GetItem(direct): ok=%v err=%v", ok, err)
+	}
+	if metaDirect.Status != "complete" || len(metaDirect.Missing) != 0 || metaDirect.CacheStandardVersion != library.WeiboCacheStandardVersion {
+		t.Fatalf("direct meta = status=%q missing=%+v std=%d, want complete/empty/%d",
+			metaDirect.Status, metaDirect.Missing, metaDirect.CacheStandardVersion, library.WeiboCacheStandardVersion)
+	}
+
+	// 2. Retrying a pre-existing partial Weibo card item (missing cover blocked)
+	//    with the fixed planner heals both item and task cleanly with 0 HTTP requests.
+	const midRetry = "5000000000000502"
+	retryKey := "weibo:dynamic:" + midRetry
+	retryDir, err := library.WeiboPostDir(libStore.CacheDir(), "1000000001", midRetry, false)
+	if err != nil {
+		t.Fatalf("WeiboPostDir: %v", err)
+	}
+	if _, err := libStore.SaveItem(retryDir, library.ItemMetadata{
+		Version:     1,
+		ID:          "dynamic:" + midRetry,
+		Site:        string(site.Weibo),
+		Kind:        "dynamic",
+		Status:      "partial",
+		Title:       "历史部分完成外链卡",
+		Desc:        "历史部分完成外链卡",
+		Text:        "历史部分完成外链卡",
+		DynamicType: "word",
+		TypeLabel:   "文字",
+		URL:         "https://weibo.com/1000000001/O00000502",
+		PubTs:       1765100002,
+		CachedAt:    "2026-12-08T00:00:00Z",
+		Author:      library.ItemAuthor{Site: string(site.Weibo), UID: "1000000001", Name: "合成博主"},
+		Card: &library.ItemRichCard{
+			Kind:  "webpage",
+			Label: "网页链接",
+			Title: "历史外链标题",
+			URL:   "https://example.com/column/502",
+		},
+		Missing: []library.MissingRecord{{Item: "cover", Reason: "封面保存失败 (blocked)"}},
+	}); err != nil {
+		t.Fatalf("seed partial item: %v", err)
+	}
+	const retryTaskID = "dl-wb-partial-502"
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	if _, err := mgr.db.Exec(`
+		INSERT INTO download_tasks (
+			task_id, site, kind, source, target_id, cid, page, title, part_title,
+			mid, author_uid, author_name, author_face, cover_url, cache_linked_videos,
+			status, pause_reason, error_kind, error_message, quality_hint,
+			bytes_downloaded, total_bytes, progress, item_key, item_dir,
+			files_json, attempts_json, created_at, updated_at, via_json
+		) VALUES (?, 'weibo', 'dynamic', 'queue', ?, 0, 1, '历史部分完成外链卡', '',
+			0, '1000000001', '合成博主', '', 'https://img.t.sinajs.cn/t6/style/images/face/face_card_longwb.png', 0,
+			'partial', '', '', '封面保存失败 (blocked)', '',
+			0, 0, 0, ?, ?,
+			'[{"role":"cover","path":"cover","status":"failed","error":"封面保存失败 (blocked)"}]', '[]', ?, ?, '')
+	`, retryTaskID, midRetry, retryKey, retryDir, nowStr, nowStr); err != nil {
+		t.Fatalf("seed partial task: %v", err)
+	}
+	planner.setPlan(midRetry, func(_ int) (site.DownloadPlan, error) {
+		return site.DownloadPlan{
+			Site:         site.Weibo,
+			ItemKey:      retryKey,
+			TargetID:     midRetry,
+			Kind:         "image_note",
+			CanonicalURL: "https://weibo.com/1000000001/O00000502",
+			AuthorUID:    "1000000001",
+			AuthorName:   "合成博主",
+			Title:        "历史部分完成外链卡",
+			Desc:         "历史部分完成外链卡",
+			PubTs:        1765100002,
+			Card: &site.RichCardSummary{
+				Kind:  "webpage",
+				Label: "网页链接",
+				Title: "历史外链标题",
+				URL:   "https://example.com/column/502",
+			},
+			Media: strictTransport,
+		}, nil
+	})
+	if _, err := mgr.Retry(retryTaskID); err != nil {
+		t.Fatalf("Retry: %v", err)
+	}
+	doneRetry := waitForTaskTerminal(t, mgr, retryTaskID, 10*time.Second)
+	if doneRetry.Status != "completed" || doneRetry.Progress != 1.0 || doneRetry.CoverURL != "" || doneRetry.ErrorMessage != "" {
+		t.Fatalf("retried card task = %+v, want completed/1.0/empty cover/empty err", doneRetry)
+	}
+	if totalMediaHits.Load() != 0 {
+		t.Fatalf("expected 0 HTTP requests on fixed retry, got %d", totalMediaHits.Load())
+	}
+	metaRetry, ok, err := libStore.GetItem(retryKey)
+	if err != nil || !ok {
+		t.Fatalf("GetItem(retry): ok=%v err=%v", ok, err)
+	}
+	if metaRetry.Status != "complete" || len(metaRetry.Missing) != 0 || metaRetry.CacheStandardVersion != library.WeiboCacheStandardVersion {
+		t.Fatalf("retried meta = status=%q missing=%+v std=%d, want complete/empty/%d",
+			metaRetry.Status, metaRetry.Missing, metaRetry.CacheStandardVersion, library.WeiboCacheStandardVersion)
+	}
+
+	// 3. Card-only post whose valid sinaimg.cn cover 302-redirects to an off-allowlist host:
+	//    strict redirect check blocks the third-party hop AND card-only post degrades cleanly.
+	const midCardRedir = "5000000000000503"
+	cardRedirPlan := WorkDownloadPlan{
+		Site:         site.Weibo,
+		ItemKey:      "weibo:dynamic:" + midCardRedir,
+		TargetID:     midCardRedir,
+		Kind:         "dynamic",
+		CanonicalURL: "https://weibo.com/1000000001/O00000503",
+		AuthorUID:    "1000000001",
+		AuthorName:   "合成博主",
+		Title:        "卡片封面302越界降级",
+		Desc:         "卡片封面302越界降级",
+		PubTs:        1765100003,
+		Card: &site.RichCardSummary{
+			Kind:  "webpage",
+			Label: "网页链接",
+			Title: "重定向测试卡",
+			URL:   "https://example.com/column/503",
+		},
+		CoverURLs: []string{"https://wx1.sinaimg.cn/large/card_redir.jpg"},
+		Transport: strictTransport,
+	}
+	tkCardRedir, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{
+		TargetID: midCardRedir,
+		Plan:     &cardRedirPlan,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueWeiboWork(cardRedir): %v", err)
+	}
+	doneCardRedir := waitForTaskTerminal(t, mgr, tkCardRedir.TaskID, 10*time.Second)
+	if doneCardRedir.Status != "completed" || doneCardRedir.CoverURL != "" || doneCardRedir.ErrorMessage != "" {
+		t.Fatalf("card redirect task = %+v, want completed with empty cover/err", doneCardRedir)
+	}
+	if thirdPartyHits.Load() != 0 {
+		t.Fatalf("blocked third-party redirect target was contacted %d times!", thirdPartyHits.Load())
+	}
+	if sinaimgRedirHit.Load() == 0 {
+		t.Fatal("expected initial sinaimg.cn hop before redirect block")
+	}
+	metaCardRedir, ok, err := libStore.GetItem("weibo:dynamic:" + midCardRedir)
+	if err != nil || !ok {
+		t.Fatalf("GetItem(cardRedir): ok=%v err=%v", ok, err)
+	}
+	if metaCardRedir.Status != "complete" || len(metaCardRedir.Missing) != 0 || metaCardRedir.CacheStandardVersion != library.WeiboCacheStandardVersion {
+		t.Fatalf("cardRedir meta = status=%q missing=%+v std=%d, want complete/empty/%d",
+			metaCardRedir.Status, metaCardRedir.Missing, metaCardRedir.CacheStandardVersion, library.WeiboCacheStandardVersion)
+	}
+
+	// 4. Primary media page (Pages) whose sinaimg.cn image 302-redirects off-allowlist MUST STILL
+	//    be blocked and recorded truthfully as missing + partial!
+	const midPrimaryRedir = "5000000000000504"
+	primaryRedirPlan := WorkDownloadPlan{
+		Site:         site.Weibo,
+		ItemKey:      "weibo:dynamic:" + midPrimaryRedir,
+		TargetID:     midPrimaryRedir,
+		Kind:         "dynamic",
+		CanonicalURL: "https://weibo.com/1000000001/O00000504",
+		AuthorUID:    "1000000001",
+		AuthorName:   "合成博主",
+		Title:        "主图302越界必须拦截",
+		Desc:         "主图302越界必须拦截",
+		PubTs:        1765100004,
+		Pages: []PlannedNotePage{{
+			Index:     1,
+			Kind:      "image",
+			ImageURLs: []string{"https://wx1.sinaimg.cn/large/primary_redir.jpg"},
+		}},
+		Transport: strictTransport,
+	}
+	tkPrimary, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{
+		TargetID: midPrimaryRedir,
+		Plan:     &primaryRedirPlan,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueWeiboWork(primaryRedir): %v", err)
+	}
+	donePrimary := waitForTaskTerminal(t, mgr, tkPrimary.TaskID, 10*time.Second)
+	if donePrimary.Status != "partial" {
+		t.Fatalf("primary media blocked redirect task status = %q (%q), want partial", donePrimary.Status, donePrimary.ErrorMessage)
+	}
+	if thirdPartyHits.Load() != 0 {
+		t.Fatalf("blocked third-party redirect target was contacted %d times!", thirdPartyHits.Load())
+	}
+	metaPrimary, ok, err := libStore.GetItem("weibo:dynamic:" + midPrimaryRedir)
+	if err != nil || !ok {
+		t.Fatalf("GetItem(primaryRedir): ok=%v err=%v", ok, err)
+	}
+	if metaPrimary.Status != "partial" || len(metaPrimary.Missing) != 1 {
+		t.Fatalf("primaryRedir meta = status=%q missing=%+v, want partial with 1 missing record", metaPrimary.Status, metaPrimary.Missing)
+	}
+	sawBlockedAttempt := false
+	for _, att := range donePrimary.Attempts {
+		if att.ErrorKind == site.ErrKindBlocked && att.HTTPStatus == http.StatusFound && att.Host == "cdn.thirdparty.example" {
+			sawBlockedAttempt = true
+			break
+		}
+	}
+	if !sawBlockedAttempt {
+		t.Fatalf("primaryRedir attempts = %+v, want blocked 302 attempt against cdn.thirdparty.example", donePrimary.Attempts)
+	}
+}

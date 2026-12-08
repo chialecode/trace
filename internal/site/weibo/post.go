@@ -952,7 +952,7 @@ func (c *Client) GetVideo(ctx context.Context, oid string, opts ...PostOptions) 
 	if title == "" {
 		title = strings.TrimSpace(pi.Text)
 	}
-	coverURL := promoteSinaimgPreviewToLarge(normalizeWeiboMediaURL(pi.CoverImage, c.allowLocalhost), c.allowLocalhost)
+	coverURL := allowedWeiboMediaCoverURL(pi.CoverImage, c.allowLocalhost)
 	durSec := int(parseJSONFloat64(pi.Duration) + 0.5)
 
 	streams := parseComponentVideoStreams(pi.URLs, pi.StreamHD, pi.StreamURL, durSec, opt.StreamOptions, c.allowLocalhost)
@@ -1665,7 +1665,7 @@ func (c *Client) parsePostMediaItemsWithMeta(rp *rawPost, opt PostOptions) ([]Im
 					continue
 				}
 				streams, _ := c.selectVideoStreamsWithPageURLs(mv.MediaInfo, mv.URLs, opt.StreamOptions)
-				coverURL := promoteSinaimgPreviewToLarge(extractPagePicURL(mv.PagePic, mv.MediaInfo, c.allowLocalhost), c.allowLocalhost)
+				coverURL := extractPagePicURL(mv.PagePic, mv.MediaInfo, c.allowLocalhost)
 				oid := strings.TrimSpace(mv.ObjectID)
 				if oid == "" {
 					oid = strings.TrimSpace(item.ID)
@@ -2987,7 +2987,9 @@ func extractPagePicURL(rawPagePic json.RawMessage, mi *rawMediaInfo, allowLocalh
 	if mi != nil && mi.BigPicInfo != nil {
 		for _, v := range []*rawPicVariant{mi.BigPicInfo.Largest, mi.BigPicInfo.Original, mi.BigPicInfo.Large} {
 			if v != nil && strings.TrimSpace(v.URL) != "" {
-				return normalizeWeiboMediaURL(v.URL, allowLocalhost)
+				if cover := allowedWeiboMediaCoverURL(v.URL, allowLocalhost); cover != "" {
+					return cover
+				}
 			}
 		}
 	}
@@ -2995,19 +2997,25 @@ func extractPagePicURL(rawPagePic json.RawMessage, mi *rawMediaInfo, allowLocalh
 	if len(t) > 0 && !bytes.Equal(t, []byte("null")) {
 		if t[0] == '"' {
 			if s := parseJSONString(t); s != "" {
-				return normalizeWeiboMediaURL(s, allowLocalhost)
+				if cover := allowedWeiboMediaCoverURL(s, allowLocalhost); cover != "" {
+					return cover
+				}
 			}
 		} else if t[0] == '{' {
 			var obj struct {
 				URL string `json:"url"`
 			}
 			if json.Unmarshal(t, &obj) == nil && obj.URL != "" {
-				return normalizeWeiboMediaURL(obj.URL, allowLocalhost)
+				if cover := allowedWeiboMediaCoverURL(obj.URL, allowLocalhost); cover != "" {
+					return cover
+				}
 			}
 		}
 	}
 	if mi != nil && mi.PicBig != nil && strings.TrimSpace(mi.PicBig.URL) != "" {
-		return normalizeWeiboMediaURL(mi.PicBig.URL, allowLocalhost)
+		if cover := allowedWeiboMediaCoverURL(mi.PicBig.URL, allowLocalhost); cover != "" {
+			return cover
+		}
 	}
 	return ""
 }

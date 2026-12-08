@@ -181,8 +181,12 @@ func (m *Manager) EnqueueWeiboWork(ctx context.Context, req WeiboWorkEnqueueRequ
 	}
 
 	coverDisplay := ""
-	if len(plan.CoverURLs) > 0 {
-		coverDisplay = sanitizeWeiboTaskURL(plan.CoverURLs[0])
+	displayCovers := plan.CoverURLs
+	if len(plan.Pages) == 0 && len(plan.VideoURLs) == 0 {
+		displayCovers = filterAllowedWeiboCoverURLs(plan.CoverURLs, plan.Transport)
+	}
+	if len(displayCovers) > 0 {
+		coverDisplay = sanitizeWeiboTaskURL(displayCovers[0])
 	}
 	title := firstNonEmptyStr(plan.Title, plan.Desc, "微博 "+rawID)
 
@@ -998,8 +1002,14 @@ func (m *Manager) executeWeiboPostTask(
 	t.Title = title
 	t.AuthorName = firstNonEmptyStr(plan.AuthorName, t.AuthorName)
 	t.AuthorFace = sanitizeWeiboTaskURL(firstNonEmptyStr(plan.AuthorFace, t.AuthorFace))
-	if len(plan.CoverURLs) > 0 {
-		t.CoverURL = sanitizeWeiboTaskURL(plan.CoverURLs[0])
+	coverURLs := plan.CoverURLs
+	if len(plan.Pages) == 0 {
+		coverURLs = filterAllowedWeiboCoverURLs(plan.CoverURLs, plan.Transport)
+	}
+	if len(coverURLs) > 0 {
+		t.CoverURL = sanitizeWeiboTaskURL(coverURLs[0])
+	} else if len(plan.Pages) == 0 && strings.TrimSpace(t.CoverURL) != "" && plan.Transport.ValidateURL(t.CoverURL) != nil {
+		t.CoverURL = ""
 	}
 
 	dynType := "word"
@@ -1098,15 +1108,12 @@ func (m *Manager) executeWeiboPostTask(
 	refreshOncePlan := m.makeSinglePlanRefresherForSite(ctx, site.Weibo, t.TargetID, planner)
 	livePhotoTransport := weiboLivePhotoTransport(plan.Transport)
 
-	if cfg.SaveCover && len(plan.CoverURLs) > 0 && len(plan.Pages) == 0 {
+	if cfg.SaveCover && len(coverURLs) > 0 && len(plan.Pages) == 0 {
 		reusedCover := false
 		var prevCoverMF library.MediaFile
 		var hasPrevCover bool
 		if hasProtectedLocal && !isConflict && !forceOverwrite {
-			firstCoverURL := ""
-			if len(plan.CoverURLs) > 0 {
-				firstCoverURL = plan.CoverURLs[0]
-			}
+			firstCoverURL := coverURLs[0]
 			for _, mf := range previous.Media {
 				if mf.Role == "cover" && mediaIsValid(previous, mf.Path) {
 					if IsWeiboLocalPlaceholderImage(previous.ItemDir, mf.Path, firstNonEmptyStr(firstCoverURL, mf.Source), 0, 0, mf.GIF || site.URLExplicitlyNamesGIFImage(mf.Source)) {
@@ -1115,8 +1122,8 @@ func (m *Manager) executeWeiboPostTask(
 					prevCoverMF = mf
 					hasPrevCover = true
 					localFull, _ := library.ResolveItemPath(previous.ItemDir, mf.Path)
-					wantUpgrade := !weiboSamePrimaryImageURL(mf.Source, plan.CoverURLs) && ShouldUpgradeLocalImageSlot(
-						localFull, mf.Path, mf.Source, mf.Width, mf.Height, plan.CoverURLs, 0, 0,
+					wantUpgrade := !weiboSamePrimaryImageURL(mf.Source, coverURLs) && ShouldUpgradeLocalImageSlot(
+						localFull, mf.Path, mf.Source, mf.Width, mf.Height, coverURLs, 0, 0,
 						ImageSlotUpgradeOptions{
 							LocalCacheStandardVersion:  previous.CacheStandardVersion,
 							TargetCacheStandardVersion: library.WeiboCacheStandardVersion,
@@ -1136,11 +1143,11 @@ func (m *Manager) executeWeiboPostTask(
 		}
 		if !reusedCover {
 			refreshCover := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
-				return fresh.CoverURLs, nil
+				return filterAllowedWeiboCoverURLs(fresh.CoverURLs, plan.Transport), nil
 			})
-			coverMedia, cErr := m.cacheWeiboStillImage(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, "cover", "cover", plan.CoverURLs, 0, 0, plan.Transport, refreshCover)
+			coverMedia, cErr := m.cacheWeiboStillImage(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, "cover", "cover", coverURLs, 0, 0, plan.Transport, refreshCover)
 			if cErr == nil && coverMedia != nil && hasPrevCover {
-				coverMedia = m.verifyOrFallbackWeiboUpgradedImage(previous, prevCoverMF, prevCoverMF.Path, "cover", workDir, coverMedia, plan.CoverURLs, 0, 0, false)
+				coverMedia = m.verifyOrFallbackWeiboUpgradedImage(previous, prevCoverMF, prevCoverMF.Path, "cover", workDir, coverMedia, coverURLs, 0, 0, false)
 			} else if cErr != nil && hasPrevCover && ctx.Err() == nil && !isStorageError(cErr) && !isSiteStopError(cErr) {
 				if copied, rErr := copyLocalMediaToStageAs(previous, prevCoverMF.Path, prevCoverMF.Path, "cover", workDir); rErr == nil {
 					m.setFileProgress(workTask, "cover", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
@@ -1151,6 +1158,16 @@ func (m *Manager) executeWeiboPostTask(
 				if isSiteStopError(cErr) || isStorageError(cErr) || ctx.Err() != nil {
 					return cErr
 				}
+				if (site.IsKind(cErr, site.ErrKindBlocked) || isRedirectBlockedUnavailable(cErr)) && (plan.Card != nil || plan.OriginCard != nil) {
+					// Optional card cover blocked or redirected to an off-allowlist host:
+					// keep strict redirect/dialer enforcement, skip the blocked cover cleanly
+					// instead of marking a card-only post partial.
+					t.CoverURL = ""
+					coverMedia = nil
+					cErr = nil
+				}
+			}
+			if cErr != nil {
 				coverReason := "封面保存失败 (" + classifyDownloadError(cErr) + ")"
 				if isWeiboPlaceholderError(cErr) {
 					coverReason = "封面" + WeiboImageUnavailableReason
@@ -2081,6 +2098,7 @@ func (m *Manager) cacheWeiboStillImageOpts(
 	var fallbackURLPool []string
 	sawPlaceholder := false
 	var lastErr error
+	var blockedErr error
 
 	tryCandidates := func(cands []string, allowAlreadyTriedExact bool) (int64, string, string, string, bool, error) {
 		for _, cand := range cands {
@@ -2106,6 +2124,9 @@ func (m *Manager) cacheWeiboStillImageOpts(
 				_ = os.Remove(tempFull)
 				if isSiteStopError(dlErr) || isStorageError(dlErr) {
 					return 0, "", "", "", false, dlErr
+				}
+				if blockedErr == nil && (site.IsKind(dlErr, site.ErrKindBlocked) || isRedirectBlockedUnavailable(dlErr)) {
+					blockedErr = dlErr
 				}
 				lastErr = dlErr
 				continue
@@ -2196,6 +2217,9 @@ func (m *Manager) cacheWeiboStillImageOpts(
 		}
 		if sawPlaceholder {
 			return nil, &weiboPlaceholderGIFError{}
+		}
+		if blockedErr != nil {
+			return nil, blockedErr
 		}
 		if lastErr != nil {
 			return nil, lastErr
@@ -3715,6 +3739,26 @@ func normalizeWeiboMediaTransport(in site.MediaTransportSpec) site.MediaTranspor
 	// Never inherit AllowedInitialHostPaths onto regular images/videos/covers.
 	base.AllowedInitialHostPaths = nil
 	return base
+}
+
+func filterAllowedWeiboCoverURLs(urls []string, transport site.MediaTransportSpec) []string {
+	if len(urls) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(urls))
+	for _, raw := range urls {
+		u := strings.TrimSpace(raw)
+		if u == "" {
+			continue
+		}
+		if transport.ValidateURL(u) == nil {
+			out = append(out, u)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func weiboLivePhotoTransport(in site.MediaTransportSpec) site.MediaTransportSpec {

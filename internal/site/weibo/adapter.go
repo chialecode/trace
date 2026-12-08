@@ -314,14 +314,19 @@ func (a *Adapter) PlanDownloadFromPost(post *Post) (site.DownloadPlan, error) {
 		assets = append(assets, asset)
 	}
 
+	baseMediaSpec := mediaSpec
 	if hasLivePhotoHop {
 		mediaSpec = a.client.LivePhotoMediaTransport()
 	}
-	if len(coverURLs) == 0 && post.Card != nil && post.Card.EffectiveCoverURL() != "" {
-		coverURLs = []string{post.Card.EffectiveCoverURL()}
+	if len(coverURLs) == 0 && post.Card != nil {
+		if u := post.Card.EffectiveCoverURL(); u != "" && baseMediaSpec.ValidateURL(u) == nil {
+			coverURLs = []string{u}
+		}
 	}
-	if len(coverURLs) == 0 && post.Retweeted != nil && !post.Retweeted.Unavailable && post.Retweeted.Card != nil && post.Retweeted.Card.EffectiveCoverURL() != "" {
-		coverURLs = []string{post.Retweeted.Card.EffectiveCoverURL()}
+	if len(coverURLs) == 0 && post.Retweeted != nil && !post.Retweeted.Unavailable && post.Retweeted.Card != nil {
+		if u := post.Retweeted.Card.EffectiveCoverURL(); u != "" && baseMediaSpec.ValidateURL(u) == nil {
+			coverURLs = []string{u}
+		}
 	}
 
 	return site.DownloadPlan{

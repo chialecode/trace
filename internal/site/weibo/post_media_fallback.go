@@ -435,17 +435,34 @@ func (c *Client) selectVideoStreamsWithPageURLs(mi *rawMediaInfo, pageURLs map[s
 	return c.selectVideoStreamsWithExtras(mi, pageURLs, opts)
 }
 
+// allowedWeiboMediaCoverURL normalizes and promotes a Weibo card/video cover
+// candidate URL and accepts it ONLY when it passes WeiboMediaTransport.ValidateURL
+// (default strict allowlist: sinaimg.cn / weibocdn.com over HTTPS:443, plus
+// loopback when allowLocalhost is set). Off-allowlist Sina UI placeholder hosts
+// (e.g. img.t.sinajs.cn) and third-party webpage CDNs return "" so callers can
+// fall through to later candidates or omit the optional cover cleanly.
+func allowedWeiboMediaCoverURL(raw string, allowLocalhost bool) string {
+	promoted := promoteSinaimgPreviewToLarge(raw, allowLocalhost)
+	if promoted == "" {
+		return ""
+	}
+	if err := site.WeiboMediaTransport("", allowLocalhost).ValidateURL(promoted); err != nil {
+		return ""
+	}
+	return promoted
+}
+
 func extractPageInfoCoverURL(pi *rawPageInfo, allowLocalhost bool) string {
 	if pi == nil {
 		return ""
 	}
 	if cover := extractPagePicURL(pi.PagePic, pi.MediaInfo, allowLocalhost); cover != "" {
-		return promoteSinaimgPreviewToLarge(cover, allowLocalhost)
+		return cover
 	}
 	if pi.PicInfo != nil {
 		for _, v := range []*rawPicVariant{pi.PicInfo.PicBig, pi.PicInfo.PicMiddle, pi.PicInfo.PicSmall} {
 			if v != nil && strings.TrimSpace(v.URL) != "" {
-				if cover := promoteSinaimgPreviewToLarge(v.URL, allowLocalhost); cover != "" {
+				if cover := allowedWeiboMediaCoverURL(v.URL, allowLocalhost); cover != "" {
 					return cover
 				}
 			}

@@ -1036,3 +1036,214 @@ func TestParseWeiboExternalLinkCardContentPromotionCoverAndZeroSignedSerializati
 		t.Fatalf("topic card must never leak cover: %+v", p3.Card)
 	}
 }
+
+func TestParseWeiboCardOffAllowlistCoverBlockedAndFallback(t *testing.T) {
+	client := NewClient(ClientOptions{MinInterval: -1, JitterMax: -1})
+	adapter := NewAdapter(client)
+
+	// Guardrail: DefaultWeiboMediaHosts must remain strictly sinaimg.cn + weibocdn.com with PublicRedirects=false.
+	hosts := site.DefaultWeiboMediaHosts()
+	if len(hosts) != 2 || hosts[0] != "sinaimg.cn" || hosts[1] != "weibocdn.com" {
+		t.Fatalf("DefaultWeiboMediaHosts() = %v, want [sinaimg.cn weibocdn.com]", hosts)
+	}
+	if site.WeiboMediaTransport("", false).PublicRedirects {
+		t.Fatal("WeiboMediaTransport.PublicRedirects must remain false")
+	}
+
+	// 1. Off-allowlist page_pic across webpage/article/music/live cards yields empty CoverURL,
+	// empty RuntimeCoverURL, and empty PlanDownloadFromPost().CoverURLs.
+	offAllowlistCases := []struct {
+		name     string
+		objType  string
+		pageURL  string
+		pagePic  string
+		wantKind string
+	}{
+		{
+			name:     "webpage_sinajs_face_icon",
+			objType:  "webpage",
+			pageURL:  "https://example.com/article/1",
+			pagePic:  "https://img.t.sinajs.cn/t6/style/images/face/face_card_longwb.png",
+			wantKind: CardKindWebpage,
+		},
+		{
+			name:     "webpage_conchfairy_default_gif",
+			objType:  "webpage",
+			pageURL:  "https://example.com/article/2",
+			pagePic:  "https://conchfairy.sinajs.cn/chat/img/card_default.synth.gif",
+			wantKind: CardKindWebpage,
+		},
+		{
+			name:     "webpage_search_subcdn",
+			objType:  "webpage",
+			pageURL:  "https://example.com/article/3",
+			pagePic:  "https://simg.s.weibo.com/zhisou/synth01.png",
+			wantKind: CardKindWebpage,
+		},
+		{
+			name:     "article_thirdparty_zhimg",
+			objType:  "article",
+			pageURL:  "https://card.weibo.com/article/m/show/id/2309400000000001",
+			pagePic:  "https://pic1.zhimg.com/v2-synth_article.jpg",
+			wantKind: CardKindArticle,
+		},
+		{
+			name:     "music_thirdparty_hdslb",
+			objType:  "music",
+			pageURL:  "https://example.com/music/1",
+			pagePic:  "https://i0.hdslb.com/bfs/article/synth_music.jpg",
+			wantKind: CardKindMusic,
+		},
+		{
+			name:     "live_thirdparty_host",
+			objType:  "live",
+			pageURL:  "https://weibo.com/l/wblive/p/show/1022:2321325000000000000001",
+			pagePic:  "https://cdn.example.org/live_placeholder.jpg",
+			wantKind: CardKindLive,
+		},
+	}
+	for i, tc := range offAllowlistCases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := fmt.Sprintf(`{
+				"ok": 1,
+				"idstr": "50000000000004%02d",
+				"mblogid": "O000004%02d",
+				"text_raw": "分享卡片 %s",
+				"user": {"idstr": "1000000001", "screen_name": "测试用户"},
+				"page_info": {
+					"object_type": %q,
+					"page_title": "合成外链标题",
+					"page_desc": "合成摘要",
+					"page_url": %q,
+					"page_pic": %q
+				}
+			}`, i+1, i+1, tc.name, tc.objType, tc.pageURL, tc.pagePic)
+			post, err := client.ParseRawPostJSON([]byte(raw))
+			if err != nil {
+				t.Fatalf("ParseRawPostJSON: %v", err)
+			}
+			if post.Card == nil || post.Card.Kind != tc.wantKind {
+				t.Fatalf("card = %+v, want kind %q", post.Card, tc.wantKind)
+			}
+			if post.Card.CoverURL != "" || post.Card.RuntimeCoverURL != "" || post.Card.EffectiveCoverURL() != "" {
+				t.Fatalf("off-allowlist page_pic leaked into card cover: %+v", post.Card)
+			}
+			plan, err := adapter.PlanDownloadFromPost(post)
+			if err != nil {
+				t.Fatalf("PlanDownloadFromPost: %v", err)
+			}
+			if len(plan.CoverURLs) != 0 {
+				t.Fatalf("PlanDownloadFromPost.CoverURLs = %v, want empty", plan.CoverURLs)
+			}
+		})
+	}
+
+	// 2. Off-allowlist page_pic skips and falls through to valid sinaimg.cn pic_info.pic_big.
+	rawFallbackPicInfo := `{
+		"ok": 1,
+		"idstr": "5000000000000420",
+		"mblogid": "O00000420",
+		"text_raw": "回退到合法 sinaimg 封面",
+		"user": {"idstr": "1000000001", "screen_name": "测试用户"},
+		"page_info": {
+			"object_type": "webpage",
+			"page_title": "合成文章",
+			"page_url": "https://example.com/col/20",
+			"page_pic": {"url": "https://img.t.sinajs.cn/t6/style/images/face/face_card_longwb.png"},
+			"pic_info": {
+				"pic_big": {"url": "http://wx1.sinaimg.cn/orj480/synth_fallback.jpg"}
+			}
+		}
+	}`
+	pFallback, err := client.ParseRawPostJSON([]byte(rawFallbackPicInfo))
+	if err != nil {
+		t.Fatalf("ParseRawPostJSON(fallback): %v", err)
+	}
+	const wantFallback = "https://wx1.sinaimg.cn/large/synth_fallback.jpg"
+	if pFallback.Card == nil || pFallback.Card.CoverURL != wantFallback || pFallback.Card.RuntimeCoverURL != wantFallback {
+		t.Fatalf("expected fallback to promoted sinaimg cover %q, got %+v", wantFallback, pFallback.Card)
+	}
+	planFB, err := adapter.PlanDownloadFromPost(pFallback)
+	if err != nil {
+		t.Fatalf("PlanDownloadFromPost(fallback): %v", err)
+	}
+	if len(planFB.CoverURLs) != 1 || planFB.CoverURLs[0] != wantFallback {
+		t.Fatalf("fallback plan CoverURLs = %v, want [%q]", planFB.CoverURLs, wantFallback)
+	}
+
+	// 3. Off-allowlist page_pic falls through to signed tvax*.sinaimg.cn avatar cover
+	//    (populates RuntimeCoverURL only, never serialized CoverURL).
+	const wantSigned = "https://tvax3.sinaimg.cn/crop.0.0.100.100/synthfallback.jpg?KID=imgbed,tva&Expires=1800000000&ssig=synthsig2"
+	rawFallbackSigned := `{
+		"ok": 1,
+		"idstr": "5000000000000421",
+		"mblogid": "O00000421",
+		"text_raw": "主页卡片回退到签名头像",
+		"user": {"idstr": "1000000001", "screen_name": "测试用户"},
+		"page_info": {
+			"object_type": "webpage",
+			"content1": "合成主页",
+			"page_url": "https://weibo.com/u/7788990022",
+			"page_pic": "https://img.t.sinajs.cn/t6/style/images/face/face_card_longwb.png",
+			"pic_info": {
+				"pic_big": {"url": "` + wantSigned + `"}
+			}
+		}
+	}`
+	pSigned, err := client.ParseRawPostJSON([]byte(rawFallbackSigned))
+	if err != nil {
+		t.Fatalf("ParseRawPostJSON(fallback signed): %v", err)
+	}
+	if pSigned.Card == nil || pSigned.Card.CoverURL != "" || pSigned.Card.EffectiveCoverURL() != wantSigned {
+		t.Fatalf("signed fallback card cover mismatch: %+v", pSigned.Card)
+	}
+	planSigned, err := adapter.PlanDownloadFromPost(pSigned)
+	if err != nil {
+		t.Fatalf("PlanDownloadFromPost(fallback signed): %v", err)
+	}
+	if len(planSigned.CoverURLs) != 1 || planSigned.CoverURLs[0] != wantSigned {
+		t.Fatalf("signed fallback plan CoverURLs = %v, want [%q]", planSigned.CoverURLs, wantSigned)
+	}
+
+	// 4. Adapter defense-in-depth: manually constructed Post with off-allowlist outer card cover
+	//    must NOT populate CoverURLs, and should fall through to an allowed retweeted card cover.
+	manualPost := &Post{
+		Mid:          "5000000000000422",
+		MblogID:      "O00000422",
+		Author:       AuthorSummary{UID: "1000000001", ScreenName: "测试用户"},
+		Text:         "手动构造转发卡片",
+		CanonicalURL: "https://weibo.com/1000000001/O00000422",
+		IsRetweet:    true,
+		Card: &RichCard{
+			Kind:            CardKindWebpage,
+			Label:           "网页链接",
+			Title:           "外层卡片",
+			RuntimeCoverURL: "https://pic1.zhimg.com/v2-blocked.jpg",
+		},
+		Retweeted: &Post{
+			Mid:    "5000000000000423",
+			Author: AuthorSummary{UID: "1000000002", ScreenName: "原作者"},
+			Card: &RichCard{
+				Kind:            CardKindWebpage,
+				Label:           "网页链接",
+				Title:           "原博卡片",
+				RuntimeCoverURL: "https://wx2.sinaimg.cn/large/synth_origin_ok.jpg",
+			},
+		},
+	}
+	planManual, err := adapter.PlanDownloadFromPost(manualPost)
+	if err != nil {
+		t.Fatalf("PlanDownloadFromPost(manual): %v", err)
+	}
+	if len(planManual.CoverURLs) != 1 || planManual.CoverURLs[0] != "https://wx2.sinaimg.cn/large/synth_origin_ok.jpg" {
+		t.Fatalf("manual plan CoverURLs = %v, want origin sinaimg cover only", planManual.CoverURLs)
+	}
+	manualPost.Retweeted.Card.RuntimeCoverURL = "https://img.t.sinajs.cn/t6/style/images/face/face_card_longwb.png"
+	planManualNone, err := adapter.PlanDownloadFromPost(manualPost)
+	if err != nil {
+		t.Fatalf("PlanDownloadFromPost(manual none): %v", err)
+	}
+	if len(planManualNone.CoverURLs) != 0 {
+		t.Fatalf("manual plan with only off-allowlist covers = %v, want empty", planManualNone.CoverURLs)
+	}
+}
