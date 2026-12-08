@@ -527,9 +527,11 @@ func (m *Manager) commitRecoveredPart(
 			return false
 		}
 		if notify != nil && m.onState != nil {
-			leave := activeSess.enterExternal()
-			m.onState(*notify)
-			leave()
+			if m.activeSessionForDir(fallbackMeta.ItemDir) == activeSess {
+				leave := activeSess.enterExternal()
+				m.onState(*notify)
+				leave()
+			}
 		}
 		return true
 	}

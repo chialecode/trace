@@ -549,6 +549,12 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 	now := m.now()
 	m.closeSessionSlowIncident(sess, now)
 
+	// Serialize session-end finalization, manifest persistence, fallback
+	// snapshot, and unregister against concurrent commitRecoveredPart for the
+	// same itemDir so recovery cannot commit into a half-finalized session
+	// (leaving Status="partial" or flipping Recording back to true).
+	// Lock order remains strictly: dirCommitSlots -> saveMu -> m.mu.
+	unlockDir := m.lockItemDirCommit(sess.itemDir)
 	m.mu.Lock()
 	if sess.stopReason == "" {
 		if ctx.Err() != nil {
@@ -574,7 +580,12 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 	if len(sess.itemMeta.PendingParts) > 0 || len(sess.itemMeta.Missing) > 0 {
 		sess.itemMeta.Status = "partial"
 	}
+	endHook := m.testBeforeSessionEndSave
 	m.mu.Unlock()
+
+	if endHook != nil {
+		endHook(sess.itemDir)
+	}
 
 	if err := m.saveSession(sess); err != nil {
 		m.setSessionStop(sess, "storage", err)
@@ -584,31 +595,12 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 		driver.saveStateLocked(state)
 		m.mu.Unlock()
 	}
-	stopLevel := "INFO"
-	if state.StopReason != "ended" && state.StopReason != "user_stop" && state.StopReason != "app_closed" {
-		stopLevel = "WARN"
-	}
-	stopErr := ""
-	if stopLevel == "WARN" && state.LastError != "" {
-		stopErr = strings.Join(strings.Fields(library.SanitizeLiveIncidentText(state.LastError)), " ")
-	}
-	if stopErr != "" {
-		m.logEvent(stopLevel, "live record stop: site=%s room=%s reason=%s parts=%d bytes=%d err=%s",
-			liveLogSite(sess), liveLogRoom(sess), state.StopReason, state.RecordSegments, state.RecordBytes, stopErr)
-	} else {
-		m.logEvent(stopLevel, "live record stop: site=%s room=%s reason=%s parts=%d bytes=%d",
-			liveLogSite(sess), liveLogRoom(sess), state.StopReason, state.RecordSegments, state.RecordBytes)
-	}
-	if m.onState != nil {
-		leave := sess.enterExternal()
-		m.onState(state)
-		leave()
-	}
 
 	// Belt-and-suspenders: if any pre-existing unowned .part (not already marked
-	// convert_failed) remains in PendingParts after this session ends, unregister
-	// first so commitRecoveredPart sees no active session and promotes the item
-	// to complete, then trigger background recovery for this itemDir.
+	// convert_failed) remains in PendingParts after this session ends, snapshot
+	// and unregister before releasing lockItemDirCommit so commitRecoveredPart
+	// sees no active session and promotes the item to complete, then trigger
+	// background recovery after unlockDir.
 	var fallbackMeta library.ItemMetadata
 	var fallbackPending []string
 	m.mu.Lock()
@@ -629,6 +621,28 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 	}
 	m.mu.Unlock()
 	unregister()
+	unlockDir()
+
+	stopLevel := "INFO"
+	if state.StopReason != "ended" && state.StopReason != "user_stop" && state.StopReason != "app_closed" {
+		stopLevel = "WARN"
+	}
+	stopErr := ""
+	if stopLevel == "WARN" && state.LastError != "" {
+		stopErr = strings.Join(strings.Fields(library.SanitizeLiveIncidentText(state.LastError)), " ")
+	}
+	if stopErr != "" {
+		m.logEvent(stopLevel, "live record stop: site=%s room=%s reason=%s parts=%d bytes=%d err=%s",
+			liveLogSite(sess), liveLogRoom(sess), state.StopReason, state.RecordSegments, state.RecordBytes, stopErr)
+	} else {
+		m.logEvent(stopLevel, "live record stop: site=%s room=%s reason=%s parts=%d bytes=%d",
+			liveLogSite(sess), liveLogRoom(sess), state.StopReason, state.RecordSegments, state.RecordBytes)
+	}
+	if m.onState != nil {
+		leave := sess.enterExternal()
+		m.onState(state)
+		leave()
+	}
 	if len(fallbackPending) > 0 {
 		m.triggerItemRecoveryAsync(fallbackMeta, fallbackPending)
 	}

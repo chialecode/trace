@@ -231,8 +231,9 @@ type Manager struct {
 	failedHosts                map[string]time.Time
 
 	// Optional test hooks for deterministic concurrency regression tests.
-	testBeforeStartSave  func(itemDir string)
-	testInRecoveryCommit func(itemDir string)
+	testBeforeStartSave      func(itemDir string)
+	testInRecoveryCommit     func(itemDir string)
+	testBeforeSessionEndSave func(itemDir string)
 
 	baseCtx    context.Context
 	baseCancel context.CancelFunc

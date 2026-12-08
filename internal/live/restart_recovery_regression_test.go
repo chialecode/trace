@@ -892,6 +892,258 @@ func TestSessionEndTriggersFallbackRecoveryForStrandedUnownedPendingPart(t *test
 	})
 }
 
+func TestSessionEndConcurrentCommitRecoveredPartPromotesCompleteAndKeepsStopped(t *testing.T) {
+	runCase := func(t *testing.T, roomID, uid, liveSince int64, overlapInEpilogue bool) {
+		initBytes, fragBytes := regressionLiveSamples(t)
+		var stillLive atomic.Bool
+		stillLive.Store(true)
+		var srvURL string
+		seg2Served := make(chan struct{})
+		var seg2Once sync.Once
+
+		mux := http.NewServeMux()
+		registerStandardBilibiliLiveHandlers(mux, roomID, uid, liveSince, &stillLive)
+		mux.HandleFunc("/xlive/web-room/v2/index/getRoomPlayInfo", func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(buildBiliPlayInfoResp(roomID, uid, srvURL, "/hls/index.m3u8"))
+		})
+		mux.HandleFunc("/hls/index.m3u8", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:50\n#EXT-X-MAP:URI=\"/hls/init.mp4\"\n#EXTINF:1.0,\n/hls/seg50.m4s\n"))
+		})
+		mux.HandleFunc("/hls/init.mp4", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(initBytes) })
+		mux.HandleFunc("/hls/seg50.m4s", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write(fragBytes)
+			seg2Once.Do(func() { close(seg2Served) })
+		})
+
+		mgr, lib, _, srv, cacheDir := setupLiveTestHarness(t, mux)
+		srvURL = srv.URL
+
+		var stateMu sync.Mutex
+		var stateEvents []RoomState
+		mgr.onState = func(st RoomState) {
+			stateMu.Lock()
+			stateEvents = append(stateEvents, st)
+			stateMu.Unlock()
+		}
+
+		sessionID := fmt.Sprintf("%d:%d", roomID, liveSince)
+		itemDir := filepath.Join(cacheDir, "bilibili", fmt.Sprint(uid), "lives", fmt.Sprintf("%d-%d", roomID, liveSince))
+		if err := os.MkdirAll(itemDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		part1Data := append(append([]byte(nil), initBytes...), fragBytes...)
+		part1Path := filepath.Join(itemDir, "part-001.mp4.part")
+		if err := os.WriteFile(part1Path, part1Data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lib.SaveLiveItem(itemDir, library.ItemMetadata{
+			Version:      1,
+			ID:           "live:" + sessionID,
+			Site:         "bilibili",
+			Kind:         "live",
+			Status:       "partial",
+			Title:        "Concurrent End Commit Test",
+			PubTs:        liveSince,
+			Author:       library.ItemAuthor{Mid: uid, Name: "SynthRaceStreamer"},
+			PendingParts: []string{"part-001.mp4.part"},
+			Live: &library.LiveRecordingInfo{
+				RoomID:          roomID,
+				LiveSince:       liveSince,
+				StartedAt:       time.Now().Add(-5 * time.Minute).UTC().Format(time.RFC3339),
+				EndedAt:         time.Now().Add(-5 * time.Second).UTC().Format(time.RFC3339),
+				StopReason:      "app_closed",
+				PendingFile:     "part-001.mp4.part",
+				PendingBytes:    int64(len(part1Data)),
+				PendingDuration: 1.0,
+			},
+		}); err != nil {
+			t.Fatalf("seed item: %v", err)
+		}
+
+		part1ConvertEntered := make(chan struct{})
+		releasePart1Convert := make(chan struct{})
+		part1ConvertDone := make(chan struct{})
+		var part1EnteredOnce, part1DoneOnce, releasePart1Once sync.Once
+		doReleasePart1 := func() { releasePart1Once.Do(func() { close(releasePart1Convert) }) }
+		t.Cleanup(doReleasePart1)
+		origConvert := convertPart
+		convertPart = func(ctx context.Context, partPath, finalPath string) (download.MuxTrackSummary, error) {
+			if strings.HasSuffix(partPath, "part-001.mp4.part") {
+				part1EnteredOnce.Do(func() { close(part1ConvertEntered) })
+				<-releasePart1Convert
+				sum, err := origConvert(ctx, partPath, finalPath)
+				part1DoneOnce.Do(func() { close(part1ConvertDone) })
+				return sum, err
+			}
+			return origConvert(ctx, partPath, finalPath)
+		}
+		t.Cleanup(func() { convertPart = origConvert })
+
+		if _, err := mgr.StartRecording(context.Background(), roomID); err != nil {
+			t.Fatalf("StartRecording: %v", err)
+		}
+		select {
+		case <-seg2Served:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for resumed session to record part-002")
+		}
+		readyDeadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(readyDeadline) {
+			if pv, ok := mgr.RecordingPreview(fmt.Sprint(roomID)); ok && pv.PartIndex >= 2 && pv.PartReady {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if pv, ok := mgr.RecordingPreview(fmt.Sprint(roomID)); !ok || pv.PartIndex < 2 || !pv.PartReady {
+			t.Fatalf("expected active session recording part-002, got ok=%v pv=%+v", ok, pv)
+		}
+
+		// Start RecoverOrphanParts concurrently while the resumed session is active.
+		recoverDone := make(chan struct{})
+		go func() {
+			defer close(recoverDone)
+			mgr.RecoverOrphanParts()
+		}()
+		select {
+		case <-part1ConvertEntered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("RecoverOrphanParts did not start converting part-001.mp4.part")
+		}
+
+		if overlapInEpilogue {
+			// Pause runSessionLoop inside its epilogue (after finalizeState and
+			// Status="partial", before saveSession and unregister), then release
+			// part-001 conversion so commitRecoveredPart directly contends with
+			// session teardown.
+			mgr.mu.Lock()
+			mgr.testBeforeSessionEndSave = func(dir string) {
+				if cleanLiveDirKey(dir) != cleanLiveDirKey(itemDir) {
+					return
+				}
+				doReleasePart1()
+				select {
+				case <-part1ConvertDone:
+				case <-time.After(5 * time.Second):
+				}
+				// Give commitRecoveredPart time to hit lockItemDirCommit(itemDir)
+				// while runSessionLoop is in its epilogue.
+				time.Sleep(40 * time.Millisecond)
+			}
+			mgr.mu.Unlock()
+		} else {
+			// Let commitRecoveredPart complete into the still-active session right
+			// before StopRecording triggers the epilogue.
+			doReleasePart1()
+			select {
+			case <-recoverDone:
+			case <-time.After(5 * time.Second):
+				t.Fatal("RecoverOrphanParts did not finish before StopRecording")
+			}
+		}
+
+		stopState, err := mgr.StopRecording(roomID)
+		if err != nil {
+			t.Fatalf("StopRecording: %v", err)
+		}
+		select {
+		case <-recoverDone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("RecoverOrphanParts did not complete after StopRecording")
+		}
+		mgr.Stop()
+
+		if stopState.Recording {
+			t.Fatalf("StopRecording returned Recording=true: %+v", stopState)
+		}
+		if stopState.StopReason != "user_stop" {
+			t.Fatalf("StopRecording StopReason = %q, want user_stop", stopState.StopReason)
+		}
+
+		mgr.mu.Lock()
+		finalMgrState := mgr.states[roomID]
+		mgr.mu.Unlock()
+		if finalMgrState.Recording {
+			t.Fatalf("manager state flipped Recording back to true after stop: %+v", finalMgrState)
+		}
+
+		stateMu.Lock()
+		sawStopped := false
+		for i, ev := range stateEvents {
+			if !ev.Recording && ev.StopReason == "user_stop" {
+				sawStopped = true
+				continue
+			}
+			if sawStopped && ev.Recording {
+				t.Fatalf("stale onState(Recording=true) emitted at event %d after Recording=false: %+v", i, ev)
+			}
+		}
+		stateMu.Unlock()
+		if !sawStopped {
+			t.Fatalf("expected onState with Recording=false/user_stop, got %d events", len(stateEvents))
+		}
+
+		key := library.CanonicalItemKey("bilibili", "live", sessionID)
+		loaded, ok, err := lib.GetItem(key)
+		if err != nil || !ok {
+			t.Fatalf("GetItem(%s): ok=%v err=%v", key, ok, err)
+		}
+		if loaded.Status != "complete" {
+			t.Fatalf("final item Status = %q, want complete (pending=%v missing=%+v)", loaded.Status, loaded.PendingParts, loaded.Missing)
+		}
+		if len(loaded.PendingParts) != 0 || len(loaded.Missing) != 0 {
+			t.Fatalf("expected empty PendingParts & Missing, got pending=%v missing=%+v", loaded.PendingParts, loaded.Missing)
+		}
+		if loaded.Live == nil || loaded.Live.StopReason != "user_stop" {
+			t.Fatalf("unexpected Live info: %+v", loaded.Live)
+		}
+		var segFiles []string
+		for _, seg := range loaded.Live.Segments {
+			segFiles = append(segFiles, seg.File)
+		}
+		if !slices.Equal(segFiles, []string{"part-001.mp4", "part-002.mp4"}) {
+			t.Fatalf("final Live.Segments = %v, want [part-001.mp4 part-002.mp4]", segFiles)
+		}
+		var mediaFiles []string
+		for _, mf := range loaded.Media {
+			if mf.Role == "live_segment" {
+				mediaFiles = append(mediaFiles, mf.Path)
+			}
+		}
+		if !slices.Equal(mediaFiles, []string{"part-001.mp4", "part-002.mp4"}) {
+			t.Fatalf("final Media live_segments = %v, want [part-001.mp4 part-002.mp4]", mediaFiles)
+		}
+
+		// Also verify item.json on disk matches SQLite.
+		rawMeta, err := os.ReadFile(filepath.Join(itemDir, "item.json"))
+		if err != nil {
+			t.Fatalf("read item.json: %v", err)
+		}
+		var diskMeta library.ItemMetadata
+		if err := json.Unmarshal(rawMeta, &diskMeta); err != nil {
+			t.Fatalf("unmarshal item.json: %v", err)
+		}
+		if diskMeta.Status != "complete" || len(diskMeta.PendingParts) != 0 {
+			t.Fatalf("disk item.json status=%q pending=%v, want complete & empty", diskMeta.Status, diskMeta.PendingParts)
+		}
+		if _, err := os.Stat(part1Path); !os.IsNotExist(err) {
+			t.Fatalf("expected part-001.mp4.part removed, stat=%v", err)
+		}
+		for _, finalName := range []string{"part-001.mp4", "part-002.mp4"} {
+			if fi, err := os.Stat(filepath.Join(itemDir, finalName)); err != nil || fi.Size() == 0 {
+				t.Fatalf("expected non-empty %s on disk: err=%v", finalName, err)
+			}
+		}
+	}
+
+	t.Run("commitRecoveredPart overlaps session-end epilogue before saveSession and unregister", func(t *testing.T) {
+		runCase(t, 93108, 23108, 1796608000, true)
+	})
+
+	t.Run("commitRecoveredPart commits just before session-end epilogue", func(t *testing.T) {
+		runCase(t, 93109, 23109, 1796609000, false)
+	})
+}
+
 func assertNoLiveTempFiles(t *testing.T, dir string) {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
