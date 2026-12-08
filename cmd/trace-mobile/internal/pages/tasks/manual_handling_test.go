@@ -627,6 +627,13 @@ func TestMobileDegradedBannerPrefixTrimAndDetailQualityBreakdown(t *testing.T) {
 }
 
 func TestMobileDegradedFullParamsAndLegacyRetryHint(t *testing.T) {
+	gen4Err := mobileRemoteDegradedBoilerplatePrefix +
+		": 分P 1 分辨率低于本地：本地 4K 超清 3840×2160 → 源站 1080P 高清 1920×1080，旧文件已保留\n" +
+		"[更低] 分辨率：本地 3840×2160 → 源站 1920×1080\n" +
+		"[不同] 编码：本地 HEVC/H.265 → 源站 AVC/H.264\n" +
+		"[更高] 帧率：本地 30fps → 源站 60fps\n" +
+		"相同参数：动态范围 SDR · 音质 192K 高音质\n" +
+		"补充参数：源站 传输格式 DASH · 本地 文件大小 128 MB"
 	fullErr := mobileRemoteDegradedBoilerplatePrefix +
 		": 第 2 页实况视频分辨率低于本地：本地 原画 1080×1920 → 源站 720P 720×1280，已保留本地原文件\n" +
 		"本地参数：原画 · 1080×1920 · HEVC/H.265 · 30fps · 6.8 Mbps · 2 MB\n" +
@@ -635,6 +642,10 @@ func TestMobileDegradedFullParamsAndLegacyRetryHint(t *testing.T) {
 	placeholderErr := mobileRemoteDegradedBoilerplatePrefix + ": 源站返回失效占位图，已保留本地缓存"
 
 	downloads := []companionapi.DownloadTaskDTO{
+		{
+			TaskID: "dl-deg-gen4", Site: "bilibili", Kind: "video", TargetID: "BV1DIFFSYNTH1",
+			Title: "逐项参数差异降级展示", Status: "failed", ErrorKind: "degraded", ErrorMessage: gen4Err, HasLocalItem: true,
+		},
 		{
 			TaskID: "dl-deg-full", Site: "douyin", Kind: "dynamic", TargetID: "7690000031",
 			Title: "完整参数降级展示", Status: "failed", ErrorKind: "degraded", ErrorMessage: fullErr, HasLocalItem: true,
@@ -653,12 +664,14 @@ func TestMobileDegradedFullParamsAndLegacyRetryHint(t *testing.T) {
 		switch r.URL.Path {
 		case companionapi.PathTasksDownloads:
 			_ = json.NewEncoder(w).Encode(companionapi.DownloadTasksResponse{Items: downloads})
-		case companionapi.DownloadTaskPath("dl-deg-full"):
+		case companionapi.DownloadTaskPath("dl-deg-gen4"):
 			_ = json.NewEncoder(w).Encode(companionapi.DownloadTaskDetailResponse{Task: downloads[0]})
-		case companionapi.DownloadTaskPath("dl-deg-legacy"):
+		case companionapi.DownloadTaskPath("dl-deg-full"):
 			_ = json.NewEncoder(w).Encode(companionapi.DownloadTaskDetailResponse{Task: downloads[1]})
-		case companionapi.DownloadTaskPath("dl-deg-placeholder"):
+		case companionapi.DownloadTaskPath("dl-deg-legacy"):
 			_ = json.NewEncoder(w).Encode(companionapi.DownloadTaskDetailResponse{Task: downloads[2]})
+		case companionapi.DownloadTaskPath("dl-deg-placeholder"):
+			_ = json.NewEncoder(w).Encode(companionapi.DownloadTaskDetailResponse{Task: downloads[3]})
 		default:
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}})
 		}
@@ -674,6 +687,26 @@ func TestMobileDegradedFullParamsAndLegacyRetryHint(t *testing.T) {
 	}
 	tt := ui.NewTester(viewFn, 360, 960)
 	pg.OnConnected(host)
+
+	loadDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(loadDeadline) {
+		host.drainUpdates()
+		tt.Frame()
+		if pg.downloadsLoaded {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// 0. Collapsed pending and active legacy cards append （旧版记录未保存源站参数） with zero overflow at 360dp.
+	for _, seg := range []int{segPending, segActive} {
+		pg.activeSeg = seg
+		settleAnim(tt)
+		if !tt.HasText("源站流清晰度低于本地已缓存版本，已保留本地原文件（旧版记录未保存源站参数）") {
+			t.Fatalf("seg=%d collapsed legacy card missing legacy suffix; texts=%v", seg, tt.Texts())
+		}
+		assertNoHorizontalOverflow(t, tt, 360)
+	}
 
 	openAndWait := func(taskID string) {
 		t.Helper()
@@ -692,7 +725,25 @@ func TestMobileDegradedFullParamsAndLegacyRetryHint(t *testing.T) {
 		settleAnim(tt)
 	}
 
-	// 1. Full params detail renders 本地参数 / 源站参数 cleanly with zero overflow and no legacy hint.
+	// 1. Gen 4 field-by-field diff detail renders all 5 semantic badge rows cleanly at 360dp with no legacy hint.
+	openAndWait("dl-deg-gen4")
+	for _, want := range []string{
+		"更低", "分辨率：本地 3840×2160 → 源站 1920×1080",
+		"不同", "编码：本地 HEVC/H.265 → 源站 AVC/H.264",
+		"更高", "帧率：本地 30fps → 源站 60fps",
+		"相同", "动态范围 SDR · 音质 192K 高音质",
+		"补充", "源站 传输格式 DASH · 本地 文件大小 128 MB",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("mobile gen4 detail missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+	if _, hasLegacy := tt.Find("旧版降级记录提示"); hasLegacy {
+		t.Fatal("mobile gen4 detail must NOT render legacy hint")
+	}
+	assertNoHorizontalOverflow(t, tt, 360)
+
+	// 2. Gen 3 full params detail backward-compat renders 本地参数 / 源站参数 cleanly with zero overflow and no legacy hint.
 	openAndWait("dl-deg-full")
 	for _, want := range []string{
 		"本地参数：原画 · 1080×1920 · HEVC/H.265 · 30fps · 6.8 Mbps · 2 MB",
@@ -707,40 +758,51 @@ func TestMobileDegradedFullParamsAndLegacyRetryHint(t *testing.T) {
 	}
 	assertNoHorizontalOverflow(t, tt, 360)
 
-	// 2. Legacy bare degraded detail renders legacy retry hint cleanly with zero overflow at 360dp.
+	// 3. Legacy bare degraded detail renders prominent amber notice box cleanly with zero overflow at 360dp.
 	openAndWait("dl-deg-legacy")
-	if !tt.HasText("该任务记录生成于旧版本，未保存当时的源站参数；可点击「重试」重新检查以查看完整的本地与源站参数对比。") {
-		t.Fatalf("mobile legacy-bare detail missing retry hint; texts=%v", tt.Texts())
+	if _, ok := tt.Find("旧版降级记录提示"); !ok {
+		t.Fatal("mobile legacy-bare detail missing 旧版降级记录提示 amber box")
+	}
+	if !tt.HasText("旧版本记录未保存源站参数，暂无可对比的源站差异；点击下方「重试」重新检查即可生成逐项参数对比（不会覆盖本地缓存）。") {
+		t.Fatalf("mobile legacy-bare detail missing amber retry notice; texts=%v", tt.Texts())
 	}
 	assertNoHorizontalOverflow(t, tt, 360)
 
-	// 3. Non-quality availability degraded detail must NOT show legacy quality hint.
+	// 4. Non-quality availability degraded detail must NOT show legacy quality hint.
 	openAndWait("dl-deg-placeholder")
 	if _, hasLegacy := tt.Find("旧版降级记录提示"); hasLegacy {
 		t.Fatal("mobile placeholder degraded detail must NOT render legacy quality hint")
 	}
 	assertNoHorizontalOverflow(t, tt, 360)
 
-	// 4. Exhaustive mobile legacy detection parity check (5 historical phrases vs non-quality degraded errors).
+	// 5. Exhaustive mobile legacy detection parity check (Gen 1–4 + non-quality degraded errors).
 	for _, tc := range []struct {
 		summary string
+		details []string
 		want    bool
 	}{
-		{"源站流清晰度低于本地已缓存版本，已保留本地原文件", true},
-		{"源站返回画质低于本地已缓存版本", true},
-		{"站点当前无法提供不低于旧缓存的画质与音质，旧文件已保留", true},
-		{"源站当前仅剩 HLS 分段流，已保留本地 MP4", true},
-		{"源站媒体降级为 HLS 分段流，已保留本地 MP4", true},
-		{"源站清晰度低于已缓存版本，已保留本地", true},
-		{mobileRemoteDegradedBoilerplatePrefix, false},
-		{"远端视频已删除或不可见，已拒绝覆盖本地缓存", false},
-		{"续传地址画质变化", false},
-		{"续传地址音质变化", false},
-		{"续传地址的清晰度档位发生变化，已保留断点", false},
-		{"新版部分媒体已失效，已保留本地原文件 (原画地址已不可用)", false},
+		{"源站流清晰度低于本地已缓存版本，已保留本地原文件", nil, true},
+		{"源站返回画质低于本地已缓存版本", nil, true},
+		{"站点当前无法提供不低于旧缓存的画质与音质，旧文件已保留", nil, true},
+		{"源站当前仅剩 HLS 分段流，已保留本地 MP4", nil, true},
+		{"源站媒体降级为 HLS 分段流，已保留本地 MP4", nil, true},
+		{"源站清晰度低于已缓存版本，已保留本地", nil, true},
+		{"源站流清晰度低于本地已缓存版本，已保留本地原文件", []string{"[更低] 分辨率：本地 1920×1080 → 源站 1280×720"}, false},
+		{"源站流清晰度低于本地已缓存版本，已保留本地原文件", []string{"[不同] 编码：本地 HEVC/H.265 → 源站 AVC/H.264"}, false},
+		{"源站流清晰度低于本地已缓存版本，已保留本地原文件", []string{"[更高] 帧率：本地 30fps → 源站 60fps"}, false},
+		{"源站流清晰度低于本地已缓存版本，已保留本地原文件", []string{"相同参数：分辨率 1920×1080"}, false},
+		{"源站流清晰度低于本地已缓存版本，已保留本地原文件", []string{"补充参数：源站 传输格式 DASH"}, false},
+		{"源站流清晰度低于本地已缓存版本，已保留本地原文件", []string{"本地参数：1080P · 1920×1080"}, false},
+		{"视频分辨率低于本地：本地 1920×1080 → 源站 1280×720，已保留本地原文件", nil, false},
+		{mobileRemoteDegradedBoilerplatePrefix, nil, false},
+		{"远端视频已删除或不可见，已拒绝覆盖本地缓存", nil, false},
+		{"续传地址画质变化", nil, false},
+		{"续传地址音质变化", nil, false},
+		{"续传地址的清晰度档位发生变化，已保留断点", nil, false},
+		{"新版部分媒体已失效，已保留本地原文件 (原画地址已不可用)", nil, false},
 	} {
-		if got := isMobileLegacyBareDegradedQualityMessage(tc.summary, nil); got != tc.want {
-			t.Fatalf("isMobileLegacyBareDegradedQualityMessage(%q) = %v, want %v", tc.summary, got, tc.want)
+		if got := isMobileLegacyBareDegradedQualityMessage(tc.summary, tc.details); got != tc.want {
+			t.Fatalf("isMobileLegacyBareDegradedQualityMessage(%q, %v) = %v, want %v", tc.summary, tc.details, got, tc.want)
 		}
 	}
 	pg.OnDisconnected()

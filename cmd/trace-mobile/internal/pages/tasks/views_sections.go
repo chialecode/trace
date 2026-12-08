@@ -453,13 +453,21 @@ func (p *Page) renderPendingDownloadCard(c *ui.Context, h pagekit.Host, task com
 			}
 
 			rawReason := firstNonEmpty(task.ErrorMessage, pauseReasonLabel(task.PauseReason))
-			reason, _ := splitMobileTaskErrorDisplay(task.ErrorKind, rawReason)
+			reason, reasonDetails := splitMobileTaskErrorDisplay(task.ErrorKind, rawReason)
 			if reason != "" {
+				isLegacyDegraded := isDegraded && isMobileLegacyBareDegradedQualityMessage(reason, reasonDetails)
+				if isLegacyDegraded {
+					reason += "（旧版记录未保存源站参数）"
+				}
 				reasonCol := theme.ColorError
 				if isDegraded || isPartial || isPaused {
 					reasonCol = theme.ColorWarnText
 				}
-				ui.Text(c, "原因："+reason).FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(reasonCol).MaxLines(2)
+				maxLines := 2
+				if isLegacyDegraded {
+					maxLines = 3
+				}
+				ui.Text(c, "原因："+reason).FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(reasonCol).MaxLines(maxLines)
 			}
 			if isConflict {
 				ui.Text(c, "请在上方「内容冲突」中选择保留两版、保留本地或替换。").
