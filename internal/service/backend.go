@@ -83,6 +83,7 @@ type Backend struct {
 	selfHeal                    *selfHealStore
 	bgSelfHealMu                sync.Mutex
 	bgSelfHealCancel            context.CancelFunc
+	bgSwapRecoveryDone          chan struct{}
 	bgSelfHealDone              chan struct{}
 	subs                        *subscription.Manager
 	live                        *live.Manager
@@ -564,14 +565,6 @@ func NewBackend(opts Options) (*Backend, error) {
 	}
 	b.selfHeal = selfHeal
 	dlMgr.SetQuarantineNoticeHandler(b.recordDownloadQuarantineNotice)
-	// Phase 1: run fast synchronous interrupted-swap recovery (.trace-prev-* /
-	// .trace-stage-* only, skipping live) and metadata-only one-time stock scans
-	// strictly BEFORE download.Manager starts dispatching (zero full-library
-	// SHA-256 hashing). Heavy full-library SHA-256 verification (swap_recovery_v1
-	// and hash_mismatch_local_modified_v1) is returned as a single-pass plan and
-	// started asynchronously in b.goBg after startup so UI, tray, and liveMgr.Start
-	// are never blocked.
-	bgSelfHealPlan := b.runStartupSwapRecoveryAndSelfHeal()
 	if opts.Profile != ProfileRemote {
 		conflictsPath := filepath.Join(loc.DataDir, cacheConflictsFileName)
 		conflictStore, conflictBackup, cErr := newCacheConflictStore(b, conflictsPath, opts.CacheQueueClock)
@@ -811,12 +804,17 @@ func NewBackend(opts Options) (*Backend, error) {
 	build := appdirs.BuildInfo()
 	b.logInfo(fmt.Sprintf("backend initialized: app=%s version=%s commit=%s built=%s mode=%s channel=%s", loc.AppName, build.Version, firstNonEmpty(build.Commit, "-"), firstNonEmpty(build.BuildTime, "-"), loc.Mode, loc.Channel))
 
+	swapRecoveryReady := make(chan struct{})
 	if !opts.DisableBgWorkers {
-		if err := dlMgr.Start(bgCtx); err != nil {
+		// Pause leftover tasks in SQLite (<1ms) and gate ONLY download worker
+		// dispatch on background Phase 1 swap-dir recovery. Start liveMgr
+		// immediately so live recordings never wait on library disk scans or
+		// one-time stock self-heal migrations.
+		if err := dlMgr.StartWithGate(bgCtx, swapRecoveryReady); err != nil {
 			return nil, err
 		}
-		subMgr.Start(bgCtx)
 		liveMgr.Start(bgCtx)
+		subMgr.Start(bgCtx)
 		if opts.Profile != ProfileRemote {
 			// The remote never renews (Cookies are renewed only by the
 			// desktop, DEC-062 ③) and never runs 全部缓存 (remote.md §4).
@@ -836,10 +834,13 @@ func NewBackend(opts Options) (*Backend, error) {
 		go func() { defer b.bgWg.Done(); _, _ = b.BootstrapAuth(bgCtx) }()
 	}
 
-	// Phase 2: launch cancellable offline background stock hash audit (zero
-	// network requests, skips live items, acquires per-item dlMgr.LockItem)
-	// without blocking NewBackend(), UI/tray startup, or liveMgr.Start().
-	b.startBackgroundStockHashSelfHeal(bgSelfHealPlan)
+	// Launch cancellable background startup self-heal:
+	//   Phase 1: interrupted swap-dir recovery (.trace-prev-* / .trace-stage-*),
+	//            closing swapRecoveryReady once finished to unblock dlMgr dispatch.
+	//   Phase 2: one-time offline stock metadata heals and combined single-pass
+	//            stock hash audit (skips live items, holds per-item dl.LockItem).
+	// Neither phase ever blocks NewBackend(), UI/tray startup, or liveMgr.Start().
+	b.startBackgroundStartupSelfHeal(swapRecoveryReady)
 
 	initOK = true
 	return b, nil
@@ -1595,14 +1596,33 @@ func (b *Backend) ActiveWork() (tasks, recordings int) {
 // copies), pauses queued and running cache tasks for restart, and finalizes
 // active live recordings.
 func (b *Backend) PauseForExit() {
-	b.pauseForExit(0)
+	b.pauseForExit(0, false)
 }
 
-func (b *Backend) pauseForExit(timeout time.Duration) bool {
+func (b *Backend) exitWithTimeout(timeout time.Duration, deferLiveFinalize bool) bool {
+	done := make(chan bool, 1)
+	go func() {
+		done <- b.pauseForExit(timeout, deferLiveFinalize)
+	}()
+	if timeout <= 0 {
+		return <-done
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case ok := <-done:
+		return ok
+	case <-timer.C:
+		return false
+	}
+}
+
+func (b *Backend) pauseForExit(timeout time.Duration, deferLiveFinalize bool) bool {
 	var deadline time.Time
 	if timeout > 0 {
 		deadline = time.Now().Add(timeout)
 	}
+	b.cancelBackgroundSelfHeal()
 	b.cancelCacheMigrationAndWait(true)
 	if b.queue != nil {
 		b.queue.pauseForExit()
@@ -1619,15 +1639,29 @@ func (b *Backend) pauseForExit(timeout time.Duration) bool {
 				liveTimeout = time.Millisecond
 			}
 		}
-		if err := b.live.StopRecordingsForExit(liveTimeout); err != nil {
+		var stopErr error
+		if deferLiveFinalize {
+			stopErr = b.live.StopRecordingsForRestart(liveTimeout)
+		} else {
+			stopErr = b.live.StopRecordingsForExit(liveTimeout)
+		}
+		if stopErr != nil {
 			completed = false
-			b.logError("PauseForExit.StopRecordingsForExit", err)
+			if deferLiveFinalize {
+				b.logError("PauseForExit.StopRecordingsForRestart", stopErr)
+			} else {
+				b.logError("PauseForExit.StopRecordingsForExit", stopErr)
+			}
 		}
 	}
 	if b.profile != ProfileRemote {
 		_ = b.RecordLastActiveAt(time.Now().UTC())
 	}
-	b.logInfo("work paused for exit")
+	if deferLiveFinalize {
+		b.logInfo("work paused for restart")
+	} else {
+		b.logInfo("work paused for exit")
+	}
 	return completed
 }
 

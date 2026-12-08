@@ -209,6 +209,9 @@ func (m *Manager) finishPartWithGate(sess *recordSession, job partJob, serialize
 	}
 
 	_ = removeFileWithRetry(job.path)
+	m.mu.Lock()
+	sess.unmarkPartOwnedLocked(job.pending)
+	m.mu.Unlock()
 	m.logEvent("INFO", "live convert done: site=%s room=%s part=%s bytes=%d dur_ms=%d",
 		liveLogSite(sess), liveLogRoom(sess), job.partRel, summary.FileBytes, time.Since(startWall).Milliseconds())
 	if notify != nil && m.onState != nil {

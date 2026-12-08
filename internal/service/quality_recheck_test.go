@@ -1216,10 +1216,15 @@ func TestStockQualityRecheckSelfHealSelectionMarkerAndRestartResume(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := b1.WaitBackgroundSelfHeal(context.Background()); err != nil {
+		_ = b1.Close()
+		t.Fatalf("WaitBackgroundSelfHeal: %v", err)
+	}
 
 	// Verify self-heal.json marker and counts.
 	marker, ok := b1.selfHeal.marker(selfHealMarkerStockQualityRecheckSeedV1)
 	if !ok {
+		_ = b1.Close()
 		t.Fatal("expected stock_quality_recheck_seed_v1 marker in self-heal.json")
 	}
 	if marker.Stats["total"] != 5 || marker.Stats["bilibili"] != 1 || marker.Stats["douyin"] != 2 || marker.Stats["weibo"] != 1 || marker.Stats["x"] != 1 {
@@ -1647,6 +1652,9 @@ func TestDelayedQualityRecheckBilibiliPre72hProbedAtGuard(t *testing.T) {
 		cancel()
 		_ = b.Close()
 	}()
+	if err := b.WaitBackgroundSelfHeal(ctx); err != nil {
+		t.Fatalf("WaitBackgroundSelfHeal: %v", err)
+	}
 	if marker, ok := b.selfHeal.marker(selfHealMarkerStockQualityRecheckSeedV1); !ok || marker.Stats["bilibili"] != 1 {
 		t.Fatalf("expected stock_quality_recheck_seed_v1 to seed pre-72h Bilibili item despite old RecheckedAt, ok=%v stats=%+v", ok, marker.Stats)
 	}

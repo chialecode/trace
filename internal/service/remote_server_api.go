@@ -263,17 +263,17 @@ func (b *Backend) ClearPushedCredential(siteID string) error {
 	return err
 }
 
-// ExitGracefully is SIGTERM on the remote: the same path as 退出 in the
-// tray (tasks paused, recordings finalized), bounded by timeout.
+// ExitGracefully is SIGTERM on the remote and 退出 in the tray: pauses tasks
+// and finalizes active live recordings (deferring oversized parts to startup
+// recovery), bounded by timeout.
 func (b *Backend) ExitGracefully(timeout time.Duration) bool {
-	done := make(chan bool, 1)
-	go func() {
-		done <- b.pauseForExit(timeout)
-	}()
-	select {
-	case ok := <-done:
-		return ok
-	case <-time.After(timeout):
-		return false
-	}
+	return b.exitWithTimeout(timeout, false)
+}
+
+// ExitForRestart is the fast restart handoff used by QuitForUpdate (update /
+// dev-install): pauses tasks, flushes and checkpoints active live recordings,
+// and defers MP4 defragmentation to post-restart background recovery so the
+// app restarts quickly with minimal live recording gap.
+func (b *Backend) ExitForRestart(timeout time.Duration) bool {
+	return b.exitWithTimeout(timeout, true)
 }

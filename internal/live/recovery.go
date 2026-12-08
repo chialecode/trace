@@ -24,6 +24,43 @@ func cleanLiveDirKey(dir string) string {
 	return cleaned
 }
 
+func cleanPendingPartKey(rel string) string {
+	cleaned := strings.TrimSpace(rel)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(cleaned)
+	}
+	return cleaned
+}
+
+func (sess *recordSession) markPartOwnedLocked(pending string) {
+	if sess == nil {
+		return
+	}
+	key := cleanPendingPartKey(pending)
+	if key == "" {
+		return
+	}
+	if sess.ownedParts == nil {
+		sess.ownedParts = make(map[string]struct{})
+	}
+	sess.ownedParts[key] = struct{}{}
+}
+
+func (sess *recordSession) unmarkPartOwnedLocked(pending string) {
+	if sess == nil || sess.ownedParts == nil {
+		return
+	}
+	delete(sess.ownedParts, cleanPendingPartKey(pending))
+}
+
+func (sess *recordSession) isPartOwnedLocked(pending string) bool {
+	if sess == nil || len(sess.ownedParts) == 0 {
+		return false
+	}
+	_, ok := sess.ownedParts[cleanPendingPartKey(pending)]
+	return ok
+}
+
 func (m *Manager) activeSessionForDirLocked(dir string) *recordSession {
 	key := cleanLiveDirKey(dir)
 	if key == "" || key == "." {
@@ -58,9 +95,6 @@ func (m *Manager) acquireRecoverDir(dir string) (func(), bool) {
 	if m.migrationBlocked {
 		return nil, false
 	}
-	if m.activeSessionForDirLocked(dir) != nil {
-		return nil, false
-	}
 	if m.recoveringDirs == nil {
 		m.recoveringDirs = make(map[string]struct{})
 	}
@@ -73,6 +107,52 @@ func (m *Manager) acquireRecoverDir(dir string) (func(), bool) {
 		delete(m.recoveringDirs, key)
 		m.mu.Unlock()
 	}, true
+}
+
+// triggerItemRecoveryAsync schedules background recovery for pre-existing
+// unowned pending parts left in itemDir after a recording session ends.
+// Acquires the recoveringDir slot synchronously before returning so concurrent
+// AcquireIdleBarrier calls and duplicate recovery triggers never race.
+func (m *Manager) triggerItemRecoveryAsync(meta library.ItemMetadata, pendingList []string) {
+	if len(pendingList) == 0 || m.lib == nil {
+		return
+	}
+	key := cleanLiveDirKey(meta.ItemDir)
+	if key == "" || key == "." {
+		return
+	}
+	m.mu.Lock()
+	if m.stopping || m.migrationBlocked {
+		m.mu.Unlock()
+		return
+	}
+	finCtx := m.finalizeCtxLocked()
+	if finCtx.Err() != nil {
+		m.mu.Unlock()
+		return
+	}
+	if m.recoveringDirs == nil {
+		m.recoveringDirs = make(map[string]struct{})
+	}
+	if _, busy := m.recoveringDirs[key]; busy {
+		m.mu.Unlock()
+		return
+	}
+	m.recoveringDirs[key] = struct{}{}
+	m.wg.Add(1)
+	m.mu.Unlock()
+
+	metaCopy := snapshotItemMeta(meta)
+	partsCopy := slices.Clone(pendingList)
+	go func() {
+		defer m.wg.Done()
+		defer func() {
+			m.mu.Lock()
+			delete(m.recoveringDirs, key)
+			m.mu.Unlock()
+		}()
+		m.recoverSingleLiveItem(finCtx, metaCopy, partsCopy)
+	}()
 }
 
 // RecoverOrphanParts synchronously processes only files named in a live item's pending list.
@@ -177,14 +257,23 @@ func (m *Manager) recoverSingleLiveItem(ctx context.Context, meta library.ItemMe
 			continue
 		}
 
-		// If a live session started concurrently in the same directory, skip any part
-		// it is actively writing (still allow finishing pre-existing older parts).
+		// If a live session is active in the same directory, skip both the part it
+		// is actively writing AND any part owned by that session (including parts
+		// queued in finishPartAsync), while still recovering pre-existing orphan
+		// parts and merging them cleanly via commitRecoveredPart.
 		if active := m.activeSessionForDir(meta.ItemDir); active != nil {
 			m.mu.Lock()
-			isActiveWriting := cleanLiveDirKey(active.activePartPath) == cleanLiveDirKey(partPath)
+			isOwned := active.isPartOwnedLocked(rel) || cleanLiveDirKey(active.activePartPath) == cleanLiveDirKey(partPath)
+			stillRecoverable := slices.Contains(collectRecoverablePendingParts(active.itemMeta), rel)
 			m.mu.Unlock()
-			if isActiveWriting {
+			if isOwned || !stillRecoverable {
 				continue
+			}
+		} else if m.lib != nil {
+			if loaded, ok, lErr := m.lib.GetItem(meta.ItemKey); lErr == nil && ok {
+				if !slices.Contains(collectRecoverablePendingParts(loaded), rel) {
+					continue
+				}
 			}
 		}
 
@@ -337,8 +426,12 @@ func (m *Manager) recoverSingleLiveItem(ctx context.Context, meta library.ItemMe
 			clearLiveMissing(target, rel)
 			clearLiveCheckpoint(target, rel)
 		}, func(sess *recordSession) {
+			hadSeg := slices.Contains(sess.segments, finalRel)
 			sess.segments = mergeLiveSegmentPath(sess.segments, finalRel)
-			sess.bytesTotal += summary.FileBytes
+			if !hadSeg {
+				sess.bytesTotal += summary.FileBytes
+				sess.reportBytes += summary.FileBytes
+			}
 			sess.incidents = dropResolvedConvertFailed(sess.incidents, rel)
 		})
 		if savedOK {
@@ -434,9 +527,11 @@ func (m *Manager) commitRecoveredPart(
 			return false
 		}
 		if notify != nil && m.onState != nil {
-			leave := activeSess.enterExternal()
-			m.onState(*notify)
-			leave()
+			if m.activeSessionForDir(fallbackMeta.ItemDir) == activeSess {
+				leave := activeSess.enterExternal()
+				m.onState(*notify)
+				leave()
+			}
 		}
 		return true
 	}

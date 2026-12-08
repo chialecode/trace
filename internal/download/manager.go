@@ -753,6 +753,14 @@ func (m *Manager) MoveQueuedTask(taskID, direction string) (Task, error) {
 // Start marks any leftover "queued" or "running" tasks from a previous session as
 // "paused" ("已暂停（应用关闭）") per data-and-cache.md §2.4, and launches the worker loop.
 func (m *Manager) Start(parentCtx context.Context) error {
+	return m.StartWithGate(parentCtx, nil)
+}
+
+// StartWithGate marks leftover "queued" or "running" tasks from a previous
+// session as "paused" immediately (pure SQLite update so newly enqueued tasks
+// are never clobbered) and launches the worker loop, holding task dispatch until
+// ready is closed (or immediately if ready is nil).
+func (m *Manager) StartWithGate(parentCtx context.Context, ready <-chan struct{}) error {
 	m.mu.Lock()
 	if m.cancel != nil {
 		m.mu.Unlock()
@@ -770,11 +778,12 @@ func (m *Manager) Start(parentCtx context.Context) error {
 	}
 
 	m.queueOrder = nil
-	m.ctx, m.cancel = context.WithCancel(parentCtx)
+	ctx, cancel := context.WithCancel(parentCtx)
+	m.ctx, m.cancel = ctx, cancel
 	m.mu.Unlock()
 
 	m.wg.Add(1)
-	go m.dispatchLoop()
+	go m.dispatchLoop(ctx, ready)
 	return nil
 }
 
@@ -2458,7 +2467,7 @@ func (m *Manager) notifyWake() {
 	}
 }
 
-func (m *Manager) dispatchLoop() {
+func (m *Manager) dispatchLoop(ctx context.Context, ready <-chan struct{}) {
 	defer m.wg.Done()
 	var (
 		timer  *time.Timer
@@ -2489,9 +2498,20 @@ func (m *Manager) dispatchLoop() {
 		timerC = timer.C
 	}
 	defer stopTimer()
+	if ready != nil {
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		armTimer(m.launchAvailableWorkers())
+	}
 	for {
 		select {
-		case <-m.ctx.Done():
+		case <-ctx.Done():
 			return
 		case <-m.wakeCh:
 			armTimer(m.launchAvailableWorkers())

@@ -104,10 +104,16 @@ type bgStockHashAuditPlan struct {
 }
 
 type selfHealHashFunc func(ctx context.Context, itemKey, relPath, fullPath string) (string, error)
+type selfHealSwapDirFunc func(ctx context.Context, itemKey, itemDir string) (bool, error)
+type selfHealMetaItemFunc func(ctx context.Context, itemKey string) error
 
 var (
-	selfHealHashHookMu sync.RWMutex
-	selfHealHashHook   selfHealHashFunc
+	selfHealHashHookMu    sync.RWMutex
+	selfHealHashHook      selfHealHashFunc
+	selfHealSwapDirHookMu sync.RWMutex
+	selfHealSwapDirHook   selfHealSwapDirFunc
+	selfHealMetaHookMu    sync.RWMutex
+	selfHealMetaItemHook  selfHealMetaItemFunc
 )
 
 func setSelfHealHashHookForTest(fn selfHealHashFunc) func() {
@@ -122,6 +128,30 @@ func setSelfHealHashHookForTest(fn selfHealHashFunc) func() {
 	}
 }
 
+func setSelfHealSwapDirHookForTest(fn selfHealSwapDirFunc) func() {
+	selfHealSwapDirHookMu.Lock()
+	prev := selfHealSwapDirHook
+	selfHealSwapDirHook = fn
+	selfHealSwapDirHookMu.Unlock()
+	return func() {
+		selfHealSwapDirHookMu.Lock()
+		selfHealSwapDirHook = prev
+		selfHealSwapDirHookMu.Unlock()
+	}
+}
+
+func setSelfHealMetaItemHookForTest(fn selfHealMetaItemFunc) func() {
+	selfHealMetaHookMu.Lock()
+	prev := selfHealMetaItemHook
+	selfHealMetaItemHook = fn
+	selfHealMetaHookMu.Unlock()
+	return func() {
+		selfHealMetaHookMu.Lock()
+		selfHealMetaItemHook = prev
+		selfHealMetaHookMu.Unlock()
+	}
+}
+
 func selfHealHashFile(ctx context.Context, itemKey, relPath, fullPath string) (string, error) {
 	selfHealHashHookMu.RLock()
 	fn := selfHealHashHook
@@ -130,6 +160,32 @@ func selfHealHashFile(ctx context.Context, itemKey, relPath, fullPath string) (s
 		return fn(ctx, itemKey, relPath, fullPath)
 	}
 	return hashFileSHA256SelfHeal(ctx, fullPath)
+}
+
+func selfHealCheckSwapDirs(ctx context.Context, itemKey, itemDir string) (bool, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	selfHealSwapDirHookMu.RLock()
+	fn := selfHealSwapDirHook
+	selfHealSwapDirHookMu.RUnlock()
+	if fn != nil {
+		return fn(ctx, itemKey, itemDir)
+	}
+	return library.HasInterruptedSwapDirs(itemDir), nil
+}
+
+func selfHealBeforeMetaItem(ctx context.Context, itemKey string) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	selfHealMetaHookMu.RLock()
+	fn := selfHealMetaItemHook
+	selfHealMetaHookMu.RUnlock()
+	if fn != nil {
+		return fn(ctx, itemKey)
+	}
+	return nil
 }
 
 func isLiveSelfHealItem(meta library.ItemMetadata) bool {
@@ -219,35 +275,227 @@ func itemEligibleForWeiboBlockedCardCoverHeal(meta library.ItemMetadata, partial
 	return true
 }
 
-// runStartupSwapRecoveryAndSelfHeal executes Phase 1 of startup self-heal
-// synchronously BEFORE download.Manager starts dispatching, with ZERO
-// full-library SHA-256 hashing so NewBackend(), UI/tray, and liveMgr.Start()
-// are never blocked:
-//   - Recovers crash-interrupted ".trace-prev-*" / unowned ".trace-stage-*"
-//     subdirectories ONLY for non-live items that actually have them.
-//   - Runs fast metadata-only one-time offline stock scans
-//     ("media_id_offline_backfill_v1", "bili_video_text_history_backfill_v1",
-//     "stock_quality_recheck_seed_v1", "stock_bili_probed_recheck_seed_v1",
-//     "stock_dy_wb_retry_recheck_seed_v1") without full-file SHA-256 hashing.
-//   - Defers heavy full-library SHA-256 verification ("swap_recovery_v1" and
-//     "hash_mismatch_local_modified_v1", skipping kind=="live") into a single
-//     combined Phase 2 plan launched asynchronously in b.goBg.
+// startBackgroundStartupSelfHeal launches startup interrupted-swap recovery
+// (Phase 1, gating ONLY download.Manager task dispatch via swapReady) followed
+// by cancellable one-time offline stock metadata heals and combined single-pass
+// stock hash verification (Phase 2) on a tracked b.goBg goroutine. Neither phase
+// ever blocks NewBackend(), UI/tray initialization, or liveMgr.Start().
 //
 // Invariants:
 //   - Strictly offline: zero network requests.
+//   - Never touches live recordings (kind == "live" or status == "recording").
 //   - Never deletes user files or unmatched swap leftovers (quarantines into
 //     ".trace-quarantine-<ts>-<8hex>/" instead and records a Tasks › 待处理 notice).
 //   - Never touches ".trace-stage-*" belonging to active or paused download tasks.
 //   - Existing missing slots remain retryable (never faked complete).
+//   - Completion markers are written ONLY when a pass finishes without cancellation.
 //   - Emits sanitized diagnostic summaries containing counts only (no URLs/IDs/paths).
-func (b *Backend) runStartupSwapRecoveryAndSelfHeal() *bgStockHashAuditPlan {
-	if b == nil || b.lib == nil {
-		return nil
+func (b *Backend) startBackgroundStartupSelfHeal(swapReady chan struct{}) {
+	if swapReady == nil {
+		swapReady = make(chan struct{})
 	}
-	defer b.lib.SetDeferSwapRecovery(false)
+	var closeSwapOnce sync.Once
+	closeSwapReady := func() {
+		closeSwapOnce.Do(func() { close(swapReady) })
+	}
+	if b == nil || b.lib == nil {
+		closeSwapReady()
+		return
+	}
+	b.bgMu.Lock()
+	closing := b.bgClosing || b.bgCtx == nil || b.bgCtx.Err() != nil
+	parentCtx := b.bgCtx
+	b.bgMu.Unlock()
+	if closing {
+		b.lib.SetDeferSwapRecovery(false)
+		closeSwapReady()
+		return
+	}
 
+	healCtx, healCancel := context.WithCancel(parentCtx)
+	done := make(chan struct{})
+	b.bgSelfHealMu.Lock()
+	b.bgSelfHealCancel = healCancel
+	b.bgSwapRecoveryDone = swapReady
+	b.bgSelfHealDone = done
+	b.bgSelfHealMu.Unlock()
+
+	started := b.goBg(func(context.Context) {
+		defer func() {
+			b.lib.SetDeferSwapRecovery(false)
+			closeSwapReady()
+			healCancel()
+			b.bgSelfHealMu.Lock()
+			if b.bgSelfHealDone == done {
+				b.bgSelfHealCancel = nil
+			}
+			b.bgSelfHealMu.Unlock()
+			close(done)
+		}()
+		b.runBackgroundStartupSelfHeal(healCtx, closeSwapReady)
+	})
+	if !started {
+		b.lib.SetDeferSwapRecovery(false)
+		closeSwapReady()
+		healCancel()
+		b.bgSelfHealMu.Lock()
+		if b.bgSelfHealDone == done {
+			b.bgSelfHealCancel = nil
+		}
+		b.bgSelfHealMu.Unlock()
+		close(done)
+	}
+}
+
+func (b *Backend) runBackgroundStartupSelfHeal(ctx context.Context, releaseSwapGate func()) {
+	if b == nil || b.lib == nil {
+		if releaseSwapGate != nil {
+			releaseSwapGate()
+		}
+		return
+	}
+	defer func() {
+		b.lib.SetDeferSwapRecovery(false)
+		if releaseSwapGate != nil {
+			releaseSwapGate()
+		}
+	}()
+
+	items, err := b.lib.ListAllItemsMetaOnly()
+	if err != nil {
+		b.writeLogLine("WARN", "self-heal startup scan skipped: unable to enumerate library index")
+		return
+	}
+
+	now := time.Now().UTC()
+	if b.selfHeal != nil && b.selfHeal.clock != nil {
+		now = b.selfHeal.clock.Now().UTC()
+	}
+
+	var stats swapSelfHealStats
+	nonLiveItems := make([]library.ItemMetadata, 0, len(items))
+
+	// Phase 1: fast interrupted swap-dir recovery (.trace-prev-* / .trace-stage-*
+	// only, skipping kind=="live"), gating ONLY download.Manager dispatch.
+	for _, meta := range items {
+		if ctx.Err() != nil {
+			return
+		}
+		// Live recordings never use download swap dirs, never participate in
+		// download quality/media-ID/text-history backfills, and must NEVER be
+		// SHA-256 hashed during startup or background stock self-heal.
+		if strings.TrimSpace(meta.ItemDir) == "" || meta.Status == "recording" || isLiveSelfHealItem(meta) {
+			continue
+		}
+		hasSwapDirs, hErr := selfHealCheckSwapDirs(ctx, meta.ItemKey, meta.ItemDir)
+		if hErr != nil && ctx.Err() != nil {
+			return
+		}
+		if hasSwapDirs {
+			updated, ok := b.recoverSingleItemSwapPhase1(ctx, meta, now, &stats)
+			if !ok {
+				return
+			}
+			meta = updated
+		}
+		nonLiveItems = append(nonLiveItems, meta)
+	}
+
+	// Unblock download.Manager worker dispatch immediately once Phase 1 swap
+	// recovery finishes; Phase 2 runs concurrently using per-item dl.LockItem.
+	b.lib.SetDeferSwapRecovery(false)
+	if releaseSwapGate != nil {
+		releaseSwapGate()
+	}
+	if ctx.Err() != nil {
+		return
+	}
+
+	// Phase 2A: cancellable one-time offline stock metadata heals (zero
+	// full-library SHA-256 hashing, holding dl.LockItem per item).
+	if !b.runBackgroundStockMetadataHeals(ctx, nonLiveItems, now, &stats) {
+		return
+	}
+
+	// Phase 2B: cancellable single-pass stock hash audit (swap_recovery_v1 +
+	// hash_mismatch_local_modified_v1).
+	if ctx.Err() != nil {
+		return
+	}
 	runSwapStockHeal := b.selfHeal != nil && !b.selfHeal.hasMarker(selfHealMarkerSwapV1)
 	runLocalModStockHeal := b.selfHeal != nil && !b.selfHeal.hasMarker(selfHealMarkerHashMismatchLocalModifiedV1)
+	needBgHashAudit := (runSwapStockHeal || runLocalModStockHeal) && !b.lib.AllowMovedFiles()
+
+	if needBgHashAudit && len(nonLiveItems) > 0 {
+		// If swap_recovery_v1 is already completed (only hash_mismatch_local_modified_v1
+		// is pending) and Phase 1 recovered/quarantined swap dirs, log Phase 1's
+		// fast swap summary now.
+		if !runSwapStockHeal && (stats.repaired > 0 || stats.quarantined > 0 || stats.protectedStage > 0 || stats.swapSaveFailed > 0) {
+			b.logSwapRecoverySummary(false, stats.repaired, stats.restored, 0, stats.quarantined, 0, stats.protectedStage, stats.swapSaveFailed)
+		}
+		bgHashItemKeys := make([]string, 0, len(nonLiveItems))
+		for _, meta := range nonLiveItems {
+			bgHashItemKeys = append(bgHashItemKeys, meta.ItemKey)
+		}
+		b.runBackgroundStockHashAudit(ctx, &bgStockHashAuditPlan{
+			runSwapStockHeal:     runSwapStockHeal,
+			runLocalModStockHeal: runLocalModStockHeal,
+			itemKeys:             bgHashItemKeys,
+			phase1SwapStats: swapSelfHealStats{
+				repaired:       stats.restored,
+				restored:       stats.restored,
+				quarantined:    stats.quarantined,
+				protectedStage: stats.protectedStage,
+				swapSaveFailed: stats.swapSaveFailed,
+			},
+			now: now,
+		})
+		return
+	}
+
+	if ctx.Err() != nil {
+		return
+	}
+	// No background disk hash scan required (already marked, remote moved-file
+	// mode, or zero non-live items in the library). Record pending markers now.
+	if runSwapStockHeal && b.selfHeal != nil {
+		summaryCounts := map[string]int{
+			"repaired":       stats.repaired,
+			"restored":       stats.restored,
+			"adopted":        stats.adopted,
+			"quarantined":    stats.quarantined,
+			"stillMissing":   stats.stillMissing,
+			"protectedStage": stats.protectedStage,
+		}
+		if stats.swapSaveFailed > 0 {
+			summaryCounts["saveFailed"] = stats.swapSaveFailed
+		}
+		_ = b.selfHeal.markCompleted(selfHealMarkerSwapV1, summaryCounts)
+	}
+	if runLocalModStockHeal && b.selfHeal != nil {
+		localModCounts := map[string]int{
+			"markedLocallyModified": 0,
+			"invalidPreserved":      0,
+		}
+		_ = b.selfHeal.markCompleted(selfHealMarkerHashMismatchLocalModifiedV1, localModCounts)
+	}
+	if runSwapStockHeal || stats.repaired > 0 || stats.quarantined > 0 || stats.stillMissing > 0 || stats.protectedStage > 0 || stats.swapSaveFailed > 0 {
+		b.logSwapRecoverySummary(runSwapStockHeal, stats.repaired, stats.restored, stats.adopted, stats.quarantined, stats.stillMissing, stats.protectedStage, stats.swapSaveFailed)
+	}
+	if runLocalModStockHeal {
+		b.logLocalModifiedSummary(0, 0, 0)
+	}
+}
+
+func (b *Backend) runBackgroundStockMetadataHeals(
+	ctx context.Context,
+	nonLiveItems []library.ItemMetadata,
+	now time.Time,
+	stats *swapSelfHealStats,
+) bool {
+	if ctx.Err() != nil {
+		return false
+	}
 	runMediaIDBackfillHeal := b.selfHeal != nil && !b.selfHeal.hasMarker(selfHealMarkerMediaIDOfflineBackfillV1)
 	runBiliTextHistoryBackfill := b.selfHeal != nil && !b.lib.AllowMovedFiles() && !b.selfHeal.hasMarker(selfHealMarkerBiliVideoTextHistoryBackfillV1)
 	runStockQualityRecheckSeed := b.profile != ProfileRemote &&
@@ -269,12 +517,10 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() *bgStockHashAuditPlan {
 	runWeiboBlockedCardCoverHeal := b.selfHeal != nil &&
 		!b.lib.AllowMovedFiles() &&
 		!b.selfHeal.hasMarker(selfHealMarkerWeiboBlockedCardCoverV1)
-	needBgHashAudit := (runSwapStockHeal || runLocalModStockHeal) && !b.lib.AllowMovedFiles()
 
-	items, err := b.lib.ListAllItemsMetaOnly()
-	if err != nil {
-		b.writeLogLine("WARN", "self-heal startup scan skipped: unable to enumerate library index")
-		return nil
+	if !runMediaIDBackfillHeal && !runBiliTextHistoryBackfill && !runStockQualityRecheckSeed &&
+		!runStockBiliProbedRecheckSeed && !runStockDyWbRetryRecheckSeed && !runWeiboBlockedCardCoverHeal {
+		return true
 	}
 
 	var biliFeedTexts map[string]library.FeedTextSnapshot
@@ -326,16 +572,6 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() *bgStockHashAuditPlan {
 		}
 	}
 
-	now := time.Now().UTC()
-	if b.selfHeal != nil && b.selfHeal.clock != nil {
-		now = b.selfHeal.clock.Now().UTC()
-	}
-
-	var stats swapSelfHealStats
-	var bgHashItemKeys []string
-	if needBgHashAudit {
-		bgHashItemKeys = make([]string, 0, len(items))
-	}
 	var stockQualityCands map[site.ID][]library.ItemMetadata
 	if runStockQualityRecheckSeed {
 		stockQualityCands = make(map[site.ID][]library.ItemMetadata, 4)
@@ -345,29 +581,31 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() *bgStockHashAuditPlan {
 	if runStockDyWbRetryRecheckSeed {
 		stockDyWbRetryCands = make(map[site.ID][]library.ItemMetadata, 2)
 	}
-	for _, meta := range items {
-		// Live recordings never use download swap dirs, never participate in
-		// download quality/media-ID/text-history backfills, and must NEVER be
-		// SHA-256 hashed during startup or background stock self-heal.
-		if strings.TrimSpace(meta.ItemDir) == "" || meta.Status == "recording" || isLiveSelfHealItem(meta) {
-			continue
+
+	scanned := 0
+	total := len(nonLiveItems)
+	for _, meta := range nonLiveItems {
+		if ctx.Err() != nil {
+			b.logInfo(fmt.Sprintf("self-heal background metadata pass cancelled before completion: scanned=%d total=%d", scanned, total))
+			return false
 		}
-		if needBgHashAudit {
-			bgHashItemKeys = append(bgHashItemKeys, meta.ItemKey)
-		}
-		hasSwapDirs := library.HasInterruptedSwapDirs(meta.ItemDir)
 		needsMediaID := runMediaIDBackfillHeal && itemEligibleForMediaIDBackfill(meta)
 		needsBiliText := runBiliTextHistoryBackfill && itemEligibleForBiliTextHistoryBackfill(meta, biliFeedTexts, biliHistoryTitles)
 		needsQualitySeed := runStockQualityRecheckSeed && itemDelayedQualityRecheckDue(meta, now)
 		needsBiliProbed := runStockBiliProbedRecheckSeed && itemNeedsBilibiliStockProbedRecheck(meta, now)
 		needsDyWbRetry := runStockDyWbRetryRecheckSeed && (itemNeedsDouyinStockOriginalRecheck(meta) || itemNeedsWeiboStockCheckedRecheck(meta))
 		needsWeiboBlockedCardCover := runWeiboBlockedCardCoverHeal && itemEligibleForWeiboBlockedCardCoverHeal(meta, partialWeiboTasksByKey)
-		if !hasSwapDirs && !needsMediaID && !needsBiliText && !needsQualitySeed && !needsBiliProbed && !needsDyWbRetry && !needsWeiboBlockedCardCover {
+		if !needsMediaID && !needsBiliText && !needsQualitySeed && !needsBiliProbed && !needsDyWbRetry && !needsWeiboBlockedCardCover {
+			scanned++
 			continue
 		}
-		b.healSingleItemPhase1(
+		if err := selfHealBeforeMetaItem(ctx, meta.ItemKey); err != nil && ctx.Err() != nil {
+			b.logInfo(fmt.Sprintf("self-heal background metadata pass cancelled before completion: scanned=%d total=%d", scanned, total))
+			return false
+		}
+		if !b.healSingleItemMetadataPhase2(
+			ctx,
 			meta,
-			hasSwapDirs,
 			needsMediaID,
 			needsBiliText,
 			needsQualitySeed,
@@ -381,8 +619,17 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() *bgStockHashAuditPlan {
 			&stockBiliProbedCands,
 			stockDyWbRetryCands,
 			now,
-			&stats,
-		)
+			stats,
+		) {
+			b.logInfo(fmt.Sprintf("self-heal background metadata pass cancelled before completion: scanned=%d total=%d", scanned, total))
+			return false
+		}
+		scanned++
+	}
+
+	if ctx.Err() != nil {
+		b.logInfo(fmt.Sprintf("self-heal background metadata pass cancelled before completion: scanned=%d total=%d", scanned, total))
+		return false
 	}
 
 	if runStockQualityRecheckSeed {
@@ -418,7 +665,7 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() *bgStockHashAuditPlan {
 				stats.stockQualityRecheckX += len(keys)
 			}
 		}
-		if !enqueueFailed && b.selfHeal != nil {
+		if !enqueueFailed && b.selfHeal != nil && ctx.Err() == nil {
 			totalSeeded := stats.stockQualityRecheckBilibili + stats.stockQualityRecheckDouyin +
 				stats.stockQualityRecheckWeibo + stats.stockQualityRecheckX
 			_ = b.selfHeal.markCompleted(selfHealMarkerStockQualityRecheckSeedV1, map[string]int{
@@ -451,7 +698,7 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() *bgStockHashAuditPlan {
 				stats.stockBiliProbedRecheck += len(keys)
 			}
 		}
-		if !enqueueFailed && b.selfHeal != nil {
+		if !enqueueFailed && b.selfHeal != nil && ctx.Err() == nil {
 			stockBiliProbedCounts := map[string]int{
 				"total":         stats.stockBiliProbedRecheck,
 				"releasedGateC": stats.stockBiliProbedReleasedGateC,
@@ -492,7 +739,7 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() *bgStockHashAuditPlan {
 				stats.stockDyWbRetryWeibo += len(keys)
 			}
 		}
-		if !enqueueFailed && b.selfHeal != nil {
+		if !enqueueFailed && b.selfHeal != nil && ctx.Err() == nil {
 			totalSeeded := stats.stockDyWbRetryDouyin + stats.stockDyWbRetryWeibo
 			_ = b.selfHeal.markCompleted(selfHealMarkerStockDyWbRetryRecheckSeedV1, map[string]int{
 				"total":  totalSeeded,
@@ -500,6 +747,11 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() *bgStockHashAuditPlan {
 				"weibo":  stats.stockDyWbRetryWeibo,
 			})
 		}
+	}
+
+	if ctx.Err() != nil {
+		b.logInfo(fmt.Sprintf("self-heal background metadata pass cancelled before completion: scanned=%d total=%d", scanned, total))
+		return false
 	}
 
 	if runMediaIDBackfillHeal && b.selfHeal != nil {
@@ -602,61 +854,7 @@ func (b *Backend) runStartupSwapRecoveryAndSelfHeal() *bgStockHashAuditPlan {
 			))
 		}
 	}
-
-	// Defer heavy SHA-256 stock hash verification to Phase 2 (background goBg)
-	// whenever there are non-live items to inspect on local disk.
-	if needBgHashAudit && len(bgHashItemKeys) > 0 {
-		// If swap_recovery_v1 is already completed (only hash_mismatch_local_modified_v1
-		// is pending) and Phase 1 recovered/quarantined swap dirs, log Phase 1's
-		// fast swap summary now.
-		if !runSwapStockHeal && (stats.repaired > 0 || stats.quarantined > 0 || stats.protectedStage > 0 || stats.swapSaveFailed > 0) {
-			b.logSwapRecoverySummary(false, stats.repaired, stats.restored, 0, stats.quarantined, 0, stats.protectedStage, stats.swapSaveFailed)
-		}
-		return &bgStockHashAuditPlan{
-			runSwapStockHeal:     runSwapStockHeal,
-			runLocalModStockHeal: runLocalModStockHeal,
-			itemKeys:             bgHashItemKeys,
-			phase1SwapStats: swapSelfHealStats{
-				repaired:       stats.restored,
-				restored:       stats.restored,
-				quarantined:    stats.quarantined,
-				protectedStage: stats.protectedStage,
-				swapSaveFailed: stats.swapSaveFailed,
-			},
-			now: now,
-		}
-	}
-
-	// No background disk hash scan required (already marked, remote moved-file
-	// mode, or zero non-live items in the library). Record pending markers now.
-	if runSwapStockHeal && b.selfHeal != nil {
-		summaryCounts := map[string]int{
-			"repaired":       stats.repaired,
-			"restored":       stats.restored,
-			"adopted":        stats.adopted,
-			"quarantined":    stats.quarantined,
-			"stillMissing":   stats.stillMissing,
-			"protectedStage": stats.protectedStage,
-		}
-		if stats.swapSaveFailed > 0 {
-			summaryCounts["saveFailed"] = stats.swapSaveFailed
-		}
-		_ = b.selfHeal.markCompleted(selfHealMarkerSwapV1, summaryCounts)
-	}
-	if runLocalModStockHeal && b.selfHeal != nil {
-		localModCounts := map[string]int{
-			"markedLocallyModified": 0,
-			"invalidPreserved":      0,
-		}
-		_ = b.selfHeal.markCompleted(selfHealMarkerHashMismatchLocalModifiedV1, localModCounts)
-	}
-	if runSwapStockHeal || stats.repaired > 0 || stats.quarantined > 0 || stats.stillMissing > 0 || stats.protectedStage > 0 || stats.swapSaveFailed > 0 {
-		b.logSwapRecoverySummary(runSwapStockHeal, stats.repaired, stats.restored, stats.adopted, stats.quarantined, stats.stillMissing, stats.protectedStage, stats.swapSaveFailed)
-	}
-	if runLocalModStockHeal {
-		b.logLocalModifiedSummary(0, 0, 0)
-	}
-	return nil
+	return true
 }
 
 func (b *Backend) logSwapRecoverySummary(fullScan bool, repaired, restored, adopted, quarantined, stillMissing, protectedStages, saveFailed int) {
@@ -687,54 +885,23 @@ func (b *Backend) logLocalModifiedSummary(markedLocallyModified, invalidPreserve
 	))
 }
 
-// startBackgroundStockHashSelfHeal launches Phase 2 (single-pass offline
-// background stock hash audit) on a tracked, cancellable b.goBg goroutine with
-// a dedicated child context so cache root migration can cancel and wait for it
-// without cancelling b.bgCtx.
-func (b *Backend) startBackgroundStockHashSelfHeal(plan *bgStockHashAuditPlan) {
-	if b == nil || plan == nil || (!plan.runSwapStockHeal && !plan.runLocalModStockHeal) || len(plan.itemKeys) == 0 {
+// cancelBackgroundSelfHeal signals any running background startup self-heal to
+// stop immediately without waiting (used by pauseForExit to free disk I/O fast).
+func (b *Backend) cancelBackgroundSelfHeal() {
+	if b == nil {
 		return
 	}
-	b.bgMu.Lock()
-	closing := b.bgClosing || b.bgCtx == nil || b.bgCtx.Err() != nil
-	parentCtx := b.bgCtx
-	b.bgMu.Unlock()
-	if closing {
-		return
-	}
-	healCtx, healCancel := context.WithCancel(parentCtx)
-	done := make(chan struct{})
 	b.bgSelfHealMu.Lock()
-	b.bgSelfHealCancel = healCancel
-	b.bgSelfHealDone = done
+	cancel := b.bgSelfHealCancel
 	b.bgSelfHealMu.Unlock()
-
-	started := b.goBg(func(context.Context) {
-		defer func() {
-			healCancel()
-			b.bgSelfHealMu.Lock()
-			if b.bgSelfHealDone == done {
-				b.bgSelfHealCancel = nil
-			}
-			b.bgSelfHealMu.Unlock()
-			close(done)
-		}()
-		b.runBackgroundStockHashAudit(healCtx, plan)
-	})
-	if !started {
-		healCancel()
-		b.bgSelfHealMu.Lock()
-		if b.bgSelfHealDone == done {
-			b.bgSelfHealCancel = nil
-		}
-		b.bgSelfHealMu.Unlock()
-		close(done)
+	if cancel != nil {
+		cancel()
 	}
 }
 
-// cancelBackgroundSelfHealAndWait cancels any running startup stock hash audit
-// and waits for it to exit cleanly before cache root migration touches item
-// directories or SQLite index rows.
+// cancelBackgroundSelfHealAndWait cancels any running startup self-heal
+// (Phase 1 swap recovery or Phase 2 metadata/hash pass) and waits for it to
+// exit cleanly before cache root migration touches item directories or SQLite.
 func (b *Backend) cancelBackgroundSelfHealAndWait(ctx context.Context) error {
 	if b == nil {
 		return nil
@@ -760,8 +927,32 @@ func (b *Backend) cancelBackgroundSelfHealAndWait(ctx context.Context) error {
 	}
 }
 
-// WaitBackgroundSelfHeal waits until any asynchronous startup stock hash audit
-// finishes (or returns immediately if none is running) or until ctx is done.
+// WaitStartupSwapRecovery waits until Phase 1 interrupted-swap recovery finishes
+// (or returns immediately if none is running) or until ctx is done.
+func (b *Backend) WaitStartupSwapRecovery(ctx context.Context) error {
+	if b == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	b.bgSelfHealMu.Lock()
+	done := b.bgSwapRecoveryDone
+	b.bgSelfHealMu.Unlock()
+	if done == nil {
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// WaitBackgroundSelfHeal waits until all asynchronous startup self-heal phases
+// (Phase 1 swap recovery and Phase 2 stock metadata/hash passes) finish, or
+// returns immediately if none is running, or until ctx is done.
 func (b *Backend) WaitBackgroundSelfHeal(ctx context.Context) error {
 	if b == nil {
 		return nil
@@ -1073,9 +1264,139 @@ func (b *Backend) auditSingleItemStockHash(
 	return true
 }
 
-func (b *Backend) healSingleItemPhase1(
+// recoverSingleItemSwapPhase1 recovers interrupted ".trace-prev-*" / unowned
+// ".trace-stage-*" swap directories for one non-live item under dl.LockItem.
+// Returns (updatedMeta, false) if ctx was cancelled before completing.
+func (b *Backend) recoverSingleItemSwapPhase1(
+	ctx context.Context,
 	indexed library.ItemMetadata,
-	hasSwapDirs bool,
+	now time.Time,
+	stats *swapSelfHealStats,
+) (library.ItemMetadata, bool) {
+	if ctx.Err() != nil {
+		return indexed, false
+	}
+	if b.dl != nil {
+		unlock, lErr := b.dl.LockItem(ctx, indexed.ItemKey)
+		if lErr != nil {
+			return indexed, ctx.Err() == nil
+		}
+		defer unlock()
+	}
+	if ctx.Err() != nil {
+		return indexed, false
+	}
+
+	meta := indexed
+	if fresh, ok, err := b.lib.GetItemMetaOnly(indexed.ItemKey); err == nil && ok {
+		meta = fresh
+	}
+	if strings.TrimSpace(meta.ItemDir) == "" || meta.Status == "recording" || isLiveSelfHealItem(meta) {
+		return meta, true
+	}
+	if raw, rErr := os.ReadFile(filepath.Join(meta.ItemDir, "item.json")); rErr == nil {
+		if diskMeta, pErr := library.ParseItemMetadata(raw); pErr == nil {
+			diskMeta.ItemDir = meta.ItemDir
+			diskMeta.ItemKey = meta.ItemKey
+			diskMeta.RawID = meta.RawID
+			meta = diskMeta
+		}
+	}
+	if strings.TrimSpace(meta.ItemDir) == "" || meta.Status == "recording" || isLiveSelfHealItem(meta) {
+		return meta, true
+	}
+	if !library.HasInterruptedSwapDirs(meta.ItemDir) {
+		return meta, true
+	}
+
+	nowStr := now.UTC().Format(time.RFC3339)
+	metaChanged := false
+	itemRestored := 0
+
+	var protectFn func(itemDir, stageDir string) bool
+	if b.dl != nil {
+		protectFn = b.dl.IsStageDirOwnedByTask
+	}
+	recRes, rErr := library.RecoverInterruptedItemSwapWithOptions(meta.ItemDir, meta, library.SwapRecoveryOptions{
+		ProtectStageDir:     protectFn,
+		QuarantineUnmatched: true,
+		Now:                 now,
+	})
+	if rErr == nil {
+		stats.protectedStage += len(recRes.ProtectedStage)
+		if len(recRes.RestoredFiles) > 0 {
+			itemRestored += len(recRes.RestoredFiles)
+			for _, rel := range recRes.RestoredFiles {
+				meta.Missing = removeMissingRecordByItem(meta.Missing, rel)
+				meta.RepairRecords = append(meta.RepairRecords, library.ItemRepairRecord{
+					At:     nowStr,
+					Action: "restored_prev",
+					Path:   rel,
+					Reason: "启动自愈已从中断替换备份恢复本地文件",
+				})
+			}
+			metaChanged = true
+		}
+		if len(recRes.Quarantined) > 0 && recRes.QuarantineDir != "" {
+			stats.quarantined += len(recRes.Quarantined)
+			for _, qRel := range recRes.Quarantined {
+				meta.RepairRecords = append(meta.RepairRecords, library.ItemRepairRecord{
+					At:     nowStr,
+					Action: "quarantined_leftover",
+					Path:   qRel,
+					Reason: "中断替换残留未匹配文件已移入隔离目录（未删除）",
+				})
+			}
+			metaChanged = true
+			if b.selfHeal != nil {
+				title := firstNonEmpty(meta.Title, meta.Desc, meta.Text, meta.Kind)
+				_, _, _ = b.selfHeal.addQuarantineNotice(QuarantineNoticeDTO{
+					ItemKey:       meta.ItemKey,
+					Site:          meta.Site,
+					Kind:          meta.Kind,
+					Title:         title,
+					QuarantineDir: recRes.QuarantineDir,
+					Files:         recRes.Quarantined,
+					Reason:        "检测到上次替换中断残留的未匹配文件，已原样移入条目隔离目录（未删除）",
+					Source:        QuarantineNoticeSourceSwapRecovery,
+					DetectedAt:    nowStr,
+				})
+			}
+		}
+	}
+
+	if !metaChanged {
+		return meta, true
+	}
+
+	var (
+		saved   library.ItemMetadata
+		saveErr error
+	)
+	if itemRestored > 0 {
+		if len(meta.Missing) == 0 && meta.Status == "missing_files" {
+			meta.Status = "complete"
+		}
+		saved, saveErr = b.lib.SaveItem(meta.ItemDir, meta)
+	} else {
+		saved, saveErr = b.lib.SaveItemMetadataOnly(meta.ItemDir, meta)
+	}
+	if saveErr != nil {
+		stats.swapSaveFailed++
+		b.writeLogLine("WARN", fmt.Sprintf("self-heal startup swap save item failed (site=%s kind=%s)", meta.Site, meta.Kind))
+		return meta, true
+	}
+	stats.restored += itemRestored
+	stats.repaired += itemRestored
+	return saved, true
+}
+
+// healSingleItemMetadataPhase2 executes one-time offline metadata-only stock
+// heals for one non-live item under dl.LockItem (zero file SHA-256 hashing).
+// Returns false if ctx was cancelled before completing.
+func (b *Backend) healSingleItemMetadataPhase2(
+	ctx context.Context,
+	indexed library.ItemMetadata,
 	runMediaIDBackfillHeal bool,
 	runBiliTextHistoryBackfill bool,
 	runStockQualityRecheckSeed bool,
@@ -1090,13 +1411,19 @@ func (b *Backend) healSingleItemPhase1(
 	stockDyWbRetryCands map[site.ID][]library.ItemMetadata,
 	now time.Time,
 	stats *swapSelfHealStats,
-) {
+) bool {
+	if ctx.Err() != nil {
+		return false
+	}
 	if b.dl != nil {
-		unlock, lErr := b.dl.LockItem(context.Background(), indexed.ItemKey)
+		unlock, lErr := b.dl.LockItem(ctx, indexed.ItemKey)
 		if lErr != nil {
-			return
+			return ctx.Err() == nil
 		}
 		defer unlock()
+	}
+	if ctx.Err() != nil {
+		return false
 	}
 
 	meta := indexed
@@ -1104,7 +1431,7 @@ func (b *Backend) healSingleItemPhase1(
 		meta = fresh
 	}
 	if strings.TrimSpace(meta.ItemDir) == "" || meta.Status == "recording" || isLiveSelfHealItem(meta) {
-		return
+		return true
 	}
 	// Prefer disk item.json as source of truth when readable, extracting legacy
 	// Media[].Source before ParseItemMetadata strips remote URLs.
@@ -1119,73 +1446,13 @@ func (b *Backend) healSingleItemPhase1(
 		}
 	}
 	if strings.TrimSpace(meta.ItemDir) == "" || meta.Status == "recording" || isLiveSelfHealItem(meta) {
-		return
+		return true
 	}
 
 	nowStr := now.UTC().Format(time.RFC3339)
 	metaChanged := false
-	swapTouched := false
-	metaOnlyTouched := false
-	itemRestored := 0
 
-	// 1. Recover .trace-prev-* / unowned .trace-stage-* without deleting unmatched files.
-	if hasSwapDirs && library.HasInterruptedSwapDirs(meta.ItemDir) {
-		var protectFn func(itemDir, stageDir string) bool
-		if b.dl != nil {
-			protectFn = b.dl.IsStageDirOwnedByTask
-		}
-		recRes, rErr := library.RecoverInterruptedItemSwapWithOptions(meta.ItemDir, meta, library.SwapRecoveryOptions{
-			ProtectStageDir:     protectFn,
-			QuarantineUnmatched: true,
-			Now:                 now,
-		})
-		if rErr == nil {
-			stats.protectedStage += len(recRes.ProtectedStage)
-			if len(recRes.RestoredFiles) > 0 {
-				itemRestored += len(recRes.RestoredFiles)
-				for _, rel := range recRes.RestoredFiles {
-					meta.Missing = removeMissingRecordByItem(meta.Missing, rel)
-					meta.RepairRecords = append(meta.RepairRecords, library.ItemRepairRecord{
-						At:     nowStr,
-						Action: "restored_prev",
-						Path:   rel,
-						Reason: "启动自愈已从中断替换备份恢复本地文件",
-					})
-				}
-				metaChanged = true
-				swapTouched = true
-			}
-			if len(recRes.Quarantined) > 0 && recRes.QuarantineDir != "" {
-				stats.quarantined += len(recRes.Quarantined)
-				for _, qRel := range recRes.Quarantined {
-					meta.RepairRecords = append(meta.RepairRecords, library.ItemRepairRecord{
-						At:     nowStr,
-						Action: "quarantined_leftover",
-						Path:   qRel,
-						Reason: "中断替换残留未匹配文件已移入隔离目录（未删除）",
-					})
-				}
-				metaChanged = true
-				swapTouched = true
-				if b.selfHeal != nil {
-					title := firstNonEmpty(meta.Title, meta.Desc, meta.Text, meta.Kind)
-					_, _, _ = b.selfHeal.addQuarantineNotice(QuarantineNoticeDTO{
-						ItemKey:       meta.ItemKey,
-						Site:          meta.Site,
-						Kind:          meta.Kind,
-						Title:         title,
-						QuarantineDir: recRes.QuarantineDir,
-						Files:         recRes.Quarantined,
-						Reason:        "检测到上次替换中断残留的未匹配文件，已原样移入条目隔离目录（未删除）",
-						Source:        QuarantineNoticeSourceSwapRecovery,
-						DetectedAt:    nowStr,
-					})
-				}
-			}
-		}
-	}
-
-	// 2. One-time stock offline media-ID backfill for Douyin/Weibo/X (#295):
+	// 1. One-time stock offline media-ID backfill for Douyin/Weibo/X (#295):
 	// derive missing MediaID/AssetIDs from legacy Media[].Source with zero
 	// network requests and never deleting files; mark un-derivable items
 	// NeedsMediaIDBackfill=true so automatic paths protect local files until
@@ -1207,7 +1474,6 @@ func (b *Backend) healSingleItemPhase1(
 				})
 				itemMediaIDBackfilled++
 				metaChanged = true
-				metaOnlyTouched = true
 			}
 		} else {
 			if derivedChanged {
@@ -1218,18 +1484,16 @@ func (b *Backend) healSingleItemPhase1(
 				})
 				itemMediaIDBackfilled++
 				metaChanged = true
-				metaOnlyTouched = true
 			}
 			if !meta.NeedsMediaIDBackfill {
 				meta.NeedsMediaIDBackfill = true
 				metaChanged = true
-				metaOnlyTouched = true
 			}
 			itemMediaIDNeedsRecheck++
 		}
 	}
 
-	// 3. One-time stock offline Bilibili video text-history backfill (#294):
+	// 2. One-time stock offline Bilibili video text-history backfill (#294):
 	// recover authentic historical titles/descriptions from library.db feed_items
 	// and history.json without network requests or deleting any files.
 	itemBiliTextHistoryBackfilled := 0
@@ -1260,11 +1524,10 @@ func (b *Backend) healSingleItemPhase1(
 			})
 			itemBiliTextHistoryBackfilled++
 			metaChanged = true
-			metaOnlyTouched = true
 		}
 	}
 
-	// 4. One-time stock delayed quality recheck seeding (#297): offline scan of
+	// 3. One-time stock delayed quality recheck seeding (#297): offline scan of
 	// items cached within 72h of publish and never quality-rechecked (zero
 	// network requests, never mutates or deletes media files).
 	if runStockQualityRecheckSeed && stockQualityCands != nil && itemDelayedQualityRecheckDue(meta, now) {
@@ -1274,7 +1537,7 @@ func (b *Backend) healSingleItemPhase1(
 		}
 	}
 
-	// 5. One-time stock Bilibili pre-72h ProbedAt recheck seeding (#298):
+	// 4. One-time stock Bilibili pre-72h ProbedAt recheck seeding (#298):
 	// offline scan of Bilibili videos past PubTs + 72h whose Available.ProbedAt
 	// is missing or < PubTs + 72h with no explicit post-72h QualityRecheckedAt.
 	// Releases stale Gate C cooldown once (Gate B is already released by
@@ -1284,12 +1547,11 @@ func (b *Backend) healSingleItemPhase1(
 		if clearStaleBilibiliRecheckCooldown(&meta) {
 			itemStockBiliProbedReleasedGateC++
 			metaChanged = true
-			metaOnlyTouched = true
 		}
 		seedStockBiliProbed = true
 	}
 
-	// 6. One-time stock Douyin OriginalState / Weibo Checked* legacy release (#299):
+	// 5. One-time stock Douyin OriginalState / Weibo Checked* legacy release (#299):
 	// offline read-only scan of items whose failure reason is unknown (""),
 	// releasing them once into #297's shared quality_recheck queue (0 disk writes
 	// to item.json, 0 network requests, never deletes user files).
@@ -1301,7 +1563,7 @@ func (b *Backend) healSingleItemPhase1(
 		}
 	}
 
-	// 7. One-time stock Weibo blocked card cover self-heal (#348):
+	// 6. One-time stock Weibo blocked card cover self-heal (#348):
 	// offline metadata-only repair of card-only Weibo posts left partial solely
 	// by an off-allowlist card cover blocked error (0 network requests, 0 hashing).
 	itemHealedWeiboBlockedCardCover := false
@@ -1321,7 +1583,10 @@ func (b *Backend) healSingleItemPhase1(
 		})
 		itemHealedWeiboBlockedCardCover = true
 		metaChanged = true
-		metaOnlyTouched = true
+	}
+
+	if ctx.Err() != nil {
+		return false
 	}
 
 	if !metaChanged {
@@ -1329,35 +1594,18 @@ func (b *Backend) healSingleItemPhase1(
 		if seedStockBiliProbed {
 			*stockBiliProbedCands = append(*stockBiliProbedCands, meta)
 		}
-		return
+		return true
 	}
 
-	var saveErr error
-	if itemRestored > 0 {
-		if len(meta.Missing) == 0 && meta.Status == "missing_files" {
-			meta.Status = "complete"
-		}
-		_, saveErr = b.lib.SaveItem(meta.ItemDir, meta)
-	} else {
-		// Metadata-only or quarantine-only update: never trigger full-file
-		// SHA-256 hashing synchronously inside NewBackend().
-		_, saveErr = b.lib.SaveItemMetadataOnly(meta.ItemDir, meta)
-	}
-	if saveErr != nil {
-		if metaOnlyTouched || !swapTouched {
-			stats.saveFailed++
-		}
-		if swapTouched {
-			stats.swapSaveFailed++
-		}
+	// Metadata-only update: never trigger full-file SHA-256 hashing.
+	if _, saveErr := b.lib.SaveItemMetadataOnly(meta.ItemDir, meta); saveErr != nil {
+		stats.saveFailed++
 		if itemHealedWeiboBlockedCardCover {
 			stats.weiboBlockedCardCoverSaveFailed++
 		}
 		b.writeLogLine("WARN", fmt.Sprintf("self-heal startup save item failed (site=%s kind=%s)", meta.Site, meta.Kind))
-		return
+		return true
 	}
-	stats.restored += itemRestored
-	stats.repaired += itemRestored
 	stats.mediaIDBackfilled += itemMediaIDBackfilled
 	stats.mediaIDNeedsRecheck += itemMediaIDNeedsRecheck
 	stats.biliTextHistoryBackfilled += itemBiliTextHistoryBackfilled
@@ -1383,6 +1631,7 @@ func (b *Backend) healSingleItemPhase1(
 	if seedStockBiliProbed {
 		*stockBiliProbedCands = append(*stockBiliProbedCands, meta)
 	}
+	return true
 }
 
 func clearStaleBilibiliRecheckCooldown(meta *library.ItemMetadata) bool {
