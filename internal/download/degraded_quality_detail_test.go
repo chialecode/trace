@@ -536,6 +536,73 @@ func TestDegradedQualityDetailsAllSitesAndDimensions(t *testing.T) {
 		t.Fatalf("Bilibili empty LocalDetail = %q, want 未知规格", biliZero.LocalDetail)
 	}
 
+	// Fallback [更低] row MUST still be emitted at index 0 even when neutral [不同] rows exist (e.g. codec/size differ while no dimension fell into lowers).
+	biliZeroWithCodecDiff := bilibiliPartDowngradeReason(
+		1,
+		library.PartVideoInfo{Quality: 0, QualityName: "", CodecID: 12},
+		library.PartAudioInfo{}, 10<<20,
+		"durl",
+		site.SelectedVideoStream{Quality: 0, QualityName: "", CodecID: 7},
+		0, nil, true, false,
+	)
+	if len(biliZeroWithCodecDiff.DiffLines) < 2 ||
+		biliZeroWithCodecDiff.DiffLines[0] != "[更低] 画质档位：本地 未知画质 → 源站 未知画质" ||
+		biliZeroWithCodecDiff.DiffLines[1] != "[不同] 编码：本地 HEVC/H.265 → 源站 AVC/H.264" {
+		t.Fatalf("fallback [更低] must sit at index 0 even with non-empty [不同] rows: %v", biliZeroWithCodecDiff.DiffLines)
+	}
+
+	// Bilibili unknown future audio ID (Quality > 0, AudioRank == 0, audioDowngraded == false) must be labeled [不同], not [更低].
+	biliFutureAudio := bilibiliPartDowngradeReason(
+		1,
+		library.PartVideoInfo{Quality: 120, QualityName: "4K 超清", Width: 3840, Height: 2160},
+		library.PartAudioInfo{Quality: 30280, Name: "192K 高音质"}, 0,
+		"dash",
+		site.SelectedVideoStream{Quality: 80, QualityName: "1080P 高清", Width: 1920, Height: 1080},
+		30280,
+		&site.SelectedAudioStream{Quality: 30999, Name: "未来音质"},
+		true, false,
+	)
+	biliFutureAudioJoined := strings.Join(biliFutureAudio.DiffLines, "\n")
+	if !strings.Contains(biliFutureAudioJoined, "[不同] 音质：本地 192K 高音质 → 源站 未来音质") ||
+		strings.Contains(biliFutureAudioJoined, "[更低] 音质") {
+		t.Fatalf("unknown future Bilibili audio ID must be [不同], not [更低]:\n%s", biliFutureAudioJoined)
+	}
+
+	// Weibo 分辨率档位 when local lacks dims and remote QualityName duplicates dims ("1280x720") must still fall back to gear/720P and emit [更低] 分辨率档位.
+	wbDimDupTier, ok := weiboVideoSpecDowngradeReason("视频", library.DouyinVideoInfo{
+		QualityName: "1080P", Gear: "1080p", Codec: "hevc",
+	}, 0, 1280, 720, 30, 0, "1280x720", "", "avc", "", 0)
+	if !ok || wbDimDupTier.Dimension != "分辨率档位" {
+		t.Fatalf("unexpected Weibo dim-dup tier reason: ok=%v %+v", ok, wbDimDupTier)
+	}
+	if len(wbDimDupTier.DiffLines) == 0 || wbDimDupTier.DiffLines[0] != "[更低] 分辨率档位：本地 1080P → 源站 720P" {
+		t.Fatalf("Weibo dim-dup tier diffLines[0] = %v, want [更低] 分辨率档位：本地 1080P → 源站 720P", wbDimDupTier.DiffLines)
+	}
+
+	// Douyin remote lacking OriginalURLs whose QualityName mentions "原画" must still report [更低] 原画流：本地 有 → 源站 无 and never contradict summary with 相同参数：原画流 有.
+	for _, remoteQual := range []string{"原画", "1080P 原画"} {
+		dyFakeOrigReason, ok := workVideoDowngradeReason(
+			site.Douyin, "视频",
+			library.DouyinVideoInfo{Gear: douyinOriginalGear, QualityName: douyinOriginalQuality, Codec: "hevc", Width: 1080, Height: 1920, Bitrate: 6_000_000},
+			1080, 1920, 0,
+			1080, 1920, 30, 3_000_000, 0,
+			remoteQual, "normal_1080_0", "avc", "", false,
+		)
+		if !ok || dyFakeOrigReason.Dimension != "原画档位" {
+			t.Fatalf("remoteQual=%q: expected 原画档位 downgrade, got ok=%v %+v", remoteQual, ok, dyFakeOrigReason)
+		}
+		joined := strings.Join(dyFakeOrigReason.DiffLines, "\n")
+		if len(dyFakeOrigReason.DiffLines) == 0 || dyFakeOrigReason.DiffLines[0] != "[更低] 原画流：本地 有 → 源站 无" {
+			t.Fatalf("remoteQual=%q: diffLines[0] must be [更低] 原画流：本地 有 → 源站 无, got %v", remoteQual, dyFakeOrigReason.DiffLines)
+		}
+		if strings.Contains(joined, "原画流 有") || strings.Contains(joined, "档位 原画") {
+			t.Fatalf("remoteQual=%q: diffLines contradicted missing original stream:\n%s", remoteQual, joined)
+		}
+		if remoteQual == "原画" && !strings.Contains(joined, "[更低] 档位：本地 原画 → 源站 转码流") {
+			t.Fatalf("remoteQual=%q: expected tier fallback to 转码流:\n%s", remoteQual, joined)
+		}
+	}
+
 	// Bare sentinel remains intact when nothing follows it.
 	bareSummary, bareDetails := TrimRemoteDegradedPrefix(ErrRemoteDegradedRefused.Error())
 	if bareSummary != ErrRemoteDegradedRefused.Error() || len(bareDetails) != 0 {

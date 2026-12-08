@@ -929,7 +929,7 @@ func compareQualityStreamSpecs(primaryDim string, local, remote qualityStreamSpe
 			addSame("音质", firstNonEmptyStr(local.AudioBase, remote.AudioBase, local.AudioDisplay))
 		} else if audioDowngraded {
 			addLower("音质", local.AudioDisplay, remote.AudioDisplay)
-		} else if local.AudioRank > 0 && remote.AudioRank < local.AudioRank {
+		} else if local.AudioRank > 0 && (remote.AudioRank > 0 || remote.AudioQuality == 0) && remote.AudioRank < local.AudioRank {
 			addLower("音质", local.AudioDisplay, remote.AudioDisplay)
 		} else if local.AudioRank > 0 && remote.AudioRank > local.AudioRank {
 			addHigher("音质", local.AudioDisplay, remote.AudioDisplay)
@@ -1012,7 +1012,7 @@ func compareQualityStreamSpecs(primaryDim string, local, remote qualityStreamSpe
 	for _, e := range highers {
 		out = append(out, e.line)
 	}
-	if len(lowers) == 0 && len(diffs) == 0 {
+	if len(lowers) == 0 {
 		dim := firstNonEmptyStr(primaryDim, "清晰度")
 		lfb := firstNonEmptyStr(strings.TrimSpace(local.FallbackSpec), "未知规格")
 		rfb := firstNonEmptyStr(strings.TrimSpace(remote.FallbackSpec), "未知规格")
@@ -1025,6 +1025,15 @@ func compareQualityStreamSpecs(primaryDim string, local, remote qualityStreamSpe
 		out = append(out, "补充参数："+strings.Join(extras, " · "))
 	}
 	return out
+}
+
+func firstNonDupQualityLabel(w, h int, candidates ...string) string {
+	for _, raw := range candidates {
+		if lbl := sanitizeQualityLabel(raw); lbl != "" && !qualityLabelDuplicatesDims(lbl, w, h) {
+			return lbl
+		}
+	}
+	return ""
 }
 
 func buildDouyinStreamSpec(
@@ -1040,13 +1049,14 @@ func buildDouyinStreamSpec(
 	hasRemoteOriginal bool,
 	fallbackSpec string,
 ) qualityStreamSpec {
-	isOrig := strings.EqualFold(gear, douyinOriginalGear) || strings.Contains(qualityName, douyinOriginalQuality)
+	isOrig := strings.EqualFold(gear, douyinOriginalGear) || (!isRemote && strings.Contains(qualityName, douyinOriginalQuality))
 	tierLabel := ""
 	if isOrig {
 		tierLabel = douyinOriginalQuality
-	} else if lbl := firstNonEmptyStr(sanitizeQualityLabel(qualityName), sanitizeQualityLabel(gear)); lbl != "" && !qualityLabelDuplicatesDims(lbl, w, h) {
-		tierLabel = lbl
-	} else if isRemote && localIsOriginal && !hasRemoteOriginal {
+	} else {
+		tierLabel = firstNonDupQualityLabel(w, h, qualityName, gear)
+	}
+	if isRemote && localIsOriginal && !hasRemoteOriginal && (tierLabel == "" || tierLabel == douyinOriginalQuality) {
 		tierLabel = "转码流"
 	}
 	tierRank := 0
@@ -1110,12 +1120,9 @@ func buildWeiboStreamSpec(
 	primaryDim string,
 	fallbackSpec string,
 ) qualityStreamSpec {
-	tierLabel := firstNonEmptyStr(sanitizeQualityLabel(qualityName), sanitizeQualityLabel(gear))
+	tierLabel := firstNonDupQualityLabel(w, h, qualityName, gear)
 	if tierLabel == "" && tier > 0 {
 		tierLabel = fmt.Sprintf("%dP", tier)
-	}
-	if qualityLabelDuplicatesDims(tierLabel, w, h) {
-		tierLabel = ""
 	}
 	tierDim := "档位"
 	if primaryDim == "分辨率档位" {
@@ -1165,10 +1172,7 @@ func buildXStreamSpec(
 		transport = "仅 HLS 分段流"
 		transportRank = 1
 	}
-	tierLabel := firstNonEmptyStr(sanitizeQualityLabel(qualityName), sanitizeQualityLabel(gear))
-	if qualityLabelDuplicatesDims(tierLabel, w, h) {
-		tierLabel = ""
-	}
+	tierLabel := firstNonDupQualityLabel(w, h, qualityName, gear)
 	sz := formatQualityBytes(bytes)
 	szDisp := sz
 	if isRemote && sz != "" {
