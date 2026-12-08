@@ -727,8 +727,13 @@ func TestStockSelfHealDouyinWeiboRetryRecheckSeedOnceAndOffline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := b1.WaitBackgroundSelfHeal(context.Background()); err != nil {
+		_ = b1.Close()
+		t.Fatalf("WaitBackgroundSelfHeal b1: %v", err)
+	}
 	marker, ok := b1.selfHeal.marker(selfHealMarkerStockDyWbRetryRecheckSeedV1)
 	if !ok {
+		_ = b1.Close()
 		t.Fatalf("missing %s marker in self-heal.json", selfHealMarkerStockDyWbRetryRecheckSeedV1)
 	}
 	if marker.Stats["total"] != 4 || marker.Stats["douyin"] != 2 || marker.Stats["weibo"] != 2 {
@@ -1019,6 +1024,9 @@ func TestStockSelfHealDouyinWeiboRetryRecheckSeedOnceAndOffline(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = b3.Close() }()
+	if err := b3.WaitBackgroundSelfHeal(context.Background()); err != nil {
+		t.Fatalf("WaitBackgroundSelfHeal b3: %v", err)
+	}
 	for _, qt := range b3.ListCacheQueue() {
 		if isQualityRecheckTask(qt) && qt.Status != CacheQueueCompleted {
 			t.Fatalf("stock self-heal must NOT re-seed on subsequent restart, got %+v", qt)

@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/chialecode/trace/internal/library"
@@ -249,7 +250,11 @@ func (m *Manager) runRecordingSession(ctx context.Context, sess *recordSession, 
 func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, driver sessionDriver) {
 	defer m.wg.Done()
 	defer close(sess.doneCh)
-	defer driver.unregister()
+	var unregisterOnce sync.Once
+	unregister := func() {
+		unregisterOnce.Do(driver.unregister)
+	}
+	defer unregister()
 
 	var flvConn *activeFLVConn
 	defer func() {
@@ -258,7 +263,7 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 		}
 	}()
 
-	if err := driver.saveCover(ctx); err != nil {
+	if err := driver.saveCover(ctx); err != nil && ctx.Err() == nil {
 		reason := liveStopReason(err)
 		if reason == "" {
 			reason = "storage"
@@ -323,6 +328,7 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 		pm := driver.currentMeta()
 		m.mu.Lock()
 		sess.itemMeta.PendingParts = append(sess.itemMeta.PendingParts, pending)
+		sess.markPartOwnedLocked(pending)
 		if sess.itemMeta.Live != nil {
 			sess.itemMeta.Live.Codec = pm.codec
 			sess.itemMeta.Live.Quality = pm.quality
@@ -395,7 +401,41 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 				m.finishPartAsync(sess, job)
 			} else {
 				sess.waitPartsFinished()
-				if err := m.finishPart(sess, job); err != nil {
+				m.mu.Lock()
+				stoppingExit := m.stopping || sess.stopReason == "app_closed"
+				deferRestart := sess.deferExitFinalize
+				deferThreshold := m.exitFinalizeDeferBytes
+				serializeThreshold := m.exitFinalizeSerializeBytes
+				finCanceled := m.finalizeCtx != nil && m.finalizeCtx.Err() != nil
+				m.mu.Unlock()
+
+				partBytes := n
+				if fi, statErr := os.Stat(path); statErr == nil && fi.Size() > partBytes {
+					partBytes = fi.Size()
+				}
+				if deferRestart {
+					m.logEvent("INFO", "live finalize deferred: site=%s room=%s part=%s bytes=%d reason=restart",
+						liveLogSite(sess), liveLogRoom(sess), pending, partBytes)
+					sess.nextPart++
+					hasRecordedMedia = true
+					break
+				}
+				if stoppingExit && finCanceled {
+					m.logEvent("WARN", "live finalize deferred: site=%s room=%s part=%s bytes=%d reason=app_closed_deadline",
+						liveLogSite(sess), liveLogRoom(sess), pending, partBytes)
+					sess.nextPart++
+					hasRecordedMedia = true
+					break
+				}
+				if stoppingExit && deferThreshold > 0 && partBytes > deferThreshold {
+					m.logEvent("INFO", "live finalize deferred: site=%s room=%s part=%s bytes=%d reason=oversized_exit",
+						liveLogSite(sess), liveLogRoom(sess), pending, partBytes)
+					sess.nextPart++
+					hasRecordedMedia = true
+					break
+				}
+				serializeExit := stoppingExit && serializeThreshold > 0 && partBytes > serializeThreshold
+				if err := m.finishPartWithGate(sess, job, serializeExit); err != nil {
 					m.setSessionStop(sess, "storage", err)
 					break
 				}
@@ -409,6 +449,7 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 			_ = removeFileWithRetry(path)
 			m.mu.Lock()
 			sess.itemMeta.PendingParts = removePending(sess.itemMeta.PendingParts, pending)
+			sess.unmarkPartOwnedLocked(pending)
 			clearLiveCheckpoint(&sess.itemMeta, pending)
 			m.mu.Unlock()
 		}
@@ -508,6 +549,12 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 	now := m.now()
 	m.closeSessionSlowIncident(sess, now)
 
+	// Serialize session-end finalization, manifest persistence, fallback
+	// snapshot, and unregister against concurrent commitRecoveredPart for the
+	// same itemDir so recovery cannot commit into a half-finalized session
+	// (leaving Status="partial" or flipping Recording back to true).
+	// Lock order remains strictly: dirCommitSlots -> saveMu -> m.mu.
+	unlockDir := m.lockItemDirCommit(sess.itemDir)
 	m.mu.Lock()
 	if sess.stopReason == "" {
 		if ctx.Err() != nil {
@@ -533,7 +580,12 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 	if len(sess.itemMeta.PendingParts) > 0 || len(sess.itemMeta.Missing) > 0 {
 		sess.itemMeta.Status = "partial"
 	}
+	endHook := m.testBeforeSessionEndSave
 	m.mu.Unlock()
+
+	if endHook != nil {
+		endHook(sess.itemDir)
+	}
 
 	if err := m.saveSession(sess); err != nil {
 		m.setSessionStop(sess, "storage", err)
@@ -543,6 +595,34 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 		driver.saveStateLocked(state)
 		m.mu.Unlock()
 	}
+
+	// Belt-and-suspenders: if any pre-existing unowned .part (not already marked
+	// convert_failed) remains in PendingParts after this session ends, snapshot
+	// and unregister before releasing lockItemDirCommit so commitRecoveredPart
+	// sees no active session and promotes the item to complete, then trigger
+	// background recovery after unlockDir.
+	var fallbackMeta library.ItemMetadata
+	var fallbackPending []string
+	m.mu.Lock()
+	if !m.stopping && !m.migrationBlocked {
+		var incidents []library.LiveIncident
+		if sess.itemMeta.Live != nil {
+			incidents = sess.itemMeta.Live.Incidents
+		}
+		for _, rel := range collectRecoverablePendingParts(sess.itemMeta) {
+			if sess.isPartOwnedLocked(rel) || hasConvertFailedIncident(incidents, rel) {
+				continue
+			}
+			fallbackPending = append(fallbackPending, rel)
+		}
+		if len(fallbackPending) > 0 {
+			fallbackMeta = snapshotItemMeta(sess.itemMeta)
+		}
+	}
+	m.mu.Unlock()
+	unregister()
+	unlockDir()
+
 	stopLevel := "INFO"
 	if state.StopReason != "ended" && state.StopReason != "user_stop" && state.StopReason != "app_closed" {
 		stopLevel = "WARN"
@@ -562,6 +642,9 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 		leave := sess.enterExternal()
 		m.onState(state)
 		leave()
+	}
+	if len(fallbackPending) > 0 {
+		m.triggerItemRecoveryAsync(fallbackMeta, fallbackPending)
 	}
 }
 

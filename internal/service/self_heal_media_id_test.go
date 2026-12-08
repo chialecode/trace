@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"image/color"
 	"os"
@@ -284,6 +285,9 @@ func TestStartupStockSelfHealMediaIDOfflineBackfillAndInspectFlow(t *testing.T) 
 			_ = backend.Close()
 		}
 	}()
+	if err := backend.WaitBackgroundSelfHeal(context.Background()); err != nil {
+		t.Fatalf("WaitBackgroundSelfHeal startup #1: %v", err)
+	}
 
 	// Verify marker persisted & sanitized in self-heal.json.
 	rawSH, err := os.ReadFile(filepath.Join(dataDir, selfHealFileName))
@@ -521,6 +525,9 @@ func TestStartupStockSelfHealMediaIDOfflineBackfillAndInspectFlow(t *testing.T) 
 		t.Fatalf("NewBackend startup #2: %v", err)
 	}
 	defer func() { _ = backend2.Close() }()
+	if err := backend2.WaitBackgroundSelfHeal(context.Background()); err != nil {
+		t.Fatalf("WaitBackgroundSelfHeal startup #2: %v", err)
+	}
 
 	gotLate, ok, err := backend2.lib.GetItem(lateItem.ItemKey)
 	if err != nil || !ok {

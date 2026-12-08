@@ -17,8 +17,10 @@ import (
 
 	"github.com/chialecode/trace/internal/appdirs"
 	"github.com/chialecode/trace/internal/credential"
+	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
+	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/site/douyin"
 	"github.com/chialecode/trace/internal/site/weibo"
@@ -280,16 +282,6 @@ func TestSelfHealNonBlockingStartupAndLiveMgrNotBlocked(t *testing.T) {
 		t.Fatalf("NewBackend blocked for %v while Phase 2 hash gate was held", elapsed)
 	}
 
-	// Verify Phase 1 interrupted .trace-prev-* recovery ALREADY completed synchronously
-	// before NewBackend returned, while Phase 2 is still blocked on releasePhase2Ch!
-	gotPrev, ok, err := backend.lib.GetItemMetaOnly(itemPrev.ItemKey)
-	if err != nil || !ok || len(gotPrev.RepairRecords) == 0 || gotPrev.RepairRecords[0].Action != "restored_prev" {
-		t.Fatalf("Phase 1 did not synchronously restore .trace-prev-* before NewBackend returned: ok=%v err=%v recs=%+v", ok, err, gotPrev.RepairRecords)
-	}
-	if _, err := os.Stat(prevDir); !os.IsNotExist(err) {
-		t.Fatalf("Phase 1 expected prevDir removed before NewBackend returned, stat=%v", err)
-	}
-
 	// Confirm Phase 2 actually started in background (blocked on releasePhase2Ch) AND
 	// liveMgr.Start(bgCtx) actively polled our mock server WHILE Phase 2 is still blocked!
 	select {
@@ -301,6 +293,21 @@ func TestSelfHealNonBlockingStartupAndLiveMgrNotBlocked(t *testing.T) {
 	case <-livePolledCh:
 	case <-time.After(5 * time.Second):
 		t.Fatal("liveMgr.Start(bgCtx) was blocked from polling while Phase 2 hash audit was in flight")
+	}
+
+	// Verify Phase 1 interrupted .trace-prev-* recovery completed in background
+	// before Phase 2 began, while Phase 2 is still blocked on releasePhase2Ch!
+	waitSwapCtx, cancelSwapWait := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelSwapWait()
+	if err := backend.WaitStartupSwapRecovery(waitSwapCtx); err != nil {
+		t.Fatalf("WaitStartupSwapRecovery: %v", err)
+	}
+	gotPrev, ok, err := backend.lib.GetItemMetaOnly(itemPrev.ItemKey)
+	if err != nil || !ok || len(gotPrev.RepairRecords) == 0 || gotPrev.RepairRecords[0].Action != "restored_prev" {
+		t.Fatalf("Phase 1 did not restore .trace-prev-* before Phase 2 began: ok=%v err=%v recs=%+v", ok, err, gotPrev.RepairRecords)
+	}
+	if _, err := os.Stat(prevDir); !os.IsNotExist(err) {
+		t.Fatalf("Phase 1 expected prevDir removed before Phase 2 began, stat=%v", err)
 	}
 
 	// While Phase 2 is still blocked, completion markers must NOT be stamped yet.
@@ -825,5 +832,466 @@ func TestSelfHealOnlyLiveLibrarySkipsBackgroundScanAndMarksComplete(t *testing.T
 	got, ok, err := backend.lib.GetItemMetaOnly(liveItem.ItemKey)
 	if err != nil || !ok || got.Media[0].SHA256 != origSHA || len(got.RepairRecords) != 0 {
 		t.Fatalf("live item was mutated: ok=%v err=%v meta=%+v", ok, err, got)
+	}
+}
+
+func TestStartupSelfHealPhase1NonBlockingLiveAndGatesOnlyDownloads(t *testing.T) {
+	loc, _ := newSelfHealTestLocations(t)
+	dataDir := loc.DataDir
+	cacheDir := loc.DefaultCacheDir
+
+	credMgr, _, err := credential.OpenManager(loc.CredentialsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := credMgr.Store(credential.SiteBilibili).SaveManual(
+		"SESSDATA=synth_p1gate; bili_jct=synth_csrf; DedeUserID=55200",
+		"",
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	updatesDB, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "updates.db"))
+	if err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	libStore, err := library.OpenWithOptions(db, cacheDir, dataDir, library.OpenOptions{DeferSwapRecovery: true})
+	if err != nil {
+		updatesDB.Close()
+		db.Close()
+		t.Fatal(err)
+	}
+	subMgr, err := subscription.NewManagerWithUpdatesDB(db, updatesDB, filepath.Join(dataDir, "subscriptions.json"), libStore, nil, nil, settings.Default(cacheDir).Subscription, nil)
+	if err != nil {
+		updatesDB.Close()
+		db.Close()
+		t.Fatal(err)
+	}
+	if _, err := subMgr.Create(
+		"SynthLiveGateCreator",
+		"",
+		[]subscription.AccountRef{{Site: "bilibili", UID: "55201", Name: "SynthLiveGateCreator"}},
+		subscription.SubRules{AutoRecord: true},
+	); err != nil {
+		updatesDB.Close()
+		db.Close()
+		t.Fatal(err)
+	}
+
+	// Seed an interrupted .trace-prev-* item to be recovered in Phase 1.
+	imgRestore := makeSelfHealJPEG(t, 32, 32, color.RGBA{R: 200, G: 60, B: 60, A: 255})
+	dirPrev := filepath.Join(cacheDir, "bilibili", "55201", "dynamics", "935101")
+	writeTestBytes(t, filepath.Join(dirPrev, "images", "01.jpg"), imgRestore)
+	itemPrev, err := libStore.SaveItem(dirPrev, library.ItemMetadata{
+		Version: 1, Site: "bilibili", Kind: "dynamic", ID: "935101", Status: "complete",
+		Title: "Phase 1 Gate Item", PubTs: 1700351001, CachedAt: "2026-12-01T00:00:00Z",
+		Author: library.ItemAuthor{Mid: 55201, UID: "55201", Name: "SynthLiveGateCreator"},
+		Media:  []library.MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: int64(len(imgRestore)), SHA256: sha256HexSelfHealTest(imgRestore), Width: 32, Height: 32}},
+	})
+	if err != nil {
+		updatesDB.Close()
+		db.Close()
+		t.Fatal(err)
+	}
+	prevDir := filepath.Join(dirPrev, library.SwapPrevDirPrefix+"gate1")
+	if err := os.MkdirAll(filepath.Join(prevDir, "images"), 0o700); err != nil {
+		updatesDB.Close()
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dirPrev, "images", "01.jpg"), filepath.Join(prevDir, "images", "01.jpg.part")); err != nil {
+		updatesDB.Close()
+		db.Close()
+		t.Fatal(err)
+	}
+	_ = updatesDB.Close()
+	_ = db.Close()
+
+	livePolledCh := make(chan struct{})
+	var livePollOnce sync.Once
+	biliSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/room/v1/Room/get_status_info_by_uids":
+			livePollOnce.Do(func() { close(livePolledCh) })
+			_, _ = w.Write([]byte(`{"code":0,"data":{"55201":{"uid":55201,"room_id":955201,"live_status":0,"title":"Offline Gate","uname":"SynthLiveGateCreator"}}}`))
+		case "/x/web-interface/nav":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"isLogin":true,"mid":55200,"uname":"Tester","wbi_img":{"img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}}`))
+		default:
+			_, _ = w.Write([]byte(`{"code":0,"data":{}}`))
+		}
+	}))
+	defer biliSrv.Close()
+
+	phase1EnteredCh := make(chan struct{})
+	releasePhase1Ch := make(chan struct{})
+	var p1EnterOnce sync.Once
+	var p1RelOnce sync.Once
+	releasePhase1 := func() { p1RelOnce.Do(func() { close(releasePhase1Ch) }) }
+	t.Cleanup(releasePhase1)
+
+	restoreSwapHook := setSelfHealSwapDirHookForTest(func(ctx context.Context, itemKey, itemDir string) (bool, error) {
+		p1EnterOnce.Do(func() { close(phase1EnteredCh) })
+		select {
+		case <-releasePhase1Ch:
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+		return library.HasInterruptedSwapDirs(itemDir), nil
+	})
+	defer restoreSwapHook()
+
+	phase2EnteredCh := make(chan struct{})
+	releasePhase2Ch := make(chan struct{})
+	var p2EnterOnce sync.Once
+	var p2RelOnce sync.Once
+	releasePhase2 := func() { p2RelOnce.Do(func() { close(releasePhase2Ch) }) }
+	t.Cleanup(releasePhase2)
+
+	restoreHashHook := setSelfHealHashHookForTest(func(ctx context.Context, itemKey, relPath, fullPath string) (string, error) {
+		p2EnterOnce.Do(func() { close(phase2EnteredCh) })
+		select {
+		case <-releasePhase2Ch:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+		return hashFileSHA256SelfHeal(ctx, fullPath)
+	})
+	defer restoreHashHook()
+
+	start := time.Now()
+	backend, err := NewBackend(Options{
+		Locations:        loc,
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: false,
+		CacheQueueClock:  &fixedClock{t: time.Date(2026, 12, 8, 14, 0, 0, 0, time.UTC)},
+		BilibiliOpts: bilibili.ClientOptions{
+			Endpoints: bilibili.Endpoints{
+				APIBase:      biliSrv.URL,
+				PassportBase: biliSrv.URL,
+				WWWBase:      biliSrv.URL,
+				SpaceBase:    biliSrv.URL,
+				DynamicBase:  biliSrv.URL,
+				LiveAPIBase:  biliSrv.URL,
+				LiveWebBase:  biliSrv.URL,
+			},
+			PacingInterval: -1,
+			AllowLocalhost: true,
+		},
+		DouyinOpts: douyin.ClientOptions{Transport: failOnHTTPTransport{t: t}},
+		WeiboOpts:  weibo.ClientOptions{Transport: failOnHTTPTransport{t: t}},
+		XOpts:      x.ClientOptions{Transport: failOnHTTPTransport{t: t}},
+	})
+	if err != nil {
+		t.Fatalf("NewBackend: %v", err)
+	}
+	defer func() {
+		releasePhase1()
+		releasePhase2()
+		_ = backend.Close()
+	}()
+
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("NewBackend blocked for %v while Phase 1 swap scan was held", elapsed)
+	}
+
+	// Phase 1 must be actively paused AND liveMgr.Start(bgCtx) must ALREADY poll while Phase 1 is blocked!
+	select {
+	case <-phase1EnteredCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Phase 1 swap scan did not start in background")
+	}
+	select {
+	case <-livePolledCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("liveMgr.Start(bgCtx) was blocked while Phase 1 swap scan was in flight")
+	}
+
+	// Enqueue a fresh text-only dynamic task while Phase 1 is STILL blocked:
+	// download.Manager dispatch MUST stay gated until Phase 1 releases!
+	task, err := backend.dl.EnqueueDynamic(context.Background(), download.DynamicEnqueueRequest{
+		DynamicID: "935199",
+		Source:    "manual",
+		Item: &site.DynamicItem{
+			ID:           "935199",
+			Type:         "DYNAMIC_TYPE_WORD",
+			TypeLabel:    "文字",
+			Text:         "合成门控验证动态",
+			CanonicalURL: "https://t.bilibili.com/935199",
+			Author:       site.AuthorInfo{Mid: 55201, Name: "SynthLiveGateCreator"},
+			PubTs:        1700351099,
+		},
+	})
+	if err != nil {
+		t.Fatalf("EnqueueDynamic: %v", err)
+	}
+
+	time.Sleep(120 * time.Millisecond)
+	tkMid, ok, err := backend.dl.GetTask(task.TaskID)
+	if err != nil || !ok {
+		t.Fatalf("GetTask while Phase 1 held: ok=%v err=%v", ok, err)
+	}
+	if tkMid.Status != "queued" {
+		t.Fatalf("download task dispatched before Phase 1 swap recovery finished: status=%q", tkMid.Status)
+	}
+
+	// Release Phase 1 -> swap recovery finishes and unblocks dlMgr dispatch EVEN WHILE Phase 2 stays blocked!
+	releasePhase1()
+	swapCtx, cancelSwap := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelSwap()
+	if err := backend.WaitStartupSwapRecovery(swapCtx); err != nil {
+		t.Fatalf("WaitStartupSwapRecovery: %v", err)
+	}
+
+	select {
+	case <-phase2EnteredCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Phase 2 did not enter after Phase 1 finished")
+	}
+
+	gotPrev, ok, err := backend.lib.GetItemMetaOnly(itemPrev.ItemKey)
+	if err != nil || !ok || len(gotPrev.RepairRecords) == 0 || gotPrev.RepairRecords[0].Action != "restored_prev" {
+		t.Fatalf("Phase 1 did not restore .trace-prev-*: ok=%v err=%v recs=%+v", ok, err, gotPrev.RepairRecords)
+	}
+
+	dlDeadline := time.Now().Add(5 * time.Second)
+	var finalTaskStatus, finalTaskErr string
+	for time.Now().Before(dlDeadline) {
+		tkNow, ok, _ := backend.dl.GetTask(task.TaskID)
+		if ok {
+			finalTaskStatus = tkNow.Status
+			finalTaskErr = tkNow.ErrorMessage
+			if tkNow.Status == "completed" {
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if finalTaskStatus != "completed" {
+		t.Fatalf("download task did not complete after Phase 1 unblocked dlMgr while Phase 2 was held: status=%q err=%q", finalTaskStatus, finalTaskErr)
+	}
+
+	releasePhase2()
+	waitCtx, cancelWait := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelWait()
+	if err := backend.WaitBackgroundSelfHeal(waitCtx); err != nil {
+		t.Fatalf("WaitBackgroundSelfHeal: %v", err)
+	}
+}
+
+func TestStartupSelfHealMetadataPhase2NonBlockingAndCancelSafe(t *testing.T) {
+	loc, _ := newSelfHealTestLocations(t)
+	dataDir := loc.DataDir
+	cacheDir := loc.DefaultCacheDir
+
+	credMgr, _, err := credential.OpenManager(loc.CredentialsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := credMgr.Store(credential.SiteBilibili).SaveManual(
+		"SESSDATA=synth_meta2; bili_jct=synth_csrf; DedeUserID=55300",
+		"",
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pre-seed all earlier markers so ONLY weibo_blocked_card_cover_v1 runs in Phase 2A.
+	seedSelfHeal := map[string]any{
+		"version": 1,
+		"markers": map[string]map[string]any{
+			selfHealMarkerSwapV1:                         {"completedAt": "2026-12-07T00:00:00Z"},
+			selfHealMarkerHashMismatchLocalModifiedV1:    {"completedAt": "2026-12-07T00:00:00Z"},
+			selfHealMarkerMediaIDOfflineBackfillV1:       {"completedAt": "2026-12-07T00:00:00Z"},
+			selfHealMarkerBiliVideoTextHistoryBackfillV1: {"completedAt": "2026-12-07T00:00:00Z"},
+			selfHealMarkerStockQualityRecheckSeedV1:      {"completedAt": "2026-12-07T00:00:00Z"},
+			selfHealMarkerStockBiliProbedRecheckSeedV1:   {"completedAt": "2026-12-07T00:00:00Z"},
+			selfHealMarkerStockDyWbRetryRecheckSeedV1:    {"completedAt": "2026-12-07T00:00:00Z"},
+		},
+	}
+	seedSHBytes, _ := json.Marshal(seedSelfHeal)
+	writeTestBytes(t, filepath.Join(dataDir, selfHealFileName), seedSHBytes)
+
+	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	updatesDB, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "updates.db"))
+	if err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	libStore, err := library.OpenWithOptions(db, cacheDir, dataDir, library.OpenOptions{DeferSwapRecovery: true})
+	if err != nil {
+		updatesDB.Close()
+		db.Close()
+		t.Fatal(err)
+	}
+	subMgr, err := subscription.NewManagerWithUpdatesDB(db, updatesDB, filepath.Join(dataDir, "subscriptions.json"), libStore, nil, nil, settings.Default(cacheDir).Subscription, nil)
+	if err != nil {
+		updatesDB.Close()
+		db.Close()
+		t.Fatal(err)
+	}
+	if _, err := subMgr.Create(
+		"SynthLiveMetaCreator",
+		"",
+		[]subscription.AccountRef{{Site: "bilibili", UID: "55301", Name: "SynthLiveMetaCreator"}},
+		subscription.SubRules{AutoRecord: true},
+	); err != nil {
+		updatesDB.Close()
+		db.Close()
+		t.Fatal(err)
+	}
+
+	wbDir, err := library.WeiboPostDir(cacheDir, "1000000351", "5000000000003511", false)
+	if err != nil {
+		updatesDB.Close()
+		db.Close()
+		t.Fatal(err)
+	}
+	wbItem, err := libStore.SaveItem(wbDir, library.ItemMetadata{
+		Version:     1,
+		ID:          "dynamic:5000000000003511",
+		Site:        "weibo",
+		Kind:        "dynamic",
+		Status:      "partial",
+		Title:       "合成卡片微博 3511",
+		Desc:        "合成卡片微博正文",
+		Text:        "合成卡片微博正文",
+		DynamicType: "word",
+		TypeLabel:   "文字",
+		PubTs:       1765103511,
+		CachedAt:    "2026-12-08T00:00:00Z",
+		Author:      library.ItemAuthor{Site: "weibo", UID: "1000000351", Name: "合成博主"},
+		Card:        &library.ItemRichCard{Kind: "webpage", Label: "网页链接", Title: "合成专栏", URL: "https://example.com/p"},
+		Missing:     []library.MissingRecord{{Item: "cover", Reason: "封面保存失败 (blocked)"}},
+	})
+	if err != nil {
+		updatesDB.Close()
+		db.Close()
+		t.Fatal(err)
+	}
+	_ = updatesDB.Close()
+	_ = db.Close()
+
+	livePolledCh := make(chan struct{})
+	var livePollOnce sync.Once
+	biliSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/room/v1/Room/get_status_info_by_uids":
+			livePollOnce.Do(func() { close(livePolledCh) })
+			_, _ = w.Write([]byte(`{"code":0,"data":{"55301":{"uid":55301,"room_id":955301,"live_status":0,"title":"Offline Meta","uname":"SynthLiveMetaCreator"}}}`))
+		case "/x/web-interface/nav":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"isLogin":true,"mid":55300,"uname":"Tester","wbi_img":{"img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}}`))
+		default:
+			_, _ = w.Write([]byte(`{"code":0,"data":{}}`))
+		}
+	}))
+	defer biliSrv.Close()
+
+	// Run #1: block inside weibo_blocked_card_cover_v1 metadata heal, prove NewBackend + liveMgr
+	// do not wait for it, then cancel via Close() and confirm marker is NOT prematurely stamped.
+	metaEnteredCh := make(chan struct{})
+	var metaEnterOnce sync.Once
+	restoreMeta := setSelfHealMetaItemHookForTest(func(ctx context.Context, itemKey string) error {
+		metaEnterOnce.Do(func() { close(metaEnteredCh) })
+		<-ctx.Done()
+		return ctx.Err()
+	})
+
+	start := time.Now()
+	b1, err := NewBackend(Options{
+		Locations:        loc,
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: false,
+		CacheQueueClock:  &fixedClock{t: time.Date(2026, 12, 8, 15, 0, 0, 0, time.UTC)},
+		BilibiliOpts: bilibili.ClientOptions{
+			Endpoints: bilibili.Endpoints{
+				APIBase:      biliSrv.URL,
+				PassportBase: biliSrv.URL,
+				WWWBase:      biliSrv.URL,
+				SpaceBase:    biliSrv.URL,
+				DynamicBase:  biliSrv.URL,
+				LiveAPIBase:  biliSrv.URL,
+				LiveWebBase:  biliSrv.URL,
+			},
+			PacingInterval: -1,
+			AllowLocalhost: true,
+		},
+		DouyinOpts: douyin.ClientOptions{Transport: failOnHTTPTransport{t: t}},
+		WeiboOpts:  weibo.ClientOptions{Transport: failOnHTTPTransport{t: t}},
+		XOpts:      x.ClientOptions{Transport: failOnHTTPTransport{t: t}},
+	})
+	if err != nil {
+		restoreMeta()
+		t.Fatalf("NewBackend run #1: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		restoreMeta()
+		_ = b1.Close()
+		t.Fatalf("NewBackend blocked for %v while weibo_blocked_card_cover_v1 was held", elapsed)
+	}
+
+	select {
+	case <-metaEnteredCh:
+	case <-time.After(5 * time.Second):
+		restoreMeta()
+		_ = b1.Close()
+		t.Fatal("Phase 2 metadata heal did not start in background")
+	}
+	select {
+	case <-livePolledCh:
+	case <-time.After(5 * time.Second):
+		restoreMeta()
+		_ = b1.Close()
+		t.Fatal("liveMgr.Start(bgCtx) was blocked while Phase 2 metadata heal was in flight")
+	}
+
+	if err := b1.Close(); err != nil {
+		restoreMeta()
+		t.Fatalf("b1.Close: %v", err)
+	}
+	restoreMeta()
+
+	rawSH1, err := os.ReadFile(filepath.Join(dataDir, selfHealFileName))
+	if err != nil {
+		t.Fatalf("read self-heal.json after cancel: %v", err)
+	}
+	var doc1 selfHealFile
+	if err := json.Unmarshal(rawSH1, &doc1); err != nil {
+		t.Fatalf("unmarshal self-heal.json after cancel: %v", err)
+	}
+	if _, ok := doc1.Markers[selfHealMarkerWeiboBlockedCardCoverV1]; ok {
+		t.Fatalf("weibo_blocked_card_cover_v1 marker prematurely stamped after cancel: %+v", doc1.Markers)
+	}
+
+	// Run #2: restart without hook -> completes metadata heal and stamps marker cleanly.
+	b2, err := NewBackend(Options{
+		Locations:        loc,
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+		CacheQueueClock:  &fixedClock{t: time.Date(2026, 12, 8, 15, 5, 0, 0, time.UTC)},
+	})
+	if err != nil {
+		t.Fatalf("NewBackend run #2: %v", err)
+	}
+	defer b2.Close()
+	waitCtx, cancelWait := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelWait()
+	if err := b2.WaitBackgroundSelfHeal(waitCtx); err != nil {
+		t.Fatalf("WaitBackgroundSelfHeal run #2: %v", err)
+	}
+	gotWB, ok, err := b2.lib.GetItemMetaOnly(wbItem.ItemKey)
+	if err != nil || !ok || gotWB.Status != "complete" || len(gotWB.Missing) != 0 {
+		t.Fatalf("resumed weibo_blocked_card_cover_v1 did not heal item: ok=%v err=%v status=%q missing=%+v", ok, err, gotWB.Status, gotWB.Missing)
+	}
+	if !b2.selfHeal.hasMarker(selfHealMarkerWeiboBlockedCardCoverV1) {
+		t.Fatal("expected weibo_blocked_card_cover_v1 marker stamped after resumed completion")
 	}
 }

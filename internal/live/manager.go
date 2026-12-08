@@ -17,18 +17,20 @@ import (
 )
 
 const (
-	maxM3U8PlaylistBytes         = 1024 * 1024 // 1 MiB playlist limit (live.md §2.3)
-	defaultMinFreeBytes          = 1 << 30     // 1 GiB minimum free disk space (live.md §2.8)
-	statusCacheTTL               = 60 * time.Second
-	defaultCheckpointInterval    = 5 * time.Second
-	defaultHLSPlaylistTimeout    = 8 * time.Second
-	defaultHLSProbeTimeout       = 4 * time.Second
-	defaultHLSSegmentTimeout     = 12 * time.Second
-	defaultHLSIdleTimeout        = 8 * time.Second
-	defaultHLSWriteQueueMaxBytes = 32 << 20 // 32 MiB bounded in-memory HLS segment buffer
-	defaultHLSMaxInFlightSegs    = 3        // max concurrent steady-state .m4s fetches
-	defaultReconnectWait         = 15 * time.Second
-	failedHostTTL                = 5 * time.Minute
+	maxM3U8PlaylistBytes              = 1024 * 1024 // 1 MiB playlist limit (live.md §2.3)
+	defaultMinFreeBytes               = 1 << 30     // 1 GiB minimum free disk space (live.md §2.8)
+	statusCacheTTL                    = 60 * time.Second
+	defaultCheckpointInterval         = 5 * time.Second
+	defaultHLSPlaylistTimeout         = 8 * time.Second
+	defaultHLSProbeTimeout            = 4 * time.Second
+	defaultHLSSegmentTimeout          = 12 * time.Second
+	defaultHLSIdleTimeout             = 8 * time.Second
+	defaultHLSWriteQueueMaxBytes      = 32 << 20 // 32 MiB bounded in-memory HLS segment buffer
+	defaultHLSMaxInFlightSegs         = 3        // max concurrent steady-state .m4s fetches
+	defaultReconnectWait              = 15 * time.Second
+	failedHostTTL                     = 5 * time.Minute
+	defaultExitFinalizeDeferBytes     = 256 << 20 // 256 MiB: defer oversized .part to startup recovery on normal exit
+	defaultExitFinalizeSerializeBytes = 16 << 20  // 16 MiB: serialize concurrent medium .part conversions on normal exit
 )
 
 var errSegmentRollover = errors.New("live: segment rollover required")
@@ -155,8 +157,10 @@ type recordSession struct {
 	inExternal atomic.Int32
 	// saveMu serializes writes of the manifest (item.json); finishDone
 	// closes when the parts converting in the background are done.
-	saveMu     sync.Mutex
-	finishDone chan struct{}
+	saveMu            sync.Mutex
+	finishDone        chan struct{}
+	deferExitFinalize bool
+	ownedParts        map[string]struct{} // pending part filenames created by this session (guarded by m.mu)
 }
 
 func (sess *recordSession) enterExternal() func() {
@@ -213,20 +217,23 @@ type Manager struct {
 	douyinSessions     map[string]*recordSession
 	douyinStoppedRooms map[string]bool
 
-	stopping             bool
-	stopDeadline         time.Time
-	finalizeTimeout      time.Duration
-	finalizeStallTimeout time.Duration
-	finalizeCtx          context.Context
-	finalizeCancel       context.CancelFunc
-	recoveringDirs       map[string]struct{}
-	dirCommitSlots       map[string]chan struct{}
-	bgConvertSem         chan struct{}
-	failedHosts          map[string]time.Time
+	stopping                   bool
+	stopDeadline               time.Time
+	finalizeTimeout            time.Duration
+	finalizeStallTimeout       time.Duration
+	exitFinalizeDeferBytes     int64
+	exitFinalizeSerializeBytes int64
+	finalizeCtx                context.Context
+	finalizeCancel             context.CancelFunc
+	recoveringDirs             map[string]struct{}
+	dirCommitSlots             map[string]chan struct{}
+	bgConvertSem               chan struct{}
+	failedHosts                map[string]time.Time
 
 	// Optional test hooks for deterministic concurrency regression tests.
-	testBeforeStartSave  func(itemDir string)
-	testInRecoveryCommit func(itemDir string)
+	testBeforeStartSave      func(itemDir string)
+	testInRecoveryCommit     func(itemDir string)
+	testBeforeSessionEndSave func(itemDir string)
 
 	baseCtx    context.Context
 	baseCancel context.CancelFunc
@@ -280,56 +287,58 @@ func NewManager(
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	finCtx, finCancel := context.WithCancel(context.Background())
 	return &Manager{
-		starting:              make(map[string]chan struct{}),
-		lib:                   lib,
-		subs:                  subs,
-		client:                client,
-		liveSettings:          liveSettings,
-		onNotify:              onNotify,
-		onState:               onState,
-		nowFunc:               time.Now,
-		states:                make(map[int64]RoomState),
-		prevLive:              make(map[int64]int),
-		statusCache:           make(map[int64]cachedStatusEntry),
-		sessions:              make(map[int64]*recordSession),
-		stoppedBroadcasts:     make(map[int64]int64),
-		siteProviders:         make(map[site.ID]site.LiveProvider),
-		douyinPollMinInterval: defaultDouyinAutoPollInterval,
-		douyinLiveGap:         DefaultDouyinLiveGap,
-		flvIdleTimeout:        defaultFLVIdleTimeout,
-		douyinStates:          make(map[string]RoomState),
-		douyinStatusCache:     make(map[string]douyinCachedStatusEntry),
-		douyinRawCovers:       make(map[string]string),
-		douyinLastAutoPoll:    make(map[string]time.Time),
-		douyinWebRIDHints:     make(map[string]string),
-		douyinRoomHints:       make(map[string]string),
-		douyinPrevLive:        make(map[string]string),
-		douyinSessions:        make(map[string]*recordSession),
-		douyinStoppedRooms:    make(map[string]bool),
-		finalizeTimeout:       30 * time.Second,
-		finalizeStallTimeout:  defaultFinalizeStallTimeout,
-		finalizeCtx:           finCtx,
-		finalizeCancel:        finCancel,
-		recoveringDirs:        make(map[string]struct{}),
-		dirCommitSlots:        make(map[string]chan struct{}),
-		bgConvertSem:          make(chan struct{}, 1),
-		failedHosts:           make(map[string]time.Time),
-		baseCtx:               baseCtx,
-		baseCancel:            baseCancel,
-		pollWake:              make(chan struct{}, 1),
-		hlsPollInterval:       0, // 0 uses min(EXT-X-TARGETDURATION, avg EXTINF)/2 clamped to [500ms, 2s]
-		checkpointInterval:    defaultCheckpointInterval,
-		hlsPlaylistTimeout:    defaultHLSPlaylistTimeout,
-		hlsProbeTimeout:       defaultHLSProbeTimeout,
-		hlsSegmentTimeout:     defaultHLSSegmentTimeout,
-		hlsIdleTimeout:        defaultHLSIdleTimeout,
-		hlsWriteQueueMaxBytes: defaultHLSWriteQueueMaxBytes,
-		hlsMaxInFlight:        defaultHLSMaxInFlightSegs,
-		reconnectWait:         defaultReconnectWait,
-		noSegmentTimeout:      10 * time.Second,
-		maxStreamLossDur:      5 * time.Minute,
-		minFreeBytes:          defaultMinFreeBytes,
-		freeBytesFunc:         getFreeDiskBytes,
+		starting:                   make(map[string]chan struct{}),
+		lib:                        lib,
+		subs:                       subs,
+		client:                     client,
+		liveSettings:               liveSettings,
+		onNotify:                   onNotify,
+		onState:                    onState,
+		nowFunc:                    time.Now,
+		states:                     make(map[int64]RoomState),
+		prevLive:                   make(map[int64]int),
+		statusCache:                make(map[int64]cachedStatusEntry),
+		sessions:                   make(map[int64]*recordSession),
+		stoppedBroadcasts:          make(map[int64]int64),
+		siteProviders:              make(map[site.ID]site.LiveProvider),
+		douyinPollMinInterval:      defaultDouyinAutoPollInterval,
+		douyinLiveGap:              DefaultDouyinLiveGap,
+		flvIdleTimeout:             defaultFLVIdleTimeout,
+		douyinStates:               make(map[string]RoomState),
+		douyinStatusCache:          make(map[string]douyinCachedStatusEntry),
+		douyinRawCovers:            make(map[string]string),
+		douyinLastAutoPoll:         make(map[string]time.Time),
+		douyinWebRIDHints:          make(map[string]string),
+		douyinRoomHints:            make(map[string]string),
+		douyinPrevLive:             make(map[string]string),
+		douyinSessions:             make(map[string]*recordSession),
+		douyinStoppedRooms:         make(map[string]bool),
+		finalizeTimeout:            30 * time.Second,
+		finalizeStallTimeout:       defaultFinalizeStallTimeout,
+		exitFinalizeDeferBytes:     defaultExitFinalizeDeferBytes,
+		exitFinalizeSerializeBytes: defaultExitFinalizeSerializeBytes,
+		finalizeCtx:                finCtx,
+		finalizeCancel:             finCancel,
+		recoveringDirs:             make(map[string]struct{}),
+		dirCommitSlots:             make(map[string]chan struct{}),
+		bgConvertSem:               make(chan struct{}, 1),
+		failedHosts:                make(map[string]time.Time),
+		baseCtx:                    baseCtx,
+		baseCancel:                 baseCancel,
+		pollWake:                   make(chan struct{}, 1),
+		hlsPollInterval:            0, // 0 uses min(EXT-X-TARGETDURATION, avg EXTINF)/2 clamped to [500ms, 2s]
+		checkpointInterval:         defaultCheckpointInterval,
+		hlsPlaylistTimeout:         defaultHLSPlaylistTimeout,
+		hlsProbeTimeout:            defaultHLSProbeTimeout,
+		hlsSegmentTimeout:          defaultHLSSegmentTimeout,
+		hlsIdleTimeout:             defaultHLSIdleTimeout,
+		hlsWriteQueueMaxBytes:      defaultHLSWriteQueueMaxBytes,
+		hlsMaxInFlight:             defaultHLSMaxInFlightSegs,
+		reconnectWait:              defaultReconnectWait,
+		noSegmentTimeout:           10 * time.Second,
+		maxStreamLossDur:           5 * time.Minute,
+		minFreeBytes:               defaultMinFreeBytes,
+		freeBytesFunc:              getFreeDiskBytes,
 	}
 }
 
@@ -537,9 +546,23 @@ func (m *Manager) Stop() {
 }
 
 // StopRecordingsForExit stops all active Bilibili and Douyin recording sessions
-// concurrently for application exit or update, marking stopReason="app_closed"
-// without suppressing future auto-restart and honoring timeout cleanly.
+// concurrently for application exit, marking stopReason="app_closed" without
+// suppressing future auto-restart, finalizing small parts synchronously,
+// serializing medium parts, and deferring oversized parts to next-startup recovery.
 func (m *Manager) StopRecordingsForExit(timeout time.Duration) error {
+	return m.stopRecordingsForExit(timeout, false)
+}
+
+// StopRecordingsForRestart performs a fast restart handoff for application updates
+// (QuitForUpdate / dev-install): it stops network ingest and any in-flight background
+// defragmentation immediately, flushes and fsyncs active .part files, persists
+// PendingParts + checkpoint + LastSequence + stopReason="app_closed", and defers
+// MP4 Defragment to post-restart background recovery without recording convert_failed.
+func (m *Manager) StopRecordingsForRestart(timeout time.Duration) error {
+	return m.stopRecordingsForExit(timeout, true)
+}
+
+func (m *Manager) stopRecordingsForExit(timeout time.Duration, deferFinalize bool) error {
 	m.mu.Lock()
 	m.stopping = true
 	if timeout <= 0 {
@@ -570,6 +593,9 @@ func (m *Manager) StopRecordingsForExit(timeout time.Duration) error {
 		if sess.stopReason == "" {
 			sess.stopReason = "app_closed"
 		}
+		if deferFinalize {
+			sess.deferExitFinalize = true
+		}
 		active = append(active, sess)
 	}
 	for _, sess := range m.douyinSessions {
@@ -578,6 +604,9 @@ func (m *Manager) StopRecordingsForExit(timeout time.Duration) error {
 		}
 		if sess.stopReason == "" {
 			sess.stopReason = "app_closed"
+		}
+		if deferFinalize {
+			sess.deferExitFinalize = true
 		}
 		active = append(active, sess)
 	}
@@ -588,6 +617,13 @@ func (m *Manager) StopRecordingsForExit(timeout time.Duration) error {
 	}
 	if baseCancel != nil {
 		baseCancel()
+	}
+	if deferFinalize && finCancel != nil {
+		// Cancel in-flight background conversions and startup recovery immediately
+		// so restart handoff never blocks up to 30s on multi-GB defrags. Both
+		// finishPartWithGate and recoverSingleLiveItem preserve .part intact
+		// without convert_failed whenever m.stopping is true.
+		finCancel()
 	}
 	for _, sess := range active {
 		if sess.cancel != nil {
@@ -600,7 +636,7 @@ func (m *Manager) StopRecordingsForExit(timeout time.Duration) error {
 
 	var finCutFired atomic.Bool
 	var stopFinTimer *time.Timer
-	if finCancel != nil {
+	if !deferFinalize && finCancel != nil {
 		stopFinTimer = time.AfterFunc(finCut, func() {
 			finCutFired.Store(true)
 			finCancel()
