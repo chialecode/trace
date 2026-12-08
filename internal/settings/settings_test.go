@@ -332,3 +332,47 @@ func TestSettingsLegacyMultiPartIgnoredAndOmittedOnSave(t *testing.T) {
 		})
 	}
 }
+
+func TestSettingsLiveStagingModeCompatibilityAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	cacheDir := filepath.Join(dir, "cache")
+
+	// Legacy v1 JSON without live.stagingMode loads cleanly as "auto" without bumping schema version.
+	legacy := `{"version":1,"live":{"pollEnabled":true,"pollIntervalSeconds":180,"maxConcurrentRecordings":2}}`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, recovered, backup, err := Open(path, cacheDir)
+	if err != nil || recovered || backup != "" {
+		t.Fatalf("Open legacy: recovered=%v backup=%q err=%v", recovered, backup, err)
+	}
+	got := store.Get()
+	if got.Version != 1 || got.Live.StagingMode != LiveStagingAuto {
+		t.Fatalf("expected v1 + Live.StagingMode=%q, got v%d %q", LiveStagingAuto, got.Version, got.Live.StagingMode)
+	}
+
+	// Valid modes round-trip cleanly.
+	for _, mode := range []string{LiveStagingOn, LiveStagingOff, LiveStagingAuto} {
+		next := store.Get()
+		next.Live.StagingMode = mode
+		updated, err := store.Update(next)
+		if err != nil {
+			t.Fatalf("Update mode=%q: %v", mode, err)
+		}
+		if updated.Version != 1 || updated.Live.StagingMode != mode {
+			t.Fatalf("updated mode=%q, got v%d %q", mode, updated.Version, updated.Live.StagingMode)
+		}
+		reopened, rec2, _, err := Open(path, cacheDir)
+		if err != nil || rec2 || reopened.Get().Live.StagingMode != mode {
+			t.Fatalf("reopened mode=%q: rec=%v got=%q err=%v", mode, rec2, reopened.Get().Live.StagingMode, err)
+		}
+	}
+
+	// Invalid mode is rejected.
+	bad := store.Get()
+	bad.Live.StagingMode = "invalid-mode"
+	if _, err := store.Update(bad); err == nil {
+		t.Fatal("expected error for invalid Live.StagingMode")
+	}
+}

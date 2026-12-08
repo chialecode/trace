@@ -135,6 +135,12 @@ type SubscriptionSettings struct {
 	AutoCacheScope  string `json:"autoCacheScope"`
 }
 
+const (
+	LiveStagingAuto = "auto"
+	LiveStagingOn   = "on"
+	LiveStagingOff  = "off"
+)
+
 type LiveSettings struct {
 	PollEnabled             bool     `json:"pollEnabled"`
 	PollIntervalSeconds     int      `json:"pollIntervalSeconds"`
@@ -142,6 +148,9 @@ type LiveSettings struct {
 	AutoRecordDefault       bool     `json:"autoRecordDefault"`
 	MaxConcurrentRecordings int      `json:"maxConcurrentRecordings"`
 	CodecOrder              []string `json:"codecOrder"`
+	// StagingMode controls live recording SSD staging buffer ("auto" [default], "on", "off").
+	// Optional v1 field; omitted or empty defaults to "auto" without bumping settings.json schema v1.
+	StagingMode string `json:"stagingMode,omitempty"`
 }
 
 type WindowSettings struct {
@@ -210,6 +219,7 @@ func Default(defaultCacheDir string) Settings {
 			AutoRecordDefault:       false,
 			MaxConcurrentRecordings: 2,
 			CodecOrder:              []string{"avc", "av1", "hevc"},
+			StagingMode:             LiveStagingAuto,
 		},
 		Window: WindowSettings{
 			CloseAction:    "tray",
@@ -443,6 +453,15 @@ func Normalize(s Settings, defaultCacheDir string) (Settings, error) {
 			}
 		}
 		s.Live.CodecOrder = order
+	}
+
+	switch sm := strings.ToLower(strings.TrimSpace(s.Live.StagingMode)); sm {
+	case "", LiveStagingAuto:
+		s.Live.StagingMode = LiveStagingAuto
+	case LiveStagingOn, LiveStagingOff:
+		s.Live.StagingMode = sm
+	default:
+		return s, fmt.Errorf("settings: invalid live.stagingMode %q", s.Live.StagingMode)
 	}
 
 	// Player settings validation

@@ -87,10 +87,20 @@ type FLVCheckpoint struct {
 type FLVRemuxer struct {
 	flv            *FLVReader
 	opts           FLVRemuxOptions
+	rolloverCheck  func() bool
 	latestVideoCfg *VideoConfig
 	latestAudioCfg *AudioConfig
 	pendingParsed  *ParsedTag
 	eofReached     bool
+}
+
+// SetRolloverCheck registers an optional per-part predicate checked cleanly at
+// video keyframes so staging low-space rollovers split with zero lost frames.
+func (rm *FLVRemuxer) SetRolloverCheck(fn func() bool) {
+	if rm == nil {
+		return
+	}
+	rm.rolloverCheck = fn
 }
 
 // NewFLVRemuxer creates a stateful HTTP-FLV to fMP4 remuxer over r.
@@ -177,6 +187,7 @@ func (rm *FLVRemuxer) WritePart(
 		opts:           rm.opts,
 		target:         target,
 		onCheckpoint:   onCheckpoint,
+		rolloverCheck:  rm.rolloverCheck,
 		activeVideoCfg: rm.latestVideoCfg,
 		activeAudioCfg: rm.latestAudioCfg,
 	}
@@ -243,7 +254,7 @@ func (rm *FLVRemuxer) WritePart(
 			}
 			rm.pendingParsed = &nextPkt
 			if ps.started {
-				return ps.lastCheckpoint, errSegmentRollover
+				return ps.lastCheckpoint, newSegmentRolloverError("seq_end")
 			}
 
 		case ParsedTagVideoConfig:
@@ -261,7 +272,7 @@ func (rm *FLVRemuxer) WritePart(
 				if flushErr := ps.flushFinal(); flushErr != nil {
 					return ps.lastCheckpoint, flushErr
 				}
-				return ps.lastCheckpoint, errSegmentRollover
+				return ps.lastCheckpoint, newSegmentRolloverError("codec_cfg")
 			}
 			ps.activeVideoCfg = newCfg
 			rm.latestVideoCfg = newCfg
@@ -276,35 +287,35 @@ func (rm *FLVRemuxer) WritePart(
 				if flushErr := ps.flushFinal(); flushErr != nil {
 					return ps.lastCheckpoint, flushErr
 				}
-				return ps.lastCheckpoint, errSegmentRollover
+				return ps.lastCheckpoint, newSegmentRolloverError("codec_cfg")
 			}
 			ps.activeAudioCfg = newCfg
 			rm.latestAudioCfg = newCfg
 
 		case ParsedTagVideoFrame:
-			rollover, procErr := ps.handleVideoFrame(pkt)
+			rolloverReason, procErr := ps.handleVideoFrame(pkt)
 			if procErr != nil {
 				return ps.lastCheckpoint, procErr
 			}
-			if rollover {
+			if rolloverReason != "" {
 				rm.pendingParsed = &pkt
 				if flushErr := ps.flushFinal(); flushErr != nil {
 					return ps.lastCheckpoint, flushErr
 				}
-				return ps.lastCheckpoint, errSegmentRollover
+				return ps.lastCheckpoint, newSegmentRolloverError(rolloverReason)
 			}
 
 		case ParsedTagAudioFrame:
-			rollover, procErr := ps.handleAudioFrame(pkt)
+			rolloverReason, procErr := ps.handleAudioFrame(pkt)
 			if procErr != nil {
 				return ps.lastCheckpoint, procErr
 			}
-			if rollover {
+			if rolloverReason != "" {
 				rm.pendingParsed = &pkt
 				if flushErr := ps.flushFinal(); flushErr != nil {
 					return ps.lastCheckpoint, flushErr
 				}
-				return ps.lastCheckpoint, errSegmentRollover
+				return ps.lastCheckpoint, newSegmentRolloverError(rolloverReason)
 			}
 		}
 	}
@@ -324,9 +335,10 @@ func (rm *FLVRemuxer) nextParsedTag() (ParsedTag, error) {
 }
 
 type partWriterState struct {
-	opts         FLVRemuxOptions
-	target       PartTarget
-	onCheckpoint func(FLVCheckpoint) error
+	opts          FLVRemuxOptions
+	target        PartTarget
+	onCheckpoint  func(FLVCheckpoint) error
+	rolloverCheck func() bool
 
 	activeVideoCfg *VideoConfig
 	activeAudioCfg *AudioConfig
@@ -372,19 +384,19 @@ type partWriterState struct {
 	lastCheckpoint     FLVCheckpoint
 }
 
-func (ps *partWriterState) handleVideoFrame(pkt ParsedTag) (rollover bool, err error) {
+func (ps *partWriterState) handleVideoFrame(pkt ParsedTag) (rolloverReason string, err error) {
 	ps.preVideoSeen = true
 	if ps.activeVideoCfg == nil || ps.activeVideoCfg.Codec != pkt.VideoCodec {
-		return false, nil
+		return "", nil
 	}
 	naluBytes, err := normalizeLengthPrefixedNALUs(pkt.RawPayload, ps.activeVideoCfg.NALULenSize)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 
 	if !ps.started {
 		if !pkt.IsKeyframe {
-			return false, nil
+			return "", nil
 		}
 		ps.startAtFirstVideoKeyframe(pkt.Timestamp)
 	}
@@ -392,7 +404,12 @@ func (ps *partWriterState) handleVideoFrame(pkt ParsedTag) (rollover bool, err e
 	if ps.lateAudioSeen && pkt.IsKeyframe && len(ps.vBuf) > 0 {
 		// Video-only InitSegment was committed after the 3s wait, and audio arrived later:
 		// roll over cleanly at this keyframe so the next part includes both tracks.
-		return true, nil
+		return "late_audio", nil
+	}
+	if ps.initWritten && pkt.IsKeyframe && ps.rolloverCheck != nil && ps.rolloverCheck() {
+		// Staging drive dropped below watermark: roll over cleanly right before this
+		// video keyframe so zero frames are lost across parts.
+		return "staging_low_space", nil
 	}
 
 	unwrappedMs := ps.videoUnwrap.unwrap(pkt.Timestamp)
@@ -400,7 +417,7 @@ func (ps *partWriterState) handleVideoFrame(pkt ParsedTag) (rollover bool, err e
 	if ps.hasPrevVideo {
 		deltaMs := relMs - ps.prevVideoMs
 		if deltaMs > ps.opts.MaxForwardJumpMs || deltaMs < -ps.opts.MaxBackwardJumpMs {
-			return true, nil
+			return "ts_jump", nil
 		}
 		if deltaMs <= 0 {
 			relMs = ps.prevVideoMs
@@ -453,7 +470,7 @@ func (ps *partWriterState) handleVideoFrame(pkt ParsedTag) (rollover bool, err e
 
 		if canLockInit && shouldFlush {
 			if err := ps.flushPending(false); err != nil {
-				return false, err
+				return "", err
 			}
 		}
 	}
@@ -465,7 +482,7 @@ func (ps *partWriterState) handleVideoFrame(pkt ParsedTag) (rollover bool, err e
 		data:       naluBytes,
 	})
 	ps.bufferedBytes += int64(len(naluBytes))
-	return false, nil
+	return "", nil
 }
 
 func (ps *partWriterState) startAtFirstVideoKeyframe(keyframeRawTS uint32) {
@@ -495,7 +512,7 @@ func (ps *partWriterState) startAtFirstVideoKeyframe(keyframeRawTS uint32) {
 	}
 }
 
-func (ps *partWriterState) handleAudioFrame(pkt ParsedTag) (rollover bool, err error) {
+func (ps *partWriterState) handleAudioFrame(pkt ParsedTag) (rolloverReason string, err error) {
 	if !ps.started {
 		aMs := ps.preAudioUnwrap.unwrap(pkt.Timestamp)
 		if !ps.preAudioSeen {
@@ -503,14 +520,14 @@ func (ps *partWriterState) handleAudioFrame(pkt ParsedTag) (rollover bool, err e
 			ps.preAudioOriginMs = aMs
 		} else if elapsedMs := aMs - ps.preAudioOriginMs; !ps.preVideoSeen && ps.activeVideoCfg == nil {
 			if elapsedMs > ps.opts.SingleTrackWaitMs {
-				return false, &UnsupportedCodecError{
+				return "", &UnsupportedCodecError{
 					Media:  "stream",
 					Codec:  "audio-only",
 					Reason: "超过 3 秒仅收到音频包而无视频关键帧",
 				}
 			}
 		} else if elapsedMs > max(ps.opts.SingleTrackWaitMs*10, defaultKeyframeWaitMs) {
-			return false, ErrNoVideoKeyframe
+			return "", ErrNoVideoKeyframe
 		}
 		if ps.activeAudioCfg != nil {
 			ps.preAudioPackets = append(ps.preAudioPackets, preKeyframeAudioPacket{
@@ -522,28 +539,28 @@ func (ps *partWriterState) handleAudioFrame(pkt ParsedTag) (rollover bool, err e
 				ps.preAudioPackets = ps.preAudioPackets[len(ps.preAudioPackets)-maxPreKeyframeAudioSamples:]
 			}
 		}
-		return false, nil
+		return "", nil
 	}
 
 	if ps.activeAudioCfg == nil {
-		return false, nil
+		return "", nil
 	}
 	if ps.initWritten && !ps.initHasAudio {
 		// Video-only InitSegment was already written; wait for the next video keyframe to split.
 		ps.lateAudioSeen = true
-		return false, nil
+		return "", nil
 	}
 	return ps.appendAudioSample(pkt.Timestamp, pkt.RawPayload)
 }
 
-func (ps *partWriterState) appendAudioSample(rawTS uint32, rawPayload []byte) (rollover bool, err error) {
+func (ps *partWriterState) appendAudioSample(rawTS uint32, rawPayload []byte) (rolloverReason string, err error) {
 	candidateUnwrap := ps.audioUnwrap.clone()
 	unwrappedMs := candidateUnwrap.unwrap(rawTS)
 	relMs := unwrappedMs - ps.originMs
 	if ps.hasPrevAudio {
 		deltaMs := relMs - ps.prevAudioMs
 		if deltaMs > ps.opts.MaxForwardJumpMs || deltaMs < -ps.opts.MaxBackwardJumpMs {
-			return true, nil
+			return "ts_jump", nil
 		}
 		if deltaMs <= 0 {
 			relMs = ps.prevAudioMs
@@ -553,7 +570,7 @@ func (ps *partWriterState) appendAudioSample(rawTS uint32, rawPayload []byte) (r
 	} else {
 		// Drop out-of-window initial audio instead of rolling over in an infinite 1-frame loop.
 		if relMs < -ps.opts.MaxBackwardJumpMs || relMs > ps.opts.MaxForwardJumpMs {
-			return false, nil
+			return "", nil
 		}
 		if relMs < 0 {
 			relMs = 0
@@ -602,7 +619,7 @@ func (ps *partWriterState) appendAudioSample(rawTS uint32, rawPayload []byte) (r
 	if ps.initWritten && ps.initHasAudio {
 		if len(ps.aBuf) >= maxBufferedAudioSamples || ps.bufferedBytes >= ps.opts.MaxFragmentBytes {
 			if err := ps.flushAudioOnly(); err != nil {
-				return false, err
+				return "", err
 			}
 		}
 	} else if !ps.initWritten && len(ps.aBuf) > maxPreInitAudioSamples {
@@ -617,7 +634,7 @@ func (ps *partWriterState) appendAudioSample(rawTS uint32, rawPayload []byte) (r
 		copy(kept, ps.aBuf[excess:])
 		ps.aBuf = kept
 	}
-	return false, nil
+	return "", nil
 }
 
 func (ps *partWriterState) flushFinal() error {

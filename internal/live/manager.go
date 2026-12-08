@@ -25,7 +25,8 @@ const (
 	defaultHLSProbeTimeout            = 4 * time.Second
 	defaultHLSSegmentTimeout          = 12 * time.Second
 	defaultHLSIdleTimeout             = 8 * time.Second
-	defaultHLSWriteQueueMaxBytes      = 32 << 20 // 32 MiB bounded in-memory HLS segment buffer
+	defaultHLSWriteQueueMaxBytes      = 64 << 20 // 64 MiB lazily allocated bounded in-memory HLS segment buffer
+	defaultFLVWriteQueueMaxBytes      = 64 << 20 // 64 MiB lazily allocated bounded in-memory HTTP-FLV buffer
 	defaultHLSMaxInFlightSegs         = 3        // max concurrent steady-state .m4s fetches
 	defaultReconnectWait              = 15 * time.Second
 	failedHostTTL                     = 5 * time.Minute
@@ -242,22 +243,32 @@ type Manager struct {
 	wg         sync.WaitGroup
 
 	// Configurable intervals and thresholds for deterministic testing
-	hlsPollInterval       time.Duration
-	checkpointInterval    time.Duration
-	hlsPlaylistTimeout    time.Duration
-	hlsProbeTimeout       time.Duration
-	hlsSegmentTimeout     time.Duration
-	hlsIdleTimeout        time.Duration
-	hlsWriteQueueMaxBytes int64
-	hlsMaxInFlight        int
-	reconnectWait         time.Duration
-	noSegmentTimeout      time.Duration
-	maxStreamLossDur      time.Duration
-	minFreeBytes          uint64
-	freeBytesFunc         func(dir string) (uint64, error)
-	hlsSyncFunc           func(PartTarget) error
-	flvSyncFunc           func(PartTarget) error
-	reconnectSleepFunc    func(ctx context.Context, d time.Duration) bool
+	hlsPollInterval        time.Duration
+	checkpointInterval     time.Duration
+	hlsPlaylistTimeout     time.Duration
+	hlsProbeTimeout        time.Duration
+	hlsSegmentTimeout      time.Duration
+	hlsIdleTimeout         time.Duration
+	hlsWriteQueueMaxBytes  int64
+	flvWriteQueueMaxBytes  int64
+	hlsMaxInFlight         int
+	diskCheckInterval      time.Duration
+	reconnectWait          time.Duration
+	noSegmentTimeout       time.Duration
+	maxStreamLossDur       time.Duration
+	minFreeBytes           uint64
+	freeBytesFunc          func(dir string) (uint64, error)
+	volumeProbeFunc        func(dir string) VolumeStorageInfo
+	stagingRoot            string
+	stagingSweepAllowed    bool
+	stagingSweepExplicit   bool
+	stagingMinEnterBytes   uint64
+	stagingLowWaterBytes   uint64
+	stagedParts            map[string]*stagedPartTrack
+	testAfterSweepDiskScan func()
+	hlsSyncFunc            func(PartTarget) error
+	flvSyncFunc            func(PartTarget) error
+	reconnectSleepFunc     func(ctx context.Context, d time.Duration) bool
 }
 
 func (m *Manager) requireBiliAuth(endpoint string) error {
@@ -333,12 +344,18 @@ func NewManager(
 		hlsSegmentTimeout:          defaultHLSSegmentTimeout,
 		hlsIdleTimeout:             defaultHLSIdleTimeout,
 		hlsWriteQueueMaxBytes:      defaultHLSWriteQueueMaxBytes,
+		flvWriteQueueMaxBytes:      defaultFLVWriteQueueMaxBytes,
 		hlsMaxInFlight:             defaultHLSMaxInFlightSegs,
+		diskCheckInterval:          defaultDiskCheckInterval,
 		reconnectWait:              defaultReconnectWait,
 		noSegmentTimeout:           10 * time.Second,
 		maxStreamLossDur:           5 * time.Minute,
 		minFreeBytes:               defaultMinFreeBytes,
 		freeBytesFunc:              getFreeDiskBytes,
+		volumeProbeFunc:            probeVolumeStorage,
+		stagingMinEnterBytes:       defaultStagingMinEnterBytes,
+		stagingLowWaterBytes:       defaultStagingLowWaterBytes,
+		stagedParts:                make(map[string]*stagedPartTrack),
 	}
 }
 
@@ -484,6 +501,7 @@ func (m *Manager) Start(parentCtx context.Context) {
 	go func() {
 		defer m.wg.Done()
 		m.recoverOrphanParts(finCtx)
+		m.sweepOrphanStaging(finCtx)
 	}()
 	go m.pollLoop(ctx)
 }
@@ -877,7 +895,12 @@ func (m *Manager) checkStartDiskSpace(cacheRoot string, siteID site.ID) error {
 	if fErr != nil {
 		return fErr
 	}
-	if freeBytes < minFree {
+	reserved := m.stagedBytesForDir(cacheRoot)
+	var effectiveFree uint64
+	if freeBytes > reserved {
+		effectiveFree = freeBytes - reserved
+	}
+	if effectiveFree < minFree {
 		return &site.Error{Site: siteID, Kind: site.ErrKindStorage, Message: "磁盘可用空间不足 1 GiB，无法开始录制"}
 	}
 	return nil

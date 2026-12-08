@@ -461,45 +461,41 @@ func VerifyMediaFile(itemDir string, file MediaFile, checkHash bool) bool {
 // or its item.json, inside the item folder, is removed (INV-09); the index
 // entry stays. A file already gone is not an error.
 func (s *Store) RemoveItemFile(itemKey, rel string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	meta, ok, err := s.getItemLocked(itemKey)
-	if err != nil {
-		return err
-	}
-	if !ok || meta.ItemDir == "" {
-		return fmt.Errorf("library: item %s is not indexed", itemKey)
-	}
-	clean := cleanManifestRel(filepath.ToSlash(rel))
-	if !strings.EqualFold(clean, "item.json") && !isRegisteredInManifest(meta, clean) {
-		return fmt.Errorf("library: %s is not registered by %s", clean, itemKey)
-	}
-	if !safeRegisteredPathStrict(meta.ItemDir, clean) {
-		return fmt.Errorf("library: unsafe path %s", clean)
-	}
-	full, err := ResolveItemPath(meta.ItemDir, clean)
-	if err != nil {
-		return err
-	}
-	if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return nil
+	return s.withItemDirWriteLock(itemKey, func(meta ItemMetadata, ok bool) error {
+		if !ok || meta.ItemDir == "" {
+			return fmt.Errorf("library: item %s is not indexed", itemKey)
+		}
+		clean := cleanManifestRel(filepath.ToSlash(rel))
+		if !strings.EqualFold(clean, "item.json") && !isRegisteredInManifest(meta, clean) {
+			return fmt.Errorf("library: %s is not registered by %s", clean, itemKey)
+		}
+		if !safeRegisteredPathStrict(meta.ItemDir, clean) {
+			return fmt.Errorf("library: unsafe path %s", clean)
+		}
+		full, err := ResolveItemPath(meta.ItemDir, clean)
+		if err != nil {
+			return err
+		}
+		if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	})
 }
 
 // RemoveEmptyItemFolders removes the item's folder and the author and kind
 // folders above it when they are empty (never a library root).
 func (s *Store) RemoveEmptyItemFolders(itemKey string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	meta, ok, err := s.getItemLocked(itemKey)
-	if err != nil || !ok || meta.ItemDir == "" {
-		return
-	}
-	removeEmptyDirsBottomUp(meta.ItemDir)
-	if _, err := os.Stat(meta.ItemDir); os.IsNotExist(err) {
-		removeEmptyAuthorDirs(meta.ItemDir, s.allRootsLocked())
-	}
+	_ = s.withItemDirWriteLock(itemKey, func(meta ItemMetadata, ok bool) error {
+		if !ok || meta.ItemDir == "" {
+			return nil
+		}
+		removeEmptyDirsBottomUp(meta.ItemDir)
+		if _, err := os.Stat(meta.ItemDir); os.IsNotExist(err) {
+			removeEmptyAuthorDirs(meta.ItemDir, s.allRootsLocked())
+		}
+		return nil
+	})
 }
 
 // AllItemKeys lists every indexed item key, sorted.
