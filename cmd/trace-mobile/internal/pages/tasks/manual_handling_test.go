@@ -96,7 +96,6 @@ func TestManualHandlingClientEndpointsProtocolV1(t *testing.T) {
 }
 
 func TestPendingDownloadsManualHandlingDegradedPartialUncachedAndDetail(t *testing.T) {
-	t.Parallel()
 	downloads := []companionapi.DownloadTaskDTO{
 		{
 			TaskID:          "dl-deg-1",
@@ -415,7 +414,6 @@ func TestPendingDownloadsManualHandlingDegradedPartialUncachedAndDetail(t *testi
 }
 
 func TestMobilePartialWithoutLocalItemHidesAcceptAndConflictSheetOmitsRetry(t *testing.T) {
-	t.Parallel()
 	downloads := []companionapi.DownloadTaskDTO{
 		{
 			TaskID:       "dl-partial-nolocal",
@@ -538,7 +536,6 @@ func TestMobilePartialWithoutLocalItemHidesAcceptAndConflictSheetOmitsRetry(t *t
 }
 
 func TestMobileDegradedBannerPrefixTrimAndDetailQualityBreakdown(t *testing.T) {
-	t.Parallel()
 	fullErr := mobileRemoteDegradedBoilerplatePrefix +
 		": 第 2 页实况视频等 2 项分辨率低于本地（如 第 2 页实况视频：本地 原画 1080×1920 → 源站 720P 720×1280），已保留本地原文件\n" +
 		"· 第 2 页实况视频（分辨率）：本地 原画 1080×1920 → 源站 720P 720×1280\n" +
@@ -632,7 +629,6 @@ func TestMobileDegradedBannerPrefixTrimAndDetailQualityBreakdown(t *testing.T) {
 }
 
 func TestMobileDegradedFullParamsAndLegacyRetryHint(t *testing.T) {
-	t.Parallel()
 	gen4Err := mobileRemoteDegradedBoilerplatePrefix +
 		": 分P 1 分辨率低于本地：本地 4K 超清 3840×2160 → 源站 1080P 高清 1920×1080，旧文件已保留\n" +
 		"[更低] 分辨率：本地 3840×2160 → 源站 1920×1080\n" +

@@ -154,12 +154,10 @@ func sharedSyntheticTLSCert(t *testing.T) (tls.Certificate, string) {
 	return sharedCert, sharedCertFP
 }
 
-var testerInitMu sync.Mutex
-
+// UI tests in this package run serially because pages/home uses MyGo v0.10.0
+// PullToRefresh and ZIndex, which write unprotected package-global hooks
+// (ui/refresh.go:45 refreshPainter, ui/zindex.go:52 zPaint/zCommit).
 func newMobileTester(view func(*ui.Context), width, height int) *ui.Tester {
-	testerInitMu.Lock()
-	defer testerInitMu.Unlock()
-	_ = theme.TraceTheme()
 	return ui.NewTesterWith(view, width, height, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
@@ -649,7 +647,6 @@ func TestHomeRestoresPerDevicePositionDeepIn5000Feed(t *testing.T) {
 }
 
 func TestHomeCrossSiteSwitchRestoresLiveUnreadOrder(t *testing.T) {
-	t.Parallel()
 	srv, host, cleanup := newSyntheticFeedServer(t, 40)
 	defer cleanup()
 
@@ -730,7 +727,6 @@ func TestHomeCrossSiteSwitchRestoresLiveUnreadOrder(t *testing.T) {
 }
 
 func TestHomeXThreadDisplayDedupCollapseExpandAnd360dpNoOverflow(t *testing.T) {
-	t.Parallel()
 	srv, host, cleanup := newSyntheticFeedServer(t, 0)
 	defer cleanup()
 
@@ -989,7 +985,6 @@ func TestHomeXThreadDisplayDedupCollapseExpandAnd360dpNoOverflow(t *testing.T) {
 }
 
 func TestHomeXReplyHintThreadPartOriginAndNestedQuoteDepthCap(t *testing.T) {
-	t.Parallel()
 	srv, host, cleanup := newSyntheticFeedServer(t, 0)
 	defer cleanup()
 

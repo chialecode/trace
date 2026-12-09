@@ -11,7 +11,6 @@ import (
 )
 
 func TestLibraryDetailOriginReplyArticleMusicLiveAndXHeaderJumps(t *testing.T) {
-	t.Parallel()
 	srv, host, cleanup := newSyntheticLibServer(t, 1)
 	defer cleanup()
 

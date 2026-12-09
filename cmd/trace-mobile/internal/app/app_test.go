@@ -28,6 +28,9 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// testerInitMu serializes ui.NewTesterWith calls across parallel app tests so
+// MyGo v0.10.0 newRuntime (frameStatsOn/frameStatsThreshold) and Linux
+// Fontconfig app-font initialization never race.
 var testerInitMu sync.Mutex
 
 func newMobileTester(view func(*ui.Context), width, height int) *ui.Tester {

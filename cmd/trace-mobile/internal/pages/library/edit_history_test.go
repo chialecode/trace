@@ -9,7 +9,6 @@ import (
 )
 
 func TestMobileLibraryDetail_WeiboEditHistoryOfflineZeroExternal(t *testing.T) {
-	t.Parallel()
 	srv, host, cleanup := newSyntheticLibServer(t, 2)
 	defer cleanup()
 

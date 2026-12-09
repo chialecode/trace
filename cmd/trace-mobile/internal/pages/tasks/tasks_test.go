@@ -288,12 +288,10 @@ func TestAllowedActionsStrictlyPerState(t *testing.T) {
 	}
 }
 
-var testerInitMu sync.Mutex
-
+// UI tests in this package run serially because pages/tasks uses MyGo v0.10.0
+// PullToRefresh, which writes an unprotected package-global hook
+// (ui/refresh.go:45 refreshPainter).
 func newMobileTester(view func(*ui.Context), width, height int) *ui.Tester {
-	testerInitMu.Lock()
-	defer testerInitMu.Unlock()
-	_ = theme.TraceTheme()
 	return ui.NewTesterWith(view, width, height, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
@@ -340,7 +338,6 @@ func TestActiveDownloadBadgeCountOnlyQueuedAndRunning(t *testing.T) {
 }
 
 func TestTasksAllSegmentsActionsReadOnlyAndErrors(t *testing.T) {
-	t.Parallel()
 	now := time.Now().UTC()
 	downloads := []companionapi.DownloadTaskDTO{
 		{
@@ -892,7 +889,6 @@ func TestTasksEventThrottlingAtMostOncePerInterval(t *testing.T) {
 }
 
 func TestDownloadDetailRemoveConfirmAndBackClearsStalePolling(t *testing.T) {
-	t.Parallel()
 	var detailHits, removeHits atomic.Int32
 	failedTask := companionapi.DownloadTaskDTO{
 		TaskID: "dl-fail-detail", Site: "bilibili", Kind: "video", TargetID: "BV1FAIL",
@@ -1044,7 +1040,6 @@ func containsStr(list []string, target string) bool {
 }
 
 func TestTasksV2ConflictsResolutionPasteLinkAndLivePreview(t *testing.T) {
-	t.Parallel()
 	now := time.Now().UTC()
 	var (
 		mu        sync.Mutex

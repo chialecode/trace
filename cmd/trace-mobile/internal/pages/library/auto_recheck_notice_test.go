@@ -10,7 +10,6 @@ import (
 )
 
 func TestMobileLibraryDetail_AutoRecheckMutedNotice(t *testing.T) {
-	t.Parallel()
 	_, host, cleanup := newSyntheticLibServer(t, 2)
 	defer cleanup()
 

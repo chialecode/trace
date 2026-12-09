@@ -820,7 +820,6 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 }
 
 func TestLookupBitmapFailureCooldownNoRequestStorm(t *testing.T) {
-	t.Parallel()
 	var hits atomic.Int32
 	cli, proxy, cleanup := startFakeCompanionServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -921,7 +920,6 @@ func TestVideoPlaybackErrorClassificationAndChildWindowCleanup(t *testing.T) {
 }
 
 func TestLeavingDetailClearsStateAndStopsStalePollingAndPreservesSameSiteOrder(t *testing.T) {
-	t.Parallel()
 	var detailSubHits, feedHits atomic.Int32
 	sub := companionapi.SubscriptionDTO{
 		ID:   "sub-order",
@@ -1018,12 +1016,10 @@ func TestLeavingDetailClearsStateAndStopsStalePollingAndPreservesSameSiteOrder(t
 	pg.OnDisconnected()
 }
 
-var testerInitMu sync.Mutex
-
+// UI tests in this package run serially because pages/subscriptions uses
+// MyGo v0.10.0 PullToRefresh, which writes an unprotected package-global hook
+// (ui/refresh.go:45 refreshPainter).
 func newMobileTester(view func(*ui.Context), width, height int) *ui.Tester {
-	testerInitMu.Lock()
-	defer testerInitMu.Unlock()
-	_ = theme.TraceTheme()
 	return ui.NewTesterWith(view, width, height, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
@@ -1047,7 +1043,6 @@ func indexContaining(items []string, sub string) int {
 }
 
 func TestSubscriptionTagsEditorPresetsDependencyWarningAndSave(t *testing.T) {
-	t.Parallel()
 	subs, plan, feed := sampleSubscriptionsFixture()
 	var (
 		mu         sync.Mutex
@@ -1215,7 +1210,6 @@ func TestSubscriptionTagsEditorPresetsDependencyWarningAndSave(t *testing.T) {
 }
 
 func TestSubscriptionsDetailSiteRichLinksAndOriginLinks(t *testing.T) {
-	t.Parallel()
 	now := time.Now().Unix()
 	cli, proxy, cleanup := startFakeCompanionServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)

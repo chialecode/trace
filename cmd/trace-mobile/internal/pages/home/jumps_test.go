@@ -11,7 +11,6 @@ import (
 )
 
 func TestHomeOriginReplyMusicAndXHeaderJumps(t *testing.T) {
-	t.Parallel()
 	srv, host, cleanup := newSyntheticFeedServer(t, 1)
 	defer cleanup()
 
