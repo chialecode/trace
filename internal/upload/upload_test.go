@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,7 +55,38 @@ func newEnv(t *testing.T) *env {
 	return e
 }
 
+func inProcessFakeRclone(ctx context.Context, args []string, env []string, stderr io.Writer) (int, error) {
+	return fakerclone.RunContext(ctx, args, env, io.Discard, stderr), nil
+}
+
+func (e *env) uploaderWithRunner(deleteAfter bool, rclone string, runner Runner) *Uploader {
+	e.t.Helper()
+	if rclone == "" {
+		rclone = os.Args[0]
+	}
+	u, err := New(Options{
+		Config:  Config{Mode: remote.UploadRclone, Remote: "fake:trace", Rclone: rclone, DeleteAfterUpload: deleteAfter},
+		Library: e.lib, DB: e.db, DataDir: e.dir,
+		Busy:   func(string) bool { return e.busy.Load() },
+		Env:    []string{"TRACE_FAKE_RCLONE=1", "TRACE_FAKE_RCLONE_ROOT=" + e.cloud, "TRACE_FAKE_RCLONE_LOG=" + e.logPath, "TRACE_FAKE_RCLONE_MODE=" + e.mode},
+		Runner: runner,
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return u
+}
+
 func (e *env) uploader(deleteAfter bool, rclone string) *Uploader {
+	e.t.Helper()
+	if rclone != "" {
+		// Explicit binary path (e.g. non-existent rclone): exercise real LookPath/exec.
+		return e.subprocessUploader(deleteAfter, rclone)
+	}
+	return e.uploaderWithRunner(deleteAfter, "", inProcessFakeRclone)
+}
+
+func (e *env) subprocessUploader(deleteAfter bool, rclone string) *Uploader {
 	e.t.Helper()
 	if rclone == "" {
 		rclone = os.Args[0]
@@ -107,10 +139,12 @@ func (e *env) calls() []string {
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 // Media before item.json; delete after; .part never listed.
+// Exercises the real os.Args[0] subprocess path end-to-end.
 func TestUploadOrderDeleteAndNoPartFiles(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	meta := e.video("BV1aa")
-	u := e.uploader(true, "")
+	u := e.subprocessUploader(true, "")
 	if again := u.process(context.Background(), meta.ItemKey); again {
 		t.Fatal("finished item should be done in one pass")
 	}
@@ -156,6 +190,7 @@ func TestUploadOrderDeleteAndNoPartFiles(t *testing.T) {
 // A recording only uploads finished segments, deletes them, and
 // keeps item.json and the cover until the session is final.
 func TestUploadRecordingSegmentsThenFinal(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	itemDir := filepath.Join(e.export, "bilibili", "1001_UP", "lives", "live_1")
 	_ = os.MkdirAll(itemDir, 0o700)
@@ -216,6 +251,7 @@ func TestUploadRecordingSegmentsThenFinal(t *testing.T) {
 
 // A cache task still writing an item keeps it untouched.
 func TestUploadWaitsForBusyDownload(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	meta := e.video("BV1bb")
 	e.busy.Store(true)
@@ -230,6 +266,7 @@ func TestUploadWaitsForBusyDownload(t *testing.T) {
 
 // Classification, backoff, gone files, deleteAfterUpload off.
 func TestUploadFailuresAndKeepFiles(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	meta := e.video("BV1cc")
 	now := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
@@ -242,9 +279,22 @@ func TestUploadFailuresAndKeepFiles(t *testing.T) {
 	if !exists(filepath.Join(meta.ItemDir, "P01.mp4")) {
 		t.Fatal("nothing may be deleted after a failure")
 	}
-	for _, c := range []struct{ mode, kind string }{{"quota", remote.UploadErrQuota}, {"config", remote.UploadErrConfig}, {"fail", remote.UploadErrOther}} {
+	for _, c := range []struct {
+		mode, kind string
+		subprocess bool
+	}{
+		{"quota", remote.UploadErrQuota, false},
+		{"config", remote.UploadErrConfig, false},
+		// Keep one real subprocess failure to preserve *exec.ExitError + stderr wiring coverage.
+		{"fail", remote.UploadErrOther, true},
+	} {
 		e.mode = c.mode
-		u := e.uploader(true, "")
+		var u *Uploader
+		if c.subprocess {
+			u = e.subprocessUploader(true, "")
+		} else {
+			u = e.uploader(true, "")
+		}
 		u.process(context.Background(), meta.ItemKey)
 		st := u.Status()
 		if st.LastErrorKind != c.kind {
@@ -284,6 +334,7 @@ func TestUploadFailuresAndKeepFiles(t *testing.T) {
 
 // After a restart only what was not uploaded goes up.
 func TestUploadResumesAfterRestart(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	a := e.video("BV1ee")
 	b := e.video("BV1ff")
@@ -300,7 +351,7 @@ func TestUploadResumesAfterRestart(t *testing.T) {
 		if len(e.calls()) >= before+2 {
 			break
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	cancel()
 	<-done
@@ -320,6 +371,7 @@ func TestUploadResumesAfterRestart(t *testing.T) {
 }
 
 func TestSanitizeKeepsFirstErrorLineWithoutSecrets(t *testing.T) {
+	t.Parallel()
 	in := "2026/11/19 NOTICE: x\n2026/11/19 ERROR : f: Failed: Post \"https://alice:s3cr3tPass@www.googleapis.com/upload/drive/v3/files?alt=json&uploadType=resumable&upload_id=ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\": token expired ya29.a0AfH6SMBxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nnext"
 	out := Sanitize(in)
 	if strings.Contains(out, "alice") || strings.Contains(out, "s3cr3tPass") || strings.Contains(out, "upload_id") || strings.Contains(out, "ya29") || strings.Contains(out, "next") || !strings.Contains(out, "ERROR") {
@@ -328,6 +380,7 @@ func TestSanitizeKeepsFirstErrorLineWithoutSecrets(t *testing.T) {
 }
 
 func TestRemoteJoinHandlesBareColonRemote(t *testing.T) {
+	t.Parallel()
 	if got := remoteJoin("gdrive:", "bilibili/1001/videos/v1"); got != "gdrive:bilibili/1001/videos/v1" {
 		t.Fatalf("remoteJoin bare colon = %q", got)
 	}
@@ -337,6 +390,7 @@ func TestRemoteJoinHandlesBareColonRemote(t *testing.T) {
 }
 
 func TestWriteFilesFromFailsOnUnwritableDir(t *testing.T) {
+	t.Parallel()
 	// Passing a file path as temp dir makes os.CreateTemp fail cleanly before rclone runs.
 	f := filepath.Join(t.TempDir(), "not-a-dir")
 	if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
@@ -348,6 +402,7 @@ func TestWriteFilesFromFailsOnUnwritableDir(t *testing.T) {
 }
 
 func TestDrainDoesNotSpinOnBusyOrCorruptItem(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	busyItem := e.video("BV1busy")
 	corruptItem := e.video("BV1corrupt")
@@ -368,7 +423,8 @@ func TestDrainDoesNotSpinOnBusyOrCorruptItem(t *testing.T) {
 			}
 			return false
 		},
-		Env: append(os.Environ(), "TRACE_FAKE_RCLONE=1", "TRACE_FAKE_RCLONE_ROOT="+e.cloud, "TRACE_FAKE_RCLONE_LOG="+e.logPath),
+		Env:    []string{"TRACE_FAKE_RCLONE=1", "TRACE_FAKE_RCLONE_ROOT=" + e.cloud, "TRACE_FAKE_RCLONE_LOG=" + e.logPath},
+		Runner: inProcessFakeRclone,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -395,6 +451,7 @@ func TestDrainDoesNotSpinOnBusyOrCorruptItem(t *testing.T) {
 }
 
 func TestStatusReportsQueuedBytesAndHandlesNilDB(t *testing.T) {
+	t.Parallel()
 	uNil, err := New(Options{Config: Config{Mode: remote.UploadNone}})
 	if err != nil {
 		t.Fatal(err)
@@ -418,6 +475,7 @@ func TestStatusReportsQueuedBytesAndHandlesNilDB(t *testing.T) {
 }
 
 func TestUpdatedMediaUploadedBeforeNewItemJSON(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	meta := e.video("BV1upg")
 	u := e.uploader(false, "")

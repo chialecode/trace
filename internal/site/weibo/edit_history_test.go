@@ -32,6 +32,7 @@ func newTestEditHistoryClient(t *testing.T, handler http.HandlerFunc) (*Client, 
 }
 
 func TestGetEditHistory_SinglePageAndMediaAndLinks(t *testing.T) {
+	t.Parallel()
 	var seenQueries []string
 	var srvURL string
 	client, srv := newTestEditHistoryClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -169,6 +170,7 @@ func TestGetEditHistory_SinglePageAndMediaAndLinks(t *testing.T) {
 }
 
 func TestGetEditHistory_PaginationCapAtFivePages(t *testing.T) {
+	t.Parallel()
 	pagesRequested := 0
 	client, _ := newTestEditHistoryClient(t, func(w http.ResponseWriter, r *http.Request) {
 		pagesRequested++
@@ -201,6 +203,7 @@ func TestGetEditHistory_PaginationCapAtFivePages(t *testing.T) {
 }
 
 func TestGetEditHistory_StopsOnDuplicateOrEmptyPage(t *testing.T) {
+	t.Parallel()
 	pagesRequested := 0
 	client, _ := newTestEditHistoryClient(t, func(w http.ResponseWriter, r *http.Request) {
 		pagesRequested++
@@ -232,6 +235,7 @@ func TestGetEditHistory_StopsOnDuplicateOrEmptyPage(t *testing.T) {
 }
 
 func TestGetEditHistory_ClassifiesRiskAndAuthErrors(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		status   int
@@ -290,6 +294,7 @@ func TestGetEditHistory_ClassifiesRiskAndAuthErrors(t *testing.T) {
 }
 
 func TestGetEditHistory_InvalidID(t *testing.T) {
+	t.Parallel()
 	client, _ := newTestEditHistoryClient(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Fatal("should not send HTTP request on invalid mid")
 	})
@@ -300,6 +305,7 @@ func TestGetEditHistory_InvalidID(t *testing.T) {
 }
 
 func TestGetEditHistory_DecodesMblogIDToNumericMid(t *testing.T) {
+	t.Parallel()
 	const mblogID = "Q1a2b3c4d"
 	wantMid, err := MblogIDToMid(mblogID)
 	if err != nil || wantMid == "" {

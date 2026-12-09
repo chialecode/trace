@@ -9,6 +9,7 @@ import (
 )
 
 func TestXMediaQualityMirrorContractVariantSortCodecAndAvailability(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_MQ_01; ct0=SynthCT0MQ0001")
 
 	t.Run("mirror contract excludes lower-bitrate MP4 fallbacks and parses codec from path", func(t *testing.T) {
@@ -229,6 +230,7 @@ func TestXMediaQualityMirrorContractVariantSortCodecAndAvailability(t *testing.T
 }
 
 func TestXMediaQualityPhotoCardsUnifiedCardNoteTweetRTQuoteAndArticles(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_MQ_02; ct0=SynthCT0MQ0002")
 
 	t.Run("buildPhotoURLs rewrites /media/ only and preserves format=png/webp", func(t *testing.T) {

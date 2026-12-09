@@ -302,6 +302,7 @@ func TestSubscriptionsV3ToV4MigrationBackupFailureIdempotencyAndDowngrade(t *tes
 }
 
 func TestXPerSiteBranchesValidationAndFourWayIsolation(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {
@@ -479,6 +480,7 @@ func TestXPerSiteBranchesValidationAndFourWayIsolation(t *testing.T) {
 }
 
 func TestMixedFourSiteSubscriptionRoundXBaselineDeltaPinnedPromotedTypesAndFaultIsolation(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {
@@ -1030,6 +1032,7 @@ func TestMixedFourSiteSubscriptionRoundXBaselineDeltaPinnedPromotedTypesAndFault
 }
 
 func TestXSchedulerQuotaRoundCapPacingResetBackoffAndManualCheckRules(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {
@@ -1256,6 +1259,7 @@ func TestXSchedulerQuotaRoundCapPacingResetBackoffAndManualCheckRules(t *testing
 }
 
 func TestXCheckPlanLiveUnsupportedNoteAndFollowingImport(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {
@@ -1418,6 +1422,7 @@ func TestXCheckPlanLiveUnsupportedNoteAndFollowingImport(t *testing.T) {
 }
 
 func TestXQuoteAutoCacheRulesPresetsAndLegacySnapshot(t *testing.T) {
+	t.Parallel()
 	// 1. FollowCache ("追更并保存": video + draw): matches photo/video quotes (including legacy type="forward" quote rows), skips pure RT & text-only quote.
 	followAllowed := map[string]bool{"video": true, "draw": true}
 	if !matchesAutoCacheRule("x", "draw", `{"isQuote":true,"media":[{"kind":"photo"}]}`, followAllowed) {

@@ -10,6 +10,7 @@ import (
 )
 
 func TestSetAutomaticRequestHandlersForPassesSource(t *testing.T) {
+	t.Parallel()
 	client, _, _ := newTestLoggedClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {

@@ -13,6 +13,7 @@ import (
 )
 
 func TestCacheExclusionsSchemaCRUDAndSanitization(t *testing.T) {
+	t.Parallel()
 	mgr := regressionSubscriptions(t)
 
 	// Verify updates.db schema version stayed unchanged at UpdatesDBSchemaVersion (2).
@@ -95,6 +96,7 @@ func TestCacheExclusionsSchemaCRUDAndSanitization(t *testing.T) {
 }
 
 func TestAutoCacheSkipsExcludedItemsAndResumesAfterRemoval(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	db, err := sql.Open("sqlite", filepath.Join(dir, "library.db"))
 	if err != nil {

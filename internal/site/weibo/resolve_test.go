@@ -12,6 +12,7 @@ import (
 )
 
 func TestResolveSupportedLocalLinksZeroAPIRequests(t *testing.T) {
+	t.Parallel()
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
@@ -226,6 +227,7 @@ func TestResolveSupportedLocalLinksZeroAPIRequests(t *testing.T) {
 }
 
 func TestResolveUnsupportedAndLiveLinksZeroAPIRequests(t *testing.T) {
+	t.Parallel()
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
@@ -299,6 +301,7 @@ func TestResolveUnsupportedAndLiveLinksZeroAPIRequests(t *testing.T) {
 }
 
 func TestResolveNicknameAndCustomDomainSingleAPICall(t *testing.T) {
+	t.Parallel()
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
@@ -355,6 +358,7 @@ func TestResolveNicknameAndCustomDomainSingleAPICall(t *testing.T) {
 }
 
 func TestResolveShortLinkTCNSecurityHopsAndEarlyConvergence(t *testing.T) {
+	t.Parallel()
 	var hopHits atomic.Int32
 	var leakedCookie atomic.Bool
 

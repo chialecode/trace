@@ -294,6 +294,7 @@ func (c *syncTestClock) Advance(d time.Duration) {
 }
 
 func TestPureAudioControllerClockSeekPreviewVolumeAndEOF(t *testing.T) {
+	t.Parallel()
 	clock := newSyncTestClock(time.Date(2026, 11, 13, 1, 0, 0, 0, time.UTC))
 	sink := NewNullAudioSink()
 	sink.NowFunc = clock.Now

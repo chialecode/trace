@@ -160,6 +160,7 @@ func seedAllFourSitesItems(t *testing.T, store *Store, rootDir string) []ItemMet
 }
 
 func TestMigrateCacheDirPrunesEmptyOldRootAndAllSiteDirs(t *testing.T) {
+	t.Parallel()
 	store := regressionStore(t)
 	oldRoot := store.CacheDir()
 	dataDir := store.dataDir
@@ -215,6 +216,7 @@ func TestMigrateCacheDirPrunesEmptyOldRootAndAllSiteDirs(t *testing.T) {
 }
 
 func TestMigrateCacheDirPreservesUserFilesWhilePruningOldRootFromLedger(t *testing.T) {
+	t.Parallel()
 	t.Run("user_files_in_old_root_and_site_dir_are_preserved", func(t *testing.T) {
 		store := regressionStore(t)
 		oldRoot := store.CacheDir()
@@ -296,6 +298,7 @@ func TestMigrateCacheDirPreservesUserFilesWhilePruningOldRootFromLedger(t *testi
 }
 
 func TestMigrateCacheDirSaveRootsFailureDoesNotDeleteOldDirOnDisk(t *testing.T) {
+	t.Parallel()
 	store := regressionStore(t)
 	oldRoot := store.CacheDir()
 	_ = regressionItem(t, store, "BV1saveFail01")
@@ -425,6 +428,7 @@ func TestMigrateCacheDirDeferredCleanupKeepsOldRootUntilNextStartupPrunes(t *tes
 }
 
 func TestChangeCacheDirWithoutMovingKeepsOldRootUntouched(t *testing.T) {
+	t.Parallel()
 	t.Run("with_indexed_item", func(t *testing.T) {
 		store := regressionStore(t)
 		oldRoot := store.CacheDir()
@@ -472,6 +476,7 @@ func TestChangeCacheDirWithoutMovingKeepsOldRootUntouched(t *testing.T) {
 }
 
 func TestPruneEmptyMigratedExtraRootsStartupSelfHeal(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	activeDir := filepath.Join(tmp, "active-cache")
 	// Active cacheDir itself contains ONLY an empty bilibili/ dir; it must NEVER be touched!
@@ -683,6 +688,7 @@ func TestPruneEmptyMigratedExtraRootsStartupSelfHeal(t *testing.T) {
 }
 
 func TestPruneEmptyMigratedExtraRootsDeferredSkipsUntilRebuildSucceeds(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	activeDir := filepath.Join(tmp, "active-cache")
 	if err := os.MkdirAll(activeDir, 0o700); err != nil {
@@ -726,6 +732,7 @@ func TestPruneEmptyMigratedExtraRootsDeferredSkipsUntilRebuildSucceeds(t *testin
 }
 
 func TestPruneEmptyMigratedExtraRootsSaveFailurePreservesRootOnDisk(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	activeDir := filepath.Join(tmp, "active-cache")
 	if err := os.MkdirAll(activeDir, 0o700); err != nil {
@@ -765,6 +772,7 @@ func TestPruneEmptyMigratedExtraRootsSaveFailurePreservesRootOnDisk(t *testing.T
 }
 
 func TestMigrateCacheDirPrunesEmptyNestedKindShells(t *testing.T) {
+	t.Parallel()
 	store := regressionStore(t)
 	oldRoot := store.CacheDir()
 	dataDir := store.dataDir
@@ -820,6 +828,7 @@ func TestMigrateCacheDirPrunesEmptyNestedKindShells(t *testing.T) {
 }
 
 func TestMigrateCacheDirPreservesCustomEmptyAndUserFilesWithNestedKindShells(t *testing.T) {
+	t.Parallel()
 	store := regressionStore(t)
 	oldRoot := store.CacheDir()
 	dataDir := store.dataDir
@@ -879,6 +888,7 @@ func TestMigrateCacheDirPreservesCustomEmptyAndUserFilesWithNestedKindShells(t *
 }
 
 func TestPruneEmptyMigratedExtraRootsNestedKindShellsAndProtections(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	activeDir := filepath.Join(tmp, "active-cache")
 	// Active cacheDir has an empty bilibili/<author>/lives/ shell -> MUST NEVER be touched!

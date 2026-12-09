@@ -138,6 +138,7 @@ func (f *fakeWeiboRemote) options(bo *service.Options) {
 }
 
 func TestRemoteWeiboCredentialPushRejectDeleteAndThreeSiteStatus(t *testing.T) {
+	t.Parallel()
 	dataDir, res := initServer(t)
 	cfg, err := LoadConfig(dataDir)
 	if err != nil {
@@ -270,6 +271,7 @@ func TestRemoteWeiboCredentialPushRejectDeleteAndThreeSiteStatus(t *testing.T) {
 }
 
 func TestRemoteWeiboSubscriptionSyncCheckAutoCacheAndNoFullCache(t *testing.T) {
+	t.Parallel()
 	dataDir, _ := initServer(t)
 	cfg, err := LoadConfig(dataDir)
 	if err != nil {

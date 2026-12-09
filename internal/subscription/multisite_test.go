@@ -51,6 +51,7 @@ func (f *syntheticDouyinFetcher) resetCalls() {
 }
 
 func TestMultiSiteAccountPreviewLinkMoveOwnerAndWebRID(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {
@@ -175,6 +176,7 @@ func TestMultiSiteAccountPreviewLinkMoveOwnerAndWebRID(t *testing.T) {
 // pinned old work not counted as new & not stopping early, Douyin risk_control isolating only Douyin
 // while Bilibili proceeds, uncertain empty preserving baseline, unlogged skip note, and live hint piggyback.
 func TestMixedSiteSubscriptionBaselinePinnedAutoCacheRiskIsolationAndUncertainEmpty(t *testing.T) {
+	t.Parallel()
 	var biliReqs sync.Mutex
 	var biliDynamics map[string][]site.DynamicItem
 
@@ -579,6 +581,7 @@ func TestMixedSiteSubscriptionBaselinePinnedAutoCacheRiskIsolationAndUncertainEm
 // Per-site scheduled cap (Douyin <= 20, Bilibili <= 30), Douyin >= 2.5s spacing,
 // Douyin 120 req/hr quota bucket deferral & mid-round stop, and bidirectional backoff isolation.
 func TestPerSiteQuotaPacingRoundCapAndBackoffIsolation(t *testing.T) {
+	t.Parallel()
 	biliClient := &fakeBiliClient{
 		authed:         true,
 		allowLocalhost: true,
@@ -771,6 +774,7 @@ func TestPerSiteQuotaPacingRoundCapAndBackoffIsolation(t *testing.T) {
 }
 
 func TestDouyinNewPinnedGapCursorStallSharedAutoCacheCapAndMidRoundQuota(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {
@@ -1027,6 +1031,7 @@ func (e *syntheticLocalRateLimitErr) RateLimitResetAt() time.Time { return e.res
 func (e *syntheticLocalRateLimitErr) IsLocalRateLimit() bool      { return true }
 
 func TestParallelSiteChecksPerSiteAutoCacheCapDouyinLiveExclusionAndQuotaReserve(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dir, "library.db"))
@@ -1224,6 +1229,7 @@ func TestParallelSiteChecksPerSiteAutoCacheCapDouyinLiveExclusionAndQuotaReserve
 }
 
 func TestSaveSubStateDBForAccountPreservesSiblingMetadataWatermarksAndFailures(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dir, "library.db"))

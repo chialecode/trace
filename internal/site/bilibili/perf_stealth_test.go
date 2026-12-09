@@ -19,6 +19,7 @@ import (
 )
 
 func TestDanmakuWBIPersistenceAndClearCachesReset(t *testing.T) {
+	t.Parallel()
 	var unsignedHits atomic.Int32
 	var wbiHits atomic.Int32
 
@@ -65,6 +66,7 @@ func TestDanmakuWBIPersistenceAndClearCachesReset(t *testing.T) {
 }
 
 func TestWBIRetryGatedByKeyAge60Seconds(t *testing.T) {
+	t.Parallel()
 	var navCalls atomic.Int32
 	var viewCalls atomic.Int32
 	var mu sync.Mutex
@@ -144,6 +146,7 @@ func TestWBIRetryGatedByKeyAge60Seconds(t *testing.T) {
 }
 
 func TestSubtitleBytesOffAPIPacingAndSendsBrowserHeaders(t *testing.T) {
+	t.Parallel()
 	var gotReferer, gotAccept, gotSecFetchSite, gotSecFetchMode, gotSecFetchDest, gotSecChUA, gotCookie string
 	mux := http.NewServeMux()
 	mux.HandleFunc("/bfs/subtitle/test.json", func(w http.ResponseWriter, r *http.Request) {
@@ -190,6 +193,7 @@ func TestSubtitleBytesOffAPIPacingAndSendsBrowserHeaders(t *testing.T) {
 }
 
 func TestWBIKeyTTL6hWebIDCache256AndRealisticDMImg(t *testing.T) {
+	t.Parallel()
 	var navCalls atomic.Int32
 	var spaceHTMLCalls atomic.Int32
 	var gotDMImgStr, gotDMCoverStr, gotDMInter string
@@ -293,6 +297,7 @@ func TestWBIKeyTTL6hWebIDCache256AndRealisticDMImg(t *testing.T) {
 }
 
 func TestAccountReferersAndLiveRoomPlayInfoDedupAndWBIFallback(t *testing.T) {
+	t.Parallel()
 	var toViewRef, historyRef string
 	var livePlayCalls atomic.Int32
 	var livePlayWBICalls atomic.Int32

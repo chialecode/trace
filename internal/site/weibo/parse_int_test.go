@@ -7,6 +7,7 @@ import (
 )
 
 func TestParseJSONIntStaysWithin32Bits(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		raw  string
 		want int

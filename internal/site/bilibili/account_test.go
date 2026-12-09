@@ -15,6 +15,7 @@ func writeBili(w http.ResponseWriter, data any) {
 }
 
 func TestFavFoldersDefaultFirstPrivateAndNullData(t *testing.T) {
+	t.Parallel()
 	var null atomic.Bool
 	mux := http.NewServeMux()
 	mux.HandleFunc("/x/v3/fav/folder/created/list-all", func(w http.ResponseWriter, r *http.Request) {
@@ -55,6 +56,7 @@ func TestFavFoldersDefaultFirstPrivateAndNullData(t *testing.T) {
 }
 
 func TestFavResourcesPagingKindsAndInvalid(t *testing.T) {
+	t.Parallel()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/x/v3/fav/resource/list", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -114,6 +116,7 @@ func TestFavResourcesPagingKindsAndInvalid(t *testing.T) {
 }
 
 func TestToViewWBIViewedAndProgress(t *testing.T) {
+	t.Parallel()
 	var seen []url.Values
 	mux := http.NewServeMux()
 	mux.HandleFunc("/x/v2/history/toview/web", func(w http.ResponseWriter, r *http.Request) {
@@ -179,6 +182,7 @@ func TestToViewWBIViewedAndProgress(t *testing.T) {
 }
 
 func TestWatchHistoryCursorBusinessesAndStall(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/x/web-interface/history/cursor", func(w http.ResponseWriter, r *http.Request) {
@@ -246,6 +250,7 @@ func TestWatchHistoryCursorBusinessesAndStall(t *testing.T) {
 }
 
 func TestAccountListsErrorClasses(t *testing.T) {
+	t.Parallel()
 	var mode atomic.Value
 	mode.Store("")
 	mux := http.NewServeMux()

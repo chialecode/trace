@@ -209,6 +209,7 @@ func (w *livePreviewBackendWrapper) setPreview(recKey string, acct service.LiveA
 // ---- Test 1: LAN mDNS Advertiser, Interface Filtering, Goodbye TTL=0, and Secret Sentinels ----
 
 func TestMDNSAdvertiserWireInterfaceFilteringAndNoSecretLeak(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	backend := newTestCompanionBackend(t, true)
 	defer backend.Close()
@@ -353,6 +354,7 @@ func hasZeroTTLAnswer(pkt []byte) bool {
 // ---- Test 2: Prevent Sleep State Machine (Mocked Inhibitor, Zero OS Calls) ----
 
 func TestSleepInhibitorLifecycleAndClientTransitions(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	backend := newTestCompanionBackend(t, true)
 	defer backend.Close()
@@ -460,6 +462,7 @@ func TestSleepInhibitorLifecycleAndClientTransitions(t *testing.T) {
 // ---- Test 3: Live Recording Real-Time Preview (Range, HLS, Stream, Windows Lock-Free Rename) ----
 
 func TestLiveRecordingPreviewRangeHLSStreamAndLockFreeRename(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	baseBackend := newTestCompanionBackend(t, true)
 	defer baseBackend.Close()
@@ -717,6 +720,7 @@ func jsonHTTPResp(req *http.Request, body string) *http.Response {
 }
 
 func TestV2LoopbackClientAndProxyEndToEnd(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	dataDir := filepath.Join(root, "data")
 	cacheDir := filepath.Join(root, "cache")
@@ -1131,6 +1135,7 @@ func TestV2LoopbackClientAndProxyEndToEnd(t *testing.T) {
 }
 
 func TestSanitizePublicErrorAndWriteServiceErrorSentinels(t *testing.T) {
+	t.Parallel()
 	const fallback = "操作失败，请重试"
 	if got := sanitizePublicError("请先在电脑上登录抖音", fallback); got != "请先在电脑上登录抖音" {
 		t.Fatalf("safe message altered: %q", got)

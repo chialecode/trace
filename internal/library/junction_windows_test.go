@@ -177,6 +177,7 @@ func TestRebuildAndAddRootIgnoreWindowsJunction(t *testing.T) {
 }
 
 func TestPruneEmptyMigratedExtraRootsSkipsWindowsJunctions(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	activeDir := filepath.Join(tmp, "active-cache")
 	if err := os.MkdirAll(activeDir, 0o700); err != nil {
@@ -242,6 +243,7 @@ func TestPruneEmptyMigratedExtraRootsSkipsWindowsJunctions(t *testing.T) {
 }
 
 func TestPruneAndMigrationSkipNestedAuthorAndKindWindowsJunctions(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	activeDir := filepath.Join(tmp, "active-cache")
 	if err := os.MkdirAll(activeDir, 0o700); err != nil {

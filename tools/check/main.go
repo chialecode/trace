@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -12,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/chialecode/trace/internal/appdirs"
@@ -117,7 +119,96 @@ var zeroBilibiliDepsPackages = []string{
 
 type checkStep struct {
 	name string
-	fn   func() error
+	fn   func() (string, error)
+}
+
+func checkStepConcurrency(numCPU int) int {
+	if numCPU < 2 {
+		return 2
+	}
+	if numCPU > 6 {
+		return 6
+	}
+	return numCPU
+}
+
+func runStepSerial(s checkStep, stdout, stderr io.Writer) error {
+	stepStart := time.Now()
+	fmt.Fprintf(stdout, "==> [check] %s ...\n", s.name)
+	out, err := s.fn()
+	if out != "" {
+		fmt.Fprint(stdout, out)
+		if !strings.HasSuffix(out, "\n") {
+			fmt.Fprintln(stdout)
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "FAIL [check] %s (%s): %v\n", s.name, time.Since(stepStart).Round(time.Millisecond), err)
+		return err
+	}
+	fmt.Fprintf(stdout, "OK  [check] %s (%s)\n", s.name, time.Since(stepStart).Round(time.Millisecond))
+	return nil
+}
+
+// runStepsParallel executes independent check steps concurrently (bounded by
+// maxConc) and writes their captured outputs and OK/FAIL lines in deterministic
+// slice order once all steps complete.
+func runStepsParallel(steps []checkStep, maxConc int, stdout, stderr io.Writer) error {
+	if len(steps) == 0 {
+		return nil
+	}
+	if len(steps) == 1 {
+		return runStepSerial(steps[0], stdout, stderr)
+	}
+	if maxConc < 1 {
+		maxConc = 1
+	}
+	names := make([]string, len(steps))
+	for i, s := range steps {
+		names[i] = s.name
+	}
+	fmt.Fprintf(stdout, "==> [check] parallel (%d): %s ...\n", len(steps), strings.Join(names, ", "))
+
+	type stepResult struct {
+		out string
+		err error
+		dur time.Duration
+	}
+	results := make([]stepResult, len(steps))
+	sem := make(chan struct{}, maxConc)
+	var wg sync.WaitGroup
+	for i, s := range steps {
+		wg.Add(1)
+		go func(idx int, step checkStep) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			t0 := time.Now()
+			out, err := step.fn()
+			results[idx] = stepResult{out: out, err: err, dur: time.Since(t0)}
+		}(i, s)
+	}
+	wg.Wait()
+
+	var firstErr error
+	for i, s := range steps {
+		r := results[i]
+		if r.out != "" {
+			fmt.Fprint(stdout, r.out)
+			if !strings.HasSuffix(r.out, "\n") {
+				fmt.Fprintln(stdout)
+			}
+		}
+		if r.err != nil {
+			fmt.Fprintf(stderr, "FAIL [check] %s (%s): %v\n", s.name, r.dur.Round(time.Millisecond), r.err)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("%s: %w", s.name, r.err)
+			}
+			continue
+		}
+		fmt.Fprintf(stdout, "OK  [check] %s (%s)\n", s.name, r.dur.Round(time.Millisecond))
+	}
+	return firstErr
 }
 
 func main() {
@@ -129,64 +220,64 @@ func main() {
 	appdirs.LowerCurrentProcessPriority()
 	start := time.Now()
 
-	var steps []checkStep
+	var parallelSteps []checkStep
+	var testStep *checkStep
 	if *fast {
 		plan, note := buildFastPlan(*baseRef)
 		if note != "" {
 			fmt.Println(note)
 		}
 		if plan.docsOnly {
-			steps = []checkStep{
+			parallelSteps = []checkStep{
 				{"tools/checkdocs", checkDocs},
 				{"git diff --check HEAD", checkGitDiff},
 			}
 		} else {
-			steps = append(steps,
+			parallelSteps = append(parallelSteps,
 				checkStep{"gofmt -l", checkGofmt},
 				checkStep{"go vet ./...", checkGoVet},
+				checkStep{"dependency direction", checkDependencyDirection},
 			)
-			if !*skipTest {
-				steps = append(steps, checkStep{plan.testLabel, func() error {
-					return checkGoTestFast(plan)
-				}})
-			}
-			steps = append(steps, checkStep{"dependency direction", checkDependencyDirection})
 			if plan.needServerBuild {
-				steps = append(steps, checkStep{"trace-server linux build (fast)", func() error {
-					return checkServerBuild(false)
+				parallelSteps = append(parallelSteps, checkStep{"trace-server linux build (fast)", func() (string, error) {
+					return "", checkServerBuild(false)
 				}})
 			}
-			steps = append(steps,
+			parallelSteps = append(parallelSteps,
 				checkStep{"tools/checkdocs", checkDocs},
 				checkStep{"git diff --check HEAD", checkGitDiff},
 			)
+			if !*skipTest {
+				s := checkStep{plan.testLabel, func() (string, error) {
+					return checkGoTestFast(plan)
+				}}
+				testStep = &s
+			}
 		}
 	} else {
-		steps = append(steps,
-			checkStep{"gofmt -l", checkGofmt},
-			checkStep{"go vet ./...", checkGoVet},
-		)
-		if !*skipTest {
-			steps = append(steps, checkStep{"go test ./...", checkGoTest})
-		}
-		steps = append(steps,
-			checkStep{"dependency direction", checkDependencyDirection},
-			checkStep{"trace-server linux build", func() error {
-				return checkServerBuild(true)
+		parallelSteps = []checkStep{
+			{"gofmt -l", checkGofmt},
+			{"go vet ./...", checkGoVet},
+			{"dependency direction", checkDependencyDirection},
+			{"trace-server linux build", func() (string, error) {
+				return "", checkServerBuild(true)
 			}},
-			checkStep{"tools/checkdocs", checkDocs},
-			checkStep{"git diff --check HEAD", checkGitDiff},
-		)
+			{"tools/checkdocs", checkDocs},
+			{"git diff --check HEAD", checkGitDiff},
+		}
+		if !*skipTest {
+			s := checkStep{"go test ./...", checkGoTest}
+			testStep = &s
+		}
 	}
 
-	for _, s := range steps {
-		stepStart := time.Now()
-		fmt.Printf("==> [check] %s ...\n", s.name)
-		if err := s.fn(); err != nil {
-			fmt.Fprintf(os.Stderr, "FAIL [check] %s (%s): %v\n", s.name, time.Since(stepStart).Round(time.Millisecond), err)
+	if err := runStepsParallel(parallelSteps, checkStepConcurrency(runtime.NumCPU()), os.Stdout, os.Stderr); err != nil {
+		os.Exit(1)
+	}
+	if testStep != nil {
+		if err := runStepSerial(*testStep, os.Stdout, os.Stderr); err != nil {
 			os.Exit(1)
 		}
-		fmt.Printf("OK  [check] %s (%s)\n", s.name, time.Since(stepStart).Round(time.Millisecond))
 	}
 
 	fmt.Printf("ALL CHECKS PASSED in %s\n", time.Since(start).Round(time.Millisecond))
@@ -230,23 +321,23 @@ func runCmdWithEnv(extraEnv []string, name string, args ...string) (string, erro
 	return out.String(), err
 }
 
-func checkGofmt() error {
+func checkGofmt() (string, error) {
 	out, err := runCmd("gofmt", "-l", "main.go", "cmd", "internal", "tools")
 	if err != nil {
-		return fmt.Errorf("gofmt failed: %w\n%s", err, out)
+		return "", fmt.Errorf("gofmt failed: %w\n%s", err, out)
 	}
 	if strings.TrimSpace(out) != "" {
-		return fmt.Errorf("unformatted Go files:\n%s", out)
+		return "", fmt.Errorf("unformatted Go files:\n%s", out)
 	}
-	return nil
+	return "", nil
 }
 
-func checkGoVet() error {
+func checkGoVet() (string, error) {
 	out, err := runCmd("go", "vet", "./...")
 	if err != nil {
-		return fmt.Errorf("%w\n%s", err, out)
+		return "", fmt.Errorf("%w\n%s", err, out)
 	}
-	return nil
+	return "", nil
 }
 
 func goTestParallelism(isCI bool, numCPU int) int {
@@ -286,16 +377,15 @@ func goTestPerPackageParallel(isCI bool, numCPU int) int {
 	return per
 }
 
-func checkGoTest() error {
+func checkGoTest() (string, error) {
 	isCI := strings.EqualFold(strings.TrimSpace(os.Getenv("CI")), "true")
 	p := goTestParallelism(isCI, runtime.NumCPU())
 	par := goTestPerPackageParallel(isCI, runtime.NumCPU())
 	out, err := runCmd("go", "test", "-p", strconv.Itoa(p), "-parallel", strconv.Itoa(par), "./...")
 	if err != nil {
-		return fmt.Errorf("%w\n%s", err, out)
+		return "", fmt.Errorf("%w\n%s", err, out)
 	}
-	fmt.Print(out)
-	return nil
+	return out, nil
 }
 
 type fastPlan struct {
@@ -667,25 +757,26 @@ func shortRef(ref string) string {
 	return ref
 }
 
-func checkGoTestFast(plan fastPlan) error {
+func checkGoTestFast(plan fastPlan) (string, error) {
 	isCI := strings.EqualFold(strings.TrimSpace(os.Getenv("CI")), "true")
 	p := goTestParallelism(isCI, runtime.NumCPU())
 	par := goTestPerPackageParallel(isCI, runtime.NumCPU())
 	args := append([]string{"test", "-short", "-p", strconv.Itoa(p), "-parallel", strconv.Itoa(par)}, plan.testTargets...)
 	out, err := runCmd("go", args...)
 	if err != nil {
-		return fmt.Errorf("%w\n%s", err, out)
+		return "", fmt.Errorf("%w\n%s", err, out)
 	}
-	fmt.Print(out)
+	var buf strings.Builder
+	buf.WriteString(out)
 	if plan.needNSISFullTest && runtime.GOOS == "windows" {
-		fmt.Println("==> [check] tools/internal/build (full NSIS test) ...")
+		buf.WriteString("==> [check] tools/internal/build (full NSIS test) ...\n")
 		nsisOut, nsisErr := runCmd("go", "test", "./tools/internal/build")
 		if nsisErr != nil {
-			return fmt.Errorf("tools/internal/build full NSIS test: %w\n%s", nsisErr, nsisOut)
+			return buf.String(), fmt.Errorf("tools/internal/build full NSIS test: %w\n%s", nsisErr, nsisOut)
 		}
-		fmt.Print(nsisOut)
+		buf.WriteString(nsisOut)
 	}
-	return nil
+	return buf.String(), nil
 }
 
 func dependencyCheckTargets(hostGOOS string) []string {
@@ -695,8 +786,8 @@ func dependencyCheckTargets(hostGOOS string) []string {
 	return []string{hostGOOS, "linux"}
 }
 
-func checkDependencyDirection() error {
-	return checkDependencyDirectionWith(dependencyCheckTargets(runtime.GOOS), func(goos string) (string, error) {
+func checkDependencyDirection() (string, error) {
+	return "", checkDependencyDirectionWith(dependencyCheckTargets(runtime.GOOS), func(goos string) (string, error) {
 		extra := []string{"GOOS=" + goos}
 		if goos == "linux" {
 			extra = append(extra, "GOARCH=amd64")
@@ -977,8 +1068,37 @@ func validatePackageDepsWithTests(pkg string, imports []string, deps []string, t
 	return nil
 }
 
+type serverBuildTask struct {
+	label string
+	fn    func() error
+}
+
+// runServerBuildTasks executes independent cross-compile and linux vet tasks
+// concurrently and returns the first failure in deterministic task order.
+func runServerBuildTasks(tasks []serverBuildTask) error {
+	if len(tasks) == 0 {
+		return nil
+	}
+	errs := make([]error, len(tasks))
+	var wg sync.WaitGroup
+	for i, task := range tasks {
+		wg.Add(1)
+		go func(idx int, t serverBuildTask) {
+			defer wg.Done()
+			errs[idx] = t.fn()
+		}(i, task)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			return fmt.Errorf("%s: %w", tasks[i].label, err)
+		}
+	}
+	return nil
+}
+
 // checkServerBuild cross-compiles trace-server for linux/amd64 and
-// linux/arm64 without cgo and optionally vets the tree for Linux.
+// linux/arm64 without cgo and optionally vets the tree for Linux concurrently.
 func checkServerBuild(includeLinuxVet bool) error {
 	dir, err := os.MkdirTemp("", "trace-check-server-")
 	if err != nil {
@@ -986,43 +1106,56 @@ func checkServerBuild(includeLinuxVet bool) error {
 	}
 	defer os.RemoveAll(dir)
 	baseEnv := cleanGitEnv(os.Environ())
+	var tasks []serverBuildTask
 	for _, arch := range []string{"amd64", "arm64"} {
-		cmd := exec.Command("go", "build", "-trimpath", "-o", filepath.Join(dir, "trace-server-"+arch), "./cmd/trace-server")
-		cmd.Env = append(append([]string(nil), baseEnv...), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch, "TRACE_QUIET=1")
-		appdirs.SetSubprocessQuiet(cmd)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("linux/%s: %w\n%s", arch, err, out)
-		}
+		arch := arch
+		tasks = append(tasks, serverBuildTask{
+			label: "linux/" + arch,
+			fn: func() error {
+				cmd := exec.Command("go", "build", "-trimpath", "-o", filepath.Join(dir, "trace-server-"+arch), "./cmd/trace-server")
+				cmd.Env = append(append([]string(nil), baseEnv...), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch, "TRACE_QUIET=1")
+				appdirs.SetSubprocessQuiet(cmd)
+				if out, err := cmd.CombinedOutput(); err != nil {
+					return fmt.Errorf("%w\n%s", err, out)
+				}
+				return nil
+			},
+		})
 	}
 	// Skip redundant GOOS=linux GOARCH=amd64 go vet ./... when the host already
 	// ran go vet ./... for linux/amd64 in checkGoVet() or in -fast mode.
 	if includeLinuxVet && !(runtime.GOOS == "linux" && runtime.GOARCH == "amd64") {
-		cmd := exec.Command("go", "vet", "./...")
-		cmd.Env = append(append([]string(nil), baseEnv...), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64", "TRACE_QUIET=1")
-		appdirs.SetSubprocessQuiet(cmd)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("GOOS=linux go vet: %w\n%s", err, out)
-		}
+		tasks = append(tasks, serverBuildTask{
+			label: "GOOS=linux go vet",
+			fn: func() error {
+				cmd := exec.Command("go", "vet", "./...")
+				cmd.Env = append(append([]string(nil), baseEnv...), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64", "TRACE_QUIET=1")
+				appdirs.SetSubprocessQuiet(cmd)
+				if out, err := cmd.CombinedOutput(); err != nil {
+					return fmt.Errorf("%w\n%s", err, out)
+				}
+				return nil
+			},
+		})
 	}
-	return nil
+	return runServerBuildTasks(tasks)
 }
 
-func checkDocs() error {
+func checkDocs() (string, error) {
 	out, err := runCmd("go", "run", "./tools/checkdocs")
 	if err != nil {
-		return fmt.Errorf("%w\n%s", err, out)
+		return "", fmt.Errorf("%w\n%s", err, out)
 	}
-	fmt.Print(out)
-	return nil
+	return out, nil
 }
 
-func checkGitDiff() error {
+func checkGitDiff() (string, error) {
 	out, err := runCmd("git", "diff", "--check", "HEAD")
 	if err != nil {
-		return fmt.Errorf("git diff --check HEAD found whitespace issues:\n%s", out)
+		return "", fmt.Errorf("git diff --check HEAD found whitespace issues:\n%s", out)
 	}
 	if strings.TrimSpace(out) != "" {
-		return fmt.Errorf("git diff --check HEAD output:\n%s", out)
+		return "", fmt.Errorf("git diff --check HEAD output:\n%s", out)
 	}
-	return nil
+	return "", nil
 }

@@ -16,6 +16,7 @@ import (
 // page without auth_required or authExpired callbacks, while expired/guest/risk-control shells
 // and aweme_count > 0 mismatches remain strictly caught.
 func TestEmptyUserProfileAndShellTruthTable(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const (
 		emptySecUID   = "MS4wLjABAAAA_SYNTHETIC_EMPTY_001"

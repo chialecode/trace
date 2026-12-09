@@ -22,6 +22,7 @@ import (
 )
 
 func TestDouyinSubscriptionValidationOwnershipAndWebRID(t *testing.T) {
+	t.Parallel()
 	mgr := regressionSubscriptions(t)
 
 	validSecUID := "MS4wLjABAAAA__Synthetic_CaseSensitive_01"
@@ -146,6 +147,7 @@ func TestDouyinSubscriptionValidationOwnershipAndWebRID(t *testing.T) {
 }
 
 func TestSiteSchedulerStateIsolationAndQuotas(t *testing.T) {
+	t.Parallel()
 	mgr := regressionSubscriptions(t)
 	now := time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC)
 	mgr.SetNowFunc(func() time.Time { return now })
@@ -401,6 +403,7 @@ func runDataDirStartup(dataDir, cacheDir string) (*openedDataDirServices, error)
 }
 
 func TestFullV1DirectoryMigrationIdempotencyAndRetention(t *testing.T) {
+	t.Parallel()
 	env := materializeV1DataDir(t)
 
 	// Create synthetic -wal and -shm sidecar files on updates.db before startup to verify BackupBeforeMigration copies sidecars too.

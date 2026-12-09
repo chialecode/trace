@@ -16,6 +16,7 @@ import (
 // cap, the rest a round later, after the site's backoff, and none for a
 // manual rule, an unsigned site or scheduled checking turned off.
 func TestCheckPlanPerAccount(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {

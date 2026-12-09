@@ -24,6 +24,7 @@ import (
 )
 
 func TestPutFeedPositionSaveErrorNeverLeaksLocalPath(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store, err := OpenStore(dir, "node-pos-leak")
 	if err != nil {
@@ -80,6 +81,7 @@ func TestPutFeedPositionSaveErrorNeverLeaksLocalPath(t *testing.T) {
 }
 
 func TestPairingConcurrentApproveAndCancelledPollPreservesToken(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store, err := OpenStore(dir, "node-race")
 	if err != nil {
@@ -241,6 +243,7 @@ func TestMaxDevicesAllowsQRRescanAndRejectsSixthDevice(t *testing.T) {
 }
 
 func TestChecksStartAuthRequiredNotFoundAndSubsCheckProgressRouting(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	backend := newTestCompanionBackend(t, true) // only bilibili logged in; weibo NOT logged in
 	defer backend.Close()
@@ -339,6 +342,7 @@ func TestChecksStartAuthRequiredNotFoundAndSubsCheckProgressRouting(t *testing.T
 }
 
 func TestMediaAndAvatarRequireAnyLogin(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	backend := newTestCompanionBackend(t, false) // ZERO sites logged in!
 	defer backend.Close()
@@ -430,6 +434,7 @@ func newTestCompanionBackend(t *testing.T, loginBili bool) *service.Backend {
 }
 
 func TestCompanionFeedAndLibraryDetailMapXReplyContextThreadOriginAndDepthCap(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store, err := OpenStore(dir, "node-x-dec091")
 	if err != nil {

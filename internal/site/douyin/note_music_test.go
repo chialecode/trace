@@ -10,6 +10,7 @@ import (
 // (dev 2026-11-20: 16 notes were partial with 配乐无可用地址). A note
 // with play_url keeps it; a note without a music node gains none.
 func TestNoteMusicFallsBackToTopLevelPlayAddr(t *testing.T) {
+	t.Parallel()
 	parse := func(raw string) *WorkDetail {
 		t.Helper()
 		var node rawAwemeNode

@@ -28,6 +28,7 @@ func makeUserLegacyJSON(restID, screenName, name, avatar string) string {
 }
 
 func TestPostUnwrapOrderPreviewDisplayTombstoneUnavailableAndVisibilityResults(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_POST_01; ct0=SynthCT0Post0001")
 
 	t.Run("TweetPreviewDisplay parsed BEFORE TweetWithVisibilityResults without legacy", func(t *testing.T) {
@@ -164,6 +165,7 @@ func TestPostUnwrapOrderPreviewDisplayTombstoneUnavailableAndVisibilityResults(t
 }
 
 func TestPostRecursiveNoteTweetTCoRestoreRetweetQuoteAndDegradedOrigins(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_POST_02; ct0=SynthCT0Post0002")
 
 	t.Run("recursive note_tweet on main, retweeted, and quoted plus t.co entity restore", func(t *testing.T) {
@@ -277,6 +279,7 @@ func TestPostRecursiveNoteTweetTCoRestoreRetweetQuoteAndDegradedOrigins(t *testi
 }
 
 func TestPostAuthorSelfReplyThreadCycleGuardAndDepthCap(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_POST_03; ct0=SynthCT0Post0003")
 	authorID := "1000000000000000001"
 	otherID := "1000000000000000099"
@@ -364,6 +367,7 @@ func TestPostAuthorSelfReplyThreadCycleGuardAndDepthCap(t *testing.T) {
 }
 
 func TestPostMediaMixed4ItemsGIFVideoBitrateHLSOnlyAndDegradedCards(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_POST_04; ct0=SynthCT0Post0004")
 
 	t.Run("4-item mixed media preserves exact order photo+gif+video+photo", func(t *testing.T) {
@@ -569,6 +573,7 @@ func TestPostMediaMixed4ItemsGIFVideoBitrateHLSOnlyAndDegradedCards(t *testing.T
 }
 
 func TestQuoteRuleTypeDecouplingReplyContextAndNestedOriginPlan(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_POST_05; ct0=SynthCT0Post0005")
 	_, client := newSynthFrontendHarnessWithOpts(t, func(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
@@ -756,6 +761,7 @@ func TestQuoteRuleTypeDecouplingReplyContextAndNestedOriginPlan(t *testing.T) {
 }
 
 func TestXHyperlinkHydrationEntitiesBioAndArticleLinks(t *testing.T) {
+	t.Parallel()
 	c := NewClient(ClientOptions{})
 
 	// 1. hydrateTweetText must unescape surrounding HTML entities WITHOUT corrupting
@@ -985,6 +991,7 @@ func TestXHyperlinkHydrationEntitiesBioAndArticleLinks(t *testing.T) {
 }
 
 func TestHydrateTweetTextVariableWidthLowercaseUnicodeNoPanic(t *testing.T) {
+	t.Parallel()
 	// Turkish 'İ' (U+0130, 2 UTF-8 bytes) expands to 3 bytes under strings.ToLower;
 	// short-URL replacement must use equal-byte-length ASCII lowercasing so offsets
 	// never drift or panic with slice bounds out of range.

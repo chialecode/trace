@@ -15,6 +15,7 @@ import (
 )
 
 func TestGetPostLongTextInlinedAndFetchedAndURLStructRestore(t *testing.T) {
+	t.Parallel()
 	var longTextHits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -162,6 +163,7 @@ func TestGetPostLongTextInlinedAndFetchedAndURLStructRestore(t *testing.T) {
 }
 
 func TestPostOver9ImagesOrderGIFLivePhotoMixedAndWatermarkHook(t *testing.T) {
+	t.Parallel()
 	// Build 12 images in deliberate non-lexicographic pic_ids order to guarantee map iteration is NEVER used.
 	picOrder := []string{
 		"001SynPic_12", "001SynPic_03", "001SynPic_11", "001SynPic_01",
@@ -297,6 +299,7 @@ func TestPostOver9ImagesOrderGIFLivePhotoMixedAndWatermarkHook(t *testing.T) {
 }
 
 func TestPostVideoPlaybackSelectionLegacyFallbackAndTVComponentNormalization(t *testing.T) {
+	t.Parallel()
 	playbackJSON := `{
 		"ok": 1,
 		"idstr": "5000000000000001",
@@ -438,6 +441,7 @@ func TestPostVideoPlaybackSelectionLegacyFallbackAndTVComponentNormalization(t *
 }
 
 func TestPostRetweetDeletedOriginMediaDedupAndRichCardDegradation(t *testing.T) {
+	t.Parallel()
 	client := newFastTestClient(t, "http://127.0.0.1:1", nil)
 
 	// 1. Deleted origin variants (deleted:"1", user:null, system prompt) degrade cleanly without schema_changed!
@@ -578,6 +582,7 @@ func TestPostRetweetDeletedOriginMediaDedupAndRichCardDegradation(t *testing.T) 
 }
 
 func TestGetPostRetweetOriginEnrichmentHoistedVideoDegradationAndHintUID(t *testing.T) {
+	t.Parallel()
 	var (
 		showHits     atomic.Int32
 		originShow   atomic.Int32
@@ -884,6 +889,7 @@ func TestGetPostRetweetOriginEnrichmentHoistedVideoDegradationAndHintUID(t *test
 // recompressed bmiddle preview, the thumbnail and smaller tiers must never be
 // offered as fallbacks.
 func TestBuildImageAssetFallbacksAreFullResolutionOnly(t *testing.T) {
+	t.Parallel()
 	v := func(tier string, w, h int) *rawPicVariant {
 		return &rawPicVariant{
 			URL:    "https://wx1.sinaimg.cn/" + tier + "/SynthPid0001.jpg",
@@ -920,6 +926,7 @@ func TestBuildImageAssetFallbacksAreFullResolutionOnly(t *testing.T) {
 }
 
 func TestParseWeiboExternalLinkCardContentPromotionCoverAndZeroSignedSerialization(t *testing.T) {
+	t.Parallel()
 	client := NewClient(ClientOptions{MinInterval: -1, JitterMax: -1})
 	adapter := NewAdapter(client)
 
@@ -1038,6 +1045,7 @@ func TestParseWeiboExternalLinkCardContentPromotionCoverAndZeroSignedSerializati
 }
 
 func TestParseWeiboCardOffAllowlistCoverBlockedAndFallback(t *testing.T) {
+	t.Parallel()
 	client := NewClient(ClientOptions{MinInterval: -1, JitterMax: -1})
 	adapter := NewAdapter(client)
 

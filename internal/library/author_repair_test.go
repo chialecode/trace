@@ -54,6 +54,7 @@ func seedSyntheticLiveItem(t *testing.T, store *Store, roomID, since, mid int64,
 }
 
 func TestUpsertFeedItemReplacesPlaceholderAndPreservesRealAuthorName(t *testing.T) {
+	t.Parallel()
 	store := openAuthorRepairTestStore(t)
 	saved, dir := seedSyntheticLiveItem(t, store, 51001, 1794040000, 510001, "recording", "UID 510001", "")
 
@@ -100,6 +101,7 @@ func TestUpsertFeedItemReplacesPlaceholderAndPreservesRealAuthorName(t *testing.
 }
 
 func TestRefreshIndexRepairsDriftedFeedAuthorName(t *testing.T) {
+	t.Parallel()
 	store := openAuthorRepairTestStore(t)
 	saved, _ := seedSyntheticLiveItem(t, store, 51002, 1794041000, 510002, "complete", "合成主播乙", "https://i0.hdslb.com/bfs/face/synth_510002.jpg")
 
@@ -168,6 +170,7 @@ func TestRefreshIndexRepairsDriftedFeedAuthorName(t *testing.T) {
 }
 
 func TestRepairPlaceholderAuthorNamesSkipsRecordingAndIsIdempotent(t *testing.T) {
+	t.Parallel()
 	store := openAuthorRepairTestStore(t)
 
 	// 1. Completed live item with placeholder "UID 510003" (resolved via callback).

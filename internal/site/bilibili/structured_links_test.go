@@ -9,6 +9,7 @@ import (
 )
 
 func TestParseDynamicRichTextNodesTopicAndCardLinks(t *testing.T) {
+	t.Parallel()
 	t.Run("desc rich_text_nodes + topic + additional card + unsafe rejection", func(t *testing.T) {
 		rawJSON := `{
 			"id_str": "910000000000000001",
@@ -166,6 +167,7 @@ func TestParseDynamicRichTextNodesTopicAndCardLinks(t *testing.T) {
 }
 
 func TestVideoDetailDescV2LinksAndStaffTitleZeroExtraRequests(t *testing.T) {
+	t.Parallel()
 	var totalRequests atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/x/web-interface/wbi/view", func(w http.ResponseWriter, r *http.Request) {
