@@ -14,6 +14,7 @@ import (
 )
 
 func TestUserVideosTIDWBISignAndTListSortingAndClamping(t *testing.T) {
+	t.Parallel()
 	mixin := MixinKey("7cd084941338484aae1ad9425b84077c", "4932caff0ff746eab6f01bf08b70ac45")
 	var seenQueries []url.Values
 	mux := http.NewServeMux()
@@ -141,6 +142,7 @@ func TestUserVideosTIDWBISignAndTListSortingAndClamping(t *testing.T) {
 }
 
 func TestMissingSubtitlesAndChaptersZeroExtraRequests(t *testing.T) {
+	t.Parallel()
 	var playerV2Calls atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/x/player/wbi/v2", func(w http.ResponseWriter, r *http.Request) {
@@ -187,6 +189,7 @@ func TestMissingSubtitlesAndChaptersZeroExtraRequests(t *testing.T) {
 }
 
 func TestMissingSubtitlesAndChaptersSkipSubtitleBodiesReturnsChapters(t *testing.T) {
+	t.Parallel()
 	var playerV2Calls, subtitleBodyCalls atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/subtitle/zh.json", func(w http.ResponseWriter, r *http.Request) {
@@ -237,6 +240,7 @@ func TestMissingSubtitlesAndChaptersSkipSubtitleBodiesReturnsChapters(t *testing
 }
 
 func TestVideoDetailUpowerFlagsAndLockedHelper(t *testing.T) {
+	t.Parallel()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/x/web-interface/wbi/view", func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Query().Get("bvid") {
@@ -304,6 +308,7 @@ func TestVideoDetailUpowerFlagsAndLockedHelper(t *testing.T) {
 }
 
 func TestDynamicOnlyFansBlockedParsingAndFeatures(t *testing.T) {
+	t.Parallel()
 	var seenFeedFeatures, seenDetailFeatures string
 	mux := http.NewServeMux()
 	blockedItem := map[string]any{

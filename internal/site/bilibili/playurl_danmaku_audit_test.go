@@ -13,6 +13,7 @@ import (
 )
 
 func TestPixelTierAndWideAspectHandling(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		w, h   int
@@ -54,6 +55,7 @@ func TestPixelTierAndWideAspectHandling(t *testing.T) {
 }
 
 func TestPlayURLResolutionAwareCapsAndPixelTierRanking(t *testing.T) {
+	t.Parallel()
 	t.Run("2160_cap_keeps_4k_dovi_and_hdr_excludes_8k", func(t *testing.T) {
 		client, _, _ := newTestLoggedClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -393,6 +395,7 @@ func TestPlayURLResolutionAwareCapsAndPixelTierRanking(t *testing.T) {
 }
 
 func TestPlayURLPreviewDurationGuard(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name        string
 		mode        string
@@ -463,6 +466,7 @@ func TestPlayURLPreviewDurationGuard(t *testing.T) {
 }
 
 func TestPlayURLSupportFormatsDowngradeHint(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name           string
 		acceptQuality  []int
@@ -579,6 +583,7 @@ func TestPlayURLSupportFormatsDowngradeHint(t *testing.T) {
 }
 
 func TestDanmakuXMLOptionalPIDAndWBI352Fallback(t *testing.T) {
+	t.Parallel()
 	t.Run("pid_passed_and_minus_352_falls_back_to_wbi_for_all_remaining_segments", func(t *testing.T) {
 		var unsignedCalls atomic.Int32
 		var wbiCalls atomic.Int32

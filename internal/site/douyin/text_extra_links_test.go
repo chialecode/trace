@@ -7,6 +7,7 @@ import (
 )
 
 func TestDouyinTextExtraStructuredLinksAndAdapterPropagation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openTestDouyinCredStore(t, true)
 

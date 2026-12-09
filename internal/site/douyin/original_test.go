@@ -6,6 +6,7 @@ import (
 )
 
 func TestOriginalSourceURLs(t *testing.T) {
+	t.Parallel()
 	v := &rawVideoNode{PlayAddr: &rawURLContainer{URI: "v0200fg10000abcdefghij"}}
 	got := originalSourceURLs(DefaultEndpoints().PlayOriginal, v)
 	if len(got) != 1 {

@@ -7,6 +7,7 @@ import (
 )
 
 func TestNormalizePlaybackSpeed(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in   float64
 		want float64
@@ -34,6 +35,7 @@ func TestNormalizePlaybackSpeed(t *testing.T) {
 }
 
 func TestNullAudioSinkSpeedClockMonotonicAndScaled(t *testing.T) {
+	t.Parallel()
 	sink := NewNullAudioSink()
 	if got := sink.Speed(); got != DefaultPlaybackSpeed {
 		t.Fatalf("initial Speed() = %v, want %v", got, DefaultPlaybackSpeed)
@@ -85,6 +87,7 @@ func TestNullAudioSinkSpeedClockMonotonicAndScaled(t *testing.T) {
 }
 
 func TestMyGoAudioSinkSpeedStateWithoutHardwareDevice(t *testing.T) {
+	t.Parallel()
 	// Does not call Open/Play so no hardware audio device is touched.
 	sink := NewMyGoAudioSink()
 	if got := sink.Speed(); got != DefaultPlaybackSpeed {
@@ -105,6 +108,7 @@ func TestMyGoAudioSinkSpeedStateWithoutHardwareDevice(t *testing.T) {
 }
 
 func TestControllerPlaybackSpeedVODSilentAndLiveGuard(t *testing.T) {
+	t.Parallel()
 	sink := NewNullAudioSink()
 	ctrl := NewController(Options{
 		AudioSink:    sink,

@@ -53,6 +53,7 @@ func subByID(t *testing.T, m *Manager, id string) Subscription {
 // DEC-070: 1 capability tag = 1 cache capability, mapping 1-to-1 with SubRules
 // in canonical order and rejecting unknown tag IDs.
 func TestCapabilityTagsBijectionWithSubRules(t *testing.T) {
+	t.Parallel()
 	all := AllCapabilityTags()
 	if len(all) != 7 {
 		t.Fatalf("expected 7 capability tags, got %d: %+v", len(all), all)
@@ -123,6 +124,7 @@ func TestCapabilityTagsBijectionWithSubRules(t *testing.T) {
 // while EmptySubRules() stays empty and existing saved subscriptions with empty
 // tags on disk are never altered retroactively on reload.
 func TestNewSubscriptionsDefaultToFullArchiveAndExistingEmptyPreserved(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	m := openRuleTestManager(t, tmp)
 
@@ -203,6 +205,7 @@ func TestNewSubscriptionsDefaultToFullArchiveAndExistingEmptyPreserved(t *testin
 // AutoCache.Since while >=1 cache_* tags remain active, clears AutoCache.Since
 // when all cache_* tags are removed, and rolls back on errors.
 func TestSetSubscriptionTagsBaselineSinceAndRollback(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	m := openRuleTestManager(t, tmp)
 
@@ -293,6 +296,7 @@ func TestSetSubscriptionTagsBaselineSinceAndRollback(t *testing.T) {
 // tag while leaving every subscription's other tags intact, writing disk once,
 // and rolling back on validation or write errors.
 func TestSetTagSubscriptionsPerTagBatchAtomicAndRollback(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	m := openRuleTestManager(t, tmp)
 
@@ -404,6 +408,7 @@ func TestSetTagSubscriptionsPerTagBatchAtomicAndRollback(t *testing.T) {
 // batch-replacing (including clearing) multiple capability tags across multiple
 // subscriptions in a single atomic write.
 func TestBatchUpdateSubscriptionsTagsAddRemoveReplaceAndRollback(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	m := openRuleTestManager(t, tmp)
 
@@ -719,6 +724,7 @@ func TestV1ToV4MigrationsPreserveAllCapabilitiesAndBackupV4(t *testing.T) {
 }
 
 func TestTrackingPresetsRoundTripAndMatching(t *testing.T) {
+	t.Parallel()
 	presets := AllTrackingPresets()
 	wantOrder := []string{PresetFullArchive, PresetFollowCache, PresetCheckOnly, PresetManual}
 	if len(presets) != len(wantOrder) {
@@ -800,6 +806,7 @@ func TestTrackingPresetsRoundTripAndMatching(t *testing.T) {
 }
 
 func TestPerSubscriptionSchedulerIgnoresLegacyGlobalEnabledAndWakes(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {

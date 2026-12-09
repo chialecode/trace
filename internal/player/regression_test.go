@@ -17,6 +17,7 @@ import (
 )
 
 func TestNV12AndBGRAOddDimensionsAndSmallStrideDoNotPanic(t *testing.T) {
+	t.Parallel()
 	// Odd width/height NV12 with stride == width (previously panicked on uvRow[uvIdx+1]
 	// for x = width-1 on the last UV row).
 	for _, tc := range []struct {
@@ -63,6 +64,7 @@ func TestNV12AndBGRAOddDimensionsAndSmallStrideDoNotPanic(t *testing.T) {
 }
 
 func TestSubtitleOverlappingCuesNaNAndWebVTTFormatting(t *testing.T) {
+	t.Parallel()
 	// Overlapping cues where EndSec is non-monotonic: [0, 10], [1, 2], [5, 8].
 	raw := "\uFEFFWEBVTT\r\n   \r\n" +
 		"00:00:00.000 --> 00:00:10.000\r\nLong cue\r\n\t \r\n" +
@@ -106,6 +108,7 @@ func TestSubtitleOverlappingCuesNaNAndWebVTTFormatting(t *testing.T) {
 }
 
 func TestDanmakuRejectsNaNInfNegAndMode78AndScalesFontSize(t *testing.T) {
+	t.Parallel()
 	xmlData := `<i>
 		<d p="NaN,1,25,16777215,0,0,0,1">bad-nan</d>
 		<d p="Inf,1,25,16777215,0,0,0,2">bad-inf</d>
@@ -188,6 +191,7 @@ func (d *cachedFrameDecoder) DecodeVideoFrameAt(pos time.Duration, dst *image.RG
 }
 
 func TestShortSeekCachedFrameAndEOFReleaseHoldImmediately(t *testing.T) {
+	// Kept serial: asserts strict <=500ms wall-clock unblock latency.
 	dec := &cachedFrameDecoder{SynthDecoder: NewSynthDecoder(64, 36, 30*time.Second, 30)}
 	sink := NewNullAudioSink()
 	c := NewController(Options{AudioSink: sink})
@@ -236,6 +240,7 @@ func TestShortSeekCachedFrameAndEOFReleaseHoldImmediately(t *testing.T) {
 }
 
 func TestControllerCloseSuppressesLateFrameNotify(t *testing.T) {
+	t.Parallel()
 	inDecode := make(chan struct{})
 	releaseDecode := make(chan struct{})
 	var notifyAfterClose atomic.Int32
@@ -282,6 +287,7 @@ func makeRawMP4Box(boxType string, payload []byte) []byte {
 }
 
 func TestLiveFMP4SourceEmsgOrphanMoofAndSubscribeClosed(t *testing.T) {
+	t.Parallel()
 	initSeg, frags := buildSyntheticGrowingFMP4Parts(t, true, 0, 0, 2)
 	emsg := makeRawMP4Box("emsg", []byte{0, 0, 0, 0, 't', 'e', 's', 't'})
 	orphanMoof := makeRawMP4Box("moof", []byte{0, 0, 0, 8, 'm', 'f', 'h', 'd'})

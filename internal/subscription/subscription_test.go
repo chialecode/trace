@@ -20,6 +20,7 @@ import (
 
 // Multi-account subscription CRUD, global <site>:<uid> uniqueness, Link conflict, atomic Move, <= 20 accounts cap, and subscriptions.json.bak recovery.
 func TestSubscriptionCRUDLinkMoveAndBackupRecovery(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {
@@ -104,6 +105,7 @@ func TestSubscriptionCRUDLinkMoveAndBackupRecovery(t *testing.T) {
 
 // Subscription CRUD and idempotent followings import.
 func TestSubscriptionCRUDAndIdempotentImport(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {
@@ -154,6 +156,7 @@ func TestSubscriptionCRUDAndIdempotentImport(t *testing.T) {
 // Baseline watermark (page 1 marked seen, 0 auto-cache tasks), 3-page pagination with pinned ignore and gap note,
 // MarkSeen / MarkAllSeen / Unseen, 3 consecutive network errors stop, and risk_control batch stop.
 func TestIncrementalCheckBaselineFailureIsolationAndRiskStop(t *testing.T) {
+	t.Parallel()
 	var step atomic.Int32
 	var triggerRisk atomic.Bool
 
@@ -263,6 +266,7 @@ func TestIncrementalCheckBaselineFailureIsolationAndRiskStop(t *testing.T) {
 
 // 3-page dynamic pagination, pinned item ignore, gap note ("可能还有更早的更新没有拿到"), and 3 consecutive network errors stop.
 func TestBaselineAndIncrementalCheckThreePageAndMarkSeen(t *testing.T) {
+	t.Parallel()
 	var mode atomic.Int32 // 1 = baseline, 2 = 3 pages without hitting baseline (gap), 3 = network failures
 
 	client := &fakeBiliClient{
@@ -376,6 +380,7 @@ func TestBaselineAndIncrementalCheckThreePageAndMarkSeen(t *testing.T) {
 
 // Scheduled check 30-account cap, exponential backoff (interval * 2^n up to 24h) in updates.db, 200/hr token bucket, and 20-task auto-cache cap + backlog.
 func TestScheduledCheckBackoffQuotaAndAutoCache(t *testing.T) {
+	t.Parallel()
 	var failRisk atomic.Bool
 
 	client := &fakeBiliClient{
@@ -522,6 +527,7 @@ func TestScheduledCheckBackoffQuotaAndAutoCache(t *testing.T) {
 
 // Schedule calculation for interval, daily, weekly, and manual modes.
 func TestNextRunTimeModes(t *testing.T) {
+	t.Parallel()
 	loc := time.FixedZone("CST", 8*3600)
 	// Wednesday 2026-11-04 09:00:00 CST (ISO weekday = 3)
 	now := time.Date(2026, 11, 4, 9, 0, 0, 0, loc)

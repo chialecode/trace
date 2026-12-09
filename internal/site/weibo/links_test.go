@@ -6,6 +6,7 @@ import (
 )
 
 func TestNormalizeWeiboJumpURL(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		in   string
@@ -158,6 +159,7 @@ func TestNormalizeWeiboJumpURL(t *testing.T) {
 }
 
 func TestExtractWeiboTextAndLinksRichAnchorsAndDuplicateLabels(t *testing.T) {
+	t.Parallel()
 	rawHTML := `发布归档记录 <a href="//s.weibo.com/weibo?q=%23%E7%B3%BB%E7%BB%9F%E5%B7%A5%E7%A8%8B%23" target="_blank">#系统工程#</a> ` +
 		`<a data-url="http://t.cn/A6SUPER1" href="http://weibo.com/p/100808synth01"><span class="surl-text">摄影超话</span></a> ` +
 		`一文：<a data-url="http://t.cn/A6DOC1" href="https://weibo.cn/sinaurl?u=https%3A%2F%2Fexample.com%2Ffirst"><span class="url-icon"><img src="https://h5.sinaimg.cn/icon.png"></span><span class="surl-text">网页链接</span></a> ` +
@@ -200,6 +202,7 @@ func TestExtractWeiboTextAndLinksRichAnchorsAndDuplicateLabels(t *testing.T) {
 }
 
 func TestExtractWeiboTextAndLinksSuperTopicOriURLOnly(t *testing.T) {
+	t.Parallel()
 	const (
 		cid    = "100808c9a1f5c18abbfc31cecd32f45a14ddc1"
 		oriURL = "sinaweibo://pageinfo?containerid=" + cid + "&extparam=%E5%90%88%E6%88%90%23tabbar_follow%3D5012"

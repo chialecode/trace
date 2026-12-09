@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -882,5 +884,86 @@ func TestParseGitNameStatusAndCleanGitEnv(t *testing.T) {
 	cleaned := cleanGitEnv([]string{"PATH=/bin", "GIT_DIR=/tmp/.git", "git_work_tree=/tmp", "TRACE_QUIET=1"})
 	if strings.Join(cleaned, ",") != "PATH=/bin,TRACE_QUIET=1" {
 		t.Fatalf("cleanGitEnv = %v", cleaned)
+	}
+}
+
+func TestRunStepsParallelDeterministicOrderAndErrorReporting(t *testing.T) {
+	t.Parallel()
+	secondDone := make(chan struct{})
+	steps := []checkStep{
+		{
+			name: "step-a",
+			fn: func() (string, error) {
+				<-secondDone // force step-b to finish strictly before step-a
+				return "out-a\n", nil
+			},
+		},
+		{
+			name: "step-b",
+			fn: func() (string, error) {
+				defer close(secondDone)
+				return "out-b\n", errors.New("boom-b")
+			},
+		},
+		{
+			name: "step-c",
+			fn: func() (string, error) {
+				return "out-c", errors.New("boom-c")
+			},
+		},
+	}
+	var outBuf, errBuf bytes.Buffer
+	err := runStepsParallel(steps, 3, &outBuf, &errBuf)
+	if err == nil || !strings.Contains(err.Error(), "step-b") || !strings.Contains(err.Error(), "boom-b") {
+		t.Fatalf("runStepsParallel err = %v, want first failing step step-b", err)
+	}
+	outStr := outBuf.String()
+	idxA := strings.Index(outStr, "out-a\nOK  [check] step-a")
+	idxB := strings.Index(outStr, "out-b\n")
+	idxC := strings.Index(outStr, "out-c\n")
+	if idxA < 0 || idxB < 0 || idxC < 0 || !(idxA < idxB && idxB < idxC) {
+		t.Fatalf("stdout not deterministically ordered (a=%d b=%d c=%d):\n%s", idxA, idxB, idxC, outStr)
+	}
+	errStr := errBuf.String()
+	failB := strings.Index(errStr, "FAIL [check] step-b")
+	failC := strings.Index(errStr, "FAIL [check] step-c")
+	if failB < 0 || failC < 0 || !(failB < failC) {
+		t.Fatalf("stderr failures not deterministically ordered (b=%d c=%d):\n%s", failB, failC, errStr)
+	}
+}
+
+func TestRunServerBuildTasksParallelAndDeterministicError(t *testing.T) {
+	t.Parallel()
+	enteredBoth := make(chan struct{}, 2)
+	release := make(chan struct{})
+	tasks := []serverBuildTask{
+		{
+			label: "linux/amd64",
+			fn: func() error {
+				enteredBoth <- struct{}{}
+				<-release
+				return errors.New("amd64 fail")
+			},
+		},
+		{
+			label: "linux/arm64",
+			fn: func() error {
+				enteredBoth <- struct{}{}
+				<-release
+				return errors.New("arm64 fail")
+			},
+		},
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- runServerBuildTasks(tasks)
+	}()
+	// Receiving both tokens before closing release proves concurrent execution.
+	<-enteredBoth
+	<-enteredBoth
+	close(release)
+	err := <-done
+	if err == nil || !strings.Contains(err.Error(), "linux/amd64") || !strings.Contains(err.Error(), "amd64 fail") {
+		t.Fatalf("runServerBuildTasks err = %v, want deterministic first error linux/amd64", err)
 	}
 }

@@ -366,6 +366,7 @@ func assertNoXSecretLeaks(t *testing.T, root string, sentinels []string, namedPa
 // 4 sites (bilibili, douyin, weibo, x) in /api/v1/status, supports DELETE /api/v1/credentials/x,
 // and never leaks X cookie, CSRF, Bearer, or remote token sentinels.
 func TestRemoteXCredentialPushTwoStepVerifyRejectDeleteAndFourSiteStatus(t *testing.T) {
+	t.Parallel()
 	dataDir, res := initServer(t)
 	cfg, err := LoadConfig(dataDir)
 	if err != nil {
@@ -551,6 +552,7 @@ func TestRemoteXCredentialPushTwoStepVerifyRejectDeleteAndFourSiteStatus(t *test
 // expired X auth stops all subsequent X requests without affecting bilibili/douyin/weibo,
 // and zero X secrets leak into status, logs, or disk files.
 func TestRemoteXSubscriptionSyncWatermarksScheduledCheckAutoCacheNoFullCacheAndExpiredIsolation(t *testing.T) {
+	t.Parallel()
 	dataDir, _ := initServer(t)
 	cfg, err := LoadConfig(dataDir)
 	if err != nil {
@@ -791,6 +793,7 @@ func TestRemoteXSubscriptionSyncWatermarksScheduledCheckAutoCacheNoFullCacheAndE
 // PushCredentialToRemote("x") after user confirmation succeeds, subscription sync includes X,
 // ClearRemoteCredential("x") leaves local desktop X login intact, and zero secrets leak.
 func TestDesktopToRemoteXNoAutoPushAndExplicitManualPush(t *testing.T) {
+	t.Parallel()
 	dataDir, res := initServer(t)
 	cfg, err := LoadConfig(dataDir)
 	if err != nil {

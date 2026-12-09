@@ -87,6 +87,7 @@ func awemeNodes(t *testing.T, prefix string, n int) string {
 }
 
 func TestPOSTSignFormBodyFeedsABogusAndGETUnchanged(t *testing.T) {
+	t.Parallel()
 	signer := sign.NewSigner(sign.Options{Now: func() time.Time { return time.UnixMilli(1763000000000) }})
 	base := sign.SignInput{
 		Endpoint:    pathListCollection,
@@ -169,6 +170,7 @@ func TestPOSTSignFormBodyFeedsABogusAndGETUnchanged(t *testing.T) {
 }
 
 func TestFollowingsMaxTimeCursorAndStall(t *testing.T) {
+	t.Parallel()
 	client, seen := accountFixtureClient(t, func(r capturedReq) (int, string) {
 		switch r.query.Get("max_time") {
 		case "":
@@ -212,6 +214,7 @@ func TestFollowingsMaxTimeCursorAndStall(t *testing.T) {
 }
 
 func TestFollowingsEmptyShellAndErrorPaths(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	status := 200
 	body := `{"status_code":0,"followings":[],"has_more":0,"min_time":0,"total":0}`
@@ -264,6 +267,7 @@ func TestFollowingsEmptyShellAndErrorPaths(t *testing.T) {
 }
 
 func TestFavoritesShellVersusEmpty(t *testing.T) {
+	t.Parallel()
 	var body string
 	var status = 200
 	client, seen := accountFixtureClient(t, func(r capturedReq) (int, string) { return status, body })
@@ -331,6 +335,7 @@ func TestFavoritesShellVersusEmpty(t *testing.T) {
 }
 
 func TestFavoritesSessionFallbackMSTokenCookieSyncAndExtendedCookies(t *testing.T) {
+	t.Parallel()
 	store := openTestDouyinCredStore(t, false)
 	if _, err := store.SaveDouyinManual(strings.Join([]string{
 		"sessionid=SYNTH_SESS_NO_MS_01",
@@ -444,6 +449,7 @@ func TestFavoritesSessionFallbackMSTokenCookieSyncAndExtendedCookies(t *testing.
 }
 
 func TestFavoritesCursorFieldsAndDedup(t *testing.T) {
+	t.Parallel()
 	client, _ := accountFixtureClient(t, func(r capturedReq) (int, string) {
 		if r.query.Get("max_cursor") == "0" {
 			nodes := awemeNodes(t, "7200000000000000", 3)
@@ -474,6 +480,7 @@ func TestFavoritesCursorFieldsAndDedup(t *testing.T) {
 }
 
 func TestCollectFolderListAndWorks(t *testing.T) {
+	t.Parallel()
 	client, seen := accountFixtureClient(t, func(r capturedReq) (int, string) {
 		switch r.path {
 		case pathCollectsList:
@@ -512,6 +519,7 @@ func TestCollectFolderListAndWorks(t *testing.T) {
 }
 
 func TestAccountListsRequireLogin(t *testing.T) {
+	t.Parallel()
 	client := NewClient(ClientOptions{
 		CredStore:   openTestDouyinCredStore(t, false),
 		MinInterval: -1,
@@ -536,6 +544,7 @@ func TestAccountListsRequireLogin(t *testing.T) {
 }
 
 func TestWatchHistoryPaginationAwemeDateEmptyAndErrors(t *testing.T) {
+	t.Parallel()
 	client, seen := accountFixtureClient(t, func(r capturedReq) (int, string) {
 		if r.path != pathHistoryRead {
 			return 404, `{}`
@@ -623,6 +632,7 @@ func TestWatchHistoryPaginationAwemeDateEmptyAndErrors(t *testing.T) {
 }
 
 func TestTicketGuardHandshakeSigningAndLogoutRotation(t *testing.T) {
+	t.Parallel()
 	store := openTestDouyinCredStore(t, false)
 	const fixedTS = int64(1763000000)
 	const srvTicket = "hash.SYNTH_ISSUED_TICKET_074"
@@ -765,6 +775,7 @@ func TestTicketGuardHandshakeSigningAndLogoutRotation(t *testing.T) {
 }
 
 func TestSyncedWebIDFromLoginWarmupTTWIDBindingAndOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("isValidServerWebID_boundaries", func(t *testing.T) {
@@ -1537,6 +1548,7 @@ func TestSyncedWebIDFromLoginWarmupTTWIDBindingAndOrder(t *testing.T) {
 }
 
 func TestBDTuringParametersAndVerifyDetectionWithoutLeaks(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const (
 		secretDetail = "SYNTH_SECRET_DETAIL_TOKEN_99"
@@ -1679,6 +1691,7 @@ func TestBDTuringParametersAndVerifyDetectionWithoutLeaks(t *testing.T) {
 }
 
 func TestParseAccountWorksItemFaultToleranceAndLastPageNullList(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("skips_single_broken_malformed_and_deleted_items_without_failing_page", func(t *testing.T) {

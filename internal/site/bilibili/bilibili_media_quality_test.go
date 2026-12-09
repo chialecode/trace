@@ -10,6 +10,7 @@ import (
 )
 
 func TestNormalizeImageURLStripsProcessingSuffixesOnlyOnImages(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in     string
 		want   string
@@ -52,6 +53,7 @@ func TestNormalizeImageURLStripsProcessingSuffixesOnlyOnImages(t *testing.T) {
 }
 
 func TestDynamicParsingRichTextPicsUGCSeasonAndCardCovers(t *testing.T) {
+	t.Parallel()
 	// 1. Opus dynamic with @-suffixed pics + desc.rich_text_nodes[].pics[] + live_url intact.
 	var rawRich rawDynamicEntry
 	if err := json.Unmarshal([]byte(`{
@@ -298,6 +300,7 @@ func TestDynamicParsingRichTextPicsUGCSeasonAndCardCovers(t *testing.T) {
 }
 
 func TestLiveRoomPlayInfoQnFirstAcceptQnFollowUpHDRTypeAndFallbackNames(t *testing.T) {
+	t.Parallel()
 	// Verify fallback names for high live qn tiers.
 	for qn, want := range map[int]string{
 		30000: "杜比",
@@ -453,6 +456,7 @@ func TestLiveRoomPlayInfoQnFirstAcceptQnFollowUpHDRTypeAndFallbackNames(t *testi
 }
 
 func TestPlayURLTargetQnCapsFutureQnDowngradeFlagAndMultiTrackDolby(t *testing.T) {
+	t.Parallel()
 	// 1. Unified TargetQnForSetting mapping & monotonic future QualityRank (> 127).
 	for in, want := range map[string]int{
 		"best":  127,
@@ -558,6 +562,7 @@ func TestPlayURLTargetQnCapsFutureQnDowngradeFlagAndMultiTrackDolby(t *testing.T
 }
 
 func TestLiveRoomPlayInfoFollowUpPropagatesStopErrors(t *testing.T) {
+	t.Parallel()
 	initialPayload := map[string]any{
 		"code": 0,
 		"data": map[string]any{
@@ -638,6 +643,7 @@ func TestLiveRoomPlayInfoFollowUpPropagatesStopErrors(t *testing.T) {
 }
 
 func TestPlayURLDurlFallbackComputesDowngradedAgainstAcceptQuality(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name           string
 		rawQuality     int
@@ -744,6 +750,7 @@ func TestPlayURLDurlFallbackComputesDowngradedAgainstAcceptQuality(t *testing.T)
 }
 
 func TestEffectiveAudioFloorRespectsPreferenceToggleAndProtectsDegradation(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		localID int

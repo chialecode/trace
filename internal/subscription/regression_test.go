@@ -29,6 +29,7 @@ func regressionSubscriptions(t *testing.T) *Manager {
 }
 
 func TestSubscriptionFileFailureRestoresOnlyChangedRows(t *testing.T) {
+	t.Parallel()
 	mgr := regressionSubscriptions(t)
 	first, err := mgr.Create("first", "", []AccountRef{{Site: "bilibili", UID: "1001"}}, SubRules{})
 	if err != nil {
@@ -53,6 +54,7 @@ func TestSubscriptionFileFailureRestoresOnlyChangedRows(t *testing.T) {
 }
 
 func TestMoveSQLFailurePreservesBothSubscriptions(t *testing.T) {
+	t.Parallel()
 	mgr := regressionSubscriptions(t)
 	first, err := mgr.Create("first", "", []AccountRef{{Site: "bilibili", UID: "1001"}}, SubRules{})
 	if err != nil {
@@ -78,6 +80,7 @@ func TestMoveSQLFailurePreservesBothSubscriptions(t *testing.T) {
 }
 
 func TestSubscriptionUpdatePaginationFiltersBeforeLimit(t *testing.T) {
+	t.Parallel()
 	mgr := regressionSubscriptions(t)
 	selected, err := mgr.Create("selected", "", []AccountRef{{Site: "bilibili", UID: "1001"}}, SubRules{})
 	if err != nil {
@@ -111,6 +114,7 @@ func TestSubscriptionUpdatePaginationFiltersBeforeLimit(t *testing.T) {
 }
 
 func TestSubscriptionReloadFailureDoesNotEmptyExistingView(t *testing.T) {
+	t.Parallel()
 	mgr := regressionSubscriptions(t)
 	if _, err := mgr.Create("first", "", []AccountRef{{Site: "bilibili", UID: "1001"}}, SubRules{}); err != nil {
 		t.Fatal(err)
@@ -134,6 +138,7 @@ func TestSubscriptionReloadFailureDoesNotEmptyExistingView(t *testing.T) {
 }
 
 func TestNewlyLinkedAccountGetsIndependentBaseline(t *testing.T) {
+	t.Parallel()
 	client := &fakeBiliClient{
 		authed:         true,
 		allowLocalhost: true,
@@ -189,6 +194,7 @@ func TestNewlyLinkedAccountGetsIndependentBaseline(t *testing.T) {
 }
 
 func TestCanonicalUIDCannotBelongToTwoSubscriptions(t *testing.T) {
+	t.Parallel()
 	mgr := regressionSubscriptions(t)
 	if _, err := mgr.Create("first", "", []AccountRef{{Site: "bilibili", UID: "1001"}}, SubRules{}); err != nil {
 		t.Fatal(err)
@@ -199,6 +205,7 @@ func TestCanonicalUIDCannotBelongToTwoSubscriptions(t *testing.T) {
 }
 
 func TestLegacyBaselineSnapshotsStayOutOfUpdatesWithoutDeletingRows(t *testing.T) {
+	t.Parallel()
 	mgr := regressionSubscriptions(t)
 	sub, err := mgr.Create("person", "", []AccountRef{{Site: "bilibili", UID: "1001"}}, SubRules{})
 	if err != nil {
@@ -244,6 +251,7 @@ func TestLegacyBaselineSnapshotsStayOutOfUpdatesWithoutDeletingRows(t *testing.T
 }
 
 func TestSubscriptionListReportsUpdateIndexFailure(t *testing.T) {
+	t.Parallel()
 	mgr := regressionSubscriptions(t)
 	if _, err := mgr.Create("person", "", []AccountRef{{Site: "bilibili", UID: "1001"}}, SubRules{}); err != nil {
 		t.Fatal(err)
@@ -257,6 +265,7 @@ func TestSubscriptionListReportsUpdateIndexFailure(t *testing.T) {
 }
 
 func TestBaselineMigrationFailureRollsBackSchemaAndRecords(t *testing.T) {
+	t.Parallel()
 	mgr := regressionSubscriptions(t)
 	if _, err := mgr.updatesDB.Exec(`ALTER TABLE update_item DROP COLUMN baseline_snapshot;
 		INSERT INTO account_state (site, uid, baseline_at) VALUES ('bilibili', '1', '2026-11-01T12:00:03Z');

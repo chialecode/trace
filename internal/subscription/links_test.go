@@ -14,6 +14,7 @@ import (
 )
 
 func TestCustomLinkValidationAndDerivedLabels(t *testing.T) {
+	t.Parallel()
 	// 1. Strict HTTP/HTTPS validation and scheme/credential/secret rejection.
 	validCases := []struct {
 		raw       CustomLink
@@ -117,6 +118,7 @@ func TestCustomLinkValidationAndDerivedLabels(t *testing.T) {
 // across SQLite raw_json, disk reloads, legacy Upsert, Snapshot/ParseSnapshot/Hash,
 // ReplaceFromSnapshot (remote sync), and ApplyImport (including MergeExisting).
 func TestSubscriptionCustomLinksPersistenceSnapshotImportAndRollback(t *testing.T) {
+	t.Parallel()
 	if SubscriptionsSchemaVersion != 5 {
 		t.Fatalf("SubscriptionsSchemaVersion = %d, want 5", SubscriptionsSchemaVersion)
 	}

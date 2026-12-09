@@ -129,8 +129,13 @@ func TestDownloadManualProbeBypassAndBatchCap(t *testing.T) {
 		})
 	}
 	mgr.RegisterSitePlanner(wbPlanner)
+	backoffChecked := make(chan struct{}, 16)
 	mgr.SetSiteBackoffChecker(func(sid site.ID) (bool, time.Time) {
 		if sid == site.Weibo && wbBackoff.Load() {
+			select {
+			case backoffChecked <- struct{}{}:
+			default:
+			}
 			return true, time.Now().UTC().Add(15 * time.Minute)
 		}
 		return false, time.Time{}
@@ -138,6 +143,7 @@ func TestDownloadManualProbeBypassAndBatchCap(t *testing.T) {
 
 	var probeMu sync.Mutex
 	var probeResults []error
+	probeCh := make(chan error, 8)
 	mgr.SetManualProbeResultHandler(func(sid site.ID, probeErr error) {
 		probeMu.Lock()
 		probeResults = append(probeResults, probeErr)
@@ -145,6 +151,10 @@ func TestDownloadManualProbeBypassAndBatchCap(t *testing.T) {
 		if sid == site.Weibo && probeErr == nil {
 			wbBackoff.Store(false)
 			mgr.Wake()
+		}
+		select {
+		case probeCh <- probeErr:
+		default:
 		}
 	})
 
@@ -157,7 +167,12 @@ func TestDownloadManualProbeBypassAndBatchCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(150 * time.Millisecond)
+	select {
+	case <-backoffChecked:
+	case <-time.After(3 * time.Second):
+		t.Fatal("scheduler never consulted site backoff checker for queued tasks")
+	}
+	time.Sleep(25 * time.Millisecond)
 	if cdnHits.Load() != 0 {
 		t.Fatalf("backed-off queue tasks must not execute automatically: cdnHits=%d", cdnHits.Load())
 	}
@@ -176,17 +191,16 @@ func TestDownloadManualProbeBypassAndBatchCap(t *testing.T) {
 		t.Fatalf("RetryActionable should re-queue both paused tasks, got %+v", res)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		probeMu.Lock()
-		n := len(probeResults)
-		probeMu.Unlock()
-		if n >= 1 {
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
+	select {
+	case <-probeCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for failed risk_control probe result")
 	}
-	time.Sleep(150 * time.Millisecond)
+	select {
+	case extra := <-probeCh:
+		t.Fatalf("unexpected second concurrent probe result during backoff: %v", extra)
+	case <-time.After(35 * time.Millisecond):
+	}
 	probeMu.Lock()
 	if len(probeResults) != 1 || !site.IsKind(probeResults[0], site.ErrKindRiskControl) {
 		probeMu.Unlock()
@@ -306,6 +320,7 @@ func TestManualTasksDuringBackoffRespectSingleProbeCapAndNotifyFailure(t *testin
 
 	var probeMu sync.Mutex
 	var probeResults []error
+	probeCh := make(chan error, 8)
 	mgr.SetManualProbeResultHandler(func(sid site.ID, probeErr error) {
 		if sid != site.Weibo {
 			return
@@ -313,6 +328,10 @@ func TestManualTasksDuringBackoffRespectSingleProbeCapAndNotifyFailure(t *testin
 		probeMu.Lock()
 		probeResults = append(probeResults, probeErr)
 		probeMu.Unlock()
+		select {
+		case probeCh <- probeErr:
+		default:
+		}
 	})
 
 	// 1. Enqueue TWO manual tasks with prebuilt plans while Weibo is in backoff (MaxConcurrentTasks=2):
@@ -332,7 +351,11 @@ func TestManualTasksDuringBackoffRespectSingleProbeCapAndNotifyFailure(t *testin
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for first manual probe to start")
 	}
-	time.Sleep(150 * time.Millisecond)
+	select {
+	case <-startedCh:
+		t.Fatal("expected at most 1 concurrent manual probe during backoff, but a second started")
+	case <-time.After(40 * time.Millisecond):
+	}
 	if maxInFlight.Load() != 1 {
 		t.Fatalf("expected at most 1 concurrent manual probe during backoff, maxInFlight=%d", maxInFlight.Load())
 	}
@@ -356,20 +379,26 @@ func TestManualTasksDuringBackoffRespectSingleProbeCapAndNotifyFailure(t *testin
 	probeMu.Lock()
 	probeResults = nil
 	probeMu.Unlock()
+	for draining := true; draining; {
+		select {
+		case <-probeCh:
+		default:
+			draining = false
+		}
+	}
 	if _, err := mgr.RetryActionable(map[string]bool{"weibo": true}); err != nil {
 		t.Fatalf("RetryActionable(manual): %v", err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		probeMu.Lock()
-		n := len(probeResults)
-		probeMu.Unlock()
-		if n >= 1 {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
+	select {
+	case <-probeCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for RetryActionable manual probe result")
 	}
-	time.Sleep(150 * time.Millisecond)
+	select {
+	case extra := <-probeCh:
+		t.Fatalf("RetryActionable on 2 manual tasks during backoff fired unexpected extra probe: %v", extra)
+	case <-time.After(40 * time.Millisecond):
+	}
 	if got := wbPlanner.callCount("5000000000000951") + wbPlanner.callCount("5000000000000952") - callsBefore; got != 1 {
 		t.Fatalf("RetryActionable on 2 manual tasks during backoff ran %d probes, want strictly 1", got)
 	}

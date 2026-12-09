@@ -62,6 +62,7 @@ func initServer(t *testing.T) (dataDir string, res InitResult) {
 // prints a code that decodes to the same connection; token rotation makes
 // the old token fail at once.
 func TestInitPrivateFilesCodeAndTokenRotation(t *testing.T) {
+	t.Parallel()
 	dataDir, res := initServer(t)
 	conn, err := remote.DecodeCode(res.Code)
 	if err != nil {
@@ -203,6 +204,7 @@ func (h *apiHarness) do(method, path, token, protocol string, body []byte) (int,
 // address for ten minutes (even with the right token); oversized bodies
 // are 413; a different protocol is 409 with both versions.
 func TestAPIAuthFailureLimitBodyLimitAndProtocol(t *testing.T) {
+	t.Parallel()
 	svc := &fakeService{}
 	h := newAPIHarness(t, svc, nil)
 	p := remote.ProtocolVersion
@@ -251,6 +253,7 @@ func TestAPIAuthFailureLimitBodyLimitAndProtocol(t *testing.T) {
 // before any request reaches the handler; the right fingerprint works and
 // a version difference names both versions.
 func TestClientPinsCertificateBeforeAnyRequest(t *testing.T) {
+	t.Parallel()
 	dataDir, res := initServer(t)
 	_, other := initServer(t)
 	cfg, _ := LoadConfig(dataDir)
@@ -355,6 +358,7 @@ func remoteBackend(t *testing.T, dataDir string, bili *fakeBili) *service.Backen
 // stored one; a rejected push keeps the old login and returns the site's
 // reason; a pushed login that expires shows as 需要重新同步.
 func TestCredentialPushVerifiesBeforeSaving(t *testing.T) {
+	t.Parallel()
 	dataDir, res := initServer(t)
 	bili := newFakeBili(t)
 	b := remoteBackend(t, dataDir, bili)
@@ -426,6 +430,7 @@ func TestCredentialPushVerifiesBeforeSaving(t *testing.T) {
 // fake rclone, stop on cancel. The token and the Cookie appear in no log,
 // status or file.
 func TestRunEndToEndWithoutLeakingSecrets(t *testing.T) {
+	t.Parallel()
 	dataDir, res := initServer(t)
 	cfg, _ := LoadConfig(dataDir)
 	root := filepath.Dir(dataDir)
@@ -517,7 +522,7 @@ func TestRunEndToEndWithoutLeakingSecrets(t *testing.T) {
 		if (gone && st.Upload.TodayFiles > 0) || time.Now().After(deadline) {
 			break
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(20 * time.Millisecond)
 	}
 	if st.Upload.Mode != remote.UploadRclone || st.Upload.TodayFiles == 0 {
 		t.Fatalf("upload status = %+v, want the item uploaded", st.Upload)
@@ -589,6 +594,7 @@ func (s *syncBuffer) String() string {
 }
 
 func TestRateLimiterPrunesAndCapsTrackedIPs(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
 	s := New(Options{Service: &fakeService{}, Now: func() time.Time { return now }})
 	for i := 0; i < maxTrackedIPs+50; i++ {
@@ -612,6 +618,7 @@ func TestRateLimiterPrunesAndCapsTrackedIPs(t *testing.T) {
 }
 
 func TestDiskErrorFailsClosedInStatusAndCacheGate(t *testing.T) {
+	t.Parallel()
 	failDisk := func() (uint64, uint64, error) { return 0, 0, os.ErrNotExist }
 	s := New(Options{Service: &fakeService{}, Disk: failDisk})
 	st := s.Status()
@@ -624,6 +631,7 @@ func TestDiskErrorFailsClosedInStatusAndCacheGate(t *testing.T) {
 }
 
 func TestInitValidatesBeforeCreatingDirs(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	dataDir := filepath.Join(root, "data")
 	exportDir := filepath.Join(root, "export")

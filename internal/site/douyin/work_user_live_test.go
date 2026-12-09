@@ -34,6 +34,7 @@ func mustReadFixture(t *testing.T, name string) string {
 //   - statistics.play_count never exposed as 0
 //   - paid / encrypted marked uncacheable & rejected by PlanDownload; filter_detail vs empty aweme_detail classified accurately
 func TestMixedNoteAndVODWorkDetail(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	mixedNoteJSON := mustReadFixture(t, "aweme_detail_mixed_note.json")
 	videoJSON := mustReadFixture(t, "aweme_detail_video.json")
@@ -312,6 +313,7 @@ func TestMixedNoteAndVODWorkDetail(t *testing.T) {
 //   - aweme/post is_top==1 old pinned post preservation, cross-page SeenIDs dedup, cursor-stall guard
 //   - all 6 rows of douyin.md §9.2 empty-shell truth table
 func TestUserProfileAndAwemePostTruthTable(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const targetSecUID = "MS4wLjABAAAA_SYNTH_CREATOR_POSTS_01"
 
@@ -628,6 +630,7 @@ func TestUserProfileAndAwemePostTruthTable(t *testing.T) {
 //   - SelectLiveStream picks origin > uhd > hd > sd > ld, excludes only_audio=1, and returns clear Chinese errors
 //     for audio-only and HLS-only rooms
 func TestLiveResolutionFallbackCheckAliveAndFLVSelection(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	liveEnterJSON := mustReadFixture(t, "live_web_enter.json")
 	const anchorSecUID = "MS4wLjABAAAA_SYNTHETIC_ANCHOR_01"
@@ -988,6 +991,7 @@ func TestLiveResolutionFallbackCheckAliveAndFLVSelection(t *testing.T) {
 }
 
 func TestAmemvLiveEndpointsNeverLeakDouyinCookiesAndPersistWebID(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	binPath := filepath.Join(dir, credential.DouyinFileName)
@@ -1078,6 +1082,7 @@ func TestAmemvLiveEndpointsNeverLeakDouyinCookiesAndPersistWebID(t *testing.T) {
 }
 
 func TestAmemvLiveEndpointsRequireAuthWithZeroRequestsWhenLoggedOutOrExpired(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cases := []struct {
 		name    string

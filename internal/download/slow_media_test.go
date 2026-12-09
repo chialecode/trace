@@ -25,91 +25,93 @@ import (
 // A segment that trickles in far longer than the idle timeout must complete,
 // and a stall longer than the idle timeout must resume from the breakpoint.
 func TestSlowMediaUsesIdleTimeoutNotTotalTimeout(t *testing.T) {
-	const idle = 200 * time.Millisecond
-	payload := bytes.Repeat([]byte("trace-slow-media"), 4096) // 64 KiB
+	t.Parallel()
+	const idle = 100 * time.Millisecond
+	payload := bytes.Repeat([]byte("trace-slow-media"), 3200) // 50 KiB (25 x 2 KiB chunks)
 	sum := sha256.Sum256(payload)
 	want := hex.EncodeToString(sum[:])
 
-	var stallOnce atomic.Bool
-	var mu sync.Mutex
-	var ranges []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := 0
-		if spec := strings.TrimPrefix(r.Header.Get("Range"), "bytes="); spec != "" {
-			start, _ = strconv.Atoi(strings.SplitN(spec, "-", 2)[0])
-		}
-		mu.Lock()
-		ranges = append(ranges, r.Header.Get("Range"))
-		mu.Unlock()
-		body := payload[start:]
-		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(payload)-1, len(payload)))
-		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
-		w.WriteHeader(http.StatusPartialContent)
-		flusher := w.(http.Flusher)
-		for off := 0; off < len(body); off += 2048 {
-			end := min(off+2048, len(body))
-			if _, err := w.Write(body[off:end]); err != nil {
-				return
-			}
-			flusher.Flush()
-			if off >= 16*1024 && stallOnce.CompareAndSwap(true, false) {
-				// Stall until the client gives up; only its idle timeout can end this quickly.
-				select {
-				case <-r.Context().Done():
-				case <-time.After(10 * time.Second):
-				}
-				return
-			}
-			time.Sleep(idle / 4) // trickle: each read stays under the idle timeout
-		}
-	}))
-	t.Cleanup(srv.Close)
-
-	tmp := t.TempDir()
-	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	cacheDir := filepath.Join(tmp, "cache")
-	lib, err := library.Open(db, cacheDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	client := newTestDownloadHTTPClient(srv.URL, idle)
-	mgr, err := NewManager(db, lib, client, settings.Default(cacheDir).Download, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mgr.SetBackoffScale(time.Millisecond)
-	mgr.SetChunkSize(int64(len(payload))) // one segment for the whole file
-
 	for _, stall := range []bool{false, true} {
-		stallOnce.Store(stall)
-		mu.Lock()
-		ranges = nil
-		mu.Unlock()
-		dest := filepath.Join(tmp, fmt.Sprintf("slow-%v.bin", stall))
-		task := Task{TaskID: "slow"}
-		started := time.Now()
-		n, got, err := mgr.downloadFileWithRange(context.Background(), []string{srv.URL + "/media/slow.m4s"}, dest, &task)
-		if err != nil {
-			t.Fatalf("stall=%v: %v", stall, err)
-		}
-		if n != int64(len(payload)) || got != want {
-			t.Fatalf("stall=%v: size=%d sha=%s", stall, n, got)
-		}
-		if elapsed := time.Since(started); elapsed < 5*idle || elapsed > 5*time.Second {
-			t.Fatalf("stall=%v: elapsed %v outside the trickle/idle-timeout window", stall, elapsed)
-		}
-		mu.Lock()
-		seen := append([]string(nil), ranges...)
-		mu.Unlock()
-		if !stall && len(seen) != 1 {
-			t.Fatalf("trickling segment was retried: %v", seen)
-		}
-		if stall && (len(seen) < 2 || seen[1] == seen[0] || strings.HasPrefix(seen[1], "bytes=0-")) {
-			t.Fatalf("stall did not resume from the breakpoint: %v", seen)
-		}
+		stall := stall
+		t.Run(fmt.Sprintf("stall=%v", stall), func(t *testing.T) {
+			t.Parallel()
+			var stallOnce atomic.Bool
+			stallOnce.Store(stall)
+			var mu sync.Mutex
+			var ranges []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				start := 0
+				if spec := strings.TrimPrefix(r.Header.Get("Range"), "bytes="); spec != "" {
+					start, _ = strconv.Atoi(strings.SplitN(spec, "-", 2)[0])
+				}
+				mu.Lock()
+				ranges = append(ranges, r.Header.Get("Range"))
+				mu.Unlock()
+				body := payload[start:]
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(payload)-1, len(payload)))
+				w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+				w.WriteHeader(http.StatusPartialContent)
+				flusher := w.(http.Flusher)
+				for off := 0; off < len(body); off += 2048 {
+					end := min(off+2048, len(body))
+					if _, err := w.Write(body[off:end]); err != nil {
+						return
+					}
+					flusher.Flush()
+					if off >= 16*1024 && stallOnce.CompareAndSwap(true, false) {
+						// Stall until the client gives up; only its idle timeout can end this quickly.
+						select {
+						case <-r.Context().Done():
+						case <-time.After(10 * time.Second):
+						}
+						return
+					}
+					time.Sleep(idle / 4) // trickle: each read stays well under the idle timeout
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			tmp := t.TempDir()
+			db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Close() })
+			cacheDir := filepath.Join(tmp, "cache")
+			lib, err := library.Open(db, cacheDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := newTestDownloadHTTPClient(srv.URL, idle)
+			mgr, err := NewManager(db, lib, client, settings.Default(cacheDir).Download, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mgr.SetBackoffScale(time.Millisecond)
+			mgr.SetChunkSize(int64(len(payload))) // one segment for the whole file
+
+			dest := filepath.Join(tmp, fmt.Sprintf("slow-%v.bin", stall))
+			task := Task{TaskID: "slow"}
+			started := time.Now()
+			n, got, err := mgr.downloadFileWithRange(context.Background(), []string{srv.URL + "/media/slow.m4s"}, dest, &task)
+			if err != nil {
+				t.Fatalf("stall=%v: %v", stall, err)
+			}
+			if n != int64(len(payload)) || got != want {
+				t.Fatalf("stall=%v: size=%d sha=%s", stall, n, got)
+			}
+			if elapsed := time.Since(started); elapsed < 5*idle || elapsed > 5*time.Second {
+				t.Fatalf("stall=%v: elapsed %v outside the trickle/idle-timeout window", stall, elapsed)
+			}
+			mu.Lock()
+			seen := append([]string(nil), ranges...)
+			mu.Unlock()
+			if !stall && len(seen) != 1 {
+				t.Fatalf("trickling segment was retried: %v", seen)
+			}
+			if stall && (len(seen) < 2 || seen[1] == seen[0] || strings.HasPrefix(seen[1], "bytes=0-")) {
+				t.Fatalf("stall did not resume from the breakpoint: %v", seen)
+			}
+		})
 	}
 }

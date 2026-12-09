@@ -159,10 +159,28 @@ func runRealHiddenWindowHelper(outPath string) error {
 				<-closeDone
 			}
 
-			// CloseToTray already collects and trims; measure the settled state
-			// rather than the instant after a forced trim.
-			time.Sleep(2 * time.Second)
-			res.TraySnapshot = sh.Snapshot()
+			// CloseToTray already collects and trims; poll until the settled tray
+			// working set stabilizes (bounded at 2s) rather than sleeping unconditionally.
+			const maxSettledTrayBytes = 60 * 1024 * 1024
+			settleDeadline := time.Now().Add(2 * time.Second)
+			stableSamples := 0
+			time.Sleep(50 * time.Millisecond)
+			for {
+				snap := sh.Snapshot()
+				res.TraySnapshot = snap
+				if !snap.WindowOpen && snap.PrivateWorkingSetBytes > 0 && snap.PrivateWorkingSetBytes <= maxSettledTrayBytes {
+					stableSamples++
+					if stableSamples >= 2 {
+						break
+					}
+				} else {
+					stableSamples = 0
+				}
+				if !time.Now().Before(settleDeadline) {
+					break
+				}
+				time.Sleep(40 * time.Millisecond)
+			}
 
 			raw, _ := json.MarshalIndent(res, "", "  ")
 			_ = os.WriteFile(outPath, raw, 0o600)

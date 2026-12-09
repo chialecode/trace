@@ -95,6 +95,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 // The desktop connects with a code, keeps the token out of
 // settings.json, and maps each failure to its own message.
 func TestDesktopConnectAndErrorKinds(t *testing.T) {
+	t.Parallel()
 	p := newPair(t)
 	ctx := context.Background()
 	if _, err := p.desktop.RemoteStatus(ctx); err != service.ErrNoRemote {
@@ -162,6 +163,7 @@ func TestDesktopConnectAndErrorKinds(t *testing.T) {
 // push that cannot reach the remote is kept as "Cookie 待同步" and sent on
 // the next retry; a Cookie the remote rejects is not retried.
 func TestDesktopPushesCookieAfterLoginAndRetriesPending(t *testing.T) {
+	t.Parallel()
 	p := newPair(t)
 	ctx := context.Background()
 	if _, err := p.desktop.ConnectRemote(ctx, service.RemoteConnectInput{Code: p.code}); err != nil {
@@ -221,6 +223,7 @@ func TestDesktopPushesCookieAfterLoginAndRetriesPending(t *testing.T) {
 // equal; a rename makes them differ; a refreshed account name does not.
 // The remote replaces its subscriptions with the desktop's.
 func TestDesktopSyncStateFollowsSnapshotHash(t *testing.T) {
+	t.Parallel()
 	p := newPair(t)
 	ctx := context.Background()
 	if _, err := p.desktop.ConnectRemote(ctx, service.RemoteConnectInput{Code: p.code}); err != nil {

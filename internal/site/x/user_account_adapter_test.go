@@ -18,6 +18,7 @@ func makeTimelineTweet(id, uid, handle, replyTo, text string) string {
 }
 
 func TestUserProfileCoreAndLegacyPathsAndUnavailable(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_USER_01; ct0=SynthCT0User0001")
 
 	_, client := newSynthFrontendHarnessWithOpts(t, func(w http.ResponseWriter, r *http.Request) {
@@ -59,6 +60,7 @@ func TestUserProfileCoreAndLegacyPathsAndUnavailable(t *testing.T) {
 }
 
 func TestUserTweetsThreePathsPinnedPaginationStagnationFilteringAndVisibleLimit(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_TL_01; ct0=SynthCT0TL0001")
 	uid := "1000000000000000001"
 	otherUID := "1000000000000000088"
@@ -255,6 +257,7 @@ func TestUserTweetsThreePathsPinnedPaginationStagnationFilteringAndVisibleLimit(
 }
 
 func TestUserTweetsTruthTableEveryRow(t *testing.T) {
+	t.Parallel()
 	uid := "1000000000000000001"
 	emptyInstrs := `[{"type":"TimelineAddEntries","entries":[]}]`
 
@@ -385,6 +388,7 @@ func TestUserTweetsTruthTableEveryRow(t *testing.T) {
 }
 
 func TestAccountFollowingBookmarksLikesAndFeatureFlags(t *testing.T) {
+	t.Parallel()
 	// Verify default-off feature flags per x.md §15.1 #16.
 	if BookmarkFoldersEnabled || ListsEnabled {
 		t.Fatalf("BookmarkFoldersEnabled (%v) and ListsEnabled (%v) must default to false", BookmarkFoldersEnabled, ListsEnabled)
@@ -453,6 +457,7 @@ func TestAccountFollowingBookmarksLikesAndFeatureFlags(t *testing.T) {
 }
 
 func TestAdapterRegistryPlanDownloadAndSubscriptionSnapshotSanitization(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_ADAPT; ct0=SynthCT0Adapt0001")
 	uid := "1000000000000000001"
 	signedVideoSentinel := "SYNTH_VIDEO_SIG_999"

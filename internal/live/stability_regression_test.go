@@ -141,11 +141,16 @@ func TestNormalFinalizeExceedsShutdownTimeoutAndStopAbortsCleanly(t *testing.T) 
 			t.Fatalf("StartRecording: %v", err)
 		}
 		deadline := time.Now().Add(3 * time.Second)
+		partReady := false
 		for time.Now().Before(deadline) {
 			if pv, ok := mgr.RecordingPreview(fmt.Sprint(roomID)); ok && pv.PartReady {
+				partReady = true
 				break
 			}
 			time.Sleep(15 * time.Millisecond)
+		}
+		if !partReady {
+			t.Fatal("timed out waiting for PartReady before StopRecording")
 		}
 
 		if _, err := mgr.StopRecording(roomID); err != nil {
@@ -210,11 +215,16 @@ func TestNormalFinalizeExceedsShutdownTimeoutAndStopAbortsCleanly(t *testing.T) 
 			t.Fatalf("StartRecording: %v", err)
 		}
 		deadline := time.Now().Add(3 * time.Second)
+		partReady := false
 		for time.Now().Before(deadline) {
 			if pv, ok := mgr.RecordingPreview(fmt.Sprint(roomID)); ok && pv.PartReady {
+				partReady = true
 				break
 			}
 			time.Sleep(15 * time.Millisecond)
+		}
+		if !partReady {
+			t.Fatal("timed out waiting for PartReady before parentCancel+Stop")
 		}
 		// Simulate Backend.Close(): cancel parentCtx before calling live.Stop().
 		parentCancel()
@@ -257,9 +267,16 @@ func TestNormalFinalizeExceedsShutdownTimeoutAndStopAbortsCleanly(t *testing.T) 
 		mgr.hlsPollInterval = 15 * time.Millisecond
 		mgr.finalizeTimeout = 150 * time.Millisecond
 		mgr.mu.Unlock()
+		convertEntered := make(chan struct{}, 1)
+		convertDone := make(chan struct{})
 		var convertCanceled atomic.Bool
 		origConvert := convertPart
 		convertPart = func(ctx context.Context, partPath, finalPath string) (download.MuxTrackSummary, error) {
+			defer close(convertDone)
+			select {
+			case convertEntered <- struct{}{}:
+			default:
+			}
 			<-ctx.Done()
 			convertCanceled.Store(true)
 			return download.MuxTrackSummary{}, ctx.Err()
@@ -272,17 +289,54 @@ func TestNormalFinalizeExceedsShutdownTimeoutAndStopAbortsCleanly(t *testing.T) 
 			t.Fatalf("StartRecording: %v", err)
 		}
 		deadline := time.Now().Add(3 * time.Second)
+		partReady := false
 		for time.Now().Before(deadline) {
 			if pv, ok := mgr.RecordingPreview(fmt.Sprint(roomID)); ok && pv.PartReady {
+				partReady = true
 				break
 			}
 			time.Sleep(15 * time.Millisecond)
 		}
+		if !partReady {
+			t.Fatal("timed out waiting for PartReady before Stop timeout check")
+		}
+		mgr.mu.Lock()
+		var sessDone chan struct{}
+		if sess := mgr.sessions[roomID]; sess != nil {
+			sessDone = sess.doneCh
+		}
+		mgr.mu.Unlock()
+		// Cancel recording first and wait for convertPart entry deterministically so
+		// slow HLS writer flush/fsync under -race cannot trip finalizeTimeout before
+		// convertPart even begins (causing recorder.go to defer without calling it).
+		mgr.CancelRecordings("app_closed")
+		select {
+		case <-convertEntered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for hung convertPart to start")
+		}
 		parentCancel()
+		select {
+		case <-convertDone:
+			t.Fatal("parentCancel must not cancel convertPart before Stop() enforces finalizeTimeout")
+		default:
+		}
 		stopStart := time.Now()
 		mgr.Stop()
 		if elapsed := time.Since(stopStart); elapsed > 2*time.Second {
 			t.Fatalf("Stop() took %v, expected bounded shutdown near 150ms", elapsed)
+		}
+		select {
+		case <-convertDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("hung convertPart did not exit after Stop() shutdown timeout")
+		}
+		if sessDone != nil {
+			select {
+			case <-sessDone:
+			case <-time.After(2 * time.Second):
+				t.Fatal("recording session did not finish exiting after Stop()")
+			}
 		}
 		if !convertCanceled.Load() {
 			t.Fatal("expected hung convertPart to be cancelled by shutdown timeout")
@@ -1658,10 +1712,13 @@ func TestAbnormalLiveRecordStopLogsSanitizedError(t *testing.T) {
 
 	mgr, _, _, srv, _ := setupLiveTestHarness(t, mux)
 	srvURL = srv.URL
-	var stopLine atomic.Value
+	stopLineCh := make(chan string, 1)
 	mgr.SetLogFunc(func(level, msg string) {
 		if strings.HasPrefix(msg, "live record stop:") {
-			stopLine.Store(msg)
+			select {
+			case stopLineCh <- msg:
+			default:
+			}
 		}
 	})
 	if _, err := mgr.StartRecording(context.Background(), roomID); err != nil {
@@ -1669,7 +1726,12 @@ func TestAbnormalLiveRecordStopLogsSanitizedError(t *testing.T) {
 	}
 	waitLiveRecordingDone(t, mgr, roomID)
 
-	got, _ := stopLine.Load().(string)
+	var got string
+	select {
+	case got = <-stopLineCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for live record stop log")
+	}
 	if !strings.Contains(got, "reason=schema_changed") || !strings.Contains(got, "err=") {
 		t.Fatalf("stop log missing reason or err: %q", got)
 	}

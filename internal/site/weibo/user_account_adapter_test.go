@@ -12,6 +12,7 @@ import (
 )
 
 func TestUserPostsPaginationDedupPinnedFastRetweetAdFilterAndCursorStall(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		page := r.URL.Query().Get("page")
@@ -110,6 +111,7 @@ func TestUserPostsPaginationDedupPinnedFastRetweetAdFilterAndCursorStall(t *test
 }
 
 func TestUserPostsFeatureZeroMultiPageAndNonEmptyBottomTipsTextTermination(t *testing.T) {
+	t.Parallel()
 	var reqLog []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -158,6 +160,7 @@ func TestUserPostsFeatureZeroMultiPageAndNonEmptyBottomTipsTextTermination(t *te
 }
 
 func TestUserPostsEmptyTruthTableEveryRow(t *testing.T) {
+	t.Parallel()
 	t.Run("missing_data_or_null_list_is_risk_control", func(t *testing.T) {
 		for _, body := range []string{`{"ok":1}`, `{"ok":1,"data":null}`, `{"ok":1,"data":{}}`, `{"ok":1,"data":{"list":null}}`} {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -248,6 +251,7 @@ func TestUserPostsEmptyTruthTableEveryRow(t *testing.T) {
 }
 
 func TestAccountFollowingFavoritesAndFeatureFlaggedLikesGroups(t *testing.T) {
+	t.Parallel()
 	if LikesEnabled {
 		t.Fatalf("LikesEnabled must default to false until ACT-022 V-14 verifies it")
 	}
@@ -425,6 +429,7 @@ func TestAccountFollowingFavoritesAndFeatureFlaggedLikesGroups(t *testing.T) {
 }
 
 func TestAdapterDownloadPlansEntryKeysAndSubscriptionSnapshotSanitization(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -636,6 +641,7 @@ func TestAdapterDownloadPlansEntryKeysAndSubscriptionSnapshotSanitization(t *tes
 }
 
 func TestUserProfileFieldsMismatchAndBlockTextClassification(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Query().Get("uid") {

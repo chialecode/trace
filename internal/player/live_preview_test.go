@@ -158,6 +158,7 @@ func buildSyntheticGrowingFMP4Parts(t *testing.T, multiTrackMoof bool, baseTFDTS
 }
 
 func TestOpenLivePreviewGrowingHLSAndFLVFMP4AndDanmakuSuppressed(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name              string
 		multiTrackMoof    bool
@@ -359,6 +360,7 @@ func TestOpenLivePreviewGrowingHLSAndFLVFMP4AndDanmakuSuppressed(t *testing.T) {
 }
 
 func TestLivePreviewBlockedTailImmediateUnblockAndWindowsRename(t *testing.T) {
+	// Kept serial: asserts strict <=500ms Media Foundation Close() latency.
 	initBytes, chunks := buildSyntheticGrowingFMP4Parts(t, true, 0, 0, 1)
 	tmp := t.TempDir()
 	partPath := filepath.Join(tmp, "blocked-tail.mp4.part")
@@ -432,6 +434,7 @@ func TestLivePreviewBlockedTailImmediateUnblockAndWindowsRename(t *testing.T) {
 }
 
 func TestLivePreviewTailWindowJoinsNearLiveEdge(t *testing.T) {
+	t.Parallel()
 	initBytes, chunks := buildSyntheticGrowingFMP4Parts(t, true, 0, 0, 12)
 	tmp := t.TempDir()
 	partPath := filepath.Join(tmp, "long-session.mp4.part")
@@ -471,6 +474,7 @@ func TestLivePreviewTailWindowJoinsNearLiveEdge(t *testing.T) {
 }
 
 func TestOpenLivePreviewRejectsUnsupportedContainersAndReleasesHandle(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 
 	// 1. MPEG-TS sync byte 0x47 payload.
@@ -514,6 +518,7 @@ func TestOpenLivePreviewRejectsUnsupportedContainersAndReleasesHandle(t *testing
 }
 
 func TestEndToEndLiveRecorderAndPlayerPreviewFinalizeWithoutHandleConflict(t *testing.T) {
+	t.Parallel()
 	initBytes, chunks := buildSyntheticGrowingFMP4Parts(t, false, 3600, 128, 3)
 
 	var segSeq atomic.Int32
@@ -703,6 +708,7 @@ func TestEndToEndLiveRecorderAndPlayerPreviewFinalizeWithoutHandleConflict(t *te
 }
 
 func TestSynthLiveDecoderGrowthAndClose(t *testing.T) {
+	t.Parallel()
 	var active atomic.Bool
 	active.Store(true)
 

@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -79,6 +80,11 @@ func Backoff(failures int) time.Duration {
 // queued or running for it, or it is recording).
 type Busy func(itemKey string) bool
 
+// Runner optionally overrides external rclone command execution (tests).
+// Returning (0, nil) succeeds; a non-zero exitCode or non-nil err is
+// classified identically to an external rclone failure.
+type Runner func(ctx context.Context, args []string, env []string, stderr io.Writer) (exitCode int, err error)
+
 // Options configure an Uploader.
 type Options struct {
 	Config  Config
@@ -89,6 +95,8 @@ type Options struct {
 	Now     func() time.Time
 	// Env is the environment of rclone; os.Environ() when nil.
 	Env []string
+	// Runner replaces spawning the external rclone process when non-nil (tests).
+	Runner Runner
 	// Logf receives one line per upload and failure (no rclone output).
 	Logf func(format string, args ...any)
 }

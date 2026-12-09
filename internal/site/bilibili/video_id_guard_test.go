@@ -9,6 +9,7 @@ import (
 )
 
 func TestVideoDetailRejectsInvalidIDsLocallyWithZeroHTTP(t *testing.T) {
+	t.Parallel()
 	var hits atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/x/web-interface/nav", func(w http.ResponseWriter, r *http.Request) {

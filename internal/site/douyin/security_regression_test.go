@@ -18,6 +18,7 @@ import (
 )
 
 func TestDouyinSecurityAndProtocolRegressions(t *testing.T) {
+	t.Parallel()
 	t.Run("FetchImageLimited enforces INV-07 RequireAuth with zero outbound requests", func(t *testing.T) {
 		var hits atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

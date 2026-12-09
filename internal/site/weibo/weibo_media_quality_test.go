@@ -10,6 +10,7 @@ import (
 )
 
 func TestWeiboVideoMirrorContractOnlySelectedStream(t *testing.T) {
+	t.Parallel()
 	rawJSON := `{
 		"ok": 1,
 		"idstr": "5099000000000001",
@@ -74,6 +75,7 @@ func TestWeiboVideoMirrorContractOnlySelectedStream(t *testing.T) {
 }
 
 func TestWeiboVideoRankingHDRFPSUltrawideAndComponentStreams(t *testing.T) {
+	t.Parallel()
 	client := newFastTestClient(t, "http://127.0.0.1:1", nil)
 
 	// 1. Within same resolution/quality_index: HDR > SDR, and 60fps HEVC > 30fps AVC even when prefCodec="avc".
@@ -178,6 +180,7 @@ func TestWeiboVideoRankingHDRFPSUltrawideAndComponentStreams(t *testing.T) {
 }
 
 func TestWeiboGetVideoKeepsRicherComponentAndGetPostFallback(t *testing.T) {
+	t.Parallel()
 	var compHits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -256,6 +259,7 @@ func TestWeiboGetVideoKeepsRicherComponentAndGetPostFallback(t *testing.T) {
 }
 
 func TestWeiboStaticImageWOriginalAreaZeroCardCoversInlinePicsLivePhotosAndGIFs(t *testing.T) {
+	t.Parallel()
 	client := newFastTestClient(t, "http://127.0.0.1:1", nil)
 
 	// 1. WOriginal > BMiddle; dim-less /orj960/ original promotes to mw2000 & excludes /orj960/ from FallbackURLs;
@@ -428,6 +432,7 @@ func TestWeiboStaticImageWOriginalAreaZeroCardCoversInlinePicsLivePhotosAndGIFs(
 }
 
 func TestWeiboExtractPagePicPrefersBigPicInfoAndGetPostMarksTVComponentChecked(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {

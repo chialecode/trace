@@ -10,6 +10,7 @@ import (
 // requested UID has a live room; opening such a creator's space showed
 // "解析接口数据字段失败" (seen 2026-11-16 on a real space page).
 func TestLiveStatusByUIDsAcceptsEmptyArrayData(t *testing.T) {
+	t.Parallel()
 	c, _, _ := newTestLoggedClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"code":0,"msg":"success","message":"success","data":[]}`))
 	}), 0)
@@ -21,6 +22,7 @@ func TestLiveStatusByUIDsAcceptsEmptyArrayData(t *testing.T) {
 
 // A non-empty array where an object is expected is still a schema change.
 func TestEmptyArrayToleranceOnlyCoversEmptyMaps(t *testing.T) {
+	t.Parallel()
 	var m map[string]int
 	if !emptyArrayForMap([]byte(" [ ] "), &m) {
 		t.Fatal("empty array for a map not accepted")

@@ -10,6 +10,7 @@ import (
 // DEC-056 ②: the members of a collaboration video (联合投稿) come from
 // data.staff; a single-author video has none.
 func TestVideoDetailParsesCollaborationStaff(t *testing.T) {
+	t.Parallel()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/x/web-interface/wbi/view", func(w http.ResponseWriter, r *http.Request) {
 		data := map[string]any{"bvid": r.URL.Query().Get("bvid"), "aid": 1, "title": "v", "cid": 9,

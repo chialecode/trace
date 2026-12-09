@@ -6,6 +6,7 @@ import (
 )
 
 func TestDanmakuDensityFiltersStableTimelineEntries(t *testing.T) {
+	t.Parallel()
 	var items []DanmakuItem
 	for i := 0; i < 30; i++ {
 		items = append(items, DanmakuItem{ID: fmt.Sprintf("comment-%02d", i), TimeSec: float64(i) * 0.01, Mode: 1, Text: "合成弹幕"})

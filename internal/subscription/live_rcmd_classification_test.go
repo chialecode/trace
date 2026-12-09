@@ -3,6 +3,7 @@ package subscription
 import "testing"
 
 func TestNormalizeDynamicTypeAndAutoCacheExclusionForLiveRcmd(t *testing.T) {
+	t.Parallel()
 	if got := normalizeDynamicType("DYNAMIC_TYPE_LIVE_RCMD"); got != "live_rcmd" {
 		t.Fatalf("normalizeDynamicType(DYNAMIC_TYPE_LIVE_RCMD) = %q, want live_rcmd", got)
 	}

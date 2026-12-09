@@ -43,6 +43,7 @@ func openFixesTestManager(t *testing.T, client site.CreatorFeedClient) (*Manager
 }
 
 func TestDeleteUnknownNonNumericIDPreservesDouyinSubscriptions(t *testing.T) {
+	t.Parallel()
 	mgr, _ := openFixesTestManager(t, nil)
 
 	dy1, err := mgr.Create("抖音创作者一", "", []AccountRef{
@@ -79,6 +80,7 @@ func TestDeleteUnknownNonNumericIDPreservesDouyinSubscriptions(t *testing.T) {
 }
 
 func TestUnlinkAndMovePreventSubIDCollision(t *testing.T) {
+	t.Parallel()
 	mgr, _ := openFixesTestManager(t, nil)
 
 	// New subscriptions must default SubID to ID rather than "bilibili:<mid>".
@@ -149,6 +151,7 @@ func TestUnlinkAndMovePreventSubIDCollision(t *testing.T) {
 }
 
 func TestAuthRequiredDoesNotTriggerBackoff(t *testing.T) {
+	t.Parallel()
 	mgr, tmp := openFixesTestManager(t, nil)
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	mgr.SetNowFunc(func() time.Time { return now })
@@ -199,6 +202,7 @@ func TestAuthRequiredDoesNotTriggerBackoff(t *testing.T) {
 }
 
 func TestAutoCacheStopsSiteOnRiskControlAndMarksUnavailable(t *testing.T) {
+	t.Parallel()
 	mgr, tmp := openFixesTestManager(t, nil)
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	mgr.SetNowFunc(func() time.Time { return now })
@@ -292,6 +296,7 @@ func TestAutoCacheStopsSiteOnRiskControlAndMarksUnavailable(t *testing.T) {
 }
 
 func TestAutoCacheQuotaAndSkippedUnauthDoNotBackoffOrPolluteSiteStopped(t *testing.T) {
+	t.Parallel()
 	mgr, tmp := openFixesTestManager(t, nil)
 	now := time.Date(2026, 11, 20, 12, 30, 0, 0, time.UTC)
 	mgr.SetNowFunc(func() time.Time { return now })
@@ -388,6 +393,7 @@ func TestAutoCacheQuotaAndSkippedUnauthDoNotBackoffOrPolluteSiteStopped(t *testi
 }
 
 func TestBilibiliBaselineAllPinnedCursorStallAndSanitizedSnapshot(t *testing.T) {
+	t.Parallel()
 	var phase atomic.Int32
 	var reqCount atomic.Int32
 
@@ -503,6 +509,7 @@ func TestBilibiliBaselineAllPinnedCursorStallAndSanitizedSnapshot(t *testing.T) 
 }
 
 func TestSnapshotDuplicateSubIDAndImportRuleNameAndCapOverflow(t *testing.T) {
+	t.Parallel()
 	// 1. ParseSnapshot rejects duplicate subscription IDs.
 	dupJSON := fmt.Sprintf(`{"format":%q,"version":%d,"subscriptions":[{"id":"s1","name":"A","accounts":[{"site":"bilibili","uid":"1"}]},{"id":"s1","name":"B","accounts":[{"site":"bilibili","uid":"2"}]}]}`, SnapshotFormat, SnapshotVersion)
 	if _, err := ParseSnapshot([]byte(dupJSON)); err == nil {
@@ -601,6 +608,7 @@ func TestSnapshotDuplicateSubIDAndImportRuleNameAndCapOverflow(t *testing.T) {
 }
 
 func TestOwnerOfCacheConsistencyCheckPlanDisabledAndUpsertToggle(t *testing.T) {
+	t.Parallel()
 	mgr, tmp := openFixesTestManager(t, nil)
 	now := time.Date(2026, 11, 20, 16, 0, 0, 0, time.UTC)
 	mgr.SetNowFunc(func() time.Time { return now })

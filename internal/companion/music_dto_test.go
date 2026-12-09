@@ -7,6 +7,7 @@ import (
 )
 
 func TestMapMusicPreservesMusicID(t *testing.T) {
+	t.Parallel()
 	if got := mapMusic(nil); got != nil {
 		t.Fatalf("mapMusic(nil) = %+v, want nil", got)
 	}

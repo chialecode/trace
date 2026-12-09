@@ -14,6 +14,7 @@ import (
 )
 
 func TestAutoCacheSkipsUpowerLockedAndOnlyFansBlockedWithoutRetry(t *testing.T) {
+	t.Parallel()
 	var step atomic.Int32
 	var viewCalls atomic.Int32
 	var playurlCalls atomic.Int32

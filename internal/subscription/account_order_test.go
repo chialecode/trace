@@ -32,6 +32,7 @@ func snapshotAccountKeys(accounts []SnapshotAccount) []string {
 // reload, and snapshots, while keeping stable relative order for multiple
 // accounts on the same site and coherent Avatar defaults.
 func TestSubscriptionAccountsCanonicalSiteOrderAndStableSameSiteOrder(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {

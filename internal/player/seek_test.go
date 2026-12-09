@@ -44,6 +44,7 @@ func (d *seekRecorder) PreviewFrameAt(pos time.Duration, dst *image.RGBA) (*imag
 // Seeking moves only the audio reader from the sink while the video worker
 // seeks the video reader itself, avoiding double seeks and reader jumps.
 func TestSeekMovesOnlyTheAudioReaderFromTheSink(t *testing.T) {
+	t.Parallel()
 	dec := &seekRecorder{slowDecoder: &slowDecoder{SynthDecoder: NewSynthDecoder(64, 36, 60*time.Second, 30)}}
 	c := NewController(Options{AudioSink: NewNullAudioSink()})
 	defer c.Close()
@@ -71,6 +72,7 @@ func TestSeekMovesOnlyTheAudioReaderFromTheSink(t *testing.T) {
 // Dragging the progress bar previews key frames with audio held, then seeks
 // once on release and resumes playback if it was running.
 func TestDraggingTheProgressBarPreviewsThenSeeksOnce(t *testing.T) {
+	t.Parallel()
 	dec := &seekRecorder{slowDecoder: &slowDecoder{SynthDecoder: NewSynthDecoder(64, 36, 60*time.Second, 30)}}
 	sink := NewNullAudioSink()
 	c := NewController(Options{AudioSink: sink})
@@ -125,6 +127,7 @@ func TestDraggingTheProgressBarPreviewsThenSeeksOnce(t *testing.T) {
 // After a seek during playback, audio is held until the first frame at the new
 // position is ready so sound does not run ahead of decoding.
 func TestSeekWhilePlayingHoldsAudioForTheFirstFrame(t *testing.T) {
+	t.Parallel()
 	dec := &seekRecorder{slowDecoder: &slowDecoder{SynthDecoder: NewSynthDecoder(64, 36, 60*time.Second, 30), delay: 120 * time.Millisecond}}
 	sink := NewNullAudioSink()
 	c := NewController(Options{AudioSink: sink})

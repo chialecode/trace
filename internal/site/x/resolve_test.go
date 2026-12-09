@@ -12,6 +12,7 @@ import (
 )
 
 func TestResolveLinkAllShapesMirrorsReservedAndUnsupportedZeroRequests(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_AUTH_RES; ct0=SynthCT0Res0001")
 	var userScreenCalls atomic.Int32
 	var totalAPIHits atomic.Int32
@@ -216,6 +217,7 @@ func TestResolveLinkAllShapesMirrorsReservedAndUnsupportedZeroRequests(t *testin
 }
 
 func TestShortLinkTCoExpansionSecurityGuards(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_AUTH_TCO; ct0=SynthCT0Tco0001")
 
 	var sawAuthLeak atomic.Bool
@@ -317,6 +319,7 @@ func TestShortLinkTCoExpansionSecurityGuards(t *testing.T) {
 }
 
 func TestShortLinkTCoHTTP200MetaRefreshAndJSFallback(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_AUTH_TCO200; ct0=SynthCT0Tco2001")
 
 	var sawAuthLeak atomic.Bool
@@ -426,6 +429,7 @@ func TestShortLinkTCoHTTP200MetaRefreshAndJSFallback(t *testing.T) {
 }
 
 func TestParseMetaRefreshURL(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		content string

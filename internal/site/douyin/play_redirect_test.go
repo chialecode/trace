@@ -12,6 +12,7 @@ import (
 )
 
 func TestParseAwemeWorkPropagatesNeedSetToken(t *testing.T) {
+	t.Parallel()
 	parse := func(raw string) *WorkDetail {
 		t.Helper()
 		var node rawAwemeNode
@@ -127,6 +128,7 @@ func TestParseAwemeWorkPropagatesNeedSetToken(t *testing.T) {
 }
 
 func TestResolvePlayRedirectSecurityAndBehavior(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("resolves_cookieless_cdn_without_following_redirect", func(t *testing.T) {

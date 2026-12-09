@@ -14,6 +14,7 @@ import (
 )
 
 func TestSplitDecoderDelegatesAudioSampleRateAndChannels(t *testing.T) {
+	t.Parallel()
 	video := &MFDecoder{hasVideo: true, hasAudio: true, sampleRate: 48000, channels: 2}
 	audio := &MFDecoder{hasAudio: true, sampleRate: 44100, channels: 1}
 	sd := &splitDecoder{MFDecoder: video, audio: audio}
@@ -27,6 +28,7 @@ func TestSplitDecoderDelegatesAudioSampleRateAndChannels(t *testing.T) {
 }
 
 func TestPreviewFrameAtScrubBackDoesNotReturnStalePreviewFrame(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	vPath := filepath.Join(tmp, "video.m4s")
 	aPath := filepath.Join(tmp, "audio.m4s")
@@ -149,6 +151,7 @@ func TestMFLiveByteStreamAbortedSourceAndPendingReadsRetention(t *testing.T) {
 }
 
 func TestOpenLivePreviewCanceledContextDoesNotDeadlockAndReleasesFile(t *testing.T) {
+	t.Parallel()
 	initSeg, frags := buildSyntheticGrowingFMP4Parts(t, true, 0, 0, 2)
 	partPath := filepath.Join(t.TempDir(), "cancel.mp4.part")
 	var raw []byte

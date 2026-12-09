@@ -108,6 +108,20 @@ func (u *Uploader) program() (string, error) {
 }
 
 func (u *Uploader) run(ctx context.Context, args []string) error {
+	if u.opt.Runner != nil {
+		var stderr bytes.Buffer
+		code, err := u.opt.Runner(ctx, args, u.opt.Env, &limitedBuffer{buf: &stderr, max: 64 << 10})
+		if err == nil && code == 0 {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if errors.Is(err, exec.ErrNotFound) {
+			return &rcloneError{kind: remote.UploadErrNotFound, msg: "找不到 rclone：请安装 rclone，或在 server.json 的 upload.rclone 写明路径"}
+		}
+		return classifyWithCode(stderr.String(), code)
+	}
 	prog, err := u.program()
 	if err != nil {
 		return err
@@ -178,12 +192,16 @@ func Sanitize(stderr string) string {
 }
 
 func classify(stderr string, runErr error) error {
-	low := strings.ToLower(stderr)
 	code := -1
 	var ee *exec.ExitError
 	if errors.As(runErr, &ee) {
 		code = ee.ExitCode()
 	}
+	return classifyWithCode(stderr, code)
+}
+
+func classifyWithCode(stderr string, code int) error {
+	low := strings.ToLower(stderr)
 	first := Sanitize(stderr)
 	switch {
 	case strings.Contains(low, "quota") || strings.Contains(low, "ratelimit") || strings.Contains(low, "rate limit") || strings.Contains(low, "upload limit") || strings.Contains(low, "userratelimitexceeded") || strings.Contains(low, "too many requests"):

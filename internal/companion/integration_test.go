@@ -39,6 +39,7 @@ import (
 // against a real service.Backend and synthetic media library over pinned TLS 1.3
 // loopback (docs/design/mobile.md §12, AC-91..97).
 func TestLoopbackIntegrationEndToEnd(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	dataDir := filepath.Join(root, "data")
 	cacheDir := filepath.Join(root, "cache")
@@ -518,15 +519,35 @@ func (c *pinnedPhoneClient) dialWS(t *testing.T, path, token string) *wsConn {
 	return &wsConn{conn: conn, br: br, isServer: false, closed: make(chan struct{})}
 }
 
+var (
+	loopbackPortsMu   sync.Mutex
+	usedLoopbackPorts = map[int]bool{}
+)
+
 func pickFreeLoopbackPort(t *testing.T) int {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for i := 0; i < 32; i++ {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := ln.Addr().(*net.TCPAddr).Port
+		_ = ln.Close()
+		loopbackPortsMu.Lock()
+		if !usedLoopbackPorts[port] {
+			usedLoopbackPorts[port] = true
+			loopbackPortsMu.Unlock()
+			t.Cleanup(func() {
+				loopbackPortsMu.Lock()
+				delete(usedLoopbackPorts, port)
+				loopbackPortsMu.Unlock()
+			})
+			return port
+		}
+		loopbackPortsMu.Unlock()
 	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	_ = ln.Close()
-	return port
+	t.Fatal("failed to allocate unique free loopback port")
+	return 0
 }
 
 func synthJPEG(w, h int) []byte {

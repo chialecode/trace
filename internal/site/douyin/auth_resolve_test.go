@@ -77,6 +77,7 @@ func newDeterministicEntropy(seed byte) io.Reader {
 //   - strict 3-condition profile/self check (uid != "0", valid MS4wLjAB... sec_uid, non-empty nickname)
 //   - browser-bound dynamic tickets stripped before sending profile/self
 func TestLoginWithCookieFailureModesAndSuccess(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("mode1_invalid_input_zero_requests_no_secret_echo", func(t *testing.T) {
@@ -414,6 +415,7 @@ func TestLoginWithCookieFailureModesAndSuccess(t *testing.T) {
 }
 
 func TestVerifyCredentialExpiryPreFlightAndGuestControl(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openTestDouyinCredStore(t, true)
 
@@ -502,6 +504,7 @@ func TestVerifyCredentialExpiryPreFlightAndGuestControl(t *testing.T) {
 //   - 0-request local rejection of bare 19-digit numbers & mall/collection/hashtag/search/discover/lvdetail
 //   - /user/self -> logged-in sec_uid & bare MS4wLjAB... -> 0 requests
 func TestExtractShareURLAndResolvePriority(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("share_text_extraction_and_glued_oral_code", func(t *testing.T) {
@@ -767,6 +770,7 @@ func TestExtractShareURLAndResolvePriority(t *testing.T) {
 }
 
 func TestClientPacingBodyCapAndCDNImageIsolation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openTestDouyinCredStore(t, true)
 

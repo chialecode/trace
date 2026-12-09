@@ -16,6 +16,7 @@ import (
 // Accounts in one round are spaced by the configured interval (2s in
 // production); the first account is not delayed.
 func TestCheckRoundSpacesAccountsByInterval(t *testing.T) {
+	t.Parallel()
 	const gap = 150 * time.Millisecond
 	var mu sync.Mutex
 	var hits []time.Time

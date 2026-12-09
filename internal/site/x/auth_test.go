@@ -132,6 +132,7 @@ func synthUserByScreenNamePayload(restID, screenName, name, avatar string) strin
 }
 
 func TestLoginWithCookieTwoStepSuccessWhitelistAndSentinelRedaction(t *testing.T) {
+	t.Parallel()
 	authSentinel := "SYNTHAUTHTOKEN9988776655"
 	ct0Sentinel := "SynthCT0Token1122334455"
 	restID := "1000000000000000001"
@@ -241,6 +242,7 @@ func TestLoginWithCookieTwoStepSuccessWhitelistAndSentinelRedaction(t *testing.T
 }
 
 func TestLoginWithCookieLocalPreCheckZeroRequestsNoEcho(t *testing.T) {
+	t.Parallel()
 	var hits atomic.Int32
 	store := newTestXStore(t, "")
 	h, client := newSynthFrontendHarnessWithOpts(t, func(w http.ResponseWriter, r *http.Request) {
@@ -287,6 +289,7 @@ func TestLoginWithCookieLocalPreCheckZeroRequestsNoEcho(t *testing.T) {
 }
 
 func TestLoginWithCookieRejectsUnauthMismatchRateLimitAndRiskWithoutMutatingExistingStore(t *testing.T) {
+	t.Parallel()
 	existingAuth := "EXISTING_SAVED_AUTH_0001"
 	existingCT0 := "ExistingCT0Saved0001"
 	existingRestID := "1000000000000000099"
@@ -451,6 +454,7 @@ func TestLoginWithCookieRejectsUnauthMismatchRateLimitAndRiskWithoutMutatingExis
 }
 
 func TestGuestControlAndVerifyCookieWithoutStoreMutation(t *testing.T) {
+	t.Parallel()
 	var guestHeaders http.Header
 	var guestOnlyCookieHeaders http.Header
 
@@ -519,6 +523,7 @@ func TestGuestControlAndVerifyCookieWithoutStoreMutation(t *testing.T) {
 }
 
 func TestVerifyCredentialUpdatesProfileAndLogoutClearsStore(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_AUTH_VC; ct0=SynthCT0VC0001; twid=u%3D1000000000000000077")
 	_, client := newSynthFrontendHarnessWithOpts(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -550,6 +555,7 @@ func TestVerifyCredentialUpdatesProfileAndLogoutClearsStore(t *testing.T) {
 // The web client serves REST v1.1 from api.x.com; x.com/i/api/1.1/... answered
 // code 34 in real use (2026-11-23), so the default must stay on api.x.com.
 func TestDefaultAccountSettingsEndpointUsesAPIHost(t *testing.T) {
+	t.Parallel()
 	u, err := url.Parse(DefaultAccountSettingsURL)
 	if err != nil {
 		t.Fatal(err)
@@ -563,6 +569,7 @@ func TestDefaultAccountSettingsEndpointUsesAPIHost(t *testing.T) {
 }
 
 func TestXDynamicSecFetchSiteAndNonChromiumClientHints(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_AUTH_SF; ct0=SynthCT0Sf0001")
 	var apiXHeaders http.Header
 	var xComHeaders http.Header

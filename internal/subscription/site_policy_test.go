@@ -11,6 +11,7 @@ import (
 )
 
 func TestSitePolicyDynamicQuotaRoundCapBackoffAndDecay(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {

@@ -41,6 +41,7 @@ func (tr *imageLimitTransport) RoundTrip(req *http.Request) (*http.Response, err
 }
 
 func TestImageByteLimitRejectsBodiesBeforeOrDuringRead(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name      string
 		length    int64
@@ -72,6 +73,7 @@ func TestImageByteLimitRejectsBodiesBeforeOrDuringRead(t *testing.T) {
 }
 
 func TestInvalidImageLimitDoesNotStartRequest(t *testing.T) {
+	t.Parallel()
 	client, _, srv := newTestLoggedClient(t, http.NotFoundHandler(), -1)
 	tr := &imageLimitTransport{t: t}
 	client.mediaClient.Transport = tr

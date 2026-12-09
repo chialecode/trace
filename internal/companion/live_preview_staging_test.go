@@ -15,6 +15,7 @@ import (
 )
 
 func TestSafeLivePartPathAllowsStagingRootAndBlocksTraversal(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	itemDir := filepath.Join(root, "hdd-cache", "bilibili", "1001", "lives", "session1")
 	stagingRoot := filepath.Join(root, "data", "cache", "live-staging")
@@ -68,6 +69,7 @@ func TestSafeLivePartPathAllowsStagingRootAndBlocksTraversal(t *testing.T) {
 }
 
 func TestLiveRecordingPreviewServesStagedPartWithoutPathLeak(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	base := newTestCompanionBackend(t, true)
 	defer base.Close()

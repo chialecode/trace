@@ -39,6 +39,7 @@ const syntheticBasicInfoFixture = `{
 }`
 
 func TestLoginWithCookiePCFlowSavesVerifiedProfileAndStripsStats(t *testing.T) {
+	t.Parallel()
 	var basicInfoCookie string
 	var profileCookie string
 	var queriedNick string
@@ -111,6 +112,7 @@ func TestLoginWithCookiePCFlowSavesVerifiedProfileAndStripsStats(t *testing.T) {
 }
 
 func TestLoginWithCookieFailureClassesPreserveExistingCredAndNeverEchoSecret(t *testing.T) {
+	t.Parallel()
 	t.Run("invalid_input_zero_requests_no_echo", func(t *testing.T) {
 		var hits atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -265,6 +267,7 @@ func TestLoginWithCookieFailureClassesPreserveExistingCredAndNeverEchoSecret(t *
 }
 
 func TestGuestControlAndVerifyCredentialLifecycle(t *testing.T) {
+	t.Parallel()
 	var mode atomic.Int32 // 0 = ok, 1 = 432 risk control, 2 = ok:-100 expired
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Cookie") == "" {

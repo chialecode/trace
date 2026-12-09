@@ -43,6 +43,7 @@ func makeSyntheticPlaceholderGIF(t *testing.T) []byte {
 }
 
 func TestRewriteWatermarkFreeImageURLSafetyAndGIFExclusion(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		in     string
@@ -100,6 +101,7 @@ func TestRewriteWatermarkFreeImageURLSafetyAndGIFExclusion(t *testing.T) {
 }
 
 func TestBuildImageAssetAndFallbackBuildersSkipGIFAndPreserveOriginalFallback(t *testing.T) {
+	t.Parallel()
 	client := NewClient(ClientOptions{
 		ImageURLRewriter: func(_ string, rawURL string) (string, bool) {
 			return RewriteWatermarkFreeImageURL(rawURL)
@@ -257,6 +259,7 @@ func TestBuildImageAssetAndFallbackBuildersSkipGIFAndPreserveOriginalFallback(t 
 }
 
 func TestFetchImageLimitedOSLargeFallbackOn404HTMLAndPlaceholder(t *testing.T) {
+	t.Parallel()
 	validJPG := makeSyntheticValidJPEG(t, 16, 16, color.RGBA{R: 40, G: 120, B: 200, A: 255})
 	placeholderGIF := makeSyntheticPlaceholderGIF(t)
 

@@ -55,6 +55,7 @@ func newTestLoggedClient(t *testing.T, handler http.Handler, pacing time.Duratio
 
 // Supported link resolution (BV, av, b23.tv, space, UID, dynamic, opus, live short_id -> room_id, mixed share text).
 func TestResolveLinkSupportedTargets(t *testing.T) {
+	t.Parallel()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/b23/abc123", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Location", "https://www.bilibili.com/video/BV17x411w7KC?p=2&spm_id_from=333")
@@ -127,6 +128,7 @@ func TestResolveLinkSupportedTargets(t *testing.T) {
 
 // Malicious shortlink redirects and unsupported link types.
 func TestResolveLinkRejectsUnsupportedAndMaliciousRedirects(t *testing.T) {
+	t.Parallel()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/b23/evil", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Location", "https://evil.example.com/video/BV17x411w7KC")
@@ -175,6 +177,7 @@ func TestResolveLinkRejectsUnsupportedAndMaliciousRedirects(t *testing.T) {
 
 // Unauthenticated pre-request login guard makes 0 HTTP requests.
 func TestPreRequestAuthGuardZeroRequests(t *testing.T) {
+	t.Parallel()
 	var reqCount atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reqCount.Add(1)
@@ -232,6 +235,7 @@ func TestPreRequestAuthGuardZeroRequests(t *testing.T) {
 
 // QR login states (86101 -> 86090 -> 0, 86038) and canceled flowId isolation.
 func TestQRLifecycleAndCanceledFlowIsolation(t *testing.T) {
+	t.Parallel()
 	var pollStep atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/x/passport-login/web/qrcode/generate", func(w http.ResponseWriter, r *http.Request) {
@@ -339,6 +343,7 @@ func TestQRLifecycleAndCanceledFlowIsolation(t *testing.T) {
 
 // 5-step Cookie refresh, missing refresh_token degradation, and confirm/refresh resume.
 func TestCookieRefreshFiveStepAndConfirmResume(t *testing.T) {
+	t.Parallel()
 	var refreshCalls atomic.Int32
 	var confirmCalls atomic.Int32
 	var failConfirmOnce atomic.Bool
@@ -455,6 +460,7 @@ func TestCookieRefreshFiveStepAndConfirmResume(t *testing.T) {
 
 // WBI signing fixed vector, special char filtering, and single -352 refresh retry.
 func TestWBISigningFixedVectorAndSingle352Refresh(t *testing.T) {
+	t.Parallel()
 	imgKey := ExtractWBIKey("https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png")
 	subKey := ExtractWBIKey("https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png")
 	mixin := MixinKey(imgKey, subKey)
@@ -556,6 +562,7 @@ func TestWBISigningFixedVectorAndSingle352Refresh(t *testing.T) {
 
 // User card and user videos required WBI parameters and error code mapping.
 func TestUserCardAndVideosParamsAndErrors(t *testing.T) {
+	t.Parallel()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/12345", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`<html><head><script id="__RENDER_DATA__" type="application/json">%7B%22access_id%22%3A%22eyJ.web-id_1%22%7D</script></head></html>`))
@@ -632,6 +639,7 @@ func TestUserCardAndVideosParamsAndErrors(t *testing.T) {
 
 // Global 500ms API pacing and context cancellation.
 func TestClientGlobalPacing500ms(t *testing.T) {
+	t.Parallel()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/x/relation/tags", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": []any{}})
@@ -661,6 +669,7 @@ func TestClientGlobalPacing500ms(t *testing.T) {
 
 // Dynamic types (AV, DRAW, WORD, ARTICLE, FORWARD) and unknown type degradation.
 func TestDynamicsTypesAndGracefulDegradation(t *testing.T) {
+	t.Parallel()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/x/polymer/web-dynamic/v1/feed/space", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -783,6 +792,7 @@ func TestDynamicsTypesAndGracefulDegradation(t *testing.T) {
 
 // PlayURL stream selection, downgrade detection, multi-segment protobuf danmaku, and CC subtitles.
 func TestPlayURLDanmakuAndSubtitles(t *testing.T) {
+	t.Parallel()
 	var srvURL string
 	mux := http.NewServeMux()
 	mux.HandleFunc("/x/player/wbi/playurl", func(w http.ResponseWriter, r *http.Request) {
@@ -940,6 +950,7 @@ func TestPlayURLDanmakuAndSubtitles(t *testing.T) {
 
 // Relation tags and followings pagination.
 func TestRelationTagsAndFollowingsPagination(t *testing.T) {
+	t.Parallel()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/x/relation/tags", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -989,6 +1000,7 @@ func TestRelationTagsAndFollowingsPagination(t *testing.T) {
 
 // Live batch status (<=50 UIDs per request), encrypted room 203 rejection, and stream selection.
 func TestLiveBatch50Encrypted203AndStreamSelection(t *testing.T) {
+	t.Parallel()
 	var batchSizes []int
 	mux := http.NewServeMux()
 	mux.HandleFunc("/room/v1/Room/get_status_info_by_uids", func(w http.ResponseWriter, r *http.Request) {
@@ -1109,6 +1121,7 @@ func TestLiveBatch50Encrypted203AndStreamSelection(t *testing.T) {
 }
 
 func TestCorrespondPathRoundTripAndKeySHA256(t *testing.T) {
+	t.Parallel()
 	hexPath, err := GenerateCorrespondPath(1700000123456)
 	if err != nil || len(hexPath) != 256 {
 		t.Fatalf("GenerateCorrespondPath len=%d, err=%v", len(hexPath), err)
@@ -1116,6 +1129,7 @@ func TestCorrespondPathRoundTripAndKeySHA256(t *testing.T) {
 }
 
 func TestClassifyBiliCodeDynamicUnavailable4101152(t *testing.T) {
+	t.Parallel()
 	err := classifyBiliCode(4101152, "动态不可见", false, "/x/polymer/web-dynamic/v1/detail")
 	if err == nil || !IsKind(err, ErrKindUnavailable) {
 		t.Fatalf("classifyBiliCode(4101152) = %v, want ErrKindUnavailable", err)

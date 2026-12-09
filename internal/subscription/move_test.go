@@ -45,6 +45,7 @@ func findSubByID(t *testing.T, subs []Subscription, id string) Subscription {
 }
 
 func TestMoveAcrossAllThreeSitesMetadataAvatarSyncBaselineAndRollback(t *testing.T) {
+	t.Parallel()
 	mgr := regressionSubscriptions(t)
 	now := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
 	mgr.SetNowFunc(func() time.Time { return now })
@@ -195,6 +196,7 @@ func TestMoveAcrossAllThreeSitesMetadataAvatarSyncBaselineAndRollback(t *testing
 }
 
 func TestMoveToNewAtomicAcrossAllThreeSitesAndRollback(t *testing.T) {
+	t.Parallel()
 	mgr := regressionSubscriptions(t)
 	now := time.Date(2026, 11, 21, 14, 0, 0, 0, time.UTC)
 	mgr.SetNowFunc(func() time.Time { return now })

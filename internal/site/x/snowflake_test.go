@@ -10,6 +10,7 @@ import (
 )
 
 func TestSnowflakeGoldenVectorsBidirectional(t *testing.T) {
+	t.Parallel()
 	// All 4 synthetic golden vectors from docs/research/x.md §4.2.
 	vectors := []struct {
 		name        string
@@ -151,6 +152,7 @@ func TestSnowflakeGoldenVectorsBidirectional(t *testing.T) {
 }
 
 func TestParseSnowflakePreSnowflakeBoundary(t *testing.T) {
+	t.Parallel()
 	preIDs := []struct {
 		raw  string
 		want string
@@ -194,6 +196,7 @@ func TestParseSnowflakePreSnowflakeBoundary(t *testing.T) {
 }
 
 func TestSnowflakeRejectsInvalidAndOver63Bit(t *testing.T) {
+	t.Parallel()
 	invalid := []string{
 		"",
 		"0",
@@ -252,6 +255,7 @@ func TestSnowflakeRejectsInvalidAndOver63Bit(t *testing.T) {
 }
 
 func TestSnowflakeExactIntegerComparisonWithoutFloat64Loss(t *testing.T) {
+	t.Parallel()
 	// Adjacent 19-digit IDs that collapse to identical float64 values.
 	a := "1791257321273778509"
 	b := "1791257321273778510"

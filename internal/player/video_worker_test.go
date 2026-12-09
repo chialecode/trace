@@ -37,6 +37,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 // The view calls Advance every frame; decoding off the UI thread prevents a
 // slow decoder from freezing the window.
 func TestAdvanceNeverDecodesOnTheUIThread(t *testing.T) {
+	// Kept serial: asserts strict per-call UI-thread Advance() latency budget.
 	dec := &slowDecoder{SynthDecoder: NewSynthDecoder(64, 36, 30*time.Second, 30), delay: 150 * time.Millisecond}
 	c := NewController(Options{AudioSink: NewNullAudioSink()})
 	defer c.Close()
@@ -89,6 +90,7 @@ func TestAdvanceNeverDecodesOnTheUIThread(t *testing.T) {
 // Frames decoded for a position the user already left are never shown, and
 // the buffer on screen is never handed back to the decoder.
 func TestStaleFramesAreDroppedAndShownBufferIsNotReused(t *testing.T) {
+	t.Parallel()
 	dec := &slowDecoder{SynthDecoder: NewSynthDecoder(64, 36, 30*time.Second, 30), delay: 20 * time.Millisecond}
 	c := NewController(Options{AudioSink: NewNullAudioSink()})
 	defer c.Close()

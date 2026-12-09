@@ -16,6 +16,7 @@ import (
 )
 
 func TestLibraryItemDetailIncludesSanitizedXArticleAndFallbackCover(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store, err := OpenStore(dir, "node-x-article")
 	if err != nil {
