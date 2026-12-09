@@ -410,7 +410,7 @@ func (m *Manager) observeFLVTransferSpeed(
 	mediaDurationSec float64,
 	partBase string,
 ) {
-	if sess == nil || bytesTransferred <= 0 {
+	if sess == nil || bytesTransferred <= 0 || mediaDurationSec <= 0 {
 		return
 	}
 	wallSec := spanEnd.Sub(spanStart).Seconds()
@@ -422,15 +422,6 @@ func (m *Manager) observeFLVTransferSpeed(
 	m.mu.Lock()
 
 	effectiveMedia := mediaDurationSec
-	if effectiveMedia <= 0 {
-		if sess.nominalByteRate > 0 && wallSec >= 0.2 {
-			effectiveMedia = float64(bytesTransferred) / sess.nominalByteRate
-		} else {
-			m.mu.Unlock()
-			return
-		}
-	}
-
 	sampleRatio := effectiveMedia / wallSec
 	sample := flvSlowSample{
 		start:    spanStart,

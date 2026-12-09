@@ -521,10 +521,10 @@ func (m *Manager) runDouyinRecordingSession(ctx context.Context, sess *recordSes
 				m.douyinStates[sess.stateKey] = st
 			}
 		},
-		recordPart: func(ctx context.Context, flvConn **activeFLVConn, partPath string) (int64, error) {
+		recordPart: func(ctx context.Context, flvConn **activeFLVConn, partPath string, beforeCreatePart func() error) (int64, error) {
 			m.beginSessionPart(sess, sess.nextPart, partPath, string(site.LiveTransportHTTPFLV))
 			orderedURLs := m.orderSessionURLs(sess, plan.URLs)
-			return m.recordFLVPartWithTransport(ctx, sess, plan.Media, orderedURLs, flvConn, partPath)
+			return m.recordFLVPartWithCallback(ctx, sess, plan.Media, orderedURLs, flvConn, partPath, beforeCreatePart)
 		},
 		reportStopError: func(ctx context.Context, err error, reason string) {
 			if rep, ok := provider.(LiveErrorReporter); ok {
