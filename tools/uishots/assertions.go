@@ -257,9 +257,10 @@ type sceneTester struct {
 
 func newSceneTester(app *ui.App, width, height int) *sceneTester {
 	st := &sceneTester{app: app, warmup: true}
-	// Run one tiny warmup frame with TraceTheme serially on the main goroutine
-	// before launching workers so MyGo's one-time newRuntime (frameStatsOn) and
-	// per-System takeAppFonts/Fontconfig registration never race concurrently.
+	// Run one tiny warmup frame with TraceTheme + Opacity serially on the main
+	// goroutine before launching workers so MyGo's one-time newRuntime
+	// (frameStatsOn), linkGroupsOnce (paintGroup/checkFlat), and per-System
+	// takeAppFonts/Fontconfig registration never race concurrently.
 	st.tt = mygoui.NewTesterWith(st.view, width, height, reducedMotionTesterOptions())
 	st.warmup = false
 	return st
@@ -271,7 +272,9 @@ func (st *sceneTester) view(c *mygoui.Context) {
 	}
 	if st.warmup {
 		c.SetTheme(ui.TraceTheme())
-		mygoui.Text(c, "T").FontSize(14)
+		mygoui.Box(c).Opacity(0.5).Children(func() {
+			mygoui.Text(c, "T").FontSize(14)
+		})
 		return
 	}
 	w, h := c.Size()
