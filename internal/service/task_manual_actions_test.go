@@ -1623,3 +1623,143 @@ func TestVersionedSkipAutoRecheckTransientErrorsPauseCancelAndRequireDesktop(t *
 	}
 	b.profile = prevProfile
 }
+
+func TestKeepLocalAndAcceptPartialRejectZeroMP4VideoStubs(t *testing.T) {
+	t.Parallel()
+	h := newDualSiteTestHarness(t)
+	b := h.backend
+	ctx := context.Background()
+	if st, err := b.LoginWithCookie(ctx, "bilibili", "SESSDATA=SYNTH_ZERO_MP4; DedeUserID=778899; bili_jct=SYNTH_JCT_ZM", ""); err != nil || !st.LoggedIn {
+		t.Fatalf("LoginWithCookie: st=%+v err=%v", st, err)
+	}
+
+	coverBytes := []byte("synth-cover-jpeg")
+	m4sBytes := []byte("synth-m4s-staging")
+	mp4Bytes := []byte("synth-verified-mp4")
+
+	// 1. Bilibili partial video with ONLY cover.jpg + .trace-P01.video-64-7.m4s (0 verified MP4s).
+	biliZeroMP4 := saveSynthMediaItem(t, b, "bilibili/20001/videos/BV1ZeroMP4001", library.ItemMetadata{
+		Site:          "bilibili",
+		Kind:          "video",
+		ID:            "video:BV1ZeroMP4001",
+		Status:        "partial",
+		Title:         "零视频文件残缺投稿",
+		Author:        library.ItemAuthor{Site: "bilibili", Mid: 20001, UID: "20001", Name: "SynthUP"},
+		ExpectedPages: []int{1},
+		Media: []library.MediaFile{
+			{Role: "cover", Path: "cover.jpg", Bytes: int64(len(coverBytes))},
+			{Role: "video_stream", Path: ".trace-P01.video-64-7.m4s", Bytes: int64(len(m4sBytes))},
+		},
+		Missing: []library.MissingRecord{{Item: "P01.media", Reason: "分 P 尚未完成 (schema_changed)"}},
+	}, map[string][]byte{
+		"cover.jpg":                 coverBytes,
+		".trace-P01.video-64-7.m4s": m4sBytes,
+	})
+	insertSynthDownloadTaskRow(t, h.loc.DataDir, "dl-bili-zero-fail", "bilibili", "video", "manual", "BV1ZeroMP4001",
+		"failed", "", "schema_changed", "download: MP4 校验失败", biliZeroMP4.ItemKey, biliZeroMP4.ItemDir)
+	insertSynthDownloadTaskRow(t, h.loc.DataDir, "dl-bili-zero-part", "bilibili", "video", "manual", "BV1ZeroMP4001",
+		"partial", "", "unavailable", "源站分 P 不可用", biliZeroMP4.ItemKey, biliZeroMP4.ItemDir)
+	insertSynthDownloadTaskRow(t, h.loc.DataDir, "dl-bili-zero-deg", "bilibili", "video", "queue", "BV1ZeroMP4001",
+		"failed", "", "degraded", "远端降级", biliZeroMP4.ItemKey, biliZeroMP4.ItemDir)
+
+	// 2. Douyin partial video with ONLY cover.jpg (0 verified MP4s).
+	dyZeroMP4 := saveSynthMediaItem(t, b, "douyin/synthhash001/works/7300000000000099", library.ItemMetadata{
+		Site:    "douyin",
+		Kind:    "video",
+		ID:      "video:7300000000000099",
+		Status:  "partial",
+		Title:   "零视频抖音残缺作品",
+		Author:  library.ItemAuthor{Site: "douyin", UID: "MS4wLjABAAAA_SYNTH_ZM", Name: "SynthDY"},
+		Media:   []library.MediaFile{{Role: "cover", Path: "cover.jpg", Bytes: int64(len(coverBytes))}},
+		Missing: []library.MissingRecord{{Item: "video.mp4", Reason: "视频尚未完成 (schema_changed)"}},
+	}, map[string][]byte{"cover.jpg": coverBytes})
+	insertSynthDownloadTaskRow(t, h.loc.DataDir, "dl-dy-zero-fail", "douyin", "video", "queue", "7300000000000099",
+		"failed", "", "schema_changed", "单文件 MP4 校验失败", dyZeroMP4.ItemKey, dyZeroMP4.ItemDir)
+
+	// 3. Bilibili video whose P01.mp4 is registered in item.json but deleted from disk.
+	biliDeletedMP4 := saveSynthMediaItem(t, b, "bilibili/20001/videos/BV1DelMP40002", library.ItemMetadata{
+		Site:          "bilibili",
+		Kind:          "video",
+		ID:            "video:BV1DelMP40002",
+		Status:        "partial",
+		Title:         "视频文件已丢失条目",
+		Author:        library.ItemAuthor{Site: "bilibili", Mid: 20001, UID: "20001", Name: "SynthUP"},
+		ExpectedPages: []int{1},
+		Parts:         []library.VideoPartRecord{{Page: 1, CID: 101, File: "P01.mp4"}},
+		Media:         []library.MediaFile{{Role: "video", Path: "P01.mp4", Bytes: int64(len(mp4Bytes))}},
+	}, map[string][]byte{"P01.mp4": mp4Bytes})
+	if err := os.Remove(filepath.Join(biliDeletedMP4.ItemDir, "P01.mp4")); err != nil {
+		t.Fatalf("remove P01.mp4: %v", err)
+	}
+	insertSynthDownloadTaskRow(t, h.loc.DataDir, "dl-bili-del-mp4", "bilibili", "video", "manual", "BV1DelMP40002",
+		"failed", "", "network", "网络中断", biliDeletedMP4.ItemKey, biliDeletedMP4.ItemDir)
+
+	// 4. Genuine upgrade-failed Bilibili video with an older verified P01.mp4 on disk -> MUST stay keepable!
+	biliVerifiedMP4 := saveSynthMediaItem(t, b, "bilibili/20001/videos/BV1GoodMP4003", library.ItemMetadata{
+		Site:          "bilibili",
+		Kind:          "video",
+		ID:            "video:BV1GoodMP4003",
+		Status:        "complete",
+		Title:         "已有旧版视频的画质升级失败条目",
+		Author:        library.ItemAuthor{Site: "bilibili", Mid: 20001, UID: "20001", Name: "SynthUP"},
+		ExpectedPages: []int{1},
+		Parts:         []library.VideoPartRecord{{Page: 1, CID: 201, File: "P01.mp4"}},
+		Media: []library.MediaFile{
+			{Role: "cover", Path: "cover.jpg", Bytes: int64(len(coverBytes))},
+			{Role: "video", Path: "P01.mp4", Bytes: int64(len(mp4Bytes))},
+		},
+	}, map[string][]byte{
+		"cover.jpg": coverBytes,
+		"P01.mp4":   mp4Bytes,
+	})
+	insertSynthDownloadTaskRow(t, h.loc.DataDir, "dl-bili-good-deg", "bilibili", "upgrade", "queue", "BV1GoodMP4003",
+		"failed", "", "degraded", "源站画质低于本地已缓存版本", biliVerifiedMP4.ItemKey, biliVerifiedMP4.ItemDir)
+
+	// KeepLocalAndDismissTask must refuse all 3 unplayable zero-MP4 video tasks!
+	for _, tid := range []string{"dl-bili-zero-fail", "dl-dy-zero-fail", "dl-bili-del-mp4"} {
+		err := b.KeepLocalAndDismissTask(tid)
+		if !site.IsKind(err, site.ErrKindBadRequest) {
+			t.Fatalf("KeepLocalAndDismissTask(%s) err = %v, want bad_request", tid, err)
+		}
+		if _, exists, _ := b.TaskDetail(tid); !exists {
+			t.Fatalf("rejected task %s must not be removed", tid)
+		}
+	}
+	// AcceptPartialTask must also refuse zero-MP4 partial video!
+	if err := b.AcceptPartialTask("dl-bili-zero-part"); !site.IsKind(err, site.ErrKindBadRequest) {
+		t.Fatalf("AcceptPartialTask(dl-bili-zero-part) err = %v, want bad_request", err)
+	}
+	// Verify zero-MP4 item.json stayed partial with SkipAutoRecheck=false.
+	if got, ok, err := b.GetLibraryItem(biliZeroMP4.ItemKey); err != nil || !ok || got.Status != "partial" || got.SkipAutoRecheck {
+		t.Fatalf("biliZeroMP4 mutated after rejected KeepLocal/AcceptPartial: status=%q skip=%v ok=%v err=%v", got.Status, got.SkipAutoRecheck, ok, err)
+	}
+
+	// KeepLocalAllDegradedTasks skips zero-MP4 degraded video and resolves only the verified-MP4 degraded video!
+	resolved, err := b.KeepLocalAllDegradedTasks()
+	if err != nil {
+		t.Fatalf("KeepLocalAllDegradedTasks: %v", err)
+	}
+	if resolved != 1 {
+		t.Fatalf("KeepLocalAllDegradedTasks resolved = %d, want 1 (only dl-bili-good-deg)", resolved)
+	}
+	if _, exists, _ := b.TaskDetail("dl-bili-zero-deg"); !exists {
+		t.Fatal("dl-bili-zero-deg (zero-MP4) must not be resolved by KeepLocalAllDegradedTasks")
+	}
+	if _, exists, _ := b.TaskDetail("dl-bili-good-deg"); exists {
+		t.Fatal("dl-bili-good-deg (verified P01.mp4) should be resolved and removed")
+	}
+	if got, ok, _ := b.GetLibraryItem(biliVerifiedMP4.ItemKey); !ok || !got.SkipAutoRecheck || got.Status != "complete" {
+		t.Fatalf("biliVerifiedMP4 after KeepLocalAllDegradedTasks = %+v", got)
+	}
+
+	// IgnoreTaskAndExcludeAutoCache on zero-MP4 video excludes it in updates.db WITHOUT promoting item.json to complete!
+	if err := b.IgnoreTaskAndExcludeAutoCache("dl-bili-zero-fail"); err != nil {
+		t.Fatalf("IgnoreTaskAndExcludeAutoCache(zero-MP4): %v", err)
+	}
+	if excl, err := b.subs.IsCacheExcluded(biliZeroMP4.ItemKey); err != nil || !excl {
+		t.Fatalf("expected biliZeroMP4 excluded in updates.db, got (%v, %v)", excl, err)
+	}
+	if got, ok, _ := b.GetLibraryItem(biliZeroMP4.ItemKey); !ok || got.Status != "partial" || got.SkipAutoRecheck {
+		t.Fatalf("IgnoreTaskAndExcludeAutoCache must NOT promote zero-MP4 video to complete: status=%q skip=%v", got.Status, got.SkipAutoRecheck)
+	}
+}

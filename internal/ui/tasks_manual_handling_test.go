@@ -1440,3 +1440,141 @@ func TestTasksDegradedFullParamsAndLegacyFallbackDisplay(t *testing.T) {
 		}
 	}
 }
+
+func TestTasksHideKeepLocalForZeroMP4PartialVideoAndShowForVerifiedMP4(t *testing.T) {
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+
+	rawBackend := app.backend.(*service.Backend)
+	_, _ = rawBackend.ImportCookie(context.Background(), "SESSDATA=synth; bili_jct=csrf; DedeUserID=12345", "")
+
+	// 1. Bilibili partial video with ONLY cover.jpg + .trace-P01.video-64-7.m4s (zero verified MP4s).
+	zeroMP4Meta := seedLibraryControlItem(t, app, library.ItemMetadata{
+		Version:       1,
+		ID:            "BV1ZeroUI0001",
+		RawID:         "BV1ZeroUI0001",
+		Site:          "bilibili",
+		Kind:          "video",
+		Status:        "partial",
+		Title:         "零视频文件残缺投稿（不应出现保留本地缓存）",
+		Author:        library.ItemAuthor{Site: "bilibili", Mid: 20001, UID: "20001", Name: "合成UP"},
+		ExpectedPages: []int{1},
+		Media: []library.MediaFile{
+			{Role: "cover", Path: "cover.jpg"},
+			{Role: "video_stream", Path: ".trace-P01.video-64-7.m4s"},
+		},
+		Missing: []library.MissingRecord{{Item: "P01.media", Reason: "分 P 尚未完成 (schema_changed)"}},
+	})
+
+	// 2. Bilibili multi-P partial video with verified P01.mp4 on disk (P02 missing).
+	verifiedMP4Meta := seedLibraryControlItem(t, app, library.ItemMetadata{
+		Version:       1,
+		ID:            "BV1GoodUI0002",
+		RawID:         "BV1GoodUI0002",
+		Site:          "bilibili",
+		Kind:          "video",
+		Status:        "partial",
+		Title:         "已有已验证视频文件的多P投稿（应保留入口）",
+		Author:        library.ItemAuthor{Site: "bilibili", Mid: 20001, UID: "20001", Name: "合成UP"},
+		ExpectedPages: []int{1, 2},
+		Parts:         []library.VideoPartRecord{{Page: 1, CID: 101, File: "P01.mp4"}},
+		Media: []library.MediaFile{
+			{Role: "cover", Path: "cover.jpg"},
+			{Role: "video", Path: "P01.mp4"},
+		},
+		Missing: []library.MissingRecord{{Item: "P02.media", Reason: "分 P 2 暂不可用"}},
+	})
+
+	stub := &manualTaskBackendStub{
+		BackendAPI: rawBackend,
+		tasks: []download.Task{
+			{
+				TaskID:       "tk-zero-mp4-fail",
+				Site:         "bilibili",
+				Kind:         "video",
+				TargetID:     zeroMP4Meta.RawID,
+				ItemKey:      zeroMP4Meta.ItemKey,
+				Title:        zeroMP4Meta.Title,
+				Status:       "failed",
+				ErrorKind:    "schema_changed",
+				LastError:    "download: DASH 音频源流疑似截断或时长不完整",
+				ErrorMessage: "download: DASH 音频源流疑似截断或时长不完整",
+			},
+			{
+				TaskID:    "tk-zero-mp4-partial",
+				Site:      "bilibili",
+				Kind:      "video",
+				TargetID:  zeroMP4Meta.RawID,
+				ItemKey:   zeroMP4Meta.ItemKey,
+				Title:     "零视频部分完成任务",
+				Status:    "partial",
+				ErrorKind: "unavailable",
+				LastError: "分 P 暂不可用",
+			},
+			{
+				TaskID:    "tk-verified-mp4-fail",
+				Site:      "bilibili",
+				Kind:      "video",
+				TargetID:  verifiedMP4Meta.RawID,
+				ItemKey:   verifiedMP4Meta.ItemKey,
+				Title:     verifiedMP4Meta.Title,
+				Status:    "failed",
+				ErrorKind: "network",
+				LastError: "分 P 2 网络超时",
+			},
+		},
+	}
+	app.backend = stub
+	app.Tasks = append([]download.Task(nil), stub.tasks...)
+	app.Navigate(RouteTasks)
+	app.TasksSection = TasksSectionAttention
+
+	for _, w := range []int{1280, 1000, 720} {
+		tt := ui.NewTester(app.View, w, 1200)
+		tt.Frame()
+
+		// Zero-MP4 failed video: MUST hide 保留本地缓存 and show 重试 + 移除.
+		if _, ok := tt.Find("保留本地缓存：tk-zero-mp4-fail"); ok {
+			t.Fatalf("width=%d: zero-MP4 failed video must hide 保留本地缓存", w)
+		}
+		if _, ok := tt.Find("重试任务：tk-zero-mp4-fail"); !ok {
+			t.Fatalf("width=%d: zero-MP4 failed video missing 重试", w)
+		}
+		if _, ok := tt.Find("移除任务：tk-zero-mp4-fail"); !ok {
+			t.Fatalf("width=%d: zero-MP4 failed video missing 移除", w)
+		}
+
+		// Zero-MP4 partial video: MUST hide 保留已下载 and show 重试 + 移除.
+		if _, ok := tt.Find("保留已下载：tk-zero-mp4-partial"); ok {
+			t.Fatalf("width=%d: zero-MP4 partial video must hide 保留已下载", w)
+		}
+		if _, ok := tt.Find("移除任务：tk-zero-mp4-partial"); !ok {
+			t.Fatalf("width=%d: zero-MP4 partial video missing 移除", w)
+		}
+
+		// Verified-MP4 failed video: MUST keep 保留本地缓存 visible!
+		if _, ok := tt.Find("保留本地缓存：tk-verified-mp4-fail"); !ok {
+			t.Fatalf("width=%d: verified-MP4 failed video must still show 保留本地缓存", w)
+		}
+	}
+
+	// Open ⋯ on zero-MP4 failed video: must expose 不再自动缓存并移除 and 删除本地缓存.
+	tt := ui.NewTester(app.View, 1280, 1200)
+	tt.Frame()
+	if err := tt.Click("任务更多：tk-zero-mp4-fail"); err != nil {
+		t.Fatalf("open more menu on zero-MP4 task: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("不再自动缓存并移除") || !tt.HasText("删除本地缓存") {
+		t.Fatalf("zero-MP4 failed video more menu should offer 不再自动缓存并移除 and 删除本地缓存")
+	}
+
+	// Clicking 保留本地缓存 on verified-MP4 failed video invokes KeepLocalAndDismissTask.
+	if err := tt.Click("保留本地缓存：tk-verified-mp4-fail"); err != nil {
+		t.Fatalf("click 保留本地缓存 on verified-MP4 video: %v", err)
+	}
+	tt.Frame()
+	if len(stub.keepLocalCalls) != 1 || stub.keepLocalCalls[0] != "tk-verified-mp4-fail" {
+		t.Fatalf("KeepLocalAndDismissTask calls = %v, want [tk-verified-mp4-fail]", stub.keepLocalCalls)
+	}
+}

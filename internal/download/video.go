@@ -256,7 +256,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 	defer func() {
 		if result != nil && !hasProtectedLocal {
 			if !isStopError(result) && !mediaIsValid(meta, fmt.Sprintf("P%02d.mp4", localPage)) && !mediaIsValid(meta, old.File) {
-				addMissing(&meta, fmt.Sprintf("P%02d.media", localPage), "分 P 尚未完成 ("+site.KindOf(result)+")")
+				addMissing(&meta, fmt.Sprintf("P%02d.media", localPage), "分 P 尚未完成 ("+classifyDownloadError(result)+")")
 			}
 			if saveErr := m.saveVideoManifest(t, &meta, false); saveErr != nil {
 				result = saveErr
@@ -688,11 +688,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 			}
 		}
 		m.setFileProgress(t, "video", mp4Rel, "verifying", 0, 0, 0)
-		if _, err = MuxDASHFilesContext(ctx, vPath, aPath, mp4Path+".part"); err != nil {
-			m.setFileProgress(t, "video", mp4Rel, "failed", 0, 0, 0)
-			return err
-		}
-		summary, err = InspectMP4FileContext(ctx, mp4Path+".part")
+		summary, err = MuxDASHFilesContext(ctx, vPath, aPath, mp4Path+".part")
 		if err == nil {
 			err = validateVideoOutput(summary, page.Duration, aPath != "")
 		}
@@ -1497,26 +1493,31 @@ func (m *Manager) executeUpgradeTask(ctx context.Context, t *Task) error {
 }
 
 func validateVideoOutput(summary MuxTrackSummary, duration int, audio bool) error {
-	videoFound, audioFound := false, false
-	for _, handler := range summary.Handlers {
-		videoFound = videoFound || handler == "vide"
-		audioFound = audioFound || handler == "soun"
-	}
+	videoFound := hasTrackHandler(summary.Handlers, "vide")
+	audioFound := hasTrackHandler(summary.Handlers, "soun")
 	reason := ""
 	switch {
 	case !videoFound:
 		reason = "合并后的 MP4 没有视频轨"
 	case audio && !audioFound:
 		reason = "合并后的 MP4 没有音频轨"
-	case !summary.MoovBeforeMdat || !summary.HasElst:
-		reason = "合并后的 MP4 结构不对"
+	case !summary.MoovBeforeMdat:
+		reason = "合并后的 MP4 布局不对：moov 未位于 mdat 之前或仍包含分片结构"
+	case !summary.HasElst:
+		reason = "合并后的 MP4 结构不对：缺少 elst 编辑列表"
 	case summary.DurationSec <= 0:
 		reason = "合并后的 MP4 时长为 0"
+	case audio && trackLengthsDisagree(summary) && !summary.ShortAudioVerified:
+		reason = formatTrackLengthsDisagreeReason(summary, false)
 	default:
-		reason = durationMismatch(summary.DurationSec, float64(duration))
+		checkDur := summary.DurationSec
+		if summary.VideoDurSec > 0 {
+			checkDur = summary.VideoDurSec
+		}
+		reason = durationMismatch(checkDur, float64(duration))
 	}
 	if reason != "" {
-		return &site.Error{Kind: site.ErrKindSchemaChanged, Message: reason + "，已保留旧文件和中间流"}
+		return &MP4ValidationError{Reason: reason + "，已保留旧文件和中间流"}
 	}
 	return nil
 }

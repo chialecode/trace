@@ -740,6 +740,10 @@ func classifyDownloadError(err error) string {
 	if errors.As(err, &mp4Err) {
 		return site.ErrKindSchemaChanged
 	}
+	var mp4ValErr *MP4ValidationError
+	if errors.As(err, &mp4ValErr) {
+		return site.ErrKindSchemaChanged
+	}
 	return site.KindOf(err)
 }
 

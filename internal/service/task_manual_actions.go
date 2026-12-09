@@ -526,6 +526,23 @@ func missingExpectedPageRecords(meta library.ItemMetadata) []library.MissingReco
 	return out
 }
 
+// CanKeepLocalItemMeta reports whether a cached item's metadata qualifies for
+// keep-local / accept-partial actions (zero disk syscalls, shared by UI and
+// companion DTO mapping so presentation matches backend enforcement).
+func CanKeepLocalItemMeta(meta library.ItemMetadata, taskKind string) bool {
+	return library.CanKeepLocalMeta(meta, taskKind)
+}
+
+func keepLocalUnplayableError(meta library.ItemMetadata, taskKind string) error {
+	if library.ItemTargetsVideo(meta, taskKind) {
+		return &site.Error{Kind: site.ErrKindBadRequest, Message: "该视频尚未缓存任何可播放的本地视频文件，无法保留本地缓存"}
+	}
+	if strings.EqualFold(strings.TrimSpace(meta.Kind), "live") {
+		return &site.Error{Kind: site.ErrKindBadRequest, Message: "该直播录像尚未保存任何可播放的分段文件，无法保留本地缓存"}
+	}
+	return &site.Error{Kind: site.ErrKindBadRequest, Message: "本机没有可保留的有效已缓存内容"}
+}
+
 func applyKeepLocalToMeta(meta *library.ItemMetadata, nowRFC3339 string) {
 	meta.SkipAutoRecheck = true
 	meta.SkipAutoRecheckVersion = library.SiteCacheStandardVersion(meta.Site, meta.Kind)
@@ -593,6 +610,9 @@ func (b *Backend) KeepLocalAndDismissTask(taskID string) error {
 	if !found || strings.TrimSpace(meta.ItemDir) == "" {
 		return &site.Error{Kind: site.ErrKindUnavailable, Message: "本机没有对应的已缓存条目"}
 	}
+	if !library.CanKeepLocalOnDisk(meta, task.Kind) {
+		return keepLocalUnplayableError(meta, task.Kind)
+	}
 
 	applyKeepLocalToMeta(&meta, b.currentUTCRFC3339())
 	saved, err := b.lib.SaveItemMetadataOnly(meta.ItemDir, meta)
@@ -644,6 +664,9 @@ func (b *Backend) KeepLocalAllDegradedTasks() (int, error) {
 			continue
 		}
 		if !found || strings.TrimSpace(meta.ItemDir) == "" {
+			continue
+		}
+		if !library.CanKeepLocalOnDisk(meta, task.Kind) {
 			continue
 		}
 		applyKeepLocalToMeta(&meta, now)
@@ -720,6 +743,9 @@ func (b *Backend) AcceptPartialTask(taskID string) error {
 	if !found || strings.TrimSpace(meta.ItemDir) == "" {
 		return &site.Error{Kind: site.ErrKindUnavailable, Message: "本机没有对应的已缓存条目"}
 	}
+	if !library.CanKeepLocalOnDisk(meta, task.Kind) {
+		return keepLocalUnplayableError(meta, task.Kind)
+	}
 	if task.Status != "partial" && meta.Status != "partial" && len(meta.Missing) == 0 && !library.NeedsCompletion(meta) {
 		return &site.Error{Kind: site.ErrKindBadRequest, Message: "当前任务不是部分完成状态"}
 	}
@@ -784,7 +810,7 @@ func (b *Backend) IgnoreTaskAndExcludeAutoCache(taskID string) error {
 		if lErr != nil {
 			return lErr
 		}
-		if found && strings.TrimSpace(meta.ItemDir) != "" {
+		if found && strings.TrimSpace(meta.ItemDir) != "" && library.CanKeepLocalOnDisk(meta, task.Kind) {
 			applyKeepLocalToMeta(&meta, b.currentUTCRFC3339())
 			saved, sErr := b.lib.SaveItemMetadataOnly(meta.ItemDir, meta)
 			if sErr != nil {
