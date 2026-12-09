@@ -35,7 +35,7 @@ func TestMobileLibraryDetail_AutoRecheckMutedNotice(t *testing.T) {
 		}
 		page := New()
 		page.nowFn = func() time.Time { return now }
-		tt := ui.NewTester(func(c *ui.Context) {
+		tt := newMobileTester(func(c *ui.Context) {
 			c.SetTheme(theme.TraceTheme())
 			page.renderDetailBody(c, host, det)
 		}, 360, 800)
@@ -62,7 +62,7 @@ func TestMobileLibraryDetail_AutoRecheckMutedNotice(t *testing.T) {
 		}
 		page := New()
 		page.nowFn = func() time.Time { return now }
-		tt := ui.NewTester(func(c *ui.Context) {
+		tt := newMobileTester(func(c *ui.Context) {
 			c.SetTheme(theme.TraceTheme())
 			page.renderDetailBody(c, host, det)
 		}, 360, 800)
@@ -98,7 +98,7 @@ func TestMobileLibraryDetail_AutoRecheckMutedNotice(t *testing.T) {
 		}
 		page := New()
 		page.nowFn = func() time.Time { return now }
-		tt := ui.NewTester(func(c *ui.Context) {
+		tt := newMobileTester(func(c *ui.Context) {
 			c.SetTheme(theme.TraceTheme())
 			page.renderDetailBody(c, host, det)
 		}, 360, 800)
@@ -124,7 +124,7 @@ func TestMobileLibraryDetail_AutoRecheckMutedNotice(t *testing.T) {
 		}
 		page := New()
 		page.nowFn = func() time.Time { return now }
-		tt := ui.NewTester(func(c *ui.Context) {
+		tt := newMobileTester(func(c *ui.Context) {
 			c.SetTheme(theme.TraceTheme())
 			page.renderDetailBody(c, host, det)
 		}, 360, 800)

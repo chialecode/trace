@@ -55,30 +55,74 @@ type fakeHost struct {
 	images   map[string][]byte
 }
 
+var (
+	sharedCertOnce sync.Once
+	sharedCert     tls.Certificate
+	sharedCertFP   string
+	sharedCertErr  error
+)
+
+func sharedSyntheticTLSCert(t *testing.T) (tls.Certificate, string) {
+	t.Helper()
+	sharedCertOnce.Do(func() {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			sharedCertErr = err
+			return
+		}
+		tmpl := &x509.Certificate{
+			SerialNumber: big.NewInt(1),
+			NotBefore:    time.Now().Add(-time.Hour),
+			NotAfter:     time.Now().Add(24 * time.Hour),
+			IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+			KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+		if err != nil {
+			sharedCertErr = err
+			return
+		}
+		leaf, err := x509.ParseCertificate(der)
+		if err != nil {
+			sharedCertErr = err
+			return
+		}
+		sharedCert = tls.Certificate{
+			Certificate: [][]byte{der},
+			PrivateKey:  key,
+			Leaf:        leaf,
+		}
+		sharedCertFP = companionclient.Fingerprint(der)
+	})
+	if sharedCertErr != nil {
+		t.Fatal(sharedCertErr)
+	}
+	return sharedCert, sharedCertFP
+}
+
+func newMobileTester(view func(*ui.Context), width, height int) *ui.Tester {
+	return ui.NewTesterWith(view, width, height, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+}
+
+func settleAnim(tt *ui.Tester) {
+	tt.Frame()
+	if tt.FramePending() {
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
+	}
+}
+
 func newFakeHost(t *testing.T, handler http.HandlerFunc) (*fakeHost, func()) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(24 * time.Hour),
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fp := companionclient.Fingerprint(der)
+	cert, fp := sharedSyntheticTLSCert(t)
 
 	srv := httptest.NewUnstartedServer(handler)
 	srv.TLS = &tls.Config{
 		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+		Certificates: []tls.Certificate{cert},
 	}
 	srv.StartTLS()
 
@@ -285,6 +329,7 @@ func saveOptionalShot(t *testing.T, tt *ui.Tester, name string) {
 }
 
 func TestFormatHelpersAndSafeLinks(t *testing.T) {
+	t.Parallel()
 	if got := SiteLabel("bilibili"); got != "B 站" {
 		t.Fatalf("SiteLabel(bilibili) = %q", got)
 	}
@@ -327,6 +372,7 @@ func TestFormatHelpersAndSafeLinks(t *testing.T) {
 }
 
 func TestExtractLinksVariableWidthLowercaseUnicodeNoPanic(t *testing.T) {
+	t.Parallel()
 	// Turkish 'İ' (U+0130) expands from 2 bytes to 3 bytes under strings.ToLower;
 	// scanMobileInlineURLs must use equal-byte-length ASCII lowercasing.
 	links1 := ExtractLinks("İstanbul https://example.com/istanbul-ok 结束", nil)
@@ -346,6 +392,7 @@ func TestExtractLinksVariableWidthLowercaseUnicodeNoPanic(t *testing.T) {
 }
 
 func TestExtractLinksForSiteXMentions(t *testing.T) {
+	t.Parallel()
 	body := "感谢@cjk_user分享 出镜/@model_x 联名 @alpha_1 和 ＠full_u 以及 @alpha_1 重复，忽略 foo@bar.com 联系@example.com @abcdefghijklmnop @_ @types/node @fed@host https://youtube.com/@yt_chan youtube.com/@yt_bare 链接 https://docs.example.dev/spec"
 	got := ExtractLinksForSite("x", body, nil)
 	want := []companionapi.TextLink{
@@ -373,6 +420,7 @@ func TestExtractLinksForSiteXMentions(t *testing.T) {
 }
 
 func TestExtractLinksForSiteXHashtags(t *testing.T) {
+	t.Parallel()
 	body := "新作 #ExampleTag #tag_2026 #コスプレ #アニメー #アニメ・漫画 #中文话题 ＃全角话题 ＃中文话题 " +
 		"#pair1/#pair2 #sep1、#sep2 #first#second ❤️#heart_tag @synth_u " +
 		"https://example.com/p#section example.com/#bare " +
@@ -421,6 +469,7 @@ func TestExtractLinksForSiteXHashtags(t *testing.T) {
 }
 
 func TestExtractLinksForSiteAll4SitesAndBoundaries(t *testing.T) {
+	t.Parallel()
 	// 1. Weibo: paired #话题#, #名称[超话]#, @昵称 (incl. //@昵称:), paired $股票$, legacy sinaweibo:// & parenthesized labels.
 	wbText := "长微博 #系统工程# #摄影[超话]# #话题1##话题2# //@测试博主:同意 @技术-频道 关注 $贵州茅台 sh600519$ 和 $英伟达 NVDA$ " +
 		"旧缓存 合成超话 (sinaweibo://pageinfo?containerid=100808synth01&extparam=合成超话) 旧主页 合成博主 (sinaweibo://userinfo?uid=500000001) " +
@@ -605,7 +654,7 @@ func TestImageViewerWeiboNoWatermarkOriginalAndLivePhoto(t *testing.T) {
 		default:
 		}
 	})
-	tt := ui.NewTester(view, 412, 915)
+	tt := newMobileTester(view, 412, 915)
 	// Let initial image load.
 	for range 10 {
 		tt.Frame()
@@ -722,7 +771,7 @@ func TestVideoPlayerTwoLayerCodecCheckMultiPAndSequentialLive(t *testing.T) {
 	}, nil)
 	defer vpAV1.Close()
 
-	ttAV1 := ui.NewTester(func(c *ui.Context) {
+	ttAV1 := newMobileTester(func(c *ui.Context) {
 		c.SetTheme(theme.TraceTheme())
 		vpAV1.View(c)
 	}, 412, 915)
@@ -754,7 +803,7 @@ func TestVideoPlayerTwoLayerCodecCheckMultiPAndSequentialLive(t *testing.T) {
 		}},
 	}, nil)
 	defer vpDrop.Close()
-	ttDrop := ui.NewTester(func(c *ui.Context) {
+	ttDrop := newMobileTester(func(c *ui.Context) {
 		c.SetTheme(theme.TraceTheme())
 		vpDrop.View(c)
 	}, 412, 915)
@@ -792,7 +841,7 @@ func TestVideoPlayerTwoLayerCodecCheckMultiPAndSequentialLive(t *testing.T) {
 	}, nil)
 	defer vpLive.Close()
 
-	ttLive := ui.NewTester(func(c *ui.Context) {
+	ttLive := newMobileTester(func(c *ui.Context) {
 		c.SetTheme(theme.TraceTheme())
 		vpLive.View(c)
 	}, 412, 915)
@@ -825,13 +874,11 @@ func TestVideoPlayerTwoLayerCodecCheckMultiPAndSequentialLive(t *testing.T) {
 	if err := ttLive.Click("分段 (2)"); err != nil {
 		t.Fatal(err)
 	}
-	ttLive.Advance(400 * time.Millisecond)
-	ttLive.Frame()
+	settleAnim(ttLive)
 	if err := ttLive.Click("分段 1 · 第 1 段"); err != nil {
 		t.Fatal(err)
 	}
-	ttLive.Advance(400 * time.Millisecond)
-	ttLive.Frame()
+	settleAnim(ttLive)
 	if vpLive.CurrentIndex() != 0 {
 		t.Fatalf("expected switched back to segment 0 via sheet, got %d", vpLive.CurrentIndex())
 	}
@@ -907,7 +954,7 @@ func TestVideoPlayerDanmakuSubtitlesChaptersAndLivePreview(t *testing.T) {
 		}
 	})
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newMobileTester(func(c *ui.Context) {
 		c.SetTheme(theme.TraceTheme())
 		vp.View(c)
 	}, 412, 915)
@@ -944,8 +991,7 @@ func TestVideoPlayerDanmakuSubtitlesChaptersAndLivePreview(t *testing.T) {
 	if err := tt.Click("弹幕与字幕设置"); err != nil {
 		t.Fatalf("click options sheet: %v", err)
 	}
-	tt.Advance(350 * time.Millisecond)
-	tt.Frame()
+	settleAnim(tt)
 	if !tt.HasText("已加载 3 条弹幕（仅内存，不落盘）") {
 		t.Fatalf("expected danmaku count status in options sheet, texts=%v", tt.Texts())
 	}
@@ -971,9 +1017,7 @@ func TestVideoPlayerDanmakuSubtitlesChaptersAndLivePreview(t *testing.T) {
 	}
 	// Close sheet cleanly and verify subtitle caption + chapters + zero overflow across 360/412/800.
 	vp.optionsOpen = false
-	tt.Frame()
-	tt.Advance(400 * time.Millisecond)
-	tt.Frame()
+	settleAnim(tt)
 	if !tt.HasText("欢迎收看第一章节") {
 		t.Fatalf("expected rendered subtitle caption in player view, texts=%v", tt.Texts())
 	}
@@ -1044,7 +1088,7 @@ func TestVideoPlayerDanmakuSubtitlesChaptersAndLivePreview(t *testing.T) {
 		LiveRecordingKey: "bilibili:1001",
 		Tracks:           []VideoTrack{{Label: "主播正在直播", CodecHint: "AVC"}},
 	}, func() { revoked = true })
-	ttPrev := ui.NewTester(func(c *ui.Context) {
+	ttPrev := newMobileTester(func(c *ui.Context) {
 		c.SetTheme(theme.TraceTheme())
 		vpPreview.View(c)
 	}, 360, 800)

@@ -112,6 +112,69 @@ type syntheticLibServer struct {
 	queries       []url.Values
 }
 
+var (
+	sharedCertOnce sync.Once
+	sharedCert     tls.Certificate
+	sharedCertFP   string
+	sharedCertErr  error
+)
+
+func sharedSyntheticTLSCert(t *testing.T) (tls.Certificate, string) {
+	t.Helper()
+	sharedCertOnce.Do(func() {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			sharedCertErr = err
+			return
+		}
+		tmpl := &x509.Certificate{
+			SerialNumber: big.NewInt(1),
+			NotBefore:    time.Now().Add(-time.Hour),
+			NotAfter:     time.Now().Add(24 * time.Hour),
+			IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+			KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+		if err != nil {
+			sharedCertErr = err
+			return
+		}
+		leaf, err := x509.ParseCertificate(der)
+		if err != nil {
+			sharedCertErr = err
+			return
+		}
+		sharedCert = tls.Certificate{
+			Certificate: [][]byte{der},
+			PrivateKey:  key,
+			Leaf:        leaf,
+		}
+		sharedCertFP = companionclient.Fingerprint(der)
+	})
+	if sharedCertErr != nil {
+		t.Fatal(sharedCertErr)
+	}
+	return sharedCert, sharedCertFP
+}
+
+// UI tests in this package run serially because pages/library uses MyGo v0.10.0
+// PullToRefresh and ZIndex, which write unprotected package-global hooks
+// (ui/refresh.go:45 refreshPainter, ui/zindex.go:52 zPaint/zCommit).
+func newMobileTester(view func(*ui.Context), width, height int) *ui.Tester {
+	return ui.NewTesterWith(view, width, height, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+}
+
+func settleAnim(tt *ui.Tester) {
+	tt.Frame()
+	if tt.FramePending() {
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
+	}
+}
+
 func newSyntheticLibServer(t *testing.T, count int) (*syntheticLibServer, *libTestHost, func()) {
 	t.Helper()
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC).Unix()
@@ -209,28 +272,12 @@ func newSyntheticLibServer(t *testing.T, count int) (*syntheticLibServer, *libTe
 		},
 	}
 
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(24 * time.Hour),
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fp := companionclient.Fingerprint(der)
+	cert, fp := sharedSyntheticTLSCert(t)
 
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(s.serveHTTP))
 	srv.TLS = &tls.Config{
 		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+		Certificates: []tls.Certificate{cert},
 	}
 	srv.StartTLS()
 
@@ -256,11 +303,13 @@ func newSyntheticLibServer(t *testing.T, count int) (*syntheticLibServer, *libTe
 		srv.Close()
 		t.Fatal(err)
 	}
+	router := ui.NewRouter("/")
+	router.Transition = ui.TransitionNone
 	host := &libTestHost{
 		client:    cli,
 		proxy:     proxy,
 		imgCache:  companionclient.NewMemoryImageCache(companionclient.DefaultImageCacheBytes),
-		router:    ui.NewRouter("/"),
+		router:    router,
 		samplePNG: makeTinyPNG(color.RGBA{R: 90, G: 150, B: 190, A: 255}),
 	}
 	cleanup := func() {
@@ -389,6 +438,7 @@ func saveOptionalShot(t *testing.T, tt *ui.Tester, name string) {
 }
 
 func TestColumnsForWidthBreakpoints(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		w    float32
 		want int
@@ -457,7 +507,7 @@ func TestLibrary5000ItemsGridFilterSheetViewerAndReadOnlyDetail(t *testing.T) {
 
 	start := time.Now()
 	p.OnConnected(host)
-	tt := ui.NewTester(view, 412, 915)
+	tt := newMobileTester(view, 412, 915)
 	pumpBudget := 2 * time.Second
 	if raceDetectorEnabled {
 		pumpBudget = 10 * time.Second
@@ -524,7 +574,7 @@ func TestLibrary5000ItemsGridFilterSheetViewerAndReadOnlyDetail(t *testing.T) {
 	if err := tt.Click("详情 媒体库条目 #0"); err != nil {
 		t.Fatalf("click detail button: %v", err)
 	}
-	tt.Advance(400 * time.Millisecond)
+	settleAnim(tt)
 	pumpUntil(func() bool { return tt.HasText("这是 媒体库条目 #0 的离线只读详情正文。") })
 	if !tt.HasText("分 P 列表（2）") || !tt.HasText("本机只读详情") {
 		t.Fatalf("expected multi-P list and read-only footer on detail; texts=%v", tt.Texts())
@@ -542,14 +592,14 @@ func TestLibrary5000ItemsGridFilterSheetViewerAndReadOnlyDetail(t *testing.T) {
 	if err := tt.Click("返回媒体库"); err != nil {
 		t.Fatalf("click back to library: %v", err)
 	}
-	tt.Advance(400 * time.Millisecond)
+	settleAnim(tt)
 	tt.Frame()
 
 	// Open filter bottom sheet and apply type=video + site=bilibili + source=sub-0.
 	if err := tt.Click("打开筛选"); err != nil {
 		t.Fatalf("open filter sheet: %v", err)
 	}
-	tt.Advance(400 * time.Millisecond)
+	settleAnim(tt)
 	tt.Frame()
 	saveOptionalShot(t, tt, "library-filter-sheet-412x915")
 
@@ -666,7 +716,7 @@ func TestLibraryIncludeAuthorsClearOnEmptySiteScrollableSheetAndPartialMultiP(t 
 	}
 
 	p.OnConnected(host)
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newMobileTester(func(c *ui.Context) {
 		c.SetTheme(theme.TraceTheme())
 		p.View(c, host)
 	}, 412, 915)
@@ -701,7 +751,7 @@ func TestLibraryIncludeAuthorsClearOnEmptySiteScrollableSheetAndPartialMultiP(t 
 	if err := tt.Click("打开筛选"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Advance(400 * time.Millisecond)
+	settleAnim(tt)
 	tt.Frame()
 	assertNoHorizontalOverflow(t, tt, 412)
 	if !tt.HasText("大量来源 #00") {
@@ -726,12 +776,12 @@ func TestLibraryIncludeAuthorsClearOnEmptySiteScrollableSheetAndPartialMultiP(t 
 	if err := tt.Click("完成筛选"); err != nil {
 		t.Fatalf("header 完成 button must stay reachable inside scrollable sheet: %v", err)
 	}
-	tt.Advance(400 * time.Millisecond)
+	settleAnim(tt)
 	tt.Frame()
 
 	// 4. Verify partial multi-P detail maps P2 to StartIndex=0 (p2.mp4) and marks P1 未缓存.
 	p.openItemDetail(host, "partial_multip")
-	tt.Advance(400 * time.Millisecond)
+	settleAnim(tt)
 	pumpUntil(func() bool { return tt.HasText("已缓存第二P") })
 	if !tt.HasText("未缓存") {
 		t.Fatalf("expected uncached P1 marked 未缓存; texts=%v", tt.Texts())
@@ -746,7 +796,7 @@ func TestLibraryIncludeAuthorsClearOnEmptySiteScrollableSheetAndPartialMultiP(t 
 	// 5. Verify partial live recording detail maps segment 2 to StartIndex=0 (seg_02.mp4).
 	openedVideo = mediaview.VideoRequest{}
 	p.openItemDetail(host, "partial_live")
-	tt.Advance(400 * time.Millisecond)
+	settleAnim(tt)
 	pumpUntil(func() bool { return tt.HasText("录像分段（2）") })
 	if err := tt.Click("播放 分段 2"); err != nil {
 		t.Fatalf("click cached live segment 2: %v", err)
@@ -848,13 +898,13 @@ func TestLibraryDetailXThreadDedupMediaAnd360dpNoOverflow(t *testing.T) {
 	}
 
 	p.OnConnected(host)
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newMobileTester(func(c *ui.Context) {
 		c.SetTheme(theme.TraceTheme())
 		p.View(c, host)
 	}, 360, 1200)
 
 	p.openItemDetail(host, realKey)
-	tt.Advance(400 * time.Millisecond)
+	settleAnim(tt)
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		tt.Frame()
@@ -966,7 +1016,7 @@ func TestLibraryDetailXThreadDedupMediaAnd360dpNoOverflow(t *testing.T) {
 	srv.details[quoteOnlyKey] = quoteOnlyDet
 	srv.mu.Unlock()
 	p.openItemDetail(host, quoteOnlyKey)
-	tt.Advance(400 * time.Millisecond)
+	settleAnim(tt)
 	deadline2 := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline2) {
 		tt.Frame()
@@ -1069,13 +1119,13 @@ func TestLibraryDetailXReplyHintThreadPartOriginAndNestedQuoteDepthCap(t *testin
 	}
 
 	p.OnConnected(host)
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newMobileTester(func(c *ui.Context) {
 		c.SetTheme(theme.TraceTheme())
 		p.View(c, host)
 	}, 412, 1600)
 
 	p.openItemDetail(host, key)
-	tt.Advance(400 * time.Millisecond)
+	settleAnim(tt)
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		tt.Frame()
@@ -1166,13 +1216,13 @@ func TestLibraryDetailXArticleRichBlocksAndOfflineViewer(t *testing.T) {
 	}
 
 	p.OnConnected(host)
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newMobileTester(func(c *ui.Context) {
 		c.SetTheme(theme.TraceTheme())
 		p.View(c, host)
 	}, 412, 1600)
 
 	p.openItemDetail(host, key)
-	tt.Advance(400 * time.Millisecond)
+	settleAnim(tt)
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		tt.Frame()

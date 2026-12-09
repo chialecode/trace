@@ -56,7 +56,7 @@ func TestMobileLibraryDetail_WeiboEditHistoryOfflineZeroExternal(t *testing.T) {
 	page.detail = &det
 	page.mu.Unlock()
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newMobileTester(func(c *ui.Context) {
 		page.renderDetailBody(c, host, det)
 	}, 360, 1200)
 	tt.Frame()
