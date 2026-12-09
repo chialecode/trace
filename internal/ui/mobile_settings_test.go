@@ -11,7 +11,6 @@ import (
 	"github.com/chialecode/trace/internal/companionapi"
 	"github.com/chialecode/trace/internal/service"
 	"github.com/chialecode/trace/internal/uistate"
-	mygoui "github.com/egoist/mygo/ui"
 )
 
 type fakeCompanionAPI struct {
@@ -168,6 +167,7 @@ func (f *fakeCompanionAPI) ResetIdentity() error {
 }
 
 func TestMobileSettingsTogglePortPairingAndDevices(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	fake := newFakeCompanionAPI()
@@ -175,7 +175,7 @@ func TestMobileSettingsTogglePortPairingAndDevices(t *testing.T) {
 	app.SettingsCategory = "mobile"
 	app.Navigate(RouteSettings)
 
-	tt := mygoui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	settle(tt, 2)
 	if !tt.HasText("允许手机连接") {
 		t.Fatalf("expected master switch text on Settings › 移动端")
@@ -322,6 +322,7 @@ func TestMobileSettingsTogglePortPairingAndDevices(t *testing.T) {
 }
 
 func TestMobileFeedSeenEventSyncsDesktopHomeBaseline(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {

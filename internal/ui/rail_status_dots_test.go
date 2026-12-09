@@ -51,6 +51,7 @@ func hasLiveOrangePixel(img *image.RGBA, r ui.Rect) bool {
 // live and recording states remain proactively visible inside 主页, 订阅, and
 // 任务, while Home's unread dots and Tasks' download count badge stay intact.
 func TestRailSubscriptionOmitsPassiveLiveDotAndKeepsProactiveIndicators(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 3)
@@ -74,7 +75,7 @@ func TestRailSubscriptionOmitsPassiveLiveDotAndKeepsProactiveIndicators(t *testi
 	app.refreshSubscriptions()
 
 	app.Navigate(RouteHome)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	subRectIdle, ok := tt.Find("订阅")

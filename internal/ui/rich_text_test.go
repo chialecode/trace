@@ -13,10 +13,10 @@ import (
 	"github.com/chialecode/trace/internal/service"
 	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/subscription"
-	"github.com/egoist/mygo/ui"
 )
 
 func TestClickableHyperlinksAcrossViewsAndCachedItems(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 
@@ -57,7 +57,7 @@ func TestClickableHyperlinksAcrossViewsAndCachedItems(t *testing.T) {
 	app.CurrentLibraryDetail = nil
 	app.CurrentRoute = RouteWeiboPost
 
-	tt := ui.NewTester(app.View, 1280, 960)
+	tt := newTestTester(app.View, 1280, 960)
 	tt.Frame()
 
 	for _, rawAddr := range []string{"https://example.com/first-doc", "https://example.com/second-doc", "https://example.org/architecture-spec"} {
@@ -258,6 +258,7 @@ func TestClickableHyperlinksAcrossViewsAndCachedItems(t *testing.T) {
 }
 
 func TestMinePostRowHyperlinkJumpWithoutNavigatingAway(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newMineApp(t)
 	defer cleanup()
 
@@ -285,7 +286,7 @@ func TestMinePostRowHyperlinkJumpWithoutNavigatingAway(t *testing.T) {
 
 	app.Navigate(RouteMine)
 	app.mineSelect("weibo", service.AccountCollection)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	tt.Frame()
 
@@ -301,6 +302,7 @@ func TestMinePostRowHyperlinkJumpWithoutNavigatingAway(t *testing.T) {
 }
 
 func TestLegacyCachedSinaWeiboAppLinksFallbackOffline(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 
@@ -328,7 +330,7 @@ func TestLegacyCachedSinaWeiboAppLinksFallbackOffline(t *testing.T) {
 	}
 
 	app.OpenLibraryItemDetail(savedLegacy)
-	tt := ui.NewTester(app.View, 1280, 900)
+	tt := newTestTester(app.View, 1280, 900)
 	tt.Frame()
 
 	if tt.HasText("sinaweibo://pageinfo") || tt.HasText("sinaweibo://userinfo") {
@@ -353,6 +355,7 @@ func TestLegacyCachedSinaWeiboAppLinksFallbackOffline(t *testing.T) {
 }
 
 func TestXHyperlinksEndToEndEdgeCasesAndSecurity(t *testing.T) {
+	t.Parallel()
 	// 1. Unit assertions for ValidateSafeJumpURL security boundary (rejects signed/CDN/unsafe, keeps clean web URLs).
 	for _, bad := range []string{
 		"",
@@ -542,7 +545,7 @@ func TestXHyperlinksEndToEndEdgeCasesAndSecurity(t *testing.T) {
 	}
 	app.CompleteLogin()
 	app.Navigate(RouteHome)
-	tt := ui.NewTester(app.View, 1280, 1200)
+	tt := newTestTester(app.View, 1280, 1200)
 	tt.Frame()
 	if tt.HasText("https://github.com/org/repo/releases/tag/v3.0.0#changelog") {
 		t.Fatal("multiline cached X post in Home feed exposed raw URL via duplicate plain Title")
@@ -719,6 +722,7 @@ func TestXHyperlinksEndToEndEdgeCasesAndSecurity(t *testing.T) {
 }
 
 func TestXHyperlinkUnicodeLowercaseAndSelfStatusFilterRegression(t *testing.T) {
+	t.Parallel()
 	// P1a: indexInlineLinkPrefix mixed-case scheme fallback after variable-width Unicode 'İ' (U+0130).
 	paras1, ok1 := parseRichTextParagraphs("İstanbul Http://Example.com/istanbul-ok 结束", nil, false)
 	if !ok1 || len(paras1) != 1 {
@@ -883,6 +887,7 @@ func TestXHyperlinkUnicodeLowercaseAndSelfStatusFilterRegression(t *testing.T) {
 }
 
 func TestXMentionParsingAndBoundaryRules(t *testing.T) {
+	t.Parallel()
 	// 1. IsValidXHandle validation rules.
 	for _, valid := range []string{"a", "x", "user_1", "@alice_99", "＠full_width_1", "abcde12345_6789", "12345"} {
 		if h, ok := IsValidXHandle(valid); !ok || h == "" {
@@ -949,6 +954,7 @@ func TestXMentionParsingAndBoundaryRules(t *testing.T) {
 }
 
 func TestXMentionAndHeaderHyperlinksAcrossAllViews(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -1045,7 +1051,7 @@ func TestXMentionAndHeaderHyperlinksAcrossAllViews(t *testing.T) {
 
 	app.CompleteLogin()
 	app.Navigate(RouteHome)
-	tt := ui.NewTester(app.View, 1280, 1500)
+	tt := newTestTester(app.View, 1280, 1500)
 	tt.Frame()
 
 	// A1. Home feed: regular X post mentions & URL clickable; email NOT clickable.
@@ -1345,6 +1351,7 @@ func TestXMentionAndHeaderHyperlinksAcrossAllViews(t *testing.T) {
 }
 
 func TestXHashtagParsingAndBoundaryRules(t *testing.T) {
+	t.Parallel()
 	// Verify Japanese katakana prolonged sound mark 'ー' (U+30FC, category Lm) counts as a letter
 	// while katakana middle dot '・' (U+30FB, category Po) terminates hashtags cleanly.
 	if !unicode.IsLetter('ー') {
@@ -1511,6 +1518,7 @@ func TestXHashtagParsingAndBoundaryRules(t *testing.T) {
 }
 
 func TestXHashtagHyperlinksAcrossRegularAndQuotedPosts(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -1592,7 +1600,7 @@ func TestXHashtagHyperlinksAcrossRegularAndQuotedPosts(t *testing.T) {
 
 	app.CompleteLogin()
 	app.Navigate(RouteHome)
-	tt := ui.NewTester(app.View, 1280, 1600)
+	tt := newTestTester(app.View, 1280, 1600)
 	tt.Frame()
 
 	// A. Home feed: regular X post & quoted X post hashtags clickable, negative cases NOT links, zero API calls!

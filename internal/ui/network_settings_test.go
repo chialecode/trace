@@ -5,12 +5,12 @@ import (
 	"testing"
 
 	"github.com/chialecode/trace/internal/site"
-	"github.com/egoist/mygo/ui"
 )
 
 // DEC-046 ⑤: Settings → 网络 offers 跟随系统 (default) / 不用代理 / 自定义; a
 // custom address is checked before it is used and applies at once.
 func TestNetworkSettingsProxyModes(t *testing.T) {
+	// Kept serial: mutates and asserts process-global site.ProxyMode().
 	t.Cleanup(func() { _ = site.SetProxy(site.ProxySystem, "") })
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
@@ -20,7 +20,7 @@ func TestNetworkSettingsProxyModes(t *testing.T) {
 	app.CompleteLogin()
 	app.SettingsCategory = "network"
 	app.Navigate(RouteSettings)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if !tt.HasText("跟随系统（推荐）") {
 		t.Fatal("the proxy defaults to following the system")

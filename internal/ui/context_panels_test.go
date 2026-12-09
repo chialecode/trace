@@ -12,12 +12,13 @@ import (
 // the rail, not repeated in the page; a narrow window without the panel
 // keeps them in the page.
 func TestLibraryFiltersLiveInTheContextPanel(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 3)
 	app.Navigate(RouteLibrary)
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	panel, ok := tt.Find("上下文侧栏")
 	if !ok {
@@ -41,7 +42,7 @@ func TestLibraryFiltersLiveInTheContextPanel(t *testing.T) {
 		t.Fatalf("kind filter = %q after choosing 视频 in the panel", app.LibraryKindFilter)
 	}
 
-	narrow := ui.NewTester(app.View, 720, 860)
+	narrow := newTestTester(app.View, 720, 860)
 	narrow.Frame()
 	if _, ok := narrow.Find("上下文侧栏"); ok {
 		t.Fatal("a 720px window has no room for the panel")
@@ -61,6 +62,7 @@ func TestLibraryFiltersLiveInTheContextPanel(t *testing.T) {
 // section; a live row opens that subscription's feed on Home. A live room
 // nobody subscribed to is not listed.
 func TestHomePanelListsLiveRooms(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 2)
@@ -75,7 +77,7 @@ func TestHomePanelListsLiveRooms(t *testing.T) {
 	}
 	app.Navigate(RouteParse)
 	app.Navigate(RouteHome)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	for _, label := range []string{"主页全部动态", "主页订阅：直播中的UP"} {
 		if _, ok := tt.Find(label); !ok {
@@ -103,6 +105,7 @@ func TestHomePanelListsLiveRooms(t *testing.T) {
 // the post's green dot (no second mark on the video card); one whose video is
 // partly cached shows a single yellow dot.
 func TestPostShowsOneDotForItsWholeContent(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	post := PostCardData{
@@ -111,7 +114,7 @@ func TestPostShowsOneDotForItsWholeContent(t *testing.T) {
 		Video: &PostVideo{BVID: "BV1", Title: "视频", ItemKey: "bilibili:video:BV1", Cached: true, Status: "green"},
 	}
 	render := func(p PostCardData) *ui.Tester {
-		tt := ui.NewTester(func(c *ui.Context) {
+		tt := newTestTester(func(c *ui.Context) {
 			ui.Column(c).Width(600).Children(func() { app.renderPostCard(c, p) })
 		}, 800, 700)
 		tt.Frame()

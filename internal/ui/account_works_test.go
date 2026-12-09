@@ -5,7 +5,6 @@ import (
 
 	"github.com/chialecode/trace/internal/service"
 	"github.com/chialecode/trace/internal/subscription"
-	"github.com/egoist/mygo/ui"
 )
 
 type fixedAccountWorksBackend struct {
@@ -22,6 +21,7 @@ func (b *fixedAccountWorksBackend) SubscriptionAccountWorks() map[string]service
 // 订阅 › 全部账号 and a subscription's 账号 tab show each account's works
 // total (from its last parse) and cached count (DEC-061).
 func TestSubscribedAccountsShowWorksNumbers(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -40,7 +40,7 @@ func TestSubscribedAccountsShowWorksNumbers(t *testing.T) {
 	app.refreshSubscriptions()
 	app.Navigate(RouteSubscriptions)
 	app.openSubscriptionAccounts()
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if !tt.HasText("作品 12 · 已缓存 3") || !tt.HasText("已缓存 5 · 作品总数在打开主页后统计") {
 		t.Fatalf("全部账号 does not show the works numbers: %v", tt.Texts())
@@ -57,6 +57,7 @@ func TestSubscribedAccountsShowWorksNumbers(t *testing.T) {
 // A video opened from a creator's page is cached for that creator, as its
 // row's "缓存" is; opened elsewhere it is cached for its uploader (DEC-061).
 func TestVideoPageCachesForCreatorPageItCameFrom(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)

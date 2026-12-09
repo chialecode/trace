@@ -487,11 +487,12 @@ func (m *Manager) trackActiveStageDir(stageDir string) func() {
 	}
 }
 
-// IsStageDirOwnedByTask reports whether stageDir inside itemDir currently
-// belongs to an active worker in memory or to a queued/running/paused task's
-// persisted staging ownership records in download_tasks (issue #280 / #291).
-func (m *Manager) IsStageDirOwnedByTask(itemDir, stageDir string) bool {
-	if m == nil {
+// IsStageDirOwnedInDB reports whether stageDir inside itemDir currently belongs
+// to a queued, running, or paused task recorded in download_tasks (issue #280 / #291).
+// Callers running startup swap recovery before download.NewManager is attached
+// can inject a closure wrapping this helper as library.OpenOptions.StageDirProtector.
+func IsStageDirOwnedInDB(db *sql.DB, itemDir, stageDir string) bool {
+	if db == nil {
 		return false
 	}
 	cleanStage := filepath.Clean(strings.TrimSpace(stageDir))
@@ -499,17 +500,7 @@ func (m *Manager) IsStageDirOwnedByTask(itemDir, stageDir string) bool {
 	if !strings.HasPrefix(stageBase, library.SwapStageDirPrefix) {
 		return false
 	}
-	key := canonicalStageDirKey(cleanStage)
-	m.activeStageMu.Lock()
-	active := m.activeStageDirs[key] > 0
-	m.activeStageMu.Unlock()
-	if active {
-		return true
-	}
-	if m.db == nil {
-		return false
-	}
-	rows, err := m.db.Query(`
+	rows, err := db.Query(`
 		SELECT item_dir, files_json
 		FROM download_tasks
 		WHERE status IN ('queued', 'running', 'paused')
@@ -563,6 +554,28 @@ func (m *Manager) IsStageDirOwnedByTask(itemDir, stageDir string) bool {
 		}
 	}
 	return false
+}
+
+// IsStageDirOwnedByTask reports whether stageDir inside itemDir currently
+// belongs to an active worker in memory or to a queued/running/paused task's
+// persisted staging ownership records in download_tasks (issue #280 / #291).
+func (m *Manager) IsStageDirOwnedByTask(itemDir, stageDir string) bool {
+	if m == nil {
+		return false
+	}
+	cleanStage := filepath.Clean(strings.TrimSpace(stageDir))
+	stageBase := filepath.Base(cleanStage)
+	if !strings.HasPrefix(stageBase, library.SwapStageDirPrefix) {
+		return false
+	}
+	key := canonicalStageDirKey(cleanStage)
+	m.activeStageMu.Lock()
+	active := m.activeStageDirs[key] > 0
+	m.activeStageMu.Unlock()
+	if active {
+		return true
+	}
+	return IsStageDirOwnedInDB(m.db, itemDir, cleanStage)
 }
 
 func (m *Manager) recoverItemSwapLocked(itemDir string, meta library.ItemMetadata) (library.SwapRecoveryResult, error) {

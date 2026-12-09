@@ -7,7 +7,6 @@ import (
 
 	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/service"
-	"github.com/egoist/mygo/ui"
 )
 
 type perSiteReorderStub struct {
@@ -133,6 +132,7 @@ func (s *perSiteReorderStub) MoveDownloadTask(taskID, direction string) (downloa
 // manual top/up/down reordering for both cache queue and queued download tasks,
 // and keeps zero horizontal overflow across 720 / 1000 / 1280 widths.
 func TestTasksQueuePerSiteGroupingReorderAndResponsiveLayout(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -160,7 +160,7 @@ func TestTasksQueuePerSiteGroupingReorderAndResponsiveLayout(t *testing.T) {
 	app.Navigate(RouteTasks)
 	app.selectTasksQueue("")
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	// 1. All 4 sites render independent per-site group headers and clear isolation status.
@@ -242,7 +242,7 @@ func TestTasksQueuePerSiteGroupingReorderAndResponsiveLayout(t *testing.T) {
 	// 4. Verify zero horizontal overflow across 720 / 1000 / 1280 widths on cache queue tab.
 	for _, w := range []int{720, 1000, 1280} {
 		wf := float32(w)
-		tw := ui.NewTester(app.View, w, 860)
+		tw := newTestTester(app.View, w, 860)
 		tw.Frame()
 		center, ok := tw.Find("中栏内容")
 		if !ok || center.X+center.W > wf+0.5 {
@@ -296,7 +296,7 @@ func TestTasksQueuePerSiteGroupingReorderAndResponsiveLayout(t *testing.T) {
 
 	for _, w := range []int{720, 1000, 1280} {
 		wf := float32(w)
-		tw := ui.NewTester(app.View, w, 860)
+		tw := newTestTester(app.View, w, 860)
 		tw.Frame()
 		for _, label := range []string{"置顶下载任务：dl_q3", "上移下载任务：dl_q3", "下移下载任务：dl_q3"} {
 			r, found := tw.Find(label)

@@ -2,17 +2,17 @@ package ui
 
 import (
 	"testing"
-
-	"github.com/egoist/mygo/ui"
 )
 
 func TestSettingsMultiPartOptionRemovedAcrossWidths(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
 	app.DraftSettings = app.backend.GetSettings()
 	app.Navigate(RouteSettings)
 
+	tt := newTestTester(app.View, 1280, 860)
 	for _, cat := range []struct {
 		key           string
 		requiredText  string
@@ -23,8 +23,7 @@ func TestSettingsMultiPartOptionRemovedAcrossWidths(t *testing.T) {
 	} {
 		app.SettingsCategory = cat.key
 		for _, w := range []int{1280, 1000, 720} {
-			tt := ui.NewTester(app.View, w, 860)
-			tt.Frame()
+			tt.SetSize(w, 860)
 
 			if !tt.HasText(cat.requiredText) {
 				t.Fatalf("category=%s width=%d: missing expected setting text %q", cat.key, w, cat.requiredText)

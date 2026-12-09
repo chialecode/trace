@@ -7,7 +7,6 @@ import (
 	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/service"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/egoist/mygo/ui"
 )
 
 type batchRetryBackendStub struct {
@@ -61,6 +60,7 @@ func (b *batchRetryBackendStub) LogUserError(err error) {
 }
 
 func TestTasksBatchRetryCountVisibilityAndNarrowLayout(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -85,7 +85,7 @@ func TestTasksBatchRetryCountVisibilityAndNarrowLayout(t *testing.T) {
 	app.TasksSection = "downloads"
 
 	// 进行中 › 下载任务 must NOT duplicate 批量重试; only 清除已结束（2） appears here.
-	ttWide := ui.NewTester(app.View, 1280, 860)
+	ttWide := newTestTester(app.View, 1280, 860)
 	ttWide.Frame()
 	if _, ok := ttWide.Find("批量重试失败或已暂停的任务"); ok {
 		t.Fatal("进行中 › 下载任务 must NOT render duplicate 批量重试 button")
@@ -95,7 +95,7 @@ func TestTasksBatchRetryCountVisibilityAndNarrowLayout(t *testing.T) {
 	}
 
 	// Narrow (720x860) on downloads: zero horizontal overflow for 清除已结束.
-	ttNarrow := ui.NewTester(app.View, 720, 860)
+	ttNarrow := newTestTester(app.View, 720, 860)
 	ttNarrow.Frame()
 	if r, ok := ttNarrow.Find("清除已结束的任务"); !ok || r.X < -0.5 || r.X+r.W > 720.5 || r.W <= 0 || r.H <= 0 {
 		t.Fatalf("narrow 720px 清除已结束的任务 missing or overflowed: ok=%v rect=%+v", ok, r)
@@ -135,6 +135,7 @@ func TestTasksBatchRetryCountVisibilityAndNarrowLayout(t *testing.T) {
 }
 
 func TestTasksBatchRetryClickFeedbackAndErrors(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -152,7 +153,7 @@ func TestTasksBatchRetryClickFeedbackAndErrors(t *testing.T) {
 	app.backend = stub
 	app.Navigate(RouteTasks)
 	app.TasksSection = TasksSectionAttention
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 
 	cases := []struct {
 		name           string

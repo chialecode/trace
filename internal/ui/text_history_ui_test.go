@@ -9,7 +9,6 @@ import (
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/service"
-	"github.com/egoist/mygo/ui"
 )
 
 type noNetworkTextHistoryBackend struct {
@@ -28,6 +27,7 @@ func (b *noNetworkTextHistoryBackend) FetchImage(context.Context, string) ([]byt
 }
 
 func TestOfflineDetailMoreMenuAndTextHistoryDialog(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -39,7 +39,7 @@ func TestOfflineDetailMoreMenuAndTextHistoryDialog(t *testing.T) {
 		Parts: []library.VideoPartRecord{{Page: 1, CID: 101, File: "P01.mp4"}},
 	})
 	app.OpenLibraryItemDetail(noHistItem)
-	tt := ui.NewTester(app.View, 1000, 860)
+	tt := newTestTester(app.View, 1000, 860)
 	if got := menuItems(t, tt, "本机详情更多"); strings.Join(got, ",") != "在解析页打开,在浏览器中打开,复制链接" {
 		t.Fatalf("offline detail without TextHistory menu = %v, want exact 3 items", got)
 	}
@@ -69,7 +69,7 @@ func TestOfflineDetailMoreMenuAndTextHistoryDialog(t *testing.T) {
 	app.cacheStateRev++
 	app.OpenLibraryItemDetail(withHistItem)
 
-	tt = ui.NewTester(app.View, 1000, 860)
+	tt = newTestTester(app.View, 1000, 860)
 	if got := menuItems(t, tt, "本机详情更多"); strings.Join(got, ",") != "在解析页打开,在浏览器中打开,复制链接,历史标题和简介" {
 		t.Fatalf("offline detail with TextHistory menu = %v, want 4 items ending in 历史标题和简介", got)
 	}
@@ -93,7 +93,7 @@ func TestOfflineDetailMoreMenuAndTextHistoryDialog(t *testing.T) {
 
 	// 3. Responsive widths 720 / 1000 / 1280 must have zero horizontal overflow.
 	for _, width := range []int{720, 1000, 1280} {
-		rt := ui.NewTester(app.View, width, 860)
+		rt := newTestTester(app.View, width, 860)
 		rt.Frame()
 		panel, found := rt.Find("历史标题和简介对话框")
 		if !found {

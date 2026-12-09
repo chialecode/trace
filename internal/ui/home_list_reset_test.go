@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/chialecode/trace/internal/subscription"
-	"github.com/egoist/mygo/ui"
 )
 
 // A post's avatar on a subscription's feed opens the subscription; leaving
@@ -13,6 +12,7 @@ import (
 // so the frame finishes instead of dereferencing a cleared one (dev crash
 // 2026-11-18 in ui.listInput).
 func TestHomeAvatarClickInSubscriptionFeedDoesNotCrash(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 12)
@@ -25,7 +25,7 @@ func TestHomeAvatarClickInSubscriptionFeedDoesNotCrash(t *testing.T) {
 	if app.HomeActorFilter == nil || len(app.FeedItems) == 0 {
 		t.Fatal("the subscription's feed did not open")
 	}
-	tt := ui.NewTester(app.View, 1000, 860)
+	tt := newTestTester(app.View, 1000, 860)
 	settle(tt, 2)
 	avatar, ok := tt.Find("作者头像：" + app.FeedItems[0].FeedKey)
 	if !ok {

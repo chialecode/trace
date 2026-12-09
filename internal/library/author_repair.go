@@ -3,12 +3,8 @@ package library
 import (
 	"database/sql"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
-
-	"github.com/chialecode/trace/internal/storage"
 )
 
 // IsPlaceholderBilibiliAuthorName reports whether name is empty or the
@@ -343,46 +339,41 @@ func (s *Store) listPlaceholderFeedItemsLocked() ([]placeholderFeedCandidate, er
 }
 
 func (s *Store) repairSingleLibraryItemAuthor(itemKey, resolvedName, resolvedFace string) (bool, error) {
-	var repaired bool
-	err := s.withItemDirWriteLock(itemKey, func(meta ItemMetadata, ok bool) error {
-		if !ok {
-			return nil
-		}
+	_, repaired, err := s.mutateItemManifest(itemKey, manifestMutateOptions{
+		RequireIndexed:   true,
+		LoadDiskManifest: true,
+	}, func(_ int, state manifestMutateState) (ItemMetadata, manifestCommitAction, error) {
+		meta := state.Store.Indexed
 		if meta.Site != "bilibili" || meta.Status == "recording" || meta.IsArchivedSnapshot() {
-			return nil
+			return ItemMetadata{}, manifestCommitSkip, nil
 		}
 		if !IsPlaceholderBilibiliAuthorName(meta.Author.Name, meta.Author.Mid) {
-			return nil
+			return ItemMetadata{}, manifestCommitSkip, nil
 		}
 		if meta.ItemDir == "" {
-			return nil
+			return ItemMetadata{}, manifestCommitSkip, nil
 		}
 
-		itemJSONPath := filepath.Join(meta.ItemDir, "item.json")
-		writeDisk := true
-		if raw, rErr := os.ReadFile(itemJSONPath); rErr == nil {
-			diskMeta, pErr := ParseItemMetadata(raw)
-			if pErr != nil || diskMeta.ItemKey != meta.ItemKey || diskMeta.Status == "recording" || diskMeta.IsArchivedSnapshot() {
-				return nil
+		action := manifestCommitDiskAndIndex
+		switch {
+		case state.HasDisk:
+			if state.Disk.ItemKey != meta.ItemKey || state.Disk.Status == "recording" || state.Disk.IsArchivedSnapshot() {
+				return ItemMetadata{}, manifestCommitSkip, nil
 			}
-			// Start from the on-disk manifest while preserving indexed runtime fields.
-			diskMeta.ItemDir = meta.ItemDir
-			diskMeta.Status = meta.Status
-			diskMeta.TotalBytes = meta.TotalBytes
-			diskMeta.UpgradeAvailable = meta.UpgradeAvailable
-			diskMeta.UpgradeHint = meta.UpgradeHint
-			meta = diskMeta
+			// Disk manifest already has indexed runtime fields preserved by mutateItemManifest.
+			meta = state.Disk
 			if !IsPlaceholderBilibiliAuthorName(meta.Author.Name, meta.Author.Mid) {
 				// Disk already has the real name; just sync SQLite index + feed row.
-				writeDisk = false
+				action = manifestCommitIndexOnly
 			}
-		} else if os.IsNotExist(rErr) {
-			if !s.allowMovedFiles {
-				return nil
+		case state.DiskMissing:
+			if !state.Store.AllowMovedFiles {
+				return ItemMetadata{}, manifestCommitSkip, nil
 			}
-			writeDisk = false
-		} else {
-			return rErr
+			action = manifestCommitIndexOnly
+		default:
+			// Corrupt or unreadable item.json on disk; leave untouched.
+			return ItemMetadata{}, manifestCommitSkip, nil
 		}
 
 		if IsPlaceholderBilibiliAuthorName(meta.Author.Name, meta.Author.Mid) {
@@ -392,18 +383,7 @@ func (s *Store) repairSingleLibraryItemAuthor(itemKey, resolvedName, resolvedFac
 			meta.Author.Face = resolvedFace
 		}
 		SanitizeItemMetadata(&meta)
-
-		if writeDisk {
-			if err := storage.WriteJSONAtomic(itemJSONPath, meta, 0o600); err != nil {
-				return err
-			}
-		}
-		if err := s.upsertItemRowLocked(meta); err != nil {
-			return err
-		}
-		s.mutationSeq++
-		repaired = true
-		return nil
+		return meta, action, nil
 	})
 	return repaired, err
 }

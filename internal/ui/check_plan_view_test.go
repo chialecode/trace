@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/chialecode/trace/internal/subscription"
-	"github.com/egoist/mygo/ui"
 )
 
 // 订阅 › 检查计划 lists each subscribed account with its last update check
@@ -15,6 +14,7 @@ import (
 // says so, and a subscription that records broadcasts shows its live
 // checks too (DEC-059, moved from Tasks to Subscriptions in DEC-081).
 func TestSubscriptionsCheckPlanSection(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -30,7 +30,7 @@ func TestSubscriptionsCheckPlanSection(t *testing.T) {
 	// Open via /subscriptions/checks directly first (before grid live refresh runs)
 	// so the live check line deterministically shows "本次运行还没有查过".
 	app.Navigate(RouteSubscriptions + "/checks")
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	settle(tt, 2)
 	if !app.SubChecksOpen || app.SubDetailOpen || app.SubAccountsOpen {
 		t.Fatalf("expected SubChecksOpen only, got checks=%v detail=%v accounts=%v", app.SubChecksOpen, app.SubDetailOpen, app.SubAccountsOpen)
@@ -102,7 +102,7 @@ func TestSubscriptionsCheckPlanSection(t *testing.T) {
 		}
 	}
 
-	narrow := ui.NewTester(app.View, 720, 860)
+	narrow := newTestTester(app.View, 720, 860)
 	narrow.Frame()
 	for _, lbl := range []string{"订阅页全部订阅", "订阅页全部账号", "订阅页检查计划"} {
 		r, ok := narrow.Find(lbl)
@@ -124,6 +124,7 @@ func TestSubscriptionsCheckPlanSection(t *testing.T) {
 }
 
 func TestFormatPlanTime(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 18, 20, 0, 0, 0, time.Local)
 	for raw, want := range map[string]string{
 		now.Add(time.Hour).UTC().Format(time.RFC3339):       "今天 21:00",
@@ -144,6 +145,7 @@ func TestFormatPlanTime(t *testing.T) {
 // the numbers of the chosen interval: a 3-minute round fits 30 Douyin
 // accounts at the 6-second gap; a 10-minute one, 100.
 func TestLiveCheckRulesInSettings(t *testing.T) {
+	t.Parallel()
 	if got := douyinLiveChecksPerRound(180); got != 30 {
 		t.Fatalf("3-minute round: %d accounts", got)
 	}
@@ -155,7 +157,7 @@ func TestLiveCheckRulesInSettings(t *testing.T) {
 	app.DraftSettings.Live.PollIntervalSeconds = 180
 	app.SettingsCategory = "subscription"
 	app.Navigate(RouteSettings)
-	tt := ui.NewTester(app.View, 1280, 1600)
+	tt := newTestTester(app.View, 1280, 1600)
 	settle(tt, 2)
 	for _, want := range append([]string{"开播检查规则"}, liveCheckRules(180)...) {
 		if !tt.HasText(want) {

@@ -16,7 +16,6 @@ import (
 	"github.com/chialecode/trace/internal/service"
 	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/storage"
-	"github.com/egoist/mygo/ui"
 )
 
 func bindTestMainQueue(app *App) func() {
@@ -76,6 +75,7 @@ func seedUICachedVideoOnDisk(t *testing.T, b service.BackendAPI, bvid string) {
 }
 
 func TestUICacheMigrationSurvivesCloseToTrayAndReopenShowsProgressAndToast(t *testing.T) {
+	// Kept serial: installs process-global library.SetCacheMigrationHookForTest.
 	app1, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	drain1 := bindTestMainQueue(app1)
@@ -111,7 +111,7 @@ func TestUICacheMigrationSurvivesCloseToTrayAndReopenShowsProgressAndToast(t *te
 	app1.CacheDirInput = dest
 	app1.MoveExistingFiles = true
 
-	tt1 := ui.NewTester(app1.View, 1280, 860)
+	tt1 := newTestTester(app1.View, 1280, 860)
 	tt1.Frame()
 	if _, ok := tt1.Find("应用缓存目录"); !ok {
 		t.Fatal("missing 应用缓存目录 button")
@@ -129,16 +129,15 @@ func TestUICacheMigrationSurvivesCloseToTrayAndReopenShowsProgressAndToast(t *te
 	drainTestMainQueueUntilIdle(t, app1, drain1)
 	app1.syncCacheMigrationStatus(false)
 	for _, w := range []int{720, 1000, 1280} {
-		ttW := ui.NewTester(app1.View, w, 860)
-		ttW.Frame()
-		box, ok := ttW.Find("缓存迁移进度区")
+		tt1.SetSize(w, 860)
+		box, ok := tt1.Find("缓存迁移进度区")
 		if !ok {
 			t.Fatalf("width=%d: missing 缓存迁移进度区 while migrating", w)
 		}
 		if box.X < -0.5 || box.X+box.W > float32(w)+0.5 {
 			t.Fatalf("width=%d: 缓存迁移进度区 overflows viewport (x=%.1f w=%.1f)", w, box.X, box.W)
 		}
-		cancelBtn, ok := ttW.Find("取消缓存位置迁移")
+		cancelBtn, ok := tt1.Find("取消缓存位置迁移")
 		if !ok {
 			t.Fatalf("width=%d: missing 取消缓存位置迁移 button while migrating", w)
 		}
@@ -163,7 +162,7 @@ func TestUICacheMigrationSurvivesCloseToTrayAndReopenShowsProgressAndToast(t *te
 	app2.StartInitialAsyncRefresh()
 	drainTestMainQueueUntilIdle(t, app2, drain2)
 
-	tt2 := ui.NewTester(app2.View, 1280, 860)
+	tt2 := newTestTester(app2.View, 1280, 860)
 	tt2.Frame()
 	if _, ok := tt2.Find("缓存迁移进度区"); !ok {
 		t.Fatal("reopened window while migrating did not immediately show 缓存迁移进度区")
@@ -206,7 +205,7 @@ func TestUICacheMigrationSurvivesCloseToTrayAndReopenShowsProgressAndToast(t *te
 	if !strings.EqualFold(filepath.Clean(app3.CacheDirInput), filepath.Clean(dest)) {
 		t.Fatalf("app3.CacheDirInput = %q, want %q", app3.CacheDirInput, dest)
 	}
-	tt3 := ui.NewTester(app3.View, 1280, 860)
+	tt3 := newTestTester(app3.View, 1280, 860)
 	tt3.Frame()
 	if _, ok := tt3.Find("缓存迁移结果行"); !ok {
 		t.Fatal("reopened window after completion missing 缓存迁移结果行")
@@ -224,6 +223,7 @@ func TestUICacheMigrationSurvivesCloseToTrayAndReopenShowsProgressAndToast(t *te
 }
 
 func TestUICacheMigrationFailureInTrayShowsErrorToastOnReopenAndCancelWorks(t *testing.T) {
+	// Kept serial: installs process-global library.SetCacheMigrationHookForTest.
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	_ = bindTestMainQueue(app)
@@ -306,7 +306,7 @@ func TestUICacheMigrationFailureInTrayShowsErrorToastOnReopenAndCancelWorks(t *t
 	destCancel := filepath.Join(t.TempDir(), "ui-cancel-dest")
 	reopened.CacheDirInput = destCancel
 	reopened.MoveExistingFiles = true
-	tt := ui.NewTester(reopened.View, 1280, 860)
+	tt := newTestTester(reopened.View, 1280, 860)
 	tt.Frame()
 	tt.Click("应用缓存目录")
 	tt.Frame()
@@ -374,6 +374,7 @@ func (s *committedFailMigrationStub) GetSettings() settings.Settings {
 }
 
 func TestUICacheMigrationDeferredCleanupCommittedFailureSyncAndDisabledStorageButtons(t *testing.T) {
+	// Kept serial: installs process-global library.SetCacheMigrationHookForTest/RemoveHookForTest.
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	drain1 := bindTestMainQueue(app)
@@ -430,7 +431,7 @@ func TestUICacheMigrationDeferredCleanupCommittedFailureSyncAndDisabledStorageBu
 	drainTestMainQueueUntilIdle(t, app, drain1)
 	app.syncCacheMigrationStatus(false)
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if _, ok := tt.Find("重建索引"); !ok {
 		t.Fatal("missing 重建索引 button")

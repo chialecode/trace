@@ -77,6 +77,7 @@ func (s *dec089StubBackend) StatusOf(siteID string) credential.Status {
 func (s *dec089StubBackend) HasAnyLogin() bool { return true }
 
 func TestDEC089SettingsProbeQueueRetryAndWeiboMutedBanner(t *testing.T) {
+	t.Parallel()
 	baseApp, rawStub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 
@@ -130,7 +131,7 @@ func TestDEC089SettingsProbeQueueRetryAndWeiboMutedBanner(t *testing.T) {
 	app.CompleteLogin()
 	waitUIIdle(t, app, posted)
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 
 	// 1. Settings › 订阅与直播 shows backoff status + "重试恢复" button, clicking triggers ProbeSiteBackoff("weibo").
 	app.SettingsCategory = "subscription"
@@ -159,7 +160,7 @@ func TestDEC089SettingsProbeQueueRetryAndWeiboMutedBanner(t *testing.T) {
 
 	// 2. Tasks › 缓存队列 shows "立即重试" on waiting_backoff card (including 720px narrow window with 2 same-site queues) and calls ResumeCacheQueue.
 	app.OpenCacheQueueTask("cq_wb_backoff")
-	narrowTT := ui.NewTester(app.View, 720, 860)
+	narrowTT := newTestTester(app.View, 720, 860)
 	narrowTT.Frame()
 	for _, lbl := range []string{"立即重试缓存队列：cq_wb_backoff", "置顶缓存队列：cq_wb_backoff", "下移缓存队列：cq_wb_backoff"} {
 		r, ok := narrowTT.Find(lbl)

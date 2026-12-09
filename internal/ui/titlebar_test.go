@@ -12,6 +12,7 @@ import (
 // of the rail and panel moves the window, and the media panels open below
 // the buttons.
 func TestImmersiveTitleBarKeepsControlsClearOfWindowButtons(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -21,11 +22,11 @@ func TestImmersiveTitleBarKeepsControlsClearOfWindowButtons(t *testing.T) {
 	app.PopulateSyntheticFeed(20)
 
 	bar := ui.TitleBar{Height: 32, Right: 138}
+	tt := newTestTester(app.View, 1280, 860)
+	tt.SetTitleBar(bar)
 	for _, w := range []int{1280, 1000, 720} {
 		app.Navigate(RouteLibrary) // a page using the full width
-		tt := ui.NewTester(app.View, w, 860)
-		tt.SetTitleBar(bar)
-		tt.Frame()
+		tt.SetSize(w, 860)
 		rail, ok := tt.Find("左栏导航")
 		if !ok || rail.W != 52 || rail.Y != 0 {
 			t.Fatalf("width=%d: rail %+v, want 52 wide from the top", w, rail)
@@ -58,9 +59,7 @@ func TestImmersiveTitleBarKeepsControlsClearOfWindowButtons(t *testing.T) {
 		}
 	}
 	app.Navigate(RouteHome)
-	tt := ui.NewTester(app.View, 1280, 860)
-	tt.SetTitleBar(bar)
-	tt.Frame()
+	tt.SetSize(1280, 860)
 	home, _ := tt.Find("主页")
 	first, ok := tt.Find("主页全部动态")
 	if !ok {
@@ -71,7 +70,8 @@ func TestImmersiveTitleBarKeepsControlsClearOfWindowButtons(t *testing.T) {
 	}
 
 	// Without a hidden title bar (tests, full screen) nothing moves.
-	tt = ui.NewTester(app.View, 1280, 860)
+	tt.SetTitleBar(ui.TitleBar{})
+	tt.Frame()
 	if _, ok := tt.Find("窗口拖动区"); ok {
 		t.Fatal("a drag strip shows without a hidden title bar")
 	}
@@ -85,10 +85,11 @@ func TestImmersiveTitleBarKeepsControlsClearOfWindowButtons(t *testing.T) {
 // DEC-046 ⑦: Home lists cached posts only and draws no status dot; the same
 // post elsewhere (user page, subscription) keeps its dot (DEC-039 ⑥).
 func TestHomePostsDrawNoStatusDot(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	render := func(post PostCardData) *ui.Tester {
-		return ui.NewTester(func(c *ui.Context) {
+		return newTestTester(func(c *ui.Context) {
 			ui.Column(c).Width(720).Children(func() { app.renderPostCard(c, post) })
 		}, 900, 600)
 	}
@@ -106,6 +107,7 @@ func TestHomePostsDrawNoStatusDot(t *testing.T) {
 // keeping page titles and route-specific header actions intact; parsing lives
 // solely on /parse.
 func TestPageHeadersOmitQuickParseAndKeepRouteActions(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -221,11 +223,11 @@ func TestPageHeadersOmitQuickParseAndKeepRouteActions(t *testing.T) {
 		},
 	}
 
+	tt := newTestTester(app.View, 1280, 860)
 	for _, rc := range checks {
 		for _, w := range []int{1280, 1000, 720} {
 			rc.setup()
-			tt := ui.NewTester(app.View, w, 860)
-			tt.Frame()
+			tt.SetSize(w, 860)
 
 			title := app.routeTitle()
 			if !tt.HasText(title) {
@@ -255,7 +257,7 @@ func TestPageHeadersOmitQuickParseAndKeepRouteActions(t *testing.T) {
 
 	// Parsing on /parse continues to work cleanly.
 	app.Navigate(RouteParse)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt.SetSize(1280, 860)
 	app.ParsePageInput = "BV1xx411c7mD"
 	tt.Frame()
 	if err := tt.Click("立即解析"); err != nil {

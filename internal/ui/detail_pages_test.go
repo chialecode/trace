@@ -16,7 +16,6 @@ import (
 	"github.com/chialecode/trace/internal/live"
 	"github.com/chialecode/trace/internal/service"
 	"github.com/chialecode/trace/internal/site/bilibili"
-	"github.com/egoist/mygo/ui"
 )
 
 // gatedOpenBackend holds every OpenLink until the test releases it, and
@@ -54,6 +53,7 @@ func nextPosted(t *testing.T, posted chan func()) func() {
 // click wins, a failure stays on the page with a retry, and a page the user
 // left is not brought back by a late result.
 func TestOpeningFromCardShowsPageBeforeOpenLinkReturns(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -61,7 +61,7 @@ func TestOpeningFromCardShowsPageBeforeOpenLinkReturns(t *testing.T) {
 	app.backend = backend
 	posted := make(chan func(), 8)
 	app.dispatch = func(fn func()) { posted <- fn }
-	tt := ui.NewTester(app.View, 1000, 860)
+	tt := newTestTester(app.View, 1000, 860)
 
 	app.CurrentRoute = RouteUser
 	app.OpenVideo("BV1xx411c7mD", "第一个视频", "测试UP主", 8888, "", "02:00")
@@ -128,7 +128,7 @@ func savePlayableItem(t *testing.T, app *App) library.ItemMetadata {
 	if err := os.MkdirAll(itemDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	vBytes, err := download.BuildSyntheticVideoM4S(640, 360)
+	vBytes, err := download.BuildSyntheticVideoM4S(30, 30)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,6 +160,7 @@ func savePlayableItem(t *testing.T, app *App) library.ItemMetadata {
 // The player layer shows at once; opening the file and parsing its danmaku
 // run off the UI thread, and a result for a closed layer is dropped.
 func TestPlayerOpensFilesOffTheUIThread(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "windows" {
 		t.Skip("needs Media Foundation")
 	}
@@ -174,7 +175,7 @@ func TestPlayerOpensFilesOffTheUIThread(t *testing.T) {
 	if !app.PlayerOverlay.Open || !app.PlayerOverlay.Loading || app.player.Snapshot(640, 360).Backend != "" {
 		t.Fatalf("the file was opened on the UI thread: loading=%v backend=%q", app.PlayerOverlay.Loading, app.player.Snapshot(640, 360).Backend)
 	}
-	tt := ui.NewTester(app.View, 1000, 860)
+	tt := newTestTester(app.View, 1000, 860)
 	tt.Frame()
 	if _, ok := tt.Find("播放器加载中"); !ok {
 		t.Fatal("the player layer shows no progress while the file opens")
@@ -196,6 +197,7 @@ func TestPlayerOpensFilesOffTheUIThread(t *testing.T) {
 // A creator's posts fill the column; the header is row 0 and scrolls away
 // instead of leaving the list a fixed strip.
 func TestDetailListsFillTheColumnAndScrollTheirHeader(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -207,7 +209,7 @@ func TestDetailListsFillTheColumnAndScrollTheirHeader(t *testing.T) {
 	}
 	app.LiveRooms = append(app.LiveRooms, live.RoomState{UID: 8888, RoomID: 7734200, LiveStatus: 1, Title: "直播标题"})
 	app.CurrentRoute = RouteUser
-	short := ui.NewTester(app.View, 925, 640)
+	short := newTestTester(app.View, 925, 640)
 	short.Frame()
 	short.Frame()
 	if first, last := app.UserDynListState.Visible(); first != 0 || last < 2 {
@@ -226,13 +228,14 @@ func TestDetailListsFillTheColumnAndScrollTheirHeader(t *testing.T) {
 // Settings: the categories replace the left navigation as names only, and
 // a choice shows its name, never the stored value.
 func TestSettingsSidebarShowsNamesOnly(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
 	app.Navigate(RouteHome)
 	app.Navigate(RouteSettings)
 	app.SettingsCategory = "general"
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	for _, cat := range settingsCategories {
 		if _, ok := tt.Find("设置分类：" + cat.Label); !ok {

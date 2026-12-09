@@ -14,7 +14,6 @@ import (
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/service"
 	"github.com/chialecode/trace/internal/site/bilibili"
-	"github.com/egoist/mygo/ui"
 )
 
 type backfillAndForceStub struct {
@@ -138,6 +137,7 @@ func (s *backfillAndForceStub) States(keys []string) map[string]library.DotState
 }
 
 func TestSettingsStorageAndTasksQueueBackfillUI(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	posted := make(chan func(), 32)
@@ -165,7 +165,7 @@ func TestSettingsStorageAndTasksQueueBackfillUI(t *testing.T) {
 	// 1. Settings › 存储 with TotalItems == 0 shows up-to-date copy and no action button.
 	app.Navigate(RouteSettings)
 	app.SettingsCategory = "storage"
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if !tt.HasText("历史缓存已全部符合最新标准") {
 		t.Fatal("Settings › 存储 should show up-to-date message when TotalItems == 0")
@@ -294,6 +294,7 @@ func TestSettingsStorageAndTasksQueueBackfillUI(t *testing.T) {
 }
 
 func TestBackfillSummaryFormatsWeiboQualityItems(t *testing.T) {
+	t.Parallel()
 	sum := service.BackfillSummaryDTO{
 		WeiboQualityItems: 3,
 		TotalItems:        3,
@@ -307,6 +308,7 @@ func TestBackfillSummaryFormatsWeiboQualityItems(t *testing.T) {
 }
 
 func TestDetailMenusForceRecacheConfirmModalAllFourSites(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	posted := make(chan func(), 32)
@@ -358,7 +360,7 @@ func TestDetailMenusForceRecacheConfirmModalAllFourSites(t *testing.T) {
 	}
 	app.backend = stub
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 
 	cases := []struct {
 		name      string
@@ -506,6 +508,7 @@ func (b *pausedListCountingBackend) ListLibraryItems(f library.FeedFilter) ([]li
 }
 
 func TestPausedAutoRecheckTasksQueueViewerAndSettingsJumpUI(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -591,13 +594,13 @@ func TestPausedAutoRecheckTasksQueueViewerAndSettingsJumpUI(t *testing.T) {
 
 	// 2. Library has ZERO caching/backfill filters at both 1280px and 720px.
 	app.Navigate(RouteLibrary)
+	ttWide := newTestTester(app.View, 1280, 900)
 	for _, w := range []int{720, 1280} {
-		ttLib := ui.NewTester(app.View, w, 900)
-		ttLib.Frame()
-		if _, ok := ttLib.Find("筛选：已暂停自动补全"); ok {
+		ttWide.SetSize(w, 900)
+		if _, ok := ttWide.Find("筛选：已暂停自动补全"); ok {
 			t.Fatalf("Library width=%d must NOT render 筛选：已暂停自动补全", w)
 		}
-		if _, ok := ttLib.Find("媒体库已暂停自动补全筛选栏"); ok {
+		if _, ok := ttWide.Find("媒体库已暂停自动补全筛选栏"); ok {
 			t.Fatalf("Library width=%d must NOT render 媒体库已暂停自动补全筛选栏", w)
 		}
 	}
@@ -611,10 +614,9 @@ func TestPausedAutoRecheckTasksQueueViewerAndSettingsJumpUI(t *testing.T) {
 	app.TasksSection = TasksSectionActive
 	app.TasksActiveTab = "queue"
 	for _, w := range []int{720, 1000, 1280} {
-		tt := ui.NewTester(app.View, w, 900)
-		tt.Frame()
+		ttWide.SetSize(w, 900)
 		for _, lbl := range []string{"历史缓存补全提示条", "已暂停自动补全提示行", "查看已暂停自动补全条目", "全部恢复自动补全"} {
-			r, ok := tt.Find(lbl)
+			r, ok := ttWide.Find(lbl)
 			if !ok {
 				t.Fatalf("Tasks>Queue width=%d missing %q", w, lbl)
 			}
@@ -622,10 +624,10 @@ func TestPausedAutoRecheckTasksQueueViewerAndSettingsJumpUI(t *testing.T) {
 				t.Fatalf("Tasks>Queue width=%d control %q overflowed: %+v", w, lbl, r)
 			}
 		}
-		if !tt.HasText("另有 2 条已暂停自动补全") || !tt.HasText("查看（2）") {
+		if !ttWide.HasText("另有 2 条已暂停自动补全") || !ttWide.HasText("查看（2）") {
 			t.Fatalf("Tasks>Queue width=%d missing paused count copy or 查看（2）", w)
 		}
-		if _, ok := tt.Find("已暂停自动补全条目列表"); ok {
+		if _, ok := ttWide.Find("已暂停自动补全条目列表"); ok {
 			t.Fatalf("Tasks>Queue width=%d paused list must stay collapsed before clicking 查看", w)
 		}
 	}
@@ -634,8 +636,7 @@ func TestPausedAutoRecheckTasksQueueViewerAndSettingsJumpUI(t *testing.T) {
 	}
 
 	// 4. Clicking 查看（2） expands inline list lazily ONCE (not per frame!) and shows both paused items.
-	ttWide := ui.NewTester(app.View, 1280, 900)
-	ttWide.Frame()
+	ttWide.SetSize(1280, 900)
 	if err := ttWide.Click("查看已暂停自动补全条目"); err != nil {
 		t.Fatalf("click 查看已暂停自动补全条目: %v", err)
 	}
@@ -664,8 +665,7 @@ func TestPausedAutoRecheckTasksQueueViewerAndSettingsJumpUI(t *testing.T) {
 	}
 	// Verify zero horizontal overflow across 720, 1000, 1280px when expanded.
 	for _, w := range []int{720, 1000, 1280} {
-		tt := ui.NewTester(app.View, w, 900)
-		tt.Frame()
+		ttWide.SetSize(w, 900)
 		for _, lbl := range []string{
 			"已暂停自动补全条目列表",
 			"已暂停自动补全条目：" + pausedImg.ItemKey,
@@ -675,7 +675,7 @@ func TestPausedAutoRecheckTasksQueueViewerAndSettingsJumpUI(t *testing.T) {
 			"打开已暂停条目：" + pausedZero.ItemKey,
 			"恢复自动补全：" + pausedZero.ItemKey,
 		} {
-			r, ok := tt.Find(lbl)
+			r, ok := ttWide.Find(lbl)
 			if !ok {
 				t.Fatalf("expanded Tasks>Queue width=%d missing %q", w, lbl)
 			}
@@ -743,10 +743,9 @@ func TestPausedAutoRecheckTasksQueueViewerAndSettingsJumpUI(t *testing.T) {
 	app.Navigate(RouteSettings)
 	app.SettingsCategory = "storage"
 	for _, w := range []int{720, 1280} {
-		tt := ui.NewTester(app.View, w, 900)
-		tt.Frame()
+		ttWide.SetSize(w, 900)
 		for _, lbl := range []string{"存储已暂停自动补全行", "设置查看已暂停自动补全", "设置全部恢复自动补全"} {
-			r, ok := tt.Find(lbl)
+			r, ok := ttWide.Find(lbl)
 			if !ok {
 				t.Fatalf("Settings>Storage width=%d missing %q", w, lbl)
 			}
@@ -754,7 +753,7 @@ func TestPausedAutoRecheckTasksQueueViewerAndSettingsJumpUI(t *testing.T) {
 				t.Fatalf("Settings>Storage width=%d control %q overflowed: %+v", w, lbl, r)
 			}
 		}
-		if !tt.HasText("另有 1 条已暂停自动补全") {
+		if !ttWide.HasText("另有 1 条已暂停自动补全") {
 			t.Fatalf("Settings>Storage width=%d missing 另有 1 条已暂停自动补全", w)
 		}
 	}
@@ -812,10 +811,9 @@ func TestPausedAutoRecheckTasksQueueViewerAndSettingsJumpUI(t *testing.T) {
 	app.TasksSection = TasksSectionActive
 	app.TasksActiveTab = "queue"
 	for _, w := range []int{720, 1280} {
-		tt := ui.NewTester(app.View, w, 900)
-		tt.Frame()
+		ttWide.SetSize(w, 900)
 		for _, lbl := range []string{"已暂停自动补全提示条", "查看已暂停自动补全条目", "全部恢复自动补全", "已暂停自动补全条目列表"} {
-			r, ok := tt.Find(lbl)
+			r, ok := ttWide.Find(lbl)
 			if !ok {
 				t.Fatalf("Tasks>Queue (TotalItems==0) width=%d missing %q", w, lbl)
 			}
@@ -823,7 +821,7 @@ func TestPausedAutoRecheckTasksQueueViewerAndSettingsJumpUI(t *testing.T) {
 				t.Fatalf("Tasks>Queue (TotalItems==0) width=%d control %q overflowed: %+v", w, lbl, r)
 			}
 		}
-		if !tt.HasText("已暂停自动补全 2 条") {
+		if !ttWide.HasText("已暂停自动补全 2 条") {
 			t.Fatalf("Tasks>Queue (TotalItems==0) width=%d missing 已暂停自动补全 2 条", w)
 		}
 	}
@@ -902,6 +900,7 @@ func (s *asyncPausedListStub) ListLibraryItems(f library.FeedFilter) ([]library.
 }
 
 func TestPausedAutoRecheckAsyncLoadAndErrorRetryUI(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -946,7 +945,7 @@ func TestPausedAutoRecheckAsyncLoadAndErrorRetryUI(t *testing.T) {
 	app.TasksSection = TasksSectionActive
 	app.TasksActiveTab = "queue"
 
-	tt := ui.NewTester(app.View, 1280, 900)
+	tt := newTestTester(app.View, 1280, 900)
 	tt.Frame()
 	if err := tt.Click("查看已暂停自动补全条目"); err != nil {
 		t.Fatalf("click 查看: %v", err)

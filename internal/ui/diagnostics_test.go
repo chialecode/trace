@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/chialecode/trace/internal/service"
-	"github.com/egoist/mygo/ui"
 )
 
 type runtimeLogsBackend struct {
@@ -26,6 +25,7 @@ func (b *runtimeLogsBackend) RecentLogs(int) ([]string, error) {
 }
 
 func TestRuntimeLogsRefreshOncePerSecondAndShowReadFailures(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -35,7 +35,7 @@ func TestRuntimeLogsRefreshOncePerSecondAndShowReadFailures(t *testing.T) {
 	backend := &runtimeLogsBackend{BackendAPI: app.backend}
 	app.backend = backend
 	app.Navigate(RouteSettings)
-	tester := ui.NewTester(app.View, 720, 560)
+	tester := newTestTester(app.View, 720, 560)
 	if err := tester.Click("设置分类：日志"); err != nil {
 		t.Fatal(err)
 	}
@@ -61,6 +61,7 @@ func TestRuntimeLogsRefreshOncePerSecondAndShowReadFailures(t *testing.T) {
 }
 
 func TestMonospaceFontStackAndDiagnosticsReadouts(t *testing.T) {
+	t.Parallel()
 	if MonoFont != "JetBrains Mono, Cascadia Mono, Consolas" {
 		t.Fatalf("MonoFont = %q, want %q", MonoFont, "JetBrains Mono, Cascadia Mono, Consolas")
 	}
@@ -77,11 +78,11 @@ func TestMonospaceFontStackAndDiagnosticsReadouts(t *testing.T) {
 	app.runtimeLogsNextRead = time.Now().Add(time.Hour)
 	app.Navigate(RouteSettings)
 
+	tt := newTestTester(app.View, 1280, 860)
 	for _, cat := range []string{"storage", "logs", "update", "about"} {
 		app.SettingsCategory = cat
 		for _, w := range []int{1280, 1000, 720} {
-			tt := ui.NewTester(app.View, w, 860)
-			tt.Frame()
+			tt.SetSize(w, 860)
 			center, ok := tt.Find("中栏内容")
 			if !ok || center.X+center.W > float32(w)+0.5 {
 				t.Fatalf("category=%s width=%d overflowed: ok=%v center=%+v", cat, w, ok, center)

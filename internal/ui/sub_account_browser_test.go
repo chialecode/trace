@@ -15,10 +15,10 @@ import (
 	"github.com/chialecode/trace/internal/service"
 	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/subscription"
-	"github.com/egoist/mygo/ui"
 )
 
 func TestSubscriptionAccountBrowserURLConstructionAndValidation(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		acc  subscription.AccountRef
@@ -145,6 +145,7 @@ func TestSubscriptionAccountBrowserURLConstructionAndValidation(t *testing.T) {
 }
 
 func TestXUserTabBrowserURLReusesHandleSanitizer(t *testing.T) {
+	t.Parallel()
 	if got := xUserTabBrowserURL(&service.XUserDTO{RestID: "1900000000000000226", ScreenName: "@alpha_x"}, "posts"); got != "https://x.com/alpha_x" {
 		t.Fatalf("posts tab URL = %q", got)
 	}
@@ -170,7 +171,7 @@ func (s *browserOpenNoParseStub) OpenLink(ctx context.Context, rawInput string) 
 }
 
 func TestSubscriptionAccountMenusOpenDirectlyInBrowserWithoutParsing(t *testing.T) {
-	t.Setenv("TRACE_QUIET", "1")
+	t.Parallel()
 	var siteHTTP atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siteHTTP.Add(1)
@@ -261,7 +262,7 @@ func TestSubscriptionAccountMenusOpenDirectlyInBrowserWithoutParsing(t *testing.
 		{"x-uid-fallback", xFallbackID, "订阅账号更多：x:" + xFallbackID, "全部账号更多：x:" + xFallbackID, "https://x.com/i/user/" + xFallbackID},
 	}
 
-	tt := ui.NewTester(app.View, 1280, 960)
+	tt := newTestTester(app.View, 1280, 960)
 
 	// 1. Subscription Detail › 账号 › 关联账号 row "⋯ -> 在浏览器中打开" across all 4 sites + X UID fallback.
 	app.OpenSubscriptionDetail(sub)

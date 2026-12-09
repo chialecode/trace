@@ -7,15 +7,15 @@ import (
 	"github.com/chialecode/trace/internal/service"
 	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/site/bilibili"
-	"github.com/egoist/mygo/ui"
 )
 
 func TestXUserHeaderWebsiteLinkClickAndSafety(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
 	desk := stub.BackendAPI.Desktop().(*service.MockDesktop)
-	tt := ui.NewTester(app.View, 1000, 800)
+	tt := newTestTester(app.View, 1000, 800)
 
 	// 1. Valid expanded website URL renders cleanly and opens via openExternalURL on click.
 	app.CurrentXUser = &service.XUserDTO{
@@ -47,7 +47,7 @@ func TestXUserHeaderWebsiteLinkClickAndSafety(t *testing.T) {
 	}
 
 	// 2. Narrow 720px viewport keeps website link inside bounds with zero overflow.
-	ttNarrow := ui.NewTester(app.View, 720, 800)
+	ttNarrow := newTestTester(app.View, 720, 800)
 	ttNarrow.Frame()
 	if b, ok := ttNarrow.Find(label); !ok || b.X+b.W > 720 {
 		t.Fatalf("narrow 720px website button out of bounds: ok=%v bounds=%+v", ok, b)
@@ -73,6 +73,7 @@ func TestXUserHeaderWebsiteLinkClickAndSafety(t *testing.T) {
 }
 
 func TestBuildDynamicPostCardPropagatesOnlineStructuredLinks(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -100,7 +101,7 @@ func TestBuildDynamicPostCardPropagatesOnlineStructuredLinks(t *testing.T) {
 	app.CurrentVideo = nil
 	app.CurrentDynamic = &dyn
 	app.CurrentRoute = RouteVideo
-	tt := ui.NewTester(app.View, 1000, 800)
+	tt := newTestTester(app.View, 1000, 800)
 	tt.Frame()
 
 	const targetBtn = "打开链接：@合成嘉宾"

@@ -6,13 +6,13 @@ import (
 
 	"github.com/chialecode/trace/internal/service"
 	"github.com/chialecode/trace/internal/subscription"
-	"github.com/egoist/mygo/ui"
 )
 
 // DEC-071: Subscription Detail ("账号" tab and "更换头像") and "订阅 › 全部账号"
 // render linked accounts in canonical site order (bilibili -> douyin -> weibo -> x)
 // while keeping stable relative order for multiple accounts on the same site.
 func TestSubscriptionAccountsRenderedInCanonicalSiteOrder(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	rawBackend := app.backend.(*service.Backend)
@@ -49,7 +49,7 @@ func TestSubscriptionAccountsRenderedInCanonicalSiteOrder(t *testing.T) {
 	}
 
 	app.RefreshData()
-	tt := ui.NewTester(app.View, 1280, 960)
+	tt := newTestTester(app.View, 1280, 960)
 	app.OpenSubscriptionDetail(sub)
 	tt.Frame()
 	if err := tt.Click("订阅标签：账号"); err != nil {

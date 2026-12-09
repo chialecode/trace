@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -52,6 +53,11 @@ type OpenOptions struct {
 	// service.NewBackend can run coordinated startup recovery + one-time stock
 	// self-heal holding download.Manager's item lock before downloader dispatch.
 	DeferSwapRecovery bool
+	// StageDirProtector optionally reports whether a ".trace-stage-*" directory
+	// belongs to an active or paused download task and must never be modified or
+	// removed by swap recovery (used for standalone startup recovery before
+	// download.Manager attaches via SetStageDirProtector).
+	StageDirProtector func(itemDir, stageDir string) bool
 }
 
 type dirLockEntry struct {
@@ -116,6 +122,7 @@ func OpenWithOptions(db *sql.DB, cacheDir, dataDir string, opts OpenOptions) (*S
 		pendingDeletesPath:     filepath.Join(cleanData, "pending-deletes.json"),
 		pendingDeletesDeferred: opts.DeferPendingDeletes,
 		deferSwapRecovery:      opts.DeferSwapRecovery,
+		stageDirProtector:      opts.StageDirProtector,
 	}
 	if err := s.initSchema(); err != nil {
 		return nil, err
@@ -411,86 +418,331 @@ func (s *Store) isItemDirLocked(itemDir string) bool {
 	return busy
 }
 
-// tryLockItemDir non-blockingly acquires the per-itemDir lock when no other
-// caller holds or waits on itemDir. Because it never blocks on entry.mu, it is
-// safe to call while holding s.mu.Lock() without risking lock-order inversion.
-func (s *Store) tryLockItemDir(itemDir string) (func(), bool) {
-	key := pathKey(filepath.Clean(strings.TrimSpace(itemDir)))
-	if key == "" || key == "." {
-		return func() {}, true
-	}
-	s.dirLocksMu.Lock()
-	if s.dirLocks == nil {
-		s.dirLocks = make(map[string]*dirLockEntry)
-	}
-	if _, busy := s.dirLocks[key]; busy {
-		s.dirLocksMu.Unlock()
-		return nil, false
-	}
-	entry := &dirLockEntry{refs: 1}
-	entry.mu.Lock()
-	s.dirLocks[key] = entry
-	s.dirLocksMu.Unlock()
-
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			entry.mu.Unlock()
-			s.dirLocksMu.Lock()
-			entry.refs--
-			if entry.refs == 0 && s.dirLocks[key] == entry {
-				delete(s.dirLocks, key)
-			}
-			s.dirLocksMu.Unlock()
-		})
-	}, true
+func applyIndexedRuntimeFields(dst *ItemMetadata, indexed ItemMetadata) {
+	dst.ItemDir = indexed.ItemDir
+	dst.Status = indexed.Status
+	dst.TotalBytes = indexed.TotalBytes
+	dst.UpgradeAvailable = indexed.UpgradeAvailable
+	dst.UpgradeHint = indexed.UpgradeHint
 }
 
-// withItemDirWriteLock acquires the per-itemDir lock for itemKey strictly BEFORE
-// s.mu.Lock() (re-locking if itemKey's ItemDir changed between lookup and lock)
-// and invokes fn while holding both locks, preserving entry.mu -> s.mu order.
-func (s *Store) withItemDirWriteLock(itemKey string, fn func(meta ItemMetadata, ok bool) error) error {
+func applyRowRuntimeFields(meta *ItemMetadata, itemDir, status string, totalBytes int64, upAvail int, upHint string) {
+	meta.ItemDir = itemDir
+	meta.Status = status
+	meta.TotalBytes = totalBytes
+	meta.UpgradeAvailable = upAvail == 1
+	meta.UpgradeHint = upHint
+}
+
+// withItemDirLock resolves itemKey's indexed ItemDir and invokes fn while
+// holding ONLY the per-itemDir lock (strictly outside global s.mu, retrying if
+// itemKey's ItemDir changed before acquiring entry.mu). Used for disk-only item
+// operations (such as RemoveItemFile / RemoveEmptyItemFolders) that must
+// serialize per itemDir without blocking Store.mu.
+func (s *Store) withItemDirLock(itemKey string, fn func(meta ItemMetadata, ok bool, roots []string) error) error {
 	for {
 		s.mu.RLock()
 		meta, ok, err := s.getItemLocked(itemKey)
+		roots := s.allRootsLocked()
 		s.mu.RUnlock()
 		if err != nil {
 			return err
 		}
 		if !ok || strings.TrimSpace(meta.ItemDir) == "" {
-			s.mu.Lock()
-			meta, ok, err = s.getItemLocked(itemKey)
-			if err != nil {
-				s.mu.Unlock()
-				return err
-			}
-			if !ok || strings.TrimSpace(meta.ItemDir) == "" {
-				fnErr := fn(meta, ok)
-				s.mu.Unlock()
-				return fnErr
-			}
-			s.mu.Unlock()
-			continue
+			return fn(meta, ok, roots)
 		}
-		lockedDir := meta.ItemDir
+		lockedDir := filepath.Clean(meta.ItemDir)
 		unlockDir := s.lockItemDir(lockedDir)
-		s.mu.Lock()
+
+		s.mu.RLock()
 		curMeta, curOK, curErr := s.getItemLocked(itemKey)
+		curRoots := s.allRootsLocked()
+		s.mu.RUnlock()
 		if curErr != nil {
-			s.mu.Unlock()
 			unlockDir()
 			return curErr
 		}
 		if curOK && strings.TrimSpace(curMeta.ItemDir) != "" && pathKey(curMeta.ItemDir) != pathKey(lockedDir) {
-			s.mu.Unlock()
 			unlockDir()
 			continue
 		}
-		fnErr := fn(curMeta, curOK)
-		s.mu.Unlock()
+		fnErr := fn(curMeta, curOK, curRoots)
 		unlockDir()
 		return fnErr
 	}
+}
+
+type manifestCommitAction int
+
+const (
+	manifestCommitSkip manifestCommitAction = iota
+	manifestCommitIndexOnly
+	manifestCommitDiskAndIndex
+)
+
+var (
+	errManifestRetry = errors.New("library: retry manifest mutation")
+	errManifestSkip  = errors.New("library: skip manifest mutation")
+)
+
+type manifestMutateOptions struct {
+	// TargetDir, when non-empty, locks this exact directory (used by saveItem
+	// and rebuildIndex where the caller already has the authoritative target
+	// itemDir, including brand-new or migrated directories). When empty,
+	// mutateItemManifest resolves itemKey's indexed ItemDir and retries if
+	// ItemDir changes before acquiring entry.mu.
+	TargetDir string
+	// RequireIndexed aborts as a no-op if itemKey is not currently indexed in
+	// SQLite (or disappears / changes ItemDir before commit).
+	RequireIndexed bool
+	// LoadDiskManifest reads and parses item.json from the locked itemDir
+	// outside s.mu, preserving indexed runtime fields when indexed.
+	LoadDiskManifest bool
+	// MaxAttempts bounds retries triggered by errManifestRetry (default 1).
+	MaxAttempts int
+	// VerifyCommitLocked optionally runs inside the final short s.mu.Lock()
+	// right before upsertItemRowLocked. Returning errManifestRetry retries the
+	// attempt; returning errManifestSkip aborts without mutating SQLite.
+	VerifyCommitLocked func(attempt int, snap manifestStoreSnapshot) error
+}
+
+type manifestStoreSnapshot struct {
+	Indexed         ItemMetadata
+	HasIndexed      bool
+	AllowMovedFiles bool
+	Node            *ItemNode
+	MutationSeq     uint64
+}
+
+type manifestMutateState struct {
+	Store       manifestStoreSnapshot
+	ItemDir     string
+	Disk        ItemMetadata
+	HasDisk     bool
+	DiskMissing bool
+}
+
+func (s *Store) snapshotForMutationLocked(itemKey string, loadIndexed bool) (manifestStoreSnapshot, error) {
+	snap := manifestStoreSnapshot{
+		AllowMovedFiles: s.allowMovedFiles,
+		MutationSeq:     s.mutationSeq,
+	}
+	if s.node != nil {
+		n := *s.node
+		snap.Node = &n
+	}
+	if loadIndexed {
+		meta, ok, err := s.getItemLocked(itemKey)
+		if err != nil {
+			return manifestStoreSnapshot{}, err
+		}
+		snap.Indexed = meta
+		snap.HasIndexed = ok
+	}
+	return snap, nil
+}
+
+func (s *Store) lockItemDirForMutation(itemKey, targetDir string, loadIndexed, requireIndexed bool) (string, func(), manifestStoreSnapshot, bool, error) {
+	if cleanTarget := filepath.Clean(strings.TrimSpace(targetDir)); strings.TrimSpace(targetDir) != "" && cleanTarget != "." {
+		unlock := s.lockItemDir(cleanTarget)
+		s.mu.RLock()
+		snap, err := s.snapshotForMutationLocked(itemKey, loadIndexed)
+		s.mu.RUnlock()
+		if err != nil {
+			unlock()
+			return "", nil, manifestStoreSnapshot{}, false, err
+		}
+		if requireIndexed && !snap.HasIndexed {
+			unlock()
+			return "", nil, snap, false, nil
+		}
+		return cleanTarget, unlock, snap, true, nil
+	}
+
+	for {
+		s.mu.RLock()
+		meta, ok, err := s.getItemLocked(itemKey)
+		s.mu.RUnlock()
+		if err != nil {
+			return "", nil, manifestStoreSnapshot{}, false, err
+		}
+		if !ok || strings.TrimSpace(meta.ItemDir) == "" {
+			return "", nil, manifestStoreSnapshot{}, false, nil
+		}
+		lockedDir := filepath.Clean(meta.ItemDir)
+		unlock := s.lockItemDir(lockedDir)
+
+		s.mu.RLock()
+		snap, err := s.snapshotForMutationLocked(itemKey, true)
+		s.mu.RUnlock()
+		if err != nil {
+			unlock()
+			return "", nil, manifestStoreSnapshot{}, false, err
+		}
+		if !snap.HasIndexed || strings.TrimSpace(snap.Indexed.ItemDir) == "" {
+			unlock()
+			return "", nil, snap, false, nil
+		}
+		if pathKey(snap.Indexed.ItemDir) != pathKey(lockedDir) {
+			unlock()
+			continue
+		}
+		return lockedDir, unlock, snap, true, nil
+	}
+}
+
+// mutateItemManifest is Store's single non-blocking manifest-commit path.
+// It enforces the strict lock hierarchy (entry.mu -> s.mu -> dirLocksMu) and
+// guarantees that disk reads, verification, and storage.WriteJSONAtomic
+// (HDD f.Sync()) always execute outside global s.mu:
+//
+//	per-itemDir lock -> disk read / mutate / WriteJSONAtomic (outside s.mu)
+//	-> short s.mu.Lock() for SQLite upsert + mutationSeq++ -> unlock s.mu
+//	-> unlock itemDir -> onSaved callbacks
+func preserveRealAuthorFromDisk(dst *ItemMetadata, prev ItemMetadata) {
+	if dst == nil || dst.IsArchivedSnapshot() {
+		return
+	}
+	dstSite, dstUID := NormalizeAuthorUID(dst.Site, dst.Author.UID, dst.Author.Mid)
+	prevSite, prevUID := NormalizeAuthorUID(prev.Site, prev.Author.UID, prev.Author.Mid)
+	if dstSite != prevSite || dstUID == "" || dstUID != prevUID {
+		return
+	}
+	if IsPlaceholderAuthorName(dst.Site, dst.Author.UID, dst.Author.Mid, dst.Author.Name) &&
+		!IsPlaceholderAuthorName(prev.Site, prev.Author.UID, prev.Author.Mid, prev.Author.Name) {
+		dst.Author.Name = prev.Author.Name
+	}
+	if strings.TrimSpace(dst.Author.Face) == "" && strings.TrimSpace(prev.Author.Face) != "" {
+		dst.Author.Face = prev.Author.Face
+	}
+}
+
+func (s *Store) mutateItemManifest(
+	itemKey string,
+	opts manifestMutateOptions,
+	mutateFn func(attempt int, state manifestMutateState) (ItemMetadata, manifestCommitAction, error),
+) (ItemMetadata, bool, error) {
+	maxAttempts := opts.MaxAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = 1
+	}
+	loadIndexed := opts.RequireIndexed || strings.TrimSpace(opts.TargetDir) == ""
+
+	itemDir, unlockDir, snap, proceed, err := s.lockItemDirForMutation(itemKey, opts.TargetDir, loadIndexed, opts.RequireIndexed)
+	if err != nil || !proceed {
+		return ItemMetadata{}, false, err
+	}
+	defer unlockDir()
+
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			s.mu.RLock()
+			snap, err = s.snapshotForMutationLocked(itemKey, loadIndexed)
+			s.mu.RUnlock()
+			if err != nil {
+				return ItemMetadata{}, false, err
+			}
+			if opts.RequireIndexed && (!snap.HasIndexed || pathKey(snap.Indexed.ItemDir) != pathKey(itemDir)) {
+				return ItemMetadata{}, false, nil
+			}
+		}
+
+		state := manifestMutateState{
+			Store:   snap,
+			ItemDir: itemDir,
+		}
+		if opts.LoadDiskManifest {
+			itemJSONPath := filepath.Join(itemDir, "item.json")
+			raw, rErr := os.ReadFile(itemJSONPath)
+			if rErr == nil {
+				if diskMeta, pErr := ParseItemMetadata(raw); pErr == nil {
+					if snap.HasIndexed {
+						applyIndexedRuntimeFields(&diskMeta, snap.Indexed)
+					} else {
+						diskMeta.ItemDir = itemDir
+					}
+					state.Disk = diskMeta
+					state.HasDisk = true
+				}
+			} else if os.IsNotExist(rErr) {
+				state.DiskMissing = true
+			} else {
+				return ItemMetadata{}, false, rErr
+			}
+		}
+
+		updated, action, mErr := mutateFn(attempt, state)
+		if errors.Is(mErr, errManifestRetry) {
+			continue
+		}
+		if errors.Is(mErr, errManifestSkip) {
+			return ItemMetadata{}, false, nil
+		}
+		if mErr != nil {
+			return ItemMetadata{}, false, mErr
+		}
+		if action == manifestCommitSkip {
+			return ItemMetadata{}, false, nil
+		}
+
+		if action == manifestCommitDiskAndIndex {
+			if opts.LoadDiskManifest {
+				if !state.DiskMissing && (!state.HasDisk || state.Disk.ItemKey != updated.ItemKey) {
+					return ItemMetadata{}, false, fmt.Errorf("library: 目标清单无法确认归属，原文件已保留")
+				}
+				if err := writeItemManifestAtomic(updated); err != nil {
+					return ItemMetadata{}, false, err
+				}
+			} else if err := writeItemManifestToDisk(updated); err != nil {
+				return ItemMetadata{}, false, err
+			}
+		}
+
+		s.mu.Lock()
+		if opts.RequireIndexed {
+			curMeta, curOK, curErr := s.getItemLocked(itemKey)
+			if curErr != nil {
+				s.mu.Unlock()
+				return ItemMetadata{}, false, curErr
+			}
+			if !curOK || strings.TrimSpace(curMeta.ItemDir) == "" || pathKey(curMeta.ItemDir) != pathKey(itemDir) {
+				s.mu.Unlock()
+				return ItemMetadata{}, false, nil
+			}
+		}
+		if opts.VerifyCommitLocked != nil {
+			vErr := opts.VerifyCommitLocked(attempt, snap)
+			if errors.Is(vErr, errManifestRetry) {
+				s.mu.Unlock()
+				continue
+			}
+			if errors.Is(vErr, errManifestSkip) {
+				s.mu.Unlock()
+				return ItemMetadata{}, false, nil
+			}
+			if vErr != nil {
+				s.mu.Unlock()
+				return ItemMetadata{}, false, vErr
+			}
+		}
+		if err := s.upsertItemRowLocked(updated); err != nil {
+			s.mu.Unlock()
+			return ItemMetadata{}, false, err
+		}
+		s.mutationSeq++
+		callbacks := slices.Clone(s.onSaved)
+		s.mu.Unlock()
+
+		// Release the per-itemDir lock before invoking onSaved callbacks so
+		// listeners can safely inspect Store or take their own locks.
+		unlockDir()
+		for _, fn := range callbacks {
+			fn(updated)
+		}
+		return updated, true, nil
+	}
+
+	return ItemMetadata{}, false, nil
 }
 
 // LiveStagingRef captures one live library item's identity, directory, and
@@ -552,27 +804,29 @@ func (s *Store) saveItem(itemDir string, meta ItemMetadata, checkHash bool) (Ite
 	origMedia := slices.Clone(baseMeta.Media)
 	needsHash := checkHash && hasMediaSHA256(origMedia)
 
-	// Acquire the per-itemDir lock strictly BEFORE s.mu so slow HDD verification,
-	// item.json read/ownership checks, and WriteJSONAtomic (f.Sync()) never hold
-	// global s.mu.Lock() or stall other recordings/UI queries.
-	unlockDir := s.lockItemDir(baseMeta.ItemDir)
-	defer unlockDir()
-
 	const maxAttempts = 2
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-		s.mu.RLock()
-		allowMoved := s.allowMovedFiles
-		var nodeCopy *ItemNode
-		if s.node != nil {
-			n := *s.node
-			nodeCopy = &n
+	saved, committed, err := s.mutateItemManifest(baseMeta.ItemKey, manifestMutateOptions{
+		TargetDir:        baseMeta.ItemDir,
+		LoadDiskManifest: true,
+		MaxAttempts:      maxAttempts,
+		VerifyCommitLocked: func(attempt int, snap manifestStoreSnapshot) error {
+			if s.allowMovedFiles != snap.AllowMovedFiles && attempt+1 < maxAttempts {
+				return errManifestRetry
+			}
+			return nil
+		},
+	}, func(attempt int, state manifestMutateState) (ItemMetadata, manifestCommitAction, error) {
+		if !state.DiskMissing && (!state.HasDisk || state.Disk.ItemKey != baseMeta.ItemKey) {
+			return ItemMetadata{}, manifestCommitSkip, fmt.Errorf("library: 目标清单无法确认归属，原文件已保留")
 		}
-		s.mu.RUnlock()
 
 		work := baseMeta
 		work.Media = slices.Clone(origMedia)
+		if state.HasDisk {
+			preserveRealAuthorFromDisk(&work, state.Disk)
+		}
 
-		if allowMoved {
+		if state.Store.AllowMovedFiles {
 			work.TotalBytes = sumItemBytesAllowMoved(work.ItemDir, &work)
 			if work.Status == "" {
 				work.Status = "complete"
@@ -585,7 +839,7 @@ func (s *Store) saveItem(itemDir string, meta ItemMetadata, checkHash bool) (Ite
 			statMissing, statBytes, drifted := verifyItemFilesAgainstSnaps(work.ItemDir, &work, hashSnaps)
 			if drifted {
 				if attempt+1 < maxAttempts {
-					continue
+					return ItemMetadata{}, manifestCommitSkip, errManifestRetry
 				}
 				statMissing = true
 			}
@@ -595,32 +849,19 @@ func (s *Store) saveItem(itemDir string, meta ItemMetadata, checkHash bool) (Ite
 			applyVerifiedStatus(&work, missing, totalBytes)
 		}
 
-		if work.CachedBy == nil && nodeCopy != nil {
-			work.CachedBy = nodeCopy
+		if work.CachedBy == nil && state.Store.Node != nil {
+			work.CachedBy = state.Store.Node
 		}
 
-		if err := writeItemManifestToDisk(work); err != nil {
-			return ItemMetadata{}, err
-		}
-
-		s.mu.Lock()
-		if s.allowMovedFiles != allowMoved && attempt+1 < maxAttempts {
-			s.mu.Unlock()
-			continue
-		}
-		if err := s.upsertItemRowLocked(work); err != nil {
-			s.mu.Unlock()
-			return ItemMetadata{}, err
-		}
-		s.mutationSeq++
-		for _, fn := range s.onSaved {
-			fn(work)
-		}
-		s.mu.Unlock()
-		return work, nil
+		return work, manifestCommitDiskAndIndex, nil
+	})
+	if err != nil {
+		return ItemMetadata{}, err
 	}
-
-	return ItemMetadata{}, fmt.Errorf("library: 保存条目校验重试超限")
+	if !committed {
+		return ItemMetadata{}, fmt.Errorf("library: 保存条目校验重试超限")
+	}
+	return saved, nil
 }
 
 func writeItemManifestToDisk(meta ItemMetadata) error {
@@ -633,6 +874,11 @@ func writeItemManifestToDisk(meta ItemMetadata) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
+	return writeItemManifestAtomic(meta)
+}
+
+func writeItemManifestAtomic(meta ItemMetadata) error {
+	itemJSONPath := filepath.Join(meta.ItemDir, "item.json")
 	// The folder may have been emptied and removed by an upload (rclone
 	// move); the manifest is written into a new one (remote.md §6.1).
 	if err := os.MkdirAll(meta.ItemDir, 0o700); err != nil {
@@ -647,10 +893,13 @@ func writeItemManifestToDisk(meta ItemMetadata) error {
 	return storage.WriteJSONAtomic(itemJSONPath, meta, 0o600)
 }
 
-// OnSaved registers fn to run after every manifest SaveItem (and recording
-// checkpoint) writes. fn runs with the store locked, so it must only hand
-// the item on (the uploader queues it) and never call back into the store.
+// OnSaved registers fn to run after every committed manifest mutation (SaveItem,
+// recording checkpoints, author repair, and index manifest updates) once all
+// Store and per-itemDir locks have been released.
 func (s *Store) OnSaved(fn func(ItemMetadata)) {
+	if fn == nil {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.onSaved = append(s.onSaved, fn)
@@ -956,11 +1205,7 @@ func (s *Store) ListAllItemsMetaOnly() ([]ItemMetadata, error) {
 		if err != nil {
 			continue
 		}
-		meta.ItemDir = itemDir
-		meta.Status = status
-		meta.TotalBytes = totalBytes
-		meta.UpgradeAvailable = upAvail == 1
-		meta.UpgradeHint = upHint
+		applyRowRuntimeFields(&meta, itemDir, status, totalBytes, upAvail, upHint)
 		out = append(out, meta)
 	}
 	return out, rows.Err()
@@ -1012,11 +1257,7 @@ func (s *Store) getItemLocked(keyOrID string) (ItemMetadata, bool, error) {
 	if err != nil {
 		return ItemMetadata{}, false, err
 	}
-	meta.ItemDir = itemDir
-	meta.Status = status
-	meta.TotalBytes = totalBytes
-	meta.UpgradeAvailable = upAvail == 1
-	meta.UpgradeHint = upHint
+	applyRowRuntimeFields(&meta, itemDir, status, totalBytes, upAvail, upHint)
 	return meta, true, nil
 }
 
@@ -1067,11 +1308,7 @@ func (s *Store) fetchItemsBatchLocked(itemKeys, rawIDs []string, byKey, byRaw ma
 				if err != nil {
 					continue
 				}
-				meta.ItemDir = itemDir
-				meta.Status = status
-				meta.TotalBytes = totalBytes
-				meta.UpgradeAvailable = upAvail == 1
-				meta.UpgradeHint = upHint
+				applyRowRuntimeFields(&meta, itemDir, status, totalBytes, upAvail, upHint)
 				byKey[itemKey] = meta
 				if _, exists := byRaw[rawID]; !exists {
 					byRaw[rawID] = meta
@@ -1268,11 +1505,7 @@ func (s *Store) listAllItemsLocked() ([]ItemMetadata, error) {
 		if err != nil {
 			return nil, err
 		}
-		meta.ItemDir = itemDir
-		meta.Status = status
-		meta.TotalBytes = totalBytes
-		meta.UpgradeAvailable = upAvail == 1
-		meta.UpgradeHint = upHint
+		applyRowRuntimeFields(&meta, itemDir, status, totalBytes, upAvail, upHint)
 		out = append(out, meta)
 	}
 	return out, rows.Err()
