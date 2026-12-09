@@ -3,6 +3,7 @@ package codeccheck
 import "testing"
 
 func TestParseCodecHints(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		hints  []string
 		vMIME  string

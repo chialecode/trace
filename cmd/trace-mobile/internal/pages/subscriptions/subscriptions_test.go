@@ -56,6 +56,7 @@ type pushedWinRecord struct {
 func newFakeHost(cli *companionclient.Client, proxy *companionclient.MediaProxy) *fakeHost {
 	r := ui.NewRouter("/")
 	r.SystemStack = true
+	r.Transition = ui.TransitionNone
 	return &fakeHost{
 		connState: pagekit.ConnConnected,
 		desktop: pagekit.DesktopSnapshot{
@@ -147,30 +148,60 @@ func (h *fakeHost) OpenExternal(rawURL string) error {
 	return nil
 }
 
+var (
+	sharedCertOnce sync.Once
+	sharedCert     tls.Certificate
+	sharedCertFP   string
+	sharedCertErr  error
+)
+
+func sharedSyntheticTLSCert(t *testing.T) (tls.Certificate, string) {
+	t.Helper()
+	sharedCertOnce.Do(func() {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			sharedCertErr = err
+			return
+		}
+		tmpl := &x509.Certificate{
+			SerialNumber: big.NewInt(1),
+			NotBefore:    time.Now().Add(-time.Hour),
+			NotAfter:     time.Now().Add(24 * time.Hour),
+			IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+			KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+		if err != nil {
+			sharedCertErr = err
+			return
+		}
+		leaf, err := x509.ParseCertificate(der)
+		if err != nil {
+			sharedCertErr = err
+			return
+		}
+		sharedCert = tls.Certificate{
+			Certificate: [][]byte{der},
+			PrivateKey:  key,
+			Leaf:        leaf,
+		}
+		sharedCertFP = companionclient.Fingerprint(der)
+	})
+	if sharedCertErr != nil {
+		t.Fatal(sharedCertErr)
+	}
+	return sharedCert, sharedCertFP
+}
+
 func startFakeCompanionServer(t *testing.T, handler http.HandlerFunc) (*companionclient.Client, *companionclient.MediaProxy, func()) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(24 * time.Hour),
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fp := companionclient.Fingerprint(der)
+	cert, fp := sharedSyntheticTLSCert(t)
 
 	srv := httptest.NewUnstartedServer(handler)
 	srv.TLS = &tls.Config{
 		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+		Certificates: []tls.Certificate{cert},
 	}
 	srv.StartTLS()
 
@@ -496,7 +527,7 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 		c.SetTheme(theme.TraceTheme())
 		pg.View(c, host)
 	}
-	tt := ui.NewTester(viewFn, 412, 915)
+	tt := newMobileTester(viewFn, 412, 915)
 	pumpUntil := func(cond func() bool) {
 		t.Helper()
 		deadline := time.Now().Add(3 * time.Second)
@@ -645,7 +676,6 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	pumpUntil(func() bool { return pg.detailSub != nil && len(pg.detailFeed) == 2 })
-	tt.Advance(500 * time.Millisecond)
 	settleAnim(tt)
 
 	// Verify header: preset, read-only capability tags, clickable custom link, content feed.
@@ -673,12 +703,10 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 	if err := tt.Click("订阅更多操作"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Advance(500 * time.Millisecond)
 	settleAnim(tt)
 	if err := tt.Click("检查更新"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Advance(500 * time.Millisecond)
 	settleAnim(tt)
 	pumpUntil(func() bool {
 		mu.Lock()
@@ -702,7 +730,7 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 	if winCount != 2 {
 		t.Fatalf("expected 2 PushWindow calls (video + image), got %d", winCount)
 	}
-	imgTT := ui.NewTester(imgWin.view, 412, 915)
+	imgTT := newMobileTester(imgWin.view, 412, 915)
 	if !imgTT.HasText("1 / 2") || !imgTT.HasText("查看原图") || !imgTT.HasText("无水印") {
 		t.Fatalf("expected zoomable image viewer controls, got %v", imgTT.Texts())
 	}
@@ -748,20 +776,23 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 	})
 
 	// 6. Responsive widths 360x800, 412x915, 800x1280 with zero overflow.
+	rTT := newMobileTester(viewFn, 360, 800)
 	for _, sz := range [][2]int{{360, 800}, {412, 915}, {800, 1280}} {
 		host.router = ui.NewRouter("/")
 		host.router.SystemStack = true
+		host.router.Transition = ui.TransitionNone
 		for _, seg := range []int{segAllSubs, segAllAccounts, segCheckPlan} {
 			pg.activeSeg = seg
-			rTT := ui.NewTester(viewFn, sz[0], sz[1])
+			rTT.SetSize(sz[0], sz[1])
 			settleAnim(rTT)
 			assertNoHorizontalOverflow(t, rTT, sz[0])
 			assertNoForbiddenEntries(t, rTT)
 		}
 		host.router = ui.NewRouter("/sub/sub-1")
 		host.router.SystemStack = true
+		host.router.Transition = ui.TransitionNone
 		pg.detailTab = detailTabContent
-		rTT := ui.NewTester(viewFn, sz[0], sz[1])
+		rTT.SetSize(sz[0], sz[1])
 		settleAnim(rTT)
 		assertNoHorizontalOverflow(t, rTT, sz[0])
 		if sz[0] == 360 {
@@ -789,6 +820,7 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 }
 
 func TestLookupBitmapFailureCooldownNoRequestStorm(t *testing.T) {
+	t.Parallel()
 	var hits atomic.Int32
 	cli, proxy, cleanup := startFakeCompanionServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -817,7 +849,7 @@ func TestLookupBitmapFailureCooldownNoRequestStorm(t *testing.T) {
 		c.SetTheme(theme.TraceTheme())
 		pg.View(c, host)
 	}
-	tt := ui.NewTester(viewFn, 412, 915)
+	tt := newMobileTester(viewFn, 412, 915)
 	pg.OnConnected(host)
 
 	deadline := time.Now().Add(2 * time.Second)
@@ -849,6 +881,7 @@ func TestLookupBitmapFailureCooldownNoRequestStorm(t *testing.T) {
 }
 
 func TestVideoPlaybackErrorClassificationAndChildWindowCleanup(t *testing.T) {
+	t.Parallel()
 	// Network/stream error must NOT be mislabeled as unsupported codec.
 	unsup, playErr := classifyVideoPlaybackError("AVC", videoplayer.State{Error: "network timeout reading stream"})
 	if unsup != "" || !strings.Contains(playErr, "network timeout") {
@@ -888,6 +921,7 @@ func TestVideoPlaybackErrorClassificationAndChildWindowCleanup(t *testing.T) {
 }
 
 func TestLeavingDetailClearsStateAndStopsStalePollingAndPreservesSameSiteOrder(t *testing.T) {
+	t.Parallel()
 	var detailSubHits, feedHits atomic.Int32
 	sub := companionapi.SubscriptionDTO{
 		ID:   "sub-order",
@@ -926,7 +960,7 @@ func TestLeavingDetailClearsStateAndStopsStalePollingAndPreservesSameSiteOrder(t
 		c.SetTheme(theme.TraceTheme())
 		pg.View(c, host)
 	}
-	tt := ui.NewTester(viewFn, 412, 915)
+	tt := newMobileTester(viewFn, 412, 915)
 	pg.OnConnected(host)
 
 	deadline := time.Now().Add(2 * time.Second)
@@ -984,9 +1018,22 @@ func TestLeavingDetailClearsStateAndStopsStalePollingAndPreservesSameSiteOrder(t
 	pg.OnDisconnected()
 }
 
+var testerInitMu sync.Mutex
+
+func newMobileTester(view func(*ui.Context), width, height int) *ui.Tester {
+	testerInitMu.Lock()
+	defer testerInitMu.Unlock()
+	_ = theme.TraceTheme()
+	return ui.NewTesterWith(view, width, height, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+}
+
 func settleAnim(tt *ui.Tester) {
-	for i := 0; i < 12; i++ {
-		tt.Advance(100 * time.Millisecond)
+	tt.Frame()
+	if tt.FramePending() {
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
 	}
 }
 
@@ -1000,6 +1047,7 @@ func indexContaining(items []string, sub string) int {
 }
 
 func TestSubscriptionTagsEditorPresetsDependencyWarningAndSave(t *testing.T) {
+	t.Parallel()
 	subs, plan, feed := sampleSubscriptionsFixture()
 	var (
 		mu         sync.Mutex
@@ -1052,7 +1100,7 @@ func TestSubscriptionTagsEditorPresetsDependencyWarningAndSave(t *testing.T) {
 		c.SetTheme(theme.TraceTheme())
 		pg.View(c, host)
 	}
-	tt := ui.NewTester(viewFn, 412, 915)
+	tt := newMobileTester(viewFn, 412, 915)
 	pumpUntil := func(cond func() bool) {
 		t.Helper()
 		deadline := time.Now().Add(2 * time.Second)
@@ -1167,6 +1215,7 @@ func TestSubscriptionTagsEditorPresetsDependencyWarningAndSave(t *testing.T) {
 }
 
 func TestSubscriptionsDetailSiteRichLinksAndOriginLinks(t *testing.T) {
+	t.Parallel()
 	now := time.Now().Unix()
 	cli, proxy, cleanup := startFakeCompanionServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
@@ -1203,7 +1252,7 @@ func TestSubscriptionsDetailSiteRichLinksAndOriginLinks(t *testing.T) {
 		},
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newMobileTester(func(c *ui.Context) {
 		c.SetTheme(theme.TraceTheme())
 		pg.renderDetailView(c, host, host.Router(), "多站富文本订阅")
 	}, 412, 1200)

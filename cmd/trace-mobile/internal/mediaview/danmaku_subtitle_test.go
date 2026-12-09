@@ -8,6 +8,7 @@ import (
 )
 
 func TestDanmakuXMLParseLayoutModesDensityAndSeek(t *testing.T) {
+	t.Parallel()
 	xmlData := `<?xml version="1.0" encoding="UTF-8"?>
 <i>
   <d p="1.5,1,25,16777215,1700000000,0,abc,101">第一条滚动弹幕</d>
@@ -70,6 +71,7 @@ func TestDanmakuXMLParseLayoutModesDensityAndSeek(t *testing.T) {
 }
 
 func TestDanmaku10KLayoutPerformance(t *testing.T) {
+	t.Parallel()
 	items := make([]DanmakuItem, 10000)
 	for i := range items {
 		items[i] = DanmakuItem{
@@ -93,6 +95,7 @@ func TestDanmaku10KLayoutPerformance(t *testing.T) {
 }
 
 func TestSubtitleWebVTTAndSRTParsingAndActiveCue(t *testing.T) {
+	t.Parallel()
 	vtt := "\uFEFFWEBVTT\n\nNOTE ignore comment\n\n00:01.000 --> 00:04.500 align:center\n第一句 &amp; &lt;测试&gt;\n\n00:03.000 --> 00:06.000\n重叠第二句\n"
 	tr := NewSubtitleTrack("zh-CN", "中文（简体）", []byte(vtt))
 	if len(tr.Cues) != 2 {

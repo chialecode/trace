@@ -22,9 +22,72 @@ import (
 	"time"
 
 	"github.com/chialecode/trace/cmd/trace-mobile/internal/pagekit"
+	"github.com/chialecode/trace/cmd/trace-mobile/internal/theme"
 	"github.com/chialecode/trace/internal/companionapi"
 	"github.com/chialecode/trace/internal/companionclient"
 	"github.com/egoist/mygo/ui"
+)
+
+var testerInitMu sync.Mutex
+
+func newMobileTester(view func(*ui.Context), width, height int) *ui.Tester {
+	testerInitMu.Lock()
+	defer testerInitMu.Unlock()
+	_ = theme.TraceTheme()
+	return ui.NewTesterWith(view, width, height, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+}
+
+type cachedCert struct {
+	once sync.Once
+	cert tls.Certificate
+	fp   string
+	err  error
+}
+
+func (c *cachedCert) get(t *testing.T) (tls.Certificate, string) {
+	t.Helper()
+	c.once.Do(func() {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			c.err = err
+			return
+		}
+		tmpl := &x509.Certificate{
+			SerialNumber: big.NewInt(1),
+			NotBefore:    time.Now().Add(-time.Hour),
+			NotAfter:     time.Now().Add(24 * time.Hour),
+			IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+			KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+		if err != nil {
+			c.err = err
+			return
+		}
+		leaf, err := x509.ParseCertificate(der)
+		if err != nil {
+			c.err = err
+			return
+		}
+		c.cert = tls.Certificate{
+			Certificate: [][]byte{der},
+			PrivateKey:  key,
+			Leaf:        leaf,
+		}
+		c.fp = companionclient.Fingerprint(der)
+	})
+	if c.err != nil {
+		t.Fatal(c.err)
+	}
+	return c.cert, c.fp
+}
+
+var (
+	primaryTestCert cachedCert
+	rogueTestCert   cachedCert
 )
 
 func newTestApp(store Store) *App {
@@ -112,23 +175,8 @@ func (q *testUpdateQueue) drain() {
 }
 
 func TestPairingGuideManualIdentityConfirmAndIMEGuard(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(24 * time.Hour),
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fp := companionclient.Fingerprint(der)
+	t.Parallel()
+	cert, fp := primaryTestCert.get(t)
 	wantIDCode := companionclient.IdentityCode(fp)
 
 	var pairHits atomic.Int32
@@ -149,7 +197,7 @@ func TestPairingGuideManualIdentityConfirmAndIMEGuard(t *testing.T) {
 	}))
 	srv.TLS = &tls.Config{
 		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+		Certificates: []tls.Certificate{cert},
 	}
 	srv.StartTLS()
 	defer srv.Close()
@@ -157,7 +205,7 @@ func TestPairingGuideManualIdentityConfirmAndIMEGuard(t *testing.T) {
 
 	store := NewMemoryStore()
 	a := newTestApp(store)
-	tt := ui.NewTester(a.View, 412, 915)
+	tt := newMobileTester(a.View, 412, 915)
 	q := newTestUpdateQueue()
 	a.postUpdate = q.post
 	pumpUntil := func(cond func() bool) {
@@ -258,6 +306,7 @@ func TestPairingGuideManualIdentityConfirmAndIMEGuard(t *testing.T) {
 }
 
 func TestConnectionGateAllReasonsAndResponsiveSizes(t *testing.T) {
+	t.Parallel()
 	store := NewMemoryStore()
 	_ = store.SavePairing(companionclient.PairingRecord{
 		Node:     "node-1",
@@ -387,12 +436,14 @@ func TestConnectionGateAllReasonsAndResponsiveSizes(t *testing.T) {
 	}
 
 	sizes := [][2]int{{360, 800}, {412, 915}, {800, 1280}}
+	a := newTestApp(store)
+	tt := newMobileTester(a.View, sizes[0][0], sizes[0][1])
 	for _, tc := range cases {
-		a := newTestApp(store)
 		a.connState = tc.state
 		a.lastErr = tc.err
 		for _, sz := range sizes {
-			tt := ui.NewTester(a.View, sz[0], sz[1])
+			tt.SetSize(sz[0], sz[1])
+			tt.Frame()
 			if !tt.HasText(tc.wantText) {
 				t.Fatalf("%s (%dx%d): missing text %q; got %v", tc.name, sz[0], sz[1], tc.wantText, tt.Texts())
 			}
@@ -415,6 +466,7 @@ func TestConnectionGateAllReasonsAndResponsiveSizes(t *testing.T) {
 }
 
 func TestConnectedTabsComputerPageAndUnpair(t *testing.T) {
+	t.Parallel()
 	store := NewMemoryStore()
 	_ = store.SavePairing(companionclient.PairingRecord{
 		Node:     "node-1",
@@ -448,10 +500,12 @@ func TestConnectedTabsComputerPageAndUnpair(t *testing.T) {
 		},
 	}
 
+	tt := newMobileTester(a.View, 360, 800)
+	a.invalidate = tt.Frame
 	for _, sz := range [][2]int{{360, 800}, {412, 915}, {800, 1280}} {
 		a.activeTab = int(pagekit.TabHome)
-		tt := ui.NewTester(a.View, sz[0], sz[1])
-		a.invalidate = tt.Frame
+		tt.SetSize(sz[0], sz[1])
+		tt.Frame()
 		if !tt.HasText("主页信息流") {
 			t.Fatalf("%dx%d: expected 主页 placeholder", sz[0], sz[1])
 		}
@@ -472,8 +526,8 @@ func TestConnectedTabsComputerPageAndUnpair(t *testing.T) {
 
 	// Confirm two-step Unpair clears store and returns to pairing guide.
 	a.activeTab = int(pagekit.TabComputer)
-	tt := ui.NewTester(a.View, 412, 915)
-	a.invalidate = tt.Frame
+	tt.SetSize(412, 915)
+	tt.Frame()
 	if err := tt.Click("解除配对"); err != nil {
 		t.Fatal(err)
 	}
@@ -494,6 +548,7 @@ func TestConnectedTabsComputerPageAndUnpair(t *testing.T) {
 }
 
 func TestForegroundBackgroundAndNetworkLifecycle(t *testing.T) {
+	t.Parallel()
 	store := NewMemoryStore()
 	_ = store.SavePairing(companionclient.PairingRecord{
 		Node:     "node-1",
@@ -547,35 +602,25 @@ func itoa(n int) string {
 	return string(b[i:])
 }
 
-func makeSelfSignedTLSServer(t *testing.T, handler http.HandlerFunc) (*httptest.Server, string, string) {
+func makeSelfSignedTLSServerWith(t *testing.T, cache *cachedCert, handler http.HandlerFunc) (*httptest.Server, string, string) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(24 * time.Hour),
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fp := companionclient.Fingerprint(der)
+	cert, fp := cache.get(t)
 	srv := httptest.NewUnstartedServer(handler)
 	srv.TLS = &tls.Config{
 		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+		Certificates: []tls.Certificate{cert},
 	}
 	srv.StartTLS()
 	return srv, strings.TrimPrefix(srv.URL, "https://"), fp
 }
 
+func makeSelfSignedTLSServer(t *testing.T, handler http.HandlerFunc) (*httptest.Server, string, string) {
+	t.Helper()
+	return makeSelfSignedTLSServerWith(t, &primaryTestCert, handler)
+}
+
 func TestMDNSAutoDiscoveryPinnedCertSuccessAndRogueRejection(t *testing.T) {
+	t.Parallel()
 	// 1. Legitimate desktop moved to a new address with SAME pinned TLS cert fingerprint.
 	goodSrv, goodAddr, goodFP := makeSelfSignedTLSServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -654,7 +699,7 @@ func TestMDNSAutoDiscoveryPinnedCertSuccessAndRogueRejection(t *testing.T) {
 	}
 
 	// 2. Rogue mDNS advertiser presenting a DIFFERENT certificate MUST be rejected with KindCertChanged!
-	rogueSrv, rogueAddr, rogueFP := makeSelfSignedTLSServer(t, func(w http.ResponseWriter, r *http.Request) {
+	rogueSrv, rogueAddr, rogueFP := makeSelfSignedTLSServerWith(t, &rogueTestCert, func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(companionapi.StatusResponse{
 			Node:     "node-mdns-1",
 			Name:     "Evil-PC",
@@ -687,6 +732,7 @@ func TestMDNSAutoDiscoveryPinnedCertSuccessAndRogueRejection(t *testing.T) {
 }
 
 func TestShareIntentDisconnectedBannerAndConnectedAutoSubmit(t *testing.T) {
+	t.Parallel()
 	var (
 		mu          sync.Mutex
 		parsedTexts []string
@@ -723,7 +769,7 @@ func TestShareIntentDisconnectedBannerAndConnectedAutoSubmit(t *testing.T) {
 
 	// 1. Receive Android ACTION_SEND share while disconnected -> shows pending share banner on connection gate.
 	a.HandleSharedText("【分享】https://www.bilibili.com/video/BV1SHARE")
-	tt := ui.NewTester(a.View, 360, 800)
+	tt := newMobileTester(a.View, 360, 800)
 	if !tt.HasText("已收到分享链接，连接电脑后将自动发送缓存") {
 		t.Fatalf("expected pending share banner on connection gate, texts=%v", tt.Texts())
 	}
@@ -766,11 +812,12 @@ func TestShareIntentDisconnectedBannerAndConnectedAutoSubmit(t *testing.T) {
 		}
 	}
 	q.drain()
-	for range 12 {
-		tt.Advance(100 * time.Millisecond)
-		q.drain()
-	}
 	tt.Frame()
+	if tt.FramePending() {
+		tt.Advance(200 * time.Millisecond)
+		q.drain()
+		tt.Frame()
+	}
 	mu.Lock()
 	got := append([]string(nil), parsedTexts...)
 	mu.Unlock()

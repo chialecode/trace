@@ -11,6 +11,7 @@ import (
 )
 
 func TestHomeOriginReplyMusicAndXHeaderJumps(t *testing.T) {
+	t.Parallel()
 	srv, host, cleanup := newSyntheticFeedServer(t, 1)
 	defer cleanup()
 
@@ -95,7 +96,7 @@ func TestHomeOriginReplyMusicAndXHeaderJumps(t *testing.T) {
 	}
 
 	p.OnConnected(host)
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newMobileTester(func(c *ui.Context) {
 		c.SetTheme(theme.TraceTheme())
 		p.View(c, host)
 	}, 412, 1800)

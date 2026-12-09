@@ -108,6 +108,71 @@ type syntheticFeedServer struct {
 	desktopSeen map[string]int64
 }
 
+var (
+	sharedCertOnce sync.Once
+	sharedCert     tls.Certificate
+	sharedCertFP   string
+	sharedCertErr  error
+)
+
+func sharedSyntheticTLSCert(t *testing.T) (tls.Certificate, string) {
+	t.Helper()
+	sharedCertOnce.Do(func() {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			sharedCertErr = err
+			return
+		}
+		tmpl := &x509.Certificate{
+			SerialNumber: big.NewInt(1),
+			NotBefore:    time.Now().Add(-time.Hour),
+			NotAfter:     time.Now().Add(24 * time.Hour),
+			IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+			KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+		if err != nil {
+			sharedCertErr = err
+			return
+		}
+		leaf, err := x509.ParseCertificate(der)
+		if err != nil {
+			sharedCertErr = err
+			return
+		}
+		sharedCert = tls.Certificate{
+			Certificate: [][]byte{der},
+			PrivateKey:  key,
+			Leaf:        leaf,
+		}
+		sharedCertFP = companionclient.Fingerprint(der)
+	})
+	if sharedCertErr != nil {
+		t.Fatal(sharedCertErr)
+	}
+	return sharedCert, sharedCertFP
+}
+
+var testerInitMu sync.Mutex
+
+func newMobileTester(view func(*ui.Context), width, height int) *ui.Tester {
+	testerInitMu.Lock()
+	defer testerInitMu.Unlock()
+	_ = theme.TraceTheme()
+	return ui.NewTesterWith(view, width, height, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+}
+
+func settleAnim(tt *ui.Tester) {
+	tt.Frame()
+	if tt.FramePending() {
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
+	}
+}
+
 func newSyntheticFeedServer(t *testing.T, count int) (*syntheticFeedServer, *homeTestHost, func()) {
 	t.Helper()
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC).Unix()
@@ -179,28 +244,12 @@ func newSyntheticFeedServer(t *testing.T, count int) (*syntheticFeedServer, *hom
 		desktopSeen: map[string]int64{},
 	}
 
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(24 * time.Hour),
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fp := companionclient.Fingerprint(der)
+	cert, fp := sharedSyntheticTLSCert(t)
 
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(s.serveHTTP))
 	srv.TLS = &tls.Config{
 		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+		Certificates: []tls.Certificate{cert},
 	}
 	srv.StartTLS()
 
@@ -227,11 +276,13 @@ func newSyntheticFeedServer(t *testing.T, count int) (*syntheticFeedServer, *hom
 		t.Fatal(err)
 	}
 
+	router := ui.NewRouter("/")
+	router.Transition = ui.TransitionNone
 	host := &homeTestHost{
 		client:    cli,
 		proxy:     proxy,
 		imgCache:  companionclient.NewMemoryImageCache(companionclient.DefaultImageCacheBytes),
-		router:    ui.NewRouter("/"),
+		router:    router,
 		samplePNG: makeTinyPNG(color.RGBA{R: 70, G: 140, B: 230, A: 255}),
 	}
 	cleanup := func() {
@@ -412,7 +463,7 @@ func TestHome5000ItemsPerformanceSharedSeenPositionAndResponsive(t *testing.T) {
 
 	start := time.Now()
 	p.OnConnected(host)
-	tt := ui.NewTester(view, 412, 915)
+	tt := newMobileTester(view, 412, 915)
 	pumpUntil := func(cond func() bool) {
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) {
@@ -500,12 +551,12 @@ func TestHome5000ItemsPerformanceSharedSeenPositionAndResponsive(t *testing.T) {
 		t.Fatalf("expected POST /api/v1/feed/seen shared with desktop, count=%d ts=%d", seenCount, desktopTS)
 	}
 	// Return to main timeline: unread dot is gone and order did not jump.
-	tt.Advance(400 * time.Millisecond)
+	settleAnim(tt)
 	tt.Frame()
 	if err := tt.Click("返回主页"); err != nil {
 		t.Fatalf("click back to home: %v", err)
 	}
-	tt.Advance(400 * time.Millisecond)
+	settleAnim(tt)
 	tt.Frame()
 	if _, stillUnread := tt.Find("正在直播主播，直播中，有未读"); stillUnread {
 		t.Fatal("expected unread dot cleared after opening subscription")
@@ -572,7 +623,7 @@ func TestHomeRestoresPerDevicePositionDeepIn5000Feed(t *testing.T) {
 
 	start := time.Now()
 	p.OnConnected(host)
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newMobileTester(func(c *ui.Context) {
 		c.SetTheme(theme.TraceTheme())
 		p.View(c, host)
 	}, 412, 915)
@@ -598,6 +649,7 @@ func TestHomeRestoresPerDevicePositionDeepIn5000Feed(t *testing.T) {
 }
 
 func TestHomeCrossSiteSwitchRestoresLiveUnreadOrder(t *testing.T) {
+	t.Parallel()
 	srv, host, cleanup := newSyntheticFeedServer(t, 40)
 	defer cleanup()
 
@@ -625,7 +677,7 @@ func TestHomeCrossSiteSwitchRestoresLiveUnreadOrder(t *testing.T) {
 	}
 
 	p.OnConnected(host)
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newMobileTester(func(c *ui.Context) {
 		c.SetTheme(theme.TraceTheme())
 		p.View(c, host)
 	}, 412, 915)
@@ -678,6 +730,7 @@ func TestHomeCrossSiteSwitchRestoresLiveUnreadOrder(t *testing.T) {
 }
 
 func TestHomeXThreadDisplayDedupCollapseExpandAnd360dpNoOverflow(t *testing.T) {
+	t.Parallel()
 	srv, host, cleanup := newSyntheticFeedServer(t, 0)
 	defer cleanup()
 
@@ -779,7 +832,7 @@ func TestHomeXThreadDisplayDedupCollapseExpandAnd360dpNoOverflow(t *testing.T) {
 	}
 
 	p.OnConnected(host)
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newMobileTester(func(c *ui.Context) {
 		c.SetTheme(theme.TraceTheme())
 		p.View(c, host)
 	}, 360, 1000)
@@ -936,6 +989,7 @@ func TestHomeXThreadDisplayDedupCollapseExpandAnd360dpNoOverflow(t *testing.T) {
 }
 
 func TestHomeXReplyHintThreadPartOriginAndNestedQuoteDepthCap(t *testing.T) {
+	t.Parallel()
 	srv, host, cleanup := newSyntheticFeedServer(t, 0)
 	defer cleanup()
 
@@ -1041,7 +1095,7 @@ func TestHomeXReplyHintThreadPartOriginAndNestedQuoteDepthCap(t *testing.T) {
 	}
 
 	p.OnConnected(host)
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newMobileTester(func(c *ui.Context) {
 		c.SetTheme(theme.TraceTheme())
 		p.View(c, host)
 	}, 412, 1600)

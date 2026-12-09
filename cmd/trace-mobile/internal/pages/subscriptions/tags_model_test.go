@@ -6,6 +6,7 @@ import (
 )
 
 func TestMobileTrackingPresetsAndAutoCacheDependencyWarning(t *testing.T) {
+	t.Parallel()
 	full := applyMobilePreset(presetFullArchive)
 	if len(full) != 7 || !hasMobileTag(full, tagAutoRecord) {
 		t.Fatalf("full_archive must include all 7 atomic tags (incl. auto_record), got %v", full)

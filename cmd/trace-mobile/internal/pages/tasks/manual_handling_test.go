@@ -15,6 +15,7 @@ import (
 )
 
 func TestManualHandlingClientEndpointsProtocolV1(t *testing.T) {
+	t.Parallel()
 	var (
 		mu       sync.Mutex
 		requests []string
@@ -95,6 +96,7 @@ func TestManualHandlingClientEndpointsProtocolV1(t *testing.T) {
 }
 
 func TestPendingDownloadsManualHandlingDegradedPartialUncachedAndDetail(t *testing.T) {
+	t.Parallel()
 	downloads := []companionapi.DownloadTaskDTO{
 		{
 			TaskID:          "dl-deg-1",
@@ -228,7 +230,7 @@ func TestPendingDownloadsManualHandlingDegradedPartialUncachedAndDetail(t *testi
 		pg.View(c, host)
 	}
 	// Start directly at 360dp narrow phone width so every pending card and banner is verified at 360dp!
-	tt := ui.NewTester(viewFn, 360, 1400)
+	tt := newMobileTester(viewFn, 360, 1400)
 	pumpUntil := func(cond func() bool) {
 		t.Helper()
 		deadline := time.Now().Add(3 * time.Second)
@@ -399,10 +401,11 @@ func TestPendingDownloadsManualHandlingDegradedPartialUncachedAndDetail(t *testi
 	})
 
 	// 7. Verify 360x800, 412x915, 800x1280 layout zero overflow on 待处理 & 进行中 with all new cards.
+	rTT := newMobileTester(viewFn, 360, 800)
 	for _, sz := range [][2]int{{360, 800}, {412, 915}, {800, 1280}} {
 		for _, seg := range []int{segActive, segPending} {
 			pg.activeSeg = seg
-			rTT := ui.NewTester(viewFn, sz[0], sz[1])
+			rTT.SetSize(sz[0], sz[1])
 			settleAnim(rTT)
 			assertNoHorizontalOverflow(t, rTT, sz[0])
 			assertNoForbiddenEntries(t, rTT)
@@ -412,6 +415,7 @@ func TestPendingDownloadsManualHandlingDegradedPartialUncachedAndDetail(t *testi
 }
 
 func TestMobilePartialWithoutLocalItemHidesAcceptAndConflictSheetOmitsRetry(t *testing.T) {
+	t.Parallel()
 	downloads := []companionapi.DownloadTaskDTO{
 		{
 			TaskID:       "dl-partial-nolocal",
@@ -459,7 +463,7 @@ func TestMobilePartialWithoutLocalItemHidesAcceptAndConflictSheetOmitsRetry(t *t
 		c.SetTheme(theme.TraceTheme())
 		pg.View(c, host)
 	}
-	tt := ui.NewTester(viewFn, 360, 1000)
+	tt := newMobileTester(viewFn, 360, 1000)
 
 	pg.OnConnected(host)
 	deadline := time.Now().Add(3 * time.Second)
@@ -534,6 +538,7 @@ func TestMobilePartialWithoutLocalItemHidesAcceptAndConflictSheetOmitsRetry(t *t
 }
 
 func TestMobileDegradedBannerPrefixTrimAndDetailQualityBreakdown(t *testing.T) {
+	t.Parallel()
 	fullErr := mobileRemoteDegradedBoilerplatePrefix +
 		": 第 2 页实况视频等 2 项分辨率低于本地（如 第 2 页实况视频：本地 原画 1080×1920 → 源站 720P 720×1280），已保留本地原文件\n" +
 		"· 第 2 页实况视频（分辨率）：本地 原画 1080×1920 → 源站 720P 720×1280\n" +
@@ -574,7 +579,7 @@ func TestMobileDegradedBannerPrefixTrimAndDetailQualityBreakdown(t *testing.T) {
 		c.SetTheme(theme.TraceTheme())
 		pg.View(c, host)
 	}
-	tt := ui.NewTester(viewFn, 360, 900)
+	tt := newMobileTester(viewFn, 360, 900)
 
 	pg.OnConnected(host)
 	deadline := time.Now().Add(3 * time.Second)
@@ -627,6 +632,7 @@ func TestMobileDegradedBannerPrefixTrimAndDetailQualityBreakdown(t *testing.T) {
 }
 
 func TestMobileDegradedFullParamsAndLegacyRetryHint(t *testing.T) {
+	t.Parallel()
 	gen4Err := mobileRemoteDegradedBoilerplatePrefix +
 		": 分P 1 分辨率低于本地：本地 4K 超清 3840×2160 → 源站 1080P 高清 1920×1080，旧文件已保留\n" +
 		"[更低] 分辨率：本地 3840×2160 → 源站 1920×1080\n" +
@@ -685,7 +691,7 @@ func TestMobileDegradedFullParamsAndLegacyRetryHint(t *testing.T) {
 		c.SetTheme(theme.TraceTheme())
 		pg.View(c, host)
 	}
-	tt := ui.NewTester(viewFn, 360, 960)
+	tt := newMobileTester(viewFn, 360, 960)
 	pg.OnConnected(host)
 
 	loadDeadline := time.Now().Add(3 * time.Second)

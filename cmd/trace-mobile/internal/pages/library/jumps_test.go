@@ -11,6 +11,7 @@ import (
 )
 
 func TestLibraryDetailOriginReplyArticleMusicLiveAndXHeaderJumps(t *testing.T) {
+	t.Parallel()
 	srv, host, cleanup := newSyntheticLibServer(t, 1)
 	defer cleanup()
 
@@ -108,7 +109,7 @@ func TestLibraryDetailOriginReplyArticleMusicLiveAndXHeaderJumps(t *testing.T) {
 	}
 
 	p.OnConnected(host)
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newMobileTester(func(c *ui.Context) {
 		c.SetTheme(theme.TraceTheme())
 		p.View(c, host)
 	}, 412, 1800)
@@ -131,7 +132,7 @@ func TestLibraryDetailOriginReplyArticleMusicLiveAndXHeaderJumps(t *testing.T) {
 
 	// Open & click all targets on artDet.
 	p.openItemDetail(host, artKey)
-	tt.Advance(400 * time.Millisecond)
+	settleAnim(tt)
 	waitText("详情内层引用正文")
 	for _, lbl := range []string{
 		"打开X主页 @det_x_single",
@@ -156,9 +157,9 @@ func TestLibraryDetailOriginReplyArticleMusicLiveAndXHeaderJumps(t *testing.T) {
 
 	// Open & click thread header handles.
 	host.Back()
-	tt.Advance(400 * time.Millisecond)
+	settleAnim(tt)
 	p.openItemDetail(host, threadKey)
-	tt.Advance(400 * time.Millisecond)
+	settleAnim(tt)
 	waitText("详情串二")
 	for _, lbl := range []string{
 		"打开X主页 @det_thread_u",
@@ -171,9 +172,9 @@ func TestLibraryDetailOriginReplyArticleMusicLiveAndXHeaderJumps(t *testing.T) {
 
 	// Open & click Douyin music & live room.
 	host.Back()
-	tt.Advance(400 * time.Millisecond)
+	settleAnim(tt)
 	p.openItemDetail(host, dyKey)
-	tt.Advance(400 * time.Millisecond)
+	settleAnim(tt)
 	waitText("详情配乐曲")
 	for _, lbl := range []string{
 		"打开抖音配乐 7388009771",
