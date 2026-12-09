@@ -453,13 +453,14 @@ func (s *weiboStubBackend) RemoteStatus(context.Context) (service.RemoteView, er
 }
 
 func TestWeiboLoginFormErrorsAndSingleSiteEntry(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 
 	posted := make(chan func(), 32)
 	app.dispatch = func(fn func()) { posted <- fn }
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	for _, lbl := range []string{"登录站点：哔哩哔哩", "登录站点：抖音", "登录站点：微博"} {
@@ -596,10 +597,11 @@ func TestWeiboLoginFormErrorsAndSingleSiteEntry(t *testing.T) {
 }
 
 func TestWeiboQRLoginFlowTabsCancelAndSettings(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	app.LoginSite = "weibo"
 	app.WeiboLoginTab = "qr"
 	app.Navigate(RouteLogin)
@@ -799,6 +801,7 @@ func TestWeiboQRLoginFlowTabsCancelAndSettings(t *testing.T) {
 }
 
 func TestSettingsAccountThreeGroupsRemoteAndCheckPlanWeibo(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 
@@ -837,7 +840,7 @@ func TestSettingsAccountThreeGroupsRemoteAndCheckPlanWeibo(t *testing.T) {
 	posted := make(chan func(), 32)
 	app.dispatch = func(fn func()) { posted <- fn }
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	app.SettingsCategory = "account"
 	app.Navigate(RouteSettings)
 	tt.Frame()
@@ -900,6 +903,7 @@ func TestSettingsAccountThreeGroupsRemoteAndCheckPlanWeibo(t *testing.T) {
 }
 
 func TestWeiboUserPagePinnedPaginationVisibilityWindowAndEmptyShell(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 
@@ -927,7 +931,7 @@ func TestWeiboUserPagePinnedPaginationVisibilityWindowAndEmptyShell(t *testing.T
 
 	posted := make(chan func(), 32)
 	app.dispatch = func(fn func()) { posted <- fn }
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 
 	app.OpenWeiboUser(uid, "科技博主WB")
 	waitUIIdle(t, app, posted)
@@ -1033,6 +1037,7 @@ func TestWeiboUserPagePinnedPaginationVisibilityWindowAndEmptyShell(t *testing.T
 }
 
 func TestWeiboPostDetailMediaRetweetDegradedCardsAndLiveHint(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 
@@ -1043,7 +1048,7 @@ func TestWeiboPostDetailMediaRetweetDegradedCardsAndLiveHint(t *testing.T) {
 
 	posted := make(chan func(), 32)
 	app.dispatch = func(fn func()) { posted <- fn }
-	tt := ui.NewTester(app.View, 1280, 1400)
+	tt := newTestTester(app.View, 1280, 1400)
 
 	// 1. Multi-image (>9 = 11 items), GIF, LivePhoto, mixed video, longtext, deleted retweet, visible range, online stats.
 	imgs := make([]service.WeiboMediaItemDTO, 11)
@@ -1153,6 +1158,7 @@ func TestWeiboPostDetailMediaRetweetDegradedCardsAndLiveHint(t *testing.T) {
 }
 
 func TestMineWeiboFollowingFavoritesAndFlags(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 
@@ -1185,7 +1191,7 @@ func TestMineWeiboFollowingFavoritesAndFlags(t *testing.T) {
 
 	posted := make(chan func(), 32)
 	app.dispatch = func(fn func()) { posted <- fn }
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 
 	app.OpenMine("weibo", "")
 	tt.Frame()
@@ -1232,7 +1238,7 @@ func TestMineWeiboFollowingFavoritesAndFlags(t *testing.T) {
 	// Narrow window picker includes Weibo.
 	app.OpenMine("", "")
 	app.Mine.Picker = true
-	ttNarrow := ui.NewTester(app.View, 720, 860)
+	ttNarrow := newTestTester(app.View, 720, 860)
 	ttNarrow.Frame()
 	if _, ok := ttNarrow.Find("我的站点：微博"); !ok {
 		t.Fatal("expected narrow-window picker in 我的 to include 微博")
@@ -1240,6 +1246,7 @@ func TestMineWeiboFollowingFavoritesAndFlags(t *testing.T) {
 }
 
 func TestFollowingImportSiteSwitcherWeiboAndGroupsFlag(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 
@@ -1267,7 +1274,7 @@ func TestFollowingImportSiteSwitcherWeiboAndGroupsFlag(t *testing.T) {
 
 	posted := make(chan func(), 32)
 	app.dispatch = func(fn func()) { posted <- fn }
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 
 	app.Navigate(RouteSubscriptions)
 	app.openImportFollowingsModal()
@@ -1314,6 +1321,7 @@ func TestFollowingImportSiteSwitcherWeiboAndGroupsFlag(t *testing.T) {
 }
 
 func TestMultiSiteBadgesFourWayFilterAndWeiboAccountRowNoRecord(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 
@@ -1351,7 +1359,7 @@ func TestMultiSiteBadgesFourWayFilterAndWeiboAccountRowNoRecord(t *testing.T) {
 	app.CompleteLogin()
 
 	// 1. 4-way site filter on Home at 720w fits without overflow & filters to Weibo.
-	tt720 := ui.NewTester(app.View, 720, 860)
+	tt720 := newTestTester(app.View, 720, 860)
 	app.Navigate(RouteHome)
 	tt720.Frame()
 	for _, lbl := range []string{"主页站点筛选：全部", "主页站点筛选：B 站", "主页站点筛选：抖音", "主页站点筛选：微博"} {
@@ -1385,7 +1393,7 @@ func TestMultiSiteBadgesFourWayFilterAndWeiboAccountRowNoRecord(t *testing.T) {
 	}
 
 	// 3. Subscription grid has NO site badge.
-	tt1280 := ui.NewTester(app.View, 1280, 860)
+	tt1280 := newTestTester(app.View, 1280, 860)
 	app.Navigate(RouteSubscriptions)
 	tt1280.Frame()
 	if _, ok := tt1280.Find("订阅详情账号站点：weibo:500000001"); ok {
@@ -1428,6 +1436,7 @@ func TestMultiSiteBadgesFourWayFilterAndWeiboAccountRowNoRecord(t *testing.T) {
 }
 
 func TestWeiboExternalLinkCardHorizontalLayoutLegacyFallbackAndOfflineCover(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 	desk := stub.raw.Desktop().(*service.MockDesktop)
@@ -1442,7 +1451,7 @@ func TestWeiboExternalLinkCardHorizontalLayoutLegacyFallbackAndOfflineCover(t *t
 		Unsupported: true,
 	}
 	for _, w := range []int{720, 1000, 1280} {
-		tt := ui.NewTester(func(c *ui.Context) {
+		tt := newTestTester(func(c *ui.Context) {
 			app.renderWeiboRichCard(c, profileCard, false)
 		}, w, 240)
 		tt.Frame()
@@ -1467,7 +1476,7 @@ func TestWeiboExternalLinkCardHorizontalLayoutLegacyFallbackAndOfflineCover(t *t
 
 	// Clicking the horizontal card opens the sanitized URL via MockDesktop.
 	before := len(desk.Actions())
-	ttClick := ui.NewTester(func(c *ui.Context) {
+	ttClick := newTestTester(func(c *ui.Context) {
 		app.renderWeiboRichCard(c, profileCard, false)
 	}, 720, 240)
 	ttClick.Frame()
@@ -1513,7 +1522,7 @@ func TestWeiboExternalLinkCardHorizontalLayoutLegacyFallbackAndOfflineCover(t *t
 	if gotRel := findWeiboLocalCardCover(&saved, false); gotRel != "cover.png" {
 		t.Fatalf("findWeiboLocalCardCover = %q, want cover.png", gotRel)
 	}
-	ttOffline := ui.NewTester(func(c *ui.Context) {
+	ttOffline := newTestTester(func(c *ui.Context) {
 		app.renderWeiboRichCardWithLocalCover(c, libraryRichCardToWeiboDTO(saved.Card), true, saved.ItemKey, gotRelOrEmpty(saved))
 	}, 720, 240)
 	ttOffline.Frame()
@@ -1574,7 +1583,7 @@ func TestWeiboExternalLinkCardHorizontalLayoutLegacyFallbackAndOfflineCover(t *t
 	// and non-Weibo sites never leak Weibo copy in the new horizontal layout.
 	app.BannerError = ""
 	beforeUnsafe := len(desk.Actions())
-	ttUnsafe := ui.NewTester(func(c *ui.Context) {
+	ttUnsafe := newTestTester(func(c *ui.Context) {
 		app.renderWeiboRichCard(c, &service.WeiboRichCardDTO{Kind: "webpage", Title: "非法协议", URL: "javascript:alert(1)"}, false)
 	}, 720, 240)
 	ttUnsafe.Frame()
@@ -1586,7 +1595,7 @@ func TestWeiboExternalLinkCardHorizontalLayoutLegacyFallbackAndOfflineCover(t *t
 	}
 	liveCard := &service.WeiboRichCardDTO{Kind: "live", Title: "合成直播间", Desc: "开播中", URL: "https://weibo.com/l/wblive/p/show/1022:1", Unsupported: true}
 	for _, w := range []int{720, 1000, 1280} {
-		ttLive := ui.NewTester(func(c *ui.Context) {
+		ttLive := newTestTester(func(c *ui.Context) {
 			app.renderWeiboRichCard(c, liveCard, false)
 		}, w, 240)
 		ttLive.Frame()
@@ -1598,7 +1607,7 @@ func TestWeiboExternalLinkCardHorizontalLayoutLegacyFallbackAndOfflineCover(t *t
 			t.Fatalf("width %d: missing Weibo live unsupported notice", w)
 		}
 	}
-	ttBili := ui.NewTester(func(c *ui.Context) {
+	ttBili := newTestTester(func(c *ui.Context) {
 		app.renderRichCardForSite(c, "bilibili", &service.WeiboRichCardDTO{Kind: "live", Title: "外部直播", URL: "https://live.bilibili.com/1"}, false)
 	}, 720, 240)
 	ttBili.Frame()

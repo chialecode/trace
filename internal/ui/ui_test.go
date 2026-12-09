@@ -115,6 +115,7 @@ func newTestUIApp(t *testing.T) (*App, *service.MockDesktop, func()) {
 // - IME composition (`tt.Compose`) pressing Enter does NOT submit parse
 // - 5000-item virtualized feed list renders cleanly in memory via `ui.NewTester`
 func TestThreeColumnResponsiveFixedSidebarsComposeAndVirtualList(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -126,8 +127,11 @@ func TestThreeColumnResponsiveFixedSidebarsComposeAndVirtualList(t *testing.T) {
 	app.PopulateSyntheticFeed(5000)
 
 	widths := []int{1280, 1000, 720}
-	for _, w := range widths {
-		tt := ui.NewTester(app.View, w, 860)
+	tt := newTestTester(app.View, widths[0], 860)
+	for i, w := range widths {
+		if i > 0 {
+			tt.SetSize(w, 860)
+		}
 
 		leftRect, okL := tt.Find("左栏导航")
 		centerRect, okC := tt.Find("中栏内容")
@@ -173,7 +177,7 @@ func TestThreeColumnResponsiveFixedSidebarsComposeAndVirtualList(t *testing.T) {
 
 	// Verify IME composition (`tt.Compose`) Enter key guard on /parse
 	app.Navigate(RouteParse)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt.SetSize(1280, 860)
 	tt.Click("链接解析输入框")
 	tt.Compose("BV1xx411c7mD", 11)
 	tt.Key(0, ui.KeyEnter)
@@ -184,10 +188,11 @@ func TestThreeColumnResponsiveFixedSidebarsComposeAndVirtualList(t *testing.T) {
 
 // TestAuthGuardLoginCookieClearOverlaysAndDesktopActions verifies login cookie clear, overlays, and desktop actions.
 func TestAuthGuardLoginCookieClearOverlaysAndDesktopActions(t *testing.T) {
+	t.Parallel()
 	app, desk, cleanup := newTestUIApp(t)
 	defer cleanup()
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 
 	// 1. Login via Manual Cookie and verify input is cleared immediately on submit
 	app.Navigate(RouteLogin)
@@ -293,7 +298,7 @@ func TestAuthGuardLoginCookieClearOverlaysAndDesktopActions(t *testing.T) {
 	if err := os.MkdirAll(itemDir, 0o700); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
-	vBytes, err := download.BuildSyntheticVideoM4S(640, 360)
+	vBytes, err := download.BuildSyntheticVideoM4S(30, 30)
 	if err != nil {
 		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
 	}

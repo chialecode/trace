@@ -117,6 +117,7 @@ func assertSettingsNoOverflow(t *testing.T, tt *ui.Tester) {
 }
 
 func TestSettingsUpdateCategoryOrderAndAboutNavigation(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -138,7 +139,7 @@ func TestSettingsUpdateCategoryOrderAndAboutNavigation(t *testing.T) {
 	app.SettingsCategory = "about"
 	app.Navigate(RouteSettings)
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	for _, w := range []int{1280, 1000, 720} {
 		tt.SetSize(w, 860)
 		tt.Frame()
@@ -181,6 +182,7 @@ func TestSettingsUpdateCategoryOrderAndAboutNavigation(t *testing.T) {
 }
 
 func TestSettingsUpdateReleasePageCheckFlowAndHistoryM4K32(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -243,7 +245,7 @@ func TestSettingsUpdateReleasePageCheckFlowAndHistoryM4K32(t *testing.T) {
 	app.SettingsCategory = "update"
 	app.Navigate(RouteSettings)
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	drainPosted(posted)
 	tt.Frame()
 
@@ -326,6 +328,7 @@ func TestSettingsUpdateReleasePageCheckFlowAndHistoryM4K32(t *testing.T) {
 }
 
 func TestSettingsUpdateDevPageNoCheckControlsAndInstalledVersionPromptM4K32(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -364,7 +367,7 @@ func TestSettingsUpdateDevPageNoCheckControlsAndInstalledVersionPromptM4K32(t *t
 	app.SettingsCategory = "update"
 	app.Navigate(RouteSettings)
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	// Dev build must NOT render check button or automatic switches.

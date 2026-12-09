@@ -57,6 +57,7 @@ func seedLibraryBytesItem(t *testing.T, lib *library.Store, dir string, meta lib
 }
 
 func TestLibrarySidebarStorageUsageSortingFilteringAndOfflineZeroNetwork(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -107,7 +108,7 @@ func TestLibrarySidebarStorageUsageSortingFilteringAndOfflineZeroNetwork(t *test
 		t.Fatalf("HeavyB usage = %+v, want mid=4002 (1, 204800)", rows[1])
 	}
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if !tt.HasText("2 项 · 30 KB") || !tt.HasText("1 项 · 200 KB") {
 		t.Fatalf("sidebar missing formatted item count / storage size readouts (want 2 项 · 30 KB and 1 项 · 200 KB)")
@@ -148,7 +149,7 @@ func TestLibrarySidebarStorageUsageSortingFilteringAndOfflineZeroNetwork(t *test
 	// Narrow window (720px) exposes author filter + storage usage + sort toggle without overflow.
 	app.LibrarySiteFilter = "all"
 	app.selectLibraryFilter()
-	narrow := ui.NewTester(app.View, 720, 860)
+	narrow := newTestTester(app.View, 720, 860)
 	narrow.Frame()
 	if err := narrow.Click("媒体库作者筛选"); err != nil {
 		t.Fatalf("click narrow author filter: %v", err)
@@ -172,6 +173,7 @@ func TestLibrarySidebarStorageUsageSortingFilteringAndOfflineZeroNetwork(t *test
 }
 
 func TestLibraryMultiSelectTileSyncBatchDeleteAndBatchExport(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -230,7 +232,7 @@ func TestLibraryMultiSelectTileSyncBatchDeleteAndBatchExport(t *testing.T) {
 	app.RefreshData()
 	app.Navigate(RouteLibrary)
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	// Enter multi-select via header toggle button.
@@ -300,7 +302,7 @@ func TestLibraryMultiSelectTileSyncBatchDeleteAndBatchExport(t *testing.T) {
 	app.toggleLibraryItemSelection(d1.ItemKey)
 	app.toggleLibraryItemSelection(d2.ItemKey)
 	for _, w := range []int{720, 1000, 1280} {
-		rt := ui.NewTester(app.View, w, 860)
+		rt := newTestTester(app.View, w, 860)
 		rt.Frame()
 		centerRect, okC := rt.Find("中栏内容")
 		barRect, okB := rt.Find("媒体库批量操作栏")

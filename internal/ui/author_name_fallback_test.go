@@ -13,6 +13,7 @@ import (
 )
 
 func TestUIAuthorDisplayFallbackAcrossViews(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	rawBackend := app.backend.(*service.Backend)

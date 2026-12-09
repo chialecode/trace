@@ -244,6 +244,7 @@ func (b *s1TrackingBackend) OpenLink(_ context.Context, raw string) (*service.Op
 // strictly 0 site HTTP requests, shows proper empty state without extra primary buttons,
 // and guards 0-account subscriptions from querying the entire library (DEC-051 ⑦).
 func TestSubscriptionDetailContentTabCrossSiteZeroRequestsAndEmptyState(t *testing.T) {
+	t.Parallel()
 	var siteHTTPRequests atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/x/web-interface/nav", func(w http.ResponseWriter, r *http.Request) {
@@ -485,7 +486,7 @@ func TestSubscriptionDetailContentTabCrossSiteZeroRequestsAndEmptyState(t *testi
 	tracker.fetchImageCalls.Store(0)
 	tracker.liveQueryCalls.Store(0)
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	app.OpenSubscriptionDetail(subCross)
 	tt.Frame()
 	drainPosted(posted)
@@ -652,6 +653,7 @@ func TestSubscriptionDetailContentTabCrossSiteZeroRequestsAndEmptyState(t *testi
 // for live/recording accounts, puts secondary actions in each row's "⋯" menu, omits
 // duplicate recorded-lives list, and keeps bottom "关联另一个账号" intact.
 func TestSubscriptionDetailAccountsTabLiveRecordingAndMoreMenu(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	rawBackend := app.backend.(*service.Backend)
@@ -719,7 +721,7 @@ func TestSubscriptionDetailAccountsTabLiveRecordingAndMoreMenu(t *testing.T) {
 	}
 
 	app.RefreshData()
-	tt := ui.NewTester(app.View, 1280, 960)
+	tt := newTestTester(app.View, 1280, 960)
 	app.OpenSubscriptionDetail(sub)
 	tt.Frame()
 
@@ -898,6 +900,7 @@ func TestSubscriptionDetailAccountsTabLiveRecordingAndMoreMenu(t *testing.T) {
 // Legacy SubDetailTab="live" in ui-state.json, route parameters, or in-memory
 // field normalizes to "accounts", while empty or unknown values default to "content".
 func TestLegacyLiveTabNormalizesToAccounts(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	rawBackend := app.backend.(*service.Backend)
@@ -934,7 +937,7 @@ func TestLegacyLiveTabNormalizesToAccounts(t *testing.T) {
 	}
 
 	// 2. In-memory SubDetailTab="live" normalizes on OpenSubscriptionDetail and on render.
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	app.SubDetailTab = "live"
 	app.OpenSubscriptionDetail(sub)
 	if app.SubDetailTab != "accounts" {
@@ -970,6 +973,7 @@ func TestLegacyLiveTabNormalizesToAccounts(t *testing.T) {
 // Both "内容" and "账号" tabs prefer local avatar copies (0 remote
 // FetchImage calls) and have no horizontal overflow across 1280 / 1000 / 720 widths.
 func TestSubscriptionDetailThreeWidthsAndLocalAvatars(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	rawBackend := app.backend.(*service.Backend)
@@ -1051,11 +1055,12 @@ func TestSubscriptionDetailThreeWidthsAndLocalAvatars(t *testing.T) {
 
 	app.RefreshData()
 
+	tt := newTestTester(app.View, 1280, 860)
 	for _, w := range []int{1280, 1000, 720} {
 		for _, tab := range []string{"content", "accounts"} {
-			tt := ui.NewTester(app.View, w, 860)
 			app.OpenSubscriptionDetail(sub)
 			app.setSubDetailTab(tab)
+			tt.SetSize(w, 860)
 			for i := 0; i < 3; i++ {
 				tt.Frame()
 				drainPosted(posted)

@@ -17,6 +17,7 @@ import (
 )
 
 func TestFormatSubGridUpdatedAt(t *testing.T) {
+	t.Parallel()
 	loc := time.FixedZone("CST", 8*3600)
 	now := time.Date(2026, 11, 28, 15, 30, 0, 0, loc)
 
@@ -84,6 +85,7 @@ func assertSubGridCellOrder(t *testing.T, tt *ui.Tester, orderedIDs []string) {
 }
 
 func TestSubscriptionGridTimestampsAndSortPersistence(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -169,7 +171,7 @@ func TestSubscriptionGridTimestampsAndSortPersistence(t *testing.T) {
 	app.backend = liveGuard
 
 	app.Navigate(RouteSubscriptions)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	settle(tt, 2)
 
 	// Default order: creation order (A, B, C, D, E).
@@ -219,7 +221,7 @@ func TestSubscriptionGridTimestampsAndSortPersistence(t *testing.T) {
 		t.Fatalf("reopened App SubSort = %q, want %q", got, uistate.SubSortRecent)
 	}
 	reopened.Navigate(RouteSubscriptions)
-	reTT := ui.NewTester(reopened.View, 1280, 860)
+	reTT := newTestTester(reopened.View, 1280, 860)
 	settle(reTT, 2)
 	if !reTT.HasText("按最近更新") {
 		t.Fatal("reopened App did not display persisted sort mode 按最近更新")
@@ -227,7 +229,7 @@ func TestSubscriptionGridTimestampsAndSortPersistence(t *testing.T) {
 
 	// Verify zero horizontal overflow across 1280 / 1000 / 720 widths.
 	for _, w := range []int{1280, 1000, 720} {
-		wTT := ui.NewTester(app.View, w, 860)
+		wTT := newTestTester(app.View, w, 860)
 		settle(wTT, 2)
 		bar, okBar := wTT.Find("订阅搜索与排序栏")
 		sel, okSel := wTT.Find("订阅排序方式")
@@ -277,6 +279,7 @@ func TestSubscriptionGridTimestampsAndSortPersistence(t *testing.T) {
 //  3. Burst EventLibraryChanged while viewing the subscriptions grid refreshes LibraryStatistics
 //     in a single-flight background goroutine without blocking the UI main thread (LESSONS.md #171).
 func TestSubscriptionGrid500VirtualScrollAndAsyncStatsRefresh(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -337,7 +340,7 @@ func TestSubscriptionGrid500VirtualScrollAndAsyncStatsRefresh(t *testing.T) {
 
 	for _, w := range []int{1280, 1000, 720} {
 		app.SubListState.ScrollTo(0, ui.Start)
-		tt := ui.NewTester(app.View, w, 860)
+		tt := newTestTester(app.View, w, 860)
 		settle(tt, 2)
 		first, last := app.SubListState.Visible()
 		if first != 0 || last < 0 || last-first+1 >= 20 {

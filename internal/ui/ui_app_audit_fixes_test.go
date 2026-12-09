@@ -208,6 +208,7 @@ func writeTinyPNG(t *testing.T, path string) {
 }
 
 func TestRemoteConnectClearsSecretsImmediatelyAndOnNavigate(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -238,7 +239,7 @@ func TestRemoteConnectClearsSecretsImmediatelyAndOnNavigate(t *testing.T) {
 	// Unsent secrets are cleared when switching Settings category or leaving /settings.
 	app.Remote.CodeInput = "unsent-code"
 	app.Remote.TokenInput = "unsent-token"
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if err := tt.Click("设置分类：账号"); err != nil {
 		t.Fatalf("click account category: %v", err)
@@ -257,6 +258,7 @@ func TestRemoteConnectClearsSecretsImmediatelyAndOnNavigate(t *testing.T) {
 }
 
 func TestRemoteRefreshNoSpinWhilePendingAndRespectsInterval(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -274,7 +276,7 @@ func TestRemoteRefreshNoSpinWhilePendingAndRespectsInterval(t *testing.T) {
 	app.Navigate(RouteSettings)
 	app.SettingsCategory = "remote"
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	// While remote-status is in-flight, multiple frames must not re-fire status calls.
 	for range 5 {
 		tt.Frame()
@@ -293,7 +295,7 @@ func TestRemoteRefreshNoSpinWhilePendingAndRespectsInterval(t *testing.T) {
 	app.dispatch = nil
 	stub.statusGate = nil
 	app.Remote.FetchedAt = time.Time{}
-	tt2 := ui.NewTester(app.View, 1280, 860)
+	tt2 := newTestTester(app.View, 1280, 860)
 	tt2.Frame()
 	before := stub.statusCalls.Load()
 	tt2.Advance(10 * time.Second)
@@ -307,6 +309,7 @@ func TestRemoteRefreshNoSpinWhilePendingAndRespectsInterval(t *testing.T) {
 }
 
 func TestSubmitParseDroppedAfterNavigateAndAuthExpired(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -336,6 +339,7 @@ func TestSubmitParseDroppedAfterNavigateAndAuthExpired(t *testing.T) {
 }
 
 func TestRequestGuardedCleanupClosesDiscardedResourceOnCloseAndStale(t *testing.T) {
+	t.Parallel()
 	// 1. Stale current() triggers onDiscard.
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
@@ -390,6 +394,7 @@ func TestRequestGuardedCleanupClosesDiscardedResourceOnCloseAndStale(t *testing.
 }
 
 func TestAccountAvatarCachingNegativeMissPurgeAndBoundedRead(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -444,6 +449,7 @@ func TestAccountAvatarCachingNegativeMissPurgeAndBoundedRead(t *testing.T) {
 }
 
 func TestSettingsStorageShowsFullLibraryStatsAndRunsAsync(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -452,7 +458,7 @@ func TestSettingsStorageShowsFullLibraryStatsAndRunsAsync(t *testing.T) {
 	app.Navigate(RouteSettings)
 	app.SettingsCategory = "storage"
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if _, ok := tt.Find("缓存位置（已缓存 250 项 · 500 MB）"); !ok {
 		t.Fatal("Settings > Storage did not display full libraryStatistics count and bytes")
@@ -460,6 +466,7 @@ func TestSettingsStorageShowsFullLibraryStatsAndRunsAsync(t *testing.T) {
 }
 
 func TestStaleRemoteStatusAndSubImportPreviewDropped(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -502,6 +509,7 @@ func TestStaleRemoteStatusAndSubImportPreviewDropped(t *testing.T) {
 }
 
 func TestQRLoginCancelledWhenNavigatingAwayFromLogin(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -534,6 +542,7 @@ func TestQRLoginCancelledWhenNavigatingAwayFromLogin(t *testing.T) {
 }
 
 func TestHomeCrossSiteLiveSubscriptionStaysLiveUnderDouyinFilter(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -570,6 +579,8 @@ func TestHomeCrossSiteLiveSubscriptionStaysLiveUnderDouyinFilter(t *testing.T) {
 }
 
 func TestNetworkProxyCanBeClearedToEmptyAndIMEGuard(t *testing.T) {
+	// Kept serial: mutates process-global site.ProxyMode via UpdateSettings.
+	t.Cleanup(func() { _ = site.SetProxy(site.ProxySystem, "") })
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -584,7 +595,7 @@ func TestNetworkProxyCanBeClearedToEmptyAndIMEGuard(t *testing.T) {
 	app.Navigate(RouteSettings)
 	app.SettingsCategory = "network"
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if app.ProxyDraftURL != "http://127.0.0.1:7890" {
 		t.Fatalf("expected initial ProxyDraftURL to load saved URL, got %q", app.ProxyDraftURL)
@@ -600,6 +611,7 @@ func TestNetworkProxyCanBeClearedToEmptyAndIMEGuard(t *testing.T) {
 }
 
 func TestAuthExpiredClosesAllModalsAndOverlays(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -637,9 +649,10 @@ func TestAuthExpiredClosesAllModalsAndOverlays(t *testing.T) {
 }
 
 func TestDrawStatusDotPausedVariantsRenderYellowPausedLabel(t *testing.T) {
+	t.Parallel()
 	for _, st := range []string{"paused", "paused_user", "paused_auth", "paused_network", "paused_space", "paused_412"} {
 		status := st
-		tt := ui.NewTester(func(c *ui.Context) {
+		tt := newTestTester(func(c *ui.Context) {
 			DrawStatusDot(c, status, "")
 		}, 120, 40)
 		tt.Frame()
@@ -653,6 +666,7 @@ func TestDrawStatusDotPausedVariantsRenderYellowPausedLabel(t *testing.T) {
 }
 
 func TestRefreshDataLoadsTransferJobs(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -672,6 +686,7 @@ func TestRefreshDataLoadsTransferJobs(t *testing.T) {
 }
 
 func TestSettingsDependentControlsDisabledAndUpdateButtonBusy(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -682,7 +697,7 @@ func TestSettingsDependentControlsDisabledAndUpdateButtonBusy(t *testing.T) {
 	app.DraftSettings.AISubtitles = false
 	app.Navigate(RouteSettings)
 	app.SettingsCategory = "download"
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	_ = tt.Click("开关AI字幕")
 	tt.Frame()
@@ -722,6 +737,7 @@ func TestSettingsDependentControlsDisabledAndUpdateButtonBusy(t *testing.T) {
 }
 
 func TestCheckAccountNowClearsCheckingAccountOnFailure(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -745,6 +761,7 @@ func TestCheckAccountNowClearsCheckingAccountOnFailure(t *testing.T) {
 }
 
 func TestImportConflictRowExplicitSkipOverridesAllConflicts(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -771,7 +788,7 @@ func TestImportConflictRowExplicitSkipOverridesAllConflicts(t *testing.T) {
 	}
 	app.CurrentRoute = RouteLibrary
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if err := tt.Click("冲突处理：bilibili:video:BV1conf"); err != nil {
 		t.Fatalf("open conflict select: %v", err)
@@ -793,6 +810,7 @@ func TestImportConflictRowExplicitSkipOverridesAllConflicts(t *testing.T) {
 }
 
 func TestImageViewerSwitchPageResetsZoomAndPanAndNoZeroFallback(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -816,7 +834,7 @@ func TestImageViewerSwitchPageResetsZoomAndPanAndNoZeroFallback(t *testing.T) {
 		Fit:     false,
 	}
 
-	tt := ui.NewTester(app.View, 1000, 720)
+	tt := newTestTester(app.View, 1000, 720)
 	tt.Frame()
 	if err := tt.Click("看图下一张"); err != nil {
 		t.Fatalf("click next image: %v", err)
@@ -832,6 +850,7 @@ func TestImageViewerSwitchPageResetsZoomAndPanAndNoZeroFallback(t *testing.T) {
 }
 
 func TestNavigateClearsCurrentLibraryDetailOnNonDetailRoute(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -845,6 +864,7 @@ func TestNavigateClearsCurrentLibraryDetailOnNonDetailRoute(t *testing.T) {
 }
 
 func TestOwnerOfAccountInMemoryMatchesSubscriptions(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	app.Subscriptions = []subscription.Subscription{
@@ -880,6 +900,7 @@ func TestOwnerOfAccountInMemoryMatchesSubscriptions(t *testing.T) {
 }
 
 func TestQRButtonsDisableWhilePendingKeyMatches(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -896,7 +917,7 @@ func TestQRButtonsDisableWhilePendingKeyMatches(t *testing.T) {
 	app.Navigate(RouteLogin)
 	app.LoginSite = "bilibili"
 	app.LoginTab = "qr"
-	tt := ui.NewTester(app.View, 1000, 800)
+	tt := newTestTester(app.View, 1000, 800)
 	tt.Frame()
 
 	// Start QR login -> "获取登录二维码" must be disabled while qr-start-<rev> is pending.
@@ -926,6 +947,7 @@ func TestQRButtonsDisableWhilePendingKeyMatches(t *testing.T) {
 }
 
 func TestAccountAvatarAndHistoryThumbDecodeOffUIThread(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -946,7 +968,7 @@ func TestAccountAvatarAndHistoryThumbDecodeOffUIThread(t *testing.T) {
 	app.dispatch = func(fn func()) { posted <- fn }
 
 	// 1. Account avatar decodes off-thread when dispatch is bound, without triggering remote FetchImage.
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newTestTester(func(c *ui.Context) {
 		app.renderAccountAvatar(c, "bilibili", "UP", "8001", 8001, 40, false, "测试头像", nil, "https://example.invalid/face.png")
 	}, 200, 200)
 	tt.Frame()
@@ -969,6 +991,7 @@ func TestAccountAvatarAndHistoryThumbDecodeOffUIThread(t *testing.T) {
 }
 
 func TestDecodeImageBytesToBitmapBoundsTallLongImagesAndHighMegapixelOriginals(t *testing.T) {
+	t.Parallel()
 	encodeSyntheticPNG := func(w, h int) []byte {
 		img := image.NewPaletted(image.Rect(0, 0, w, h), color.Palette{
 			color.RGBA{R: 245, G: 247, B: 250, A: 255},

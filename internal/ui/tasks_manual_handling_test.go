@@ -202,6 +202,7 @@ func (s *manualTaskBackendStub) removeLocked(taskID string) {
 }
 
 func TestTasksAttentionHeaderBatchCountsAndKeepLocalAllDegraded(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -251,7 +252,7 @@ func TestTasksAttentionHeaderBatchCountsAndKeepLocalAllDegraded(t *testing.T) {
 	app.Navigate(RouteTasks)
 	app.TasksSection = TasksSectionAttention
 
-	tt := ui.NewTester(app.View, 1280, 960)
+	tt := newTestTester(app.View, 1280, 960)
 	tt.Frame()
 
 	// Total attention download tasks = 5, but batch retryable excludes both degraded and conflict -> M = 2.
@@ -309,6 +310,7 @@ func TestTasksAttentionHeaderBatchCountsAndKeepLocalAllDegraded(t *testing.T) {
 }
 
 func TestTasksManualCardActionsDetailsAndMenus(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -460,7 +462,7 @@ func TestTasksManualCardActionsDetailsAndMenus(t *testing.T) {
 	app.Navigate(RouteTasks)
 	app.TasksSection = TasksSectionAttention
 
-	tt := ui.NewTester(app.View, 1280, 1400)
+	tt := newTestTester(app.View, 1280, 1400)
 	tt.Frame()
 
 	// 1. Clicking thumbnail or title on degraded local task opens offline /library/item, Back returns to Tasks › 待处理.
@@ -635,6 +637,7 @@ func TestTasksManualCardActionsDetailsAndMenus(t *testing.T) {
 }
 
 func TestOfflineDetailQuietIgnoredMissingAndSkipAutoRecheckNotice(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -761,7 +764,7 @@ func TestOfflineDetailQuietIgnoredMissingAndSkipAutoRecheckNotice(t *testing.T) 
 
 	// 1. Weibo offline /library/item shows quiet muted strip, resume button, and expands IgnoredMissing list.
 	app.OpenLibraryItemDetail(wbSaved)
-	tt := ui.NewTester(app.View, 1280, 900)
+	tt := newTestTester(app.View, 1280, 900)
 	tt.Frame()
 	if _, ok := tt.Find("离线缓存忽略与自动补全提示"); !ok {
 		t.Fatal("expected quiet offline cache decision strip on Weibo /library/item")
@@ -891,7 +894,7 @@ func TestOfflineDetailQuietIgnoredMissingAndSkipAutoRecheckNotice(t *testing.T) 
 	app.backend = stub
 	for _, it := range extraItems {
 		app.OpenLibraryItemDetail(it)
-		ttNarrow := ui.NewTester(app.View, 720, 900)
+		ttNarrow := newTestTester(app.View, 720, 900)
 		ttNarrow.Frame()
 		r, ok := ttNarrow.Find("离线缓存忽略与自动补全提示")
 		if !ok {
@@ -904,6 +907,7 @@ func TestOfflineDetailQuietIgnoredMissingAndSkipAutoRecheckNotice(t *testing.T) 
 }
 
 func TestTasksCachedNonDegradedFailedCardActionsAndParseLink(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -943,7 +947,7 @@ func TestTasksCachedNonDegradedFailedCardActionsAndParseLink(t *testing.T) {
 	app.Navigate(RouteTasks)
 	app.TasksSection = TasksSectionAttention
 
-	tt := ui.NewTester(app.View, 1280, 900)
+	tt := newTestTester(app.View, 1280, 900)
 	tt.Frame()
 
 	// Primary 重试 + secondary 保留本地缓存 (when local item exists on non-degraded failed task).
@@ -976,6 +980,7 @@ func TestTasksCachedNonDegradedFailedCardActionsAndParseLink(t *testing.T) {
 }
 
 func TestTasksManualHandlingZeroOverflowAt720_1000_1280(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -1072,9 +1077,9 @@ func TestTasksManualHandlingZeroOverflowAt720_1000_1280(t *testing.T) {
 		"任务更多：tk_ov_fail",
 	}
 
+	tt := newTestTester(app.View, 720, 1400)
 	for _, w := range []int{720, 1000, 1280} {
-		tt := ui.NewTester(app.View, w, 1400)
-		tt.Frame()
+		tt.SetSize(w, 1400)
 		for _, lbl := range checkLabels {
 			r, ok := tt.Find(lbl)
 			if !ok {
@@ -1103,6 +1108,7 @@ func TestTasksManualHandlingZeroOverflowAt720_1000_1280(t *testing.T) {
 }
 
 func TestTasksDegradedBannerPrefixTrimAndExpandedQualityDiffDetails(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -1143,7 +1149,7 @@ func TestTasksDegradedBannerPrefixTrimAndExpandedQualityDiffDetails(t *testing.T
 	app.Navigate(RouteTasks)
 	app.TasksSection = TasksSectionAttention
 
-	tt := ui.NewTester(app.View, 1000, 900)
+	tt := newTestTester(app.View, 1000, 900)
 	tt.Frame()
 
 	// Compact card banner trims boilerplate sentinel prefix and shows concrete diff summary directly.
@@ -1177,9 +1183,8 @@ func TestTasksDegradedBannerPrefixTrimAndExpandedQualityDiffDetails(t *testing.T
 
 	// Zero horizontal overflow at 720 / 1000 / 1280 widths while expanded.
 	for _, w := range []int{720, 1000, 1280} {
-		wTT := ui.NewTester(app.View, w, 1000)
-		wTT.Frame()
-		r, ok := wTT.Find("任务原因详情：tk_deg_diff")
+		tt.SetSize(w, 1000)
+		r, ok := tt.Find("任务原因详情：tk_deg_diff")
 		if !ok {
 			t.Fatalf("width=%d missing 任务原因详情：tk_deg_diff", w)
 		}
@@ -1190,6 +1195,7 @@ func TestTasksDegradedBannerPrefixTrimAndExpandedQualityDiffDetails(t *testing.T
 }
 
 func TestTasksDegradedFullParamsAndLegacyFallbackDisplay(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -1309,9 +1315,9 @@ func TestTasksDegradedFullParamsAndLegacyFallbackDisplay(t *testing.T) {
 
 	// 0. Expand Gen 4 field-by-field diff task: renders all 5 semantic badge rows, NO legacy hint, zero overflow at 720/1000/1280.
 	app.ExpandedTaskID = "tk_gen4_diff"
+	wTT := newTestTester(app.View, 720, 1400)
 	for _, w := range []int{720, 1000, 1280} {
-		wTT := ui.NewTester(app.View, w, 1400)
-		wTT.Frame()
+		wTT.SetSize(w, 1400)
 		for _, want := range []string{
 			"降级保护原因详情",
 			"更低", "分辨率：本地 3840×2160 → 源站 1920×1080",
@@ -1336,8 +1342,7 @@ func TestTasksDegradedFullParamsAndLegacyFallbackDisplay(t *testing.T) {
 	// 1. Expand Gen 3 full-params task: backward-compat 本地参数 / 源站参数 lines, NO legacy hint, zero overflow at 720/1000/1280.
 	app.ExpandedTaskID = "tk_full_params"
 	for _, w := range []int{720, 1000, 1280} {
-		wTT := ui.NewTester(app.View, w, 1400)
-		wTT.Frame()
+		wTT.SetSize(w, 1400)
 		for _, want := range []string{
 			"降级保护原因详情",
 			"本地参数：原画 · 2160×3840 · HEVC/H.265 · 60fps · HDR · 24 Mbps · 30 MB",
@@ -1359,8 +1364,7 @@ func TestTasksDegradedFullParamsAndLegacyFallbackDisplay(t *testing.T) {
 	// 2. Expand legacy bare degraded task: collapsed banner suffix, top-placed amber notice strictly ABOVE muted local snapshot, inline 重新检查 triggers RetryTask, card button budget preserved, zero overflow at 720/1000/1280.
 	app.ExpandedTaskID = "tk_legacy_bare"
 	for _, w := range []int{720, 1000, 1280} {
-		wTT := ui.NewTester(app.View, w, 1600)
-		wTT.Frame()
+		wTT.SetSize(w, 1600)
 		for _, want := range []string{
 			"原因 [degraded]：源站流清晰度低于本地已缓存版本，已保留本地原文件（旧版记录未保存源站参数，展开可重新检查）",
 			"降级保护原因详情",
@@ -1404,7 +1408,7 @@ func TestTasksDegradedFullParamsAndLegacyFallbackDisplay(t *testing.T) {
 	}
 
 	// Clicking inline 重新检查 inside legacy amber notice calls RetryTask(task.TaskID).
-	clickTT := ui.NewTester(app.View, 1000, 1600)
+	clickTT := newTestTester(app.View, 1000, 1600)
 	clickTT.Frame()
 	if err := clickTT.Click("旧版降级重新检查：tk_legacy_bare"); err != nil {
 		t.Fatalf("click inline 重新检查: %v", err)
@@ -1430,7 +1434,7 @@ func TestTasksDegradedFullParamsAndLegacyFallbackDisplay(t *testing.T) {
 			Status: "failed", ErrorKind: "degraded", ErrorMessage: nonQual.msg, LastError: nonQual.msg,
 		}}
 		app.ExpandedTaskID = nonQual.id
-		pTT := ui.NewTester(app.View, 1000, 1200)
+		pTT := newTestTester(app.View, 1000, 1200)
 		pTT.Frame()
 		if _, hasLegacy := pTT.Find("旧版降级记录提示：" + nonQual.id); hasLegacy {
 			t.Fatalf("non-quality degraded task %s (%q) must NOT show legacy quality hint", nonQual.id, nonQual.msg)
@@ -1442,6 +1446,7 @@ func TestTasksDegradedFullParamsAndLegacyFallbackDisplay(t *testing.T) {
 }
 
 func TestTasksHideKeepLocalForZeroMP4PartialVideoAndShowForVerifiedMP4(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -1529,9 +1534,9 @@ func TestTasksHideKeepLocalForZeroMP4PartialVideoAndShowForVerifiedMP4(t *testin
 	app.Navigate(RouteTasks)
 	app.TasksSection = TasksSectionAttention
 
+	tt := newTestTester(app.View, 1280, 1200)
 	for _, w := range []int{1280, 1000, 720} {
-		tt := ui.NewTester(app.View, w, 1200)
-		tt.Frame()
+		tt.SetSize(w, 1200)
 
 		// Zero-MP4 failed video: MUST hide 保留本地缓存 and show 重试 + 移除.
 		if _, ok := tt.Find("保留本地缓存：tk-zero-mp4-fail"); ok {
@@ -1559,8 +1564,7 @@ func TestTasksHideKeepLocalForZeroMP4PartialVideoAndShowForVerifiedMP4(t *testin
 	}
 
 	// Open ⋯ on zero-MP4 failed video: must expose 不再自动缓存并移除 and 删除本地缓存.
-	tt := ui.NewTester(app.View, 1280, 1200)
-	tt.Frame()
+	tt.SetSize(1280, 1200)
 	if err := tt.Click("任务更多：tk-zero-mp4-fail"); err != nil {
 		t.Fatalf("open more menu on zero-MP4 task: %v", err)
 	}

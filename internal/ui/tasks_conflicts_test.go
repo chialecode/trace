@@ -290,6 +290,7 @@ func sampleConflictFixtures(itemKey string) []service.CacheConflictDTO {
 }
 
 func TestTasksConflictsRailBadgeExclusionAndResponsiveNav(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -311,8 +312,7 @@ func TestTasksConflictsRailBadgeExclusionAndResponsiveNav(t *testing.T) {
 	app.OpenTasksConflicts()
 
 	// 1. With 0 running/queued download tasks and 3 conflicts, rail 任务 button MUST NOT draw a badge pill.
-	UseAccent("blue")
-	ttWide := ui.NewTester(app.View, 1280, 860)
+	ttWide := newTestTester(app.View, 1280, 860)
 	ttWide.Frame()
 	if app.activeWorkCount() != 0 {
 		t.Fatalf("activeWorkCount = %d, want 0", app.activeWorkCount())
@@ -356,13 +356,13 @@ func TestTasksConflictsRailBadgeExclusionAndResponsiveNav(t *testing.T) {
 	}
 
 	// 2. Check 1000px medium layout and 720px narrow layout for zero horizontal overflow.
-	ttMed := ui.NewTester(app.View, 1000, 860)
+	ttMed := newTestTester(app.View, 1000, 860)
 	ttMed.Frame()
 	if r, ok := ttMed.Find("任务侧栏：待处理"); !ok || r.X < -0.5 || r.X+r.W > 1000.5 {
 		t.Fatalf("1000px sidebar item missing or overflowed: ok=%v rect=%+v", ok, r)
 	}
 
-	ttNarrow := ui.NewTester(app.View, 720, 860)
+	ttNarrow := newTestTester(app.View, 720, 860)
 	ttNarrow.Frame()
 	if _, ok := ttNarrow.Find("上下文侧栏"); ok {
 		t.Fatal("context panel must collapse below 1000px")
@@ -410,6 +410,7 @@ func TestTasksConflictsRailBadgeExclusionAndResponsiveNav(t *testing.T) {
 }
 
 func TestTasksConflictsBatchDefaultAndDestructiveConfirm(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -425,7 +426,7 @@ func TestTasksConflictsBatchDefaultAndDestructiveConfirm(t *testing.T) {
 	app.backend = stub
 	app.OpenTasksConflicts()
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	// Default batch choice MUST be archive-first keep_both ("保留两版（推荐）").
@@ -508,6 +509,7 @@ func TestTasksConflictsBatchDefaultAndDestructiveConfirm(t *testing.T) {
 }
 
 func TestTasksConflictsPerCardActionsAsyncResolvingAndOfflineLocalDetail(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -540,7 +542,7 @@ func TestTasksConflictsPerCardActionsAsyncResolvingAndOfflineLocalDetail(t *test
 	}
 
 	app.OpenTasksConflicts()
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	drainPosted()
 	tt.Frame()
@@ -709,7 +711,7 @@ func isAccentFilledButton(img image.Image, r ui.Rect) bool {
 }
 
 func TestTasksConflictsMaxOneAccentButtonPerRegion(t *testing.T) {
-	UseAccent("blue")
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -730,7 +732,7 @@ func TestTasksConflictsMaxOneAccentButtonPerRegion(t *testing.T) {
 	app.ConflictBatchConfirmOpen = true
 	app.ConflictReplaceConfirmID = "c_wb"
 
-	tt := ui.NewTester(app.View, 1280, 960)
+	tt := newTestTester(app.View, 1280, 960)
 	tt.Frame()
 	img := tt.Image()
 

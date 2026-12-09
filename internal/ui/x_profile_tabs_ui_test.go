@@ -11,6 +11,7 @@ import (
 )
 
 func TestXUserPageFourTabsLazyLoadPreserveStateAndMenuActions(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -82,7 +83,7 @@ func TestXUserPageFourTabsLazyLoadPreserveStateAndMenuActions(t *testing.T) {
 	}
 
 	app.OpenXUser(uid, "合成多标签X博主")
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	tt.Frame()
 
@@ -218,6 +219,7 @@ func TestXUserPageFourTabsLazyLoadPreserveStateAndMenuActions(t *testing.T) {
 }
 
 func TestXUserPageFourTabsNoHorizontalOverflowAt720_1000_1280(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -254,14 +256,14 @@ func TestXUserPageFourTabsNoHorizontalOverflowAt720_1000_1280(t *testing.T) {
 		"X主页更多",
 	}
 
+	tt := newTestTester(app.View, widths[0], 860)
 	for _, tab := range tabs {
 		for _, w := range widths {
 			t.Run(fmt.Sprintf("%s_%dpx", tab, w), func(t *testing.T) {
 				app.XUserTab = tab
 				app.XUserTabs = nil
 				app.XUserListState = &ui.ListState{}
-				tt := ui.NewTester(app.View, w, 860)
-				tt.Frame()
+				tt.SetSize(w, 860)
 
 				leftRect, okL := tt.Find("左栏导航")
 				centerRect, okC := tt.Find("中栏内容")

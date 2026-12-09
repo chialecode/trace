@@ -2,9 +2,11 @@ package ui
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"math"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +40,83 @@ func seedMixedFeed(t *testing.T, app *App, bili, dy int) {
 		if _, err := lib.SaveItem(filepath.Join(lib.CacheDir(), "douyin", id), library.ItemMetadata{Site: "douyin", Kind: "dynamic", ID: id, RawID: id, Title: "synthetic douyin post " + id, Text: "cached douyin post", PubTs: int64(1001 + 2*i), Author: library.ItemAuthor{Site: "douyin", UID: "MS4wLjABAAAA_synth_dy_1", Name: "dy author"}}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	app.CompleteLogin()
+}
+
+// seedMixedFeedBulk batch-inserts bili Bilibili dynamic posts into library.db
+// in a single SQLite transaction (mirroring internal/library/batch_storage_test.go)
+// so 5,000-row UI performance tests seed identical rows without 5,000 per-row
+// item.json fsyncs and SQLite commits.
+func seedMixedFeedBulk(t *testing.T, app *App, bili int) {
+	t.Helper()
+	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
+		t.Fatal(err)
+	}
+	b := app.backend.(*service.Backend)
+	lib := b.LibraryStore()
+	dbPath := filepath.Join(b.Locations().DataDir, "library.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open library.db: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("PRAGMA busy_timeout = 5000;"); err != nil {
+		t.Fatalf("busy_timeout: %v", err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatalf("begin tx: %v", err)
+	}
+	defer tx.Rollback()
+
+	libStmt, err := tx.Prepare(`
+		INSERT INTO library_items (
+			item_key, site, kind, raw_id, mid, author_uid, author_name, author_face,
+			title, summary, cover_path, canonical_url, pub_ts, cached_at,
+			status, item_dir, total_bytes, upgrade_available, upgrade_hint, json_data
+		) VALUES (?, 'bilibili', 'dynamic', ?, ?, ?, ?, '', ?, 'cached post for the reading position', '', '', ?, '2026-11-26T00:00:00Z', 'complete', ?, 0, 0, '', ?)
+	`)
+	if err != nil {
+		t.Fatalf("prepare library_items: %v", err)
+	}
+	defer libStmt.Close()
+
+	feedStmt, err := tx.Prepare(`
+		INSERT INTO feed_items (
+			feed_key, site, kind, raw_id, mid, author_uid, author_name, author_face,
+			title, summary, cover_url, canonical_url, pub_ts, discovered_at,
+			cached, cache_status, item_key
+		) VALUES (?, 'bilibili', 'dynamic', ?, ?, ?, ?, '', ?, 'cached post for the reading position', '', '', ?, '2026-11-26T00:00:00Z', 1, 'complete', ?)
+	`)
+	if err != nil {
+		t.Fatalf("prepare feed_items: %v", err)
+	}
+	defer feedStmt.Close()
+
+	cacheDir := lib.CacheDir()
+	for i := 0; i < bili; i++ {
+		id := strconv.Itoa(100000 + i)
+		key := "bilibili:dynamic:" + id
+		mid := int64(1001 + i%3)
+		uid := strconv.FormatInt(mid, 10)
+		authorName := "bili author " + uid
+		title := "synthetic bili post " + id
+		pubTs := int64(1000 + 2*i)
+		itemDir := filepath.Join(cacheDir, "dynamic", id)
+		jsonData := fmt.Sprintf(
+			`{"version":1,"itemKey":%q,"id":%q,"rawId":%q,"site":"bilibili","kind":"dynamic","status":"complete","title":%q,"text":"cached post for the reading position","pubTs":%d,"cachedAt":"2026-11-26T00:00:00Z","itemDir":%s,"author":{"site":"bilibili","uid":%q,"mid":%d,"name":%q}}`,
+			key, id, id, title, pubTs, strconv.Quote(itemDir), uid, mid, authorName,
+		)
+		if _, err := libStmt.Exec(key, id, mid, uid, authorName, title, pubTs, itemDir, jsonData); err != nil {
+			t.Fatalf("insert library_items %d: %v", i, err)
+		}
+		if _, err := feedStmt.Exec(key, id, mid, uid, authorName, title, pubTs, key); err != nil {
+			t.Fatalf("insert feed_items %d: %v", i, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit 5k seed tx: %v", err)
 	}
 	app.CompleteLogin()
 }
@@ -97,11 +176,12 @@ func scrollHomeTo(app *App, tt *ui.Tester, index int, extra float32) {
 // in view, a deleted post gives way to the nearest older one, and a
 // subscription's feed keeps no position.
 func TestHomeRestoresReadingPositionPerSiteFilter(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedMixedFeed(t, app, 90, 30)
 	app.Navigate(RouteHome)
-	tt := ui.NewTester(app.View, 1000, 860)
+	tt := newTestTester(app.View, 1000, 860)
 	settle(tt, 2)
 
 	scrollHomeTo(app, tt, 40, 37)
@@ -157,7 +237,7 @@ func TestHomeRestoresReadingPositionPerSiteFilter(t *testing.T) {
 	restart := func() (*App, *ui.Tester) {
 		next := NewApp(app.backend, player.NewNullAudioSink())
 		next.Navigate(RouteHome)
-		view := ui.NewTester(next.View, 1000, 860)
+		view := newTestTester(next.View, 1000, 860)
 		settle(view, 4)
 		return next, view
 	}
@@ -227,14 +307,16 @@ func abs(v int) int {
 // NFR-PERF-001 (DEC-053 ①): with 5000 cached posts, a new session is back
 // at the position within a second.
 func TestHomeRestoresPositionQuicklyWith5000Posts(t *testing.T) {
+	// Kept serial so parallel UI rasterization does not contend with the strict
+	// 1s NFR-PERF-001 wall-clock budget.
 	if testing.Short() {
 		t.Skip("bulk fixture")
 	}
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
-	seedMixedFeed(t, app, 5000, 0)
+	seedMixedFeedBulk(t, app, 5000)
 	app.Navigate(RouteHome)
-	tt := ui.NewTester(app.View, 1000, 860)
+	tt := newTestTester(app.View, 1000, 860)
 	settle(tt, 2)
 	// A position deep in the timeline, as after a long read.
 	page, err := app.backend.FeedPage(library.FeedPageRequest{Order: "newest", CachedOnly: true, Limit: 1, Cursor: &library.FeedCursor{PubTs: 1000 + 2*1200}, Direction: "older"})
@@ -253,7 +335,7 @@ func TestHomeRestoresPositionQuicklyWith5000Posts(t *testing.T) {
 	next := NewApp(app.backend, player.NewNullAudioSink())
 	defer next.Close()
 	next.Navigate(RouteHome)
-	view := ui.NewTester(next.View, 1000, 860)
+	view := newTestTester(next.View, 1000, 860)
 	settle(view, 4)
 	elapsed := time.Since(start)
 	if got := homeTop(t, next, view); got.key != target.FeedKey || abs(got.off-15) > 1 {
@@ -330,11 +412,12 @@ func homeRowNames(app *App) string {
 // moves it among the read, and content cached during a stay adds a dot without
 // moving rows.
 func TestHomePanelSubscriptionsUnreadOrderAndDots(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	subs := homeSubsFixture(t, app)
 	app.Navigate(RouteHome)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	settle(tt, 2)
 	if got := homeRowNames(app); got != "未读乙,未读丙,未读甲,已读丁,已读戊" {
 		t.Fatalf("order = %s", got)
@@ -394,6 +477,7 @@ func TestHomePanelSubscriptionsUnreadOrderAndDots(t *testing.T) {
 // First use shows no dots; with only the anchor, newer subscriptions are
 // unread; the Douyin filter lists and sorts by Douyin content only.
 func TestHomePanelFirstUseAnchorAndSiteFilter(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	homeSubsFixture(t, app)
@@ -409,7 +493,7 @@ func TestHomePanelFirstUseAnchorAndSiteFilter(t *testing.T) {
 	fresh := NewApp(app.backend, player.NewNullAudioSink())
 	defer fresh.Close()
 	fresh.Navigate(RouteHome)
-	tt := ui.NewTester(fresh.View, 1280, 860)
+	tt := newTestTester(fresh.View, 1280, 860)
 	settle(tt, 1)
 	// The view itself records the anchor; the session keeps the startup one.
 	for _, r := range fresh.homeSubscriptionRows() {
@@ -436,6 +520,7 @@ func TestHomePanelFirstUseAnchorAndSiteFilter(t *testing.T) {
 // titles or status text; going live during a stay moves nothing; the narrow
 // window shows the avatar strip with "全部动态" first.
 func TestHomePanelLiveFirstNoTitlesAndNarrowStrip(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	subs := homeSubsFixture(t, app)
@@ -444,7 +529,7 @@ func TestHomePanelLiveFirstNoTitlesAndNarrowStrip(t *testing.T) {
 		{UID: 9999, Uname: "没订阅的直播", RoomID: 6160, LiveStatus: 1, Title: "别人的直播"},
 	}
 	app.Navigate(RouteHome)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	settle(tt, 2)
 	if got := homeRowNames(app); got != "无内容,未读乙,未读丙,未读甲,已读丁,已读戊" {
 		t.Fatalf("order = %s", got)
@@ -473,7 +558,7 @@ func TestHomePanelLiveFirstNoTitlesAndNarrowStrip(t *testing.T) {
 		t.Fatal("the live ring did not follow")
 	}
 
-	narrow := ui.NewTester(app.View, 720, 860)
+	narrow := newTestTester(app.View, 720, 860)
 	settle(narrow, 2)
 	strip, ok := narrow.Find("主页订阅头像条")
 	if !ok {
@@ -492,6 +577,7 @@ func TestHomePanelLiveFirstNoTitlesAndNarrowStrip(t *testing.T) {
 // A thousand subscriptions are virtualized and the panel does not read the
 // library while drawing.
 func TestHomePanelThousandSubscriptionsVirtualized(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 3)
@@ -506,7 +592,7 @@ func TestHomePanelThousandSubscriptionsVirtualized(t *testing.T) {
 	app.Subscriptions = subs
 	app.libraryStatistics.Authors = authors
 	app.enterHomeSubscriptions()
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	settle(tt, 3)
 	counter := &statsCountingBackend{BackendAPI: app.backend}
 	app.backend = counter

@@ -383,35 +383,43 @@ func (a *App) renderFloatingNotifications(c *ui.Context, w, h float32) {
 		peekCount := min(behind, 2)
 		topOffset := float32(peekCount) * notificationPeekStepY
 
-		ui.Box(c).
+		ui.Column(c).
 			Key("trace.notification-stack").
 			Label("悬浮通知区").
 			Width(bubbleW).
-			Padding(topOffset, 0, 0, 0).
 			PassThrough().
 			Children(func() {
-				// Draw back-most stacked rims with negative ZIndex so the topmost card
-				// (ZIndex 1) always paints strictly above them and covers their lower half.
-				for level := peekCount; level >= 1; level-- {
-					layer := under[len(under)-level]
-					insetX := float32(level) * notificationPeekStepInsetX
-					topY := float32(peekCount-level) * notificationPeekStepY
+				// Paint stacked peek rims inside an earlier in-flow child (height topOffset,
+				// unclipped) so MyGo paints all peek boxes strictly behind the topmost card
+				// without using ZIndex (which mutates package-global paint hooks in MyGo v0.10.0).
+				if peekCount > 0 {
 					ui.Box(c).
-						Key(fmt.Sprintf("notify-peek-%d", level)).
-						ZIndex(-level).
-						Absolute().
-						Top(topY).
-						Left(insetX).
-						Width(bubbleW-insetX*2).
-						Height(28).
-						Radius(12).
-						Background(layer.bg).
-						Border(1, layer.border).
-						Shadow(0, 4, 12, 0, ui.RGBA(15, 23, 42, 0.08)).
-						PassThrough()
+						Key("trace.notification-peeks").
+						FillWidth().
+						Height(topOffset).
+						PassThrough().
+						Children(func() {
+							for level := peekCount; level >= 1; level-- {
+								layer := under[len(under)-level]
+								insetX := float32(level) * notificationPeekStepInsetX
+								topY := float32(peekCount-level) * notificationPeekStepY
+								ui.Box(c).
+									Key(fmt.Sprintf("notify-peek-%d", level)).
+									Absolute().
+									Top(topY).
+									Left(insetX).
+									Width(bubbleW-insetX*2).
+									Height(28).
+									Radius(12).
+									Background(layer.bg).
+									Border(1, layer.border).
+									Shadow(0, 4, 12, 0, ui.RGBA(15, 23, 42, 0.08)).
+									PassThrough()
+							}
+						})
 				}
 
-				ui.Box(c).ZIndex(1).FillWidth().PassThrough().Children(func() {
+				ui.Box(c).FillWidth().PassThrough().Children(func() {
 					if len(toasts) > 0 {
 						topToast := toasts[len(toasts)-1]
 						renderToastNotificationBubble(c, topToast, bubbleW, behind)

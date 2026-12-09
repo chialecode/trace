@@ -33,6 +33,7 @@ func (s *conflictDiffStub) InspectCacheConflictDiff(_ context.Context, _ string)
 }
 
 func TestTasksConflictsDiffModalHighlightsTextAndAlignsMediaSideBySide(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -108,7 +109,7 @@ func TestTasksConflictsDiffModalHighlightsTextAndAlignsMediaSideBySide(t *testin
 	app.BindEventLoop(func(fn func()) { posted <- fn })
 	app.OpenTasksConflicts()
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	drainPosted(posted)
 	tt.Frame()
 
@@ -160,7 +161,7 @@ func TestTasksConflictsDiffModalHighlightsTextAndAlignsMediaSideBySide(t *testin
 	}
 
 	// Verify 720px narrow window renders modal cleanly without horizontal overflow.
-	ttNarrow := ui.NewTester(app.View, 720, 860)
+	ttNarrow := newTestTester(app.View, 720, 860)
 	ttNarrow.Frame()
 	if rect, ok := ttNarrow.Find("内容冲突对比弹窗"); !ok {
 		t.Fatal("expected diff modal to render at 720px width")
@@ -217,6 +218,7 @@ func TestTasksConflictsDiffModalHighlightsTextAndAlignsMediaSideBySide(t *testin
 }
 
 func TestTasksConflictsDiffModalEscapeClosesTopMediaOverlayFirst(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -261,7 +263,7 @@ func TestTasksConflictsDiffModalEscapeClosesTopMediaOverlayFirst(t *testing.T) {
 		},
 	})
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if !app.ConflictDiff.Open {
 		t.Fatal("expected ConflictDiff modal to be open")
@@ -317,6 +319,7 @@ func TestTasksConflictsDiffModalEscapeClosesTopMediaOverlayFirst(t *testing.T) {
 }
 
 func TestTasksConflictsDiffModalRendersClickableLinksAndAsymmetry(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -354,7 +357,7 @@ func TestTasksConflictsDiffModalRendersClickableLinksAndAsymmetry(t *testing.T) 
 		},
 	})
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	for _, want := range []string{"正文超链接（本地）", "正文超链接（源站）", "本地对比超链接：摄影超话", "源站对比超链接：摄影超话", "源站对比超链接：勘误说明"} {
@@ -379,7 +382,7 @@ func TestTasksConflictsDiffModalRendersClickableLinksAndAsymmetry(t *testing.T) 
 	}
 
 	// Narrow 720px window must render link pills without horizontal overflow.
-	ttNarrow := ui.NewTester(app.View, 720, 860)
+	ttNarrow := newTestTester(app.View, 720, 860)
 	ttNarrow.Frame()
 	if rect, ok := ttNarrow.Find("内容冲突对比弹窗"); !ok {
 		t.Fatal("expected diff modal to render at 720px")

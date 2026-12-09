@@ -177,6 +177,7 @@ func (s *weiboRetweetStub) AccountPage(_ context.Context, siteID, kind, _, _ str
 }
 
 func TestMultilineTextLineHeightReadabilityWithoutClipping(t *testing.T) {
+	t.Parallel()
 	if LineHeightBody != 1.6 || LineHeightCompact != 1.45 || LineHeightHeading != 1.35 {
 		t.Fatalf("unexpected line height constants: body=%v compact=%v heading=%v", LineHeightBody, LineHeightCompact, LineHeightHeading)
 	}
@@ -192,7 +193,7 @@ func TestMultilineTextLineHeightReadabilityWithoutClipping(t *testing.T) {
 		Author: service.WeiboAuthorDTO{UID: "500001", ScreenName: "排印测试博主"},
 		Text:   "第一行正文测试内容",
 	}
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	singleRect, ok := tt.Find("微博正文")
 	if !ok {
@@ -225,6 +226,7 @@ func TestMultilineTextLineHeightReadabilityWithoutClipping(t *testing.T) {
 }
 
 func TestWeiboRetweetDetailOnlineOfflineOuterBindingAndOpenOrigin(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboRetweetHarness(t)
 	defer cleanup()
 	app.CompleteLogin()
@@ -281,7 +283,7 @@ func TestWeiboRetweetDetailOnlineOfflineOuterBindingAndOpenOrigin(t *testing.T) 
 	app.OpenWeiboPostFor(fwdMid, fwdPost.CanonicalURL, fwdPost.Text, fwdUID, "转发订阅博主")
 	waitUIIdle(t, app, posted)
 
-	tt := ui.NewTester(app.View, 1280, 1400)
+	tt := newTestTester(app.View, 1280, 1400)
 	tt.Frame()
 
 	for _, lbl := range []string{"缓存当前微博", "转发原微博卡片", "转发原微博正文", "打开原微博", "查看图文页 1", "实况标记 2", "微博视频卡片"} {
@@ -498,6 +500,7 @@ func TestWeiboRetweetDetailOnlineOfflineOuterBindingAndOpenOrigin(t *testing.T) 
 }
 
 func TestHomeAndSubDetailCachedWeiboRetweetOriginAndFastRetweetAvatar(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboRetweetHarness(t)
 	defer cleanup()
 
@@ -639,7 +642,7 @@ func TestHomeAndSubDetailCachedWeiboRetweetOriginAndFastRetweetAvatar(t *testing
 	}
 
 	// Render Home: fast-retweet renders subscriber's local PNG avatar and Origin.Video card.
-	tt := ui.NewTester(app.View, 1280, 1200)
+	tt := newTestTester(app.View, 1280, 1200)
 	settle(tt, 2)
 	avatarRect, ok := tt.Find("作者头像：" + savedFast.ItemKey)
 	if !ok {
@@ -668,6 +671,7 @@ func TestHomeAndSubDetailCachedWeiboRetweetOriginAndFastRetweetAvatar(t *testing
 }
 
 func TestWeiboUserProfileRetweetCardOpenForAndMineFavoritesRetweet(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboRetweetHarness(t)
 	defer cleanup()
 	app.CompleteLogin()
@@ -736,7 +740,7 @@ func TestWeiboUserProfileRetweetCardOpenForAndMineFavoritesRetweet(t *testing.T)
 	app.CurrentWeiboPosts = []service.WeiboPostView{rtPost}
 	app.CurrentRoute = RouteWeiboUser
 	app.WeiboUserListState = &ui.ListState{}
-	tt := ui.NewTester(app.View, 1280, 1200)
+	tt := newTestTester(app.View, 1280, 1200)
 	tt.Frame()
 	if _, ok := tt.Find("原微博未完整提示：wb:" + rtMid); !ok {
 		t.Fatal("expected OriginIncomplete hint on Weibo User Profile retweet card")

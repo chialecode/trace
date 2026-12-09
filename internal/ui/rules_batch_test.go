@@ -95,6 +95,7 @@ func seedFiveSubscriptionsForTagBatch(t *testing.T, app *App) [5]subscription.Su
 // in 1 atomic write while preserving each subscription's other tags, and syncs
 // tag counts + subscription detail immediately (DEC-051 ⑧, DEC-070).
 func TestCapabilityTagBatchManageSubscriptions(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -117,7 +118,7 @@ func TestCapabilityTagBatchManageSubscriptions(t *testing.T) {
 
 	app.SettingsCategory = "rules"
 	app.Navigate(RouteSettings)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	if app.tagUseCount(subscription.TagCacheVideo) != 2 {
@@ -268,6 +269,7 @@ func TestCapabilityTagBatchManageSubscriptions(t *testing.T) {
 // Settings › 缓存标签 and Subscriptions › ⋯ menu, supporting add, remove, and
 // replace (including clearing all tags) in 1 atomic write per operation.
 func TestCapabilityTagMultiBatchAddRemoveReplaceFromSettingsAndSubscriptionsMenu(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -283,7 +285,7 @@ func TestCapabilityTagMultiBatchAddRemoveReplaceFromSettingsAndSubscriptionsMenu
 	// 1. Open from Settings › 缓存标签 ("打开批量设置订阅标签") and batch-add [自动缓存图文, 全部缓存] to 阿尔法 & 贝塔.
 	app.SettingsCategory = "rules"
 	app.Navigate(RouteSettings)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	if err := tt.Click("打开批量设置订阅标签"); err != nil {
@@ -384,6 +386,7 @@ func TestCapabilityTagMultiBatchAddRemoveReplaceFromSettingsAndSubscriptionsMenu
 }
 
 func TestCapabilityTagBatchDialogsErrorRetentionAndDismissShortcuts(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -394,7 +397,7 @@ func TestCapabilityTagBatchDialogsErrorRetentionAndDismissShortcuts(t *testing.T
 
 	app.SettingsCategory = "rules"
 	app.Navigate(RouteSettings)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	if err := tt.Click("管理标签订阅：" + subscription.TagCacheVideo); err != nil {
@@ -449,6 +452,7 @@ func TestCapabilityTagBatchDialogsErrorRetentionAndDismissShortcuts(t *testing.T
 // "批量设置标签…" button, all 7 tag names, subscription counts, and "管理订阅…"
 // actions functional across desktop and narrow widths.
 func TestSettingsCacheTagsOmitsExplanatorySubtitles(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -478,9 +482,9 @@ func TestSettingsCacheTagsOmitsExplanatorySubtitles(t *testing.T) {
 		subscription.TagAutoRecord:     2,
 	}
 
+	tt := newTestTester(app.View, 1280, 860)
 	for _, width := range []int{1280, 720} {
-		tt := ui.NewTester(app.View, width, 860)
-		tt.Frame()
+		tt.SetSize(width, 860)
 
 		for _, phrase := range forbiddenTop {
 			if tt.HasText(phrase) {
@@ -553,6 +557,7 @@ func TestSettingsCacheTagsOmitsExplanatorySubtitles(t *testing.T) {
 // configured tag summary strings, giving subscription names ample width across
 // 1280 / 1000 / 720 widths while keeping note/account search and hover tooltips.
 func TestTagBatchDialogsShowSubscriptionNamesWithoutTagSummaryAcrossWidths(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -650,9 +655,9 @@ func TestTagBatchDialogsShowSubscriptionNamesWithoutTagSummaryAcrossWidths(t *te
 	app.Navigate(RouteSettings)
 
 	subNames := []string{"全标签创作者_长名称验证", "无标签订阅示例"}
+	tt := newTestTester(app.View, 1280, 860)
 	for _, width := range []int{1280, 1000, 720} {
-		tt := ui.NewTester(app.View, width, 860)
-		tt.Frame()
+		tt.SetSize(width, 860)
 
 		// 1. Per-tag dialog ("管理「定时检查」的订阅")
 		if err := tt.Click("管理标签订阅：" + subscription.TagScheduledCheck); err != nil {

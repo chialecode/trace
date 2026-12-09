@@ -87,6 +87,7 @@ func (b *spyOfflineLibraryBackend) OpenDouyinUser(_ context.Context, _ string) (
 // while the context sidebar lists recent parses, opens on row click, deletes entry+thumbs,
 // and requires inline confirmation before clearing all.
 func TestParsePageCenteredInputAndHistorySidebar(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -130,7 +131,7 @@ func TestParsePageCenteredInputAndHistorySidebar(t *testing.T) {
 
 	app.Navigate(RouteParse)
 	for _, w := range []int{1280, 1000, 720} {
-		tt := ui.NewTester(app.View, w, 860)
+		tt := newTestTester(app.View, w, 860)
 		tt.Frame()
 		box, ok := tt.Find("解析大输入框容器")
 		if !ok {
@@ -162,7 +163,7 @@ func TestParsePageCenteredInputAndHistorySidebar(t *testing.T) {
 		}
 	}
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	// Delete single entry via "⋯ -> 删除" and verify its thumbnails are cleaned up.
@@ -218,6 +219,7 @@ func TestParsePageCenteredInputAndHistorySidebar(t *testing.T) {
 // RouteParse, RouteVideo, and RouteUser share the exact same recent-parse sidebar
 // and highlight the currently open entry.
 func TestVideoUserAndParseShareSameHistorySidebarWithActiveHighlight(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -233,7 +235,7 @@ func TestVideoUserAndParseShareSameHistorySidebarWithActiveHighlight(t *testing.
 	})
 	app.HistoryItems = app.backend.ListHistory()
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	for _, route := range []string{RouteParse, RouteVideo, RouteUser} {
 		app.CurrentRoute = route
 		if route == RouteVideo {
@@ -272,6 +274,7 @@ func TestVideoUserAndParseShareSameHistorySidebarWithActiveHighlight(t *testing.
 // Library has no sort toggle, ignores legacy "cached_at" preference without error,
 // and orders items (including live recordings by start time) newest-first by publish time.
 func TestLibraryHasNoSortToggleAndIgnoresLegacyCachedAtSort(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -307,7 +310,7 @@ func TestLibraryHasNoSortToggleAndIgnoresLegacyCachedAtSort(t *testing.T) {
 	app2.Navigate(RouteLibrary)
 	app2.reloadLibraryItems()
 
-	tt := ui.NewTester(app2.View, 1280, 860)
+	tt := newTestTester(app2.View, 1280, 860)
 	tt.Frame()
 	if _, found := tt.Find("媒体库排序切换"); found {
 		t.Fatal("library must not show a sort toggle")
@@ -328,6 +331,7 @@ func TestLibraryHasNoSortToggleAndIgnoresLegacyCachedAtSort(t *testing.T) {
 // Every click path inside Library and RouteLibraryItem stays on library routes,
 // keeps "媒体库" highlighted in the rail, makes 0 site requests, and preserves filter & scroll on Back.
 func TestLibraryOfflineNavigationNeverLeavesLibraryOrRequestsSite(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -399,7 +403,7 @@ func TestLibraryOfflineNavigationNeverLeavesLibraryOrRequestsSite(t *testing.T) 
 	app.Navigate(RouteLibrary)
 	app.LibrarySiteFilter = string(site.Bilibili)
 	app.selectLibraryFilter()
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	app.LibraryListState.ScrollTo(2, ui.Start)
 	tt.Frame()
@@ -542,6 +546,7 @@ func TestLibraryOfflineNavigationNeverLeavesLibraryOrRequestsSite(t *testing.T) 
 // The icon rail "任务" badge counts ONLY queued and running download tasks,
 // never live recordings, waiting/running cache-queue items, or finished/paused tasks.
 func TestTasksBadgeCountsOnlyActiveDownloadTasks(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -572,6 +577,7 @@ func TestTasksBadgeCountsOnlyActiveDownloadTasks(t *testing.T) {
 // The live manager's room list also carries Douyin states. A Douyin recording
 // must show once, as Douyin, and never again as a Bilibili row.
 func TestDouyinRoomStateNotShownAsBilibiliRecording(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -696,6 +702,7 @@ func (s *tasksQueueAndLiveStub) StopLiveRecording(roomID int64) (live.RoomState,
 // deleting cached items, and narrow windows (<1000px) fall back to the top
 // segmented selector without overflow.
 func TestTasksSidebarSectionsAndCacheQueueDetail(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	posted := make(chan func(), 64)
@@ -774,7 +781,7 @@ func TestTasksSidebarSectionsAndCacheQueueDetail(t *testing.T) {
 	app.LiveRooms = stub.ListLiveRooms()
 
 	app.Navigate(RouteTasks)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	// 进行中 section is selected by default; recording rows must NOT appear on 进行中.
@@ -874,7 +881,7 @@ func TestTasksSidebarSectionsAndCacheQueueDetail(t *testing.T) {
 	}
 
 	// Narrow window (<1000px) uses top segmented selector without horizontal overflow.
-	ttNarrow := ui.NewTester(app.View, 720, 860)
+	ttNarrow := newTestTester(app.View, 720, 860)
 	ttNarrow.Frame()
 	if _, ok := ttNarrow.Find("上下文侧栏"); ok {
 		t.Fatal("expected context panel to fold away at 720px")
@@ -937,6 +944,7 @@ func buildGrowingVideoPartChunks(t *testing.T, numChunks int) (initAndFirst []by
 // file grows, shows an honest message on unsupported streams, and immediately releases
 // file handles when leaving the view or stopping the recording so .part rename succeeds.
 func TestTasksLiveRecordingRealTimePreviewAndHandleRelease(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	posted := make(chan func(), 64)
@@ -1007,7 +1015,7 @@ func TestTasksLiveRecordingRealTimePreviewAndHandleRelease(t *testing.T) {
 
 	app.Navigate(RouteTasks)
 	app.selectTasksLive()
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	// 1. Unsupported recording honestly states "这场录制暂不支持实时预览".
@@ -1023,17 +1031,23 @@ func TestTasksLiveRecordingRealTimePreviewAndHandleRelease(t *testing.T) {
 	if err := tt.Click("预览直播录制：bilibili:live:9002"); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		drainPosted(posted)
-		tt.Frame()
-		if !app.LivePreviewLoading && app.livePreviewPlayer.Bitmap() != nil {
-			break
+		if !app.LivePreviewLoading {
+			tt.Frame()
+			if app.livePreviewPlayer.Bitmap() != nil {
+				break
+			}
 		}
 		if app.LivePreviewError != "" {
 			t.Fatalf("live preview failed to open: %s", app.LivePreviewError)
 		}
-		time.Sleep(20 * time.Millisecond)
+		select {
+		case fn := <-posted:
+			fn()
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
 	if app.livePreviewPlayer.Bitmap() == nil {
 		t.Fatalf("expected decoded live preview bitmap, loading=%v err=%q", app.LivePreviewLoading, app.LivePreviewError)
@@ -1050,17 +1064,17 @@ func TestTasksLiveRecordingRealTimePreviewAndHandleRelease(t *testing.T) {
 	}
 	_ = writerFile.Sync()
 
-	deadline = time.Now().Add(4 * time.Second)
+	deadline = time.Now().Add(10 * time.Second)
 	var advancedPos float64
 	for time.Now().Before(deadline) {
 		app.livePreviewPlayer.Advance(120 * time.Millisecond)
-		tt.Frame()
 		advancedPos = app.livePreviewPlayer.Snapshot(1, 1).PositionSec
 		if advancedPos >= 1.3 {
 			break
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+	tt.Frame()
 	if advancedPos < 1.3 {
 		t.Fatalf("expected live preview position to advance into appended chunks (>=1.3s), got %.2fs", advancedPos)
 	}

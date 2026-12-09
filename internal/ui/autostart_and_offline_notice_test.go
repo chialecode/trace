@@ -54,6 +54,7 @@ func newAutostartTestApp(t *testing.T, channel, mode, targetGOOS, version string
 }
 
 func TestSettingsGeneralAutostartToggleErrorAndResponsiveLayout(t *testing.T) {
+	t.Parallel()
 	reg := service.NewMemoryAutostartRegistry()
 	devVal := appdirs.AutostartValueNameForChannel("dev")
 	stableVal := appdirs.AutostartValueNameForChannel("stable")
@@ -67,9 +68,9 @@ func TestSettingsGeneralAutostartToggleErrorAndResponsiveLayout(t *testing.T) {
 	app.SettingsCategory = "general"
 
 	// Responsive zero-overflow check at 1280 / 1000 / 720.
+	tt := newTestTester(app.View, 1280, 860)
 	for _, w := range []int{1280, 1000, 720} {
-		tt := ui.NewTester(app.View, w, 860)
-		tt.Frame()
+		tt.SetSize(w, 860)
 		if !tt.HasText("开机自动启动（默认最小化到托盘）") {
 			t.Fatalf("width=%d: missing autostart toggle title", w)
 		}
@@ -81,8 +82,7 @@ func TestSettingsGeneralAutostartToggleErrorAndResponsiveLayout(t *testing.T) {
 		}
 	}
 
-	tt := ui.NewTester(app.View, 1280, 860)
-	tt.Frame()
+	tt.SetSize(1280, 860)
 
 	// Toggle ON: writes only dev Run entry and persists AutoStart=true.
 	if err := tt.Click("开机自动启动开关"); err != nil {
@@ -148,13 +148,14 @@ func TestSettingsGeneralAutostartToggleErrorAndResponsiveLayout(t *testing.T) {
 }
 
 func TestSettingsGeneralAutostartUnsupportedFeedback(t *testing.T) {
+	t.Parallel()
 	reg := service.NewMemoryAutostartRegistry()
 	app, b, cleanup := newAutostartTestApp(t, "stable", "installed", "linux", "0.1.3", reg)
 	defer cleanup()
 	app.Navigate(RouteSettings)
 	app.SettingsCategory = "general"
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if !tt.HasText("开机自动启动仅支持 Windows 桌面版") {
 		t.Fatal("expected clear non-Windows unsupported reason")
@@ -171,6 +172,7 @@ func TestSettingsGeneralAutostartUnsupportedFeedback(t *testing.T) {
 }
 
 func TestOfflineLiveNoticeFloatingStackLayoutPersistenceAndActions(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -181,11 +183,11 @@ func TestOfflineLiveNoticeFloatingStackLayoutPersistenceAndActions(t *testing.T)
 	app.Navigate(RouteHome)
 
 	bar := ui.TitleBar{Height: 32, Right: 138}
+	tt := newTestTester(app.View, 1280, 860)
+	tt.SetTitleBar(bar)
 	for _, w := range []int{1280, 1000, 720} {
 		app.ClearNotifications()
-		tt := ui.NewTester(app.View, w, 860)
-		tt.SetTitleBar(bar)
-		tt.Frame()
+		tt.SetSize(w, 860)
 
 		topBefore, okTop := tt.Find("页面顶部栏")
 		centerBefore, okCenter := tt.Find("中栏内容")
@@ -222,8 +224,8 @@ func TestOfflineLiveNoticeFloatingStackLayoutPersistenceAndActions(t *testing.T)
 		Message: service.OfflineLiveGapMessage,
 		Gap:     45 * time.Minute,
 	})
-	tt := ui.NewTester(app.View, 1280, 860)
-	tt.Frame()
+	tt.SetTitleBar(ui.TitleBar{})
+	tt.SetSize(1280, 860)
 	tt.Advance(10 * time.Minute)
 	tt.Frame()
 	if _, ok := tt.Find("离线开播提示"); !ok {

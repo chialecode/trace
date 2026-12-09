@@ -20,6 +20,7 @@ func clickMust(t *testing.T, tt *ui.Tester, label string) {
 }
 
 func TestFileDialogPickersAllSixInputsSelectionCancelAndError(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -55,7 +56,7 @@ func TestFileDialogPickersAllSixInputsSelectionCancelAndError(t *testing.T) {
 	app.SettingsCategory = "storage"
 	app.CacheDirInput = `C:\existing\cache`
 	nextPath, nextErr = `D:\new\trace-cache`, nil
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	clickMust(t, tt, "选择缓存保存位置")
 	opts := lastOpts()
 	if opts.Kind != FileDialogPickDirectory || opts.DefaultPath != `C:\existing\cache` {
@@ -202,6 +203,7 @@ func TestFileDialogPickersAllSixInputsSelectionCancelAndError(t *testing.T) {
 }
 
 func TestFileDialogUnavailableSurfacesCalmError(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -210,7 +212,7 @@ func TestFileDialogUnavailableSurfacesCalmError(t *testing.T) {
 	app.Navigate(RouteSubscriptions)
 	app.openSubExport()
 	app.SubFile.ExportPath = `D:\manual\subs.json`
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	clickMust(t, tt, "选择订阅导出位置")
 	if app.SubFile.ExportPath != `D:\manual\subs.json` {
 		t.Fatalf("ExportPath overwritten when handler nil: %q", app.SubFile.ExportPath)
@@ -221,6 +223,7 @@ func TestFileDialogUnavailableSurfacesCalmError(t *testing.T) {
 }
 
 func TestFileDialogRunsOffUIThreadAndDropsStaleResults(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -251,7 +254,7 @@ func TestFileDialogRunsOffUIThreadAndDropsStaleResults(t *testing.T) {
 	app.Navigate(RouteLibrary)
 	app.openExportDialog()
 	app.Transfer.ExportPath = `E:\original`
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	clickMust(t, tt, "选择导出文件夹")
 	waitStarted()
 	if app.hasForegroundPending() {
@@ -326,6 +329,7 @@ func TestFileDialogRunsOffUIThreadAndDropsStaleResults(t *testing.T) {
 }
 
 func TestFileDialogPickersResponsiveLayoutNoOverflow(t *testing.T) {
+	t.Parallel()
 	widths := []int{1280, 1000, 720}
 	const height = 860
 	longPath := `C:\Users\demo\Documents\very\long\nested\archive\directory\trace-subscriptions.json`
@@ -368,7 +372,7 @@ func TestFileDialogPickersResponsiveLayoutNoOverflow(t *testing.T) {
 		app.SettingsCategory = "storage"
 		app.CacheDirInput = longPath
 		app.AddLibraryRootInput = longPath
-		tt := ui.NewTester(app.View, w, height)
+		tt := newTestTester(app.View, w, height)
 		tt.Frame()
 		assertControlsFit(t, tt, w,
 			"缓存目录输入框", "选择缓存保存位置", "应用缓存目录",

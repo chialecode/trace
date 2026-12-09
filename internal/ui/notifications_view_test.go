@@ -74,6 +74,7 @@ func (u *stubNotificationUpdater) Restart() {
 func (u *stubNotificationUpdater) PrefsChanged() {}
 
 func TestFloatingNotificationsDoNotShiftPageLayout(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -99,6 +100,8 @@ func TestFloatingNotificationsDoNotShiftPageLayout(t *testing.T) {
 	}
 
 	bar := ui.TitleBar{Height: 32, Right: 138}
+	tt := newTestTester(app.View, 1280, 860)
+	tt.SetTitleBar(bar)
 	for _, w := range []int{1280, 1000, 720} {
 		app.BindUpdater(nil)
 		app.UpdateNotesOpen = false
@@ -106,9 +109,7 @@ func TestFloatingNotificationsDoNotShiftPageLayout(t *testing.T) {
 		app.clearInfoNotifications()
 		delete(app.pending, "check-updates")
 
-		tt := ui.NewTester(app.View, w, 860)
-		tt.SetTitleBar(bar)
-		tt.Frame()
+		tt.SetSize(w, 860)
 
 		topBefore, okTop := tt.Find("页面顶部栏")
 		centerBefore, okCenter := tt.Find("中栏内容")
@@ -178,6 +179,7 @@ func TestFloatingNotificationsDoNotShiftPageLayout(t *testing.T) {
 }
 
 func TestFloatingNotificationsOverlayStackDismissOneByOneAndPassThrough(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -203,7 +205,7 @@ func TestFloatingNotificationsOverlayStackDismissOneByOneAndPassThrough(t *testi
 	// 2. First info notice ("已加入缓存队列：BV1")
 	// 3. Second info notice ("已复制链接")
 	app.BindUpdater(upd)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	app.notifyInfo("已加入缓存队列：BV1")
@@ -358,6 +360,7 @@ func TestFloatingNotificationsOverlayStackDismissOneByOneAndPassThrough(t *testi
 }
 
 func TestFloatingNotificationsSurviveNavigationAndDetailOpen(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -370,7 +373,7 @@ func TestFloatingNotificationsSurviveNavigationAndDetailOpen(t *testing.T) {
 	app.notifyError("抖音登录已失效，请重新粘贴 Cookie", "douyin")
 	app.notifyInfo("已加入缓存队列：BV1xx411c7mD")
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	// Switching routes and opening offline library detail must not discard unread errors.
@@ -402,6 +405,7 @@ func TestFloatingNotificationsSurviveNavigationAndDetailOpen(t *testing.T) {
 }
 
 func TestFloatingNotificationsRestartConfirmAboveMediaOverlay(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -425,7 +429,7 @@ func TestFloatingNotificationsRestartConfirmAboveMediaOverlay(t *testing.T) {
 	app.BindUpdater(upd)
 	app.PlayerOverlay.Open = true
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	if err := tt.Click("重启以更新到新版本"); err != nil {
@@ -449,6 +453,7 @@ func TestFloatingNotificationsRestartConfirmAboveMediaOverlay(t *testing.T) {
 }
 
 func TestFloatingNotificationsInlineErrorNoReboundAndDistinctErrorVisible(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -459,7 +464,7 @@ func TestFloatingNotificationsInlineErrorNoReboundAndDistinctErrorVisible(t *tes
 	// 1. /login: TriggerAuthExpired sets both LoginError and BannerError (deduped).
 	// Switching login site clears LoginError without rebounding old BannerError.
 	app.TriggerAuthExpired("登录已失效，请重新登录")
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if _, ok := tt.Find("全局错误提示"); ok {
 		t.Fatal("RouteLogin should suppress duplicate BannerError matching LoginError")
@@ -538,6 +543,7 @@ func TestFloatingNotificationsInlineErrorNoReboundAndDistinctErrorVisible(t *tes
 }
 
 func TestFloatingNotificationsScreenReaderSingleCleanAnnouncement(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -546,7 +552,7 @@ func TestFloatingNotificationsScreenReaderSingleCleanAnnouncement(t *testing.T) 
 	app.CompleteLogin()
 	app.Navigate(RouteHome)
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.UseScreenReader()
 	tt.Frame()
 	_ = tt.Announcements()
@@ -595,6 +601,7 @@ func TestFloatingNotificationsScreenReaderSingleCleanAnnouncement(t *testing.T) 
 }
 
 func TestFloatingNotificationsNeverAutoDismiss(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -605,7 +612,7 @@ func TestFloatingNotificationsNeverAutoDismiss(t *testing.T) {
 
 	app.notifyInfo("较早的通知")
 	app.notifyInfo("最新的通知")
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	// Even after 5 minutes with no hover, nothing auto-dismisses.
@@ -628,6 +635,7 @@ func TestFloatingNotificationsNeverAutoDismiss(t *testing.T) {
 }
 
 func TestFloatingNotificationsBoundsLongNotesDedupeAndToastViewport(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -657,7 +665,7 @@ func TestFloatingNotificationsBoundsLongNotesDedupeAndToastViewport(t *testing.T
 	})
 	app.UpdateNotesOpen = true
 
-	tt := ui.NewTester(app.View, 720, 600)
+	tt := newTestTester(app.View, 720, 600)
 	tt.Frame()
 	stackRect, okStack := tt.Find("悬浮通知区")
 	updRect, ok := tt.Find("更新提示")
@@ -696,7 +704,7 @@ func TestFloatingNotificationsBoundsLongNotesDedupeAndToastViewport(t *testing.T
 	// 3. Direct Context.Toast calls also render inside our bottom-right ToastViewportBase.
 	app.Navigate(RouteHome)
 	var fired bool
-	toastTester := ui.NewTester(func(c *ui.Context) {
+	toastTester := newTestTester(func(c *ui.Context) {
 		app.View(c)
 		if !fired {
 			fired = true
@@ -716,7 +724,7 @@ func TestFloatingNotificationsBoundsLongNotesDedupeAndToastViewport(t *testing.T
 	// 4. Floating info notification remains visible above PlayerOverlay and does not steal Esc.
 	app.PlayerOverlay.Open = true
 	app.notifyInfo("已加入缓存任务")
-	tt2 := ui.NewTester(app.View, 1280, 860)
+	tt2 := newTestTester(app.View, 1280, 860)
 	tt2.Frame()
 	if _, ok := tt2.Find("全局消息提示"); !ok {
 		t.Fatal("expected 全局消息提示 visible while PlayerOverlay is open")

@@ -14,6 +14,7 @@ import (
 // dialog with strict URL validation and IME composition safety, and wraps
 // cleanly within narrow 720px viewports.
 func TestSubscriptionCustomLinksAddEditRemoveClickIMEAndNarrowLayout(t *testing.T) {
+	t.Parallel()
 	app, desk, cleanup := newTestUIApp(t)
 	defer cleanup()
 	rawBackend := app.backend.(*service.Backend)
@@ -30,7 +31,7 @@ func TestSubscriptionCustomLinksAddEditRemoveClickIMEAndNarrowLayout(t *testing.
 	}
 
 	app.RefreshData()
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	app.OpenSubscriptionDetail(sub)
 	tt.Frame()
 
@@ -150,7 +151,7 @@ func TestSubscriptionCustomLinksAddEditRemoveClickIMEAndNarrowLayout(t *testing.
 	}
 
 	// 7. Narrow 720px viewport wraps all custom link chips cleanly within [0, 720] without overflow.
-	narrow := ui.NewTester(app.View, 720, 860)
+	narrow := newTestTester(app.View, 720, 860)
 	narrow.Frame()
 	for _, chip := range []string{
 		"打开订阅链接：linktr.ee/creator_one",
