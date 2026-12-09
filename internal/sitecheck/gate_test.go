@@ -14,6 +14,7 @@ import (
 )
 
 func TestQuotaGateBlocksBeforeNetworkRequestAndScansReceipts(t *testing.T) {
+	t.Parallel()
 	ledgerDir := t.TempDir()
 	limits := Limits{
 		ActID:         "ACT-001",
@@ -166,6 +167,7 @@ func TestQuotaGateBlocksBeforeNetworkRequestAndScansReceipts(t *testing.T) {
 }
 
 func TestGateCategoryStrictnessAndErrors(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	gate, err := OpenGate(dir, Limits{
 		ActID:       "ACT-STRICT",
@@ -203,6 +205,7 @@ func TestGateCategoryStrictnessAndErrors(t *testing.T) {
 }
 
 func TestScanSecretsWeiboCookiesSignedURLsAndPlaceholders(t *testing.T) {
+	t.Parallel()
 	badCases := []struct {
 		name      string
 		payload   string
@@ -232,6 +235,7 @@ func TestScanSecretsWeiboCookiesSignedURLsAndPlaceholders(t *testing.T) {
 
 	for _, tc := range badCases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			badDir := t.TempDir()
 			if err := os.WriteFile(filepath.Join(badDir, tc.name+".json"), []byte(tc.payload), 0o600); err != nil {
 				t.Fatalf("write bad receipt %s: %v", tc.name, err)
@@ -267,6 +271,7 @@ func TestScanSecretsWeiboCookiesSignedURLsAndPlaceholders(t *testing.T) {
 	}
 	for _, tc := range safeCases {
 		t.Run("safe_"+tc.name, func(t *testing.T) {
+			t.Parallel()
 			if findings := ScanTextForSecrets(tc.payload); len(findings) != 0 {
 				t.Fatalf("false positive on %s: %v", tc.name, findings)
 			}
@@ -274,6 +279,7 @@ func TestScanSecretsWeiboCookiesSignedURLsAndPlaceholders(t *testing.T) {
 	}
 
 	t.Run("safe_actual_weibo_md", func(t *testing.T) {
+		t.Parallel()
 		weiboDocPath := filepath.Join("..", "..", "docs", "research", "weibo.md")
 		raw, err := os.ReadFile(weiboDocPath)
 		if err != nil {
@@ -286,6 +292,7 @@ func TestScanSecretsWeiboCookiesSignedURLsAndPlaceholders(t *testing.T) {
 }
 
 func TestOpenGatePreservesPreExistingLedgerCounts(t *testing.T) {
+	t.Parallel()
 	ledgerDir := t.TempDir()
 	preExisting := `{
   "actId": "act024",
@@ -416,6 +423,7 @@ func TestOpenGatePreservesPreExistingLedgerCounts(t *testing.T) {
 }
 
 func TestScanSecretsXCookiesHeadersBearerSignedURLsAndPlaceholders(t *testing.T) {
+	t.Parallel()
 	synthAuth := "0123456789abcdef0123456789abcdef01234567"
 	synthCT0 := "abcdef0123456789abcdef0123456789"
 	synthCT0Long := strings.Repeat("a1b2c3d4e5f60718", 10)
@@ -472,6 +480,7 @@ func TestScanSecretsXCookiesHeadersBearerSignedURLsAndPlaceholders(t *testing.T)
 
 	for _, tc := range badCases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			badDir := t.TempDir()
 			if err := os.WriteFile(filepath.Join(badDir, tc.name+".json"), []byte(tc.payload), 0o600); err != nil {
 				t.Fatalf("write bad receipt %s: %v", tc.name, err)
@@ -541,6 +550,7 @@ func TestScanSecretsXCookiesHeadersBearerSignedURLsAndPlaceholders(t *testing.T)
 	}
 	for _, tc := range safeCases {
 		t.Run("safe_"+tc.name, func(t *testing.T) {
+			t.Parallel()
 			if findings := ScanTextForSecrets(tc.payload); len(findings) != 0 {
 				t.Fatalf("false positive on %s: %v", tc.name, findings)
 			}
@@ -548,6 +558,7 @@ func TestScanSecretsXCookiesHeadersBearerSignedURLsAndPlaceholders(t *testing.T)
 	}
 
 	t.Run("safe_actual_x_md", func(t *testing.T) {
+		t.Parallel()
 		xDocPath := filepath.Join("..", "..", "docs", "research", "x.md")
 		raw, err := os.ReadFile(xDocPath)
 		if err != nil {
@@ -557,4 +568,77 @@ func TestScanSecretsXCookiesHeadersBearerSignedURLsAndPlaceholders(t *testing.T)
 			t.Fatalf("false positive on docs/research/x.md: %v", findings)
 		}
 	})
+}
+
+func TestCookieSecretVariantsCompositeTokenSplitting(t *testing.T) {
+	t.Parallel()
+	const rawCookie = "sid_ucp_v1=1.0.0-synth_ucp_secret_2602; sid_guard=synthGuardTok01234567%7C1760000000%7C5184000%7CSat; custom_ext=ext4"
+
+	ucpVariants := CookieSecretVariants("sid_ucp_v1", "1.0.0-synth_ucp_secret_2602")
+	if !strings.Contains(strings.Join(ucpVariants, "\n"), "synth_ucp_secret_2602") {
+		t.Fatalf("expected stripped composite sub-token in CookieSecretVariants, got %v", ucpVariants)
+	}
+
+	guardVariants := CookieSecretVariants("sid_guard", "synthGuardTok01234567%7C1760000000%7C5184000%7CSat")
+	guardJoined := strings.Join(guardVariants, "\n")
+	if !strings.Contains(guardJoined, "synthGuardTok01234567") {
+		t.Fatalf("expected pipe-delimited sub-token in CookieSecretVariants, got %v", guardVariants)
+	}
+	for _, v := range guardVariants {
+		if v == "1760000000" || v == "5184000" || v == "Sat" {
+			t.Fatalf("unexpected numeric/short segment %q registered as secret variant: %v", v, guardVariants)
+		}
+	}
+
+	leakCases := []struct {
+		name      string
+		payload   string
+		rawSecret string
+	}{
+		{"composite_prefix_subtoken", `{"err":"truncated synth_ucp_secret_2602"}`, "synth_ucp_secret_2602"},
+		{"composite_pipe_subtoken", `{"err":"truncated synthGuardTok01234567"}`, "synthGuardTok01234567"},
+		{"short_4char_cookie", `{"leak":"ext4"}`, "ext4"},
+	}
+	for _, tc := range leakCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := VerifyCookieValuesAbsent(tc.payload, rawCookie, "sid_ucp_v1", "sid_guard")
+			if err == nil {
+				t.Fatalf("expected VerifyCookieValuesAbsent to reject %s", tc.name)
+			}
+			if strings.Contains(err.Error(), tc.rawSecret) {
+				t.Fatalf("VerifyCookieValuesAbsent echoed raw secret %q in error: %v", tc.rawSecret, err)
+			}
+		})
+	}
+}
+
+func TestCookieSecretRedactionExemptsBooleanNullLiteralsAndSafeTokens(t *testing.T) {
+	t.Parallel()
+	const rawCookie = "sessionid=SYNTH_SESSION_010; bd_ticket_guard_client_data=SENTINEL_TICKET_GUARD_010; is_staff_user=false; theme=false; passport_assist_user=true; empty_opt=null; opt_none=none; opt_undef=undefined; login_time=1762900000; dy_swidth=1920; dy_sheight=1080; mode=video; state=active"
+
+	cleanReceipt := `{
+		"act": "ACT-TEST",
+		"passed": false,
+		"skipped": false,
+		"ok": true,
+		"notes": null,
+		"facts": {
+			"declaredKind": "video",
+			"expect": ["active"],
+			"videoWidth": 1920,
+			"videoHeight": 1080,
+			"ts": 1762900000
+		}
+	}`
+	if err := VerifyCookieValuesAbsent(cleanReceipt, rawCookie, "sessionid"); err != nil {
+		t.Fatalf("expected clean receipt despite boolean/null/numeric/schema cookie literals, got: %v", err)
+	}
+
+	if err := VerifyCookieValuesAbsent(cleanReceipt+` "SENTINEL_TICKET_GUARD_010"`, rawCookie, "sessionid"); err == nil {
+		t.Fatal("expected VerifyCookieValuesAbsent to reject leaked bd_ticket_guard_client_data value")
+	}
+	if err := VerifyCookieValuesAbsent(cleanReceipt+` "SYNTH_SESSION_010"`, rawCookie, "sessionid"); err == nil {
+		t.Fatal("expected VerifyCookieValuesAbsent to reject leaked sessionid value")
+	}
 }

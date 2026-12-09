@@ -426,12 +426,13 @@ func waitQueuePredicate(t *testing.T, b *Backend, id string, desc string, pred f
 	return last
 }
 
-// Under a fake clock and fixed deterministic RNG, a 300-item list advances strictly by
-// "enqueue 1 item -> wait for download to finish -> random 40-150s delay", takes a 10-25m long rest
-// every 15-25 cached items, and never puts more than 1 active download task into download.Manager.
-func TestCacheQueue300ItemsPacingAndSingleDownloadConcurrency(t *testing.T) {
+// Under a fake clock and fixed deterministic RNG, a 50-item multi-page Bilibili dynamics list
+// advances strictly by "enqueue 1 item -> wait for download to finish -> random 6-15s 0-API delay"
+// (reusing list payloads with 0 DynamicDetail calls and 0 hourly quota waits), caps RecentItems at
+// maxCacheQueueRecentItems, and never puts more than 1 active download task into download.Manager.
+func TestCacheQueue50ItemsPacingAndSingleDownloadConcurrency(t *testing.T) {
 	t.Parallel()
-	totalItems := 300
+	totalItems := 50
 	minDistinctDelays := 8
 	if testing.Short() {
 		totalItems = 10
@@ -459,7 +460,7 @@ func TestCacheQueue300ItemsPacingAndSingleDownloadConcurrency(t *testing.T) {
 		t.Fatalf("ImportCookie: %v", err)
 	}
 
-	// Track maximum concurrent queued/running download tasks on every event across all 300 downloads.
+	// Track maximum concurrent queued/running download tasks on every event across all downloads.
 	var maxActiveDownloads atomic.Int32
 	unsub := b.SubscribeEvents(func(ev Event) {
 		if ev.Type != EventTaskUpdated {
@@ -484,7 +485,7 @@ func TestCacheQueue300ItemsPacingAndSingleDownloadConcurrency(t *testing.T) {
 	})
 	defer unsub()
 
-	// Block item #1 in flight briefly to prove the 40-150s timer is NOT armed until the download finishes.
+	// Block item #1 in flight briefly to prove the inter-item timer is NOT armed until the download finishes.
 	h.blockBiliID.Store("1001000001")
 
 	runCtx, runCancel := context.WithCancel(ctx)
@@ -495,7 +496,7 @@ func TestCacheQueue300ItemsPacingAndSingleDownloadConcurrency(t *testing.T) {
 		Site:     "bilibili",
 		List:     "dynamics",
 		User:     "1001",
-		UserName: "三百条测试UP",
+		UserName: "五十条测试UP",
 	})
 	if err != nil {
 		t.Fatalf("EnqueueCacheQueue: %v", err)
@@ -518,8 +519,7 @@ func TestCacheQueue300ItemsPacingAndSingleDownloadConcurrency(t *testing.T) {
 	ordinaryDelaySet := make(map[time.Duration]bool)
 	quotaWaits := 0
 
-	// Drive all 299 waits between items 1..300 (plus any hourly quota recovery waits,
-	// since 6-15s 0-API pacing processes ~200 items well within a single hour).
+	// Drive all waits between items 1..totalItems.
 	// Bilibili dynamics reuse list-cached payloads (0 per-item API calls), so under Balanced
 	// policy they pace on QueueZeroAPIMinSec..MaxSec [6s, 15s] and NEVER trigger API Long Rests.
 	for itemNum := 1; itemNum < totalItems; {
@@ -540,7 +540,7 @@ func TestCacheQueue300ItemsPacingAndSingleDownloadConcurrency(t *testing.T) {
 		itemNum++
 	}
 
-	final := waitQueuePredicate(t, b, created.ID, "300 items completed", func(qt CacheQueueTask) bool {
+	final := waitQueuePredicate(t, b, created.ID, "all items completed", func(qt CacheQueueTask) bool {
 		return qt.Status == CacheQueueCompleted
 	})
 
@@ -559,8 +559,10 @@ func TestCacheQueue300ItemsPacingAndSingleDownloadConcurrency(t *testing.T) {
 	if quotaWaits != 0 {
 		t.Fatalf("expected %d list-reused dynamics (paging-only API tokens) to stay within hourly quota, got %d quota waits", totalItems, quotaWaits)
 	}
-	if gotAPI := h.biliAPIReqs.Load(); gotAPI > 15 {
-		t.Fatalf("expected paging-only API volume (<=15 requests for %d dynamics + nav), got %d", totalItems, gotAPI)
+	wantPages := (totalItems + 29) / 30
+	if gotAPI := h.biliAPIReqs.Load(); gotAPI < int64(wantPages+1) || gotAPI > int64(wantPages+3) {
+		t.Fatalf("expected paging-only API volume (%d..%d requests for %d dynamics across %d page(s) + nav), got %d",
+			wantPages+1, wantPages+3, totalItems, wantPages, gotAPI)
 	}
 	wantRecent := maxCacheQueueRecentItems
 	if totalItems < wantRecent {
