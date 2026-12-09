@@ -132,6 +132,7 @@ func rescaleTrackElst(trak *mp4.TrakBox, oldMovieTS, newMovieTS uint32) {
 	if trak == nil || trak.Edts == nil || oldMovieTS == 0 || newMovieTS == 0 || oldMovieTS == newMovieTS {
 		return
 	}
+	half := uint64(oldMovieTS) / 2
 	for _, elst := range trak.Edts.Elst {
 		if elst == nil {
 			continue
@@ -142,11 +143,16 @@ func rescaleTrackElst(trak *mp4.TrakBox, oldMovieTS, newMovieTS uint32) {
 				continue
 			}
 			hi, lo := bits.Mul64(seg, uint64(newMovieTS))
+			lo, carry := bits.Add64(lo, half, 0)
+			hi, carryOut := bits.Add64(hi, 0, carry)
 			var scaled uint64
-			if hi < uint64(oldMovieTS) {
+			if carryOut == 0 && hi < uint64(oldMovieTS) {
 				scaled, _ = bits.Div64(hi, lo, uint64(oldMovieTS))
 			} else {
 				scaled = math.MaxUint64
+			}
+			if scaled == 0 {
+				scaled = 1
 			}
 			elst.Entries[i].SegmentDuration = scaled
 			if scaled > math.MaxUint32 {

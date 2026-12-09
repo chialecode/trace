@@ -3,6 +3,8 @@ package library
 import (
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -190,4 +192,103 @@ func TestCanKeepLocalMetaAndOnDiskAcrossKindsAndSites(t *testing.T) {
 			t.Fatal("empty cover-only dynamic without text or primary media must not be keepable")
 		}
 	})
+}
+
+func TestCanKeepLocalOnDiskSkipsSHA256AndRejectsInvalidFiles(t *testing.T) {
+	// Not t.Parallel(): installs package-level verifySHA256Hook.
+	var hashCalls atomic.Int32
+	restore := SetVerifySHA256HookForTest(func(string) {
+		hashCalls.Add(1)
+	})
+	defer restore()
+
+	dir := t.TempDir()
+	payload := []byte("verified-mp4-bytes!")
+	validPath := filepath.Join(dir, "P01.mp4")
+	if err := os.WriteFile(validPath, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	validMeta := ItemMetadata{
+		Site:    "bilibili",
+		Kind:    "video",
+		Status:  "partial",
+		ItemDir: dir,
+		Parts:   []VideoPartRecord{{Page: 1, File: "P01.mp4"}},
+		Media: []MediaFile{{
+			Role:   "video",
+			Path:   "P01.mp4",
+			Bytes:  int64(len(payload)),
+			SHA256: strings.Repeat("a", 64),
+		}},
+	}
+	if !CanKeepLocalOnDisk(validMeta, "video") {
+		t.Fatal("CanKeepLocalOnDisk = false for valid regular MP4 with exact size, want true")
+	}
+	if got := hashCalls.Load(); got != 0 {
+		t.Fatalf("CanKeepLocalOnDisk invoked verifyFileSHA256 %d times, want 0", got)
+	}
+
+	// Missing file on disk.
+	missingMeta := validMeta
+	missingMeta.Parts = []VideoPartRecord{{Page: 1, File: "P02.mp4"}}
+	missingMeta.Media = []MediaFile{{Role: "video", Path: "P02.mp4", Bytes: int64(len(payload)), SHA256: strings.Repeat("a", 64)}}
+	if CanKeepLocalOnDisk(missingMeta, "video") {
+		t.Fatal("CanKeepLocalOnDisk = true for missing video file, want false")
+	}
+
+	// Zero-byte file on disk.
+	zeroPath := filepath.Join(dir, "P03.mp4")
+	if err := os.WriteFile(zeroPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	zeroMeta := validMeta
+	zeroMeta.Parts = []VideoPartRecord{{Page: 1, File: "P03.mp4"}}
+	zeroMeta.Media = []MediaFile{{Role: "video", Path: "P03.mp4", Bytes: 0}}
+	if CanKeepLocalOnDisk(zeroMeta, "video") {
+		t.Fatal("CanKeepLocalOnDisk = true for 0-byte video file, want false")
+	}
+
+	// Size mismatch without LocallyModified.
+	mismatchPath := filepath.Join(dir, "P04.mp4")
+	if err := os.WriteFile(mismatchPath, []byte("short"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mismatchMeta := validMeta
+	mismatchMeta.Parts = []VideoPartRecord{{Page: 1, File: "P04.mp4"}}
+	mismatchMeta.Media = []MediaFile{{Role: "video", Path: "P04.mp4", Bytes: int64(len(payload)), SHA256: strings.Repeat("a", 64)}}
+	if CanKeepLocalOnDisk(mismatchMeta, "video") {
+		t.Fatal("CanKeepLocalOnDisk = true for size-mismatched video without LocallyModified, want false")
+	}
+
+	// Temp file names (.part / .trace-*).
+	tempPath := filepath.Join(dir, ".trace-P05.mp4")
+	if err := os.WriteFile(tempPath, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tempMeta := validMeta
+	tempMeta.Parts = []VideoPartRecord{{Page: 1, File: ".trace-P05.mp4"}}
+	tempMeta.Media = []MediaFile{{Role: "video", Path: ".trace-P05.mp4", Bytes: int64(len(payload))}}
+	if CanKeepLocalOnDisk(tempMeta, "video") {
+		t.Fatal("CanKeepLocalOnDisk = true for .trace-* staging file, want false")
+	}
+
+	// Symlink inside itemDir pointing to a valid external file of matching size.
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "outside.mp4")
+	if err := os.WriteFile(outsideFile, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlinkPath := filepath.Join(dir, "P06.mp4")
+	if err := os.Symlink(outsideFile, symlinkPath); err == nil {
+		symMeta := validMeta
+		symMeta.Parts = []VideoPartRecord{{Page: 1, File: "P06.mp4"}}
+		symMeta.Media = []MediaFile{{Role: "video", Path: "P06.mp4", Bytes: int64(len(payload))}}
+		if CanKeepLocalOnDisk(symMeta, "video") {
+			t.Fatal("CanKeepLocalOnDisk = true for symlinked video file, want false")
+		}
+	}
+
+	if got := hashCalls.Load(); got != 0 {
+		t.Fatalf("CanKeepLocalOnDisk invoked verifyFileSHA256 %d times across negative checks, want 0", got)
+	}
 }

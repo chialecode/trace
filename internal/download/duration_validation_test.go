@@ -298,7 +298,7 @@ func TestMuxDASHIntactShortAudioPassesAndMatchesClaimedDuration(t *testing.T) {
 
 	// Claimed duration mismatch on video track must STILL be rejected with schema_changed.
 	errMismatch := validateVideoOutput(summary, 60, true)
-	assertSchemaChangedMP4Err(t, errMismatch, "10.0", "60.0", "相差超过")
+	assertSchemaChangedMP4Err(t, errMismatch, "10.0", "60.0", "超过允许容差")
 
 	// Without ShortAudioVerified (e.g., non-DASH or re-inspected summary), validateVideoOutput must STILL reject.
 	unverified := summary
@@ -715,4 +715,306 @@ func TestVideoDownloadEndToEndShortAudioPassesAndTruncatedAudioReportsSchemaChan
 			t.Fatalf("zero-MP4 partial video item must NOT be keepable: meta=%+v", meta)
 		}
 	})
+}
+
+func buildMultiSegmentSidxVideoM4S(t *testing.T, segFrames []int, fps int, daisyChain bool, extraDeclaredTailSec float64) []byte {
+	t.Helper()
+	sps, _ := hex.DecodeString(synthAVCSPSHex)
+	pps, _ := hex.DecodeString(synthAVCPPSHex)
+	idr, _ := hex.DecodeString(synthAVCIDRHex)
+	sampleData := make([]byte, 4+len(sps)+4+len(pps)+4+len(idr))
+	off := 0
+	for _, nalu := range [][]byte{sps, pps, idr} {
+		binary.BigEndian.PutUint32(sampleData[off:off+4], uint32(len(nalu)))
+		copy(sampleData[off+4:off+4+len(nalu)], nalu)
+		off += 4 + len(nalu)
+	}
+	trackTS := uint32(fps * 1000)
+	sampleDur := uint32(1000)
+	init := mp4.CreateEmptyInit()
+	init.Moov.Mvhd.Timescale = trackTS
+	vTrak := init.AddEmptyTrack(trackTS, "video", "und")
+	if err := vTrak.SetAVCDescriptor("avc1", [][]byte{sps}, [][]byte{pps}, true); err != nil {
+		t.Fatal(err)
+	}
+	vTrak.Tkhd.Width = mp4.Fixed32(640 << 16)
+	vTrak.Tkhd.Height = mp4.Fixed32(360 << 16)
+
+	var buf bytes.Buffer
+	if err := init.Encode(&buf); err != nil {
+		t.Fatal(err)
+	}
+	syncFlags := mp4.SampleFlags{SampleDependsOn: 2}.Encode()
+	var totalRemaining uint32
+	for _, n := range segFrames {
+		totalRemaining += uint32(n) * sampleDur
+	}
+	totalRemaining += uint32(math.Round(extraDeclaredTailSec * float64(trackTS)))
+	var dts uint64
+	for idx, n := range segFrames {
+		segDur := uint32(n) * sampleDur
+		var refs []mp4.SidxRef
+		if daisyChain && idx == 0 {
+			tailDur := totalRemaining - segDur
+			refs = []mp4.SidxRef{
+				{ReferenceType: 0, SubSegmentDuration: segDur},
+				{ReferenceType: 1, SubSegmentDuration: tailDur},
+			}
+		} else {
+			refs = []mp4.SidxRef{
+				{ReferenceType: 0, SubSegmentDuration: segDur},
+			}
+		}
+		sidx := &mp4.SidxBox{
+			ReferenceID: 1,
+			Timescale:   trackTS,
+			SidxRefs:    refs,
+		}
+		if err := sidx.Encode(&buf); err != nil {
+			t.Fatal(err)
+		}
+		frag, err := mp4.CreateFragment(uint32(idx+1), 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < n; i++ {
+			frag.AddFullSample(mp4.FullSample{
+				Sample:     mp4.Sample{Flags: syncFlags, Dur: sampleDur, Size: uint32(len(sampleData))},
+				DecodeTime: dts,
+				Data:       sampleData,
+			})
+			dts += uint64(sampleDur)
+		}
+		if err := frag.Encode(&buf); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return buf.Bytes()
+}
+
+func buildMultiSegmentSidxAudioM4S(t *testing.T, segFrames []int, daisyChain bool, extraDeclaredTailSec float64) []byte {
+	t.Helper()
+	trackTS := uint32(48000)
+	sampleDur := uint32(1024)
+	aacSilentFrame := []byte{0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c}
+
+	init := mp4.CreateEmptyInit()
+	init.Moov.Mvhd.Timescale = trackTS
+	aTrak := init.AddEmptyTrack(trackTS, "audio", "und")
+	if err := aTrak.SetAACDescriptor(aac.AAClc, int(trackTS)); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	if err := init.Encode(&buf); err != nil {
+		t.Fatal(err)
+	}
+	syncFlags := mp4.SampleFlags{SampleDependsOn: 2}.Encode()
+	var totalRemaining uint32
+	for _, n := range segFrames {
+		totalRemaining += uint32(n) * sampleDur
+	}
+	totalRemaining += uint32(math.Round(extraDeclaredTailSec * float64(trackTS)))
+	var dts uint64
+	for idx, n := range segFrames {
+		segDur := uint32(n) * sampleDur
+		var refs []mp4.SidxRef
+		if daisyChain && idx == 0 {
+			tailDur := totalRemaining - segDur
+			refs = []mp4.SidxRef{
+				{ReferenceType: 0, SubSegmentDuration: segDur},
+				{ReferenceType: 1, SubSegmentDuration: tailDur},
+			}
+		} else {
+			refs = []mp4.SidxRef{
+				{ReferenceType: 0, SubSegmentDuration: segDur},
+			}
+		}
+		sidx := &mp4.SidxBox{
+			ReferenceID: 1,
+			Timescale:   trackTS,
+			SidxRefs:    refs,
+		}
+		if err := sidx.Encode(&buf); err != nil {
+			t.Fatal(err)
+		}
+		frag, err := mp4.CreateFragment(uint32(idx+1), 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < n; i++ {
+			frag.AddFullSample(mp4.FullSample{
+				Sample:     mp4.Sample{Flags: syncFlags, Dur: sampleDur, Size: uint32(len(aacSilentFrame))},
+				DecodeTime: dts,
+				Data:       aacSilentFrame,
+			})
+			dts += uint64(sampleDur)
+		}
+		if err := frag.Encode(&buf); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return buf.Bytes()
+}
+
+func TestMuxDASHMultiSegmentSidxWithoutStypAndDaisyChainSidx(t *testing.T) {
+	t.Parallel()
+
+	t.Run("MultiSegmentSidxWithoutStypSumsAllTopLevelSidxBoxes", func(t *testing.T) {
+		t.Parallel()
+		// Two segments without styp: ftyp + moov + sidx1(5s) + moof1 + mdat1 + sidx2(5s) + moof2 + mdat2.
+		// Video = 10.0 s (150 + 150 frames @ 30fps); Audio = ~4.01 s (94 + 94 AAC frames @ 48kHz).
+		// Only sidx declares duration (mvhd/tkhd/mehd durations are 0).
+		vBytes := buildMultiSegmentSidxVideoM4S(t, []int{150, 150}, 30, false, 0)
+		aBytes := buildMultiSegmentSidxAudioM4S(t, []int{94, 94}, false, 0)
+
+		// Verify mp4ff places sidx1 on file.Sidxs and sidx2 on file.Segments[1].Sidxs
+		// so this test genuinely exercises the file.Children collection path.
+		decoded, err := mp4.DecodeFile(bytes.NewReader(vBytes))
+		if err != nil {
+			t.Fatalf("DecodeFile: %v", err)
+		}
+		if len(decoded.Sidxs) != 1 || len(decoded.Segments) < 2 || len(decoded.Segments[1].Sidxs) != 1 {
+			t.Fatalf("expected mp4ff split sidx layout (file.Sidxs=1, seg[1].Sidxs=1), got file.Sidxs=%d segs=%d",
+				len(decoded.Sidxs), len(decoded.Segments))
+		}
+		gotSec, ok := sidxDeclaredDurationSec(decoded)
+		if !ok || math.Abs(gotSec-10.0) > 0.05 {
+			t.Fatalf("sidxDeclaredDurationSec = (%.3f, %v), want (~10.0, true)", gotSec, ok)
+		}
+
+		dir := t.TempDir()
+		vp := filepath.Join(dir, "v.m4s")
+		ap := filepath.Join(dir, "a.m4s")
+		out := filepath.Join(dir, "out.mp4")
+		if err := os.WriteFile(vp, vBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(ap, aBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		summary, err := MuxDASHFilesContext(context.Background(), vp, ap, out)
+		if err != nil {
+			t.Fatalf("MuxDASHFilesContext rejected intact multi-segment sidx DASH: %v", err)
+		}
+		if !summary.ShortAudioVerified {
+			t.Fatalf("expected ShortAudioVerified=true, got %+v", summary)
+		}
+		if err := validateVideoOutput(summary, 10, true); err != nil {
+			t.Fatalf("validateVideoOutput rejected intact multi-segment sidx DASH: %v", err)
+		}
+	})
+
+	t.Run("DaisyChainMixedReferenceType0And1SumsFullStreamWithoutDoubleCount", func(t *testing.T) {
+		t.Parallel()
+		// sidx1 carries ReferenceType==0 (first subsegment) + ReferenceType==1 (tail sidx),
+		// followed by sidx2 with ReferenceType==0 (tail subsegment).
+		vBytes := buildMultiSegmentSidxVideoM4S(t, []int{120, 180}, 30, true, 0)
+		aBytes := buildMultiSegmentSidxAudioM4S(t, []int{94, 94}, true, 0)
+
+		decodedV, err := mp4.DecodeFile(bytes.NewReader(vBytes))
+		if err != nil {
+			t.Fatalf("DecodeFile video: %v", err)
+		}
+		gotV, ok := sidxDeclaredDurationSec(decodedV)
+		if !ok || math.Abs(gotV-10.0) > 0.05 {
+			t.Fatalf("daisy-chain video sidxDeclaredDurationSec = (%.3f, %v), want (~10.0, true)", gotV, ok)
+		}
+		decodedA, err := mp4.DecodeFile(bytes.NewReader(aBytes))
+		if err != nil {
+			t.Fatalf("DecodeFile audio: %v", err)
+		}
+		wantA := float64(188*1024) / 48000.0
+		gotA, ok := sidxDeclaredDurationSec(decodedA)
+		if !ok || math.Abs(gotA-wantA) > 0.05 {
+			t.Fatalf("daisy-chain audio sidxDeclaredDurationSec = (%.3f, %v), want (~%.3f, true)", gotA, ok, wantA)
+		}
+
+		dir := t.TempDir()
+		vp := filepath.Join(dir, "v.m4s")
+		ap := filepath.Join(dir, "a.m4s")
+		out := filepath.Join(dir, "out.mp4")
+		if err := os.WriteFile(vp, vBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(ap, aBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		summary, err := MuxDASHFilesContext(context.Background(), vp, ap, out)
+		if err != nil {
+			t.Fatalf("MuxDASHFilesContext rejected intact daisy-chain sidx DASH: %v", err)
+		}
+		if !summary.ShortAudioVerified {
+			t.Fatalf("expected ShortAudioVerified=true, got %+v", summary)
+		}
+		if err := validateVideoOutput(summary, 10, true); err != nil {
+			t.Fatalf("validateVideoOutput rejected intact daisy-chain sidx DASH: %v", err)
+		}
+
+		// Truncated daisy-chain audio (declares +6s extra tail beyond actual samples) MUST be rejected.
+		truncAudio := buildMultiSegmentSidxAudioM4S(t, []int{94}, true, 6.0)
+		apTrunc := filepath.Join(dir, "a-trunc.m4s")
+		outTrunc := filepath.Join(dir, "out-trunc.mp4")
+		if err := os.WriteFile(apTrunc, truncAudio, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err = MuxDASHFilesContext(context.Background(), vp, apTrunc, outTrunc)
+		assertSchemaChangedMP4Err(t, err, "音频源流疑似截断", "sidx", "8.0", "2.0")
+	})
+}
+
+func TestRescaleTrackElstRoundsAndGuardsPositiveFromZero(t *testing.T) {
+	t.Parallel()
+	elst := &mp4.ElstBox{
+		Entries: []mp4.ElstEntry{
+			{SegmentDuration: 0, MediaTime: 0, MediaRateInteger: 1},
+			{SegmentDuration: 1, MediaTime: -1, MediaRateInteger: 1},
+			{SegmentDuration: 30, MediaTime: -1, MediaRateInteger: 1},
+			{SegmentDuration: 48000, MediaTime: 0, MediaRateInteger: 1},
+		},
+	}
+	trak := &mp4.TrakBox{Edts: &mp4.EdtsBox{Elst: []*mp4.ElstBox{elst}}}
+	rescaleTrackElst(trak, 48000, 1000)
+	if elst.Entries[0].SegmentDuration != 0 {
+		t.Fatalf("entry 0 (play-to-end) = %d, want 0", elst.Entries[0].SegmentDuration)
+	}
+	if elst.Entries[1].SegmentDuration != 1 {
+		t.Fatalf("entry 1 (tiny positive duration) = %d, want 1 (must not collapse to 0)", elst.Entries[1].SegmentDuration)
+	}
+	if elst.Entries[2].SegmentDuration != 1 {
+		t.Fatalf("entry 2 (rounded 0.625) = %d, want 1", elst.Entries[2].SegmentDuration)
+	}
+	if elst.Entries[3].SegmentDuration != 1000 {
+		t.Fatalf("entry 3 (1.0 s) = %d, want 1000", elst.Entries[3].SegmentDuration)
+	}
+}
+
+func TestMuxDASHRejectsZeroTimescaleOrMissingMvhdWithoutPanic(t *testing.T) {
+	t.Parallel()
+	vBytes := buildSynthVideoM4SWithHeaders(t, 60, 30, synthDeclaredDurOpts{mvhdSec: 2.0})
+	// Decode and strip mvhd from moov to simulate malformed input.
+	parsed, err := mp4.DecodeFile(bytes.NewReader(vBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed.Init.Moov.Mvhd = nil
+	var filtered []mp4.Box
+	for _, ch := range parsed.Init.Moov.Children {
+		if ch.Type() != "mvhd" {
+			filtered = append(filtered, ch)
+		}
+	}
+	parsed.Init.Moov.Children = filtered
+	var malformed bytes.Buffer
+	if err := parsed.Encode(&malformed); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	vp := filepath.Join(dir, "v-no-mvhd.m4s")
+	out := filepath.Join(dir, "out.mp4")
+	if err := os.WriteFile(vp, malformed.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = MuxDASHFilesContext(context.Background(), vp, "", out)
+	assertSchemaChangedMP4Err(t, err, "初始化轨道不完整")
 }

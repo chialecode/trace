@@ -83,35 +83,48 @@ func sidxDeclaredDurationSec(file *mp4.File) (float64, bool) {
 	if file == nil {
 		return 0, false
 	}
-	sidxs := file.Sidxs
-	if len(sidxs) == 0 && file.Sidx != nil {
-		sidxs = []*mp4.SidxBox{file.Sidx}
+	// Prefer file.Children so multi-segment .m4s files without styp (where mp4ff
+	// puts the first sidx in file.Sidxs and subsequent sidx boxes on later
+	// file.Segments[i].Sidxs while recording all top-level boxes in Children)
+	// never drop trailing sidx durations.
+	var sidxs []*mp4.SidxBox
+	for _, ch := range file.Children {
+		if sb, ok := ch.(*mp4.SidxBox); ok && sb != nil {
+			sidxs = append(sidxs, sb)
+		}
 	}
 	if len(sidxs) == 0 {
-		for _, ch := range file.Children {
-			if sb, ok := ch.(*mp4.SidxBox); ok && sb != nil {
+		for _, sb := range file.Sidxs {
+			if sb != nil {
 				sidxs = append(sidxs, sb)
 			}
 		}
 	}
+	if len(sidxs) == 0 && file.Sidx != nil {
+		sidxs = []*mp4.SidxBox{file.Sidx}
+	}
 	if len(sidxs) == 0 {
 		return 0, false
 	}
-	// Hierarchical sidx (ReferenceType == 1) in the top-level sidx describes
-	// the entire stream; use only the top-level box to avoid double-counting
-	// child sidx boxes.
+	// Hierarchical or daisy-chained sidx (ISO/IEC 14496-12 §8.16.3): when the
+	// first sidx contains any ReferenceType == 1 entry, its SidxRefs (both
+	// direct ReferenceType == 0 subsegments and ReferenceType == 1 referenced
+	// sidx subtrees) already span the indexed stream; sum all positive
+	// SubSegmentDuration entries on first without adding child sidx boxes.
 	first := sidxs[0]
 	if first != nil && first.Timescale > 0 {
 		hasNested := false
-		var nestedTicks uint64
+		var nestedTotalTicks uint64
 		for _, ref := range first.SidxRefs {
 			if ref.ReferenceType == 1 {
 				hasNested = true
-				nestedTicks += uint64(ref.SubSegmentDuration)
+			}
+			if ref.SubSegmentDuration > 0 {
+				nestedTotalTicks += uint64(ref.SubSegmentDuration)
 			}
 		}
-		if hasNested && nestedTicks > 0 {
-			return float64(nestedTicks) / float64(first.Timescale), true
+		if hasNested && nestedTotalTicks > 0 {
+			return float64(nestedTotalTicks) / float64(first.Timescale), true
 		}
 	}
 	var totalSec float64
@@ -370,7 +383,7 @@ func readDiskTrack(ctx context.Context, path, handler string, id uint32) (*diskT
 			Reason: fmt.Sprintf("DASH %s源流顶层 box 总长 %d 与文件字节数 %d 不一致", label, declaredBytes, info.Size()),
 		})
 	}
-	if file.Init == nil || file.Init.Moov == nil || len(file.Init.Moov.Traks) != 1 || file.Init.Moov.Mvex == nil || len(file.Init.Moov.Mvex.Trexs) != 1 {
+	if file.Init == nil || file.Init.Moov == nil || file.Init.Moov.Mvhd == nil || file.Init.Moov.Mvhd.Timescale == 0 || len(file.Init.Moov.Traks) != 1 || file.Init.Moov.Mvex == nil || len(file.Init.Moov.Mvex.Trexs) != 1 {
 		return fail(&MP4ValidationError{Reason: fmt.Sprintf("DASH %s初始化轨道不完整", label)})
 	}
 	track := file.Init.Moov.Traks[0]

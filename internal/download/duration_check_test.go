@@ -17,7 +17,7 @@ func TestValidateVideoOutputToleratesShortTranscode(t *testing.T) {
 	short := ok
 	short.DurationSec = 60
 	err := validateVideoOutput(short, 129, true)
-	if err == nil || !strings.Contains(err.Error(), "相差超过") {
+	if err == nil || !strings.Contains(err.Error(), "超过允许容差") {
 		t.Fatalf("60 s of a 129 s page: %v", err)
 	}
 	noAudio := ok

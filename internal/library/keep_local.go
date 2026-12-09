@@ -199,8 +199,12 @@ func anyMediaFileVerifiedOnDisk(itemDir string, files []MediaFile) bool {
 	if strings.TrimSpace(itemDir) == "" {
 		return false
 	}
+	// Use checkHash=false (matching Store.GetItem / refreshItemFileState) so
+	// interactive keep-local actions on desktop UI and companion HTTP handlers
+	// perform O(1) path/symlink/regular-file/non-empty/exact-size verification
+	// without synchronous full-file SHA-256 reads over multi-GB videos.
 	for _, mf := range files {
-		_, _, status := InspectMediaFile(itemDir, mf, !mf.LocallyModified)
+		_, _, status := InspectMediaFile(itemDir, mf, false)
 		if status == MediaFileExactMatch || (mf.LocallyModified && status == MediaFileContentMismatch) {
 			return true
 		}

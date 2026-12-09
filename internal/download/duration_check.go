@@ -113,7 +113,7 @@ func durationMismatch(gotSec, expectedSec float64) string {
 	if diff <= tol {
 		return ""
 	}
-	return fmt.Sprintf("MP4 时长 %.1f 秒与站点给的 %.1f 秒相差 %.1f 秒，相差超过允许容差 %.1f 秒", gotSec, expectedSec, diff, tol)
+	return fmt.Sprintf("MP4 时长 %.1f 秒与站点给的 %.1f 秒相差 %.1f 秒，超过允许容差 %.1f 秒", gotSec, expectedSec, diff, tol)
 }
 
 // singleMP4UpperDurationTolerance allows positive duration drift on complete
@@ -136,11 +136,11 @@ func singleMP4DurationMismatch(gotSec, expectedSec float64) string {
 	}
 	lowerTol := durationTolerance(expectedSec)
 	if gotSec < expectedSec-lowerTol {
-		return fmt.Sprintf("MP4 时长 %.1f 秒与站点给的 %.1f 秒相差 %.1f 秒，相差超过允许容差 %.1f 秒", gotSec, expectedSec, expectedSec-gotSec, lowerTol)
+		return fmt.Sprintf("MP4 时长 %.1f 秒与站点给的 %.1f 秒相差 %.1f 秒，超过允许容差 %.1f 秒", gotSec, expectedSec, expectedSec-gotSec, lowerTol)
 	}
 	upperTol := singleMP4UpperDurationTolerance(expectedSec)
 	if gotSec > expectedSec+upperTol {
-		return fmt.Sprintf("MP4 时长 %.1f 秒与站点给的 %.1f 秒相差 %.1f 秒，相差超过允许容差 %.1f 秒", gotSec, expectedSec, gotSec-expectedSec, upperTol)
+		return fmt.Sprintf("MP4 时长 %.1f 秒与站点给的 %.1f 秒相差 %.1f 秒，超过允许容差 %.1f 秒", gotSec, expectedSec, gotSec-expectedSec, upperTol)
 	}
 	return ""
 }
