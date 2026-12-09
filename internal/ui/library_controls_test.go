@@ -12,7 +12,6 @@ import (
 	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/service"
-	"github.com/egoist/mygo/ui"
 )
 
 type capturedLocalVideoCacheBackend struct {
@@ -26,6 +25,7 @@ func (b *capturedLocalVideoCacheBackend) EnqueueVideoCache(_ context.Context, re
 }
 
 func TestCachedVideoDetailRequestsFreshMetadataAndKeepsKnownMissingPages(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -40,7 +40,7 @@ func TestCachedVideoDetailRequestsFreshMetadataAndKeepsKnownMissingPages(t *test
 	}
 	backend := &capturedLocalVideoCacheBackend{BackendAPI: app.backend}
 	app.backend = backend
-	tt := ui.NewTester(app.View, 1000, 860)
+	tt := newTestTester(app.View, 1000, 860)
 	if !tt.HasText("分P 2") {
 		t.Fatal("cached detail omitted a known missing part")
 	}
@@ -98,8 +98,10 @@ func seedLibraryControlItem(t *testing.T, app *App, item library.ItemMetadata) l
 }
 
 func TestLibraryTitleOpensMediaAndFileChoiceDoesNotDependOnPartOrder(t *testing.T) {
+	t.Parallel()
 	for _, target := range []string{"title", "thumbnail"} {
 		t.Run(target, func(t *testing.T) {
+			t.Parallel()
 			app, _, cleanup := newTestUIApp(t)
 			defer cleanup()
 			seedUIFeed(t, app, 0)
@@ -110,7 +112,7 @@ func TestLibraryTitleOpensMediaAndFileChoiceDoesNotDependOnPartOrder(t *testing.
 			})
 			app.RefreshData()
 			app.Navigate(RouteLibrary)
-			tt := ui.NewTester(app.View, 1000, 860)
+			tt := newTestTester(app.View, 1000, 860)
 			label := "媒体缩略图 " + item.ItemKey
 			if target == "title" {
 				label = "打开媒体：" + item.ItemKey
@@ -129,6 +131,7 @@ func TestLibraryTitleOpensMediaAndFileChoiceDoesNotDependOnPartOrder(t *testing.
 }
 
 func TestCachedDynamicDetailKeepsReferencedVideo(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -141,13 +144,14 @@ func TestCachedDynamicDetailKeepsReferencedVideo(t *testing.T) {
 		Site: "bilibili", Kind: "dynamic", ID: "123", Title: "synthetic dynamic", Videos: []string{video.RawID},
 	})
 	app.OpenLibraryItemDetail(dynamic)
-	tt := ui.NewTester(app.View, 1000, 860)
+	tt := newTestTester(app.View, 1000, 860)
 	if _, found := tt.Find("播放视频卡片：" + video.ItemKey); !found {
 		t.Fatal("opening a cached dynamic's detail lost its referenced video")
 	}
 }
 
 func TestLiveLibraryDetailOnlyOffersRecordingActions(t *testing.T) {
+	t.Parallel()
 	app, desk, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -157,7 +161,7 @@ func TestLiveLibraryDetailOnlyOffersRecordingActions(t *testing.T) {
 		Live:  &library.LiveRecordingInfo{RoomID: 44, Quality: 10000, Codec: "avc", Segments: []library.LiveSegmentInfo{{File: "part-001.mp4", DurationSec: 5}}},
 	})
 	app.OpenLibraryItemDetail(item)
-	tt := ui.NewTester(app.View, 1000, 860)
+	tt := newTestTester(app.View, 1000, 860)
 	for _, invalidAction := range []string{"缓存视频", "选择分P 1", "补全：" + item.ItemKey} {
 		if _, found := tt.Find(invalidAction); found {
 			t.Fatalf("a recording was treated as a BVID with action %q", invalidAction)
@@ -192,6 +196,7 @@ func (b *offlineHomeBackend) FetchImage(context.Context, string) ([]byte, error)
 }
 
 func TestHomeRenderingAndLocalMediaNeverFetchRemoteImages(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 3)
@@ -201,7 +206,7 @@ func TestHomeRenderingAndLocalMediaNeverFetchRemoteImages(t *testing.T) {
 	app.dispatch = func(fn func()) { posted <- fn }
 	app.FeedItems[0].AuthorFace = "https://image.example.invalid/face.png"
 	app.FeedItems[0].CoverURL = "https://image.example.invalid/cover.png"
-	tt := ui.NewTester(app.View, 1000, 860)
+	tt := newTestTester(app.View, 1000, 860)
 	tt.Frame()
 	app.mu.Lock()
 	imagePending := false
@@ -247,6 +252,7 @@ func (b historyClearFailureBackend) ClearHistory() error {
 }
 
 func TestHistoryClearFailureKeepsConfirmationAndReportsError(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -257,7 +263,7 @@ func TestHistoryClearFailureKeepsConfirmationAndReportsError(t *testing.T) {
 	app.Navigate(RouteParse)
 	app.backend = historyClearFailureBackend{app.backend}
 	app.HistoryClearConfirmOpen = true
-	tt := ui.NewTester(app.View, 1000, 860)
+	tt := newTestTester(app.View, 1000, 860)
 	if err := tt.Click("确认清空历史"); err != nil {
 		t.Fatal(err)
 	}

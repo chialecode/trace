@@ -7,10 +7,10 @@ import (
 
 	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/egoist/mygo/ui"
 )
 
 func TestNetworkSettingsSitePolicies(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -21,7 +21,7 @@ func TestNetworkSettingsSitePolicies(t *testing.T) {
 	// 1. Settings › 订阅与直播 summarizes per-site hourly quotas (including X 150) and jumps to 网络.
 	app.SettingsCategory = "subscription"
 	app.Navigate(RouteSettings)
-	tt := ui.NewTester(app.View, 1280, 1400)
+	tt := newTestTester(app.View, 1280, 1400)
 	settle(tt, 2)
 	if !tt.HasText("每小时自动额度：B 站 200 · 抖音 120 · 微博 180 · X 150 次") {
 		t.Fatalf("subscription settings missing per-site hourly quota summary: %v", tt.Texts())
@@ -178,6 +178,7 @@ func TestNetworkSettingsSitePolicies(t *testing.T) {
 }
 
 func TestNetworkSettingsSitePoliciesResponsiveWidths(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -219,7 +220,7 @@ func TestNetworkSettingsSitePoliciesResponsiveWidths(t *testing.T) {
 	}
 
 	for _, w := range []int{720, 1000, 1280} {
-		tt := ui.NewTester(app.View, w, 1600)
+		tt := newTestTester(app.View, w, 1600)
 		settle(tt, 2)
 		wf := float32(w)
 		for _, lbl := range labels {

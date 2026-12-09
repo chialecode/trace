@@ -5,7 +5,6 @@ import (
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/service"
-	"github.com/egoist/mygo/ui"
 )
 
 type refreshReportBackend struct {
@@ -22,6 +21,7 @@ func (b *refreshReportBackend) RefreshLibrary() (library.RebuildReport, error) {
 // The media library's "刷新" rescans the folders and lists what was deleted
 // outside TRACE: removed items with their folder, missing files by name.
 func TestLibraryRefreshListsDeletedFiles(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 1)
@@ -32,7 +32,7 @@ func TestLibraryRefreshListsDeletedFiles(t *testing.T) {
 	}}
 	app.backend = backend
 	app.Navigate(RouteLibrary)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if err := tt.Click("刷新媒体库"); err != nil {
 		t.Fatal(err)

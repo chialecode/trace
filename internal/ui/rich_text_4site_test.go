@@ -24,6 +24,7 @@ func collectRichLinkLabelsAndURLs(paras []richParagraph) (labels, urls []string)
 }
 
 func TestFourSiteRichTextParsingAndBoundaryRules(t *testing.T) {
+	t.Parallel()
 	// 1. Weibo: paired #话题# (incl. #名称[超话]# fallback + Pass 2 override), @昵称 (incl. //@昵称:), paired $股票$.
 	t.Run("weibo", func(t *testing.T) {
 		longTopic := "#" + strings.Repeat("字", 41) + "#"
@@ -293,12 +294,13 @@ func TestFourSiteRichTextParsingAndBoundaryRules(t *testing.T) {
 }
 
 func TestFourSiteBiosAndDouyinHeadlineRichTextUI(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
 	desk := stub.raw.Desktop().(*service.MockDesktop)
 	app.CompleteLogin()
-	tt := ui.NewTester(app.View, 1280, 1200)
+	tt := newTestTester(app.View, 1280, 1200)
 
 	// 1. Weibo User Bio rich text (#话题#, @昵称, $股票$, bare domain).
 	app.CurrentWeiboUser = &service.WeiboUserView{
@@ -532,6 +534,7 @@ func TestFourSiteBiosAndDouyinHeadlineRichTextUI(t *testing.T) {
 }
 
 func TestFourSiteWeiboLongtextEditHistoryAndHomePostCardsUI(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 
@@ -558,7 +561,7 @@ func TestFourSiteWeiboLongtextEditHistoryAndHomePostCardsUI(t *testing.T) {
 			},
 		},
 	})
-	tt := ui.NewTester(app.View, 1280, 1400)
+	tt := newTestTester(app.View, 1280, 1400)
 	tt.Frame()
 	for _, lbl := range []string{
 		"打开链接：极光超话",
@@ -600,7 +603,7 @@ func TestFourSiteWeiboLongtextEditHistoryAndHomePostCardsUI(t *testing.T) {
 			PubTs:      1710061200,
 		},
 	}
-	ttCards := ui.NewTester(func(c *ui.Context) {
+	ttCards := newTestTester(func(c *ui.Context) {
 		ui.Column(c).FillWidth().Children(func() {
 			for _, card := range cards {
 				app.renderPostCard(c, card)

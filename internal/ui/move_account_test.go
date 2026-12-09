@@ -19,7 +19,6 @@ import (
 	"github.com/chialecode/trace/internal/service"
 	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/subscription"
-	"github.com/egoist/mygo/ui"
 )
 
 type failingMoveBackend struct {
@@ -106,6 +105,7 @@ func newMoveTestEnv(t *testing.T) (*App, *service.Backend, *atomic.Int32, func()
 }
 
 func TestMoveAccountFromSubscriptionDetailAllThreeSitesZeroNetwork(t *testing.T) {
+	t.Parallel()
 	app, raw, siteHTTP, cleanup := newMoveTestEnv(t)
 	defer cleanup()
 
@@ -159,7 +159,7 @@ func TestMoveAccountFromSubscriptionDetailAllThreeSitesZeroNetwork(t *testing.T)
 	app.RefreshData()
 	siteHTTP.Store(0)
 
-	tt := ui.NewTester(app.View, 1280, 900)
+	tt := newTestTester(app.View, 1280, 900)
 	app.OpenSubscriptionDetail(subSrc)
 	tt.Frame()
 	if len(app.SubFeedItems) != 3 {
@@ -307,6 +307,7 @@ func TestMoveAccountFromSubscriptionDetailAllThreeSitesZeroNetwork(t *testing.T)
 }
 
 func TestMoveAccountFromAllAccountsAndEmptyOtherSubsAndErrorHandling(t *testing.T) {
+	t.Parallel()
 	app, raw, siteHTTP, cleanup := newMoveTestEnv(t)
 	defer cleanup()
 
@@ -321,7 +322,7 @@ func TestMoveAccountFromAllAccountsAndEmptyOtherSubsAndErrorHandling(t *testing.
 	siteHTTP.Store(0)
 
 	app.Navigate(RouteSubscriptions)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if err := tt.Click("订阅侧栏：全部账号"); err != nil {
 		t.Fatal(err)

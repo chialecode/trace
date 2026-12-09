@@ -13,7 +13,6 @@ import (
 	"github.com/chialecode/trace/internal/service"
 	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/subscription"
-	"github.com/egoist/mygo/ui"
 )
 
 // mineStub answers 我的 from memory and counts every request.
@@ -236,10 +235,11 @@ func newMineApp(t *testing.T) (*App, *mineStub, func()) {
 }
 
 func TestMineFoldedPanelAndFirstChoiceRequests(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newMineApp(t)
 	defer cleanup()
 	app.Navigate(RouteMine)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if _, ok := tt.Find("我的选择提示"); !ok {
 		t.Fatal("entering 我的 should ask to choose a function")
@@ -309,11 +309,12 @@ func TestMineFoldedPanelAndFirstChoiceRequests(t *testing.T) {
 }
 
 func TestMineScrollLoadsNextPageOnceAndKeepsPosition(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newMineApp(t)
 	defer cleanup()
 	app.Navigate(RouteMine)
 	app.mineSelect("bilibili", service.AccountFavorites)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	l := app.mineCurrentList()
 	if l == nil || len(l.Items) != 20 || !l.HasMore {
@@ -388,11 +389,12 @@ func TestMineScrollLoadsNextPageOnceAndKeepsPosition(t *testing.T) {
 }
 
 func TestMineItemsOpenThroughOpenLink(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newMineApp(t)
 	defer cleanup()
 	app.Navigate(RouteMine)
 	app.mineSelect("bilibili", service.AccountFavorites)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	before := len(app.backend.ListHistory())
 	// The invalid row is not clickable and has no "⋯".
@@ -451,12 +453,13 @@ func TestMineItemsOpenThroughOpenLink(t *testing.T) {
 }
 
 func TestMineErrorsEmptyAndSignOut(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newMineApp(t)
 	defer cleanup()
 	stub.errs["bilibili/toview/all/"] = &site.Error{Site: site.Bilibili, Kind: site.ErrKindRiskControl, Message: "请求触发风控拦截，已停止自动请求"}
 	app.Navigate(RouteMine)
 	app.mineSelect("bilibili", service.AccountToView)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if _, ok := tt.Find("我的列表为空"); ok {
 		t.Fatal("a risk-control error shown as empty")
@@ -503,10 +506,11 @@ func TestMineErrorsEmptyAndSignOut(t *testing.T) {
 }
 
 func TestMineNarrowWindowChooserAndBack(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newMineApp(t)
 	defer cleanup()
 	app.Navigate(RouteMine)
-	tt := ui.NewTester(app.View, 720, 760)
+	tt := newTestTester(app.View, 720, 760)
 	tt.Frame()
 	if _, ok := tt.Find("上下文侧栏"); ok {
 		t.Fatal("720 wide has no panel")
@@ -530,7 +534,7 @@ func TestMineNarrowWindowChooserAndBack(t *testing.T) {
 	}
 	for _, w := range []int{1280, 1000, 720} {
 		app.Mine.Picker = false
-		tt := ui.NewTester(app.View, w, 760)
+		tt := newTestTester(app.View, w, 760)
 		tt.Frame()
 		page, _ := tt.Find("中栏内容")
 		if page.X+page.W > float32(w)+0.5 {
@@ -540,6 +544,7 @@ func TestMineNarrowWindowChooserAndBack(t *testing.T) {
 }
 
 func TestMineHistoryDateGroups(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 14, 15, 0, 0, 0, time.Local)
 	at := func(d time.Duration) int64 { return now.Add(-d).Unix() }
 	items := []service.AccountItem{{ViewedAt: at(time.Hour)}, {ViewedAt: at(20 * time.Hour)}, {ViewedAt: at(4 * 24 * time.Hour)}, {ViewedAt: at(5 * 24 * time.Hour)}}
@@ -557,6 +562,7 @@ func TestMineHistoryDateGroups(t *testing.T) {
 // A function chosen while another function's folders are on the way must not
 // drop those folders: coming back shows them without asking the site again.
 func TestMineFoldersSurviveChoosingAnotherFunction(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newMineApp(t)
 	defer cleanup()
 	app.Navigate(RouteMine)
@@ -598,6 +604,7 @@ func TestMineFoldersSurviveChoosingAnotherFunction(t *testing.T) {
 
 // A Douyin work TRACE cannot open is a grey card: no open button, no 缓存.
 func TestMineUnsupportedDouyinWorkIsNotClickable(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newMineApp(t)
 	defer cleanup()
 	stub.logged["douyin"] = true
@@ -609,7 +616,7 @@ func TestMineUnsupportedDouyinWorkIsNotClickable(t *testing.T) {
 	}}
 	app.Navigate(RouteMine)
 	app.mineSelect("douyin", service.AccountLikes)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	tt.Frame()
 	if _, found := tt.Find("打开作品：" + ok.ID); !found {
@@ -627,6 +634,7 @@ func TestMineUnsupportedDouyinWorkIsNotClickable(t *testing.T) {
 }
 
 func TestMineWeiboFavoritesPostAndRetweetMediaViewerAndNavigation(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newMineApp(t)
 	defer cleanup()
 	stub.logged["weibo"] = true
@@ -699,7 +707,7 @@ func TestMineWeiboFavoritesPostAndRetweetMediaViewerAndNavigation(t *testing.T) 
 	}
 
 	app.OpenMine("weibo", service.AccountFavorites)
-	tt := ui.NewTester(app.View, 1280, 1100)
+	tt := newTestTester(app.View, 1280, 1100)
 	tt.Frame()
 	tt.Frame()
 
@@ -752,7 +760,7 @@ func TestMineWeiboFavoritesPostAndRetweetMediaViewerAndNavigation(t *testing.T) 
 	}
 
 	// 4. Narrow 720px layout has zero horizontal overflow.
-	ttNarrow := ui.NewTester(app.View, 720, 960)
+	ttNarrow := newTestTester(app.View, 720, 960)
 	ttNarrow.Frame()
 	centerRect, ok := ttNarrow.Find("中栏内容")
 	rowRect, okRow := ttNarrow.Find("我的微博行：" + imgMid)
@@ -794,6 +802,7 @@ func mineDouyinWorks(prefix string, n int) []service.AccountItem {
 }
 
 func TestMineDouyinWatchHistoryGridPaginationDetailBackAndSignOut(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newMineApp(t)
 	defer cleanup()
 	stub.logged["douyin"] = true
@@ -805,7 +814,7 @@ func TestMineDouyinWatchHistoryGridPaginationDetailBackAndSignOut(t *testing.T) 
 	stub.pages["douyin/watch_history//2|1732400100"] = service.AccountPage{Items: page2, HasMore: false}
 
 	app.Navigate(RouteMine)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if err := tt.Click("我的站点：抖音"); err != nil {
 		t.Fatal(err)
@@ -879,7 +888,7 @@ func TestMineDouyinWatchHistoryGridPaginationDetailBackAndSignOut(t *testing.T) 
 
 	// Narrow 720px chooser exposes 观看历史 and opens grid with zero horizontal overflow.
 	app.Mine.Picker = true
-	ttNarrow := ui.NewTester(app.View, 720, 800)
+	ttNarrow := newTestTester(app.View, 720, 800)
 	ttNarrow.Frame()
 	if _, ok := ttNarrow.Find("我的功能：抖音 观看历史"); !ok {
 		t.Fatal("narrow chooser lacks 观看历史")
@@ -904,7 +913,7 @@ func TestMineDouyinWatchHistoryGridPaginationDetailBackAndSignOut(t *testing.T) 
 	app.mineClearSite("douyin")
 	stub.errs["douyin/watch_history//"] = &site.Error{Site: site.Douyin, Kind: site.ErrKindRiskControl, Message: "抖音返回了空壳，登录已失效或被拦截"}
 	app.mineSelect("douyin", service.AccountWatchHistory)
-	ttErr := ui.NewTester(app.View, 1280, 860)
+	ttErr := newTestTester(app.View, 1280, 860)
 	ttErr.Frame()
 	if _, ok := ttErr.Find("我的列表为空"); ok {
 		t.Fatal("watch history error shown as empty")
@@ -938,6 +947,7 @@ func TestMineDouyinWatchHistoryGridPaginationDetailBackAndSignOut(t *testing.T) 
 }
 
 func TestMineSameAccountReloginClearsFailedListsAndAutoReloadsActiveView(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newMineApp(t)
 	defer cleanup()
 	stub.mu.Lock()
@@ -952,7 +962,7 @@ func TestMineSameAccountReloginClearsFailedListsAndAutoReloadsActiveView(t *test
 	// Load following successfully, then switch to likes which fails.
 	app.mineSelect("douyin", service.AccountFollowing)
 	app.mineSelect("douyin", service.AccountLikes)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	followingList := app.Mine.Lists["douyin/following/"]

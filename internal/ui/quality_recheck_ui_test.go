@@ -4,10 +4,10 @@ import (
 	"testing"
 
 	"github.com/chialecode/trace/internal/service"
-	"github.com/egoist/mygo/ui"
 )
 
 func TestSettingsDelayedQualityRecheckToggleAndTasksQueueCard(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -20,7 +20,7 @@ func TestSettingsDelayedQualityRecheckToggleAndTasksQueueCard(t *testing.T) {
 	app.Navigate(RouteSettings)
 	app.SettingsCategory = "quality"
 	for _, w := range []int{1280, 1000, 720} {
-		tt := ui.NewTester(app.View, w, 860)
+		tt := newTestTester(app.View, w, 860)
 		tt.Frame()
 		if !tt.HasText("打开已缓存视频时检查画质更新") {
 			t.Fatalf("width=%d: missing UpgradeCheckOnOpen label on quality settings page", w)
@@ -34,7 +34,7 @@ func TestSettingsDelayedQualityRecheckToggleAndTasksQueueCard(t *testing.T) {
 		}
 	}
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if err := tt.Click("开关新缓存延迟复查画质"); err != nil {
 		t.Fatalf("click 开关新缓存延迟复查画质: %v", err)
@@ -98,7 +98,7 @@ func TestSettingsDelayedQualityRecheckToggleAndTasksQueueCard(t *testing.T) {
 	app.selectTasksQueue("")
 
 	for _, w := range []int{720, 1000, 1280} {
-		qt := ui.NewTester(app.View, w, 860)
+		qt := newTestTester(app.View, w, 860)
 		qt.Frame()
 		if !qt.HasText("画质延迟复查 · 抖音") {
 			t.Fatalf("width=%d: missing delayed quality recheck card title", w)

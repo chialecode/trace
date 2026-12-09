@@ -14,7 +14,6 @@ import (
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/service"
 	"github.com/chialecode/trace/internal/subscription"
-	"github.com/egoist/mygo/ui"
 )
 
 func buildUITestMP4(t *testing.T, frames int) []byte {
@@ -120,6 +119,7 @@ func waitLocalImportJobStatus(t *testing.T, app *App, drain func(), jobID, want 
 }
 
 func TestLocalImportedItemUICompatibility(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -220,7 +220,7 @@ func TestLocalImportedItemUICompatibility(t *testing.T) {
 	//    render "本地存档: legacy_..." (never "BVID: legacy_..."),
 	//    and hide "本机详情更多" ("在解析页打开" / "复制链接" / "在浏览器中打开").
 	app.OpenLibraryItemDetail(meta)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	texts := strings.Join(tt.Texts(), "\n")
 	if !strings.Contains(texts, "· 本地导入") {
 		t.Fatalf("expected '· 本地导入' in offline detail for Mid==0; texts:\n%s", texts)
@@ -265,6 +265,7 @@ func TestLocalImportedItemUICompatibility(t *testing.T) {
 }
 
 func TestLocalImportModalEndToEndAndPendingAutoCache(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -318,7 +319,7 @@ func TestLocalImportModalEndToEndAndPendingAutoCache(t *testing.T) {
 
 	// 1. Open modal from 媒体库 › ⋯ → 导入本地视频….
 	app.Navigate(RouteLibrary)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	clickMust(t, tt, "媒体库更多菜单")
 	clickMust(t, tt, "导入本地视频…")
 	if !app.LocalImport.Open {
@@ -412,18 +413,18 @@ func TestLocalImportModalEndToEndAndPendingAutoCache(t *testing.T) {
 
 	// Render across 1280, 1000, 720 widths without overflow.
 	for _, w := range []int{1280, 1000, 720} {
-		tw := ui.NewTester(app.View, w, 860)
-		dlg, ok := tw.Find("导入本地视频对话框")
+		tt.SetSize(w, 860)
+		dlg, ok := tt.Find("导入本地视频对话框")
 		if !ok || dlg.X < -0.5 || dlg.X+dlg.W > float32(w)+0.5 {
 			t.Fatalf("width=%d: dialog out of bounds: ok=%v rect=%+v", w, ok, dlg)
 		}
-		if !tw.HasText("待自动缓存（默认不勾选）") {
+		if !tt.HasText("待自动缓存（默认不勾选）") {
 			t.Fatalf("width=%d: expected 待自动缓存（默认不勾选） badge in preview", w)
 		}
 	}
 
 	// Filter chip for pending_auto works and manual checkbox toggle works!
-	tt.Frame()
+	tt.SetSize(1280, 860)
 	clickMust(t, tt, "本地导入筛选：待自动缓存 1")
 	if app.LocalImport.Filter != "pending_auto" {
 		t.Fatalf("Filter = %q, want pending_auto", app.LocalImport.Filter)
@@ -486,6 +487,7 @@ func TestLocalImportModalEndToEndAndPendingAutoCache(t *testing.T) {
 }
 
 func TestLocalImportSubscriptionFilterScopedSelectionAndExpandableAuthors(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -536,7 +538,7 @@ func TestLocalImportSubscriptionFilterScopedSelectionAndExpandableAuthors(t *tes
 	app.openLocalImportDialog()
 	app.LocalImport.Path = srcRoot
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	clickMust(t, tt, "扫描本地视频文件夹")
 	drainUI()
 	waitLocalImportJobStatus(t, app, drainUI, app.LocalImport.JobID, service.TransferReady)
@@ -563,21 +565,22 @@ func TestLocalImportSubscriptionFilterScopedSelectionAndExpandableAuthors(t *tes
 
 	// Render across 1280, 1000, 720 widths without overflow and verify subscription filter bar & badges.
 	for _, w := range []int{1280, 1000, 720} {
-		tw := ui.NewTester(app.View, w, 860)
-		dlg, ok := tw.Find("导入本地视频对话框")
+		tt.SetSize(w, 860)
+		dlg, ok := tt.Find("导入本地视频对话框")
 		if !ok || dlg.X < -0.5 || dlg.X+dlg.W > float32(w)+0.5 {
 			t.Fatalf("width=%d: dialog out of bounds: ok=%v rect=%+v", w, ok, dlg)
 		}
-		if _, ok := tw.Find("本地导入按订阅筛选栏"); !ok {
+		if _, ok := tt.Find("本地导入按订阅筛选栏"); !ok {
 			t.Fatalf("width=%d: missing 本地导入按订阅筛选栏", w)
 		}
-		if !tw.HasText("科技观察 2/2") || !tw.HasText("待首扫频道 0/2") || !tw.HasText("未订阅 1/1") {
-			t.Fatalf("width=%d: missing expected subscription chips; texts=%v", w, tw.Texts())
+		if !tt.HasText("科技观察 2/2") || !tt.HasText("待首扫频道 0/2") || !tt.HasText("未订阅 1/1") {
+			t.Fatalf("width=%d: missing expected subscription chips; texts=%v", w, tt.Texts())
 		}
-		if !tw.HasText("订阅：科技观察") {
+		if !tt.HasText("订阅：科技观察") {
 			t.Fatalf("width=%d: expected subscription badge '订阅：科技观察' on author row", w)
 		}
 	}
+	tt.SetSize(1280, 860)
 
 	// 1. Click subscription filter chip "科技观察" -> narrows candidate list + combines with status filter!
 	clickMust(t, tt, "本地导入订阅筛选：科技观察")
@@ -703,6 +706,7 @@ func TestLocalImportSubscriptionFilterScopedSelectionAndExpandableAuthors(t *tes
 }
 
 func TestLocalImportAuthorUIDOverrideAndPossibleDuplicateUI(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -737,7 +741,7 @@ func TestLocalImportAuthorUIDOverrideAndPossibleDuplicateUI(t *testing.T) {
 	app.openLocalImportDialog()
 	app.LocalImport.Path = srcRoot
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	clickMust(t, tt, "扫描本地视频文件夹")
 	drainUI()
 	waitLocalImportJobStatus(t, app, drainUI, app.LocalImport.JobID, service.TransferReady)
@@ -768,15 +772,16 @@ func TestLocalImportAuthorUIDOverrideAndPossibleDuplicateUI(t *testing.T) {
 
 	// Verify 720, 1000, 1280 widths render with zero horizontal overflow while editor is open.
 	for _, w := range []int{1280, 1000, 720} {
-		tw := ui.NewTester(app.View, w, 860)
-		dlg, ok := tw.Find("导入本地视频对话框")
+		tt.SetSize(w, 860)
+		dlg, ok := tt.Find("导入本地视频对话框")
 		if !ok || dlg.X < -0.5 || dlg.X+dlg.W > float32(w)+0.5 {
 			t.Fatalf("width=%d: dialog out of bounds with override editor open: ok=%v rect=%+v", w, ok, dlg)
 		}
-		if _, ok := tw.Find("作者 UID 绑定面板：旧昵称目录"); !ok {
+		if _, ok := tt.Find("作者 UID 绑定面板：旧昵称目录"); !ok {
 			t.Fatalf("width=%d: missing override editor panel", w)
 		}
 	}
+	tt.SetSize(1280, 860)
 
 	// Invalid UID input shows inline error and keeps editor open.
 	app.LocalImport.EditingUIDInput = "not-a-uid"
@@ -878,6 +883,7 @@ func TestLocalImportAuthorUIDOverrideAndPossibleDuplicateUI(t *testing.T) {
 }
 
 func TestTransferImportUnrecognizedCrossHintToLocalImport(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -895,7 +901,7 @@ func TestTransferImportUnrecognizedCrossHintToLocalImport(t *testing.T) {
 
 	app.openImportPage()
 	app.Transfer.ImportPath = srcRoot
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	clickMust(t, tt, "扫描导入文件夹")
 	drainUI()
 
@@ -917,15 +923,16 @@ func TestTransferImportUnrecognizedCrossHintToLocalImport(t *testing.T) {
 
 	// Verify cross-hint card renders cleanly across 1280, 1000, and 720 widths.
 	for _, w := range []int{1280, 1000, 720} {
-		tw := ui.NewTester(app.View, w, 860)
-		hint, ok := tw.Find("本地视频目录导入提示")
+		tt.SetSize(w, 860)
+		hint, ok := tt.Find("本地视频目录导入提示")
 		if !ok || hint.X < -0.5 || hint.X+hint.W > float32(w)+0.5 {
 			t.Fatalf("width=%d: missing or overflowing 本地视频目录导入提示: ok=%v rect=%+v", w, ok, hint)
 		}
-		if _, ok := tw.Find("切换到导入本地视频"); !ok {
+		if _, ok := tt.Find("切换到导入本地视频"); !ok {
 			t.Fatalf("width=%d: missing 切换到导入本地视频 button", w)
 		}
 	}
+	tt.SetSize(1280, 860)
 
 	// Click "改用「导入本地视频…」" -> switches directly to local import dialog and scans srcRoot!
 	clickMust(t, tt, "切换到导入本地视频")

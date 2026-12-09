@@ -11,10 +11,10 @@ import (
 	"github.com/chialecode/trace/internal/live"
 	"github.com/chialecode/trace/internal/service"
 	"github.com/chialecode/trace/internal/subscription"
-	"github.com/egoist/mygo/ui"
 )
 
 func TestTasksSectionLegacyNormalization(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -53,6 +53,7 @@ func TestTasksSectionLegacyNormalization(t *testing.T) {
 }
 
 func TestTasksFourSectionsCountsAttentionAggregationAndResponsiveOverflow(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -173,7 +174,7 @@ func TestTasksFourSectionsCountsAttentionAggregationAndResponsiveOverflow(t *tes
 		t.Fatalf("activeTransferCount() = %d, want 1", got)
 	}
 
-	tt := ui.NewTester(app.View, 1280, 960)
+	tt := newTestTester(app.View, 1280, 960)
 	tt.Frame()
 
 	for _, wantText := range []string{"进行中（2）", "直播（1）", "待处理（5）", "记录（1）"} {
@@ -344,11 +345,10 @@ func TestTasksFourSectionsCountsAttentionAggregationAndResponsiveOverflow(t *tes
 	for _, sec := range []string{TasksSectionActive, TasksSectionLive, TasksSectionAttention, TasksSectionRecords} {
 		app.TasksSection = sec
 		for _, w := range []int{1280, 1000, 720} {
-			tw := ui.NewTester(app.View, w, 860)
-			tw.Frame()
+			tt.SetSize(w, 860)
 			if w < 1000 {
 				for _, seg := range []string{"任务分段：进行中", "任务分段：直播", "任务分段：待处理", "任务分段：记录"} {
-					r, ok := tw.Find(seg)
+					r, ok := tt.Find(seg)
 					if !ok {
 						t.Fatalf("sec=%s width=%d missing %q", sec, w, seg)
 					}
@@ -358,7 +358,7 @@ func TestTasksFourSectionsCountsAttentionAggregationAndResponsiveOverflow(t *tes
 				}
 			} else {
 				for _, item := range []string{"任务侧栏：进行中", "任务侧栏：直播", "任务侧栏：待处理", "任务侧栏：记录"} {
-					r, ok := tw.Find(item)
+					r, ok := tt.Find(item)
 					if !ok {
 						t.Fatalf("sec=%s width=%d missing %q", sec, w, item)
 					}
@@ -367,7 +367,7 @@ func TestTasksFourSectionsCountsAttentionAggregationAndResponsiveOverflow(t *tes
 					}
 				}
 			}
-			center, ok := tw.Find("中栏内容")
+			center, ok := tt.Find("中栏内容")
 			if !ok || center.X < -0.5 || center.X+center.W > float32(w)+0.5 {
 				t.Fatalf("sec=%s width=%d center column overflowed: ok=%v rect=%+v", sec, w, ok, center)
 			}
@@ -376,6 +376,7 @@ func TestTasksFourSectionsCountsAttentionAggregationAndResponsiveOverflow(t *tes
 }
 
 func TestSubscriptionsSidebarAndNarrowCheckPlanNavigation(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -393,7 +394,7 @@ func TestSubscriptionsSidebarAndNarrowCheckPlanNavigation(t *testing.T) {
 
 	// 1280px sidebar: 全部订阅 -> 全部账号 -> 检查计划 -> 订阅详情 (mutually exclusive).
 	app.Navigate(RouteSubscriptions)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	for _, lbl := range []string{"订阅侧栏：全部订阅", "订阅侧栏：全部账号", "订阅侧栏：检查计划"} {
 		if _, ok := tt.Find(lbl); !ok {
@@ -425,7 +426,7 @@ func TestSubscriptionsSidebarAndNarrowCheckPlanNavigation(t *testing.T) {
 
 	// Narrow 720px switcher moves cleanly between 全部订阅 / 全部账号 / 检查计划 with zero overflow.
 	app.SubDetailOpen = false
-	narrow := ui.NewTester(app.View, 720, 860)
+	narrow := newTestTester(app.View, 720, 860)
 	narrow.Frame()
 	if err := narrow.Click("订阅页检查计划"); err != nil {
 		t.Fatal(err)
@@ -460,6 +461,7 @@ func TestSubscriptionsSidebarAndNarrowCheckPlanNavigation(t *testing.T) {
 }
 
 func TestTasksInProgressAndAttentionStrictMutualExclusionAndEmptyJump(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -530,7 +532,7 @@ func TestTasksInProgressAndAttentionStrictMutualExclusionAndEmptyJump(t *testing
 	// 2. Render 进行中 › 下载任务: only non-attention cards + 清除已结束（2）, zero attention cards/buttons.
 	app.Navigate(RouteTasks)
 	app.selectTasksDownloads()
-	tt := ui.NewTester(app.View, 1280, 1600)
+	tt := newTestTester(app.View, 1280, 1600)
 	tt.Frame()
 
 	for _, id := range []string{"dl_running", "dl_queued", "dl_pause_user", "dl_completed", "dl_canceled"} {
@@ -573,17 +575,17 @@ func TestTasksInProgressAndAttentionStrictMutualExclusionAndEmptyJump(t *testing
 	// 4. Empty 进行中 › 下载任务 while attention tasks exist: shows calm redirect + jump button, zero overflow at 720/1000/1280.
 	app.Tasks = append([]download.Task(nil), allTasks[5:]...)
 	app.selectTasksDownloads()
+	ttJump := newTestTester(app.View, 720, 860)
 	for _, w := range []int{720, 1000, 1280} {
-		tw := ui.NewTester(app.View, w, 860)
-		tw.Frame()
-		if !tw.HasText("当前没有进行中的下载任务") || !tw.HasText("另有 5 个失败或未完成的下载任务等待处理") {
+		ttJump.SetSize(w, 860)
+		if !ttJump.HasText("当前没有进行中的下载任务") || !ttJump.HasText("另有 5 个失败或未完成的下载任务等待处理") {
 			t.Fatalf("width=%d missing empty-state attention redirect copy", w)
 		}
-		if _, ok := tw.Find("清除已结束的任务"); ok {
+		if _, ok := ttJump.Find("清除已结束的任务"); ok {
 			t.Fatalf("width=%d must not show 清除已结束 when no finished downloads exist", w)
 		}
 		for _, lbl := range []string{"下载任务空状态", "下载空态跳转待处理", "下载空态跳转缓存队列"} {
-			r, ok := tw.Find(lbl)
+			r, ok := ttJump.Find(lbl)
 			if !ok {
 				t.Fatalf("width=%d missing %q", w, lbl)
 			}
@@ -592,8 +594,7 @@ func TestTasksInProgressAndAttentionStrictMutualExclusionAndEmptyJump(t *testing
 			}
 		}
 	}
-	ttJump := ui.NewTester(app.View, 1280, 860)
-	ttJump.Frame()
+	ttJump.SetSize(1280, 860)
 	if err := ttJump.Click("下载空态跳转待处理"); err != nil {
 		t.Fatalf("click 下载空态跳转待处理: %v", err)
 	}
@@ -616,6 +617,7 @@ func TestTasksInProgressAndAttentionStrictMutualExclusionAndEmptyJump(t *testing
 }
 
 func TestTasksAttentionCategorySubTabsAutoLandingScrollIsolationAndEmptyJumps(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -686,7 +688,7 @@ func TestTasksAttentionCategorySubTabsAutoLandingScrollIsolationAndEmptyJumps(t 
 	// scroll 内容冲突 -> switch to 失败下载 (Y=0) -> switch back to 内容冲突 (Y preserved).
 	app.selectTasksAttentionTab(TasksAttentionTabConflicts)
 	app.ConflictReplaceConfirmID = "c_bili"
-	tScroll := ui.NewTester(app.View, 1280, 360)
+	tScroll := newTestTester(app.View, 1280, 360)
 	tScroll.Frame()
 	app.attentionConflictsScroll.Y = 120
 	tScroll.Frame()
@@ -712,7 +714,7 @@ func TestTasksAttentionCategorySubTabsAutoLandingScrollIsolationAndEmptyJumps(t 
 		t.Fatalf("conflicts scroll lost after round-trip to downloads: got %v, want %v", app.attentionConflictsScroll.Y, savedConflictY)
 	}
 	app.selectTasksAttentionTab(TasksAttentionTabDownloads)
-	tt := ui.NewTester(app.View, 1280, 900)
+	tt := newTestTester(app.View, 1280, 900)
 	tt.Frame()
 
 	// 3b. openConflictForTask fallback behavior:
@@ -790,10 +792,9 @@ func TestTasksAttentionCategorySubTabsAutoLandingScrollIsolationAndEmptyJumps(t 
 	for _, tab := range []string{TasksAttentionTabDownloads, TasksAttentionTabConflicts, TasksAttentionTabIncidents} {
 		app.selectTasksAttentionTab(tab)
 		for _, w := range []int{720, 1000, 1280} {
-			tw := ui.NewTester(app.View, w, 860)
-			tw.Frame()
+			tt.SetSize(w, 860)
 			for _, lbl := range []string{"待处理子标签栏", "待处理子标签：失败下载", "待处理子标签：内容冲突", "待处理子标签：录制异常"} {
-				r, ok := tw.Find(lbl)
+				r, ok := tt.Find(lbl)
 				if !ok {
 					t.Fatalf("tab=%s width=%d missing %q", tab, w, lbl)
 				}
@@ -806,10 +807,9 @@ func TestTasksAttentionCategorySubTabsAutoLandingScrollIsolationAndEmptyJumps(t 
 	// Per-tab empty state at 720px: quick-jump pills must not overflow.
 	app.Tasks = nil
 	app.selectTasksAttentionTab(TasksAttentionTabDownloads)
-	tw720 := ui.NewTester(app.View, 720, 860)
-	tw720.Frame()
+	tt.SetSize(720, 860)
 	for _, lbl := range []string{"待处理分类空状态", "待处理空态跳转：内容冲突", "待处理空态跳转：录制异常"} {
-		r, ok := tw720.Find(lbl)
+		r, ok := tt.Find(lbl)
 		if !ok {
 			t.Fatalf("720px per-tab empty state missing %q", lbl)
 		}

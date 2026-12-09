@@ -16,6 +16,7 @@ import (
 )
 
 func TestAuthExpiryClosesMediaOverlaysAndPreservesPage(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -35,12 +36,13 @@ func TestAuthExpiryClosesMediaOverlaysAndPreservesPage(t *testing.T) {
 }
 
 func TestFullscreenControlsCallWindowAndRestoreOnClose(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	var calls []bool
 	app.BindFullscreenHandler(func(fullscreen bool) { calls = append(calls, fullscreen) })
 	app.PlayerOverlay.Open = true
-	tester := ui.NewTester(app.View, 720, 560)
+	tester := newTestTester(app.View, 720, 560)
 	tester.Click("播放器全屏")
 	if len(calls) != 1 || !calls[0] {
 		t.Fatalf("fullscreen button did not call the native window: %v", calls)
@@ -83,6 +85,7 @@ func (b *delayedViewerBackend) FetchImage(ctx context.Context, _ string) ([]byte
 }
 
 func TestClosedImageViewerRejectsLateFetchAndCancelsWork(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -119,6 +122,7 @@ func TestClosedImageViewerRejectsLateFetchAndCancelsWork(t *testing.T) {
 }
 
 func TestNewImageViewerPreservesInteractionWhenFetchesFinish(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -162,10 +166,11 @@ func (b failedPlayerPreferencesBackend) MutateUIState(func(*uistate.State)) (uis
 }
 
 func TestPlayerOffersVolumeAndDensityAndReportsPreferenceFailure(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	app.PlayerOverlay.Open = true
-	tester := ui.NewTester(app.View, 720, 560)
+	tester := newTestTester(app.View, 720, 560)
 	tester.Click("播放器音量")
 	if _, ok := tester.Find("播放器音量调节"); !ok {
 		t.Fatal("the volume control only toggles mute and offers no level adjustment")
@@ -182,6 +187,7 @@ func TestPlayerOffersVolumeAndDensityAndReportsPreferenceFailure(t *testing.T) {
 }
 
 func TestPlayerPreferencesRestoreAreaAndSilentVolume(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	st := app.backend.GetUIState()
@@ -201,6 +207,7 @@ func TestPlayerPreferencesRestoreAreaAndSilentVolume(t *testing.T) {
 }
 
 func TestPlayerVolumeAndDensityInputsChangePlaybackAndPersist(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if err := app.player.LoadDecoder("explicit media fixture", player.NewSynthDecoder(16, 16, time.Second, 30)); err != nil {
@@ -212,7 +219,7 @@ func TestPlayerVolumeAndDensityInputsChangePlaybackAndPersist(t *testing.T) {
 	app.player.SetSubtitles([]player.SubtitleTrack{{Lang: "zh-CN", Cues: []player.SubtitleCue{{StartSec: 0, EndSec: 1, Text: "合成字幕"}}}})
 	app.PlayerOverlay.SubtitleOptions = []string{"关闭", "zh-CN"}
 	app.PlayerOverlay.Open = true
-	tester := ui.NewTester(app.View, 720, 560)
+	tester := newTestTester(app.View, 720, 560)
 	if err := tester.Click("播放器音量"); err != nil {
 		t.Fatal(err)
 	}
@@ -287,11 +294,12 @@ func TestPlayerVolumeAndDensityInputsChangePlaybackAndPersist(t *testing.T) {
 }
 
 func TestPlayerMissingSidecarsExplainAndDisableTheirControls(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	app.PlayerOverlay.Open = true
 	app.PlayerOverlay.SubtitleOptions = []string{"关闭"}
-	tester := ui.NewTester(app.View, 720, 560)
+	tester := newTestTester(app.View, 720, 560)
 	if err := tester.Click("播放器更多菜单"); err != nil {
 		t.Fatal(err)
 	}
@@ -316,10 +324,11 @@ func TestPlayerMissingSidecarsExplainAndDisableTheirControls(t *testing.T) {
 }
 
 func TestHiddenImageControlsWakeOnOrdinaryKey(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	app.ImageViewer = ImageViewerState{Open: true, Zoom: 1, Fit: true}
-	tester := ui.NewTester(app.View, 720, 560)
+	tester := newTestTester(app.View, 720, 560)
 	tester.Advance(2100 * time.Millisecond)
 	if !app.ImageViewer.ControlsHidden {
 		t.Fatal("image controls did not hide after inactivity")

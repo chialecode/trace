@@ -9,7 +9,6 @@ import (
 
 	"github.com/chialecode/trace/internal/subscription"
 	"github.com/chialecode/trace/internal/uistate"
-	"github.com/egoist/mygo/ui"
 )
 
 func seedPolicyFilterSubs(t *testing.T, app *App) [5]subscription.Subscription {
@@ -65,6 +64,7 @@ func seedPolicyFilterSubs(t *testing.T, app *App) [5]subscription.Subscription {
 }
 
 func TestSubscriptionsPolicyFilterBarActionBarAndNonPollution(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -72,7 +72,7 @@ func TestSubscriptionsPolicyFilterBarActionBarAndNonPollution(t *testing.T) {
 	uiStatePath := filepath.Join(app.backend.Locations().DataDir, "ui-state.json")
 
 	app.Navigate(RouteSubscriptions)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	beforeUIState, beforeErr := os.ReadFile(uiStatePath)
 
@@ -277,6 +277,7 @@ func TestSubscriptionsPolicyFilterBarActionBarAndNonPollution(t *testing.T) {
 }
 
 func TestSettingsCacheTagsCountsShortcutsAndCustomPresetJump(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -318,7 +319,7 @@ func TestSettingsCacheTagsCountsShortcutsAndCustomPresetJump(t *testing.T) {
 
 	app.SettingsCategory = "rules"
 	app.Navigate(RouteSettings)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	// All 3 have scheduled_check -> "全部 3 个订阅已开启" and NO 看未开启 shortcut.
@@ -393,6 +394,7 @@ func TestSettingsCacheTagsCountsShortcutsAndCustomPresetJump(t *testing.T) {
 }
 
 func TestBatchDialogsSavedStateNonJumpingFilterAndAtomicApply(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -440,7 +442,7 @@ func TestBatchDialogsSavedStateNonJumpingFilterAndAtomicApply(t *testing.T) {
 
 	app.SettingsCategory = "rules"
 	app.Navigate(RouteSettings)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	// Part A: RuleBatchDialog saved-state non-jumping filter.
@@ -585,17 +587,18 @@ func TestBatchDialogsSavedStateNonJumpingFilterAndAtomicApply(t *testing.T) {
 }
 
 func TestPolicyFilterSurfacesNoHorizontalOverflowAcrossWidths(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
 	seedPolicyFilterSubs(t, app)
 
+	tt := newTestTester(app.View, 1280, 860)
 	for _, width := range []int{1280, 1000, 720} {
 		// 1. /subscriptions with expanded policy filter + active action bar.
 		app.ResetSubPolicyFilter()
 		app.Navigate(RouteSubscriptions)
-		tt := ui.NewTester(app.View, width, 860)
-		tt.Frame()
+		tt.SetSize(width, 860)
 		if err := tt.Click("订阅策略筛选开关"); err != nil {
 			t.Fatalf("width=%d: %v", width, err)
 		}
@@ -658,8 +661,7 @@ func TestPolicyFilterSurfacesNoHorizontalOverflowAcrossWidths(t *testing.T) {
 	app.ResetSubPolicyFilter()
 	app.Navigate(RouteSubscriptions)
 	app.SubChecksOpen = true
-	tt := ui.NewTester(app.View, 1280, 860)
-	tt.Frame()
+	tt.SetSize(1280, 860)
 	if !tt.HasText("微博与 X 暂不支持直播录制") {
 		t.Fatalf("Check Plan top summary missing global Weibo/X note; texts=%v", tt.Texts())
 	}

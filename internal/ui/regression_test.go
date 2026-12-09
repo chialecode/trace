@@ -29,6 +29,7 @@ import (
 )
 
 func TestOriginalImageAndMissingMediaNeverUseSyntheticFallback(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -65,6 +66,7 @@ func TestOriginalImageAndMissingMediaNeverUseSyntheticFallback(t *testing.T) {
 }
 
 func TestAuthGuardAndNamedMultiAccountSubscriptionUI(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if app.CurrentRoute != RouteLogin {
@@ -86,7 +88,7 @@ func TestAuthGuardAndNamedMultiAccountSubscriptionUI(t *testing.T) {
 	app.RefreshData()
 	app.syncSelectedSubRules(sub)
 	app.Navigate(RouteSubscriptions)
-	tt := ui.NewTester(app.View, 1000, 860)
+	tt := newTestTester(app.View, 1000, 860)
 	if _, ok := tt.Find("选择订阅 " + sub.ID); !ok {
 		t.Fatal("stable subscription ID missing in UI")
 	}
@@ -102,6 +104,7 @@ func TestAuthGuardAndNamedMultiAccountSubscriptionUI(t *testing.T) {
 }
 
 func TestRequestRunsOffWindowAndPublishesOnlyOnDispatcher(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	posted := make(chan func(), 1)
@@ -135,6 +138,7 @@ func TestRequestRunsOffWindowAndPublishesOnlyOnDispatcher(t *testing.T) {
 }
 
 func TestLateRequestErrorDoesNotChangeAnotherUserPage(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	posted, release := make(chan func(), 1), make(chan struct{})
@@ -168,6 +172,7 @@ func (b *failedImageBackend) FetchImage(context.Context, string) ([]byte, error)
 }
 
 func TestUnavailableThumbnailIsNotRetriedEveryFrame(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	backend := &failedImageBackend{BackendAPI: app.backend}
@@ -235,10 +240,11 @@ func seedUIFeed(t *testing.T, app *App, count int) {
 // for DEC-053 ①, which replaces "a new session opens at the newest post": a
 // new session opens where the timeline was read.
 func TestFeedProgressEventsKeepPositionAndRestartOpensAtNewest(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 80)
-	tt := ui.NewTester(app.View, 1000, 860)
+	tt := newTestTester(app.View, 1000, 860)
 	viewport, ok := tt.Find("主页信息流列表")
 	if !ok {
 		t.Fatal("feed list missing")
@@ -275,7 +281,7 @@ func TestFeedProgressEventsKeepPositionAndRestartOpensAtNewest(t *testing.T) {
 	restored := NewApp(app.backend, player.NewNullAudioSink())
 	defer restored.Close()
 	restored.Navigate(RouteHome)
-	view := ui.NewTester(restored.View, 1000, 860)
+	view := newTestTester(restored.View, 1000, 860)
 	for i := 0; i < 4; i++ {
 		view.Frame()
 	}
@@ -289,6 +295,7 @@ func TestFeedProgressEventsKeepPositionAndRestartOpensAtNewest(t *testing.T) {
 }
 
 func TestThumbnailCoverAndPlayOverlayShareFullArea(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	image := image.NewRGBA(image.Rect(0, 0, 4, 4))
@@ -298,7 +305,7 @@ func TestThumbnailCoverAndPlayOverlayShareFullArea(t *testing.T) {
 		}
 	}
 	app.images.put("fixture::cover.png", ui.NewBitmap(image))
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := newTestTester(func(c *ui.Context) {
 		ui.Column(c).Width(240).Height(240).Children(func() {
 			app.renderMediaThumb(c, "fixture", "cover.png", "fixture", "", "", true, 240, 240)
 		})
@@ -313,9 +320,10 @@ func TestThumbnailCoverAndPlayOverlayShareFullArea(t *testing.T) {
 }
 
 func TestLoginModesAndLogoutConfirmation(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
-	tester := ui.NewTester(app.View, 1000, 860)
+	tester := newTestTester(app.View, 1000, 860)
 	if _, shown := tester.Find("手动Cookie输入框"); shown {
 		t.Fatal("manual login fields are shown in QR mode")
 	}
@@ -371,6 +379,7 @@ func (b *upgradeTestBackend) CheckUpgradeKeys(ctx context.Context, _ []string, _
 }
 
 func TestQualityCheckDistinguishesFailureFromCancellationAndCountsUpgrades(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	backend := &upgradeTestBackend{BackendAPI: app.backend, candidates: []library.ItemMetadata{{ItemKey: "fixture"}}, err: errors.New("synthetic network failure")}
@@ -388,6 +397,7 @@ func TestQualityCheckDistinguishesFailureFromCancellationAndCountsUpgrades(t *te
 }
 
 func TestCancelQualityCheckDoesNotRequestRemainingCandidates(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	backend := &upgradeTestBackend{BackendAPI: app.backend, candidates: []library.ItemMetadata{{ItemKey: "one"}, {ItemKey: "two"}, {ItemKey: "three"}}, started: make(chan struct{})}
@@ -415,6 +425,7 @@ func TestCancelQualityCheckDoesNotRequestRemainingCandidates(t *testing.T) {
 }
 
 func TestSubscriptionListVirtualizesAndSearchResetsScroll(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -425,7 +436,7 @@ func TestSubscriptionListVirtualizesAndSearchResetsScroll(t *testing.T) {
 	for i := 0; i < 1000; i++ {
 		app.Subscriptions = append(app.Subscriptions, subscription.Subscription{ID: fmt.Sprintf("sub-%04d", i), Name: fmt.Sprintf("synthetic subscription %04d", i)})
 	}
-	tester := ui.NewTester(app.View, 1000, 860)
+	tester := newTestTester(app.View, 1000, 860)
 	first, last := app.SubListState.Visible()
 	if first != 0 || last >= 20 {
 		t.Fatalf("subscription grid rendered too many rows for 1000 subscriptions: %d..%d", first, last)
@@ -456,6 +467,7 @@ func TestSubscriptionListVirtualizesAndSearchResetsScroll(t *testing.T) {
 // avatar grid and detail, the parse page status, the logs settings and the
 // confirmation before a failed task is removed.
 func TestSubscriptionGridParseStatusLogsAndTaskRemoval(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -465,7 +477,7 @@ func TestSubscriptionGridParseStatusLogsAndTaskRemoval(t *testing.T) {
 
 	// Right column no longer has "最近更新" or "最近看过的用户" cards (moved to Home updated avatars row under the "主页" title).
 	app.Navigate(RouteHome)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	for _, removedCard := range []string{"最近看过的用户", "最近更新"} {
 		if _, ok := tt.Find(removedCard); ok {
 			t.Fatalf("expected right column card %q to be removed (DEC-037)", removedCard)
@@ -645,6 +657,7 @@ func TestSubscriptionGridParseStatusLogsAndTaskRemoval(t *testing.T) {
 // text buttons, the row of updated accounts, the parse history menu and the
 // library tile menu (DEC-037).
 func TestHomePostsUpdatedRowParseHistoryAndLibraryMenus(t *testing.T) {
+	t.Parallel()
 	app, desk, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -733,7 +746,7 @@ func TestHomePostsUpdatedRowParseHistoryAndLibraryMenus(t *testing.T) {
 	app.RefreshData()
 	app.Navigate(RouteHome)
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	// Verify Home posts have ZERO bottom text buttons!

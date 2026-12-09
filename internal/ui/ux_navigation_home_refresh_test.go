@@ -15,10 +15,10 @@ import (
 	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/subscription"
-	"github.com/egoist/mygo/ui"
 )
 
 func TestDouyinZeroPostProfileShowsEmptyNotAuthExpired(t *testing.T) {
+	t.Parallel()
 	app, stub, _, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 
@@ -55,7 +55,7 @@ func TestDouyinZeroPostProfileShowsEmptyNotAuthExpired(t *testing.T) {
 	stub.mu.Unlock()
 	app.CompleteLogin()
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 
 	// 1. Genuine 0-post Douyin profile renders "还没有发布公开作品" and NOT "登录已失效".
 	app.OpenDouyinUser(zeroUID, "零作品公开账号")
@@ -179,6 +179,7 @@ func (s *multiSiteNavStub) OpenLink(_ context.Context, rawInput string) (*servic
 }
 
 func TestSubscriptionDetailAccountNavigationBackPreservesSubAndTab(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	raw := app.backend.(*service.Backend)
@@ -230,7 +231,7 @@ func TestSubscriptionDetailAccountNavigationBackPreservesSubAndTab(t *testing.T)
 	app.CompleteLogin()
 	posted := make(chan func(), 32)
 	app.BindEventLoop(func(fn func()) { posted <- fn })
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 
 	// 1. From "账号" tab -> open Bilibili, Douyin, Weibo user pages -> click Back returns to THAT sub detail & "accounts" tab!
 	cases := []struct {
@@ -319,6 +320,7 @@ func TestSubscriptionDetailAccountNavigationBackPreservesSubAndTab(t *testing.T)
 }
 
 func TestHomeHeaderRefreshIconSyncsDiskOffline(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	raw := app.backend.(*service.Backend)
@@ -361,7 +363,7 @@ func TestHomeHeaderRefreshIconSyncsDiskOffline(t *testing.T) {
 
 	app.Navigate(RouteHome)
 	app.setFeedSiteFilter("weibo")
-	tt := ui.NewTester(app.View, 720, 860)
+	tt := newTestTester(app.View, 720, 860)
 	tt.Frame()
 
 	// Verify Home header refresh icon button exists, is compact icon-only (square 34x34), fits within 720w, and has NO "刷新" text label.

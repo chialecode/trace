@@ -7,10 +7,10 @@ import (
 	"github.com/chialecode/trace/internal/credential"
 	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/uistate"
-	"github.com/egoist/mygo/ui"
 )
 
 func TestFormatAccountVerifiedTime(t *testing.T) {
+	t.Parallel()
 	loc := time.FixedZone("CST", 8*3600)
 	now := time.Date(2026, 11, 28, 15, 30, 0, 0, loc)
 
@@ -41,7 +41,7 @@ func TestFormatAccountVerifiedTime(t *testing.T) {
 }
 
 func TestCookieLoginUXPrecheckNonBlockingAndSentinelIsolation(t *testing.T) {
-	t.Setenv("TRACE_QUIET", "1")
+	t.Parallel()
 	app, stub, _, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 
@@ -49,7 +49,7 @@ func TestCookieLoginUXPrecheckNonBlockingAndSentinelIsolation(t *testing.T) {
 
 	// 1. All 4 sites on /login show step-by-step copy guidance (Bilibili under cookie tab).
 	app.Navigate(RouteLogin)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 
 	app.LoginSite = string(site.Bilibili)
 	app.LoginTab = "cookie"
@@ -140,7 +140,7 @@ func TestCookieLoginUXPrecheckNonBlockingAndSentinelIsolation(t *testing.T) {
 }
 
 func TestSettingsAccountVerifiedTimeInlinePasteAndRailExpiryIndicator(t *testing.T) {
-	t.Setenv("TRACE_QUIET", "1")
+	t.Parallel()
 	app, stub, _, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 
@@ -173,7 +173,7 @@ func TestSettingsAccountVerifiedTimeInlinePasteAndRailExpiryIndicator(t *testing
 
 	// 1. Healthy accounts -> NO rail expiry badge, NO settings sidebar red dot.
 	app.Navigate(RouteHome)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if _, ok := tt.Find("账号失效提示"); ok {
 		t.Fatal("expected no rail expiry indicator when all logged-in accounts are valid")
@@ -275,7 +275,7 @@ func TestSettingsAccountVerifiedTimeInlinePasteAndRailExpiryIndicator(t *testing
 }
 
 func TestRailExpiryDirectJumpWhenAllSitesExpired(t *testing.T) {
-	t.Setenv("TRACE_QUIET", "1")
+	t.Parallel()
 	app, stub, _, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 
@@ -298,7 +298,7 @@ func TestRailExpiryDirectJumpWhenAllSitesExpired(t *testing.T) {
 		t.Fatal("expected HasAnyLogin() == false in all-expired scenario")
 	}
 	app.Navigate(RouteLogin)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if _, ok := tt.Find("账号失效提示"); !ok {
 		t.Fatal("expected rail expiry indicator even when all sites are expired/logged-out")

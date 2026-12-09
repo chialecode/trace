@@ -22,6 +22,7 @@ import (
 )
 
 func TestJumpURLBuildersAndValidation(t *testing.T) {
+	t.Parallel()
 	if u, ok := bilibiliSpaceURL(20001); !ok || u != "https://space.bilibili.com/20001" {
 		t.Fatalf("bilibiliSpaceURL(20001) = (%q, %v)", u, ok)
 	}
@@ -76,6 +77,7 @@ func TestJumpURLBuildersAndValidation(t *testing.T) {
 }
 
 func TestNoDirectOpenExternalURLOutsideRichTextHelper(t *testing.T) {
+	t.Parallel()
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatalf("ReadDir: %v", err)
@@ -106,6 +108,7 @@ func TestNoDirectOpenExternalURLOutsideRichTextHelper(t *testing.T) {
 }
 
 func TestBilibiliOriginAuthorStaffLiveBannerAndOfflineJumps(t *testing.T) {
+	t.Parallel()
 	app, desk, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -146,7 +149,7 @@ func TestBilibiliOriginAuthorStaffLiveBannerAndOfflineJumps(t *testing.T) {
 	}}
 	app.CurrentRoute = RouteUser
 
-	tt := ui.NewTester(app.View, 1280, 960)
+	tt := newTestTester(app.View, 1280, 960)
 	tt.Frame()
 
 	// Clicking Bilibili /user live banner opens https://live.bilibili.com/8801 in browser.
@@ -284,6 +287,7 @@ func TestBilibiliOriginAuthorStaffLiveBannerAndOfflineJumps(t *testing.T) {
 }
 
 func TestDouyinMusicOfflineAuthorLiveRoomAndUserLiveBannerJumps(t *testing.T) {
+	t.Parallel()
 	app, stub, _, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 	desk := stub.raw.Desktop().(*service.MockDesktop)
@@ -311,7 +315,7 @@ func TestDouyinMusicOfflineAuthorLiveRoomAndUserLiveBannerJumps(t *testing.T) {
 		QualityName: "原画",
 	}}
 	app.CurrentRoute = RouteDouyinUser
-	tt := ui.NewTester(app.View, 1280, 960)
+	tt := newTestTester(app.View, 1280, 960)
 	tt.Frame()
 	if err := tt.Click("抖音主页直播横幅跳转"); err != nil {
 		t.Fatalf("click Douyin user live banner: %v", err)
@@ -398,6 +402,7 @@ func TestDouyinMusicOfflineAuthorLiveRoomAndUserLiveBannerJumps(t *testing.T) {
 }
 
 func TestWeiboStandaloneAuthorAndOfflineDetailJumps(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 	desk := stub.raw.Desktop().(*service.MockDesktop)
@@ -421,7 +426,7 @@ func TestWeiboStandaloneAuthorAndOfflineDetailJumps(t *testing.T) {
 		CanonicalURL: "https://weibo.com/tv/show/1034:5000000000000099",
 	}
 	app.CurrentRoute = RouteWeiboPost
-	tt := ui.NewTester(app.View, 1280, 960)
+	tt := newTestTester(app.View, 1280, 960)
 	tt.Frame()
 	if err := tt.Click("打开微博视频作者"); err != nil {
 		t.Fatalf("click standalone Weibo video author name: %v", err)
@@ -490,6 +495,7 @@ func TestWeiboStandaloneAuthorAndOfflineDetailJumps(t *testing.T) {
 }
 
 func TestXOriginReplyArticlePollHLSAndMineOriginJumps(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 	desk := stub.raw.Desktop().(*service.MockDesktop)
@@ -504,7 +510,7 @@ func TestXOriginReplyArticlePollHLSAndMineOriginJumps(t *testing.T) {
 	stub.xPosts["1900000000000090009"] = &service.XPostDTO{ID: "1900000000000090009", Text: "无句柄父推文"}
 	stub.mu.Unlock()
 
-	tt := ui.NewTester(app.View, 1280, 1200)
+	tt := newTestTester(app.View, 1280, 1200)
 
 	// 1. Online X Post Detail:
 	//    - nested depth-1 quote has clickable "打开原帖"
@@ -638,7 +644,7 @@ func TestXOriginReplyArticlePollHLSAndMineOriginJumps(t *testing.T) {
 	}
 
 	// Offline X Poll & HLS-only cards in renderXPollCard / renderXHLSOnlyNotice.
-	pollTester := ui.NewTester(func(c *ui.Context) {
+	pollTester := newTestTester(func(c *ui.Context) {
 		ui.Column(c).FillWidth().Gap(8).Children(func() {
 			app.renderXPollCard(c, &service.XPollSummaryDTO{
 				TotalVotes: 10,
@@ -719,7 +725,7 @@ func TestXOriginReplyArticlePollHLSAndMineOriginJumps(t *testing.T) {
 	}
 	mStub.mu.Unlock()
 
-	mtt := ui.NewTester(mineApp.View, 1280, 960)
+	mtt := newTestTester(mineApp.View, 1280, 960)
 	mineApp.OpenMine("weibo", service.AccountFavorites)
 	mtt.Frame()
 	mtt.Frame()
@@ -742,6 +748,7 @@ func TestXOriginReplyArticlePollHLSAndMineOriginJumps(t *testing.T) {
 }
 
 func TestHardenedExternalJumpRejectsUnsafeURLsAcrossViews(t *testing.T) {
+	t.Parallel()
 	app, desk, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -755,7 +762,7 @@ func TestHardenedExternalJumpRejectsUnsafeURLsAcrossViews(t *testing.T) {
 		CanonicalURL: "javascript:alert(1)",
 	}}
 	app.Navigate(RouteParse)
-	tt := ui.NewTester(app.View, 1280, 960)
+	tt := newTestTester(app.View, 1280, 960)
 	tt.Frame()
 	before := len(desk.Actions())
 	chooseMenuItem(t, tt, "历史更多：BV1UnsafeHist", "在浏览器中打开")
@@ -768,7 +775,7 @@ func TestHardenedExternalJumpRejectsUnsafeURLsAcrossViews(t *testing.T) {
 
 	// Weibo rich card (weibo_post_view.go:521) must reject media CDN / signed URL via openExternalURL.
 	app.BannerError = ""
-	cardTester := ui.NewTester(func(c *ui.Context) {
+	cardTester := newTestTester(func(c *ui.Context) {
 		app.renderWeiboRichCard(c, &service.WeiboRichCardDTO{
 			Kind:  "webpage",
 			Title: "恶意卡片",
@@ -788,6 +795,7 @@ func TestHardenedExternalJumpRejectsUnsafeURLsAcrossViews(t *testing.T) {
 }
 
 func TestHomeFeedAndOnlinePostCardOriginReplyMusicJumps(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 	desk := stub.raw.Desktop().(*service.MockDesktop)
@@ -847,7 +855,7 @@ func TestHomeFeedAndOnlinePostCardOriginReplyMusicJumps(t *testing.T) {
 	app.CompleteLogin()
 	app.Navigate(RouteHome)
 	callsBefore := stub.xCalls.Load()
-	tt := ui.NewTester(app.View, 1280, 1800)
+	tt := newTestTester(app.View, 1280, 1800)
 	tt.Frame()
 
 	for _, lbl := range []string{

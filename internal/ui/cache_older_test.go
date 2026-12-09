@@ -10,7 +10,6 @@ import (
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/service"
 	"github.com/chialecode/trace/internal/site/bilibili"
-	"github.com/egoist/mygo/ui"
 )
 
 type cacheQueueMenuStub struct {
@@ -60,6 +59,7 @@ func (s *cacheQueueMenuStub) EnqueueCacheQueue(_ context.Context, req service.Ca
 // when already queued), has no 10 / 20 / 50 count choices, enqueues without a
 // confirmation dialog, and is absent on private Douyin accounts.
 func TestUserPageCacheAllQueueEntry(t *testing.T) {
+	t.Parallel()
 	app, stub, _, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 	posted := make(chan func(), 32)
@@ -82,7 +82,7 @@ func TestUserPageCacheAllQueueEntry(t *testing.T) {
 	app.UserDynamicsNext, app.UserDynamicsHasMore = "offset-4", true
 	app.CurrentRoute = RouteUser
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if err := tt.Click("空间更多"); err != nil {
 		t.Fatal(err)
@@ -147,6 +147,7 @@ func TestUserPageCacheAllQueueEntry(t *testing.T) {
 // DEC-046 ⑧: 未缓存 hides cached posts of the loaded pages without asking
 // the site, and 全部 brings them back.
 func TestUserPageUncachedFilter(t *testing.T) {
+	t.Parallel()
 	app, stub, netCalls, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 	_, _ = stub.raw.ImportCookie(context.Background(), "SESSDATA=fixture; bili_jct=csrf; DedeUserID=12345", "")
@@ -163,7 +164,7 @@ func TestUserPageUncachedFilter(t *testing.T) {
 		app.UserDynamics = append(app.UserDynamics, bilibili.DynamicItem{ID: fmt.Sprintf("d%02d", i), TypeLabel: "文字动态", Text: fmt.Sprintf("合成正文%02d", i), Author: bilibili.AuthorInfo{Mid: 8888}})
 	}
 	app.CurrentRoute = RouteUser
-	tt := ui.NewTester(app.View, 1280, 1400)
+	tt := newTestTester(app.View, 1280, 1400)
 	tt.Frame()
 	before := netCalls.Load()
 	if !tt.HasText("合成正文01") {
