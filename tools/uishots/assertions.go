@@ -7,8 +7,13 @@ import (
 	"image"
 	"image/png"
 	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/chialecode/trace/internal/player"
 	"github.com/chialecode/trace/internal/storage"
 	"github.com/chialecode/trace/internal/ui"
 	mygoui "github.com/egoist/mygo/ui"
@@ -224,11 +229,81 @@ func verifyPlayerBottomControlsLayout(tt *mygoui.Tester, width int) bool {
 // input when Enter is pressed.
 func verifyComposeGuard(app *ui.App) bool {
 	app.Navigate(ui.RouteParse)
-	composeTester := mygoui.NewTester(app.View, 1280, 860)
+	composeTester := mygoui.NewTesterWith(app.View, 1280, 860, reducedMotionTesterOptions())
 	_ = composeTester.Click("链接解析输入框")
 	composeTester.Compose("BV1xx411c7mD", 12)
 	composeTester.Key(0, mygoui.KeyEnter)
 	return app.CurrentRoute == ui.RouteParse
+}
+
+func reducedMotionTesterOptions() mygoui.TesterOptions {
+	return mygoui.TesterOptions{
+		Preferences: mygoui.Preferences{ReduceMotion: true},
+	}
+}
+
+// sceneTester keeps one headless Tester (and its warm text shaping / glyph
+// atlas and software pixel buffer) per worker, isolating every scene/width run
+// via a fresh root Key(gen) so scroll offsets, hover, focus, and transient
+// element state never leak between scenes or widths.
+type sceneTester struct {
+	app      *ui.App
+	tt       *mygoui.Tester
+	gen      uint64
+	blank    bool
+	warmup   bool
+	titleBar mygoui.TitleBar
+}
+
+func newSceneTester(app *ui.App, width, height int) *sceneTester {
+	st := &sceneTester{app: app, warmup: true}
+	// Run one tiny warmup frame with TraceTheme + Opacity serially on the main
+	// goroutine before launching workers so MyGo's one-time newRuntime
+	// (frameStatsOn), linkGroupsOnce (paintGroup/checkFlat), and per-System
+	// takeAppFonts/Fontconfig registration never race concurrently.
+	st.tt = mygoui.NewTesterWith(st.view, width, height, reducedMotionTesterOptions())
+	st.warmup = false
+	return st
+}
+
+func (st *sceneTester) view(c *mygoui.Context) {
+	if st.blank {
+		return
+	}
+	if st.warmup {
+		c.SetTheme(ui.TraceTheme())
+		mygoui.Box(c).Opacity(0.5).Children(func() {
+			mygoui.Text(c, "T").FontSize(14)
+		})
+		return
+	}
+	w, h := c.Size()
+	mygoui.Box(c).Key(st.gen).Size(w, h).Children(func() {
+		st.app.View(c)
+	})
+}
+
+func (st *sceneTester) render(width, height int, titleBar mygoui.TitleBar) {
+	if st.tt.Menu() != nil {
+		st.blank = true
+		st.tt.CloseMenu()
+		st.blank = false
+	}
+	if st.titleBar != titleBar {
+		st.blank = true
+		st.tt.SetTitleBar(titleBar)
+		st.titleBar = titleBar
+		st.blank = false
+	}
+	st.gen++
+	st.tt.SetSize(width, height)
+}
+
+func (st *sceneTester) clickAt1280(labels ...string) {
+	st.render(1280, 860, mygoui.TitleBar{})
+	for _, lbl := range labels {
+		_ = st.tt.Click(lbl)
+	}
 }
 
 func evaluateScene(tt *mygoui.Tester, sc sceneSpec, width, height int, fileName string) (SceneAssertion, image.Image) {
@@ -236,10 +311,16 @@ func evaluateScene(tt *mygoui.Tester, sc sceneSpec, width, height int, fileName 
 }
 
 func evaluateSceneWithCheck(tt *mygoui.Tester, sc sceneSpec, width, height int, fileName string, captureImage bool, preScrollCheck func(tt *mygoui.Tester, a *SceneAssertion)) (SceneAssertion, image.Image) {
-	if sc.TitleBar.Height > 0 {
+	return evaluateSceneCore(tt, sc, width, height, fileName, captureImage, true, preScrollCheck)
+}
+
+func evaluateSceneCore(tt *mygoui.Tester, sc sceneSpec, width, height int, fileName string, captureImage, applyTitleBar bool, preScrollCheck func(tt *mygoui.Tester, a *SceneAssertion)) (SceneAssertion, image.Image) {
+	if applyTitleBar && sc.TitleBar.Height > 0 {
 		tt.SetTitleBar(sc.TitleBar)
 	}
-	tt.Frame()
+	// mygoui.NewTester/NewTesterWith, SetSize, and SetTitleBar all call settle()
+	// already, so only scenes that explicitly request extra settle frames run
+	// additional Frame() calls.
 	for i := 0; i < sc.Frames; i++ {
 		tt.Frame()
 	}
@@ -248,7 +329,6 @@ func evaluateSceneWithCheck(tt *mygoui.Tester, sc sceneSpec, width, height int, 
 	centerRect, okC := tt.Find("中栏内容")
 	if okC && sc.InitialScrollY != 0 {
 		tt.Scroll(centerRect.X+centerRect.W/2, centerRect.Y+300, 0, sc.InitialScrollY)
-		tt.Frame()
 		leftRect, okL = tt.Find("左栏导航")
 		centerRect, okC = tt.Find("中栏内容")
 	}
@@ -347,12 +427,359 @@ func evaluateSceneWithCheck(tt *mygoui.Tester, sc sceneSpec, width, height int, 
 	return assertion, img
 }
 
-func runScenesAndWriteReport(outDir string, env *fixtureEnv, app *ui.App, scenes []sceneSpec, composeGuardPassed bool, opts uiShotsOptions) error {
-	widths := []int{1280, 1000, 720}
-	const shotHeight = 860
-	pngEncoder := png.Encoder{CompressionLevel: png.BestSpeed}
+var shotWidths = [...]int{1280, 1000, 720}
 
-	var assertions []SceneAssertion
+const (
+	shotHeight        = 860
+	maxUIShotsWorkers = 8
+)
+
+type shotWorker struct {
+	env    *fixtureEnv
+	app    *ui.App
+	st     *sceneTester
+	scenes []sceneSpec
+}
+
+func (w *shotWorker) close() {
+	if w == nil {
+		return
+	}
+	if w.app != nil {
+		w.app.Close()
+	}
+	if w.env != nil {
+		w.env.close()
+	}
+}
+
+type sceneRunResult struct {
+	assertions            [len(shotWidths)]SceneAssertion
+	allPassed             bool
+	siteFiltersFailed     bool
+	siteBadgesFailed      bool
+	subGridNoBadgeFailed  bool
+	fiveSegFailed         bool
+	fiveSegChecked        int
+	xAccountNoLiveFailed  bool
+	xAccountNoLiveChecked int
+	loginXRiskFailed      bool
+	loginXRiskChecked     int
+	playerBottomFailed    bool
+	playerBottomChecked   int
+	xBadgePlaces          []string
+	err                   error
+}
+
+func uishotsWorkerCount() int {
+	n := runtime.GOMAXPROCS(0)
+	if n < 1 {
+		return 1
+	}
+	if n > maxUIShotsWorkers {
+		return maxUIShotsWorkers
+	}
+	return n
+}
+
+func isHeavyScene(name string) bool {
+	return name == "tasks-live" ||
+		strings.HasPrefix(name, "player") ||
+		name == "home" ||
+		name == "home-restored" ||
+		name == "home-sub"
+}
+
+func (w *shotWorker) runScene(outDir string, sc sceneSpec, opts uiShotsOptions, pngEnc *png.Encoder, pngBuf *bytes.Buffer) sceneRunResult {
+	res := sceneRunResult{allPassed: true}
+	capturePNG := opts.pngScenes == nil || opts.pngScenes[sc.Name]
+
+	if sc.SetupOnce {
+		resetWorkerAppState(w.env, w.app)
+		sc.Setup()
+	}
+
+	for wi, width := range shotWidths {
+		if !sc.SetupOnce {
+			resetWorkerAppState(w.env, w.app)
+			sc.Setup()
+		}
+		w.st.render(width, shotHeight, sc.TitleBar)
+		fileName := fmt.Sprintf("%s-%dx%d.png", sc.Name, width, shotHeight)
+		preScroll := func(tt *mygoui.Tester, a *SceneAssertion) {
+			switch sc.Name {
+			case "home":
+				if !verifyFiveSegmentSiteFilter(tt, "主页站点筛选：", width) {
+					res.fiveSegFailed = true
+					res.siteFiltersFailed = true
+					a.Passed = false
+				} else {
+					res.fiveSegChecked++
+				}
+				if _, ok := tt.Find("主页作者站点：" + w.env.savedXPost.ItemKey); ok && a.RequiredControlsVisible {
+					res.xBadgePlaces = append(res.xBadgePlaces, "home_post")
+				}
+			case "library":
+				if !verifyFiveSegmentSiteFilter(tt, "媒体库站点筛选：", width) {
+					res.fiveSegFailed = true
+					res.siteFiltersFailed = true
+					a.Passed = false
+				} else {
+					res.fiveSegChecked++
+				}
+				if _, ok := tt.Find("媒体库站点：" + w.env.savedXPost.ItemKey); ok && a.RequiredControlsVisible {
+					res.xBadgePlaces = append(res.xBadgePlaces, "library_card")
+				}
+			case "subscriptions":
+				bar, okB := tt.Find("订阅搜索与排序栏")
+				sel, okS := tt.Find("订阅排序方式")
+				inp, okI := tt.Find("订阅搜索过滤框")
+				if !okB || !okS || !okI ||
+					bar.X < -0.5 || bar.X+bar.W > float32(width)+0.5 ||
+					sel.X < -0.5 || sel.X+sel.W > float32(width)+0.5 ||
+					inp.X+inp.W > sel.X+1.0 {
+					a.NoHorizontalOver = false
+					a.Passed = false
+				}
+			case "subscriptions-sort-recent":
+				bar, okB := tt.Find("订阅搜索与排序栏")
+				sel, okS := tt.Find("订阅排序方式")
+				inp, okI := tt.Find("订阅搜索过滤框")
+				if !okB || !okS || !okI ||
+					bar.X < -0.5 || bar.X+bar.W > float32(width)+0.5 ||
+					sel.X < -0.5 || sel.X+sel.W > float32(width)+0.5 ||
+					inp.X+inp.W > sel.X+1.0 {
+					a.NoHorizontalOver = false
+					a.Passed = false
+				}
+				firstCell, ok1 := tt.Find("选择订阅 " + w.env.xOnlySub.ID)
+				secondCell, ok2 := tt.Find("选择订阅 " + w.env.primarySub.ID)
+				lastCell, ok3 := tt.Find("选择订阅 " + w.env.auroraSub.ID)
+				inOrder := func(p, q mygoui.Rect) bool {
+					sameRow := q.Y >= p.Y-4 && q.Y <= p.Y+4
+					return q.Y > p.Y+4 || (sameRow && q.X > p.X)
+				}
+				if !ok1 || !ok2 || !ok3 || !inOrder(firstCell, secondCell) || !inOrder(secondCell, lastCell) {
+					a.Passed = false
+				}
+			case "subscriptions-all-accounts":
+				if !verifyFiveSegmentSiteFilter(tt, "订阅账号站点筛选：", width) {
+					res.fiveSegFailed = true
+					res.siteFiltersFailed = true
+					a.Passed = false
+				} else {
+					res.fiveSegChecked++
+				}
+			case "x-user":
+				if _, ok := tt.Find("用户页站点标记"); ok && tt.HasText("X") && a.RequiredControlsVisible {
+					res.xBadgePlaces = append(res.xBadgePlaces, "user_header")
+				}
+			case "subscription-accounts":
+				if !verifyXAccountRowNoLiveAndNoRecord(tt, w.env.xUID, false) {
+					res.xAccountNoLiveFailed = true
+					a.Passed = false
+				} else {
+					res.xAccountNoLiveChecked++
+					res.xBadgePlaces = append(res.xBadgePlaces, "sub_accounts")
+				}
+			case "subscription-accounts-x":
+				if !verifyXAccountRowNoLiveAndNoRecord(tt, w.env.xOnlyUID, true) {
+					res.xAccountNoLiveFailed = true
+					a.Passed = false
+				} else {
+					res.xAccountNoLiveChecked++
+				}
+			case "tasks":
+				if _, ok := tt.Find("任务站点：task_demo_x"); ok && a.RequiredControlsVisible {
+					res.xBadgePlaces = append(res.xBadgePlaces, "task_row")
+				}
+			case "parse":
+				if _, ok := tt.Find("历史站点：x:1000000000000000009"); ok && a.RequiredControlsVisible {
+					res.xBadgePlaces = append(res.xBadgePlaces, "recent_parse")
+				}
+			case "login-x":
+				if !verifyLoginXRiskDisclosure(tt, width, shotHeight) {
+					res.loginXRiskFailed = true
+					a.Passed = false
+				} else {
+					res.loginXRiskChecked++
+				}
+			case "settings-rules-batch":
+				if !verifyTagBatchSubNamesVisible(tt, "勾选规则订阅：", "规则订阅名称：", []string{"技术频道_Alpha", "独立游戏工坊", "数字影像志"}, width) {
+					a.Passed = false
+				}
+			case "settings-tags-multi-batch":
+				if !verifyTagBatchSubNamesVisible(tt, "勾选批量订阅：", "批量订阅名称：", []string{"技术频道_Alpha", "独立游戏工坊", "数字影像志"}, width) {
+					a.Passed = false
+				}
+			case "import-followings-douyin", "import-followings-weibo", "import-followings-x":
+				panel, okPanel := tt.Find("关注导入对话框")
+				if !okPanel || panel.X < -0.5 || panel.X+panel.W > float32(width)+0.5 {
+					a.NoHorizontalOver = false
+					a.Passed = false
+					break
+				}
+				for _, lbl := range []string{"关注导入站点：哔哩哔哩", "关注导入站点：抖音", "关注导入站点：微博", "关注导入站点：X"} {
+					r, ok := tt.Find(lbl)
+					if !ok || r.X < panel.X-0.5 || r.X+r.W > panel.X+panel.W+0.5 {
+						a.NoHorizontalOver = false
+						a.Passed = false
+						break
+					}
+				}
+			case "player", "player-options", "player-volume", "player-multip-segments", "player-live-segments", "player-speed", "player-boost-3x":
+				if !verifyPlayerBottomControlsLayout(tt, width) {
+					res.playerBottomFailed = true
+					a.NoHorizontalOver = false
+					a.Passed = false
+				} else {
+					res.playerBottomChecked++
+				}
+			}
+		}
+
+		assertion, img := evaluateSceneCore(w.st.tt, sc, width, shotHeight, fileName, capturePNG, false, preScroll)
+
+		if sc.Name == "home" || sc.Name == "library" {
+			if !assertion.RequiredControlsVisible {
+				res.siteFiltersFailed = true
+			}
+		}
+		switch sc.Name {
+		case "home", "subscription-detail", "subscription-accounts", "subscription-accounts-x", "parse", "user", "douyin-user", "weibo-user", "x-user", "library", "tasks", "tasks-queue", "tasks-live", "tasks-attention":
+			if !assertion.RequiredControlsVisible {
+				res.siteBadgesFailed = true
+			}
+		case "subscriptions", "subscriptions-sort-recent":
+			if !assertion.ForbiddenControlsAbsent {
+				res.subGridNoBadgeFailed = true
+			}
+		}
+
+		if capturePNG {
+			pngBuf.Reset()
+			if err := pngEnc.Encode(pngBuf, img); err != nil {
+				res.err = err
+				if sc.Teardown != nil {
+					sc.Teardown()
+				}
+				return res
+			}
+			if err := storage.WriteFileAtomic(filepath.Join(outDir, fileName), pngBuf.Bytes(), 0o644); err != nil {
+				res.err = err
+				if sc.Teardown != nil {
+					sc.Teardown()
+				}
+				return res
+			}
+		}
+
+		if !assertion.Passed {
+			res.allPassed = false
+		}
+		res.assertions[wi] = assertion
+	}
+
+	if sc.Teardown != nil {
+		sc.Teardown()
+	}
+	return res
+}
+
+func runParallelWorkersAndWriteReport(outDir string, opts uiShotsOptions) error {
+	// Ensure global theme/font initialization and immutable synthetic media blobs
+	// complete serially before launching worker goroutines.
+	ui.UseAccent("blue")
+	_ = ui.TraceTheme()
+	if _, err := getFixtureMediaBlobs(); err != nil {
+		return err
+	}
+
+	workerCount := uishotsWorkerCount()
+	workers := make([]*shotWorker, workerCount)
+	initErrs := make([]error, workerCount)
+	var initWG sync.WaitGroup
+	for i := 0; i < workerCount; i++ {
+		i := i
+		initWG.Add(1)
+		go func() {
+			defer initWG.Done()
+			env, err := seedFixtures()
+			if err != nil {
+				initErrs[i] = err
+				return
+			}
+			app := ui.NewApp(env.backend, player.NewNullAudioSink())
+			env.seedRecentAndLive(app)
+			workers[i] = &shotWorker{env: env, app: app}
+		}()
+	}
+	initWG.Wait()
+	defer func() {
+		for _, w := range workers {
+			w.close()
+		}
+	}()
+	for _, err := range initErrs {
+		if err != nil {
+			return err
+		}
+	}
+
+	composeGuardPassed := verifyComposeGuard(workers[0].app)
+	for _, w := range workers {
+		w.st = newSceneTester(w.app, 1280, shotHeight)
+		w.scenes = buildAllScenes(w.env, w.app, w.st.clickAt1280)
+	}
+
+	sceneCount := len(workers[0].scenes)
+	var heavyParallelIdx, lightParallelIdx, serialIdx []int
+	for i, sc := range workers[0].scenes {
+		if sc.SerialOnly {
+			serialIdx = append(serialIdx, i)
+			continue
+		}
+		if isHeavyScene(sc.Name) {
+			heavyParallelIdx = append(heavyParallelIdx, i)
+		} else {
+			lightParallelIdx = append(lightParallelIdx, i)
+		}
+	}
+	parallelIdx := make([]int, 0, len(heavyParallelIdx)+len(lightParallelIdx))
+	parallelIdx = append(parallelIdx, heavyParallelIdx...)
+	parallelIdx = append(parallelIdx, lightParallelIdx...)
+
+	results := make([]sceneRunResult, sceneCount)
+	var nextPos atomic.Int64
+	var runWG sync.WaitGroup
+	for _, w := range workers {
+		w := w
+		runWG.Add(1)
+		go func() {
+			defer runWG.Done()
+			pngEnc := png.Encoder{CompressionLevel: png.BestSpeed}
+			var pngBuf bytes.Buffer
+			for {
+				pos := int(nextPos.Add(1) - 1)
+				if pos >= len(parallelIdx) {
+					return
+				}
+				idx := parallelIdx[pos]
+				results[idx] = w.runScene(outDir, w.scenes[idx], opts, &pngEnc, &pngBuf)
+			}
+		}()
+	}
+	runWG.Wait()
+
+	// Run process-global-state scenes (floating notification ZIndex & green accent)
+	// serially after all parallel workers have finished.
+	serialEnc := png.Encoder{CompressionLevel: png.BestSpeed}
+	var serialBuf bytes.Buffer
+	for _, idx := range serialIdx {
+		results[idx] = workers[0].runScene(outDir, workers[0].scenes[idx], opts, &serialEnc, &serialBuf)
+	}
+
+	assertions := make([]SceneAssertion, 0, sceneCount*len(shotWidths))
 	allPassed := composeGuardPassed
 	siteFiltersOK := true
 	siteBadgesOK := true
@@ -367,188 +794,55 @@ func runScenesAndWriteReport(outDir string, env *fixtureEnv, app *ui.App, scenes
 	playerBottomChecked := 0
 	xBadgePlaces := make(map[string]int, 6)
 
-	for _, sc := range scenes {
-		for _, w := range widths {
-			sc.Setup()
-			tt := mygoui.NewTester(app.View, w, shotHeight)
-			fileName := fmt.Sprintf("%s-%dx%d.png", sc.Name, w, shotHeight)
-			preScroll := func(tt *mygoui.Tester, a *SceneAssertion) {
-				switch sc.Name {
-				case "home":
-					if !verifyFiveSegmentSiteFilter(tt, "主页站点筛选：", w) {
-						fiveSegFilterOK = false
-						siteFiltersOK = false
-						a.Passed = false
-					} else {
-						fiveSegChecked++
-					}
-					if _, ok := tt.Find("主页作者站点：" + env.savedXPost.ItemKey); ok && a.RequiredControlsVisible {
-						xBadgePlaces["home_post"]++
-					}
-				case "library":
-					if !verifyFiveSegmentSiteFilter(tt, "媒体库站点筛选：", w) {
-						fiveSegFilterOK = false
-						siteFiltersOK = false
-						a.Passed = false
-					} else {
-						fiveSegChecked++
-					}
-					if _, ok := tt.Find("媒体库站点：" + env.savedXPost.ItemKey); ok && a.RequiredControlsVisible {
-						xBadgePlaces["library_card"]++
-					}
-				case "subscriptions":
-					bar, okB := tt.Find("订阅搜索与排序栏")
-					sel, okS := tt.Find("订阅排序方式")
-					inp, okI := tt.Find("订阅搜索过滤框")
-					if !okB || !okS || !okI ||
-						bar.X < -0.5 || bar.X+bar.W > float32(w)+0.5 ||
-						sel.X < -0.5 || sel.X+sel.W > float32(w)+0.5 ||
-						inp.X+inp.W > sel.X+1.0 {
-						a.NoHorizontalOver = false
-						a.Passed = false
-					}
-				case "subscriptions-sort-recent":
-					bar, okB := tt.Find("订阅搜索与排序栏")
-					sel, okS := tt.Find("订阅排序方式")
-					inp, okI := tt.Find("订阅搜索过滤框")
-					if !okB || !okS || !okI ||
-						bar.X < -0.5 || bar.X+bar.W > float32(w)+0.5 ||
-						sel.X < -0.5 || sel.X+sel.W > float32(w)+0.5 ||
-						inp.X+inp.W > sel.X+1.0 {
-						a.NoHorizontalOver = false
-						a.Passed = false
-					}
-					firstCell, ok1 := tt.Find("选择订阅 " + env.xOnlySub.ID)
-					secondCell, ok2 := tt.Find("选择订阅 " + env.primarySub.ID)
-					lastCell, ok3 := tt.Find("选择订阅 " + env.auroraSub.ID)
-					inOrder := func(p, q mygoui.Rect) bool {
-						sameRow := q.Y >= p.Y-4 && q.Y <= p.Y+4
-						return q.Y > p.Y+4 || (sameRow && q.X > p.X)
-					}
-					if !ok1 || !ok2 || !ok3 || !inOrder(firstCell, secondCell) || !inOrder(secondCell, lastCell) {
-						a.Passed = false
-					}
-				case "subscriptions-all-accounts":
-					if !verifyFiveSegmentSiteFilter(tt, "订阅账号站点筛选：", w) {
-						fiveSegFilterOK = false
-						siteFiltersOK = false
-						a.Passed = false
-					} else {
-						fiveSegChecked++
-					}
-				case "x-user":
-					if _, ok := tt.Find("用户页站点标记"); ok && tt.HasText("X") && a.RequiredControlsVisible {
-						xBadgePlaces["user_header"]++
-					}
-				case "subscription-accounts":
-					if !verifyXAccountRowNoLiveAndNoRecord(tt, env.xUID, false) {
-						xAccountNoLiveOK = false
-						a.Passed = false
-					} else {
-						xAccountNoLiveChecked++
-						xBadgePlaces["sub_accounts"]++
-					}
-				case "subscription-accounts-x":
-					if !verifyXAccountRowNoLiveAndNoRecord(tt, env.xOnlyUID, true) {
-						xAccountNoLiveOK = false
-						a.Passed = false
-					} else {
-						xAccountNoLiveChecked++
-					}
-				case "tasks":
-					if _, ok := tt.Find("任务站点：task_demo_x"); ok && a.RequiredControlsVisible {
-						xBadgePlaces["task_row"]++
-					}
-				case "parse":
-					if _, ok := tt.Find("历史站点：x:1000000000000000009"); ok && a.RequiredControlsVisible {
-						xBadgePlaces["recent_parse"]++
-					}
-				case "login-x":
-					if !verifyLoginXRiskDisclosure(tt, w, shotHeight) {
-						loginXRiskOK = false
-						a.Passed = false
-					} else {
-						loginXRiskChecked++
-					}
-				case "settings-rules-batch":
-					if !verifyTagBatchSubNamesVisible(tt, "勾选规则订阅：", "规则订阅名称：", []string{"技术频道_Alpha", "独立游戏工坊", "数字影像志"}, w) {
-						a.Passed = false
-					}
-				case "settings-tags-multi-batch":
-					if !verifyTagBatchSubNamesVisible(tt, "勾选批量订阅：", "批量订阅名称：", []string{"技术频道_Alpha", "独立游戏工坊", "数字影像志"}, w) {
-						a.Passed = false
-					}
-				case "import-followings-douyin", "import-followings-weibo", "import-followings-x":
-					panel, okPanel := tt.Find("关注导入对话框")
-					if !okPanel || panel.X < -0.5 || panel.X+panel.W > float32(w)+0.5 {
-						a.NoHorizontalOver = false
-						a.Passed = false
-						break
-					}
-					for _, lbl := range []string{"关注导入站点：哔哩哔哩", "关注导入站点：抖音", "关注导入站点：微博", "关注导入站点：X"} {
-						r, ok := tt.Find(lbl)
-						if !ok || r.X < panel.X-0.5 || r.X+r.W > panel.X+panel.W+0.5 {
-							a.NoHorizontalOver = false
-							a.Passed = false
-							break
-						}
-					}
-				case "player", "player-options", "player-volume", "player-multip-segments", "player-live-segments", "player-speed", "player-boost-3x":
-					if !verifyPlayerBottomControlsLayout(tt, w) {
-						playerBottomOK = false
-						a.NoHorizontalOver = false
-						a.Passed = false
-					} else {
-						playerBottomChecked++
-					}
-				}
-			}
-			capturePNG := opts.pngScenes == nil || opts.pngScenes[sc.Name]
-			assertion, img := evaluateSceneWithCheck(tt, sc, w, shotHeight, fileName, capturePNG, preScroll)
-
-			if sc.Name == "home" || sc.Name == "library" {
-				if !assertion.RequiredControlsVisible {
-					siteFiltersOK = false
-				}
-			}
-			switch sc.Name {
-			case "home", "subscription-detail", "subscription-accounts", "subscription-accounts-x", "parse", "user", "douyin-user", "weibo-user", "x-user", "library", "tasks", "tasks-queue", "tasks-live", "tasks-attention":
-				if !assertion.RequiredControlsVisible {
-					siteBadgesOK = false
-				}
-			case "subscriptions", "subscriptions-sort-recent":
-				if !assertion.ForbiddenControlsAbsent {
-					subGridNoBadgeOK = false
-				}
-			}
-
-			if capturePNG {
-				var pngBuf bytes.Buffer
-				if err := pngEncoder.Encode(&pngBuf, img); err != nil {
-					return err
-				}
-				if err := storage.WriteFileAtomic(filepath.Join(outDir, fileName), pngBuf.Bytes(), 0o644); err != nil {
-					return err
-				}
-			}
-
-			if !assertion.Passed {
-				allPassed = false
-			}
-			assertions = append(assertions, assertion)
+	for i := 0; i < sceneCount; i++ {
+		res := results[i]
+		if res.err != nil {
+			return res.err
+		}
+		assertions = append(assertions, res.assertions[:]...)
+		if !res.allPassed {
+			allPassed = false
+		}
+		if res.siteFiltersFailed {
+			siteFiltersOK = false
+		}
+		if res.siteBadgesFailed {
+			siteBadgesOK = false
+		}
+		if res.subGridNoBadgeFailed {
+			subGridNoBadgeOK = false
+		}
+		if res.fiveSegFailed {
+			fiveSegFilterOK = false
+		}
+		fiveSegChecked += res.fiveSegChecked
+		if res.xAccountNoLiveFailed {
+			xAccountNoLiveOK = false
+		}
+		xAccountNoLiveChecked += res.xAccountNoLiveChecked
+		if res.loginXRiskFailed {
+			loginXRiskOK = false
+		}
+		loginXRiskChecked += res.loginXRiskChecked
+		if res.playerBottomFailed {
+			playerBottomOK = false
+		}
+		playerBottomChecked += res.playerBottomChecked
+		for _, place := range res.xBadgePlaces {
+			xBadgePlaces[place]++
 		}
 	}
 
 	xBadgesInSixPlaces := len(xBadgePlaces) == 6
 	for _, cnt := range xBadgePlaces {
-		if cnt != len(widths) {
+		if cnt != len(shotWidths) {
 			xBadgesInSixPlaces = false
 		}
 	}
-	fiveSegFilterOK = fiveSegFilterOK && fiveSegChecked == 3*len(widths)
-	xAccountNoLiveOK = xAccountNoLiveOK && xAccountNoLiveChecked == 2*len(widths)
-	loginXRiskOK = loginXRiskOK && loginXRiskChecked == len(widths)
-	playerBottomOK = playerBottomOK && playerBottomChecked == 7*len(widths)
+	fiveSegFilterOK = fiveSegFilterOK && fiveSegChecked == 3*len(shotWidths)
+	xAccountNoLiveOK = xAccountNoLiveOK && xAccountNoLiveChecked == 2*len(shotWidths)
+	loginXRiskOK = loginXRiskOK && loginXRiskChecked == len(shotWidths)
+	playerBottomOK = playerBottomOK && playerBottomChecked == 7*len(shotWidths)
 
 	if !siteFiltersOK || !siteBadgesOK || !subGridNoBadgeOK ||
 		!xBadgesInSixPlaces || !fiveSegFilterOK || !xAccountNoLiveOK || !loginXRiskOK || !playerBottomOK {

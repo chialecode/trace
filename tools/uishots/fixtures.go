@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/chialecode/trace/internal/appdirs"
@@ -53,6 +54,78 @@ type screenshotBackend struct {
 	mineMediaPaths map[string]string
 	// 远程 / 导入导出 fixtures (remote_fixture.go).
 	remote remoteFixture
+	// In-memory UI state avoids ~800 atomic fsync/rename cycles to ui-state.json
+	// across scene navigations while preserving exact uistate.Normalize semantics.
+	uiStateMu sync.Mutex
+	uiState   uistate.State
+}
+
+func cloneUIState(st uistate.State) uistate.State {
+	out := st
+	if len(st.HomeSeen) > 0 {
+		out.HomeSeen = make(map[string]int64, len(st.HomeSeen))
+		for k, v := range st.HomeSeen {
+			out.HomeSeen[k] = v
+		}
+	}
+	if len(st.HomePositions) > 0 {
+		out.HomePositions = make(map[string]uistate.HomePosition, len(st.HomePositions))
+		for k, v := range st.HomePositions {
+			out.HomePositions[k] = v
+		}
+	}
+	if len(st.DismissedLiveSessions) > 0 {
+		out.DismissedLiveSessions = make(map[string]string, len(st.DismissedLiveSessions))
+		for k, v := range st.DismissedLiveSessions {
+			out.DismissedLiveSessions[k] = v
+		}
+	}
+	if len(st.AuthVerifiedAt) > 0 {
+		out.AuthVerifiedAt = make(map[string]string, len(st.AuthVerifiedAt))
+		for k, v := range st.AuthVerifiedAt {
+			out.AuthVerifiedAt[k] = v
+		}
+	}
+	if st.Update.Restart != nil {
+		r := *st.Update.Restart
+		out.Update.Restart = &r
+	}
+	return out
+}
+
+func (b *screenshotBackend) GetUIState() uistate.State {
+	b.uiStateMu.Lock()
+	defer b.uiStateMu.Unlock()
+	return cloneUIState(b.uiState)
+}
+
+func (b *screenshotBackend) UpdateUIState(next uistate.State) (uistate.State, error) {
+	norm := cloneUIState(uistate.Normalize(next))
+	b.uiStateMu.Lock()
+	b.uiState = norm
+	b.uiStateMu.Unlock()
+	return cloneUIState(norm), nil
+}
+
+func (b *screenshotBackend) MutateUIState(fn func(*uistate.State)) (uistate.State, error) {
+	b.uiStateMu.Lock()
+	defer b.uiStateMu.Unlock()
+	next := cloneUIState(b.uiState)
+	fn(&next)
+	norm := cloneUIState(uistate.Normalize(next))
+	b.uiState = norm
+	return cloneUIState(norm), nil
+}
+
+func (b *screenshotBackend) Anchor() uistate.FeedAnchor {
+	return b.GetUIState().Anchor
+}
+
+func (b *screenshotBackend) SaveAnchor(anchor uistate.FeedAnchor) error {
+	_, err := b.MutateUIState(func(st *uistate.State) {
+		st.Anchor = anchor
+	})
+	return err
 }
 
 func (b *screenshotBackend) MediaPath(itemKey, relPath string) (string, error) {
@@ -354,6 +427,167 @@ func buildSyntheticWAVBytes(sampleRate, channels, numFrames int) []byte {
 	return buf
 }
 
+// fixtureMediaBlobs holds immutable synthetic media bytes built once per process
+// and reused read-only by every isolated worker fixture environment.
+type fixtureMediaBlobs struct {
+	mp4Raw            []byte
+	wavRaw            []byte
+	coverPNG          []byte
+	portraitPNG       []byte
+	avatarPNG         []byte
+	accountAvatarPNGs map[string][]byte // filename -> PNG bytes
+}
+
+var (
+	fixtureBlobsOnce sync.Once
+	fixtureBlobsData *fixtureMediaBlobs
+	fixtureBlobsErr  error
+)
+
+func getFixtureMediaBlobs() (*fixtureMediaBlobs, error) {
+	fixtureBlobsOnce.Do(func() {
+		blobs, err := buildFixtureMediaBlobs()
+		if err != nil {
+			fixtureBlobsErr = err
+			return
+		}
+		fixtureBlobsData = blobs
+	})
+	return fixtureBlobsData, fixtureBlobsErr
+}
+
+func buildFixtureMediaBlobs() (*fixtureMediaBlobs, error) {
+	tmpDir, err := os.MkdirTemp("", "trace-uishots-blobs-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	vBytes, err := download.BuildSyntheticVideoM4S(30, 30)
+	if err != nil {
+		return nil, err
+	}
+	aBytes, err := download.BuildSyntheticAudioM4S(15)
+	if err != nil {
+		return nil, err
+	}
+	vPath := filepath.Join(tmpDir, "v.m4s")
+	aPath := filepath.Join(tmpDir, "a.m4s")
+	mp4Path := filepath.Join(tmpDir, "P01.mp4")
+	if err := os.WriteFile(vPath, vBytes, 0o600); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(aPath, aBytes, 0o600); err != nil {
+		return nil, err
+	}
+	if _, err := download.MuxDASHFiles(vPath, aPath, mp4Path); err != nil {
+		return nil, err
+	}
+	mp4Raw, err := os.ReadFile(mp4Path)
+	if err != nil {
+		return nil, err
+	}
+
+	sampleImg := image.NewRGBA(image.Rect(0, 0, 320, 200))
+	for y := 0; y < 200; y++ {
+		for x := 0; x < 320; x++ {
+			sampleImg.SetRGBA(x, y, color.RGBA{
+				R: uint8(214 - (x*80)/320),
+				G: uint8(51 + (y*120)/200),
+				B: uint8(108 + (x*90)/320),
+				A: 255,
+			})
+		}
+	}
+	var coverBuf bytes.Buffer
+	if err := png.Encode(&coverBuf, sampleImg); err != nil {
+		return nil, err
+	}
+
+	portraitImg := image.NewRGBA(image.Rect(0, 0, 270, 360))
+	for y := 0; y < 360; y++ {
+		for x := 0; x < 270; x++ {
+			portraitImg.SetRGBA(x, y, color.RGBA{
+				R: uint8(36 + (x*90)/270),
+				G: uint8(88 + (y*110)/360),
+				B: uint8(168 - (y*40)/360),
+				A: 255,
+			})
+		}
+	}
+	var portraitBuf bytes.Buffer
+	if err := png.Encode(&portraitBuf, portraitImg); err != nil {
+		return nil, err
+	}
+
+	avatarImg := image.NewRGBA(image.Rect(0, 0, 80, 80))
+	for y := 0; y < 80; y++ {
+		for x := 0; x < 80; x++ {
+			avatarImg.SetRGBA(x, y, color.RGBA{
+				R: uint8(40 + (x*160)/80),
+				G: uint8(90 + (y*100)/80),
+				B: uint8(190),
+				A: 255,
+			})
+		}
+	}
+	var avatarBuf bytes.Buffer
+	if err := png.Encode(&avatarBuf, avatarImg); err != nil {
+		return nil, err
+	}
+
+	avatarTargets := []struct {
+		site string
+		uid  string
+		hue  uint8
+	}{
+		{"bilibili", "20001", 30},
+		{"bilibili", "20002", 80},
+		{"bilibili", "20003", 130},
+		{"bilibili", "20004", 170},
+		{"bilibili", "20005", 200},
+		{"bilibili", "20006", 230},
+		{"douyin", "MS4wLjABAAAA_uishots_creator_01", 55},
+		{"douyin", "MS4wLjABAAAA_uishots_creator_02", 145},
+		{"weibo", "500000001", 15},
+		{"weibo", "500000002", 110},
+		{"x", "1000000000000000001", 45},
+		{"x", "1000000000000000006", 125},
+		{"x", "1000000000000000004", 190},
+		{"x", "1000000000000000005", 220},
+	}
+	accountAvatarPNGs := make(map[string][]byte, len(avatarTargets))
+	for _, at := range avatarTargets {
+		avImg := image.NewRGBA(image.Rect(0, 0, 80, 80))
+		for y := 0; y < 80; y++ {
+			for x := 0; x < 80; x++ {
+				avImg.SetRGBA(x, y, color.RGBA{
+					R: uint8((int(at.hue) + (x*120)/80) % 230),
+					G: uint8(70 + (y*120)/80),
+					B: uint8(210 - int(at.hue)/3),
+					A: 255,
+				})
+			}
+		}
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, avImg); err != nil {
+			return nil, err
+		}
+		sum := sha256.Sum256([]byte(at.site + ":" + at.uid))
+		avName := at.site + "-" + hex.EncodeToString(sum[:10]) + ".png"
+		accountAvatarPNGs[avName] = buf.Bytes()
+	}
+
+	return &fixtureMediaBlobs{
+		mp4Raw:            mp4Raw,
+		wavRaw:            buildSyntheticWAVBytes(48000, 2, 48000*4),
+		coverPNG:          coverBuf.Bytes(),
+		portraitPNG:       portraitBuf.Bytes(),
+		avatarPNG:         avatarBuf.Bytes(),
+		accountAvatarPNGs: accountAvatarPNGs,
+	}, nil
+}
+
 type fixtureEnv struct {
 	srv               *httptest.Server
 	tmpRoot           string
@@ -571,58 +805,25 @@ func seedFixtures() (env *fixtureEnv, err error) {
 		}
 	}
 
+	blobs, err := getFixtureMediaBlobs()
+	if err != nil {
+		return nil, err
+	}
+	mp4Raw := blobs.mp4Raw
+	coverBytes := blobs.coverPNG
+	portraitBytes := blobs.portraitPNG
+	avatarBytes := blobs.avatarPNG
+
 	itemDir := filepath.Join(loc.DefaultCacheDir, "bilibili", "20001_技术频道_Alpha", "2026-03-01_video_BV1xx411c7mD_示例缓存视频")
 	_ = os.MkdirAll(itemDir, 0o700)
-	vBytes, err := download.BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		return nil, err
-	}
-	aBytes, err := download.BuildSyntheticAudioM4S(15)
-	if err != nil {
-		return nil, err
-	}
-	vPath := filepath.Join(itemDir, "v.m4s")
-	aPath := filepath.Join(itemDir, "a.m4s")
 	mp4Path := filepath.Join(itemDir, "P01_第一集.mp4")
-	_ = os.WriteFile(vPath, vBytes, 0o600)
-	_ = os.WriteFile(aPath, aBytes, 0o600)
-	if _, err := download.MuxDASHFiles(vPath, aPath, mp4Path); err != nil {
+	if err := os.WriteFile(mp4Path, mp4Raw, 0o600); err != nil {
 		return nil, err
 	}
-	_ = os.Remove(vPath)
-	_ = os.Remove(aPath)
 
 	_ = os.WriteFile(filepath.Join(itemDir, "P01.danmaku.xml"), []byte(`<i><d p="0.2,1,25,16777215,1710000000,0,u1,1">本机缓存弹幕：4K HDR 无损合流</d><d p="0.8,1,25,16777215,1710000000,0,u2,2">纯 Go + MyGo 原生界面</d></i>`), 0o600)
 	_ = os.WriteFile(filepath.Join(itemDir, "P01.zh-CN.vtt"), []byte("WEBVTT\n\n00:00:00.000 --> 00:00:05.000\n本机缓存 WebVTT 字幕：第一句\n"), 0o600)
-
-	sampleImg := image.NewRGBA(image.Rect(0, 0, 320, 200))
-	for y := 0; y < 200; y++ {
-		for x := 0; x < 320; x++ {
-			sampleImg.SetRGBA(x, y, color.RGBA{
-				R: uint8(214 - (x*80)/320),
-				G: uint8(51 + (y*120)/200),
-				B: uint8(108 + (x*90)/320),
-				A: 255,
-			})
-		}
-	}
-	var coverBuf bytes.Buffer
-	_ = png.Encode(&coverBuf, sampleImg)
-	_ = os.WriteFile(filepath.Join(itemDir, "cover.png"), coverBuf.Bytes(), 0o600)
-
-	portraitImg := image.NewRGBA(image.Rect(0, 0, 270, 360))
-	for y := 0; y < 360; y++ {
-		for x := 0; x < 270; x++ {
-			portraitImg.SetRGBA(x, y, color.RGBA{
-				R: uint8(36 + (x*90)/270),
-				G: uint8(88 + (y*110)/360),
-				B: uint8(168 - (y*40)/360),
-				A: 255,
-			})
-		}
-	}
-	var portraitBuf bytes.Buffer
-	_ = png.Encode(&portraitBuf, portraitImg)
+	_ = os.WriteFile(filepath.Join(itemDir, "cover.png"), coverBytes, 0o600)
 
 	env.savedItem, _ = b.LibraryStore().SaveItem(itemDir, library.ItemMetadata{
 		Version:  1,
@@ -663,15 +864,10 @@ func seedFixtures() (env *fixtureEnv, err error) {
 		},
 	})
 
-	mp4Raw, err := os.ReadFile(mp4Path)
-	if err != nil {
-		return nil, err
-	}
-
 	liveItemDir := filepath.Join(loc.DefaultCacheDir, "bilibili", "20001_技术频道_Alpha", "2026-03-01_live_9001_示例直播录像")
 	_ = os.MkdirAll(liveItemDir, 0o700)
 	_ = os.WriteFile(filepath.Join(liveItemDir, "P01_第一集.mp4"), mp4Raw, 0o600)
-	_ = os.WriteFile(filepath.Join(liveItemDir, "cover.png"), coverBuf.Bytes(), 0o600)
+	_ = os.WriteFile(filepath.Join(liveItemDir, "cover.png"), coverBytes, 0o600)
 	env.savedLiveItem, _ = b.LibraryStore().SaveItem(liveItemDir, library.ItemMetadata{
 		Version:  1,
 		ID:       "live_9001_1710001800",
@@ -712,7 +908,7 @@ func seedFixtures() (env *fixtureEnv, err error) {
 	if err := os.MkdirAll(partialDir, 0o700); err != nil {
 		return nil, err
 	}
-	for name, raw := range map[string][]byte{"P01.mp4": mp4Raw, "cover.png": coverBuf.Bytes()} {
+	for name, raw := range map[string][]byte{"P01.mp4": mp4Raw, "cover.png": coverBytes} {
 		if err := os.WriteFile(filepath.Join(partialDir, name), raw, 0o600); err != nil {
 			return nil, err
 		}
@@ -738,7 +934,7 @@ func seedFixtures() (env *fixtureEnv, err error) {
 	var dynamicImages []library.MediaFile
 	for i := 1; i <= 3; i++ {
 		name := fmt.Sprintf("image-%d.png", i)
-		if err := os.WriteFile(filepath.Join(dynamicDir, name), coverBuf.Bytes(), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dynamicDir, name), coverBytes, 0o600); err != nil {
 			return nil, err
 		}
 		dynamicImages = append(dynamicImages, library.MediaFile{Role: "image", Path: name, Width: 320, Height: 200})
@@ -765,7 +961,7 @@ func seedFixtures() (env *fixtureEnv, err error) {
 		return nil, err
 	}
 	_ = os.WriteFile(filepath.Join(dyVidDir, "video.mp4"), mp4Raw, 0o600)
-	_ = os.WriteFile(filepath.Join(dyVidDir, "cover.png"), portraitBuf.Bytes(), 0o600)
+	_ = os.WriteFile(filepath.Join(dyVidDir, "cover.png"), portraitBytes, 0o600)
 	env.savedDouyinVideo, err = b.LibraryStore().SaveItem(dyVidDir, library.ItemMetadata{
 		Version:  1,
 		ID:       "7388001001",
@@ -810,11 +1006,11 @@ func seedFixtures() (env *fixtureEnv, err error) {
 	if err := os.MkdirAll(dyNoteDir, 0o700); err != nil {
 		return nil, err
 	}
-	wavRaw := buildSyntheticWAVBytes(48000, 2, 48000*4)
-	_ = os.WriteFile(filepath.Join(dyNoteDir, "p01.png"), portraitBuf.Bytes(), 0o600)
-	_ = os.WriteFile(filepath.Join(dyNoteDir, "p02.png"), portraitBuf.Bytes(), 0o600)
+	wavRaw := blobs.wavRaw
+	_ = os.WriteFile(filepath.Join(dyNoteDir, "p01.png"), portraitBytes, 0o600)
+	_ = os.WriteFile(filepath.Join(dyNoteDir, "p02.png"), portraitBytes, 0o600)
 	_ = os.WriteFile(filepath.Join(dyNoteDir, "p02_motion.mp4"), mp4Raw, 0o600)
-	_ = os.WriteFile(filepath.Join(dyNoteDir, "p03_cover.png"), portraitBuf.Bytes(), 0o600)
+	_ = os.WriteFile(filepath.Join(dyNoteDir, "p03_cover.png"), portraitBytes, 0o600)
 	_ = os.WriteFile(filepath.Join(dyNoteDir, "p03_video.mp4"), mp4Raw, 0o600)
 	_ = os.WriteFile(filepath.Join(dyNoteDir, "music.wav"), wavRaw, 0o600)
 	env.savedDouyinNote, err = b.LibraryStore().SaveItem(dyNoteDir, library.ItemMetadata{
@@ -863,7 +1059,7 @@ func seedFixtures() (env *fixtureEnv, err error) {
 	if err := os.MkdirAll(wbPostDir, 0o700); err != nil {
 		return nil, err
 	}
-	_ = os.WriteFile(filepath.Join(wbPostDir, "img_01.png"), coverBuf.Bytes(), 0o600)
+	_ = os.WriteFile(filepath.Join(wbPostDir, "img_01.png"), coverBytes, 0o600)
 	env.savedWeiboPost, err = b.LibraryStore().SaveItem(wbPostDir, library.ItemMetadata{
 		Version:   1,
 		ID:        "5000000000000001",
@@ -898,10 +1094,10 @@ func seedFixtures() (env *fixtureEnv, err error) {
 	if err := os.MkdirAll(filepath.Join(wbRetweetDir, "images"), 0o700); err != nil {
 		return nil, err
 	}
-	_ = os.WriteFile(filepath.Join(wbRetweetDir, "images", "01.png"), coverBuf.Bytes(), 0o600)
-	_ = os.WriteFile(filepath.Join(wbRetweetDir, "images", "02.png"), portraitBuf.Bytes(), 0o600)
+	_ = os.WriteFile(filepath.Join(wbRetweetDir, "images", "01.png"), coverBytes, 0o600)
+	_ = os.WriteFile(filepath.Join(wbRetweetDir, "images", "02.png"), portraitBytes, 0o600)
 	_ = os.WriteFile(filepath.Join(wbRetweetDir, "images", "02_live.mp4"), []byte("synth-live-motion"), 0o600)
-	_ = os.WriteFile(filepath.Join(wbRetweetDir, "cover.png"), coverBuf.Bytes(), 0o600)
+	_ = os.WriteFile(filepath.Join(wbRetweetDir, "cover.png"), coverBytes, 0o600)
 	_ = os.WriteFile(filepath.Join(wbRetweetDir, "video.mp4"), []byte("synth-origin-video"), 0o600)
 	env.savedWeiboRetweet, err = b.LibraryStore().SaveItem(wbRetweetDir, library.ItemMetadata{
 		Version:     1,
@@ -964,8 +1160,8 @@ func seedFixtures() (env *fixtureEnv, err error) {
 	if err := os.MkdirAll(filepath.Join(wbEditedDir, "images"), 0o700); err != nil {
 		return nil, err
 	}
-	_ = os.WriteFile(filepath.Join(wbEditedDir, "images", "01.png"), coverBuf.Bytes(), 0o600)
-	_ = os.WriteFile(filepath.Join(wbEditedDir, "images", "edit_v01_01.png"), portraitBuf.Bytes(), 0o600)
+	_ = os.WriteFile(filepath.Join(wbEditedDir, "images", "01.png"), coverBytes, 0o600)
+	_ = os.WriteFile(filepath.Join(wbEditedDir, "images", "edit_v01_01.png"), portraitBytes, 0o600)
 	env.savedWeiboEdited, err = b.LibraryStore().SaveItem(wbEditedDir, library.ItemMetadata{
 		Version:     1,
 		ID:          "dynamic:5000000000000018",
@@ -1027,7 +1223,7 @@ func seedFixtures() (env *fixtureEnv, err error) {
 	if err := os.MkdirAll(filepath.Join(xPostDir, "images"), 0o700); err != nil {
 		return nil, err
 	}
-	_ = os.WriteFile(filepath.Join(xPostDir, "images", "01.png"), coverBuf.Bytes(), 0o600)
+	_ = os.WriteFile(filepath.Join(xPostDir, "images", "01.png"), coverBytes, 0o600)
 	env.savedXPost, err = b.LibraryStore().SaveItem(xPostDir, library.ItemMetadata{
 		Version:   1,
 		ID:        "1000000000000000009",
@@ -1062,8 +1258,8 @@ func seedFixtures() (env *fixtureEnv, err error) {
 	if err := os.MkdirAll(filepath.Join(xRetweetDir, "images"), 0o700); err != nil {
 		return nil, err
 	}
-	_ = os.WriteFile(filepath.Join(xRetweetDir, "images", "01.png"), coverBuf.Bytes(), 0o600)
-	_ = os.WriteFile(filepath.Join(xRetweetDir, "images", "02.png"), portraitBuf.Bytes(), 0o600)
+	_ = os.WriteFile(filepath.Join(xRetweetDir, "images", "01.png"), coverBytes, 0o600)
+	_ = os.WriteFile(filepath.Join(xRetweetDir, "images", "02.png"), portraitBytes, 0o600)
 	_ = os.WriteFile(filepath.Join(xRetweetDir, "images", "02.mp4"), mp4Raw, 0o600)
 	env.savedXRetweet, err = b.LibraryStore().SaveItem(xRetweetDir, library.ItemMetadata{
 		Version:     1,
@@ -1164,7 +1360,7 @@ func seedFixtures() (env *fixtureEnv, err error) {
 	if err := os.MkdirAll(filepath.Join(xThreadDir, "images"), 0o700); err != nil {
 		return nil, err
 	}
-	_ = os.WriteFile(filepath.Join(xThreadDir, "images", "01.png"), coverBuf.Bytes(), 0o600)
+	_ = os.WriteFile(filepath.Join(xThreadDir, "images", "01.png"), coverBytes, 0o600)
 	threadPart1 := "1/3 本地信息流现在按 X 原生自回复串展示，每条推文各自保留头像、时间与链接 https://example.com/x-thread"
 	threadPart2 := "2/3 左侧圆形头像之间用细竖线相连，各自图片与视频归属到对应推文，不再混成一团。"
 	threadPart3 := "3/3 最后一条推文下方不画连接线，超长自回复串支持原地展开与收起。"
@@ -1242,8 +1438,8 @@ func seedFixtures() (env *fixtureEnv, err error) {
 	if err := os.MkdirAll(filepath.Join(xArticleDir, "images"), 0o700); err != nil {
 		return nil, err
 	}
-	_ = os.WriteFile(filepath.Join(xArticleDir, "cover.png"), coverBuf.Bytes(), 0o600)
-	_ = os.WriteFile(filepath.Join(xArticleDir, "images", "01.png"), coverBuf.Bytes(), 0o600)
+	_ = os.WriteFile(filepath.Join(xArticleDir, "cover.png"), coverBytes, 0o600)
+	_ = os.WriteFile(filepath.Join(xArticleDir, "images", "01.png"), coverBytes, 0o600)
 	env.savedXArticle, err = b.LibraryStore().SaveItem(xArticleDir, library.ItemMetadata{
 		Version:     1,
 		ID:          "1000000000000000029",
@@ -1288,74 +1484,24 @@ func seedFixtures() (env *fixtureEnv, err error) {
 		return nil, err
 	}
 
-	// Seed recent parse history with local avatar & cover thumbnails in <DataDir>/thumbs/ across all 4 sites.
-	avatarImg := image.NewRGBA(image.Rect(0, 0, 80, 80))
-	for y := 0; y < 80; y++ {
-		for x := 0; x < 80; x++ {
-			avatarImg.SetRGBA(x, y, color.RGBA{
-				R: uint8(40 + (x*160)/80),
-				G: uint8(90 + (y*100)/80),
-				B: uint8(190),
-				A: 255,
-			})
-		}
-	}
-	var avatarBuf bytes.Buffer
-	_ = png.Encode(&avatarBuf, avatarImg)
-
 	// Seed local account avatars under <DataDir>/avatars/<site>-<sha256[:10]>.png
 	// so subscriptions, rule batch selection, queue rows, and incident sessions render local avatars offline.
 	avatarsDir := filepath.Join(loc.DataDir, "avatars")
 	_ = os.MkdirAll(avatarsDir, 0o700)
-	avatarTargets := []struct {
-		site string
-		uid  string
-		hue  uint8
-	}{
-		{"bilibili", "20001", 30},
-		{"bilibili", "20002", 80},
-		{"bilibili", "20003", 130},
-		{"bilibili", "20004", 170},
-		{"bilibili", "20005", 200},
-		{"bilibili", "20006", 230},
-		{"douyin", env.douyinSecUID, 55},
-		{"douyin", "MS4wLjABAAAA_uishots_creator_02", 145},
-		{"weibo", env.weiboUID, 15},
-		{"weibo", "500000002", 110},
-		{"x", env.xUID, 45},
-		{"x", env.xOnlyUID, 125},
-		{"x", "1000000000000000004", 190},
-		{"x", "1000000000000000005", 220},
-	}
-	for _, at := range avatarTargets {
-		avImg := image.NewRGBA(image.Rect(0, 0, 80, 80))
-		for y := 0; y < 80; y++ {
-			for x := 0; x < 80; x++ {
-				avImg.SetRGBA(x, y, color.RGBA{
-					R: uint8((int(at.hue) + (x*120)/80) % 230),
-					G: uint8(70 + (y*120)/80),
-					B: uint8(210 - int(at.hue)/3),
-					A: 255,
-				})
-			}
-		}
-		var buf bytes.Buffer
-		_ = png.Encode(&buf, avImg)
-		sum := sha256.Sum256([]byte(at.site + ":" + at.uid))
-		avName := at.site + "-" + hex.EncodeToString(sum[:10]) + ".png"
-		_ = os.WriteFile(filepath.Join(avatarsDir, avName), buf.Bytes(), 0o600)
+	for avName, raw := range blobs.accountAvatarPNGs {
+		_ = os.WriteFile(filepath.Join(avatarsDir, avName), raw, 0o600)
 	}
 
-	histAv1, _ := b.HistoryStore().SaveThumb("video", "BV1xx411c7mD", "avatar", ".png", avatarBuf.Bytes())
-	histCv1, _ := b.HistoryStore().SaveThumb("video", "BV1xx411c7mD", "cover", ".png", coverBuf.Bytes())
-	histAv2, _ := b.HistoryStore().SaveThumb("user", "20002", "avatar", ".png", avatarBuf.Bytes())
-	histAvDy, _ := b.HistoryStore().SaveThumb("video", "7388001001", "avatar", ".png", avatarBuf.Bytes())
-	histCvDy, _ := b.HistoryStore().SaveThumb("video", "7388001001", "cover", ".png", portraitBuf.Bytes())
-	histAvWb, _ := b.HistoryStore().SaveThumb("dynamic", "5000000000000001", "avatar", ".png", avatarBuf.Bytes())
-	histCvWb, _ := b.HistoryStore().SaveThumb("dynamic", "5000000000000001", "cover", ".png", coverBuf.Bytes())
-	histAvX, _ := b.HistoryStore().SaveThumb("dynamic", "1000000000000000009", "avatar", ".png", avatarBuf.Bytes())
-	histCvX, _ := b.HistoryStore().SaveThumb("dynamic", "1000000000000000009", "cover", ".png", coverBuf.Bytes())
-	histAvXUser, _ := b.HistoryStore().SaveThumb("user", env.xUID, "avatar", ".png", avatarBuf.Bytes())
+	histAv1, _ := b.HistoryStore().SaveThumb("video", "BV1xx411c7mD", "avatar", ".png", avatarBytes)
+	histCv1, _ := b.HistoryStore().SaveThumb("video", "BV1xx411c7mD", "cover", ".png", coverBytes)
+	histAv2, _ := b.HistoryStore().SaveThumb("user", "20002", "avatar", ".png", avatarBytes)
+	histAvDy, _ := b.HistoryStore().SaveThumb("video", "7388001001", "avatar", ".png", avatarBytes)
+	histCvDy, _ := b.HistoryStore().SaveThumb("video", "7388001001", "cover", ".png", portraitBytes)
+	histAvWb, _ := b.HistoryStore().SaveThumb("dynamic", "5000000000000001", "avatar", ".png", avatarBytes)
+	histCvWb, _ := b.HistoryStore().SaveThumb("dynamic", "5000000000000001", "cover", ".png", coverBytes)
+	histAvX, _ := b.HistoryStore().SaveThumb("dynamic", "1000000000000000009", "avatar", ".png", avatarBytes)
+	histCvX, _ := b.HistoryStore().SaveThumb("dynamic", "1000000000000000009", "cover", ".png", coverBytes)
+	histAvXUser, _ := b.HistoryStore().SaveThumb("user", env.xUID, "avatar", ".png", avatarBytes)
 	_ = b.HistoryStore().Record(storage.HistoryEntry{
 		Site:         "weibo",
 		Kind:         "dynamic",
@@ -1427,6 +1573,7 @@ func seedFixtures() (env *fixtureEnv, err error) {
 
 	env.backend = &screenshotBackend{
 		BackendAPI: b,
+		uiState:    cloneUIState(b.GetUIState()),
 		mineMediaPaths: map[string]string{
 			"weibo:dynamic:5000000000000011::images/01.png": filepath.Join(wbPostDir, "img_01.png"),
 			"weibo:dynamic:5000000000000011::images/02.png": filepath.Join(wbRetweetDir, "images", "02.png"),
