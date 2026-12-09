@@ -9,7 +9,6 @@ import (
 	"runtime"
 	"strings"
 
-	"trace.invalid/trace/internal/player"
 	"trace.invalid/trace/internal/shell"
 	"trace.invalid/trace/internal/ui"
 )
@@ -219,18 +218,5 @@ func runUIShotsWithOptions(outDir string, opts uiShotsOptions) error {
 	if err := prepareCleanOutDir(outDir); err != nil {
 		return err
 	}
-
-	env, err := seedFixtures()
-	if err != nil {
-		return err
-	}
-	defer env.close()
-
-	app := ui.NewApp(env.backend, player.NewNullAudioSink())
-	defer app.Close()
-
-	env.seedRecentAndLive(app)
-	composeGuardPassed := verifyComposeGuard(app)
-	scenes := buildAllScenes(env, app)
-	return runScenesAndWriteReport(outDir, env, app, scenes, composeGuardPassed, opts)
+	return runParallelWorkersAndWriteReport(outDir, opts)
 }

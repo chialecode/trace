@@ -21,6 +21,7 @@ import (
 type sceneSpec struct {
 	Name                 string
 	Setup                func()
+	Teardown             func()
 	RequiredLabels       []string
 	PanelRequiredLabels  []string
 	NarrowRequiredLabels []string
@@ -35,10 +36,127 @@ type sceneSpec struct {
 	// InitialScrollY optionally scrolls the center column vertically before
 	// capturing the screenshot and running RequiredLabels assertions.
 	InitialScrollY float32
+	// SetupOnce runs Setup once before evaluating all 3 widths instead of
+	// repeating expensive immutable setup (e.g. Media Foundation player open)
+	// when rendering across widths does not mutate the scene's app state.
+	SetupOnce bool
+	// SerialOnly marks scenes that mutate process-global UI state (such as
+	// ui.UseAccent or MyGo's lazy ZIndex function hooks in floating
+	// notifications) so they execute serially after the parallel worker pool
+	// finishes and stay 100% race-clean under `go test -race`.
+	SerialOnly bool
 }
 
-func buildAllScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
-	scenes := buildCoreScenes(env, app)
+// resetWorkerAppState clears transient route, overlay, selection, and fixture
+// state on a worker's isolated App/fixtureEnv before each scene so every scene
+// is order-independent regardless of worker scheduling.
+func resetWorkerAppState(env *fixtureEnv, app *ui.App) {
+	fb := env.backend
+	fb.dyStatus.LoggedIn = true
+	fb.dyStatus.State = "logged_in"
+	fb.autostartStatus = nil
+	fb.installedDevVer = ""
+	fb.updateHist = nil
+	fb.mineDouyinOut = false
+	fb.mineErr = nil
+	fb.remote = remoteFixture{}
+
+	// Navigating away from /tasks also closes any active live preview decoder
+	// and clears task inline confirms via App.Navigate.
+	app.Navigate(ui.RouteParse)
+	// Clear any home timeline position flushed by leaving /home so subsequent
+	// Home scenes (home, home-x, home-weibo-retweet, home-green-accent) never
+	// inherit a stale scroll restore offset from an earlier scene on this worker.
+	_, _ = fb.MutateUIState(func(st *uistate.State) {
+		st.HomeSeen = nil
+		st.HomePositions = nil
+	})
+	app.RestartHomeSession()
+	app.FeedScroll = mygoui.ScrollState{}
+	app.FeedListState = &mygoui.ListState{}
+	app.SubFeedListState = &mygoui.ListState{}
+	app.UserDynListState = &mygoui.ListState{}
+	app.UserVidListState = &mygoui.ListState{}
+	app.DouyinUserListState = &mygoui.ListState{}
+	app.WeiboUserListState = &mygoui.ListState{}
+	app.XUserListState = &mygoui.ListState{}
+	app.RuntimeLogsListState = mygoui.ListState{}
+	app.HomeSubListState = mygoui.ListState{}
+	app.LibraryPanelListState = mygoui.ListState{}
+	app.SubPanelListState = mygoui.ListState{}
+	app.SubListState = mygoui.ListState{}
+	app.SubAccountsListState = mygoui.ListState{}
+	app.LibraryListState = mygoui.ListState{}
+	app.TasksListState = mygoui.ListState{}
+	app.BindCompanion(nil)
+	app.BindUpdater(nil)
+	app.ClearNotifications()
+	app.UpdateNotesOpen = false
+	app.RestartConfirmOpen = false
+	app.ConfirmLogoutOpen = false
+	app.AddSubDialogOpen = false
+	app.ImportSubModalOpen = false
+	app.RuleBatch.Open = false
+	app.MultiTagBatch.Open = false
+	app.SubscribePicker.Open = false
+	app.LibraryRefresh.Open = false
+	app.TextHistoryDialog.Open = false
+	app.XUserLists.Open = false
+	app.SubLinks = ui.SubLinksModalState{}
+	app.DeleteConfirm = ui.DeleteConfirmState{}
+	app.ForceRecacheConfirm = ui.ForceRecacheConfirmState{}
+	app.ConflictDiff = ui.ConflictDiffModalState{}
+	app.Transfer = ui.TransferUIState{}
+	app.LocalImport = ui.LocalImportUIState{}
+	app.SubFile = ui.SubFileUIState{}
+	app.Remote = ui.RemoteUIState{}
+	app.Mobile = ui.MobileUIState{}
+	app.ImageViewer = ui.ImageViewerState{}
+	app.PlayerOverlay = ui.PlayerOverlayState{}
+	app.Mine = ui.MineState{}
+
+	app.Opening = nil
+	app.CurrentLibraryDetail = nil
+	app.HomeActorFilter = nil
+	app.FeedSiteFilter = "all"
+	app.LibrarySiteFilter = "all"
+	app.LibrarySourceSortBySize = false
+	app.LibrarySelectMode = false
+	app.LibrarySelectedKeys = nil
+	app.ExpandedItemKey = ""
+	app.SubCustomTagsSubID = ""
+	app.SubSearchQuery = ""
+	app.SubSort = uistate.SubSortDefault
+	app.SubDetailOpen = false
+	app.SubAccountsOpen = false
+	app.SubChecksOpen = false
+	app.ResetSubPolicyFilter()
+	app.Tasks = nil
+	app.ExpandedTaskID = ""
+	app.ExpandedLiveIncidentKeys = nil
+	app.ConflictReplaceConfirmID = ""
+	app.ConflictBatchConfirmOpen = false
+	app.ConflictActionError = ""
+	app.SelectedLiveIncidentKey = ""
+	app.TaskActionError = ""
+	app.TaskRemoveConfirmID = ""
+	app.TaskAcceptConfirmID = ""
+	app.TaskExcludeConfirmID = ""
+	app.SettingsPasteSite = ""
+	app.SettingsPasteInput = ""
+	app.SettingsPasteError = ""
+	app.DraftSettings.Window.AutoStart = false
+	app.GeneralAutostartError = ""
+	app.WeiboEditHistoryExpanded = false
+	app.WeiboEditHistoryMid = ""
+	app.WeiboOfflineEditHistoryKey = ""
+	app.UserListFilter = "all"
+
+	env.seedRecentAndLive(app)
+}
+
+func buildAllScenes(env *fixtureEnv, app *ui.App, clickAt1280 func(labels ...string)) []sceneSpec {
+	scenes := buildCoreScenes(env, app, clickAt1280)
 	// 我的 and remote/transfer scenes go before the green-accent preview, which must stay last.
 	last := scenes[len(scenes)-1]
 	scenes = scenes[:len(scenes)-1]
@@ -56,7 +174,7 @@ func buildAllScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 	return scenes
 }
 
-func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
+func buildCoreScenes(env *fixtureEnv, app *ui.App, clickAt1280 func(labels ...string)) []sceneSpec {
 	b := env.rawBackend
 	fixtureBackend := env.backend
 	douyinSecUID := env.douyinSecUID
@@ -95,13 +213,13 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				app.Navigate(ui.RouteHome)
 				seedRecentAndLive()
 				injectMixedHomeFeed()
-				st := b.GetUIState()
+				st := fixtureBackend.GetUIState()
 				st.HomeSeen = nil
 				st.Anchor.Order = "newest"
 				// Between the cached posts: newer ones are unread.
 				st.Anchor.Key = ""
 				st.Anchor.PubTs = 1710000500
-				_, _ = b.UpdateUIState(st)
+				_, _ = fixtureBackend.UpdateUIState(st)
 				app.RestartHomeSession()
 			},
 			RequiredLabels: []string{
@@ -132,15 +250,21 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				app.Navigate(ui.RouteParse)
 				app.FeedSiteFilter = "all"
 				page, err := b.FeedPage(library.FeedPageRequest{Order: "newest", CachedOnly: true, Limit: 3})
-				st := b.GetUIState()
+				st := fixtureBackend.GetUIState()
 				if err == nil && len(page.Items) == 3 {
 					st.HomePositions = map[string]uistate.HomePosition{"all": {Key: page.Items[2].FeedKey, PubTs: page.Items[2].PubTs, OffsetPx: 40}}
 				}
-				_, _ = b.UpdateUIState(st)
+				_, _ = fixtureBackend.UpdateUIState(st)
 				app.RestartHomeSession()
 				app.FeedItems = nil
 				app.RefreshData()
 				app.Navigate(ui.RouteHome)
+			},
+			Teardown: func() {
+				st := fixtureBackend.GetUIState()
+				st.HomePositions = nil
+				_, _ = fixtureBackend.UpdateUIState(st)
+				app.RestartHomeSession()
 			},
 			Frames:              4,
 			RequiredLabels:      []string{"主页信息流列表"},
@@ -155,12 +279,12 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				app.Navigate(ui.RouteHome)
 				seedRecentAndLive()
 				injectMixedHomeFeed()
-				st := b.GetUIState()
+				st := fixtureBackend.GetUIState()
 				st.HomeSeen = nil
 				st.Anchor.Order = "newest"
 				st.Anchor.Key = app.FeedItems[12].FeedKey
 				st.Anchor.PubTs = app.FeedItems[12].PubTs
-				_, _ = b.UpdateUIState(st)
+				_, _ = fixtureBackend.UpdateUIState(st)
 				app.RestartHomeSession()
 				app.OpenHomeUpdatedActor("技术频道_Alpha")
 			},
@@ -278,9 +402,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				app.SubChecksOpen = false
 				app.SubSearchQuery = ""
 				app.Navigate(ui.RouteSubscriptions)
-				openTester := mygoui.NewTester(app.View, 1280, 860)
-				_ = openTester.Click("订阅策略筛选开关")
-				_ = openTester.Click("策略筛选标签：auto_record")
+				clickAt1280("订阅策略筛选开关", "策略筛选标签：auto_record")
 			},
 			RequiredLabels: []string{
 				"订阅搜索与排序栏",
@@ -602,6 +724,16 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 					}
 				}
 			},
+			Teardown: func() {
+				if auroraSub.ID != "" {
+					_, _ = b.SetSubscriptionTags(auroraSub.ID, []string{
+						subscription.TagScheduledCheck,
+						subscription.TagCacheVideo,
+						subscription.TagCacheDraw,
+					})
+					app.RefreshData()
+				}
+			},
 			RequiredLabels: []string{
 				"订阅缓存标签菜单",
 				"订阅详情缓存标签栏",
@@ -886,8 +1018,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				app.Navigate(ui.RouteSettings)
 				app.RuleBatch.Open = false
 				app.MultiTagBatch.Open = false
-				openTester := mygoui.NewTester(app.View, 1280, 860)
-				_ = openTester.Click("管理标签订阅：cache_draw")
+				clickAt1280("管理标签订阅：cache_draw")
 			},
 			RequiredLabels: []string{
 				"选择订阅对话框",
@@ -926,8 +1057,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				app.Navigate(ui.RouteSettings)
 				app.RuleBatch.Open = false
 				app.MultiTagBatch.Open = false
-				openTester := mygoui.NewTester(app.View, 1280, 860)
-				_ = openTester.Click("打开批量设置订阅标签")
+				clickAt1280("打开批量设置订阅标签")
 				app.MultiTagBatch.SelectedTags[subscription.TagCacheVideo] = true
 				app.MultiTagBatch.SelectedTags[subscription.TagCacheDraw] = true
 				if primarySub.ID != "" {
@@ -980,7 +1110,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				fixtureBackend.dyStatus.LoggedIn = true
 				fixtureBackend.dyStatus.State = "logged_in"
 				nowUTC := time.Now().UTC()
-				_, _ = b.MutateUIState(func(st *uistate.State) {
+				_, _ = fixtureBackend.MutateUIState(func(st *uistate.State) {
 					st.AuthVerifiedAt = map[string]string{
 						"bilibili": nowUTC.Add(-15 * time.Minute).Format(time.RFC3339),
 						"douyin":   nowUTC.Add(-25 * time.Minute).Format(time.RFC3339),
@@ -1032,7 +1162,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				fixtureBackend.dyStatus.LoggedIn = false
 				fixtureBackend.dyStatus.State = "expired"
 				nowUTC := time.Now().UTC()
-				_, _ = b.MutateUIState(func(st *uistate.State) {
+				_, _ = fixtureBackend.MutateUIState(func(st *uistate.State) {
 					st.AuthVerifiedAt = map[string]string{
 						"bilibili": nowUTC.Add(-15 * time.Minute).Format(time.RFC3339),
 						"douyin":   nowUTC.Add(-3 * time.Hour).Format(time.RFC3339),
@@ -1043,6 +1173,10 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				seedRecentAndLive()
 				app.SettingsCategory = "account"
 				app.Navigate(ui.RouteSettings)
+			},
+			Teardown: func() {
+				fixtureBackend.dyStatus.LoggedIn = true
+				fixtureBackend.dyStatus.State = "logged_in"
 			},
 			RequiredLabels: []string{
 				"账号失效提示",
@@ -3920,7 +4054,8 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			ForbiddenLabels: []string{"快速解析输入框", "快速解析提交"},
 		},
 		{
-			Name: "player",
+			Name:      "player",
+			SetupOnce: true,
 			Setup: func() {
 				app.ImageViewer.Open = false
 				app.Navigate(ui.RouteLibrary)
@@ -3931,7 +4066,8 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			RequiredLabels: []string{"播放器顶栏", "播放器底部控制栏", "播放进度条", "播放器播放暂停", "播放器倍速", "播放器音量", "播放器更多菜单", "播放器全屏", "关闭播放"},
 		},
 		{
-			Name: "player-missing-decoder",
+			Name:      "player-missing-decoder",
+			SetupOnce: true,
 			Setup: func() {
 				app.ImageViewer.Open = false
 				app.Navigate(ui.RouteLibrary)
@@ -3941,7 +4077,8 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			},
 		},
 		{
-			Name: "player-options",
+			Name:      "player-options",
+			SetupOnce: true,
 			Setup: func() {
 				app.ImageViewer.Open = false
 				app.Navigate(ui.RouteLibrary)
@@ -3951,7 +4088,8 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			RequiredLabels: []string{"播放器更多面板", "弹幕开关", "弹幕透明度", "弹幕显示区域", "弹幕密度选择", "字幕语言选择", "播放器循环模式：单集循环", "播放器画面比例：适应画面", "用系统播放器打开"},
 		},
 		{
-			Name: "player-volume",
+			Name:      "player-volume",
+			SetupOnce: true,
 			Setup: func() {
 				app.ImageViewer.Open = false
 				app.Navigate(ui.RouteLibrary)
@@ -3961,7 +4099,8 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			RequiredLabels: []string{"播放器音量面板", "播放器音量调节", "播放器静音"},
 		},
 		{
-			Name: "player-multip-segments",
+			Name:      "player-multip-segments",
+			SetupOnce: true,
 			Setup: func() {
 				app.ImageViewer.Open = false
 				app.Navigate(ui.RouteLibrary)
@@ -3985,7 +4124,8 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			RequiredTexts:  []string{"选集列表（共 3 P）", "P2/3", "第二章：原生界面与倍速引擎", "播放中"},
 		},
 		{
-			Name: "player-live-segments",
+			Name:      "player-live-segments",
+			SetupOnce: true,
 			Setup: func() {
 				app.ImageViewer.Open = false
 				app.Navigate(ui.RouteLibrary)
@@ -4005,7 +4145,8 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			RequiredTexts:  []string{"直播录制分段（共 3 段）", "直播录像 · 第 2/3 段", "原画 · HEVC", "播放中"},
 		},
 		{
-			Name: "player-speed",
+			Name:      "player-speed",
+			SetupOnce: true,
 			Setup: func() {
 				app.ImageViewer.Open = false
 				app.Navigate(ui.RouteLibrary)
@@ -4018,7 +4159,8 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			RequiredTexts:  []string{"播放倍速", "1.5x", "长按 → 或右键临时 3.0x"},
 		},
 		{
-			Name: "player-boost-3x",
+			Name:      "player-boost-3x",
+			SetupOnce: true,
 			Setup: func() {
 				app.ImageViewer.Open = false
 				app.Navigate(ui.RouteLibrary)
@@ -4030,7 +4172,8 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			RequiredTexts:  []string{"3.0x 倍速播放中", "3.0x"},
 		},
 		{
-			Name: "player-temp-preview",
+			Name:      "player-temp-preview",
+			SetupOnce: true,
 			Setup: func() {
 				app.ImageViewer.Open = false
 				app.Navigate(ui.RouteDouyinWork)
@@ -4054,7 +4197,8 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			ForbiddenLabels: []string{"播放层打开文件夹", "用系统播放器打开", "临时预览错误说明"},
 		},
 		{
-			Name: "player-temp-preview-error",
+			Name:      "player-temp-preview-error",
+			SetupOnce: true,
 			Setup: func() {
 				app.ImageViewer.Open = false
 				app.Navigate(ui.RouteDouyinWork)
@@ -4229,6 +4373,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				app.UpdateNotesOpen = true
 			},
 			RequiredLabels: []string{"悬浮通知区", "更新提示", "更新内容", "关闭更新提示"},
+			SerialOnly:     true,
 		},
 		{
 			// Layered floating notification deck anchored in the bottom-right corner:
@@ -4248,6 +4393,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				app.BannerLoginSite = "douyin"
 			},
 			RequiredLabels: []string{"悬浮通知区", "全局错误提示", "提示去登录", "关闭错误提示", "剩余通知数"},
+			SerialOnly:     true,
 		},
 		{
 			// Gentle zero-request offline live gap notice in the DEC-086 bottom-right
@@ -4268,6 +4414,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			},
 			RequiredLabels: []string{"悬浮通知区", "离线开播提示", "离线提示前往订阅", "离线提示查看直播", "关闭离线开播提示"},
 			RequiredTexts:  []string{service.OfflineLiveGapMessage, "前往订阅", "查看直播"},
+			SerialOnly:     true,
 		},
 		{
 			// Preview of the green accent (Q-011); the last scene, so the
@@ -4284,6 +4431,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				app.Navigate(ui.RouteHome)
 			},
 			RequiredLabels: []string{"左栏导航", "中栏内容"},
+			SerialOnly:     true,
 		},
 	}
 }
