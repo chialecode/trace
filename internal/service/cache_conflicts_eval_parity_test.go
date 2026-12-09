@@ -390,3 +390,169 @@ func TestServiceConflictInspectionEvaluateWorkPlanParity(t *testing.T) {
 		assertParity(t, "x_superset", b.inspectXCachedPostDeferred(xSupPost, xMixLocal, QueueOriginFullCache), repXSup, download.WorkVerdictSafeSuperset)
 	})
 }
+
+func TestServiceConflictInspectionReviewEdgeCaseRegressions(t *testing.T) {
+	t.Parallel()
+	fixedNow := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	b := newDiffTestBackend(t, "")
+	b.queue.clock = newFakeQueueClock(fixedNow)
+
+	// 1. P2 #3: Douyin unavailable video (Video == nil) carrying OriginalURLs must
+	//    remain WorkVerdictDegraded -> inspectSkipNoOp instead of endlessly enqueuing.
+	dyLocal := library.ItemMetadata{
+		ItemKey: "douyin:video:7600901", RawID: "7600901", Site: "douyin", Kind: "video",
+		Status: "complete", Desc: "无可用VOD流的抖音视频", Duration: 12,
+		CacheStandardVersion: library.DouyinCacheStandardVersion,
+		AssetIDs:             []string{"v_dy_901"},
+		Media:                []library.MediaFile{{Role: "video", Path: "video.mp4", Width: 1080, Height: 1920}},
+		DouyinVideo: &library.DouyinVideoInfo{
+			File: "video.mp4", MediaID: "v_dy_901", Width: 1080, Height: 1920,
+			Gear: "normal_1080_0", QualityName: "1080P",
+		},
+	}
+	dyNoVODWithOrig := douyin.WorkDetail{
+		ID: "7600901", Kind: douyin.WorkKindVideo, Desc: "无可用VOD流的抖音视频", DurationSec: 12,
+		MediaID:      "v_dy_901",
+		OriginalURLs: []string{"https://aweme.snssdk.com/aweme/v1/play/?video_id=v_dy_901"},
+		Video:        nil,
+	}
+	fallbackPlan := b.buildDouyinWorkPlanForEval(dyNoVODWithOrig, b.currentWorkPlanOptions())
+	if len(fallbackPlan.OriginalURLs) != 0 {
+		t.Fatalf("buildDouyinWorkPlanForEval error fallback must omit OriginalURLs, got %v", fallbackPlan.OriginalURLs)
+	}
+	if dec := b.inspectDouyinCachedWorkDeferred(dyNoVODWithOrig, dyLocal, QueueOriginFullCache, "", ""); dec.action != inspectSkipNoOp {
+		t.Fatalf("Douyin nil Video + OriginalURLs = %+v, want inspectSkipNoOp", dec)
+	}
+
+	// 2. P2 #2a: X unstitchedThreadOnList when SelfThreadID != "" but post.ID is not
+	//    present in meta.Thread must keep local NotePages/Media intact (no false conflict/degraded).
+	xUnmatchedThreadLocal := library.ItemMetadata{
+		ItemKey: "x:dynamic:1900902", RawID: "1900902", Site: "x", Kind: "dynamic",
+		Status: "complete", Text: "Thread root", CacheStandardVersion: library.XCacheStandardVersion,
+		AssetIDs: []string{"3_thr_1"},
+		Media:    []library.MediaFile{{Role: "image", Path: "images/01.jpg", Width: 1200, Height: 900}},
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "image", MediaID: "3_thr_1", Image: "images/01.jpg", Width: 1200, Height: 900},
+		},
+		Thread: []library.ItemThreadPart{
+			{ID: "1900900", Text: "Ancestor"},
+			{ID: "1900901", Text: "Other segment"},
+		},
+	}
+	xUnmatchedThreadRemote := x.Post{
+		ID: "1900902", Text: "Thread root", SelfThreadID: "1900900",
+		Author: x.AuthorSummary{RestID: "9401", ScreenName: "xthr"},
+		Media: []x.MediaItem{
+			{Index: 1, Kind: x.MediaKindPhoto, MediaKey: "3_thr_1", ImageURL: "https://pbs.twimg.com/media/thr1.jpg", Width: 1200, Height: 900},
+		},
+	}
+	if dec := b.inspectXCachedPostDeferred(xUnmatchedThreadRemote, xUnmatchedThreadLocal, QueueOriginFullCache); dec.action != inspectSkipNoOp {
+		t.Fatalf("X unstitched thread without matching tp.ID = %+v, want inspectSkipNoOp", dec)
+	}
+
+	// 3. P2 #2b: X unstitchedThreadOnList with sparse MediaIDs (page 1 empty, page 2 only in AssetIDs)
+	//    must preserve page 2's MediaID during focal slicing and detect swaps on page 2.
+	xSparseThreadLocal := library.ItemMetadata{
+		ItemKey: "x:dynamic:1900903", RawID: "1900903", Site: "x", Kind: "dynamic",
+		Status: "complete", Text: "Focal tweet\nReply tweet", CacheStandardVersion: library.XCacheStandardVersion,
+		AssetIDs: []string{"", "3_focal_2", "3_reply_3"},
+		Media: []library.MediaFile{
+			{Role: "image", Path: "images/01.jpg", Width: 1200, Height: 900},
+			{Role: "image", Path: "images/02.jpg", Width: 1200, Height: 900},
+			{Role: "image", Path: "images/03.jpg", Width: 1200, Height: 900},
+		},
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "image", Image: "images/01.jpg", Width: 1200, Height: 900},
+			{Index: 2, Kind: "image", Image: "images/02.jpg", Width: 1200, Height: 900},
+			{Index: 3, Kind: "image", MediaID: "3_reply_3", Image: "images/03.jpg", Width: 1200, Height: 900},
+		},
+		Thread: []library.ItemThreadPart{
+			{ID: "1900903", Text: "Focal tweet", MediaIndexes: []int{1, 2}},
+			{ID: "1900904", Text: "Reply tweet", MediaIndexes: []int{3}},
+		},
+	}
+	xSparseSame := x.Post{
+		ID: "1900903", Text: "Focal tweet",
+		Author: x.AuthorSummary{RestID: "9401", ScreenName: "xthr"},
+		Media: []x.MediaItem{
+			{Index: 1, Kind: x.MediaKindPhoto, MediaKey: "3_focal_1", ImageURL: "https://pbs.twimg.com/media/f1.jpg", Width: 1200, Height: 900},
+			{Index: 2, Kind: x.MediaKindPhoto, MediaKey: "3_focal_2", ImageURL: "https://pbs.twimg.com/media/f2.jpg", Width: 1200, Height: 900},
+		},
+	}
+	if dec := b.inspectXCachedPostDeferred(xSparseSame, xSparseThreadLocal, QueueOriginFullCache); dec.action != inspectSkipNoOp {
+		t.Fatalf("X sparse focal thread unchanged = %+v, want inspectSkipNoOp", dec)
+	}
+	xSparseSwappedPage2 := xSparseSame
+	xSparseSwappedPage2.Media = []x.MediaItem{
+		{Index: 1, Kind: x.MediaKindPhoto, MediaKey: "3_focal_1", ImageURL: "https://pbs.twimg.com/media/f1.jpg", Width: 1200, Height: 900},
+		{Index: 2, Kind: x.MediaKindPhoto, MediaKey: "3_focal_2_SWAPPED", ImageURL: "https://pbs.twimg.com/media/f2swap.jpg", Width: 1200, Height: 900},
+	}
+	if dec := b.inspectXCachedPostDeferred(xSparseSwappedPage2, xSparseThreadLocal, QueueOriginFullCache); dec.action != inspectConflict || dec.conflict.ReasonKind != ConflictReasonMedia {
+		t.Fatalf("X sparse focal thread swapped page 2 = %+v, want media conflict", dec)
+	}
+
+	// 4. P2 #4a: Weibo Status=="partial" with 0 valid media and unavailable-only Missing
+	//    must still report isSafeWeiboSupersetEnrichment == true when remote gains new media.
+	wbPartialUnavailable := library.ItemMetadata{
+		ItemKey: "weibo:dynamic:5090904", RawID: "5090904", Site: "weibo", Kind: "dynamic",
+		Status: "partial", Text: "原图已挂的微博", CacheStandardVersion: library.WeiboCacheStandardVersion,
+		Missing: []library.MissingRecord{{Item: "page_01", Reason: download.WeiboImageUnavailableReason}},
+	}
+	wbRecovered := weibo.Post{
+		Mid: "5090904", Text: "原图已挂的微博",
+		Author: weibo.AuthorSummary{UID: "5401", ScreenName: "微博作者"},
+		Images: []weibo.ImageAsset{
+			{Index: 1, PicID: "005Xnew1", Kind: weibo.MediaKindImage, URL: "https://wx1.sinaimg.cn/large/005Xnew1.jpg", Width: 1080, Height: 1440},
+		},
+	}
+	imgsRec, vidRec := wbRecovered.EffectiveMedia()
+	if !isSafeWeiboSupersetEnrichment(wbPartialUnavailable, wbRecovered, imgsRec, vidRec, false) {
+		t.Fatal("expected isSafeWeiboSupersetEnrichment=true for partial unavailable-only Weibo item gaining media")
+	}
+
+	// 5. P2 #4b: weiboInspectNeedsQualityUpgrade must return (false, false) when
+	//    multi-page report is Degraded or Conflict even if another page could upgrade.
+	wbMixedDegLocal := library.ItemMetadata{
+		ItemKey: "weibo:dynamic:5090905", RawID: "5090905", Site: "weibo", Kind: "dynamic",
+		Status: "complete", Text: "混排测试", CacheStandardVersion: library.WeiboCacheStandardVersion,
+		AssetIDs: []string{"1034:500905", "005Xpic905"},
+		Media: []library.MediaFile{
+			{Role: "video", Path: "images/01.mp4", Width: 1920, Height: 1080, Duration: 15},
+			{Role: "image", Path: "images/02.jpg", Width: 600, Height: 800},
+		},
+		NotePages: []library.NotePageRecord{
+			{
+				Index: 1, Kind: "video", MediaID: "1034:500905", Video: "images/01.mp4", Width: 1920, Height: 1080, Duration: 15,
+				VideoInfo: &library.DouyinVideoInfo{File: "images/01.mp4", MediaID: "1034:500905", Width: 1920, Height: 1080, FPS: 30, Bitrate: 4_000_000},
+			},
+			{Index: 2, Kind: "image", MediaID: "005Xpic905", Image: "images/02.jpg", Width: 600, Height: 800},
+		},
+	}
+	wbMixedDegPost := weibo.Post{
+		Mid: "5090905", Text: "混排测试",
+		Author: weibo.AuthorSummary{UID: "5401", ScreenName: "微博作者"},
+		Images: []weibo.ImageAsset{
+			{
+				Index: 1, ObjectID: "1034:500905", Kind: weibo.MediaKindVideo,
+				VideoStream: &weibo.VideoStream{URL: "https://f.video.weibocdn.com/synth/720.mp4", Width: 1280, Height: 720, FPS: 30, Bitrate: 1_200_000, DurationSec: 15},
+			},
+			{Index: 2, PicID: "005Xpic905", Kind: weibo.MediaKindImage, URL: "https://wx1.sinaimg.cn/large/005Xpic905.jpg", Width: 1080, Height: 1440},
+		},
+	}
+	imgsDeg, vidDeg := wbMixedDegPost.EffectiveMedia()
+	if up, gifT0 := weiboInspectNeedsQualityUpgrade(wbMixedDegLocal, wbMixedDegPost, imgsDeg, vidDeg, false, true); up || gifT0 {
+		t.Fatalf("weiboInspectNeedsQualityUpgrade on degraded multi-page = (%v, %v), want (false, false)", up, gifT0)
+	}
+	wbMixedConflictPost := wbMixedDegPost
+	wbMixedConflictPost.Images = []weibo.ImageAsset{
+		{
+			Index: 1, ObjectID: "1034:500905_SWAPPED", Kind: weibo.MediaKindVideo,
+			VideoStream: &weibo.VideoStream{URL: "https://f.video.weibocdn.com/synth/1080.mp4", Width: 1920, Height: 1080, FPS: 30, Bitrate: 4_000_000, DurationSec: 15},
+		},
+		{Index: 2, PicID: "005Xpic905", Kind: weibo.MediaKindImage, URL: "https://wx1.sinaimg.cn/large/005Xpic905.jpg", Width: 1080, Height: 1440},
+	}
+	imgsConf, vidConf := wbMixedConflictPost.EffectiveMedia()
+	if up, gifT0 := weiboInspectNeedsQualityUpgrade(wbMixedDegLocal, wbMixedConflictPost, imgsConf, vidConf, false, true); up || gifT0 {
+		t.Fatalf("weiboInspectNeedsQualityUpgrade on conflicted multi-page = (%v, %v), want (false, false)", up, gifT0)
+	}
+}

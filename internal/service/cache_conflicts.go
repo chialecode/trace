@@ -1152,7 +1152,7 @@ func (b *Backend) buildDouyinWorkPlanForEval(detail douyin.WorkDetail, opts down
 	if mid != "" {
 		assets = []string{mid}
 	}
-	plan := download.WorkDownloadPlan{
+	return download.WorkDownloadPlan{
 		Site:         site.Douyin,
 		Kind:         kind,
 		TargetID:     detail.ID,
@@ -1168,11 +1168,6 @@ func (b *Backend) buildDouyinWorkPlanForEval(detail douyin.WorkDetail, opts down
 		MediaID:      mid,
 		AssetIDs:     assets,
 	}
-	capTier := parseDouyinQualityCap(opts.VideoQuality)
-	if capTier <= 0 || capTier >= 2160 {
-		plan.OriginalURLs = append([]string(nil), detail.OriginalURLs...)
-	}
-	return plan
 }
 
 func (b *Backend) buildWeiboWorkPlanForEval(post weibo.Post, fallbackRawID string) download.WorkDownloadPlan {
@@ -2201,6 +2196,9 @@ func weiboInspectNeedsQualityUpgrade(
 		TrustManifestMedia: true,
 		DisableWeiboNoWM:   true,
 	})
+	if report.IsDegraded() || report.IsConflict() {
+		return false, false
+	}
 	for _, reason := range report.SafeWorkReasons {
 		switch reason {
 		case "unprotected_local", "superset_enrichment", "incomplete_or_missing",
@@ -2486,24 +2484,29 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 	evalMeta := meta
 	if unstitchedThreadOnList {
 		evalMeta.Thread = nil
-		evalMeta.DouyinVideo = nil
-		evalMeta.NotePages = nil
-		evalMeta.AssetIDs = nil
 		for _, tp := range meta.Thread {
 			if strings.TrimSpace(tp.ID) == strings.TrimSpace(post.ID) {
+				evalMeta.DouyinVideo = nil
 				if strings.TrimSpace(tp.Text) != "" {
 					evalMeta.Text = tp.Text
 					evalMeta.Desc = ""
 				}
 				var focalPages []library.NotePageRecord
 				var focalAssets []string
+				allFocalHaveID := true
 				focalPaths := make(map[string]bool)
 				for _, idx := range tp.MediaIndexes {
 					if idx >= 1 && idx <= len(meta.NotePages) {
 						pg := meta.NotePages[idx-1]
+						mid := library.NotePageMediaID(meta, idx-1)
+						if pg.MediaID == "" && mid != "" {
+							pg.MediaID = mid
+						}
 						focalPages = append(focalPages, pg)
-						if mid := library.NotePageMediaID(meta, idx-1); mid != "" {
+						if mid != "" {
 							focalAssets = append(focalAssets, mid)
+						} else {
+							allFocalHaveID = false
 						}
 						for _, p := range []string{pg.Image, pg.Video, pg.Motion, pg.Cover} {
 							if strings.TrimSpace(p) != "" {
@@ -2513,7 +2516,11 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 					}
 				}
 				evalMeta.NotePages = focalPages
-				evalMeta.AssetIDs = focalAssets
+				if allFocalHaveID && len(focalAssets) > 0 {
+					evalMeta.AssetIDs = focalAssets
+				} else {
+					evalMeta.AssetIDs = nil
+				}
 				if len(meta.Media) > 0 {
 					var focalMedia []library.MediaFile
 					for _, mf := range meta.Media {
@@ -2540,6 +2547,9 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 		if latestID != "" && latestID != strings.TrimSpace(post.ID) && latestID != strings.TrimSpace(meta.RawID) {
 			remoteHasNewerEdit = true
 		}
+	}
+	if !remoteHasNewerEdit && meta.EditCount == 0 {
+		plan.EditTs = 0
 	}
 	originTag := firstNonEmpty(queueOrigin, "cache_queue")
 	saveCover := b == nil || b.settings == nil || b.GetSettings().Download.SaveCover
@@ -3413,9 +3423,7 @@ func metaOriginHasArticleCard(orig *library.ItemOrigin, depth int) bool {
 // directly to download.EvaluateWorkPlan.
 func isSafeWeiboSupersetEnrichment(meta library.ItemMetadata, post weibo.Post, _ []weibo.ImageAsset, _ *weibo.VideoAsset, _ bool) bool {
 	evalMeta := meta
-	if evalMeta.Status == "" {
-		evalMeta.Status = "complete"
-	}
+	evalMeta.Status = "complete"
 	plan := (&Backend{}).buildWeiboWorkPlanForEval(post, evalMeta.RawID)
 	plan.Desc = library.EffectiveBodyText(evalMeta)
 	plan.EditCount = evalMeta.EditCount

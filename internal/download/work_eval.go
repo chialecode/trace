@@ -694,29 +694,27 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 			sd.ConflictReason = diffDesc
 		} else if isPureMediaDeletion && len(pureDelMatches) == 1 {
 			lp := local.NotePages[pureDelMatches[0]]
-			if lp.VideoInfo != nil {
-				promoted := promoteSingleVideoPlanToSinglePage(plan)
-				pageIdx := lp.Index
-				if pageIdx <= 0 {
-					pageIdx = pureDelMatches[0] + 1
+			promoted := promoteSingleVideoPlanToSinglePage(plan)
+			pageIdx := lp.Index
+			if pageIdx <= 0 {
+				pageIdx = pureDelMatches[0] + 1
+			}
+			if lp.VideoInfo != nil && lp.Video != "" && evalMediaIsValidOrLocallyModified(local, lp.Video, trustManifest) &&
+				!durationChangedSubstantively(lp.Duration, promoted.Pages[0].DurationSec) {
+				if detail, downgraded := evaluateVideoPageDowngrade(local, lp, plan.Site, promoted.Pages[0], pageIdx, false, false); downgraded {
+					dCopy := detail
+					report.Verdict = WorkVerdictDegraded
+					report.Downgrades = []DowngradeDetail{detail}
+					sd.Action = SlotActionDegraded
+					sd.Downgrade = &dCopy
+					report.Slots = []SlotDiff{sd}
+					return report
 				}
-				if lp.Video != "" && evalMediaIsValidOrLocallyModified(local, lp.Video, trustManifest) &&
-					!durationChangedSubstantively(lp.Duration, promoted.Pages[0].DurationSec) {
-					if detail, downgraded := evaluateVideoPageDowngrade(local, lp, plan.Site, promoted.Pages[0], pageIdx, false, false); downgraded {
-						dCopy := detail
-						report.Verdict = WorkVerdictDegraded
-						report.Downgrades = []DowngradeDetail{detail}
-						sd.Action = SlotActionDegraded
-						sd.Downgrade = &dCopy
-						report.Slots = []SlotDiff{sd}
-						return report
-					}
-				}
-				if trig := evaluateNotePageSlotUpgrade(local, lp, plan.Site, promoted.Pages[0], pageIdx, false, true, opts.DownloadSettings.SaveCover, respectChecked, trustManifest, now); trig != "" {
-					sd.Action = SlotActionUpgrade
-					sd.UpgradeTrigger = trig
-					addSafeWork(trig)
-				}
+			}
+			if trig := evaluateNotePageSlotUpgrade(local, lp, plan.Site, promoted.Pages[0], pageIdx, false, true, opts.DownloadSettings.SaveCover, respectChecked, trustManifest, now); trig != "" {
+				sd.Action = SlotActionUpgrade
+				sd.UpgradeTrigger = trig
+				addSafeWork(trig)
 			}
 		} else {
 			if !evalMediaIsValid(local, "video.mp4", trustManifest) || local.DouyinVideo == nil {
@@ -724,7 +722,7 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 				sd.UpgradeTrigger = "missing_video"
 				addSafeWork("missing_video")
 			} else if planUpgradesSingleVideoEval(local, plan, respectChecked, trustManifest, now) ||
-				(plan.Site == site.X && xSingleVideoNeedsUpgradeEval(local, plan, trustManifest)) {
+				(plan.Site == site.X && xSingleVideoNeedsUpgradeEval(local, plan, respectChecked, trustManifest, now)) {
 				sd.Action = SlotActionUpgrade
 				sd.UpgradeTrigger = "video_quality"
 				addSafeWork("video_quality")
@@ -781,7 +779,7 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 	if plan.Site == site.Weibo && weiboHasAnyLocalPlaceholderGIF(local) {
 		addSafeWork("weibo_placeholder")
 	}
-	if len(plan.Pages) == 0 && !(plan.Site == site.X && plan.Article != nil) && opts.DownloadSettings.SaveCover && len(plan.CoverURLs) > 0 {
+	if len(plan.Pages) == 0 && !isPureMediaDeletion && !(plan.Site == site.X && plan.Article != nil) && opts.DownloadSettings.SaveCover && len(plan.CoverURLs) > 0 {
 		if trigger := evaluateCoverSafeWork(local, plan, opts, respectChecked, trustManifest, now); trigger != "" {
 			addSafeWork(trigger)
 		}
@@ -1931,11 +1929,11 @@ func planUpgradesSingleVideoEval(local library.ItemMetadata, plan WorkDownloadPl
 	)
 }
 
-func xSingleVideoNeedsUpgradeEval(local library.ItemMetadata, plan WorkDownloadPlan, trustManifest bool) bool {
+func xSingleVideoNeedsUpgradeEval(local library.ItemMetadata, plan WorkDownloadPlan, respectChecked, trustManifest bool, now time.Time) bool {
 	if !trustManifest {
 		return xSingleVideoNeedsUpgrade(local, plan)
 	}
-	if planUpgradesSingleVideoEval(local, plan, true, true, time.Now().UTC()) {
+	if planUpgradesSingleVideoEval(local, plan, respectChecked, true, now) {
 		return true
 	}
 	if local.DouyinVideo == nil || !evalMediaIsValid(local, "video.mp4", true) {
@@ -2654,7 +2652,7 @@ func localSingleVideoWouldBeReplacedByPlanAt(local library.ItemMetadata, plan Wo
 	if planUpgradesSingleVideoEval(local, plan, respectChecked, trustManifest, now) {
 		return true
 	}
-	if plan.Site == site.X && xSingleVideoNeedsUpgradeEval(local, plan, trustManifest) {
+	if plan.Site == site.X && xSingleVideoNeedsUpgradeEval(local, plan, respectChecked, trustManifest, now) {
 		return true
 	}
 	return false

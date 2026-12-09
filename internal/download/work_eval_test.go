@@ -1136,6 +1136,94 @@ func TestEvaluateWorkPlanPureDeletionCaseBPreflightDowngradeSymmetry(t *testing.
 			if upgradeRep.Verdict != WorkVerdictSafePureDeletion || !upgradeRep.HasSafeWork() {
 				t.Fatalf("higher-quality Case B Verdict = %q HasSafeWork = %v, want SafePureDeletion / true (reasons=%v)", upgradeRep.Verdict, upgradeRep.HasSafeWork(), upgradeRep.SafeWorkReasons)
 			}
+
+			// 2-video Case B cover anti-loop: deleting video 1 while keeping video 2
+			// with SaveCover=true must NOT compare plan.CoverURLs against deleted video 1's
+			// top-level Role:"cover" entry (which would cause an infinite cover_upgrade loop).
+			cov1URL := "https://pbs.twimg.com/ext_tw_video_thumb/1/pu/img/thumb1.jpg?name=orig"
+			cov2URL := "https://pbs.twimg.com/ext_tw_video_thumb/2/pu/img/thumb2.jpg?name=orig"
+			if tc.siteID == site.Weibo {
+				cov1URL = "https://wx1.sinaimg.cn/large/thumb1.jpg"
+				cov2URL = "https://wx1.sinaimg.cn/large/thumb2.jpg"
+			}
+			twoVidLocal := library.ItemMetadata{
+				ItemKey:              string(tc.siteID) + ":dynamic:99002",
+				RawID:                "99002",
+				Site:                 string(tc.siteID),
+				Kind:                 "dynamic",
+				Status:               "complete",
+				Text:                 "双视频删首留尾",
+				CacheStandardVersion: tc.stdVer,
+				AssetIDs:             []string{"vid_del_1", tc.vidID},
+				Media: []library.MediaFile{
+					{Role: "video", Path: "images/01.mp4", Width: 1920, Height: 1080, Duration: 15},
+					{Role: "cover", Path: "images/01_cover.jpg", Source: cov1URL, Width: 1280, Height: 720},
+					{Role: "video", Path: "images/02.mp4", Width: 1920, Height: 1080, Duration: 20},
+					{Role: "cover", Path: "images/02_cover.jpg", Source: cov2URL, Width: 1280, Height: 720},
+				},
+				NotePages: []library.NotePageRecord{
+					{
+						Index: 1, Kind: "video", MediaID: "vid_del_1", Video: "images/01.mp4", Cover: "images/01_cover.jpg",
+						Width: 1920, Height: 1080, Duration: 15,
+						VideoInfo: &library.DouyinVideoInfo{File: "images/01.mp4", MediaID: "vid_del_1", Width: 1920, Height: 1080, FPS: 30, Bitrate: 4_000_000},
+					},
+					{
+						Index: 2, Kind: "video", MediaID: tc.vidID, Video: "images/02.mp4", Cover: "images/02_cover.jpg",
+						Width: 1920, Height: 1080, Duration: 20,
+						VideoInfo: &library.DouyinVideoInfo{File: "images/02.mp4", MediaID: tc.vidID, Width: 1920, Height: 1080, FPS: 30, Bitrate: 4_000_000},
+					},
+				},
+			}
+			twoVidPlan := equalPlan
+			twoVidPlan.TargetID = "99002"
+			twoVidPlan.Desc = "双视频删首留尾"
+			twoVidPlan.CoverURLs = []string{cov2URL}
+			twoVidRep := EvaluateWorkPlan(twoVidLocal, twoVidPlan, WorkEvalOptions{
+				DownloadSettings:   settings.DownloadSettings{SaveCover: true},
+				TrustManifestMedia: true,
+				DisableWeiboNoWM:   true,
+				Now:                fixedNow,
+			})
+			if twoVidRep.Verdict != WorkVerdictSafePureDeletion || twoVidRep.HasSafeWork() {
+				t.Fatalf("2-video Case B cover anti-loop Verdict = %q HasSafeWork = %v reasons=%v, want SafePureDeletion / false",
+					twoVidRep.Verdict, twoVidRep.HasSafeWork(), twoVidRep.SafeWorkReasons)
+			}
+
+			if tc.siteID == site.X {
+				// X >= XCacheStandardVersion with missing page cover must not emit spurious missing_cover on Case B.
+				noCovLocal := twoVidLocal
+				noCovLocal.Media = []library.MediaFile{
+					{Role: "video", Path: "images/01.mp4", Width: 1920, Height: 1080, Duration: 15},
+					{Role: "video", Path: "images/02.mp4", Width: 1920, Height: 1080, Duration: 20},
+				}
+				noCovLocal.NotePages = append([]library.NotePageRecord(nil), twoVidLocal.NotePages...)
+				noCovLocal.NotePages[0].Cover = ""
+				noCovLocal.NotePages[1].Cover = ""
+				noCovRep := EvaluateWorkPlan(noCovLocal, twoVidPlan, WorkEvalOptions{
+					DownloadSettings:   settings.DownloadSettings{SaveCover: true},
+					TrustManifestMedia: true,
+					Now:                fixedNow,
+				})
+				if noCovRep.Verdict != WorkVerdictSafePureDeletion || noCovRep.HasSafeWork() {
+					t.Fatalf("X >= std Case B missing page cover Verdict = %q HasSafeWork = %v reasons=%v, want SafePureDeletion / false",
+						noCovRep.Verdict, noCovRep.HasSafeWork(), noCovRep.SafeWorkReasons)
+				}
+
+				// Legacy Case B page with VideoInfo == nil below XCacheStandardVersion must still detect upgrade.
+				legacyNilInfo := noCovLocal
+				legacyNilInfo.CacheStandardVersion = 2
+				legacyNilInfo.NotePages = append([]library.NotePageRecord(nil), noCovLocal.NotePages...)
+				legacyNilInfo.NotePages[1].VideoInfo = nil
+				legacyNilRep := EvaluateWorkPlan(legacyNilInfo, twoVidPlan, WorkEvalOptions{
+					DownloadSettings:   settings.DownloadSettings{SaveCover: true},
+					TrustManifestMedia: true,
+					Now:                fixedNow,
+				})
+				if legacyNilRep.Verdict != WorkVerdictSafePureDeletion || !legacyNilRep.HasSafeWork() {
+					t.Fatalf("X < std Case B nil VideoInfo Verdict = %q HasSafeWork = %v reasons=%v, want SafePureDeletion / true",
+						legacyNilRep.Verdict, legacyNilRep.HasSafeWork(), legacyNilRep.SafeWorkReasons)
+				}
+			}
 		})
 	}
 }
