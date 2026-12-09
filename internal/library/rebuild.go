@@ -1,6 +1,7 @@
 package library
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -66,6 +67,29 @@ func (s *Store) indexedItemsLocked() (map[string]indexedItem, error) {
 		out[key] = it
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) getIndexedItemLocked(itemKey string) (indexedItem, bool, error) {
+	var it indexedItem
+	err := s.db.QueryRow(`
+		SELECT l.site, l.kind, l.title, l.status, l.item_dir, l.total_bytes, l.json_data,
+		       COALESCE(f.cached, 0), COALESCE(f.cache_status, ''), COALESCE(f.item_key, ''),
+		       COALESCE(f.author_name, ''), COALESCE(f.author_face, '')
+		FROM library_items l
+		LEFT JOIN feed_items f ON f.feed_key = l.item_key
+		WHERE l.item_key = ?
+	`, itemKey).Scan(
+		&it.site, &it.kind, &it.title, &it.status, &it.itemDir, &it.totalBytes, &it.jsonData,
+		&it.feedCached, &it.feedCacheStatus, &it.feedItemKey,
+		&it.feedAuthorName, &it.feedAuthorFace,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return indexedItem{}, false, nil
+		}
+		return indexedItem{}, false, err
+	}
+	return it, true, nil
 }
 
 func feedAuthorNeedsRepair(prev indexedItem, meta ItemMetadata) bool {
@@ -291,13 +315,91 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 		}
 	}
 
-	// Acquire s.mu.Lock() only for the final diff, disk manifest updates, and SQLite commit.
+	// Phase A: commit items that need an on-disk item.json update via Store's
+	// single non-blocking mutateItemManifest path so WriteJSONAtomic (HDD f.Sync())
+	// never runs under global s.mu.Lock().
+	var localMutations uint64
+	handledInPhaseA := make(map[string]bool)
+	for _, sc := range discovered {
+		if !sc.diskWriteNeeded {
+			continue
+		}
+		k := sc.meta.ItemKey
+		handledInPhaseA[k] = true
+		prev, wasInPrev := previous[k]
+		checkIndexedUnchangedLocked := func() (bool, error) {
+			cur, curOK, qErr := s.getIndexedItemLocked(k)
+			if qErr != nil {
+				return false, qErr
+			}
+			if wasInPrev {
+				return curOK && cur == prev, nil
+			}
+			return !curOK, nil
+		}
+
+		_, committed, mErr := s.mutateItemManifest(k, manifestMutateOptions{
+			TargetDir:        sc.meta.ItemDir,
+			LoadDiskManifest: true,
+			VerifyCommitLocked: func(_ int, _ manifestStoreSnapshot) error {
+				if s.mutationSeq != startSeq+localMutations {
+					ok, qErr := checkIndexedUnchangedLocked()
+					if qErr != nil {
+						return qErr
+					}
+					if !ok {
+						return errManifestSkip
+					}
+				}
+				return nil
+			},
+		}, func(_ int, state manifestMutateState) (ItemMetadata, manifestCommitAction, error) {
+			if state.DiskMissing || !state.HasDisk || state.Disk.ItemKey != k {
+				// Concurrently deleted or replaced on disk; never resurrect or clobber.
+				return ItemMetadata{}, manifestCommitSkip, nil
+			}
+			if state.Store.MutationSeq != startSeq+localMutations {
+				s.mu.RLock()
+				ok, qErr := checkIndexedUnchangedLocked()
+				s.mu.RUnlock()
+				if qErr != nil {
+					return ItemMetadata{}, manifestCommitSkip, qErr
+				}
+				if !ok {
+					return ItemMetadata{}, manifestCommitSkip, nil
+				}
+				// Even if a concurrent SaveItem wrote identical SQLite metadata while
+				// restoring files on disk, re-verify before overwriting item.json.
+				recheck := sc.meta
+				stillMissing, _, _ := verifyItemFilesDetail(recheck.ItemDir, &recheck, checkHash)
+				if stillMissing != sc.missingFiles {
+					return ItemMetadata{}, manifestCommitSkip, nil
+				}
+			}
+			return sc.meta, manifestCommitDiskAndIndex, nil
+		})
+		if mErr != nil {
+			return report, mErr
+		}
+		if committed {
+			localMutations++
+			report.Indexed++
+			if sc.missingFiles {
+				report.MissingFiles++
+			}
+			if sc.newlyMissing != nil {
+				report.NewlyMissing = append(report.NewlyMissing, *sc.newlyMissing)
+			}
+		}
+	}
+
+	// Phase B: acquire s.mu.Lock() only for the final diff and SQLite-only batch commit.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	current := previous
 	currentPending := pendingMap
-	mutatedDuringWalk := s.mutationSeq != startSeq
+	mutatedDuringWalk := s.mutationSeq != startSeq+localMutations
 	if mutatedDuringWalk {
 		current, err = s.indexedItemsLocked()
 		if err != nil {
@@ -319,6 +421,9 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 	toUpsert := make([]scannedItem, 0, len(discovered))
 	for _, sc := range discovered {
 		k := sc.meta.ItemKey
+		if handledInPhaseA[k] {
+			continue
+		}
 		if s.isItemDirLocked(sc.meta.ItemDir) {
 			// Skip items with an active saveItem/Delete holding their per-itemDir lock
 			// so RebuildIndex never overwrites or resurrects an in-flight disk commit.
@@ -339,18 +444,6 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 			if _, statErr := os.Lstat(sc.path); os.IsNotExist(statErr) {
 				continue
 			}
-			// Even if a concurrent SaveItem wrote identical SQLite metadata while
-			// restoring files on disk, re-verify before overwriting item.json.
-			if sc.diskWriteNeeded {
-				if _, statErr := os.Stat(sc.path); statErr != nil {
-					continue
-				}
-				recheck := sc.meta
-				stillMissing, _, _ := verifyItemFilesDetail(recheck.ItemDir, &recheck, false)
-				if stillMissing != sc.missingFiles {
-					continue
-				}
-			}
 		}
 		report.Indexed++
 		if sc.missingFiles {
@@ -359,7 +452,7 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 		if sc.newlyMissing != nil {
 			report.NewlyMissing = append(report.NewlyMissing, *sc.newlyMissing)
 		}
-		if !checkHash && !sc.diskWriteNeeded {
+		if !checkHash {
 			if cur, ok := current[k]; ok && indexedItemMatches(cur, sc.meta, sc.jsonData) {
 				continue
 			}
@@ -394,30 +487,6 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 		}
 		return report, nil
 	}
-
-	var diskUnlocks []func()
-	defer func() {
-		for i := len(diskUnlocks) - 1; i >= 0; i-- {
-			diskUnlocks[i]()
-		}
-	}()
-	filteredUpsert := toUpsert[:0]
-	for _, sc := range toUpsert {
-		if sc.diskWriteNeeded {
-			unlock, locked := s.tryLockItemDir(sc.meta.ItemDir)
-			if !locked {
-				// Another SaveItem/Delete just locked this directory: skip writing
-				// stale scanned metadata over it.
-				continue
-			}
-			diskUnlocks = append(diskUnlocks, unlock)
-			if err := storage.WriteJSONAtomic(sc.path, sc.meta, 0o600); err != nil {
-				return report, err
-			}
-		}
-		filteredUpsert = append(filteredUpsert, sc)
-	}
-	toUpsert = filteredUpsert
 
 	tx, err := s.db.Begin()
 	if err != nil {

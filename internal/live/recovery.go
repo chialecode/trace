@@ -389,6 +389,8 @@ func (m *Manager) recoverSingleLiveItem(ctx context.Context, meta library.ItemMe
 			}
 			m.logEvent("ERROR", "live recover failed: site=%s room=%s part=%s dur_ms=%d err=%s",
 				siteLabel, roomLabel, rel, time.Since(startWall).Milliseconds(), sanitizeLiveError(convErr))
+			failedAt := m.now().UTC().Format(time.RFC3339)
+			failedReason := "直播录像转换失败：" + sanitizeLiveError(convErr)
 			m.commitRecoveredPart(meta, func(target *library.ItemMetadata) {
 				if !slices.Contains(target.PendingParts, rel) {
 					target.PendingParts = append(target.PendingParts, rel)
@@ -397,18 +399,18 @@ func (m *Manager) recoverSingleLiveItem(ctx context.Context, meta library.ItemMe
 				if target.Live != nil && !hasConvertFailedIncident(target.Live.Incidents, rel) {
 					target.Live.Incidents, _, _ = appendCoalescedIncident(target.Live.Incidents, library.LiveIncident{
 						Kind:   library.LiveIncidentConvertFailed,
-						At:     m.now().UTC().Format(time.RFC3339),
+						At:     failedAt,
 						Part:   rel,
-						Reason: "直播录像转换失败：" + sanitizeLiveError(convErr),
+						Reason: failedReason,
 					})
 				}
 			}, func(sess *recordSession) {
 				if !hasConvertFailedIncident(sess.incidents, rel) {
 					sess.incidents, _, _ = appendCoalescedIncident(sess.incidents, library.LiveIncident{
 						Kind:   library.LiveIncidentConvertFailed,
-						At:     m.now().UTC().Format(time.RFC3339),
+						At:     failedAt,
 						Part:   rel,
-						Reason: "直播录像转换失败：" + sanitizeLiveError(convErr),
+						Reason: failedReason,
 					})
 				}
 			})

@@ -585,12 +585,15 @@ func (c *Client) parseUserTimelineData(ctx context.Context, rawData json.RawMess
 	}
 
 	var (
-		pinnedPosts   []Post
-		regularPosts  []Post
-		rawTweetCount int
-		nextCursor    string
-		topCursor     string
-		pageAuthor    = inlineAuthor
+		pinnedPosts           []Post
+		regularPosts          []Post
+		rawTweetCount         int
+		hasAddEntriesOrModule bool
+		hasCursorEntry        bool
+		hasTimelineEntry      bool
+		nextCursor            string
+		topCursor             string
+		pageAuthor            = inlineAuthor
 	)
 
 	acceptTweet := func(p *Post, pinned bool) {
@@ -652,13 +655,18 @@ func (c *Client) parseUserTimelineData(ctx context.Context, rawData json.RawMess
 		switch instr.instructionType() {
 		case "TimelineReplaceEntry":
 			if instr.Entry != nil {
-				extractCursorsFromEntry(instr.Entry, &topCursor, &nextCursor)
+				if extractCursorsFromEntry(instr.Entry, &topCursor, &nextCursor) {
+					hasCursorEntry = true
+				}
 			}
 
 		case "TimelineAddEntries":
+			hasAddEntriesOrModule = true
 			for i := range instr.Entries {
+				hasTimelineEntry = true
 				entry := &instr.Entries[i]
 				if extractCursorsFromEntry(entry, &topCursor, &nextCursor) {
+					hasCursorEntry = true
 					continue
 				}
 				if isPromotedOrNoiseEntryID(entry.EntryID) {
@@ -693,7 +701,9 @@ func (c *Client) parseUserTimelineData(ctx context.Context, rawData json.RawMess
 			}
 
 		case "TimelineAddToModule":
+			hasAddEntriesOrModule = true
 			for _, modItem := range instr.ModuleItems {
+				hasTimelineEntry = true
 				if isPromotedOrNoiseEntryID(modItem.EntryID) {
 					continue
 				}
@@ -713,15 +723,55 @@ func (c *Client) parseUserTimelineData(ctx context.Context, rawData json.RawMess
 
 	reqCursor := strings.TrimSpace(req.Cursor)
 	cursorStagnated := reqCursor != "" && nextCursor != "" && nextCursor == reqCursor
+	knownProtected := isProtected || (req.KnownProfile != nil && req.KnownProfile.Protected)
 
 	// Protected account with 0 accessible posts on page 1 -> Truth table row 5 (forbidden).
-	if reqCursor == "" && len(posts) == 0 && rawTweetCount == 0 && (isProtected || (req.KnownProfile != nil && req.KnownProfile.Protected)) {
+	if reqCursor == "" && len(posts) == 0 && rawTweetCount == 0 && knownProtected {
 		return nil, &site.Error{
 			Site:     SiteID,
 			Kind:     site.ErrKindForbidden,
 			Endpoint: endpoint,
 			Message:  "该 X 账号受保护，未获准关注前无法查看其帖子",
 		}
+	}
+
+	// Silently degraded HTTP 200 timeline with 0 tweets and NO TimelineAddEntries /
+	// TimelineAddToModule (e.g. ONLY TimelineClearCache or empty instructions).
+	// Applies on both page 1 and subsequent pages (preserving HasMore & reqCursor on page 2+)
+	// so callers never mistake a degraded payload for genuine end-of-timeline.
+	if len(posts) == 0 && rawTweetCount == 0 && !hasAddEntriesOrModule {
+		if pageAuthor == nil && req.KnownProfile != nil {
+			pageAuthor = profileToAuthorSummary(req.KnownProfile)
+		}
+		return &UserTweetsPage{
+			Tab:             tab,
+			Posts:           []Post{},
+			NextCursor:      reqCursor,
+			TopCursor:       topCursor,
+			HasMore:         reqCursor != "",
+			UncertainEmpty:  true,
+			UncertainReason: "X 时间线响应缺少条目指令，疑似静默降级，本轮结果记为不完整",
+			Author:          pageAuthor,
+		}, nil
+	}
+
+	// Subsequent page on a non-protected timeline with 0 tweets AND 0 cursor-* entries
+	// (e.g. only who-to-follow modules or bare empty entries) is also a silent degradation;
+	// preserve HasMore & reqCursor instead of falsely truncating pagination.
+	if reqCursor != "" && len(posts) == 0 && rawTweetCount == 0 && !knownProtected && !hasCursorEntry {
+		if pageAuthor == nil && req.KnownProfile != nil {
+			pageAuthor = profileToAuthorSummary(req.KnownProfile)
+		}
+		return &UserTweetsPage{
+			Tab:             tab,
+			Posts:           []Post{},
+			NextCursor:      reqCursor,
+			TopCursor:       topCursor,
+			HasMore:         true,
+			UncertainEmpty:  true,
+			UncertainReason: "X 时间线续页返回 0 条帖子且缺少翻页游标，疑似静默降级，本轮结果记为不完整",
+			Author:          pageAuthor,
+		}, nil
 	}
 
 	// Page 1 completely empty (valid instructions, 0 tweets): check Truth table row 1 vs uncertain empty.
@@ -737,6 +787,19 @@ func (c *Client) parseUserTimelineData(ctx context.Context, rawData json.RawMess
 			}
 			if pageAuthor == nil && req.KnownProfile != nil {
 				pageAuthor = profileToAuthorSummary(req.KnownProfile)
+			}
+			// Non-empty noise/recommendation modules (e.g. who-to-follow) with 0 tweets and
+			// 0 cursor-* entries indicate a silently degraded response rather than a clean empty tab.
+			if !hasCursorEntry && hasTimelineEntry {
+				return &UserTweetsPage{
+					Tab:             tab,
+					Posts:           []Post{},
+					TopCursor:       topCursor,
+					HasMore:         false,
+					UncertainEmpty:  true,
+					UncertainReason: "X 时间线返回 0 条帖子且缺少翻页游标，疑似静默降级，本轮结果记为不完整",
+					Author:          pageAuthor,
+				}, nil
 			}
 			return &UserTweetsPage{
 				Tab:       tab,
@@ -785,15 +848,37 @@ func (c *Client) parseUserTimelineData(ctx context.Context, rawData json.RawMess
 				Author:          pageAuthor,
 			}, nil
 		}
-		// Known statuses_count on inlineAuthor == 0 -> genuine 0 posts; > 0 -> uncertain.
-		if pageAuthor != nil && pageAuthor.StatusesCount > 0 {
+		// Known statuses_count on inline user result: == 0 -> genuine 0 posts; > 0 -> uncertain.
+		if inlineStatuses, hasInlineStatuses := extractInlineStatusesCount(resMap); hasInlineStatuses {
+			if inlineStatuses > 0 {
+				return &UserTweetsPage{
+					Tab:             tab,
+					Posts:           []Post{},
+					TopCursor:       topCursor,
+					HasMore:         false,
+					UncertainEmpty:  true,
+					UncertainReason: "账号帖子总数大于 0 但第 1 页返回空时间线，本轮结果记为不完整",
+					Author:          pageAuthor,
+				}, nil
+			}
+			return &UserTweetsPage{
+				Tab:       tab,
+				Posts:     []Post{},
+				TopCursor: topCursor,
+				HasMore:   false,
+				Author:    pageAuthor,
+			}, nil
+		}
+		// Unknown statuses_count on a non-protected timeline with 0 tweets AND 0 cursor-*
+		// entries (e.g. only who-to-follow modules): treat as UncertainEmpty rather than genuine empty.
+		if !hasCursorEntry {
 			return &UserTweetsPage{
 				Tab:             tab,
 				Posts:           []Post{},
 				TopCursor:       topCursor,
 				HasMore:         false,
 				UncertainEmpty:  true,
-				UncertainReason: "账号帖子总数大于 0 但第 1 页返回空时间线，本轮结果记为不完整",
+				UncertainReason: "X 时间线返回 0 条帖子且缺少翻页游标，疑似静默降级，本轮结果记为不完整",
 				Author:          pageAuthor,
 			}, nil
 		}
@@ -1200,6 +1285,24 @@ func extractProtectedFlag(resMap map[string]json.RawMessage) bool {
 		}
 	}
 	return false
+}
+
+func extractInlineStatusesCount(resMap map[string]json.RawMessage) (int64, bool) {
+	rawLeg, ok := resMap["legacy"]
+	if !ok || isJSONNull(rawLeg) {
+		return 0, false
+	}
+	var leg struct {
+		StatusesCount json.RawMessage `json:"statuses_count"`
+	}
+	if decodeJSONUseNumber(rawLeg, &leg) != nil {
+		return 0, false
+	}
+	trimmed := bytes.TrimSpace(leg.StatusesCount)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return 0, false
+	}
+	return parseJSONInt64(trimmed), true
 }
 
 // extractTimelineInstructions extracts timeline instructions across ALL 3 X timeline shapes:

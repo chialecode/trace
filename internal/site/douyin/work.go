@@ -8,7 +8,9 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -482,6 +484,37 @@ type awemeDetailEnvelope struct {
 	} `json:"filter_detail"`
 }
 
+const (
+	selfSeeUnderReviewMinAge = -300 * time.Second
+	selfSeeUnderReviewMaxAge = 7200 * time.Second
+)
+
+// decodeAwemePublishTime extracts the approximate Unix-second publish timestamp
+// encoded in the upper 32 bits of a 64-bit Douyin aweme_id (douyin.md §5.1).
+func decodeAwemePublishTime(awemeID string) (time.Time, bool) {
+	id, err := strconv.ParseInt(strings.TrimSpace(awemeID), 10, 64)
+	if err != nil || id <= 0 {
+		return time.Time{}, false
+	}
+	sec := id >> 32
+	if sec <= 0 {
+		return time.Time{}, false
+	}
+	return time.Unix(sec, 0).UTC(), true
+}
+
+func isNewlyPublishedSelfSee(filterReason, awemeID string, now time.Time) bool {
+	if !strings.EqualFold(strings.TrimSpace(filterReason), "status_self_see") {
+		return false
+	}
+	pubTime, ok := decodeAwemePublishTime(awemeID)
+	if !ok {
+		return false
+	}
+	age := now.Sub(pubTime)
+	return age >= selfSeeUnderReviewMinAge && age <= selfSeeUnderReviewMaxAge
+}
+
 // GetWorkDetail fetches and parses a single Douyin video or mixed image-note post via aweme/detail.
 func (c *Client) GetWorkDetail(ctx context.Context, awemeID string, opts StreamSelectOptions) (*WorkDetail, error) {
 	awemeID = strings.TrimSpace(awemeID)
@@ -522,6 +555,18 @@ func (c *Client) GetWorkDetail(ctx context.Context, awemeID string, opts StreamS
 		if env.FilterDetail != nil {
 			reason := firstNonEmpty(env.FilterDetail.DetailMsg, env.FilterDetail.Notice, env.FilterDetail.FilterReason)
 			if reason != "" {
+				now := time.Now()
+				if c.nowFn != nil {
+					now = c.nowFn()
+				}
+				if isNewlyPublishedSelfSee(env.FilterDetail.FilterReason, awemeID, now) {
+					return nil, &site.Error{
+						Site:     site.Douyin,
+						Kind:     site.ErrKindUnavailable,
+						Endpoint: c.endpoints.AwemeDetail,
+						Message:  "该作品可能刚发布仍在审核中，请几分钟后重试",
+					}
+				}
 				return nil, &site.Error{
 					Site:     site.Douyin,
 					Kind:     site.ErrKindUnavailable,
