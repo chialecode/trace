@@ -803,7 +803,7 @@ func TestLiveStagingCrashRecoveryLegacySameVolumeAndCollisionGuard(t *testing.T)
 		saveCover:       func(context.Context) error { return nil },
 		currentMeta:     func() partStreamMeta { return partStreamMeta{codec: "avc", quality: 10000, qualityName: "原画"} },
 		updateStateMeta: func(partStreamMeta) {},
-		recordPart: func(context.Context, **activeFLVConn, string) (int64, error) {
+		recordPart: func(context.Context, **activeFLVConn, string, func() error) (int64, error) {
 			t.Fatal("recordPart must not be invoked when staged candidate already exists")
 			return 0, nil
 		},

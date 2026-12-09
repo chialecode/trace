@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -70,7 +71,7 @@ type sessionDriver struct {
 	saveCover       func(ctx context.Context) error
 	currentMeta     func() partStreamMeta
 	updateStateMeta func(meta partStreamMeta) // called under m.mu
-	recordPart      func(ctx context.Context, flvConn **activeFLVConn, partPath string) (int64, error)
+	recordPart      func(ctx context.Context, flvConn **activeFLVConn, partPath string, beforeCreatePart func() error) (int64, error)
 	reportStopError func(ctx context.Context, err error, reason string)
 	reconnect       func(ctx context.Context) (reconnectOutcome, error)
 	finalizeState   func(reason string, now time.Time) RoomState // called under m.mu
@@ -124,7 +125,7 @@ func (m *Manager) runRecordingSession(ctx context.Context, sess *recordSession, 
 				m.states[sess.roomID] = st
 			}
 		},
-		recordPart: func(ctx context.Context, flvConn **activeFLVConn, partPath string) (int64, error) {
+		recordPart: func(ctx context.Context, flvConn **activeFLVConn, partPath string, beforeCreatePart func() error) (int64, error) {
 			nextTransport := string(site.LiveTransportHLSFMP4)
 			if selection.Format == "flv" || selection.Protocol == "http_stream" {
 				nextTransport = string(site.LiveTransportHTTPFLV)
@@ -140,7 +141,7 @@ func (m *Manager) runRecordingSession(ctx context.Context, sess *recordSession, 
 			orderedURLs := m.orderSessionURLs(sess, selection.URLs)
 			if nextTransport == string(site.LiveTransportHTTPFLV) {
 				m.beginSessionPart(sess, sess.nextPart, partPath, nextTransport)
-				n, err := m.recordBilibiliFLVPart(ctx, sess, orderedURLs, flvConn, partPath)
+				n, err := m.recordBilibiliFLVPartWithCallback(ctx, sess, orderedURLs, flvConn, partPath, beforeCreatePart)
 				lastPartCleanEOF = err == nil
 				return n, err
 			}
@@ -158,7 +159,7 @@ func (m *Manager) runRecordingSession(ctx context.Context, sess *recordSession, 
 			}
 			m.mu.Unlock()
 			m.beginSessionPart(sess, sess.nextPart, partPath, nextTransport)
-			n, err := m.recordHLSSegment(ctx, sess, orderedURLs, partPath, true)
+			n, err := m.recordHLSSegmentWithCallback(ctx, sess, orderedURLs, partPath, true, beforeCreatePart)
 			lastPartCleanEOF = err == nil
 			return n, err
 		},
@@ -369,34 +370,53 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 
 		pm := driver.currentMeta()
 		m.mu.Lock()
-		sess.itemMeta.PendingParts = append(sess.itemMeta.PendingParts, pending)
-		sess.markPartOwnedLocked(pending)
-		if sess.itemMeta.Live != nil {
-			sess.itemMeta.Live.Codec = pm.codec
-			sess.itemMeta.Live.Quality = pm.quality
-			sess.itemMeta.Live.QualityName = pm.qualityName
-		}
 		sess.codec, sess.quality, sess.qualityName = pm.codec, pm.quality, pm.qualityName
 		driver.updateStateMeta(pm)
-		m.mu.Unlock()
-		if err := m.saveSession(sess); err != nil {
-			if isStaged {
-				m.unregisterStagedPart(path)
-			}
-			m.mu.Lock()
-			sess.unmarkPartOwnedLocked(pending)
-			m.mu.Unlock()
-			m.setSessionStop(sess, "storage", err)
-			break
-		}
-
-		sess.segmentDuration = 0
-		m.mu.Lock()
 		sess.wroteMedia = false
 		m.mu.Unlock()
+		sess.segmentDuration = 0
+
+		// Defer PendingParts persistence until after stream connect succeeds and
+		// strictly before os.OpenFile creates the .part file, preserving crash
+		// recovery and staging sweep invariants while avoiding slow HDD manifest
+		// round-trips on failed/timed-out connects.
+		var partPersisted bool
+		beforeCreatePart := func() error {
+			if partPersisted {
+				return nil
+			}
+			m.mu.Lock()
+			sess.markPartOwnedLocked(pending)
+			m.mu.Unlock()
+			saveErr := m.commitSessionMeta(sess, true, func(meta *library.ItemMetadata) {
+				if !slices.Contains(meta.PendingParts, pending) {
+					meta.PendingParts = append(meta.PendingParts, pending)
+				}
+				if meta.Live != nil {
+					meta.Live.Codec = pm.codec
+					meta.Live.Quality = pm.quality
+					meta.Live.QualityName = pm.qualityName
+				}
+			}, nil)
+			if saveErr != nil {
+				m.mu.Lock()
+				sess.unmarkPartOwnedLocked(pending)
+				m.mu.Unlock()
+				if isDiskFullError(saveErr) {
+					return &site.Error{Site: driver.siteID, Kind: site.ErrKindStorage, Message: "保存位置磁盘空间不足，无法登记录像分段", Err: saveErr}
+				}
+				var se *site.Error
+				if errors.As(saveErr, &se) && se.Kind == site.ErrKindStorage {
+					return saveErr
+				}
+				return &site.Error{Site: driver.siteID, Kind: site.ErrKindStorage, Message: "保存录像分段登记失败", Err: saveErr}
+			}
+			partPersisted = true
+			return nil
+		}
 
 		partStartAt := m.now()
-		n, recordErr := driver.recordPart(ctx, &flvConn, path)
+		n, recordErr := driver.recordPart(ctx, &flvConn, path, beforeCreatePart)
 		partEndAt := m.now()
 		m.endSessionPart(sess)
 		if !errors.Is(recordErr, errSegmentRollover) && flvConn != nil {
@@ -504,16 +524,22 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 			consecutiveTransientSchema = 0
 			reconnectAttempt = 0
 		} else {
-			_ = removeFileWithRetry(path)
+			if partPersisted && !errors.Is(recordErr, os.ErrExist) {
+				_ = removeFileWithRetry(path)
+			}
 			if isStaged {
 				m.unregisterStagedPart(path)
-				_ = os.Remove(filepath.Dir(path))
+				if partPersisted {
+					_ = os.Remove(filepath.Dir(path))
+				}
 			}
-			m.mu.Lock()
-			sess.itemMeta.PendingParts = removePending(sess.itemMeta.PendingParts, pending)
-			sess.unmarkPartOwnedLocked(pending)
-			clearLiveCheckpoint(&sess.itemMeta, pending)
-			m.mu.Unlock()
+			if partPersisted {
+				m.mu.Lock()
+				sess.itemMeta.PendingParts = removePending(sess.itemMeta.PendingParts, pending)
+				sess.unmarkPartOwnedLocked(pending)
+				clearLiveCheckpoint(&sess.itemMeta, pending)
+				m.mu.Unlock()
+			}
 		}
 
 		// When a valid part has already been checkpointed and handed off to
@@ -521,7 +547,9 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 		// PendingParts and the latest fragment checkpoint are already durable on
 		// disk; skipping a redundant synchronous saveSession avoids an extra
 		// fsync + Store.mu stall right before the next part starts.
-		needPostPartSave := !(n > 0 && wroteMedia && willContinue)
+		// Likewise, when stream connect failed before beforeCreatePart persisted
+		// PendingParts (partPersisted == false), item.json was never modified.
+		needPostPartSave := (n > 0 && wroteMedia && !willContinue) || (!(n > 0 && wroteMedia) && partPersisted)
 		if needPostPartSave {
 			if err := m.saveSession(sess); err != nil {
 				if isDiskFullError(err) {

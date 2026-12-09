@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/chialecode/trace/internal/download"
@@ -82,6 +83,44 @@ func (m *Manager) acquireBgConvertSlot(ctx context.Context) (func(), error) {
 	}
 }
 
+func (m *Manager) isBgConvertActive() bool {
+	m.mu.Lock()
+	sem := m.bgConvertSem
+	m.mu.Unlock()
+	return sem != nil && len(sem) > 0
+}
+
+func (m *Manager) beginConvertingDir(dir string) func() {
+	key := cleanLiveDirKey(dir)
+	if key == "" || key == "." {
+		return func() {}
+	}
+	m.mu.Lock()
+	if m.convertingDirs == nil {
+		m.convertingDirs = make(map[string]int)
+	}
+	m.convertingDirs[key]++
+	m.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.mu.Lock()
+			if m.convertingDirs[key] <= 1 {
+				delete(m.convertingDirs, key)
+			} else {
+				m.convertingDirs[key]--
+			}
+			m.mu.Unlock()
+		})
+	}
+}
+
+func (m *Manager) runConvertPart(ctx context.Context, partPath, finalPath string) (download.MuxTrackSummary, error) {
+	endConvert := m.beginConvertingDir(filepath.Dir(finalPath))
+	defer endConvert()
+	return convertPart(ctx, partPath, finalPath)
+}
+
 // finishPartAsync converts a part while the session records the next one, so
 // converting a long part never stalls playlist polling or loses segments.
 // Parts of a session convert one at a time and in order, and background
@@ -133,11 +172,11 @@ func (m *Manager) finishPartWithGate(sess *recordSession, job partJob, serialize
 		if slotErr != nil {
 			conversionErr = slotErr
 		} else {
-			summary, conversionErr = convertPart(finishCtx, job.path, filepath.Join(sess.itemDir, job.partRel))
+			summary, conversionErr = m.runConvertPart(finishCtx, job.path, filepath.Join(sess.itemDir, job.partRel))
 			releaseSlot()
 		}
 	} else {
-		summary, conversionErr = convertPart(finishCtx, job.path, filepath.Join(sess.itemDir, job.partRel))
+		summary, conversionErr = m.runConvertPart(finishCtx, job.path, filepath.Join(sess.itemDir, job.partRel))
 	}
 	ctxErr := finishCtx.Err()
 	cancel()

@@ -28,18 +28,21 @@ type hlsWriteItem struct {
 // f.Write and f.Sync succeed), and coalesces multiple queued segments into a
 // single fsync + checkpoint pass when disk I/O is slow.
 type hlsPartWriter struct {
-	m                 *Manager
-	sess              *recordSession
-	f                 *os.File
-	partBase          string
-	siteID            site.ID
-	isStaged          bool
-	cpInterval        time.Duration
-	diskCheckInterval time.Duration
-	maxBytes          int64
-	syncFn            func(PartTarget) error
+	m                    *Manager
+	sess                 *recordSession
+	f                    *os.File
+	partBase             string
+	siteID               site.ID
+	isStaged             bool
+	cpInterval           time.Duration
+	stagedCPInterval     time.Duration
+	stagedBusyCPInterval time.Duration
+	diskCheckInterval    time.Duration
+	maxBytes             int64
+	syncFn               func(PartTarget) error
 
 	rolloverRequested atomic.Bool
+	completedChunks   atomic.Int64
 
 	mu         sync.Mutex
 	queue      []hlsWriteItem
@@ -63,6 +66,8 @@ func newHLSPartWriter(
 	siteID site.ID,
 	isStaged bool,
 	cpInterval time.Duration,
+	stagedCPInterval time.Duration,
+	stagedBusyCPInterval time.Duration,
 	diskCheckInterval time.Duration,
 	maxBytes int64,
 	syncFn func(PartTarget) error,
@@ -74,20 +79,22 @@ func newHLSPartWriter(
 		diskCheckInterval = defaultDiskCheckInterval
 	}
 	w := &hlsPartWriter{
-		m:                 m,
-		sess:              sess,
-		f:                 f,
-		partBase:          partBase,
-		siteID:            siteID,
-		isStaged:          isStaged,
-		cpInterval:        cpInterval,
-		diskCheckInterval: diskCheckInterval,
-		maxBytes:          maxBytes,
-		syncFn:            syncFn,
-		wakeWriter:        make(chan struct{}, 1),
-		wakeSender:        make(chan struct{}, 1),
-		errCh:             make(chan struct{}),
-		doneCh:            make(chan struct{}),
+		m:                    m,
+		sess:                 sess,
+		f:                    f,
+		partBase:             partBase,
+		siteID:               siteID,
+		isStaged:             isStaged,
+		cpInterval:           cpInterval,
+		stagedCPInterval:     stagedCPInterval,
+		stagedBusyCPInterval: stagedBusyCPInterval,
+		diskCheckInterval:    diskCheckInterval,
+		maxBytes:             maxBytes,
+		syncFn:               syncFn,
+		wakeWriter:           make(chan struct{}, 1),
+		wakeSender:           make(chan struct{}, 1),
+		errCh:                make(chan struct{}),
+		doneCh:               make(chan struct{}),
 	}
 	go w.run()
 	return w
@@ -194,6 +201,7 @@ func (w *hlsPartWriter) run() {
 		written           int64
 		syncedBytes       int64
 		checkpointedBytes int64
+		lastSyncAt        time.Time
 		lastCheckpointAt  time.Time
 		lastDiskCheckAt   = w.m.now()
 		lastCPSeq         int64
@@ -218,6 +226,7 @@ func (w *hlsPartWriter) run() {
 			return sErr
 		}
 		syncedBytes = written
+		lastSyncAt = w.m.now()
 		if dur := time.Since(syncStart); dur >= slowLiveIOThreshold {
 			w.m.logEvent("WARN", "live slow_io: op=hls_fsync site=%s room=%s part=%s bytes=%d dur_ms=%d",
 				liveLogSite(w.sess), liveLogRoom(w.sess), w.partBase, written, dur.Milliseconds())
@@ -226,8 +235,10 @@ func (w *hlsPartWriter) run() {
 	}
 
 	flushCheckpoint := func() error {
-		if err := syncFile(); err != nil {
-			return err
+		if written > syncedBytes {
+			if err := syncFile(); err != nil {
+				return err
+			}
 		}
 		if err := w.m.saveCheckpoint(w.sess, func(meta *library.ItemMetadata) {
 			meta.Live.LastSequence, meta.Live.HasSequence = lastCPSeq, lastCPHasSeq
@@ -358,15 +369,32 @@ func (w *hlsPartWriter) run() {
 		}
 
 		// Coalesce fsync + checkpoint across the entire drained batch so a slow
-		// disk sync never piles up one sync per segment.
-		shouldCheckpoint := checkpointedBytes == 0 || pendingForceCP || w.cpInterval <= 0 || w.m.now().Sub(lastCheckpointAt) >= w.cpInterval
+		// disk sync never piles up one sync per segment. For SSD-staged parts,
+		// keep SSD .part fsync at cpInterval (5s) while throttling routine HDD
+		// item.json checkpoints to stagedCPInterval (15s, or 30s during active
+		// background conversion).
+		now := w.m.now()
+		manifestInterval := w.cpInterval
+		if w.isStaged {
+			manifestInterval = w.stagedCPInterval
+			if w.m.isBgConvertActive() && w.stagedBusyCPInterval > manifestInterval {
+				manifestInterval = w.stagedBusyCPInterval
+			}
+		}
+		shouldCheckpoint := checkpointedBytes == 0 || pendingForceCP || manifestInterval <= 0 || now.Sub(lastCheckpointAt) >= manifestInterval
 		if shouldCheckpoint && written > checkpointedBytes && lastCPHasSeq {
 			if err := flushCheckpoint(); err != nil {
 				w.setFatal(err)
 				break
 			}
 			pendingForceCP = false
+		} else if w.isStaged && written > syncedBytes && (w.cpInterval <= 0 || now.Sub(lastSyncAt) >= w.cpInterval) {
+			if err := syncFile(); err != nil {
+				w.setFatal(err)
+				break
+			}
 		}
+		w.completedChunks.Add(int64(len(batch)))
 	}
 
 	if !writeFailed {
