@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/chialecode/trace/internal/appdirs"
+	"github.com/chialecode/trace/internal/ui"
 	mygoui "github.com/egoist/mygo/ui"
 )
 
@@ -471,5 +472,81 @@ func TestUIShotsScenesAndStructuredAssertions(t *testing.T) {
 			}
 		}
 	}
+	if len(report.Assertions) != len(bySceneWidth)*len(widths) {
+		t.Fatalf("assertion count %d != %d scenes * %d widths", len(report.Assertions), len(bySceneWidth), len(widths))
+	}
+	for i := 0; i < len(report.Assertions); i += len(widths) {
+		name := report.Assertions[i].Scene
+		for wi, w := range widths {
+			got := report.Assertions[i+wi]
+			if got.Scene != name || got.Width != w {
+				t.Fatalf("non-deterministic assertion ordering at index %d: got (%s, %d), want (%s, %d)", i+wi, got.Scene, got.Width, name, w)
+			}
+		}
+	}
+	if first := report.Assertions[0].Scene; first != "home" {
+		t.Fatalf("first scene = %q, want %q", first, "home")
+	}
+	if last := report.Assertions[len(report.Assertions)-1].Scene; last != "home-green-accent" {
+		t.Fatalf("last scene = %q, want %q", last, "home-green-accent")
+	}
+	if wantBlue := mygoui.Hex("#1a73e8"); ui.ColorAccent != wantBlue {
+		t.Fatalf("ui.ColorAccent not restored to default blue after run: got %+v, want %+v", ui.ColorAccent, wantBlue)
+	}
 	t.Logf("verified %d scenes (%d screenshots)", len(bySceneWidth), len(report.Assertions))
+}
+
+func TestSceneTesterResetsTitleBarAndScrollBetweenScenes(t *testing.T) {
+	t.Setenv("TRACE_QUIET", "1")
+	var lastTitleBar mygoui.TitleBar
+	st := &sceneTester{warmup: true}
+	view := func(c *mygoui.Context) {
+		if st.blank {
+			return
+		}
+		if st.warmup {
+			c.SetTheme(ui.TraceTheme())
+			mygoui.Text(c, "T").FontSize(14)
+			return
+		}
+		lastTitleBar = c.TitleBar()
+		w, h := c.Size()
+		mygoui.Box(c).Key(st.gen).Size(w, h).Children(func() {
+			mygoui.Scroll(c).Size(w, h).Children(func() {
+				mygoui.Box(c).Label("顶部锚点").Size(w, 40)
+				mygoui.Box(c).Size(w, 2000)
+			})
+		})
+	}
+	st.tt = mygoui.NewTesterWith(view, 1280, 860, reducedMotionTesterOptions())
+	st.warmup = false
+
+	// Render with a custom title bar and scroll down.
+	tb := mygoui.TitleBar{Height: 32, Right: 138}
+	st.render(1000, 860, tb)
+	if lastTitleBar != tb {
+		t.Fatalf("TitleBar = %+v, want %+v", lastTitleBar, tb)
+	}
+	beforeScroll, okBefore := st.tt.Find("顶部锚点")
+	if !okBefore || beforeScroll.Y != 0 {
+		t.Fatalf("expected top anchor at Y=0 before scroll, got ok=%v rect=%+v", okBefore, beforeScroll)
+	}
+	st.tt.Scroll(500, 300, 0, 400)
+	afterScroll, okAfter := st.tt.Find("顶部锚点")
+	if okAfter && afterScroll.H > 0 && afterScroll.Y >= 0 {
+		t.Fatalf("expected Scroll to move top anchor off Y=0, got rect=%+v", afterScroll)
+	}
+
+	// Next scene render must reset both TitleBar and MyGo's retained scroll state via Key(gen).
+	st.render(720, 860, mygoui.TitleBar{})
+	if lastTitleBar != (mygoui.TitleBar{}) {
+		t.Fatalf("TitleBar not reset on next scene: got %+v", lastTitleBar)
+	}
+	afterReset, okReset := st.tt.Find("顶部锚点")
+	if !okReset || afterReset.Y != 0 || afterReset.H <= 0 {
+		t.Fatalf("scroll state leaked across Key(gen) scene render: ok=%v rect=%+v", okReset, afterReset)
+	}
+	if got := uishotsWorkerCount(); got < 1 || got > maxUIShotsWorkers {
+		t.Fatalf("uishotsWorkerCount() = %d, want [1, %d]", got, maxUIShotsWorkers)
+	}
 }
