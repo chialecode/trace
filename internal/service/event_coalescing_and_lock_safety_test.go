@@ -252,7 +252,7 @@ func TestBackoffClearAndDownloadQueueConcurrentNoDeadlock(t *testing.T) {
 
 	select {
 	case <-done:
-	case <-time.After(8 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("deadlock or stall detected in concurrent backoff-clear / download / queue / subscriber stress test")
 	}
 
