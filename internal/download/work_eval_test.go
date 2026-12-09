@@ -1,8 +1,10 @@
 package download
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image/color"
 	"os"
 	"path/filepath"
@@ -1006,6 +1008,133 @@ func TestEvaluateWorkPlanDerivedLocalMediaIDsAndPurity(t *testing.T) {
 			}
 			if len(swapReport.Slots) != 1 || swapReport.Slots[0].Action != SlotActionConflict {
 				t.Fatalf("%s swap: expected Slots[0].Action=conflict, got %+v", tc.name, swapReport.Slots)
+			}
+		})
+	}
+}
+
+func TestEvaluateWorkPlanPureDeletionCaseBPreflightDowngradeSymmetry(t *testing.T) {
+	t.Parallel()
+	fixedNow := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name     string
+		siteID   site.ID
+		stdVer   int
+		imgID    string
+		vidID    string
+		videoURL string
+	}{
+		{
+			name:     "weibo_mixed_to_single_video",
+			siteID:   site.Weibo,
+			stdVer:   library.WeiboCacheStandardVersion,
+			imgID:    "005XpicDelB",
+			vidID:    "1034:500999888",
+			videoURL: "https://f.video.weibocdn.com/synth/caseb.mp4",
+		},
+		{
+			name:     "x_mixed_to_single_video",
+			siteID:   site.X,
+			stdVer:   library.XCacheStandardVersion,
+			imgID:    "3_19990001",
+			vidID:    "7_19990002",
+			videoURL: "https://video.twimg.com/ext_tw_video/19990002/pu/vid/caseb.mp4",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			local := library.ItemMetadata{
+				ItemKey:              string(tc.siteID) + ":dynamic:99001",
+				RawID:                "99001",
+				Site:                 string(tc.siteID),
+				Kind:                 "dynamic",
+				Status:               "complete",
+				Text:                 "混排删图留视频",
+				CacheStandardVersion: tc.stdVer,
+				AssetIDs:             []string{tc.imgID, tc.vidID},
+				Media: []library.MediaFile{
+					{Role: "image", Path: "images/01.jpg", Width: 1080, Height: 1440},
+					{Role: "video", Path: "images/02.mp4", Width: 1920, Height: 1080, Duration: 20},
+				},
+				NotePages: []library.NotePageRecord{
+					{Index: 1, Kind: "image", MediaID: tc.imgID, Image: "images/01.jpg", Width: 1080, Height: 1440},
+					{
+						Index: 2, Kind: "video", MediaID: tc.vidID, Video: "images/02.mp4",
+						Width: 1920, Height: 1080, Duration: 20,
+						VideoInfo: &library.DouyinVideoInfo{
+							File: "images/02.mp4", MediaID: tc.vidID,
+							Width: 1920, Height: 1080, FPS: 30, Bitrate: 4_000_000,
+						},
+					},
+				},
+			}
+
+			// Lower-resolution single video on Case B pure deletion must return Degraded (not SafePureDeletion).
+			degradedPlan := WorkDownloadPlan{
+				Site: tc.siteID, Kind: "dynamic", TargetID: "99001",
+				Desc: "混排删图留视频", MediaID: tc.vidID, AssetIDs: []string{tc.vidID},
+				DurationSec: 20, Width: 1280, Height: 720, FPS: 30, Bitrate: 1_500_000,
+				VideoURLs: []string{tc.videoURL},
+			}
+			for _, trust := range []bool{false, true} {
+				var evalLocal library.ItemMetadata
+				if trust {
+					evalLocal = local
+				} else {
+					dir := t.TempDir()
+					if err := os.MkdirAll(filepath.Join(dir, "images"), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					imgBytes := []byte("synth-img")
+					vidBytes := []byte("synth-vid")
+					imgSHA := fmt.Sprintf("%x", sha256.Sum256(imgBytes))
+					vidSHA := fmt.Sprintf("%x", sha256.Sum256(vidBytes))
+					if err := os.WriteFile(filepath.Join(dir, "images", "01.jpg"), imgBytes, 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dir, "images", "02.mp4"), vidBytes, 0o600); err != nil {
+						t.Fatal(err)
+					}
+					evalLocal = local
+					evalLocal.ItemDir = dir
+					evalLocal.Media = []library.MediaFile{
+						{Role: "image", Path: "images/01.jpg", Width: 1080, Height: 1440, Bytes: int64(len(imgBytes)), SHA256: imgSHA},
+						{Role: "video", Path: "images/02.mp4", Width: 1920, Height: 1080, Duration: 20, Bytes: int64(len(vidBytes)), SHA256: vidSHA},
+					}
+				}
+				rep := EvaluateWorkPlan(evalLocal, degradedPlan, WorkEvalOptions{
+					TrustManifestMedia: trust,
+					DisableWeiboNoWM:   true,
+					Now:                fixedNow,
+				})
+				if rep.Verdict != WorkVerdictDegraded || !rep.IsDegraded() {
+					t.Fatalf("trust=%v: Case B lower-res video Verdict = %q, want %q (report=%+v)", trust, rep.Verdict, WorkVerdictDegraded, rep)
+				}
+				if len(rep.Downgrades) != 1 || rep.Downgrades[0].Dimension != "分辨率" {
+					t.Fatalf("trust=%v: expected single resolution DowngradeDetail, got %+v", trust, rep.Downgrades)
+				}
+				if !errors.Is(rep.DegradedError(), ErrRemoteDegradedRefused) {
+					t.Fatalf("trust=%v: DegradedError() = %v, want ErrRemoteDegradedRefused", trust, rep.DegradedError())
+				}
+			}
+
+			// Equal-quality Case B pure deletion -> SafePureDeletion with HasSafeWork() == false.
+			equalPlan := degradedPlan
+			equalPlan.Width, equalPlan.Height, equalPlan.Bitrate = 1920, 1080, 4_000_000
+			equalRep := EvaluateWorkPlan(local, equalPlan, WorkEvalOptions{TrustManifestMedia: true, DisableWeiboNoWM: true, Now: fixedNow})
+			if equalRep.Verdict != WorkVerdictSafePureDeletion || equalRep.HasSafeWork() {
+				t.Fatalf("equal-quality Case B Verdict = %q HasSafeWork = %v, want SafePureDeletion / false (reasons=%v)", equalRep.Verdict, equalRep.HasSafeWork(), equalRep.SafeWorkReasons)
+			}
+
+			// Higher-quality Case B pure deletion -> SafePureDeletion with HasSafeWork() == true.
+			upgradePlan := degradedPlan
+			upgradePlan.Width, upgradePlan.Height, upgradePlan.Bitrate = 3840, 2160, 12_000_000
+			upgradeRep := EvaluateWorkPlan(local, upgradePlan, WorkEvalOptions{TrustManifestMedia: true, DisableWeiboNoWM: true, Now: fixedNow})
+			if upgradeRep.Verdict != WorkVerdictSafePureDeletion || !upgradeRep.HasSafeWork() {
+				t.Fatalf("higher-quality Case B Verdict = %q HasSafeWork = %v, want SafePureDeletion / true (reasons=%v)", upgradeRep.Verdict, upgradeRep.HasSafeWork(), upgradeRep.SafeWorkReasons)
 			}
 		})
 	}

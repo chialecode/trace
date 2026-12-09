@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -911,16 +912,6 @@ func countMediaByRole(files []library.MediaFile, role string) int {
 	return n
 }
 
-func shortEdgePixels(w, h int) int {
-	if w > 0 && h > 0 {
-		return min(w, h)
-	}
-	if w > 0 {
-		return w
-	}
-	return h
-}
-
 func absInt(v int) int {
 	if v < 0 {
 		return -v
@@ -989,168 +980,6 @@ func (b *Backend) persistOfflineDerivedMediaIDs(siteID site.ID, itemKey string) 
 	if _, sErr := b.lib.SaveItemMetadataOnly(fresh.ItemDir, fresh); sErr == nil && b.events != nil {
 		b.events.PublishSite(EventLibraryChanged, string(siteID), itemKey)
 	}
-}
-
-func douyinDetailRemoteURLs(detail *douyin.WorkDetail) []string {
-	if detail == nil {
-		return nil
-	}
-	var out []string
-	out = append(out, detail.OriginalURLs...)
-	if detail.Video != nil {
-		out = append(out, detail.Video.URLs...)
-	}
-	return out
-}
-
-func douyinPageRemoteURLs(pg douyin.NotePage) []string {
-	var out []string
-	out = append(out, pg.ImageURLs...)
-	out = append(out, pg.OriginalURLs...)
-	if pg.VideoStream != nil {
-		out = append(out, pg.VideoStream.URLs...)
-	}
-	return out
-}
-
-func xMediaItemRemoteURLs(m x.MediaItem) []string {
-	var out []string
-	for _, raw := range []string{m.ImageURL, m.PublicPreviewURL, m.VideoURL} {
-		if u := strings.TrimSpace(raw); u != "" {
-			out = append(out, u)
-		}
-	}
-	return out
-}
-
-func serviceLocalImageDimsDiffer(meta library.ItemMetadata, relPath string, manifestW, manifestH, remoteW, remoteH int) bool {
-	if remoteW <= 0 || remoteH <= 0 || strings.TrimSpace(relPath) == "" {
-		return false
-	}
-	mf, _ := findMediaPathFile(meta.Media, relPath)
-	mw := firstPositiveInt(manifestW, mf.Width)
-	mh := firstPositiveInt(manifestH, mf.Height)
-	dw, dh, decoded := weiboEffectiveLocalImageDims(meta.ItemDir, relPath, 0, 0)
-	if !decoded {
-		dw, dh = 0, 0
-	}
-	if mw <= 0 && mh <= 0 && dw <= 0 && dh <= 0 {
-		return false
-	}
-	if mw > 0 && mh > 0 && mw == remoteW && mh == remoteH {
-		return false
-	}
-	if dw > 0 && dh > 0 && dw == remoteW && dh == remoteH {
-		return false
-	}
-	return true
-}
-
-func serviceLocalVideoDimsDiffer(meta library.ItemMetadata, vi *library.DouyinVideoInfo, fallbackW, fallbackH, remoteW, remoteH int) bool {
-	if remoteW <= 0 || remoteH <= 0 {
-		return false
-	}
-	lw, lh := 0, 0
-	rel := ""
-	if vi != nil {
-		lw, lh = vi.Width, vi.Height
-		rel = vi.File
-	}
-	lw = firstPositiveInt(lw, fallbackW)
-	lh = firstPositiveInt(lh, fallbackH)
-	if (lw <= 0 || lh <= 0) && rel != "" {
-		if mf, ok := findMediaPathFile(meta.Media, rel); ok {
-			lw = firstPositiveInt(lw, mf.Width)
-			lh = firstPositiveInt(lh, mf.Height)
-		}
-	}
-	if lw <= 0 || lh <= 0 {
-		return false
-	}
-	return lw != remoteW || lh != remoteH
-}
-
-func weiboPageHasValidNonPlaceholderMedia(meta library.ItemMetadata, pg library.NotePageRecord, img weibo.ImageAsset) bool {
-	if strings.TrimSpace(pg.Video) != "" || strings.TrimSpace(pg.Motion) != "" {
-		return true
-	}
-	if strings.TrimSpace(pg.Image) == "" {
-		return false
-	}
-	mf, _ := weiboFindMediaFileByPath(meta.Media, pg.Image)
-	isGIF := pg.GIF || mf.GIF || img.Kind == weibo.MediaKindGIF
-	if download.IsWeiboLocalPlaceholderImage(meta.ItemDir, pg.Image, firstNonEmpty(img.URL, mf.Source), img.Width, img.Height, isGIF) {
-		return false
-	}
-	return true
-}
-
-// weiboPageSlotNeedsReplacingUpgrade reports whether a Weibo NotePage slot
-// would replace an existing valid non-placeholder primary media file (excluding
-// purely additive companions such as missing motion clip or NN_nowm).
-func weiboPageSlotNeedsReplacingUpgrade(meta library.ItemMetadata, pg library.NotePageRecord, img weibo.ImageAsset, saveCover bool) bool {
-	return weiboPageSlotNeedsReplacingUpgradeAt(meta, pg, img, saveCover, time.Now().UTC())
-}
-
-func weiboPageSlotNeedsReplacingUpgradeAt(meta library.ItemMetadata, pg library.NotePageRecord, img weibo.ImageAsset, saveCover bool, now time.Time) bool {
-	if img.Kind == weibo.MediaKindVideo {
-		if img.VideoStream != nil && pg.VideoInfo != nil {
-			if up, _ := compareWeiboVideoQualityInDirAt(meta.ItemDir, pg.VideoInfo, img.VideoStream, now); up {
-				return true
-			}
-		}
-		if saveCover && strings.TrimSpace(img.URL) != "" && strings.TrimSpace(pg.Cover) != "" && meta.CacheStandardVersion < library.WeiboCacheStandardVersion {
-			if covMF, hasCov := weiboFindMediaFileByPath(meta.Media, pg.Cover); hasCov {
-				vidShort := 0
-				if img.VideoStream != nil {
-					vidShort = firstPositiveInt(img.VideoStream.ShortEdge, minPositiveIntService(img.VideoStream.Width, img.VideoStream.Height))
-				}
-				if vidShort == 0 && pg.VideoInfo != nil {
-					vidShort = minPositiveIntService(pg.VideoInfo.Width, pg.VideoInfo.Height)
-				}
-				if weiboCoverNeedsV6Upgrade(meta.ItemDir, covMF, img.URL, vidShort) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	if strings.TrimSpace(pg.Image) == "" {
-		return false
-	}
-	mf, _ := weiboFindMediaFileByPath(meta.Media, pg.Image)
-	isGIF := pg.GIF || mf.GIF || img.Kind == weibo.MediaKindGIF
-	if download.IsWeiboLocalPlaceholderImage(meta.ItemDir, pg.Image, firstNonEmpty(img.URL, mf.Source), img.Width, img.Height, isGIF) {
-		return false
-	}
-	if img.Kind == weibo.MediaKindGIF {
-		isLocalGIFFile := strings.HasSuffix(strings.ToLower(strings.TrimSpace(pg.Image)), ".gif")
-		hasLocalGIFVideo := strings.TrimSpace(pg.Video) != ""
-		if !isLocalGIFFile && !hasLocalGIFVideo {
-			remoteHasGIF := strings.HasSuffix(strings.ToLower(urlCleanPath(img.URL)), ".gif") || strings.TrimSpace(img.GIFVideoURL) != ""
-			if remoteHasGIF {
-				return true
-			}
-		}
-	}
-	if (img.Kind == weibo.MediaKindImage || img.Kind == weibo.MediaKindLivePhoto) && img.Width > 0 && img.Height > 0 {
-		mw, mh := weiboLocalMediaDimsByPath(meta.Media, pg.Image)
-		lw, lh, _ := weiboEffectiveLocalImageDims(meta.ItemDir, pg.Image, firstPositiveInt(pg.Width, mw), firstPositiveInt(pg.Height, mh))
-		effLocalPixels := int64(lw) * int64(lh)
-		if pg.CheckedWidth > 0 && pg.CheckedHeight > 0 &&
-			!library.WeiboCheckedShouldRetry(pg.CheckedReason, pg.CheckedAt, pg.CheckedRetryCount, now) {
-			if cp := int64(pg.CheckedWidth) * int64(pg.CheckedHeight); cp > effLocalPixels {
-				effLocalPixels = cp
-			}
-		}
-		if effLocalPixels > 0 && int64(img.Width)*int64(img.Height) > effLocalPixels {
-			return true
-		}
-		if (lw == 0 || lh == 0) && meta.CacheStandardVersion < library.WeiboCacheStandardVersion {
-			return true
-		}
-	}
-	return false
 }
 
 func normalizeStoredNotePageKind(kind string, isGIF bool) string {
@@ -1229,6 +1058,271 @@ func summarizeLocalItem(meta library.ItemMetadata) string {
 	return "本地已缓存版本"
 }
 
+type postInspectQueue struct {
+	actions []func()
+}
+
+func (q *postInspectQueue) add(fn func()) {
+	if fn != nil {
+		q.actions = append(q.actions, fn)
+	}
+}
+
+func (q *postInspectQueue) apply(dec cachedInspectDecision) cachedInspectDecision {
+	if len(q.actions) == 1 {
+		dec.postInspect = q.actions[0]
+	} else if len(q.actions) > 1 {
+		fns := q.actions
+		dec.postInspect = func() {
+			for _, fn := range fns {
+				fn()
+			}
+		}
+	}
+	return dec
+}
+
+var (
+	evalFallbackWeiboAdapter = sync.OnceValue(func() *weibo.Adapter {
+		return weibo.NewAdapter(weibo.NewClient(weibo.ClientOptions{AllowLocalhost: true}))
+	})
+	evalFallbackXAdapter = sync.OnceValue(func() *x.Adapter {
+		return x.NewAdapter(nil)
+	})
+)
+
+func (b *Backend) conflictDecisionFromWorkReport(
+	siteID site.ID,
+	meta library.ItemMetadata,
+	report download.WorkDiffReport,
+	originTag, targetID, authorUID, authorName, title string,
+	via *library.ItemVia,
+) cachedInspectDecision {
+	var notice download.ConflictNotice
+	if report.Conflict != nil {
+		notice = *report.Conflict
+	}
+	if via == nil && meta.Via != nil {
+		cp := *meta.Via
+		via = &cp
+	}
+	dec := cachedInspectDecision{
+		action: inspectConflict,
+		conflict: cacheConflictRecord{
+			ItemKey:           firstNonEmpty(meta.ItemKey, notice.ItemKey),
+			Site:              string(siteID),
+			Kind:              firstNonEmpty(meta.Kind, notice.Kind),
+			TargetID:          firstNonEmpty(targetID, notice.TargetID),
+			AuthorUID:         firstNonEmpty(authorUID, notice.AuthorUID, itemAuthorUIDString(meta)),
+			AuthorName:        firstNonEmpty(authorName, notice.AuthorName, meta.Author.Name),
+			Title:             firstNonEmpty(title, notice.Title, meta.Title, targetID),
+			Origin:            firstNonEmpty(originTag, notice.Origin, "cache_queue"),
+			ReasonKind:        notice.ReasonKind,
+			LocalSummary:      summarizeLocalItem(meta),
+			RemoteSummary:     notice.RemoteSummary,
+			RemoteFingerprint: firstNonEmpty(notice.RemoteFingerprint, report.RemoteFingerprint),
+			Via:               via,
+		},
+	}
+	if report.DerivedLocalMediaIDs && b != nil && b.lib != nil && strings.TrimSpace(meta.ItemKey) != "" {
+		itemKeyCopy := meta.ItemKey
+		dec.postInspect = func() {
+			b.persistOfflineDerivedMediaIDs(siteID, itemKeyCopy)
+		}
+	}
+	return dec
+}
+
+func (b *Backend) buildDouyinWorkPlanForEval(detail douyin.WorkDetail, opts download.WorkPlanOptions) download.WorkDownloadPlan {
+	cp := detail
+	cp.Author.AvatarURL = ""
+	if plan, err := b.buildDouyinWorkPlanFromDetail(context.Background(), &cp, opts); err == nil {
+		return plan
+	}
+	kind := "video"
+	if detail.Kind == douyin.WorkKindNote || len(detail.Pages) > 0 {
+		kind = "dynamic"
+	}
+	dur := detail.DurationSec
+	if dur <= 0 && detail.Video != nil && detail.Video.DurationSec > 0 {
+		dur = detail.Video.DurationSec
+	}
+	mid := douyinDetailMediaID(&detail)
+	var assets []string
+	if mid != "" {
+		assets = []string{mid}
+	}
+	plan := download.WorkDownloadPlan{
+		Site:         site.Douyin,
+		Kind:         kind,
+		TargetID:     detail.ID,
+		Title:        detail.Title,
+		Desc:         detail.Desc,
+		Links:        append([]site.TextLink(nil), detail.Links...),
+		CanonicalURL: detail.CanonicalURL,
+		PubTs:        detail.CreateTime,
+		DurationSec:  dur,
+		AuthorUID:    detail.Author.SecUID,
+		AuthorName:   detail.Author.Nickname,
+		CoverURLs:    append([]string(nil), detail.CoverURLs...),
+		MediaID:      mid,
+		AssetIDs:     assets,
+	}
+	capTier := parseDouyinQualityCap(opts.VideoQuality)
+	if capTier <= 0 || capTier >= 2160 {
+		plan.OriginalURLs = append([]string(nil), detail.OriginalURLs...)
+	}
+	return plan
+}
+
+func (b *Backend) buildWeiboWorkPlanForEval(post weibo.Post, fallbackRawID string) download.WorkDownloadPlan {
+	cp := post
+	cp.Author.AvatarURL = ""
+	if strings.TrimSpace(cp.Mid) == "" {
+		cp.Mid = firstNonEmpty(fallbackRawID, "eval")
+	}
+	if cp.Retweeted != nil {
+		rt := *cp.Retweeted
+		rt.Author.AvatarURL = ""
+		cp.Retweeted = &rt
+	}
+	evalBackend := b
+	if evalBackend == nil || evalBackend.weiboAdapter == nil {
+		evalBackend = &Backend{weiboAdapter: evalFallbackWeiboAdapter()}
+	}
+	plan, err := evalBackend.buildWeiboWorkPlanFromPost(&cp)
+	if err != nil {
+		plan = download.WorkDownloadPlan{
+			Site:       site.Weibo,
+			Kind:       "dynamic",
+			TargetID:   cp.Mid,
+			Title:      trimQueueSummaryTitle(cp.Text),
+			Desc:       cp.Text,
+			AuthorUID:  cp.Author.UID,
+			AuthorName: cp.Author.ScreenName,
+			EditCount:  max(0, cp.EditCount),
+		}
+	}
+	images, video := cp.EffectiveMedia()
+	if len(images) == 0 && video != nil {
+		if oid := library.SanitizeMediaToken(video.ObjectID); oid != "" && plan.MediaID == "" {
+			plan.MediaID = oid
+			plan.AssetIDs = []string{oid}
+		}
+		if video.DurationSec > 0 && plan.DurationSec == 0 {
+			plan.DurationSec = video.DurationSec
+		}
+		if len(plan.CoverURLs) == 0 && strings.TrimSpace(video.CoverURL) != "" {
+			plan.CoverURLs = []string{strings.TrimSpace(video.CoverURL)}
+		}
+		if video.Selected != nil && plan.QualityName == "" && plan.VideoGear == "" && video.Selected.ShortEdge > 0 {
+			plan.QualityName = fmt.Sprintf("%dP", video.Selected.ShortEdge)
+		}
+	}
+	for i := 0; i < len(plan.Pages) && i < len(images); i++ {
+		if vs := images[i].VideoStream; vs != nil {
+			if plan.Pages[i].VideoWidth == 0 {
+				plan.Pages[i].VideoWidth = vs.Width
+			}
+			if plan.Pages[i].VideoHeight == 0 {
+				plan.Pages[i].VideoHeight = vs.Height
+			}
+			if len(plan.Pages[i].VideoURLs) == 0 && strings.TrimSpace(vs.URL) != "" {
+				plan.Pages[i].VideoURLs = []string{strings.TrimSpace(vs.URL)}
+			}
+			if plan.Pages[i].DurationSec == 0 {
+				plan.Pages[i].DurationSec = vs.DurationSec
+			}
+			if plan.Pages[i].ExpectedSize == 0 {
+				plan.Pages[i].ExpectedSize = vs.Size
+			}
+			if plan.Pages[i].QualityName == "" && plan.Pages[i].Gear == "" && vs.ShortEdge > 0 {
+				plan.Pages[i].QualityName = fmt.Sprintf("%dP", vs.ShortEdge)
+			}
+		}
+	}
+	if len(images) == 0 && video == nil && len(plan.CoverURLs) == 0 {
+		if cardCover := weiboRemoteCardCoverURL(cp); cardCover != "" {
+			plan.CoverURLs = []string{cardCover}
+		}
+	}
+	return plan
+}
+
+func cloneXPostWithoutAvatars(post x.Post) x.Post {
+	cp := post
+	cp.Author.AvatarURL = ""
+	if cp.Retweeted != nil {
+		rt := cloneXPostWithoutAvatars(*cp.Retweeted)
+		cp.Retweeted = &rt
+	}
+	if cp.Quoted != nil {
+		qt := cloneXPostWithoutAvatars(*cp.Quoted)
+		cp.Quoted = &qt
+	}
+	if len(cp.ThreadAncestors) > 0 {
+		cp.ThreadAncestors = make([]x.Post, len(post.ThreadAncestors))
+		for i, a := range post.ThreadAncestors {
+			cp.ThreadAncestors[i] = cloneXPostWithoutAvatars(a)
+		}
+	}
+	if len(cp.Thread) > 0 {
+		cp.Thread = make([]x.Post, len(post.Thread))
+		for i, t := range post.Thread {
+			cp.Thread[i] = cloneXPostWithoutAvatars(t)
+		}
+	}
+	return cp
+}
+
+func (b *Backend) buildXWorkPlanForEval(post x.Post, fallbackRawID string, localSingleVid, unstitchedThreadOnList bool) download.WorkDownloadPlan {
+	cp := cloneXPostWithoutAvatars(post)
+	if strings.TrimSpace(cp.ID) == "" {
+		cp.ID = firstNonEmpty(fallbackRawID, "eval")
+	}
+	evalBackend := b
+	if evalBackend == nil || evalBackend.xAdapter == nil {
+		evalBackend = &Backend{xAdapter: evalFallbackXAdapter()}
+	}
+	plan, err := evalBackend.buildXWorkPlanFromPost(&cp)
+	if err != nil {
+		plan = download.WorkDownloadPlan{
+			Site:       site.X,
+			Kind:       "dynamic",
+			TargetID:   cp.ID,
+			Title:      trimQueueSummaryTitle(cp.Text),
+			Desc:       cp.Text,
+			AuthorUID:  cp.Author.RestID,
+			AuthorName: formatXDisplayName(cp.Author.Name, cp.Author.ScreenName),
+		}
+		plan.EditCount, plan.EditTs = xEditMetadata(&cp)
+	}
+	focalMediaItems, focalSingleVideo, _ := cp.EffectiveMediaWithOrigin()
+	if unstitchedThreadOnList && focalSingleVideo != nil && len(plan.Pages) == 0 {
+		plan.Pages = []download.PlannedNotePage{buildXPlannedPageFromMedia(*focalSingleVideo, 1)}
+		plan.VideoURLs = nil
+		plan.HLSOnly = false
+	}
+	if !unstitchedThreadOnList && plan.Article == nil && len(plan.Thread) == 0 &&
+		len(focalMediaItems) == 1 && focalSingleVideo == nil &&
+		focalMediaItems[0].Kind == x.MediaKindVideo && !focalMediaItems[0].GIF &&
+		!focalMediaItems[0].HLSOnly && strings.TrimSpace(focalMediaItems[0].VideoURL) == "" &&
+		localSingleVid {
+		m := focalMediaItems[0]
+		plan.Pages = nil
+		plan.VideoURLs = nil
+		plan.DurationSec = m.DurationSec
+		plan.Width = m.Width
+		plan.Height = m.Height
+		plan.Bitrate = m.VideoBitrate
+		if mk := library.SanitizeMediaToken(m.MediaKey); mk != "" {
+			plan.MediaID = mk
+			plan.AssetIDs = []string{mk}
+		}
+	}
+	return plan
+}
+
 // 1. Douyin works 0-call list inspection.
 func (b *Backend) inspectDouyinCachedWork(detail douyin.WorkDetail, meta library.ItemMetadata, queueOrigin, forUID, forName string) cachedInspectDecision {
 	dec := b.inspectDouyinCachedWorkDeferred(detail, meta, queueOrigin, forUID, forName)
@@ -1253,43 +1347,23 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 		return cachedInspectDecision{action: inspectSkipNoOp}
 	}
 	qualityChecked = true
-	var derivedChanged bool
-	meta, derivedChanged = prepareMetaWithDerivedMediaIDs(meta)
-	remoteKind := "video"
-	if detail.Kind == douyin.WorkKindNote || len(detail.Pages) > 0 {
-		remoteKind = "dynamic"
-	}
 
-	var remoteAssets []string
-	singleVidDur := 0
-	if remoteKind == "video" {
-		if mid := douyinDetailMediaID(&detail); mid != "" {
-			remoteAssets = []string{mid}
-		}
-		singleVidDur = detail.DurationSec
-		if singleVidDur <= 0 && detail.Video != nil && detail.Video.DurationSec > 0 {
-			singleVidDur = detail.Video.DurationSec
-		}
-	} else {
-		for _, pg := range detail.Pages {
-			if mid := douyinPageMediaID(pg); mid != "" {
-				remoteAssets = append(remoteAssets, mid)
-			}
-		}
+	var dlCfg settings.DownloadSettings
+	if b != nil && b.settings != nil {
+		dlCfg = b.settings.Get().Download
 	}
-	fp := download.WorkConflictFingerprint(
-		"douyin",
-		remoteKind,
-		detail.ID,
-		remoteAssets,
-		0,
-		len(detail.Pages),
-		singleVidDur,
-		detail.Desc,
-	)
 	originTag := firstNonEmpty(queueOrigin, "cache_queue")
+	plan := b.buildDouyinWorkPlanForEval(detail, b.currentWorkPlanOptions())
+	report := download.EvaluateWorkPlan(meta, plan, download.WorkEvalOptions{
+		ItemKey:            meta.ItemKey,
+		RawID:              detail.ID,
+		Origin:             originTag,
+		DownloadSettings:   dlCfg,
+		TrustManifestMedia: true,
+		Now:                b.currentQualityRecheckNow(),
+	})
 
-	makeConflict := func(reasonKind, remoteSummary string) cachedInspectDecision {
+	if report.IsConflict() {
 		var via *library.ItemVia
 		if meta.Via != nil {
 			cp := *meta.Via
@@ -1297,348 +1371,57 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 		} else if normFor, err := site.NormalizeUID(site.Douyin, forUID); err == nil && detail.Author.SecUID != "" && normFor != detail.Author.SecUID {
 			via = &library.ItemVia{Reason: library.ViaCollab, Site: string(site.Douyin), UID: normFor, Name: strings.TrimSpace(forName)}
 		}
-		dec := cachedInspectDecision{
-			action: inspectConflict,
-			conflict: cacheConflictRecord{
-				ItemKey:           meta.ItemKey,
-				Site:              "douyin",
-				Kind:              meta.Kind,
-				TargetID:          detail.ID,
-				AuthorUID:         firstNonEmpty(detail.Author.SecUID, itemAuthorUIDString(meta)),
-				AuthorName:        firstNonEmpty(detail.Author.Nickname, meta.Author.Name),
-				Title:             firstNonEmpty(detail.Title, detail.Desc, meta.Title),
-				Origin:            originTag,
-				ReasonKind:        reasonKind,
-				LocalSummary:      summarizeLocalItem(meta),
-				RemoteSummary:     remoteSummary,
-				RemoteFingerprint: fp,
-				Via:               via,
-			},
-		}
-		if derivedChanged && b != nil && b.lib != nil && strings.TrimSpace(meta.ItemKey) != "" {
-			itemKeyCopy := meta.ItemKey
-			dec.postInspect = func() {
-				b.persistOfflineDerivedMediaIDs(site.Douyin, itemKeyCopy)
-			}
-		}
-		return dec
+		return b.conflictDecisionFromWorkReport(
+			site.Douyin, meta, report, originTag, detail.ID,
+			firstNonEmpty(detail.Author.SecUID, itemAuthorUIDString(meta)),
+			firstNonEmpty(detail.Author.Nickname, meta.Author.Name),
+			firstNonEmpty(detail.Title, detail.Desc, meta.Title),
+			via,
+		)
 	}
 
-	var postInspectActions []func()
-	appendPostInspect := func(fn func()) {
-		if fn != nil {
-			postInspectActions = append(postInspectActions, fn)
-		}
-	}
-	withPostInspect := func(dec cachedInspectDecision) cachedInspectDecision {
-		if len(postInspectActions) == 1 {
-			dec.postInspect = postInspectActions[0]
-		} else if len(postInspectActions) > 1 {
-			fns := postInspectActions
-			dec.postInspect = func() {
-				for _, fn := range fns {
-					fn()
-				}
-			}
-		}
-		return dec
-	}
-
-	needSupersetEnrichment := false
-	isPureDeletion := false
-	compareNotePages := meta.NotePages
-	if hasValidLocalCache(meta) {
-		if remoteKind != meta.Kind {
-			remoteLabel := "视频作品"
-			if remoteKind == "dynamic" {
-				remoteLabel = fmt.Sprintf("图文作品（共 %d 页）", len(detail.Pages))
-			}
-			return makeConflict(ConflictReasonMedia, "源站作品类型已变更为"+remoteLabel)
-		}
-		if remoteKind == "video" {
-			remoteMID := douyinDetailMediaID(&detail)
-			localMID := metaVideoMediaID(meta)
-			if localMID != "" && library.MediaIDsConflict("douyin", localMID, remoteMID, douyinDetailRemoteURLs(&detail)...) {
-				return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站视频流标识已替换（时长 %d 秒）", detail.DurationSec))
-			}
-			if meta.Duration > 0 && detail.DurationSec > 0 && durationDiffExceeds(meta.Duration, detail.DurationSec) {
-				return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站视频时长变更为 %d 秒", detail.DurationSec))
-			}
-			if substantiveTextChanged(meta.Desc, detail.Desc) {
-				return makeConflict(ConflictReasonText, "源站作品文案已修改")
-			}
-		} else {
-			if isSafeDouyinSupersetEnrichment(meta, detail) {
-				needSupersetEnrichment = true
-			} else if matchedIdxs, ok := matchDouyinPureDeletionService(meta, detail); ok {
-				isPureDeletion = true
-				compareNotePages = make([]library.NotePageRecord, len(matchedIdxs))
-				for i, li := range matchedIdxs {
-					compareNotePages[i] = meta.NotePages[li]
-				}
-			} else {
-				if len(meta.NotePages) > 0 && len(detail.Pages) != len(meta.NotePages) {
-					return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站图文页数变更为 %d 页", len(detail.Pages)))
-				}
-				for i := 0; i < len(meta.NotePages) && i < len(detail.Pages); i++ {
-					localKind := normalizeStoredNotePageKind(meta.NotePages[i].Kind, meta.NotePages[i].GIF)
-					remotePageKind := normalizeStoredNotePageKind(detail.Pages[i].Kind, false)
-					remotePageID := douyinPageMediaID(detail.Pages[i])
-					localPageID := library.NotePageMediaID(meta, i)
-					if localPageID != "" && library.MediaIDsConflict("douyin", localPageID, remotePageID, douyinPageRemoteURLs(detail.Pages[i])...) {
-						return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 页媒体内容已替换", i+1))
-					}
-					if localKind != remotePageKind && localKind != "unknown" && remotePageKind != "unknown" {
-						// Static image gaining LivePhoto motion clip on same URI is safe enrichment;
-						// LivePhoto losing motion clip is degradation; video <-> image/motion is conflict.
-						if (localKind == "image" && remotePageKind == "motion") || (localKind == "motion" && remotePageKind == "image") {
-							continue
-						}
-						return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 页媒体类型变更为 %s", i+1, remotePageKind))
-					}
-				}
-			}
-			if substantiveTextChanged(meta.Desc, detail.Desc) {
-				return makeConflict(ConflictReasonText, "源站作品文案已修改")
-			}
-		}
+	var pi postInspectQueue
+	if hasValidLocalCache(meta) && !substantiveTextChanged(meta.Desc, detail.Desc) {
 		if b.conflicts != nil && b.conflicts.hasPendingTextConflictForItem(meta.ItemKey) {
 			itemKeyCopy := meta.ItemKey
 			remoteLinks := extractSafeLinksFromDiffText(detail.Desc, "douyin")
-			appendPostInspect(func() {
+			pi.add(func() {
 				b.reconcileLiveLegacyTextConflict(itemKeyCopy, remoteLinks)
 			})
 		} else if _, hadPlaceholder := library.StripSyntheticPlaceholderBody(meta); hadPlaceholder && strings.TrimSpace(detail.Desc) == "" {
 			itemKeyCopy := meta.ItemKey
-			appendPostInspect(func() {
+			pi.add(func() {
 				b.cleanLocalLegacyTextMetadata(string(site.Douyin), itemKeyCopy, nil)
 			})
 		}
 	}
 
-	// (c) Degraded / quality-downgraded remote -> keep V1 untouched.
-	opts := b.currentWorkPlanOptions()
-	prefCodec := resolveDouyinCodecFromOrder(opts.CodecOrder, b.preferredDouyinCodec())
-	capTier := parseDouyinQualityCap(opts.VideoQuality)
-	allowOriginal := capTier <= 0 || capTier >= 2160
-
-	if remoteKind == "video" {
-		if detail.Video == nil || len(detail.Video.URLs) == 0 {
-			return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
-		}
-		if meta.DouyinVideo != nil {
-			sel, _ := selectDouyinVODStream(&detail, opts.VideoQuality, prefCodec)
-			if sel == nil {
-				sel = detail.Video
-			}
-			if compareDouyinVideoResolution(meta.DouyinVideo.Width, meta.DouyinVideo.Height, meta.DouyinVideo.Gear, sel.Width, sel.Height, sel.Tier, sel.GearName) < 0 &&
-				!(allowOriginal && len(detail.OriginalURLs) > 0) {
-				return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
-			}
-		}
-	} else if !needSupersetEnrichment {
-		for i := 0; i < len(compareNotePages) && i < len(detail.Pages); i++ {
-			if compareNotePages[i].Motion != "" && detail.Pages[i].Kind == douyin.NotePageImage {
-				return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
-			}
-		}
+	if report.IsDegraded() {
+		return pi.apply(cachedInspectDecision{action: inspectSkipNoOp})
 	}
-	_ = isPureDeletion
-
-	// Missing local media ID guard (#295): when existing valid local media lacks a
-	// verified media ID even after offline derivation, never silently replace it via
-	// automatic quality upgrade; raise ConflictReasonMedia when dimensions differ or
-	// an upgrade would overwrite an existing local file.
-	if hasValidLocalCache(meta) && !needSupersetEnrichment && !isPureDeletion {
-		if remoteKind == "video" && meta.DouyinVideo != nil && strings.TrimSpace(meta.DouyinVideo.File) != "" && metaVideoMediaID(meta) == "" {
-			sel, _ := selectDouyinVODStream(&detail, opts.VideoQuality, prefCodec)
-			if sel == nil {
-				sel = detail.Video
-			}
-			if sel != nil && serviceLocalVideoDimsDiffer(meta, meta.DouyinVideo, 0, 0, sel.Width, sel.Height) {
-				return makeConflict(ConflictReasonMedia, "旧清单缺少媒体标识，无法确认远端视频是否同源，已保护本地原文件")
-			}
-		}
-		if remoteKind == "dynamic" {
-			for i := 0; i < len(compareNotePages) && i < len(detail.Pages); i++ {
-				lp := compareNotePages[i]
-				rp := detail.Pages[i]
-				if library.NotePageMediaID(meta, i) != "" {
-					continue
-				}
-				if rp.Kind == douyin.NotePageVideo && strings.TrimSpace(lp.Video) != "" && rp.VideoStream != nil {
-					if serviceLocalVideoDimsDiffer(meta, lp.VideoInfo, lp.Width, lp.Height, rp.VideoStream.Width, rp.VideoStream.Height) {
-						return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 页旧缓存缺少媒体标识，无法确认是否同源，已保护本地原文件", i+1))
-					}
-				} else if rp.Kind != douyin.NotePageVideo && strings.TrimSpace(lp.Image) != "" {
-					if serviceLocalImageDimsDiffer(meta, lp.Image, lp.Width, lp.Height, rp.Width, rp.Height) {
-						return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 页旧缓存缺少媒体标识，无法确认是否同源，已保护本地原文件", i+1))
-					}
-				}
-			}
-		}
-	}
-
-	// (b) Safe non-destructive upgrade / enrichment / completion.
-	if needSupersetEnrichment {
-		return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-	}
-	if library.NeedsCompletion(meta) {
-		if !allMissingAreDouyinPermanent(meta.Missing, detail) {
-			return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-		}
-	}
-	var dlCfg settings.DownloadSettings
-	if b != nil && b.settings != nil {
-		dlCfg = b.settings.Get().Download
-	}
-	localMissingMediaIDs := library.ItemHasMissingMediaIDs(meta)
-	if dlCfg.SaveCover && len(detail.CoverURLs) > 0 {
-		if !hasMediaRole(meta.Media, "cover") {
-			return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-		}
-		if coverMF, ok := findMediaRoleFile(meta.Media, "cover"); ok {
-			if douyinLocalImageNeedsUpgrade(meta, coverMF, 0, 0, detail.CoverURLs, 0, 0) {
-				if localMissingMediaIDs {
-					return makeConflict(ConflictReasonMedia, "旧清单缺少媒体标识，无法确认是否同源，已保护本地原文件")
-				}
-				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-			}
-		}
-	}
-	now := b.currentQualityRecheckNow()
-	if remoteKind == "video" && meta.DouyinVideo != nil {
-		videoUnverified := strings.TrimSpace(meta.DouyinVideo.File) != "" && metaVideoMediaID(meta) == ""
-		videoWantsUpgrade := false
-		isOriginal := strings.EqualFold(meta.DouyinVideo.Gear, "original") || strings.Contains(meta.DouyinVideo.QualityName, "原画")
-		origUnavailable := strings.EqualFold(meta.DouyinVideo.OriginalState, "unavailable")
-		if allowOriginal && len(detail.OriginalURLs) > 0 && !isOriginal && (!origUnavailable || library.DouyinOriginalShouldRetry(meta.DouyinVideo, now)) {
-			videoWantsUpgrade = true
-		}
-		if !videoWantsUpgrade {
-			if sel, _ := selectDouyinVODStream(&detail, opts.VideoQuality, prefCodec); sel != nil {
-				localPixels := int64(meta.DouyinVideo.Width) * int64(meta.DouyinVideo.Height)
-				selPixels := int64(sel.Width) * int64(sel.Height)
-				resCmp := compareDouyinVideoResolution(meta.DouyinVideo.Width, meta.DouyinVideo.Height, meta.DouyinVideo.Gear, sel.Width, sel.Height, sel.Tier, sel.GearName)
-				if resCmp > 0 {
-					videoWantsUpgrade = true
-				}
-				if !videoWantsUpgrade && !isOriginal && resCmp == 0 && localPixels > 0 && selPixels > 0 {
-					if meta.DouyinVideo.FPS > 0 && sel.FPS > meta.DouyinVideo.FPS {
-						videoWantsUpgrade = true
-					}
-					if meta.DouyinVideo.Bitrate > 0 && sel.BitRate > meta.DouyinVideo.Bitrate {
-						videoWantsUpgrade = true
-					}
-				}
-			}
-		}
-		if videoWantsUpgrade {
-			if videoUnverified {
-				return makeConflict(ConflictReasonMedia, "旧清单缺少媒体标识，无法确认远端视频是否同源，已保护本地原文件")
-			}
-			return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-		}
-	}
-	if remoteKind == "dynamic" {
-		belowStd := meta.CacheStandardVersion < library.DouyinCacheStandardVersion
-		for i := 0; i < len(compareNotePages) && i < len(detail.Pages); i++ {
-			lp := compareNotePages[i]
-			rp := detail.Pages[i]
-			slotUnverified := !isPureDeletion && library.NotePageMediaID(meta, i) == "" &&
-				(strings.TrimSpace(lp.Image) != "" || strings.TrimSpace(lp.Video) != "" || strings.TrimSpace(lp.Motion) != "")
-			if rp.Kind == douyin.NotePageLivePhoto && strings.TrimSpace(lp.Motion) == "" {
-				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-			}
-			if lp.UnknownKind != "" && !rp.UnknownKind {
-				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-			}
-			// Check static image, LivePhoto still frame, or note-video cover upgrade (e.g. .webp/.heic -> .jpeg/.png).
-			if rp.Kind == douyin.NotePageVideo {
-				if lp.Cover != "" && len(rp.ImageURLs) > 0 {
-					localMF, _ := findMediaPathFile(meta.Media, lp.Cover)
-					if localMF.Path == "" {
-						localMF.Path = lp.Cover
-					}
-					// Video-page covers use 0,0 fallback/remote dims (same as single-video
-					// covers) because lp.Width/Height stores video dimensions and Douyin's
-					// video slide node dimensions often reflect the video frame, not the cover.
-					if douyinLocalImageNeedsUpgrade(meta, localMF, 0, 0, rp.ImageURLs, 0, 0) {
-						if slotUnverified {
-							return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 页旧缓存缺少媒体标识，无法确认是否同源，已保护本地原文件", i+1))
-						}
-						return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-					}
-				}
-			} else if lp.Image != "" && len(rp.ImageURLs) > 0 {
-				localMF, _ := findMediaPathFile(meta.Media, lp.Image)
-				if localMF.Path == "" {
-					localMF.Path = lp.Image
-				}
-				if douyinLocalImageNeedsUpgrade(meta, localMF, lp.Width, lp.Height, rp.ImageURLs, rp.Width, rp.Height) {
-					if slotUnverified {
-						return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 页旧缓存缺少媒体标识，无法确认是否同源，已保护本地原文件", i+1))
-					}
-					return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-				}
-			}
-			if (rp.Kind == douyin.NotePageVideo || rp.Kind == douyin.NotePageLivePhoto) && rp.VideoStream != nil {
-				vs := rp.VideoStream
-				vi := lp.VideoInfo
-				pageVidWantsUpgrade := false
-				if vi == nil {
-					if belowStd {
-						pageVidWantsUpgrade = true
-					}
-				} else {
-					isOrig := strings.EqualFold(vi.Gear, "original") || strings.Contains(vi.QualityName, "原画")
-					origUnavail := strings.EqualFold(vi.OriginalState, "unavailable")
-					if allowOriginal && len(rp.OriginalURLs) > 0 && !isOrig && (!origUnavail || library.DouyinOriginalShouldRetry(vi, now)) {
-						pageVidWantsUpgrade = true
-					}
-					if !pageVidWantsUpgrade {
-						localPixels := int64(vi.Width) * int64(vi.Height)
-						remotePixels := int64(vs.Width) * int64(vs.Height)
-						resCmp := compareDouyinVideoResolution(vi.Width, vi.Height, vi.Gear, vs.Width, vs.Height, vs.Tier, vs.GearName)
-						if resCmp > 0 {
-							pageVidWantsUpgrade = true
-						}
-						if !pageVidWantsUpgrade && !isOrig && resCmp == 0 && localPixels > 0 && remotePixels > 0 {
-							if vi.FPS > 0 && vs.FPS > vi.FPS {
-								pageVidWantsUpgrade = true
-							}
-							if vi.Bitrate > 0 && vs.BitRate > vi.Bitrate {
-								pageVidWantsUpgrade = true
-							}
-						}
-					}
-				}
-				if pageVidWantsUpgrade {
-					if slotUnverified {
-						return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 页旧缓存缺少媒体标识，无法确认是否同源，已保护本地原文件", i+1))
-					}
-					return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-				}
-			}
-		}
-		if detail.Music != nil && len(detail.Music.PlayURLs) > 0 && (meta.Music == nil || strings.TrimSpace(meta.Music.File) == "") {
-			return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-		}
+	if report.Verdict == download.WorkVerdictSafeSuperset ||
+		report.Verdict == download.WorkVerdictSafeUpgrade ||
+		(report.Verdict == download.WorkVerdictSafePureDeletion && report.HasSafeWork()) {
+		return pi.apply(cachedInspectDecision{action: inspectEnqueue})
 	}
 
 	// Tier 0 lock-free metadata backfill: AssetIDs, MediaID, real on-disk image dimensions, and DouyinCacheStandardVersion.
-	needTier0 := derivedChanged || meta.NeedsMediaIDBackfill
-	if len(meta.AssetIDs) == 0 && len(remoteAssets) > 0 {
-		needTier0 = true
-	}
-	if remoteKind == "video" && meta.DouyinVideo != nil && meta.DouyinVideo.MediaID == "" && len(remoteAssets) > 0 {
-		needTier0 = true
-	}
-	if remoteKind == "dynamic" && !isPureDeletion {
-		for i := 0; i < len(meta.NotePages) && i < len(detail.Pages); i++ {
-			if meta.NotePages[i].MediaID == "" && douyinPageMediaID(detail.Pages[i]) != "" {
-				needTier0 = true
-				break
+	remoteKind := plan.Kind
+	remoteAssets := plan.AssetIDs
+	needTier0 := report.DerivedLocalMediaIDs || meta.NeedsMediaIDBackfill
+	if !report.IsPureDeletion {
+		if len(meta.AssetIDs) == 0 && len(remoteAssets) > 0 {
+			needTier0 = true
+		}
+		if remoteKind == "video" && meta.DouyinVideo != nil && meta.DouyinVideo.MediaID == "" && len(remoteAssets) > 0 {
+			needTier0 = true
+		}
+		if remoteKind == "dynamic" {
+			for i := 0; i < len(meta.NotePages) && i < len(plan.Pages); i++ {
+				if meta.NotePages[i].MediaID == "" && plan.Pages[i].MediaID != "" {
+					needTier0 = true
+					break
+				}
 			}
 		}
 	}
@@ -1648,12 +1431,12 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 	if needTier0 && b != nil && b.lib != nil && strings.TrimSpace(meta.ItemKey) != "" {
 		itemKeyCopy := meta.ItemKey
 		assetsCopy := append([]string(nil), remoteAssets...)
-		pageMediaIDs := make([]string, len(detail.Pages))
-		for i, pg := range detail.Pages {
-			pageMediaIDs[i] = douyinPageMediaID(pg)
+		pageMediaIDs := make([]string, len(plan.Pages))
+		for i, pg := range plan.Pages {
+			pageMediaIDs[i] = pg.MediaID
 		}
-		pureDelCopy := isPureDeletion
-		appendPostInspect(func() {
+		pureDelCopy := report.IsPureDeletion
+		pi.add(func() {
 			fresh, ok, gErr := b.lib.GetItem(itemKeyCopy)
 			if gErr != nil || !ok || strings.TrimSpace(fresh.ItemDir) == "" {
 				return
@@ -1731,60 +1514,7 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 		})
 	}
 
-	return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
-}
-
-func allMissingAreDouyinPermanent(missing []library.MissingRecord, detail douyin.WorkDetail) bool {
-	if len(missing) == 0 {
-		return false
-	}
-	for _, m := range missing {
-		itemLower := strings.ToLower(strings.TrimSpace(m.Item))
-		isMusic := itemLower == "music" || strings.HasPrefix(itemLower, "music.") ||
-			strings.Contains(m.Reason, "配乐") || strings.Contains(m.Reason, "版权")
-		if isMusic {
-			if detail.Music == nil || len(detail.Music.PlayURLs) == 0 {
-				continue
-			}
-			return false
-		}
-		isUnknown := (strings.HasPrefix(itemLower, "page_") && strings.HasSuffix(itemLower, ".unknown")) ||
-			strings.Contains(m.Reason, "未知") || strings.Contains(m.Reason, "暂不支持")
-		if isUnknown {
-			stillUnknown := true
-			if idx := parsePageMissingIndex(itemLower); idx >= 1 && idx <= len(detail.Pages) {
-				stillUnknown = detail.Pages[idx-1].UnknownKind
-			} else {
-				for _, pg := range detail.Pages {
-					if !pg.UnknownKind {
-						stillUnknown = false
-						break
-					}
-				}
-			}
-			if stillUnknown {
-				continue
-			}
-			return false
-		}
-		return false
-	}
-	return true
-}
-
-func parsePageMissingIndex(itemLower string) int {
-	if !strings.HasPrefix(itemLower, "page_") {
-		return 0
-	}
-	rest := strings.TrimPrefix(itemLower, "page_")
-	if dot := strings.IndexByte(rest, '.'); dot >= 0 {
-		rest = rest[:dot]
-	}
-	n, err := strconv.Atoi(rest)
-	if err != nil || n <= 0 {
-		return 0
-	}
-	return n
+	return pi.apply(cachedInspectDecision{action: inspectSkipNoOp})
 }
 
 func hasMediaRole(media []library.MediaFile, role string) bool {
@@ -1814,63 +1544,49 @@ func findMediaPathFile(media []library.MediaFile, rel string) (library.MediaFile
 	return library.MediaFile{}, false
 }
 
-// compareDouyinVideoResolution compares local vs remote Douyin video dimensions
-// using douyin.ClassifyResolutionTier (preserving cinema-widescreen 1080P/4K
-// tiers such as 1920x816) alongside total pixel count so degradation and upgrade
-// checks match both site tiering and download.singleVideoIsDowngraded.
+// compareDouyinVideoResolution delegates single-video resolution comparison
+// directly to download.EvaluateWorkPlan so tiering and pixel-area rules stay
+// single-sourced.
 func compareDouyinVideoResolution(localW, localH int, localGear string, remoteW, remoteH int, remoteTier int, remoteGear string) int {
-	localPixels := int64(localW) * int64(localH)
-	remotePixels := int64(remoteW) * int64(remoteH)
-	if localPixels <= 0 || remotePixels <= 0 {
+	if localW <= 0 || localH <= 0 || remoteW <= 0 || remoteH <= 0 {
 		return 0
 	}
-	localTier, _ := douyin.ClassifyResolutionTier(localW, localH, localGear, 0)
-	if remoteTier <= 0 {
-		remoteTier, _ = douyin.ClassifyResolutionTier(remoteW, remoteH, remoteGear, 0)
-	}
-	if remotePixels < localPixels || (localTier > 0 && remoteTier > 0 && remoteTier < localTier) {
-		return -1
-	}
-	if remotePixels > localPixels || (localTier > 0 && remoteTier > 0 && remoteTier > localTier) {
-		return 1
-	}
-	return 0
-}
-
-func douyinLocalImageNeedsUpgrade(meta library.ItemMetadata, mf library.MediaFile, fallbackW, fallbackH int, remoteURLs []string, remoteW, remoteH int) bool {
-	if len(remoteURLs) == 0 {
-		return false
-	}
-	localFull := ""
-	if strings.TrimSpace(meta.ItemDir) != "" && strings.TrimSpace(mf.Path) != "" {
-		if full, err := library.ResolveItemPath(meta.ItemDir, mf.Path); err == nil {
-			localFull = full
-		}
-	}
-	lw, lh := mf.Width, mf.Height
-	if lw <= 0 {
-		lw = fallbackW
-	}
-	if lh <= 0 {
-		lh = fallbackH
-	}
-	return download.ShouldUpgradeLocalImageSlot(
-		localFull,
-		mf.Path,
-		mf.Source,
-		lw,
-		lh,
-		remoteURLs,
-		remoteW,
-		remoteH,
-		download.ImageSlotUpgradeOptions{
-			LocalCacheStandardVersion:  meta.CacheStandardVersion,
-			TargetCacheStandardVersion: library.DouyinCacheStandardVersion,
-			UpgradeCandidate: func(localPath, localSource string) bool {
-				return site.DouyinImageSlotHasUpgrade(localPath, localSource, remoteURLs)
-			},
+	local := library.ItemMetadata{
+		Site:                 "douyin",
+		Kind:                 "video",
+		Status:               "complete",
+		CacheStandardVersion: library.DouyinCacheStandardVersion,
+		Media:                []library.MediaFile{{Role: "video", Path: "video.mp4"}},
+		DouyinVideo: &library.DouyinVideoInfo{
+			File:    "video.mp4",
+			MediaID: "eval",
+			Width:   localW,
+			Height:  localH,
+			Gear:    localGear,
 		},
-	)
+	}
+	plan := download.WorkDownloadPlan{
+		Site:      site.Douyin,
+		Kind:      "video",
+		TargetID:  "eval",
+		MediaID:   "eval",
+		VideoURLs: []string{"https://example.invalid/v.mp4"},
+		Width:     remoteW,
+		Height:    remoteH,
+		VideoGear: remoteGear,
+	}
+	if plan.VideoGear == "" && remoteTier > 0 {
+		plan.QualityName = fmt.Sprintf("%dP", remoteTier)
+	}
+	report := download.EvaluateWorkPlan(local, plan, download.WorkEvalOptions{TrustManifestMedia: true})
+	switch report.Verdict {
+	case download.WorkVerdictDegraded:
+		return -1
+	case download.WorkVerdictSafeUpgrade:
+		return 1
+	default:
+		return 0
+	}
 }
 
 // 2. Weibo posts 0-call list inspection.
@@ -1903,324 +1619,175 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 	if post.Retweeted != nil && post.Retweeted.Unavailable && meta.Origin != nil && !meta.Origin.Unavailable {
 		return cachedInspectDecision{action: inspectSkipNoOp}
 	}
-	var derivedChanged bool
-	meta, derivedChanged = prepareMetaWithDerivedMediaIDs(meta)
 
 	images, singleVideo := post.EffectiveMedia()
 	remoteSingleVid := singleVideo != nil && len(images) == 0
-	postAbbrev := post.MediaIncomplete || post.OriginIncomplete || (post.Retweeted != nil && post.Retweeted.MediaIncomplete)
-	legacyListVideo := remoteSingleVid && singleVideo != nil && singleVideo.LegacyFallback && !singleVideo.TVComponentChecked
-	qualityChecked = !postAbbrev && !legacyListVideo
-	var remoteAssets []string
-	fpKind := "dynamic"
-	fpPages := len(images)
-	fpVidDur := 0
-	if remoteSingleVid {
-		fpKind = "video"
-		fpPages = 0
-		fpVidDur = singleVideo.DurationSec
-		if oid := library.SanitizeMediaToken(singleVideo.ObjectID); oid != "" {
-			remoteAssets = []string{oid}
-		}
-	} else {
-		for _, img := range images {
-			if mid := weiboImageMediaID(img); mid != "" {
-				remoteAssets = append(remoteAssets, mid)
-			}
-		}
-	}
-	fp := download.WorkConflictFingerprint(
-		"weibo",
-		fpKind,
-		post.Mid,
-		remoteAssets,
-		max(0, post.EditCount),
-		fpPages,
-		fpVidDur,
-		post.Text,
-	)
-	originTag := firstNonEmpty(queueOrigin, "cache_queue")
-
-	makeConflict := func(reasonKind, remoteSummary string) cachedInspectDecision {
-		var via *library.ItemVia
-		if meta.Via != nil {
-			cp := *meta.Via
-			via = &cp
-		}
-		dec := cachedInspectDecision{
-			action: inspectConflict,
-			conflict: cacheConflictRecord{
-				ItemKey:           meta.ItemKey,
-				Site:              "weibo",
-				Kind:              meta.Kind,
-				TargetID:          post.Mid,
-				AuthorUID:         firstNonEmpty(post.Author.UID, itemAuthorUIDString(meta)),
-				AuthorName:        firstNonEmpty(post.Author.ScreenName, meta.Author.Name),
-				Title:             firstNonEmpty(trimQueueSummaryTitle(post.Text), meta.Title, post.Mid),
-				Origin:            originTag,
-				ReasonKind:        reasonKind,
-				LocalSummary:      summarizeLocalItem(meta),
-				RemoteSummary:     remoteSummary,
-				RemoteFingerprint: fp,
-				Via:               via,
-			},
-		}
-		if derivedChanged && b != nil && b.lib != nil && strings.TrimSpace(meta.ItemKey) != "" {
-			itemKeyCopy := meta.ItemKey
-			dec.postInspect = func() {
-				b.persistOfflineDerivedMediaIDs(site.Weibo, itemKeyCopy)
-			}
-		}
-		return dec
-	}
-
-	var postInspectActions []func()
-	appendPostInspect := func(fn func()) {
-		if fn != nil {
-			postInspectActions = append(postInspectActions, fn)
-		}
-	}
-	withPostInspect := func(dec cachedInspectDecision) cachedInspectDecision {
-		if len(postInspectActions) == 1 {
-			dec.postInspect = postInspectActions[0]
-		} else if len(postInspectActions) > 1 {
-			fns := postInspectActions
-			dec.postInspect = func() {
-				for _, fn := range fns {
-					fn()
-				}
-			}
-		}
-		return dec
-	}
-
-	localSingleVid := meta.DouyinVideo != nil && len(meta.NotePages) == 0
-	localPages := len(meta.NotePages)
 	mediaAbbreviated := post.MediaIncomplete || post.OriginIncomplete || (post.Retweeted != nil && post.Retweeted.MediaIncomplete)
+	legacyListVideo := remoteSingleVid && singleVideo != nil && singleVideo.LegacyFallback && !singleVideo.TVComponentChecked
+	qualityChecked = !mediaAbbreviated && !legacyListVideo
+
+	originTag := firstNonEmpty(queueOrigin, "cache_queue")
 	removeWM := b.weiboRemoveWatermarkEnabled()
-	needSupersetEnrichment := false
-	isPureDeletion := false
-	compareMeta := meta
+	saveCover := b == nil || b.settings == nil || b.GetSettings().Download.SaveCover
+	now := b.currentQualityRecheckNow()
+	plan := b.buildWeiboWorkPlanForEval(post, meta.RawID)
 
-	if hasValidLocalCache(meta) {
-		if !mediaAbbreviated {
-			if isSafeWeiboSupersetEnrichment(meta, post, images, singleVideo, remoteSingleVid) {
-				needSupersetEnrichment = true
-			} else if matchedIdxs, ok := matchWeiboPureDeletionService(meta, images, singleVideo, remoteSingleVid); ok {
-				isPureDeletion = true
-				if !remoteSingleVid {
-					aligned := make([]library.NotePageRecord, len(matchedIdxs))
-					for i, li := range matchedIdxs {
-						aligned[i] = meta.NotePages[li]
-					}
-					compareMeta.NotePages = aligned
-				} else if len(matchedIdxs) == 1 && meta.NotePages[matchedIdxs[0]].VideoInfo != nil {
-					cp := *meta.NotePages[matchedIdxs[0]].VideoInfo
-					compareMeta.DouyinVideo = &cp
-					compareMeta.NotePages = nil
-				}
-			} else {
-				if remoteSingleVid != localSingleVid {
-					return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站媒体结构已变更（图片 %d 项，单视频 %v）", len(images), remoteSingleVid))
-				}
-				if len(images) != localPages {
-					return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站媒体数量变更为 %d 项", len(images)))
-				}
-				if remoteSingleVid {
-					remoteOID := library.SanitizeMediaToken(singleVideo.ObjectID)
-					localOID := metaVideoMediaID(meta)
-					if localOID != "" && library.MediaIDsConflict("weibo", localOID, remoteOID) {
-						return makeConflict(ConflictReasonMedia, "源站微博视频对象已替换")
-					}
-					if meta.Duration > 0 && singleVideo.DurationSec > 0 && durationDiffExceeds(meta.Duration, singleVideo.DurationSec) {
-						return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站微博视频时长变更为 %d 秒", singleVideo.DurationSec))
-					}
-				}
-				for i := 0; i < localPages && i < len(images); i++ {
-					remoteID := weiboImageMediaID(images[i])
-					localID := library.NotePageMediaID(meta, i)
-					if localID != "" && library.MediaIDsConflict("weibo", localID, remoteID, images[i].URL) {
-						return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 项微博媒体已替换", i+1))
-					}
-					localIsVid := normalizeStoredNotePageKind(meta.NotePages[i].Kind, meta.NotePages[i].GIF) == "video"
-					remoteIsVid := images[i].Kind == weibo.MediaKindVideo
-					if localIsVid != remoteIsVid {
-						return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 项微博媒体类型已变更", i+1))
-					}
-				}
-				if post.EditCount > 0 && meta.EditCount == 0 && library.ItemHasMissingMediaIDs(meta) {
-					return makeConflict(ConflictReasonMedia, fmt.Sprintf("旧清单缺少媒体标识且源站微博已编辑（第 %d 次编辑），无法确认是否同源", post.EditCount))
-				}
-			}
-		}
-
-		localBody := library.EffectiveBodyText(meta)
+	var pi postInspectQueue
+	reconcileLegacyText := func() {
 		fullRemoteTextAvailable := !post.IsLongText || post.LongTextFetched
-		editAdvanced := post.EditCount > 0 && meta.EditCount > 0 && post.EditCount > meta.EditCount
-		editCountIncreased := post.EditCount > 0 && post.EditCount > meta.EditCount
-		if editAdvanced && !(fullRemoteTextAvailable && !substantiveTextChanged(localBody, post.Text) && (needSupersetEnrichment || isPureDeletion)) {
-			return makeConflict(ConflictReasonText, fmt.Sprintf("源站微博已重新编辑（第 %d 次编辑）", post.EditCount))
+		if !hasValidLocalCache(meta) || !fullRemoteTextAvailable || substantiveTextChanged(library.EffectiveBodyText(meta), post.Text) {
+			return
 		}
-		if fullRemoteTextAvailable && substantiveTextChanged(localBody, post.Text) {
-			allowPrefixExpansion := !editCountIncreased || post.IsLongText
-			isLongTextExpansion := allowPrefixExpansion && weiboTextLooksTruncated(localBody, post.Text, true)
-			isRemotePrefixOfLocal := allowPrefixExpansion && download.LooksLikeTruncatedTextPrefix(post.Text, localBody)
-			if !isLongTextExpansion && !isRemotePrefixOfLocal {
-				if post.EditCount > 0 {
-					return makeConflict(ConflictReasonText, fmt.Sprintf("源站微博正文已编辑（第 %d 次编辑）", post.EditCount))
+		remoteLinks := MapSiteTextLinks(post.Links)
+		hasPendingTextConflict := b.conflicts != nil && b.conflicts.hasPendingTextConflictForItem(meta.ItemKey)
+		if cleanedMeta, hadLegacy := cleanLegacyTextInItem(meta, remoteLinks); hadLegacy {
+			itemKeyCopy := meta.ItemKey
+			linksCopy := append([]TextLinkDTO(nil), remoteLinks...)
+			meta = cleanedMeta
+			pi.add(func() {
+				if hasPendingTextConflict {
+					_, _ = b.reconcileLiveLegacyTextConflict(itemKeyCopy, linksCopy)
+					return
 				}
-				return makeConflict(ConflictReasonText, "源站微博正文内容已修改")
-			}
-		}
-		if fullRemoteTextAvailable && !substantiveTextChanged(localBody, post.Text) {
-			remoteLinks := MapSiteTextLinks(post.Links)
-			hasPendingTextConflict := b.conflicts != nil && b.conflicts.hasPendingTextConflictForItem(meta.ItemKey)
-			if cleanedMeta, hadLegacy := cleanLegacyTextInItem(meta, remoteLinks); hadLegacy {
-				itemKeyCopy := meta.ItemKey
-				linksCopy := append([]TextLinkDTO(nil), remoteLinks...)
-				meta = cleanedMeta
-				appendPostInspect(func() {
-					if hasPendingTextConflict {
-						_, _ = b.reconcileLiveLegacyTextConflict(itemKeyCopy, linksCopy)
-						return
-					}
-					b.cleanLocalLegacyTextMetadata(string(site.Weibo), itemKeyCopy, linksCopy)
-				})
-			} else if hasPendingTextConflict {
-				itemKeyCopy := meta.ItemKey
-				linksCopy := append([]TextLinkDTO(nil), remoteLinks...)
-				appendPostInspect(func() {
-					b.reconcileLiveLegacyTextConflict(itemKeyCopy, linksCopy)
-				})
-			}
+				b.cleanLocalLegacyTextMetadata(string(site.Weibo), itemKeyCopy, linksCopy)
+			})
+		} else if hasPendingTextConflict {
+			itemKeyCopy := meta.ItemKey
+			linksCopy := append([]TextLinkDTO(nil), remoteLinks...)
+			pi.add(func() {
+				b.reconcileLiveLegacyTextConflict(itemKeyCopy, linksCopy)
+			})
 		}
 	}
 
 	// If list payload is abbreviated (MediaIncomplete / OriginIncomplete), never
-	// raise false ConflictReasonMedia; route to enqueue (which triggers GetPost +
-	// replace.go tripwire) when upgrade/backfill is needed, else skip.
+	// raise false ConflictReasonMedia; still run text/edit conflict evaluation
+	// via EvaluateWorkPlan, then enqueue when upgrade/backfill is needed, else skip.
 	if mediaAbbreviated {
+		if hasValidLocalCache(meta) {
+			textMeta := meta
+			textMeta.Media = nil
+			textMeta.NotePages = nil
+			textMeta.DouyinVideo = nil
+			textMeta.AssetIDs = nil
+			textMeta.Status = "complete"
+			textPlan := plan
+			textPlan.Pages = nil
+			textPlan.VideoURLs = nil
+			textPlan.OriginalURLs = nil
+			textPlan.CoverURLs = nil
+			textPlan.MediaID = ""
+			textPlan.AssetIDs = nil
+			textReport := download.EvaluateWorkPlan(textMeta, textPlan, download.WorkEvalOptions{
+				ItemKey:             meta.ItemKey,
+				RawID:               post.Mid,
+				Origin:              originTag,
+				TrustManifestMedia:  true,
+				DisableWeiboNoWM:    true,
+				RemoteTextTruncated: post.IsLongText && !post.LongTextFetched,
+				RemoteIsLongText:    post.IsLongText,
+				Now:                 now,
+			})
+			if textReport.IsConflict() {
+				return b.conflictDecisionFromWorkReport(
+					site.Weibo, meta, textReport, originTag, post.Mid,
+					firstNonEmpty(post.Author.UID, itemAuthorUIDString(meta)),
+					firstNonEmpty(post.Author.ScreenName, meta.Author.Name),
+					firstNonEmpty(trimQueueSummaryTitle(post.Text), meta.Title, post.Mid),
+					nil,
+				)
+			}
+			reconcileLegacyText()
+		}
 		needCompletion := library.NeedsCompletion(meta) && !allMissingAreWeiboUnavailable(meta.Missing)
 		needNoWM := removeWM && library.WeiboNeedsNoWMBackfill(meta, true)
 		needEditHist := post.EditCount > 0 && len(meta.EditHistory) == 0 && meta.CacheStandardVersion < library.WeiboCacheStandardVersion
 		needLongText := post.IsLongText && weiboTextLooksTruncated(firstNonEmpty(meta.Text, meta.Desc), post.Text, post.LongTextFetched)
 		if needCompletion || needNoWM || needEditHist || needLongText || weiboHasPlaceholderGIFOnDisk(meta) || meta.CacheStandardVersion < library.WeiboCacheStandardVersion {
-			return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+			return pi.apply(cachedInspectDecision{action: inspectEnqueue})
 		}
-		return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
+		return pi.apply(cachedInspectDecision{action: inspectSkipNoOp})
 	}
 
-	saveCover := b == nil || b.settings == nil || b.GetSettings().Download.SaveCover
-	now := b.currentQualityRecheckNow()
-
-	// (c) Degraded / downgraded checks.
-	if remoteSingleVid {
+	evalPlan := plan
+	if legacyListVideo {
 		// WB-4: List-cache (mymblog) LegacyFallback video has NOT run /tv/api/component.
-		// Never treat it as a downgrade or stamp v6 over it; enqueue so GetPost resolves real HD streams.
-		if singleVideo.LegacyFallback && !singleVideo.TVComponentChecked {
-			if meta.CacheStandardVersion < library.WeiboCacheStandardVersion ||
-				compareMeta.DouyinVideo == nil ||
-				(library.NeedsCompletion(meta) && !allMissingAreWeiboUnavailable(meta.Missing)) ||
-				weiboHasPlaceholderGIFOnDisk(meta) {
-				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-			}
-			return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
+		// Strip fallback stream quality metrics so EvaluateWorkPlan checks conflicts and
+		// pure-deletion cleanly without falsely classifying 360p fallback as downgrade/upgrade.
+		evalPlan.Width = 0
+		evalPlan.Height = 0
+		evalPlan.FPS = 0
+		evalPlan.Bitrate = 0
+		evalPlan.QualityName = ""
+		evalPlan.VideoGear = ""
+		evalPlan.DynamicRange = ""
+	}
+	report := download.EvaluateWorkPlan(meta, evalPlan, download.WorkEvalOptions{
+		ItemKey:             meta.ItemKey,
+		RawID:               post.Mid,
+		Origin:              originTag,
+		DownloadSettings:    settings.DownloadSettings{SaveCover: saveCover},
+		TrustManifestMedia:  true,
+		DisableWeiboNoWM:    !removeWM || !library.WeiboNeedsNoWMBackfill(meta, true),
+		RemoteTextTruncated: post.IsLongText && !post.LongTextFetched,
+		RemoteIsLongText:    post.IsLongText,
+		Now:                 now,
+	})
+
+	if report.IsConflict() {
+		return b.conflictDecisionFromWorkReport(
+			site.Weibo, meta, report, originTag, post.Mid,
+			firstNonEmpty(post.Author.UID, itemAuthorUIDString(meta)),
+			firstNonEmpty(post.Author.ScreenName, meta.Author.Name),
+			firstNonEmpty(trimQueueSummaryTitle(post.Text), meta.Title, post.Mid),
+			nil,
+		)
+	}
+	reconcileLegacyText()
+
+	if legacyListVideo {
+		if meta.CacheStandardVersion < library.WeiboCacheStandardVersion ||
+			(!report.IsPureDeletion && meta.DouyinVideo == nil) ||
+			(library.NeedsCompletion(meta) && !allMissingAreWeiboUnavailable(meta.Missing)) ||
+			weiboHasPlaceholderGIFOnDisk(meta) {
+			return pi.apply(cachedInspectDecision{action: inspectEnqueue})
 		}
-		if singleVideo.Selected == nil || strings.TrimSpace(singleVideo.Selected.URL) == "" {
-			return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
-		}
-		if compareMeta.DouyinVideo != nil {
-			if _, downgraded := compareWeiboVideoQualityInDirAt(compareMeta.ItemDir, compareMeta.DouyinVideo, singleVideo.Selected, now); downgraded {
-				return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
-			}
-		}
+		return pi.apply(cachedInspectDecision{action: inspectSkipNoOp})
 	}
 
-	// Missing local media ID guard (#295): when existing valid non-placeholder local
-	// media lacks a verified media ID even after offline derivation, never silently
-	// replace it via automatic quality upgrade; raise ConflictReasonMedia when dims
-	// differ or an upgrade would replace an existing local media file.
-	if hasValidLocalCache(meta) && !needSupersetEnrichment && !isPureDeletion {
-		if remoteSingleVid && singleVideo != nil && compareMeta.DouyinVideo != nil && strings.TrimSpace(compareMeta.DouyinVideo.File) != "" && metaVideoMediaID(compareMeta) == "" {
-			if singleVideo.Selected != nil && serviceLocalVideoDimsDiffer(compareMeta, compareMeta.DouyinVideo, 0, 0, singleVideo.Selected.Width, singleVideo.Selected.Height) {
-				return makeConflict(ConflictReasonMedia, "旧清单缺少媒体标识，无法确认微博视频是否同源，已保护本地原文件")
-			}
+	if report.IsDegraded() {
+		return pi.apply(cachedInspectDecision{action: inspectSkipNoOp})
+	}
+	if report.Verdict == download.WorkVerdictSafeSuperset ||
+		report.Verdict == download.WorkVerdictSafeUpgrade ||
+		(report.Verdict == download.WorkVerdictSafePureDeletion && report.HasSafeWork()) {
+		return pi.apply(cachedInspectDecision{action: inspectEnqueue})
+	}
+	if post.IsLongText && !post.LongTextFetched {
+		if localBody := strings.TrimSpace(firstNonEmpty(meta.Text, meta.Desc)); localBody != "" &&
+			weiboTextLooksTruncated(localBody, post.Text, false) {
+			return pi.apply(cachedInspectDecision{action: inspectEnqueue})
 		}
-		if !remoteSingleVid {
-			for i := 0; i < len(compareMeta.NotePages) && i < len(images); i++ {
-				pg := compareMeta.NotePages[i]
-				img := images[i]
-				if library.NotePageMediaID(compareMeta, i) != "" {
-					continue
-				}
-				if !weiboPageHasValidNonPlaceholderMedia(compareMeta, pg, img) {
-					continue
-				}
-				if img.Kind == weibo.MediaKindVideo && strings.TrimSpace(pg.Video) != "" && img.VideoStream != nil {
-					if serviceLocalVideoDimsDiffer(compareMeta, pg.VideoInfo, pg.Width, pg.Height, img.VideoStream.Width, img.VideoStream.Height) {
-						return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 项旧缓存缺少媒体标识，无法确认是否同源，已保护本地原文件", i+1))
-					}
-				} else if img.Kind != weibo.MediaKindVideo && strings.TrimSpace(pg.Image) != "" {
-					if serviceLocalImageDimsDiffer(compareMeta, pg.Image, pg.Width, pg.Height, img.Width, img.Height) {
-						return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 项旧缓存缺少媒体标识，无法确认是否同源，已保护本地原文件", i+1))
-					}
-				}
-				if weiboPageSlotNeedsReplacingUpgradeAt(compareMeta, pg, img, saveCover, now) {
-					return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 项旧缓存缺少媒体标识，无法确认是否同源，已保护本地原文件", i+1))
-				}
-			}
-		}
-	}
-
-	// (b) Safe upgrade / completion.
-	if needSupersetEnrichment {
-		return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-	}
-	if library.NeedsCompletion(meta) {
-		// Avoid re-downloading when every missing item is a permanently unavailable Sina placeholder GIF and media IDs are unchanged.
-		if !allMissingAreWeiboUnavailable(meta.Missing) {
-			return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-		}
-	}
-	needQualityUpgrade, needGIFFlagTier0 := weiboInspectNeedsQualityUpgradeAt(compareMeta, post, images, singleVideo, remoteSingleVid, saveCover, now)
-	if needQualityUpgrade {
-		if remoteSingleVid && !isPureDeletion && compareMeta.DouyinVideo != nil &&
-			strings.TrimSpace(compareMeta.DouyinVideo.File) != "" && metaVideoMediaID(compareMeta) == "" &&
-			!weiboHasPlaceholderGIFOnDisk(compareMeta) {
-			return makeConflict(ConflictReasonMedia, "旧清单缺少媒体标识，无法确认微博视频是否同源，已保护本地原文件")
-		}
-		return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-	}
-	if localBody := strings.TrimSpace(firstNonEmpty(meta.Text, meta.Desc)); localBody != "" {
-		if (post.IsLongText && weiboTextLooksTruncated(localBody, post.Text, post.LongTextFetched)) ||
-			(!post.IsLongText && weiboTextLooksTruncated(localBody, post.Text, true)) {
-			return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-		}
-	}
-	if removeWM && library.WeiboNeedsNoWMBackfill(compareMeta, true) && weiboImagesHaveWatermarkFreeCandidate(images, compareMeta) {
-		return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-	}
-	// DEC-094 / DEC-096: Backfill EditHistory once for edited posts below WeiboCacheStandardVersion.
-	if post.EditCount > 0 && len(meta.EditHistory) == 0 && meta.CacheStandardVersion < library.WeiboCacheStandardVersion {
-		return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 	}
 
 	// Tier 0 lock-free metadata backfill: structured Links / Origin.Links, EditCount sync,
 	// MediaID/AssetIDs backfill (#295), GIF:true flag repair on valid non-placeholder
 	// local .gif slots, disk media metric sync, and uniform WeiboCacheStandardVersion (v6).
+	remoteAssets := plan.AssetIDs
 	remoteItemLinks := siteLinksToLibraryLinks(post.Links)
 	var remoteOrigLinks []library.ItemLink
 	if post.Retweeted != nil && len(post.Retweeted.Links) > 0 {
 		remoteOrigLinks = siteLinksToLibraryLinks(post.Retweeted.Links)
 	}
-	needMediaIDTier0 := derivedChanged || ((meta.NeedsMediaIDBackfill || library.ItemHasMissingMediaIDs(meta)) && len(remoteAssets) > 0)
-	if !isPureDeletion {
+	needGIFFlagTier0 := weiboNeedsGIFFlagRepair(meta, images, report.PureDeletionMatches)
+	needMediaIDTier0 := report.DerivedLocalMediaIDs || ((meta.NeedsMediaIDBackfill || library.ItemHasMissingMediaIDs(meta)) && len(remoteAssets) > 0)
+	if !report.IsPureDeletion {
 		if remoteSingleVid && meta.DouyinVideo != nil && meta.DouyinVideo.MediaID == "" && len(remoteAssets) > 0 {
 			needMediaIDTier0 = true
 		}
 		if !remoteSingleVid {
-			for i := 0; i < len(meta.NotePages) && i < len(images); i++ {
-				if meta.NotePages[i].MediaID == "" && weiboImageMediaID(images[i]) != "" {
+			for i := 0; i < len(meta.NotePages) && i < len(plan.Pages); i++ {
+				if meta.NotePages[i].MediaID == "" && plan.Pages[i].MediaID != "" {
 					needMediaIDTier0 = true
 					break
 				}
@@ -2237,12 +1804,12 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 		itemKeyCopy := meta.ItemKey
 		editCountCopy := post.EditCount
 		assetsCopy := append([]string(nil), remoteAssets...)
-		pageMediaIDs := make([]string, len(images))
-		for i, img := range images {
-			pageMediaIDs[i] = weiboImageMediaID(img)
+		pageMediaIDs := make([]string, len(plan.Pages))
+		for i, pg := range plan.Pages {
+			pageMediaIDs[i] = pg.MediaID
 		}
-		pureDelCopy := isPureDeletion
-		appendPostInspect(func() {
+		pureDelCopy := report.IsPureDeletion
+		pi.add(func() {
 			fresh, ok, gErr := b.lib.GetItem(itemKeyCopy)
 			if gErr != nil || !ok || strings.TrimSpace(fresh.ItemDir) == "" {
 				return
@@ -2304,62 +1871,33 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 		})
 	}
 
-	return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
+	return pi.apply(cachedInspectDecision{action: inspectSkipNoOp})
 }
 
-func weiboNormalizedResolutionTier(w, h int) int {
-	if w <= 0 || h <= 0 {
-		return 0
+func weiboNeedsGIFFlagRepair(meta library.ItemMetadata, images []weibo.ImageAsset, pureDelMatches []int) bool {
+	if len(images) == 0 || len(meta.NotePages) == 0 {
+		return false
 	}
-	shortEdge, longEdge := w, h
-	if h < w {
-		shortEdge, longEdge = h, w
-	}
-	switch {
-	case shortEdge >= 2100 || (longEdge >= 3800 && shortEdge >= 1500):
-		return 2160
-	case shortEdge >= 1400 || (longEdge >= 2560 && shortEdge >= 1050):
-		return 1440
-	case shortEdge >= 1000 || (longEdge >= 1900 && shortEdge >= 720):
-		return 1080
-	case shortEdge >= 700 || (longEdge >= 1260 && shortEdge >= 480):
-		return 720
-	case shortEdge >= 460 || (longEdge >= 840 && shortEdge >= 320):
-		return 480
-	case shortEdge >= 320 || (longEdge >= 620 && shortEdge >= 240):
-		return 360
-	default:
-		return shortEdge
-	}
-}
-
-func weiboVideoLabelResolutionTier(labels ...string) int {
-	best := 0
-	for _, raw := range labels {
-		lower := strings.ToLower(strings.TrimSpace(raw))
-		if lower == "" {
+	for i, img := range images {
+		if img.Kind != weibo.MediaKindGIF {
 			continue
 		}
-		tier := 0
-		switch {
-		case strings.Contains(lower, "4k") || strings.Contains(lower, "2160"):
-			tier = 2160
-		case strings.Contains(lower, "2k") || strings.Contains(lower, "1440"):
-			tier = 1440
-		case strings.Contains(lower, "1080") || strings.Contains(lower, "原画") || strings.Contains(lower, "蓝光") || strings.Contains(lower, "fhd"):
-			tier = 1080
-		case strings.Contains(lower, "720") || strings.Contains(lower, "_hd") || strings.Contains(lower, "超清") || strings.Contains(lower, "高清"):
-			tier = 720
-		case strings.Contains(lower, "480") || strings.Contains(lower, "_sd") || strings.Contains(lower, "标清"):
-			tier = 480
-		case strings.Contains(lower, "360") || strings.Contains(lower, "_ld") || strings.Contains(lower, "流畅"):
-			tier = 360
+		li := i
+		if len(pureDelMatches) > 0 {
+			if i >= len(pureDelMatches) {
+				break
+			}
+			li = pureDelMatches[i]
 		}
-		if tier > best {
-			best = tier
+		if li < 0 || li >= len(meta.NotePages) {
+			continue
+		}
+		pg := meta.NotePages[li]
+		if !pg.GIF && weiboRelPathIsGIF(pg.Image) {
+			return true
 		}
 	}
-	return best
+	return false
 }
 
 func compareWeiboVideoQuality(local *library.DouyinVideoInfo, remote *weibo.VideoStream) (upgraded bool, downgraded bool) {
@@ -2370,116 +1908,60 @@ func compareWeiboVideoQualityInDir(itemDir string, local *library.DouyinVideoInf
 	return compareWeiboVideoQualityInDirAt(itemDir, local, remote, time.Now().UTC())
 }
 
+// compareWeiboVideoQualityInDirAt delegates Weibo video quality comparison
+// directly to download.EvaluateWorkPlan so on-disk probing, checked-ceiling
+// anti-loop guards, dynamic-range ranking, and bitrate/FPS hysteresis stay
+// single-sourced.
 func compareWeiboVideoQualityInDirAt(itemDir string, local *library.DouyinVideoInfo, remote *weibo.VideoStream, now time.Time) (upgraded bool, downgraded bool) {
 	if local == nil || remote == nil {
 		return false, false
 	}
-	eff, _, _ := download.ProbeWeiboLocalVideoInfo(itemDir, *local)
-	ceil := download.WeiboVideoInfoWithCheckedCeilingAt(eff, now)
-
-	effTier := firstPositiveInt(weiboNormalizedResolutionTier(eff.Width, eff.Height), weiboVideoLabelResolutionTier(eff.QualityName, eff.Gear))
-	remoteTier := firstPositiveInt(remote.ShortEdge, weiboNormalizedResolutionTier(remote.Width, remote.Height), weiboVideoLabelResolutionTier(remote.QualityLabel, remote.Label))
-	effDR := download.VideoDynamicRangeRank(eff.DynamicRange, eff.Gear, eff.QualityName)
-	remDR := download.VideoDynamicRangeRank(remote.DynamicRange, remote.QualityLabel, remote.Label)
-
-	// 1. Downgrade check strictly against actual on-disk metrics (eff).
-	resCompared := 0 // -1 remote lower, 0 equal, +1 remote higher
-	if eff.Width > 0 && eff.Height > 0 && remote.Width > 0 && remote.Height > 0 {
-		lp := int64(eff.Width) * int64(eff.Height)
-		rp := int64(remote.Width) * int64(remote.Height)
-		if rp < lp {
-			return false, true
-		}
-		if rp > lp {
-			resCompared = 1
-		}
-	} else if effTier > 0 && remoteTier > 0 {
-		if remoteTier < effTier {
-			return false, true
-		}
-		if remoteTier > effTier {
-			resCompared = 1
-		}
+	lc := *local
+	if strings.TrimSpace(lc.File) == "" {
+		lc.File = "video.mp4"
 	}
-	if resCompared == 0 {
-		if remDR < effDR {
-			return false, true
-		}
-		if remDR == effDR {
-			if eff.FPS > 0 && remote.FPS > 0 && remote.FPS < eff.FPS {
-				return false, true
-			}
-			if (eff.FPS == 0 || remote.FPS == 0 || remote.FPS == eff.FPS) &&
-				eff.Bitrate > 0 && remote.Bitrate > 0 && remote.Bitrate*100 < eff.Bitrate*95 {
-				return false, true
-			}
-		}
+	lc.MediaID = "eval"
+	localMeta := library.ItemMetadata{
+		ItemDir:              itemDir,
+		Site:                 "weibo",
+		Kind:                 "dynamic",
+		Status:               "complete",
+		CacheStandardVersion: library.WeiboCacheStandardVersion,
+		Media:                []library.MediaFile{{Role: "video", Path: lc.File}},
+		DouyinVideo:          &lc,
 	}
-
-	// 2. Upgrade check against anti-loop checked ceiling (ceil).
-	sameResUpgrades := func() bool {
-		ceilDR := download.VideoDynamicRangeRank(ceil.DynamicRange, ceil.Gear, ceil.QualityName)
-		if remDR > ceilDR {
-			return true
-		}
-		if remDR < ceilDR {
-			return false
-		}
-		if remote.FPS > 0 && (ceil.FPS == 0 || remote.FPS > ceil.FPS) {
-			return true
-		}
-		if ceil.FPS > 0 && remote.FPS > 0 && remote.FPS < ceil.FPS {
-			return false
-		}
-		if remote.Bitrate > 0 && (ceil.Bitrate == 0 || remote.Bitrate*100 > ceil.Bitrate*105) {
-			return true
-		}
-		return false
+	plan := download.WorkDownloadPlan{
+		Site:         site.Weibo,
+		Kind:         "dynamic",
+		TargetID:     "eval",
+		MediaID:      "eval",
+		VideoURLs:    []string{firstNonEmpty(strings.TrimSpace(remote.URL), "https://example.invalid/v.mp4")},
+		Width:        remote.Width,
+		Height:       remote.Height,
+		FPS:          remote.FPS,
+		Bitrate:      remote.Bitrate,
+		ExpectedSize: remote.Size,
+		Codec:        remote.Codec,
+		DynamicRange: remote.DynamicRange,
+		QualityName:  firstNonEmpty(remote.QualityLabel, remote.Label),
+		VideoGear:    firstNonEmpty(remote.Label, remote.QualityLabel),
 	}
-
-	if ceil.Width > 0 && ceil.Height > 0 && remote.Width > 0 && remote.Height > 0 {
-		lp := int64(ceil.Width) * int64(ceil.Height)
-		rp := int64(remote.Width) * int64(remote.Height)
-		if rp > lp {
-			return true, false
-		}
-		if rp < lp {
-			return false, false
-		}
-		return sameResUpgrades(), false
+	if plan.QualityName == "" && plan.VideoGear == "" && remote.ShortEdge > 0 {
+		plan.QualityName = fmt.Sprintf("%dP", remote.ShortEdge)
 	}
-	ceilTier := firstPositiveInt(weiboNormalizedResolutionTier(ceil.Width, ceil.Height), weiboVideoLabelResolutionTier(ceil.QualityName, ceil.Gear))
-	if ceilTier > 0 && remoteTier > 0 {
-		if remoteTier > ceilTier {
-			return true, false
-		}
-		if remoteTier < ceilTier {
-			return false, false
-		}
-		return sameResUpgrades(), false
+	report := download.EvaluateWorkPlan(localMeta, plan, download.WorkEvalOptions{
+		TrustManifestMedia: true,
+		DisableWeiboNoWM:   true,
+		Now:                now,
+	})
+	switch report.Verdict {
+	case download.WorkVerdictDegraded:
+		return false, true
+	case download.WorkVerdictSafeUpgrade:
+		return true, false
+	default:
+		return false, false
 	}
-	if ceil.Width == 0 || ceil.Height == 0 {
-		return sameResUpgrades(), false
-	}
-	return false, false
-}
-
-func weiboLocalMediaDimsByPath(media []library.MediaFile, relPath string) (int, int) {
-	for _, mf := range media {
-		if mf.Path == relPath {
-			return mf.Width, mf.Height
-		}
-	}
-	return 0, 0
-}
-
-func weiboFindMediaFileByPath(media []library.MediaFile, relPath string) (library.MediaFile, bool) {
-	for _, mf := range media {
-		if mf.Path == relPath {
-			return mf, true
-		}
-	}
-	return library.MediaFile{}, false
 }
 
 func weiboFindMediaFileByRole(media []library.MediaFile, role string) (library.MediaFile, bool) {
@@ -2519,17 +2001,6 @@ func (c *verifiedItemDirCache) resolveRead(relPath string) (string, error) {
 		return "", err
 	}
 	return library.ResolveVerifiedItemPathRead(verified, relPath)
-}
-
-func weiboEffectiveLocalImageDims(itemDir, relPath string, manifestW, manifestH int) (w, h int, decoded bool) {
-	if strings.TrimSpace(itemDir) != "" && strings.TrimSpace(relPath) != "" {
-		if full, err := library.ResolveItemPathRead(itemDir, relPath); err == nil {
-			if dw, dh, ok := download.DecodeImageDimensions(full); ok {
-				return dw, dh, true
-			}
-		}
-	}
-	return manifestW, manifestH, false
 }
 
 func weiboEffectiveLocalImageDimsWithDir(dirCache *verifiedItemDirCache, relPath string, manifestW, manifestH int) (w, h int, decoded bool) {
@@ -2665,24 +2136,6 @@ func weiboHasPlaceholderGIFOnDiskWithDir(meta library.ItemMetadata, dirCache *ve
 	return false
 }
 
-func weiboSamePrimaryCoverURL(localSource, remoteURL string) bool {
-	ls := strings.TrimSpace(localSource)
-	rs := strings.TrimSpace(remoteURL)
-	if ls == "" || rs == "" {
-		return false
-	}
-	stripQuery := func(raw string) string {
-		u, err := url.Parse(raw)
-		if err != nil {
-			return raw
-		}
-		u.RawQuery = ""
-		u.Fragment = ""
-		return u.String()
-	}
-	return stripQuery(ls) == stripQuery(rs)
-}
-
 func weiboURLPathLooksCompressed(rawURL string) bool {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
@@ -2712,33 +2165,6 @@ func weiboURLPathLooksCompressed(rawURL string) bool {
 	}
 }
 
-func weiboCoverNeedsV6Upgrade(itemDir string, covMF library.MediaFile, remoteCoverURL string, videoShortEdge int) bool {
-	if strings.TrimSpace(remoteCoverURL) == "" {
-		return false
-	}
-	if weiboSamePrimaryCoverURL(covMF.Source, remoteCoverURL) {
-		return false
-	}
-	if weiboURLPathLooksCompressed(covMF.Source) {
-		return true
-	}
-	cw, ch, decoded := weiboEffectiveLocalImageDims(itemDir, covMF.Path, covMF.Width, covMF.Height)
-	if !decoded || cw <= 0 || ch <= 0 {
-		return true
-	}
-	coverShort := cw
-	if ch < coverShort {
-		coverShort = ch
-	}
-	if coverShort <= 480 {
-		return true
-	}
-	if videoShortEdge > 0 && coverShort < videoShortEdge {
-		return true
-	}
-	return false
-}
-
 func weiboRemoteCardCoverURL(post weibo.Post) string {
 	if post.Card != nil && strings.TrimSpace(post.Card.CoverURL) != "" {
 		return strings.TrimSpace(post.Card.CoverURL)
@@ -2749,129 +2175,42 @@ func weiboRemoteCardCoverURL(post weibo.Post) string {
 	return ""
 }
 
+// weiboInspectNeedsQualityUpgrade delegates Weibo media-quality upgrade
+// detection directly to download.EvaluateWorkPlan (excluding NoWM/EditHistory/
+// LongText/superset/missing triggers handled separately by Tier C2 backfill).
 func weiboInspectNeedsQualityUpgrade(
 	meta library.ItemMetadata,
 	post weibo.Post,
 	images []weibo.ImageAsset,
-	singleVideo *weibo.VideoAsset,
-	remoteSingleVid bool,
+	_ *weibo.VideoAsset,
+	_ bool,
 	saveCover bool,
 ) (needUpgrade bool, needGIFFlagTier0 bool) {
-	return weiboInspectNeedsQualityUpgradeAt(meta, post, images, singleVideo, remoteSingleVid, saveCover, time.Now().UTC())
-}
-
-func weiboInspectNeedsQualityUpgradeAt(
-	meta library.ItemMetadata,
-	post weibo.Post,
-	images []weibo.ImageAsset,
-	singleVideo *weibo.VideoAsset,
-	remoteSingleVid bool,
-	saveCover bool,
-	now time.Time,
-) (needUpgrade bool, needGIFFlagTier0 bool) {
-	// WB-2: Any Sina deleted-image placeholder GIF on disk MUST trigger repair/upgrade.
 	if weiboHasPlaceholderGIFOnDisk(meta) {
 		return true, false
 	}
-	if remoteSingleVid && singleVideo != nil {
-		if singleVideo.Selected != nil && strings.TrimSpace(singleVideo.Selected.URL) != "" {
-			if meta.DouyinVideo == nil {
-				return true, false
-			}
-			if up, _ := compareWeiboVideoQualityInDirAt(meta.ItemDir, meta.DouyinVideo, singleVideo.Selected, now); up {
-				return true, false
-			}
-		}
-		// WB-3: Single-video cover upgrade when < v6 and local cover is low-res / thumbnail.
-		if saveCover && strings.TrimSpace(singleVideo.CoverURL) != "" && meta.CacheStandardVersion < library.WeiboCacheStandardVersion &&
-			!weiboSlotUnavailableInMissing(meta.Missing, "cover") {
-			if covMF, hasCov := weiboFindMediaFileByRole(meta.Media, "cover"); hasCov {
-				vidShort := 0
-				if singleVideo.Selected != nil {
-					vidShort = firstPositiveInt(singleVideo.Selected.ShortEdge, minPositiveIntService(singleVideo.Selected.Width, singleVideo.Selected.Height))
-				}
-				if vidShort == 0 && meta.DouyinVideo != nil {
-					vidShort = minPositiveIntService(meta.DouyinVideo.Width, meta.DouyinVideo.Height)
-				}
-				if weiboCoverNeedsV6Upgrade(meta.ItemDir, covMF, singleVideo.CoverURL, vidShort) {
-					return true, false
-				}
-			}
-		}
+	evalMeta := meta
+	if evalMeta.Status == "" {
+		evalMeta.Status = "complete"
 	}
-	localPages := len(meta.NotePages)
-	for i := 0; i < localPages && i < len(images); i++ {
-		pg := meta.NotePages[i]
-		img := images[i]
-		pageIdx := pg.Index
-		if pageIdx <= 0 {
-			pageIdx = i + 1
-		}
-		if img.Kind == weibo.MediaKindLivePhoto && strings.TrimSpace(pg.Motion) == "" {
-			return true, false
-		}
-		if img.Kind == weibo.MediaKindVideo {
-			if img.VideoStream != nil && pg.VideoInfo != nil {
-				if up, _ := compareWeiboVideoQualityInDirAt(meta.ItemDir, pg.VideoInfo, img.VideoStream, now); up {
-					return true, false
-				}
-			}
-			if saveCover && strings.TrimSpace(img.URL) != "" && strings.TrimSpace(pg.Cover) != "" && meta.CacheStandardVersion < library.WeiboCacheStandardVersion &&
-				!weiboSlotUnavailableInMissing(meta.Missing, fmt.Sprintf("page_%02d.cover", pageIdx)) {
-				if covMF, hasCov := weiboFindMediaFileByPath(meta.Media, pg.Cover); hasCov {
-					vidShort := 0
-					if img.VideoStream != nil {
-						vidShort = firstPositiveInt(img.VideoStream.ShortEdge, minPositiveIntService(img.VideoStream.Width, img.VideoStream.Height))
-					}
-					if vidShort == 0 && pg.VideoInfo != nil {
-						vidShort = minPositiveIntService(pg.VideoInfo.Width, pg.VideoInfo.Height)
-					}
-					if weiboCoverNeedsV6Upgrade(meta.ItemDir, covMF, img.URL, vidShort) {
-						return true, false
-					}
-				}
-			}
-		}
-		if img.Kind == weibo.MediaKindGIF {
-			isLocalGIFFile := strings.HasSuffix(strings.ToLower(strings.TrimSpace(pg.Image)), ".gif")
-			hasLocalGIFVideo := strings.TrimSpace(pg.Video) != ""
-			if !isLocalGIFFile && !hasLocalGIFVideo {
-				remoteHasGIF := strings.HasSuffix(strings.ToLower(urlCleanPath(img.URL)), ".gif") || strings.TrimSpace(img.GIFVideoURL) != ""
-				if remoteHasGIF {
-					return true, false
-				}
-			}
-			if isLocalGIFFile && !pg.GIF {
-				needGIFFlagTier0 = true
-			}
-		}
-		if (img.Kind == weibo.MediaKindImage || img.Kind == weibo.MediaKindLivePhoto) && img.Width > 0 && img.Height > 0 && strings.TrimSpace(pg.Image) != "" &&
-			!weiboSlotUnavailableInMissing(meta.Missing, fmt.Sprintf("page_%02d", pageIdx)) {
-			mw, mh := weiboLocalMediaDimsByPath(meta.Media, pg.Image)
-			// WB-1: Compare against actual on-disk decoded pixels (falling back to manifest only if undecodable).
-			lw, lh, _ := weiboEffectiveLocalImageDims(meta.ItemDir, pg.Image, firstPositiveInt(pg.Width, mw), firstPositiveInt(pg.Height, mh))
-			effLocalPixels := int64(lw) * int64(lh)
-			if pg.CheckedWidth > 0 && pg.CheckedHeight > 0 &&
-				!library.WeiboCheckedShouldRetry(pg.CheckedReason, pg.CheckedAt, pg.CheckedRetryCount, now) {
-				if cp := int64(pg.CheckedWidth) * int64(pg.CheckedHeight); cp > effLocalPixels {
-					effLocalPixels = cp
-				}
-			}
-			if effLocalPixels > 0 && int64(img.Width)*int64(img.Height) > effLocalPixels {
-				return true, false
-			}
-			if (lw == 0 || lh == 0) && meta.CacheStandardVersion < library.WeiboCacheStandardVersion {
-				return true, false
-			}
-		}
-	}
-	if len(images) == 0 && !remoteSingleVid && saveCover && meta.CacheStandardVersion < library.WeiboCacheStandardVersion &&
-		!weiboSlotUnavailableInMissing(meta.Missing, "cover") {
-		if weiboRemoteCardCoverURL(post) != "" && hasMediaRole(meta.Media, "cover") {
+	plan := (&Backend{}).buildWeiboWorkPlanForEval(post, evalMeta.RawID)
+	plan.Desc = library.EffectiveBodyText(evalMeta)
+	plan.EditCount = evalMeta.EditCount
+	report := download.EvaluateWorkPlan(evalMeta, plan, download.WorkEvalOptions{
+		DownloadSettings:   settings.DownloadSettings{SaveCover: saveCover},
+		TrustManifestMedia: true,
+		DisableWeiboNoWM:   true,
+	})
+	for _, reason := range report.SafeWorkReasons {
+		switch reason {
+		case "unprotected_local", "superset_enrichment", "incomplete_or_missing",
+			"long_text_expansion", "weibo_nowm", "weibo_edit_history":
+			continue
+		default:
 			return true, false
 		}
 	}
-	return false, needGIFFlagTier0
+	return false, weiboNeedsGIFFlagRepair(meta, images, report.PureDeletionMatches)
 }
 
 func minPositiveIntService(a, b int) int {
@@ -3075,35 +2414,6 @@ func siteLinksToLibraryLinks(in []site.TextLink) []library.ItemLink {
 	return library.SanitizeItemLinks(raw)
 }
 
-func weiboImagesHaveWatermarkFreeCandidate(images []weibo.ImageAsset, meta library.ItemMetadata) bool {
-	if len(images) == 0 {
-		return false
-	}
-	for i, img := range images {
-		if img.Kind == weibo.MediaKindGIF || img.Kind == weibo.MediaKindVideo {
-			continue
-		}
-		if strings.TrimSpace(img.WatermarkFreeURL) == "" {
-			continue
-		}
-		if len(meta.NotePages) > 0 {
-			if i >= len(meta.NotePages) {
-				continue
-			}
-			pg := meta.NotePages[i]
-			if strings.TrimSpace(pg.Image) == "" || pg.GIF || strings.EqualFold(pg.Kind, "video") || strings.EqualFold(pg.Kind, "gif") {
-				continue
-			}
-			if strings.TrimSpace(pg.NoWatermark) == "" {
-				return true
-			}
-		} else {
-			return true
-		}
-	}
-	return false
-}
-
 func allMissingAreWeiboUnavailable(missing []library.MissingRecord) bool {
 	if len(missing) == 0 {
 		return false
@@ -3147,163 +2457,20 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 	}
 	qualityChecked = true
 	origMissingMediaIDs := library.ItemHasMissingMediaIDs(meta)
-	var derivedChanged bool
-	meta, derivedChanged = prepareMetaWithDerivedMediaIDs(meta)
-
-	focalMediaItems, focalSingleVideo, _ := post.EffectiveMediaWithOrigin()
-	hasRemoteThreadParts := len(post.ThreadAncestors) > 0 || len(post.Thread) > 0
-	hasThreadExtraMedia := false
-	mediaItems := focalMediaItems
-	singleVideo := focalSingleVideo
-	if hasRemoteThreadParts {
-		for i := range post.ThreadAncestors {
-			if len(collectXThreadPartMedia(&post.ThreadAncestors[i])) > 0 {
-				hasThreadExtraMedia = true
-				break
-			}
-		}
-		if !hasThreadExtraMedia {
-			for i := range post.Thread {
-				if len(collectXThreadPartMedia(&post.Thread[i])) > 0 {
-					hasThreadExtraMedia = true
-					break
-				}
-			}
-		}
-		if hasThreadExtraMedia {
-			var combined []x.MediaItem
-			for i := range post.ThreadAncestors {
-				combined = append(combined, collectXThreadPartMedia(&post.ThreadAncestors[i])...)
-			}
-			if focalSingleVideo != nil {
-				combined = append(combined, *focalSingleVideo)
-			} else {
-				combined = append(combined, focalMediaItems...)
-			}
-			for i := range post.Thread {
-				combined = append(combined, collectXThreadPartMedia(&post.Thread[i])...)
-			}
-			for i := range combined {
-				combined[i].Index = i + 1
-			}
-			mediaItems = combined
-			singleVideo = nil
-		}
-	}
-	var remoteMediaKeys []string
-	fpKind := "dynamic"
-	fpPages := len(mediaItems)
-	fpVidDur := 0
-	if singleVideo != nil {
-		fpKind = "video"
-		fpPages = 0
-		fpVidDur = singleVideo.DurationSec
-		if mk := library.SanitizeMediaToken(singleVideo.MediaKey); mk != "" {
-			remoteMediaKeys = []string{mk}
-		}
-	} else if len(mediaItems) == 1 && mediaItems[0].Kind == x.MediaKindVideo && !mediaItems[0].GIF {
-		fpKind = "video"
-		fpPages = 0
-		fpVidDur = mediaItems[0].DurationSec
-		if mk := library.SanitizeMediaToken(mediaItems[0].MediaKey); mk != "" {
-			remoteMediaKeys = []string{mk}
-		}
-	} else {
-		for _, m := range mediaItems {
-			if mk := library.SanitizeMediaToken(m.MediaKey); mk != "" {
-				remoteMediaKeys = append(remoteMediaKeys, mk)
-			}
-		}
-	}
-	xEdits, _ := xEditMetadata(&post)
-	fp := download.WorkConflictFingerprint(
-		"x",
-		fpKind,
-		post.ID,
-		remoteMediaKeys,
-		xEdits,
-		fpPages,
-		fpVidDur,
-		post.Text,
-	)
-	originTag := firstNonEmpty(queueOrigin, "cache_queue")
-
-	makeConflict := func(reasonKind, remoteSummary string) cachedInspectDecision {
-		var via *library.ItemVia
-		if meta.Via != nil {
-			cp := *meta.Via
-			via = &cp
-		}
-		authorName := firstNonEmpty(formatXDisplayName(post.Author.Name, post.Author.ScreenName), meta.Author.Name)
-		dec := cachedInspectDecision{
-			action: inspectConflict,
-			conflict: cacheConflictRecord{
-				ItemKey:           meta.ItemKey,
-				Site:              "x",
-				Kind:              meta.Kind,
-				TargetID:          post.ID,
-				AuthorUID:         firstNonEmpty(post.Author.RestID, itemAuthorUIDString(meta)),
-				AuthorName:        authorName,
-				Title:             firstNonEmpty(trimQueueSummaryTitle(post.Text), meta.Title, post.ID),
-				Origin:            originTag,
-				ReasonKind:        reasonKind,
-				LocalSummary:      summarizeLocalItem(meta),
-				RemoteSummary:     remoteSummary,
-				RemoteFingerprint: fp,
-				Via:               via,
-			},
-		}
-		if derivedChanged && b != nil && b.lib != nil && strings.TrimSpace(meta.ItemKey) != "" {
-			itemKeyCopy := meta.ItemKey
-			dec.postInspect = func() {
-				b.persistOfflineDerivedMediaIDs(site.X, itemKeyCopy)
-			}
-		}
-		return dec
-	}
-
-	var postInspectActions []func()
-	appendPostInspect := func(fn func()) {
-		if fn != nil {
-			postInspectActions = append(postInspectActions, fn)
-		}
-	}
-	withPostInspect := func(dec cachedInspectDecision) cachedInspectDecision {
-		if len(postInspectActions) == 1 {
-			dec.postInspect = postInspectActions[0]
-		} else if len(postInspectActions) > 1 {
-			fns := postInspectActions
-			dec.postInspect = func() {
-				for _, fn := range fns {
-					fn()
-				}
-			}
-		}
-		return dec
-	}
 
 	// DEC-093 / DEC-096: Detect older X article posts (direct, retweeted, or
 	// quoted) stored only as a degraded CardKindArticle stub (no ItemArticle)
 	// so they upgrade via TweetDetail without tripping false text/media conflicts.
-	effArt, _ := post.EffectiveArticle()
 	localDegradedArticle := meta.Article == nil &&
 		(xPostHasArticleSignal(&post, 0) ||
 			(meta.Card != nil && strings.EqualFold(strings.TrimSpace(meta.Card.Kind), "article")) ||
 			metaOriginHasArticleCard(meta.Origin, 0))
 	if localDegradedArticle && meta.CacheStandardVersion < library.XCacheStandardVersion {
-		return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+		return cachedInspectDecision{action: inspectEnqueue}
 	}
-	// Issue #215: Detect existing < v4 X Article items that now expose additional
-	// unreferenced media_entities images (or missing cover).
-	needArticleMediaUpgrade := meta.Article != nil && effArt != nil &&
-		meta.CacheStandardVersion < library.XCacheStandardVersion &&
-		xArticleHasAdditionalMedia(meta.Article, effArt)
 
 	// Handle multi-tweet threads on UserTweets list where only the focal tweet is present in post,
-	// and align localFocalText whenever meta.Thread holds multi-part concatenated text.
-	// Note: X UserTweets frequently omits self_thread.id_str even for self-reply threads,
-	// so treat any unstitched list item matching a focal segment of meta.Thread (len > 1)
-	// as an unstitched thread list item.
+	// slicing evalMeta down to the focal thread segment so EvaluateWorkPlan compares 1-to-1.
 	hasFocalThreadPart := false
 	if len(meta.Thread) > 1 && len(post.Thread) == 0 && len(post.ThreadAncestors) == 0 {
 		for _, tp := range meta.Thread {
@@ -3315,439 +2482,141 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 	}
 	unstitchedThreadOnList := hasFocalThreadPart ||
 		(strings.TrimSpace(post.SelfThreadID) != "" && len(post.Thread) == 0 && len(post.ThreadAncestors) == 0 && len(meta.Thread) > 1)
-	if unstitchedThreadOnList && singleVideo != nil && len(mediaItems) == 0 {
-		mediaItems = []x.MediaItem{*singleVideo}
-	}
-	localFocalText := library.EffectiveBodyText(meta)
-	localComparePages := meta.NotePages
-	if len(meta.Thread) > 1 {
+
+	evalMeta := meta
+	if unstitchedThreadOnList {
+		evalMeta.Thread = nil
+		evalMeta.DouyinVideo = nil
+		evalMeta.NotePages = nil
+		evalMeta.AssetIDs = nil
 		for _, tp := range meta.Thread {
 			if strings.TrimSpace(tp.ID) == strings.TrimSpace(post.ID) {
 				if strings.TrimSpace(tp.Text) != "" {
-					localFocalText = tp.Text
+					evalMeta.Text = tp.Text
+					evalMeta.Desc = ""
 				}
-				if unstitchedThreadOnList {
-					var sub []library.NotePageRecord
-					for _, idx := range tp.MediaIndexes {
-						if idx >= 1 && idx <= len(meta.NotePages) {
-							sub = append(sub, meta.NotePages[idx-1])
+				var focalPages []library.NotePageRecord
+				var focalAssets []string
+				focalPaths := make(map[string]bool)
+				for _, idx := range tp.MediaIndexes {
+					if idx >= 1 && idx <= len(meta.NotePages) {
+						pg := meta.NotePages[idx-1]
+						focalPages = append(focalPages, pg)
+						if mid := library.NotePageMediaID(meta, idx-1); mid != "" {
+							focalAssets = append(focalAssets, mid)
+						}
+						for _, p := range []string{pg.Image, pg.Video, pg.Motion, pg.Cover} {
+							if strings.TrimSpace(p) != "" {
+								focalPaths[p] = true
+							}
 						}
 					}
-					localComparePages = sub
+				}
+				evalMeta.NotePages = focalPages
+				evalMeta.AssetIDs = focalAssets
+				if len(meta.Media) > 0 {
+					var focalMedia []library.MediaFile
+					for _, mf := range meta.Media {
+						if focalPaths[mf.Path] {
+							focalMedia = append(focalMedia, mf)
+						}
+					}
+					evalMeta.Media = focalMedia
 				}
 				break
 			}
 		}
 	}
 
-	localSingleVid := (meta.DouyinVideo != nil || hasMissingItem(meta.Missing, "video.mp4")) && len(meta.NotePages) == 0
-	var remoteSingleVidItem *x.MediaItem
-	if !unstitchedThreadOnList && effArt == nil && !hasThreadExtraMedia {
-		if singleVideo != nil {
-			remoteSingleVidItem = singleVideo
-		} else if len(mediaItems) == 1 && mediaItems[0].Kind == x.MediaKindVideo && !mediaItems[0].GIF &&
-			(mediaItems[0].HLSOnly || strings.TrimSpace(mediaItems[0].VideoURL) != "" || localSingleVid) {
-			remoteSingleVidItem = &mediaItems[0]
+	hasMissingVideoMP4 := slices.ContainsFunc(evalMeta.Missing, func(m library.MissingRecord) bool {
+		return m.Item == "video.mp4"
+	})
+	localSingleVid := (evalMeta.DouyinVideo != nil || hasMissingVideoMP4) && len(evalMeta.NotePages) == 0
+	plan := b.buildXWorkPlanForEval(post, meta.RawID, localSingleVid, unstitchedThreadOnList)
+
+	remoteHasNewerEdit := false
+	if len(post.EditTweetIDs) > 1 {
+		latestID := strings.TrimSpace(post.EditTweetIDs[len(post.EditTweetIDs)-1])
+		if latestID != "" && latestID != strings.TrimSpace(post.ID) && latestID != strings.TrimSpace(meta.RawID) {
+			remoteHasNewerEdit = true
 		}
 	}
-	remoteSingleVid := remoteSingleVidItem != nil
-	needNoteTweetUpgrade := false
-	needSupersetEnrichment := false
-	isPureDeletion := false
-	compareSingleVidInfo := meta.DouyinVideo
+	originTag := firstNonEmpty(queueOrigin, "cache_queue")
+	saveCover := b == nil || b.settings == nil || b.GetSettings().Download.SaveCover
+	report := download.EvaluateWorkPlan(evalMeta, plan, download.WorkEvalOptions{
+		ItemKey:                    meta.ItemKey,
+		RawID:                      post.ID,
+		Origin:                     originTag,
+		DownloadSettings:           settings.DownloadSettings{SaveCover: saveCover},
+		TrustManifestMedia:         true,
+		RemoteHasNewerEditRevision: remoteHasNewerEdit,
+		Now:                        b.currentQualityRecheckNow(),
+	})
 
-	if hasValidLocalCache(meta) {
-		// Check X edit revision history (edit_tweet_ids).
-		if len(post.EditTweetIDs) > 1 {
-			remoteEdits := len(post.EditTweetIDs) - 1
-			latestID := strings.TrimSpace(post.EditTweetIDs[len(post.EditTweetIDs)-1])
-			if (meta.EditCount == 0 && latestID != "" && latestID != strings.TrimSpace(post.ID) && latestID != strings.TrimSpace(meta.RawID)) ||
-				(meta.EditCount > 0 && remoteEdits > meta.EditCount) {
-				if substantiveTextChanged(localFocalText, post.Text) {
-					return makeConflict(ConflictReasonText, fmt.Sprintf("源站帖子已产生新编辑版本（共 %d 次编辑）", remoteEdits))
-				}
-				return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站帖子已产生新编辑版本（共 %d 次编辑）", remoteEdits))
-			}
-		}
+	if report.IsConflict() {
+		authorName := firstNonEmpty(formatXDisplayName(post.Author.Name, post.Author.ScreenName), meta.Author.Name)
+		return b.conflictDecisionFromWorkReport(
+			site.X, meta, report, originTag, post.ID,
+			firstNonEmpty(post.Author.RestID, itemAuthorUIDString(meta)),
+			authorName,
+			firstNonEmpty(trimQueueSummaryTitle(post.Text), meta.Title, post.ID),
+			nil,
+		)
+	}
 
-		if !unstitchedThreadOnList && isSafeXSupersetEnrichment(meta, localComparePages, localSingleVid, mediaItems, remoteSingleVidItem, remoteSingleVid, effArt != nil) {
-			needSupersetEnrichment = true
-		} else if matchedIdxs, ok := matchXPureDeletionService(meta, localComparePages, localSingleVid, mediaItems, remoteSingleVidItem, remoteSingleVid); ok {
-			isPureDeletion = true
-			if !remoteSingleVid {
-				aligned := make([]library.NotePageRecord, len(matchedIdxs))
-				for i, li := range matchedIdxs {
-					aligned[i] = localComparePages[li]
+	var pi postInspectQueue
+	if hasValidLocalCache(meta) && !unstitchedThreadOnList && !substantiveTextChanged(library.EffectiveBodyText(evalMeta), post.Text) {
+		remoteLinks := MapSiteTextLinks(x.BuildPostLinks(&post))
+		hasPendingTextConflict := b.conflicts != nil && b.conflicts.hasPendingTextConflictForItem(meta.ItemKey)
+		if cleanedMeta, hadLegacy := cleanLegacyTextInItem(meta, remoteLinks); hadLegacy {
+			itemKeyCopy := meta.ItemKey
+			linksCopy := append([]TextLinkDTO(nil), remoteLinks...)
+			meta = cleanedMeta
+			pi.add(func() {
+				if hasPendingTextConflict {
+					_, _ = b.reconcileLiveLegacyTextConflict(itemKeyCopy, linksCopy)
+					return
 				}
-				localComparePages = aligned
-			} else if len(matchedIdxs) == 1 && localComparePages[matchedIdxs[0]].VideoInfo != nil {
-				cp := *localComparePages[matchedIdxs[0]].VideoInfo
-				compareSingleVidInfo = &cp
-			}
-		} else {
-			if !unstitchedThreadOnList && remoteSingleVid != localSingleVid {
-				return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站帖子媒体结构已变更（当前 %d 项媒体）", len(mediaItems)))
-			}
-			if remoteSingleVid && remoteSingleVidItem != nil {
-				remoteKey := library.SanitizeMediaToken(remoteSingleVidItem.MediaKey)
-				localKey := metaVideoMediaID(meta)
-				if localKey != "" && library.MediaIDsConflict("x", localKey, remoteKey, xMediaItemRemoteURLs(*remoteSingleVidItem)...) {
-					return makeConflict(ConflictReasonMedia, "源站帖子视频已替换")
-				}
-				if meta.Duration > 0 && remoteSingleVidItem.DurationSec > 0 && durationDiffExceeds(meta.Duration, remoteSingleVidItem.DurationSec) {
-					return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站帖子视频时长变更为 %d 秒", remoteSingleVidItem.DurationSec))
-				}
-			} else if !remoteSingleVid {
-				if len(mediaItems) != len(localComparePages) {
-					return makeConflict(ConflictReasonMedia, fmt.Sprintf("源站帖子媒体数量变更为 %d 项", len(mediaItems)))
-				}
-				for i := 0; i < len(localComparePages) && i < len(mediaItems); i++ {
-					remoteKey := library.SanitizeMediaToken(mediaItems[i].MediaKey)
-					localKey := library.SanitizeMediaToken(localComparePages[i].MediaID)
-					if localKey == "" && !unstitchedThreadOnList {
-						localKey = library.NotePageMediaID(meta, i)
-					}
-					if localKey != "" && library.MediaIDsConflict("x", localKey, remoteKey, xMediaItemRemoteURLs(mediaItems[i])...) {
-						return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 项帖子媒体已替换", i+1))
-					}
-					localKind := normalizeStoredNotePageKind(localComparePages[i].Kind, localComparePages[i].GIF)
-					remoteKind := "image"
-					if mediaItems[i].GIF || mediaItems[i].Kind == x.MediaKindGIF {
-						remoteKind = "gif"
-					} else if mediaItems[i].Kind == x.MediaKindVideo {
-						remoteKind = "video"
-					}
-					if localKind != remoteKind {
-						return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 项帖子媒体类型变更为 %s", i+1, remoteKind))
-					}
-				}
-			}
-		}
-
-		if substantiveTextChanged(localFocalText, post.Text) {
-			// DEC-096: Exempt note_tweet truncated prefix expansion (and truncated
-			// timeline previews when local already has full note_tweet text).
-			if download.LooksLikeTruncatedTextPrefix(localFocalText, post.Text) {
-				needNoteTweetUpgrade = true
-			} else if !download.LooksLikeTruncatedTextPrefix(post.Text, localFocalText) {
-				return makeConflict(ConflictReasonText, "源站帖子正文已编辑")
-			}
-		}
-		if !unstitchedThreadOnList && !substantiveTextChanged(localFocalText, post.Text) {
-			remoteLinks := MapSiteTextLinks(x.BuildPostLinks(&post))
-			hasPendingTextConflict := b.conflicts != nil && b.conflicts.hasPendingTextConflictForItem(meta.ItemKey)
-			if cleanedMeta, hadLegacy := cleanLegacyTextInItem(meta, remoteLinks); hadLegacy {
-				itemKeyCopy := meta.ItemKey
-				linksCopy := append([]TextLinkDTO(nil), remoteLinks...)
-				meta = cleanedMeta
-				appendPostInspect(func() {
-					if hasPendingTextConflict {
-						_, _ = b.reconcileLiveLegacyTextConflict(itemKeyCopy, linksCopy)
-						return
-					}
-					b.cleanLocalLegacyTextMetadata(string(site.X), itemKeyCopy, linksCopy)
-				})
-			} else if hasPendingTextConflict {
-				itemKeyCopy := meta.ItemKey
-				linksCopy := append([]TextLinkDTO(nil), remoteLinks...)
-				appendPostInspect(func() {
-					b.reconcileLiveLegacyTextConflict(itemKeyCopy, linksCopy)
-				})
-			}
+				b.cleanLocalLegacyTextMetadata(string(site.X), itemKeyCopy, linksCopy)
+			})
+		} else if hasPendingTextConflict {
+			itemKeyCopy := meta.ItemKey
+			linksCopy := append([]TextLinkDTO(nil), remoteLinks...)
+			pi.add(func() {
+				b.reconcileLiveLegacyTextConflict(itemKeyCopy, linksCopy)
+			})
 		}
 	}
 
-	// (c) Degraded / HLS-only / quality downgrade -> keep V1 untouched.
-	if remoteSingleVid && remoteSingleVidItem != nil {
-		vidItem := *remoteSingleVidItem
-		if (vidItem.HLSOnly || strings.TrimSpace(vidItem.VideoURL) == "") && compareSingleVidInfo != nil && compareSingleVidInfo.File != "" {
-			return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
-		}
-		if compareSingleVidInfo != nil && compareSingleVidInfo.File != "" {
-			localShort := shortEdgePixels(compareSingleVidInfo.Width, compareSingleVidInfo.Height)
-			remoteShort := shortEdgePixels(vidItem.Width, vidItem.Height)
-			if localShort > 0 && remoteShort > 0 && remoteShort < localShort {
-				return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
-			}
-			if localShort == remoteShort && compareSingleVidInfo.Bitrate > 0 && vidItem.VideoBitrate > 0 && vidItem.VideoBitrate < compareSingleVidInfo.Bitrate {
-				return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
-			}
-		}
-	} else if !remoteSingleVid && !needSupersetEnrichment {
-		for i := 0; i < len(localComparePages) && i < len(mediaItems); i++ {
-			rm := mediaItems[i]
-			lp := localComparePages[i]
-			if rm.Kind != x.MediaKindVideo || rm.GIF || lp.Video == "" {
-				continue
-			}
-			if rm.HLSOnly || strings.TrimSpace(rm.VideoURL) == "" {
-				return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
-			}
-			if lp.VideoInfo != nil {
-				localShort := shortEdgePixels(lp.VideoInfo.Width, lp.VideoInfo.Height)
-				remoteShort := shortEdgePixels(rm.Width, rm.Height)
-				if localShort > 0 && remoteShort > 0 && remoteShort < localShort {
-					return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
-				}
-				if localShort == remoteShort && lp.VideoInfo.Bitrate > 0 && rm.VideoBitrate > 0 && rm.VideoBitrate < lp.VideoInfo.Bitrate {
-					return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
-				}
-			}
-		}
+	if report.IsDegraded() {
+		return pi.apply(cachedInspectDecision{action: inspectSkipNoOp})
 	}
-
-	// Missing local media ID guard (#295): when existing valid local media lacks a
-	// verified media ID even after offline derivation, never silently replace it via
-	// automatic quality upgrade; raise ConflictReasonMedia when dims differ or an
-	// upgrade would overwrite an existing local file.
-	if hasValidLocalCache(meta) && !unstitchedThreadOnList && !needSupersetEnrichment && !isPureDeletion {
-		if remoteSingleVid && remoteSingleVidItem != nil && compareSingleVidInfo != nil &&
-			strings.TrimSpace(compareSingleVidInfo.File) != "" && metaVideoMediaID(meta) == "" {
-			if serviceLocalVideoDimsDiffer(meta, compareSingleVidInfo, 0, 0, remoteSingleVidItem.Width, remoteSingleVidItem.Height) {
-				return makeConflict(ConflictReasonMedia, "旧清单缺少媒体标识，无法确认帖子视频是否同源，已保护本地原文件")
-			}
-		} else if !remoteSingleVid {
-			for i := 0; i < len(localComparePages) && i < len(mediaItems); i++ {
-				lp := localComparePages[i]
-				rm := mediaItems[i]
-				if library.NotePageMediaID(meta, i) != "" {
-					continue
-				}
-				if rm.Kind == x.MediaKindPhoto && strings.TrimSpace(lp.Image) != "" {
-					if serviceLocalImageDimsDiffer(meta, lp.Image, lp.Width, lp.Height, rm.Width, rm.Height) {
-						return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 项旧缓存缺少媒体标识，无法确认是否同源，已保护本地原文件", i+1))
-					}
-				} else if rm.Kind == x.MediaKindVideo && !rm.GIF && strings.TrimSpace(lp.Video) != "" {
-					if serviceLocalVideoDimsDiffer(meta, lp.VideoInfo, lp.Width, lp.Height, rm.Width, rm.Height) {
-						return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 项旧缓存缺少媒体标识，无法确认是否同源，已保护本地原文件", i+1))
-					}
-				}
-			}
-		}
-	}
-
-	// (b) Safe upgrade / completion.
-	if needSupersetEnrichment || needNoteTweetUpgrade || needArticleMediaUpgrade {
-		return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-	}
-	if library.NeedsCompletion(meta) {
-		if !allMissingAreXUnrecoverable(meta.Missing, mediaItems) {
-			return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-		}
-	}
-	saveCover := b == nil || b.GetSettings().Download.SaveCover
-	if remoteSingleVid && remoteSingleVidItem != nil {
-		singleVidUnverified := !isPureDeletion && compareSingleVidInfo != nil &&
-			strings.TrimSpace(compareSingleVidInfo.File) != "" && metaVideoMediaID(meta) == ""
-		if !remoteSingleVidItem.HLSOnly && strings.TrimSpace(remoteSingleVidItem.VideoURL) != "" {
-			if compareSingleVidInfo == nil || compareSingleVidInfo.File == "" {
-				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-			}
-			localShort := shortEdgePixels(compareSingleVidInfo.Width, compareSingleVidInfo.Height)
-			remoteShort := shortEdgePixels(remoteSingleVidItem.Width, remoteSingleVidItem.Height)
-			vidUpgrade := (localShort > 0 && remoteShort > localShort) ||
-				(localShort == remoteShort && remoteSingleVidItem.VideoBitrate > 0 &&
-					(compareSingleVidInfo.Bitrate == 0 || remoteSingleVidItem.VideoBitrate > compareSingleVidInfo.Bitrate))
-			if vidUpgrade {
-				if singleVidUnverified {
-					return makeConflict(ConflictReasonMedia, "旧清单缺少媒体标识，无法确认帖子视频是否同源，已保护本地原文件")
-				}
-				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-			}
-		}
-		if saveCover {
-			if coverURLs := xMediaImageURLs(*remoteSingleVidItem); len(coverURLs) > 0 {
-				if !hasMediaRole(meta.Media, "cover") {
-					return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-				}
-				if coverMF, ok := findMediaRoleFile(meta.Media, "cover"); ok {
-					if xLocalImageNeedsUpgrade(meta, coverMF, 0, 0, coverURLs, 0, 0, true) {
-						if singleVidUnverified {
-							return makeConflict(ConflictReasonMedia, "旧清单缺少媒体标识，无法确认帖子视频是否同源，已保护本地原文件")
-						}
-						return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-					}
-				}
-			}
-		}
-	} else if !remoteSingleVid {
-		belowStd := meta.CacheStandardVersion < library.XCacheStandardVersion
-		for i := 0; i < len(localComparePages) && i < len(mediaItems); i++ {
-			lp := localComparePages[i]
-			rm := mediaItems[i]
-			if rm.Unavailable {
-				continue
-			}
-			slotID := library.SanitizeMediaToken(lp.MediaID)
-			if slotID == "" && !unstitchedThreadOnList && !isPureDeletion {
-				slotID = library.NotePageMediaID(meta, i)
-			}
-			slotUnverified := !unstitchedThreadOnList && !isPureDeletion && slotID == "" &&
-				(strings.TrimSpace(lp.Image) != "" || strings.TrimSpace(lp.Video) != "" || strings.TrimSpace(lp.Motion) != "")
-			switch {
-			case rm.Kind == x.MediaKindPhoto:
-				if lp.Image != "" {
-					if imgURLs := xMediaImageURLs(rm); len(imgURLs) > 0 {
-						localMF, _ := findMediaPathFile(meta.Media, lp.Image)
-						if localMF.Path == "" {
-							localMF.Path = lp.Image
-						}
-						if xLocalImageNeedsUpgrade(meta, localMF, lp.Width, lp.Height, imgURLs, rm.Width, rm.Height, false) {
-							if slotUnverified {
-								return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 项旧缓存缺少媒体标识，无法确认是否同源，已保护本地原文件", i+1))
-							}
-							return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-						}
-					}
-				}
-			case rm.Kind == x.MediaKindVideo || rm.Kind == x.MediaKindGIF || rm.GIF:
-				if coverURLs := xMediaImageURLs(rm); len(coverURLs) > 0 {
-					if lp.Cover == "" {
-						if belowStd {
-							return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-						}
-					} else {
-						localMF, _ := findMediaPathFile(meta.Media, lp.Cover)
-						if localMF.Path == "" {
-							localMF.Path = lp.Cover
-						}
-						// Video/GIF covers use 0,0 fallback & remote dims (never video dims).
-						if xLocalImageNeedsUpgrade(meta, localMF, 0, 0, coverURLs, 0, 0, true) {
-							if slotUnverified {
-								return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 项旧缓存缺少媒体标识，无法确认是否同源，已保护本地原文件", i+1))
-							}
-							return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-						}
-					}
-				}
-			}
-			if rm.Kind != x.MediaKindVideo || rm.GIF || rm.HLSOnly || strings.TrimSpace(rm.VideoURL) == "" {
-				continue
-			}
-			if lp.Video == "" {
-				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-			}
-			vi := lp.VideoInfo
-			vidPageUpgrade := false
-			if vi == nil {
-				if belowStd {
-					vidPageUpgrade = true
-				} else {
-					localW, localH := lp.Width, lp.Height
-					if localW <= 0 || localH <= 0 {
-						if mf, ok := findMediaPathFile(meta.Media, lp.Video); ok {
-							localW, localH = mf.Width, mf.Height
-						}
-					}
-					localShort := shortEdgePixels(localW, localH)
-					remoteShort := shortEdgePixels(rm.Width, rm.Height)
-					if localShort > 0 && remoteShort > localShort {
-						vidPageUpgrade = true
-					}
-				}
-			} else {
-				localShort := shortEdgePixels(vi.Width, vi.Height)
-				remoteShort := shortEdgePixels(rm.Width, rm.Height)
-				if localShort > 0 && remoteShort > localShort {
-					vidPageUpgrade = true
-				} else if localShort == remoteShort && rm.VideoBitrate > 0 &&
-					(vi.Bitrate == 0 || rm.VideoBitrate > vi.Bitrate) {
-					vidPageUpgrade = true
-				}
-			}
-			if vidPageUpgrade {
-				if slotUnverified {
-					return makeConflict(ConflictReasonMedia, fmt.Sprintf("第 %02d 项旧缓存缺少媒体标识，无法确认是否同源，已保护本地原文件", i+1))
-				}
-				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-			}
-		}
-	}
-	// Check X Article cover and inline block image upgrades against real on-disk dimensions.
-	if meta.Article != nil && effArt != nil {
-		if effArt.Cover != nil {
-			if covURLs := collectXArticleImageURLs(effArt.Cover); len(covURLs) > 0 {
-				if strings.TrimSpace(meta.Article.CoverRel) == "" {
-					if meta.CacheStandardVersion < library.XCacheStandardVersion {
-						return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-					}
-				} else {
-					localMF, _ := findMediaPathFile(meta.Media, meta.Article.CoverRel)
-					if localMF.Path == "" {
-						localMF.Path = meta.Article.CoverRel
-					}
-					covDimensionless := effArt.Cover.Width <= 0 || effArt.Cover.Height <= 0
-					if xLocalImageNeedsUpgrade(meta, localMF, 0, 0, covURLs, effArt.Cover.Width, effArt.Cover.Height, covDimensionless) {
-						return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-					}
-				}
-			}
-		}
-		var localImgRels []string
-		for _, blk := range meta.Article.Blocks {
-			if rel := strings.TrimSpace(blk.MediaRel); rel != "" {
-				localImgRels = append(localImgRels, rel)
-			}
-		}
-		var remoteImgs []*x.ArticleImage
-		for _, blk := range effArt.Blocks {
-			if blk.Image != nil {
-				remoteImgs = append(remoteImgs, blk.Image)
-			}
-		}
-		for i := 0; i < len(localImgRels) && i < len(remoteImgs); i++ {
-			imgURLs := collectXArticleImageURLs(remoteImgs[i])
-			if len(imgURLs) == 0 {
-				continue
-			}
-			localMF, _ := findMediaPathFile(meta.Media, localImgRels[i])
-			if localMF.Path == "" {
-				localMF.Path = localImgRels[i]
-			}
-			if xLocalImageNeedsUpgrade(meta, localMF, 0, 0, imgURLs, remoteImgs[i].Width, remoteImgs[i].Height, false) {
-				return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-			}
-		}
-	}
-	// Card-only posts: check card cover upgrades via ShouldUpgradeLocalImageSlot (including < v5 _large -> _original).
-	if meta.Article == nil && !remoteSingleVid && len(mediaItems) == 0 &&
-		len(meta.NotePages) == 0 && meta.DouyinVideo == nil && saveCover {
-		if cardCover := xPostCardCoverURL(&post); cardCover != "" {
-			cardCoverURLs := []string{cardCover}
-			if !hasMediaRole(meta.Media, "cover") {
-				if meta.CacheStandardVersion < library.XCacheStandardVersion {
-					return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-				}
-			} else if coverMF, ok := findMediaRoleFile(meta.Media, "cover"); ok {
-				if xLocalImageNeedsUpgrade(meta, coverMF, 0, 0, cardCoverURLs, 0, 0, true) {
-					return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
-				}
-			}
-		}
-	}
-	if hasRemoteThreadParts && len(post.ThreadAncestors)+1+len(post.Thread) > len(meta.Thread) {
-		return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+	if report.Verdict == download.WorkVerdictSafeSuperset ||
+		report.Verdict == download.WorkVerdictSafeUpgrade ||
+		(report.Verdict == download.WorkVerdictSafePureDeletion && report.HasSafeWork()) {
+		return pi.apply(cachedInspectDecision{action: inspectEnqueue})
 	}
 	// DEC-096: UserTweets only carries SelfThreadID (without stitched Thread);
 	// trigger one TweetDetail lookup when below XCacheStandardVersion so new
 	// self-reply segments & ThreadAncestors are backfilled and stamped current std.
 	if strings.TrimSpace(post.SelfThreadID) != "" && meta.CacheStandardVersion < library.XCacheStandardVersion {
-		return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
+		return pi.apply(cachedInspectDecision{action: inspectEnqueue})
 	}
 
 	// DEC-091 / DEC-096 Tier 0 lock-free metadata backfill via postInspect.
 	postCopy := post
+	remoteSingleVid := len(plan.Pages) == 0 && (len(plan.VideoURLs) > 0 || plan.HLSOnly || (plan.MediaID != "" && localSingleVid))
 	needXMediaIDTier0 := origMissingMediaIDs || meta.NeedsMediaIDBackfill
-	if !unstitchedThreadOnList && !isPureDeletion {
-		if remoteSingleVid && remoteSingleVidItem != nil && meta.DouyinVideo != nil {
-			remKey := library.SanitizeMediaToken(remoteSingleVidItem.MediaKey)
+	if !unstitchedThreadOnList && !report.IsPureDeletion {
+		if remoteSingleVid && meta.DouyinVideo != nil {
+			remKey := library.SanitizeMediaToken(plan.MediaID)
 			curID := library.SanitizeMediaToken(meta.DouyinVideo.MediaID)
 			if remKey != "" && (curID == "" || library.IsDerivedXURLMediaID(curID)) {
 				needXMediaIDTier0 = true
 			}
 		} else if !remoteSingleVid {
-			for i := 0; i < len(meta.NotePages) && i < len(mediaItems); i++ {
-				remKey := library.SanitizeMediaToken(mediaItems[i].MediaKey)
+			for i := 0; i < len(meta.NotePages) && i < len(plan.Pages); i++ {
+				remKey := library.SanitizeMediaToken(plan.Pages[i].MediaID)
 				curID := library.SanitizeMediaToken(meta.NotePages[i].MediaID)
 				if remKey != "" && (curID == "" || library.IsDerivedXURLMediaID(curID)) {
 					needXMediaIDTier0 = true
@@ -3758,13 +2627,13 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 	}
 	if b != nil && b.lib != nil && strings.TrimSpace(meta.ItemKey) != "" && (needXMediaIDTier0 || xNeedsTier0MetadataBackfill(meta, &postCopy)) {
 		itemKeyCopy := meta.ItemKey
-		keysCopy := append([]string(nil), remoteMediaKeys...)
-		pageMediaKeys := make([]string, len(mediaItems))
-		for i, rm := range mediaItems {
-			pageMediaKeys[i] = library.SanitizeMediaToken(rm.MediaKey)
+		keysCopy := append([]string(nil), plan.AssetIDs...)
+		pageMediaKeys := make([]string, len(plan.Pages))
+		for i, pg := range plan.Pages {
+			pageMediaKeys[i] = library.SanitizeMediaToken(pg.MediaID)
 		}
-		canBackfillIDs := !unstitchedThreadOnList && !isPureDeletion
-		appendPostInspect(func() {
+		canBackfillIDs := !unstitchedThreadOnList && !report.IsPureDeletion
+		pi.add(func() {
 			fresh, ok, gErr := b.lib.GetItem(itemKeyCopy)
 			if gErr != nil || !ok || strings.TrimSpace(fresh.ItemDir) == "" {
 				return
@@ -3825,49 +2694,7 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 		})
 	}
 
-	return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
-}
-
-func xMediaImageURLs(m x.MediaItem) []string {
-	var out []string
-	seen := make(map[string]bool, 2)
-	for _, raw := range []string{m.ImageURL, m.PublicPreviewURL} {
-		if u := strings.TrimSpace(raw); u != "" && !seen[u] {
-			seen[u] = true
-			out = append(out, u)
-		}
-	}
-	return out
-}
-
-func xLocalImageNeedsUpgrade(meta library.ItemMetadata, mf library.MediaFile, fallbackW, fallbackH int, remoteURLs []string, remoteW, remoteH int, isCover bool) bool {
-	if len(remoteURLs) == 0 {
-		return false
-	}
-	localFull := ""
-	if strings.TrimSpace(meta.ItemDir) != "" && strings.TrimSpace(mf.Path) != "" {
-		if full, err := library.ResolveItemPath(meta.ItemDir, mf.Path); err == nil {
-			localFull = full
-		}
-	}
-	lw, lh := mf.Width, mf.Height
-	if lw <= 0 {
-		lw = fallbackW
-	}
-	if lh <= 0 {
-		lh = fallbackH
-	}
-	return download.ShouldUpgradeLocalImageSlot(
-		localFull,
-		mf.Path,
-		mf.Source,
-		lw,
-		lh,
-		remoteURLs,
-		remoteW,
-		remoteH,
-		download.XImageSlotUpgradeOptions(meta.CacheStandardVersion, remoteURLs, isCover),
-	)
+	return pi.apply(cachedInspectDecision{action: inspectSkipNoOp})
 }
 
 func syncXDiskImageDimensions(meta *library.ItemMetadata) bool {
@@ -4090,86 +2917,6 @@ func applyXTier0MetadataBackfill(meta *library.ItemMetadata, post *x.Post) bool 
 		changed = true
 	}
 	return changed
-}
-
-func hasMissingItem(missing []library.MissingRecord, item string) bool {
-	for _, m := range missing {
-		if m.Item == item {
-			return true
-		}
-	}
-	return false
-}
-
-func allMissingAreXUnrecoverable(missing []library.MissingRecord, remoteMedia []x.MediaItem) bool {
-	if len(missing) == 0 {
-		return false
-	}
-	hasRemoteHLS := false
-	hasRemoteUnavailable := false
-	hasRecoverableVideo := false
-	for _, rm := range remoteMedia {
-		if rm.Unavailable {
-			hasRemoteUnavailable = true
-		}
-		if rm.HLSOnly {
-			hasRemoteHLS = true
-		}
-		if (rm.Kind == x.MediaKindVideo || rm.Kind == x.MediaKindGIF) && !rm.HLSOnly && !rm.Unavailable && strings.TrimSpace(rm.VideoURL) != "" {
-			hasRecoverableVideo = true
-		}
-	}
-	for _, m := range missing {
-		if strings.Contains(m.Reason, download.XHLSOnlyMissingReason) {
-			if !hasRemoteHLS && hasRecoverableVideo {
-				return false
-			}
-			continue
-		}
-		if hasRemoteUnavailable && strings.Contains(m.Reason, "该媒体") {
-			continue
-		}
-		return false
-	}
-	return true
-}
-
-func xPostCardCoverURL(p *x.Post) string {
-	if p == nil {
-		return ""
-	}
-	if p.Card != nil && strings.TrimSpace(p.Card.CoverURL) != "" {
-		return strings.TrimSpace(p.Card.CoverURL)
-	}
-	if p.IsRetweet && p.Retweeted != nil && !p.Retweeted.Unavailable && p.Retweeted.Card != nil && strings.TrimSpace(p.Retweeted.Card.CoverURL) != "" {
-		return strings.TrimSpace(p.Retweeted.Card.CoverURL)
-	}
-	if p.Quoted != nil && !p.Quoted.Unavailable && p.Quoted.Card != nil && strings.TrimSpace(p.Quoted.Card.CoverURL) != "" {
-		return strings.TrimSpace(p.Quoted.Card.CoverURL)
-	}
-	return ""
-}
-
-func xArticleHasAdditionalMedia(localArt *library.ItemArticle, remoteArt *x.Article) bool {
-	if localArt == nil || remoteArt == nil {
-		return false
-	}
-	if remoteArt.Cover != nil && strings.TrimSpace(localArt.CoverRel) == "" {
-		return true
-	}
-	localImgBlocks := 0
-	for _, blk := range localArt.Blocks {
-		if strings.TrimSpace(blk.MediaRel) != "" {
-			localImgBlocks++
-		}
-	}
-	remoteImgBlocks := 0
-	for _, blk := range remoteArt.Blocks {
-		if blk.Image != nil {
-			remoteImgBlocks++
-		}
-	}
-	return remoteImgBlocks > localImgBlocks
 }
 
 func xPostHasValidDownloadableMedia(post *x.Post) bool {
@@ -4662,380 +3409,21 @@ func metaOriginHasArticleCard(orig *library.ItemOrigin, depth int) bool {
 	return metaOriginHasArticleCard(orig.Origin, depth+1)
 }
 
-func isSafeDouyinSupersetEnrichment(meta library.ItemMetadata, detail douyin.WorkDetail) bool {
-	if len(meta.NotePages) == 0 {
-		return !hasValidLocalMedia(meta) && len(detail.Pages) > 0
+// isSafeWeiboSupersetEnrichment delegates Weibo superset-enrichment detection
+// directly to download.EvaluateWorkPlan.
+func isSafeWeiboSupersetEnrichment(meta library.ItemMetadata, post weibo.Post, _ []weibo.ImageAsset, _ *weibo.VideoAsset, _ bool) bool {
+	evalMeta := meta
+	if evalMeta.Status == "" {
+		evalMeta.Status = "complete"
 	}
-	if len(detail.Pages) <= len(meta.NotePages) {
-		return false
-	}
-	rIdx := 0
-	for i, lp := range meta.NotePages {
-		lID := library.NotePageMediaID(meta, i)
-		localKind := normalizeStoredNotePageKind(lp.Kind, lp.GIF)
-		matched := false
-		for rIdx < len(detail.Pages) {
-			dp := detail.Pages[rIdx]
-			rIdx++
-			remoteKind := normalizeStoredNotePageKind(dp.Kind, false)
-			kindOK := localKind == remoteKind || localKind == "unknown" || remoteKind == "unknown" ||
-				(localKind == "image" && remoteKind == "motion")
-			if !kindOK {
-				continue
-			}
-			rID := douyinPageMediaID(dp)
-			if lID != "" {
-				if library.MediaIDsMatch("douyin", lID, rID, douyinPageRemoteURLs(dp)...) {
-					matched = true
-					break
-				}
-				continue
-			}
-			if rID != "" {
-				continue
-			}
-			if localKind == "video" && lp.Duration > 0 && dp.VideoStream != nil && dp.VideoStream.DurationSec > 0 && !durationDiffExceeds(lp.Duration, dp.VideoStream.DurationSec) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			return false
-		}
-	}
-	return true
-}
-
-func matchDouyinPureDeletionService(meta library.ItemMetadata, detail douyin.WorkDetail) ([]int, bool) {
-	if len(meta.NotePages) == 0 || len(detail.Pages) == 0 || len(detail.Pages) >= len(meta.NotePages) {
-		return nil, false
-	}
-	matched := make([]int, len(detail.Pages))
-	lIdx := 0
-	for r, dp := range detail.Pages {
-		remoteKind := normalizeStoredNotePageKind(dp.Kind, false)
-		rID := douyinPageMediaID(dp)
-		remURLs := douyinPageRemoteURLs(dp)
-		found := false
-		for lIdx < len(meta.NotePages) {
-			cur := lIdx
-			lp := meta.NotePages[cur]
-			lIdx++
-			localKind := normalizeStoredNotePageKind(lp.Kind, lp.GIF)
-			kindOK := localKind == remoteKind || localKind == "unknown" || remoteKind == "unknown" ||
-				(localKind == "image" && remoteKind == "motion") || (localKind == "motion" && remoteKind == "image")
-			if !kindOK {
-				continue
-			}
-			lID := library.NotePageMediaID(meta, cur)
-			if lID != "" {
-				if library.MediaIDsMatch("douyin", lID, rID, remURLs...) {
-					matched[r] = cur
-					found = true
-					break
-				}
-				continue
-			}
-			if rID != "" {
-				continue
-			}
-			if localKind == "video" && lp.Duration > 0 && dp.VideoStream != nil && dp.VideoStream.DurationSec > 0 && !durationDiffExceeds(lp.Duration, dp.VideoStream.DurationSec) {
-				matched[r] = cur
-				found = true
-				break
-			}
-		}
-		if !found {
-			return nil, false
-		}
-	}
-	return matched, true
-}
-
-func isSafeWeiboSupersetEnrichment(meta library.ItemMetadata, post weibo.Post, images []weibo.ImageAsset, singleVideo *weibo.VideoAsset, remoteSingleVid bool) bool {
-	localSingleVid := meta.DouyinVideo != nil && len(meta.NotePages) == 0
-	if !localSingleVid && len(meta.NotePages) == 0 && !hasValidLocalMedia(meta) {
-		return remoteSingleVid || len(images) > 0
-	}
-	if localSingleVid && !remoteSingleVid && len(images) > 1 {
-		localOID := metaVideoMediaID(meta)
-		for _, img := range images {
-			if img.Kind != weibo.MediaKindVideo {
-				continue
-			}
-			remoteID := weiboImageMediaID(img)
-			if localOID != "" {
-				if library.MediaIDsMatch("weibo", localOID, remoteID) {
-					return true
-				}
-				continue
-			}
-			if remoteID != "" {
-				continue
-			}
-			if meta.Duration > 0 && img.VideoStream != nil && img.VideoStream.DurationSec > 0 && !durationDiffExceeds(meta.Duration, img.VideoStream.DurationSec) {
-				return true
-			}
-		}
-		return false
-	}
-	if localSingleVid || remoteSingleVid || len(meta.NotePages) == 0 || len(images) <= len(meta.NotePages) {
-		return false
-	}
-	rIdx := 0
-	for i, lp := range meta.NotePages {
-		lID := library.NotePageMediaID(meta, i)
-		localIsVid := normalizeStoredNotePageKind(lp.Kind, lp.GIF) == "video"
-		matched := false
-		for rIdx < len(images) {
-			img := images[rIdx]
-			rIdx++
-			remoteIsVid := img.Kind == weibo.MediaKindVideo
-			if localIsVid != remoteIsVid {
-				continue
-			}
-			rID := weiboImageMediaID(img)
-			if lID != "" {
-				if library.MediaIDsMatch("weibo", lID, rID, img.URL) {
-					matched = true
-					break
-				}
-				continue
-			}
-			if rID != "" {
-				continue
-			}
-			if localIsVid && lp.Duration > 0 && img.VideoStream != nil && img.VideoStream.DurationSec > 0 && !durationDiffExceeds(lp.Duration, img.VideoStream.DurationSec) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			return false
-		}
-	}
-	return true
-}
-
-func matchWeiboPureDeletionService(meta library.ItemMetadata, images []weibo.ImageAsset, singleVideo *weibo.VideoAsset, remoteSingleVid bool) ([]int, bool) {
-	if len(meta.NotePages) == 0 {
-		return nil, false
-	}
-	if remoteSingleVid && singleVideo != nil && len(meta.NotePages) > 1 {
-		remoteOID := library.SanitizeMediaToken(singleVideo.ObjectID)
-		for i, lp := range meta.NotePages {
-			if normalizeStoredNotePageKind(lp.Kind, lp.GIF) != "video" {
-				continue
-			}
-			lID := library.NotePageMediaID(meta, i)
-			if lID != "" {
-				if library.MediaIDsMatch("weibo", lID, remoteOID) {
-					return []int{i}, true
-				}
-				continue
-			}
-			if remoteOID != "" {
-				continue
-			}
-			if lp.Duration > 0 && singleVideo.DurationSec > 0 && !durationDiffExceeds(lp.Duration, singleVideo.DurationSec) {
-				return []int{i}, true
-			}
-		}
-		return nil, false
-	}
-	if remoteSingleVid || len(images) == 0 || len(images) >= len(meta.NotePages) {
-		return nil, false
-	}
-	matched := make([]int, len(images))
-	lIdx := 0
-	for r, img := range images {
-		remoteIsVid := img.Kind == weibo.MediaKindVideo
-		rID := weiboImageMediaID(img)
-		found := false
-		for lIdx < len(meta.NotePages) {
-			cur := lIdx
-			lp := meta.NotePages[cur]
-			lIdx++
-			localIsVid := normalizeStoredNotePageKind(lp.Kind, lp.GIF) == "video"
-			if localIsVid != remoteIsVid {
-				continue
-			}
-			lID := library.NotePageMediaID(meta, cur)
-			if lID != "" {
-				if library.MediaIDsMatch("weibo", lID, rID, img.URL) {
-					matched[r] = cur
-					found = true
-					break
-				}
-				continue
-			}
-			if rID != "" {
-				continue
-			}
-			if localIsVid && lp.Duration > 0 && img.VideoStream != nil && img.VideoStream.DurationSec > 0 && !durationDiffExceeds(lp.Duration, img.VideoStream.DurationSec) {
-				matched[r] = cur
-				found = true
-				break
-			}
-		}
-		if !found {
-			return nil, false
-		}
-	}
-	return matched, true
-}
-
-func isSafeXSupersetEnrichment(meta library.ItemMetadata, localComparePages []library.NotePageRecord, localSingleVid bool, mediaItems []x.MediaItem, singleVideo *x.MediaItem, remoteSingleVid bool, hasRemoteArticle bool) bool {
-	if !localSingleVid && len(localComparePages) == 0 && (!hasValidLocalMedia(meta) || (meta.Article != nil && hasRemoteArticle)) {
-		return remoteSingleVid || len(mediaItems) > 0
-	}
-	if localSingleVid && !remoteSingleVid && len(mediaItems) > 1 {
-		localKey := metaVideoMediaID(meta)
-		for _, rm := range mediaItems {
-			if rm.Kind != x.MediaKindVideo || rm.GIF {
-				continue
-			}
-			remoteKey := library.SanitizeMediaToken(rm.MediaKey)
-			if localKey != "" {
-				if library.MediaIDsMatch("x", localKey, remoteKey, xMediaItemRemoteURLs(rm)...) {
-					return true
-				}
-				continue
-			}
-			if remoteKey != "" {
-				continue
-			}
-			if meta.Duration > 0 && rm.DurationSec > 0 && !durationDiffExceeds(meta.Duration, rm.DurationSec) {
-				return true
-			}
-		}
-		return false
-	}
-	if localSingleVid || remoteSingleVid || len(localComparePages) == 0 || len(mediaItems) <= len(localComparePages) {
-		return false
-	}
-	rIdx := 0
-	for i, lp := range localComparePages {
-		lID := library.SanitizeMediaToken(lp.MediaID)
-		if lID == "" && i < len(meta.AssetIDs) {
-			lID = library.SanitizeMediaToken(meta.AssetIDs[i])
-		}
-		localKind := normalizeStoredNotePageKind(lp.Kind, lp.GIF)
-		matched := false
-		for rIdx < len(mediaItems) {
-			rm := mediaItems[rIdx]
-			rIdx++
-			remoteKind := "image"
-			if rm.GIF || rm.Kind == x.MediaKindGIF {
-				remoteKind = "gif"
-			} else if rm.Kind == x.MediaKindVideo {
-				remoteKind = "video"
-			}
-			if localKind != remoteKind {
-				continue
-			}
-			rID := library.SanitizeMediaToken(rm.MediaKey)
-			if lID != "" {
-				if library.MediaIDsMatch("x", lID, rID, xMediaItemRemoteURLs(rm)...) {
-					matched = true
-					break
-				}
-				continue
-			}
-			if rID != "" {
-				continue
-			}
-			if localKind == "video" && lp.Duration > 0 && rm.DurationSec > 0 && !durationDiffExceeds(lp.Duration, rm.DurationSec) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			return false
-		}
-	}
-	return true
-}
-
-func matchXPureDeletionService(meta library.ItemMetadata, localComparePages []library.NotePageRecord, localSingleVid bool, mediaItems []x.MediaItem, singleVideo *x.MediaItem, remoteSingleVid bool) ([]int, bool) {
-	if localSingleVid || len(localComparePages) == 0 {
-		return nil, false
-	}
-	if remoteSingleVid && singleVideo != nil && len(localComparePages) > 1 {
-		remoteKey := library.SanitizeMediaToken(singleVideo.MediaKey)
-		remURLs := xMediaItemRemoteURLs(*singleVideo)
-		for i, lp := range localComparePages {
-			if normalizeStoredNotePageKind(lp.Kind, lp.GIF) != "video" {
-				continue
-			}
-			lID := library.SanitizeMediaToken(lp.MediaID)
-			if lID == "" && i < len(meta.AssetIDs) {
-				lID = library.SanitizeMediaToken(meta.AssetIDs[i])
-			}
-			if lID != "" {
-				if library.MediaIDsMatch("x", lID, remoteKey, remURLs...) {
-					return []int{i}, true
-				}
-				continue
-			}
-			if remoteKey != "" {
-				continue
-			}
-			if lp.Duration > 0 && singleVideo.DurationSec > 0 && !durationDiffExceeds(lp.Duration, singleVideo.DurationSec) {
-				return []int{i}, true
-			}
-		}
-		return nil, false
-	}
-	if remoteSingleVid || len(mediaItems) == 0 || len(mediaItems) >= len(localComparePages) {
-		return nil, false
-	}
-	matched := make([]int, len(mediaItems))
-	lIdx := 0
-	for r, rm := range mediaItems {
-		remoteKind := "image"
-		if rm.GIF || rm.Kind == x.MediaKindGIF {
-			remoteKind = "gif"
-		} else if rm.Kind == x.MediaKindVideo {
-			remoteKind = "video"
-		}
-		rID := library.SanitizeMediaToken(rm.MediaKey)
-		remURLs := xMediaItemRemoteURLs(rm)
-		found := false
-		for lIdx < len(localComparePages) {
-			cur := lIdx
-			lp := localComparePages[cur]
-			lIdx++
-			localKind := normalizeStoredNotePageKind(lp.Kind, lp.GIF)
-			if localKind != remoteKind {
-				continue
-			}
-			lID := library.SanitizeMediaToken(lp.MediaID)
-			if lID == "" && cur < len(meta.AssetIDs) {
-				lID = library.SanitizeMediaToken(meta.AssetIDs[cur])
-			}
-			if lID != "" {
-				if library.MediaIDsMatch("x", lID, rID, remURLs...) {
-					matched[r] = cur
-					found = true
-					break
-				}
-				continue
-			}
-			if rID != "" {
-				continue
-			}
-			if localKind == "video" && lp.Duration > 0 && rm.DurationSec > 0 && !durationDiffExceeds(lp.Duration, rm.DurationSec) {
-				matched[r] = cur
-				found = true
-				break
-			}
-		}
-		if !found {
-			return nil, false
-		}
-	}
-	return matched, true
+	plan := (&Backend{}).buildWeiboWorkPlanForEval(post, evalMeta.RawID)
+	plan.Desc = library.EffectiveBodyText(evalMeta)
+	plan.EditCount = evalMeta.EditCount
+	report := download.EvaluateWorkPlan(evalMeta, plan, download.WorkEvalOptions{
+		TrustManifestMedia: true,
+		DisableWeiboNoWM:   true,
+	})
+	return report.IsSuperset
 }
 
 func isSafeBilibiliDynamicSupersetEnrichmentService(meta library.ItemMetadata, localImgs []library.MediaFile, effImgs []bilibili.DynamicMedia, remoteBVIDs []string) bool {

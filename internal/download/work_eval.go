@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/settings"
@@ -80,6 +82,31 @@ type WorkEvalOptions struct {
 	// IgnoreCheckedCeilings disables Weibo anti-loop checked ceilings when true
 	// (e.g. explicit manual recheck). Default false respects active ceilings.
 	IgnoreCheckedCeilings bool
+
+	// TrustManifestMedia trusts manifest-recorded media paths without re-hashing
+	// files on disk (for zero-API metadata-only list inspection in service).
+	// Lightweight header probes (image dimensions, MP4 moov atoms, Weibo
+	// placeholder GIF checks) still run when local.ItemDir is non-empty.
+	TrustManifestMedia bool
+
+	// DisableWeiboNoWM suppresses Weibo watermark-free companion upgrade
+	// triggers (e.g. when WeiboRemoveWatermark is disabled or the item's NoWM
+	// state was already evaluated).
+	DisableWeiboNoWM bool
+
+	// RemoteTextTruncated marks plan.Desc as an abbreviated list-API snippet
+	// (e.g. Weibo IsLongText && !LongTextFetched) so text mismatches do not
+	// raise false text-edit conflicts.
+	RemoteTextTruncated bool
+
+	// RemoteIsLongText indicates a Weibo long-text post where truncated-prefix
+	// expansion remains exempt even when remote EditCount > 0 and local EditCount == 0.
+	RemoteIsLongText bool
+
+	// RemoteHasNewerEditRevision signals that the remote payload explicitly
+	// exposes a newer edit revision ID (e.g. X EditTweetIDs with a latest ID
+	// different from post.ID / local.RawID, including synthetic non-snowflake IDs).
+	RemoteHasNewerEditRevision bool
 
 	// Now is the evaluation clock for retry/ceiling checks. Defaults to
 	// time.Now().UTC() when zero.
@@ -246,9 +273,10 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 		extractPlanFocalText(plan, rawID),
 	)
 
+	trustManifest := opts.TrustManifestMedia
 	report := WorkDiffReport{
 		DerivedLocalMediaIDs: derivedChanged,
-		ProtectedLocal:       localHasProtectedContent(local),
+		ProtectedLocal:       evalLocalHasProtectedContent(local, trustManifest),
 		RemoteFingerprint:    fp,
 	}
 
@@ -266,20 +294,23 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 	}
 
 	if !report.ProtectedLocal {
+		if trustManifest && len(local.Missing) > 0 && !localNeedsRecoverableCompletion(local, plan) && len(plan.Pages) <= len(local.NotePages) {
+			if plan.Site == site.Weibo && weiboHasAnyLocalPlaceholderGIF(local) {
+				addSafeWork("weibo_placeholder")
+				report.Verdict = WorkVerdictSafeUpgrade
+				return report
+			}
+			report.Verdict = WorkVerdictNoOp
+			return report
+		}
 		addSafeWork("unprotected_local")
 		report.Verdict = WorkVerdictSafeUpgrade
 		return report
 	}
 
-	// Hard Invariant #2: never overwrite valid local media with empty remote media.
-	if localHasValidMedia(local) && !planHasAnyMediaURLs(plan) {
-		report.Verdict = WorkVerdictDegraded
-		report.DegradedHardMessage = "源站当前无可用媒体，已拒绝覆盖本地缓存"
-		return report
-	}
-
-	// Single-video hard degradations (X HLS-only and quality drop).
-	if plan.Site == site.X && len(plan.Pages) == 0 && isXPlanHLSOnly(plan) && mediaIsValidOrLocallyModified(local, "video.mp4") {
+	// Single-video X HLS-only degradation check runs before empty-media check
+	// because buildXWorkPlanFromPost sets HLSOnly=true with VideoURLs=nil.
+	if plan.Site == site.X && len(plan.Pages) == 0 && isXPlanHLSOnly(plan) && evalMediaIsValidOrLocallyModified(local, "video.mp4", trustManifest) {
 		detail := buildXSingleHLSOnlyDowngrade(local, plan)
 		dCopy := detail
 		report.Verdict = WorkVerdictDegraded
@@ -293,8 +324,17 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 		}}
 		return report
 	}
+
+	// Hard Invariant #2: never overwrite valid local media with empty remote media.
+	if evalLocalHasValidMedia(local, trustManifest) && !planHasAnyMediaForEval(plan, trustManifest) {
+		report.Verdict = WorkVerdictDegraded
+		report.DegradedHardMessage = "源站当前无可用媒体，已拒绝覆盖本地缓存"
+		return report
+	}
+
+	// Single-video quality drop check.
 	if len(plan.Pages) == 0 && len(local.NotePages) == 0 {
-		if detail, downgraded := evaluateSingleVideoDowngradeDerived(local, plan); downgraded {
+		if detail, downgraded := evaluateSingleVideoDowngradeDerived(local, plan, trustManifest); downgraded {
 			dCopy := detail
 			report.Verdict = WorkVerdictDegraded
 			report.Downgrades = []DowngradeDetail{detail}
@@ -312,8 +352,9 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 	// Unified single-pass evaluation over multi-page plan slots.
 	var hlsDowngrades []DowngradeDetail
 	var pageDowngrades []DowngradeDetail
+	douyinLivePhotoDegraded := false
 	if len(plan.Pages) > 0 {
-		if local.Status != "complete" || len(local.Missing) > 0 {
+		if localNeedsRecoverableCompletion(local, plan) {
 			addMultiPageSafeWork("incomplete_or_missing")
 		}
 		if len(plan.Pages) > len(local.NotePages) {
@@ -323,11 +364,11 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 			addMultiPageSafeWork("x_article_upgrade")
 		}
 		if plan.Site == site.Douyin && plan.Music != nil && len(plan.Music.PlayURLs) > 0 &&
-			(local.Music == nil || strings.TrimSpace(local.Music.File) == "" || !mediaIsValid(local, local.Music.File)) {
+			(local.Music == nil || strings.TrimSpace(local.Music.File) == "" || !evalMediaIsValid(local, local.Music.File, trustManifest)) {
 			addMultiPageSafeWork("douyin_missing_music")
 		}
-		if opts.DownloadSettings.SaveCover && len(plan.CoverURLs) > 0 {
-			if trigger := evaluateCoverSafeWork(local, plan, respectChecked, now); trigger != "" {
+		if plan.Site == site.Douyin && opts.DownloadSettings.SaveCover && len(plan.CoverURLs) > 0 {
+			if trigger := evaluateCoverSafeWork(local, plan, opts, respectChecked, trustManifest, now); trigger != "" {
 				addMultiPageSafeWork(trigger)
 			}
 		}
@@ -338,7 +379,7 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 			if pageIdx <= 0 {
 				pageIdx = i + 1
 			}
-			lp, matchedIdx, matched := findReusableLocalPageWithIndexDerived(local, plan, p, pageIdx, false)
+			lp, matchedIdx, matched := findReusableLocalPageWithIndexDerived(local, plan, p, pageIdx, false, trustManifest)
 			sd := SlotDiff{
 				SlotIndex:       pageIdx,
 				MatchedLocalIdx: matchedIdx,
@@ -353,8 +394,8 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 				continue
 			}
 
-			hasLocalVid := lp.Video != "" && mediaIsValidOrLocallyModified(local, lp.Video)
-			hasLocalMotion := lp.Motion != "" && mediaIsValidOrLocallyModified(local, lp.Motion)
+			hasLocalVid := lp.Video != "" && evalMediaIsValidOrLocallyModified(local, lp.Video, trustManifest)
+			hasLocalMotion := lp.Motion != "" && evalMediaIsValidOrLocallyModified(local, lp.Motion, trustManifest)
 			isGIF := lp.GIF || strings.EqualFold(p.Kind, "gif") || strings.EqualFold(p.Kind, "animated_gif")
 			isMotion := hasLocalMotion && !hasLocalVid
 
@@ -368,9 +409,26 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 				continue
 			}
 
-			if (hasLocalVid || hasLocalMotion) && lp.VideoInfo != nil && !durationChangedSubstantively(lp.Duration, p.DurationSec) {
+			if plan.Site == site.Douyin && hasLocalMotion && normalizeComparablePageKind(site.Douyin, p.Kind, false) == "image" {
+				lID := ""
+				if matchedIdx >= 0 {
+					lID = library.NotePageMediaID(local, matchedIdx)
+				} else {
+					lID = library.SanitizeMediaToken(lp.MediaID)
+				}
+				pID := library.SanitizeMediaToken(p.MediaID)
+				if lID == "" || !library.MediaIDsConflict(string(site.Douyin), lID, pID, planPageRemoteURLs(p)...) {
+					douyinLivePhotoDegraded = true
+					sd.Action = SlotActionDegraded
+					report.Slots = append(report.Slots, sd)
+					continue
+				}
+			}
+
+			if (hasLocalVid || hasLocalMotion) && lp.VideoInfo != nil && !durationChangedSubstantively(lp.Duration, p.DurationSec) &&
+				!(trustManifest && plan.Site == site.Douyin && len(p.OriginalURLs) > 0) {
 				if detail, downgraded := evaluateVideoPageDowngrade(local, lp, plan.Site, p, pageIdx, isMotion, isGIF); downgraded {
-					detail.ReusedUntouched = pageVideoSlotReusedUntouchedOnSafeUpgrade(local, lp, plan.Site, p, now)
+					detail.ReusedUntouched = pageVideoSlotReusedUntouchedOnSafeUpgrade(local, lp, plan.Site, p, trustManifest, now)
 					dCopy := detail
 					pageDowngrades = append(pageDowngrades, detail)
 					sd.Action = SlotActionDegraded
@@ -378,7 +436,7 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 				}
 			}
 
-			if trigger := evaluateMatchedPageSafeWork(local, lp, plan.Site, p, respectChecked, now); trigger != "" {
+			if trigger := evaluateMatchedPageSafeWork(local, lp, plan.Site, p, pageIdx, opts, respectChecked, trustManifest, now); trigger != "" {
 				addMultiPageSafeWork(trigger)
 				if sd.Action != SlotActionDegraded {
 					sd.Action = SlotActionUpgrade
@@ -397,10 +455,10 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 
 	// Structural relation & V1-vs-V2 conflict evaluation.
 	planIsSingleVideo := len(plan.Pages) == 0 && (len(plan.VideoURLs) > 0 || len(plan.OriginalURLs) > 0)
-	localIsSingleVideo := len(local.NotePages) == 0 && ((local.DouyinVideo != nil && local.DouyinVideo.File != "") || local.Kind == "video")
+	localIsSingleVideo := len(local.NotePages) == 0 && ((local.DouyinVideo != nil && local.DouyinVideo.File != "") || local.Kind == "video" || (plan.Site == site.X && hasMissingItemName(local.Missing, "video.mp4")))
 	isXArticleUpgrade := isSafeXArticleUpgrade(local, plan)
 	isXThreadAppend := isSafeXThreadAppendDerived(local, plan)
-	isSupersetEnrichment := isSafeSupersetMediaEnrichmentDerived(local, plan)
+	isSupersetEnrichment := isSafeSupersetMediaEnrichmentDerived(local, plan, trustManifest)
 	pureDelMatches, isPureMediaDeletion := matchWorkPlanPureDeletionDerived(local, plan)
 
 	report.IsXArticleUpgrade = isXArticleUpgrade
@@ -418,11 +476,11 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 	if local.Kind != "" && plan.Kind != "" && local.Kind != plan.Kind {
 		reasonKind = ConflictReasonMedia
 		diffDesc = fmt.Sprintf("作品类型变更（%s -> %s）", local.Kind, plan.Kind)
-	} else if !isXArticleUpgrade && localIsSingleVideo != planIsSingleVideo && (localHasValidMedia(local) || planHasAnyMediaURLs(plan)) && !isXThreadAppend && !isSupersetEnrichment && !isPureMediaDeletion {
+	} else if !isXArticleUpgrade && localIsSingleVideo != planIsSingleVideo && (evalLocalHasValidMedia(local, trustManifest) || planHasAnyMediaForEval(plan, trustManifest)) && !isXThreadAppend && !isSupersetEnrichment && !isPureMediaDeletion {
 		reasonKind = ConflictReasonMedia
 		diffDesc = "媒体形态变更（视频与图文互换）"
 	} else if planIsSingleVideo {
-		if !isPureMediaDeletion {
+		if !isPureMediaDeletion && !isSupersetEnrichment {
 			lMediaID := library.SingleVideoMediaID(local)
 			pMediaID := library.SanitizeMediaToken(plan.MediaID)
 			if pMediaID == "" && len(planAssets) > 0 {
@@ -435,12 +493,15 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 			} else if durationChangedSubstantively(local.Duration, plan.DurationSec) {
 				reasonKind = ConflictReasonMedia
 				diffDesc = fmt.Sprintf("视频时长变更（%ds -> %ds）", local.Duration, plan.DurationSec)
-			} else if lMediaID == "" && library.IsMediaIDProtectedSite(string(plan.Site)) && mediaIsValidOrLocallyModified(local, "video.mp4") {
+			} else if lMediaID == "" && library.IsMediaIDProtectedSite(string(plan.Site)) && evalMediaIsValidOrLocallyModified(local, "video.mp4", trustManifest) {
 				// Missing local media ID guard (#295): never silently replace an existing
 				// valid video whose identity cannot be verified; treat upgrade, dimension
 				// mismatch, or new edit revision as a conflict so local V1 stays protected.
-				if localSingleVideoWouldBeReplacedByPlanAt(local, plan, respectChecked, now) ||
-					localSingleVideoDimsDifferFromPlan(local, plan) ||
+				coverUpgradesUnverified := opts.DownloadSettings.SaveCover && len(plan.CoverURLs) > 0 &&
+					evaluateCoverSafeWork(local, plan, opts, respectChecked, trustManifest, now) == "cover_upgrade"
+				if localSingleVideoWouldBeReplacedByPlanAt(local, plan, respectChecked, trustManifest, now) ||
+					coverUpgradesUnverified ||
+					localSingleVideoDimsDifferFromPlan(local, plan, trustManifest) ||
 					(plan.EditCount > 0 && local.EditCount == 0) {
 					reasonKind = ConflictReasonMedia
 					diffDesc = "旧清单缺少媒体标识，无法确认视频是否同源，已保护本地原文件"
@@ -483,8 +544,10 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 				}
 				lKind := normalizeComparablePageKind(plan.Site, lp.Kind, lp.GIF)
 				pKind := normalizeComparablePageKind(plan.Site, pp.Kind, strings.EqualFold(pp.Kind, "gif") || strings.EqualFold(pp.Kind, "animated_gif"))
-				// Upgrading a still image to a LivePhoto motion pair on the same MediaID is safe enrichment.
-				if lKind != pKind && !(lKind == "image" && pKind == "motion" && (lID == "" || pID == "" || library.MediaIDsMatch(string(plan.Site), lID, pID, remURLs...))) && lKind != "unknown" {
+				// Upgrading a still image to a LivePhoto motion pair on the same MediaID is safe enrichment;
+				// Douyin LivePhoto losing its motion clip is a remote degradation (handled above), not a conflict.
+				isLivePhotoTransition := (lKind == "image" && pKind == "motion") || (plan.Site == site.Douyin && lKind == "motion" && pKind == "image")
+				if lKind != pKind && !(isLivePhotoTransition && (lID == "" || pID == "" || library.MediaIDsMatch(string(plan.Site), lID, pID, remURLs...))) && lKind != "unknown" && pKind != "unknown" {
 					reasonKind = ConflictReasonMedia
 					diffDesc = fmt.Sprintf("第 %d 项媒体类型变更", i+1)
 					conflictSlotPos = i
@@ -496,11 +559,15 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 					conflictSlotPos = i
 					break
 				}
-				if lID == "" && library.IsMediaIDProtectedSite(string(plan.Site)) && localPageHasValidNonPlaceholderMedia(local, lp, plan.Site, pp) {
+				if lID == "" && library.IsMediaIDProtectedSite(string(plan.Site)) && localPageHasValidNonPlaceholderMedia(local, lp, plan.Site, pp, trustManifest) {
 					// Missing local media ID guard (#295): never silently replace an existing
 					// valid local media slot whose identity cannot be verified.
-					if evaluateNotePageSlotUpgrade(local, lp, plan.Site, pp, true, false, respectChecked, now) != "" ||
-						localPageDimsDifferFromPlan(local, lp, plan.Site, pp) ||
+					pageIdx := pp.Index
+					if pageIdx <= 0 {
+						pageIdx = i + 1
+					}
+					if evaluateNotePageSlotUpgrade(local, lp, plan.Site, pp, pageIdx, true, false, opts.DownloadSettings.SaveCover, respectChecked, trustManifest, now) != "" ||
+						localPageDimsDifferFromPlan(local, lp, plan.Site, pp, trustManifest) ||
 						(plan.EditCount > 0 && local.EditCount == 0) {
 						reasonKind = ConflictReasonMedia
 						diffDesc = fmt.Sprintf("第 %d 项旧缓存缺少媒体标识，无法确认是否同源，已保护本地原文件", i+1)
@@ -508,6 +575,11 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 						break
 					}
 				}
+			}
+			if reasonKind == "" && plan.Site == site.Douyin && opts.DownloadSettings.SaveCover && len(plan.CoverURLs) > 0 &&
+				library.ItemHasMissingMediaIDs(local) && evaluateCoverSafeWork(local, plan, opts, respectChecked, trustManifest, now) == "cover_upgrade" {
+				reasonKind = ConflictReasonMedia
+				diffDesc = "旧清单缺少媒体标识，无法确认是否同源，已保护本地原文件"
 			}
 		}
 	}
@@ -536,20 +608,42 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 
 	// Substantive text edit check (respecting Weibo LongText expansion, X Article upgrade & monotonic truncation guard).
 	// Basic site.DownloadPlan callers leave Desc empty and only supply a display Title; compare body text
-	// only when plan.Desc is present or remote edit metadata advanced.
+	// only when plan.Desc is present, remote edit metadata advanced, or caller requested full manifest evaluation.
 	longTextExpansion := false
 	if reasonKind == "" && !isXArticleUpgrade {
-		editAdvanced := (plan.EditCount > 0 && plan.EditCount > local.EditCount) ||
-			(plan.EditTs > 0 && local.EditTs > 0 && plan.EditTs > local.EditTs)
-		if strings.TrimSpace(plan.Desc) != "" || editAdvanced {
-			localTxt := normalizeCompareText(extractLocalRootText(local))
-			remoteTxt := normalizeCompareText(extractPlanFocalText(plan, rawID))
-			if localTxt != "" && remoteTxt != "" && localTxt != remoteTxt {
-				isLongTextExpansion := !editAdvanced && (looksLikeTruncatedPrefix(localTxt, remoteTxt) || looksLikeTruncatedPrefix(remoteTxt, localTxt))
-				if !isLongTextExpansion {
+		localRootRaw := extractLocalRootText(local)
+		localTxt := normalizeCompareText(localRootRaw)
+		remoteTxt := normalizeCompareText(extractPlanFocalText(plan, rawID))
+		editCountIncreased := plan.EditCount > 0 && plan.EditCount > local.EditCount
+		editAdvanced := editCountIncreased || (plan.EditTs > 0 && local.EditTs > 0 && plan.EditTs > local.EditTs)
+		if plan.Site == site.Weibo && local.EditCount > 0 && plan.EditCount > local.EditCount &&
+			!(!opts.RemoteTextTruncated && localTxt == remoteTxt && (isSupersetEnrichment || isPureMediaDeletion)) {
+			reasonKind = ConflictReasonText
+			diffDesc = fmt.Sprintf("源站微博已重新编辑（第 %d 次编辑）", plan.EditCount)
+		} else if plan.Site == site.X &&
+			((local.EditCount == 0 && plan.EditCount > 0 && (plan.EditTs > 0 || opts.RemoteHasNewerEditRevision)) || (local.EditCount > 0 && plan.EditCount > local.EditCount)) {
+			if localTxt != remoteTxt {
+				reasonKind = ConflictReasonText
+				diffDesc = fmt.Sprintf("源站帖子已产生新编辑版本（共 %d 次编辑）", plan.EditCount)
+			} else {
+				reasonKind = ConflictReasonMedia
+				diffDesc = fmt.Sprintf("源站帖子已产生新编辑版本（共 %d 次编辑）", plan.EditCount)
+			}
+		} else if opts.RemoteTextTruncated {
+			if plan.Site == site.Weibo && weiboLocalTextHasTruncationMarker(localRootRaw) {
+				longTextExpansion = true
+			}
+		} else if strings.TrimSpace(plan.Desc) != "" || editAdvanced || trustManifest {
+			allowPrefixExpansion := !editAdvanced || (plan.Site == site.Weibo && opts.RemoteIsLongText)
+			bothOrTrust := (localTxt != "" && remoteTxt != "") || (trustManifest && (localTxt != "" || remoteTxt != ""))
+			if bothOrTrust && localTxt != remoteTxt {
+				isPrefixExpand := allowPrefixExpansion && (looksLikeTruncatedPrefix(localTxt, remoteTxt) ||
+					(plan.Site == site.Weibo && weiboTextExpandsTruncatedLocal(localRootRaw, extractPlanFocalText(plan, rawID))))
+				isRemotePrefix := allowPrefixExpansion && looksLikeTruncatedPrefix(remoteTxt, localTxt)
+				if !isPrefixExpand && !isRemotePrefix {
 					reasonKind = ConflictReasonText
 					diffDesc = "正文内容已编辑"
-				} else if !editAdvanced && looksLikeTruncatedPrefix(localTxt, remoteTxt) {
+				} else if isPrefixExpand {
 					longTextExpansion = true
 				}
 			} else if editAdvanced && localTxt != remoteTxt {
@@ -567,6 +661,11 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 
 	// Resolve multi-page downgrades with exact safeMultiPageReuse semantics:
 	// blocking downgrades always take precedence over Conflict (Invariant #2).
+	if douyinLivePhotoDegraded && reasonKind == "" {
+		report.Verdict = WorkVerdictDegraded
+		report.DegradedHardMessage = "源站实况图已退化为静态图，已拒绝覆盖本地缓存"
+		return report
+	}
 	if len(pageDowngrades) > 0 {
 		report.Downgrades = pageDowngrades
 		safeMultiPageReuse := mode == "" && !opts.ForceOverwrite && reasonKind == "" &&
@@ -597,19 +696,35 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 			lp := local.NotePages[pureDelMatches[0]]
 			if lp.VideoInfo != nil {
 				promoted := promoteSingleVideoPlanToSinglePage(plan)
-				if trig := evaluateNotePageSlotUpgrade(local, lp, plan.Site, promoted.Pages[0], false, true, respectChecked, now); trig != "" {
+				pageIdx := lp.Index
+				if pageIdx <= 0 {
+					pageIdx = pureDelMatches[0] + 1
+				}
+				if lp.Video != "" && evalMediaIsValidOrLocallyModified(local, lp.Video, trustManifest) &&
+					!durationChangedSubstantively(lp.Duration, promoted.Pages[0].DurationSec) {
+					if detail, downgraded := evaluateVideoPageDowngrade(local, lp, plan.Site, promoted.Pages[0], pageIdx, false, false); downgraded {
+						dCopy := detail
+						report.Verdict = WorkVerdictDegraded
+						report.Downgrades = []DowngradeDetail{detail}
+						sd.Action = SlotActionDegraded
+						sd.Downgrade = &dCopy
+						report.Slots = []SlotDiff{sd}
+						return report
+					}
+				}
+				if trig := evaluateNotePageSlotUpgrade(local, lp, plan.Site, promoted.Pages[0], pageIdx, false, true, opts.DownloadSettings.SaveCover, respectChecked, trustManifest, now); trig != "" {
 					sd.Action = SlotActionUpgrade
 					sd.UpgradeTrigger = trig
 					addSafeWork(trig)
 				}
 			}
 		} else {
-			if !mediaIsValid(local, "video.mp4") || local.DouyinVideo == nil {
+			if !evalMediaIsValid(local, "video.mp4", trustManifest) || local.DouyinVideo == nil {
 				sd.Action = SlotActionUpgrade
 				sd.UpgradeTrigger = "missing_video"
 				addSafeWork("missing_video")
-			} else if planUpgradesSingleVideoOptsAt(local, plan, respectChecked, now) ||
-				(plan.Site == site.X && xSingleVideoNeedsUpgrade(local, plan)) {
+			} else if planUpgradesSingleVideoEval(local, plan, respectChecked, trustManifest, now) ||
+				(plan.Site == site.X && xSingleVideoNeedsUpgradeEval(local, plan, trustManifest)) {
 				sd.Action = SlotActionUpgrade
 				sd.UpgradeTrigger = "video_quality"
 				addSafeWork("video_quality")
@@ -640,11 +755,16 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 	}
 
 	// Non-conflict item-level safe work checks.
-	if local.Status != "complete" || len(local.Missing) > 0 {
+	if localNeedsRecoverableCompletion(local, plan) {
 		addSafeWork("incomplete_or_missing")
 	}
 	if isXArticleUpgrade {
 		addSafeWork("x_article_upgrade")
+	}
+	if plan.Site == site.X && local.Article != nil && plan.Article != nil {
+		if trig := evaluateXArticleSafeWork(local, plan); trig != "" {
+			addSafeWork(trig)
+		}
 	}
 	if isSupersetEnrichment {
 		addSafeWork("superset_enrichment")
@@ -658,10 +778,34 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 	if plan.Site == site.Weibo && plan.EditCount > 0 && len(local.EditHistory) == 0 && local.CacheStandardVersion < library.WeiboCacheStandardVersion {
 		addSafeWork("weibo_edit_history")
 	}
-	if len(plan.Pages) == 0 && opts.DownloadSettings.SaveCover && len(plan.CoverURLs) > 0 {
-		if trigger := evaluateCoverSafeWork(local, plan, respectChecked, now); trigger != "" {
+	if plan.Site == site.Weibo && weiboHasAnyLocalPlaceholderGIF(local) {
+		addSafeWork("weibo_placeholder")
+	}
+	if len(plan.Pages) == 0 && !(plan.Site == site.X && plan.Article != nil) && opts.DownloadSettings.SaveCover && len(plan.CoverURLs) > 0 {
+		if trigger := evaluateCoverSafeWork(local, plan, opts, respectChecked, trustManifest, now); trigger != "" {
 			addSafeWork(trigger)
 		}
+	}
+
+	// Populate Tier 0 metadata-only backfill triggers before verdict selection
+	// so SafePureDeletion callers without safe media work can also run Tier 0.
+	if report.DerivedLocalMediaIDs {
+		report.Tier0Reasons = append(report.Tier0Reasons, "derived_media_ids")
+	}
+	if !report.IsPureDeletion && (local.NeedsMediaIDBackfill || library.ItemHasMissingMediaIDs(local)) && len(planAssets) > 0 {
+		report.Tier0Reasons = append(report.Tier0Reasons, "missing_media_ids")
+	}
+	if len(local.Links) == 0 && len(plan.Links) > 0 {
+		report.Tier0Reasons = append(report.Tier0Reasons, "links")
+	}
+	if local.Origin != nil && len(local.Origin.Links) == 0 && len(plan.OriginLinks) > 0 {
+		report.Tier0Reasons = append(report.Tier0Reasons, "origin_links")
+	}
+	if plan.EditCount > 0 && local.EditCount == 0 {
+		report.Tier0Reasons = append(report.Tier0Reasons, "edit_count")
+	}
+	if targetStd := library.SiteCacheStandardVersion(string(plan.Site), firstNonEmptyStr(local.Kind, plan.Kind)); targetStd > 0 && local.CacheStandardVersion < targetStd {
+		report.Tier0Reasons = append(report.Tier0Reasons, "cache_standard_version")
 	}
 
 	// Authoritative non-conflict, non-degraded verdict selection.
@@ -676,26 +820,6 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 	if report.HasSafeWork() {
 		report.Verdict = WorkVerdictSafeUpgrade
 		return report
-	}
-
-	// Tier 0 metadata-only backfill triggers.
-	if report.DerivedLocalMediaIDs {
-		report.Tier0Reasons = append(report.Tier0Reasons, "derived_media_ids")
-	}
-	if (local.NeedsMediaIDBackfill || library.ItemHasMissingMediaIDs(local)) && len(planAssets) > 0 {
-		report.Tier0Reasons = append(report.Tier0Reasons, "missing_media_ids")
-	}
-	if len(local.Links) == 0 && len(plan.Links) > 0 {
-		report.Tier0Reasons = append(report.Tier0Reasons, "links")
-	}
-	if local.Origin != nil && len(local.Origin.Links) == 0 && len(plan.OriginLinks) > 0 {
-		report.Tier0Reasons = append(report.Tier0Reasons, "origin_links")
-	}
-	if plan.EditCount > 0 && local.EditCount == 0 {
-		report.Tier0Reasons = append(report.Tier0Reasons, "edit_count")
-	}
-	if targetStd := library.SiteCacheStandardVersion(string(plan.Site), firstNonEmptyStr(local.Kind, plan.Kind)); targetStd > 0 && local.CacheStandardVersion < targetStd {
-		report.Tier0Reasons = append(report.Tier0Reasons, "cache_standard_version")
 	}
 	if len(report.Tier0Reasons) > 0 {
 		report.Verdict = WorkVerdictTier0MetaOnly
@@ -763,18 +887,446 @@ func classifyWorkPlanVsLocalWithMode(
 
 // --- Unified Per-Slot Upgrade / Cover / Downgrade Evaluation ---
 
-func evaluateCoverSafeWork(local library.ItemMetadata, plan WorkDownloadPlan, respectChecked bool, now time.Time) string {
+func evalMediaIsValid(local library.ItemMetadata, rel string, trustManifest bool) bool {
+	if !trustManifest {
+		return mediaIsValid(local, rel)
+	}
+	clean := strings.TrimSpace(rel)
+	if clean == "" {
+		return false
+	}
+	for _, mf := range local.Media {
+		if mf.Path == clean || strings.EqualFold(filepath.ToSlash(mf.Path), filepath.ToSlash(clean)) {
+			return true
+		}
+	}
+	if local.DouyinVideo != nil && strings.TrimSpace(local.DouyinVideo.File) != "" {
+		if local.DouyinVideo.File == clean || clean == "video.mp4" {
+			return true
+		}
+	}
+	if local.Music != nil && strings.TrimSpace(local.Music.File) != "" && local.Music.File == clean {
+		return true
+	}
+	for _, np := range local.NotePages {
+		if np.Image == clean || np.Video == clean || np.Motion == clean || np.Cover == clean {
+			return true
+		}
+	}
+	return false
+}
+
+func evalMediaIsValidOrLocallyModified(local library.ItemMetadata, rel string, trustManifest bool) bool {
+	if !trustManifest {
+		return mediaIsValidOrLocallyModified(local, rel)
+	}
+	return evalMediaIsValid(local, rel, true)
+}
+
+func evalLocalHasValidMedia(local library.ItemMetadata, trustManifest bool) bool {
+	if !trustManifest {
+		return localHasValidMedia(local)
+	}
+	mediaByPath := make(map[string]library.MediaFile, len(local.Media))
+	for _, mf := range local.Media {
+		if mf.Path != "" {
+			mediaByPath[mf.Path] = mf
+		}
+		switch mf.Role {
+		case "video", "image", "motion", "audio":
+			if strings.TrimSpace(mf.Path) == "" {
+				continue
+			}
+			if mf.Role == "image" && local.ItemDir != "" && isLocalWeiboPlaceholderMedia(local, mf.Path, mf.Source, mf.Width, mf.Height, mf.GIF) {
+				continue
+			}
+			return true
+		}
+	}
+	for _, p := range local.Parts {
+		if strings.TrimSpace(p.File) != "" {
+			return true
+		}
+	}
+	if local.DouyinVideo != nil && strings.TrimSpace(local.DouyinVideo.File) != "" {
+		return true
+	}
+	for _, np := range local.NotePages {
+		if strings.TrimSpace(np.Image) != "" {
+			mf := mediaByPath[np.Image]
+			if local.ItemDir == "" || !isLocalWeiboPlaceholderMedia(local, np.Image, mf.Source, firstPositiveInt(mf.Width, np.Width), firstPositiveInt(mf.Height, np.Height), np.GIF || mf.GIF) {
+				return true
+			}
+		}
+		if strings.TrimSpace(np.Video) != "" || strings.TrimSpace(np.Motion) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func evalLocalHasProtectedContent(local library.ItemMetadata, trustManifest bool) bool {
+	if !trustManifest {
+		return localHasProtectedContent(local)
+	}
+	return local.Status == "complete" || evalLocalHasValidMedia(local, true)
+}
+
+func planHasAnyMediaForEval(plan WorkDownloadPlan, trustManifest bool) bool {
+	if planHasAnyMediaURLs(plan) {
+		return true
+	}
+	if trustManifest && len(plan.Pages) > 0 {
+		for _, p := range plan.Pages {
+			if strings.TrimSpace(p.UnavailableReason) == "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasMissingItemName(missing []library.MissingRecord, item string) bool {
+	for _, m := range missing {
+		if m.Item == item {
+			return true
+		}
+	}
+	return false
+}
+
+func weiboSlotUnavailableInMissingEval(missing []library.MissingRecord, slotItem string) bool {
+	want := strings.ToLower(strings.TrimSpace(slotItem))
+	if want == "" || len(missing) == 0 {
+		return false
+	}
+	for _, m := range missing {
+		if strings.ToLower(strings.TrimSpace(m.Item)) == want &&
+			strings.Contains(m.Reason, WeiboImageUnavailableReason) {
+			return true
+		}
+	}
+	return false
+}
+
+func weiboMediaSlotMissingKeyEval(role, relPath string) string {
+	clean := strings.ToLower(strings.TrimSpace(filepath.ToSlash(relPath)))
+	if role == "cover" {
+		if strings.HasPrefix(clean, "images/") {
+			if idx := parseLeadingPositiveIntEval(strings.TrimPrefix(clean, "images/")); idx > 0 {
+				return fmt.Sprintf("page_%02d.cover", idx)
+			}
+		}
+		return "cover"
+	}
+	if role == "image" && strings.HasPrefix(clean, "images/") {
+		if idx := parseLeadingPositiveIntEval(strings.TrimPrefix(clean, "images/")); idx > 0 {
+			return fmt.Sprintf("page_%02d", idx)
+		}
+	}
+	return ""
+}
+
+func parseLeadingPositiveIntEval(s string) int {
+	digits := 0
+	for digits < len(s) && s[digits] >= '0' && s[digits] <= '9' {
+		digits++
+		if digits > 6 {
+			return 0
+		}
+	}
+	if digits == 0 {
+		return 0
+	}
+	n, err := strconv.Atoi(s[:digits])
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
+}
+
+func parsePageMissingIndexEval(itemLower string) int {
+	if !strings.HasPrefix(itemLower, "page_") {
+		return 0
+	}
+	rest := strings.TrimPrefix(itemLower, "page_")
+	if dot := strings.IndexByte(rest, '.'); dot >= 0 {
+		rest = rest[:dot]
+	}
+	n, err := strconv.Atoi(rest)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
+}
+
+func localNeedsRecoverableCompletion(local library.ItemMetadata, plan WorkDownloadPlan) bool {
+	if !library.NeedsCompletion(local) {
+		return false
+	}
+	if len(local.Missing) == 0 {
+		return true
+	}
+	switch plan.Site {
+	case site.Douyin:
+		for _, m := range local.Missing {
+			itemLower := strings.ToLower(strings.TrimSpace(m.Item))
+			isMusic := itemLower == "music" || strings.HasPrefix(itemLower, "music.") ||
+				strings.Contains(m.Reason, "配乐") || strings.Contains(m.Reason, "版权")
+			if isMusic {
+				if plan.Music == nil || len(plan.Music.PlayURLs) == 0 {
+					continue
+				}
+				return true
+			}
+			isUnknown := (strings.HasPrefix(itemLower, "page_") && strings.HasSuffix(itemLower, ".unknown")) ||
+				strings.Contains(m.Reason, "未知") || strings.Contains(m.Reason, "暂不支持")
+			if isUnknown {
+				stillUnknown := true
+				if idx := parsePageMissingIndexEval(itemLower); idx >= 1 && idx <= len(plan.Pages) {
+					stillUnknown = strings.TrimSpace(plan.Pages[idx-1].UnknownKind) != ""
+				} else {
+					for _, pg := range plan.Pages {
+						if strings.TrimSpace(pg.UnknownKind) == "" {
+							stillUnknown = false
+							break
+						}
+					}
+				}
+				if stillUnknown {
+					continue
+				}
+				return true
+			}
+			return true
+		}
+		return false
+	case site.Weibo:
+		for _, m := range local.Missing {
+			if !strings.Contains(m.Reason, WeiboImageUnavailableReason) {
+				return true
+			}
+		}
+		return false
+	case site.X:
+		hasRemoteHLS := plan.HLSOnly
+		hasRemoteUnavailable := false
+		hasRecoverableVideo := len(plan.Pages) == 0 && !plan.HLSOnly && len(plan.VideoURLs) > 0
+		for _, pg := range plan.Pages {
+			if strings.TrimSpace(pg.UnavailableReason) != "" {
+				hasRemoteUnavailable = true
+			}
+			if pg.HLSOnly {
+				hasRemoteHLS = true
+			}
+			k := strings.ToLower(strings.TrimSpace(pg.Kind))
+			if (k == "video" || k == "gif" || k == "animated_gif") && !pg.HLSOnly &&
+				strings.TrimSpace(pg.UnavailableReason) == "" && len(pg.VideoURLs) > 0 {
+				hasRecoverableVideo = true
+			}
+		}
+		for _, m := range local.Missing {
+			if strings.Contains(m.Reason, XHLSOnlyMissingReason) {
+				if !hasRemoteHLS && hasRecoverableVideo {
+					return true
+				}
+				continue
+			}
+			if hasRemoteUnavailable && strings.Contains(m.Reason, "该媒体") {
+				continue
+			}
+			return true
+		}
+		return false
+	default:
+		return true
+	}
+}
+
+func weiboHasAnyLocalPlaceholderGIF(local library.ItemMetadata) bool {
+	if strings.TrimSpace(local.ItemDir) == "" {
+		return false
+	}
+	mediaByPath := make(map[string]library.MediaFile, len(local.Media))
+	for _, mf := range local.Media {
+		if mf.Path != "" {
+			mediaByPath[mf.Path] = mf
+		}
+		if (mf.Role == "image" || mf.Role == "cover") && strings.HasSuffix(strings.ToLower(strings.TrimSpace(mf.Path)), ".gif") {
+			if slotKey := weiboMediaSlotMissingKeyEval(mf.Role, mf.Path); slotKey != "" && weiboSlotUnavailableInMissingEval(local.Missing, slotKey) {
+				continue
+			}
+			if IsWeiboLocalPlaceholderImage(local.ItemDir, mf.Path, mf.Source, mf.Width, mf.Height, mf.GIF) {
+				return true
+			}
+		}
+	}
+	for i, pg := range local.NotePages {
+		idx := pg.Index
+		if idx <= 0 {
+			idx = i + 1
+		}
+		if strings.HasSuffix(strings.ToLower(strings.TrimSpace(pg.Image)), ".gif") &&
+			!weiboSlotUnavailableInMissingEval(local.Missing, fmt.Sprintf("page_%02d", idx)) {
+			mf := mediaByPath[pg.Image]
+			if IsWeiboLocalPlaceholderImage(local.ItemDir, pg.Image, mf.Source, firstPositiveInt(mf.Width, pg.Width), firstPositiveInt(mf.Height, pg.Height), pg.GIF || mf.GIF) {
+				return true
+			}
+		}
+		if strings.HasSuffix(strings.ToLower(strings.TrimSpace(pg.Cover)), ".gif") &&
+			!weiboSlotUnavailableInMissingEval(local.Missing, fmt.Sprintf("page_%02d.cover", idx)) {
+			mf := mediaByPath[pg.Cover]
+			if IsWeiboLocalPlaceholderImage(local.ItemDir, pg.Cover, mf.Source, mf.Width, mf.Height, false) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func weiboCoverSlotShouldAttemptUpgrade(
+	local library.ItemMetadata,
+	covMF library.MediaFile,
+	covRel string,
+	coverURLs []string,
+	videoW, videoH int,
+) bool {
+	if len(coverURLs) == 0 || local.CacheStandardVersion >= library.WeiboCacheStandardVersion {
+		return false
+	}
+	if weiboSamePrimaryImageURL(covMF.Source, coverURLs) {
+		return false
+	}
+	localFull, _ := library.ResolveItemPathRead(local.ItemDir, covRel)
+	return ShouldUpgradeLocalImageSlot(
+		localFull, covRel, covMF.Source, covMF.Width, covMF.Height, coverURLs, 0, 0,
+		ImageSlotUpgradeOptions{
+			LocalCacheStandardVersion:  local.CacheStandardVersion,
+			TargetCacheStandardVersion: library.WeiboCacheStandardVersion,
+			UpgradeCandidate:           weiboCoverUpgradeCandidateForLocal(local.ItemDir, videoW, videoH),
+		},
+	)
+}
+
+func weiboLocalTextHasTruncationMarker(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	for _, suf := range []string{
+		"...展开", "…展开",
+		"...全文", "…全文",
+		"展开全文", "查看全文",
+	} {
+		if strings.HasSuffix(trimmed, suf) {
+			return true
+		}
+	}
+	return false
+}
+
+func weiboTextExpandsTruncatedLocal(localRaw, remoteRaw string) bool {
+	trimmed := strings.TrimSpace(localRaw)
+	if trimmed == "" {
+		return false
+	}
+	if weiboLocalTextHasTruncationMarker(trimmed) {
+		return true
+	}
+	if LooksLikeTruncatedTextPrefix(trimmed, remoteRaw) {
+		return true
+	}
+	if utf8.RuneCountInString(strings.TrimSpace(remoteRaw)) > utf8.RuneCountInString(trimmed)+10 {
+		if strings.HasSuffix(trimmed, "...") || strings.HasSuffix(trimmed, "…") {
+			return true
+		}
+	}
+	return false
+}
+
+func evaluateXArticleSafeWork(local library.ItemMetadata, plan WorkDownloadPlan) string {
+	if plan.Site != site.X || local.Article == nil || plan.Article == nil {
+		return ""
+	}
+	belowStd := local.CacheStandardVersion < library.XCacheStandardVersion
+	if len(plan.Article.CoverURLs) > 0 {
+		if strings.TrimSpace(local.Article.CoverRel) == "" {
+			if belowStd {
+				return "x_article_media"
+			}
+		} else {
+			mf, _ := findMediaFileByPath(local.Media, local.Article.CoverRel)
+			localFull, _ := library.ResolveItemPathRead(local.ItemDir, local.Article.CoverRel)
+			cands := buildXImageCandidateURLs(plan.Article.CoverURLs)
+			covDimensionless := plan.Article.CoverWidth <= 0 || plan.Article.CoverHeight <= 0
+			if ShouldUpgradeLocalImageSlot(
+				localFull, local.Article.CoverRel, mf.Source, mf.Width, mf.Height,
+				cands, plan.Article.CoverWidth, plan.Article.CoverHeight,
+				XImageSlotUpgradeOptions(local.CacheStandardVersion, cands, covDimensionless),
+			) {
+				return "x_article_cover"
+			}
+		}
+	}
+	var localImgRels []string
+	for _, blk := range local.Article.Blocks {
+		if rel := strings.TrimSpace(blk.MediaRel); rel != "" {
+			localImgRels = append(localImgRels, rel)
+		}
+	}
+	var remoteImgBlocks []PlannedArticleBlock
+	for _, blk := range plan.Article.Blocks {
+		if len(blk.ImageURLs) > 0 {
+			remoteImgBlocks = append(remoteImgBlocks, blk)
+		}
+	}
+	if belowStd && len(remoteImgBlocks) > len(localImgRels) {
+		return "x_article_media"
+	}
+	for i := 0; i < len(localImgRels) && i < len(remoteImgBlocks); i++ {
+		mf, _ := findMediaFileByPath(local.Media, localImgRels[i])
+		localFull, _ := library.ResolveItemPathRead(local.ItemDir, localImgRels[i])
+		cands := buildXImageCandidateURLs(remoteImgBlocks[i].ImageURLs)
+		if ShouldUpgradeLocalImageSlot(
+			localFull, localImgRels[i], mf.Source, mf.Width, mf.Height,
+			cands, remoteImgBlocks[i].Width, remoteImgBlocks[i].Height,
+			XImageSlotUpgradeOptions(local.CacheStandardVersion, cands, false),
+		) {
+			return "x_article_image"
+		}
+	}
+	return ""
+}
+
+func evaluateCoverSafeWork(local library.ItemMetadata, plan WorkDownloadPlan, opts WorkEvalOptions, respectChecked, trustManifest bool, now time.Time) string {
+	if plan.Site == site.Weibo && weiboSlotUnavailableInMissingEval(local.Missing, "cover") {
+		return ""
+	}
 	var coverMF library.MediaFile
 	hasValidCover := false
 	for _, mf := range local.Media {
-		if mf.Role == "cover" && mediaIsValid(local, mf.Path) {
+		if mf.Role == "cover" && evalMediaIsValid(local, mf.Path, trustManifest) {
 			coverMF = mf
 			hasValidCover = true
 			break
 		}
 	}
 	if !hasValidCover {
-		return "missing_cover"
+		switch plan.Site {
+		case site.Weibo:
+			if trustManifest {
+				return ""
+			}
+			return "missing_cover"
+		case site.X:
+			isCardOnly := len(plan.Pages) == 0 && len(plan.VideoURLs) == 0 && !plan.HLSOnly
+			if isCardOnly && local.CacheStandardVersion >= library.XCacheStandardVersion {
+				return ""
+			}
+			return "missing_cover"
+		default:
+			return "missing_cover"
+		}
 	}
 	localFull, _ := library.ResolveItemPathRead(local.ItemDir, coverMF.Path)
 	switch plan.Site {
@@ -784,12 +1336,25 @@ func evaluateCoverSafeWork(local library.ItemMetadata, plan WorkDownloadPlan, re
 		}
 	case site.X:
 		cands := buildXImageCandidateURLs(plan.CoverURLs)
-		if ShouldUpgradeLocalImageSlot(localFull, coverMF.Path, coverMF.Source, 0, 0, cands, 0, 0, XImageSlotUpgradeOptions(local.CacheStandardVersion, cands, false)) {
+		if ShouldUpgradeLocalImageSlot(localFull, coverMF.Path, coverMF.Source, 0, 0, cands, 0, 0, XImageSlotUpgradeOptions(local.CacheStandardVersion, cands, true)) {
 			return "cover_upgrade"
 		}
 	case site.Weibo:
-		if len(plan.Pages) == 0 && weiboImageSlotShouldAttemptUpgradeOpts(local, coverMF, coverMF.Path, 0, 0, 0, 0, "", "", 0, plan.CoverURLs, 0, 0, true, respectChecked, now) {
-			return "cover_upgrade"
+		if len(plan.Pages) == 0 {
+			firstURL := ""
+			if len(plan.CoverURLs) > 0 {
+				firstURL = plan.CoverURLs[0]
+			}
+			if IsWeiboLocalPlaceholderImage(local.ItemDir, coverMF.Path, firstNonEmptyStr(firstURL, coverMF.Source), coverMF.Width, coverMF.Height, coverMF.GIF || site.URLExplicitlyNamesGIFImage(coverMF.Source)) {
+				return "weibo_placeholder"
+			}
+			vidW, vidH := plan.Width, plan.Height
+			if (vidW <= 0 || vidH <= 0) && local.DouyinVideo != nil {
+				vidW, vidH = local.DouyinVideo.Width, local.DouyinVideo.Height
+			}
+			if weiboCoverSlotShouldAttemptUpgrade(local, coverMF, coverMF.Path, plan.CoverURLs, vidW, vidH) {
+				return "cover_upgrade"
+			}
 		}
 	}
 	return ""
@@ -800,7 +1365,10 @@ func evaluateMatchedPageSafeWork(
 	lp library.NotePageRecord,
 	siteID site.ID,
 	p PlannedNotePage,
+	pageIdx int,
+	opts WorkEvalOptions,
 	respectChecked bool,
+	trustManifest bool,
 	now time.Time,
 ) string {
 	if lp.UnknownKind != "" && p.UnknownKind == "" {
@@ -816,26 +1384,26 @@ func evaluateMatchedPageSafeWork(
 	}
 	switch pageKind {
 	case "image":
-		if len(p.ImageURLs) > 0 && (lp.Image == "" || !mediaIsValid(local, lp.Image)) {
+		if len(p.ImageURLs) > 0 && (lp.Image == "" || !evalMediaIsValid(local, lp.Image, trustManifest)) {
 			return "missing_page_media"
 		}
 	case "live_photo", "motion":
-		if len(p.ImageURLs) > 0 && (lp.Image == "" || !mediaIsValid(local, lp.Image)) {
+		if len(p.ImageURLs) > 0 && (lp.Image == "" || !evalMediaIsValid(local, lp.Image, trustManifest)) {
 			return "missing_page_media"
 		}
-		if (len(p.VideoURLs) > 0 || len(p.OriginalURLs) > 0) && (lp.Motion == "" || !mediaIsValid(local, lp.Motion)) {
+		if (len(p.VideoURLs) > 0 || len(p.OriginalURLs) > 0) && (lp.Motion == "" || !evalMediaIsValid(local, lp.Motion, trustManifest)) {
 			return "missing_page_media"
 		}
 	case "video", "gif", "animated_gif":
-		if (len(p.VideoURLs) > 0 || len(p.OriginalURLs) > 0) && (lp.Video == "" || !mediaIsValid(local, lp.Video)) {
+		if (len(p.VideoURLs) > 0 || len(p.OriginalURLs) > 0) && (lp.Video == "" || !evalMediaIsValid(local, lp.Video, trustManifest)) {
 			return "missing_page_media"
 		}
 	}
-	if siteID == site.Weibo && strings.TrimSpace(p.WatermarkFreeURL) != "" &&
+	if siteID == site.Weibo && !opts.DisableWeiboNoWM && strings.TrimSpace(p.WatermarkFreeURL) != "" &&
 		strings.TrimSpace(lp.NoWatermark) == "" && !lp.GIF && pageKind != "gif" && pageKind != "animated_gif" && pageKind != "video" {
 		return "weibo_nowm"
 	}
-	return evaluateNotePageSlotUpgrade(local, lp, siteID, p, false, true, respectChecked, now)
+	return evaluateNotePageSlotUpgrade(local, lp, siteID, p, pageIdx, false, true, opts.DownloadSettings.SaveCover, respectChecked, trustManifest, now)
 }
 
 // evaluateNotePageSlotUpgrade is the single unified per-page upgrade predicate
@@ -847,16 +1415,19 @@ func evaluateNotePageSlotUpgrade(
 	lp library.NotePageRecord,
 	siteID site.ID,
 	pp PlannedNotePage,
+	pageIdx int,
 	allowLocallyModified bool,
 	includeWeiboPlaceholder bool,
+	saveCover bool,
 	respectChecked bool,
+	trustManifest bool,
 	now time.Time,
 ) string {
 	isValid := func(rel string) bool {
 		if allowLocallyModified {
-			return mediaIsValidOrLocallyModified(local, rel)
+			return evalMediaIsValidOrLocallyModified(local, rel, trustManifest)
 		}
-		return mediaIsValid(local, rel)
+		return evalMediaIsValid(local, rel, trustManifest)
 	}
 	pageKind := strings.ToLower(strings.TrimSpace(pp.Kind))
 	if lp.Video != "" && isValid(lp.Video) {
@@ -867,10 +1438,7 @@ func evaluateNotePageSlotUpgrade(
 					return "video_quality"
 				}
 			} else if local.CacheStandardVersion < library.DouyinCacheStandardVersion {
-				vidW, vidH := pp.effectiveVideoDims()
-				localPixels := int64(lp.Width) * int64(lp.Height)
-				remotePixels := int64(vidW) * int64(vidH)
-				if len(pp.OriginalURLs) > 0 || (localPixels > 0 && remotePixels > localPixels) {
+				if len(pp.OriginalURLs) > 0 || len(pp.VideoURLs) > 0 {
 					return "video_quality"
 				}
 			}
@@ -882,9 +1450,78 @@ func evaluateNotePageSlotUpgrade(
 				return "video_quality"
 			}
 		case site.X:
-			if !lp.GIF && pageKind != "gif" && pageKind != "animated_gif" {
-				if lp.VideoInfo == nil || xNotePageVideoNeedsUpgrade(lp.VideoInfo, pp) {
+			if !lp.GIF && pageKind != "gif" && pageKind != "animated_gif" && !pp.HLSOnly && len(pp.VideoURLs) > 0 {
+				if lp.VideoInfo == nil {
+					if local.CacheStandardVersion < library.XCacheStandardVersion {
+						return "video_quality"
+					}
+					lw, lh := lp.Width, lp.Height
+					if lw <= 0 || lh <= 0 {
+						if mf, ok := findMediaFileByPath(local.Media, lp.Video); ok {
+							lw, lh = mf.Width, mf.Height
+						}
+					}
+					rw, rh := pp.effectiveVideoDims()
+					if lw > 0 && lh > 0 && rw > 0 && rh > 0 && int64(rw)*int64(rh) > int64(lw)*int64(lh) {
+						return "video_quality"
+					}
+				} else if xNotePageVideoNeedsUpgrade(lp.VideoInfo, pp) {
 					return "video_quality"
+				}
+			}
+		}
+	}
+	// Per-page cover upgrades on video / GIF pages.
+	if len(pp.ImageURLs) > 0 {
+		switch siteID {
+		case site.Douyin:
+			if pageKind == "video" && lp.Cover != "" && isValid(lp.Cover) {
+				mf, _ := findMediaFileByPath(local.Media, lp.Cover)
+				localFull, _ := library.ResolveItemPathRead(local.ItemDir, lp.Cover)
+				if ShouldUpgradeLocalImageSlot(
+					localFull, lp.Cover, mf.Source, 0, 0,
+					pp.ImageURLs, 0, 0,
+					douyinImageSlotUpgradeOptions(local.CacheStandardVersion, pp.ImageURLs),
+				) {
+					return "page_cover_quality"
+				}
+			}
+		case site.Weibo:
+			if pageKind == "video" && saveCover && lp.Cover != "" && isValid(lp.Cover) &&
+				!weiboSlotUnavailableInMissingEval(local.Missing, fmt.Sprintf("page_%02d.cover", pageIdx)) {
+				mf, _ := findMediaFileByPath(local.Media, lp.Cover)
+				firstURL := pp.ImageURLs[0]
+				if IsWeiboLocalPlaceholderImage(local.ItemDir, lp.Cover, firstNonEmptyStr(firstURL, mf.Source), mf.Width, mf.Height, false) {
+					if includeWeiboPlaceholder {
+						return "weibo_placeholder"
+					}
+					return ""
+				}
+				vidW, vidH := pp.effectiveVideoDims()
+				if (vidW <= 0 || vidH <= 0) && lp.VideoInfo != nil {
+					vidW, vidH = lp.VideoInfo.Width, lp.VideoInfo.Height
+				}
+				if weiboCoverSlotShouldAttemptUpgrade(local, mf, lp.Cover, pp.ImageURLs, vidW, vidH) {
+					return "page_cover_quality"
+				}
+			}
+		case site.X:
+			if pageKind == "video" || pageKind == "gif" || pageKind == "animated_gif" {
+				if lp.Cover == "" {
+					if !allowLocallyModified && local.CacheStandardVersion < library.XCacheStandardVersion {
+						return "missing_page_cover"
+					}
+				} else if isValid(lp.Cover) {
+					mf, _ := findMediaFileByPath(local.Media, lp.Cover)
+					localFull, _ := library.ResolveItemPathRead(local.ItemDir, lp.Cover)
+					cands := buildXImageCandidateURLs(pp.ImageURLs)
+					if ShouldUpgradeLocalImageSlot(
+						localFull, lp.Cover, mf.Source, 0, 0,
+						cands, 0, 0,
+						XImageSlotUpgradeOptions(local.CacheStandardVersion, cands, true),
+					) {
+						return "page_cover_quality"
+					}
 				}
 			}
 		}
@@ -905,6 +1542,9 @@ func evaluateNotePageSlotUpgrade(
 		effH := firstPositiveInt(mf.Height, lp.Height)
 		switch siteID {
 		case site.Weibo:
+			if weiboSlotUnavailableInMissingEval(local.Missing, fmt.Sprintf("page_%02d", pageIdx)) {
+				return ""
+			}
 			firstURL := pp.ImageURLs[0]
 			isGIF := lp.GIF || pageKind == "gif" || pageKind == "animated_gif"
 			if IsWeiboLocalPlaceholderImage(local.ItemDir, lp.Image, firstURL, pp.Width, pp.Height, isGIF) {
@@ -913,7 +1553,8 @@ func evaluateNotePageSlotUpgrade(
 				}
 				return ""
 			}
-			if (pageKind == "gif" || pageKind == "animated_gif") && !strings.EqualFold(filepath.Ext(lp.Image), ".gif") {
+			if (pageKind == "gif" || pageKind == "animated_gif") && !strings.EqualFold(filepath.Ext(lp.Image), ".gif") &&
+				lp.Video == "" && (hasWeiboGIFCandidateURL(pp.ImageURLs) || len(pp.VideoURLs) > 0) {
 				return "weibo_gif"
 			}
 			if weiboImageSlotShouldAttemptUpgradeOpts(local, mf, lp.Image, lp.Width, lp.Height, lp.CheckedWidth, lp.CheckedHeight, lp.CheckedReason, lp.CheckedAt, lp.CheckedRetryCount, pp.ImageURLs, pp.Width, pp.Height, false, respectChecked, now) {
@@ -1257,7 +1898,11 @@ func planUpgradesSingleVideoOpts(local library.ItemMetadata, plan WorkDownloadPl
 }
 
 func planUpgradesSingleVideoOptsAt(local library.ItemMetadata, plan WorkDownloadPlan, respectChecked bool, now time.Time) bool {
-	if !mediaIsValid(local, "video.mp4") || local.DouyinVideo == nil {
+	return planUpgradesSingleVideoEval(local, plan, respectChecked, false, now)
+}
+
+func planUpgradesSingleVideoEval(local library.ItemMetadata, plan WorkDownloadPlan, respectChecked, trustManifest bool, now time.Time) bool {
+	if !evalMediaIsValid(local, "video.mp4", trustManifest) || local.DouyinVideo == nil {
 		return true
 	}
 	dv := *local.DouyinVideo
@@ -1284,6 +1929,27 @@ func planUpgradesSingleVideoOptsAt(local library.ItemMetadata, plan WorkDownload
 		plan.Width, plan.Height, plan.FPS, plan.Bitrate, plan.QualityName, plan.VideoGear, plan.DynamicRange,
 		requireMargin,
 	)
+}
+
+func xSingleVideoNeedsUpgradeEval(local library.ItemMetadata, plan WorkDownloadPlan, trustManifest bool) bool {
+	if !trustManifest {
+		return xSingleVideoNeedsUpgrade(local, plan)
+	}
+	if planUpgradesSingleVideoEval(local, plan, true, true, time.Now().UTC()) {
+		return true
+	}
+	if local.DouyinVideo == nil || !evalMediaIsValid(local, "video.mp4", true) {
+		return true
+	}
+	dv := local.DouyinVideo
+	if dv.Bitrate == 0 && plan.Bitrate > 0 {
+		localPixels := int64(dv.Width) * int64(dv.Height)
+		planPixels := int64(plan.Width) * int64(plan.Height)
+		if localPixels == planPixels {
+			return true
+		}
+	}
+	return false
 }
 
 func notePageVideoNeedsUpgrade(local *library.DouyinVideoInfo, remote PlannedNotePage) bool {
@@ -1487,8 +2153,15 @@ func evaluateWorkVideoSpecDowngrade(
 	}, true
 }
 
-func evaluateSingleVideoDowngradeDerived(local library.ItemMetadata, plan WorkDownloadPlan) (DowngradeDetail, bool) {
-	if !mediaIsValid(local, "video.mp4") || local.DouyinVideo == nil {
+func evaluateSingleVideoDowngradeDerived(local library.ItemMetadata, plan WorkDownloadPlan, trustManifest bool) (DowngradeDetail, bool) {
+	if !evalMediaIsValid(local, "video.mp4", trustManifest) || local.DouyinVideo == nil {
+		return DowngradeDetail{}, false
+	}
+	// In zero-API metadata inspection (trustManifest), Douyin API payloads omit
+	// the untranscoded OriginalURLs dimensions and only advertise the transcoded
+	// fallback VOD stream; do not falsely classify an item as degraded while
+	// OriginalURLs is still present.
+	if trustManifest && plan.Site == site.Douyin && len(plan.OriginalURLs) > 0 {
 		return DowngradeDetail{}, false
 	}
 	dv := *local.DouyinVideo
@@ -1751,7 +2424,7 @@ func weiboVideoSpecDowngrades(
 
 func singleVideoIsDowngraded(local library.ItemMetadata, plan WorkDownloadPlan) bool {
 	local = withDerivedLocalMediaIDs(local)
-	_, ok := evaluateSingleVideoDowngradeDerived(local, plan)
+	_, ok := evaluateSingleVideoDowngradeDerived(local, plan, false)
 	return ok
 }
 
@@ -1783,6 +2456,7 @@ func pageVideoSlotReusedUntouchedOnSafeUpgrade(
 	lp library.NotePageRecord,
 	siteID site.ID,
 	p PlannedNotePage,
+	trustManifest bool,
 	now time.Time,
 ) bool {
 	if siteID != site.Douyin || len(local.NotePages) == 0 || len(p.OriginalURLs) == 0 {
@@ -1790,9 +2464,9 @@ func pageVideoSlotReusedUntouchedOnSafeUpgrade(
 	}
 	localFile := ""
 	switch {
-	case lp.Video != "" && mediaIsValid(local, lp.Video):
+	case lp.Video != "" && evalMediaIsValid(local, lp.Video, trustManifest):
 		localFile = lp.Video
-	case lp.Motion != "" && mediaIsValid(local, lp.Motion):
+	case lp.Motion != "" && evalMediaIsValid(local, lp.Motion, trustManifest):
 		localFile = lp.Motion
 	default:
 		return false
@@ -1970,21 +2644,24 @@ func planAssetsMatchLocalAssets(siteID site.ID, local library.ItemMetadata, plan
 	return true
 }
 
-func localSingleVideoWouldBeReplacedByPlanAt(local library.ItemMetadata, plan WorkDownloadPlan, respectChecked bool, now time.Time) bool {
-	if !mediaIsValidOrLocallyModified(local, "video.mp4") {
+func localSingleVideoWouldBeReplacedByPlanAt(local library.ItemMetadata, plan WorkDownloadPlan, respectChecked, trustManifest bool, now time.Time) bool {
+	if !evalMediaIsValidOrLocallyModified(local, "video.mp4", trustManifest) {
 		return false
 	}
-	if planUpgradesSingleVideoOptsAt(local, plan, respectChecked, now) {
+	if plan.Site == site.Weibo && weiboHasAnyLocalPlaceholderGIF(local) {
+		return false
+	}
+	if planUpgradesSingleVideoEval(local, plan, respectChecked, trustManifest, now) {
 		return true
 	}
-	if plan.Site == site.X && xSingleVideoNeedsUpgrade(local, plan) {
+	if plan.Site == site.X && xSingleVideoNeedsUpgradeEval(local, plan, trustManifest) {
 		return true
 	}
 	return false
 }
 
-func localSingleVideoDimsDifferFromPlan(local library.ItemMetadata, plan WorkDownloadPlan) bool {
-	if local.DouyinVideo == nil || !mediaIsValidOrLocallyModified(local, "video.mp4") {
+func localSingleVideoDimsDifferFromPlan(local library.ItemMetadata, plan WorkDownloadPlan, trustManifest bool) bool {
+	if local.DouyinVideo == nil || !evalMediaIsValidOrLocallyModified(local, "video.mp4", trustManifest) {
 		return false
 	}
 	if plan.Width <= 0 || plan.Height <= 0 {
@@ -2003,14 +2680,14 @@ func localSingleVideoDimsDifferFromPlan(local library.ItemMetadata, plan WorkDow
 	return lw != plan.Width || lh != plan.Height
 }
 
-func localPageHasValidNonPlaceholderMedia(local library.ItemMetadata, lp library.NotePageRecord, siteID site.ID, pp PlannedNotePage) bool {
-	if lp.Video != "" && mediaIsValidOrLocallyModified(local, lp.Video) {
+func localPageHasValidNonPlaceholderMedia(local library.ItemMetadata, lp library.NotePageRecord, siteID site.ID, pp PlannedNotePage, trustManifest bool) bool {
+	if lp.Video != "" && evalMediaIsValidOrLocallyModified(local, lp.Video, trustManifest) {
 		return true
 	}
-	if lp.Motion != "" && mediaIsValidOrLocallyModified(local, lp.Motion) {
+	if lp.Motion != "" && evalMediaIsValidOrLocallyModified(local, lp.Motion, trustManifest) {
 		return true
 	}
-	if lp.Image != "" && mediaIsValidOrLocallyModified(local, lp.Image) {
+	if lp.Image != "" && evalMediaIsValidOrLocallyModified(local, lp.Image, trustManifest) {
 		if siteID == site.Weibo {
 			firstURL := ""
 			if len(pp.ImageURLs) > 0 {
@@ -2026,7 +2703,7 @@ func localPageHasValidNonPlaceholderMedia(local library.ItemMetadata, lp library
 	return false
 }
 
-func localPageDimsDifferFromPlan(local library.ItemMetadata, lp library.NotePageRecord, siteID site.ID, pp PlannedNotePage) bool {
+func localPageDimsDifferFromPlan(local library.ItemMetadata, lp library.NotePageRecord, siteID site.ID, pp PlannedNotePage, trustManifest bool) bool {
 	lKind := normalizeComparablePageKind(siteID, lp.Kind, lp.GIF)
 	if lKind == "video" {
 		rw, rh := pp.effectiveVideoDims()
@@ -2047,7 +2724,7 @@ func localPageDimsDifferFromPlan(local library.ItemMetadata, lp library.NotePage
 		}
 		return lw > 0 && lh > 0 && (lw != rw || lh != rh)
 	}
-	if lp.Image == "" || pp.Width <= 0 || pp.Height <= 0 || !mediaIsValidOrLocallyModified(local, lp.Image) {
+	if lp.Image == "" || pp.Width <= 0 || pp.Height <= 0 || !evalMediaIsValidOrLocallyModified(local, lp.Image, trustManifest) {
 		return false
 	}
 	mf, _ := findMediaFileByPath(local.Media, lp.Image)
@@ -2077,17 +2754,17 @@ func localPageDimsDifferFromPlan(local library.ItemMetadata, lp library.NotePage
 // media while preserving every existing local media item in order without
 // replacement or deletion (DEC-102: applies at any CacheStandardVersion).
 func isSafeSupersetMediaEnrichment(local library.ItemMetadata, plan WorkDownloadPlan) bool {
-	return isSafeSupersetMediaEnrichmentDerived(withDerivedLocalMediaIDs(local), plan)
+	return isSafeSupersetMediaEnrichmentDerived(withDerivedLocalMediaIDs(local), plan, false)
 }
 
-func isSafeSupersetMediaEnrichmentDerived(local library.ItemMetadata, plan WorkDownloadPlan) bool {
+func isSafeSupersetMediaEnrichmentDerived(local library.ItemMetadata, plan WorkDownloadPlan, trustManifest bool) bool {
 	planIsSingleVideo := len(plan.Pages) == 0 && (len(plan.VideoURLs) > 0 || len(plan.OriginalURLs) > 0)
 	localIsSingleVideo := len(local.NotePages) == 0 && ((local.DouyinVideo != nil && local.DouyinVideo.File != "") || local.Kind == "video")
 
 	// Case 1: local had zero media pages and no single video (or an X Article
 	// whose only local files were article images with 0 NotePages); plan now extracts media.
 	if !localIsSingleVideo && len(local.NotePages) == 0 &&
-		(!localHasValidMedia(local) || (plan.Site == site.X && local.Article != nil && plan.Article != nil)) {
+		(!evalLocalHasValidMedia(local, trustManifest) || (plan.Site == site.X && local.Article != nil && plan.Article != nil)) {
 		return len(plan.Pages) > 0 || planIsSingleVideo
 	}
 
@@ -2225,7 +2902,8 @@ func localPageSourceKey(local library.ItemMetadata, lp library.NotePageRecord) s
 func localPageMatchesPlanPage(local library.ItemMetadata, localIdx int, lp library.NotePageRecord, siteID site.ID, pp PlannedNotePage) bool {
 	lKind := normalizeComparablePageKind(siteID, lp.Kind, lp.GIF)
 	pKind := normalizeComparablePageKind(siteID, pp.Kind, strings.EqualFold(pp.Kind, "gif") || strings.EqualFold(pp.Kind, "animated_gif"))
-	if lKind != pKind && !(lKind == "image" && pKind == "motion") && lKind != "unknown" {
+	livePhotoOK := (lKind == "image" && pKind == "motion") || (siteID == site.Douyin && lKind == "motion" && pKind == "image")
+	if lKind != pKind && !livePhotoOK && lKind != "unknown" && pKind != "unknown" {
 		return false
 	}
 	lID := library.NotePageMediaID(local, localIdx)
@@ -2507,11 +3185,11 @@ func buildPlanPageSourceKeySet(page PlannedNotePage) map[string]bool {
 // expand/shift and no identity conflicts exist) so verified local files can be
 // copied into stageDir without data loss or cross-slot misassignment.
 func findReusableLocalPage(localMeta library.ItemMetadata, plan WorkDownloadPlan, page PlannedNotePage, pageIdx int, isConflictReplace bool) (library.NotePageRecord, bool) {
-	lp, _, ok := findReusableLocalPageWithIndexDerived(withDerivedLocalMediaIDs(localMeta), plan, page, pageIdx, isConflictReplace)
+	lp, _, ok := findReusableLocalPageWithIndexDerived(withDerivedLocalMediaIDs(localMeta), plan, page, pageIdx, isConflictReplace, false)
 	return lp, ok
 }
 
-func findReusableLocalPageWithIndexDerived(localMeta library.ItemMetadata, plan WorkDownloadPlan, page PlannedNotePage, pageIdx int, isConflictReplace bool) (library.NotePageRecord, int, bool) {
+func findReusableLocalPageWithIndexDerived(localMeta library.ItemMetadata, plan WorkDownloadPlan, page PlannedNotePage, pageIdx int, isConflictReplace, trustManifest bool) (library.NotePageRecord, int, bool) {
 	pID := library.SanitizeMediaToken(page.MediaID)
 	remURLs := planPageRemoteURLs(page)
 	// 1. Site-aware MediaID match on NotePages (including offline-derived X/Weibo/Douyin tokens).
@@ -2571,12 +3249,12 @@ func findReusableLocalPageWithIndexDerived(localMeta library.ItemMetadata, plan 
 
 	// 3. Single-video -> multi-page superset expansion: synthesize reusable video page from localMeta.DouyinVideo.
 	if len(localMeta.NotePages) == 0 && localMeta.DouyinVideo != nil && localMeta.DouyinVideo.File != "" &&
-		mediaIsValid(localMeta, localMeta.DouyinVideo.File) &&
+		evalMediaIsValid(localMeta, localMeta.DouyinVideo.File, trustManifest) &&
 		localSingleVideoMatchesPlanPage(localMeta, plan.Site, page) {
 		dvCopy := *localMeta.DouyinVideo
 		localCover := ""
 		for _, mf := range localMeta.Media {
-			if mf.Role == "cover" && mediaIsValid(localMeta, mf.Path) {
+			if mf.Role == "cover" && evalMediaIsValid(localMeta, mf.Path, trustManifest) {
 				localCover = mf.Path
 				break
 			}
