@@ -3,7 +3,6 @@ package library
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -880,83 +879,6 @@ func RemoveTempSubdirSafe(itemDir, subDir string) error {
 	return errors.Join(errs...)
 }
 
-func (s *Store) isStageDirOwnedInDB(itemDir, stageDir string) bool {
-	if s == nil || s.db == nil {
-		return false
-	}
-	cleanStage := filepath.Clean(strings.TrimSpace(stageDir))
-	stageBase := filepath.Base(cleanStage)
-	if !strings.HasPrefix(stageBase, SwapStageDirPrefix) {
-		return false
-	}
-	rows, err := s.db.Query(`
-		SELECT item_dir, files_json
-		FROM download_tasks
-		WHERE status IN ('queued', 'running', 'paused')
-	`)
-	if err != nil {
-		// Table may not exist yet on fresh databases opened before download.NewManager.
-		return false
-	}
-	defer rows.Close()
-
-	type taskFileOwnership struct {
-		Path            string `json:"path"`
-		ItemDir         string `json:"itemDir,omitempty"`
-		DownloadedBytes int64  `json:"downloadedBytes"`
-		TotalBytes      int64  `json:"totalBytes"`
-		SHA256          string `json:"sha256,omitempty"`
-		Owned           bool   `json:"owned,omitempty"`
-	}
-	isOwned := func(f taskFileOwnership) bool {
-		return f.Owned || f.SHA256 != "" || (f.DownloadedBytes > 0 && f.TotalBytes >= f.DownloadedBytes)
-	}
-	inOrSameStage := func(dir string) bool {
-		dir = strings.TrimSpace(dir)
-		if dir == "" {
-			return false
-		}
-		dir = filepath.Clean(dir)
-		if samePath(dir, cleanStage) {
-			return true
-		}
-		_, err := EnsureWithinRoot(cleanStage, dir)
-		return err == nil
-	}
-
-	for rows.Next() {
-		var tDir, filesJSON string
-		if scanErr := rows.Scan(&tDir, &filesJSON); scanErr != nil {
-			continue
-		}
-		if inOrSameStage(tDir) {
-			return true
-		}
-		if strings.TrimSpace(filesJSON) == "" || filesJSON == "[]" {
-			continue
-		}
-		var files []taskFileOwnership
-		if uErr := json.Unmarshal([]byte(filesJSON), &files); uErr != nil {
-			continue
-		}
-		for _, f := range files {
-			if !isOwned(f) {
-				continue
-			}
-			if inOrSameStage(f.ItemDir) {
-				return true
-			}
-			slashPath := strings.TrimLeft(filepath.ToSlash(strings.TrimSpace(f.Path)), "/")
-			if slashPath == stageBase || strings.HasPrefix(slashPath, stageBase+"/") || strings.Contains(slashPath, "/"+stageBase+"/") {
-				if tDir == "" || samePath(tDir, itemDir) || inOrSameStage(tDir) {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
 func (s *Store) isStageDirProtected(itemDir, stageDir string) bool {
 	if s == nil {
 		return false
@@ -964,10 +886,10 @@ func (s *Store) isStageDirProtected(itemDir, stageDir string) bool {
 	s.mu.RLock()
 	protector := s.stageDirProtector
 	s.mu.RUnlock()
-	if protector != nil && protector(itemDir, stageDir) {
-		return true
+	if protector != nil {
+		return protector(itemDir, stageDir)
 	}
-	return s.isStageDirOwnedInDB(itemDir, stageDir)
+	return false
 }
 
 func (s *Store) recoverInterruptedSwapsLocked() error {
@@ -993,6 +915,7 @@ func (s *Store) recoverInterruptedSwapsLocked() error {
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
+	protector := s.stageDirProtector
 	for _, c := range toRecover {
 		meta, pErr := ParseItemMetadata([]byte(c.json))
 		if pErr != nil {
@@ -1000,7 +923,7 @@ func (s *Store) recoverInterruptedSwapsLocked() error {
 		}
 		meta.ItemDir = filepath.Clean(c.dir)
 		_, _ = RecoverInterruptedItemSwapWithOptions(meta.ItemDir, meta, SwapRecoveryOptions{
-			ProtectStageDir:     s.isStageDirOwnedInDB,
+			ProtectStageDir:     protector,
 			QuarantineUnmatched: true,
 		})
 	}

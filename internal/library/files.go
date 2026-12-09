@@ -461,7 +461,7 @@ func VerifyMediaFile(itemDir string, file MediaFile, checkHash bool) bool {
 // or its item.json, inside the item folder, is removed (INV-09); the index
 // entry stays. A file already gone is not an error.
 func (s *Store) RemoveItemFile(itemKey, rel string) error {
-	return s.withItemDirWriteLock(itemKey, func(meta ItemMetadata, ok bool) error {
+	return s.withItemDirLock(itemKey, func(meta ItemMetadata, ok bool, _ []string) error {
 		if !ok || meta.ItemDir == "" {
 			return fmt.Errorf("library: item %s is not indexed", itemKey)
 		}
@@ -486,13 +486,13 @@ func (s *Store) RemoveItemFile(itemKey, rel string) error {
 // RemoveEmptyItemFolders removes the item's folder and the author and kind
 // folders above it when they are empty (never a library root).
 func (s *Store) RemoveEmptyItemFolders(itemKey string) {
-	_ = s.withItemDirWriteLock(itemKey, func(meta ItemMetadata, ok bool) error {
+	_ = s.withItemDirLock(itemKey, func(meta ItemMetadata, ok bool, roots []string) error {
 		if !ok || meta.ItemDir == "" {
 			return nil
 		}
 		removeEmptyDirsBottomUp(meta.ItemDir)
 		if _, err := os.Stat(meta.ItemDir); os.IsNotExist(err) {
-			removeEmptyAuthorDirs(meta.ItemDir, s.allRootsLocked())
+			removeEmptyAuthorDirs(meta.ItemDir, roots)
 		}
 		return nil
 	})

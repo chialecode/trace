@@ -80,11 +80,24 @@ func TestUpsertFeedItemReplacesPlaceholderAndPreservesRealAuthorName(t *testing.
 		t.Fatalf("updated feed_items = (%q, %q), want (合成主播甲, synth_510001)", feedName, feedFace)
 	}
 
-	// Subsequent placeholder write via SaveLiveItem or UpsertFeedEntry must NOT regress feed_items.author_name.
+	// Subsequent placeholder write via SaveLiveItem or UpsertFeedEntry must NOT regress
+	// item.json, library_items, or feed_items author_name/author_face.
 	saved.Author.Name = "UID 510001"
 	saved.Author.Face = ""
-	if _, err := store.SaveLiveItem(dir, saved); err != nil {
+	afterPlaceholder, err := store.SaveLiveItem(dir, saved)
+	if err != nil {
 		t.Fatalf("SaveLiveItem regression guard: %v", err)
+	}
+	if afterPlaceholder.Author.Name != "合成主播甲" || afterPlaceholder.Author.Face != "https://i0.hdslb.com/bfs/face/synth_510001.jpg" {
+		t.Fatalf("SaveLiveItem regressed author to (%q, %q), want (合成主播甲, synth_510001)", afterPlaceholder.Author.Name, afterPlaceholder.Author.Face)
+	}
+	if idxItem, ok, gErr := store.GetItemMetaOnly(saved.ItemKey); gErr != nil || !ok || idxItem.Author.Name != "合成主播甲" || idxItem.Author.Face != "https://i0.hdslb.com/bfs/face/synth_510001.jpg" {
+		t.Fatalf("library_items regressed to (%q, %q) ok=%v err=%v", idxItem.Author.Name, idxItem.Author.Face, ok, gErr)
+	}
+	if rawDisk, rErr := os.ReadFile(filepath.Join(dir, "item.json")); rErr != nil {
+		t.Fatalf("read item.json after placeholder SaveLiveItem: %v", rErr)
+	} else if diskItem, pErr := ParseItemMetadata(rawDisk); pErr != nil || diskItem.Author.Name != "合成主播甲" || diskItem.Author.Face != "https://i0.hdslb.com/bfs/face/synth_510001.jpg" {
+		t.Fatalf("item.json regressed to (%q, %q) err=%v", diskItem.Author.Name, diskItem.Author.Face, pErr)
 	}
 	if err := store.UpsertFeedEntry(FeedEntry{
 		Site: "bilibili", Kind: "live", RawID: saved.RawID,

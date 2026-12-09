@@ -512,3 +512,146 @@ func TestRecoverInterruptedItemSwapStartupAndRefresh(t *testing.T) {
 		t.Fatalf("expected rebuildPrev cleaned up during RebuildIndex, stat=%v", err)
 	}
 }
+
+func TestStageDirProtectorOnOpenAndRebuildIndex(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "library.db")
+	cacheDir := filepath.Join(tmp, "cache")
+
+	db, _, _, err := storage.OpenSQLite(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenWithDataDir(db, cacheDir, tmp)
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+
+	itemDir := filepath.Join(cacheDir, "douyin", "sec_prot", "works", "7300000000000000099")
+	if err := os.MkdirAll(itemDir, 0o700); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	v1MP4 := []byte("intact-v1-video-for-stage-protector")
+	if err := os.WriteFile(filepath.Join(itemDir, "video.mp4"), v1MP4, 0o600); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	saved, err := store.SaveItem(itemDir, ItemMetadata{
+		Version:     1,
+		ID:          "video:7300000000000000099",
+		Site:        "douyin",
+		Kind:        "video",
+		Status:      "complete",
+		Title:       "Stage Protector Test",
+		PubTs:       1700003100,
+		Author:      ItemAuthor{Site: "douyin", UID: "sec_prot", Name: "CreatorProt"},
+		DouyinVideo: &DouyinVideoInfo{File: "video.mp4"},
+		Media: []MediaFile{
+			{Role: "video", Path: "video.mp4", Bytes: int64(len(v1MP4)), SHA256: sha256HexBytes(v1MP4)},
+		},
+	})
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	// Part 1: OpenOptions.StageDirProtector protects active/paused stage dir during
+	// startup recovery while unowned orphan stage dirs are still quarantined & cleaned.
+	protectedStage := filepath.Join(itemDir, SwapStageDirPrefix+"startup-owned")
+	protectedFile := filepath.Join(protectedStage, "video.mp4.part")
+	orphanStage := filepath.Join(itemDir, SwapStageDirPrefix+"startup-orphan")
+	orphanFile := filepath.Join(orphanStage, "video.mp4.part")
+	if err := os.MkdirAll(protectedStage, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(orphanStage, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(protectedFile, []byte("owned-stage-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(orphanFile, []byte("orphan-stage-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, _, _, err := storage.OpenSQLite(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+
+	protectorCalls := 0
+	store2, err := OpenWithOptions(db2, cacheDir, tmp, OpenOptions{
+		StageDirProtector: func(gotItemDir, gotStageDir string) bool {
+			protectorCalls++
+			return samePath(gotItemDir, itemDir) && samePath(gotStageDir, protectedStage)
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenWithOptions: %v", err)
+	}
+	if protectorCalls == 0 {
+		t.Fatal("expected OpenOptions.StageDirProtector to be invoked during startup recovery")
+	}
+	if raw, err := os.ReadFile(protectedFile); err != nil || string(raw) != "owned-stage-bytes" {
+		t.Fatalf("startup protected stage dir altered: err=%v raw=%q", err, string(raw))
+	}
+	if _, err := os.Stat(orphanStage); !os.IsNotExist(err) {
+		t.Fatalf("expected unowned startup orphan stage dir removed after quarantine, stat=%v", err)
+	}
+
+	// Part 2: SetStageDirProtector protects stage dirs during RebuildIndex swap recovery.
+	if err := os.Remove(filepath.Join(itemDir, "video.mp4")); err != nil {
+		t.Fatal(err)
+	}
+	rebuildProtected := filepath.Join(itemDir, SwapStageDirPrefix+"rebuild-owned")
+	rebuildProtectedFile := filepath.Join(rebuildProtected, "video.mp4.part")
+	rebuildOrphan := filepath.Join(itemDir, SwapStageDirPrefix+"rebuild-orphan")
+	rebuildOrphanFile := filepath.Join(rebuildOrphan, "video.mp4.part")
+	if err := os.MkdirAll(rebuildProtected, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(rebuildOrphan, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rebuildProtectedFile, []byte("rebuild-owned-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rebuildOrphanFile, []byte("rebuild-orphan-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	protectMap := map[string]bool{
+		pathKey(protectedStage):   true,
+		pathKey(rebuildProtected): true,
+	}
+	store2.SetStageDirProtector(func(_, stageDir string) bool {
+		return protectMap[pathKey(stageDir)]
+	})
+
+	if _, err := store2.RebuildIndex(); err != nil {
+		t.Fatalf("RebuildIndex with StageDirProtector: %v", err)
+	}
+	if raw, err := os.ReadFile(rebuildProtectedFile); err != nil || string(raw) != "rebuild-owned-bytes" {
+		t.Fatalf("RebuildIndex altered protected stage dir: err=%v raw=%q", err, string(raw))
+	}
+	if _, err := os.Stat(rebuildOrphan); !os.IsNotExist(err) {
+		t.Fatalf("RebuildIndex did not clean unowned stage dir, stat=%v", err)
+	}
+
+	// Once protector stops protecting rebuildProtected, RebuildIndex quarantines and cleans it.
+	delete(protectMap, pathKey(rebuildProtected))
+	if _, err := store2.RebuildIndex(); err != nil {
+		t.Fatalf("RebuildIndex after releasing protection: %v", err)
+	}
+	if _, err := os.Stat(rebuildProtected); !os.IsNotExist(err) {
+		t.Fatalf("expected released stage dir cleaned on subsequent RebuildIndex, stat=%v", err)
+	}
+	if got, ok, err := store2.GetItemMetaOnly(saved.ItemKey); err != nil || !ok {
+		t.Fatalf("GetItemMetaOnly after RebuildIndex: ok=%v err=%v meta=%+v", ok, err, got)
+	}
+}

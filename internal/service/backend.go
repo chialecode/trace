@@ -296,6 +296,9 @@ func NewBackend(opts Options) (*Backend, error) {
 	libStore, err := library.OpenWithOptions(db, curSettings.CacheDir, loc.DataDir, library.OpenOptions{
 		DeferPendingDeletes: needsRebuild,
 		DeferSwapRecovery:   true,
+		StageDirProtector: func(itemDir, stageDir string) bool {
+			return download.IsStageDirOwnedInDB(db, itemDir, stageDir)
+		},
 	})
 	if err != nil {
 		return nil, err
