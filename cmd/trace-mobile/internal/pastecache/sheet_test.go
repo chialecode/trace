@@ -76,15 +76,22 @@ func assertNoOverflow(t *testing.T, tt *ui.Tester, width int) {
 	}
 }
 
+func newMobileTester(view func(*ui.Context), width, height int) *ui.Tester {
+	return ui.NewTesterWith(view, width, height, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+}
+
 func settleSheet(tt *ui.Tester) {
 	tt.Frame()
-	for range 16 {
-		tt.Advance(100 * time.Millisecond)
+	if tt.FramePending() {
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
 	}
-	tt.Frame()
 }
 
 func TestPasteCacheSheetSubmitSuccessAlreadyCachedAndErrors(t *testing.T) {
+	t.Parallel()
 	var qMu sync.Mutex
 	var qFns []func()
 	notify := make(chan struct{}, 1)
@@ -139,7 +146,7 @@ func TestPasteCacheSheetSubmitSuccessAlreadyCachedAndErrors(t *testing.T) {
 		return res, err
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newMobileTester(func(c *ui.Context) {
 		c.SetTheme(theme.TraceTheme())
 		ui.Box(c).Fill().Children(func() {
 			sheet.View(c, h)
@@ -277,6 +284,7 @@ func TestPasteCacheSheetSubmitSuccessAlreadyCachedAndErrors(t *testing.T) {
 }
 
 func TestSubmitSharedSupersedesInFlightSubmission(t *testing.T) {
+	t.Parallel()
 	firstStarted := make(chan struct{})
 	releaseFirst := make(chan struct{})
 	notify := make(chan struct{}, 16)

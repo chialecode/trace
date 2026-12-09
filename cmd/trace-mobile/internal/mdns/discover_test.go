@@ -38,6 +38,7 @@ func (f *fakeBrowser) Close() error {
 }
 
 func TestIsAllowedLANHostRejectsPublicLoopbackAndMulticast(t *testing.T) {
+	t.Parallel()
 	allowed := []string{
 		"192.168.1.42",
 		"10.0.0.5",

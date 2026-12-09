@@ -15,6 +15,7 @@ import (
 )
 
 func TestManualHandlingClientEndpointsProtocolV1(t *testing.T) {
+	t.Parallel()
 	var (
 		mu       sync.Mutex
 		requests []string
@@ -228,7 +229,7 @@ func TestPendingDownloadsManualHandlingDegradedPartialUncachedAndDetail(t *testi
 		pg.View(c, host)
 	}
 	// Start directly at 360dp narrow phone width so every pending card and banner is verified at 360dp!
-	tt := ui.NewTester(viewFn, 360, 1400)
+	tt := newMobileTester(viewFn, 360, 1400)
 	pumpUntil := func(cond func() bool) {
 		t.Helper()
 		deadline := time.Now().Add(3 * time.Second)
@@ -399,10 +400,11 @@ func TestPendingDownloadsManualHandlingDegradedPartialUncachedAndDetail(t *testi
 	})
 
 	// 7. Verify 360x800, 412x915, 800x1280 layout zero overflow on 待处理 & 进行中 with all new cards.
+	rTT := newMobileTester(viewFn, 360, 800)
 	for _, sz := range [][2]int{{360, 800}, {412, 915}, {800, 1280}} {
 		for _, seg := range []int{segActive, segPending} {
 			pg.activeSeg = seg
-			rTT := ui.NewTester(viewFn, sz[0], sz[1])
+			rTT.SetSize(sz[0], sz[1])
 			settleAnim(rTT)
 			assertNoHorizontalOverflow(t, rTT, sz[0])
 			assertNoForbiddenEntries(t, rTT)
@@ -459,7 +461,7 @@ func TestMobilePartialWithoutLocalItemHidesAcceptAndConflictSheetOmitsRetry(t *t
 		c.SetTheme(theme.TraceTheme())
 		pg.View(c, host)
 	}
-	tt := ui.NewTester(viewFn, 360, 1000)
+	tt := newMobileTester(viewFn, 360, 1000)
 
 	pg.OnConnected(host)
 	deadline := time.Now().Add(3 * time.Second)
@@ -574,7 +576,7 @@ func TestMobileDegradedBannerPrefixTrimAndDetailQualityBreakdown(t *testing.T) {
 		c.SetTheme(theme.TraceTheme())
 		pg.View(c, host)
 	}
-	tt := ui.NewTester(viewFn, 360, 900)
+	tt := newMobileTester(viewFn, 360, 900)
 
 	pg.OnConnected(host)
 	deadline := time.Now().Add(3 * time.Second)
@@ -685,7 +687,7 @@ func TestMobileDegradedFullParamsAndLegacyRetryHint(t *testing.T) {
 		c.SetTheme(theme.TraceTheme())
 		pg.View(c, host)
 	}
-	tt := ui.NewTester(viewFn, 360, 960)
+	tt := newMobileTester(viewFn, 360, 960)
 	pg.OnConnected(host)
 
 	loadDeadline := time.Now().Add(3 * time.Second)
