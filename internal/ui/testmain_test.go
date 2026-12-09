@@ -21,10 +21,13 @@ func TestMain(m *testing.M) {
 	UseAccent("blue")
 	_ = TraceTheme()
 	// Warm up MyGo v0.10.0 lazy package-global paint hooks (e.g. linkGroupsOnce
-	// writing paintGroup/checkFlat on first Opacity use) serially before parallel
-	// tests launch so concurrent Painter frames never race with first-use writes.
+	// writing paintGroup/checkFlat on first Opacity use) and initial text/font
+	// engine loading serially before parallel tests launch so concurrent frames
+	// never race with first-use writes.
 	_ = ui.NewTesterWith(func(c *ui.Context) {
-		ui.Box(c).Size(4, 4).Opacity(0.5)
+		ui.Box(c).Size(16, 16).Opacity(0.5).Children(func() {
+			ui.Text(c, "a")
+		})
 	}, 16, 16, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
@@ -36,13 +39,30 @@ func TestMain(m *testing.M) {
 // frames.
 func newTestTester(view func(c *ui.Context), width, height int) *ui.Tester {
 	if runtime.GOOS == "linux" || raceDetectorEnabled {
-		// Serialize Tester creation on Linux and under -race:
-		// - MyGo v0.10.0's Linux Pango/Fontconfig backend mutates process-global
-		//   FcConfigGetCurrent() during a Tester's first frame (takeAppFonts).
+		// Serialize ONLY the minimal first-frame initialization under testerInitMu:
 		// - MyGo v0.10.0's newRuntime writes package-global frameStatsThreshold /
 		//   frameStatsOn whenever MYGO_FRAME_STATS is unset.
+		// - MyGo v0.10.0's Linux Pango/Fontconfig backend mutates process-global
+		//   FcConfigGetCurrent() during a Tester's first text measurement
+		//   (takeAppFonts).
+		// Running a 16x16 single-glyph warmup frame under the lock finishes both
+		// in sub-millisecond time so the actual full-size view render runs in
+		// parallel across all CPUs after unlocking.
+		var active func(*ui.Context)
 		testerInitMu.Lock()
-		defer testerInitMu.Unlock()
+		tt := ui.NewTesterWith(func(c *ui.Context) {
+			if active == nil {
+				ui.Text(c, "a")
+				return
+			}
+			active(c)
+		}, 16, 16, ui.TesterOptions{
+			Preferences: ui.Preferences{ReduceMotion: true},
+		})
+		testerInitMu.Unlock()
+		active = view
+		tt.SetSize(width, height)
+		return tt
 	}
 	return ui.NewTesterWith(view, width, height, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: true},

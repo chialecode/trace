@@ -519,12 +519,12 @@ func TestPlayerOverlayPreviewResetOfflineLibraryAndResponsiveWidths(t *testing.T
 		Width:       1080,
 		Height:      1440,
 	}
+	tester := newTestTester(app.View, 720, 760)
 	for _, w := range []int{720, 1000, 1280} {
 		wf := float32(w)
 		// Uncached Douyin detail page
 		app.PlayerOverlay.Open = false
-		tester := newTestTester(app.View, w, 760)
-		tester.Frame()
+		tester.SetSize(w, 760)
 		for _, lbl := range []string{"抖音视频封面播放", "抖音视频预览提示"} {
 			r, ok := tester.Find(lbl)
 			if !ok {
@@ -767,10 +767,12 @@ func TestPlayerOverlayPreviewErrorRendersWithoutDecoder(t *testing.T) {
 	app.player = nil
 	t.Cleanup(func() { app.player = origPlayer })
 
+	tester := newTestTester(app.View, 720, 760)
 	for _, w := range []int{720, 1000, 1280} {
 		wf := float32(w)
-		tester := newTestTester(app.View, w, 760)
-		tester.Frame()
+		app.PlayerOverlay.ControlsHidden = false
+		app.PlayerOverlay.LastActiveAt = time.Time{}
+		tester.SetSize(w, 760)
 		for _, lbl := range []string{"临时预览标记", "临时预览缓存到媒体库", "临时预览错误说明", "预览失败缓存到媒体库"} {
 			r, ok := tester.Find(lbl)
 			if !ok {
