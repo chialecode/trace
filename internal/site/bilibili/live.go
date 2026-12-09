@@ -53,14 +53,16 @@ func (c *Client) RoomInit(ctx context.Context, roomOrShortID int64) (LiveRoomIni
 	fullURL := strings.TrimRight(c.endpoints.LiveAPIBase, "/") + "/room/v1/Room/room_init?" + q.Encode()
 
 	var raw struct {
-		RoomID      int64 `json:"room_id"`
-		ShortID     int64 `json:"short_id"`
-		UID         int64 `json:"uid"`
-		LiveStatus  int   `json:"live_status"`
-		Encrypted   bool  `json:"encrypted"`
-		PwdVerified bool  `json:"pwd_verified"`
-		IsLocked    bool  `json:"is_locked"`
-		LiveTime    int64 `json:"live_time"`
+		RoomID      int64    `json:"room_id"`
+		ShortID     int64    `json:"short_id"`
+		UID         int64    `json:"uid"`
+		LiveStatus  int      `json:"live_status"`
+		Encrypted   bool     `json:"encrypted"`
+		PwdVerified bool     `json:"pwd_verified"`
+		IsLocked    bool     `json:"is_locked"`
+		IsSP        flexBool `json:"is_sp"`
+		SpecialType int      `json:"special_type"`
+		LiveTime    int64    `json:"live_time"`
 	}
 	if _, err := c.doBiliJSONWithOptions(ctx, http.MethodGet, fullURL, nil, "", true, &raw, true, apiRequestOptions{referer: DefaultLiveReferer}); err != nil {
 		return LiveRoomInit{}, err
@@ -71,6 +73,14 @@ func (c *Client) RoomInit(ctx context.Context, roomOrShortID int64) (LiveRoomIni
 			Code:     203,
 			Endpoint: site.SanitizeEndpoint(fullURL),
 			Message:  "该直播间已加密或封禁，不支持打开或录制",
+		}
+	}
+	if bool(raw.IsSP) || raw.SpecialType == 1 {
+		return LiveRoomInit{}, &SiteError{
+			Kind:     ErrKindBlocked,
+			Code:     203,
+			Endpoint: site.SanitizeEndpoint(fullURL),
+			Message:  "该直播间为付费/加密直播间，不支持打开或录制",
 		}
 	}
 	if raw.RoomID <= 0 {
@@ -279,6 +289,26 @@ func (c *Client) fetchRoomPlayInfoRaw(ctx context.Context, roomID int64, qn int)
 	return rawLiveRoomPlayInfo{}, fullURL, err
 }
 
+func isHTTPStreamHost(rawHost string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawHost))
+	if err != nil || u.Host == "" || u.User != nil {
+		return false
+	}
+	return strings.EqualFold(u.Scheme, "http") || strings.EqualFold(u.Scheme, "https")
+}
+
+func isPlayInfoBlocked(raw rawLiveRoomPlayInfo) bool {
+	if raw.Encrypted {
+		return true
+	}
+	for _, special := range raw.AllSpecialTypes {
+		if special == 203 {
+			return true
+		}
+	}
+	return false
+}
+
 func extractLivePlayCandidates(raw rawLiveRoomPlayInfo, codecOrder []string) ([]livePlayCandidate, int) {
 	if raw.PlayurlInfo == nil || raw.PlayurlInfo.Playurl == nil {
 		return nil, 0
@@ -320,16 +350,11 @@ func extractLivePlayCandidates(raw rawLiveRoomPlayInfo, codecOrder []string) ([]
 				if fName == "flv" && cName != "avc" && cName != "hevc" {
 					continue
 				}
-				for _, aq := range cd.AcceptQn {
-					if aq > maxAcceptQn {
-						maxAcceptQn = aq
-					}
-				}
 				cPri := codecRank[cName]
 				var rawURLs []string
 				for _, ui := range cd.URLInfo {
 					host := strings.TrimRight(strings.TrimSpace(ui.Host), "/")
-					if host == "" {
+					if !isHTTPStreamHost(host) {
 						continue
 					}
 					u := host + cd.BaseURL + ui.Extra
@@ -339,6 +364,11 @@ func extractLivePlayCandidates(raw rawLiveRoomPlayInfo, codecOrder []string) ([]
 				ordered := prioritizeCDNURLs(rawURLs)
 				if len(ordered) == 0 {
 					continue
+				}
+				for _, aq := range cd.AcceptQn {
+					if aq > maxAcceptQn {
+						maxAcceptQn = aq
+					}
 				}
 				candidates = append(candidates, livePlayCandidate{
 					protocol:  pName,
@@ -395,11 +425,7 @@ func (c *Client) LiveRoomPlayInfo(ctx context.Context, roomID int64, codecOrder 
 		return LivePlaySelection{}, err
 	}
 
-	blocked := raw.Encrypted
-	for _, special := range raw.AllSpecialTypes {
-		blocked = blocked || special == 203
-	}
-	if blocked {
+	if isPlayInfoBlocked(raw) {
 		return LivePlaySelection{}, &SiteError{
 			Kind:     ErrKindBlocked,
 			Code:     203,
@@ -432,6 +458,14 @@ func (c *Client) LiveRoomPlayInfo(ctx context.Context, roomID int64, codecOrder 
 		}
 		if fbRaw, fbURL, fbErr := c.fetchRoomPlayInfoRaw(ctx, roomID, 10000); fbErr == nil {
 			raw, fullURL = fbRaw, fbURL
+			if isPlayInfoBlocked(raw) {
+				return LivePlaySelection{}, &SiteError{
+					Kind:     ErrKindBlocked,
+					Code:     203,
+					Endpoint: site.SanitizeEndpoint(fullURL),
+					Message:  "该直播间已加密 (203)，不支持打开或录制",
+				}
+			}
 			if raw.LiveStatus != 1 || raw.PlayurlInfo == nil || raw.PlayurlInfo.Playurl == nil {
 				return LivePlaySelection{
 					RoomID:     canonicalRoomID,
@@ -477,7 +511,7 @@ func (c *Client) LiveRoomPlayInfo(ctx context.Context, roomID int64, codecOrder 
 			case ErrKindRiskControl, ErrKindRateLimited, ErrKindAuthRequired, ErrKindBackoff, ErrKindQuota, ErrKindBlocked:
 				return LivePlaySelection{}, fErr
 			}
-		} else if followRaw.LiveStatus == 1 && !followRaw.Encrypted && followRaw.PlayurlInfo != nil && followRaw.PlayurlInfo.Playurl != nil {
+		} else if followRaw.LiveStatus == 1 && !isPlayInfoBlocked(followRaw) && followRaw.PlayurlInfo != nil && followRaw.PlayurlInfo.Playurl != nil {
 			if followRaw.LiveTime > 0 && raw.LiveTime <= 0 {
 				raw.LiveTime = followRaw.LiveTime
 			}

@@ -490,7 +490,8 @@ Twitter Snowflake 为 **64 位有符号正整数**（最高位 bit 63 恒为 `0`
 
 | 响应形态 | 真实原因 | TRACE 判定（`site.ErrKind*` / `CreatorPostsPage`） | 是否移动订阅水位线 |
 | --- | --- | --- | --- |
-| HTTP `200`，合法 `timeline.instructions`，`errors` 为空，且 `statuses_count == 0`（首页）或连续非空页后 `Bottom` 游标耗尽/无新帖 | **真实 0 条 / 正常翻到底**（或触及 ~3,200 上限） | 正常结束（`HasMore = false`，触及深页上限时文案明确提示“已到达 X 时间线可见上限”） | **是**（首页建 0 基线 / 正常收束） |
+| HTTP `200`，合法 `timeline.instructions`，`errors` 为空，且 `statuses_count == 0`（首页）或连续非空页后含有效 `cursor-*` 游标但 0 新帖 / `Bottom` 游标耗尽 | **真实 0 条 / 正常翻到底**（或触及 ~3,200 上限） | 正常结束（`HasMore = false`，触及深页上限时文案明确提示“已到达 X 时间线可见上限”） | **是**（首页建 0 基线 / 正常收束） |
+| HTTP `200`，`instructions` 缺少 `TimelineAddEntries` 与 `TimelineAddToModule`（如仅含 `TimelineClearCache`）且 0 帖；或非受保护账号时间线返回 0 帖且 0 个 `cursor-*` 游标条目（如仅含 `who-to-follow` 推荐模块，排除已确认 `statuses_count == 0` 的首页零帖账号与常规空次级标签） | **静默降级 / 不完整时间线响应** | **`UncertainEmpty = true`**（续页保留 `HasMore = true` 与原游标防误截断，**绝不当正常到底**） | **否** |
 | HTTP `200`，响应为 **`{"data":{"user":{}}}`** 或缺少 `timeline`/`timeline_v2` 对象 | **X 标志性假空壳限流 / 风控陷阱** | **`rate_limited` / `UncertainEmpty = true`**（按 429 同等触发退避，**绝不当 0 条或到底**） | **否** |
 | HTTP `200`，`user.result == null` 或 `data.user == null` | 目标用户不存在 | **`unavailable`**（单账号错误，不触发整站熔断） | **否** |
 | HTTP `200`，`user.result.__typename == "UserUnavailable"`（`Suspended` / `Blocked` / `Offboarded`） | 目标账号被封禁、注销或拉黑当前账号 | **`unavailable` / `forbidden`**（不触发整站熔断） | **否** |

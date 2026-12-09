@@ -387,6 +387,200 @@ func TestUserTweetsTruthTableEveryRow(t *testing.T) {
 	}
 }
 
+func TestUserTimelineSilentDegradationHardening(t *testing.T) {
+	t.Parallel()
+	uid := "1000000000000000001"
+	otherUID := "1000000000000000088"
+
+	clearCacheOnly := `[{"type":"TimelineClearCache"}]`
+	emptyInstrList := `[]`
+	whoToFollowOnly := `[{"type":"TimelineAddEntries","entries":[{"entryId":"who-to-follow-1","content":{"entryType":"TimelineTimelineModule","displayType":"Vertical","items":[{"entryId":"who-to-follow-1-user-1","item":{"itemContent":{"itemType":"TimelineUser","user_results":{"result":` + makeUserCoreJSON(otherUID, "rec_user", "Rec", "") + `}}}}]}}]}]`
+	emptyAddEntries := `[{"type":"TimelineAddEntries","entries":[]}]`
+	cursorOnlyEntries := `[{"type":"TimelineAddEntries","entries":[{"entryId":"cursor-bottom-2","content":{"entryType":"TimelineTimelineCursor","cursorType":"Bottom","value":"CURSOR_END"}}]}]`
+
+	wrapTimeline := func(legacyJSON, instrs string) string {
+		leg := ""
+		if legacyJSON != "" {
+			leg = `"legacy":` + legacyJSON + `,`
+		}
+		return `{"data":{"user":{"result":{"__typename":"User","rest_id":"` + uid + `",` + leg + `"timeline":{"timeline":{"instructions":` + instrs + `}}}}}}`
+	}
+
+	cases := []struct {
+		name             string
+		tab              string
+		cursor           string
+		body             string
+		knownProf        *UserProfile
+		wantErrKind      string
+		wantUncertain    bool
+		wantHasMore      bool
+		wantNextCursor   string
+		wantVisibleLimit bool
+	}{
+		{
+			name:          "replies page 1 TimelineClearCache only -> UncertainEmpty",
+			tab:           ProfileTabReplies,
+			body:          wrapTimeline("", clearCacheOnly),
+			wantUncertain: true,
+			wantHasMore:   false,
+		},
+		{
+			name:          "posts page 1 TimelineClearCache only even when KnownProfile statuses_count == 0 -> UncertainEmpty",
+			tab:           ProfileTabPosts,
+			body:          wrapTimeline(`{"statuses_count":0,"protected":false}`, clearCacheOnly),
+			knownProf:     &UserProfile{RestID: uid, StatusesCount: 0},
+			wantUncertain: true,
+			wantHasMore:   false,
+		},
+		{
+			name:           "replies page 2 TimelineClearCache only -> UncertainEmpty preserving HasMore & cursor",
+			tab:            ProfileTabReplies,
+			cursor:         "REP_CUR_2",
+			body:           wrapTimeline("", clearCacheOnly),
+			wantUncertain:  true,
+			wantHasMore:    true,
+			wantNextCursor: "REP_CUR_2",
+		},
+		{
+			name:           "posts page 2 empty instructions [] -> UncertainEmpty preserving HasMore & cursor",
+			tab:            ProfileTabPosts,
+			cursor:         "POST_CUR_2",
+			body:           wrapTimeline("", emptyInstrList),
+			wantUncertain:  true,
+			wantHasMore:    true,
+			wantNextCursor: "POST_CUR_2",
+		},
+		{
+			name:          "replies page 1 who-to-follow only (0 tweets, 0 cursors, no KnownProfile) -> UncertainEmpty",
+			tab:           ProfileTabReplies,
+			body:          wrapTimeline("", whoToFollowOnly),
+			wantUncertain: true,
+			wantHasMore:   false,
+		},
+		{
+			name:          "posts page 1 bare empty entries (0 tweets, 0 cursors, no KnownProfile) -> UncertainEmpty",
+			tab:           ProfileTabPosts,
+			body:          wrapTimeline("", emptyAddEntries),
+			wantUncertain: true,
+			wantHasMore:   false,
+		},
+		{
+			name:           "replies page 2 who-to-follow only (0 tweets, 0 cursors) -> UncertainEmpty preserving HasMore & cursor",
+			tab:            ProfileTabReplies,
+			cursor:         "REP_CUR_3",
+			body:           wrapTimeline("", whoToFollowOnly),
+			wantUncertain:  true,
+			wantHasMore:    true,
+			wantNextCursor: "REP_CUR_3",
+		},
+		{
+			name:           "posts page 2 bare empty entries (0 tweets, 0 cursors) -> UncertainEmpty preserving HasMore & cursor",
+			tab:            ProfileTabPosts,
+			cursor:         "POST_CUR_3",
+			body:           wrapTimeline("", emptyAddEntries),
+			wantUncertain:  true,
+			wantHasMore:    true,
+			wantNextCursor: "POST_CUR_3",
+		},
+		{
+			name:          "media page 1 TimelineClearCache only -> UncertainEmpty",
+			tab:           ProfileTabMedia,
+			body:          wrapTimeline("", clearCacheOnly),
+			knownProf:     &UserProfile{RestID: uid, StatusesCount: 50},
+			wantUncertain: true,
+			wantHasMore:   false,
+		},
+		{
+			name:          "media page 1 who-to-follow only with 0 cursors -> UncertainEmpty",
+			tab:           ProfileTabMedia,
+			body:          wrapTimeline("", whoToFollowOnly),
+			knownProf:     &UserProfile{RestID: uid, StatusesCount: 50},
+			wantUncertain: true,
+			wantHasMore:   false,
+		},
+		{
+			name:          "genuine 0-tweet new account on posts (inline legacy statuses_count == 0) stays clean empty",
+			tab:           ProfileTabPosts,
+			body:          wrapTimeline(`{"statuses_count":0,"protected":false}`, emptyAddEntries),
+			wantUncertain: false,
+			wantHasMore:   false,
+		},
+		{
+			name:          "genuine 0-tweet new account on replies (KnownProfile statuses_count == 0) stays clean empty",
+			tab:           ProfileTabReplies,
+			body:          wrapTimeline("", emptyAddEntries),
+			knownProf:     &UserProfile{RestID: uid, StatusesCount: 0},
+			wantUncertain: false,
+			wantHasMore:   false,
+		},
+		{
+			name:          "posts page 1 with cursor entry and 0 tweets (unknown count) stays clean empty",
+			tab:           ProfileTabPosts,
+			body:          wrapTimeline("", cursorOnlyEntries),
+			wantUncertain: false,
+			wantHasMore:   false,
+		},
+		{
+			name:        "protected account with TimelineClearCache only on page 1 stays forbidden",
+			tab:         ProfileTabReplies,
+			body:        wrapTimeline(`{"protected":true,"statuses_count":42}`, clearCacheOnly),
+			wantErrKind: site.ErrKindForbidden,
+		},
+		{
+			name:        "protected account via KnownProfile with who-to-follow only on page 1 stays forbidden",
+			tab:         ProfileTabReplies,
+			body:        wrapTimeline("", whoToFollowOnly),
+			knownProf:   &UserProfile{RestID: uid, Protected: true, StatusesCount: 42},
+			wantErrKind: site.ErrKindForbidden,
+		},
+		{
+			name:             "normal page 2 end of timeline with cursor entry and 0 tweets stays clean stop",
+			tab:              ProfileTabReplies,
+			cursor:           "REP_CUR_LAST",
+			body:             wrapTimeline("", cursorOnlyEntries),
+			knownProf:        &UserProfile{RestID: uid, StatusesCount: 200},
+			wantUncertain:    false,
+			wantHasMore:      false,
+			wantVisibleLimit: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newTestXStore(t, "auth_token=SYNTH_DEG; ct0=SynthCT0Deg0001")
+			_, client := newSynthFrontendHarnessWithOpts(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.body))
+			}, store, nil)
+
+			page, err := client.GetUserTabTweets(context.Background(), UserTweetsRequest{
+				RestID:       uid,
+				Tab:          tc.tab,
+				Cursor:       tc.cursor,
+				KnownProfile: tc.knownProf,
+			})
+			if tc.wantErrKind != "" {
+				if !site.IsKind(err, tc.wantErrKind) {
+					t.Fatalf("err = %v, want kind %q", err, tc.wantErrKind)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(page.Posts) != 0 {
+				t.Fatalf("expected 0 posts, got %d", len(page.Posts))
+			}
+			if page.UncertainEmpty != tc.wantUncertain || page.HasMore != tc.wantHasMore || page.NextCursor != tc.wantNextCursor || page.ReachedVisibleLimit != tc.wantVisibleLimit {
+				t.Fatalf("page = (uncertain=%v hasMore=%v nextCursor=%q visLim=%v reason=%q), want (uncertain=%v hasMore=%v nextCursor=%q visLim=%v)",
+					page.UncertainEmpty, page.HasMore, page.NextCursor, page.ReachedVisibleLimit, page.UncertainReason,
+					tc.wantUncertain, tc.wantHasMore, tc.wantNextCursor, tc.wantVisibleLimit)
+			}
+		})
+	}
+}
+
 func TestAccountFollowingBookmarksLikesAndFeatureFlags(t *testing.T) {
 	t.Parallel()
 	// Verify default-off feature flags per x.md §15.1 #16.

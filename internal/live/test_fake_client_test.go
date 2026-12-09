@@ -159,19 +159,24 @@ func (c *testLiveHTTPClient) RoomInit(ctx context.Context, roomOrShortID int64) 
 	q.Set("id", strconv.FormatInt(roomOrShortID, 10))
 	fullURL := c.baseURL + "/room/v1/Room/room_init?" + q.Encode()
 	var raw struct {
-		RoomID     int64 `json:"room_id"`
-		ShortID    int64 `json:"short_id"`
-		UID        int64 `json:"uid"`
-		LiveStatus int   `json:"live_status"`
-		Encrypted  bool  `json:"encrypted"`
-		IsLocked   bool  `json:"is_locked"`
-		LiveTime   int64 `json:"live_time"`
+		RoomID      int64 `json:"room_id"`
+		ShortID     int64 `json:"short_id"`
+		UID         int64 `json:"uid"`
+		LiveStatus  int   `json:"live_status"`
+		Encrypted   bool  `json:"encrypted"`
+		IsLocked    bool  `json:"is_locked"`
+		IsSP        int   `json:"is_sp"`
+		SpecialType int   `json:"special_type"`
+		LiveTime    int64 `json:"live_time"`
 	}
 	if err := c.doJSON(ctx, fullURL, &raw); err != nil {
 		return site.LiveRoomInit{}, err
 	}
 	if raw.Encrypted || raw.IsLocked {
 		return site.LiveRoomInit{}, &site.Error{Site: site.Bilibili, Kind: site.ErrKindBlocked, Code: 203, Endpoint: site.SanitizeEndpoint(fullURL), Message: "该直播间已加密或封禁，不支持打开或录制"}
+	}
+	if raw.IsSP == 1 || raw.SpecialType == 1 {
+		return site.LiveRoomInit{}, &site.Error{Site: site.Bilibili, Kind: site.ErrKindBlocked, Code: 203, Endpoint: site.SanitizeEndpoint(fullURL), Message: "该直播间为付费/加密直播间，不支持打开或录制"}
 	}
 	if raw.RoomID <= 0 {
 		return site.LiveRoomInit{}, &site.Error{Site: site.Bilibili, Kind: site.ErrKindUnavailable, Endpoint: site.SanitizeEndpoint(fullURL), Message: "未找到对应的直播间"}
@@ -383,20 +388,25 @@ func (c *testLiveHTTPClient) LiveRoomPlayInfo(ctx context.Context, roomID int64,
 					if fName == "flv" && cName != "avc" && cName != "hevc" {
 						continue
 					}
+					var urls []string
+					for _, ui := range cd.URLInfo {
+						host := strings.TrimRight(strings.TrimSpace(ui.Host), "/")
+						parsed, pErr := url.Parse(host)
+						if pErr != nil || parsed.Host == "" || parsed.User != nil {
+							continue
+						}
+						if !strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https") {
+							continue
+						}
+						urls = append(urls, host+cd.BaseURL+ui.Extra)
+					}
+					if len(urls) == 0 {
+						continue
+					}
 					for _, aq := range cd.AcceptQn {
 						if aq > maxAccept {
 							maxAccept = aq
 						}
-					}
-					var urls []string
-					for _, ui := range cd.URLInfo {
-						host := strings.TrimRight(strings.TrimSpace(ui.Host), "/")
-						if host != "" {
-							urls = append(urls, host+cd.BaseURL+ui.Extra)
-						}
-					}
-					if len(urls) == 0 {
-						continue
 					}
 					out = append(out, cand{
 						protocol: pName, format: fName, codec: cName,

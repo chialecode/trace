@@ -264,7 +264,7 @@ TRACE 登录确认判定式（缺一不可；精确未登录错误码在 [ACT-01
 | `images`（备选 `image_post_info.images`） | `array` | 图文/实况页列表（详见 [§6.4](#images)） |
 | `music` | `object` | 配乐信息：`id_str`、`title`、`author`、`duration`（秒）、`play_url.url_list`、`is_original_sound`（见 [§6.4](#images)） |
 | `text_extra[].hashtag_name` | `array` | 话题标签列表 |
-| `filter_detail.{aweme_id, filter_reason, notice, detail_msg}` | `object`（顶层兄弟键） | 当 `aweme_detail` 为 `null` 时，若顶层存在非空 `filter_detail.filter_reason`（如作品已删除、私密、审核未通过），属于明确的 `unavailable`；若 `aweme_detail == null` 且无 `filter_detail`，属于风控拦截 `risk_control`！ |
+| `filter_detail.{aweme_id, filter_reason, notice, detail_msg}` | `object`（顶层兄弟键） | 当 `aweme_detail` 为 `null` 时，若顶层存在非空 `filter_detail.filter_reason`（如作品已删除、私密、审核未通过），属于明确的 `unavailable`；其中 `filter_reason == "status_self_see"` 时，由 `int64(aweme_id) >> 32` 解码近似发布时间，若 `now - publishTime` 落在 `[-300s, 7200s]`（刚发布约 2 小时内），仍归 `unavailable` 但提示“该作品可能刚发布仍在审核中，请几分钟后重试”，以与已删除/私密旧作品区分。若 `aweme_detail == null` 且无 `filter_detail`，属于风控拦截 `risk_control`！ |
 
 `aweme_type` 常见取值（`源码阅读（本机参考索引中的单个视频链接解析实现、用户视频列表解析实现、抖音签名与访问上下文实现，2026-11-12）`）：
 
