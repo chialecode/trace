@@ -3,15 +3,12 @@ package download
 import (
 	"fmt"
 	"math"
-	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/chialecode/trace/internal/library"
-	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/site"
 )
 
@@ -74,11 +71,6 @@ type qualityStreamSpec struct {
 	DurationLabel string
 
 	FallbackSpec string
-}
-
-type pageDowngradeCandidate struct {
-	reason          qualityDowngradeReason
-	reusedUntouched bool
 }
 
 // TrimRemoteDegradedPrefix strips the boilerplate ErrRemoteDegradedRefused
@@ -1734,695 +1726,163 @@ func formatQualityDowngradesMessage(reasons []qualityDowngradeReason, keepSuffix
 	return b.String()
 }
 
-func weiboVideoSpecDowngradeReason(
-	slot string,
-	local library.DouyinVideoInfo,
-	localBytes int64,
-	remoteW, remoteH, remoteFPS int,
-	remoteBitrate int64,
-	remoteQuality, remoteGear, remoteCodec, remoteDR string,
-	remoteExpectedSize int64,
-) (qualityDowngradeReason, bool) {
-	slot = firstNonEmptyStr(slot, "视频")
-	localPixels := int64(local.Width) * int64(local.Height)
-	remotePixels := int64(remoteW) * int64(remoteH)
-	localTier := normalizedVideoResolutionTier(local.Width, local.Height, local.QualityName, local.Gear)
-	remoteTier := normalizedVideoResolutionTier(remoteW, remoteH, remoteQuality, remoteGear)
-	bothBR := local.Bitrate > 0 && remoteBitrate > 0
-	localDR := VideoDynamicRangeRank(local.DynamicRange, local.Gear, local.QualityName)
-	remoteDRRank := VideoDynamicRangeRank(remoteDR, remoteGear, remoteQuality)
-	showSDR := localDR > 0 || remoteDRRank > 0
+// FormatDowngradeDetail purely renders a structured DowngradeDetail into a
+// user-facing qualityDowngradeReason (summary specs, detail specs, and
+// field-by-field diff lines) with zero comparison-walk or decision logic.
+func formatDowngradeDetail(d DowngradeDetail) qualityDowngradeReason {
+	slot := firstNonEmptyStr(d.Slot, "视频")
+	if d.HLSOnly {
+		localDV := library.DouyinVideoInfo{
+			QualityName: d.Local.QualityName,
+			Gear:        d.Local.Gear,
+			Codec:       d.Local.Codec,
+			FPS:         d.Local.FPS,
+			Bitrate:     d.Local.Bitrate,
+		}
+		return formatXHLSOnlyReason(
+			slot,
+			localDV,
+			d.Local.Width, d.Local.Height, d.Local.Bytes, d.Local.DurationSec,
+			d.Remote.Width, d.Remote.Height,
+			d.Remote.QualityName, d.Remote.Gear, d.Remote.Codec,
+			d.Remote.FPS, d.Remote.Bitrate, d.Remote.Bytes, d.Remote.DurationSec,
+		)
+	}
 
-	buildReason := func(dim string, includeBRInSpec bool) qualityDowngradeReason {
-		forceSDR := showSDR || dim == "动态范围"
-		localSpec := formatWeiboVideoSpec(local.Width, local.Height, localTier, local.FPS, local.Bitrate, local.QualityName, local.Gear, local.DynamicRange, dim, includeBRInSpec)
-		remoteSpec := formatWeiboVideoSpec(remoteW, remoteH, remoteTier, remoteFPS, remoteBitrate, remoteQuality, remoteGear, remoteDR, dim, includeBRInSpec)
+	bothBR := d.Local.Bitrate > 0 && d.Remote.Bitrate > 0
+	if d.Site == site.Weibo {
+		localTier := d.Local.Tier
+		if localTier <= 0 {
+			localTier = normalizedVideoResolutionTier(d.Local.Width, d.Local.Height, d.Local.QualityName, d.Local.Gear)
+		}
+		remoteTier := d.Remote.Tier
+		if remoteTier <= 0 {
+			remoteTier = normalizedVideoResolutionTier(d.Remote.Width, d.Remote.Height, d.Remote.QualityName, d.Remote.Gear)
+		}
+		localDR := VideoDynamicRangeRank(d.Local.DynamicRange, d.Local.Gear, d.Local.QualityName)
+		remoteDR := VideoDynamicRangeRank(d.Remote.DynamicRange, d.Remote.Gear, d.Remote.QualityName)
+		forceSDR := localDR > 0 || remoteDR > 0 || d.Dimension == "动态范围"
+		includeBRInSpec := d.Dimension == "分辨率" && bothBR
+		localSpec := formatWeiboVideoSpec(d.Local.Width, d.Local.Height, localTier, d.Local.FPS, d.Local.Bitrate, d.Local.QualityName, d.Local.Gear, d.Local.DynamicRange, d.Dimension, includeBRInSpec)
+		remoteSpec := formatWeiboVideoSpec(d.Remote.Width, d.Remote.Height, remoteTier, d.Remote.FPS, d.Remote.Bitrate, d.Remote.QualityName, d.Remote.Gear, d.Remote.DynamicRange, d.Dimension, includeBRInSpec)
 		localStream := buildWeiboStreamSpec(
-			local.QualityName, local.Gear, localTier, local.Width, local.Height,
-			local.Codec, local.FPS, local.DynamicRange, forceSDR,
-			local.Bitrate, localBytes, false, dim, localSpec,
+			d.Local.QualityName, d.Local.Gear, localTier, d.Local.Width, d.Local.Height,
+			d.Local.Codec, d.Local.FPS, d.Local.DynamicRange, forceSDR,
+			d.Local.Bitrate, d.Local.Bytes, false, d.Dimension, localSpec,
 		)
 		remoteStream := buildWeiboStreamSpec(
-			remoteQuality, remoteGear, remoteTier, remoteW, remoteH,
-			remoteCodec, remoteFPS, remoteDR, forceSDR,
-			remoteBitrate, remoteExpectedSize, true, dim, remoteSpec,
+			d.Remote.QualityName, d.Remote.Gear, remoteTier, d.Remote.Width, d.Remote.Height,
+			d.Remote.Codec, d.Remote.FPS, d.Remote.DynamicRange, forceSDR,
+			d.Remote.Bitrate, d.Remote.Bytes, true, d.Dimension, remoteSpec,
 		)
 		return qualityDowngradeReason{
 			Slot:       slot,
-			Dimension:  dim,
+			Dimension:  d.Dimension,
 			LocalSpec:  localSpec,
 			RemoteSpec: remoteSpec,
 			LocalDetail: formatWeiboDetailSpec(
-				local.QualityName, local.Gear, localTier, local.Width, local.Height,
-				local.Codec, local.FPS, local.DynamicRange, forceSDR,
-				local.Bitrate, localBytes, false,
+				d.Local.QualityName, d.Local.Gear, localTier, d.Local.Width, d.Local.Height,
+				d.Local.Codec, d.Local.FPS, d.Local.DynamicRange, forceSDR,
+				d.Local.Bitrate, d.Local.Bytes, false,
 			),
 			RemoteDetail: formatWeiboDetailSpec(
-				remoteQuality, remoteGear, remoteTier, remoteW, remoteH,
-				remoteCodec, remoteFPS, remoteDR, forceSDR,
-				remoteBitrate, remoteExpectedSize, true,
+				d.Remote.QualityName, d.Remote.Gear, remoteTier, d.Remote.Width, d.Remote.Height,
+				d.Remote.Codec, d.Remote.FPS, d.Remote.DynamicRange, forceSDR,
+				d.Remote.Bitrate, d.Remote.Bytes, true,
 			),
-			DiffLines: compareQualityStreamSpecs(dim, localStream, remoteStream, true, false),
+			DiffLines: compareQualityStreamSpecs(d.Dimension, localStream, remoteStream, true, false),
 		}
 	}
 
-	if localPixels > 0 && remotePixels > 0 {
-		if remotePixels < localPixels {
-			return buildReason("分辨率", bothBR), true
-		}
-		if remotePixels > localPixels {
-			return qualityDowngradeReason{}, false
-		}
-	} else if localTier > 0 && remoteTier > 0 {
-		if remoteTier < localTier {
-			return buildReason("分辨率档位", false), true
-		}
-		if remoteTier > localTier {
-			return qualityDowngradeReason{}, false
-		}
-	}
-	if remoteDRRank > localDR {
-		return qualityDowngradeReason{}, false
-	}
-	if remoteDRRank < localDR {
-		return buildReason("动态范围", false), true
-	}
-	if local.FPS > 0 && remoteFPS > 0 {
-		if remoteFPS > local.FPS {
-			return qualityDowngradeReason{}, false
-		}
-		if remoteFPS < local.FPS {
-			return buildReason("帧率", false), true
-		}
-	}
-	if local.Bitrate > 0 && remoteBitrate > 0 && remoteBitrate*100 < local.Bitrate*95 {
-		return buildReason("码率", false), true
-	}
-	return qualityDowngradeReason{}, false
-}
-
-func singleVideoDowngradeReason(local library.ItemMetadata, plan WorkDownloadPlan) (qualityDowngradeReason, bool) {
-	if !mediaIsValid(local, "video.mp4") || local.DouyinVideo == nil {
-		return qualityDowngradeReason{}, false
-	}
-	local = withDerivedLocalMediaIDs(local)
-	dv := *local.DouyinVideo
-	// Only enforce stream downgrade when referring to the same underlying video identity.
-	lID := library.SingleVideoMediaID(local)
-	pID := library.SanitizeMediaToken(plan.MediaID)
-	if lID != "" && library.MediaIDsConflict(string(plan.Site), lID, pID, planSingleVideoRemoteURLs(plan)...) {
-		return qualityDowngradeReason{}, false
-	}
-	if durationChangedSubstantively(local.Duration, plan.DurationSec) {
-		return qualityDowngradeReason{}, false
-	}
-	rel := firstNonEmptyStr(dv.File, "video.mp4")
-	var localBytes int64
-	if mf, ok := findMediaFileByPath(local.Media, rel); ok {
-		localBytes = mf.Bytes
-	}
-	if plan.Site == site.Weibo {
-		dv, _, _ = ProbeWeiboLocalVideoInfo(local.ItemDir, dv)
-		if dv.Width <= 0 || dv.Height <= 0 {
-			dv.Width, dv.Height = localVideoDimsForDegraded(local, &dv, rel, 0, 0)
-		}
-		return weiboVideoSpecDowngradeReason(
-			"视频", dv, localBytes,
-			plan.Width, plan.Height, plan.FPS, plan.Bitrate,
-			plan.QualityName, plan.VideoGear, plan.Codec, plan.DynamicRange, plan.ExpectedSize,
+	if d.Site == site.Douyin {
+		isLocalOriginal := d.Local.HasOriginal || strings.EqualFold(d.Local.Gear, douyinOriginalGear) || strings.Contains(d.Local.QualityName, douyinOriginalQuality)
+		missingOriginal := isLocalOriginal && !d.Remote.HasOriginal && !strings.EqualFold(d.Remote.Gear, douyinOriginalGear)
+		forceShowSDR := VideoDynamicRangeRank(d.Local.DynamicRange, d.Local.Gear, d.Local.QualityName) > 0 ||
+			VideoDynamicRangeRank(d.Remote.DynamicRange, d.Remote.Gear, d.Remote.QualityName) > 0
+		localSpec := formatDouyinVideoSpec(d.Local.QualityName, d.Local.Gear, d.Local.Width, d.Local.Height, d.Local.Bitrate, bothBR, false)
+		remoteSpec := formatDouyinVideoSpec(d.Remote.QualityName, d.Remote.Gear, d.Remote.Width, d.Remote.Height, d.Remote.Bitrate, bothBR, missingOriginal)
+		localStream := buildDouyinStreamSpec(
+			d.Local.QualityName, d.Local.Gear, d.Local.Width, d.Local.Height,
+			d.Local.Codec, d.Local.FPS, d.Local.DynamicRange, forceShowSDR,
+			d.Local.Bitrate, d.Local.Bytes, false, isLocalOriginal, false, localSpec,
 		)
-	}
-	dispW, dispH := localVideoDimsForDegraded(local, &dv, rel, 0, 0)
-	return workVideoDowngradeReason(
-		plan.Site, "视频", dv, dispW, dispH, localBytes,
-		plan.Width, plan.Height, plan.FPS, plan.Bitrate, plan.ExpectedSize,
-		plan.QualityName, plan.VideoGear, plan.Codec, plan.DynamicRange, len(plan.OriginalURLs) > 0,
-	)
-}
-
-func videoPageDowngradeReasonWithMedia(
-	local library.ItemMetadata,
-	lp library.NotePageRecord,
-	siteID site.ID,
-	page PlannedNotePage,
-	pageIdx int,
-	isMotion bool,
-	isGIF bool,
-) (qualityDowngradeReason, bool) {
-	if lp.VideoInfo == nil {
-		return qualityDowngradeReason{}, false
-	}
-	rel := lp.Video
-	if isMotion {
-		rel = lp.Motion
-	}
-	var localBytes int64
-	if rel != "" {
-		if mf, ok := findMediaFileByPath(local.Media, rel); ok {
-			localBytes = mf.Bytes
-		}
-	}
-	fallbackW, fallbackH := lp.Width, lp.Height
-	if isMotion {
-		fallbackW, fallbackH = 0, 0
-	}
-	dispW, dispH := localVideoDimsForDegraded(local, lp.VideoInfo, rel, fallbackW, fallbackH)
-	return videoPageDowngradeReasonFull(siteID, local.ItemDir, lp.VideoInfo, dispW, dispH, localBytes, page, pageIdx, isMotion, isGIF)
-}
-
-func videoPageDowngradeReasonInDir(
-	siteID site.ID,
-	itemDir string,
-	local *library.DouyinVideoInfo,
-	page PlannedNotePage,
-	pageIdx int,
-	isMotion bool,
-	isGIF bool,
-) (qualityDowngradeReason, bool) {
-	if local == nil {
-		return qualityDowngradeReason{}, false
-	}
-	return videoPageDowngradeReasonFull(siteID, itemDir, local, local.Width, local.Height, 0, page, pageIdx, isMotion, isGIF)
-}
-
-func videoPageDowngradeReasonFull(
-	siteID site.ID,
-	itemDir string,
-	local *library.DouyinVideoInfo,
-	dispW, dispH int,
-	localBytes int64,
-	page PlannedNotePage,
-	pageIdx int,
-	isMotion bool,
-	isGIF bool,
-) (qualityDowngradeReason, bool) {
-	if local == nil {
-		return qualityDowngradeReason{}, false
-	}
-	slot := formatNotePageSlotLabel(siteID, pageIdx, isMotion, isGIF)
-	dv := *local
-	pageW, pageH := page.effectiveVideoDims()
-	if siteID == site.Weibo {
-		dv, _, _ = ProbeWeiboLocalVideoInfo(itemDir, dv)
-		if dv.Width <= 0 || dv.Height <= 0 {
-			dv.Width = firstPositiveInt(dv.Width, dispW)
-			dv.Height = firstPositiveInt(dv.Height, dispH)
-		}
-		return weiboVideoSpecDowngradeReason(
-			slot, dv, localBytes,
-			pageW, pageH, page.FPS, page.Bitrate,
-			page.QualityName, page.Gear, page.Codec, page.DynamicRange, page.ExpectedSize,
+		remoteStream := buildDouyinStreamSpec(
+			d.Remote.QualityName, d.Remote.Gear, d.Remote.Width, d.Remote.Height,
+			d.Remote.Codec, d.Remote.FPS, d.Remote.DynamicRange, forceShowSDR,
+			d.Remote.Bitrate, d.Remote.Bytes, true, isLocalOriginal, d.Remote.HasOriginal, remoteSpec,
 		)
-	}
-	return workVideoDowngradeReason(
-		siteID, slot, dv, dispW, dispH, localBytes,
-		pageW, pageH, page.FPS, page.Bitrate, page.ExpectedSize,
-		page.QualityName, page.Gear, page.Codec, page.DynamicRange, len(page.OriginalURLs) > 0,
-	)
-}
-
-func workVideoDowngradeReason(
-	siteID site.ID,
-	slot string,
-	dv library.DouyinVideoInfo,
-	dispLocalW, dispLocalH int,
-	localBytes int64,
-	remoteW, remoteH, remoteFPS int,
-	remoteBitrate, remoteExpectedSize int64,
-	remoteQuality, remoteGear, remoteCodec, remoteDR string,
-	hasRemoteOriginal bool,
-) (qualityDowngradeReason, bool) {
-	slot = firstNonEmptyStr(slot, "视频")
-	localW := firstPositiveInt(dv.Width, dispLocalW)
-	localH := firstPositiveInt(dv.Height, dispLocalH)
-	localPixels := int64(localW) * int64(localH)
-	remotePixels := int64(remoteW) * int64(remoteH)
-	bothBR := dv.Bitrate > 0 && remoteBitrate > 0
-	isLocalOriginal := strings.EqualFold(dv.Gear, douyinOriginalGear) || strings.Contains(dv.QualityName, douyinOriginalQuality)
-	forceShowSDR := VideoDynamicRangeRank(dv.DynamicRange, dv.Gear, dv.QualityName) > 0 ||
-		VideoDynamicRangeRank(remoteDR, remoteGear, remoteQuality) > 0
-
-	douyinDetail := func() (string, string) {
-		return formatDouyinDetailSpec(
-				dv.QualityName, dv.Gear, localW, localH,
-				dv.Codec, dv.FPS, dv.DynamicRange, forceShowSDR,
-				dv.Bitrate, localBytes, false, false,
-			), formatDouyinDetailSpec(
-				remoteQuality, remoteGear, remoteW, remoteH,
-				remoteCodec, remoteFPS, remoteDR, forceShowSDR,
-				remoteBitrate, remoteExpectedSize, true, hasRemoteOriginal,
-			)
-	}
-	xDetail := func() (string, string) {
-		return formatXDetailSpec(
-				false, dv.QualityName, dv.Gear, localW, localH,
-				dv.Codec, dv.FPS, dv.Bitrate, localBytes, 0, false, false,
-			), formatXDetailSpec(
-				false, remoteQuality, remoteGear, remoteW, remoteH,
-				remoteCodec, remoteFPS, remoteBitrate, remoteExpectedSize, 0, false, true,
-			)
-	}
-
-	douyinDiff := func(dim, localSpec, remoteSpec string) []string {
-		ls := buildDouyinStreamSpec(
-			dv.QualityName, dv.Gear, localW, localH,
-			dv.Codec, dv.FPS, dv.DynamicRange, forceShowSDR,
-			dv.Bitrate, localBytes, false, isLocalOriginal, false, localSpec,
-		)
-		rs := buildDouyinStreamSpec(
-			remoteQuality, remoteGear, remoteW, remoteH,
-			remoteCodec, remoteFPS, remoteDR, forceShowSDR,
-			remoteBitrate, remoteExpectedSize, true, isLocalOriginal, hasRemoteOriginal, remoteSpec,
-		)
-		return compareQualityStreamSpecs(dim, ls, rs, true, false)
-	}
-	xDiff := func(dim, localSpec, remoteSpec string) []string {
-		ls := buildXStreamSpec(
-			false, dv.QualityName, dv.Gear, localW, localH,
-			dv.Codec, dv.FPS, dv.Bitrate, localBytes, 0, false, false, localSpec,
-		)
-		rs := buildXStreamSpec(
-			false, remoteQuality, remoteGear, remoteW, remoteH,
-			remoteCodec, remoteFPS, remoteBitrate, remoteExpectedSize, 0, false, true, remoteSpec,
-		)
-		return compareQualityStreamSpecs(dim, ls, rs, true, false)
-	}
-
-	if siteID == site.Douyin && isLocalOriginal &&
-		!hasRemoteOriginal && !strings.EqualFold(remoteGear, douyinOriginalGear) &&
-		!(localPixels > 0 && remotePixels > localPixels) {
-		dim := "原画档位"
-		if localPixels > 0 && remotePixels > 0 && remotePixels < localPixels {
-			dim = "分辨率"
-		}
-		localSpec := formatDouyinVideoSpec(dv.QualityName, dv.Gear, localW, localH, dv.Bitrate, bothBR, false)
-		remoteSpec := formatDouyinVideoSpec(remoteQuality, remoteGear, remoteW, remoteH, remoteBitrate, bothBR, true)
-		ld, rd := douyinDetail()
 		return qualityDowngradeReason{
-			Slot:         slot,
-			Dimension:    dim,
-			LocalSpec:    localSpec,
-			RemoteSpec:   remoteSpec,
-			LocalDetail:  ld,
-			RemoteDetail: rd,
-			DiffLines:    douyinDiff(dim, localSpec, remoteSpec),
-		}, true
-	}
-	if localPixels > 0 && remotePixels > 0 && remotePixels < localPixels {
-		if siteID == site.Douyin {
-			localSpec := formatDouyinVideoSpec(dv.QualityName, dv.Gear, localW, localH, dv.Bitrate, bothBR, false)
-			remoteSpec := formatDouyinVideoSpec(remoteQuality, remoteGear, remoteW, remoteH, remoteBitrate, bothBR, false)
-			ld, rd := douyinDetail()
-			return qualityDowngradeReason{
-				Slot:         slot,
-				Dimension:    "分辨率",
-				LocalSpec:    localSpec,
-				RemoteSpec:   remoteSpec,
-				LocalDetail:  ld,
-				RemoteDetail: rd,
-				DiffLines:    douyinDiff("分辨率", localSpec, remoteSpec),
-			}, true
-		}
-		localSpec := formatXVideoSpec(localW, localH, dv.Bitrate, "分辨率", bothBR)
-		remoteSpec := formatXVideoSpec(remoteW, remoteH, remoteBitrate, "分辨率", bothBR)
-		ld, rd := xDetail()
-		return qualityDowngradeReason{
-			Slot:         slot,
-			Dimension:    "分辨率",
-			LocalSpec:    localSpec,
-			RemoteSpec:   remoteSpec,
-			LocalDetail:  ld,
-			RemoteDetail: rd,
-			DiffLines:    xDiff("分辨率", localSpec, remoteSpec),
-		}, true
-	}
-	if siteID == site.X && dv.Bitrate > 0 && remoteBitrate > 0 && remoteBitrate < dv.Bitrate &&
-		(remotePixels == 0 || remotePixels <= localPixels) {
-		localSpec := formatXVideoSpec(localW, localH, dv.Bitrate, "码率", false)
-		remoteSpec := formatXVideoSpec(remoteW, remoteH, remoteBitrate, "码率", false)
-		ld, rd := xDetail()
-		return qualityDowngradeReason{
-			Slot:         slot,
-			Dimension:    "码率",
-			LocalSpec:    localSpec,
-			RemoteSpec:   remoteSpec,
-			LocalDetail:  ld,
-			RemoteDetail: rd,
-			DiffLines:    xDiff("码率", localSpec, remoteSpec),
-		}, true
-	}
-	return qualityDowngradeReason{}, false
-}
-
-// pageVideoSlotReusedUntouchedOnSafeUpgrade reports whether a verified local
-// Douyin multi-page "original" video or LivePhoto motion clip whose probed
-// MP4 dimensions exceed Douyin's transcoded bit_rate[] dimensions while
-// OriginalURLs is still present will be copied untouched from local V1 during
-// a safe non-conflict, non-forceOverwrite upgrade. Genuine downgrades (such as
-// lost OriginalURLs, transcoded-tier drops, single-video-to-multi-page
-// downgrades, or X/Weibo quality drops) always return false so they remain
-// strictly refused.
-func pageVideoSlotReusedUntouchedOnSafeUpgrade(
-	local library.ItemMetadata,
-	lp library.NotePageRecord,
-	siteID site.ID,
-	p PlannedNotePage,
-	now time.Time,
-) bool {
-	if siteID != site.Douyin || len(local.NotePages) == 0 || len(p.OriginalURLs) == 0 {
-		return false
-	}
-	localFile := ""
-	switch {
-	case lp.Video != "" && mediaIsValid(local, lp.Video):
-		localFile = lp.Video
-	case lp.Motion != "" && mediaIsValid(local, lp.Motion):
-		localFile = lp.Motion
-	default:
-		return false
-	}
-	if localFile == "" || lp.VideoInfo == nil {
-		return false
-	}
-	isLocalOriginal := strings.EqualFold(lp.VideoInfo.Gear, douyinOriginalGear) ||
-		strings.Contains(lp.VideoInfo.QualityName, douyinOriginalQuality)
-	if !isLocalOriginal {
-		return false
-	}
-	return !notePageVideoNeedsUpgradeAt("", "", lp.VideoInfo, p, true, now)
-}
-
-// multiPagePlanHasSafeWorkToDo reports whether a multi-page work plan has at
-// least one legitimate non-destructive upgrade, completion, or enrichment
-// target (e.g. another page upgrading to original/higher resolution, a missing
-// attachment/music/cover, an image quality upgrade, or newly added pages).
-func multiPagePlanHasSafeWorkToDo(local library.ItemMetadata, plan WorkDownloadPlan, cfg settings.DownloadSettings, now time.Time) bool {
-	if len(plan.Pages) == 0 {
-		return false
-	}
-	if local.Status != "complete" || len(local.Missing) > 0 {
-		return true
-	}
-	if len(plan.Pages) > len(local.NotePages) {
-		return true
-	}
-	if isSafeXArticleUpgrade(local, plan) {
-		return true
-	}
-	if plan.Site == site.Douyin && plan.Music != nil && len(plan.Music.PlayURLs) > 0 &&
-		(local.Music == nil || strings.TrimSpace(local.Music.File) == "" || !mediaIsValid(local, local.Music.File)) {
-		return true
-	}
-	if cfg.SaveCover && len(plan.CoverURLs) > 0 {
-		var coverMF library.MediaFile
-		hasValidCover := false
-		for _, mf := range local.Media {
-			if mf.Role == "cover" && mediaIsValid(local, mf.Path) {
-				coverMF = mf
-				hasValidCover = true
-				break
-			}
-		}
-		if !hasValidCover {
-			return true
-		}
-		localFull, _ := library.ResolveItemPathRead(local.ItemDir, coverMF.Path)
-		switch plan.Site {
-		case site.Douyin:
-			if ShouldUpgradeLocalImageSlot(localFull, coverMF.Path, coverMF.Source, 0, 0, plan.CoverURLs, 0, 0, douyinImageSlotUpgradeOptions(local.CacheStandardVersion, plan.CoverURLs)) {
-				return true
-			}
-		case site.X:
-			cands := buildXImageCandidateURLs(plan.CoverURLs)
-			if ShouldUpgradeLocalImageSlot(localFull, coverMF.Path, coverMF.Source, 0, 0, cands, 0, 0, XImageSlotUpgradeOptions(local.CacheStandardVersion, cands, false)) {
-				return true
-			}
+			Slot:       slot,
+			Dimension:  d.Dimension,
+			LocalSpec:  localSpec,
+			RemoteSpec: remoteSpec,
+			LocalDetail: formatDouyinDetailSpec(
+				d.Local.QualityName, d.Local.Gear, d.Local.Width, d.Local.Height,
+				d.Local.Codec, d.Local.FPS, d.Local.DynamicRange, forceShowSDR,
+				d.Local.Bitrate, d.Local.Bytes, false, false,
+			),
+			RemoteDetail: formatDouyinDetailSpec(
+				d.Remote.QualityName, d.Remote.Gear, d.Remote.Width, d.Remote.Height,
+				d.Remote.Codec, d.Remote.FPS, d.Remote.DynamicRange, forceShowSDR,
+				d.Remote.Bitrate, d.Remote.Bytes, true, d.Remote.HasOriginal,
+			),
+			DiffLines: compareQualityStreamSpecs(d.Dimension, localStream, remoteStream, true, false),
 		}
 	}
 
-	for i, p := range plan.Pages {
-		pageIdx := p.Index
-		if pageIdx <= 0 {
-			pageIdx = i + 1
-		}
-		lp, matched := findReusableLocalPage(local, plan, p, pageIdx, false)
-		if !matched {
-			return true
-		}
-		if lp.UnknownKind != "" && p.UnknownKind == "" {
-			return true
-		}
-		pageKind := strings.ToLower(strings.TrimSpace(p.Kind))
-		if pageKind == "" {
-			if len(p.VideoURLs) > 0 || len(p.OriginalURLs) > 0 {
-				pageKind = "live_photo"
-			} else {
-				pageKind = "image"
-			}
-		}
-		switch pageKind {
-		case "image":
-			if len(p.ImageURLs) > 0 && (lp.Image == "" || !mediaIsValid(local, lp.Image)) {
-				return true
-			}
-		case "live_photo", "motion":
-			if len(p.ImageURLs) > 0 && (lp.Image == "" || !mediaIsValid(local, lp.Image)) {
-				return true
-			}
-			if (len(p.VideoURLs) > 0 || len(p.OriginalURLs) > 0) && (lp.Motion == "" || !mediaIsValid(local, lp.Motion)) {
-				return true
-			}
-		case "video", "gif", "animated_gif":
-			if (len(p.VideoURLs) > 0 || len(p.OriginalURLs) > 0) && (lp.Video == "" || !mediaIsValid(local, lp.Video)) {
-				return true
-			}
-		}
-		if plan.Site == site.Weibo && strings.TrimSpace(p.WatermarkFreeURL) != "" &&
-			strings.TrimSpace(lp.NoWatermark) == "" && !lp.GIF && pageKind != "gif" && pageKind != "animated_gif" && pageKind != "video" {
-			return true
-		}
-		if planPageNeedsSafeUpgradeAt(local, lp, plan.Site, p, now) {
-			return true
-		}
-	}
-	return false
-}
-
-func planPageNeedsSafeUpgradeAt(local library.ItemMetadata, lp library.NotePageRecord, siteID site.ID, pp PlannedNotePage, now time.Time) bool {
-	pageKind := strings.ToLower(strings.TrimSpace(pp.Kind))
-	if lp.Video != "" && mediaIsValid(local, lp.Video) {
-		switch siteID {
-		case site.Douyin:
-			if lp.VideoInfo != nil {
-				if notePageVideoNeedsUpgradeAt("", "", lp.VideoInfo, pp, true, now) {
-					return true
-				}
-			} else if local.CacheStandardVersion < library.DouyinCacheStandardVersion {
-				vidW, vidH := pp.effectiveVideoDims()
-				localPixels := int64(lp.Width) * int64(lp.Height)
-				remotePixels := int64(vidW) * int64(vidH)
-				if len(pp.OriginalURLs) > 0 || (localPixels > 0 && remotePixels > localPixels) {
-					return true
-				}
-			}
-		case site.Weibo:
-			if lp.GIF && lp.Image == "" && (pageKind == "gif" || pageKind == "animated_gif") && hasWeiboGIFCandidateURL(pp.ImageURLs) {
-				return true
-			}
-			if notePageVideoNeedsUpgradeAt(site.Weibo, local.ItemDir, lp.VideoInfo, pp, true, now) {
-				return true
-			}
-		case site.X:
-			if !lp.GIF && pageKind != "gif" && pageKind != "animated_gif" {
-				if lp.VideoInfo == nil || xNotePageVideoNeedsUpgrade(lp.VideoInfo, pp) {
-					return true
-				}
-			}
-		}
-	}
-	if lp.Motion != "" && mediaIsValid(local, lp.Motion) && siteID == site.Douyin {
-		if lp.VideoInfo != nil {
-			if notePageVideoNeedsUpgradeAt("", "", lp.VideoInfo, pp, true, now) {
-				return true
-			}
-		} else if local.CacheStandardVersion < library.DouyinCacheStandardVersion && (len(pp.OriginalURLs) > 0 || len(pp.VideoURLs) > 0) {
-			return true
-		}
-	}
-	if lp.Image != "" && mediaIsValid(local, lp.Image) && len(pp.ImageURLs) > 0 {
-		mf, _ := findMediaFileByPath(local.Media, lp.Image)
-		localFull, _ := library.ResolveItemPathRead(local.ItemDir, lp.Image)
-		effW := firstPositiveInt(mf.Width, lp.Width)
-		effH := firstPositiveInt(mf.Height, lp.Height)
-		switch siteID {
-		case site.Weibo:
-			firstURL := pp.ImageURLs[0]
-			isGIF := lp.GIF || pageKind == "gif" || pageKind == "animated_gif"
-			if IsWeiboLocalPlaceholderImage(local.ItemDir, lp.Image, firstURL, pp.Width, pp.Height, isGIF) {
-				return true
-			}
-			if (pageKind == "gif" || pageKind == "animated_gif") && !strings.EqualFold(filepath.Ext(lp.Image), ".gif") {
-				return true
-			}
-			if weiboImageSlotShouldAttemptUpgradeOpts(local, mf, lp.Image, lp.Width, lp.Height, lp.CheckedWidth, lp.CheckedHeight, lp.CheckedReason, lp.CheckedAt, lp.CheckedRetryCount, pp.ImageURLs, pp.Width, pp.Height, false, true, now) {
-				return true
-			}
-		case site.Douyin:
-			if ShouldUpgradeLocalImageSlot(
-				localFull, lp.Image, mf.Source, effW, effH,
-				pp.ImageURLs, pp.Width, pp.Height,
-				douyinImageSlotUpgradeOptions(local.CacheStandardVersion, pp.ImageURLs),
-			) {
-				return true
-			}
-		case site.X:
-			cands := buildXImageCandidateURLs(pp.ImageURLs)
-			if ShouldUpgradeLocalImageSlot(
-				localFull, lp.Image, mf.Source, effW, effH,
-				cands, pp.Width, pp.Height,
-				XImageSlotUpgradeOptions(local.CacheStandardVersion, cands, false),
-			) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func localVideoDimsForDegraded(local library.ItemMetadata, videoInfo *library.DouyinVideoInfo, rel string, fallbackW, fallbackH int) (int, int) {
-	w, h := 0, 0
-	if videoInfo != nil {
-		w, h = videoInfo.Width, videoInfo.Height
-	}
-	w = firstPositiveInt(w, fallbackW)
-	h = firstPositiveInt(h, fallbackH)
-	if (w <= 0 || h <= 0) && rel != "" {
-		if mf, ok := findMediaFileByPath(local.Media, rel); ok {
-			w = firstPositiveInt(w, mf.Width)
-			h = firstPositiveInt(h, mf.Height)
-		}
-	}
-	return w, h
-}
-
-func allPageDowngradesReusedUntouched(cands []pageDowngradeCandidate) bool {
-	if len(cands) == 0 {
-		return false
-	}
-	for _, c := range cands {
-		if !c.reusedUntouched {
-			return false
-		}
-	}
-	return true
-}
-
-func formatQualityDowngradesFromCandidates(cands []pageDowngradeCandidate) error {
-	reasons := make([]qualityDowngradeReason, 0, len(cands))
-	for _, c := range cands {
-		reasons = append(reasons, c.reason)
-	}
-	return wrapRemoteDegradedMsg(formatQualityDowngradesMessage(reasons, "已保留本地原文件"))
-}
-
-func checkWorkPlanDegradedCandidates(local library.ItemMetadata, plan WorkDownloadPlan, now time.Time) (error, []pageDowngradeCandidate) {
-	if !localHasProtectedContent(local) {
-		return nil, nil
-	}
-	if localHasValidMedia(local) && !planHasAnyMediaURLs(plan) {
-		return wrapRemoteDegradedMsg("源站当前无可用媒体，已拒绝覆盖本地缓存"), nil
-	}
-	if plan.Site == site.X && len(plan.Pages) == 0 && isXPlanHLSOnly(plan) && mediaIsValidOrLocallyModified(local, "video.mp4") {
-		reason := buildXSingleHLSOnlyReason(local, plan)
-		return wrapRemoteDegradedMsg(formatQualityDowngradesMessage([]qualityDowngradeReason{reason}, "已保留本地 MP4")), nil
-	}
-	if len(plan.Pages) == 0 && len(local.NotePages) == 0 {
-		if reason, downgraded := singleVideoDowngradeReason(local, plan); downgraded {
-			return wrapRemoteDegradedMsg(formatQualityDowngradesMessage([]qualityDowngradeReason{reason}, "已保留本地原文件")), nil
-		}
-	}
-	var hlsReasons []qualityDowngradeReason
-	var pageDowngrades []pageDowngradeCandidate
-	for i, p := range plan.Pages {
-		pageIdx := p.Index
-		if pageIdx <= 0 {
-			pageIdx = i + 1
-		}
-		lp, matched := findReusableLocalPage(local, plan, p, pageIdx, false)
-		if !matched {
-			continue
-		}
-		hasLocalVid := lp.Video != "" && mediaIsValidOrLocallyModified(local, lp.Video)
-		hasLocalMotion := lp.Motion != "" && mediaIsValidOrLocallyModified(local, lp.Motion)
-		if !hasLocalVid && !hasLocalMotion {
-			continue
-		}
-		isGIF := lp.GIF || strings.EqualFold(p.Kind, "gif") || strings.EqualFold(p.Kind, "animated_gif")
-		isMotion := hasLocalMotion && !hasLocalVid
-		if hasLocalVid && plan.Site == site.X && (p.HLSOnly || isXPageHLSOnly(p)) {
-			hlsReasons = append(hlsReasons, buildXPageHLSOnlyReason(local, lp, p, pageIdx, isGIF))
-			continue
-		}
-		if lp.VideoInfo != nil && !durationChangedSubstantively(lp.Duration, p.DurationSec) {
-			if reason, downgraded := videoPageDowngradeReasonWithMedia(local, lp, plan.Site, p, pageIdx, isMotion, isGIF); downgraded {
-				pageDowngrades = append(pageDowngrades, pageDowngradeCandidate{
-					reason:          reason,
-					reusedUntouched: pageVideoSlotReusedUntouchedOnSafeUpgrade(local, lp, plan.Site, p, now),
-				})
-			}
-		}
-	}
-	if len(hlsReasons) > 0 {
-		return wrapRemoteDegradedMsg(formatQualityDowngradesMessage(hlsReasons, "已保留本地 MP4")), nil
-	}
-	return nil, pageDowngrades
-}
-
-func buildXSingleHLSOnlyReason(local library.ItemMetadata, plan WorkDownloadPlan) qualityDowngradeReason {
-	var dv library.DouyinVideoInfo
-	if local.DouyinVideo != nil {
-		dv = *local.DouyinVideo
-	}
-	rel := firstNonEmptyStr(dv.File, "video.mp4")
-	lw, lh := localVideoDimsForDegraded(local, local.DouyinVideo, rel, 0, 0)
-	var localBytes int64
-	localDur := local.Duration
-	if mf, ok := findMediaFileByPath(local.Media, rel); ok {
-		localBytes = mf.Bytes
-		if localDur <= 0 {
-			localDur = mf.Duration
-		}
-	}
-	return formatXHLSOnlyReason(
-		"视频", dv, lw, lh, localBytes, localDur,
-		plan.Width, plan.Height, plan.QualityName, plan.VideoGear, plan.Codec,
-		plan.FPS, plan.Bitrate, plan.ExpectedSize, plan.DurationSec,
+	includeBR := d.Dimension != "码率" && bothBR
+	localSpec := formatXVideoSpec(d.Local.Width, d.Local.Height, d.Local.Bitrate, d.Dimension, includeBR)
+	remoteSpec := formatXVideoSpec(d.Remote.Width, d.Remote.Height, d.Remote.Bitrate, d.Dimension, includeBR)
+	localStream := buildXStreamSpec(
+		false, d.Local.QualityName, d.Local.Gear, d.Local.Width, d.Local.Height,
+		d.Local.Codec, d.Local.FPS, d.Local.Bitrate, d.Local.Bytes, 0, false, false, localSpec,
 	)
+	remoteStream := buildXStreamSpec(
+		false, d.Remote.QualityName, d.Remote.Gear, d.Remote.Width, d.Remote.Height,
+		d.Remote.Codec, d.Remote.FPS, d.Remote.Bitrate, d.Remote.Bytes, 0, false, true, remoteSpec,
+	)
+	return qualityDowngradeReason{
+		Slot:       slot,
+		Dimension:  d.Dimension,
+		LocalSpec:  localSpec,
+		RemoteSpec: remoteSpec,
+		LocalDetail: formatXDetailSpec(
+			false, d.Local.QualityName, d.Local.Gear, d.Local.Width, d.Local.Height,
+			d.Local.Codec, d.Local.FPS, d.Local.Bitrate, d.Local.Bytes, 0, false, false,
+		),
+		RemoteDetail: formatXDetailSpec(
+			false, d.Remote.QualityName, d.Remote.Gear, d.Remote.Width, d.Remote.Height,
+			d.Remote.Codec, d.Remote.FPS, d.Remote.Bitrate, d.Remote.Bytes, 0, false, true,
+		),
+		DiffLines: compareQualityStreamSpecs(d.Dimension, localStream, remoteStream, true, false),
+	}
 }
 
-func buildXPageHLSOnlyReason(local library.ItemMetadata, lp library.NotePageRecord, p PlannedNotePage, pageIdx int, isGIF bool) qualityDowngradeReason {
-	var dv library.DouyinVideoInfo
-	if lp.VideoInfo != nil {
-		dv = *lp.VideoInfo
+// FormatWorkDiffDegradedError purely formats a WorkDiffReport whose Verdict is
+// WorkVerdictDegraded into an ErrRemoteDegradedRefused-wrapped error.
+func FormatWorkDiffDegradedError(report WorkDiffReport) error {
+	if report.Verdict != WorkVerdictDegraded {
+		return nil
 	}
-	lw, lh := localVideoDimsForDegraded(local, lp.VideoInfo, lp.Video, lp.Width, lp.Height)
-	var localBytes int64
-	localDur := lp.Duration
-	if lp.Video != "" {
-		if mf, ok := findMediaFileByPath(local.Media, lp.Video); ok {
-			localBytes = mf.Bytes
-			if localDur <= 0 {
-				localDur = mf.Duration
-			}
+	if strings.TrimSpace(report.DegradedHardMessage) != "" {
+		return wrapRemoteDegradedMsg(report.DegradedHardMessage)
+	}
+	if len(report.Downgrades) == 0 {
+		return nil
+	}
+	reasons := make([]qualityDowngradeReason, 0, len(report.Downgrades))
+	allHLS := true
+	for _, d := range report.Downgrades {
+		if !d.HLSOnly {
+			allHLS = false
 		}
+		reasons = append(reasons, formatDowngradeDetail(d))
 	}
-	rw, rh := p.effectiveVideoDims()
-	slot := formatNotePageSlotLabel(site.X, pageIdx, false, isGIF)
-	return formatXHLSOnlyReason(
-		slot, dv, lw, lh, localBytes, localDur,
-		rw, rh, p.QualityName, p.Gear, p.Codec,
-		p.FPS, p.Bitrate, p.ExpectedSize, p.DurationSec,
-	)
+	keepSuffix := "已保留本地原文件"
+	if allHLS {
+		keepSuffix = "已保留本地 MP4"
+	}
+	return wrapRemoteDegradedMsg(formatQualityDowngradesMessage(reasons, keepSuffix))
 }
 
 func formatLocalCachedWorkVideoSpec(siteID site.ID, dv library.DouyinVideoInfo, w, h int, bytes int64) string {
