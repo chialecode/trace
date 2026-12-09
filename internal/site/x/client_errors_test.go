@@ -17,6 +17,7 @@ import (
 )
 
 func TestPacingSerialGateRedirectDisableAndBodyCap(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_AUTH_PACE; ct0=SynthCT0Pace0001")
 
 	var curTimeMu sync.Mutex
@@ -113,6 +114,7 @@ func TestPacingSerialGateRedirectDisableAndBodyCap(t *testing.T) {
 }
 
 func TestCT0PassiveSyncInvalidRejectionAnd353SingleReplay(t *testing.T) {
+	t.Parallel()
 	t.Run("passive Set-Cookie ct0 sync and invalid ct0 ignored", func(t *testing.T) {
 		store := newTestXStore(t, "auth_token=SYNTH_AUTH_CT0; ct0=SynthCT0Init0001")
 		var callCount atomic.Int32
@@ -264,6 +266,7 @@ func TestCT0PassiveSyncInvalidRejectionAnd353SingleReplay(t *testing.T) {
 }
 
 func TestPerOperationRateLimitBrakeZeroUpstreamRequests(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_AUTH_RL; ct0=SynthCT0RL0001")
 
 	var clockMu sync.Mutex
@@ -363,6 +366,7 @@ func TestPerOperationRateLimitBrakeZeroUpstreamRequests(t *testing.T) {
 }
 
 func TestErrorClassificationEveryRowAndZeroAutomaticRetries(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(1795327200, 0).UTC()
 
 	// Part 1: Direct unit table covering EVERY row of docs/research/x.md §10.1.
@@ -489,6 +493,7 @@ func TestErrorClassificationEveryRowAndZeroAutomaticRetries(t *testing.T) {
 }
 
 func TestClientFrontendDriftRefreshCooldownQuotaAndBearerSentinel(t *testing.T) {
+	t.Parallel()
 	homeV1 := mustReadTestdata(t, "webpack_home.html")
 	mainV1 := mustReadTestdata(t, "webpack_main.js")
 	ondemandV1 := mustReadTestdata(t, "webpack_ondemand.js")
@@ -629,6 +634,7 @@ func TestClientFrontendDriftRefreshCooldownQuotaAndBearerSentinel(t *testing.T) 
 }
 
 func TestXClearRateLimitsAndHeaderlessManualProbe200(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_AUTH_RL_CLEAR; ct0=SynthCT0RLClear01")
 	now := time.Unix(1795327200, 0).UTC()
 	futureReset := now.Add(15 * time.Minute).Unix()
@@ -714,6 +720,7 @@ func TestXClearRateLimitsAndHeaderlessManualProbe200(t *testing.T) {
 }
 
 func TestRateLimitErrorResetAtPrefersBlockedUntil(t *testing.T) {
+	t.Parallel()
 	reset := time.Date(2026, 12, 2, 18, 5, 0, 0, time.UTC)
 	blockedLater := reset.Add(42 * time.Second)
 	blockedEarlier := reset.Add(-10 * time.Second)

@@ -6,6 +6,7 @@ import (
 )
 
 func TestBase62MidMblogIDVectors(t *testing.T) {
+	t.Parallel()
 	// All 7 positive vectors from docs/research/weibo.md §3.2.
 	vectors := []struct {
 		name    string
@@ -43,6 +44,7 @@ func TestBase62MidMblogIDVectors(t *testing.T) {
 }
 
 func TestBase62MidPrecisionBeyondFloat64(t *testing.T) {
+	t.Parallel()
 	// 19-digit mid strictly beyond 2^53 (9007199254740992) must round-trip losslessly.
 	const highMid = "9007199254740993123"
 	mblogid, err := MidToMblogID(highMid)
@@ -65,6 +67,7 @@ func TestBase62MidPrecisionBeyondFloat64(t *testing.T) {
 }
 
 func TestBase62RejectsInvalidInputs(t *testing.T) {
+	t.Parallel()
 	// Vector #8 from weibo.md §3.2 plus additional invalid cases.
 	badMblogIDs := []struct {
 		name string

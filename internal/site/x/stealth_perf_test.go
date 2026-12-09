@@ -150,6 +150,7 @@ func synthEmptyUserTweetsPayload(restID, screenName string) string {
 }
 
 func TestAdapterSetOnListPostsFetchedCallback(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_AUTH_ADAPTER_CB; ct0=SynthCT0Cb0001")
 	const restID = "1000000000000000701"
 	var returnEmpty atomic.Bool
@@ -220,6 +221,7 @@ func TestAdapterSetOnListPostsFetchedCallback(t *testing.T) {
 }
 
 func TestXGraphQLHeaderOrderRefererAndPromotedFlags(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_AUTH_GQLHDR; ct0=SynthCT0Gql0001")
 	const restID = "1000000000000000702"
 	const handle = "synth_creator"
@@ -356,12 +358,14 @@ func TestXGraphQLHeaderOrderRefererAndPromotedFlags(t *testing.T) {
 }
 
 func TestXFrontendMetadataDefaultTTLIs12Hours(t *testing.T) {
+	t.Parallel()
 	if DefaultFrontendMetadataTTL != 12*time.Hour {
 		t.Fatalf("DefaultFrontendMetadataTTL = %v, want 12h", DefaultFrontendMetadataTTL)
 	}
 }
 
 func TestXUserProfileShortTTLCache(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_AUTH_CACHE1; ct0=SynthCT0Cache01")
 
 	var clockMu sync.Mutex
@@ -488,6 +492,7 @@ func TestXUserProfileShortTTLCache(t *testing.T) {
 }
 
 func TestXLocalProactiveRateLimitIsolationAndSoftPacing(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_AUTH_RLISO; ct0=SynthCT0RlIso01")
 
 	var clockMu sync.Mutex

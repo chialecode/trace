@@ -12,6 +12,7 @@ import (
 )
 
 func TestDouyinStaticImagesRankingAndWatermarkFreeAltFields(t *testing.T) {
+	t.Parallel()
 	// 1. filterNoteImageURLs orders non-thumb & uncapped/larger explicit :W:H caps
 	//    ahead of smaller caps/thumbs, and at equal/uncapped resolution ranks
 	//    .jpeg/.png > .webp/.avif/.image > .heic and ~noop > higher qNN > implicit :0:0 > q75,
@@ -147,6 +148,7 @@ func TestDouyinStaticImagesRankingAndWatermarkFreeAltFields(t *testing.T) {
 }
 
 func TestDouyinVideoResolutionTierAndUnifiedRanking(t *testing.T) {
+	t.Parallel()
 	// 1. Pixel-first classifyResolutionTier: 720p with quality_type=10 stays 720P;
 	//    cinema-widescreen 1920x816 -> 1080P, 3840x1600 -> 4K; tall portrait 1080x2400 -> 1080P;
 	//    shortEdge == 0 falls back to gear_name / corrected quality_type.
@@ -254,6 +256,7 @@ func TestDouyinVideoResolutionTierAndUnifiedRanking(t *testing.T) {
 }
 
 func TestDouyinOriginalSourceFallbackAndNotePagesOriginalURLs(t *testing.T) {
+	t.Parallel()
 	// 1. originalSourceURLs falls back to play_addr_h264 / play_addr_265 / bit_rate[].play_addr.uri.
 	ep := DefaultEndpoints().PlayOriginal
 	for _, tc := range []struct {
@@ -387,6 +390,7 @@ func TestDouyinOriginalSourceFallbackAndNotePagesOriginalURLs(t *testing.T) {
 }
 
 func TestDouyinLivePullDatasNon5KeysAndHLSOnlyOriginDowngradeHint(t *testing.T) {
+	t.Parallel()
 	mediaSpec := site.DouyinLiveTransport("", false)
 
 	// 1. pull_datas fallback + options.qualities ranking non-5 sdk_keys (or4, origin_60, uhd_60).
@@ -515,6 +519,7 @@ func TestDouyinLivePullDatasNon5KeysAndHLSOnlyOriginDowngradeHint(t *testing.T) 
 }
 
 func TestDouyinSelectFLVMergesMatchingTierBackupURLs(t *testing.T) {
+	t.Parallel()
 	mediaSpec := site.DouyinLiveTransport("Mozilla/5.0 Test", false)
 
 	// stream_data yields origin main on edge-f11; pull_datas yields matching origin edge-l1 (plus a duplicate of f11
@@ -592,6 +597,7 @@ func TestDouyinSelectFLVMergesMatchingTierBackupURLs(t *testing.T) {
 }
 
 func TestDouyinAudioExtraURIFallbackAndFormatRanking(t *testing.T) {
+	t.Parallel()
 	// 1. music.extra original_song_url / original_sound_url fallback & format ranking (.flac > .m4a > .mp3).
 	nodeExtra := &rawMusicNode{
 		IDStr: "7610000000000000081",

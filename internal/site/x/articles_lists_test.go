@@ -103,6 +103,7 @@ func buildSynthArticleTweetJSON(statusID, uid, handle string, entityMapArray boo
 }
 
 func TestXArticleParsingEntityMapArrayAndObjectAndMediaEntities(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_ART_01; ct0=SynthArtCT0")
 	uid := "1000000000000000001"
 	statusID := "1791257321273778601"
@@ -205,6 +206,7 @@ func TestXArticleParsingEntityMapArrayAndObjectAndMediaEntities(t *testing.T) {
 }
 
 func TestUserArticlesTweetsPaginationAndFieldToggles(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_ART_TAB_01; ct0=SynthArtTabCT0")
 	uid := "1000000000000000001"
 	id1 := "1791257321273778701"
@@ -278,6 +280,7 @@ func TestUserArticlesTweetsPaginationAndFieldToggles(t *testing.T) {
 }
 
 func TestListsTwoHopLazyDiscoveryFeatureSplitPaginationAndRateBrake(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_LIST_01; ct0=SynthListCT0")
 	homeBytes := mustReadTestdata(t, "webpack_home.html")
 	ondemandBytes := mustReadTestdata(t, "webpack_ondemand.js")
@@ -567,6 +570,7 @@ self.webpackChunk.push([[9201], {
 }
 
 func TestResolveLinksArticlesAndPublicLists(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_RES_01; ct0=SynthResCT0")
 	var reqCount atomic.Int32
 	_, client := newSynthFrontendHarnessWithOpts(t, func(w http.ResponseWriter, r *http.Request) {
@@ -617,6 +621,7 @@ func TestResolveLinksArticlesAndPublicLists(t *testing.T) {
 }
 
 func TestClampNonNegativeIntBounds(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in   int64
 		want int

@@ -52,6 +52,7 @@ func synthVectorPrivateKey(t *testing.T) *ecdsa.PrivateKey {
 }
 
 func TestKeyPairGenerationSEC1EncodingAndRoundTrip(t *testing.T) {
+	t.Parallel()
 	fixedTime := func() time.Time { return time.Unix(synthVectorTimestamp, 0).UTC() }
 
 	st, err := GenerateState(nil, fixedTime)
@@ -101,6 +102,7 @@ func TestKeyPairGenerationSEC1EncodingAndRoundTrip(t *testing.T) {
 }
 
 func TestDeterministicVectorKeyDerivationAndASN1Signature(t *testing.T) {
+	t.Parallel()
 	priv := synthVectorPrivateKey(t)
 	st, err := StateFromPrivateKey(priv, func() time.Time { return time.Unix(synthVectorTimestamp, 0).UTC() })
 	if err != nil {
@@ -220,6 +222,7 @@ func TestDeterministicVectorKeyDerivationAndASN1Signature(t *testing.T) {
 }
 
 func TestParseServerResponseAndMerge(t *testing.T) {
+	t.Parallel()
 	serverJSON := `{"ts_sign":"ts.2.synth_srv_ts_01","ticket":"hash.SYNTH_SRV_TICKET_01","client_cert":"SYNTH_CERT_01"}`
 	encodedHeader := base64.StdEncoding.EncodeToString([]byte(serverJSON))
 
@@ -275,6 +278,7 @@ func TestParseServerResponseAndMerge(t *testing.T) {
 }
 
 func TestIsGuardedPath(t *testing.T) {
+	t.Parallel()
 	for _, p := range []string{
 		"/aweme/v1/web/user/profile/self/",
 		"https://www.douyin.com/aweme/v1/web/user/profile/self?aid=6383",

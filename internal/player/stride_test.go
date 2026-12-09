@@ -8,6 +8,7 @@ import (
 // A 1080x1920 portrait frame arrived as 8,355,840 bytes (4352-byte rows) while
 // MF_MT_DEFAULT_STRIDE said 4320; using 4320 sheared every row (garbled video).
 func TestPaddedRowsAreNotSheared(t *testing.T) {
+	t.Parallel()
 	if got := contiguousStride("rgb32", 1080, 1920, 4320, 8355840); got != 4352 {
 		t.Fatalf("stride = %d, want 4352", got)
 	}

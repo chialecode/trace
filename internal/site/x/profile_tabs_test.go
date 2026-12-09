@@ -15,6 +15,7 @@ import (
 )
 
 func TestProfileTabOperationsDiscoveredFromWebpackAndViteMainJS(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name         string
 		homeFile     string
@@ -118,6 +119,7 @@ func TestProfileTabOperationsDiscoveredFromWebpackAndViteMainJS(t *testing.T) {
 }
 
 func TestProfileTabOperationsOptionalWhenMissingFromBundle(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_OPT_01; ct0=SynthOptCT0")
 	homeBytes := mustReadTestdata(t, "webpack_home.html")
 	ondemandBytes := mustReadTestdata(t, "webpack_ondemand.js")
@@ -222,6 +224,7 @@ func makeRetweetTimelineTweet(outerID, uid, handle, origID, origUID, origHandle,
 }
 
 func TestUserTweetsAndRepliesConversationFilteringWhoToAndPagination(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_REP_01; ct0=SynthRepCT0")
 	uid := "1000000000000000001"
 	otherUID := "1000000000000000088"
@@ -331,6 +334,7 @@ func TestUserTweetsAndRepliesConversationFilteringWhoToAndPagination(t *testing.
 }
 
 func TestUserMediaVerticalGridAddToModuleAndCleanEmpty(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_MED_01; ct0=SynthMedCT0")
 	uid := "1000000000000000001"
 	otherUID := "1000000000000000088"
@@ -445,6 +449,7 @@ func TestUserMediaVerticalGridAddToModuleAndCleanEmpty(t *testing.T) {
 }
 
 func TestUserHighlightsTweetsTight50Per15MinBucketAndCleanEmpty(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_HL_01; ct0=SynthHLCT0")
 	uid := "1000000000000000001"
 	hlID1 := "1791257321273778301"
@@ -530,6 +535,7 @@ func TestUserHighlightsTweetsTight50Per15MinBucketAndCleanEmpty(t *testing.T) {
 }
 
 func TestResolveLinkPreservesProfileTabsAcrossDomainsAndMirrors(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_RES_TAB; ct0=SynthResTabCT0")
 	uid := "1000000000000000001"
 	var screenCalls atomic.Int32
@@ -584,6 +590,7 @@ func TestResolveLinkPreservesProfileTabsAcrossDomainsAndMirrors(t *testing.T) {
 }
 
 func TestSubscriptionAdapterRedLineNeverPollsProfileTabOps(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_SUB_01; ct0=SynthSubCT0")
 	uid := "1000000000000000001"
 

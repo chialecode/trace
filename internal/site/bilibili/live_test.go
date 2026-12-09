@@ -11,6 +11,7 @@ import (
 )
 
 func TestLivePlayInfoHTTPFLVFallbackAndCDNOrdering(t *testing.T) {
+	t.Parallel()
 	client, _, _ := newTestLoggedClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/room/v1/Room/room_init":
@@ -97,6 +98,7 @@ func TestLivePlayInfoHTTPFLVFallbackAndCDNOrdering(t *testing.T) {
 }
 
 func TestLivePlayInfoPrefersHLSFMP4OverHTTPFLV(t *testing.T) {
+	t.Parallel()
 	client, _, _ := newTestLoggedClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/room/v1/Room/room_init":
@@ -170,6 +172,7 @@ func TestLivePlayInfoPrefersHLSFMP4OverHTTPFLV(t *testing.T) {
 }
 
 func TestLivePlayInfoRejectsUnsupportedFormatsAndKeepsMCDNOnlyFallback(t *testing.T) {
+	t.Parallel()
 	// 1. Unsupported HLS-TS only is still rejected.
 	clientTS, _, _ := newTestLoggedClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{

@@ -8,6 +8,7 @@ import (
 )
 
 func TestUserProfileWebsiteURLExtractionAndSafety(t *testing.T) {
+	t.Parallel()
 	store := newTestXStore(t, "auth_token=SYNTH_WEB_01; ct0=SynthCT0Web0001")
 
 	cases := []struct {

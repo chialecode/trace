@@ -10,6 +10,7 @@ import (
 )
 
 func TestMediaClientCheckRedirectReturnsStructuredBlockedError(t *testing.T) {
+	t.Parallel()
 	prod := NewClient(ClientOptions{AllowLocalhost: false})
 	mediaClient, _ := prod.MediaHTTPClient()
 	if mediaClient == nil || mediaClient.CheckRedirect == nil {
@@ -56,6 +57,7 @@ func TestMediaClientCheckRedirectReturnsStructuredBlockedError(t *testing.T) {
 }
 
 func TestPlayURLPopulatesSameRankFallbackVideosAndMatches(t *testing.T) {
+	t.Parallel()
 	client, _, _ := newTestLoggedClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/x/player/wbi/playurl" {
 			http.NotFound(w, r)

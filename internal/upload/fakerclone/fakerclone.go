@@ -11,6 +11,7 @@ package fakerclone
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -24,24 +25,56 @@ func Enabled() bool { return os.Getenv("TRACE_FAKE_RCLONE") == "1" }
 
 // Main acts as rclone with args and returns the exit code.
 func Main(args []string) int {
-	mode := os.Getenv("TRACE_FAKE_RCLONE_MODE")
+	return RunContext(context.Background(), args, nil, os.Stdout, os.Stderr)
+}
+
+// RunContext acts as rclone in-process using explicit env and output writers
+// (goroutine-safe for parallel tests) and returns the exit code. When env is
+// nil, os.Getenv is used.
+func RunContext(ctx context.Context, args []string, env []string, stdout, stderr io.Writer) int {
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	getenv := func(key string) string {
+		if env == nil {
+			return os.Getenv(key)
+		}
+		prefix := key + "="
+		for i := len(env) - 1; i >= 0; i-- {
+			if strings.HasPrefix(env[i], prefix) {
+				return strings.TrimPrefix(env[i], prefix)
+			}
+		}
+		return ""
+	}
+	mode := getenv("TRACE_FAKE_RCLONE_MODE")
 	switch mode {
 	case "fail":
-		fmt.Fprintln(os.Stderr, "2026/11/19 10:00:00 ERROR : Attempt 1/3 failed with 1 errors and: something broke")
+		fmt.Fprintln(stderr, "2026/11/19 10:00:00 ERROR : Attempt 1/3 failed with 1 errors and: something broke")
 		return 1
 	case "quota":
-		fmt.Fprintln(os.Stderr, "2026/11/19 10:00:00 ERROR : video.mp4: Failed to copy: googleapi: Error 403: User rate limit exceeded., userRateLimitExceeded")
+		fmt.Fprintln(stderr, "2026/11/19 10:00:00 ERROR : video.mp4: Failed to copy: googleapi: Error 403: User rate limit exceeded., userRateLimitExceeded")
 		return 7
 	case "config":
-		fmt.Fprintln(os.Stderr, `2026/11/19 10:00:00 Failed to create file system for "gdrive:trace": didn't find section in config file`)
+		fmt.Fprintln(stderr, `2026/11/19 10:00:00 Failed to create file system for "gdrive:trace": didn't find section in config file`)
 		return 1
 	case "slow":
-		time.Sleep(2 * time.Second)
+		timer := time.NewTimer(2 * time.Second)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return 1
+		}
 	}
 	if len(args) == 0 {
 		return 2
 	}
-	root := os.Getenv("TRACE_FAKE_RCLONE_ROOT")
+	root := getenv("TRACE_FAKE_RCLONE_ROOT")
+	logPath := getenv("TRACE_FAKE_RCLONE_LOG")
 	switch args[0] {
 	case "copy":
 		if len(args) < 3 {
@@ -78,21 +111,21 @@ func Main(args []string) int {
 		}
 		for _, n := range names {
 			if err := copyFile(filepath.Join(src, filepath.FromSlash(n)), filepath.Join(dst, filepath.FromSlash(n))); err != nil {
-				fmt.Fprintln(os.Stderr, "ERROR : "+n+": can't copy - source file is being updated")
+				fmt.Fprintln(stderr, "ERROR : "+n+": can't copy - source file is being updated")
 				return 1
 			}
 		}
-		logCall("copy", args[2], names)
+		logCall(logPath, "copy", args[2], names)
 		return 0
 	case "deletefile":
 		if len(args) < 2 {
 			return 2
 		}
 		_ = os.Remove(mapRemote(root, args[1]))
-		logCall("deletefile", args[1], nil)
+		logCall(logPath, "deletefile", args[1], nil)
 		return 0
 	case "version":
-		fmt.Println("rclone v0.0.0-fake")
+		fmt.Fprintln(stdout, "rclone v0.0.0-fake")
 		return 0
 	}
 	return 2
@@ -126,8 +159,7 @@ func copyFile(src, dst string) error {
 	return out.Close()
 }
 
-func logCall(cmd, dst string, names []string) {
-	path := os.Getenv("TRACE_FAKE_RCLONE_LOG")
+func logCall(path, cmd, dst string, names []string) {
 	if path == "" {
 		return
 	}

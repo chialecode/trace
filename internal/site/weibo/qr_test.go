@@ -85,6 +85,7 @@ func newFastQRTestClient(t *testing.T, baseURL string, store *credential.Store, 
 }
 
 func TestWeiboQREndToEndFlowCrossDomainAllowlistAndVerification(t *testing.T) {
+	t.Parallel()
 	qrPNG := makeSyntheticQRPNG(t, 64, 64)
 	const (
 		synthQRID = "SYNTH_QRID_0123456789"
@@ -344,6 +345,7 @@ func TestWeiboQREndToEndFlowCrossDomainAllowlistAndVerification(t *testing.T) {
 }
 
 func TestWeiboQRImageRenderingModesAndGuards(t *testing.T) {
+	t.Parallel()
 	t.Run("jpeg_reencoded_to_png", func(t *testing.T) {
 		jpgBytes := makeSyntheticQRJPEG(t, 48, 48)
 		var srv *httptest.Server
@@ -423,6 +425,7 @@ func TestWeiboQRImageRenderingModesAndGuards(t *testing.T) {
 }
 
 func TestWeiboQRPollStatesErrorsRiskControlAndLocalExpiry(t *testing.T) {
+	t.Parallel()
 	qrPNG := makeSyntheticQRPNG(t, 32, 32)
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	nowFn := func() time.Time { return now }
@@ -560,6 +563,7 @@ func TestWeiboQRPollStatesErrorsRiskControlAndLocalExpiry(t *testing.T) {
 }
 
 func TestWeiboQRCancelSupersedeAndVerificationFailureNeverOverwriteCred(t *testing.T) {
+	t.Parallel()
 	qrPNG := makeSyntheticQRPNG(t, 32, 32)
 
 	t.Run("canceled_mid_flight_never_writes_cred", func(t *testing.T) {
@@ -689,6 +693,7 @@ func TestWeiboQRCancelSupersedeAndVerificationFailureNeverOverwriteCred(t *testi
 }
 
 func TestValidateWeiboSSOCrossDomainAndQRImageURLAllowlist(t *testing.T) {
+	t.Parallel()
 	allowedSSO := []string{
 		"https://passport.weibo.com/wbsso/login?ticket=t1",
 		"https://passport.weibo.com:443/sso/v2/login?entry=miniblog",
@@ -754,6 +759,7 @@ func TestValidateWeiboSSOCrossDomainAndQRImageURLAllowlist(t *testing.T) {
 }
 
 func TestUnwrapJSONPStrictValidation(t *testing.T) {
+	t.Parallel()
 	cb := "STK_17600000000001"
 	valid := []string{
 		`STK_17600000000001({"retcode":20000000})`,
@@ -791,6 +797,7 @@ func TestUnwrapJSONPStrictValidation(t *testing.T) {
 }
 
 func TestWeiboQRWebPImageTranscodingAndGuardBlockedErrorPreservation(t *testing.T) {
+	t.Parallel()
 	t.Run("webp_qr_image_transcoded_to_png", func(t *testing.T) {
 		// Minimal valid 1x1 lossless VP8L WebP image.
 		webp1x1 := []byte{

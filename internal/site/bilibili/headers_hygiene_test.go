@@ -16,6 +16,7 @@ import (
 )
 
 func TestBilibiliTransportsEnableHTTP2(t *testing.T) {
+	t.Parallel()
 	c := NewClient(ClientOptions{PacingInterval: -1})
 	apiTr, ok := c.apiClient.Transport.(*http.Transport)
 	if !ok || apiTr == nil || !apiTr.ForceAttemptHTTP2 {
@@ -28,6 +29,7 @@ func TestBilibiliTransportsEnableHTTP2(t *testing.T) {
 }
 
 func TestBilibiliDynamicHeadersOriginAndNonChromiumGuard(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	seen := make(map[string]http.Header)
 	record := func(key string, r *http.Request) {
@@ -294,6 +296,7 @@ func TestBilibiliDynamicHeadersOriginAndNonChromiumGuard(t *testing.T) {
 }
 
 func TestBilibiliPacingJitterInjectable(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"code": 0,
@@ -343,6 +346,7 @@ func TestBilibiliPacingJitterInjectable(t *testing.T) {
 }
 
 func TestBilibiliPacingJitterDefaultsScaleWithCustomInterval(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		pacing     time.Duration

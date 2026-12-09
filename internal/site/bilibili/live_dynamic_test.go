@@ -6,6 +6,7 @@ import (
 )
 
 func TestParseLiveRcmdDynamicVariants(t *testing.T) {
+	t.Parallel()
 	t.Run("parent_area_and_watched_fallbacks_string_numbers", func(t *testing.T) {
 		inner := `{
 			"live_play_info": {
@@ -156,6 +157,7 @@ func TestParseLiveRcmdDynamicVariants(t *testing.T) {
 }
 
 func TestParseLiveShareDynamicOfflineFallback(t *testing.T) {
+	t.Parallel()
 	rawJSON := `{
 		"id_str": "900000000000001005",
 		"type": "DYNAMIC_TYPE_LIVE",
@@ -197,6 +199,7 @@ func TestParseLiveShareDynamicOfflineFallback(t *testing.T) {
 }
 
 func TestParseLiveDynamicToleratesEmptyNonNumericAndNegativeFields(t *testing.T) {
+	t.Parallel()
 	t.Run("live_rcmd_empty_and_placeholder_numeric_strings", func(t *testing.T) {
 		inner := `{
 			"live_play_info": {

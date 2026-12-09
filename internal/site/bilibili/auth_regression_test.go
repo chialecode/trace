@@ -9,6 +9,7 @@ import (
 )
 
 func TestRenewalRejectsUnverifiedAccount(t *testing.T) {
+	t.Parallel()
 	for _, response := range []string{
 		`{"code":0,"data":{"isLogin":true,"mid":20002,"uname":"different"}}`,
 		`{"code":0,"data":{"isLogin":false}}`,
@@ -50,6 +51,7 @@ func TestRenewalRejectsUnverifiedAccount(t *testing.T) {
 }
 
 func TestQRConfirmationRequiresValidCandidate(t *testing.T) {
+	t.Parallel()
 	client, store, _ := newTestLoggedClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/x/passport-login/web/qrcode/generate":

@@ -18,6 +18,7 @@ type testRoundTripperFunc func(*http.Request) (*http.Response, error)
 func (f testRoundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestBilibiliSecurityAndProtocolRegressions(t *testing.T) {
+	t.Parallel()
 	t.Run("ValidateMediaURL enforces port 443 and AllowLocalhost probe stays compatible", func(t *testing.T) {
 		prod := NewClient(ClientOptions{AllowLocalhost: false})
 		if err := prod.ValidateMediaURL("https://upos-sz-mirror.bilivideo.com:8443/v.m4s"); err == nil {

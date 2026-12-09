@@ -9,6 +9,7 @@ import (
 )
 
 func TestRewriteSafeSinaWeiboAppURLCardlistAndSafeCardWebURL(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		in   string
@@ -77,6 +78,7 @@ func TestRewriteSafeSinaWeiboAppURLCardlistAndSafeCardWebURL(t *testing.T) {
 }
 
 func TestParsePageInfoRewritesSinaWeiboAndSinaURLCardURLs(t *testing.T) {
+	t.Parallel()
 	client := NewClient(ClientOptions{MinInterval: -1})
 
 	t.Run("supertopic sinaweibo pageinfo card", func(t *testing.T) {
@@ -123,6 +125,7 @@ func TestParsePageInfoRewritesSinaWeiboAndSinaURLCardURLs(t *testing.T) {
 }
 
 func TestWeiboTopicStructTagStructAndLongTextTopicLinks(t *testing.T) {
+	t.Parallel()
 	t.Run("post topic_struct and tag_struct emit exact page links and dedupe", func(t *testing.T) {
 		client := NewClient(ClientOptions{MinInterval: -1})
 		raw := `{

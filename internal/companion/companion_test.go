@@ -23,6 +23,7 @@ import (
 )
 
 func TestSelectListenCandidatesExcludesPhysicalCGNATAndPublic(t *testing.T) {
+	t.Parallel()
 	ifaces := []NetworkInterface{
 		{
 			Name:    "Ethernet",
@@ -73,6 +74,7 @@ func TestSelectListenCandidatesExcludesPhysicalCGNATAndPublic(t *testing.T) {
 }
 
 func TestIsAllowedSourceRules(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		ip      string
 		virtual bool
@@ -101,6 +103,7 @@ func TestIsAllowedSourceRules(t *testing.T) {
 }
 
 func TestStoreCorruptRecoveryAndNewerSchemaRejection(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, StateFileName)
 
@@ -137,6 +140,7 @@ func TestStoreCorruptRecoveryAndNewerSchemaRejection(t *testing.T) {
 }
 
 func TestStoreTokenHashAndDeviceLimitAndRevoke(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	st, err := OpenStore(dir, "TestPC")
 	if err != nil {
@@ -192,6 +196,7 @@ func TestStoreTokenHashAndDeviceLimitAndRevoke(t *testing.T) {
 }
 
 func TestPairingSecurityRules(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	st, err := OpenStore(dir, "TestPC")
 	if err != nil {
@@ -274,6 +279,7 @@ func TestPairingSecurityRules(t *testing.T) {
 }
 
 func TestServerSecurityMiddlewareAndSentinelNoLeak(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	st, err := OpenStore(dir, "TestPC")
 	if err != nil {
@@ -403,6 +409,7 @@ func TestServerSecurityMiddlewareAndSentinelNoLeak(t *testing.T) {
 }
 
 func TestEventQueueOverflowNonBlocking(t *testing.T) {
+	t.Parallel()
 	// Verify that pushing > 256 events into a client's queue never blocks and marks needsSync.
 	c := &wsClient{
 		deviceID:   "dev-1",
@@ -440,6 +447,7 @@ func TestEventQueueOverflowNonBlocking(t *testing.T) {
 }
 
 func TestManualPairingMITMIdentityCodeMismatchAbortsWithoutSendingCode(t *testing.T) {
+	t.Parallel()
 	dirReal := t.TempDir()
 	dirMITM := t.TempDir()
 

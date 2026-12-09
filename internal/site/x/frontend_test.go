@@ -57,6 +57,7 @@ func (rt *absRewriteTransport) RoundTrip(req *http.Request) (*http.Response, err
 }
 
 func TestFrontendDiscoveryWebpackAndViteFixtures(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name           string
 		homeFile       string
@@ -293,6 +294,7 @@ func TestFrontendDiscoveryWebpackAndViteFixtures(t *testing.T) {
 }
 
 func TestFrontendDiscoveryWebpackNumericChunkMap(t *testing.T) {
+	t.Parallel()
 	home := string(mustReadTestdata(t, "webpack_home.html"))
 	home = strings.Replace(
 		home,
@@ -311,6 +313,7 @@ func TestFrontendDiscoveryWebpackNumericChunkMap(t *testing.T) {
 }
 
 func TestFrontendDiscoverySingleflight10ConcurrentCallers(t *testing.T) {
+	t.Parallel()
 	homeBytes := mustReadTestdata(t, "webpack_home.html")
 	mainBytes := mustReadTestdata(t, "webpack_main.js")
 	ondemandBytes := mustReadTestdata(t, "webpack_ondemand.js")
@@ -425,6 +428,7 @@ func TestFrontendDiscoverySingleflight10ConcurrentCallers(t *testing.T) {
 }
 
 func TestFrontendDiscoveryRefreshCooldown10Minutes(t *testing.T) {
+	t.Parallel()
 	homeBytes := mustReadTestdata(t, "webpack_home.html")
 	mainBytes := mustReadTestdata(t, "webpack_main.js")
 	ondemandBytes := mustReadTestdata(t, "webpack_ondemand.js")
@@ -517,6 +521,7 @@ func TestFrontendDiscoveryRefreshCooldown10Minutes(t *testing.T) {
 }
 
 func TestShouldTriggerFrontendRefresh(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		status     int
@@ -541,6 +546,7 @@ func TestShouldTriggerFrontendRefresh(t *testing.T) {
 }
 
 func TestFrontendStaticAssetSecurityGuards(t *testing.T) {
+	t.Parallel()
 	// Direct URL validation checks (host, path, scheme, port, traversal, userinfo).
 	badURLs := []string{
 		"",
@@ -788,6 +794,7 @@ func TestFrontendStaticAssetSecurityGuards(t *testing.T) {
 }
 
 func TestFrontendDiscoveryQuotaHookAbortsBeforeNetwork(t *testing.T) {
+	t.Parallel()
 	homeBytes := mustReadTestdata(t, "webpack_home.html")
 	mainBytes := mustReadTestdata(t, "webpack_main.js")
 	ondemandBytes := mustReadTestdata(t, "webpack_ondemand.js")
@@ -832,6 +839,7 @@ func TestFrontendDiscoveryQuotaHookAbortsBeforeNetwork(t *testing.T) {
 }
 
 func TestFrontendDiscoveryParseFailuresAndBearerSentinelNeverInErrors(t *testing.T) {
+	t.Parallel()
 	const bearerSentinel = "SYNTHETIC_WEB_BEARER_TOKEN_0001"
 	homeBytes := mustReadTestdata(t, "webpack_home.html")
 	mainBytes := mustReadTestdata(t, "webpack_main.js")
@@ -943,6 +951,7 @@ func TestFrontendDiscoveryParseFailuresAndBearerSentinelNeverInErrors(t *testing
 }
 
 func TestFrontendStripStaticAuthHeadersIncludesRefererAndOrigin(t *testing.T) {
+	t.Parallel()
 	req, err := http.NewRequest(http.MethodGet, "https://abs.twimg.com/responsive-web/client-web/main.synth01a.js", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -967,6 +976,7 @@ func TestFrontendStripStaticAuthHeadersIncludesRefererAndOrigin(t *testing.T) {
 }
 
 func TestFrontendDiscoveryHoldsSerialGateAcrossHTTPIO(t *testing.T) {
+	t.Parallel()
 	homeBytes := mustReadTestdata(t, "webpack_home.html")
 	mainBytes := mustReadTestdata(t, "webpack_main.js")
 	ondemandBytes := mustReadTestdata(t, "webpack_ondemand.js")
@@ -1134,6 +1144,7 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func TestParseHomeHTMLOndemandDecoyQuotedIDAndLegacyPreference(t *testing.T) {
+	t.Parallel()
 	baseHTML := string(mustReadTestdata(t, "webpack_home.html"))
 
 	t.Run("ignores_earlier_initial_state_decoy_and_prefers_hex_hash_after_ondemand", func(t *testing.T) {
@@ -1219,6 +1230,7 @@ func TestParseHomeHTMLOndemandDecoyQuotedIDAndLegacyPreference(t *testing.T) {
 }
 
 func TestParseMainBundleInitialStateDefaultsAndEmptyFeatureSwitches(t *testing.T) {
+	t.Parallel()
 	homeBytes := mustReadTestdata(t, "webpack_home.html")
 	mainBytes := mustReadTestdata(t, "webpack_main.js")
 	ondemandBytes := mustReadTestdata(t, "webpack_ondemand.js")
@@ -1354,6 +1366,7 @@ func TestParseMainBundleInitialStateDefaultsAndEmptyFeatureSwitches(t *testing.T
 }
 
 func TestExtractBearerTokenPrefersClassicWebBearerOverIncidentalProse(t *testing.T) {
+	t.Parallel()
 	const classicBearer = "AAAAAAAAAAAAAAAAAAAA" + "SynthClassicWebBearerToken0123456789%3Dabcdef0123456789"
 	mainJS := string(mustReadTestdata(t, "webpack_main.js"))
 	// Inject an incidental "Bearer ..." prose string and a named bearer_token BEFORE the real classic A{16,} bearer.
@@ -1387,6 +1400,7 @@ func stripOptionalOpsFromWebpackMain(mainJS string) string {
 }
 
 func TestFrontendDiscoverySplitLazyChunksWebpackAndVite(t *testing.T) {
+	t.Parallel()
 	baseHome := string(mustReadTestdata(t, "webpack_home.html"))
 	baseMain := string(mustReadTestdata(t, "webpack_main.js"))
 	ondemandBytes := mustReadTestdata(t, "webpack_ondemand.js")
@@ -1661,6 +1675,7 @@ func TestFrontendDiscoverySplitLazyChunksWebpackAndVite(t *testing.T) {
 }
 
 func TestFrontendDiscoveryMissingOptionalMineOpsDoNotBreakCoreOrBreaker(t *testing.T) {
+	t.Parallel()
 	baseHome := string(mustReadTestdata(t, "webpack_home.html"))
 	baseMain := string(mustReadTestdata(t, "webpack_main.js"))
 	ondemandBytes := mustReadTestdata(t, "webpack_ondemand.js")
@@ -1783,6 +1798,7 @@ func TestFrontendDiscoveryMissingOptionalMineOpsDoNotBreakCoreOrBreaker(t *testi
 }
 
 func TestFrontendDiscoveryLazyChunkSecurityAndQuotaGuards(t *testing.T) {
+	t.Parallel()
 	baseHome := string(mustReadTestdata(t, "webpack_home.html"))
 	baseMain := string(mustReadTestdata(t, "webpack_main.js"))
 	ondemandBytes := mustReadTestdata(t, "webpack_ondemand.js")
@@ -2020,6 +2036,7 @@ func TestFrontendDiscoveryLazyChunkSecurityAndQuotaGuards(t *testing.T) {
 }
 
 func TestFrontendDiscoveryWebpackRealisticSplitBookmarksAndLikes(t *testing.T) {
+	t.Parallel()
 	baseHome := string(mustReadTestdata(t, "webpack_home.html"))
 	baseMain := string(mustReadTestdata(t, "webpack_main.js"))
 	ondemandBytes := mustReadTestdata(t, "webpack_ondemand.js")
@@ -2222,6 +2239,7 @@ func TestFrontendDiscoveryWebpackRealisticSplitBookmarksAndLikes(t *testing.T) {
 }
 
 func TestFrontendDiscoveryViteMapDepsAndOperationAliases(t *testing.T) {
+	t.Parallel()
 	viteHome := mustReadTestdata(t, "vite_home.html")
 	viteMain := string(mustReadTestdata(t, "vite_main.js"))
 	viteOndemand := mustReadTestdata(t, "vite_ondemand.js")
@@ -2329,6 +2347,7 @@ func TestFrontendDiscoveryViteMapDepsAndOperationAliases(t *testing.T) {
 }
 
 func TestGraphQLMissingNullFeaturesSelfHealOnRefreshReplay(t *testing.T) {
+	t.Parallel()
 	baseHome := string(mustReadTestdata(t, "webpack_home.html"))
 	baseMain := string(mustReadTestdata(t, "webpack_main.js"))
 	ondemandBytes := mustReadTestdata(t, "webpack_ondemand.js")

@@ -11,6 +11,7 @@ import (
 // exhausted quota neither stops live checks nor is drained by them; it still
 // stops during backoff. Other automatic work is charged as before.
 func TestLiveRequestsSkipHourlyQuota(t *testing.T) {
+	t.Parallel()
 	mgr := regressionSubscriptions(t)
 	now := time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)
 	mgr.SetNowFunc(func() time.Time { return now })
@@ -36,6 +37,7 @@ func TestLiveRequestsSkipHourlyQuota(t *testing.T) {
 }
 
 func TestBilibiliLiveRequestsSkipHourlyQuotaAndLiveBackoffIsolation(t *testing.T) {
+	t.Parallel()
 	mgr := regressionSubscriptions(t)
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	mgr.SetNowFunc(func() time.Time { return now })
@@ -103,6 +105,7 @@ func TestBilibiliLiveRequestsSkipHourlyQuotaAndLiveBackoffIsolation(t *testing.T
 }
 
 func TestSiteBackgroundQuotaRecoveryAtWaitsForBatch(t *testing.T) {
+	t.Parallel()
 	mgr := regressionSubscriptions(t)
 	now := time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC)
 	mgr.SetNowFunc(func() time.Time { return now })

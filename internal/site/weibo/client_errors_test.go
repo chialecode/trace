@@ -77,6 +77,7 @@ func newFastTestClient(t *testing.T, baseURL string, store *credential.Store, ex
 }
 
 func TestClientSerialPacingHeadersAndXSRFSync(t *testing.T) {
+	t.Parallel()
 	var inFlight atomic.Int32
 	var maxInFlight atomic.Int32
 	var gotHeadersMu sync.Mutex
@@ -223,6 +224,7 @@ func TestClientSerialPacingHeadersAndXSRFSync(t *testing.T) {
 }
 
 func TestClientResponseBodyCapAndNoAutoRedirect(t *testing.T) {
+	t.Parallel()
 	var redirectHits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -262,6 +264,7 @@ func TestClientResponseBodyCapAndNoAutoRedirect(t *testing.T) {
 }
 
 func TestErrorClassificationMatrixZeroRetryAndCredPreservation(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name             string
 		status           int
@@ -569,6 +572,7 @@ func TestErrorClassificationMatrixZeroRetryAndCredPreservation(t *testing.T) {
 }
 
 func TestFetchImageCookielessAndRejectsDisguisedHTML(t *testing.T) {
+	t.Parallel()
 	var seenCookie string
 	var seenReferer string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -611,6 +615,7 @@ func TestFetchImageCookielessAndRejectsDisguisedHTML(t *testing.T) {
 }
 
 func TestProbeRawReturnsUnfilteredStatusAndBody(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Cookie") != "" {
 			t.Errorf("guestNoCookie probe unexpectedly sent Cookie")
@@ -657,6 +662,7 @@ func (r *trackingReadCloser) Close() error {
 }
 
 func TestFetchImageAllowsLargeOriginalsAboveJSONBodyCapAndBoundsOversize(t *testing.T) {
+	t.Parallel()
 	// 5 MiB synthetic JPEG payload (> 4 MiB defaultMaxBodyBytes) must succeed on default Weibo Client.
 	const fiveMiB = 5 * 1024 * 1024
 	largeJPEG := make([]byte, fiveMiB)
@@ -735,6 +741,7 @@ func TestFetchImageAllowsLargeOriginalsAboveJSONBodyCapAndBoundsOversize(t *test
 }
 
 func TestFetchImageRecoversFromPlaceholderViaPublicCDNFallbackWithoutCookie(t *testing.T) {
+	t.Parallel()
 	palette := color.Palette{
 		color.RGBA{R: 240, G: 240, B: 240, A: 255},
 		color.RGBA{R: 120, G: 120, B: 120, A: 255},
@@ -828,6 +835,7 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func TestWeiboSecFetchAndNonChromiumHeaders(t *testing.T) {
+	t.Parallel()
 	var hdrMu sync.Mutex
 	var ajaxHeaders http.Header
 	var tvHeaders http.Header

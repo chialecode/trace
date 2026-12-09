@@ -77,6 +77,7 @@ func TestDecodePathsAgreeOnPixels(t *testing.T) {
 }
 
 func TestDecodeSizeFitsWindowAndKeepsAspect(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ w, h, tw, th int }{
 		{3840, 2160, 1920, 1080},
 		{2160, 3840, 1080, 1920},
@@ -121,6 +122,7 @@ func syntheticMuxedMP4(t *testing.T) string {
 // at the position afterwards goes on from it, and seeking the audio leaves
 // the video reader where it is.
 func TestPreviewAndAudioSeekOnMediaFoundation(t *testing.T) {
+	t.Parallel()
 	dec, err := OpenMediaFile(syntheticMuxedMP4(t))
 	if err != nil {
 		t.Skipf("Media Foundation unavailable: %v", err)
@@ -160,6 +162,7 @@ func TestPreviewAndAudioSeekOnMediaFoundation(t *testing.T) {
 }
 
 func TestMFDecoderPureAudioM4AAndVideoFirstUnchanged(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	m4aPath := filepath.Join(tmp, "music.m4a")
 	vPath := filepath.Join(tmp, "video.m4s")

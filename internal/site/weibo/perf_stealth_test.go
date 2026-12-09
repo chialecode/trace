@@ -43,6 +43,7 @@ func newPerfWeiboClient(t *testing.T, rawCookie string, handler http.HandlerFunc
 }
 
 func TestAdapterSetOnListPostsFetched(t *testing.T) {
+	t.Parallel()
 	client, _ := newPerfWeiboClient(t, "SUB=_2A25_test_sub; SUBP=0033_test; XSRF-TOKEN=xsrf_1", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -96,6 +97,7 @@ func TestAdapterSetOnListPostsFetched(t *testing.T) {
 }
 
 func TestClientEnrichLongTextSkipsShowAndEnrichesOrigin(t *testing.T) {
+	t.Parallel()
 	var showCalls atomic.Int32
 	var longTextCalls atomic.Int32
 	var gotReferers []string
@@ -178,6 +180,7 @@ func TestClientEnrichLongTextSkipsShowAndEnrichesOrigin(t *testing.T) {
 }
 
 func TestGetPostSkipsRedundantLongTextWhenShowReturnsFullBody(t *testing.T) {
+	t.Parallel()
 	var longTextCalls atomic.Int32
 	var showReferer string
 	fullText := strings.Repeat("这是一段超过一百四十个字符的完整微博正文内容用于验证跳过多余长文接口。", 6)
@@ -223,6 +226,7 @@ func TestGetPostSkipsRedundantLongTextWhenShowReturnsFullBody(t *testing.T) {
 }
 
 func TestSessionCookieRotationOverlayAndLogoutReset(t *testing.T) {
+	t.Parallel()
 	var callNum atomic.Int32
 	var secondCookieHeader string
 	var secondXSRFHeader string
@@ -269,6 +273,7 @@ func TestSessionCookieRotationOverlayAndLogoutReset(t *testing.T) {
 }
 
 func TestBareOKMinus100ReclassifiedWhenSessionStillAlive(t *testing.T) {
+	t.Parallel()
 	t.Run("alive_session_reclassified_to_risk_control", func(t *testing.T) {
 		var basicInfoCalls atomic.Int32
 		client, _ := newPerfWeiboClient(t, "SUB=_2A25_alive_sub; SUBP=0033_alive; XSRF-TOKEN=xsrf_alive", func(w http.ResponseWriter, r *http.Request) {
@@ -331,6 +336,7 @@ func TestBareOKMinus100ReclassifiedWhenSessionStillAlive(t *testing.T) {
 }
 
 func TestEditHistoryStopsBeforeTrailingEmptyPage2(t *testing.T) {
+	t.Parallel()
 	var pageCalls atomic.Int32
 	var gotReferer string
 
@@ -378,6 +384,7 @@ func TestEditHistoryStopsBeforeTrailingEmptyPage2(t *testing.T) {
 }
 
 func TestQRSSOSecFetchHeadersAndHomepageWarmup(t *testing.T) {
+	t.Parallel()
 	var ssoSite, ssoMode, ssoDest string
 	var warmHits atomic.Int32
 
@@ -421,6 +428,7 @@ func TestQRSSOSecFetchHeadersAndHomepageWarmup(t *testing.T) {
 }
 
 func TestBareMinus100ProbeNonAuthDoesNotExpireAndSingleReports(t *testing.T) {
+	t.Parallel()
 	t.Run("quota_probe_does_not_expire_or_report_risk", func(t *testing.T) {
 		var budgetCalls atomic.Int32
 		var breakerCalls atomic.Int32
@@ -524,6 +532,7 @@ func TestBareMinus100ProbeNonAuthDoesNotExpireAndSingleReports(t *testing.T) {
 }
 
 func TestEditHistoryExpectedEditCountDoesNotStopEarlyOnShortPage(t *testing.T) {
+	t.Parallel()
 	var pageCalls atomic.Int32
 	client, _ := newPerfWeiboClient(t, "SUB=_2A25_edit_sub; SUBP=0033_e; XSRF-TOKEN=xsrf_e", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

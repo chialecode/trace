@@ -17,6 +17,7 @@ import (
 )
 
 func TestAdapterSetOnListWorksFetchedCallback(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const secUID = "MS4wLjABAAAA_SYNTH_CB_AUTHOR001"
 	var returnEmpty atomic.Bool
@@ -117,6 +118,7 @@ func TestAdapterSetOnListWorksFetchedCallback(t *testing.T) {
 }
 
 func TestDouyinWebIDPersistenceTTWIDBindingAndSingleFlightWarmup(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const secUID = "MS4wLjABAAAA_SYNTH_WEBID_AUTH1"
 	const webID1 = "7555111122223333444"
@@ -294,6 +296,7 @@ func TestDouyinWebIDPersistenceTTWIDBindingAndSingleFlightWarmup(t *testing.T) {
 }
 
 func TestDouyinCookieHardwareConsistency(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const secUID = "MS4wLjABAAAA_SYNTH_HW_CONSIST1"
 
@@ -394,6 +397,7 @@ func TestDouyinCookieHardwareConsistency(t *testing.T) {
 }
 
 func TestDouyinLiveEnterRoomOmitsOriginAndSharesStatusStream(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const webRID = "888877776666"
 	var enterHits atomic.Int32

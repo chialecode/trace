@@ -56,6 +56,7 @@ func (f *syntheticSiteFetcher) resetCalls() {
 }
 
 func TestSubscriptionsV2ToV3MigrationBackupAndNewerRejection(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	dataDir := filepath.Join(root, "data")
 	cacheDir := filepath.Join(root, "cache")
@@ -240,6 +241,7 @@ func TestSubscriptionsV2ToV3MigrationBackupAndNewerRejection(t *testing.T) {
 }
 
 func TestPerSiteBranchValuesUnknownSiteRejectionAndThreeWayIsolation(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {
@@ -436,6 +438,7 @@ func TestPerSiteBranchValuesUnknownSiteRejectionAndThreeWayIsolation(t *testing.
 }
 
 func TestMixedThreeSiteSubscriptionBaselinePinnedFastRetweetUncertainEmptyAndAutoCache(t *testing.T) {
+	t.Parallel()
 	var biliMu sync.Mutex
 	biliDynamics := map[string][]site.DynamicItem{
 		"1001": {
@@ -889,6 +892,7 @@ func TestMixedThreeSiteSubscriptionBaselinePinnedFastRetweetUncertainEmptyAndAut
 }
 
 func TestWeiboHourlyQuotaRoundCapPacingMaxPagesManualBypassAndCheckPlan(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {
@@ -1116,6 +1120,7 @@ func TestWeiboHourlyQuotaRoundCapPacingMaxPagesManualBypassAndCheckPlan(t *testi
 }
 
 func TestWeiboFollowingImportPreservesExistingAndExcludesAutoRecord(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
 	if err != nil {

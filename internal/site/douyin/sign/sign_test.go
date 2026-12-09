@@ -267,6 +267,7 @@ func decodeABogus(sig string) (*decodedABogus, error) {
 }
 
 func TestSM3StandardVectors(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		msg  []byte
@@ -320,6 +321,7 @@ func mustHex(t *testing.T, s string) []byte {
 }
 
 func TestSignSpecDeterministicVectors(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("Vector1_Unprotected_Mod3Eq0", func(t *testing.T) {
@@ -476,6 +478,7 @@ func TestSignSpecDeterministicVectors(t *testing.T) {
 }
 
 func TestDecodeABogusStructuralSelfCheck(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	browsers := []struct {
 		ua       string
@@ -571,6 +574,7 @@ func TestDecodeABogusStructuralSelfCheck(t *testing.T) {
 }
 
 func TestQueryOrderPreservedAndNoDoubleEncoding(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	params := []Pair{
 		{Key: "z_last", Value: "MS4wLjABAAAA_a-b_c__1"},
@@ -599,6 +603,7 @@ func TestQueryOrderPreservedAndNoDoubleEncoding(t *testing.T) {
 }
 
 func TestSecSDKRulesAndValidation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	nowFn := func() time.Time { return time.UnixMilli(1763000000000) }
 
@@ -723,6 +728,7 @@ func TestSecSDKRulesAndValidation(t *testing.T) {
 }
 
 func TestPickCanaryByteAndPackScalarBlockSlots(t *testing.T) {
+	t.Parallel()
 	t.Run("StartIndexSentinelSkipAndFallback", func(t *testing.T) {
 		var d [32]byte
 		for i := range d {
@@ -813,6 +819,7 @@ func TestPickCanaryByteAndPackScalarBlockSlots(t *testing.T) {
 }
 
 func TestABogusTimingJitterBoundsAndDeterminism(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const nowMs int64 = 1763000000123
 

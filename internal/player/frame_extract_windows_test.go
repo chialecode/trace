@@ -13,6 +13,7 @@ import (
 )
 
 func TestExtractVideoFrameJPEG(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	rawM4S, err := download.BuildSyntheticVideoM4S(30, 30)
 	if err != nil {

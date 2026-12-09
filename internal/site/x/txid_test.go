@@ -59,6 +59,7 @@ func syntheticKeyBytes48() []byte {
 }
 
 func TestTxIDStage1AnalyticalIdentityAtZeroProgress(t *testing.T) {
+	t.Parallel()
 	key := syntheticKeyBytes48()
 	key[12] = 0x10 // 0x10 % 16 == 0 => frameProduct == 0 => targetTime == 0 => progress == 0
 
@@ -95,6 +96,7 @@ func TestTxIDStage1AnalyticalIdentityAtZeroProgress(t *testing.T) {
 }
 
 func TestTxIDGoldenVectorDeterministicAndWireFormat(t *testing.T) {
+	t.Parallel()
 	key := syntheticKeyBytes48()
 	paths := buildSyntheticSVGPaths()
 	mat := TxIDMaterial{
@@ -202,6 +204,7 @@ func TestTxIDGoldenVectorDeterministicAndWireFormat(t *testing.T) {
 }
 
 func TestTxIDMethodPathAndQueryNormalization(t *testing.T) {
+	t.Parallel()
 	mat := TxIDMaterial{
 		VerificationKey: base64.StdEncoding.EncodeToString(syntheticKeyBytes48()),
 		SVGPaths:        buildSyntheticSVGPaths(),
@@ -249,6 +252,7 @@ func TestTxIDMethodPathAndQueryNormalization(t *testing.T) {
 }
 
 func TestTxIDDefaultClockAndRandomness(t *testing.T) {
+	t.Parallel()
 	mat := TxIDMaterial{
 		VerificationKey: base64.RawStdEncoding.EncodeToString(syntheticKeyBytes48()), // unpadded key accepted
 		SVGPaths:        buildSyntheticSVGPaths(),
@@ -279,6 +283,7 @@ func TestTxIDDefaultClockAndRandomness(t *testing.T) {
 }
 
 func TestParseOndemandIndices(t *testing.T) {
+	t.Parallel()
 	js := `function f(e){return parseInt(e[7],16)+parseInt(e[12], 16)*parseInt($k[19],16)+parseInt(_x[25],16)}`
 	rowIdx, keyIdxs, err := ParseOndemandIndices(js)
 	if err != nil {
@@ -307,6 +312,7 @@ func TestParseOndemandIndices(t *testing.T) {
 }
 
 func TestTxIDMalformedMaterialAndGenerateErrors(t *testing.T) {
+	t.Parallel()
 	validKey := base64.StdEncoding.EncodeToString(syntheticKeyBytes48())
 	validPaths := buildSyntheticSVGPaths()
 

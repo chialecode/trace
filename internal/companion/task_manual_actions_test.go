@@ -19,6 +19,7 @@ import (
 )
 
 func TestCompanionDownloadTaskManualActionsAndDTOs(t *testing.T) {
+	t.Parallel()
 	if companionapi.ProtocolVersion != "1" {
 		t.Fatalf("ProtocolVersion = %q, must remain \"1\"", companionapi.ProtocolVersion)
 	}

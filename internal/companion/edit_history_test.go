@@ -16,6 +16,7 @@ import (
 )
 
 func TestLibraryItemDetailIncludesWeiboEditHistoryAndServesEditImages(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store, err := OpenStore(dir, "node-wb-eh")
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 )
 
 func TestHTTP403BusinessErrorsVsWAFRiskControl(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name        string
 		contentType string
@@ -76,6 +77,7 @@ func TestHTTP403BusinessErrorsVsWAFRiskControl(t *testing.T) {
 }
 
 func TestSystemBusyMappedToTransientNetwork(t *testing.T) {
+	t.Parallel()
 	// Transient "系统繁忙" must map to ErrKindNetwork (does NOT trigger site-wide backoff),
 	// whereas genuine rate-limit codes/messages must stay ErrKindRateLimited.
 	rawFields := func(s string) map[string]json.RawMessage {
@@ -105,6 +107,7 @@ func TestSystemBusyMappedToTransientNetwork(t *testing.T) {
 }
 
 func TestMutedUserDetectionAndBottomTipsTextVisibility(t *testing.T) {
+	t.Parallel()
 	const synthCookie = "SUB=_2A25SynthDec089; SUBP=0033Synth; XSRF-TOKEN=xsrf_dec089"
 	for _, muteVal := range []string{"true", "1"} {
 		t.Run("is_muteuser_"+muteVal, func(t *testing.T) {

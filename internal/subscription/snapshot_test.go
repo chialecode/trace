@@ -101,6 +101,7 @@ func syncedSnapshot(accounts ...string) Snapshot {
 // start point of accounts it keeps, starts new accounts fresh and stops
 // checking accounts it leaves out, deleting no file.
 func TestSnapshotReplaceKeepsStartPointsAndStopsRemovedAccounts(t *testing.T) {
+	t.Parallel()
 	e := newSnapshotEnv(t)
 	ctx := context.Background()
 	e.setPosts("1", "1-old")
@@ -150,6 +151,7 @@ func TestSnapshotReplaceKeepsStartPointsAndStopsRemovedAccounts(t *testing.T) {
 // A replace that fails to write leaves the previous
 // subscriptions as they were.
 func TestSnapshotReplaceFailureKeepsPrevious(t *testing.T) {
+	t.Parallel()
 	e := newSnapshotEnv(t)
 	if err := e.mgr.ReplaceFromSnapshot(syncedSnapshot("1")); err != nil {
 		t.Fatal(err)
@@ -174,6 +176,7 @@ func TestSnapshotReplaceFailureKeepsPrevious(t *testing.T) {
 // losslessly into capability tags; the snapshot never holds a Cookie; the hash
 // ignores display names.
 func TestSnapshotImportPreviewAndApply(t *testing.T) {
+	t.Parallel()
 	e := newSnapshotEnv(t)
 	local, err := e.mgr.Create("本地订阅", "", []AccountRef{{Site: "bilibili", UID: "1", Name: "UP1"}}, SubRules{ScheduledCheck: true})
 	if err != nil {
