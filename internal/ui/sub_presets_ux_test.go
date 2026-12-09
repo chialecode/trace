@@ -48,6 +48,7 @@ func assertNoHorizontalOverflow(t *testing.T, tt *ui.Tester, width int, labels [
 }
 
 func TestNewSubscriptionEntryPointsDefaultFullArchiveAndPresetSelection(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -68,7 +69,7 @@ func TestNewSubscriptionEntryPointsDefaultFullArchiveAndPresetSelection(t *testi
 	}
 	app.RefreshData()
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 
 	// 1. 添加订阅 dialog: defaults to 完整存档 (all 7 tags incl. auto_record), removes standalone 录直播 overlay, and supports custom 7-tag expansion & warning.
 	app.Navigate(RouteSubscriptions)
@@ -237,6 +238,7 @@ func TestNewSubscriptionEntryPointsDefaultFullArchiveAndPresetSelection(t *testi
 }
 
 func TestSubscriptionDetailPresetDropdownDependencyWarningAndEmptyStates(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -320,7 +322,7 @@ func TestSubscriptionDetailPresetDropdownDependencyWarningAndEmptyStates(t *test
 	app.RefreshData()
 	app.OpenSubscriptionDetail(sub)
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if !tt.HasText("追踪：完整存档") || !tt.HasText("已开启「全部缓存」") {
 		t.Fatalf("detail header should show 追踪：完整存档 and full_cache empty state; texts=%v", tt.Texts())
@@ -408,6 +410,7 @@ func TestSubscriptionDetailPresetDropdownDependencyWarningAndEmptyStates(t *test
 }
 
 func TestFirstCheckBaselineFeedbackMessages(t *testing.T) {
+	t.Parallel()
 	// 1. Pure first-check baseline initialization: NEVER say "新增 0 条动态".
 	pure := checkSummaryMessage(subscription.CheckSummary{
 		TotalCreators:       3,
@@ -468,6 +471,7 @@ func TestFirstCheckBaselineFeedbackMessages(t *testing.T) {
 }
 
 func TestSettingsSubscriptionRemovedGlobalToggleQuickPresetsAndResponsiveWidths(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -483,7 +487,7 @@ func TestSettingsSubscriptionRemovedGlobalToggleQuickPresetsAndResponsiveWidths(
 	// Start with 0 scheduled subscriptions -> Settings › 订阅与直播 shows empty summary, no global toggle.
 	app.SettingsCategory = "subscription"
 	app.Navigate(RouteSettings)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if hasLabel(tt, "开关定时订阅") {
 		t.Fatal("global scheduled-check toggle should be removed")
@@ -595,18 +599,18 @@ func TestSettingsSubscriptionRemovedGlobalToggleQuickPresetsAndResponsiveWidths(
 
 	// Responsive width overflow checks at 1280, 1000, and 720.
 	for _, w := range []int{1280, 1000, 720} {
-		wt := ui.NewTester(app.View, w, 860)
+		tt.SetSize(w, 860)
 
 		// Settings › 订阅与直播
 		app.SettingsCategory = "subscription"
 		app.Navigate(RouteSettings)
-		wt.Frame()
-		assertNoHorizontalOverflow(t, wt, w, []string{"选择订阅检查间隔", "定时检查状态摘要"})
+		tt.Frame()
+		assertNoHorizontalOverflow(t, tt, w, []string{"选择订阅检查间隔", "定时检查状态摘要"})
 
 		// Settings › 缓存标签
 		app.SettingsCategory = "rules"
-		wt.Frame()
-		assertNoHorizontalOverflow(t, wt, w, []string{"打开批量设置订阅标签", "缓存标签快速预设栏", "快速应用预设：full_archive"})
+		tt.Frame()
+		assertNoHorizontalOverflow(t, tt, w, []string{"打开批量设置订阅标签", "缓存标签快速预设栏", "快速应用预设：full_archive"})
 
 		// Add Sub modal with expanded custom tags + dependency warning button
 		app.Navigate(RouteSubscriptions)
@@ -614,8 +618,8 @@ func TestSettingsSubscriptionRemovedGlobalToggleQuickPresetsAndResponsiveWidths(
 		app.AddSubPreset.ResetDefault()
 		app.AddSubPreset.CustomExpanded = true
 		app.AddSubPreset.ToggleCustomTag(subscription.TagScheduledCheck)
-		wt.Frame()
-		assertNoHorizontalOverflow(t, wt, w, []string{"添加订阅对话框", "新订阅追踪模式选择区", "新订阅自定义原子标签区", "新订阅自动缓存缺少定时检查提示", "新订阅一键开启定时检查", "确认添加订阅"})
+		tt.Frame()
+		assertNoHorizontalOverflow(t, tt, w, []string{"添加订阅对话框", "新订阅追踪模式选择区", "新订阅自定义原子标签区", "新订阅自动缓存缺少定时检查提示", "新订阅一键开启定时检查", "确认添加订阅"})
 		app.closeAddSubOverlay()
 
 		// Subscription detail with dependency warning + one-click button
@@ -624,7 +628,7 @@ func TestSettingsSubscriptionRemovedGlobalToggleQuickPresetsAndResponsiveWidths(
 		updated := findSubByName(t, app, sub.Name)
 		app.OpenSubscriptionDetail(updated)
 		app.SubCustomTagsSubID = updated.ID
-		wt.Frame()
-		assertNoHorizontalOverflow(t, wt, w, []string{"订阅详情缓存标签栏", "订阅缓存标签菜单", "订阅详情自定义原子标签栏", "自动缓存缺少定时检查提示", "一键开启定时检查"})
+		tt.Frame()
+		assertNoHorizontalOverflow(t, tt, w, []string{"订阅详情缓存标签栏", "订阅缓存标签菜单", "订阅详情自定义原子标签栏", "自动缓存缺少定时检查提示", "一键开启定时检查"})
 	}
 }

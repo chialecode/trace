@@ -87,6 +87,7 @@ func (b *spyBiliLiveDynamicBackend) counts() (started, stopped []int64) {
 }
 
 func TestBilibiliLiveDynamicOnlineCardMenuAndRecording(t *testing.T) {
+	t.Parallel()
 	app, desk, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -140,7 +141,7 @@ func TestBilibiliLiveDynamicOnlineCardMenuAndRecording(t *testing.T) {
 	app.UserDynamics = []bilibili.DynamicItem{liveRcmdDyn}
 	app.CurrentRoute = RouteUser
 
-	tt := ui.NewTester(app.View, 1280, 960)
+	tt := newTestTester(app.View, 1280, 960)
 	tt.Frame()
 
 	if _, ok := tt.Find("B站直播动态卡片：900000000000009001"); !ok {
@@ -207,6 +208,7 @@ func TestBilibiliLiveDynamicOnlineCardMenuAndRecording(t *testing.T) {
 }
 
 func TestBilibiliLiveDynamicDetailOfflineShareAndForwardedOrigin(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -247,7 +249,7 @@ func TestBilibiliLiveDynamicDetailOfflineShareAndForwardedOrigin(t *testing.T) {
 	app.CurrentDynamic = &offlineRcmd
 	app.CurrentRoute = RouteVideo
 
-	tt := ui.NewTester(app.View, 720, 900)
+	tt := newTestTester(app.View, 720, 900)
 	tt.Frame()
 	if _, ok := tt.Find("B站直播动态卡片：900000000000009002"); !ok {
 		t.Fatal("expected native live card on /video detail")
@@ -363,6 +365,7 @@ func TestBilibiliLiveDynamicDetailOfflineShareAndForwardedOrigin(t *testing.T) {
 }
 
 func TestCachedBilibiliLiveCardNeverShowsWeiboUnsupportedCopy(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -414,7 +417,7 @@ func TestCachedBilibiliLiveCardNeverShowsWeiboUnsupportedCopy(t *testing.T) {
 
 	app.CompleteLogin()
 	app.Navigate(RouteHome)
-	tt := ui.NewTester(app.View, 1280, 960)
+	tt := newTestTester(app.View, 1280, 960)
 	tt.Frame()
 	if _, ok := tt.Find("B站直播动态卡片：900000000000009100"); !ok {
 		t.Fatal("expected native Bilibili live card rendered on Home for cached live share")
@@ -427,7 +430,7 @@ func TestCachedBilibiliLiveCardNeverShowsWeiboUnsupportedCopy(t *testing.T) {
 	}
 
 	// Direct defensive check on renderRichCardForSite: Bilibili omits Weibo live copy while Weibo keeps it.
-	biliCardTester := ui.NewTester(func(c *ui.Context) {
+	biliCardTester := newTestTester(func(c *ui.Context) {
 		app.renderRichCardForSite(c, "bilibili", &service.WeiboRichCardDTO{
 			Kind:  "live",
 			Title: "B站兜底测试",
@@ -439,7 +442,7 @@ func TestCachedBilibiliLiveCardNeverShowsWeiboUnsupportedCopy(t *testing.T) {
 		t.Fatal("renderRichCardForSite(bilibili, live) leaked Weibo copy")
 	}
 
-	wbCardTester := ui.NewTester(func(c *ui.Context) {
+	wbCardTester := newTestTester(func(c *ui.Context) {
 		app.renderWeiboRichCard(c, &service.WeiboRichCardDTO{
 			Kind:  "live",
 			Title: "微博直播测试",
@@ -453,6 +456,7 @@ func TestCachedBilibiliLiveCardNeverShowsWeiboUnsupportedCopy(t *testing.T) {
 }
 
 func TestBilibiliLiveDynamicShortRoomIDResolvesCanonicalStop(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -495,7 +499,7 @@ func TestBilibiliLiveDynamicShortRoomIDResolvesCanonicalStop(t *testing.T) {
 	app.CurrentDynamic = &shortLiveDyn
 	app.CurrentRoute = RouteVideo
 
-	tt := ui.NewTester(app.View, 1000, 800)
+	tt := newTestTester(app.View, 1000, 800)
 	tt.Frame()
 
 	// Start with short ID 100; backend resolves canonical RoomID 21452505 with ShortID 100.

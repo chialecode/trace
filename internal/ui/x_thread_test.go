@@ -39,6 +39,7 @@ func assertDesktopNoHorizontalOverflow(t *testing.T, tt *ui.Tester, width int, l
 }
 
 func TestResolveCachedXThreadPartsCompatAndMediaMapping(t *testing.T) {
+	t.Parallel()
 	now := time.Now().Unix()
 
 	// 1. Real cached form (x_planner.go): [ancestor, focal(ID==RawID), continuation, media-only reply],
@@ -159,6 +160,7 @@ func TestResolveCachedXThreadPartsCompatAndMediaMapping(t *testing.T) {
 }
 
 func TestXThreadDisplayHomePostCardCollapseExpandAndWidths(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -313,7 +315,7 @@ func TestXThreadDisplayHomePostCardCollapseExpandAndWidths(t *testing.T) {
 	}
 	app.postCards = nil
 
-	tt := ui.NewTester(app.View, 1280, 1200)
+	tt := newTestTester(app.View, 1280, 1200)
 	tt.Frame()
 
 	texts := tt.Texts()
@@ -462,6 +464,7 @@ func TestXThreadDisplayHomePostCardCollapseExpandAndWidths(t *testing.T) {
 }
 
 func TestXThreadDisplayOnlineAndOfflineDetailsAndZeroNetwork(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -502,7 +505,7 @@ func TestXThreadDisplayOnlineAndOfflineDetailsAndZeroNetwork(t *testing.T) {
 	}
 	app.CurrentRoute = RouteXPost
 
-	tt := ui.NewTester(app.View, 1280, 1200)
+	tt := newTestTester(app.View, 1280, 1200)
 	tt.Frame()
 
 	for _, wantLabel := range []string{
@@ -595,6 +598,7 @@ func TestXThreadDisplayOnlineAndOfflineDetailsAndZeroNetwork(t *testing.T) {
 }
 
 func TestXReplyContextQuoteLabelThreadPartOriginAndNestedOriginDesktop(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -699,7 +703,7 @@ func TestXReplyContextQuoteLabelThreadPartOriginAndNestedOriginDesktop(t *testin
 	}
 	app.postCards = nil
 
-	tt := ui.NewTester(app.View, 1280, 1400)
+	tt := newTestTester(app.View, 1280, 1400)
 	tt.Frame()
 
 	for _, want := range []string{

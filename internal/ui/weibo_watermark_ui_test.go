@@ -18,7 +18,6 @@ import (
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/service"
-	"github.com/egoist/mygo/ui"
 )
 
 type weiboWatermarkViewerBackend struct {
@@ -111,6 +110,7 @@ func seedWeiboDualSavedItem(t *testing.T, app *App) library.ItemMetadata {
 }
 
 func TestWeiboWatermarkViewerFallbackOn404HTMLAndCorruptImage(t *testing.T) {
+	t.Parallel()
 	validPNG := makeValidPNGBytes(t, 20, 20)
 
 	cases := []struct {
@@ -139,6 +139,7 @@ func TestWeiboWatermarkViewerFallbackOn404HTMLAndCorruptImage(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			app, _, cleanup := newTestUIApp(t)
 			defer cleanup()
 			if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -199,6 +200,7 @@ func TestWeiboWatermarkViewerFallbackOn404HTMLAndCorruptImage(t *testing.T) {
 }
 
 func TestDownloadSettingsWeiboWatermarkTogglePersists(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -208,7 +210,7 @@ func TestDownloadSettingsWeiboWatermarkTogglePersists(t *testing.T) {
 	app.SettingsCategory = "download"
 	app.Navigate(RouteSettings)
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if !tt.HasText("微博同时保存无水印版") {
 		t.Fatal("settings download page missing 微博同时保存无水印版 text")
@@ -230,6 +232,7 @@ func TestDownloadSettingsWeiboWatermarkTogglePersists(t *testing.T) {
 }
 
 func TestLibraryGridDoesNotDuplicateWeiboNoWatermarkCompanion(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -253,6 +256,7 @@ func TestLibraryGridDoesNotDuplicateWeiboNoWatermarkCompanion(t *testing.T) {
 }
 
 func TestWeiboImageViewerToggleOriginalAndNoWatermark(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -320,7 +324,7 @@ func TestWeiboImageViewerToggleOriginalAndNoWatermark(t *testing.T) {
 		t.Fatalf("decoded original size mismatch: orig=%dx%d, want 40x30", bw0, bh0)
 	}
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if _, ok := tt.Find("看图切换原图无水印"); !ok {
 		t.Fatal("expected 原图/无水印 toggle capsule on slide 1")

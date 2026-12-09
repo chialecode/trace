@@ -12,7 +12,6 @@ import (
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/service"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/egoist/mygo/ui"
 )
 
 type weiboEditHistoryStub struct {
@@ -31,6 +30,7 @@ func (s *weiboEditHistoryStub) WeiboPostEditHistory(_ context.Context, _ string)
 }
 
 func TestWeiboOnlineEditHistory_ExpandLoadAndFallback(t *testing.T) {
+	t.Parallel()
 	app, baseStub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 
@@ -84,7 +84,7 @@ func TestWeiboOnlineEditHistory_ExpandLoadAndFallback(t *testing.T) {
 		CacheKey:  "weibo:dynamic:5009001002003001",
 	}
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	// Collapsed by default -> 0 editHistory calls until clicked.
@@ -120,7 +120,7 @@ func TestWeiboOnlineEditHistory_ExpandLoadAndFallback(t *testing.T) {
 
 	// Verify 720 / 1000 / 1280 widths render cleanly without horizontal overflow.
 	for _, w := range []int{720, 1000, 1280} {
-		wtt := ui.NewTester(app.View, w, 860)
+		wtt := newTestTester(app.View, w, 860)
 		wtt.Frame()
 		sec, ok := wtt.Find("微博编辑历史区")
 		if !ok {
@@ -168,6 +168,7 @@ func TestWeiboOnlineEditHistory_ExpandLoadAndFallback(t *testing.T) {
 }
 
 func TestWeiboOfflineEditHistory_ZeroNetworkAndResponsiveWidths(t *testing.T) {
+	t.Parallel()
 	app, baseStub, cleanup := newWeiboUITestHarness(t)
 	defer cleanup()
 
@@ -215,7 +216,7 @@ func TestWeiboOfflineEditHistory_ZeroNetworkAndResponsiveWidths(t *testing.T) {
 	app.OpenLibraryItemDetail(item)
 
 	for _, w := range []int{720, 1000, 1280} {
-		tt := ui.NewTester(app.View, w, 860)
+		tt := newTestTester(app.View, w, 860)
 		tt.Frame()
 		sec, ok := tt.Find("本机微博编辑历史区")
 		if !ok {
@@ -238,7 +239,7 @@ func TestWeiboOfflineEditHistory_ZeroNetworkAndResponsiveWidths(t *testing.T) {
 	}
 
 	// Toggle collapse works without any network call.
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if err := tt.Click("切换本机微博编辑历史"); err != nil {
 		t.Fatalf("click 切换本机微博编辑历史: %v", err)

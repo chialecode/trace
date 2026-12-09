@@ -25,7 +25,6 @@ import (
 	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/storage"
 	"github.com/chialecode/trace/internal/subscription"
-	"github.com/egoist/mygo/ui"
 )
 
 type douyinStubBackend struct {
@@ -597,7 +596,7 @@ func buildTestWAVBytes(sampleRate, channels, numFrames int) []byte {
 
 func buildTestMP4Bytes(t *testing.T, dir string) []byte {
 	t.Helper()
-	vBytes, err := download.BuildSyntheticVideoM4S(360, 480)
+	vBytes, err := download.BuildSyntheticVideoM4S(30, 30)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -643,6 +642,7 @@ func buildTestPNGBytes() []byte {
 // paste-Cookie-only Douyin form, immediate input clearing before async completion,
 // three distinct failure messages without echoing input, and Douyin-only app entry.
 func TestDouyinLoginCookieClearAndThreeFailureModes(t *testing.T) {
+	t.Parallel()
 	app, stub, _, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 
@@ -650,7 +650,7 @@ func TestDouyinLoginCookieClearAndThreeFailureModes(t *testing.T) {
 	app.dispatch = func(fn func()) { posted <- fn }
 	app.CurrentRoute = RouteLogin
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if _, ok := tt.Find("登录站点：哔哩哔哩"); !ok {
 		t.Fatal("expected Bilibili login site segment")
@@ -754,6 +754,7 @@ func TestDouyinLoginCookieClearAndThreeFailureModes(t *testing.T) {
 }
 
 func TestLoginErrorMessagePreservesCookieLimitMessages(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		fn   func(error) string
@@ -808,6 +809,7 @@ func TestLoginErrorMessagePreservesCookieLimitMessages(t *testing.T) {
 // single-site vs dual-site expiry routing, /settings account two-group layout & per-site logout,
 // per-site scheduler backoff display, and Bilibili-only followings import gate.
 func TestPerSiteAuthRoutingExpirySettingsAndSubscriptionImport(t *testing.T) {
+	t.Parallel()
 	app, stub, _, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 
@@ -834,7 +836,7 @@ func TestPerSiteAuthRoutingExpirySettingsAndSubscriptionImport(t *testing.T) {
 	app.CompleteLogin()
 	waitUIIdle(t, app, posted)
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 
 	// Pasting a Bilibili link while only Douyin is logged in must prompt Bilibili login and jump to /login pre-selecting Bilibili.
 	app.Navigate(RouteParse)
@@ -1029,6 +1031,7 @@ func TestPerSiteAuthRoutingExpirySettingsAndSubscriptionImport(t *testing.T) {
 // for Douyin targets + unsupported links (0 requests) and /douyin/user pagination, dedup,
 // page-2 empty-shell "登录已失效", retryable risk_control error, and private account state.
 func TestDouyinParseDispatchAndUserPagePaginationExpiredRetryPrivate(t *testing.T) {
+	t.Parallel()
 	app, stub, _, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 
@@ -1113,7 +1116,7 @@ func TestDouyinParseDispatchAndUserPagePaginationExpiredRetryPrivate(t *testing.
 	}
 
 	app.Navigate(RouteParse)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 
 	// 1. Unsupported inputs must make 0 network calls and show clear Chinese messages.
 	for _, bad := range []string{
@@ -1262,6 +1265,7 @@ func TestDouyinParseDispatchAndUserPagePaginationExpiredRetryPrivate(t *testing.
 // detail (pure-audio BGM playback, inline video/live-photo playback in ImageViewer immediately
 // pausing BGM and never auto-resuming BGM on stop/close).
 func TestDouyinWorkVideoNoteBGMAndViewerInlinePlayback(t *testing.T) {
+	t.Parallel()
 	app, stub, _, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 
@@ -1328,7 +1332,7 @@ func TestDouyinWorkVideoNoteBGMAndViewerInlinePlayback(t *testing.T) {
 	// Open offline from Library -> 0 network requests, RouteLibraryItem, cached spec shown, NO Bilibili or online controls.
 	stub.douyinNetCalls.Store(0)
 	app.OpenLibraryItemDetail(savedVideo)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if stub.douyinNetCalls.Load() != 0 {
 		t.Fatalf("offline Douyin detail must make 0 network calls, got %d", stub.douyinNetCalls.Load())
@@ -1508,6 +1512,7 @@ func TestDouyinWorkVideoNoteBGMAndViewerInlinePlayback(t *testing.T) {
 // 3-segment site filters with ui-state.json persistence, Douyin subscription account preview,
 // all 6 required small-text site badge locations, and ZERO site badges on subscription grid avatars.
 func TestSiteFiltersPersistenceAndSixSiteBadges(t *testing.T) {
+	t.Parallel()
 	app, stub, _, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 
@@ -1588,7 +1593,7 @@ func TestSiteFiltersPersistenceAndSixSiteBadges(t *testing.T) {
 	waitUIIdle(t, app, posted)
 
 	// 1. Home wide (1280x860): verify Place #3 (Home feed author site marks) + 3-segment filter + persistence.
-	ttWide := ui.NewTester(app.View, 1280, 860)
+	ttWide := newTestTester(app.View, 1280, 860)
 	ttWide.Frame()
 	if _, ok := ttWide.Find("主页站点筛选：全部"); !ok {
 		t.Fatal("missing Home 3-segment site filter")
@@ -1623,7 +1628,7 @@ func TestSiteFiltersPersistenceAndSixSiteBadges(t *testing.T) {
 	}
 
 	// Also verify narrow width (720x860) renders the 3-segment site filter above timeline!
-	ttNarrow := ui.NewTester(app.View, 720, 860)
+	ttNarrow := newTestTester(app.View, 720, 860)
 	ttNarrow.Frame()
 	if _, ok := ttNarrow.Find("主页站点筛选：全部"); !ok {
 		t.Fatal("missing narrow-window Home 3-segment site filter")
@@ -1739,6 +1744,7 @@ func TestSiteFiltersPersistenceAndSixSiteBadges(t *testing.T) {
 }
 
 func TestDouyinWorkDetailPreservesUserContextForCoCreationCache(t *testing.T) {
+	t.Parallel()
 	app, stub, _, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 
@@ -1770,7 +1776,7 @@ func TestDouyinWorkDetailPreservesUserContextForCoCreationCache(t *testing.T) {
 	}
 	stub.mu.Unlock()
 
-	tt := ui.NewTester(app.View, 1200, 800)
+	tt := newTestTester(app.View, 1200, 800)
 
 	// 1. Opening a Douyin work from co-creator B's user page must pass B as forUID/forName
 	// when clicking "缓存视频" inside the work detail view.
@@ -1813,6 +1819,7 @@ func TestDouyinWorkDetailPreservesUserContextForCoCreationCache(t *testing.T) {
 }
 
 func TestTasksDownloadsLongTitleAndPartialReasonDoNotClip(t *testing.T) {
+	t.Parallel()
 	app, stub, _, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 
@@ -1825,7 +1832,7 @@ func TestTasksDownloadsLongTitleAndPartialReasonDoNotClip(t *testing.T) {
 	app.CompleteLogin()
 	waitUIIdle(t, app, posted)
 
-	tt := ui.NewTester(app.View, 960, 720)
+	tt := newTestTester(app.View, 960, 720)
 
 	app.Navigate(RouteTasks)
 	app.selectTasksAttention()
@@ -1855,6 +1862,7 @@ func TestTasksDownloadsLongTitleAndPartialReasonDoNotClip(t *testing.T) {
 }
 
 func TestDouyinFollowingImportModalFullFlowAndEdgeCases(t *testing.T) {
+	t.Parallel()
 	app, stub, _, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 
@@ -1894,7 +1902,7 @@ func TestDouyinFollowingImportModalFullFlowAndEdgeCases(t *testing.T) {
 	app.CompleteLogin()
 	waitUIIdle(t, app, posted)
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	app.Navigate(RouteSubscriptions)
 	app.openImportFollowingsModal()
 	waitUIIdle(t, app, posted)
@@ -1911,7 +1919,7 @@ func TestDouyinFollowingImportModalFullFlowAndEdgeCases(t *testing.T) {
 	tt.Frame()
 
 	for _, w := range []int{1280, 1000, 720} {
-		tw := ui.NewTester(app.View, w, 860)
+		tw := newTestTester(app.View, w, 860)
 		tw.Frame()
 		panel, okP := tw.Find("关注导入对话框")
 		if !okP || panel.X < -0.5 || panel.X+panel.W > float32(w)+0.5 {

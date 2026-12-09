@@ -28,6 +28,7 @@ func (s *livePhotoStub) StagePreviewMedia(_ context.Context, siteID, rawURL, _ s
 // without leaving the viewer. It plays as soon as the viewer shows it so the
 // user does not see an inert still; the play button stays for replaying.
 func TestBilibiliLivePhotoPlaysInTheViewer(t *testing.T) {
+	t.Parallel()
 	app, stub, _, cleanup := newDouyinUITestHarness(t)
 	defer cleanup()
 	posted := make(chan func(), 32)
@@ -50,7 +51,7 @@ func TestBilibiliLivePhotoPlaysInTheViewer(t *testing.T) {
 		{URL: "https://i0.hdslb.com/bfs/synthetic/still.jpg", Width: 1080, Height: 1440, Live: true, LiveURL: "https://i0.hdslb.com/bfs/synthetic/clip.mp4"},
 		{URL: "https://i0.hdslb.com/bfs/synthetic/plain.jpg", Width: 1080, Height: 1440},
 	}}
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newTestTester(func(c *ui.Context) {
 		ui.Column(c).Size(1280, 860).Children(func() {
 			ui.Column(c).Width(720).Children(func() { app.renderPostCard(c, post) })
 			if app.ImageViewer.Open {

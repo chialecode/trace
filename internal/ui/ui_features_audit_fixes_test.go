@@ -207,6 +207,7 @@ func (s *featuresAuditStub) States(keys []string) map[string]library.DotState {
 }
 
 func TestLivePreviewDecoderClosedOnAppCloseAndIsActiveStopsWhenBackendDrops(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -272,6 +273,7 @@ func TestLivePreviewDecoderClosedOnAppCloseAndIsActiveStopsWhenBackendDrops(t *t
 }
 
 func TestLibraryCoverlessVideoTileDoesNotReadMP4AsImage(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -321,7 +323,7 @@ func TestLibraryCoverlessVideoTileDoesNotReadMP4AsImage(t *testing.T) {
 	app.backend = stub
 	app.Navigate(RouteLibrary)
 	app.reloadLibraryItems()
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	stub.mu.Lock()
@@ -335,6 +337,7 @@ func TestLibraryCoverlessVideoTileDoesNotReadMP4AsImage(t *testing.T) {
 }
 
 func TestUpgradeCandidateAsyncReportsErrorAndRemovesOnSuccess(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -352,7 +355,7 @@ func TestUpgradeCandidateAsyncReportsErrorAndRemovesOnSuccess(t *testing.T) {
 	}}
 	app.Navigate(RouteTasks)
 	app.selectTasksDownloads()
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	// 1. Failure surfaces error and preserves candidate.
@@ -385,6 +388,7 @@ func TestUpgradeCandidateAsyncReportsErrorAndRemovesOnSuccess(t *testing.T) {
 }
 
 func TestCacheDouyinWorkAsyncUsesAppContext(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -411,6 +415,7 @@ func TestCacheDouyinWorkAsyncUsesAppContext(t *testing.T) {
 }
 
 func TestMineClearSiteRemovesOrphanFolderSelectionHandlesEmptySiteAndNewAccountFolders(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newMineApp(t)
 	defer cleanup()
 
@@ -478,6 +483,7 @@ func TestMineClearSiteRemovesOrphanFolderSelectionHandlesEmptySiteAndNewAccountF
 }
 
 func TestSubscriptionGridColsMonotonicAcrossWidths(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -485,7 +491,7 @@ func TestSubscriptionGridColsMonotonicAcrossWidths(t *testing.T) {
 
 	measure := func(w int) int {
 		var cols int
-		tt := ui.NewTester(func(c *ui.Context) {
+		tt := newTestTester(func(c *ui.Context) {
 			cols = app.subscriptionGridCols(c)
 		}, w, 860)
 		tt.Frame()
@@ -500,6 +506,7 @@ func TestSubscriptionGridColsMonotonicAcrossWidths(t *testing.T) {
 }
 
 func TestMultiAccountSubscriptionLivePriorityAndGridBadge(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -533,7 +540,7 @@ func TestMultiAccountSubscriptionLivePriorityAndGridBadge(t *testing.T) {
 	}
 
 	app.Navigate(RouteSubscriptions)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if _, ok := tt.Find("网格停止录制 douyin:sec_rec"); !ok {
 		t.Fatal("expected grid badge to reflect recording Douyin account rather than non-recording Bilibili room")
@@ -541,6 +548,7 @@ func TestMultiAccountSubscriptionLivePriorityAndGridBadge(t *testing.T) {
 }
 
 func TestDouyinLiveRefreshErrorDoesNotStopBilibiliVisibleLive(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -564,6 +572,7 @@ func TestDouyinLiveRefreshErrorDoesNotStopBilibiliVisibleLive(t *testing.T) {
 }
 
 func TestSubscriptionDeleteFailureKeepsDetailAndMoveFailureRollsBack(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -586,7 +595,7 @@ func TestSubscriptionDeleteFailureKeepsDetailAndMoveFailureRollsBack(t *testing.
 	app.OpenSubscriptionDetail(sub)
 	app.SubDeleteID = sub.ID
 	app.SubManageModalMode = "delete"
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if err := tt.Click("确认删除订阅"); err != nil {
 		t.Fatal(err)
@@ -621,6 +630,7 @@ func TestSubscriptionDeleteFailureKeepsDetailAndMoveFailureRollsBack(t *testing.
 }
 
 func TestCacheAllHasMoreWhenPageOneErroredAndPerUserPendingKey(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -652,6 +662,7 @@ func TestCacheAllHasMoreWhenPageOneErroredAndPerUserPendingKey(t *testing.T) {
 }
 
 func TestCacheAllPreservesHasMoreAfterPageTwoErrorAndTrueEOFStaysFalse(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -760,6 +771,7 @@ func TestCacheAllPreservesHasMoreAfterPageTwoErrorAndTrueEOFStaysFalse(t *testin
 }
 
 func TestLiveIncidentsDismissRollbackClearPreservesDouyinAndMemoizedSessions(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -805,6 +817,7 @@ func TestLiveIncidentsDismissRollbackClearPreservesDouyinAndMemoizedSessions(t *
 }
 
 func TestCloseLivePreviewForKeyMatchesBilibiliRoomIDAndPreservesMuteOnRotate(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -857,6 +870,7 @@ func TestCloseLivePreviewForKeyMatchesBilibiliRoomIDAndPreservesMuteOnRotate(t *
 }
 
 func TestFormatPlanTimeDSTAndEarliestMixedOffset(t *testing.T) {
+	t.Parallel()
 	// 23-hour spring-forward boundary simulation: local calendar day delta must still be "明天".
 	// Even with standard local zone, 23 hours across midnight is the next calendar day.
 	now := time.Date(2026, 3, 8, 2, 30, 0, 0, time.Local)
@@ -877,6 +891,7 @@ func TestFormatPlanTimeDSTAndEarliestMixedOffset(t *testing.T) {
 }
 
 func TestSubscribeAsNewClampsLongAccountName(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -897,6 +912,7 @@ func TestSubscribeAsNewClampsLongAccountName(t *testing.T) {
 }
 
 func TestDouyinWorkDetailShowsActiveDownloadDotAndDisablesButton(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)
@@ -919,7 +935,7 @@ func TestDouyinWorkDetailShowsActiveDownloadDotAndDisablesButton(t *testing.T) {
 	}
 	app.CurrentRoute = RouteDouyinWork
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if _, ok := tt.Find("抖音作品缓存状态"); !ok {
 		t.Fatal("expected active download status dot on /douyin/work")
@@ -936,6 +952,7 @@ func TestDouyinWorkDetailShowsActiveDownloadDotAndDisablesButton(t *testing.T) {
 }
 
 func TestFeatureStateCachesInvalidateOnMiddleElementMutation(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 0)

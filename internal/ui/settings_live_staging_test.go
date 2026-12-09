@@ -4,10 +4,10 @@ import (
 	"testing"
 
 	"github.com/chialecode/trace/internal/settings"
-	"github.com/egoist/mygo/ui"
 )
 
 func TestSettingsLiveStagingModeControlRendersAndPersists(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -21,7 +21,7 @@ func TestSettingsLiveStagingModeControlRendersAndPersists(t *testing.T) {
 
 	for _, w := range []int{1280, 1000, 720} {
 		// Use generous height so scrolled-below-the-fold controls in subscription settings are laid out cleanly.
-		tt := ui.NewTester(app.View, w, 1200)
+		tt := newTestTester(app.View, w, 1200)
 		tt.Frame()
 		if !tt.HasText("直播录制固态暂存") {
 			t.Fatalf("width=%d: missing 直播录制固态暂存 label in Settings › 订阅与直播", w)

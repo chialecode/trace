@@ -19,7 +19,6 @@ import (
 	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/storage"
 	"github.com/chialecode/trace/internal/subscription"
-	"github.com/egoist/mygo/ui"
 )
 
 type xRateLimitSyntheticErr struct {
@@ -561,11 +560,12 @@ func (s *xStubBackend) PushCredentialToRemote(_ context.Context, siteID string) 
 // ============================================================================
 
 func TestXLoginRiskDisclosureSettingsAndIndependentLogout(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
 	app.OpenLoginForSite(string(site.X))
-	tt := ui.NewTester(app.View, 1000, 860)
+	tt := newTestTester(app.View, 1000, 860)
 	tt.Frame()
 
 	// Verify 4-site login switcher and first-appearance title "登录 X（原 Twitter）".
@@ -679,6 +679,7 @@ func TestXLoginRiskDisclosureSettingsAndIndependentLogout(t *testing.T) {
 // ============================================================================
 
 func TestXSiteFilterFiveSegmentsAt720pxAndSixSiteBadgePlaces(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -741,6 +742,7 @@ func TestXSiteFilterFiveSegmentsAt720pxAndSixSiteBadgePlaces(t *testing.T) {
 	app.RefreshData()
 
 	// Check 5-segment filter zero horizontal overflow at 720px, 1000px, and 1280px on Home and Library!
+	tt := newTestTester(app.View, 720, 860)
 	for _, winW := range []int{720, 1000, 1280} {
 		for _, tc := range []struct {
 			route  string
@@ -750,8 +752,7 @@ func TestXSiteFilterFiveSegmentsAt720pxAndSixSiteBadgePlaces(t *testing.T) {
 			{RouteLibrary, "媒体库站点筛选："},
 		} {
 			app.Navigate(tc.route)
-			tt := ui.NewTester(app.View, winW, 860)
-			tt.Frame()
+			tt.SetSize(winW, 860)
 			prevRight := float32(-1)
 			for _, seg := range []string{"全部", "B 站", "抖音", "微博", "X"} {
 				b, ok := tt.Find(tc.prefix + seg)
@@ -773,7 +774,7 @@ func TestXSiteFilterFiveSegmentsAt720pxAndSixSiteBadgePlaces(t *testing.T) {
 	}
 
 	// Verify 6 prescribed site badge places and NEVER on subscription grid avatars:
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt.SetSize(1280, 860)
 
 	// Place 1: X User page header
 	app.CurrentXUser = &service.XUserDTO{RestID: "900002002", ScreenName: "synth_x_author", Name: "合成X作者", StatusesCount: 12}
@@ -867,6 +868,7 @@ func TestXSiteFilterFiveSegmentsAt720pxAndSixSiteBadgePlaces(t *testing.T) {
 // ============================================================================
 
 func TestXUserPageHeaderFilterVisibleLimitProtectedAndFakeShellRetry(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -906,7 +908,7 @@ func TestXUserPageHeaderFilterVisibleLimitProtectedAndFakeShellRetry(t *testing.
 	}
 
 	app.OpenXUser(uid, "合成X博主")
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	tt.Frame()
 
@@ -974,6 +976,7 @@ func TestXUserPageHeaderFilterVisibleLimitProtectedAndFakeShellRetry(t *testing.
 // ============================================================================
 
 func TestXPostViewOnlineAndOfflineMediaGIFLoopHLSDegradedCardsAndThread(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -1024,7 +1027,7 @@ func TestXPostViewOnlineAndOfflineMediaGIFLoopHLSDegradedCardsAndThread(t *testi
 	app.CurrentLibraryDetail = nil
 	app.CurrentRoute = RouteXPost
 
-	tt := ui.NewTester(app.View, 1280, 1200)
+	tt := newTestTester(app.View, 1280, 1200)
 	tt.Frame()
 
 	for _, want := range []string{
@@ -1172,13 +1175,14 @@ func TestXPostViewOnlineAndOfflineMediaGIFLoopHLSDegradedCardsAndThread(t *testi
 // ============================================================================
 
 func TestXMineSubscriptionsNoLiveCheckPlanAndFollowImport(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
 	// 5a. Mine › X unlogged state
 	stub.mineSections["x"] = []service.AccountSection{{Site: "x", Available: false, Reason: "未登录"}}
 	app.OpenMine("x", service.AccountBookmarks)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if !tt.HasText("请先登录 X 后才能查看") {
 		t.Fatal("Mine › X unlogged missing '请先登录 X' prompt")
@@ -1348,6 +1352,7 @@ func TestXMineSubscriptionsNoLiveCheckPlanAndFollowImport(t *testing.T) {
 // ============================================================================
 
 func TestXRemoteManualPushRequiresPerPushRiskConfirmationModal(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -1369,7 +1374,7 @@ func TestXRemoteManualPushRequiresPerPushRiskConfirmationModal(t *testing.T) {
 	app.Remote.View = stub.remoteView
 	app.Remote.FetchedAt = time.Now()
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	if !tt.HasText("X") {
@@ -1518,6 +1523,7 @@ func (b *perfCountingBackend) TaskDetail(taskID string) (download.TaskDetail, bo
 }
 
 func TestPerfVirtualizedDownloadsQueueCoversOffRouteLibraryAndFinishTaskAction(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -1540,7 +1546,7 @@ func TestPerfVirtualizedDownloadsQueueCoversOffRouteLibraryAndFinishTaskAction(t
 	perf.metaOnlyCalls = 0
 	app.Navigate(RouteHome)
 	app.postCards = nil
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if perf.fullItemCalls != 0 {
 		t.Fatalf("Home card rendering called full GetLibraryItem %d times (want 0)", perf.fullItemCalls)

@@ -8,7 +8,6 @@ import (
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/service"
 	"github.com/chialecode/trace/internal/uistate"
-	"github.com/egoist/mygo/ui"
 )
 
 type feedFaultBackend struct {
@@ -30,6 +29,7 @@ func (b *feedFaultBackend) FeedPage(req library.FeedPageRequest) (library.FeedPa
 }
 
 func TestHomePaginationFailureWaitsForExplicitRetry(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 140)
@@ -38,7 +38,7 @@ func TestHomePaginationFailureWaitsForExplicitRetry(t *testing.T) {
 	before := len(app.FeedItems)
 	app.loadFeedEdge(false)
 	initialCalls := backend.feedCalls
-	tt := ui.NewTester(app.View, 1000, 860)
+	tt := newTestTester(app.View, 1000, 860)
 	for i := 0; i < 8; i++ {
 		tt.Frame()
 	}
@@ -70,10 +70,11 @@ func TestHomePaginationFailureWaitsForExplicitRetry(t *testing.T) {
 // Reloading the newest posts after a read failure keeps the list and the
 // scroll position the user is looking at.
 func TestHomeLatestFailureKeepsVisiblePosition(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 100)
-	tt := ui.NewTester(app.View, 1000, 860)
+	tt := newTestTester(app.View, 1000, 860)
 	viewport, found := tt.Find("主页信息流列表")
 	if !found {
 		t.Fatal("feed viewport missing")
@@ -122,6 +123,7 @@ func (b *feedFaultBackend) LibraryStatistics() (library.Statistics, error) {
 }
 
 func TestHomeActorReadFailureKeepsMainTimelineAndSeenState(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 80)
@@ -144,10 +146,11 @@ func TestHomeActorReadFailureKeepsMainTimelineAndSeenState(t *testing.T) {
 // Within a session, leaving one person's posts returns to the same place in
 // the main timeline.
 func TestHomeActorReturnRestoresRowAndPixelOffset(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 110)
-	tt := ui.NewTester(app.View, 1000, 860)
+	tt := newTestTester(app.View, 1000, 860)
 	viewport, found := tt.Find("主页信息流列表")
 	if !found {
 		t.Fatal("feed viewport missing")
@@ -172,6 +175,7 @@ func TestHomeActorReturnRestoresRowAndPixelOffset(t *testing.T) {
 }
 
 func TestHomePersistenceFailuresAreVisibleAndKeepOldState(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 80)
@@ -180,7 +184,7 @@ func TestHomePersistenceFailuresAreVisibleAndKeepOldState(t *testing.T) {
 	before := app.backend.Anchor()
 	app.homeSeenTs = 0
 	app.BannerError = ""
-	tt := ui.NewTester(app.View, 1000, 860)
+	tt := newTestTester(app.View, 1000, 860)
 	tt.Frame()
 	if app.BannerError == "" || app.backend.Anchor() != before {
 		t.Fatal("seen-time write failure was hidden or changed the committed value")
@@ -200,6 +204,7 @@ func TestHomePersistenceFailuresAreVisibleAndKeepOldState(t *testing.T) {
 }
 
 func TestHomeStatisticsReadsAreIndependentOfRedraws(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 80)
@@ -207,7 +212,7 @@ func TestHomeStatisticsReadsAreIndependentOfRedraws(t *testing.T) {
 	app.backend = backend
 	app.RefreshData()
 	initialCalls := backend.statsCalls
-	tt := ui.NewTester(app.View, 1000, 860)
+	tt := newTestTester(app.View, 1000, 860)
 	for i := 0; i < 15; i++ {
 		tt.Frame()
 	}

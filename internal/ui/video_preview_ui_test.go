@@ -14,7 +14,6 @@ import (
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/service"
 	"github.com/chialecode/trace/internal/site"
-	"github.com/egoist/mygo/ui"
 )
 
 type videoPreviewStub struct {
@@ -143,6 +142,7 @@ func (s *videoPreviewStub) CacheXPost(_ context.Context, statusID string, _ *lib
 }
 
 func TestDouyinUncachedVideoCoverClickOpensPreviewAndCachesToLibrary(t *testing.T) {
+	t.Parallel()
 	app, stub, posted, cleanup := newVideoPreviewHarness(t)
 	defer cleanup()
 
@@ -168,7 +168,7 @@ func TestDouyinUncachedVideoCoverClickOpensPreviewAndCachesToLibrary(t *testing.
 		CacheKey:     library.CanonicalItemKey("douyin", "video", awemeID),
 	}
 
-	tt := ui.NewTester(app.View, 1280, 900)
+	tt := newTestTester(app.View, 1280, 900)
 	tt.Frame()
 
 	for _, lbl := range []string{"抖音视频封面播放", "抖音视频预览提示"} {
@@ -253,10 +253,11 @@ func TestDouyinUncachedVideoCoverClickOpensPreviewAndCachesToLibrary(t *testing.
 }
 
 func TestWeiboAndXUncachedVideoPreviewCacheCTAAndHLSExclusion(t *testing.T) {
+	t.Parallel()
 	app, stub, posted, cleanup := newVideoPreviewHarness(t)
 	defer cleanup()
 
-	tt := ui.NewTester(app.View, 1280, 900)
+	tt := newTestTester(app.View, 1280, 900)
 
 	// 1. Weibo uncached single-file MP4 post preview -> PreviewMode + cache CTA triggers CacheWeiboPost.
 	const wbMid = "5000000000009001"
@@ -412,6 +413,7 @@ func TestWeiboAndXUncachedVideoPreviewCacheCTAAndHLSExclusion(t *testing.T) {
 }
 
 func TestPlayerOverlayPreviewResetOfflineLibraryAndResponsiveWidths(t *testing.T) {
+	t.Parallel()
 	app, stub, posted, cleanup := newVideoPreviewHarness(t)
 	defer cleanup()
 
@@ -444,7 +446,7 @@ func TestPlayerOverlayPreviewResetOfflineLibraryAndResponsiveWidths(t *testing.T
 
 	// 1. Offline /library/item click opens local player with PreviewMode=false and 0 StagePreviewMedia calls.
 	app.OpenLibraryItemDetail(saved)
-	tt := ui.NewTester(app.View, 1280, 900)
+	tt := newTestTester(app.View, 1280, 900)
 	tt.Frame()
 	if _, ok := tt.Find("抖音视频预览提示"); ok {
 		t.Fatal("offline /library/item must never show online preview hint")
@@ -521,7 +523,7 @@ func TestPlayerOverlayPreviewResetOfflineLibraryAndResponsiveWidths(t *testing.T
 		wf := float32(w)
 		// Uncached Douyin detail page
 		app.PlayerOverlay.Open = false
-		tester := ui.NewTester(app.View, w, 760)
+		tester := newTestTester(app.View, w, 760)
 		tester.Frame()
 		for _, lbl := range []string{"抖音视频封面播放", "抖音视频预览提示"} {
 			r, ok := tester.Find(lbl)
@@ -557,6 +559,7 @@ func TestPlayerOverlayPreviewResetOfflineLibraryAndResponsiveWidths(t *testing.T
 }
 
 func TestPlayerOverlayPreviewCacheFailureShowsErrorAndAllowsRetry(t *testing.T) {
+	t.Parallel()
 	app, stub, posted, cleanup := newVideoPreviewHarness(t)
 	defer cleanup()
 
@@ -604,7 +607,7 @@ func TestPlayerOverlayPreviewCacheFailureShowsErrorAndAllowsRetry(t *testing.T) 
 		},
 	}
 
-	tt := ui.NewTester(app.View, 1280, 900)
+	tt := newTestTester(app.View, 1280, 900)
 	tt.Frame()
 	if _, ok := tt.Find("抖音视频预览提示"); !ok {
 		t.Fatal("expected Douyin partial item without local video file to allow temporary preview")
@@ -669,6 +672,7 @@ func TestPlayerOverlayPreviewCacheFailureShowsErrorAndAllowsRetry(t *testing.T) 
 }
 
 func TestPlayerOverlayPreviewCancelsInFlightStageOnCloseAndSwitch(t *testing.T) {
+	t.Parallel()
 	app, stub, posted, cleanup := newVideoPreviewHarness(t)
 	defer cleanup()
 
@@ -729,6 +733,7 @@ func TestPlayerOverlayPreviewCancelsInFlightStageOnCloseAndSwitch(t *testing.T) 
 }
 
 func TestPlayerOverlayPreviewErrorRendersWithoutDecoder(t *testing.T) {
+	t.Parallel()
 	app, _, posted, cleanup := newVideoPreviewHarness(t)
 	defer cleanup()
 
@@ -764,7 +769,7 @@ func TestPlayerOverlayPreviewErrorRendersWithoutDecoder(t *testing.T) {
 
 	for _, w := range []int{720, 1000, 1280} {
 		wf := float32(w)
-		tester := ui.NewTester(app.View, w, 760)
+		tester := newTestTester(app.View, w, 760)
 		tester.Frame()
 		for _, lbl := range []string{"临时预览标记", "临时预览缓存到媒体库", "临时预览错误说明", "预览失败缓存到媒体库"} {
 			r, ok := tester.Find(lbl)

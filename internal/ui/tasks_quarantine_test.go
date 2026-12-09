@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/chialecode/trace/internal/service"
-	"github.com/egoist/mygo/ui"
 )
 
 type quarantineStubBackend struct {
@@ -43,6 +42,7 @@ func (s *quarantineStubBackend) RevealQuarantineNoticeDir(id string) error {
 }
 
 func TestTasksAttentionQuarantineNoticesRenderDismissAndResponsiveLayout(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -77,7 +77,7 @@ func TestTasksAttentionQuarantineNoticesRenderDismissAndResponsiveLayout(t *test
 
 	// Render at 720, 1000, and 1280 widths and assert quarantine section is present with zero overflow.
 	for _, w := range []int{720, 1000, 1280} {
-		tt := ui.NewTester(app.View, w, 760)
+		tt := newTestTester(app.View, w, 760)
 		tt.Frame()
 		if _, ok := tt.Find("待处理分节：已隔离文件提醒"); !ok {
 			t.Fatalf("width=%d: missing quarantine notice section", w)
@@ -109,7 +109,7 @@ func TestTasksAttentionQuarantineNoticesRenderDismissAndResponsiveLayout(t *test
 
 	// Clicking "查看本地" when the local item is missing writes to QuarantineActionError,
 	// NEVER polluting ConflictActionError.
-	tt := ui.NewTester(app.View, 1280, 760)
+	tt := newTestTester(app.View, 1280, 760)
 	tt.Frame()
 	if err := tt.Click("隔离提醒查看本地：qn_0123456789abcdef0123"); err != nil {
 		t.Fatalf("failed to click open-local button: %v", err)

@@ -35,12 +35,13 @@ func (b *libraryCountingBackend) GetLibraryItemMetaOnly(key string) (library.Ite
 // not query the library for every visible post on every frame; a task or
 // library event rebuilds the cards once.
 func TestHomeRedrawsDoNotQueryTheLibraryPerFrame(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 40)
 	backend := &libraryCountingBackend{BackendAPI: app.backend}
 	app.backend = backend
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	viewport, _ := tt.Find("主页信息流列表")
 	tt.Scroll(viewport.X+viewport.W/2, viewport.Y+300, 0, 200)
@@ -65,6 +66,7 @@ func TestHomeRedrawsDoNotQueryTheLibraryPerFrame(t *testing.T) {
 // original is not drawn at full size, and the first frame draws the
 // placeholder instead of waiting.
 func TestLocalThumbnailsLoadInTheBackgroundAndAreScaled(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 1)
@@ -125,6 +127,7 @@ func TestLocalThumbnailsLoadInTheBackgroundAndAreScaled(t *testing.T) {
 // DEC-040: a video opens in a floating panel over the app (not the whole
 // window) and starts playing; clicking outside the panel closes it.
 func TestPlayerFloatsOverTheAppAndAutoplays(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "windows" {
 		t.Skip("needs Media Foundation")
 	}
@@ -140,7 +143,7 @@ func TestPlayerFloatsOverTheAppAndAutoplays(t *testing.T) {
 		t.Fatal("the video did not start playing when it opened")
 	}
 	app.dispatch = nil
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	panel, ok := tt.Find("播放层")
 	if !ok || panel.W >= 1280 || panel.H >= 860 || panel.X <= 0 || panel.Y <= 0 {
@@ -157,6 +160,7 @@ func TestPlayerFloatsOverTheAppAndAutoplays(t *testing.T) {
 // presets and expandable 7 atomic tags can be toggled directly in subscription detail,
 // and Settings → 缓存标签 reflects per-tag counts immediately.
 func TestCapabilityTagsToggleInSubscriptionDetailAndCountInSettings(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	seedUIFeed(t, app, 1)
@@ -171,7 +175,7 @@ func TestCapabilityTagsToggleInSubscriptionDetailAndCountInSettings(t *testing.T
 	app.RefreshData()
 	app.SettingsCategory = "rules"
 	app.Navigate(RouteSettings)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	for _, tag := range subscription.AllCapabilityTags() {
@@ -290,10 +294,11 @@ func TestCapabilityTagsToggleInSubscriptionDetailAndCountInSettings(t *testing.T
 // are square cells; a live photo is marked; a video's cover sits left of its
 // title and description.
 func TestPostImagesKeepTheirShapeAndVideosSitBesideTheirText(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	render := func(post PostCardData) *ui.Tester {
-		return ui.NewTester(func(c *ui.Context) {
+		return newTestTester(func(c *ui.Context) {
 			ui.Column(c).Width(720).Children(func() { app.renderPostCard(c, post) })
 		}, 900, 1200)
 	}

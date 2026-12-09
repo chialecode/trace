@@ -131,6 +131,7 @@ func assertColorClose(t *testing.T, label string, got, want color.RGBA) {
 }
 
 func TestDouyinCollabAvatarUsesCachedViaAccountOnHomeAndSubDetail(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	raw := app.backend.(*service.Backend)
@@ -206,7 +207,7 @@ func TestDouyinCollabAvatarUsesCachedViaAccountOnHomeAndSubDetail(t *testing.T) 
 	// (a) Only via has a local avatar PNG and co-creator has none:
 	//     Home renders via's local PNG (NOT initial), keeps co-creator author name + blue subVia name,
 	//     and clicking avatar opens subVia (zero network).
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	settle(tt, 2)
 
 	post := app.feedEntryToPostCard(app.FeedItems[0])
@@ -305,6 +306,7 @@ func TestDouyinCollabAvatarUsesCachedViaAccountOnHomeAndSubDetail(t *testing.T) 
 }
 
 func TestBilibiliCollabLegacyMidSubscriptionMatchesViaAndRendersViaAvatar(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	raw := app.backend.(*service.Backend)
@@ -377,7 +379,7 @@ func TestBilibiliCollabLegacyMidSubscriptionMatchesViaAndRendersViaAvatar(t *tes
 	app.RestartHomeSession()
 	app.Navigate(RouteHome)
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	settle(tt, 2)
 
 	post := app.feedEntryToPostCard(app.FeedItems[0])
@@ -396,6 +398,7 @@ func TestBilibiliCollabLegacyMidSubscriptionMatchesViaAndRendersViaAvatar(t *tes
 }
 
 func TestCollabAvatarMultiAccountFallbackAndUnsubscribedClickAndWeiboFastRetweet(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	raw := app.backend.(*service.Backend)
@@ -456,7 +459,7 @@ func TestCollabAvatarMultiAccountFallbackAndUnsubscribedClickAndWeiboFastRetweet
 	app.RefreshData()
 	app.RestartHomeSession()
 	app.Navigate(RouteHome)
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	settle(tt, 3)
 
 	avatarRect, ok := tt.Find("作者头像：" + savedMulti.ItemKey)
@@ -522,6 +525,7 @@ func TestCollabAvatarMultiAccountFallbackAndUnsubscribedClickAndWeiboFastRetweet
 }
 
 func TestCollabAvatarAsyncDecodeDoesNotPrematurelyFallbackOrFetchRemote(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	raw := app.backend.(*service.Backend)
@@ -578,7 +582,7 @@ func TestCollabAvatarAsyncDecodeDoesNotPrematurelyFallbackOrFetchRemote(t *testi
 	app.RestartHomeSession()
 	app.Navigate(RouteHome)
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	// Frame 1 triggers async decode for viaPNG; pending state must prevent falling back to primaryPNG or remote FetchImage.
 	tt.Frame()
 	waitUIIdle(t, app, posted)

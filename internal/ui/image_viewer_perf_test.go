@@ -154,6 +154,7 @@ func waitForPostedUntil(t *testing.T, posted <-chan func(), cond func() bool, de
 }
 
 func TestImageViewerOpensCurrentSlideFirstWithoutUIThreadMediaPathStorm(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	saved, rels := seedMultiImageSavedItem(t, app, "01", 10, 48, 36)
@@ -254,6 +255,7 @@ func TestImageViewerOpensCurrentSlideFirstWithoutUIThreadMediaPathStorm(t *testi
 }
 
 func TestImageViewerInstantPreviewBitmapAndSpinner(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	saved, rels := seedMultiImageSavedItem(t, app, "02", 2, 64, 48)
@@ -282,7 +284,7 @@ func TestImageViewerInstantPreviewBitmapAndSpinner(t *testing.T) {
 	if preview := app.lookupImageViewerPreviewBitmap(0); preview != thumbBmp {
 		t.Fatal("expected lookupImageViewerPreviewBitmap(0) to return cached Home @480 thumbnail")
 	}
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if _, found := tt.Find("看图图片加载中"); found {
 		t.Fatal("loading spinner should not render when instant Home thumbnail preview is available")
@@ -307,6 +309,7 @@ func TestImageViewerInstantPreviewBitmapAndSpinner(t *testing.T) {
 }
 
 func TestImageViewerOfflineViewingWithoutLogin(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if app.backend.HasAnyLogin() {
@@ -334,6 +337,7 @@ func TestImageViewerOfflineViewingWithoutLogin(t *testing.T) {
 }
 
 func TestImageViewerFitCapAndZoomFullResUpgrade(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	// 2800x40 exceeds viewerFitMaxEdge (2560) while keeping synthetic PNG decode fast even under -race.
@@ -352,7 +356,7 @@ func TestImageViewerFitCapAndZoomFullResUpgrade(t *testing.T) {
 	}
 
 	// Clicking "看图1:1" switches Fit=false and triggers async full-res upgrade to 2800x40.
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	if err := tt.Click("看图1:1"); err != nil {
 		t.Fatalf("click 看图1:1: %v", err)
@@ -384,6 +388,7 @@ func TestImageViewerFitCapAndZoomFullResUpgrade(t *testing.T) {
 }
 
 func TestImageViewerSlidingWindowEvictionAndReopenCache(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	saved, rels := seedMultiImageSavedItem(t, app, "05", 10, 40, 30)
@@ -396,7 +401,7 @@ func TestImageViewerSlidingWindowEvictionAndReopenCache(t *testing.T) {
 	app.OpenItemImageViewer(saved.ItemKey, nil, rels, 0)
 	waitForPostedUntil(t, posted, func() bool { return app.ImageViewer.Bitmaps[0] != nil }, "slide 0")
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	for target := 1; target <= 6; target++ {
 		if err := tt.Click("看图下一张"); err != nil {
@@ -454,6 +459,7 @@ drained:
 }
 
 func TestNotePagesGridUsesGridThumbEdgeForMultiImage(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	savedOne, _ := seedMultiImageSavedItem(t, app, "06", 1, 600, 600)
@@ -463,12 +469,12 @@ func TestNotePagesGridUsesGridThumbEdgeForMultiImage(t *testing.T) {
 	multiPages := buildDouyinNoteRenderPages(nil, &savedTwo)
 
 	// Headless (dispatch == nil) decodes thumbs inline so we can inspect exact cache keys & sizes.
-	singleTester := ui.NewTester(func(c *ui.Context) {
+	singleTester := newTestTester(func(c *ui.Context) {
 		app.renderNotePagesGrid(c, savedOne.ItemKey, "weibo", singlePages, false)
 	}, 720, 600)
 	singleTester.Frame()
 
-	multiTester := ui.NewTester(func(c *ui.Context) {
+	multiTester := newTestTester(func(c *ui.Context) {
 		app.renderNotePagesGrid(c, savedTwo.ItemKey, "weibo", multiPages, false)
 	}, 720, 600)
 	multiTester.Frame()
@@ -497,6 +503,7 @@ func TestNotePagesGridUsesGridThumbEdgeForMultiImage(t *testing.T) {
 }
 
 func TestImageViewerCloseReleasesRuntimeAndBitmapsSynchronously(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {

@@ -9,7 +9,6 @@ import (
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/live"
 	"github.com/chialecode/trace/internal/service"
-	"github.com/egoist/mygo/ui"
 )
 
 // Live recording settings and Tasks › 录制异常 UI (DEC-051 ③, DEC-057 ①):
@@ -23,6 +22,7 @@ import (
 //   - Finished recordings open offline local detail (/library/item) with 0 network requests.
 //   - Narrow window (< 1000) top segmented bar exposes "录制异常（2）" and switches cleanly.
 func TestSettingsNoRecordingLimitAndTasksLiveIncidentsUI(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	posted := make(chan func(), 64)
@@ -36,7 +36,7 @@ func TestSettingsNoRecordingLimitAndTasksLiveIncidentsUI(t *testing.T) {
 	// --- 1. Settings "订阅与直播" has NO "同时录制数" ---
 	app.Navigate(RouteSettings)
 	app.SettingsCategory = "subscription"
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	if !tt.HasText("检查间隔") {
@@ -351,7 +351,7 @@ func TestSettingsNoRecordingLimitAndTasksLiveIncidentsUI(t *testing.T) {
 	// --- 6. Narrow window (< 1000) top segmented selector reaches "待处理（2）" ---
 	app.Navigate(RouteTasks)
 	app.selectTasksDownloads()
-	narrowTT := ui.NewTester(app.View, 820, 860)
+	narrowTT := newTestTester(app.View, 820, 860)
 	narrowTT.Frame()
 	if _, ok := narrowTT.Find("任务分段：待处理"); !ok || !narrowTT.HasText("待处理（2）") {
 		t.Fatal("expected narrow <1000 top segmented selector to expose '待处理（2）'")
@@ -407,6 +407,7 @@ func TestSettingsNoRecordingLimitAndTasksLiveIncidentsUI(t *testing.T) {
 // only, not as a second card that starts at the first incident (dev
 // feedback 2026-11-18).
 func TestFinishedRoomIncidentsStayOnTheirSession(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	incs := []library.LiveIncident{

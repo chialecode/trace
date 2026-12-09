@@ -47,6 +47,7 @@ func assertRectsNoHorizontalOverflow(t *testing.T, tt *ui.Tester, width int, lab
 }
 
 func TestXUserArticlesFifthTabAndPublicListsModalLayout(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -108,9 +109,9 @@ func TestXUserArticlesFifthTabAndPublicListsModalLayout(t *testing.T) {
 		"用户页筛选：全部",
 		"用户页筛选：未缓存",
 	}
+	tt := newTestTester(app.View, 720, 860)
 	for _, w := range []int{720, 1000, 1280} {
-		tt := ui.NewTester(app.View, w, 860)
-		tt.Frame()
+		tt.SetSize(w, 860)
 		assertRectsNoHorizontalOverflow(t, tt, w, tabLabels)
 		var prevRight float32
 		for _, lbl := range tabLabels[:5] {
@@ -161,14 +162,14 @@ func TestXUserArticlesFifthTabAndPublicListsModalLayout(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	tt := ui.NewTester(app.View, 720, 860)
-	tt.Frame()
+	tt.SetSize(720, 860)
 	if _, ok := tt.Find("打开X公开列表：18000000001"); !ok {
 		t.Fatal("user public lists modal did not render list row")
 	}
 }
 
 func TestXArticleOnlineAndOfflineDetailRenderingZeroNetworkAndLegacyFallback(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -197,9 +198,9 @@ func TestXArticleOnlineAndOfflineDetailRenderingZeroNetworkAndLegacyFallback(t *
 	}
 	app.CurrentRoute = RouteXPost
 
+	tt := newTestTester(app.View, 720, 1200)
 	for _, w := range []int{720, 1000, 1280} {
-		tt := ui.NewTester(app.View, w, 1200)
-		tt.Frame()
+		tt.SetSize(w, 1200)
 		assertRectsNoHorizontalOverflow(t, tt, w, []string{
 			"X文章全文",
 			"X文章标题",
@@ -224,7 +225,7 @@ func TestXArticleOnlineAndOfflineDetailRenderingZeroNetworkAndLegacyFallback(t *
 		CanonicalURL: "https://x.com/synth_writer/status/1900000000000008102",
 		Card:         &service.XRichCardDTO{Kind: "article", Label: "X Articles", Title: "旧版文章标题", Desc: "仅摘要", URL: "https://x.com/i/article/1", Unsupported: true},
 	}
-	ttLegacy := ui.NewTester(app.View, 1000, 900)
+	ttLegacy := newTestTester(app.View, 1000, 900)
 	ttLegacy.Frame()
 	if _, ok := ttLegacy.Find("缓存当前X帖子"); ok {
 		t.Fatal("legacy degraded CardKindArticle must not show cache button")
@@ -275,7 +276,7 @@ func TestXArticleOnlineAndOfflineDetailRenderingZeroNetworkAndLegacyFallback(t *
 
 	callsBefore := stub.xCalls.Load()
 	app.OpenLibraryItemDetail(savedArt)
-	ttOff := ui.NewTester(app.View, 1000, 1200)
+	ttOff := newTestTester(app.View, 1000, 1200)
 	ttOff.Frame()
 	if stub.xCalls.Load() != callsBefore {
 		t.Fatalf("offline article detail issued %d X network calls (want 0)", stub.xCalls.Load()-callsBefore)
@@ -307,6 +308,7 @@ func TestXArticleOnlineAndOfflineDetailRenderingZeroNetworkAndLegacyFallback(t *
 }
 
 func TestXListRouteTabsMemberSubscribeBatchImportAndResponsiveLayout(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -367,9 +369,9 @@ func TestXListRouteTabsMemberSubscribeBatchImportAndResponsiveLayout(t *testing.
 	}
 
 	// 2. Verify Posts tab across 720, 1000, and 1280px (zero horizontal overflow).
+	tt := newTestTester(app.View, 720, 900)
 	for _, w := range []int{720, 1000, 1280} {
-		tt := ui.NewTester(app.View, w, 900)
-		tt.Frame()
+		tt.SetSize(w, 900)
 		assertRectsNoHorizontalOverflow(t, tt, w, []string{
 			"X列表头部",
 			"X列表名称",
@@ -412,8 +414,7 @@ func TestXListRouteTabsMemberSubscribeBatchImportAndResponsiveLayout(t *testing.
 		t.Fatalf("list members did not load: %+v", app.XList.Members)
 	}
 	for _, w := range []int{720, 1000, 1280} {
-		tt := ui.NewTester(app.View, w, 900)
-		tt.Frame()
+		tt.SetSize(w, 900)
 		assertRectsNoHorizontalOverflow(t, tt, w, []string{
 			"X列表成员操作栏",
 			"批量导入X列表未订阅成员",
@@ -425,10 +426,9 @@ func TestXListRouteTabsMemberSubscribeBatchImportAndResponsiveLayout(t *testing.
 	}
 
 	// 4. Clicking individual "订阅" opens SubscribePicker pre-filled with member_two.
-	ttMem := ui.NewTester(app.View, 1000, 900)
-	ttMem.Frame()
-	ttMem.Click("订阅X列表成员：1000000000000000202")
-	ttMem.Frame()
+	tt.SetSize(1000, 900)
+	tt.Click("订阅X列表成员：1000000000000000202")
+	tt.Frame()
 	if !app.SubscribePicker.Open || app.SubscribePicker.Account.UID != "1000000000000000202" {
 		t.Fatalf("clicking member Subscribe did not open SubscribePicker: %+v", app.SubscribePicker)
 	}
@@ -483,6 +483,7 @@ func TestXListRouteTabsMemberSubscribeBatchImportAndResponsiveLayout(t *testing.
 }
 
 func TestXArticleOnlineViewAlignsCachedImagesBySlotWhenVideoCaptionPrecedesImages(t *testing.T) {
+	t.Parallel()
 	app, stub, cleanup := newXUITestHarness(t)
 	defer cleanup()
 
@@ -549,7 +550,7 @@ func TestXArticleOnlineViewAlignsCachedImagesBySlotWhenVideoCaptionPrecedesImage
 	}
 	app.CurrentRoute = RouteXPost
 
-	tt := ui.NewTester(app.View, 1000, 1200)
+	tt := newTestTester(app.View, 1000, 1200)
 	tt.Frame()
 	if !tt.HasText("前置视频说明文案") {
 		t.Fatal("online article did not render video caption block")

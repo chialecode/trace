@@ -15,7 +15,6 @@ import (
 	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/site/bilibili"
 	"github.com/chialecode/trace/internal/subscription"
-	"github.com/egoist/mygo/ui"
 )
 
 type fourSiteAccountNavStub struct {
@@ -133,6 +132,7 @@ func (s *fourSiteAccountNavStub) OpenLink(_ context.Context, rawInput string) (*
 }
 
 func TestSubscriptionContentAccountFilterAndDirectProfileNavigation(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	raw := app.backend.(*service.Backend)
@@ -205,7 +205,7 @@ func TestSubscriptionContentAccountFilterAndDirectProfileNavigation(t *testing.T
 	app.CompleteLogin()
 	posted := make(chan func(), 64)
 	app.dispatch = func(fn func()) { posted <- fn }
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 
 	// 1. Multi-account subscription: default "全部" shows all 4 posts, hides "打开账号主页", 0 network calls.
 	stub.netCalls.Store(0)
@@ -500,6 +500,7 @@ func TestSubscriptionContentAccountFilterAndDirectProfileNavigation(t *testing.T
 }
 
 func TestSubscriptionContentAccountBarResponsiveZeroOverflow(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	raw := app.backend.(*service.Backend)
@@ -528,7 +529,7 @@ func TestSubscriptionContentAccountBarResponsiveZeroOverflow(t *testing.T) {
 
 	for _, w := range []int{1280, 1000, 720} {
 		// Multi-account content tab with X selected + 打开账号主页 visible.
-		tt := ui.NewTester(app.View, w, 860)
+		tt := newTestTester(app.View, w, 860)
 		app.SubDetailTab = "content"
 		app.OpenSubscriptionDetail(subLong)
 		app.SelectSubFeedAccount("x:1900000000000000199")

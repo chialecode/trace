@@ -65,6 +65,7 @@ func (b *spyUserVideosBackend) lastCall() userVideosCall {
 }
 
 func TestBilibiliUserVideosSearchIMEGuardSortAndZones(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -92,7 +93,7 @@ func TestBilibiliUserVideosSearchIMEGuardSortAndZones(t *testing.T) {
 	app.UserVideosZones = append([]bilibili.UserVideoZone(nil), spy.zones...)
 	app.UserVideosPage = 1
 
-	tt := ui.NewTester(app.View, 1100, 860)
+	tt := newTestTester(app.View, 1100, 860)
 
 	// 1. Typing in search input must NOT trigger any request.
 	tt.Click("空间投稿搜索框")
@@ -155,6 +156,7 @@ func TestBilibiliUserVideosSearchIMEGuardSortAndZones(t *testing.T) {
 }
 
 func TestVideoDetailUpowerBadgesChaptersAndPlayerSeek(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -173,7 +175,7 @@ func TestVideoDetailUpowerBadgesChaptersAndPlayerSeek(t *testing.T) {
 		Author:            bilibili.AuthorInfo{Mid: 888, Name: "充电UP"},
 		Pages:             []bilibili.VideoPage{{CID: 101, Page: 1, Title: "第一集", Duration: 120}},
 	}
-	tt := ui.NewTester(app.View, 1100, 860)
+	tt := newTestTester(app.View, 1100, 860)
 	if _, ok := tt.Find("充电专属标记"); !ok {
 		t.Fatal("expected locked upower badge")
 	}
@@ -246,6 +248,7 @@ func TestVideoDetailUpowerBadgesChaptersAndPlayerSeek(t *testing.T) {
 }
 
 func TestBlockedOnlyFansDynamicCardRendersNoticeWithoutCacheAction(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 
@@ -269,7 +272,7 @@ func TestBlockedOnlyFansDynamicCardRendersNoticeWithoutCacheAction(t *testing.T)
 		BlockedHint: "成为高档位充电会员后即可查看",
 	}
 
-	tt := ui.NewTester(app.View, 1100, 860)
+	tt := newTestTester(app.View, 1100, 860)
 	if _, ok := tt.Find("充电专属锁定提示：dyn:9988776655"); !ok {
 		t.Fatal("expected blocked onlyfans notice box on dynamic card")
 	}

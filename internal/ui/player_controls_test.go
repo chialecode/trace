@@ -162,11 +162,12 @@ func setupSynthPlayerOverlay(t *testing.T, app *App, dur time.Duration) {
 }
 
 func TestPlayerMoreMenuMovedToBottomToolbarAndPopoversAnchorUpward(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	setupSynthPlayerOverlay(t, app, 30*time.Second)
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	panelRect, okP := tt.Find("播放层")
@@ -220,6 +221,7 @@ func TestPlayerMoreMenuMovedToBottomToolbarAndPopoversAnchorUpward(t *testing.T)
 }
 
 func TestPlayerMultiPAndLiveRecordingSegmentsClearDisplayAndSwitching(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	if _, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -257,7 +259,7 @@ func TestPlayerMultiPAndLiveRecordingSegmentsClearDisplayAndSwitching(t *testing
 	app.setPlayerSpeed(1.5, false)
 	app.setPlayerFullscreen(true)
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	if !tt.HasText("P1/3") || !tt.HasText("选集 P1/3") {
@@ -364,11 +366,12 @@ func TestPlayerMultiPAndLiveRecordingSegmentsClearDisplayAndSwitching(t *testing
 }
 
 func TestPlayerPlaybackSpeedSelectionShortcutsAndPersistence(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	setupSynthPlayerOverlay(t, app, 30*time.Second)
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	if err := tt.Click("播放器倍速"); err != nil {
 		t.Fatal(err)
 	}
@@ -413,6 +416,7 @@ func TestPlayerPlaybackSpeedSelectionShortcutsAndPersistence(t *testing.T) {
 }
 
 func TestPlayerHoldRightKey3xBoostShortPressSeekRepeatFilterAndBlurRestore(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	setupSynthPlayerOverlay(t, app, 60*time.Second)
@@ -422,7 +426,7 @@ func TestPlayerHoldRightKey3xBoostShortPressSeekRepeatFilterAndBlurRestore(t *te
 	}
 	app.player.Play()
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	// 1. Short tap right arrow seeks +5s without entering 3.0x.
@@ -518,13 +522,14 @@ func TestPlayerHoldRightKey3xBoostShortPressSeekRepeatFilterAndBlurRestore(t *te
 }
 
 func TestPlayerHoldRightMouseButton3xBoostAndCancelRestore(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	setupSynthPlayerOverlay(t, app, 60*time.Second)
 	app.setPlayerSpeed(1.0, false)
 	app.player.Play()
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	canvas, ok := tt.Find("播放画面")
@@ -560,6 +565,7 @@ func TestPlayerHoldRightMouseButton3xBoostAndCancelRestore(t *testing.T) {
 }
 
 func TestPlayerLoopModesFitModeDanmakuQuickToggleAndShortcuts(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	setupSynthPlayerOverlay(t, app, 20*time.Second)
@@ -577,7 +583,7 @@ func TestPlayerLoopModesFitModeDanmakuQuickToggleAndShortcuts(t *testing.T) {
 	var fsCalls []bool
 	app.BindFullscreenHandler(func(fs bool) { fsCalls = append(fsCalls, fs) })
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	// Danmaku quick button & 'D' shortcut.
@@ -694,6 +700,7 @@ func TestPlayerLoopModesFitModeDanmakuQuickToggleAndShortcuts(t *testing.T) {
 }
 
 func TestPlayerBottomToolbarAndPopoversNoOverflowAcrossResponsiveWidths(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	setupSynthPlayerOverlay(t, app, 120*time.Second)
@@ -732,12 +739,12 @@ func TestPlayerBottomToolbarAndPopoversNoOverflowAcrossResponsiveWidths(t *testi
 		"关闭播放",
 	}
 
+	tt := newTestTester(app.View, 1280, 860)
 	for _, width := range []int{1280, 1000, 720} {
 		app.closePlayerPopovers()
 		app.PlayerOverlay.ControlsHidden = false
 		app.PlayerOverlay.LastActiveAt = time.Time{}
-		tt := ui.NewTester(app.View, width, 860)
-		tt.Frame()
+		tt.SetSize(width, 860)
 		panel, okP := tt.Find("播放层")
 		if !okP {
 			t.Fatalf("width=%d: missing 播放层", width)
@@ -780,6 +787,7 @@ func TestPlayerBottomToolbarAndPopoversNoOverflowAcrossResponsiveWidths(t *testi
 }
 
 func TestPlayerFirstFrameSpaceTogglesPlaybackWithoutClosingBackdrop(t *testing.T) {
+	t.Parallel()
 	// 1. Direct non-fullscreen overlay open: first frame focuses video canvas instead of
 	//    mediaBackdrop, so immediately pressing Space toggles play/pause without closing.
 	app, _, cleanup := newTestUIApp(t)
@@ -788,7 +796,7 @@ func TestPlayerFirstFrameSpaceTogglesPlaybackWithoutClosingBackdrop(t *testing.T
 	app.PlayerOverlay.Fullscreen = false
 	app.player.Play()
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 	tt.Key(0, ui.KeySpace)
 	if !app.PlayerOverlay.Open {
@@ -826,7 +834,7 @@ func TestPlayerFirstFrameSpaceTogglesPlaybackWithoutClosingBackdrop(t *testing.T
 		t.Fatal("openPlayerSegmentAt did not request initial focus on video canvas")
 	}
 
-	tt2 := ui.NewTester(app2.View, 1280, 860)
+	tt2 := newTestTester(app2.View, 1280, 860)
 	tt2.Frame()
 	deadline := time.After(5 * time.Second)
 	for app2.PlayerOverlay.Loading {
@@ -862,6 +870,7 @@ func TestPlayerFirstFrameSpaceTogglesPlaybackWithoutClosingBackdrop(t *testing.T
 }
 
 func TestPlayerPopoverToggleCloseReturnsFocusForSpacePlayback(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	setupSynthPlayerOverlay(t, app, 30*time.Second)
@@ -877,7 +886,7 @@ func TestPlayerPopoverToggleCloseReturnsFocusForSpacePlayback(t *testing.T) {
 	}
 	app.player.Play()
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	for _, btnLabel := range []string{
@@ -932,6 +941,7 @@ func TestPlayerPopoverToggleCloseReturnsFocusForSpacePlayback(t *testing.T) {
 }
 
 func TestPlayerSeekBarPointerDragAndClickReturnFocusForRightArrowAnd3xBoost(t *testing.T) {
+	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	setupSynthPlayerOverlay(t, app, 60*time.Second)
@@ -940,7 +950,7 @@ func TestPlayerSeekBarPointerDragAndClickReturnFocusForRightArrowAnd3xBoost(t *t
 	app.applyPlayerVolume(0.5, false)
 	app.player.Play()
 
-	tt := ui.NewTester(app.View, 1280, 860)
+	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
 	slider, ok := tt.Find("播放进度条")
