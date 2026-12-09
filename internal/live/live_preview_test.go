@@ -121,7 +121,10 @@ func TestBilibiliHLSRecordingPreviewStateRolloverAndZeroExtraHTTP(t *testing.T) 
 
 	liveMgr, _, subMgr, srv, _ := setupLiveTestHarness(t, mux)
 	srvURL = srv.URL
-	liveMgr.hlsPollInterval = 40 * time.Millisecond
+	// The first HLS poll runs immediately without sleeping; a long poll interval
+	// ensures no second background playlist poll fires while we verify below that
+	// RecordingPreview / ListRooms issue 0 HTTP requests.
+	liveMgr.hlsPollInterval = 10 * time.Second
 
 	_, err = subMgr.Upsert(subscription.Subscription{
 		Mid:        2001,
@@ -162,11 +165,8 @@ func TestBilibiliHLSRecordingPreviewStateRolloverAndZeroExtraHTTP(t *testing.T) 
 		t.Fatalf("unexpected PartPath %q", pv1.PartPath)
 	}
 
-	// Pause HLS polling interval temporarily to prove RecordingPreview / ListRooms issue 0 HTTP hits.
-	liveMgr.mu.Lock()
-	liveMgr.hlsPollInterval = 10 * time.Second
-	liveMgr.mu.Unlock()
-	time.Sleep(60 * time.Millisecond)
+	// Prove RecordingPreview / ListRooms issue 0 HTTP hits while the recorder is
+	// idle between playlist polls (hlsPollInterval = 10s set before StartRecording).
 	hitsBefore := totalHTTPHits.Load()
 	for i := 0; i < 40; i++ {
 		pv, ok := liveMgr.RecordingPreview("bilibili:live:9001")

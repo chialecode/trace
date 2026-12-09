@@ -307,20 +307,24 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 	}
 
 	initPM := driver.currentMeta()
+	m.mu.Lock()
+	initTransport := sess.streamTransport
+	hasRecordedMedia := len(sess.segments) > 0
+	m.mu.Unlock()
 	m.logEvent("INFO", "live record start: site=%s room=%s transport=%s codec=%s qn=%d",
-		liveLogSite(sess), liveLogRoom(sess), firstNonEmpty(sess.streamTransport, "-"), firstNonEmpty(initPM.codec, "-"), initPM.quality)
+		liveLogSite(sess), liveLogRoom(sess), firstNonEmpty(initTransport, "-"), firstNonEmpty(initPM.codec, "-"), initPM.quality)
 
 	const (
 		maxConsecutiveTransientHLSSchemaRetries = 2
 		degradedCleanEOFShortPartThreshold      = 30 * time.Second
 	)
-	hasRecordedMedia := len(sess.segments) > 0
 	consecutiveTransientSchema := 0
 	reconnectAttempt := 0
 	var lostAt time.Time
 	for ctx.Err() == nil {
 		m.mu.Lock()
 		stopped := sess.stopReason != ""
+		itemKey := sess.itemMeta.ItemKey
 		m.mu.Unlock()
 		if stopped {
 			break
@@ -345,7 +349,7 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 			break
 		}
 		itemFinalPath := strings.TrimSuffix(itemPartPath, ".part")
-		stagedPath := m.stagingPartPath(sess.itemMeta.ItemKey, pending)
+		stagedPath := m.stagingPartPath(itemKey, pending)
 		candidates := []string{itemPartPath, itemFinalPath}
 		if stagedPath != "" {
 			candidates = append(candidates, stagedPath)
@@ -373,8 +377,8 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 		sess.codec, sess.quality, sess.qualityName = pm.codec, pm.quality, pm.qualityName
 		driver.updateStateMeta(pm)
 		sess.wroteMedia = false
-		m.mu.Unlock()
 		sess.segmentDuration = 0
+		m.mu.Unlock()
 
 		// Defer PendingParts persistence until after stream connect succeeds and
 		// strictly before os.OpenFile creates the .part file, preserving crash

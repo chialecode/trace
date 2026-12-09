@@ -1146,9 +1146,6 @@ func TestLiveStagingRestartDeferAndConcurrentActiveSessionRecovery(t *testing.T)
 		allowEnd    = make(chan struct{})
 		allowEndMu  sync.Once
 	)
-	t.Cleanup(func() {
-		allowEndMu.Do(func() { close(allowEnd) })
-	})
 	phase.Store(1)
 
 	mux := http.NewServeMux()
@@ -1212,12 +1209,19 @@ func TestLiveStagingRestartDeferAndConcurrentActiveSessionRecovery(t *testing.T)
 		_, _ = w.Write(frags[3])
 		seg3Once.Do(func() { close(seg3Written) })
 	})
-	mux.HandleFunc("/hls/seg4.m4s", func(w http.ResponseWriter, _ *http.Request) {
-		<-allowEnd
+	mux.HandleFunc("/hls/seg4.m4s", func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-allowEnd:
+		case <-r.Context().Done():
+			return
+		}
 		_, _ = w.Write(frags[4])
 	})
 
 	mgr1, lib, subMgr, srv, cacheDir := setupLiveTestHarness(t, mux)
+	t.Cleanup(func() {
+		allowEndMu.Do(func() { close(allowEnd) })
+	})
 	srvURL = srv.URL
 	stagingRoot := LiveStagingRoot(filepath.Join(t.TempDir(), "data"))
 	probe := makeCrossVolumeProbe(stagingRoot, cacheDir, VolumeStorageInfo{
