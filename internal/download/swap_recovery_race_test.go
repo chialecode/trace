@@ -14,6 +14,8 @@ import (
 	"testing"
 
 	"github.com/chialecode/trace/internal/library"
+	"github.com/chialecode/trace/internal/settings"
+	"github.com/chialecode/trace/internal/storage"
 )
 
 func makeSyntheticJPEG(t *testing.T, w, h int, c color.RGBA) []byte {
@@ -510,4 +512,75 @@ func TestRollbackAndRestoreOldRefuseToDeleteNonMatchingLiveFile(t *testing.T) {
 			t.Fatalf("restoreOld deleted or overwrote non-V2 live file: err=%v", rErr)
 		}
 	})
+}
+
+func TestIsStageDirOwnedInDBStandaloneStartupProtector(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "library.db")
+	cacheDir := filepath.Join(tmp, "cache")
+
+	db, _, _, err := storage.OpenSQLite(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	libStore, err := library.OpenWithDataDir(db, cacheDir, tmp)
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	// Create download_tasks schema via Manager, then drop Manager to simulate
+	// cold restart before download.NewManager is attached.
+	if _, err := NewManager(db, libStore, nil, settings.Default(cacheDir).Download, nil); err != nil {
+		_ = db.Close()
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	v1Img := makeSyntheticJPEG(t, 32, 32, color.RGBA{R: 90, G: 120, B: 60, A: 255})
+	itemDir, v1Meta := setupTwoImageBilibiliDynamicItem(t, libStore, "910501", v1Img, v1Img)
+
+	ownedStage := filepath.Join(itemDir, library.SwapStageDirPrefix+"paused-startup")
+	ownedFile := filepath.Join(ownedStage, "images", "01.jpg.part")
+	ownedPayload := []byte("paused-startup-stage-payload")
+	writeSwapTestFile(t, ownedFile, ownedPayload)
+
+	orphanStage := filepath.Join(itemDir, library.SwapStageDirPrefix+"orphan-startup")
+	orphanFile := filepath.Join(orphanStage, "images", "02.jpg.part")
+	writeSwapTestFile(t, orphanFile, []byte("orphan-startup-payload"))
+
+	filesJSON, _ := json.Marshal([]TaskFileProgress{
+		{Path: "images/01.jpg.part", ItemDir: ownedStage, Owned: true, DownloadedBytes: int64(len(ownedPayload)), TotalBytes: 2048, Status: "paused"},
+	})
+	if _, err := db.Exec(`
+		INSERT INTO download_tasks (task_id, site, kind, source, target_id, status, item_key, item_dir, files_json, created_at, updated_at)
+		VALUES ('task-startup-owned', 'bilibili', 'dynamic', 'manual', '910501', 'paused', ?, ?, ?, '2026-12-09T00:00:00Z', '2026-12-09T00:00:00Z')
+	`, v1Meta.ItemKey, itemDir, string(filesJSON)); err != nil {
+		_ = db.Close()
+		t.Fatalf("insert paused task: %v", err)
+	}
+	_ = db.Close()
+
+	db2, _, _, err := storage.OpenSQLite(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+
+	// Reopen library.Store with DeferSwapRecovery=false and injected download.IsStageDirOwnedInDB
+	// BEFORE any download.Manager exists.
+	_, err = library.OpenWithOptions(db2, cacheDir, tmp, library.OpenOptions{
+		StageDirProtector: func(iDir, sDir string) bool {
+			return IsStageDirOwnedInDB(db2, iDir, sDir)
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenWithOptions with IsStageDirOwnedInDB: %v", err)
+	}
+	got, err := os.ReadFile(ownedFile)
+	if err != nil || !bytes.Equal(got, ownedPayload) {
+		t.Fatalf("standalone startup recovery altered paused task stage file: err=%v", err)
+	}
+	if _, err := os.Stat(orphanStage); !os.IsNotExist(err) {
+		t.Fatalf("standalone startup recovery did not clean unowned orphan stage dir: stat=%v", err)
+	}
 }
