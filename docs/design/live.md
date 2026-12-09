@@ -15,7 +15,7 @@
 <a id="recorder"></a>
 ## 2. 录制器（`internal/live`）
 
-**路线**：优先录 HLS 的 fMP4 流；取流结果里没有 `http_hls` + `fmp4` 时改录 `http_stream` + `flv`（FR-LIVE-004，走第 2.1 节的 FLV 输入）；两者都没有时录制失败并说明“这个直播间现在没有提供可录制的流格式”。录完都转成普通 MP4。加密流（`all_special_types` 含 203）不录，说明原因。
+**路线**：优先录 HLS 的 fMP4 流；取流结果里没有 `http_hls` + `fmp4` 时改录 `http_stream` + `flv`（FR-LIVE-004，走第 2.1 节的 FLV 输入）；两者都没有时录制失败并说明“这个直播间现在没有提供可录制的流格式”。录完都转成普通 MP4。付费/加密房间（`room_init` 返回 `encrypted`、`is_locked`、`is_sp == 1` 或 `special_type == 1`）与加密流（`all_special_types` 含 203）在最早阶段以 `blocked` 停止并说明原因；选流时过滤 `url_info[].host` 非 `http://` / `https://` 协议头（如 `bilipc://`），避免高优先级非 HTTP 候选阻断有效 HTTPS 流回退。
 
 1. **取流**：`getRoomPlayInfo` 请求原画（`qn=10000`）；在 `http_hls` / `fmp4` 下先选 `current_qn` 最高的一路，同画质时再按设置的 `codecOrder` 选择编码（默认 AVC 优先；HEVC 在部分电脑上应用内放不了）。编码偏好不降低画质；`url_info` 里官方节点优先，去掉 `*.mcdn.*`。地址只在内存里。传输策略使用直播专用的 `site.BilibiliLiveTransport`：首个取流地址必须在哔哩哔哩官方 CDN 域名白名单内；由官方节点返回的 `#EXT-X-STREAM-INF` 多码率变体、HTTP 301/302 跳转（最多 5 跳）以及播放列表内的分片地址允许落在公网 HTTPS:443 调度厂商 CDN 域名上（拒绝非 HTTPS、非常规端口、IP 字面量、单段与本地主机名及带账号信息的地址，去凭证并由拨号器拦截私网/回环地址），同时保持点播与图片 `BilibiliMediaTransport` 严格白名单不变。
 2. **轮询播放列表**：按 `clamp(min(EXT-X-TARGETDURATION, 已观测均值 #EXTINF)/2, 0.5s, 2s)` 扣除本轮拉取耗时后休眠（无新分片时下限 50ms，避免忙等；单次播放列表请求限时 8 秒，存在备用候选且本段尚未产出媒体时初次探测上限收紧至 4 秒；单分片限时 12 秒且单次读空闲限时 8 秒），播放列表文本上限 1 MiB；经 302 跳转后相对路径以最终重定向 URL 解析并同步更新活跃主机记录；按 `EXT-X-MEDIA-SEQUENCE` 只取没取过的分片；`EXT-X-MAP` 的初始化分片每个分段只在首次写入时拉取一次（仅当 `EXT-X-MAP` 地址变化或遇到 `EXT-X-DISCONTINUITY` 时换段重拉）。在当前段尚未验证首个媒体分片前，若首个候选节点遇到节点级错误、非法/被拦截的变体地址、损坏播放列表、坏初始化分片或坏首个分片，先降低该节点优先级并自动回退下一个候选 `url_info` 节点（记 `live hls host_fallback` 并更新活跃主机），不再直接终止录制；首片校验通过后进入稳态有界顺序预取管道（最多 3 个并发在途 `.m4s` 请求，严格按播放列表序号消费），避免单分片网络抖动阻塞 M3U8 轮询并错过 3～6 秒滑动窗口。

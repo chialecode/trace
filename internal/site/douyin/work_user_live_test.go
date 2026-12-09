@@ -3,6 +3,7 @@ package douyin
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -1133,5 +1134,147 @@ func TestAmemvLiveEndpointsRequireAuthWithZeroRequestsWhenLoggedOutOrExpired(t *
 				t.Fatalf("expected 0 outbound HTTP calls when %s, got %d", tc.name, got)
 			}
 		})
+	}
+}
+
+func TestDouyinStatusSelfSeeUnderReviewDisambiguation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fixedNow := time.Unix(1765000000, 0).UTC()
+
+	makeAwemeIDAt := func(pubSec int64) string {
+		// Encode Unix seconds in the upper 32 bits (matching Douyin aweme_id bit layout).
+		return fmt.Sprintf("%d", (pubSec<<32)|0x12345678)
+	}
+
+	const wantUnderReviewMsg = "该作品可能刚发布仍在审核中，请几分钟后重试"
+
+	cases := []struct {
+		name           string
+		ageSec         int64
+		filterReason   string
+		detailMsg      string
+		wantUnderRev   bool
+		wantMsgContain string
+	}{
+		{
+			name:           "newly_published_60s_ago_status_self_see",
+			ageSec:         60,
+			filterReason:   "status_self_see",
+			wantUnderRev:   true,
+			wantMsgContain: wantUnderReviewMsg,
+		},
+		{
+			name:           "newly_published_with_detail_msg_still_prefers_under_review_hint",
+			ageSec:         600,
+			filterReason:   "status_self_see",
+			detailMsg:      "该作品仅作者自己可见",
+			wantUnderRev:   true,
+			wantMsgContain: wantUnderReviewMsg,
+		},
+		{
+			name:           "exact_lower_clock_skew_boundary_minus_300s",
+			ageSec:         -300,
+			filterReason:   "status_self_see",
+			wantUnderRev:   true,
+			wantMsgContain: wantUnderReviewMsg,
+		},
+		{
+			name:           "outside_lower_boundary_minus_301s_generic_unavailable",
+			ageSec:         -301,
+			filterReason:   "status_self_see",
+			wantUnderRev:   false,
+			wantMsgContain: "该抖音作品当前不可见或已被删除（status_self_see）",
+		},
+		{
+			name:           "exact_upper_boundary_7200s",
+			ageSec:         7200,
+			filterReason:   "status_self_see",
+			wantUnderRev:   true,
+			wantMsgContain: wantUnderReviewMsg,
+		},
+		{
+			name:           "outside_upper_boundary_7201s_generic_unavailable",
+			ageSec:         7201,
+			filterReason:   "status_self_see",
+			wantUnderRev:   false,
+			wantMsgContain: "该抖音作品当前不可见或已被删除（status_self_see）",
+		},
+		{
+			name:           "old_private_work_7_days_ago_keeps_deleted_or_private_message",
+			ageSec:         7 * 86400,
+			filterReason:   "status_self_see",
+			detailMsg:      "作者已设为私密",
+			wantUnderRev:   false,
+			wantMsgContain: "该抖音作品当前不可见或已被删除（作者已设为私密）",
+		},
+		{
+			name:           "other_filter_reason_within_2h_not_marked_under_review",
+			ageSec:         30,
+			filterReason:   "status_delete",
+			detailMsg:      "作品已删除",
+			wantUnderRev:   false,
+			wantMsgContain: "该抖音作品当前不可见或已被删除（作品已删除）",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := openTestDouyinCredStore(t, true)
+			awemeID := makeAwemeIDAt(fixedNow.Unix() - tc.ageSec)
+			filterDetail := map[string]any{
+				"aweme_id":      awemeID,
+				"filter_reason": tc.filterReason,
+			}
+			if tc.detailMsg != "" {
+				filterDetail["detail_msg"] = tc.detailMsg
+			}
+			payloadBytes, err := json.Marshal(map[string]any{
+				"status_code":   0,
+				"aweme_detail":  nil,
+				"filter_detail": filterDetail,
+			})
+			if err != nil {
+				t.Fatalf("marshal payload: %v", err)
+			}
+
+			client := NewClient(ClientOptions{
+				CredStore:   store,
+				MinInterval: -1,
+				Now:         func() time.Time { return fixedNow },
+				Entropy:     newDeterministicEntropy(0x74),
+				Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					return jsonHTTPResponse(http.StatusOK, string(payloadBytes), nil), nil
+				}),
+			})
+
+			_, err = client.GetWorkDetail(ctx, awemeID, StreamSelectOptions{})
+			if !site.IsKind(err, site.ErrKindUnavailable) {
+				t.Fatalf("GetWorkDetail err = %v, want ErrKindUnavailable", err)
+			}
+			if site.IsCircuitBreak(err) {
+				t.Fatalf("status_self_see must not trip circuit breaker: %v", err)
+			}
+			if !strings.Contains(err.Error(), tc.wantMsgContain) {
+				t.Fatalf("err = %q, want substring %q", err.Error(), tc.wantMsgContain)
+			}
+			if !tc.wantUnderRev && strings.Contains(err.Error(), "审核中") {
+				t.Fatalf("unexpected under-review hint for %s: %q", tc.name, err.Error())
+			}
+		})
+	}
+
+	// Direct boundary tests for decodeAwemePublishTime helper.
+	if _, ok := decodeAwemePublishTime(""); ok {
+		t.Fatal("empty aweme_id should fail timestamp decode")
+	}
+	if _, ok := decodeAwemePublishTime("12345"); ok {
+		t.Fatal("small aweme_id with upper 32 bits == 0 should fail timestamp decode")
+	}
+	if _, ok := decodeAwemePublishTime("99999999999999999999"); ok {
+		t.Fatal("int64-overflow aweme_id should fail timestamp decode")
+	}
+	if ts, ok := decodeAwemePublishTime(makeAwemeIDAt(1765000000)); !ok || ts.Unix() != 1765000000 {
+		t.Fatalf("decodeAwemePublishTime round-trip = (%v, %v), want unix=1765000000", ts, ok)
 	}
 }
