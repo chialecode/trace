@@ -348,13 +348,7 @@ func (m *Manager) recordHLSSegmentWithCallback(ctx context.Context, sess *record
 		if writer != nil {
 			wBytes, wErr = writer.CloseAndWait()
 		}
-		if pipeErr != nil && !errors.Is(pipeErr, context.Canceled) {
-			return wBytes, pipeErr
-		}
-		if wErr != nil {
-			return wBytes, wErr
-		}
-		return wBytes, pipeErr
+		return wBytes, prioritizePartWriteErr(pipeErr, wErr)
 	}
 
 	defer func() {

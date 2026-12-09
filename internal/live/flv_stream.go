@@ -281,19 +281,7 @@ func (m *Manager) recordFLVPartWithCallback(
 	})
 	wBytes, ioErr := finishWriter()
 	written = wBytes
-	if ioErr != nil {
-		// Prioritize local fatal disk/storage/write/fsync/checkpoint errors from
-		// flvPartWriter over nil, context.Canceled, errSegmentRollover (whose final
-		// flush/fsync failed during CloseAndWait), and read/close side effects caused
-		// by watcher closing connBody on writer.ErrCh(). Only keep wErr if WritePart
-		// itself hit a genuine upstream global stop error (e.g. auth/risk_control).
-		if wErr == nil ||
-			errors.Is(wErr, context.Canceled) ||
-			errors.Is(wErr, errSegmentRollover) ||
-			!isGlobalLiveStopErr(wErr) {
-			wErr = ioErr
-		}
-	}
+	wErr = prioritizePartWriteErr(wErr, ioErr)
 	if errors.Is(wErr, errSegmentRollover) {
 		m.logEvent("INFO", "live flv rollover: site=%s room=%s part=%s reason=%s",
 			liveLogSite(sess), liveLogRoom(sess), partBase, segmentRolloverReason(wErr))
