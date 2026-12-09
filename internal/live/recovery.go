@@ -152,10 +152,12 @@ func (m *Manager) triggerItemRecoveryAsync(meta library.ItemMetadata, pendingLis
 			m.mu.Unlock()
 		}()
 		m.recoverSingleLiveItem(finCtx, metaCopy, partsCopy)
+		m.sweepStaleConvertTemps(finCtx, metaCopy)
 	}()
 }
 
-// RecoverOrphanParts synchronously processes only files named in a live item's pending list.
+// RecoverOrphanParts synchronously processes only files named in a live item's pending list
+// and sweeps stale ".trace-live-*.part" conversion temp files inside idle live item dirs.
 // It also converts a registered live segment saved without a duration (raw
 // fragments under the final name), while skipping already-finalized short
 // segments whose SHA256 and Live.Segments duration are recorded. Unrelated
@@ -188,14 +190,14 @@ func (m *Manager) recoverOrphanParts(ctx context.Context) {
 				return
 			}
 			pendingList := collectRecoverablePendingParts(meta)
-			if len(pendingList) == 0 {
-				continue
-			}
 			release, ok := m.acquireRecoverDir(meta.ItemDir)
 			if !ok {
 				continue
 			}
-			m.recoverSingleLiveItem(ctx, meta, pendingList)
+			if len(pendingList) > 0 {
+				m.recoverSingleLiveItem(ctx, meta, pendingList)
+			}
+			m.sweepStaleConvertTemps(ctx, meta)
 			release()
 		}
 		if len(items) < 200 {
@@ -358,7 +360,7 @@ func (m *Manager) recoverSingleLiveItem(ctx context.Context, meta library.ItemMe
 						// The final name holds the unconverted fragments (for example a
 						// ".part" renamed by hand): keep rename strictly same-volume in itemDir.
 						if convErr = os.Rename(finalPath, itemPartPath); convErr == nil {
-							if summary, convErr = convertPart(finishCtx, itemPartPath, finalPath); convErr == nil {
+							if summary, convErr = m.runConvertPart(finishCtx, itemPartPath, finalPath); convErr == nil {
 								_ = removeFileWithRetry(itemPartPath)
 							} else {
 								_ = os.Rename(itemPartPath, finalPath) // keep the file where the item expects it
@@ -366,7 +368,7 @@ func (m *Manager) recoverSingleLiveItem(ctx context.Context, meta library.ItemMe
 						}
 					}
 				} else {
-					summary, convErr = convertPart(finishCtx, partPath, finalPath)
+					summary, convErr = m.runConvertPart(finishCtx, partPath, finalPath)
 				}
 				releaseSlot()
 			}
@@ -612,6 +614,116 @@ func hasAnyLiveSegment(meta library.ItemMetadata) bool {
 		}
 	}
 	return false
+}
+
+func isStaleLiveConvertTempName(name string) bool {
+	const (
+		prefix = ".trace-live-"
+		suffix = ".part"
+	)
+	if len(name) <= len(prefix)+len(suffix) {
+		return false
+	}
+	if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, suffix) {
+		return false
+	}
+	if strings.ContainsAny(name, `/\:`) || filepath.Base(name) != name {
+		return false
+	}
+	return true
+}
+
+// sweepStaleConvertTemps removes leftover ".trace-live-*.part" conversion temp
+// files inside an idle live itemDir (including completed items with no pending
+// parts) after a process crash/kill mid-Defragment.
+//
+// Safety invariant against concurrent live sessions and conversions:
+//  1. Caller holds acquireRecoverDir(meta.ItemDir), preventing duplicate sweeps.
+//  2. Any directory with an active recording session or active finalizeLivePart
+//     conversion (convertingDirs[dir] > 0) is skipped both BEFORE os.ReadDir
+//     and AGAIN AFTER snapshotting candidates so a temp file created by an
+//     in-flight conversion is never removed.
+//  3. Both itemDir and each candidate are verified via isSafeRealDir /
+//     isSafeRealRegularFile (+ Lstat regular non-symlink check) so symlinks,
+//     reparse points, and directories are never followed or deleted.
+func (m *Manager) sweepStaleConvertTemps(ctx context.Context, meta library.ItemMetadata) {
+	if ctx != nil && ctx.Err() != nil {
+		return
+	}
+	dir := strings.TrimSpace(meta.ItemDir)
+	key := cleanLiveDirKey(dir)
+	if key == "" || key == "." {
+		return
+	}
+	isDirBusy := func() bool {
+		m.mu.Lock()
+		busy := m.stopping || m.migrationBlocked || m.activeSessionForDirLocked(dir) != nil || m.convertingDirs[key] > 0
+		m.mu.Unlock()
+		return busy
+	}
+	if isDirBusy() {
+		return
+	}
+	if !isSafeRealDir(dir) {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) == 0 {
+		return
+	}
+
+	type staleCandidate struct {
+		name     string
+		fullPath string
+		bytes    int64
+	}
+	var candidates []staleCandidate
+	for _, entry := range entries {
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
+		name := entry.Name()
+		if !isStaleLiveConvertTempName(name) {
+			continue
+		}
+		fullPath := filepath.Join(dir, name)
+		if !isSafeRealRegularFile(fullPath) {
+			continue
+		}
+		info, lstatErr := os.Lstat(fullPath)
+		if lstatErr != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		candidates = append(candidates, staleCandidate{
+			name:     name,
+			fullPath: fullPath,
+			bytes:    info.Size(),
+		})
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	if isDirBusy() {
+		return
+	}
+
+	siteLabel := firstNonEmpty(meta.Site, string(site.Bilibili))
+	roomLabel := recoveryLogRoom(meta)
+	for _, cand := range candidates {
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
+		if isDirBusy() {
+			return
+		}
+		if !isSafeRealRegularFile(cand.fullPath) {
+			continue
+		}
+		if err := os.Remove(cand.fullPath); err == nil {
+			m.logEvent("INFO", "live recover cleaned_stale_temp: site=%s room=%s file=%s bytes=%d",
+				siteLabel, roomLabel, cand.name, cand.bytes)
+		}
+	}
 }
 
 // isEmptyInitOnlyLivePart reports whether partPath is a valid fMP4 init header

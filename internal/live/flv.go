@@ -196,6 +196,9 @@ func (fr *FLVReader) NextTag() (FLVTag, error) {
 			return FLVTag{}, io.EOF
 		}
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			if n == 0 && errors.Is(err, io.ErrUnexpectedEOF) {
+				return FLVTag{}, fmt.Errorf("%w: 流在标签边界异常中断", ErrFLVTruncated)
+			}
 			return FLVTag{}, fmt.Errorf("%w: 标签头仅读到 %d 字节", ErrFLVTruncated, n)
 		}
 		return FLVTag{}, err

@@ -85,9 +85,20 @@ func (m *Manager) recordBilibiliFLVPart(
 	connPtr **activeFLVConn,
 	partPath string,
 ) (int64, error) {
+	return m.recordBilibiliFLVPartWithCallback(ctx, sess, urls, connPtr, partPath, nil)
+}
+
+func (m *Manager) recordBilibiliFLVPartWithCallback(
+	ctx context.Context,
+	sess *recordSession,
+	urls []string,
+	connPtr **activeFLVConn,
+	partPath string,
+	beforeCreatePart func() error,
+) (int64, error) {
 	allowLocal := m.client != nil && m.client.AllowLocalhost()
 	spec := site.BilibiliLiveTransport(allowLocal)
-	return m.recordFLVPartWithTransport(ctx, sess, spec, urls, connPtr, partPath)
+	return m.recordFLVPartWithCallback(ctx, sess, spec, urls, connPtr, partPath, beforeCreatePart)
 }
 
 func (m *Manager) recordFLVPartWithTransport(
@@ -97,6 +108,18 @@ func (m *Manager) recordFLVPartWithTransport(
 	urls []string,
 	connPtr **activeFLVConn,
 	partPath string,
+) (written int64, result error) {
+	return m.recordFLVPartWithCallback(ctx, sess, transport, urls, connPtr, partPath, nil)
+}
+
+func (m *Manager) recordFLVPartWithCallback(
+	ctx context.Context,
+	sess *recordSession,
+	transport site.MediaTransportSpec,
+	urls []string,
+	connPtr **activeFLVConn,
+	partPath string,
+	beforeCreatePart func() error,
 ) (written int64, result error) {
 	partBase := filepath.Base(partPath)
 	m.mu.Lock()
@@ -138,6 +161,11 @@ func (m *Manager) recordFLVPartWithTransport(
 		}
 	}
 
+	if beforeCreatePart != nil {
+		if err := beforeCreatePart(); err != nil {
+			return 0, err
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(partPath), 0o700); err != nil {
 		return 0, err
 	}
@@ -146,7 +174,7 @@ func (m *Manager) recordFLVPartWithTransport(
 		return 0, err
 	}
 
-	_, _, _, cpInterval := m.hlsTimeouts()
+	cpInterval, stagedCPInterval, stagedBusyCPInterval := m.stagedCheckpointIntervals()
 	m.mu.Lock()
 	flvQueueMax := m.flvWriteQueueMaxBytes
 	flvSyncFn := m.flvSyncFunc
@@ -156,7 +184,7 @@ func (m *Manager) recordFLVPartWithTransport(
 	}
 	diskCheckInterval := m.diskCheckIntervalDur()
 	partIsStaged := m.isTrackedStagedPart(partPath)
-	writer := newFLVPartWriter(m, sess, f, partPath, partBase, transport.Site, partIsStaged, cpInterval, diskCheckInterval, flvQueueMax, flvSyncFn)
+	writer := newFLVPartWriter(m, sess, f, partPath, partBase, transport.Site, partIsStaged, cpInterval, stagedCPInterval, stagedBusyCPInterval, diskCheckInterval, flvQueueMax, flvSyncFn)
 
 	partCtx, cancelPart := context.WithCancel(ctx)
 	watchStop := make(chan struct{})

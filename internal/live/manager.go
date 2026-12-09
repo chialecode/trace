@@ -17,21 +17,23 @@ import (
 )
 
 const (
-	maxM3U8PlaylistBytes              = 1024 * 1024 // 1 MiB playlist limit (live.md §2.3)
-	defaultMinFreeBytes               = 1 << 30     // 1 GiB minimum free disk space (live.md §2.8)
-	statusCacheTTL                    = 60 * time.Second
-	defaultCheckpointInterval         = 5 * time.Second
-	defaultHLSPlaylistTimeout         = 8 * time.Second
-	defaultHLSProbeTimeout            = 4 * time.Second
-	defaultHLSSegmentTimeout          = 12 * time.Second
-	defaultHLSIdleTimeout             = 8 * time.Second
-	defaultHLSWriteQueueMaxBytes      = 64 << 20 // 64 MiB lazily allocated bounded in-memory HLS segment buffer
-	defaultFLVWriteQueueMaxBytes      = 64 << 20 // 64 MiB lazily allocated bounded in-memory HTTP-FLV buffer
-	defaultHLSMaxInFlightSegs         = 3        // max concurrent steady-state .m4s fetches
-	defaultReconnectWait              = 15 * time.Second
-	failedHostTTL                     = 5 * time.Minute
-	defaultExitFinalizeDeferBytes     = 256 << 20 // 256 MiB: defer oversized .part to startup recovery on normal exit
-	defaultExitFinalizeSerializeBytes = 16 << 20  // 16 MiB: serialize concurrent medium .part conversions on normal exit
+	maxM3U8PlaylistBytes                = 1024 * 1024 // 1 MiB playlist limit (live.md §2.3)
+	defaultMinFreeBytes                 = 1 << 30     // 1 GiB minimum free disk space (live.md §2.8)
+	statusCacheTTL                      = 60 * time.Second
+	defaultCheckpointInterval           = 5 * time.Second
+	defaultStagedCheckpointInterval     = 15 * time.Second
+	defaultStagedBusyCheckpointInterval = 30 * time.Second
+	defaultHLSPlaylistTimeout           = 8 * time.Second
+	defaultHLSProbeTimeout              = 4 * time.Second
+	defaultHLSSegmentTimeout            = 12 * time.Second
+	defaultHLSIdleTimeout               = 8 * time.Second
+	defaultHLSWriteQueueMaxBytes        = 64 << 20 // 64 MiB lazily allocated bounded in-memory HLS segment buffer
+	defaultFLVWriteQueueMaxBytes        = 64 << 20 // 64 MiB lazily allocated bounded in-memory HTTP-FLV buffer
+	defaultHLSMaxInFlightSegs           = 3        // max concurrent steady-state .m4s fetches
+	defaultReconnectWait                = 15 * time.Second
+	failedHostTTL                       = 5 * time.Minute
+	defaultExitFinalizeDeferBytes       = 256 << 20 // 256 MiB: defer oversized .part to startup recovery on normal exit
+	defaultExitFinalizeSerializeBytes   = 16 << 20  // 16 MiB: serialize concurrent medium .part conversions on normal exit
 )
 
 var errSegmentRollover = errors.New("live: segment rollover required")
@@ -227,6 +229,7 @@ type Manager struct {
 	finalizeCtx                context.Context
 	finalizeCancel             context.CancelFunc
 	recoveringDirs             map[string]struct{}
+	convertingDirs             map[string]int
 	dirCommitSlots             map[string]chan struct{}
 	bgConvertSem               chan struct{}
 	failedHosts                map[string]time.Time
@@ -243,32 +246,34 @@ type Manager struct {
 	wg         sync.WaitGroup
 
 	// Configurable intervals and thresholds for deterministic testing
-	hlsPollInterval        time.Duration
-	checkpointInterval     time.Duration
-	hlsPlaylistTimeout     time.Duration
-	hlsProbeTimeout        time.Duration
-	hlsSegmentTimeout      time.Duration
-	hlsIdleTimeout         time.Duration
-	hlsWriteQueueMaxBytes  int64
-	flvWriteQueueMaxBytes  int64
-	hlsMaxInFlight         int
-	diskCheckInterval      time.Duration
-	reconnectWait          time.Duration
-	noSegmentTimeout       time.Duration
-	maxStreamLossDur       time.Duration
-	minFreeBytes           uint64
-	freeBytesFunc          func(dir string) (uint64, error)
-	volumeProbeFunc        func(dir string) VolumeStorageInfo
-	stagingRoot            string
-	stagingSweepAllowed    bool
-	stagingSweepExplicit   bool
-	stagingMinEnterBytes   uint64
-	stagingLowWaterBytes   uint64
-	stagedParts            map[string]*stagedPartTrack
-	testAfterSweepDiskScan func()
-	hlsSyncFunc            func(PartTarget) error
-	flvSyncFunc            func(PartTarget) error
-	reconnectSleepFunc     func(ctx context.Context, d time.Duration) bool
+	hlsPollInterval              time.Duration
+	checkpointInterval           time.Duration
+	stagedCheckpointInterval     time.Duration
+	stagedBusyCheckpointInterval time.Duration
+	hlsPlaylistTimeout           time.Duration
+	hlsProbeTimeout              time.Duration
+	hlsSegmentTimeout            time.Duration
+	hlsIdleTimeout               time.Duration
+	hlsWriteQueueMaxBytes        int64
+	flvWriteQueueMaxBytes        int64
+	hlsMaxInFlight               int
+	diskCheckInterval            time.Duration
+	reconnectWait                time.Duration
+	noSegmentTimeout             time.Duration
+	maxStreamLossDur             time.Duration
+	minFreeBytes                 uint64
+	freeBytesFunc                func(dir string) (uint64, error)
+	volumeProbeFunc              func(dir string) VolumeStorageInfo
+	stagingRoot                  string
+	stagingSweepAllowed          bool
+	stagingSweepExplicit         bool
+	stagingMinEnterBytes         uint64
+	stagingLowWaterBytes         uint64
+	stagedParts                  map[string]*stagedPartTrack
+	testAfterSweepDiskScan       func()
+	hlsSyncFunc                  func(PartTarget) error
+	flvSyncFunc                  func(PartTarget) error
+	reconnectSleepFunc           func(ctx context.Context, d time.Duration) bool
 }
 
 func (m *Manager) requireBiliAuth(endpoint string) error {
@@ -298,64 +303,67 @@ func NewManager(
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	finCtx, finCancel := context.WithCancel(context.Background())
 	return &Manager{
-		starting:                   make(map[string]chan struct{}),
-		lib:                        lib,
-		subs:                       subs,
-		client:                     client,
-		liveSettings:               liveSettings,
-		onNotify:                   onNotify,
-		onState:                    onState,
-		nowFunc:                    time.Now,
-		states:                     make(map[int64]RoomState),
-		prevLive:                   make(map[int64]int),
-		statusCache:                make(map[int64]cachedStatusEntry),
-		sessions:                   make(map[int64]*recordSession),
-		stoppedBroadcasts:          make(map[int64]int64),
-		siteProviders:              make(map[site.ID]site.LiveProvider),
-		douyinPollMinInterval:      defaultDouyinAutoPollInterval,
-		douyinLiveGap:              DefaultDouyinLiveGap,
-		flvIdleTimeout:             defaultFLVIdleTimeout,
-		douyinStates:               make(map[string]RoomState),
-		douyinStatusCache:          make(map[string]douyinCachedStatusEntry),
-		douyinRawCovers:            make(map[string]string),
-		douyinLastAutoPoll:         make(map[string]time.Time),
-		douyinWebRIDHints:          make(map[string]string),
-		douyinRoomHints:            make(map[string]string),
-		douyinPrevLive:             make(map[string]string),
-		douyinSessions:             make(map[string]*recordSession),
-		douyinStoppedRooms:         make(map[string]bool),
-		finalizeTimeout:            30 * time.Second,
-		finalizeStallTimeout:       defaultFinalizeStallTimeout,
-		exitFinalizeDeferBytes:     defaultExitFinalizeDeferBytes,
-		exitFinalizeSerializeBytes: defaultExitFinalizeSerializeBytes,
-		finalizeCtx:                finCtx,
-		finalizeCancel:             finCancel,
-		recoveringDirs:             make(map[string]struct{}),
-		dirCommitSlots:             make(map[string]chan struct{}),
-		bgConvertSem:               make(chan struct{}, 1),
-		failedHosts:                make(map[string]time.Time),
-		baseCtx:                    baseCtx,
-		baseCancel:                 baseCancel,
-		pollWake:                   make(chan struct{}, 1),
-		hlsPollInterval:            0, // 0 uses min(EXT-X-TARGETDURATION, avg EXTINF)/2 clamped to [500ms, 2s]
-		checkpointInterval:         defaultCheckpointInterval,
-		hlsPlaylistTimeout:         defaultHLSPlaylistTimeout,
-		hlsProbeTimeout:            defaultHLSProbeTimeout,
-		hlsSegmentTimeout:          defaultHLSSegmentTimeout,
-		hlsIdleTimeout:             defaultHLSIdleTimeout,
-		hlsWriteQueueMaxBytes:      defaultHLSWriteQueueMaxBytes,
-		flvWriteQueueMaxBytes:      defaultFLVWriteQueueMaxBytes,
-		hlsMaxInFlight:             defaultHLSMaxInFlightSegs,
-		diskCheckInterval:          defaultDiskCheckInterval,
-		reconnectWait:              defaultReconnectWait,
-		noSegmentTimeout:           10 * time.Second,
-		maxStreamLossDur:           5 * time.Minute,
-		minFreeBytes:               defaultMinFreeBytes,
-		freeBytesFunc:              getFreeDiskBytes,
-		volumeProbeFunc:            probeVolumeStorage,
-		stagingMinEnterBytes:       defaultStagingMinEnterBytes,
-		stagingLowWaterBytes:       defaultStagingLowWaterBytes,
-		stagedParts:                make(map[string]*stagedPartTrack),
+		starting:                     make(map[string]chan struct{}),
+		lib:                          lib,
+		subs:                         subs,
+		client:                       client,
+		liveSettings:                 liveSettings,
+		onNotify:                     onNotify,
+		onState:                      onState,
+		nowFunc:                      time.Now,
+		states:                       make(map[int64]RoomState),
+		prevLive:                     make(map[int64]int),
+		statusCache:                  make(map[int64]cachedStatusEntry),
+		sessions:                     make(map[int64]*recordSession),
+		stoppedBroadcasts:            make(map[int64]int64),
+		siteProviders:                make(map[site.ID]site.LiveProvider),
+		douyinPollMinInterval:        defaultDouyinAutoPollInterval,
+		douyinLiveGap:                DefaultDouyinLiveGap,
+		flvIdleTimeout:               defaultFLVIdleTimeout,
+		douyinStates:                 make(map[string]RoomState),
+		douyinStatusCache:            make(map[string]douyinCachedStatusEntry),
+		douyinRawCovers:              make(map[string]string),
+		douyinLastAutoPoll:           make(map[string]time.Time),
+		douyinWebRIDHints:            make(map[string]string),
+		douyinRoomHints:              make(map[string]string),
+		douyinPrevLive:               make(map[string]string),
+		douyinSessions:               make(map[string]*recordSession),
+		douyinStoppedRooms:           make(map[string]bool),
+		finalizeTimeout:              30 * time.Second,
+		finalizeStallTimeout:         defaultFinalizeStallTimeout,
+		exitFinalizeDeferBytes:       defaultExitFinalizeDeferBytes,
+		exitFinalizeSerializeBytes:   defaultExitFinalizeSerializeBytes,
+		finalizeCtx:                  finCtx,
+		finalizeCancel:               finCancel,
+		recoveringDirs:               make(map[string]struct{}),
+		convertingDirs:               make(map[string]int),
+		dirCommitSlots:               make(map[string]chan struct{}),
+		bgConvertSem:                 make(chan struct{}, 1),
+		failedHosts:                  make(map[string]time.Time),
+		baseCtx:                      baseCtx,
+		baseCancel:                   baseCancel,
+		pollWake:                     make(chan struct{}, 1),
+		hlsPollInterval:              0, // 0 uses min(EXT-X-TARGETDURATION, avg EXTINF)/2 clamped to [500ms, 2s]
+		checkpointInterval:           defaultCheckpointInterval,
+		stagedCheckpointInterval:     defaultStagedCheckpointInterval,
+		stagedBusyCheckpointInterval: defaultStagedBusyCheckpointInterval,
+		hlsPlaylistTimeout:           defaultHLSPlaylistTimeout,
+		hlsProbeTimeout:              defaultHLSProbeTimeout,
+		hlsSegmentTimeout:            defaultHLSSegmentTimeout,
+		hlsIdleTimeout:               defaultHLSIdleTimeout,
+		hlsWriteQueueMaxBytes:        defaultHLSWriteQueueMaxBytes,
+		flvWriteQueueMaxBytes:        defaultFLVWriteQueueMaxBytes,
+		hlsMaxInFlight:               defaultHLSMaxInFlightSegs,
+		diskCheckInterval:            defaultDiskCheckInterval,
+		reconnectWait:                defaultReconnectWait,
+		noSegmentTimeout:             10 * time.Second,
+		maxStreamLossDur:             5 * time.Minute,
+		minFreeBytes:                 defaultMinFreeBytes,
+		freeBytesFunc:                getFreeDiskBytes,
+		volumeProbeFunc:              probeVolumeStorage,
+		stagingMinEnterBytes:         defaultStagingMinEnterBytes,
+		stagingLowWaterBytes:         defaultStagingLowWaterBytes,
+		stagedParts:                  make(map[string]*stagedPartTrack),
 	}
 }
 
@@ -409,7 +417,7 @@ func (m *Manager) AcquireIdleBarrier() (func(), error) {
 	if m.migrationBlocked {
 		return nil, &site.Error{Kind: site.ErrKindConflict, Message: "缓存位置迁移正在进行中"}
 	}
-	if len(m.sessions) > 0 || len(m.douyinSessions) > 0 || len(m.starting) > 0 || len(m.recoveringDirs) > 0 || len(m.dirCommitSlots) > 0 {
+	if len(m.sessions) > 0 || len(m.douyinSessions) > 0 || len(m.starting) > 0 || len(m.recoveringDirs) > 0 || len(m.convertingDirs) > 0 || len(m.dirCommitSlots) > 0 {
 		return nil, &site.Error{Kind: site.ErrKindBadRequest, Message: "有直播正在录制，请先停止录制后再迁移缓存目录"}
 	}
 	m.migrationBlocked = true

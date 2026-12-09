@@ -60,6 +60,30 @@ func (m *Manager) hlsTimeouts() (playlistTimeout, segTimeout, idleTimeout, cpInt
 	return playlistTimeout, segTimeout, idleTimeout, cpInterval
 }
 
+func (m *Manager) stagedCheckpointIntervals() (syncInterval, manifestInterval, busyManifestInterval time.Duration) {
+	m.mu.Lock()
+	syncInterval = m.checkpointInterval
+	manifestInterval = m.stagedCheckpointInterval
+	busyManifestInterval = m.stagedBusyCheckpointInterval
+	m.mu.Unlock()
+	if syncInterval <= 0 {
+		syncInterval = defaultCheckpointInterval
+	}
+	if manifestInterval <= 0 {
+		manifestInterval = defaultStagedCheckpointInterval
+	}
+	if busyManifestInterval <= 0 {
+		busyManifestInterval = defaultStagedBusyCheckpointInterval
+	}
+	if manifestInterval < syncInterval {
+		manifestInterval = syncInterval
+	}
+	if busyManifestInterval < manifestInterval {
+		busyManifestInterval = manifestInterval
+	}
+	return syncInterval, manifestInterval, busyManifestInterval
+}
+
 func (m *Manager) hlsProbeTimeoutForCandidate(playlistTimeout time.Duration, hasBackup bool) time.Duration {
 	if !hasBackup {
 		return playlistTimeout
@@ -277,23 +301,39 @@ func (m *Manager) fetchLiveLimitedBytesWithTimeout(
 }
 
 func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, urls []string, partPath string, isFMP4 bool) (written int64, result error) {
+	return m.recordHLSSegmentWithCallback(ctx, sess, urls, partPath, isFMP4, nil)
+}
+
+func (m *Manager) recordHLSSegmentWithCallback(ctx context.Context, sess *recordSession, urls []string, partPath string, isFMP4 bool, beforeCreatePart func() error) (written int64, result error) {
 	if len(urls) == 0 || !isFMP4 {
 		return 0, &site.Error{Site: site.Bilibili, Kind: site.ErrKindUnavailable, Message: "没有可录制的 HLS fMP4 流"}
 	}
-	if err := os.MkdirAll(filepath.Dir(partPath), 0o700); err != nil {
-		return 0, err
-	}
-	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
-	if err != nil {
-		return 0, err
-	}
 
 	partBase := filepath.Base(partPath)
-	_, _, _, cpInterval := m.hlsTimeouts()
 	queueMaxBytes, maxInFlight, syncFn := m.hlsPipelineConfig()
 	diskCheckInterval := m.diskCheckIntervalDur()
 	partIsStaged := m.isTrackedStagedPart(partPath)
-	writer := newHLSPartWriter(m, sess, f, partBase, site.Bilibili, partIsStaged, cpInterval, diskCheckInterval, queueMaxBytes, syncFn)
+	var writer *hlsPartWriter
+	ensureWriter := func() error {
+		if writer != nil {
+			return nil
+		}
+		if beforeCreatePart != nil {
+			if err := beforeCreatePart(); err != nil {
+				return err
+			}
+		}
+		if err := os.MkdirAll(filepath.Dir(partPath), 0o700); err != nil {
+			return err
+		}
+		f, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+		if err != nil {
+			return err
+		}
+		cpInterval, stagedCPInterval, stagedBusyCPInterval := m.stagedCheckpointIntervals()
+		writer = newHLSPartWriter(m, sess, f, partBase, site.Bilibili, partIsStaged, cpInterval, stagedCPInterval, stagedBusyCPInterval, diskCheckInterval, queueMaxBytes, syncFn)
+		return nil
+	}
 	var pipe *hlsSegPipeline
 
 	finishPartIO := func(abortPipe bool) (int64, error) {
@@ -301,7 +341,13 @@ func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, url
 		if pipe != nil {
 			pipeErr = pipe.CloseAndWait(abortPipe)
 		}
-		wBytes, wErr := writer.CloseAndWait()
+		var (
+			wBytes int64
+			wErr   error
+		)
+		if writer != nil {
+			wBytes, wErr = writer.CloseAndWait()
+		}
 		if pipeErr != nil && !errors.Is(pipeErr, context.Canceled) {
 			return wBytes, pipeErr
 		}
@@ -492,7 +538,16 @@ func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, url
 				}
 			}
 		}
+		m.mu.Lock()
+		beforeInc := len(sess.incidents)
+		beforeSlow := sess.slow.activeIdx >= 0
+		m.mu.Unlock()
 		m.observeTransferSpeed(sess, fetchStart, fetchEnd, int64(len(fragment)), segment.duration, partBase)
+		m.mu.Lock()
+		if len(sess.incidents) != beforeInc || (sess.slow.activeIdx >= 0) != beforeSlow {
+			incidentRecorded = true
+		}
+		m.mu.Unlock()
 
 		if segment.duration > 0 {
 			m.mu.Lock()
@@ -573,15 +628,17 @@ func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, url
 	}
 
 	for ctx.Err() == nil {
-		if wErr := writer.Err(); wErr != nil {
-			return finishPartIO(true)
+		if writer != nil {
+			if wErr := writer.Err(); wErr != nil {
+				return finishPartIO(true)
+			}
 		}
 		if pipe != nil {
 			if pErr := pipe.Err(); pErr != nil {
 				return finishPartIO(true)
 			}
 		}
-		if firstSegValidated && writer.RolloverRequested() {
+		if firstSegValidated && writer != nil && writer.RolloverRequested() {
 			m.logEvent("INFO", "live hls rollover: site=%s room=%s part=%s reason=staging_low_space from_seq=%d",
 				liveLogSite(sess), liveLogRoom(sess), partBase, polledSeq)
 			wBytes, ioErr := finishPartIO(false)
@@ -608,8 +665,10 @@ func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, url
 						return finishPartIO(true)
 					}
 				}
-				if wErr := writer.Err(); wErr != nil {
-					return finishPartIO(true)
+				if writer != nil {
+					if wErr := writer.Err(); wErr != nil {
+						return finishPartIO(true)
+					}
 				}
 			}
 			expiredHealthy := isExpiredHealthyHost(err)
@@ -705,7 +764,7 @@ func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, url
 			if skipped404Seq >= 0 && segment.seq <= skipped404Seq {
 				continue
 			}
-			if firstSegValidated && writer.RolloverRequested() {
+			if firstSegValidated && writer != nil && writer.RolloverRequested() {
 				m.logEvent("INFO", "live hls rollover: site=%s room=%s part=%s reason=staging_low_space from_seq=%d",
 					liveLogSite(sess), liveLogRoom(sess), partBase, polledSeq)
 				wBytes, ioErr := finishPartIO(false)
@@ -731,6 +790,9 @@ func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, url
 			}
 
 			if !firstSegValidated {
+				if err := ensureWriter(); err != nil {
+					return 0, err
+				}
 				if initURI != "" && segment.mapURI != initURI {
 					initURI = ""
 					initBytes = nil
@@ -841,15 +903,17 @@ func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, url
 		if switchedCandidate {
 			continue
 		}
-		if wErr := writer.Err(); wErr != nil {
-			return finishPartIO(true)
+		if writer != nil {
+			if wErr := writer.Err(); wErr != nil {
+				return finishPartIO(true)
+			}
 		}
 		if pipe != nil {
 			if pErr := pipe.Err(); pErr != nil {
 				return finishPartIO(true)
 			}
 		}
-		if firstSegValidated && writer.RolloverRequested() {
+		if firstSegValidated && writer != nil && writer.RolloverRequested() {
 			m.logEvent("INFO", "live hls rollover: site=%s room=%s part=%s reason=staging_low_space from_seq=%d",
 				liveLogSite(sess), liveLogRoom(sess), partBase, polledSeq)
 			wBytes, ioErr := finishPartIO(false)
@@ -901,10 +965,14 @@ func (m *Manager) recordHLSSegment(ctx context.Context, sess *recordSession, url
 		if pipe != nil {
 			wakeCh = pipe.wakePoll
 		}
+		var writerErrCh <-chan struct{}
+		if writer != nil {
+			writerErrCh = writer.ErrCh()
+		}
 		select {
 		case <-pollCtx.Done():
 			timer.Stop()
-		case <-writer.ErrCh():
+		case <-writerErrCh:
 			timer.Stop()
 		case <-wakeCh:
 			timer.Stop()

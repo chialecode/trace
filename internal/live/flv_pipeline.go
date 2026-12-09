@@ -22,22 +22,25 @@ type flvWriteChunk struct {
 // and item.json/SQLite checkpointing from the FLV TCP read loop using a lazily
 // allocated bounded FIFO byte queue (64 MiB default), mirroring hlsPartWriter.
 type flvPartWriter struct {
-	m                 *Manager
-	sess              *recordSession
-	f                 *os.File
-	partPath          string
-	partBase          string
-	siteID            site.ID
-	isStaged          bool
-	cpInterval        time.Duration
-	diskCheckInterval time.Duration
-	maxBytes          int64
-	syncFn            func(PartTarget) error
+	m                    *Manager
+	sess                 *recordSession
+	f                    *os.File
+	partPath             string
+	partBase             string
+	siteID               site.ID
+	isStaged             bool
+	cpInterval           time.Duration
+	stagedCPInterval     time.Duration
+	stagedBusyCPInterval time.Duration
+	diskCheckInterval    time.Duration
+	maxBytes             int64
+	syncFn               func(PartTarget) error
 
 	// Producer-only buffer (accessed strictly by FLVRemuxer.WritePart goroutine).
 	pendingBuf []byte
 
 	rolloverRequested atomic.Bool
+	completedChunks   atomic.Int64
 
 	mu         sync.Mutex
 	queue      []flvWriteChunk
@@ -62,6 +65,8 @@ func newFLVPartWriter(
 	siteID site.ID,
 	isStaged bool,
 	cpInterval time.Duration,
+	stagedCPInterval time.Duration,
+	stagedBusyCPInterval time.Duration,
 	diskCheckInterval time.Duration,
 	maxBytes int64,
 	syncFn func(PartTarget) error,
@@ -73,21 +78,23 @@ func newFLVPartWriter(
 		diskCheckInterval = defaultDiskCheckInterval
 	}
 	w := &flvPartWriter{
-		m:                 m,
-		sess:              sess,
-		f:                 f,
-		partPath:          partPath,
-		partBase:          partBase,
-		siteID:            siteID,
-		isStaged:          isStaged,
-		cpInterval:        cpInterval,
-		diskCheckInterval: diskCheckInterval,
-		maxBytes:          maxBytes,
-		syncFn:            syncFn,
-		wakeWriter:        make(chan struct{}, 1),
-		wakeSender:        make(chan struct{}, 1),
-		errCh:             make(chan struct{}),
-		doneCh:            make(chan struct{}),
+		m:                    m,
+		sess:                 sess,
+		f:                    f,
+		partPath:             partPath,
+		partBase:             partBase,
+		siteID:               siteID,
+		isStaged:             isStaged,
+		cpInterval:           cpInterval,
+		stagedCPInterval:     stagedCPInterval,
+		stagedBusyCPInterval: stagedBusyCPInterval,
+		diskCheckInterval:    diskCheckInterval,
+		maxBytes:             maxBytes,
+		syncFn:               syncFn,
+		wakeWriter:           make(chan struct{}, 1),
+		wakeSender:           make(chan struct{}, 1),
+		errCh:                make(chan struct{}),
+		doneCh:               make(chan struct{}),
 	}
 	go w.run()
 	return w
@@ -225,6 +232,7 @@ func (w *flvPartWriter) run() {
 		written           int64
 		syncedBytes       int64
 		checkpointedBytes int64
+		lastSyncAt        time.Time
 		lastCheckpointAt  time.Time
 		lastDiskCheckAt   = w.m.now()
 		lastCPCodec       string
@@ -246,6 +254,7 @@ func (w *flvPartWriter) run() {
 			return sErr
 		}
 		syncedBytes = written
+		lastSyncAt = w.m.now()
 		if dur := time.Since(syncStart); dur >= slowLiveIOThreshold {
 			w.m.logEvent("WARN", "live slow_io: op=flv_fsync site=%s room=%s part=%s bytes=%d dur_ms=%d",
 				liveLogSite(w.sess), liveLogRoom(w.sess), w.partBase, written, dur.Milliseconds())
@@ -254,8 +263,10 @@ func (w *flvPartWriter) run() {
 	}
 
 	flushCheckpoint := func() error {
-		if err := syncFLVFile(); err != nil {
-			return err
+		if written > syncedBytes {
+			if err := syncFLVFile(); err != nil {
+				return err
+			}
 		}
 		if err := w.m.saveCheckpoint(w.sess, func(meta *library.ItemMetadata) {
 			if lastCPCodec != "" {
@@ -375,14 +386,28 @@ func (w *flvPartWriter) run() {
 			}
 		}
 
-		shouldCheckpoint := checkpointedBytes == 0 || pendingForceCP || w.cpInterval <= 0 || w.m.now().Sub(lastCheckpointAt) >= w.cpInterval
+		now := w.m.now()
+		manifestInterval := w.cpInterval
+		if w.isStaged {
+			manifestInterval = w.stagedCPInterval
+			if w.m.isBgConvertActive() && w.stagedBusyCPInterval > manifestInterval {
+				manifestInterval = w.stagedBusyCPInterval
+			}
+		}
+		shouldCheckpoint := checkpointedBytes == 0 || pendingForceCP || manifestInterval <= 0 || now.Sub(lastCheckpointAt) >= manifestInterval
 		if shouldCheckpoint && written > checkpointedBytes {
 			if err := flushCheckpoint(); err != nil {
 				w.setFatal(err)
 				break
 			}
 			pendingForceCP = false
+		} else if w.isStaged && written > syncedBytes && (w.cpInterval <= 0 || now.Sub(lastSyncAt) >= w.cpInterval) {
+			if err := syncFLVFile(); err != nil {
+				w.setFatal(err)
+				break
+			}
 		}
+		w.completedChunks.Add(int64(len(batch)))
 	}
 
 	if !writeFailed {
