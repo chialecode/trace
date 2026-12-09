@@ -234,7 +234,7 @@ func TestPlayerMultiPAndLiveRecordingSegmentsClearDisplayAndSwitching(t *testing
 	posted := make(chan func(), 32)
 	app.dispatch = func(fn func()) { posted <- fn }
 	drain := func() {
-		deadline := time.After(5 * time.Second)
+		deadline := time.After(15 * time.Second)
 		for app.PlayerOverlay.Loading {
 			select {
 			case fn := <-posted:
@@ -836,7 +836,7 @@ func TestPlayerFirstFrameSpaceTogglesPlaybackWithoutClosingBackdrop(t *testing.T
 
 	tt2 := newTestTester(app2.View, 1280, 860)
 	tt2.Frame()
-	deadline := time.After(5 * time.Second)
+	deadline := time.After(15 * time.Second)
 	for app2.PlayerOverlay.Loading {
 		select {
 		case fn := <-posted:

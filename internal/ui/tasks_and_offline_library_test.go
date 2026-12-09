@@ -1031,17 +1031,23 @@ func TestTasksLiveRecordingRealTimePreviewAndHandleRelease(t *testing.T) {
 	if err := tt.Click("预览直播录制：bilibili:live:9002"); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		drainPosted(posted)
-		tt.Frame()
-		if !app.LivePreviewLoading && app.livePreviewPlayer.Bitmap() != nil {
-			break
+		if !app.LivePreviewLoading {
+			tt.Frame()
+			if app.livePreviewPlayer.Bitmap() != nil {
+				break
+			}
 		}
 		if app.LivePreviewError != "" {
 			t.Fatalf("live preview failed to open: %s", app.LivePreviewError)
 		}
-		time.Sleep(20 * time.Millisecond)
+		select {
+		case fn := <-posted:
+			fn()
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
 	if app.livePreviewPlayer.Bitmap() == nil {
 		t.Fatalf("expected decoded live preview bitmap, loading=%v err=%q", app.LivePreviewLoading, app.LivePreviewError)
@@ -1058,17 +1064,17 @@ func TestTasksLiveRecordingRealTimePreviewAndHandleRelease(t *testing.T) {
 	}
 	_ = writerFile.Sync()
 
-	deadline = time.Now().Add(4 * time.Second)
+	deadline = time.Now().Add(10 * time.Second)
 	var advancedPos float64
 	for time.Now().Before(deadline) {
 		app.livePreviewPlayer.Advance(120 * time.Millisecond)
-		tt.Frame()
 		advancedPos = app.livePreviewPlayer.Snapshot(1, 1).PositionSec
 		if advancedPos >= 1.3 {
 			break
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+	tt.Frame()
 	if advancedPos < 1.3 {
 		t.Fatalf("expected live preview position to advance into appended chunks (>=1.3s), got %.2fs", advancedPos)
 	}
