@@ -609,12 +609,16 @@ func (m *Manager) recordHLSSegmentWithCallback(ctx context.Context, sess *record
 			}
 			incidentRecorded := recordValidatedSegment(job.seg, job.targetDuration, job.fragment, job.fetchStart, job.fetchEnd, consumedSeq, consumedHasSeq, consumedSeqAt)
 			touchLastNew(job.fetchEnd)
-			consumedSeq, consumedHasSeq, consumedSeqAt = job.seg.seq, true, job.fetchEnd
+			seqAt := job.fetchEnd
+			if !consumedSeqAt.IsZero() && consumedSeqAt.After(seqAt) {
+				seqAt = consumedSeqAt
+			}
+			consumedSeq, consumedHasSeq, consumedSeqAt = job.seg.seq, true, seqAt
 			return writer.Enqueue(pipeCtx, hlsWriteItem{
 				fragment:        job.fragment,
 				seq:             job.seg.seq,
 				hasSeq:          true,
-				seqAt:           job.fetchEnd,
+				seqAt:           seqAt,
 				segDur:          job.seg.duration,
 				forceCheckpoint: incidentRecorded,
 			})

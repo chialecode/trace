@@ -18,6 +18,7 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
+	"github.com/chialecode/trace/internal/settings"
 	"github.com/chialecode/trace/internal/site"
 )
 
@@ -68,6 +69,8 @@ func TestConcurrentRecordingsUnlimited(t *testing.T) {
 	flvBytes := buildSyntheticFLVBytes(t, "avc", 45)
 
 	gate := make(chan struct{})
+	var closeGateOnce sync.Once
+	closeGate := func() { closeGateOnce.Do(func() { close(gate) }) }
 	var activeServed atomic.Int32
 	var roomsLive atomic.Bool
 	roomsLive.Store(true)
@@ -140,7 +143,11 @@ func TestConcurrentRecordingsUnlimited(t *testing.T) {
 			_, _ = w.Write(initBytes)
 		case strings.HasSuffix(r.URL.Path, "/seg1.m4s"):
 			activeServed.Add(1)
-			<-gate
+			select {
+			case <-gate:
+			case <-r.Context().Done():
+				return
+			}
 			_, _ = w.Write(fragBytes)
 		case strings.HasSuffix(r.URL.Path, "/index.m3u8"):
 			cntAny, _ := roomPolls.LoadOrStore(r.URL.Path, new(atomic.Int32))
@@ -161,11 +168,16 @@ func TestConcurrentRecordingsUnlimited(t *testing.T) {
 			fl.Flush()
 		}
 		activeServed.Add(1)
-		<-gate
+		select {
+		case <-gate:
+		case <-r.Context().Done():
+			return
+		}
 		_, _ = w.Write(flvBytes[len(flvBytes)/2:])
 	})
 
 	mgr, lib, _, srv, _ := setupLiveTestHarness(t, mux)
+	t.Cleanup(closeGate)
 	srvURL = srv.URL
 
 	// Explicitly set legacy MaxConcurrentRecordings = 1; Manager must ignore it and allow all 5 concurrent sessions!
@@ -245,7 +257,7 @@ func TestConcurrentRecordingsUnlimited(t *testing.T) {
 	}
 
 	roomsLive.Store(false)
-	close(gate)
+	closeGate()
 
 	for _, key := range []string{"9501", "9502", "9503", "douyin:live:7400007701", "douyin:live:7400007702"} {
 		waitUntilRoomIdle(t, mgr, key, 8*time.Second)
@@ -338,6 +350,8 @@ func TestLiveRecordingIncidentsAllFiveKindsCoalesceAndCap(t *testing.T) {
 	diskFreeBytes.Store(8 << 30)
 
 	holdBeforeEnd := make(chan struct{})
+	var releaseHoldOnce sync.Once
+	releaseHold := func() { releaseHoldOnce.Do(func() { close(holdBeforeEnd) }) }
 	reachedHold := make(chan struct{})
 	var holdOnce sync.Once
 
@@ -415,7 +429,11 @@ func TestLiveRecordingIncidentsAllFiveKindsCoalesceAndCap(t *testing.T) {
 			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:15\n#EXT-X-MAP:URI=\"/hls/init.mp4?upsig=init_sec\"\n#EXTINF:2.0,\n/hls/seg15.m4s?upsig=s15\n"))
 		default:
 			holdOnce.Do(func() { close(reachedHold) })
-			<-holdBeforeEnd
+			select {
+			case <-holdBeforeEnd:
+			case <-r.Context().Done():
+				return
+			}
 			diskFreeBytes.Store(100 << 20) // < 1 GiB -> triggers disk incident!
 			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:15\n#EXT-X-MAP:URI=\"/hls/init.mp4?upsig=init_sec\"\n#EXTINF:2.0,\n/hls/seg15.m4s?upsig=s15\n"))
 		}
@@ -447,6 +465,7 @@ func TestLiveRecordingIncidentsAllFiveKindsCoalesceAndCap(t *testing.T) {
 	})
 
 	mgr, lib, _, srv, cacheDir := setupLiveTestHarness(t, mux)
+	t.Cleanup(releaseHold)
 	srvURL = srv.URL
 	mgr.SetNowFunc(clock.Now)
 	mgr.freeBytesFunc = func(string) (uint64, error) { return diskFreeBytes.Load(), nil }
@@ -462,18 +481,36 @@ func TestLiveRecordingIncidentsAllFiveKindsCoalesceAndCap(t *testing.T) {
 	}
 
 	// Verify real-time in-memory visibility BEFORE recording finishes!
-	preview, ok := mgr.RecordingPreview("bilibili:live:9601")
+	// Steady-state seg14/seg15 fetches run asynchronously via hlsSegPipeline,
+	// so poll briefly while holding the 4th playlist request until both
+	// incidents are recorded into the active in-memory preview.
+	var (
+		preview         RecordingPreview
+		ok              bool
+		sawRealtimeLost bool
+		sawRealtimeSlow bool
+	)
+	realtimeDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(realtimeDeadline) {
+		preview, ok = mgr.RecordingPreview("bilibili:live:9601")
+		sawRealtimeLost, sawRealtimeSlow = false, false
+		if ok && preview.Recording {
+			for _, inc := range preview.Incidents {
+				if inc.Kind == library.LiveIncidentLostSegments && inc.LostSegments == 3 && inc.DurationSec == 6 {
+					sawRealtimeLost = true
+				}
+				if inc.Kind == library.LiveIncidentSlow && inc.DurationSec >= 35 {
+					sawRealtimeSlow = true
+				}
+			}
+			if sawRealtimeLost && sawRealtimeSlow {
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if !ok || !preview.Recording {
 		t.Fatalf("expected active preview for 9601, got ok=%v preview=%+v", ok, preview)
-	}
-	var sawRealtimeLost, sawRealtimeSlow bool
-	for _, inc := range preview.Incidents {
-		if inc.Kind == library.LiveIncidentLostSegments && inc.LostSegments == 3 && inc.DurationSec == 6 {
-			sawRealtimeLost = true
-		}
-		if inc.Kind == library.LiveIncidentSlow && inc.DurationSec >= 35 {
-			sawRealtimeSlow = true
-		}
 	}
 	if !sawRealtimeLost || !sawRealtimeSlow {
 		t.Fatalf("expected real-time lost_segments(3,6s) and slow(>=35s) in preview, got %+v", preview.Incidents)
@@ -481,7 +518,7 @@ func TestLiveRecordingIncidentsAllFiveKindsCoalesceAndCap(t *testing.T) {
 	apiHitsBeforeStop := apiHits.Load()
 
 	// Release hold -> next loop sees low disk space -> records 'disk' incident and stops!
-	close(holdBeforeEnd)
+	releaseHold()
 	waitUntilRoomIdle(t, mgr, "9601", 6*time.Second)
 
 	// Verify zero extra site API requests were made to compute incidents!
@@ -616,5 +653,40 @@ func TestLiveRecordingIncidentsAllFiveKindsCoalesceAndCap(t *testing.T) {
 	if !sawHLSLost3 || !sawFLVReconnect20 || !sawFLVLostGap20 || !sawSlow35 || !sawDisk || !sawConvertFailed {
 		t.Fatalf("missing persisted incident variants: hlsLost3=%v flvReconnect20=%v flvLostGap20=%v slow35=%v disk=%v convertFailed=%v",
 			sawHLSLost3, sawFLVReconnect20, sawFLVLostGap20, sawSlow35, sawDisk, sawConvertFailed)
+	}
+}
+
+func TestObserveTransferSpeedMonotonicUnderOutOfOrderPrefetch(t *testing.T) {
+	t.Parallel()
+	mgr := NewManager(nil, nil, nil, settings.LiveSettings{}, nil, nil)
+	base := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
+	sess := &recordSession{
+		siteID:   string(site.Bilibili),
+		roomID:   9610,
+		slow:     newSlowDetector(),
+		itemMeta: library.ItemMetadata{Live: &library.LiveRecordingInfo{RoomID: 9610}},
+	}
+
+	// seg10: [0s, 12s] (slow episode starts at T0).
+	mgr.observeTransferSpeed(sess, base, base.Add(12*time.Second), 4096, 2.0, "part-001.mp4.part")
+	// seg14: [12s, 35s] (crosses 30s threshold -> slow incident with 35s duration).
+	mgr.observeTransferSpeed(sess, base.Add(12*time.Second), base.Add(35*time.Second), 4096, 2.0, "part-001.mp4.part")
+	// seg15 was prefetched concurrently and ended earlier at T0+23s: slow incident must not regress.
+	mgr.observeTransferSpeed(sess, base.Add(12*time.Second), base.Add(23*time.Second), 4096, 2.0, "part-001.mp4.part")
+
+	if len(sess.incidents) != 1 || sess.incidents[0].Kind != library.LiveIncidentSlow {
+		t.Fatalf("expected 1 slow incident, got %+v", sess.incidents)
+	}
+	if sess.incidents[0].DurationSec != 35 || sess.incidents[0].EndedAt != base.Add(35*time.Second).Format(time.RFC3339) {
+		t.Fatalf("slow incident regressed on earlier prefetch completion: %+v", sess.incidents[0])
+	}
+	if !sess.slow.lastSlow.Equal(base.Add(35 * time.Second)) {
+		t.Fatalf("lastSlow regressed: got %v, want %v", sess.slow.lastSlow, base.Add(35*time.Second))
+	}
+
+	// A later slow completion advances the duration monotonically.
+	mgr.observeTransferSpeed(sess, base.Add(35*time.Second), base.Add(47*time.Second), 4096, 2.0, "part-001.mp4.part")
+	if sess.incidents[0].DurationSec != 47 || sess.incidents[0].EndedAt != base.Add(47*time.Second).Format(time.RFC3339) {
+		t.Fatalf("expected slow incident to advance to 47s, got %+v", sess.incidents[0])
 	}
 }

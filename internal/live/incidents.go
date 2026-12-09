@@ -351,14 +351,17 @@ func (m *Manager) observeTransferSpeed(
 		if sess.slow.slowSince.IsZero() {
 			sess.slow.slowSince = spanStart
 		}
-		sess.slow.lastSlow = spanEnd
-		dur := spanEnd.Sub(sess.slow.slowSince)
+		if spanEnd.After(sess.slow.lastSlow) {
+			sess.slow.lastSlow = spanEnd
+		}
+		endAt := sess.slow.lastSlow
+		dur := endAt.Sub(sess.slow.slowSince)
 		if dur >= slowSpeedThresholdDuration {
 			opened := false
 			if sess.slow.activeIdx >= 0 && sess.slow.activeIdx < len(sess.incidents) && sess.incidents[sess.slow.activeIdx].Kind == library.LiveIncidentSlow {
 				idx := sess.slow.activeIdx
 				sess.incidents[idx].DurationSec = roundDurationSec(sess.slow.baseDurationSec + dur.Seconds())
-				sess.incidents[idx].EndedAt = spanEnd.UTC().Format(time.RFC3339)
+				sess.incidents[idx].EndedAt = endAt.UTC().Format(time.RFC3339)
 				if partBase != "" {
 					sess.incidents[idx].Part = filepath.Base(partBase)
 				}
@@ -368,7 +371,7 @@ func (m *Manager) observeTransferSpeed(
 				sess.incidents, idx, baseDur = appendCoalescedIncident(sess.incidents, library.LiveIncident{
 					Kind:        library.LiveIncidentSlow,
 					At:          sess.slow.slowSince.UTC().Format(time.RFC3339),
-					EndedAt:     spanEnd.UTC().Format(time.RFC3339),
+					EndedAt:     endAt.UTC().Format(time.RFC3339),
 					DurationSec: dur.Seconds(),
 					Count:       1,
 					Part:        partBase,
