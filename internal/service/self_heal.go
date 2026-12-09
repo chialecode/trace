@@ -9,7 +9,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,36 +16,18 @@ import (
 
 	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
-	"github.com/chialecode/trace/internal/site"
 )
 
 type swapSelfHealStats struct {
-	repaired                        int
-	restored                        int
-	adopted                         int
-	quarantined                     int
-	stillMissing                    int
-	protectedStage                  int
-	saveFailed                      int
-	swapSaveFailed                  int
-	localModified                   int
-	invalidKept                     int
-	mediaIDBackfilled               int
-	mediaIDNeedsRecheck             int
-	biliTextHistoryBackfilled       int
-	biliTextHistoryFromFeed         int
-	biliTextHistoryFromHistory      int
-	stockQualityRecheckBilibili     int
-	stockQualityRecheckDouyin       int
-	stockQualityRecheckWeibo        int
-	stockQualityRecheckX            int
-	stockBiliProbedRecheck          int
-	stockBiliProbedReleasedGateC    int
-	stockDyWbRetryDouyin            int
-	stockDyWbRetryWeibo             int
-	weiboBlockedCardCoverHealed     int
-	weiboBlockedCardCoverTasks      int
-	weiboBlockedCardCoverSaveFailed int
+	repaired       int
+	restored       int
+	adopted        int
+	quarantined    int
+	stillMissing   int
+	protectedStage int
+	swapSaveFailed int
+	localModified  int
+	invalidKept    int
 }
 
 type adoptedMediaProbe struct {
@@ -88,7 +69,6 @@ func adoptedProbeFromDownload(p download.LocalMediaProbe) adoptedMediaProbe {
 
 const (
 	swapSelfHealInvalidMediaReason = "本地文件校验无效（已保留原文件）"
-	weiboBlockedCoverMissingReason = "封面保存失败 (blocked)"
 	selfHealHashChunkSize          = 256 * 1024
 )
 
@@ -192,87 +172,97 @@ func isLiveSelfHealItem(meta library.ItemMetadata) bool {
 	return strings.EqualFold(strings.TrimSpace(meta.Kind), "live")
 }
 
-func itemEligibleForMediaIDBackfill(meta library.ItemMetadata) bool {
-	if !library.IsMediaIDProtectedSite(meta.Site) ||
-		isLiveSelfHealItem(meta) ||
-		meta.IsArchivedSnapshot() ||
-		meta.IsSyntheticLocal() {
-		return false
-	}
-	return meta.NeedsMediaIDBackfill ||
-		(meta.DouyinVideo != nil && strings.TrimSpace(meta.DouyinVideo.File) != "") ||
-		len(meta.NotePages) > 0 ||
-		library.ItemHasMissingMediaIDs(meta)
+// stockMetadataHealItemContext carries shared per-item inputs loaded once for
+// all eligible Phase 2A passes running on a single non-live item.
+type stockMetadataHealItemContext struct {
+	Now             time.Time
+	NowRFC3339      string
+	RawMediaSources map[string]string
 }
 
-func itemEligibleForBiliTextHistoryBackfill(
+// stockMetadataHealApplyResult describes one pass's in-memory effect on an
+// item so the generic runner can coalesce all pass mutations into a single
+// SaveItemMetadataOnly call and report commit/failure accurately per pass.
+type stockMetadataHealApplyResult struct {
+	Changed      bool
+	OnCommitted  func(ctx context.Context, b *Backend, saved library.ItemMetadata)
+	OnSaveFailed func(ctx context.Context, b *Backend)
+}
+
+// stockMetadataHealOutcome is returned by Finalize after the full non-live
+// item scan completes without cancellation.
+type stockMetadataHealOutcome struct {
+	MarkerStats map[string]int
+	MarkDone    bool
+	SummaryLog  string
+	Warn        bool
+}
+
+// stockMetadataHealPass defines one declarative, offline, one-time background
+// stock metadata repair or recheck-seeding pass executed in Phase 2A.
+//
+// Invariants enforced by the runner:
+//   - Always runs asynchronously in Phase 2A (NEVER synchronously in NewBackend).
+//   - Only inspects non-live, non-recording items with a non-empty ItemDir.
+//   - Acquires dl.LockItem once per eligible item, reads disk item.json once,
+//     and persists at most one SaveItemMetadataOnly write per item.
+//   - Never writes completion markers to self-heal.json if cancelled.
+type stockMetadataHealPass interface {
+	Marker() string
+	Enabled(b *Backend) bool
+	Prepare(ctx context.Context, b *Backend) error
+	Eligible(meta library.ItemMetadata, now time.Time) bool
+	Apply(ctx context.Context, b *Backend, meta *library.ItemMetadata, itemCtx stockMetadataHealItemContext) stockMetadataHealApplyResult
+	Finalize(ctx context.Context, b *Backend) stockMetadataHealOutcome
+}
+
+type stockMetadataHealObserver struct {
+	onLock     func(itemKey string)
+	onDiskRead func(itemKey string)
+	onSave     func(itemKey string, err error)
+}
+
+func readDiskNonLiveItemForSelfHeal(
 	meta library.ItemMetadata,
-	biliFeedTexts map[string]library.FeedTextSnapshot,
-	biliHistoryTitles map[string]string,
-) bool {
-	if !strings.EqualFold(strings.TrimSpace(meta.Site), "bilibili") ||
-		meta.Kind != "video" ||
-		meta.IsArchivedSnapshot() ||
-		meta.IsSyntheticLocal() {
-		return false
+	extractRawSources bool,
+	onDiskRead func(itemKey string),
+) (library.ItemMetadata, map[string]string, bool) {
+	if strings.TrimSpace(meta.ItemDir) == "" || meta.Status == "recording" || isLiveSelfHealItem(meta) {
+		return meta, nil, false
 	}
-	_, hasFeed := biliFeedTexts[meta.ItemKey]
-	_, hasHist := biliHistoryTitles[meta.ItemKey]
-	return hasFeed || hasHist
-}
-
-func partialTaskCanonicalItemKey(t download.Task) string {
-	if k := strings.TrimSpace(t.ItemKey); k != "" {
-		return strings.ToLower(k)
+	// Prefer disk item.json as source of truth when readable, extracting legacy
+	// Media[].Source before ParseItemMetadata strips remote URLs.
+	var rawMediaSources map[string]string
+	if onDiskRead != nil {
+		onDiskRead(meta.ItemKey)
 	}
-	if strings.TrimSpace(t.Site) != "" && strings.TrimSpace(t.Kind) != "" && strings.TrimSpace(t.TargetID) != "" {
-		return strings.ToLower(library.CanonicalItemKey(t.Site, t.Kind, t.TargetID))
-	}
-	return ""
-}
-
-func itemHasWeiboBlockedCardCoverOnly(meta library.ItemMetadata) bool {
-	if !strings.EqualFold(strings.TrimSpace(meta.Site), string(site.Weibo)) ||
-		meta.Status != "partial" ||
-		isLiveSelfHealItem(meta) ||
-		meta.IsArchivedSnapshot() ||
-		meta.IsSyntheticLocal() {
-		return false
-	}
-	if len(meta.Media) > 0 || len(meta.NotePages) > 0 || meta.DouyinVideo != nil || len(meta.Parts) > 0 {
-		return false
-	}
-	hasCard := meta.Card != nil || (meta.Origin != nil && meta.Origin.Card != nil)
-	if !hasCard {
-		return false
-	}
-	if len(meta.Missing) != 1 {
-		return false
-	}
-	return strings.EqualFold(strings.TrimSpace(meta.Missing[0].Item), "cover") &&
-		strings.TrimSpace(meta.Missing[0].Reason) == weiboBlockedCoverMissingReason
-}
-
-func itemEligibleForWeiboBlockedCardCoverHeal(meta library.ItemMetadata, partialTasksByKey map[string][]download.Task) bool {
-	if !itemHasWeiboBlockedCardCoverOnly(meta) {
-		return false
-	}
-	tasks := partialTasksByKey[strings.ToLower(strings.TrimSpace(meta.ItemKey))]
-	if len(tasks) == 0 {
-		return true
-	}
-	transport := site.WeiboMediaTransport("", false)
-	for _, t := range tasks {
-		coverURL := strings.TrimSpace(t.CoverURL)
-		if coverURL == "" {
-			continue
+	if raw, rErr := os.ReadFile(filepath.Join(meta.ItemDir, "item.json")); rErr == nil {
+		if extractRawSources {
+			rawMediaSources = library.ExtractRawMediaSources(raw)
 		}
-		err := transport.ValidateURL(coverURL)
-		if err == nil || !site.IsKind(err, site.ErrKindBlocked) {
-			return false
+		if diskMeta, pErr := library.ParseItemMetadata(raw); pErr == nil {
+			diskMeta.ItemDir = meta.ItemDir
+			diskMeta.ItemKey = meta.ItemKey
+			diskMeta.RawID = meta.RawID
+			meta = diskMeta
 		}
 	}
-	return true
+	if strings.TrimSpace(meta.ItemDir) == "" || meta.Status == "recording" || isLiveSelfHealItem(meta) {
+		return meta, nil, false
+	}
+	return meta, rawMediaSources, true
+}
+
+func (b *Backend) loadFreshNonLiveItemForSelfHeal(
+	indexed library.ItemMetadata,
+	extractRawSources bool,
+	onDiskRead func(itemKey string),
+) (library.ItemMetadata, map[string]string, bool) {
+	meta := indexed
+	if fresh, ok, err := b.lib.GetItemMetaOnly(indexed.ItemKey); err == nil && ok {
+		meta = fresh
+	}
+	return readDiskNonLiveItemForSelfHeal(meta, extractRawSources, onDiskRead)
 }
 
 // startBackgroundStartupSelfHeal launches startup interrupted-swap recovery
@@ -413,7 +403,7 @@ func (b *Backend) runBackgroundStartupSelfHeal(ctx context.Context, releaseSwapG
 
 	// Phase 2A: cancellable one-time offline stock metadata heals (zero
 	// full-library SHA-256 hashing, holding dl.LockItem per item).
-	if !b.runBackgroundStockMetadataHeals(ctx, nonLiveItems, now, &stats) {
+	if !b.runBackgroundStockMetadataHeals(ctx, nonLiveItems, now) {
 		return
 	}
 
@@ -491,370 +481,128 @@ func (b *Backend) runBackgroundStockMetadataHeals(
 	ctx context.Context,
 	nonLiveItems []library.ItemMetadata,
 	now time.Time,
-	stats *swapSelfHealStats,
+) bool {
+	return b.runStockMetadataHealPasses(ctx, nonLiveItems, now, defaultStockMetadataHealPasses())
+}
+
+func (b *Backend) runStockMetadataHealPasses(
+	ctx context.Context,
+	nonLiveItems []library.ItemMetadata,
+	now time.Time,
+	passes []stockMetadataHealPass,
+) bool {
+	return b.runStockMetadataHealPassesWithObserver(ctx, nonLiveItems, now, passes, nil)
+}
+
+func (b *Backend) runStockMetadataHealPassesWithObserver(
+	ctx context.Context,
+	nonLiveItems []library.ItemMetadata,
+	now time.Time,
+	passes []stockMetadataHealPass,
+	observer *stockMetadataHealObserver,
 ) bool {
 	if ctx.Err() != nil {
 		return false
 	}
-	runMediaIDBackfillHeal := b.selfHeal != nil && !b.selfHeal.hasMarker(selfHealMarkerMediaIDOfflineBackfillV1)
-	runBiliTextHistoryBackfill := b.selfHeal != nil && !b.lib.AllowMovedFiles() && !b.selfHeal.hasMarker(selfHealMarkerBiliVideoTextHistoryBackfillV1)
-	runStockQualityRecheckSeed := b.profile != ProfileRemote &&
-		!b.lib.AllowMovedFiles() &&
-		b.queue != nil &&
-		b.selfHeal != nil &&
-		!b.selfHeal.hasMarker(selfHealMarkerStockQualityRecheckSeedV1) &&
-		(b.settings == nil || b.GetSettings().DelayedQualityRecheck)
-	runStockBiliProbedRecheckSeed := b.profile != ProfileRemote &&
-		!b.lib.AllowMovedFiles() &&
-		b.queue != nil &&
-		b.selfHeal != nil &&
-		!b.selfHeal.hasMarker(selfHealMarkerStockBiliProbedRecheckSeedV1)
-	runStockDyWbRetryRecheckSeed := b.profile != ProfileRemote &&
-		!b.lib.AllowMovedFiles() &&
-		b.queue != nil &&
-		b.selfHeal != nil &&
-		!b.selfHeal.hasMarker(selfHealMarkerStockDyWbRetryRecheckSeedV1)
-	runWeiboBlockedCardCoverHeal := b.selfHeal != nil &&
-		!b.lib.AllowMovedFiles() &&
-		!b.selfHeal.hasMarker(selfHealMarkerWeiboBlockedCardCoverV1)
-
-	if !runMediaIDBackfillHeal && !runBiliTextHistoryBackfill && !runStockQualityRecheckSeed &&
-		!runStockBiliProbedRecheckSeed && !runStockDyWbRetryRecheckSeed && !runWeiboBlockedCardCoverHeal {
+	if b == nil || b.lib == nil || b.selfHeal == nil {
 		return true
 	}
 
-	var biliFeedTexts map[string]library.FeedTextSnapshot
-	var biliHistoryTitles map[string]string
-	if runBiliTextHistoryBackfill && !b.lib.AllowMovedFiles() {
-		if snaps, fErr := b.lib.FeedTextSnapshotsBySiteKind("bilibili", "video"); fErr == nil {
-			biliFeedTexts = snaps
+	activePasses := make([]stockMetadataHealPass, 0, len(passes))
+	for _, pass := range passes {
+		if ctx.Err() != nil {
+			return false
 		}
-		if b.history != nil {
-			histEntries := b.history.List()
-			biliHistoryTitles = make(map[string]string)
-			for _, he := range histEntries {
-				heSite := strings.ToLower(strings.TrimSpace(he.Site))
-				if heSite != "" && heSite != "bilibili" {
-					continue
-				}
-				if !strings.EqualFold(strings.TrimSpace(he.Kind), "video") {
-					continue
-				}
-				rawID := library.NormalizeRawID("video", he.ID)
-				if rawID == "" {
-					continue
-				}
-				title := strings.TrimSpace(he.Title)
-				if title == "" {
-					continue
-				}
-				canonKey := library.CanonicalItemKey("bilibili", "video", rawID)
-				if _, exists := biliHistoryTitles[canonKey]; !exists {
-					biliHistoryTitles[canonKey] = title
-				}
+		if pass == nil || strings.TrimSpace(pass.Marker()) == "" {
+			continue
+		}
+		if b.selfHeal.hasMarker(pass.Marker()) {
+			continue
+		}
+		if !pass.Enabled(b) {
+			continue
+		}
+		if err := pass.Prepare(ctx, b); err != nil {
+			if ctx.Err() != nil {
+				return false
 			}
+			continue
 		}
-	}
-
-	var partialWeiboTasksByKey map[string][]download.Task
-	if runWeiboBlockedCardCoverHeal && b.dl != nil {
-		partialTasks, tErr := b.dl.ListPartialTasksBySite(site.Weibo)
-		if tErr != nil {
-			runWeiboBlockedCardCoverHeal = false
-			b.writeLogLine("WARN", "self-heal weibo_blocked_card_cover_v1 skipped: unable to query partial tasks")
-		} else if len(partialTasks) > 0 {
-			partialWeiboTasksByKey = make(map[string][]download.Task, len(partialTasks))
-			for _, pt := range partialTasks {
-				if key := partialTaskCanonicalItemKey(pt); key != "" {
-					partialWeiboTasksByKey[key] = append(partialWeiboTasksByKey[key], pt)
-				}
-			}
+		if ctx.Err() != nil {
+			return false
 		}
+		activePasses = append(activePasses, pass)
 	}
-
-	var stockQualityCands map[site.ID][]library.ItemMetadata
-	if runStockQualityRecheckSeed {
-		stockQualityCands = make(map[site.ID][]library.ItemMetadata, 4)
-	}
-	var stockBiliProbedCands []library.ItemMetadata
-	var stockDyWbRetryCands map[site.ID][]library.ItemMetadata
-	if runStockDyWbRetryRecheckSeed {
-		stockDyWbRetryCands = make(map[site.ID][]library.ItemMetadata, 2)
+	if len(activePasses) == 0 {
+		return true
 	}
 
 	scanned := 0
 	total := len(nonLiveItems)
+	logCancelled := func() {
+		b.logInfo(fmt.Sprintf("self-heal background metadata pass cancelled before completion: scanned=%d total=%d", scanned, total))
+	}
+
 	for _, meta := range nonLiveItems {
 		if ctx.Err() != nil {
-			b.logInfo(fmt.Sprintf("self-heal background metadata pass cancelled before completion: scanned=%d total=%d", scanned, total))
+			logCancelled()
 			return false
 		}
-		needsMediaID := runMediaIDBackfillHeal && itemEligibleForMediaIDBackfill(meta)
-		needsBiliText := runBiliTextHistoryBackfill && itemEligibleForBiliTextHistoryBackfill(meta, biliFeedTexts, biliHistoryTitles)
-		needsQualitySeed := runStockQualityRecheckSeed && itemDelayedQualityRecheckDue(meta, now)
-		needsBiliProbed := runStockBiliProbedRecheckSeed && itemNeedsBilibiliStockProbedRecheck(meta, now)
-		needsDyWbRetry := runStockDyWbRetryRecheckSeed && (itemNeedsDouyinStockOriginalRecheck(meta) || itemNeedsWeiboStockCheckedRecheck(meta))
-		needsWeiboBlockedCardCover := runWeiboBlockedCardCoverHeal && itemEligibleForWeiboBlockedCardCoverHeal(meta, partialWeiboTasksByKey)
-		if !needsMediaID && !needsBiliText && !needsQualitySeed && !needsBiliProbed && !needsDyWbRetry && !needsWeiboBlockedCardCover {
+		if strings.TrimSpace(meta.ItemDir) == "" || meta.Status == "recording" || isLiveSelfHealItem(meta) {
+			scanned++
+			continue
+		}
+		if !anyStockMetadataHealPassEligible(activePasses, meta, now) {
 			scanned++
 			continue
 		}
 		if err := selfHealBeforeMetaItem(ctx, meta.ItemKey); err != nil && ctx.Err() != nil {
-			b.logInfo(fmt.Sprintf("self-heal background metadata pass cancelled before completion: scanned=%d total=%d", scanned, total))
+			logCancelled()
 			return false
 		}
-		if !b.healSingleItemMetadataPhase2(
-			ctx,
-			meta,
-			needsMediaID,
-			needsBiliText,
-			needsQualitySeed,
-			needsBiliProbed,
-			needsDyWbRetry,
-			needsWeiboBlockedCardCover,
-			biliFeedTexts,
-			biliHistoryTitles,
-			partialWeiboTasksByKey,
-			stockQualityCands,
-			&stockBiliProbedCands,
-			stockDyWbRetryCands,
-			now,
-			stats,
-		) {
-			b.logInfo(fmt.Sprintf("self-heal background metadata pass cancelled before completion: scanned=%d total=%d", scanned, total))
+		if !b.healSingleItemMetadata(ctx, meta, activePasses, now, observer) {
+			logCancelled()
 			return false
 		}
 		scanned++
 	}
 
 	if ctx.Err() != nil {
-		b.logInfo(fmt.Sprintf("self-heal background metadata pass cancelled before completion: scanned=%d total=%d", scanned, total))
+		logCancelled()
 		return false
 	}
 
-	if runStockQualityRecheckSeed {
-		enqueueFailed := false
-		for _, sid := range []site.ID{site.Bilibili, site.Douyin, site.Weibo, site.X} {
-			list := stockQualityCands[sid]
-			if len(list) == 0 {
-				continue
-			}
-			sort.Slice(list, func(i, j int) bool {
-				if list[i].PubTs != list[j].PubTs {
-					return list[i].PubTs < list[j].PubTs
-				}
-				return list[i].ItemKey < list[j].ItemKey
-			})
-			keys := make([]string, 0, len(list))
-			for _, it := range list {
-				keys = append(keys, it.ItemKey)
-			}
-			if _, eErr := b.EnqueueQualityRecheckKeys(sid, keys, CacheQueueOriginStockRecheck); eErr != nil {
-				enqueueFailed = true
-				b.logError("self-heal stock_quality_recheck_seed_v1", eErr)
-				continue
-			}
-			switch sid {
-			case site.Bilibili:
-				stats.stockQualityRecheckBilibili += len(keys)
-			case site.Douyin:
-				stats.stockQualityRecheckDouyin += len(keys)
-			case site.Weibo:
-				stats.stockQualityRecheckWeibo += len(keys)
-			case site.X:
-				stats.stockQualityRecheckX += len(keys)
-			}
+	for _, pass := range activePasses {
+		if ctx.Err() != nil {
+			logCancelled()
+			return false
 		}
-		if !enqueueFailed && b.selfHeal != nil && ctx.Err() == nil {
-			totalSeeded := stats.stockQualityRecheckBilibili + stats.stockQualityRecheckDouyin +
-				stats.stockQualityRecheckWeibo + stats.stockQualityRecheckX
-			_ = b.selfHeal.markCompleted(selfHealMarkerStockQualityRecheckSeedV1, map[string]int{
-				"total":    totalSeeded,
-				"bilibili": stats.stockQualityRecheckBilibili,
-				"douyin":   stats.stockQualityRecheckDouyin,
-				"weibo":    stats.stockQualityRecheckWeibo,
-				"x":        stats.stockQualityRecheckX,
-			})
+		outcome := pass.Finalize(ctx, b)
+		if ctx.Err() != nil {
+			logCancelled()
+			return false
 		}
-	}
-
-	if runStockBiliProbedRecheckSeed {
-		enqueueFailed := false
-		if len(stockBiliProbedCands) > 0 {
-			sort.Slice(stockBiliProbedCands, func(i, j int) bool {
-				if stockBiliProbedCands[i].PubTs != stockBiliProbedCands[j].PubTs {
-					return stockBiliProbedCands[i].PubTs < stockBiliProbedCands[j].PubTs
-				}
-				return stockBiliProbedCands[i].ItemKey < stockBiliProbedCands[j].ItemKey
-			})
-			keys := make([]string, 0, len(stockBiliProbedCands))
-			for _, it := range stockBiliProbedCands {
-				keys = append(keys, it.ItemKey)
-			}
-			if _, eErr := b.EnqueueQualityRecheckKeys(site.Bilibili, keys, CacheQueueOriginStockRecheck); eErr != nil {
-				enqueueFailed = true
-				b.logError("self-heal stock_bili_probed_recheck_seed_v1", eErr)
+		if outcome.MarkDone && b.selfHeal != nil {
+			_ = b.selfHeal.markCompleted(pass.Marker(), outcome.MarkerStats)
+		}
+		if outcome.SummaryLog != "" {
+			if outcome.Warn {
+				b.writeLogLine("WARN", outcome.SummaryLog)
 			} else {
-				stats.stockBiliProbedRecheck += len(keys)
+				b.logInfo(outcome.SummaryLog)
 			}
-		}
-		if !enqueueFailed && b.selfHeal != nil && ctx.Err() == nil {
-			stockBiliProbedCounts := map[string]int{
-				"total":         stats.stockBiliProbedRecheck,
-				"releasedGateC": stats.stockBiliProbedReleasedGateC,
-			}
-			if stats.saveFailed > 0 {
-				stockBiliProbedCounts["saveFailed"] = stats.saveFailed
-			}
-			_ = b.selfHeal.markCompleted(selfHealMarkerStockBiliProbedRecheckSeedV1, stockBiliProbedCounts)
-		}
-	}
-
-	if runStockDyWbRetryRecheckSeed {
-		enqueueFailed := false
-		for _, sid := range []site.ID{site.Douyin, site.Weibo} {
-			list := stockDyWbRetryCands[sid]
-			if len(list) == 0 {
-				continue
-			}
-			sort.Slice(list, func(i, j int) bool {
-				if list[i].PubTs != list[j].PubTs {
-					return list[i].PubTs < list[j].PubTs
-				}
-				return list[i].ItemKey < list[j].ItemKey
-			})
-			keys := make([]string, 0, len(list))
-			for _, it := range list {
-				keys = append(keys, it.ItemKey)
-			}
-			if _, eErr := b.EnqueueQualityRecheckKeys(sid, keys, CacheQueueOriginStockRecheck); eErr != nil {
-				enqueueFailed = true
-				b.logError("self-heal stock_dy_wb_retry_recheck_seed_v1", eErr)
-				continue
-			}
-			switch sid {
-			case site.Douyin:
-				stats.stockDyWbRetryDouyin += len(keys)
-			case site.Weibo:
-				stats.stockDyWbRetryWeibo += len(keys)
-			}
-		}
-		if !enqueueFailed && b.selfHeal != nil && ctx.Err() == nil {
-			totalSeeded := stats.stockDyWbRetryDouyin + stats.stockDyWbRetryWeibo
-			_ = b.selfHeal.markCompleted(selfHealMarkerStockDyWbRetryRecheckSeedV1, map[string]int{
-				"total":  totalSeeded,
-				"douyin": stats.stockDyWbRetryDouyin,
-				"weibo":  stats.stockDyWbRetryWeibo,
-			})
-		}
-	}
-
-	if ctx.Err() != nil {
-		b.logInfo(fmt.Sprintf("self-heal background metadata pass cancelled before completion: scanned=%d total=%d", scanned, total))
-		return false
-	}
-
-	if runMediaIDBackfillHeal && b.selfHeal != nil {
-		mediaIDCounts := map[string]int{
-			"backfilled":   stats.mediaIDBackfilled,
-			"needsRecheck": stats.mediaIDNeedsRecheck,
-		}
-		if stats.saveFailed > 0 {
-			mediaIDCounts["saveFailed"] = stats.saveFailed
-		}
-		_ = b.selfHeal.markCompleted(selfHealMarkerMediaIDOfflineBackfillV1, mediaIDCounts)
-	}
-	if runBiliTextHistoryBackfill && b.selfHeal != nil {
-		biliTextHistoryCounts := map[string]int{
-			"backfilled":  stats.biliTextHistoryBackfilled,
-			"fromFeed":    stats.biliTextHistoryFromFeed,
-			"fromHistory": stats.biliTextHistoryFromHistory,
-		}
-		if stats.saveFailed > 0 {
-			biliTextHistoryCounts["saveFailed"] = stats.saveFailed
-		}
-		_ = b.selfHeal.markCompleted(selfHealMarkerBiliVideoTextHistoryBackfillV1, biliTextHistoryCounts)
-	}
-	if runWeiboBlockedCardCoverHeal && b.selfHeal != nil {
-		weiboBlockedCounts := map[string]int{
-			"healedItems": stats.weiboBlockedCardCoverHealed,
-			"healedTasks": stats.weiboBlockedCardCoverTasks,
-		}
-		if stats.weiboBlockedCardCoverSaveFailed > 0 {
-			weiboBlockedCounts["saveFailed"] = stats.weiboBlockedCardCoverSaveFailed
-		}
-		_ = b.selfHeal.markCompleted(selfHealMarkerWeiboBlockedCardCoverV1, weiboBlockedCounts)
-	}
-
-	if runMediaIDBackfillHeal {
-		if stats.saveFailed > 0 {
-			b.writeLogLine("WARN", fmt.Sprintf(
-				"self-heal media_id_offline_backfill_v1 summary: backfilled=%d needsRecheck=%d saveFailed=%d",
-				stats.mediaIDBackfilled, stats.mediaIDNeedsRecheck, stats.saveFailed,
-			))
-		} else {
-			b.logInfo(fmt.Sprintf(
-				"self-heal media_id_offline_backfill_v1 summary: backfilled=%d needsRecheck=%d",
-				stats.mediaIDBackfilled, stats.mediaIDNeedsRecheck,
-			))
-		}
-	}
-	if runBiliTextHistoryBackfill {
-		if stats.saveFailed > 0 {
-			b.writeLogLine("WARN", fmt.Sprintf(
-				"self-heal bili_video_text_history_backfill_v1 summary: backfilled=%d fromFeed=%d fromHistory=%d saveFailed=%d",
-				stats.biliTextHistoryBackfilled, stats.biliTextHistoryFromFeed, stats.biliTextHistoryFromHistory, stats.saveFailed,
-			))
-		} else {
-			b.logInfo(fmt.Sprintf(
-				"self-heal bili_video_text_history_backfill_v1 summary: backfilled=%d fromFeed=%d fromHistory=%d",
-				stats.biliTextHistoryBackfilled, stats.biliTextHistoryFromFeed, stats.biliTextHistoryFromHistory,
-			))
-		}
-	}
-	if runStockQualityRecheckSeed {
-		totalSeeded := stats.stockQualityRecheckBilibili + stats.stockQualityRecheckDouyin +
-			stats.stockQualityRecheckWeibo + stats.stockQualityRecheckX
-		b.logInfo(fmt.Sprintf(
-			"self-heal stock_quality_recheck_seed_v1 summary: total=%d bilibili=%d douyin=%d weibo=%d x=%d",
-			totalSeeded, stats.stockQualityRecheckBilibili, stats.stockQualityRecheckDouyin,
-			stats.stockQualityRecheckWeibo, stats.stockQualityRecheckX,
-		))
-	}
-	if runStockBiliProbedRecheckSeed {
-		if stats.saveFailed > 0 {
-			b.writeLogLine("WARN", fmt.Sprintf(
-				"self-heal stock_bili_probed_recheck_seed_v1 summary: total=%d releasedGateC=%d saveFailed=%d",
-				stats.stockBiliProbedRecheck, stats.stockBiliProbedReleasedGateC, stats.saveFailed,
-			))
-		} else {
-			b.logInfo(fmt.Sprintf(
-				"self-heal stock_bili_probed_recheck_seed_v1 summary: total=%d releasedGateC=%d",
-				stats.stockBiliProbedRecheck, stats.stockBiliProbedReleasedGateC,
-			))
-		}
-	}
-	if runStockDyWbRetryRecheckSeed {
-		totalSeeded := stats.stockDyWbRetryDouyin + stats.stockDyWbRetryWeibo
-		b.logInfo(fmt.Sprintf(
-			"self-heal stock_dy_wb_retry_recheck_seed_v1 summary: total=%d douyin=%d weibo=%d",
-			totalSeeded, stats.stockDyWbRetryDouyin, stats.stockDyWbRetryWeibo,
-		))
-	}
-	if runWeiboBlockedCardCoverHeal {
-		if stats.weiboBlockedCardCoverSaveFailed > 0 {
-			b.writeLogLine("WARN", fmt.Sprintf(
-				"self-heal weibo_blocked_card_cover_v1 summary: healedItems=%d healedTasks=%d saveFailed=%d",
-				stats.weiboBlockedCardCoverHealed, stats.weiboBlockedCardCoverTasks, stats.weiboBlockedCardCoverSaveFailed,
-			))
-		} else {
-			b.logInfo(fmt.Sprintf(
-				"self-heal weibo_blocked_card_cover_v1 summary: healedItems=%d healedTasks=%d",
-				stats.weiboBlockedCardCoverHealed, stats.weiboBlockedCardCoverTasks,
-			))
 		}
 	}
 	return true
+}
+
+func anyStockMetadataHealPassEligible(passes []stockMetadataHealPass, meta library.ItemMetadata, now time.Time) bool {
+	for _, pass := range passes {
+		if pass.Eligible(meta, now) {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *Backend) logSwapRecoverySummary(fullScan bool, repaired, restored, adopted, quarantined, stillMissing, protectedStages, saveFailed int) {
@@ -1084,20 +832,8 @@ func (b *Backend) auditSingleItemStockHash(
 	if err != nil || !ok {
 		return true
 	}
-	if strings.TrimSpace(meta.ItemDir) == "" || meta.Status == "recording" || isLiveSelfHealItem(meta) {
-		return true
-	}
-
-	// Prefer disk item.json as source of truth when readable.
-	if raw, rErr := os.ReadFile(filepath.Join(meta.ItemDir, "item.json")); rErr == nil {
-		if diskMeta, pErr := library.ParseItemMetadata(raw); pErr == nil {
-			diskMeta.ItemDir = meta.ItemDir
-			diskMeta.ItemKey = meta.ItemKey
-			diskMeta.RawID = meta.RawID
-			meta = diskMeta
-		}
-	}
-	if strings.TrimSpace(meta.ItemDir) == "" || meta.Status == "recording" || isLiveSelfHealItem(meta) {
+	meta, _, ok = readDiskNonLiveItemForSelfHeal(meta, false, nil)
+	if !ok {
 		return true
 	}
 
@@ -1287,22 +1023,8 @@ func (b *Backend) recoverSingleItemSwapPhase1(
 		return indexed, false
 	}
 
-	meta := indexed
-	if fresh, ok, err := b.lib.GetItemMetaOnly(indexed.ItemKey); err == nil && ok {
-		meta = fresh
-	}
-	if strings.TrimSpace(meta.ItemDir) == "" || meta.Status == "recording" || isLiveSelfHealItem(meta) {
-		return meta, true
-	}
-	if raw, rErr := os.ReadFile(filepath.Join(meta.ItemDir, "item.json")); rErr == nil {
-		if diskMeta, pErr := library.ParseItemMetadata(raw); pErr == nil {
-			diskMeta.ItemDir = meta.ItemDir
-			diskMeta.ItemKey = meta.ItemKey
-			diskMeta.RawID = meta.RawID
-			meta = diskMeta
-		}
-	}
-	if strings.TrimSpace(meta.ItemDir) == "" || meta.Status == "recording" || isLiveSelfHealItem(meta) {
+	meta, _, ok := b.loadFreshNonLiveItemForSelfHeal(indexed, false, nil)
+	if !ok {
 		return meta, true
 	}
 	if !library.HasInterruptedSwapDirs(meta.ItemDir) {
@@ -1391,26 +1113,17 @@ func (b *Backend) recoverSingleItemSwapPhase1(
 	return saved, true
 }
 
-// healSingleItemMetadataPhase2 executes one-time offline metadata-only stock
-// heals for one non-live item under dl.LockItem (zero file SHA-256 hashing).
-// Returns false if ctx was cancelled before completing.
-func (b *Backend) healSingleItemMetadataPhase2(
+// healSingleItemMetadata executes all eligible Phase 2A offline metadata-only
+// stock heal passes for one non-live item under a single dl.LockItem
+// acquisition, a single disk item.json read, and at most one
+// SaveItemMetadataOnly write (zero file SHA-256 hashing). Returns false if ctx
+// was cancelled before completing.
+func (b *Backend) healSingleItemMetadata(
 	ctx context.Context,
 	indexed library.ItemMetadata,
-	runMediaIDBackfillHeal bool,
-	runBiliTextHistoryBackfill bool,
-	runStockQualityRecheckSeed bool,
-	runStockBiliProbedRecheckSeed bool,
-	runStockDyWbRetryRecheckSeed bool,
-	runWeiboBlockedCardCoverHeal bool,
-	biliFeedTexts map[string]library.FeedTextSnapshot,
-	biliHistoryTitles map[string]string,
-	partialWeiboTasksByKey map[string][]download.Task,
-	stockQualityCands map[site.ID][]library.ItemMetadata,
-	stockBiliProbedCands *[]library.ItemMetadata,
-	stockDyWbRetryCands map[site.ID][]library.ItemMetadata,
+	activePasses []stockMetadataHealPass,
 	now time.Time,
-	stats *swapSelfHealStats,
+	observer *stockMetadataHealObserver,
 ) bool {
 	if ctx.Err() != nil {
 		return false
@@ -1421,237 +1134,85 @@ func (b *Backend) healSingleItemMetadataPhase2(
 			return ctx.Err() == nil
 		}
 		defer unlock()
+		if observer != nil && observer.onLock != nil {
+			observer.onLock(indexed.ItemKey)
+		}
 	}
 	if ctx.Err() != nil {
 		return false
 	}
 
-	meta := indexed
-	if fresh, ok, err := b.lib.GetItemMetaOnly(indexed.ItemKey); err == nil && ok {
-		meta = fresh
+	var onDiskRead func(string)
+	if observer != nil {
+		onDiskRead = observer.onDiskRead
 	}
-	if strings.TrimSpace(meta.ItemDir) == "" || meta.Status == "recording" || isLiveSelfHealItem(meta) {
-		return true
-	}
-	// Prefer disk item.json as source of truth when readable, extracting legacy
-	// Media[].Source before ParseItemMetadata strips remote URLs.
-	var rawMediaSources map[string]string
-	if raw, rErr := os.ReadFile(filepath.Join(meta.ItemDir, "item.json")); rErr == nil {
-		rawMediaSources = library.ExtractRawMediaSources(raw)
-		if diskMeta, pErr := library.ParseItemMetadata(raw); pErr == nil {
-			diskMeta.ItemDir = meta.ItemDir
-			diskMeta.ItemKey = meta.ItemKey
-			diskMeta.RawID = meta.RawID
-			meta = diskMeta
-		}
-	}
-	if strings.TrimSpace(meta.ItemDir) == "" || meta.Status == "recording" || isLiveSelfHealItem(meta) {
+	meta, rawMediaSources, ok := b.loadFreshNonLiveItemForSelfHeal(indexed, true, onDiskRead)
+	if !ok {
 		return true
 	}
 
-	nowStr := now.UTC().Format(time.RFC3339)
-	metaChanged := false
-
-	// 1. One-time stock offline media-ID backfill for Douyin/Weibo/X (#295):
-	// derive missing MediaID/AssetIDs from legacy Media[].Source with zero
-	// network requests and never deleting files; mark un-derivable items
-	// NeedsMediaIDBackfill=true so automatic paths protect local files until
-	// the next recheck fills IDs.
-	itemMediaIDBackfilled := 0
-	itemMediaIDNeedsRecheck := 0
-	if runMediaIDBackfillHeal && itemEligibleForMediaIDBackfill(meta) {
-		derivedChanged, complete := library.DeriveMissingMediaIDsWithSources(&meta, rawMediaSources)
-		if complete {
-			if meta.NeedsMediaIDBackfill {
-				meta.NeedsMediaIDBackfill = false
-				derivedChanged = true
-			}
-			if derivedChanged {
-				meta.RepairRecords = append(meta.RepairRecords, library.ItemRepairRecord{
-					At:     nowStr,
-					Action: "backfilled_media_id",
-					Reason: "启动自愈已离线推导并补齐媒体标识",
-				})
-				itemMediaIDBackfilled++
-				metaChanged = true
-			}
-		} else {
-			if derivedChanged {
-				meta.RepairRecords = append(meta.RepairRecords, library.ItemRepairRecord{
-					At:     nowStr,
-					Action: "backfilled_media_id",
-					Reason: "启动自愈已离线推导部分媒体标识，其余待重检补齐",
-				})
-				itemMediaIDBackfilled++
-				metaChanged = true
-			}
-			if !meta.NeedsMediaIDBackfill {
-				meta.NeedsMediaIDBackfill = true
-				metaChanged = true
-			}
-			itemMediaIDNeedsRecheck++
-		}
+	diskSnapshot := meta
+	itemCtx := stockMetadataHealItemContext{
+		Now:             now,
+		NowRFC3339:      now.UTC().Format(time.RFC3339),
+		RawMediaSources: rawMediaSources,
 	}
 
-	// 2. One-time stock offline Bilibili video text-history backfill (#294):
-	// recover authentic historical titles/descriptions from library.db feed_items
-	// and history.json without network requests or deleting any files.
-	itemBiliTextHistoryBackfilled := 0
-	itemBiliTextHistoryFromFeed := 0
-	itemBiliTextHistoryFromHistory := 0
-	itemStockBiliProbedReleasedGateC := 0
-	if runBiliTextHistoryBackfill &&
-		!b.lib.AllowMovedFiles() &&
-		itemEligibleForBiliTextHistoryBackfill(meta, biliFeedTexts, biliHistoryTitles) {
-		backfilledThisItem := false
-		if snap, ok := biliFeedTexts[meta.ItemKey]; ok {
-			if library.AppendBackfilledTextRevision(&meta, snap.Title, snap.Summary, "self_heal_feed", now) {
-				itemBiliTextHistoryFromFeed++
-				backfilledThisItem = true
-			}
+	results := make([]stockMetadataHealApplyResult, 0, len(activePasses))
+	anyChanged := false
+	for _, pass := range activePasses {
+		if ctx.Err() != nil {
+			return false
 		}
-		if histTitle, ok := biliHistoryTitles[meta.ItemKey]; ok {
-			if library.AppendBackfilledTextRevision(&meta, histTitle, "", "self_heal_history", now) {
-				itemBiliTextHistoryFromHistory++
-				backfilledThisItem = true
-			}
+		if !pass.Eligible(meta, now) {
+			continue
 		}
-		if backfilledThisItem {
-			meta.RepairRecords = append(meta.RepairRecords, library.ItemRepairRecord{
-				At:     nowStr,
-				Action: "backfilled_text_history",
-				Reason: "启动自愈已从本机记录回填历史标题或简介",
-			})
-			itemBiliTextHistoryBackfilled++
-			metaChanged = true
+		res := pass.Apply(ctx, b, &meta, itemCtx)
+		if res.Changed {
+			anyChanged = true
 		}
-	}
-
-	// 3. One-time stock delayed quality recheck seeding (#297): offline scan of
-	// items cached within 72h of publish and never quality-rechecked (zero
-	// network requests, never mutates or deletes media files).
-	if runStockQualityRecheckSeed && stockQualityCands != nil && itemDelayedQualityRecheckDue(meta, now) {
-		sid := site.ID(strings.ToLower(strings.TrimSpace(meta.Site)))
-		if sid.Valid() {
-			stockQualityCands[sid] = append(stockQualityCands[sid], meta)
+		if res.Changed || res.OnCommitted != nil || res.OnSaveFailed != nil {
+			results = append(results, res)
 		}
-	}
-
-	// 4. One-time stock Bilibili pre-72h ProbedAt recheck seeding (#298):
-	// offline scan of Bilibili videos past PubTs + 72h whose Available.ProbedAt
-	// is missing or < PubTs + 72h with no explicit post-72h QualityRecheckedAt.
-	// Releases stale Gate C cooldown once (Gate B is already released by
-	// ProbedAt < PubTs + 72h) and enqueues into the shared quality_recheck queue.
-	seedStockBiliProbed := false
-	if runStockBiliProbedRecheckSeed && stockBiliProbedCands != nil && itemNeedsBilibiliStockProbedRecheck(meta, now) {
-		if clearStaleBilibiliRecheckCooldown(&meta) {
-			itemStockBiliProbedReleasedGateC++
-			metaChanged = true
-		}
-		seedStockBiliProbed = true
-	}
-
-	// 5. One-time stock Douyin OriginalState / Weibo Checked* legacy release (#299):
-	// offline read-only scan of items whose failure reason is unknown (""),
-	// releasing them once into #297's shared quality_recheck queue (0 disk writes
-	// to item.json, 0 network requests, never deletes user files).
-	if runStockDyWbRetryRecheckSeed && stockDyWbRetryCands != nil {
-		if itemNeedsDouyinStockOriginalRecheck(meta) {
-			stockDyWbRetryCands[site.Douyin] = append(stockDyWbRetryCands[site.Douyin], meta)
-		} else if itemNeedsWeiboStockCheckedRecheck(meta) {
-			stockDyWbRetryCands[site.Weibo] = append(stockDyWbRetryCands[site.Weibo], meta)
-		}
-	}
-
-	// 6. One-time stock Weibo blocked card cover self-heal (#348):
-	// offline metadata-only repair of card-only Weibo posts left partial solely
-	// by an off-allowlist card cover blocked error (0 network requests, 0 hashing).
-	itemHealedWeiboBlockedCardCover := false
-	if runWeiboBlockedCardCoverHeal &&
-		!b.lib.AllowMovedFiles() &&
-		itemEligibleForWeiboBlockedCardCoverHeal(meta, partialWeiboTasksByKey) {
-		meta.Missing = nil
-		meta.Status = "complete"
-		if meta.CacheStandardVersion < library.WeiboCacheStandardVersion {
-			meta.CacheStandardVersion = library.WeiboCacheStandardVersion
-		}
-		meta.RepairRecords = append(meta.RepairRecords, library.ItemRepairRecord{
-			At:     nowStr,
-			Action: "healed_blocked_card_cover",
-			Path:   "cover",
-			Reason: "启动自愈已跳过非白名单微博卡片封面并恢复为已完成",
-		})
-		itemHealedWeiboBlockedCardCover = true
-		metaChanged = true
 	}
 
 	if ctx.Err() != nil {
 		return false
 	}
 
-	if !metaChanged {
-		stats.mediaIDNeedsRecheck += itemMediaIDNeedsRecheck
-		if seedStockBiliProbed {
-			*stockBiliProbedCands = append(*stockBiliProbedCands, meta)
+	if !anyChanged {
+		for _, res := range results {
+			if res.OnCommitted != nil {
+				res.OnCommitted(ctx, b, meta)
+			}
 		}
 		return true
 	}
 
 	// Metadata-only update: never trigger full-file SHA-256 hashing.
-	if _, saveErr := b.lib.SaveItemMetadataOnly(meta.ItemDir, meta); saveErr != nil {
-		stats.saveFailed++
-		if itemHealedWeiboBlockedCardCover {
-			stats.weiboBlockedCardCoverSaveFailed++
-		}
-		b.writeLogLine("WARN", fmt.Sprintf("self-heal startup save item failed (site=%s kind=%s)", meta.Site, meta.Kind))
-		return true
+	saved, saveErr := b.lib.SaveItemMetadataOnly(meta.ItemDir, meta)
+	if observer != nil && observer.onSave != nil {
+		observer.onSave(meta.ItemKey, saveErr)
 	}
-	stats.mediaIDBackfilled += itemMediaIDBackfilled
-	stats.mediaIDNeedsRecheck += itemMediaIDNeedsRecheck
-	stats.biliTextHistoryBackfilled += itemBiliTextHistoryBackfilled
-	stats.biliTextHistoryFromFeed += itemBiliTextHistoryFromFeed
-	stats.biliTextHistoryFromHistory += itemBiliTextHistoryFromHistory
-	stats.stockBiliProbedReleasedGateC += itemStockBiliProbedReleasedGateC
-	if itemHealedWeiboBlockedCardCover {
-		stats.weiboBlockedCardCoverHealed++
-		if b.dl != nil {
-			for _, pt := range partialWeiboTasksByKey[strings.ToLower(strings.TrimSpace(meta.ItemKey))] {
-				resolved, rErr := b.dl.ResolveHealedPartialTask(pt.TaskID, true)
-				if rErr != nil {
-					stats.weiboBlockedCardCoverSaveFailed++
-					b.writeLogLine("WARN", "self-heal weibo_blocked_card_cover_v1 resolve partial task failed")
-					continue
+	if saveErr != nil {
+		b.writeLogLine("WARN", fmt.Sprintf("self-heal startup save item failed (site=%s kind=%s)", meta.Site, meta.Kind))
+		for _, res := range results {
+			if res.Changed {
+				if res.OnSaveFailed != nil {
+					res.OnSaveFailed(ctx, b)
 				}
-				if resolved {
-					stats.weiboBlockedCardCoverTasks++
-				}
+			} else if res.OnCommitted != nil {
+				res.OnCommitted(ctx, b, diskSnapshot)
 			}
 		}
+		return true
 	}
-	if seedStockBiliProbed {
-		*stockBiliProbedCands = append(*stockBiliProbedCands, meta)
+	for _, res := range results {
+		if res.OnCommitted != nil {
+			res.OnCommitted(ctx, b, saved)
+		}
 	}
 	return true
-}
-
-func clearStaleBilibiliRecheckCooldown(meta *library.ItemMetadata) bool {
-	if meta == nil {
-		return false
-	}
-	changed := false
-	if strings.TrimSpace(meta.RecheckedAt) != "" {
-		meta.RecheckedAt = ""
-		changed = true
-	}
-	if strings.TrimSpace(meta.UpgradeCheckedAt) != "" {
-		meta.UpgradeCheckedAt = ""
-		changed = true
-	}
-	if meta.RecheckedStandardVersion > 0 {
-		meta.RecheckedStandardVersion = 0
-		changed = true
-	}
-	return changed
 }
 
 func markMediaFileLocallyModifiedIfUnset(meta *library.ItemMetadata, relPath string) bool {
