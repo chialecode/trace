@@ -90,6 +90,13 @@ func TestCompanionDownloadTaskManualActionsAndDTOs(t *testing.T) {
 		Media:   []library.MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: 19}},
 		Missing: []library.MissingRecord{{Item: "images/02.jpg", Reason: "图片已在源站失效"}},
 	}, "images/01.jpg")
+	zeroMP4Video := saveItem("bilibili/20001/videos/BV1CompZero01", library.ItemMetadata{
+		Site: "bilibili", Kind: "video", ID: "video:BV1CompZero01", Status: "partial", Title: "Zero MP4 Video",
+		Author:        library.ItemAuthor{Site: "bilibili", Mid: 20001, UID: "20001", Name: "SynthUP"},
+		ExpectedPages: []int{1},
+		Media:         []library.MediaFile{{Role: "cover", Path: "cover.jpg", Bytes: 19}},
+		Missing:       []library.MissingRecord{{Item: "P01.media", Reason: "分 P 尚未完成 (schema_changed)"}},
+	}, "cover.jpg")
 
 	db, err := sql.Open("sqlite", filepath.Join(dataDir, "library.db"))
 	if err != nil {
@@ -122,6 +129,21 @@ func TestCompanionDownloadTaskManualActionsAndDTOs(t *testing.T) {
 	insertTask("dl-c-deg-2", "5000000000008002", "failed", "degraded", "远端内容降级", degItem2.ItemKey, degItem2.ItemDir, "[]")
 	insertTask("dl-c-partial", "5000000000008003", "partial", "", "第 02 张图片下载失败", partialItem.ItemKey, partialItem.ItemDir, filesWithErr)
 	insertTask("dl-c-uncached", "5000000000008004", "failed", "forbidden", "权限不足", "weibo:dynamic:5000000000008004", "", "[]")
+	if _, err := db.Exec(`
+		INSERT INTO download_tasks (
+			task_id, site, kind, source, target_id, cid, page, title, part_title,
+			mid, author_uid, author_name, author_face, cover_url, cache_linked_videos,
+			status, pause_reason, error_kind, error_message, quality_hint,
+			bytes_downloaded, total_bytes, progress, item_key, item_dir,
+			files_json, attempts_json, created_at, updated_at, via_json
+		) VALUES ('dl-c-zero-mp4', 'bilibili', 'video', 'manual', 'BV1CompZero01', 101, 1, 'Zero MP4 Task', '',
+			20001, '20001', 'SynthUP', '', '', 0,
+			'failed', '', 'schema_changed', 'download: MP4 校验失败', '',
+			0, 0, 0, ?, ?,
+			'[]', '[]', ?, ?, '')
+	`, zeroMP4Video.ItemKey, zeroMP4Video.ItemDir, now, now); err != nil {
+		t.Fatalf("insert dl-c-zero-mp4: %v", err)
+	}
 
 	store, err := OpenStore(dataDir, "TaskManualPC")
 	if err != nil {
@@ -178,6 +200,12 @@ func TestCompanionDownloadTaskManualActionsAndDTOs(t *testing.T) {
 	if byID["dl-c-uncached"].HasLocalItem {
 		t.Fatalf("dl-c-uncached DTO should have HasLocalItem=false")
 	}
+	if byID["dl-c-zero-mp4"].HasLocalItem {
+		t.Fatalf("dl-c-zero-mp4 DTO must have HasLocalItem=false when video has zero verified MP4s, got %+v", byID["dl-c-zero-mp4"])
+	}
+	if byID["dl-c-zero-mp4"].MissingCount != 1 {
+		t.Fatalf("dl-c-zero-mp4 DTO MissingCount = %d, want 1", byID["dl-c-zero-mp4"].MissingCount)
+	}
 
 	// 2. GET /api/v1/tasks/downloads/{id} exposes Files[].Error and Missing[].
 	respDetail := doReq(http.MethodGet, companionapi.DownloadTaskPath("dl-c-partial"))
@@ -206,11 +234,16 @@ func TestCompanionDownloadTaskManualActionsAndDTOs(t *testing.T) {
 		t.Fatalf("degItem1 after keep-local = %+v, want SkipAutoRecheck=true", got)
 	}
 
-	// 4. POST keep-local on uncached task returns 404 (ErrKindUnavailable).
+	// 4. POST keep-local on uncached task returns 404 (ErrKindUnavailable), and on zero-MP4 video returns 400 (ErrKindBadRequest).
 	respKLNotFound := doReq(http.MethodPost, companionapi.DownloadTaskActionPath("dl-c-uncached", companionapi.TaskActionKeepLocal))
 	defer respKLNotFound.Body.Close()
 	if respKLNotFound.StatusCode != http.StatusNotFound {
 		t.Fatalf("POST keep-local(uncached) status = %d, want 404", respKLNotFound.StatusCode)
+	}
+	respKLZeroMP4 := doReq(http.MethodPost, companionapi.DownloadTaskActionPath("dl-c-zero-mp4", companionapi.TaskActionKeepLocal))
+	defer respKLZeroMP4.Body.Close()
+	if respKLZeroMP4.StatusCode != http.StatusBadRequest {
+		t.Fatalf("POST keep-local(zero-MP4 video) status = %d, want 400", respKLZeroMP4.StatusCode)
 	}
 
 	// 5. POST keep-local-degraded resolves remaining degraded task (dl-c-deg-2).

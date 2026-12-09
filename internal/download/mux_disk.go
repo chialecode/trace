@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -18,11 +19,182 @@ type diskSample struct {
 }
 
 type diskTrack struct {
-	source           *os.File
-	file             *mp4.File
-	samples          []diskSample
-	timescale        uint32
-	origin, duration uint64
+	source              *os.File
+	file                *mp4.File
+	samples             []diskSample
+	timescale           uint32
+	origin, duration    uint64
+	actualSec           float64
+	hasDeclaredDuration bool
+}
+
+type declaredTrackDuration struct {
+	box          string
+	sec          float64
+	presentation bool
+}
+
+func trackKindLabel(handler string) string {
+	switch handler {
+	case "vide":
+		return "视频"
+	case "soun":
+		return "音频"
+	default:
+		return handler
+	}
+}
+
+func isUnknownMP4Duration(version byte, dur uint64) bool {
+	if dur == 0 {
+		return true
+	}
+	if version == 0 && dur == math.MaxUint32 {
+		return true
+	}
+	if version == 1 && dur == math.MaxUint64 {
+		return true
+	}
+	return false
+}
+
+func emptyEditOffsetSec(trak *mp4.TrakBox, movieTS uint32) float64 {
+	if trak == nil || trak.Edts == nil || len(trak.Edts.Elst) == 0 || movieTS == 0 {
+		return 0
+	}
+	var ticks uint64
+	for _, elst := range trak.Edts.Elst {
+		if elst == nil {
+			continue
+		}
+		for _, e := range elst.Entries {
+			if e.MediaTime == -1 && e.SegmentDuration > 0 {
+				ticks += e.SegmentDuration
+			}
+		}
+	}
+	if ticks == 0 {
+		return 0
+	}
+	return float64(ticks) / float64(movieTS)
+}
+
+func sidxDeclaredDurationSec(file *mp4.File) (float64, bool) {
+	if file == nil {
+		return 0, false
+	}
+	// Prefer file.Children so multi-segment .m4s files without styp (where mp4ff
+	// puts the first sidx in file.Sidxs and subsequent sidx boxes on later
+	// file.Segments[i].Sidxs while recording all top-level boxes in Children)
+	// never drop trailing sidx durations.
+	var sidxs []*mp4.SidxBox
+	for _, ch := range file.Children {
+		if sb, ok := ch.(*mp4.SidxBox); ok && sb != nil {
+			sidxs = append(sidxs, sb)
+		}
+	}
+	if len(sidxs) == 0 {
+		for _, sb := range file.Sidxs {
+			if sb != nil {
+				sidxs = append(sidxs, sb)
+			}
+		}
+	}
+	if len(sidxs) == 0 && file.Sidx != nil {
+		sidxs = []*mp4.SidxBox{file.Sidx}
+	}
+	if len(sidxs) == 0 {
+		return 0, false
+	}
+	// Hierarchical or daisy-chained sidx (ISO/IEC 14496-12 §8.16.3): when the
+	// first sidx contains any ReferenceType == 1 entry, its SidxRefs (both
+	// direct ReferenceType == 0 subsegments and ReferenceType == 1 referenced
+	// sidx subtrees) already span the indexed stream; sum all positive
+	// SubSegmentDuration entries on first without adding child sidx boxes.
+	first := sidxs[0]
+	if first != nil && first.Timescale > 0 {
+		hasNested := false
+		var nestedTotalTicks uint64
+		for _, ref := range first.SidxRefs {
+			if ref.ReferenceType == 1 {
+				hasNested = true
+			}
+			if ref.SubSegmentDuration > 0 {
+				nestedTotalTicks += uint64(ref.SubSegmentDuration)
+			}
+		}
+		if hasNested && nestedTotalTicks > 0 {
+			return float64(nestedTotalTicks) / float64(first.Timescale), true
+		}
+	}
+	var totalSec float64
+	found := false
+	for _, sidx := range sidxs {
+		if sidx == nil || sidx.Timescale == 0 {
+			continue
+		}
+		var ticks uint64
+		for _, ref := range sidx.SidxRefs {
+			if ref.ReferenceType == 0 && ref.SubSegmentDuration > 0 {
+				ticks += uint64(ref.SubSegmentDuration)
+			}
+		}
+		if ticks > 0 {
+			totalSec += float64(ticks) / float64(sidx.Timescale)
+			found = true
+		}
+	}
+	return totalSec, found
+}
+
+func collectSourceDeclaredDurations(file *mp4.File, trak *mp4.TrakBox) []declaredTrackDuration {
+	if file == nil || file.Init == nil || file.Init.Moov == nil {
+		return nil
+	}
+	moov := file.Init.Moov
+	var movieTS uint32
+	if moov.Mvhd != nil {
+		movieTS = moov.Mvhd.Timescale
+	}
+	var out []declaredTrackDuration
+	if moov.Mvex != nil && moov.Mvex.Mehd != nil && movieTS > 0 {
+		mehd := moov.Mvex.Mehd
+		if mehd.FragmentDuration > 0 && !isUnknownMP4Duration(mehd.Version, uint64(mehd.FragmentDuration)) {
+			out = append(out, declaredTrackDuration{
+				box:          "mehd",
+				sec:          float64(mehd.FragmentDuration) / float64(movieTS),
+				presentation: true,
+			})
+		}
+	}
+	if moov.Mvhd != nil && movieTS > 0 && !isUnknownMP4Duration(moov.Mvhd.Version, moov.Mvhd.Duration) {
+		out = append(out, declaredTrackDuration{
+			box:          "mvhd",
+			sec:          float64(moov.Mvhd.Duration) / float64(movieTS),
+			presentation: true,
+		})
+	}
+	if trak != nil && trak.Tkhd != nil && movieTS > 0 && !isUnknownMP4Duration(trak.Tkhd.Version, trak.Tkhd.Duration) {
+		out = append(out, declaredTrackDuration{
+			box:          "tkhd",
+			sec:          float64(trak.Tkhd.Duration) / float64(movieTS),
+			presentation: true,
+		})
+	}
+	if trak != nil && trak.Mdia != nil && trak.Mdia.Mdhd != nil && trak.Mdia.Mdhd.Timescale > 0 &&
+		!isUnknownMP4Duration(trak.Mdia.Mdhd.Version, trak.Mdia.Mdhd.Duration) {
+		out = append(out, declaredTrackDuration{
+			box: "mdhd",
+			sec: float64(trak.Mdia.Mdhd.Duration) / float64(trak.Mdia.Mdhd.Timescale),
+		})
+	}
+	if sidxSec, ok := sidxDeclaredDurationSec(file); ok && sidxSec > 0 {
+		out = append(out, declaredTrackDuration{
+			box: "sidx",
+			sec: sidxSec,
+		})
+	}
+	return out
 }
 
 type diskChunk struct {
@@ -64,6 +236,9 @@ func MuxDASHFilesContext(ctx context.Context, videoPath, audioPath, outPath stri
 	}
 	defer video.source.Close()
 	tracks := []*diskTrack{video}
+	expect := &dashMuxExpectation{
+		videoDurSec: video.actualSec,
+	}
 	if audioPath != "" {
 		audio, err := readDiskTrack(ctx, audioPath, "soun", 2)
 		if err != nil {
@@ -71,11 +246,41 @@ func MuxDASHFilesContext(ctx context.Context, videoPath, audioPath, outPath stri
 		}
 		defer audio.source.Close()
 		tracks = append(tracks, audio)
+		expect.hasAudio = true
+		expect.audioDurSec = audio.actualSec
+		// Audio longer than video beyond DEC-060 tolerance is never allowed.
+		if audio.actualSec > video.actualSec+durationTolerance(audio.actualSec) {
+			tol := durationTolerance(audio.actualSec)
+			return MuxTrackSummary{}, &MP4ValidationError{
+				Reason: fmt.Sprintf("DASH 音视频源流时长不一致：视频 %.1f 秒，音频 %.1f 秒，音频长于视频 %.1f 秒，超过允许容差 %.1f 秒",
+					video.actualSec, audio.actualSec, audio.actualSec-video.actualSec, tol),
+			}
+		}
+		// Allow legitimately shorter audio only when both source .m4s streams
+		// passed full box/sample/header integrity checks and the audio container
+		// carries positive declared duration(s) matching its actual sample sum.
+		if audio.actualSec > 0 && audio.actualSec < video.actualSec && audio.hasDeclaredDuration {
+			expect.allowShortAudio = true
+		}
+		if video.actualSec-audio.actualSec > durationTolerance(video.actualSec) && !expect.allowShortAudio {
+			tol := durationTolerance(video.actualSec)
+			return MuxTrackSummary{}, &MP4ValidationError{
+				Reason: fmt.Sprintf("DASH 音视频源流时长不一致：视频 %.1f 秒，音频 %.1f 秒，相差 %.1f 秒，超过允许容差 %.1f 秒（音频源流缺少可证实完整性的容器时长声明）",
+					video.actualSec, audio.actualSec, video.actualSec-audio.actualSec, tol),
+			}
+		}
 	}
 	init := video.file.Init
+	var targetMovieTS uint32
+	if init.Moov != nil && init.Moov.Mvhd != nil {
+		targetMovieTS = init.Moov.Mvhd.Timescale
+	}
 	var chunks []diskChunk
 	for i, track := range tracks {
 		trak := track.file.Init.Moov.Traks[0]
+		if i > 0 && track.file.Init.Moov.Mvhd != nil {
+			rescaleTrackElst(trak, track.file.Init.Moov.Mvhd.Timescale, targetMovieTS)
+		}
 		// Defragment shifts the media edit by the first tfdt; preserve that origin
 		// when synthesizing a new edit list without clobbering an existing elst.
 		ensureTrackElst(init.Moov, trak, track.duration, int64(track.origin))
@@ -145,7 +350,7 @@ func MuxDASHFilesContext(ctx context.Context, videoPath, audioPath, outPath stri
 		_ = os.Remove(combinedPath)
 		return MuxTrackSummary{}, err
 	}
-	return writeProgressiveDisk(ctx, combined, combinedPath, outPath)
+	return writeProgressiveDisk(ctx, combined, combinedPath, outPath, expect)
 }
 
 func readDiskTrack(ctx context.Context, path, handler string, id uint32) (*diskTrack, error) {
@@ -154,29 +359,50 @@ func readDiskTrack(ctx context.Context, path, handler string, id uint32) (*diskT
 		return nil, err
 	}
 	fail := func(err error) (*diskTrack, error) { source.Close(); return nil, err }
-	file, err := mp4.DecodeFile(contextIO{File: source, ctx: ctx}, mp4.WithDecodeMode(mp4.DecModeLazyMdat), mp4.WithDecodeFlags(mp4.DecStartOnMoof))
+	label := trackKindLabel(handler)
+	info, err := source.Stat()
 	if err != nil {
 		return fail(err)
 	}
-	if file.Init == nil || file.Init.Moov == nil || len(file.Init.Moov.Traks) != 1 || file.Init.Moov.Mvex == nil || len(file.Init.Moov.Mvex.Trexs) != 1 {
-		return fail(fmt.Errorf("download: DASH 初始化轨道不完整"))
+	if info.Size() <= 0 {
+		return fail(&MP4ValidationError{Reason: fmt.Sprintf("DASH %s源流文件为空", label)})
+	}
+	file, err := mp4.DecodeFile(contextIO{File: source, ctx: ctx}, mp4.WithDecodeMode(mp4.DecModeLazyMdat), mp4.WithDecodeFlags(mp4.DecStartOnMoof))
+	if err != nil {
+		return fail(wrapMP4ValidationErr(ctx, fmt.Sprintf("解析 DASH %s容器失败", label), err))
+	}
+	if file == nil {
+		return fail(&MP4ValidationError{Reason: fmt.Sprintf("解析 DASH %s容器结果为空", label)})
+	}
+	var declaredBytes uint64
+	for _, ch := range file.Children {
+		declaredBytes += ch.Size()
+	}
+	if declaredBytes != uint64(info.Size()) {
+		return fail(&MP4ValidationError{
+			Reason: fmt.Sprintf("DASH %s源流顶层 box 总长 %d 与文件字节数 %d 不一致", label, declaredBytes, info.Size()),
+		})
+	}
+	if file.Init == nil || file.Init.Moov == nil || file.Init.Moov.Mvhd == nil || file.Init.Moov.Mvhd.Timescale == 0 || len(file.Init.Moov.Traks) != 1 || file.Init.Moov.Mvex == nil || len(file.Init.Moov.Mvex.Trexs) != 1 {
+		return fail(&MP4ValidationError{Reason: fmt.Sprintf("DASH %s初始化轨道不完整", label)})
 	}
 	track := file.Init.Moov.Traks[0]
 	if track.Mdia == nil || track.Mdia.Hdlr == nil || track.Mdia.Hdlr.HandlerType != handler || track.Mdia.Mdhd == nil || track.Mdia.Mdhd.Timescale == 0 {
-		return fail(fmt.Errorf("download: DASH 轨道类型或时基错误"))
+		return fail(&MP4ValidationError{Reason: fmt.Sprintf("DASH %s轨道类型或时基错误", label)})
 	}
 	setSingleTrackID(file, id)
 	result := &diskTrack{source: source, file: file, timescale: track.Mdia.Mdhd.Timescale}
 	trex := file.Init.Moov.Mvex.Trexs[0]
 	var previousEnd uint64
+	var sampleDurSum uint64
 	for _, segment := range file.Segments {
 		for _, fragment := range segment.Fragments {
 			if fragment.Moof == nil || fragment.Mdat == nil || len(fragment.Moof.Trafs) != 1 {
-				return fail(fmt.Errorf("download: DASH 媒体片段结构不完整"))
+				return fail(&MP4ValidationError{Reason: fmt.Sprintf("DASH %s媒体片段结构不完整", label)})
 			}
 			traf := fragment.Moof.Traf
 			if traf.Tfhd == nil || traf.Tfdt == nil {
-				return fail(fmt.Errorf("download: DASH 片段缺少轨道或解码时间"))
+				return fail(&MP4ValidationError{Reason: fmt.Sprintf("DASH %s片段缺少轨道或解码时间", label)})
 			}
 			dts := traf.Tfdt.BaseMediaDecodeTime()
 			base := fragment.Moof.StartPos
@@ -192,33 +418,69 @@ func readDiskTrack(ctx context.Context, path, handler string, id uint32) (*diskT
 				}
 				for _, sample := range run.Samples {
 					if sample.Dur == 0 || sample.Size == 0 || offset < int64(payloadStart) || uint64(offset)+uint64(sample.Size) > payloadEnd {
-						return fail(fmt.Errorf("download: DASH 样本长度或范围错误"))
+						return fail(&MP4ValidationError{Reason: fmt.Sprintf("DASH %s样本长度或范围错误", label)})
 					}
 					if len(result.samples) == 0 {
 						result.origin = dts
 					}
 					if dts < previousEnd {
-						return fail(fmt.Errorf("download: DASH 解码时间重叠"))
+						return fail(&MP4ValidationError{Reason: fmt.Sprintf("DASH %s解码时间重叠", label)})
 					}
 					result.samples = append(result.samples, diskSample{sample: sample, offset: offset, dts: dts})
 					offset += int64(sample.Size)
 					dts += uint64(sample.Dur)
+					sampleDurSum += uint64(sample.Dur)
 					previousEnd = dts
 				}
 			}
 		}
 	}
 	if len(result.samples) == 0 {
-		return fail(fmt.Errorf("download: DASH 媒体没有样本"))
+		return fail(&MP4ValidationError{Reason: fmt.Sprintf("DASH %s媒体没有样本", label)})
 	}
 	result.duration = previousEnd - result.origin
+	actualSampleSec := float64(sampleDurSum) / float64(result.timescale)
+	spanSec := float64(result.duration) / float64(result.timescale)
+	if spanSec > actualSampleSec {
+		gap := spanSec - actualSampleSec
+		tol := durationTolerance(spanSec)
+		if gap > tol {
+			return fail(&MP4ValidationError{
+				Reason: fmt.Sprintf("DASH %s源流存在片段缺失：时间跨度 %.1f 秒，实际样本总时长 %.1f 秒，相差 %.1f 秒，超过允许容差 %.1f 秒",
+					label, spanSec, actualSampleSec, gap, tol),
+			})
+		}
+	}
+	declaredDurs := collectSourceDeclaredDurations(file, track)
+	var movieTS uint32
+	if file.Init.Moov.Mvhd != nil {
+		movieTS = file.Init.Moov.Mvhd.Timescale
+	}
+	emptyOffsetSec := emptyEditOffsetSec(track, movieTS)
+	for _, decl := range declaredDurs {
+		tol := durationTolerance(decl.sec)
+		diff := math.Abs(decl.sec - actualSampleSec)
+		if decl.presentation && emptyOffsetSec > 0 {
+			if altDiff := math.Abs(decl.sec - (actualSampleSec + emptyOffsetSec)); altDiff < diff {
+				diff = altDiff
+			}
+		}
+		if diff > tol {
+			return fail(&MP4ValidationError{
+				Reason: fmt.Sprintf("DASH %s源流疑似截断或时长不完整：容器 %s 声明 %.1f 秒，实际样本时长 %.1f 秒，相差 %.1f 秒，超过允许容差 %.1f 秒",
+					label, decl.box, decl.sec, actualSampleSec, diff, tol),
+			})
+		}
+	}
+	result.actualSec = actualSampleSec
+	result.hasDeclaredDuration = len(declaredDurs) > 0
 	return result, nil
 }
 
 // writeProgressiveDisk defragments source into outPath and takes ownership of
 // closing and removing sourcePath as soon as defragmentation finishes so peak
 // disk usage stays bounded before optional edit-list rewriting.
-func writeProgressiveDisk(ctx context.Context, source *os.File, sourcePath, outPath string) (MuxTrackSummary, error) {
+func writeProgressiveDisk(ctx context.Context, source *os.File, sourcePath, outPath string, expect *dashMuxExpectation) (MuxTrackSummary, error) {
 	cleanupSource := func() {
 		if source != nil {
 			_ = source.Close()
@@ -237,7 +499,7 @@ func writeProgressiveDisk(ctx context.Context, source *os.File, sourcePath, outP
 	reader := contextIO{File: source, ctx: ctx}
 	file, err := mp4.DecodeFile(reader, mp4.WithDecodeMode(mp4.DecModeLazyMdat), mp4.WithDecodeFlags(mp4.DecStartOnMoof))
 	if err != nil {
-		return MuxTrackSummary{}, err
+		return MuxTrackSummary{}, wrapMP4ValidationErr(ctx, "解析分片 MP4 失败", err)
 	}
 	out, err := os.CreateTemp(filepath.Dir(outPath), ".trace-progressive-*.part")
 	if err != nil {
@@ -246,7 +508,7 @@ func writeProgressiveDisk(ctx context.Context, source *os.File, sourcePath, outP
 	defer os.Remove(out.Name())
 	if err := mp4.Defragment(file, reader, contextIO{File: out, ctx: ctx}); err != nil {
 		_ = out.Close()
-		return MuxTrackSummary{}, err
+		return MuxTrackSummary{}, wrapMP4ValidationErr(ctx, "MP4 反分片失败", err)
 	}
 	// Release the combined fragmented staging file before addProgressiveEdits
 	// so at most two copies exist on disk instead of three.
@@ -266,8 +528,13 @@ func writeProgressiveDisk(ctx context.Context, source *os.File, sourcePath, outP
 	if err != nil {
 		return summary, err
 	}
-	if !summary.MoovBeforeMdat || trackLengthsDisagree(summary) {
-		return summary, fmt.Errorf("download: MP4 布局或音视频时长校验失败")
+	if err := validateProgressiveOutput(summary, expect); err != nil {
+		return summary, err
+	}
+	if expect != nil {
+		summary.SourceVideoDurSec = expect.videoDurSec
+		summary.SourceAudioDurSec = expect.audioDurSec
+		summary.ShortAudioVerified = expect.allowShortAudio
 	}
 	if err := os.Rename(out.Name(), outPath); err != nil {
 		return summary, err
@@ -286,11 +553,11 @@ func addProgressiveEdits(ctx context.Context, path string) error {
 	file, err := mp4.DecodeFile(reader, mp4.WithDecodeMode(mp4.DecModeLazyMdat))
 	if err != nil {
 		_ = source.Close()
-		return err
+		return wrapMP4ValidationErr(ctx, "解析合并后的 MP4 失败", err)
 	}
 	if file.Moov == nil || file.Mdat == nil {
 		_ = source.Close()
-		return fmt.Errorf("download: 合并后缺少 moov/mdat")
+		return &MP4ValidationError{Reason: "合并后缺少 moov 或 mdat 结构"}
 	}
 	oldSize := file.Moov.Size()
 	needsRewrite := false
@@ -539,13 +806,13 @@ func DefragmentAudioM4SContext(ctx context.Context, srcPath, outPath string) (Mu
 		return MuxTrackSummary{}, err
 	}
 	if info.Size() <= 0 {
-		return MuxTrackSummary{}, fmt.Errorf("download: 音频文件为空")
+		return MuxTrackSummary{}, &MP4ValidationError{Reason: "音频文件为空"}
 	}
 
 	reader := contextIO{File: source, ctx: ctx}
 	parsed, err := mp4.DecodeFile(reader, mp4.WithDecodeMode(mp4.DecModeLazyMdat), mp4.WithDecodeFlags(mp4.DecStartOnMoof))
 	if err != nil || parsed == nil {
-		return MuxTrackSummary{}, fmt.Errorf("download: 解析音频 MP4 失败: %w", err)
+		return MuxTrackSummary{}, wrapMP4ValidationErr(ctx, "解析音频 MP4 失败", err)
 	}
 
 	var declared uint64
@@ -567,7 +834,9 @@ func DefragmentAudioM4SContext(ctx context.Context, srcPath, outPath string) (Mu
 		}
 	}
 	if declared != uint64(info.Size()) {
-		return MuxTrackSummary{}, fmt.Errorf("download: 音频 MP4 box 长度与文件大小不一致")
+		return MuxTrackSummary{}, &MP4ValidationError{
+			Reason: fmt.Sprintf("音频 MP4 顶层 box 总长 %d 与文件字节数 %d 不一致", declared, info.Size()),
+		}
 	}
 	moov := parsed.Moov
 	if moov == nil && parsed.Init != nil {
@@ -577,13 +846,13 @@ func DefragmentAudioM4SContext(ctx context.Context, srcPath, outPath string) (Mu
 		return MuxTrackSummary{}, err
 	}
 	if !moovHasAudioTrack(moov) {
-		return MuxTrackSummary{}, fmt.Errorf("download: 音频 MP4 缺少有效的 soun 轨道")
+		return MuxTrackSummary{}, &MP4ValidationError{Reason: "音频 MP4 缺少有效的 soun 轨道"}
 	}
 
 	isFragmented := parsed.IsFragmented() || hasMoof || len(parsed.Segments) > 0
 	if !isFragmented {
 		if moovIdx < 0 || mdatIdx <= moovIdx {
-			return MuxTrackSummary{}, fmt.Errorf("download: 非分片音频 MP4 缺少前置 moov/mdat 结构")
+			return MuxTrackSummary{}, &MP4ValidationError{Reason: "非分片音频 MP4 缺少前置 moov/mdat 结构"}
 		}
 		if filepath.Clean(srcPath) == filepath.Clean(outPath) {
 			if err := closeSource(); err != nil {
@@ -593,8 +862,8 @@ func DefragmentAudioM4SContext(ctx context.Context, srcPath, outPath string) (Mu
 			if err != nil {
 				return summary, err
 			}
-			if !summary.MoovBeforeMdat || !hasAudioHandler(summary.Handlers) || summary.DurationSec <= 0 {
-				return summary, fmt.Errorf("download: 音频 MP4 校验失败")
+			if err := validateAudioProgressiveSummary(summary, false); err != nil {
+				return summary, err
 			}
 			return summary, nil
 		}
@@ -628,8 +897,8 @@ func DefragmentAudioM4SContext(ctx context.Context, srcPath, outPath string) (Mu
 		if err != nil {
 			return summary, err
 		}
-		if !summary.MoovBeforeMdat || !hasAudioHandler(summary.Handlers) || summary.DurationSec <= 0 {
-			return summary, fmt.Errorf("download: 音频 MP4 校验失败")
+		if err := validateAudioProgressiveSummary(summary, false); err != nil {
+			return summary, err
 		}
 		if err := os.Rename(tmpPath, outPath); err != nil {
 			return summary, err
@@ -638,7 +907,7 @@ func DefragmentAudioM4SContext(ctx context.Context, srcPath, outPath string) (Mu
 	}
 
 	if parsed.Init == nil || parsed.Init.Moov == nil || len(parsed.Segments) == 0 {
-		return MuxTrackSummary{}, fmt.Errorf("download: 音频分片缺少初始化段或媒体片段")
+		return MuxTrackSummary{}, &MP4ValidationError{Reason: "音频分片缺少初始化段或媒体片段"}
 	}
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o700); err != nil {
 		return MuxTrackSummary{}, err
@@ -652,7 +921,7 @@ func DefragmentAudioM4SContext(ctx context.Context, srcPath, outPath string) (Mu
 
 	if err := mp4.Defragment(parsed, reader, contextIO{File: out, ctx: ctx}); err != nil {
 		_ = out.Close()
-		return MuxTrackSummary{}, fmt.Errorf("download: 音频反分片失败: %w", err)
+		return MuxTrackSummary{}, wrapMP4ValidationErr(ctx, "音频反分片失败", err)
 	}
 	if err := out.Sync(); err != nil {
 		_ = out.Close()
@@ -673,11 +942,28 @@ func DefragmentAudioM4SContext(ctx context.Context, srcPath, outPath string) (Mu
 	if err != nil {
 		return summary, err
 	}
-	if !summary.MoovBeforeMdat || !hasAudioHandler(summary.Handlers) || summary.DurationSec <= 0 {
-		return summary, fmt.Errorf("download: 音频反分片后布局、音轨或时长校验失败")
+	if err := validateAudioProgressiveSummary(summary, true); err != nil {
+		return summary, err
 	}
 	if err := os.Rename(tmpPath, outPath); err != nil {
 		return summary, err
 	}
 	return summary, nil
+}
+
+func validateAudioProgressiveSummary(summary MuxTrackSummary, defragmented bool) error {
+	prefix := "音频 MP4"
+	if defragmented {
+		prefix = "音频反分片后 MP4"
+	}
+	switch {
+	case !summary.MoovBeforeMdat:
+		return &MP4ValidationError{Reason: prefix + "布局错误：moov 未位于 mdat 之前或仍包含分片结构"}
+	case !hasAudioHandler(summary.Handlers):
+		return &MP4ValidationError{Reason: prefix + "缺少有效音频轨"}
+	case summary.DurationSec <= 0:
+		return &MP4ValidationError{Reason: prefix + "时长为 0"}
+	default:
+		return nil
+	}
 }

@@ -59,7 +59,19 @@ func (e *SingleMP4ValidationError) Error() string {
 	return fmt.Sprintf("download: 单文件 MP4 校验失败：%s", e.Reason)
 }
 
-func (e *SingleMP4ValidationError) Unwrap() error { return e.Err }
+func (e *SingleMP4ValidationError) Unwrap() []error {
+	if e == nil {
+		return nil
+	}
+	se := &site.Error{
+		Kind:    site.ErrKindSchemaChanged,
+		Message: e.Reason,
+	}
+	if e.Err != nil {
+		return []error{e.Err, se}
+	}
+	return []error{se}
+}
 
 // IsSingleMP4ValidationError reports whether err is a single-file MP4 validation error.
 func IsSingleMP4ValidationError(err error) bool {
@@ -132,6 +144,13 @@ func ensureSingleMP4OrQuickTimeContext(ctx context.Context, path string, expecte
 	reader := contextIO{File: source, ctx: ctx}
 	parsed, err := mp4.DecodeFile(reader, mp4.WithDecodeMode(mp4.DecModeLazyMdat), mp4.WithDecodeFlags(mp4.DecStartOnMoof))
 	if err != nil || parsed == nil {
+		if ctx != nil && ctx.Err() != nil {
+			return MuxTrackSummary{}, false, ctx.Err()
+		}
+		var pathErr *os.PathError
+		if err != nil && errors.As(err, &pathErr) {
+			return MuxTrackSummary{}, false, err
+		}
 		return MuxTrackSummary{}, false, &SingleMP4ValidationError{Reason: "解析 MP4 容器失败", Err: err}
 	}
 

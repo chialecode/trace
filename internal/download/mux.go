@@ -16,20 +16,25 @@ import (
 
 // MuxTrackSummary describes the tracks and structural invariants inside a muxed MP4 file.
 type MuxTrackSummary struct {
-	TrackCount      int      `json:"trackCount"`
-	Handlers        []string `json:"handlers"`
-	Codecs          []string `json:"codecs"`
-	Width           int      `json:"width,omitempty"`
-	Height          int      `json:"height,omitempty"`
-	FPS             int      `json:"fps,omitempty"`
-	Bitrate         int64    `json:"bitrate,omitempty"`
-	FileBytes       int64    `json:"fileBytes"`
-	SHA256          string   `json:"sha256,omitempty"`
-	MoovBeforeMdat  bool     `json:"moovBeforeMdat"`
-	HasElst         bool     `json:"hasElst"`
-	Interleaved     bool     `json:"interleaved"`
-	DurationSec     float64  `json:"durationSec"`
-	MaxTrackDiffSec float64  `json:"maxTrackDiffSec"`
+	TrackCount         int      `json:"trackCount"`
+	Handlers           []string `json:"handlers"`
+	Codecs             []string `json:"codecs"`
+	Width              int      `json:"width,omitempty"`
+	Height             int      `json:"height,omitempty"`
+	FPS                int      `json:"fps,omitempty"`
+	Bitrate            int64    `json:"bitrate,omitempty"`
+	FileBytes          int64    `json:"fileBytes"`
+	SHA256             string   `json:"sha256,omitempty"`
+	MoovBeforeMdat     bool     `json:"moovBeforeMdat"`
+	HasElst            bool     `json:"hasElst"`
+	Interleaved        bool     `json:"interleaved"`
+	DurationSec        float64  `json:"durationSec"`
+	VideoDurSec        float64  `json:"videoDurSec,omitempty"`
+	AudioDurSec        float64  `json:"audioDurSec,omitempty"`
+	MaxTrackDiffSec    float64  `json:"maxTrackDiffSec"`
+	SourceVideoDurSec  float64  `json:"-"`
+	SourceAudioDurSec  float64  `json:"-"`
+	ShortAudioVerified bool     `json:"-"`
 }
 
 // MuxDASHFiles remuxes a Bilibili DASH video .m4s file and an optional audio .m4s file
@@ -54,7 +59,7 @@ func DefragmentFMP4Bytes(raw []byte, outPath string) (MuxTrackSummary, error) {
 		_ = os.Remove(tmpPath)
 		return MuxTrackSummary{}, err
 	}
-	return writeProgressiveDisk(context.Background(), tmp, tmpPath, outPath)
+	return writeProgressiveDisk(context.Background(), tmp, tmpPath, outPath, nil)
 }
 
 // ensureTrackElst adds a single-entry edit list when trak does not already carry one.
@@ -117,6 +122,44 @@ func ensureTrackElst(moov *mp4.MoovBox, trak *mp4.TrakBox, mediaDur uint64, medi
 	}
 	trak.Children = newChildren
 	return true
+}
+
+// rescaleTrackElst rescales any positive SegmentDuration entries on trak's
+// existing edit lists when moving trak from oldMovieTS to newMovieTS so
+// presentation durations stay accurate when video and audio .m4s init segments
+// use different mvhd timescales. Zero SegmentDuration ("play to end") is kept.
+func rescaleTrackElst(trak *mp4.TrakBox, oldMovieTS, newMovieTS uint32) {
+	if trak == nil || trak.Edts == nil || oldMovieTS == 0 || newMovieTS == 0 || oldMovieTS == newMovieTS {
+		return
+	}
+	half := uint64(oldMovieTS) / 2
+	for _, elst := range trak.Edts.Elst {
+		if elst == nil {
+			continue
+		}
+		for i := range elst.Entries {
+			seg := elst.Entries[i].SegmentDuration
+			if seg == 0 {
+				continue
+			}
+			hi, lo := bits.Mul64(seg, uint64(newMovieTS))
+			lo, carry := bits.Add64(lo, half, 0)
+			hi, carryOut := bits.Add64(hi, 0, carry)
+			var scaled uint64
+			if carryOut == 0 && hi < uint64(oldMovieTS) {
+				scaled, _ = bits.Div64(hi, lo, uint64(oldMovieTS))
+			} else {
+				scaled = math.MaxUint64
+			}
+			if scaled == 0 {
+				scaled = 1
+			}
+			elst.Entries[i].SegmentDuration = scaled
+			if scaled > math.MaxUint32 {
+				elst.Version = 1
+			}
+		}
+	}
 }
 
 func setSingleTrackID(f *mp4.File, trackID uint32) {
@@ -188,24 +231,26 @@ func inspectMP4File(ctx context.Context, path string, computeSHA256 bool) (MuxTr
 	}
 	parsed, err := mp4.DecodeFile(contextIO{File: f, ctx: ctx}, mp4.WithDecodeMode(mp4.DecModeLazyMdat), mp4.WithDecodeFlags(mp4.DecStartOnMoof))
 	if err != nil {
-		return MuxTrackSummary{}, err
+		return MuxTrackSummary{}, wrapMP4ValidationErr(ctx, "解析 MP4 容器失败", err)
 	}
 	if parsed == nil {
-		return MuxTrackSummary{}, fmt.Errorf("download: mp4 file %s decoded to nil", path)
+		return MuxTrackSummary{}, &MP4ValidationError{Reason: "解析 MP4 容器结果为空"}
 	}
 	var declared uint64
 	for _, box := range parsed.Children {
 		declared += box.Size()
 	}
 	if declared != uint64(info.Size()) {
-		return MuxTrackSummary{}, fmt.Errorf("download: MP4 box lengths do not match file length")
+		return MuxTrackSummary{}, &MP4ValidationError{
+			Reason: fmt.Sprintf("MP4 顶层 box 总长 %d 与文件字节数 %d 不一致", declared, info.Size()),
+		}
 	}
 	moov := parsed.Moov
 	if moov == nil && parsed.Init != nil {
 		moov = parsed.Init.Moov
 	}
 	if moov == nil {
-		return MuxTrackSummary{}, fmt.Errorf("download: mp4 file %s has no moov box", path)
+		return MuxTrackSummary{}, &MP4ValidationError{Reason: "MP4 缺少 moov 结构"}
 	}
 
 	moovIdx := -1
@@ -246,12 +291,20 @@ func inspectMP4File(ctx context.Context, path string, computeSHA256 bool) (MuxTr
 		if trak.Edts == nil || len(trak.Edts.Elst) == 0 {
 			summary.HasElst = false
 		}
+		handler := ""
 		if trak.Mdia != nil && trak.Mdia.Hdlr != nil {
-			summary.Handlers = append(summary.Handlers, trak.Mdia.Hdlr.HandlerType)
+			handler = trak.Mdia.Hdlr.HandlerType
+			summary.Handlers = append(summary.Handlers, handler)
 		}
 		if trak.Mdia != nil && trak.Mdia.Mdhd != nil && trak.Mdia.Mdhd.Timescale > 0 {
 			d := float64(trak.Mdia.Mdhd.Duration) / float64(trak.Mdia.Mdhd.Timescale)
 			trackDurs = append(trackDurs, d)
+			if handler == "vide" && d > summary.VideoDurSec {
+				summary.VideoDurSec = d
+			}
+			if handler == "soun" && d > summary.AudioDurSec {
+				summary.AudioDurSec = d
+			}
 			if summary.DurationSec == 0 || d > summary.DurationSec {
 				summary.DurationSec = d
 			}

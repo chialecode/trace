@@ -2573,11 +2573,7 @@ func (m *Manager) stageSingleBilibiliPart(
 			}
 		}
 		muxTmp := storage.TempSiblingPath(mp4Staged)
-		if _, err := MuxDASHFilesContext(ctx, vPath, aPath, muxTmp); err != nil {
-			_ = os.Remove(muxTmp)
-			return library.VideoPartRecord{}, nil, err
-		}
-		summary, err = InspectMP4FileContext(ctx, muxTmp)
+		summary, err = MuxDASHFilesContext(ctx, vPath, aPath, muxTmp)
 		if err == nil {
 			err = validateVideoOutput(summary, page.Duration, aPath != "")
 		}
