@@ -210,7 +210,7 @@ func (a *App) renderAttentionFailedTasksGroup(c *ui.Context, retryable []downloa
 			batchRetryCount++
 		}
 		if download.IsDegradedTask(t) {
-			if _, hasLocal := a.lookupTaskLocalItemMeta(t); hasLocal {
+			if localMeta, hasLocal := a.lookupTaskLocalItemMeta(t); hasLocal && service.CanKeepLocalItemMeta(localMeta, t.Kind) {
 				degradedLocalCount++
 			}
 		}

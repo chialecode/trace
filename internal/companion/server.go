@@ -2219,7 +2219,7 @@ func (s *Server) mapDownloadTask(t download.Task) companionapi.DownloadTaskDTO {
 		UpdatedAt:       t.UpdatedAt,
 	}
 	if meta, ok := s.lookupTaskLocalMetaOnly(t); ok {
-		dto.HasLocalItem = true
+		dto.HasLocalItem = service.CanKeepLocalItemMeta(meta, t.Kind)
 		dto.CoverRelPath = findCoverRelPath(meta)
 		dto.MissingCount = len(meta.Missing)
 		if dto.ItemKey == "" {

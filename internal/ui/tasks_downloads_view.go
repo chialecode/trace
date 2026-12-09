@@ -644,10 +644,11 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 	statusLabel := taskStatusText(task.Status)
 	isPaused := task.Status == "paused" || strings.HasPrefix(task.Status, "paused_")
 	localMeta, hasLocal := a.lookupTaskLocalItemMeta(task)
+	canKeepLocal := hasLocal && service.CanKeepLocalItemMeta(localMeta, task.Kind)
 	isDegraded := download.IsDegradedTask(task)
 	isConflict := download.IsConflictTask(task)
 	isPartial := task.Status == "partial"
-	isDegradedLocal := isDegraded && hasLocal
+	isDegradedLocal := isDegraded && canKeepLocal
 	isOtherFailed := task.Status == "failed" && !isDegradedLocal && !isConflict
 
 	barCol := ColorInfoBlue
@@ -662,7 +663,7 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 	isExpanded := a.ExpandedTaskID == task.TaskID
 	parseInput, browserURL := taskParseInputAndURL(task, localMeta, hasLocal)
 	canForceRecache := hasLocal && localMeta.ItemKey != "" && localMeta.Kind != "live" && !localMeta.IsArchivedSnapshot()
-	canExcludeAuto := !hasLocal && canonicalTaskItemKeyUI(task) != ""
+	canExcludeAuto := !canKeepLocal && canonicalTaskItemKeyUI(task) != ""
 
 	coverLookupKey := task.ItemKey
 	if hasLocal && localMeta.ItemKey != "" {
@@ -825,7 +826,7 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 							})
 					}
 
-					if a.TaskAcceptConfirmID == task.TaskID && isPartial && hasLocal {
+					if a.TaskAcceptConfirmID == task.TaskID && isPartial && canKeepLocal {
 						ui.Row(c).
 							Label("确认保留已下载栏："+task.TaskID).
 							FillWidth().
@@ -852,7 +853,7 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 							})
 					}
 
-					if a.TaskExcludeConfirmID == task.TaskID && isOtherFailed && !hasLocal {
+					if a.TaskExcludeConfirmID == task.TaskID && isOtherFailed && !canKeepLocal {
 						ui.Row(c).
 							Label("确认排除自动缓存栏："+task.TaskID).
 							FillWidth().
@@ -894,7 +895,7 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 								_, err := a.backend.RetryTask(task.TaskID)
 								a.finishTaskAction(err)
 							}
-							if hasLocal {
+							if canKeepLocal {
 								if OutlinePillButton(c, "保留已下载", "保留已下载："+task.TaskID).Clicked() {
 									a.openTaskAcceptConfirm(task.TaskID)
 								}
@@ -917,7 +918,7 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 								_, err := a.backend.RetryTask(task.TaskID)
 								a.finishTaskAction(err)
 							}
-							if hasLocal {
+							if canKeepLocal {
 								if OutlinePillButton(c, "保留本地缓存", "保留本地缓存："+task.TaskID).Clicked() {
 									a.keepLocalAndDismissTaskAction(task.TaskID)
 								}
@@ -989,7 +990,7 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 										if m.Item("在资源管理器中显示").Chosen() {
 											a.showError(a.backend.OpenItemFolder(localMeta.ItemKey))
 										}
-										if m.Item("仅移除任务记录").Chosen() {
+										if canKeepLocal && m.Item("仅移除任务记录").Chosen() {
 											a.openTaskRemoveConfirm(task.TaskID)
 										}
 										m.Separator()
@@ -1012,7 +1013,7 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 										if canForceRecache && m.Item("强制重新下载").Chosen() {
 											a.openForceRecacheConfirm(localMeta.ItemKey, firstNonEmptyStrUI(task.Title, localMeta.Title, task.TargetID))
 										}
-										if m.Item("仅移除任务记录").Chosen() {
+										if canKeepLocal && m.Item("仅移除任务记录").Chosen() {
 											a.openTaskRemoveConfirm(task.TaskID)
 										}
 										if hasLocal {
@@ -1034,11 +1035,11 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 										if hasLocal && m.Item("在资源管理器中显示").Chosen() {
 											a.showError(a.backend.OpenItemFolder(localMeta.ItemKey))
 										}
-										if !hasLocal && canExcludeAuto && m.Item("不再自动缓存并移除").Chosen() {
+										if !canKeepLocal && canExcludeAuto && m.Item("不再自动缓存并移除").Chosen() {
 											a.openTaskExcludeConfirm(task.TaskID)
 										}
 										if hasLocal {
-											if m.Item("仅移除任务记录").Chosen() {
+											if canKeepLocal && m.Item("仅移除任务记录").Chosen() {
 												a.openTaskRemoveConfirm(task.TaskID)
 											}
 											m.Separator()

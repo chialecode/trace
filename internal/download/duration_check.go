@@ -1,9 +1,96 @@
 package download
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"math"
+	"os"
+
+	"github.com/chialecode/trace/internal/site"
 )
+
+// muxSourceTrackToleranceSec is the tight allowed drift between a muxed MP4
+// track's duration and its corresponding DASH source .m4s stream's summed
+// sample duration. Because DASH muxing groups samples into ~1 s chunks, a 0.5 s
+// bound accommodates frame/timescale rounding while catching any dropped chunk.
+const muxSourceTrackToleranceSec = 0.5
+
+// MP4ValidationError indicates a structural, layout, track, or duration
+// validation failure on a DASH source stream or muxed/defragmented MP4.
+// It unwraps to a *site.Error with Kind == site.ErrKindSchemaChanged so both
+// classifyDownloadError and site.KindOf classify it as schema_changed rather
+// than network.
+type MP4ValidationError struct {
+	Reason string
+	Err    error
+}
+
+func (e *MP4ValidationError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Err != nil {
+		return fmt.Sprintf("download: %s: %v", e.Reason, e.Err)
+	}
+	return fmt.Sprintf("download: %s", e.Reason)
+}
+
+func (e *MP4ValidationError) Unwrap() []error {
+	if e == nil {
+		return nil
+	}
+	se := &site.Error{
+		Kind:    site.ErrKindSchemaChanged,
+		Message: e.Reason,
+	}
+	if e.Err != nil {
+		return []error{e.Err, se}
+	}
+	return []error{se}
+}
+
+// IsMP4ValidationError reports whether err is an MP4ValidationError.
+func IsMP4ValidationError(err error) bool {
+	var target *MP4ValidationError
+	return errors.As(err, &target)
+}
+
+// wrapMP4ValidationErr wraps container decode/defrag failures as
+// MP4ValidationError while preserving context cancellation, filesystem
+// *os.PathError (classified as storage), EncryptedMediaError, and existing
+// MP4ValidationError values.
+func wrapMP4ValidationErr(ctx context.Context, reason string, err error) error {
+	if err == nil {
+		return &MP4ValidationError{Reason: reason}
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		return err
+	}
+	var encErr *EncryptedMediaError
+	if errors.As(err, &encErr) {
+		return err
+	}
+	var mp4Err *MP4ValidationError
+	if errors.As(err, &mp4Err) {
+		return err
+	}
+	return &MP4ValidationError{Reason: reason, Err: err}
+}
+
+type dashMuxExpectation struct {
+	videoDurSec     float64
+	audioDurSec     float64
+	hasAudio        bool
+	allowShortAudio bool
+}
 
 // durationTolerance is how far a saved file's duration may be from the one
 // the site states: 2 seconds, or 3% of a longer video. The site's figure is
@@ -22,10 +109,11 @@ func durationMismatch(gotSec, expectedSec float64) string {
 		return ""
 	}
 	tol := durationTolerance(expectedSec)
-	if math.Abs(gotSec-expectedSec) <= tol {
+	diff := math.Abs(gotSec - expectedSec)
+	if diff <= tol {
 		return ""
 	}
-	return fmt.Sprintf("MP4 时长 %.1f 秒与站点给的 %.1f 秒相差超过 %.1f 秒", gotSec, expectedSec, tol)
+	return fmt.Sprintf("MP4 时长 %.1f 秒与站点给的 %.1f 秒相差 %.1f 秒，相差超过允许容差 %.1f 秒", gotSec, expectedSec, diff, tol)
 }
 
 // singleMP4UpperDurationTolerance allows positive duration drift on complete
@@ -48,11 +136,11 @@ func singleMP4DurationMismatch(gotSec, expectedSec float64) string {
 	}
 	lowerTol := durationTolerance(expectedSec)
 	if gotSec < expectedSec-lowerTol {
-		return fmt.Sprintf("MP4 时长 %.1f 秒与站点给的 %.1f 秒相差超过 %.1f 秒", gotSec, expectedSec, lowerTol)
+		return fmt.Sprintf("MP4 时长 %.1f 秒与站点给的 %.1f 秒相差 %.1f 秒，相差超过允许容差 %.1f 秒", gotSec, expectedSec, expectedSec-gotSec, lowerTol)
 	}
 	upperTol := singleMP4UpperDurationTolerance(expectedSec)
 	if gotSec > expectedSec+upperTol {
-		return fmt.Sprintf("MP4 时长 %.1f 秒与站点给的 %.1f 秒相差超过 %.1f 秒", gotSec, expectedSec, upperTol)
+		return fmt.Sprintf("MP4 时长 %.1f 秒与站点给的 %.1f 秒相差 %.1f 秒，相差超过允许容差 %.1f 秒", gotSec, expectedSec, gotSec-expectedSec, upperTol)
 	}
 	return ""
 }
@@ -64,4 +152,80 @@ func singleMP4DurationMismatch(gotSec, expectedSec float64) string {
 // stream, 0.9 %, failed on every retry). Short videos keep the 2 s limit.
 func trackLengthsDisagree(summary MuxTrackSummary) bool {
 	return summary.MaxTrackDiffSec > durationTolerance(summary.DurationSec)
+}
+
+func hasTrackHandler(handlers []string, want string) bool {
+	for _, h := range handlers {
+		if h == want {
+			return true
+		}
+	}
+	return false
+}
+
+func formatTrackLengthsDisagreeReason(summary MuxTrackSummary, missingAudioDecl bool) string {
+	tol := durationTolerance(summary.DurationSec)
+	diff := summary.MaxTrackDiffSec
+	if summary.VideoDurSec > 0 && summary.AudioDurSec > 0 {
+		if diff <= 0 {
+			diff = math.Abs(summary.VideoDurSec - summary.AudioDurSec)
+		}
+		base := fmt.Sprintf("MP4 音视频轨时长不一致：视频 %.1f 秒，音频 %.1f 秒，相差 %.1f 秒，超过允许容差 %.1f 秒",
+			summary.VideoDurSec, summary.AudioDurSec, diff, tol)
+		if missingAudioDecl {
+			return base + "（音频源流缺少可证实完整性的容器时长声明）"
+		}
+		return base
+	}
+	return fmt.Sprintf("MP4 轨道时长不一致：相差 %.1f 秒（总时长 %.1f 秒），超过允许容差 %.1f 秒",
+		diff, summary.DurationSec, tol)
+}
+
+func validateProgressiveOutput(summary MuxTrackSummary, expect *dashMuxExpectation) error {
+	if !summary.MoovBeforeMdat {
+		return &MP4ValidationError{Reason: "MP4 布局错误：moov 未位于 mdat 之前或仍包含分片结构"}
+	}
+	if expect != nil {
+		if !hasTrackHandler(summary.Handlers, "vide") || summary.VideoDurSec <= 0 {
+			return &MP4ValidationError{Reason: "合并后的 MP4 缺少有效视频轨"}
+		}
+		if expect.hasAudio && (!hasTrackHandler(summary.Handlers, "soun") || summary.AudioDurSec <= 0) {
+			return &MP4ValidationError{Reason: "合并后的 MP4 缺少有效音频轨"}
+		}
+	}
+	if summary.DurationSec <= 0 {
+		return &MP4ValidationError{Reason: "MP4 总时长为 0"}
+	}
+	if expect != nil {
+		if expect.videoDurSec > 0 {
+			if vDiff := math.Abs(summary.VideoDurSec - expect.videoDurSec); vDiff > muxSourceTrackToleranceSec {
+				return &MP4ValidationError{
+					Reason: fmt.Sprintf("合并后的 MP4 视频轨时长与源流不一致：输出 %.1f 秒，源流 %.1f 秒，相差 %.1f 秒，超过允许容差 %.1f 秒",
+						summary.VideoDurSec, expect.videoDurSec, vDiff, muxSourceTrackToleranceSec),
+				}
+			}
+		}
+		if expect.hasAudio && expect.audioDurSec > 0 {
+			if aDiff := math.Abs(summary.AudioDurSec - expect.audioDurSec); aDiff > muxSourceTrackToleranceSec {
+				return &MP4ValidationError{
+					Reason: fmt.Sprintf("合并后的 MP4 音频轨时长与源流不一致：输出 %.1f 秒，源流 %.1f 秒，相差 %.1f 秒，超过允许容差 %.1f 秒",
+						summary.AudioDurSec, expect.audioDurSec, aDiff, muxSourceTrackToleranceSec),
+				}
+			}
+		}
+	}
+	if trackLengthsDisagree(summary) {
+		allowShort := expect != nil &&
+			expect.allowShortAudio &&
+			summary.VideoDurSec > 0 &&
+			summary.AudioDurSec > 0 &&
+			summary.AudioDurSec <= summary.VideoDurSec+durationTolerance(summary.VideoDurSec)
+		if !allowShort {
+			missingDecl := expect != nil && expect.hasAudio &&
+				summary.VideoDurSec > 0 && summary.AudioDurSec > 0 &&
+				summary.AudioDurSec < summary.VideoDurSec && !expect.allowShortAudio
+			return &MP4ValidationError{Reason: formatTrackLengthsDisagreeReason(summary, missingDecl)}
+		}
+	}
+	return nil
 }

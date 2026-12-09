@@ -1,0 +1,718 @@
+package download
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"math"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Eyevinn/mp4ff/aac"
+	"github.com/Eyevinn/mp4ff/mp4"
+	"github.com/chialecode/trace/internal/library"
+	"github.com/chialecode/trace/internal/site"
+)
+
+type synthDeclaredDurOpts struct {
+	mvhdSec        float64
+	tkhdSec        float64
+	mehdSec        float64
+	sidxSec        float64
+	addZeroLenElst bool
+	movieTimescale uint32
+	dropMiddleGap  bool
+}
+
+func buildSynthVideoM4SWithHeaders(t *testing.T, frameCount, fps int, opts synthDeclaredDurOpts) []byte {
+	t.Helper()
+	sps, _ := hex.DecodeString(synthAVCSPSHex)
+	pps, _ := hex.DecodeString(synthAVCPPSHex)
+	idr, _ := hex.DecodeString(synthAVCIDRHex)
+
+	sampleData := make([]byte, 4+len(sps)+4+len(pps)+4+len(idr))
+	off := 0
+	for _, nalu := range [][]byte{sps, pps, idr} {
+		binary.BigEndian.PutUint32(sampleData[off:off+4], uint32(len(nalu)))
+		copy(sampleData[off+4:off+4+len(nalu)], nalu)
+		off += 4 + len(nalu)
+	}
+
+	trackTS := uint32(fps * 1000)
+	movieTS := opts.movieTimescale
+	if movieTS == 0 {
+		movieTS = trackTS
+	}
+	sampleDur := uint32(1000)
+
+	init := mp4.CreateEmptyInit()
+	init.Moov.Mvhd.Timescale = movieTS
+	if opts.mvhdSec > 0 {
+		init.Moov.Mvhd.Duration = uint64(math.Round(opts.mvhdSec * float64(movieTS)))
+	}
+	vTrak := init.AddEmptyTrack(trackTS, "video", "und")
+	if err := vTrak.SetAVCDescriptor("avc1", [][]byte{sps}, [][]byte{pps}, true); err != nil {
+		t.Fatalf("SetAVCDescriptor: %v", err)
+	}
+	if vTrak.Tkhd != nil {
+		vTrak.Tkhd.Width = mp4.Fixed32(640 << 16)
+		vTrak.Tkhd.Height = mp4.Fixed32(360 << 16)
+		if opts.tkhdSec > 0 {
+			vTrak.Tkhd.Duration = uint64(math.Round(opts.tkhdSec * float64(movieTS)))
+		}
+	}
+	if opts.mehdSec > 0 {
+		init.Moov.Mvex.AddChild(&mp4.MehdBox{
+			Version:          0,
+			FragmentDuration: int64(math.Round(opts.mehdSec * float64(movieTS))),
+		})
+	}
+	if opts.addZeroLenElst {
+		elst := &mp4.ElstBox{
+			Entries: []mp4.ElstEntry{{SegmentDuration: 0, MediaTime: 0, MediaRateInteger: 1, MediaRateFraction: 0}},
+		}
+		edts := &mp4.EdtsBox{Elst: []*mp4.ElstBox{elst}}
+		edts.AddChild(elst)
+		vTrak.AddChild(edts)
+	}
+
+	var buf bytes.Buffer
+	if err := init.Encode(&buf); err != nil {
+		t.Fatalf("encode video init: %v", err)
+	}
+	if opts.sidxSec > 0 {
+		sidx := &mp4.SidxBox{
+			ReferenceID: 1,
+			Timescale:   trackTS,
+			SidxRefs: []mp4.SidxRef{
+				{ReferenceType: 0, SubSegmentDuration: uint32(math.Round(opts.sidxSec * float64(trackTS)))},
+			},
+		}
+		if err := sidx.Encode(&buf); err != nil {
+			t.Fatalf("encode video sidx: %v", err)
+		}
+	}
+
+	syncFlags := mp4.SampleFlags{SampleDependsOn: 2}.Encode()
+	if opts.dropMiddleGap && frameCount >= 4 {
+		half := frameCount / 2
+		frag1, err := mp4.CreateFragment(1, 1)
+		if err != nil {
+			t.Fatalf("CreateFragment 1: %v", err)
+		}
+		for i := 0; i < half; i++ {
+			frag1.AddFullSample(mp4.FullSample{
+				Sample:     mp4.Sample{Flags: syncFlags, Dur: sampleDur, Size: uint32(len(sampleData))},
+				DecodeTime: uint64(i) * uint64(sampleDur),
+				Data:       sampleData,
+			})
+		}
+		if err := frag1.Encode(&buf); err != nil {
+			t.Fatalf("encode frag1: %v", err)
+		}
+		// Jump forward by 6 seconds to simulate dropped middle fragments.
+		gapBase := uint64(half)*uint64(sampleDur) + 6*uint64(trackTS)
+		frag2, err := mp4.CreateFragment(2, 1)
+		if err != nil {
+			t.Fatalf("CreateFragment 2: %v", err)
+		}
+		for i := 0; i < frameCount-half; i++ {
+			frag2.AddFullSample(mp4.FullSample{
+				Sample:     mp4.Sample{Flags: syncFlags, Dur: sampleDur, Size: uint32(len(sampleData))},
+				DecodeTime: gapBase + uint64(i)*uint64(sampleDur),
+				Data:       sampleData,
+			})
+		}
+		if err := frag2.Encode(&buf); err != nil {
+			t.Fatalf("encode frag2: %v", err)
+		}
+		return buf.Bytes()
+	}
+
+	frag, err := mp4.CreateFragment(1, 1)
+	if err != nil {
+		t.Fatalf("CreateFragment: %v", err)
+	}
+	for i := 0; i < frameCount; i++ {
+		frag.AddFullSample(mp4.FullSample{
+			Sample:     mp4.Sample{Flags: syncFlags, Dur: sampleDur, Size: uint32(len(sampleData))},
+			DecodeTime: uint64(i) * uint64(sampleDur),
+			Data:       sampleData,
+		})
+	}
+	if err := frag.Encode(&buf); err != nil {
+		t.Fatalf("encode video frag: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func buildSynthAudioM4SWithHeaders(t *testing.T, frameCount int, opts synthDeclaredDurOpts) []byte {
+	t.Helper()
+	trackTS := uint32(48000)
+	movieTS := opts.movieTimescale
+	if movieTS == 0 {
+		movieTS = trackTS
+	}
+	sampleDur := uint32(1024)
+	aacSilentFrame := []byte{0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c}
+
+	init := mp4.CreateEmptyInit()
+	init.Moov.Mvhd.Timescale = movieTS
+	if opts.mvhdSec > 0 {
+		init.Moov.Mvhd.Duration = uint64(math.Round(opts.mvhdSec * float64(movieTS)))
+	}
+	aTrak := init.AddEmptyTrack(trackTS, "audio", "und")
+	if err := aTrak.SetAACDescriptor(aac.AAClc, int(trackTS)); err != nil {
+		t.Fatalf("SetAACDescriptor: %v", err)
+	}
+	if aTrak.Tkhd != nil && opts.tkhdSec > 0 {
+		aTrak.Tkhd.Duration = uint64(math.Round(opts.tkhdSec * float64(movieTS)))
+	}
+	if opts.mehdSec > 0 {
+		init.Moov.Mvex.AddChild(&mp4.MehdBox{
+			Version:          0,
+			FragmentDuration: int64(math.Round(opts.mehdSec * float64(movieTS))),
+		})
+	}
+	if opts.addZeroLenElst {
+		elst := &mp4.ElstBox{
+			Entries: []mp4.ElstEntry{{SegmentDuration: 0, MediaTime: 0, MediaRateInteger: 1, MediaRateFraction: 0}},
+		}
+		edts := &mp4.EdtsBox{Elst: []*mp4.ElstBox{elst}}
+		edts.AddChild(elst)
+		aTrak.AddChild(edts)
+	}
+
+	var buf bytes.Buffer
+	if err := init.Encode(&buf); err != nil {
+		t.Fatalf("encode audio init: %v", err)
+	}
+	if opts.sidxSec > 0 {
+		sidx := &mp4.SidxBox{
+			ReferenceID: 1,
+			Timescale:   trackTS,
+			SidxRefs: []mp4.SidxRef{
+				{ReferenceType: 0, SubSegmentDuration: uint32(math.Round(opts.sidxSec * float64(trackTS)))},
+			},
+		}
+		if err := sidx.Encode(&buf); err != nil {
+			t.Fatalf("encode audio sidx: %v", err)
+		}
+	}
+
+	frag, err := mp4.CreateFragment(1, 1)
+	if err != nil {
+		t.Fatalf("CreateFragment: %v", err)
+	}
+	syncFlags := mp4.SampleFlags{SampleDependsOn: 2}.Encode()
+	for i := 0; i < frameCount; i++ {
+		frag.AddFullSample(mp4.FullSample{
+			Sample:     mp4.Sample{Flags: syncFlags, Dur: sampleDur, Size: uint32(len(aacSilentFrame))},
+			DecodeTime: uint64(i) * uint64(sampleDur),
+			Data:       aacSilentFrame,
+		})
+	}
+	if err := frag.Encode(&buf); err != nil {
+		t.Fatalf("encode audio frag: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func assertSchemaChangedMP4Err(t *testing.T, err error, wantSubstrings ...string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected error containing %v, got nil", wantSubstrings)
+	}
+	if !IsMP4ValidationError(err) {
+		t.Fatalf("expected IsMP4ValidationError(err)=true, got %T: %v", err, err)
+	}
+	if got := classifyDownloadError(err); got != site.ErrKindSchemaChanged {
+		t.Fatalf("classifyDownloadError(err) = %q, want %q (err=%v)", got, site.ErrKindSchemaChanged, err)
+	}
+	if got := site.KindOf(err); got != site.ErrKindSchemaChanged {
+		t.Fatalf("site.KindOf(err) = %q, want %q (err=%v)", got, site.ErrKindSchemaChanged, err)
+	}
+	if !site.IsKind(err, site.ErrKindSchemaChanged) {
+		t.Fatalf("site.IsKind(err, schema_changed) = false (err=%v)", err)
+	}
+	msg := err.Error()
+	for _, sub := range wantSubstrings {
+		if !strings.Contains(msg, sub) {
+			t.Errorf("error %q missing expected detail %q", msg, sub)
+		}
+	}
+}
+
+func TestMuxDASHIntactShortAudioPassesAndMatchesClaimedDuration(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	// Video: 10.0 s @ 30 fps (movie timescale 16000 like real DASH encoders), mvhd + sidx = 10.0 s.
+	vBytes := buildSynthVideoM4SWithHeaders(t, 300, 30, synthDeclaredDurOpts{
+		movieTimescale: 16000,
+		mvhdSec:        10.0,
+		sidxSec:        10.0,
+	})
+	// Audio: 4.01 s (188 AAC frames @ 48 kHz), mvhd + tkhd + mehd + sidx = 4.01 s, elst=[(0,0,1,0)].
+	// Audio ends 6.0 s earlier than video (legitimate silent tail, well beyond max(2s, 3%) = 2.0s).
+	audioSec := float64(188*1024) / 48000.0
+	aBytes := buildSynthAudioM4SWithHeaders(t, 188, synthDeclaredDurOpts{
+		movieTimescale: 48000,
+		mvhdSec:        audioSec,
+		tkhdSec:        audioSec,
+		mehdSec:        audioSec,
+		sidxSec:        audioSec,
+		addZeroLenElst: true,
+	})
+
+	vPath := filepath.Join(dir, "v.m4s")
+	aPath := filepath.Join(dir, "a.m4s")
+	outPath := filepath.Join(dir, "P01.mp4")
+	if err := os.WriteFile(vPath, vBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(aPath, aBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	summary, err := MuxDASHFilesContext(context.Background(), vPath, aPath, outPath)
+	if err != nil {
+		t.Fatalf("MuxDASHFilesContext rejected intact short-audio DASH: %v", err)
+	}
+	if !summary.MoovBeforeMdat || !summary.HasElst || !summary.ShortAudioVerified {
+		t.Fatalf("unexpected summary flags: %+v", summary)
+	}
+	if math.Abs(summary.VideoDurSec-10.0) > 0.1 || math.Abs(summary.AudioDurSec-audioSec) > 0.1 || math.Abs(summary.DurationSec-10.0) > 0.1 {
+		t.Fatalf("unexpected track durations: video=%.3f audio=%.3f dur=%.3f", summary.VideoDurSec, summary.AudioDurSec, summary.DurationSec)
+	}
+	if err := validateVideoOutput(summary, 10, true); err != nil {
+		t.Fatalf("validateVideoOutput rejected intact short-audio DASH: %v", err)
+	}
+
+	// Claimed duration mismatch on video track must STILL be rejected with schema_changed.
+	errMismatch := validateVideoOutput(summary, 60, true)
+	assertSchemaChangedMP4Err(t, errMismatch, "10.0", "60.0", "相差超过")
+
+	// Without ShortAudioVerified (e.g., non-DASH or re-inspected summary), validateVideoOutput must STILL reject.
+	unverified := summary
+	unverified.ShortAudioVerified = false
+	errUnverified := validateVideoOutput(unverified, 10, true)
+	assertSchemaChangedMP4Err(t, errUnverified, "10.0", "4.0", "6.0", "2.0")
+}
+
+func TestMuxDASHRejectsTruncatedHeaderMismatchLongerAudioAndHeaderlessShortAudio(t *testing.T) {
+	t.Parallel()
+	audio4s := float64(188*1024) / 48000.0  // ~4.01 s
+	audio10s := float64(469*1024) / 48000.0 // ~10.005 s
+
+	intactVideo10s := buildSynthVideoM4SWithHeaders(t, 300, 30, synthDeclaredDurOpts{
+		mvhdSec: 10.0,
+		sidxSec: 10.0,
+	})
+	intactVideo4s := buildSynthVideoM4SWithHeaders(t, 120, 30, synthDeclaredDurOpts{
+		mvhdSec: 4.0,
+		sidxSec: 4.0,
+	})
+
+	cases := []struct {
+		name     string
+		vBytes   []byte
+		aBytes   []byte
+		wantSubs []string
+	}{
+		{
+			name:     "truncated_audio_mehd_declares_10s_samples_4s",
+			vBytes:   intactVideo10s,
+			aBytes:   buildSynthAudioM4SWithHeaders(t, 188, synthDeclaredDurOpts{mehdSec: 10.0}),
+			wantSubs: []string{"音频源流疑似截断", "mehd", "10.0", "4.0", "6.0", "2.0"},
+		},
+		{
+			name:     "truncated_audio_mvhd_declares_10s_samples_4s",
+			vBytes:   intactVideo10s,
+			aBytes:   buildSynthAudioM4SWithHeaders(t, 188, synthDeclaredDurOpts{mvhdSec: 10.0}),
+			wantSubs: []string{"音频源流疑似截断", "mvhd", "10.0", "4.0", "6.0", "2.0"},
+		},
+		{
+			name:     "truncated_audio_tkhd_declares_10s_samples_4s",
+			vBytes:   intactVideo10s,
+			aBytes:   buildSynthAudioM4SWithHeaders(t, 188, synthDeclaredDurOpts{tkhdSec: 10.0}),
+			wantSubs: []string{"音频源流疑似截断", "tkhd", "10.0", "4.0", "6.0", "2.0"},
+		},
+		{
+			name:     "truncated_audio_sidx_declares_10s_samples_4s",
+			vBytes:   intactVideo10s,
+			aBytes:   buildSynthAudioM4SWithHeaders(t, 188, synthDeclaredDurOpts{mvhdSec: audio4s, sidxSec: 10.0}),
+			wantSubs: []string{"音频源流疑似截断", "sidx", "10.0", "4.0", "6.0", "2.0"},
+		},
+		{
+			name:     "truncated_video_sidx_declares_10s_samples_4s",
+			vBytes:   buildSynthVideoM4SWithHeaders(t, 120, 30, synthDeclaredDurOpts{sidxSec: 10.0}),
+			aBytes:   buildSynthAudioM4SWithHeaders(t, 188, synthDeclaredDurOpts{mvhdSec: audio4s}),
+			wantSubs: []string{"视频源流疑似截断", "sidx", "10.0", "4.0", "6.0", "2.0"},
+		},
+		{
+			name:     "headerless_short_audio_rejected",
+			vBytes:   intactVideo10s,
+			aBytes:   buildSynthAudioM4SWithHeaders(t, 188, synthDeclaredDurOpts{}),
+			wantSubs: []string{"音视频源流时长不一致", "10.0", "4.0", "6.0", "2.0", "容器时长声明"},
+		},
+		{
+			name:   "audio_longer_than_video_still_rejected",
+			vBytes: intactVideo4s,
+			aBytes: buildSynthAudioM4SWithHeaders(t, 469, synthDeclaredDurOpts{
+				mvhdSec: audio10s,
+				mehdSec: audio10s,
+				sidxSec: audio10s,
+			}),
+			wantSubs: []string{"音频长于视频", "4.0", "10.0", "6.0", "2.0"},
+		},
+		{
+			name:     "video_missing_middle_fragments_gap_rejected",
+			vBytes:   buildSynthVideoM4SWithHeaders(t, 120, 30, synthDeclaredDurOpts{dropMiddleGap: true}),
+			aBytes:   buildSynthAudioM4SWithHeaders(t, 469, synthDeclaredDurOpts{mvhdSec: audio10s}),
+			wantSubs: []string{"片段缺失", "10.0", "4.0", "6.0", "2.0"},
+		},
+		{
+			name:     "truncated_trailing_box_bytes_rejected",
+			vBytes:   intactVideo10s,
+			aBytes:   buildSynthAudioM4SWithHeaders(t, 469, synthDeclaredDurOpts{mvhdSec: audio10s})[:len(buildSynthAudioM4SWithHeaders(t, 469, synthDeclaredDurOpts{mvhdSec: audio10s}))-12],
+			wantSubs: []string{"顶层 box 总长"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			vp := filepath.Join(dir, "v.m4s")
+			ap := filepath.Join(dir, "a.m4s")
+			out := filepath.Join(dir, "out.mp4")
+			if err := os.WriteFile(vp, tc.vBytes, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(ap, tc.aBytes, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := MuxDASHFilesContext(context.Background(), vp, ap, out)
+			assertSchemaChangedMP4Err(t, err, tc.wantSubs...)
+			if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+				t.Fatalf("rejected mux left output file %s on disk", out)
+			}
+		})
+	}
+}
+
+func TestValidateProgressiveOutputLayoutTrackAndSourceDriftErrors(t *testing.T) {
+	t.Parallel()
+
+	t.Run("BadLayoutMoovAfterMdat", func(t *testing.T) {
+		err := validateProgressiveOutput(MuxTrackSummary{
+			Handlers:       []string{"vide", "soun"},
+			MoovBeforeMdat: false,
+			DurationSec:    10.0,
+			VideoDurSec:    10.0,
+			AudioDurSec:    10.0,
+		}, &dashMuxExpectation{videoDurSec: 10.0, audioDurSec: 10.0, hasAudio: true})
+		assertSchemaChangedMP4Err(t, err, "布局错误", "moov 未位于 mdat 之前")
+	})
+
+	t.Run("MissingAudioTrack", func(t *testing.T) {
+		err := validateProgressiveOutput(MuxTrackSummary{
+			Handlers:       []string{"vide"},
+			MoovBeforeMdat: true,
+			DurationSec:    10.0,
+			VideoDurSec:    10.0,
+		}, &dashMuxExpectation{videoDurSec: 10.0, audioDurSec: 10.0, hasAudio: true})
+		assertSchemaChangedMP4Err(t, err, "缺少有效音频轨")
+	})
+
+	t.Run("OutputAudioDriftsFromSourceEvenWithAllowShortAudio", func(t *testing.T) {
+		err := validateProgressiveOutput(MuxTrackSummary{
+			Handlers:        []string{"vide", "soun"},
+			MoovBeforeMdat:  true,
+			DurationSec:     10.0,
+			VideoDurSec:     10.0,
+			AudioDurSec:     2.0,
+			MaxTrackDiffSec: 8.0,
+		}, &dashMuxExpectation{videoDurSec: 10.0, audioDurSec: 4.0, hasAudio: true, allowShortAudio: true})
+		assertSchemaChangedMP4Err(t, err, "音频轨时长与源流不一致", "2.0", "4.0", "0.5")
+	})
+
+	t.Run("OutputVideoDriftsFromSource", func(t *testing.T) {
+		err := validateProgressiveOutput(MuxTrackSummary{
+			Handlers:       []string{"vide", "soun"},
+			MoovBeforeMdat: true,
+			DurationSec:    8.0,
+			VideoDurSec:    8.0,
+			AudioDurSec:    4.0,
+		}, &dashMuxExpectation{videoDurSec: 10.0, audioDurSec: 4.0, hasAudio: true, allowShortAudio: true})
+		assertSchemaChangedMP4Err(t, err, "视频轨时长与源流不一致", "8.0", "10.0", "2.0", "0.5")
+	})
+
+	t.Run("SingleMP4ValidationErrorKindIsSchemaChanged", func(t *testing.T) {
+		err := &SingleMP4ValidationError{Reason: "MP4 moov 未位于 mdat 之前"}
+		if got := classifyDownloadError(err); got != site.ErrKindSchemaChanged {
+			t.Fatalf("classifyDownloadError(SingleMP4ValidationError) = %q, want %q", got, site.ErrKindSchemaChanged)
+		}
+		if got := site.KindOf(err); got != site.ErrKindSchemaChanged {
+			t.Fatalf("site.KindOf(SingleMP4ValidationError) = %q, want %q", got, site.ErrKindSchemaChanged)
+		}
+	})
+}
+
+func TestSingleStreamDefragmentFMP4TrackLengthsDisagreeStillRejected(t *testing.T) {
+	t.Parallel()
+	// Build a single combined two-track fragmented MP4 (video 10.0 s, audio 4.0 s)
+	// and pass it to DefragmentFMP4Bytes (non-DASH path: no separate verified DASH source).
+	sps, _ := hex.DecodeString(synthAVCSPSHex)
+	pps, _ := hex.DecodeString(synthAVCPPSHex)
+	idr, _ := hex.DecodeString(synthAVCIDRHex)
+	vSample := make([]byte, 4+len(sps)+4+len(pps)+4+len(idr))
+	off := 0
+	for _, nalu := range [][]byte{sps, pps, idr} {
+		binary.BigEndian.PutUint32(vSample[off:off+4], uint32(len(nalu)))
+		copy(vSample[off+4:off+4+len(nalu)], nalu)
+		off += 4 + len(nalu)
+	}
+	aacSilent := []byte{0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c}
+
+	init := mp4.CreateEmptyInit()
+	init.Moov.Mvhd.Timescale = 30000
+	vTrak := init.AddEmptyTrack(30000, "video", "und")
+	if err := vTrak.SetAVCDescriptor("avc1", [][]byte{sps}, [][]byte{pps}, true); err != nil {
+		t.Fatal(err)
+	}
+	aTrak := init.AddEmptyTrack(48000, "audio", "und")
+	if err := aTrak.SetAACDescriptor(aac.AAClc, 48000); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	if err := init.Encode(&buf); err != nil {
+		t.Fatal(err)
+	}
+	syncFlags := mp4.SampleFlags{SampleDependsOn: 2}.Encode()
+	vFrag, err := mp4.CreateFragment(1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 300; i++ { // 10.0 s @ 30fps
+		vFrag.AddFullSample(mp4.FullSample{
+			Sample:     mp4.Sample{Flags: syncFlags, Dur: 1000, Size: uint32(len(vSample))},
+			DecodeTime: uint64(i) * 1000,
+			Data:       vSample,
+		})
+	}
+	if err := vFrag.Encode(&buf); err != nil {
+		t.Fatal(err)
+	}
+	aFrag, err := mp4.CreateFragment(2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 188; i++ { // 4.01 s @ 48kHz
+		aFrag.AddFullSample(mp4.FullSample{
+			Sample:     mp4.Sample{Flags: syncFlags, Dur: 1024, Size: uint32(len(aacSilent))},
+			DecodeTime: uint64(i) * 1024,
+			Data:       aacSilent,
+		})
+	}
+	if err := aFrag.Encode(&buf); err != nil {
+		t.Fatal(err)
+	}
+
+	outPath := filepath.Join(t.TempDir(), "single-disagree.mp4")
+	_, err = DefragmentFMP4Bytes(buf.Bytes(), outPath)
+	assertSchemaChangedMP4Err(t, err, "音视频轨时长不一致", "10.0", "4.0", "6.0", "2.0")
+}
+
+func TestVideoDownloadEndToEndShortAudioPassesAndTruncatedAudioReportsSchemaChanged(t *testing.T) {
+	t.Parallel()
+	audio4s := float64(188*1024) / 48000.0
+	vBytes := buildSynthVideoM4SWithHeaders(t, 300, 30, synthDeclaredDurOpts{
+		movieTimescale: 16000,
+		mvhdSec:        10.0,
+		sidxSec:        10.0,
+	})
+	intactShortAudio := buildSynthAudioM4SWithHeaders(t, 188, synthDeclaredDurOpts{
+		movieTimescale: 48000,
+		mvhdSec:        audio4s,
+		tkhdSec:        audio4s,
+		mehdSec:        audio4s,
+		sidxSec:        audio4s,
+		addZeroLenElst: true,
+	})
+	truncatedAudio := buildSynthAudioM4SWithHeaders(t, 188, synthDeclaredDurOpts{
+		movieTimescale: 48000,
+		mvhdSec:        10.0,
+		mehdSec:        10.0,
+		sidxSec:        10.0,
+	})
+	coverBytes := []byte("\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9")
+
+	buildBiliVideoMux := func(bvid string, aid, cid, mid int64, title string, audioPayload []byte) (*http.ServeMux, *string) {
+		mux := http.NewServeMux()
+		var srvURL string
+		mux.HandleFunc("/x/web-interface/wbi/view", func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"bvid":     bvid,
+					"aid":      aid,
+					"title":    title,
+					"desc":     "合成测试视频",
+					"pic":      srvURL + "/media/cover.jpg",
+					"pubdate":  1700000000,
+					"duration": 10,
+					"owner":    map[string]any{"mid": mid, "name": "SynthAuthor", "face": srvURL + "/media/cover.jpg"},
+					"pages":    []map[string]any{{"cid": cid, "page": 1, "part": "P1", "duration": 10}},
+				},
+			})
+		})
+		mux.HandleFunc("/x/player/wbi/playurl", func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"accept_quality": []int{80},
+					"support_formats": []map[string]any{
+						{"quality": 80, "new_description": "1080P 高清"},
+					},
+					"dash": map[string]any{
+						"duration": 10,
+						"video": []map[string]any{
+							{
+								"id":        80,
+								"baseUrl":   srvURL + "/media/video.m4s",
+								"codecid":   7,
+								"codecs":    "avc1.64001e",
+								"width":     640,
+								"height":    360,
+								"frameRate": "30.0",
+								"bandwidth": 500000,
+							},
+						},
+						"audio": []map[string]any{
+							{
+								"id":        30280,
+								"baseUrl":   srvURL + "/media/audio.m4s",
+								"codecs":    "mp4a.40.2",
+								"bandwidth": 192000,
+							},
+						},
+					},
+				},
+			})
+		})
+		mux.HandleFunc("/x/player/wbi/v2", func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{"bvid": bvid, "cid": cid, "subtitle": map[string]any{"subtitles": []any{}}},
+			})
+		})
+		mux.HandleFunc("/media/cover.jpg", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(coverBytes)
+		})
+		mux.HandleFunc("/media/video.m4s", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", strconv.Itoa(len(vBytes)))
+			_, _ = w.Write(vBytes)
+		})
+		mux.HandleFunc("/media/audio.m4s", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", strconv.Itoa(len(audioPayload)))
+			_, _ = w.Write(audioPayload)
+		})
+		return mux, &srvURL
+	}
+
+	t.Run("IntactShortAudioCompletesCleanly", func(t *testing.T) {
+		t.Parallel()
+		bvid := "BV1SynthShortA01"
+		mux, srvURL := buildBiliVideoMux(bvid, 91001, 910011, 81001, "合成短音轨完整视频", intactShortAudio)
+		mgr, libStore, srv := setupDownloadEnv(t, mux, 2)
+		*srvURL = srv.URL
+		dlCfg := mgr.dlSettings
+		dlCfg.SaveDanmaku = false
+		dlCfg.SaveSubtitles = false
+		mgr.UpdateSettings(dlCfg)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := mgr.Start(ctx); err != nil {
+			t.Fatalf("mgr.Start: %v", err)
+		}
+		defer mgr.Stop()
+
+		tasks, err := mgr.EnqueueVideo(ctx, VideoEnqueueRequest{BVID: bvid})
+		if err != nil || len(tasks) != 1 {
+			t.Fatalf("EnqueueVideo: tasks=%+v err=%v", tasks, err)
+		}
+		finalTask := waitForTaskTerminal(t, mgr, tasks[0].TaskID, 12*time.Second)
+		if finalTask.Status != "completed" {
+			t.Fatalf("final task status=%q errKind=%q err=%q, want completed", finalTask.Status, finalTask.ErrorKind, finalTask.ErrorMessage)
+		}
+		meta, ok, err := libStore.GetItem(bvid)
+		if err != nil || !ok {
+			t.Fatalf("GetItem: ok=%v err=%v", ok, err)
+		}
+		if meta.Status != "complete" || len(meta.Parts) != 1 || meta.Parts[0].File != "P01.mp4" {
+			t.Fatalf("unexpected meta after short-audio mux: status=%q parts=%+v missing=%+v", meta.Status, meta.Parts, meta.Missing)
+		}
+		if !library.CanKeepLocalOnDisk(meta, "video") {
+			t.Fatalf("completed video should satisfy CanKeepLocalOnDisk")
+		}
+	})
+
+	t.Run("TruncatedAudioFailsAsSchemaChangedNotNetwork", func(t *testing.T) {
+		t.Parallel()
+		bvid := "BV1SynthTruncA02"
+		mux, srvURL := buildBiliVideoMux(bvid, 91002, 910021, 81002, "合成截断音轨失败视频", truncatedAudio)
+		mgr, libStore, srv := setupDownloadEnv(t, mux, 2)
+		*srvURL = srv.URL
+		dlCfg := mgr.dlSettings
+		dlCfg.SaveDanmaku = false
+		dlCfg.SaveSubtitles = false
+		mgr.UpdateSettings(dlCfg)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := mgr.Start(ctx); err != nil {
+			t.Fatalf("mgr.Start: %v", err)
+		}
+		defer mgr.Stop()
+
+		tasks, err := mgr.EnqueueVideo(ctx, VideoEnqueueRequest{BVID: bvid})
+		if err != nil || len(tasks) != 1 {
+			t.Fatalf("EnqueueVideo: tasks=%+v err=%v", tasks, err)
+		}
+		finalTask := waitForTaskTerminal(t, mgr, tasks[0].TaskID, 12*time.Second)
+		if finalTask.Status != "failed" {
+			t.Fatalf("final task status=%q, want failed", finalTask.Status)
+		}
+		if finalTask.ErrorKind != site.ErrKindSchemaChanged {
+			t.Fatalf("finalTask.ErrorKind = %q, want %q (must never misclassify as network)", finalTask.ErrorKind, site.ErrKindSchemaChanged)
+		}
+		if !strings.Contains(finalTask.ErrorMessage, "疑似截断") || !strings.Contains(finalTask.ErrorMessage, "10.0") || !strings.Contains(finalTask.ErrorMessage, "4.0") {
+			t.Fatalf("finalTask.ErrorMessage = %q, want detailed DEC-060 truncation message", finalTask.ErrorMessage)
+		}
+		meta, ok, err := libStore.GetItem(bvid)
+		if err != nil || !ok {
+			t.Fatalf("GetItem: ok=%v err=%v", ok, err)
+		}
+		if meta.Status != "partial" || len(meta.Parts) != 0 {
+			t.Fatalf("expected partial zero-part manifest, got status=%q parts=%+v", meta.Status, meta.Parts)
+		}
+		if len(meta.Missing) == 0 || !strings.Contains(meta.Missing[0].Reason, "(schema_changed)") {
+			t.Fatalf("meta.Missing = %+v, want (schema_changed) instead of (network)", meta.Missing)
+		}
+		if library.CanKeepLocalMeta(meta, "video") || library.CanKeepLocalOnDisk(meta, "video") {
+			t.Fatalf("zero-MP4 partial video item must NOT be keepable: meta=%+v", meta)
+		}
+	})
+}
