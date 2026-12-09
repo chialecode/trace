@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -209,5 +210,62 @@ func TestBilibiliPollOverlapHonorsStatusCacheWhilePollNowForces(t *testing.T) {
 	}
 	if statusCalls.Load() != 3 {
 		t.Fatalf("scheduled 60s poll should refresh: statusCalls = %d, want 3", statusCalls.Load())
+	}
+}
+
+func TestBilibiliStartRecordingPaidRoomStopsAtRoomInitWithoutPlayInfo(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name        string
+		isSP        int
+		specialType int
+	}{
+		{name: "is_sp_1", isSP: 1, specialType: 0},
+		{name: "special_type_1", isSP: 0, specialType: 1},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var roomInitCalls atomic.Int32
+			var statusCalls atomic.Int32
+			var playInfoCalls atomic.Int32
+
+			mux := http.NewServeMux()
+			mux.HandleFunc("/room/v1/Room/room_init", func(w http.ResponseWriter, r *http.Request) {
+				roomInitCalls.Add(1)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"code": 0,
+					"data": map[string]any{
+						"room_id":      99401,
+						"uid":          9401,
+						"live_status":  1,
+						"live_time":    1794024000,
+						"is_sp":        tc.isSP,
+						"special_type": tc.specialType,
+					},
+				})
+			})
+			mux.HandleFunc("/room/v1/Room/get_status_info_by_uids", func(w http.ResponseWriter, r *http.Request) {
+				statusCalls.Add(1)
+				http.NotFound(w, r)
+			})
+			mux.HandleFunc("/xlive/web-room/v2/index/getRoomPlayInfo", func(w http.ResponseWriter, r *http.Request) {
+				playInfoCalls.Add(1)
+				http.NotFound(w, r)
+			})
+
+			mgr, _, _, _, _ := setupLiveTestHarness(t, mux)
+			_, err := mgr.StartRecording(context.Background(), 99401)
+			if !site.IsKind(err, site.ErrKindBlocked) {
+				t.Fatalf("StartRecording paid room err = %v, want ErrKindBlocked", err)
+			}
+			if !strings.Contains(err.Error(), "付费/加密") {
+				t.Fatalf("StartRecording paid room err = %q, want paid/encrypted message", err.Error())
+			}
+			if roomInitCalls.Load() != 1 || statusCalls.Load() != 0 || playInfoCalls.Load() != 0 {
+				t.Fatalf("unexpected call counts: roomInit=%d status=%d playInfo=%d, want 1/0/0",
+					roomInitCalls.Load(), statusCalls.Load(), playInfoCalls.Load())
+			}
+		})
 	}
 }
