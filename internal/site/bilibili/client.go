@@ -76,6 +76,11 @@ type ClientOptions struct {
 	// authorized site checks use it to gate each request before it is sent.
 	WrapTransport             func(http.RoundTripper) http.RoundTripper
 	ImageCDNFallbackProviders []site.PublicImageCDNProvider
+	// AutoRefreshWebTicket overrides whether authenticated API requests lazily
+	// fetch/refresh bili_ticket via single-flight GenWebTicket.
+	// When nil, auto-refresh is enabled for production clients (default APIBase
+	// without AllowLocalhost or WrapTransport) and stays opt-in for unit/fixture tests.
+	AutoRefreshWebTicket *bool
 }
 
 // Client implements the Bilibili site adapter with dual HTTP clients, global pacing, WBI signing, and QR/refresh flows.
@@ -132,6 +137,19 @@ type Client struct {
 
 	liveMaxQNMu sync.Mutex
 	liveMaxQN   map[int64]int
+
+	autoRefreshWebTicket bool
+
+	ticketMu          sync.Mutex
+	ticketGen         uint64
+	ticketCredHash    string
+	ticketValue       string
+	ticketExpiresUnix int64
+	ticketExpiresAt   time.Time
+	ticketRefreshAt   time.Time
+	ticketRetryAfter  time.Time
+	ticketRetryHash   string
+	ticketCall        *webTicketCall
 }
 
 type cachedWebID struct {
@@ -251,6 +269,11 @@ func NewClient(opts ClientOptions) *Client {
 		ResponseHeaderTimeout: 15 * time.Second,
 	}
 
+	autoRefreshWebTicket := !opts.AllowLocalhost && opts.WrapTransport == nil && strings.TrimSpace(opts.Endpoints.APIBase) == ""
+	if opts.AutoRefreshWebTicket != nil {
+		autoRefreshWebTicket = *opts.AutoRefreshWebTicket
+	}
+
 	c := &Client{
 		credStore:            opts.CredStore,
 		endpoints:            ep,
@@ -267,6 +290,7 @@ func NewClient(opts ClientOptions) *Client {
 		qrHistory:            make(map[string]string),
 		webIDCache:           make(map[int64]cachedWebID),
 		apiGate:              make(chan struct{}, 1),
+		autoRefreshWebTicket: autoRefreshWebTicket,
 	}
 
 	c.apiClient = &http.Client{
@@ -617,6 +641,7 @@ type apiRequestOptions struct {
 	origin         string
 	kind           apiRequestKind
 	explicitCookie string
+	skipWebTicket  bool
 }
 
 func (c *Client) spaceReferer(mid int64) string {
@@ -651,7 +676,7 @@ func (c *Client) secFetchSite(referer string, target *url.URL) string {
 			targetURL = "https://api.live.bilibili.com" + p
 		case strings.HasPrefix(p, "/x/passport-login/"):
 			targetURL = "https://passport.bilibili.com" + p
-		case strings.HasPrefix(p, "/x/"):
+		case strings.HasPrefix(p, "/x/"), strings.HasPrefix(p, "/bapis/"):
 			targetURL = "https://api.bilibili.com" + p
 		case strings.HasPrefix(p, "/correspond/"):
 			targetURL = "https://www.bilibili.com" + p
@@ -677,6 +702,11 @@ func (c *Client) doAPIRequestWithOptions(ctx context.Context, method, fullURL st
 	if includeCookies && opts.explicitCookie == "" {
 		if err := c.RequireAuth(safeEndpoint); err != nil {
 			return nil, nil, err
+		}
+		if !opts.skipWebTicket && c.autoRefreshWebTicket {
+			if err := c.ensureWebTicket(ctx); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 	endAPI, err := c.beginAPI(ctx)
@@ -750,7 +780,7 @@ func (c *Client) doAPIRequestWithOptions(ctx context.Context, method, fullURL st
 	if opts.explicitCookie != "" {
 		req.Header.Set("Cookie", opts.explicitCookie)
 	} else if includeCookies && c.credStore != nil {
-		if ck := c.credStore.CookieHeader(); ck != "" {
+		if ck := c.buildCookieHeader(opts.skipWebTicket); ck != "" {
 			req.Header.Set("Cookie", ck)
 		}
 	}
@@ -899,14 +929,17 @@ func (c *Client) doWBIGetWithReferer(ctx context.Context, path string, params ur
 		return nil
 	}
 
-	var se *SiteError
-	if errors.As(err, &se) && se.Code == -352 && !strings.Contains(se.Message, "v_voucher") && fromCache && keyAge > wbiRetryMinKeyAge {
+	if isRetryableWBI352(err) && fromCache && keyAge > wbiRetryMinKeyAge {
 		// Refresh WBI keys once and retry once when the cached key is older than 60s;
 		// a -352 on a brand-new key (<60s old) signals genuine risk control and stops immediately.
 		mixin2, rErr := c.ensureMixinKey(ctx, true)
 		if rErr != nil {
-			c.ReportAutomaticError(ctx, err)
-			return err
+			// ensureMixinKey already reported risk_control / rate_limited errors.
+			if kind := KindOf(rErr); kind != ErrKindRiskControl && kind != ErrKindRateLimited {
+				c.ReportAutomaticError(ctx, err)
+				return err
+			}
+			return rErr
 		}
 		signed2 := SignWBIParams(params, mixin2, c.nowFunc().Unix())
 		retryURL := strings.TrimRight(c.endpoints.APIBase, "/") + path + "?" + EncodeWBIQuery(signed2)
@@ -943,8 +976,38 @@ func (c *Client) ensureMixinKeyWithAge(ctx context.Context, forceRefresh bool) (
 		}
 	}
 
-	nav, err := c.fetchNav(ctx)
+	if !forceRefresh && c.autoRefreshWebTicket && c.HasAuth() {
+		if err := c.ensureWebTicket(ctx); err != nil {
+			c.ReportAutomaticError(ctx, err)
+			return "", false, 0, err
+		}
+		now = c.nowFunc()
+		c.wbiMu.Lock()
+		seeded := c.mixinKey
+		seededAt := c.wbiFetchedAt
+		c.wbiMu.Unlock()
+		if seeded != "" {
+			age := now.Sub(seededAt)
+			if age < 0 {
+				age = 0
+			}
+			if age < wbiKeyCacheTTL {
+				return seeded, age > 0, age, nil
+			}
+		}
+	}
+
+	nav, err := c.fetchNavWithReport(ctx, false)
 	if err != nil {
+		if shouldFallbackNavToWebTicket(ctx, err) {
+			mixin, fbErr := c.fallbackWBIKeysFromWebTicket(ctx, err)
+			if fbErr == nil {
+				return mixin, false, 0, nil
+			}
+			c.ReportAutomaticError(ctx, fbErr)
+			return "", false, 0, fbErr
+		}
+		c.ReportAutomaticError(ctx, err)
 		return "", false, 0, err
 	}
 	imgKey := ExtractWBIKey(nav.WbiImg.ImgURL)
@@ -958,12 +1021,7 @@ func (c *Client) ensureMixinKeyWithAge(ctx context.Context, forceRefresh bool) (
 		}
 	}
 
-	c.wbiMu.Lock()
-	c.imgKey = imgKey
-	c.subKey = subKey
-	c.mixinKey = mixin
-	c.wbiFetchedAt = c.nowFunc()
-	c.wbiMu.Unlock()
+	c.setWBIKeysFresh(imgKey, subKey)
 	return mixin, false, 0, nil
 }
 
@@ -991,7 +1049,13 @@ type navData struct {
 }
 
 func (c *Client) fetchNav(ctx context.Context) (nav navData, result error) {
-	defer func() { c.ReportAutomaticError(ctx, result) }()
+	return c.fetchNavWithReport(ctx, true)
+}
+
+func (c *Client) fetchNavWithReport(ctx context.Context, reportAuto bool) (nav navData, result error) {
+	if reportAuto {
+		defer func() { c.ReportAutomaticError(ctx, result) }()
+	}
 	fullURL := strings.TrimRight(c.endpoints.APIBase, "/") + "/x/web-interface/nav"
 	safeEndpoint := site.SanitizeEndpoint(fullURL)
 	_, raw, err := c.doAPIRequest(ctx, http.MethodGet, fullURL, nil, "", true)
@@ -1097,7 +1161,27 @@ func (c *Client) setWBIKeysFresh(imgKey, subKey string) {
 	c.wbiFetchedAt = c.nowFunc()
 }
 
-// ClearCaches resets cached WBI keys, space w_webid entries, danmaku WBI mode, and room QN hints on login/logout.
+func (c *Client) seedWBIKeysIfStale(imgKey, subKey string) {
+	mixin := MixinKey(imgKey, subKey)
+	if mixin == "" {
+		return
+	}
+	now := c.nowFunc()
+	c.wbiMu.Lock()
+	defer c.wbiMu.Unlock()
+	if c.mixinKey != "" {
+		age := now.Sub(c.wbiFetchedAt)
+		if age >= 0 && age < wbiKeyCacheTTL {
+			return
+		}
+	}
+	c.imgKey = imgKey
+	c.subKey = subKey
+	c.mixinKey = mixin
+	c.wbiFetchedAt = now
+}
+
+// ClearCaches resets cached WBI keys, web tickets, space w_webid entries, danmaku WBI mode, and room QN hints on login/logout.
 func (c *Client) ClearCaches() {
 	c.wbiMu.Lock()
 	c.imgKey = ""
@@ -1105,6 +1189,8 @@ func (c *Client) ClearCaches() {
 	c.mixinKey = ""
 	c.wbiFetchedAt = time.Time{}
 	c.wbiMu.Unlock()
+
+	c.clearWebTicketState()
 
 	c.webIDMu.Lock()
 	c.webIDCache = make(map[int64]cachedWebID)
