@@ -40,6 +40,18 @@ type PostVideo struct {
 	QualityTag string
 }
 
+// PostAudio represents a standalone audio-only attachment (e.g. Weibo 1034: AAC MP4)
+// embedded in a PostCard or forwarded Origin box for both online and cached posts.
+type PostAudio struct {
+	Key         string
+	Title       string
+	Author      string
+	DurationSec int
+	ItemKey     string
+	LocalFile   string
+	OnlineURL   string
+}
+
 // PostThreadPart represents one tweet segment in a vertically connected
 // author self-reply thread rendered inside a PostCard.
 type PostThreadPart struct {
@@ -123,6 +135,7 @@ type PostCardData struct {
 	Images              []PostImage
 	NotePages           []douyinNoteRenderPage
 	Video               *PostVideo
+	Audio               *PostAudio
 	BiliLive            *PostBiliLiveCard
 	Origin              *PostCardData
 	OriginUnavailable   string
@@ -897,6 +910,16 @@ func (a *App) renderPostCard(c *ui.Context, post PostCardData) {
 				}
 			} else if len(post.Images) > 0 {
 				a.renderPostImageGrid(c, post)
+			} else if post.Video == nil && post.Audio != nil {
+				localAudio := post.Audio.LocalFile
+				if localAudio == "" && post.LibItem != nil && post.LibItem.Music != nil {
+					localAudio = post.LibItem.Music.File
+				}
+				onlineAudio := post.Audio.OnlineURL
+				if post.Offline || post.LocalManage {
+					onlineAudio = ""
+				}
+				a.renderBGMBarForSite(c, postSite, firstNonEmptyStrUI(post.Audio.Key, "feed-audio:"+post.Key), "", firstNonEmptyStrUI(post.Audio.Title, "微博音频"), post.Audio.Author, false, post.Audio.DurationSec, firstNonEmptyStrUI(post.Audio.ItemKey, post.ItemKey), localAudio, onlineAudio, "")
 			} else if post.Video == nil && post.LibItem != nil && post.LibItem.Music != nil && strings.TrimSpace(post.LibItem.Music.File) != "" {
 				m := post.LibItem.Music
 				a.renderBGMBarForSite(c, postSite, "feed-bgm:"+post.Key, m.ID, m.Title, m.Author, m.Original, firstPositiveIntUI(m.Duration, post.LibItem.Duration), post.ItemKey, m.File, "", "")
@@ -1706,6 +1729,13 @@ func (a *App) renderPostOriginBoxDepth(c *ui.Context, post PostCardData, depth i
 						Offline: origMediaOffline,
 						Images:  orig.Images,
 					})
+				}
+				if orig.Audio != nil {
+					origOnlineAudio := orig.Audio.OnlineURL
+					if origMediaOffline {
+						origOnlineAudio = ""
+					}
+					a.renderBGMBarForSite(c, origSite, firstNonEmptyStrUI(orig.Audio.Key, "feed-orig-audio:"+post.Key), "", firstNonEmptyStrUI(orig.Audio.Title, "微博音频"), firstNonEmptyStrUI(orig.Audio.Author, origAuthorName), false, orig.Audio.DurationSec, firstNonEmptyStrUI(orig.Audio.ItemKey, origItemKey), orig.Audio.LocalFile, origOnlineAudio, "")
 				}
 				if orig.Video != nil {
 					a.renderPostVideoCard(c, post, orig.Video, true)

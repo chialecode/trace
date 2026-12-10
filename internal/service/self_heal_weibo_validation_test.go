@@ -447,3 +447,98 @@ func TestWeiboQualityRecheckResolvesLegacyBlockedExternalVideoTask(t *testing.T)
 		t.Fatalf("unexpected healed item: status=%q missing=%+v dur=%d card=%+v", healed.Status, healed.Missing, healed.Duration, healed.Card)
 	}
 }
+
+func TestWeiboLegacyListPollCorroboratedStaleDurationNoFalseConflict(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	loc := appdirs.Locations{
+		DataDir:         filepath.Join(dir, "data"),
+		DefaultCacheDir: filepath.Join(dir, "cache"),
+	}
+	b, err := NewBackend(Options{
+		Locations:        loc,
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+	})
+	if err != nil {
+		t.Fatalf("NewBackend: %v", err)
+	}
+	defer func() { _ = b.Close() }()
+	waitCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := b.WaitBackgroundSelfHeal(waitCtx); err != nil {
+		t.Fatalf("WaitBackgroundSelfHeal: %v", err)
+	}
+
+	const (
+		uid = "1000000011"
+		mid = "5000000000009501"
+		oid = "2017607:syn_stale_list_001"
+	)
+	cachedMeta := library.ItemMetadata{
+		Version:              1,
+		ID:                   "dynamic:" + mid,
+		ItemKey:              "weibo:dynamic:" + mid,
+		RawID:                mid,
+		Site:                 "weibo",
+		Kind:                 "dynamic",
+		Status:               "complete",
+		Title:                "合成历史过时时长视频",
+		Desc:                 "合成历史过时时长视频",
+		Text:                 "合成历史过时时长视频",
+		DynamicType:          "video",
+		Duration:             122,
+		CacheStandardVersion: library.WeiboCacheStandardVersion,
+		AssetIDs:             []string{oid},
+		Author:               library.ItemAuthor{Site: "weibo", UID: uid, Name: "合成博主"},
+		DouyinVideo:          &library.DouyinVideoInfo{File: "video.mp4", Width: 1280, Height: 720, Bitrate: 794654},
+		Media:                []library.MediaFile{{Role: "video", Path: "video.mp4", Bytes: 12114506, Duration: 122}},
+	}
+
+	makeLegacyPost := func(postOID string, durSec int, legacyFallback bool) weibo.Post {
+		sel := weibo.VideoStream{
+			URL:         "https://f.video.weibocdn.com/syn_list_fallback.mp4",
+			DurationSec: durSec,
+			Width:       853,
+			Height:      480,
+		}
+		return weibo.Post{
+			Mid:      mid,
+			Author:   weibo.AuthorSummary{UID: uid, ScreenName: "合成博主"},
+			Text:     "合成历史过时时长视频",
+			RuleType: weibo.RuleTypeVideo,
+			Video: &weibo.VideoAsset{
+				ObjectID:       postOID,
+				DurationSec:    durSec,
+				Selected:       &sel,
+				Streams:        []weibo.VideoStream{sel},
+				LegacyFallback: legacyFallback,
+			},
+		}
+	}
+
+	// 1. mymblog LegacyFallback poll (same MediaID, ExpectedSize==0, local 122s < remote stale 156s):
+	// must NOT raise a false duration conflict.
+	dec1 := b.inspectWeiboCachedPostDeferred(makeLegacyPost(oid, 156, true), cachedMeta, "cache_queue")
+	if dec1.action == inspectConflict {
+		t.Fatalf("LegacyFallback poll with same MediaID and corroborable stale duration must NOT conflict, got %+v", dec1)
+	}
+
+	// 2. Different MediaID under LegacyFallback MUST STILL raise ConflictReasonMedia.
+	dec2 := b.inspectWeiboCachedPostDeferred(makeLegacyPost("2017607:syn_replaced_vid_002", 156, true), cachedMeta, "cache_queue")
+	if dec2.action != inspectConflict {
+		t.Fatalf("LegacyFallback poll with replaced MediaID MUST raise conflict, got action=%v", dec2.action)
+	}
+
+	// 3. Remote shorter than local (e.g. 90s < 122s) under LegacyFallback MUST STILL raise conflict.
+	dec3 := b.inspectWeiboCachedPostDeferred(makeLegacyPost(oid, 90, true), cachedMeta, "cache_queue")
+	if dec3.action != inspectConflict {
+		t.Fatalf("LegacyFallback poll with shorter remote duration (90s < 122s) MUST raise conflict, got action=%v", dec3.action)
+	}
+
+	// 4. Full statuses/show (LegacyFallback=false) without matching ExpectedSize+Bitrate MUST STILL raise conflict.
+	dec4 := b.inspectWeiboCachedPostDeferred(makeLegacyPost(oid, 156, false), cachedMeta, "cache_queue")
+	if dec4.action != inspectConflict {
+		t.Fatalf("full statuses/show without size+bitrate corroboration MUST raise conflict, got action=%v", dec4.action)
+	}
+}

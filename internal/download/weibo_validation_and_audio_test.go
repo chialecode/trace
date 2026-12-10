@@ -544,3 +544,76 @@ func TestWeiboDownloadFixesEndToEndManager(t *testing.T) {
 		t.Fatalf("expected allowlisted cover.png preserved on item3, media=%+v", item3.Media)
 	}
 }
+
+func TestEvaluateWorkPlanStandaloneWeiboAudioOnlyVsVideoKind(t *testing.T) {
+	t.Parallel()
+	audioPlan := WorkDownloadPlan{
+		Site:        site.Weibo,
+		Kind:        "video",
+		ItemKey:     "weibo:video:1034_syn_audio_eval",
+		TargetID:    "1034:syn_audio_eval",
+		MediaID:     "1034:syn_audio_eval",
+		DurationSec: 70,
+		AudioOnly:   true,
+		AudioURLs:   []string{"https://us.sinaimg.cn/syn_audio_eval.mp4"},
+		Title:       "合成电台纯音频",
+		Desc:        "合成电台纯音频",
+	}
+
+	// 1. Partial or cover-only standalone weibo:video:1034_* (DouyinVideo=nil, Music=nil)
+	// must NOT raise a false "视频与图文互换" conflict against planIsSingleAudio.
+	for _, status := range []string{"partial", "complete"} {
+		localEmptyVideoKind := library.ItemMetadata{
+			Version:  1,
+			ID:       "video:1034_syn_audio_eval",
+			ItemKey:  audioPlan.ItemKey,
+			RawID:    "1034_syn_audio_eval",
+			Site:     "weibo",
+			Kind:     "video",
+			Status:   status,
+			Title:    "合成电台纯音频",
+			Desc:     "合成电台纯音频",
+			Duration: 70,
+			AssetIDs: []string{"1034:syn_audio_eval"},
+			Media:    []library.MediaFile{{Role: "cover", Path: "cover.jpg", Bytes: 1024}},
+			Missing:  []library.MissingRecord{{Item: "video.mp4", Reason: "MP4 缺少有效视频轨"}},
+		}
+		rep := EvaluateWorkPlan(localEmptyVideoKind, audioPlan, WorkEvalOptions{
+			ItemKey:            audioPlan.ItemKey,
+			RawID:              audioPlan.TargetID,
+			TrustManifestMedia: true,
+		})
+		if rep.IsConflict() {
+			t.Fatalf("status=%q partial/cover-only standalone 1034 audio item must NOT conflict: %+v", status, rep.Conflict)
+		}
+		if rep.Verdict != WorkVerdictSafeUpgrade && rep.Verdict != WorkVerdictSafeSuperset {
+			t.Fatalf("status=%q expected safe upgrade/superset for standalone audio recovery, got %s", status, rep.Verdict)
+		}
+	}
+
+	// 2. Real cached video (DouyinVideo.File != "" or Role=="video") MUST STILL conflict
+	// if remote changes to audio-only, protecting real cached videos from silent replacement.
+	localRealVideo := library.ItemMetadata{
+		Version:     1,
+		ID:          "video:1034_syn_audio_eval",
+		ItemKey:     audioPlan.ItemKey,
+		RawID:       "1034_syn_audio_eval",
+		Site:        "weibo",
+		Kind:        "video",
+		Status:      "complete",
+		Title:       "合成电台纯音频",
+		Desc:        "合成电台纯音频",
+		Duration:    70,
+		AssetIDs:    []string{"1034:syn_audio_eval"},
+		DouyinVideo: &library.DouyinVideoInfo{File: "video.mp4", Width: 1280, Height: 720},
+		Media:       []library.MediaFile{{Role: "video", Path: "video.mp4", Bytes: 5000000, Duration: 70}},
+	}
+	repConflict := EvaluateWorkPlan(localRealVideo, audioPlan, WorkEvalOptions{
+		ItemKey:            audioPlan.ItemKey,
+		RawID:              audioPlan.TargetID,
+		TrustManifestMedia: true,
+	})
+	if !repConflict.IsConflict() || repConflict.Conflict.ReasonKind != ConflictReasonMedia {
+		t.Fatalf("real cached video vs audio-only plan MUST trigger ConflictReasonMedia, got verdict=%s conflict=%+v", repConflict.Verdict, repConflict.Conflict)
+	}
+}

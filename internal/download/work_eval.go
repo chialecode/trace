@@ -459,7 +459,19 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 
 	// Structural relation & V1-vs-V2 conflict evaluation.
 	planIsSingleVideo := len(plan.Pages) == 0 && !planIsSingleAudio && (len(plan.VideoURLs) > 0 || len(plan.OriginalURLs) > 0)
-	localIsSingleVideo := len(local.NotePages) == 0 && !localIsSingleAudio && ((local.DouyinVideo != nil && local.DouyinVideo.File != "") || local.Kind == "video" || (plan.Site == site.X && hasMissingItemName(local.Missing, "video.mp4")))
+	localHasRealVideo := local.DouyinVideo != nil && strings.TrimSpace(local.DouyinVideo.File) != ""
+	if !localHasRealVideo {
+		for _, mf := range local.Media {
+			if mf.Role == "video" && strings.TrimSpace(mf.Path) != "" {
+				localHasRealVideo = true
+				break
+			}
+		}
+	}
+	localIsSingleVideo := len(local.NotePages) == 0 && !localIsSingleAudio &&
+		(localHasRealVideo ||
+			(!planIsSingleAudio && local.Kind == "video") ||
+			(!planIsSingleAudio && plan.Site == site.X && hasMissingItemName(local.Missing, "video.mp4")))
 	isXArticleUpgrade := isSafeXArticleUpgrade(local, plan)
 	isXThreadAppend := isSafeXThreadAppendDerived(local, plan)
 	isSupersetEnrichment := isSafeSupersetMediaEnrichmentDerived(local, plan, trustManifest)
@@ -2798,14 +2810,26 @@ func isSafeSupersetMediaEnrichment(local library.ItemMetadata, plan WorkDownload
 }
 
 func isSafeSupersetMediaEnrichmentDerived(local library.ItemMetadata, plan WorkDownloadPlan, trustManifest bool) bool {
-	planIsSingleVideo := len(plan.Pages) == 0 && (len(plan.VideoURLs) > 0 || len(plan.OriginalURLs) > 0)
-	localIsSingleVideo := len(local.NotePages) == 0 && ((local.DouyinVideo != nil && local.DouyinVideo.File != "") || local.Kind == "video")
+	planIsSingleAudio := len(plan.Pages) == 0 && plan.AudioOnly && len(plan.AudioURLs) > 0
+	planIsSingleVideo := len(plan.Pages) == 0 && !planIsSingleAudio && (len(plan.VideoURLs) > 0 || len(plan.OriginalURLs) > 0)
+	localIsSingleAudio := len(local.NotePages) == 0 && local.DouyinVideo == nil &&
+		((local.Music != nil && strings.TrimSpace(local.Music.File) != "") || evalMediaIsValid(local, "audio.m4a", trustManifest))
+	localHasRealVideo := local.DouyinVideo != nil && strings.TrimSpace(local.DouyinVideo.File) != ""
+	if !localHasRealVideo {
+		for _, mf := range local.Media {
+			if mf.Role == "video" && strings.TrimSpace(mf.Path) != "" {
+				localHasRealVideo = true
+				break
+			}
+		}
+	}
+	localIsSingleVideo := len(local.NotePages) == 0 && !localIsSingleAudio && (localHasRealVideo || (!planIsSingleAudio && local.Kind == "video"))
 
 	// Case 1: local had zero media pages and no single video (or an X Article
 	// whose only local files were article images with 0 NotePages); plan now extracts media.
-	if !localIsSingleVideo && len(local.NotePages) == 0 &&
+	if !localIsSingleVideo && !localIsSingleAudio && len(local.NotePages) == 0 &&
 		(!evalLocalHasValidMedia(local, trustManifest) || (plan.Site == site.X && local.Article != nil && plan.Article != nil)) {
-		return len(plan.Pages) > 0 || planIsSingleVideo
+		return len(plan.Pages) > 0 || planIsSingleVideo || planIsSingleAudio
 	}
 
 	// Case 2: local had a single video; plan now expands to multi-page media containing that exact video.

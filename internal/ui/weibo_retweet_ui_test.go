@@ -802,3 +802,125 @@ func TestWeiboUserProfileRetweetCardOpenForAndMineFavoritesRetweet(t *testing.T)
 		t.Fatal("expected Mine › Weibo Favorites retweet box to display origin author, text, and video summary")
 	}
 }
+
+func TestWeiboAudioOnlyOnlineFeedRetweetAndStandaloneUI(t *testing.T) {
+	app, _, cleanup := newWeiboRetweetHarness(t)
+	defer cleanup()
+
+	const (
+		uid      = "500000301"
+		audioMid = "5000000000009701"
+		rtMid    = "5000000000009702"
+		origMid  = "5000000000009703"
+		audioOID = "1034:syn_ui_audio_001"
+		origOID  = "1034:syn_ui_audio_002"
+	)
+
+	onlineAudioPost := service.WeiboPostView{
+		Mid:      audioMid,
+		CacheKey: "weibo:dynamic:" + audioMid,
+		Author:   service.WeiboAuthorDTO{UID: uid, ScreenName: "电台博主A"},
+		Text:     "未缓存纯音频测试微博",
+		Video: &service.WeiboVideoDTO{
+			ObjectID:    audioOID,
+			Title:       "在线纯音频节目标题",
+			DurationSec: 70,
+			AudioOnly:   true,
+			VideoURL:    "https://us.sinaimg.cn/syn_ui_audio_001.mp4",
+		},
+	}
+
+	retweetAudioPost := service.WeiboPostView{
+		Mid:       rtMid,
+		CacheKey:  "weibo:dynamic:" + rtMid,
+		Author:    service.WeiboAuthorDTO{UID: uid, ScreenName: "转发博主B"},
+		Text:      "转发一条纯音频微博",
+		IsRetweet: true,
+		Retweeted: &service.WeiboPostView{
+			Mid:      origMid,
+			CacheKey: "weibo:dynamic:" + origMid,
+			Author:   service.WeiboAuthorDTO{UID: "500000302", ScreenName: "原电台博主C"},
+			Text:     "原微博纯音频正文",
+			Video: &service.WeiboVideoDTO{
+				ObjectID:    origOID,
+				Title:       "转发原纯音频标题",
+				DurationSec: 85,
+				AudioOnly:   true,
+				VideoURL:    "https://us.sinaimg.cn/syn_ui_audio_002.mp4",
+			},
+		},
+	}
+
+	// 1 & 2. User feed cards: both uncached online AudioOnly post and retweeted AudioOnly post
+	// must render audio bars (not vanish, not render as PostVideo cards).
+	userView := &service.WeiboUserView{UID: uid, ScreenName: "电台博主A"}
+	card1 := app.weiboPostToPostCard(onlineAudioPost, userView)
+	if card1.Video != nil || card1.Audio == nil {
+		t.Fatalf("online AudioOnly feed card must map to Audio (not Video): video=%+v audio=%+v", card1.Video, card1.Audio)
+	}
+	card2 := app.weiboPostToPostCard(retweetAudioPost, userView)
+	if card2.Origin == nil || card2.Origin.Video != nil || card2.Origin.Audio == nil {
+		t.Fatalf("retweeted AudioOnly feed card origin must map to Audio (not Video): origin=%+v", card2.Origin)
+	}
+
+	app.CurrentWeiboUser = userView
+	app.CurrentWeiboPosts = []service.WeiboPostView{onlineAudioPost, retweetAudioPost}
+	app.CurrentRoute = RouteWeiboUser
+	app.WeiboUserListState = &ui.ListState{}
+	tt := newTestTester(app.View, 1280, 1200)
+	tt.Frame()
+	if !tt.HasText("在线纯音频节目标题") {
+		t.Fatal("expected uncached online AudioOnly feed card to render audio bar title")
+	}
+	if !tt.HasText("转发原纯音频标题") {
+		t.Fatal("expected retweeted online AudioOnly feed card to render origin audio bar title")
+	}
+	if _, hasVid := tt.Find("播放背景音频：wb-feed-audio:" + audioMid); !hasVid {
+		// BGM bar renders play button with label starting with "播放" or "试听"
+		if !tt.HasText("01:10") {
+			t.Fatal("expected online AudioOnly feed card audio bar to display 01:10 duration")
+		}
+	}
+
+	// 3. Weibo Post Detail retweet card renders audio bar instead of video card.
+	rtCopy := retweetAudioPost
+	app.CurrentWeiboPost = &rtCopy
+	app.CurrentWeiboVideo = nil
+	app.CurrentLibraryDetail = nil
+	app.CurrentRoute = RouteWeiboPost
+	tt.Frame()
+	if !tt.HasText("转发原纯音频标题") {
+		t.Fatal("expected Weibo Post Detail retweet card to render AudioOnly audio bar")
+	}
+	if _, hasVideoBtn := tt.Find("打开微博视频播放器"); hasVideoBtn {
+		t.Fatal("retweeted AudioOnly post detail must NOT render a video player card")
+	}
+
+	// 4. Standalone 1034: AudioOnly view shows "缓存音频" (not "缓存视频") and audio bar.
+	app.CurrentWeiboPost = nil
+	app.CurrentWeiboVideo = &service.WeiboVideoView{
+		ObjectID:   audioOID,
+		CacheKey:   "weibo:video:1034_syn_ui_audio_001",
+		Title:      "独立电台纯音频",
+		AuthorUID:  uid,
+		AuthorName: "电台博主A",
+		Video: &service.WeiboVideoDTO{
+			ObjectID:    audioOID,
+			Title:       "独立电台纯音频",
+			DurationSec: 70,
+			AudioOnly:   true,
+			VideoURL:    "https://us.sinaimg.cn/syn_ui_audio_001.mp4",
+		},
+	}
+	app.CurrentRoute = RouteWeiboPost
+	tt.Frame()
+	if !tt.HasText("缓存音频") {
+		t.Fatal("standalone AudioOnly view must show 缓存音频 button")
+	}
+	if tt.HasText("缓存视频") {
+		t.Fatal("standalone AudioOnly view must NOT show 缓存视频 button")
+	}
+	if _, ok := tt.Find("缓存当前微博音频"); !ok {
+		t.Fatal("standalone AudioOnly view must label cache button 缓存当前微博音频")
+	}
+}

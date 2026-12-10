@@ -1706,7 +1706,8 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 
 	evalPlan := plan
 	if legacyListVideo {
-		// WB-4: List-cache (mymblog) LegacyFallback video has NOT run /tv/api/component.
+		// WB-4: List-cache (mymblog) LegacyFallback video has NOT run /tv/api/component
+		// and omits playback_list size/bitrate metadata.
 		// Strip fallback stream quality metrics so EvaluateWorkPlan checks conflicts and
 		// pure-deletion cleanly without falsely classifying 360p fallback as downgrade/upgrade.
 		evalPlan.Width = 0
@@ -1716,6 +1717,25 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 		evalPlan.QualityName = ""
 		evalPlan.VideoGear = ""
 		evalPlan.DynamicRange = ""
+		// Corroborated stale-metadata videos (cached with real MP4 duration < stale
+		// Weibo API duration) cannot re-run size+bitrate corroboration during list-only
+		// LegacyFallback polls because ExpectedSize/Bitrate are absent. When the same
+		// MediaID matches and local.Duration falls inside corroborable bounds (<= stale
+		// remote duration, >= 10s, >= 50% of remote), avoid raising a false duration
+		// conflict on list polls while still flagging MediaID changes, shorter remote
+		// durations, and full statuses/show checks.
+		if evalPlan.ExpectedSize == 0 && meta.DouyinVideo != nil && strings.TrimSpace(meta.DouyinVideo.File) != "" &&
+			meta.Duration >= 10 && evalPlan.DurationSec > meta.Duration &&
+			float64(meta.Duration) >= float64(evalPlan.DurationSec)*0.50 {
+			lMediaID := library.SingleVideoMediaID(meta)
+			pMediaID := library.SanitizeMediaToken(evalPlan.MediaID)
+			if pMediaID == "" && len(evalPlan.AssetIDs) > 0 {
+				pMediaID = library.SanitizeMediaToken(evalPlan.AssetIDs[0])
+			}
+			if lMediaID != "" && pMediaID != "" && !library.MediaIDsConflict(string(site.Weibo), lMediaID, pMediaID) {
+				evalPlan.DurationSec = meta.Duration
+			}
+		}
 	}
 	report := download.EvaluateWorkPlan(meta, evalPlan, download.WorkEvalOptions{
 		ItemKey:             meta.ItemKey,

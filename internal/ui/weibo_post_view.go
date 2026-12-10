@@ -828,19 +828,36 @@ func (a *App) weiboPostToPostCard(p service.WeiboPostView, fallbackUser *service
 		notePages = weiboMediaToNotePagesScoped(p.Images, cachedItem, false, len(p.Images), false)
 	}
 
+	cachedAudioRel := ""
+	if cachedItem != nil && cachedItem.Music != nil {
+		cachedAudioRel = strings.TrimSpace(cachedItem.Music.File)
+	}
 	var videoCard *PostVideo
-	if p.Video != nil && !p.Video.AudioOnly {
-		hasLocalVid, relCover, _, _ := cachedItemHasVideoForScope(cachedItem, false, p.Retweeted != nil && p.Retweeted.Video != nil)
-		videoCard = &PostVideo{
-			BVID:       firstNonEmptyStrUI(p.Video.ObjectID, p.Mid),
-			Title:      firstNonEmptyStrUI(p.Video.Title, "微博视频"),
-			CoverURL:   firstNonEmptyStrUI(p.Video.CoverURL, p.Video.PublicCoverURL),
-			RelCover:   relCover,
-			Duration:   FormatDuration(p.Video.DurationSec),
-			ItemKey:    itemKey,
-			Cached:     cached && hasLocalVid,
-			Status:     dot,
-			QualityTag: formatWeiboVideoSpec(p.Video),
+	var audioCard *PostAudio
+	if p.Video != nil {
+		if p.Video.AudioOnly {
+			audioCard = &PostAudio{
+				Key:         "wb-feed-audio:" + p.Mid,
+				Title:       firstNonEmptyStrUI(p.Video.Title, "微博音频"),
+				Author:      authorName,
+				DurationSec: p.Video.DurationSec,
+				ItemKey:     itemKey,
+				LocalFile:   cachedAudioRel,
+				OnlineURL:   p.Video.VideoURL,
+			}
+		} else {
+			hasLocalVid, relCover, _, _ := cachedItemHasVideoForScope(cachedItem, false, p.Retweeted != nil && p.Retweeted.Video != nil)
+			videoCard = &PostVideo{
+				BVID:       firstNonEmptyStrUI(p.Video.ObjectID, p.Mid),
+				Title:      firstNonEmptyStrUI(p.Video.Title, "微博视频"),
+				CoverURL:   firstNonEmptyStrUI(p.Video.CoverURL, p.Video.PublicCoverURL),
+				RelCover:   relCover,
+				Duration:   FormatDuration(p.Video.DurationSec),
+				ItemKey:    itemKey,
+				Cached:     cached && hasLocalVid,
+				Status:     dot,
+				QualityTag: formatWeiboVideoSpec(p.Video),
+			}
 		}
 	}
 
@@ -856,18 +873,35 @@ func (a *App) weiboPostToPostCard(p service.WeiboPostView, fallbackUser *service
 				origNotePages = weiboMediaToNotePagesScoped(rt.Images, cachedItem, true, len(p.Images), false)
 			}
 			var origVideo *PostVideo
+			var origAudio *PostAudio
 			if rt.Video != nil {
-				hasOrigVid, origRelCover, _, _ := cachedItemHasVideoForScope(cachedItem, true, p.Video != nil)
-				origVideo = &PostVideo{
-					BVID:       firstNonEmptyStrUI(rt.Video.ObjectID, rt.Mid, p.Mid),
-					Title:      firstNonEmptyStrUI(rt.Video.Title, "微博视频"),
-					CoverURL:   firstNonEmptyStrUI(rt.Video.CoverURL, rt.Video.PublicCoverURL),
-					RelCover:   origRelCover,
-					Duration:   FormatDuration(rt.Video.DurationSec),
-					ItemKey:    itemKey,
-					Cached:     cached && hasOrigVid,
-					Status:     dot,
-					QualityTag: formatWeiboVideoSpec(rt.Video),
+				if rt.Video.AudioOnly {
+					origLocalAudio := ""
+					if audioCard == nil {
+						origLocalAudio = cachedAudioRel
+					}
+					origAudio = &PostAudio{
+						Key:         "wb-orig-audio:" + firstNonEmptyStrUI(rt.Mid, p.Mid),
+						Title:       firstNonEmptyStrUI(rt.Video.Title, "微博音频"),
+						Author:      firstNonEmptyStrUI(rt.Author.ScreenName, "原博主"),
+						DurationSec: rt.Video.DurationSec,
+						ItemKey:     itemKey,
+						LocalFile:   origLocalAudio,
+						OnlineURL:   rt.Video.VideoURL,
+					}
+				} else {
+					hasOrigVid, origRelCover, _, _ := cachedItemHasVideoForScope(cachedItem, true, p.Video != nil)
+					origVideo = &PostVideo{
+						BVID:       firstNonEmptyStrUI(rt.Video.ObjectID, rt.Mid, p.Mid),
+						Title:      firstNonEmptyStrUI(rt.Video.Title, "微博视频"),
+						CoverURL:   firstNonEmptyStrUI(rt.Video.CoverURL, rt.Video.PublicCoverURL),
+						RelCover:   origRelCover,
+						Duration:   FormatDuration(rt.Video.DurationSec),
+						ItemKey:    itemKey,
+						Cached:     cached && hasOrigVid,
+						Status:     dot,
+						QualityTag: formatWeiboVideoSpec(rt.Video),
+					}
 				}
 			}
 			origin = &PostCardData{
@@ -882,6 +916,7 @@ func (a *App) weiboPostToPostCard(p service.WeiboPostView, fallbackUser *service
 				Links:               weiboPostLinksUI(rt, cachedItem, true),
 				NotePages:           origNotePages,
 				Video:               origVideo,
+				Audio:               origAudio,
 				WeiboCard:           rt.Card,
 				WeiboCardLocalCover: findWeiboLocalCardCover(cachedItem, true),
 				WeiboMid:            rt.Mid,
@@ -928,6 +963,7 @@ func (a *App) weiboPostToPostCard(p service.WeiboPostView, fallbackUser *service
 		DotLabel:            "已缓存：" + p.Mid,
 		NotePages:           notePages,
 		Video:               videoCard,
+		Audio:               audioCard,
 		WeiboCard:           p.Card,
 		WeiboCardLocalCover: findWeiboLocalCardCover(cachedItem, false),
 		WeiboMid:            p.Mid,
@@ -1413,7 +1449,19 @@ func (a *App) renderWeiboRetweetCard(c *ui.Context, rt *service.WeiboPostView, o
 				}
 			}
 			if rt.Video != nil {
-				a.renderWeiboDetailVideoCard(c, rt.Video, bindKey, bindCached, true, hasOuterVideo, offline, cacheAct)
+				if rt.Video.AudioOnly {
+					localAudioRel := ""
+					if bindCached != nil && bindCached.Music != nil {
+						localAudioRel = strings.TrimSpace(bindCached.Music.File)
+					}
+					onlineAudioURL := rt.Video.VideoURL
+					if offline {
+						onlineAudioURL = ""
+					}
+					a.renderBGMBarForSite(c, "weibo", "wb-rt-audio:"+firstNonEmptyStrUI(rt.Mid, bindKey), "", firstNonEmptyStrUI(rt.Video.Title, "微博音频"), rtAuthorName, false, rt.Video.DurationSec, bindKey, localAudioRel, onlineAudioURL, "")
+				} else {
+					a.renderWeiboDetailVideoCard(c, rt.Video, bindKey, bindCached, true, hasOuterVideo, offline, cacheAct)
+				}
 			}
 			if rt.Card != nil {
 				a.renderWeiboRichCardWithLocalCover(c, rt.Card, offline, bindKey, findWeiboLocalCardCover(bindCached, true))
@@ -1485,12 +1533,18 @@ func (a *App) renderWeiboStandaloneVideo(c *ui.Context, vv *service.WeiboVideoVi
 						DrawStatusDot(c, dot, "微博视频缓存状态："+vv.ObjectID)
 					}
 					if vv.ObjectID != "" {
+						isAudioOnly := vv.Video != nil && vv.Video.AudioOnly
 						label := "缓存视频"
+						a11yLabel := "缓存当前微博视频"
+						if isAudioOnly {
+							label = "缓存音频"
+							a11yLabel = "缓存当前微博音频"
+						}
 						if dot == "green" {
 							label = "重新缓存"
 						}
 						busy := a.isPending("cache-weibo-video:" + vv.ObjectID)
-						if AccentPillButton(c, label, "缓存当前微博视频").Disabled(busy).Clicked() && !busy {
+						if AccentPillButton(c, label, a11yLabel).Disabled(busy).Clicked() && !busy {
 							a.cacheWeiboVideoNow(vv.ObjectID)
 						}
 					}
@@ -1658,12 +1712,19 @@ func (a *App) renderWeiboOfflineDetail(c *ui.Context, item library.ItemMetadata)
 			if len(outerPages) > 0 {
 				a.renderNotePagesGrid(c, item.ItemKey, "weibo", outerPages, true)
 			}
+			audioFromOrigin := false
+			for _, m := range item.Media {
+				if m.Role == "audio" && m.FromOrigin {
+					audioFromOrigin = true
+					break
+				}
+			}
 			if hasVideo && !videoFromOrigin && !hasVideoNotePage(outerPages) {
 				a.renderWeiboDetailVideoCard(c, &service.WeiboVideoDTO{
 					Title:       firstNonEmptyStrUI(item.Title, "微博视频"),
 					DurationSec: dur,
 				}, item.ItemKey, &item, false, false, true, previewCacheAction{})
-			} else if !hasVideo && item.Music != nil && strings.TrimSpace(item.Music.File) != "" {
+			} else if !hasVideo && !audioFromOrigin && item.Music != nil && strings.TrimSpace(item.Music.File) != "" {
 				a.renderBGMBarForSite(
 					c, "weibo", "wb-offline-audio:"+item.ItemKey, "",
 					firstNonEmptyStrUI(item.Music.Title, item.Title, "微博音频"),
@@ -1694,6 +1755,12 @@ func (a *App) renderWeiboOfflineDetail(c *ui.Context, item library.ItemMetadata)
 					rtView.Video = &service.WeiboVideoDTO{
 						Title:       firstNonEmptyStrUI(orig.Title, item.Title, "微博视频"),
 						DurationSec: dur,
+					}
+				} else if audioFromOrigin && !hasVideo && item.Music != nil && strings.TrimSpace(item.Music.File) != "" {
+					rtView.Video = &service.WeiboVideoDTO{
+						Title:       firstNonEmptyStrUI(item.Music.Title, orig.Title, item.Title, "微博音频"),
+						DurationSec: firstPositiveIntUI(item.Music.Duration, item.Duration),
+						AudioOnly:   true,
 					}
 				}
 				a.renderWeiboRetweetCard(c, rtView, item.ItemKey, &item, 0, false, true, previewCacheAction{})

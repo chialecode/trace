@@ -1296,7 +1296,8 @@ func itemHasWeiboVideoValidationMissing(meta library.ItemMetadata) bool {
 	for _, m := range meta.Missing {
 		item := strings.ToLower(strings.TrimSpace(m.Item))
 		reason := strings.TrimSpace(m.Reason)
-		if item == "video.mp4" && (strings.Contains(reason, "(schema_changed)") || strings.Contains(reason, "(blocked)")) {
+		isVideoSlot := item == "video.mp4" || (strings.HasPrefix(item, "images/") && strings.HasSuffix(item, ".mp4"))
+		if isVideoSlot && (strings.Contains(reason, "(schema_changed)") || strings.Contains(reason, "(blocked)")) {
 			return true
 		}
 		if isWeiboVideoValidationErrorText(reason) {
