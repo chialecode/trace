@@ -1055,3 +1055,487 @@ func TestWebTicketFailOpenCooldownFatalStopAndCancelHandoff(t *testing.T) {
 		}
 	})
 }
+
+func TestWebTicketEnsureMixinAndCheckAndRefreshCookieNoDeadlock(t *testing.T) {
+	t.Parallel()
+	t0 := time.Unix(1700000000, 0).UTC()
+	var ticketCalls, cookieInfoCalls atomic.Int32
+	ticketEntered := make(chan struct{})
+	releaseTicket := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseAll := func() { releaseOnce.Do(func() { close(releaseTicket) }) }
+
+	mux := http.NewServeMux()
+	mux.HandleFunc(webTicketEndpointPath, func(w http.ResponseWriter, r *http.Request) {
+		if ticketCalls.Add(1) == 1 {
+			close(ticketEntered)
+			select {
+			case <-r.Context().Done():
+				return
+			case <-releaseTicket:
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"ticket":     "synth_ticket_seq_lock",
+				"created_at": t0.Unix(),
+				"ttl":        259200,
+				"nav": map[string]any{
+					"img": "https://i0.hdslb.com/bfs/wbi/" + testTicketImgKeyA + ".png",
+					"sub": "https://i0.hdslb.com/bfs/wbi/" + testTicketSubKeyA + ".png",
+				},
+			},
+		})
+	})
+	mux.HandleFunc("/x/web-interface/wbi/view", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{"bvid": "BV17x411w7KC", "aid": 170001, "title": "SeqLock Video", "cid": 1},
+		})
+	})
+	mux.HandleFunc("/x/passport-login/web/cookie/info", func(w http.ResponseWriter, r *http.Request) {
+		cookieInfoCalls.Add(1)
+		if !strings.Contains(r.Header.Get("Cookie"), "bili_ticket=synth_ticket_seq_lock") {
+			t.Errorf("cookie/info missing cached bili_ticket: %q", r.Header.Get("Cookie"))
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{"refresh": false, "timestamp": int64(1700000000123)},
+		})
+	})
+
+	client, store, _, _ := newTestTicketClient(t, mux, true, t0)
+	t.Cleanup(releaseAll)
+	if _, err := store.SaveQR(
+		map[string]string{"SESSDATA": "synth_qr_s", "bili_jct": "synth_qr_jct", "DedeUserID": "10001"},
+		"synth_qr_rt", 10001, "QRUser", "",
+	); err != nil {
+		t.Fatalf("SaveQR: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	videoErrCh := make(chan error, 1)
+	go func() {
+		_, err := client.VideoDetail(ctx, "BV17x411w7KC")
+		videoErrCh <- err
+	}()
+	<-ticketEntered
+
+	// Start CheckAndRefreshCookie (acquires sequenceMu.Lock()) while VideoDetail's
+	// ensureMixinKeyWithAge -> ensureWebTicket holds sequenceMu.RLock() and runs GenWebTicket.
+	refreshErrCh := make(chan error, 1)
+	go func() {
+		_, err := client.CheckAndRefreshCookie(ctx)
+		refreshErrCh <- err
+	}()
+	time.Sleep(25 * time.Millisecond)
+	releaseAll()
+
+	if err := <-videoErrCh; err != nil {
+		t.Fatalf("VideoDetail failed: %v", err)
+	}
+	if err := <-refreshErrCh; err != nil {
+		t.Fatalf("CheckAndRefreshCookie failed: %v", err)
+	}
+	if ticketCalls.Load() != 1 || cookieInfoCalls.Load() != 1 {
+		t.Fatalf("calls: ticket=%d cookieInfo=%d, want 1/1", ticketCalls.Load(), cookieInfoCalls.Load())
+	}
+}
+
+func TestWebTicketMinus352NeverTriggersWBIRetryOrDoubleBreaker(t *testing.T) {
+	t.Parallel()
+	t0 := time.Unix(1700000000, 0).UTC()
+
+	t.Run("cold_start_live_room_play_info_stops_after_single_gen_web_ticket_352", func(t *testing.T) {
+		var ticketCalls, navCalls, playInfoCalls, breakerReports atomic.Int32
+		mux := http.NewServeMux()
+		mux.HandleFunc(webTicketEndpointPath, func(w http.ResponseWriter, r *http.Request) {
+			ticketCalls.Add(1)
+			_, _ = w.Write([]byte(`{"code":-352,"message":"风控校验失败"}`))
+		})
+		mux.HandleFunc("/x/web-interface/nav", func(w http.ResponseWriter, r *http.Request) {
+			navCalls.Add(1)
+			t.Error("must not call /nav after GenWebTicket -352")
+		})
+		mux.HandleFunc("/xlive/web-room/v2/index/getRoomPlayInfo", func(w http.ResponseWriter, r *http.Request) {
+			playInfoCalls.Add(1)
+			t.Error("must not call getRoomPlayInfo after GenWebTicket -352")
+		})
+
+		client, _, _, _ := newTestTicketClient(t, mux, true, t0)
+		client.SetAutomaticRequestHandlers(nil, func(string) { breakerReports.Add(1) })
+		ctx := site.WithAutomaticRequests(context.Background(), "live")
+
+		if _, err := client.LiveRoomPlayInfo(ctx, 7788, []string{"avc"}); !IsKind(err, ErrKindRiskControl) {
+			t.Fatalf("LiveRoomPlayInfo err = %v, want risk_control", err)
+		}
+		if ticketCalls.Load() != 1 || navCalls.Load() != 0 || playInfoCalls.Load() != 0 || breakerReports.Load() != 1 {
+			t.Fatalf("calls: ticket=%d nav=%d playInfo=%d breaker=%d, want 1/0/0/1",
+				ticketCalls.Load(), navCalls.Load(), playInfoCalls.Load(), breakerReports.Load())
+		}
+	})
+
+	t.Run("cached_wbi_video_detail_stops_after_single_gen_web_ticket_352", func(t *testing.T) {
+		var ticketCalls, navCalls, viewCalls, breakerReports atomic.Int32
+		mux := http.NewServeMux()
+		mux.HandleFunc(webTicketEndpointPath, func(w http.ResponseWriter, r *http.Request) {
+			ticketCalls.Add(1)
+			_, _ = w.Write([]byte(`{"code":-352,"message":"风控校验失败"}`))
+		})
+		mux.HandleFunc("/x/web-interface/nav", func(w http.ResponseWriter, r *http.Request) {
+			navCalls.Add(1)
+			t.Error("must not refresh /nav after GenWebTicket -352")
+		})
+		mux.HandleFunc("/x/web-interface/wbi/view", func(w http.ResponseWriter, r *http.Request) {
+			viewCalls.Add(1)
+			t.Error("must not call wbi/view after GenWebTicket -352")
+		})
+
+		client, _, _, _ := newTestTicketClient(t, mux, true, t0)
+		// Pre-seed WBI keys older than 60s so ensureMixinKeyWithAge hits cache
+		// and doWBIGetWithReferer reaches doBiliJSONWithOptions -> ensureWebTicket.
+		client.SetWBIKeys(testTicketImgKeyA, testTicketSubKeyA)
+		client.SetAutomaticRequestHandlers(nil, func(string) { breakerReports.Add(1) })
+		ctx := site.WithAutomaticRequests(context.Background(), "auto-cache")
+
+		if _, err := client.VideoDetail(ctx, "BV17x411w7KC"); !IsKind(err, ErrKindRiskControl) {
+			t.Fatalf("VideoDetail err = %v, want risk_control", err)
+		}
+		if ticketCalls.Load() != 1 || navCalls.Load() != 0 || viewCalls.Load() != 0 || breakerReports.Load() != 1 {
+			t.Fatalf("calls: ticket=%d nav=%d view=%d breaker=%d, want 1/0/0/1",
+				ticketCalls.Load(), navCalls.Load(), viewCalls.Load(), breakerReports.Load())
+		}
+	})
+
+	t.Run("cached_wbi_danmaku_stops_after_single_gen_web_ticket_352", func(t *testing.T) {
+		var ticketCalls, navCalls, segCalls, breakerReports atomic.Int32
+		mux := http.NewServeMux()
+		mux.HandleFunc(webTicketEndpointPath, func(w http.ResponseWriter, r *http.Request) {
+			ticketCalls.Add(1)
+			_, _ = w.Write([]byte(`{"code":-352,"message":"风控校验失败"}`))
+		})
+		mux.HandleFunc("/x/web-interface/nav", func(w http.ResponseWriter, r *http.Request) {
+			navCalls.Add(1)
+			t.Error("must not refresh /nav after GenWebTicket -352")
+		})
+		mux.HandleFunc("/x/v2/dm/wbi/web/seg.so", func(w http.ResponseWriter, r *http.Request) {
+			segCalls.Add(1)
+			t.Error("must not call seg.so after GenWebTicket -352")
+		})
+
+		client, _, _, _ := newTestTicketClient(t, mux, true, t0)
+		client.SetWBIKeys(testTicketImgKeyA, testTicketSubKeyA)
+		client.markDanmakuUseWBI()
+		client.SetAutomaticRequestHandlers(nil, func(string) { breakerReports.Add(1) })
+		ctx := site.WithAutomaticRequests(context.Background(), "auto-cache")
+
+		if _, err := client.DanmakuXML(ctx, 556677, 120, "BV17x411w7KC"); !IsKind(err, ErrKindRiskControl) {
+			t.Fatalf("DanmakuXML err = %v, want risk_control", err)
+		}
+		if ticketCalls.Load() != 1 || navCalls.Load() != 0 || segCalls.Load() != 0 || breakerReports.Load() != 1 {
+			t.Fatalf("calls: ticket=%d nav=%d seg=%d breaker=%d, want 1/0/0/1",
+				ticketCalls.Load(), navCalls.Load(), segCalls.Load(), breakerReports.Load())
+		}
+	})
+}
+
+func TestWebTicketClientAPITimeoutFailOpenCooldownAndNavFallback(t *testing.T) {
+	t.Parallel()
+	t0 := time.Unix(1700000000, 0).UTC()
+
+	t.Run("gen_web_ticket_client_timeout_fails_open_with_10m_cooldown", func(t *testing.T) {
+		var ticketCalls atomic.Int32
+		var hangTicket atomic.Bool
+		hangTicket.Store(true)
+		unblockHang := make(chan struct{})
+		var unblockOnce sync.Once
+		releaseHang := func() { unblockOnce.Do(func() { close(unblockHang) }) }
+
+		var cookieMu sync.Mutex
+		var lastCookie string
+		var clkMu sync.Mutex
+		curNow := t0
+
+		mux := http.NewServeMux()
+		mux.HandleFunc(webTicketEndpointPath, func(w http.ResponseWriter, r *http.Request) {
+			ticketCalls.Add(1)
+			if hangTicket.Load() {
+				select {
+				case <-r.Context().Done():
+					return
+				case <-unblockHang:
+					return
+				}
+			}
+			clkMu.Lock()
+			ts := curNow.Unix()
+			clkMu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"ticket":     "synth_ticket_after_timeout",
+					"created_at": ts,
+					"ttl":        259200,
+				},
+			})
+		})
+		mux.HandleFunc("/x/web-interface/card", func(w http.ResponseWriter, r *http.Request) {
+			cookieMu.Lock()
+			lastCookie = r.Header.Get("Cookie")
+			cookieMu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{"card": map[string]any{"mid": "10001", "name": "TimeoutOK"}},
+			})
+		})
+
+		srv := httptest.NewServer(mux)
+		t.Cleanup(srv.Close)
+		t.Cleanup(releaseHang)
+
+		store, _, err := credential.Open(filepath.Join(t.TempDir(), "bili.dpapi"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.SaveManual("SESSDATA=synth_to_s; bili_jct=synth_to_jct; DedeUserID=10001", ""); err != nil {
+			t.Fatal(err)
+		}
+		client := NewClient(ClientOptions{
+			CredStore:            store,
+			Endpoints:            Endpoints{APIBase: srv.URL},
+			APITimeout:           80 * time.Millisecond,
+			PacingInterval:       -1,
+			AllowLocalhost:       true,
+			AutoRefreshWebTicket: boolPtr(true),
+			NowFunc: func() time.Time {
+				clkMu.Lock()
+				defer clkMu.Unlock()
+				return curNow
+			},
+		})
+
+		// 1. Caller uses background ctx (ctx.Err()==nil); GenWebTicket hits 80ms client APITimeout
+		// -> must fail open and record 10m cooldown so UserCard still succeeds.
+		if _, err := client.UserCard(context.Background(), 10001); err != nil {
+			t.Fatalf("UserCard after GenWebTicket client timeout failed: %v", err)
+		}
+		if ticketCalls.Load() != 1 {
+			t.Fatalf("ticketCalls after 1st call = %d, want 1", ticketCalls.Load())
+		}
+
+		// 2. +5m (inside 10m cooldown): must NOT hit GenWebTicket again!
+		clkMu.Lock()
+		curNow = curNow.Add(5 * time.Minute)
+		clkMu.Unlock()
+		if _, err := client.UserCard(context.Background(), 10001); err != nil {
+			t.Fatalf("UserCard during timeout cooldown failed: %v", err)
+		}
+		if ticketCalls.Load() != 1 {
+			t.Fatalf("ticketCalls during timeout cooldown = %d, want 1", ticketCalls.Load())
+		}
+
+		// 3. +11m (past 10m cooldown): retries GenWebTicket and attaches ticket.
+		hangTicket.Store(false)
+		releaseHang()
+		clkMu.Lock()
+		curNow = curNow.Add(6 * time.Minute)
+		clkMu.Unlock()
+		if _, err := client.UserCard(context.Background(), 10001); err != nil {
+			t.Fatalf("UserCard after timeout cooldown recovery failed: %v", err)
+		}
+		if ticketCalls.Load() != 2 {
+			t.Fatalf("ticketCalls after recovery = %d, want 2", ticketCalls.Load())
+		}
+		cookieMu.Lock()
+		gotCK := lastCookie
+		cookieMu.Unlock()
+		if !strings.Contains(gotCK, "bili_ticket=synth_ticket_after_timeout") {
+			t.Fatalf("Cookie after timeout recovery = %q, missing bili_ticket", gotCK)
+		}
+	})
+
+	t.Run("nav_client_timeout_falls_back_to_gen_web_ticket", func(t *testing.T) {
+		var navCalls, ticketCalls atomic.Int32
+		unblockNav := make(chan struct{})
+		var unblockOnce sync.Once
+		releaseNav := func() { unblockOnce.Do(func() { close(unblockNav) }) }
+
+		mux := http.NewServeMux()
+		mux.HandleFunc("/x/web-interface/nav", func(w http.ResponseWriter, r *http.Request) {
+			navCalls.Add(1)
+			select {
+			case <-r.Context().Done():
+				return
+			case <-unblockNav:
+				return
+			}
+		})
+		mux.HandleFunc(webTicketEndpointPath, func(w http.ResponseWriter, r *http.Request) {
+			ticketCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"ticket":     "synth_ticket_nav_timeout_fb",
+					"created_at": t0.Unix(),
+					"ttl":        259200,
+					"nav": map[string]any{
+						"img": "https://i0.hdslb.com/bfs/wbi/" + testTicketImgKeyB + ".png",
+						"sub": "https://i0.hdslb.com/bfs/wbi/" + testTicketSubKeyB + ".png",
+					},
+				},
+			})
+		})
+		mux.HandleFunc("/x/web-interface/wbi/view", func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{"bvid": "BV17x411w7KC", "aid": 170001, "title": "Nav Timeout Fallback", "cid": 1},
+			})
+		})
+
+		srv := httptest.NewServer(mux)
+		t.Cleanup(srv.Close)
+		t.Cleanup(releaseNav)
+
+		store, _, err := credential.Open(filepath.Join(t.TempDir(), "bili.dpapi"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.SaveManual("SESSDATA=synth_nt_s; bili_jct=synth_nt_jct; DedeUserID=10001", ""); err != nil {
+			t.Fatal(err)
+		}
+		client := NewClient(ClientOptions{
+			CredStore:            store,
+			Endpoints:            Endpoints{APIBase: srv.URL},
+			APITimeout:           80 * time.Millisecond,
+			PacingInterval:       -1,
+			AllowLocalhost:       true,
+			AutoRefreshWebTicket: boolPtr(false),
+			NowFunc:              func() time.Time { return t0 },
+		})
+
+		vd, err := client.VideoDetail(context.Background(), "BV17x411w7KC")
+		if err != nil || vd.Title != "Nav Timeout Fallback" {
+			t.Fatalf("VideoDetail after /nav client timeout = (%+v, %v), want Nav Timeout Fallback", vd, err)
+		}
+		if navCalls.Load() != 1 || ticketCalls.Load() != 1 {
+			t.Fatalf("calls: nav=%d ticket=%d, want 1/1", navCalls.Load(), ticketCalls.Load())
+		}
+	})
+}
+
+func TestWebTicketSingleflightIsolatesAutomaticQuotaBackoffFromManualAndLive(t *testing.T) {
+	t.Parallel()
+	t0 := time.Unix(1700000000, 0).UTC()
+
+	for _, rejectKind := range []string{ErrKindQuota, ErrKindBackoff} {
+		t.Run(rejectKind, func(t *testing.T) {
+			var ticketCalls atomic.Int32
+			var cookieMu sync.Mutex
+			seenCookies := make(map[string]string)
+
+			mux := http.NewServeMux()
+			mux.HandleFunc(webTicketEndpointPath, func(w http.ResponseWriter, r *http.Request) {
+				ticketCalls.Add(1)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"code": 0,
+					"data": map[string]any{
+						"ticket":     "synth_ticket_isolated_" + rejectKind,
+						"created_at": t0.Unix(),
+						"ttl":        259200,
+					},
+				})
+			})
+			mux.HandleFunc("/x/web-interface/card", func(w http.ResponseWriter, r *http.Request) {
+				cookieMu.Lock()
+				seenCookies[r.URL.Query().Get("mid")] = r.Header.Get("Cookie")
+				cookieMu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"code": 0,
+					"data": map[string]any{"card": map[string]any{"mid": r.URL.Query().Get("mid"), "name": "UP"}},
+				})
+			})
+
+			client, _, _, _ := newTestTicketClient(t, mux, true, t0)
+			client.SetAutomaticRequestHandlersFor(
+				func(source string) error {
+					if source == "auto-cache" {
+						return &SiteError{Site: site.Bilibili, Kind: rejectKind, Message: "blocked for auto-cache"}
+					}
+					return nil
+				},
+				nil,
+			)
+
+			// Hold apiGate so auto-cache leader installs c.ticketCall and blocks in beginAPI
+			// before hitting allowAutomaticRequest, letting manual & live waiters deterministically
+			// park on the same ticketCall.
+			client.apiGate <- struct{}{}
+			gateHeld := true
+			releaseGate := func() {
+				if gateHeld {
+					gateHeld = false
+					<-client.apiGate
+				}
+			}
+			t.Cleanup(releaseGate)
+
+			autoErrCh := make(chan error, 1)
+			go func() {
+				_, err := client.UserCard(WithAutomaticRequests(context.Background(), "auto-cache"), 10001)
+				autoErrCh <- err
+			}()
+
+			// Wait until auto-cache leader installs c.ticketCall.
+			deadline := time.Now().Add(2 * time.Second)
+			for {
+				client.ticketMu.Lock()
+				installed := client.ticketCall != nil && client.ticketCall.autoSource == "auto-cache"
+				client.ticketMu.Unlock()
+				if installed {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("timed out waiting for auto-cache singleflight leader")
+				}
+				time.Sleep(2 * time.Millisecond)
+			}
+
+			manualErrCh := make(chan error, 1)
+			go func() {
+				_, err := client.UserCard(context.Background(), 10002)
+				manualErrCh <- err
+			}()
+			liveErrCh := make(chan error, 1)
+			go func() {
+				_, err := client.UserCard(WithAutomaticRequests(context.Background(), "live"), 10003)
+				liveErrCh <- err
+			}()
+			// Give manual and live goroutines time to park on <-call.done.
+			time.Sleep(25 * time.Millisecond)
+			releaseGate()
+
+			if err := <-autoErrCh; !IsKind(err, rejectKind) {
+				t.Fatalf("auto-cache err = %v, want %q", err, rejectKind)
+			}
+			if err := <-manualErrCh; err != nil {
+				t.Fatalf("manual request poisoned by auto-cache %s: %v", rejectKind, err)
+			}
+			if err := <-liveErrCh; err != nil {
+				t.Fatalf("live request poisoned by auto-cache %s: %v", rejectKind, err)
+			}
+			if got := ticketCalls.Load(); got != 1 {
+				t.Fatalf("ticketCalls = %d, want 1 (auto-cache rejected before HTTP; manual+live shared 1 fetch)", got)
+			}
+			cookieMu.Lock()
+			defer cookieMu.Unlock()
+			for _, mid := range []string{"10002", "10003"} {
+				if !strings.Contains(seenCookies[mid], "bili_ticket=synth_ticket_isolated_"+rejectKind) {
+					t.Errorf("mid %s Cookie = %q, missing ticket", mid, seenCookies[mid])
+				}
+			}
+		})
+	}
+}

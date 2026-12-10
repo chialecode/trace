@@ -929,14 +929,17 @@ func (c *Client) doWBIGetWithReferer(ctx context.Context, path string, params ur
 		return nil
 	}
 
-	var se *SiteError
-	if errors.As(err, &se) && se.Code == -352 && !strings.Contains(se.Message, "v_voucher") && fromCache && keyAge > wbiRetryMinKeyAge {
+	if isRetryableWBI352(err) && fromCache && keyAge > wbiRetryMinKeyAge {
 		// Refresh WBI keys once and retry once when the cached key is older than 60s;
 		// a -352 on a brand-new key (<60s old) signals genuine risk control and stops immediately.
 		mixin2, rErr := c.ensureMixinKey(ctx, true)
 		if rErr != nil {
-			c.ReportAutomaticError(ctx, err)
-			return err
+			// ensureMixinKey already reported risk_control / rate_limited errors.
+			if kind := KindOf(rErr); kind != ErrKindRiskControl && kind != ErrKindRateLimited {
+				c.ReportAutomaticError(ctx, err)
+				return err
+			}
+			return rErr
 		}
 		signed2 := SignWBIParams(params, mixin2, c.nowFunc().Unix())
 		retryURL := strings.TrimRight(c.endpoints.APIBase, "/") + path + "?" + EncodeWBIQuery(signed2)

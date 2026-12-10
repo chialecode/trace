@@ -39,6 +39,7 @@ type WebTicket struct {
 
 type webTicketCall struct {
 	credHash       string
+	autoSource     string
 	done           chan struct{}
 	err            error
 	callerCanceled bool
@@ -192,6 +193,12 @@ func (c *Client) ensureWebTicket(ctx context.Context) error {
 	if c == nil || !c.autoRefreshWebTicket || c.credStore == nil || !c.credStore.HasActiveCredential() {
 		return nil
 	}
+	// Acquire sequenceMu read lock before ticketMu/ticketCall so global lock order
+	// stays strictly sequenceMu -> ticketMu -> apiGate (preventing AB-BA deadlock
+	// with CheckAndRefreshCookie holding sequenceMu.Lock()).
+	ctx, unlock := c.beginSequence(ctx, false)
+	defer unlock()
+	autoSource := AutomaticRequestSource(ctx)
 	for {
 		credHash := c.currentCredHash()
 		if credHash == "" {
@@ -231,6 +238,11 @@ func (c *Client) ensureWebTicket(ctx context.Context) error {
 						}
 						continue
 					}
+					// Do not leak a source-scoped automatic quota/backoff rejection
+					// onto concurrent manual ("") or isolated ("live") waiters.
+					if (IsKind(call.err, ErrKindQuota) || IsKind(call.err, ErrKindBackoff)) && autoSource != call.autoSource {
+						continue
+					}
 					return call.err
 				}
 				return nil
@@ -239,8 +251,9 @@ func (c *Client) ensureWebTicket(ctx context.Context) error {
 
 		startGen := c.ticketGen
 		call := &webTicketCall{
-			credHash: credHash,
-			done:     make(chan struct{}),
+			credHash:   credHash,
+			autoSource: autoSource,
+			done:       make(chan struct{}),
 		}
 		c.ticketCall = call
 		c.ticketMu.Unlock()
@@ -264,7 +277,10 @@ func (c *Client) executeWebTicketCall(ctx context.Context, call *webTicketCall, 
 
 	wt, fetchErr := c.fetchWebTicket(ctx, false)
 	if fetchErr != nil {
-		if ctx.Err() != nil || errors.Is(fetchErr, context.Canceled) || errors.Is(fetchErr, context.DeadlineExceeded) {
+		// Distinguish caller cancellation/deadline from HTTP client APITimeout
+		// (net/http's timeoutError satisfies errors.Is(err, context.DeadlineExceeded)
+		// even when caller ctx.Err() == nil); client timeouts must fail-open + cooldown.
+		if ctx.Err() != nil {
 			return fetchErr
 		}
 		if isFatalWebTicketError(fetchErr) {
@@ -444,6 +460,11 @@ func isFatalWebTicketError(err error) bool {
 	}
 }
 
+func isWebTicketError(err error) bool {
+	var se *SiteError
+	return errors.As(err, &se) && strings.Contains(se.Endpoint, webTicketEndpointPath)
+}
+
 func shouldFallbackNavToWebTicket(ctx context.Context, navErr error) bool {
 	if navErr == nil || ctx.Err() != nil {
 		return false
@@ -453,16 +474,15 @@ func shouldFallbackNavToWebTicket(ctx context.Context, navErr error) bool {
 		return false
 	}
 	// Never re-invoke GenWebTicket if the error already originated from GenWebTicket itself.
-	if strings.Contains(se.Endpoint, webTicketEndpointPath) {
+	if isWebTicketError(navErr) {
 		return false
 	}
 	if se.HTTPStatus == http.StatusPreconditionFailed || se.Code == -412 {
 		return true
 	}
-	if se.Kind == ErrKindNetwork && !errors.Is(navErr, context.Canceled) && !errors.Is(navErr, context.DeadlineExceeded) {
-		return true
-	}
-	return false
+	// Caller ctx.Err() == nil above guarantees client APITimeout/ResponseHeaderTimeout
+	// falls back cleanly while caller cancellation/deadline stops immediately.
+	return se.Kind == ErrKindNetwork
 }
 
 func (c *Client) fallbackWBIKeysFromWebTicket(ctx context.Context, navErr error) (string, error) {
@@ -473,7 +493,7 @@ func (c *Client) fallbackWBIKeysFromWebTicket(ctx context.Context, navErr error)
 
 	wt, tErr := c.fetchWebTicket(ctx, false)
 	if tErr != nil {
-		if ctx.Err() != nil || errors.Is(tErr, context.Canceled) || errors.Is(tErr, context.DeadlineExceeded) {
+		if ctx.Err() != nil {
 			return "", tErr
 		}
 		if isFatalWebTicketError(tErr) {

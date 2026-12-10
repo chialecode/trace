@@ -106,7 +106,7 @@ func (c *Client) DanmakuXMLWithOptions(ctx context.Context, cid int64, durationS
 
 func isRetryableWBI352(err error) bool {
 	var se *SiteError
-	return errors.As(err, &se) && se.Code == -352 && !strings.Contains(se.Message, "v_voucher")
+	return errors.As(err, &se) && se.Code == -352 && !strings.Contains(se.Message, "v_voucher") && !isWebTicketError(err)
 }
 
 func (c *Client) fetchDanmakuSegment(ctx context.Context, q url.Values, videoID string, segIdx int, useWBI bool) ([]byte, string, bool, bool, error) {
