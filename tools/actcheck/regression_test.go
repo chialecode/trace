@@ -19,22 +19,75 @@ import (
 	"github.com/chialecode/trace/internal/sitecheck"
 )
 
+func TestDispatchActSkeletonGuards(t *testing.T) {
+	t.Parallel()
+
+	if err := dispatchAct("", ".", "", 20*time.Second, registeredActs); err == nil {
+		t.Fatal("expected error when -act is empty")
+	}
+	if err := dispatchAct("act099", ".", "", 31*time.Second, registeredActs); err == nil || !strings.Contains(err.Error(), "30s") {
+		t.Fatalf("expected 30s recording cap error, got: %v", err)
+	}
+	for _, retired := range []string{"act006", "act007", "act010", "act024", "act030"} {
+		if err := dispatchAct(retired, ".", "", 20*time.Second, registeredActs); err == nil || !strings.Contains(err.Error(), "retired") {
+			t.Fatalf("expected retired authorization error for %s, got: %v", retired, err)
+		}
+	}
+
+	var gotRoot, gotOut string
+	var gotRecord time.Duration
+	handlers := map[string]actHandler{
+		"act999": func(root, out string, recordFor time.Duration) error {
+			gotRoot, gotOut, gotRecord = root, out, recordFor
+			return nil
+		},
+	}
+	if err := dispatchAct("act999", "/repo", "", 15*time.Second, handlers); err != nil {
+		t.Fatalf("dispatchAct registered handler failed: %v", err)
+	}
+	wantOut := filepath.Join("artifacts", "site-check", "act999.json")
+	if gotRoot != "/repo" || gotOut != wantOut || gotRecord != 15*time.Second {
+		t.Fatalf("dispatch args = (%q, %q, %v), want (%q, %q, %v)", gotRoot, gotOut, gotRecord, "/repo", wantOut, 15*time.Second)
+	}
+}
+
 func TestCategoryAllowlistBlocksDisallowedEndpointsBeforeGate(t *testing.T) {
 	t.Parallel()
-	noopOK := func(counter *atomic.Int64) http.RoundTripper {
+	noopOK := func(counter *atomic.Int64, status int) http.RoundTripper {
 		return roundTrip(func(r *http.Request) (*http.Response, error) {
 			counter.Add(1)
 			return &http.Response{
-				StatusCode: http.StatusOK,
+				StatusCode: status,
 				Header:     http.Header{"Content-Type": []string{"application/json"}},
 				Body:       http.NoBody,
 			}, nil
 		})
 	}
 
-	t.Run("act019 only permits nav and dynamic_detail", func(t *testing.T) {
+	limits := map[string]int{
+		"nav":            1,
+		"dynamic_detail": 1,
+		"zero_cap":       0,
+	}
+	classify := func(r *http.Request) (string, bool) {
+		switch r.URL.Path {
+		case "/nav":
+			return "nav", false
+		case "/detail":
+			return "dynamic_detail", false
+		case "/zero":
+			return "zero_cap", false
+		case "/media.mp4":
+			return "media", true
+		default:
+			return "other", false
+		}
+	}
+
+	t.Run("disallowed and zero-limit endpoints blocked before upstream and ledger", func(t *testing.T) {
+		t.Parallel()
 		gate, err := sitecheck.OpenGate(t.TempDir(), sitecheck.Limits{
-			ActID: act019ID, MaxRuns: 1, MaxAPICalls: act019MaxAPI, MaxByCategory: act019APILimits,
+			ActID: "act-allowlist", MaxRuns: 1, MaxAPICalls: 2, MaxByCategory: limits,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -42,24 +95,21 @@ func TestCategoryAllowlistBlocksDisallowedEndpointsBeforeGate(t *testing.T) {
 		var upstream atomic.Int64
 		ck := &checker{
 			gate:      gate,
-			apiLimits: act019APILimits,
-			vod:       &mediaBudget{name: "cdn", maxRequests: 1, maxBytes: 1024},
+			apiLimits: limits,
+			classify:  classify,
+			vod:       &mediaBudget{name: "vod", maxRequests: 1, maxBytes: 1024},
 			live:      &mediaBudget{name: "live"},
 			statuses:  map[string]int{},
 		}
-		rt := ck.wrap(noopOK(&upstream))
+		rt := ck.wrap(noopOK(&upstream, http.StatusOK))
 
-		disallowed := []string{
-			"https://api.bilibili.com/x/web-interface/view",
-			"https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space",
-			"https://api.bilibili.com/x/player/wbi/playurl",
-			"https://api.bilibili.com/x/space/wbi/arc/search",
-			"https://api.bilibili.com/x/unknown/endpoint",
-		}
-		for _, rawURL := range disallowed {
+		for _, rawURL := range []string{
+			"https://api.example.invalid/unknown",
+			"https://api.example.invalid/zero",
+		} {
 			req, _ := http.NewRequest(http.MethodGet, rawURL, nil)
 			if _, err := rt.RoundTrip(req); !errors.Is(err, sitecheck.ErrQuotaExceeded) {
-				t.Fatalf("act019 %s: expected ErrQuotaExceeded, got %v", rawURL, err)
+				t.Fatalf("%s: expected ErrQuotaExceeded, got %v", rawURL, err)
 			}
 		}
 		if upstream.Load() != 0 || gate.Usage().APICalls != 0 {
@@ -67,301 +117,220 @@ func TestCategoryAllowlistBlocksDisallowedEndpointsBeforeGate(t *testing.T) {
 		}
 
 		for _, rawURL := range []string{
-			"https://api.bilibili.com/x/web-interface/nav",
-			"https://api.bilibili.com/x/polymer/web-dynamic/v1/detail",
+			"https://api.example.invalid/nav",
+			"https://api.example.invalid/detail",
 		} {
 			req, _ := http.NewRequest(http.MethodGet, rawURL, nil)
 			if _, err := rt.RoundTrip(req); err != nil {
-				t.Fatalf("act019 allowed %s failed: %v", rawURL, err)
+				t.Fatalf("allowed %s failed: %v", rawURL, err)
 			}
 		}
 		if upstream.Load() != 2 || gate.Usage().APICalls != 2 {
 			t.Fatalf("expected 2 allowed calls, got upstream=%d ledger=%d", upstream.Load(), gate.Usage().APICalls)
 		}
-	})
 
-	t.Run("act006 and act007 block dynamic_detail", func(t *testing.T) {
-		for _, id := range []string{"act006", "act007"} {
-			q := acts[id]
-			gate, err := sitecheck.OpenGate(t.TempDir(), sitecheck.Limits{
-				ActID: id, MaxRuns: q.maxRuns, MaxAPICalls: q.maxAPI, MaxByCategory: q.api,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			var upstream atomic.Int64
-			ck := &checker{
-				gate:      gate,
-				apiLimits: q.api,
-				vod:       &mediaBudget{name: "vod", maxRequests: 1, maxBytes: 1024},
-				live:      &mediaBudget{name: "live", maxRequests: 1, maxBytes: 1024},
-				statuses:  map[string]int{},
-			}
-			rt := ck.wrap(noopOK(&upstream))
-			req, _ := http.NewRequest(http.MethodGet, "https://api.bilibili.com/x/polymer/web-dynamic/v1/detail", nil)
-			if _, err := rt.RoundTrip(req); !errors.Is(err, sitecheck.ErrQuotaExceeded) {
-				t.Fatalf("%s dynamic_detail: expected ErrQuotaExceeded, got %v", id, err)
-			}
-			if upstream.Load() != 0 || gate.Usage().APICalls != 0 {
-				t.Fatalf("%s disallowed dynamic_detail hit upstream (%d) or ledger (%d)", id, upstream.Load(), gate.Usage().APICalls)
-			}
+		// Exceeding total API cap is blocked before upstream.
+		req, _ := http.NewRequest(http.MethodGet, "https://api.example.invalid/nav", nil)
+		if _, err := rt.RoundTrip(req); !errors.Is(err, sitecheck.ErrQuotaExceeded) {
+			t.Fatalf("over-cap request: expected ErrQuotaExceeded, got %v", err)
+		}
+		if upstream.Load() != 2 {
+			t.Fatalf("over-cap request reached upstream: %d", upstream.Load())
 		}
 	})
 
-	t.Run("act012 and act014 block reflow_info", func(t *testing.T) {
-		for _, fu := range []liveFollowup{act012Followup, act014Followup} {
-			gate, err := sitecheck.OpenGate(t.TempDir(), sitecheck.Limits{
-				ActID: fu.id, MaxRuns: 1, MaxAPICalls: fu.maxAPICalls, MaxByCategory: fu.apiLimits,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			var upstream atomic.Int64
-			ck := &act010Checker{
-				gate:           gate,
-				apiLimits:      fu.apiLimits,
-				vod:            &mediaBudget{name: "vod"},
-				live:           &mediaBudget{name: "live", maxRequests: fu.maxLiveReqs, maxBytes: act010MaxLiveBytes},
-				hls:            &mediaBudget{name: "hls_playlist", maxRequests: fu.maxHLSReqs, maxBytes: act011MaxHLSBytes},
-				statuses:       map[string]int{},
-				apiStatusCodes: map[string]map[int]int{},
-			}
-			rt := ck.wrap(noopOK(&upstream))
-			for _, rawURL := range []string{
-				"https://webcast.amemv.com/webcast/room/reflow/info/",
-				"https://www.douyin.com/aweme/v1/web/aweme/post/",
-				"https://www.douyin.com/aweme/v1/web/user/profile/other/",
-				"https://www.douyin.com/aweme/v1/web/aweme/detail/",
-			} {
-				req, _ := http.NewRequest(http.MethodGet, rawURL, nil)
-				if _, err := rt.RoundTrip(req); !errors.Is(err, sitecheck.ErrQuotaExceeded) {
-					t.Fatalf("%s %s: expected ErrQuotaExceeded, got %v", fu.id, rawURL, err)
-				}
-			}
-			if upstream.Load() != 0 || gate.Usage().APICalls != 0 {
-				t.Fatalf("%s disallowed calls hit upstream (%d) or ledger (%d)", fu.id, upstream.Load(), gate.Usage().APICalls)
-			}
-		}
-	})
-
-	t.Run("act015-act018 block aweme_post web_enter profile_other reflow_info hls_playlist", func(t *testing.T) {
+	t.Run("http 412 trips stop latch and blocks subsequent requests", func(t *testing.T) {
+		t.Parallel()
 		gate, err := sitecheck.OpenGate(t.TempDir(), sitecheck.Limits{
-			ActID: act015ID, MaxRuns: 1, MaxAPICalls: act015MaxAPICalls, MaxByCategory: act015APILimits,
+			ActID: "act-stop412", MaxRuns: 1, MaxAPICalls: 4, MaxByCategory: map[string]int{"nav": 4},
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		var upstream atomic.Int64
-		ck := &act010Checker{
-			gate:           gate,
-			apiLimits:      act015APILimits,
-			vod:            &mediaBudget{name: "vod", maxRequests: act015MaxVODRequests, maxBytes: act015MaxVODBytes},
-			live:           &mediaBudget{name: "live"},
-			statuses:       map[string]int{},
-			apiStatusCodes: map[string]map[int]int{},
-		}
-		rt := ck.wrap(noopOK(&upstream))
-		for _, rawURL := range []string{
-			"https://www.douyin.com/aweme/v1/web/aweme/post/",
-			"https://live.douyin.com/webcast/room/web/enter/",
-			"https://www.douyin.com/aweme/v1/web/user/profile/other/",
-			"https://webcast.amemv.com/webcast/room/reflow/info/",
-			"https://pull-hls.douyincdn.com/live/origin.m3u8",
-		} {
-			req, _ := http.NewRequest(http.MethodGet, rawURL, nil)
-			if _, err := rt.RoundTrip(req); !errors.Is(err, sitecheck.ErrQuotaExceeded) {
-				t.Fatalf("act015 %s: expected ErrQuotaExceeded, got %v", rawURL, err)
-			}
-		}
-		if upstream.Load() != 0 || gate.Usage().APICalls != 0 {
-			t.Fatalf("act015 disallowed calls hit upstream (%d) or ledger (%d)", upstream.Load(), gate.Usage().APICalls)
-		}
-	})
-
-	t.Run("act020 blocks categories not enabled in apiLimits", func(t *testing.T) {
-		restricted := map[string]int{"bili_nav": 1}
-		gate, err := sitecheck.OpenGate(t.TempDir(), sitecheck.Limits{
-			ActID: act020ID, MaxRuns: 1, MaxAPICalls: 5, MaxByCategory: restricted,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var upstream atomic.Int64
-		ck := &act020Checker{
+		ck := &checker{
 			gate:      gate,
-			apiLimits: restricted,
-			stopped:   map[string]string{},
+			apiLimits: map[string]int{"nav": 4},
+			classify:  classify,
+			vod:       &mediaBudget{name: "vod", maxRequests: 1, maxBytes: 1024},
 			statuses:  map[string]int{},
 		}
-		rt := ck.wrap(noopOK(&upstream))
-		req, _ := http.NewRequest(http.MethodGet, "https://api.bilibili.com/x/v3/fav/resource/list", nil)
-		if _, err := rt.RoundTrip(req); !errors.Is(err, sitecheck.ErrQuotaExceeded) {
-			t.Fatalf("act020 disallowed category: expected ErrQuotaExceeded, got %v", err)
+		rt := ck.wrap(noopOK(&upstream, http.StatusPreconditionFailed))
+
+		req1, _ := http.NewRequest(http.MethodGet, "https://api.example.invalid/nav", nil)
+		if _, err := rt.RoundTrip(req1); err != nil {
+			t.Fatalf("first request err = %v", err)
 		}
-		if upstream.Load() != 0 || gate.Usage().APICalls != 0 {
-			t.Fatalf("act020 disallowed call hit upstream (%d) or ledger (%d)", upstream.Load(), gate.Usage().APICalls)
+		if ck.stopReason() != "http_412" {
+			t.Fatalf("stopReason = %q, want http_412", ck.stopReason())
+		}
+		req2, _ := http.NewRequest(http.MethodGet, "https://api.example.invalid/nav", nil)
+		if _, err := rt.RoundTrip(req2); err == nil || !strings.Contains(err.Error(), "http_412") {
+			t.Fatalf("second request after 412 err = %v, want stopped error", err)
+		}
+		if upstream.Load() != 1 || gate.Usage().APICalls != 1 {
+			t.Fatalf("post-stop request hit upstream (%d) or ledger (%d)", upstream.Load(), gate.Usage().APICalls)
+		}
+	})
+
+	t.Run("media budget blocks over-cap requests before upstream", func(t *testing.T) {
+		t.Parallel()
+		var upstream atomic.Int64
+		ck := &checker{
+			classify: classify,
+			vod:      &mediaBudget{name: "vod", maxRequests: 1, maxBytes: 1024},
+			statuses: map[string]int{},
+		}
+		rt := ck.wrap(noopOK(&upstream, http.StatusOK))
+
+		req1, _ := http.NewRequest(http.MethodGet, "https://cdn.example.invalid/media.mp4", nil)
+		if _, err := rt.RoundTrip(req1); err != nil {
+			t.Fatalf("first media request failed: %v", err)
+		}
+		req2, _ := http.NewRequest(http.MethodGet, "https://cdn.example.invalid/media.mp4", nil)
+		if _, err := rt.RoundTrip(req2); !errors.Is(err, sitecheck.ErrQuotaExceeded) {
+			t.Fatalf("second media request err = %v, want ErrQuotaExceeded", err)
+		}
+		if upstream.Load() != 1 {
+			t.Fatalf("over-cap media request reached upstream (%d)", upstream.Load())
 		}
 	})
 }
 
-func TestLiveFLVReconnectRetryAfterRedirectedAttemptFailure(t *testing.T) {
+func TestStepRunnerPanicRecoveryAndStopPropagation(t *testing.T) {
 	t.Parallel()
-	env := setupAct010MockEnv(t, true)
-	var originHits atomic.Int64
-
-	// Attempt 1: 302 redirect to a local edge that fails with HTTP 500, consuming 2 FLV requests
-	// (== act010MaxLiveConns). Previously the reconnect condition checked `< act010MaxLiveConns`
-	// instead of `< fu.maxLiveReqs` (4), preventing the authorized reconnect spare from firing.
-	// Attempt 2 (after web_enter refresh): 302 redirect to the healthy /cdn/live/edge.flv (2 more
-	// FLV requests, total 4 == fu.maxLiveReqs).
-	env.liveFLVHook = func(w http.ResponseWriter, r *http.Request) bool {
-		n := originHits.Add(1)
-		if n == 1 {
-			w.Header().Set("Location", "/cdn/live/origin.flv?stage=fail_edge")
-			w.Header().Set("Content-Type", "text/html")
-			w.WriteHeader(http.StatusFound)
-			_, _ = w.Write([]byte(tengine302Body))
-			return true
-		}
-		if r.URL.Query().Get("stage") == "fail_edge" {
-			w.Header().Set("Content-Type", "video/x-flv")
-			w.WriteHeader(http.StatusBadGateway)
-			return true
-		}
-		w.Header().Set("Location", "/cdn/live/edge.flv?expire=2&sign=synth_refreshed")
-		w.Header().Set("Content-Type", "text/html")
-		w.WriteHeader(http.StatusFound)
-		_, _ = w.Write([]byte(tengine302Body))
-		return true
+	const cookie = "sessionid=SYNTH_PANIC_SECRET_01; theme=false"
+	ck := &checker{}
+	var steps []step
+	runner := &stepRunner{
+		steps:      &steps,
+		stopReason: ck.stopReason,
+		tripStop:   ck.tripStop,
+		classifyErr: func(err error) string {
+			if strings.Contains(err.Error(), "risk_hit") {
+				return "risk_control"
+			}
+			return "panic"
+		},
+		scrubErr: func(s string) string {
+			return redact(s, cookie)
+		},
+		stopOnKinds: map[string]bool{"risk_control": true},
 	}
 
-	outPath := filepath.Join(env.rootDir, "artifacts", "site-check", "act014.json")
-	rc, err := runLiveFollowup(context.Background(), act014Followup, act010Config{
-		RootDir:        env.rootDir,
-		OutPath:        outPath,
-		RecordDuration: 5 * time.Second,
-		MinSpacing:     -1,
-		Endpoints:      env.endpoints,
-		AllowLocalhost: true,
+	ok1 := runner.run("step_panic", func(facts map[string]any) error {
+		panic("boom with SYNTH_PANIC_SECRET_01 at https://api.example.invalid/x?tok=abc")
 	})
-	if err != nil {
-		t.Fatalf("runLiveFollowup(act014) should succeed via reconnect spare: %v (steps=%+v)", err, rc.Steps)
+	if ok1 {
+		t.Fatal("expected panicked step to report ok=false")
 	}
-	if !rc.Passed || rc.StoppedBy != "" {
-		t.Fatalf("unexpected receipt state: passed=%v stoppedBy=%q", rc.Passed, rc.StoppedBy)
+	if strings.Contains(steps[0].Error, "SYNTH_PANIC_SECRET_01") || strings.Contains(steps[0].Error, "api.example.invalid") {
+		t.Fatalf("panicked step error leaked secret or URL: %q", steps[0].Error)
 	}
-	if rc.APIUsage.Categories["web_enter"] != 2 {
-		t.Fatalf("expected 2 web_enter calls (initial + reconnect spare), got %d", rc.APIUsage.Categories["web_enter"])
+
+	ok2 := runner.run("step_risk", func(facts map[string]any) error {
+		return errors.New("risk_hit")
+	})
+	if ok2 || ck.stopReason() != "risk_control" {
+		t.Fatalf("expected risk step to fail and trip stop, ok=%v stopped=%q", ok2, ck.stopReason())
 	}
-	if rc.LiveMedia.Requests != 4 {
-		t.Fatalf("expected 4 FLV requests (2 failed redirected + 2 succeeded redirected), got %d", rc.LiveMedia.Requests)
-	}
-	v07, _ := rc.Verifications["V-07"].(map[string]any)
-	if v07["status"] != "completed" || v07["moovBeforeMdat"] != true {
-		t.Fatalf("unexpected V-07 verification: %+v", v07)
+
+	ranAfterStop := false
+	runner.run("step_after_stop", func(facts map[string]any) error {
+		ranAfterStop = true
+		return nil
+	})
+	if ranAfterStop || len(steps) != 3 || !steps[2].Skipped {
+		t.Fatalf("expected post-stop step to be skipped without executing: ran=%v steps=%+v", ranAfterStop, steps)
 	}
 }
 
-func TestProbeOrDownloadMP4Rejects200OnNonZeroRangeOffset(t *testing.T) {
+func TestFetchRangeChunkRejects200OnNonZeroRangeOffset(t *testing.T) {
 	t.Parallel()
-	mp4Data := buildSyntheticProgressiveMP4(t, 2, (8<<20)+(256<<10)) // ~8.25 MiB -> 2 chunks
+	payload := make([]byte, 2048)
+	for i := range payload {
+		payload[i] = byte(i % 251)
+	}
 
-	t.Run("chunk 2 returns 200 OK instead of 206", func(t *testing.T) {
+	serveRange := func(w http.ResponseWriter, r *http.Request, data []byte) {
+		rng := strings.TrimPrefix(r.Header.Get("Range"), "bytes=")
+		var start, end int
+		if _, err := fmt.Sscanf(rng, "%d-%d", &start, &end); err != nil || start < 0 || end >= len(data) || start > end {
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		w.Header().Set("Content-Type", "video/mp4")
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(data[start : end+1])
+	}
+
+	t.Run("continuation chunk returning 200 OK instead of 206 is rejected", func(t *testing.T) {
+		t.Parallel()
 		var calls atomic.Int64
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			n := calls.Add(1)
-			if n == 1 {
-				serveBytesWithRange(w, r, "video/mp4", mp4Data)
+			if calls.Add(1) == 1 {
+				serveRange(w, r, payload)
 				return
 			}
 			// Misbehaving origin ignores Range on chunk 2 and returns 200 OK with full file.
 			w.Header().Set("Content-Type", "video/mp4")
-			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(mp4Data)))
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(mp4Data)
+			_, _ = w.Write(payload)
 		}))
 		t.Cleanup(srv.Close)
 
-		ck := &act010Checker{
-			vod:            &mediaBudget{name: "vod", maxRequests: 10, maxBytes: 64 << 20},
-			live:           &mediaBudget{name: "live"},
-			statuses:       map[string]int{},
-			apiStatusCodes: map[string]map[int]int{},
-		}
 		spec := site.MediaTransportSpec{AllowLocalhost: true}
-		_, err := probeOrDownloadMP4(context.Background(), srv.Client(), spec, t.TempDir(), "test.mp4",
-			srv.URL+"/clip.mp4", int64(len(mp4Data)), 2.0, true, ck)
+		chunk1, st1, total, _, err := fetchRangeChunk(context.Background(), srv.Client(), spec, srv.URL+"/clip.mp4", 0, 1023, 0)
+		if err != nil || st1 != http.StatusPartialContent || len(chunk1) != 1024 || total != int64(len(payload)) {
+			t.Fatalf("chunk 1 failed: st=%d len=%d total=%d err=%v", st1, len(chunk1), total, err)
+		}
+		_, _, _, _, err = fetchRangeChunk(context.Background(), srv.Client(), spec, srv.URL+"/clip.mp4", 1024, 2047, 0)
 		if err == nil || !strings.Contains(err.Error(), "206") {
 			t.Fatalf("expected error requiring HTTP 206 on offset > 0, got: %v", err)
 		}
 	})
 
-	t.Run("large file tail probe returns 200 OK instead of 206", func(t *testing.T) {
-		small := buildSyntheticProgressiveMP4(t, 2, 1024)
-		large := newVirtualLargeMP4(t, small, 30<<20)
+	t.Run("large file tail probe returning 200 OK instead of 206 is rejected", func(t *testing.T) {
+		t.Parallel()
+		const virtualTotal int64 = 30 << 20
 		var calls atomic.Int64
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if calls.Add(1) == 1 {
-				large.serveRange(w, r, nil)
+			n := calls.Add(1)
+			if n == 1 {
+				w.Header().Set("Content-Type", "video/mp4")
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-511/%d", virtualTotal))
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write(payload[:512])
 				return
 			}
 			w.Header().Set("Content-Type", "video/mp4")
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(small)
+			_, _ = w.Write(payload[:512])
 		}))
 		t.Cleanup(srv.Close)
 
-		ck := &act010Checker{
-			vod:            &mediaBudget{name: "vod", maxRequests: 10, maxBytes: 64 << 20},
-			live:           &mediaBudget{name: "live"},
-			statuses:       map[string]int{},
-			apiStatusCodes: map[string]map[int]int{},
-		}
 		spec := site.MediaTransportSpec{AllowLocalhost: true}
-		_, err := probeOrDownloadMP4(context.Background(), srv.Client(), spec, t.TempDir(), "large.mp4",
-			srv.URL+"/large.mp4", 30<<20, 2.0, false, ck)
+		_, st1, total, _, err := fetchRangeChunk(context.Background(), srv.Client(), spec, srv.URL+"/large.mp4", 0, 511, 0)
+		if err != nil || st1 != http.StatusPartialContent || total != virtualTotal {
+			t.Fatalf("head probe failed: st=%d total=%d err=%v", st1, total, err)
+		}
+		_, _, _, _, err = fetchRangeChunk(context.Background(), srv.Client(), spec, srv.URL+"/large.mp4", virtualTotal-512, virtualTotal-1, 0)
 		if err == nil || !strings.Contains(err.Error(), "206") {
 			t.Fatalf("expected error requiring HTTP 206 on tail probe, got: %v", err)
 		}
 	})
 }
 
-func TestSortMotionClipsByBytesNumeric(t *testing.T) {
-	t.Parallel()
-	clips := []map[string]any{
-		{"ext": ".mp4", "bytes": int64(100000)},
-		{"ext": ".mp4", "bytes": int64(20000)},
-		{"ext": ".mp4", "bytes": int64(1500000)},
-		{"ext": ".mp4", "bytes": int64(9000)},
-	}
-	sortMotionClipsByBytes(clips)
-
-	want := []int64{9000, 20000, 100000, 1500000}
-	for i, w := range want {
-		got := clipBytesInt64(clips[i])
-		if got != w {
-			t.Fatalf("clips[%d] bytes = %d, want %d (full=%v)", i, got, w, clips)
-		}
-	}
-}
-
 func TestUnifiedRedactionPreservesHTTPStatusAndTrailingText(t *testing.T) {
 	t.Parallel()
-	cookie := "SESSDATA=secret_sess_987654; bili_jct=csrf_token_1234"
-	msg := `bilibili [risk_control http=200]: GET "https://api.bilibili.com/x/v1?SESSDATA=secret_sess_987654&a=1": context deadline exceeded`
+	cookie := "SESSDATA=secret_sess_987654; bili_jct=csrf_token_1234; sid_ucp_v1=1.0.0-synth_ucp_subtok_99; theme=false; ok_flag=true"
+	msg := `bilibili [risk_control http=200]: GET "https://api.bilibili.com/x/v1?SESSDATA=secret_sess_987654&a=1": sub=synth_ucp_subtok_99 passed=false ok=true`
 	got := redact(msg, cookie)
-	want := `bilibili [risk_control http=200]: GET "[URL]": context deadline exceeded`
+	want := `bilibili [risk_control http=200]: GET "[URL]": sub=[REDACTED] passed=false ok=true`
 	if got != want {
 		t.Fatalf("redact =\n  %q\nwant:\n  %q", got, want)
-	}
-
-	red := newAct010Redactor()
-	red.addCookieHeader(synthCookieRaw)
-	dyMsg := `douyin [risk_control http=200]: fetch https://www.douyin.com/aweme/v1/web/aweme/detail/?a_bogus=xyz123 failed after 2s`
-	dyGot := red.scrubError(dyMsg)
-	dyWant := `douyin [risk_control http=200]: fetch [URL] failed after 2s`
-	if dyGot != dyWant {
-		t.Fatalf("scrubError =\n  %q\nwant:\n  %q", dyGot, dyWant)
 	}
 }
 
@@ -408,9 +377,25 @@ func TestWriteCleanReceiptScansSecretsAndWritesAtomically(t *testing.T) {
 		t.Fatal("cookie-leaked receipt must not be written to disk")
 	}
 
+	subTokenLeakPath := filepath.Join(dir, "subtoken-leaked.json")
+	subTokenReceipt := receipt{
+		Act:   "ACT-TEST",
+		Notes: []string{"sub=synth_ucp_secret_2602"},
+	}
+	if err := writeCleanReceipt(subTokenLeakPath, subTokenReceipt, func(raw string) error {
+		return verifyCookieValuesAbsent(raw, "sid_ucp_v1=1.0.0-synth_ucp_secret_2602; is_staff_user=false", "sid_ucp_v1")
+	}); err == nil {
+		t.Fatal("expected writeCleanReceipt to reject composite cookie sub-token leak")
+	}
+	if _, err := os.Stat(subTokenLeakPath); !os.IsNotExist(err) {
+		t.Fatal("subtoken-leaked receipt must not be written to disk")
+	}
+
 	cleanPath := filepath.Join(dir, "sub", "clean.json")
-	cleanReceipt := receipt{Act: "ACT-TEST", Passed: true}
-	if err := writeCleanReceipt(cleanPath, cleanReceipt); err != nil {
+	cleanReceipt := receipt{Act: "ACT-TEST", Passed: false}
+	if err := writeCleanReceipt(cleanPath, cleanReceipt, func(raw string) error {
+		return verifyCookieValuesAbsent(raw, "sid_ucp_v1=1.0.0-synth_ucp_secret_2602; is_staff_user=false; theme=false", "sid_ucp_v1")
+	}); err != nil {
 		t.Fatalf("writeCleanReceipt clean failed: %v", err)
 	}
 	raw, err := os.ReadFile(cleanPath)
@@ -418,7 +403,7 @@ func TestWriteCleanReceiptScansSecretsAndWritesAtomically(t *testing.T) {
 		t.Fatalf("read written receipt: %v", err)
 	}
 	var parsed receipt
-	if err := json.Unmarshal(raw, &parsed); err != nil || !parsed.Passed || parsed.Act != "ACT-TEST" {
+	if err := json.Unmarshal(raw, &parsed); err != nil || parsed.Act != "ACT-TEST" {
 		t.Fatalf("unexpected written receipt: %s (err=%v)", raw, err)
 	}
 }

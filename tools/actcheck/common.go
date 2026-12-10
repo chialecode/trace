@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,14 +11,21 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/chialecode/trace/internal/library"
+	"github.com/chialecode/trace/internal/site"
 	"github.com/chialecode/trace/internal/sitecheck"
 	"github.com/chialecode/trace/internal/storage"
 	"github.com/chialecode/trace/tools/internal/build"
 )
+
+const defaultRangeMaxReadCap int64 = (24 << 20) + 1024
 
 var errSkip = errors.New("skipped")
 
@@ -63,6 +71,9 @@ type mediaBudget struct {
 }
 
 func (b *mediaBudget) acquire() error {
+	if b == nil {
+		return fmt.Errorf("%w: media requests are not authorized", sitecheck.ErrQuotaExceeded)
+	}
 	if n := b.requests.Add(1); int(n) > b.maxRequests {
 		b.requests.Add(-1)
 		return fmt.Errorf("%w: %s requests %d", sitecheck.ErrQuotaExceeded, b.name, b.maxRequests)
@@ -97,8 +108,123 @@ func checkAPICategoryAllowed(limits map[string]int, cat string) error {
 	return nil
 }
 
-// stepRunner executes sequential check steps with unified stop-checking, error
-// classification, error redaction, and step recording.
+// checker wraps an http.RoundTripper with stop-latch enforcement, a fail-closed
+// API category allowlist, a persistent sitecheck.Gate ledger, and media request/byte
+// budgets for real-site ACT probes.
+type checker struct {
+	gate         *sitecheck.Gate
+	apiLimits    map[string]int
+	classify     func(*http.Request) (category string, media bool)
+	stopOnStatus map[int]string
+	vod, live    *mediaBudget
+	liveMode     atomic.Bool
+	mu           sync.Mutex
+	statuses     map[string]int
+	stopped      string
+	playlists    []map[string]any
+	mediaKinds   []string
+}
+
+func (c *checker) stopReason() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.stopped
+}
+
+func (c *checker) tripStop(reason string) {
+	if reason == "" {
+		return
+	}
+	c.mu.Lock()
+	if c.stopped == "" {
+		c.stopped = reason
+	}
+	c.mu.Unlock()
+}
+
+// notePlaylist keeps only the playlist's structure: tag names and counts,
+// whether entries are relative, and file extensions. No URI or token text.
+func (c *checker) notePlaylist(status int, contentType string, raw []byte) {
+	summary := parseHLSPlaylistSummary(status, contentType, raw, true)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.playlists) < 3 {
+		c.playlists = append(c.playlists, summary)
+	}
+}
+
+func (c *checker) playlistSummaries() map[string]any {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return map[string]any{"firstPlaylists": c.playlists, "mediaSequence": c.mediaKinds}
+}
+
+func (c *checker) wrap(base http.RoundTripper) http.RoundTripper {
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return roundTrip(func(r *http.Request) (*http.Response, error) {
+		if s := c.stopReason(); s != "" {
+			return nil, errors.New("site check stopped: " + s)
+		}
+		if c.classify == nil {
+			return nil, fmt.Errorf("%w: request classifier is not configured", sitecheck.ErrQuotaExceeded)
+		}
+		cat, media := c.classify(r)
+		budget := c.vod
+		if media {
+			if c.liveMode.Load() {
+				budget = c.live
+			}
+			if err := budget.acquire(); err != nil {
+				return nil, err
+			}
+		} else if err := checkAPICategoryAllowed(c.apiLimits, cat); err != nil {
+			return nil, err
+		} else if c.gate == nil {
+			return nil, fmt.Errorf("%w: quota gate is not configured", sitecheck.ErrQuotaExceeded)
+		} else if err := c.gate.AcquireAPI(cat); err != nil {
+			return nil, err
+		}
+		resp, err := base.RoundTrip(r)
+		if err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		if c.statuses == nil {
+			c.statuses = make(map[string]int)
+		}
+		c.statuses[fmt.Sprintf("%s:%d", map[bool]string{true: "media", false: cat}[media], resp.StatusCode)]++
+		c.mu.Unlock()
+		if c.stopOnStatus != nil {
+			if reason := c.stopOnStatus[resp.StatusCode]; reason != "" {
+				c.tripStop(reason)
+			}
+		} else if resp.StatusCode == http.StatusPreconditionFailed {
+			c.tripStop("http_412")
+		}
+		if media {
+			resp.Body = countingBody{ReadCloser: resp.Body, budget: budget}
+			if strings.HasSuffix(strings.ToLower(r.URL.Path), ".m3u8") {
+				raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+				_ = resp.Body.Close()
+				c.notePlaylist(resp.StatusCode, resp.Header.Get("Content-Type"), raw)
+				resp.Body = io.NopCloser(strings.NewReader(string(raw)))
+				if err != nil {
+					return nil, err
+				}
+			} else {
+				c.mu.Lock()
+				c.mediaKinds = append(c.mediaKinds, fmt.Sprintf("%s:%d", strings.ToLower(filepath.Ext(r.URL.Path)), resp.StatusCode))
+				c.mu.Unlock()
+			}
+		}
+		return resp, nil
+	})
+}
+
+// stepRunner executes sequential check steps with unified stop-checking, panic
+// recovery, error classification, error redaction, and step recording.
 type stepRunner struct {
 	steps       *[]step
 	stopReason  func() string
@@ -137,12 +263,18 @@ func (r *stepRunner) run(name string, fn func(facts map[string]any) error) bool 
 		st.OK = true
 		st.Skipped = true
 	} else if err != nil {
-		st.ErrKind = r.classifyErr(err)
+		if r.classifyErr != nil {
+			st.ErrKind = r.classifyErr(err)
+		}
 		if errors.Is(err, sitecheck.ErrQuotaExceeded) {
 			st.ErrKind = "quota"
 		}
-		st.Error = r.scrubErr(err.Error())
-		if r.stopOnKinds[st.ErrKind] {
+		if r.scrubErr != nil {
+			st.Error = r.scrubErr(err.Error())
+		} else {
+			st.Error = redactURLs(err.Error())
+		}
+		if r.stopOnKinds[st.ErrKind] && r.tripStop != nil {
 			r.tripStop(st.ErrKind)
 		}
 	}
@@ -151,6 +283,77 @@ func (r *stepRunner) run(name string, fn func(facts map[string]any) error) bool 
 	}
 	*r.steps = append(*r.steps, st)
 	return st.OK
+}
+
+// fetchRangeChunk sends one closed Range request and enforces HTTP 206 Partial
+// Content whenever startByte > 0, preventing a misbehaving origin that ignores
+// Range with HTTP 200 from corrupting resumed downloads or large-file tail probes.
+func fetchRangeChunk(
+	ctx context.Context,
+	client *http.Client,
+	spec site.MediaTransportSpec,
+	mediaURL string,
+	startByte int64,
+	endByte int64,
+	maxReadCap int64,
+) ([]byte, int, int64, string, error) {
+	if err := spec.ValidateURL(mediaURL); err != nil {
+		return nil, 0, 0, "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, mediaURL, nil)
+	if err != nil {
+		return nil, 0, 0, "", err
+	}
+	spec.ApplyHeaders(req)
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", startByte, endByte))
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, 0, 0, "", err
+	}
+	defer resp.Body.Close()
+
+	if startByte > 0 {
+		if resp.StatusCode != http.StatusPartialContent {
+			return nil, resp.StatusCode, 0, resp.Header.Get("Content-Type"), fmt.Errorf("media range offset %d expected HTTP 206, got %d", startByte, resp.StatusCode)
+		}
+	} else if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
+		return nil, resp.StatusCode, 0, resp.Header.Get("Content-Type"), fmt.Errorf("media HTTP %d", resp.StatusCode)
+	}
+	if maxReadCap <= 0 {
+		maxReadCap = defaultRangeMaxReadCap
+	}
+	maxRead := (endByte - startByte + 1) + (1 << 20)
+	if resp.StatusCode == http.StatusOK && maxRead < maxReadCap {
+		maxRead = maxReadCap
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxRead))
+	if err != nil {
+		return nil, resp.StatusCode, 0, resp.Header.Get("Content-Type"), err
+	}
+
+	totalSize := parseContentRangeTotal(resp.Header.Get("Content-Range"))
+	if totalSize <= 0 && resp.ContentLength > 0 && resp.StatusCode == http.StatusOK {
+		totalSize = resp.ContentLength
+	}
+	return data, resp.StatusCode, totalSize, resp.Header.Get("Content-Type"), nil
+}
+
+func parseContentRangeTotal(hdr string) int64 {
+	// Format: "bytes 0-8388607/31457280"
+	_, slashAfter, ok := strings.Cut(strings.TrimSpace(hdr), "/")
+	if !ok {
+		return 0
+	}
+	slashAfter = strings.TrimSpace(slashAfter)
+	if slashAfter == "" || slashAfter == "*" {
+		return 0
+	}
+	n, err := strconv.ParseInt(slashAfter, 10, 64)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
 }
 
 // writeCleanReceipt marshals a receipt, runs sitecheck.ScanTextForSecrets and all
@@ -178,16 +381,10 @@ func writeCleanReceipt(outPath string, rc any, extraChecks ...func(rawJSON strin
 	return storage.WriteFileAtomic(outPath, rawJSON, 0o644)
 }
 
-// verifyCookieValuesAbsent ensures non-empty values for named cookie keys never
-// appear in serialized receipt text.
+// verifyCookieValuesAbsent ensures non-empty values and composite sub-tokens for
+// cookies never appear in serialized receipt text.
 func verifyCookieValuesAbsent(rawJSON, cookie string, keys ...string) error {
-	for _, key := range keys {
-		val := cookieValue(cookie, key)
-		if val != "" && strings.Contains(rawJSON, val) {
-			return fmt.Errorf("receipt would contain secret cookie %s; not written", key)
-		}
-	}
-	return nil
+	return sitecheck.VerifyCookieValuesAbsent(rawJSON, cookie, keys...)
 }
 
 // parseHLSPlaylistSummary extracts only structural metadata from an HLS playlist
@@ -285,10 +482,6 @@ func readEnvCookieFile(root, envKey string) (string, error) {
 	return strings.TrimSpace(string(raw)), nil
 }
 
-func readCookie(root string) (string, error) {
-	return readEnvCookieFile(root, "TRACE_TEST_BILIBILI_COOKIE_FILE")
-}
-
 func cookieValue(cookie, key string) string {
 	for _, part := range strings.Split(cookie, ";") {
 		if k, v, ok := strings.Cut(strings.TrimSpace(part), "="); ok && k == key && len(v) >= 4 {
@@ -305,12 +498,33 @@ func redactURLs(s string) string {
 }
 
 func redact(s, cookie string) string {
-	for _, part := range strings.Split(cookie, ";") {
-		if _, v, ok := strings.Cut(strings.TrimSpace(part), "="); ok && len(v) >= 4 {
-			s = strings.ReplaceAll(s, v, "[REDACTED]")
+	pairs := sitecheck.ParseCookiePairs(cookie)
+	var secrets []string
+	for k, v := range pairs {
+		secrets = append(secrets, sitecheck.CookieSecretVariants(k, v)...)
+	}
+	// Replace longer secrets first so composite values (e.g. "1.0.0-<tok>")
+	// are scrubbed cleanly rather than leaving prefixes behind.
+	sort.Slice(secrets, func(i, j int) bool {
+		if len(secrets[i]) != len(secrets[j]) {
+			return len(secrets[i]) > len(secrets[j])
 		}
+		return secrets[i] < secrets[j]
+	})
+	for _, sec := range secrets {
+		s = strings.ReplaceAll(s, sec, "[REDACTED]")
 	}
 	return redactURLs(s)
+}
+
+func firstCachedPartFile(item library.ItemMetadata) (string, error) {
+	if len(item.Parts) == 0 {
+		return "", errors.New("cached item has no parts")
+	}
+	if strings.TrimSpace(item.Parts[0].File) == "" {
+		return "", errors.New("cached item first part has empty file path")
+	}
+	return item.Parts[0].File, nil
 }
 
 func fatal(msg string) {
