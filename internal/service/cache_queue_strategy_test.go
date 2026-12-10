@@ -1,0 +1,848 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/chialecode/trace/internal/library"
+	"github.com/chialecode/trace/internal/site"
+)
+
+type stubQueueJobStrategy struct {
+	kind                 queueJobKind
+	priority             queueJobPriority
+	visibleWhenLoggedOut bool
+	requiresLogin        bool
+	bypassBackoff        bool
+	errorPolicyFn        func(rec cacheQueueRecord, err error) queueErrorDecision
+	stepFn               func(ctx context.Context, env *queueStepEnv) stepOutcome
+	onItemFinishedFn     func(m *cacheQueueManager, entry *cacheQueueEntry, itemKey string, cached bool) (cacheQueueRecord, bool)
+	onCompleteFn         func(entry *cacheQueueEntry)
+	onCompleteCalled     int
+}
+
+func (s *stubQueueJobStrategy) Kind() queueJobKind         { return s.kind }
+func (s *stubQueueJobStrategy) Priority() queueJobPriority { return s.priority }
+func (s *stubQueueJobStrategy) VisibleWhenLoggedOut(cacheQueueRecord) bool {
+	return s.visibleWhenLoggedOut
+}
+func (s *stubQueueJobStrategy) ListLabel(cacheQueueRecord) string           { return string(s.kind) }
+func (s *stubQueueJobStrategy) CompletedStatusText(cacheQueueRecord) string { return "已完成" }
+func (s *stubQueueJobStrategy) RequiresLogin(cacheQueueRecord) bool         { return s.requiresLogin }
+func (s *stubQueueJobStrategy) BypassBackoff(cacheQueueRecord) bool         { return s.bypassBackoff }
+func (s *stubQueueJobStrategy) StartupPause(*Backend, cacheQueueRecord) (string, string, bool) {
+	return "", "", false
+}
+func (s *stubQueueJobStrategy) ErrorPolicy(rec cacheQueueRecord, err error) queueErrorDecision {
+	if s.errorPolicyFn != nil {
+		return s.errorPolicyFn(rec, err)
+	}
+	return (&creatorListJob{}).ErrorPolicy(rec, err)
+}
+func (s *stubQueueJobStrategy) OnResumeLocked(*cacheQueueRecord)                               {}
+func (s *stubQueueJobStrategy) OnPhaseBFinished(*Backend, cacheQueueRecord, queuePhaseBResult) {}
+func (s *stubQueueJobStrategy) Step(ctx context.Context, env *queueStepEnv) stepOutcome {
+	if s.stepFn != nil {
+		return s.stepFn(ctx, env)
+	}
+	return stepOutcome{kind: stepContinue}
+}
+func (s *stubQueueJobStrategy) OnItemFinishedLocked(m *cacheQueueManager, entry *cacheQueueEntry, itemKey string, cached bool) (cacheQueueRecord, bool) {
+	if s.onItemFinishedFn != nil {
+		return s.onItemFinishedFn(m, entry, itemKey, cached)
+	}
+	return cacheQueueRecord{}, false
+}
+func (s *stubQueueJobStrategy) OnCompleteLocked(entry *cacheQueueEntry) {
+	s.onCompleteCalled++
+	if s.onCompleteFn != nil {
+		s.onCompleteFn(entry)
+	}
+}
+
+func TestCacheQueueStrategyDispatchAndPolicies(t *testing.T) {
+	t.Parallel()
+
+	t.Run("dispatch_and_metadata_for_all_four_families", func(t *testing.T) {
+		creatorRec := cacheQueueRecord{Site: "bilibili", List: "videos", Origin: ""}
+		fullCacheRec := cacheQueueRecord{Site: "bilibili", List: "videos", Origin: QueueOriginFullCache}
+		qrDelayedRec := cacheQueueRecord{Site: "douyin", List: CacheQueueListQualityRecheck, Kind: CacheQueueKindQualityRecheck, Origin: CacheQueueOriginDelayedRecheck}
+		qrStockRec := cacheQueueRecord{Site: "douyin", List: CacheQueueListQualityRecheck, Kind: CacheQueueKindQualityRecheck, Origin: CacheQueueOriginStockRecheck}
+		wbFastRec := cacheQueueRecord{Site: "weibo", List: CacheQueueListWeiboBackfill, Kind: CacheQueueKindWeiboBackfill, Status: CacheQueueWaiting, BackfillPhase: backfillPhaseFastCDN}
+		wbAPIRec := cacheQueueRecord{Site: "weibo", List: CacheQueueListWeiboBackfill, Kind: CacheQueueKindWeiboBackfill, Status: CacheQueueWaiting, BackfillPhase: backfillPhaseFallbackDetail}
+		biliOffRec := cacheQueueRecord{Site: "bilibili", List: CacheQueueListSiteBackfill, Kind: CacheQueueKindSiteBackfill, BackfillPhase: backfillPhaseOfflineAudio}
+		biliStdRec := cacheQueueRecord{Site: "bilibili", List: CacheQueueListSiteBackfill, Kind: CacheQueueKindSiteBackfill, BackfillPhase: backfillPhaseSiteStandard}
+
+		sCreator := newQueueJobStrategy(creatorRec)
+		if _, ok := sCreator.(*creatorListJob); !ok || sCreator.Kind() != queueJobKindCreatorList || sCreator.Priority() != queuePriorityNormal {
+			t.Fatalf("unexpected creatorList strategy: %T kind=%s pri=%d", sCreator, sCreator.Kind(), sCreator.Priority())
+		}
+		if sCreator.VisibleWhenLoggedOut(creatorRec) || !sCreator.RequiresLogin(creatorRec) || sCreator.BypassBackoff(creatorRec) {
+			t.Fatalf("unexpected creatorList gates")
+		}
+		if got := sCreator.ListLabel(fullCacheRec); got != "定期全部缓存 · 投稿" {
+			t.Fatalf("full_cache ListLabel = %q", got)
+		}
+
+		sQR := newQueueJobStrategy(qrDelayedRec)
+		if _, ok := sQR.(*qualityRecheckJob); !ok || sQR.Kind() != queueJobKindQualityRecheck || sQR.Priority() != queuePriorityLow {
+			t.Fatalf("unexpected qualityRecheck strategy: %T kind=%s pri=%d", sQR, sQR.Kind(), sQR.Priority())
+		}
+		if sQR.VisibleWhenLoggedOut(qrDelayedRec) || !sQR.RequiresLogin(qrDelayedRec) || sQR.BypassBackoff(qrDelayedRec) {
+			t.Fatalf("unexpected qualityRecheck gates")
+		}
+		if sQR.ListLabel(qrDelayedRec) != "画质延迟复查" || sQR.ListLabel(qrStockRec) != "存量画质复查" {
+			t.Fatalf("unexpected qualityRecheck labels: delayed=%q stock=%q", sQR.ListLabel(qrDelayedRec), sQR.ListLabel(qrStockRec))
+		}
+		if sQR.CompletedStatusText(qrDelayedRec) != "已完成画质复查" {
+			t.Fatalf("qualityRecheck CompletedStatusText = %q", sQR.CompletedStatusText(qrDelayedRec))
+		}
+
+		sWB := newQueueJobStrategy(wbFastRec)
+		if _, ok := sWB.(*weiboBackfillJob); !ok || sWB.Kind() != queueJobKindWeiboBackfill || sWB.Priority() != queuePriorityLow {
+			t.Fatalf("unexpected weiboBackfill strategy: %T kind=%s pri=%d", sWB, sWB.Kind(), sWB.Priority())
+		}
+		if sWB.VisibleWhenLoggedOut(wbFastRec) || sWB.RequiresLogin(wbFastRec) {
+			t.Fatalf("unexpected weiboBackfill login/visibility")
+		}
+		if !sWB.BypassBackoff(wbFastRec) || sWB.BypassBackoff(wbAPIRec) {
+			t.Fatalf("weiboBackfill BypassBackoff fast=%v api=%v, want true/false", sWB.BypassBackoff(wbFastRec), sWB.BypassBackoff(wbAPIRec))
+		}
+
+		sSite := newQueueJobStrategy(biliOffRec)
+		if _, ok := sSite.(*siteBackfillJob); !ok || sSite.Kind() != queueJobKindSiteBackfill || sSite.Priority() != queuePriorityLow {
+			t.Fatalf("unexpected siteBackfill strategy: %T kind=%s pri=%d", sSite, sSite.Kind(), sSite.Priority())
+		}
+		if !sSite.VisibleWhenLoggedOut(biliOffRec) {
+			t.Fatal("siteBackfill should remain visible when logged out")
+		}
+		if sSite.RequiresLogin(biliOffRec) || !sSite.BypassBackoff(biliOffRec) {
+			t.Fatal("bilibili offline_audio phase should not require login and should bypass backoff")
+		}
+		if !sSite.RequiresLogin(biliStdRec) || sSite.BypassBackoff(biliStdRec) {
+			t.Fatal("bilibili site_standard phase should require login and not bypass backoff")
+		}
+	})
+
+	t.Run("error_policy_classification", func(t *testing.T) {
+		riskBili := &site.Error{Site: site.Bilibili, Kind: site.ErrKindRiskControl, Message: "412"}
+		riskX := &site.Error{Site: site.X, Kind: site.ErrKindRiskControl, Message: "326"}
+		authErr := &site.Error{Site: site.Douyin, Kind: site.ErrKindAuthRequired, Message: "expired"}
+		storageErr := &site.Error{Site: site.Douyin, Kind: site.ErrKindStorage, Message: "disk full"}
+
+		// creatorList: no risk isolation, no consec pause, retries transient network errors.
+		cStrat := &creatorListJob{}
+		cRec := cacheQueueRecord{Site: "bilibili", List: "videos"}
+		if d := cStrat.ErrorPolicy(cRec, riskBili); d.action != queueErrorBackoff || d.isolateRiskFromSite || d.consecRiskPauseAt != 0 {
+			t.Fatalf("creatorList risk policy = %+v", d)
+		}
+		if d := cStrat.ErrorPolicy(cRec, io.ErrUnexpectedEOF); d.action != queueErrorNetworkRetry {
+			t.Fatalf("creatorList transient network policy = %+v, want queueErrorNetworkRetry", d)
+		}
+		if d := cStrat.ErrorPolicy(cRec, authErr); d.action != queueErrorAuthPause {
+			t.Fatalf("creatorList auth policy = %+v, want queueErrorAuthPause", d)
+		}
+
+		// qualityRecheck: pauses on storage error, no risk isolation or consec pause.
+		qrStrat := &qualityRecheckJob{}
+		qrRec := cacheQueueRecord{Site: "douyin", List: CacheQueueListQualityRecheck}
+		if d := qrStrat.ErrorPolicy(qrRec, storageErr); d.action != queueErrorStoragePause || d.pauseReason != "storage" {
+			t.Fatalf("qualityRecheck storage policy = %+v", d)
+		}
+		if d := qrStrat.ErrorPolicy(qrRec, riskBili); d.action != queueErrorBackoff || d.isolateRiskFromSite || d.consecRiskPauseAt != 0 {
+			t.Fatalf("qualityRecheck risk policy = %+v", d)
+		}
+
+		// siteBackfill: isolates risk on non-X sites, does NOT isolate on X, consec pause=2 on both.
+		sbStrat := &siteBackfillJob{}
+		if d := sbStrat.ErrorPolicy(cacheQueueRecord{Site: "bilibili", List: CacheQueueListSiteBackfill}, riskBili); d.action != queueErrorBackoff || !d.isolateRiskFromSite || d.consecRiskPauseAt != siteBackfillConsecRiskPauseThreshold {
+			t.Fatalf("siteBackfill(bilibili) risk policy = %+v", d)
+		}
+		if d := sbStrat.ErrorPolicy(cacheQueueRecord{Site: "x", List: CacheQueueListSiteBackfill}, riskX); d.action != queueErrorBackoff || d.isolateRiskFromSite || d.consecRiskPauseAt != siteBackfillConsecRiskPauseThreshold {
+			t.Fatalf("siteBackfill(x) risk policy = %+v", d)
+		}
+
+		// weiboBackfill: isolates risk and consec pause=2.
+		wbStrat := &weiboBackfillJob{}
+		if d := wbStrat.ErrorPolicy(cacheQueueRecord{Site: "weibo", List: CacheQueueListWeiboBackfill}, riskBili); d.action != queueErrorBackoff || !d.isolateRiskFromSite || d.consecRiskPauseAt != siteBackfillConsecRiskPauseThreshold {
+			t.Fatalf("weiboBackfill risk policy = %+v", d)
+		}
+	})
+
+	t.Run("startup_pause_for_disabled_delayed_quality_recheck", func(t *testing.T) {
+		b, err := NewBackend(Options{
+			Locations:        testLocations(t),
+			Desktop:          NewMockDesktop(),
+			DisableBgWorkers: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.Close()
+
+		cur := b.GetSettings()
+		cur.DelayedQualityRecheck = false
+		if _, err := b.UpdateSettings(cur); err != nil {
+			t.Fatal(err)
+		}
+
+		qr := &qualityRecheckJob{}
+		delayedRec := cacheQueueRecord{Site: "douyin", List: CacheQueueListQualityRecheck, Origin: CacheQueueOriginDelayedRecheck}
+		stockRec := cacheQueueRecord{Site: "douyin", List: CacheQueueListQualityRecheck, Origin: CacheQueueOriginStockRecheck}
+		if reason, _, pause := qr.StartupPause(b, delayedRec); !pause || reason != "setting_disabled" {
+			t.Fatalf("StartupPause(delayed, disabled) = (%q, %v), want setting_disabled/true", reason, pause)
+		}
+		if _, _, pause := qr.StartupPause(b, stockRec); pause {
+			t.Fatal("StartupPause(stock, disabled) must NOT pause stock_recheck")
+		}
+	})
+}
+
+func TestCacheQueueStrategyPrioritySelectionAndPreemption(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	clk := newFakeQueueClock(now)
+	b, err := NewBackend(Options{
+		Locations:        testLocations(t),
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+		CacheQueueClock:  clk,
+		CacheQueueRand:   func(int) int { return 0 },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+
+	// 1. Logged out on Bilibili: normal-priority creator_list is auth-paused,
+	// allowing low-priority offline_audio site_backfill to be selected.
+	creatorEntry := &cacheQueueEntry{
+		rec:      cacheQueueRecord{ID: "cq_bili_creator", Site: "bilibili", User: "101", List: "videos", Status: CacheQueueQueued},
+		strategy: &creatorListJob{},
+	}
+	offlineBF := &cacheQueueEntry{
+		rec: cacheQueueRecord{
+			ID: "cq_bili_off_bf", Site: "bilibili", User: CacheQueueBackfillUser,
+			List: CacheQueueListSiteBackfill, Kind: CacheQueueKindSiteBackfill,
+			BackfillPhase: backfillPhaseOfflineAudio, Status: CacheQueueQueued,
+		},
+		strategy: &siteBackfillJob{},
+	}
+	b.queue.mu.Lock()
+	b.queue.tasks = []*cacheQueueEntry{offlineBF, creatorEntry}
+	picked, notify := b.queue.selectActiveSiteEntryLocked(site.Bilibili)
+	b.queue.mu.Unlock()
+
+	if picked != offlineBF {
+		t.Fatalf("picked = %v, want offlineBF", picked)
+	}
+	if creatorEntry.rec.Status != CacheQueuePaused || creatorEntry.rec.PauseReason != "auth_required" {
+		t.Fatalf("creatorEntry should be auth_paused, got status=%s reason=%s", creatorEntry.rec.Status, creatorEntry.rec.PauseReason)
+	}
+	if offlineBF.rec.Status != CacheQueueRunning || len(notify) != 2 {
+		t.Fatalf("offlineBF status=%s notifyLen=%d, want running / 2", offlineBF.rec.Status, len(notify))
+	}
+
+	// 2. Logged in on Douyin: normal-priority creator_list runs ahead of earlier-queued
+	// quality_recheck and site_backfill, and FIFO holds within the same tier.
+	seedDouyinLogin(t, b)
+	dyQR := &cacheQueueEntry{
+		rec:      cacheQueueRecord{ID: "cq_dy_qr", Site: "douyin", User: CacheQueueRecheckUser, List: CacheQueueListQualityRecheck, Kind: CacheQueueKindQualityRecheck, Status: CacheQueueQueued},
+		strategy: &qualityRecheckJob{},
+	}
+	dyBF := &cacheQueueEntry{
+		rec:      cacheQueueRecord{ID: "cq_dy_bf", Site: "douyin", User: CacheQueueBackfillUser, List: CacheQueueListSiteBackfill, Kind: CacheQueueKindSiteBackfill, Status: CacheQueueQueued},
+		strategy: &siteBackfillJob{},
+	}
+	dyCreator1 := &cacheQueueEntry{
+		rec:      cacheQueueRecord{ID: "cq_dy_c1", Site: "douyin", User: "sec1", List: "works", Status: CacheQueueQueued},
+		strategy: &creatorListJob{},
+	}
+	dyCreator2 := &cacheQueueEntry{
+		rec:      cacheQueueRecord{ID: "cq_dy_c2", Site: "douyin", User: "sec2", List: "works", Status: CacheQueueQueued},
+		strategy: &creatorListJob{},
+	}
+	b.queue.mu.Lock()
+	b.queue.tasks = []*cacheQueueEntry{dyQR, dyBF, dyCreator1, dyCreator2}
+	if !b.queue.hasEarlierRunnableOnSiteLocked(site.Douyin, dyQR) {
+		t.Fatal("low-priority dyQR should see higher-priority dyCreator1 as earlier runnable")
+	}
+	if b.queue.hasEarlierRunnableOnSiteLocked(site.Douyin, dyCreator1) {
+		t.Fatal("first normal-priority dyCreator1 must NOT be preempted by earlier low-priority entries")
+	}
+	if !b.queue.hasEarlierRunnableOnSiteLocked(site.Douyin, dyCreator2) {
+		t.Fatal("second normal-priority dyCreator2 should see dyCreator1 as earlier runnable")
+	}
+	pickedDy, _ := b.queue.selectActiveSiteEntryLocked(site.Douyin)
+	b.queue.mu.Unlock()
+	if pickedDy != dyCreator1 {
+		t.Fatalf("pickedDy = %v, want dyCreator1", pickedDy)
+	}
+}
+
+func TestCacheQueueStrategyStepOutcomeTransitions(t *testing.T) {
+	t.Parallel()
+
+	baseNow := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	newTestQueue := func(t *testing.T) (*Backend, *fakeQueueClock) {
+		t.Helper()
+		clk := newFakeQueueClock(baseNow)
+		b, err := NewBackend(Options{
+			Locations:        testLocations(t),
+			Desktop:          NewMockDesktop(),
+			DisableBgWorkers: true,
+			CacheQueueClock:  clk,
+			CacheQueueRand:   func(int) int { return 0 },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = b.Close() })
+		return b, clk
+	}
+
+	t.Run("stepContinue_flushes_side_effects_unlocked_before_notify", func(t *testing.T) {
+		b, _ := newTestQueue(t)
+		var order []string
+		unsub := b.events.Subscribe(func(ev Event) {
+			if ev.Type == EventCacheQueueUpdated {
+				// Verify m.mu is NOT held during notifyState (calling ListCacheQueue acquires m.mu).
+				_ = b.ListCacheQueue()
+				order = append(order, "notify:"+ev.Message)
+			}
+		})
+		defer unsub()
+
+		entry := &cacheQueueEntry{
+			rec: cacheQueueRecord{ID: "cq_cont", Site: "bilibili", User: "1", List: "videos", Status: CacheQueueRunning},
+			strategy: &stubQueueJobStrategy{
+				kind:     queueJobKindCreatorList,
+				priority: queuePriorityNormal,
+				stepFn: func(context.Context, *queueStepEnv) stepOutcome {
+					return stepOutcome{
+						kind:   stepContinue,
+						saveOp: "test_continue",
+						notify: true,
+						postActions: []func(){func() {
+							// Acquire m.mu to prove we are unlocked.
+							b.queue.mu.Lock()
+							b.queue.mu.Unlock()
+							order = append(order, "postAction")
+						}},
+						afterUnlock: func() {
+							order = append(order, "afterUnlock")
+						},
+					}
+				},
+			},
+		}
+		b.queue.mu.Lock()
+		b.queue.tasks = []*cacheQueueEntry{entry}
+		b.queue.runStrategyStepLocked(context.Background(), site.Bilibili, entry)
+
+		wantOrder := []string{"postAction", "afterUnlock", "notify:cq_cont:running"}
+		if !slices.Equal(order, wantOrder) {
+			t.Fatalf("side-effect order = %v, want %v", order, wantOrder)
+		}
+	})
+
+	t.Run("stepWait_explicit_and_yield_when_preempted", func(t *testing.T) {
+		b, _ := newTestQueue(t)
+		highPri := &cacheQueueEntry{
+			rec:      cacheQueueRecord{ID: "cq_hi", Site: "douyin", User: "u1", List: "works", Status: CacheQueueQueued},
+			strategy: &creatorListJob{},
+		}
+		lowPri := &cacheQueueEntry{
+			rec: cacheQueueRecord{ID: "cq_lo", Site: "douyin", User: CacheQueueRecheckUser, List: CacheQueueListQualityRecheck, Kind: CacheQueueKindQualityRecheck, Status: CacheQueueRunning},
+			strategy: &stubQueueJobStrategy{
+				kind:     queueJobKindQualityRecheck,
+				priority: queuePriorityLow,
+				stepFn: func(context.Context, *queueStepEnv) stepOutcome {
+					return stepOutcome{
+						kind:             stepWait,
+						waitDelay:        30 * time.Second,
+						yieldIfPreempted: true,
+						waitReason:       "waiting",
+					}
+				},
+			},
+		}
+		b.queue.mu.Lock()
+		b.queue.tasks = []*cacheQueueEntry{lowPri, highPri}
+		b.queue.runStrategyStepLocked(context.Background(), site.Douyin, lowPri)
+
+		b.queue.mu.Lock()
+		gotStatus := lowPri.rec.Status
+		gotCooldown := b.queue.siteCooldownUntil[site.Douyin]
+		b.queue.mu.Unlock()
+		if gotStatus != CacheQueueQueued {
+			t.Fatalf("preempted lowPri status = %q, want queued", gotStatus)
+		}
+		if !gotCooldown.Equal(baseNow.Add(30 * time.Second)) {
+			t.Fatalf("recorded siteCooldownUntil = %v, want %v", gotCooldown, baseNow.Add(30*time.Second))
+		}
+	})
+
+	t.Run("stepBackoff_applies_consecutive_risk_pause_policy", func(t *testing.T) {
+		b, _ := newTestQueue(t)
+		riskErr := &site.Error{Site: site.Bilibili, Kind: site.ErrKindRiskControl, Message: "412"}
+		entry := &cacheQueueEntry{
+			rec: cacheQueueRecord{
+				ID: "cq_bf_risk", Site: "bilibili", User: CacheQueueBackfillUser,
+				List: CacheQueueListSiteBackfill, Kind: CacheQueueKindSiteBackfill,
+				Status: CacheQueueRunning,
+			},
+			strategy: &stubQueueJobStrategy{
+				kind:          queueJobKindSiteBackfill,
+				priority:      queuePriorityLow,
+				errorPolicyFn: backfillErrorPolicy,
+				stepFn: func(context.Context, *queueStepEnv) stepOutcome {
+					return stepOutcome{kind: stepBackoff, errKind: site.ErrKindRiskControl, err: riskErr}
+				},
+			},
+		}
+		b.queue.mu.Lock()
+		b.queue.tasks = []*cacheQueueEntry{entry}
+		// 1st consecutive risk_control -> waiting_backoff, isolated from site-wide backoff.
+		b.queue.runStrategyStepLocked(context.Background(), site.Bilibili, entry)
+		if entry.rec.Status != CacheQueueWaitingBackoff || entry.rec.BackfillConsecRiskStops != 1 {
+			t.Fatalf("after 1st risk: status=%s consec=%d", entry.rec.Status, entry.rec.BackfillConsecRiskStops)
+		}
+		if active, _ := b.subs.IsSiteInBackoff("bilibili"); active {
+			t.Fatal("bilibili backfill risk_control must be isolated from site-wide backoff")
+		}
+		// 2nd consecutive risk_control -> self-paused with PauseReason=risk_control.
+		b.queue.mu.Lock()
+		entry.rec.Status = CacheQueueRunning
+		b.queue.runStrategyStepLocked(context.Background(), site.Bilibili, entry)
+		if entry.rec.Status != CacheQueuePaused || entry.rec.PauseReason != "risk_control" {
+			t.Fatalf("after 2nd risk: status=%s pauseReason=%q, want paused/risk_control", entry.rec.Status, entry.rec.PauseReason)
+		}
+	})
+
+	t.Run("stepPause_single_and_siteWide_and_stepStop", func(t *testing.T) {
+		b, _ := newTestQueue(t)
+		e1 := &cacheQueueEntry{
+			rec: cacheQueueRecord{ID: "cq_p1", Site: "weibo", User: "1", List: "posts", Status: CacheQueueRunning, ActiveItemKey: "weibo:dynamic:1", ActiveTitle: "T"},
+			strategy: &stubQueueJobStrategy{
+				kind: queueJobKindQualityRecheck,
+				stepFn: func(context.Context, *queueStepEnv) stepOutcome {
+					return stepOutcome{kind: stepPause, pauseReason: "storage", stopReason: "disk full", clearActive: true}
+				},
+			},
+		}
+		e2 := &cacheQueueEntry{
+			rec:      cacheQueueRecord{ID: "cq_p2", Site: "weibo", User: "2", List: "posts", Status: CacheQueueQueued},
+			strategy: &creatorListJob{},
+		}
+		b.queue.mu.Lock()
+		b.queue.tasks = []*cacheQueueEntry{e1, e2}
+		b.queue.runStrategyStepLocked(context.Background(), site.Weibo, e1)
+		if e1.rec.Status != CacheQueuePaused || e1.rec.PauseReason != "storage" || e1.rec.ActiveItemKey != "" || e2.rec.Status != CacheQueueQueued {
+			t.Fatalf("single pause: e1=%+v e2.status=%s", e1.rec, e2.rec.Status)
+		}
+
+		// Site-wide auth pause pauses e2 too.
+		e1.rec.Status = CacheQueueRunning
+		e1.strategy = &stubQueueJobStrategy{
+			kind: queueJobKindCreatorList,
+			stepFn: func(context.Context, *queueStepEnv) stepOutcome {
+				return stepOutcome{kind: stepPause, pauseReason: "auth_required", stopReason: "expired", siteWidePause: true}
+			},
+		}
+		b.queue.mu.Lock()
+		b.queue.runStrategyStepLocked(context.Background(), site.Weibo, e1)
+		if e1.rec.Status != CacheQueuePaused || e2.rec.Status != CacheQueuePaused || e2.rec.PauseReason != "auth_required" {
+			t.Fatalf("siteWide pause: e1.status=%s e2.status=%s e2.reason=%s", e1.rec.Status, e2.rec.Status, e2.rec.PauseReason)
+		}
+
+		// stepStop.
+		e2.rec.Status = CacheQueueRunning
+		e2.strategy = &stubQueueJobStrategy{
+			kind: queueJobKindCreatorList,
+			stepFn: func(context.Context, *queueStepEnv) stepOutcome {
+				return stepOutcome{kind: stepStop, stopReason: "fatal pager err", saveOp: "test_stop"}
+			},
+		}
+		b.queue.mu.Lock()
+		b.queue.runStrategyStepLocked(context.Background(), site.Weibo, e2)
+		if e2.rec.Status != CacheQueueStopped || e2.rec.StopReason != "fatal pager err" {
+			t.Fatalf("stepStop: status=%s reason=%q", e2.rec.Status, e2.rec.StopReason)
+		}
+	})
+
+	t.Run("stepEnqueued_stepItemDone_stepComplete_stepAborted", func(t *testing.T) {
+		b, _ := newTestQueue(t)
+		strat := &stubQueueJobStrategy{
+			kind:     queueJobKindCreatorList,
+			priority: queuePriorityNormal,
+		}
+		entry := &cacheQueueEntry{
+			rec:      cacheQueueRecord{ID: "cq_life", Site: "x", User: "100", List: "posts", Status: CacheQueueRunning, RestThreshold: 10},
+			strategy: strat,
+		}
+		b.queue.mu.Lock()
+		b.queue.tasks = []*cacheQueueEntry{entry}
+
+		// 1. stepEnqueued
+		strat.stepFn = func(context.Context, *queueStepEnv) stepOutcome {
+			return stepOutcome{
+				kind:            stepEnqueued,
+				enqueued:        queueEnqueued{taskIDs: []string{"dl_1"}, pendingPages: []int{2, 3}},
+				itemKey:         "x:dynamic:1001",
+				title:           "Post 1",
+				zeroAPI:         true,
+				keepManualProbe: true,
+			}
+		}
+		b.queue.runStrategyStepLocked(context.Background(), site.X, entry)
+		if !slices.Equal(entry.rec.ActiveDownloadIDs, []string{"dl_1"}) || !slices.Equal(entry.rec.ActivePendingPages, []int{2, 3}) ||
+			!entry.rt.lastItemZeroAPI || !entry.rt.manualProbeOnce {
+			t.Fatalf("stepEnqueued state mismatch: rec=%+v rt=%+v", entry.rec, entry.rt)
+		}
+
+		// 2. stepItemDone (cached=true, zeroAPI=true -> does not increment SinceRestCount)
+		b.queue.mu.Lock()
+		entry.rec.ActiveDownloadIDs = nil
+		entry.rec.ActivePendingPages = nil
+		entry.rt.manualProbeOnce = false
+		strat.stepFn = func(context.Context, *queueStepEnv) stepOutcome {
+			return stepOutcome{
+				kind:    stepItemDone,
+				itemKey: "x:dynamic:1001",
+				title:   "Post 1",
+				cached:  true,
+				zeroAPI: true,
+			}
+		}
+		b.queue.runStrategyStepLocked(context.Background(), site.X, entry)
+		if entry.rec.Status != CacheQueueWaiting || entry.rec.CachedCount != 1 || entry.rec.SinceRestCount != 0 {
+			t.Fatalf("stepItemDone state mismatch: status=%s cached=%d sinceRest=%d", entry.rec.Status, entry.rec.CachedCount, entry.rec.SinceRestCount)
+		}
+
+		// 3. stepComplete
+		b.queue.mu.Lock()
+		entry.rec.Status = CacheQueueRunning
+		strat.stepFn = func(context.Context, *queueStepEnv) stepOutcome {
+			return stepOutcome{kind: stepComplete, note: "到达末尾"}
+		}
+		b.queue.runStrategyStepLocked(context.Background(), site.X, entry)
+		if entry.rec.Status != CacheQueueCompleted || entry.rec.Note != "到达末尾" || strat.onCompleteCalled != 1 {
+			t.Fatalf("stepComplete state mismatch: status=%s note=%q calls=%d", entry.rec.Status, entry.rec.Note, strat.onCompleteCalled)
+		}
+
+		// 4. stepAborted leaves externally paused status untouched.
+		b.queue.mu.Lock()
+		entry.rec.Status = CacheQueuePaused
+		entry.rec.PauseReason = "user"
+		strat.stepFn = func(context.Context, *queueStepEnv) stepOutcome {
+			return stepOutcome{kind: stepAborted}
+		}
+		b.queue.runStrategyStepLocked(context.Background(), site.X, entry)
+		if entry.rec.Status != CacheQueuePaused || entry.rec.PauseReason != "user" {
+			t.Fatalf("stepAborted altered status: %+v", entry.rec)
+		}
+	})
+}
+
+func TestCacheQueueStrategyTypedStateDecoupling(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	clk := newFakeQueueClock(now)
+	b, err := NewBackend(Options{
+		Locations:        testLocations(t),
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+		CacheQueueClock:  clk,
+		CacheQueueRand:   func(int) int { return 0 },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+
+	// 1. creatorListJob: typed state handles pager retries & exhausted non-advanceable completion.
+	clJob := &creatorListJob{
+		state: creatorListState{
+			pageLoaded:          true,
+			pageItems:           []queueCandidate{{key: "x:dynamic:1"}},
+			pageIdx:             1,
+			pageNextHasMore:     false,
+			pageCompletionNote:  "已到达 X 时间线可见上限",
+			pagerNetworkRetries: 3,
+		},
+	}
+	clEntry := &cacheQueueEntry{
+		rec: cacheQueueRecord{
+			ID: "cq_cl_state", Site: "x", User: "9001", List: "posts",
+			Status: CacheQueueRunning, HasMore: true, ActiveItemKey: "x:dynamic:1",
+		},
+		strategy: clJob,
+	}
+	clJob.OnResumeLocked(&clEntry.rec)
+	if clJob.state.pagerNetworkRetries != 0 {
+		t.Fatalf("OnResumeLocked did not reset pagerNetworkRetries: %d", clJob.state.pagerNetworkRetries)
+	}
+	b.queue.mu.Lock()
+	doneRec := b.queue.finishItemOutcomeLocked(clEntry, true)
+	b.queue.mu.Unlock()
+	if doneRec.Status != CacheQueueCompleted || doneRec.Note != "已到达 X 时间线可见上限" || clJob.state.pageLoaded {
+		t.Fatalf("creatorListJob OnItemFinishedLocked completion failed: rec=%+v state=%+v", doneRec, clJob.state)
+	}
+
+	// 2. qualityRecheckJob: typed state tracks matched buffer independently of cacheQueueRuntime.
+	qrJob := &qualityRecheckJob{
+		state: qualityRecheckState{
+			matched: []qualityRecheckMatchedItem{{itemKey: "douyin:video:2"}},
+		},
+	}
+	qrEntry := &cacheQueueEntry{
+		rec: cacheQueueRecord{
+			ID: "cq_qr_state", Site: "douyin", User: CacheQueueRecheckUser,
+			List: CacheQueueListQualityRecheck, Kind: CacheQueueKindQualityRecheck,
+			Origin:          CacheQueueOriginDelayedRecheck,
+			RecheckItemKeys: []string{"douyin:video:1"},
+			Status:          CacheQueueRunning,
+			ActiveItemKey:   "douyin:video:1",
+			RestThreshold:   10,
+		},
+		strategy: qrJob,
+	}
+	b.queue.mu.Lock()
+	// Popping the last RecheckItemKeys while matched still has an item must NOT complete yet.
+	midRec := b.queue.finishItemOutcomeLocked(qrEntry, false)
+	if midRec.Status != CacheQueueWaiting || len(midRec.RecheckItemKeys) != 0 {
+		b.queue.mu.Unlock()
+		t.Fatalf("expected waiting while matched non-empty, got status=%s keys=%v", midRec.Status, midRec.RecheckItemKeys)
+	}
+	// Draining matched and finishing final item completes and clears typed state.
+	qrJob.state.matched = nil
+	qrEntry.rec.Status = CacheQueueRunning
+	qrEntry.rec.ActiveItemKey = "douyin:video:2"
+	finalRec := b.queue.finishItemOutcomeLocked(qrEntry, true)
+	b.queue.mu.Unlock()
+	if finalRec.Status != CacheQueueCompleted || finalRec.HasMore || len(qrJob.state.matched) != 0 {
+		t.Fatalf("qualityRecheckJob completion failed: rec=%+v state=%+v", finalRec, qrJob.state)
+	}
+
+	// 3. OnPhaseBFinished stamps QualityRecheckedAt for qualityRecheck and due full_cache, not manual creator_list.
+	itemDir := filepath.Join(b.GetSettings().CacheDir, "douyin", "sec_qr", "works", "7700001")
+	if err := os.MkdirAll(itemDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(itemDir, "video.mp4"), []byte("MP4_SYNTH"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pubTs := now.Add(-48 * time.Hour).Unix()
+	cachedAt := now.Add(-47 * time.Hour).Format(time.RFC3339)
+	savedMeta, err := b.lib.SaveItem(itemDir, library.ItemMetadata{
+		Site:     "douyin",
+		Kind:     "video",
+		ID:       "video:7700001",
+		RawID:    "7700001",
+		PubTs:    pubTs,
+		CachedAt: cachedAt,
+		Status:   "complete",
+		Title:    "PhaseB Hook Item",
+		Author:   library.ItemAuthor{Site: "douyin", UID: "sec_qr", Name: "QR"},
+		Media:    []library.MediaFile{{Role: "video", Path: "video.mp4", Bytes: int64(len("MP4_SYNTH"))}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Manual creator_list must NOT stamp QualityRecheckedAt.
+	(&creatorListJob{}).OnPhaseBFinished(b, cacheQueueRecord{Site: "douyin", List: "works", Origin: ""}, queuePhaseBResult{
+		itemKey: savedMeta.ItemKey, allSucceeded: true, now: now,
+	})
+	if afterManual, _, _ := b.lib.GetItem(savedMeta.ItemKey); afterManual.QualityRecheckedAt != "" {
+		t.Fatalf("manual creator_list should not stamp QualityRecheckedAt, got %q", afterManual.QualityRecheckedAt)
+	}
+	// full_cache creator_list stamps QualityRecheckedAt when due.
+	(&creatorListJob{}).OnPhaseBFinished(b, cacheQueueRecord{Site: "douyin", List: "works", Origin: QueueOriginFullCache}, queuePhaseBResult{
+		itemKey: savedMeta.ItemKey, allSucceeded: true, now: now,
+	})
+	if afterFull, _, _ := b.lib.GetItem(savedMeta.ItemKey); afterFull.QualityRecheckedAt != now.Format(time.RFC3339) {
+		t.Fatalf("full_cache OnPhaseBFinished QualityRecheckedAt = %q, want %q", afterFull.QualityRecheckedAt, now.Format(time.RFC3339))
+	}
+}
+
+func TestCacheQueueV3SchemaRoundTripCompatibility(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	queuePath := filepath.Join(dir, cacheQueueFileName)
+	nowStr := "2026-12-10T08:00:00Z"
+	nextStr := "2026-12-10T08:05:00Z"
+
+	// Canonical cache-queue.json v3 fixture covering all 4 job families and every persisted field.
+	v3JSON := `{
+  "version": 3,
+  "tasks": [
+    {
+      "id": "cq_1111111111111111",
+      "site": "bilibili",
+      "user": "94697",
+      "userName": "CreatorBili",
+      "list": "videos",
+      "origin": "full_cache",
+      "cursor": "3",
+      "hasMore": true,
+      "processedKeys": ["bilibili:video:BV1test000001"],
+      "cachedCount": 4,
+      "skippedCount": 2,
+      "sinceRestCount": 3,
+      "restThreshold": 20,
+      "activeDownloadIds": ["dl_bili_1"],
+      "activePendingPages": [2, 3],
+      "activeItemKey": "bilibili:video:BV1test000002",
+      "activeTitle": "MultiPart",
+      "recentItems": [
+        {
+          "itemKey": "bilibili:video:BV1test000001",
+          "title": "DoneVideo",
+          "cachedAt": "` + nowStr + `"
+        }
+      ],
+      "status": "waiting",
+      "stopReason": "等待下一条",
+      "note": "ok",
+      "nextRunAt": "` + nextStr + `",
+      "createdAt": "` + nowStr + `",
+      "updatedAt": "` + nowStr + `"
+    },
+    {
+      "id": "cq_2222222222222222",
+      "site": "douyin",
+      "user": "quality_recheck",
+      "userName": "画质延迟复查",
+      "list": "quality_recheck",
+      "kind": "quality_recheck",
+      "origin": "delayed_recheck",
+      "backfillPhase": "subscribed_timeline",
+      "backfillTotal": 5,
+      "backfillSubUids": ["MS4wLjABAAAA_qr01"],
+      "backfillSubIndex": 1,
+      "backfillSubCursor": "1700000000",
+      "recheckItemKeys": ["douyin:video:7600000000000000001"],
+      "hasMore": true,
+      "cachedCount": 1,
+      "skippedCount": 1,
+      "restThreshold": 15,
+      "status": "queued",
+      "createdAt": "` + nowStr + `",
+      "updatedAt": "` + nowStr + `"
+    },
+    {
+      "id": "cq_3333333333333333",
+      "site": "weibo",
+      "user": "all",
+      "userName": "历史缓存补全",
+      "list": "weibo_backfill",
+      "kind": "weibo_backfill",
+      "origin": "backfill",
+      "backfillPhase": "fast_cdn",
+      "backfillTotal": 12,
+      "backfillSubUids": ["500000001"],
+      "backfillSubIndex": 1,
+      "backfillSubCursor": "2:since_123",
+      "backfillConsecRiskStops": 1,
+      "hasMore": true,
+      "cachedCount": 3,
+      "skippedCount": 0,
+      "restThreshold": 35,
+      "status": "waiting_backoff",
+      "stopReason": "等待退避结束",
+      "nextRunAt": "` + nextStr + `",
+      "createdAt": "` + nowStr + `",
+      "updatedAt": "` + nowStr + `"
+    },
+    {
+      "id": "cq_4444444444444444",
+      "site": "x",
+      "user": "all",
+      "userName": "历史缓存补全",
+      "list": "site_backfill",
+      "kind": "site_backfill",
+      "origin": "backfill",
+      "backfillPhase": "site_standard",
+      "backfillTotal": 8,
+      "backfillSubUids": ["900000001"],
+      "backfillSubIndex": 1,
+      "backfillSubCursor": "DAAHCgAB/+SynthCursor99==",
+      "backfillConsecRiskStops": 2,
+      "hasMore": true,
+      "cachedCount": 0,
+      "skippedCount": 1,
+      "restThreshold": 18,
+      "status": "paused",
+      "pauseReason": "risk_control",
+      "stopReason": "已自动暂停",
+      "createdAt": "` + nowStr + `",
+      "updatedAt": "` + nowStr + `"
+    }
+  ]
+}`
+
+	if err := os.WriteFile(queuePath, []byte(v3JSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m, backup, err := newCacheQueueManager(nil, queuePath, newFakeQueueClock(time.Now().UTC()), func(int) int { return 0 }, nil)
+	if err != nil {
+		t.Fatalf("newCacheQueueManager: %v", err)
+	}
+	if backup != "" {
+		t.Fatalf("v3 load unexpectedly produced backup %q", backup)
+	}
+	if _, err := os.Stat(queuePath + ".premigrate-3"); !os.IsNotExist(err) {
+		t.Fatalf("v3 load must not create premigrate backup, stat err=%v", err)
+	}
+
+	// Verify all 4 entries loaded and bound to their exact strategy implementations.
+	if len(m.tasks) != 4 {
+		t.Fatalf("loaded tasks = %d, want 4", len(m.tasks))
+	}
+	wantKinds := []queueJobKind{
+		queueJobKindCreatorList,
+		queueJobKindQualityRecheck,
+		queueJobKindWeiboBackfill,
+		queueJobKindSiteBackfill,
+	}
+	for i, want := range wantKinds {
+		if got := m.tasks[i].ensureStrategy().Kind(); got != want {
+			t.Fatalf("task[%d] strategy kind = %q, want %q", i, got, want)
+		}
+	}
+
+	// Save back to disk and verify exact JSON structure/field compatibility (zero schema drift).
+	m.mu.Lock()
+	err = m.saveLocked()
+	m.mu.Unlock()
+	if err != nil {
+		t.Fatalf("saveLocked: %v", err)
+	}
+
+	reReadRaw, err := os.ReadFile(queuePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var origObj, roundTripObj map[string]any
+	if err := json.Unmarshal([]byte(v3JSON), &origObj); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(reReadRaw, &roundTripObj); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(origObj, roundTripObj) {
+		t.Fatalf("cache-queue.json v3 round-trip drift!\norig: %s\ngot:  %s", v3JSON, string(reReadRaw))
+	}
+}

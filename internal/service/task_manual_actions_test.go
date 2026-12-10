@@ -428,23 +428,27 @@ func TestIgnoreTaskAndExcludeAutoCacheAndManualClear(t *testing.T) {
 			Status: CacheQueueRunning,
 		},
 		rt: cacheQueueRuntime{
-			seenKeys:   map[string]bool{},
-			pageLoaded: true,
-			pageItems: []queueCandidate{
-				{
-					key:   itemKey,
-					title: "excluded item",
-					enqueue: func(context.Context) (queueEnqueued, error) {
-						excludedEnqueued = true
-						return queueEnqueued{itemKey: itemKey}, nil
+			seenKeys: map[string]bool{},
+		},
+		strategy: &creatorListJob{
+			state: creatorListState{
+				pageLoaded: true,
+				pageItems: []queueCandidate{
+					{
+						key:   itemKey,
+						title: "excluded item",
+						enqueue: func(context.Context) (queueEnqueued, error) {
+							excludedEnqueued = true
+							return queueEnqueued{itemKey: itemKey}, nil
+						},
 					},
-				},
-				{
-					key:   normalKey,
-					title: "normal item",
-					enqueue: func(context.Context) (queueEnqueued, error) {
-						normalEnqueued = true
-						return queueEnqueued{itemKey: normalKey}, nil
+					{
+						key:   normalKey,
+						title: "normal item",
+						enqueue: func(context.Context) (queueEnqueued, error) {
+							normalEnqueued = true
+							return queueEnqueued{itemKey: normalKey}, nil
+						},
 					},
 				},
 			},
@@ -1299,19 +1303,23 @@ func TestVersionedSkipAutoRecheckTransientErrorsPauseCancelAndRequireDesktop(t *
 				Status: CacheQueueRunning,
 			},
 			rt: cacheQueueRuntime{
-				seenKeys:   map[string]bool{},
-				pageLoaded: true,
-				pageItems: []queueCandidate{{
-					key:   candItem.ItemKey,
-					title: candItem.Title,
-					inspectCached: func(library.ItemMetadata, string) cachedInspectDecision {
-						return cachedInspectDecision{action: inspectEnqueue}
-					},
-					enqueue: func(context.Context) (queueEnqueued, error) {
-						enqCalled++
-						return queueEnqueued{}, enqErr
-					},
-				}},
+				seenKeys: map[string]bool{},
+			},
+			strategy: &creatorListJob{
+				state: creatorListState{
+					pageLoaded: true,
+					pageItems: []queueCandidate{{
+						key:   candItem.ItemKey,
+						title: candItem.Title,
+						inspectCached: func(library.ItemMetadata, string) cachedInspectDecision {
+							return cachedInspectDecision{action: inspectEnqueue}
+						},
+						enqueue: func(context.Context) (queueEnqueued, error) {
+							enqCalled++
+							return queueEnqueued{}, enqErr
+						},
+					}},
+				},
 			},
 		}
 		b.queue.mu.Lock()
@@ -1580,8 +1588,12 @@ func TestVersionedSkipAutoRecheckTransientErrorsPauseCancelAndRequireDesktop(t *
 			ActiveItemKey:     biliNetDyn.ItemKey,
 		},
 		rt: cacheQueueRuntime{
-			seenKeys:   map[string]bool{},
-			pageLoaded: true,
+			seenKeys: map[string]bool{},
+		},
+		strategy: &creatorListJob{
+			state: creatorListState{
+				pageLoaded: true,
+			},
 		},
 	}
 	b.queue.Start(loopCtx)
