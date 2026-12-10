@@ -19,6 +19,7 @@ import (
 )
 
 func TestSplitUninstallCommand(t *testing.T) {
+	t.Parallel()
 	exe, args := splitCommand(`"C:\Users\u\AppData\Local\Programs\trace-test\Uninstall.exe" /S`)
 	if exe != `C:\Users\u\AppData\Local\Programs\trace-test\Uninstall.exe` || strings.Join(args, " ") != "/S" {
 		t.Fatalf("%q %v", exe, args)
@@ -29,6 +30,7 @@ func TestSplitUninstallCommand(t *testing.T) {
 }
 
 func TestRecordInstalledOldSetsDirBeforeVersionCheck(t *testing.T) {
+	t.Parallel()
 	res := newRehearsalResult(rehearsalInput{Version: "0.1.2"})
 	r := &rehearsal{res: &res}
 	_, err := r.recordInstalledOld(build.InstallEntry{
@@ -47,6 +49,7 @@ func TestRecordInstalledOldSetsDirBeforeVersionCheck(t *testing.T) {
 }
 
 func TestRehearsalChecksOthersSameAfterCleanup(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	cleanupRan := false
 	res := newRehearsalResult(rehearsalInput{Version: "0.1.2"})
@@ -77,6 +80,7 @@ func TestRehearsalChecksOthersSameAfterCleanup(t *testing.T) {
 }
 
 func TestLocalReleaseServesAndTampers(t *testing.T) {
+	t.Parallel()
 	srv, err := startLocalRelease()
 	if err != nil {
 		t.Fatal(err)

@@ -75,6 +75,7 @@ func workflowTriggers(t *testing.T, head string) map[string]string {
 // strictly once in build's release step; retains 7-day upload-artifact with
 // no download-artifact, gh release, or TRACE_RELEASE_PUBLISH.
 func TestReleaseWorkflow(t *testing.T) {
+	t.Parallel()
 	full, head, jobs := workflowJobs(t)
 
 	if !regexp.MustCompile(`(?m)^name: Release Build Check$`).MatchString(head) {
@@ -229,6 +230,7 @@ func TestReleaseWorkflow(t *testing.T) {
 }
 
 func TestCIWorkflowHardening(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "ci.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -260,17 +262,28 @@ func TestCIWorkflowHardening(t *testing.T) {
 		t.Fatal("ci.yml has no actions")
 	}
 	pinned := regexp.MustCompile(`^actions/(checkout|cache|upload-artifact|download-artifact)@[0-9a-f]{40}$`)
-	hasCache := false
+	cacheCount := 0
 	for _, u := range uses {
 		if !pinned.MatchString(u[1]) {
 			t.Errorf("ci.yml action not pinned to a full commit or not allowed: %s", u[1])
 		}
 		if strings.HasPrefix(u[1], "actions/cache@") {
-			hasCache = true
+			cacheCount++
 		}
 	}
-	if !hasCache {
-		t.Error("ci.yml must cache Go modules/build via pinned actions/cache")
+	if cacheCount != 2 {
+		t.Fatalf("ci.yml must split Go module and build caches into 2 pinned actions/cache steps, got %d", cacheCount)
+	}
+	modCacheStep := regexp.MustCompile(`(?m)^      - name: Cache Go modules\n        if: steps\.scope\.outputs\.docs_only != 'true'\n        uses: actions/cache@[0-9a-f]{40}[^\n]*\n        with:\n          path: ~/go/pkg/mod\n          key: go-mod-\$\{\{ runner\.os \}\}-\$\{\{ hashFiles\('go\.mod', 'go\.sum'\) \}\}\n          restore-keys: \|\n            go-mod-\$\{\{ runner\.os \}\}-\s*$`)
+	if !modCacheStep.MatchString(text) {
+		t.Fatal("ci.yml must cache ~/go/pkg/mod with immutable go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }} key and go-mod-${{ runner.os }}- restore key")
+	}
+	buildCacheStep := regexp.MustCompile(`(?m)^      - name: Cache Go build cache\n        if: steps\.scope\.outputs\.docs_only != 'true'\n        uses: actions/cache@[0-9a-f]{40}[^\n]*\n        with:\n          path: ~/\.cache/go-build\n          key: go-build-\$\{\{ runner\.os \}\}-\$\{\{ hashFiles\('go\.mod', 'go\.sum'\) \}\}-\$\{\{ github\.sha \}\}\n          restore-keys: \|\n            go-build-\$\{\{ runner\.os \}\}-\$\{\{ hashFiles\('go\.mod', 'go\.sum'\) \}\}-\n            go-build-\$\{\{ runner\.os \}\}-\s*$`)
+	if !buildCacheStep.MatchString(text) {
+		t.Fatal("ci.yml must cache ~/.cache/go-build with rolling go-build-...-${{ github.sha }} key and tiered restore-keys")
+	}
+	if idxMod, idxBuild, idxCheck := strings.Index(text, "name: Cache Go modules"), strings.Index(text, "name: Cache Go build cache"), strings.Index(text, "go run ./tools/check -skip-test"); idxMod < 0 || idxBuild < 0 || idxCheck < 0 || idxMod >= idxCheck || idxBuild >= idxCheck {
+		t.Fatalf("ci.yml must restore Go module and build caches before running tools/check (mod=%d build=%d check=%d)", idxMod, idxBuild, idxCheck)
 	}
 	if strings.Contains(text, "setup-go") {
 		t.Error("ci.yml must not use setup-go")
@@ -295,6 +308,10 @@ func TestCIWorkflowHardening(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("ci.yml missing required fragment %q", want)
 		}
+	}
+	perfStep := regexp.MustCompile(`(?m)^      - name: Run non-race performance budget tests\n        if: steps\.scope\.outputs\.docs_only != 'true'\n        run: go test -count=1 -run '\^\(TestStatisticsAuthorItemCountAndBytesWithViaAnd5000Items\|TestHomeRestoresPositionQuicklyWith5000Posts\|TestLibrary5000ItemsGridFilterSheetViewerAndReadOnlyDetail\)\$' \./internal/library \./internal/ui \./cmd/trace-mobile/internal/pages/library\s*$`)
+	if !perfStep.MatchString(text) {
+		t.Fatal("ci.yml must combine the 3 non-race 5000-item performance budget tests into a single go test -count=1 invocation")
 	}
 	raceStep := regexp.MustCompile(`(?m)^      - name: Run race detector tests\n        if: steps\.scope\.outputs\.docs_only != 'true'\n        env:\n          CGO_ENABLED: "1"\n        run: go test -race -count=1(?: -timeout [0-9]+[ms])? \./\.\.\.\s*$`)
 	if !raceStep.MatchString(text) {
@@ -333,6 +350,7 @@ func TestCIWorkflowHardening(t *testing.T) {
 }
 
 func TestPRTemplateUsesPlainBullets(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("..", "..", ".github", "PULL_REQUEST_TEMPLATE.md"))
 	if err != nil {
 		t.Fatal(err)

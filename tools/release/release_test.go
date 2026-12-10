@@ -172,6 +172,7 @@ func testOptions(t *testing.T, root string, key ed25519.PrivateKey, seen *[]stri
 // Without the key the release fails before building, and the key must be
 // the one of mygo.json; nothing generates a key.
 func TestSigningKeyRequired(t *testing.T) {
+	t.Parallel()
 	pub, key := testKey(t)
 	none := func(string) string { return "" }
 	if _, err := signingKey(none, filepath.Join(t.TempDir(), "absent.key"), base64.StdEncoding.EncodeToString(pub)); err == nil || !strings.Contains(err.Error(), "no update signing key") {
@@ -208,6 +209,7 @@ func TestSigningKeyRequired(t *testing.T) {
 }
 
 func TestReleaseNeedsCleanTreeOnOriginMain(t *testing.T) {
+	t.Parallel()
 	pub, key := testKey(t)
 	root := newRepo(t, pub)
 	var seen []string
@@ -242,6 +244,7 @@ func TestReleaseNeedsCleanTreeOnOriginMain(t *testing.T) {
 }
 
 func TestPublishNeedsAuthorization(t *testing.T) {
+	t.Parallel()
 	pub, key := testKey(t)
 	root := newRepo(t, pub)
 	var seen []string
@@ -288,6 +291,7 @@ func TestSigningKeyKeptFromChildProcesses(t *testing.T) {
 // A rehearsal from the work tree: the release files in dist/trace, the
 // SHA256SUMS right, the manifest attested, nothing published.
 func TestReleaseFiles(t *testing.T) {
+	t.Parallel()
 	pub, key := testKey(t)
 	root := newRepo(t, pub)
 	git(t, root, "tag", "v0.1.1")
@@ -365,6 +369,7 @@ func must(b []byte, err error) []byte {
 }
 
 func TestChangelog(t *testing.T) {
+	t.Parallel()
 	text := changelogHeader + "\n## 0.1.2\n\n- 二\n\n## [0.1.1](link)\n\n- 一\n"
 	if got := changelogSection(text, "0.1.1"); got != "- 一" {
 		t.Fatalf("section 0.1.1: %q", got)
@@ -407,6 +412,7 @@ func TestChangelog(t *testing.T) {
 }
 
 func TestAllowDirtyDoesNotMutateChangelogAndCleansReleaseArtifacts(t *testing.T) {
+	t.Parallel()
 	pub, key := testKey(t)
 	root := newRepo(t, pub)
 	git(t, root, "tag", "v0.1.1")
@@ -481,6 +487,7 @@ func TestAllowDirtyDoesNotMutateChangelogAndCleansReleaseArtifacts(t *testing.T)
 }
 
 func TestReleaseFailsWhenOthersChangedInRehearsal(t *testing.T) {
+	t.Parallel()
 	pub, key := testKey(t)
 	root := newRepo(t, pub)
 	var seen []string
