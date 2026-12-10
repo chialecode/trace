@@ -71,7 +71,7 @@ func (a *Adapter) MatchURL(u *url.URL) bool {
 		switch strings.ToLower(segs[0]) {
 		case "short", "aweme", "webcast", "douyin":
 			return true
-		case "video", "note", "slides", "user", "live":
+		case "video", "story", "note", "slides", "user", "live":
 			if len(segs) >= 2 && (reWorkIDDigits.MatchString(segs[1]) || reValidSecUID.MatchString(segs[1]) || strings.EqualFold(segs[1], "self")) {
 				return true
 			}
