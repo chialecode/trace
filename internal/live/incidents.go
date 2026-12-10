@@ -14,10 +14,13 @@ import (
 )
 
 const (
-	incidentCoalesceWindow     = time.Minute
-	slowSpeedThresholdDuration = 30 * time.Second
-	flvSlowRatioThreshold      = 0.80
-	flvSlowRecoveryDuration    = 10 * time.Second
+	incidentCoalesceWindow        = time.Minute
+	slowSpeedThresholdDuration    = 30 * time.Second
+	flvSlowRatioThreshold         = 0.80
+	flvSlowRecoveryDuration       = 10 * time.Second
+	hlsSlowRatioThreshold         = 0.80
+	hlsSlowRecoveryRatioThreshold = 0.90
+	hlsSlowRecoveryDuration       = 10 * time.Second
 )
 
 type flvSlowSample struct {
@@ -32,6 +35,7 @@ type slowDetector struct {
 	lastSlow        time.Time
 	activeIdx       int
 	baseDurationSec float64
+	hlsHighWaterEnd time.Time
 	flvEpisodeMedia float64
 	flvEpisodeWall  float64
 	flvLastSlowWall float64
@@ -316,6 +320,11 @@ func (m *Manager) setSessionNominalBitrateBps(sess *recordSession, bitrateBps in
 	m.mu.Unlock()
 }
 
+// observeTransferSpeed tracks HLS aggregate delivery rate over monotonic
+// pipeline completion wall-clock time (sumMediaDur / sumWallSec < 0.80 for >= 30s
+// with a 10s >= 0.90 recovery window) so 3-way pipelined fetches that keep up
+// at real-time despite per-segment RTT/chunk latency never false-alarm while
+// sustained aggregate lag is detected accurately.
 func (m *Manager) observeTransferSpeed(
 	sess *recordSession,
 	spanStart time.Time,
@@ -327,71 +336,50 @@ func (m *Manager) observeTransferSpeed(
 	if sess == nil || bytesTransferred <= 0 {
 		return
 	}
-	wallSec := spanEnd.Sub(spanStart).Seconds()
-	if wallSec <= 0 {
+	rawWallSec := spanEnd.Sub(spanStart).Seconds()
+	if rawWallSec <= 0 {
 		return
 	}
-	actualByteRate := float64(bytesTransferred) / wallSec
 
 	var notify *RoomState
 	m.mu.Lock()
-	isSlow := false
-	if mediaDurationSec > 0 {
-		mediaByteRate := float64(bytesTransferred) / mediaDurationSec
-		if actualByteRate < mediaByteRate*0.95 {
-			isSlow = true
-		}
-	} else if sess.nominalByteRate > 0 && wallSec >= 0.2 {
-		if actualByteRate < sess.nominalByteRate*0.90 {
-			isSlow = true
+	effectiveMedia := mediaDurationSec
+	if effectiveMedia <= 0 {
+		if sess.nominalByteRate > 0 && rawWallSec >= 0.2 {
+			effectiveMedia = float64(bytesTransferred) / sess.nominalByteRate
+		} else {
+			m.mu.Unlock()
+			return
 		}
 	}
 
-	if isSlow {
-		if sess.slow.slowSince.IsZero() {
-			sess.slow.slowSince = spanStart
-		}
-		if spanEnd.After(sess.slow.lastSlow) {
-			sess.slow.lastSlow = spanEnd
-		}
-		endAt := sess.slow.lastSlow
-		dur := endAt.Sub(sess.slow.slowSince)
-		if dur >= slowSpeedThresholdDuration {
-			opened := false
-			if sess.slow.activeIdx >= 0 && sess.slow.activeIdx < len(sess.incidents) && sess.incidents[sess.slow.activeIdx].Kind == library.LiveIncidentSlow {
-				idx := sess.slow.activeIdx
-				sess.incidents[idx].DurationSec = roundDurationSec(sess.slow.baseDurationSec + dur.Seconds())
-				sess.incidents[idx].EndedAt = endAt.UTC().Format(time.RFC3339)
-				if partBase != "" {
-					sess.incidents[idx].Part = filepath.Base(partBase)
-				}
-			} else {
-				var idx int
-				var baseDur float64
-				sess.incidents, idx, baseDur = appendCoalescedIncident(sess.incidents, library.LiveIncident{
-					Kind:        library.LiveIncidentSlow,
-					At:          sess.slow.slowSince.UTC().Format(time.RFC3339),
-					EndedAt:     endAt.UTC().Format(time.RFC3339),
-					DurationSec: dur.Seconds(),
-					Count:       1,
-					Part:        partBase,
-					Reason:      "连续 30 秒以上下载速度低于直播流码率",
-				})
-				sess.slow.activeIdx = idx
-				sess.slow.baseDurationSec = baseDur
-				opened = idx >= 0
-			}
-			if sess.itemMeta.Live != nil {
-				sess.itemMeta.Live.Incidents = cloneIncidents(sess.incidents)
-			}
-			if st, ok := m.syncSessionRoomStateLocked(sess); ok && opened {
-				cp := st
-				notify = &cp
-			}
-		}
-	} else {
-		m.closeSessionSlowLocked(sess, spanStart)
+	// Measure the incremental wall-clock span beyond the previous pipeline
+	// completion high-water mark so overlapped 3-way fetches are never double-counted
+	// and idle gaps between live segments are excluded.
+	effStart := spanStart
+	if !sess.slow.hlsHighWaterEnd.IsZero() && sess.slow.hlsHighWaterEnd.After(effStart) {
+		effStart = sess.slow.hlsHighWaterEnd
 	}
+	deltaWall := 0.0
+	if spanEnd.After(effStart) {
+		deltaWall = spanEnd.Sub(effStart).Seconds()
+	}
+	if spanEnd.After(sess.slow.hlsHighWaterEnd) {
+		sess.slow.hlsHighWaterEnd = spanEnd
+	}
+
+	notify = m.observeRollingSlowLocked(
+		sess,
+		effStart,
+		spanEnd,
+		effectiveMedia,
+		deltaWall,
+		partBase,
+		hlsSlowRatioThreshold,
+		hlsSlowRecoveryRatioThreshold,
+		hlsSlowRecoveryDuration,
+		true,
+	)
 	m.mu.Unlock()
 
 	if notify != nil && m.onState != nil {
@@ -423,20 +411,50 @@ func (m *Manager) observeFLVTransferSpeed(
 
 	var notify *RoomState
 	m.mu.Lock()
+	notify = m.observeRollingSlowLocked(
+		sess,
+		spanStart,
+		spanEnd,
+		mediaDurationSec,
+		wallSec,
+		partBase,
+		flvSlowRatioThreshold,
+		flvSlowRatioThreshold,
+		flvSlowRecoveryDuration,
+		false,
+	)
+	m.mu.Unlock()
 
-	effectiveMedia := mediaDurationSec
-	sampleRatio := effectiveMedia / wallSec
+	if notify != nil && m.onState != nil {
+		leave := sess.enterExternal()
+		m.onState(*notify)
+		leave()
+	}
+}
+
+func (m *Manager) observeRollingSlowLocked(
+	sess *recordSession,
+	spanStart time.Time,
+	spanEnd time.Time,
+	effectiveMedia float64,
+	wallSec float64,
+	partBase string,
+	slowRatioThreshold float64,
+	recoveryRatioThreshold float64,
+	recoveryDuration time.Duration,
+	preserveHighWaterOnRecovery bool,
+) *RoomState {
 	sample := flvSlowSample{
 		start:    spanStart,
 		end:      spanEnd,
 		mediaSec: effectiveMedia,
 		wallSec:  wallSec,
 	}
+	sampleIsSlow := wallSec > 0 && effectiveMedia/wallSec < slowRatioThreshold
 
 	if sess.slow.slowSince.IsZero() {
-		if sampleRatio >= flvSlowRatioThreshold {
-			m.mu.Unlock()
-			return
+		if !sampleIsSlow {
+			return nil
 		}
 		sess.slow.slowSince = spanStart
 		sess.slow.lastSlow = spanEnd
@@ -452,28 +470,34 @@ func (m *Manager) observeFLVTransferSpeed(
 		sess.slow.flvRecent = append(sess.slow.flvRecent, sample)
 		sess.slow.flvRecentMedia += effectiveMedia
 		sess.slow.flvRecentWall += wallSec
-		recWindowSec := flvSlowRecoveryDuration.Seconds()
+		recWindowSec := recoveryDuration.Seconds()
 		for len(sess.slow.flvRecent) > 1 && sess.slow.flvRecentWall-sess.slow.flvRecent[0].wallSec >= recWindowSec {
 			sess.slow.flvRecentMedia -= sess.slow.flvRecent[0].mediaSec
 			sess.slow.flvRecentWall -= sess.slow.flvRecent[0].wallSec
 			sess.slow.flvRecent = sess.slow.flvRecent[1:]
 		}
-		if sampleRatio < flvSlowRatioThreshold {
-			sess.slow.lastSlow = spanEnd
+		if sampleIsSlow {
+			if spanEnd.After(sess.slow.lastSlow) {
+				sess.slow.lastSlow = spanEnd
+			}
 			sess.slow.flvLastSlowWall = sess.slow.flvEpisodeWall
 		}
 	}
 
 	cumRatio := sess.slow.flvEpisodeMedia / sess.slow.flvEpisodeWall
-	recovered := cumRatio >= flvSlowRatioThreshold ||
-		(sess.slow.flvRecentWall >= flvSlowRecoveryDuration.Seconds() &&
-			sess.slow.flvRecentMedia/sess.slow.flvRecentWall >= flvSlowRatioThreshold)
+	recovered := cumRatio >= slowRatioThreshold ||
+		(sess.slow.flvRecentWall >= recoveryDuration.Seconds() &&
+			sess.slow.flvRecentMedia/sess.slow.flvRecentWall >= recoveryRatioThreshold)
 	if recovered {
+		hw := sess.slow.hlsHighWaterEnd
 		m.closeSessionSlowLocked(sess, sess.slow.lastSlow)
-		m.mu.Unlock()
-		return
+		if preserveHighWaterOnRecovery {
+			sess.slow.hlsHighWaterEnd = hw
+		}
+		return nil
 	}
 
+	var notify *RoomState
 	if sess.slow.flvLastSlowWall >= slowSpeedThresholdDuration.Seconds() {
 		opened := false
 		durSec := sess.slow.flvLastSlowWall
@@ -515,13 +539,7 @@ func (m *Manager) observeFLVTransferSpeed(
 			notify = &cp
 		}
 	}
-	m.mu.Unlock()
-
-	if notify != nil && m.onState != nil {
-		leave := sess.enterExternal()
-		m.onState(*notify)
-		leave()
-	}
+	return notify
 }
 
 func (m *Manager) closeSessionSlowIncident(sess *recordSession, now time.Time) {
