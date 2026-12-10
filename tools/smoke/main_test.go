@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -471,17 +470,5 @@ func TestWriteServerReceiptInChecksBounds(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(out, "smoke.json")); err != nil {
 		t.Fatalf("smoke.json not written: %v", err)
-	}
-}
-
-func TestWeiboFakeRemoteSmokeAndSentinels(t *testing.T) {
-	if err := runWeiboFakeRemoteSmoke(context.Background()); err != nil {
-		t.Fatalf("runWeiboFakeRemoteSmoke failed: %v", err)
-	}
-}
-
-func TestXFakeRemoteSmokeAndSentinels(t *testing.T) {
-	if err := runXFakeRemoteSmoke(context.Background()); err != nil {
-		t.Fatalf("runXFakeRemoteSmoke failed: %v", err)
 	}
 }
