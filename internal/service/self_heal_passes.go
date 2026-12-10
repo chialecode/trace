@@ -874,9 +874,6 @@ func (p *douyinStory25BackfillPass) Finalize(ctx context.Context, b *Backend) st
 			if ok {
 				p.requeuedTasks++
 				requeuedTargets[targetID] = true
-				if b.events != nil {
-					b.events.PublishSite(EventTaskUpdated, string(site.Douyin), "requeued:"+t.TaskID)
-				}
 			}
 		}
 	}

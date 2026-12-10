@@ -378,14 +378,18 @@ func (c *Client) ensureAppDevice(ctx context.Context) (appDeviceIdentity, error)
 		c.appRegCall = call
 		c.appDevMu.Unlock()
 
-		dev, err := c.registerAnonymousAppDevice(ctx)
-		canceled := ctx.Err() != nil
+		return c.executeAppDeviceRegisterCall(ctx, call)
+	}
+}
 
+func (c *Client) executeAppDeviceRegisterCall(ctx context.Context, call *appDeviceRegisterCall) (dev appDeviceIdentity, err error) {
+	defer func() {
+		canceled := ctx.Err() != nil
 		c.appDevMu.Lock()
 		call.dev = dev
 		call.err = err
 		call.callerCanceled = canceled
-		if err == nil {
+		if err == nil && isNonZeroDeviceToken(dev.deviceID) && isNonZeroDeviceToken(dev.installID) {
 			cp := dev
 			c.appDevice = &cp
 		}
@@ -394,9 +398,8 @@ func (c *Client) ensureAppDevice(ctx context.Context) (appDeviceIdentity, error)
 		}
 		close(call.done)
 		c.appDevMu.Unlock()
-
-		return dev, err
-	}
+	}()
+	return c.registerAnonymousAppDevice(ctx)
 }
 
 func (c *Client) registerAnonymousAppDevice(ctx context.Context) (appDeviceIdentity, error) {
@@ -759,7 +762,8 @@ func (c *Client) getStory25WorkDetail(ctx context.Context, awemeID string, opts 
 		}
 	}
 
-	if env.StatusCode == 10000 || env.StatusCode == 10001 {
+	switch env.StatusCode {
+	case 8, 2154, 2156, 2483, 10000, 10001:
 		c.evictAppDevice(dev)
 		c.enterAppFallbackCooldown()
 		se := &site.Error{
@@ -772,6 +776,15 @@ func (c *Client) getStory25WorkDetail(ctx context.Context, awemeID string, opts 
 		}
 		c.ReportAutomaticError(ctx, se)
 		return nil, se
+	case 2, 5:
+		return nil, &site.Error{
+			Site:       site.Douyin,
+			Kind:       site.ErrKindBadRequest,
+			Code:       env.StatusCode,
+			HTTPStatus: resp.StatusCode,
+			Endpoint:   epLabel,
+			Message:    "抖音 App 详情接口拒绝了当前请求参数",
+		}
 	}
 
 	if env.StatusCode != 0 || env.AwemeDetail == nil {
@@ -829,14 +842,17 @@ func (c *Client) classifyAppHTTPAndRiskError(
 
 	switch {
 	case statusCode == http.StatusForbidden:
-		c.enterAppFallbackCooldown()
 		kind := site.ErrKindRateLimited
 		msg := "抖音 App 详情请求被拒绝（HTTP 403），已停止兜底并进入冷却"
 		bodyLower := strings.ToLower(string(trimmed))
 		if strings.Contains(bodyLower, "verify") || strings.Contains(bodyLower, "captcha") || diag.HasBDTuringParams || diag.HasBDTuringVerify {
+			if usedDevice != nil {
+				c.evictAppDevice(*usedDevice)
+			}
 			kind = site.ErrKindRiskControl
 			msg = "抖音 App 详情触发安全验证拦截（HTTP 403），已立即停止请求"
 		}
+		c.enterAppFallbackCooldown()
 		se := &site.Error{
 			Site:       site.Douyin,
 			Kind:       kind,
@@ -862,6 +878,9 @@ func (c *Client) classifyAppHTTPAndRiskError(
 		return se
 
 	case statusCode >= 300 && statusCode < 400:
+		if usedDevice != nil {
+			c.evictAppDevice(*usedDevice)
+		}
 		c.enterAppFallbackCooldown()
 		se := &site.Error{
 			Site:       site.Douyin,

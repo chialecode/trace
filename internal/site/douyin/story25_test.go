@@ -538,6 +538,13 @@ func TestStory25AntiRiskStopZeroRetryAndCooldown(t *testing.T) {
 			wantKind: site.ErrKindRateLimited,
 		},
 		{
+			name:       "http_403_captcha_evicts_and_cools_down",
+			status:     http.StatusForbidden,
+			body:       `please complete verify captcha`,
+			wantKind:   site.ErrKindRiskControl,
+			expectEvic: true,
+		},
+		{
 			name:     "http_429_rate_limited",
 			status:   http.StatusTooManyRequests,
 			body:     `too many requests`,
@@ -550,11 +557,12 @@ func TestStory25AntiRiskStopZeroRetryAndCooldown(t *testing.T) {
 			wantKind: site.ErrKindRateLimited,
 		},
 		{
-			name:     "http_302_redirect_stopped",
-			status:   http.StatusFound,
-			headers:  map[string]string{"Location": "https://verify.example/captcha"},
-			body:     ``,
-			wantKind: site.ErrKindRiskControl,
+			name:       "http_302_redirect_stopped",
+			status:     http.StatusFound,
+			headers:    map[string]string{"Location": "https://verify.example/captcha"},
+			body:       ``,
+			wantKind:   site.ErrKindRiskControl,
+			expectEvic: true,
 		},
 		{
 			name:       "http_200_empty_body_evicts_and_cools_down",
@@ -575,6 +583,48 @@ func TestStory25AntiRiskStopZeroRetryAndCooldown(t *testing.T) {
 			name:       "http_200_captcha_json",
 			status:     http.StatusOK,
 			body:       `{"status_code":0,"verify_center_decision_conf":{"type":"slide"}}`,
+			wantKind:   site.ErrKindRiskControl,
+			expectEvic: true,
+		},
+		{
+			name:       "status_code_8_risk_control",
+			status:     http.StatusOK,
+			body:       `{"status_code":8,"status_msg":"risk"}`,
+			wantKind:   site.ErrKindRiskControl,
+			expectEvic: true,
+		},
+		{
+			name:       "status_code_2154_risk_control",
+			status:     http.StatusOK,
+			body:       `{"status_code":2154,"status_msg":"rate limit"}`,
+			wantKind:   site.ErrKindRiskControl,
+			expectEvic: true,
+		},
+		{
+			name:       "status_code_2156_risk_control",
+			status:     http.StatusOK,
+			body:       `{"status_code":2156,"status_msg":"verify required"}`,
+			wantKind:   site.ErrKindRiskControl,
+			expectEvic: true,
+		},
+		{
+			name:       "status_code_2483_anonymous_reject_risk_control",
+			status:     http.StatusOK,
+			body:       `{"status_code":2483,"status_msg":"anonymous rejected"}`,
+			wantKind:   site.ErrKindRiskControl,
+			expectEvic: true,
+		},
+		{
+			name:       "status_code_10000_risk_control",
+			status:     http.StatusOK,
+			body:       `{"status_code":10000,"status_msg":"gateway verify"}`,
+			wantKind:   site.ErrKindRiskControl,
+			expectEvic: true,
+		},
+		{
+			name:       "status_code_10001_risk_control",
+			status:     http.StatusOK,
+			body:       `{"status_code":10001,"status_msg":"gateway verify"}`,
 			wantKind:   site.ErrKindRiskControl,
 			expectEvic: true,
 		},
@@ -930,5 +980,67 @@ func TestStory25DeviceRegisterSingleflightIsolatesAutoQuotaFromManual(t *testing
 	}
 	if res.dev.deviceID != "70000000000000077" || regCalls.Load() != 1 {
 		t.Fatalf("unexpected manual registration result: dev=%+v regCalls=%d", res.dev, regCalls.Load())
+	}
+}
+
+func TestStory25AppBadRequestStatusCodesDoNotTriggerCooldownOrUnavailable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	for _, statusCode := range []int{2, 5} {
+		statusCode := statusCode
+		t.Run("status_"+strconv.Itoa(statusCode), func(t *testing.T) {
+			t.Parallel()
+			store := openTestDouyinCredStore(t, true)
+			var regCalls, appCalls atomic.Int32
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/aweme/v1/web/aweme/detail/":
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(syntheticStory25FilterPayload(r.URL.Query().Get("aweme_id"))))
+				case "/service/2/device_register/":
+					regCalls.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"device_id_str":"70000000000000066","install_id_str":"70000000000000067"}`))
+				case "/aweme/v1/aweme/detail/":
+					appCalls.Add(1)
+					awemeID := r.URL.Query().Get("aweme_id")
+					w.Header().Set("Content-Type", "application/json")
+					if awemeID == "7300000000000000081" {
+						_, _ = w.Write([]byte(`{"status_code":` + strconv.Itoa(statusCode) + `,"status_msg":"invalid parameter"}`))
+						return
+					}
+					_, _ = w.Write([]byte(syntheticStory25VideoPayload(awemeID)))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			client := NewClient(ClientOptions{
+				CredStore: store,
+				Endpoints: Endpoints{
+					AwemeDetail:       srv.URL + "/aweme/v1/web/aweme/detail/",
+					AppDeviceRegister: srv.URL + "/service/2/device_register/",
+					AppAwemeDetail:    srv.URL + "/aweme/v1/aweme/detail/",
+				},
+				AllowLocalhost: true,
+				MinInterval:    -1,
+			})
+
+			_, err := client.GetWorkDetail(ctx, "7300000000000000081", StreamSelectOptions{})
+			if !site.IsKind(err, site.ErrKindBadRequest) {
+				t.Fatalf("status_code=%d err = %v, want bad_request", statusCode, err)
+			}
+			// Subsequent Story25 succeeds immediately without cooldown or device re-registration.
+			work, err := client.GetWorkDetail(ctx, "7300000000000000082", StreamSelectOptions{})
+			if err != nil {
+				t.Fatalf("subsequent Story25 after status_code=%d failed: %v", statusCode, err)
+			}
+			if work.ID != "7300000000000000082" || regCalls.Load() != 1 || appCalls.Load() != 2 {
+				t.Fatalf("unexpected post-bad-request state: id=%q reg=%d app=%d", work.ID, regCalls.Load(), appCalls.Load())
+			}
+		})
 	}
 }

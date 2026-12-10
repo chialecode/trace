@@ -695,7 +695,7 @@ func parseAwemeWork(node *rawAwemeNode, opts StreamSelectOptions, allowLocalhost
 		Desc:              desc,
 		CreateTime:        node.CreateTime,
 		IsTop:             node.IsTop == 1,
-		IsStory:           node.IsStory == 1 || node.StoryTTL > 0,
+		IsStory:           node.IsStory != 0 || node.StoryTTL > 0,
 		PrivateStatus:     privStatus,
 		Author:            author,
 		Stats:             stats,

@@ -290,7 +290,11 @@ TRACE 登录确认判定式（缺一不可；精确未登录错误码在 [ACT-01
 - **两步调用流程**：
   1. **惰性单飞匿名设备注册**：首次触发时通过单飞锁并发合并，发送 `POST https://log.snssdk.com/service/2/device_register/`（`aid=1128`、Android UA、合成设备 JSON 载荷、`X-SS-STUB` + `X-Gorgon` 0404 + `X-Khronos`，空 `Cookie`），缓存返回的非零 `device_id_str` 与 `install_id_str`；`ACT-033` 实测返回 `HTTP 200`（`HTTP/2.0`）与 15 位非零双 ID，无 BDTuring 挑战。
   2. **匿名 App 作品详情拉取**：发送 `GET https://api.amemv.com/aweme/v1/aweme/detail/?aweme_id=<id>&aid=1128&...&device_id=<did>&iid=<iid>&cdid=<cdid>&openudid=<openudid>`（同样仅携带 `X-Gorgon` 0404 + `X-Khronos`，空 `Cookie`），将返回的 `aweme_detail` 直接复用 TRACE 既有抖音作品映射逻辑（视频流、图文/实况、配乐、作者、发布时间与 `IsStory=true` 标记），使直链解析、订阅自动缓存与下载规划端到端兼容。
-- **反风控零重试停机与冷却**：遇到 `HTTP 403/429/444`、`3xx` 跳转、`bdturing-verify` / `x-vc-bdturing-parameters`、空响应、非 JSON/HTML、状态码非零风控或无效设备注册响应时，立即返回 `ErrKindRiskControl`、驱逐当前内存匿名设备、进入 **10 分钟**本地冷却窗口且**绝不自动重试**；若 App 端点明确返回 `filter_detail`（非 `story_25_filter`）或 `aweme_detail == null` 且已确认作品不可用，则归类为 `unavailable` 且不触发风控冷却。
+- **反风控零重试停机与冷却**：遇到异常响应一律**绝不自动重试**、通知自动熔断且**绝不触发 `markAuthExpired`**：
+  - 普通 `HTTP 403`/`429`/`444` 归类为 `ErrKindRateLimited`，进入 **10 分钟**本地冷却窗口（保留内存匿名设备待冷却结束后复用）；
+  - 含验证/验证码/BDTuring 标记的 `HTTP 403`、`3xx` 跳转、`bdturing-verify` / `x-vc-bdturing-parameters`、空响应、非 JSON/HTML、无效设备注册响应，以及网关风控/匿名拒绝状态码（`status_code` 为 `8`、`2154`、`2156`、`2483`、`10000`、`10001`）归类为 `ErrKindRiskControl`，立即驱逐当前内存匿名设备并进入 **10 分钟**本地冷却窗口；
+  - 参数拒绝状态码（`status_code` 为 `2`、`5`）归类为 `ErrKindBadRequest`（不误判为 `unavailable`，不触发风控冷却）；
+  - 若 App 端点返回 `status_code == 0` 且 `aweme_detail == null`（或明确删除/下架状态），归类为 `unavailable` 且不触发风控冷却。
 - **存量自动补全（`douyin_story25_backfill_v1`）**：在 `internal/service/self_heal_passes.go` 的 Phase 2A 异步离线自愈注册表新增一次性通道，启动时不阻塞 `NewBackend()` / `liveMgr.Start()`、不发网络请求、不改写 `item.json`：(1) 为缺失原因或历史失败任务含 `story_25_filter` 的存量抖音 `partial` 作品入队 `quality_recheck`；(2) 为尚未入库的失败抖音 `download_tasks`（错误信息含 `story_25_filter`）以 `source="auto"` 重新入队，单次上限 20 条，遵守自动队列限速与退避；(3) 重置符合订阅 `AutoCache` 开关、时间窗与类型过滤的 `unavailable` 抖音动态项等待常规自动缓存重试。全链路严格遵守用户 `SkipAutoRecheck`（按当前标准版本）与 `updates.db` `cache_exclusions`（含 `douyin:video:` / `douyin:dynamic:` 别名），并支持中途取消且未完成时不落盘完成标记。
 
 <a id="user"></a>
