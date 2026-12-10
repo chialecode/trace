@@ -231,18 +231,13 @@ func TestSessionLoopConcurrentAsyncPartCommitNoDataRace(t *testing.T) {
 		slow:            newSlowDetector(),
 	}
 	mgr.mu.Lock()
-	mgr.sessions[roomID] = sess
+	mgr.registerSessionLocked(sess)
 	mgr.mu.Unlock()
 
 	var partCalls atomic.Int32
 	mgr.wg.Add(1)
 	mgr.runSessionLoop(ctx, sess, sessionDriver{
-		siteID: site.Bilibili,
-		unregister: func() {
-			mgr.mu.Lock()
-			delete(mgr.sessions, roomID)
-			mgr.mu.Unlock()
-		},
+		siteID:    site.Bilibili,
 		saveCover: func(context.Context) error { return nil },
 		currentMeta: func() partStreamMeta {
 			return partStreamMeta{codec: "avc", quality: 10000, qualityName: "原画"}
@@ -376,7 +371,7 @@ func TestRecoverFailedOrphanPartDuringActiveSessionDoesNotDeadlock(t *testing.T)
 		slow:            newSlowDetector(),
 	}
 	mgr.mu.Lock()
-	mgr.sessions[roomID] = sess
+	mgr.registerSessionLocked(sess)
 	mgr.mu.Unlock()
 
 	recoverDone := make(chan struct{})
@@ -384,11 +379,6 @@ func TestRecoverFailedOrphanPartDuringActiveSessionDoesNotDeadlock(t *testing.T)
 	mgr.wg.Add(1)
 	mgr.runSessionLoop(ctx, sess, sessionDriver{
 		siteID: site.Bilibili,
-		unregister: func() {
-			mgr.mu.Lock()
-			delete(mgr.sessions, roomID)
-			mgr.mu.Unlock()
-		},
 		saveCover: func(context.Context) error {
 			// Launch orphan recovery concurrently right before runSessionLoop
 			// reads sess.segments and starts recording part-003.

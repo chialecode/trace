@@ -202,7 +202,7 @@ func (m *Manager) pollDouyinAutoRecord(ctx context.Context) ([]RoomState, error)
 						delete(m.douyinStoppedRooms, rid)
 						delete(m.douyinStatusCache, uid)
 						m.douyinPrevLive[uid] = site.LiveStateOffline
-						if sess := m.douyinSessions[rid]; sess != nil {
+						if sess := m.douyinSessionLocked(rid); sess != nil {
 							if sess.stopReason == "" {
 								sess.stopReason = "ended"
 							}

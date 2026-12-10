@@ -163,7 +163,6 @@ type recordSession struct {
 	saveMu            sync.Mutex
 	finishDone        chan struct{}
 	deferExitFinalize bool
-	ownedParts        map[string]struct{} // pending part filenames created by this session (guarded by m.mu)
 }
 
 func (sess *recordSession) enterExternal() func() {
@@ -197,8 +196,8 @@ type Manager struct {
 	states            map[int64]RoomState         // keyed by RoomID (or negative UID if RoomID unknown)
 	prevLive          map[int64]int               // UID -> previous LiveStatus
 	statusCache       map[int64]cachedStatusEntry // UID -> cached LiveUserStatus (60s TTL)
-	sessions          map[int64]*recordSession    // RoomID -> active recording session
-	stoppedBroadcasts map[int64]int64             // RoomID -> manually stopped live_time
+	sessions          map[sessionKey]*recordSession
+	stoppedBroadcasts map[int64]int64 // RoomID -> manually stopped live_time
 
 	siteProviders         map[site.ID]site.LiveProvider
 	webRIDSyncFn          WebRIDSyncFunc
@@ -217,7 +216,6 @@ type Manager struct {
 	douyinWebRIDHints  map[string]string
 	douyinRoomHints    map[string]string
 	douyinPrevLive     map[string]string
-	douyinSessions     map[string]*recordSession
 	douyinStoppedRooms map[string]bool
 
 	stopping                   bool
@@ -228,9 +226,7 @@ type Manager struct {
 	exitFinalizeSerializeBytes int64
 	finalizeCtx                context.Context
 	finalizeCancel             context.CancelFunc
-	recoveringDirs             map[string]struct{}
-	convertingDirs             map[string]int
-	dirCommitSlots             map[string]chan struct{}
+	dirCoords                  map[string]*liveDirCoord
 	bgConvertSem               chan struct{}
 	failedHosts                map[string]time.Time
 
@@ -269,7 +265,6 @@ type Manager struct {
 	stagingSweepExplicit         bool
 	stagingMinEnterBytes         uint64
 	stagingLowWaterBytes         uint64
-	stagedParts                  map[string]*stagedPartTrack
 	testAfterSweepDiskScan       func()
 	hlsSyncFunc                  func(PartTarget) error
 	flvSyncFunc                  func(PartTarget) error
@@ -314,7 +309,7 @@ func NewManager(
 		states:                       make(map[int64]RoomState),
 		prevLive:                     make(map[int64]int),
 		statusCache:                  make(map[int64]cachedStatusEntry),
-		sessions:                     make(map[int64]*recordSession),
+		sessions:                     make(map[sessionKey]*recordSession),
 		stoppedBroadcasts:            make(map[int64]int64),
 		siteProviders:                make(map[site.ID]site.LiveProvider),
 		douyinPollMinInterval:        defaultDouyinAutoPollInterval,
@@ -327,7 +322,6 @@ func NewManager(
 		douyinWebRIDHints:            make(map[string]string),
 		douyinRoomHints:              make(map[string]string),
 		douyinPrevLive:               make(map[string]string),
-		douyinSessions:               make(map[string]*recordSession),
 		douyinStoppedRooms:           make(map[string]bool),
 		finalizeTimeout:              30 * time.Second,
 		finalizeStallTimeout:         defaultFinalizeStallTimeout,
@@ -335,9 +329,7 @@ func NewManager(
 		exitFinalizeSerializeBytes:   defaultExitFinalizeSerializeBytes,
 		finalizeCtx:                  finCtx,
 		finalizeCancel:               finCancel,
-		recoveringDirs:               make(map[string]struct{}),
-		convertingDirs:               make(map[string]int),
-		dirCommitSlots:               make(map[string]chan struct{}),
+		dirCoords:                    make(map[string]*liveDirCoord),
 		bgConvertSem:                 make(chan struct{}, 1),
 		failedHosts:                  make(map[string]time.Time),
 		baseCtx:                      baseCtx,
@@ -363,7 +355,6 @@ func NewManager(
 		volumeProbeFunc:              probeVolumeStorage,
 		stagingMinEnterBytes:         defaultStagingMinEnterBytes,
 		stagingLowWaterBytes:         defaultStagingLowWaterBytes,
-		stagedParts:                  make(map[string]*stagedPartTrack),
 	}
 }
 
@@ -417,7 +408,7 @@ func (m *Manager) AcquireIdleBarrier() (func(), error) {
 	if m.migrationBlocked {
 		return nil, &site.Error{Kind: site.ErrKindConflict, Message: "缓存位置迁移正在进行中"}
 	}
-	if len(m.sessions) > 0 || len(m.douyinSessions) > 0 || len(m.starting) > 0 || len(m.recoveringDirs) > 0 || len(m.convertingDirs) > 0 || len(m.dirCommitSlots) > 0 {
+	if len(m.sessions) > 0 || len(m.starting) > 0 || m.hasBusyDirCoordLocked() {
 		return nil, &site.Error{Kind: site.ErrKindBadRequest, Message: "有直播正在录制，请先停止录制后再迁移缓存目录"}
 	}
 	m.migrationBlocked = true
@@ -611,20 +602,8 @@ func (m *Manager) stopRecordingsForExit(timeout time.Duration, deferFinalize boo
 	_ = m.finalizeCtxLocked()
 	finCancel := m.finalizeCancel
 
-	active := make([]*recordSession, 0, len(m.sessions)+len(m.douyinSessions))
+	active := make([]*recordSession, 0, len(m.sessions))
 	for _, sess := range m.sessions {
-		if sess == nil {
-			continue
-		}
-		if sess.stopReason == "" {
-			sess.stopReason = "app_closed"
-		}
-		if deferFinalize {
-			sess.deferExitFinalize = true
-		}
-		active = append(active, sess)
-	}
-	for _, sess := range m.douyinSessions {
 		if sess == nil {
 			continue
 		}
@@ -827,14 +806,14 @@ func (m *Manager) ListRooms() []RoomState {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	out := make([]RoomState, 0, len(m.states)+len(m.sessions)+len(m.douyinStates)+len(m.douyinSessions))
+	out := make([]RoomState, 0, len(m.states)+len(m.douyinStates)+len(m.sessions))
 	seenBiliRooms := make(map[int64]bool, len(m.states)+len(m.sessions))
 	for mapKey, st := range m.states {
-		if st.RoomID <= 0 && mapKey > 0 && m.sessions[mapKey] != nil {
+		if st.RoomID <= 0 && mapKey > 0 && m.bilibiliSessionLocked(mapKey) != nil {
 			st.RoomID = mapKey
 		}
 		m.normalizeBilibiliRoomStateLocked(&st)
-		if sess := m.sessions[st.RoomID]; sess != nil {
+		if sess := m.bilibiliSessionLocked(st.RoomID); sess != nil {
 			m.hydrateBilibiliStateFromSessionLocked(&st, sess)
 			seenBiliRooms[st.RoomID] = true
 		} else {
@@ -846,32 +825,37 @@ func (m *Manager) ListRooms() []RoomState {
 		}
 		out = append(out, st)
 	}
-	for roomID, sess := range m.sessions {
-		if sess == nil || seenBiliRooms[roomID] {
-			continue
-		}
-		var st RoomState
-		m.hydrateBilibiliStateFromSessionLocked(&st, sess)
-		if st.QualityName == "" && st.Quality > 0 {
-			st.QualityName = site.BilibiliLiveQualityFallbackName(st.Quality)
-		}
-		out = append(out, st)
-	}
-	seenDouyinRooms := make(map[string]bool, len(m.douyinStates)+len(m.douyinSessions))
+	seenDouyinRooms := make(map[string]bool, len(m.douyinStates)+len(m.sessions))
 	for _, st := range m.douyinStates {
 		hydrated := m.hydrateDouyinStateLocked(st)
-		if hydrated.RoomIDStr != "" && m.douyinSessions[hydrated.RoomIDStr] != nil {
+		if hydrated.RoomIDStr != "" && m.douyinSessionLocked(hydrated.RoomIDStr) != nil {
 			seenDouyinRooms[hydrated.RoomIDStr] = true
 		}
 		out = append(out, hydrated)
 	}
-	for roomID, sess := range m.douyinSessions {
-		if sess == nil || seenDouyinRooms[roomID] {
+	for key, sess := range m.sessions {
+		if sess == nil {
 			continue
 		}
-		var st RoomState
-		m.populateDouyinStateIdentityLocked(&st, sess)
-		out = append(out, m.hydrateDouyinStateLocked(st))
+		switch key.site {
+		case site.Bilibili:
+			if seenBiliRooms[sess.roomID] {
+				continue
+			}
+			var st RoomState
+			m.hydrateBilibiliStateFromSessionLocked(&st, sess)
+			if st.QualityName == "" && st.Quality > 0 {
+				st.QualityName = site.BilibiliLiveQualityFallbackName(st.Quality)
+			}
+			out = append(out, st)
+		case site.Douyin:
+			if seenDouyinRooms[key.roomKey] {
+				continue
+			}
+			var st RoomState
+			m.populateDouyinStateIdentityLocked(&st, sess)
+			out = append(out, m.hydrateDouyinStateLocked(st))
+		}
 	}
 
 	sort.SliceStable(out, func(i, j int) bool {
@@ -1012,16 +996,15 @@ func (m *Manager) CancelRecordings(reason string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, session := range m.sessions {
+		if session == nil {
+			continue
+		}
 		if session.stopReason == "" {
 			session.stopReason = reason
 		}
-		session.cancel()
-	}
-	for _, session := range m.douyinSessions {
-		if session.stopReason == "" {
-			session.stopReason = reason
+		if session.cancel != nil {
+			session.cancel()
 		}
-		session.cancel()
 	}
 }
 
@@ -1030,25 +1013,21 @@ func (m *Manager) CancelRecordingsForSite(siteID site.ID, reason string) {
 	if reason == "" {
 		reason = "auth_required"
 	}
+	if siteID != site.Bilibili && siteID != site.Douyin {
+		return
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	switch siteID {
-	case site.Bilibili:
-		for _, session := range m.sessions {
-			if session.stopReason == "" {
-				session.stopReason = reason
-			}
+	for key, session := range m.sessions {
+		if key.site != siteID || session == nil {
+			continue
+		}
+		if session.stopReason == "" {
+			session.stopReason = reason
+		}
+		if session.cancel != nil {
 			session.cancel()
 		}
-	case site.Douyin:
-		for _, session := range m.douyinSessions {
-			if session.stopReason == "" {
-				session.stopReason = reason
-			}
-			session.cancel()
-		}
-	case site.Weibo, site.X:
-		// Weibo and X live recording are unsupported; nothing to cancel.
 	}
 }
 
@@ -1059,31 +1038,24 @@ func (m *Manager) StopForSite(siteID site.ID, reason string) {
 	if reason == "" {
 		reason = "auth_required"
 	}
+	if siteID != site.Bilibili && siteID != site.Douyin {
+		return
+	}
 	var waitChs []chan struct{}
 	m.mu.Lock()
-	switch siteID {
-	case site.Bilibili:
-		for _, session := range m.sessions {
-			if session.stopReason == "" {
-				session.stopReason = reason
-			}
-			session.cancel()
-			if session.inExternal.Load() == 0 {
-				waitChs = append(waitChs, session.doneCh)
-			}
+	for key, session := range m.sessions {
+		if key.site != siteID || session == nil {
+			continue
 		}
-	case site.Douyin:
-		for _, session := range m.douyinSessions {
-			if session.stopReason == "" {
-				session.stopReason = reason
-			}
-			session.cancel()
-			if session.inExternal.Load() == 0 {
-				waitChs = append(waitChs, session.doneCh)
-			}
+		if session.stopReason == "" {
+			session.stopReason = reason
 		}
-	case site.Weibo, site.X:
-		// Weibo and X live recording are unsupported; nothing to stop.
+		if session.cancel != nil {
+			session.cancel()
+		}
+		if session.inExternal.Load() == 0 {
+			waitChs = append(waitChs, session.doneCh)
+		}
 	}
 	timeout := m.finalizeTimeout
 	m.mu.Unlock()

@@ -799,7 +799,6 @@ func TestLiveStagingCrashRecoveryLegacySameVolumeAndCollisionGuard(t *testing.T)
 	mgr.wg.Add(1)
 	mgr.runSessionLoop(context.Background(), sess, sessionDriver{
 		siteID:          site.Bilibili,
-		unregister:      func() {},
 		saveCover:       func(context.Context) error { return nil },
 		currentMeta:     func() partStreamMeta { return partStreamMeta{codec: "avc", quality: 10000, qualityName: "原画"} },
 		updateStateMeta: func(partStreamMeta) {},
@@ -895,12 +894,13 @@ func TestLiveStagingCleanupOnDeleteAndStartupSweep(t *testing.T) {
 
 	activeItem := createLiveItem("8001:active", "recording", nil)
 	stagedActive := writeStaged(activeItem.ItemKey, "part-002.mp4.part")
+	activeSess := &recordSession{siteID: string(site.Bilibili), roomID: 80099, itemMeta: activeItem}
 	mgr.mu.Lock()
-	mgr.sessions[80099] = &recordSession{siteID: string(site.Bilibili), roomID: 80099, itemMeta: activeItem}
+	mgr.registerSessionLocked(activeSess)
 	mgr.mu.Unlock()
 	t.Cleanup(func() {
 		mgr.mu.Lock()
-		delete(mgr.sessions, 80099)
+		mgr.unregisterSessionLocked(activeSess)
 		mgr.mu.Unlock()
 	})
 
@@ -1268,7 +1268,7 @@ func TestLiveStagingRestartDeferAndConcurrentActiveSessionRecovery(t *testing.T)
 		t.Fatalf("expected deferred staged part-001.mp4.part preserved on SSD, stat err=%v", err)
 	}
 	mgr1.mu.Lock()
-	leftoverTracked := len(mgr1.stagedParts)
+	leftoverTracked := mgr1.trackedStagedPartCountLocked()
 	mgr1.mu.Unlock()
 	if leftoverTracked != 0 {
 		t.Fatalf("expected stagedParts unregistered after StopRecordingsForRestart, got %d", leftoverTracked)
@@ -1416,12 +1416,14 @@ func TestSweepOrphanStagingProtectsPostScanCreationRecoveringDirsAndOver200LiveI
 	var postScanPart string
 
 	// (c) Recovering dir whose DB PendingParts was already cleared by commitRecoveredPart
-	// while its itemDir is still registered in m.recoveringDirs.
+	// while its itemDir is still marked recovering in liveDirCoord.
 	recItem := createLive(998, nil)
 	stagedRec := writeStaged(recItem.ItemKey, "part-001.mp4.part")
-	recKey := cleanLiveDirKey(recItem.ItemDir)
+	releaseRec, ok := mgr.acquireRecoverDir(recItem.ItemDir)
+	if !ok {
+		t.Fatal("acquireRecoverDir failed unexpectedly")
+	}
 	mgr.mu.Lock()
-	mgr.recoveringDirs[recKey] = struct{}{}
 	mgr.testAfterSweepDiskScan = func() {
 		// Simulate a session creating part-002.mp4.part after disk scan and ending with convert_failed.
 		_, err := lib.SaveLiveItem(raceItem.ItemDir, library.ItemMetadata{
@@ -1442,8 +1444,8 @@ func TestSweepOrphanStagingProtectsPostScanCreationRecoveringDirsAndOver200LiveI
 	}
 	mgr.mu.Unlock()
 	t.Cleanup(func() {
+		releaseRec()
 		mgr.mu.Lock()
-		delete(mgr.recoveringDirs, recKey)
 		mgr.testAfterSweepDiskScan = nil
 		mgr.mu.Unlock()
 	})

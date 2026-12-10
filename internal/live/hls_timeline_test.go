@@ -103,7 +103,7 @@ func TestHLSSequenceResetIsNotLostSegments(t *testing.T) {
 func waitLiveRecordingDone(t *testing.T, mgr *Manager, roomID int64) {
 	t.Helper()
 	mgr.mu.Lock()
-	sess := mgr.sessions[roomID]
+	sess := mgr.bilibiliSessionLocked(roomID)
 	mgr.mu.Unlock()
 	if sess != nil && sess.doneCh != nil {
 		select {
@@ -116,7 +116,7 @@ func waitLiveRecordingDone(t *testing.T, mgr *Manager, roomID int64) {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		mgr.mu.Lock()
-		_, active := mgr.sessions[roomID]
+		active := mgr.bilibiliSessionLocked(roomID) != nil
 		mgr.mu.Unlock()
 		if !active {
 			return

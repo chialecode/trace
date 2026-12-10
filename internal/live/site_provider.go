@@ -372,16 +372,13 @@ func (m *Manager) StopRecordingByKey(key string) (RoomState, error) {
 		m.mu.Lock()
 		var matchedRoom int64
 		if !byUIDOnly {
-			if _, ok := m.sessions[num]; ok {
+			if m.bilibiliSessionLocked(num) != nil {
 				matchedRoom = num
 			}
 		}
 		if matchedRoom == 0 {
-			for rid, s := range m.sessions {
-				if s != nil && s.uid == num {
-					matchedRoom = rid
-					break
-				}
+			if s := m.findBilibiliSessionByUIDLocked(num); s != nil {
+				matchedRoom = s.roomID
 			}
 		}
 		if matchedRoom == 0 {
@@ -409,7 +406,7 @@ func (m *Manager) StopRecordingByKey(key string) (RoomState, error) {
 			return RoomState{}, &site.Error{Kind: site.ErrKindBadRequest, Message: "无效的直播间标识"}
 		}
 		m.mu.Lock()
-		_, hasDouyin := m.douyinSessions[key]
+		hasDouyin := m.douyinSessionLocked(key) != nil
 		m.mu.Unlock()
 		if hasDouyin {
 			return m.StopDouyinRecording(key)
