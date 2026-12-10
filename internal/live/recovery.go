@@ -32,93 +32,15 @@ func cleanPendingPartKey(rel string) string {
 	return cleaned
 }
 
-func (sess *recordSession) markPartOwnedLocked(pending string) {
-	if sess == nil {
-		return
-	}
-	key := cleanPendingPartKey(pending)
-	if key == "" {
-		return
-	}
-	if sess.ownedParts == nil {
-		sess.ownedParts = make(map[string]struct{})
-	}
-	sess.ownedParts[key] = struct{}{}
-}
-
-func (sess *recordSession) unmarkPartOwnedLocked(pending string) {
-	if sess == nil || sess.ownedParts == nil {
-		return
-	}
-	delete(sess.ownedParts, cleanPendingPartKey(pending))
-}
-
-func (sess *recordSession) isPartOwnedLocked(pending string) bool {
-	if sess == nil || len(sess.ownedParts) == 0 {
-		return false
-	}
-	_, ok := sess.ownedParts[cleanPendingPartKey(pending)]
-	return ok
-}
-
-func (m *Manager) activeSessionForDirLocked(dir string) *recordSession {
-	key := cleanLiveDirKey(dir)
-	if key == "" || key == "." {
-		return nil
-	}
-	for _, session := range m.sessions {
-		if session != nil && cleanLiveDirKey(session.itemDir) == key {
-			return session
-		}
-	}
-	for _, session := range m.douyinSessions {
-		if session != nil && cleanLiveDirKey(session.itemDir) == key {
-			return session
-		}
-	}
-	return nil
-}
-
-func (m *Manager) activeSessionForDir(dir string) *recordSession {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.activeSessionForDirLocked(dir)
-}
-
-func (m *Manager) acquireRecoverDir(dir string) (func(), bool) {
-	key := cleanLiveDirKey(dir)
-	if key == "" || key == "." {
-		return nil, false
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.migrationBlocked {
-		return nil, false
-	}
-	if m.recoveringDirs == nil {
-		m.recoveringDirs = make(map[string]struct{})
-	}
-	if _, busy := m.recoveringDirs[key]; busy {
-		return nil, false
-	}
-	m.recoveringDirs[key] = struct{}{}
-	return func() {
-		m.mu.Lock()
-		delete(m.recoveringDirs, key)
-		m.mu.Unlock()
-	}, true
-}
-
 // triggerItemRecoveryAsync schedules background recovery for pre-existing
 // unowned pending parts left in itemDir after a recording session ends.
-// Acquires the recoveringDir slot synchronously before returning so concurrent
-// AcquireIdleBarrier calls and duplicate recovery triggers never race.
+// Acquires the liveDirCoord recovering flag synchronously before returning so
+// concurrent AcquireIdleBarrier calls and duplicate recovery triggers never race.
 func (m *Manager) triggerItemRecoveryAsync(meta library.ItemMetadata, pendingList []string) {
 	if len(pendingList) == 0 || m.lib == nil {
 		return
 	}
-	key := cleanLiveDirKey(meta.ItemDir)
-	if key == "" || key == "." {
+	if canonicalDirCoordKey(meta.ItemDir) == "" {
 		return
 	}
 	m.mu.Lock()
@@ -131,14 +53,11 @@ func (m *Manager) triggerItemRecoveryAsync(meta library.ItemMetadata, pendingLis
 		m.mu.Unlock()
 		return
 	}
-	if m.recoveringDirs == nil {
-		m.recoveringDirs = make(map[string]struct{})
-	}
-	if _, busy := m.recoveringDirs[key]; busy {
+	coord, ok := m.acquireRecoverDirLocked(meta.ItemDir)
+	if !ok {
 		m.mu.Unlock()
 		return
 	}
-	m.recoveringDirs[key] = struct{}{}
 	m.wg.Add(1)
 	m.mu.Unlock()
 
@@ -146,11 +65,7 @@ func (m *Manager) triggerItemRecoveryAsync(meta library.ItemMetadata, pendingLis
 	partsCopy := slices.Clone(pendingList)
 	go func() {
 		defer m.wg.Done()
-		defer func() {
-			m.mu.Lock()
-			delete(m.recoveringDirs, key)
-			m.mu.Unlock()
-		}()
+		defer m.releaseRecoverDir(coord)
 		m.recoverSingleLiveItem(finCtx, metaCopy, partsCopy)
 		m.sweepStaleConvertTemps(finCtx, metaCopy)
 	}()
@@ -282,16 +197,23 @@ func (m *Manager) recoverSingleLiveItem(ctx context.Context, meta library.ItemMe
 		// is actively writing (in itemDir or SSD staging) AND any part owned by that
 		// session (including parts queued in finishPartAsync), while still recovering
 		// pre-existing orphan parts and merging them cleanly via commitRecoveredPart.
-		if active := m.activeSessionForDir(meta.ItemDir); active != nil {
-			m.mu.Lock()
+		m.mu.Lock()
+		coord := m.dirCoordLocked(meta.ItemDir)
+		var active *recordSession
+		var skipPart bool
+		if coord != nil && coord.activeSession != nil {
+			active = coord.activeSession
 			activeKey := cleanLiveDirKey(active.activePartPath)
-			isOwned := active.isPartOwnedLocked(rel) ||
+			isOwned := coord.isPartOwnedLocked(rel) ||
 				activeKey == cleanLiveDirKey(partPath) ||
 				activeKey == cleanLiveDirKey(itemPartPath) ||
 				(stagedPartPath != "" && activeKey == cleanLiveDirKey(stagedPartPath))
 			stillRecoverable := slices.Contains(collectRecoverablePendingParts(active.itemMeta), rel)
-			m.mu.Unlock()
-			if isOwned || !stillRecoverable {
+			skipPart = isOwned || !stillRecoverable
+		}
+		m.mu.Unlock()
+		if active != nil {
+			if skipPart {
 				continue
 			}
 		} else if m.lib != nil {
@@ -476,40 +398,8 @@ func (m *Manager) recoverSingleLiveItem(ctx context.Context, meta library.ItemMe
 	}
 }
 
-// lockItemDirCommit acquires a lightweight per-itemDir serialization slot used
-// only for short manifest read-modify-save + session registration sections
-// (never held across network I/O or MP4 conversion).
-func (m *Manager) lockItemDirCommit(itemDir string) func() {
-	key := cleanLiveDirKey(itemDir)
-	if key == "" {
-		return func() {}
-	}
-	for {
-		m.mu.Lock()
-		if m.dirCommitSlots == nil {
-			m.dirCommitSlots = make(map[string]chan struct{})
-		}
-		if waitCh, busy := m.dirCommitSlots[key]; busy {
-			m.mu.Unlock()
-			<-waitCh
-			continue
-		}
-		done := make(chan struct{})
-		m.dirCommitSlots[key] = done
-		m.mu.Unlock()
-		return func() {
-			m.mu.Lock()
-			if cur, ok := m.dirCommitSlots[key]; ok && cur == done {
-				delete(m.dirCommitSlots, key)
-			}
-			m.mu.Unlock()
-			close(done)
-		}
-	}
-}
-
 // lockItemDirForItem resolves the canonical itemDir for itemKey, acquires the
-// per-itemDir commit slot, and loads the authoritative manifest under that slot.
+// per-itemDir commit lock, and loads the authoritative manifest under that lock.
 func (m *Manager) lockItemDirForItem(itemKey, defaultDir string) (string, library.ItemMetadata, bool, func(), error) {
 	targetDir := defaultDir
 	if peek, ok, err := m.lib.GetItem(itemKey); err == nil && ok && peek.ItemDir != "" {
@@ -642,7 +532,7 @@ func isStaleLiveConvertTempName(name string) bool {
 // Safety invariant against concurrent live sessions and conversions:
 //  1. Caller holds acquireRecoverDir(meta.ItemDir), preventing duplicate sweeps.
 //  2. Any directory with an active recording session or active finalizeLivePart
-//     conversion (convertingDirs[dir] > 0) is skipped both BEFORE os.ReadDir
+//     conversion (liveDirCoord.hasActiveWorkLocked) is skipped both BEFORE os.ReadDir
 //     and AGAIN AFTER snapshotting candidates so a temp file created by an
 //     in-flight conversion is never removed.
 //  3. Both itemDir and each candidate are verified via isSafeRealDir /
@@ -653,13 +543,12 @@ func (m *Manager) sweepStaleConvertTemps(ctx context.Context, meta library.ItemM
 		return
 	}
 	dir := strings.TrimSpace(meta.ItemDir)
-	key := cleanLiveDirKey(dir)
-	if key == "" || key == "." {
+	if canonicalDirCoordKey(dir) == "" {
 		return
 	}
 	isDirBusy := func() bool {
 		m.mu.Lock()
-		busy := m.stopping || m.migrationBlocked || m.activeSessionForDirLocked(dir) != nil || m.convertingDirs[key] > 0
+		busy := m.stopping || m.migrationBlocked || m.dirCoordLocked(dir).hasActiveWorkLocked()
 		m.mu.Unlock()
 		return busy
 	}

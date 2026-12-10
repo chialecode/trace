@@ -302,7 +302,7 @@ func TestNormalFinalizeExceedsShutdownTimeoutAndStopAbortsCleanly(t *testing.T) 
 		}
 		mgr.mu.Lock()
 		var sessDone chan struct{}
-		if sess := mgr.sessions[roomID]; sess != nil {
+		if sess := mgr.bilibiliSessionLocked(roomID); sess != nil {
 			sessDone = sess.doneCh
 		}
 		mgr.mu.Unlock()

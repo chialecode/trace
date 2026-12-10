@@ -165,16 +165,17 @@ func TestRecoverOrphanPartsSweepsStaleConvertTemps(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("SaveLiveItem active: %v", err)
 		}
-		mgr.mu.Lock()
-		mgr.sessions[790003] = &recordSession{
+		activeSess := &recordSession{
 			siteID:  string(site.Bilibili),
 			roomID:  790003,
 			itemDir: activeDir,
 		}
+		mgr.mu.Lock()
+		mgr.registerSessionLocked(activeSess)
 		mgr.mu.Unlock()
 		t.Cleanup(func() {
 			mgr.mu.Lock()
-			delete(mgr.sessions, 790003)
+			mgr.unregisterSessionLocked(activeSess)
 			mgr.mu.Unlock()
 		})
 
@@ -450,7 +451,6 @@ func TestDeferredPreConnectSaveSessionAndStrictOrdering(t *testing.T) {
 		mgr.wg.Add(1)
 		mgr.runSessionLoop(context.Background(), sess, sessionDriver{
 			siteID:          site.Douyin,
-			unregister:      func() {},
 			saveCover:       func(context.Context) error { return nil },
 			currentMeta:     func() partStreamMeta { return partStreamMeta{codec: "avc", quality: 10000, qualityName: "原画"} },
 			updateStateMeta: func(partStreamMeta) {},
@@ -519,7 +519,7 @@ func TestDeferredPreConnectSaveSessionAndStrictOrdering(t *testing.T) {
 					partExistedAt.Store(true)
 				}
 				mgr.mu.Lock()
-				owned := sess.isPartOwnedLocked("part-001.mp4.part")
+				owned := mgr.isDirPartOwnedLocked(sess.itemDir, "part-001.mp4.part")
 				mgr.mu.Unlock()
 				ownedAtSave.Store(owned)
 				sawPendingSave.Store(true)
@@ -529,7 +529,6 @@ func TestDeferredPreConnectSaveSessionAndStrictOrdering(t *testing.T) {
 		mgr.wg.Add(1)
 		mgr.runSessionLoop(context.Background(), sess, sessionDriver{
 			siteID:          site.Douyin,
-			unregister:      func() {},
 			saveCover:       func(context.Context) error { return nil },
 			currentMeta:     func() partStreamMeta { return partStreamMeta{codec: "avc", quality: 10000, qualityName: "原画"} },
 			updateStateMeta: func(partStreamMeta) {},
@@ -602,7 +601,6 @@ func TestDeferredPreConnectSaveSessionAndStrictOrdering(t *testing.T) {
 		mgr.wg.Add(1)
 		mgr.runSessionLoop(context.Background(), sess, sessionDriver{
 			siteID:          site.Bilibili,
-			unregister:      func() {},
 			saveCover:       func(context.Context) error { return nil },
 			currentMeta:     func() partStreamMeta { return partStreamMeta{codec: "avc", quality: 10000, qualityName: "原画"} },
 			updateStateMeta: func(partStreamMeta) {},

@@ -159,7 +159,7 @@ func (m *Manager) startDouyinRecordingWithPlan(
 	defer releaseRoom()
 
 	m.mu.Lock()
-	if existingSess, already := m.douyinSessions[roomID]; already && existingSess != nil {
+	if existingSess := m.douyinSessionLocked(roomID); existingSess != nil {
 		st := m.hydrateDouyinStateLocked(m.douyinStates[existingSess.stateKey])
 		m.mu.Unlock()
 		return st, nil
@@ -395,14 +395,14 @@ func (m *Manager) startDouyinRecordingWithPlan(
 		recCancel()
 		return RoomState{}, errLiveMigrationBlocked(site.Douyin)
 	}
-	if existingSess, already := m.douyinSessions[roomID]; already && existingSess != nil {
+	if existingSess := m.douyinSessionLocked(roomID); existingSess != nil {
 		cur := m.hydrateDouyinStateLocked(m.douyinStates[existingSess.stateKey])
 		m.mu.Unlock()
 		recCancel()
 		return cur, nil
 	}
 	delete(m.douyinStoppedRooms, roomID)
-	m.douyinSessions[roomID] = sess
+	m.registerSessionLocked(sess)
 	m.douyinStates[stateKey] = outState
 	for k, old := range m.douyinStates {
 		if k != stateKey && old.AccountUID == secUID && !m.isRoomActivelyRecordingLocked(old.RoomIDStr) {
@@ -433,23 +433,7 @@ func (m *Manager) StopDouyinRecording(roomOrUID string) (RoomState, error) {
 		}
 	}
 	m.mu.Lock()
-	var sess *recordSession
-	var roomID string
-	if s, ok := m.douyinSessions[target]; ok {
-		sess = s
-		roomID = target
-	} else {
-		for rid, s := range m.douyinSessions {
-			if s == nil {
-				continue
-			}
-			if s.accountUID == target || (s.webRID != "" && s.webRID == target) || s.stateKey == target {
-				sess = s
-				roomID = rid
-				break
-			}
-		}
-	}
+	sess, roomID := m.findDouyinSessionByTargetLocked(target)
 	if roomID != "" {
 		m.douyinStoppedRooms[roomID] = true
 	}
@@ -473,14 +457,11 @@ func (m *Manager) StopDouyinRecording(roomOrUID string) (RoomState, error) {
 		return RoomState{Site: string(site.Douyin)}, nil
 	}
 
-	sess.cancel()
-	select {
-	case <-sess.doneCh:
-	case <-finCtx.Done():
+	if err := m.waitSessionStopped(sess, finCtx, site.Douyin); err != nil {
 		m.mu.Lock()
 		state := m.douyinStates[sess.stateKey]
 		m.mu.Unlock()
-		return state, &site.Error{Site: site.Douyin, Kind: site.ErrKindStorage, Message: "录制收尾已到时间上限，临时片段会在下次启动时恢复"}
+		return state, err
 	}
 
 	// runSessionLoop already wrote the finalized RoomState (including any
@@ -500,11 +481,6 @@ func (m *Manager) runDouyinRecordingSession(ctx context.Context, sess *recordSes
 
 	m.runSessionLoop(ctx, sess, sessionDriver{
 		siteID: site.Douyin,
-		unregister: func() {
-			m.mu.Lock()
-			delete(m.douyinSessions, sess.roomIDStr)
-			m.mu.Unlock()
-		},
 		saveCover: func(ctx context.Context) error {
 			return m.saveDouyinLiveCover(ctx, sess, plan.Media)
 		},

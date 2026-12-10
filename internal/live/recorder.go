@@ -67,7 +67,6 @@ const (
 
 type sessionDriver struct {
 	siteID          site.ID
-	unregister      func()
 	saveCover       func(ctx context.Context) error
 	currentMeta     func() partStreamMeta
 	updateStateMeta func(meta partStreamMeta) // called under m.mu
@@ -100,11 +99,6 @@ func (m *Manager) runRecordingSession(ctx context.Context, sess *recordSession, 
 	lastPartCleanEOF := false
 	m.runSessionLoop(ctx, sess, sessionDriver{
 		siteID: site.Bilibili,
-		unregister: func() {
-			m.mu.Lock()
-			delete(m.sessions, sess.roomID)
-			m.mu.Unlock()
-		},
 		saveCover: func(ctx context.Context) error {
 			return m.saveLiveCover(ctx, sess)
 		},
@@ -285,7 +279,9 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 	defer close(sess.doneCh)
 	var unregisterOnce sync.Once
 	unregister := func() {
-		unregisterOnce.Do(driver.unregister)
+		unregisterOnce.Do(func() {
+			m.unregisterSession(sess)
+		})
 	}
 	defer unregister()
 
@@ -390,7 +386,7 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 				return nil
 			}
 			m.mu.Lock()
-			sess.markPartOwnedLocked(pending)
+			m.markDirPartOwnedLocked(sess.itemDir, pending)
 			m.mu.Unlock()
 			saveErr := m.commitSessionMeta(sess, true, func(meta *library.ItemMetadata) {
 				if !slices.Contains(meta.PendingParts, pending) {
@@ -404,7 +400,7 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 			}, nil)
 			if saveErr != nil {
 				m.mu.Lock()
-				sess.unmarkPartOwnedLocked(pending)
+				m.unmarkDirPartOwnedLocked(sess.itemDir, pending)
 				m.mu.Unlock()
 				if isDiskFullError(saveErr) {
 					return &site.Error{Site: driver.siteID, Kind: site.ErrKindStorage, Message: "保存位置磁盘空间不足，无法登记录像分段", Err: saveErr}
@@ -540,7 +536,7 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 			if partPersisted {
 				m.mu.Lock()
 				sess.itemMeta.PendingParts = removePending(sess.itemMeta.PendingParts, pending)
-				sess.unmarkPartOwnedLocked(pending)
+				m.unmarkDirPartOwnedLocked(sess.itemDir, pending)
 				clearLiveCheckpoint(&sess.itemMeta, pending)
 				m.mu.Unlock()
 			}
@@ -647,8 +643,9 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 	// snapshot, and unregister against concurrent commitRecoveredPart for the
 	// same itemDir so recovery cannot commit into a half-finalized session
 	// (leaving Status="partial" or flipping Recording back to true).
-	// Lock order remains strictly: dirCommitSlots -> saveMu -> m.mu.
+	// Lock order remains strictly: liveDirCoord.commitMu -> saveMu -> m.mu.
 	unlockDir := m.lockItemDirCommit(sess.itemDir)
+	defer unlockDir()
 	m.mu.Lock()
 	if sess.stopReason == "" {
 		if ctx.Err() != nil {
@@ -690,11 +687,11 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 		m.mu.Unlock()
 	}
 
-	// Belt-and-suspenders: if any pre-existing unowned .part (not already marked
-	// convert_failed) remains in PendingParts after this session ends, snapshot
-	// and unregister before releasing lockItemDirCommit so commitRecoveredPart
-	// sees no active session and promotes the item to complete, then trigger
-	// background recovery after unlockDir.
+	// Snapshot any pre-existing unowned .part (not already marked convert_failed)
+	// and atomically unregister this session from Manager.sessions and
+	// liveDirCoord before releasing commitMu so commitRecoveredPart sees no
+	// active session and promotes the item to complete, then trigger background
+	// recovery after unlockDir.
 	var fallbackMeta library.ItemMetadata
 	var fallbackPending []string
 	m.mu.Lock()
@@ -703,8 +700,9 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 		if sess.itemMeta.Live != nil {
 			incidents = sess.itemMeta.Live.Incidents
 		}
+		coord := m.dirCoordLocked(sess.itemDir)
 		for _, rel := range collectRecoverablePendingParts(sess.itemMeta) {
-			if sess.isPartOwnedLocked(rel) || hasConvertFailedIncident(incidents, rel) {
+			if coord.isPartOwnedLocked(rel) || hasConvertFailedIncident(incidents, rel) {
 				continue
 			}
 			fallbackPending = append(fallbackPending, rel)
@@ -713,8 +711,10 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 			fallbackMeta = snapshotItemMeta(sess.itemMeta)
 		}
 	}
+	unregisterOnce.Do(func() {
+		m.unregisterSessionLocked(sess)
+	})
 	m.mu.Unlock()
-	unregister()
 	unlockDir()
 
 	stopLevel := "INFO"

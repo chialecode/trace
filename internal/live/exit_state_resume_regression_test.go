@@ -190,8 +190,7 @@ func TestStopRecordingsForExitConcurrentAppClosedAndEvictedState(t *testing.T) {
 	_, biliSuppressed := mgr.stoppedBroadcasts[biliRoomID]
 	dySuppressed := mgr.douyinStoppedRooms[dyRoomID]
 	biliState := mgr.states[biliRoomID]
-	remainingBili := len(mgr.sessions)
-	remainingDy := len(mgr.douyinSessions)
+	remainingSessions := len(mgr.sessions)
 	mgr.mu.Unlock()
 
 	if biliSuppressed {
@@ -200,8 +199,8 @@ func TestStopRecordingsForExitConcurrentAppClosedAndEvictedState(t *testing.T) {
 	if dySuppressed {
 		t.Fatal("StopRecordingsForExit must not record douyinStoppedRooms")
 	}
-	if remainingBili != 0 || remainingDy != 0 {
-		t.Fatalf("expected all sessions stopped, remaining bilibili=%d douyin=%d", remainingBili, remainingDy)
+	if remainingSessions != 0 {
+		t.Fatalf("expected all sessions stopped, remaining=%d", remainingSessions)
 	}
 	if biliState.RoomID != biliRoomID || biliState.UID != biliUID || biliState.RoomKey != fmt.Sprintf("bilibili:live:%d", biliRoomID) || biliState.StopReason != "app_closed" || biliState.Recording {
 		t.Fatalf("finalized bilibili state after evicted m.states = %+v", biliState)
@@ -430,7 +429,7 @@ func TestBilibiliStatusEmptyOrPartialPreservesActiveSessionState(t *testing.T) {
 	// 3. Even if m.states[roomID] were manually removed or zeroed, ListRooms() and
 	// addSessionBytes() must still surface and repair the active session identity.
 	mgr.mu.Lock()
-	sess := mgr.sessions[roomID]
+	sess := mgr.bilibiliSessionLocked(roomID)
 	delete(mgr.states, roomID)
 	mgr.mu.Unlock()
 

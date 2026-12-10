@@ -235,8 +235,10 @@ func TestRecordingPreservesUserOwnedTargetName(t *testing.T) {
 	if err := os.WriteFile(path, []byte("personal recording"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	mgr.sessions[42] = session
+	mgr.mu.Lock()
+	mgr.registerSessionLocked(session)
 	mgr.states[42] = RoomState{RoomID: 42}
+	mgr.mu.Unlock()
 	mgr.wg.Add(1)
 	mgr.runRecordingSession(context.Background(), session, site.LivePlaySelection{}, nil)
 	if raw, err := os.ReadFile(path); err != nil || string(raw) != "personal recording" {

@@ -296,66 +296,9 @@ func (m *Manager) choosePartPath(sess *recordSession, itemPartPath, stagedPath s
 	return stagedPath, true, normalizeDestVolKey(targetInfo.VolumeID, sess.itemDir)
 }
 
-func (m *Manager) registerStagedPart(partPath, destDir, destVolKey string) {
-	key := cleanLiveDirKey(partPath)
-	if key == "" {
-		return
-	}
-	m.mu.Lock()
-	if m.stagedParts == nil {
-		m.stagedParts = make(map[string]*stagedPartTrack)
-	}
-	m.stagedParts[key] = &stagedPartTrack{
-		partPath:   filepath.Clean(partPath),
-		destDir:    filepath.Clean(destDir),
-		destVolKey: destVolKey,
-	}
-	m.mu.Unlock()
-}
-
-func (m *Manager) isTrackedStagedPart(partPath string) bool {
-	key := cleanLiveDirKey(partPath)
-	if key == "" {
-		return false
-	}
-	m.mu.Lock()
-	_, ok := m.stagedParts[key]
-	m.mu.Unlock()
-	return ok
-}
-
-func (m *Manager) updateStagedPartBytesLocked(partPath string, bytes int64) {
-	if bytes < 0 {
-		return
-	}
-	key := cleanLiveDirKey(partPath)
-	if key == "" {
-		return
-	}
-	if tr, ok := m.stagedParts[key]; ok {
-		tr.bytes = bytes
-	}
-}
-
-func (m *Manager) updateStagedPartBytes(partPath string, bytes int64) {
-	m.mu.Lock()
-	m.updateStagedPartBytesLocked(partPath, bytes)
-	m.mu.Unlock()
-}
-
-func (m *Manager) unregisterStagedPart(partPath string) {
-	key := cleanLiveDirKey(partPath)
-	if key == "" {
-		return
-	}
-	m.mu.Lock()
-	delete(m.stagedParts, key)
-	m.mu.Unlock()
-}
-
 func (m *Manager) stagedBytesForDir(dir string) uint64 {
 	m.mu.Lock()
-	if len(m.stagedParts) == 0 {
+	if !m.hasTrackedStagedPartsLocked() {
 		m.mu.Unlock()
 		return 0
 	}
@@ -366,20 +309,26 @@ func (m *Manager) stagedBytesForDir(dir string) uint64 {
 		probeFn = probeVolumeStorage
 	}
 	volKey := normalizeDestVolKey(probeFn(dir).VolumeID, dir)
+	wantDirKey := cleanLiveDirKey(dir)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var sum uint64
-	for _, tr := range m.stagedParts {
-		if tr == nil || tr.bytes <= 0 {
+	for _, coord := range m.dirCoords {
+		if coord == nil || len(coord.stagedParts) == 0 {
 			continue
 		}
-		if volKey != "" && tr.destVolKey != "" {
-			if strings.EqualFold(volKey, tr.destVolKey) {
+		for _, tr := range coord.stagedParts {
+			if tr == nil || tr.bytes <= 0 {
+				continue
+			}
+			if volKey != "" && tr.destVolKey != "" {
+				if strings.EqualFold(volKey, tr.destVolKey) {
+					sum += uint64(tr.bytes)
+				}
+			} else if cleanLiveDirKey(tr.destDir) == wantDirKey {
 				sum += uint64(tr.bytes)
 			}
-		} else if cleanLiveDirKey(tr.destDir) == cleanLiveDirKey(dir) {
-			sum += uint64(tr.bytes)
 		}
 	}
 	return sum
@@ -413,11 +362,6 @@ func (m *Manager) hasActiveSessionForItemKeyLocked(itemKey string) bool {
 			return true
 		}
 	}
-	for _, sess := range m.douyinSessions {
-		if sess != nil && sess.itemMeta.ItemKey == itemKey {
-			return true
-		}
-	}
 	return false
 }
 
@@ -426,11 +370,6 @@ func (m *Manager) hasActiveSessionForHashLocked(hash string) bool {
 		return false
 	}
 	for _, sess := range m.sessions {
-		if sess != nil && StagingItemHash(sess.itemMeta.ItemKey) == hash {
-			return true
-		}
-	}
-	for _, sess := range m.douyinSessions {
 		if sess != nil && StagingItemHash(sess.itemMeta.ItemKey) == hash {
 			return true
 		}
@@ -475,7 +414,7 @@ func (m *Manager) CleanupStagingForItem(itemKey string) {
 		}
 		m.mu.Lock()
 		stillActive := m.hasActiveSessionForItemKeyLocked(itemKey)
-		_, tracked := m.stagedParts[cleanLiveDirKey(full)]
+		tracked := m.isTrackedStagedPartLocked(full)
 		m.mu.Unlock()
 		if stillActive || tracked {
 			continue
@@ -504,7 +443,7 @@ type stagingSweepCandidate struct {
 //     from candidates and never touched.
 //  2. library.db live pending parts are read in a single lock-held SQLite query
 //     (ListLiveStagingRefs) with zero OFFSET pagination drift across >200 live items.
-//  3. Active sessions, tracked stagedParts, and active recoveringDirs are all protected.
+//  3. Active sessions, tracked stagedParts, and active recovering dirs in liveDirCoord are all protected.
 func (m *Manager) sweepOrphanStaging(ctx context.Context) {
 	if ctx != nil && ctx.Err() != nil {
 		return
@@ -630,26 +569,24 @@ func (m *Manager) sweepOrphanStaging(ctx context.Context) {
 			}
 		}
 	}
-	for _, sess := range m.douyinSessions {
-		if sess != nil {
-			if h := StagingItemHash(sess.itemMeta.ItemKey); h != "" {
-				protectedDirs[h] = true
+	for dirKey, coord := range m.dirCoords {
+		if coord == nil {
+			continue
+		}
+		for _, tr := range coord.stagedParts {
+			if tr != nil {
+				protectedDirs[filepath.Base(filepath.Dir(tr.partPath))] = true
 			}
 		}
-	}
-	for _, tr := range m.stagedParts {
-		if tr != nil {
-			protectedDirs[filepath.Base(filepath.Dir(tr.partPath))] = true
-		}
-	}
-	for recDir := range m.recoveringDirs {
-		if h, ok := dirToHash[recDir]; ok && h != "" {
-			protectedDirs[h] = true
-		} else {
-			// A recovery directory is active whose item is not mapped in dirToHash:
-			// abort conservatively so we never race with an in-flight recovery.
-			m.mu.Unlock()
-			return
+		if coord.recovering {
+			if h, ok := dirToHash[dirKey]; ok && h != "" {
+				protectedDirs[h] = true
+			} else {
+				// A recovery directory is active whose item is not mapped in dirToHash:
+				// abort conservatively so we never race with an in-flight recovery.
+				m.mu.Unlock()
+				return
+			}
 		}
 	}
 	m.mu.Unlock()
@@ -658,13 +595,14 @@ func (m *Manager) sweepOrphanStaging(ctx context.Context) {
 		if m.stopping || m.migrationBlocked || m.hasActiveSessionForHashLocked(hashName) {
 			return true
 		}
-		if fullPath != "" {
-			if _, tracked := m.stagedParts[cleanLiveDirKey(fullPath)]; tracked {
-				return true
-			}
+		if fullPath != "" && m.isTrackedStagedPartLocked(fullPath) {
+			return true
 		}
-		for recDir := range m.recoveringDirs {
-			h, ok := dirToHash[recDir]
+		for dirKey, coord := range m.dirCoords {
+			if coord == nil || !coord.recovering {
+				continue
+			}
+			h, ok := dirToHash[dirKey]
 			if !ok || h == hashName {
 				return true
 			}

@@ -29,7 +29,7 @@ func (m *Manager) StartRecording(ctx context.Context, roomOrShortID int64) (Room
 
 	// Fast path: if already recording this exact roomID, return active state with 0 network calls.
 	m.mu.Lock()
-	if sess := m.sessions[roomOrShortID]; sess != nil {
+	if sess := m.bilibiliSessionLocked(roomOrShortID); sess != nil {
 		st := m.states[roomOrShortID]
 		m.normalizeBilibiliRoomStateLocked(&st)
 		m.hydrateBilibiliStateFromSessionLocked(&st, sess)
@@ -61,7 +61,7 @@ func (m *Manager) StartRecording(ctx context.Context, roomOrShortID int64) (Room
 	}
 
 	m.mu.Lock()
-	if sess := m.sessions[st.RoomID]; sess != nil {
+	if sess := m.bilibiliSessionLocked(st.RoomID); sess != nil {
 		cur := m.states[st.RoomID]
 		m.normalizeBilibiliRoomStateLocked(&cur)
 		m.hydrateBilibiliStateFromSessionLocked(&cur, sess)
@@ -267,7 +267,7 @@ func (m *Manager) StartRecording(ctx context.Context, roomOrShortID int64) (Room
 		recCancel()
 		return RoomState{}, errLiveMigrationBlocked(site.Bilibili)
 	}
-	if existingSess := m.sessions[st.RoomID]; existingSess != nil {
+	if existingSess := m.bilibiliSessionLocked(st.RoomID); existingSess != nil {
 		cur := m.states[st.RoomID]
 		m.normalizeBilibiliRoomStateLocked(&cur)
 		m.hydrateBilibiliStateFromSessionLocked(&cur, existingSess)
@@ -276,7 +276,7 @@ func (m *Manager) StartRecording(ctx context.Context, roomOrShortID int64) (Room
 		return cur, nil
 	}
 	delete(m.stoppedBroadcasts, st.RoomID)
-	m.sessions[st.RoomID] = sess
+	m.registerSessionLocked(sess)
 	st.Recording = true
 	st.RecordSession = sessionID
 	st.RecordItemDir = itemDir
@@ -314,13 +314,13 @@ func (m *Manager) stopRecordingInternal(roomID int64, reason string, suppressAut
 	if suppressAutoRestart {
 		m.stoppedBroadcasts[roomID] = m.states[roomID].LiveSince
 	}
-	sess, ok := m.sessions[roomID]
-	if ok && sess != nil && sess.stopReason == "" {
+	sess := m.bilibiliSessionLocked(roomID)
+	if sess != nil && sess.stopReason == "" {
 		sess.stopReason = reason
 	}
 	finCtx := m.finalizeCtxLocked()
 	m.mu.Unlock()
-	if !ok || sess == nil {
+	if sess == nil {
 		m.mu.Lock()
 		st := m.states[roomID]
 		st.Recording = false
@@ -329,14 +329,11 @@ func (m *Manager) stopRecordingInternal(roomID int64, reason string, suppressAut
 		return st, nil
 	}
 
-	sess.cancel()
-	select {
-	case <-sess.doneCh:
-	case <-finCtx.Done():
+	if err := m.waitSessionStopped(sess, finCtx, site.Bilibili); err != nil {
 		m.mu.Lock()
 		state := m.states[roomID]
 		m.mu.Unlock()
-		return state, &site.Error{Site: site.Bilibili, Kind: site.ErrKindStorage, Message: "录制收尾已到时间上限，临时片段会在下次启动时恢复"}
+		return state, err
 	}
 
 	// runSessionLoop already wrote the finalized RoomState (including any

@@ -899,14 +899,14 @@ func TestCancelRecordingsPreservesStopReasonAndReentrantStopForSiteNoDeadlock(t 
 	defer dummyCancel()
 	s := &recordSession{roomID: 1234, stopReason: "user_stop", cancel: dummyCancel, doneCh: make(chan struct{})}
 	mgr.mu.Lock()
-	mgr.sessions[1234] = s
+	mgr.registerSessionLocked(s)
 	mgr.mu.Unlock()
 	mgr.CancelRecordings("app_closed")
 	if s.stopReason != "user_stop" || dummyCtx.Err() == nil {
 		t.Fatalf("CancelRecordings overwrote existing stopReason or failed to cancel: reason=%q err=%v", s.stopReason, dummyCtx.Err())
 	}
 	mgr.mu.Lock()
-	delete(mgr.sessions, 1234)
+	mgr.unregisterSessionLocked(s)
 	mgr.mu.Unlock()
 }
 
@@ -1253,7 +1253,7 @@ func TestFinishPartRetainsPendingPartsOnSaveErrorAndEmitsOnState(t *testing.T) {
 	sess := regressionLiveSession(t, lib)
 	mgr.mu.Lock()
 	mgr.states[42] = RoomState{Site: "bilibili", RoomID: 42, Recording: true}
-	mgr.sessions[42] = sess
+	mgr.registerSessionLocked(sess)
 	mgr.mu.Unlock()
 
 	partPath := filepath.Join(sess.itemDir, "part-001.mp4.part")

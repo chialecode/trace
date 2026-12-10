@@ -122,7 +122,7 @@ func (m *Manager) commitSessionPart(sess *recordSession, bytesWritten int64, dur
 	sess.activePartBytes = bytesWritten
 	sess.activePartDur = durationSec
 	if sess.activePartPath != "" {
-		m.updateStagedPartBytesLocked(sess.activePartPath, bytesWritten)
+		m.updateStagedPartBytesForDirLocked(sess.itemDir, sess.activePartPath, bytesWritten)
 	}
 	if bytesWritten > 0 && sess.previewSupport {
 		sess.activePartReady = true
@@ -178,7 +178,7 @@ func (m *Manager) syncSessionRoomStateLocked(sess *recordSession) (RoomState, bo
 	case string(site.Douyin):
 		st, ok := m.douyinStates[sess.stateKey]
 		if !ok {
-			if m.douyinSessions[sess.roomIDStr] != sess || sess.stateKey == "" {
+			if m.douyinSessionLocked(sess.roomIDStr) != sess || sess.stateKey == "" {
 				return RoomState{}, false
 			}
 		}
@@ -189,7 +189,7 @@ func (m *Manager) syncSessionRoomStateLocked(sess *recordSession) (RoomState, bo
 	case "", string(site.Bilibili):
 		st, ok := m.states[sess.roomID]
 		if !ok {
-			if m.sessions[sess.roomID] != sess || sess.roomID <= 0 {
+			if m.bilibiliSessionLocked(sess.roomID) != sess || sess.roomID <= 0 {
 				return RoomState{}, false
 			}
 		}
@@ -215,13 +215,14 @@ func (m *Manager) RecordingPreview(key string) (RecordingPreview, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if sess := m.matchBilibiliSessionLocked(target); sess != nil {
-		st := m.states[sess.roomID]
-		return m.buildPreviewLocked(site.Bilibili, st, sess), true
-	}
-	if sess := m.matchDouyinSessionLocked(target); sess != nil {
-		st := m.douyinStates[sess.stateKey]
-		return m.buildPreviewLocked(site.Douyin, st, sess), true
+	if siteID, sess := m.matchSessionLocked(target); sess != nil {
+		var st RoomState
+		if siteID == site.Douyin {
+			st = m.douyinStates[sess.stateKey]
+		} else {
+			st = m.states[sess.roomID]
+		}
+		return m.buildPreviewLocked(siteID, st, sess), true
 	}
 	if st, ok := m.matchBilibiliStateLocked(target); ok {
 		return m.buildPreviewLocked(site.Bilibili, st, nil), true
@@ -230,6 +231,28 @@ func (m *Manager) RecordingPreview(key string) (RecordingPreview, bool) {
 		return m.buildPreviewLocked(site.Douyin, st, nil), true
 	}
 	return RecordingPreview{}, false
+}
+
+func (m *Manager) matchSessionLocked(target string) (site.ID, *recordSession) {
+	if sess := m.matchBilibiliSessionLocked(target); sess != nil {
+		return site.Bilibili, sess
+	}
+	if sess := m.matchDouyinSessionLocked(target); sess != nil {
+		return site.Douyin, sess
+	}
+	return "", nil
+}
+
+func (m *Manager) findSessionBySessionIDLocked(siteID site.ID, sid string) *recordSession {
+	if sid == "" {
+		return nil
+	}
+	for key, sess := range m.sessions {
+		if key.site == siteID && sess != nil && sess.sessionID != "" && sess.sessionID == sid {
+			return sess
+		}
+	}
+	return nil
 }
 
 func (m *Manager) matchBilibiliSessionLocked(target string) *recordSession {
@@ -245,36 +268,19 @@ func (m *Manager) matchBilibiliSessionLocked(target string) *recordSession {
 		if err != nil || uid <= 0 {
 			return nil
 		}
-		for _, sess := range m.sessions {
-			if sess != nil && sess.uid == uid {
-				return sess
-			}
-		}
-		return nil
+		return m.findBilibiliSessionByUIDLocked(uid)
 	case strings.HasPrefix(target, "bilibili:"):
 		rest := strings.TrimSpace(strings.TrimPrefix(target, "bilibili:"))
 		if num, err := strconv.ParseInt(rest, 10, 64); err == nil && num > 0 {
-			if sess := m.sessions[num]; sess != nil {
+			if sess := m.bilibiliSessionLocked(num); sess != nil {
 				return sess
 			}
-			for _, sess := range m.sessions {
-				if sess != nil && sess.uid == num {
-					return sess
-				}
-			}
+			return m.findBilibiliSessionByUIDLocked(num)
 		}
 		return nil
 	case strings.HasPrefix(target, "live:"):
 		sid := strings.TrimSpace(strings.TrimPrefix(target, "live:"))
-		if sid == "" {
-			return nil
-		}
-		for _, sess := range m.sessions {
-			if sess != nil && sess.sessionID != "" && sess.sessionID == sid {
-				return sess
-			}
-		}
-		return nil
+		return m.findSessionBySessionIDLocked(site.Bilibili, sid)
 	case strings.HasPrefix(target, "douyin:"), strings.HasPrefix(strings.ToLower(target), "weibo:"), strings.HasPrefix(strings.ToLower(target), "x:"):
 		return nil
 	default:
@@ -286,20 +292,14 @@ func (m *Manager) matchBilibiliSessionLocked(target string) *recordSession {
 	if trimmed == "" {
 		return nil
 	}
-	for _, sess := range m.sessions {
-		if sess != nil && sess.sessionID != "" && sess.sessionID == trimmed {
-			return sess
-		}
+	if sess := m.findSessionBySessionIDLocked(site.Bilibili, trimmed); sess != nil {
+		return sess
 	}
 	if num, err := strconv.ParseInt(trimmed, 10, 64); err == nil && num > 0 {
-		if sess := m.sessions[num]; sess != nil {
+		if sess := m.bilibiliSessionLocked(num); sess != nil {
 			return sess
 		}
-		for _, sess := range m.sessions {
-			if sess != nil && sess.uid == num {
-				return sess
-			}
-		}
+		return m.findBilibiliSessionByUIDLocked(num)
 	}
 	return nil
 }
@@ -330,11 +330,11 @@ func (m *Manager) matchDouyinSessionLocked(target string) *recordSession {
 		if c == "" {
 			continue
 		}
-		if sess := m.douyinSessions[c]; sess != nil {
+		if sess := m.douyinSessionLocked(c); sess != nil {
 			return sess
 		}
-		for _, sess := range m.douyinSessions {
-			if sess == nil {
+		for key, sess := range m.sessions {
+			if key.site != site.Douyin || sess == nil {
 				continue
 			}
 			if sess.stateKey == c || sess.accountUID == c || (sess.webRID != "" && sess.webRID == c) || sess.roomIDStr == c || sess.sessionID == c {
