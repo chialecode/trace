@@ -740,7 +740,7 @@ func (m *Manager) hydrateBilibiliStateFromSessionLocked(st *RoomState, sess *rec
 	m.populateBilibiliStateIdentityLocked(st, sess)
 	st.Recording = true
 	st.RecordSession = sess.sessionID
-	st.RecordDurationSec = m.nowLocked().Sub(sess.startedAt).Seconds()
+	st.RecordDurationSec = sess.recordedDurationSec(m.nowLocked())
 	st.RecordBytes = sess.bytesTotal
 	st.RecordSegments = len(sess.segments)
 	st.RecordItemDir = sess.itemDir

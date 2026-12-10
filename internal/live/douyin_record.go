@@ -343,45 +343,41 @@ func (m *Manager) startDouyinRecordingWithPlan(
 	if plan.BitrateBps > 0 {
 		sess.nominalByteRate = float64(plan.BitrateBps) / 8.0
 	}
-	for _, media := range savedMeta.Media {
-		if media.Role == "live_segment" {
-			sess.segments = mergeLiveSegmentPath(sess.segments, media.Path)
-			sess.bytesTotal += media.Bytes
-		}
-	}
+	seedSessionPriorProgress(sess, savedMeta)
 
 	outState := RoomState{
-		Site:             string(site.Douyin),
-		AccountUID:       secUID,
-		UniqueID:         subAcc.UniqueID,
-		RoomID:           parsedRoomInt,
-		RoomIDStr:        roomID,
-		WebRID:           webRID,
-		RoomKey:          stateKey,
-		LiveState:        site.LiveStateLive,
-		Uname:            uname,
-		Face:             face,
-		Title:            title,
-		Cover:            sanitizeLiveURL(rawCover),
-		AreaName:         st.AreaName,
-		LiveStatus:       1,
-		LiveSince:        liveSince,
-		Source:           meta.Live.Source,
-		StatusText:       "直播中",
-		Quality:          plan.Quality,
-		QualityName:      plan.QualityName,
-		Codec:            plan.Codec,
-		Transport:        string(site.LiveTransportHTTPFLV),
-		DowngradeHint:    plan.DowngradeHint,
-		Recording:        true,
-		RecordSession:    roomID,
-		RecordBytes:      sess.bytesTotal,
-		RecordSegments:   len(sess.segments),
-		RecordItemDir:    itemDir,
-		PreviewSupported: true,
-		PreviewReason:    previewReasonWaitingFirstFragment,
-		Incidents:        cloneIncidents(sess.incidents),
-		UpdatedAt:        now.Format(time.RFC3339),
+		Site:              string(site.Douyin),
+		AccountUID:        secUID,
+		UniqueID:          subAcc.UniqueID,
+		RoomID:            parsedRoomInt,
+		RoomIDStr:         roomID,
+		WebRID:            webRID,
+		RoomKey:           stateKey,
+		LiveState:         site.LiveStateLive,
+		Uname:             uname,
+		Face:              face,
+		Title:             title,
+		Cover:             sanitizeLiveURL(rawCover),
+		AreaName:          st.AreaName,
+		LiveStatus:        1,
+		LiveSince:         liveSince,
+		Source:            meta.Live.Source,
+		StatusText:        "直播中",
+		Quality:           plan.Quality,
+		QualityName:       plan.QualityName,
+		Codec:             plan.Codec,
+		Transport:         string(site.LiveTransportHTTPFLV),
+		DowngradeHint:     plan.DowngradeHint,
+		Recording:         true,
+		RecordSession:     roomID,
+		RecordDurationSec: sess.recordedDurationSec(now),
+		RecordBytes:       sess.bytesTotal,
+		RecordSegments:    len(sess.segments),
+		RecordItemDir:     itemDir,
+		PreviewSupported:  true,
+		PreviewReason:     previewReasonWaitingFirstFragment,
+		Incidents:         cloneIncidents(sess.incidents),
+		UpdatedAt:         now.Format(time.RFC3339),
 	}
 
 	m.mu.Lock()
@@ -623,7 +619,7 @@ func (m *Manager) runDouyinRecordingSession(ctx context.Context, sess *recordSes
 			state.Recording = false
 			state.StopReason = reason
 			state.LastError = sess.lastErr
-			state.RecordDurationSec = now.Sub(sess.startedAt).Seconds()
+			state.RecordDurationSec = sess.recordedDurationSec(now)
 			state.RecordBytes = sess.bytesTotal
 			state.RecordSegments = len(sess.segments)
 			state.RecordItemDir = sess.itemDir

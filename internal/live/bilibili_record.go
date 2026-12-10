@@ -249,12 +249,7 @@ func (m *Manager) StartRecording(ctx context.Context, roomOrShortID int64) (Room
 		previewReason:   previewReasonWaitingFirstFragment,
 	}
 	m.initSessionIncidents(sess)
-	for _, media := range savedMeta.Media {
-		if media.Role == "live_segment" {
-			sess.segments = mergeLiveSegmentPath(sess.segments, media.Path)
-			sess.bytesTotal += media.Bytes
-		}
-	}
+	seedSessionPriorProgress(sess, savedMeta)
 
 	m.mu.Lock()
 	if m.stopping {
@@ -279,6 +274,9 @@ func (m *Manager) StartRecording(ctx context.Context, roomOrShortID int64) (Room
 	m.registerSessionLocked(sess)
 	st.Recording = true
 	st.RecordSession = sessionID
+	st.RecordDurationSec = sess.recordedDurationSec(now)
+	st.RecordBytes = sess.bytesTotal
+	st.RecordSegments = len(sess.segments)
 	st.RecordItemDir = itemDir
 	st.Quality = playSel.Quality
 	st.QualityName = playSel.QualityName

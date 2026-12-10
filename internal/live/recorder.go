@@ -259,7 +259,7 @@ func (m *Manager) runRecordingSession(ctx context.Context, sess *recordSession, 
 			state.Recording = false
 			state.StopReason = reason
 			state.LastError = sess.lastErr
-			state.RecordDurationSec = now.Sub(sess.startedAt).Seconds()
+			state.RecordDurationSec = sess.recordedDurationSec(now)
 			state.RecordBytes = sess.bytesTotal
 			state.RecordSegments = len(sess.segments)
 			state.RecordItemDir = sess.itemDir
@@ -311,7 +311,7 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 		liveLogSite(sess), liveLogRoom(sess), firstNonEmpty(initTransport, "-"), firstNonEmpty(initPM.codec, "-"), initPM.quality)
 
 	const (
-		maxConsecutiveTransientHLSSchemaRetries = 2
+		maxConsecutiveTransientHLSSchemaRetries = 5
 		degradedCleanEOFShortPartThreshold      = 30 * time.Second
 	)
 	consecutiveTransientSchema := 0

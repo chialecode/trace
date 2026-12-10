@@ -515,7 +515,7 @@ func TestTransientMalformedM3U8AndTruncatedFragmentRecoverViaReconnect(t *testin
 			mode:           "persistent_m3u8",
 			wantStopReason: "schema_changed",
 			wantStatus:     "partial",
-			wantPlayCalls:  3, // initial + 2 consecutive retries
+			wantPlayCalls:  6, // initial + 5 consecutive retries
 			wantParts:      1,
 		},
 		{

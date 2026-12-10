@@ -38,6 +38,13 @@ type activeLiveRow struct {
 	Incidents    []library.LiveIncident
 }
 
+func activeLivePartNumber(partIndex, completedSegments int) int {
+	if partIndex > 0 {
+		return partIndex
+	}
+	return max(1, completedSegments)
+}
+
 func (a *App) collectActiveLiveRows() []activeLiveRow {
 	var rows []activeLiveRow
 	for _, room := range a.LiveRooms {
@@ -63,7 +70,7 @@ func (a *App) collectActiveLiveRows() []activeLiveRow {
 			DurationSec:  int(room.RecordDurationSec),
 			Bytes:        room.RecordBytes,
 			SpeedBps:     room.RecordSpeedBps,
-			Segments:     max(1, room.RecordSegments),
+			Segments:     activeLivePartNumber(room.RecordPartIndex, room.RecordSegments),
 			ItemDir:      room.RecordItemDir,
 			Incidents:    a.resolveActiveRowIncidents("bilibili", roomDec, uidStr, room.RecordItemDir, room.Incidents),
 		})
@@ -88,7 +95,7 @@ func (a *App) collectActiveLiveRows() []activeLiveRow {
 			DurationSec:  int(acct.RecordDurationSec),
 			Bytes:        acct.RecordBytes,
 			SpeedBps:     acct.RecordSpeedBps,
-			Segments:     max(1, acct.RecordSegments),
+			Segments:     activeLivePartNumber(acct.RecordPartIndex, acct.RecordSegments),
 			ItemDir:      acct.RecordItemDir,
 			Incidents:    a.resolveActiveRowIncidents("douyin", acct.RoomID, acct.UID, acct.RecordItemDir, acct.Incidents),
 		})

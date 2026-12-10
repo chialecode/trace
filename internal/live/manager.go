@@ -3,6 +3,8 @@ package live
 import (
 	"context"
 	"errors"
+	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -116,6 +118,9 @@ type recordSession struct {
 	cancel                   context.CancelFunc
 	doneCh                   chan struct{}
 	startedAt                time.Time
+	priorDurationSec         float64
+	priorPendingFile         string
+	priorPendingDur          float64
 	reportAt                 time.Time
 	reportBytes              int64
 	bytesTotal               int64
@@ -163,6 +168,56 @@ type recordSession struct {
 	saveMu            sync.Mutex
 	finishDone        chan struct{}
 	deferExitFinalize bool
+}
+
+func (sess *recordSession) recordedDurationSec(now time.Time) float64 {
+	if sess == nil {
+		return 0
+	}
+	elapsed := now.Sub(sess.startedAt).Seconds()
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	return sess.priorDurationSec + elapsed
+}
+
+func isValidPositiveFloat(v float64) bool {
+	return v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+func seedSessionPriorProgress(sess *recordSession, savedMeta library.ItemMetadata) {
+	if sess == nil {
+		return
+	}
+	countedDur := make(map[string]bool)
+	if savedMeta.Live != nil {
+		for _, seg := range savedMeta.Live.Segments {
+			if seg.File != "" && isValidPositiveFloat(seg.DurationSec) && !countedDur[seg.File] {
+				sess.priorDurationSec += seg.DurationSec
+				countedDur[seg.File] = true
+			}
+		}
+	}
+	for _, media := range savedMeta.Media {
+		if media.Role == "live_segment" {
+			sess.segments = mergeLiveSegmentPath(sess.segments, media.Path)
+			sess.bytesTotal += media.Bytes
+			if media.Duration > 0 && !countedDur[media.Path] {
+				sess.priorDurationSec += float64(media.Duration)
+				countedDur[media.Path] = true
+			}
+		}
+	}
+	sess.reportBytes = sess.bytesTotal
+	if savedMeta.Live != nil && savedMeta.Live.PendingFile != "" && isValidPositiveFloat(savedMeta.Live.PendingDuration) {
+		pendingFile := savedMeta.Live.PendingFile
+		finalRel := strings.TrimSuffix(pendingFile, ".part")
+		if slices.Contains(savedMeta.PendingParts, pendingFile) && !countedDur[finalRel] {
+			sess.priorPendingFile = pendingFile
+			sess.priorPendingDur = savedMeta.Live.PendingDuration
+			sess.priorDurationSec += savedMeta.Live.PendingDuration
+		}
+	}
 }
 
 func (sess *recordSession) enterExternal() func() {
@@ -916,7 +971,7 @@ func (m *Manager) addSessionBytes(sess *recordSession, delta int64) {
 		st = m.douyinStates[sess.stateKey]
 		m.populateDouyinStateIdentityLocked(&st, sess)
 		st.RecordBytes = sess.bytesTotal
-		st.RecordDurationSec = now.Sub(sess.startedAt).Seconds()
+		st.RecordDurationSec = sess.recordedDurationSec(now)
 		st.RecordSpeedBps = speedBps
 		st.RecordSegments = len(sess.segments)
 		st.Recording = true
@@ -927,7 +982,7 @@ func (m *Manager) addSessionBytes(sess *recordSession, delta int64) {
 		st = m.states[sess.roomID]
 		m.populateBilibiliStateIdentityLocked(&st, sess)
 		st.RecordBytes = sess.bytesTotal
-		st.RecordDurationSec = now.Sub(sess.startedAt).Seconds()
+		st.RecordDurationSec = sess.recordedDurationSec(now)
 		st.RecordSpeedBps = speedBps
 		st.RecordSegments = len(sess.segments)
 		st.Recording = true

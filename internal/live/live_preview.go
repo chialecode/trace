@@ -488,7 +488,7 @@ func (m *Manager) buildPreviewLocked(siteID site.ID, st RoomState, sess *recordS
 		itemDir = firstNonEmpty(sess.itemDir, itemDir)
 		stopReason = firstNonEmpty(sess.stopReason, stopReason)
 		lastErr = firstNonEmpty(sess.lastErr, lastErr)
-		durSec = m.nowLocked().Sub(sess.startedAt).Seconds()
+		durSec = sess.recordedDurationSec(m.nowLocked())
 		if sess.lastSpeedBps > 0 {
 			speedBps = sess.lastSpeedBps
 		}
