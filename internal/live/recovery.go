@@ -243,6 +243,14 @@ func (m *Manager) recoverSingleLiveItem(ctx context.Context, meta library.ItemMe
 					target.Live.Incidents = dropResolvedConvertFailed(target.Live.Incidents, rel)
 				}
 			}, func(sess *recordSession) {
+				if sess.priorPendingFile != "" && cleanPendingPartKey(sess.priorPendingFile) == cleanPendingPartKey(rel) {
+					sess.priorDurationSec -= sess.priorPendingDur
+					if sess.priorDurationSec < 0 {
+						sess.priorDurationSec = 0
+					}
+					sess.priorPendingFile = ""
+					sess.priorPendingDur = 0
+				}
 				sess.incidents = dropResolvedConvertFailed(sess.incidents, rel)
 			})
 			if savedOK {
@@ -382,6 +390,16 @@ func (m *Manager) recoverSingleLiveItem(ctx context.Context, meta library.ItemMe
 			if !hadSeg {
 				sess.bytesTotal += summary.FileBytes
 				sess.reportBytes += summary.FileBytes
+				if sess.priorPendingFile != "" && cleanPendingPartKey(sess.priorPendingFile) == cleanPendingPartKey(rel) {
+					sess.priorDurationSec += summary.DurationSec - sess.priorPendingDur
+					if sess.priorDurationSec < 0 {
+						sess.priorDurationSec = 0
+					}
+					sess.priorPendingFile = ""
+					sess.priorPendingDur = 0
+				} else if isValidPositiveFloat(summary.DurationSec) {
+					sess.priorDurationSec += summary.DurationSec
+				}
 			}
 			sess.incidents = dropResolvedConvertFailed(sess.incidents, rel)
 		})

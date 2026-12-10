@@ -13,6 +13,7 @@ type m3u8Segment struct {
 	discontinuity bool
 	mapURI        string
 	duration      float64
+	zeroDuration  bool
 }
 
 type m3u8Playlist struct {
@@ -127,6 +128,9 @@ func parseM3U8PlaylistDetails(content string, baseURL string) m3u8Playlist {
 	}
 	var curSeq int64
 	var duration float64
+	extinfZero := false
+	sawZeroDurationExtinf := false
+	hasPositiveDurationSeg := false
 	nextDisc := false
 	pendingVariant := int64(-1)
 
@@ -188,9 +192,17 @@ func parseM3U8PlaylistDetails(content string, baseURL string) m3u8Playlist {
 		}
 		if strings.HasPrefix(line, "#EXTINF:") {
 			value := strings.SplitN(strings.TrimPrefix(line, "#EXTINF:"), ",", 2)[0]
-			duration, _ = strconv.ParseFloat(strings.TrimSpace(value), 64)
-			if duration <= 0 || math.IsNaN(duration) || math.IsInf(duration, 0) {
+			d, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+			if err != nil || d < 0 || math.IsNaN(d) || math.IsInf(d, 0) {
 				invalidate("分片时长无效")
+				duration = 0
+				extinfZero = false
+			} else {
+				duration = d
+				extinfZero = d == 0
+				if extinfZero {
+					sawZeroDurationExtinf = true
+				}
 			}
 			continue
 		}
@@ -223,13 +235,21 @@ func parseM3U8PlaylistDetails(content string, baseURL string) m3u8Playlist {
 			discontinuity: nextDisc,
 			mapURI:        out.mapURI,
 			duration:      duration,
+			zeroDuration:  extinfZero,
 		})
+		if !extinfZero && duration > 0 {
+			hasPositiveDurationSeg = true
+		}
 		if out.mapURI == "" {
 			invalidate("分片缺少 fMP4 初始化分片（EXT-X-MAP）")
 		}
 		curSeq++
 		nextDisc = false
 		duration = 0
+		extinfZero = false
+	}
+	if sawZeroDurationExtinf && !hasPositiveDurationSeg {
+		invalidate("分片时长无效")
 	}
 	return out
 }
