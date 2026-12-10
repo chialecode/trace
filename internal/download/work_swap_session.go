@@ -285,6 +285,47 @@ func (m *Manager) resolveWorkItemDir(t *Task, itemKey, defaultDir string) (libra
 	return previous, exists, itemDir, nil
 }
 
+// resolveWorkItemDirWithForward wraps resolveWorkItemDir for sites with
+// forwards/ attribution (X, Weibo), preserving an already-cached item's
+// directory, forward classification, and via metadata in place.
+func (m *Manager) resolveWorkItemDirWithForward(
+	t *Task,
+	itemKey, defaultDir string,
+	forward bool,
+	via *library.ItemVia,
+) (library.ItemMetadata, bool, string, bool, *library.ItemVia, error) {
+	previous, exists, itemDir, err := m.resolveWorkItemDir(t, itemKey, defaultDir)
+	if err != nil {
+		return library.ItemMetadata{}, false, "", false, nil, err
+	}
+	resolvedForward := forward
+	resolvedVia := via
+	if exists && previous.ItemDir != "" {
+		if previous.Via != nil {
+			cp := *previous.Via
+			resolvedVia = &cp
+		} else {
+			resolvedVia = nil
+		}
+		resolvedForward = (resolvedVia != nil && resolvedVia.Reason == library.ViaForward) ||
+			strings.EqualFold(strings.TrimSpace(previous.DynamicType), "forward")
+	}
+	return previous, exists, itemDir, resolvedForward, resolvedVia, nil
+}
+
+// preserveExistingWorkDirAndVia keeps an already-cached item's directory and
+// via attribution unchanged during enqueue so existing items never move folders.
+func (m *Manager) preserveExistingWorkDirAndVia(itemKey, defaultDir string, via *library.ItemVia) (string, *library.ItemVia) {
+	if existing, exists, gErr := m.fetchExistingAnyKind(itemKey); gErr == nil && exists && existing.ItemDir != "" {
+		if existing.Via != nil {
+			cp := *existing.Via
+			return existing.ItemDir, &cp
+		}
+		return existing.ItemDir, nil
+	}
+	return defaultDir, via
+}
+
 // workSwapSessionConfig configures a workSwapSession lifecycle transaction.
 type workSwapSessionConfig struct {
 	Task     *Task
@@ -315,7 +356,7 @@ type workPageSlot struct {
 }
 
 // workImageSlotRequest describes one cover or page image slot processed by
-// workSwapSession.StageOrUpgradeImageSlot.
+// workSwapSession.StageOrUpgradeImageSlot / StageOrUpgradeImageSlotDetailed.
 type workImageSlotRequest struct {
 	Site            site.ID
 	Role            string
@@ -328,10 +369,24 @@ type workImageSlotRequest struct {
 	CandidateURLs   []string
 	PlannedW        int
 	PlannedH        int
+	IsGIFSlot       bool
 	Transport       site.MediaTransportSpec
 	RefreshURLs     func() ([]string, error)
 	UpgradeOpts     ImageSlotUpgradeOptions
 	DecodeLocalDims bool
+
+	// Optional site-specific hooks; nil falls back to cacheSniffedImageWithUpgradeOpts
+	// and ShouldUpgradeLocalImageSlot respectively.
+	FetchImage    func(ctx context.Context, t *Task, dir string, prev library.ItemMetadata, exists bool) (*library.MediaFile, error)
+	ShouldUpgrade func(localFull string, localMF library.MediaFile, effLocalW, effLocalH int) bool
+}
+
+// workImageSlotResult reports the staged/reused media together with whether a
+// fresh remote fetch was attempted and whether it fell back to local V1 on error.
+type workImageSlotResult struct {
+	Media        *library.MediaFile
+	FetchedFresh bool
+	FetchFailed  bool
 }
 
 // workSwapSession is an RAII transaction helper owning the common protected-swap
@@ -656,12 +711,28 @@ func (s *workSwapSession) CheckProtectedPartialErrors(partialErrors []string, ms
 // VerifyUpgradedImageNotDowngradedForSite (falling back to the verified or
 // locally-modified local file on downgrade or non-stop network error).
 func (s *workSwapSession) StageOrUpgradeImageSlot(ctx context.Context, req workImageSlotRequest) (*library.MediaFile, error) {
+	res, err := s.StageOrUpgradeImageSlotDetailed(ctx, req)
+	return res.Media, err
+}
+
+// StageOrUpgradeImageSlotDetailed executes the guarded image-slot staging or
+// upgrade lifecycle and additionally reports whether a fresh fetch occurred and
+// whether a failed fetch fell back to local V1 (used by Weibo checked-ceiling
+// state convergence).
+func (s *workSwapSession) StageOrUpgradeImageSlotDetailed(ctx context.Context, req workImageSlotRequest) (workImageSlotResult, error) {
+	fetchImage := req.FetchImage
+	if fetchImage == nil {
+		fetchImage = func(fctx context.Context, t *Task, dir string, prev library.ItemMetadata, exists bool) (*library.MediaFile, error) {
+			return s.mgr.cacheSniffedImageWithUpgradeOpts(
+				fctx, t, dir, prev, exists,
+				req.Role, req.DstStem, req.CandidateURLs, req.PlannedW, req.PlannedH,
+				req.Transport, req.RefreshURLs, req.UpgradeOpts,
+			)
+		}
+	}
 	if !s.hasProtectedLocal {
-		return s.mgr.cacheSniffedImageWithUpgradeOpts(
-			ctx, s.workTask, s.workDir, s.previous, s.exists,
-			req.Role, req.DstStem, req.CandidateURLs, req.PlannedW, req.PlannedH,
-			req.Transport, req.RefreshURLs, req.UpgradeOpts,
-		)
+		imgMedia, imgErr := fetchImage(ctx, s.workTask, s.workDir, s.previous, s.exists)
+		return workImageSlotResult{Media: imgMedia, FetchedFresh: true, FetchFailed: imgErr != nil}, imgErr
 	}
 
 	siteID := req.Site
@@ -696,28 +767,31 @@ func (s *workSwapSession) StageOrUpgradeImageSlot(ctx context.Context, req workI
 		localFull, _ := library.ResolveItemPath(s.previous.ItemDir, req.LocalRel)
 		effLocalW := firstPositiveInt(localMF.Width, req.LocalW)
 		effLocalH := firstPositiveInt(localMF.Height, req.LocalH)
-		shouldUpgrade := req.AllowUpgrade && ShouldUpgradeLocalImageSlot(
-			localFull,
-			req.LocalRel,
-			localMF.Source,
-			effLocalW,
-			effLocalH,
-			req.CandidateURLs,
-			req.PlannedW,
-			req.PlannedH,
-			req.UpgradeOpts,
-		)
+		shouldUpgrade := false
+		if req.AllowUpgrade {
+			if req.ShouldUpgrade != nil {
+				shouldUpgrade = req.ShouldUpgrade(localFull, localMF, effLocalW, effLocalH)
+			} else {
+				shouldUpgrade = ShouldUpgradeLocalImageSlot(
+					localFull,
+					req.LocalRel,
+					localMF.Source,
+					effLocalW,
+					effLocalH,
+					req.CandidateURLs,
+					req.PlannedW,
+					req.PlannedH,
+					req.UpgradeOpts,
+				)
+			}
+		}
 		if !shouldUpgrade {
 			if copied, rErr := copyLocal(false); rErr == nil {
 				s.mgr.setFileProgress(s.workTask, req.Role, copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
-				return copied, nil
+				return workImageSlotResult{Media: copied}, nil
 			}
 		} else {
-			imgMedia, imgErr := s.mgr.cacheSniffedImageWithUpgradeOpts(
-				ctx, s.workTask, s.workDir, s.previous, false,
-				req.Role, req.DstStem, req.CandidateURLs, req.PlannedW, req.PlannedH,
-				req.Transport, req.RefreshURLs, req.UpgradeOpts,
-			)
+			imgMedia, imgErr := fetchImage(ctx, s.workTask, s.workDir, s.previous, false)
 			if imgErr == nil && imgMedia != nil {
 				firstURL := ""
 				if len(req.CandidateURLs) > 0 {
@@ -729,7 +803,7 @@ func (s *workSwapSession) StageOrUpgradeImageSlot(ctx context.Context, req workI
 						siteID,
 						localFull, effLocalW, effLocalH,
 						newStagedFull, firstNonEmptyStr(imgMedia.Source, firstURL),
-						req.PlannedW, req.PlannedH, false,
+						req.PlannedW, req.PlannedH, req.IsGIFSlot,
 					); ok {
 						imgMedia.Bytes = sz
 						imgMedia.SHA256 = sha
@@ -739,44 +813,40 @@ func (s *workSwapSession) StageOrUpgradeImageSlot(ctx context.Context, req workI
 						if newH > 0 {
 							imgMedia.Height = newH
 						}
-						return imgMedia, nil
+						return workImageSlotResult{Media: imgMedia, FetchedFresh: true}, nil
 					}
 					_ = os.Remove(newStagedFull)
 				}
 				copied, rErr := copyLocal(false)
 				if rErr == nil {
 					s.mgr.setFileProgress(s.workTask, req.Role, copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
-					return copied, nil
+					return workImageSlotResult{Media: copied, FetchedFresh: true}, nil
 				}
-				return nil, rErr
+				return workImageSlotResult{FetchedFresh: true}, rErr
 			}
 			if imgErr != nil && (isSiteStopError(imgErr) || isStorageError(imgErr) || ctx.Err() != nil) {
-				return nil, imgErr
+				return workImageSlotResult{FetchedFresh: true, FetchFailed: true}, imgErr
 			}
 			if copied, rErr := copyLocal(false); rErr == nil {
 				s.mgr.setFileProgress(s.workTask, req.Role, copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
-				return copied, nil
+				return workImageSlotResult{Media: copied, FetchedFresh: true, FetchFailed: true}, nil
 			}
 			if imgErr != nil {
-				return nil, imgErr
+				return workImageSlotResult{FetchedFresh: true, FetchFailed: true}, imgErr
 			}
 		}
 	}
 
-	imgMedia, imgErr := s.mgr.cacheSniffedImageWithUpgradeOpts(
-		ctx, s.workTask, s.workDir, s.previous, false,
-		req.Role, req.DstStem, req.CandidateURLs, req.PlannedW, req.PlannedH,
-		req.Transport, req.RefreshURLs, req.UpgradeOpts,
-	)
+	imgMedia, imgErr := fetchImage(ctx, s.workTask, s.workDir, s.previous, false)
 	if imgErr != nil && !s.forceOverwrite && req.CanReuseLocal && req.LocalRel != "" &&
 		mediaIsValidOrLocallyModified(s.previous, req.LocalRel) &&
 		ctx.Err() == nil && !isStorageError(imgErr) && !isSiteStopError(imgErr) {
 		if copied, rErr := copyLocal(true); rErr == nil {
 			s.mgr.setFileProgress(s.workTask, req.Role, copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
-			return copied, nil
+			return workImageSlotResult{Media: copied, FetchedFresh: true, FetchFailed: true}, nil
 		}
 	}
-	return imgMedia, imgErr
+	return workImageSlotResult{Media: imgMedia, FetchedFresh: true, FetchFailed: imgErr != nil}, imgErr
 }
 
 // SetPartialMetaBuilder registers the partial-failure manifest builder invoked

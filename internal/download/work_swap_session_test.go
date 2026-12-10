@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
@@ -1147,3 +1148,798 @@ func TestWorkSwapSessionCloseErrorPropagation(t *testing.T) {
 		t.Fatalf("CheckProtectedPartialErrors in non-conflict auto mode = %v, want nil", err)
 	}
 }
+
+func TestWorkSwapSessionXSharedEnqueueForwardDirAndLifecycle(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	smallImg := makeSwapTestJPEG(t, 40, 40, color.RGBA{R: 180, G: 60, B: 60, A: 255})
+	smallerImg := makeSwapTestJPEG(t, 20, 20, color.RGBA{R: 80, G: 80, B: 80, A: 255})
+	largeImg := makeSwapTestJPEG(t, 120, 90, color.RGBA{R: 40, G: 160, B: 220, A: 255})
+
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/media/x_downgrade":
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				ContentLength: int64(len(smallerImg)),
+				Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body:          ioNopCloserBytes(smallerImg),
+			}, nil
+		case "/media/x_upgrade":
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				ContentLength: int64(len(largeImg)),
+				Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body:          ioNopCloserBytes(largeImg),
+			}, nil
+		default:
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     http.Header{"Content-Type": []string{"text/plain"}},
+				Body:       ioNopCloserBytes([]byte("404")),
+			}, nil
+		}
+	})
+
+	mgr, lib, _, _, _ := setupDouyinDownloadTestEnv(t, http.NotFoundHandler(), 1)
+	mgr.Stop()
+	mgr.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper { return rt })
+
+	planner := newFakeXSitePlanner()
+	mgr.RegisterWorkPlanner(planner)
+
+	const (
+		authorUID    = "1000000000000000011"
+		forwarderUID = "1000000000000000022"
+		statusID     = "1899000000000000201"
+	)
+	itemKey := library.CanonicalItemKey(string(site.X), "dynamic", statusID)
+
+	// Seed an existing forwarded X post with valid Origin + fromOrigin image.
+	origDir, err := library.XPostDir(lib.CacheDir(), forwarderUID, statusID, true)
+	if err != nil {
+		t.Fatalf("XPostDir: %v", err)
+	}
+	szOrig, shaOrig := writeSwapSessionTestFile(t, origDir, "images/01.jpg", smallImg)
+	seeded, err := lib.SaveItem(origDir, library.ItemMetadata{
+		Version:              1,
+		ID:                   "dynamic:" + statusID,
+		Site:                 string(site.X),
+		Kind:                 "dynamic",
+		Status:               "complete",
+		Title:                "本地转发原帖",
+		Desc:                 "本地转发原帖",
+		Text:                 "本地转发原帖",
+		DynamicType:          "forward",
+		TypeLabel:            "引用帖子",
+		URL:                  "https://x.com/i/web/status/" + statusID,
+		PubTs:                1764100000,
+		CacheStandardVersion: 2,
+		AssetIDs:             []string{"x_img_1"},
+		Author:               library.ItemAuthor{Site: string(site.X), UID: authorUID, Name: "原作者"},
+		Via:                  &library.ItemVia{Reason: library.ViaForward, Site: string(site.X), UID: forwarderUID, Name: "转发者", DynamicID: statusID},
+		Origin: &library.ItemOrigin{
+			Site:   string(site.X),
+			ID:     "1899000000000000100",
+			Text:   "被引用原帖完整正文",
+			Author: library.ItemAuthor{Site: string(site.X), UID: authorUID, Name: "原作者"},
+		},
+		Media: []library.MediaFile{
+			{Role: "image", Path: "images/01.jpg", FromOrigin: true, Bytes: szOrig, SHA256: shaOrig, Width: 0, Height: 0},
+		},
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "image", MediaID: "x_img_1", FromOrigin: true, Image: "images/01.jpg", Width: 0, Height: 0},
+		},
+		DirectCached: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveItem(X seed): %v", err)
+	}
+
+	// 1. EnqueueXWork with pre-supplied plan preserves existing forward dir & Via and consumes initial plan once.
+	prePlan := WorkDownloadPlan{
+		Site:       site.X,
+		TargetID:   statusID,
+		AuthorUID:  authorUID,
+		AuthorName: "原作者",
+		Title:      "本地转发原帖",
+		Desc:       "本地转发原帖",
+		PubTs:      1764100000,
+	}
+	enqTask, err := mgr.EnqueueXWork(ctx, XWorkEnqueueRequest{
+		TargetID: statusID,
+		Source:   "manual",
+		Plan:     &prePlan,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueXWork: %v", err)
+	}
+	if !strings.EqualFold(filepath.Clean(enqTask.ItemDir), filepath.Clean(origDir)) {
+		t.Fatalf("EnqueueXWork moved existing item dir: got %q want %q", enqTask.ItemDir, origDir)
+	}
+	if enqTask.Via == nil || enqTask.Via.UID != forwarderUID || enqTask.Via.Reason != library.ViaForward {
+		t.Fatalf("EnqueueXWork lost existing forward Via: %+v", enqTask.Via)
+	}
+
+	// prepareWorkTaskPlan consumes initial plan with 0 planner calls, and resolveWorkItemDirWithForward preserves forward placement.
+	planner.setWorkPlan(statusID, func(_ int) (WorkDownloadPlan, error) {
+		return WorkDownloadPlan{
+			Site:       site.X,
+			TargetID:   statusID,
+			AuthorUID:  authorUID,
+			AuthorName: "原作者",
+			Title:      "刷新规划",
+		}, nil
+	})
+	_, consumed, _, err := mgr.prepareWorkTaskPlan(ctx, &enqTask, xWorkPlanFetchSpec(enqTask.TaskID, enqTask.TargetID, enqTask.Source), itemKey)
+	if err != nil {
+		t.Fatalf("prepareWorkTaskPlan(X): %v", err)
+	}
+	if planner.callCount(statusID) != 0 || consumed.Title != "本地转发原帖" {
+		t.Fatalf("expected consumed initial X plan with 0 fetches, calls=%d title=%q", planner.callCount(statusID), consumed.Title)
+	}
+	altDir, _ := library.XPostDir(lib.CacheDir(), authorUID, statusID, false)
+	_, gotExists, gotDir, gotFwd, gotVia, err := mgr.resolveWorkItemDirWithForward(&enqTask, itemKey, altDir, false, nil)
+	if err != nil || !gotExists || !gotFwd || gotVia == nil || gotVia.UID != forwarderUID || !strings.EqualFold(filepath.Clean(gotDir), filepath.Clean(origDir)) {
+		t.Fatalf("resolveWorkItemDirWithForward(X) failed: exists=%v fwd=%v via=%+v dir=%q err=%v", gotExists, gotFwd, gotVia, gotDir, err)
+	}
+
+	// 2. Planner unavailable error wraps as ErrRemoteDegradedRefused for protected local X item.
+	planner.setWorkPlan(statusID, func(_ int) (WorkDownloadPlan, error) {
+		return WorkDownloadPlan{}, &site.Error{Site: site.X, Kind: site.ErrKindUnavailable, Message: "帖子已删除"}
+	})
+	if _, err := mgr.EnqueueXWork(ctx, XWorkEnqueueRequest{TargetID: statusID, Source: "auto"}); !errors.Is(err, ErrRemoteDegradedRefused) {
+		t.Fatalf("EnqueueXWork(unavailable on protected) = %v, want ErrRemoteDegradedRefused", err)
+	}
+
+	// 3. Monotonic Origin protection through executeXPostTask + workSwapSession SkipPreCheck:
+	//    remote Origin became Unavailable with 0 pages -> keeps local Origin + fromOrigin image + cleans stage dir.
+	unavailOriginPlan := WorkDownloadPlan{
+		Site:                    site.X,
+		ItemKey:                 itemKey,
+		Kind:                    "dynamic",
+		TargetID:                statusID,
+		AuthorUID:               authorUID,
+		AuthorName:              "原作者",
+		Title:                   "本地转发原帖",
+		Desc:                    "本地转发原帖",
+		PubTs:                   1764100000,
+		IsQuote:                 true,
+		OriginID:                "1899000000000000100",
+		OriginUnavailable:       true,
+		OriginUnavailableReason: "原帖已被删除",
+		Transport:               site.XMediaTransport("Mozilla/5.0 Test", false),
+	}
+	execTask := Task{TaskID: "x-mono-origin", Site: string(site.X), Kind: "dynamic", Source: "auto", TargetID: statusID, ItemKey: itemKey, ItemDir: origDir}
+	if err := mgr.executeXPostTask(ctx, &execTask, unavailOriginPlan, planner, statusID, seeded, true, origDir, true, seeded.Via); err != nil {
+		t.Fatalf("executeXPostTask(origin unavailable): %v", err)
+	}
+	if countSwapTempDirs(t, origDir) != 0 {
+		t.Fatalf("X swap leaked temp dirs: %d", countSwapTempDirs(t, origDir))
+	}
+	afterOrigin, ok, err := lib.GetItem(itemKey)
+	if err != nil || !ok {
+		t.Fatalf("GetItem(after X origin unavailable): ok=%v err=%v", ok, err)
+	}
+	if afterOrigin.Origin == nil || afterOrigin.Origin.Unavailable || afterOrigin.Origin.Text != "被引用原帖完整正文" {
+		t.Fatalf("X monotonic origin not preserved: %+v", afterOrigin.Origin)
+	}
+	if len(afterOrigin.NotePages) != 1 || afterOrigin.NotePages[0].Image != "images/01.jpg" {
+		t.Fatalf("X fromOrigin page not preserved: %+v", afterOrigin.NotePages)
+	}
+	if len(afterOrigin.Media) != 1 || afterOrigin.Media[0].Width != 40 || afterOrigin.Media[0].Height != 40 {
+		t.Fatalf("expected X DecodeLocalDims real 40x40 on preserved image, got %+v", afterOrigin.Media)
+	}
+
+	// 4. StageOrUpgradeImageSlot on X with DecodeLocalDims=true:
+	//    (a) downgraded 20x20 remote image is discarded and local 40x40 V1 is kept with decoded dims;
+	//    (b) higher-res 120x90 remote image upgrades cleanly.
+	downgradePlan := WorkDownloadPlan{
+		Site:       site.X,
+		ItemKey:    itemKey,
+		Kind:       "dynamic",
+		TargetID:   statusID,
+		AuthorUID:  authorUID,
+		AuthorName: "原作者",
+		Title:      "本地转发原帖",
+		Desc:       "本地转发原帖",
+		PubTs:      1764100000,
+		AssetIDs:   []string{"x_img_1"},
+		Pages: []PlannedNotePage{
+			{Index: 1, Kind: "image", MediaID: "x_img_1", Width: 120, Height: 90, ImageURLs: []string{"https://pbs.twimg.com/media/x_downgrade?format=jpg&name=orig"}},
+		},
+		Transport: site.XMediaTransport("Mozilla/5.0 Test", false),
+	}
+	sessDowngrade, err := mgr.beginWorkSwapSession(ctx, workSwapSessionConfig{
+		Task: &execTask, Plan: downgradePlan, Previous: seeded, Exists: true, ItemDir: origDir, ItemKey: itemKey, RawID: statusID,
+	})
+	if err != nil {
+		t.Fatalf("beginWorkSwapSession(X downgrade guard): %v", err)
+	}
+	gotDowngraded, err := sessDowngrade.StageOrUpgradeImageSlot(ctx, workImageSlotRequest{
+		Site:            site.X,
+		Role:            "image",
+		DstStem:         "images/01",
+		CanReuseLocal:   true,
+		AllowUpgrade:    true,
+		LocalRel:        "images/01.jpg",
+		CandidateURLs:   []string{"https://pbs.twimg.com/media/x_downgrade?format=jpg&name=orig"},
+		PlannedW:        120,
+		PlannedH:        90,
+		Transport:       downgradePlan.Transport,
+		UpgradeOpts:     XImageSlotUpgradeOptions(seeded.CacheStandardVersion, []string{"https://pbs.twimg.com/media/x_downgrade?format=jpg&name=orig"}, false),
+		DecodeLocalDims: true,
+	})
+	if err != nil || gotDowngraded == nil || gotDowngraded.Width != 40 || gotDowngraded.Height != 40 || gotDowngraded.SHA256 != shaOrig {
+		t.Fatalf("X downgrade guard failed to retain 40x40 V1: mf=%+v err=%v", gotDowngraded, err)
+	}
+	sessDowngrade.Close(ctx, nil)
+
+	upgradePlan := downgradePlan
+	upgradePlan.Pages[0].ImageURLs = []string{"https://pbs.twimg.com/media/x_upgrade?format=jpg&name=orig"}
+	sessUpgrade, err := mgr.beginWorkSwapSession(ctx, workSwapSessionConfig{
+		Task: &execTask, Plan: upgradePlan, Previous: seeded, Exists: true, ItemDir: origDir, ItemKey: itemKey, RawID: statusID,
+	})
+	if err != nil {
+		t.Fatalf("beginWorkSwapSession(X upgrade): %v", err)
+	}
+	gotUpgraded, err := sessUpgrade.StageOrUpgradeImageSlot(ctx, workImageSlotRequest{
+		Site:            site.X,
+		Role:            "image",
+		DstStem:         "images/01",
+		CanReuseLocal:   true,
+		AllowUpgrade:    true,
+		LocalRel:        "images/01.jpg",
+		CandidateURLs:   upgradePlan.Pages[0].ImageURLs,
+		PlannedW:        120,
+		PlannedH:        90,
+		Transport:       upgradePlan.Transport,
+		UpgradeOpts:     XImageSlotUpgradeOptions(seeded.CacheStandardVersion, upgradePlan.Pages[0].ImageURLs, false),
+		DecodeLocalDims: true,
+	})
+	if err != nil || gotUpgraded == nil || gotUpgraded.Width != 120 || gotUpgraded.Height != 90 {
+		t.Fatalf("X upgrade failed to accept 120x90 image: mf=%+v err=%v", gotUpgraded, err)
+	}
+	sessUpgrade.Close(ctx, nil)
+	if countSwapTempDirs(t, origDir) != 0 {
+		t.Fatalf("X temp dirs leaked after upgrade sessions: %d", countSwapTempDirs(t, origDir))
+	}
+}
+
+func TestWorkSwapSessionWeiboSharedEnqueueImageGuardAndPureDeletion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	img1V1 := makeSwapTestJPEG(t, 60, 60, color.RGBA{R: 200, G: 50, B: 50, A: 255})
+	img2V1 := makeSwapTestJPEG(t, 60, 60, color.RGBA{R: 50, G: 200, B: 50, A: 255})
+	img1Downgrade := makeSwapTestJPEG(t, 24, 24, color.RGBA{R: 120, G: 120, B: 120, A: 255})
+	img1Upgrade := makeSwapTestJPEG(t, 160, 120, color.RGBA{R: 30, G: 120, B: 230, A: 255})
+	img1NoWM := makeSwapTestJPEG(t, 160, 120, color.RGBA{R: 40, G: 140, B: 240, A: 255})
+	editHistImg := makeSwapTestJPEG(t, 48, 48, color.RGBA{R: 190, G: 140, B: 30, A: 255})
+	placeholderGIF := syntheticWeiboPlaceholderGIF480x360(t)
+
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/large/wb_downgrade.jpg":
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				ContentLength: int64(len(img1Downgrade)),
+				Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body:          ioNopCloserBytes(img1Downgrade),
+			}, nil
+		case "/large/wb_placeholder.jpg":
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				ContentLength: int64(len(placeholderGIF)),
+				Header:        http.Header{"Content-Type": []string{"image/gif"}},
+				Body:          ioNopCloserBytes(placeholderGIF),
+			}, nil
+		case "/large/wb_upgrade.jpg":
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				ContentLength: int64(len(img1Upgrade)),
+				Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body:          ioNopCloserBytes(img1Upgrade),
+			}, nil
+		case "/oslarge/wb_upgrade.jpg":
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				ContentLength: int64(len(img1NoWM)),
+				Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body:          ioNopCloserBytes(img1NoWM),
+			}, nil
+		case "/large/wb_edit_v1.jpg":
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				ContentLength: int64(len(editHistImg)),
+				Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body:          ioNopCloserBytes(editHistImg),
+			}, nil
+		default:
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     http.Header{"Content-Type": []string{"text/plain"}},
+				Body:       ioNopCloserBytes([]byte("404")),
+			}, nil
+		}
+	})
+
+	mgr, lib, _, _, _ := setupDouyinDownloadTestEnv(t, http.NotFoundHandler(), 1)
+	mgr.Stop()
+	mgr.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper { return rt })
+
+	planner := newFakeWeiboSitePlanner()
+	mgr.RegisterSitePlanner(planner)
+	wbWorkPlanner, _ := mgr.getWorkPlanner(site.Weibo)
+
+	const (
+		authorUID    = "1000000011"
+		forwarderUID = "1000000022"
+		mid          = "5099880000000301"
+	)
+	itemKey := library.CanonicalItemKey(string(site.Weibo), "dynamic", mid)
+	origDir, err := library.WeiboPostDir(lib.CacheDir(), forwarderUID, mid, true)
+	if err != nil {
+		t.Fatalf("WeiboPostDir: %v", err)
+	}
+	sz1, sha1 := writeSwapSessionTestFile(t, origDir, "images/01.jpg", img1V1)
+	sz2, sha2 := writeSwapSessionTestFile(t, origDir, "images/02.jpg", img2V1)
+	seeded, err := lib.SaveItem(origDir, library.ItemMetadata{
+		Version:              1,
+		ID:                   "dynamic:" + mid,
+		Site:                 string(site.Weibo),
+		Kind:                 "dynamic",
+		Status:               "complete",
+		Title:                "微博转发双图原帖",
+		Desc:                 "微博转发双图原帖",
+		Text:                 "微博转发双图原帖",
+		DynamicType:          "forward",
+		TypeLabel:            "转发",
+		URL:                  "https://weibo.com/detail/" + mid,
+		PubTs:                1764200000,
+		CacheStandardVersion: 2,
+		AssetIDs:             []string{"wb_pic_1", "wb_pic_2"},
+		Author:               library.ItemAuthor{Site: string(site.Weibo), UID: authorUID, Name: "原博主"},
+		Via:                  &library.ItemVia{Reason: library.ViaForward, Site: string(site.Weibo), UID: forwarderUID, Name: "转发博主", DynamicID: mid},
+		Media: []library.MediaFile{
+			{Role: "image", Path: "images/01.jpg", Bytes: sz1, SHA256: sha1, Source: "https://wx1.sinaimg.cn/orj1080/wb_pic_1.jpg", Width: 60, Height: 60},
+			{Role: "image", Path: "images/02.jpg", Bytes: sz2, SHA256: sha2, Source: "https://wx1.sinaimg.cn/large/wb_pic_2.jpg", Width: 60, Height: 60},
+		},
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "image", MediaID: "wb_pic_1", Image: "images/01.jpg", Width: 60, Height: 60},
+			{Index: 2, Kind: "image", MediaID: "wb_pic_2", Image: "images/02.jpg", Width: 60, Height: 60},
+		},
+		DirectCached: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveItem(Weibo seed): %v", err)
+	}
+
+	// 1. EnqueueWeiboWork + prepareWorkTaskPlan + resolveWorkItemDirWithForward preserve forward dir & Via.
+	prePlan := WorkDownloadPlan{
+		Site:       site.Weibo,
+		TargetID:   mid,
+		AuthorUID:  authorUID,
+		AuthorName: "原博主",
+		Title:      "微博转发双图原帖",
+		Desc:       "微博转发双图原帖",
+		PubTs:      1764200000,
+	}
+	enqTask, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{
+		TargetID: mid,
+		Source:   "manual",
+		Plan:     &prePlan,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueWeiboWork: %v", err)
+	}
+	if !strings.EqualFold(filepath.Clean(enqTask.ItemDir), filepath.Clean(origDir)) || enqTask.Via == nil || enqTask.Via.UID != forwarderUID {
+		t.Fatalf("EnqueueWeiboWork lost forward dir/Via: dir=%q via=%+v", enqTask.ItemDir, enqTask.Via)
+	}
+	_, consumed, _, err := mgr.prepareWorkTaskPlan(ctx, &enqTask, weiboWorkPlanFetchSpec(enqTask.TaskID, enqTask.TargetID, enqTask.Source), itemKey)
+	if err != nil || consumed.Title != "微博转发双图原帖" {
+		t.Fatalf("prepareWorkTaskPlan(Weibo): title=%q err=%v", consumed.Title, err)
+	}
+	altDir, _ := library.WeiboPostDir(lib.CacheDir(), authorUID, mid, false)
+	_, gotExists, gotDir, gotFwd, gotVia, err := mgr.resolveWorkItemDirWithForward(&enqTask, itemKey, altDir, false, nil)
+	if err != nil || !gotExists || !gotFwd || gotVia == nil || gotVia.UID != forwarderUID || !strings.EqualFold(filepath.Clean(gotDir), filepath.Clean(origDir)) {
+		t.Fatalf("resolveWorkItemDirWithForward(Weibo) failed: exists=%v fwd=%v via=%+v dir=%q err=%v", gotExists, gotFwd, gotVia, gotDir, err)
+	}
+
+	// 2. StageOrUpgradeImageSlotDetailed via stageOrUpgradeWeiboPageImageSlot:
+	//    (a) remote downgrade (24x24 < 60x60) -> retains local V1, FetchedFresh=true, FetchFailed=false (verified_ceiling);
+	//    (b) remote placeholder GIF error -> retains local V1, FetchedFresh=true, FetchFailed=true (fetch_failed).
+	wbTransport := site.WeiboMediaTransport("Mozilla/5.0 Test", false)
+	baseWBPlan := WorkDownloadPlan{
+		Site:       site.Weibo,
+		ItemKey:    itemKey,
+		Kind:       "dynamic",
+		TargetID:   mid,
+		AuthorUID:  authorUID,
+		AuthorName: "原博主",
+		Title:      "微博转发双图原帖",
+		Desc:       "微博转发双图原帖",
+		PubTs:      1764200000,
+		AssetIDs:   []string{"wb_pic_1", "wb_pic_2"},
+		Pages: []PlannedNotePage{
+			{Index: 1, Kind: "image", MediaID: "wb_pic_1", Width: 160, Height: 120, ImageURLs: []string{"https://wx1.sinaimg.cn/large/wb_downgrade.jpg"}},
+			{Index: 2, Kind: "image", MediaID: "wb_pic_2", Width: 60, Height: 60, ImageURLs: []string{"https://wx1.sinaimg.cn/large/wb_pic_2.jpg"}},
+		},
+		Transport: wbTransport,
+	}
+	wbTask := Task{TaskID: "wb-guard", Site: string(site.Weibo), Kind: "dynamic", Source: "auto", TargetID: mid, ItemKey: itemKey, ItemDir: origDir}
+
+	sessDeg, err := mgr.beginWorkSwapSession(ctx, workSwapSessionConfig{
+		Task: &wbTask, Plan: baseWBPlan, Previous: seeded, Exists: true, ItemDir: origDir, ItemKey: itemKey, RawID: mid,
+	})
+	if err != nil {
+		t.Fatalf("beginWorkSwapSession(Weibo downgrade): %v", err)
+	}
+	resDeg, err := mgr.stageOrUpgradeWeiboPageImageSlot(ctx, sessDeg, "images/01", seeded.NotePages[0], true, true, baseWBPlan.Pages[0], true, wbTransport, nil)
+	if err != nil || resDeg.Media == nil || resDeg.Media.SHA256 != sha1 || !resDeg.FetchedFresh || resDeg.FetchFailed {
+		t.Fatalf("Weibo downgrade guard unexpected result: res=%+v err=%v", resDeg, err)
+	}
+	_, _, reasonDeg, _, _ := resolveWeiboCheckedImageState(resDeg.FetchedFresh, resDeg.FetchFailed, true, 0, 0, "", "", 0, resDeg.Media.Width, resDeg.Media.Height, 160, 120, time.Now().UTC())
+	if reasonDeg != library.WeiboCheckedReasonVerifiedCeiling {
+		t.Fatalf("expected verified_ceiling after rejected downgrade, got %q", reasonDeg)
+	}
+	sessDeg.Close(ctx, nil)
+
+	placeholderPlan := baseWBPlan
+	placeholderPlan.Pages = []PlannedNotePage{
+		{Index: 1, Kind: "image", MediaID: "wb_pic_1", Width: 160, Height: 120, ImageURLs: []string{"https://wx1.sinaimg.cn/large/wb_placeholder.jpg"}},
+		baseWBPlan.Pages[1],
+	}
+	sessPH, err := mgr.beginWorkSwapSession(ctx, workSwapSessionConfig{
+		Task: &wbTask, Plan: placeholderPlan, Previous: seeded, Exists: true, ItemDir: origDir, ItemKey: itemKey, RawID: mid,
+	})
+	if err != nil {
+		t.Fatalf("beginWorkSwapSession(Weibo placeholder): %v", err)
+	}
+	resPH, err := mgr.stageOrUpgradeWeiboPageImageSlot(ctx, sessPH, "images/01", seeded.NotePages[0], true, true, placeholderPlan.Pages[0], true, wbTransport, nil)
+	if err != nil || resPH.Media == nil || resPH.Media.SHA256 != sha1 || !resPH.FetchedFresh || !resPH.FetchFailed {
+		t.Fatalf("Weibo placeholder fallback unexpected result: res=%+v err=%v", resPH, err)
+	}
+	_, _, reasonPH, _, retryPH := resolveWeiboCheckedImageState(resPH.FetchedFresh, resPH.FetchFailed, true, 0, 0, "", "", 0, resPH.Media.Width, resPH.Media.Height, 160, 120, time.Now().UTC())
+	if reasonPH != library.WeiboCheckedReasonFetchFailed || retryPH != 1 {
+		t.Fatalf("expected fetch_failed retry=1 after placeholder fallback, got reason=%q retry=%d", reasonPH, retryPH)
+	}
+	sessPH.Close(ctx, nil)
+
+	// 3. Full executeWeiboPostTask through workSwapSession:
+	//    author deleted page 2 (pure deletion) + upgraded page 1 (160x120) + NoWM /oslarge/ companion + EditHistory!
+	pureDelUpgradePlan := WorkDownloadPlan{
+		Site:       site.Weibo,
+		ItemKey:    itemKey,
+		Kind:       "dynamic",
+		TargetID:   mid,
+		AuthorUID:  authorUID,
+		AuthorName: "原博主",
+		Title:      "微博转发双图原帖",
+		Desc:       "微博转发双图原帖",
+		PubTs:      1764200000,
+		EditCount:  1,
+		AssetIDs:   []string{"wb_pic_1"},
+		Pages: []PlannedNotePage{
+			{
+				Index:            1,
+				Kind:             "image",
+				MediaID:          "wb_pic_1",
+				Width:            160,
+				Height:           120,
+				ImageURLs:        []string{"https://wx1.sinaimg.cn/large/wb_upgrade.jpg"},
+				WatermarkFreeURL: "https://wx1.sinaimg.cn/oslarge/wb_upgrade.jpg",
+			},
+		},
+		EditHistory: []PlannedEditRevision{
+			{
+				Version: 1,
+				EditTs:  1764199000,
+				Text:    "编辑前旧文案",
+				Images: []PlannedEditImage{
+					{PicID: "wb_edit_pic_1", Kind: "image", Width: 48, Height: 48, ImageURLs: []string{"https://wx1.sinaimg.cn/large/wb_edit_v1.jpg"}},
+				},
+			},
+		},
+		Transport: wbTransport,
+	}
+	if err := mgr.executeWeiboPostTask(ctx, &wbTask, pureDelUpgradePlan, wbWorkPlanner, "dynamic", mid, seeded, true, origDir, true, seeded.Via); err != nil {
+		t.Fatalf("executeWeiboPostTask(pure deletion + upgrade + NoWM + EditHistory): %v", err)
+	}
+	if countSwapTempDirs(t, origDir) != 0 {
+		t.Fatalf("Weibo swap leaked temp dirs: %d", countSwapTempDirs(t, origDir))
+	}
+	savedWB, ok, err := lib.GetItem(itemKey)
+	if err != nil || !ok {
+		t.Fatalf("GetItem(after Weibo swap): ok=%v err=%v", ok, err)
+	}
+	if savedWB.Status != "complete" || savedWB.CacheStandardVersion != library.WeiboCacheStandardVersion || savedWB.WeiboNoWMState != library.WeiboNoWMStateChecked {
+		t.Fatalf("unexpected Weibo standard/NoWM state: status=%q std=%d nowm=%q", savedWB.Status, savedWB.CacheStandardVersion, savedWB.WeiboNoWMState)
+	}
+	if len(savedWB.NotePages) != 2 {
+		t.Fatalf("expected 2 NotePages (upgraded slot 1 + pure-deleted slot 2 preserved), got %d: %+v", len(savedWB.NotePages), savedWB.NotePages)
+	}
+	if savedWB.NotePages[0].Width != 160 || savedWB.NotePages[0].Height != 120 || savedWB.NotePages[0].NoWatermark == "" {
+		t.Fatalf("page 1 upgrade + NoWM companion missing: %+v", savedWB.NotePages[0])
+	}
+	if savedWB.NotePages[1].MediaID != "wb_pic_2" || savedWB.NotePages[1].Image != "images/02.jpg" {
+		t.Fatalf("pure-deleted page 2 not preserved: %+v", savedWB.NotePages[1])
+	}
+	if len(savedWB.EditHistory) != 1 || len(savedWB.EditHistory[0].MediaPaths) != 1 {
+		t.Fatalf("Weibo EditHistory not materialized: %+v", savedWB.EditHistory)
+	}
+	gotDisk2, err := os.ReadFile(filepath.Join(origDir, "images", "02.jpg"))
+	if err != nil || !bytes.Equal(gotDisk2, img2V1) {
+		t.Fatalf("author-deleted Weibo images/02.jpg bytes corrupted: err=%v len=%d", err, len(gotDisk2))
+	}
+}
+
+func TestWorkSwapSessionXAndWeiboSingleVideoLifecycle(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	mp4HD := buildProgressiveMP4WithDims(t, 1280, 720)
+	mp4SD := buildProgressiveMP4WithDims(t, 640, 360)
+	coverImg := makeSwapTestJPEG(t, 80, 60, color.RGBA{R: 60, G: 130, B: 210, A: 255})
+	placeholderGIF := syntheticWeiboPlaceholderGIF480x360(t)
+
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/x_vid_sd.mp4", "/wb_vid_sd.mp4":
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				ContentLength: int64(len(mp4SD)),
+				Header:        http.Header{"Content-Type": []string{"video/mp4"}},
+				Body:          ioNopCloserBytes(mp4SD),
+			}, nil
+		case "/x_vid_hd.mp4", "/wb_vid_hd.mp4":
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				ContentLength: int64(len(mp4HD)),
+				Header:        http.Header{"Content-Type": []string{"video/mp4"}},
+				Body:          ioNopCloserBytes(mp4HD),
+			}, nil
+		case "/x_cover.jpg", "/large/wb_cover.jpg":
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				ContentLength: int64(len(coverImg)),
+				Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body:          ioNopCloserBytes(coverImg),
+			}, nil
+		case "/large/wb_placeholder_cover.jpg":
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				ContentLength: int64(len(placeholderGIF)),
+				Header:        http.Header{"Content-Type": []string{"image/gif"}},
+				Body:          ioNopCloserBytes(placeholderGIF),
+			}, nil
+		default:
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     http.Header{"Content-Type": []string{"text/plain"}},
+				Body:       ioNopCloserBytes([]byte("404")),
+			}, nil
+		}
+	})
+
+	mgr, lib, _, _, _ := setupDouyinDownloadTestEnv(t, http.NotFoundHandler(), 1)
+	mgr.Stop()
+	mgr.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper { return rt })
+
+	xPlanner := newFakeXSitePlanner()
+	mgr.RegisterWorkPlanner(xPlanner)
+	wbSitePlanner := newFakeWeiboSitePlanner()
+	mgr.RegisterSitePlanner(wbSitePlanner)
+	wbPlanner, _ := mgr.getWorkPlanner(site.Weibo)
+
+	// 1. X single video: unprotected HLS-only commits partial cleanly, and protected
+	//    1280x720 V1 rejects a downgraded 640x360 stream claiming 1080p via post-download guard.
+	const (
+		xAuthorUID = "1000000000000000033"
+		xHLSID     = "1899000000000000401"
+		xVidID     = "1899000000000000402"
+	)
+	hlsKey := library.CanonicalItemKey(string(site.X), "dynamic", xHLSID)
+	hlsDir, err := library.XPostDir(lib.CacheDir(), xAuthorUID, xHLSID, false)
+	if err != nil {
+		t.Fatalf("XPostDir(hls): %v", err)
+	}
+	if err := os.MkdirAll(hlsDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll(hls): %v", err)
+	}
+	hlsTask := Task{TaskID: "x-hls", Site: string(site.X), Kind: "dynamic", Source: "manual", TargetID: xHLSID, ItemKey: hlsKey, ItemDir: hlsDir}
+	hlsPlan := WorkDownloadPlan{
+		Site:       site.X,
+		ItemKey:    hlsKey,
+		Kind:       "dynamic",
+		TargetID:   xHLSID,
+		AuthorUID:  xAuthorUID,
+		AuthorName: "作者",
+		Title:      "仅分段流测试",
+		Desc:       "仅分段流测试",
+		HLSOnly:    true,
+		VideoURLs:  []string{"https://video.twimg.com/ext_tw_video/1/pl/master.m3u8"},
+		Transport:  site.XMediaTransport("Mozilla/5.0 Test", false),
+	}
+	if err := mgr.executeXSingleVideoTask(ctx, &hlsTask, hlsPlan, xPlanner, xHLSID, library.ItemMetadata{}, false, hlsDir, false, nil); err != nil {
+		t.Fatalf("executeXSingleVideoTask(HLS-only): %v", err)
+	}
+	savedHLS, ok, err := lib.GetItem(hlsKey)
+	if err != nil || !ok || savedHLS.Status != "partial" || len(savedHLS.Missing) == 0 || savedHLS.Missing[0].Reason != XHLSOnlyMissingReason {
+		t.Fatalf("unexpected X HLS-only manifest: ok=%v status=%q missing=%+v err=%v", ok, savedHLS.Status, savedHLS.Missing, err)
+	}
+
+	xVidKey := library.CanonicalItemKey(string(site.X), "dynamic", xVidID)
+	xVidDir, err := library.XPostDir(lib.CacheDir(), xAuthorUID, xVidID, false)
+	if err != nil {
+		t.Fatalf("XPostDir(vid): %v", err)
+	}
+	szXHD, shaXHD := writeSwapSessionTestFile(t, xVidDir, "video.mp4", mp4HD)
+	szXCov, shaXCov := writeSwapSessionTestFile(t, xVidDir, "cover.jpg", coverImg)
+	xSeeded, err := lib.SaveItem(xVidDir, library.ItemMetadata{
+		Version:              1,
+		ID:                   "dynamic:" + xVidID,
+		Site:                 string(site.X),
+		Kind:                 "dynamic",
+		Status:               "complete",
+		Title:                "X 720P 视频",
+		Desc:                 "X 720P 视频",
+		Text:                 "X 720P 视频",
+		DynamicType:          "video",
+		TypeLabel:            "视频",
+		URL:                  xFallbackCanonicalURL(xVidID),
+		PubTs:                1764300000,
+		Duration:             2,
+		CacheStandardVersion: library.XCacheStandardVersion,
+		AssetIDs:             []string{"x_vid_1"},
+		Author:               library.ItemAuthor{Site: string(site.X), UID: xAuthorUID, Name: "作者"},
+		Media: []library.MediaFile{
+			{Role: "cover", Path: "cover.jpg", Bytes: szXCov, SHA256: shaXCov, Width: 80, Height: 60},
+			{Role: "video", Path: "video.mp4", Bytes: szXHD, SHA256: shaXHD, Width: 1280, Height: 720, Duration: 2},
+		},
+		DouyinVideo: &library.DouyinVideoInfo{
+			MediaID: "x_vid_1", File: "video.mp4", QualityName: "720P", Codec: "avc", Width: 1280, Height: 720, Bitrate: 2_000_000,
+		},
+		DirectCached: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveItem(X video seed): %v", err)
+	}
+	xFake1080Plan := WorkDownloadPlan{
+		Site:        site.X,
+		ItemKey:     xVidKey,
+		Kind:        "dynamic",
+		TargetID:    xVidID,
+		AuthorUID:   xAuthorUID,
+		AuthorName:  "作者",
+		Title:       "X 720P 视频",
+		Desc:        "X 720P 视频",
+		PubTs:       1764300000,
+		DurationSec: 2,
+		MediaID:     "x_vid_1",
+		AssetIDs:    []string{"x_vid_1"},
+		CoverURLs:   []string{"https://pbs.twimg.com/x_cover.jpg"},
+		VideoURLs:   []string{"https://video.twimg.com/x_vid_sd.mp4"}, // actually 640x360 despite 1080P claim!
+		QualityName: "1080P",
+		Codec:       "avc",
+		Width:       1920,
+		Height:      1080,
+		Bitrate:     4_000_000,
+		Transport:   site.XMediaTransport("Mozilla/5.0 Test", false),
+	}
+	xVidTask := Task{TaskID: "x-vid-guard", Site: string(site.X), Kind: "dynamic", Source: "auto", TargetID: xVidID, ItemKey: xVidKey, ItemDir: xVidDir}
+	if err := mgr.executeXSingleVideoTask(ctx, &xVidTask, xFake1080Plan, xPlanner, xVidID, xSeeded, true, xVidDir, false, nil); err != nil {
+		t.Fatalf("executeXSingleVideoTask(downgrade guard): %v", err)
+	}
+	if countSwapTempDirs(t, xVidDir) != 0 {
+		t.Fatalf("X single-video swap leaked temp dirs: %d", countSwapTempDirs(t, xVidDir))
+	}
+	afterXVid, ok, err := lib.GetItem(xVidKey)
+	if err != nil || !ok || afterXVid.DouyinVideo == nil || afterXVid.DouyinVideo.Width != 1280 {
+		t.Fatalf("X single-video post-download guard failed to retain 1280x720 V1: ok=%v dv=%+v err=%v", ok, afterXVid.DouyinVideo, err)
+	}
+	gotXDisk, err := os.ReadFile(filepath.Join(xVidDir, "video.mp4"))
+	if err != nil || !bytes.Equal(gotXDisk, mp4HD) {
+		t.Fatalf("X single-video V1 bytes replaced on downgrade: err=%v len=%d", err, len(gotXDisk))
+	}
+
+	// 2. Weibo single video: protected 1280x720 V1 with suspected placeholder cover +
+	//    inflated 1080P claim serving 640x360 retains V1 video, stamps verified_ceiling,
+	//    preserves suspected cover file alongside missing record when cover refetch returns placeholder,
+	//    and leaves 0 temp dirs.
+	const (
+		wbAuthorUID = "1000000044"
+		wbVidID     = "5099880000000403"
+	)
+	wbVidKey := library.CanonicalItemKey(string(site.Weibo), "dynamic", wbVidID)
+	wbVidDir, err := library.WeiboPostDir(lib.CacheDir(), wbAuthorUID, wbVidID, false)
+	if err != nil {
+		t.Fatalf("WeiboPostDir(vid): %v", err)
+	}
+	szWBHD, shaWBHD := writeSwapSessionTestFile(t, wbVidDir, "video.mp4", mp4HD)
+	szWBPH, shaWBPH := writeSwapSessionTestFile(t, wbVidDir, "cover.gif", placeholderGIF)
+	wbSeeded, err := lib.SaveItem(wbVidDir, library.ItemMetadata{
+		Version:              1,
+		ID:                   "dynamic:" + wbVidID,
+		Site:                 string(site.Weibo),
+		Kind:                 "dynamic",
+		Status:               "complete",
+		Title:                "微博 720P 视频",
+		Desc:                 "微博 720P 视频",
+		Text:                 "微博 720P 视频",
+		DynamicType:          "video",
+		TypeLabel:            "视频",
+		URL:                  weiboFallbackCanonicalURL("dynamic", wbVidID),
+		PubTs:                1764300100,
+		Duration:             2,
+		CacheStandardVersion: library.WeiboCacheStandardVersion,
+		AssetIDs:             []string{"wb_vid_1"},
+		Author:               library.ItemAuthor{Site: string(site.Weibo), UID: wbAuthorUID, Name: "博主"},
+		Media: []library.MediaFile{
+			{Role: "cover", Path: "cover.gif", Bytes: szWBPH, SHA256: shaWBPH, Source: "https://wx1.sinaimg.cn/large/wb_placeholder_cover.jpg", Width: 480, Height: 360},
+			{Role: "video", Path: "video.mp4", Bytes: szWBHD, SHA256: shaWBHD, Width: 1280, Height: 720, Duration: 2},
+		},
+		DouyinVideo: &library.DouyinVideoInfo{
+			MediaID: "wb_vid_1", File: "video.mp4", QualityName: "720P", Codec: "avc", Width: 1280, Height: 720, FPS: 30, Bitrate: 1_500_000,
+		},
+		DirectCached: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveItem(Weibo video seed): %v", err)
+	}
+	wbFake1080Plan := WorkDownloadPlan{
+		Site:        site.Weibo,
+		ItemKey:     wbVidKey,
+		Kind:        "dynamic",
+		TargetID:    wbVidID,
+		AuthorUID:   wbAuthorUID,
+		AuthorName:  "博主",
+		Title:       "微博 720P 视频",
+		Desc:        "微博 720P 视频",
+		PubTs:       1764300100,
+		DurationSec: 2,
+		MediaID:     "wb_vid_1",
+		AssetIDs:    []string{"wb_vid_1"},
+		CoverURLs:   []string{"https://wx1.sinaimg.cn/large/wb_placeholder_cover.jpg"},
+		VideoURLs:   []string{"https://f.video.weibocdn.com/wb_vid_sd.mp4"}, // actually 640x360!
+		QualityName: "1080P",
+		Codec:       "avc",
+		Width:       1920,
+		Height:      1080,
+		FPS:         30,
+		Bitrate:     4_000_000,
+		Transport:   site.WeiboMediaTransport("Mozilla/5.0 Test", false),
+	}
+	wbVidTask := Task{TaskID: "wb-vid-guard", Site: string(site.Weibo), Kind: "dynamic", Source: "auto", TargetID: wbVidID, ItemKey: wbVidKey, ItemDir: wbVidDir}
+	if err := mgr.executeWeiboSingleVideoTask(ctx, &wbVidTask, wbFake1080Plan, wbPlanner, "dynamic", wbVidID, wbSeeded, true, wbVidDir, false, nil); err != nil {
+		t.Fatalf("executeWeiboSingleVideoTask(downgrade guard): %v", err)
+	}
+	if countSwapTempDirs(t, wbVidDir) != 0 {
+		t.Fatalf("Weibo single-video swap leaked temp dirs: %d", countSwapTempDirs(t, wbVidDir))
+	}
+	afterWBVid, ok, err := lib.GetItem(wbVidKey)
+	if err != nil || !ok || afterWBVid.DouyinVideo == nil {
+		t.Fatalf("GetItem(after Weibo video swap): ok=%v dv=%+v err=%v", ok, afterWBVid.DouyinVideo, err)
+	}
+	if afterWBVid.DouyinVideo.Width != 1280 || afterWBVid.DouyinVideo.CheckedReason != library.WeiboCheckedReasonVerifiedCeiling {
+		t.Fatalf("Weibo single-video post-download guard failed: dv=%+v", afterWBVid.DouyinVideo)
+	}
+	if afterWBVid.Status != "partial" || len(afterWBVid.Missing) == 0 || !strings.Contains(afterWBVid.Missing[0].Reason, WeiboImageUnavailableReason) {
+		t.Fatalf("expected suspected placeholder cover missing notice, got status=%q missing=%+v", afterWBVid.Status, afterWBVid.Missing)
+	}
+	gotWBDisk, err := os.ReadFile(filepath.Join(wbVidDir, "video.mp4"))
+	if err != nil || !bytes.Equal(gotWBDisk, mp4HD) {
+		t.Fatalf("Weibo single-video V1 bytes replaced on downgrade: err=%v len=%d", err, len(gotWBDisk))
+	}
+}
+
+func ioNopCloserBytes(b []byte) *bytesReadCloser {
+	return &bytesReadCloser{Reader: bytes.NewReader(b)}
+}
+
+type bytesReadCloser struct {
+	*bytes.Reader
+}
+
+func (b *bytesReadCloser) Close() error { return nil }
