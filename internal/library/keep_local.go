@@ -97,6 +97,9 @@ func registeredPlayableVideoFiles(meta ItemMetadata) []MediaFile {
 	if meta.DouyinVideo != nil {
 		out = appendUniqueMediaFile(out, seen, byPath, meta.DouyinVideo.File, "video", 0, "")
 	}
+	if strings.EqualFold(strings.TrimSpace(meta.Site), "weibo") && meta.Music != nil && strings.TrimSpace(meta.Music.File) != "" {
+		out = appendUniqueMediaFile(out, seen, byPath, meta.Music.File, "audio", 0, "")
+	}
 	for _, mf := range meta.Media {
 		if strings.EqualFold(strings.TrimSpace(mf.Role), "video") {
 			out = appendUniqueMediaFile(out, seen, byPath, mf.Path, "video", mf.Bytes, mf.SHA256)

@@ -72,6 +72,13 @@ const (
 	// tasks, partial library items, and unavailable subscription auto-cache rows).
 	selfHealMarkerDouyinStory25BackfillV1 = "douyin_story25_backfill_v1"
 
+	// selfHealMarkerWeiboVideoValidationBackfillV1 gates the one-time startup
+	// stock self-heal pass for issue #399 (offline recovery seeding for Weibo
+	// downloads previously failing with stale single-MP4 duration mismatch,
+	// audio-only 1034: missing video track, or legacy off-allowlist external
+	// video hosts).
+	selfHealMarkerWeiboVideoValidationBackfillV1 = "weibo_video_validation_backfill_v1"
+
 	// QuarantineNoticeSourceSwapRecovery identifies quarantine notices produced
 	// by interrupted swap recovery / startup self-heal (#291).
 	QuarantineNoticeSourceSwapRecovery = "swap_recovery"

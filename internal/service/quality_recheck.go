@@ -2015,6 +2015,11 @@ func (b *Backend) executeOneQualityRecheckItem(
 			if vr.Video == nil || vr.Video.Selected == nil || strings.TrimSpace(vr.Video.Selected.URL) == "" {
 				return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true}, nil, nil, nil
 			}
+			if (vr.Video.AudioOnly || vr.Video.Selected.AudioOnly) &&
+				meta.Music != nil && strings.TrimSpace(meta.Music.File) != "" &&
+				meta.Status == "complete" && len(meta.Missing) == 0 {
+				return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true}, nil, nil, nil
+			}
 			if meta.DouyinVideo != nil {
 				localOID := metaVideoMediaID(meta)
 				remoteOID := library.SanitizeMediaToken(firstNonEmpty(vr.Video.ObjectID, vr.ObjectID))
@@ -2041,7 +2046,21 @@ func (b *Backend) executeOneQualityRecheckItem(
 					}
 					return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true}, nil, &c, nil
 				}
-				if meta.Duration > 0 && vr.Video.DurationSec > 0 && durationDiffExceeds(meta.Duration, vr.Video.DurationSec) {
+				var localVideoBytes int64
+				for _, mf := range meta.Media {
+					if strings.EqualFold(mf.Path, "video.mp4") && mf.Bytes > 0 {
+						localVideoBytes = mf.Bytes
+						break
+					}
+				}
+				durCorroborated := download.DurationCorroboratedByManifest(
+					float64(meta.Duration),
+					float64(vr.Video.DurationSec),
+					localVideoBytes,
+					vr.Video.Selected.Size,
+					vr.Video.Selected.Bitrate,
+				)
+				if meta.Duration > 0 && vr.Video.DurationSec > 0 && durationDiffExceeds(meta.Duration, vr.Video.DurationSec) && !durCorroborated {
 					c := cacheConflictRecord{
 						ItemKey:           meta.ItemKey,
 						Site:              "weibo",

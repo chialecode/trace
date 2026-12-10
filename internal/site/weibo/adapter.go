@@ -203,19 +203,29 @@ func (a *Adapter) PlanDownloadFromPost(post *Post) (site.DownloadPlan, error) {
 	outerCard := toRichCardSummary(post.Card)
 	outerLinks := sanitizeSnapshotLinks(post.Links)
 
-	// Single standalone video post -> Kind "single_mp4" (still uses itemKey "weibo:dynamic:<mid>" per §13.1 #3!).
+	// Single standalone video (or audio-only 1034:) post -> Kind "single_mp4" / "single_audio"
+	// (still uses itemKey "weibo:dynamic:<mid>" per §13.1 #3!).
 	if len(images) == 0 && video != nil && video.Selected != nil {
 		sel := video.Selected
-		videoURLs := buildSelectedStreamCandidateURLs(sel)
+		streamURLs := buildSelectedStreamCandidateURLs(sel)
 		var coverURLs []string
 		if video.CoverURL != "" {
 			coverURLs = []string{video.CoverURL}
+		}
+		audioOnly := video.AudioOnly || sel.AudioOnly
+		planKind := "single_mp4"
+		var videoURLs, audioURLs []string
+		if audioOnly {
+			planKind = "single_audio"
+			audioURLs = streamURLs
+		} else {
+			videoURLs = streamURLs
 		}
 		return site.DownloadPlan{
 			Site:                    site.Weibo,
 			ItemKey:                 PostItemKey(post.Mid),
 			TargetID:                post.Mid,
-			Kind:                    "single_mp4",
+			Kind:                    planKind,
 			CanonicalURL:            post.CanonicalURL,
 			AuthorUID:               post.Author.UID,
 			AuthorName:              post.Author.ScreenName,
@@ -233,6 +243,7 @@ func (a *Adapter) PlanDownloadFromPost(post *Post) (site.DownloadPlan, error) {
 			FPS:                     sel.FPS,
 			Bitrate:                 sel.Bitrate,
 			ExpectedSize:            sel.Size,
+			AudioOnly:               audioOnly,
 			IsForward:               post.IsRetweet,
 			IsFastRetweet:           post.IsFastRetweet,
 			OriginID:                originID,
@@ -253,6 +264,7 @@ func (a *Adapter) PlanDownloadFromPost(post *Post) (site.DownloadPlan, error) {
 			VisibleType:             post.Visible.Type,
 			VisibleLabel:            post.Visible.Label,
 			VideoURLs:               videoURLs,
+			AudioURLs:               audioURLs,
 			CoverURLs:               coverURLs,
 			Media:                   a.client.MediaTransport(),
 		}, nil
@@ -310,6 +322,7 @@ func (a *Adapter) PlanDownloadFromPost(post *Post) (site.DownloadPlan, error) {
 			asset.DynamicRange = img.VideoStream.DynamicRange
 			asset.FPS = img.VideoStream.FPS
 			asset.Bitrate = img.VideoStream.Bitrate
+			asset.ExpectedSize = img.VideoStream.Size
 		}
 		assets = append(assets, asset)
 	}
@@ -389,16 +402,25 @@ func (a *Adapter) planDownloadFromStandaloneVideo(vr *VideoPageResult) (site.Dow
 		}
 	}
 	sel := vr.Video.Selected
-	videoURLs := buildSelectedStreamCandidateURLs(sel)
+	streamURLs := buildSelectedStreamCandidateURLs(sel)
 	var coverURLs []string
 	if vr.Video.CoverURL != "" {
 		coverURLs = []string{vr.Video.CoverURL}
+	}
+	audioOnly := vr.Video.AudioOnly || sel.AudioOnly
+	planKind := "single_mp4"
+	var videoURLs, audioURLs []string
+	if audioOnly {
+		planKind = "single_audio"
+		audioURLs = streamURLs
+	} else {
+		videoURLs = streamURLs
 	}
 	return site.DownloadPlan{
 		Site:         site.Weibo,
 		ItemKey:      VideoItemKey(vr.ObjectID),
 		TargetID:     vr.ObjectID,
-		Kind:         "single_mp4",
+		Kind:         planKind,
 		CanonicalURL: vr.CanonicalURL,
 		AuthorUID:    vr.AuthorUID,
 		AuthorName:   vr.AuthorName,
@@ -412,7 +434,9 @@ func (a *Adapter) planDownloadFromStandaloneVideo(vr *VideoPageResult) (site.Dow
 		FPS:          sel.FPS,
 		Bitrate:      sel.Bitrate,
 		ExpectedSize: sel.Size,
+		AudioOnly:    audioOnly,
 		VideoURLs:    videoURLs,
+		AudioURLs:    audioURLs,
 		CoverURLs:    coverURLs,
 		Media:        a.client.MediaTransport(),
 	}, nil

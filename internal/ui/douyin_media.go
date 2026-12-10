@@ -72,6 +72,13 @@ func (a *App) stopBGM() {
 }
 
 func (a *App) toggleBGM(key, title, author string, durationSec int, localItemKey, localRelFile, onlinePlayURL string) {
+	a.toggleBGMForSite("douyin", key, title, author, durationSec, localItemKey, localRelFile, onlinePlayURL)
+}
+
+func (a *App) toggleBGMForSite(siteID, key, title, author string, durationSec int, localItemKey, localRelFile, onlinePlayURL string) {
+	if strings.TrimSpace(siteID) == "" {
+		siteID = "douyin"
+	}
 	if key == "" {
 		return
 	}
@@ -127,9 +134,13 @@ func (a *App) toggleBGM(key, title, author string, durationSec int, localItemKey
 		} else if strings.TrimSpace(onlinePlayURL) != "" {
 			ext := strings.ToLower(filepath.Ext(strings.Split(onlinePlayURL, "?")[0]))
 			if ext == "" || len(ext) > 6 {
-				ext = ".mp3"
+				if siteID == "weibo" {
+					ext = ".m4a"
+				} else {
+					ext = ".mp3"
+				}
 			}
-			p, err := backend.StagePreviewMedia(ctx, "douyin", onlinePlayURL, ext)
+			p, err := backend.StagePreviewMedia(ctx, siteID, onlinePlayURL, ext)
 			if err != nil {
 				return bgmOpened{}, err
 			}
@@ -174,6 +185,15 @@ func (a *App) toggleBGM(key, title, author string, durationSec int, localItemKey
 	})
 }
 
+func firstPositiveIntUI(vals ...int) int {
+	for _, v := range vals {
+		if v > 0 {
+			return v
+		}
+	}
+	return 0
+}
+
 func formatMusicLine(title, author string, original bool) string {
 	t := strings.TrimSpace(title)
 	au := strings.TrimSpace(author)
@@ -190,6 +210,13 @@ func formatMusicLine(title, author string, original bool) string {
 }
 
 func (a *App) renderBGMBar(c *ui.Context, key, musicID, title, author string, original bool, durationSec int, localItemKey, localRelFile, onlinePlayURL, unavailableReason string) {
+	a.renderBGMBarForSite(c, "douyin", key, musicID, title, author, original, durationSec, localItemKey, localRelFile, onlinePlayURL, unavailableReason)
+}
+
+func (a *App) renderBGMBarForSite(c *ui.Context, siteID, key, musicID, title, author string, original bool, durationSec int, localItemKey, localRelFile, onlinePlayURL, unavailableReason string) {
+	if strings.TrimSpace(siteID) == "" {
+		siteID = "douyin"
+	}
 	musicLabel := formatMusicLine(title, author, original)
 	active := a.BGMActiveKey == key
 	loaded := active && playerLoaded(a.bgmPlayer)
@@ -245,12 +272,16 @@ func (a *App) renderBGMBar(c *ui.Context, key, musicID, title, author string, or
 					}
 				})
 				if playBtn.Clicked() && hasSource {
-					a.toggleBGM(key, title, author, durationSec, localItemKey, localRelFile, onlinePlayURL)
+					a.toggleBGMForSite(siteID, key, title, author, durationSec, localItemKey, localRelFile, onlinePlayURL)
 				}
 
 				ui.Column(c).Grow(1).Gap(4).ClipX().Children(func() {
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
-						if musicURL, ok := douyinMusicURL(musicID); ok {
+						musicURL, hasMusicLink := "", false
+						if siteID == "douyin" {
+							musicURL, hasMusicLink = douyinMusicURL(musicID)
+						}
+						if hasMusicLink {
 							titleBtn := ui.ButtonBase(c).
 								Label("打开配乐链接：" + key).
 								Tooltip(musicURL).

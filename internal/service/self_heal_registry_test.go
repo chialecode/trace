@@ -93,6 +93,7 @@ func newIdleSelfHealTestBackend(t *testing.T, clockTime time.Time) (*Backend, st
 			selfHealMarkerStockDyWbRetryRecheckSeedV1:    {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
 			selfHealMarkerWeiboBlockedCardCoverV1:        {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
 			selfHealMarkerDouyinStory25BackfillV1:        {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
+			selfHealMarkerWeiboVideoValidationBackfillV1: {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
 		},
 	}
 	if err := storage.WriteJSONAtomic(filepath.Join(loc.DataDir, selfHealFileName), preMarkers, 0o600); err != nil {
@@ -128,6 +129,7 @@ func TestDefaultStockMetadataHealPassesRegistryValid(t *testing.T) {
 		selfHealMarkerStockDyWbRetryRecheckSeedV1,
 		selfHealMarkerWeiboBlockedCardCoverV1,
 		selfHealMarkerDouyinStory25BackfillV1,
+		selfHealMarkerWeiboVideoValidationBackfillV1,
 	}
 	if len(passes1) != len(wantMarkers) {
 		t.Fatalf("defaultStockMetadataHealPasses len = %d, want %d", len(passes1), len(wantMarkers))
@@ -914,6 +916,7 @@ func TestStockMetadataHealRunnerRealPassesCoalesceAndNewBackendNonBlocking(t *te
 		selfHealMarkerStockDyWbRetryRecheckSeedV1,
 		selfHealMarkerWeiboBlockedCardCoverV1,
 		selfHealMarkerDouyinStory25BackfillV1,
+		selfHealMarkerWeiboVideoValidationBackfillV1,
 	} {
 		if !b.selfHeal.hasMarker(m) {
 			t.Fatalf("missing expected Phase 2A marker %q", m)
