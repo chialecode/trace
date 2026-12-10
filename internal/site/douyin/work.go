@@ -115,6 +115,7 @@ type WorkDetail struct {
 	CreateTime        int64               `json:"createTime"`
 	DurationSec       int                 `json:"durationSec,omitempty"`
 	IsTop             bool                `json:"isTop,omitempty"`
+	IsStory           bool                `json:"isStory,omitempty"`
 	PrivateStatus     int                 `json:"privateStatus,omitempty"`
 	Author            AuthorSummary       `json:"author"`
 	Stats             WorkStats           `json:"stats"`
@@ -278,6 +279,8 @@ type rawAwemeNode struct {
 	CreateTime    int64            `json:"create_time"`
 	Duration      int64            `json:"duration"`
 	IsTop         int              `json:"is_top"`
+	IsStory       int              `json:"is_story"`
+	StoryTTL      int              `json:"story_ttl"`
 	Author        *rawDouyinAuthor `json:"author"`
 	Video         *rawVideoNode    `json:"video"`
 	Images        []rawNoteImage   `json:"images"`
@@ -553,6 +556,10 @@ func (c *Client) GetWorkDetail(ctx context.Context, awemeID string, opts StreamS
 	// Distinguish business filter_detail vs silent risk-control empty aweme_detail (douyin.md §6.1 & §9.1).
 	if env.AwemeDetail == nil {
 		if env.FilterDetail != nil {
+			if strings.EqualFold(strings.TrimSpace(env.FilterDetail.FilterReason), StoryFilterReason) &&
+				c.canAttemptAppStoryFallback() {
+				return c.getStory25WorkDetail(ctx, awemeID, opts)
+			}
 			reason := firstNonEmpty(env.FilterDetail.DetailMsg, env.FilterDetail.Notice, env.FilterDetail.FilterReason)
 			if reason != "" {
 				now := time.Now()
@@ -688,6 +695,7 @@ func parseAwemeWork(node *rawAwemeNode, opts StreamSelectOptions, allowLocalhost
 		Desc:              desc,
 		CreateTime:        node.CreateTime,
 		IsTop:             node.IsTop == 1,
+		IsStory:           node.IsStory == 1 || node.StoryTTL > 0,
 		PrivateStatus:     privStatus,
 		Author:            author,
 		Stats:             stats,

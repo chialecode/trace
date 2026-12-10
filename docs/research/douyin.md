@@ -22,6 +22,7 @@
   - **ACT-011（2026-11-13，A 运行）**：离线占位 `room_id=2` 的 `reflow/info` 返回 `status_code=10011`，拿不到 `web_rid`（V-06 已回答：离线且没缓存 `web_rid` 的账号只能等开播后由 `room_id` 换取）；直播间在播，原画同时有 FLV 与 HLS，但 FLV 第一跳是 CDN `302`，检查程序误把它当验证页停下，FLV 流头与短录仍为 `not-run`，转 `ACT-012`。
   - **ACT-012（2026-11-13，A 运行）**：两次 FLV 连接的第一跳都是 `302`，目标为 HTTPS、443 端口、**另一个域名**（不是 IP，不在直播 CDN 白名单 `douyincdn.com`/`bytefcdnrd.com`/`amemv.com`/`douyinvod.com`/`zjcdn.com` 内；回执只记形状，不记地址）。拉流 CDN 会把连接调度到各厂商域名，固定后缀名单补不全，因此拉流跳转改为：首个地址查白名单，之后的跳转只要求 HTTPS、443、公共域名（见[直播设计](../design/live.md)）。FLV 流头与短录仍为 `not-run`，转 `ACT-014`。
   - **ACT-014（2026-11-13，A 运行）**：按新跳转规则跟随 `302` 后第二跳 `200`，选中“原画”，FLV 视频标签是 AVC（`CodecID=7`，不是 `12`/`hvc1`），`1280×720`，音视频 `avc1`+`mp4a`；录了 `21.56` 秒、`15` 个分片、`1` 个分段，收尾为 `735,389` 字节的 MP4，`moov` 在 `mdat` 之前，状态 `completed`。V-07 对 AVC 已回答；这个直播间没有 HEVC 流，`CodecID=12`/`hvc1` 仍只由合成样本覆盖。
+  - **ACT-033（2026-12-10，DEC-077 常设只读授权下 1 次零 Cookie 探测）**：脱敏回执 `artifacts/site-check/act033.json`，账本 `runs=1/1`、`apiCalls=1/3`（`dy_app_device_register=1`）、媒体请求 `0`、`zeroCookie=true`、域名白名单仅限 `log.snssdk.com` 与 `api.amemv.com`。匿名调用 `POST https://log.snssdk.com/service/2/device_register/`（`aid=1128`、`Cookie` 为空、仅携带 Go 标准库 `X-Gorgon` 0404 / `X-Khronos` / `X-SS-STUB`）返回 `HTTP 200`（`HTTP/2.0`）、15 位非零 `device_id_str` 与 `install_id_str`，且 `hasBDTuringVerify=false`、`hasBDTuringParams=false`；因本机现有日志与数据库中不存在真实 `story_25_filter` 作品 ID，不随机探测陌生账号，`detail_probe` 如实记为 `skipped_no_story25_sample`，`api.amemv.com` 详情解析与风控退避由合成单测完整覆盖（详见 [§6.1.1](#story25-fallback) 与 [§A.10](#xgorgon-spec)）。
   - **B 交付时为 `not-run` 的子项（之后由 `ACT-011` 补测）**：因首轮客户端本地两处判断偏差（`ReflowRoomInfo` 的房间号正则要求至少 4 位导致占位 `room_id=2` 在本地被拒未发包；`EnterLiveRoom` 误将外层 `data.enter_mode == 1` / 无条件 `live_room_mode == 2` 当作纯语音直播，在进入 FLV 选流前返回 `语音直播` 错误），**V-06 离线 `room_id=2` 探测**与 **V-07 直播 HTTP-FLV 流头及短录转封装**未发出对应线上请求，保持 `not-run`（两处代码已修复并准备独立小额检查 `-act act011`）。
 - **产品范围前置决定**：按[有效决定](../decisions.md)（DEC-043、DEC-018、DEC-024、DEC-026、DEC-040），TRACE 对抖音采用**粘贴 Cookie 登录**、**每站点一个登录账号**、**先登录再发任何站点请求**（访客模式不做产品功能，仅在本文中用于对照确认“确实已登录”与识别未登录退化响应）、视频/图文缓存与订阅检查、直播 HTTP-FLV 录制（不录弹幕）；登录账号的关注、喜欢与收藏只读浏览见第 12 节。
 
@@ -264,7 +265,7 @@ TRACE 登录确认判定式（缺一不可；精确未登录错误码在 [ACT-01
 | `images`（备选 `image_post_info.images`） | `array` | 图文/实况页列表（详见 [§6.4](#images)） |
 | `music` | `object` | 配乐信息：`id_str`、`title`、`author`、`duration`（秒）、`play_url.url_list`、`is_original_sound`（见 [§6.4](#images)） |
 | `text_extra[].hashtag_name` | `array` | 话题标签列表 |
-| `filter_detail.{aweme_id, filter_reason, notice, detail_msg}` | `object`（顶层兄弟键） | 当 `aweme_detail` 为 `null` 时，若顶层存在非空 `filter_detail.filter_reason`（如作品已删除、私密、审核未通过），属于明确的 `unavailable`；其中 `filter_reason == "status_self_see"` 时，由 `int64(aweme_id) >> 32` 解码近似发布时间，若 `now - publishTime` 落在 `[-300s, 7200s]`（刚发布约 2 小时内），仍归 `unavailable` 但提示“该作品可能刚发布仍在审核中，请几分钟后重试”，以与已删除/私密旧作品区分。若 `aweme_detail == null` 且无 `filter_detail`，属于风控拦截 `risk_control`！ |
+| `filter_detail.{aweme_id, filter_reason, notice, detail_msg}` | `object`（顶层兄弟键） | 当 `aweme_detail` 为 `null` 时，若顶层存在非空 `filter_detail.filter_reason`：(1) `filter_reason == "story_25_filter"` 表示该作品为抖音“日常”形态（Web 详情端点不直接返回），转入 [§6.1.1](#story25-fallback) 的零 Cookie App 详情兜底；(2) `filter_reason == "status_self_see"` 时，由 `int64(aweme_id) >> 32` 解码近似发布时间，若 `now - publishTime` 落在 `[-300s, 7200s]`（刚发布约 2 小时内），仍归 `unavailable` 但提示“该作品可能刚发布仍在审核中，请几分钟后重试”，以与已删除/私密旧作品区分；(3) 其余 `filter_reason`（如作品已删除、私密、审核未通过）直接归 `unavailable`，**绝不**触发 App 兜底。若 `aweme_detail == null` 且无 `filter_detail`，属于风控拦截 `risk_control`！ |
 
 `aweme_type` 常见取值（`源码阅读（本机参考索引中的单个视频链接解析实现、用户视频列表解析实现、抖音签名与访问上下文实现，2026-11-12）`）：
 
@@ -275,6 +276,22 @@ TRACE 登录确认判定式（缺一不可；精确未登录错误码在 [ACT-01
 | `55`、`61`、`109` | — | 转发、合拍等衍生视频作品（有 `video` 按视频处理） |
 | `101` | — | 信息流内嵌直播间卡片（非点播作品，跳过或引导直播间） |
 | 其他未知整数 | — | 不报错丢弃：先看 `images[]` 非空按图文、否则 `video.play_addr` 非空按视频，均无则标明类型暂不支持 |
+
+<a id="story25-fallback"></a>
+#### 6.1.1 日常作品（Story25 / `story_25_filter`）零 Cookie App 详情兜底与存量自动补全
+
+来源：`源码阅读（本机参考索引中的抖音 App 详情与签名实现，2026-12-10）`、`实测（ACT-033，2026-12-10）`。
+
+- **唯一触发条件**：仅当 PC Web `/aweme/v1/web/aweme/detail/` 返回 `aweme_detail == null` 且顶层 `filter_detail.filter_reason == "story_25_filter"` 时进入兜底；普通删除/私密/审核过滤（如 `status_self_see`、`item_delete` 等）或风控空包**绝不**调用 App 端点。链接解析侧同步支持 `/story/<id>` 与 `/share/story/<id>` 路径（识别为 `aweme_id`），`aweme/post` 与详情解析保留 `is_story`（`is_story != 0 || story_ttl > 0`）标记。
+- **严格零用户 Cookie 隔离**：
+  - 使用独立无 `CookieJar`、禁止自动跟随重定向的专用 `http.Client`，域名白名单严格限定为 `https://log.snssdk.com`（设备注册）与 `https://api.amemv.com`（作品详情）；
+  - 出站前显式删除 `Cookie`、`Referer`、`Origin`、`uifid`、`x-secsdk-web-signature`、`x-secsdk-web-expire`、`Sec-Ch-Ua*` 等全部 Web 会话头，确保即便客户端已登录抖音账号，也不向匿名 App 端点发送任何用户凭证、`ttwid` 或 `webid`；
+  - 匿名注册得到的 `device_id_str`、`install_id_str`、`cdid`、`openudid` 仅缓存在进程内存中，**绝不**持久化到 `credential.Store` 或磁盘，App 侧失败也绝不误触发用户登录态失效（`markAuthExpired`）。
+- **两步调用流程**：
+  1. **惰性单飞匿名设备注册**：首次触发时通过单飞锁并发合并，发送 `POST https://log.snssdk.com/service/2/device_register/`（`aid=1128`、Android UA、合成设备 JSON 载荷、`X-SS-STUB` + `X-Gorgon` 0404 + `X-Khronos`，空 `Cookie`），缓存返回的非零 `device_id_str` 与 `install_id_str`；`ACT-033` 实测返回 `HTTP 200`（`HTTP/2.0`）与 15 位非零双 ID，无 BDTuring 挑战。
+  2. **匿名 App 作品详情拉取**：发送 `GET https://api.amemv.com/aweme/v1/aweme/detail/?aweme_id=<id>&aid=1128&...&device_id=<did>&iid=<iid>&cdid=<cdid>&openudid=<openudid>`（同样仅携带 `X-Gorgon` 0404 + `X-Khronos`，空 `Cookie`），将返回的 `aweme_detail` 直接复用 TRACE 既有抖音作品映射逻辑（视频流、图文/实况、配乐、作者、发布时间与 `IsStory=true` 标记），使直链解析、订阅自动缓存与下载规划端到端兼容。
+- **反风控零重试停机与冷却**：遇到 `HTTP 403/429/444`、`3xx` 跳转、`bdturing-verify` / `x-vc-bdturing-parameters`、空响应、非 JSON/HTML、状态码非零风控或无效设备注册响应时，立即返回 `ErrKindRiskControl`、驱逐当前内存匿名设备、进入 **10 分钟**本地冷却窗口且**绝不自动重试**；若 App 端点明确返回 `filter_detail`（非 `story_25_filter`）或 `aweme_detail == null` 且已确认作品不可用，则归类为 `unavailable` 且不触发风控冷却。
+- **存量自动补全（`douyin_story25_backfill_v1`）**：在 `internal/service/self_heal_passes.go` 的 Phase 2A 异步离线自愈注册表新增一次性通道，启动时不阻塞 `NewBackend()` / `liveMgr.Start()`、不发网络请求、不改写 `item.json`：(1) 为缺失原因或历史失败任务含 `story_25_filter` 的存量抖音 `partial` 作品入队 `quality_recheck`；(2) 为尚未入库的失败抖音 `download_tasks`（错误信息含 `story_25_filter`）以 `source="auto"` 重新入队，单次上限 20 条，遵守自动队列限速与退避；(3) 重置符合订阅 `AutoCache` 开关、时间窗与类型过滤的 `unavailable` 抖音动态项等待常规自动缓存重试。全链路严格遵守用户 `SkipAutoRecheck`（按当前标准版本）与 `updates.db` `cache_exclusions`（含 `douyin:video:` / `douyin:dynamic:` 别名），并支持中途取消且未完成时不落盘完成标记。
 
 <a id="user"></a>
 ### 6.2 用户资料：`user/profile/other`（与 `profile/self`）
@@ -1038,3 +1055,32 @@ A 按[站点规则](../dev-rules/sources-and-safety.md#site-rules)审阅了第 1
    - 待签原像：`ticket=hash.SYNTHETIC_TICKET_VECTOR_01==&path=/aweme/v1/web/aweme/favorite/&timestamp=1763000000`
    - 原像 `SHA-256`（hex）：`7d89cc558d2c5124262021f2e3c39d870f1f013d4e3b24d6197aca12b377ae2c`
    - 可验证 ASN.1 DER 黄金签名样本（`req_sign`）：`MEYCIQCOlz2S8qpetNXEMD1pUprwHSdpdi+XzLAL/ftaNwoMvQIhAPIqAPzWaS8qs6JZH7wyzs4aNb+r5Pi9Wx1XaNOfU1px`
+
+<a id="xgorgon-spec"></a>
+### A.10 `X-Gorgon`（0404）+ `X-Khronos` + `X-SS-STUB` 签名规格与合成向量
+
+来源：`源码阅读（本机参考索引中的抖音 App 签名实现，2026-12-10）`、`实测（ACT-033，2026-12-10）`。供 `internal/site/douyin/sign` 仅使用 Go 标准库（`crypto/md5`、`encoding/binary`、`encoding/hex`、`math/bits`）独立实现，服务于 [§6.1.1](#story25-fallback) 的零 Cookie App 详情兜底路径。
+
+1. **请求头约定**：
+   - `X-Khronos`：与 `X-Gorgon` 计算完全一致的十进制 Unix 秒级时间戳。
+   - `X-SS-STUB`：仅在 `POST` 请求体非空时附带，取原始请求体 UTF-8 字节的 32 位**大写**十六进制 `MD5`；空请求体不发送该头。
+   - `X-Gorgon`：52 字符小写十六进制字符串，由 12 字符固定前缀 `0404d0e40001`（版本 `0404` + 密钥第 7、3 字节 `d0e4` + 固定尾标 `0001`）拼接 20 字节密文十六进制组成。
+2. **20 字节明文载荷布局**：
+   - `payload[0..3]`：线上实际发送的未重排原始查询串 `rawQuery` 的 `MD5` 前 4 字节（**空查询串同样取 `md5("")` 前 4 字节，而非补零**）；
+   - `payload[4..7]`：若请求体非空取 `md5(body)` 前 4 字节，否则填 `0x00`；
+   - `payload[8..11]`：若 `Cookie` 非空取 `md5(cookie)` 前 4 字节，否则填 `0x00`（Story25 兜底恒为空 `Cookie`，故恒为 `00 00 00 00`）；
+   - `payload[12..15]`：固定 `0x00`；
+   - `payload[16..19]`：`uint32(khronos)` 的 4 字节大端序编码。
+3. **置换表与两轮混淆**：
+   - 固定 8 字节密钥 `K = {0x1E, 0x00, 0xE0, 0xE4, 0x93, 0x45, 0x01, 0xD0}`，初始化 256 字节表 `T[i] = i`，按 `carry` 与重置标记 `0x55` 顺序生成静态置换表 `T`。
+   - **第 1 轮（表驱动流异或）**：拷贝 `W = T`，令 `prev = 0`，对 `i = 0..19`：`prev = (T[i+1] + prev) & 0xFF`，`picked = W[prev]`，`W[i+1] = picked`，`S[i] = payload[i] ^ W[(picked + picked) & 0xFF]`。
+   - **第 2 轮（高低半字节交换 + 邻位异或 + 8 比特反转 + 长度异或 + 按位取反）**：令 `O = S`，对 `i = 0..19` 原地更新：`swapped = ((O[i] & 0x0F) << 4) | (O[i] >> 4)`，`next = O[(i+1) % 20]`，`O[i] = ^(bits.Reverse8(swapped ^ next) ^ 20)`。
+   - 输出 `0404d0e40001` + `hex.EncodeToString(O[:])`。
+4. **确定性合成测试向量（全部采用合成输入，`internal/site/douyin/sign/xgorgon_test.go` 回归锁定）**：
+
+| 场景 | `rawQuery` | `body` | `cookie` | `khronos` | 预期 `X-Gorgon` |
+| --- | --- | --- | --- | --- | --- |
+| 空查询串哈希 | `""` | `""` | `""` | `1764300000` | `0404d0e4000140561b1d1704a5760372721ccf34c46291da3767` |
+| 设备注册 `POST` 载荷 | `aid=1128&app_name=aweme` | `{"magic_tag":"ss_app_log","header":{"aid":1128}}` | `""` | `1764300123` | `0404d0e40001f39731638b4558bd0372721ccf34c462915ae277` |
+| 合成 Story25 `GET` 详情 | `aweme_id=7300000000000000001&aid=1128&device_id=1` | `""` | `""` | `1764300000` | `0404d0e4000128c163c61704a5760372721ccf34c46291da3771` |
+| 合成带 Cookie 向量 | `a=1&b=2` | `""` | `synthetic_ck=val01` | `1700000001` | `0404d0e40001117d92271704a51c38c809c8cf34c452cc98ca95` |

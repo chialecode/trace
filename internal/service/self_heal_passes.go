@@ -27,6 +27,7 @@ func defaultStockMetadataHealPasses() []stockMetadataHealPass {
 		&stockBiliProbedRecheckSeedPass{},
 		&stockDyWbRetryRecheckSeedPass{},
 		&weiboBlockedCardCoverHealPass{},
+		&douyinStory25BackfillPass{},
 	}
 }
 
@@ -671,4 +672,327 @@ func itemEligibleForWeiboBlockedCardCoverHeal(meta library.ItemMetadata, partial
 		}
 	}
 	return true
+}
+
+// 7. One-time stock Douyin Story25 (story_25_filter) backfill seeding (#392):
+// strictly offline Phase 2A pass that recovers Douyin Story25 works previously
+// blocked by Web story_25_filter without flooding Douyin quota:
+//   - seeds partial Douyin library items affected by story_25_filter into the
+//     shared rate-limited quality_recheck queue (Origin=stock_recheck),
+//   - requeues bounded failed uncached Douyin download_tasks recorded with
+//     story_25_filter under source="auto" (respecting automatic budget/backoff),
+//   - resets terminal "unavailable" auto_task_id markers on eligible Douyin
+//     subscription update_item rows so the regular rate-limited auto-cache loop
+//     retries them cleanly.
+//
+// Strictly respects SkipAutoRecheck and updates.db cache_exclusions.
+const douyinStory25MaxTaskRequeues = 20
+
+type douyinStory25BackfillPass struct {
+	affectedTasks    []download.Task
+	affectedTargetID map[string]bool
+	excludedKeys     map[string]bool
+	cachedTargets    map[string]bool
+	recheckCands     []library.ItemMetadata
+	requeuedTasks    int
+	resetUpdates     int
+	actionFailed     int
+}
+
+func (p *douyinStory25BackfillPass) Marker() string {
+	return selfHealMarkerDouyinStory25BackfillV1
+}
+
+func (p *douyinStory25BackfillPass) Enabled(b *Backend) bool {
+	return b.profile != ProfileRemote && !b.lib.AllowMovedFiles() && b.queue != nil
+}
+
+func (p *douyinStory25BackfillPass) Prepare(_ context.Context, b *Backend) error {
+	p.affectedTargetID = make(map[string]bool)
+	p.excludedKeys = make(map[string]bool)
+	p.cachedTargets = make(map[string]bool)
+
+	if b.dl == nil {
+		return nil
+	}
+	tasks, err := b.dl.ListFailedOrPartialTasksBySite(site.Douyin)
+	if err != nil {
+		b.writeLogLine("WARN", "self-heal douyin_story25_backfill_v1 skipped: unable to query failed/partial tasks")
+		return err
+	}
+
+	var candidateKeys []string
+	for _, t := range tasks {
+		if !isDouyinStory25AffectedTask(t) {
+			continue
+		}
+		targetID := strings.TrimSpace(t.TargetID)
+		p.affectedTasks = append(p.affectedTasks, t)
+		p.affectedTargetID[targetID] = true
+		for _, k := range douyinCanonicalCandidateKeys(targetID, t.ItemKey) {
+			candidateKeys = append(candidateKeys, k)
+		}
+	}
+	if b.subs != nil && len(candidateKeys) > 0 {
+		excl, exErr := b.subs.ListCacheExcludedKeys(candidateKeys)
+		if exErr != nil {
+			b.writeLogLine("WARN", "self-heal douyin_story25_backfill_v1 skipped: unable to query cache exclusions")
+			return exErr
+		}
+		for k, ok := range excl {
+			if ok {
+				p.excludedKeys[strings.ToLower(strings.TrimSpace(k))] = true
+			}
+		}
+	}
+	return nil
+}
+
+func (p *douyinStory25BackfillPass) Eligible(meta library.ItemMetadata, _ time.Time) bool {
+	if !strings.EqualFold(strings.TrimSpace(meta.Site), string(site.Douyin)) ||
+		isLiveSelfHealItem(meta) ||
+		meta.IsArchivedSnapshot() ||
+		meta.IsSyntheticLocal() {
+		return false
+	}
+	rawID := strings.TrimSpace(meta.RawID)
+	if rawID != "" && p.affectedTargetID[rawID] {
+		return true
+	}
+	return meta.Status == "partial" && itemHasDouyinStory25Missing(meta)
+}
+
+func (p *douyinStory25BackfillPass) Apply(
+	_ context.Context,
+	_ *Backend,
+	meta *library.ItemMetadata,
+	_ stockMetadataHealItemContext,
+) stockMetadataHealApplyResult {
+	if meta == nil {
+		return stockMetadataHealApplyResult{}
+	}
+	rawID := strings.TrimSpace(meta.RawID)
+	return stockMetadataHealApplyResult{
+		Changed: false,
+		OnCommitted: func(_ context.Context, _ *Backend, saved library.ItemMetadata) {
+			if rawID != "" {
+				p.cachedTargets[rawID] = true
+			}
+			if saved.Status != "partial" || library.IsAutoRecheckSkipped(saved) {
+				return
+			}
+			if !itemHasDouyinStory25Missing(saved) && (rawID == "" || !p.affectedTargetID[rawID]) {
+				return
+			}
+			p.recheckCands = append(p.recheckCands, saved)
+		},
+	}
+}
+
+func (p *douyinStory25BackfillPass) Finalize(ctx context.Context, b *Backend) stockMetadataHealOutcome {
+	if ctx.Err() != nil {
+		return stockMetadataHealOutcome{MarkDone: false}
+	}
+
+	// Filter partial library recheck candidates against cache_exclusions
+	// (including douyin:video/douyin:dynamic aliases).
+	var recheckCands []library.ItemMetadata
+	if len(p.recheckCands) > 0 {
+		keys := make([]string, 0, len(p.recheckCands)*2)
+		for _, it := range p.recheckCands {
+			keys = append(keys, douyinCanonicalCandidateKeys(it.RawID, it.ItemKey)...)
+		}
+		exclQueryOK := true
+		if b.subs != nil && len(keys) > 0 {
+			m, exErr := b.subs.ListCacheExcludedKeys(keys)
+			if exErr != nil {
+				exclQueryOK = false
+				p.actionFailed++
+				b.writeLogLine("WARN", "self-heal douyin_story25_backfill_v1 cache exclusions lookup failed")
+			} else {
+				for k, ok := range m {
+					if ok {
+						p.excludedKeys[strings.ToLower(strings.TrimSpace(k))] = true
+					}
+				}
+			}
+		}
+		if exclQueryOK {
+			for _, it := range p.recheckCands {
+				if p.isExcludedDouyinTarget(it.RawID, it.ItemKey) {
+					continue
+				}
+				recheckCands = append(recheckCands, it)
+			}
+		}
+	}
+
+	seeded, enqueueFailed := enqueueSortedStockRecheckCandidates(
+		b,
+		p.Marker(),
+		[]site.ID{site.Douyin},
+		map[site.ID][]library.ItemMetadata{site.Douyin: recheckCands},
+	)
+	recheckSeeded := seeded[site.Douyin]
+
+	// Requeue uncached failed download_tasks recorded with story_25_filter.
+	requeuedTargets := make(map[string]bool)
+	if b.dl != nil && len(p.affectedTasks) > 0 {
+		ordered := append([]download.Task(nil), p.affectedTasks...)
+		sort.SliceStable(ordered, func(i, j int) bool {
+			if ordered[i].CreatedAt != ordered[j].CreatedAt {
+				return ordered[i].CreatedAt < ordered[j].CreatedAt
+			}
+			return ordered[i].TaskID < ordered[j].TaskID
+		})
+		for _, t := range ordered {
+			if ctx.Err() != nil {
+				return stockMetadataHealOutcome{MarkDone: false}
+			}
+			if p.requeuedTasks >= douyinStory25MaxTaskRequeues {
+				break
+			}
+			targetID := strings.TrimSpace(t.TargetID)
+			if targetID == "" || requeuedTargets[targetID] || p.cachedTargets[targetID] {
+				continue
+			}
+			if p.isExcludedDouyinTarget(targetID, t.ItemKey) {
+				continue
+			}
+			// Guard against items added to library_items (complete or SkipAutoRecheck)
+			// that were not eligible during the Phase 2A partial scan.
+			if b.hasCachedDouyinWork(targetID) {
+				p.cachedTargets[targetID] = true
+				continue
+			}
+			ok, rErr := b.dl.RequeueSelfHealTask(t.TaskID)
+			if rErr != nil {
+				p.actionFailed++
+				b.writeLogLine("WARN", "self-heal douyin_story25_backfill_v1 requeue failed task error")
+				continue
+			}
+			if ok {
+				p.requeuedTasks++
+				requeuedTargets[targetID] = true
+				if b.events != nil {
+					b.events.PublishSite(EventTaskUpdated, string(site.Douyin), "requeued:"+t.TaskID)
+				}
+			}
+		}
+	}
+
+	// Reset terminal "unavailable" Douyin subscription auto-cache rows so the
+	// regular rate-limited auto-cache loop retries Story25 works cleanly.
+	if b.subs != nil {
+		if ctx.Err() != nil {
+			return stockMetadataHealOutcome{MarkDone: false}
+		}
+		n, uErr := b.subs.ResetUnavailableSiteUpdateItems(site.Douyin, requeuedTargets)
+		if uErr != nil {
+			p.actionFailed++
+			b.writeLogLine("WARN", "self-heal douyin_story25_backfill_v1 reset unavailable updates error")
+		} else {
+			p.resetUpdates = n
+		}
+	}
+
+	markDone := !enqueueFailed && p.actionFailed == 0
+	return buildSelfHealSummaryOutcome(
+		p.Marker(),
+		markDone,
+		map[string]int{
+			"recheckSeeded": recheckSeeded,
+			"requeuedTasks": p.requeuedTasks,
+			"resetUpdates":  p.resetUpdates,
+		},
+		fmt.Sprintf("recheckSeeded=%d requeuedTasks=%d resetUpdates=%d", recheckSeeded, p.requeuedTasks, p.resetUpdates),
+		p.actionFailed,
+	)
+}
+
+func (p *douyinStory25BackfillPass) isExcludedDouyinTarget(targetID, itemKey string) bool {
+	for _, k := range douyinCanonicalCandidateKeys(targetID, itemKey) {
+		if p.excludedKeys[strings.ToLower(k)] {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *Backend) hasCachedDouyinWork(awemeID string) bool {
+	if b == nil || b.lib == nil {
+		return false
+	}
+	id := strings.TrimSpace(awemeID)
+	if id == "" {
+		return false
+	}
+	for _, key := range []string{
+		library.CanonicalItemKey(string(site.Douyin), "video", id),
+		library.CanonicalItemKey(string(site.Douyin), "dynamic", id),
+	} {
+		if _, ok, err := b.lib.GetItemMetaOnly(key); err == nil && ok {
+			return true
+		}
+	}
+	return false
+}
+
+func douyinCanonicalCandidateKeys(targetID, itemKey string) []string {
+	var out []string
+	seen := make(map[string]bool, 3)
+	add := func(k string) {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			return
+		}
+		lk := strings.ToLower(k)
+		if !seen[lk] {
+			seen[lk] = true
+			out = append(out, k)
+		}
+	}
+	add(itemKey)
+	id := strings.TrimSpace(targetID)
+	if id != "" {
+		add(library.CanonicalItemKey(string(site.Douyin), "video", id))
+		add(library.CanonicalItemKey(string(site.Douyin), "dynamic", id))
+	}
+	return out
+}
+
+func isStory25ErrorText(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	if lower == "" {
+		return false
+	}
+	return strings.Contains(lower, "story_25_filter") || strings.Contains(lower, "story_25")
+}
+
+func isDouyinStory25AffectedTask(t download.Task) bool {
+	if !strings.EqualFold(strings.TrimSpace(t.Site), string(site.Douyin)) {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(t.Kind), "live") {
+		return false
+	}
+	if t.Status != "failed" && t.Status != "partial" {
+		return false
+	}
+	if download.IsDegradedTask(t) || download.IsConflictTask(t) {
+		return false
+	}
+	if strings.TrimSpace(t.TargetID) == "" {
+		return false
+	}
+	return isStory25ErrorText(t.ErrorMessage)
+}
+
+func itemHasDouyinStory25Missing(meta library.ItemMetadata) bool {
+	for _, m := range meta.Missing {
+		if isStory25ErrorText(m.Reason) {
+			return true
+		}
+	}
+	return false
 }

@@ -298,7 +298,7 @@ func (c *Client) classifyLocalURL(u *url.URL) localRouteMatch {
 	if len(segments) >= 2 {
 		s0 := strings.ToLower(segments[0])
 		switch s0 {
-		case "video":
+		case "video", "story":
 			if reWorkIDDigits.MatchString(segments[1]) {
 				return localRouteMatch{kind: routeVideo, id: segments[1]}
 			}
@@ -310,7 +310,7 @@ func (c *Client) classifyLocalURL(u *url.URL) localRouteMatch {
 			if len(segments) >= 3 {
 				s1 := strings.ToLower(segments[1])
 				switch s1 {
-				case "video":
+				case "video", "story":
 					if reWorkIDDigits.MatchString(segments[2]) {
 						return localRouteMatch{kind: routeVideo, id: segments[2]}
 					}
