@@ -332,8 +332,12 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 		return report
 	}
 
+	planIsSingleAudio := len(plan.Pages) == 0 && plan.AudioOnly && len(plan.AudioURLs) > 0
+	localIsSingleAudio := len(local.NotePages) == 0 && local.DouyinVideo == nil &&
+		((local.Music != nil && strings.TrimSpace(local.Music.File) != "") || evalMediaIsValid(local, "audio.m4a", trustManifest))
+
 	// Single-video quality drop check.
-	if len(plan.Pages) == 0 && len(local.NotePages) == 0 {
+	if len(plan.Pages) == 0 && len(local.NotePages) == 0 && !planIsSingleAudio && !localIsSingleAudio {
 		if detail, downgraded := evaluateSingleVideoDowngradeDerived(local, plan, trustManifest); downgraded {
 			dCopy := detail
 			report.Verdict = WorkVerdictDegraded
@@ -454,8 +458,20 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 	}
 
 	// Structural relation & V1-vs-V2 conflict evaluation.
-	planIsSingleVideo := len(plan.Pages) == 0 && (len(plan.VideoURLs) > 0 || len(plan.OriginalURLs) > 0)
-	localIsSingleVideo := len(local.NotePages) == 0 && ((local.DouyinVideo != nil && local.DouyinVideo.File != "") || local.Kind == "video" || (plan.Site == site.X && hasMissingItemName(local.Missing, "video.mp4")))
+	planIsSingleVideo := len(plan.Pages) == 0 && !planIsSingleAudio && (len(plan.VideoURLs) > 0 || len(plan.OriginalURLs) > 0)
+	localHasRealVideo := local.DouyinVideo != nil && strings.TrimSpace(local.DouyinVideo.File) != ""
+	if !localHasRealVideo {
+		for _, mf := range local.Media {
+			if mf.Role == "video" && strings.TrimSpace(mf.Path) != "" {
+				localHasRealVideo = true
+				break
+			}
+		}
+	}
+	localIsSingleVideo := len(local.NotePages) == 0 && !localIsSingleAudio &&
+		(localHasRealVideo ||
+			(!planIsSingleAudio && local.Kind == "video") ||
+			(!planIsSingleAudio && plan.Site == site.X && hasMissingItemName(local.Missing, "video.mp4")))
 	isXArticleUpgrade := isSafeXArticleUpgrade(local, plan)
 	isXThreadAppend := isSafeXThreadAppendDerived(local, plan)
 	isSupersetEnrichment := isSafeSupersetMediaEnrichmentDerived(local, plan, trustManifest)
@@ -479,6 +495,23 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 	} else if !isXArticleUpgrade && localIsSingleVideo != planIsSingleVideo && (evalLocalHasValidMedia(local, trustManifest) || planHasAnyMediaForEval(plan, trustManifest)) && !isXThreadAppend && !isSupersetEnrichment && !isPureMediaDeletion {
 		reasonKind = ConflictReasonMedia
 		diffDesc = "媒体形态变更（视频与图文互换）"
+	} else if planIsSingleAudio {
+		lAudioID := ""
+		if len(local.AssetIDs) > 0 {
+			lAudioID = library.SanitizeMediaToken(local.AssetIDs[0])
+		}
+		pAudioID := library.SanitizeMediaToken(plan.MediaID)
+		if pAudioID == "" && len(planAssets) > 0 {
+			pAudioID = planAssets[0]
+		}
+		if lAudioID != "" && library.MediaIDsConflict(string(plan.Site), lAudioID, pAudioID) {
+			reasonKind = ConflictReasonMedia
+			diffDesc = "音频源文件已替换"
+		} else if durationChangedSubstantively(local.Duration, plan.DurationSec) &&
+			!localMediaDurationCorroboratesPlan(local, "audio.m4a", local.Duration, plan.DurationSec, plan.ExpectedSize, plan.Bitrate) {
+			reasonKind = ConflictReasonMedia
+			diffDesc = fmt.Sprintf("音频时长变更（%ds -> %ds）", local.Duration, plan.DurationSec)
+		}
 	} else if planIsSingleVideo {
 		if !isPureMediaDeletion && !isSupersetEnrichment {
 			lMediaID := library.SingleVideoMediaID(local)
@@ -490,7 +523,8 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 			if lMediaID != "" && library.MediaIDsConflict(string(plan.Site), lMediaID, pMediaID, remURLs...) {
 				reasonKind = ConflictReasonMedia
 				diffDesc = "视频源文件已替换"
-			} else if durationChangedSubstantively(local.Duration, plan.DurationSec) {
+			} else if durationChangedSubstantively(local.Duration, plan.DurationSec) &&
+				!localMediaDurationCorroboratesPlan(local, "video.mp4", local.Duration, plan.DurationSec, plan.ExpectedSize, plan.Bitrate) {
 				reasonKind = ConflictReasonMedia
 				diffDesc = fmt.Sprintf("视频时长变更（%ds -> %ds）", local.Duration, plan.DurationSec)
 			} else if lMediaID == "" && library.IsMediaIDProtectedSite(string(plan.Site)) && evalMediaIsValidOrLocallyModified(local, "video.mp4", trustManifest) {
@@ -553,7 +587,8 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 					conflictSlotPos = i
 					break
 				}
-				if (lID == "" || pID == "") && lKind == "video" && durationChangedSubstantively(lp.Duration, pp.DurationSec) {
+				if (lID == "" || pID == "") && lKind == "video" && durationChangedSubstantively(lp.Duration, pp.DurationSec) &&
+					!localMediaDurationCorroboratesPlan(local, lp.Video, lp.Duration, pp.DurationSec, pp.ExpectedSize, pp.Bitrate) {
 					reasonKind = ConflictReasonMedia
 					diffDesc = fmt.Sprintf("第 %d 项视频时长变更", i+1)
 					conflictSlotPos = i
@@ -753,6 +788,9 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 	}
 
 	// Non-conflict item-level safe work checks.
+	if planIsSingleAudio && !evalMediaIsValid(local, "audio.m4a", trustManifest) {
+		addSafeWork("missing_audio")
+	}
 	if localNeedsRecoverableCompletion(local, plan) {
 		addSafeWork("incomplete_or_missing")
 	}
@@ -2573,7 +2611,7 @@ func buildPlanAssetIDs(plan WorkDownloadPlan) []string {
 }
 
 func planHasAnyMediaURLs(plan WorkDownloadPlan) bool {
-	if len(plan.OriginalURLs) > 0 || len(plan.VideoURLs) > 0 {
+	if len(plan.OriginalURLs) > 0 || len(plan.VideoURLs) > 0 || (plan.AudioOnly && len(plan.AudioURLs) > 0) {
 		return true
 	}
 	for _, p := range plan.Pages {
@@ -2604,6 +2642,22 @@ func planSingleVideoRemoteURLs(plan WorkDownloadPlan) []string {
 	out = append(out, plan.OriginalURLs...)
 	out = append(out, plan.CoverURLs...)
 	return out
+}
+
+func localMediaDurationCorroboratesPlan(local library.ItemMetadata, relPath string, localDurSec, planDurSec int, expectedSize, expectedBitrateBps int64) bool {
+	if localDurSec <= 0 || planDurSec <= 0 || expectedSize <= 0 || expectedBitrateBps <= 0 {
+		return false
+	}
+	cleanRel := filepath.ToSlash(strings.TrimSpace(relPath))
+	if cleanRel == "" {
+		return false
+	}
+	for _, mf := range local.Media {
+		if mf.Bytes > 0 && strings.EqualFold(filepath.ToSlash(strings.TrimSpace(mf.Path)), cleanRel) {
+			return DurationCorroboratedByManifest(float64(localDurSec), float64(planDurSec), mf.Bytes, expectedSize, expectedBitrateBps)
+		}
+	}
+	return false
 }
 
 func planPageRemoteURLs(pp PlannedNotePage) []string {
@@ -2756,14 +2810,26 @@ func isSafeSupersetMediaEnrichment(local library.ItemMetadata, plan WorkDownload
 }
 
 func isSafeSupersetMediaEnrichmentDerived(local library.ItemMetadata, plan WorkDownloadPlan, trustManifest bool) bool {
-	planIsSingleVideo := len(plan.Pages) == 0 && (len(plan.VideoURLs) > 0 || len(plan.OriginalURLs) > 0)
-	localIsSingleVideo := len(local.NotePages) == 0 && ((local.DouyinVideo != nil && local.DouyinVideo.File != "") || local.Kind == "video")
+	planIsSingleAudio := len(plan.Pages) == 0 && plan.AudioOnly && len(plan.AudioURLs) > 0
+	planIsSingleVideo := len(plan.Pages) == 0 && !planIsSingleAudio && (len(plan.VideoURLs) > 0 || len(plan.OriginalURLs) > 0)
+	localIsSingleAudio := len(local.NotePages) == 0 && local.DouyinVideo == nil &&
+		((local.Music != nil && strings.TrimSpace(local.Music.File) != "") || evalMediaIsValid(local, "audio.m4a", trustManifest))
+	localHasRealVideo := local.DouyinVideo != nil && strings.TrimSpace(local.DouyinVideo.File) != ""
+	if !localHasRealVideo {
+		for _, mf := range local.Media {
+			if mf.Role == "video" && strings.TrimSpace(mf.Path) != "" {
+				localHasRealVideo = true
+				break
+			}
+		}
+	}
+	localIsSingleVideo := len(local.NotePages) == 0 && !localIsSingleAudio && (localHasRealVideo || (!planIsSingleAudio && local.Kind == "video"))
 
 	// Case 1: local had zero media pages and no single video (or an X Article
 	// whose only local files were article images with 0 NotePages); plan now extracts media.
-	if !localIsSingleVideo && len(local.NotePages) == 0 &&
+	if !localIsSingleVideo && !localIsSingleAudio && len(local.NotePages) == 0 &&
 		(!evalLocalHasValidMedia(local, trustManifest) || (plan.Site == site.X && local.Article != nil && plan.Article != nil)) {
-		return len(plan.Pages) > 0 || planIsSingleVideo
+		return len(plan.Pages) > 0 || planIsSingleVideo || planIsSingleAudio
 	}
 
 	// Case 2: local had a single video; plan now expands to multi-page media containing that exact video.

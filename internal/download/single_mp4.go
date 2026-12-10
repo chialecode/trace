@@ -92,6 +92,7 @@ type singleMP4Inspection struct {
 	height          int
 	durationSec     float64
 	presDurationSec float64
+	tracksAligned   bool
 }
 
 // EnsureSingleMP4 validates a progressive single-file MP4 on disk (without requiring elst),
@@ -104,7 +105,29 @@ func EnsureSingleMP4(path string, expectedDurationSec float64) (MuxTrackSummary,
 
 // EnsureSingleMP4Context is the context-aware variant of EnsureSingleMP4.
 func EnsureSingleMP4Context(ctx context.Context, path string, expectedDurationSec float64) (MuxTrackSummary, error) {
-	summary, _, err := ensureSingleMP4OrQuickTimeContext(ctx, path, expectedDurationSec, false)
+	summary, _, err := ensureSingleMP4OrQuickTimeContext(ctx, path, expectedDurationSec, false, false, SingleMP4Options{})
+	return summary, err
+}
+
+// EnsureSingleMP4WithOptionsContext validates a progressive single-file MP4 on disk
+// using optional site-manifest size+bitrate corroboration for stale site duration
+// metadata without relaxing structural, encryption, or truncation checks.
+func EnsureSingleMP4WithOptionsContext(ctx context.Context, path string, expectedDurationSec float64, opts SingleMP4Options) (MuxTrackSummary, error) {
+	summary, _, err := ensureSingleMP4OrQuickTimeContext(ctx, path, expectedDurationSec, false, false, opts)
+	return summary, err
+}
+
+// EnsureSingleAudioMP4Context validates a progressive audio-only ISO BMFF MP4
+// (e.g. Weibo 1034: audio-only HE-AAC MP4) on disk. It enforces ftyp+moov+mdat
+// completeness, declared == fileSize, stco/co64 offsets inside mdat, unencrypted
+// tracks, videoTracks == 0, audioTracks > 0, duration validation, and moov-before-mdat
+// relocation on disk.
+func EnsureSingleAudioMP4Context(ctx context.Context, path string, expectedDurationSec float64, opts ...SingleMP4Options) (MuxTrackSummary, error) {
+	var opt SingleMP4Options
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+	summary, _, err := ensureSingleMP4OrQuickTimeContext(ctx, path, expectedDurationSec, false, true, opt)
 	return summary, err
 }
 
@@ -114,10 +137,10 @@ func EnsureSingleMP4Context(ctx context.Context, path string, expectedDurationSe
 // container in-place into standard ISO BMFF MP4 (ftyp=mp42/isom, moov before mdat) with
 // bounded-memory streaming mdat copy and zero transcoding.
 func EnsureLivePhotoMP4Context(ctx context.Context, path string, expectedDurationSec float64) (MuxTrackSummary, bool, error) {
-	return ensureSingleMP4OrQuickTimeContext(ctx, path, expectedDurationSec, true)
+	return ensureSingleMP4OrQuickTimeContext(ctx, path, expectedDurationSec, true, false, SingleMP4Options{})
 }
 
-func ensureSingleMP4OrQuickTimeContext(ctx context.Context, path string, expectedDurationSec float64, allowQuickTimeRepackage bool) (MuxTrackSummary, bool, error) {
+func ensureSingleMP4OrQuickTimeContext(ctx context.Context, path string, expectedDurationSec float64, allowQuickTimeRepackage bool, audioOnly bool, opts SingleMP4Options) (MuxTrackSummary, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return MuxTrackSummary{}, false, err
 	}
@@ -154,7 +177,8 @@ func ensureSingleMP4OrQuickTimeContext(ctx context.Context, path string, expecte
 		return MuxTrackSummary{}, false, &SingleMP4ValidationError{Reason: "解析 MP4 容器失败", Err: err}
 	}
 
-	inspected, err := validateDecodedSingleMP4(parsed, uint64(info.Size()), expectedDurationSec)
+	origFileSize := uint64(info.Size())
+	inspected, err := validateDecodedSingleMP4(parsed, origFileSize, expectedDurationSec, audioOnly, opts)
 	if err != nil {
 		return MuxTrackSummary{}, false, err
 	}
@@ -193,6 +217,14 @@ func ensureSingleMP4OrQuickTimeContext(ctx context.Context, path string, expecte
 	if !summary.MoovBeforeMdat {
 		return summary, repackaged, &SingleMP4ValidationError{Reason: "MP4 moov 未位于 mdat 之前"}
 	}
+	if audioOnly {
+		if hasTrackHandler(summary.Handlers, "vide") {
+			return summary, repackaged, &SingleMP4ValidationError{Reason: "纯音频 MP4 不应包含视频轨"}
+		}
+		if !hasTrackHandler(summary.Handlers, "soun") || summary.AudioDurSec <= 0 {
+			return summary, repackaged, &SingleMP4ValidationError{Reason: "MP4 缺少有效音频轨"}
+		}
+	}
 	if summary.DurationSec <= 0 {
 		return summary, repackaged, &SingleMP4ValidationError{Reason: "MP4 时长必须大于 0"}
 	}
@@ -200,13 +232,13 @@ func ensureSingleMP4OrQuickTimeContext(ctx context.Context, path string, expecte
 	if inspected.presDurationSec > 0 && math.Abs(summary.DurationSec-inspected.durationSec) <= 0.1 {
 		checkDur = inspected.presDurationSec
 	}
-	if reason := singleMP4DurationMismatch(checkDur, expectedDurationSec); reason != "" {
+	if reason := singleMP4DurationMismatchWithOptions(checkDur, expectedDurationSec, origFileSize, inspected.tracksAligned, opts); reason != "" {
 		return summary, repackaged, &SingleMP4ValidationError{Reason: reason}
 	}
 	return summary, repackaged, nil
 }
 
-func validateDecodedSingleMP4(parsed *mp4.File, fileSize uint64, expectedDurationSec float64) (singleMP4Inspection, error) {
+func validateDecodedSingleMP4(parsed *mp4.File, fileSize uint64, expectedDurationSec float64, audioOnly bool, opts SingleMP4Options) (singleMP4Inspection, error) {
 	var declared uint64
 	moovIdx := -1
 	moovCount := 0
@@ -259,6 +291,9 @@ func validateDecodedSingleMP4(parsed *mp4.File, fileSize uint64, expectedDuratio
 	if parsed.IsFragmented() && len(parsed.Segments) > 0 {
 		return singleMP4Inspection{}, &SingleMP4ValidationError{Reason: "单文件 MP4 不接受分片流"}
 	}
+	if audioOnly && parsed.Ftyp == nil {
+		return singleMP4Inspection{}, &SingleMP4ValidationError{Reason: "纯音频 MP4 缺少 ftyp 结构"}
+	}
 	if moovCount != 1 || moovIdx < 0 || parsed.Moov == nil {
 		return singleMP4Inspection{}, &SingleMP4ValidationError{Reason: "缺少唯一有效的 moov box"}
 	}
@@ -285,6 +320,8 @@ func validateDecodedSingleMP4(parsed *mp4.File, fileSize uint64, expectedDuratio
 	}
 
 	videoTracks := 0
+	audioTracks := 0
+	var videoDurSec, audioDurSec float64
 	maxWidth, maxHeight := 0, 0
 
 	for _, trak := range moov.Traks {
@@ -306,6 +343,9 @@ func validateDecodedSingleMP4(parsed *mp4.File, fileSize uint64, expectedDuratio
 		handler := trak.Mdia.Hdlr.HandlerType
 		switch handler {
 		case "vide":
+			if audioOnly {
+				return singleMP4Inspection{}, &SingleMP4ValidationError{Reason: "纯音频 MP4 不应包含视频轨"}
+			}
 			if trak.Mdia.Mdhd == nil || trak.Mdia.Mdhd.Timescale == 0 {
 				return singleMP4Inspection{}, &SingleMP4ValidationError{Reason: "视频轨缺少有效时间刻度"}
 			}
@@ -329,6 +369,9 @@ func validateDecodedSingleMP4(parsed *mp4.File, fileSize uint64, expectedDuratio
 			if vDur <= 0 {
 				return singleMP4Inspection{}, &SingleMP4ValidationError{Reason: "视频轨时长必须大于 0"}
 			}
+			if vDur > videoDurSec {
+				videoDurSec = vDur
+			}
 			if vDur > durationSec {
 				durationSec = vDur
 			}
@@ -351,9 +394,13 @@ func validateDecodedSingleMP4(parsed *mp4.File, fileSize uint64, expectedDuratio
 			if aDur <= 0 {
 				return singleMP4Inspection{}, &SingleMP4ValidationError{Reason: "音频轨时长必须大于 0"}
 			}
+			if aDur > audioDurSec {
+				audioDurSec = aDur
+			}
 			if aDur > durationSec {
 				durationSec = aDur
 			}
+			audioTracks++
 
 		default:
 			if err := validateChunkOffsetsInMdat(stbl, mdatSpans, false); err != nil {
@@ -362,18 +409,29 @@ func validateDecodedSingleMP4(parsed *mp4.File, fileSize uint64, expectedDuratio
 		}
 	}
 
-	if videoTracks == 0 {
+	if audioOnly {
+		if videoTracks > 0 {
+			return singleMP4Inspection{}, &SingleMP4ValidationError{Reason: "纯音频 MP4 不应包含视频轨"}
+		}
+		if audioTracks == 0 {
+			return singleMP4Inspection{}, &SingleMP4ValidationError{Reason: "MP4 缺少有效音频轨"}
+		}
+	} else if videoTracks == 0 {
 		return singleMP4Inspection{}, &SingleMP4ValidationError{Reason: "MP4 缺少有效视频轨"}
 	}
 	if durationSec <= 0 {
 		return singleMP4Inspection{}, &SingleMP4ValidationError{Reason: "MP4 总时长必须大于 0"}
+	}
+	tracksAligned := true
+	if videoDurSec > 0 && audioDurSec > 0 {
+		tracksAligned = math.Abs(videoDurSec-audioDurSec) <= durationTolerance(math.Max(videoDurSec, audioDurSec))
 	}
 	presDurationSec := singleMP4PresentationDurationSec(moov)
 	checkDur := durationSec
 	if presDurationSec > 0 {
 		checkDur = presDurationSec
 	}
-	if reason := singleMP4DurationMismatch(checkDur, expectedDurationSec); reason != "" {
+	if reason := singleMP4DurationMismatchWithOptions(checkDur, expectedDurationSec, fileSize, tracksAligned, opts); reason != "" {
 		return singleMP4Inspection{}, &SingleMP4ValidationError{Reason: reason}
 	}
 
@@ -387,6 +445,7 @@ func validateDecodedSingleMP4(parsed *mp4.File, fileSize uint64, expectedDuratio
 		height:          maxHeight,
 		durationSec:     durationSec,
 		presDurationSec: presDurationSec,
+		tracksAligned:   tracksAligned,
 	}, nil
 }
 

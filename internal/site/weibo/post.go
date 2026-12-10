@@ -142,6 +142,7 @@ type VideoStream struct {
 	AudioSampleRate int      `json:"audioSampleRate,omitempty"`
 	AudioChannels   int      `json:"audioChannels,omitempty"`
 	DynamicRange    string   `json:"dynamicRange,omitempty"`
+	AudioOnly       bool     `json:"audioOnly,omitempty"`
 	URL             string   `json:"-"`
 	FallbackURLs    []string `json:"-"`
 }
@@ -155,6 +156,7 @@ type VideoAsset struct {
 	CoverURL           string        `json:"-"`
 	Selected           *VideoStream  `json:"selected,omitempty"`
 	Streams            []VideoStream `json:"streams,omitempty"`
+	AudioOnly          bool          `json:"audioOnly,omitempty"`
 	LegacyFallback     bool          `json:"legacyFallback,omitempty"`
 	TVComponentChecked bool          `json:"tvComponentChecked,omitempty"`
 }
@@ -365,6 +367,7 @@ type rawPlaybackEntry struct {
 
 type rawMediaInfo struct {
 	Name         string             `json:"name"`
+	H5URL        string             `json:"h5_url"`
 	StreamURL    string             `json:"stream_url"`
 	StreamURLHD  string             `json:"stream_url_hd"`
 	MP44KMP4     string             `json:"mp4_4k_mp4"`
@@ -998,8 +1001,13 @@ func (c *Client) GetVideo(ctx context.Context, oid string, opts ...PostOptions) 
 				if hostPost.MediaIncomplete && len(hostPost.Images) == 0 && hostPost.Video.Selected != nil {
 					hostPost.MediaIncomplete = false
 				}
-			} else if hostPost.Video != nil && hostPost.Video.ObjectID == "" {
-				hostPost.Video.ObjectID = oid
+			} else if hostPost.Video != nil {
+				if hostPost.Video.ObjectID == "" {
+					hostPost.Video.ObjectID = oid
+				}
+				if hostPost.Video.AudioOnly {
+					result.Video = hostPost.Video
+				}
 			}
 			result.HostPost = hostPost
 			if hostPost.CanonicalURL != "" {
@@ -1146,6 +1154,7 @@ func (c *Client) parseRawPostInternal(rp *rawPost, opt PostOptions, isRetweetChi
 			sel := *item.VideoStream
 			video.Selected = &sel
 			video.Streams = []VideoStream{sel}
+			video.AudioOnly = sel.AudioOnly
 		}
 		images = nil
 	}
@@ -1325,6 +1334,15 @@ func videoAssetIsRicher(cand, cur *VideoAsset) bool {
 	if cand.Selected == nil {
 		return false
 	}
+	if cur.AudioOnly && !cur.LegacyFallback && cand.Selected.Width == 0 && cand.Selected.Height == 0 && strings.TrimSpace(cand.Selected.VideoCodec) == "" {
+		return false
+	}
+	if cur.AudioOnly && !cand.AudioOnly {
+		return true
+	}
+	if !cur.AudioOnly && cand.AudioOnly {
+		return false
+	}
 	if cand.Selected.ShortEdge != cur.Selected.ShortEdge {
 		return cand.Selected.ShortEdge > cur.Selected.ShortEdge
 	}
@@ -1438,7 +1456,7 @@ func needsOriginMediaFetch(rpRT *rawPost, parsedRT *Post) bool {
 		if parsedRT.Video != nil && parsedRT.Video.Selected == nil {
 			return true
 		}
-		if rpRT.PageInfo != nil && rawPageInfoLooksLikeVideo(rpRT.PageInfo) {
+		if parsedRT.Card == nil && rpRT.PageInfo != nil && rawPageInfoLooksLikeVideo(rpRT.PageInfo) {
 			return true
 		}
 		if len(parsedRT.Images) == 0 && rawURLStructLooksLikeVideo(rpRT.URLStruct) {
@@ -2132,7 +2150,7 @@ func (c *Client) parsePageInfo(pi *rawPageInfo, opts StreamSelectOptions) (*Vide
 
 	// 6. Downloadable VOD video (object_type == "video" or type == "11"/"video" or 1034: oid).
 	if rawPageInfoLooksLikeVideo(pi) {
-		streams, legacy := c.selectVideoStreamsWithPageURLs(pi.MediaInfo, pi.URLs, opts)
+		streams, legacy, skippedOffAllowlist := c.selectVideoStreamsWithStatus(pi.MediaInfo, pi.URLs, opts)
 		cover := extractPageInfoCoverURL(pi, c.allowLocalhost)
 		vidTitle := rawTitle
 		if vidTitle == "" && pi.MediaInfo != nil {
@@ -2153,6 +2171,13 @@ func (c *Client) parsePageInfo(pi *rawPageInfo, opts StreamSelectOptions) (*Vide
 			if sel.DurationSec > 0 {
 				durSec = sel.DurationSec
 			}
+			allAudioOnly := true
+			for _, st := range streams {
+				if !st.AudioOnly {
+					allAudioOnly = false
+					break
+				}
+			}
 			return &VideoAsset{
 				ObjectID:       strings.TrimSpace(pi.ObjectID),
 				Title:          vidTitle,
@@ -2161,8 +2186,30 @@ func (c *Client) parsePageInfo(pi *rawPageInfo, opts StreamSelectOptions) (*Vide
 				CoverURL:       cover,
 				Selected:       &sel,
 				Streams:        streams,
+				AudioOnly:      allAudioOnly,
 				LegacyFallback: legacy,
 			}, nil
+		}
+		// Legacy external video embeds (e.g. non-1034: Sina Video / Miaopai posts whose only
+		// stream URLs point at off-allowlist legacy hosts) have zero allowlisted Weibo CDN streams.
+		// Degrade them cleanly to an external link card with any allowlisted cover instead of
+		// emitting a blocked download failure or fabricating video completion.
+		if skippedOffAllowlist && !reVideoOID.MatchString(strings.TrimSpace(pi.ObjectID)) {
+			cardURL := resolvedCardURL
+			if cardURL == "" && pi.MediaInfo != nil {
+				cardURL = NormalizeWeiboJumpURL(pi.MediaInfo.H5URL, c.allowLocalhost)
+			}
+			return nil, &RichCard{
+				Kind:            CardKindWebpage,
+				Label:           "外部视频链接",
+				Title:           vidTitle,
+				Desc:            desc,
+				URL:             cardURL,
+				CoverURL:        SafePublicImageURL(cover),
+				RuntimeCoverURL: cover,
+				ObjectID:        strings.TrimSpace(pi.ObjectID),
+				Unsupported:     true,
+			}
 		}
 		// Abbreviated video page_info (common in all_fav and embedded retweeted_status) omits inline
 		// stream URLs: preserve cover, title, duration, and object_id as an incomplete VideoAsset so
@@ -2244,10 +2291,30 @@ func (c *Client) selectVideoStreams(mi *rawMediaInfo, opts StreamSelectOptions) 
 }
 
 func (c *Client) selectVideoStreamsWithExtras(mi *rawMediaInfo, pageURLs map[string]string, opts StreamSelectOptions) ([]VideoStream, bool) {
+	streams, legacy, _ := c.selectVideoStreamsWithStatus(mi, pageURLs, opts)
+	return streams, legacy
+}
+
+func (c *Client) selectVideoStreamsWithStatus(mi *rawMediaInfo, pageURLs map[string]string, opts StreamSelectOptions) ([]VideoStream, bool, bool) {
 	prefCodec := normalizePreferredCodec(opts.PreferredCodec)
+	transport := c.MediaTransport()
+	skippedOffAllowlist := false
+	isAllowedStreamURL := func(u string) bool {
+		if u == "" {
+			return false
+		}
+		if transport.ValidateURL(u) != nil {
+			skippedOffAllowlist = true
+			return false
+		}
+		return true
+	}
+
+	var mediaDurFloat float64
 	mediaDur := 0
 	if mi != nil {
-		mediaDur = int(parseJSONFloat64(mi.Duration) + 0.5)
+		mediaDurFloat = parseJSONFloat64(mi.Duration)
+		mediaDur = int(mediaDurFloat + 0.5)
 	}
 
 	seenURL := make(map[string]bool)
@@ -2266,7 +2333,7 @@ func (c *Client) selectVideoStreamsWithExtras(mi *rawMediaInfo, pageURLs map[str
 				continue
 			}
 			mime := strings.ToLower(strings.TrimSpace(entry.PlayInfo.Mime))
-			if mime != "video/mp4" {
+			if mime != "video/mp4" && mime != "audio/mp4" {
 				continue
 			}
 			label := ""
@@ -2286,31 +2353,50 @@ func (c *Client) selectVideoStreamsWithExtras(mi *rawMediaInfo, pageURLs map[str
 			if proto != "" && proto != "general" && proto != "http" && proto != "https" {
 				continue
 			}
+			if !isAllowedStreamURL(rawURL) {
+				continue
+			}
 
 			w := parseJSONInt(entry.PlayInfo.Width)
 			h := parseJSONInt(entry.PlayInfo.Height)
 			fps := int(parseJSONFloat64(entry.PlayInfo.FPS) + 0.5)
-			if fps == 0 {
-				fps = inferFPSFromLabel(label + " " + qualityLabel + " " + qualityDesc)
-			}
-			bitrate := parseJSONInt64(entry.PlayInfo.Bitrate)
-			size := parseJSONInt64(entry.PlayInfo.Size)
-			dur := int(parseJSONFloat64(entry.PlayInfo.Duration) + 0.5)
+			rawDurFloat := parseJSONFloat64(entry.PlayInfo.Duration)
+			dur := int(rawDurFloat + 0.5)
 			if dur == 0 {
 				dur = mediaDur
 			}
+			effectiveDurFloat := rawDurFloat
+			if effectiveDurFloat <= 0 {
+				effectiveDurFloat = mediaDurFloat
+			}
+			vCodec := strings.TrimSpace(entry.PlayInfo.VideoCodec)
+			aCodec := strings.TrimSpace(entry.PlayInfo.AudioCodec)
+			audioOnly := isExplicitWeiboAudioOnlyStream(w, h, fps, vCodec, aCodec, mime)
+			if !audioOnly && fps == 0 {
+				fps = inferFPSFromLabel(label + " " + qualityLabel + " " + qualityDesc)
+			}
+			size := parseJSONInt64(entry.PlayInfo.Size)
+			bitrate := normalizeWeiboBitrateToBps(parseJSONInt64(entry.PlayInfo.Bitrate), size, effectiveDurFloat, !audioOnly && (w > 0 || h > 0))
 
-			codec := detectWeiboVideoCodec(entry.PlayInfo.VideoCodec, label)
-			shortEdge := normalizeResolutionTier(w, h, qualityIdx, label, qualityLabel)
-			if qualityLabel == "" && shortEdge > 0 {
-				qualityLabel = resolutionTierLabel(shortEdge)
-			}
-			dr := ""
-			if entry.PlayInfo.Extension != nil && entry.PlayInfo.Extension.TranscodeInfo != nil {
-				dr = strings.TrimSpace(entry.PlayInfo.Extension.TranscodeInfo.OriginVideoDR)
-			}
-			if dr == "" {
-				dr = detectWeiboDynamicRange(label + " " + qualityLabel + " " + qualityDesc)
+			var codec string
+			var shortEdge int
+			var dr string
+			if audioOnly {
+				codec = detectWeiboAudioCodec(aCodec)
+				shortEdge = 0
+				qualityLabel = "音频"
+			} else {
+				codec = detectWeiboVideoCodec(vCodec, label)
+				shortEdge = normalizeResolutionTier(w, h, qualityIdx, label, qualityLabel)
+				if qualityLabel == "" && shortEdge > 0 {
+					qualityLabel = resolutionTierLabel(shortEdge)
+				}
+				if entry.PlayInfo.Extension != nil && entry.PlayInfo.Extension.TranscodeInfo != nil {
+					dr = strings.TrimSpace(entry.PlayInfo.Extension.TranscodeInfo.OriginVideoDR)
+				}
+				if dr == "" {
+					dr = detectWeiboDynamicRange(label + " " + qualityLabel + " " + qualityDesc)
+				}
 			}
 			audioSampleRate := parseJSONInt(entry.PlayInfo.AudioSampleRate)
 			audioChannels := parseJSONInt(entry.PlayInfo.AudioChannels)
@@ -2329,28 +2415,31 @@ func (c *Client) selectVideoStreamsWithExtras(mi *rawMediaInfo, pageURLs map[str
 				Size:            size,
 				DurationSec:     dur,
 				Codec:           codec,
-				VideoCodec:      strings.TrimSpace(entry.PlayInfo.VideoCodec),
-				AudioCodec:      strings.TrimSpace(entry.PlayInfo.AudioCodec),
+				VideoCodec:      vCodec,
+				AudioCodec:      aCodec,
 				AudioSampleRate: audioSampleRate,
 				AudioChannels:   audioChannels,
 				DynamicRange:    dr,
+				AudioOnly:       audioOnly,
 				URL:             rawURL,
 			})
 		}
 
 		if len(streams) > 0 {
+			streams = filterOutAudioOnlyWhenVideoExists(streams)
 			sortVideoStreams(streams, prefCodec, opts.MaxResolution)
-			return streams, false
+			return streams, false, skippedOffAllowlist
 		}
 	}
 
-	// Legacy / fallback stream collection ONLY when playback_list yielded 0 valid MP4 streams (weibo.md §4.5 #2).
+	// Legacy / fallback stream collection ONLY when playback_list yielded 0 valid allowlisted MP4 streams (weibo.md §4.5 #2).
 	// Collect and merge legacy media_info fields, media_info.urls, page_info.urls, and media_info.video_details
-	// together before ranking so low-res legacy fields never short-circuit higher-resolution entries.
+	// together before ranking so low-res legacy fields never short-circuit higher-resolution entries,
+	// and never allow off-allowlist legacy hosts to shadow allowlisted Weibo CDN streams.
 	fallbackByURL := make(map[string]int)
 	legacyStreams := make([]VideoStream, 0, 16)
 	addCandidate := func(cand VideoStream) {
-		if cand.URL == "" {
+		if !isAllowedStreamURL(cand.URL) {
 			return
 		}
 		if idx, exists := fallbackByURL[cand.URL]; exists {
@@ -2391,7 +2480,7 @@ func (c *Client) selectVideoStreamsWithExtras(mi *rawMediaInfo, pageURLs map[str
 		}
 		for _, lf := range legacyFields {
 			u := normalizeWeiboMediaURL(lf.url, c.allowLocalhost)
-			if u == "" {
+			if !isAllowedStreamURL(u) {
 				continue
 			}
 			w, h, qLabel, detectedCodec := inferLegacyVideoMetadata(u, lf.label, lf.codec)
@@ -2424,10 +2513,73 @@ func (c *Client) selectVideoStreamsWithExtras(mi *rawMediaInfo, pageURLs map[str
 	}
 
 	if len(legacyStreams) > 0 {
+		legacyStreams = filterOutAudioOnlyWhenVideoExists(legacyStreams)
 		sortVideoStreams(legacyStreams, prefCodec, opts.MaxResolution)
-		return legacyStreams, true
+		return legacyStreams, true, skippedOffAllowlist
 	}
-	return nil, false
+	return nil, false, skippedOffAllowlist
+}
+
+func isExplicitWeiboAudioOnlyStream(w, h, fps int, videoCodec, audioCodec, mime string) bool {
+	if w > 0 || h > 0 || fps > 0 || strings.TrimSpace(videoCodec) != "" {
+		return false
+	}
+	return strings.TrimSpace(audioCodec) != "" || strings.EqualFold(strings.TrimSpace(mime), "audio/mp4")
+}
+
+func detectWeiboAudioCodec(audioCodec string) string {
+	ac := strings.ToLower(strings.TrimSpace(audioCodec))
+	if strings.HasPrefix(ac, "mp4a") || strings.Contains(ac, "aac") {
+		return "aac"
+	}
+	if ac != "" {
+		return ac
+	}
+	return "aac"
+}
+
+// normalizeWeiboBitrateToBps converts Weibo play_info.bitrate into bits-per-second.
+// Weibo's statuses/show playback_list reports bitrate in kbps on many older/migrated
+// streams (e.g. 794 for a 794 kbps 720p MP4, 23 for a 23 kbps audio-only stream) while
+// newer payloads or synthetic fixtures may report bps directly.
+func normalizeWeiboBitrateToBps(rawBitrate, size int64, durSec float64, hasVideoDims bool) int64 {
+	if rawBitrate <= 0 {
+		return 0
+	}
+	if size > 0 && durSec > 0 {
+		impliedBps := float64(size) * 8.0 / durSec
+		if rawBitrate < 100_000 && impliedBps/float64(rawBitrate) >= 50 {
+			return rawBitrate * 1000
+		}
+		return rawBitrate
+	}
+	if hasVideoDims && rawBitrate < 50_000 {
+		return rawBitrate * 1000
+	}
+	if !hasVideoDims && rawBitrate < 8_000 {
+		return rawBitrate * 1000
+	}
+	return rawBitrate
+}
+
+func filterOutAudioOnlyWhenVideoExists(streams []VideoStream) []VideoStream {
+	hasVideo := false
+	for _, s := range streams {
+		if !s.AudioOnly {
+			hasVideo = true
+			break
+		}
+	}
+	if !hasVideo {
+		return streams
+	}
+	filtered := make([]VideoStream, 0, len(streams))
+	for _, s := range streams {
+		if !s.AudioOnly {
+			filtered = append(filtered, s)
+		}
+	}
+	return filtered
 }
 
 func videoStreamMetadataRicher(cand, cur VideoStream) bool {
@@ -2508,7 +2660,14 @@ func collectComponentVideoStreams(urls map[string]string, durSec int, allowLocal
 
 func parseComponentVideoStreams(urls map[string]string, streamHD, streamURL string, durSec int, opts StreamSelectOptions, allowLocalhost bool) []VideoStream {
 	prefCodec := normalizePreferredCodec(opts.PreferredCodec)
-	streams := collectComponentVideoStreams(urls, durSec, allowLocalhost)
+	transport := site.WeiboMediaTransport("", allowLocalhost)
+	rawStreams := collectComponentVideoStreams(urls, durSec, allowLocalhost)
+	streams := make([]VideoStream, 0, len(rawStreams))
+	for _, s := range rawStreams {
+		if transport.ValidateURL(s.URL) == nil {
+			streams = append(streams, s)
+		}
+	}
 	seenURL := make(map[string]bool, len(streams)+2)
 	for _, s := range streams {
 		seenURL[s.URL] = true
@@ -2524,7 +2683,7 @@ func parseComponentVideoStreams(urls map[string]string, streamHD, streamURL stri
 			{"stream_url", streamURL, 480},
 		} {
 			u := normalizeWeiboMediaURL(pair.raw, allowLocalhost)
-			if u == "" || seenURL[u] {
+			if u == "" || seenURL[u] || transport.ValidateURL(u) != nil {
 				continue
 			}
 			seenURL[u] = true
@@ -2634,7 +2793,7 @@ func parseVideoDetailsStreams(raw json.RawMessage, durSec int, allowLocalhost bo
 				dr = strings.TrimSpace(e.PlayInfo.Extension.TranscodeInfo.OriginVideoDR)
 			}
 		}
-		if mime != "" && mime != "video/mp4" {
+		if mime != "" && mime != "video/mp4" && mime != "audio/mp4" {
 			return
 		}
 		u := normalizeWeiboMediaURL(rawURL, allowLocalhost)
@@ -2648,35 +2807,48 @@ func parseVideoDetailsStreams(raw json.RawMessage, durSec int, allowLocalhost bo
 		if strings.Contains(strings.ToLower(label), "scrubber") {
 			return
 		}
-		uw, uh, urlLabel, urlCodec := inferLegacyVideoMetadata(u, label, "avc")
-		if w == 0 {
-			w = uw
-		}
-		if h == 0 {
-			h = uh
-		}
-		combined := strings.TrimSpace(label + " " + e.QualityLabel + " " + e.QualityDesc + " " + urlLabel)
-		qIdx := parseJSONInt(e.QualityIndex)
-		tier := normalizeResolutionTier(w, h, qIdx, combined, e.QualityLabel)
-		if qIdx == 0 {
-			qIdx = tier
-		}
-		if fps == 0 {
-			fps = inferFPSFromLabel(combined)
-		}
-		if dr == "" {
-			dr = detectWeiboDynamicRange(combined)
-		}
-		codec := detectWeiboVideoCodec(vCodec, combined)
-		if codec == "avc" && urlCodec != "" && urlCodec != "avc" {
-			codec = urlCodec
-		}
 		if dur == 0 {
 			dur = durSec
 		}
-		qLabel := strings.TrimSpace(e.QualityLabel)
-		if qLabel == "" && tier > 0 {
-			qLabel = resolutionTierLabel(tier)
+		audioOnly := isExplicitWeiboAudioOnlyStream(w, h, fps, vCodec, aCodec, mime)
+		bitrate = normalizeWeiboBitrateToBps(bitrate, size, float64(dur), !audioOnly && (w > 0 || h > 0))
+		uw, uh, urlLabel, urlCodec := inferLegacyVideoMetadata(u, label, "avc")
+		if !audioOnly {
+			if w == 0 {
+				w = uw
+			}
+			if h == 0 {
+				h = uh
+			}
+		}
+		combined := strings.TrimSpace(label + " " + e.QualityLabel + " " + e.QualityDesc + " " + urlLabel)
+		qIdx := parseJSONInt(e.QualityIndex)
+		var tier int
+		var codec string
+		var qLabel string
+		if audioOnly {
+			tier = 0
+			codec = detectWeiboAudioCodec(aCodec)
+			qLabel = "音频"
+		} else {
+			tier = normalizeResolutionTier(w, h, qIdx, combined, e.QualityLabel)
+			if qIdx == 0 {
+				qIdx = tier
+			}
+			if fps == 0 {
+				fps = inferFPSFromLabel(combined)
+			}
+			if dr == "" {
+				dr = detectWeiboDynamicRange(combined)
+			}
+			codec = detectWeiboVideoCodec(vCodec, combined)
+			if codec == "avc" && urlCodec != "" && urlCodec != "avc" {
+				codec = urlCodec
+			}
+			qLabel = strings.TrimSpace(e.QualityLabel)
+			if qLabel == "" && tier > 0 {
+				qLabel = resolutionTierLabel(tier)
+			}
 		}
 		out = append(out, VideoStream{
 			Label:           label,
@@ -2696,6 +2868,7 @@ func parseVideoDetailsStreams(raw json.RawMessage, durSec int, allowLocalhost bo
 			AudioSampleRate: aRate,
 			AudioChannels:   aChan,
 			DynamicRange:    dr,
+			AudioOnly:       audioOnly,
 			URL:             u,
 		})
 	}
@@ -2787,6 +2960,19 @@ func sortVideoStreams(streams []VideoStream, prefCodec string, maxRes int) {
 	}
 	sort.SliceStable(streams, func(i, j int) bool {
 		a, b := streams[i], streams[j]
+		// 0. Streams with video always outrank audio-only streams.
+		if a.AudioOnly != b.AudioOnly {
+			return !a.AudioOnly
+		}
+		if a.AudioOnly && b.AudioOnly {
+			if a.Size != b.Size {
+				return a.Size > b.Size
+			}
+			if a.Bitrate != b.Bitrate {
+				return a.Bitrate > b.Bitrate
+			}
+			return a.QualityIndex > b.QualityIndex
+		}
 		if hasWithinCap {
 			aIn := a.ShortEdge > 0 && a.ShortEdge <= maxRes
 			bIn := b.ShortEdge > 0 && b.ShortEdge <= maxRes

@@ -687,6 +687,9 @@ func (b *Backend) buildWeiboWorkPlanFromPost(post *weibo.Post) (download.WorkDow
 				if plan.Pages[i].DynamicRange == "" {
 					plan.Pages[i].DynamicRange = images[i].VideoStream.DynamicRange
 				}
+				if plan.Pages[i].ExpectedSize == 0 {
+					plan.Pages[i].ExpectedSize = images[i].VideoStream.Size
+				}
 			}
 		}
 		if len(assetIDs) > 0 {
@@ -721,6 +724,13 @@ func (b *Backend) buildWeiboWorkPlanFromStandaloneVideo(vr *weibo.VideoPageResul
 	if vr.Video.CoverURL != "" {
 		coverURLs = []string{vr.Video.CoverURL}
 	}
+	audioOnly := vr.Video.AudioOnly || sel.AudioOnly
+	var planVideoURLs, planAudioURLs []string
+	if audioOnly {
+		planAudioURLs = videoURLs
+	} else {
+		planVideoURLs = videoURLs
+	}
 	sitePlan := site.DownloadPlan{
 		Site:         site.Weibo,
 		ItemKey:      weibo.VideoItemKey(vr.ObjectID),
@@ -739,7 +749,9 @@ func (b *Backend) buildWeiboWorkPlanFromStandaloneVideo(vr *weibo.VideoPageResul
 		FPS:          sel.FPS,
 		Bitrate:      sel.Bitrate,
 		ExpectedSize: sel.Size,
-		VideoURLs:    videoURLs,
+		AudioOnly:    audioOnly,
+		VideoURLs:    planVideoURLs,
+		AudioURLs:    planAudioURLs,
 		CoverURLs:    coverURLs,
 		Media:        b.weibo.MediaTransport(),
 	}

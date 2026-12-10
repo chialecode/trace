@@ -120,7 +120,7 @@ func (m *Manager) EnqueueWeiboWork(ctx context.Context, req WeiboWorkEnqueueRequ
 
 			coverDisplay := ""
 			displayCovers := plan.CoverURLs
-			if len(plan.Pages) == 0 && len(plan.VideoURLs) == 0 {
+			if len(plan.Pages) == 0 && len(plan.VideoURLs) == 0 && len(plan.AudioURLs) == 0 {
 				displayCovers = filterAllowedWeiboCoverURLs(plan.CoverURLs, plan.Transport)
 			}
 			if len(displayCovers) > 0 {
@@ -219,6 +219,9 @@ func (m *Manager) executeWeiboTask(ctx context.Context, t *Task) error {
 		return err
 	}
 
+	if len(plan.Pages) == 0 && plan.AudioOnly && len(plan.AudioURLs) > 0 {
+		return m.executeWeiboSingleAudioTask(ctx, t, plan, planner, itemKind, rawID, previous, exists, itemDir, resolvedForward, resolvedVia)
+	}
 	if len(plan.Pages) == 0 && len(plan.VideoURLs) > 0 {
 		// DEC-102: When local had mixed NotePages and author removed the other media
 		// leaving only an existing local video page, stay on the post writer so
@@ -564,6 +567,7 @@ func (m *Manager) executeWeiboSingleVideoTask(
 		vidMedia, vidSummary, vErr := m.cacheWeiboSingleMP4WithSummaryCore(
 			ctx, workTask, workDir, prev, false, "video", videoRel, plan.VideoURLs,
 			plan.DurationSec, plan.Width, plan.Height, plan.Transport, refreshVideoURLs, false, !sess.HasProtectedLocal(),
+			SingleMP4Options{ExpectedSize: plan.ExpectedSize, ExpectedBitrateBps: plan.Bitrate},
 		)
 		if vErr != nil {
 			if sess.HasProtectedLocal() {
@@ -654,6 +658,289 @@ func (m *Manager) executeWeiboSingleVideoTask(
 		}
 		syncWeiboVideoInfoFromDisk(prev.ItemDir, &cp)
 		dvInfo = &cp
+	}
+
+	var ehErr error
+	editHistory, ehErr = m.materializeWeiboEditHistory(ctx, sess, plan, nil, &mediaFiles)
+	if ehErr != nil {
+		return ehErr
+	}
+
+	status := "complete"
+	if len(missing) > 0 {
+		status = "partial"
+		t.Status = "partial"
+		t.ErrorMessage = summarizeMissingReasons(missing)
+	}
+	meta := buildMeta(status, mediaFiles, missing, editHistory)
+	stampCacheStandardAndAssets(&meta, plan.EditTs, plan.EditCount, buildPlanAssetIDs(plan))
+	if meta.Status == "complete" && len(meta.Missing) == 0 && weiboQualifiesForStandardV4(plan, false) {
+		meta.CacheStandardVersion = library.WeiboCacheStandardVersion
+	}
+	return sess.Commit(meta)
+}
+
+func (m *Manager) executeWeiboSingleAudioTask(
+	ctx context.Context,
+	t *Task,
+	plan WorkDownloadPlan,
+	planner WorkPlanner,
+	itemKind, rawID string,
+	previous library.ItemMetadata,
+	exists bool,
+	itemDir string,
+	forward bool,
+	via *library.ItemVia,
+) (result error) {
+	resolvedKey := firstNonEmptyStr(plan.ItemKey, t.ItemKey, library.CanonicalItemKey(string(site.Weibo), itemKind, rawID))
+	sess, err := m.beginWorkSwapSession(ctx, workSwapSessionConfig{
+		Task:     t,
+		Plan:     plan,
+		Previous: previous,
+		Exists:   exists,
+		ItemDir:  itemDir,
+		ItemKey:  resolvedKey,
+		RawID:    rawID,
+		SkipPreCheck: func(prev library.ItemMetadata, p WorkDownloadPlan, mode string, force bool) bool {
+			return mode == "" && !force && prev.Origin != nil && !prev.Origin.Unavailable && p.OriginUnavailable && mediaIsValid(prev, "audio.m4a")
+		},
+	})
+	if err != nil {
+		return err
+	}
+	defer sess.Close(ctx, &result)
+
+	prev := sess.Previous()
+	cfg := sess.Settings()
+	workDir := sess.WorkDir()
+	workTask := sess.WorkTask()
+
+	editAdvanced := (plan.EditCount > 0 && plan.EditCount > prev.EditCount) ||
+		(plan.EditTs > 0 && prev.EditTs > 0 && plan.EditTs > prev.EditTs)
+	desc := sess.PreserveBodyText(plan.Desc, editAdvanced)
+	title := firstNonEmptyStr(plan.Title, desc, t.Title, "微博音频 "+rawID)
+	canonicalURL := firstNonEmptyStr(sanitizeStoredURL(plan.CanonicalURL), weiboFallbackCanonicalURL(itemKind, rawID))
+	t.Title = title
+	t.AuthorName = firstNonEmptyStr(plan.AuthorName, t.AuthorName)
+	t.AuthorFace = sanitizeWeiboTaskURL(firstNonEmptyStr(plan.AuthorFace, t.AuthorFace))
+	if len(plan.CoverURLs) > 0 {
+		t.CoverURL = sanitizeWeiboTaskURL(plan.CoverURLs[0])
+	}
+
+	dynType := "audio"
+	typeLabel := "音频"
+	if forward {
+		dynType = "forward"
+		typeLabel = "转发"
+	} else if itemKind == "video" {
+		dynType = ""
+	}
+
+	originMeta, _ := preserveValidLocalOrigin(buildWeiboItemOrigin(plan, prev), prev, sess.IsConflict())
+	cardMeta := buildWeiboItemRichCard(plan.Card, prev.Card)
+
+	var mediaFiles []library.MediaFile
+	var missing []library.MissingRecord
+	if !sess.HasProtectedLocal() {
+		mediaFiles = append([]library.MediaFile(nil), prev.Media...)
+		missing = append([]library.MissingRecord(nil), prev.Missing...)
+	}
+	durSec := plan.DurationSec
+	var musicMeta *library.MusicInfo
+	editHistory := library.SanitizeItemEditHistory(prev.EditHistory)
+
+	const audioRel = "audio.m4a"
+	buildMeta := func(status string, mfs []library.MediaFile, miss []library.MissingRecord, eh []library.ItemEditRevision) library.ItemMetadata {
+		return library.ItemMetadata{
+			Version:     1,
+			ID:          itemKind + ":" + rawID,
+			Site:        string(site.Weibo),
+			Kind:        itemKind,
+			Status:      status,
+			Title:       title,
+			Desc:        desc,
+			Text:        desc,
+			DynamicType: dynType,
+			TypeLabel:   typeLabel,
+			URL:         canonicalURL,
+			PubTs:       plan.PubTs,
+			CachedAt:    prev.CachedAt,
+			Duration:    durSec,
+			Author: library.ItemAuthor{
+				Site: string(site.Weibo),
+				UID:  plan.AuthorUID,
+				Name: t.AuthorName,
+				Face: t.AuthorFace,
+			},
+			Media:        mfs,
+			Music:        musicMeta,
+			Missing:      miss,
+			DirectCached: true,
+			Via:          via,
+			Origin:       originMeta,
+			Card:         cardMeta,
+			Links:        buildWeiboItemLinks(plan.Links, prev.Links),
+			EditHistory:  eh,
+		}
+	}
+
+	sess.SetPartialMetaBuilder(func(runErr error) library.ItemMetadata {
+		partialMeta := buildMeta(
+			"partial",
+			append([]library.MediaFile(nil), mediaFiles...),
+			append([]library.MissingRecord(nil), missing...),
+			editHistory,
+		)
+		if !isSiteStopError(runErr) && !mediaIsValid(partialMeta, audioRel) {
+			addMissing(&partialMeta, audioRel, "音频尚未完成 ("+classifyDownloadError(runErr)+")")
+		}
+		return partialMeta
+	})
+
+	refreshOncePlan := m.makeSinglePlanRefresherForSite(ctx, site.Weibo, t.TargetID, planner)
+
+	// 1. Save, upgrade, or reuse optional cover.<ext> when enabled.
+	localCoverRel := ""
+	var suspectedPrevCover library.MediaFile
+	hasSuspectedPrevCover := false
+	if sess.ShouldPreserveMonotonic() {
+		firstCoverURL := ""
+		if len(plan.CoverURLs) > 0 {
+			firstCoverURL = plan.CoverURLs[0]
+		}
+		for _, mf := range prev.Media {
+			if mf.Role == "cover" && mediaIsValid(prev, mf.Path) {
+				if IsWeiboLocalPlaceholderImage(prev.ItemDir, mf.Path, firstNonEmptyStr(firstCoverURL, mf.Source), 0, 0, mf.GIF || site.URLExplicitlyNamesGIFImage(mf.Source)) {
+					suspectedPrevCover = mf
+					hasSuspectedPrevCover = true
+				} else {
+					localCoverRel = mf.Path
+				}
+				break
+			}
+		}
+	}
+	if cfg.SaveCover && len(plan.CoverURLs) > 0 {
+		refreshCover := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
+			return fresh.CoverURLs, nil
+		})
+		coverMedia, cErr := m.stageOrUpgradeWeiboCoverSlot(
+			ctx, sess, "cover", localCoverRel, localCoverRel != "", true,
+			plan.CoverURLs, 0, 0, plan.Transport, refreshCover,
+		)
+		if cErr != nil {
+			if isSiteStopError(cErr) || isStorageError(cErr) || ctx.Err() != nil {
+				return cErr
+			}
+			coverReason := "封面保存失败 (" + classifyDownloadError(cErr) + ")"
+			if isWeiboPlaceholderError(cErr) {
+				coverReason = "封面" + WeiboImageUnavailableReason
+			}
+			if !sess.HasProtectedLocal() {
+				missing = addMissingRecord(missing, "cover", coverReason)
+			} else if hasSuspectedPrevCover {
+				m.setFileError(workTask, "cover", "cover", coverReason)
+				missing = append(missing, library.MissingRecord{Item: "cover", Reason: coverReason})
+				if copied, rErr := copyLocalMediaToStageAs(prev, suspectedPrevCover.Path, suspectedPrevCover.Path, "cover", workDir); rErr == nil {
+					copied.FromOrigin = suspectedPrevCover.FromOrigin
+					mediaFiles = append(mediaFiles, *copied)
+				}
+			}
+		} else if coverMedia != nil {
+			coverMedia.FromOrigin = plan.VideoFromOrigin
+			mediaFiles = replaceRoleMedia(mediaFiles, "cover", *coverMedia)
+			missing = clearMissingRecord(missing, "cover")
+		}
+	} else if sess.ShouldPreserveMonotonic() && localCoverRel != "" {
+		if copied, rErr := copyLocalMediaToStageAs(prev, localCoverRel, localCoverRel, "cover", workDir); rErr == nil {
+			m.setFileProgress(workTask, "cover", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
+			mediaFiles = append(mediaFiles, *copied)
+		}
+	} else if hasSuspectedPrevCover {
+		if copied, rErr := copyLocalMediaToStageAs(prev, suspectedPrevCover.Path, suspectedPrevCover.Path, "cover", workDir); rErr == nil {
+			copied.FromOrigin = suspectedPrevCover.FromOrigin
+			mediaFiles = append(mediaFiles, *copied)
+		}
+	}
+
+	// 2. Download or reuse validated audio-only MP4 stored as audio.m4a (role: "audio").
+	switch {
+	case !sess.HasProtectedLocal() && sess.Exists() && mediaIsValid(prev, audioRel):
+		for _, mf := range prev.Media {
+			if mf.Path == audioRel {
+				if plan.VideoFromOrigin {
+					mf.FromOrigin = true
+				}
+				m.setFileProgress(workTask, "audio", audioRel, "completed", mf.Bytes, mf.Bytes, 0)
+				mediaFiles = mergeMediaFiles(mediaFiles, []library.MediaFile{mf})
+				missing = clearMissingRecord(missing, audioRel)
+				missing = clearMissingRecord(missing, "video.mp4")
+				if mf.Duration > 0 {
+					durSec = mf.Duration
+				}
+				break
+			}
+		}
+	case sess.ShouldPreserveMonotonic() && mediaIsValidOrLocallyModified(prev, audioRel):
+		copied, cErr := copyLocalMediaToStageAllowModified(prev, audioRel, audioRel, "audio", workDir)
+		if cErr != nil {
+			return cErr
+		}
+		m.setFileProgress(workTask, "audio", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
+		mediaFiles = append(mediaFiles, *copied)
+		missing = clearMissingRecord(missing, audioRel)
+		missing = clearMissingRecord(missing, "video.mp4")
+		if prev.Duration > 0 {
+			durSec = prev.Duration
+		} else if copied.Duration > 0 {
+			durSec = copied.Duration
+		}
+	default:
+		refreshAudioURLs := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
+			return fresh.AudioURLs, nil
+		})
+		audioMedia, _, aErr := m.cacheWeiboSingleAudioMP4(
+			ctx, workTask, workDir, prev, false, audioRel, plan.AudioURLs,
+			plan.DurationSec, plan.Transport, refreshAudioURLs, !sess.HasProtectedLocal(),
+			SingleMP4Options{ExpectedSize: plan.ExpectedSize, ExpectedBitrateBps: plan.Bitrate},
+		)
+		if aErr != nil {
+			if sess.HasProtectedLocal() {
+				if !sess.ForceOverwrite() && !sess.IsConflict() && mediaIsValidOrLocallyModified(prev, audioRel) && ctx.Err() == nil && !isStorageError(aErr) && !isSiteStopError(aErr) {
+					if copied, cErr := copyLocalMediaToStageAllowModified(prev, audioRel, audioRel, "audio", workDir); cErr == nil {
+						mediaFiles = append(mediaFiles, *copied)
+						if prev.Duration > 0 {
+							durSec = prev.Duration
+						}
+						break
+					}
+					return aErr
+				}
+				if isDegradedSiteError(aErr) {
+					return wrapRemoteDegraded(aErr)
+				}
+			}
+			return aErr
+		}
+		audioMedia.FromOrigin = plan.VideoFromOrigin
+		mediaFiles = mergeMediaFiles(mediaFiles, []library.MediaFile{*audioMedia})
+		missing = clearMissingRecord(missing, audioRel)
+		missing = clearMissingRecord(missing, "video.mp4")
+		if audioMedia.Duration > 0 {
+			durSec = audioMedia.Duration
+		}
+	}
+
+	audioTitle := firstNonEmptyStr(plan.OriginVideoTitle, title, "微博音频")
+	audioAuthor := firstNonEmptyStr(plan.AuthorName, t.AuthorName)
+	if plan.VideoFromOrigin && strings.TrimSpace(plan.OriginAuthorName) != "" {
+		audioAuthor = strings.TrimSpace(plan.OriginAuthorName)
+	}
+	musicMeta = &library.MusicInfo{
+		Title:    audioTitle,
+		Author:   audioAuthor,
+		Duration: durSec,
+		File:     audioRel,
 	}
 
 	var ehErr error
@@ -1348,7 +1635,11 @@ func (m *Manager) executeWeiboPostTask(
 					}
 					return nil, nil
 				})
-				vidMedia, vidSummary, vErr = m.cacheWeiboSingleMP4WithSummary(ctx, workTask, workDir, prev, sess.ExistsUnprotected(), "video", videoRel, page.VideoURLs, page.DurationSec, page.Width, page.Height, plan.Transport, refreshPageVideo, false)
+				vidMedia, vidSummary, vErr = m.cacheWeiboSingleMP4WithSummaryCore(
+					ctx, workTask, workDir, prev, sess.ExistsUnprotected(), "video", videoRel, page.VideoURLs,
+					page.DurationSec, page.Width, page.Height, plan.Transport, refreshPageVideo, false, false,
+					SingleMP4Options{ExpectedSize: page.ExpectedSize, ExpectedBitrateBps: page.Bitrate},
+				)
 				if vErr == nil && vidMedia != nil && sess.ShouldPreserveMonotonic() && canReuseLocal &&
 					reusableLP.Video != "" && reusableLP.VideoInfo != nil {
 					effPrev, _, _ := ProbeWeiboLocalVideoInfo(prev.ItemDir, *reusableLP.VideoInfo)
@@ -2974,7 +3265,7 @@ func (m *Manager) cacheWeiboSingleMP4WithSummary(
 	refreshURLs func() ([]string, error),
 	allowQuickTimeRepackage bool,
 ) (*library.MediaFile, MuxTrackSummary, error) {
-	return m.cacheWeiboSingleMP4WithSummaryCore(ctx, t, itemDir, previous, exists, role, relPath, urls, expectedDuration, fallbackW, fallbackH, transport, refreshURLs, allowQuickTimeRepackage, false)
+	return m.cacheWeiboSingleMP4WithSummaryCore(ctx, t, itemDir, previous, exists, role, relPath, urls, expectedDuration, fallbackW, fallbackH, transport, refreshURLs, allowQuickTimeRepackage, false, SingleMP4Options{})
 }
 
 func (m *Manager) cacheWeiboSingleMP4WithSummaryCore(
@@ -2992,6 +3283,7 @@ func (m *Manager) cacheWeiboSingleMP4WithSummaryCore(
 	refreshURLs func() ([]string, error),
 	allowQuickTimeRepackage bool,
 	markInterrupted bool,
+	mp4Opts SingleMP4Options,
 ) (*library.MediaFile, MuxTrackSummary, error) {
 	inSwapStage := isSwapStageDir(itemDir)
 	if !inSwapStage && exists && mediaIsValid(previous, relPath) {
@@ -3044,7 +3336,7 @@ func (m *Manager) cacheWeiboSingleMP4WithSummaryCore(
 	if allowQuickTimeRepackage {
 		summary, _, vErr = EnsureLivePhotoMP4Context(ctx, stagingPath, float64(expectedDuration))
 	} else {
-		summary, vErr = EnsureSingleMP4Context(ctx, stagingPath, float64(expectedDuration))
+		summary, vErr = EnsureSingleMP4WithOptionsContext(ctx, stagingPath, float64(expectedDuration), mp4Opts)
 	}
 	if vErr != nil {
 		if ctx.Err() == nil {
@@ -3084,6 +3376,101 @@ func (m *Manager) cacheWeiboSingleMP4WithSummaryCore(
 		SHA256:   summary.SHA256,
 		Width:    w,
 		Height:   h,
+		Duration: dur,
+	}, summary, nil
+}
+
+func (m *Manager) cacheWeiboSingleAudioMP4(
+	ctx context.Context,
+	t *Task,
+	itemDir string,
+	previous library.ItemMetadata,
+	exists bool,
+	relPath string,
+	urls []string,
+	expectedDuration int,
+	transport site.MediaTransportSpec,
+	refreshURLs func() ([]string, error),
+	markInterrupted bool,
+	mp4Opts SingleMP4Options,
+) (*library.MediaFile, MuxTrackSummary, error) {
+	const role = "audio"
+	inSwapStage := isSwapStageDir(itemDir)
+	if !inSwapStage && exists && mediaIsValid(previous, relPath) {
+		for _, mf := range previous.Media {
+			if mf.Path == relPath {
+				m.setFileProgress(t, role, relPath, "completed", mf.Bytes, mf.Bytes, 0)
+				cp := mf
+				var sum MuxTrackSummary
+				if full, rErr := library.ResolveItemPath(previous.ItemDir, relPath); rErr == nil {
+					if probed, pErr := InspectMP4StructureContext(ctx, full); pErr == nil {
+						sum = probed
+					}
+				}
+				return &cp, sum, nil
+			}
+		}
+	}
+	writeRel := relPath
+	if inSwapStage {
+		writeRel = stagedRelPath(relPath)
+	}
+	fullPath, err := library.ResolveItemPath(itemDir, writeRel)
+	if err != nil {
+		return nil, MuxTrackSummary{}, err
+	}
+	if err := m.claimTaskFile(t, itemDir, writeRel, fullPath); err != nil {
+		return nil, MuxTrackSummary{}, err
+	}
+	m.setFileProgress(t, role, relPath, "downloading", 0, 0, 0)
+	rawRel := writeRel + stageSuffix
+	stagingPath := fullPath + stageSuffix
+	if _, _, err := m.downloadWithTransportRefresh(ctx, transport, urls, stagingPath, role, t, refreshURLs); err != nil {
+		if ctx.Err() == nil && !fileOrPartExists(stagingPath) {
+			m.removeTempTaskProgress(t, rawRel)
+		}
+		if markInterrupted {
+			m.markVideoDownloadInterrupted(ctx, t, role, relPath, err)
+		} else {
+			m.setFileError(t, role, relPath, classifyDownloadError(err))
+		}
+		return nil, MuxTrackSummary{}, err
+	}
+	var verifyDownloaded, verifyTotal int64
+	if markInterrupted && t != nil {
+		verifyDownloaded, verifyTotal = t.BytesDownloaded, t.TotalBytes
+	}
+	m.setFileProgress(t, role, relPath, "verifying", verifyDownloaded, verifyTotal, 0)
+	summary, vErr := EnsureSingleAudioMP4Context(ctx, stagingPath, float64(expectedDuration), mp4Opts)
+	if vErr != nil {
+		if ctx.Err() == nil {
+			_ = os.Remove(stagingPath)
+			m.removeTempTaskProgress(t, rawRel)
+			if markInterrupted {
+				m.setFileProgress(t, role, relPath, "failed", 0, 0, 0)
+			} else {
+				m.setFileError(t, role, relPath, vErr.Error())
+			}
+		}
+		return nil, MuxTrackSummary{}, vErr
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, MuxTrackSummary{}, err
+	}
+	if err := os.Rename(stagingPath, fullPath); err != nil {
+		return nil, MuxTrackSummary{}, err
+	}
+	m.removeTempTaskProgress(t, rawRel)
+	dur := int(math.Round(summary.DurationSec))
+	if dur <= 0 {
+		dur = expectedDuration
+	}
+	m.setFileProgress(t, role, relPath, "completed", summary.FileBytes, summary.FileBytes, 0)
+	return &library.MediaFile{
+		Role:     role,
+		Path:     relPath,
+		Bytes:    summary.FileBytes,
+		SHA256:   summary.SHA256,
 		Duration: dur,
 	}, summary, nil
 }

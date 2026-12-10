@@ -125,6 +125,57 @@ func singleMP4UpperDurationTolerance(expectedSec float64) float64 {
 	return math.Max(5, expectedSec*0.10)
 }
 
+// SingleMP4Options supplies optional site-manifest metadata used to corroborate
+// complete progressive MP4s whose actual duration is shorter than stale site
+// metadata. Zero values keep strict EnsureSingleMP4 duration bounds unchanged.
+type SingleMP4Options struct {
+	ExpectedSize       int64
+	ExpectedBitrateBps int64
+}
+
+// singleMP4DurationCorroborated reports whether a structurally complete
+// progressive MP4 with gotSec < expectedSec is corroborated as the intact full
+// media rather than a truncated stream or short trial preview:
+//  1. gotSec is not a tiny stub or short preview (>= 10s and >= 50% of expectedSec),
+//  2. fileSize exactly equals site-manifest ExpectedSize (> 0),
+//  3. ExpectedBitrateBps (> 0) corroborates actual average bitrate
+//     (fileSize*8/gotSec within 15% of ExpectedBitrateBps and strictly closer
+//     to ExpectedBitrateBps than fileSize*8/expectedSec).
+func singleMP4DurationCorroborated(gotSec, expectedSec float64, fileSize uint64, opts SingleMP4Options) bool {
+	if expectedSec <= 0 || gotSec <= 0 || gotSec >= expectedSec {
+		return false
+	}
+	if gotSec < 10 || gotSec < expectedSec*0.50 {
+		return false
+	}
+	if opts.ExpectedSize <= 0 || fileSize != uint64(opts.ExpectedSize) {
+		return false
+	}
+	if opts.ExpectedBitrateBps <= 0 {
+		return false
+	}
+	wantBps := float64(opts.ExpectedBitrateBps)
+	actualBps := float64(fileSize) * 8.0 / gotSec
+	expectedDurBps := float64(fileSize) * 8.0 / expectedSec
+	actualRelErr := math.Abs(actualBps-wantBps) / wantBps
+	expectedRelErr := math.Abs(expectedDurBps-wantBps) / wantBps
+	return actualRelErr <= 0.15 && actualRelErr < expectedRelErr
+}
+
+// DurationCorroboratedByManifest exposes the exact size+bitrate corroboration
+// check so service recheck callers do not raise false duration-change conflicts
+// against locally verified progressive MP4s whose remote site metadata duration
+// remains stale.
+func DurationCorroboratedByManifest(actualSec, expectedSec float64, fileBytes, expectedSize, expectedBitrateBps int64) bool {
+	if fileBytes <= 0 {
+		return false
+	}
+	return singleMP4DurationCorroborated(actualSec, expectedSec, uint64(fileBytes), SingleMP4Options{
+		ExpectedSize:       expectedSize,
+		ExpectedBitrateBps: expectedBitrateBps,
+	})
+}
+
 // singleMP4DurationMismatch checks a structurally validated progressive MP4's
 // effective duration against expectedSec. The lower bound stays strict at
 // durationTolerance (max(2 s, 3%)) to reject truncated files and previews,
@@ -143,6 +194,21 @@ func singleMP4DurationMismatch(gotSec, expectedSec float64) string {
 		return fmt.Sprintf("MP4 时长 %.1f 秒与站点给的 %.1f 秒相差 %.1f 秒，超过允许容差 %.1f 秒", gotSec, expectedSec, gotSec-expectedSec, upperTol)
 	}
 	return ""
+}
+
+// singleMP4DurationMismatchWithOptions applies singleMP4DurationMismatch and,
+// only when the file already passed full structural/track-alignment validation,
+// permits accepting a shorter actual duration strictly corroborated by exact
+// site-manifest byte size and bitrate.
+func singleMP4DurationMismatchWithOptions(gotSec, expectedSec float64, fileSize uint64, tracksAligned bool, opts SingleMP4Options) string {
+	reason := singleMP4DurationMismatch(gotSec, expectedSec)
+	if reason == "" {
+		return ""
+	}
+	if gotSec < expectedSec && tracksAligned && singleMP4DurationCorroborated(gotSec, expectedSec, fileSize, opts) {
+		return ""
+	}
+	return reason
 }
 
 // trackLengthsDisagree reports whether the muxed audio and video tracks differ

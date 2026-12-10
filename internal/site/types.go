@@ -578,6 +578,7 @@ type DownloadPlan struct {
 	FPS                     int                  `json:"fps,omitempty"`
 	Bitrate                 int64                `json:"bitrate,omitempty"`
 	ExpectedSize            int64                `json:"expectedSize,omitempty"`
+	AudioOnly               bool                 `json:"audioOnly,omitempty"`
 	IsForward               bool                 `json:"isForward,omitempty"`
 	IsQuote                 bool                 `json:"isQuote,omitempty"`
 	IsFastRetweet           bool                 `json:"isFastRetweet,omitempty"`

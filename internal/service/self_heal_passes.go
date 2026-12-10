@@ -28,6 +28,7 @@ func defaultStockMetadataHealPasses() []stockMetadataHealPass {
 		&stockDyWbRetryRecheckSeedPass{},
 		&weiboBlockedCardCoverHealPass{},
 		&douyinStory25BackfillPass{},
+		&weiboVideoValidationBackfillPass{},
 	}
 }
 
@@ -988,6 +989,318 @@ func isDouyinStory25AffectedTask(t download.Task) bool {
 func itemHasDouyinStory25Missing(meta library.ItemMetadata) bool {
 	for _, m := range meta.Missing {
 		if isStory25ErrorText(m.Reason) {
+			return true
+		}
+	}
+	return false
+}
+
+// 8. One-time stock Weibo video validation, audio-only 1034:, and legacy
+// off-allowlist external video embed recovery pass (#399):
+// strictly offline Phase 2A pass (zero schema bumps, zero network calls) that:
+//   - seeds partial Weibo items affected by stale MP4 duration mismatch,
+//     audio-only missing video track, or off-allowlist legacy video hosts into
+//     the shared rate-limited quality_recheck queue (Origin=stock_recheck),
+//   - requeues bounded uncached failed Weibo download_tasks matching those same
+//     conditions under source="auto" (respecting automatic quota and backoff).
+//
+// Strictly respects SkipAutoRecheck and updates.db cache_exclusions.
+const weiboVideoValidationMaxTaskRequeues = 20
+
+type weiboVideoValidationBackfillPass struct {
+	affectedTasks    []download.Task
+	affectedTargetID map[string]bool
+	affectedItemKeys map[string]bool
+	excludedKeys     map[string]bool
+	cachedTargets    map[string]bool
+	recheckCands     []library.ItemMetadata
+	requeuedTasks    int
+	actionFailed     int
+}
+
+func (p *weiboVideoValidationBackfillPass) Marker() string {
+	return selfHealMarkerWeiboVideoValidationBackfillV1
+}
+
+func (p *weiboVideoValidationBackfillPass) Enabled(b *Backend) bool {
+	return b.profile != ProfileRemote && !b.lib.AllowMovedFiles() && b.queue != nil
+}
+
+func (p *weiboVideoValidationBackfillPass) Prepare(_ context.Context, b *Backend) error {
+	p.affectedTargetID = make(map[string]bool)
+	p.affectedItemKeys = make(map[string]bool)
+	p.excludedKeys = make(map[string]bool)
+	p.cachedTargets = make(map[string]bool)
+
+	if b.dl == nil {
+		return nil
+	}
+	tasks, err := b.dl.ListFailedOrPartialTasksBySite(site.Weibo)
+	if err != nil {
+		b.writeLogLine("WARN", "self-heal weibo_video_validation_backfill_v1 skipped: unable to query failed/partial tasks")
+		return err
+	}
+
+	var candidateKeys []string
+	for _, t := range tasks {
+		if !isWeiboVideoValidationAffectedTask(t) {
+			continue
+		}
+		targetID := strings.TrimSpace(t.TargetID)
+		p.affectedTasks = append(p.affectedTasks, t)
+		if targetID != "" {
+			p.affectedTargetID[targetID] = true
+			p.affectedTargetID[strings.ReplaceAll(targetID, ":", "_")] = true
+		}
+		if key := partialTaskCanonicalItemKey(t); key != "" {
+			p.affectedItemKeys[key] = true
+		}
+		candidateKeys = append(candidateKeys, weiboCanonicalCandidateKeys(targetID, t.ItemKey)...)
+	}
+	if b.subs != nil && len(candidateKeys) > 0 {
+		excl, exErr := b.subs.ListCacheExcludedKeys(candidateKeys)
+		if exErr != nil {
+			b.writeLogLine("WARN", "self-heal weibo_video_validation_backfill_v1 skipped: unable to query cache exclusions")
+			return exErr
+		}
+		for k, ok := range excl {
+			if ok {
+				p.excludedKeys[strings.ToLower(strings.TrimSpace(k))] = true
+			}
+		}
+	}
+	return nil
+}
+
+func (p *weiboVideoValidationBackfillPass) Eligible(meta library.ItemMetadata, _ time.Time) bool {
+	if !strings.EqualFold(strings.TrimSpace(meta.Site), string(site.Weibo)) ||
+		isLiveSelfHealItem(meta) ||
+		meta.IsArchivedSnapshot() ||
+		meta.IsSyntheticLocal() {
+		return false
+	}
+	rawID := strings.TrimSpace(meta.RawID)
+	if rawID != "" && p.affectedTargetID[rawID] {
+		return true
+	}
+	if k := strings.ToLower(strings.TrimSpace(meta.ItemKey)); k != "" && p.affectedItemKeys[k] {
+		return true
+	}
+	return meta.Status == "partial" && itemHasWeiboVideoValidationMissing(meta)
+}
+
+func (p *weiboVideoValidationBackfillPass) Apply(
+	_ context.Context,
+	_ *Backend,
+	meta *library.ItemMetadata,
+	_ stockMetadataHealItemContext,
+) stockMetadataHealApplyResult {
+	if meta == nil {
+		return stockMetadataHealApplyResult{}
+	}
+	rawID := strings.TrimSpace(meta.RawID)
+	return stockMetadataHealApplyResult{
+		Changed: false,
+		OnCommitted: func(_ context.Context, _ *Backend, saved library.ItemMetadata) {
+			if rawID != "" {
+				p.cachedTargets[rawID] = true
+			}
+			if saved.Status != "partial" || library.IsAutoRecheckSkipped(saved) {
+				return
+			}
+			keyLower := strings.ToLower(strings.TrimSpace(saved.ItemKey))
+			if !itemHasWeiboVideoValidationMissing(saved) &&
+				(rawID == "" || !p.affectedTargetID[rawID]) &&
+				(keyLower == "" || !p.affectedItemKeys[keyLower]) {
+				return
+			}
+			p.recheckCands = append(p.recheckCands, saved)
+		},
+	}
+}
+
+func (p *weiboVideoValidationBackfillPass) Finalize(ctx context.Context, b *Backend) stockMetadataHealOutcome {
+	if ctx.Err() != nil {
+		return stockMetadataHealOutcome{MarkDone: false}
+	}
+
+	var recheckCands []library.ItemMetadata
+	if len(p.recheckCands) > 0 {
+		keys := make([]string, 0, len(p.recheckCands)*3)
+		for _, it := range p.recheckCands {
+			keys = append(keys, weiboCanonicalCandidateKeys(it.RawID, it.ItemKey)...)
+		}
+		exclQueryOK := true
+		if b.subs != nil && len(keys) > 0 {
+			m, exErr := b.subs.ListCacheExcludedKeys(keys)
+			if exErr != nil {
+				exclQueryOK = false
+				p.actionFailed++
+				b.writeLogLine("WARN", "self-heal weibo_video_validation_backfill_v1 cache exclusions lookup failed")
+			} else {
+				for k, ok := range m {
+					if ok {
+						p.excludedKeys[strings.ToLower(strings.TrimSpace(k))] = true
+					}
+				}
+			}
+		}
+		if exclQueryOK {
+			for _, it := range p.recheckCands {
+				if p.isExcludedWeiboTarget(it.RawID, it.ItemKey) {
+					continue
+				}
+				recheckCands = append(recheckCands, it)
+			}
+		}
+	}
+
+	seeded, enqueueFailed := enqueueSortedStockRecheckCandidates(
+		b,
+		p.Marker(),
+		[]site.ID{site.Weibo},
+		map[site.ID][]library.ItemMetadata{site.Weibo: recheckCands},
+	)
+	recheckSeeded := seeded[site.Weibo]
+
+	requeuedTargets := make(map[string]bool)
+	if b.dl != nil && len(p.affectedTasks) > 0 {
+		ordered := append([]download.Task(nil), p.affectedTasks...)
+		sort.SliceStable(ordered, func(i, j int) bool {
+			if ordered[i].CreatedAt != ordered[j].CreatedAt {
+				return ordered[i].CreatedAt < ordered[j].CreatedAt
+			}
+			return ordered[i].TaskID < ordered[j].TaskID
+		})
+		for _, t := range ordered {
+			if ctx.Err() != nil {
+				return stockMetadataHealOutcome{MarkDone: false}
+			}
+			if p.requeuedTasks >= weiboVideoValidationMaxTaskRequeues {
+				break
+			}
+			targetID := strings.TrimSpace(t.TargetID)
+			normTarget := strings.ReplaceAll(targetID, ":", "_")
+			if targetID == "" || requeuedTargets[normTarget] || p.cachedTargets[targetID] || p.cachedTargets[normTarget] {
+				continue
+			}
+			if p.isExcludedWeiboTarget(targetID, t.ItemKey) {
+				continue
+			}
+			if b.hasCachedWeiboWork(targetID, t.ItemKey) {
+				p.cachedTargets[targetID] = true
+				p.cachedTargets[normTarget] = true
+				continue
+			}
+			ok, rErr := b.dl.RequeueSelfHealTask(t.TaskID)
+			if rErr != nil {
+				p.actionFailed++
+				b.writeLogLine("WARN", "self-heal weibo_video_validation_backfill_v1 requeue failed task error")
+				continue
+			}
+			if ok {
+				p.requeuedTasks++
+				requeuedTargets[normTarget] = true
+			}
+		}
+	}
+
+	markDone := !enqueueFailed && p.actionFailed == 0
+	return buildSelfHealSummaryOutcome(
+		p.Marker(),
+		markDone,
+		map[string]int{
+			"recheckSeeded": recheckSeeded,
+			"requeuedTasks": p.requeuedTasks,
+		},
+		fmt.Sprintf("recheckSeeded=%d requeuedTasks=%d", recheckSeeded, p.requeuedTasks),
+		p.actionFailed,
+	)
+}
+
+func (p *weiboVideoValidationBackfillPass) isExcludedWeiboTarget(targetID, itemKey string) bool {
+	for _, k := range weiboCanonicalCandidateKeys(targetID, itemKey) {
+		if p.excludedKeys[strings.ToLower(k)] {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *Backend) hasCachedWeiboWork(targetID, itemKey string) bool {
+	if b == nil || b.lib == nil {
+		return false
+	}
+	for _, key := range weiboCanonicalCandidateKeys(targetID, itemKey) {
+		if _, ok, err := b.lib.GetItemMetaOnly(key); err == nil && ok {
+			return true
+		}
+	}
+	return false
+}
+
+func weiboCanonicalCandidateKeys(targetID, itemKey string) []string {
+	var out []string
+	seen := make(map[string]bool, 4)
+	add := func(k string) {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			return
+		}
+		lk := strings.ToLower(k)
+		if !seen[lk] {
+			seen[lk] = true
+			out = append(out, k)
+		}
+	}
+	add(itemKey)
+	id := strings.TrimSpace(targetID)
+	if id != "" {
+		norm := strings.ReplaceAll(id, ":", "_")
+		add(library.CanonicalItemKey(string(site.Weibo), "dynamic", norm))
+		add(library.CanonicalItemKey(string(site.Weibo), "video", norm))
+	}
+	return out
+}
+
+func isWeiboVideoValidationErrorText(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	return strings.Contains(s, "MP4 时长") ||
+		strings.Contains(s, "MP4 缺少有效视频轨") ||
+		strings.Contains(s, "媒体域名不在允许列表中")
+}
+
+func isWeiboVideoValidationAffectedTask(t download.Task) bool {
+	if !strings.EqualFold(strings.TrimSpace(t.Site), string(site.Weibo)) {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(t.Kind), "live") {
+		return false
+	}
+	if t.Status != "failed" && t.Status != "partial" {
+		return false
+	}
+	if download.IsDegradedTask(t) || download.IsConflictTask(t) {
+		return false
+	}
+	if strings.TrimSpace(t.TargetID) == "" {
+		return false
+	}
+	return isWeiboVideoValidationErrorText(t.ErrorMessage)
+}
+
+func itemHasWeiboVideoValidationMissing(meta library.ItemMetadata) bool {
+	for _, m := range meta.Missing {
+		item := strings.ToLower(strings.TrimSpace(m.Item))
+		reason := strings.TrimSpace(m.Reason)
+		isVideoSlot := item == "video.mp4" || (strings.HasPrefix(item, "images/") && strings.HasSuffix(item, ".mp4"))
+		if isVideoSlot && (strings.Contains(reason, "(schema_changed)") || strings.Contains(reason, "(blocked)")) {
+			return true
+		}
+		if isWeiboVideoValidationErrorText(reason) {
 			return true
 		}
 	}

@@ -167,6 +167,8 @@ type WorkDownloadPlan struct {
 	AuthorFace              string
 	CoverURLs               []string
 	VideoURLs               []string
+	AudioURLs               []string
+	AudioOnly               bool
 	HLSOnly                 bool
 	NeedSetToken            bool
 	OriginalURLs            []string // untranscoded source (原画), tried before VideoURLs
@@ -475,6 +477,8 @@ func convertSiteDownloadPlan(p site.DownloadPlan) WorkDownloadPlan {
 		AuthorFace:              p.AuthorFace,
 		CoverURLs:               append([]string(nil), p.CoverURLs...),
 		VideoURLs:               append([]string(nil), p.VideoURLs...),
+		AudioURLs:               append([]string(nil), p.AudioURLs...),
+		AudioOnly:               p.AudioOnly,
 		HLSOnly:                 hlsOnly,
 		OriginalURLs:            append([]string(nil), p.OriginalURLs...),
 		QualityName:             p.QualityLabel,
