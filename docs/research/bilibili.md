@@ -1,10 +1,10 @@
 # 哔哩哔哩协议资料
 
-核对：2026-11-25（第 16～20 节关注列表、登录续期、弹幕、字幕、直播已完成 [ACT-005](https://github.com/chialecode/trace/blob/f8af16863dbe885cfd63de048730c07a2b91e7be/USER-ACTIONS.md#act-005) 真实站点有界检查与夹具验证；第 21 节已完成 ACT-020 真实站点检查；第 7、9、13、19 节的 P1 空间投稿搜索/排序/分区、零请求视频章节与充电专属/动态 `onlyfansAssetsV2` 已完成 ACT-030 真实站点有界检查）。内容是社区观察到的网页协议，加上 TRACE 自己计算的固定向量。端点不是站点对 TRACE 的稳定承诺；站点改版后要重新核对。规则见[站点规则](../dev-rules/sources-and-safety.md#site-rules)。
+核对：2026-12-10（第 16～20 节关注列表、登录续期、弹幕、字幕、直播已完成 [ACT-005](https://github.com/chialecode/trace/blob/f8af16863dbe885cfd63de048730c07a2b91e7be/USER-ACTIONS.md#act-005) 真实站点有界检查与夹具验证；第 21 节已完成 ACT-020 真实站点检查；第 7、9、13、19 节的 P1 空间投稿搜索/排序/分区、零请求视频章节与充电专属/动态 `onlyfansAssetsV2` 已完成 ACT-030 真实站点有界检查；第 4.1 节 `GenWebTicket` 会话票据与 WBI 密钥备选来源已完成 ACT-032 真实站点有界检查）。内容是社区观察到的网页协议，加上 TRACE 自己计算的固定向量。端点不是站点对 TRACE 的稳定承诺；站点改版后要重新核对。规则见[站点规则](../dev-rules/sources-and-safety.md#site-rules)。
 
 ## 1. 验证状态
 
-本页协议在真实站点上做过 [ACT-002](https://github.com/chialecode/trace/blob/f8af16863dbe885cfd63de048730c07a2b91e7be/USER-ACTIONS.md#act-002)、[ACT-003](https://github.com/chialecode/trace/blob/f8af16863dbe885cfd63de048730c07a2b91e7be/USER-ACTIONS.md#act-003)（2026-11-04）、[ACT-004](https://github.com/chialecode/trace/blob/f8af16863dbe885cfd63de048730c07a2b91e7be/USER-ACTIONS.md#act-004)（2026-11-05）、[ACT-005](https://github.com/chialecode/trace/blob/f8af16863dbe885cfd63de048730c07a2b91e7be/USER-ACTIONS.md#act-005)（2026-11-07）、ACT-020（2026-11-14）与 ACT-030（2026-11-25，[#97](https://github.com/chialecode/trace/issues/97)）有界检查：
+本页协议在真实站点上做过 [ACT-002](https://github.com/chialecode/trace/blob/f8af16863dbe885cfd63de048730c07a2b91e7be/USER-ACTIONS.md#act-002)、[ACT-003](https://github.com/chialecode/trace/blob/f8af16863dbe885cfd63de048730c07a2b91e7be/USER-ACTIONS.md#act-003)（2026-11-04）、[ACT-004](https://github.com/chialecode/trace/blob/f8af16863dbe885cfd63de048730c07a2b91e7be/USER-ACTIONS.md#act-004)（2026-11-05）、[ACT-005](https://github.com/chialecode/trace/blob/f8af16863dbe885cfd63de048730c07a2b91e7be/USER-ACTIONS.md#act-005)（2026-11-07）、ACT-020（2026-11-14）、ACT-030（2026-11-25，[#97](https://github.com/chialecode/trace/issues/97)）与 ACT-032（2026-12-10，[#385](https://github.com/chialecode/trace/issues/385)）有界检查：
 
 - **ACT-002 第一轮**：访客 `nav`、`card` 通过，投稿列表 `arc/search` 第 1 页返回 `-412` / HTTP 412，按停止条件停止；已登录因测试 Cookie 失效（`nav` 返回 `-101`）停止。
 - **ACT-002 第二轮**（更新 Cookie 后）：访客的 `nav`、`card`、带 `dm_img_*` 与 `w_webid` 的 `arc/search` 第 1 页、`wbi/view`（按 `bvid` 与 `aid`）、`qrcode/generate` 通过；已登录的 `nav`、`card`、`arc/search` 第 1、2 页、`wbi/view` 通过。访客态没有请求第 2 页。
@@ -13,6 +13,7 @@
 - **ACT-004 真实站点检查（2026-11-05）**：走正式代码对真实站点执行 1 次全部通过：登录校验 `nav`、`feed/space` 第 1 页（13 条）、图文动态缓存（原图 1 张，`3,208,287` 字节，SHA-256 校验通过）、视频动态缓存（1P，`qn=127` 请求返回最高可用 `qn=116` `1080P 60帧` AVC `1080×1920@60.000` 视频流与 `30280` `192K` 音频流，返回与可用清晰度列表均为 `[116, 80, 64, 32, 16]`；视频流经 `upos-sz-mirrorhwo1.bilivideo.com` 3 个 8 MiB Range 分段拉取共 `17,394,145` 字节，音频流经 `upos-sz-mirrorcos.bilivideo.com` 1 段 `205,332` 字节，断连 0、重试 0；`mp4ff` 合并 MP4 `17,601,607` 字节，时长 `12.93s` 与站点 `13s` 误差 `0.07s`，`moov` 在前、交错存放、两轨带 `elst`）以及画质升级探测（`CheckUpgrade` 更新 `upgradeCheckedAt` 与最高可用档 `116` / `30280`，24 小时内二次非强制探测跳过）全部通过（[ACT-004](https://github.com/chialecode/trace/blob/f8af16863dbe885cfd63de048730c07a2b91e7be/USER-ACTIONS.md#act-004)）。另记一次计划外的请求：2026-11-05 第一次包冒烟时，打开的登录页按设计立即请求了二维码，向 `qrcode/generate` 发出约 1 次、`qrcode/poll` 约 5 次请求（无凭证、未扫码），没有遇到错误；之后冒烟改为把应用的网络请求指向本机关闭的端口。
 - **ACT-005 真实站点检查（2026-11-07）**：第 16～20 节对真实站点执行 1 次全部通过：用 `card` 创建订阅并对目标用户执行 2 次检查更新（第 1 次读取 `feed/space` 第 1 页 12 条建立起点、未读数 0；第 2 次读取第 1 页匹配起点即停、未读数 0）；探测 2 个视频的 `wbi/view` 与 `player/wbi/v2`（均正常返回 `code=0`，所探 2 个视频本身无 CC 字幕轨），对 18 秒视频拉取第 1 段 protobuf 弹幕 `/x/v2/dm/wbi/web/seg.so` 解出 107 条弹幕并生成 `9,976` 字节标准 XML；读取登录账号的关注分组 `/x/relation/tags`（2 个分组）与关注列表第 1 页 `/x/relation/followings`（第 1 页 50 条、总计 244）；查询 `/x/passport-login/web/cookie/info`（返回 `refresh=true` 与毫秒时间戳，按规则不执行刷新）；查询目标用户开播状态 `/room/v1/Room/get_status_info_by_uids`（`live_status=2` 识别为 `round` 轮播）；对指定直播间调用 `/room/v1/Room/room_init`（返回 `live_status=1` 直播中）、`get_status_info_by_uids` 与 `/xlive/web-room/v2/index/getRoomPlayInfo`（不带 WBI 签名直接返回 `http_hls`/`fmp4` `avc` `qn=10000` 原画流），经 `d1--cn-gotcha207.bilivideo.com` 拉取 HLS 播放列表与 fMP4 分片（35 次请求、`8,899,963` 字节，0 断连），停止录制后收尾转成渐进式 MP4（`9,073,932` 字节，时长 `21.01s`，`moov` 在前）并校验通过（[ACT-005](https://github.com/chialecode/trace/blob/f8af16863dbe885cfd63de048730c07a2b91e7be/USER-ACTIONS.md#act-005)）。
 - **ACT-030 真实站点检查（2026-11-25，[#97](https://github.com/chialecode/trace/issues/97)，脱敏回执 `artifacts/site-check/act030.json`）**：经生产 `Backend` 与 `bilibili.Client` 执行 1 次（总计 9/10 次只读 API 请求，0 次媒体请求，`secretScanClean=true`）7/7 全部通过：① `nav` 登录验证通过（HTTP 200，`loggedIn=true`）；② 默认 `arc/search` 返回第 1 页 30 条（`total=615`），解析 `data.list.tlist` 7 个分区且严格按 `count` 降序再 `tid` 升序排列，并写入基线总作品数；③ 带 `order=click` 与首个分区 `tid` 的 `arc/search` 返回 HTTP 200、30 条（筛选总数 `456`）且未覆盖账号基线总作品数；④ 带 2 字符 `keyword` 的 `arc/search` 返回 HTTP 200、30 条（命中总数 `568`）且未覆盖基线总作品数；⑤ 样本视频 `wbi/view` 返回 HTTP 200、1 个分 P 含有效 `cid`，成功解析 `is_upower_exclusive`/`is_upower_play`/`is_upower_preview`（该样本均为 `false`，已购/未购充电专属拦截分支仍由合成测试覆盖）；⑥ 样本视频单次 `/x/player/wbi/v2` 调用通过（HTTP 200，`subtitle_list` 计数严格为 1、0 额外请求；该样本本身无 CC 字幕与章节看点，非空 `view_points` 排序与播放跳转仍由合成测试覆盖）；⑦ 动态 `feed/space` 携带 `onlyfansAssetsV2` 特性标记正常返回 HTTP 200、12 条、`hasMore=true`、`degradedCount=0`（该页无充电专属锁定动态，`is_only_fans`/`MAJOR_TYPE_BLOCKED` 分支由合成测试覆盖）。
+- **ACT-032 真实站点检查（2026-12-10，DEC-077 常设只读授权，[#385](https://github.com/chialecode/trace/issues/385)，脱敏回执 `artifacts/site-check/act032.json`）**：仅放行 `api.bilibili.com` 的 `POST /bapis/bilibili.api.ticket.v1.Ticket/GenWebTicket`（空 `csrf`、零用户 Cookie、账本 `runs=1/1`、`apiCalls=1/2`、0 媒体请求、`secretScanClean=true`）1 次通过：标准百分号编码查询串（`context%5Bts%5D`）与 `key_id=ec02` HMAC-SHA256 签名返回 HTTP 200、`code=0`、`data` 键集合 `[context, created_at, nav, ticket, ttl]`；`data.ticket` 非空且符合 Cookie 值安全字符（156 字节）、无 `Set-Cookie` 响应头、`ttl=259200`（3 天）、`data.nav.{img,sub}` 均成功解析为 32 位十六进制 WBI 密钥并派生活跃 32 位 `mixin_key`。
 
 所以访客态投稿列表确实会被拦截（同一天先 `-412`、后通过），客户端必须保持 500ms 间隔，遇到 `-352` / `-412` 立即停止。TRACE 只做登录模式（DEC-018），访客结果只作历史记录。
 
@@ -49,6 +50,29 @@ TRACE 只在登录状态下请求（DEC-018），所有内容接口都附带凭�
 - 已登录：`code=0`，`data.isLogin=true`，含 `mid`、`uname`、`face`。
 - 未登录：`code=-101`，`data.isLogin=false`，但 `data.wbi_img` **仍然给出 WBI 密钥**。只有这种明确的未登录信封（并且没有 `v_voucher`）可以用来取密钥；它绝不能当作登录证明。
 - 密钥：`data.wbi_img.img_url` 和 `sub_url` 文件名（去掉扩展名）各是 32 位十六进制字符串，不符合就当作 `schema_changed`。
+
+<a id="gen-web-ticket"></a>
+### 4.1 会话票据与 WBI 密钥备选来源：GenWebTicket（ACT-032 已真实检查）
+
+`POST https://api.bilibili.com/bapis/bilibili.api.ticket.v1.Ticket/GenWebTicket`（核；ACT-032 实测验证）：
+
+- **查询参数**（标准 RFC 3986 百分号编码，携带常规桌面 `User-Agent`、`Referer: https://www.bilibili.com/`、`Origin: https://www.bilibili.com` 与 `Sec-Fetch-Site: same-site`）：
+  - `key_id=ec02`
+  - `hexsign`：对明文 `"ts" + <Unix 秒>` 用密钥 `XgwSnGZ1p` 计算 HMAC-SHA256，输出小写十六进制字符串
+  - `context[ts]=<Unix 秒>`
+  - `csrf=<bili_jct>`（已登录附带当前 Cookie 与 `bili_jct`；未登录/缺省时为空）
+- **固定向量**（实现必须通过）：
+
+  | 输入 Unix 秒 | 期望 `hexsign` |
+  | --- | --- |
+  | `1700000000` | `bb79f0d980ffbb51597aa1a3e8b55603025cc1322ac766f4c1a98852e6182514` |
+  | `1702204169` | `4899d09c73cc357c191a77c41562ea9a7b07e858e534040cf2a24bbadbecbbbf` |
+
+- **响应结构**：`code=0`、`data.{ticket, created_at, ttl, context, nav.{img, sub}}`。服务端不通过 `Set-Cookie` 下发，实测 `ttl=259200`（3 天），`data.nav.{img, sub}` 与第 4 节同样包含 32 位十六进制 WBI 密钥文件名。
+- **TRACE 客户端策略**：
+  - **内存态单飞刷新**：生产客户端在已登录态下首次请求及票据距离过期不足 6 小时时经单飞懒刷新 `bili_ticket`，仅在内存中为出站请求 Cookie 头叠加 `bili_ticket=<ticket>; bili_ticket_expires=<created_at+ttl>`（按当前凭证哈希隔离，登出或切号清空），**不修改磁盘加密凭证与 `credential.Store` 结构**。
+  - **失败分级**：非风控瞬时错误（如网络/5xx/结构异常）进入 10 分钟 fail-open 冷却退避（未过期的旧票据可继续附带，过期后自动停止附带）；遇到风控、限流或未登录（HTTP 412、`-352`、`-412`、`-101`、`v_voucher`、HTTP 429/`-799`）立即停止传播且不重试。
+  - **WBI 密钥预热与 `/nav` 412 回退**：`GenWebTicket` 成功时若当前 WBI 密钥缺失或过期则顺带预热，节省一次额外 `/x/web-interface/nav` 请求；当 `ensureMixinKeyWithAge` 访问 `/x/web-interface/nav` 遭遇 HTTP 412、`-412` 或非取消的瞬时网络故障时，回退调用一次 `GenWebTicket` 提取 `data.nav.{img, sub}` 密钥（`/nav` 返回 `-101`、`-352` 或 `v_voucher` 时立即停止不回退）。
 
 <a id="wbi"></a>
 ## 5. WBI 签名
