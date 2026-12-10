@@ -66,6 +66,12 @@ const (
 	// Weibo posts left partial solely by an off-allowlist card cover blocked error).
 	selfHealMarkerWeiboBlockedCardCoverV1 = "weibo_blocked_card_cover_v1"
 
+	// selfHealMarkerDouyinStory25BackfillV1 gates the one-time startup stock
+	// self-heal pass for issue #392 (offline recovery seeding for Douyin Story25
+	// works previously blocked by story_25_filter across failed/partial download
+	// tasks, partial library items, and unavailable subscription auto-cache rows).
+	selfHealMarkerDouyinStory25BackfillV1 = "douyin_story25_backfill_v1"
+
 	// QuarantineNoticeSourceSwapRecovery identifies quarantine notices produced
 	// by interrupted swap recovery / startup self-heal (#291).
 	QuarantineNoticeSourceSwapRecovery = "swap_recovery"

@@ -457,6 +457,130 @@ func (m *Manager) ListPartialTasksBySite(siteID site.ID) ([]Task, error) {
 		WHERE site = ? AND status = 'partial'`+taskListOrderSQL, sid)
 }
 
+// ListFailedOrPartialTasksBySite returns all currently persisted failed or
+// partial tasks for siteID without deserializing files_json or attempts_json.
+func (m *Manager) ListFailedOrPartialTasksBySite(siteID site.ID) ([]Task, error) {
+	if m == nil || m.db == nil {
+		return nil, nil
+	}
+	sid := strings.ToLower(strings.TrimSpace(string(siteID)))
+	if sid == "" {
+		return nil, nil
+	}
+	return m.queryTaskSummaries(`SELECT`+taskSummarySelectColumns+`
+		FROM download_tasks
+		WHERE site = ? AND status IN ('failed', 'partial')`+taskListOrderSQL, sid)
+}
+
+// RequeueSelfHealTask transitions one persisted non-running failed/partial task
+// back to "queued" for automatic startup self-heal recovery. It deduplicates
+// against any active/queued task for the same (site, kind, target_id, cid),
+// normalizes source to "auto" (preserving "queue") so automatic quota/backoff
+// guards always apply, prunes failed part files, and wakes the worker loop.
+func (m *Manager) RequeueSelfHealTask(taskID string) (bool, error) {
+	if m == nil || m.db == nil {
+		return false, nil
+	}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return false, nil
+	}
+	nowStr := m.nowUTC().Format(time.RFC3339)
+
+	m.mu.Lock()
+	if m.migrationBlocked {
+		m.mu.Unlock()
+		return false, errCacheMigrationBlocked
+	}
+	if _, running := m.activeRun[taskID]; running {
+		m.mu.Unlock()
+		return false, nil
+	}
+	row := m.db.QueryRow(`SELECT`+taskSelectColumns+`
+		FROM download_tasks
+		WHERE task_id = ? AND status IN ('failed', 'partial')
+	`, taskID)
+	t, err := scanTask(row)
+	if err != nil {
+		m.mu.Unlock()
+		if err == sql.ErrNoRows {
+			return false, nil
+		}
+		return false, err
+	}
+	if IsDegradedTask(t) || IsConflictTask(t) {
+		m.mu.Unlock()
+		return false, nil
+	}
+	if _, active, fErr := m.findActiveOrQueuedLocked(t.Site, t.Kind, t.TargetID, t.CID); fErr != nil {
+		m.mu.Unlock()
+		return false, fErr
+	} else if active {
+		m.mu.Unlock()
+		return false, nil
+	}
+
+	prevTask := t
+	prunedFiles, filesChanged := pruneTaskFilesForRetry(t)
+	t.Files = prunedFiles
+	recalculateTaskProgress(&t)
+	source := strings.ToLower(strings.TrimSpace(t.Source))
+	if source != "auto" && source != "queue" {
+		source = "auto"
+	}
+	t.Source = source
+	t.Status = "queued"
+	t.PauseReason = ""
+	t.ErrorKind = ""
+	t.ErrorMessage = ""
+	t.LastError = ""
+	t.UpdatedAt = nowStr
+
+	filesRaw, _ := json.Marshal(t.Files)
+	res, err := m.db.Exec(`
+		UPDATE download_tasks
+		SET
+			status = 'queued',
+			source = ?,
+			pause_reason = '',
+			error_kind = '',
+			error_message = '',
+			files_json = ?,
+			bytes_downloaded = ?,
+			total_bytes = ?,
+			progress = ?,
+			updated_at = ?
+		WHERE task_id = ? AND status IN ('failed', 'partial')
+	`, t.Source, string(filesRaw), t.BytesDownloaded, t.TotalBytes, t.Progress, t.UpdatedAt, t.TaskID)
+	if err != nil {
+		m.mu.Unlock()
+		return false, err
+	}
+	changed, _ := res.RowsAffected()
+	if changed > 0 {
+		if filesChanged {
+			cleanPrunedTaskPartFiles(prevTask, prunedFiles)
+		}
+		delete(m.initialPlans, t.TaskID)
+		m.clearTaskCachedMetadataLocked(t.TaskID)
+		delete(m.manualProbeTasks, t.TaskID)
+		m.clearTaskResolutionStateLocked(t.TaskID)
+		m.taskFaults.Delete(t.TaskID)
+		m.clearTaskOutcome(t.TaskID)
+	}
+	m.mu.Unlock()
+
+	if changed > 0 {
+		if refreshed, ok, gErr := m.GetTask(t.TaskID); gErr == nil && ok {
+			m.emitUpdate(refreshed)
+		}
+		m.notifyTaskWaiters()
+		m.notifyWake()
+		return true, nil
+	}
+	return false, nil
+}
+
 // ResolveHealedPartialTask transitions one persisted non-running partial task
 // to completed after startup self-heal has repaired its library item metadata.
 // It strips failed cover placeholder rows, clears error fields, sets progress

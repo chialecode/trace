@@ -46,19 +46,27 @@ type Endpoints struct {
 	// for ratio=default. Defaults to the official host only when AwemeDetail is also
 	// the default, so tests pointing the API at a fixture never reach the real site.
 	PlayOriginal string
+	// AppDeviceRegister and AppAwemeDetail power the cookieless Story25 (日常)
+	// fallback when Web aweme/detail returns filter_reason == "story_25_filter".
+	// Like PlayOriginal, they default to the official hosts only when AwemeDetail
+	// is left empty so fixture tests never escape to real endpoints.
+	AppDeviceRegister string
+	AppAwemeDetail    string
 }
 
 // DefaultEndpoints returns the official Douyin HTTPS endpoints.
 func DefaultEndpoints() Endpoints {
 	return Endpoints{
-		ProfileSelf:    "https://www.douyin.com/aweme/v1/web/user/profile/self/",
-		ProfileOther:   "https://www.douyin.com/aweme/v1/web/user/profile/other/",
-		AwemeDetail:    "https://www.douyin.com/aweme/v1/web/aweme/detail/",
-		AwemePost:      "https://www.douyin.com/aweme/v1/web/aweme/post/",
-		LiveWebEnter:   "https://live.douyin.com/webcast/room/web/enter/",
-		LiveReflowInfo: "https://webcast.amemv.com/webcast/room/reflow/info/",
-		LiveCheckAlive: "https://webcast.amemv.com/webcast/room/check_alive/",
-		PlayOriginal:   "https://aweme.snssdk.com/aweme/v1/play/",
+		ProfileSelf:       "https://www.douyin.com/aweme/v1/web/user/profile/self/",
+		ProfileOther:      "https://www.douyin.com/aweme/v1/web/user/profile/other/",
+		AwemeDetail:       "https://www.douyin.com/aweme/v1/web/aweme/detail/",
+		AwemePost:         "https://www.douyin.com/aweme/v1/web/aweme/post/",
+		LiveWebEnter:      "https://live.douyin.com/webcast/room/web/enter/",
+		LiveReflowInfo:    "https://webcast.amemv.com/webcast/room/reflow/info/",
+		LiveCheckAlive:    "https://webcast.amemv.com/webcast/room/check_alive/",
+		PlayOriginal:      "https://aweme.snssdk.com/aweme/v1/play/",
+		AppDeviceRegister: defaultAppDeviceRegisterEndpoint,
+		AppAwemeDetail:    defaultAppAwemeDetailEndpoint,
 	}
 }
 
@@ -74,6 +82,12 @@ func (e Endpoints) withDefaults() Endpoints {
 		e.AwemeDetail = d.AwemeDetail
 		if e.PlayOriginal == "" {
 			e.PlayOriginal = d.PlayOriginal
+		}
+		if e.AppDeviceRegister == "" {
+			e.AppDeviceRegister = d.AppDeviceRegister
+		}
+		if e.AppAwemeDetail == "" {
+			e.AppAwemeDetail = d.AppAwemeDetail
 		}
 	}
 	if e.AwemePost == "" {
@@ -135,6 +149,7 @@ type Client struct {
 	webID                string
 	signer               sign.Signer
 	httpClient           *http.Client
+	appHTTPClient        *http.Client
 	redirectClient       *http.Client
 	mediaClient          *http.Client
 	mediaIdleTimeout     time.Duration
@@ -176,6 +191,11 @@ type Client struct {
 
 	guardMu        sync.Mutex
 	ephemeralGuard *guard.State
+
+	appDevMu         sync.Mutex
+	appDevice        *appDeviceIdentity
+	appRegCall       *appDeviceRegisterCall
+	appCooldownUntil time.Time
 }
 
 // GenerateWebID generates a new 19-digit Douyin webid string.
@@ -324,6 +344,7 @@ func NewClient(opts ClientOptions) *Client {
 	}
 
 	apiTransport := opts.Transport
+	appTransport := opts.Transport
 	mediaTransport := opts.Transport
 	if apiTransport == nil {
 		apiTransport = &http.Transport{
@@ -331,6 +352,16 @@ func NewClient(opts ClientOptions) *Client {
 			ForceAttemptHTTP2:     true,
 			MaxIdleConns:          16,
 			MaxIdleConnsPerHost:   4,
+			IdleConnTimeout:       60 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ExpectContinueTimeout: 1 * time.Second,
+			ResponseHeaderTimeout: apiTimeout,
+		}
+		appTransport = &http.Transport{
+			Proxy:                 site.Proxy,
+			ForceAttemptHTTP2:     true,
+			MaxIdleConns:          8,
+			MaxIdleConnsPerHost:   2,
 			IdleConnTimeout:       60 * time.Second,
 			TLSHandshakeTimeout:   10 * time.Second,
 			ExpectContinueTimeout: 1 * time.Second,
@@ -355,11 +386,13 @@ func NewClient(opts ClientOptions) *Client {
 		if opts.AllowLocalhost {
 			// Fixture clients using real transports must never escape to the real site.
 			apiTransport = site.LoopbackTransport(apiTransport)
+			appTransport = site.LoopbackTransport(appTransport)
 			mediaTransport = site.LoopbackTransport(mediaTransport)
 		}
 	}
 	if opts.WrapTransport != nil {
 		apiTransport = opts.WrapTransport(apiTransport)
+		appTransport = opts.WrapTransport(appTransport)
 		mediaTransport = opts.WrapTransport(mediaTransport)
 	}
 
@@ -407,6 +440,12 @@ func NewClient(opts ClientOptions) *Client {
 		Transport:     apiTransport,
 		Timeout:       apiTimeout,
 		CheckRedirect: noRedirect,
+	}
+	c.appHTTPClient = &http.Client{
+		Transport:     appTransport,
+		Timeout:       apiTimeout,
+		CheckRedirect: noRedirect,
+		Jar:           nil,
 	}
 	c.redirectClient = &http.Client{
 		Transport:     apiTransport,

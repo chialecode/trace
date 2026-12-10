@@ -396,6 +396,144 @@ func matchesAutoCacheRule(siteName, typ, snapshot string, typeAllowed map[string
 	return typeAllowed[contentType]
 }
 
+// ResetUnavailableSiteUpdateItems clears the terminal "unavailable" auto_task_id
+// stamp on non-baseline update_item rows for siteID belonging to subscriptions
+// with auto-cache enabled, skipping items already cached, present in
+// cache_exclusions, or listed in skipDynIDs. This allows a one-time stock
+// recovery pass to re-evaluate previously unavailable items on the regular
+// rate-limited subscription auto-cache schedule without making network requests
+// or bypassing per-round caps.
+func (m *Manager) ResetUnavailableSiteUpdateItems(siteID site.ID, skipDynIDs map[string]bool) (int, error) {
+	if m == nil || !siteID.Valid() {
+		return 0, nil
+	}
+	normSite := normalizeSchedulerSite(string(siteID))
+	if normSite == "" {
+		return 0, nil
+	}
+
+	m.mu.Lock()
+	if m.updatesDB == nil {
+		m.mu.Unlock()
+		return 0, nil
+	}
+	subs, err := m.listSubsOnlyLocked()
+	globalAutoCacheScope := m.subSettings.AutoCacheScope
+	m.mu.Unlock()
+	if err != nil {
+		return 0, err
+	}
+
+	type resetCandidate struct {
+		uid   string
+		dynID string
+	}
+	var cands []resetCandidate
+	seen := make(map[string]bool)
+
+	for _, s := range subs {
+		sinceUnix := int64(0)
+		typeAllowed := make(map[string]bool, len(s.Rules.AutoCache.Types))
+		legacy := !s.Rules.AutoCache.Enabled
+		if legacy {
+			effective := s.AutoCache
+			if effective == "inherit" || effective == "" {
+				effective = globalAutoCacheScope
+			}
+			if effective == "none" || effective == "" {
+				continue
+			}
+			if effective == "video" || effective == "both" {
+				typeAllowed["video"] = true
+			}
+			if effective == "dynamic" || effective == "both" {
+				for _, typ := range []string{"video", "draw", "word", "forward"} {
+					typeAllowed[typ] = true
+				}
+			}
+		} else {
+			sinceTime, pErr := time.Parse(time.RFC3339, s.Rules.AutoCache.Since)
+			if pErr != nil {
+				continue
+			}
+			sinceUnix = sinceTime.Unix()
+			for _, typ := range s.Rules.AutoCache.Types {
+				typeAllowed[strings.ToLower(strings.TrimSpace(typ))] = true
+			}
+		}
+
+		for _, acc := range s.Accounts {
+			accSite := normalizeLegacyAccountSite(acc.Site)
+			if accSite != normSite {
+				continue
+			}
+			m.mu.Lock()
+			rows, qErr := m.updatesDB.Query(`
+				SELECT dyn_id, pub_ts, type, snapshot
+				FROM update_item
+				WHERE site = ? AND uid = ? AND pub_ts >= ? AND auto_task_id = 'unavailable' AND baseline_snapshot = 0
+				ORDER BY pub_ts ASC, dyn_id ASC
+			`, normSite, acc.UID, sinceUnix)
+			if qErr == nil {
+				for rows.Next() {
+					var dynID, typ, snap string
+					var pubTs int64
+					if sErr := rows.Scan(&dynID, &pubTs, &typ, &snap); sErr == nil {
+						if !matchesAutoCacheRule(normSite, typ, snap, typeAllowed) {
+							continue
+						}
+						dedupe := acc.UID + "\x00" + dynID
+						if !seen[dedupe] {
+							seen[dedupe] = true
+							cands = append(cands, resetCandidate{uid: acc.UID, dynID: dynID})
+						}
+					}
+				}
+				if rErr := rows.Err(); rErr != nil {
+					qErr = rErr
+				}
+				_ = rows.Close()
+			}
+			m.mu.Unlock()
+			if qErr != nil {
+				return 0, qErr
+			}
+		}
+	}
+
+	resetCount := 0
+	for _, c := range cands {
+		cleanID := strings.TrimSpace(c.dynID)
+		if cleanID == "" || skipDynIDs[cleanID] {
+			continue
+		}
+		if m.findCachedLibraryKey(normSite, cleanID) != "" {
+			continue
+		}
+		excluded, exErr := m.isUpdateItemCacheExcluded(normSite, cleanID)
+		if exErr != nil {
+			return resetCount, exErr
+		}
+		if excluded {
+			continue
+		}
+		m.mu.Lock()
+		res, uErr := m.updatesDB.Exec(`
+			UPDATE update_item
+			SET auto_task_id = ''
+			WHERE site = ? AND uid = ? AND dyn_id = ? AND auto_task_id = 'unavailable'
+		`, normSite, c.uid, cleanID)
+		m.mu.Unlock()
+		if uErr != nil {
+			return resetCount, uErr
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			resetCount++
+		}
+	}
+	return resetCount, nil
+}
+
 // parseBiliMid is the subscription account a video is cached for (DEC-056).
 func parseBiliMid(uid string) int64 {
 	mid, err := strconv.ParseInt(strings.TrimSpace(uid), 10, 64)
