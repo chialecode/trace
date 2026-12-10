@@ -1616,7 +1616,7 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 	}
 
 	images, singleVideo := post.EffectiveMedia()
-	remoteSingleVid := singleVideo != nil && len(images) == 0
+	remoteSingleVid := singleVideo != nil && !singleVideo.AudioOnly && len(images) == 0
 	mediaAbbreviated := post.MediaIncomplete || post.OriginIncomplete || (post.Retweeted != nil && post.Retweeted.MediaIncomplete)
 	legacyListVideo := remoteSingleVid && singleVideo != nil && singleVideo.LegacyFallback && !singleVideo.TVComponentChecked
 	qualityChecked = !mediaAbbreviated && !legacyListVideo

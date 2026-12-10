@@ -829,7 +829,7 @@ func (a *App) weiboPostToPostCard(p service.WeiboPostView, fallbackUser *service
 	}
 
 	var videoCard *PostVideo
-	if p.Video != nil {
+	if p.Video != nil && !p.Video.AudioOnly {
 		hasLocalVid, relCover, _, _ := cachedItemHasVideoForScope(cachedItem, false, p.Retweeted != nil && p.Retweeted.Video != nil)
 		videoCard = &PostVideo{
 			BVID:       firstNonEmptyStrUI(p.Video.ObjectID, p.Mid),
@@ -1061,7 +1061,10 @@ func (a *App) renderWeiboOnlinePostDetail(c *ui.Context, post *service.WeiboPost
 					}
 					if !hasDegradedNoVideoCard && post.Mid != "" {
 						cacheLabel := "缓存微博"
-						if (post.Video != nil && len(post.Images) == 0) ||
+						if (post.Video != nil && post.Video.AudioOnly && len(post.Images) == 0) ||
+							(post.Retweeted != nil && !post.Retweeted.Unavailable && post.Retweeted.Video != nil && post.Retweeted.Video.AudioOnly && len(post.Images) == 0 && len(post.Retweeted.Images) == 0) {
+							cacheLabel = "缓存音频"
+						} else if (post.Video != nil && len(post.Images) == 0) ||
 							(post.Retweeted != nil && !post.Retweeted.Unavailable && post.Retweeted.Video != nil && len(post.Images) == 0 && len(post.Retweeted.Images) == 0) {
 							cacheLabel = "缓存视频"
 						} else if len(post.Images) > 0 || (post.Retweeted != nil && !post.Retweeted.Unavailable && len(post.Retweeted.Images) > 0) {
@@ -1165,9 +1168,17 @@ func (a *App) renderWeiboOnlinePostDetail(c *ui.Context, post *service.WeiboPost
 				}
 			}
 
-			// 5. Single Video Card (cover, duration, resolution/codec)
+			// 5. Single Video Card or Audio-Only Bar (cover, duration, resolution/codec)
 			if post.Video != nil {
-				a.renderWeiboDetailVideoCard(c, post.Video, itemKey, cachedItem, false, post.Retweeted != nil && post.Retweeted.Video != nil, false, weiboCache)
+				if post.Video.AudioOnly {
+					localAudioRel := ""
+					if cachedItem != nil && cachedItem.Music != nil {
+						localAudioRel = cachedItem.Music.File
+					}
+					a.renderBGMBarForSite(c, "weibo", "wb-audio:"+post.Mid, "", firstNonEmptyStrUI(post.Video.Title, "微博音频"), authorName, false, post.Video.DurationSec, itemKey, localAudioRel, post.Video.VideoURL, "")
+				} else {
+					a.renderWeiboDetailVideoCard(c, post.Video, itemKey, cachedItem, false, post.Retweeted != nil && post.Retweeted.Video != nil, false, weiboCache)
+				}
 			}
 
 			// 6. Degraded Rich Card (article, vote, music, webpage, live)
@@ -1515,23 +1526,31 @@ func (a *App) renderWeiboStandaloneVideo(c *ui.Context, vv *service.WeiboVideoVi
 				ui.Text(c, vv.Title).FontSize(16).LineHeight(LineHeightCompact).FontWeight(600).TextColor(ColorTextMain)
 			}
 			if vv.Video != nil {
-				var videoCache previewCacheAction
-				if vv.ObjectID != "" {
-					oidCopy := vv.ObjectID
-					backend := a.backend
-					videoCache = previewCacheAction{
-						ItemKey:    itemKey,
-						PendingKey: "cache-weibo-video:" + oidCopy,
-						Enqueue: func(ctx context.Context) error {
-							if backend == nil {
-								return fmt.Errorf("后端服务未初始化")
-							}
-							_, err := backend.CacheWeiboVideo(ctx, oidCopy)
-							return err
-						},
+				if vv.Video.AudioOnly {
+					localAudioRel := ""
+					if cachedItem != nil && cachedItem.Music != nil {
+						localAudioRel = cachedItem.Music.File
 					}
+					a.renderBGMBarForSite(c, "weibo", "wb-video-audio:"+vv.ObjectID, "", firstNonEmptyStrUI(vv.Video.Title, vv.Title, "微博音频"), authorName, false, vv.Video.DurationSec, itemKey, localAudioRel, vv.Video.VideoURL, "")
+				} else {
+					var videoCache previewCacheAction
+					if vv.ObjectID != "" {
+						oidCopy := vv.ObjectID
+						backend := a.backend
+						videoCache = previewCacheAction{
+							ItemKey:    itemKey,
+							PendingKey: "cache-weibo-video:" + oidCopy,
+							Enqueue: func(ctx context.Context) error {
+								if backend == nil {
+									return fmt.Errorf("后端服务未初始化")
+								}
+								_, err := backend.CacheWeiboVideo(ctx, oidCopy)
+								return err
+							},
+						}
+					}
+					a.renderWeiboDetailVideoCard(c, vv.Video, itemKey, cachedItem, false, false, false, videoCache)
 				}
-				a.renderWeiboDetailVideoCard(c, vv.Video, itemKey, cachedItem, false, false, false, videoCache)
 			}
 		})
 	})
@@ -1644,6 +1663,14 @@ func (a *App) renderWeiboOfflineDetail(c *ui.Context, item library.ItemMetadata)
 					Title:       firstNonEmptyStrUI(item.Title, "微博视频"),
 					DurationSec: dur,
 				}, item.ItemKey, &item, false, false, true, previewCacheAction{})
+			} else if !hasVideo && item.Music != nil && strings.TrimSpace(item.Music.File) != "" {
+				a.renderBGMBarForSite(
+					c, "weibo", "wb-offline-audio:"+item.ItemKey, "",
+					firstNonEmptyStrUI(item.Music.Title, item.Title, "微博音频"),
+					firstNonEmptyStrUI(item.Music.Author, item.Author.Name),
+					false, firstPositiveIntUI(item.Music.Duration, item.Duration),
+					item.ItemKey, item.Music.File, "", "",
+				)
 			}
 			if outerCard := libraryRichCardToWeiboDTO(item.Card); outerCard != nil {
 				a.renderWeiboRichCardWithLocalCover(c, outerCard, true, item.ItemKey, findWeiboLocalCardCover(&item, false))

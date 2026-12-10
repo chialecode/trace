@@ -156,6 +156,7 @@ func defaultHasUsableInitialWorkPlan(p WorkDownloadPlan) bool {
 	return p.TargetID != "" ||
 		p.AuthorUID != "" ||
 		len(p.VideoURLs) > 0 ||
+		len(p.AudioURLs) > 0 ||
 		len(p.OriginalURLs) > 0 ||
 		len(p.Pages) > 0 ||
 		p.Article != nil

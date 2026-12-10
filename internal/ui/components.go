@@ -884,7 +884,7 @@ func (a *App) renderPostCard(c *ui.Context, post PostCardData) {
 				})
 			}
 
-			// 3. Attached Pages / Image 9-Grid + Douyin Note BGM Bar
+			// 3. Attached Pages / Image 9-Grid + Audio / BGM Bar
 			if len(post.NotePages) > 0 {
 				a.renderNotePagesGrid(c, post.ItemKey, normalizeSiteIDUI(post.Site), post.NotePages, false)
 				if post.LibItem != nil && post.LibItem.Music != nil {
@@ -893,10 +893,13 @@ func (a *App) renderPostCard(c *ui.Context, post PostCardData) {
 					if m.File == "" {
 						hint = "本机配乐文件缺失"
 					}
-					a.renderBGMBar(c, "feed-bgm:"+post.Key, m.ID, m.Title, m.Author, m.Original, m.Duration, post.ItemKey, m.File, "", hint)
+					a.renderBGMBarForSite(c, postSite, "feed-bgm:"+post.Key, m.ID, m.Title, m.Author, m.Original, m.Duration, post.ItemKey, m.File, "", hint)
 				}
 			} else if len(post.Images) > 0 {
 				a.renderPostImageGrid(c, post)
+			} else if post.Video == nil && post.LibItem != nil && post.LibItem.Music != nil && strings.TrimSpace(post.LibItem.Music.File) != "" {
+				m := post.LibItem.Music
+				a.renderBGMBarForSite(c, postSite, "feed-bgm:"+post.Key, m.ID, m.Title, m.Author, m.Original, firstPositiveIntUI(m.Duration, post.LibItem.Duration), post.ItemKey, m.File, "", "")
 			}
 
 			// 3a. Native Bilibili Live Dynamic Card (DYNAMIC_TYPE_LIVE_RCMD / DYNAMIC_TYPE_LIVE)

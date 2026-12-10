@@ -244,6 +244,7 @@ type WeiboVideoDTO struct {
 	FPS            int    `json:"fps,omitempty"`
 	Bitrate        int64  `json:"bitrate,omitempty"`
 	Size           int64  `json:"size,omitempty"`
+	AudioOnly      bool   `json:"audioOnly,omitempty"`
 }
 
 // WeiboRichCardDTO represents a degraded non-media card (article, vote, music, webpage, live).
@@ -985,6 +986,7 @@ func mapWeiboVideoDTO(v *weibo.VideoAsset) *WeiboVideoDTO {
 		DurationSec:    v.DurationSec,
 		CoverURL:       firstNonEmpty(v.CoverURL, v.PublicCoverURL),
 		PublicCoverURL: v.PublicCoverURL,
+		AudioOnly:      v.AudioOnly,
 	}
 	if v.Selected != nil {
 		out.VideoURL = v.Selected.URL
@@ -996,6 +998,9 @@ func mapWeiboVideoDTO(v *weibo.VideoAsset) *WeiboVideoDTO {
 		out.FPS = v.Selected.FPS
 		out.Bitrate = v.Selected.Bitrate
 		out.Size = v.Selected.Size
+		if v.Selected.AudioOnly {
+			out.AudioOnly = true
+		}
 		if out.DurationSec <= 0 && v.Selected.DurationSec > 0 {
 			out.DurationSec = v.Selected.DurationSec
 		}
