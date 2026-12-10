@@ -3,16 +3,27 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"image/color"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/chialecode/trace/internal/download"
 	"github.com/chialecode/trace/internal/library"
 	"github.com/chialecode/trace/internal/site"
+	"github.com/chialecode/trace/internal/site/bilibili"
+	"github.com/chialecode/trace/internal/site/douyin"
+	"github.com/chialecode/trace/internal/site/weibo"
+	"github.com/chialecode/trace/internal/site/x"
 )
 
 type stubQueueJobStrategy struct {
@@ -169,10 +180,17 @@ func TestCacheQueueStrategyDispatchAndPolicies(t *testing.T) {
 			t.Fatalf("siteBackfill(x) risk policy = %+v", d)
 		}
 
-		// weiboBackfill: isolates risk and consec pause=2.
+		// weiboBackfill: isolates risk, consec pause=2, and uses Weibo-specific auth stopReason.
 		wbStrat := &weiboBackfillJob{}
-		if d := wbStrat.ErrorPolicy(cacheQueueRecord{Site: "weibo", List: CacheQueueListWeiboBackfill}, riskBili); d.action != queueErrorBackoff || !d.isolateRiskFromSite || d.consecRiskPauseAt != siteBackfillConsecRiskPauseThreshold {
+		wbRec := cacheQueueRecord{Site: "weibo", List: CacheQueueListWeiboBackfill}
+		if d := wbStrat.ErrorPolicy(wbRec, riskBili); d.action != queueErrorBackoff || !d.isolateRiskFromSite || d.consecRiskPauseAt != siteBackfillConsecRiskPauseThreshold {
 			t.Fatalf("weiboBackfill risk policy = %+v", d)
+		}
+		if d := wbStrat.ErrorPolicy(wbRec, authErr); d.action != queueErrorAuthPause || d.stopReason != "微博登录已失效，重新登录后自动继续" {
+			t.Fatalf("weiboBackfill auth policy = %+v", d)
+		}
+		if d := wbStrat.ErrorPolicy(wbRec, storageErr); d.action != queueErrorStoragePause || d.pauseReason != "storage" {
+			t.Fatalf("weiboBackfill storage policy = %+v", d)
 		}
 	})
 
@@ -845,4 +863,732 @@ func TestCacheQueueV3SchemaRoundTripCompatibility(t *testing.T) {
 	if !reflect.DeepEqual(origObj, roundTripObj) {
 		t.Fatalf("cache-queue.json v3 round-trip drift!\norig: %s\ngot:  %s", v3JSON, string(reReadRaw))
 	}
+}
+
+func TestCacheQueueBackfillTypedStateDecoupling(t *testing.T) {
+	t.Parallel()
+
+	// 1. Verify cacheQueueRuntime holds strictly shared scheduler fields (zero backfill union fields).
+	rtType := reflect.TypeOf(cacheQueueRuntime{})
+	gotFields := make([]string, 0, rtType.NumField())
+	for i := 0; i < rtType.NumField(); i++ {
+		gotFields = append(gotFields, rtType.Field(i).Name)
+	}
+	wantFields := []string{
+		"seenKeys",
+		"nextPartEnqueuers",
+		"resumePendingDownloads",
+		"lastItemZeroAPI",
+		"manualProbeOnce",
+		"stepCancel",
+	}
+	if !slices.Equal(gotFields, wantFields) {
+		t.Fatalf("cacheQueueRuntime fields = %v, want strictly shared fields %v", gotFields, wantFields)
+	}
+
+	// 2. weiboBackfillJob owns weiboBackfillState independently and resets it + persisted fields on complete.
+	wbJob := &weiboBackfillJob{
+		state: weiboBackfillState{
+			matched:        []backfillMatchedItem{{itemKey: "weibo:dynamic:500001", title: "Post 1"}},
+			pendingCursor:  "2:since_99",
+			pendingUIDDone: true,
+		},
+	}
+	wbEntry := &cacheQueueEntry{
+		rec: cacheQueueRecord{
+			ID:                      "cq_wb_decouple",
+			Site:                    "weibo",
+			User:                    CacheQueueBackfillUser,
+			List:                    CacheQueueListWeiboBackfill,
+			Kind:                    CacheQueueKindWeiboBackfill,
+			BackfillPhase:           backfillPhaseFastCDN,
+			BackfillSubCursor:       "1:since_01",
+			BackfillConsecRiskStops: 1,
+			CachedCount:             3,
+			SkippedCount:            2,
+			ActiveItemKey:           "weibo:dynamic:500001",
+			ActiveTitle:             "Post 1",
+			HasMore:                 true,
+			Status:                  CacheQueueRunning,
+		},
+		strategy: wbJob,
+	}
+	wbJob.OnItemFinishedLocked(nil, wbEntry, "weibo:dynamic:500001", true)
+	if wbEntry.rec.BackfillConsecRiskStops != 0 {
+		t.Fatalf("weiboBackfillJob OnItemFinishedLocked(cached=true) did not clear BackfillConsecRiskStops: %d", wbEntry.rec.BackfillConsecRiskStops)
+	}
+	wbEntry.rec.BackfillConsecRiskStops = 2
+	wbJob.OnResumeLocked(&wbEntry.rec)
+	if wbEntry.rec.BackfillConsecRiskStops != 0 {
+		t.Fatalf("weiboBackfillJob OnResumeLocked did not clear BackfillConsecRiskStops: %d", wbEntry.rec.BackfillConsecRiskStops)
+	}
+	wbJob.OnCompleteLocked(wbEntry)
+	if len(wbJob.state.matched) != 0 || wbJob.state.pendingCursor != "" || wbJob.state.pendingUIDDone {
+		t.Fatalf("weiboBackfillJob OnCompleteLocked did not clear typed state: %+v", wbJob.state)
+	}
+	if wbEntry.rec.HasMore || wbEntry.rec.BackfillPhase != "" || wbEntry.rec.BackfillSubCursor != "" ||
+		wbEntry.rec.ActiveItemKey != "" || wbEntry.rec.ActiveTitle != "" || wbEntry.rec.Note != "已补全 3 条，跳过 2 条" {
+		t.Fatalf("weiboBackfillJob OnCompleteLocked record mismatch: %+v", wbEntry.rec)
+	}
+
+	// 3. siteBackfillJob owns siteBackfillState independently (matched, sub counters, pending cursor, offlineAudioDone).
+	sbJob := &siteBackfillJob{
+		state: siteBackfillState{
+			matched:          []siteBackfillMatchedItem{{itemKey: "douyin:video:7001"}},
+			subTotal:         40,
+			subPages:         3,
+			subZeroPages:     2,
+			pendingCursor:    "cursor_next",
+			pendingUIDDone:   true,
+			offlineAudioDone: map[string]bool{"bilibili:video:BV1audio001": true},
+		},
+	}
+	sbJob.resetSubCounters()
+	if sbJob.state.subTotal != 0 || sbJob.state.subPages != 0 || sbJob.state.subZeroPages != 0 {
+		t.Fatalf("siteBackfillJob resetSubCounters failed: %+v", sbJob.state)
+	}
+	if len(sbJob.state.matched) != 1 || !sbJob.state.offlineAudioDone["bilibili:video:BV1audio001"] {
+		t.Fatalf("resetSubCounters unexpectedly cleared matched or offlineAudioDone: %+v", sbJob.state)
+	}
+	sbEntry := &cacheQueueEntry{
+		rec: cacheQueueRecord{
+			ID:                      "cq_sb_decouple",
+			Site:                    "bilibili",
+			User:                    CacheQueueBackfillUser,
+			List:                    CacheQueueListSiteBackfill,
+			Kind:                    CacheQueueKindSiteBackfill,
+			BackfillPhase:           backfillPhaseOfflineAudio,
+			BackfillSubCursor:       "cur",
+			BackfillConsecRiskStops: 1,
+			CachedCount:             4,
+			SkippedCount:            1,
+			ActiveItemKey:           "bilibili:video:BV1audio001",
+			ActiveTitle:             "Audio Video",
+			HasMore:                 true,
+			Status:                  CacheQueueRunning,
+		},
+		strategy: sbJob,
+	}
+	sbJob.OnCompleteLocked(sbEntry)
+	if len(sbJob.state.matched) != 0 || sbJob.state.pendingCursor != "" || sbJob.state.pendingUIDDone || len(sbJob.state.offlineAudioDone) != 0 {
+		t.Fatalf("siteBackfillJob OnCompleteLocked did not clear typed state: %+v", sbJob.state)
+	}
+	if sbEntry.rec.HasMore || sbEntry.rec.BackfillPhase != "" || sbEntry.rec.BackfillSubCursor != "" ||
+		sbEntry.rec.ActiveItemKey != "" || sbEntry.rec.Note != "已补全 4 条，跳过 1 条" {
+		t.Fatalf("siteBackfillJob OnCompleteLocked record mismatch: %+v", sbEntry.rec)
+	}
+}
+
+func TestWeiboBackfillStrategyDeclarativeOutcomes(t *testing.T) {
+	t.Parallel()
+
+	baseNow := time.Date(2026, 12, 10, 11, 0, 0, 0, time.UTC)
+	newWeiboEnv := func(t *testing.T, srvURL string) (*Backend, *fakeQueueClock) {
+		t.Helper()
+		clk := newFakeQueueClock(baseNow)
+		opts := Options{
+			Locations:        testLocations(t),
+			Desktop:          NewMockDesktop(),
+			DisableBgWorkers: true,
+			CacheQueueClock:  clk,
+			CacheQueueRand:   func(int) int { return 0 },
+		}
+		if srvURL != "" {
+			opts.WeiboOpts = weibo.ClientOptions{
+				AllowLocalhost: true,
+				MinInterval:    -1,
+				JitterMax:      -1,
+				Endpoints: weibo.Endpoints{
+					PCBasicInfo:  srvURL + "/ajax/setting/getBasicInfo",
+					ProfileInfo:  srvURL + "/ajax/profile/info",
+					StatusesShow: srvURL + "/ajax/statuses/show",
+				},
+			}
+		}
+		b, err := NewBackend(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = b.Close() })
+		b.dl.SetBackoffScale(time.Millisecond)
+		return b, clk
+	}
+
+	t.Run("complete_when_no_candidates", func(t *testing.T) {
+		b, _ := newWeiboEnv(t, "")
+		wbJob := &weiboBackfillJob{
+			state: weiboBackfillState{pendingCursor: "stale"},
+		}
+		entry := &cacheQueueEntry{
+			rec: cacheQueueRecord{
+				ID: "cq_wb_empty", Site: string(site.Weibo), User: CacheQueueBackfillUser,
+				List: CacheQueueListWeiboBackfill, Kind: CacheQueueKindWeiboBackfill,
+				Origin: CacheQueueOriginBackfill, Status: CacheQueueRunning, HasMore: true,
+			},
+			rt:       cacheQueueRuntime{seenKeys: map[string]bool{}},
+			strategy: wbJob,
+		}
+		b.queue.mu.Lock()
+		b.queue.tasks = []*cacheQueueEntry{entry}
+		b.queue.runStrategyStepLocked(context.Background(), site.Weibo, entry)
+		if entry.rec.Status != CacheQueueCompleted || entry.rec.Note != "已补全 0 条，跳过 0 条" || wbJob.state.pendingCursor != "" {
+			t.Fatalf("empty weibo backfill outcome mismatch: rec=%+v state=%+v", entry.rec, wbJob.state)
+		}
+	})
+
+	t.Run("auth_pause_for_tier_c_when_logged_out", func(t *testing.T) {
+		b, _ := newWeiboEnv(t, "")
+		img := makeServiceTestJPEG(t, 1200, 800, color.RGBA{R: 50, G: 80, B: 180, A: 255})
+		saveSynthMediaItem(t, b, "weibo/500000010/posts/5000000000010001", library.ItemMetadata{
+			Site: "weibo", Kind: "dynamic", ID: "dynamic:5000000000010001", Status: "complete",
+			Title: "Tier C Needs API", Text: "正文", CacheStandardVersion: 2, EditCount: 1,
+			Author: library.ItemAuthor{Site: "weibo", UID: "500000010", Name: "WBAuth"},
+			Media:  []library.MediaFile{{Role: "image", Path: "images/01.jpg", Width: 1200, Height: 800, Bytes: int64(len(img))}},
+		}, map[string][]byte{"images/01.jpg": img})
+
+		entry := &cacheQueueEntry{
+			rec: cacheQueueRecord{
+				ID: "cq_wb_auth", Site: string(site.Weibo), User: CacheQueueBackfillUser,
+				List: CacheQueueListWeiboBackfill, Kind: CacheQueueKindWeiboBackfill,
+				Origin: CacheQueueOriginBackfill, Status: CacheQueueRunning, ActiveItemKey: "stale",
+			},
+			rt:       cacheQueueRuntime{seenKeys: map[string]bool{}},
+			strategy: &weiboBackfillJob{},
+		}
+		b.queue.mu.Lock()
+		b.queue.tasks = []*cacheQueueEntry{entry}
+		b.queue.runStrategyStepLocked(context.Background(), site.Weibo, entry)
+		if entry.rec.Status != CacheQueuePaused || entry.rec.PauseReason != "auth_required" || entry.rec.ActiveItemKey != "" {
+			t.Fatalf("expected auth pause clearing active fields, got rec=%+v", entry.rec)
+		}
+	})
+
+	t.Run("fast_cdn_storage_and_auth_restore_match_while_429_skips_without_site_backoff", func(t *testing.T) {
+		b, _ := newWeiboEnv(t, "")
+		img := makeServiceTestJPEG(t, 1200, 800, color.RGBA{R: 60, G: 110, B: 170, A: 255})
+		wbItem := saveSynthMediaItem(t, b, "weibo/500000011/posts/5000000000010002", library.ItemMetadata{
+			Site: "weibo", Kind: "dynamic", ID: "dynamic:5000000000010002", Status: "complete",
+			Title: "FastCDN Match", Text: "正文", CacheStandardVersion: 2,
+			Author:    library.ItemAuthor{Site: "weibo", UID: "500000011", Name: "WBFast"},
+			Media:     []library.MediaFile{{Role: "image", Path: "images/01.jpg", Width: 1200, Height: 800, Bytes: int64(len(img))}},
+			NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "pic10002", Image: "images/01.jpg", Width: 1200, Height: 800}},
+		}, map[string][]byte{"images/01.jpg": img})
+
+		newMatchedEntry := func(id string) (*cacheQueueEntry, *weiboBackfillJob) {
+			job := &weiboBackfillJob{
+				state: weiboBackfillState{
+					matched:        []backfillMatchedItem{{itemKey: wbItem.ItemKey, title: wbItem.Title}},
+					pendingCursor:  "3:since_42",
+					pendingUIDDone: false,
+				},
+			}
+			return &cacheQueueEntry{
+				rec: cacheQueueRecord{
+					ID: id, Site: string(site.Weibo), User: CacheQueueBackfillUser,
+					List: CacheQueueListWeiboBackfill, Kind: CacheQueueKindWeiboBackfill,
+					Origin: CacheQueueOriginBackfill, Status: CacheQueueRunning,
+				},
+				rt:       cacheQueueRuntime{seenKeys: map[string]bool{}},
+				strategy: job,
+			}, job
+		}
+
+		// 1. Storage error pauses entry and restores match into weiboBackfillState.
+		b.dl.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
+			return roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+				return nil, &os.PathError{Op: "write", Path: "synth", Err: errors.New("no space left")}
+			})
+		})
+		eStorage, jobStorage := newMatchedEntry("cq_wb_cdn_storage")
+		b.queue.mu.Lock()
+		b.queue.tasks = []*cacheQueueEntry{eStorage}
+		b.queue.runStrategyStepLocked(context.Background(), site.Weibo, eStorage)
+		if eStorage.rec.Status != CacheQueuePaused || eStorage.rec.PauseReason != "storage" {
+			t.Fatalf("storage error should pause entry, got status=%s reason=%s", eStorage.rec.Status, eStorage.rec.PauseReason)
+		}
+		if len(jobStorage.state.matched) != 1 || jobStorage.state.pendingCursor != "3:since_42" {
+			t.Fatalf("storage error must restore match and keep pendingCursor, got state=%+v", jobStorage.state)
+		}
+
+		// 2. Auth error triggers site-wide pause and restores match into weiboBackfillState.
+		b.dl.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
+			return roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+				return nil, &site.Error{Site: site.Weibo, Kind: site.ErrKindAuthRequired, Message: "expired"}
+			})
+		})
+		eAuth, jobAuth := newMatchedEntry("cq_wb_cdn_auth")
+		sibling := &cacheQueueEntry{
+			rec:      cacheQueueRecord{ID: "cq_wb_sibling", Site: string(site.Weibo), User: "500000011", List: "posts", Status: CacheQueueQueued},
+			strategy: &creatorListJob{},
+		}
+		b.queue.mu.Lock()
+		b.queue.tasks = []*cacheQueueEntry{eAuth, sibling}
+		b.queue.runStrategyStepLocked(context.Background(), site.Weibo, eAuth)
+		if eAuth.rec.Status != CacheQueuePaused || sibling.rec.Status != CacheQueuePaused || sibling.rec.PauseReason != "auth_required" {
+			t.Fatalf("auth error should trigger site-wide pause: eAuth=%s sibling=%s/%s", eAuth.rec.Status, sibling.rec.Status, sibling.rec.PauseReason)
+		}
+		if len(jobAuth.state.matched) != 1 {
+			t.Fatalf("auth error must restore match, got state=%+v", jobAuth.state)
+		}
+
+		// 3. Optional /oslarge/ CDN HTTP 429 skips item without tripping site-wide backoff and commits pendingCursor.
+		b.dl.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
+			return roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusTooManyRequests,
+					Status:     "429 Too Many Requests",
+					Header:     http.Header{},
+					Body:       io.NopCloser(strings.NewReader("rate limited")),
+				}, nil
+			})
+		})
+		e429, job429 := newMatchedEntry("cq_wb_cdn_429")
+		b.queue.mu.Lock()
+		b.queue.tasks = []*cacheQueueEntry{e429}
+		b.queue.runStrategyStepLocked(context.Background(), site.Weibo, e429)
+		if e429.rec.Status != CacheQueueWaiting || e429.rec.SkippedCount != 1 || e429.rec.BackfillSubCursor != "3:since_42" || len(job429.state.matched) != 0 {
+			t.Fatalf("CDN 429 should skip and commit cursor into slow API wait: rec=%+v state=%+v", e429.rec, job429.state)
+		}
+		if inBackoff, _ := b.subs.IsSiteInBackoff(string(site.Weibo)); inBackoff {
+			t.Fatal("CDN 429 must NOT trip Weibo site-wide JSON API backoff")
+		}
+	})
+
+	t.Run("tier_c2_quota_backoff_consec_risk_pause_and_complete_with_skip_recheck_refreeze", func(t *testing.T) {
+		var mode atomic.Int32 // 0 = risk_control (418), 1 = unavailable (deleted)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/ajax/setting/getBasicInfo":
+				_, _ = w.Write([]byte(`{"ok":1,"data":{"uid":500000012,"screen_name":"WBRisk"}}`))
+			case "/ajax/profile/info":
+				_, _ = w.Write([]byte(`{"ok":1,"data":{"user":{"id":500000012,"idstr":"500000012","screen_name":"WBRisk"}}}`))
+			case "/ajax/statuses/show":
+				if mode.Load() == 0 {
+					w.WriteHeader(418)
+					_, _ = w.Write([]byte(`{"ok":0,"msg":"risk"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"ok":0,"error_code":20101,"msg":"由于作者设置，你暂时没有这条微博的查看权限哦"}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		b, _ := newWeiboEnv(t, srv.URL)
+		if st, err := b.LoginWithCookie(context.Background(), "weibo", "SUB=SYNTH_WB_STRAT; SUBP=0033", ""); err != nil || !st.LoggedIn {
+			t.Fatalf("LoginWithCookie(weibo): st=%+v err=%v", st, err)
+		}
+		img := makeServiceTestJPEG(t, 1200, 800, color.RGBA{R: 90, G: 60, B: 140, A: 255})
+		wbItem := saveSynthMediaItem(t, b, "weibo/500000012/posts/5000000000010003", library.ItemMetadata{
+			Site: "weibo", Kind: "dynamic", ID: "dynamic:5000000000010003", Status: "complete",
+			Title: "Tier C2 Risk/Complete", Text: "正文", CacheStandardVersion: 2, EditCount: 1,
+			SkipAutoRecheck: true, SkipAutoRecheckVersion: 0,
+			Author: library.ItemAuthor{Site: "weibo", UID: "500000012", Name: "WBRisk"},
+			Media:  []library.MediaFile{{Role: "image", Path: "images/01.jpg", Width: 1200, Height: 800, Bytes: int64(len(img))}},
+		}, map[string][]byte{"images/01.jpg": img})
+
+		entry := &cacheQueueEntry{
+			rec: cacheQueueRecord{
+				ID: "cq_wb_c2", Site: string(site.Weibo), User: CacheQueueBackfillUser,
+				List: CacheQueueListWeiboBackfill, Kind: CacheQueueKindWeiboBackfill,
+				Origin: CacheQueueOriginBackfill, Status: CacheQueueRunning, HasMore: true,
+			},
+			rt:       cacheQueueRuntime{seenKeys: map[string]bool{}},
+			strategy: &weiboBackfillJob{},
+		}
+		b.queue.mu.Lock()
+		b.queue.tasks = []*cacheQueueEntry{entry}
+
+		// 1. Pre-existing site backoff blocks Tier C2 via queueStepEnv.acquireProbeOrBackoffLocked.
+		b.subs.RecordSiteAutomaticStopFor(string(site.Weibo), "subscription", site.ErrKindRiskControl)
+		b.queue.runStrategyStepLocked(context.Background(), site.Weibo, entry)
+		if entry.rec.Status != CacheQueueWaitingBackoff {
+			t.Fatalf("expected waiting_backoff when site is backed off, got %s", entry.rec.Status)
+		}
+		b.subs.ClearSiteBackoff(string(site.Weibo))
+
+		// 2. Two consecutive live risk_control responses: 1st -> waiting_backoff (isolated), 2nd -> self-paused.
+		b.queue.mu.Lock()
+		entry.rec.Status = CacheQueueRunning
+		b.queue.runStrategyStepLocked(context.Background(), site.Weibo, entry)
+		if entry.rec.Status != CacheQueueWaitingBackoff || entry.rec.BackfillConsecRiskStops != 1 {
+			t.Fatalf("1st risk_control: status=%s consec=%d", entry.rec.Status, entry.rec.BackfillConsecRiskStops)
+		}
+		if inBackoff, _ := b.subs.IsSiteInBackoff(string(site.Weibo)); inBackoff {
+			t.Fatal("weibo backfill risk_control must stay isolated from site-wide backoff")
+		}
+		b.queue.mu.Lock()
+		entry.rec.Status = CacheQueueRunning
+		b.queue.runStrategyStepLocked(context.Background(), site.Weibo, entry)
+		if entry.rec.Status != CacheQueuePaused || entry.rec.PauseReason != "risk_control" {
+			t.Fatalf("2nd risk_control should self-pause, got status=%s reason=%s", entry.rec.Status, entry.rec.PauseReason)
+		}
+
+		// 3. Final unavailable post completes backfill and advances version-released SkipAutoRecheckVersion.
+		mode.Store(1)
+		b.queue.mu.Lock()
+		entry.rec.Status = CacheQueueRunning
+		entry.ensureStrategy().OnResumeLocked(&entry.rec)
+		b.queue.runStrategyStepLocked(context.Background(), site.Weibo, entry)
+		if entry.rec.Status != CacheQueueCompleted || entry.rec.SkippedCount != 1 || entry.rec.Note != "已补全 0 条，跳过 1 条" {
+			t.Fatalf("expected completed on final unavailable post, got rec=%+v", entry.rec)
+		}
+		gotMeta, ok, err := b.lib.GetItem(wbItem.ItemKey)
+		if err != nil || !ok {
+			t.Fatalf("GetItem after complete: ok=%v err=%v", ok, err)
+		}
+		if !gotMeta.SkipAutoRecheck || gotMeta.SkipAutoRecheckVersion != library.WeiboCacheStandardVersion {
+			t.Fatalf("expected SkipAutoRecheckVersion=%d after unavailable Tier C2, got skip=%v ver=%d",
+				library.WeiboCacheStandardVersion, gotMeta.SkipAutoRecheck, gotMeta.SkipAutoRecheckVersion)
+		}
+	})
+}
+
+func TestSiteBackfillStrategyDeclarativeOutcomes(t *testing.T) {
+	t.Parallel()
+
+	baseNow := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	t.Run("auth_pause_quota_backoff_consec_risk_and_complete", func(t *testing.T) {
+		clk := newFakeQueueClock(baseNow)
+		var mode atomic.Int32 // 0 = risk_control (403/empty), 1 = unavailable
+		dySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if mode.Load() == 0 {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte("ArgusSecurityPlugin blocked"))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status_code":0,"aweme_detail":null,"filter_detail":{"aweme_id":"7600000000000090001","filter_reason":"status_deleted"}}`))
+		}))
+		defer dySrv.Close()
+
+		b, err := NewBackend(Options{
+			Locations:        testLocations(t),
+			Desktop:          NewMockDesktop(),
+			DisableBgWorkers: true,
+			CacheQueueClock:  clk,
+			CacheQueueRand:   func(int) int { return 0 },
+			DouyinOpts: douyin.ClientOptions{
+				AllowLocalhost: true,
+				MinInterval:    -1,
+				JitterMax:      -1,
+				Endpoints:      douyin.Endpoints{AwemeDetail: dySrv.URL + "/aweme/detail/"},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.Close()
+
+		img := makeServiceTestJPEG(t, 800, 600, color.RGBA{R: 120, G: 80, B: 60, A: 255})
+		dyItem := saveSynthMediaItem(t, b, "douyin/sec_sb_1/works/7600000000000090001", library.ItemMetadata{
+			Site: "douyin", Kind: "dynamic", ID: "dynamic:7600000000000090001", Status: "complete",
+			Title: "Douyin Backfill Item", CacheStandardVersion: 1,
+			SkipAutoRecheck: true, SkipAutoRecheckVersion: 0,
+			Author: library.ItemAuthor{Site: "douyin", UID: "sec_sb_1", Name: "DYBF"},
+			Media:  []library.MediaFile{{Role: "image", Path: "images/01.jpg", Width: 800, Height: 600, Bytes: int64(len(img))}},
+		}, map[string][]byte{"images/01.jpg": img})
+
+		sbJob := &siteBackfillJob{}
+		entry := &cacheQueueEntry{
+			rec: cacheQueueRecord{
+				ID: "cq_sb_dy", Site: string(site.Douyin), User: CacheQueueBackfillUser,
+				List: CacheQueueListSiteBackfill, Kind: CacheQueueKindSiteBackfill,
+				Origin: CacheQueueOriginBackfill, BackfillPhase: backfillPhaseSiteStandard,
+				Status: CacheQueueRunning, HasMore: true,
+			},
+			rt:       cacheQueueRuntime{seenKeys: map[string]bool{}},
+			strategy: sbJob,
+		}
+		b.queue.mu.Lock()
+		b.queue.tasks = []*cacheQueueEntry{entry}
+
+		// 1. Logged out -> declarative auth pause.
+		b.queue.runStrategyStepLocked(context.Background(), site.Douyin, entry)
+		if entry.rec.Status != CacheQueuePaused || entry.rec.PauseReason != "auth_required" {
+			t.Fatalf("expected auth_required pause when logged out, got status=%s reason=%s", entry.rec.Status, entry.rec.PauseReason)
+		}
+
+		// 2. Logged in + exhausted background quota -> declarative quota backoff.
+		seedDouyinLogin(t, b)
+		curSet := b.GetSettings()
+		dyPol := curSet.SitePolicies[string(site.Douyin)]
+		dyPol.HourlyQuota = 10
+		curSet.SitePolicies[string(site.Douyin)] = dyPol
+		if _, err := b.UpdateSettings(curSet); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 10; i++ {
+			_ = b.subs.SiteAutomaticRequestAllowedFor(string(site.Douyin), "cache_queue")
+		}
+		b.queue.mu.Lock()
+		entry.rec.Status = CacheQueueRunning
+		b.queue.runStrategyStepLocked(context.Background(), site.Douyin, entry)
+		if entry.rec.Status != CacheQueueWaitingBackoff || entry.rec.StopReason != backoffReasonText(site.ErrKindQuota) {
+			t.Fatalf("expected quota waiting_backoff, got status=%s reason=%q", entry.rec.Status, entry.rec.StopReason)
+		}
+
+		// Restore generous quota for risk/complete tests.
+		dyPol.HourlyQuota = 200
+		curSet.SitePolicies[string(site.Douyin)] = dyPol
+		if _, err := b.UpdateSettings(curSet); err != nil {
+			t.Fatal(err)
+		}
+
+		// 3. Two consecutive risk_control stops -> 1st waiting_backoff (isolated), 2nd self-paused.
+		b.queue.mu.Lock()
+		entry.rec.Status = CacheQueueRunning
+		b.queue.runStrategyStepLocked(context.Background(), site.Douyin, entry)
+		if entry.rec.Status != CacheQueueWaitingBackoff || entry.rec.BackfillConsecRiskStops != 1 {
+			t.Fatalf("1st douyin risk: status=%s consec=%d stopReason=%q", entry.rec.Status, entry.rec.BackfillConsecRiskStops, entry.rec.StopReason)
+		}
+		if inBackoff, _ := b.subs.IsSiteInBackoff(string(site.Douyin)); inBackoff {
+			t.Fatal("douyin site_backfill risk_control must be isolated from site-wide backoff")
+		}
+		b.queue.mu.Lock()
+		entry.rec.Status = CacheQueueRunning
+		b.queue.runStrategyStepLocked(context.Background(), site.Douyin, entry)
+		if entry.rec.Status != CacheQueuePaused || entry.rec.PauseReason != "risk_control" {
+			t.Fatalf("2nd douyin risk should self-pause, got status=%s reason=%s", entry.rec.Status, entry.rec.PauseReason)
+		}
+
+		// 4. Final unavailable item completes cleanly and advances version-released SkipAutoRecheckVersion.
+		mode.Store(1)
+		b.queue.mu.Lock()
+		entry.rec.Status = CacheQueueRunning
+		sbJob.OnResumeLocked(&entry.rec)
+		b.queue.runStrategyStepLocked(context.Background(), site.Douyin, entry)
+		if entry.rec.Status != CacheQueueCompleted || entry.rec.SkippedCount != 1 || entry.rec.Note != "已补全 0 条，跳过 1 条" {
+			t.Fatalf("expected completed on final unavailable douyin item, got rec=%+v", entry.rec)
+		}
+		gotMeta, ok, err := b.lib.GetItem(dyItem.ItemKey)
+		if err != nil || !ok {
+			t.Fatalf("GetItem: ok=%v err=%v", ok, err)
+		}
+		if !gotMeta.SkipAutoRecheck || gotMeta.SkipAutoRecheckVersion != library.DouyinCacheStandardVersion {
+			t.Fatalf("expected SkipAutoRecheckVersion=%d, got skip=%v ver=%d",
+				library.DouyinCacheStandardVersion, gotMeta.SkipAutoRecheck, gotMeta.SkipAutoRecheckVersion)
+		}
+	})
+
+	t.Run("x_risk_control_triggers_site_wide_backoff", func(t *testing.T) {
+		clk := newFakeQueueClock(baseNow)
+		homeBytes := readXSiteTestdata(t, "webpack_home.html")
+		mainBytes := readXSiteTestdata(t, "webpack_main.js")
+		ondemandBytes := readXSiteTestdata(t, "webpack_ondemand.js")
+		xSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/home":
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				_, _ = w.Write(homeBytes)
+				return
+			case "/responsive-web/client-web/main.synth01a.js":
+				w.Header().Set("Content-Type", "application/javascript")
+				_, _ = w.Write(mainBytes)
+				return
+			case "/responsive-web/client-web/ondemand.s.synth02a.js":
+				w.Header().Set("Content-Type", "application/javascript")
+				_, _ = w.Write(ondemandBytes)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"errors":[{"code":326,"message":"locked"}]}`))
+		}))
+		defer xSrv.Close()
+
+		b, err := NewBackend(Options{
+			Locations:        testLocations(t),
+			Desktop:          NewMockDesktop(),
+			DisableBgWorkers: true,
+			CacheQueueClock:  clk,
+			CacheQueueRand:   func(int) int { return 0 },
+			XOpts: x.ClientOptions{
+				AllowLocalhost:     true,
+				MinInterval:        -1,
+				RateLimitJitterMax: -1,
+				AssetTransport:     newXAbsRewriteTransport(t, xSrv),
+				Now:                func() time.Time { return baseNow },
+				Sleep:              func(context.Context, time.Duration) error { return nil },
+				TxIDOptions: []x.TxIDOption{
+					x.WithTxIDClock(func() time.Time { return baseNow }),
+					x.WithTxIDRandByte(func() (byte, error) { return 0x42, nil }),
+				},
+				Endpoints: x.Endpoints{
+					HomeURL:         xSrv.URL + "/home",
+					AccountSettings: xSrv.URL + "/i/api/1.1/account/settings.json",
+					GraphQLBase:     xSrv.URL + "/i/api/graphql",
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.Close()
+		seedXCookieCred(t, b)
+
+		img := makeServiceTestJPEG(t, 800, 600, color.RGBA{R: 30, G: 130, B: 90, A: 255})
+		saveSynthMediaItem(t, b, "x/900001/posts/1900000000000000001", library.ItemMetadata{
+			Site: "x", Kind: "dynamic", ID: "dynamic:1900000000000000001", Status: "complete",
+			Title: "X Risk Item", CacheStandardVersion: 1,
+			Author: library.ItemAuthor{Site: "x", UID: "900001", Name: "XBF"},
+			Media:  []library.MediaFile{{Role: "image", Path: "images/01.jpg", Width: 800, Height: 600, Bytes: int64(len(img))}},
+		}, map[string][]byte{"images/01.jpg": img})
+
+		entry := &cacheQueueEntry{
+			rec: cacheQueueRecord{
+				ID: "cq_sb_x", Site: string(site.X), User: CacheQueueBackfillUser,
+				List: CacheQueueListSiteBackfill, Kind: CacheQueueKindSiteBackfill,
+				Origin: CacheQueueOriginBackfill, BackfillPhase: backfillPhaseSiteStandard,
+				Status: CacheQueueRunning, HasMore: true,
+			},
+			rt:       cacheQueueRuntime{seenKeys: map[string]bool{}},
+			strategy: &siteBackfillJob{},
+		}
+		b.queue.mu.Lock()
+		b.queue.tasks = []*cacheQueueEntry{entry}
+		b.queue.runStrategyStepLocked(context.Background(), site.X, entry)
+		if entry.rec.Status != CacheQueueWaitingBackoff || entry.rec.BackfillConsecRiskStops != 1 {
+			t.Fatalf("X site_backfill risk: status=%s consec=%d", entry.rec.Status, entry.rec.BackfillConsecRiskStops)
+		}
+		if inBackoff, _ := b.subs.IsSiteInBackoff(string(site.X)); !inBackoff {
+			t.Fatal("X site_backfill risk_control must NOT be isolated from X site-wide backoff")
+		}
+	})
+
+	t.Run("bilibili_offline_audio_phase_runs_logged_out_and_during_backoff", func(t *testing.T) {
+		clk := newFakeQueueClock(baseNow)
+		biliSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "offline audio pass must not make network calls", http.StatusInternalServerError)
+		}))
+		defer biliSrv.Close()
+
+		b, err := NewBackend(Options{
+			Locations:        testLocations(t),
+			Desktop:          NewMockDesktop(),
+			DisableBgWorkers: true,
+			CacheQueueClock:  clk,
+			CacheQueueRand:   func(int) int { return 0 },
+			BilibiliOpts: bilibili.ClientOptions{
+				AllowLocalhost: true,
+				PacingInterval: -1,
+				Endpoints: bilibili.Endpoints{
+					APIBase: biliSrv.URL, PassportBase: biliSrv.URL, WWWBase: biliSrv.URL,
+					SpaceBase: biliSrv.URL, DynamicBase: biliSrv.URL,
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.Close()
+
+		curSet := b.GetSettings()
+		curSet.Download.SaveCover = false
+		curSet.Download.SaveDanmaku = false
+		curSet.Download.SaveSubtitles = false
+		curSet.Download.VideoQuality = "best"
+		curSet.Download.PreferLosslessAudio = true
+		if _, err := b.UpdateSettings(curSet); err != nil {
+			t.Fatal(err)
+		}
+		// Keep Bilibili logged OUT and in active backoff!
+		b.subs.RecordSiteAutomaticStopFor(string(site.Bilibili), "subscription", site.ErrKindRiskControl)
+
+		fragAudio, err := download.BuildSyntheticAudioM4S(16)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pubTs := baseNow.Add(-10 * 24 * time.Hour).Unix()
+		probedAt := baseNow.Add(-2 * 24 * time.Hour).Format(time.RFC3339)
+		item := saveSynthMediaItem(t, b, "bilibili/9001/videos/BV1strat00001", library.ItemMetadata{
+			Site: "bilibili", Kind: "video", ID: "video:BV1strat00001", RawID: "BV1strat00001",
+			Title: "Offline Audio Strategy Item", Status: "complete",
+			PubTs: pubTs, Duration: 60, CacheStandardVersion: 3,
+			Author: library.ItemAuthor{Site: "bilibili", Mid: 9001, UID: "9001", Name: "BiliOff"},
+			Parts: []library.VideoPartRecord{{
+				Page: 1, CID: 101, Title: "P1", Duration: 60, File: "P01.mp4",
+				DanmakuState: "skipped", SubtitleState: "skipped", ChaptersChecked: true,
+				Video: library.PartVideoInfo{Quality: 80},
+				Audio: library.PartAudioInfo{Quality: 30251, SavedAs: "P01.audio-30251.m4a"},
+				Available: library.PartAvailableInfo{
+					ProbedAt:  probedAt,
+					BestVideo: 80,
+					BestAudio: 30251,
+					HasFlac:   true,
+				},
+			}},
+			Media: []library.MediaFile{
+				{Role: "video", Path: "P01.mp4", Bytes: 4},
+				{Role: "audio", Path: "P01.audio-30251.m4a", Bytes: int64(len(fragAudio))},
+			},
+		}, map[string][]byte{
+			"P01.mp4":             []byte("MP4S"),
+			"P01.audio-30251.m4a": fragAudio,
+		})
+
+		sbJob := &siteBackfillJob{}
+		entry := &cacheQueueEntry{
+			rec: cacheQueueRecord{
+				ID: "cq_bili_off_strat", Site: string(site.Bilibili), User: CacheQueueBackfillUser,
+				List: CacheQueueListSiteBackfill, Kind: CacheQueueKindSiteBackfill,
+				Origin: CacheQueueOriginBackfill, BackfillPhase: backfillPhaseOfflineAudio,
+				Status: CacheQueueRunning, HasMore: true,
+			},
+			rt:       cacheQueueRuntime{seenKeys: map[string]bool{}},
+			strategy: sbJob,
+		}
+		if sbJob.RequiresLogin(entry.rec) || !sbJob.BypassBackoff(entry.rec) {
+			t.Fatal("bilibili offline_audio must bypass login and backoff")
+		}
+		b.queue.mu.Lock()
+		b.queue.tasks = []*cacheQueueEntry{entry}
+		b.queue.runStrategyStepLocked(context.Background(), site.Bilibili, entry)
+		if entry.rec.Status != CacheQueueCompleted || entry.rec.CachedCount != 1 || len(sbJob.state.offlineAudioDone) != 0 {
+			t.Fatalf("offline audio should repair, stamp v4, complete and clear state: rec=%+v state=%+v", entry.rec, sbJob.state)
+		}
+		after, ok, err := b.lib.GetItem(item.ItemKey)
+		if err != nil || !ok || after.CacheStandardVersion != library.BilibiliVideoStandardVersion {
+			t.Fatalf("after offline audio item: ok=%v err=%v std=%d", ok, err, after.CacheStandardVersion)
+		}
+	})
+
+	t.Run("storage_error_pauses_entry_via_errorOutcomeLocked", func(t *testing.T) {
+		clk := newFakeQueueClock(baseNow)
+		b, err := NewBackend(Options{
+			Locations:        testLocations(t),
+			Desktop:          NewMockDesktop(),
+			DisableBgWorkers: true,
+			CacheQueueClock:  clk,
+			CacheQueueRand:   func(int) int { return 0 },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.Close()
+
+		sbJob := &siteBackfillJob{}
+		entry := &cacheQueueEntry{
+			rec: cacheQueueRecord{
+				ID: "cq_sb_storage", Site: string(site.Douyin), User: CacheQueueBackfillUser,
+				List: CacheQueueListSiteBackfill, Kind: CacheQueueKindSiteBackfill,
+				Status: CacheQueueRunning,
+			},
+			strategy: sbJob,
+		}
+		b.queue.mu.Lock()
+		env := &queueStepEnv{m: b.queue, siteID: site.Douyin, entry: entry}
+		out, handled := env.errorOutcomeLocked(sbJob, &os.PathError{Op: "open", Path: "synth", Err: errors.New("disk full")}, false, true, nil)
+		if !handled || out.kind != stepPause || out.pauseReason != "storage" {
+			b.queue.mu.Unlock()
+			t.Fatalf("expected handled storage stepPause, got handled=%v out=%+v", handled, out)
+		}
+		b.queue.applyStepOutcomeLocked(site.Douyin, entry, sbJob, out)
+		if entry.rec.Status != CacheQueuePaused || entry.rec.PauseReason != "storage" {
+			t.Fatalf("expected paused/storage after applyStepOutcomeLocked, got %+v", entry.rec)
+		}
+	})
 }

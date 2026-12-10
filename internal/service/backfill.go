@@ -782,6 +782,7 @@ func (b *Backend) startSiteBackfillTask(siteID site.ID, total int, initialPhase 
 		rt: cacheQueueRuntime{
 			seenKeys: make(map[string]bool),
 		},
+		strategy: &siteBackfillJob{},
 	}
 	m.tasks = append(m.tasks, entry)
 	if err := m.saveLocked(); err != nil {
@@ -881,6 +882,7 @@ func (b *Backend) StartWeiboBackfill(ctx context.Context) (CacheQueueTask, error
 		rt: cacheQueueRuntime{
 			seenKeys: make(map[string]bool),
 		},
+		strategy: &weiboBackfillJob{},
 	}
 	m.tasks = append(m.tasks, entry)
 	if err := m.saveLocked(); err != nil {
@@ -977,12 +979,7 @@ func (m *cacheQueueManager) markBackfillProcessedLocked(entry *cacheQueueEntry, 
 	}
 }
 
-func (m *cacheQueueManager) completeBackfillLocked(entry *cacheQueueEntry) cacheQueueRecord {
-	nowStr := m.nowRFC3339()
-	entry.rec.Status = CacheQueueCompleted
-	entry.rec.PauseReason = ""
-	entry.rec.StopReason = ""
-	entry.rec.NextRunAt = ""
+func clearBackfillCompletionRecordLocked(entry *cacheQueueEntry) {
 	entry.rec.ActiveItemKey = ""
 	entry.rec.ActiveTitle = ""
 	entry.rec.HasMore = false
@@ -990,14 +987,23 @@ func (m *cacheQueueManager) completeBackfillLocked(entry *cacheQueueEntry) cache
 	entry.rec.BackfillSubCursor = ""
 	entry.rec.BackfillConsecRiskStops = 0
 	entry.rec.Note = fmt.Sprintf("已补全 %d 条，跳过 %d 条", entry.rec.CachedCount, entry.rec.SkippedCount)
-	entry.rec.UpdatedAt = nowStr
-	entry.rt.backfillMatched = nil
-	entry.rt.siteBackfillMatched = nil
-	resetSiteBackfillSubCountersLocked(entry)
-	entry.rt.backfillPendingCursor = ""
-	entry.rt.backfillPendingUIDDone = false
-	m.saveLoggedLocked("backfill_complete")
-	return entry.rec
+}
+
+func (b *Backend) reconcileSkipAutoRecheckAfterBackfill(ctx context.Context, itemKey string, progressed bool, err error) {
+	if b == nil || itemKey == "" || ctx.Err() != nil {
+		return
+	}
+	if err == nil {
+		if progressed {
+			b.clearVersionReleasedSkipAutoRecheck(itemKey)
+		} else {
+			b.advanceVersionReleasedSkipAutoRecheck(itemKey)
+		}
+		return
+	}
+	if isRemoteDegradedOrUnavailableError(err) {
+		b.advanceVersionReleasedSkipAutoRecheck(itemKey)
+	}
 }
 
 const (
@@ -1005,38 +1011,6 @@ const (
 	siteBackfillSubMaxZeroMatchPages = 8
 	siteBackfillSubTimeCutoffSlack   = 24 * time.Hour
 )
-
-func resetSiteBackfillSubCountersLocked(entry *cacheQueueEntry) {
-	if entry == nil {
-		return
-	}
-	entry.rt.siteBackfillSubTotal = 0
-	entry.rt.siteBackfillSubPages = 0
-	entry.rt.siteBackfillSubZeroPages = 0
-}
-
-func (m *cacheQueueManager) scheduleFastCDNWaitLocked(entry *cacheQueueEntry, phase, reason string) cacheQueueRecord {
-	delay := m.fastCDNDelayLocked()
-	now := m.clock.Now().UTC()
-	nextAt := now.Add(delay)
-	entry.rec.BackfillPhase = phase
-	entry.rec.PauseReason = ""
-	entry.rec.ActiveItemKey = ""
-	entry.rec.ActiveTitle = ""
-	entry.rec.UpdatedAt = now.Format(time.RFC3339)
-	if m.hasEarlierRunnableOnSiteLocked(site.Weibo, entry) {
-		entry.rec.Status = CacheQueueQueued
-		entry.rec.StopReason = ""
-		entry.rec.NextRunAt = ""
-		m.saveLoggedLocked("backfill_yield_reordered")
-		return entry.rec
-	}
-	entry.rec.Status = CacheQueueWaiting
-	entry.rec.StopReason = reason
-	entry.rec.NextRunAt = nextAt.Format(time.RFC3339)
-	m.saveLoggedLocked("backfill_fast_wait")
-	return entry.rec
-}
 
 func isBackfillStorageError(err error) bool {
 	if err == nil {
@@ -1050,7 +1024,86 @@ func isBackfillStorageError(err error) bool {
 		bilibili.IsKind(err, "storage")
 }
 
-func (m *cacheQueueManager) scheduleSlowAPIWaitLocked(entry *cacheQueueEntry, phase, defaultReason string, cached bool) cacheQueueRecord {
+// --- weiboBackfillJob ---
+
+// weiboBackfillState holds typed in-memory timeline-match buffering state for the
+// 3-tier Weibo historical backfill queue, decoupled from cacheQueueRuntime.
+type weiboBackfillState struct {
+	matched        []backfillMatchedItem
+	pendingCursor  string
+	pendingUIDDone bool
+}
+
+type weiboBackfillJob struct {
+	state weiboBackfillState
+}
+
+func (j *weiboBackfillJob) Kind() queueJobKind                         { return queueJobKindWeiboBackfill }
+func (j *weiboBackfillJob) Priority() queueJobPriority                 { return queuePriorityLow }
+func (j *weiboBackfillJob) VisibleWhenLoggedOut(cacheQueueRecord) bool { return false }
+func (j *weiboBackfillJob) ListLabel(cacheQueueRecord) string          { return "历史缓存补全" }
+func (j *weiboBackfillJob) CompletedStatusText(cacheQueueRecord) string {
+	return "已完成（已到列表末尾）"
+}
+func (j *weiboBackfillJob) RequiresLogin(cacheQueueRecord) bool { return false }
+func (j *weiboBackfillJob) StartupPause(*Backend, cacheQueueRecord) (string, string, bool) {
+	return "", "", false
+}
+
+func (j *weiboBackfillJob) BypassBackoff(rec cacheQueueRecord) bool {
+	return rec.Status == CacheQueueWaiting &&
+		(rec.BackfillPhase == backfillPhaseFastCDN || rec.BackfillPhase == backfillPhaseOfflineLinks)
+}
+
+func (j *weiboBackfillJob) ErrorPolicy(rec cacheQueueRecord, err error) queueErrorDecision {
+	return backfillErrorPolicy(rec, err)
+}
+
+func (j *weiboBackfillJob) OnResumeLocked(rec *cacheQueueRecord) {
+	rec.BackfillConsecRiskStops = 0
+}
+
+func (j *weiboBackfillJob) OnPhaseBFinished(*Backend, cacheQueueRecord, queuePhaseBResult) {}
+
+func (j *weiboBackfillJob) OnItemFinishedLocked(_ *cacheQueueManager, entry *cacheQueueEntry, _ string, cached bool) (cacheQueueRecord, bool) {
+	if cached {
+		entry.rec.BackfillConsecRiskStops = 0
+	}
+	return cacheQueueRecord{}, false
+}
+
+func (j *weiboBackfillJob) OnCompleteLocked(entry *cacheQueueEntry) {
+	clearBackfillCompletionRecordLocked(entry)
+	j.state = weiboBackfillState{}
+}
+
+func (j *weiboBackfillJob) fastCDNWaitOutcomeLocked(
+	m *cacheQueueManager,
+	entry *cacheQueueEntry,
+	phase, reason string,
+	afterUnlock func(),
+) stepOutcome {
+	entry.rec.BackfillPhase = phase
+	return stepOutcome{
+		kind:                    stepWait,
+		waitDelay:               m.fastCDNDelayLocked(),
+		forceWait:               true,
+		yieldIfPreempted:        true,
+		skipSiteCooldownOnYield: true,
+		clearActive:             true,
+		waitReason:              reason,
+		saveOp:                  "backfill_fast_wait",
+		afterUnlock:             afterUnlock,
+	}
+}
+
+func (j *weiboBackfillJob) slowAPIWaitOutcomeLocked(
+	m *cacheQueueManager,
+	entry *cacheQueueEntry,
+	phase, defaultReason string,
+	cached bool,
+	afterUnlock func(),
+) stepOutcome {
 	p := m.pacingForSite(site.Weibo)
 	if entry.rec.RestThreshold <= 0 {
 		entry.rec.RestThreshold = m.pickRestThresholdForSiteLocked(site.Weibo)
@@ -1074,175 +1127,61 @@ func (m *cacheQueueManager) scheduleSlowAPIWaitLocked(entry *cacheQueueEntry, ph
 	if phase == "" || phase == backfillPhaseFastCDN || phase == backfillPhaseOfflineLinks {
 		phase = backfillPhaseFallbackDetail
 	}
-	now := m.clock.Now().UTC()
-	nextAt := now.Add(delay)
 	entry.rec.BackfillPhase = phase
-	entry.rec.PauseReason = ""
-	entry.rec.ActiveItemKey = ""
-	entry.rec.ActiveTitle = ""
-	entry.rec.UpdatedAt = now.Format(time.RFC3339)
-	if m.hasEarlierRunnableOnSiteLocked(site.Weibo, entry) {
-		m.recordSiteCooldownLocked(site.Weibo, nextAt)
-		entry.rec.Status = CacheQueueQueued
-		entry.rec.StopReason = ""
-		entry.rec.NextRunAt = ""
-		m.saveLoggedLocked("backfill_api_yield_reordered")
-		return entry.rec
+	return stepOutcome{
+		kind:             stepWait,
+		waitDelay:        delay,
+		forceWait:        true,
+		yieldIfPreempted: true,
+		clearActive:      true,
+		waitReason:       reason,
+		saveOp:           "backfill_api_wait",
+		afterUnlock:      afterUnlock,
 	}
-	entry.rec.Status = CacheQueueWaiting
-	entry.rec.StopReason = reason
-	entry.rec.NextRunAt = nextAt.Format(time.RFC3339)
-	m.saveLoggedLocked("backfill_api_wait")
-	return entry.rec
 }
 
-// advanceWeiboBackfillStep executes one unit of work for the 3-tier historical
-// Weibo backfill queue (Tier A offline links -> Tier B pure CDN 2-5s -> Tier C1
-// subscribed mymblog -> Tier C2 fallback statuses/show).
+// advanceWeiboBackfillStep executes one step of the Weibo backfill strategy.
 // Caller holds m.mu on entry; this method unlocks m.mu before returning.
 func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry *cacheQueueEntry) {
+	if entry.strategy == nil {
+		entry.strategy = &weiboBackfillJob{}
+	}
+	m.runStrategyStepLocked(ctx, site.Weibo, entry)
+}
+
+// Step executes one unit of work for the 3-tier historical Weibo backfill queue
+// (Tier A offline links -> Tier B pure CDN 2-5s -> Tier C1 subscribed mymblog ->
+// Tier C2 fallback statuses/show) and returns a declarative stepOutcome.
+func (j *weiboBackfillJob) Step(ctx context.Context, env *queueStepEnv) stepOutcome {
+	m := env.m
+	entry := env.entry
 	if m.b == nil || m.b.lib == nil || m.b.dl == nil {
-		rec := m.completeBackfillLocked(entry)
-		m.mu.Unlock()
-		m.notifyState(rec)
-		return
+		return stepOutcome{kind: stepComplete, saveOp: "backfill_complete"}
 	}
 
-	processed := make(map[string]bool, len(entry.rec.ProcessedKeys))
-	for _, k := range entry.rec.ProcessedKeys {
-		if k != "" {
-			processed[k] = true
-		}
-	}
-	for k := range entry.rt.seenKeys {
-		processed[k] = true
+	// Drain buffered matched posts from the last mymblog page at 2–5s fast CDN pacing
+	// before fetching the next page (DEC-089: isolated from Weibo JSON API backoff).
+	if len(j.state.matched) > 0 {
+		return j.stepDrainMatchedLocked(ctx, env)
 	}
 
-	// If we have buffered matched posts from the last mymblog page, drain one
-	// at 2–5s fast CDN pacing before fetching the next page!
-	// DEC-089: pure-CDN /oslarge/ downloads are isolated from Weibo JSON API backoff.
-	if len(entry.rt.backfillMatched) > 0 {
-		match := entry.rt.backfillMatched[0]
-		entry.rt.backfillMatched = entry.rt.backfillMatched[1:]
-		entry.rec.BackfillPhase = backfillPhaseFastCDN
-		entry.rec.ActiveItemKey = match.itemKey
-		entry.rec.ActiveTitle = sanitizeQueueText(match.title)
-		entry.rec.UpdatedAt = m.nowRFC3339()
-		stepCtx, stepCancel := context.WithCancel(ctx)
-		entry.rt.stepCancel = stepCancel
-		m.mu.Unlock()
-
-		res, bErr := m.b.dl.BackfillWeiboNoWMCompanions(
-			stepCtx,
-			match.itemKey,
-			m.b.weibo.MediaTransport(),
-			match.overrides,
-			func(meta library.ItemMetadata) (library.ItemMetadata, bool) {
-				return cleanLegacyInlineLinksInItem(meta, match.remoteLinks)
-			},
-		)
-
-		m.mu.Lock()
-		stepCancel()
-		entry.rt.stepCancel = nil
-		if entry.rec.Status != CacheQueueRunning || ctx.Err() != nil {
-			// Put item back if paused/canceled mid-step so it is not lost.
-			if bErr != nil && ctx.Err() == nil {
-				entry.rt.backfillMatched = append([]backfillMatchedItem{match}, entry.rt.backfillMatched...)
-			}
-			m.mu.Unlock()
-			return
-		}
-		if bErr != nil {
-			kind := site.KindOf(bErr)
-			if kind == site.ErrKindAuthRequired {
-				entry.rt.backfillMatched = append([]backfillMatchedItem{match}, entry.rt.backfillMatched...)
-				m.mu.Unlock()
-				m.pauseForSite(site.Weibo, "auth_required", "微博登录已失效，重新登录后自动继续")
-				return
-			}
-			if isBackfillStorageError(bErr) {
-				entry.rt.backfillMatched = append([]backfillMatchedItem{match}, entry.rt.backfillMatched...)
-				entry.rec.Status = CacheQueuePaused
-				entry.rec.PauseReason = "storage"
-				entry.rec.StopReason = "存储空间不足或写入失败，已暂停补全"
-				entry.rec.NextRunAt = ""
-				entry.rec.UpdatedAt = m.nowRFC3339()
-				m.saveLoggedLocked("backfill_storage_pause")
-				rec := entry.rec
-				m.mu.Unlock()
-				m.notifyState(rec)
-				return
-			}
-			if isBackoffOrQuotaKind(kind) && m.b != nil {
-				// Optional /oslarge/ CDN 418/429 skips this item for this run without stamping v3
-				// and without tripping Weibo JSON API site-wide backoff (DEC-089).
-				m.b.logInfo(fmt.Sprintf("backfill.fast_cdn_skip site=weibo item=%s kind=%s", match.itemKey, kind))
-			}
-			m.markBackfillProcessedLocked(entry, match.itemKey)
-			entry.rec.SkippedCount++
-		} else {
-			m.markBackfillProcessedLocked(entry, match.itemKey)
-			if res.AddedCompanions > 0 || res.LinksCleaned {
-				entry.rec.CachedCount++
-				m.appendBackfillRecentLocked(entry, match.itemKey, match.title, m.nowRFC3339())
-			} else {
-				entry.rec.SkippedCount++
-			}
-		}
-		// Once the buffered page matches drain completely, commit the pending mymblog cursor advance
-		// and pace the next JSON API call under slow API pacing (40–150s), NOT 2–5s CDN pacing!
-		var rec cacheQueueRecord
-		if len(entry.rt.backfillMatched) > 0 {
-			rec = m.scheduleFastCDNWaitLocked(entry, backfillPhaseFastCDN, "纯 CDN 快速补全中")
-		} else {
-			if entry.rt.backfillPendingUIDDone {
-				entry.rec.BackfillSubIndex++
-				entry.rec.BackfillSubCursor = ""
-			} else if entry.rt.backfillPendingCursor != "" {
-				entry.rec.BackfillSubCursor = sanitizeQueueCursor(entry.rt.backfillPendingCursor)
-			}
-			entry.rt.backfillPendingCursor = ""
-			entry.rt.backfillPendingUIDDone = false
-			rec = m.scheduleSlowAPIWaitLocked(entry, backfillPhaseSubscribedTimeline, "等待下一次微博列表检查", false)
-		}
-		m.mu.Unlock()
-		if ctx.Err() == nil {
-			if bErr == nil {
-				if res.AddedCompanions > 0 || res.LinksCleaned {
-					m.b.clearVersionReleasedSkipAutoRecheck(match.itemKey)
-				} else {
-					m.b.advanceVersionReleasedSkipAutoRecheck(match.itemKey)
-				}
-			} else if isRemoteDegradedOrUnavailableError(bErr) {
-				m.b.advanceVersionReleasedSkipAutoRecheck(match.itemKey)
-			}
-		}
-		if bErr == nil && m.b.events != nil {
-			m.b.events.PublishSite(EventLibraryChanged, string(site.Weibo), match.itemKey)
-		}
-		m.notifyState(rec)
-		return
-	}
-
-	// Scan current offline library state (outside lock so SQLite never blocks queue lock).
-	m.mu.Unlock()
-	buckets, scanErr := m.b.scanWeiboBackfillBuckets(processed)
-	m.mu.Lock()
-	if entry.rec.Status != CacheQueueRunning || ctx.Err() != nil {
-		m.mu.Unlock()
-		return
+	processed := collectProcessedKeysLocked(entry)
+	var (
+		buckets weiboBackfillBuckets
+		scanErr error
+	)
+	if env.runUnlocked(ctx, func() {
+		buckets, scanErr = m.b.scanWeiboBackfillBuckets(processed)
+	}) {
+		return stepOutcome{kind: stepAborted}
 	}
 	if scanErr != nil {
-		entry.rec.Status = CacheQueuePaused
-		entry.rec.PauseReason = "storage"
-		entry.rec.StopReason = sanitizeQueueText("读取本地媒体库失败：" + scanErr.Error())
-		entry.rec.UpdatedAt = m.nowRFC3339()
-		m.saveLoggedLocked("backfill_scan_err")
-		rec := entry.rec
-		m.mu.Unlock()
-		m.notifyState(rec)
-		return
+		return stepOutcome{
+			kind:        stepPause,
+			pauseReason: "storage",
+			stopReason:  "读取本地媒体库失败：" + scanErr.Error(),
+			saveOp:      "backfill_scan_err",
+		}
 	}
 
 	doneSoFar := entry.rec.CachedCount + entry.rec.SkippedCount
@@ -1251,27 +1190,185 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 	}
 
 	if buckets.summary.TotalItems == 0 {
-		rec := m.completeBackfillLocked(entry)
-		m.mu.Unlock()
-		m.notifyState(rec)
-		if m.b.events != nil {
-			m.b.events.PublishSite(EventLibraryChanged, string(site.Weibo), "backfill:completed")
+		return stepOutcome{
+			kind:   stepComplete,
+			saveOp: "backfill_complete",
+			afterUnlock: func() {
+				if m.b.events != nil {
+					m.b.events.PublishSite(EventLibraryChanged, string(site.Weibo), "backfill:completed")
+				}
+			},
 		}
-		return
 	}
 
 	// --- Tier A: Pure offline legacy inline-URL cleanup (0 network requests, 0 delay) ---
 	if len(buckets.offlineLinkOnly) > 0 {
-		batch := buckets.offlineLinkOnly
-		entry.rec.BackfillPhase = backfillPhaseOfflineLinks
-		entry.rec.UpdatedAt = m.nowRFC3339()
-		m.mu.Unlock()
+		return j.stepOfflineLinksLocked(ctx, env, buckets)
+	}
 
+	// --- Tier B: Pure CDN /oslarge/ fast backfill (0 Weibo JSON API calls, 2–5s pacing) ---
+	if len(buckets.fastCDN) > 0 {
+		return j.stepFastCDNLocked(ctx, env, buckets)
+	}
+
+	// --- Tier C: Items missing pic_id / quality / editHistory require Weibo API ---
+	if !m.hasSiteLogin(site.Weibo) {
+		return stepOutcome{
+			kind:        stepPause,
+			pauseReason: "auth_required",
+			stopReason:  "剩余历史条目需查询微博接口，请先登录微博后继续",
+			clearActive: true,
+			saveOp:      "backfill_auth_pause",
+		}
+	}
+
+	// --- Tier C1: Batch-match subscribed Weibo authors via mymblog ---
+	if len(entry.rec.BackfillSubUIDs) == 0 && len(buckets.subscribedUIDs) > 0 {
+		entry.rec.BackfillSubUIDs = append([]string(nil), buckets.subscribedUIDs...)
+		entry.rec.BackfillSubIndex = 0
+		entry.rec.BackfillSubCursor = ""
+	}
+	for entry.rec.BackfillSubIndex < len(entry.rec.BackfillSubUIDs) {
+		uid := entry.rec.BackfillSubUIDs[entry.rec.BackfillSubIndex]
+		if len(buckets.subscribedByUID[uid]) > 0 {
+			break
+		}
+		entry.rec.BackfillSubIndex++
+		entry.rec.BackfillSubCursor = ""
+	}
+	if entry.rec.BackfillSubIndex < len(entry.rec.BackfillSubUIDs) {
+		return j.stepSubscribedTimelineLocked(ctx, env, buckets)
+	}
+
+	// --- Tier C2: Fallback per-item GetPost (statuses/show) ---
+	return j.stepFallbackDetailLocked(ctx, env, buckets)
+}
+
+func (j *weiboBackfillJob) runFastCDNItemLocked(
+	ctx context.Context,
+	env *queueStepEnv,
+	itemKey, title string,
+	overrides []download.WeiboBackfillSlotOverride,
+	remoteLinks []TextLinkDTO,
+	onRestore func(),
+	nextOutcome func(afterUnlock func()) stepOutcome,
+) stepOutcome {
+	m := env.m
+	entry := env.entry
+
+	entry.rec.BackfillPhase = backfillPhaseFastCDN
+	entry.rec.ActiveItemKey = itemKey
+	entry.rec.ActiveTitle = sanitizeQueueText(title)
+	entry.rec.UpdatedAt = m.nowRFC3339()
+
+	var (
+		res  download.WeiboBackfillResult
+		bErr error
+	)
+	aborted := env.runUnlockedRawCancellable(ctx, func(stepCtx context.Context) {
+		res, bErr = m.b.dl.BackfillWeiboNoWMCompanions(
+			stepCtx,
+			itemKey,
+			m.b.weibo.MediaTransport(),
+			overrides,
+			func(meta library.ItemMetadata) (library.ItemMetadata, bool) {
+				return cleanLegacyInlineLinksInItem(meta, remoteLinks)
+			},
+		)
+	})
+	if aborted {
+		if bErr != nil && ctx.Err() == nil && onRestore != nil {
+			onRestore()
+		}
+		return stepOutcome{kind: stepAborted}
+	}
+
+	if bErr != nil {
+		if out, handled := env.errorOutcomeLocked(j, bErr, false, false, nil); handled {
+			if onRestore != nil {
+				onRestore()
+			}
+			return out
+		}
+		if kind := site.KindOf(bErr); isBackoffOrQuotaKind(kind) && m.b != nil {
+			// Optional /oslarge/ CDN 418/429 skips this item for this run without stamping v3
+			// and without tripping Weibo JSON API site-wide backoff (DEC-089).
+			m.b.logInfo(fmt.Sprintf("backfill.fast_cdn_skip site=weibo item=%s kind=%s", itemKey, kind))
+		}
+		m.markBackfillProcessedLocked(entry, itemKey)
+		entry.rec.SkippedCount++
+	} else {
+		m.markBackfillProcessedLocked(entry, itemKey)
+		if res.AddedCompanions > 0 || res.LinksCleaned {
+			entry.rec.CachedCount++
+			m.appendBackfillRecentLocked(entry, itemKey, title, m.nowRFC3339())
+		} else {
+			entry.rec.SkippedCount++
+		}
+	}
+
+	progressed := bErr == nil && (res.AddedCompanions > 0 || res.LinksCleaned)
+	afterUnlock := func() {
+		m.b.reconcileSkipAutoRecheckAfterBackfill(ctx, itemKey, progressed, bErr)
+		if bErr == nil && m.b.events != nil {
+			m.b.events.PublishSite(EventLibraryChanged, string(site.Weibo), itemKey)
+		}
+	}
+	return nextOutcome(afterUnlock)
+}
+
+func (j *weiboBackfillJob) stepDrainMatchedLocked(ctx context.Context, env *queueStepEnv) stepOutcome {
+	m := env.m
+	entry := env.entry
+
+	match := j.state.matched[0]
+	j.state.matched = j.state.matched[1:]
+	restore := func() {
+		j.state.matched = append([]backfillMatchedItem{match}, j.state.matched...)
+	}
+	return j.runFastCDNItemLocked(
+		ctx, env,
+		match.itemKey, match.title, match.overrides, match.remoteLinks,
+		restore,
+		func(afterUnlock func()) stepOutcome {
+			if len(j.state.matched) > 0 {
+				return j.fastCDNWaitOutcomeLocked(m, entry, backfillPhaseFastCDN, "纯 CDN 快速补全中", afterUnlock)
+			}
+			// Once the buffered page matches drain completely, commit the pending mymblog cursor advance
+			// and pace the next JSON API call under slow API pacing, NOT 2–5s CDN pacing.
+			if j.state.pendingUIDDone {
+				entry.rec.BackfillSubIndex++
+				entry.rec.BackfillSubCursor = ""
+			} else if j.state.pendingCursor != "" {
+				entry.rec.BackfillSubCursor = sanitizeQueueCursor(j.state.pendingCursor)
+			}
+			j.state.pendingCursor = ""
+			j.state.pendingUIDDone = false
+			return j.slowAPIWaitOutcomeLocked(m, entry, backfillPhaseSubscribedTimeline, "等待下一次微博列表检查", false, afterUnlock)
+		},
+	)
+}
+
+func (j *weiboBackfillJob) stepOfflineLinksLocked(
+	ctx context.Context,
+	env *queueStepEnv,
+	buckets weiboBackfillBuckets,
+) stepOutcome {
+	m := env.m
+	entry := env.entry
+
+	batch := buckets.offlineLinkOnly
+	entry.rec.BackfillPhase = backfillPhaseOfflineLinks
+	entry.rec.UpdatedAt = m.nowRFC3339()
+
+	var (
+		updatedKeys     []string
+		processedKeys   []string
+		recentAdded     []CacheQueueRecentItem
+		storagePauseErr error
+	)
+	aborted := env.runUnlocked(ctx, func() {
 		removeWM := m.b.weiboRemoveWatermarkEnabled()
-		var updatedKeys []string
-		var processedKeys []string
-		var recentAdded []CacheQueueRecentItem
-		var storagePauseErr error
 		nowStr := m.nowRFC3339()
 		for _, item := range batch {
 			if ctx.Err() != nil {
@@ -1324,204 +1421,114 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 				CachedAt: nowStr,
 			})
 		}
+	})
 
-		m.mu.Lock()
-		for _, k := range processedKeys {
-			m.markBackfillProcessedLocked(entry, k)
-		}
-		entry.rec.CachedCount += len(updatedKeys)
-		entry.rec.SkippedCount += len(processedKeys) - len(updatedKeys)
-		for _, r := range recentAdded {
-			m.appendBackfillRecentLocked(entry, r.ItemKey, r.Title, r.CachedAt)
-		}
-		entry.rec.UpdatedAt = m.nowRFC3339()
-		if storagePauseErr != nil {
-			entry.rec.Status = CacheQueuePaused
-			entry.rec.PauseReason = "storage"
-			entry.rec.StopReason = "存储空间不足或写入失败，已暂停补全"
-			entry.rec.NextRunAt = ""
-			m.saveLoggedLocked("backfill_storage_pause")
-			rec := entry.rec
-			m.mu.Unlock()
-			m.publishBackfillBatchLibraryChanged(updatedKeys)
-			m.notifyState(rec)
-			return
-		}
-		// If nothing remains after Tier A, complete right away!
-		if len(buckets.fastCDN) == 0 && len(buckets.subscribedUIDs) == 0 && len(buckets.fallbackDetail) == 0 {
-			rec := m.completeBackfillLocked(entry)
-			m.mu.Unlock()
-			m.publishBackfillBatchLibraryChanged(updatedKeys)
-			m.notifyState(rec)
-			return
-		}
-		m.saveLoggedLocked("backfill_tier_a")
-		rec := entry.rec
-		m.mu.Unlock()
-		m.publishBackfillBatchLibraryChanged(updatedKeys)
-		m.notifyState(rec)
-		return
+	for _, k := range processedKeys {
+		m.markBackfillProcessedLocked(entry, k)
 	}
-
-	// --- Tier B: Pure CDN /oslarge/ fast backfill (0 Weibo JSON API calls, 2–5s pacing, isolated from JSON API backoff) ---
-	if len(buckets.fastCDN) > 0 {
-		item := buckets.fastCDN[0]
-		title := trimQueueSummaryTitle(firstNonEmpty(item.Title, item.Text, item.RawID))
-		entry.rec.BackfillPhase = backfillPhaseFastCDN
-		entry.rec.ActiveItemKey = item.ItemKey
-		entry.rec.ActiveTitle = sanitizeQueueText(title)
-		entry.rec.UpdatedAt = m.nowRFC3339()
-		stepCtx, stepCancel := context.WithCancel(ctx)
-		entry.rt.stepCancel = stepCancel
-		m.mu.Unlock()
-
-		res, bErr := m.b.dl.BackfillWeiboNoWMCompanions(
-			stepCtx,
-			item.ItemKey,
-			m.b.weibo.MediaTransport(),
-			nil,
-			func(meta library.ItemMetadata) (library.ItemMetadata, bool) {
-				return cleanLegacyInlineLinksInItem(meta, nil)
-			},
-		)
-
-		m.mu.Lock()
-		stepCancel()
-		entry.rt.stepCancel = nil
-		if entry.rec.Status != CacheQueueRunning || ctx.Err() != nil {
-			m.mu.Unlock()
-			return
+	entry.rec.CachedCount += len(updatedKeys)
+	entry.rec.SkippedCount += len(processedKeys) - len(updatedKeys)
+	for _, r := range recentAdded {
+		m.appendBackfillRecentLocked(entry, r.ItemKey, r.Title, r.CachedAt)
+	}
+	afterUnlock := func() {
+		m.publishBackfillBatchLibraryChanged(site.Weibo, "offline_links", updatedKeys)
+	}
+	if aborted {
+		if len(processedKeys) > 0 {
+			entry.rec.UpdatedAt = m.nowRFC3339()
+			m.saveLoggedLocked("backfill_tier_a")
 		}
-		if bErr != nil {
-			kind := site.KindOf(bErr)
-			if kind == site.ErrKindAuthRequired {
-				m.mu.Unlock()
-				m.pauseForSite(site.Weibo, "auth_required", "微博登录已失效，重新登录后自动继续")
-				return
-			}
-			if isBackfillStorageError(bErr) {
-				entry.rec.Status = CacheQueuePaused
-				entry.rec.PauseReason = "storage"
-				entry.rec.StopReason = "存储空间不足或写入失败，已暂停补全"
-				entry.rec.NextRunAt = ""
-				entry.rec.UpdatedAt = m.nowRFC3339()
-				m.saveLoggedLocked("backfill_storage_pause")
-				rec := entry.rec
-				m.mu.Unlock()
-				m.notifyState(rec)
-				return
-			}
-			if isBackoffOrQuotaKind(kind) && m.b != nil {
-				// Optional /oslarge/ CDN 418/429 skips this item for this run without stamping v3
-				// and without tripping Weibo JSON API site-wide backoff (DEC-089).
-				m.b.logInfo(fmt.Sprintf("backfill.fast_cdn_skip site=weibo item=%s kind=%s", item.ItemKey, kind))
-			}
-			m.markBackfillProcessedLocked(entry, item.ItemKey)
-			entry.rec.SkippedCount++
-		} else {
-			m.markBackfillProcessedLocked(entry, item.ItemKey)
-			if res.AddedCompanions > 0 || res.LinksCleaned {
-				entry.rec.CachedCount++
-				m.appendBackfillRecentLocked(entry, item.ItemKey, title, m.nowRFC3339())
-			} else {
-				entry.rec.SkippedCount++
-			}
+		return stepOutcome{kind: stepAborted, afterUnlock: afterUnlock}
+	}
+	if storagePauseErr != nil {
+		return stepOutcome{
+			kind:        stepPause,
+			pauseReason: "storage",
+			stopReason:  "存储空间不足或写入失败，已暂停补全",
+			saveOp:      "backfill_storage_pause",
+			afterUnlock: afterUnlock,
 		}
-		var rec cacheQueueRecord
-		switch {
-		case len(buckets.fastCDN) > 1:
-			rec = m.scheduleFastCDNWaitLocked(entry, backfillPhaseFastCDN, "纯 CDN 快速补全中")
-		case len(buckets.subscribedUIDs) > 0:
-			rec = m.scheduleSlowAPIWaitLocked(entry, backfillPhaseSubscribedTimeline, "准备按已订阅博主列表补全历史条目", false)
-		case len(buckets.fallbackDetail) > 0:
-			rec = m.scheduleSlowAPIWaitLocked(entry, backfillPhaseFallbackDetail, "准备按单条详情补全历史条目", false)
-		default:
-			rec = m.completeBackfillLocked(entry)
+	}
+	if len(buckets.fastCDN) == 0 && len(buckets.subscribedUIDs) == 0 && len(buckets.fallbackDetail) == 0 {
+		return stepOutcome{
+			kind:        stepComplete,
+			saveOp:      "backfill_complete",
+			afterUnlock: afterUnlock,
 		}
-		m.mu.Unlock()
-		if ctx.Err() == nil {
-			if bErr == nil {
-				if res.AddedCompanions > 0 || res.LinksCleaned {
-					m.b.clearVersionReleasedSkipAutoRecheck(item.ItemKey)
-				} else {
-					m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+	}
+	return stepOutcome{
+		kind:        stepContinue,
+		saveOp:      "backfill_tier_a",
+		notify:      true,
+		afterUnlock: afterUnlock,
+	}
+}
+
+func (j *weiboBackfillJob) stepFastCDNLocked(
+	ctx context.Context,
+	env *queueStepEnv,
+	buckets weiboBackfillBuckets,
+) stepOutcome {
+	m := env.m
+	entry := env.entry
+	item := buckets.fastCDN[0]
+	title := trimQueueSummaryTitle(firstNonEmpty(item.Title, item.Text, item.RawID))
+	return j.runFastCDNItemLocked(
+		ctx, env,
+		item.ItemKey, title, nil, nil,
+		nil,
+		func(afterUnlock func()) stepOutcome {
+			switch {
+			case len(buckets.fastCDN) > 1:
+				return j.fastCDNWaitOutcomeLocked(m, entry, backfillPhaseFastCDN, "纯 CDN 快速补全中", afterUnlock)
+			case len(buckets.subscribedUIDs) > 0:
+				return j.slowAPIWaitOutcomeLocked(m, entry, backfillPhaseSubscribedTimeline, "准备按已订阅博主列表补全历史条目", false, afterUnlock)
+			case len(buckets.fallbackDetail) > 0:
+				return j.slowAPIWaitOutcomeLocked(m, entry, backfillPhaseFallbackDetail, "准备按单条详情补全历史条目", false, afterUnlock)
+			default:
+				return stepOutcome{
+					kind:        stepComplete,
+					saveOp:      "backfill_complete",
+					afterUnlock: afterUnlock,
 				}
-			} else if isRemoteDegradedOrUnavailableError(bErr) {
-				m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
 			}
-		}
-		if bErr == nil && m.b.events != nil {
-			m.b.events.PublishSite(EventLibraryChanged, string(site.Weibo), item.ItemKey)
-		}
-		m.notifyState(rec)
-		return
+		},
+	)
+}
+
+func (j *weiboBackfillJob) stepSubscribedTimelineLocked(
+	ctx context.Context,
+	env *queueStepEnv,
+	buckets weiboBackfillBuckets,
+) stepOutcome {
+	m := env.m
+	entry := env.entry
+
+	isProbe, blockedOut, blocked := env.acquireProbeOrBackoffLocked()
+	if blocked {
+		return blockedOut
 	}
 
-	// --- Tier C: Items missing pic_id require Weibo API (strict login + 100/hour quota + backoff) ---
-	if !m.hasSiteLogin(site.Weibo) {
-		entry.rec.Status = CacheQueuePaused
-		entry.rec.PauseReason = "auth_required"
-		entry.rec.StopReason = "剩余历史条目需查询微博接口，请先登录微博后继续"
-		entry.rec.NextRunAt = ""
-		entry.rec.ActiveItemKey = ""
-		entry.rec.ActiveTitle = ""
-		entry.rec.UpdatedAt = m.nowRFC3339()
-		m.saveLoggedLocked("backfill_auth_pause")
-		rec := entry.rec
-		m.mu.Unlock()
-		m.notifyState(rec)
-		return
+	uid := entry.rec.BackfillSubUIDs[entry.rec.BackfillSubIndex]
+	cur := entry.rec.BackfillSubCursor
+	pendingForUID := make(map[string]library.ItemMetadata, len(buckets.subscribedByUID[uid]))
+	for _, item := range buckets.subscribedByUID[uid] {
+		pendingForUID[strings.TrimSpace(item.RawID)] = item
 	}
 
-	// --- Tier C1: Batch-match subscribed Weibo authors via mymblog ---
-	if len(entry.rec.BackfillSubUIDs) == 0 && len(buckets.subscribedUIDs) > 0 {
-		entry.rec.BackfillSubUIDs = append([]string(nil), buckets.subscribedUIDs...)
-		entry.rec.BackfillSubIndex = 0
-		entry.rec.BackfillSubCursor = ""
-	}
-	for entry.rec.BackfillSubIndex < len(entry.rec.BackfillSubUIDs) {
-		uid := entry.rec.BackfillSubUIDs[entry.rec.BackfillSubIndex]
-		if len(buckets.subscribedByUID[uid]) > 0 {
-			break
-		}
-		entry.rec.BackfillSubIndex++
-		entry.rec.BackfillSubCursor = ""
-	}
-	if entry.rec.BackfillSubIndex < len(entry.rec.BackfillSubUIDs) {
-		isProbe := entry.rt.manualProbeOnce
-		if isProbe {
-			entry.rt.manualProbeOnce = false
-		} else if blocked, _ := m.siteBackoffOrQuotaEnd(site.Weibo, m.clock.Now()); blocked {
-			kind := site.ErrKindBackoff
-			if !m.backgroundQuotaAvailable(site.Weibo) {
-				kind = site.ErrKindQuota
-			}
-			rec := m.enterWaitingBackoffLocked(entry, site.Weibo, kind)
-			m.mu.Unlock()
-			m.notifyState(rec)
-			return
-		}
-		uid := entry.rec.BackfillSubUIDs[entry.rec.BackfillSubIndex]
-		cur := entry.rec.BackfillSubCursor
-		pendingForUID := make(map[string]library.ItemMetadata, len(buckets.subscribedByUID[uid]))
-		for _, item := range buckets.subscribedByUID[uid] {
-			pendingForUID[strings.TrimSpace(item.RawID)] = item
-		}
+	entry.rec.BackfillPhase = backfillPhaseSubscribedTimeline
+	entry.rec.ActiveItemKey = ""
+	entry.rec.ActiveTitle = sanitizeQueueText("查询已订阅微博列表 · " + uid)
+	entry.rec.UpdatedAt = m.nowRFC3339()
 
-		entry.rec.BackfillPhase = backfillPhaseSubscribedTimeline
-		entry.rec.ActiveItemKey = ""
-		entry.rec.ActiveTitle = sanitizeQueueText("查询已订阅微博列表 · " + uid)
-		entry.rec.UpdatedAt = m.nowRFC3339()
-		baseStepCtx := site.WithAutomaticRequests(ctx, "cache_queue")
-		if isProbe {
-			baseStepCtx = site.WithManualProbe(ctx)
-		}
-		stepCtx, stepCancel := context.WithCancel(baseStepCtx)
-		entry.rt.stepCancel = stepCancel
-		m.mu.Unlock()
-
+	var (
+		pg       *weibo.UserPostsPage
+		fetchErr error
+	)
+	aborted := env.runUnlockedCancellable(ctx, isProbe, nil, func(stepCtx context.Context) {
 		pageNum, sinceID := weibo.ParseCursor(cur)
-		pg, fetchErr := m.b.weibo.GetUserPosts(stepCtx, weibo.UserPostsRequest{
+		pg, fetchErr = m.b.weibo.GetUserPosts(stepCtx, weibo.UserPostsRequest{
 			UID:     uid,
 			Page:    pageNum,
 			SinceID: sinceID,
@@ -1531,132 +1538,265 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 				MaxResolution:  m.b.currentWeiboMaxResolution(),
 			},
 		})
-		if fetchErr == nil && m.b != nil {
-			if isProbe {
-				m.b.onManualSiteRequestSuccess(site.Weibo)
-			} else {
-				m.recordQueueAutomaticSuccess(site.Weibo)
-			}
+		if fetchErr == nil {
+			env.recordAPISuccess(isProbe)
 		}
-
-		m.mu.Lock()
-		stepCancel()
-		entry.rt.stepCancel = nil
-		if entry.rec.Status != CacheQueueRunning || ctx.Err() != nil {
-			m.mu.Unlock()
-			return
-		}
-		if fetchErr != nil {
-			kind := site.KindOf(fetchErr)
-			if kind == site.ErrKindAuthRequired {
-				m.mu.Unlock()
-				m.pauseForSite(site.Weibo, "auth_required", "微博登录已失效，重新登录后自动继续")
-				return
-			}
-			if isBackoffOrQuotaKind(kind) {
-				rec := m.handleSiteBackfillBackoffLocked(entry, site.Weibo, kind, fetchErr, isProbe)
-				m.mu.Unlock()
-				m.notifyState(rec)
-				return
-			}
-			// Account unavailable/schema/network on timeline: skip remaining pages for this UID
-			// so unmatched items automatically fall back to Tier C2 statuses/show.
-			entry.rec.BackfillSubIndex++
-			entry.rec.BackfillSubCursor = ""
-			rec := m.scheduleSlowAPIWaitLocked(entry, backfillPhaseSubscribedTimeline, "跳过异常博主，等待下一次微博列表检查", false)
-			m.mu.Unlock()
-			m.notifyState(rec)
-			return
-		}
-		entry.rec.BackfillConsecRiskStops = 0
-		if pg.UncertainEmpty {
-			// DEC-089: never upgrade single-account UncertainEmpty to site-wide risk_control;
-			// skip this UID's timeline so unmatched items fall back to Tier C2 cleanly.
-			entry.rec.BackfillSubIndex++
-			entry.rec.BackfillSubCursor = ""
-			rec := m.scheduleSlowAPIWaitLocked(entry, backfillPhaseSubscribedTimeline, "该博主列表暂无可见微博，等待下一次列表检查", false)
-			m.mu.Unlock()
-			m.notifyState(rec)
-			return
-		}
-
-		var matched []backfillMatchedItem
-		matchedCount := 0
-		for _, post := range pg.Posts {
-			meta, ok := pendingForUID[strings.TrimSpace(post.Mid)]
-			if !ok {
-				continue
-			}
-			delete(pendingForUID, strings.TrimSpace(post.Mid))
-			overrides, remoteLinks := buildWeiboOverridesFromPost(post)
-			matched = append(matched, backfillMatchedItem{
-				itemKey:     meta.ItemKey,
-				title:       trimQueueSummaryTitle(firstNonEmpty(meta.Title, meta.Text, post.Text, meta.RawID)),
-				overrides:   overrides,
-				remoteLinks: remoteLinks,
-			})
-			matchedCount++
-		}
-
-		nextCur := ""
-		if pg.HasMore && !pg.BottomTipsVisible {
-			nextCur = weibo.FormatCursor(pg.NextPage, pg.NextSinceID)
-		}
-		uidDone := !pg.HasMore || pg.BottomTipsVisible || nextCur == "" || nextCur == cur || len(pendingForUID) == 0
-
-		if matchedCount > 0 {
-			entry.rt.backfillMatched = matched
-			entry.rt.backfillPendingCursor = nextCur
-			entry.rt.backfillPendingUIDDone = uidDone
-			entry.rec.UpdatedAt = m.nowRFC3339()
-			m.saveLoggedLocked("backfill_sub_matched")
-			rec := entry.rec
-			m.mu.Unlock()
-			m.notifyState(rec)
-			return
-		}
-
-		if uidDone {
-			entry.rec.BackfillSubIndex++
-			entry.rec.BackfillSubCursor = ""
-		} else {
-			entry.rec.BackfillSubCursor = sanitizeQueueCursor(nextCur)
-		}
-		// Next step calls a Weibo JSON API (mymblog or statuses/show), so strictly pace at 40–150s.
-		rec := m.scheduleSlowAPIWaitLocked(entry, backfillPhaseSubscribedTimeline, "正在按已订阅博主列表匹配历史条目", false)
-		m.mu.Unlock()
-		m.notifyState(rec)
-		return
+	})
+	if aborted {
+		return stepOutcome{kind: stepAborted}
 	}
 
-	// --- Tier C2: Fallback per-item GetPost (statuses/show) under strict Weibo slow pacing & 100/h quota ---
+	if fetchErr != nil {
+		if out, handled := env.errorOutcomeLocked(j, fetchErr, isProbe, true, nil); handled {
+			return out
+		}
+		// Account unavailable/schema/network on timeline: skip remaining pages for this UID
+		// so unmatched items automatically fall back to Tier C2 statuses/show.
+		entry.rec.BackfillSubIndex++
+		entry.rec.BackfillSubCursor = ""
+		return j.slowAPIWaitOutcomeLocked(m, entry, backfillPhaseSubscribedTimeline, "跳过异常博主，等待下一次微博列表检查", false, nil)
+	}
+	entry.rec.BackfillConsecRiskStops = 0
+	if pg.UncertainEmpty {
+		// DEC-089: never upgrade single-account UncertainEmpty to site-wide risk_control;
+		// skip this UID's timeline so unmatched items fall back to Tier C2 cleanly.
+		entry.rec.BackfillSubIndex++
+		entry.rec.BackfillSubCursor = ""
+		return j.slowAPIWaitOutcomeLocked(m, entry, backfillPhaseSubscribedTimeline, "该博主列表暂无可见微博，等待下一次列表检查", false, nil)
+	}
+
+	var matched []backfillMatchedItem
+	for _, post := range pg.Posts {
+		meta, ok := pendingForUID[strings.TrimSpace(post.Mid)]
+		if !ok {
+			continue
+		}
+		delete(pendingForUID, strings.TrimSpace(post.Mid))
+		overrides, remoteLinks := buildWeiboOverridesFromPost(post)
+		matched = append(matched, backfillMatchedItem{
+			itemKey:     meta.ItemKey,
+			title:       trimQueueSummaryTitle(firstNonEmpty(meta.Title, meta.Text, post.Text, meta.RawID)),
+			overrides:   overrides,
+			remoteLinks: remoteLinks,
+		})
+	}
+
+	nextCur := ""
+	if pg.HasMore && !pg.BottomTipsVisible {
+		nextCur = weibo.FormatCursor(pg.NextPage, pg.NextSinceID)
+	}
+	uidDone := !pg.HasMore || pg.BottomTipsVisible || nextCur == "" || nextCur == cur || len(pendingForUID) == 0
+
+	if len(matched) > 0 {
+		j.state.matched = matched
+		j.state.pendingCursor = nextCur
+		j.state.pendingUIDDone = uidDone
+		return stepOutcome{
+			kind:   stepContinue,
+			saveOp: "backfill_sub_matched",
+			notify: true,
+		}
+	}
+
+	if uidDone {
+		entry.rec.BackfillSubIndex++
+		entry.rec.BackfillSubCursor = ""
+	} else {
+		entry.rec.BackfillSubCursor = sanitizeQueueCursor(nextCur)
+	}
+	return j.slowAPIWaitOutcomeLocked(m, entry, backfillPhaseSubscribedTimeline, "正在按已订阅博主列表匹配历史条目", false, nil)
+}
+
+type weiboFallbackDetailResult struct {
+	post        *weibo.Post
+	getErr      error
+	backfillErr error
+	didCache    bool
+	conflictRec *cacheConflictRecord
+}
+
+func (b *Backend) executeWeiboFallbackDetailItem(
+	ctx, stepCtx context.Context,
+	env *queueStepEnv,
+	item library.ItemMetadata,
+	isProbe bool,
+) weiboFallbackDetailResult {
+	var out weiboFallbackDetailResult
+	postOpt := weibo.PostOptions{
+		StreamOptions: weibo.StreamSelectOptions{
+			PreferredCodec: b.preferredWeiboCodec(),
+			MaxResolution:  b.currentWeiboMaxResolution(),
+		},
+	}
+	out.post, out.getErr = b.weibo.GetPost(stepCtx, item.RawID, postOpt)
+	if out.getErr != nil {
+		return out
+	}
+	if out.post == nil || out.post.Unavailable {
+		env.recordAPISuccess(isProbe)
+		return out
+	}
+
+	post := out.post
+	removeWM := b.weiboRemoveWatermarkEnabled()
+	dec := b.inspectWeiboCachedPostDeferred(*post, item, "backfill")
+
+	runNoWMCompanionBackfill := func() {
+		overrides, remoteLinks := buildWeiboOverridesFromPost(*post)
+		res, bErr := b.dl.BackfillWeiboNoWMCompanions(
+			stepCtx,
+			item.ItemKey,
+			b.weibo.MediaTransport(),
+			overrides,
+			func(meta library.ItemMetadata) (library.ItemMetadata, bool) {
+				cleaned, hadLegacy := cleanLegacyInlineLinksInItem(meta, remoteLinks)
+				changed := hadLegacy
+				if len(cleaned.Links) == 0 && len(post.Links) > 0 {
+					cleaned.Links = siteLinksToLibraryLinks(post.Links)
+					changed = true
+				}
+				if cleaned.Origin != nil && post.Retweeted != nil && len(cleaned.Origin.Links) == 0 && len(post.Retweeted.Links) > 0 {
+					cleaned.Origin.Links = siteLinksToLibraryLinks(post.Retweeted.Links)
+					changed = true
+				}
+				if post.EditCount > 0 && cleaned.EditCount == 0 {
+					cleaned.EditCount = post.EditCount
+					changed = true
+				}
+				if repairWeiboGIFFlagsInMeta(&cleaned) {
+					changed = true
+				}
+				return cleaned, changed
+			},
+		)
+		out.backfillErr = bErr
+		if bErr == nil && (res.AddedCompanions > 0 || res.LinksCleaned || res.StampedStandard) {
+			out.didCache = true
+		}
+		b.reconcileSkipAutoRecheckAfterBackfill(stepCtx, item.ItemKey, res.AddedCompanions > 0 || res.LinksCleaned, bErr)
+	}
+
+	switch dec.action {
+	case inspectConflict:
+		env.recordAPISuccess(isProbe)
+		c := dec.conflict
+		out.conflictRec = &c
+		// Additive /oslarge/ companion backfill never modifies local V1 text or primary images,
+		// so a text-only conflict still allows completing missing NoWM companions safely.
+		if dec.conflict.ReasonKind == ConflictReasonText && removeWM && library.WeiboNeedsNoWMBackfill(item, true) {
+			runNoWMCompanionBackfill()
+		}
+		if stepCtx.Err() == nil && ctx.Err() == nil {
+			b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+		}
+	case inspectEnqueue:
+		images, singleVideo := post.EffectiveMedia()
+		remoteSingleVid := singleVideo != nil && len(images) == 0
+		mediaAbbreviated := post.MediaIncomplete || post.OriginIncomplete || (post.Retweeted != nil && post.Retweeted.MediaIncomplete)
+		saveCover := b == nil || b.settings == nil || b.GetSettings().Download.SaveCover
+		if weiboTierC2NeedsFullReenqueue(item, *post, images, singleVideo, remoteSingleVid, saveCover) {
+			built, bErr := b.buildWeiboWorkPlanFromPost(post)
+			if bErr == nil {
+				_, _, stopErr := b.attachWeiboEditHistoryBestEffort(stepCtx, post, &built)
+				if stopErr != nil {
+					out.getErr = stopErr
+					return out
+				}
+				env.recordAPISuccess(isProbe)
+				var viaCopy *library.ItemVia
+				if item.Via != nil {
+					cp := *item.Via
+					viaCopy = &cp
+				}
+				dlTask, _, eErr := b.enqueueWeiboPostWithSourceInfo(stepCtx, item.RawID, "queue", viaCopy, &built)
+				if eErr != nil {
+					out.backfillErr = eErr
+					if stepCtx.Err() == nil && ctx.Err() == nil && isRemoteDegradedOrUnavailableError(eErr) {
+						b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+					}
+				} else {
+					wErr := b.dl.WaitTasks(stepCtx, dlTask.TaskID)
+					dismissed := b.consumeSilentDismissTask(dlTask.TaskID)
+					if wErr != nil {
+						if stepCtx.Err() == nil && ctx.Err() == nil && isRemoteDegradedOrUnavailableError(wErr) {
+							if b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey) {
+								dismissed = true
+							}
+						} else {
+							out.backfillErr = wErr
+						}
+					} else {
+						out.didCache = true
+					}
+					if dismissed {
+						_ = b.dl.Remove(dlTask.TaskID)
+						if b.events != nil {
+							b.events.PublishSite(EventTaskUpdated, string(site.Weibo), "auto_refreeze:"+dlTask.TaskID)
+						}
+					}
+				}
+			} else {
+				env.recordAPISuccess(isProbe)
+				out.backfillErr = bErr
+				if stepCtx.Err() == nil && ctx.Err() == nil && isRemoteDegradedOrUnavailableError(bErr) {
+					b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+				}
+			}
+		} else if removeWM && !mediaAbbreviated && library.WeiboNeedsNoWMBackfill(item, true) {
+			// Pure NoWM companion backfill (complete payload, watermark removal enabled,
+			// no full re-cache / quality upgrade needed): reuse fast BackfillWeiboNoWMCompanions.
+			env.recordAPISuccess(isProbe)
+			runNoWMCompanionBackfill()
+		} else {
+			// Abbreviated payload or watermark removal disabled: do not download /oslarge/
+			// and do not falsely stamp v5.
+			env.recordAPISuccess(isProbe)
+			if stepCtx.Err() == nil && ctx.Err() == nil {
+				b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+			}
+		}
+	default: // inspectSkipNoOp
+		env.recordAPISuccess(isProbe)
+		if removeWM && library.WeiboNeedsNoWMBackfill(item, true) {
+			runNoWMCompanionBackfill()
+		} else if dec.postInspect != nil {
+			dec.postInspect()
+			if !dec.postInspectRefreezeOnly {
+				out.didCache = true
+			}
+		}
+	}
+	return out
+}
+
+func (j *weiboBackfillJob) stepFallbackDetailLocked(
+	ctx context.Context,
+	env *queueStepEnv,
+	buckets weiboBackfillBuckets,
+) stepOutcome {
+	m := env.m
+	entry := env.entry
+
 	var remaining []library.ItemMetadata
 	remaining = append(remaining, buckets.fallbackDetail...)
 	for _, uid := range buckets.subscribedUIDs {
 		remaining = append(remaining, buckets.subscribedByUID[uid]...)
 	}
 	if len(remaining) == 0 {
-		rec := m.completeBackfillLocked(entry)
-		m.mu.Unlock()
-		m.notifyState(rec)
-		if m.b.events != nil {
-			m.b.events.PublishSite(EventLibraryChanged, string(site.Weibo), "backfill:completed")
+		return stepOutcome{
+			kind:   stepComplete,
+			saveOp: "backfill_complete",
+			afterUnlock: func() {
+				if m.b.events != nil {
+					m.b.events.PublishSite(EventLibraryChanged, string(site.Weibo), "backfill:completed")
+				}
+			},
 		}
-		return
 	}
 
-	isProbe := entry.rt.manualProbeOnce
-	if isProbe {
-		entry.rt.manualProbeOnce = false
-	} else if blocked, _ := m.siteBackoffOrQuotaEnd(site.Weibo, m.clock.Now()); blocked {
-		kind := site.ErrKindBackoff
-		if !m.backgroundQuotaAvailable(site.Weibo) {
-			kind = site.ErrKindQuota
-		}
-		rec := m.enterWaitingBackoffLocked(entry, site.Weibo, kind)
-		m.mu.Unlock()
-		m.notifyState(rec)
-		return
+	isProbe, blockedOut, blocked := env.acquireProbeOrBackoffLocked()
+	if blocked {
+		return blockedOut
 	}
 
 	item := remaining[0]
@@ -1665,251 +1805,52 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 	entry.rec.ActiveItemKey = item.ItemKey
 	entry.rec.ActiveTitle = sanitizeQueueText(title)
 	entry.rec.UpdatedAt = m.nowRFC3339()
-	baseStepCtx := site.WithAutomaticRequests(ctx, "cache_queue")
-	if isProbe {
-		baseStepCtx = site.WithManualProbe(ctx)
-	}
-	stepCtx, stepCancel := context.WithCancel(baseStepCtx)
-	entry.rt.stepCancel = stepCancel
-	m.mu.Unlock()
 
-	postOpt := weibo.PostOptions{
-		StreamOptions: weibo.StreamSelectOptions{
-			PreferredCodec: m.b.preferredWeiboCodec(),
-			MaxResolution:  m.b.currentWeiboMaxResolution(),
-		},
-	}
-	post, getErr := m.b.weibo.GetPost(stepCtx, item.RawID, postOpt)
+	var detailRes weiboFallbackDetailResult
+	aborted := env.runUnlockedCancellable(ctx, isProbe, nil, func(stepCtx context.Context) {
+		detailRes = m.b.executeWeiboFallbackDetailItem(ctx, stepCtx, env, item, isProbe)
+	})
 
-	var backfillRes download.WeiboBackfillResult
-	var backfillErr error
-	var didCache bool
-	removeWM := m.b.weiboRemoveWatermarkEnabled()
-	if getErr == nil && post != nil && !post.Unavailable {
-		dec := m.b.inspectWeiboCachedPostDeferred(*post, item, "backfill")
-		recordAPISuccess := func() {
-			if m.b != nil {
-				if isProbe {
-					m.b.onManualSiteRequestSuccess(site.Weibo)
-				} else {
-					m.recordQueueAutomaticSuccess(site.Weibo)
-				}
-			}
+	var conflicts []cacheConflictRecord
+	if detailRes.conflictRec != nil {
+		if saved := env.recordConflictLocked(*detailRes.conflictRec); saved != nil {
+			conflicts = append(conflicts, *saved)
 		}
-		runNoWMCompanionBackfill := func() {
-			overrides, remoteLinks := buildWeiboOverridesFromPost(*post)
-			backfillRes, backfillErr = m.b.dl.BackfillWeiboNoWMCompanions(
-				stepCtx,
-				item.ItemKey,
-				m.b.weibo.MediaTransport(),
-				overrides,
-				func(meta library.ItemMetadata) (library.ItemMetadata, bool) {
-					cleaned, hadLegacy := cleanLegacyInlineLinksInItem(meta, remoteLinks)
-					changed := hadLegacy
-					if len(cleaned.Links) == 0 && len(post.Links) > 0 {
-						cleaned.Links = siteLinksToLibraryLinks(post.Links)
-						changed = true
-					}
-					if cleaned.Origin != nil && post.Retweeted != nil && len(cleaned.Origin.Links) == 0 && len(post.Retweeted.Links) > 0 {
-						cleaned.Origin.Links = siteLinksToLibraryLinks(post.Retweeted.Links)
-						changed = true
-					}
-					if post.EditCount > 0 && cleaned.EditCount == 0 {
-						cleaned.EditCount = post.EditCount
-						changed = true
-					}
-					if repairWeiboGIFFlagsInMeta(&cleaned) {
-						changed = true
-					}
-					return cleaned, changed
-				},
-			)
-			if backfillErr == nil && (backfillRes.AddedCompanions > 0 || backfillRes.LinksCleaned || backfillRes.StampedStandard) {
-				didCache = true
-			}
-			if backfillErr == nil {
-				if backfillRes.AddedCompanions > 0 || backfillRes.LinksCleaned {
-					m.b.clearVersionReleasedSkipAutoRecheck(item.ItemKey)
-				} else {
-					m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
-				}
-			} else if stepCtx.Err() == nil && ctx.Err() == nil && isRemoteDegradedOrUnavailableError(backfillErr) {
-				m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
-			}
-		}
-		switch dec.action {
-		case inspectConflict:
-			recordAPISuccess()
-			if m.b != nil && m.b.conflicts != nil {
-				if saved, changed, cErr := m.b.conflicts.recordOrUpdate(dec.conflict); cErr == nil && changed && m.b.events != nil {
-					m.b.events.PublishSite(EventCacheConflictsChanged, saved.Site, saved.ItemKey)
-				}
-			}
-			// Additive /oslarge/ companion backfill never modifies local V1 text or primary images,
-			// so a text-only conflict still allows completing missing NoWM companions safely.
-			if dec.conflict.ReasonKind == ConflictReasonText && removeWM && library.WeiboNeedsNoWMBackfill(item, true) {
-				runNoWMCompanionBackfill()
-			}
-			if stepCtx.Err() == nil && ctx.Err() == nil {
-				m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
-			}
-		case inspectEnqueue:
-			images, singleVideo := post.EffectiveMedia()
-			remoteSingleVid := singleVideo != nil && len(images) == 0
-			mediaAbbreviated := post.MediaIncomplete || post.OriginIncomplete || (post.Retweeted != nil && post.Retweeted.MediaIncomplete)
-			saveCover := m.b == nil || m.b.settings == nil || m.b.GetSettings().Download.SaveCover
-			if weiboTierC2NeedsFullReenqueue(item, *post, images, singleVideo, remoteSingleVid, saveCover) {
-				built, bErr := m.b.buildWeiboWorkPlanFromPost(post)
-				if bErr == nil {
-					_, _, stopErr := m.b.attachWeiboEditHistoryBestEffort(stepCtx, post, &built)
-					if stopErr != nil {
-						getErr = stopErr
-					} else {
-						recordAPISuccess()
-						var viaCopy *library.ItemVia
-						if item.Via != nil {
-							cp := *item.Via
-							viaCopy = &cp
-						}
-						dlTask, _, eErr := m.b.enqueueWeiboPostWithSourceInfo(stepCtx, item.RawID, "queue", viaCopy, &built)
-						if eErr != nil {
-							backfillErr = eErr
-							if stepCtx.Err() == nil && ctx.Err() == nil && isRemoteDegradedOrUnavailableError(eErr) {
-								m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
-							}
-						} else {
-							wErr := m.b.dl.WaitTasks(stepCtx, dlTask.TaskID)
-							dismissed := m.b.consumeSilentDismissTask(dlTask.TaskID)
-							if wErr != nil {
-								if stepCtx.Err() == nil && ctx.Err() == nil && isRemoteDegradedOrUnavailableError(wErr) {
-									if m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey) {
-										dismissed = true
-									}
-								} else {
-									backfillErr = wErr
-								}
-							} else {
-								didCache = true
-							}
-							if dismissed {
-								_ = m.b.dl.Remove(dlTask.TaskID)
-								if m.b.events != nil {
-									m.b.events.PublishSite(EventTaskUpdated, string(site.Weibo), "auto_refreeze:"+dlTask.TaskID)
-								}
-							}
-						}
-					}
-				} else {
-					recordAPISuccess()
-					backfillErr = bErr
-					if stepCtx.Err() == nil && ctx.Err() == nil && isRemoteDegradedOrUnavailableError(bErr) {
-						m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
-					}
-				}
-			} else if removeWM && !mediaAbbreviated && library.WeiboNeedsNoWMBackfill(item, true) {
-				// Pure NoWM companion backfill (complete payload, watermark removal enabled,
-				// no full re-cache / quality upgrade needed): reuse fast BackfillWeiboNoWMCompanions.
-				recordAPISuccess()
-				runNoWMCompanionBackfill()
-			} else {
-				// Abbreviated payload or watermark removal disabled: do not download /oslarge/
-				// and do not falsely stamp v5.
-				recordAPISuccess()
-				if stepCtx.Err() == nil && ctx.Err() == nil {
-					m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
-				}
-			}
-		default: // inspectSkipNoOp
-			recordAPISuccess()
-			if removeWM && library.WeiboNeedsNoWMBackfill(item, true) {
-				runNoWMCompanionBackfill()
-			} else if dec.postInspect != nil {
-				dec.postInspect()
-				if !dec.postInspectRefreezeOnly {
-					didCache = true
-				}
-			}
-		}
-	} else if getErr == nil && m.b != nil {
-		if isProbe {
-			m.b.onManualSiteRequestSuccess(site.Weibo)
-		} else {
-			m.recordQueueAutomaticSuccess(site.Weibo)
-		}
+	}
+	if aborted {
+		return stepOutcome{kind: stepAborted, conflicts: conflicts}
 	}
 
-	m.mu.Lock()
-	stepCancel()
-	entry.rt.stepCancel = nil
-	if entry.rec.Status != CacheQueueRunning || ctx.Err() != nil {
-		m.mu.Unlock()
-		return
-	}
 	refreezeAfterStep := false
-	if getErr != nil {
-		kind := site.KindOf(getErr)
-		if kind == site.ErrKindAuthRequired {
-			m.mu.Unlock()
-			m.pauseForSite(site.Weibo, "auth_required", "微博登录已失效，重新登录后自动继续")
-			return
+	switch {
+	case detailRes.getErr != nil:
+		if out, handled := env.errorOutcomeLocked(j, detailRes.getErr, isProbe, true, conflicts); handled {
+			return out
 		}
-		if isBackoffOrQuotaKind(kind) {
-			rec := m.handleSiteBackfillBackoffLocked(entry, site.Weibo, kind, getErr, isProbe)
-			m.mu.Unlock()
-			m.notifyState(rec)
-			return
-		}
-		if isBackfillStorageError(getErr) {
-			entry.rec.Status = CacheQueuePaused
-			entry.rec.PauseReason = "storage"
-			entry.rec.StopReason = "存储空间不足或写入失败，已暂停补全"
-			entry.rec.NextRunAt = ""
-			entry.rec.UpdatedAt = m.nowRFC3339()
-			m.saveLoggedLocked("backfill_storage_pause")
-			rec := entry.rec
-			m.mu.Unlock()
-			m.notifyState(rec)
-			return
-		}
-		// Post deleted / unavailable / forbidden: skip without modifying local files!
-		if isRemoteDegradedOrUnavailableError(getErr) {
+		// Post deleted / unavailable / forbidden: skip without modifying local files.
+		if isRemoteDegradedOrUnavailableError(detailRes.getErr) {
 			refreezeAfterStep = true
 		}
 		m.markBackfillProcessedLocked(entry, item.ItemKey)
 		entry.rec.SkippedCount++
-	} else if backfillErr != nil {
-		kind := site.KindOf(backfillErr)
-		if kind == site.ErrKindAuthRequired {
-			m.mu.Unlock()
-			m.pauseForSite(site.Weibo, "auth_required", "微博登录已失效，重新登录后自动继续")
-			return
+	case detailRes.backfillErr != nil:
+		if out, handled := env.errorOutcomeLocked(j, detailRes.backfillErr, false, false, conflicts); handled {
+			return out
 		}
-		if isBackfillStorageError(backfillErr) {
-			entry.rec.Status = CacheQueuePaused
-			entry.rec.PauseReason = "storage"
-			entry.rec.StopReason = "存储空间不足或写入失败，已暂停补全"
-			entry.rec.NextRunAt = ""
-			entry.rec.UpdatedAt = m.nowRFC3339()
-			m.saveLoggedLocked("backfill_storage_pause")
-			rec := entry.rec
-			m.mu.Unlock()
-			m.notifyState(rec)
-			return
-		}
-		if isBackoffOrQuotaKind(kind) && m.b != nil {
+		if kind := site.KindOf(detailRes.backfillErr); isBackoffOrQuotaKind(kind) && m.b != nil {
 			// Optional /oslarge/ CDN 418/429 skips this item without stamping v3 or tripping JSON API backoff.
 			m.b.logInfo(fmt.Sprintf("backfill.fallback_cdn_skip site=weibo item=%s kind=%s", item.ItemKey, kind))
 		}
 		m.markBackfillProcessedLocked(entry, item.ItemKey)
 		entry.rec.SkippedCount++
-	} else if post == nil || post.Unavailable {
+	case detailRes.post == nil || detailRes.post.Unavailable:
 		refreezeAfterStep = true
 		m.markBackfillProcessedLocked(entry, item.ItemKey)
 		entry.rec.SkippedCount++
-	} else {
+	default:
 		entry.rec.BackfillConsecRiskStops = 0
 		m.markBackfillProcessedLocked(entry, item.ItemKey)
-		if didCache {
+		if detailRes.didCache {
 			entry.rec.CachedCount++
 			m.appendBackfillRecentLocked(entry, item.ItemKey, title, m.nowRFC3339())
 		} else {
@@ -1917,34 +1858,39 @@ func (m *cacheQueueManager) advanceWeiboBackfillStep(ctx context.Context, entry 
 		}
 	}
 
-	var rec cacheQueueRecord
+	afterUnlock := func() {
+		if refreezeAfterStep && ctx.Err() == nil && m.b != nil {
+			m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+		}
+		if detailRes.didCache && m.b != nil && m.b.events != nil {
+			m.b.events.PublishSite(EventLibraryChanged, string(site.Weibo), item.ItemKey)
+		}
+	}
 	if len(remaining) <= 1 {
-		rec = m.completeBackfillLocked(entry)
-	} else {
-		rec = m.scheduleSlowAPIWaitLocked(entry, backfillPhaseFallbackDetail, "等待下一条", didCache)
+		return stepOutcome{
+			kind:        stepComplete,
+			saveOp:      "backfill_complete",
+			conflicts:   conflicts,
+			afterUnlock: afterUnlock,
+		}
 	}
-	m.mu.Unlock()
-	if refreezeAfterStep && ctx.Err() == nil && m.b != nil {
-		m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
-	}
-	if didCache && m.b.events != nil {
-		m.b.events.PublishSite(EventLibraryChanged, string(site.Weibo), item.ItemKey)
-	}
-	m.notifyState(rec)
+	out := j.slowAPIWaitOutcomeLocked(m, entry, backfillPhaseFallbackDetail, "等待下一条", detailRes.didCache, afterUnlock)
+	out.conflicts = conflicts
+	return out
 }
 
 // publishBackfillBatchLibraryChanged emits at most one EventLibraryChanged for a
-// Tier A offline backfill batch so large bursts never flood the UI event loop.
+// backfill batch so large bursts never flood the UI event loop.
 // Single-item updates preserve the exact ItemKey message for callers/tests.
-func (m *cacheQueueManager) publishBackfillBatchLibraryChanged(updatedKeys []string) {
+func (m *cacheQueueManager) publishBackfillBatchLibraryChanged(siteID site.ID, batchKind string, updatedKeys []string) {
 	if m == nil || m.b == nil || m.b.events == nil || len(updatedKeys) == 0 {
 		return
 	}
 	if len(updatedKeys) == 1 {
-		m.b.events.PublishSite(EventLibraryChanged, string(site.Weibo), updatedKeys[0])
+		m.b.events.PublishSite(EventLibraryChanged, string(siteID), updatedKeys[0])
 		return
 	}
-	m.b.events.PublishSite(EventLibraryChanged, string(site.Weibo), fmt.Sprintf("backfill:offline_links:%d", len(updatedKeys)))
+	m.b.events.PublishSite(EventLibraryChanged, string(siteID), fmt.Sprintf("backfill:%s:%d", batchKind, len(updatedKeys)))
 }
 
 func bilibiliHasAudioSidecarMeta(meta library.ItemMetadata) bool {
@@ -2088,70 +2034,122 @@ func (b *Backend) repairBilibiliOfflineSidecars(ctx context.Context, meta librar
 	return repairedCount, stampedV4, nil
 }
 
-func (m *cacheQueueManager) publishBilibiliOfflineAudioLibraryChanged(updatedKeys []string) {
-	if m == nil || m.b == nil || m.b.events == nil || len(updatedKeys) == 0 {
-		return
-	}
-	if len(updatedKeys) == 1 {
-		m.b.events.PublishSite(EventLibraryChanged, string(site.Bilibili), updatedKeys[0])
-		return
-	}
-	m.b.events.PublishSite(EventLibraryChanged, string(site.Bilibili), fmt.Sprintf("backfill:offline_audio:%d", len(updatedKeys)))
+// --- siteBackfillJob ---
+
+// siteBackfillState holds typed in-memory timeline-batching and offline-audio
+// state for non-Weibo site backfill jobs, decoupled from cacheQueueRuntime.
+type siteBackfillState struct {
+	matched          []siteBackfillMatchedItem
+	subTotal         int
+	subPages         int
+	subZeroPages     int
+	pendingCursor    string
+	pendingUIDDone   bool
+	offlineAudioDone map[string]bool
 }
 
-// advanceSiteBackfillStep executes one unit of cross-site historical cache
-// backfill for bilibili, douyin, or x (covering historical cached forwards and
-// unsubscribed creators' items below library.SiteCacheStandardVersion; DEC-096).
+type siteBackfillJob struct {
+	state siteBackfillState
+}
+
+func (j *siteBackfillJob) resetSubCounters() {
+	j.state.subTotal = 0
+	j.state.subPages = 0
+	j.state.subZeroPages = 0
+}
+
+func (j *siteBackfillJob) Kind() queueJobKind                         { return queueJobKindSiteBackfill }
+func (j *siteBackfillJob) Priority() queueJobPriority                 { return queuePriorityLow }
+func (j *siteBackfillJob) VisibleWhenLoggedOut(cacheQueueRecord) bool { return true }
+func (j *siteBackfillJob) ListLabel(cacheQueueRecord) string          { return "历史缓存补全" }
+func (j *siteBackfillJob) CompletedStatusText(cacheQueueRecord) string {
+	return "已完成（已到列表末尾）"
+}
+func (j *siteBackfillJob) RequiresLogin(rec cacheQueueRecord) bool {
+	return !isBilibiliOfflineAudioPhase(rec)
+}
+func (j *siteBackfillJob) BypassBackoff(rec cacheQueueRecord) bool {
+	return isBilibiliOfflineAudioPhase(rec)
+}
+func (j *siteBackfillJob) StartupPause(*Backend, cacheQueueRecord) (string, string, bool) {
+	return "", "", false
+}
+
+func (j *siteBackfillJob) ErrorPolicy(rec cacheQueueRecord, err error) queueErrorDecision {
+	return backfillErrorPolicy(rec, err)
+}
+
+func (j *siteBackfillJob) OnResumeLocked(rec *cacheQueueRecord) {
+	rec.BackfillConsecRiskStops = 0
+}
+
+func (j *siteBackfillJob) OnPhaseBFinished(*Backend, cacheQueueRecord, queuePhaseBResult) {}
+
+func (j *siteBackfillJob) OnItemFinishedLocked(_ *cacheQueueManager, entry *cacheQueueEntry, _ string, cached bool) (cacheQueueRecord, bool) {
+	if cached {
+		entry.rec.BackfillConsecRiskStops = 0
+	}
+	return cacheQueueRecord{}, false
+}
+
+func (j *siteBackfillJob) OnCompleteLocked(entry *cacheQueueEntry) {
+	clearBackfillCompletionRecordLocked(entry)
+	j.state = siteBackfillState{}
+}
+
+// advanceSiteBackfillStep executes one step of the cross-site backfill strategy.
 // Caller holds m.mu on entry; this method unlocks m.mu before returning.
 func (m *cacheQueueManager) advanceSiteBackfillStep(ctx context.Context, entry *cacheQueueEntry) {
-	siteID := site.ID(entry.rec.Site)
+	if entry.strategy == nil {
+		entry.strategy = &siteBackfillJob{}
+	}
+	m.runStrategyStepLocked(ctx, site.ID(entry.rec.Site), entry)
+}
+
+// Step executes one unit of cross-site historical cache backfill for bilibili,
+// douyin, or x (offline Bilibili audio defrag, Tier C1 subscribed-timeline
+// batching, or Tier C2/site-standard detail fallback) and returns a declarative stepOutcome.
+func (j *siteBackfillJob) Step(ctx context.Context, env *queueStepEnv) stepOutcome {
+	m := env.m
+	siteID := env.siteID
+	entry := env.entry
 	if m.b == nil || m.b.lib == nil || m.b.dl == nil {
-		rec := m.completeBackfillLocked(entry)
-		m.mu.Unlock()
-		m.notifyState(rec)
-		return
+		return stepOutcome{kind: stepComplete, saveOp: "backfill_complete"}
 	}
 
-	processed := make(map[string]bool, len(entry.rec.ProcessedKeys))
-	for _, k := range entry.rec.ProcessedKeys {
-		if k != "" {
-			processed[k] = true
-		}
-	}
-	for k := range entry.rt.seenKeys {
-		processed[k] = true
-	}
-
-	m.mu.Unlock()
-	cands, scanErr := m.b.scanSiteBackfillCandidates(siteID, processed)
-	m.mu.Lock()
-	if entry.rec.Status != CacheQueueRunning || ctx.Err() != nil {
-		m.mu.Unlock()
-		return
+	processed := collectProcessedKeysLocked(entry)
+	var (
+		cands   []library.ItemMetadata
+		scanErr error
+	)
+	if env.runUnlocked(ctx, func() {
+		cands, scanErr = m.b.scanSiteBackfillCandidates(siteID, processed)
+	}) {
+		return stepOutcome{kind: stepAborted}
 	}
 	if scanErr != nil {
-		entry.rec.Status = CacheQueuePaused
-		entry.rec.PauseReason = "storage"
-		entry.rec.StopReason = sanitizeQueueText("读取本地媒体库失败：" + scanErr.Error())
-		entry.rec.UpdatedAt = m.nowRFC3339()
-		m.saveLoggedLocked("site_backfill_scan_err")
-		rec := entry.rec
-		m.mu.Unlock()
-		m.notifyState(rec)
-		return
+		return stepOutcome{
+			kind:        stepPause,
+			pauseReason: "storage",
+			stopReason:  "读取本地媒体库失败：" + scanErr.Error(),
+			saveOp:      "site_backfill_scan_err",
+		}
 	}
+
 	doneSoFar := entry.rec.CachedCount + entry.rec.SkippedCount
 	if total := doneSoFar + len(cands); total > entry.rec.BackfillTotal {
 		entry.rec.BackfillTotal = total
 	}
 	if len(cands) == 0 {
-		rec := m.completeBackfillLocked(entry)
-		m.mu.Unlock()
-		m.notifyState(rec)
-		if m.b.events != nil {
-			m.b.events.PublishSite(EventLibraryChanged, string(siteID), "backfill:completed")
+		return stepOutcome{
+			kind:   stepComplete,
+			saveOp: "backfill_complete",
+			afterUnlock: func() {
+				if m.b.events != nil {
+					m.b.events.PublishSite(EventLibraryChanged, string(siteID), "backfill:completed")
+				}
+			},
 		}
-		return
 	}
 
 	// Pure offline zero-API repair pass for Bilibili Hi-Res/Dolby audio sidecar .m4a
@@ -2159,224 +2157,29 @@ func (m *cacheQueueManager) advanceSiteBackfillStep(ctx context.Context, entry *
 	if siteID == site.Bilibili {
 		var offlineBatch []library.ItemMetadata
 		for _, c := range cands {
-			if bilibiliHasAudioSidecarMeta(c) && !entry.rt.offlineAudioDone[c.ItemKey] {
+			if bilibiliHasAudioSidecarMeta(c) && !j.state.offlineAudioDone[c.ItemKey] {
 				offlineBatch = append(offlineBatch, c)
 			}
 		}
 		if len(offlineBatch) > 0 {
-			entry.rec.BackfillPhase = backfillPhaseOfflineAudio
-			entry.rec.UpdatedAt = m.nowRFC3339()
-			m.mu.Unlock()
-
-			nowStr := m.nowRFC3339()
-			var checkedKeys []string
-			var stampedKeys []string
-			var updatedKeys []string
-			var recentAdded []CacheQueueRecentItem
-			var storagePauseErr error
-			for _, item := range offlineBatch {
-				if ctx.Err() != nil {
-					break
-				}
-				repaired, stampedV4, rErr := m.b.repairBilibiliOfflineSidecars(ctx, item)
-				if rErr != nil {
-					if isBackfillStorageError(rErr) {
-						storagePauseErr = rErr
-						break
-					}
-					checkedKeys = append(checkedKeys, item.ItemKey)
-					continue
-				}
-				checkedKeys = append(checkedKeys, item.ItemKey)
-				if repaired > 0 || stampedV4 {
-					updatedKeys = append(updatedKeys, item.ItemKey)
-				}
-				if stampedV4 {
-					stampedKeys = append(stampedKeys, item.ItemKey)
-					recentAdded = append(recentAdded, CacheQueueRecentItem{
-						ItemKey:  item.ItemKey,
-						Title:    sanitizeQueueText(trimQueueSummaryTitle(firstNonEmpty(item.Title, item.RawID))),
-						CachedAt: nowStr,
-					})
-				}
-			}
-
-			m.mu.Lock()
-			if entry.rt.offlineAudioDone == nil {
-				entry.rt.offlineAudioDone = make(map[string]bool)
-			}
-			for _, k := range checkedKeys {
-				entry.rt.offlineAudioDone[k] = true
-			}
-			for _, k := range stampedKeys {
-				m.markBackfillProcessedLocked(entry, k)
-			}
-			entry.rec.CachedCount += len(stampedKeys)
-			for _, r := range recentAdded {
-				m.appendBackfillRecentLocked(entry, r.ItemKey, r.Title, r.CachedAt)
-			}
-			entry.rec.UpdatedAt = m.nowRFC3339()
-			if storagePauseErr != nil {
-				entry.rec.Status = CacheQueuePaused
-				entry.rec.PauseReason = "storage"
-				entry.rec.StopReason = "存储空间不足或写入失败，已暂停补全"
-				entry.rec.NextRunAt = ""
-				m.saveLoggedLocked("site_backfill_offline_audio_storage")
-				rec := entry.rec
-				m.mu.Unlock()
-				m.publishBilibiliOfflineAudioLibraryChanged(updatedKeys)
-				m.notifyState(rec)
-				return
-			}
-			entry.rec.BackfillPhase = backfillPhaseSiteStandard
-			if len(stampedKeys) >= len(cands) {
-				rec := m.completeBackfillLocked(entry)
-				m.mu.Unlock()
-				m.publishBilibiliOfflineAudioLibraryChanged(updatedKeys)
-				m.notifyState(rec)
-				return
-			}
-			m.saveLoggedLocked("site_backfill_offline_audio")
-			rec := entry.rec
-			m.mu.Unlock()
-			m.publishBilibiliOfflineAudioLibraryChanged(updatedKeys)
-			m.notifyState(rec)
-			return
+			return j.stepBilibiliOfflineAudioLocked(ctx, env, cands, offlineBatch)
 		}
 		entry.rec.BackfillPhase = backfillPhaseSiteStandard
 	}
 
 	if !m.hasSiteLogin(siteID) {
-		entry.rec.Status = CacheQueuePaused
-		entry.rec.PauseReason = "auth_required"
-		entry.rec.StopReason = "未登录或登录已失效，重新登录后自动继续"
-		entry.rec.NextRunAt = ""
-		entry.rec.ActiveItemKey = ""
-		entry.rec.ActiveTitle = ""
-		entry.rec.UpdatedAt = m.nowRFC3339()
-		m.saveLoggedLocked("site_backfill_auth_pause")
-		rec := entry.rec
-		m.mu.Unlock()
-		m.notifyState(rec)
-		return
+		return stepOutcome{
+			kind:        stepPause,
+			pauseReason: "auth_required",
+			stopReason:  "未登录或登录已失效，重新登录后自动继续",
+			clearActive: true,
+			saveOp:      "site_backfill_auth_pause",
+		}
 	}
 
 	// --- Tier C1 (Douyin & X): Drain buffered timeline matches with 0 detail API calls ---
-	if (siteID == site.Douyin || siteID == site.X) && len(entry.rt.siteBackfillMatched) > 0 {
-		match := entry.rt.siteBackfillMatched[0]
-		entry.rt.siteBackfillMatched = entry.rt.siteBackfillMatched[1:]
-		commitCursor := len(entry.rt.siteBackfillMatched) == 0
-		title := trimQueueSummaryTitle(firstNonEmpty(match.meta.Title, match.meta.Text, match.meta.RawID))
-		entry.rec.BackfillPhase = backfillPhaseSubscribedTimeline
-		entry.rec.ActiveItemKey = sanitizeItemKey(match.itemKey)
-		entry.rec.ActiveTitle = sanitizeQueueText(title)
-		entry.rec.UpdatedAt = m.nowRFC3339()
-		stepCtx, stepCancel := context.WithCancel(site.WithAutomaticRequests(ctx, "cache_queue"))
-		entry.rt.stepCancel = stepCancel
-		m.mu.Unlock()
-
-		enq, postInspect, conflictRec, stepErr := m.b.executeMatchedSiteBackfillItem(stepCtx, siteID, match)
-		if postInspect != nil {
-			postInspect()
-		}
-
-		m.mu.Lock()
-		stepCancel()
-		entry.rt.stepCancel = nil
-		if entry.rec.Status != CacheQueueRunning || ctx.Err() != nil {
-			if stepErr != nil && ctx.Err() == nil {
-				entry.rt.siteBackfillMatched = append([]siteBackfillMatchedItem{match}, entry.rt.siteBackfillMatched...)
-			}
-			m.mu.Unlock()
-			return
-		}
-		if commitCursor {
-			if entry.rt.backfillPendingUIDDone {
-				entry.rec.BackfillSubIndex++
-				entry.rec.BackfillSubCursor = ""
-				resetSiteBackfillSubCountersLocked(entry)
-			} else if entry.rt.backfillPendingCursor != "" {
-				entry.rec.BackfillSubCursor = sanitizeQueueCursorForSite(siteID, entry.rt.backfillPendingCursor)
-			}
-			entry.rt.backfillPendingCursor = ""
-			entry.rt.backfillPendingUIDDone = false
-		}
-		if stepErr != nil {
-			kind := site.KindOf(stepErr)
-			if kind == site.ErrKindAuthRequired {
-				m.mu.Unlock()
-				m.pauseForSite(siteID, "auth_required", "登录已失效，重新登录后自动继续")
-				return
-			}
-			if isBackoffOrQuotaKind(kind) {
-				rec := m.handleSiteBackfillBackoffLocked(entry, siteID, kind, stepErr, false)
-				m.mu.Unlock()
-				m.notifyState(rec)
-				return
-			}
-			if isBackfillStorageError(stepErr) {
-				entry.rec.Status = CacheQueuePaused
-				entry.rec.PauseReason = "storage"
-				entry.rec.StopReason = "存储空间不足或写入失败，已暂停补全"
-				entry.rec.NextRunAt = ""
-				entry.rec.UpdatedAt = m.nowRFC3339()
-				m.saveLoggedLocked("site_backfill_storage_pause")
-				rec := entry.rec
-				m.mu.Unlock()
-				m.notifyState(rec)
-				return
-			}
-			m.markBackfillProcessedLocked(entry, match.itemKey)
-			entry.rt.lastItemZeroAPI = true
-			entry.rec.ActiveTitle = ""
-			rec := m.finishItemOutcomeLocked(entry, false)
-			m.mu.Unlock()
-			if ctx.Err() == nil && isRemoteDegradedOrUnavailableError(stepErr) {
-				m.b.advanceVersionReleasedSkipAutoRecheck(match.itemKey)
-			}
-			m.notifyState(rec)
-			return
-		}
-
-		entry.rec.BackfillConsecRiskStops = 0
-		var notifyConflict *cacheConflictRecord
-		if conflictRec != nil && m.b.conflicts != nil {
-			if saved, changed, cErr := m.b.conflicts.recordOrUpdate(*conflictRec); cErr == nil && changed {
-				notifyConflict = &saved
-			}
-		}
-		m.markBackfillProcessedLocked(entry, match.itemKey)
-		if len(enq.taskIDs) > 0 {
-			entry.rec.ActiveDownloadIDs = append([]string(nil), enq.taskIDs...)
-			entry.rec.ActivePendingPages = append([]int(nil), enq.pendingPages...)
-			entry.rt.nextPartEnqueuers = enq.nextParts
-			entry.rt.lastItemZeroAPI = enq.reusedListPlan
-			entry.rec.ActiveItemKey = sanitizeItemKey(firstNonEmpty(enq.itemKey, match.itemKey))
-			entry.rec.ActiveTitle = sanitizeQueueText(firstNonEmpty(enq.title, title))
-			entry.rec.UpdatedAt = m.nowRFC3339()
-			m.saveLoggedLocked("site_backfill_timeline_enqueued")
-			rec := entry.rec
-			m.mu.Unlock()
-			if notifyConflict != nil && m.b.events != nil {
-				m.b.events.PublishSite(EventCacheConflictsChanged, notifyConflict.Site, notifyConflict.ItemKey)
-			}
-			m.notifyState(rec)
-			return
-		}
-
-		didUpgrade := !enq.probedNoTask && postInspect != nil && conflictRec == nil
-		entry.rt.lastItemZeroAPI = true
-		entry.rec.ActiveTitle = ""
-		if didUpgrade {
-			m.appendBackfillRecentLocked(entry, match.itemKey, title, m.nowRFC3339())
-		}
-		rec := m.finishItemOutcomeLocked(entry, didUpgrade)
-		m.mu.Unlock()
-		if notifyConflict != nil && m.b.events != nil {
-			m.b.events.PublishSite(EventCacheConflictsChanged, notifyConflict.Site, notifyConflict.ItemKey)
-		}
-		m.notifyState(rec)
-		return
+	if (siteID == site.Douyin || siteID == site.X) && len(j.state.matched) > 0 {
+		return j.stepDrainMatchedLocked(ctx, env)
 	}
 
 	// --- Tier C1 (Douyin & X): Subscribed creator timeline batch matching (18–20 items/call) ---
@@ -2386,7 +2189,7 @@ func (m *cacheQueueManager) advanceSiteBackfillStep(ctx context.Context, entry *
 			entry.rec.BackfillSubUIDs = append([]string(nil), subscribedUIDs...)
 			entry.rec.BackfillSubIndex = 0
 			entry.rec.BackfillSubCursor = ""
-			resetSiteBackfillSubCountersLocked(entry)
+			j.resetSubCounters()
 		}
 		for entry.rec.BackfillSubIndex < len(entry.rec.BackfillSubUIDs) {
 			uid := entry.rec.BackfillSubUIDs[entry.rec.BackfillSubIndex]
@@ -2395,229 +2198,443 @@ func (m *cacheQueueManager) advanceSiteBackfillStep(ctx context.Context, entry *
 			}
 			entry.rec.BackfillSubIndex++
 			entry.rec.BackfillSubCursor = ""
-			resetSiteBackfillSubCountersLocked(entry)
+			j.resetSubCounters()
 		}
 		if entry.rec.BackfillSubIndex < len(entry.rec.BackfillSubUIDs) {
-			isProbe := entry.rt.manualProbeOnce
-			if isProbe {
-				entry.rt.manualProbeOnce = false
-			} else if blocked, _ := m.siteBackoffOrQuotaEnd(siteID, m.clock.Now()); blocked {
-				kind := site.ErrKindBackoff
-				if !m.backgroundQuotaAvailable(siteID) {
-					kind = site.ErrKindQuota
-				}
-				rec := m.enterWaitingBackoffLocked(entry, siteID, kind)
-				m.mu.Unlock()
-				m.notifyState(rec)
-				return
-			}
-
 			uid := entry.rec.BackfillSubUIDs[entry.rec.BackfillSubIndex]
-			cur := entry.rec.BackfillSubCursor
-			totalFetched := entry.rt.siteBackfillSubTotal
-			pendingForUID := make(map[string]library.ItemMetadata, len(subByUID[uid]))
-			for _, it := range subByUID[uid] {
-				if rawID := strings.TrimSpace(it.RawID); rawID != "" {
-					pendingForUID[rawID] = it
-				}
-			}
-
-			entry.rec.BackfillPhase = backfillPhaseSubscribedTimeline
-			entry.rec.ActiveItemKey = ""
-			entry.rec.ActiveTitle = sanitizeQueueText("按已订阅列表批量匹配历史条目 · " + uid)
-			entry.rec.UpdatedAt = m.nowRFC3339()
-			baseStepCtx := site.WithAutomaticRequests(ctx, "cache_queue")
-			if isProbe {
-				baseStepCtx = site.WithManualProbe(ctx)
-			}
-			stepCtx, stepCancel := context.WithCancel(baseStepCtx)
-			entry.rt.stepCancel = stepCancel
-			m.mu.Unlock()
-
-			var (
-				matched               []siteBackfillMatchedItem
-				nextCur               string
-				hasMore               bool
-				uncertainEmpty        bool
-				fetchedCount          int
-				pageMaxNonPinnedPubTs int64
-				fetchErr              error
-			)
-			switch siteID {
-			case site.Douyin:
-				res, details, err := m.b.douyinUserWorks(stepCtx, uid, cur, nil)
-				fetchErr = err
-				if err == nil {
-					uncertainEmpty = res.UncertainEmpty
-					hasMore = res.HasMore && res.NextCursor != ""
-					nextCur = res.NextCursor
-					fetchedCount = len(details)
-					for i := range details {
-						if !details[i].IsTop && details[i].CreateTime > pageMaxNonPinnedPubTs {
-							pageMaxNonPinnedPubTs = details[i].CreateTime
-						}
-						id := strings.TrimSpace(details[i].ID)
-						meta, ok := pendingForUID[id]
-						if !ok {
-							continue
-						}
-						delete(pendingForUID, id)
-						cp := cloneDouyinWorkDetail(&details[i])
-						matched = append(matched, siteBackfillMatchedItem{
-							itemKey: meta.ItemKey,
-							meta:    meta,
-							douyin:  &cp,
-						})
-					}
-				}
-			case site.X:
-				pg, err := m.b.x.GetUserTweets(stepCtx, x.UserTweetsRequest{
-					RestID:            uid,
-					Cursor:            strings.TrimSpace(cur),
-					CrossCheckProfile: strings.TrimSpace(cur) == "",
-					TotalFetched:      totalFetched,
-				})
-				fetchErr = err
-				if err == nil && pg != nil {
-					uncertainEmpty = pg.UncertainEmpty
-					hasMore = pg.HasMore && !pg.ReachedVisibleLimit && !pg.BottomTipsVisible && strings.TrimSpace(pg.NextCursor) != ""
-					nextCur = strings.TrimSpace(pg.NextCursor)
-					fetchedCount = len(pg.Posts)
-					for i := range pg.Posts {
-						if !pg.Posts[i].Pinned && pg.Posts[i].CreatedAt > pageMaxNonPinnedPubTs {
-							pageMaxNonPinnedPubTs = pg.Posts[i].CreatedAt
-						}
-						id := strings.TrimSpace(pg.Posts[i].ID)
-						meta, ok := pendingForUID[id]
-						if !ok {
-							continue
-						}
-						delete(pendingForUID, id)
-						cp := pg.Posts[i]
-						matched = append(matched, siteBackfillMatchedItem{
-							itemKey: meta.ItemKey,
-							meta:    meta,
-							xPost:   &cp,
-						})
-					}
-				}
-			}
-			if fetchErr == nil && !uncertainEmpty && m.b != nil {
-				if isProbe {
-					m.b.onManualSiteRequestSuccess(siteID)
-				} else {
-					m.recordQueueAutomaticSuccess(siteID)
-				}
-			}
-
-			m.mu.Lock()
-			stepCancel()
-			entry.rt.stepCancel = nil
-			if entry.rec.Status != CacheQueueRunning || ctx.Err() != nil {
-				m.mu.Unlock()
-				return
-			}
-			if fetchErr != nil {
-				kind := site.KindOf(fetchErr)
-				if kind == site.ErrKindAuthRequired {
-					m.mu.Unlock()
-					m.pauseForSite(siteID, "auth_required", "登录已失效，重新登录后自动继续")
-					return
-				}
-				if isBackoffOrQuotaKind(kind) {
-					rec := m.handleSiteBackfillBackoffLocked(entry, siteID, kind, fetchErr, isProbe)
-					m.mu.Unlock()
-					m.notifyState(rec)
-					return
-				}
-				// Non-fatal account error on timeline: move on to next subscribed UID so
-				// unmatched items fall back cleanly to Tier C2 detail lookup.
-				entry.rec.BackfillSubIndex++
-				entry.rec.BackfillSubCursor = ""
-				resetSiteBackfillSubCountersLocked(entry)
-				rec := m.enterSkippedPageWaitLocked(entry, siteID, "跳过异常博主，等待下一次列表匹配")
-				m.mu.Unlock()
-				m.notifyState(rec)
-				return
-			}
-			if uncertainEmpty {
-				entry.rec.BackfillSubIndex++
-				entry.rec.BackfillSubCursor = ""
-				resetSiteBackfillSubCountersLocked(entry)
-				rec := m.enterSkippedPageWaitLocked(entry, siteID, "该博主列表暂为空，等待下一次列表匹配")
-				m.mu.Unlock()
-				m.notifyState(rec)
-				return
-			}
-
-			entry.rec.BackfillConsecRiskStops = 0
-			entry.rt.siteBackfillSubTotal += fetchedCount
-			entry.rt.siteBackfillSubPages++
-			if len(matched) > 0 {
-				entry.rt.siteBackfillSubZeroPages = 0
-			} else {
-				entry.rt.siteBackfillSubZeroPages++
-			}
-			var minPendingPubTs int64
-			allPendingHavePubTs := len(pendingForUID) > 0
-			for _, pm := range pendingForUID {
-				if pm.PubTs <= 0 {
-					allPendingHavePubTs = false
-					break
-				}
-				if minPendingPubTs == 0 || pm.PubTs < minPendingPubTs {
-					minPendingPubTs = pm.PubTs
-				}
-			}
-			olderThanCutoff := allPendingHavePubTs && minPendingPubTs > 0 &&
-				pageMaxNonPinnedPubTs > 0 &&
-				pageMaxNonPinnedPubTs < minPendingPubTs-int64(siteBackfillSubTimeCutoffSlack/time.Second)
-			hitPageCap := entry.rt.siteBackfillSubPages >= siteBackfillSubMaxPages ||
-				entry.rt.siteBackfillSubZeroPages >= siteBackfillSubMaxZeroMatchPages
-			cleanNext := sanitizeQueueCursorForSite(siteID, nextCur)
-			uidDone := !hasMore || cleanNext == "" || cleanNext == cur || len(pendingForUID) == 0 || olderThanCutoff || hitPageCap
-
-			if len(matched) > 0 {
-				entry.rt.siteBackfillMatched = matched
-				entry.rt.backfillPendingCursor = cleanNext
-				entry.rt.backfillPendingUIDDone = uidDone
-				entry.rec.UpdatedAt = m.nowRFC3339()
-				m.saveLoggedLocked("site_backfill_sub_matched")
-				rec := entry.rec
-				m.mu.Unlock()
-				m.notifyState(rec)
-				return
-			}
-
-			if uidDone {
-				entry.rec.BackfillSubIndex++
-				entry.rec.BackfillSubCursor = ""
-				resetSiteBackfillSubCountersLocked(entry)
-			} else {
-				entry.rec.BackfillSubCursor = cleanNext
-			}
-			rec := m.enterSkippedPageWaitLocked(entry, siteID, "正在按已订阅博主列表匹配历史条目")
-			m.mu.Unlock()
-			m.notifyState(rec)
-			return
+			return j.stepSubscribedTimelineLocked(ctx, env, uid, subByUID[uid])
 		}
 		if len(entry.rec.BackfillSubUIDs) > 0 {
 			entry.rec.BackfillPhase = backfillPhaseFallbackDetail
 		}
 	}
 
-	isProbe := entry.rt.manualProbeOnce
-	if isProbe {
-		entry.rt.manualProbeOnce = false
-	} else if blocked, _ := m.siteBackoffOrQuotaEnd(siteID, m.clock.Now()); blocked {
-		kind := site.ErrKindBackoff
-		if !m.backgroundQuotaAvailable(siteID) {
-			kind = site.ErrKindQuota
+	// --- Tier C2 / Site Standard: Per-item detail fallback ---
+	return j.stepDetailFallbackLocked(ctx, env, cands)
+}
+
+func (j *siteBackfillJob) stepBilibiliOfflineAudioLocked(
+	ctx context.Context,
+	env *queueStepEnv,
+	cands, offlineBatch []library.ItemMetadata,
+) stepOutcome {
+	m := env.m
+	entry := env.entry
+
+	entry.rec.BackfillPhase = backfillPhaseOfflineAudio
+	entry.rec.UpdatedAt = m.nowRFC3339()
+
+	var (
+		checkedKeys     []string
+		stampedKeys     []string
+		updatedKeys     []string
+		recentAdded     []CacheQueueRecentItem
+		storagePauseErr error
+	)
+	aborted := env.runUnlocked(ctx, func() {
+		nowStr := m.nowRFC3339()
+		for _, item := range offlineBatch {
+			if ctx.Err() != nil {
+				break
+			}
+			repaired, stampedV4, rErr := m.b.repairBilibiliOfflineSidecars(ctx, item)
+			if rErr != nil {
+				if isBackfillStorageError(rErr) {
+					storagePauseErr = rErr
+					break
+				}
+				checkedKeys = append(checkedKeys, item.ItemKey)
+				continue
+			}
+			checkedKeys = append(checkedKeys, item.ItemKey)
+			if repaired > 0 || stampedV4 {
+				updatedKeys = append(updatedKeys, item.ItemKey)
+			}
+			if stampedV4 {
+				stampedKeys = append(stampedKeys, item.ItemKey)
+				recentAdded = append(recentAdded, CacheQueueRecentItem{
+					ItemKey:  item.ItemKey,
+					Title:    sanitizeQueueText(trimQueueSummaryTitle(firstNonEmpty(item.Title, item.RawID))),
+					CachedAt: nowStr,
+				})
+			}
 		}
-		rec := m.enterWaitingBackoffLocked(entry, siteID, kind)
-		m.mu.Unlock()
-		m.notifyState(rec)
-		return
+	})
+
+	if j.state.offlineAudioDone == nil {
+		j.state.offlineAudioDone = make(map[string]bool)
+	}
+	for _, k := range checkedKeys {
+		j.state.offlineAudioDone[k] = true
+	}
+	for _, k := range stampedKeys {
+		m.markBackfillProcessedLocked(entry, k)
+	}
+	entry.rec.CachedCount += len(stampedKeys)
+	for _, r := range recentAdded {
+		m.appendBackfillRecentLocked(entry, r.ItemKey, r.Title, r.CachedAt)
+	}
+	afterUnlock := func() {
+		m.publishBackfillBatchLibraryChanged(site.Bilibili, "offline_audio", updatedKeys)
+	}
+	if aborted {
+		if len(stampedKeys) > 0 || len(updatedKeys) > 0 {
+			entry.rec.UpdatedAt = m.nowRFC3339()
+			m.saveLoggedLocked("site_backfill_offline_audio")
+		}
+		return stepOutcome{kind: stepAborted, afterUnlock: afterUnlock}
+	}
+	if storagePauseErr != nil {
+		return stepOutcome{
+			kind:        stepPause,
+			pauseReason: "storage",
+			stopReason:  "存储空间不足或写入失败，已暂停补全",
+			saveOp:      "site_backfill_offline_audio_storage",
+			afterUnlock: afterUnlock,
+		}
+	}
+	entry.rec.BackfillPhase = backfillPhaseSiteStandard
+	if len(stampedKeys) >= len(cands) {
+		return stepOutcome{
+			kind:        stepComplete,
+			saveOp:      "backfill_complete",
+			afterUnlock: afterUnlock,
+		}
+	}
+	return stepOutcome{
+		kind:        stepContinue,
+		saveOp:      "site_backfill_offline_audio",
+		notify:      true,
+		afterUnlock: afterUnlock,
+	}
+}
+
+func (j *siteBackfillJob) stepDrainMatchedLocked(ctx context.Context, env *queueStepEnv) stepOutcome {
+	m := env.m
+	siteID := env.siteID
+	entry := env.entry
+
+	match := j.state.matched[0]
+	j.state.matched = j.state.matched[1:]
+	commitCursor := len(j.state.matched) == 0
+	title := trimQueueSummaryTitle(firstNonEmpty(match.meta.Title, match.meta.Text, match.meta.RawID))
+	entry.rec.BackfillPhase = backfillPhaseSubscribedTimeline
+	entry.rec.ActiveItemKey = sanitizeItemKey(match.itemKey)
+	entry.rec.ActiveTitle = sanitizeQueueText(title)
+	entry.rec.UpdatedAt = m.nowRFC3339()
+
+	var (
+		enq         queueEnqueued
+		postInspect func()
+		conflictRec *cacheConflictRecord
+		stepErr     error
+	)
+	aborted := env.runUnlockedCancellable(ctx, false, nil, func(stepCtx context.Context) {
+		enq, postInspect, conflictRec, stepErr = m.b.executeMatchedSiteBackfillItem(stepCtx, siteID, match)
+		if postInspect != nil {
+			postInspect()
+		}
+	})
+	if aborted {
+		if stepErr != nil && ctx.Err() == nil {
+			j.state.matched = append([]siteBackfillMatchedItem{match}, j.state.matched...)
+		}
+		return stepOutcome{kind: stepAborted}
+	}
+
+	if commitCursor {
+		if j.state.pendingUIDDone {
+			entry.rec.BackfillSubIndex++
+			entry.rec.BackfillSubCursor = ""
+			j.resetSubCounters()
+		} else if j.state.pendingCursor != "" {
+			entry.rec.BackfillSubCursor = sanitizeQueueCursorForSite(siteID, j.state.pendingCursor)
+		}
+		j.state.pendingCursor = ""
+		j.state.pendingUIDDone = false
+	}
+
+	return j.finalizeSiteBackfillItemLocked(
+		ctx, env, match.itemKey, title, enq, postInspect, conflictRec, stepErr,
+		false, true, false,
+	)
+}
+
+func (j *siteBackfillJob) finalizeSiteBackfillItemLocked(
+	ctx context.Context,
+	env *queueStepEnv,
+	itemKey, title string,
+	enq queueEnqueued,
+	postInspect func(),
+	conflictRec *cacheConflictRecord,
+	stepErr error,
+	isProbe, fromTimeline, completeOnNoTask bool,
+) stepOutcome {
+	m := env.m
+	entry := env.entry
+
+	if stepErr != nil {
+		if out, handled := env.errorOutcomeLocked(j, stepErr, isProbe, true, nil); handled {
+			return out
+		}
+		m.markBackfillProcessedLocked(entry, itemKey)
+		return stepOutcome{
+			kind:        stepItemDone,
+			itemKey:     itemKey,
+			title:       "",
+			cached:      false,
+			zeroAPI:     fromTimeline,
+			afterUnlock: env.refreezeOnDegradedErrorFn(ctx, itemKey, stepErr),
+		}
+	}
+
+	entry.rec.BackfillConsecRiskStops = 0
+	var conflicts []cacheConflictRecord
+	if conflictRec != nil {
+		if saved := env.recordConflictLocked(*conflictRec); saved != nil {
+			conflicts = append(conflicts, *saved)
+		}
+	}
+
+	m.markBackfillProcessedLocked(entry, itemKey)
+	if len(enq.taskIDs) > 0 {
+		saveOp := "site_backfill_enqueued"
+		zeroAPI := false
+		if fromTimeline {
+			saveOp = "site_backfill_timeline_enqueued"
+			zeroAPI = enq.reusedListPlan
+		}
+		return stepOutcome{
+			kind:      stepEnqueued,
+			enqueued:  enq,
+			itemKey:   firstNonEmpty(enq.itemKey, itemKey),
+			title:     firstNonEmpty(enq.title, title),
+			zeroAPI:   zeroAPI,
+			saveOp:    saveOp,
+			conflicts: conflicts,
+		}
+	}
+
+	didUpgrade := !enq.probedNoTask && postInspect != nil && conflictRec == nil
+	if completeOnNoTask {
+		if didUpgrade {
+			entry.rec.CachedCount++
+			m.appendBackfillRecentLocked(entry, itemKey, title, m.nowRFC3339())
+		} else {
+			entry.rec.SkippedCount++
+		}
+		return stepOutcome{
+			kind:      stepComplete,
+			saveOp:    "backfill_complete",
+			conflicts: conflicts,
+		}
+	}
+	return stepOutcome{
+		kind:      stepItemDone,
+		itemKey:   itemKey,
+		title:     title,
+		cached:    didUpgrade,
+		zeroAPI:   fromTimeline,
+		conflicts: conflicts,
+	}
+}
+
+func (j *siteBackfillJob) stepSubscribedTimelineLocked(
+	ctx context.Context,
+	env *queueStepEnv,
+	uid string,
+	uidCands []library.ItemMetadata,
+) stepOutcome {
+	m := env.m
+	siteID := env.siteID
+	entry := env.entry
+
+	isProbe, blockedOut, blocked := env.acquireProbeOrBackoffLocked()
+	if blocked {
+		return blockedOut
+	}
+
+	cur := entry.rec.BackfillSubCursor
+	totalFetched := j.state.subTotal
+	pendingForUID := make(map[string]library.ItemMetadata, len(uidCands))
+	for _, it := range uidCands {
+		if rawID := strings.TrimSpace(it.RawID); rawID != "" {
+			pendingForUID[rawID] = it
+		}
+	}
+
+	entry.rec.BackfillPhase = backfillPhaseSubscribedTimeline
+	entry.rec.ActiveItemKey = ""
+	entry.rec.ActiveTitle = sanitizeQueueText("按已订阅列表批量匹配历史条目 · " + uid)
+	entry.rec.UpdatedAt = m.nowRFC3339()
+
+	var (
+		matched               []siteBackfillMatchedItem
+		nextCur               string
+		hasMore               bool
+		uncertainEmpty        bool
+		fetchedCount          int
+		pageMaxNonPinnedPubTs int64
+		fetchErr              error
+	)
+	aborted := env.runUnlockedCancellable(ctx, isProbe, nil, func(stepCtx context.Context) {
+		switch siteID {
+		case site.Douyin:
+			res, details, err := m.b.douyinUserWorks(stepCtx, uid, cur, nil)
+			fetchErr = err
+			if err == nil {
+				uncertainEmpty = res.UncertainEmpty
+				hasMore = res.HasMore && res.NextCursor != ""
+				nextCur = res.NextCursor
+				fetchedCount = len(details)
+				for i := range details {
+					if !details[i].IsTop && details[i].CreateTime > pageMaxNonPinnedPubTs {
+						pageMaxNonPinnedPubTs = details[i].CreateTime
+					}
+					id := strings.TrimSpace(details[i].ID)
+					meta, ok := pendingForUID[id]
+					if !ok {
+						continue
+					}
+					delete(pendingForUID, id)
+					cp := cloneDouyinWorkDetail(&details[i])
+					matched = append(matched, siteBackfillMatchedItem{
+						itemKey: meta.ItemKey,
+						meta:    meta,
+						douyin:  &cp,
+					})
+				}
+			}
+		case site.X:
+			pg, err := m.b.x.GetUserTweets(stepCtx, x.UserTweetsRequest{
+				RestID:            uid,
+				Cursor:            strings.TrimSpace(cur),
+				CrossCheckProfile: strings.TrimSpace(cur) == "",
+				TotalFetched:      totalFetched,
+			})
+			fetchErr = err
+			if err == nil && pg != nil {
+				uncertainEmpty = pg.UncertainEmpty
+				hasMore = pg.HasMore && !pg.ReachedVisibleLimit && !pg.BottomTipsVisible && strings.TrimSpace(pg.NextCursor) != ""
+				nextCur = strings.TrimSpace(pg.NextCursor)
+				fetchedCount = len(pg.Posts)
+				for i := range pg.Posts {
+					if !pg.Posts[i].Pinned && pg.Posts[i].CreatedAt > pageMaxNonPinnedPubTs {
+						pageMaxNonPinnedPubTs = pg.Posts[i].CreatedAt
+					}
+					id := strings.TrimSpace(pg.Posts[i].ID)
+					meta, ok := pendingForUID[id]
+					if !ok {
+						continue
+					}
+					delete(pendingForUID, id)
+					cp := pg.Posts[i]
+					matched = append(matched, siteBackfillMatchedItem{
+						itemKey: meta.ItemKey,
+						meta:    meta,
+						xPost:   &cp,
+					})
+				}
+			}
+		}
+		if fetchErr == nil && !uncertainEmpty {
+			env.recordAPISuccess(isProbe)
+		}
+	})
+	if aborted {
+		return stepOutcome{kind: stepAborted}
+	}
+
+	if fetchErr != nil {
+		if out, handled := env.errorOutcomeLocked(j, fetchErr, isProbe, true, nil); handled {
+			return out
+		}
+		// Non-fatal account error on timeline: move on to next subscribed UID so
+		// unmatched items fall back cleanly to Tier C2 detail lookup.
+		entry.rec.BackfillSubIndex++
+		entry.rec.BackfillSubCursor = ""
+		j.resetSubCounters()
+		return stepOutcome{
+			kind:                stepWait,
+			useSkippedPageDelay: true,
+			waitReason:          "跳过异常博主，等待下一次列表匹配",
+		}
+	}
+	if uncertainEmpty {
+		entry.rec.BackfillSubIndex++
+		entry.rec.BackfillSubCursor = ""
+		j.resetSubCounters()
+		return stepOutcome{
+			kind:                stepWait,
+			useSkippedPageDelay: true,
+			waitReason:          "该博主列表暂为空，等待下一次列表匹配",
+		}
+	}
+
+	entry.rec.BackfillConsecRiskStops = 0
+	j.state.subTotal += fetchedCount
+	j.state.subPages++
+	if len(matched) > 0 {
+		j.state.subZeroPages = 0
+	} else {
+		j.state.subZeroPages++
+	}
+	var minPendingPubTs int64
+	allPendingHavePubTs := len(pendingForUID) > 0
+	for _, pm := range pendingForUID {
+		if pm.PubTs <= 0 {
+			allPendingHavePubTs = false
+			break
+		}
+		if minPendingPubTs == 0 || pm.PubTs < minPendingPubTs {
+			minPendingPubTs = pm.PubTs
+		}
+	}
+	olderThanCutoff := allPendingHavePubTs && minPendingPubTs > 0 &&
+		pageMaxNonPinnedPubTs > 0 &&
+		pageMaxNonPinnedPubTs < minPendingPubTs-int64(siteBackfillSubTimeCutoffSlack/time.Second)
+	hitPageCap := j.state.subPages >= siteBackfillSubMaxPages ||
+		j.state.subZeroPages >= siteBackfillSubMaxZeroMatchPages
+	cleanNext := sanitizeQueueCursorForSite(siteID, nextCur)
+	uidDone := !hasMore || cleanNext == "" || cleanNext == cur || len(pendingForUID) == 0 || olderThanCutoff || hitPageCap
+
+	if len(matched) > 0 {
+		j.state.matched = matched
+		j.state.pendingCursor = cleanNext
+		j.state.pendingUIDDone = uidDone
+		return stepOutcome{
+			kind:   stepContinue,
+			saveOp: "site_backfill_sub_matched",
+			notify: true,
+		}
+	}
+
+	if uidDone {
+		entry.rec.BackfillSubIndex++
+		entry.rec.BackfillSubCursor = ""
+		j.resetSubCounters()
+	} else {
+		entry.rec.BackfillSubCursor = cleanNext
+	}
+	return stepOutcome{
+		kind:                stepWait,
+		useSkippedPageDelay: true,
+		waitReason:          "正在按已订阅博主列表匹配历史条目",
+	}
+}
+
+func (j *siteBackfillJob) stepDetailFallbackLocked(
+	ctx context.Context,
+	env *queueStepEnv,
+	cands []library.ItemMetadata,
+) stepOutcome {
+	m := env.m
+	siteID := env.siteID
+	entry := env.entry
+
+	isProbe, blockedOut, blocked := env.acquireProbeOrBackoffLocked()
+	if blocked {
+		return blockedOut
 	}
 
 	item := cands[0]
@@ -2628,120 +2645,124 @@ func (m *cacheQueueManager) advanceSiteBackfillStep(ctx context.Context, entry *
 	entry.rec.ActiveItemKey = sanitizeItemKey(item.ItemKey)
 	entry.rec.ActiveTitle = sanitizeQueueText(title)
 	entry.rec.UpdatedAt = m.nowRFC3339()
-	baseStepCtx := site.WithAutomaticRequests(ctx, "cache_queue")
-	if isProbe {
-		baseStepCtx = site.WithManualProbe(ctx)
-	}
-	stepCtx, stepCancel := context.WithCancel(baseStepCtx)
-	entry.rt.stepCancel = stepCancel
-	m.mu.Unlock()
 
-	enq, postInspect, conflictRec, stepErr := m.b.executeOneSiteBackfillItem(stepCtx, siteID, item)
-	if stepErr == nil && m.b != nil {
-		if isProbe {
-			if !enq.probeRejected {
-				m.b.onManualSiteRequestSuccess(siteID)
-			}
-		} else if !enq.probeRejected && !enq.reusedListPlan {
-			m.recordQueueAutomaticSuccess(siteID)
+	var (
+		enq         queueEnqueued
+		postInspect func()
+		conflictRec *cacheConflictRecord
+		stepErr     error
+	)
+	aborted := env.runUnlockedCancellable(ctx, isProbe, nil, func(stepCtx context.Context) {
+		enq, postInspect, conflictRec, stepErr = m.b.executeOneSiteBackfillItem(stepCtx, siteID, item)
+		if stepErr == nil && !enq.probeRejected && (isProbe || !enq.reusedListPlan) {
+			env.recordAPISuccess(isProbe)
 		}
+		if postInspect != nil {
+			postInspect()
+		}
+	})
+	if aborted {
+		return stepOutcome{kind: stepAborted}
 	}
-	if postInspect != nil {
-		postInspect()
-	}
+	return j.finalizeSiteBackfillItemLocked(
+		ctx, env, item.ItemKey, title, enq, postInspect, conflictRec, stepErr,
+		isProbe, false, len(cands) <= 1,
+	)
+}
 
-	m.mu.Lock()
-	stepCancel()
-	entry.rt.stepCancel = nil
-	if entry.rec.Status != CacheQueueRunning || ctx.Err() != nil {
-		m.mu.Unlock()
-		return
+func (b *Backend) handleSiteBackfillDetailUnavailable(siteID site.ID, itemKey string, err error) (queueEnqueued, bool) {
+	isBlockedOrForbidden := site.IsKind(err, site.ErrKindForbidden) || site.IsKind(err, site.ErrKindBlocked)
+	isUnavailable := site.IsKind(err, site.ErrKindUnavailable)
+	if siteID == site.Bilibili {
+		isBlockedOrForbidden = isBlockedOrForbidden || bilibili.IsKind(err, bilibili.ErrKindForbidden)
+		isUnavailable = isUnavailable || bilibili.IsKind(err, bilibili.ErrKindUnavailable)
 	}
-	if stepErr != nil {
-		kind := site.KindOf(stepErr)
-		if kind == site.ErrKindAuthRequired {
-			m.mu.Unlock()
-			m.pauseForSite(siteID, "auth_required", "登录已失效，重新登录后自动继续")
-			return
-		}
-		if isBackoffOrQuotaKind(kind) {
-			rec := m.handleSiteBackfillBackoffLocked(entry, siteID, kind, stepErr, isProbe)
-			m.mu.Unlock()
-			m.notifyState(rec)
-			return
-		}
-		if isBackfillStorageError(stepErr) {
-			entry.rec.Status = CacheQueuePaused
-			entry.rec.PauseReason = "storage"
-			entry.rec.StopReason = "存储空间不足或写入失败，已暂停补全"
-			entry.rec.NextRunAt = ""
-			entry.rec.UpdatedAt = m.nowRFC3339()
-			m.saveLoggedLocked("site_backfill_storage_pause")
-			rec := entry.rec
-			m.mu.Unlock()
-			m.notifyState(rec)
-			return
-		}
-		m.markBackfillProcessedLocked(entry, item.ItemKey)
-		entry.rec.ActiveTitle = ""
-		rec := m.finishItemOutcomeLocked(entry, false)
-		m.mu.Unlock()
-		if ctx.Err() == nil && isRemoteDegradedOrUnavailableError(stepErr) {
-			m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
-		}
-		m.notifyState(rec)
-		return
+	if !isUnavailable && !isBlockedOrForbidden {
+		return queueEnqueued{}, false
 	}
+	b.advanceVersionReleasedSkipAutoRecheck(itemKey)
+	return queueEnqueued{itemKey: itemKey, probedNoTask: true, probeRejected: isBlockedOrForbidden}, true
+}
 
-	entry.rec.BackfillConsecRiskStops = 0
-
-	var notifyConflict *cacheConflictRecord
-	if conflictRec != nil && m.b.conflicts != nil {
-		if saved, changed, cErr := m.b.conflicts.recordOrUpdate(*conflictRec); cErr == nil && changed {
-			notifyConflict = &saved
+func (b *Backend) applyDouyinSiteBackfillDetail(
+	ctx context.Context,
+	meta library.ItemMetadata,
+	detail *douyin.WorkDetail,
+	fromTimeline bool,
+) (queueEnqueued, func(), *cacheConflictRecord, error) {
+	forUID := itemAuthorUIDString(meta)
+	forName := meta.Author.Name
+	if meta.Via != nil && meta.Via.UID != "" {
+		forUID = meta.Via.UID
+		forName = firstNonEmpty(meta.Via.Name, forName)
+	}
+	dec := b.inspectDouyinCachedWorkDeferred(*detail, meta, CacheQueueOriginBackfill, forUID, forName)
+	switch dec.action {
+	case inspectConflict:
+		c := dec.conflict
+		return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: fromTimeline}, dec.postInspect, &c, nil
+	case inspectEnqueue, inspectProbePaced:
+		var planPtr *download.WorkDownloadPlan
+		if built, bErr := b.buildDouyinWorkPlanFromDetail(ctx, detail, b.currentWorkPlanOptions()); bErr == nil {
+			planPtr = &built
 		}
-	}
-
-	m.markBackfillProcessedLocked(entry, item.ItemKey)
-	if len(enq.taskIDs) > 0 {
-		entry.rec.ActiveDownloadIDs = append([]string(nil), enq.taskIDs...)
-		entry.rec.ActivePendingPages = append([]int(nil), enq.pendingPages...)
-		entry.rt.nextPartEnqueuers = enq.nextParts
-		entry.rt.lastItemZeroAPI = false
-		entry.rec.ActiveItemKey = sanitizeItemKey(firstNonEmpty(enq.itemKey, item.ItemKey))
-		entry.rec.ActiveTitle = sanitizeQueueText(firstNonEmpty(enq.title, title))
-		entry.rec.UpdatedAt = m.nowRFC3339()
-		m.saveLoggedLocked("site_backfill_enqueued")
-		rec := entry.rec
-		m.mu.Unlock()
-		if notifyConflict != nil && m.b.events != nil {
-			m.b.events.PublishSite(EventCacheConflictsChanged, notifyConflict.Site, notifyConflict.ItemKey)
+		t, reused, eErr := b.enqueueDouyinWorkWithPlanInfo(ctx, meta.RawID, "queue", forUID, forName, planPtr)
+		if eErr != nil {
+			return queueEnqueued{}, dec.postInspect, nil, eErr
 		}
-		m.notifyState(rec)
-		return
+		return queueEnqueued{
+			taskIDs:        []string{t.TaskID},
+			itemKey:        firstNonEmpty(t.ItemKey, meta.ItemKey),
+			title:          trimQueueSummaryTitle(firstNonEmpty(t.Title, detail.Title, meta.Title)),
+			reusedListPlan: fromTimeline && reused,
+		}, dec.postInspect, nil, nil
+	default:
+		return queueEnqueued{
+			itemKey:        meta.ItemKey,
+			probedNoTask:   dec.postInspect == nil || dec.postInspectRefreezeOnly,
+			reusedListPlan: fromTimeline,
+		}, dec.postInspect, nil, nil
 	}
+}
 
-	didUpgrade := !enq.probedNoTask && postInspect != nil && conflictRec == nil
-	entry.rec.ActiveTitle = ""
-	if didUpgrade {
-		m.appendBackfillRecentLocked(entry, item.ItemKey, title, m.nowRFC3339())
-	}
-	var rec cacheQueueRecord
-	if len(cands) <= 1 {
-		if didUpgrade {
-			entry.rec.CachedCount++
-		} else {
-			entry.rec.SkippedCount++
+func (b *Backend) applyXSiteBackfillPost(
+	ctx context.Context,
+	meta library.ItemMetadata,
+	post *x.Post,
+	fromTimeline bool,
+) (queueEnqueued, func(), *cacheConflictRecord, error) {
+	dec := b.inspectXCachedPostDeferred(*post, meta, CacheQueueOriginBackfill)
+	switch dec.action {
+	case inspectConflict:
+		c := dec.conflict
+		return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: fromTimeline}, dec.postInspect, &c, nil
+	case inspectEnqueue, inspectProbePaced:
+		var planPtr *download.WorkDownloadPlan
+		if built, bErr := b.buildXWorkPlanFromPost(post); bErr == nil {
+			planPtr = &built
 		}
-		rec = m.completeBackfillLocked(entry)
-	} else {
-		rec = m.finishItemOutcomeLocked(entry, didUpgrade)
+		var viaCopy *library.ItemVia
+		if meta.Via != nil {
+			cp := *meta.Via
+			viaCopy = &cp
+		}
+		t, reused, eErr := b.enqueueXPostWithSourceInfo(ctx, meta.RawID, "queue", viaCopy, planPtr)
+		if eErr != nil {
+			return queueEnqueued{}, dec.postInspect, nil, eErr
+		}
+		return queueEnqueued{
+			taskIDs:        []string{t.TaskID},
+			itemKey:        firstNonEmpty(t.ItemKey, meta.ItemKey),
+			title:          trimQueueSummaryTitle(firstNonEmpty(t.Title, post.Text, meta.Title)),
+			reusedListPlan: fromTimeline && reused,
+		}, dec.postInspect, nil, nil
+	default:
+		return queueEnqueued{
+			itemKey:        meta.ItemKey,
+			probedNoTask:   dec.postInspect == nil || dec.postInspectRefreezeOnly,
+			reusedListPlan: fromTimeline,
+		}, dec.postInspect, nil, nil
 	}
-	m.mu.Unlock()
-	if notifyConflict != nil && m.b.events != nil {
-		m.b.events.PublishSite(EventCacheConflictsChanged, notifyConflict.Site, notifyConflict.ItemKey)
-	}
-	m.notifyState(rec)
 }
 
 func (b *Backend) executeOneSiteBackfillItem(
@@ -2767,14 +2788,8 @@ func (b *Backend) executeOneSiteBackfillItem(
 		}
 		dyn, dErr := b.bili.DynamicDetail(ctx, meta.RawID)
 		if dErr != nil {
-			isBlockedOrForbidden := bilibili.IsKind(dErr, bilibili.ErrKindForbidden) ||
-				site.IsKind(dErr, site.ErrKindForbidden) ||
-				site.IsKind(dErr, site.ErrKindBlocked)
-			if bilibili.IsKind(dErr, bilibili.ErrKindUnavailable) ||
-				site.IsKind(dErr, site.ErrKindUnavailable) ||
-				isBlockedOrForbidden {
-				b.advanceVersionReleasedSkipAutoRecheck(meta.ItemKey)
-				return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, probeRejected: isBlockedOrForbidden}, nil, nil, nil
+			if enq, ok := b.handleSiteBackfillDetailUnavailable(site.Bilibili, meta.ItemKey, dErr); ok {
+				return enq, nil, nil, nil
 			}
 			return queueEnqueued{}, nil, nil, dErr
 		}
@@ -2811,81 +2826,22 @@ func (b *Backend) executeOneSiteBackfillItem(
 			PreferredCodec: b.preferredDouyinCodec(),
 		})
 		if dErr != nil {
-			isBlockedOrForbidden := site.IsKind(dErr, site.ErrKindForbidden) ||
-				site.IsKind(dErr, site.ErrKindBlocked)
-			if site.IsKind(dErr, site.ErrKindUnavailable) || isBlockedOrForbidden {
-				b.advanceVersionReleasedSkipAutoRecheck(meta.ItemKey)
-				return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, probeRejected: isBlockedOrForbidden}, nil, nil, nil
+			if enq, ok := b.handleSiteBackfillDetailUnavailable(site.Douyin, meta.ItemKey, dErr); ok {
+				return enq, nil, nil, nil
 			}
 			return queueEnqueued{}, nil, nil, dErr
 		}
-		forUID := itemAuthorUIDString(meta)
-		forName := meta.Author.Name
-		if meta.Via != nil && meta.Via.UID != "" {
-			forUID = meta.Via.UID
-			forName = firstNonEmpty(meta.Via.Name, forName)
-		}
-		dec := b.inspectDouyinCachedWorkDeferred(*detail, meta, CacheQueueOriginBackfill, forUID, forName)
-		switch dec.action {
-		case inspectConflict:
-			c := dec.conflict
-			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true}, dec.postInspect, &c, nil
-		case inspectEnqueue, inspectProbePaced:
-			var planPtr *download.WorkDownloadPlan
-			if built, bErr := b.buildDouyinWorkPlanFromDetail(ctx, detail, b.currentWorkPlanOptions()); bErr == nil {
-				planPtr = &built
-			}
-			t, _, eErr := b.enqueueDouyinWorkWithPlanInfo(ctx, meta.RawID, "queue", forUID, forName, planPtr)
-			if eErr != nil {
-				return queueEnqueued{}, dec.postInspect, nil, eErr
-			}
-			return queueEnqueued{
-				taskIDs: []string{t.TaskID},
-				itemKey: firstNonEmpty(t.ItemKey, meta.ItemKey),
-				title:   trimQueueSummaryTitle(firstNonEmpty(t.Title, detail.Title, meta.Title)),
-			}, dec.postInspect, nil, nil
-		default:
-			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: dec.postInspect == nil || dec.postInspectRefreezeOnly}, dec.postInspect, nil, nil
-		}
+		return b.applyDouyinSiteBackfillDetail(ctx, meta, detail, false)
 
 	case site.X:
 		post, gErr := b.x.GetPost(ctx, meta.RawID)
 		if gErr != nil {
-			isBlockedOrForbidden := site.IsKind(gErr, site.ErrKindForbidden) ||
-				site.IsKind(gErr, site.ErrKindBlocked)
-			if site.IsKind(gErr, site.ErrKindUnavailable) || isBlockedOrForbidden {
-				b.advanceVersionReleasedSkipAutoRecheck(meta.ItemKey)
-				return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, probeRejected: isBlockedOrForbidden}, nil, nil, nil
+			if enq, ok := b.handleSiteBackfillDetailUnavailable(site.X, meta.ItemKey, gErr); ok {
+				return enq, nil, nil, nil
 			}
 			return queueEnqueued{}, nil, nil, gErr
 		}
-		dec := b.inspectXCachedPostDeferred(*post, meta, CacheQueueOriginBackfill)
-		switch dec.action {
-		case inspectConflict:
-			c := dec.conflict
-			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true}, dec.postInspect, &c, nil
-		case inspectEnqueue, inspectProbePaced:
-			var planPtr *download.WorkDownloadPlan
-			if built, bErr := b.buildXWorkPlanFromPost(post); bErr == nil {
-				planPtr = &built
-			}
-			var viaCopy *library.ItemVia
-			if meta.Via != nil {
-				cp := *meta.Via
-				viaCopy = &cp
-			}
-			t, _, eErr := b.enqueueXPostWithSourceInfo(ctx, meta.RawID, "queue", viaCopy, planPtr)
-			if eErr != nil {
-				return queueEnqueued{}, dec.postInspect, nil, eErr
-			}
-			return queueEnqueued{
-				taskIDs: []string{t.TaskID},
-				itemKey: firstNonEmpty(t.ItemKey, meta.ItemKey),
-				title:   trimQueueSummaryTitle(firstNonEmpty(t.Title, post.Text, meta.Title)),
-			}, dec.postInspect, nil, nil
-		default:
-			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: dec.postInspect == nil || dec.postInspectRefreezeOnly}, dec.postInspect, nil, nil
-		}
+		return b.applyXSiteBackfillPost(ctx, meta, post, false)
 	}
 	return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true}, nil, nil, nil
 }
@@ -2910,78 +2866,12 @@ func (b *Backend) executeMatchedSiteBackfillItem(
 		if match.douyin == nil {
 			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, nil, nil, nil
 		}
-		detail := match.douyin
-		forUID := itemAuthorUIDString(meta)
-		forName := meta.Author.Name
-		if meta.Via != nil && meta.Via.UID != "" {
-			forUID = meta.Via.UID
-			forName = firstNonEmpty(meta.Via.Name, forName)
-		}
-		dec := b.inspectDouyinCachedWorkDeferred(*detail, meta, CacheQueueOriginBackfill, forUID, forName)
-		switch dec.action {
-		case inspectConflict:
-			c := dec.conflict
-			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, dec.postInspect, &c, nil
-		case inspectEnqueue, inspectProbePaced:
-			var planPtr *download.WorkDownloadPlan
-			if built, bErr := b.buildDouyinWorkPlanFromDetail(ctx, detail, b.currentWorkPlanOptions()); bErr == nil {
-				planPtr = &built
-			}
-			t, reused, eErr := b.enqueueDouyinWorkWithPlanInfo(ctx, meta.RawID, "queue", forUID, forName, planPtr)
-			if eErr != nil {
-				return queueEnqueued{}, dec.postInspect, nil, eErr
-			}
-			return queueEnqueued{
-				taskIDs:        []string{t.TaskID},
-				itemKey:        firstNonEmpty(t.ItemKey, meta.ItemKey),
-				title:          trimQueueSummaryTitle(firstNonEmpty(t.Title, detail.Title, meta.Title)),
-				reusedListPlan: reused,
-			}, dec.postInspect, nil, nil
-		default:
-			return queueEnqueued{
-				itemKey:        meta.ItemKey,
-				probedNoTask:   dec.postInspect == nil || dec.postInspectRefreezeOnly,
-				reusedListPlan: true,
-			}, dec.postInspect, nil, nil
-		}
-
+		return b.applyDouyinSiteBackfillDetail(ctx, meta, match.douyin, true)
 	case site.X:
 		if match.xPost == nil {
 			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, nil, nil, nil
 		}
-		post := match.xPost
-		dec := b.inspectXCachedPostDeferred(*post, meta, CacheQueueOriginBackfill)
-		switch dec.action {
-		case inspectConflict:
-			c := dec.conflict
-			return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, dec.postInspect, &c, nil
-		case inspectEnqueue, inspectProbePaced:
-			var planPtr *download.WorkDownloadPlan
-			if built, bErr := b.buildXWorkPlanFromPost(post); bErr == nil {
-				planPtr = &built
-			}
-			var viaCopy *library.ItemVia
-			if meta.Via != nil {
-				cp := *meta.Via
-				viaCopy = &cp
-			}
-			t, reused, eErr := b.enqueueXPostWithSourceInfo(ctx, meta.RawID, "queue", viaCopy, planPtr)
-			if eErr != nil {
-				return queueEnqueued{}, dec.postInspect, nil, eErr
-			}
-			return queueEnqueued{
-				taskIDs:        []string{t.TaskID},
-				itemKey:        firstNonEmpty(t.ItemKey, meta.ItemKey),
-				title:          trimQueueSummaryTitle(firstNonEmpty(t.Title, post.Text, meta.Title)),
-				reusedListPlan: reused,
-			}, dec.postInspect, nil, nil
-		default:
-			return queueEnqueued{
-				itemKey:        meta.ItemKey,
-				probedNoTask:   dec.postInspect == nil || dec.postInspectRefreezeOnly,
-				reusedListPlan: true,
-			}, dec.postInspect, nil, nil
-		}
+		return b.applyXSiteBackfillPost(ctx, meta, match.xPost, true)
 	}
 	return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: true}, nil, nil, nil
 }

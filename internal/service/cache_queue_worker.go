@@ -661,11 +661,6 @@ func (m *cacheQueueManager) applyBackoffPolicyLocked(e *cacheQueueEntry, siteID 
 	return m.enterWaitingBackoffWithErrLocked(e, siteID, kind, stepErr)
 }
 
-// handleSiteBackfillBackoffLocked delegates to applyBackoffPolicyLocked (retained for legacy backfill.go callers).
-func (m *cacheQueueManager) handleSiteBackfillBackoffLocked(e *cacheQueueEntry, siteID site.ID, kind string, stepErr error, isProbe bool) cacheQueueRecord {
-	return m.applyBackoffPolicyLocked(e, siteID, kind, stepErr, isProbe)
-}
-
 func (m *cacheQueueManager) selectActiveSiteEntryLocked(siteID site.ID) (*cacheQueueEntry, []cacheQueueRecord) {
 	for _, e := range m.tasks {
 		if e.rec.Site != string(siteID) {
@@ -1228,12 +1223,9 @@ func (m *cacheQueueManager) runStrategyStepLocked(ctx context.Context, siteID si
 
 // applyStepOutcomeLocked applies a declarative stepOutcome under m.mu, persists state,
 // unlocks m.mu, executes post-unlock side effects/conflict notifications, and notifies subscribers.
-// Caller holds m.mu unless out.kind == stepDelegated.
+// Caller holds m.mu on entry; this method ALWAYS unlocks m.mu before returning.
 func (m *cacheQueueManager) applyStepOutcomeLocked(siteID site.ID, entry *cacheQueueEntry, strat queueJobStrategy, out stepOutcome) {
 	switch out.kind {
-	case stepDelegated:
-		return
-
 	case stepAborted:
 		m.mu.Unlock()
 		m.flushStepSideEffects(out.postActions, out.conflicts, out.afterUnlock)
@@ -1257,13 +1249,17 @@ func (m *cacheQueueManager) applyStepOutcomeLocked(siteID site.ID, entry *cacheQ
 		return
 
 	case stepWait:
+		if out.clearActive {
+			entry.rec.ActiveItemKey = ""
+			entry.rec.ActiveTitle = ""
+		}
 		var rec cacheQueueRecord
 		if out.useSkippedPageDelay {
 			rec = m.enterSkippedPageWaitLocked(entry, siteID, out.waitReason)
 		} else {
 			now := m.clock.Now().UTC()
 			nowStr := now.Format(time.RFC3339)
-			if out.waitDelay <= 0 {
+			if out.waitDelay <= 0 && !out.forceWait {
 				entry.rec.UpdatedAt = nowStr
 				if out.saveOp != "" {
 					m.saveLoggedLocked(out.saveOp)
@@ -1272,7 +1268,9 @@ func (m *cacheQueueManager) applyStepOutcomeLocked(siteID site.ID, entry *cacheQ
 			} else {
 				nextAt := now.Add(out.waitDelay)
 				if out.yieldIfPreempted && m.hasEarlierRunnableOnSiteLocked(siteID, entry) {
-					m.recordSiteCooldownLocked(siteID, nextAt)
+					if !out.skipSiteCooldownOnYield {
+						m.recordSiteCooldownLocked(siteID, nextAt)
+					}
 					entry.rec.Status = CacheQueueQueued
 					entry.rec.PauseReason = ""
 					entry.rec.StopReason = ""

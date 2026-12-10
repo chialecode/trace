@@ -1367,7 +1367,15 @@ func TestVersionedSkipAutoRecheckTransientErrorsPauseCancelAndRequireDesktop(t *
 		IgnoredMissing: []library.MissingRecord{{Item: "images/02.jpg", Reason: "expired"}},
 	}, map[string][]byte{"images/01.jpg": hiResJPG})
 
-	// 3a. Tier C1 mid-step pause: RoundTrip pauses entry and returns context.Canceled -> item restored to backfillMatched and NOT re-frozen.
+	// 3a. Tier C1 mid-step pause: RoundTrip pauses entry and returns context.Canceled -> item restored to weiboBackfillJob state.matched and NOT re-frozen.
+	wbJobC1 := &weiboBackfillJob{
+		state: weiboBackfillState{
+			matched: []backfillMatchedItem{{
+				itemKey: wbItem.ItemKey,
+				title:   wbItem.Title,
+			}},
+		},
+	}
 	entryC1 := &cacheQueueEntry{
 		rec: cacheQueueRecord{
 			ID:     "q-p2-wb-c1",
@@ -1380,11 +1388,8 @@ func TestVersionedSkipAutoRecheckTransientErrorsPauseCancelAndRequireDesktop(t *
 		},
 		rt: cacheQueueRuntime{
 			seenKeys: map[string]bool{},
-			backfillMatched: []backfillMatchedItem{{
-				itemKey: wbItem.ItemKey,
-				title:   wbItem.Title,
-			}},
 		},
+		strategy: wbJobC1,
 	}
 	b.dl.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
 		return roundTripFunc(func(_ *http.Request) (*http.Response, error) {
@@ -1400,8 +1405,8 @@ func TestVersionedSkipAutoRecheckTransientErrorsPauseCancelAndRequireDesktop(t *
 	})
 	b.queue.mu.Lock()
 	b.queue.advanceWeiboBackfillStep(ctx, entryC1)
-	if len(entryC1.rt.backfillMatched) != 1 || entryC1.rt.backfillMatched[0].itemKey != wbItem.ItemKey {
-		t.Fatalf("paused Tier C1 should restore match to backfillMatched, got %+v", entryC1.rt.backfillMatched)
+	if len(wbJobC1.state.matched) != 1 || wbJobC1.state.matched[0].itemKey != wbItem.ItemKey {
+		t.Fatalf("paused Tier C1 should restore match to weiboBackfillJob state.matched, got %+v", wbJobC1.state.matched)
 	}
 	if afterPause, _, _ := b.GetLibraryItem(wbItem.ItemKey); afterPause.SkipAutoRecheckVersion != 0 {
 		t.Fatalf("paused Tier C1 prematurely re-froze SkipAutoRecheckVersion=%d, want 0", afterPause.SkipAutoRecheckVersion)
