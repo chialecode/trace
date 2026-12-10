@@ -222,9 +222,11 @@ func TestCacheQueueAutomaticSuccessFollowsBackoffStrategy(t *testing.T) {
 			Status:  CacheQueueRunning,
 			HasMore: true,
 		},
-		rt: cacheQueueRuntime{
-			pager: func(context.Context, string) ([]queueCandidate, string, bool, error) {
-				return nil, "", false, nil
+		strategy: &creatorListJob{
+			state: creatorListState{
+				pager: func(context.Context, string) ([]queueCandidate, string, bool, error) {
+					return nil, "", false, nil
+				},
 			},
 		},
 	}
@@ -237,9 +239,11 @@ func TestCacheQueueAutomaticSuccessFollowsBackoffStrategy(t *testing.T) {
 			Status:  CacheQueueRunning,
 			HasMore: true,
 		},
-		rt: cacheQueueRuntime{
-			pager: func(context.Context, string) ([]queueCandidate, string, bool, error) {
-				return nil, "", false, nil
+		strategy: &creatorListJob{
+			state: creatorListState{
+				pager: func(context.Context, string) ([]queueCandidate, string, bool, error) {
+					return nil, "", false, nil
+				},
 			},
 		},
 	}

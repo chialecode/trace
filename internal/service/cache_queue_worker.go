@@ -152,12 +152,12 @@ func (m *cacheQueueManager) Start(ctx context.Context) {
 			if e.rec.Status == CacheQueuePaused && (e.rec.PauseReason == "user" || e.rec.PauseReason == "setting_disabled") {
 				continue
 			}
-			if isQualityRecheckRecord(e.rec) && e.rec.Origin == CacheQueueOriginDelayedRecheck &&
-				m.b != nil && m.b.settings != nil && !m.b.GetSettings().DelayedQualityRecheck {
-				if e.rec.Status != CacheQueuePaused || e.rec.PauseReason != "setting_disabled" {
+			strat := e.ensureStrategy()
+			if pauseReason, stopReason, shouldPause := strat.StartupPause(m.b, e.rec); shouldPause {
+				if e.rec.Status != CacheQueuePaused || e.rec.PauseReason != pauseReason {
 					e.rec.Status = CacheQueuePaused
-					e.rec.PauseReason = "setting_disabled"
-					e.rec.StopReason = "已在设置中关闭新缓存条目延迟复查画质"
+					e.rec.PauseReason = pauseReason
+					e.rec.StopReason = stopReason
 					e.rec.NextRunAt = ""
 					e.rec.UpdatedAt = now.Format(time.RFC3339)
 					e.rt.resumePendingDownloads = len(e.rec.ActiveDownloadIDs) > 0
@@ -165,7 +165,7 @@ func (m *cacheQueueManager) Start(ctx context.Context) {
 				}
 				continue
 			}
-			if !loggedIn && !isWeiboBackfillRecord(e.rec) && !isBilibiliOfflineAudioPhase(e.rec) {
+			if !loggedIn && strat.RequiresLogin(e.rec) {
 				if e.rec.Status != CacheQueuePaused || e.rec.PauseReason != "auth_required" {
 					e.rec.Status = CacheQueuePaused
 					e.rec.PauseReason = "auth_required"
@@ -420,21 +420,15 @@ func (m *cacheQueueManager) isRunningSiteBackfill(siteID site.ID) bool {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	riskErr := &site.Error{Site: siteID, Kind: site.ErrKindRiskControl}
 	for _, e := range m.tasks {
-		if e.rec.Site == string(siteID) && e.rec.Status == CacheQueueRunning && isBackfillQueueRecord(e.rec) {
-			return true
+		if e.rec.Site == string(siteID) && e.rec.Status == CacheQueueRunning {
+			if e.ensureStrategy().ErrorPolicy(e.rec, riskErr).isolateRiskFromSite {
+				return true
+			}
 		}
 	}
 	return false
-}
-
-// isIsolatedSiteBackfillRisk reports whether a risk_control stop on a historical
-// backfill task (site_backfill or weibo_backfill) should stay scoped to the
-// backfill task itself instead of poisoning site-wide backoff for scheduled
-// subscription checks and live recording. X keeps site-wide escalation because
-// account-level locks affect every endpoint.
-func isIsolatedSiteBackfillRisk(rec cacheQueueRecord, siteID site.ID, kind string) bool {
-	return isBackfillQueueRecord(rec) && kind == site.ErrKindRiskControl && siteID != site.X
 }
 
 func (m *cacheQueueManager) siteBackoffAndQuotaEnds(siteID site.ID, now time.Time) (inBackoff bool, backoffEnd time.Time, quotaExhausted bool, quotaEnd time.Time) {
@@ -550,7 +544,7 @@ func (m *cacheQueueManager) enterWaitingBackoffLocked(e *cacheQueueEntry, siteID
 func (m *cacheQueueManager) enterWaitingBackoffWithErrLocked(e *cacheQueueEntry, siteID site.ID, kind string, err error) cacheQueueRecord {
 	isLocalRL := subscription.IsLocalRateLimitError(err)
 	explicitReset := subscription.ExtractRateLimitResetAt(err)
-	isolatedBackfillRisk := isIsolatedSiteBackfillRisk(e.rec, siteID, kind)
+	isolatedBackfillRisk := e.ensureStrategy().ErrorPolicy(e.rec, &site.Error{Site: siteID, Kind: kind}).isolateRiskFromSite
 	if !isLocalRL && !isolatedBackfillRisk && (kind == site.ErrKindRiskControl || kind == site.ErrKindRateLimited) && m.b != nil && m.b.subs != nil {
 		if inBackoff, _ := m.b.subs.IsSiteInBackoff(string(siteID)); !inBackoff {
 			m.b.subs.RecordSiteAutomaticStopForUntil(string(siteID), "cache_queue", kind, explicitReset)
@@ -582,7 +576,7 @@ func (m *cacheQueueManager) enterWaitingBackoffWithErrLocked(e *cacheQueueEntry,
 
 func (m *cacheQueueManager) enterWaitingBackoffFromProbeLocked(e *cacheQueueEntry, siteID site.ID, kind string, probeErr error) cacheQueueRecord {
 	isLocalRL := subscription.IsLocalRateLimitError(probeErr)
-	isolatedBackfillRisk := isIsolatedSiteBackfillRisk(e.rec, siteID, kind)
+	isolatedBackfillRisk := e.ensureStrategy().ErrorPolicy(e.rec, &site.Error{Site: siteID, Kind: kind}).isolateRiskFromSite
 	if !isLocalRL && (kind == site.ErrKindRiskControl || kind == site.ErrKindRateLimited) && m.b != nil && probeErr != nil {
 		if !isolatedBackfillRisk {
 			m.b.recordManualSiteProbeFailure(siteID, probeErr)
@@ -618,15 +612,19 @@ func (m *cacheQueueManager) enterWaitingBackoffFromProbeLocked(e *cacheQueueEntr
 	return e.rec
 }
 
-// handleSiteBackfillBackoffLocked handles backoff/quota stops for site_backfill jobs.
-// After 2 consecutive ErrKindRiskControl stops with 0 progress, the backfill job
-// self-pauses (Status=CacheQueuePaused) so manual ClearSiteBackoff / GetSelfProfile
-// probes never immediately auto-wake it 1s later to re-lock the site and abort live recordings.
-func (m *cacheQueueManager) handleSiteBackfillBackoffLocked(e *cacheQueueEntry, siteID site.ID, kind string, stepErr error, isProbe bool) cacheQueueRecord {
-	if isBackfillQueueRecord(e.rec) && kind == site.ErrKindRiskControl {
+// applyBackoffPolicyLocked applies strategy ErrorPolicy backoff rules, including
+// self-pausing backfill tasks after consecutive ErrKindRiskControl stops so
+// manual ClearSiteBackoff probes never immediately auto-wake them.
+func (m *cacheQueueManager) applyBackoffPolicyLocked(e *cacheQueueEntry, siteID site.ID, kind string, stepErr error, isProbe bool) cacheQueueRecord {
+	errForPolicy := stepErr
+	if errForPolicy == nil {
+		errForPolicy = &site.Error{Site: siteID, Kind: kind}
+	}
+	policy := e.ensureStrategy().ErrorPolicy(e.rec, errForPolicy)
+	if policy.consecRiskPauseAt > 0 && kind == site.ErrKindRiskControl {
 		e.rec.BackfillConsecRiskStops++
-		if e.rec.BackfillConsecRiskStops >= siteBackfillConsecRiskPauseThreshold {
-			isolatedBackfillRisk := isIsolatedSiteBackfillRisk(e.rec, siteID, kind)
+		if e.rec.BackfillConsecRiskStops >= policy.consecRiskPauseAt {
+			isolatedBackfillRisk := policy.isolateRiskFromSite
 			if m.b != nil && m.b.subs != nil {
 				if isProbe && stepErr != nil {
 					if !isolatedBackfillRisk {
@@ -663,6 +661,11 @@ func (m *cacheQueueManager) handleSiteBackfillBackoffLocked(e *cacheQueueEntry, 
 	return m.enterWaitingBackoffWithErrLocked(e, siteID, kind, stepErr)
 }
 
+// handleSiteBackfillBackoffLocked delegates to applyBackoffPolicyLocked (retained for legacy backfill.go callers).
+func (m *cacheQueueManager) handleSiteBackfillBackoffLocked(e *cacheQueueEntry, siteID site.ID, kind string, stepErr error, isProbe bool) cacheQueueRecord {
+	return m.applyBackoffPolicyLocked(e, siteID, kind, stepErr, isProbe)
+}
+
 func (m *cacheQueueManager) selectActiveSiteEntryLocked(siteID site.ID) (*cacheQueueEntry, []cacheQueueRecord) {
 	for _, e := range m.tasks {
 		if e.rec.Site != string(siteID) {
@@ -674,19 +677,18 @@ func (m *cacheQueueManager) selectActiveSiteEntryLocked(siteID site.ID) (*cacheQ
 		}
 	}
 	var notify []cacheQueueRecord
-	// Deprioritize historical backfill and delayed quality recheck jobs below
-	// user-initiated and full_cache queues so background sweeps never head-of-line
-	// block fresh queues.
-	for pass := 0; pass < 2; pass++ {
-		wantLowPri := pass == 1
+	// Select by descending strategy priority so user-initiated and full_cache
+	// queues always run ahead of low-priority background sweeps.
+	for _, wantPri := range queuePriorityOrder {
 		for _, e := range m.tasks {
 			if e.rec.Site != string(siteID) || e.rec.Status != CacheQueueQueued {
 				continue
 			}
-			if isLowPriorityBackgroundQueueRecord(e.rec) != wantLowPri {
+			strat := e.ensureStrategy()
+			if strat.Priority() != wantPri {
 				continue
 			}
-			if !m.hasSiteLogin(siteID) && !isWeiboBackfillRecord(e.rec) && !isBilibiliOfflineAudioPhase(e.rec) {
+			if !m.hasSiteLogin(siteID) && strat.RequiresLogin(e.rec) {
 				e.rec.Status = CacheQueuePaused
 				e.rec.PauseReason = "auth_required"
 				e.rec.StopReason = "未登录或登录已失效，重新登录后自动继续"
@@ -792,18 +794,13 @@ func (m *cacheQueueManager) runSiteLoop(ctx context.Context, siteID site.ID) {
 				continue
 			}
 
-			isWeiboBF := isWeiboBackfillRecord(entry.rec)
-			isBiliOfflineAudio := isSiteBackfillRecord(entry.rec) && siteID == site.Bilibili &&
-				entry.rec.BackfillPhase == backfillPhaseOfflineAudio
-			if !isWeiboBF && !isBiliOfflineAudio && !m.hasSiteLogin(siteID) {
+			strat := entry.ensureStrategy()
+			if strat.RequiresLogin(entry.rec) && !m.hasSiteLogin(siteID) {
 				m.mu.Unlock()
 				m.pauseForSite(siteID, "auth_required", "未登录或登录已失效，重新登录后自动继续")
 				continue
 			}
-			pureCDNWaiting := (isWeiboBF && entry.rec.Status == CacheQueueWaiting &&
-				(entry.rec.BackfillPhase == backfillPhaseFastCDN || entry.rec.BackfillPhase == backfillPhaseOfflineLinks)) ||
-				isBiliOfflineAudio
-			if !pureCDNWaiting {
+			if !strat.BypassBackoff(entry.rec) {
 				if blocked, _ := m.siteBackoffOrQuotaEnd(siteID, m.clock.Now()); blocked {
 					kind := site.ErrKindBackoff
 					if !m.backgroundQuotaAvailable(siteID) {
@@ -827,17 +824,8 @@ func (m *cacheQueueManager) runSiteLoop(ctx context.Context, siteID site.ID) {
 			continue
 		}
 
-		if isWeiboBackfillRecord(entry.rec) {
-			m.advanceWeiboBackfillStep(ctx, entry)
-			continue
-		}
-
-		if isSiteBackfillRecord(entry.rec) && siteID == site.Bilibili && len(entry.rec.ActiveDownloadIDs) == 0 {
-			m.advanceSiteBackfillStep(ctx, entry)
-			continue
-		}
-
-		if !m.hasSiteLogin(siteID) {
+		strat := entry.ensureStrategy()
+		if strat.RequiresLogin(entry.rec) && !m.hasSiteLogin(siteID) {
 			m.mu.Unlock()
 			m.pauseForSite(siteID, "auth_required", "未登录或登录已失效，重新登录后自动继续")
 			continue
@@ -991,14 +979,7 @@ func (m *cacheQueueManager) runSiteLoop(ctx context.Context, siteID site.ID) {
 				continue
 			}
 			if backoffKind != "" {
-				var rec cacheQueueRecord
-				if isSiteBackfillRecord(entry.rec) {
-					rec = m.handleSiteBackfillBackoffLocked(entry, siteID, backoffKind, nil, wasProbe)
-				} else if wasProbe {
-					rec = m.enterWaitingBackoffFromProbeLocked(entry, siteID, backoffKind, nil)
-				} else {
-					rec = m.enterWaitingBackoffLocked(entry, siteID, backoffKind)
-				}
+				rec := m.applyBackoffPolicyLocked(entry, siteID, backoffKind, nil, wasProbe)
 				m.mu.Unlock()
 				m.notifyState(rec)
 				continue
@@ -1032,8 +1013,8 @@ func (m *cacheQueueManager) runSiteLoop(ctx context.Context, siteID site.ID) {
 				continue
 			}
 
-			entryIsQualityRecheck := isQualityRecheckRecord(entry.rec)
-			entryOrigin := entry.rec.Origin
+			recSnapshot := entry.rec
+			phaseBStrat := entry.ensureStrategy()
 			m.mu.Unlock()
 			silentDismissedAny := false
 			if m.b != nil && m.b.dl != nil {
@@ -1056,17 +1037,13 @@ func (m *cacheQueueManager) runSiteLoop(ctx context.Context, siteID site.ID) {
 			if ctx.Err() != nil {
 				return
 			}
-			if m.b != nil && activeItemKey != "" {
-				if entryIsQualityRecheck && (allSucceeded || terminalDegradedOrUnavailable || silentDismissedAny) {
-					nowUTC := m.clock.Now().UTC()
-					if terminalDegradedOrUnavailable {
-						m.b.recordRecheckRetryNoOpOutcome(activeItemKey, nowUTC)
-					}
-					m.b.stampQualityRecheckedAt(activeItemKey, nowUTC)
-				} else if entryOrigin == QueueOriginFullCache && (allSucceeded || terminalDegradedOrUnavailable || silentDismissedAny) {
-					m.b.stampQualityRecheckedAtIfDue(activeItemKey, m.clock.Now().UTC())
-				}
-			}
+			phaseBStrat.OnPhaseBFinished(m.b, recSnapshot, queuePhaseBResult{
+				itemKey:                       activeItemKey,
+				allSucceeded:                  allSucceeded,
+				terminalDegradedOrUnavailable: terminalDegradedOrUnavailable,
+				silentDismissedAny:            silentDismissedAny,
+				now:                           m.clock.Now().UTC(),
+			})
 			m.mu.Lock()
 			if entry.rec.Status != CacheQueueRunning || !slices.Equal(entry.rec.ActiveDownloadIDs, activeIDs) {
 				m.mu.Unlock()
@@ -1081,8 +1058,8 @@ func (m *cacheQueueManager) runSiteLoop(ctx context.Context, siteID site.ID) {
 			continue
 		}
 
-		// Phase C: Inspect candidates or fetch next page, skipping cached/uncacheable items without waiting.
-		m.advanceCandidateStep(ctx, siteID, entry)
+		// Phase C: Advance the entry's strategy by one step and apply its declarative outcome.
+		m.runStrategyStepLocked(ctx, siteID, entry)
 	}
 }
 
@@ -1168,10 +1145,6 @@ func (m *cacheQueueManager) finishItemOutcomeLocked(entry *cacheQueueEntry, cach
 		if !zeroAPI {
 			entry.rec.SinceRestCount++
 		}
-		if isBackfillQueueRecord(entry.rec) {
-			entry.rec.BackfillConsecRiskStops = 0
-		}
-		entry.rt.pagerNetworkRetries = 0
 		if itemKey != "" {
 			if title == "" && m.b != nil && m.b.lib != nil {
 				if meta, ok, err := m.b.lib.GetItem(itemKey); err == nil && ok && meta.Title != "" {
@@ -1192,47 +1165,8 @@ func (m *cacheQueueManager) finishItemOutcomeLocked(entry *cacheQueueEntry, cach
 		entry.rec.SkippedCount++
 	}
 
-	if isQualityRecheckRecord(entry.rec) {
-		if itemKey != "" {
-			entry.rec.RecheckItemKeys = removeQueueKey(entry.rec.RecheckItemKeys, itemKey)
-		}
-		if len(entry.rec.RecheckItemKeys) == 0 && len(entry.rt.qualityRecheckMatched) == 0 {
-			return m.completeQualityRecheckLocked(entry)
-		}
-	}
-
-	// If the current page buffer is exhausted and there are no further advanceable pages, complete immediately.
-	if entry.rt.pageLoaded && entry.rt.pageIdx >= len(entry.rt.pageItems) {
-		prevCursor := entry.rec.Cursor
-		cleanNext, canAdvance := canAdvanceQueuePageCursor(
-			site.ID(entry.rec.Site), entry.rec.List, prevCursor,
-			entry.rt.pageNextCursor, entry.rt.pageNextHasMore, entry.rt.pageFetchedFromAPI,
-		)
-		if !canAdvance {
-			if entry.rt.pageNextHasMore && m.b != nil {
-				m.b.logInfo(fmt.Sprintf("cache_queue.cursor_guard_stop site=%s id=%s reason=%s",
-					entry.rec.Site, entry.rec.ID, queueCursorGuardReason(prevCursor, entry.rt.pageNextCursor, cleanNext)))
-			}
-			entry.rec.Cursor = cleanNext
-			entry.rec.HasMore = false
-			entry.rec.ProcessedKeys = nil
-			if entry.rt.pageCompletionNote != "" {
-				entry.rec.Note = sanitizeQueueText(entry.rt.pageCompletionNote)
-			}
-			entry.rt.pageLoaded = false
-			entry.rt.pageItems = nil
-			entry.rt.pageIdx = 0
-			entry.rt.pageCompletionNote = ""
-			entry.rt.pageFetchedFromAPI = false
-			entry.rt.pageHadEnqueued = false
-			entry.rec.Status = CacheQueueCompleted
-			entry.rec.PauseReason = ""
-			entry.rec.StopReason = ""
-			entry.rec.NextRunAt = ""
-			entry.rec.UpdatedAt = nowStr
-			m.saveLoggedLocked("complete_item")
-			return entry.rec
-		}
+	if completedRec, completed := entry.ensureStrategy().OnItemFinishedLocked(m, entry, itemKey, cached); completed {
+		return completedRec
 	}
 
 	siteID := site.ID(entry.rec.Site)
@@ -1272,546 +1206,228 @@ func (m *cacheQueueManager) finishItemOutcomeLocked(entry *cacheQueueEntry, cach
 	return entry.rec
 }
 
+// advanceCandidateStep delegates one Phase-C step through the entry's queueJobStrategy.
+// Caller holds m.mu on entry; this method unlocks m.mu before returning.
 func (m *cacheQueueManager) advanceCandidateStep(ctx context.Context, siteID site.ID, entry *cacheQueueEntry) {
-	// Caller holds m.mu on entry; this method unlocks m.mu before returning!
-	if isSiteBackfillRecord(entry.rec) {
-		m.advanceSiteBackfillStep(ctx, entry)
+	m.runStrategyStepLocked(ctx, siteID, entry)
+}
+
+// runStrategyStepLocked executes one Phase-C step for entry via its queueJobStrategy
+// and applies the returned declarative stepOutcome.
+// Caller holds m.mu on entry; this method ALWAYS unlocks m.mu before returning.
+func (m *cacheQueueManager) runStrategyStepLocked(ctx context.Context, siteID site.ID, entry *cacheQueueEntry) {
+	strat := entry.ensureStrategy()
+	env := &queueStepEnv{
+		m:      m,
+		siteID: siteID,
+		entry:  entry,
+	}
+	out := strat.Step(ctx, env)
+	m.applyStepOutcomeLocked(siteID, entry, strat, out)
+}
+
+// applyStepOutcomeLocked applies a declarative stepOutcome under m.mu, persists state,
+// unlocks m.mu, executes post-unlock side effects/conflict notifications, and notifies subscribers.
+// Caller holds m.mu unless out.kind == stepDelegated.
+func (m *cacheQueueManager) applyStepOutcomeLocked(siteID site.ID, entry *cacheQueueEntry, strat queueJobStrategy, out stepOutcome) {
+	switch out.kind {
+	case stepDelegated:
 		return
-	}
-	if isQualityRecheckRecord(entry.rec) {
-		m.advanceQualityRecheckStep(ctx, entry)
-		return
-	}
-	if entry.rt.pager == nil && m.b != nil {
-		pager, err := m.b.buildQueuePager(siteID, entry.rec.List, entry.rec.User, entry.rec.UserName)
-		if err != nil {
-			entry.rec.Status = CacheQueueStopped
-			entry.rec.StopReason = sanitizeQueueText(err.Error())
-			entry.rec.UpdatedAt = m.nowRFC3339()
-			m.saveLoggedLocked("build_pager_err")
-			rec := entry.rec
-			m.mu.Unlock()
-			m.notifyState(rec)
-			return
-		}
-		entry.rt.pager = pager
-	}
 
-	// Exhausted current buffered page? Advance persistent cursor (with empty/stalled guard).
-	if entry.rt.pageLoaded && entry.rt.pageIdx >= len(entry.rt.pageItems) {
-		prevCursor := entry.rec.Cursor
-		cleanNext, canAdvance := canAdvanceQueuePageCursor(
-			siteID, entry.rec.List, prevCursor,
-			entry.rt.pageNextCursor, entry.rt.pageNextHasMore, entry.rt.pageFetchedFromAPI,
-		)
-		if entry.rt.pageNextHasMore && !canAdvance && m.b != nil {
-			m.b.logInfo(fmt.Sprintf("cache_queue.cursor_guard_stop site=%s id=%s reason=%s",
-				siteID, entry.rec.ID, queueCursorGuardReason(prevCursor, entry.rt.pageNextCursor, cleanNext)))
-		}
-		entry.rec.Cursor = cleanNext
-		entry.rec.HasMore = canAdvance
-		entry.rec.ProcessedKeys = nil
-		completionNote := entry.rt.pageCompletionNote
-		entry.rt.pageLoaded = false
-		entry.rt.pageItems = nil
-		entry.rt.pageIdx = 0
-		entry.rt.pageCompletionNote = ""
-		entry.rt.pageFetchedFromAPI = false
-		entry.rt.pageHadEnqueued = false
-		entry.rec.UpdatedAt = m.nowRFC3339()
-		if !entry.rec.HasMore {
-			if completionNote != "" {
-				entry.rec.Note = sanitizeQueueText(completionNote)
-			}
-			entry.rec.Status = CacheQueueCompleted
-			entry.rec.PauseReason = ""
-			entry.rec.StopReason = ""
-			entry.rec.NextRunAt = ""
-			m.saveLoggedLocked("complete_page")
-			rec := entry.rec
-			m.mu.Unlock()
-			m.notifyState(rec)
-			return
-		}
-		m.saveLoggedLocked("advance_cursor")
-	}
-
-	// Fetch next page if no buffered page is loaded.
-	if !entry.rt.pageLoaded {
-		if !entry.rec.HasMore {
-			entry.rec.Status = CacheQueueCompleted
-			entry.rec.PauseReason = ""
-			entry.rec.StopReason = ""
-			entry.rec.NextRunAt = ""
-			entry.rec.UpdatedAt = m.nowRFC3339()
-			m.saveLoggedLocked("complete_no_more")
-			rec := entry.rec
-			m.mu.Unlock()
-			m.notifyState(rec)
-			return
-		}
-		isProbe := entry.rt.manualProbeOnce
-		if isProbe {
-			entry.rt.manualProbeOnce = false
-		} else if blocked, _ := m.siteBackoffOrQuotaEnd(siteID, m.clock.Now()); blocked {
-			kind := site.ErrKindBackoff
-			if !m.backgroundQuotaAvailable(siteID) {
-				kind = site.ErrKindQuota
-			}
-			rec := m.enterWaitingBackoffLocked(entry, siteID, kind)
-			m.mu.Unlock()
-			m.notifyState(rec)
-			return
-		}
-
-		cursor := entry.rec.Cursor
-		pager := entry.rt.pager
-		baseStepCtx := site.WithAutomaticRequests(ctx, "cache_queue")
-		if isProbe {
-			baseStepCtx = site.WithManualProbe(ctx)
-		}
-		stepCtx, stepCancel := context.WithCancel(baseStepCtx)
-		stepCtx, stepMeta := withQueueStepMeta(stepCtx)
-		entry.rt.stepCancel = stepCancel
+	case stepAborted:
 		m.mu.Unlock()
+		m.flushStepSideEffects(out.postActions, out.conflicts, out.afterUnlock)
+		return
 
-		items, nextCursor, nextMore, err := pager(stepCtx, cursor)
-		if err == nil && m.b != nil {
-			if isProbe {
-				m.b.onManualSiteRequestSuccess(siteID)
-			} else {
-				m.recordQueueAutomaticSuccess(siteID)
-			}
-		}
-
-		m.mu.Lock()
-		stepCancel()
-		if entry.rt.stepCancel != nil {
-			entry.rt.stepCancel = nil
-		}
-		if entry.rec.Status != CacheQueueRunning || ctx.Err() != nil {
-			m.mu.Unlock()
-			return
-		}
-		if err != nil {
-			kind := site.KindOf(err)
-			if kind == site.ErrKindAuthRequired {
-				m.mu.Unlock()
-				m.pauseForSite(siteID, "auth_required", "登录已失效，重新登录后自动继续")
-				return
-			}
-			if isBackoffOrQuotaKind(kind) {
-				var rec cacheQueueRecord
-				if isProbe {
-					rec = m.enterWaitingBackoffFromProbeLocked(entry, siteID, kind, err)
-				} else {
-					rec = m.enterWaitingBackoffWithErrLocked(entry, siteID, kind, err)
-				}
-				m.mu.Unlock()
-				m.notifyState(rec)
-				return
-			}
-			if isTransientQueueNetworkError(err) && entry.rt.pagerNetworkRetries < len(cacheQueuePagerNetworkRetryDelays) {
-				delay := cacheQueuePagerNetworkRetryDelays[entry.rt.pagerNetworkRetries]
-				entry.rt.pagerNetworkRetries++
-				now := m.clock.Now().UTC()
-				nextAt := now.Add(delay)
-				entry.rec.Status = CacheQueueWaiting
-				entry.rec.PauseReason = ""
-				entry.rec.StopReason = fmt.Sprintf("网络异常，等待重试（第 %d/%d 次）", entry.rt.pagerNetworkRetries, len(cacheQueuePagerNetworkRetryDelays))
-				entry.rec.NextRunAt = nextAt.Format(time.RFC3339)
-				entry.rec.UpdatedAt = now.Format(time.RFC3339)
-				if m.b != nil {
-					m.b.logInfo(fmt.Sprintf("cache_queue.network_retry site=%s id=%s attempt=%d/%d next=%s err=%s",
-						siteID, entry.rec.ID, entry.rt.pagerNetworkRetries, len(cacheQueuePagerNetworkRetryDelays),
-						nextAt.Format(time.RFC3339), sanitizeQueueText(err.Error())))
-				}
-				m.saveLoggedLocked("pager_network_retry")
-				rec := entry.rec
-				m.mu.Unlock()
-				m.notifyState(rec)
-				return
-			}
-			entry.rt.pagerNetworkRetries = 0
-			entry.rec.Status = CacheQueueStopped
-			entry.rec.StopReason = sanitizeQueueText("读取列表失败：" + err.Error())
-			entry.rec.NextRunAt = ""
+	case stepContinue:
+		var notifyRec *cacheQueueRecord
+		if out.saveOp != "" {
 			entry.rec.UpdatedAt = m.nowRFC3339()
-			m.saveLoggedLocked("pager_err")
+			m.saveLoggedLocked(out.saveOp)
+		}
+		if out.notify {
 			rec := entry.rec
-			m.mu.Unlock()
-			m.notifyState(rec)
-			return
+			notifyRec = &rec
 		}
-		entry.rt.pagerNetworkRetries = 0
-		if len(items) == 0 {
-			entry.rt.consecutiveEmptyPages++
-			cleanNext := sanitizeQueueCursorForSite(siteID, nextCursor)
-			canAdvanceEmpty := nextMore && cleanNext != "" && cleanNext != entry.rec.Cursor
-			if canAdvanceEmpty && entry.rt.consecutiveEmptyPages <= maxConsecutiveEmptyQueuePages {
-				entry.rec.Cursor = cleanNext
-				entry.rec.HasMore = true
-				entry.rec.ProcessedKeys = nil
-				rec := m.enterSkippedPageWaitLocked(entry, siteID, "本页无新增条目，等待读取下一页")
-				m.mu.Unlock()
-				m.notifyState(rec)
-				return
-			}
-			note := stepMeta.completionNote
-			if canAdvanceEmpty && entry.rt.consecutiveEmptyPages > maxConsecutiveEmptyQueuePages {
-				if m.b != nil {
-					m.b.logInfo(fmt.Sprintf("cache_queue.empty_page_cap site=%s id=%s pages=%d",
-						siteID, entry.rec.ID, entry.rt.consecutiveEmptyPages))
-				}
-				if note == "" {
-					note = "连续多页无可缓存条目，已自动停止翻页"
-				}
-			}
-			entry.rt.consecutiveEmptyPages = 0
-			entry.rec.Cursor = cleanNext
-			entry.rec.HasMore = false
-			entry.rec.ProcessedKeys = nil
-			if note != "" {
-				entry.rec.Note = sanitizeQueueText(note)
-			}
-			entry.rec.Status = CacheQueueCompleted
-			entry.rec.PauseReason = ""
-			entry.rec.StopReason = ""
-			entry.rec.NextRunAt = ""
-			entry.rec.UpdatedAt = m.nowRFC3339()
-			m.saveLoggedLocked("complete_empty_page")
-			rec := entry.rec
-			m.mu.Unlock()
-			m.notifyState(rec)
-			return
+		m.mu.Unlock()
+		m.flushStepSideEffects(out.postActions, out.conflicts, out.afterUnlock)
+		if notifyRec != nil {
+			m.notifyState(*notifyRec)
 		}
-		entry.rt.consecutiveEmptyPages = 0
-		entry.rt.pageItems = items
-		entry.rt.pageIdx = 0
-		entry.rt.pageNextCursor = nextCursor
-		entry.rt.pageNextHasMore = nextMore
-		entry.rt.pageCompletionNote = sanitizeQueueText(stepMeta.completionNote)
-		entry.rt.pageLoaded = true
-		entry.rt.pageFetchedFromAPI = true
-		entry.rt.pageHadEnqueued = false
-	}
+		return
 
-	// Scan buffered page items: skip cached/uncacheable items immediately without waiting.
-	var keysToCheck []string
-	for i := entry.rt.pageIdx; i < len(entry.rt.pageItems); i++ {
-		if k := entry.rt.pageItems[i].key; k != "" {
-			keysToCheck = append(keysToCheck, k)
-		}
-	}
-	var states map[string]library.DotState
-	var excludedKeys map[string]bool
-	if m.b != nil && len(keysToCheck) > 0 {
-		states = m.b.States(keysToCheck)
-		if m.b.subs != nil {
-			excludedKeys, _ = m.b.subs.ListCacheExcludedKeys(keysToCheck)
-		}
-	}
-
-	skippedAny := false
-	var conflictNotifications []cacheConflictRecord
-	var postInspectActions []func()
-	publishConflicts := func() {
-		if len(postInspectActions) > 0 {
-			actions := postInspectActions
-			postInspectActions = nil
-			for _, fn := range actions {
-				fn()
-			}
-		}
-		if m.b == nil || m.b.events == nil || len(conflictNotifications) == 0 {
-			return
-		}
-		if len(conflictNotifications) == 1 {
-			c := conflictNotifications[0]
-			m.b.events.PublishSite(EventCacheConflictsChanged, c.Site, c.ItemKey)
+	case stepWait:
+		var rec cacheQueueRecord
+		if out.useSkippedPageDelay {
+			rec = m.enterSkippedPageWaitLocked(entry, siteID, out.waitReason)
 		} else {
-			batchSite := conflictNotifications[0].Site
-			for _, c := range conflictNotifications[1:] {
-				if c.Site != batchSite {
-					batchSite = ""
-					break
+			now := m.clock.Now().UTC()
+			nowStr := now.Format(time.RFC3339)
+			if out.waitDelay <= 0 {
+				entry.rec.UpdatedAt = nowStr
+				if out.saveOp != "" {
+					m.saveLoggedLocked(out.saveOp)
+				}
+				rec = entry.rec
+			} else {
+				nextAt := now.Add(out.waitDelay)
+				if out.yieldIfPreempted && m.hasEarlierRunnableOnSiteLocked(siteID, entry) {
+					m.recordSiteCooldownLocked(siteID, nextAt)
+					entry.rec.Status = CacheQueueQueued
+					entry.rec.PauseReason = ""
+					entry.rec.StopReason = ""
+					entry.rec.NextRunAt = ""
+					entry.rec.UpdatedAt = nowStr
+					m.saveLoggedLocked(firstNonEmpty(out.saveOp, "wait_yield_reordered"))
+					rec = entry.rec
+				} else {
+					entry.rec.Status = CacheQueueWaiting
+					entry.rec.PauseReason = ""
+					entry.rec.StopReason = sanitizeQueueText(out.waitReason)
+					entry.rec.NextRunAt = nextAt.Format(time.RFC3339)
+					entry.rec.UpdatedAt = nowStr
+					m.saveLoggedLocked(firstNonEmpty(out.saveOp, "wait"))
+					rec = entry.rec
 				}
 			}
-			m.b.events.PublishSite(EventCacheConflictsChanged, batchSite, fmt.Sprintf("batch:%d", len(conflictNotifications)))
-		}
-		conflictNotifications = nil
-	}
-
-	for entry.rt.pageIdx < len(entry.rt.pageItems) {
-		cand := entry.rt.pageItems[entry.rt.pageIdx]
-		if cand.key == "" {
-			entry.rt.pageIdx++
-			entry.rec.SkippedCount++
-			skippedAny = true
-			continue
-		}
-		if entry.rt.seenKeys[cand.key] || slices.Contains(entry.rec.ProcessedKeys, cand.key) {
-			entry.rt.seenKeys[cand.key] = true
-			entry.rt.pageIdx++
-			continue
-		}
-
-		st := states[cand.key]
-		if st.Dot == "ring" || (st.Dot == "yellow" && strings.HasPrefix(st.Label, "已暂停")) {
-			entry.rt.seenKeys[cand.key] = true
-			entry.rt.pageIdx++
-			entry.rec.SkippedCount++
-			if !slices.Contains(entry.rec.ProcessedKeys, cand.key) {
-				entry.rec.ProcessedKeys = append(entry.rec.ProcessedKeys, cand.key)
-			}
-			skippedAny = true
-			continue
-		}
-
-		runEnqueue := cand.enqueue
-		handledCached := false
-		if cand.inspectCached != nil && m.b != nil && m.b.profile != ProfileRemote && m.b.lib != nil {
-			if localMeta, exists := lookupQueueExistingItem(m.b, cand.key); exists {
-				if localMeta.IsArchivedSnapshot() || library.IsAutoRecheckSkipped(localMeta) {
-					entry.rt.seenKeys[cand.key] = true
-					entry.rt.pageIdx++
-					entry.rec.SkippedCount++
-					if !slices.Contains(entry.rec.ProcessedKeys, cand.key) {
-						entry.rec.ProcessedKeys = append(entry.rec.ProcessedKeys, cand.key)
-					}
-					skippedAny = true
-					continue
-				}
-				if localMeta.Status != "failed" && localMeta.Status != "missing_files" && localMeta.Status != "corrupt" {
-					dec := cand.inspectCached(localMeta, entry.rec.Origin)
-					if dec.postInspect != nil {
-						postInspectActions = append(postInspectActions, dec.postInspect)
-					}
-					switch dec.action {
-					case inspectSkipNoOp:
-						entry.rt.seenKeys[cand.key] = true
-						entry.rt.pageIdx++
-						entry.rec.SkippedCount++
-						if !slices.Contains(entry.rec.ProcessedKeys, cand.key) {
-							entry.rec.ProcessedKeys = append(entry.rec.ProcessedKeys, cand.key)
-						}
-						skippedAny = true
-						continue
-					case inspectConflict:
-						if m.b.conflicts != nil {
-							if saved, changed, cErr := m.b.conflicts.recordOrUpdate(dec.conflict); cErr == nil && changed {
-								conflictNotifications = append(conflictNotifications, saved)
-							}
-						}
-						entry.rt.seenKeys[cand.key] = true
-						entry.rt.pageIdx++
-						entry.rec.SkippedCount++
-						if !slices.Contains(entry.rec.ProcessedKeys, cand.key) {
-							entry.rec.ProcessedKeys = append(entry.rec.ProcessedKeys, cand.key)
-						}
-						skippedAny = true
-						continue
-					case inspectEnqueue, inspectProbePaced:
-						handledCached = true
-						if dec.enqueue != nil {
-							runEnqueue = dec.enqueue
-						}
-					}
-				}
-			}
-		}
-
-		if !handledCached && (cand.uncacheable || excludedKeys[cand.key] || !m.b.queueShouldCache(cand.key, st)) {
-			entry.rt.seenKeys[cand.key] = true
-			entry.rt.pageIdx++
-			entry.rec.SkippedCount++
-			if !slices.Contains(entry.rec.ProcessedKeys, cand.key) {
-				entry.rec.ProcessedKeys = append(entry.rec.ProcessedKeys, cand.key)
-			}
-			skippedAny = true
-			continue
-		}
-
-		// Found an actionable candidate! Check backoff/quota before calling runEnqueue.
-		isProbe := entry.rt.manualProbeOnce
-		if isProbe {
-			entry.rt.manualProbeOnce = false
-		} else if blocked, _ := m.siteBackoffOrQuotaEnd(siteID, m.clock.Now()); blocked {
-			if skippedAny {
-				entry.rec.UpdatedAt = m.nowRFC3339()
-			}
-			kind := site.ErrKindBackoff
-			if !m.backgroundQuotaAvailable(siteID) {
-				kind = site.ErrKindQuota
-			}
-			rec := m.enterWaitingBackoffLocked(entry, siteID, kind)
-			m.mu.Unlock()
-			publishConflicts()
-			m.notifyState(rec)
-			return
-		}
-
-		entry.rt.pageHadEnqueued = true
-		baseStepCtx := site.WithAutomaticRequests(ctx, "cache_queue")
-		if isProbe {
-			baseStepCtx = site.WithManualProbe(ctx)
-		}
-		stepCtx, stepCancel := context.WithCancel(baseStepCtx)
-		entry.rt.stepCancel = stepCancel
-		if skippedAny {
-			entry.rec.UpdatedAt = m.nowRFC3339()
-			m.saveLoggedLocked("skip_candidates")
-			skippedAny = false
 		}
 		m.mu.Unlock()
-		publishConflicts()
+		m.flushStepSideEffects(out.postActions, out.conflicts, out.afterUnlock)
+		m.notifyState(rec)
+		return
 
-		enq, err := runEnqueue(stepCtx)
-		if err == nil && m.b != nil {
-			if isProbe && !enq.probeRejected && (!enq.reusedListPlan || len(enq.taskIDs) == 0) {
-				m.b.onManualSiteRequestSuccess(siteID)
-			} else if !isProbe && !enq.reusedListPlan {
-				m.recordQueueAutomaticSuccess(siteID)
-			}
+	case stepBackoff:
+		kind := out.errKind
+		if kind == "" && out.err != nil {
+			kind = site.KindOf(out.err)
 		}
+		if kind == "" {
+			kind = site.ErrKindBackoff
+		}
+		rec := m.applyBackoffPolicyLocked(entry, siteID, kind, out.err, out.fromProbe)
+		m.mu.Unlock()
+		m.flushStepSideEffects(out.postActions, out.conflicts, out.afterUnlock)
+		m.notifyState(rec)
+		return
 
-		m.mu.Lock()
-		stepCancel()
-		if entry.rt.stepCancel != nil {
-			entry.rt.stepCancel = nil
-		}
-		if entry.rec.Status != CacheQueueRunning || ctx.Err() != nil {
+	case stepPause:
+		if out.siteWidePause {
 			m.mu.Unlock()
+			m.flushStepSideEffects(out.postActions, out.conflicts, out.afterUnlock)
+			m.pauseForSite(siteID, out.pauseReason, out.stopReason)
 			return
 		}
-		if err != nil {
-			kind := site.KindOf(err)
-			if kind == site.ErrKindAuthRequired {
-				m.mu.Unlock()
-				m.pauseForSite(siteID, "auth_required", "登录已失效，重新登录后自动继续")
-				return
-			}
-			if isBackoffOrQuotaKind(kind) {
-				var rec cacheQueueRecord
-				if isProbe {
-					rec = m.enterWaitingBackoffFromProbeLocked(entry, siteID, kind, err)
-				} else {
-					rec = m.enterWaitingBackoffWithErrLocked(entry, siteID, kind, err)
-				}
-				m.mu.Unlock()
-				m.notifyState(rec)
-				return
-			}
-			// Ordinary per-item failure (e.g. deleted/unavailable). The attempt already sent
-			// site requests, so count it as skipped and keep the normal random gap before the
-			// next candidate: a run of failing items must not turn into back-to-back requests.
-			entry.rt.seenKeys[cand.key] = true
-			entry.rt.pageIdx++
-			entry.rt.lastItemZeroAPI = false
-			entry.rec.ActiveItemKey = cand.key
+		entry.rec.Status = CacheQueuePaused
+		entry.rec.PauseReason = sanitizeCursor(out.pauseReason)
+		entry.rec.StopReason = sanitizeQueueText(out.stopReason)
+		entry.rec.NextRunAt = ""
+		if out.clearActive {
+			entry.rec.ActiveItemKey = ""
 			entry.rec.ActiveTitle = ""
-			rec := m.finishItemOutcomeLocked(entry, false)
-			m.mu.Unlock()
-			if m.b != nil && ctx.Err() == nil && isRemoteDegradedOrUnavailableError(err) {
-				m.b.advanceVersionReleasedSkipAutoRecheck(cand.key)
-			}
-			m.notifyState(rec)
-			return
 		}
+		entry.rec.UpdatedAt = m.nowRFC3339()
+		m.saveLoggedLocked(firstNonEmpty(out.saveOp, "step_pause"))
+		rec := entry.rec
+		m.mu.Unlock()
+		m.flushStepSideEffects(out.postActions, out.conflicts, out.afterUnlock)
+		m.notifyState(rec)
+		return
 
-		// Enqueue / probe succeeded!
-		entry.rt.seenKeys[cand.key] = true
-		entry.rt.pageIdx++
-		entry.rt.lastItemZeroAPI = enq.reusedListPlan
-		entry.rec.ActiveItemKey = sanitizeItemKey(firstNonEmpty(enq.itemKey, cand.key))
-		if enq.probedNoTask {
-			entry.rec.ActiveTitle = ""
-			rec := m.finishItemOutcomeLocked(entry, false)
-			m.mu.Unlock()
-			m.notifyState(rec)
-			return
-		}
-		entry.rec.ActiveTitle = sanitizeQueueText(firstNonEmpty(enq.title, cand.title))
-		if len(enq.taskIDs) == 0 {
-			// Synchronous completion (used by synthetic candidate tests with no async download task).
-			rec := m.finishItemOutcomeLocked(entry, true)
-			m.mu.Unlock()
-			m.notifyState(rec)
-			return
-		}
-		entry.rec.ActiveDownloadIDs = append([]string(nil), enq.taskIDs...)
-		entry.rec.ActivePendingPages = append([]int(nil), enq.pendingPages...)
-		entry.rt.nextPartEnqueuers = enq.nextParts
-		if isProbe && enq.reusedListPlan {
-			// List-reused enqueue made 0 network requests; Enqueue* already marked the
-			// derived download as the site's single-shot manual probe via stepCtx
-			// (site.WithManualProbe) and woke download.Manager. Keep manualProbeOnce=true
-			// so Phase B evaluates its outcome as the probe, without setting
-			// resumePendingDownloads=true (which would race with a fast-failing probe
-			// and re-trigger ResumeManualProbe a second time after initialPlans was consumed).
+	case stepStop:
+		entry.rec.Status = CacheQueueStopped
+		entry.rec.PauseReason = ""
+		entry.rec.StopReason = sanitizeQueueText(out.stopReason)
+		entry.rec.NextRunAt = ""
+		entry.rec.UpdatedAt = m.nowRFC3339()
+		m.saveLoggedLocked(firstNonEmpty(out.saveOp, "step_stop"))
+		rec := entry.rec
+		m.mu.Unlock()
+		m.flushStepSideEffects(out.postActions, out.conflicts, out.afterUnlock)
+		m.notifyState(rec)
+		return
+
+	case stepEnqueued:
+		entry.rec.ActiveDownloadIDs = append([]string(nil), out.enqueued.taskIDs...)
+		entry.rec.ActivePendingPages = append([]int(nil), out.enqueued.pendingPages...)
+		entry.rt.nextPartEnqueuers = out.enqueued.nextParts
+		entry.rt.lastItemZeroAPI = out.zeroAPI
+		entry.rec.ActiveItemKey = sanitizeItemKey(out.itemKey)
+		entry.rec.ActiveTitle = sanitizeQueueText(out.title)
+		if out.keepManualProbe {
 			entry.rt.manualProbeOnce = true
 		}
 		entry.rt.resumePendingDownloads = false
 		entry.rec.UpdatedAt = m.nowRFC3339()
-		m.saveLoggedLocked("enqueued_item")
+		m.saveLoggedLocked(firstNonEmpty(out.saveOp, "enqueued_item"))
 		rec := entry.rec
 		m.mu.Unlock()
+		m.flushStepSideEffects(out.postActions, out.conflicts, out.afterUnlock)
 		m.notifyState(rec)
 		return
-	}
 
-	var notify *cacheQueueRecord
-	if entry.rt.pageLoaded && entry.rt.pageIdx >= len(entry.rt.pageItems) && entry.rt.pageNextHasMore && entry.rt.pageFetchedFromAPI && !entry.rt.pageHadEnqueued {
-		prevCursor := entry.rec.Cursor
-		rawNext := entry.rt.pageNextCursor
-		cleanNext, canAdvance := canAdvanceQueuePageCursor(
-			siteID, entry.rec.List, prevCursor,
-			rawNext, entry.rt.pageNextHasMore, entry.rt.pageFetchedFromAPI,
-		)
-		completionNote := entry.rt.pageCompletionNote
-		entry.rec.Cursor = cleanNext
-		entry.rec.HasMore = canAdvance
-		entry.rec.ProcessedKeys = nil
-		entry.rt.pageLoaded = false
-		entry.rt.pageItems = nil
-		entry.rt.pageIdx = 0
-		entry.rt.pageCompletionNote = ""
-		entry.rt.pageFetchedFromAPI = false
-		entry.rt.pageHadEnqueued = false
-		if !canAdvance {
-			if m.b != nil {
-				m.b.logInfo(fmt.Sprintf("cache_queue.cursor_guard_stop site=%s id=%s reason=%s",
-					siteID, entry.rec.ID, queueCursorGuardReason(prevCursor, rawNext, cleanNext)))
-			}
-			if completionNote != "" {
-				entry.rec.Note = sanitizeQueueText(completionNote)
-			}
-			entry.rec.Status = CacheQueueCompleted
-			entry.rec.PauseReason = ""
-			entry.rec.StopReason = ""
-			entry.rec.NextRunAt = ""
-			entry.rec.UpdatedAt = m.nowRFC3339()
-			m.saveLoggedLocked("complete_skipped_page_guard")
-			rec := entry.rec
-			notify = &rec
-		} else {
-			// Every item on this freshly fetched page was already cached or skipped.
-			// Advance cursor and insert a mandatory inter-page cooldown so rapid-fire
-			// pagination can never trip X's 50/15m UserTweets window or hammer any site.
-			rec := m.enterSkippedPageWaitLocked(entry, siteID, "本页条目均已处理，等待读取下一页")
-			notify = &rec
+	case stepItemDone:
+		entry.rt.lastItemZeroAPI = out.zeroAPI
+		if out.itemKey != "" {
+			entry.rec.ActiveItemKey = sanitizeItemKey(out.itemKey)
 		}
-	} else if skippedAny {
+		entry.rec.ActiveTitle = sanitizeQueueText(out.title)
+		rec := m.finishItemOutcomeLocked(entry, out.cached)
+		m.mu.Unlock()
+		m.flushStepSideEffects(out.postActions, out.conflicts, out.afterUnlock)
+		m.notifyState(rec)
+		return
+
+	case stepComplete:
+		strat.OnCompleteLocked(entry)
+		entry.rec.Status = CacheQueueCompleted
+		entry.rec.PauseReason = ""
+		entry.rec.StopReason = ""
+		entry.rec.NextRunAt = ""
+		if out.note != "" {
+			entry.rec.Note = sanitizeQueueText(out.note)
+		}
 		entry.rec.UpdatedAt = m.nowRFC3339()
-		m.saveLoggedLocked("skip_page")
-		r := entry.rec
-		notify = &r
+		m.saveLoggedLocked(firstNonEmpty(out.saveOp, "complete"))
+		rec := entry.rec
+		m.mu.Unlock()
+		m.flushStepSideEffects(out.postActions, out.conflicts, out.afterUnlock)
+		m.notifyState(rec)
+		return
+
+	default:
+		m.mu.Unlock()
+		m.flushStepSideEffects(out.postActions, out.conflicts, out.afterUnlock)
+		return
 	}
-	m.mu.Unlock()
-	publishConflicts()
-	if notify != nil {
-		m.notifyState(*notify)
+}
+
+// flushStepSideEffects runs deferred Tier-0 postInspect actions, publishes batched
+// conflict notifications, and runs any post-unlock completion callback outside m.mu.
+func (m *cacheQueueManager) flushStepSideEffects(postActions []func(), conflicts []cacheConflictRecord, afterUnlock func()) {
+	for _, fn := range postActions {
+		if fn != nil {
+			fn()
+		}
 	}
+	if afterUnlock != nil {
+		afterUnlock()
+	}
+	if m.b == nil || m.b.events == nil || len(conflicts) == 0 {
+		return
+	}
+	if len(conflicts) == 1 {
+		c := conflicts[0]
+		m.b.events.PublishSite(EventCacheConflictsChanged, c.Site, c.ItemKey)
+		return
+	}
+	batchSite := conflicts[0].Site
+	for _, c := range conflicts[1:] {
+		if c.Site != batchSite {
+			batchSite = ""
+			break
+		}
+	}
+	m.b.events.PublishSite(EventCacheConflictsChanged, batchSite, fmt.Sprintf("batch:%d", len(conflicts)))
 }
 
 func canAdvanceQueuePageCursor(siteID site.ID, list, prevCursor, nextCursor string, nextHasMore, pageFetchedFromAPI bool) (cleanNext string, canAdvance bool) {
