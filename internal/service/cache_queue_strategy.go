@@ -73,8 +73,6 @@ type stepOutcomeKind int
 const (
 	// stepAborted indicates the entry left CacheQueueRunning or ctx was canceled while unlocked.
 	stepAborted stepOutcomeKind = iota
-	// stepDelegated indicates a legacy adapter strategy already performed unlock, persistence, and notifications.
-	stepDelegated
 	// stepContinue keeps the entry in CacheQueueRunning for the next loop iteration.
 	stepContinue
 	// stepWait moves the entry into CacheQueueWaiting (or yields to queued when preempted).
@@ -105,10 +103,12 @@ type stepOutcome struct {
 	afterUnlock func()
 
 	// stepWait
-	waitDelay           time.Duration
-	useSkippedPageDelay bool
-	yieldIfPreempted    bool
-	waitReason          string
+	waitDelay               time.Duration
+	forceWait               bool
+	useSkippedPageDelay     bool
+	yieldIfPreempted        bool
+	skipSiteCooldownOnYield bool
+	waitReason              string
 
 	// stepBackoff
 	errKind   string
@@ -166,19 +166,16 @@ func (env *queueStepEnv) runUnlocked(ctx context.Context, fn func()) (aborted bo
 	return env.entry.rec.Status != CacheQueueRunning || ctx.Err() != nil
 }
 
-// runUnlockedCancellable registers entry.rt.stepCancel, unlocks m.mu, runs beforeIO (if any)
-// and fn(stepCtx), re-acquires m.mu, clears stepCancel, and reports whether the step was aborted.
-func (env *queueStepEnv) runUnlockedCancellable(
+// runUnlockedCancellableWithBase registers entry.rt.stepCancel derived from baseCtx,
+// unlocks m.mu, runs beforeIO (if any) and fn(stepCtx), re-acquires m.mu, clears
+// stepCancel, and reports whether the entry left CacheQueueRunning or ctx was canceled.
+func (env *queueStepEnv) runUnlockedCancellableWithBase(
 	ctx context.Context,
-	isProbe bool,
+	baseCtx context.Context,
 	beforeIO func(),
 	fn func(stepCtx context.Context),
 ) (aborted bool) {
-	baseStepCtx := site.WithAutomaticRequests(ctx, "cache_queue")
-	if isProbe {
-		baseStepCtx = site.WithManualProbe(ctx)
-	}
-	stepCtx, stepCancel := context.WithCancel(baseStepCtx)
+	stepCtx, stepCancel := context.WithCancel(baseCtx)
 	env.entry.rt.stepCancel = stepCancel
 	env.m.mu.Unlock()
 
@@ -195,6 +192,100 @@ func (env *queueStepEnv) runUnlockedCancellable(
 	return env.entry.rec.Status != CacheQueueRunning || ctx.Err() != nil
 }
 
+// runUnlockedCancellable wraps ctx with automatic cache_queue or manual-probe request
+// metadata, registers entry.rt.stepCancel, unlocks m.mu for I/O, and re-acquires m.mu.
+func (env *queueStepEnv) runUnlockedCancellable(
+	ctx context.Context,
+	isProbe bool,
+	beforeIO func(),
+	fn func(stepCtx context.Context),
+) (aborted bool) {
+	baseStepCtx := site.WithAutomaticRequests(ctx, "cache_queue")
+	if isProbe {
+		baseStepCtx = site.WithManualProbe(ctx)
+	}
+	return env.runUnlockedCancellableWithBase(ctx, baseStepCtx, beforeIO, fn)
+}
+
+// runUnlockedRawCancellable registers entry.rt.stepCancel directly on ctx without
+// attaching site.WithAutomaticRequests (used for pure-CDN fetches isolated from API quota/backoff).
+func (env *queueStepEnv) runUnlockedRawCancellable(
+	ctx context.Context,
+	fn func(stepCtx context.Context),
+) (aborted bool) {
+	return env.runUnlockedCancellableWithBase(ctx, ctx, nil, fn)
+}
+
+// recordAPISuccess updates manual-probe or automatic-success backoff accounting after
+// a successful site API request. Safe to call outside m.mu.
+func (env *queueStepEnv) recordAPISuccess(isProbe bool) {
+	if env.m == nil || env.m.b == nil {
+		return
+	}
+	if isProbe {
+		env.m.b.onManualSiteRequestSuccess(env.siteID)
+	} else {
+		env.m.recordQueueAutomaticSuccess(env.siteID)
+	}
+}
+
+// errorOutcomeLocked maps strategy ErrorPolicy verdicts for auth, backoff/quota (when
+// allowBackoff is true), and storage errors into a declarative stepOutcome.
+func (env *queueStepEnv) errorOutcomeLocked(
+	strat queueJobStrategy,
+	err error,
+	isProbe bool,
+	allowBackoff bool,
+	conflicts []cacheConflictRecord,
+) (stepOutcome, bool) {
+	policy := strat.ErrorPolicy(env.entry.rec, err)
+	switch policy.action {
+	case queueErrorAuthPause:
+		return stepOutcome{
+			kind:          stepPause,
+			pauseReason:   policy.pauseReason,
+			stopReason:    policy.stopReason,
+			siteWidePause: true,
+			conflicts:     conflicts,
+		}, true
+	case queueErrorBackoff:
+		if !allowBackoff {
+			return stepOutcome{}, false
+		}
+		return stepOutcome{
+			kind:      stepBackoff,
+			errKind:   policy.errKind,
+			err:       err,
+			fromProbe: isProbe,
+			conflicts: conflicts,
+		}, true
+	case queueErrorStoragePause:
+		return stepOutcome{
+			kind:        stepPause,
+			pauseReason: policy.pauseReason,
+			stopReason:  policy.stopReason,
+			saveOp:      policy.saveOp,
+			conflicts:   conflicts,
+		}, true
+	default:
+		return stepOutcome{}, false
+	}
+}
+
+// refreezeOnDegradedErrorFn returns an unlocked post-step callback that advances
+// SkipAutoRecheckVersion when err represents a terminal remote degraded/unavailable outcome.
+func (env *queueStepEnv) refreezeOnDegradedErrorFn(ctx context.Context, itemKey string, err error) func() {
+	if env.m == nil || env.m.b == nil || itemKey == "" || !isRemoteDegradedOrUnavailableError(err) {
+		return nil
+	}
+	b := env.m.b
+	return func() {
+		if ctx.Err() == nil {
+			b.advanceVersionReleasedSkipAutoRecheck(itemKey)
+		}
+	}
+}
+
 // recordConflictLocked persists or updates c in the conflict store under m.mu
 // and returns the saved record when a UI notification should be published after unlock.
 func (env *queueStepEnv) recordConflictLocked(c cacheConflictRecord) *cacheConflictRecord {
@@ -205,6 +296,21 @@ func (env *queueStepEnv) recordConflictLocked(c cacheConflictRecord) *cacheConfl
 		return &saved
 	}
 	return nil
+}
+
+// collectProcessedKeysLocked merges persisted ProcessedKeys and in-memory seenKeys
+// into a lookup set for backfill candidate filtering.
+func collectProcessedKeysLocked(entry *cacheQueueEntry) map[string]bool {
+	processed := make(map[string]bool, len(entry.rec.ProcessedKeys)+len(entry.rt.seenKeys))
+	for _, k := range entry.rec.ProcessedKeys {
+		if k != "" {
+			processed[k] = true
+		}
+	}
+	for k := range entry.rt.seenKeys {
+		processed[k] = true
+	}
+	return processed
 }
 
 // queueJobStrategy defines polymorphic per-job-family scheduling policy, error handling,
@@ -730,39 +836,19 @@ func (j *creatorListJob) scanAndEnqueuePageLocked(ctx context.Context, env *queu
 		}
 
 		if err != nil {
-			policy := j.ErrorPolicy(entry.rec, err)
-			switch policy.action {
-			case queueErrorAuthPause:
-				return stepOutcome{
-					kind:          stepPause,
-					pauseReason:   policy.pauseReason,
-					stopReason:    policy.stopReason,
-					siteWidePause: true,
-				}
-			case queueErrorBackoff:
-				return stepOutcome{
-					kind:      stepBackoff,
-					errKind:   policy.errKind,
-					err:       err,
-					fromProbe: isProbe,
-				}
+			if out, handled := env.errorOutcomeLocked(j, err, isProbe, true, nil); handled {
+				return out
 			}
 			// Ordinary per-item failure: count as skipped and keep normal random pacing.
 			entry.rt.seenKeys[cand.key] = true
 			j.state.pageIdx++
-			candKey := cand.key
-			itemErr := err
 			return stepOutcome{
-				kind:    stepItemDone,
-				itemKey: candKey,
-				title:   "",
-				cached:  false,
-				zeroAPI: false,
-				afterUnlock: func() {
-					if m.b != nil && ctx.Err() == nil && isRemoteDegradedOrUnavailableError(itemErr) {
-						m.b.advanceVersionReleasedSkipAutoRecheck(candKey)
-					}
-				},
+				kind:        stepItemDone,
+				itemKey:     cand.key,
+				title:       "",
+				cached:      false,
+				zeroAPI:     false,
+				afterUnlock: env.refreezeOnDegradedErrorFn(ctx, cand.key, err),
 			}
 		}
 
@@ -850,103 +936,21 @@ func (j *creatorListJob) scanAndEnqueuePageLocked(ctx context.Context, env *queu
 	}
 }
 
-// --- Thin backfill adapters (PR #5A wraps backfill.go; PR #5B migrates backfill.go onto stepOutcome) ---
-
-type weiboBackfillJob struct{}
-
-func (j *weiboBackfillJob) Kind() queueJobKind                         { return queueJobKindWeiboBackfill }
-func (j *weiboBackfillJob) Priority() queueJobPriority                 { return queuePriorityLow }
-func (j *weiboBackfillJob) VisibleWhenLoggedOut(cacheQueueRecord) bool { return false }
-func (j *weiboBackfillJob) ListLabel(cacheQueueRecord) string          { return "历史缓存补全" }
-func (j *weiboBackfillJob) CompletedStatusText(cacheQueueRecord) string {
-	return "已完成（已到列表末尾）"
-}
-func (j *weiboBackfillJob) RequiresLogin(cacheQueueRecord) bool { return false }
-func (j *weiboBackfillJob) StartupPause(*Backend, cacheQueueRecord) (string, string, bool) {
-	return "", "", false
-}
-
-func (j *weiboBackfillJob) BypassBackoff(rec cacheQueueRecord) bool {
-	return rec.Status == CacheQueueWaiting &&
-		(rec.BackfillPhase == backfillPhaseFastCDN || rec.BackfillPhase == backfillPhaseOfflineLinks)
-}
-
-func (j *weiboBackfillJob) ErrorPolicy(rec cacheQueueRecord, err error) queueErrorDecision {
-	return backfillErrorPolicy(rec, err)
-}
-
-func (j *weiboBackfillJob) OnResumeLocked(rec *cacheQueueRecord) {
-	rec.BackfillConsecRiskStops = 0
-}
-
-func (j *weiboBackfillJob) Step(ctx context.Context, env *queueStepEnv) stepOutcome {
-	env.m.advanceWeiboBackfillStep(ctx, env.entry)
-	return stepOutcome{kind: stepDelegated}
-}
-
-func (j *weiboBackfillJob) OnPhaseBFinished(*Backend, cacheQueueRecord, queuePhaseBResult) {}
-
-func (j *weiboBackfillJob) OnItemFinishedLocked(_ *cacheQueueManager, entry *cacheQueueEntry, _ string, cached bool) (cacheQueueRecord, bool) {
-	if cached {
-		entry.rec.BackfillConsecRiskStops = 0
-	}
-	return cacheQueueRecord{}, false
-}
-
-func (j *weiboBackfillJob) OnCompleteLocked(*cacheQueueEntry) {}
-
-type siteBackfillJob struct{}
-
-func (j *siteBackfillJob) Kind() queueJobKind                         { return queueJobKindSiteBackfill }
-func (j *siteBackfillJob) Priority() queueJobPriority                 { return queuePriorityLow }
-func (j *siteBackfillJob) VisibleWhenLoggedOut(cacheQueueRecord) bool { return true }
-func (j *siteBackfillJob) ListLabel(cacheQueueRecord) string          { return "历史缓存补全" }
-func (j *siteBackfillJob) CompletedStatusText(cacheQueueRecord) string {
-	return "已完成（已到列表末尾）"
-}
-func (j *siteBackfillJob) RequiresLogin(rec cacheQueueRecord) bool {
-	return !isBilibiliOfflineAudioPhase(rec)
-}
-func (j *siteBackfillJob) BypassBackoff(rec cacheQueueRecord) bool {
-	return isBilibiliOfflineAudioPhase(rec)
-}
-func (j *siteBackfillJob) StartupPause(*Backend, cacheQueueRecord) (string, string, bool) {
-	return "", "", false
-}
-
-func (j *siteBackfillJob) ErrorPolicy(rec cacheQueueRecord, err error) queueErrorDecision {
-	return backfillErrorPolicy(rec, err)
-}
-
-func (j *siteBackfillJob) OnResumeLocked(rec *cacheQueueRecord) {
-	rec.BackfillConsecRiskStops = 0
-}
-
-func (j *siteBackfillJob) Step(ctx context.Context, env *queueStepEnv) stepOutcome {
-	env.m.advanceSiteBackfillStep(ctx, env.entry)
-	return stepOutcome{kind: stepDelegated}
-}
-
-func (j *siteBackfillJob) OnPhaseBFinished(*Backend, cacheQueueRecord, queuePhaseBResult) {}
-
-func (j *siteBackfillJob) OnItemFinishedLocked(_ *cacheQueueManager, entry *cacheQueueEntry, _ string, cached bool) (cacheQueueRecord, bool) {
-	if cached {
-		entry.rec.BackfillConsecRiskStops = 0
-	}
-	return cacheQueueRecord{}, false
-}
-
-func (j *siteBackfillJob) OnCompleteLocked(*cacheQueueEntry) {}
+// --- Shared backfill policy helpers (strategies implemented in backfill.go) ---
 
 func backfillErrorPolicy(rec cacheQueueRecord, err error) queueErrorDecision {
 	kind := site.KindOf(err)
 	siteID := site.ID(strings.ToLower(strings.TrimSpace(rec.Site)))
 	if kind == site.ErrKindAuthRequired {
+		stopReason := "登录已失效，重新登录后自动继续"
+		if siteID == site.Weibo {
+			stopReason = "微博登录已失效，重新登录后自动继续"
+		}
 		return queueErrorDecision{
 			action:      queueErrorAuthPause,
 			errKind:     kind,
 			pauseReason: "auth_required",
-			stopReason:  "登录已失效，重新登录后自动继续",
+			stopReason:  stopReason,
 		}
 	}
 	if isBackoffOrQuotaKind(kind) {

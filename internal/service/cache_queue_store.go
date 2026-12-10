@@ -266,17 +266,6 @@ type cacheQueueRuntime struct {
 	lastItemZeroAPI        bool
 	manualProbeOnce        bool
 	stepCancel             context.CancelFunc
-
-	// Legacy backfill runtime fields wrapped by thin adapters in PR #5A;
-	// to be migrated into weiboBackfillJob/siteBackfillJob in PR #5B.
-	backfillMatched          []backfillMatchedItem
-	siteBackfillMatched      []siteBackfillMatchedItem
-	siteBackfillSubTotal     int
-	siteBackfillSubPages     int
-	siteBackfillSubZeroPages int
-	backfillPendingCursor    string
-	backfillPendingUIDDone   bool
-	offlineAudioDone         map[string]bool
 }
 
 type cacheQueueEntry struct {
