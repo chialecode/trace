@@ -28,7 +28,7 @@ func (b *Backend) ListCacheQueue() []CacheQueueTask {
 	defer b.queue.mu.Unlock()
 	out := make([]CacheQueueTask, 0, len(b.queue.tasks))
 	for _, e := range b.queue.tasks {
-		if loggedOut && !isSiteBackfillRecord(e.rec) {
+		if loggedOut && !e.ensureStrategy().VisibleWhenLoggedOut(e.rec) {
 			continue
 		}
 		out = append(out, b.queue.toDTOLocked(e))
@@ -49,7 +49,7 @@ func (b *Backend) FindCacheQueueTask(siteID, user, list string) (CacheQueueTask,
 	b.queue.mu.Lock()
 	defer b.queue.mu.Unlock()
 	for _, e := range b.queue.tasks {
-		if loggedOut && !isSiteBackfillRecord(e.rec) {
+		if loggedOut && !e.ensureStrategy().VisibleWhenLoggedOut(e.rec) {
 			continue
 		}
 		if e.rec.Site == string(normSite) && e.rec.User == normUser && e.rec.List == normList && isUnfinishedQueueStatus(e.rec.Status) {
@@ -95,20 +95,7 @@ func (b *Backend) EnqueueCacheQueue(ctx context.Context, req CacheQueueRequest) 
 
 // queueListLabel names the list; a run a full-cache rule started says so.
 func queueListLabel(rec cacheQueueRecord) string {
-	if rec.List == CacheQueueListWeiboBackfill || rec.List == CacheQueueListSiteBackfill {
-		return "历史缓存补全"
-	}
-	if rec.List == CacheQueueListQualityRecheck {
-		if rec.Origin == CacheQueueOriginStockRecheck {
-			return "存量画质复查"
-		}
-		return "画质延迟复查"
-	}
-	label := cacheQueueListLabel(rec.Site, rec.List)
-	if rec.Origin == QueueOriginFullCache {
-		return "定期全部缓存 · " + label
-	}
-	return label
+	return strategyForRecord(rec).ListLabel(rec)
 }
 
 func queueOrigin(o string) string {
@@ -190,25 +177,28 @@ func (b *Backend) enqueueCacheQueueWithPager(
 		UpdatedAt:     now,
 	}
 	rt := cacheQueueRuntime{
-		pager:    pager,
 		seenKeys: make(map[string]bool),
 	}
+	var nextCursor, completionNote string
+	var nextHasMore bool
 	if len(loaded) > 0 {
-		rt.pageItems = loaded
-		rt.pageIdx = 0
-		rt.pageNextCursor = sanitizeQueueCursorForSite(normSite, req.Cursor)
-		rt.pageNextHasMore = req.HasMore && (normSite == site.Bilibili && normList == "videos" || rt.pageNextCursor != "")
-		rt.pageCompletionNote = sanitizeQueueText(req.CompletionNote)
-		rt.pageLoaded = true
+		nextCursor = sanitizeQueueCursorForSite(normSite, req.Cursor)
+		nextHasMore = req.HasMore && (normSite == site.Bilibili && normList == "videos" || nextCursor != "")
+		completionNote = sanitizeQueueText(req.CompletionNote)
 	} else if cleanCur := sanitizeQueueCursorForSite(normSite, req.Cursor); cleanCur != "" {
 		rec.Cursor = cleanCur
 		rec.HasMore = req.HasMore
 	}
 
-	entry := &cacheQueueEntry{rec: rec, rt: rt}
+	entry := &cacheQueueEntry{
+		rec:      rec,
+		rt:       rt,
+		strategy: newCreatorListJob(pager, loaded, nextCursor, nextHasMore, completionNote),
+	}
+	newPri := entry.ensureStrategy().Priority()
 	insertAt := len(m.tasks)
 	for i, existing := range m.tasks {
-		if existing.rec.Site == string(normSite) && isUnfinishedQueueStatus(existing.rec.Status) && isLowPriorityBackgroundQueueRecord(existing.rec) {
+		if existing.rec.Site == string(normSite) && isUnfinishedQueueStatus(existing.rec.Status) && existing.ensureStrategy().Priority() < newPri {
 			insertAt = i
 			break
 		}
@@ -483,25 +473,23 @@ func (m *cacheQueueManager) recordSiteCooldownLocked(siteID site.ID, nextAt time
 }
 
 func (m *cacheQueueManager) hasEarlierRunnableOnSiteLocked(siteID site.ID, target *cacheQueueEntry) bool {
-	targetIsLowPri := target != nil && isLowPriorityBackgroundQueueRecord(target.rec)
-	if targetIsLowPri {
-		for _, e := range m.tasks {
-			if e == target {
-				continue
-			}
-			if e.rec.Site == string(siteID) && isRunnableQueueStatus(e.rec.Status) && !isLowPriorityBackgroundQueueRecord(e.rec) {
-				return true
-			}
+	targetPri := queuePriorityNormal
+	if target != nil {
+		targetPri = target.ensureStrategy().Priority()
+	}
+	for _, e := range m.tasks {
+		if e == target {
+			continue
+		}
+		if e.rec.Site == string(siteID) && isRunnableQueueStatus(e.rec.Status) && e.ensureStrategy().Priority() > targetPri {
+			return true
 		}
 	}
 	for _, e := range m.tasks {
 		if e == target {
 			return false
 		}
-		if e.rec.Site == string(siteID) && isRunnableQueueStatus(e.rec.Status) {
-			if !targetIsLowPri && isLowPriorityBackgroundQueueRecord(e.rec) {
-				continue
-			}
+		if e.rec.Site == string(siteID) && isRunnableQueueStatus(e.rec.Status) && e.ensureStrategy().Priority() >= targetPri {
 			return true
 		}
 	}
@@ -605,7 +593,7 @@ func (b *Backend) ResumeCacheQueue(id string) (CacheQueueTask, error) {
 		if e.rec.ID == target {
 			siteID = site.ID(e.rec.Site)
 			found = true
-			needLoginCheck = !isWeiboBackfillRecord(e.rec) || e.rec.PauseReason == "auth_required"
+			needLoginCheck = e.ensureStrategy().RequiresLogin(e.rec) || e.rec.PauseReason == "auth_required"
 			break
 		}
 	}
@@ -671,20 +659,18 @@ func (b *Backend) ResumeCacheQueue(id string) (CacheQueueTask, error) {
 		entry.rec.PauseReason = ""
 		entry.rec.StopReason = ""
 		entry.rec.NextRunAt = ""
-		entry.rec.BackfillConsecRiskStops = 0
 		entry.rec.UpdatedAt = m.nowRFC3339()
 		entry.rt.resumePendingDownloads = len(entry.rec.ActiveDownloadIDs) > 0
 		entry.rt.manualProbeOnce = true
-		entry.rt.pagerNetworkRetries = 0
+		entry.ensureStrategy().OnResumeLocked(&entry.rec)
 	} else {
 		entry.rec.Status = CacheQueueQueued
 		entry.rec.PauseReason = ""
 		entry.rec.StopReason = ""
 		entry.rec.NextRunAt = ""
-		entry.rec.BackfillConsecRiskStops = 0
 		entry.rec.UpdatedAt = m.nowRFC3339()
 		entry.rt.resumePendingDownloads = len(entry.rec.ActiveDownloadIDs) > 0
-		entry.rt.pagerNetworkRetries = 0
+		entry.ensureStrategy().OnResumeLocked(&entry.rec)
 		reconciled = m.reconcileSiteOrderLocked(siteID)
 	}
 	if err := m.saveLocked(); err != nil {

@@ -605,6 +605,12 @@ func (b *Backend) EnqueueQualityRecheckKeys(siteID site.ID, itemKeys []string, o
 		prevRec := e.rec
 		prevKeys := append([]string(nil), e.rec.RecheckItemKeys...)
 		prevSubUIDs := append([]string(nil), e.rec.BackfillSubUIDs...)
+		var prevQRState qualityRecheckState
+		var qrJob *qualityRecheckJob
+		if qr, ok := e.ensureStrategy().(*qualityRecheckJob); ok {
+			qrJob = qr
+			prevQRState = qr.state
+		}
 
 		e.rec.RecheckItemKeys = append(e.rec.RecheckItemKeys, toAppend...)
 		e.rec.BackfillTotal += len(toAppend)
@@ -617,7 +623,9 @@ func (b *Backend) EnqueueQualityRecheckKeys(siteID site.ID, itemKeys []string, o
 			e.rec.BackfillSubUIDs = nil
 			e.rec.BackfillSubIndex = 0
 			e.rec.BackfillSubCursor = ""
-			resetSiteBackfillSubCountersLocked(e)
+			if qrJob != nil {
+				qrJob.resetSubCounters()
+			}
 		}
 		if e.rec.Status == CacheQueuePaused && e.rec.PauseReason == "setting_disabled" &&
 			(origin == CacheQueueOriginStockRecheck || (b.settings != nil && b.GetSettings().DelayedQualityRecheck)) {
@@ -631,6 +639,9 @@ func (b *Backend) EnqueueQualityRecheckKeys(siteID site.ID, itemKeys []string, o
 			e.rec = prevRec
 			e.rec.RecheckItemKeys = prevKeys
 			e.rec.BackfillSubUIDs = prevSubUIDs
+			if qrJob != nil {
+				qrJob.state = prevQRState
+			}
 			m.mu.Unlock()
 			return CacheQueueTask{}, err
 		}
@@ -677,6 +688,7 @@ func (b *Backend) EnqueueQualityRecheckKeys(siteID site.ID, itemKeys []string, o
 		rt: cacheQueueRuntime{
 			seenKeys: make(map[string]bool),
 		},
+		strategy: &qualityRecheckJob{},
 	}
 	m.tasks = append(m.tasks, entry)
 	if err := m.saveLocked(); err != nil {
@@ -820,11 +832,115 @@ func (m *cacheQueueManager) resumeDelayedRechecksForSettingEnabled() {
 	}
 }
 
-func (m *cacheQueueManager) completeQualityRecheckLocked(entry *cacheQueueEntry) cacheQueueRecord {
-	entry.rec.Status = CacheQueueCompleted
-	entry.rec.PauseReason = ""
-	entry.rec.StopReason = ""
-	entry.rec.NextRunAt = ""
+// qualityRecheckState holds typed in-memory timeline-batching state for quality_recheck jobs,
+// decoupled from the shared cacheQueueRuntime struct.
+type qualityRecheckState struct {
+	matched        []qualityRecheckMatchedItem
+	subTotal       int
+	subPages       int
+	subZeroPages   int
+	pendingCursor  string
+	pendingUIDDone bool
+}
+
+type qualityRecheckJob struct {
+	state qualityRecheckState
+}
+
+func (j *qualityRecheckJob) resetSubCounters() {
+	j.state.subTotal = 0
+	j.state.subPages = 0
+	j.state.subZeroPages = 0
+}
+
+func (j *qualityRecheckJob) Kind() queueJobKind                         { return queueJobKindQualityRecheck }
+func (j *qualityRecheckJob) Priority() queueJobPriority                 { return queuePriorityLow }
+func (j *qualityRecheckJob) VisibleWhenLoggedOut(cacheQueueRecord) bool { return false }
+func (j *qualityRecheckJob) CompletedStatusText(cacheQueueRecord) string {
+	return "已完成画质复查"
+}
+func (j *qualityRecheckJob) RequiresLogin(cacheQueueRecord) bool { return true }
+func (j *qualityRecheckJob) BypassBackoff(cacheQueueRecord) bool { return false }
+
+func (j *qualityRecheckJob) ListLabel(rec cacheQueueRecord) string {
+	if rec.Origin == CacheQueueOriginStockRecheck {
+		return "存量画质复查"
+	}
+	return "画质延迟复查"
+}
+
+func (j *qualityRecheckJob) StartupPause(b *Backend, rec cacheQueueRecord) (string, string, bool) {
+	if rec.Origin == CacheQueueOriginDelayedRecheck && b != nil && b.settings != nil && !b.GetSettings().DelayedQualityRecheck {
+		return "setting_disabled", "已在设置中关闭新缓存条目延迟复查画质", true
+	}
+	return "", "", false
+}
+
+func (j *qualityRecheckJob) ErrorPolicy(_ cacheQueueRecord, err error) queueErrorDecision {
+	kind := site.KindOf(err)
+	if kind == site.ErrKindAuthRequired {
+		return queueErrorDecision{
+			action:      queueErrorAuthPause,
+			errKind:     kind,
+			pauseReason: "auth_required",
+			stopReason:  "登录已失效，重新登录后自动继续",
+		}
+	}
+	if isBackoffOrQuotaKind(kind) {
+		return queueErrorDecision{
+			action:  queueErrorBackoff,
+			errKind: kind,
+		}
+	}
+	if isBackfillStorageError(err) {
+		return queueErrorDecision{
+			action:      queueErrorStoragePause,
+			errKind:     kind,
+			pauseReason: "storage",
+			stopReason:  "存储空间不足或写入失败，已暂停画质复查",
+			saveOp:      "quality_recheck_storage_pause",
+		}
+	}
+	return queueErrorDecision{
+		action:  queueErrorItemSkip,
+		errKind: kind,
+	}
+}
+
+func (j *qualityRecheckJob) OnResumeLocked(rec *cacheQueueRecord) {
+	rec.BackfillConsecRiskStops = 0
+}
+
+func (j *qualityRecheckJob) OnPhaseBFinished(b *Backend, _ cacheQueueRecord, res queuePhaseBResult) {
+	if b == nil || res.itemKey == "" {
+		return
+	}
+	if res.allSucceeded || res.terminalDegradedOrUnavailable || res.silentDismissedAny {
+		if res.terminalDegradedOrUnavailable {
+			b.recordRecheckRetryNoOpOutcome(res.itemKey, res.now)
+		}
+		b.stampQualityRecheckedAt(res.itemKey, res.now)
+	}
+}
+
+func (j *qualityRecheckJob) OnItemFinishedLocked(m *cacheQueueManager, entry *cacheQueueEntry, itemKey string, _ bool) (cacheQueueRecord, bool) {
+	if itemKey != "" {
+		entry.rec.RecheckItemKeys = removeQueueKey(entry.rec.RecheckItemKeys, itemKey)
+	}
+	if len(entry.rec.RecheckItemKeys) == 0 && len(j.state.matched) == 0 {
+		j.OnCompleteLocked(entry)
+		entry.rec.Status = CacheQueueCompleted
+		entry.rec.PauseReason = ""
+		entry.rec.StopReason = ""
+		entry.rec.NextRunAt = ""
+		entry.rec.UpdatedAt = m.nowRFC3339()
+		m.saveLoggedLocked("quality_recheck_completed")
+		return entry.rec, true
+	}
+	return cacheQueueRecord{}, false
+}
+
+func (j *qualityRecheckJob) OnCompleteLocked(entry *cacheQueueEntry) {
 	entry.rec.ActiveItemKey = ""
 	entry.rec.ActiveTitle = ""
 	entry.rec.ActiveDownloadIDs = nil
@@ -836,256 +952,96 @@ func (m *cacheQueueManager) completeQualityRecheckLocked(entry *cacheQueueEntry)
 	entry.rec.BackfillSubIndex = 0
 	entry.rec.BackfillSubCursor = ""
 	entry.rec.BackfillConsecRiskStops = 0
-	entry.rec.UpdatedAt = m.nowRFC3339()
-	entry.rt.qualityRecheckMatched = nil
-	entry.rt.backfillPendingCursor = ""
-	entry.rt.backfillPendingUIDDone = false
 	entry.rt.nextPartEnqueuers = nil
-	resetSiteBackfillSubCountersLocked(entry)
-	m.saveLoggedLocked("quality_recheck_completed")
-	return entry.rec
+	j.state = qualityRecheckState{}
 }
 
-func (m *cacheQueueManager) enterQualityRecheckBackoffLocked(entry *cacheQueueEntry, siteID site.ID, kind string, err error, fromProbe bool) cacheQueueRecord {
-	if fromProbe {
-		return m.enterWaitingBackoffFromProbeLocked(entry, siteID, kind, err)
-	}
-	return m.enterWaitingBackoffWithErrLocked(entry, siteID, kind, err)
-}
+// Step executes one unit of persistent one-time quality recheck work (draining a
+// 0-API subscribed timeline match, fetching one subscribed timeline page, or
+// rechecking one item by detail API) and returns a declarative stepOutcome.
+func (j *qualityRecheckJob) Step(ctx context.Context, env *queueStepEnv) stepOutcome {
+	m := env.m
+	siteID := env.siteID
+	entry := env.entry
 
-// advanceQualityRecheckStep executes one unit of persistent one-time quality
-// recheck work for entry (either draining a 0-API subscribed timeline match,
-// fetching one subscribed timeline page, or rechecking one item by detail API).
-// Caller holds m.mu on entry; this method unlocks m.mu before returning.
-func (m *cacheQueueManager) advanceQualityRecheckStep(ctx context.Context, entry *cacheQueueEntry) {
-	siteID := site.ID(entry.rec.Site)
 	if m.b == nil || m.b.lib == nil || m.b.dl == nil {
-		rec := m.completeQualityRecheckLocked(entry)
-		m.mu.Unlock()
-		m.notifyState(rec)
-		return
+		return stepOutcome{kind: stepComplete, saveOp: "quality_recheck_completed"}
 	}
-
-	if entry.rec.Origin == CacheQueueOriginDelayedRecheck && m.b.settings != nil && !m.b.GetSettings().DelayedQualityRecheck {
-		entry.rec.Status = CacheQueuePaused
-		entry.rec.PauseReason = "setting_disabled"
-		entry.rec.StopReason = "已在设置中关闭新缓存条目延迟复查画质"
-		entry.rec.NextRunAt = ""
-		entry.rec.ActiveItemKey = ""
-		entry.rec.ActiveTitle = ""
-		entry.rec.UpdatedAt = m.nowRFC3339()
-		m.saveLoggedLocked("quality_recheck_setting_disabled")
-		rec := entry.rec
-		m.mu.Unlock()
-		m.notifyState(rec)
-		return
+	if pauseReason, stopReason, shouldPause := j.StartupPause(m.b, entry.rec); shouldPause {
+		return stepOutcome{
+			kind:        stepPause,
+			pauseReason: pauseReason,
+			stopReason:  stopReason,
+			clearActive: true,
+			saveOp:      "quality_recheck_setting_disabled",
+		}
 	}
-
 	if !m.hasSiteLogin(siteID) {
-		entry.rec.Status = CacheQueuePaused
-		entry.rec.PauseReason = "auth_required"
-		entry.rec.StopReason = "未登录或登录已失效，重新登录后自动继续"
-		entry.rec.NextRunAt = ""
-		entry.rec.ActiveItemKey = ""
-		entry.rec.ActiveTitle = ""
-		entry.rec.UpdatedAt = m.nowRFC3339()
-		m.saveLoggedLocked("quality_recheck_auth_pause")
-		rec := entry.rec
-		m.mu.Unlock()
-		m.notifyState(rec)
-		return
+		return stepOutcome{
+			kind:        stepPause,
+			pauseReason: "auth_required",
+			stopReason:  "未登录或登录已失效，重新登录后自动继续",
+			clearActive: true,
+			saveOp:      "quality_recheck_auth_pause",
+		}
 	}
 
 	// --- Tier 1 drain: process buffered timeline matches with 0 extra detail API calls ---
-	if len(entry.rt.qualityRecheckMatched) > 0 {
-		match := entry.rt.qualityRecheckMatched[0]
-		entry.rt.qualityRecheckMatched = entry.rt.qualityRecheckMatched[1:]
-		commitCursor := len(entry.rt.qualityRecheckMatched) == 0
-		origin := entry.rec.Origin
-		title := trimQueueSummaryTitle(firstNonEmpty(match.meta.Title, match.meta.Text, match.meta.RawID))
-		entry.rec.BackfillPhase = backfillPhaseSubscribedTimeline
-		entry.rec.ActiveItemKey = sanitizeItemKey(match.itemKey)
-		entry.rec.ActiveTitle = sanitizeQueueText(title)
-		entry.rec.UpdatedAt = m.nowRFC3339()
-		stepCtx, stepCancel := context.WithCancel(site.WithAutomaticRequests(ctx, "cache_queue"))
-		entry.rt.stepCancel = stepCancel
-		m.mu.Unlock()
-
-		enq, postInspect, conflictRec, verified, stepErr := m.b.executeMatchedQualityRecheckItem(stepCtx, siteID, origin, match)
-		if postInspect != nil {
-			postInspect()
-		}
-		if stepErr == nil && len(enq.taskIDs) == 0 && verified {
-			nowUTC := m.clock.Now().UTC()
-			m.b.recordRecheckRetryNoOpOutcome(match.itemKey, nowUTC)
-			m.b.stampQualityRecheckedAt(match.itemKey, nowUTC)
-		}
-
-		m.mu.Lock()
-		stepCancel()
-		entry.rt.stepCancel = nil
-		if entry.rec.Status != CacheQueueRunning || ctx.Err() != nil {
-			if stepErr != nil && ctx.Err() == nil {
-				entry.rt.qualityRecheckMatched = append([]qualityRecheckMatchedItem{match}, entry.rt.qualityRecheckMatched...)
-			}
-			m.mu.Unlock()
-			return
-		}
-		if commitCursor {
-			if entry.rt.backfillPendingUIDDone {
-				entry.rec.BackfillSubIndex++
-				entry.rec.BackfillSubCursor = ""
-				resetSiteBackfillSubCountersLocked(entry)
-			} else if entry.rt.backfillPendingCursor != "" {
-				entry.rec.BackfillSubCursor = sanitizeQueueCursorForSite(siteID, entry.rt.backfillPendingCursor)
-			}
-			entry.rt.backfillPendingCursor = ""
-			entry.rt.backfillPendingUIDDone = false
-		}
-		if stepErr != nil {
-			kind := site.KindOf(stepErr)
-			if kind == site.ErrKindAuthRequired {
-				m.mu.Unlock()
-				m.pauseForSite(siteID, "auth_required", "登录已失效，重新登录后自动继续")
-				return
-			}
-			if isBackoffOrQuotaKind(kind) {
-				rec := m.enterQualityRecheckBackoffLocked(entry, siteID, kind, stepErr, false)
-				m.mu.Unlock()
-				m.notifyState(rec)
-				return
-			}
-			if isBackfillStorageError(stepErr) {
-				entry.rec.Status = CacheQueuePaused
-				entry.rec.PauseReason = "storage"
-				entry.rec.StopReason = "存储空间不足或写入失败，已暂停画质复查"
-				entry.rec.NextRunAt = ""
-				entry.rec.UpdatedAt = m.nowRFC3339()
-				m.saveLoggedLocked("quality_recheck_storage_pause")
-				rec := entry.rec
-				m.mu.Unlock()
-				m.notifyState(rec)
-				return
-			}
-			entry.rt.lastItemZeroAPI = true
-			entry.rec.ActiveTitle = ""
-			rec := m.finishItemOutcomeLocked(entry, false)
-			m.mu.Unlock()
-			if ctx.Err() == nil && isRemoteDegradedOrUnavailableError(stepErr) {
-				nowUTC := m.clock.Now().UTC()
-				m.b.recordRecheckRetryNoOpOutcome(match.itemKey, nowUTC)
-				m.b.stampQualityRecheckedAt(match.itemKey, nowUTC)
-			}
-			m.notifyState(rec)
-			return
-		}
-
-		var notifyConflict *cacheConflictRecord
-		if conflictRec != nil && m.b.conflicts != nil {
-			if saved, changed, cErr := m.b.conflicts.recordOrUpdate(*conflictRec); cErr == nil && changed {
-				notifyConflict = &saved
-			}
-		}
-		if len(enq.taskIDs) > 0 {
-			// Keep match.itemKey in RecheckItemKeys until Phase B download finishes!
-			entry.rec.ActiveDownloadIDs = append([]string(nil), enq.taskIDs...)
-			entry.rec.ActivePendingPages = append([]int(nil), enq.pendingPages...)
-			entry.rt.nextPartEnqueuers = enq.nextParts
-			entry.rt.lastItemZeroAPI = enq.reusedListPlan
-			entry.rec.ActiveItemKey = sanitizeItemKey(match.itemKey)
-			entry.rec.ActiveTitle = sanitizeQueueText(firstNonEmpty(enq.title, title))
-			entry.rec.UpdatedAt = m.nowRFC3339()
-			m.saveLoggedLocked("quality_recheck_timeline_enqueued")
-			rec := entry.rec
-			m.mu.Unlock()
-			if notifyConflict != nil && m.b.events != nil {
-				m.b.events.PublishSite(EventCacheConflictsChanged, notifyConflict.Site, notifyConflict.ItemKey)
-			}
-			m.notifyState(rec)
-			return
-		}
-
-		// Defense-in-depth: if a Tier 1 timeline payload could not complete a genuine
-		// quality check (e.g., abbreviated/degraded/preview payload), keep the key in
-		// RecheckItemKeys without stamping QualityRecheckedAt so Tier 2 detail lookup
-		// verifies it cleanly.
-		if !verified && conflictRec == nil {
-			entry.rec.ActiveItemKey = ""
-			entry.rec.ActiveTitle = ""
-			entry.rec.UpdatedAt = m.nowRFC3339()
-			m.saveLoggedLocked("quality_recheck_timeline_fallback")
-			rec := entry.rec
-			m.mu.Unlock()
-			m.notifyState(rec)
-			return
-		}
-
-		entry.rt.lastItemZeroAPI = true
-		entry.rec.ActiveTitle = ""
-		rec := m.finishItemOutcomeLocked(entry, false)
-		m.mu.Unlock()
-		if notifyConflict != nil && m.b.events != nil {
-			m.b.events.PublishSite(EventCacheConflictsChanged, notifyConflict.Site, notifyConflict.ItemKey)
-		}
-		m.notifyState(rec)
-		return
+	if len(j.state.matched) > 0 {
+		return j.stepDrainMatchedLocked(ctx, env)
 	}
 
 	// --- Load remaining RecheckItemKeys from library (outside m.mu) ---
 	pendingKeys := append([]string(nil), entry.rec.RecheckItemKeys...)
 	origin := entry.rec.Origin
-	m.mu.Unlock()
-
-	nowForPrune := m.clock.Now().UTC()
-	allowDouyinOriginal := m.b.allowDouyinOriginalQuality()
-	var cands []library.ItemMetadata
-	var dropKeys []string
-	var loadErr error
-	for _, key := range pendingKeys {
-		meta, ok, err := m.b.lib.GetItem(key)
-		if err != nil {
-			loadErr = err
-			break
+	var (
+		cands    []library.ItemMetadata
+		dropKeys []string
+		loadErr  error
+	)
+	aborted := env.runUnlocked(ctx, func() {
+		nowForPrune := m.clock.Now().UTC()
+		allowDouyinOriginal := m.b.allowDouyinOriginalQuality()
+		for _, key := range pendingKeys {
+			meta, ok, err := m.b.lib.GetItem(key)
+			if err != nil {
+				loadErr = err
+				break
+			}
+			if !ok ||
+				meta.IsArchivedSnapshot() ||
+				meta.IsSyntheticLocal() ||
+				library.IsAutoRecheckSkipped(meta) ||
+				strings.EqualFold(meta.Kind, "live") ||
+				(meta.Status != "complete" && meta.Status != "partial") {
+				dropKeys = append(dropKeys, key)
+				continue
+			}
+			if origin == CacheQueueOriginDelayedRecheck &&
+				strings.TrimSpace(meta.QualityRecheckedAt) != "" &&
+				!itemNeedsDouyinOrWeiboRecheckRetry(meta, nowForPrune, allowDouyinOriginal) {
+				dropKeys = append(dropKeys, key)
+				continue
+			}
+			if strings.EqualFold(meta.Site, string(site.Bilibili)) &&
+				strings.EqualFold(meta.Kind, "video") &&
+				bilibiliVideoPost72hRecheckSatisfied(meta) {
+				dropKeys = append(dropKeys, key)
+				continue
+			}
+			cands = append(cands, meta)
 		}
-		if !ok ||
-			meta.IsArchivedSnapshot() ||
-			meta.IsSyntheticLocal() ||
-			library.IsAutoRecheckSkipped(meta) ||
-			strings.EqualFold(meta.Kind, "live") ||
-			(meta.Status != "complete" && meta.Status != "partial") {
-			dropKeys = append(dropKeys, key)
-			continue
-		}
-		if origin == CacheQueueOriginDelayedRecheck &&
-			strings.TrimSpace(meta.QualityRecheckedAt) != "" &&
-			!itemNeedsDouyinOrWeiboRecheckRetry(meta, nowForPrune, allowDouyinOriginal) {
-			dropKeys = append(dropKeys, key)
-			continue
-		}
-		if strings.EqualFold(meta.Site, string(site.Bilibili)) &&
-			strings.EqualFold(meta.Kind, "video") &&
-			bilibiliVideoPost72hRecheckSatisfied(meta) {
-			dropKeys = append(dropKeys, key)
-			continue
-		}
-		cands = append(cands, meta)
-	}
-
-	m.mu.Lock()
-	if entry.rec.Status != CacheQueueRunning || ctx.Err() != nil {
-		m.mu.Unlock()
-		return
+	})
+	if aborted {
+		return stepOutcome{kind: stepAborted}
 	}
 	if loadErr != nil {
-		entry.rec.Status = CacheQueuePaused
-		entry.rec.PauseReason = "storage"
-		entry.rec.StopReason = sanitizeQueueText("读取本地媒体库失败：" + loadErr.Error())
-		entry.rec.UpdatedAt = m.nowRFC3339()
-		m.saveLoggedLocked("quality_recheck_load_err")
-		rec := entry.rec
-		m.mu.Unlock()
-		m.notifyState(rec)
-		return
+		return stepOutcome{
+			kind:        stepPause,
+			pauseReason: "storage",
+			stopReason:  "读取本地媒体库失败：" + loadErr.Error(),
+			saveOp:      "quality_recheck_load_err",
+		}
 	}
 	if len(dropKeys) > 0 {
 		for _, k := range dropKeys {
@@ -1099,10 +1055,7 @@ func (m *cacheQueueManager) advanceQualityRecheckStep(ctx context.Context, entry
 		m.saveLoggedLocked("quality_recheck_prune_skipped")
 	}
 	if len(cands) == 0 {
-		rec := m.completeQualityRecheckLocked(entry)
-		m.mu.Unlock()
-		m.notifyState(rec)
-		return
+		return stepOutcome{kind: stepComplete, saveOp: "quality_recheck_completed"}
 	}
 
 	// --- Tier 1: Subscribed creator timeline batching (saves per-item detail calls) ---
@@ -1151,7 +1104,7 @@ func (m *cacheQueueManager) advanceQualityRecheckStep(ctx context.Context, entry
 			entry.rec.BackfillSubUIDs = append([]string(nil), eligibleSubUIDs...)
 			entry.rec.BackfillSubIndex = 0
 			entry.rec.BackfillSubCursor = ""
-			resetSiteBackfillSubCountersLocked(entry)
+			j.resetSubCounters()
 		}
 		for entry.rec.BackfillSubIndex < len(entry.rec.BackfillSubUIDs) {
 			uid := entry.rec.BackfillSubUIDs[entry.rec.BackfillSubIndex]
@@ -1160,313 +1113,11 @@ func (m *cacheQueueManager) advanceQualityRecheckStep(ctx context.Context, entry
 			}
 			entry.rec.BackfillSubIndex++
 			entry.rec.BackfillSubCursor = ""
-			resetSiteBackfillSubCountersLocked(entry)
+			j.resetSubCounters()
 		}
 		if entry.rec.BackfillSubIndex < len(entry.rec.BackfillSubUIDs) {
-			isProbe := entry.rt.manualProbeOnce
-			if isProbe {
-				entry.rt.manualProbeOnce = false
-			} else if blocked, _ := m.siteBackoffOrQuotaEnd(siteID, m.clock.Now()); blocked {
-				kind := site.ErrKindBackoff
-				if !m.backgroundQuotaAvailable(siteID) {
-					kind = site.ErrKindQuota
-				}
-				rec := m.enterWaitingBackoffLocked(entry, siteID, kind)
-				m.mu.Unlock()
-				m.notifyState(rec)
-				return
-			}
-
 			uid := entry.rec.BackfillSubUIDs[entry.rec.BackfillSubIndex]
-			cur := entry.rec.BackfillSubCursor
-			totalFetched := entry.rt.siteBackfillSubTotal
-			uidCands := subByUID[uid]
-			maxPagesForUID := delayedQualityTimelineMaxPages
-			if len(uidCands) == 1 {
-				maxPagesForUID = 1
-			}
-			pendingForUID := make(map[string]library.ItemMetadata, len(uidCands))
-			for _, it := range uidCands {
-				if rawID := strings.TrimSpace(it.RawID); rawID != "" {
-					pendingForUID[rawID] = it
-				}
-			}
-
-			entry.rec.BackfillPhase = backfillPhaseSubscribedTimeline
-			entry.rec.ActiveItemKey = ""
-			entry.rec.ActiveTitle = sanitizeQueueText("按已订阅列表复查画质 · " + uid)
-			entry.rec.UpdatedAt = m.nowRFC3339()
-			baseStepCtx := site.WithAutomaticRequests(ctx, "cache_queue")
-			if isProbe {
-				baseStepCtx = site.WithManualProbe(ctx)
-			}
-			stepCtx, stepCancel := context.WithCancel(baseStepCtx)
-			entry.rt.stepCancel = stepCancel
-			m.mu.Unlock()
-
-			var (
-				matched               []qualityRecheckMatchedItem
-				nextCur               string
-				hasMore               bool
-				uncertainEmpty        bool
-				fetchedCount          int
-				pageMaxNonPinnedPubTs int64
-				fetchErr              error
-			)
-			switch siteID {
-			case site.Douyin:
-				res, details, err := m.b.douyinUserWorks(stepCtx, uid, cur, nil)
-				fetchErr = err
-				if err == nil {
-					uncertainEmpty = res.UncertainEmpty
-					hasMore = res.HasMore && res.NextCursor != ""
-					nextCur = res.NextCursor
-					fetchedCount = len(details)
-					for i := range details {
-						if !details[i].IsTop && details[i].CreateTime > pageMaxNonPinnedPubTs {
-							pageMaxNonPinnedPubTs = details[i].CreateTime
-						}
-						id := strings.TrimSpace(details[i].ID)
-						meta, ok := pendingForUID[id]
-						if !ok {
-							continue
-						}
-						delete(pendingForUID, id)
-						// Skip uncacheable / unsupported timeline entries so Tier 2 detail confirms.
-						if details[i].Uncacheable || details[i].Kind == douyin.WorkKindUnsupported {
-							continue
-						}
-						cp := cloneDouyinWorkDetail(&details[i])
-						matched = append(matched, qualityRecheckMatchedItem{
-							itemKey: meta.ItemKey,
-							meta:    meta,
-							douyin:  &cp,
-						})
-					}
-				}
-
-			case site.Weibo:
-				pageNum, sinceID := weibo.ParseCursor(cur)
-				pg, err := m.b.weibo.GetUserPosts(stepCtx, weibo.UserPostsRequest{
-					UID:     uid,
-					Page:    pageNum,
-					SinceID: sinceID,
-					Feature: weibo.FeatureAll,
-					StreamOptions: weibo.StreamSelectOptions{
-						PreferredCodec: m.b.preferredWeiboCodec(),
-						MaxResolution:  m.b.currentWeiboMaxResolution(),
-					},
-				})
-				fetchErr = err
-				if err == nil && pg != nil {
-					uncertainEmpty = pg.UncertainEmpty
-					if pg.HasMore && !pg.BottomTipsVisible {
-						nextCur = weibo.FormatCursor(pg.NextPage, pg.NextSinceID)
-						hasMore = nextCur != ""
-					}
-					fetchedCount = len(pg.Posts)
-					for i := range pg.Posts {
-						p := pg.Posts[i]
-						if !p.IsTop && p.CreatedAt > pageMaxNonPinnedPubTs {
-							pageMaxNonPinnedPubTs = p.CreatedAt
-						}
-						id := strings.TrimSpace(p.Mid)
-						meta, ok := pendingForUID[id]
-						if !ok {
-							continue
-						}
-						delete(pendingForUID, id)
-						// Skip unavailable, abbreviated, or LegacyFallback (direct or retweeted)
-						// timeline posts so Tier 2 GetPost resolves full media + /tv/api/component HD streams.
-						images, singleVideo := p.EffectiveMedia()
-						mediaAbbrev := p.MediaIncomplete || p.OriginIncomplete || (p.Retweeted != nil && p.Retweeted.MediaIncomplete)
-						originGone := p.Retweeted != nil && p.Retweeted.Unavailable && meta.Origin != nil && !meta.Origin.Unavailable
-						legacyVid := (p.Video != nil && p.Video.LegacyFallback && !p.Video.TVComponentChecked) ||
-							(p.Retweeted != nil && p.Retweeted.Video != nil && p.Retweeted.Video.LegacyFallback && !p.Retweeted.Video.TVComponentChecked) ||
-							(singleVideo != nil && len(images) == 0 && singleVideo.LegacyFallback && !singleVideo.TVComponentChecked)
-						if p.Unavailable || originGone || mediaAbbrev || legacyVid {
-							continue
-						}
-						cp := p
-						matched = append(matched, qualityRecheckMatchedItem{
-							itemKey: meta.ItemKey,
-							meta:    meta,
-							weibo:   &cp,
-						})
-					}
-				}
-
-			case site.X:
-				pg, err := m.b.x.GetUserTweets(stepCtx, x.UserTweetsRequest{
-					RestID:            uid,
-					Cursor:            strings.TrimSpace(cur),
-					CrossCheckProfile: strings.TrimSpace(cur) == "",
-					TotalFetched:      totalFetched,
-				})
-				fetchErr = err
-				if err == nil && pg != nil {
-					uncertainEmpty = pg.UncertainEmpty
-					hasMore = pg.HasMore && !pg.ReachedVisibleLimit && !pg.BottomTipsVisible && strings.TrimSpace(pg.NextCursor) != ""
-					nextCur = strings.TrimSpace(pg.NextCursor)
-					fetchedCount = len(pg.Posts)
-					for i := range pg.Posts {
-						if !pg.Posts[i].Pinned && pg.Posts[i].CreatedAt > pageMaxNonPinnedPubTs {
-							pageMaxNonPinnedPubTs = pg.Posts[i].CreatedAt
-						}
-						id := strings.TrimSpace(pg.Posts[i].ID)
-						meta, ok := pendingForUID[id]
-						if !ok {
-							continue
-						}
-						delete(pendingForUID, id)
-						p := pg.Posts[i]
-						// Skip preview/unavailable/incomplete timeline payloads so Tier 2 GetPost verifies.
-						if p.Unavailable || p.IsPreviewDisplay ||
-							(p.OriginUnavailable && meta.Origin != nil && !meta.Origin.Unavailable) ||
-							(p.IsQuote && p.Quoted == nil && !p.OriginUnavailable && meta.Origin != nil) {
-							continue
-						}
-						cp := p
-						matched = append(matched, qualityRecheckMatchedItem{
-							itemKey: meta.ItemKey,
-							meta:    meta,
-							xPost:   &cp,
-						})
-					}
-				}
-
-			case site.Bilibili:
-				mid, parseErr := strconv.ParseInt(strings.TrimSpace(uid), 10, 64)
-				if parseErr != nil || mid <= 0 {
-					fetchErr = fmt.Errorf("invalid bilibili mid")
-				} else {
-					res, err := m.b.bili.UserDynamics(stepCtx, mid, cur)
-					fetchErr = err
-					if err == nil {
-						hasMore = res.HasMore && strings.TrimSpace(res.Offset) != ""
-						nextCur = strings.TrimSpace(res.Offset)
-						fetchedCount = len(res.Items)
-						for i := range res.Items {
-							d := res.Items[i]
-							if !d.Pinned && d.PubTs > pageMaxNonPinnedPubTs {
-								pageMaxNonPinnedPubTs = d.PubTs
-							}
-							id := strings.TrimSpace(d.ID)
-							meta, ok := pendingForUID[id]
-							if !ok {
-								continue
-							}
-							delete(pendingForUID, id)
-							// Skip degraded or missing-origin timeline dynamics so Tier 2 DynamicDetail verifies.
-							if d.Degraded || (hasSnapshotMedia(meta, "orig.json") && d.Origin == nil) {
-								continue
-							}
-							cp := d
-							matched = append(matched, qualityRecheckMatchedItem{
-								itemKey: meta.ItemKey,
-								meta:    meta,
-								biliDyn: &cp,
-							})
-						}
-					}
-				}
-			}
-
-			if fetchErr == nil && !uncertainEmpty && m.b != nil {
-				if isProbe {
-					m.b.onManualSiteRequestSuccess(siteID)
-				} else {
-					m.recordQueueAutomaticSuccess(siteID)
-				}
-			}
-
-			m.mu.Lock()
-			stepCancel()
-			entry.rt.stepCancel = nil
-			if entry.rec.Status != CacheQueueRunning || ctx.Err() != nil {
-				m.mu.Unlock()
-				return
-			}
-			if fetchErr != nil {
-				kind := site.KindOf(fetchErr)
-				if kind == site.ErrKindAuthRequired {
-					m.mu.Unlock()
-					m.pauseForSite(siteID, "auth_required", "登录已失效，重新登录后自动继续")
-					return
-				}
-				if isBackoffOrQuotaKind(kind) {
-					rec := m.enterQualityRecheckBackoffLocked(entry, siteID, kind, fetchErr, isProbe)
-					m.mu.Unlock()
-					m.notifyState(rec)
-					return
-				}
-				entry.rec.BackfillSubIndex++
-				entry.rec.BackfillSubCursor = ""
-				resetSiteBackfillSubCountersLocked(entry)
-				rec := m.enterSkippedPageWaitLocked(entry, siteID, "跳过异常博主，等待下一次列表匹配")
-				m.mu.Unlock()
-				m.notifyState(rec)
-				return
-			}
-			if uncertainEmpty {
-				entry.rec.BackfillSubIndex++
-				entry.rec.BackfillSubCursor = ""
-				resetSiteBackfillSubCountersLocked(entry)
-				rec := m.enterSkippedPageWaitLocked(entry, siteID, "该博主列表暂为空，等待下一次列表匹配")
-				m.mu.Unlock()
-				m.notifyState(rec)
-				return
-			}
-
-			entry.rt.siteBackfillSubTotal += fetchedCount
-			entry.rt.siteBackfillSubPages++
-			if len(matched) > 0 {
-				entry.rt.siteBackfillSubZeroPages = 0
-			} else {
-				entry.rt.siteBackfillSubZeroPages++
-			}
-			var minPendingPubTs int64
-			allPendingHavePubTs := len(pendingForUID) > 0
-			for _, pm := range pendingForUID {
-				if pm.PubTs <= 0 {
-					allPendingHavePubTs = false
-					break
-				}
-				if minPendingPubTs == 0 || pm.PubTs < minPendingPubTs {
-					minPendingPubTs = pm.PubTs
-				}
-			}
-			olderThanCutoff := allPendingHavePubTs && minPendingPubTs > 0 &&
-				pageMaxNonPinnedPubTs > 0 &&
-				pageMaxNonPinnedPubTs < minPendingPubTs-int64(siteBackfillSubTimeCutoffSlack/time.Second)
-			hitPageCap := entry.rt.siteBackfillSubPages >= maxPagesForUID ||
-				entry.rt.siteBackfillSubZeroPages >= delayedQualityTimelineMaxZeroMatchPages
-			cleanNext := sanitizeQueueCursorForSite(siteID, nextCur)
-			uidDone := !hasMore || cleanNext == "" || cleanNext == cur || len(pendingForUID) == 0 || olderThanCutoff || hitPageCap
-
-			if len(matched) > 0 {
-				entry.rt.qualityRecheckMatched = matched
-				entry.rt.backfillPendingCursor = cleanNext
-				entry.rt.backfillPendingUIDDone = uidDone
-				entry.rec.UpdatedAt = m.nowRFC3339()
-				m.saveLoggedLocked("quality_recheck_sub_matched")
-				rec := entry.rec
-				m.mu.Unlock()
-				m.notifyState(rec)
-				return
-			}
-
-			if uidDone {
-				entry.rec.BackfillSubIndex++
-				entry.rec.BackfillSubCursor = ""
-				resetSiteBackfillSubCountersLocked(entry)
-			} else {
-				entry.rec.BackfillSubCursor = cleanNext
-			}
-			rec := m.enterSkippedPageWaitLocked(entry, siteID, "正在按已订阅博主列表复查画质")
-			m.mu.Unlock()
-			m.notifyState(rec)
-			return
+			return j.stepSubscribedTimelineLocked(ctx, env, uid, subByUID[uid])
 		}
 		if len(entry.rec.BackfillSubUIDs) > 0 {
 			entry.rec.BackfillPhase = backfillPhaseFallbackDetail
@@ -1474,130 +1125,571 @@ func (m *cacheQueueManager) advanceQualityRecheckStep(ctx context.Context, entry
 	}
 
 	// --- Tier 2: Per-item detail fallback across all 4 sites ---
-	isProbe := entry.rt.manualProbeOnce
-	if isProbe {
-		entry.rt.manualProbeOnce = false
-	} else if blocked, _ := m.siteBackoffOrQuotaEnd(siteID, m.clock.Now()); blocked {
-		kind := site.ErrKindBackoff
-		if !m.backgroundQuotaAvailable(siteID) {
-			kind = site.ErrKindQuota
+	return j.stepDetailFallbackLocked(ctx, env, origin, cands[0])
+}
+
+func (j *qualityRecheckJob) stepDrainMatchedLocked(ctx context.Context, env *queueStepEnv) stepOutcome {
+	m := env.m
+	siteID := env.siteID
+	entry := env.entry
+
+	match := j.state.matched[0]
+	j.state.matched = j.state.matched[1:]
+	commitCursor := len(j.state.matched) == 0
+	origin := entry.rec.Origin
+	title := trimQueueSummaryTitle(firstNonEmpty(match.meta.Title, match.meta.Text, match.meta.RawID))
+	entry.rec.BackfillPhase = backfillPhaseSubscribedTimeline
+	entry.rec.ActiveItemKey = sanitizeItemKey(match.itemKey)
+	entry.rec.ActiveTitle = sanitizeQueueText(title)
+	entry.rec.UpdatedAt = m.nowRFC3339()
+
+	var (
+		enq         queueEnqueued
+		postInspect func()
+		conflictRec *cacheConflictRecord
+		verified    bool
+		stepErr     error
+	)
+	aborted := env.runUnlockedCancellable(ctx, false, nil, func(stepCtx context.Context) {
+		enq, postInspect, conflictRec, verified, stepErr = m.b.executeMatchedQualityRecheckItem(stepCtx, siteID, origin, match)
+		if postInspect != nil {
+			postInspect()
 		}
-		rec := m.enterWaitingBackoffLocked(entry, siteID, kind)
-		m.mu.Unlock()
-		m.notifyState(rec)
-		return
+		if stepErr == nil && len(enq.taskIDs) == 0 && verified {
+			nowUTC := m.clock.Now().UTC()
+			m.b.recordRecheckRetryNoOpOutcome(match.itemKey, nowUTC)
+			m.b.stampQualityRecheckedAt(match.itemKey, nowUTC)
+		}
+	})
+	if aborted {
+		if stepErr != nil && ctx.Err() == nil {
+			j.state.matched = append([]qualityRecheckMatchedItem{match}, j.state.matched...)
+		}
+		return stepOutcome{kind: stepAborted}
 	}
 
-	item := cands[0]
+	if commitCursor {
+		if j.state.pendingUIDDone {
+			entry.rec.BackfillSubIndex++
+			entry.rec.BackfillSubCursor = ""
+			j.resetSubCounters()
+		} else if j.state.pendingCursor != "" {
+			entry.rec.BackfillSubCursor = sanitizeQueueCursorForSite(siteID, j.state.pendingCursor)
+		}
+		j.state.pendingCursor = ""
+		j.state.pendingUIDDone = false
+	}
+
+	if stepErr != nil {
+		policy := j.ErrorPolicy(entry.rec, stepErr)
+		switch policy.action {
+		case queueErrorAuthPause:
+			return stepOutcome{
+				kind:          stepPause,
+				pauseReason:   policy.pauseReason,
+				stopReason:    policy.stopReason,
+				siteWidePause: true,
+			}
+		case queueErrorBackoff:
+			return stepOutcome{
+				kind:      stepBackoff,
+				errKind:   policy.errKind,
+				err:       stepErr,
+				fromProbe: false,
+			}
+		case queueErrorStoragePause:
+			return stepOutcome{
+				kind:        stepPause,
+				pauseReason: policy.pauseReason,
+				stopReason:  policy.stopReason,
+				saveOp:      policy.saveOp,
+			}
+		}
+		matchKey := match.itemKey
+		errCopy := stepErr
+		return stepOutcome{
+			kind:    stepItemDone,
+			itemKey: matchKey,
+			title:   "",
+			cached:  false,
+			zeroAPI: true,
+			afterUnlock: func() {
+				if ctx.Err() == nil && isRemoteDegradedOrUnavailableError(errCopy) {
+					nowUTC := m.clock.Now().UTC()
+					m.b.recordRecheckRetryNoOpOutcome(matchKey, nowUTC)
+					m.b.stampQualityRecheckedAt(matchKey, nowUTC)
+				}
+			},
+		}
+	}
+
+	var conflicts []cacheConflictRecord
+	if conflictRec != nil {
+		if saved := env.recordConflictLocked(*conflictRec); saved != nil {
+			conflicts = append(conflicts, *saved)
+		}
+	}
+	if len(enq.taskIDs) > 0 {
+		// Keep match.itemKey in RecheckItemKeys until Phase B download finishes!
+		return stepOutcome{
+			kind:      stepEnqueued,
+			enqueued:  enq,
+			itemKey:   match.itemKey,
+			title:     firstNonEmpty(enq.title, title),
+			zeroAPI:   enq.reusedListPlan,
+			saveOp:    "quality_recheck_timeline_enqueued",
+			conflicts: conflicts,
+		}
+	}
+
+	// Defense-in-depth: if a Tier 1 timeline payload could not complete a genuine
+	// quality check (e.g., abbreviated/degraded/preview payload), keep the key in
+	// RecheckItemKeys without stamping QualityRecheckedAt so Tier 2 detail lookup
+	// verifies it cleanly.
+	if !verified && conflictRec == nil {
+		entry.rec.ActiveItemKey = ""
+		entry.rec.ActiveTitle = ""
+		return stepOutcome{
+			kind:   stepContinue,
+			saveOp: "quality_recheck_timeline_fallback",
+			notify: true,
+		}
+	}
+
+	return stepOutcome{
+		kind:      stepItemDone,
+		itemKey:   match.itemKey,
+		title:     "",
+		cached:    false,
+		zeroAPI:   true,
+		conflicts: conflicts,
+	}
+}
+
+func (j *qualityRecheckJob) stepSubscribedTimelineLocked(
+	ctx context.Context,
+	env *queueStepEnv,
+	uid string,
+	uidCands []library.ItemMetadata,
+) stepOutcome {
+	m := env.m
+	siteID := env.siteID
+	entry := env.entry
+
+	isProbe, blockedOut, blocked := env.acquireProbeOrBackoffLocked()
+	if blocked {
+		return blockedOut
+	}
+
+	cur := entry.rec.BackfillSubCursor
+	totalFetched := j.state.subTotal
+	maxPagesForUID := delayedQualityTimelineMaxPages
+	if len(uidCands) == 1 {
+		maxPagesForUID = 1
+	}
+	pendingForUID := make(map[string]library.ItemMetadata, len(uidCands))
+	for _, it := range uidCands {
+		if rawID := strings.TrimSpace(it.RawID); rawID != "" {
+			pendingForUID[rawID] = it
+		}
+	}
+
+	entry.rec.BackfillPhase = backfillPhaseSubscribedTimeline
+	entry.rec.ActiveItemKey = ""
+	entry.rec.ActiveTitle = sanitizeQueueText("按已订阅列表复查画质 · " + uid)
+	entry.rec.UpdatedAt = m.nowRFC3339()
+
+	var (
+		matched               []qualityRecheckMatchedItem
+		nextCur               string
+		hasMore               bool
+		uncertainEmpty        bool
+		fetchedCount          int
+		pageMaxNonPinnedPubTs int64
+		fetchErr              error
+	)
+	aborted := env.runUnlockedCancellable(ctx, isProbe, nil, func(stepCtx context.Context) {
+		switch siteID {
+		case site.Douyin:
+			res, details, err := m.b.douyinUserWorks(stepCtx, uid, cur, nil)
+			fetchErr = err
+			if err == nil {
+				uncertainEmpty = res.UncertainEmpty
+				hasMore = res.HasMore && res.NextCursor != ""
+				nextCur = res.NextCursor
+				fetchedCount = len(details)
+				for i := range details {
+					if !details[i].IsTop && details[i].CreateTime > pageMaxNonPinnedPubTs {
+						pageMaxNonPinnedPubTs = details[i].CreateTime
+					}
+					id := strings.TrimSpace(details[i].ID)
+					meta, ok := pendingForUID[id]
+					if !ok {
+						continue
+					}
+					delete(pendingForUID, id)
+					// Skip uncacheable / unsupported timeline entries so Tier 2 detail confirms.
+					if details[i].Uncacheable || details[i].Kind == douyin.WorkKindUnsupported {
+						continue
+					}
+					cp := cloneDouyinWorkDetail(&details[i])
+					matched = append(matched, qualityRecheckMatchedItem{
+						itemKey: meta.ItemKey,
+						meta:    meta,
+						douyin:  &cp,
+					})
+				}
+			}
+
+		case site.Weibo:
+			pageNum, sinceID := weibo.ParseCursor(cur)
+			pg, err := m.b.weibo.GetUserPosts(stepCtx, weibo.UserPostsRequest{
+				UID:     uid,
+				Page:    pageNum,
+				SinceID: sinceID,
+				Feature: weibo.FeatureAll,
+				StreamOptions: weibo.StreamSelectOptions{
+					PreferredCodec: m.b.preferredWeiboCodec(),
+					MaxResolution:  m.b.currentWeiboMaxResolution(),
+				},
+			})
+			fetchErr = err
+			if err == nil && pg != nil {
+				uncertainEmpty = pg.UncertainEmpty
+				if pg.HasMore && !pg.BottomTipsVisible {
+					nextCur = weibo.FormatCursor(pg.NextPage, pg.NextSinceID)
+					hasMore = nextCur != ""
+				}
+				fetchedCount = len(pg.Posts)
+				for i := range pg.Posts {
+					p := pg.Posts[i]
+					if !p.IsTop && p.CreatedAt > pageMaxNonPinnedPubTs {
+						pageMaxNonPinnedPubTs = p.CreatedAt
+					}
+					id := strings.TrimSpace(p.Mid)
+					meta, ok := pendingForUID[id]
+					if !ok {
+						continue
+					}
+					delete(pendingForUID, id)
+					// Skip unavailable, abbreviated, or LegacyFallback (direct or retweeted)
+					// timeline posts so Tier 2 GetPost resolves full media + /tv/api/component HD streams.
+					images, singleVideo := p.EffectiveMedia()
+					mediaAbbrev := p.MediaIncomplete || p.OriginIncomplete || (p.Retweeted != nil && p.Retweeted.MediaIncomplete)
+					originGone := p.Retweeted != nil && p.Retweeted.Unavailable && meta.Origin != nil && !meta.Origin.Unavailable
+					legacyVid := (p.Video != nil && p.Video.LegacyFallback && !p.Video.TVComponentChecked) ||
+						(p.Retweeted != nil && p.Retweeted.Video != nil && p.Retweeted.Video.LegacyFallback && !p.Retweeted.Video.TVComponentChecked) ||
+						(singleVideo != nil && len(images) == 0 && singleVideo.LegacyFallback && !singleVideo.TVComponentChecked)
+					if p.Unavailable || originGone || mediaAbbrev || legacyVid {
+						continue
+					}
+					cp := p
+					matched = append(matched, qualityRecheckMatchedItem{
+						itemKey: meta.ItemKey,
+						meta:    meta,
+						weibo:   &cp,
+					})
+				}
+			}
+
+		case site.X:
+			pg, err := m.b.x.GetUserTweets(stepCtx, x.UserTweetsRequest{
+				RestID:            uid,
+				Cursor:            strings.TrimSpace(cur),
+				CrossCheckProfile: strings.TrimSpace(cur) == "",
+				TotalFetched:      totalFetched,
+			})
+			fetchErr = err
+			if err == nil && pg != nil {
+				uncertainEmpty = pg.UncertainEmpty
+				hasMore = pg.HasMore && !pg.ReachedVisibleLimit && !pg.BottomTipsVisible && strings.TrimSpace(pg.NextCursor) != ""
+				nextCur = strings.TrimSpace(pg.NextCursor)
+				fetchedCount = len(pg.Posts)
+				for i := range pg.Posts {
+					if !pg.Posts[i].Pinned && pg.Posts[i].CreatedAt > pageMaxNonPinnedPubTs {
+						pageMaxNonPinnedPubTs = pg.Posts[i].CreatedAt
+					}
+					id := strings.TrimSpace(pg.Posts[i].ID)
+					meta, ok := pendingForUID[id]
+					if !ok {
+						continue
+					}
+					delete(pendingForUID, id)
+					p := pg.Posts[i]
+					// Skip preview/unavailable/incomplete timeline payloads so Tier 2 GetPost verifies.
+					if p.Unavailable || p.IsPreviewDisplay ||
+						(p.OriginUnavailable && meta.Origin != nil && !meta.Origin.Unavailable) ||
+						(p.IsQuote && p.Quoted == nil && !p.OriginUnavailable && meta.Origin != nil) {
+						continue
+					}
+					cp := p
+					matched = append(matched, qualityRecheckMatchedItem{
+						itemKey: meta.ItemKey,
+						meta:    meta,
+						xPost:   &cp,
+					})
+				}
+			}
+
+		case site.Bilibili:
+			mid, parseErr := strconv.ParseInt(strings.TrimSpace(uid), 10, 64)
+			if parseErr != nil || mid <= 0 {
+				fetchErr = fmt.Errorf("invalid bilibili mid")
+			} else {
+				res, err := m.b.bili.UserDynamics(stepCtx, mid, cur)
+				fetchErr = err
+				if err == nil {
+					hasMore = res.HasMore && strings.TrimSpace(res.Offset) != ""
+					nextCur = strings.TrimSpace(res.Offset)
+					fetchedCount = len(res.Items)
+					for i := range res.Items {
+						d := res.Items[i]
+						if !d.Pinned && d.PubTs > pageMaxNonPinnedPubTs {
+							pageMaxNonPinnedPubTs = d.PubTs
+						}
+						id := strings.TrimSpace(d.ID)
+						meta, ok := pendingForUID[id]
+						if !ok {
+							continue
+						}
+						delete(pendingForUID, id)
+						// Skip degraded or missing-origin timeline dynamics so Tier 2 DynamicDetail verifies.
+						if d.Degraded || (hasSnapshotMedia(meta, "orig.json") && d.Origin == nil) {
+							continue
+						}
+						cp := d
+						matched = append(matched, qualityRecheckMatchedItem{
+							itemKey: meta.ItemKey,
+							meta:    meta,
+							biliDyn: &cp,
+						})
+					}
+				}
+			}
+		}
+
+		if fetchErr == nil && !uncertainEmpty && m.b != nil {
+			if isProbe {
+				m.b.onManualSiteRequestSuccess(siteID)
+			} else {
+				m.recordQueueAutomaticSuccess(siteID)
+			}
+		}
+	})
+	if aborted {
+		return stepOutcome{kind: stepAborted}
+	}
+
+	if fetchErr != nil {
+		policy := j.ErrorPolicy(entry.rec, fetchErr)
+		switch policy.action {
+		case queueErrorAuthPause:
+			return stepOutcome{
+				kind:          stepPause,
+				pauseReason:   policy.pauseReason,
+				stopReason:    policy.stopReason,
+				siteWidePause: true,
+			}
+		case queueErrorBackoff:
+			return stepOutcome{
+				kind:      stepBackoff,
+				errKind:   policy.errKind,
+				err:       fetchErr,
+				fromProbe: isProbe,
+			}
+		}
+		entry.rec.BackfillSubIndex++
+		entry.rec.BackfillSubCursor = ""
+		j.resetSubCounters()
+		return stepOutcome{
+			kind:                stepWait,
+			useSkippedPageDelay: true,
+			waitReason:          "跳过异常博主，等待下一次列表匹配",
+		}
+	}
+	if uncertainEmpty {
+		entry.rec.BackfillSubIndex++
+		entry.rec.BackfillSubCursor = ""
+		j.resetSubCounters()
+		return stepOutcome{
+			kind:                stepWait,
+			useSkippedPageDelay: true,
+			waitReason:          "该博主列表暂为空，等待下一次列表匹配",
+		}
+	}
+
+	j.state.subTotal += fetchedCount
+	j.state.subPages++
+	if len(matched) > 0 {
+		j.state.subZeroPages = 0
+	} else {
+		j.state.subZeroPages++
+	}
+	var minPendingPubTs int64
+	allPendingHavePubTs := len(pendingForUID) > 0
+	for _, pm := range pendingForUID {
+		if pm.PubTs <= 0 {
+			allPendingHavePubTs = false
+			break
+		}
+		if minPendingPubTs == 0 || pm.PubTs < minPendingPubTs {
+			minPendingPubTs = pm.PubTs
+		}
+	}
+	olderThanCutoff := allPendingHavePubTs && minPendingPubTs > 0 &&
+		pageMaxNonPinnedPubTs > 0 &&
+		pageMaxNonPinnedPubTs < minPendingPubTs-int64(siteBackfillSubTimeCutoffSlack/time.Second)
+	hitPageCap := j.state.subPages >= maxPagesForUID ||
+		j.state.subZeroPages >= delayedQualityTimelineMaxZeroMatchPages
+	cleanNext := sanitizeQueueCursorForSite(siteID, nextCur)
+	uidDone := !hasMore || cleanNext == "" || cleanNext == cur || len(pendingForUID) == 0 || olderThanCutoff || hitPageCap
+
+	if len(matched) > 0 {
+		j.state.matched = matched
+		j.state.pendingCursor = cleanNext
+		j.state.pendingUIDDone = uidDone
+		return stepOutcome{
+			kind:   stepContinue,
+			saveOp: "quality_recheck_sub_matched",
+			notify: true,
+		}
+	}
+
+	if uidDone {
+		entry.rec.BackfillSubIndex++
+		entry.rec.BackfillSubCursor = ""
+		j.resetSubCounters()
+	} else {
+		entry.rec.BackfillSubCursor = cleanNext
+	}
+	return stepOutcome{
+		kind:                stepWait,
+		useSkippedPageDelay: true,
+		waitReason:          "正在按已订阅博主列表复查画质",
+	}
+}
+
+func (j *qualityRecheckJob) stepDetailFallbackLocked(
+	ctx context.Context,
+	env *queueStepEnv,
+	origin string,
+	item library.ItemMetadata,
+) stepOutcome {
+	m := env.m
+	siteID := env.siteID
+	entry := env.entry
+
+	isProbe, blockedOut, blocked := env.acquireProbeOrBackoffLocked()
+	if blocked {
+		return blockedOut
+	}
+
 	title := trimQueueSummaryTitle(firstNonEmpty(item.Title, item.Text, item.RawID))
 	entry.rec.BackfillPhase = backfillPhaseFallbackDetail
 	entry.rec.ActiveItemKey = sanitizeItemKey(item.ItemKey)
 	entry.rec.ActiveTitle = sanitizeQueueText(title)
 	entry.rec.UpdatedAt = m.nowRFC3339()
-	baseStepCtx := site.WithAutomaticRequests(ctx, "cache_queue")
-	if isProbe {
-		baseStepCtx = site.WithManualProbe(ctx)
-	}
-	stepCtx, stepCancel := context.WithCancel(baseStepCtx)
-	entry.rt.stepCancel = stepCancel
-	m.mu.Unlock()
 
-	enq, postInspect, conflictRec, stepErr := m.b.executeOneQualityRecheckItem(stepCtx, siteID, origin, item)
-	if stepErr == nil && m.b != nil {
-		if isProbe {
-			if !enq.probeRejected {
-				m.b.onManualSiteRequestSuccess(siteID)
+	var (
+		enq         queueEnqueued
+		postInspect func()
+		conflictRec *cacheConflictRecord
+		stepErr     error
+	)
+	aborted := env.runUnlockedCancellable(ctx, isProbe, nil, func(stepCtx context.Context) {
+		enq, postInspect, conflictRec, stepErr = m.b.executeOneQualityRecheckItem(stepCtx, siteID, origin, item)
+		if stepErr == nil && m.b != nil {
+			if isProbe {
+				if !enq.probeRejected {
+					m.b.onManualSiteRequestSuccess(siteID)
+				}
+			} else if !enq.probeRejected && !enq.reusedListPlan {
+				m.recordQueueAutomaticSuccess(siteID)
 			}
-		} else if !enq.probeRejected && !enq.reusedListPlan {
-			m.recordQueueAutomaticSuccess(siteID)
 		}
-	}
-	if postInspect != nil {
-		postInspect()
-	}
-	if stepErr == nil && len(enq.taskIDs) == 0 {
-		nowUTC := m.clock.Now().UTC()
-		m.b.recordRecheckRetryNoOpOutcome(item.ItemKey, nowUTC)
-		m.b.stampQualityRecheckedAt(item.ItemKey, nowUTC)
-	}
-
-	m.mu.Lock()
-	stepCancel()
-	entry.rt.stepCancel = nil
-	if entry.rec.Status != CacheQueueRunning || ctx.Err() != nil {
-		m.mu.Unlock()
-		return
-	}
-	if stepErr != nil {
-		kind := site.KindOf(stepErr)
-		if kind == site.ErrKindAuthRequired {
-			m.mu.Unlock()
-			m.pauseForSite(siteID, "auth_required", "登录已失效，重新登录后自动继续")
-			return
+		if postInspect != nil {
+			postInspect()
 		}
-		if isBackoffOrQuotaKind(kind) {
-			rec := m.enterQualityRecheckBackoffLocked(entry, siteID, kind, stepErr, isProbe)
-			m.mu.Unlock()
-			m.notifyState(rec)
-			return
-		}
-		if isBackfillStorageError(stepErr) {
-			entry.rec.Status = CacheQueuePaused
-			entry.rec.PauseReason = "storage"
-			entry.rec.StopReason = "存储空间不足或写入失败，已暂停画质复查"
-			entry.rec.NextRunAt = ""
-			entry.rec.UpdatedAt = m.nowRFC3339()
-			m.saveLoggedLocked("quality_recheck_storage_pause")
-			rec := entry.rec
-			m.mu.Unlock()
-			m.notifyState(rec)
-			return
-		}
-		entry.rec.ActiveTitle = ""
-		rec := m.finishItemOutcomeLocked(entry, false)
-		m.mu.Unlock()
-		if ctx.Err() == nil && isRemoteDegradedOrUnavailableError(stepErr) {
+		if stepErr == nil && len(enq.taskIDs) == 0 {
 			nowUTC := m.clock.Now().UTC()
 			m.b.recordRecheckRetryNoOpOutcome(item.ItemKey, nowUTC)
 			m.b.stampQualityRecheckedAt(item.ItemKey, nowUTC)
 		}
-		m.notifyState(rec)
-		return
+	})
+	if aborted {
+		return stepOutcome{kind: stepAborted}
 	}
 
-	var notifyConflict *cacheConflictRecord
-	if conflictRec != nil && m.b.conflicts != nil {
-		if saved, changed, cErr := m.b.conflicts.recordOrUpdate(*conflictRec); cErr == nil && changed {
-			notifyConflict = &saved
+	if stepErr != nil {
+		policy := j.ErrorPolicy(entry.rec, stepErr)
+		switch policy.action {
+		case queueErrorAuthPause:
+			return stepOutcome{
+				kind:          stepPause,
+				pauseReason:   policy.pauseReason,
+				stopReason:    policy.stopReason,
+				siteWidePause: true,
+			}
+		case queueErrorBackoff:
+			return stepOutcome{
+				kind:      stepBackoff,
+				errKind:   policy.errKind,
+				err:       stepErr,
+				fromProbe: isProbe,
+			}
+		case queueErrorStoragePause:
+			return stepOutcome{
+				kind:        stepPause,
+				pauseReason: policy.pauseReason,
+				stopReason:  policy.stopReason,
+				saveOp:      policy.saveOp,
+			}
+		}
+		itemKey := item.ItemKey
+		errCopy := stepErr
+		return stepOutcome{
+			kind:    stepItemDone,
+			itemKey: itemKey,
+			title:   "",
+			cached:  false,
+			zeroAPI: false,
+			afterUnlock: func() {
+				if ctx.Err() == nil && isRemoteDegradedOrUnavailableError(errCopy) {
+					nowUTC := m.clock.Now().UTC()
+					m.b.recordRecheckRetryNoOpOutcome(itemKey, nowUTC)
+					m.b.stampQualityRecheckedAt(itemKey, nowUTC)
+				}
+			},
 		}
 	}
 
+	var conflicts []cacheConflictRecord
+	if conflictRec != nil {
+		if saved := env.recordConflictLocked(*conflictRec); saved != nil {
+			conflicts = append(conflicts, *saved)
+		}
+	}
 	if len(enq.taskIDs) > 0 {
 		// Keep item.ItemKey in RecheckItemKeys until Phase B download finishes!
-		entry.rec.ActiveDownloadIDs = append([]string(nil), enq.taskIDs...)
-		entry.rec.ActivePendingPages = append([]int(nil), enq.pendingPages...)
-		entry.rt.nextPartEnqueuers = enq.nextParts
-		entry.rt.lastItemZeroAPI = false
-		entry.rec.ActiveItemKey = sanitizeItemKey(item.ItemKey)
-		entry.rec.ActiveTitle = sanitizeQueueText(firstNonEmpty(enq.title, title))
-		entry.rec.UpdatedAt = m.nowRFC3339()
-		m.saveLoggedLocked("quality_recheck_enqueued")
-		rec := entry.rec
-		m.mu.Unlock()
-		if notifyConflict != nil && m.b.events != nil {
-			m.b.events.PublishSite(EventCacheConflictsChanged, notifyConflict.Site, notifyConflict.ItemKey)
+		return stepOutcome{
+			kind:      stepEnqueued,
+			enqueued:  enq,
+			itemKey:   item.ItemKey,
+			title:     firstNonEmpty(enq.title, title),
+			zeroAPI:   false,
+			saveOp:    "quality_recheck_enqueued",
+			conflicts: conflicts,
 		}
-		m.notifyState(rec)
-		return
 	}
 
-	entry.rec.ActiveTitle = ""
-	rec := m.finishItemOutcomeLocked(entry, false)
-	m.mu.Unlock()
-	if notifyConflict != nil && m.b.events != nil {
-		m.b.events.PublishSite(EventCacheConflictsChanged, notifyConflict.Site, notifyConflict.ItemKey)
+	return stepOutcome{
+		kind:      stepItemDone,
+		itemKey:   item.ItemKey,
+		title:     "",
+		cached:    false,
+		zeroAPI:   false,
+		conflicts: conflicts,
 	}
-	m.notifyState(rec)
 }
 
 func (b *Backend) executeMatchedQualityRecheckItem(

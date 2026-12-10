@@ -259,26 +259,18 @@ type cacheQueueRecord struct {
 }
 
 type cacheQueueRuntime struct {
-	pager                    queuePager
-	pageItems                []queueCandidate
-	pageIdx                  int
-	pageNextCursor           string
-	pageNextHasMore          bool
-	pageCompletionNote       string
-	pageLoaded               bool
-	pageFetchedFromAPI       bool
-	pageHadEnqueued          bool
-	seenKeys                 map[string]bool
-	nextPartEnqueuers        []queuePartEnqueuer
-	resumePendingDownloads   bool
-	lastItemZeroAPI          bool
-	manualProbeOnce          bool
-	pagerNetworkRetries      int
-	consecutiveEmptyPages    int
-	stepCancel               context.CancelFunc
+	// Shared scheduler runtime fields.
+	seenKeys               map[string]bool
+	nextPartEnqueuers      []queuePartEnqueuer
+	resumePendingDownloads bool
+	lastItemZeroAPI        bool
+	manualProbeOnce        bool
+	stepCancel             context.CancelFunc
+
+	// Legacy backfill runtime fields wrapped by thin adapters in PR #5A;
+	// to be migrated into weiboBackfillJob/siteBackfillJob in PR #5B.
 	backfillMatched          []backfillMatchedItem
 	siteBackfillMatched      []siteBackfillMatchedItem
-	qualityRecheckMatched    []qualityRecheckMatchedItem
 	siteBackfillSubTotal     int
 	siteBackfillSubPages     int
 	siteBackfillSubZeroPages int
@@ -288,8 +280,9 @@ type cacheQueueRuntime struct {
 }
 
 type cacheQueueEntry struct {
-	rec cacheQueueRecord
-	rt  cacheQueueRuntime
+	rec      cacheQueueRecord
+	rt       cacheQueueRuntime
+	strategy queueJobStrategy
 }
 
 type cacheQueueManager struct {
@@ -400,6 +393,7 @@ func (m *cacheQueueManager) loadFromDiskLocked() (string, error) {
 				seenKeys:               seen,
 				resumePendingDownloads: len(clean.ActiveDownloadIDs) > 0,
 			},
+			strategy: newQueueJobStrategy(clean),
 		})
 	}
 	if doc.Version < cacheQueueSchemaVersion {
@@ -913,16 +907,8 @@ func (m *cacheQueueManager) explicitResetJitterLocked(siteID site.ID) time.Durat
 	return m.randDurationLocked(minD, maxD)
 }
 
-func isBackfillQueueRecord(r cacheQueueRecord) bool {
-	return isSiteBackfillRecord(r) || isWeiboBackfillRecord(r)
-}
-
 func isQualityRecheckRecord(r cacheQueueRecord) bool {
 	return strings.EqualFold(strings.TrimSpace(r.List), CacheQueueListQualityRecheck)
-}
-
-func isLowPriorityBackgroundQueueRecord(r cacheQueueRecord) bool {
-	return isBackfillQueueRecord(r) || isQualityRecheckRecord(r)
 }
 
 func (m *cacheQueueManager) nowRFC3339() string {
@@ -971,10 +957,7 @@ func (m *cacheQueueManager) statusTextLocked(rec cacheQueueRecord) string {
 		if rec.Note != "" {
 			return "已完成（" + rec.Note + "）"
 		}
-		if isQualityRecheckRecord(rec) {
-			return "已完成画质复查"
-		}
-		return "已完成（已到列表末尾）"
+		return strategyForRecord(rec).CompletedStatusText(rec)
 	case CacheQueueStopped:
 		return firstNonEmpty(rec.StopReason, "已停止")
 	default:
