@@ -218,7 +218,6 @@ func (m *Manager) cacheDouyinVideoSlot(
 ) (library.MediaFile, *library.DouyinVideoInfo, int, error) {
 	const videoRel = "video.mp4"
 	prev := sess.Previous()
-	t := sess.task
 	workTask := sess.WorkTask()
 	workDir := sess.WorkDir()
 	durSec := plan.DurationSec
@@ -262,7 +261,7 @@ func (m *Manager) cacheDouyinVideoSlot(
 		if err != nil {
 			return library.MediaFile{}, nil, durSec, err
 		}
-		m.setFileProgress(t, "video", videoRel, "completed", copied.Bytes, copied.Bytes, 0)
+		m.setFileProgress(workTask, "video", videoRel, "completed", copied.Bytes, copied.Bytes, 0)
 		if prev.Duration > 0 {
 			durSec = prev.Duration
 		}
@@ -345,7 +344,7 @@ func (m *Manager) cacheDouyinVideoSlot(
 			Height:   h,
 			Duration: durSec,
 		}
-		m.setFileProgress(t, "video", videoRel, "completed", origSummary.FileBytes, origSummary.FileBytes, 0)
+		m.setFileProgress(workTask, "video", videoRel, "completed", origSummary.FileBytes, origSummary.FileBytes, 0)
 		var br int64
 		if origSummary.DurationSec > 0 {
 			br = int64(float64(origSummary.FileBytes*8) / origSummary.DurationSec)
@@ -371,7 +370,7 @@ func (m *Manager) cacheDouyinVideoSlot(
 	// reuse verified local video if OriginalURLs failed instead of re-downloading the same tier (never on ForceOverwrite).
 	if sess.ShouldPreserveMonotonic() && mediaIsValid(prev, videoRel) && douyinVideoIsSameOrLowerTranscode(prev.DouyinVideo, plan) {
 		if copied, cErr := copyLocalMediaToStageAs(prev, videoRel, videoRel, "video", workDir); cErr == nil {
-			m.setFileProgress(t, "video", videoRel, "completed", copied.Bytes, copied.Bytes, 0)
+			m.setFileProgress(workTask, "video", videoRel, "completed", copied.Bytes, copied.Bytes, 0)
 			if prev.Duration > 0 {
 				durSec = prev.Duration
 			}

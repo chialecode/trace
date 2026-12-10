@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/chialecode/trace/internal/library"
@@ -914,6 +915,10 @@ func TestSharedEnqueueConsumePrepareAndResolveWorkItemDir(t *testing.T) {
 	ctx := context.Background()
 	mp4Bytes := buildSynthProgressiveMP4Bytes(t)
 	mgr, lib, _, _, _ := setupDouyinDownloadTestEnv(t, http.HandlerFunc(http.NotFound), 1)
+	// Stop the background dispatchLoop so direct helper calls (enqueueWorkPlan /
+	// prepareWorkTaskPlan / consumeOrFetchWorkPlan) execute deterministically
+	// without racing against live workers consuming m.initialPlans.
+	mgr.Stop()
 
 	planner := newFakeDouyinWorkPlanner()
 	mgr.RegisterWorkPlanner(planner)
@@ -966,9 +971,9 @@ func TestSharedEnqueueConsumePrepareAndResolveWorkItemDir(t *testing.T) {
 	}
 
 	// 2. prepareWorkTaskPlan consumes the stored initial plan once and injects WithForceOverwrite onto ctx.
-	fetchCalls := 0
+	var fetchCalls atomic.Int64
 	planner.setPlan(awemeID, func(call int) (WorkDownloadPlan, error) {
-		fetchCalls = call
+		fetchCalls.Store(int64(call))
 		return WorkDownloadPlan{
 			Site:       site.Douyin,
 			Kind:       "video",
@@ -989,8 +994,8 @@ func TestSharedEnqueueConsumePrepareAndResolveWorkItemDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prepareWorkTaskPlan(first): %v", err)
 	}
-	if fetchCalls != 0 || consumed.Title != "预规划抖音视频" {
-		t.Fatalf("expected consumed initial plan with 0 fetches, got calls=%d title=%q", fetchCalls, consumed.Title)
+	if fetchCalls.Load() != 0 || consumed.Title != "预规划抖音视频" {
+		t.Fatalf("expected consumed initial plan with 0 fetches, got calls=%d title=%q", fetchCalls.Load(), consumed.Title)
 	}
 	if execTask.ConflictResolution != ConflictResolveUseRemote || !execTask.ForceOverwrite || !ForceOverwriteFromContext(runCtx) {
 		t.Fatalf("expected reconciled mode/force on task & ctx, got mode=%q force=%v ctxForce=%v",
@@ -1002,9 +1007,9 @@ func TestSharedEnqueueConsumePrepareAndResolveWorkItemDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("consumeOrFetchWorkPlan(second): %v", err)
 	}
-	if fetchCalls != 1 || refetched.Title != "重新拉取的规划" || len(refetched.Transport.AllowedDomains) == 0 {
+	if fetchCalls.Load() != 1 || refetched.Title != "重新拉取的规划" || len(refetched.Transport.AllowedDomains) == 0 {
 		t.Fatalf("expected 1 fresh fetch with default Douyin transport, got calls=%d title=%q domains=%d",
-			fetchCalls, refetched.Title, len(refetched.Transport.AllowedDomains))
+			fetchCalls.Load(), refetched.Title, len(refetched.Transport.AllowedDomains))
 	}
 
 	// 4. enqueueWorkPlan wraps planner unavailable error as ErrRemoteDegradedRefused when protected local cache exists.
@@ -1107,9 +1112,10 @@ func TestWorkSwapSessionCloseErrorPropagation(t *testing.T) {
 	sess2.SetPartialMetaBuilder(func(error) library.ItemMetadata {
 		return library.ItemMetadata{Version: 1, ID: "dynamic:" + awemeID, Site: "douyin", Kind: "dynamic", Status: "partial"}
 	})
-	netErr := error(&site.Error{Site: site.Douyin, Kind: site.ErrKindNetwork, Message: "timeout"})
+	origNetErr := error(&site.Error{Site: site.Douyin, Kind: site.ErrKindNetwork, Message: "timeout"})
+	netErr := origNetErr
 	sess2.Close(canceledCtx, &netErr)
-	if !errors.Is(netErr, netErr) || !site.IsKind(netErr, site.ErrKindNetwork) {
+	if !errors.Is(netErr, origNetErr) || !site.IsKind(netErr, site.ErrKindNetwork) {
 		t.Fatalf("Close with canceled ctx overwrote error: %v", netErr)
 	}
 

@@ -743,10 +743,12 @@ func (s *workSwapSession) StageOrUpgradeImageSlot(ctx context.Context, req workI
 					}
 					_ = os.Remove(newStagedFull)
 				}
-				if copied, rErr := copyLocal(false); rErr == nil {
+				copied, rErr := copyLocal(false)
+				if rErr == nil {
 					s.mgr.setFileProgress(s.workTask, req.Role, copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 					return copied, nil
 				}
+				return nil, rErr
 			}
 			if imgErr != nil && (isSiteStopError(imgErr) || isStorageError(imgErr) || ctx.Err() != nil) {
 				return nil, imgErr
