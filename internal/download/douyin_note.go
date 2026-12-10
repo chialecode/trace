@@ -17,43 +17,28 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 	if err != nil {
 		return err
 	}
-	if exists {
-		previous = withDerivedLocalMediaIDs(previous)
-	}
 
-	m.mu.Lock()
-	cfg := m.dlSettings
-	m.mu.Unlock()
-
-	hasProtectedLocal := exists && localHasProtectedContent(previous)
-	mode := effectiveConflictResolution(ctx, t.ConflictResolution, plan.ConflictResolution)
-	forceOverwrite := effectiveForceOverwrite(ctx, t.Source, t.ForceOverwrite, plan.ForceOverwrite)
-	isConflict := false
-	if hasProtectedLocal {
-		notice, conflict, degErr := classifyWorkPlanVsLocalWithMode(previous, plan, t.ItemKey, t.TargetID, t, mode, forceOverwrite, cfg, m.nowUTC())
-		if degErr != nil {
-			return degErr
-		}
-		isConflict = conflict
-		if isConflict && !forceOverwrite && mode != ConflictResolveKeepBoth && mode != ConflictResolveUseRemote {
-			m.emitConflict(notice)
-			return ErrConflictDetected
-		}
-		if forceOverwrite && mode == "" {
-			mode = ConflictResolveUseRemote
-		}
+	sess, err := m.beginWorkSwapSession(ctx, workSwapSessionConfig{
+		Task:     t,
+		Plan:     plan,
+		Previous: previous,
+		Exists:   exists,
+		ItemDir:  itemDir,
+		ItemKey:  t.ItemKey,
+		RawID:    t.TargetID,
+	})
+	if err != nil {
+		return err
 	}
+	defer sess.Close(ctx, &result)
 
-	title := firstNonEmptyStr(plan.Title, plan.Desc, t.Title, "抖音图文 "+t.TargetID)
-	desc := plan.Desc
-	if hasProtectedLocal && !isConflict && !forceOverwrite {
-		title = preserveMonotonicText(previous.Title, title, false)
-		prevDesc := previous.Desc
-		if library.IsSyntheticPlaceholderText("douyin", t.TargetID, prevDesc) {
-			prevDesc = ""
-		}
-		desc = preserveMonotonicText(prevDesc, desc, false)
-	}
+	prev := sess.Previous()
+	cfg := sess.Settings()
+	workDir := sess.WorkDir()
+	workTask := sess.WorkTask()
+
+	title := sess.PreserveText(prev.Title, firstNonEmptyStr(plan.Title, plan.Desc, t.Title, "抖音图文 "+t.TargetID), false)
+	desc := sess.PreserveTextStripPlaceholder("douyin", t.TargetID, prev.Desc, plan.Desc, false)
 	canonicalURL := firstNonEmptyStr(sanitizeStoredURL(plan.CanonicalURL), "https://www.douyin.com/note/"+t.TargetID)
 	t.Title = title
 	t.AuthorName = firstNonEmptyStr(plan.AuthorName, t.AuthorName)
@@ -62,43 +47,20 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 		t.CoverURL = sanitizeStoredURL(plan.CoverURLs[0])
 	}
 
-	workDir := itemDir
-	workTask := t
-	var stageSub Task
-	if hasProtectedLocal {
-		workDir = filepath.Join(itemDir, library.SwapStageDirPrefix+newSwapToken())
-		if err := os.MkdirAll(workDir, 0o700); err != nil {
-			return err
-		}
-		untrackStage := m.trackActiveStageDir(workDir)
-		defer func() {
-			untrackStage()
-			_ = library.RemoveTempSubdirSafe(itemDir, workDir)
-		}()
-		stageSub = cloneStageSubtask(t, workDir)
-		workTask = &stageSub
-		defer func() {
-			syncStageSubtaskToOwner(t, &stageSub, result)
-		}()
-	}
-
 	var mediaFiles []library.MediaFile
 	var notePages []library.NotePageRecord
 	var missing []library.MissingRecord
 	var partialErrors []string
-	finalSaved := false
 
-	defer func() {
-		if result == nil || finalSaved || hasProtectedLocal {
-			return
-		}
-		if !isSiteStopError(result) {
-			missing = append(missing, library.MissingRecord{
+	sess.SetPartialMetaBuilder(func(runErr error) library.ItemMetadata {
+		partialMissing := append([]library.MissingRecord(nil), missing...)
+		if !isSiteStopError(runErr) {
+			partialMissing = append(partialMissing, library.MissingRecord{
 				Item:   "note",
-				Reason: "图文缓存尚未完成 (" + classifyDownloadError(result) + ")",
+				Reason: "图文缓存尚未完成 (" + classifyDownloadError(runErr) + ")",
 			})
 		}
-		partialMeta := library.ItemMetadata{
+		return library.ItemMetadata{
 			Version:     1,
 			ID:          "dynamic:" + t.TargetID,
 			Site:        "douyin",
@@ -107,12 +69,12 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 			Title:       title,
 			Desc:        plan.Desc,
 			Text:        plan.Desc,
-			Links:       buildSiteItemLinks(plan.Links, previous.Links),
+			Links:       buildSiteItemLinks(plan.Links, prev.Links),
 			DynamicType: "draw",
 			TypeLabel:   "图文",
 			URL:         canonicalURL,
 			PubTs:       plan.PubTs,
-			CachedAt:    previous.CachedAt,
+			CachedAt:    prev.CachedAt,
 			Author: library.ItemAuthor{
 				Site:     "douyin",
 				UID:      plan.AuthorUID,
@@ -120,31 +82,23 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 				Name:     t.AuthorName,
 				Face:     t.AuthorFace,
 			},
-			Media:     mergeMediaFiles(previous.Media, mediaFiles),
+			Media:     mergeMediaFiles(prev.Media, mediaFiles),
 			NotePages: notePages,
-			Missing:   missing,
-			Via:       m.douyinItemVia(t, previous, exists, itemDir),
+			Missing:   partialMissing,
+			Via:       m.douyinItemVia(t, prev, exists, itemDir),
 		}
-		saved, sErr := m.lib.SaveItem(itemDir, partialMeta)
-		if sErr != nil {
-			if !isSiteStopError(result) && ctx.Err() == nil {
-				result = sErr
-			}
-			return
-		}
-		t.ItemKey = saved.ItemKey
-	}()
+	})
 
 	// Share a single plan refresh across every file in this note so expiring URLs
 	// trigger at most one PlanWorkDownload API call for the whole note.
 	refreshOncePlan := m.makeSinglePlanRefresher(ctx, t.TargetID, planner)
 
 	// Optional cover.<ext> when explicitly provided.
-	allowNoteCoverUpgrade := !(hasProtectedLocal && !isConflict && !forceOverwrite && mode == "" && library.ItemHasMissingMediaIDs(previous))
+	allowNoteCoverUpgrade := !(sess.IsAutoPreserve() && library.ItemHasMissingMediaIDs(prev))
 	if cfg.SaveCover && len(plan.CoverURLs) > 0 {
 		localCoverPath := ""
-		for _, mf := range previous.Media {
-			if mf.Role == "cover" && mediaIsValid(previous, mf.Path) {
+		for _, mf := range prev.Media {
+			if mf.Role == "cover" && mediaIsValid(prev, mf.Path) {
 				localCoverPath = mf.Path
 				break
 			}
@@ -152,10 +106,18 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 		refreshCover := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
 			return fresh.CoverURLs, nil
 		})
-		if coverMedia, cErr := m.stageOrUpgradeDouyinImageSlotGuarded(
-			ctx, workTask, workDir, previous, exists, hasProtectedLocal, localCoverPath != "", isConflict, forceOverwrite, allowNoteCoverUpgrade,
-			"cover", "cover", localCoverPath, 0, 0, plan.CoverURLs, 0, 0, plan.Transport, refreshCover,
-		); cErr != nil {
+		if coverMedia, cErr := sess.StageOrUpgradeImageSlot(ctx, workImageSlotRequest{
+			Site:          site.Douyin,
+			Role:          "cover",
+			DstStem:       "cover",
+			CanReuseLocal: localCoverPath != "",
+			AllowUpgrade:  allowNoteCoverUpgrade,
+			LocalRel:      localCoverPath,
+			CandidateURLs: plan.CoverURLs,
+			Transport:     plan.Transport,
+			RefreshURLs:   refreshCover,
+			UpgradeOpts:   douyinImageSlotUpgradeOptions(prev.CacheStandardVersion, plan.CoverURLs),
+		}); cErr != nil {
 			if isSiteStopError(cErr) || isStorageError(cErr) || ctx.Err() != nil {
 				return cErr
 			}
@@ -168,44 +130,14 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 		}
 	}
 
-	// DEC-102: When remote deleted some pages while leaving remaining pages unchanged
-	// in order, keep each matched remote page at its original local slot index so
-	// shifted pages never overwrite author-deleted local files.
-	var pureDelLocalIdxs []int
-	isPureMediaDeletion := false
-	matchedLocalIdxSet := make(map[int]bool)
-	if hasProtectedLocal && !isConflict && !forceOverwrite && mode == "" {
-		if idxs, ok := matchWorkPlanPureDeletion(previous, plan); ok {
-			pureDelLocalIdxs = idxs
-			isPureMediaDeletion = true
-			for _, li := range idxs {
-				matchedLocalIdxSet[li] = true
-			}
-		}
-	}
-
-	// Process ordered pages 1..N.
+	// Process ordered pages 1..N (preserving original local slot indices on DEC-102 pure deletion).
 	for i, page := range plan.Pages {
-		remotePageIdx := page.Index
-		if remotePageIdx <= 0 {
-			remotePageIdx = i + 1
-		}
-		pageIdx := remotePageIdx
-		if isPureMediaDeletion && i < len(pureDelLocalIdxs) {
-			if lpIdx := previous.NotePages[pureDelLocalIdxs[i]].Index; lpIdx > 0 {
-				pageIdx = lpIdx
-			} else {
-				pageIdx = pureDelLocalIdxs[i] + 1
-			}
-		}
-		prefix := fmt.Sprintf("images/%02d", pageIdx)
-		reusableLP, canReuseLocal := findReusableLocalPage(previous, plan, page, pageIdx, isConflict)
-		if forceOverwrite {
-			canReuseLocal = false
-		}
-		cleanPageMediaID := firstNonEmptyStr(library.SanitizeMediaToken(page.MediaID), library.SanitizeMediaToken(reusableLP.MediaID))
-		unverifiedLocalSlot := hasProtectedLocal && !isConflict && !forceOverwrite && mode == "" && canReuseLocal &&
-			library.SanitizeMediaToken(reusableLP.MediaID) == ""
+		slot := sess.ResolvePageSlot(i, page)
+		remotePageIdx := slot.RemotePageIdx
+		pageIdx := slot.PageIdx
+		prefix := slot.Prefix
+		reusableLP := slot.ReusableLocal
+		cleanPageMediaID := slot.CleanMediaID
 		pageKind := strings.ToLower(strings.TrimSpace(page.Kind))
 		if pageKind == "" {
 			if len(page.VideoURLs) > 0 || len(page.OriginalURLs) > 0 {
@@ -223,15 +155,27 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 				}
 				return nil, nil
 			})
-			imgMedia, imgErr := m.stageOrUpgradeDouyinImageSlotGuarded(
-				ctx, workTask, workDir, previous, exists, hasProtectedLocal, canReuseLocal, isConflict, forceOverwrite, !unverifiedLocalSlot,
-				"image", prefix, reusableLP.Image, reusableLP.Width, reusableLP.Height, page.ImageURLs, page.Width, page.Height, plan.Transport, refreshImg,
-			)
+			imgMedia, imgErr := sess.StageOrUpgradeImageSlot(ctx, workImageSlotRequest{
+				Site:          site.Douyin,
+				Role:          "image",
+				DstStem:       prefix,
+				CanReuseLocal: slot.CanReuseLocal,
+				AllowUpgrade:  !slot.UnverifiedLocalSlot,
+				LocalRel:      reusableLP.Image,
+				LocalW:        reusableLP.Width,
+				LocalH:        reusableLP.Height,
+				CandidateURLs: page.ImageURLs,
+				PlannedW:      page.Width,
+				PlannedH:      page.Height,
+				Transport:     plan.Transport,
+				RefreshURLs:   refreshImg,
+				UpgradeOpts:   douyinImageSlotUpgradeOptions(prev.CacheStandardVersion, page.ImageURLs),
+			})
 			if imgErr != nil {
 				if isSiteStopError(imgErr) || isStorageError(imgErr) || ctx.Err() != nil {
 					return imgErr
 				}
-				if hasProtectedLocal && (isConflict || forceOverwrite) && isDegradedSiteError(imgErr) {
+				if sess.HasProtectedLocal() && (sess.IsConflict() || sess.ForceOverwrite()) && isDegradedSiteError(imgErr) {
 					return wrapRemoteDegraded(imgErr)
 				}
 				reason := fmt.Sprintf("第 %02d 页图片下载失败 (%s)", pageIdx, classifyDownloadError(imgErr))
@@ -257,15 +201,27 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 				}
 				return nil, nil
 			})
-			imgMedia, imgErr := m.stageOrUpgradeDouyinImageSlotGuarded(
-				ctx, workTask, workDir, previous, exists, hasProtectedLocal, canReuseLocal, isConflict, forceOverwrite, !unverifiedLocalSlot,
-				"image", prefix, reusableLP.Image, reusableLP.Width, reusableLP.Height, page.ImageURLs, page.Width, page.Height, plan.Transport, refreshImg,
-			)
+			imgMedia, imgErr := sess.StageOrUpgradeImageSlot(ctx, workImageSlotRequest{
+				Site:          site.Douyin,
+				Role:          "image",
+				DstStem:       prefix,
+				CanReuseLocal: slot.CanReuseLocal,
+				AllowUpgrade:  !slot.UnverifiedLocalSlot,
+				LocalRel:      reusableLP.Image,
+				LocalW:        reusableLP.Width,
+				LocalH:        reusableLP.Height,
+				CandidateURLs: page.ImageURLs,
+				PlannedW:      page.Width,
+				PlannedH:      page.Height,
+				Transport:     plan.Transport,
+				RefreshURLs:   refreshImg,
+				UpgradeOpts:   douyinImageSlotUpgradeOptions(prev.CacheStandardVersion, page.ImageURLs),
+			})
 			if imgErr != nil {
 				if isSiteStopError(imgErr) || isStorageError(imgErr) || ctx.Err() != nil {
 					return imgErr
 				}
-				if hasProtectedLocal && (isConflict || forceOverwrite) && isDegradedSiteError(imgErr) {
+				if sess.HasProtectedLocal() && (sess.IsConflict() || sess.ForceOverwrite()) && isDegradedSiteError(imgErr) {
 					return wrapRemoteDegraded(imgErr)
 				}
 				reason := fmt.Sprintf("第 %02d 页实况静帧下载失败 (%s)", pageIdx, classifyDownloadError(imgErr))
@@ -276,9 +232,8 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 			}
 
 			motionRel := fmt.Sprintf("images/%02d_live.mp4", pageIdx)
-			motionMedia, motionInfo, mErr := m.cacheDouyinNotePageVideoGuarded(
-				ctx, workTask, workDir, previous, exists, hasProtectedLocal, canReuseLocal, isConflict, forceOverwrite, !unverifiedLocalSlot,
-				"motion", motionRel, reusableLP.Motion, reusableLP, page, pageIdx, i, cleanPageMediaID, plan.Transport, planner, refreshOncePlan,
+			motionMedia, motionInfo, mErr := m.cacheDouyinNotePageVideo(
+				ctx, sess, slot, "motion", motionRel, reusableLP.Motion, page, i, plan.Transport, planner, refreshOncePlan,
 			)
 			rec := library.NotePageRecord{
 				Index:    pageIdx,
@@ -293,7 +248,7 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 				if isSiteStopError(mErr) || isStorageError(mErr) || ctx.Err() != nil {
 					return mErr
 				}
-				if hasProtectedLocal && (isConflict || forceOverwrite) && isDegradedSiteError(mErr) {
+				if sess.HasProtectedLocal() && (sess.IsConflict() || sess.ForceOverwrite()) && isDegradedSiteError(mErr) {
 					return wrapRemoteDegraded(mErr)
 				}
 				reason := fmt.Sprintf("第 %02d 页实况视频下载失败 (%s)", pageIdx, classifyDownloadError(mErr))
@@ -323,10 +278,18 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 				// Video-page covers use 0,0 fallback/planned dims (matching single-video
 				// covers) so reusableLP.Width/Height (video dims) never pollutes cover
 				// upgrade checks or triggers pixel-mismatch loops on smaller covers.
-				coverMedia, cErr := m.stageOrUpgradeDouyinImageSlotGuarded(
-					ctx, workTask, workDir, previous, exists, hasProtectedLocal, canReuseLocal, isConflict, forceOverwrite, !unverifiedLocalSlot,
-					"image", prefix, reusableLP.Cover, 0, 0, page.ImageURLs, 0, 0, plan.Transport, refreshPageCover,
-				)
+				coverMedia, cErr := sess.StageOrUpgradeImageSlot(ctx, workImageSlotRequest{
+					Site:          site.Douyin,
+					Role:          "image",
+					DstStem:       prefix,
+					CanReuseLocal: slot.CanReuseLocal,
+					AllowUpgrade:  !slot.UnverifiedLocalSlot,
+					LocalRel:      reusableLP.Cover,
+					CandidateURLs: page.ImageURLs,
+					Transport:     plan.Transport,
+					RefreshURLs:   refreshPageCover,
+					UpgradeOpts:   douyinImageSlotUpgradeOptions(prev.CacheStandardVersion, page.ImageURLs),
+				})
 				if cErr != nil {
 					if isSiteStopError(cErr) || isStorageError(cErr) || ctx.Err() != nil {
 						return cErr
@@ -341,9 +304,8 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 			}
 
 			videoRel := fmt.Sprintf("images/%02d.mp4", pageIdx)
-			vidMedia, vidInfo, vErr := m.cacheDouyinNotePageVideoGuarded(
-				ctx, workTask, workDir, previous, exists, hasProtectedLocal, canReuseLocal, isConflict, forceOverwrite, !unverifiedLocalSlot,
-				"video", videoRel, reusableLP.Video, reusableLP, page, pageIdx, i, cleanPageMediaID, plan.Transport, planner, refreshOncePlan,
+			vidMedia, vidInfo, vErr := m.cacheDouyinNotePageVideo(
+				ctx, sess, slot, "video", videoRel, reusableLP.Video, page, i, plan.Transport, planner, refreshOncePlan,
 			)
 			vidW, vidH := page.effectiveVideoDims()
 			rec := library.NotePageRecord{
@@ -359,7 +321,7 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 				if isSiteStopError(vErr) || isStorageError(vErr) || ctx.Err() != nil {
 					return vErr
 				}
-				if hasProtectedLocal && (isConflict || forceOverwrite) && isDegradedSiteError(vErr) {
+				if sess.HasProtectedLocal() && (sess.IsConflict() || sess.ForceOverwrite()) && isDegradedSiteError(vErr) {
 					return wrapRemoteDegraded(vErr)
 				}
 				reason := fmt.Sprintf("第 %02d 页视频下载失败 (%s)", pageIdx, classifyDownloadError(vErr))
@@ -400,7 +362,7 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 					}
 					return nil, nil
 				})
-				if imgMedia, imgErr := m.cacheDouyinSniffedImage(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, "image", prefix, page.ImageURLs, page.Width, page.Height, plan.Transport, refreshUnknownImg); imgErr != nil {
+				if imgMedia, imgErr := m.cacheDouyinSniffedImage(ctx, workTask, workDir, prev, sess.ExistsUnprotected(), "image", prefix, page.ImageURLs, page.Width, page.Height, plan.Transport, refreshUnknownImg); imgErr != nil {
 					if isSiteStopError(imgErr) || isStorageError(imgErr) || ctx.Err() != nil {
 						return imgErr
 					}
@@ -443,11 +405,11 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 			Cover:    musicCover,
 			Original: plan.Music.Original,
 		}
-		sameMusic := !forceOverwrite && previous.Music != nil && previous.Music.File != "" && mediaIsValid(previous, previous.Music.File) &&
-			(!isConflict || (previous.Music.ID != "" && plan.Music.ID == previous.Music.ID))
+		sameMusic := !sess.ForceOverwrite() && prev.Music != nil && prev.Music.File != "" && mediaIsValid(prev, prev.Music.File) &&
+			(!sess.IsConflict() || (prev.Music.ID != "" && plan.Music.ID == prev.Music.ID))
 		if len(plan.Music.PlayURLs) == 0 {
-			if hasProtectedLocal && sameMusic {
-				if copied, rErr := copyLocalMediaToStageAs(previous, previous.Music.File, previous.Music.File, "audio", workDir); rErr == nil {
+			if sess.HasProtectedLocal() && sameMusic {
+				if copied, rErr := copyLocalMediaToStageAs(prev, prev.Music.File, prev.Music.File, "audio", workDir); rErr == nil {
 					musicInfo.File = copied.Path
 					mediaFiles = append(mediaFiles, *copied)
 				}
@@ -458,8 +420,8 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 					Reason: "配乐无可用地址（版权或地区限制）",
 				})
 			}
-		} else if hasProtectedLocal && !isConflict && sameMusic {
-			if copied, rErr := copyLocalMediaToStageAs(previous, previous.Music.File, previous.Music.File, "audio", workDir); rErr == nil {
+		} else if sess.HasProtectedLocal() && !sess.IsConflict() && sameMusic {
+			if copied, rErr := copyLocalMediaToStageAs(prev, prev.Music.File, prev.Music.File, "audio", workDir); rErr == nil {
 				musicInfo.File = copied.Path
 				mediaFiles = append(mediaFiles, *copied)
 			}
@@ -472,11 +434,11 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 			})
 			musicTransport := plan.Transport
 			musicTransport.PublicRedirects = true
-			musicMedia, mErr := m.cacheDouyinSniffedAudio(ctx, workTask, workDir, previous, exists && !hasProtectedLocal, "music", plan.Music.PlayURLs, plan.Music.DurationSec, musicTransport, refreshMusic)
-			if mErr != nil && hasProtectedLocal && !forceOverwrite && previous.Music != nil && previous.Music.File != "" &&
-				(!isConflict || (previous.Music.ID != "" && plan.Music.ID == previous.Music.ID)) &&
-				mediaIsValidOrLocallyModified(previous, previous.Music.File) && ctx.Err() == nil && !isStorageError(mErr) {
-				if copied, rErr := copyLocalMediaToStageAllowModified(previous, previous.Music.File, previous.Music.File, "audio", workDir); rErr == nil {
+			musicMedia, mErr := m.cacheDouyinSniffedAudio(ctx, workTask, workDir, prev, sess.ExistsUnprotected(), "music", plan.Music.PlayURLs, plan.Music.DurationSec, musicTransport, refreshMusic)
+			if mErr != nil && sess.HasProtectedLocal() && !sess.ForceOverwrite() && prev.Music != nil && prev.Music.File != "" &&
+				(!sess.IsConflict() || (prev.Music.ID != "" && plan.Music.ID == prev.Music.ID)) &&
+				mediaIsValidOrLocallyModified(prev, prev.Music.File) && ctx.Err() == nil && !isStorageError(mErr) {
+				if copied, rErr := copyLocalMediaToStageAllowModified(prev, prev.Music.File, prev.Music.File, "audio", workDir); rErr == nil {
 					musicMedia, mErr = copied, nil
 				}
 			}
@@ -495,17 +457,17 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 				mediaFiles = append(mediaFiles, *musicMedia)
 			}
 		}
-	} else if hasProtectedLocal && !isConflict && !forceOverwrite && previous.Music != nil && previous.Music.File != "" && mediaIsValid(previous, previous.Music.File) {
-		cp := *previous.Music
-		if copied, rErr := copyLocalMediaToStageAs(previous, previous.Music.File, previous.Music.File, "audio", workDir); rErr == nil {
+	} else if sess.ShouldPreserveMonotonic() && prev.Music != nil && prev.Music.File != "" && mediaIsValid(prev, prev.Music.File) {
+		cp := *prev.Music
+		if copied, rErr := copyLocalMediaToStageAs(prev, prev.Music.File, prev.Music.File, "audio", workDir); rErr == nil {
 			cp.File = copied.Path
 			musicInfo = &cp
 			mediaFiles = append(mediaFiles, *copied)
 		}
 	}
 
-	if hasProtectedLocal && (isConflict || forceOverwrite) && len(partialErrors) > 0 {
-		return wrapRemoteDegradedMsg(fmt.Sprintf("新版部分媒体下载失败，已保留本地原文件 (%s)", strings.Join(partialErrors, "; ")))
+	if err := sess.CheckProtectedPartialErrors(partialErrors, "新版部分媒体下载失败，已保留本地原文件"); err != nil {
+		return err
 	}
 
 	status := "complete"
@@ -515,15 +477,8 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 		t.ErrorMessage = summarizeMissingReasons(missing)
 	}
 
-	if isPureMediaDeletion {
-		mediaFiles, notePages = preserveUnmatchedLocalPagesForPureDeletion(itemDir, workDir, previous, matchedLocalIdxSet, mediaFiles, notePages)
-	}
-	mediaFiles, notePages = preserveValidPreviousImagesForStage(itemDir, workDir, previous, exists && !isConflict && !forceOverwrite && mode == "", mediaFiles, notePages)
+	mediaFiles, notePages = sess.FinalizeNotePages(mediaFiles, notePages, nil)
 
-	var prevLinks []library.ItemLink
-	if exists && !isConflict && !forceOverwrite {
-		prevLinks = previous.Links
-	}
 	meta := library.ItemMetadata{
 		Version:     1,
 		ID:          "dynamic:" + t.TargetID,
@@ -533,12 +488,12 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 		Title:       title,
 		Desc:        desc,
 		Text:        desc,
-		Links:       buildSiteItemLinks(plan.Links, prevLinks),
+		Links:       buildSiteItemLinks(plan.Links, sess.PreviousLinks()),
 		DynamicType: "draw",
 		TypeLabel:   "图文",
 		URL:         canonicalURL,
 		PubTs:       plan.PubTs,
-		CachedAt:    previous.CachedAt,
+		CachedAt:    prev.CachedAt,
 		Author: library.ItemAuthor{
 			Site:     "douyin",
 			UID:      plan.AuthorUID,
@@ -551,28 +506,10 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 		Music:        musicInfo,
 		Missing:      missing,
 		DirectCached: true,
-		Via:          m.douyinItemVia(t, previous, exists, itemDir),
+		Via:          m.douyinItemVia(t, prev, exists, itemDir),
 	}
 	stampCacheStandardAndAssets(&meta, plan.EditTs, plan.EditCount, buildMergedAssetIDsFromPages(plan, notePages))
-	preserveUserRecheckDecisions(&meta, previous, exists, mode)
-
-	if hasProtectedLocal {
-		saved, sErr := m.commitStagedItemSwap(itemDir, previous, true, meta, workDir, mode, forceOverwrite)
-		if sErr != nil {
-			return sErr
-		}
-		t.ItemKey = saved.ItemKey
-		finalSaved = true
-		return nil
-	}
-
-	saved, saveErr := m.lib.SaveItem(itemDir, meta)
-	if saveErr != nil {
-		return saveErr
-	}
-	t.ItemKey = saved.ItemKey
-	finalSaved = true
-	return nil
+	return sess.Commit(meta)
 }
 
 func findMediaFileByPath(media []library.MediaFile, rel string) (library.MediaFile, bool) {
@@ -603,185 +540,35 @@ func douyinImageSlotUpgradeOptions(localStd int, candidateURLs []string) ImageSl
 	}
 }
 
-// stageOrUpgradeDouyinImageSlot reuses a verified local Douyin image/cover when
-// no quality upgrade applies, or upgrades it safely using ShouldUpgradeLocalImageSlot
-// and VerifyUpgradedImageNotDowngraded (falling back to the verified local file
-// on network error or resolution downgrade).
-func (m *Manager) stageOrUpgradeDouyinImageSlot(
-	ctx context.Context,
-	t *Task,
-	workDir string,
-	previous library.ItemMetadata,
-	exists bool,
-	hasProtectedLocal bool,
-	canReuseLocal bool,
-	isConflict bool,
-	forceOverwrite bool,
-	role string,
-	dstStem string,
-	localRel string,
-	localW, localH int,
-	candidateURLs []string,
-	plannedW, plannedH int,
-	transport site.MediaTransportSpec,
-	refreshURLs func() ([]string, error),
-) (*library.MediaFile, error) {
-	return m.stageOrUpgradeDouyinImageSlotGuarded(
-		ctx, t, workDir, previous, exists, hasProtectedLocal, canReuseLocal, isConflict, forceOverwrite, true,
-		role, dstStem, localRel, localW, localH, candidateURLs, plannedW, plannedH, transport, refreshURLs,
-	)
-}
-
-func (m *Manager) stageOrUpgradeDouyinImageSlotGuarded(
-	ctx context.Context,
-	t *Task,
-	workDir string,
-	previous library.ItemMetadata,
-	exists bool,
-	hasProtectedLocal bool,
-	canReuseLocal bool,
-	isConflict bool,
-	forceOverwrite bool,
-	allowUpgrade bool,
-	role string,
-	dstStem string,
-	localRel string,
-	localW, localH int,
-	candidateURLs []string,
-	plannedW, plannedH int,
-	transport site.MediaTransportSpec,
-	refreshURLs func() ([]string, error),
-) (*library.MediaFile, error) {
-	if !hasProtectedLocal {
-		return m.cacheDouyinSniffedImage(ctx, t, workDir, previous, exists, role, dstStem, candidateURLs, plannedW, plannedH, transport, refreshURLs)
-	}
-
-	hasValidLocal := canReuseLocal && localRel != "" && mediaIsValid(previous, localRel)
-	if !isConflict && !forceOverwrite && hasValidLocal {
-		localMF, _ := findMediaFileByPath(previous.Media, localRel)
-		localFull, _ := library.ResolveItemPath(previous.ItemDir, localRel)
-		effLocalW := firstPositiveInt(localMF.Width, localW)
-		effLocalH := firstPositiveInt(localMF.Height, localH)
-		shouldUpgrade := allowUpgrade && ShouldUpgradeLocalImageSlot(
-			localFull,
-			localRel,
-			localMF.Source,
-			effLocalW,
-			effLocalH,
-			candidateURLs,
-			plannedW,
-			plannedH,
-			douyinImageSlotUpgradeOptions(previous.CacheStandardVersion, candidateURLs),
-		)
-		if !shouldUpgrade {
-			if copied, rErr := copyLocalMediaToStageAs(previous, localRel, dstStem, role, workDir); rErr == nil {
-				return copied, nil
-			}
-		} else {
-			imgMedia, imgErr := m.cacheDouyinSniffedImage(ctx, t, workDir, previous, false, role, dstStem, candidateURLs, plannedW, plannedH, transport, refreshURLs)
-			if imgErr == nil && imgMedia != nil {
-				firstURL := ""
-				if len(candidateURLs) > 0 {
-					firstURL = candidateURLs[0]
-				}
-				newStagedFull, sErr := stagedFullPath(workDir, imgMedia.Path)
-				if sErr == nil {
-					if _, sz, sha, newW, newH, ok := VerifyUpgradedImageNotDowngradedForSite(site.Douyin, localFull, effLocalW, effLocalH, newStagedFull, firstURL, plannedW, plannedH, false); ok {
-						imgMedia.Bytes = sz
-						imgMedia.SHA256 = sha
-						if newW > 0 {
-							imgMedia.Width = newW
-						}
-						if newH > 0 {
-							imgMedia.Height = newH
-						}
-						return imgMedia, nil
-					}
-					_ = os.Remove(newStagedFull)
-				}
-				if copied, rErr := copyLocalMediaToStageAs(previous, localRel, dstStem, role, workDir); rErr == nil {
-					m.setFileProgress(t, role, copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
-					return copied, nil
-				}
-			}
-			if imgErr != nil && (isSiteStopError(imgErr) || isStorageError(imgErr) || ctx.Err() != nil) {
-				return nil, imgErr
-			}
-			if copied, rErr := copyLocalMediaToStageAs(previous, localRel, dstStem, role, workDir); rErr == nil {
-				m.setFileProgress(t, role, copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
-				return copied, nil
-			}
-			if imgErr != nil {
-				return nil, imgErr
-			}
-		}
-	}
-
-	imgMedia, imgErr := m.cacheDouyinSniffedImage(ctx, t, workDir, previous, false, role, dstStem, candidateURLs, plannedW, plannedH, transport, refreshURLs)
-	if imgErr != nil && !forceOverwrite && canReuseLocal && localRel != "" && mediaIsValidOrLocallyModified(previous, localRel) && ctx.Err() == nil && !isStorageError(imgErr) && !isSiteStopError(imgErr) {
-		if copied, rErr := copyLocalMediaToStageAllowModified(previous, localRel, dstStem, role, workDir); rErr == nil {
-			m.setFileProgress(t, role, copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
-			return copied, nil
-		}
-	}
-	return imgMedia, imgErr
-}
-
 // cacheDouyinNotePageVideo handles both Live Photo motion clips (role="motion")
 // and mixed-note video pages (role="video"), attempting guarded OriginalURLs
 // before VideoURLs, applying unified notePageVideoNeedsUpgrade, and always
 // populating NotePageRecord.VideoInfo (including OriginalState anti-loop tracking).
 func (m *Manager) cacheDouyinNotePageVideo(
 	ctx context.Context,
-	t *Task,
-	workDir string,
-	previous library.ItemMetadata,
-	exists bool,
-	hasProtectedLocal bool,
-	canReuseLocal bool,
-	isConflict bool,
-	forceOverwrite bool,
+	sess *workSwapSession,
+	slot workPageSlot,
 	role string,
 	relPath string,
 	reusablePath string,
-	reusableLP library.NotePageRecord,
 	page PlannedNotePage,
-	pageIdx int,
 	sliceIdx int,
-	cleanPageMediaID string,
 	transport site.MediaTransportSpec,
 	planner WorkPlanner,
 	refreshOncePlan func() (WorkDownloadPlan, error),
 ) (*library.MediaFile, *library.DouyinVideoInfo, error) {
-	return m.cacheDouyinNotePageVideoGuarded(
-		ctx, t, workDir, previous, exists, hasProtectedLocal, canReuseLocal, isConflict, forceOverwrite, true,
-		role, relPath, reusablePath, reusableLP, page, pageIdx, sliceIdx, cleanPageMediaID, transport, planner, refreshOncePlan,
-	)
-}
+	t := sess.WorkTask()
+	workDir := sess.WorkDir()
+	previous := sess.Previous()
+	exists := sess.Exists()
+	hasProtectedLocal := sess.HasProtectedLocal()
+	canReuseLocal := slot.CanReuseLocal
+	isConflict := sess.IsConflict()
+	forceOverwrite := sess.ForceOverwrite()
+	allowUpgrade := !slot.UnverifiedLocalSlot
+	reusableLP := slot.ReusableLocal
+	cleanPageMediaID := slot.CleanMediaID
 
-func (m *Manager) cacheDouyinNotePageVideoGuarded(
-	ctx context.Context,
-	t *Task,
-	workDir string,
-	previous library.ItemMetadata,
-	exists bool,
-	hasProtectedLocal bool,
-	canReuseLocal bool,
-	isConflict bool,
-	forceOverwrite bool,
-	allowUpgrade bool,
-	role string,
-	relPath string,
-	reusablePath string,
-	reusableLP library.NotePageRecord,
-	page PlannedNotePage,
-	pageIdx int,
-	sliceIdx int,
-	cleanPageMediaID string,
-	transport site.MediaTransportSpec,
-	planner WorkPlanner,
-	refreshOncePlan func() (WorkDownloadPlan, error),
-) (*library.MediaFile, *library.DouyinVideoInfo, error) {
 	inSwapStage := isSwapStageDir(workDir)
 	hasValidLocal := hasProtectedLocal && canReuseLocal && reusablePath != "" && mediaIsValid(previous, reusablePath)
 	vidW, vidH := page.effectiveVideoDims()

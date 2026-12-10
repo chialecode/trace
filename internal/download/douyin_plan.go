@@ -528,146 +528,77 @@ func (m *Manager) EnqueueDouyinWork(ctx context.Context, req DouyinWorkEnqueueRe
 		}
 	}
 
-	planner, hasPlanner := m.getWorkPlanner(site.Douyin)
-	if checker, ok := planner.(SiteAuthChecker); ok {
-		if err := checker.RequireAuth("download:douyin"); err != nil {
-			return Task{}, err
-		}
-	}
-	if m.isMigrationBlocked() {
-		return Task{}, errCacheMigrationBlocked
-	}
+	return m.enqueueWorkPlan(ctx, workEnqueueSpec{
+		Site:             site.Douyin,
+		AuthAction:       "download:douyin",
+		RawTarget:        awemeID,
+		Source:           req.Source,
+		Plan:             req.Plan,
+		NoPlannerMessage: "抖音下载规划器尚未初始化",
+		FallbackDegradedItemKey: func(rawTarget string) string {
+			return "douyin:video:" + rawTarget
+		},
+		PrepareTask: func(_ context.Context, plan *WorkDownloadPlan, _ string, _ bool, source string) (Task, error) {
+			kind := normalizeDouyinTaskKind(firstNonEmptyStr(plan.Kind, req.Kind), len(plan.Pages) > 0)
+			plan.Kind = kind
 
-	source := strings.TrimSpace(req.Source)
-	if source == "" {
-		source = "manual"
-	}
-	if source == "manual" {
-		ctx = site.WithManualProbe(ctx)
-	} else if (source == "auto" || source == "queue") && !site.IsManualProbe(ctx) && site.AutomaticRequestSource(ctx) == "" {
-		ctx = site.WithAutomaticRequests(ctx, "download")
-	}
-	var reqPlanMode string
-	var reqPlanForce bool
-	if req.Plan != nil {
-		reqPlanMode = req.Plan.ConflictResolution
-		reqPlanForce = req.Plan.ForceOverwrite
-	}
-	mode := effectiveConflictResolution(ctx, reqPlanMode)
-	forceOverwrite := effectiveForceOverwrite(ctx, source, reqPlanForce)
-
-	var plan WorkDownloadPlan
-	if req.Plan != nil {
-		plan = *req.Plan
-	} else {
-		if !hasPlanner {
-			return Task{}, &site.Error{
-				Site:    site.Douyin,
-				Kind:    site.ErrKindUnavailable,
-				Message: "抖音下载规划器尚未初始化",
+			normUID, err := site.NormalizeUID(site.Douyin, plan.AuthorUID)
+			if err != nil {
+				return Task{}, &site.Error{
+					Site:    site.Douyin,
+					Kind:    site.ErrKindSchemaChanged,
+					Message: "抖音作品缺少有效作者标识",
+				}
 			}
-		}
-		m.mu.Lock()
-		opts := WorkPlanOptions{
-			VideoQuality: m.dlSettings.VideoQuality,
-			CodecOrder:   append([]string(nil), m.dlSettings.CodecOrder...),
-		}
-		m.mu.Unlock()
-		fetched, err := planner.PlanWorkDownload(ctx, awemeID, opts)
-		if err != nil {
-			return Task{}, m.wrapDegradedIfLocalProtected("douyin:video:"+awemeID, mode, err)
-		}
-		plan = fetched
-	}
+			plan.AuthorUID = normUID
+			if len(plan.Transport.AllowedDomains) == 0 {
+				plan.Transport = site.DouyinVODTransport("", false)
+			}
 
-	plan.Site = site.Douyin
-	if plan.TargetID == "" {
-		plan.TargetID = awemeID
-	}
-	if mode != "" {
-		plan.ConflictResolution = mode
-	}
-	plan.ForceOverwrite = forceOverwrite
-	kind := normalizeDouyinTaskKind(firstNonEmptyStr(plan.Kind, req.Kind), len(plan.Pages) > 0)
-	plan.Kind = kind
+			cacheRoot := m.lib.CacheDir()
+			itemDir, err := library.EnsureWithinRoot(cacheRoot, filepath.Join(cacheRoot, "douyin", site.DouyinAuthorDir(normUID), "works", plan.TargetID))
+			if err != nil {
+				return Task{}, err
+			}
+			itemKey := library.CanonicalItemKey("douyin", kind, plan.TargetID)
+			var via *library.ItemVia
+			if existing, exists, gErr := m.fetchExistingAnyKind(itemKey); gErr == nil && exists && existing.ItemDir != "" {
+				itemDir = existing.ItemDir
+				if existing.Via != nil {
+					cp := *existing.Via
+					via = &cp
+				}
+			} else if forUID, fErr := site.NormalizeUID(site.Douyin, req.ForUID); fErr == nil && forUID != normUID {
+				if dir, dErr := library.EnsureWithinRoot(cacheRoot, filepath.Join(cacheRoot, "douyin", site.DouyinAuthorDir(forUID), "works", plan.TargetID)); dErr == nil {
+					itemDir = dir
+					via = &library.ItemVia{Reason: library.ViaCollab, Site: string(site.Douyin), UID: forUID, Name: strings.TrimSpace(req.ForName)}
+				}
+			}
 
-	normUID, err := site.NormalizeUID(site.Douyin, plan.AuthorUID)
-	if err != nil {
-		return Task{}, &site.Error{
-			Site:    site.Douyin,
-			Kind:    site.ErrKindSchemaChanged,
-			Message: "抖音作品缺少有效作者标识",
-		}
-	}
-	plan.AuthorUID = normUID
-	if len(plan.Transport.AllowedDomains) == 0 {
-		plan.Transport = site.DouyinVODTransport("", false)
-	}
+			coverDisplay := ""
+			if len(plan.CoverURLs) > 0 {
+				coverDisplay = sanitizeStoredURL(plan.CoverURLs[0])
+			}
+			title := firstNonEmptyStr(plan.Title, plan.Desc, "抖音作品 "+plan.TargetID)
 
-	cacheRoot := m.lib.CacheDir()
-	itemDir, err := library.EnsureWithinRoot(cacheRoot, filepath.Join(cacheRoot, "douyin", site.DouyinAuthorDir(normUID), "works", plan.TargetID))
-	if err != nil {
-		return Task{}, err
-	}
-	itemKey := library.CanonicalItemKey("douyin", kind, plan.TargetID)
-	var via *library.ItemVia
-	if existing, exists, gErr := m.fetchExistingAnyKind(itemKey); gErr == nil && exists && existing.ItemDir != "" {
-		itemDir = existing.ItemDir
-		if existing.Via != nil {
-			cp := *existing.Via
-			via = &cp
-		}
-	} else if forUID, fErr := site.NormalizeUID(site.Douyin, req.ForUID); fErr == nil && forUID != normUID {
-		if dir, dErr := library.EnsureWithinRoot(cacheRoot, filepath.Join(cacheRoot, "douyin", site.DouyinAuthorDir(forUID), "works", plan.TargetID)); dErr == nil {
-			itemDir = dir
-			via = &library.ItemVia{Reason: library.ViaCollab, Site: string(site.Douyin), UID: forUID, Name: strings.TrimSpace(req.ForName)}
-		}
-	}
-
-	coverDisplay := ""
-	if len(plan.CoverURLs) > 0 {
-		coverDisplay = sanitizeStoredURL(plan.CoverURLs[0])
-	}
-
-	title := strings.TrimSpace(plan.Title)
-	if title == "" {
-		title = strings.TrimSpace(plan.Desc)
-	}
-	if title == "" {
-		title = "抖音作品 " + plan.TargetID
-	}
-
-	t, err := m.enqueueSingleTaskWithPlan(Task{
-		Site:               string(site.Douyin),
-		Kind:               kind,
-		Source:             source,
-		TargetID:           plan.TargetID,
-		Page:               1,
-		Title:              title,
-		AuthorUID:          normUID,
-		AuthorName:         plan.AuthorName,
-		AuthorFace:         sanitizeStoredURL(plan.AuthorFace),
-		CoverURL:           coverDisplay,
-		QualityHint:        plan.DowngradeHint,
-		ItemKey:            itemKey,
-		ItemDir:            itemDir,
-		Via:                via,
-		ConflictResolution: mode,
-		ForceOverwrite:     forceOverwrite,
-	}, &plan)
-	if err != nil {
-		return Task{}, err
-	}
-	if mode != "" {
-		m.storeTaskResolutionAndPages(t.TaskID, mode, nil)
-	}
-	if forceOverwrite {
-		m.storeTaskForceOverwrite(t.TaskID, true)
-	}
-	m.markManualProbeIfBackedOff(ctx, t.TaskID, t.Site)
-
-	m.notifyWake()
-	return t, nil
+			return Task{
+				Site:        string(site.Douyin),
+				Kind:        kind,
+				Source:      source,
+				TargetID:    plan.TargetID,
+				Page:        1,
+				Title:       title,
+				AuthorUID:   normUID,
+				AuthorName:  plan.AuthorName,
+				AuthorFace:  sanitizeStoredURL(plan.AuthorFace),
+				CoverURL:    coverDisplay,
+				QualityHint: plan.DowngradeHint,
+				ItemKey:     itemKey,
+				ItemDir:     itemDir,
+				Via:         via,
+			}, nil
+		},
+	})
 }
 
 func normalizeDouyinTaskKind(raw string, hasPages bool) string {
@@ -765,48 +696,27 @@ func (m *Manager) reportSiteAutomaticError(ctx context.Context, siteStr string, 
 	}
 }
 
-func (m *Manager) consumeInitialOrFetchDouyinPlan(ctx context.Context, taskID, targetID string) (WorkDownloadPlan, WorkPlanner, error) {
-	m.mu.Lock()
-	initial, hasInitial := m.initialPlans[taskID]
-	if hasInitial {
-		delete(m.initialPlans, taskID)
+func douyinWorkPlanFetchSpec(taskID, targetID, source string) workPlanFetchSpec {
+	return workPlanFetchSpec{
+		Site:             site.Douyin,
+		AuthAction:       "download:douyin",
+		TaskID:           taskID,
+		TargetID:         targetID,
+		Source:           source,
+		NoPlannerMessage: "抖音下载规划器尚未初始化",
+		HasUsableInitial: func(initial WorkDownloadPlan) bool {
+			return initial.TargetID != "" || len(initial.VideoURLs) > 0 || len(initial.OriginalURLs) > 0 || len(initial.Pages) > 0
+		},
+		NormalizePlan: func(plan *WorkDownloadPlan, fetchedFresh bool) {
+			if fetchedFresh && len(plan.Transport.AllowedDomains) == 0 {
+				plan.Transport = site.DouyinVODTransport("", false)
+			}
+		},
 	}
-	planner := m.planners[site.Douyin]
-	opts := WorkPlanOptions{
-		VideoQuality: m.dlSettings.VideoQuality,
-		CodecOrder:   append([]string(nil), m.dlSettings.CodecOrder...),
-	}
-	m.mu.Unlock()
+}
 
-	if hasInitial && (initial.TargetID != "" || len(initial.VideoURLs) > 0 || len(initial.OriginalURLs) > 0 || len(initial.Pages) > 0) {
-		return initial, planner, nil
-	}
-	if planner == nil {
-		return WorkDownloadPlan{}, nil, &site.Error{
-			Site:    site.Douyin,
-			Kind:    site.ErrKindUnavailable,
-			Message: "抖音下载规划器尚未初始化",
-		}
-	}
-	if checker, ok := planner.(SiteAuthChecker); ok {
-		if err := checker.RequireAuth("download:douyin"); err != nil {
-			return WorkDownloadPlan{}, planner, err
-		}
-	}
-	plan, err := planner.PlanWorkDownload(ctx, targetID, opts)
-	if err != nil {
-		return WorkDownloadPlan{}, planner, err
-	}
-	if hasInitial && initial.ConflictResolution != "" && plan.ConflictResolution == "" {
-		plan.ConflictResolution = initial.ConflictResolution
-	}
-	if hasInitial && initial.ForceOverwrite {
-		plan.ForceOverwrite = true
-	}
-	if len(plan.Transport.AllowedDomains) == 0 {
-		plan.Transport = site.DouyinVODTransport("", false)
-	}
-	return plan, planner, nil
+func (m *Manager) consumeInitialOrFetchDouyinPlan(ctx context.Context, taskID, targetID string) (WorkDownloadPlan, WorkPlanner, error) {
+	return m.consumeOrFetchWorkPlan(ctx, douyinWorkPlanFetchSpec(taskID, targetID, ""))
 }
 
 func (m *Manager) executeDouyinTask(ctx context.Context, t *Task) error {
@@ -819,21 +729,14 @@ func (m *Manager) executeDouyinTask(ctx context.Context, t *Task) error {
 		return err
 	}
 
-	storedMode, _ := m.taskResolutionAndPages(t.TaskID)
-	mode := effectiveConflictResolution(ctx, t.ConflictResolution, storedMode)
-
-	plan, planner, err := m.consumeInitialOrFetchDouyinPlan(ctx, t.TaskID, t.TargetID)
+	ctx, plan, planner, err := m.prepareWorkTaskPlan(
+		ctx,
+		t,
+		douyinWorkPlanFetchSpec(t.TaskID, t.TargetID, t.Source),
+		firstNonEmptyStr(t.ItemKey, "douyin:video:"+t.TargetID),
+	)
 	if err != nil {
-		return m.wrapDegradedIfLocalProtected(firstNonEmptyStr(t.ItemKey, "douyin:video:"+t.TargetID), mode, err)
-	}
-	mode = effectiveConflictResolution(ctx, t.ConflictResolution, storedMode, plan.ConflictResolution)
-	plan.ConflictResolution = mode
-	t.ConflictResolution = mode
-	forceOverwrite := effectiveForceOverwrite(ctx, t.Source, t.ForceOverwrite, m.taskForceOverwrite(t.TaskID), plan.ForceOverwrite)
-	plan.ForceOverwrite = forceOverwrite
-	t.ForceOverwrite = forceOverwrite
-	if forceOverwrite {
-		ctx = WithForceOverwrite(ctx)
+		return err
 	}
 
 	normUID, err := site.NormalizeUID(site.Douyin, firstNonEmptyStr(plan.AuthorUID, t.AuthorUID))
@@ -877,35 +780,8 @@ func (m *Manager) douyinItemVia(t *Task, previous library.ItemMetadata, exists b
 
 func (m *Manager) resolveDouyinItemDir(t *Task, kind, normUID, awemeID string) (library.ItemMetadata, bool, string, error) {
 	itemKey := library.CanonicalItemKey("douyin", kind, awemeID)
-	previous, exists, err := m.fetchExistingAnyKind(itemKey)
-	if err != nil {
-		return library.ItemMetadata{}, false, "", err
-	}
-	if exists && previous.ItemDir != "" {
-		_, _ = m.recoverItemSwapLocked(previous.ItemDir, previous)
-		previous, exists, err = m.fetchExistingAnyKind(itemKey)
-		if err != nil {
-			return library.ItemMetadata{}, false, "", err
-		}
-	}
-	cacheRoot := m.lib.CacheDir()
-	itemDir, err := library.EnsureWithinRoot(cacheRoot, filepath.Join(cacheRoot, "douyin", site.DouyinAuthorDir(normUID), "works", awemeID))
-	if err != nil {
-		return library.ItemMetadata{}, false, "", err
-	}
-	if exists && previous.ItemDir != "" {
-		itemDir = previous.ItemDir
-	} else if t.ItemDir != "" {
-		if checked, cErr := library.EnsureWithinRoot(cacheRoot, t.ItemDir); cErr == nil {
-			itemDir = checked
-		}
-	}
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		return library.ItemMetadata{}, false, "", err
-	}
-	t.ItemKey = itemKey
-	t.ItemDir = itemDir
-	return previous, exists, itemDir, nil
+	defaultDir := filepath.Join(m.lib.CacheDir(), "douyin", site.DouyinAuthorDir(normUID), "works", awemeID)
+	return m.resolveWorkItemDir(t, itemKey, defaultDir)
 }
 
 func (m *Manager) makeSinglePlanRefresher(ctx context.Context, targetID string, planner WorkPlanner) func() (WorkDownloadPlan, error) {
