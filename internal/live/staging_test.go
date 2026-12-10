@@ -372,6 +372,7 @@ func TestLiveStagingMidPartLowWaterRolloverZeroLoss(t *testing.T) {
 		var part1StagedSeen atomic.Bool
 		var part2DirectSeen atomic.Bool
 		var seg2Sent atomic.Bool
+		var part2FallbackSeen atomic.Bool
 		var seg4Sent atomic.Bool
 		var stagingRoot string
 		var cacheDirRef string
@@ -418,17 +419,11 @@ func TestLiveStagingMidPartLowWaterRolloverZeroLoss(t *testing.T) {
 				},
 			})
 		})
-		var pollCount atomic.Int32
 		mux.HandleFunc("/hls/live.m3u8", func(w http.ResponseWriter, _ *http.Request) {
-			n := pollCount.Add(1)
 			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-			if !seg2Sent.Load() {
-				_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:1.0,\nseg1.m4s\n#EXTINF:1.0,\nseg2.m4s\n"))
-				return
-			}
-			// Wait a couple polls after dropping staging free < 8 GiB so part-001 rolls over cleanly
-			// onto part-002 (directly on itemDir) before publishing seg3 & seg4.
-			if n < 5 {
+			// Hold seg3/seg4 until part-001 has deterministically observed staging_low_space,
+			// rolled over, and part-002 has fallen back to direct target itemDir writing.
+			if !seg2Sent.Load() || !part2FallbackSeen.Load() {
 				_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:1.0,\nseg1.m4s\n#EXTINF:1.0,\nseg2.m4s\n"))
 				return
 			}
@@ -446,10 +441,11 @@ func TestLiveStagingMidPartLowWaterRolloverZeroLoss(t *testing.T) {
 			_, _ = w.Write(frags[1])
 		})
 		mux.HandleFunc("/hls/seg2.m4s", func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write(frags[2])
-			seg2Sent.Store(true)
-			// Trigger mid-part staging low-water (< 8 GiB, >= 1 GiB).
+			// Trigger mid-part staging low-water (< 8 GiB, >= 1 GiB) before responding so
+			// part-001 observes the low-water threshold deterministically once seg2 flushes.
 			stagingFree.Store(7 << 30)
+			seg2Sent.Store(true)
+			_, _ = w.Write(frags[2])
 		})
 		mux.HandleFunc("/hls/seg3.m4s", func(w http.ResponseWriter, _ *http.Request) {
 			if found, _ := filepath.Glob(filepath.Join(cacheDirRef, "*", "*", "lives", "*", "part-002.mp4.part")); len(found) == 1 {
@@ -458,11 +454,18 @@ func TestLiveStagingMidPartLowWaterRolloverZeroLoss(t *testing.T) {
 			_, _ = w.Write(frags[3])
 		})
 		mux.HandleFunc("/hls/seg4.m4s", func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write(frags[4])
 			seg4Sent.Store(true)
+			_, _ = w.Write(frags[4])
 		})
 
 		mgr, lib, _, srv, cacheDir := setupLiveTestHarness(t, mux)
+		mgr.SetLogFunc(func(_, msg string) {
+			if strings.Contains(msg, "live staging fallback:") &&
+				strings.Contains(msg, "part=part-002.mp4.part") &&
+				strings.Contains(msg, "reason=staging_low_space") {
+				part2FallbackSeen.Store(true)
+			}
+		})
 		srvURL = srv.URL
 		cacheDirRef = cacheDir
 		stagingRoot = LiveStagingRoot(filepath.Join(t.TempDir(), "data"))

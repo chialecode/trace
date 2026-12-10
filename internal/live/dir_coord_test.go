@@ -110,6 +110,16 @@ func TestLiveDirCoordCommitLockSerializationRefcountsAndIdleCleanup(t *testing.T
 	if remainingCoords != 0 {
 		t.Fatalf("expected dirCoords pruned to 0 after commit locks released, got %d", remainingCoords)
 	}
+
+	// Blank pending names must not allocate an idle liveDirCoord entry.
+	mgr.mu.Lock()
+	mgr.markDirPartOwnedLocked(baseDir, "   ")
+	blankCoords := len(mgr.dirCoords)
+	mgr.mu.Unlock()
+	if blankCoords != 0 {
+		t.Fatalf("expected blank markDirPartOwnedLocked to leave dirCoords empty, got %d", blankCoords)
+	}
+
 	rel, err := mgr.AcquireIdleBarrier()
 	if err != nil {
 		t.Fatalf("AcquireIdleBarrier after commit unlock: %v", err)

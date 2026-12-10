@@ -285,11 +285,12 @@ func (m *Manager) findDouyinSessionByUIDLocked(uid string) *recordSession {
 }
 
 func (m *Manager) findDouyinSessionByTargetLocked(target string) (*recordSession, string) {
+	target = strings.TrimSpace(target)
 	if target == "" {
 		return nil, ""
 	}
 	if sess := m.douyinSessionLocked(target); sess != nil {
-		return sess, target
+		return sess, firstNonEmpty(sess.roomIDStr, target)
 	}
 	for key, sess := range m.sessions {
 		if key.site != site.Douyin || sess == nil {
@@ -332,6 +333,9 @@ func (m *Manager) activeSessionForDir(dir string) *recordSession {
 }
 
 func (m *Manager) markDirPartOwnedLocked(itemDir, pending string) {
+	if cleanPendingPartKey(pending) == "" {
+		return
+	}
 	if coord := m.getOrCreateDirCoordLocked(itemDir); coord != nil {
 		coord.markPartOwnedLocked(pending)
 	}
