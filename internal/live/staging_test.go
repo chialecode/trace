@@ -372,6 +372,7 @@ func TestLiveStagingMidPartLowWaterRolloverZeroLoss(t *testing.T) {
 		var part1StagedSeen atomic.Bool
 		var part2DirectSeen atomic.Bool
 		var seg2Sent atomic.Bool
+		var part2FallbackSeen atomic.Bool
 		var seg4Sent atomic.Bool
 		var stagingRoot string
 		var cacheDirRef string
@@ -418,17 +419,11 @@ func TestLiveStagingMidPartLowWaterRolloverZeroLoss(t *testing.T) {
 				},
 			})
 		})
-		var pollCount atomic.Int32
 		mux.HandleFunc("/hls/live.m3u8", func(w http.ResponseWriter, _ *http.Request) {
-			n := pollCount.Add(1)
 			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-			if !seg2Sent.Load() {
-				_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:1.0,\nseg1.m4s\n#EXTINF:1.0,\nseg2.m4s\n"))
-				return
-			}
-			// Wait a couple polls after dropping staging free < 8 GiB so part-001 rolls over cleanly
-			// onto part-002 (directly on itemDir) before publishing seg3 & seg4.
-			if n < 5 {
+			// Hold seg3/seg4 until part-001 has deterministically observed staging_low_space,
+			// rolled over, and part-002 has fallen back to direct target itemDir writing.
+			if !seg2Sent.Load() || !part2FallbackSeen.Load() {
 				_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:1.0,\nseg1.m4s\n#EXTINF:1.0,\nseg2.m4s\n"))
 				return
 			}
@@ -446,10 +441,11 @@ func TestLiveStagingMidPartLowWaterRolloverZeroLoss(t *testing.T) {
 			_, _ = w.Write(frags[1])
 		})
 		mux.HandleFunc("/hls/seg2.m4s", func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write(frags[2])
-			seg2Sent.Store(true)
-			// Trigger mid-part staging low-water (< 8 GiB, >= 1 GiB).
+			// Trigger mid-part staging low-water (< 8 GiB, >= 1 GiB) before responding so
+			// part-001 observes the low-water threshold deterministically once seg2 flushes.
 			stagingFree.Store(7 << 30)
+			seg2Sent.Store(true)
+			_, _ = w.Write(frags[2])
 		})
 		mux.HandleFunc("/hls/seg3.m4s", func(w http.ResponseWriter, _ *http.Request) {
 			if found, _ := filepath.Glob(filepath.Join(cacheDirRef, "*", "*", "lives", "*", "part-002.mp4.part")); len(found) == 1 {
@@ -458,11 +454,18 @@ func TestLiveStagingMidPartLowWaterRolloverZeroLoss(t *testing.T) {
 			_, _ = w.Write(frags[3])
 		})
 		mux.HandleFunc("/hls/seg4.m4s", func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write(frags[4])
 			seg4Sent.Store(true)
+			_, _ = w.Write(frags[4])
 		})
 
 		mgr, lib, _, srv, cacheDir := setupLiveTestHarness(t, mux)
+		mgr.SetLogFunc(func(_, msg string) {
+			if strings.Contains(msg, "live staging fallback:") &&
+				strings.Contains(msg, "part=part-002.mp4.part") &&
+				strings.Contains(msg, "reason=staging_low_space") {
+				part2FallbackSeen.Store(true)
+			}
+		})
 		srvURL = srv.URL
 		cacheDirRef = cacheDir
 		stagingRoot = LiveStagingRoot(filepath.Join(t.TempDir(), "data"))
@@ -799,7 +802,6 @@ func TestLiveStagingCrashRecoveryLegacySameVolumeAndCollisionGuard(t *testing.T)
 	mgr.wg.Add(1)
 	mgr.runSessionLoop(context.Background(), sess, sessionDriver{
 		siteID:          site.Bilibili,
-		unregister:      func() {},
 		saveCover:       func(context.Context) error { return nil },
 		currentMeta:     func() partStreamMeta { return partStreamMeta{codec: "avc", quality: 10000, qualityName: "原画"} },
 		updateStateMeta: func(partStreamMeta) {},
@@ -895,12 +897,13 @@ func TestLiveStagingCleanupOnDeleteAndStartupSweep(t *testing.T) {
 
 	activeItem := createLiveItem("8001:active", "recording", nil)
 	stagedActive := writeStaged(activeItem.ItemKey, "part-002.mp4.part")
+	activeSess := &recordSession{siteID: string(site.Bilibili), roomID: 80099, itemMeta: activeItem}
 	mgr.mu.Lock()
-	mgr.sessions[80099] = &recordSession{siteID: string(site.Bilibili), roomID: 80099, itemMeta: activeItem}
+	mgr.registerSessionLocked(activeSess)
 	mgr.mu.Unlock()
 	t.Cleanup(func() {
 		mgr.mu.Lock()
-		delete(mgr.sessions, 80099)
+		mgr.unregisterSessionLocked(activeSess)
 		mgr.mu.Unlock()
 	})
 
@@ -1268,7 +1271,7 @@ func TestLiveStagingRestartDeferAndConcurrentActiveSessionRecovery(t *testing.T)
 		t.Fatalf("expected deferred staged part-001.mp4.part preserved on SSD, stat err=%v", err)
 	}
 	mgr1.mu.Lock()
-	leftoverTracked := len(mgr1.stagedParts)
+	leftoverTracked := mgr1.trackedStagedPartCountLocked()
 	mgr1.mu.Unlock()
 	if leftoverTracked != 0 {
 		t.Fatalf("expected stagedParts unregistered after StopRecordingsForRestart, got %d", leftoverTracked)
@@ -1416,12 +1419,14 @@ func TestSweepOrphanStagingProtectsPostScanCreationRecoveringDirsAndOver200LiveI
 	var postScanPart string
 
 	// (c) Recovering dir whose DB PendingParts was already cleared by commitRecoveredPart
-	// while its itemDir is still registered in m.recoveringDirs.
+	// while its itemDir is still marked recovering in liveDirCoord.
 	recItem := createLive(998, nil)
 	stagedRec := writeStaged(recItem.ItemKey, "part-001.mp4.part")
-	recKey := cleanLiveDirKey(recItem.ItemDir)
+	releaseRec, ok := mgr.acquireRecoverDir(recItem.ItemDir)
+	if !ok {
+		t.Fatal("acquireRecoverDir failed unexpectedly")
+	}
 	mgr.mu.Lock()
-	mgr.recoveringDirs[recKey] = struct{}{}
 	mgr.testAfterSweepDiskScan = func() {
 		// Simulate a session creating part-002.mp4.part after disk scan and ending with convert_failed.
 		_, err := lib.SaveLiveItem(raceItem.ItemDir, library.ItemMetadata{
@@ -1442,8 +1447,8 @@ func TestSweepOrphanStagingProtectsPostScanCreationRecoveringDirsAndOver200LiveI
 	}
 	mgr.mu.Unlock()
 	t.Cleanup(func() {
+		releaseRec()
 		mgr.mu.Lock()
-		delete(mgr.recoveringDirs, recKey)
 		mgr.testAfterSweepDiskScan = nil
 		mgr.mu.Unlock()
 	})

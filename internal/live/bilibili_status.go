@@ -135,7 +135,7 @@ func (m *Manager) existingBilibiliAuthorLocked(roomID, uid int64) (name, face st
 		if st, ok := m.states[roomID]; ok {
 			merge(st.Uname, st.Face)
 		}
-		if sess := m.sessions[roomID]; sess != nil {
+		if sess := m.bilibiliSessionLocked(roomID); sess != nil {
 			merge(sess.uname, sess.face)
 		}
 	}
@@ -414,17 +414,9 @@ func (m *Manager) refreshAccountsWithTTL(ctx context.Context, selected []int64, 
 			}
 		}
 		rawRoomID := st.RoomID
-		var recSess *recordSession
-		if st.RoomID > 0 {
-			recSess = m.sessions[st.RoomID]
-		}
+		recSess := m.bilibiliSessionLocked(st.RoomID)
 		if recSess == nil {
-			for _, s := range m.sessions {
-				if s != nil && s.uid == uid {
-					recSess = s
-					break
-				}
-			}
+			recSess = m.findBilibiliSessionByUIDLocked(uid)
 		}
 		missingActiveStatus := recSess != nil && rawRoomID <= 0
 		if missingActiveStatus {
@@ -472,7 +464,7 @@ func (m *Manager) refreshAccountsWithTTL(ctx context.Context, selected []int64, 
 					delete(m.stoppedBroadcasts, st.RoomID)
 				}
 				_, suppressed := m.stoppedBroadcasts[st.RoomID]
-				if _, already := m.sessions[st.RoomID]; autoRecord && !m.stopping && !already && !suppressed {
+				if autoRecord && !m.stopping && m.bilibiliSessionLocked(st.RoomID) == nil && !suppressed {
 					toAutoRecord = append(toAutoRecord, st.RoomID)
 				}
 			}
@@ -545,7 +537,7 @@ func (m *Manager) refreshAccountsWithTTL(ctx context.Context, selected []int64, 
 		m.states[key] = roomState
 		for oldKey, state := range m.states {
 			if oldKey != key && state.UID == uid {
-				if oldKey > 0 && m.sessions[oldKey] != nil {
+				if oldKey > 0 && m.bilibiliSessionLocked(oldKey) != nil {
 					continue
 				}
 				delete(m.states, oldKey)
@@ -617,7 +609,7 @@ func (m *Manager) OpenRoom(ctx context.Context, roomOrShortID int64) (RoomState,
 	nowStr := now.Format(time.RFC3339)
 	m.mu.Lock()
 	existing := m.states[info.RoomID]
-	recSess := m.sessions[info.RoomID]
+	recSess := m.bilibiliSessionLocked(info.RoomID)
 	exName, exFace := m.existingBilibiliAuthorLocked(info.RoomID, info.UID)
 	if isPlaceholderBilibiliUname(resolvedName, info.UID) && exName != "" {
 		resolvedName = exName

@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/chialecode/trace/internal/download"
@@ -88,31 +87,6 @@ func (m *Manager) isBgConvertActive() bool {
 	sem := m.bgConvertSem
 	m.mu.Unlock()
 	return sem != nil && len(sem) > 0
-}
-
-func (m *Manager) beginConvertingDir(dir string) func() {
-	key := cleanLiveDirKey(dir)
-	if key == "" || key == "." {
-		return func() {}
-	}
-	m.mu.Lock()
-	if m.convertingDirs == nil {
-		m.convertingDirs = make(map[string]int)
-	}
-	m.convertingDirs[key]++
-	m.mu.Unlock()
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			m.mu.Lock()
-			if m.convertingDirs[key] <= 1 {
-				delete(m.convertingDirs, key)
-			} else {
-				m.convertingDirs[key]--
-			}
-			m.mu.Unlock()
-		})
-	}
 }
 
 func (m *Manager) runConvertPart(ctx context.Context, partPath, finalPath string) (download.MuxTrackSummary, error) {
@@ -256,7 +230,7 @@ func (m *Manager) finishPartWithGate(sess *recordSession, job partJob, serialize
 		_ = os.Remove(filepath.Dir(job.path))
 	}
 	m.mu.Lock()
-	sess.unmarkPartOwnedLocked(job.pending)
+	m.unmarkDirPartOwnedLocked(sess.itemDir, job.pending)
 	m.mu.Unlock()
 	m.logEvent("INFO", "live convert done: site=%s room=%s part=%s bytes=%d dur_ms=%d",
 		liveLogSite(sess), liveLogRoom(sess), job.partRel, summary.FileBytes, time.Since(startWall).Milliseconds())

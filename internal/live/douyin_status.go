@@ -126,19 +126,17 @@ func (m *Manager) CachedAccountState(siteID site.ID, uid string) (RoomState, boo
 		if mid <= 0 {
 			return RoomState{}, false
 		}
-		for _, sess := range m.sessions {
-			if sess != nil && sess.uid == mid {
-				st := m.states[sess.roomID]
-				m.hydrateBilibiliStateFromSessionLocked(&st, sess)
-				st.AccountUID = normUID
-				return st, true
-			}
+		if sess := m.findBilibiliSessionByUIDLocked(mid); sess != nil {
+			st := m.states[sess.roomID]
+			m.hydrateBilibiliStateFromSessionLocked(&st, sess)
+			st.AccountUID = normUID
+			return st, true
 		}
 		for _, st := range m.states {
 			if st.UID == mid {
 				m.normalizeBilibiliRoomStateLocked(&st)
 				st.AccountUID = normUID
-				if sess := m.sessions[st.RoomID]; sess != nil {
+				if sess := m.bilibiliSessionLocked(st.RoomID); sess != nil {
 					m.hydrateBilibiliStateFromSessionLocked(&st, sess)
 				} else {
 					st.Recording = false
@@ -161,11 +159,9 @@ func (m *Manager) CachedAccountState(siteID site.ID, uid string) (RoomState, boo
 // cachedDouyinStateLocked resolves the single source of truth (m.douyinStates)
 // for normUID without ever returning stale douyinStatusCache snapshots.
 func (m *Manager) cachedDouyinStateLocked(normUID string) (RoomState, bool) {
-	for _, sess := range m.douyinSessions {
-		if sess != nil && sess.accountUID == normUID {
-			if st, ok := m.douyinStates[sess.stateKey]; ok {
-				return m.hydrateDouyinStateLocked(st), true
-			}
+	if sess := m.findDouyinSessionByUIDLocked(normUID); sess != nil {
+		if st, ok := m.douyinStates[sess.stateKey]; ok {
+			return m.hydrateDouyinStateLocked(st), true
 		}
 	}
 	if rid := m.douyinRoomHints[normUID]; rid != "" {
@@ -487,10 +483,7 @@ func (m *Manager) applyDouyinLiveStatus(liveSt site.LiveStatus, queriedWebRID st
 			}
 		}
 	}
-	var recSess *recordSession
-	if roomIDStr != "" {
-		recSess = m.douyinSessions[roomIDStr]
-	}
+	recSess := m.douyinSessionLocked(roomIDStr)
 
 	st := RoomState{
 		Site:        string(site.Douyin),
@@ -544,11 +537,7 @@ func (m *Manager) applyDouyinLiveStatus(liveSt site.LiveStatus, queriedWebRID st
 }
 
 func (m *Manager) isRoomActivelyRecordingLocked(roomIDStr string) bool {
-	if roomIDStr == "" {
-		return false
-	}
-	_, ok := m.douyinSessions[roomIDStr]
-	return ok
+	return m.douyinSessionLocked(roomIDStr) != nil
 }
 
 func (m *Manager) isDouyinAccountRecordingLocked(uid string) bool {
@@ -556,16 +545,11 @@ func (m *Manager) isDouyinAccountRecordingLocked(uid string) bool {
 		return false
 	}
 	if rid := m.douyinRoomHints[uid]; rid != "" {
-		if _, ok := m.douyinSessions[rid]; ok {
+		if m.douyinSessionLocked(rid) != nil {
 			return true
 		}
 	}
-	for _, sess := range m.douyinSessions {
-		if sess != nil && sess.accountUID == uid {
-			return true
-		}
-	}
-	return false
+	return m.findDouyinSessionByUIDLocked(uid) != nil
 }
 
 func (m *Manager) populateDouyinStateIdentityLocked(st *RoomState, sess *recordSession) {
@@ -624,7 +608,7 @@ func (m *Manager) hydrateDouyinStateLocked(st RoomState) RoomState {
 	if st.Site == "" {
 		st.Site = string(site.Douyin)
 	}
-	if sess := m.douyinSessions[st.RoomIDStr]; sess != nil {
+	if sess := m.douyinSessionLocked(st.RoomIDStr); sess != nil {
 		m.populateDouyinStateIdentityLocked(&st, sess)
 		st.Recording = true
 		st.RecordSession = sess.sessionID
@@ -735,8 +719,7 @@ func (m *Manager) douyinShouldAutoStartLocked(liveSt site.LiveStatus) bool {
 	if liveSt.Status != site.LiveStateLive || liveSt.RoomID == "" || m.stopping {
 		return false
 	}
-	_, running := m.douyinSessions[liveSt.RoomID]
-	return !running && !m.douyinStoppedRooms[liveSt.RoomID]
+	return m.douyinSessionLocked(liveSt.RoomID) == nil && !m.douyinStoppedRooms[liveSt.RoomID]
 }
 
 // autoStartDouyin starts recording a broadcast found live outside a poll
