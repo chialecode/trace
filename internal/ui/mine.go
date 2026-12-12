@@ -1594,6 +1594,14 @@ func (a *App) renderMineXPostRow(c *ui.Context, it service.AccountItem) {
 							if orig.HLSOnlyNotice != "" {
 								a.renderXHLSOnlyNotice(c, orig.HLSOnlyNotice, orig.URL, false)
 							}
+							if orig.Incomplete {
+								hintBtn := ui.ButtonBase(c).Label("X引用帖子未取回提示："+post.ID).Padding(2, 0).Justify(ui.Start).AlignItems(ui.Start).Children(func() {
+									ui.Text(c, xQuoteRefOnlyListNotice).FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorInfoBlue).MaxLines(2)
+								})
+								if hintBtn.Clicked() {
+									openPost()
+								}
+							}
 						})
 				} else if card.OriginUnavailable != "" {
 					ui.Row(c).

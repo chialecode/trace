@@ -134,6 +134,10 @@ func canReuseXPostPlan(post *x.Post, fromDetail bool) bool {
 	if post.IsPreviewDisplay {
 		return false
 	}
+	// A quote named only by reference needs TweetDetail, which fetches its body.
+	if post.HasUnresolvedQuote() {
+		return false
+	}
 	// Degraded article stubs from timeline endpoints (direct, retweeted, or quoted)
 	// need TweetDetail with withArticleRichContentState/withArticlePlainText to fetch full blocks.
 	effArt, _ := post.EffectiveArticle()
@@ -590,6 +594,14 @@ func buildXPlannedThreadOrigin(tp *x.Post) *download.PlannedOrigin {
 			Origin:            x.BuildNestedOriginSummary(q),
 			Unavailable:       q.Unavailable || tp.OriginUnavailable,
 			UnavailableReason: firstNonEmpty(tp.OriginUnavailableReason, q.UnavailableReason),
+		}
+	}
+	if ref := tp.QuotedRef; ref != nil {
+		return &download.PlannedOrigin{
+			Site:           site.X,
+			ID:             ref.ID,
+			CanonicalURL:   x.SafePublicWebURL(ref.URL),
+			AuthorUniqueID: ref.ScreenName,
 		}
 	}
 	if tp.IsQuote && tp.OriginUnavailable {

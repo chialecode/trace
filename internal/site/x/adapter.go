@@ -578,6 +578,14 @@ func BuildNestedOriginSummary(parent *Post) *site.NestedOriginSummary {
 			UnavailableReason: firstNonEmpty(parent.OriginUnavailableReason, inner.UnavailableReason),
 		}
 	}
+	if ref := parent.QuotedRef; ref != nil {
+		return &site.NestedOriginSummary{
+			Site:           SiteID,
+			ID:             ref.ID,
+			CanonicalURL:   SafePublicWebURL(ref.URL),
+			AuthorUniqueID: ref.ScreenName,
+		}
+	}
 	if parent.OriginUnavailable {
 		return &site.NestedOriginSummary{
 			Site:              SiteID,

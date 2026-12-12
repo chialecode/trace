@@ -1419,7 +1419,8 @@ func (j *qualityRecheckJob) stepSubscribedTimelineLocked(
 					// Skip preview/unavailable/incomplete timeline payloads so Tier 2 GetPost verifies.
 					if p.Unavailable || p.IsPreviewDisplay ||
 						(p.OriginUnavailable && meta.Origin != nil && !meta.Origin.Unavailable) ||
-						(p.IsQuote && p.Quoted == nil && !p.OriginUnavailable && meta.Origin != nil) {
+						(p.IsQuote && p.Quoted == nil && !p.OriginUnavailable && meta.Origin != nil) ||
+						p.HasUnresolvedQuote() {
 						continue
 					}
 					cp := p

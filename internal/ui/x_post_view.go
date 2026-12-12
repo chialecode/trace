@@ -606,6 +606,13 @@ func sameLibraryOrigin(a, b *library.ItemOrigin) bool {
 	return idA != "" && idA == idB
 }
 
+// xQuoteRefOnlyListNotice marks a quote card the list named without its
+// body; opening the post fetches it.
+const xQuoteRefOnlyListNotice = "引用的帖子内容未随列表返回，打开帖子可查看"
+
+// xQuoteRefOnlyCardNotice fills an origin card whose body was not fetched.
+const xQuoteRefOnlyCardNotice = "未取到引用的帖子内容，可打开原帖查看"
+
 func xPostDTOToOriginCard(
 	origDTO *service.XPostDTO,
 	outerUnavailable bool,
@@ -622,6 +629,18 @@ func xPostDTOToOriginCard(
 	}
 	if origDTO.Unavailable {
 		return nil, firstNonEmptyStrUI(origDTO.UnavailableReason, outerUnavailableReason, "原帖已删除或不可查看")
+	}
+	if origDTO.RefOnly {
+		handle := strings.TrimPrefix(strings.TrimSpace(origDTO.Author.ScreenName), "@")
+		return &PostCardData{
+			ItemKey:      itemKey,
+			Site:         "x",
+			AuthorName:   firstNonEmptyStrUI(handle, "引用的帖子"),
+			AuthorHandle: handle,
+			URL:          origDTO.CanonicalURL,
+			XStatusID:    origDTO.ID,
+			Incomplete:   true,
+		}, ""
 	}
 	var origPages []douyinNoteRenderPage
 	var origVid *PostVideo
@@ -1881,6 +1900,9 @@ func (a *App) renderXOriginCardDepth(c *ui.Context, orig *service.XPostDTO, isQu
 			})
 
 			a.renderReplyContextHint(c, xPostDTOToReplyTarget(orig), nil, "", 11, !offline)
+			if orig.RefOnly {
+				ui.Text(c, xQuoteRefOnlyCardNotice).FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(2)
+			}
 			if origText, origLinks := xPostTextAndLinksUI(orig, outerCachedItem, depth == 0); strings.TrimSpace(origText) != "" {
 				if depth > 0 {
 					a.renderRichText(c, origText, origLinks, richTextOptions{

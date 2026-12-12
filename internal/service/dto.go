@@ -491,6 +491,7 @@ type XPostDTO struct {
 	Unavailable             bool                  `json:"unavailable,omitempty"`
 	UnavailableReason       string                `json:"unavailableReason,omitempty"`
 	UnavailableKind         string                `json:"unavailableKind,omitempty"`
+	RefOnly                 bool                  `json:"refOnly,omitempty"` // quote named without its body: only ID, Author.ScreenName and CanonicalURL are known
 	CacheKey                string                `json:"cacheKey"`
 	CacheState              library.DotState      `json:"cacheState"`
 	CachedItem              *library.ItemMetadata `json:"cachedItem,omitempty"`
@@ -1476,6 +1477,13 @@ func mapXPostDTO(p *x.Post, cached *library.ItemMetadata, cacheState library.Dot
 	}
 	if p.Quoted != nil {
 		out.Quoted = mapXPostDTO(p.Quoted, nil, library.DotState{})
+	} else if ref := p.QuotedRef; ref != nil {
+		out.Quoted = &XPostDTO{
+			ID:           ref.ID,
+			Author:       XAuthorDTO{ScreenName: ref.ScreenName},
+			CanonicalURL: ref.URL,
+			RefOnly:      true,
+		}
 	}
 	if len(p.ThreadAncestors) > 0 {
 		out.ThreadAncestors = make([]XPostDTO, 0, len(p.ThreadAncestors))

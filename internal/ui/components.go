@@ -1780,20 +1780,27 @@ func (a *App) renderPostOriginBoxDepth(c *ui.Context, post PostCardData, depth i
 						OriginUnavailable: orig.OriginUnavailable,
 					}, depth+1)
 				}
-				if orig.Incomplete && !post.Offline {
-					hintText := "原微博含更多文字或媒体，点开查看完整内容"
-					if post.OnOpenPost != nil {
-						hintBtn := ui.ButtonBase(c).Label("原微博未完整提示："+post.Key).Padding(2, 0).Justify(ui.Start).AlignItems(ui.Start).Children(func() {
-							ui.Text(c, hintText).FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorInfoBlue).MaxLines(2)
-						})
-						if hintBtn.Clicked() {
-							post.OnOpenPost()
-						}
-					} else {
-						ui.Box(c).Label("原微博未完整提示：" + post.Key).FillWidth().Children(func() {
-							ui.Text(c, hintText).FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(2)
-						})
+			}
+			if orig.Incomplete && !post.Offline {
+				hintText, hintLabel := "原微博含更多文字或媒体，点开查看完整内容", "原微博未完整提示："
+				if origSite == "x" {
+					hintText, hintLabel = xQuoteRefOnlyListNotice, "X引用帖子未取回提示："
+				}
+				hintLabel += post.Key
+				if depth > 0 {
+					hintLabel += ":nested"
+				}
+				if post.OnOpenPost != nil {
+					hintBtn := ui.ButtonBase(c).Label(hintLabel).Padding(2, 0).Justify(ui.Start).AlignItems(ui.Start).Children(func() {
+						ui.Text(c, hintText).FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorInfoBlue).MaxLines(2)
+					})
+					if hintBtn.Clicked() {
+						post.OnOpenPost()
 					}
+				} else {
+					ui.Box(c).Label(hintLabel).FillWidth().Children(func() {
+						ui.Text(c, hintText).FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(2)
+					})
 				}
 			}
 		})
