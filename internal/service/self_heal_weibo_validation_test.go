@@ -454,6 +454,8 @@ func TestWeiboLegacyListPollCorroboratedStaleDurationNoFalseConflict(t *testing.
 	loc := appdirs.Locations{
 		DataDir:         filepath.Join(dir, "data"),
 		DefaultCacheDir: filepath.Join(dir, "cache"),
+		CredentialsDir:  filepath.Join(dir, "data", "credentials"),
+		LogsDir:         filepath.Join(dir, "data", "logs"),
 	}
 	b, err := NewBackend(Options{
 		Locations:        loc,
