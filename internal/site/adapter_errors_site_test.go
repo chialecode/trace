@@ -4,7 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"os"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,45 +14,46 @@ import (
 // guesses one, and SiteOf drives login routing and per-site round stops.
 func TestAdapterSiteErrorsAlwaysCarrySite(t *testing.T) {
 	t.Parallel()
-	entries, err := os.ReadDir(".")
-	if err != nil {
-		t.Fatal(err)
-	}
 	fset := token.NewFileSet()
 	checked := 0
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		files, err := filepath.Glob(filepath.Join(entry.Name(), "*.go"))
+	err := filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
-		for _, path := range files {
-			if strings.HasSuffix(path, "_test.go") {
-				continue
+		// Files directly in this directory are the shared dispatcher, whose
+		// errors belong to no site; adapters live in subdirectories.
+		if d.IsDir() || filepath.Dir(path) == "." || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		f, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			return err
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			lit, ok := n.(*ast.CompositeLit)
+			if !ok || !isSiteErrorType(lit.Type) {
+				return true
 			}
-			f, err := parser.ParseFile(fset, path, nil, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			ast.Inspect(f, func(n ast.Node) bool {
-				lit, ok := n.(*ast.CompositeLit)
-				if !ok || !isSiteErrorType(lit.Type) {
+			checked++
+			for _, elt := range lit.Elts {
+				kv, ok := elt.(*ast.KeyValueExpr)
+				if !ok {
+					continue
+				}
+				if key, ok := kv.Key.(*ast.Ident); ok && key.Name == "Site" {
+					if v, ok := kv.Value.(*ast.BasicLit); ok && v.Value == `""` {
+						break
+					}
 					return true
 				}
-				checked++
-				for _, elt := range lit.Elts {
-					if kv, ok := elt.(*ast.KeyValueExpr); ok {
-						if key, ok := kv.Key.(*ast.Ident); ok && key.Name == "Site" {
-							return true
-						}
-					}
-				}
-				t.Errorf("%s: site error without Site", fset.Position(lit.Pos()))
-				return true
-			})
-		}
+			}
+			t.Errorf("%s: site error without Site", fset.Position(lit.Pos()))
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	if checked == 0 {
 		t.Fatal("found no adapter site errors to check")
