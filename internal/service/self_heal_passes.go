@@ -93,15 +93,17 @@ func buildSelfHealSummaryOutcome(
 // derive missing MediaID/AssetIDs from legacy Media[].Source with zero network
 // requests and never deleting files; mark un-derivable items
 // NeedsMediaIDBackfill=true so automatic paths protect local files until the
-// next recheck fills IDs.
+// next recheck fills IDs. Pending media conflicts that the completed IDs fully
+// explain are dismissed once the scan finishes.
 type mediaIDOfflineBackfillPass struct {
 	backfilled   int
 	needsRecheck int
 	saveFailed   int
+	completed    []library.ItemMetadata
 }
 
 func (p *mediaIDOfflineBackfillPass) Marker() string {
-	return selfHealMarkerMediaIDOfflineBackfillV1
+	return selfHealMarkerMediaIDOfflineBackfillV2
 }
 
 func (p *mediaIDOfflineBackfillPass) Enabled(*Backend) bool {
@@ -126,6 +128,7 @@ func (p *mediaIDOfflineBackfillPass) Apply(
 	changed := false
 	itemBackfilled := 0
 	itemNeedsRecheck := 0
+	itemCompleted := false
 	if complete {
 		if meta.NeedsMediaIDBackfill {
 			meta.NeedsMediaIDBackfill = false
@@ -138,6 +141,7 @@ func (p *mediaIDOfflineBackfillPass) Apply(
 				Reason: "启动自愈已离线推导并补齐媒体标识",
 			})
 			itemBackfilled = 1
+			itemCompleted = true
 			changed = true
 		}
 	} else {
@@ -158,9 +162,12 @@ func (p *mediaIDOfflineBackfillPass) Apply(
 	}
 	return stockMetadataHealApplyResult{
 		Changed: changed,
-		OnCommitted: func(context.Context, *Backend, library.ItemMetadata) {
+		OnCommitted: func(_ context.Context, _ *Backend, saved library.ItemMetadata) {
 			p.backfilled += itemBackfilled
 			p.needsRecheck += itemNeedsRecheck
+			if itemCompleted {
+				p.completed = append(p.completed, saved)
+			}
 		},
 		OnSaveFailed: func(context.Context, *Backend) {
 			p.saveFailed++
@@ -168,12 +175,13 @@ func (p *mediaIDOfflineBackfillPass) Apply(
 	}
 }
 
-func (p *mediaIDOfflineBackfillPass) Finalize(context.Context, *Backend) stockMetadataHealOutcome {
+func (p *mediaIDOfflineBackfillPass) Finalize(_ context.Context, b *Backend) stockMetadataHealOutcome {
+	resolved := b.dismissConflictsExplainedByMediaIDBackfill(p.completed)
 	return buildSelfHealSummaryOutcome(
 		p.Marker(),
 		true,
-		map[string]int{"backfilled": p.backfilled, "needsRecheck": p.needsRecheck},
-		fmt.Sprintf("backfilled=%d needsRecheck=%d", p.backfilled, p.needsRecheck),
+		map[string]int{"backfilled": p.backfilled, "needsRecheck": p.needsRecheck, "conflictsResolved": resolved},
+		fmt.Sprintf("backfilled=%d needsRecheck=%d conflictsResolved=%d", p.backfilled, p.needsRecheck, resolved),
 		p.saveFailed,
 	)
 }

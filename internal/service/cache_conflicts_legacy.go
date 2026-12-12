@@ -78,7 +78,7 @@ func (b *Backend) reconcileLegacyInlineURLConflicts() {
 			b.conflicts.markNonLegacyTextConflict(rec.ID, rec.RemoteFingerprint)
 			continue
 		}
-		if !matchesLegacyInlineOnlyConflictFingerprint(rec, localMeta, cleanedMeta) {
+		if !conflictFingerprintMatchesLocal(rec, localMeta, cleanedMeta) {
 			b.conflicts.markNonLegacyTextConflict(rec.ID, rec.RemoteFingerprint)
 			continue
 		}
@@ -214,6 +214,43 @@ func (b *Backend) reconcileLiveNonConflictMedia(rec cacheConflictRecord) bool {
 	return true
 }
 
+// dismissConflictsExplainedByMediaIDBackfill dismisses the pending media
+// conflicts of items whose local media IDs were just backfilled offline when the
+// recorded remote fingerprint equals the local one (same media IDs, duration,
+// text and edit count): those conflicts only existed because the identity of the
+// cached media could not be verified. Returns the number dismissed.
+func (b *Backend) dismissConflictsExplainedByMediaIDBackfill(items []library.ItemMetadata) int {
+	if b == nil || b.profile == ProfileRemote || b.conflicts == nil {
+		return 0
+	}
+	var keys []string
+	sites := make(map[string]bool)
+	for _, meta := range items {
+		rec, ok := b.conflicts.pendingConflictForItem(meta.ItemKey, ConflictReasonMedia)
+		if !ok || !conflictFingerprintMatchesLocal(rec, meta, meta) {
+			continue
+		}
+		if b.conflicts.removePendingByReasonIfMatching(rec.ID, ConflictReasonMedia, rec.RemoteFingerprint) {
+			keys = append(keys, rec.ItemKey)
+			sites[rec.Site] = true
+		}
+	}
+	if len(keys) == 0 {
+		return 0
+	}
+	b.cleanupConflictDownloadTasks(keys)
+	if b.events != nil {
+		batchSite := ""
+		if len(sites) == 1 {
+			for s := range sites {
+				batchSite = s
+			}
+		}
+		b.events.PublishSite(EventCacheConflictsChanged, batchSite, fmt.Sprintf("media_id_backfill:%d", len(keys)))
+	}
+	return len(keys)
+}
+
 // reconcileLiveLegacyTextConflict reconciles an existing pending text_edited conflict
 // when a live comparison (fullCache inspection or ConflictDiff review) confirms that
 // media is unchanged and normalized local/remote text are identical, differing only
@@ -333,7 +370,7 @@ func cleanLegacyTextInItem(meta library.ItemMetadata, extraRemoteLinks []TextLin
 	return cleaned, stripped || hadInline
 }
 
-func matchesLegacyInlineOnlyConflictFingerprint(rec cacheConflictRecord, localMeta, cleanedMeta library.ItemMetadata) bool {
+func conflictFingerprintMatchesLocal(rec cacheConflictRecord, localMeta, cleanedMeta library.ItemMetadata) bool {
 	targetFP := strings.TrimSpace(rec.RemoteFingerprint)
 	if targetFP == "" {
 		return false

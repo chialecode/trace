@@ -33,10 +33,12 @@ const (
 	// LocallyModified with actual SHA-256 and dimensions).
 	selfHealMarkerHashMismatchLocalModifiedV1 = "hash_mismatch_local_modified_v1"
 
-	// selfHealMarkerMediaIDOfflineBackfillV1 gates the one-time startup stock
+	// selfHealMarkerMediaIDOfflineBackfillV2 gates the one-time startup stock
 	// self-heal pass for issue #295 (offline derivation of missing Douyin/Weibo/X
-	// media IDs from Media[].Source and marking un-derivable items NeedsMediaIDBackfill).
-	selfHealMarkerMediaIDOfflineBackfillV1 = "media_id_offline_backfill_v1"
+	// media IDs and marking un-derivable items NeedsMediaIDBackfill). v2 reruns it
+	// once so stock Weibo single videos pick up the ObjectID from their own video
+	// card link (#404).
+	selfHealMarkerMediaIDOfflineBackfillV2 = "media_id_offline_backfill_v2"
 
 	// selfHealMarkerBiliVideoTextHistoryBackfillV1 gates the one-time startup stock
 	// self-heal pass for issue #294 (offline backfill of historical Bilibili video

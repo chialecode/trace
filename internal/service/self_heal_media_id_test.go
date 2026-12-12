@@ -42,7 +42,7 @@ func TestStartupStockSelfHealMediaIDOfflineBackfillAndInspectFlow(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	// Pre-seed earlier self-heal markers so only media_id_offline_backfill_v1 runs on startup #1.
+	// Pre-seed earlier self-heal markers so only media_id_offline_backfill_v2 runs on startup #1.
 	seedSelfHeal := map[string]any{
 		"version": 1,
 		"markers": map[string]string{
@@ -294,8 +294,8 @@ func TestStartupStockSelfHealMediaIDOfflineBackfillAndInspectFlow(t *testing.T) 
 	if err != nil {
 		t.Fatalf("read self-heal.json: %v", err)
 	}
-	if !strings.Contains(string(rawSH), selfHealMarkerMediaIDOfflineBackfillV1) {
-		t.Fatalf("expected marker %q in self-heal.json:\n%s", selfHealMarkerMediaIDOfflineBackfillV1, string(rawSH))
+	if !strings.Contains(string(rawSH), selfHealMarkerMediaIDOfflineBackfillV2) {
+		t.Fatalf("expected marker %q in self-heal.json:\n%s", selfHealMarkerMediaIDOfflineBackfillV2, string(rawSH))
 	}
 	if strings.Contains(string(rawSH), tmp) || strings.Contains(string(rawSH), "http://") || strings.Contains(string(rawSH), "https://") {
 		t.Fatalf("self-heal.json leaked path or URL:\n%s", string(rawSH))
@@ -534,6 +534,6 @@ func TestStartupStockSelfHealMediaIDOfflineBackfillAndInspectFlow(t *testing.T) 
 		t.Fatalf("GetItem lateItem after startup #2: ok=%v err=%v", ok, err)
 	}
 	if gotLate.NeedsMediaIDBackfill {
-		t.Fatal("startup #2 must NOT re-scan after media_id_offline_backfill_v1 marker is persisted")
+		t.Fatal("startup #2 must NOT re-scan after media_id_offline_backfill_v2 marker is persisted")
 	}
 }

@@ -471,6 +471,47 @@ func TestDeriveMissingMediaIDsWithRawSourcesAndConstraints(t *testing.T) {
 	}
 }
 
+func TestDeriveWeiboSingleVideoObjectIDFromOwnVideoLink(t *testing.T) {
+	t.Parallel()
+	legacy := func(links []ItemLink, origin *ItemOrigin) ItemMetadata {
+		return ItemMetadata{
+			Site: "weibo", Kind: "dynamic", ID: "weibo:dynamic:510002", RawID: "510002", Status: "complete",
+			NeedsMediaIDBackfill: true,
+			DouyinVideo:          &DouyinVideoInfo{File: "video.mp4", Width: 1080, Height: 1920},
+			Media:                []MediaFile{{Role: "video", Path: "video.mp4", Bytes: 2000}},
+			Links:                links,
+			Origin:               origin,
+		}
+	}
+	videoLink := ItemLink{Label: "作者的微博视频", URL: "https://weibo.com/tv/show/1034:5323617005666392"}
+
+	meta := legacy([]ItemLink{{Label: "话题", URL: "https://s.weibo.com/weibo?q=x"}, videoLink, videoLink}, nil)
+	changed, complete := DeriveMissingMediaIDs(&meta)
+	if !changed || !complete || meta.NeedsMediaIDBackfill {
+		t.Fatalf("own video link should backfill the ObjectID: changed=%v complete=%v needs=%v", changed, complete, meta.NeedsMediaIDBackfill)
+	}
+	if SingleVideoMediaID(meta) != "1034:5323617005666392" || !slices.Equal(meta.AssetIDs, []string{"1034:5323617005666392"}) {
+		t.Fatalf("unexpected derived ID: vid=%q assets=%v", SingleVideoMediaID(meta), meta.AssetIDs)
+	}
+
+	repost := legacy([]ItemLink{{Label: "别的视频", URL: "https://weibo.com/tv/show/1034:1111111111111111"}},
+		&ItemOrigin{Links: []ItemLink{{Label: "原博视频", URL: "https://weibo.com/tv/show/1034:7d01c2b3b4731167"}}})
+	if DeriveMissingMediaIDs(&repost); SingleVideoMediaID(repost) != "1034:7d01c2b3b4731167" {
+		t.Fatalf("repost must use the original post's video link, got %q", SingleVideoMediaID(repost))
+	}
+
+	for name, m := range map[string]ItemMetadata{
+		"two distinct videos": legacy([]ItemLink{videoLink, {Label: "另一个", URL: "https://weibo.com/tv/show/1034:2222222222222222"}}, nil),
+		"other host":          legacy([]ItemLink{{Label: "x", URL: "https://example.com/tv/show/1034:5323617005666392"}}, nil),
+		"not an object id":    legacy([]ItemLink{{Label: "x", URL: "https://weibo.com/tv/show/abc"}}, nil),
+		"repost without link": legacy([]ItemLink{videoLink}, &ItemOrigin{}),
+	} {
+		if changed, _ := DeriveMissingMediaIDs(&m); changed || SingleVideoMediaID(m) != "" || !m.NeedsMediaIDBackfill {
+			t.Fatalf("%s: must not derive an ObjectID, got changed=%v id=%q", name, changed, SingleVideoMediaID(m))
+		}
+	}
+}
+
 func TestNeedsMediaIDBackfillSchemaMergePortableAndArchive(t *testing.T) {
 	t.Parallel()
 	// 1. Preserved on incomplete ID Douyin/Weibo/X item, cleared when complete or non-protected site.

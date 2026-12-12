@@ -548,6 +548,9 @@ func DeriveMissingMediaIDsWithSources(meta *ItemMetadata, rawSources map[string]
 					}
 				}
 			}
+			if derived == "" && site == "weibo" && len(meta.NotePages) == 0 {
+				derived = weiboOwnVideoObjectID(*meta)
+			}
 			if derived != "" {
 				meta.DouyinVideo.MediaID = derived
 				changed = true
@@ -652,6 +655,47 @@ func DeriveMissingMediaIDsWithSources(meta *ItemMetadata, rawSources map[string]
 		changed = true
 	}
 	return changed, complete
+}
+
+// weiboOwnVideoObjectID returns the video ObjectID ("1034:<id>") of a Weibo
+// single-video post from the video card link Weibo lists among the links of the
+// post that carries the video (the original post for a repost). The link was
+// captured together with the cached file, so it names that file's video. Returns
+// "" unless exactly one distinct weibo.com/tv/show/<ObjectID> link is present.
+func weiboOwnVideoObjectID(meta ItemMetadata) string {
+	links := meta.Links
+	if meta.Origin != nil {
+		links = meta.Origin.Links
+	}
+	found := ""
+	for _, l := range links {
+		u, err := url.Parse(strings.TrimSpace(l.URL))
+		if err != nil || strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.") != "weibo.com" {
+			continue
+		}
+		oid, ok := strings.CutPrefix(u.Path, "/tv/show/")
+		if !ok || !isWeiboVideoObjectID(oid) {
+			continue
+		}
+		if found != "" && found != oid {
+			return ""
+		}
+		found = oid
+	}
+	return SanitizeMediaToken(found)
+}
+
+func isWeiboVideoObjectID(s string) bool {
+	prefix, id, ok := strings.Cut(s, ":")
+	if !ok || id == "" || !isAllDigits(prefix) {
+		return false
+	}
+	for _, r := range id {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
+			return false
+		}
+	}
+	return true
 }
 
 func deriveNotePageMediaIDOffline(site string, pg NotePageRecord, deriveFromRel func(string) string) string {
