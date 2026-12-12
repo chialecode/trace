@@ -214,20 +214,25 @@ func (b *Backend) reconcileLiveNonConflictMedia(rec cacheConflictRecord) bool {
 	return true
 }
 
-// dismissConflictsExplainedByMediaIDBackfill dismisses the pending media
-// conflicts of items whose local media IDs were just backfilled offline when the
-// recorded remote fingerprint equals the local one (same media IDs, duration,
-// text and edit count): those conflicts only existed because the identity of the
-// cached media could not be verified. Returns the number dismissed.
-func (b *Backend) dismissConflictsExplainedByMediaIDBackfill(items []library.ItemMetadata) int {
-	if b == nil || b.profile == ProfileRemote || b.conflicts == nil {
+// dismissMediaConflictsExplainedByLocalIDs dismisses pending media conflicts the
+// missing local media ID guard raised once the current manifest carries every
+// media ID and its fingerprint equals the one recorded at detection, so the
+// remote side is the same media, edit count, page count, duration and text.
+// It reads the conflict store and the current manifests rather than the items
+// one pass touched, so IDs saved by an interrupted pass or a live inspection
+// are covered too.
+func (b *Backend) dismissMediaConflictsExplainedByLocalIDs() int {
+	if b == nil || b.profile == ProfileRemote || b.conflicts == nil || b.lib == nil {
 		return 0
 	}
 	var keys []string
 	sites := make(map[string]bool)
-	for _, meta := range items {
-		rec, ok := b.conflicts.pendingConflictForItem(meta.ItemKey, ConflictReasonMedia)
-		if !ok || !conflictFingerprintMatchesLocal(rec, meta, meta) {
+	for _, rec := range b.conflicts.pendingByReason(ConflictReasonMedia) {
+		if !library.IsMediaIDProtectedSite(rec.Site) || !download.IsMissingMediaIDGuardSummary(rec.RemoteSummary) {
+			continue
+		}
+		cur, ok, err := b.lib.GetItem(rec.ItemKey)
+		if err != nil || !ok || library.ItemHasMissingMediaIDs(cur) || !conflictFingerprintMatchesLocal(rec, cur, cur) {
 			continue
 		}
 		if b.conflicts.removePendingByReasonIfMatching(rec.ID, ConflictReasonMedia, rec.RemoteFingerprint) {

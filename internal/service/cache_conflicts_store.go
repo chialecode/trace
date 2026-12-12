@@ -608,22 +608,33 @@ func (s *cacheConflictStore) markNonLegacyTextConflict(id, fingerprint string) {
 	s.mu.Unlock()
 }
 
-func (s *cacheConflictStore) pendingConflictForItem(itemKey, reasonKind string) (cacheConflictRecord, bool) {
+func (s *cacheConflictStore) pendingTextConflictForItem(itemKey string) (cacheConflictRecord, bool) {
 	if s == nil || strings.TrimSpace(itemKey) == "" {
 		return cacheConflictRecord{}, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, r := range s.records {
-		if r.ItemKey == itemKey && r.State == ConflictStatePending && r.ReasonKind == reasonKind {
+		if r.ItemKey == itemKey && r.State == ConflictStatePending && r.ReasonKind == ConflictReasonText {
 			return r, true
 		}
 	}
 	return cacheConflictRecord{}, false
 }
 
-func (s *cacheConflictStore) pendingTextConflictForItem(itemKey string) (cacheConflictRecord, bool) {
-	return s.pendingConflictForItem(itemKey, ConflictReasonText)
+func (s *cacheConflictStore) pendingByReason(reasonKind string) []cacheConflictRecord {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []cacheConflictRecord
+	for _, r := range s.records {
+		if r.State == ConflictStatePending && r.ReasonKind == reasonKind {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 func (s *cacheConflictStore) hasPendingTextConflictForItem(itemKey string) bool {

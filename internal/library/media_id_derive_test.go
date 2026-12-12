@@ -494,17 +494,36 @@ func TestDeriveWeiboSingleVideoObjectIDFromOwnVideoLink(t *testing.T) {
 		t.Fatalf("unexpected derived ID: vid=%q assets=%v", SingleVideoMediaID(meta), meta.AssetIDs)
 	}
 
+	originLinks := []ItemLink{{Label: "原博视频", URL: "https://weibo.com/tv/show/1034:7d01c2b3b4731167"}}
 	repost := legacy([]ItemLink{{Label: "别的视频", URL: "https://weibo.com/tv/show/1034:1111111111111111"}},
-		&ItemOrigin{Links: []ItemLink{{Label: "原博视频", URL: "https://weibo.com/tv/show/1034:7d01c2b3b4731167"}}})
+		&ItemOrigin{VideoFromOrigin: true, Links: originLinks})
 	if DeriveMissingMediaIDs(&repost); SingleVideoMediaID(repost) != "1034:7d01c2b3b4731167" {
-		t.Fatalf("repost must use the original post's video link, got %q", SingleVideoMediaID(repost))
+		t.Fatalf("repost of the original's video must use the original post's video link, got %q", SingleVideoMediaID(repost))
+	}
+	fromOriginFile := legacy(nil, &ItemOrigin{Links: originLinks})
+	fromOriginFile.Media[0].FromOrigin = true
+	if DeriveMissingMediaIDs(&fromOriginFile); SingleVideoMediaID(fromOriginFile) != "1034:7d01c2b3b4731167" {
+		t.Fatalf("video file marked as from the original must use the original's link, got %q", SingleVideoMediaID(fromOriginFile))
+	}
+
+	sameVideoOtherForms := legacy([]ItemLink{
+		{Label: "x", URL: "https://weibo.com/tv/show/1034:ab_cd-ef12"},
+		{Label: "y", URL: "https://m.weibo.cn/s/video/index?object_id=1034%3Aab_cd-ef12"},
+		{Label: "z", URL: "https://video.weibo.com/show?fid=1034:ab_cd-ef12"},
+	}, nil)
+	if DeriveMissingMediaIDs(&sameVideoOtherForms); SingleVideoMediaID(sameVideoOtherForms) != "1034:ab_cd-ef12" {
+		t.Fatalf("all link forms naming one video must agree, got %q", SingleVideoMediaID(sameVideoOtherForms))
 	}
 
 	for name, m := range map[string]ItemMetadata{
-		"two distinct videos": legacy([]ItemLink{videoLink, {Label: "另一个", URL: "https://weibo.com/tv/show/1034:2222222222222222"}}, nil),
-		"other host":          legacy([]ItemLink{{Label: "x", URL: "https://example.com/tv/show/1034:5323617005666392"}}, nil),
-		"not an object id":    legacy([]ItemLink{{Label: "x", URL: "https://weibo.com/tv/show/abc"}}, nil),
-		"repost without link": legacy([]ItemLink{videoLink}, &ItemOrigin{}),
+		"two distinct videos":               legacy([]ItemLink{videoLink, {Label: "另一个", URL: "https://weibo.com/tv/show/1034:2222222222222222"}}, nil),
+		"second video in another link form": legacy([]ItemLink{videoLink, {Label: "另一个", URL: "https://video.weibo.com/show?fid=1034:2222222222222222"}}, nil),
+		"second video on the mobile page":   legacy([]ItemLink{videoLink, {Label: "另一个", URL: "https://m.weibo.cn/s/video/show?object_id=1034:2222222222222222"}}, nil),
+		"other host":                        legacy([]ItemLink{{Label: "x", URL: "https://example.com/tv/show/1034:5323617005666392"}}, nil),
+		"not an object id":                  legacy([]ItemLink{{Label: "x", URL: "https://weibo.com/tv/show/abc"}}, nil),
+		"unreadable second video page":      legacy([]ItemLink{videoLink, {Label: "x", URL: "https://weibo.com/tv/show/1042:5323617005666392"}}, nil),
+		"repost without link":               legacy([]ItemLink{videoLink}, &ItemOrigin{VideoFromOrigin: true}),
+		"repost whose video is its own":     legacy([]ItemLink{videoLink}, &ItemOrigin{Links: originLinks}),
 	} {
 		if changed, _ := DeriveMissingMediaIDs(&m); changed || SingleVideoMediaID(m) != "" || !m.NeedsMediaIDBackfill {
 			t.Fatalf("%s: must not derive an ObjectID, got changed=%v id=%q", name, changed, SingleVideoMediaID(m))

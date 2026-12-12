@@ -93,13 +93,13 @@ func buildSelfHealSummaryOutcome(
 // derive missing MediaID/AssetIDs from legacy Media[].Source with zero network
 // requests and never deleting files; mark un-derivable items
 // NeedsMediaIDBackfill=true so automatic paths protect local files until the
-// next recheck fills IDs. Pending media conflicts that the completed IDs fully
-// explain are dismissed once the scan finishes.
+// next recheck fills IDs. Once the scan finishes, pending media conflicts that
+// were raised only because media IDs were missing, and that the current
+// manifests now fully explain, are dismissed.
 type mediaIDOfflineBackfillPass struct {
 	backfilled   int
 	needsRecheck int
 	saveFailed   int
-	completed    []library.ItemMetadata
 }
 
 func (p *mediaIDOfflineBackfillPass) Marker() string {
@@ -128,7 +128,6 @@ func (p *mediaIDOfflineBackfillPass) Apply(
 	changed := false
 	itemBackfilled := 0
 	itemNeedsRecheck := 0
-	itemCompleted := false
 	if complete {
 		if meta.NeedsMediaIDBackfill {
 			meta.NeedsMediaIDBackfill = false
@@ -141,7 +140,6 @@ func (p *mediaIDOfflineBackfillPass) Apply(
 				Reason: "启动自愈已离线推导并补齐媒体标识",
 			})
 			itemBackfilled = 1
-			itemCompleted = true
 			changed = true
 		}
 	} else {
@@ -162,12 +160,9 @@ func (p *mediaIDOfflineBackfillPass) Apply(
 	}
 	return stockMetadataHealApplyResult{
 		Changed: changed,
-		OnCommitted: func(_ context.Context, _ *Backend, saved library.ItemMetadata) {
+		OnCommitted: func(context.Context, *Backend, library.ItemMetadata) {
 			p.backfilled += itemBackfilled
 			p.needsRecheck += itemNeedsRecheck
-			if itemCompleted {
-				p.completed = append(p.completed, saved)
-			}
 		},
 		OnSaveFailed: func(context.Context, *Backend) {
 			p.saveFailed++
@@ -176,7 +171,7 @@ func (p *mediaIDOfflineBackfillPass) Apply(
 }
 
 func (p *mediaIDOfflineBackfillPass) Finalize(_ context.Context, b *Backend) stockMetadataHealOutcome {
-	resolved := b.dismissConflictsExplainedByMediaIDBackfill(p.completed)
+	resolved := b.dismissMediaConflictsExplainedByLocalIDs()
 	return buildSelfHealSummaryOutcome(
 		p.Marker(),
 		true,
