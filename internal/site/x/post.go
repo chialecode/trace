@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"math"
@@ -181,6 +182,7 @@ type Post struct {
 	IsQuote                 bool          `json:"isQuote,omitempty"`
 	Retweeted               *Post         `json:"retweeted,omitempty"`
 	Quoted                  *Post         `json:"quoted,omitempty"`
+	QuotedRef               *QuotedRef    `json:"quotedRef,omitempty"`
 	OriginUnavailable       bool          `json:"originUnavailable,omitempty"`
 	OriginUnavailableReason string        `json:"originUnavailableReason,omitempty"`
 	ThreadAncestors         []Post        `json:"threadAncestors,omitempty"`
@@ -197,6 +199,27 @@ type Post struct {
 	Unavailable             bool          `json:"unavailable,omitempty"`
 	UnavailableReason       string        `json:"unavailableReason,omitempty"`
 	UnavailableKind         string        `json:"unavailableKind,omitempty"`
+}
+
+// QuotedRef names a quoted post whose body the response left out. X does this
+// for some nested quotes while the post itself is still visible, so a
+// reference never means the quoted post is deleted (x.md §5.3).
+type QuotedRef struct {
+	ID         string `json:"id"`
+	ScreenName string `json:"screenName,omitempty"`
+	URL        string `json:"url"`
+}
+
+// HasUnresolvedQuote reports whether the post, or the origin it retweets or
+// quotes, holds a quote known only by reference. Such a payload is not
+// complete enough to plan a cache from.
+func (p *Post) HasUnresolvedQuote() bool {
+	if p == nil {
+		return false
+	}
+	return p.QuotedRef != nil ||
+		(p.Retweeted != nil && p.Retweeted.QuotedRef != nil) ||
+		(p.Quoted != nil && p.Quoted.QuotedRef != nil)
 }
 
 // IsForward reports whether this post is a retweet or quote post (x.md §15.1 #9, #10).
@@ -304,6 +327,7 @@ func (p *Post) EffectiveMediaWithOrigin() (items []MediaItem, singleVideo *Media
 
 // GetPost fetches a single X post (including note_tweet full text, retweets, quotes, media,
 // degraded cards, and author self-reply thread) using ONLY GraphQL TweetDetail (x.md §15.1 #8).
+// A quote the response names without a body is fetched once more by ID (resolveQuotedRefs).
 func (c *Client) GetPost(ctx context.Context, statusID string) (*Post, error) {
 	sf, err := ParseSnowflakeID(strings.TrimSpace(statusID))
 	if err != nil {
@@ -313,8 +337,102 @@ func (c *Client) GetPost(ctx context.Context, statusID string) (*Post, error) {
 			Message: "无效的 X 帖子编号",
 		}
 	}
-	normID := sf.ID
+	post, err := c.fetchTweetDetail(ctx, sf.ID)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.resolveQuotedRefs(ctx, post); err != nil {
+		return nil, err
+	}
+	return post, nil
+}
 
+// resolveQuotedRefs replaces each quote that the payload names without a body
+// with the post fetched by its ID: first the post's own quote, then the quote
+// inside the origin it retweets or quotes (including an origin fetched by the
+// first step). Each costs one TweetDetail request, at most three in all;
+// thread parts keep their references. A quoted post X reports as deleted or
+// not viewable becomes an unavailable origin that keeps its ID; any other
+// failure is returned so callers never store a half-read post.
+func (c *Client) resolveQuotedRefs(ctx context.Context, post *Post) error {
+	if post == nil {
+		return nil
+	}
+	if err := c.resolveQuotedRef(ctx, post, post); err != nil {
+		return err
+	}
+	for _, holder := range []*Post{post.Retweeted, post.Quoted} {
+		if err := c.resolveQuotedRef(ctx, post, holder); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *Client) resolveQuotedRef(ctx context.Context, root, holder *Post) error {
+	if holder == nil || holder.QuotedRef == nil {
+		return nil
+	}
+	ref := holder.QuotedRef
+	quoted, err := c.fetchTweetDetail(ctx, ref.ID)
+	if err != nil {
+		if !isQuotedPostGone(err) {
+			return err
+		}
+		reason, kind := "引用的原帖已被删除或不可见", site.ErrKindUnavailable
+		var se *site.Error
+		if errors.As(err, &se) && se != nil {
+			reason = firstNonEmpty(strings.TrimSpace(se.Message), reason)
+			kind = firstNonEmpty(se.Kind, kind)
+		}
+		holder.Quoted = &Post{
+			ID:                ref.ID,
+			Author:            AuthorSummary{ScreenName: ref.ScreenName},
+			CanonicalURL:      ref.URL,
+			Unavailable:       true,
+			UnavailableReason: reason,
+			UnavailableKind:   kind,
+		}
+		holder.OriginUnavailable = true
+		holder.OriginUnavailableReason = reason
+		holder.QuotedRef = nil
+		return nil
+	}
+	// An embedded quote never carries its author's self-reply thread.
+	quoted.ThreadAncestors, quoted.Thread = nil, nil
+	holder.Quoted = quoted
+	holder.QuotedRef = nil
+	if quoted.HasHLSOnlyVideo {
+		holder.HasHLSOnlyVideo = true
+		root.HasHLSOnlyVideo = true
+	}
+	return nil
+}
+
+// quotedPostGoneCodes are the X error codes that speak about one post or its
+// author (not found, suspended, protected, blocked), never about the session.
+var quotedPostGoneCodes = map[int]bool{34: true, 37: true, 50: true, 63: true, 136: true, 144: true, 161: true, 179: true, 219: true}
+
+// isQuotedPostGone reports whether a TweetDetail error says the requested post
+// itself is deleted or not viewable: a tombstone or TweetUnavailable focal
+// entry, or one of quotedPostGoneCodes. Generic business errors and
+// message-only matches do not count.
+func isQuotedPostGone(err error) bool {
+	if errors.Is(err, errFocalTweetUnavailable) {
+		return true
+	}
+	var se *site.Error
+	if !errors.As(err, &se) || (se.Kind != site.ErrKindUnavailable && se.Kind != site.ErrKindForbidden) {
+		return false
+	}
+	return quotedPostGoneCodes[se.Code]
+}
+
+// errFocalTweetUnavailable marks a TweetDetail error built from the response's
+// own tombstone, TweetUnavailable entry, or missing focal post.
+var errFocalTweetUnavailable = errors.New("x: TweetDetail focal post unavailable")
+
+func (c *Client) fetchTweetDetail(ctx context.Context, normID string) (*Post, error) {
 	vars := map[string]any{
 		"focalTweetId":                           normID,
 		"with_rux_injections":                    false,
@@ -507,6 +625,7 @@ func (c *Client) parseTweetDetailData(rawData json.RawMessage, expectedStatusID 
 			Kind:     kind,
 			Endpoint: endpoint,
 			Message:  reason,
+			Err:      errFocalTweetUnavailable,
 		}
 	}
 
@@ -529,6 +648,7 @@ func (c *Client) parseTweetDetailData(rawData json.RawMessage, expectedStatusID 
 			Kind:     site.ErrKindUnavailable,
 			Endpoint: endpoint,
 			Message:  "该 X 帖子不存在或已被删除",
+			Err:      errFocalTweetUnavailable,
 		}
 	}
 
@@ -696,6 +816,7 @@ type rawTweetResultNode struct {
 	Legacy     *rawTweetLegacy `json:"legacy"`
 	NoteTweet  *rawNoteTweet   `json:"note_tweet"`
 	QuotedRes  *rawTweetWrap   `json:"quoted_status_result"`
+	QuotedRef  *rawTweetRef    `json:"quotedRefResult"`
 	Card       *rawCardWrapper `json:"card"`
 	Article    *rawArticleWrap `json:"article"`
 	Views      *rawTweetViews  `json:"views"`
@@ -715,6 +836,12 @@ type rawTombstone struct {
 
 type rawTweetWrap struct {
 	Result json.RawMessage `json:"result"`
+}
+
+type rawTweetRef struct {
+	Result *struct {
+		RestID string `json:"rest_id"`
+	} `json:"result"`
 }
 
 type rawTweetCore struct {
@@ -1180,6 +1307,9 @@ func (c *Client) parseInnerTweetNode(node *rawTweetResultNode, visibilityLabel s
 					post.HasHLSOnlyVideo = true
 				}
 			}
+		} else if ref := quotedRefFromNode(node, leg); ref != nil && !post.IsRetweet {
+			// The response named the quoted post but left out its body.
+			post.QuotedRef = ref
 		} else {
 			post.OriginUnavailable = true
 			post.OriginUnavailableReason = "引用的原帖已被删除或不可见"
@@ -1238,6 +1368,60 @@ func ClassifyTweetUnavailableReason(reason string) (errKind string, message stri
 	default:
 		return site.ErrKindUnavailable, "该帖子暂不可见"
 	}
+}
+
+// quotedRefFromNode identifies the quoted post when a tweet flags a quote
+// without quoted_status_result, from quotedRefResult, quoted_status_id_str or
+// the quoted permalink. It returns nil when no valid status ID is known.
+func quotedRefFromNode(node *rawTweetResultNode, leg *rawTweetLegacy) *QuotedRef {
+	var id, handle string
+	if node != nil && node.QuotedRef != nil && node.QuotedRef.Result != nil {
+		id = strings.TrimSpace(node.QuotedRef.Result.RestID)
+	}
+	if leg != nil {
+		if id == "" {
+			id = strings.TrimSpace(leg.QuotedStatusIDStr)
+		}
+		if leg.QuotedStatusPermalink != nil {
+			permHandle, permID := quotedPermalinkParts(leg.QuotedStatusPermalink.Expanded)
+			if id == "" {
+				id = permID
+			}
+			if permID != "" && permID == id {
+				handle = permHandle
+			}
+		}
+	}
+	sf, err := ParseSnowflakeID(id)
+	if err != nil {
+		return nil
+	}
+	return &QuotedRef{
+		ID:         sf.ID,
+		ScreenName: handle,
+		URL:        canonicalStatusURL(handle, sf.ID),
+	}
+}
+
+// quotedPermalinkParts reads the handle and status ID from an X status URL of
+// the form /<handle>/status/<id>; either part is empty when absent or invalid.
+func quotedPermalinkParts(raw string) (handle, statusID string) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || !allowedXMainHosts[strings.ToLower(u.Hostname())] {
+		return "", ""
+	}
+	segs := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(segs) < 3 || !strings.EqualFold(segs[1], "status") {
+		return "", ""
+	}
+	sf, err := ParseSnowflakeID(segs[2])
+	if err != nil {
+		return "", ""
+	}
+	if reValidXScreenName.MatchString(segs[0]) && !strings.EqualFold(segs[0], "i") {
+		handle = segs[0]
+	}
+	return handle, sf.ID
 }
 
 func classifyTombstoneKind(text string) string {
