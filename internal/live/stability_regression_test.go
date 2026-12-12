@@ -826,8 +826,12 @@ func TestHLSStaleLowerSequenceToleratesEdgeLagAndRolloversOnRealReset(t *testing
 				case n == 1:
 					_, _ = w.Write([]byte(playlist(20, 26, "s", false)))
 				case n <= 7:
-					// Six polls behind the watermark, catching up one segment per poll.
-					_, _ = w.Write([]byte(playlist(14+int(n), 18+int(n), "s", false)))
+					// Six polls behind the watermark, catching up one segment per poll,
+					// served through another redirect host with its own signatures.
+					signed := playlist(14+int(n), 18+int(n), "s", false)
+					signed = strings.ReplaceAll(signed, ".m4s\n", ".m4s?sig=replica\n")
+					signed = strings.ReplaceAll(signed, `init.mp4"`, `init.mp4?sig=replica"`)
+					_, _ = w.Write([]byte(signed))
 				default:
 					_, _ = w.Write([]byte(playlist(24, 28, "s", true)))
 				}

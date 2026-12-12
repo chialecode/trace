@@ -41,6 +41,8 @@ func (e *transientHLSSchemaError) Unwrap() error { return e.err }
 // part. A playlist whose newest sequence is behind the watermark is either a
 // lagging replica behind the same node, which lists segments already recorded,
 // or a genuine sequence reset, which reuses those numbers for other segments.
+// Paths are compared without host and query because replicas may be served
+// through a different redirect host with a different signature.
 type hlsSeqIdentities struct {
 	paths map[int64]string
 	order []int64
@@ -77,7 +79,7 @@ func (h *hlsSeqIdentities) classifyStale(segments []m3u8Segment, initURI string)
 		if !ok {
 			continue
 		}
-		if path != hlsSegmentPath(s.uri) || (initURI != "" && s.mapURI != initURI) {
+		if path != hlsSegmentPath(s.uri) || (initURI != "" && hlsSegmentPath(s.mapURI) != hlsSegmentPath(initURI)) {
 			return hlsStaleReset
 		}
 		verdict = hlsStaleReplica

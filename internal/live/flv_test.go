@@ -7,10 +7,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/Eyevinn/mp4ff/avc"
 	"github.com/Eyevinn/mp4ff/hevc"
@@ -726,23 +728,61 @@ func TestFLVSequenceHeadersWithoutParameterSetsAreIgnored(t *testing.T) {
 	})
 
 	t.Run("EnhancedHEVC", func(t *testing.T) {
-		fb := newFLVBuilder(0x01)
-		fb.writeEnhancedVideo(0, 1, flvExPacketSequenceStart, "hvc1", nil)
-		fb.writeEnhancedVideo(0, 1, flvExPacketSequenceStart, "hvc1", buildHEVCDecConfBytes(t, vps, hevcSPS, hevcPPS, 4))
-		for i := 0; i < 90; i++ {
-			ft := uint8(2)
-			nalu := hevcTrail
-			if i%25 == 0 {
-				ft = 1
-				nalu = hevcIDR
+		full := buildHEVCDecConfBytes(t, vps, hevcSPS, hevcPPS, 4)
+		noArrays := append([]byte(nil), full[:23]...)
+		noArrays[22] = 0
+		for _, empty := range [][]byte{nil, noArrays} {
+			fb := newFLVBuilder(0x01)
+			fb.writeEnhancedVideo(0, 1, flvExPacketSequenceStart, "hvc1", empty)
+			fb.writeEnhancedVideo(0, 1, flvExPacketSequenceStart, "hvc1", full)
+			for i := 0; i < 90; i++ {
+				ft := uint8(2)
+				nalu := hevcTrail
+				if i%25 == 0 {
+					ft = 1
+					nalu = hevcIDR
+				}
+				fb.writeEnhancedVideo(uint32(i*40), ft, flvExPacketCodedFramesX, "hvc1", packLengthPrefixedNALUs(4, nalu))
 			}
-			fb.writeEnhancedVideo(uint32(i*40), ft, flvExPacketCodedFramesX, "hvc1", packLengthPrefixedNALUs(4, nalu))
-		}
-		_, summary, _ := remuxSinglePartAndFinalize(t, fb.buf.Bytes())
-		if summary.Width != 640 || summary.Height != 360 {
-			t.Fatalf("unexpected summary %+v", summary)
+			_, summary, _ := remuxSinglePartAndFinalize(t, fb.buf.Bytes())
+			if summary.Width != 640 || summary.Height != 360 {
+				t.Fatalf("empty header %x: unexpected summary %+v", empty, summary)
+			}
 		}
 	})
+}
+
+func TestFLVVideoOnlyStreamWithoutUsableConfigHitsKeyframeDeadline(t *testing.T) {
+	t.Parallel()
+	idr := mustHex(t, testAVCSliceHex)
+	fb := newFLVBuilder(0x01)
+	fb.writeClassicVideoConfig(0, flvVideoCodecAVC, nil)
+	for i := 0; i <= 32; i++ {
+		fb.writeClassicVideoFrame(uint32(i*1000), flvVideoCodecAVC, true, 0, packLengthPrefixedNALUs(4, idr))
+	}
+	// The connection stays open after the frames, so only the deadline can end the wait.
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { _ = pw.Close() })
+	go func() { _, _ = pw.Write(fb.buf.Bytes()) }()
+
+	f, err := os.OpenFile(filepath.Join(t.TempDir(), "part-001.mp4.part"), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	done := make(chan error, 1)
+	go func() {
+		_, werr := NewFLVRemuxer(pr, FLVRemuxOptions{}).WritePart(context.Background(), f, nil)
+		done <- werr
+	}()
+	select {
+	case werr := <-done:
+		if !errors.Is(werr, ErrNoVideoKeyframe) {
+			t.Fatalf("err = %v, want ErrNoVideoKeyframe", werr)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("remuxer kept waiting for a usable video config past the keyframe deadline")
+	}
 }
 
 func TestFLVCheckpointTruncatedTailAndOrphanPartRecovery(t *testing.T) {
