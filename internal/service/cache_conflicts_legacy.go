@@ -231,11 +231,15 @@ func (b *Backend) dismissMediaConflictsExplainedByLocalIDs() int {
 		if !library.IsMediaIDProtectedSite(rec.Site) || !download.IsMissingMediaIDGuardSummary(rec.RemoteSummary) {
 			continue
 		}
+		// Older guard wording quotes the remote edit ("第 N 次编辑"); that count
+		// describes the remote revision and must not stand in for the local one.
+		exact := rec
+		exact.RemoteSummary = ""
 		cur, ok, err := b.lib.GetItem(rec.ItemKey)
-		if err != nil || !ok || library.ItemHasMissingMediaIDs(cur) || !conflictFingerprintMatchesLocal(rec, cur, cur) {
+		if err != nil || !ok || library.ItemHasMissingMediaIDs(cur) || !conflictFingerprintMatchesLocal(exact, cur, cur) {
 			continue
 		}
-		if b.conflicts.removePendingByReasonIfMatching(rec.ID, ConflictReasonMedia, rec.RemoteFingerprint) {
+		if b.conflicts.removePendingIfUnchanged(rec) {
 			keys = append(keys, rec.ItemKey)
 			sites[rec.Site] = true
 		}

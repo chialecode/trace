@@ -19,8 +19,8 @@ import (
 // ObjectID from their own video card link, and a pending conflict raised only
 // because that identity was missing is dismissed, including one whose ID an
 // interrupted earlier run already saved. Conflicts showing a newer remote edit
-// or a different remote video, and media conflicts the guard did not raise,
-// stay pending.
+// (in either guard wording) or a different remote video, and media conflicts
+// the guard did not raise, stay pending.
 func TestStartupMediaIDBackfillDismissesConflictsExplainedByMissingID(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
@@ -88,6 +88,7 @@ func TestStartupMediaIDBackfillDismissesConflictsExplainedByMissingID(t *testing
 	otherVideo := seed("595203", "1034:5952030000000003", false)
 	interrupted := seed("595204", "1034:5952040000000004", true)
 	notGuard := seed("595205", "1034:5952050000000005", false)
+	editedOldWording := seed("595206", "1034:5952060000000006", false)
 	_ = db.Close()
 
 	const guardSummary = "源站当前视频 1080p（旧清单缺少媒体标识，无法确认视频是否同源，已保护本地原文件）"
@@ -110,6 +111,8 @@ func TestStartupMediaIDBackfillDismissesConflictsExplainedByMissingID(t *testing
 			conflict(otherVideo, "1034:5952039999999999", 0, guardSummary),
 			conflict(interrupted, "1034:5952040000000004", 0, guardSummary),
 			conflict(notGuard, "1034:5952050000000005", 0, "源站当前视频 1080p（视频源文件已替换）"),
+			// Guard wording used before 2026-12-10 quotes the remote edit count.
+			conflict(editedOldWording, "1034:5952060000000006", 1, "旧清单缺少媒体标识且源站微博已编辑（第 1 次编辑），无法确认是否同源"),
 		},
 	})
 	writeTestBytes(t, filepath.Join(dataDir, cacheConflictsFileName), conflictsDoc)
@@ -152,10 +155,10 @@ func TestStartupMediaIDBackfillDismissesConflictsExplainedByMissingID(t *testing
 		remainingKeys = append(remainingKeys, c.ItemKey)
 	}
 	slices.Sort(remainingKeys)
-	wantKeys := []string{edited.ItemKey, otherVideo.ItemKey, notGuard.ItemKey}
+	wantKeys := []string{edited.ItemKey, otherVideo.ItemKey, notGuard.ItemKey, editedOldWording.ItemKey}
 	slices.Sort(wantKeys)
 	if !slices.Equal(remainingKeys, wantKeys) {
-		t.Fatalf("pending conflicts = %v, want %v (newer edit, different video, not raised by the guard)", remainingKeys, wantKeys)
+		t.Fatalf("pending conflicts = %v, want %v (newer edit in both wordings, different video, not raised by the guard)", remainingKeys, wantKeys)
 	}
 	rec, ok := backend.selfHeal.marker(selfHealMarkerMediaIDOfflineBackfillV2)
 	if !ok || rec.Stats["conflictsResolved"] != 2 {
