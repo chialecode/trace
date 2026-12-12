@@ -131,6 +131,8 @@ type Backend struct {
 }
 
 // NewBackend initializes all storage, credential, site, library, download, subscription, and live components.
+var errIncompleteLocations = errors.New("service: Locations must set LogsDir, CredentialsDir and DefaultCacheDir")
+
 func NewBackend(opts Options) (*Backend, error) {
 	loc := opts.Locations
 	if loc.DataDir == "" {
@@ -140,10 +142,10 @@ func NewBackend(opts Options) (*Backend, error) {
 			return nil, err
 		}
 	}
-	// Empty directories would resolve to relative paths and write logs or
-	// credentials into the current working directory.
-	if loc.LogsDir == "" || loc.CredentialsDir == "" {
-		return nil, errors.New("service: Locations must set LogsDir and CredentialsDir")
+	// Empty directories would resolve to relative paths and put logs,
+	// credentials or the library into the current working directory.
+	if loc.LogsDir == "" || loc.CredentialsDir == "" || loc.DefaultCacheDir == "" {
+		return nil, errIncompleteLocations
 	}
 	if err := appdirs.EnsureDirectories(loc); err != nil {
 		return nil, err
