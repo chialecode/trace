@@ -38,6 +38,7 @@ func classifyBiliCode(code int, message string, hasVoucher bool, endpoint string
 	endpoint = site.SanitizeEndpoint(endpoint)
 	if hasVoucher {
 		return &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindRiskControl,
 			Code:     code,
 			Endpoint: endpoint,
@@ -47,6 +48,7 @@ func classifyBiliCode(code int, message string, hasVoucher bool, endpoint string
 	switch code {
 	case -101:
 		return &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindAuthRequired,
 			Code:     code,
 			Endpoint: endpoint,
@@ -54,6 +56,7 @@ func classifyBiliCode(code int, message string, hasVoucher bool, endpoint string
 		}
 	case -352, -412, -509:
 		return &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindRiskControl,
 			Code:     code,
 			Endpoint: endpoint,
@@ -61,6 +64,7 @@ func classifyBiliCode(code int, message string, hasVoucher bool, endpoint string
 		}
 	case -799:
 		return &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindRateLimited,
 			Code:     code,
 			Endpoint: endpoint,
@@ -68,6 +72,7 @@ func classifyBiliCode(code int, message string, hasVoucher bool, endpoint string
 		}
 	case 203:
 		return &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindBlocked,
 			Code:     code,
 			Endpoint: endpoint,
@@ -75,6 +80,7 @@ func classifyBiliCode(code int, message string, hasVoucher bool, endpoint string
 		}
 	case -403:
 		return &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindForbidden,
 			Code:     code,
 			Endpoint: endpoint,
@@ -82,6 +88,7 @@ func classifyBiliCode(code int, message string, hasVoucher bool, endpoint string
 		}
 	case -404, 62002, 62004, 62012:
 		return &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindUnavailable,
 			Code:     code,
 			Endpoint: endpoint,
@@ -89,6 +96,7 @@ func classifyBiliCode(code int, message string, hasVoucher bool, endpoint string
 		}
 	case 4101152:
 		return &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindUnavailable,
 			Code:     code,
 			Endpoint: endpoint,
@@ -96,6 +104,7 @@ func classifyBiliCode(code int, message string, hasVoucher bool, endpoint string
 		}
 	case -400:
 		return &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindBadRequest,
 			Code:     code,
 			Endpoint: endpoint,
@@ -103,6 +112,7 @@ func classifyBiliCode(code int, message string, hasVoucher bool, endpoint string
 		}
 	default:
 		return &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindUnavailable,
 			Code:     code,
 			Endpoint: endpoint,
@@ -116,6 +126,7 @@ func classifyHTTPStatus(status int, endpoint string) *SiteError {
 	switch status {
 	case 401:
 		return &SiteError{
+			Site:       site.Bilibili,
 			Kind:       ErrKindAuthRequired,
 			HTTPStatus: status,
 			Endpoint:   endpoint,
@@ -123,6 +134,7 @@ func classifyHTTPStatus(status int, endpoint string) *SiteError {
 		}
 	case 403:
 		return &SiteError{
+			Site:       site.Bilibili,
 			Kind:       ErrKindForbidden,
 			HTTPStatus: status,
 			Endpoint:   endpoint,
@@ -130,6 +142,7 @@ func classifyHTTPStatus(status int, endpoint string) *SiteError {
 		}
 	case 404:
 		return &SiteError{
+			Site:       site.Bilibili,
 			Kind:       ErrKindUnavailable,
 			HTTPStatus: status,
 			Endpoint:   endpoint,
@@ -137,6 +150,7 @@ func classifyHTTPStatus(status int, endpoint string) *SiteError {
 		}
 	case 412:
 		return &SiteError{
+			Site:       site.Bilibili,
 			Kind:       ErrKindRiskControl,
 			HTTPStatus: status,
 			Endpoint:   endpoint,
@@ -144,6 +158,7 @@ func classifyHTTPStatus(status int, endpoint string) *SiteError {
 		}
 	case 429:
 		return &SiteError{
+			Site:       site.Bilibili,
 			Kind:       ErrKindRateLimited,
 			HTTPStatus: status,
 			Endpoint:   endpoint,
@@ -151,6 +166,7 @@ func classifyHTTPStatus(status int, endpoint string) *SiteError {
 		}
 	default:
 		return &SiteError{
+			Site:       site.Bilibili,
 			Kind:       ErrKindNetwork,
 			HTTPStatus: status,
 			Endpoint:   endpoint,

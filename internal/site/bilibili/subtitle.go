@@ -55,6 +55,7 @@ func (c *Client) MissingSubtitlesAndChapters(ctx context.Context, bvid string, c
 	}
 	if bvid == "" || cid <= 0 {
 		return PlayerPartExtras{}, &SiteError{
+			Site:    site.Bilibili,
 			Kind:    ErrKindBadRequest,
 			Message: "获取字幕需要有效的 bvid 与 cid",
 		}
@@ -86,7 +87,7 @@ func (c *Client) MissingSubtitlesAndChapters(ctx context.Context, bvid string, c
 		return PlayerPartExtras{}, err
 	}
 	if raw.BVID != bvid || raw.CID != cid {
-		return PlayerPartExtras{}, &SiteError{Kind: ErrKindSchemaChanged, Message: "字幕列表与请求的分 P 不一致"}
+		return PlayerPartExtras{}, &SiteError{Site: site.Bilibili, Kind: ErrKindSchemaChanged, Message: "字幕列表与请求的分 P 不一致"}
 	}
 
 	chapters := make([]VideoChapter, 0, len(raw.ViewPoints))
@@ -225,15 +226,15 @@ func formatTimestamp(sec float64, millisSep byte) string {
 
 func (c *Client) subtitleBytes(ctx context.Context, rawURL string) ([]byte, error) {
 	if err := c.ValidateMediaURL(rawURL); err != nil {
-		return nil, &SiteError{Kind: ErrKindBadRequest, Message: "字幕地址不受支持"}
+		return nil, &SiteError{Site: site.Bilibili, Kind: ErrKindBadRequest, Message: "字幕地址不受支持"}
 	}
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
-		return nil, &SiteError{Kind: ErrKindBadRequest, Message: "字幕地址不受支持"}
+		return nil, &SiteError{Site: site.Bilibili, Kind: ErrKindBadRequest, Message: "字幕地址不受支持"}
 	}
 	host := strings.ToLower(u.Hostname())
 	if !(c.allowLocalhost && site.IsLoopbackHost(host)) && host != "hdslb.com" && !strings.HasSuffix(host, ".hdslb.com") {
-		return nil, &SiteError{Kind: ErrKindBadRequest, Message: "字幕地址不受支持"}
+		return nil, &SiteError{Site: site.Bilibili, Kind: ErrKindBadRequest, Message: "字幕地址不受支持"}
 	}
 	// Subtitle JSON files are served from static CDN (*.hdslb.com), so fetch via
 	// mediaClient without consuming the serialized API gate or API hourly quota.
@@ -251,7 +252,7 @@ func (c *Client) subtitleBytes(ctx context.Context, rawURL string) ([]byte, erro
 	req.Header.Set("Sec-Fetch-Dest", "empty")
 	resp, err := c.mediaClient.Do(req)
 	if err != nil {
-		return nil, &SiteError{Kind: ErrKindNetwork, Message: "字幕下载失败", Err: site.UnwrapURLError(err)}
+		return nil, &SiteError{Site: site.Bilibili, Kind: ErrKindNetwork, Message: "字幕下载失败", Err: site.UnwrapURLError(err)}
 	}
 	idleBody := c.WrapMediaReader(resp.Body)
 	defer idleBody.Close()
@@ -266,7 +267,7 @@ func (c *Client) subtitleBytes(ctx context.Context, rawURL string) ([]byte, erro
 		return nil, err
 	}
 	if len(body) > limit {
-		return nil, &SiteError{Kind: ErrKindSchemaChanged, Message: "字幕超过5 MiB"}
+		return nil, &SiteError{Site: site.Bilibili, Kind: ErrKindSchemaChanged, Message: "字幕超过5 MiB"}
 	}
 	return body, nil
 }

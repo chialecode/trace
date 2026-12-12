@@ -87,6 +87,7 @@ func (c *Client) RelationFollowings(ctx context.Context, vmid int64, pn, ps int)
 	}
 	if vmid <= 0 {
 		return FollowingsPage{}, &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindBadRequest,
 			Endpoint: "/x/relation/followings",
 			Message:  "无效的用户 UID",

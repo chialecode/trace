@@ -25,7 +25,8 @@ const (
 )
 
 // Error is a structured error returned by site adapters and dispatchers.
-// When Site is omitted, Error() defaults the prefix to "bilibili" for backward compatibility.
+// Adapters always set Site; errors that belong to no site leave it empty and
+// print without a site prefix.
 type Error struct {
 	Site        ID     `json:"site,omitempty"`
 	Kind        string `json:"kind"`
@@ -41,17 +42,17 @@ func (e *Error) Error() string {
 	if e == nil {
 		return ""
 	}
-	prefix := string(e.Site)
-	if prefix == "" {
-		prefix = string(Bilibili)
+	prefix := ""
+	if e.Site != "" {
+		prefix = string(e.Site) + " "
 	}
 	if e.Code != 0 {
-		return fmt.Sprintf("%s [%s code=%d]: %s", prefix, e.Kind, e.Code, e.Message)
+		return fmt.Sprintf("%s[%s code=%d]: %s", prefix, e.Kind, e.Code, e.Message)
 	}
 	if e.HTTPStatus != 0 {
-		return fmt.Sprintf("%s [%s http=%d]: %s", prefix, e.Kind, e.HTTPStatus, e.Message)
+		return fmt.Sprintf("%s[%s http=%d]: %s", prefix, e.Kind, e.HTTPStatus, e.Message)
 	}
-	return fmt.Sprintf("%s [%s]: %s", prefix, e.Kind, e.Message)
+	return fmt.Sprintf("%s[%s]: %s", prefix, e.Kind, e.Message)
 }
 
 func (e *Error) Unwrap() error {

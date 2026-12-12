@@ -93,6 +93,7 @@ func (c *Client) ResolveLink(ctx context.Context, rawInput string) (ResolveTarge
 	input := strings.TrimSpace(rawInput)
 	if input == "" {
 		return ResolveTarget{}, &SiteError{
+			Site:    site.Bilibili,
 			Kind:    ErrKindBadRequest,
 			Message: "请输入哔哩哔哩视频、用户空间、动态或直播链接 / ID",
 		}
@@ -174,6 +175,7 @@ func (c *Client) ResolveLink(ctx context.Context, rawInput string) (ResolveTarge
 	}
 
 	return ResolveTarget{}, &SiteError{
+		Site:    site.Bilibili,
 		Kind:    ErrKindBadRequest,
 		Message: "无法识别该输入，请输入有效的哔哩哔哩链接、BV/av 号或 UID",
 	}
@@ -183,6 +185,7 @@ func (c *Client) resolveURL(ctx context.Context, rawURL string, allowShortHop bo
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Host == "" {
 		return ResolveTarget{}, &SiteError{
+			Site:    site.Bilibili,
 			Kind:    ErrKindBadRequest,
 			Message: "无效的链接格式",
 		}
@@ -193,6 +196,7 @@ func (c *Client) resolveURL(ctx context.Context, rawURL string, allowShortHop bo
 	if host == "b23.tv" || host == "www.b23.tv" || (c.allowLocalhost && (host == "127.0.0.1" || host == "localhost") && strings.HasPrefix(u.Path, "/b23/")) {
 		if !allowShortHop {
 			return ResolveTarget{}, &SiteError{
+				Site:    site.Bilibili,
 				Kind:    ErrKindBlocked,
 				Message: "短链重定向层数超限（仅允许 1 跳）",
 			}
@@ -202,6 +206,7 @@ func (c *Client) resolveURL(ctx context.Context, rawURL string, allowShortHop bo
 
 	if !isBilibiliHost(host) {
 		return ResolveTarget{}, &SiteError{
+			Site:    site.Bilibili,
 			Kind:    ErrKindBadRequest,
 			Message: fmt.Sprintf("不支持非哔哩哔哩域名: %s", host),
 		}
@@ -314,6 +319,7 @@ func (c *Client) resolveURL(ctx context.Context, rawURL string, allowShortHop bo
 				Unsupported:  true,
 				Reason:       "当前版本暂不支持番剧/影视解析，仅支持普通投稿视频、用户、动态与直播",
 			}, &SiteError{
+				Site:        site.Bilibili,
 				Kind:        ErrKindBadRequest,
 				Unsupported: true,
 				Message:     "当前版本暂不支持番剧/影视解析，仅支持普通投稿视频、用户、动态与直播",
@@ -327,6 +333,7 @@ func (c *Client) resolveURL(ctx context.Context, rawURL string, allowShortHop bo
 				Unsupported:  true,
 				Reason:       "当前版本暂不支持专栏文章独立解析",
 			}, &SiteError{
+				Site:        site.Bilibili,
 				Kind:        ErrKindBadRequest,
 				Unsupported: true,
 				Message:     "当前版本暂不支持专栏文章独立解析",
@@ -335,6 +342,7 @@ func (c *Client) resolveURL(ctx context.Context, rawURL string, allowShortHop bo
 	}
 
 	return ResolveTarget{}, &SiteError{
+		Site:    site.Bilibili,
 		Kind:    ErrKindBadRequest,
 		Message: "无法从该哔哩哔哩链接提取受支持的目标类型",
 	}
@@ -344,6 +352,7 @@ func (c *Client) resolveShortLink(ctx context.Context, shortURL string) (Resolve
 	u, parseErr := url.Parse(shortURL)
 	if parseErr != nil || u.Host == "" || u.User != nil {
 		return ResolveTarget{}, &SiteError{
+			Site:    site.Bilibili,
 			Kind:    ErrKindBadRequest,
 			Message: "无效的短链格式",
 		}
@@ -354,6 +363,7 @@ func (c *Client) resolveShortLink(ctx context.Context, shortURL string) (Resolve
 	if !c.allowLocalhost {
 		if !isB23 || !strings.EqualFold(u.Scheme, "https") {
 			return ResolveTarget{}, &SiteError{
+				Site:     site.Bilibili,
 				Kind:     ErrKindBlocked,
 				Endpoint: safeShort,
 				Message:  "已拦截非 HTTPS 短链地址",
@@ -361,6 +371,7 @@ func (c *Client) resolveShortLink(ctx context.Context, shortURL string) (Resolve
 		}
 		if port := u.Port(); port != "" && port != "443" {
 			return ResolveTarget{}, &SiteError{
+				Site:     site.Bilibili,
 				Kind:     ErrKindBlocked,
 				Endpoint: safeShort,
 				Message:  "已拦截非标准端口的短链地址",
@@ -389,6 +400,7 @@ func (c *Client) resolveShortLink(ctx context.Context, shortURL string) (Resolve
 				return ResolveTarget{}, err
 			}
 			return ResolveTarget{}, &SiteError{
+				Site:       site.Bilibili,
 				Kind:       ErrKindBlocked,
 				HTTPStatus: resp.StatusCode,
 				Endpoint:   safeShort,
@@ -397,6 +409,7 @@ func (c *Client) resolveShortLink(ctx context.Context, shortURL string) (Resolve
 		}
 	} else if resp.StatusCode < 300 || resp.StatusCode >= 400 {
 		return ResolveTarget{}, &SiteError{
+			Site:       site.Bilibili,
 			Kind:       ErrKindBlocked,
 			HTTPStatus: resp.StatusCode,
 			Endpoint:   safeShort,
@@ -407,6 +420,7 @@ func (c *Client) resolveShortLink(ctx context.Context, shortURL string) (Resolve
 	loc := strings.TrimSpace(resp.Header.Get("Location"))
 	if loc == "" {
 		return ResolveTarget{}, &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindBlocked,
 			Endpoint: safeShort,
 			Message:  "短链响应缺少 Location 重定向目标",
@@ -416,6 +430,7 @@ func (c *Client) resolveShortLink(ctx context.Context, shortURL string) (Resolve
 	locURL, err := url.Parse(loc)
 	if err != nil || locURL.Host == "" {
 		return ResolveTarget{}, &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindBlocked,
 			Endpoint: safeShort,
 			Message:  "短链重定向目标格式无效",
@@ -425,6 +440,7 @@ func (c *Client) resolveShortLink(ctx context.Context, shortURL string) (Resolve
 	// Enforce HTTPS and *.bilibili.com target host on redirect Location.
 	if !strings.EqualFold(locURL.Scheme, "https") {
 		return ResolveTarget{}, &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindBlocked,
 			Endpoint: safeShort,
 			Message:  "已拦截非 HTTPS 短链重定向目标",
@@ -433,6 +449,7 @@ func (c *Client) resolveShortLink(ctx context.Context, shortURL string) (Resolve
 	locHost := strings.ToLower(locURL.Hostname())
 	if !isBilibiliHost(locHost) {
 		return ResolveTarget{}, &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindBlocked,
 			Endpoint: safeShort,
 			Message:  fmt.Sprintf("已拦截非哔哩哔哩短链重定向域名: %s", locHost),

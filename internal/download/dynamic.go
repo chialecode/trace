@@ -67,6 +67,7 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 			msg = "充电专属动态：当前登录账号未开通该 UP 主充电权益，暂不支持缓存"
 		}
 		blockedErr := &site.Error{
+			Site:     site.Bilibili,
 			Kind:     site.ErrKindForbidden,
 			Endpoint: "/x/polymer/web-dynamic/v1/detail",
 			Message:  msg,

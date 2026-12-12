@@ -129,7 +129,7 @@ tools/internal/build/         打包共用：版本号、通道配置、-ldflags
 
 后端通过进程内事件总线（`EventHub`）推送 `cache:changed`（`{key, dot, progress}`，进度至多每秒一次）、`task:changed`、`cache_queue.updated`、`feed:changed`（有新条目入库时）、`auth:changed`、`subs:changed`（订阅增删改）、`subs:check`（检查进度 `{done, total, current, stopped?}`）和 `live:changed`（开播状态与录制状态）。当窗口打开时，界面订阅器通过 `win.Update`（主线程改状态并重绘）更新界面状态；窗口关闭到托盘时，界面取消订阅，事件直接丢弃，不排队、不阻塞（INV-13）。
 
-错误类别取[协议资料的错误分类](../research/bilibili.md#errors)，再加上 `invalid_input`、`unsupported_link`、`storage`（磁盘写入、空间不足）、`conflict`（账号已属于别的订阅）。站点及已分类的业务错误用 `*site.Error{Site, Kind, Code, Message, Err}` 保留类别（`bilibili.SiteError` 是它的别名，旧代码与测试不改；抖音分类见[抖音协议 §9](../research/douyin.md#errors)，微博分类见[微博协议 §9](../research/weibo.md#errors)，X 分类见[X 协议 §10.1](../research/x.md#errors)；`KindOf`/`IsKind`/`SiteOf`/`IsUnsupported` 对 typed-nil `*site.Error` 亦安全返回零值）；进程内存储/校验错误也必须向调用者返回，不能吞成空结果或成功状态。原始响应、签名 URL 和 Cookie 不进入错误消息。
+错误类别取[协议资料的错误分类](../research/bilibili.md#errors)，再加上 `invalid_input`、`unsupported_link`、`storage`（磁盘写入、空间不足）、`conflict`（账号已属于别的订阅）。站点及已分类的业务错误用 `*site.Error{Site, Kind, Code, Message, Err}` 保留类别；站点适配器产生的错误总是填 `Site`（`bilibili.SiteError` 是它的别名，同样要填），适配器之外只服务单一站点的路径（如下载器的哔哩哔哩专属分支）同样填，不属于任何站点的错误（如容器格式错误、本地找不到任务）留空，`Error()` 不替空 `Site` 猜站点、只输出 `[类别]: 消息`（抖音分类见[抖音协议 §9](../research/douyin.md#errors)，微博分类见[微博协议 §9](../research/weibo.md#errors)，X 分类见[X 协议 §10.1](../research/x.md#errors)；`KindOf`/`IsKind`/`SiteOf`/`IsUnsupported` 对 typed-nil `*site.Error` 亦安全返回零值）；进程内存储/校验错误也必须向调用者返回，不能吞成空结果或成功状态。原始响应、签名 URL 和 Cookie 不进入错误消息。
 
 <a id="site-layer"></a>
 ## 4. 站点客户端

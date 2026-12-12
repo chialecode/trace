@@ -85,13 +85,22 @@ func TestSiteIDAndAccountKey(t *testing.T) {
 }
 
 func TestErrorClassificationAndAutomationContext(t *testing.T) {
-	biliCompat := &Error{
+	biliErr := &Error{
+		Site:    Bilibili,
 		Kind:    ErrKindRiskControl,
 		Code:    -352,
 		Message: "risk triggered",
 	}
-	if got := biliCompat.Error(); got != "bilibili [risk_control code=-352]: risk triggered" {
-		t.Fatalf("compat Error() = %q", got)
+	if got := biliErr.Error(); got != "bilibili [risk_control code=-352]: risk triggered" {
+		t.Fatalf("bilibili Error() = %q", got)
+	}
+	if got := SiteOf(biliErr); got != Bilibili {
+		t.Fatalf("SiteOf(bilibili error) = %q", got)
+	}
+	// An error that belongs to no site must not be attributed to one.
+	siteless := &Error{Kind: ErrKindSchemaChanged, Message: "live: FLV 格式错误"}
+	if got := siteless.Error(); got != "[schema_changed]: live: FLV 格式错误" {
+		t.Fatalf("site-less Error() = %q", got)
 	}
 
 	dyErr := fmt.Errorf("wrapped: %w", &Error{
@@ -109,7 +118,7 @@ func TestErrorClassificationAndAutomationContext(t *testing.T) {
 	if !IsUnsupported(dyErr) {
 		t.Fatal("expected IsUnsupported(dyErr) = true")
 	}
-	if !IsRoundStop(biliCompat) || !IsCircuitBreak(biliCompat) {
+	if !IsRoundStop(biliErr) || !IsCircuitBreak(biliErr) {
 		t.Fatal("expected risk_control to stop round and trip circuit")
 	}
 	if KindOf(errors.New("plain io error")) != ErrKindNetwork {

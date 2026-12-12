@@ -43,6 +43,7 @@ func (c *Client) RoomInit(ctx context.Context, roomOrShortID int64) (LiveRoomIni
 	}
 	if roomOrShortID <= 0 {
 		return LiveRoomInit{}, &SiteError{
+			Site:    site.Bilibili,
 			Kind:    ErrKindBadRequest,
 			Message: "无效的直播间房间号",
 		}
@@ -69,6 +70,7 @@ func (c *Client) RoomInit(ctx context.Context, roomOrShortID int64) (LiveRoomIni
 	}
 	if raw.Encrypted || raw.IsLocked {
 		return LiveRoomInit{}, &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindBlocked,
 			Code:     203,
 			Endpoint: site.SanitizeEndpoint(fullURL),
@@ -77,6 +79,7 @@ func (c *Client) RoomInit(ctx context.Context, roomOrShortID int64) (LiveRoomIni
 	}
 	if bool(raw.IsSP) || raw.SpecialType == 1 {
 		return LiveRoomInit{}, &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindBlocked,
 			Code:     203,
 			Endpoint: site.SanitizeEndpoint(fullURL),
@@ -85,6 +88,7 @@ func (c *Client) RoomInit(ctx context.Context, roomOrShortID int64) (LiveRoomIni
 	}
 	if raw.RoomID <= 0 {
 		return LiveRoomInit{}, &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindUnavailable,
 			Endpoint: site.SanitizeEndpoint(fullURL),
 			Message:  "未找到对应的直播间",
@@ -410,6 +414,7 @@ func (c *Client) LiveRoomPlayInfo(ctx context.Context, roomID int64, codecOrder 
 	}
 	if roomID <= 0 {
 		return LivePlaySelection{}, &SiteError{
+			Site:    site.Bilibili,
 			Kind:    ErrKindBadRequest,
 			Message: "无效的直播间房间号",
 		}
@@ -427,6 +432,7 @@ func (c *Client) LiveRoomPlayInfo(ctx context.Context, roomID int64, codecOrder 
 
 	if isPlayInfoBlocked(raw) {
 		return LivePlaySelection{}, &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindBlocked,
 			Code:     203,
 			Endpoint: site.SanitizeEndpoint(fullURL),
@@ -460,6 +466,7 @@ func (c *Client) LiveRoomPlayInfo(ctx context.Context, roomID int64, codecOrder 
 			raw, fullURL = fbRaw, fbURL
 			if isPlayInfoBlocked(raw) {
 				return LivePlaySelection{}, &SiteError{
+					Site:     site.Bilibili,
 					Kind:     ErrKindBlocked,
 					Code:     203,
 					Endpoint: site.SanitizeEndpoint(fullURL),
@@ -529,6 +536,7 @@ func (c *Client) LiveRoomPlayInfo(ctx context.Context, roomID int64, codecOrder 
 
 	if len(candidates) == 0 {
 		return LivePlaySelection{}, &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindUnavailable,
 			Endpoint: site.SanitizeEndpoint(fullURL),
 			Message:  "这个直播间现在没有提供可录制的流格式",

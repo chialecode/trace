@@ -369,6 +369,7 @@ func (c *Client) HasAuth() bool {
 func (c *Client) RequireAuth(endpoint string) error {
 	if !c.HasAuth() {
 		return &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindAuthRequired,
 			Endpoint: endpoint,
 			Message:  "当前处于未登录状态，请先扫码或导入 Cookie 登录哔哩哔哩",
@@ -401,22 +402,22 @@ func (c *Client) FetchImage(ctx context.Context, rawURL string) ([]byte, error) 
 // public image body. History thumbnails use 10 MiB; original viewing uses 128 MiB.
 func (c *Client) FetchImageLimited(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
 	if maxBytes <= 0 || maxBytes > MaxImageBytes {
-		return nil, &SiteError{Kind: ErrKindBadRequest, Message: "图片大小上限无效"}
+		return nil, &SiteError{Site: site.Bilibili, Kind: ErrKindBadRequest, Message: "图片大小上限无效"}
 	}
 	if err := c.RequireAuth("image"); err != nil {
 		return nil, err
 	}
 	if err := c.ValidateMediaURL(rawURL); err != nil {
-		return nil, &SiteError{Kind: ErrKindBadRequest, Message: "图片地址不受支持"}
+		return nil, &SiteError{Site: site.Bilibili, Kind: ErrKindBadRequest, Message: "图片地址不受支持"}
 	}
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
-		return nil, &SiteError{Kind: ErrKindBadRequest, Message: "图片地址不受支持"}
+		return nil, &SiteError{Site: site.Bilibili, Kind: ErrKindBadRequest, Message: "图片地址不受支持"}
 	}
 	u.Path = strings.SplitN(u.Path, "@", 2)[0]
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, &SiteError{Kind: ErrKindBadRequest, Message: "图片地址无效"}
+		return nil, &SiteError{Site: site.Bilibili, Kind: ErrKindBadRequest, Message: "图片地址无效"}
 	}
 	req.Header.Set("User-Agent", c.profile.UserAgent)
 	req.Header.Set("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
@@ -427,7 +428,7 @@ func (c *Client) FetchImageLimited(ctx context.Context, rawURL string, maxBytes 
 	req.Header.Set("Sec-Fetch-Dest", "image")
 	resp, err := c.mediaClient.Do(req)
 	if err != nil {
-		return nil, &SiteError{Kind: ErrKindNetwork, Message: "原图加载失败，请重试", Err: site.UnwrapURLError(err)}
+		return nil, &SiteError{Site: site.Bilibili, Kind: ErrKindNetwork, Message: "原图加载失败，请重试", Err: site.UnwrapURLError(err)}
 	}
 	body := c.WrapMediaReader(resp.Body)
 	defer body.Close()
@@ -441,20 +442,20 @@ func (c *Client) FetchImageLimited(ctx context.Context, rawURL string, maxBytes 
 		return nil, statusErr
 	}
 	if resp.ContentLength > maxBytes {
-		return nil, &SiteError{Kind: ErrKindBadRequest, Message: "图片超过允许的大小上限"}
+		return nil, &SiteError{Site: site.Bilibili, Kind: ErrKindBadRequest, Message: "图片超过允许的大小上限"}
 	}
 	raw, err := io.ReadAll(io.LimitReader(body, maxBytes+1))
 	if err != nil {
-		return nil, &SiteError{Kind: ErrKindNetwork, Message: "原图读取失败，请重试"}
+		return nil, &SiteError{Site: site.Bilibili, Kind: ErrKindNetwork, Message: "原图读取失败，请重试"}
 	}
 	if int64(len(raw)) > maxBytes {
-		return nil, &SiteError{Kind: ErrKindBadRequest, Message: "图片超过允许的大小上限"}
+		return nil, &SiteError{Site: site.Bilibili, Kind: ErrKindBadRequest, Message: "图片超过允许的大小上限"}
 	}
 	if site.LooksLikeExpiredPlaceholderImageBytesForSite(site.Bilibili, raw, u.String(), 0, 0, false) {
 		if fbData, ok := c.tryPublicImageCDNFallback(ctx, u.String(), maxBytes); ok {
 			return fbData, nil
 		}
-		return nil, &SiteError{Kind: ErrKindUnavailable, Message: "图片已在源站失效"}
+		return nil, &SiteError{Site: site.Bilibili, Kind: ErrKindUnavailable, Message: "图片已在源站失效"}
 	}
 	return raw, nil
 }
@@ -476,6 +477,7 @@ func (c *Client) tryPublicImageCDNFallback(ctx context.Context, cleanURL string,
 func (c *Client) WrapMediaReader(rc io.ReadCloser) io.ReadCloser {
 	return site.WrapIdleReadCloser(rc, c.mediaIdleTimeout, func() error {
 		return &SiteError{
+			Site:    site.Bilibili,
 			Kind:    ErrKindNetwork,
 			Message: "媒体流读取超时（超过 30 秒无进展）",
 		}
@@ -716,6 +718,7 @@ func (c *Client) doAPIRequestWithOptions(ctx context.Context, method, fullURL st
 			return nil, nil, err
 		}
 		return nil, nil, &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindNetwork,
 			Endpoint: safeEndpoint,
 			Message:  "请求已取消",
@@ -727,6 +730,7 @@ func (c *Client) doAPIRequestWithOptions(ctx context.Context, method, fullURL st
 	req, err := http.NewRequestWithContext(ctx, method, fullURL, body)
 	if err != nil {
 		return nil, nil, &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindBadRequest,
 			Endpoint: safeEndpoint,
 			Message:  "构造请求失败",
@@ -788,6 +792,7 @@ func (c *Client) doAPIRequestWithOptions(ctx context.Context, method, fullURL st
 	resp, err := c.apiClient.Do(req)
 	if err != nil {
 		return nil, nil, &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindNetwork,
 			Endpoint: safeEndpoint,
 			Message:  "网络请求失败",
@@ -803,6 +808,7 @@ func (c *Client) doAPIRequestWithOptions(ctx context.Context, method, fullURL st
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return resp, nil, &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindNetwork,
 			Endpoint: safeEndpoint,
 			Message:  "读取响应失败",
@@ -811,7 +817,7 @@ func (c *Client) doAPIRequestWithOptions(ctx context.Context, method, fullURL st
 	}
 
 	if int64(len(raw)) > limit {
-		return resp, nil, &SiteError{Kind: ErrKindSchemaChanged, Endpoint: safeEndpoint, Message: "接口响应超过大小上限"}
+		return resp, nil, &SiteError{Site: site.Bilibili, Kind: ErrKindSchemaChanged, Endpoint: safeEndpoint, Message: "接口响应超过大小上限"}
 	}
 	if resp.StatusCode != http.StatusOK {
 		return resp, raw, classifyHTTPStatus(resp.StatusCode, safeEndpoint)
@@ -850,13 +856,14 @@ func (c *Client) doBiliJSONWithOptions(ctx context.Context, method, fullURL stri
 	}
 	if out != nil {
 		if len(payload) == 0 || string(payload) == "null" {
-			return resp, &SiteError{Kind: ErrKindSchemaChanged, Endpoint: safeEndpoint, Message: "接口响应缺少 data"}
+			return resp, &SiteError{Site: site.Bilibili, Kind: ErrKindSchemaChanged, Endpoint: safeEndpoint, Message: "接口响应缺少 data"}
 		}
 		if emptyArrayForMap(payload, out) {
 			return resp, nil
 		}
 		if err := json.Unmarshal(payload, out); err != nil {
 			return resp, &SiteError{
+				Site:     site.Bilibili,
 				Kind:     ErrKindSchemaChanged,
 				Endpoint: safeEndpoint,
 				Message:  "解析接口数据字段失败",
@@ -871,6 +878,7 @@ func (c *Client) decodeBiliEnvelope(raw []byte, safeEndpoint string, expireOn101
 	var env apiEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return nil, &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindSchemaChanged,
 			Endpoint: safeEndpoint,
 			Message:  "接口返回非预期 JSON 结构",
@@ -1015,6 +1023,7 @@ func (c *Client) ensureMixinKeyWithAge(ctx context.Context, forceRefresh bool) (
 	mixin := MixinKey(imgKey, subKey)
 	if mixin == "" {
 		return "", false, 0, &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindSchemaChanged,
 			Endpoint: "/x/web-interface/nav",
 			Message:  "无法从 nav 接口提取有效的 WBI 密钥",
@@ -1065,6 +1074,7 @@ func (c *Client) fetchNavWithReport(ctx context.Context, reportAuto bool) (nav n
 	var env apiEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return navData{}, &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindSchemaChanged,
 			Endpoint: safeEndpoint,
 			Message:  "解析 nav 响应失败",
@@ -1095,6 +1105,7 @@ func (c *Client) ValidateCandidateCookies(ctx context.Context, cookies map[strin
 	filtered := credential.FilterCookieMap(cookies)
 	if filtered["SESSDATA"] == "" {
 		return 0, "", "", &SiteError{
+			Site:    site.Bilibili,
 			Kind:    ErrKindBadRequest,
 			Message: "缺少必需的 SESSDATA 字段",
 		}
@@ -1121,6 +1132,7 @@ func (c *Client) ValidateCandidateCookies(ctx context.Context, cookies map[strin
 	var data navData
 	if err := json.Unmarshal(payload, &data); err != nil {
 		return 0, "", "", &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindSchemaChanged,
 			Endpoint: safeEndpoint,
 			Message:  "解析 nav 数据失败",
@@ -1129,17 +1141,19 @@ func (c *Client) ValidateCandidateCookies(ctx context.Context, cookies map[strin
 	}
 	if !data.IsLogin {
 		return 0, "", "", &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindAuthRequired,
 			Endpoint: safeEndpoint,
 			Message:  "凭证无效或未登录",
 		}
 	}
 	if data.Mid <= 0 {
-		return 0, "", "", &SiteError{Kind: ErrKindSchemaChanged, Endpoint: safeEndpoint, Message: "登录校验缺少有效的账号 ID"}
+		return 0, "", "", &SiteError{Site: site.Bilibili, Kind: ErrKindSchemaChanged, Endpoint: safeEndpoint, Message: "登录校验缺少有效的账号 ID"}
 	}
 	if dede := strings.TrimSpace(filtered["DedeUserID"]); dede != "" && data.Mid > 0 {
 		if dede != fmt.Sprintf("%d", data.Mid) {
 			return 0, "", "", &SiteError{
+				Site:     site.Bilibili,
 				Kind:     ErrKindBadRequest,
 				Endpoint: safeEndpoint,
 				Message:  "Cookie 中的 DedeUserID 与当前登录账号不一致",
@@ -1325,13 +1339,14 @@ func (c *Client) VerifyCredential(ctx context.Context) (credential.Status, error
 		c.expireAuth()
 		st := c.currentAccountStatus()
 		return st, &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindAuthRequired,
 			Endpoint: safeEndpoint,
 			Message:  "登录凭证已失效",
 		}
 	}
 	if data.Mid <= 0 {
-		return c.currentAccountStatus(), &SiteError{Kind: ErrKindSchemaChanged, Endpoint: safeEndpoint, Message: "登录校验缺少有效的账号 ID"}
+		return c.currentAccountStatus(), &SiteError{Site: site.Bilibili, Kind: ErrKindSchemaChanged, Endpoint: safeEndpoint, Message: "登录校验缺少有效的账号 ID"}
 	}
 	if imgKey, subKey := ExtractWBIKey(data.WbiImg.ImgURL), ExtractWBIKey(data.WbiImg.SubURL); imgKey != "" && subKey != "" {
 		c.setWBIKeysFresh(imgKey, subKey)

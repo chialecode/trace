@@ -55,6 +55,7 @@ func (c *Client) DanmakuXMLWithOptions(ctx context.Context, cid int64, durationS
 	}
 	if cid <= 0 {
 		return nil, &SiteError{
+			Site:    site.Bilibili,
 			Kind:    ErrKindBadRequest,
 			Message: "获取弹幕需要有效的 cid",
 		}
@@ -92,6 +93,7 @@ func (c *Client) DanmakuXMLWithOptions(ctx context.Context, cid int64, durationS
 		elems, err := DecodeDmSegMobileReply(raw)
 		if err != nil {
 			return nil, &SiteError{
+				Site:     site.Bilibili,
 				Kind:     ErrKindSchemaChanged,
 				Endpoint: safeEndpoint,
 				Message:  "解析弹幕 protobuf 分片失败",
@@ -142,6 +144,7 @@ func (c *Client) fetchDanmakuSegment(ctx context.Context, q url.Values, videoID 
 				return nil, safeEndpoint, false, false, envErr
 			}
 			return nil, safeEndpoint, false, false, &SiteError{
+				Site:     site.Bilibili,
 				Kind:     ErrKindUnavailable,
 				Endpoint: safeEndpoint,
 				Message:  "弹幕接口返回错误响应",
@@ -189,6 +192,7 @@ func (c *Client) fetchDanmakuSegmentWBI(ctx context.Context, baseParams url.Valu
 				return nil, safeEndpoint, false, envErr
 			}
 			return nil, safeEndpoint, false, &SiteError{
+				Site:     site.Bilibili,
 				Kind:     ErrKindUnavailable,
 				Endpoint: safeEndpoint,
 				Message:  "弹幕接口返回错误响应",

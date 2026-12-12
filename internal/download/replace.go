@@ -929,11 +929,11 @@ func (m *Manager) stageSingleBilibiliPart(
 				return nil, rErr
 			}
 			if fresh.Mode != plan.Mode {
-				return nil, &site.Error{Kind: site.ErrKindUnavailable, Message: "续传地址画质变化"}
+				return nil, &site.Error{Site: site.Bilibili, Kind: site.ErrKindUnavailable, Message: "续传地址画质变化"}
 			}
 			matched, ok := fresh.VideoStreamMatching(cand.Quality, cand.CodecID, cand.Codecs)
 			if !ok {
-				return nil, &site.Error{Kind: site.ErrKindUnavailable, Message: "续传地址画质变化"}
+				return nil, &site.Error{Site: site.Bilibili, Kind: site.ErrKindUnavailable, Message: "续传地址画质变化"}
 			}
 			return matched.URLs, nil
 		}
@@ -949,7 +949,7 @@ func (m *Manager) stageSingleBilibiliPart(
 				cand = fresh.FallbackAudio
 			}
 			if orig == nil || cand == nil || cand.Quality != orig.Quality {
-				return nil, &site.Error{Kind: site.ErrKindUnavailable, Message: "续传地址音质变化"}
+				return nil, &site.Error{Site: site.Bilibili, Kind: site.ErrKindUnavailable, Message: "续传地址音质变化"}
 			}
 			return cand.URLs, nil
 		}
