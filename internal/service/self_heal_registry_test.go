@@ -84,16 +84,17 @@ func newIdleSelfHealTestBackend(t *testing.T, clockTime time.Time) (*Backend, st
 	preMarkers := selfHealFile{
 		Version: selfHealSchemaVersion,
 		Markers: map[string]SelfHealMarkerRecord{
-			selfHealMarkerSwapV1:                         {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
-			selfHealMarkerHashMismatchLocalModifiedV1:    {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
-			selfHealMarkerMediaIDOfflineBackfillV2:       {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
-			selfHealMarkerBiliVideoTextHistoryBackfillV1: {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
-			selfHealMarkerStockQualityRecheckSeedV1:      {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
-			selfHealMarkerStockBiliProbedRecheckSeedV1:   {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
-			selfHealMarkerStockDyWbRetryRecheckSeedV1:    {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
-			selfHealMarkerWeiboBlockedCardCoverV1:        {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
-			selfHealMarkerDouyinStory25BackfillV1:        {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
-			selfHealMarkerWeiboVideoValidationBackfillV1: {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
+			selfHealMarkerSwapV1:                               {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
+			selfHealMarkerHashMismatchLocalModifiedV1:          {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
+			selfHealMarkerMediaIDOfflineBackfillV2:             {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
+			selfHealMarkerBiliVideoTextHistoryBackfillV1:       {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
+			selfHealMarkerStockQualityRecheckSeedV1:            {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
+			selfHealMarkerStockBiliProbedRecheckSeedV1:         {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
+			selfHealMarkerStockDyWbRetryRecheckSeedV1:          {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
+			selfHealMarkerWeiboBlockedCardCoverV1:              {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
+			selfHealMarkerDouyinStory25BackfillV1:              {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
+			selfHealMarkerWeiboVideoValidationBackfillV1:       {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
+			selfHealMarkerStockXUnidentifiedQuoteRecheckSeedV1: {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
 		},
 	}
 	if err := storage.WriteJSONAtomic(filepath.Join(loc.DataDir, selfHealFileName), preMarkers, 0o600); err != nil {
@@ -130,6 +131,7 @@ func TestDefaultStockMetadataHealPassesRegistryValid(t *testing.T) {
 		selfHealMarkerWeiboBlockedCardCoverV1,
 		selfHealMarkerDouyinStory25BackfillV1,
 		selfHealMarkerWeiboVideoValidationBackfillV1,
+		selfHealMarkerStockXUnidentifiedQuoteRecheckSeedV1,
 	}
 	if len(passes1) != len(wantMarkers) {
 		t.Fatalf("defaultStockMetadataHealPasses len = %d, want %d", len(passes1), len(wantMarkers))
@@ -917,6 +919,7 @@ func TestStockMetadataHealRunnerRealPassesCoalesceAndNewBackendNonBlocking(t *te
 		selfHealMarkerWeiboBlockedCardCoverV1,
 		selfHealMarkerDouyinStory25BackfillV1,
 		selfHealMarkerWeiboVideoValidationBackfillV1,
+		selfHealMarkerStockXUnidentifiedQuoteRecheckSeedV1,
 	} {
 		if !b.selfHeal.hasMarker(m) {
 			t.Fatalf("missing expected Phase 2A marker %q", m)

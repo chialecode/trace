@@ -1416,11 +1416,7 @@ func (j *qualityRecheckJob) stepSubscribedTimelineLocked(
 					}
 					delete(pendingForUID, id)
 					p := pg.Posts[i]
-					// Skip preview/unavailable/incomplete timeline payloads so Tier 2 GetPost verifies.
-					if p.Unavailable || p.IsPreviewDisplay ||
-						(p.OriginUnavailable && meta.Origin != nil && !meta.Origin.Unavailable) ||
-						(p.IsQuote && p.Quoted == nil && !p.OriginUnavailable && meta.Origin != nil) ||
-						p.HasUnresolvedQuote() {
+					if xTimelinePostNeedsDetail(&p, meta) {
 						continue
 					}
 					cp := p
@@ -2191,4 +2187,17 @@ func (b *Backend) executeOneQualityRecheckItem(
 		}
 	}
 	return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true}, nil, nil, nil
+}
+
+// xTimelinePostNeedsDetail reports whether a timeline payload cannot stand in
+// for the item's own TweetDetail read, so Tier 2 GetPost verifies it instead:
+// preview, unavailable or incomplete payloads, a quote named without its body,
+// and an item whose stored quote names no post (#412), which only GetPost can
+// read by the ID in its links.
+func xTimelinePostNeedsDetail(p *x.Post, meta library.ItemMetadata) bool {
+	return p.Unavailable || p.IsPreviewDisplay ||
+		(p.OriginUnavailable && meta.Origin != nil && !meta.Origin.Unavailable) ||
+		(p.IsQuote && p.Quoted == nil && !p.OriginUnavailable && meta.Origin != nil) ||
+		p.HasUnresolvedQuote() ||
+		itemHasUnidentifiedXQuote(meta)
 }

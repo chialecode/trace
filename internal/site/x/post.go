@@ -1428,6 +1428,13 @@ func quotedRefFromNode(node *rawTweetResultNode, leg *rawTweetLegacy) *QuotedRef
 	}
 }
 
+// StatusIDFromURL returns the status ID of an X post URL of the form
+// /<handle>/status/<id>, or "" when raw is not one.
+func StatusIDFromURL(raw string) string {
+	_, id := quotedPermalinkParts(raw)
+	return id
+}
+
 // quotedPermalinkParts reads the handle and status ID from an X status URL of
 // the form /<handle>/status/<id>; either part is empty when absent or invalid.
 func quotedPermalinkParts(raw string) (handle, statusID string) {

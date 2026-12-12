@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -2856,6 +2857,26 @@ func buildLibraryOriginFromXPost(post *x.Post) *library.ItemOrigin {
 	}
 }
 
+// xOriginReplacesUnidentified reports whether a remote origin should replace a
+// local one that names no post: stored as unavailable without an ID (#412), or
+// a bare reference to the same post (download.IsBareOriginReference). The remote origin
+// must come from reading that post, so its author is known or it is marked
+// unavailable with its ID.
+func xOriginReplacesUnidentified(local, remote *library.ItemOrigin) bool {
+	if local == nil || remote == nil {
+		return false
+	}
+	remoteID := strings.TrimSpace(remote.ID)
+	if remoteID == "" || (!remote.Unavailable && strings.TrimSpace(remote.Author.UID) == "") {
+		return false
+	}
+	localID := strings.TrimSpace(local.ID)
+	if local.Unavailable {
+		return localID == ""
+	}
+	return localID == remoteID && download.IsBareOriginReference(local)
+}
+
 func xNeedsTier0MetadataBackfill(meta library.ItemMetadata, post *x.Post) bool {
 	cp := meta
 	if cp.Origin != nil {
@@ -2886,15 +2907,21 @@ func applyXTier0MetadataBackfill(meta *library.ItemMetadata, post *x.Post) bool 
 		}
 	}
 	if remoteOrigin := buildLibraryOriginFromXPost(post); remoteOrigin != nil {
-		if meta.Origin == nil {
-			meta.Origin = remoteOrigin
-			changed = true
+		if meta.Origin == nil || xOriginReplacesUnidentified(meta.Origin, remoteOrigin) {
+			// The stored nested snapshot still outlives a placeholder for it.
+			if merged := download.PreserveStoredOrigin(remoteOrigin, meta.Origin); !reflect.DeepEqual(merged, meta.Origin) {
+				meta.Origin = merged
+				changed = true
+			}
 		} else {
 			if meta.Origin.InReplyTo == nil && remoteOrigin.InReplyTo != nil {
 				meta.Origin.InReplyTo = remoteOrigin.InReplyTo
 				changed = true
 			}
 			if meta.Origin.Origin == nil && remoteOrigin.Origin != nil {
+				meta.Origin.Origin = remoteOrigin.Origin
+				changed = true
+			} else if xOriginReplacesUnidentified(meta.Origin.Origin, remoteOrigin.Origin) {
 				meta.Origin.Origin = remoteOrigin.Origin
 				changed = true
 			}

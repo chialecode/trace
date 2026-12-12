@@ -81,6 +81,12 @@ const (
 	// video hosts).
 	selfHealMarkerWeiboVideoValidationBackfillV1 = "weibo_video_validation_backfill_v1"
 
+	// selfHealMarkerStockXUnidentifiedQuoteRecheckSeedV1 gates the one-time
+	// startup pass for issue #414: X items whose quote was stored as an
+	// unavailable origin without an ID while their links still carry the quoted
+	// post's URL (the #412 misreading) are seeded into quality_recheck once.
+	selfHealMarkerStockXUnidentifiedQuoteRecheckSeedV1 = "stock_x_unidentified_quote_recheck_seed_v1"
+
 	// QuarantineNoticeSourceSwapRecovery identifies quarantine notices produced
 	// by interrupted swap recovery / startup self-heal (#291).
 	QuarantineNoticeSourceSwapRecovery = "swap_recovery"

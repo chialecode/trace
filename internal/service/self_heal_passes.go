@@ -10,6 +10,7 @@ import (
 	"trace.invalid/trace/internal/download"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/site/x"
 )
 
 // defaultStockMetadataHealPasses returns fresh per-run instances of all
@@ -29,6 +30,7 @@ func defaultStockMetadataHealPasses() []stockMetadataHealPass {
 		&weiboBlockedCardCoverHealPass{},
 		&douyinStory25BackfillPass{},
 		&weiboVideoValidationBackfillPass{},
+		&stockXUnidentifiedQuoteRecheckSeedPass{},
 	}
 }
 
@@ -1304,6 +1306,92 @@ func itemHasWeiboVideoValidationMissing(meta library.ItemMetadata) bool {
 			return true
 		}
 		if isWeiboVideoValidationErrorText(reason) {
+			return true
+		}
+	}
+	return false
+}
+
+// 9. One-time stock X quote recheck seed (#414): before #412, a quote whose
+// body the response left out was stored as an unavailable origin without an
+// ID. Items whose outer or nested origin is in that state while their links
+// still carry another post's URL are seeded into the X quality_recheck queue
+// once; GetPost then reads the quote by ID and Tier 0 replaces the origin (0
+// network requests here, item.json untouched).
+type stockXUnidentifiedQuoteRecheckSeedPass struct {
+	cands map[site.ID][]library.ItemMetadata
+}
+
+func (p *stockXUnidentifiedQuoteRecheckSeedPass) Marker() string {
+	return selfHealMarkerStockXUnidentifiedQuoteRecheckSeedV1
+}
+
+func (p *stockXUnidentifiedQuoteRecheckSeedPass) Enabled(b *Backend) bool {
+	return b.profile != ProfileRemote && !b.lib.AllowMovedFiles() && b.queue != nil
+}
+
+func (p *stockXUnidentifiedQuoteRecheckSeedPass) Prepare(context.Context, *Backend) error {
+	p.cands = make(map[site.ID][]library.ItemMetadata, 1)
+	return nil
+}
+
+func (p *stockXUnidentifiedQuoteRecheckSeedPass) Eligible(meta library.ItemMetadata, _ time.Time) bool {
+	return itemHasUnidentifiedXQuote(meta)
+}
+
+func (p *stockXUnidentifiedQuoteRecheckSeedPass) Apply(
+	_ context.Context,
+	_ *Backend,
+	meta *library.ItemMetadata,
+	_ stockMetadataHealItemContext,
+) stockMetadataHealApplyResult {
+	if !itemHasUnidentifiedXQuote(*meta) {
+		return stockMetadataHealApplyResult{}
+	}
+	return stockMetadataHealApplyResult{
+		OnCommitted: func(_ context.Context, _ *Backend, saved library.ItemMetadata) {
+			p.cands[site.X] = append(p.cands[site.X], saved)
+		},
+	}
+}
+
+func (p *stockXUnidentifiedQuoteRecheckSeedPass) Finalize(_ context.Context, b *Backend) stockMetadataHealOutcome {
+	seeded, enqueueFailed := enqueueSortedStockRecheckCandidates(b, p.Marker(), []site.ID{site.X}, p.cands)
+	n := seeded[site.X]
+	return buildSelfHealSummaryOutcome(
+		p.Marker(),
+		!enqueueFailed,
+		map[string]int{"x": n},
+		fmt.Sprintf("x=%d", n),
+		0,
+	)
+}
+
+// itemHasUnidentifiedXQuote reports whether an X item's outer origin, or the
+// one nested inside it, is unavailable without an ID while the links of the
+// post holding it name another X post.
+func itemHasUnidentifiedXQuote(meta library.ItemMetadata) bool {
+	if !strings.EqualFold(strings.TrimSpace(meta.Site), string(site.X)) ||
+		meta.IsArchivedSnapshot() ||
+		meta.IsSyntheticLocal() ||
+		library.IsAutoRecheckSkipped(meta) {
+		return false
+	}
+	o := meta.Origin
+	if o == nil {
+		return false
+	}
+	return xOriginUnidentifiedWithLinkedPost(o, meta.Links, meta.RawID) ||
+		(o.Origin != nil && xOriginUnidentifiedWithLinkedPost(o.Origin, o.Links, o.ID))
+}
+
+func xOriginUnidentifiedWithLinkedPost(o *library.ItemOrigin, holderLinks []library.ItemLink, holderID string) bool {
+	if !o.Unavailable || strings.TrimSpace(o.ID) != "" {
+		return false
+	}
+	holderID = strings.TrimSpace(holderID)
+	for _, l := range holderLinks {
+		if id := x.StatusIDFromURL(l.URL); id != "" && id != holderID {
 			return true
 		}
 	}

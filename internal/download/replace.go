@@ -1705,11 +1705,11 @@ func cloneLibraryOriginDepth(src *library.ItemOrigin, depth int) *library.ItemOr
 	return &cp
 }
 
-// isBareOriginReference reports whether orig only names a post (ID, link,
+// IsBareOriginReference reports whether orig only names a post (ID, link,
 // handle) with nothing read from it, as stored for an X quote whose body the
 // response left out (#412). Like an unavailable placeholder it never
 // supersedes a valid snapshot of the same post.
-func isBareOriginReference(orig *library.ItemOrigin) bool {
+func IsBareOriginReference(orig *library.ItemOrigin) bool {
 	return orig != nil && !orig.Unavailable && strings.TrimSpace(orig.ID) != "" &&
 		strings.TrimSpace(orig.Text) == "" && strings.TrimSpace(orig.Title) == "" &&
 		strings.TrimSpace(orig.Author.UID) == "" && strings.TrimSpace(orig.Author.Name) == "" &&
@@ -1732,7 +1732,7 @@ func preserveValidOriginSnapshot(candidate, prev *library.ItemOrigin, isConflict
 	if forceOverwrite {
 		return candidate, false
 	}
-	bareRef := isBareOriginReference(candidate)
+	bareRef := IsBareOriginReference(candidate)
 	if isValidLocalOriginSnapshot(prev) && (candidate == nil || candidate.Unavailable || bareRef) {
 		sameOrigin := candidate == nil || candidate.ID == "" || prev.ID == "" || candidate.ID == prev.ID
 		// A bare reference to a different post is news, not a placeholder.
@@ -1752,6 +1752,14 @@ func preserveValidOriginSnapshot(candidate, prev *library.ItemOrigin, isConflict
 		}
 	}
 	return candidate, false
+}
+
+// PreserveStoredOrigin applies the same protection outside a download: a
+// stored snapshot, or its depth-1 nested snapshot, survives an unavailable,
+// missing or bare candidate for the same post.
+func PreserveStoredOrigin(candidate, stored *library.ItemOrigin) *library.ItemOrigin {
+	out, _ := preserveValidOriginSnapshot(candidate, stored, false, false, 0)
+	return out
 }
 
 // preserveValidLocalOrigin ensures a valid local Origin (and its fromOrigin media)
