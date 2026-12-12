@@ -1705,6 +1705,17 @@ func cloneLibraryOriginDepth(src *library.ItemOrigin, depth int) *library.ItemOr
 	return &cp
 }
 
+// isBareOriginReference reports whether orig only names a post (ID, link,
+// handle) with nothing read from it, as stored for an X quote whose body the
+// response left out (#412). Like an unavailable placeholder it never
+// supersedes a valid snapshot of the same post.
+func isBareOriginReference(orig *library.ItemOrigin) bool {
+	return orig != nil && !orig.Unavailable && strings.TrimSpace(orig.ID) != "" &&
+		strings.TrimSpace(orig.Text) == "" && strings.TrimSpace(orig.Title) == "" &&
+		strings.TrimSpace(orig.Author.UID) == "" && strings.TrimSpace(orig.Author.Name) == "" &&
+		orig.PubTs == 0 && orig.Card == nil
+}
+
 func isValidLocalOriginSnapshot(orig *library.ItemOrigin) bool {
 	return orig != nil && !orig.Unavailable &&
 		(strings.TrimSpace(orig.Text) != "" ||
@@ -1721,9 +1732,11 @@ func preserveValidOriginSnapshot(candidate, prev *library.ItemOrigin, isConflict
 	if forceOverwrite {
 		return candidate, false
 	}
-	if isValidLocalOriginSnapshot(prev) && (candidate == nil || candidate.Unavailable) {
+	bareRef := isBareOriginReference(candidate)
+	if isValidLocalOriginSnapshot(prev) && (candidate == nil || candidate.Unavailable || bareRef) {
 		sameOrigin := candidate == nil || candidate.ID == "" || prev.ID == "" || candidate.ID == prev.ID
-		if !isConflictReplace || (candidate != nil && candidate.Unavailable && sameOrigin) {
+		// A bare reference to a different post is news, not a placeholder.
+		if (!bareRef || sameOrigin) && (!isConflictReplace || (candidate != nil && sameOrigin)) {
 			return cloneLibraryOriginDepth(prev, depth), true
 		}
 	}

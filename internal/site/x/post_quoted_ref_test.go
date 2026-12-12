@@ -278,3 +278,117 @@ func TestGetPostResolvesQuoteNamedWithoutBody(t *testing.T) {
 		}
 	})
 }
+
+func TestParseQuoteRefEdgeCases(t *testing.T) {
+	t.Parallel()
+	c := &Client{}
+	const (
+		postID   = "1791257321273790031"
+		quotedID = "1791257321273790032"
+	)
+	t.Run("retweet wrapper with an unreadable origin and a mirrored quote id names nothing", func(t *testing.T) {
+		outer := `{
+			"__typename": "Tweet",
+			"rest_id": "` + postID + `",
+			"core": {"user_results": {"result": ` + makeUserCoreJSON("1000000000000000001", "rt_user", "RT User", "") + `}},
+			"legacy": {"id_str": "` + postID + `", "full_text": "RT @gone: x", "is_quote_status": true, "quoted_status_id_str": "` + quotedID + `",
+				"retweeted_status_result": {"result": {}}}
+		}`
+		post := c.parseTweetResult(json.RawMessage(outer), 0)
+		if post == nil || !post.IsRetweet || post.Retweeted != nil {
+			t.Fatalf("post = %+v, want a retweet with an unreadable origin", post)
+		}
+		if post.QuotedRef != nil || !post.OriginUnavailable {
+			t.Fatalf("QuotedRef = %+v OriginUnavailable = %v, want no reference and unavailable", post.QuotedRef, post.OriginUnavailable)
+		}
+	})
+	t.Run("an empty quoted_status_result stays unavailable even with an id", func(t *testing.T) {
+		post := c.parseTweetResult(json.RawMessage(quoteWithoutBodyJSON(postID, "1000000000000000001", "quoting_user",
+			`, "quoted_status_id_str": "`+quotedID+`"`, `"quoted_status_result": {"result": {}},`)), 0)
+		if post == nil || post.QuotedRef != nil || !post.OriginUnavailable {
+			t.Fatalf("post = %+v, want unavailable without a reference", post)
+		}
+	})
+}
+
+func TestGetPostQuoteRefFetchOutcomes(t *testing.T) {
+	t.Parallel()
+	const (
+		focalID  = "1791257321273790041"
+		quotedID = "1791257321273790042"
+		innerID  = "1791257321273790043"
+	)
+	focal := quoteWithoutBodyJSON(focalID, "1000000000000000001", "quoting_user",
+		`, "quoted_status_id_str": "`+quotedID+`", "quoted_status_permalink": {"expanded": "https://x.com/quoted_author/status/`+quotedID+`"}`, "")
+	focalEntries := makeTweetEntry("tweet-"+focalID, focal)
+	errorReply := func(status int, body string) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		}
+	}
+
+	t.Run("the fetched quote's own quote is fetched too", func(t *testing.T) {
+		t.Parallel()
+		quoted := quoteWithoutBodyJSON(quotedID, "1000000000000000002", "quoted_author",
+			`, "quoted_status_id_str": "`+innerID+`"`, "")
+		inner := `{
+			"__typename": "Tweet", "rest_id": "` + innerID + `",
+			"core": {"user_results": {"result": ` + makeUserCoreJSON("1000000000000000003", "inner_author", "Inner", "") + `}},
+			"legacy": {"id_str": "` + innerID + `", "user_id_str": "1000000000000000003", "full_text": "inner post"}
+		}`
+		srv := &quotedRefDetailServer{calls: map[string]int{}, reply: map[string]func(http.ResponseWriter){
+			focalID:  writeDetail(focalEntries),
+			quotedID: writeDetail(makeTweetEntry("tweet-"+quotedID, quoted)),
+			innerID:  writeDetail(makeTweetEntry("tweet-"+innerID, inner)),
+		}}
+		_, client := newSynthFrontendHarnessWithOpts(t, srv.handle, newTestXStore(t, "auth_token=SYNTH_QREF_11; ct0=SynthCT0QRef11"), nil)
+		post, err := client.GetPost(context.Background(), focalID)
+		if err != nil {
+			t.Fatalf("GetPost: %v", err)
+		}
+		if srv.count(quotedID) != 1 || srv.count(innerID) != 1 {
+			t.Fatalf("TweetDetail calls = %v, want one per quote", srv.calls)
+		}
+		if post.HasUnresolvedQuote() || post.Quoted == nil || post.Quoted.Quoted == nil || post.Quoted.Quoted.Text != "inner post" {
+			t.Fatalf("post quote chain = %+v, want both levels read", post.Quoted)
+		}
+	})
+
+	t.Run("a protected quoted post becomes unavailable with X's reason", func(t *testing.T) {
+		t.Parallel()
+		srv := &quotedRefDetailServer{calls: map[string]int{}, reply: map[string]func(http.ResponseWriter){
+			focalID:  writeDetail(focalEntries),
+			quotedID: writeDetail(makeTweetEntry("tweet-"+quotedID, `{"__typename": "TweetUnavailable", "reason": "Protected"}`)),
+		}}
+		_, client := newSynthFrontendHarnessWithOpts(t, srv.handle, newTestXStore(t, "auth_token=SYNTH_QREF_12; ct0=SynthCT0QRef12"), nil)
+		post, err := client.GetPost(context.Background(), focalID)
+		if err != nil {
+			t.Fatalf("GetPost: %v", err)
+		}
+		if !post.OriginUnavailable || post.Quoted == nil || post.Quoted.ID != quotedID || !strings.Contains(post.OriginUnavailableReason, "受保护") {
+			t.Fatalf("post = %+v, want an unavailable quote with the protected reason", post)
+		}
+	})
+
+	for _, tc := range []struct {
+		name  string
+		reply func(http.ResponseWriter)
+	}{
+		{"HTTP 403 risk control", errorReply(http.StatusForbidden, `{"errors":[{"code":0,"message":"Forbidden"}]}`)},
+		{"generic business error", errorReply(http.StatusOK, `{"errors":[{"code":999,"message":"Something odd"}]}`)},
+	} {
+		t.Run(tc.name+" fails the whole post", func(t *testing.T) {
+			t.Parallel()
+			srv := &quotedRefDetailServer{calls: map[string]int{}, reply: map[string]func(http.ResponseWriter){
+				focalID:  writeDetail(focalEntries),
+				quotedID: tc.reply,
+			}}
+			_, client := newSynthFrontendHarnessWithOpts(t, srv.handle, newTestXStore(t, "auth_token=SYNTH_QREF_13; ct0=SynthCT0QRef13"), nil)
+			if post, err := client.GetPost(context.Background(), focalID); err == nil {
+				t.Fatalf("GetPost = %+v, want the error returned", post)
+			}
+		})
+	}
+}

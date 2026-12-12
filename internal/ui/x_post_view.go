@@ -606,8 +606,8 @@ func sameLibraryOrigin(a, b *library.ItemOrigin) bool {
 	return idA != "" && idA == idB
 }
 
-// xQuoteRefOnlyListNotice replaces a quote the list named without its body;
-// opening the post fetches it.
+// xQuoteRefOnlyListNotice marks a quote card the list named without its
+// body; opening the post fetches it.
 const xQuoteRefOnlyListNotice = "引用的帖子内容未随列表返回，打开帖子可查看"
 
 // xQuoteRefOnlyCardNotice fills an origin card whose body was not fetched.
@@ -631,7 +631,16 @@ func xPostDTOToOriginCard(
 		return nil, firstNonEmptyStrUI(origDTO.UnavailableReason, outerUnavailableReason, "原帖已删除或不可查看")
 	}
 	if origDTO.RefOnly {
-		return nil, xQuoteRefOnlyListNotice
+		handle := strings.TrimPrefix(strings.TrimSpace(origDTO.Author.ScreenName), "@")
+		return &PostCardData{
+			ItemKey:      itemKey,
+			Site:         "x",
+			AuthorName:   firstNonEmptyStrUI(handle, "引用的帖子"),
+			AuthorHandle: handle,
+			URL:          origDTO.CanonicalURL,
+			XStatusID:    origDTO.ID,
+			Incomplete:   true,
+		}, ""
 	}
 	var origPages []douyinNoteRenderPage
 	var origVid *PostVideo

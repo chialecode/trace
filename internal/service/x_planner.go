@@ -602,7 +602,6 @@ func buildXPlannedThreadOrigin(tp *x.Post) *download.PlannedOrigin {
 			ID:             ref.ID,
 			CanonicalURL:   x.SafePublicWebURL(ref.URL),
 			AuthorUniqueID: ref.ScreenName,
-			AuthorName:     ref.ScreenName,
 		}
 	}
 	if tp.IsQuote && tp.OriginUnavailable {

@@ -348,55 +348,89 @@ func (c *Client) GetPost(ctx context.Context, statusID string) (*Post, error) {
 }
 
 // resolveQuotedRefs replaces each quote that the payload names without a body
-// with the post fetched by its ID: the post's own quote and the quote inside
-// the origin it retweets or quotes. Each costs one TweetDetail request and is
-// not resolved further; thread parts keep their references. A quoted post X
-// reports as deleted or not viewable becomes an unavailable origin; any other
+// with the post fetched by its ID: first the post's own quote, then the quote
+// inside the origin it retweets or quotes (including an origin fetched by the
+// first step). Each costs one TweetDetail request, at most three in all;
+// thread parts keep their references. A quoted post X reports as deleted or
+// not viewable becomes an unavailable origin that keeps its ID; any other
 // failure is returned so callers never store a half-read post.
 func (c *Client) resolveQuotedRefs(ctx context.Context, post *Post) error {
 	if post == nil {
 		return nil
 	}
-	for _, holder := range []*Post{post, post.Retweeted, post.Quoted} {
-		if holder == nil || holder.QuotedRef == nil {
-			continue
-		}
-		ref := holder.QuotedRef
-		quoted, err := c.fetchTweetDetail(ctx, ref.ID)
-		if err != nil {
-			kind := site.KindOf(err)
-			if kind != site.ErrKindUnavailable && kind != site.ErrKindForbidden {
-				return err
-			}
-			reason := "引用的原帖已被删除或不可见"
-			var se *site.Error
-			if errors.As(err, &se) && strings.TrimSpace(se.Message) != "" {
-				reason = strings.TrimSpace(se.Message)
-			}
-			holder.Quoted = &Post{
-				ID:                ref.ID,
-				Author:            AuthorSummary{ScreenName: ref.ScreenName},
-				CanonicalURL:      ref.URL,
-				Unavailable:       true,
-				UnavailableReason: reason,
-				UnavailableKind:   kind,
-			}
-			holder.OriginUnavailable = true
-			holder.OriginUnavailableReason = reason
-			holder.QuotedRef = nil
-			continue
-		}
-		// An embedded quote never carries its author's self-reply thread.
-		quoted.ThreadAncestors, quoted.Thread = nil, nil
-		holder.Quoted = quoted
-		holder.QuotedRef = nil
-		if quoted.HasHLSOnlyVideo {
-			holder.HasHLSOnlyVideo = true
-			post.HasHLSOnlyVideo = true
+	if err := c.resolveQuotedRef(ctx, post, post); err != nil {
+		return err
+	}
+	for _, holder := range []*Post{post.Retweeted, post.Quoted} {
+		if err := c.resolveQuotedRef(ctx, post, holder); err != nil {
+			return err
 		}
 	}
 	return nil
 }
+
+func (c *Client) resolveQuotedRef(ctx context.Context, root, holder *Post) error {
+	if holder == nil || holder.QuotedRef == nil {
+		return nil
+	}
+	ref := holder.QuotedRef
+	quoted, err := c.fetchTweetDetail(ctx, ref.ID)
+	if err != nil {
+		if !isQuotedPostGone(err) {
+			return err
+		}
+		reason, kind := "引用的原帖已被删除或不可见", site.ErrKindUnavailable
+		var se *site.Error
+		if errors.As(err, &se) && se != nil {
+			reason = firstNonEmpty(strings.TrimSpace(se.Message), reason)
+			kind = firstNonEmpty(se.Kind, kind)
+		}
+		holder.Quoted = &Post{
+			ID:                ref.ID,
+			Author:            AuthorSummary{ScreenName: ref.ScreenName},
+			CanonicalURL:      ref.URL,
+			Unavailable:       true,
+			UnavailableReason: reason,
+			UnavailableKind:   kind,
+		}
+		holder.OriginUnavailable = true
+		holder.OriginUnavailableReason = reason
+		holder.QuotedRef = nil
+		return nil
+	}
+	// An embedded quote never carries its author's self-reply thread.
+	quoted.ThreadAncestors, quoted.Thread = nil, nil
+	holder.Quoted = quoted
+	holder.QuotedRef = nil
+	if quoted.HasHLSOnlyVideo {
+		holder.HasHLSOnlyVideo = true
+		root.HasHLSOnlyVideo = true
+	}
+	return nil
+}
+
+// quotedPostGoneCodes are the X error codes that speak about one post or its
+// author (not found, suspended, protected, blocked), never about the session.
+var quotedPostGoneCodes = map[int]bool{34: true, 37: true, 50: true, 63: true, 136: true, 144: true, 161: true, 179: true, 219: true}
+
+// isQuotedPostGone reports whether a TweetDetail error says the requested post
+// itself is deleted or not viewable: a tombstone or TweetUnavailable focal
+// entry, or one of quotedPostGoneCodes. Generic business errors and
+// message-only matches do not count.
+func isQuotedPostGone(err error) bool {
+	if errors.Is(err, errFocalTweetUnavailable) {
+		return true
+	}
+	var se *site.Error
+	if !errors.As(err, &se) || (se.Kind != site.ErrKindUnavailable && se.Kind != site.ErrKindForbidden) {
+		return false
+	}
+	return quotedPostGoneCodes[se.Code]
+}
+
+// errFocalTweetUnavailable marks a TweetDetail error built from the response's
+// own tombstone, TweetUnavailable entry, or missing focal post.
+var errFocalTweetUnavailable = errors.New("x: TweetDetail focal post unavailable")
 
 func (c *Client) fetchTweetDetail(ctx context.Context, normID string) (*Post, error) {
 	vars := map[string]any{
@@ -591,6 +625,7 @@ func (c *Client) parseTweetDetailData(rawData json.RawMessage, expectedStatusID 
 			Kind:     kind,
 			Endpoint: endpoint,
 			Message:  reason,
+			Err:      errFocalTweetUnavailable,
 		}
 	}
 
@@ -613,6 +648,7 @@ func (c *Client) parseTweetDetailData(rawData json.RawMessage, expectedStatusID 
 			Kind:     site.ErrKindUnavailable,
 			Endpoint: endpoint,
 			Message:  "该 X 帖子不存在或已被删除",
+			Err:      errFocalTweetUnavailable,
 		}
 	}
 
