@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"regexp"
 	"strings"
 )
 
@@ -548,6 +549,9 @@ func DeriveMissingMediaIDsWithSources(meta *ItemMetadata, rawSources map[string]
 					}
 				}
 			}
+			if derived == "" && site == "weibo" && len(meta.NotePages) == 0 {
+				derived = weiboOwnVideoObjectID(*meta)
+			}
 			if derived != "" {
 				meta.DouyinVideo.MediaID = derived
 				changed = true
@@ -652,6 +656,83 @@ func DeriveMissingMediaIDsWithSources(meta *ItemMetadata, rawSources map[string]
 		changed = true
 	}
 	return changed, complete
+}
+
+// weiboOwnVideoObjectID returns the ObjectID of the video card on the post that
+// carries a legacy single video: the origin post when the video came from it,
+// the post itself when it has no origin. Links were saved together with the
+// cached file, so that card names the cached video. A repost whose video is its own has
+// no link that reliably names that video, so nothing is derived. Every
+// recognised video page link counts; two different videos, or a video page
+// link whose ID cannot be read, make the result ambiguous and yield "".
+func weiboOwnVideoObjectID(meta ItemMetadata) string {
+	links := meta.Links
+	if meta.Origin != nil {
+		if !weiboVideoFromOrigin(meta) {
+			return ""
+		}
+		links = meta.Origin.Links
+	}
+	found := ""
+	for _, l := range links {
+		oid, isVideoPage := weiboVideoPageObjectID(l.URL)
+		if !isVideoPage {
+			continue
+		}
+		if oid == "" || (found != "" && found != oid) {
+			return ""
+		}
+		found = oid
+	}
+	return SanitizeMediaToken(found)
+}
+
+func weiboVideoFromOrigin(meta ItemMetadata) bool {
+	if meta.Origin != nil && meta.Origin.VideoFromOrigin {
+		return true
+	}
+	for _, m := range meta.Media {
+		if m.Role == "video" && m.FromOrigin {
+			return true
+		}
+	}
+	return false
+}
+
+var reWeiboVideoObjectID = regexp.MustCompile(`^1034:[A-Za-z0-9_-]{6,64}$`)
+
+// weiboVideoPageObjectID recognises the Weibo video page link forms the
+// resolver accepts and returns the ObjectID they name ("" when unreadable).
+func weiboVideoPageObjectID(raw string) (oid string, isVideoPage bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", false
+	}
+	host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+	segs := strings.Split(strings.Trim(u.Path, "/"), "/")
+	q := u.Query()
+	var candidate string
+	switch {
+	case host == "weibo.com" && len(segs) >= 3 && strings.EqualFold(segs[0], "tv") && strings.EqualFold(segs[1], "show"):
+		candidate = segs[2]
+	case host == "video.weibo.com" && len(segs) >= 1 && strings.EqualFold(segs[0], "show"):
+		candidate = q.Get("fid")
+	case host == "m.weibo.cn" && len(segs) >= 3 && strings.EqualFold(segs[0], "s") && strings.EqualFold(segs[1], "video") && (strings.EqualFold(segs[2], "index") || strings.EqualFold(segs[2], "show")):
+		candidate = q.Get("object_id")
+		if candidate == "" {
+			candidate = q.Get("fid")
+		}
+	default:
+		return "", false
+	}
+	if decoded, err := url.PathUnescape(candidate); err == nil {
+		candidate = decoded
+	}
+	candidate = strings.TrimSpace(candidate)
+	if !reWeiboVideoObjectID.MatchString(candidate) {
+		return "", true
+	}
+	return candidate, true
 }
 
 func deriveNotePageMediaIDOffline(site string, pg NotePageRecord, deriveFromRel func(string) string) string {

@@ -239,7 +239,7 @@ func TestStartupStockSelfHealBiliVideoTextHistoryBackfill(t *testing.T) {
 		"markers": map[string]map[string]any{
 			selfHealMarkerSwapV1:                      {"completedAt": "2026-12-04T00:00:00Z"},
 			selfHealMarkerHashMismatchLocalModifiedV1: {"completedAt": "2026-12-04T00:00:00Z"},
-			selfHealMarkerMediaIDOfflineBackfillV1:    {"completedAt": "2026-12-04T00:00:00Z"},
+			selfHealMarkerMediaIDOfflineBackfillV2:    {"completedAt": "2026-12-04T00:00:00Z"},
 		},
 	}
 	seedSHBytes, _ := json.Marshal(seedSelfHeal)

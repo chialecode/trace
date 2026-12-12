@@ -78,7 +78,7 @@ func (b *Backend) reconcileLegacyInlineURLConflicts() {
 			b.conflicts.markNonLegacyTextConflict(rec.ID, rec.RemoteFingerprint)
 			continue
 		}
-		if !matchesLegacyInlineOnlyConflictFingerprint(rec, localMeta, cleanedMeta) {
+		if !conflictFingerprintMatchesLocal(rec, localMeta, cleanedMeta) {
 			b.conflicts.markNonLegacyTextConflict(rec.ID, rec.RemoteFingerprint)
 			continue
 		}
@@ -214,6 +214,52 @@ func (b *Backend) reconcileLiveNonConflictMedia(rec cacheConflictRecord) bool {
 	return true
 }
 
+// dismissMediaConflictsExplainedByLocalIDs dismisses pending media conflicts the
+// missing local media ID guard raised once the current manifest carries every
+// media ID and its fingerprint equals the one recorded at detection, so the
+// remote side is the same media, edit count, page count, duration and text.
+// It reads the conflict store and the current manifests rather than the items
+// one pass touched, so IDs saved by an interrupted pass or a live inspection
+// are covered too.
+func (b *Backend) dismissMediaConflictsExplainedByLocalIDs() int {
+	if b == nil || b.profile == ProfileRemote || b.conflicts == nil || b.lib == nil {
+		return 0
+	}
+	var keys []string
+	sites := make(map[string]bool)
+	for _, rec := range b.conflicts.pendingByReason(ConflictReasonMedia) {
+		if !library.IsMediaIDProtectedSite(rec.Site) || !download.IsMissingMediaIDGuardSummary(rec.RemoteSummary) {
+			continue
+		}
+		// Older guard wording quotes the remote edit ("第 N 次编辑"); that count
+		// describes the remote revision and must not stand in for the local one.
+		exact := rec
+		exact.RemoteSummary = ""
+		cur, ok, err := b.lib.GetItem(rec.ItemKey)
+		if err != nil || !ok || library.ItemHasMissingMediaIDs(cur) || !conflictFingerprintMatchesLocal(exact, cur, cur) {
+			continue
+		}
+		if b.conflicts.removePendingIfUnchanged(rec) {
+			keys = append(keys, rec.ItemKey)
+			sites[rec.Site] = true
+		}
+	}
+	if len(keys) == 0 {
+		return 0
+	}
+	b.cleanupConflictDownloadTasks(keys)
+	if b.events != nil {
+		batchSite := ""
+		if len(sites) == 1 {
+			for s := range sites {
+				batchSite = s
+			}
+		}
+		b.events.PublishSite(EventCacheConflictsChanged, batchSite, fmt.Sprintf("media_id_backfill:%d", len(keys)))
+	}
+	return len(keys)
+}
+
 // reconcileLiveLegacyTextConflict reconciles an existing pending text_edited conflict
 // when a live comparison (fullCache inspection or ConflictDiff review) confirms that
 // media is unchanged and normalized local/remote text are identical, differing only
@@ -333,7 +379,7 @@ func cleanLegacyTextInItem(meta library.ItemMetadata, extraRemoteLinks []TextLin
 	return cleaned, stripped || hadInline
 }
 
-func matchesLegacyInlineOnlyConflictFingerprint(rec cacheConflictRecord, localMeta, cleanedMeta library.ItemMetadata) bool {
+func conflictFingerprintMatchesLocal(rec cacheConflictRecord, localMeta, cleanedMeta library.ItemMetadata) bool {
 	targetFP := strings.TrimSpace(rec.RemoteFingerprint)
 	if targetFP == "" {
 		return false

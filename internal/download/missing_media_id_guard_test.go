@@ -111,7 +111,7 @@ func TestClassifyWorkPlanMissingMediaIDGuards(t *testing.T) {
 			},
 		}
 		notice, conflict, err := classifyWorkPlanVsLocal(local, plan, local.ItemKey, local.RawID, nil)
-		if err != nil || !conflict || notice.ReasonKind != ConflictReasonMedia {
+		if err != nil || !conflict || notice.ReasonKind != ConflictReasonMedia || !IsMissingMediaIDGuardSummary(notice.RemoteSummary) {
 			t.Fatalf("%s ID-less image dim change/upgrade must conflict: conflict=%v notice=%+v err=%v", s, conflict, notice, err)
 		}
 	}
@@ -157,7 +157,7 @@ func TestClassifyWorkPlanMissingMediaIDGuards(t *testing.T) {
 		MediaID: "v0200fg10000swapped", Width: 1080, Height: 1920, Bitrate: 2000000,
 		VideoURLs: []string{"https://example.invalid/video.mp4"},
 	}
-	if notice, conflict, err := classifyWorkPlanVsLocal(dyVidLocal, dyVidPlan, dyVidLocal.ItemKey, dyVidLocal.RawID, nil); err != nil || !conflict || notice.ReasonKind != ConflictReasonMedia {
+	if notice, conflict, err := classifyWorkPlanVsLocal(dyVidLocal, dyVidPlan, dyVidLocal.ItemKey, dyVidLocal.RawID, nil); err != nil || !conflict || notice.ReasonKind != ConflictReasonMedia || !IsMissingMediaIDGuardSummary(notice.RemoteSummary) {
 		t.Fatalf("Douyin ID-less single video upgrade must conflict: conflict=%v notice=%+v err=%v", conflict, notice, err)
 	}
 
@@ -310,6 +310,42 @@ func TestClassifyWorkPlanMissingMediaIDGuards(t *testing.T) {
 				t.Fatalf("%s swapped same-dims image after offline derivation MUST conflict: conflict=%v notice=%+v err=%v", tc.name, conflict, notice, err)
 			}
 		})
+	}
+}
+
+func TestWeiboLegacySingleVideoVerifiedByOwnVideoLink(t *testing.T) {
+	mp4Bytes := buildSynthSingleMP4ForTest(t, 60)
+	itemDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(itemDir, "video.mp4"), mp4Bytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	local := library.ItemMetadata{
+		Version: 1, Site: "weibo", Kind: "dynamic",
+		ID: "weibo:dynamic:29510", RawID: "29510", ItemKey: "weibo:dynamic:29510",
+		Status: "complete", Text: "旧清单视频", Duration: 2, ItemDir: itemDir,
+		NeedsMediaIDBackfill: true,
+		DouyinVideo:          &library.DouyinVideoInfo{File: "video.mp4", Width: 720, Height: 1280, Bitrate: 500000},
+		Media: []library.MediaFile{
+			{Role: "video", Path: "video.mp4", Bytes: int64(len(mp4Bytes)), SHA256: sha256HexBytes(mp4Bytes), Width: 720, Height: 1280},
+		},
+		Links: []library.ItemLink{{Label: "作者的微博视频", URL: "https://weibo.com/tv/show/1034:5323617005666392"}},
+	}
+	plan := func(mediaID string) WorkDownloadPlan {
+		return WorkDownloadPlan{
+			Site: site.Weibo, Kind: "dynamic", TargetID: "29510", Desc: "旧清单视频", DurationSec: 2,
+			MediaID: mediaID, AssetIDs: []string{mediaID}, Width: 1080, Height: 1920, Bitrate: 2000000,
+			VideoURLs: []string{"https://f.video.weibocdn.com/o0/new.mp4"},
+		}
+	}
+
+	if notice, conflict, err := classifyWorkPlanVsLocal(local, plan("1034:5323617005666392"), local.ItemKey, local.RawID, nil); err != nil || conflict {
+		t.Fatalf("same ObjectID as the cached video link must allow the upgrade: conflict=%v notice=%+v err=%v", conflict, notice, err)
+	}
+	notice, conflict, err := classifyWorkPlanVsLocal(local, plan("1034:9999999999999999"), local.ItemKey, local.RawID, nil)
+	// Once the ID is known the conflict is a real replacement, not a guard
+	// conflict that startup self-heal could later dismiss.
+	if err != nil || !conflict || notice.ReasonKind != ConflictReasonMedia || notice.RemoteSummary == "" || IsMissingMediaIDGuardSummary(notice.RemoteSummary) {
+		t.Fatalf("a different ObjectID must conflict as a replaced video: conflict=%v notice=%+v err=%v", conflict, notice, err)
 	}
 }
 

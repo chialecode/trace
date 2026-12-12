@@ -29,7 +29,7 @@ func seedEarlierSelfHealMarkersBeforeWeiboValidation(t *testing.T, dataDir strin
 		"markers": map[string]map[string]any{
 			selfHealMarkerSwapV1:                         {"completedAt": "2026-12-09T00:00:00Z"},
 			selfHealMarkerHashMismatchLocalModifiedV1:    {"completedAt": "2026-12-09T00:00:00Z"},
-			selfHealMarkerMediaIDOfflineBackfillV1:       {"completedAt": "2026-12-09T00:00:00Z"},
+			selfHealMarkerMediaIDOfflineBackfillV2:       {"completedAt": "2026-12-09T00:00:00Z"},
 			selfHealMarkerBiliVideoTextHistoryBackfillV1: {"completedAt": "2026-12-09T00:00:00Z"},
 			selfHealMarkerStockQualityRecheckSeedV1:      {"completedAt": "2026-12-09T00:00:00Z"},
 			selfHealMarkerStockBiliProbedRecheckSeedV1:   {"completedAt": "2026-12-09T00:00:00Z"},
