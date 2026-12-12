@@ -34,6 +34,7 @@ func (c *Client) UserDynamics(ctx context.Context, hostMid int64, offset string)
 	}
 	if hostMid <= 0 {
 		return UserDynamicsPage{}, &SiteError{
+			Site:    site.Bilibili,
 			Kind:    ErrKindBadRequest,
 			Message: "无效的用户 UID",
 		}
@@ -76,6 +77,7 @@ func (c *Client) DynamicDetail(ctx context.Context, dynID string) (DynamicItem, 
 	dynID = strings.TrimSpace(dynID)
 	if dynID == "" {
 		return DynamicItem{}, &SiteError{
+			Site:    site.Bilibili,
 			Kind:    ErrKindBadRequest,
 			Message: "动态 ID 不能为空",
 		}
@@ -96,6 +98,7 @@ func (c *Client) DynamicDetail(ctx context.Context, dynID string) (DynamicItem, 
 	item := parseDynamicEntry(raw.Item)
 	if item.ID == "" {
 		return DynamicItem{}, &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindSchemaChanged,
 			Endpoint: site.SanitizeEndpoint(fullURL),
 			Message:  "动态详情响应缺少 id_str",

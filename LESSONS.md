@@ -18,6 +18,7 @@
 - **多同类整数字面量参数的签名/协议函数须用命名结构体或独立槽位边界测试逐项校验，不能让单测复用同一调用顺序做自循环验证。** `pickCanaryByte(digest, start, sentinel, fallback)` 三处调用把 `start` 与 `sentinel` 全部写反且自检测试复制了同样参数，宽容接口未拦截这 3 字节掩盖了缺陷，导致高敏接口 `aweme/favorite` 持续静默返回 0 字节直至单变量对照实测才定位。证据：#88（ACT-028，2026-11-25）。出现 1 次。
 - **抖音 Web 请求的 `webid` 须同步服务端响应头 `cookie_ttwidinfo_webid` 并绑定到当前 `ttwid` 哈希，高敏接口冷启动前应自动预热同步，且不得漏判 `x-vc-bdturing-parameters` 响应头。** `aweme/favorite` 会校验查询参数 `webid` 与当前 Cookie `ttwid` 绑定值的一致性；在 `NewClient` 随机生成 19 位 `webid` 且忽略响应头 `cookie_ttwidinfo_webid` 会 100% 触发 `HTTP 200 0B` 与 `x-vc-bdturing-parameters` 动态校验拦截，且只查 `bdturing-verify` 会导致诊断漏报。改为按 `ttwid` SHA-256 哈希维护并签名前原地替换 `webid`、`Favorites` 冷启动自动单飞预热 `profile/self`，并在错误文案与安全日志键中明确记录 `x-vc-bdturing-parameters`。证据：#186（ACT-031，2026-11-28）。出现 1 次。
 - **协议检查与合成测试验证带筛选参数的列表接口时，必须同时核对第 1 页之后的翻页游标（`since_id`/`cursor`/`HasMore`）与终止条件，不能只验证第 1 页条目过滤。** 微博 `ACT-023` V-05 仅检查了 `mymblog?feature=1` 第 1 页返回条数与转发过滤，未核查 `feature=1` 响应不返回 `since_id`，且合成测试服务端照搬了 `feature=0` 的 `since_id`，导致默认启用 `feature=1` 后全部微博手动与定期「全部缓存」在 1 页 API 后提前截断，并与用户页 `feature=0` 游标混用跳过中间原创。证据：#339（2026-12-07，回归自 #165）。出现 1 次。
+- **共享错误类型不要替缺失的站点字段填“兼容默认值”。** `site.Error.Error()` 在 `Site` 为空时默认输出 `bilibili`，哔哩哔哩适配器 121 处错误都靠它显示站点，结果抖音直播的 FLV 格式错误在日志与录制异常里被标成 `bilibili [schema_changed]`，`SiteOf` 又对哔哩哔哩错误返回空串，订阅轮不得不另写“未标站点归给哔哩哔哩”的兜底。适配器错误一律显式填 `Site`（有 AST 守卫测试），不属于任何站点的错误留空、不带前缀。证据：#406（2026-12-12）。出现 1 次。
 
 ## CI
 

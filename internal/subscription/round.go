@@ -1262,15 +1262,6 @@ func (m *Manager) runPostRoundLiveCheck(
 			summary.Errors = append(summary.Errors, err.Error())
 			if isRoundStop(err) {
 				errSite := normalizeSchedulerSite(string(site.SiteOf(err)))
-				if errSite == "" {
-					// Only attribute untagged live-check errors to Bilibili if Bilibili was checked.
-					for _, a := range eligible {
-						if a.Site == string(site.Bilibili) {
-							errSite = string(site.Bilibili)
-							break
-						}
-					}
-				}
 				if errSite != "" {
 					kind := site.KindOf(err)
 					abortedSites[errSite] = kind

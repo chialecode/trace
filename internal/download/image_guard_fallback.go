@@ -800,7 +800,7 @@ func (m *Manager) downloadBilibiliImageStagedWithUpgrade(
 	if dlErr == nil {
 		if site.LooksLikeExpiredPlaceholderImageFileForSite(site.Bilibili, tempFull, rawURL, width, height, isGIFSlot) {
 			_ = os.Remove(tempFull)
-			dlErr = &site.Error{Kind: site.ErrKindUnavailable, Message: WeiboImageUnavailableReason}
+			dlErr = &site.Error{Site: site.Bilibili, Kind: site.ErrKindUnavailable, Message: WeiboImageUnavailableReason}
 			if fbN, fbSHA, fbExt, fbOK := m.tryPublicImageCDNFallbackToFile(ctx, site.Bilibili, []string{rawURL}, width, height, isGIFSlot, tempFull, allowLocal, site.DefaultUserAgent); fbOK {
 				n, sha, sniffedExt, dlErr = fbN, fbSHA, fbExt, nil
 			}
@@ -809,7 +809,7 @@ func (m *Manager) downloadBilibiliImageStagedWithUpgrade(
 			sniffedExt, sErr = sniffImageExtension(tempFull, ct)
 			if sErr != nil {
 				_ = os.Remove(tempFull)
-				dlErr = &site.Error{Kind: site.ErrKindSchemaChanged, Message: sErr.Error()}
+				dlErr = &site.Error{Site: site.Bilibili, Kind: site.ErrKindSchemaChanged, Message: sErr.Error()}
 			}
 		}
 	} else if !isStopError(dlErr) && !isStorageError(dlErr) && ctx.Err() == nil && site.ShouldAttemptImageCDNFallback(dlErr, false) {

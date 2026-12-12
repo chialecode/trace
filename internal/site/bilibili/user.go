@@ -50,6 +50,7 @@ func (c *Client) UserCard(ctx context.Context, mid int64) (UserSpace, error) {
 	}
 	if mid <= 0 {
 		return UserSpace{}, &SiteError{
+			Site:    site.Bilibili,
 			Kind:    ErrKindBadRequest,
 			Message: "无效的用户 UID",
 		}
@@ -92,6 +93,7 @@ func (c *Client) UserCard(ctx context.Context, mid int64) (UserSpace, error) {
 	}
 	if parsedMid != mid {
 		return UserSpace{}, &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindSchemaChanged,
 			Endpoint: "/x/web-interface/card",
 			Message:  "返回的用户 mid 与请求不一致",
@@ -434,6 +436,7 @@ func (c *Client) UserVideos(ctx context.Context, mid int64, pn, ps int, order, k
 	}
 	if mid <= 0 {
 		return UserVideosPage{}, &SiteError{
+			Site:    site.Bilibili,
 			Kind:    ErrKindBadRequest,
 			Message: "无效的用户 UID",
 		}

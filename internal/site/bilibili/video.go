@@ -139,6 +139,7 @@ func (c *Client) VideoDetail(ctx context.Context, bvidOrAid string) (VideoDetail
 	}
 	if raw.BVID == "" {
 		return VideoDetail{}, &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindSchemaChanged,
 			Endpoint: "/x/web-interface/wbi/view",
 			Message:  "视频详情响应缺少 bvid",

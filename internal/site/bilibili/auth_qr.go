@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/chialecode/trace/internal/credential"
+	"github.com/chialecode/trace/internal/site"
 )
 
 // QRSession is returned when starting a QR code login flow.
@@ -52,6 +53,7 @@ func (c *Client) StartQR(ctx context.Context) (QRSession, error) {
 	}
 	if data.URL == "" || data.QRCodeKey == "" {
 		return QRSession{}, &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindSchemaChanged,
 			Endpoint: fullURL,
 			Message:  "二维码生成接口未返回有效的 url 或 qrcode_key",
@@ -61,6 +63,7 @@ func (c *Client) StartQR(ctx context.Context) (QRSession, error) {
 	pngBytes, err := RenderQRPNG(data.URL, 6)
 	if err != nil {
 		return QRSession{}, &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindSchemaChanged,
 			Endpoint: fullURL,
 			Message:  "渲染登录二维码失败",
@@ -76,7 +79,7 @@ func (c *Client) StartQR(ctx context.Context) (QRSession, error) {
 	c.qrMu.Lock()
 	if revision != c.qrRevision || ctx.Err() != nil {
 		c.qrMu.Unlock()
-		return QRSession{}, &SiteError{Kind: ErrKindBadRequest, Message: "扫码流程已取消或替换"}
+		return QRSession{}, &SiteError{Site: site.Bilibili, Kind: ErrKindBadRequest, Message: "扫码流程已取消或替换"}
 	}
 	c.activeQR = &qrFlowState{
 		FlowID:    flowID,
@@ -228,7 +231,7 @@ func (c *Client) PollQR(ctx context.Context, flowID string) (QRPollResult, error
 		}
 
 		if cookies["SESSDATA"] == "" || cookies["bili_jct"] == "" {
-			return QRPollResult{}, &SiteError{Kind: ErrKindSchemaChanged, Message: "扫码结果缺少有效凭证，原凭证已保留"}
+			return QRPollResult{}, &SiteError{Site: site.Bilibili, Kind: ErrKindSchemaChanged, Message: "扫码结果缺少有效凭证，原凭证已保留"}
 		}
 		mid, uname, face, verifyErr := c.ValidateCandidateCookies(ctx, cookies)
 		if verifyErr != nil {
