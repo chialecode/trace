@@ -2738,8 +2738,11 @@ func (b *Backend) applyXSiteBackfillPost(
 		return queueEnqueued{itemKey: meta.ItemKey, probedNoTask: true, reusedListPlan: fromTimeline}, dec.postInspect, &c, nil
 	case inspectEnqueue, inspectProbePaced:
 		var planPtr *download.WorkDownloadPlan
-		if built, bErr := b.buildXWorkPlanFromPost(post); bErr == nil {
-			planPtr = &built
+		// A quote known only by reference leaves the plan to TweetDetail.
+		if !post.HasUnresolvedQuote() {
+			if built, bErr := b.buildXWorkPlanFromPost(post); bErr == nil {
+				planPtr = &built
+			}
 		}
 		var viaCopy *library.ItemVia
 		if meta.Via != nil {

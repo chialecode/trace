@@ -392,6 +392,7 @@ Twitter Snowflake 为 **64 位有符号正整数**（最高位 bit 63 恒为 `0`
   - **纯转帖**：`legacy.retweeted_status_result.result` 非空；缓存时严格遵循 **[DEC-056](../decisions.md#dec-056)**，连同附带图片与视频存于**转发者**目录 `x/<rest_id>/forwards/<outer_id>/` 并在 `item.json` 记录 `via = {reason: "forward", site: "x", uid: <转发者rest_id>, ...}`，完全复用微博已落地的 `DownloadPlan.IsForward` / `Origin*` / `OriginUnavailable*` 契约（`源码阅读（仓库代码，2026-11-22）`）。
   - **引用帖**：`legacy.is_quote_status == true` 且 `quoted_status_result.result` 存在；外层保留作者评论与媒体，内层附引用原帖摘要/媒体。
   - **原帖已删 / 受保护 / 不可见降级**：当转帖或引用内层为 `TweetTombstone`（取 `tombstone.text.text`）、`TweetUnavailable`（取 `reason`）或空对象 `{}` 时，写入 `OriginUnavailable = true` 与提示文案，**绝不因原帖缺失让外层帖子解析或缓存失败**（`社区资料（2026-11-22）`、`推测（2026-11-22）`）。
+  - **只给编号、不给正文的引用**：`legacy.is_quote_status == true` 却没有 `quoted_status_result` 时，X 仍可能在 `legacy.quoted_status_id_str`、`legacy.quoted_status_permalink.expanded`（`/<handle>/status/<id>`）或节点上的 `quotedRefResult.result.rest_id` 里给出被引用帖的编号。这表示响应省略了正文，**不等于原帖已删**。解析时记为引用编号（`Post.QuotedRef`：编号、`@handle`、链接），不写 `OriginUnavailable`；只有三处都给不出合法编号时才按不可见处理。带引用编号的列表载荷不能直接生成缓存计划，`GetPost` 会按编号对主帖自己的引用和其原帖里的引用各补读一次 `TweetDetail`（不再继续往下补，作者自回复串里的引用保留编号）：补读到墓碑或 `TweetUnavailable`（`unavailable` / `forbidden` 类错误）才标不可见并保留编号与原因，其他失败让整次 `GetPost` 失败，不保存只读到一半的帖子。在线列表不额外发请求，显示“引用的帖子内容未随列表返回”。依据：开发版资源库里有 64 条 X 条目的引用被标为不可见，而这些条目的链接里都还保留着被引用帖的地址；其中至少一条的被引用帖在 X 上正常可见（[#412](https://github.com/chialecode/trace/issues/412)，`仓库数据（2026-12-12）`）。具体是哪个接口省略了正文，尚未用真实请求核对（`推测（2026-12-12）`）。
 
 <a id="post-media"></a>
 ### 5.4 图片、GIF、视频多档选流与混排媒体
