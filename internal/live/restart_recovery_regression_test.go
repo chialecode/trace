@@ -803,8 +803,18 @@ func TestSessionEndTriggersFallbackRecoveryForStrandedUnownedPendingPart(t *test
 		if !slices.Equal(segFiles, []string{"part-001.mp4", "part-002.mp4"}) {
 			t.Fatalf("segments after fallback recovery = %v, want [part-001.mp4 part-002.mp4]", segFiles)
 		}
-		if _, err := os.Stat(part1Path); !os.IsNotExist(err) {
-			t.Fatalf("expected part-001.mp4.part removed after fallback recovery, stat=%v", err)
+		// Recovery commits the manifest before it deletes the .part, so the
+		// file can outlive the manifest update by a moment.
+		removeDeadline := time.Now().Add(5 * time.Second)
+		for {
+			_, err := os.Stat(part1Path)
+			if os.IsNotExist(err) {
+				break
+			}
+			if time.Now().After(removeDeadline) {
+				t.Fatalf("expected part-001.mp4.part removed after fallback recovery, stat=%v", err)
+			}
+			time.Sleep(20 * time.Millisecond)
 		}
 	})
 
