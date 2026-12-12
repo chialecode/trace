@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/chialecode/trace/internal/site"
 )
 
 // Read-only lists of the signed-in account (bilibili.md §21). None of these
@@ -78,7 +80,7 @@ func (c *Client) FavFolders(ctx context.Context, mid int64) ([]FavFolder, error)
 		mid = c.credStore.Status().Mid
 	}
 	if mid <= 0 {
-		return nil, &SiteError{Kind: ErrKindAuthRequired, Endpoint: ep, Message: "缺少登录账号 UID，请重新登录"}
+		return nil, &SiteError{Site: site.Bilibili, Kind: ErrKindAuthRequired, Endpoint: ep, Message: "缺少登录账号 UID，请重新登录"}
 	}
 	q := url.Values{}
 	q.Set("up_mid", strconv.FormatInt(mid, 10))
@@ -97,7 +99,7 @@ func (c *Client) FavFolders(ctx context.Context, mid int64) ([]FavFolder, error)
 	out := make([]FavFolder, 0, len(raw.List))
 	for _, f := range raw.List {
 		if f.ID == "" {
-			return nil, &SiteError{Kind: ErrKindSchemaChanged, Endpoint: ep, Message: "收藏夹缺少编号"}
+			return nil, &SiteError{Site: site.Bilibili, Kind: ErrKindSchemaChanged, Endpoint: ep, Message: "收藏夹缺少编号"}
 		}
 		out = append(out, FavFolder{
 			ID:        string(f.ID),
@@ -150,7 +152,7 @@ func (c *Client) FavResources(ctx context.Context, mediaID string, pn int) (FavP
 	}
 	mediaID = strings.TrimSpace(mediaID)
 	if id, err := strconv.ParseInt(mediaID, 10, 64); err != nil || id <= 0 {
-		return FavPage{}, &SiteError{Kind: ErrKindBadRequest, Endpoint: ep, Message: "收藏夹编号无效"}
+		return FavPage{}, &SiteError{Site: site.Bilibili, Kind: ErrKindBadRequest, Endpoint: ep, Message: "收藏夹编号无效"}
 	}
 	if pn <= 0 {
 		pn = 1
@@ -197,7 +199,7 @@ func (c *Client) FavResources(ctx context.Context, mediaID string, pn int) (FavP
 		return FavPage{}, err
 	}
 	if raw.HasMore && len(raw.Medias) == 0 {
-		return FavPage{}, &SiteError{Kind: ErrKindSchemaChanged, Endpoint: ep, Message: "收藏夹返回空页但仍有下一页，已停止翻页"}
+		return FavPage{}, &SiteError{Site: site.Bilibili, Kind: ErrKindSchemaChanged, Endpoint: ep, Message: "收藏夹返回空页但仍有下一页，已停止翻页"}
 	}
 	page := FavPage{HasMore: raw.HasMore, Total: raw.Info.MediaCount, Items: make([]FavItem, 0, len(raw.Medias))}
 	for _, m := range raw.Medias {
@@ -233,7 +235,7 @@ func (c *Client) FavResources(ctx context.Context, mediaID string, pn int) (FavP
 			it.Kind, it.TypeLabel = FavKindOther, "其他"
 		}
 		if it.Kind == FavKindVideo && it.BVID == "" && !it.Invalid {
-			return FavPage{}, &SiteError{Kind: ErrKindSchemaChanged, Endpoint: ep, Message: "收藏的视频缺少 BV 号"}
+			return FavPage{}, &SiteError{Site: site.Bilibili, Kind: ErrKindSchemaChanged, Endpoint: ep, Message: "收藏的视频缺少 BV 号"}
 		}
 		page.Items = append(page.Items, it)
 	}
@@ -306,7 +308,7 @@ func (c *Client) ToView(ctx context.Context, pn int, unfinishedOnly bool) (ToVie
 	fetched := (pn-1)*accountPageSize + len(raw.List)
 	page := ToViewPage{Total: raw.Count, HasMore: len(raw.List) > 0 && fetched < raw.Count, Items: make([]ToViewItem, 0, len(raw.List))}
 	if len(raw.List) == 0 && (pn-1)*accountPageSize < raw.Count {
-		return ToViewPage{}, &SiteError{Kind: ErrKindSchemaChanged, Endpoint: ep, Message: "稍后再看返回空页但总数显示还有，已停止翻页"}
+		return ToViewPage{}, &SiteError{Site: site.Bilibili, Kind: ErrKindSchemaChanged, Endpoint: ep, Message: "稍后再看返回空页但总数显示还有，已停止翻页"}
 	}
 	for _, v := range raw.List {
 		it := ToViewItem{
@@ -326,7 +328,7 @@ func (c *Client) ToView(ctx context.Context, pn int, unfinishedOnly bool) (ToVie
 			it.Progress = 0
 		}
 		if !it.Unsupported && it.BVID == "" {
-			return ToViewPage{}, &SiteError{Kind: ErrKindSchemaChanged, Endpoint: ep, Message: "稍后再看的视频缺少 BV 号"}
+			return ToViewPage{}, &SiteError{Site: site.Bilibili, Kind: ErrKindSchemaChanged, Endpoint: ep, Message: "稍后再看的视频缺少 BV 号"}
 		}
 		page.Items = append(page.Items, it)
 	}
@@ -428,7 +430,7 @@ func (c *Client) WatchHistory(ctx context.Context, cursor HistoryCursor) (Histor
 	} else {
 		page.HasMore = true
 		if !cursor.IsZero() && next == cursor {
-			return HistoryPage{}, &SiteError{Kind: ErrKindSchemaChanged, Endpoint: ep, Message: "历史记录的翻页位置没有前进，已停止翻页"}
+			return HistoryPage{}, &SiteError{Site: site.Bilibili, Kind: ErrKindSchemaChanged, Endpoint: ep, Message: "历史记录的翻页位置没有前进，已停止翻页"}
 		}
 	}
 	for _, v := range raw.List {
@@ -458,7 +460,7 @@ func (c *Client) WatchHistory(ctx context.Context, cursor HistoryCursor) (Histor
 		switch it.Business {
 		case HistoryArchive:
 			if it.BVID == "" {
-				return HistoryPage{}, &SiteError{Kind: ErrKindSchemaChanged, Endpoint: ep, Message: "历史记录的视频缺少 BV 号"}
+				return HistoryPage{}, &SiteError{Site: site.Bilibili, Kind: ErrKindSchemaChanged, Endpoint: ep, Message: "历史记录的视频缺少 BV 号"}
 			}
 		case HistoryLive:
 			it.TypeLabel = "直播"

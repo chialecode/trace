@@ -185,6 +185,7 @@ func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64, opts PlayS
 	}
 	if bvid == "" || cid <= 0 {
 		return PlayPlan{}, &SiteError{
+			Site:    site.Bilibili,
 			Kind:    ErrKindBadRequest,
 			Message: "获取播放地址需要有效的 bvid 与 cid",
 		}
@@ -238,7 +239,7 @@ func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64, opts PlayS
 		return PlayPlan{}, err
 	}
 	if raw.IsPreview {
-		return PlayPlan{}, &SiteError{Kind: ErrKindUnavailable, Endpoint: "/x/player/wbi/playurl", Message: "当前账号只能获得试看，不缓存试看片段"}
+		return PlayPlan{}, &SiteError{Site: site.Bilibili, Kind: ErrKindUnavailable, Endpoint: "/x/player/wbi/playurl", Message: "当前账号只能获得试看，不缓存试看片段"}
 	}
 
 	formats := []string{}
@@ -269,6 +270,7 @@ func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64, opts PlayS
 		}
 		if IsPreviewDuration(durationSec, opts.ExpectedDurationSec) {
 			return PlayPlan{}, &SiteError{
+				Site:     site.Bilibili,
 				Kind:     ErrKindUnavailable,
 				Endpoint: "/x/player/wbi/playurl",
 				Message:  fmt.Sprintf("接口返回的流时长（%.0f 秒）远短于稿件分 P 时长（%d 秒），疑似试看片段，不缓存试看片段", durationSec, opts.ExpectedDurationSec),
@@ -310,7 +312,7 @@ func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64, opts PlayS
 
 		selectedVideo, fallbackVideos := selectDashVideosOrder(raw.Dash.Video, opts.PreferredCodec, opts.TargetQn, opts.CodecOrder, opts.PreserveVideoCeiling)
 		if len(selectedVideo.URLs) == 0 {
-			return PlayPlan{}, &SiteError{Kind: ErrKindUnavailable, Message: "接口未返回可用的视频流"}
+			return PlayPlan{}, &SiteError{Site: site.Bilibili, Kind: ErrKindUnavailable, Message: "接口未返回可用的视频流"}
 		}
 		selectedAudio, bestAudioID := selectDashAudio(raw.Dash.Audio, raw.Dash.Flac, raw.Dash.Dolby, opts)
 		var fallbackAudio *SelectedAudioStream
@@ -335,7 +337,7 @@ func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64, opts PlayS
 	// Fallback to legacy single-file DURL stream.
 	if len(raw.Durl) > 0 {
 		if len(raw.Durl) != 1 {
-			return PlayPlan{}, &SiteError{Kind: ErrKindBlocked, Message: "站点只返回了分段旧格式，无法保存为完整 MP4"}
+			return PlayPlan{}, &SiteError{Site: site.Bilibili, Kind: ErrKindBlocked, Message: "站点只返回了分段旧格式，无法保存为完整 MP4"}
 		}
 		durationSec := float64(raw.TimeLength) / 1000.0
 		if durationSec <= 0 && raw.Durl[0].Length > 0 {
@@ -343,6 +345,7 @@ func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64, opts PlayS
 		}
 		if IsPreviewDuration(durationSec, opts.ExpectedDurationSec) {
 			return PlayPlan{}, &SiteError{
+				Site:     site.Bilibili,
 				Kind:     ErrKindUnavailable,
 				Endpoint: "/x/player/wbi/playurl",
 				Message:  fmt.Sprintf("接口返回的流时长（%.0f 秒）远短于稿件分 P 时长（%d 秒），疑似试看片段，不缓存试看片段", durationSec, opts.ExpectedDurationSec),
@@ -358,6 +361,7 @@ func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64, opts PlayS
 		urls = prioritizeCDNURLs(urls)
 		if len(urls) == 0 {
 			return PlayPlan{}, &SiteError{
+				Site:     site.Bilibili,
 				Kind:     ErrKindUnavailable,
 				Endpoint: "/x/player/wbi/playurl",
 				Message:  "接口未返回可用的视频流地址",
@@ -388,6 +392,7 @@ func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64, opts PlayS
 	}
 
 	return PlayPlan{}, &SiteError{
+		Site:     site.Bilibili,
 		Kind:     ErrKindUnavailable,
 		Endpoint: "/x/player/wbi/playurl",
 		Message:  "接口未返回可用的视频流地址",

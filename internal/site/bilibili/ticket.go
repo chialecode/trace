@@ -111,6 +111,7 @@ func (c *Client) fetchWebTicket(ctx context.Context, reportAuto bool) (wt WebTic
 	}
 	if len(payload) == 0 || string(payload) == "null" {
 		return WebTicket{}, &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindSchemaChanged,
 			Endpoint: safeEndpoint,
 			Message:  "GenWebTicket 响应缺少 data 字段",
@@ -130,6 +131,7 @@ func (c *Client) fetchWebTicket(ctx context.Context, reportAuto bool) (wt WebTic
 	}
 	if err := json.Unmarshal(payload, &data); err != nil {
 		return WebTicket{}, &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindSchemaChanged,
 			Endpoint: safeEndpoint,
 			Message:  "解析 GenWebTicket 响应失败",
@@ -140,6 +142,7 @@ func (c *Client) fetchWebTicket(ctx context.Context, reportAuto bool) (wt WebTic
 	ticket := strings.TrimSpace(data.Ticket)
 	if !isSafeWebTicketValue(ticket) {
 		return WebTicket{}, &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindSchemaChanged,
 			Endpoint: safeEndpoint,
 			Message:  "GenWebTicket 未返回有效的 ticket 字段",
@@ -220,6 +223,7 @@ func (c *Client) ensureWebTicket(ctx context.Context) error {
 			select {
 			case <-ctx.Done():
 				return &SiteError{
+					Site:     site.Bilibili,
 					Kind:     ErrKindNetwork,
 					Endpoint: webTicketEndpointPath,
 					Message:  "请求已取消",
@@ -230,6 +234,7 @@ func (c *Client) ensureWebTicket(ctx context.Context) error {
 					if call.callerCanceled {
 						if ctx.Err() != nil {
 							return &SiteError{
+								Site:     site.Bilibili,
 								Kind:     ErrKindNetwork,
 								Endpoint: webTicketEndpointPath,
 								Message:  "请求已取消",
@@ -507,6 +512,7 @@ func (c *Client) fallbackWBIKeysFromWebTicket(ctx context.Context, navErr error)
 	mixin := MixinKey(wt.ImgKey, wt.SubKey)
 	if mixin == "" {
 		return "", &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindSchemaChanged,
 			Endpoint: webTicketEndpointPath,
 			Message:  "无法从 GenWebTicket 响应提取有效的 WBI 密钥",

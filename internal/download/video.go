@@ -164,7 +164,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		}
 	}
 	if page.CID <= 0 {
-		unavailErr := &site.Error{Kind: site.ErrKindUnavailable, Message: "请求的分 P 已不可用"}
+		unavailErr := &site.Error{Site: site.Bilibili, Kind: site.ErrKindUnavailable, Message: "请求的分 P 已不可用"}
 		if hasProtectedLocal {
 			return wrapRemoteDegraded(unavailErr)
 		}
@@ -442,11 +442,11 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 				return nil, err
 			}
 			if fresh.Mode != plan.Mode {
-				return nil, &site.Error{Kind: site.ErrKindUnavailable, Message: "续传地址的画质或编码发生变化，已保留断点"}
+				return nil, &site.Error{Site: site.Bilibili, Kind: site.ErrKindUnavailable, Message: "续传地址的画质或编码发生变化，已保留断点"}
 			}
 			matched, ok := fresh.VideoStreamMatching(cand.Quality, cand.CodecID, cand.Codecs)
 			if !ok {
-				return nil, &site.Error{Kind: site.ErrKindUnavailable, Message: "续传地址的画质或编码发生变化，已保留断点"}
+				return nil, &site.Error{Site: site.Bilibili, Kind: site.ErrKindUnavailable, Message: "续传地址的画质或编码发生变化，已保留断点"}
 			}
 			return matched.URLs, nil
 		}
@@ -462,7 +462,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 				candidate = fresh.FallbackAudio
 			}
 			if original == nil || candidate == nil || candidate.Quality != original.Quality || candidate.Codecs != original.Codecs {
-				return nil, &site.Error{Kind: site.ErrKindUnavailable, Message: "续传地址的音质或编码发生变化，已保留断点"}
+				return nil, &site.Error{Site: site.Bilibili, Kind: site.ErrKindUnavailable, Message: "续传地址的音质或编码发生变化，已保留断点"}
 			}
 			return candidate.URLs, nil
 		}

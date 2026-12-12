@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/chialecode/trace/internal/credential"
+	"github.com/chialecode/trace/internal/site"
 )
 
 const bilibiliCorrespondPublicKeyPEM = `-----BEGIN PUBLIC KEY-----
@@ -99,6 +100,7 @@ func (c *Client) CheckAndRefreshCookie(ctx context.Context) (credential.Status, 
 	if strings.TrimSpace(refreshToken) == "" {
 		st, stateErr := c.credStore.MarkState("refresh_failed", "站点提示需要续期 Cookie，但当前缺少 refresh_token，请重新扫码或补充导入")
 		return st, errors.Join(&SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindAuthRequired,
 			Endpoint: "/x/passport-login/web/cookie/info",
 			Message:  "缺少 refresh_token，无法自动续期 Cookie",
@@ -128,6 +130,7 @@ func (c *Client) CheckAndRefreshCookie(ctx context.Context) (credential.Status, 
 	m := reCorrespondDiv.FindSubmatch(corrRaw)
 	if len(m) < 2 {
 		return c.credStore.Status(), &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindSchemaChanged,
 			Endpoint: "/correspond/1/",
 			Message:  "无法从 correspond 页面提取 refresh_csrf",
@@ -180,6 +183,7 @@ func (c *Client) CheckAndRefreshCookie(ctx context.Context) (credential.Status, 
 	newCookies := credential.ExtractSetCookies(resp.Cookies())
 	if len(newCookies) == 0 || newCookies["SESSDATA"] == "" || newCookies["bili_jct"] == "" {
 		return c.credStore.Status(), &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindSchemaChanged,
 			Endpoint: refreshURL,
 			Message:  "cookie/refresh 响应未下发新的 SESSDATA 或 bili_jct",
@@ -187,6 +191,7 @@ func (c *Client) CheckAndRefreshCookie(ctx context.Context) (credential.Status, 
 	}
 	if refreshData.RefreshToken == "" {
 		return c.credStore.Status(), &SiteError{
+			Site:     site.Bilibili,
 			Kind:     ErrKindSchemaChanged,
 			Endpoint: refreshURL,
 			Message:  "cookie/refresh 响应未返回新的 refresh_token",
@@ -196,7 +201,7 @@ func (c *Client) CheckAndRefreshCookie(ctx context.Context) (credential.Status, 
 		if refreshData.Status == 86095 {
 			c.expireAuth()
 		}
-		return c.credStore.Status(), &SiteError{Kind: ErrKindAuthRequired, Code: refreshData.Status, Message: "站点未确认 Cookie 续期成功"}
+		return c.credStore.Status(), &SiteError{Site: site.Bilibili, Kind: ErrKindAuthRequired, Code: refreshData.Status, Message: "站点未确认 Cookie 续期成功"}
 	}
 	// Set-Cookie can omit unchanged identity fields. Validate the merged candidate
 	// in memory before replacing the encrypted original record.
@@ -209,7 +214,7 @@ func (c *Client) CheckAndRefreshCookie(ctx context.Context) (credential.Status, 
 		return c.credStore.Status(), err
 	}
 	if st.Mid > 0 && mid != st.Mid {
-		return c.credStore.Status(), &SiteError{Kind: ErrKindSchemaChanged, Message: "续期得到的账号与原登录账号不一致，原凭证已保留"}
+		return c.credStore.Status(), &SiteError{Site: site.Bilibili, Kind: ErrKindSchemaChanged, Message: "续期得到的账号与原登录账号不一致，原凭证已保留"}
 	}
 
 	// Atomically persist new cookies + new refresh_token + confirm_pending=true + pending_old_refresh_token=refreshToken
