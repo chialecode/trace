@@ -140,6 +140,11 @@ func NewBackend(opts Options) (*Backend, error) {
 			return nil, err
 		}
 	}
+	// Empty directories would resolve to relative paths and write logs or
+	// credentials into the current working directory.
+	if loc.LogsDir == "" || loc.CredentialsDir == "" {
+		return nil, errors.New("service: Locations must set LogsDir and CredentialsDir")
+	}
 	if err := appdirs.EnsureDirectories(loc); err != nil {
 		return nil, err
 	}
