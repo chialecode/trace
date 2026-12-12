@@ -349,6 +349,9 @@ type partWriterState struct {
 	preAudioUnwrap   tsUnwrapper
 	preAudioOriginMs int64
 	preAudioPackets  []preKeyframeAudioPacket
+	preVideoTimed    bool
+	preVideoUnwrap   tsUnwrapper
+	preVideoOriginMs int64
 
 	started      bool
 	originMs     int64
@@ -387,7 +390,7 @@ type partWriterState struct {
 func (ps *partWriterState) handleVideoFrame(pkt ParsedTag) (rolloverReason string, err error) {
 	ps.preVideoSeen = true
 	if ps.activeVideoCfg == nil || ps.activeVideoCfg.Codec != pkt.VideoCodec {
-		return "", nil
+		return "", ps.checkPreKeyframeVideoWait(pkt.Timestamp)
 	}
 	naluBytes, err := normalizeLengthPrefixedNALUs(pkt.RawPayload, ps.activeVideoCfg.NALULenSize)
 	if err != nil {
@@ -396,7 +399,7 @@ func (ps *partWriterState) handleVideoFrame(pkt ParsedTag) (rolloverReason strin
 
 	if !ps.started {
 		if !pkt.IsKeyframe {
-			return "", nil
+			return "", ps.checkPreKeyframeVideoWait(pkt.Timestamp)
 		}
 		ps.startAtFirstVideoKeyframe(pkt.Timestamp)
 	}
@@ -483,6 +486,25 @@ func (ps *partWriterState) handleVideoFrame(pkt ParsedTag) (rolloverReason strin
 	})
 	ps.bufferedBytes += int64(len(naluBytes))
 	return "", nil
+}
+
+// checkPreKeyframeVideoWait bounds how long video frames that cannot start a part
+// (no usable config yet, or no keyframe) may keep arriving, so a video-only stream
+// gets the same keyframe deadline that audio packets enforce.
+func (ps *partWriterState) checkPreKeyframeVideoWait(rawTS uint32) error {
+	if ps.started {
+		return nil
+	}
+	vMs := ps.preVideoUnwrap.unwrap(rawTS)
+	if !ps.preVideoTimed {
+		ps.preVideoTimed = true
+		ps.preVideoOriginMs = vMs
+		return nil
+	}
+	if vMs-ps.preVideoOriginMs > max(ps.opts.SingleTrackWaitMs*10, defaultKeyframeWaitMs) {
+		return ErrNoVideoKeyframe
+	}
+	return nil
 }
 
 func (ps *partWriterState) startAtFirstVideoKeyframe(keyframeRawTS uint32) {

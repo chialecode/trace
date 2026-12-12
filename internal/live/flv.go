@@ -324,6 +324,9 @@ func parseFLVAudioTag(tag FLVTag) (ParsedTag, error) {
 		if err != nil {
 			return ParsedTag{}, err
 		}
+		if cfg == nil {
+			return ParsedTag{Kind: ParsedTagIgnored, Timestamp: tag.Timestamp}, nil
+		}
 		return ParsedTag{
 			Kind:        ParsedTagAudioConfig,
 			Timestamp:   tag.Timestamp,
@@ -396,6 +399,9 @@ func parseClassicVideoTag(ts uint32, b []byte) (ParsedTag, error) {
 		if err != nil {
 			return ParsedTag{}, err
 		}
+		if cfg == nil {
+			return ParsedTag{Kind: ParsedTagIgnored, Timestamp: ts}, nil
+		}
 		return ParsedTag{
 			Kind:        ParsedTagVideoConfig,
 			Timestamp:   ts,
@@ -447,6 +453,9 @@ func parseEnhancedVideoTag(ts uint32, b []byte) (ParsedTag, error) {
 		cfg, err := decodeVideoConfig(codec, b[5:])
 		if err != nil {
 			return ParsedTag{}, err
+		}
+		if cfg == nil {
+			return ParsedTag{Kind: ParsedTagIgnored, Timestamp: ts}, nil
 		}
 		return ParsedTag{
 			Kind:        ParsedTagVideoConfig,
@@ -503,6 +512,10 @@ func decodeSI24(b []byte) int32 {
 	return int32(v)
 }
 
+// decodeVideoConfig returns (nil, nil) for a sequence header that is too short to
+// list parameter sets or lists none: such headers carry no decoding information
+// (some CDNs send one when a connection starts), so callers ignore them and keep
+// waiting for a real configuration record.
 func decodeVideoConfig(codec VideoCodec, raw []byte) (*VideoConfig, error) {
 	switch codec {
 	case VideoCodecAVC:
@@ -515,8 +528,8 @@ func decodeVideoConfig(codec VideoCodec, raw []byte) (*VideoConfig, error) {
 }
 
 func decodeAVCConfig(raw []byte) (*VideoConfig, error) {
-	if len(raw) < 7 {
-		return nil, &FLVFormatError{Reason: "AVCDecoderConfigurationRecord 过短"}
+	if len(raw) < 7 || (raw[5]&0x1f == 0 && raw[6] == 0) {
+		return nil, nil
 	}
 	lso := raw[4] & 0x03
 	if lso == 2 {
@@ -553,8 +566,8 @@ func decodeAVCConfig(raw []byte) (*VideoConfig, error) {
 }
 
 func decodeHEVCConfig(raw []byte) (*VideoConfig, error) {
-	if len(raw) < 23 {
-		return nil, &FLVFormatError{Reason: "HEVCDecoderConfigurationRecord 过短"}
+	if len(raw) < 23 || raw[22] == 0 {
+		return nil, nil
 	}
 	lso := raw[21] & 0x03
 	if lso == 2 {
@@ -599,9 +612,11 @@ func decodeHEVCConfig(raw []byte) (*VideoConfig, error) {
 	}, nil
 }
 
+// decodeAACConfig returns (nil, nil) for a sequence header too short to hold an
+// AudioSpecificConfig; like an empty video header it is ignored.
 func decodeAACConfig(raw []byte) (*AudioConfig, error) {
 	if len(raw) < 2 {
-		return nil, &FLVFormatError{Reason: "AudioSpecificConfig 过短"}
+		return nil, nil
 	}
 	asc, err := aac.DecodeAudioSpecificConfig(bytes.NewReader(raw))
 	if err != nil || asc == nil {
