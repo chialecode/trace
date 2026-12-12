@@ -677,6 +677,74 @@ func TestFLVMalformedParameterSetsAndUnsupportedCodecsNeverPanic(t *testing.T) {
 	})
 }
 
+func TestFLVSequenceHeadersWithoutParameterSetsAreIgnored(t *testing.T) {
+	t.Parallel()
+	sps := mustHex(t, testAVCSPSHex)
+	pps := mustHex(t, testAVCPPSHex)
+	idr := mustHex(t, testAVCSliceHex)
+	pSlice := mustHex(t, testAVCPSlice)
+	vps := mustHex(t, testHEVCVPSHex)
+	hevcSPS := mustHex(t, testHEVCSPS1Hex)
+	hevcPPS := mustHex(t, testHEVCPPSHex)
+	hevcIDR := mustHex(t, testHEVCIDRHex)
+	hevcTrail := mustHex(t, testHEVCTrailHex)
+
+	t.Run("ClassicAVC", func(t *testing.T) {
+		for _, empty := range [][]byte{
+			nil,
+			{0x01, 0x64, 0x00},
+			{0x01, 0x64, 0x00, 0x1e, 0xff, 0xe0, 0x00},
+		} {
+			fb := newFLVBuilder(0x05)
+			// A connection may open with headers that list no parameter sets.
+			fb.writeClassicVideoConfig(0, flvVideoCodecAVC, empty)
+			fb.writeAACConfig(0, nil)
+			fb.writeClassicVideoConfig(0, flvVideoCodecAVC, buildAVCDecConfBytes(t, sps, pps, 4))
+			fb.writeAACConfig(0, testAACConfig48kStereo)
+			for i := 0; i < 60; i++ {
+				ts := uint32(i * 40)
+				fb.writeAACFrame(ts, testAACSilentFrame)
+				if i == 30 {
+					// The same empty header mid-stream must neither stop nor split the part.
+					fb.writeClassicVideoConfig(ts, flvVideoCodecAVC, empty)
+				}
+				isKey := i%25 == 0
+				nalu := pSlice
+				if isKey {
+					nalu = idr
+				}
+				fb.writeClassicVideoFrame(ts, flvVideoCodecAVC, isKey, 0, packLengthPrefixedNALUs(4, nalu))
+			}
+			_, summary, _ := remuxSinglePartAndFinalize(t, fb.buf.Bytes())
+			if summary.TrackCount != 2 || summary.Width != 640 || summary.Height != 360 {
+				t.Fatalf("empty header %x: unexpected summary %+v", empty, summary)
+			}
+			if math.Abs(summary.DurationSec-2.4) > 0.15 {
+				t.Fatalf("empty header %x: expected ~2.4s, got %.3fs", empty, summary.DurationSec)
+			}
+		}
+	})
+
+	t.Run("EnhancedHEVC", func(t *testing.T) {
+		fb := newFLVBuilder(0x01)
+		fb.writeEnhancedVideo(0, 1, flvExPacketSequenceStart, "hvc1", nil)
+		fb.writeEnhancedVideo(0, 1, flvExPacketSequenceStart, "hvc1", buildHEVCDecConfBytes(t, vps, hevcSPS, hevcPPS, 4))
+		for i := 0; i < 90; i++ {
+			ft := uint8(2)
+			nalu := hevcTrail
+			if i%25 == 0 {
+				ft = 1
+				nalu = hevcIDR
+			}
+			fb.writeEnhancedVideo(uint32(i*40), ft, flvExPacketCodedFramesX, "hvc1", packLengthPrefixedNALUs(4, nalu))
+		}
+		_, summary, _ := remuxSinglePartAndFinalize(t, fb.buf.Bytes())
+		if summary.Width != 640 || summary.Height != 360 {
+			t.Fatalf("unexpected summary %+v", summary)
+		}
+	})
+}
+
 func TestFLVCheckpointTruncatedTailAndOrphanPartRecovery(t *testing.T) {
 	t.Parallel()
 	sps := mustHex(t, testAVCSPSHex)

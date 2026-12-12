@@ -804,6 +804,105 @@ func TestHLSStaleLowerSequenceToleratesEdgeLagAndRolloversOnRealReset(t *testing
 		}
 	})
 
+	playlist := func(first, last int, prefix string, endList bool) string {
+		var b strings.Builder
+		fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:%d\n#EXT-X-MAP:URI=\"/hls/init.mp4\"\n", first)
+		for seq := first; seq <= last; seq++ {
+			fmt.Fprintf(&b, "#EXTINF:1.0,\n/hls/%s%d.m4s\n", prefix, seq)
+		}
+		if endList {
+			b.WriteString("#EXT-X-ENDLIST\n")
+		}
+		return b.String()
+	}
+
+	t.Run("lagging replica repeating recorded segments never rolls over", func(t *testing.T) {
+		initBytes, fragBytes := regressionLiveSamples(t)
+		var hits atomic.Int32
+		mgr, lib, base := regressionRecorder(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/hls/index.m3u8":
+				switch n := hits.Add(1); {
+				case n == 1:
+					_, _ = w.Write([]byte(playlist(20, 26, "s", false)))
+				case n <= 7:
+					// Six polls behind the watermark, catching up one segment per poll.
+					_, _ = w.Write([]byte(playlist(14+int(n), 18+int(n), "s", false)))
+				default:
+					_, _ = w.Write([]byte(playlist(24, 28, "s", true)))
+				}
+			case "/hls/init.mp4":
+				_, _ = w.Write(initBytes)
+			default:
+				_, _ = w.Write(fragBytes)
+			}
+		}))
+		sess := regressionLiveSession(t, lib)
+		partPath := filepath.Join(sess.itemDir, "part-001.mp4.part")
+		if _, err := mgr.recordHLSSegment(context.Background(), sess, []string{base + "/hls/index.m3u8"}, partPath, true); err != nil {
+			t.Fatalf("lagging replica triggered unexpected error/rollover: %v", err)
+		}
+		if sess.lastSequence != 28 {
+			t.Fatalf("lastSequence = %d, want 28", sess.lastSequence)
+		}
+	})
+
+	t.Run("same numbers for different segments roll over immediately", func(t *testing.T) {
+		initBytes, fragBytes := regressionLiveSamples(t)
+		var hits atomic.Int32
+		mgr, lib, base := regressionRecorder(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/hls/index.m3u8":
+				if hits.Add(1) == 1 {
+					_, _ = w.Write([]byte(playlist(20, 22, "a", false)))
+					return
+				}
+				_, _ = w.Write([]byte(playlist(19, 21, "b", false)))
+			case "/hls/init.mp4":
+				_, _ = w.Write(initBytes)
+			default:
+				_, _ = w.Write(fragBytes)
+			}
+		}))
+		sess := regressionLiveSession(t, lib)
+		partPath := filepath.Join(sess.itemDir, "part-001.mp4.part")
+		_, err := mgr.recordHLSSegment(context.Background(), sess, []string{base + "/hls/index.m3u8"}, partPath, true)
+		if !errors.Is(err, errSegmentRollover) {
+			t.Fatalf("err = %v, want errSegmentRollover", err)
+		}
+		if got := hits.Load(); got != 2 {
+			t.Fatalf("playlist polls = %d, want rollover on the first stale poll (2)", got)
+		}
+	})
+
+	t.Run("unverifiable small lag still rolls over after three polls", func(t *testing.T) {
+		initBytes, fragBytes := regressionLiveSamples(t)
+		var hits atomic.Int32
+		mgr, lib, base := regressionRecorder(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/hls/index.m3u8":
+				if hits.Add(1) == 1 {
+					_, _ = w.Write([]byte(playlist(20, 20, "s", false)))
+					return
+				}
+				_, _ = w.Write([]byte(playlist(17, 18, "s", false)))
+			case "/hls/init.mp4":
+				_, _ = w.Write(initBytes)
+			default:
+				_, _ = w.Write(fragBytes)
+			}
+		}))
+		sess := regressionLiveSession(t, lib)
+		partPath := filepath.Join(sess.itemDir, "part-001.mp4.part")
+		_, err := mgr.recordHLSSegment(context.Background(), sess, []string{base + "/hls/index.m3u8"}, partPath, true)
+		if !errors.Is(err, errSegmentRollover) {
+			t.Fatalf("err = %v, want errSegmentRollover", err)
+		}
+		if got := hits.Load(); got != 4 {
+			t.Fatalf("playlist polls = %d, want rollover on the third stale poll (4)", got)
+		}
+	})
+
 	t.Run("large real sequence reset rolls over immediately", func(t *testing.T) {
 		initBytes, fragBytes := regressionLiveSamples(t)
 		var hits atomic.Int32

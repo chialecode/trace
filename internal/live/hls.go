@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +36,61 @@ type transientHLSSchemaError struct {
 
 func (e *transientHLSSchemaError) Error() string { return e.err.Error() }
 func (e *transientHLSSchemaError) Unwrap() error { return e.err }
+
+// hlsSeqIdentities remembers the URI path of segments accepted in the current
+// part. A playlist whose newest sequence is behind the watermark is either a
+// lagging replica behind the same node, which lists segments already recorded,
+// or a genuine sequence reset, which reuses those numbers for other segments.
+type hlsSeqIdentities struct {
+	paths map[int64]string
+	order []int64
+}
+
+const maxHLSSeqIdentities = 64
+
+type hlsStaleVerdict string
+
+const (
+	hlsStaleUnverified hlsStaleVerdict = "unverified"
+	hlsStaleReplica    hlsStaleVerdict = "replica"
+	hlsStaleReset      hlsStaleVerdict = "reset"
+)
+
+func (h *hlsSeqIdentities) remember(seq int64, uri string) {
+	if h.paths == nil {
+		h.paths = make(map[int64]string, maxHLSSeqIdentities)
+	}
+	if _, ok := h.paths[seq]; !ok {
+		h.order = append(h.order, seq)
+		if len(h.order) > maxHLSSeqIdentities {
+			delete(h.paths, h.order[0])
+			h.order = h.order[1:]
+		}
+	}
+	h.paths[seq] = hlsSegmentPath(uri)
+}
+
+func (h *hlsSeqIdentities) classifyStale(segments []m3u8Segment, initURI string) hlsStaleVerdict {
+	verdict := hlsStaleUnverified
+	for _, s := range segments {
+		path, ok := h.paths[s.seq]
+		if !ok {
+			continue
+		}
+		if path != hlsSegmentPath(s.uri) || (initURI != "" && s.mapURI != initURI) {
+			return hlsStaleReset
+		}
+		verdict = hlsStaleReplica
+	}
+	return verdict
+}
+
+func hlsSegmentPath(raw string) string {
+	if u, err := url.Parse(raw); err == nil {
+		return u.Path
+	}
+	return raw
+}
 
 func isTransientHLSSchemaError(err error) bool {
 	var te *transientHLSSchemaError
@@ -391,6 +447,7 @@ func (m *Manager) recordHLSSegmentWithCallback(ctx context.Context, sess *record
 		return t
 	}
 	staleLowerSeqPolls := 0
+	var seqIdentities hlsSeqIdentities
 	consecutiveSeg404 := 0
 	skipped404Seq := int64(-1)
 	skippedZeroSeq := int64(-1)
@@ -816,7 +873,12 @@ func (m *Manager) recordHLSSegmentWithCallback(ctx context.Context, sess *record
 			newestSeq := playlist.segments[len(playlist.segments)-1].seq
 			if newestSeq < polledSeq {
 				staleLowerSeqPolls++
-				if playlist.hasMediaSequence && (polledSeq-newestSeq > 10 || staleLowerSeqPolls >= 3) {
+				verdict := seqIdentities.classifyStale(playlist.segments, initURI)
+				// A lagging replica catches up on its own (the no-new-segment timeout
+				// still applies); only an unverifiable small lag falls back to counting polls.
+				genuineReset := polledSeq-newestSeq > 10 || verdict == hlsStaleReset ||
+					(verdict == hlsStaleUnverified && staleLowerSeqPolls >= 3)
+				if playlist.hasMediaSequence && genuineReset {
 					// A genuine sequence reset starts a new part even when the same init URI
 					// is reused. Drain and checkpoint the current part before clearing the watermark.
 					wBytes, ioErr := finishPartIO(false)
@@ -830,8 +892,8 @@ func (m *Manager) recordHLSSegmentWithCallback(ctx context.Context, sess *record
 					m.mu.Unlock()
 					return wBytes, errSegmentRollover
 				}
-				m.logEvent("WARN", "live hls stale_seq_ignored: site=%s room=%s part=%s from_seq=%d to_seq=%d count=%d host=%s",
-					liveLogSite(sess), liveLogRoom(sess), partBase, polledSeq, newestSeq, staleLowerSeqPolls, liveLogHost(effectivePlaylistURL))
+				m.logEvent("WARN", "live hls stale_seq_ignored: site=%s room=%s part=%s from_seq=%d to_seq=%d count=%d match=%s host=%s",
+					liveLogSite(sess), liveLogRoom(sess), partBase, polledSeq, newestSeq, staleLowerSeqPolls, verdict, liveLogHost(effectivePlaylistURL))
 			} else {
 				staleLowerSeqPolls = 0
 			}
@@ -987,6 +1049,7 @@ func (m *Manager) recordHLSSegmentWithCallback(ctx context.Context, sess *record
 				initBytes = nil
 				firstSegValidated = true
 				polledSeq, polledHasSeq, lastSeqAt = segment.seq, true, fetchEnd
+				seqIdentities.remember(segment.seq, segment.uri)
 				startSteadyPipeline(segment.seq, fetchEnd, urls[urlIdx])
 				newCount++
 				continue
@@ -1002,6 +1065,7 @@ func (m *Manager) recordHLSSegmentWithCallback(ctx context.Context, sess *record
 				return wBytes, err
 			}
 			polledSeq, polledHasSeq = segment.seq, true
+			seqIdentities.remember(segment.seq, segment.uri)
 			newCount++
 		}
 		if switchedCandidate {
