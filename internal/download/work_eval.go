@@ -878,6 +878,16 @@ func checkWorkPlanDegradedVsLocal(local library.ItemMetadata, plan WorkDownloadP
 	return FormatWorkDiffDegradedError(report)
 }
 
+// missingMediaIDGuardMarker appears in every conflict description written by
+// the missing local media ID guard (#295).
+const missingMediaIDGuardMarker = "缺少媒体标识"
+
+// IsMissingMediaIDGuardSummary reports whether a conflict description was
+// written by the missing local media ID guard.
+func IsMissingMediaIDGuardSummary(summary string) bool {
+	return strings.Contains(summary, missingMediaIDGuardMarker)
+}
+
 func classifyWorkPlanVsLocal(local library.ItemMetadata, plan WorkDownloadPlan, itemKey, rawID string, t *Task) (ConflictNotice, bool, error) {
 	mode := plan.ConflictResolution
 	src := ""

@@ -803,7 +803,7 @@ func TestBilibiliStockSelfHealSelectionGateReleaseAndExecution(t *testing.T) {
 		Markers: map[string]SelfHealMarkerRecord{
 			selfHealMarkerSwapV1:                         {CompletedAt: nowStart.Add(-48 * time.Hour).Format(time.RFC3339)},
 			selfHealMarkerHashMismatchLocalModifiedV1:    {CompletedAt: nowStart.Add(-48 * time.Hour).Format(time.RFC3339)},
-			selfHealMarkerMediaIDOfflineBackfillV1:       {CompletedAt: nowStart.Add(-48 * time.Hour).Format(time.RFC3339)},
+			selfHealMarkerMediaIDOfflineBackfillV2:       {CompletedAt: nowStart.Add(-48 * time.Hour).Format(time.RFC3339)},
 			selfHealMarkerBiliVideoTextHistoryBackfillV1: {CompletedAt: nowStart.Add(-48 * time.Hour).Format(time.RFC3339)},
 			selfHealMarkerStockQualityRecheckSeedV1:      {CompletedAt: nowStart.Add(-48 * time.Hour).Format(time.RFC3339)},
 		},

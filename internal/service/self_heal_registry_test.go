@@ -86,7 +86,7 @@ func newIdleSelfHealTestBackend(t *testing.T, clockTime time.Time) (*Backend, st
 		Markers: map[string]SelfHealMarkerRecord{
 			selfHealMarkerSwapV1:                         {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
 			selfHealMarkerHashMismatchLocalModifiedV1:    {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
-			selfHealMarkerMediaIDOfflineBackfillV1:       {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
+			selfHealMarkerMediaIDOfflineBackfillV2:       {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
 			selfHealMarkerBiliVideoTextHistoryBackfillV1: {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
 			selfHealMarkerStockQualityRecheckSeedV1:      {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
 			selfHealMarkerStockBiliProbedRecheckSeedV1:   {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
@@ -122,7 +122,7 @@ func TestDefaultStockMetadataHealPassesRegistryValid(t *testing.T) {
 	passes1 := defaultStockMetadataHealPasses()
 	passes2 := defaultStockMetadataHealPasses()
 	wantMarkers := []string{
-		selfHealMarkerMediaIDOfflineBackfillV1,
+		selfHealMarkerMediaIDOfflineBackfillV2,
 		selfHealMarkerBiliVideoTextHistoryBackfillV1,
 		selfHealMarkerStockQualityRecheckSeedV1,
 		selfHealMarkerStockBiliProbedRecheckSeedV1,
@@ -909,7 +909,7 @@ func TestStockMetadataHealRunnerRealPassesCoalesceAndNewBackendNonBlocking(t *te
 
 	// All 7 Phase 2A markers stamped with accurate counts.
 	for _, m := range []string{
-		selfHealMarkerMediaIDOfflineBackfillV1,
+		selfHealMarkerMediaIDOfflineBackfillV2,
 		selfHealMarkerBiliVideoTextHistoryBackfillV1,
 		selfHealMarkerStockQualityRecheckSeedV1,
 		selfHealMarkerStockBiliProbedRecheckSeedV1,

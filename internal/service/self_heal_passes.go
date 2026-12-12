@@ -93,7 +93,9 @@ func buildSelfHealSummaryOutcome(
 // derive missing MediaID/AssetIDs from legacy Media[].Source with zero network
 // requests and never deleting files; mark un-derivable items
 // NeedsMediaIDBackfill=true so automatic paths protect local files until the
-// next recheck fills IDs.
+// next recheck fills IDs. Once the scan finishes, pending media conflicts that
+// were raised only because media IDs were missing, and that the current
+// manifests now fully explain, are dismissed.
 type mediaIDOfflineBackfillPass struct {
 	backfilled   int
 	needsRecheck int
@@ -101,7 +103,7 @@ type mediaIDOfflineBackfillPass struct {
 }
 
 func (p *mediaIDOfflineBackfillPass) Marker() string {
-	return selfHealMarkerMediaIDOfflineBackfillV1
+	return selfHealMarkerMediaIDOfflineBackfillV2
 }
 
 func (p *mediaIDOfflineBackfillPass) Enabled(*Backend) bool {
@@ -168,12 +170,13 @@ func (p *mediaIDOfflineBackfillPass) Apply(
 	}
 }
 
-func (p *mediaIDOfflineBackfillPass) Finalize(context.Context, *Backend) stockMetadataHealOutcome {
+func (p *mediaIDOfflineBackfillPass) Finalize(_ context.Context, b *Backend) stockMetadataHealOutcome {
+	resolved := b.dismissMediaConflictsExplainedByLocalIDs()
 	return buildSelfHealSummaryOutcome(
 		p.Marker(),
 		true,
-		map[string]int{"backfilled": p.backfilled, "needsRecheck": p.needsRecheck},
-		fmt.Sprintf("backfilled=%d needsRecheck=%d", p.backfilled, p.needsRecheck),
+		map[string]int{"backfilled": p.backfilled, "needsRecheck": p.needsRecheck, "conflictsResolved": resolved},
+		fmt.Sprintf("backfilled=%d needsRecheck=%d conflictsResolved=%d", p.backfilled, p.needsRecheck, resolved),
 		p.saveFailed,
 	)
 }

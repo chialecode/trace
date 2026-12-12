@@ -622,6 +622,21 @@ func (s *cacheConflictStore) pendingTextConflictForItem(itemKey string) (cacheCo
 	return cacheConflictRecord{}, false
 }
 
+func (s *cacheConflictStore) pendingByReason(reasonKind string) []cacheConflictRecord {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []cacheConflictRecord
+	for _, r := range s.records {
+		if r.State == ConflictStatePending && r.ReasonKind == reasonKind {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 func (s *cacheConflictStore) hasPendingTextConflictForItem(itemKey string) bool {
 	_, ok := s.pendingTextConflictForItem(itemKey)
 	return ok
@@ -655,6 +670,21 @@ func (s *cacheConflictStore) removePendingIfMatching(id, fingerprint string) boo
 }
 
 func (s *cacheConflictStore) removePendingByReasonIfMatching(id, reasonKind, fingerprint string) bool {
+	return s.removePendingByReasonIf(id, reasonKind, func(r cacheConflictRecord) bool {
+		return fingerprint == "" || r.RemoteFingerprint == fingerprint
+	})
+}
+
+// removePendingIfUnchanged removes a pending record only while its fingerprint
+// and remote summary still equal the snapshot, so a record that a concurrent
+// inspection rewrote in place under the same ID is kept.
+func (s *cacheConflictStore) removePendingIfUnchanged(snapshot cacheConflictRecord) bool {
+	return s.removePendingByReasonIf(snapshot.ID, snapshot.ReasonKind, func(r cacheConflictRecord) bool {
+		return r.RemoteFingerprint == snapshot.RemoteFingerprint && r.RemoteSummary == snapshot.RemoteSummary
+	})
+}
+
+func (s *cacheConflictStore) removePendingByReasonIf(id, reasonKind string, match func(cacheConflictRecord) bool) bool {
 	if s == nil || strings.TrimSpace(id) == "" {
 		return false
 	}
@@ -665,7 +695,7 @@ func (s *cacheConflictStore) removePendingByReasonIfMatching(id, reasonKind, fin
 		if r.ID != id || r.State != ConflictStatePending || r.ReasonKind != reasonKind {
 			continue
 		}
-		if fingerprint != "" && r.RemoteFingerprint != fingerprint {
+		if !match(r) {
 			return false
 		}
 		prev := append([]cacheConflictRecord(nil), s.records...)
