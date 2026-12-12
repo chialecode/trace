@@ -1,14 +1,14 @@
 // Command deps is the dependency inventory and vulnerability check.
 //
-//	go run ./tools/deps          inventory: run when a stage starts and again before the stage hand-over
-//	go run ./tools/deps -audit   known vulnerabilities: fails the stage hand-over
+//	go run ./tools/deps          inventory: lists newer stable direct modules and Go releases
+//	go run ./tools/deps -audit   known vulnerabilities: fails when an unexcepted called vulnerability is present
 //
-// The inventory lists every direct module with a newer stable version that is at
-// least minAgeDays old (the same age as Dependabot's cooldown in
-// .github/dependabot.yml), and the newest Go release of that age against the go
-// line of go.mod. It only reports; what to upgrade is decided in the stage plan.
-// A new major version of a Go module is a different module path (/v2), so it
-// does not show up here; check the module's own releases for one.
+// The inventory lists every direct module with a newer stable version (with no
+// release-age cooldown, matching .github/dependabot.yml), and the newest stable
+// Go release above the go line of go.mod. It only reports; upgrades are handled
+// in maintenance PRs. A new major version of a Go module is a different module
+// path (/v2), so it does not show up here; check the module's own releases for
+// one.
 //
 // The audit runs govulncheck (pinned below) over ./... and exits 1 on a
 // vulnerability the code calls that is not listed in tools/deps/exceptions.json,
@@ -39,7 +39,6 @@ import (
 )
 
 const (
-	minAgeDays     = 7
 	userAgent      = "dependency-inventory"
 	defaultGoProxy = "https://proxy.golang.org"
 )
@@ -221,9 +220,19 @@ func resolveGoProxy() string {
 	return parseGoProxy(os.Getenv("GOPROXY"))
 }
 
-// newestMature is the newest stable version above current that is at least minAgeDays old,
-// and the newest stable version of any age.
-func newestMature(proxyBase, path, current string, info func(version string) (time.Time, error)) (mature, newest *candidate, err error) {
+func ageDays(at time.Time) int {
+	if at.IsZero() {
+		return 0
+	}
+	days := int(time.Since(at).Hours() / 24)
+	if days < 0 {
+		return 0
+	}
+	return days
+}
+
+// newestStable is the newest stable version above current, with no release-age wait.
+func newestStable(proxyBase, path, current string, info func(version string) (time.Time, error)) (*candidate, error) {
 	cur, ok := stable(current)
 	if !ok {
 		cur = [3]int{}
@@ -233,7 +242,7 @@ func newestMature(proxyBase, path, current string, info func(version string) (ti
 	}
 	list, err := getText(strings.TrimRight(proxyBase, "/") + "/" + escapePath(path) + "/@v/list")
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	var versions []string
 	for _, v := range strings.Fields(list) {
@@ -241,25 +250,20 @@ func newestMature(proxyBase, path, current string, info func(version string) (ti
 			versions = append(versions, v)
 		}
 	}
+	if len(versions) == 0 {
+		return nil, nil
+	}
 	sort.Slice(versions, func(i, j int) bool {
 		a, _ := stable(versions[i])
 		b, _ := stable(versions[j])
 		return less(b, a)
 	})
-	for _, v := range versions {
-		at, err := info(v)
-		if err != nil {
-			return nil, nil, err
-		}
-		c := &candidate{version: v, days: int(time.Since(at).Hours() / 24)}
-		if newest == nil {
-			newest = c
-		}
-		if c.days >= minAgeDays {
-			return c, newest, nil
-		}
+	v := versions[0]
+	at, err := info(v)
+	if err != nil {
+		return nil, err
 	}
-	return nil, newest, nil
+	return &candidate{version: v, days: ageDays(at)}, nil
 }
 
 func moduleTime(proxyBase, path string) func(string) (time.Time, error) {
@@ -276,7 +280,6 @@ func moduleTime(proxyBase, path string) func(string) (time.Time, error) {
 
 type row struct {
 	name, current string
-	mature        *candidate
 	newest        *candidate
 }
 
@@ -302,8 +305,8 @@ func runInventory() (int, error) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			mature, newest, err := newestMature(proxyBase, m.Path, m.Version, moduleTime(proxyBase, m.Path))
-			rows[i], errs[i] = row{name: m.Path, current: m.Version, mature: mature, newest: newest}, err
+			newest, err := newestStable(proxyBase, m.Path, m.Version, moduleTime(proxyBase, m.Path))
+			rows[i], errs[i] = row{name: m.Path, current: m.Version, newest: newest}, err
 		}(i, m)
 	}
 	wg.Wait()
@@ -311,7 +314,7 @@ func runInventory() (int, error) {
 		return 0, err
 	}
 
-	// The Go toolchain: the newest release at least minAgeDays old, from the proxy's toolchain module.
+	// The Go toolchain: the newest stable release above the go.mod go line.
 	line, err := goLine()
 	if err != nil {
 		return 0, err
@@ -325,48 +328,38 @@ func runInventory() (int, error) {
 	}
 	goRow := row{name: "go (go.mod go line)", current: line}
 	cur, _ := stable(line)
+	bestVer := cur
+	bestVersion := ""
 	for _, r := range releases {
 		v := strings.TrimPrefix(r.Version, "go")
 		p, ok := stable(v)
-		if !r.Stable || !ok || !less(cur, p) {
+		if !r.Stable || !ok || !less(bestVer, p) {
 			continue
 		}
-		at, err := moduleTime(proxyBase, "golang.org/toolchain")("v0.0.1-go" + v + ".windows-amd64")
+		bestVer = p
+		bestVersion = v
+	}
+	if bestVersion != "" {
+		at, err := moduleTime(proxyBase, "golang.org/toolchain")("v0.0.1-go" + bestVersion + ".windows-amd64")
 		if err != nil {
 			return 0, err
 		}
-		c := &candidate{version: v, days: int(time.Since(at).Hours() / 24)}
-		if goRow.newest == nil {
-			goRow.newest = c
-		}
-		if c.days >= minAgeDays {
-			goRow.mature = c
-			break
-		}
+		goRow.newest = &candidate{version: bestVersion, days: ageDays(at)}
 	}
 	rows = append(rows, goRow)
 
-	due, waiting := 0, 0
-	fmt.Printf("[deps] newer stable versions at least %d days old (direct modules and the go line):\n", minAgeDays)
+	due := 0
+	fmt.Println("[deps] newer stable versions (direct modules and the go line):")
 	for _, r := range rows {
-		if r.mature != nil {
+		if r.newest != nil {
 			due++
-			fmt.Printf("  %s %s -> %s (%d days)\n", r.name, r.current, r.mature.version, r.mature.days)
+			fmt.Printf("  %s %s -> %s (%d days)\n", r.name, r.current, r.newest.version, r.newest.days)
 		}
 	}
 	if due == 0 {
 		fmt.Println("  none")
 	}
-	for _, r := range rows {
-		if r.newest != nil && (r.mature == nil || r.mature.version != r.newest.version) {
-			if waiting == 0 {
-				fmt.Printf("[deps] newer, but younger than %d days (not due yet):\n", minAgeDays)
-			}
-			waiting++
-			fmt.Printf("  %s %s -> %s (%d days)\n", r.name, r.current, r.newest.version, r.newest.days)
-		}
-	}
-	fmt.Printf("{\"status\":\"reported\",\"check\":\"dependency-inventory\",\"due\":%d,\"waiting\":%d}\n", due, waiting)
+	fmt.Printf("{\"status\":\"reported\",\"check\":\"dependency-inventory\",\"due\":%d}\n", due)
 	return 0, nil
 }
 

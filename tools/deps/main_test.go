@@ -76,10 +76,9 @@ func TestParseGoProxy(t *testing.T) {
 	}
 }
 
-func TestNewestMatureUsesConfiguredProxy(t *testing.T) {
+func TestNewestStableUsesConfiguredProxyWithoutCooldown(t *testing.T) {
 	now := time.Now().UTC()
-	recent := now.Add(-2 * 24 * time.Hour).Format(time.RFC3339)
-	mature := now.Add(-10 * 24 * time.Hour).Format(time.RFC3339)
+	fresh := now.Add(-2 * time.Hour).Format(time.RFC3339)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -89,23 +88,30 @@ func TestNewestMatureUsesConfiguredProxy(t *testing.T) {
 			fmt.Fprintln(w, "v1.2.0")
 			fmt.Fprintln(w, "v1.3.0-rc.1")
 		case "/example.com/!mod/@v/v1.2.0.info":
-			fmt.Fprintf(w, `{"Version":"v1.2.0","Time":%q}`, recent)
-		case "/example.com/!mod/@v/v1.1.0.info":
-			fmt.Fprintf(w, `{"Version":"v1.1.0","Time":%q}`, mature)
+			fmt.Fprintf(w, `{"Version":"v1.2.0","Time":%q}`, fresh)
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer srv.Close()
 
-	gotMature, gotNewest, err := newestMature(srv.URL, "example.com/Mod", "v1.0.0", moduleTime(srv.URL, "example.com/Mod"))
+	got, err := newestStable(srv.URL, "example.com/Mod", "v1.0.0", moduleTime(srv.URL, "example.com/Mod"))
 	if err != nil {
-		t.Fatalf("newestMature: %v", err)
+		t.Fatalf("newestStable: %v", err)
 	}
-	if gotNewest == nil || gotNewest.version != "v1.2.0" {
-		t.Fatalf("newest = %+v, want v1.2.0", gotNewest)
+	if got == nil || got.version != "v1.2.0" || got.days != 0 {
+		t.Fatalf("newest = %+v, want v1.2.0 (0 days, no age wait)", got)
 	}
-	if gotMature == nil || gotMature.version != "v1.1.0" || gotMature.days < minAgeDays {
-		t.Fatalf("mature = %+v, want v1.1.0 (>= %d days)", gotMature, minAgeDays)
+}
+
+func TestAgeDays(t *testing.T) {
+	if got := ageDays(time.Time{}); got != 0 {
+		t.Fatalf("ageDays(zero) = %d, want 0", got)
+	}
+	if got := ageDays(time.Now().Add(48 * time.Hour)); got != 0 {
+		t.Fatalf("ageDays(future) = %d, want 0", got)
+	}
+	if got := ageDays(time.Now().Add(-50 * time.Hour)); got != 2 {
+		t.Fatalf("ageDays(-50h) = %d, want 2", got)
 	}
 }

@@ -1,20 +1,16 @@
 version: 2
-# Version updates wait 7 days after a release (cooldown), the same age as
-# `go run ./tools/deps`. Their PRs are not merged one by one: they are handled
-# together when a stage starts (docs/dev-rules/workflow.md#dependency-inventory).
-# Security updates are not delayed by the cooldown.
+# Version updates have no cooldown and check daily so new upstream releases are
+# surfaced promptly (matching `go run ./tools/deps`; see
+# docs/dev-rules/workflow.md#dependency-inventory).
 updates:
   - package-ecosystem: gomod
     directory: /
     schedule:
-      interval: weekly
-      day: monday
+      interval: daily
       time: "02:00"
       timezone: Asia/Shanghai
     open-pull-requests-limit: 3
     rebase-strategy: disabled
-    cooldown:
-      default-days: 7
     groups:
       golang-x:
         patterns:
@@ -28,13 +24,11 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: monthly
+      interval: daily
       time: "02:00"
       timezone: Asia/Shanghai
     open-pull-requests-limit: 1
     rebase-strategy: disabled
-    cooldown:
-      default-days: 7
     groups:
       actions:
         patterns:
