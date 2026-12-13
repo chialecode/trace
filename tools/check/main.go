@@ -407,7 +407,8 @@ func normalizeRepoPath(p string) string {
 	return s
 }
 
-// isDocsOnlyFile returns true only for Markdown documents outside .github/.
+// isDocsOnlyFile returns true only for Markdown documents outside .github/
+// and static documentation images under docs/assets/*.{png,svg}.
 // .github/* files (including PULL_REQUEST_TEMPLATE.md and workflows) are always
 // treated as non-docs so tools/release contract tests still run.
 func isDocsOnlyFile(rel string) bool {
@@ -415,7 +416,14 @@ func isDocsOnlyFile(rel string) bool {
 	if p == "" || strings.HasPrefix(p, ".github/") {
 		return false
 	}
-	return strings.HasSuffix(strings.ToLower(p), ".md")
+	lower := strings.ToLower(p)
+	if strings.HasSuffix(lower, ".md") {
+		return true
+	}
+	if strings.HasPrefix(lower, "docs/assets/") && !strings.Contains(lower[len("docs/assets/"):], "/") {
+		return strings.HasSuffix(lower, ".png") || strings.HasSuffix(lower, ".svg")
+	}
+	return false
 }
 
 func classifyFastChanges(files []string, hasDeletedGo bool) fastPlan {

@@ -450,3 +450,467 @@ func TestCheckdocsXSecretsAndPlaceholders(t *testing.T) {
 		}
 	})
 }
+
+func TestCheckdocsDynamicSiblingRepoLeakGuard(t *testing.T) {
+	emptyRefDir := filepath.Join(t.TempDir(), "nonexistent")
+	t.Setenv("TRACE_REFERENCE_DIR", emptyRefDir)
+
+	t.Run("parent directory sibling discovery flags md and source leaks without false positives", func(t *testing.T) {
+		parent := t.TempDir()
+		repoDir := filepath.Join(parent, "current")
+		alphaDir := filepath.Join(parent, "alpha")
+		betaDir := filepath.Join(parent, "beta-tool")
+		nonGitDir := filepath.Join(parent, "scratch")
+		for _, d := range []string{
+			repoDir,
+			filepath.Join(alphaDir, ".git"),
+			filepath.Join(betaDir, ".git"),
+			nonGitDir,
+		} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Clean repo: ordinary English usage of "alpha" and self-name "current" must NOT trigger.
+		safeMD := "# Current\n\nAlpha blending and alpha channel values are computed in current repo.\n"
+		if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte(safeMD), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		safeGo := "package demo\n\n// alphaValue computes blending alpha for current.\nconst alphaValue = 0.5\n"
+		if err := os.WriteFile(filepath.Join(repoDir, "demo.go"), []byte(safeGo), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		findings, msg, err := Run(repoDir, emptyRefDir)
+		if err != nil {
+			t.Fatalf("Run clean repo: %v", err)
+		}
+		if len(findings) != 0 {
+			t.Fatalf("unexpected false positives on clean repo: %v", findings)
+		}
+		if !strings.Contains(msg, "loaded 2 sibling-repo terms") {
+			t.Fatalf("expected sibling count in info msg, got %q", msg)
+		}
+
+		// Negative cases across Markdown and tracked source files.
+		leakMD := strings.Join([]string{
+			"# Leak",
+			"- Context mention: 参考同级仓库 alpha 的实现",
+			"- Compound name mention: see beta-tool for details",
+			"- Non-git sibling ignored: scratch project",
+		}, "\n")
+		if err := os.WriteFile(filepath.Join(repoDir, "LEAK.md"), []byte(leakMD), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		leakGo := "package demo\n\n// Copied from sibling repo alpha (../alpha/main.go)\n"
+		if err := os.WriteFile(filepath.Join(repoDir, "leak.go"), []byte(leakGo), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		findings, _, err = Run(repoDir, emptyRefDir)
+		if err != nil {
+			t.Fatalf("Run leaky repo: %v", err)
+		}
+		joined := strings.Join(findings, "\n")
+		for _, want := range []string{
+			`LEAK.md: contains sibling repository mention "alpha"`,
+			`LEAK.md: contains sibling repository mention "beta-tool"`,
+			`leak.go: contains sibling repository mention "alpha"`,
+		} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("expected finding %q, got:\n%s", want, joined)
+			}
+		}
+		if strings.Contains(joined, "scratch") || strings.Contains(joined, "current") {
+			t.Fatalf("non-git or self directory unexpectedly flagged:\n%s", joined)
+		}
+	})
+
+	t.Run("worktree resolves git-common-dir parent for sibling discovery and tracked files", func(t *testing.T) {
+		workspace := t.TempDir()
+		mainRepo := filepath.Join(workspace, "mainrepo")
+		siblingRepo := filepath.Join(workspace, "gamma")
+		wtParent := t.TempDir()
+		wtDir := filepath.Join(wtParent, "mainrepo")
+
+		for _, d := range []string{mainRepo, filepath.Join(siblingRepo, ".git")} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		gitExec := func(dir string, args ...string) {
+			t.Helper()
+			out, err := runGitQuiet(dir, args...)
+			if err != nil {
+				t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, string(out))
+			}
+		}
+		gitExec(mainRepo, "init")
+		gitExec(mainRepo, "config", "user.name", "Test")
+		gitExec(mainRepo, "config", "user.email", "test@example.com")
+		if err := os.WriteFile(filepath.Join(mainRepo, "README.md"), []byte("# Main\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(mainRepo, "code.go"), []byte("package p\n// gamma correction factor\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		gitExec(mainRepo, "add", "README.md", "code.go")
+		gitExec(mainRepo, "commit", "-m", "init")
+		gitExec(mainRepo, "worktree", "add", "-b", "wt-test", wtDir)
+
+		// Clean worktree: gamma discovered via git-common-dir parent, ordinary "gamma correction" allowed.
+		findings, msg, err := Run(wtDir, emptyRefDir)
+		if err != nil {
+			t.Fatalf("Run clean worktree: %v", err)
+		}
+		if len(findings) != 0 {
+			t.Fatalf("unexpected findings on clean worktree: %v", findings)
+		}
+		if !strings.Contains(msg, "loaded 1 sibling-repo terms") {
+			t.Fatalf("expected 1 sibling discovered via git-common-dir, got %q", msg)
+		}
+
+		// Add leak in tracked Go file inside worktree.
+		if err := os.WriteFile(filepath.Join(wtDir, "code.go"), []byte("package p\n// see example-owner/gamma for implementation\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		findings, _, err = Run(wtDir, emptyRefDir)
+		if err != nil {
+			t.Fatalf("Run leaky worktree: %v", err)
+		}
+		joined := strings.Join(findings, "\n")
+		if !strings.Contains(joined, `code.go: contains sibling repository mention "gamma"`) {
+			t.Fatalf("expected tracked code.go leak in worktree, got:\n%s", joined)
+		}
+	})
+}
+
+func writeTestFile(t *testing.T, root, rel, content string) {
+	t.Helper()
+	full := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", rel, err)
+	}
+	if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+		t.Fatalf("write %s: %v", rel, err)
+	}
+}
+
+func seedCleanFreshnessRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	writeTestFile(t, dir, "go.mod", strings.Join([]string{
+		"module github.com/example/demo",
+		"",
+		"go 1.27.4",
+		"",
+		"require (",
+		"\tgithub.com/Eyevinn/mp4ff v0.64.0",
+		"\tgithub.com/egoist/mygo v0.10.0",
+		"\tmodernc.org/sqlite v1.63.0",
+		")",
+		"",
+		"tool github.com/egoist/mygo/cmd/mygo",
+		"",
+	}, "\n"))
+	writeTestFile(t, dir, "internal/library/schema.go", "package library\n\nconst CurrentSchemaVersion = 2\n")
+	writeTestFile(t, dir, "docs/assets/hero.png", "png-stub")
+	writeTestFile(t, dir, "docs/assets/detail.png", "png-stub")
+	writeTestFile(t, dir, "docs/guides/quick-start.md", "# 快速上手\n")
+	writeTestFile(t, dir, "cmd/trace-server/deploy/README.md", "# 远程部署\n")
+	writeTestFile(t, dir, "docs/design/data-and-cache.md", strings.Join([]string{
+		"# 数据设计",
+		"",
+		`<a id="schema-v5"></a>`,
+		"订阅结构见 [版本 5](#schema-v5)。",
+		"本地库 `library.db`（v2）使用 SQLite Schema v2 存储。",
+		"",
+	}, "\n"))
+	writeTestFile(t, dir, "docs/dev-rules/engineering.md", strings.Join([]string{
+		"# 工程规则",
+		"",
+		"依赖：`modernc.org/sqlite v1.63.0`、`github.com/Eyevinn/mp4ff v0.64.0`。",
+		"",
+	}, "\n"))
+	writeTestFile(t, dir, "README.md", strings.Join([]string{
+		"# DEMO",
+		"",
+		"### 零 WebView 纯 Go 原生套件",
+		"",
+		"采用纯 Go 与 MyGo，不依赖系统 WebView2 与 Node.js，使用 SQLite WAL。",
+		"[![Go](https://img.shields.io/badge/Go-1.27.4%20%2B%20MyGo%20v0.10-111111)](#架构)",
+		"**简体中文** · [English](README.en.md)",
+		"",
+		`<img src="docs/assets/hero.png" alt="hero">`,
+		"",
+		"## 架构",
+		"前置条件：Go `1.27.4`，无需 Node.js、CGO 或 WebView2。Schema v2。",
+		"",
+		"## 导航",
+		`<img src="docs/assets/detail.png" alt="detail">`,
+		"- [上手指南](docs/guides/quick-start.md)",
+		"- [`cmd/trace-server/deploy/README.md`](cmd/trace-server/deploy/README.md)",
+		"",
+	}, "\n"))
+	writeTestFile(t, dir, "README.en.md", strings.Join([]string{
+		"# DEMO",
+		"",
+		"### Zero-WebView Pure-Go Native Suite",
+		"",
+		"Built with pure Go and MyGo without system WebView2 or Node.js, using SQLite WAL.",
+		"[![Go](https://img.shields.io/badge/Go-1.27.4%20%2B%20MyGo%20v0.10-111111)](#architecture)",
+		"[简体中文](README.md) · **English**",
+		"",
+		`<img src="docs/assets/hero.png" alt="hero">`,
+		"",
+		"## Architecture",
+		"Requires Go `1.27.4`; no Node.js, CGO, or WebView2 required. Schema v2.",
+		"",
+		"## Documentation",
+		`<img src="docs/assets/detail.png" alt="detail">`,
+		"- [Quick Start (zh-CN)](docs/guides/quick-start.md)",
+		"- [`cmd/trace-server/deploy/README.md` (zh-CN)](cmd/trace-server/deploy/README.md)",
+		"",
+	}, "\n"))
+	return dir
+}
+
+func TestCheckdocsFreshnessToolchainLockfileParity(t *testing.T) {
+	emptyRefDir := filepath.Join(t.TempDir(), "nonexistent")
+	t.Setenv("TRACE_REFERENCE_DIR", emptyRefDir)
+
+	t.Run("clean repo passes all freshness guards", func(t *testing.T) {
+		dir := seedCleanFreshnessRepo(t)
+		findings, _, err := Run(dir, emptyRefDir)
+		if err != nil {
+			t.Fatalf("Run clean repo: %v", err)
+		}
+		if len(findings) != 0 {
+			t.Fatalf("expected 0 findings on clean repo, got:\n%s", strings.Join(findings, "\n"))
+		}
+	})
+
+	t.Run("drifted Go version in README and dep versions in engineering.md are flagged", func(t *testing.T) {
+		dir := seedCleanFreshnessRepo(t)
+		writeTestFile(t, dir, "README.md", strings.Join([]string{
+			"# DEMO",
+			"[![Go](https://img.shields.io/badge/Go-1.26.1%20%2B%20MyGo%20v0.9-111111)](#架构)",
+			"**简体中文** · [English](README.en.md)",
+			`<img src="docs/assets/hero.png" alt="hero">`,
+			"## 架构",
+			"Go `1.26.1`",
+			"## 导航",
+			`<img src="docs/assets/detail.png" alt="detail">`,
+		}, "\n"))
+		writeTestFile(t, dir, "README.en.md", strings.Join([]string{
+			"# DEMO",
+			"[简体中文](README.md) · **English**",
+			`<img src="docs/assets/hero.png" alt="hero">`,
+			"## Architecture",
+			"No version listed here.",
+			"## Documentation",
+			`<img src="docs/assets/detail.png" alt="detail">`,
+		}, "\n"))
+		writeTestFile(t, dir, "docs/dev-rules/engineering.md", "依赖：`modernc.org/sqlite v1.62.0`、`mp4ff v0.63.0`。\n")
+
+		findings, _, err := Run(dir, emptyRefDir)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		joined := strings.Join(findings, "\n")
+		for _, want := range []string{
+			`README.md: Go version "1.26" does not match go.mod locked Go 1.27`,
+			`README.md: MyGo version v0.9 does not match go.mod v0.10`,
+			`README.en.md: missing Go version matching go.mod (expected Go 1.27)`,
+			`docs/dev-rules/engineering.md: modernc.org/sqlite version v1.62 does not match go.mod v1.63`,
+			`docs/dev-rules/engineering.md: github.com/Eyevinn/mp4ff version v0.63 does not match go.mod v0.64`,
+		} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("expected finding %q, got:\n%s", want, joined)
+			}
+		}
+	})
+}
+
+func TestCheckdocsFreshnessDBSchemaVersionGuard(t *testing.T) {
+	emptyRefDir := filepath.Join(t.TempDir(), "nonexistent")
+	t.Setenv("TRACE_REFERENCE_DIR", emptyRefDir)
+
+	t.Run("drifted Schema vN and library.db vN are flagged while #schema-v5 anchors pass", func(t *testing.T) {
+		dir := seedCleanFreshnessRepo(t)
+		writeTestFile(t, dir, "docs/design/data-and-cache.md", strings.Join([]string{
+			"# 数据设计",
+			`<a id="schema-v5"></a>`,
+			"订阅结构见 [版本 5](#schema-v5)。",
+			"旧文档误写为 SQLite Schema v3 以及 `library.db`（v1）。",
+		}, "\n"))
+		writeTestFile(t, dir, "README.en.md", strings.Join([]string{
+			"# DEMO",
+			"Go `1.27.4`",
+			"[简体中文](README.md) · **English**",
+			`<img src="docs/assets/hero.png" alt="hero">`,
+			"## Architecture",
+			"Uses SQLite Schema v4.",
+			"## Documentation",
+			`<img src="docs/assets/detail.png" alt="detail">`,
+		}, "\n"))
+
+		findings, _, err := Run(dir, emptyRefDir)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		joined := strings.Join(findings, "\n")
+		for _, want := range []string{
+			`docs/design/data-and-cache.md: cites Schema v3, expected Schema v2`,
+			`docs/design/data-and-cache.md: cites library.db v1, expected v2`,
+			`README.en.md: cites Schema v4, expected Schema v2`,
+		} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("expected finding %q, got:\n%s", want, joined)
+			}
+		}
+		if strings.Contains(joined, "v5") {
+			t.Fatalf("unexpected false positive on #schema-v5 anchor:\n%s", joined)
+		}
+	})
+}
+
+func TestCheckdocsFreshnessActiveStackAndAntiGhostDepGuard(t *testing.T) {
+	emptyRefDir := filepath.Join(t.TempDir(), "nonexistent")
+	t.Setenv("TRACE_REFERENCE_DIR", emptyRefDir)
+
+	t.Run("missing go.mod module and retired deps claimed as active are flagged", func(t *testing.T) {
+		dir := seedCleanFreshnessRepo(t)
+		// Drop modernc.org/sqlite from go.mod while README still claims SQLite.
+		writeTestFile(t, dir, "go.mod", strings.Join([]string{
+			"module github.com/example/demo",
+			"go 1.27.4",
+			"require github.com/egoist/mygo v0.10.0",
+			"",
+		}, "\n"))
+		writeTestFile(t, dir, "README.md", strings.Join([]string{
+			"# DEMO",
+			"Go `1.27.4`",
+			"**简体中文** · [English](README.en.md)",
+			`<img src="docs/assets/hero.png" alt="hero">`,
+			"## 架构",
+			"采用 SQLite、github.com/ghost/missingpkg 与 WebView2 渲染。",
+			"不依赖 Node.js，采用 React 构建界面。",
+			"## 导航",
+			`<img src="docs/assets/detail.png" alt="detail">`,
+		}, "\n"))
+		writeTestFile(t, dir, "README.en.md", strings.Join([]string{
+			"# DEMO",
+			"Go `1.27.4`",
+			"[简体中文](README.md) · **English**",
+			`<img src="docs/assets/hero.png" alt="hero">`,
+			"## Architecture",
+			"Zero telemetry, uses Electron and Wails.",
+			"No WebView2 or Node.js required; does not require TypeScript.",
+			"## Documentation",
+			`<img src="docs/assets/detail.png" alt="detail">`,
+		}, "\n"))
+
+		findings, _, err := Run(dir, emptyRefDir)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		joined := strings.Join(findings, "\n")
+		for _, want := range []string{
+			`README.md: active stack mentions SQLite (modernc.org/sqlite), which is absent from go.mod`,
+			`README.md: mentions Go module "github.com/ghost/missingpkg" in active stack, which is not in go.mod`,
+			`README.md: claims retired/non-active dependency "WebView2/WebView" as active`,
+			`README.md: claims retired/non-active dependency "React" as active`,
+			`README.en.md: claims retired/non-active dependency "Electron" as active`,
+			`README.en.md: claims retired/non-active dependency "Wails" as active`,
+		} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("expected finding %q, got:\n%s", want, joined)
+			}
+		}
+		// Negated Node.js / WebView2 / TypeScript in README.en.md must NOT be flagged.
+		for _, forbid := range []string{
+			`README.en.md: claims retired/non-active dependency "WebView2/WebView"`,
+			`README.en.md: claims retired/non-active dependency "Node.js"`,
+			`README.en.md: claims retired/non-active dependency "TypeScript"`,
+			`README.md: claims retired/non-active dependency "Node.js"`,
+		} {
+			if strings.Contains(joined, forbid) {
+				t.Fatalf("unexpected false positive %q in:\n%s", forbid, joined)
+			}
+		}
+	})
+
+	t.Run("non-regex Go module scanner handles known hosts and ignores spoofed host prefixes", func(t *testing.T) {
+		line := "采用 github.com/ghost/pkg、golang.org/x/ghost、google.golang.org/ghost/sub 和 `modernc.org/ghost`；忽略 evil-github.com/foo/bar 与 github.com/onlyowner。"
+		got := findGoModuleCitations(line)
+		want := []string{
+			"github.com/ghost/pkg",
+			"golang.org/x/ghost",
+			"google.golang.org/ghost/sub",
+			"modernc.org/ghost",
+		}
+		if len(got) != len(want) {
+			t.Fatalf("findGoModuleCitations got %+v, want %v", got, want)
+		}
+		for i, w := range want {
+			if got[i].path != w {
+				t.Fatalf("citation[%d] = %q, want %q", i, got[i].path, w)
+			}
+			if !strings.HasPrefix(line[got[i].start:], w) {
+				t.Fatalf("citation[%d] start %d does not point to %q in %q", i, got[i].start, w, line)
+			}
+		}
+	})
+}
+
+func TestCheckdocsFreshnessBilingualReadmeParityGuard(t *testing.T) {
+	emptyRefDir := filepath.Join(t.TempDir(), "nonexistent")
+	t.Setenv("TRACE_REFERENCE_DIR", emptyRefDir)
+
+	t.Run("detects H2 mismatch, missing switchers, asset drift, and unlabeled Chinese doc links", func(t *testing.T) {
+		dir := seedCleanFreshnessRepo(t)
+		writeTestFile(t, dir, "docs/assets/extra.png", "png-stub")
+		writeTestFile(t, dir, "README.md", strings.Join([]string{
+			"# DEMO",
+			"Go `1.27.4`",
+			`<img src="docs/assets/hero.png" alt="hero">`,
+			"## 一",
+			`<img src="docs/assets/detail.png" alt="detail">`,
+			"## 二",
+			"内容",
+		}, "\n"))
+		writeTestFile(t, dir, "README.en.md", strings.Join([]string{
+			"# DEMO",
+			"Go `1.27.4`",
+			`<img src="docs/assets/hero.png" alt="hero">`,
+			`<img src="docs/assets/extra.png" alt="extra">`,
+			`<img src="docs/assets/missing-on-disk.png" alt="missing">`,
+			"## Only One Section",
+			"- [Quick Start](docs/guides/quick-start.md)",
+			"- [`cmd/trace-server/deploy/README.md`](cmd/trace-server/deploy/README.md)",
+		}, "\n"))
+
+		findings, _, err := Run(dir, emptyRefDir)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		joined := strings.Join(findings, "\n")
+		for _, want := range []string{
+			`README.en.md: H2 heading count mismatch with README.md (README.md=2, README.en.md=1)`,
+			`README.md: missing language switcher link to README.en.md`,
+			`README.en.md: missing language switcher link to README.md`,
+			`README.en.md: missing docs/assets image "docs/assets/detail.png" present in README.md`,
+			`README.en.md: extra docs/assets image "docs/assets/extra.png" absent from README.md`,
+			`README.en.md: docs/assets image "docs/assets/missing-on-disk.png" does not exist on disk`,
+			`README.en.md: link "Quick Start" to Chinese-only doc "docs/guides/quick-start.md" must carry "(zh-CN)"`,
+			`README.en.md: link "` + "`cmd/trace-server/deploy/README.md`" + `" to Chinese-only doc "cmd/trace-server/deploy/README.md" must carry "(zh-CN)"`,
+		} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("expected finding %q, got:\n%s", want, joined)
+			}
+		}
+	})
+}

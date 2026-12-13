@@ -550,3 +550,34 @@ func TestSceneTesterResetsTitleBarAndScrollBetweenScenes(t *testing.T) {
 		t.Fatalf("uishotsWorkerCount() = %d, want [1, %d]", got, maxUIShotsWorkers)
 	}
 }
+
+func TestValidateReadmeOutDir(t *testing.T) {
+	repoRoot := t.TempDir()
+	outsideDir := t.TempDir()
+	assetsDir := filepath.Join(repoRoot, "docs", "assets")
+	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, rel := range []string{"docs/assets", "docs/assets/sub"} {
+		got, err := validateReadmeOutDir(repoRoot, rel)
+		if err != nil {
+			t.Fatalf("validateReadmeOutDir(%q) unexpected error: %v", rel, err)
+		}
+		want := filepath.Join(repoRoot, filepath.FromSlash(rel))
+		if !sameCleanPath(got, want) {
+			t.Fatalf("validateReadmeOutDir(%q) = %q, want %q", rel, got, want)
+		}
+	}
+	for _, bad := range []string{"", ".", "..", "docs", "artifacts/uishots", "docs/assets/../escape", outsideDir} {
+		if got, err := validateReadmeOutDir(repoRoot, bad); err == nil {
+			t.Fatalf("validateReadmeOutDir(%q) unexpectedly succeeded with %q", bad, got)
+		}
+	}
+
+	linkPath := filepath.Join(assetsDir, "linked")
+	createDirLink(t, linkPath, outsideDir)
+	if _, err := validateReadmeOutDir(repoRoot, "docs/assets/linked"); err == nil {
+		t.Fatal("validateReadmeOutDir accepted symlink/junction")
+	}
+}

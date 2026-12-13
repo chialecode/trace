@@ -106,3 +106,75 @@ func TestLicenseAndThirdPartyNotices(t *testing.T) {
 		}
 	}
 }
+
+// TestRootThirdPartyNoticesCoversGoMod verifies the tracked root
+// THIRD-PARTY-NOTICES.txt exists, uses LF line endings, and covers every
+// required Go module in go.mod plus bundled font and Android companion notices.
+func TestRootThirdPartyNoticesCoversGoMod(t *testing.T) {
+	root := filepath.Join("..", "..", "..")
+
+	tpnRaw, err := os.ReadFile(filepath.Join(root, "THIRD-PARTY-NOTICES.txt"))
+	if err != nil {
+		t.Fatalf("read root THIRD-PARTY-NOTICES.txt: %v", err)
+	}
+	if bytes.Contains(tpnRaw, []byte("\r\n")) {
+		t.Fatal("root THIRD-PARTY-NOTICES.txt must use LF line endings")
+	}
+	tpn := string(tpnRaw)
+
+	goModRaw, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		t.Fatalf("read go.mod: %v", err)
+	}
+	inRequire := false
+	reqCount := 0
+	for _, rawLine := range strings.Split(strings.ReplaceAll(string(goModRaw), "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if idx := strings.Index(line, "//"); idx >= 0 {
+			line = strings.TrimSpace(line[:idx])
+		}
+		if line == "" {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(line, "require ("):
+			inRequire = true
+			continue
+		case inRequire && line == ")":
+			inRequire = false
+			continue
+		case strings.HasPrefix(line, "require "):
+			fields := strings.Fields(strings.TrimPrefix(line, "require "))
+			if len(fields) >= 2 {
+				reqCount++
+				if !strings.Contains(tpn, fields[0]) {
+					t.Errorf("root THIRD-PARTY-NOTICES.txt missing go.mod module %q", fields[0])
+				}
+			}
+		case inRequire:
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				reqCount++
+				if !strings.Contains(tpn, fields[0]) {
+					t.Errorf("root THIRD-PARTY-NOTICES.txt missing go.mod module %q", fields[0])
+				}
+			}
+		}
+	}
+	if reqCount == 0 {
+		t.Fatal("parsed 0 required modules from go.mod")
+	}
+	for _, want := range []string{
+		"SIL OPEN FONT LICENSE Version 1.1",
+		"Apache License",
+		"Version 2.0, January 2004",
+		"androidx.camera:camera-core:1.6.2",
+		"com.google.zxing:core:3.5.4",
+		"The LibYuv Project Authors",
+		"NOTICES FOR BARCODE4J",
+	} {
+		if !strings.Contains(tpn, want) {
+			t.Errorf("root THIRD-PARTY-NOTICES.txt missing required notice fragment %q", want)
+		}
+	}
+}

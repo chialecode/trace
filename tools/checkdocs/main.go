@@ -1,14 +1,21 @@
 package main
 
 import (
+	"bytes"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
+
+	"trace.invalid/trace/internal/appdirs"
 )
 
 var (
@@ -76,7 +83,9 @@ func main() {
 }
 
 // Run checks Markdown links/anchors, local absolute paths, leaked Cookie/token strings,
-// and reference project names across markdown documents in rootDir.
+// reference project names, dynamically discovered sibling repository mentions, and
+// mechanical doc freshness guards (toolchain lockfile parity, DB schema version,
+// active-stack/anti-ghost-dep hygiene, and bilingual README parity) in rootDir.
 func Run(rootDir string, refDirOverride string) ([]string, string, error) {
 	absRoot, err := filepath.Abs(rootDir)
 	if err != nil {
@@ -84,6 +93,10 @@ func Run(rootDir string, refDirOverride string) ([]string, string, error) {
 	}
 
 	refTerms, infoMsg := loadReferenceTerms(absRoot, refDirOverride)
+	siblingMatchers := buildSiblingMatchers(discoverSiblingRepoNames(absRoot))
+	if len(siblingMatchers) > 0 {
+		infoMsg += fmt.Sprintf("; loaded %d sibling-repo terms", len(siblingMatchers))
+	}
 	anchorCache := make(map[string]map[string]bool)
 	var findings []string
 
@@ -137,11 +150,16 @@ func Run(rootDir string, refDirOverride string) ([]string, string, error) {
 			findings = append(findings, fmt.Sprintf("%s: contains signed URL %q", relPath, redacted))
 		}
 
-		// 3. Check reference project names (if reference index was found)
+		// 3. Check reference project names (if reference index was found) and sibling repo names
 		lowerText := strings.ToLower(text)
 		for _, term := range refTerms {
 			if strings.Contains(lowerText, strings.ToLower(term)) {
 				findings = append(findings, fmt.Sprintf("%s: contains reference project name %q", relPath, term))
+			}
+		}
+		for _, sm := range siblingMatchers {
+			if sm.matches(text) {
+				findings = append(findings, fmt.Sprintf("%s: contains sibling repository mention %q", relPath, sm.name))
 			}
 		}
 
@@ -195,7 +213,46 @@ func Run(rootDir string, refDirOverride string) ([]string, string, error) {
 		}
 		return nil
 	})
-	return findings, infoMsg, err
+	if err != nil {
+		return findings, infoMsg, err
+	}
+
+	// 5. Check sibling repository mentions across tracked non-Markdown text files.
+	if len(siblingMatchers) > 0 {
+		scanFiles, scanErr := listSiblingScanFiles(absRoot)
+		if scanErr != nil {
+			return findings, infoMsg, scanErr
+		}
+		for _, relPath := range scanFiles {
+			fullPath := filepath.Join(absRoot, filepath.FromSlash(relPath))
+			raw, readErr := os.ReadFile(fullPath)
+			if readErr != nil {
+				if os.IsNotExist(readErr) {
+					continue
+				}
+				return findings, infoMsg, readErr
+			}
+			if len(raw) == 0 || len(raw) > maxSiblingScanBytes || isBinaryContent(raw) {
+				continue
+			}
+			text := string(raw)
+			for _, sm := range siblingMatchers {
+				if sm.matches(text) {
+					findings = append(findings, fmt.Sprintf("%s: contains sibling repository mention %q", relPath, sm.name))
+				}
+			}
+		}
+	}
+
+	// 6. Run mechanical freshness guards (toolchain lockfile, DB schema version,
+	// active-stack/anti-ghost-dep hygiene, and bilingual README parity).
+	freshnessFindings, freshnessErr := runFreshnessGuards(absRoot)
+	findings = append(findings, freshnessFindings...)
+	if freshnessErr != nil {
+		return findings, infoMsg, freshnessErr
+	}
+
+	return findings, infoMsg, nil
 }
 
 func isExternalLink(target string) bool {
@@ -608,4 +665,407 @@ func findReferenceIndexFile(absRoot string, overrideDir string) string {
 		cur = parent
 	}
 	return ""
+}
+
+const maxSiblingScanBytes = 2 * 1024 * 1024
+
+var gitHookEnvKeys = map[string]bool{
+	"GIT_DIR":                          true,
+	"GIT_WORK_TREE":                    true,
+	"GIT_INDEX_FILE":                   true,
+	"GIT_COMMON_DIR":                   true,
+	"GIT_OBJECT_DIRECTORY":             true,
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES": true,
+	"GIT_PREFIX":                       true,
+}
+
+func cleanGitEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if k, _, ok := strings.Cut(kv, "="); ok && gitHookEnvKeys[strings.ToUpper(k)] {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
+func runGitQuiet(dir string, args ...string) ([]byte, error) {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = cleanGitEnv(os.Environ())
+	appdirs.SetSubprocessQuiet(cmd)
+	return cmd.Output()
+}
+
+// discoverSiblingRepoNames dynamically finds sibling repositories (directories
+// containing a .git directory or worktree .git file) beside the main repository
+// root (resolved via `git rev-parse --git-common-dir` when inside a worktree,
+// falling back to filepath.Dir(absRoot)), without hardcoding any repository name.
+func discoverSiblingRepoNames(absRoot string) []string {
+	selfNames := map[string]bool{
+		strings.ToLower(filepath.Base(absRoot)): true,
+	}
+	var parentDirs []string
+	seenParents := map[string]bool{}
+	addParent := func(p string) {
+		p = filepath.Clean(p)
+		if p == "" || p == "." {
+			return
+		}
+		key := p
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(p)
+		}
+		if !seenParents[key] {
+			seenParents[key] = true
+			parentDirs = append(parentDirs, p)
+		}
+	}
+
+	if fi, statErr := os.Stat(filepath.Join(absRoot, ".git")); statErr == nil && !fi.IsDir() {
+		if out, err := runGitQuiet(absRoot, "rev-parse", "--git-common-dir"); err == nil {
+			commonDir := strings.TrimSpace(string(out))
+			if commonDir != "" {
+				if !filepath.IsAbs(commonDir) {
+					commonDir = filepath.Join(absRoot, filepath.FromSlash(commonDir))
+				}
+				commonDir = filepath.Clean(commonDir)
+				if strings.EqualFold(filepath.Base(commonDir), ".git") {
+					mainRepoDir := filepath.Dir(commonDir)
+					selfNames[strings.ToLower(filepath.Base(mainRepoDir))] = true
+					if mainParent := filepath.Dir(mainRepoDir); mainParent != mainRepoDir {
+						addParent(mainParent)
+					}
+				}
+			}
+		}
+	}
+	if rootParent := filepath.Dir(absRoot); rootParent != absRoot {
+		addParent(rootParent)
+	}
+
+	seenSibs := map[string]bool{}
+	var siblings []string
+	for _, parentDir := range parentDirs {
+		entries, err := os.ReadDir(parentDir)
+		if err != nil {
+			continue
+		}
+		for _, ent := range entries {
+			if !ent.IsDir() {
+				continue
+			}
+			name := strings.TrimSpace(ent.Name())
+			if name == "" || strings.HasPrefix(name, ".") {
+				continue
+			}
+			lower := strings.ToLower(name)
+			if selfNames[lower] || seenSibs[lower] {
+				continue
+			}
+			if _, statErr := os.Stat(filepath.Join(parentDir, name, ".git")); statErr == nil {
+				seenSibs[lower] = true
+				siblings = append(siblings, name)
+			}
+		}
+	}
+	sort.Strings(siblings)
+	return siblings
+}
+
+type boundaryMode int
+
+const (
+	boundaryNone boundaryMode = iota
+	boundaryTokenStart
+	boundaryTokenEnd
+	boundaryWordStart
+	boundaryWordEnd
+)
+
+type siblingBranch struct {
+	re                *regexp.Regexp
+	startBoundary     boundaryMode
+	endBoundary       boundaryMode
+	skipAppVerbSuffix bool
+	requireOwnerOrGit bool
+}
+
+type siblingMatcher struct {
+	name       string
+	lowerName  string
+	plainAlpha bool
+	branches   []siblingBranch
+}
+
+func isPlainAlphaName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+			return false
+		}
+	}
+	return true
+}
+
+func buildSiblingMatchers(names []string) []siblingMatcher {
+	matchers := make([]siblingMatcher, 0, len(names))
+	for _, raw := range names {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			continue
+		}
+		esc := regexp.QuoteMeta(name)
+		if !isPlainAlphaName(name) {
+			matchers = append(matchers, siblingMatcher{
+				name:       name,
+				lowerName:  strings.ToLower(name),
+				plainAlpha: false,
+				branches: []siblingBranch{
+					{
+						re:            regexp.MustCompile(`(?i)` + esc),
+						startBoundary: boundaryTokenStart,
+						endBoundary:   boundaryTokenEnd,
+					},
+				},
+			})
+			continue
+		}
+
+		openZH := `(?:\*\*|[《「『"'` + "`" + `（(\x{201c}\x{2018}])`
+		closeZH := `(?:\*\*|[》」』"'` + "`" + `）)\x{201d}\x{2019}])`
+		openEN := `(?:\*\*|[` + "`" + `"'(\x{201c}\x{2018}])`
+		closeEN := `(?:\*\*|[` + "`" + `"'\x{201d}\x{2019}])`
+
+		branches := []siblingBranch{
+			// 1a. Git hosting URL / SSH path for same owner or explicit .git clone slug
+			{
+				re:                regexp.MustCompile(`(?i)(?:(?:github|gitlab|gitee)\.com|bitbucket\.org|codeberg\.org)[/:][A-Za-z0-9_.-]+/` + esc + `(?:\.git)?`),
+				startBoundary:     boundaryTokenStart,
+				endBoundary:       boundaryTokenEnd,
+				requireOwnerOrGit: true,
+			},
+			// 1b. Owner/repo slug or explicit .git slug
+			{
+				re:            regexp.MustCompile(`(?i)(?:example-owner/` + esc + `(?:\.git)?|(?:[A-Za-z0-9_.-]+/)?` + esc + `\.git)`),
+				startBoundary: boundaryTokenStart,
+				endBoundary:   boundaryTokenEnd,
+			},
+			// 2. Relative or workspace/project/repo directory paths
+			{
+				re:            regexp.MustCompile(`(?i)(?:\.\.?[/\\]|(?:projects?|repos?|workspace)[/\\])` + esc + `(?:\.git)?`),
+				startBoundary: boundaryTokenStart,
+				endBoundary:   boundaryTokenEnd,
+			},
+			// 3a. Explicit Chinese software/project/repo mention before <name>
+			{
+				re:          regexp.MustCompile(`(?i)(?:参考(?:项目|仓库|软件|应用|工具|实现|了)?|同级(?:项目|仓库|目录)?|本机(?:项目|仓库)?|隔壁(?:项目|仓库)?|借鉴了?|仿照了?|抄自|类似|对标|(?:桌面|本地)应用|软件|项目|仓库)[ \t]*(?:[:：][ \t]*)?(?:` + openZH + `[ \t]*)?` + esc),
+				endBoundary: boundaryTokenEnd,
+			},
+			// 3b. Explicit Chinese software/project/repo mention after <name>
+			{
+				re:                regexp.MustCompile(`(?i)` + esc + `(?:` + closeZH + `)?[ \t]*(?:[（(][ \t]*)?(?:(?:的[ \t]*)?(?:(?:同级|参考|本机|隔壁)[ \t]*)?(?:项目|仓库|软件|应用|客户端|桌面端|服务端|代码库|源码|工程)|同级|参考)`),
+				startBoundary:     boundaryTokenStart,
+				skipAppVerbSuffix: true,
+			},
+			// 3c. Chinese title-quoted <name>
+			{
+				re: regexp.MustCompile(`(?i)[《「『][ \t]*` + esc + `[ \t]*[》」』]`),
+			},
+			// 4a. Explicit English software/project/repo mention before <name>
+			{
+				re:            regexp.MustCompile(`(?i)(?:sibling[ \t]+(?:repo(?:sitory)?|project|app|codebase)|reference[ \t]+(?:repo(?:sitory)?|project|app|codebase)|(?:repo(?:sitory)?|project|app|software|codebase)[ \t]+(?:named|called)|from[ \t]+(?:repo(?:sitory)?|project|app|codebase))(?::[ \t]*|[ \t]+)(?:` + openEN + `)?` + esc),
+				startBoundary: boundaryWordStart,
+				endBoundary:   boundaryTokenEnd,
+			},
+			// 4b. Explicit English software/project/repo mention after <name>
+			{
+				re:            regexp.MustCompile(`(?i)` + esc + `(?:` + closeEN + `)?(?:['\x{2019}]s)?(?:[ \t]+(?:[（(][ \t]*)?|（[ \t]*)(?:(?:sibling|reference)[ \t]+)?(?:repo(?:sitory)?|project|codebase|app|software|client)`),
+				startBoundary: boundaryTokenStart,
+				endBoundary:   boundaryWordEnd,
+			},
+		}
+		matchers = append(matchers, siblingMatcher{
+			name:       name,
+			lowerName:  strings.ToLower(name),
+			plainAlpha: true,
+			branches:   branches,
+		})
+	}
+	return matchers
+}
+
+func isASCIIAlphaNum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+func checkStartBoundary(text string, start int, mode boundaryMode) bool {
+	if start <= 0 || mode == boundaryNone {
+		return true
+	}
+	prev := text[start-1]
+	switch mode {
+	case boundaryTokenStart:
+		return !(isASCIIAlphaNum(prev) || prev == '_' || prev == '.' || prev == '-')
+	case boundaryWordStart:
+		return !(isASCIIAlphaNum(prev) || prev == '_')
+	default:
+		return true
+	}
+}
+
+func checkEndBoundary(text string, end int, mode boundaryMode) bool {
+	if end >= len(text) || mode == boundaryNone {
+		return true
+	}
+	next := text[end]
+	switch mode {
+	case boundaryTokenEnd:
+		if isASCIIAlphaNum(next) || next == '_' || next == '-' {
+			return false
+		}
+		if next == '.' && end+1 < len(text) && isASCIIAlphaNum(text[end+1]) {
+			return false
+		}
+		return true
+	case boundaryWordEnd:
+		return !(isASCIIAlphaNum(next) || next == '_')
+	default:
+		return true
+	}
+}
+
+func (sm siblingMatcher) matches(text string) bool {
+	if !strings.Contains(strings.ToLower(text), sm.lowerName) {
+		return false
+	}
+	for _, line := range strings.Split(text, "\n") {
+		if !strings.Contains(strings.ToLower(line), sm.lowerName) {
+			continue
+		}
+		if sm.matchesLine(line) {
+			return true
+		}
+	}
+	return false
+}
+
+func (sm siblingMatcher) matchesLine(line string) bool {
+	for _, br := range sm.branches {
+		for _, loc := range br.re.FindAllStringIndex(line, -1) {
+			start, end := loc[0], loc[1]
+			if !checkStartBoundary(line, start, br.startBoundary) || !checkEndBoundary(line, end, br.endBoundary) {
+				continue
+			}
+			matched := line[start:end]
+			if br.requireOwnerOrGit {
+				lower := strings.ToLower(matched)
+				if !strings.Contains(lower, "/example-owner/") && !strings.Contains(lower, ":example-owner/") && !strings.HasSuffix(lower, ".git") {
+					continue
+				}
+			}
+			if br.skipAppVerbSuffix && strings.HasSuffix(matched, "应用") && end < len(line) {
+				r, _ := utf8.DecodeRuneInString(line[end:])
+				switch r {
+				case '到', '于', '至', '在', '了':
+					continue
+				}
+			}
+			return true
+		}
+	}
+	return false
+}
+
+var siblingScanTextExts = map[string]bool{
+	".go":      true,
+	".yml":     true,
+	".yaml":    true,
+	".json":    true,
+	".nsh":     true,
+	".nsi":     true,
+	".txt":     true,
+	".sh":      true,
+	".ps1":     true,
+	".kts":     true,
+	".service": true,
+	".toml":    true,
+	".xml":     true,
+}
+
+func shouldScanTrackedPathForSibling(relSlash string) bool {
+	if relSlash == "" {
+		return false
+	}
+	lower := strings.ToLower(relSlash)
+	if strings.HasSuffix(lower, ".md") {
+		return false
+	}
+	if lower == "go.sum" || lower == "license" || lower == "third-party-notices.txt" {
+		return false
+	}
+	if strings.HasPrefix(lower, "tools/internal/build/licenses/") ||
+		strings.HasSuffix(lower, "/ofl.txt") {
+		return false
+	}
+	ext := strings.ToLower(filepath.Ext(relSlash))
+	if ext == "" {
+		return strings.HasPrefix(lower, ".githooks/")
+	}
+	return siblingScanTextExts[ext]
+}
+
+func listSiblingScanFiles(absRoot string) ([]string, error) {
+	if _, statErr := os.Stat(filepath.Join(absRoot, ".git")); statErr == nil {
+		if out, err := runGitQuiet(absRoot, "ls-files", "-z"); err == nil && len(out) > 0 {
+			var files []string
+			for _, entry := range bytes.Split(out, []byte{0}) {
+				rel := filepath.ToSlash(strings.TrimSpace(string(entry)))
+				if shouldScanTrackedPathForSibling(rel) {
+					files = append(files, rel)
+				}
+			}
+			sort.Strings(files)
+			return files, nil
+		}
+	}
+
+	var files []string
+	err := filepath.WalkDir(absRoot, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			if path != absRoot && ignoredDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(absRoot, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if shouldScanTrackedPathForSibling(rel) {
+			files = append(files, rel)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(files)
+	return files, nil
+}
+
+func isBinaryContent(raw []byte) bool {
+	limit := len(raw)
+	if limit > 8192 {
+		limit = 8192
+	}
+	return bytes.IndexByte(raw[:limit], 0) >= 0
 }

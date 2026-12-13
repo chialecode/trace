@@ -790,6 +790,8 @@ func TestIsDocsOnlyFile(t *testing.T) {
 	docsFiles := []string{
 		"README.md",
 		"docs/dev-rules/workflow.md",
+		"docs/assets/trace-home.png",
+		"docs/assets/architecture.svg",
 		"CHANGELOG.md",
 		"LESSONS.md",
 	}
@@ -803,6 +805,9 @@ func TestIsDocsOnlyFile(t *testing.T) {
 		".github/workflows/ci.yml",
 		".github/actions-policy.json",
 		"LICENSE",
+		"THIRD-PARTY-NOTICES.txt",
+		"assets/icon.png",
+		"docs/assets/nested/file.png",
 		"go.mod",
 		"internal/service/backend.go",
 		".githooks/pre-push",

@@ -28,6 +28,35 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Verify DCO Signed-off-by trailers
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          dco_re='^Signed-off-by:[[:space:]]+.+[[:space:]]+<[^@[:space:]]+@[^@[:space:]]+>[[:space:]]*$'
+          if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${BASE_SHA}" ] && [ -n "${HEAD_SHA}" ]; then
+            mapfile -t revs < <(git rev-list --no-merges "${BASE_SHA}..${HEAD_SHA}")
+          else
+            revs=("$(git rev-parse HEAD)")
+          fi
+          if [ "${#revs[@]}" -eq 0 ]; then
+            echo "No commits found to verify DCO." >&2
+            exit 1
+          fi
+          missing=()
+          for rev in "${revs[@]}"; do
+            if ! git log -1 --format=%B "$rev" | tr -d '\r' | grep -Eq "$dco_re"; then
+              missing+=("$rev")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "Missing valid DCO Signed-off-by trailer in commit(s): ${missing[*]}" >&2
+            exit 1
+          fi
+          echo "DCO Signed-off-by verified for ${#revs[@]} commit(s)."
+
       - name: Classify changed files
         id: scope
         env:
@@ -62,7 +91,7 @@ jobs:
                 docs_only=false
                 break
                 ;;
-              *.md)
+              *.md|docs/assets/*.png|docs/assets/*.svg)
                 ;;
               *)
                 docs_only=false

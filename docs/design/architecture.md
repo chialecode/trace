@@ -1,6 +1,6 @@
 # 技术设计：架构、接口与原生界面
 
-技术设计说明系统“应当怎样工作”，按专题分六份：本页（进程与分层、代码目录、服务接口、站点客户端、凭证、原生界面、不变量、窗口与托盘、远程版的分层）、[数据、缓存与信息流](data-and-cache.md)、[订阅、检查更新与自动缓存](subscriptions.md)、[直播](live.md)、[远程版、上传与导入导出](remote.md)、[移动端](mobile.md)（计划：手机应用与电脑端的移动端服务）。与代码不一致时按[冲突规则](../dev-rules/workflow.md#conflicts)处理。选型依据见[技术选型研究](../research/2026-11-05-stack.md)、[媒体与存储选型](../research/2026-11-05-media.md)与[X 开源客户端与协议依赖选型](../research/2026-11-22-x.md)，协议见[哔哩哔哩协议资料](../research/bilibili.md)、[抖音协议资料](../research/douyin.md)、[微博协议资料](../research/weibo.md)与[X 协议与官方 API 资料](../research/x.md)。
+技术设计说明系统“应当怎样工作”，按专题分六份：本页（进程与分层、代码目录、服务接口、站点客户端、凭证、原生界面、不变量、窗口与托盘、远程版的分层）、[数据、缓存与信息流](data-and-cache.md)、[订阅、检查更新与自动缓存](subscriptions.md)、[直播](live.md)、[远程版、上传与导入导出](remote.md)、[移动端](mobile.md)（手机应用与电脑端的移动端服务，MVP 与第二版已实现）。与代码不一致时按[冲突规则](../dev-rules/workflow.md#conflicts)处理。选型依据见[技术选型研究](../research/2026-11-05-stack.md)、[媒体与存储选型](../research/2026-11-05-media.md)与[X 开源客户端与协议依赖选型](../research/2026-11-22-x.md)，协议见[哔哩哔哩协议资料](../research/bilibili.md)、[抖音协议资料](../research/douyin.md)、[微博协议资料](../research/weibo.md)与[X 协议与官方 API 资料](../research/x.md)。
 
 <a id="architecture"></a>
 ## 1. 进程与分层
@@ -29,7 +29,7 @@ internal/ui（mygo/ui 声明式视图、路由、看图层、播放层） ──
 ```text
 main.go                       组装依赖、获取单实例与数据目录锁、启动服务与原生窗口
 cmd/trace-server/             无界面的远程程序（Linux）：init、run、token、upload-test 等命令；deploy/ 放 systemd 示例与中文部署说明
-cmd/trace-mobile/             Android 手机端应用（MyGo 原生界面 + mygo.json）：配对、连接页、五标签导航骨架与“我的电脑”页
+cmd/trace-mobile/             Android 手机端伴侣应用（MyGo 原生界面 + 4 个 Kotlin 原生插件 + mygo.json）：扫码/手动配对、主页/媒体库/订阅/任务/我的电脑五标签页、流式看图与弹幕字幕视频播放、录制实时预览、标签与冲突控制及系统分享缓存
 mygo.json                     MyGo 打包配置：正式版身份、版本线 0.1.0、图标、发布者与版权、中文目录（i18n）、更新公钥与 GitHub 仓库；
                               打包工具按通道临时改写（开发版 trace-dev、演练用的 trace-test）
 CHANGELOG.md                  正式版每个版本的更新内容（Release 说明与“更新内容”）
@@ -44,9 +44,11 @@ internal/
   player/                     原生媒体播放与叠加：Windows Media Foundation（IMFSourceReader 纯 Go COM 调用，含增长中 fMP4 .part 的只读实时预览）解码 MP4 音视频、
                               mygo/audio 音频时钟与输出、纯 Go 弹幕排版器（danmaku.go）与 WebVTT 字幕解析匹配（subtitle.go）
   appdirs/                    构建信息（版本、通道、提交、构建时间，由 -ldflags 注入）；通道（release / dev / test / source）与安装、数据、缓存位置的推算，“文档”文件夹的系统登记位置，数据目录独占锁
+  brandicon/                  品牌图标与托盘 32×32 图标确定性绘制（正式版与开发版角标，含像素级回归测试）
   site/                       站点公共层（DEC-043）：站点标识与显示名（site.go）、错误类别 Error 与 KindOf/IsKind（errors.go）、规则请求上下文标记
                               （automation.go）、链接分派与分享文本取链接（registry.go）、跨包流动的公共类型（账号键、直播状态与取流计划、
                               媒体传输规格）；不依赖任何具体站点
+  sitecheck/                  真实站点有界检查持久化账本、额度拦截与脱敏扫描（发出前阻断超额与越权类别，保障回执零凭证/签名泄漏）
   site/x/                     X 协议：snowflake.go（雪花 ID 解析与校验）、frontend.go（运行时纯内存发现前端元数据：核心 5 项操作 + Bookmarks/Likes 懒加载分包，单飞冷却，零字面量入库）、
                               txid.go（x-client-transaction-id 纯标准库生成，可注入时钟与随机源）、client.go/graphql.go/errors.go（串行 4～6 秒、x-rate-limit-remaining<=1 主动刹车、ct0 被动同步与错误分类）、
                               auth.go（两步严格登录确认与 twid 核对）、resolve.go（分享文本、t.co 短链与镜像本机改写）、post.go（单帖、长帖、线程、转引与混排/GIF/HLS-only）、
@@ -178,7 +180,7 @@ tools/internal/build/         打包共用：版本号、通道配置、-ldflags
 <a id="x-client"></a>
 ### 4.4 X 客户端
 
-协议见[X 协议与官方 API 资料](../research/x.md)，A 的定稿与取舍见其 [§15](../research/x.md#a-review)，选型见[选型表](../research/2026-11-22-x.md)。当前除 ACT-024 已核对 2 次前端静态获取外，完整线上接口验证仍待 ACT-025。
+协议见[X 协议与官方 API 资料](../research/x.md)，A 的定稿与取舍见其 [§15](../research/x.md#a-review)，选型见[选型表](../research/2026-11-22-x.md)。ACT-025 已完成 1 次有界真实站点核心链路验证（22/32 次请求、零限流与风控，核心查询/视频与 `Following` 通过；其余续项如 `Bookmarks`/`Likes` 与 `t.co` 跟踪见 旧记录 18）。
 
 - 独立 `http.Client`：API 超时 15 秒、响应上限 4 MiB（前端静态脚本上限 8 MiB），不自动跟随跳转；全局串行间隔默认 `4000 ms + 0～2000 ms` 随机抖动（NFR-NET-005），支持经 `SetPacing(minInterval, jitterMax)` 即时调整（[DEC-099](../decisions.md#dec-099)），与哔哩哔哩、抖音、微博的间隔、额度、退避与熔断完全独立。不实现 `x-xp-forwarded-for`。
 - **运行时纯内存发现前端元数据（`frontend.go`）**：仓库不存公开网页 Bearer、`queryId`、`features`/`fieldToggles` 键与事务头密钥的真实字面量。需要时单飞依次请求 `x.com/home`（带登录 Cookie，与浏览器一致）与 `abs.twimg.com/responsive-web/` 下的 `main.*.js`、`ondemand.s.*.js`（**不带 Cookie**，仅放行这一主机与路径前缀，单文件上限 8 MiB；这些请求同样计入 X 的串行闸与每小时额度），结果只放内存（默认 TTL 1 小时，因漂移触发的重新发现每 10 分钟最多 1 次）。核心发现提取公开 Bearer、事务头密钥材料及 5 项核心操作（`UserByScreenName`、`UserByRestId`、`UserTweets`、`TweetDetail`、`Following`）；可选“我的 › X”操作（`Bookmarks`、`Likes`）与核心解耦，若被前端拆包在 `main.*.js` 之外，仅在调用对应功能时按需从首页 webpack 分包映射中最多单飞拉取 1～2 个候选懒加载分包（同享无 Cookie、`abs.twimg.com/responsive-web/`、≤ 8 MiB、冷却与额度约束），单个可选操作缺失时仅该操作报 `schema_changed`、不阻塞核心 5 项操作与 X 登录；核心缺失或冷却期内仍漂移时报 `schema_changed` 并只停 X。合成夹具同时覆盖 webpack 与 Vite（`x-web`）产物形态。

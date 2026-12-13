@@ -114,7 +114,7 @@ PR 只要碰到下列任一项就是高风险，加 `risk:high`，Agent 不自�
 | 工作入口与触发阅读 | [AGENTS](../../AGENTS.md)、[文档索引](../README.md) |
 | 用户要什么、做到哪 | [需求](../requirements.md)（编号 FR/NFR，状态只分已实现、本阶段、待实现） |
 | 先做什么、怎样判定完成、上游事项与已知限制 | [路线与验收](../delivery/roadmap.md)（能力范围、MVP 基线、验收场景 AC、`OSS-*`） |
-| 系统怎样工作 | 技术设计 `docs/design/`：[架构](../design/architecture.md)、[数据与缓存](../design/data-and-cache.md)、[订阅](../design/subscriptions.md)、[直播](../design/live.md)、[远程](../design/remote.md) |
+| 系统怎样工作 | 技术设计 `docs/design/`：[架构](../design/architecture.md)、[数据与缓存](../design/data-and-cache.md)、[订阅](../design/subscriptions.md)、[直播](../design/live.md)、[远程](../design/remote.md)、[移动端](../design/mobile.md) |
 | 界面怎样做 | [界面规范](../ui.md) |
 | 用户的决定 | [有效决定](../decisions.md)（编号 DEC，只增不改号，被替代的标注替代者） |
 | 选型和站点资料 | `docs/research/`（写查询日期与来源，只对当时版本有效） |

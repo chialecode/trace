@@ -1,20 +1,39 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"flag"
 	"fmt"
+	"image/png"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 
+	"trace.invalid/trace/internal/player"
 	"trace.invalid/trace/internal/shell"
+	"trace.invalid/trace/internal/storage"
 	"trace.invalid/trace/internal/ui"
 )
 
+type readmeShotSpec struct {
+	Scene    string
+	FileName string
+	Width    int
+	Height   int
+}
+
+var curatedReadmeShots = []readmeShotSpec{
+	{Scene: "home", FileName: "trace-home.png", Width: 1280, Height: shotHeight},
+	{Scene: "player", FileName: "trace-player.png", Width: 1280, Height: shotHeight},
+	{Scene: "subscriptions", FileName: "trace-subscriptions.png", Width: 1280, Height: shotHeight},
+	{Scene: "tasks-live", FileName: "trace-tasks-live.png", Width: 1280, Height: shotHeight},
+}
+
 func main() {
 	outDir := flag.String("out", "artifacts/uishots", "output directory for UI screenshots and assertions.json")
+	readmeOut := flag.String("readme-out", "", "optional docs/assets directory to export curated README screenshots")
 	flag.Parse()
 
 	_ = os.Setenv("TRACE_QUIET", "1")
@@ -30,6 +49,24 @@ func main() {
 		fmt.Fprintf(os.Stderr, "uishots failed: %v\n", err)
 		os.Exit(1)
 	}
+
+	if strings.TrimSpace(*readmeOut) != "" {
+		rawReadme := *readmeOut
+		if !filepath.IsAbs(rawReadme) {
+			rawReadme = filepath.Join(cwd, rawReadme)
+		}
+		validatedReadme, err := validateReadmeOutDir(repoRoot, rawReadme)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "uishots failed: %v\n", err)
+			os.Exit(1)
+		}
+		if err := exportReadmeShots(validatedReadme); err != nil {
+			fmt.Fprintf(os.Stderr, "uishots failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	rawOut := *outDir
 	if rawOut != "" && !filepath.IsAbs(rawOut) {
 		rawOut = filepath.Join(cwd, rawOut)
@@ -219,4 +256,118 @@ func runUIShotsWithOptions(outDir string, opts uiShotsOptions) error {
 		return err
 	}
 	return runParallelWorkersAndWriteReport(outDir, opts)
+}
+
+// validateReadmeOutDir ensures -readme-out resolves strictly to <repo>/docs/assets
+// (or a subdirectory inside it) without traversing any symlink or junction.
+func validateReadmeOutDir(repoRoot, outDir string) (string, error) {
+	if strings.TrimSpace(outDir) == "" {
+		return "", errors.New("readme output directory must not be empty")
+	}
+	repoAbs, err := filepath.Abs(repoRoot)
+	if err != nil {
+		return "", err
+	}
+	repoReal, err := filepath.EvalSymlinks(repoAbs)
+	if err != nil {
+		return "", fmt.Errorf("resolve repository root: %w", err)
+	}
+	candAbs := outDir
+	if !filepath.IsAbs(candAbs) {
+		candAbs = filepath.Join(repoAbs, candAbs)
+	}
+	candAbs = filepath.Clean(candAbs)
+
+	docsAbs := filepath.Join(repoAbs, "docs")
+	docsReal := filepath.Join(repoReal, "docs")
+	assetsAbs := filepath.Join(docsAbs, "assets")
+	assetsReal := filepath.Join(docsReal, "assets")
+
+	if err := checkComponentSafeDir(docsAbs, docsReal); err != nil {
+		return "", err
+	}
+	if err := checkComponentSafeDir(assetsAbs, assetsReal); err != nil {
+		return "", err
+	}
+	if sameCleanPath(candAbs, assetsAbs) || sameCleanPath(candAbs, assetsReal) {
+		return assetsAbs, nil
+	}
+	rel, ok := strictSubpath(assetsAbs, candAbs)
+	if !ok {
+		rel, ok = strictSubpath(assetsReal, candAbs)
+	}
+	if !ok {
+		return "", fmt.Errorf("readme output directory %q must be %s or a subdirectory inside it", outDir, assetsAbs)
+	}
+	curAbs := assetsAbs
+	curReal := assetsReal
+	for _, seg := range strings.Split(rel, string(filepath.Separator)) {
+		if seg == "" || seg == "." {
+			continue
+		}
+		curAbs = filepath.Join(curAbs, seg)
+		curReal = filepath.Join(curReal, seg)
+		if err := checkComponentSafeDir(curAbs, curReal); err != nil {
+			return "", err
+		}
+	}
+	return filepath.Join(assetsAbs, rel), nil
+}
+
+// exportReadmeShots renders the curated deterministic synthetic scenes into outDir
+// with BestCompression PNG encoding for documentation embeds.
+func exportReadmeShots(outDir string) error {
+	defer ui.UseAccent("blue")
+	ui.UseAccent("blue")
+	_ = ui.TraceTheme()
+	if _, err := getFixtureMediaBlobs(); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return err
+	}
+
+	env, err := seedFixtures()
+	if err != nil {
+		return err
+	}
+	defer env.close()
+
+	app := ui.NewApp(env.backend, player.NewNullAudioSink())
+	defer app.Close()
+	env.seedRecentAndLive(app)
+
+	st := newSceneTester(app, 1280, shotHeight)
+	allScenes := buildAllScenes(env, app, st.clickAt1280)
+	byName := make(map[string]sceneSpec, len(allScenes))
+	for _, sc := range allScenes {
+		byName[sc.Name] = sc
+	}
+
+	enc := png.Encoder{CompressionLevel: png.BestCompression}
+	var buf bytes.Buffer
+	for _, spec := range curatedReadmeShots {
+		sc, ok := byName[spec.Scene]
+		if !ok {
+			return fmt.Errorf("curated README scene %q not found", spec.Scene)
+		}
+		resetWorkerAppState(env, app)
+		sc.Setup()
+		st.render(spec.Width, spec.Height, sc.TitleBar)
+		assertion, img := evaluateSceneCore(st.tt, sc, spec.Width, spec.Height, spec.FileName, true, false, nil)
+		if sc.Teardown != nil {
+			sc.Teardown()
+		}
+		if !assertion.Passed {
+			return fmt.Errorf("curated README scene %q failed assertions: %+v", spec.Scene, assertion)
+		}
+		buf.Reset()
+		if err := enc.Encode(&buf, img); err != nil {
+			return fmt.Errorf("encode %s: %w", spec.FileName, err)
+		}
+		if err := storage.WriteFileAtomic(filepath.Join(outDir, spec.FileName), buf.Bytes(), 0o644); err != nil {
+			return fmt.Errorf("write %s: %w", spec.FileName, err)
+		}
+	}
+	return nil
 }

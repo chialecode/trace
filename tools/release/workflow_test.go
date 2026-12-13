@@ -292,8 +292,12 @@ func TestCIWorkflowHardening(t *testing.T) {
 		t.Fatal("ci.yml must keep job-level CGO_ENABLED: \"0\" for pure-Go checks and remote smoke")
 	}
 	for _, want := range []string{
+		"name: Verify DCO Signed-off-by trailers",
+		"Signed-off-by:",
+		"git rev-list --no-merges",
 		"id: scope",
 		".github/*)",
+		"*.md|docs/assets/*.png|docs/assets/*.svg)",
 		"steps.scope.outputs.docs_only == 'true'",
 		"steps.scope.outputs.docs_only != 'true'",
 		"go run ./tools/checkdocs",
@@ -308,6 +312,9 @@ func TestCIWorkflowHardening(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("ci.yml missing required fragment %q", want)
 		}
+	}
+	if idxDCO, idxScope := strings.Index(text, "name: Verify DCO Signed-off-by trailers"), strings.Index(text, "name: Classify changed files"); idxDCO < 0 || idxScope < 0 || idxDCO >= idxScope {
+		t.Fatalf("ci.yml must verify DCO Signed-off-by before Classify changed files so docs-only PRs are checked too (dco=%d scope=%d)", idxDCO, idxScope)
 	}
 	perfStep := regexp.MustCompile(`(?m)^      - name: Run non-race performance budget tests\n        if: steps\.scope\.outputs\.docs_only != 'true'\n        run: go test -count=1 -run '\^\(TestStatisticsAuthorItemCountAndBytesWithViaAnd5000Items\|TestHomeRestoresPositionQuicklyWith5000Posts\|TestLibrary5000ItemsGridFilterSheetViewerAndReadOnlyDetail\)\$' \./internal/library \./internal/ui \./cmd/trace-mobile/internal/pages/library\s*$`)
 	if !perfStep.MatchString(text) {
