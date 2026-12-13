@@ -606,6 +606,9 @@ func (m *Manager) executeMultiSiteRound(ctx context.Context, targetMid int64, is
 				if stErr == nil {
 					st.LastKind = "skipped_unauth"
 					st.Note = skipMsg
+					if _, owned := m.ownerOfLocked(siteName, tgt.acc.UID); owned {
+						st.UnlinkedAt = ""
+					}
 					_ = m.saveAccountStateLocked(st)
 				}
 				m.mu.Unlock()
@@ -837,6 +840,7 @@ func (m *Manager) executeMultiSiteRound(ctx context.Context, targetMid int64, is
 				if checkErr != nil {
 					errKind := site.KindOf(checkErr)
 					accState.LastKind = errKind
+					accState.Note = ""
 					subCopy.ConsecutiveFailures++
 					subCopy.LastError = checkErr.Error()
 
@@ -846,6 +850,9 @@ func (m *Manager) executeMultiSiteRound(ctx context.Context, targetMid int64, is
 					roundMu.Unlock()
 
 					m.mu.Lock()
+					if _, owned := m.ownerOfLocked(siteName, tgt.acc.UID); owned {
+						accState.UnlinkedAt = ""
+					}
 					persistErr := m.saveAccountStateLocked(accState)
 					m.mu.Unlock()
 					if persistErr != nil {
@@ -933,6 +940,9 @@ func (m *Manager) executeMultiSiteRound(ctx context.Context, targetMid int64, is
 					accState.LastKind = "incomplete"
 					accState.Note = outcome.incompleteNote
 					m.mu.Lock()
+					if _, owned := m.ownerOfLocked(siteName, tgt.acc.UID); owned {
+						accState.UnlinkedAt = ""
+					}
 					persistErr := m.saveAccountStateLocked(accState)
 					m.mu.Unlock()
 					if persistErr != nil {
@@ -962,6 +972,9 @@ func (m *Manager) executeMultiSiteRound(ctx context.Context, targetMid int64, is
 					accState.BaselineAt = nowStr
 				}
 				m.mu.Lock()
+				if _, owned := m.ownerOfLocked(siteName, tgt.acc.UID); owned {
+					accState.UnlinkedAt = ""
+				}
 				persistErr := m.saveAccountStateLocked(accState)
 				m.mu.Unlock()
 				if persistErr != nil {

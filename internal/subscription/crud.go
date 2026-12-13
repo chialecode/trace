@@ -68,6 +68,9 @@ func (m *Manager) Create(name, note string, accounts []AccountRef, rules SubRule
 		sub.Rules.AutoCache.Since = now.UTC().Format(time.RFC3339)
 	}
 	syncSubFields(&sub, now)
+	if err := m.clearAccountsUnlinkedAtLocked(sub.Accounts); err != nil {
+		return Subscription{}, err
+	}
 	if err := m.upsertRowLocked(sub); err != nil {
 		return Subscription{}, err
 	}
@@ -381,6 +384,9 @@ func (m *Manager) MoveToNew(siteName, uid, name, note string, rules SubRules) (r
 		sub.Rules.AutoCache.Since = nowStr
 	}
 	syncSubFields(&sub, now)
+	if err := m.clearAccountsUnlinkedAtLocked(sub.Accounts); err != nil {
+		return Subscription{}, err
+	}
 	if err := m.upsertRowLocked(sub); err != nil {
 		return Subscription{}, err
 	}
@@ -544,6 +550,9 @@ func (m *Manager) Upsert(in Subscription) (result Subscription, resultErr error)
 	}
 
 	in.UpdatedAt = now.UTC().Format(time.RFC3339)
+	if err := m.clearAccountsUnlinkedAtLocked(in.Accounts); err != nil {
+		return Subscription{}, err
+	}
 	if err := m.upsertRowLocked(in); err != nil {
 		return Subscription{}, err
 	}
@@ -552,6 +561,22 @@ func (m *Manager) Upsert(in Subscription) (result Subscription, resultErr error)
 	}
 	sub, _, err := m.getLocked(in.SubID)
 	return sub, err
+}
+
+func (m *Manager) clearAccountsUnlinkedAtLocked(accounts []AccountRef) error {
+	if m.updatesDB == nil || len(accounts) == 0 {
+		return nil
+	}
+	for _, a := range accounts {
+		siteName := normalizeLegacyAccountSite(a.Site)
+		if siteName == "" || strings.TrimSpace(a.UID) == "" {
+			continue
+		}
+		if _, err := m.updatesDB.Exec(`UPDATE account_state SET unlinked_at = '' WHERE site = ? AND uid = ?`, siteName, a.UID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (m *Manager) upsertRowLocked(in Subscription) error {
@@ -677,6 +702,9 @@ func (m *Manager) ImportAccountRefs(accounts []AccountRef, rules SubRules) (resu
 			LiveAutoRecord: subRules.AutoRecord,
 		}
 		syncSubFields(&sub, now)
+		if err := m.clearAccountsUnlinkedAtLocked(sub.Accounts); err != nil {
+			return ImportAccountRefsResult{}, err
+		}
 		if err := m.upsertRowLocked(sub); err != nil {
 			return ImportAccountRefsResult{}, err
 		}
