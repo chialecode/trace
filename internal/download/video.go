@@ -170,6 +170,17 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		}
 		return unavailErr
 	}
+	if t.LinkedVideo {
+		if sib, ok, sErr := m.findSiblingNonTerminalVideoTask(taskOwnerID(t), detail.BVID, page.CID); sErr != nil {
+			return sErr
+		} else if ok {
+			return &siblingTaskFileOwnedError{
+				TaskID: sib.TaskID,
+				Status: sib.Status,
+				Path:   fmt.Sprintf("P%02d", page.Page),
+			}
+		}
+	}
 	t.CID, t.Page, t.Title, t.PartTitle = page.CID, page.Page, detail.Title, page.Title
 	t.Mid, t.AuthorName, t.AuthorFace, t.CoverURL = detail.Author.Mid, detail.Author.Name, detail.Author.Face, detail.Cover
 	if !exists {
@@ -255,6 +266,11 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 	}
 	defer func() {
 		if result != nil && !hasProtectedLocal {
+			if isSiblingTaskFileOwnedError(result) {
+				// Another non-terminal task already owns this video's checkpoint file;
+				// preserve the existing manifest and its missing reason untouched.
+				return
+			}
 			if !isStopError(result) && !mediaIsValid(meta, fmt.Sprintf("P%02d.mp4", localPage)) && !mediaIsValid(meta, old.File) {
 				addMissing(&meta, fmt.Sprintf("P%02d.media", localPage), "分 P 尚未完成 ("+classifyDownloadError(result)+")")
 			}
@@ -574,7 +590,11 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		}
 		if !downloaded {
 			retErr := selectBilibiliVideoFallbackError(firstErr, lastErr)
-			m.markVideoDownloadInterrupted(ctx, t, "video_stream", lastRel, retErr)
+			if isSiblingTaskFileOwnedError(retErr) {
+				m.removeTempTaskProgress(t, lastRel)
+			} else {
+				m.markVideoDownloadInterrupted(ctx, t, "video_stream", lastRel, retErr)
+			}
 			return retErr
 		}
 		part.Video = library.PartVideoInfo{
@@ -630,8 +650,12 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 					m.setFileProgress(t, "audio", rel, "downloading", 0, 0, 0)
 					rawN, rawHash, err := m.downloadStreamWithRefresh(ctx, plan.Audio.URLs, rawHighPath, t, audioURLs(plan.Audio, false))
 					if err != nil {
-						_ = os.Remove(rawHighPath)
-						m.markVideoDownloadInterrupted(ctx, t, "audio", rel, err)
+						if isSiblingTaskFileOwnedError(err) {
+							m.removeTempTaskProgress(t, rawHighRel)
+						} else {
+							_ = os.Remove(rawHighPath)
+							m.markVideoDownloadInterrupted(ctx, t, "audio", rel, err)
+						}
 						return err
 					}
 					m.setFileProgress(t, "audio", rel, "verifying", rawN, rawN, 0)
@@ -680,7 +704,11 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 				m.setFileProgress(t, "audio_stream", rel, "downloading", 0, 0, 0)
 				n, hash, err := m.downloadStreamWithRefresh(ctx, mainAudio.URLs, aPath, t, audioURLs(mainAudio, useFallbackAudio))
 				if err != nil {
-					m.markVideoDownloadInterrupted(ctx, t, "audio_stream", rel, err)
+					if isSiblingTaskFileOwnedError(err) {
+						m.removeTempTaskProgress(t, rel)
+					} else {
+						m.markVideoDownloadInterrupted(ctx, t, "audio_stream", rel, err)
+					}
 					return err
 				}
 				intermediate = append(intermediate, library.MediaFile{Role: "audio_stream", Path: rel, Bytes: n, SHA256: hash})
@@ -705,6 +733,10 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		stagePath := mp4Path + stageSuffix
 		m.setFileProgress(t, "video", mp4Rel, "downloading", 0, 0, 0)
 		if _, _, err = m.downloadStreamWithRefresh(ctx, plan.Video.URLs, stagePath, t, videoURLsFor(plan.Video)); err != nil {
+			if isSiblingTaskFileOwnedError(err) {
+				m.removeTempTaskProgress(t, stageRel)
+				return err
+			}
 			if ctx.Err() == nil && !fileOrPartExists(stagePath) {
 				m.removeTempTaskProgress(t, stageRel)
 			}
@@ -806,7 +838,7 @@ func hasNonEmptyPartFile(finalPath string) bool {
 }
 
 func shouldFallbackBilibiliVideoCodec(ctx context.Context, finalPath string, err error) bool {
-	if err == nil || ctx.Err() != nil || isStopError(err) || isStorageError(err) {
+	if err == nil || ctx.Err() != nil || isStopError(err) || isStorageError(err) || isSiblingTaskFileOwnedError(err) {
 		return false
 	}
 	if hasNonEmptyPartFile(finalPath) {
@@ -824,7 +856,7 @@ func selectBilibiliVideoFallbackError(firstErr, lastErr error) error {
 	if lastErr == nil {
 		return firstErr
 	}
-	if isStopError(lastErr) || isStorageError(lastErr) {
+	if isStopError(lastErr) || isStorageError(lastErr) || isSiblingTaskFileOwnedError(lastErr) {
 		return lastErr
 	}
 	var firstNetPause *networkPauseError
@@ -1051,7 +1083,7 @@ func (m *Manager) saveVideoManifest(t *Task, meta *library.ItemMetadata, stampBi
 	}
 	*meta = saved
 	t.ItemKey = saved.ItemKey
-	m.saveTaskProgress(*t)
+	_ = m.saveRunningTaskProgress(*t)
 	return nil
 }
 
@@ -1241,7 +1273,7 @@ func (m *Manager) writeExtra(ctx context.Context, t *Task, meta *library.ItemMet
 	hash := sha256.Sum256(raw)
 	meta.Media = mergeMediaFiles(meta.Media, []library.MediaFile{{Role: role, Path: rel, Bytes: int64(len(raw)), SHA256: hex.EncodeToString(hash[:])}})
 	m.setFileProgress(t, role, rel, "completed", int64(len(raw)), int64(len(raw)), 0)
-	return m.saveTaskProgress(*t)
+	return m.saveRunningTaskProgress(*t)
 }
 
 func (m *Manager) executeSupplementTask(ctx context.Context, t *Task) error {
@@ -1441,6 +1473,7 @@ func (m *Manager) executeUpgradeTask(ctx context.Context, t *Task) error {
 	var (
 		upgradedCount    int
 		anyPartDowngrade bool
+		anyPartPartial   bool
 		firstDegradedErr error
 		degradedReasons  []qualityDowngradeReason
 	)
@@ -1476,7 +1509,7 @@ func (m *Manager) executeUpgradeTask(ctx context.Context, t *Task) error {
 			anyPartDowngrade = true
 		}
 		if child.Status == "partial" {
-			t.Status = "partial"
+			anyPartPartial = true
 		}
 	}
 	if upgradedCount == 0 && len(degradedReasons) > 0 {
@@ -1488,6 +1521,9 @@ func (m *Manager) executeUpgradeTask(ctx context.Context, t *Task) error {
 	}
 	if upgradedCount == 0 && firstDegradedErr != nil {
 		return firstDegradedErr
+	}
+	if anyPartPartial {
+		t.Status = "partial"
 	}
 	return nil
 }

@@ -1607,6 +1607,22 @@ func (m *Manager) recordAttemptHost(t *Task, relFile string, offset int64, rawUR
 }
 
 func (m *Manager) saveTaskProgress(t Task) error {
+	return m.saveTaskProgressMode(t, false)
+}
+
+// saveRunningTaskProgress persists in-flight progress (such as file ownership
+// claims or intermediate manifest/extra saves) while forcing the persisted
+// SQLite status to stay "running". This prevents an in-memory status update
+// (e.g. a premature "partial") from flipping download_tasks to a terminal state
+// before runTask runs its final sanitize-and-commit update.
+func (m *Manager) saveRunningTaskProgress(t Task) error {
+	return m.saveTaskProgressMode(t, true)
+}
+
+func (m *Manager) saveTaskProgressMode(t Task, keepRunning bool) error {
+	if m == nil || m.db == nil {
+		return nil
+	}
 	if t.ProgressOwner != nil {
 		owner := t.ProgressOwner
 		stagedSub := isSwapStageDir(t.ItemDir)
@@ -1656,7 +1672,14 @@ func (m *Manager) saveTaskProgress(t Task) error {
 			owner.Progress = t.Progress
 		}
 		owner.Attempts = t.Attempts
-		return m.saveTaskProgress(*owner)
+		return m.saveTaskProgressMode(*owner, keepRunning)
+	}
+	if keepRunning {
+		t.Status = "running"
+		t.PauseReason = ""
+		t.ErrorKind = ""
+		t.ErrorMessage = ""
+		t.LastError = ""
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	t.UpdatedAt = now
@@ -1763,6 +1786,181 @@ func (m *Manager) fillPartialReason(task *Task) {
 	}
 }
 
+// siblingTaskFileOwnedError indicates that an existing target file or .part on
+// disk is already registered by another non-terminal (queued/running/paused)
+// download_tasks row rather than being an untracked foreign user file.
+type siblingTaskFileOwnedError struct {
+	TaskID string
+	Status string
+	Path   string
+}
+
+func (e *siblingTaskFileOwnedError) Error() string {
+	status := strings.TrimSpace(e.Status)
+	if status == "" {
+		return "目标文件已由另一未结束任务登记，已保留其断点文件"
+	}
+	return "目标文件已由另一未结束任务 (" + status + ") 登记，已保留其断点文件"
+}
+
+func isSiblingTaskFileOwnedError(err error) bool {
+	var sibErr *siblingTaskFileOwnedError
+	return errors.As(err, &sibErr)
+}
+
+func taskOwnerID(t *Task) string {
+	if t == nil {
+		return ""
+	}
+	if id := strings.TrimSpace(t.TaskID); id != "" {
+		return id
+	}
+	if t.ProgressOwner != nil {
+		return strings.TrimSpace(t.ProgressOwner.TaskID)
+	}
+	return ""
+}
+
+// findSiblingNonTerminalVideoTask reports whether another non-terminal
+// (queued/running/paused) download_tasks row already owns the Bilibili video
+// (bvid, cid) — either as a standalone video/upgrade/supplement task or as
+// another dynamic task that already registered owned files for this video.
+func (m *Manager) findSiblingNonTerminalVideoTask(excludeTaskID, bvid string, cid int64) (Task, bool, error) {
+	if m == nil || m.db == nil {
+		return Task{}, false, nil
+	}
+	bvid = strings.TrimSpace(bvid)
+	if bvid == "" {
+		return Task{}, false, nil
+	}
+	excludeTaskID = strings.TrimSpace(excludeTaskID)
+	videoItemKey := library.CanonicalItemKey("bilibili", "video", bvid)
+	linkedPrefix := "videos/" + bvid + "/"
+
+	rows, err := m.db.Query(`SELECT` + taskSelectColumns + `
+		FROM download_tasks
+		WHERE (site = 'bilibili' OR site = '') AND status IN ('queued', 'running', 'paused')
+	`)
+	if err != nil {
+		return Task{}, false, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		sib, sErr := scanTask(rows)
+		if sErr != nil {
+			return Task{}, false, sErr
+		}
+		if excludeTaskID != "" && sib.TaskID == excludeTaskID {
+			continue
+		}
+		switch sib.Kind {
+		case "video":
+			if (sib.TargetID == bvid || sib.ItemKey == videoItemKey) && (cid <= 0 || sib.CID <= 0 || sib.CID == cid) {
+				return sib, true, nil
+			}
+		case "upgrade", "supplement":
+			if sib.TargetID == bvid || sib.ItemKey == videoItemKey {
+				return sib, true, nil
+			}
+		case "dynamic":
+			for _, f := range sib.Files {
+				if !taskFileOwned(f) {
+					continue
+				}
+				if strings.HasPrefix(filepath.ToSlash(f.Path), linkedPrefix) {
+					return sib, true, nil
+				}
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return Task{}, false, err
+	}
+	return Task{}, false, nil
+}
+
+func (m *Manager) findSiblingTaskOwningFile(t *Task, root, rel, baseRel string) (Task, bool, error) {
+	if m == nil || m.db == nil || strings.TrimSpace(root) == "" {
+		return Task{}, false, nil
+	}
+	selfID := ""
+	ownerID := ""
+	if t != nil {
+		selfID = strings.TrimSpace(t.TaskID)
+		if t.ProgressOwner != nil {
+			ownerID = strings.TrimSpace(t.ProgressOwner.TaskID)
+		}
+	}
+	rows, err := m.db.Query(`SELECT` + taskSelectColumns + `
+		FROM download_tasks
+		WHERE status IN ('queued', 'running', 'paused')
+	`)
+	if err != nil {
+		return Task{}, false, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		sib, sErr := scanTask(rows)
+		if sErr != nil {
+			return Task{}, false, sErr
+		}
+		if (selfID != "" && sib.TaskID == selfID) || (ownerID != "" && sib.TaskID == ownerID) {
+			continue
+		}
+		if siblingTaskOwnsFile(sib, root, rel, baseRel) {
+			return sib, true, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return Task{}, false, err
+	}
+	return Task{}, false, nil
+}
+
+func siblingTaskOwnsFile(sibling Task, root, rel, baseRel string) bool {
+	relID := taskFileIdentity(rel)
+	baseID := ""
+	if baseRel != "" {
+		baseID = taskFileIdentity(baseRel)
+	}
+	matches := func(p string) bool {
+		id := taskFileIdentity(p)
+		return id == relID || (baseID != "" && id == baseID)
+	}
+	sameSibRoot := sibling.ItemDir != "" && sameTaskDir(sibling.ItemDir, root)
+	linkedPrefix := ""
+	if base := filepath.Base(filepath.Clean(root)); base != "" && base != "." && base != string(filepath.Separator) {
+		linkedPrefix = "videos/" + base + "/"
+	}
+	for _, file := range sibling.Files {
+		if !taskFileOwned(file) {
+			continue
+		}
+		fileRoot := sibling.ItemDir
+		if file.ItemDir != "" {
+			fileRoot = file.ItemDir
+		}
+		if fileRoot == "" || !sameTaskDir(fileRoot, root) {
+			continue
+		}
+		if !sameSibRoot && file.ItemDir == "" {
+			continue
+		}
+		if matches(file.Path) {
+			return true
+		}
+		if file.ItemDir != "" && linkedPrefix != "" {
+			fp := filepath.ToSlash(file.Path)
+			if strings.HasPrefix(fp, linkedPrefix) && matches(strings.TrimPrefix(fp, linkedPrefix)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Register task ownership before creating any file. A pre-existing name with
 // no task checkpoint or manifest is a user file, and must never be replaced.
 func (m *Manager) claimTaskFile(t *Task, root, rel, finalPath string) error {
@@ -1824,6 +2022,15 @@ func (m *Manager) claimTaskFile(t *Task, root, rel, finalPath string) error {
 	if !owned {
 		for _, p := range []string{finalPath, finalPath + ".part"} {
 			if _, err := os.Lstat(p); err == nil {
+				if sib, ok, sErr := m.findSiblingTaskOwningFile(t, root, rel, baseRel); sErr != nil {
+					return sErr
+				} else if ok {
+					return &siblingTaskFileOwnedError{
+						TaskID: sib.TaskID,
+						Status: sib.Status,
+						Path:   rel,
+					}
+				}
 				return &site.Error{
 					Site:    normalizeDownloadSite(t.Site),
 					Kind:    site.ErrKindStorage,
@@ -1844,7 +2051,7 @@ func (m *Manager) claimTaskFile(t *Task, root, rel, finalPath string) error {
 	if !found {
 		t.Files = append(t.Files, TaskFileProgress{Path: rel, Status: "waiting", Owned: true})
 	}
-	return m.saveTaskProgress(*t)
+	return m.saveRunningTaskProgress(*t)
 }
 
 func taskFileIdentity(rel string) string {

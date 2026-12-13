@@ -315,6 +315,13 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			if sib, hasSib, sibErr := m.findSiblingNonTerminalVideoTask(t.TaskID, v.BVID, page.CID); sibErr != nil {
+				return sibErr
+			} else if hasSib {
+				m.logf("INFO", "download linked video skipped: site=bilibili task=%s sibling=%s status=%s page=P%02d",
+					taskLogID(t), sib.TaskID, sib.Status, page.Page)
+				continue
+			}
 			vidTask := Task{Site: "bilibili", Kind: "video", TargetID: v.BVID, CID: page.CID, Page: page.Page, Source: t.Source, LinkedVideo: true, ProgressOwner: t, ProgressPrefix: "videos/" + v.BVID + "/", Attempts: t.Attempts}
 			switch {
 			case detail.Author.Mid == dyn.Author.Mid:
@@ -330,6 +337,11 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 			}
 			if err := m.executeVideoTaskWithDetail(ctx, &vidTask, &detail); err != nil {
 				t.Attempts = vidTask.Attempts
+				if isSiblingTaskFileOwnedError(err) {
+					m.logf("INFO", "download linked video deferred: site=bilibili task=%s page=P%02d",
+						taskLogID(t), page.Page)
+					continue
+				}
 				if isStopError(err) || isStorageError(err) || ctx.Err() != nil {
 					return err
 				}
@@ -921,6 +933,16 @@ func (m *Manager) executeBilibiliDynamicStaged(
 			continue
 		}
 		for _, page := range detail.Pages {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if sib, hasSib, sibErr := m.findSiblingNonTerminalVideoTask(t.TaskID, v.BVID, page.CID); sibErr != nil {
+				return sibErr
+			} else if hasSib {
+				m.logf("INFO", "download linked video skipped: site=bilibili task=%s sibling=%s status=%s page=P%02d",
+					taskLogID(t), sib.TaskID, sib.Status, page.Page)
+				continue
+			}
 			vidTask := Task{
 				Site:               "bilibili",
 				Kind:               "video",
@@ -948,6 +970,11 @@ func (m *Manager) executeBilibiliDynamicStaged(
 			}
 			if err := m.executeVideoTaskWithDetail(ctx, &vidTask, &detail); err != nil {
 				t.Attempts = vidTask.Attempts
+				if isSiblingTaskFileOwnedError(err) {
+					m.logf("INFO", "download linked video deferred: site=bilibili task=%s page=P%02d",
+						taskLogID(t), page.Page)
+					continue
+				}
 				if errors.Is(err, ErrConflictDetected) || errors.Is(err, ErrRemoteDegradedRefused) || isStopError(err) || isStorageError(err) || ctx.Err() != nil {
 					return err
 				}
