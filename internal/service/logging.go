@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/appdirs"
+	"trace.invalid/trace/internal/download"
 	"trace.invalid/trace/internal/site"
 )
 
@@ -176,12 +177,19 @@ func (b *Backend) RecentLogs(maxLines int) ([]string, error) {
 const secretKeyNamesPattern = `cookie|authorization|sessdata|bili_jct|dedeuserid|dedeuserid__ckmd5|sid|buvid3|buvid4|b_nut|ac_time_value|refresh_token|pending_old_refresh_token|access_key|auth_key|csrf|qrcode_key|token|sign|x-expires|w_rid|upsig|wssecret|wstime|deadline|bwsv|sessionid|sessionid_ss|sid_tt|uid_tt|uid_tt_ss|sid_guard|odin_tt|passport_csrf_token|passport_csrf_token_default|ttwid|uifid|uifid_temp|mstoken|s_v_web_id|__ac_nonce|__ac_signature|a_bogus|x-bogus|x-signature|x-secsdk-web-signature|x-secsdk-csrf-token|sub|subp|xsrf-token|x-xsrf-token|wbpsess|scf|alf|alc|ssologinstate|suhb|pc_token|_t_wm|ssig|kid|expires|auth_token|ct0|twid|guest_id|kdt|x-csrf-token|x-client-transaction-id|bearer`
 
 var (
-	runtimeLogSecretField   = regexp.MustCompile(`(?i)\b(?:` + secretKeyNamesPattern + `)["'\\]*\s*[=:]|[?&]e=|\btrace-remote:\S+|\bbearer\s+\S+`)
-	runtimeLogURL           = regexp.MustCompile(`(?i)https?://[^\s"<>]+`)
-	runtimeLogPercentEscape = regexp.MustCompile(`(?i)%[0-9a-f]{2}`)
+	runtimeLogSecretField      = regexp.MustCompile(`(?i)\b(?:` + secretKeyNamesPattern + `)["'\\]*\s*[=:]|[?&]e=|\btrace-remote:\S+|\bbearer\s+\S+`)
+	runtimeLogURL              = regexp.MustCompile(`(?i)https?://[^\s"<>]+`)
+	runtimeLogPercentEscape    = regexp.MustCompile(`(?i)%[0-9a-f]{2}`)
+	downloadLogURLPattern      = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
+	downloadLogQueryPattern    = regexp.MustCompile(`\?[^\s"'<>]*|[?&]e=[^\s"'<>]*`)
+	downloadLogSecretKVPattern = regexp.MustCompile(`(?i)\bauthorization["'\\]*\s*[=:]\s*(?:\\?"[^"]*\\?"|'[^']*'|(?:[A-Za-z0-9_-]+\s+)?[^\s;"'<>]+)|\bbearer\s+\S+|\btrace-remote:\S+|\b(?:` + secretKeyNamesPattern + `)["'\\]*\s*[=:]\s*(?:\\?"[^"]*\\?"|'[^']*'|[^\s;"'<>]*)|[?&]e=[^\s"'<>]*`)
+	downloadLogTokenPattern    = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 )
 
 func (b *Backend) redactStoredSecrets(s string) string {
+	if b == nil {
+		return s
+	}
 	if b.credMgr != nil {
 		s = b.credMgr.RedactString(s)
 	} else if b.cred != nil {
@@ -322,6 +330,68 @@ type taskStatusLog struct {
 
 func newTaskStatusLog() *taskStatusLog {
 	return &taskStatusLog{last: map[string]string{}}
+}
+
+// formatDownloadTaskTransitionLog builds a trace.log summary for a download task
+// status transition. Transitions to failed, paused (including paused_*), or partial
+// append sanitized kind=, pause_reason=, and err= fields with URLs and secrets
+// stripped so triage stays self-contained without triggering full-line redaction.
+func (b *Backend) formatDownloadTaskTransitionLog(t download.Task) string {
+	base := fmt.Sprintf("download task %s (%s) -> %s", t.TaskID, t.TargetID, t.Status)
+	status := strings.ToLower(strings.TrimSpace(t.Status))
+	isPaused := status == "paused" || strings.HasPrefix(status, "paused_")
+	if status != "failed" && status != "partial" && !isPaused {
+		return base
+	}
+	var sb strings.Builder
+	sb.WriteString(base)
+	if kind := b.sanitizeDownloadTaskLogToken("kind", t.ErrorKind); kind != "" {
+		sb.WriteString(" kind=")
+		sb.WriteString(kind)
+	}
+	if reason := b.sanitizeDownloadTaskLogToken("pause_reason", t.PauseReason); reason != "" {
+		sb.WriteString(" pause_reason=")
+		sb.WriteString(reason)
+	}
+	if summary := b.sanitizeDownloadTaskLogError(firstNonEmpty(t.ErrorMessage, t.LastError)); summary != "" {
+		sb.WriteString(" err=")
+		sb.WriteString(summary)
+	}
+	return sb.String()
+}
+
+func (b *Backend) sanitizeDownloadTaskLogToken(field, raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" || !downloadLogTokenPattern.MatchString(v) {
+		return ""
+	}
+	if b.sanitizeLogLine(field+"="+v) == "[REDACTED_LOG_LINE]" {
+		return ""
+	}
+	return v
+}
+
+func (b *Backend) sanitizeDownloadTaskLogError(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = b.redactStoredSecrets(s)
+	s = downloadLogURLPattern.ReplaceAllString(s, "[URL]")
+	s = downloadLogQueryPattern.ReplaceAllString(s, "")
+	s = downloadLogSecretKVPattern.ReplaceAllString(s, "[REDACTED]")
+	s = strings.Join(strings.Fields(s), " ")
+	if s == "" {
+		return ""
+	}
+	const maxRunes = 240
+	if runes := []rune(s); len(runes) > maxRunes {
+		s = string(runes[:maxRunes]) + "…"
+	}
+	if b.sanitizeLogLine("err="+s) == "[REDACTED_LOG_LINE]" {
+		return "[REDACTED]"
+	}
+	return s
 }
 
 // changed reports whether status differs from the last one logged for id.

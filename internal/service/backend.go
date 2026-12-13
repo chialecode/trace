@@ -484,7 +484,7 @@ func NewBackend(opts Options) (*Backend, error) {
 	taskLog := newTaskStatusLog()
 	dlMgr, err := download.NewManager(db, libStore, biliClient, curSettings.Download, func(t download.Task) {
 		if taskLog.changed(t.TaskID, t.Status) {
-			b.logInfo(fmt.Sprintf("download task %s (%s) -> %s", t.TaskID, t.TargetID, t.Status))
+			b.logInfo(b.formatDownloadTaskTransitionLog(t))
 		}
 		b.reconcileManualTaskCompletion(t)
 		message := t.TaskID + ":" + t.Status
