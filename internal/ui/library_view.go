@@ -1050,7 +1050,7 @@ func (a *App) renderLibraryItemMoreMenu(c *ui.Context, item library.ItemMetadata
 // actively paused automatic recheck for the current cache standard. Never
 // rendered on Home feed.
 func (a *App) renderOfflineCacheDecisionStrip(c *ui.Context, item library.ItemMetadata) {
-	if a.CurrentRoute != RouteLibraryItem {
+	if a.CurrentRoute != RouteLibraryItem || a.CurrentLibraryDetail == nil {
 		return
 	}
 	isSynthetic := item.IsSyntheticLocal()

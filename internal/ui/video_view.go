@@ -54,14 +54,19 @@ func (a *App) renderVideoRoute(c *ui.Context) {
 				return
 			}
 			if a.CurrentLibraryDetail != nil {
-				switch a.CurrentLibraryDetail.Kind {
+				detail := *a.CurrentLibraryDetail
+				switch detail.Kind {
 				case "dynamic":
-					a.renderPostCard(c, a.cachedDetailPost(*a.CurrentLibraryDetail))
-					a.renderOfflineCacheDecisionStrip(c, *a.CurrentLibraryDetail)
+					a.renderPostCard(c, a.cachedDetailPost(detail))
+					if cur := a.CurrentLibraryDetail; cur != nil && cur.ItemKey == detail.ItemKey {
+						a.renderOfflineCacheDecisionStrip(c, *cur)
+					}
 					return
 				case "live":
-					a.renderRecordingDetail(c, *a.CurrentLibraryDetail)
-					a.renderOfflineCacheDecisionStrip(c, *a.CurrentLibraryDetail)
+					a.renderRecordingDetail(c, detail)
+					if cur := a.CurrentLibraryDetail; cur != nil && cur.ItemKey == detail.ItemKey {
+						a.renderOfflineCacheDecisionStrip(c, *cur)
+					}
 					return
 				}
 			}
@@ -81,8 +86,10 @@ func (a *App) renderVideoRoute(c *ui.Context) {
 				}
 
 				offline := a.CurrentRoute == RouteLibraryItem
+				hasLibraryDetail := a.CurrentLibraryDetail != nil
 				if offline && cachedItem == nil && a.CurrentLibraryDetail != nil {
-					cachedItem = a.CurrentLibraryDetail
+					cp := *a.CurrentLibraryDetail
+					cachedItem = &cp
 				}
 				// 1. Creator Row + Cache Button + Status Dot (docs/ui.md §3.4)
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).ClipX().Children(func() {
@@ -339,7 +346,7 @@ func (a *App) renderVideoRoute(c *ui.Context) {
 					}
 				}
 				durationText := FormatDuration(totalDur)
-				if a.CurrentLibraryDetail != nil && vd.Duration <= 0 {
+				if hasLibraryDetail && vd.Duration <= 0 {
 					durationText = ""
 				}
 				coverRemote := vd.Cover
@@ -433,7 +440,7 @@ func (a *App) renderVideoRoute(c *ui.Context) {
 
 				// 7. Interaction Statistics Bar with Linear Icons and 万/亿 Formatting (docs/ui.md §3.4, §7)
 				// Counts change all the time and are not kept, so a cached video shows none.
-				if a.CurrentLibraryDetail == nil && !offline {
+				if !hasLibraryDetail && !offline {
 					stats := [7]struct {
 						Icon  string
 						Label string
@@ -477,7 +484,7 @@ func (a *App) renderVideoRoute(c *ui.Context) {
 				for _, page := range vd.Pages {
 					p := page
 					partDuration := FormatDuration(p.Duration)
-					if a.CurrentLibraryDetail != nil && p.Duration <= 0 {
+					if hasLibraryDetail && p.Duration <= 0 {
 						partDuration = "时长未保存"
 					}
 					selected := a.SelectedPartPages[p.Page]
@@ -560,7 +567,7 @@ func (a *App) renderVideoRoute(c *ui.Context) {
 							}
 						})
 				}
-				if offline && cachedItem != nil {
+				if offline && cachedItem != nil && a.CurrentLibraryDetail != nil {
 					a.renderOfflineCacheDecisionStrip(c, *cachedItem)
 				}
 				return
