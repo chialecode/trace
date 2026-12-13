@@ -409,6 +409,7 @@ type XMediaItemDTO struct {
 	Kind             string `json:"kind"` // "photo", "gif", "video"
 	GIF              bool   `json:"gif,omitempty"`
 	FromOrigin       bool   `json:"fromOrigin,omitempty"`
+	FromNestedOrigin bool   `json:"fromNestedOrigin,omitempty"`
 	Width            int    `json:"width,omitempty"`
 	Height           int    `json:"height,omitempty"`
 	DurationMS       int64  `json:"durationMs,omitempty"`
@@ -1375,6 +1376,7 @@ func mapXMediaItems(items []x.MediaItem) []XMediaItemDTO {
 			Kind:             m.Kind,
 			GIF:              m.GIF || m.Kind == x.MediaKindGIF,
 			FromOrigin:       m.FromOrigin,
+			FromNestedOrigin: m.FromNestedOrigin,
 			Width:            m.Width,
 			Height:           m.Height,
 			DurationMS:       m.DurationMS,

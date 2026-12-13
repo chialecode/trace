@@ -1302,3 +1302,188 @@ func TestSubscriptionsDetailSiteRichLinksAndOriginLinks(t *testing.T) {
 	}
 	pg.OnDisconnected()
 }
+
+func assertSubRectInside(t *testing.T, childLabel string, child, parent ui.Rect) {
+	t.Helper()
+	if child.W <= 0 || child.H <= 0 || parent.W <= 0 || parent.H <= 0 {
+		t.Fatalf("%s bounds empty: child=%+v parent=%+v", childLabel, child, parent)
+	}
+	const eps = float32(1.5)
+	if child.X < parent.X-eps || child.Y < parent.Y-eps ||
+		child.X+child.W > parent.X+parent.W+eps ||
+		child.Y+child.H > parent.Y+parent.H+eps {
+		t.Fatalf("%s rect %+v is NOT contained inside parent rect %+v", childLabel, child, parent)
+	}
+}
+
+func TestSubscriptionsDetailNestedOriginMediaAndDepthCap(t *testing.T) {
+	cli, proxy, cleanup := startFakeCompanionServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	defer cleanup()
+	host := newFakeHost(cli, proxy)
+
+	now := time.Date(2026, 12, 13, 13, 0, 0, 0, time.UTC).Unix()
+
+	rtNestedImg := companionapi.FeedItem{
+		ItemKey:      "x:dynamic:1900000000000422201",
+		Site:         "x",
+		Kind:         "dynamic",
+		IsForward:    true,
+		Title:        "RT @sub_mid: 订阅中间评语",
+		Text:         "RT @sub_mid: 订阅中间评语",
+		PubTs:        now - 60,
+		AuthorUID:    "u-sub-rt",
+		AuthorName:   "订阅转发者",
+		VideoRelPath: "images/02.mp4", // GIF NotePage video; must not create duplicate video card
+		NotePages: []companionapi.NotePageDTO{
+			{Index: 1, Kind: "image", FromOrigin: true, FromNestedOrigin: true, Image: "images/01.png", Width: 600, Height: 800},
+			{Index: 2, Kind: "video", GIF: true, FromOrigin: true, FromNestedOrigin: true, Image: "images/02.png", Video: "images/02.mp4", Width: 360, Height: 360, Duration: 3},
+		},
+		Images: []companionapi.FeedImage{
+			{Path: "images/01.png", FromOrigin: true, FromNestedOrigin: true},
+			{Path: "images/02.png", Motion: "images/02.mp4", GIF: true, FromOrigin: true, FromNestedOrigin: true},
+		},
+		Origin: &companionapi.ItemOriginDTO{
+			Site:           "x",
+			ID:             "1900000000000422202",
+			AuthorName:     "订阅中间作者",
+			AuthorUniqueID: "sub_mid",
+			Text:           "订阅中间评语",
+			Origin: &companionapi.ItemOriginDTO{
+				Site:           "x",
+				ID:             "1900000000000422203",
+				AuthorName:     "订阅最内层作者",
+				AuthorUniqueID: "sub_inner",
+				Text:           "订阅最内层正文",
+				Card: &companionapi.ItemRichCardDTO{
+					Kind:  "link",
+					Label: "外链卡片",
+					Title: "订阅内层卡片",
+					URL:   "https://example.com/sub-nested-card",
+				},
+				Origin: &companionapi.ItemOriginDTO{
+					Site:       "x",
+					ID:         "1900000000000422204",
+					AuthorName: "订阅超深层",
+					Text:       "订阅第三层不应展示",
+				},
+			},
+		},
+	}
+
+	rtNestedVid := companionapi.FeedItem{
+		ItemKey:        "x:dynamic:1900000000000422211",
+		Site:           "x",
+		Kind:           "dynamic",
+		IsForward:      true,
+		Title:          "RT @sub_mid: 订阅视频转发",
+		Text:           "RT @sub_mid: 订阅视频转发",
+		PubTs:          now - 45,
+		AuthorUID:      "u-sub-rt",
+		AuthorName:     "订阅转发者",
+		CoverRelPath:   "cover.png",
+		VideoRelPath:   "video.mp4",
+		Duration:       36,
+		QualitySummary: "1080P",
+		Origin: &companionapi.ItemOriginDTO{
+			Site:                  "x",
+			ID:                    "1900000000000422212",
+			AuthorName:            "订阅中间作者",
+			AuthorUniqueID:        "sub_mid",
+			Text:                  "订阅视频转发",
+			VideoFromOrigin:       true,
+			VideoFromNestedOrigin: true,
+			Origin: &companionapi.ItemOriginDTO{
+				Site:           "x",
+				ID:             "1900000000000422213",
+				AuthorName:     "订阅内层视频作者",
+				AuthorUniqueID: "sub_inner_vid",
+				Title:          "订阅内层短视频",
+				Text:           "订阅内层短视频正文",
+			},
+		},
+	}
+
+	// Unit checks on splitSubFeedMediaByOrigin (including non-drop fallback).
+	sOuter, sOrig, sNested := splitSubFeedMediaByOrigin(rtNestedImg)
+	if len(sOuter.Images) != 0 || len(sOuter.Videos) != 0 || len(sOrig.Images) != 0 || len(sOrig.Videos) != 0 ||
+		len(sNested.Images) != 2 || len(sNested.Videos) != 0 || !sNested.Images[1].GIF {
+		t.Fatalf("sub nested image split wrong: outer=%+v orig=%+v nested=%+v", sOuter, sOrig, sNested)
+	}
+	vOuter, vOrig, vNested := splitSubFeedMediaByOrigin(rtNestedVid)
+	if len(vOuter.Videos) != 0 || len(vOrig.Videos) != 0 || len(vNested.Videos) != 1 || vNested.Videos[0].RelPath != "video.mp4" {
+		t.Fatalf("sub nested video split wrong: outer=%+v orig=%+v nested=%+v", vOuter, vOrig, vNested)
+	}
+	fbItem := rtNestedImg
+	fbItem.Origin = &companionapi.ItemOriginDTO{
+		Site:       "x",
+		ID:         "1900000000000422222",
+		AuthorName: "订阅中层",
+		Origin:     &companionapi.ItemOriginDTO{Site: "x", Unavailable: true},
+	}
+	_, fbOrig, fbNested := splitSubFeedMediaByOrigin(fbItem)
+	if len(fbOrig.Images) != 2 || len(fbNested.Images) != 0 {
+		t.Fatalf("sub unavailable nested origin must fallback to middle, got orig=%d nested=%d", len(fbOrig.Images), len(fbNested.Images))
+	}
+
+	// Widget rendering & geometric containment across 360 / 412 / 800dp.
+	pg := New()
+	pg.detailSubID = "sub-nested-422"
+	pg.detailSub = &companionapi.SubscriptionDTO{
+		ID:   "sub-nested-422",
+		Name: "嵌套引用订阅",
+		Accounts: []companionapi.SubscriptionAccountDTO{
+			{Site: "x", UID: "u-sub-rt", Name: "订阅转发者"},
+		},
+	}
+	pg.detailFeed = []companionapi.FeedItem{rtNestedImg, rtNestedVid}
+
+	tt := newMobileTester(func(c *ui.Context) {
+		c.SetTheme(theme.TraceTheme())
+		pg.renderDetailView(c, host, host.Router(), "嵌套引用订阅")
+	}, 412, 1800)
+	tt.Frame()
+
+	if tt.HasText("订阅第三层不应展示") {
+		t.Fatalf("subscriptions detail rendered depth-3 nested origin; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("订阅内层卡片") || !tt.HasText("订阅最内层正文") {
+		t.Fatalf("subscriptions detail missing nested text/card; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("GIF") || tt.HasText("实况") {
+		t.Fatalf("subscriptions detail nested GIF badge mismatch; texts=%v", tt.Texts())
+	}
+
+	nestedImgBox, ok := tt.Find("内层引用卡片 1900000000000422203")
+	if !ok {
+		t.Fatalf("missing sub nested image box")
+	}
+	tile1, ok := tt.Find("查看大图 1/2")
+	if !ok {
+		t.Fatalf("missing sub nested tile 1/2")
+	}
+	tile2, ok := tt.Find("查看大图 2/2")
+	if !ok {
+		t.Fatalf("missing sub nested tile 2/2")
+	}
+	assertSubRectInside(t, "查看大图 1/2", tile1, nestedImgBox)
+	assertSubRectInside(t, "查看大图 2/2", tile2, nestedImgBox)
+
+	nestedVidBox, ok := tt.Find("内层引用卡片 1900000000000422213")
+	if !ok {
+		t.Fatalf("missing sub nested video box")
+	}
+	vidBtn, ok := tt.Find("播放视频：订阅内层短视频")
+	if !ok {
+		t.Fatalf("missing sub nested video button; texts=%v", tt.Texts())
+	}
+	assertSubRectInside(t, "播放视频：订阅内层短视频", vidBtn, nestedVidBox)
+
+	for _, w := range []int{360, 412, 800} {
+		tt.SetSize(w, 1800)
+		tt.Frame()
+		assertNoHorizontalOverflow(t, tt, w)
+	}
+	pg.OnDisconnected()
+}

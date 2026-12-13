@@ -1,6 +1,7 @@
 package download
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -1415,5 +1416,471 @@ func TestXMonotonicOriginProtectionNestedAndThreadPartOrigins(t *testing.T) {
 	}
 	if len(meta3.Thread) != 3 || meta3.Thread[1].Origin == nil || !meta3.Thread[1].Origin.Unavailable {
 		t.Fatalf("ForceOverwrite should allow remote Unavailable Thread[1].Origin: %+v", meta3.Thread)
+	}
+}
+
+func TestXNestedOriginMediaDownloadPersistenceAndPreservation(t *testing.T) {
+	t.Parallel()
+	mp4Bytes := buildProgressiveWithoutElst(t, true, false, 0)
+	jpegBytes := syntheticJPEGMini()
+	pngBytes := []byte{
+		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+		0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+		0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41,
+		0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+		0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+		0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+		0x44, 0xAE, 0x42, 0x60, 0x82,
+	}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/x/mid.jpg", "/x/inner.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(jpegBytes)
+		case "/x/cover.png", "/x/gif_cover.png", "/x/vid_cover.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(pngBytes)
+		case "/x/gif.mp4", "/x/mixed_vid.mp4", "/x/single_nested.mp4":
+			serveRangeBytes(w, r, mp4Bytes, "video/mp4", 0, nil)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	mgr, libStore, srv, _, _ := setupDouyinDownloadTestEnv(t, handler, 2)
+	planner := newFakeXSitePlanner()
+	mgr.RegisterWorkPlanner(planner)
+	localTransport := site.XMediaTransport("TRACE-X-Test-UA", true)
+
+	const (
+		rtAuthorUID = "1000000000000000091"
+		mixedID     = "1000000000000000901"
+		bothID      = "1000000000000000902"
+		singleVidID = "1000000000000000903"
+	)
+
+	// A. RT -> Quote (text only) -> Nested Quote with image + GIF + mixed video.
+	planner.setWorkPlan(mixedID, func(_ int) (WorkDownloadPlan, error) {
+		return WorkDownloadPlan{
+			Site:                 site.X,
+			ItemKey:              "x:dynamic:" + mixedID,
+			Kind:                 "dynamic",
+			TargetID:             mixedID,
+			AuthorUID:            rtAuthorUID,
+			AuthorUniqueID:       "rt_user",
+			AuthorName:           "转推用户",
+			Title:                "RT @mid_user: 评语",
+			Desc:                 "RT @mid_user: 评语",
+			PubTs:                1763840000,
+			IsForward:            true,
+			OriginID:             "1000000000000000910",
+			OriginAuthorUID:      "1000000000000000092",
+			OriginAuthorUniqueID: "mid_user",
+			OriginAuthorName:     "中层引用者",
+			OriginText:           "中层纯文字评论",
+			OriginOrigin: &site.NestedOriginSummary{
+				Site:           site.X,
+				ID:             "1000000000000000911",
+				AuthorUID:      "1000000000000000093",
+				AuthorUniqueID: "inner_user",
+				AuthorName:     "最内层作者",
+				Text:           "最内层混排媒体",
+			},
+			Pages: []PlannedNotePage{
+				{Index: 1, Kind: "image", MediaID: "3_in1", FromOrigin: true, FromNestedOrigin: true, ImageURLs: []string{srv.URL + "/x/inner.jpg"}},
+				{Index: 2, Kind: "gif", MediaID: "16_in2", FromOrigin: true, FromNestedOrigin: true, ImageURLs: []string{srv.URL + "/x/gif_cover.png"}, VideoURLs: []string{srv.URL + "/x/gif.mp4"}},
+				{Index: 3, Kind: "video", MediaID: "7_in3", FromOrigin: true, FromNestedOrigin: true, ImageURLs: []string{srv.URL + "/x/vid_cover.png"}, VideoURLs: []string{srv.URL + "/x/mixed_vid.mp4"}},
+			},
+			Transport: localTransport,
+		}, nil
+	})
+	tA, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: mixedID})
+	if err != nil {
+		t.Fatalf("EnqueueXWork(mixed): %v", err)
+	}
+	if done := waitForTaskTerminal(t, mgr, tA.TaskID, 10*time.Second); done.Status != "completed" {
+		t.Fatalf("mixed status=%s err=%s", done.Status, done.ErrorMessage)
+	}
+	metaA, ok, err := libStore.GetItem("x:dynamic:" + mixedID)
+	if err != nil || !ok || metaA.Version != 1 || len(metaA.NotePages) != 3 {
+		t.Fatalf("metaA mismatch: ok=%v err=%v ver=%d pages=%+v", ok, err, metaA.Version, metaA.NotePages)
+	}
+	for i, np := range metaA.NotePages {
+		if !np.FromOrigin || !np.FromNestedOrigin {
+			t.Fatalf("metaA.NotePages[%d] missing FromOrigin/FromNestedOrigin: %+v", i, np)
+		}
+	}
+	if len(metaA.Media) < 5 {
+		t.Fatalf("metaA.Media count = %d, want >= 5", len(metaA.Media))
+	}
+	for i, mf := range metaA.Media {
+		if !mf.FromOrigin || !mf.FromNestedOrigin {
+			t.Fatalf("metaA.Media[%d] missing FromOrigin/FromNestedOrigin: %+v", i, mf)
+		}
+	}
+
+	// B. RT -> Quote with media on BOTH middle (FromOrigin=true, FromNestedOrigin=false) and inner (true/true),
+	// followed by a pure-deletion safe re-cache when the inner quote disappears.
+	bothPhase := 1
+	planner.setWorkPlan(bothID, func(_ int) (WorkDownloadPlan, error) {
+		p := WorkDownloadPlan{
+			Site:                 site.X,
+			ItemKey:              "x:dynamic:" + bothID,
+			Kind:                 "dynamic",
+			TargetID:             bothID,
+			AuthorUID:            rtAuthorUID,
+			AuthorUniqueID:       "rt_user",
+			AuthorName:           "转推用户",
+			Title:                "RT @mid_user: 双层带图",
+			Desc:                 "RT @mid_user: 双层带图",
+			PubTs:                1763840100,
+			IsForward:            true,
+			OriginID:             "1000000000000000920",
+			OriginAuthorUID:      "1000000000000000092",
+			OriginAuthorUniqueID: "mid_user",
+			OriginAuthorName:     "中层引用者",
+			OriginText:           "中层带图正文",
+			Transport:            localTransport,
+		}
+		if bothPhase == 1 {
+			p.OriginOrigin = &site.NestedOriginSummary{
+				Site: site.X, ID: "1000000000000000921",
+				AuthorUID: "1000000000000000093", AuthorUniqueID: "inner_user", AuthorName: "内层作者", Text: "内层带图正文",
+			}
+			p.Pages = []PlannedNotePage{
+				{Index: 1, Kind: "image", MediaID: "3_mid1", FromOrigin: true, FromNestedOrigin: false, ImageURLs: []string{srv.URL + "/x/mid.jpg"}},
+				{Index: 2, Kind: "image", MediaID: "3_in2", FromOrigin: true, FromNestedOrigin: true, ImageURLs: []string{srv.URL + "/x/inner.jpg"}},
+			}
+		} else {
+			p.OriginOrigin = &site.NestedOriginSummary{
+				Site: site.X, ID: "1000000000000000921", Unavailable: true, UnavailableReason: "该帖子已被删除",
+			}
+			p.Pages = []PlannedNotePage{
+				{Index: 1, Kind: "image", MediaID: "3_mid1", FromOrigin: true, FromNestedOrigin: false, ImageURLs: []string{srv.URL + "/x/mid.jpg"}},
+			}
+		}
+		return p, nil
+	})
+	tB1, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: bothID})
+	if err != nil {
+		t.Fatalf("EnqueueXWork(both phase 1): %v", err)
+	}
+	if done := waitForTaskTerminal(t, mgr, tB1.TaskID, 10*time.Second); done.Status != "completed" {
+		t.Fatalf("both phase 1 status=%s err=%s", done.Status, done.ErrorMessage)
+	}
+	bothPhase = 2
+	tB2, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: bothID})
+	if err != nil {
+		t.Fatalf("EnqueueXWork(both phase 2): %v", err)
+	}
+	if done := waitForTaskTerminal(t, mgr, tB2.TaskID, 10*time.Second); done.Status != "completed" {
+		t.Fatalf("both phase 2 status=%s err=%s", done.Status, done.ErrorMessage)
+	}
+	metaB, ok, err := libStore.GetItem("x:dynamic:" + bothID)
+	if err != nil || !ok || len(metaB.NotePages) != 2 {
+		t.Fatalf("metaB after pure-deletion re-cache: ok=%v err=%v pages=%+v", ok, err, metaB.NotePages)
+	}
+	if !metaB.NotePages[0].FromOrigin || metaB.NotePages[0].FromNestedOrigin ||
+		!metaB.NotePages[1].FromOrigin || !metaB.NotePages[1].FromNestedOrigin {
+		t.Fatalf("metaB.NotePages layer flags lost after pure-deletion: %+v", metaB.NotePages)
+	}
+	if metaB.Origin == nil || metaB.Origin.Origin == nil || metaB.Origin.Origin.Unavailable || metaB.Origin.Origin.Text != "内层带图正文" {
+		t.Fatalf("metaB.Origin.Origin not monotonically preserved: %+v", metaB.Origin)
+	}
+	mediaByPathB := make(map[string]library.MediaFile, len(metaB.Media))
+	for _, mf := range metaB.Media {
+		mediaByPathB[mf.Path] = mf
+	}
+	m1, ok1 := mediaByPathB[metaB.NotePages[0].Image]
+	m2, ok2 := mediaByPathB[metaB.NotePages[1].Image]
+	if !ok1 || !m1.FromOrigin || m1.FromNestedOrigin || !ok2 || !m2.FromOrigin || !m2.FromNestedOrigin {
+		t.Fatalf("metaB.Media layer flags lost after pure-deletion: m1=%+v m2=%+v", m1, m2)
+	}
+
+	// C. RT -> Quote -> Single progressive MP4 video persists FromNestedOrigin on cover + video,
+	// and preserves it across monotonic safe re-cache.
+	planner.setWorkPlan(singleVidID, func(_ int) (WorkDownloadPlan, error) {
+		return WorkDownloadPlan{
+			Site:                  site.X,
+			ItemKey:               "x:dynamic:" + singleVidID,
+			Kind:                  "dynamic",
+			TargetID:              singleVidID,
+			AuthorUID:             rtAuthorUID,
+			AuthorUniqueID:        "rt_user",
+			AuthorName:            "转推用户",
+			Title:                 "RT @mid_user: 转发引用单视频",
+			Desc:                  "RT @mid_user: 转发引用单视频",
+			PubTs:                 1763840200,
+			IsForward:             true,
+			OriginID:              "1000000000000000930",
+			OriginAuthorUID:       "1000000000000000092",
+			OriginAuthorUniqueID:  "mid_user",
+			OriginAuthorName:      "中层引用者",
+			OriginText:            "中层引用单视频",
+			OriginOrigin:          &site.NestedOriginSummary{Site: site.X, ID: "1000000000000000931", AuthorUID: "1000000000000000093", AuthorUniqueID: "inner_user", AuthorName: "视频原作者", Text: "内层视频"},
+			VideoFromOrigin:       true,
+			VideoFromNestedOrigin: true,
+			MediaID:               "7_nested_single",
+			VideoURLs:             []string{srv.URL + "/x/single_nested.mp4"},
+			CoverURLs:             []string{srv.URL + "/x/cover.png"},
+			Transport:             localTransport,
+		}, nil
+	})
+	for run := 1; run <= 2; run++ {
+		tC, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: singleVidID})
+		if err != nil {
+			t.Fatalf("EnqueueXWork(singleVid run %d): %v", run, err)
+		}
+		if done := waitForTaskTerminal(t, mgr, tC.TaskID, 10*time.Second); done.Status != "completed" {
+			t.Fatalf("singleVid run %d status=%s err=%s", run, done.Status, done.ErrorMessage)
+		}
+		metaC, ok, err := libStore.GetItem("x:dynamic:" + singleVidID)
+		if err != nil || !ok || metaC.Origin == nil || !metaC.Origin.VideoFromOrigin || metaC.Origin.Origin == nil {
+			t.Fatalf("singleVid run %d metaC origin mismatch: ok=%v err=%v origin=%+v", run, ok, err, metaC.Origin)
+		}
+		var sawCover, sawVid bool
+		for _, mf := range metaC.Media {
+			if mf.Role == "cover" {
+				sawCover = true
+				if !mf.FromOrigin || !mf.FromNestedOrigin {
+					t.Fatalf("singleVid run %d cover missing nested flag: %+v", run, mf)
+				}
+			}
+			if mf.Role == "video" {
+				sawVid = true
+				if !mf.FromOrigin || !mf.FromNestedOrigin {
+					t.Fatalf("singleVid run %d video missing nested flag: %+v", run, mf)
+				}
+			}
+		}
+		if !sawCover || !sawVid {
+			t.Fatalf("singleVid run %d missing cover/video in Media: %+v", run, metaC.Media)
+		}
+	}
+
+	// D. promoteSingleVideoPlanToSinglePage and syncPreservedV1References preserve FromNestedOrigin.
+	promoted := promoteSingleVideoPlanToSinglePage(WorkDownloadPlan{
+		MediaID:               "7_prom",
+		VideoFromOrigin:       true,
+		VideoFromNestedOrigin: true,
+		VideoURLs:             []string{"https://video.twimg.com/ext_tw_video/prom/pu/vid/avc1/1280x720/hi.mp4"},
+	})
+	if len(promoted.Pages) != 1 || !promoted.Pages[0].FromOrigin || !promoted.Pages[0].FromNestedOrigin {
+		t.Fatalf("promoteSingleVideoPlanToSinglePage lost FromNestedOrigin: %+v", promoted.Pages)
+	}
+	v1 := library.ItemMetadata{
+		NotePages: []library.NotePageRecord{
+			{Index: 2, Kind: "image", MediaID: "3_v1", FromOrigin: true, FromNestedOrigin: true, Image: "images/02.jpg", Width: 640, Height: 480},
+		},
+	}
+	v2 := library.ItemMetadata{}
+	syncPreservedV1References(&v2, v1, library.MediaFile{Role: "image", Path: "images/02.jpg", FromOrigin: true, FromNestedOrigin: true, Width: 640, Height: 480}, nil)
+	if len(v2.NotePages) != 1 || !v2.NotePages[0].FromOrigin || !v2.NotePages[0].FromNestedOrigin {
+		t.Fatalf("syncPreservedV1References lost FromNestedOrigin: %+v", v2.NotePages)
+	}
+}
+
+func TestXNestedOriginSingleVideoFallbackUpgradesLegacyFlag(t *testing.T) {
+	t.Parallel()
+	mp4HD := buildProgressiveMP4WithDims(t, 1280, 720)
+	mp4SD := buildProgressiveMP4WithDims(t, 640, 360)
+	pngBytes := []byte{
+		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+		0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+		0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41,
+		0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+		0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+		0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+		0x44, 0xAE, 0x42, 0x60, 0x82,
+	}
+
+	var (
+		transientFail   atomic.Bool
+		transientHits   atomic.Int32
+		serveDowngraded atomic.Bool
+		guardHits       atomic.Int32
+	)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/x/cover.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(pngBytes)
+		case "/x/transient_vid.mp4":
+			transientHits.Add(1)
+			if transientFail.Load() {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			serveRangeBytes(w, r, mp4HD, "video/mp4", 0, nil)
+		case "/x/guard_vid.mp4":
+			guardHits.Add(1)
+			if serveDowngraded.Load() {
+				serveRangeBytes(w, r, mp4SD, "video/mp4", 0, nil)
+				return
+			}
+			serveRangeBytes(w, r, mp4HD, "video/mp4", 0, nil)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	mgr, libStore, srv, _, _ := setupDouyinDownloadTestEnv(t, handler, 2)
+	planner := newFakeXSitePlanner()
+	mgr.RegisterWorkPlanner(planner)
+	localTransport := site.XMediaTransport("TRACE-X-Test-UA", true)
+
+	const (
+		rtAuthorUID = "1000000000000000095"
+		idTransient = "1000000000000000951"
+		idGuard     = "1000000000000000952"
+	)
+
+	makePlan := func(targetID, mediaID, videoPath string, width, height int, bitrate int64, quality string, nested bool) WorkDownloadPlan {
+		return WorkDownloadPlan{
+			Site:                  site.X,
+			ItemKey:               "x:dynamic:" + targetID,
+			Kind:                  "dynamic",
+			TargetID:              targetID,
+			AuthorUID:             rtAuthorUID,
+			AuthorUniqueID:        "rt_user",
+			AuthorName:            "转推用户",
+			Title:                 "RT @mid_user: 转发引用单视频",
+			Desc:                  "RT @mid_user: 转发引用单视频",
+			PubTs:                 1763840300,
+			DurationSec:           2,
+			IsForward:             true,
+			OriginID:              "1000000000000000960",
+			OriginAuthorUID:       "1000000000000000096",
+			OriginAuthorUniqueID:  "mid_user",
+			OriginAuthorName:      "中层引用者",
+			OriginText:            "中层引用单视频",
+			OriginOrigin:          &site.NestedOriginSummary{Site: site.X, ID: "1000000000000000961", AuthorUID: "1000000000000000097", AuthorUniqueID: "inner_user", AuthorName: "视频原作者", Text: "内层视频"},
+			VideoFromOrigin:       true,
+			VideoFromNestedOrigin: nested,
+			MediaID:               mediaID,
+			Width:                 width,
+			Height:                height,
+			Bitrate:               bitrate,
+			Codec:                 "avc",
+			QualityName:           quality,
+			VideoGear:             quality,
+			VideoURLs:             []string{srv.URL + videoPath},
+			CoverURLs:             []string{srv.URL + "/x/cover.png"},
+			Transport:             localTransport,
+		}
+	}
+
+	assertCoverAndVideoFlags := func(label, targetID string, wantNested bool) library.ItemMetadata {
+		t.Helper()
+		meta, ok, err := libStore.GetItem("x:dynamic:" + targetID)
+		if err != nil || !ok {
+			t.Fatalf("%s: GetItem(%s): ok=%v err=%v", label, targetID, ok, err)
+		}
+		var sawCover, sawVideo bool
+		for _, mf := range meta.Media {
+			switch mf.Role {
+			case "cover":
+				sawCover = true
+				if !mf.FromOrigin || mf.FromNestedOrigin != wantNested {
+					t.Fatalf("%s: cover flags = (origin=%v, nested=%v), want (true, %v): %+v", label, mf.FromOrigin, mf.FromNestedOrigin, wantNested, mf)
+				}
+			case "video":
+				sawVideo = true
+				if !mf.FromOrigin || mf.FromNestedOrigin != wantNested {
+					t.Fatalf("%s: video flags = (origin=%v, nested=%v), want (true, %v): %+v", label, mf.FromOrigin, mf.FromNestedOrigin, wantNested, mf)
+				}
+			}
+		}
+		if !sawCover || !sawVideo {
+			t.Fatalf("%s: missing cover/video in Media: %+v", label, meta.Media)
+		}
+		return meta
+	}
+
+	// 1. Transient non-site-stop download error fallback (copyLocalMediaToStageAllowModified):
+	//    Legacy single-video item (FromOrigin=true, FromNestedOrigin=false) re-cached with
+	//    upgraded plan (FromNestedOrigin=true) whose remote download fails must still upgrade
+	//    both cover and video.mp4 to FromNestedOrigin=true while retaining local 720p MP4.
+	var transientPhase atomic.Int32
+	transientPhase.Store(1)
+	planner.setWorkPlan(idTransient, func(_ int) (WorkDownloadPlan, error) {
+		if transientPhase.Load() == 1 {
+			return makePlan(idTransient, "7_leg_tr", "/x/transient_vid.mp4", 1280, 720, 2176000, "720P", false), nil
+		}
+		return makePlan(idTransient, "7_leg_tr", "/x/transient_vid.mp4", 1920, 1080, 10368000, "1080P", true), nil
+	})
+	tTr1, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idTransient})
+	if err != nil {
+		t.Fatalf("EnqueueXWork(transient initial): %v", err)
+	}
+	if done := waitForTaskTerminal(t, mgr, tTr1.TaskID, 10*time.Second); done.Status != "completed" {
+		t.Fatalf("transient initial status=%s err=%s", done.Status, done.ErrorMessage)
+	}
+	assertCoverAndVideoFlags("transient initial", idTransient, false)
+
+	transientPhase.Store(2)
+	transientFail.Store(true)
+	transientHits.Store(0)
+	tTr2, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idTransient})
+	if err != nil {
+		t.Fatalf("EnqueueXWork(transient fallback): %v", err)
+	}
+	if done := waitForTaskTerminal(t, mgr, tTr2.TaskID, 10*time.Second); done.Status != "completed" {
+		t.Fatalf("transient fallback status=%s err=%s", done.Status, done.ErrorMessage)
+	}
+	if transientHits.Load() < 1 {
+		t.Fatal("transient fallback: expected upgrade download attempt to hit CDN")
+	}
+	metaTr := assertCoverAndVideoFlags("transient fallback", idTransient, true)
+	if metaTr.DouyinVideo == nil || metaTr.DouyinVideo.Width != 1280 || metaTr.DouyinVideo.Height != 720 || metaTr.DouyinVideo.Bitrate != 2176000 {
+		t.Fatalf("transient fallback must preserve local 720p DouyinVideo, got %+v", metaTr.DouyinVideo)
+	}
+	if diskBytes, err := os.ReadFile(filepath.Join(metaTr.ItemDir, "video.mp4")); err != nil || !bytes.Equal(diskBytes, mp4HD) {
+		t.Fatalf("transient fallback must retain original 720p video.mp4 bytes (err=%v len=%d want=%d)", err, len(diskBytes), len(mp4HD))
+	}
+
+	// 2. Post-download pixel non-downgrade guard fallback (copyLocalMediaToStageAs):
+	//    Legacy single-video item re-cached with upgraded plan (1080P, FromNestedOrigin=true)
+	//    where CDN serves downgraded 640x360 MP4 must discard 360p, retain local 720p MP4,
+	//    and upgrade both cover and video.mp4 to FromNestedOrigin=true (no split-brain).
+	var guardPhase atomic.Int32
+	guardPhase.Store(1)
+	planner.setWorkPlan(idGuard, func(_ int) (WorkDownloadPlan, error) {
+		if guardPhase.Load() == 1 {
+			return makePlan(idGuard, "7_leg_gd", "/x/guard_vid.mp4", 1280, 720, 2176000, "720P", false), nil
+		}
+		return makePlan(idGuard, "7_leg_gd", "/x/guard_vid.mp4", 1920, 1080, 10368000, "1080P", true), nil
+	})
+	tGd1, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idGuard})
+	if err != nil {
+		t.Fatalf("EnqueueXWork(guard initial): %v", err)
+	}
+	if done := waitForTaskTerminal(t, mgr, tGd1.TaskID, 10*time.Second); done.Status != "completed" {
+		t.Fatalf("guard initial status=%s err=%s", done.Status, done.ErrorMessage)
+	}
+	assertCoverAndVideoFlags("guard initial", idGuard, false)
+
+	guardPhase.Store(2)
+	serveDowngraded.Store(true)
+	guardHits.Store(0)
+	tGd2, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idGuard})
+	if err != nil {
+		t.Fatalf("EnqueueXWork(guard fallback): %v", err)
+	}
+	if done := waitForTaskTerminal(t, mgr, tGd2.TaskID, 10*time.Second); done.Status != "completed" {
+		t.Fatalf("guard fallback status=%s err=%s", done.Status, done.ErrorMessage)
+	}
+	if guardHits.Load() < 1 {
+		t.Fatal("guard fallback: expected upgrade attempt to hit CDN before pixel non-downgrade rejection")
+	}
+	metaGd := assertCoverAndVideoFlags("guard fallback", idGuard, true)
+	if metaGd.DouyinVideo == nil || metaGd.DouyinVideo.Width != 1280 || metaGd.DouyinVideo.Height != 720 || metaGd.DouyinVideo.Bitrate != 2176000 {
+		t.Fatalf("guard fallback must preserve local 720p DouyinVideo, got %+v", metaGd.DouyinVideo)
+	}
+	if diskBytes, err := os.ReadFile(filepath.Join(metaGd.ItemDir, "video.mp4")); err != nil || !bytes.Equal(diskBytes, mp4HD) {
+		t.Fatalf("guard fallback must retain original 720p video.mp4 bytes (err=%v len=%d want=%d)", err, len(diskBytes), len(mp4HD))
 	}
 }

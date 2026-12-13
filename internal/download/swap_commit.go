@@ -1090,14 +1090,15 @@ func syncPreservedV1References(v2Meta *library.ItemMetadata, v1Meta library.Item
 				cpDuration = firstPositiveInt(preserved.Duration, oldPage.Duration)
 			}
 			cp := library.NotePageRecord{
-				Index:      oldPage.Index,
-				Kind:       oldPage.Kind,
-				GIF:        oldPage.GIF,
-				MediaID:    oldPage.MediaID,
-				FromOrigin: oldPage.FromOrigin,
-				Width:      cpWidth,
-				Height:     cpHeight,
-				Duration:   cpDuration,
+				Index:            oldPage.Index,
+				Kind:             oldPage.Kind,
+				GIF:              oldPage.GIF,
+				MediaID:          oldPage.MediaID,
+				FromOrigin:       oldPage.FromOrigin,
+				FromNestedOrigin: oldPage.FromNestedOrigin,
+				Width:            cpWidth,
+				Height:           cpHeight,
+				Duration:         cpDuration,
 			}
 			if matchImage {
 				cp.Image = preserved.Path

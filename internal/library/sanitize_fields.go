@@ -229,7 +229,15 @@ func sanitizeManifestConflictFields(meta *ItemMetadata) {
 	if meta.DouyinVideo != nil {
 		sanitizeDouyinVideoInfoFields(meta.DouyinVideo)
 	}
+	for i := range meta.Media {
+		if meta.Media[i].FromNestedOrigin {
+			meta.Media[i].FromOrigin = true
+		}
+	}
 	for i := range meta.NotePages {
+		if meta.NotePages[i].FromNestedOrigin {
+			meta.NotePages[i].FromOrigin = true
+		}
 		meta.NotePages[i].MediaID = SanitizeMediaToken(meta.NotePages[i].MediaID)
 		if meta.NotePages[i].CheckedWidth < 0 {
 			meta.NotePages[i].CheckedWidth = 0

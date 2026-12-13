@@ -1594,6 +1594,131 @@ func (a *App) renderMineXPostRow(c *ui.Context, it service.AccountItem) {
 							if orig.HLSOnlyNotice != "" {
 								a.renderXHLSOnlyNotice(c, orig.HLSOnlyNotice, orig.URL, false)
 							}
+							if orig.Origin != nil && !orig.Origin.Unavailable {
+								nested := orig.Origin
+								nestedAuthorName := firstNonEmptyStrUI(nested.AuthorName, nested.AuthorHandle, "原帖作者")
+								nestedItemKey := firstNonEmptyStrUI(nested.ItemKey, origItemKey)
+								var openNestedAuthor func()
+								if nestedTarget := firstNonEmptyStrUI(strings.TrimSpace(nested.AuthorUID), strings.TrimPrefix(strings.TrimSpace(nested.AuthorHandle), "@")); nestedTarget != "" {
+									openNestedAuthor = func() { a.OpenXUser(nestedTarget, nestedAuthorName) }
+								}
+								ui.Column(c).
+									Label("我的X内层引用："+post.ID).
+									FillWidth().
+									Padding(8, 10).
+									Radius(8).
+									Background(ColorBgMain).
+									Border(1, ColorBorder).
+									Gap(6).
+									ClipX().
+									Children(func() {
+										ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).ClipX().Children(func() {
+											a.renderAccountAvatar(c, "x", nestedAuthorName, nested.AuthorUID, 0, 18, false, "", openNestedAuthor, nested.AuthorFace)
+											if openNestedAuthor != nil {
+												nestedAuthorBtn := ui.ButtonBase(c).Padding(0).Children(func() {
+													ui.Text(c, nestedAuthorName).FontSize(12).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+												})
+												if nestedAuthorBtn.Clicked() {
+													openNestedAuthor()
+												}
+											} else {
+												ui.Text(c, nestedAuthorName).FontSize(12).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+											}
+											if h := strings.TrimPrefix(strings.TrimSpace(nested.AuthorHandle), "@"); h != "" {
+												a.renderXHeaderHandleButton(c, h, 12, "我的X内层原帖用户名："+post.ID, "", openNestedAuthor)
+											}
+											nestedMetaBtn := ui.ButtonBase(c).Padding(0).Grow(1).Justify(ui.Start).AlignItems(ui.Center).ClipX().Children(func() {
+												if nested.PubTs > 0 {
+													ui.Text(c, "· "+FormatRelativeTime(nested.PubTs)).FontSize(12).TextColor(ColorTextMuted).SingleLine()
+												}
+											})
+											if nestedMetaBtn.Clicked() {
+												openPost()
+											}
+											if nestedID := strings.TrimSpace(nested.XStatusID); nestedID != "" {
+												nestedPostBtn := ui.ButtonBase(c).Label("我的打开X内层原帖："+post.ID).Padding(2, 6).Radius(6).Shrink(0)
+												jCol := ColorTextMuted
+												if nestedPostBtn.Hovered() {
+													nestedPostBtn.Background(ColorHover)
+													jCol = ColorAccent
+												}
+												nestedPostBtn.Children(func() {
+													ui.Text(c, "打开原帖").FontSize(12).FontWeight(500).TextColor(jCol).SingleLine()
+												})
+												if nestedPostBtn.Clicked() {
+													nestedURL, _ := xStatusURL(nested.URL, nested.AuthorHandle, nestedID)
+													a.OpenXPost(nestedID, clampRunes(nested.Text, 40), nestedAuthorName, nested.AuthorUID, "", nestedURL)
+												}
+											}
+										})
+										if strings.TrimSpace(nested.Text) != "" {
+											nestedTextBtn := ui.ButtonBase(c).
+												Label("我的X内层引用正文：" + post.ID).
+												FillWidth().
+												Padding(0).
+												Justify(ui.Start).
+												AlignItems(ui.Start).
+												ClipX()
+											nestedLinkClicked := false
+											nestedTextBtn.Children(func() {
+												nestedLinkClicked = a.renderRichText(c, nested.Text, nested.Links, richTextOptions{
+													MaxLines:         4,
+													FontSize:         13,
+													LineHeight:       LineHeightCompact,
+													TextColor:        ColorTextMain,
+													LinkifyXEntities: true,
+												})
+											})
+											if nestedTextBtn.Clicked() && !nestedLinkClicked {
+												openPost()
+											}
+										}
+										if len(nested.NotePages) > 0 {
+											a.renderNotePagesGrid(c, nestedItemKey, "x", nested.NotePages, false)
+										} else if len(nested.Images) > 0 {
+											a.renderPostImageGrid(c, PostCardData{
+												ItemKey: nestedItemKey,
+												Site:    "x",
+												Images:  nested.Images,
+											})
+										}
+										if nested.Video != nil {
+											a.renderPostVideoCardWithPrefix(c, card, nested.Video, true, "播放内层原视频卡片：")
+										}
+										if nested.XPoll != nil {
+											a.renderXPollCard(c, nested.XPoll, nested.URL, false)
+										}
+										if nested.XCard != nil {
+											a.renderXRichCard(c, nested.XCard, nested.URL, false)
+										}
+										if nested.HLSOnlyNotice != "" {
+											a.renderXHLSOnlyNotice(c, nested.HLSOnlyNotice, nested.URL, false)
+										}
+										if nested.Incomplete {
+											hintBtn := ui.ButtonBase(c).Label("X引用帖子未取回提示："+post.ID+":nested").Padding(2, 0).Justify(ui.Start).AlignItems(ui.Start).Children(func() {
+												ui.Text(c, xQuoteRefOnlyListNotice).FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorInfoBlue).MaxLines(2)
+											})
+											if hintBtn.Clicked() {
+												openPost()
+											}
+										}
+									})
+							} else if orig.OriginUnavailable != "" {
+								ui.Row(c).
+									Label("我的X内层引用不可用："+post.ID).
+									FillWidth().
+									Padding(8, 10).
+									Radius(8).
+									Background(ColorBgMain).
+									Border(1, ColorBorder).
+									AlignItems(ui.Center).
+									Gap(6).
+									ClipX().
+									Children(func() {
+										DrawIcon(c, "alert-circle", 14, ColorTextMuted, 1.75)
+										ui.Text(c, orig.OriginUnavailable).FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(2)
+									})
+							}
 							if orig.Incomplete {
 								hintBtn := ui.ButtonBase(c).Label("X引用帖子未取回提示："+post.ID).Padding(2, 0).Justify(ui.Start).AlignItems(ui.Start).Children(func() {
 									ui.Text(c, xQuoteRefOnlyListNotice).FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorInfoBlue).MaxLines(2)

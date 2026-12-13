@@ -106,8 +106,10 @@ func (a *App) buildFeedPostCard(entry library.FeedEntry) PostCardData {
 	var durationStr string
 	var images []PostImage
 	var origImages []PostImage
+	var nestedImages []PostImage
 	var notePages []douyinNoteRenderPage
 	var origNotePages []douyinNoteRenderPage
+	var nestedNotePages []douyinNoteRenderPage
 	var weiboCard *service.WeiboRichCardDTO
 	var xCard *service.XRichCardDTO
 	var biliLive *PostBiliLiveCard
@@ -174,13 +176,14 @@ func (a *App) buildFeedPostCard(entry library.FeedEntry) PostCardData {
 			}
 			if len(item.NotePages) > 0 {
 				if item.Origin != nil {
-					notePages = weiboMediaToNotePagesScoped(nil, &item, false, 0, true)
-					origNotePages = weiboMediaToNotePagesScoped(nil, &item, true, 0, true)
+					notePages = weiboMediaToNotePagesForOriginScope(nil, &item, mediaScopeOuter, 0, true)
+					origNotePages = weiboMediaToNotePagesForOriginScope(nil, &item, mediaScopeOrigin, 0, true)
+					nestedNotePages = weiboMediaToNotePagesForOriginScope(nil, &item, mediaScopeNestedOrigin, 0, true)
 				} else {
 					notePages = buildDouyinNoteRenderPages(nil, &item)
 				}
 			} else if item.Origin != nil {
-				images, origImages = splitLibraryMediaImagesByOrigin(&item)
+				images, origImages, nestedImages = splitLibraryMediaImagesByOrigin3(&item)
 			} else {
 				for _, m := range item.Media {
 					if m.Role == "image" {
@@ -224,10 +227,12 @@ func (a *App) buildFeedPostCard(entry library.FeedEntry) PostCardData {
 
 	var videoCard *PostVideo
 	var origVideo *PostVideo
+	var nestedVideo *PostVideo
 	var origin *PostCardData
 	originUnavailable := ""
 	text := entry.Summary
 	title := entry.Title
+	videoBelongsToNestedOrigin := itemVideoBelongsToNestedOrigin(libPtr)
 	videoBelongsToOrigin := itemVideoBelongsToOrigin(libPtr)
 
 	if entry.Kind == "video" || entry.Kind == "live" {
@@ -248,37 +253,75 @@ func (a *App) buildFeedPostCard(entry library.FeedEntry) PostCardData {
 			Status:     dot,
 			QualityTag: qualityTag,
 		}
+	} else if (normSite == "weibo" || normSite == "x") && libPtr != nil && itemHasVideoRole(*libPtr) && videoBelongsToNestedOrigin && !hasVideoNotePage(nestedNotePages) {
+		hasNestedVid, nestedRelCover, nestedDur, nestedVidRel := cachedItemHasVideoForOriginScope(libPtr, mediaScopeNestedOrigin, false)
+		noteVids := notePageVideoPaths(libPtr)
+		if hasNestedVid && !noteVids[strings.TrimSpace(nestedVidRel)] {
+			nestedDurStr := durationStr
+			if nestedDur > 0 {
+				nestedDurStr = FormatDuration(nestedDur)
+			} else if nestedDurStr == "" && libPtr.Duration > 0 {
+				nestedDurStr = FormatDuration(libPtr.Duration)
+			}
+			nestedTitle := ""
+			nestedID := entry.RawID
+			if libPtr.Origin != nil && libPtr.Origin.Origin != nil {
+				nestedTitle = libPtr.Origin.Origin.Title
+				nestedID = firstNonEmptyStrUI(libPtr.Origin.Origin.ID, entry.RawID)
+			}
+			defaultVidTitle := "微博视频"
+			if normSite == "x" {
+				defaultVidTitle = "X 视频"
+			}
+			nestedVideo = &PostVideo{
+				BVID:       nestedID,
+				Title:      firstNonEmptyStrUI(nestedTitle, defaultVidTitle),
+				Desc:       "",
+				CoverURL:   "",
+				RelCover:   nestedRelCover,
+				RelVideo:   nestedVidRel,
+				Duration:   nestedDurStr,
+				ItemKey:    entry.ItemKey,
+				Cached:     entry.Cached,
+				Status:     dot,
+				QualityTag: qualityTag,
+			}
+		}
 	} else if (normSite == "weibo" || normSite == "x") && libPtr != nil && itemHasVideoRole(*libPtr) && videoBelongsToOrigin && !hasVideoNotePage(origNotePages) {
-		_, origRelCover, origDur, _ := cachedItemHasVideoForScope(libPtr, true, false)
-		origDurStr := durationStr
-		if origDur > 0 {
-			origDurStr = FormatDuration(origDur)
-		} else if origDurStr == "" && libPtr.Duration > 0 {
-			origDurStr = FormatDuration(libPtr.Duration)
+		hasOrigVid, origRelCover, origDur, origVidRel := cachedItemHasVideoForOriginScope(libPtr, mediaScopeOrigin, false)
+		noteVids := notePageVideoPaths(libPtr)
+		if hasOrigVid && !noteVids[strings.TrimSpace(origVidRel)] {
+			origDurStr := durationStr
+			if origDur > 0 {
+				origDurStr = FormatDuration(origDur)
+			} else if origDurStr == "" && libPtr.Duration > 0 {
+				origDurStr = FormatDuration(libPtr.Duration)
+			}
+			origTitle := ""
+			origID := entry.RawID
+			if libPtr.Origin != nil {
+				origTitle = libPtr.Origin.Title
+				origID = firstNonEmptyStrUI(libPtr.Origin.ID, entry.RawID)
+			}
+			defaultVidTitle := "微博视频"
+			if normSite == "x" {
+				defaultVidTitle = "X 视频"
+			}
+			origVideo = &PostVideo{
+				BVID:       origID,
+				Title:      firstNonEmptyStrUI(origTitle, defaultVidTitle),
+				Desc:       "",
+				CoverURL:   "",
+				RelCover:   origRelCover,
+				RelVideo:   origVidRel,
+				Duration:   origDurStr,
+				ItemKey:    entry.ItemKey,
+				Cached:     entry.Cached,
+				Status:     dot,
+				QualityTag: qualityTag,
+			}
 		}
-		origTitle := ""
-		origID := entry.RawID
-		if libPtr.Origin != nil {
-			origTitle = libPtr.Origin.Title
-			origID = firstNonEmptyStrUI(libPtr.Origin.ID, entry.RawID)
-		}
-		defaultVidTitle := "微博视频"
-		if normSite == "x" {
-			defaultVidTitle = "X 视频"
-		}
-		origVideo = &PostVideo{
-			BVID:       origID,
-			Title:      firstNonEmptyStrUI(origTitle, defaultVidTitle),
-			Desc:       "",
-			CoverURL:   "",
-			RelCover:   origRelCover,
-			Duration:   origDurStr,
-			ItemKey:    entry.ItemKey,
-			Cached:     entry.Cached,
-			Status:     dot,
-			QualityTag: qualityTag,
-		}
-	} else if (normSite == "weibo" || normSite == "x") && libPtr != nil && len(notePages) == 0 && len(images) == 0 && itemHasVideoRole(*libPtr) && !videoBelongsToOrigin {
+	} else if (normSite == "weibo" || normSite == "x") && libPtr != nil && len(notePages) == 0 && len(images) == 0 && itemHasVideoRole(*libPtr) && !videoBelongsToOrigin && !videoBelongsToNestedOrigin {
 		if durationStr == "" && libPtr.Duration > 0 {
 			durationStr = FormatDuration(libPtr.Duration)
 		}
@@ -357,7 +400,15 @@ func (a *App) buildFeedPostCard(entry library.FeedEntry) PostCardData {
 				title = ""
 			}
 		}
-		origin, originUnavailable = buildCachedOriginCard(entry.ItemKey, entry.Site, orig, origNotePages, origImages, origVideo, findWeiboLocalCardCover(libPtr, true), 0)
+		var nestedMedia *cachedOriginMedia
+		if len(nestedNotePages) > 0 || len(nestedImages) > 0 || nestedVideo != nil {
+			nestedMedia = &cachedOriginMedia{
+				NotePages: nestedNotePages,
+				Images:    nestedImages,
+				Video:     nestedVideo,
+			}
+		}
+		origin, originUnavailable = buildCachedOriginCardWithNested(entry.ItemKey, entry.Site, orig, origNotePages, origImages, origVideo, findWeiboLocalCardCover(libPtr, true), nestedMedia, 0)
 	}
 
 	var outerLinks []service.TextLinkDTO
@@ -463,6 +514,12 @@ func textStartsWithTitleSummary(bodyText, title string) bool {
 	return strings.HasPrefix(normBody, normTitle)
 }
 
+type cachedOriginMedia struct {
+	NotePages []douyinNoteRenderPage
+	Images    []PostImage
+	Video     *PostVideo
+}
+
 func buildCachedOriginCard(
 	entryItemKey string,
 	defaultSite string,
@@ -471,6 +528,20 @@ func buildCachedOriginCard(
 	origImages []PostImage,
 	origVideo *PostVideo,
 	origWeiboCardLocalCover string,
+	depth int,
+) (*PostCardData, string) {
+	return buildCachedOriginCardWithNested(entryItemKey, defaultSite, orig, origNotePages, origImages, origVideo, origWeiboCardLocalCover, nil, depth)
+}
+
+func buildCachedOriginCardWithNested(
+	entryItemKey string,
+	defaultSite string,
+	orig *library.ItemOrigin,
+	origNotePages []douyinNoteRenderPage,
+	origImages []PostImage,
+	origVideo *PostVideo,
+	origWeiboCardLocalCover string,
+	nestedMedia *cachedOriginMedia,
 	depth int,
 ) (*PostCardData, string) {
 	if orig == nil {
@@ -493,6 +564,8 @@ func buildCachedOriginCard(
 		origType = "图文"
 	case origNorm == "weibo":
 		origType = "微博"
+	case origNorm == "x" && orig.Origin != nil:
+		origType = "引用帖子"
 	case origNorm == "x":
 		origType = "帖子"
 	}
@@ -518,7 +591,15 @@ func buildCachedOriginCard(
 	var nestedOrigin *PostCardData
 	var nestedUnavailable string
 	if depth < 1 && orig.Origin != nil {
-		nestedOrigin, nestedUnavailable = buildCachedOriginCard(entryItemKey, origSite, orig.Origin, nil, nil, nil, "", depth+1)
+		var nPages []douyinNoteRenderPage
+		var nImgs []PostImage
+		var nVid *PostVideo
+		if nestedMedia != nil {
+			nPages = nestedMedia.NotePages
+			nImgs = nestedMedia.Images
+			nVid = nestedMedia.Video
+		}
+		nestedOrigin, nestedUnavailable = buildCachedOriginCardWithNested(entryItemKey, origSite, orig.Origin, nPages, nImgs, nVid, "", nil, depth+1)
 	}
 	origMid := orig.Author.Mid
 	if origMid <= 0 {

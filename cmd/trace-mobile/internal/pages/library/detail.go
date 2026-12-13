@@ -81,13 +81,12 @@ func (p *Page) renderDetailRoute(c *ui.Context, h pagekit.Host, r *ui.Router, ro
 }
 
 func (p *Page) renderDetailBody(c *ui.Context, h pagekit.Host, det companionapi.LibraryItemDetail) {
-	if parts, focalIdx, origImages, ok := resolveMobileDetailThread(det); ok {
-		p.renderDetailThreadBody(c, h, det, parts, focalIdx, origImages)
+	if parts, focalIdx, origMedia, nestedMedia, ok := resolveMobileDetailThreadMedia(det); ok {
+		p.renderDetailThreadBody(c, h, det, parts, focalIdx, origMedia, nestedMedia)
 		return
 	}
 
-	images := collectDetailImages(det)
-	vidReq, indexMap, hasVideo := buildDetailVideoRequest(det)
+	outerMedia, origMedia, nestedMedia, vidReq, indexMap, hasVideo := splitDetailMediaByOrigin(det)
 
 	ui.Scroll(c).Grow(1).Basis(0).FillWidth().Children(func() {
 		ui.Column(c).FillWidth().Padding(16, 16).Gap(14).Children(func() {
@@ -179,6 +178,9 @@ func (p *Page) renderDetailBody(c *ui.Context, h pagekit.Host, det companionapi.
 			if hasVideo {
 				p.renderDetailVideoCard(c, h, det, vidReq)
 			}
+			for vi, vid := range outerMedia.Videos {
+				p.renderDetailThreadVideoCard(c, h, det.ItemKey, vid, vi)
+			}
 
 			// Multi-P list (tap any cached P to play in-place; uncached parts are disabled).
 			if len(det.Parts) > 1 {
@@ -239,10 +241,10 @@ func (p *Page) renderDetailBody(c *ui.Context, h pagekit.Host, det companionapi.
 			}
 
 			// Images gallery (tap any image to open ImageViewer; skipped for articles whose inline images render in place).
-			if !hasArticle && len(images) > 0 {
+			if !hasArticle && len(outerMedia.Images) > 0 {
 				ui.Column(c).FillWidth().Gap(8).Children(func() {
-					ui.Text(c, fmt.Sprintf("图片（%d）", len(images))).FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain)
-					p.renderDetailImageGrid(c, h, images)
+					ui.Text(c, fmt.Sprintf("图片（%d）", len(outerMedia.Images))).FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain)
+					p.renderDetailImageGrid(c, h, outerMedia.Images)
 				})
 			}
 
@@ -281,9 +283,9 @@ func (p *Page) renderDetailBody(c *ui.Context, h pagekit.Host, det companionapi.
 				}
 			}
 
-			// Origin quoted post.
+			// Origin quoted post (with layer-attributed media).
 			if det.Origin != nil {
-				p.renderDetailOriginBox(c, h, det.Site, det.Origin, nil)
+				p.renderDetailOriginBox(c, h, det.ItemKey, det.Site, det.Origin, origMedia, nestedMedia)
 			}
 
 			// Rich card summary (read-only; skip redundant degraded article card when full Article is cached).
@@ -321,6 +323,11 @@ type detailThreadVideo struct {
 	Req          mediaview.VideoRequest
 }
 
+type detailOriginMedia struct {
+	Images []mediaview.ImageItem
+	Videos []detailThreadVideo
+}
+
 type detailThreadPart struct {
 	ID      string
 	PubTs   int64
@@ -338,7 +345,8 @@ func (p *Page) renderDetailThreadBody(
 	det companionapi.LibraryItemDetail,
 	parts []detailThreadPart,
 	focalIdx int,
-	origImages []mediaview.ImageItem,
+	origMedia detailOriginMedia,
+	nestedMedia detailOriginMedia,
 ) {
 	now := p.nowFn()
 	authorName := strings.TrimSpace(det.AuthorName)
@@ -466,7 +474,7 @@ func (p *Page) renderDetailThreadBody(
 
 								if idx == focalIdx {
 									if det.Origin != nil {
-										p.renderDetailOriginBox(c, h, det.Site, det.Origin, origImages)
+										p.renderDetailOriginBox(c, h, det.ItemKey, det.Site, det.Origin, origMedia, nestedMedia)
 									}
 									if det.Card != nil {
 										p.renderDetailRichCard(c, h, det.Card)
@@ -475,7 +483,7 @@ func (p *Page) renderDetailThreadBody(
 										p.renderDetailMissingBox(c, det.Missing)
 									}
 								} else if tp.Origin != nil && !sameDetailOriginDTO(tp.Origin, det.Origin) {
-									p.renderDetailOriginBox(c, h, det.Site, tp.Origin, nil)
+									p.renderDetailOriginBox(c, h, det.ItemKey, det.Site, tp.Origin, detailOriginMedia{}, detailOriginMedia{})
 								}
 							})
 						})
@@ -734,6 +742,10 @@ func (p *Page) renderDetailImageGrid(c *ui.Context, h pagekit.Host, images []med
 }
 
 func (p *Page) renderDetailThreadVideoCard(c *ui.Context, h pagekit.Host, itemKey string, vid detailThreadVideo, idx int) {
+	p.renderDetailThreadVideoCardSized(c, h, itemKey, vid, idx, false)
+}
+
+func (p *Page) renderDetailThreadVideoCardSized(c *ui.Context, h pagekit.Host, itemKey string, vid detailThreadVideo, idx int, compact bool) {
 	var coverSrc ui.ImageSource
 	if vid.CoverRelPath != "" {
 		coverSrc, _, _ = p.loader.GetOrLoad(h, mediaview.MediaThumbPath(itemKey, vid.CoverRelPath))
@@ -742,6 +754,12 @@ func (p *Page) renderDetailThreadVideoCard(c *ui.Context, h pagekit.Host, itemKe
 	cardTitle := strings.TrimSpace(vid.Title)
 	if cardTitle == "" {
 		cardTitle = "X 视频"
+	}
+	thumbW, thumbH := float32(112), float32(63)
+	playSize, playIcon := float32(26), float32(12)
+	if compact {
+		thumbW, thumbH = 96, 54
+		playSize, playIcon = 24, 11
 	}
 	card := ui.Row(c.Key("dtv-"+fmt.Sprint(idx))).
 		FillWidth().
@@ -755,7 +773,7 @@ func (p *Page) renderDetailThreadVideoCard(c *ui.Context, h pagekit.Host, itemKe
 		Label("播放 " + cardTitle)
 	card.Children(func() {
 		ui.Box(c).
-			Size(112, 63).
+			Size(thumbW, thumbH).
 			Radius(8).
 			Clip().
 			Shrink(0).
@@ -766,8 +784,8 @@ func (p *Page) renderDetailThreadVideoCard(c *ui.Context, h pagekit.Host, itemKe
 				if coverSrc != nil {
 					ui.Image(c, coverSrc).Fit(ui.Cover).Absolute().Top(0).Left(0).Right(0).Bottom(0)
 				}
-				ui.Box(c).Size(26, 26).Radius(13).ZIndex(2).Background(ui.RGBA(0, 0, 0, 0.55)).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-					mediaview.DrawIcon(c, "play", 12, theme.ColorWhite, 1.8)
+				ui.Box(c).Size(playSize, playSize).Radius(playSize / 2).ZIndex(2).Background(ui.RGBA(0, 0, 0, 0.55)).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+					mediaview.DrawIcon(c, "play", playIcon, theme.ColorWhite, 1.8)
 				})
 				if durTxt != "" {
 					ui.Box(c).Absolute().Right(4).Bottom(4).ZIndex(2).Padding(1, 4).Radius(4).Background(ui.RGBA(0, 0, 0, 0.7)).Children(func() {
@@ -1027,23 +1045,25 @@ func sameDetailOriginDTO(a, b *companionapi.ItemOriginDTO) bool {
 	return strings.TrimSpace(a.ID) != "" && strings.TrimSpace(a.ID) == strings.TrimSpace(b.ID)
 }
 
-func (p *Page) renderDetailOriginBox(c *ui.Context, h pagekit.Host, fallbackSite string, orig *companionapi.ItemOriginDTO, origImages []mediaview.ImageItem) {
-	p.renderDetailOriginBoxDepth(c, h, fallbackSite, orig, origImages, 0)
+func (p *Page) renderDetailOriginBox(c *ui.Context, h pagekit.Host, itemKey, fallbackSite string, orig *companionapi.ItemOriginDTO, media, nestedMedia detailOriginMedia) {
+	p.renderDetailOriginBoxDepth(c, h, itemKey, fallbackSite, orig, media, nestedMedia, 0)
 }
 
-func (p *Page) renderDetailOriginBoxDepth(c *ui.Context, h pagekit.Host, fallbackSite string, orig *companionapi.ItemOriginDTO, origImages []mediaview.ImageItem, depth int) {
+func (p *Page) renderDetailOriginBoxDepth(c *ui.Context, h pagekit.Host, itemKey, fallbackSite string, orig *companionapi.ItemOriginDTO, media, nestedMedia detailOriginMedia, depth int) {
 	if orig == nil {
 		return
 	}
 	bg := theme.ColorBgPanel
 	pad := float32(12)
 	radius := float32(10)
+	boxLabel := "原内容卡片 " + firstNonEmptyDetail(orig.ID, orig.AuthorName, "origin")
 	if depth > 0 {
 		bg = theme.ColorBgMain
 		pad = 9
 		radius = 8
+		boxLabel = "内层引用卡片 " + firstNonEmptyDetail(orig.ID, orig.AuthorName, "nested")
 	}
-	ui.Column(c).FillWidth().Padding(pad, pad).Radius(radius).Background(bg).Border(1, theme.ColorBorder).Gap(6).ClipX().Children(func() {
+	ui.Column(c).Label(boxLabel).FillWidth().Padding(pad, pad).Radius(radius).Background(bg).Border(1, theme.ColorBorder).Gap(6).ClipX().Children(func() {
 		if orig.Unavailable {
 			msg := orig.UnavailableReason
 			if msg == "" {
@@ -1098,16 +1118,18 @@ func (p *Page) renderDetailOriginBoxDepth(c *ui.Context, h pagekit.Host, fallbac
 			if origLinks := mediaview.ExtractLinksForSite(origSite, orig.Text, orig.Links); len(origLinks) > 0 {
 				p.renderDetailLinks(c, h, origLinks)
 			}
-			if depth == 0 {
-				if len(origImages) > 0 {
-					p.renderDetailImageGrid(c, h, origImages)
-				}
-				if orig.Card != nil {
-					p.renderDetailRichCard(c, h, orig.Card)
-				}
-				if orig.Origin != nil {
-					p.renderDetailOriginBoxDepth(c, h, origSite, orig.Origin, nil, depth+1)
-				}
+			if len(media.Images) > 0 {
+				p.renderDetailImageGrid(c, h, media.Images)
+			}
+			for vi, vid := range media.Videos {
+				p.renderDetailThreadVideoCardSized(c, h, itemKey, vid, vi, depth > 0)
+			}
+			if orig.Card != nil {
+				p.renderDetailRichCard(c, h, orig.Card)
+			}
+			// Strictly cap nested origin recursion at 1 level (DEC-091).
+			if depth == 0 && orig.Origin != nil {
+				p.renderDetailOriginBoxDepth(c, h, itemKey, origSite, orig.Origin, nestedMedia, detailOriginMedia{}, depth+1)
 			}
 		}
 	})
@@ -1365,9 +1387,259 @@ func joinDetailThreadTexts(parts []companionapi.ThreadPartDTO) string {
 	return strings.Join(segs, "\n\n")
 }
 
+func detailOriginAvailability(det companionapi.LibraryItemDetail) (hasOrigin, hasNested bool) {
+	hasOrigin = det.Origin != nil && !det.Origin.Unavailable
+	hasNested = hasOrigin && det.Origin.Origin != nil && !det.Origin.Origin.Unavailable
+	return hasOrigin, hasNested
+}
+
+func defaultDetailVideoTitle(siteID string) string {
+	if strings.EqualFold(strings.TrimSpace(siteID), "x") {
+		return "X 视频"
+	}
+	return "视频"
+}
+
+func detailNotePageToVideo(det companionapi.LibraryItemDetail, reqTitle string, np companionapi.NotePageDTO) detailThreadVideo {
+	codec := ""
+	spec := ""
+	w, h := np.Width, np.Height
+	if np.VideoInfo != nil {
+		codec = np.VideoInfo.Codec
+		spec = strings.TrimSpace(strings.Trim(np.VideoInfo.QualityName+" · "+np.VideoInfo.Codec, " ·"))
+		if w == 0 {
+			w = np.VideoInfo.Width
+		}
+		if h == 0 {
+			h = np.VideoInfo.Height
+		}
+	}
+	cardTitle := defaultDetailVideoTitle(det.Site)
+	return detailThreadVideo{
+		Title:        cardTitle,
+		CoverRelPath: firstNonEmptyDetail(np.Cover, np.Image),
+		DurationSec:  np.Duration,
+		QualitySpec:  spec,
+		Req: mediaview.VideoRequest{
+			ItemKey: det.ItemKey,
+			Title:   firstNonEmptyDetail(reqTitle, det.Title, cardTitle),
+			Tracks: []mediaview.VideoTrack{{
+				Label:          cardTitle,
+				RelPath:        np.Video,
+				DurationSec:    np.Duration,
+				CodecHint:      codec,
+				Width:          w,
+				Height:         h,
+				QualitySummary: spec,
+			}},
+		},
+	}
+}
+
+func findDetailCoverForScope(det companionapi.LibraryItemDetail, fromOrigin, fromNested bool) string {
+	for _, m := range det.Media {
+		if m.Role != "cover" || m.Path == "" {
+			continue
+		}
+		switch {
+		case fromNested:
+			if m.FromNestedOrigin {
+				return m.Path
+			}
+		case fromOrigin:
+			if m.FromOrigin && !m.FromNestedOrigin {
+				return m.Path
+			}
+		default:
+			if !m.FromOrigin && !m.FromNestedOrigin {
+				return m.Path
+			}
+		}
+	}
+	return findDetailCover(det)
+}
+
+func splitDetailMediaByOrigin(det companionapi.LibraryItemDetail) (outer, orig, nested detailOriginMedia, outerVidReq mediaview.VideoRequest, indexMap map[int]int, hasOuterVideo bool) {
+	hasOrigin, hasNested := detailOriginAvailability(det)
+	routeBucket := func(fromOrigin, fromNested bool) *detailOriginMedia {
+		if fromNested {
+			if hasNested {
+				return &nested
+			}
+			if hasOrigin {
+				return &orig
+			}
+			return &outer
+		}
+		if fromOrigin && hasOrigin {
+			return &orig
+		}
+		return &outer
+	}
+	layerTitle := func(dst *detailOriginMedia) string {
+		switch dst {
+		case &nested:
+			if det.Origin != nil && det.Origin.Origin != nil {
+				return firstNonEmptyDetail(det.Origin.Origin.Title, det.Origin.Origin.Text)
+			}
+		case &orig:
+			if det.Origin != nil {
+				return firstNonEmptyDetail(det.Origin.Title, det.Origin.Text)
+			}
+		}
+		return firstNonEmptyDetail(det.Title, det.Text)
+	}
+
+	nowmByBase := make(map[string]string)
+	for _, m := range det.Media {
+		if m.Role == "image_nowm" && m.Path != "" {
+			base := strings.TrimSuffix(m.Path, "_nowm"+extOf(m.Path))
+			nowmByBase[base] = m.Path
+		}
+	}
+
+	seenImg := make(map[string]bool)
+	appendImg := func(dst *detailOriginMedia, im mediaview.ImageItem) {
+		if im.RelPath == "" || seenImg[im.RelPath] {
+			return
+		}
+		seenImg[im.RelPath] = true
+		dst.Images = append(dst.Images, im)
+	}
+	notePageVideos := make(map[string]bool)
+
+	for _, np := range det.NotePages {
+		if np.Video != "" {
+			notePageVideos[np.Video] = true
+		}
+		dst := routeBucket(np.FromOrigin, np.FromNestedOrigin)
+		isGIF := np.GIF || strings.EqualFold(np.Kind, "gif")
+		if np.Video != "" && !isGIF {
+			dst.Videos = append(dst.Videos, detailNotePageToVideo(det, layerTitle(dst), np))
+			continue
+		}
+		if rel := firstNonEmptyDetail(np.Image, np.Cover); rel != "" {
+			motion := np.Motion
+			if motion == "" && isGIF && np.Video != "" {
+				motion = np.Video
+			}
+			appendImg(dst, mediaview.ImageItem{
+				ItemKey:            det.ItemKey,
+				RelPath:            rel,
+				NoWatermarkRelPath: np.NoWatermark,
+				MotionRelPath:      motion,
+				GIF:                isGIF,
+				Width:              np.Width,
+				Height:             np.Height,
+			})
+		}
+	}
+
+	for _, m := range det.Media {
+		if m.Role != "image" || m.Path == "" {
+			continue
+		}
+		base := strings.TrimSuffix(m.Path, extOf(m.Path))
+		dst := routeBucket(m.FromOrigin, m.FromNestedOrigin)
+		appendImg(dst, mediaview.ImageItem{
+			ItemKey:            det.ItemKey,
+			RelPath:            m.Path,
+			NoWatermarkRelPath: nowmByBase[base],
+			MotionRelPath:      m.Motion,
+			GIF:                m.GIF,
+			Width:              m.Width,
+			Height:             m.Height,
+		})
+	}
+
+	if (det.Live != nil && len(det.Live.Segments) > 0) || len(det.Parts) > 0 {
+		outerVidReq, indexMap, hasOuterVideo = buildDetailVideoRequest(det)
+		return outer, orig, nested, outerVidReq, indexMap, hasOuterVideo
+	}
+
+	makeStandaloneOriginVideo := func(path string, dur, w, h int, fromNested bool, titleHint string) detailThreadVideo {
+		codec := ""
+		spec := ""
+		if det.VideoInfo != nil && (det.VideoInfo.File == "" || det.VideoInfo.File == path) {
+			codec = det.VideoInfo.Codec
+			spec = strings.TrimSpace(strings.Trim(det.VideoInfo.QualityName+" · "+det.VideoInfo.Codec, " ·"))
+			if w == 0 {
+				w = det.VideoInfo.Width
+			}
+			if h == 0 {
+				h = det.VideoInfo.Height
+			}
+		}
+		if dur <= 0 {
+			dur = det.Duration
+		}
+		cardTitle := firstNonEmptyDetail(titleHint, defaultDetailVideoTitle(det.Site))
+		return detailThreadVideo{
+			Title:        cardTitle,
+			CoverRelPath: findDetailCoverForScope(det, true, fromNested),
+			DurationSec:  dur,
+			QualitySpec:  spec,
+			Req: mediaview.VideoRequest{
+				ItemKey: det.ItemKey,
+				Title:   firstNonEmptyDetail(titleHint, det.Title, cardTitle),
+				Tracks: []mediaview.VideoTrack{{
+					Label:          cardTitle,
+					RelPath:        path,
+					DurationSec:    dur,
+					CodecHint:      codec,
+					Width:          w,
+					Height:         h,
+					QualitySummary: spec,
+				}},
+			},
+		}
+	}
+
+	handledMediaVideo := false
+	for _, m := range det.Media {
+		if m.Role != "video" || m.Path == "" || notePageVideos[m.Path] {
+			continue
+		}
+		handledMediaVideo = true
+		isNested := m.FromNestedOrigin || (det.Origin != nil && det.Origin.VideoFromNestedOrigin)
+		isOrig := m.FromOrigin || (det.Origin != nil && det.Origin.VideoFromOrigin)
+		switch {
+		case isNested && hasNested:
+			nested.Videos = append(nested.Videos, makeStandaloneOriginVideo(m.Path, m.Duration, m.Width, m.Height, true, firstNonEmptyDetail(det.Origin.Origin.Title, defaultDetailVideoTitle(det.Site))))
+		case (isNested || isOrig) && hasOrigin:
+			orig.Videos = append(orig.Videos, makeStandaloneOriginVideo(m.Path, m.Duration, m.Width, m.Height, false, firstNonEmptyDetail(det.Origin.Title, defaultDetailVideoTitle(det.Site))))
+		default:
+			if !hasOuterVideo {
+				outerVidReq, indexMap, hasOuterVideo = buildDetailVideoRequest(det)
+			}
+		}
+		break
+	}
+
+	if !handledMediaVideo && det.VideoInfo != nil && det.VideoInfo.File != "" && !notePageVideos[det.VideoInfo.File] {
+		isNested := det.Origin != nil && det.Origin.VideoFromNestedOrigin
+		isOrig := det.Origin != nil && det.Origin.VideoFromOrigin
+		switch {
+		case isNested && hasNested:
+			nested.Videos = append(nested.Videos, makeStandaloneOriginVideo(det.VideoInfo.File, det.Duration, det.VideoInfo.Width, det.VideoInfo.Height, true, firstNonEmptyDetail(det.Origin.Origin.Title, defaultDetailVideoTitle(det.Site))))
+		case (isNested || isOrig) && hasOrigin:
+			orig.Videos = append(orig.Videos, makeStandaloneOriginVideo(det.VideoInfo.File, det.Duration, det.VideoInfo.Width, det.VideoInfo.Height, false, firstNonEmptyDetail(det.Origin.Title, defaultDetailVideoTitle(det.Site))))
+		default:
+			outerVidReq, indexMap, hasOuterVideo = buildDetailVideoRequest(det)
+		}
+	}
+
+	return outer, orig, nested, outerVidReq, indexMap, hasOuterVideo
+}
+
 func resolveMobileDetailThread(det companionapi.LibraryItemDetail) ([]detailThreadPart, int, []mediaview.ImageItem, bool) {
+	parts, focalIdx, origMedia, _, ok := resolveMobileDetailThreadMedia(det)
+	return parts, focalIdx, origMedia.Images, ok
+}
+
+func resolveMobileDetailThreadMedia(det companionapi.LibraryItemDetail) ([]detailThreadPart, int, detailOriginMedia, detailOriginMedia, bool) {
 	if !strings.EqualFold(strings.TrimSpace(det.Site), "x") || len(det.Thread) == 0 {
-		return nil, -1, nil, false
+		return nil, -1, detailOriginMedia{}, detailOriginMedia{}, false
 	}
 
 	rawID := extractDetailRawID(det.ID, det.ItemKey)
@@ -1379,7 +1651,7 @@ func resolveMobileDetailThread(det companionapi.LibraryItemDetail) ([]detailThre
 		rawSegs = append(rawSegs, seg)
 	}
 	if len(rawSegs) == 0 {
-		return nil, -1, nil, false
+		return nil, -1, detailOriginMedia{}, detailOriginMedia{}, false
 	}
 
 	focalIdx := -1
@@ -1395,7 +1667,7 @@ func resolveMobileDetailThread(det companionapi.LibraryItemDetail) ([]detailThre
 	var segments []companionapi.ThreadPartDTO
 	if focalIdx >= 0 {
 		if len(rawSegs) < 2 {
-			return nil, -1, nil, false
+			return nil, -1, detailOriginMedia{}, detailOriginMedia{}, false
 		}
 		segments = rawSegs
 	} else if len(rawSegs) >= 2 && strings.TrimSpace(det.Text) != "" && strings.TrimSpace(det.Text) == joinDetailThreadTexts(rawSegs) {
@@ -1421,13 +1693,14 @@ func resolveMobileDetailThread(det companionapi.LibraryItemDetail) ([]detailThre
 		focalIdx = 0
 	}
 	if len(segments) < 2 {
-		return nil, -1, nil, false
+		return nil, -1, detailOriginMedia{}, detailOriginMedia{}, false
 	}
 
-	hasFromOrigin := det.Origin != nil && det.Origin.VideoFromOrigin
+	hasOrigin, hasNested := detailOriginAvailability(det)
+	hasFromOrigin := det.Origin != nil && (det.Origin.VideoFromOrigin || det.Origin.VideoFromNestedOrigin)
 	if !hasFromOrigin {
 		for _, np := range det.NotePages {
-			if np.FromOrigin {
+			if np.FromOrigin || np.FromNestedOrigin {
 				hasFromOrigin = true
 				break
 			}
@@ -1435,7 +1708,7 @@ func resolveMobileDetailThread(det companionapi.LibraryItemDetail) ([]detailThre
 	}
 	if !hasFromOrigin {
 		for _, m := range det.Media {
-			if m.FromOrigin {
+			if m.FromOrigin || m.FromNestedOrigin {
 				hasFromOrigin = true
 				break
 			}
@@ -1444,14 +1717,29 @@ func resolveMobileDetailThread(det companionapi.LibraryItemDetail) ([]detailThre
 
 	outerPageByIdx := make(map[int]companionapi.NotePageDTO)
 	var outerPageKeys []int
-	var origImages []mediaview.ImageItem
+	var origMedia, nestedMedia detailOriginMedia
 	seenOrigImg := make(map[string]bool)
-	appendOrigImage := func(img mediaview.ImageItem) {
+	appendOriginImage := func(dst *detailOriginMedia, img mediaview.ImageItem) {
 		if img.RelPath == "" || seenOrigImg[img.RelPath] {
 			return
 		}
 		seenOrigImg[img.RelPath] = true
-		origImages = append(origImages, img)
+		dst.Images = append(dst.Images, img)
+	}
+	originBucket := func(fromOrigin, fromNested bool) (*detailOriginMedia, string) {
+		if fromNested {
+			if hasNested {
+				return &nestedMedia, firstNonEmptyDetail(det.Origin.Origin.Title, det.Origin.Origin.Text)
+			}
+			if hasOrigin {
+				return &origMedia, firstNonEmptyDetail(det.Origin.Title, det.Origin.Text)
+			}
+			return nil, ""
+		}
+		if fromOrigin && hasOrigin {
+			return &origMedia, firstNonEmptyDetail(det.Origin.Title, det.Origin.Text)
+		}
+		return nil, ""
 	}
 	notePageVideos := make(map[string]bool)
 
@@ -1459,24 +1747,28 @@ func resolveMobileDetailThread(det companionapi.LibraryItemDetail) ([]detailThre
 		if np.Video != "" {
 			notePageVideos[np.Video] = true
 		}
-		if hasFromOrigin && np.FromOrigin {
-			if rel := firstNonEmptyDetail(np.Image, np.Cover); rel != "" {
+		if hasFromOrigin && (np.FromOrigin || np.FromNestedOrigin) {
+			if dst, titleHint := originBucket(np.FromOrigin, np.FromNestedOrigin); dst != nil {
 				isGIF := np.GIF || strings.EqualFold(np.Kind, "gif")
-				motion := np.Motion
-				if motion == "" && isGIF && np.Video != "" {
-					motion = np.Video
+				if np.Video != "" && !isGIF {
+					dst.Videos = append(dst.Videos, detailNotePageToVideo(det, titleHint, np))
+				} else if rel := firstNonEmptyDetail(np.Image, np.Cover); rel != "" {
+					motion := np.Motion
+					if motion == "" && isGIF && np.Video != "" {
+						motion = np.Video
+					}
+					appendOriginImage(dst, mediaview.ImageItem{
+						ItemKey:            det.ItemKey,
+						RelPath:            rel,
+						NoWatermarkRelPath: np.NoWatermark,
+						MotionRelPath:      motion,
+						GIF:                isGIF,
+						Width:              np.Width,
+						Height:             np.Height,
+					})
 				}
-				appendOrigImage(mediaview.ImageItem{
-					ItemKey:            det.ItemKey,
-					RelPath:            rel,
-					NoWatermarkRelPath: np.NoWatermark,
-					MotionRelPath:      motion,
-					GIF:                isGIF,
-					Width:              np.Width,
-					Height:             np.Height,
-				})
+				continue
 			}
-			continue
 		}
 		idx := np.Index
 		if idx <= 0 {
@@ -1502,11 +1794,13 @@ func resolveMobileDetailThread(det companionapi.LibraryItemDetail) ([]detailThre
 				Width:         m.Width,
 				Height:        m.Height,
 			}
-			if hasFromOrigin && m.FromOrigin {
-				appendOrigImage(img)
-			} else {
-				outerImages = append(outerImages, img)
+			if hasFromOrigin && (m.FromOrigin || m.FromNestedOrigin) {
+				if dst, _ := originBucket(m.FromOrigin, m.FromNestedOrigin); dst != nil {
+					appendOriginImage(dst, img)
+					continue
+				}
 			}
+			outerImages = append(outerImages, img)
 		}
 	}
 
@@ -1528,38 +1822,7 @@ func resolveMobileDetailThread(det companionapi.LibraryItemDetail) ([]detailThre
 	attachPage := func(dst *detailThreadPart, np companionapi.NotePageDTO) {
 		isGIF := np.GIF || strings.EqualFold(np.Kind, "gif")
 		if np.Video != "" && !isGIF {
-			codec := ""
-			spec := ""
-			w, h := np.Width, np.Height
-			if np.VideoInfo != nil {
-				codec = np.VideoInfo.Codec
-				spec = strings.TrimSpace(strings.Trim(np.VideoInfo.QualityName+" · "+np.VideoInfo.Codec, " ·"))
-				if w == 0 {
-					w = np.VideoInfo.Width
-				}
-				if h == 0 {
-					h = np.VideoInfo.Height
-				}
-			}
-			dst.Videos = append(dst.Videos, detailThreadVideo{
-				Title:        "X 视频",
-				CoverRelPath: firstNonEmptyDetail(np.Cover, np.Image),
-				DurationSec:  np.Duration,
-				QualitySpec:  spec,
-				Req: mediaview.VideoRequest{
-					ItemKey: det.ItemKey,
-					Title:   firstNonEmptyDetail(dst.Text, det.Title, "X 视频"),
-					Tracks: []mediaview.VideoTrack{{
-						Label:          "X 视频",
-						RelPath:        np.Video,
-						DurationSec:    np.Duration,
-						CodecHint:      codec,
-						Width:          w,
-						Height:         h,
-						QualitySummary: spec,
-					}},
-				},
-			})
+			dst.Videos = append(dst.Videos, detailNotePageToVideo(det, dst.Text, np))
 			return
 		}
 		if rel := firstNonEmptyDetail(np.Image, np.Cover); rel != "" {
@@ -1636,44 +1899,76 @@ func resolveMobileDetailThread(det companionapi.LibraryItemDetail) ([]detailThre
 		}
 	}
 
-	// Single non-NotePage outer video belongs to focal.
-	originOwnsVideo := det.Origin != nil && det.Origin.VideoFromOrigin
-	if len(outerPageKeys) == 0 && !originOwnsVideo {
-		var coverRel string
-		for _, m := range det.Media {
-			if m.Role == "cover" && m.Path != "" && (!hasFromOrigin || !m.FromOrigin) {
-				coverRel = m.Path
-				break
-			}
+	// Standalone non-NotePage videos: route to nested origin, origin, or focal part.
+	for _, m := range det.Media {
+		if m.Role != "video" || m.Path == "" || notePageVideos[m.Path] {
+			continue
 		}
-		for _, m := range det.Media {
-			if m.Role == "video" && m.Path != "" && !notePageVideos[m.Path] && (!hasFromOrigin || !m.FromOrigin) {
-				dur := m.Duration
-				if dur <= 0 {
-					dur = det.Duration
-				}
-				parts[focalIdx].Videos = append(parts[focalIdx].Videos, detailThreadVideo{
-					Title:        "X 视频",
-					CoverRelPath: coverRel,
-					DurationSec:  dur,
-					Req: mediaview.VideoRequest{
-						ItemKey: det.ItemKey,
-						Title:   firstNonEmptyDetail(parts[focalIdx].Text, det.Title, "X 视频"),
-						Tracks: []mediaview.VideoTrack{{
-							Label:       "X 视频",
-							RelPath:     m.Path,
-							DurationSec: dur,
-							Width:       m.Width,
-							Height:      m.Height,
-						}},
-					},
-				})
-				break
-			}
+		dur := m.Duration
+		if dur <= 0 {
+			dur = det.Duration
 		}
+		isNested := m.FromNestedOrigin || (det.Origin != nil && det.Origin.VideoFromNestedOrigin)
+		isOrig := m.FromOrigin || (det.Origin != nil && det.Origin.VideoFromOrigin)
+		switch {
+		case isNested && hasNested:
+			title := firstNonEmptyDetail(det.Origin.Origin.Title, "X 视频")
+			nestedMedia.Videos = append(nestedMedia.Videos, detailThreadVideo{
+				Title:        title,
+				CoverRelPath: findDetailCoverForScope(det, true, true),
+				DurationSec:  dur,
+				Req: mediaview.VideoRequest{
+					ItemKey: det.ItemKey,
+					Title:   firstNonEmptyDetail(det.Origin.Origin.Title, det.Origin.Origin.Text, title),
+					Tracks: []mediaview.VideoTrack{{
+						Label:       title,
+						RelPath:     m.Path,
+						DurationSec: dur,
+						Width:       m.Width,
+						Height:      m.Height,
+					}},
+				},
+			})
+		case (isNested || isOrig) && hasOrigin:
+			title := firstNonEmptyDetail(det.Origin.Title, "X 视频")
+			origMedia.Videos = append(origMedia.Videos, detailThreadVideo{
+				Title:        title,
+				CoverRelPath: findDetailCoverForScope(det, true, false),
+				DurationSec:  dur,
+				Req: mediaview.VideoRequest{
+					ItemKey: det.ItemKey,
+					Title:   firstNonEmptyDetail(det.Origin.Title, det.Origin.Text, title),
+					Tracks: []mediaview.VideoTrack{{
+						Label:       title,
+						RelPath:     m.Path,
+						DurationSec: dur,
+						Width:       m.Width,
+						Height:      m.Height,
+					}},
+				},
+			})
+		case len(outerPageKeys) == 0:
+			parts[focalIdx].Videos = append(parts[focalIdx].Videos, detailThreadVideo{
+				Title:        "X 视频",
+				CoverRelPath: findDetailCoverForScope(det, false, false),
+				DurationSec:  dur,
+				Req: mediaview.VideoRequest{
+					ItemKey: det.ItemKey,
+					Title:   firstNonEmptyDetail(parts[focalIdx].Text, det.Title, "X 视频"),
+					Tracks: []mediaview.VideoTrack{{
+						Label:       "X 视频",
+						RelPath:     m.Path,
+						DurationSec: dur,
+						Width:       m.Width,
+						Height:      m.Height,
+					}},
+				},
+			})
+		}
+		break
 	}
 
-	return parts, focalIdx, origImages, true
+	return parts, focalIdx, origMedia, nestedMedia, true
 }
 
 func firstNonEmptyDetail(vals ...string) string {

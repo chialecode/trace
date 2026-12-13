@@ -153,15 +153,23 @@ func xCardKindLabel(card *service.XRichCardDTO) string {
 }
 
 func xMediaToNotePagesScoped(media []service.XMediaItemDTO, cachedItem *library.ItemMetadata, fromOrigin bool, offline bool) []douyinNoteRenderPage {
+	scope := mediaScopeOuter
+	if fromOrigin {
+		scope = mediaScopeOrigin
+	}
+	return xMediaToNotePagesForOriginScope(media, cachedItem, scope, offline)
+}
+
+func xMediaToNotePagesForOriginScope(media []service.XMediaItemDTO, cachedItem *library.ItemMetadata, scope mediaOriginScope, offline bool) []douyinNoteRenderPage {
 	var localPages []library.NotePageRecord
 	if cachedItem != nil && len(cachedItem.NotePages) > 0 {
 		useFlags := hasAnyFromOriginFlag(cachedItem)
 		for _, rec := range cachedItem.NotePages {
 			if useFlags {
-				if rec.FromOrigin != fromOrigin {
+				if effectiveMediaScope(cachedItem, rec.FromOrigin, rec.FromNestedOrigin) != scope {
 					continue
 				}
-			} else if fromOrigin {
+			} else if scope != mediaScopeOuter {
 				continue
 			}
 			localPages = append(localPages, rec)
@@ -644,11 +652,15 @@ func xPostDTOToOriginCard(
 	}
 	var origPages []douyinNoteRenderPage
 	var origVid *PostVideo
-	if depth == 0 {
-		origPages = xMediaToNotePagesScoped(origDTO.Media, cachedItem, true, false)
+	scope := mediaScopeOrigin
+	if depth > 0 {
+		scope = mediaScopeNestedOrigin
+	}
+	if depth <= 1 {
+		origPages = xMediaToNotePagesForOriginScope(origDTO.Media, cachedItem, scope, false)
 		if len(origDTO.Media) == 1 && (origDTO.Media[0].Kind == "video" || origDTO.Media[0].Kind == "gif" || origDTO.Media[0].GIF) && !origDTO.Media[0].HLSOnly {
 			m0 := origDTO.Media[0]
-			_, relCover, localDur, _ := cachedItemHasVideoForScope(cachedItem, true, false)
+			hasLocalVid, relCover, localDur, vidRel := cachedItemHasVideoForOriginScope(cachedItem, scope, false)
 			durSec := m0.DurationSec
 			if durSec <= 0 {
 				durSec = localDur
@@ -662,9 +674,10 @@ func xPostDTOToOriginCard(
 				Title:      vidTitle,
 				CoverURL:   firstNonEmptyStrUI(m0.PublicPreviewURL, m0.ImageURL),
 				RelCover:   relCover,
+				RelVideo:   vidRel,
 				Duration:   FormatDuration(durSec),
 				ItemKey:    itemKey,
-				Cached:     cachedItem != nil && itemHasVideoRole(*cachedItem),
+				Cached:     hasLocalVid,
 				QualityTag: formatXVideoSpec(m0),
 			}
 			origPages = nil
@@ -678,10 +691,10 @@ func xPostDTOToOriginCard(
 			innerDTO = origDTO.Retweeted
 		}
 		if innerDTO != nil || origDTO.OriginUnavailable {
-			nestedOrigin, nestedUnavailable = xPostDTOToOriginCard(innerDTO, origDTO.OriginUnavailable, origDTO.OriginUnavailableReason, itemKey, nil, depth+1)
+			nestedOrigin, nestedUnavailable = xPostDTOToOriginCard(innerDTO, origDTO.OriginUnavailable, origDTO.OriginUnavailableReason, itemKey, cachedItem, depth+1)
 		}
 	}
-	origText, origLinks := xPostTextAndLinksUI(origDTO, cachedItem, depth == 0)
+	origText, origLinks := xPostTextAndLinksUIForScope(origDTO, cachedItem, scope)
 	return &PostCardData{
 		ItemKey:           itemKey,
 		Site:              "x",
@@ -1035,7 +1048,7 @@ func xCachedNotePagesForPart(cached *library.ItemMetadata, partID string, isFoca
 	outerByIndex := make(map[int]library.NotePageRecord, len(cached.NotePages))
 	var outerOrdered []library.NotePageRecord
 	for i, rec := range cached.NotePages {
-		if useFlags && rec.FromOrigin {
+		if useFlags && (rec.FromOrigin || rec.FromNestedOrigin) {
 			continue
 		}
 		idx := rec.Index
@@ -1697,16 +1710,32 @@ func (a *App) renderXPostDetail(c *ui.Context, post *service.XPostDTO) {
 }
 
 func (a *App) renderXDetailVideoCard(c *ui.Context, m service.XMediaItemDTO, itemKey string, cachedItem *library.ItemMetadata, fromOrigin bool, offline bool, cacheAct previewCacheAction) {
-	a.renderXDetailVideoCardForPart(c, m, itemKey, cachedItem, "", !fromOrigin, fromOrigin, offline, cacheAct)
+	scope := mediaScopeOuter
+	if fromOrigin {
+		scope = mediaScopeOrigin
+	}
+	a.renderXDetailVideoCardForScope(c, m, itemKey, cachedItem, scope, offline, cacheAct)
+}
+
+func (a *App) renderXDetailVideoCardForScope(c *ui.Context, m service.XMediaItemDTO, itemKey string, cachedItem *library.ItemMetadata, scope mediaOriginScope, offline bool, cacheAct previewCacheAction) {
+	a.renderXDetailVideoCardForPartScope(c, m, itemKey, cachedItem, "", scope == mediaScopeOuter, scope, offline, cacheAct)
 }
 
 func (a *App) renderXDetailVideoCardForPart(c *ui.Context, m service.XMediaItemDTO, itemKey string, cachedItem *library.ItemMetadata, partID string, isFocal bool, fromOrigin bool, offline bool, cacheAct previewCacheAction) {
+	scope := mediaScopeOuter
+	if fromOrigin {
+		scope = mediaScopeOrigin
+	}
+	a.renderXDetailVideoCardForPartScope(c, m, itemKey, cachedItem, partID, isFocal, scope, offline, cacheAct)
+}
+
+func (a *App) renderXDetailVideoCardForPartScope(c *ui.Context, m service.XMediaItemDTO, itemKey string, cachedItem *library.ItemMetadata, partID string, isFocal bool, scope mediaOriginScope, offline bool, cacheAct previewCacheAction) {
 	isGIF := m.GIF || m.Kind == "gif"
 	var hasLocalVideo bool
 	var relCover string
 	var localDur int
 	var videoRel string
-	if !fromOrigin && cachedItem != nil && len(cachedItem.Thread) > 0 && len(cachedItem.NotePages) > 0 {
+	if scope == mediaScopeOuter && cachedItem != nil && len(cachedItem.Thread) > 0 && len(cachedItem.NotePages) > 0 {
 		if recs := xCachedNotePagesForPart(cachedItem, partID, isFocal); len(recs) > 0 && recs[0].Video != "" {
 			hasLocalVideo = true
 			relCover = firstNonEmptyStrUI(recs[0].Cover, recs[0].Image)
@@ -1714,8 +1743,8 @@ func (a *App) renderXDetailVideoCardForPart(c *ui.Context, m service.XMediaItemD
 			videoRel = recs[0].Video
 		}
 	}
-	if !hasLocalVideo && (isFocal || fromOrigin || cachedItem == nil || len(cachedItem.Thread) == 0) {
-		hasLocalVideo, relCover, localDur, videoRel = cachedItemHasVideoForScope(cachedItem, fromOrigin, false)
+	if !hasLocalVideo && (isFocal || scope != mediaScopeOuter || cachedItem == nil || len(cachedItem.Thread) == 0) {
+		hasLocalVideo, relCover, localDur, videoRel = cachedItemHasVideoForOriginScope(cachedItem, scope, false)
 	}
 	coverURL := ""
 	if !offline {
@@ -1735,9 +1764,13 @@ func (a *App) renderXDetailVideoCardForPart(c *ui.Context, m service.XMediaItemD
 	if isGIF {
 		title = "GIF 动图"
 	}
+	cardLabel := "X视频卡片"
+	if scope == mediaScopeNestedOrigin {
+		cardLabel = "X内层视频卡片"
+	}
 
 	card := ui.ButtonBase(c).
-		Label("X视频卡片").
+		Label(cardLabel).
 		FillWidth().
 		Radius(12).
 		Border(1, ColorBorder).
@@ -1899,11 +1932,15 @@ func (a *App) renderXOriginCardDepth(c *ui.Context, orig *service.XPostDTO, isQu
 				}
 			})
 
+			scope := mediaScopeOrigin
+			if depth > 0 {
+				scope = mediaScopeNestedOrigin
+			}
 			a.renderReplyContextHint(c, xPostDTOToReplyTarget(orig), nil, "", 11, !offline)
 			if orig.RefOnly {
 				ui.Text(c, xQuoteRefOnlyCardNotice).FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(2)
 			}
-			if origText, origLinks := xPostTextAndLinksUI(orig, outerCachedItem, depth == 0); strings.TrimSpace(origText) != "" {
+			if origText, origLinks := xPostTextAndLinksUIForScope(orig, outerCachedItem, scope); strings.TrimSpace(origText) != "" {
 				if depth > 0 {
 					a.renderRichText(c, origText, origLinks, richTextOptions{
 						MaxLines:         4,
@@ -1921,29 +1958,29 @@ func (a *App) renderXOriginCardDepth(c *ui.Context, orig *service.XPostDTO, isQu
 					})
 				}
 			}
+			if len(orig.Media) == 1 && (orig.Media[0].Kind == "video" || orig.Media[0].Kind == "gif" || orig.Media[0].GIF) && !orig.Media[0].HLSOnly {
+				a.renderXDetailVideoCardForScope(c, orig.Media[0], outerItemKey, outerCachedItem, scope, offline, cacheAct)
+			} else if len(orig.Media) > 0 {
+				pages := xMediaToNotePagesForOriginScope(orig.Media, outerCachedItem, scope, offline)
+				a.renderNotePagesGrid(c, outerItemKey, "x", pages, true)
+			}
+			if hlsNotice := xPostHLSOnlyNotice(orig); hlsNotice != "" {
+				a.renderXHLSOnlyNotice(c, hlsNotice, origURL, offline)
+			}
+			if orig.Poll != nil {
+				a.renderXPollCard(c, orig.Poll, origURL, offline)
+			}
+			if orig.Card != nil {
+				a.renderXRichCard(c, orig.Card, origURL, offline)
+			}
 			if depth == 0 {
-				if len(orig.Media) == 1 && (orig.Media[0].Kind == "video" || orig.Media[0].Kind == "gif" || orig.Media[0].GIF) && !orig.Media[0].HLSOnly {
-					a.renderXDetailVideoCard(c, orig.Media[0], outerItemKey, outerCachedItem, true, offline, cacheAct)
-				} else if len(orig.Media) > 0 {
-					pages := xMediaToNotePagesScoped(orig.Media, outerCachedItem, true, offline)
-					a.renderNotePagesGrid(c, outerItemKey, "x", pages, true)
-				}
-				if hlsNotice := xPostHLSOnlyNotice(orig); hlsNotice != "" {
-					a.renderXHLSOnlyNotice(c, hlsNotice, origURL, offline)
-				}
-				if orig.Poll != nil {
-					a.renderXPollCard(c, orig.Poll, origURL, offline)
-				}
-				if orig.Card != nil {
-					a.renderXRichCard(c, orig.Card, origURL, offline)
-				}
 				// Strictly cap nested origin display at 1 level (DEC-091).
 				inner := orig.Quoted
 				if inner == nil {
 					inner = orig.Retweeted
 				}
 				if inner != nil {
-					a.renderXOriginCardDepth(c, inner, orig.Quoted != nil, outerItemKey, nil, offline, previewCacheAction{}, depth+1)
+					a.renderXOriginCardDepth(c, inner, orig.Quoted != nil, outerItemKey, outerCachedItem, offline, cacheAct, depth+1)
 				} else if orig.OriginUnavailable {
 					ui.Row(c).
 						Label("X内层引用不可用提示").
@@ -1972,12 +2009,13 @@ func (a *App) renderXOfflineDetail(c *ui.Context, item library.ItemMetadata) {
 	authorName := firstNonEmptyStrUI(item.Author.Name, authorHandle, "未知用户")
 	itemCopy := item
 
-	outerPages := xMediaToNotePagesScoped(nil, &itemCopy, false, true)
-	origPages := xMediaToNotePagesScoped(nil, &itemCopy, true, true)
-	var outerImages, origImages []PostImage
-	if len(outerPages) == 0 && len(origPages) == 0 {
+	outerPages := xMediaToNotePagesForOriginScope(nil, &itemCopy, mediaScopeOuter, true)
+	origPages := xMediaToNotePagesForOriginScope(nil, &itemCopy, mediaScopeOrigin, true)
+	nestedPages := xMediaToNotePagesForOriginScope(nil, &itemCopy, mediaScopeNestedOrigin, true)
+	var outerImages, origImages, nestedImages []PostImage
+	if len(outerPages) == 0 && len(origPages) == 0 && len(nestedPages) == 0 {
 		if item.Origin != nil {
-			outerImages, origImages = splitLibraryMediaImagesByOrigin(&itemCopy)
+			outerImages, origImages, nestedImages = splitLibraryMediaImagesByOrigin3(&itemCopy)
 		} else {
 			for _, m := range item.Media {
 				if m.Role == "image" {
@@ -1991,9 +2029,28 @@ func (a *App) renderXOfflineDetail(c *ui.Context, item library.ItemMetadata) {
 			}
 		}
 	}
-	hasOuterVid, outerRelCover, outerDur, outerVidRel := cachedItemHasVideoForScope(&itemCopy, false, false)
-	hasOrigVid, origRelCover, origDur, origVidRel := cachedItemHasVideoForScope(&itemCopy, true, false)
+	noteVids := notePageVideoPaths(&itemCopy)
+	hasOuterVid, outerRelCover, outerDur, outerVidRel := cachedItemHasVideoForOriginScope(&itemCopy, mediaScopeOuter, false)
+	if noteVids[strings.TrimSpace(outerVidRel)] {
+		hasOuterVid = false
+	}
+	hasOrigVid, origRelCover, origDur, origVidRel := cachedItemHasVideoForOriginScope(&itemCopy, mediaScopeOrigin, false)
+	if noteVids[strings.TrimSpace(origVidRel)] {
+		hasOrigVid = false
+	}
+	hasNestedVid, nestedRelCover, nestedDur, nestedVidRel := cachedItemHasVideoForOriginScope(&itemCopy, mediaScopeNestedOrigin, false)
+	if noteVids[strings.TrimSpace(nestedVidRel)] {
+		hasNestedVid = false
+	}
 	videoBelongsToOrigin := itemVideoBelongsToOrigin(&itemCopy)
+	nestedMedia := xOfflineOriginMedia{
+		Pages:    nestedPages,
+		Images:   nestedImages,
+		HasVid:   hasNestedVid,
+		RelCover: nestedRelCover,
+		Dur:      nestedDur,
+		VidRel:   nestedVidRel,
+	}
 
 	threadParts, focalIdx, isThread := resolveCachedXThreadParts(itemCopy, nil, libraryRichCardToXDTO(item.Card), "", "")
 
@@ -2037,7 +2094,15 @@ func (a *App) renderXOfflineDetail(c *ui.Context, item library.ItemMetadata) {
 
 		// Cached Retweet / Quote Origin Box
 		if item.Origin != nil {
-			a.renderXOfflineOriginBoxDepth(c, itemCopy, item.Origin, origPages, origImages, hasOrigVid, origRelCover, origDur, origVidRel, "X离线原帖卡片", 0)
+			origMedia := xOfflineOriginMedia{
+				Pages:    origPages,
+				Images:   origImages,
+				HasVid:   hasOrigVid,
+				RelCover: origRelCover,
+				Dur:      origDur,
+				VidRel:   origVidRel,
+			}
+			a.renderXOfflineOriginBoxDepth(c, itemCopy, item.Origin, origMedia, &nestedMedia, "X离线原帖卡片", 0)
 		}
 
 		// Quiet offline indicator for accepted partial missing items or pinned local cache.
@@ -2167,7 +2232,7 @@ func (a *App) renderXOfflineDetail(c *ui.Context, item library.ItemMetadata) {
 								if isFocal {
 									renderOfflineMissingAndExtras()
 								} else if tp.LibOrigin != nil && !sameLibraryOrigin(tp.LibOrigin, item.Origin) {
-									a.renderXOfflineOriginBoxDepth(c, itemCopy, tp.LibOrigin, nil, nil, false, "", 0, "", fmt.Sprintf("X离线串引用：%d", idx+1), 0)
+									a.renderXOfflineOriginBoxDepth(c, itemCopy, tp.LibOrigin, xOfflineOriginMedia{}, nil, fmt.Sprintf("X离线串引用：%d", idx+1), 0)
 								}
 							})
 						})
@@ -2246,16 +2311,21 @@ func (a *App) renderXOfflineDetail(c *ui.Context, item library.ItemMetadata) {
 	})
 }
 
+type xOfflineOriginMedia struct {
+	Pages    []douyinNoteRenderPage
+	Images   []PostImage
+	HasVid   bool
+	RelCover string
+	Dur      int
+	VidRel   string
+}
+
 func (a *App) renderXOfflineOriginBoxDepth(
 	c *ui.Context,
 	item library.ItemMetadata,
 	orig *library.ItemOrigin,
-	origPages []douyinNoteRenderPage,
-	origImages []PostImage,
-	hasOrigVid bool,
-	origRelCover string,
-	origDur int,
-	origVidRel string,
+	media xOfflineOriginMedia,
+	nestedMedia *xOfflineOriginMedia,
 	label string,
 	depth int,
 ) {
@@ -2384,32 +2454,44 @@ func (a *App) renderXOfflineOriginBoxDepth(
 					})
 				}
 			}
+			if len(media.Pages) > 0 {
+				a.renderNotePagesGrid(c, item.ItemKey, "x", media.Pages, true)
+			} else if len(media.Images) > 0 {
+				a.renderPostImageGrid(c, PostCardData{
+					ItemKey: item.ItemKey,
+					Site:    "x",
+					Offline: true,
+					Images:  media.Images,
+				})
+			} else if media.HasVid {
+				isGIF := isGIFLibrarySegment(item, media.VidRel)
+				vidLabel := "X离线视频卡片"
+				if depth > 0 {
+					vidLabel = "X离线内层视频卡片"
+				}
+				a.renderXOfflineVideoCardWithLabel(c, item, media.RelCover, media.Dur, media.VidRel, isGIF, vidLabel)
+			}
+			if origCard := libraryRichCardToXDTO(orig.Card); origCard != nil {
+				a.renderXRichCard(c, origCard, "", true)
+			}
 			if depth == 0 {
-				if len(origPages) > 0 {
-					a.renderNotePagesGrid(c, item.ItemKey, "x", origPages, true)
-				} else if len(origImages) > 0 {
-					a.renderPostImageGrid(c, PostCardData{
-						ItemKey: item.ItemKey,
-						Site:    "x",
-						Offline: true,
-						Images:  origImages,
-					})
-				} else if hasOrigVid {
-					isGIF := isGIFLibrarySegment(item, origVidRel)
-					a.renderXOfflineVideoCard(c, item, origRelCover, origDur, origVidRel, isGIF)
-				}
-				if origCard := libraryRichCardToXDTO(orig.Card); origCard != nil {
-					a.renderXRichCard(c, origCard, "", true)
-				}
 				// Strictly cap nested origin rendering at 1 level (DEC-091).
 				if orig.Origin != nil {
-					a.renderXOfflineOriginBoxDepth(c, item, orig.Origin, nil, nil, false, "", 0, "", "X离线内层引用卡片", depth+1)
+					var innerMedia xOfflineOriginMedia
+					if nestedMedia != nil {
+						innerMedia = *nestedMedia
+					}
+					a.renderXOfflineOriginBoxDepth(c, item, orig.Origin, innerMedia, nil, "X离线内层引用卡片", depth+1)
 				}
 			}
 		})
 }
 
 func (a *App) renderXOfflineVideoCard(c *ui.Context, item library.ItemMetadata, relCover string, durSec int, videoRel string, isGIF bool) {
+	a.renderXOfflineVideoCardWithLabel(c, item, relCover, durSec, videoRel, isGIF, "X离线视频卡片")
+}
+
+func (a *App) renderXOfflineVideoCardWithLabel(c *ui.Context, item library.ItemMetadata, relCover string, durSec int, videoRel string, isGIF bool, label string) {
 	dur := FormatDuration(durSec)
 	title := "X 视频"
 	hint := "已缓存到本地，点击播放"
@@ -2419,7 +2501,7 @@ func (a *App) renderXOfflineVideoCard(c *ui.Context, item library.ItemMetadata, 
 		hint = "已缓存到本地，点击静音循环播放"
 	}
 	card := ui.ButtonBase(c).
-		Label("X离线视频卡片").
+		Label(label).
 		FillWidth().
 		Radius(12).
 		Border(1, ColorBorder).
@@ -2483,11 +2565,19 @@ func stripShortURLVariantUI(text, shortU string) string {
 }
 
 func xPostTextAndLinksUI(p *service.XPostDTO, cached *library.ItemMetadata, fromOrigin bool) (string, []service.TextLinkDTO) {
+	scope := mediaScopeOuter
+	if fromOrigin {
+		scope = mediaScopeOrigin
+	}
+	return xPostTextAndLinksUIForScope(p, cached, scope)
+}
+
+func xPostTextAndLinksUIForScope(p *service.XPostDTO, cached *library.ItemMetadata, scope mediaOriginScope) (string, []service.TextLinkDTO) {
 	if p == nil {
-		return "", xPostLinksUI(nil, cached, fromOrigin)
+		return "", xPostLinksUIForScope(nil, cached, scope)
 	}
 	text := p.Text
-	links := xPostLinksUI(p, cached, fromOrigin)
+	links := xPostLinksUIForScope(p, cached, scope)
 	if len(p.URLs) == 0 || !strings.Contains(asciiLower(text), "t.co/") {
 		return text, links
 	}
@@ -2569,6 +2659,14 @@ func replaceShortURLVariantsUI(text, shortU, expanded string) string {
 }
 
 func xPostLinksUI(p *service.XPostDTO, cached *library.ItemMetadata, fromOrigin bool) []service.TextLinkDTO {
+	scope := mediaScopeOuter
+	if fromOrigin {
+		scope = mediaScopeOrigin
+	}
+	return xPostLinksUIForScope(p, cached, scope)
+}
+
+func xPostLinksUIForScope(p *service.XPostDTO, cached *library.ItemMetadata, scope mediaOriginScope) []service.TextLinkDTO {
 	var out []service.TextLinkDTO
 	seen := make(map[string]bool)
 	selfID := ""
@@ -2614,11 +2712,16 @@ func xPostLinksUI(p *service.XPostDTO, cached *library.ItemMetadata, fromOrigin 
 	}
 	if cached != nil {
 		var src []library.ItemLink
-		if fromOrigin {
+		switch scope {
+		case mediaScopeNestedOrigin:
+			if cached.Origin != nil && cached.Origin.Origin != nil {
+				src = cached.Origin.Origin.Links
+			}
+		case mediaScopeOrigin:
 			if cached.Origin != nil {
 				src = cached.Origin.Links
 			}
-		} else {
+		default:
 			src = cached.Links
 		}
 		for _, l := range src {

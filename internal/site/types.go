@@ -504,6 +504,7 @@ type MediaImageAsset struct {
 	Index             int      `json:"index"`               // 1-based page index
 	MediaRole         string   `json:"mediaRole,omitempty"` // "", "image", "gif", "live_photo", "video"
 	FromOrigin        bool     `json:"fromOrigin,omitempty"`
+	FromNestedOrigin  bool     `json:"fromNestedOrigin,omitempty"`
 	UnavailableReason string   `json:"unavailableReason,omitempty"`
 	Width             int      `json:"width,omitempty"`
 	Height            int      `json:"height,omitempty"`
@@ -600,6 +601,7 @@ type DownloadPlan struct {
 	OriginOrigin            *NestedOriginSummary `json:"originOrigin,omitempty"`
 	Card                    *RichCardSummary     `json:"card,omitempty"`
 	VideoFromOrigin         bool                 `json:"videoFromOrigin,omitempty"`
+	VideoFromNestedOrigin   bool                 `json:"videoFromNestedOrigin,omitempty"`
 	VisibleType             int                  `json:"visibleType,omitempty"`
 	VisibleLabel            string               `json:"visibleLabel,omitempty"`
 	VideoURLs               []string             `json:"-"`

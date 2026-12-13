@@ -440,7 +440,8 @@ type ItemThreadPart struct {
 
 // ItemOrigin records the retweeted/forwarded original post snapshot inside item.json.
 // All origin media files live inside the forwarder's forwards/ item folder and are tagged
-// via NotePageRecord.FromOrigin / MediaFile.FromOrigin / ItemOrigin.VideoFromOrigin.
+// via NotePageRecord.FromOrigin / NotePageRecord.FromNestedOrigin /
+// MediaFile.FromOrigin / MediaFile.FromNestedOrigin / ItemOrigin.VideoFromOrigin.
 // Origin allows at most 1 nested level (strictly capped by SanitizeItemMetadata / MergeItemMetadata).
 type ItemOrigin struct {
 	Site              string           `json:"site,omitempty"`
@@ -520,6 +521,7 @@ type NotePageRecord struct {
 	MediaID           string           `json:"mediaId,omitempty"`
 	GIF               bool             `json:"gif,omitempty"`
 	FromOrigin        bool             `json:"fromOrigin,omitempty"`
+	FromNestedOrigin  bool             `json:"fromNestedOrigin,omitempty"`
 	UnknownKind       string           `json:"unknownKind,omitempty"`
 	Image             string           `json:"image,omitempty"`
 	NoWatermark       string           `json:"noWatermark,omitempty"`
@@ -549,16 +551,17 @@ type MusicInfo struct {
 }
 
 type MediaFile struct {
-	Role       string `json:"role"` // "cover", "video", "audio", "danmaku", "subtitle", "image", "image_nowm", "motion", "live_segment"
-	Path       string `json:"path"` // relative to item directory
-	GIF        bool   `json:"gif,omitempty"`
-	FromOrigin bool   `json:"fromOrigin,omitempty"`
-	Bytes      int64  `json:"bytes"`
-	SHA256     string `json:"sha256,omitempty"`
-	Source     string `json:"source,omitempty"`
-	Width      int    `json:"width,omitempty"`
-	Height     int    `json:"height,omitempty"`
-	Duration   int    `json:"duration,omitempty"`
+	Role             string `json:"role"` // "cover", "video", "audio", "danmaku", "subtitle", "image", "image_nowm", "motion", "live_segment"
+	Path             string `json:"path"` // relative to item directory
+	GIF              bool   `json:"gif,omitempty"`
+	FromOrigin       bool   `json:"fromOrigin,omitempty"`
+	FromNestedOrigin bool   `json:"fromNestedOrigin,omitempty"`
+	Bytes            int64  `json:"bytes"`
+	SHA256           string `json:"sha256,omitempty"`
+	Source           string `json:"source,omitempty"`
+	Width            int    `json:"width,omitempty"`
+	Height           int    `json:"height,omitempty"`
+	Duration         int    `json:"duration,omitempty"`
 	// Motion is the motion clip of a live photo (实况), relative to the item
 	// directory; set on the still image.
 	Motion string `json:"motion,omitempty"`

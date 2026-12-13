@@ -93,13 +93,14 @@ type FeedItem struct {
 
 // FeedImage is a sanitized image reference on a feed post.
 type FeedImage struct {
-	Path        string `json:"path"`
-	NoWatermark string `json:"noWatermark,omitempty"`
-	Motion      string `json:"motion,omitempty"`
-	GIF         bool   `json:"gif,omitempty"`
-	FromOrigin  bool   `json:"fromOrigin,omitempty"`
-	Width       int    `json:"width,omitempty"`
-	Height      int    `json:"height,omitempty"`
+	Path             string `json:"path"`
+	NoWatermark      string `json:"noWatermark,omitempty"`
+	Motion           string `json:"motion,omitempty"`
+	GIF              bool   `json:"gif,omitempty"`
+	FromOrigin       bool   `json:"fromOrigin,omitempty"`
+	FromNestedOrigin bool   `json:"fromNestedOrigin,omitempty"`
+	Width            int    `json:"width,omitempty"`
+	Height           int    `json:"height,omitempty"`
 }
 
 // TextLink is a human-readable hyperlink label paired with a safe HTTP(S) URL.
@@ -234,15 +235,16 @@ type LibraryItemDetail struct {
 
 // MediaFileDTO describes one registered relative media file in an item.
 type MediaFileDTO struct {
-	Role       string `json:"role"`
-	Path       string `json:"path"`
-	GIF        bool   `json:"gif,omitempty"`
-	FromOrigin bool   `json:"fromOrigin,omitempty"`
-	Bytes      int64  `json:"bytes"`
-	Width      int    `json:"width,omitempty"`
-	Height     int    `json:"height,omitempty"`
-	Duration   int    `json:"duration,omitempty"`
-	Motion     string `json:"motion,omitempty"`
+	Role             string `json:"role"`
+	Path             string `json:"path"`
+	GIF              bool   `json:"gif,omitempty"`
+	FromOrigin       bool   `json:"fromOrigin,omitempty"`
+	FromNestedOrigin bool   `json:"fromNestedOrigin,omitempty"`
+	Bytes            int64  `json:"bytes"`
+	Width            int    `json:"width,omitempty"`
+	Height           int    `json:"height,omitempty"`
+	Duration         int    `json:"duration,omitempty"`
+	Motion           string `json:"motion,omitempty"`
 }
 
 // VideoInfoDTO describes single-file video quality/codec metadata.
@@ -294,19 +296,20 @@ type VideoPartDTO struct {
 
 // NotePageDTO describes one ordered page in a Douyin/Weibo/X note/post.
 type NotePageDTO struct {
-	Index       int           `json:"index"`
-	Kind        string        `json:"kind"` // "image", "motion", "video", "unknown"
-	GIF         bool          `json:"gif,omitempty"`
-	FromOrigin  bool          `json:"fromOrigin,omitempty"`
-	Image       string        `json:"image,omitempty"`
-	NoWatermark string        `json:"noWatermark,omitempty"`
-	Cover       string        `json:"cover,omitempty"`
-	Motion      string        `json:"motion,omitempty"`
-	Video       string        `json:"video,omitempty"`
-	Width       int           `json:"width,omitempty"`
-	Height      int           `json:"height,omitempty"`
-	Duration    int           `json:"duration,omitempty"`
-	VideoInfo   *VideoInfoDTO `json:"videoInfo,omitempty"`
+	Index            int           `json:"index"`
+	Kind             string        `json:"kind"` // "image", "motion", "video", "unknown"
+	GIF              bool          `json:"gif,omitempty"`
+	FromOrigin       bool          `json:"fromOrigin,omitempty"`
+	FromNestedOrigin bool          `json:"fromNestedOrigin,omitempty"`
+	Image            string        `json:"image,omitempty"`
+	NoWatermark      string        `json:"noWatermark,omitempty"`
+	Cover            string        `json:"cover,omitempty"`
+	Motion           string        `json:"motion,omitempty"`
+	Video            string        `json:"video,omitempty"`
+	Width            int           `json:"width,omitempty"`
+	Height           int           `json:"height,omitempty"`
+	Duration         int           `json:"duration,omitempty"`
+	VideoInfo        *VideoInfoDTO `json:"videoInfo,omitempty"`
 }
 
 // MusicDTO describes background audio attached to a note.
@@ -412,22 +415,23 @@ type ThreadPartDTO struct {
 
 // ItemOriginDTO describes a forwarded/quoted original post snapshot (at most 1 nested level).
 type ItemOriginDTO struct {
-	Site              string              `json:"site,omitempty"`
-	ID                string              `json:"id,omitempty"`
-	CanonicalURL      string              `json:"canonicalUrl,omitempty"`
-	AuthorUID         string              `json:"authorUid,omitempty"`
-	AuthorUniqueID    string              `json:"authorUniqueId,omitempty"`
-	AuthorName        string              `json:"authorName,omitempty"`
-	PubTs             int64               `json:"pubTs,omitempty"`
-	Title             string              `json:"title,omitempty"`
-	Text              string              `json:"text,omitempty"`
-	Links             []TextLink          `json:"links,omitempty"`
-	Card              *ItemRichCardDTO    `json:"card,omitempty"`
-	InReplyTo         *ItemReplyTargetDTO `json:"inReplyTo,omitempty"`
-	Origin            *ItemOriginDTO      `json:"origin,omitempty"`
-	Unavailable       bool                `json:"unavailable,omitempty"`
-	UnavailableReason string              `json:"unavailableReason,omitempty"`
-	VideoFromOrigin   bool                `json:"videoFromOrigin,omitempty"`
+	Site                  string              `json:"site,omitempty"`
+	ID                    string              `json:"id,omitempty"`
+	CanonicalURL          string              `json:"canonicalUrl,omitempty"`
+	AuthorUID             string              `json:"authorUid,omitempty"`
+	AuthorUniqueID        string              `json:"authorUniqueId,omitempty"`
+	AuthorName            string              `json:"authorName,omitempty"`
+	PubTs                 int64               `json:"pubTs,omitempty"`
+	Title                 string              `json:"title,omitempty"`
+	Text                  string              `json:"text,omitempty"`
+	Links                 []TextLink          `json:"links,omitempty"`
+	Card                  *ItemRichCardDTO    `json:"card,omitempty"`
+	InReplyTo             *ItemReplyTargetDTO `json:"inReplyTo,omitempty"`
+	Origin                *ItemOriginDTO      `json:"origin,omitempty"`
+	Unavailable           bool                `json:"unavailable,omitempty"`
+	UnavailableReason     string              `json:"unavailableReason,omitempty"`
+	VideoFromOrigin       bool                `json:"videoFromOrigin,omitempty"`
+	VideoFromNestedOrigin bool                `json:"videoFromNestedOrigin,omitempty"`
 }
 
 // SubscriptionsResponse is GET /api/v1/subscriptions (FR-MOB-015).

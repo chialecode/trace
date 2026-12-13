@@ -33,6 +33,7 @@ type PostVideo struct {
 	Desc       string
 	CoverURL   string
 	RelCover   string
+	RelVideo   string
 	Duration   string
 	ItemKey    string
 	Cached     bool
@@ -1719,67 +1720,70 @@ func (a *App) renderPostOriginBoxDepth(c *ui.Context, post PostCardData, depth i
 					a.renderExpandableTextForSite(c, post.Key+":orig", origSite, origBody, orig.Links, 14, ColorTextMain)
 				}
 			}
-			if depth == 0 {
-				if len(orig.NotePages) > 0 {
-					a.renderNotePagesGrid(c, origItemKey, origSite, orig.NotePages, false)
-				} else if len(orig.Images) > 0 {
-					a.renderPostImageGrid(c, PostCardData{
-						ItemKey: origItemKey,
-						Site:    origSite,
-						Offline: origMediaOffline,
-						Images:  orig.Images,
-					})
+			if len(orig.NotePages) > 0 {
+				a.renderNotePagesGrid(c, origItemKey, origSite, orig.NotePages, false)
+			} else if len(orig.Images) > 0 {
+				a.renderPostImageGrid(c, PostCardData{
+					ItemKey: origItemKey,
+					Site:    origSite,
+					Offline: origMediaOffline,
+					Images:  orig.Images,
+				})
+			}
+			if orig.Audio != nil {
+				origOnlineAudio := orig.Audio.OnlineURL
+				if origMediaOffline {
+					origOnlineAudio = ""
 				}
-				if orig.Audio != nil {
-					origOnlineAudio := orig.Audio.OnlineURL
-					if origMediaOffline {
-						origOnlineAudio = ""
-					}
-					a.renderBGMBarForSite(c, origSite, firstNonEmptyStrUI(orig.Audio.Key, "feed-orig-audio:"+post.Key), "", firstNonEmptyStrUI(orig.Audio.Title, "微博音频"), firstNonEmptyStrUI(orig.Audio.Author, origAuthorName), false, orig.Audio.DurationSec, firstNonEmptyStrUI(orig.Audio.ItemKey, origItemKey), orig.Audio.LocalFile, origOnlineAudio, "")
+				a.renderBGMBarForSite(c, origSite, firstNonEmptyStrUI(orig.Audio.Key, "feed-orig-audio:"+post.Key), "", firstNonEmptyStrUI(orig.Audio.Title, "微博音频"), firstNonEmptyStrUI(orig.Audio.Author, origAuthorName), false, orig.Audio.DurationSec, firstNonEmptyStrUI(orig.Audio.ItemKey, origItemKey), orig.Audio.LocalFile, origOnlineAudio, "")
+			}
+			if orig.Video != nil {
+				labelPrefix := "播放原视频卡片："
+				if depth > 0 {
+					labelPrefix = "播放内层原视频卡片："
 				}
-				if orig.Video != nil {
-					a.renderPostVideoCard(c, post, orig.Video, true)
-				}
-				if orig.BiliLive != nil {
-					a.renderBiliLiveCard(c, PostCardData{
-						Key:         firstNonEmptyStrUI(orig.Key, post.Key+":orig"),
-						ItemKey:     origItemKey,
-						Site:        origSite,
-						RawID:       firstNonEmptyStrUI(orig.RawID, post.RawID),
-						Offline:     origMediaOffline,
-						LocalManage: post.LocalManage,
-						InHomeFeed:  post.InHomeFeed,
-					}, orig.BiliLive, true)
-				}
-				if orig.WeiboCard != nil {
-					a.renderRichCardForSiteWithLocalCover(c, origSite, orig.WeiboCard, origMediaOffline, origItemKey, orig.WeiboCardLocalCover)
-				}
-				origFallbackURL := orig.URL
-				if origFallbackURL == "" && origSite == "x" {
-					origFallbackURL, _ = xStatusURL("", orig.AuthorHandle, firstNonEmptyStrUI(orig.XStatusID, orig.RawID))
-				}
-				if orig.XPoll != nil {
-					a.renderXPollCard(c, orig.XPoll, origFallbackURL, origMediaOffline)
-				}
-				if orig.XCard != nil {
-					a.renderXRichCard(c, orig.XCard, origFallbackURL, origMediaOffline)
-				}
-				if orig.HLSOnlyNotice != "" {
-					a.renderXHLSOnlyNotice(c, orig.HLSOnlyNotice, origFallbackURL, origMediaOffline)
-				}
-				// Strictly cap nested origin display at 1 level (DEC-091).
-				if orig.Origin != nil || orig.OriginUnavailable != "" {
-					a.renderPostOriginBoxDepth(c, PostCardData{
-						Key:               post.Key,
-						ItemKey:           origItemKey,
-						Site:              origSite,
-						InHomeFeed:        post.InHomeFeed,
-						Offline:           post.Offline,
-						LocalManage:       post.LocalManage,
-						Origin:            orig.Origin,
-						OriginUnavailable: orig.OriginUnavailable,
-					}, depth+1)
-				}
+				a.renderPostVideoCardWithPrefix(c, post, orig.Video, true, labelPrefix)
+			}
+			if orig.BiliLive != nil {
+				a.renderBiliLiveCard(c, PostCardData{
+					Key:         firstNonEmptyStrUI(orig.Key, post.Key+":orig"),
+					ItemKey:     origItemKey,
+					Site:        origSite,
+					RawID:       firstNonEmptyStrUI(orig.RawID, post.RawID),
+					Offline:     origMediaOffline,
+					LocalManage: post.LocalManage,
+					InHomeFeed:  post.InHomeFeed,
+				}, orig.BiliLive, true)
+			}
+			if orig.WeiboCard != nil {
+				a.renderRichCardForSiteWithLocalCover(c, origSite, orig.WeiboCard, origMediaOffline, origItemKey, orig.WeiboCardLocalCover)
+			}
+			origFallbackURL := orig.URL
+			if origFallbackURL == "" && origSite == "x" {
+				origFallbackURL, _ = xStatusURL("", orig.AuthorHandle, firstNonEmptyStrUI(orig.XStatusID, orig.RawID))
+			}
+			if orig.XPoll != nil {
+				a.renderXPollCard(c, orig.XPoll, origFallbackURL, origMediaOffline)
+			}
+			if orig.XCard != nil {
+				a.renderXRichCard(c, orig.XCard, origFallbackURL, origMediaOffline)
+			}
+			if orig.HLSOnlyNotice != "" {
+				a.renderXHLSOnlyNotice(c, orig.HLSOnlyNotice, origFallbackURL, origMediaOffline)
+			}
+			// Strictly cap nested origin display at 1 level (DEC-091).
+			if depth == 0 && (orig.Origin != nil || orig.OriginUnavailable != "") {
+				a.renderPostOriginBoxDepth(c, PostCardData{
+					Key:               post.Key,
+					ItemKey:           origItemKey,
+					Site:              origSite,
+					InHomeFeed:        post.InHomeFeed,
+					Offline:           post.Offline,
+					LocalManage:       post.LocalManage,
+					OnOpenPost:        post.OnOpenPost,
+					Origin:            orig.Origin,
+					OriginUnavailable: orig.OriginUnavailable,
+				}, depth+1)
 			}
 			if orig.Incomplete && !post.Offline {
 				hintText, hintLabel := "原微博含更多文字或媒体，点开查看完整内容", "原微博未完整提示："
@@ -1834,6 +1838,14 @@ func (a *App) renderPostOriginBoxDepth(c *ui.Context, post PostCardData, depth i
 }
 
 func (a *App) renderPostVideoCard(c *ui.Context, post PostCardData, v *PostVideo, isOrigin bool) {
+	labelPrefix := "播放视频卡片："
+	if isOrigin {
+		labelPrefix = "播放原视频卡片："
+	}
+	a.renderPostVideoCardWithPrefix(c, post, v, isOrigin, labelPrefix)
+}
+
+func (a *App) renderPostVideoCardWithPrefix(c *ui.Context, post PostCardData, v *PostVideo, isOrigin bool, labelPrefix string) {
 	if v == nil {
 		return
 	}
@@ -1843,10 +1855,6 @@ func (a *App) renderPostVideoCard(c *ui.Context, post PostCardData, v *PostVideo
 	if isDouyinVideo {
 		coverW = 108
 		coverH = 144
-	}
-	labelPrefix := "播放视频卡片："
-	if isOrigin {
-		labelPrefix = "播放原视频卡片："
 	}
 	vCard := ui.ButtonBase(c).
 		Label(labelPrefix+firstNonEmptyStrUI(v.ItemKey, v.BVID, post.Key)).
@@ -1883,7 +1891,11 @@ func (a *App) renderPostVideoCard(c *ui.Context, post PostCardData, v *PostVideo
 			if err != nil {
 				a.showError(err)
 			} else if ok {
-				a.OpenPlayerOverlay(it)
+				if v.RelVideo != "" {
+					a.openPlayerFile(it, v.RelVideo)
+				} else {
+					a.OpenPlayerOverlay(it)
+				}
 			}
 		} else if !post.Offline {
 			if isDouyinVideo {

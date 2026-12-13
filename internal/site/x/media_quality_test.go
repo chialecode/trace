@@ -335,7 +335,7 @@ func TestXMediaQualityPhotoCardsUnifiedCardNoteTweetRTQuoteAndArticles(t *testin
 		if singleVid != nil || len(items) != 2 {
 			t.Fatalf("EffectiveMediaWithOrigin = (len=%d, singleVid=%v), want 2 items", len(items), singleVid)
 		}
-		if items[0].MediaKey != "3_rt1" || items[1].MediaKey != "3_qt1" || !items[0].FromOrigin || !items[1].FromOrigin {
+		if items[0].MediaKey != "3_rt1" || items[1].MediaKey != "3_qt1" || !items[0].FromOrigin || items[0].FromNestedOrigin || !items[1].FromOrigin || !items[1].FromNestedOrigin {
 			t.Fatalf("RT-of-Quote items = %+v", items)
 		}
 	})
@@ -539,4 +539,205 @@ func TestXMediaQualityPhotoCardsUnifiedCardNoteTweetRTQuoteAndArticles(t *testin
 			t.Fatalf("EffectiveMediaWithOrigin on article = (len=%d, single=%v), want 2 items and nil singleVid", len(effItems), singleVid)
 		}
 	})
+}
+
+func TestEffectiveMediaWithOriginAndPlanNestedOrigin(t *testing.T) {
+	t.Parallel()
+	adapter := NewAdapter(nil)
+
+	// 1. RT -> Quote (no own media) -> Nested Quote with photo + GIF: both FromOrigin & FromNestedOrigin.
+	rtNestedMixed := &Post{
+		ID:        "1791257321273790101",
+		Author:    AuthorSummary{RestID: "10001", ScreenName: "rt_user", Name: "RT User"},
+		Text:      "RT @mid_user: commentary",
+		IsRetweet: true,
+		Media: []MediaItem{
+			// Outer RT mirrored media must be ignored when Retweeted is present.
+			{Index: 1, MediaKey: "3_outer_dup", Kind: MediaKindPhoto, ImageURL: "https://pbs.twimg.com/media/OuterDup?format=jpg&name=orig"},
+		},
+		Retweeted: &Post{
+			ID:      "1791257321273790102",
+			Author:  AuthorSummary{RestID: "10002", ScreenName: "mid_user", Name: "Mid User"},
+			Text:    "commentary",
+			IsQuote: true,
+			Quoted: &Post{
+				ID:     "1791257321273790103",
+				Author: AuthorSummary{RestID: "10003", ScreenName: "inner_user", Name: "Inner User"},
+				Text:   "inner text",
+				Media: []MediaItem{
+					{Index: 1, MediaKey: "3_in_img", Kind: MediaKindPhoto, Width: 1000, Height: 800, ImageURL: "https://pbs.twimg.com/media/InnerImg?format=jpg&name=orig"},
+					{Index: 2, MediaKey: "16_in_gif", Kind: MediaKindGIF, GIF: true, Width: 480, Height: 360, ImageURL: "https://pbs.twimg.com/tweet_video_thumb/InnerGif.jpg", VideoURL: "https://video.twimg.com/tweet_video/InnerGif.mp4"},
+				},
+			},
+		},
+	}
+	items, singleVid, vidFromOrig := rtNestedMixed.EffectiveMediaWithOrigin()
+	if singleVid != nil || vidFromOrig || len(items) != 2 {
+		t.Fatalf("rtNestedMixed EffectiveMediaWithOrigin = (len=%d, single=%v, vidOrig=%v)", len(items), singleVid, vidFromOrig)
+	}
+	for i, m := range items {
+		if !m.FromOrigin || !m.FromNestedOrigin {
+			t.Fatalf("rtNestedMixed item[%d] = %+v, want FromOrigin=true FromNestedOrigin=true", i, m)
+		}
+	}
+	planMixed, err := adapter.PlanDownloadFromPost(rtNestedMixed)
+	if err != nil {
+		t.Fatalf("PlanDownloadFromPost(rtNestedMixed): %v", err)
+	}
+	if planMixed.Kind != "image_note" || planMixed.VideoFromOrigin || planMixed.VideoFromNestedOrigin || len(planMixed.Images) != 2 {
+		t.Fatalf("planMixed = (kind=%q vidOrig=%v vidNested=%v imgs=%d)", planMixed.Kind, planMixed.VideoFromOrigin, planMixed.VideoFromNestedOrigin, len(planMixed.Images))
+	}
+	for i, img := range planMixed.Images {
+		if !img.FromOrigin || !img.FromNestedOrigin {
+			t.Fatalf("planMixed.Images[%d] = %+v, want FromOrigin=true FromNestedOrigin=true", i, img)
+		}
+	}
+
+	// 2. RT -> Quote (no own media) -> Nested Quote with single progressive MP4 video.
+	rtNestedSingleVid := &Post{
+		ID:        "1791257321273790111",
+		Author:    AuthorSummary{RestID: "10001", ScreenName: "rt_user", Name: "RT User"},
+		IsRetweet: true,
+		Retweeted: &Post{
+			ID:      "1791257321273790112",
+			Author:  AuthorSummary{RestID: "10002", ScreenName: "mid_user", Name: "Mid User"},
+			Text:    "quoting a video",
+			IsQuote: true,
+			Quoted: &Post{
+				ID:     "1791257321273790113",
+				Author: AuthorSummary{RestID: "10003", ScreenName: "inner_user", Name: "Inner User"},
+				Media: []MediaItem{{
+					Index:        1,
+					MediaKey:     "7_in_vid",
+					Kind:         MediaKindVideo,
+					Width:        1280,
+					Height:       720,
+					DurationSec:  12,
+					ImageURL:     "https://pbs.twimg.com/ext_tw_video_thumb/in_vid/pu/img/thumb.jpg",
+					VideoURL:     "https://video.twimg.com/ext_tw_video/in_vid/pu/vid/avc1/1280x720/hi.mp4",
+					VideoBitrate: 2176000,
+					VideoCodec:   "avc",
+				}},
+			},
+		},
+	}
+	items, singleVid, vidFromOrig = rtNestedSingleVid.EffectiveMediaWithOrigin()
+	if len(items) != 0 || singleVid == nil || !vidFromOrig || !singleVid.FromOrigin || !singleVid.FromNestedOrigin {
+		t.Fatalf("rtNestedSingleVid EffectiveMediaWithOrigin = (len=%d, single=%+v, vidOrig=%v)", len(items), singleVid, vidFromOrig)
+	}
+	planSingleVid, err := adapter.PlanDownloadFromPost(rtNestedSingleVid)
+	if err != nil {
+		t.Fatalf("PlanDownloadFromPost(rtNestedSingleVid): %v", err)
+	}
+	if planSingleVid.Kind != "single_mp4" || !planSingleVid.VideoFromOrigin || !planSingleVid.VideoFromNestedOrigin {
+		t.Fatalf("planSingleVid = (kind=%q vidOrig=%v vidNested=%v), want single_mp4 true/true", planSingleVid.Kind, planSingleVid.VideoFromOrigin, planSingleVid.VideoFromNestedOrigin)
+	}
+
+	// 3. RT -> Quote with media on BOTH middle and inner (plus duplicate MediaKey dedup favors middle).
+	rtBothLayers := &Post{
+		ID:        "1791257321273790121",
+		Author:    AuthorSummary{RestID: "10001", ScreenName: "rt_user", Name: "RT User"},
+		IsRetweet: true,
+		Retweeted: &Post{
+			ID:      "1791257321273790122",
+			Author:  AuthorSummary{RestID: "10002", ScreenName: "mid_user", Name: "Mid User"},
+			IsQuote: true,
+			Media: []MediaItem{
+				{Index: 1, MediaKey: "3_mid_1", Kind: MediaKindPhoto, ImageURL: "https://pbs.twimg.com/media/Mid1?format=jpg&name=orig"},
+				{Index: 2, MediaKey: "3_shared", Kind: MediaKindPhoto, ImageURL: "https://pbs.twimg.com/media/Shared?format=jpg&name=orig"},
+			},
+			Quoted: &Post{
+				ID:     "1791257321273790123",
+				Author: AuthorSummary{RestID: "10003", ScreenName: "inner_user", Name: "Inner User"},
+				Media: []MediaItem{
+					{Index: 1, MediaKey: "3_shared", Kind: MediaKindPhoto, ImageURL: "https://pbs.twimg.com/media/Shared?format=jpg&name=orig"},
+					{Index: 2, MediaKey: "3_inner_1", Kind: MediaKindPhoto, ImageURL: "https://pbs.twimg.com/media/Inner1?format=png&name=orig"},
+				},
+			},
+		},
+	}
+	items, singleVid, _ = rtBothLayers.EffectiveMediaWithOrigin()
+	if singleVid != nil || len(items) != 3 {
+		t.Fatalf("rtBothLayers len=%d single=%v, want 3/nil", len(items), singleVid)
+	}
+	if !items[0].FromOrigin || items[0].FromNestedOrigin ||
+		!items[1].FromOrigin || items[1].FromNestedOrigin ||
+		!items[2].FromOrigin || !items[2].FromNestedOrigin {
+		t.Fatalf("rtBothLayers flags mismatch: %+v", items)
+	}
+
+	// 4. Direct Quote (!IsRetweet): Quoted media is 1 origin level, NEVER FromNestedOrigin.
+	directQuotePhoto := &Post{
+		ID:      "1791257321273790131",
+		Author:  AuthorSummary{RestID: "10002", ScreenName: "mid_user", Name: "Mid User"},
+		IsQuote: true,
+		Media: []MediaItem{
+			{Index: 1, MediaKey: "3_q_outer", Kind: MediaKindPhoto, ImageURL: "https://pbs.twimg.com/media/QOuter?format=jpg&name=orig"},
+		},
+		Quoted: &Post{
+			ID:     "1791257321273790132",
+			Author: AuthorSummary{RestID: "10003", ScreenName: "inner_user", Name: "Inner User"},
+			Media: []MediaItem{
+				{Index: 1, MediaKey: "3_q_inner", Kind: MediaKindPhoto, ImageURL: "https://pbs.twimg.com/media/QInner?format=jpg&name=orig"},
+			},
+		},
+	}
+	items, singleVid, _ = directQuotePhoto.EffectiveMediaWithOrigin()
+	if singleVid != nil || len(items) != 2 ||
+		items[0].FromOrigin || items[0].FromNestedOrigin ||
+		!items[1].FromOrigin || items[1].FromNestedOrigin {
+		t.Fatalf("directQuotePhoto flags mismatch: %+v", items)
+	}
+	directQuoteSingleVid := &Post{
+		ID:      "1791257321273790133",
+		Author:  AuthorSummary{RestID: "10002", ScreenName: "mid_user", Name: "Mid User"},
+		IsQuote: true,
+		Quoted: &Post{
+			ID:     "1791257321273790134",
+			Author: AuthorSummary{RestID: "10003", ScreenName: "inner_user", Name: "Inner User"},
+			Media: []MediaItem{{
+				Index:    1,
+				MediaKey: "7_q_vid",
+				Kind:     MediaKindVideo,
+				VideoURL: "https://video.twimg.com/ext_tw_video/q_vid/pu/vid/avc1/1280x720/hi.mp4",
+			}},
+		},
+	}
+	planDirectVid, err := adapter.PlanDownloadFromPost(directQuoteSingleVid)
+	if err != nil {
+		t.Fatalf("PlanDownloadFromPost(directQuoteSingleVid): %v", err)
+	}
+	if planDirectVid.Kind != "single_mp4" || !planDirectVid.VideoFromOrigin || planDirectVid.VideoFromNestedOrigin {
+		t.Fatalf("directQuoteSingleVid = (kind=%q vidOrig=%v vidNested=%v), want single_mp4 true/false", planDirectVid.Kind, planDirectVid.VideoFromOrigin, planDirectVid.VideoFromNestedOrigin)
+	}
+
+	// 5. RT -> Quote -> Nested Article embedded video carries FromOrigin=true, FromNestedOrigin=true.
+	rtNestedArt := &Post{
+		ID:        "1791257321273790141",
+		Author:    AuthorSummary{RestID: "10001", ScreenName: "rt_user", Name: "RT User"},
+		IsRetweet: true,
+		Retweeted: &Post{
+			ID:      "1791257321273790142",
+			Author:  AuthorSummary{RestID: "10002", ScreenName: "mid_user", Name: "Mid User"},
+			IsQuote: true,
+			Quoted: &Post{
+				ID:     "1791257321273790143",
+				Author: AuthorSummary{RestID: "10003", ScreenName: "inner_user", Name: "Inner User"},
+				Article: &Article{
+					Title:     "Nested Article",
+					PlainText: "Body text",
+					Videos: []MediaItem{{
+						Index:    1,
+						MediaKey: "7_art_vid",
+						Kind:     MediaKindVideo,
+						VideoURL: "https://video.twimg.com/ext_tw_video/art_vid/pu/vid/avc1/1280x720/hi.mp4",
+					}},
+				},
+			},
+		},
+	}
+	items, singleVid, _ = rtNestedArt.EffectiveMediaWithOrigin()
+	if singleVid != nil || len(items) != 1 || !items[0].FromOrigin || !items[0].FromNestedOrigin {
+		t.Fatalf("rtNestedArt EffectiveMediaWithOrigin = (single=%v items=%+v)", singleVid, items)
+	}
 }

@@ -111,6 +111,52 @@ func isGenericWeiboRetweetText(s string) bool {
 	return false
 }
 
+type mediaOriginScope int
+
+const (
+	mediaScopeOuter mediaOriginScope = iota
+	mediaScopeOrigin
+	mediaScopeNestedOrigin
+)
+
+func itemHasRenderableNestedOrigin(item *library.ItemMetadata) bool {
+	return item != nil &&
+		item.Origin != nil && !item.Origin.Unavailable &&
+		item.Origin.Origin != nil && !item.Origin.Origin.Unavailable
+}
+
+func effectiveMediaScope(item *library.ItemMetadata, fromOrigin, fromNestedOrigin bool) mediaOriginScope {
+	if fromNestedOrigin {
+		if itemHasRenderableNestedOrigin(item) {
+			return mediaScopeNestedOrigin
+		}
+		if item != nil && item.Origin != nil && !item.Origin.Unavailable {
+			return mediaScopeOrigin
+		}
+		return mediaScopeOuter
+	}
+	if fromOrigin {
+		return mediaScopeOrigin
+	}
+	return mediaScopeOuter
+}
+
+func notePageVideoPaths(item *library.ItemMetadata) map[string]bool {
+	if item == nil || len(item.NotePages) == 0 {
+		return nil
+	}
+	var out map[string]bool
+	for _, p := range item.NotePages {
+		if v := strings.TrimSpace(p.Video); v != "" {
+			if out == nil {
+				out = make(map[string]bool)
+			}
+			out[v] = true
+		}
+	}
+	return out
+}
+
 func hasAnyFromOriginFlag(item *library.ItemMetadata) bool {
 	if item == nil {
 		return false
@@ -119,12 +165,12 @@ func hasAnyFromOriginFlag(item *library.ItemMetadata) bool {
 		return true
 	}
 	for _, p := range item.NotePages {
-		if p.FromOrigin {
+		if p.FromOrigin || p.FromNestedOrigin {
 			return true
 		}
 	}
 	for _, m := range item.Media {
-		if m.FromOrigin {
+		if m.FromOrigin || m.FromNestedOrigin {
 			return true
 		}
 	}
@@ -140,6 +186,24 @@ func hasVideoNotePage(pages []douyinNoteRenderPage) bool {
 	return false
 }
 
+func itemVideoBelongsToNestedOrigin(item *library.ItemMetadata) bool {
+	if !itemHasRenderableNestedOrigin(item) {
+		return false
+	}
+	noteVideos := notePageVideoPaths(item)
+	var hasNestedVid, hasOtherVid bool
+	for _, m := range item.Media {
+		if m.Role == "video" && m.Path != "" && !noteVideos[strings.TrimSpace(m.Path)] {
+			if m.FromNestedOrigin {
+				hasNestedVid = true
+			} else {
+				hasOtherVid = true
+			}
+		}
+	}
+	return hasNestedVid && !hasOtherVid
+}
+
 func itemVideoBelongsToOrigin(item *library.ItemMetadata) bool {
 	if item == nil || item.Origin == nil || item.Origin.Unavailable {
 		return false
@@ -150,7 +214,7 @@ func itemVideoBelongsToOrigin(item *library.ItemMetadata) bool {
 	var hasOuterVid, hasOrigVid bool
 	for _, m := range item.Media {
 		if m.Role == "video" && m.Path != "" {
-			if m.FromOrigin {
+			if m.FromOrigin || m.FromNestedOrigin {
 				hasOrigVid = true
 			} else {
 				hasOuterVid = true
@@ -167,6 +231,14 @@ func itemVideoBelongsToOrigin(item *library.ItemMetadata) bool {
 }
 
 func cachedItemHasVideoForScope(cached *library.ItemMetadata, fromOrigin bool, hasOtherSideVideo bool) (hasVideo bool, relCover string, duration int, videoRel string) {
+	scope := mediaScopeOuter
+	if fromOrigin {
+		scope = mediaScopeOrigin
+	}
+	return cachedItemHasVideoForOriginScope(cached, scope, hasOtherSideVideo)
+}
+
+func cachedItemHasVideoForOriginScope(cached *library.ItemMetadata, scope mediaOriginScope, hasOtherSideVideo bool) (hasVideo bool, relCover string, duration int, videoRel string) {
 	if cached == nil {
 		return false, "", 0, ""
 	}
@@ -175,11 +247,12 @@ func cachedItemHasVideoForScope(cached *library.ItemMetadata, fromOrigin bool, h
 	var anyVideoDur, scopedVideoDur int
 	var anyCover, scopedCover string
 	for _, m := range cached.Media {
+		mScope := effectiveMediaScope(cached, m.FromOrigin, m.FromNestedOrigin)
 		if m.Role == "cover" && m.Path != "" {
 			if anyCover == "" {
 				anyCover = m.Path
 			}
-			if m.FromOrigin == fromOrigin && scopedCover == "" {
+			if mScope == scope && scopedCover == "" {
 				scopedCover = m.Path
 			}
 		}
@@ -191,7 +264,7 @@ func cachedItemHasVideoForScope(cached *library.ItemMetadata, fromOrigin bool, h
 			if anyVideoDur == 0 && m.Duration > 0 {
 				anyVideoDur = m.Duration
 			}
-			if m.FromOrigin == fromOrigin {
+			if mScope == scope {
 				scopedVideo = true
 				if scopedVideoRel == "" {
 					scopedVideoRel = m.Path
@@ -202,7 +275,10 @@ func cachedItemHasVideoForScope(cached *library.ItemMetadata, fromOrigin bool, h
 			}
 		}
 	}
-	relCover = firstNonEmptyStrUI(scopedCover, anyCover)
+	relCover = scopedCover
+	if scope != mediaScopeNestedOrigin {
+		relCover = firstNonEmptyStrUI(scopedCover, anyCover)
+	}
 	pickDur := func(d int) int {
 		if d > 0 {
 			return d
@@ -210,16 +286,19 @@ func cachedItemHasVideoForScope(cached *library.ItemMetadata, fromOrigin bool, h
 		return cached.Duration
 	}
 	if scopedVideo {
-		return true, relCover, pickDur(scopedVideoDur), scopedVideoRel
+		return true, firstNonEmptyStrUI(scopedCover, anyCover), pickDur(scopedVideoDur), scopedVideoRel
 	}
-	if fromOrigin && cached.Origin != nil && cached.Origin.VideoFromOrigin && anyVideo {
+	if scope == mediaScopeNestedOrigin {
+		return false, "", 0, ""
+	}
+	if scope == mediaScopeOrigin && cached.Origin != nil && cached.Origin.VideoFromOrigin && anyVideo && !itemVideoBelongsToNestedOrigin(cached) {
 		return true, relCover, pickDur(anyVideoDur), anyVideoRel
 	}
 	if anyVideo && !hasOtherSideVideo {
-		if fromOrigin && cached.Origin != nil && !cached.Origin.Unavailable && !hasAnyFromOriginFlag(cached) {
+		if scope == mediaScopeOrigin && cached.Origin != nil && !cached.Origin.Unavailable && !hasAnyFromOriginFlag(cached) {
 			return true, relCover, pickDur(anyVideoDur), anyVideoRel
 		}
-		if !fromOrigin && (cached.Origin == nil || !cached.Origin.VideoFromOrigin) {
+		if scope == mediaScopeOuter && (cached.Origin == nil || !cached.Origin.VideoFromOrigin) && !itemVideoBelongsToNestedOrigin(cached) {
 			return true, relCover, pickDur(anyVideoDur), anyVideoRel
 		}
 	}
@@ -227,8 +306,16 @@ func cachedItemHasVideoForScope(cached *library.ItemMetadata, fromOrigin bool, h
 }
 
 func splitLibraryMediaImagesByOrigin(item *library.ItemMetadata) (outer []PostImage, origin []PostImage) {
+	outer, origin, nested := splitLibraryMediaImagesByOrigin3(item)
+	if len(nested) > 0 {
+		origin = append(origin, nested...)
+	}
+	return outer, origin
+}
+
+func splitLibraryMediaImagesByOrigin3(item *library.ItemMetadata) (outer []PostImage, origin []PostImage, nested []PostImage) {
 	if item == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	hasTagged := hasAnyFromOriginFlag(item)
 	legacyOrigin := !hasTagged && item.Origin != nil && !item.Origin.Unavailable && isGenericWeiboRetweetText(item.Text)
@@ -241,15 +328,24 @@ func splitLibraryMediaImagesByOrigin(item *library.ItemMetadata) (outer []PostIm
 			Width:   m.Width,
 			Height:  m.Height,
 			Live:    m.Motion != "",
-			IsGIF:   strings.HasSuffix(strings.ToLower(m.Path), ".gif"),
+			IsGIF:   m.GIF || strings.HasSuffix(strings.ToLower(m.Path), ".gif"),
 		}
-		if m.FromOrigin || legacyOrigin {
+		switch {
+		case m.FromNestedOrigin:
+			if itemHasRenderableNestedOrigin(item) {
+				nested = append(nested, img)
+			} else if item.Origin != nil && !item.Origin.Unavailable {
+				origin = append(origin, img)
+			} else {
+				outer = append(outer, img)
+			}
+		case m.FromOrigin || legacyOrigin:
 			origin = append(origin, img)
-		} else {
+		default:
 			outer = append(outer, img)
 		}
 	}
-	return outer, origin
+	return outer, origin, nested
 }
 
 func weiboMediaFallbackURLs(it service.WeiboMediaItemDTO, primary string) []string {
@@ -323,24 +419,39 @@ func weiboMediaToNotePages(items []service.WeiboMediaItemDTO, cached *library.It
 // or origin (fromOrigin=true) media, resolving locally cached files from the outer
 // cached item via FromOrigin tags (with outerImageCount / legacy fallback).
 func weiboMediaToNotePagesScoped(items []service.WeiboMediaItemDTO, cached *library.ItemMetadata, fromOrigin bool, outerImageCount int, offline bool) []douyinNoteRenderPage {
+	scope := mediaScopeOuter
+	if fromOrigin {
+		scope = mediaScopeOrigin
+	}
+	return weiboMediaToNotePagesForOriginScope(items, cached, scope, outerImageCount, offline)
+}
+
+// weiboMediaToNotePagesForOriginScope builds render pages for outer, middle origin,
+// or nested origin (depth-1) media, resolving locally cached files via FromOrigin
+// and FromNestedOrigin tags while keeping full legacy compatibility.
+func weiboMediaToNotePagesForOriginScope(items []service.WeiboMediaItemDTO, cached *library.ItemMetadata, scope mediaOriginScope, outerImageCount int, offline bool) []douyinNoteRenderPage {
+	fromOrigin := scope == mediaScopeOrigin
 	if cached != nil && len(cached.NotePages) > 0 {
-		var outerRecs, origRecs []library.NotePageRecord
+		var outerRecs, origRecs, nestedRecs []library.NotePageRecord
 		hasTagged := false
 		for _, rec := range cached.NotePages {
-			if rec.FromOrigin {
+			if rec.FromOrigin || rec.FromNestedOrigin {
 				hasTagged = true
 				break
 			}
 		}
 		if hasTagged {
 			for _, rec := range cached.NotePages {
-				if rec.FromOrigin {
+				switch effectiveMediaScope(cached, rec.FromOrigin, rec.FromNestedOrigin) {
+				case mediaScopeNestedOrigin:
+					nestedRecs = append(nestedRecs, rec)
+				case mediaScopeOrigin:
 					origRecs = append(origRecs, rec)
-				} else {
+				default:
 					outerRecs = append(outerRecs, rec)
 				}
 			}
-		} else if !offline && (fromOrigin || outerImageCount < len(cached.NotePages)) {
+		} else if !offline && scope != mediaScopeNestedOrigin && (fromOrigin || outerImageCount < len(cached.NotePages)) {
 			splitAt := min(max(0, outerImageCount), len(cached.NotePages))
 			outerRecs = cached.NotePages[:splitAt]
 			origRecs = cached.NotePages[splitAt:]
@@ -350,9 +461,14 @@ func weiboMediaToNotePagesScoped(items []service.WeiboMediaItemDTO, cached *libr
 			outerRecs = cached.NotePages
 		}
 
-		recs := outerRecs
-		if fromOrigin {
+		var recs []library.NotePageRecord
+		switch scope {
+		case mediaScopeNestedOrigin:
+			recs = nestedRecs
+		case mediaScopeOrigin:
 			recs = origRecs
+		default:
+			recs = outerRecs
 		}
 		if len(recs) > 0 {
 			scopedItem := library.ItemMetadata{NotePages: recs, Media: cached.Media}
@@ -386,10 +502,10 @@ func weiboMediaToNotePagesScoped(items []service.WeiboMediaItemDTO, cached *libr
 	}
 
 	if cached != nil && len(cached.NotePages) == 0 && len(cached.Media) > 0 {
-		var outerMedia, origMedia []library.MediaFile
+		var outerMedia, origMedia, nestedMedia []library.MediaFile
 		hasTagged := false
 		for _, m := range cached.Media {
-			if m.Role == "image" && m.FromOrigin {
+			if m.Role == "image" && (m.FromOrigin || m.FromNestedOrigin) {
 				hasTagged = true
 				break
 			}
@@ -402,13 +518,16 @@ func weiboMediaToNotePagesScoped(items []service.WeiboMediaItemDTO, cached *libr
 		}
 		if hasTagged {
 			for _, m := range allImgs {
-				if m.FromOrigin {
+				switch effectiveMediaScope(cached, m.FromOrigin, m.FromNestedOrigin) {
+				case mediaScopeNestedOrigin:
+					nestedMedia = append(nestedMedia, m)
+				case mediaScopeOrigin:
 					origMedia = append(origMedia, m)
-				} else {
+				default:
 					outerMedia = append(outerMedia, m)
 				}
 			}
-		} else if !offline && (fromOrigin || outerImageCount < len(allImgs)) {
+		} else if !offline && scope != mediaScopeNestedOrigin && (fromOrigin || outerImageCount < len(allImgs)) {
 			splitAt := min(max(0, outerImageCount), len(allImgs))
 			outerMedia = allImgs[:splitAt]
 			origMedia = allImgs[splitAt:]
@@ -417,9 +536,14 @@ func weiboMediaToNotePagesScoped(items []service.WeiboMediaItemDTO, cached *libr
 		} else {
 			outerMedia = allImgs
 		}
-		chosen := outerMedia
-		if fromOrigin {
+		var chosen []library.MediaFile
+		switch scope {
+		case mediaScopeNestedOrigin:
+			chosen = nestedMedia
+		case mediaScopeOrigin:
 			chosen = origMedia
+		default:
+			chosen = outerMedia
 		}
 		if len(chosen) > 0 {
 			pages := buildDouyinNoteRenderPages(nil, &library.ItemMetadata{Media: chosen})

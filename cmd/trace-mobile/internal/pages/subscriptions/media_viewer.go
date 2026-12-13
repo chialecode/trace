@@ -19,12 +19,14 @@ import (
 type viewableImage struct {
 	Path        string
 	NoWatermark string
+	Motion      string
 	GIF         bool
 }
 
 type playableSegment struct {
 	Label          string
 	RelPath        string
+	CoverRelPath   string
 	Codec          string
 	AudioCodec     string
 	Width          int
@@ -36,32 +38,148 @@ type playableSegment struct {
 	Chapters       []mediaview.VideoChapter
 }
 
-func collectFeedImages(item companionapi.FeedItem) []viewableImage {
-	var out []viewableImage
-	for _, im := range item.Images {
-		if strings.TrimSpace(im.Path) == "" {
+type subOriginMedia struct {
+	Images []viewableImage
+	Videos []playableSegment
+}
+
+func subOriginAvailability(item companionapi.FeedItem) (hasOrigin, hasNested bool) {
+	hasOrigin = item.Origin != nil && !item.Origin.Unavailable
+	hasNested = hasOrigin && item.Origin.Origin != nil && !item.Origin.Origin.Unavailable
+	return hasOrigin, hasNested
+}
+
+func defaultSubVideoLabel(siteID string) string {
+	if strings.EqualFold(strings.TrimSpace(siteID), "x") {
+		return "X 视频"
+	}
+	return "视频"
+}
+
+func splitSubFeedMediaByOrigin(item companionapi.FeedItem) (outer, orig, nested subOriginMedia) {
+	hasOrigin, hasNested := subOriginAvailability(item)
+	routeBucket := func(fromOrigin, fromNested bool) *subOriginMedia {
+		if fromNested {
+			if hasNested {
+				return &nested
+			}
+			if hasOrigin {
+				return &orig
+			}
+			return &outer
+		}
+		if fromOrigin && hasOrigin {
+			return &orig
+		}
+		return &outer
+	}
+	seenImg := make(map[string]bool)
+	appendImg := func(dst *subOriginMedia, im viewableImage) {
+		if im.Path == "" || seenImg[im.Path] {
+			return
+		}
+		seenImg[im.Path] = true
+		dst.Images = append(dst.Images, im)
+	}
+	notePageVideos := make(map[string]bool)
+
+	for _, pg := range item.NotePages {
+		if pg.Video != "" {
+			notePageVideos[pg.Video] = true
+		}
+		dst := routeBucket(pg.FromOrigin, pg.FromNestedOrigin)
+		isGIF := pg.GIF || strings.EqualFold(pg.Kind, "gif")
+		if pg.Video != "" && !isGIF {
+			codec := ""
+			qName := item.QualitySummary
+			w, h := pg.Width, pg.Height
+			if pg.VideoInfo != nil {
+				codec = pg.VideoInfo.Codec
+				qName = firstNonEmpty(pg.VideoInfo.QualityName, item.QualitySummary)
+				if w == 0 {
+					w = pg.VideoInfo.Width
+				}
+				if h == 0 {
+					h = pg.VideoInfo.Height
+				}
+			}
+			dst.Videos = append(dst.Videos, playableSegment{
+				Label:        defaultSubVideoLabel(item.Site),
+				RelPath:      pg.Video,
+				CoverRelPath: firstNonEmpty(pg.Cover, pg.Image),
+				Codec:        codec,
+				Width:        w,
+				Height:       h,
+				QualityName:  qName,
+				DurationSec:  pg.Duration,
+			})
 			continue
 		}
-		out = append(out, viewableImage{
-			Path:        im.Path,
-			NoWatermark: im.NoWatermark,
-			GIF:         im.GIF,
-		})
-	}
-	if len(out) == 0 {
-		for _, pg := range item.NotePages {
-			path := firstNonEmpty(pg.Image, pg.Cover)
-			if path == "" {
-				continue
+		if path := firstNonEmpty(pg.Image, pg.Cover); path != "" {
+			motion := pg.Motion
+			if motion == "" && isGIF && pg.Video != "" {
+				motion = pg.Video
 			}
-			out = append(out, viewableImage{
+			appendImg(dst, viewableImage{
 				Path:        path,
 				NoWatermark: pg.NoWatermark,
-				GIF:         pg.GIF,
+				Motion:      motion,
+				GIF:         isGIF,
 			})
 		}
 	}
-	return out
+
+	for _, im := range item.Images {
+		p := strings.TrimSpace(im.Path)
+		if p == "" {
+			continue
+		}
+		dst := routeBucket(im.FromOrigin, im.FromNestedOrigin)
+		appendImg(dst, viewableImage{
+			Path:        p,
+			NoWatermark: im.NoWatermark,
+			Motion:      im.Motion,
+			GIF:         im.GIF,
+		})
+	}
+
+	if (item.Live != nil && len(item.Live.Segments) > 0) || len(item.Parts) > 0 {
+		outer.Videos = append(outer.Videos, collectPlayableVideos(item)...)
+		return outer, orig, nested
+	}
+
+	if strings.TrimSpace(item.VideoRelPath) != "" && !notePageVideos[item.VideoRelPath] {
+		nestedOwns := item.Origin != nil && item.Origin.VideoFromNestedOrigin
+		origOwns := item.Origin != nil && item.Origin.VideoFromOrigin
+		switch {
+		case nestedOwns && hasNested:
+			nested.Videos = append(nested.Videos, playableSegment{
+				Label:        firstNonEmpty(item.Origin.Origin.Title, defaultSubVideoLabel(item.Site)),
+				RelPath:      item.VideoRelPath,
+				CoverRelPath: item.CoverRelPath,
+				QualityName:  item.QualitySummary,
+				DurationSec:  item.Duration,
+			})
+		case (nestedOwns || origOwns) && hasOrigin:
+			orig.Videos = append(orig.Videos, playableSegment{
+				Label:        firstNonEmpty(item.Origin.Title, defaultSubVideoLabel(item.Site)),
+				RelPath:      item.VideoRelPath,
+				CoverRelPath: item.CoverRelPath,
+				QualityName:  item.QualitySummary,
+				DurationSec:  item.Duration,
+			})
+		default:
+			outer.Videos = append(outer.Videos, playableSegment{
+				Label:        firstNonEmpty(item.Title, defaultSubVideoLabel(item.Site)),
+				RelPath:      item.VideoRelPath,
+				CoverRelPath: item.CoverRelPath,
+				QualityName:  item.QualitySummary,
+				DurationSec:  item.Duration,
+			})
+		}
+	}
+
+	return outer, orig, nested
 }
 
 func collectPlayableVideos(item companionapi.FeedItem) []playableSegment {

@@ -26,6 +26,7 @@ type PlannedNotePage struct {
 	Kind              string // "image", "gif", "live_photo", "video", "unknown"
 	MediaID           string `json:"mediaId,omitempty"`
 	FromOrigin        bool
+	FromNestedOrigin  bool
 	HLSOnly           bool
 	UnavailableReason string
 	UnknownKind       string
@@ -205,6 +206,7 @@ type WorkDownloadPlan struct {
 	OriginOrigin            *site.NestedOriginSummary
 	Card                    *site.RichCardSummary
 	VideoFromOrigin         bool
+	VideoFromNestedOrigin   bool
 	VisibleType             int
 	VisibleLabel            string
 	Pages                   []PlannedNotePage
@@ -391,6 +393,7 @@ func convertSiteDownloadPlan(p site.DownloadPlan) WorkDownloadPlan {
 			Index:             idx,
 			Kind:              pageKind,
 			FromOrigin:        img.FromOrigin,
+			FromNestedOrigin:  img.FromNestedOrigin,
 			HLSOnly:           pageHLSOnly,
 			UnavailableReason: img.UnavailableReason,
 			Width:             img.Width,
@@ -510,6 +513,7 @@ func convertSiteDownloadPlan(p site.DownloadPlan) WorkDownloadPlan {
 		OriginOrigin:            originOrigin,
 		Card:                    outerCard,
 		VideoFromOrigin:         p.VideoFromOrigin,
+		VideoFromNestedOrigin:   p.VideoFromNestedOrigin,
 		VisibleType:             p.VisibleType,
 		VisibleLabel:            p.VisibleLabel,
 		Pages:                   pages,

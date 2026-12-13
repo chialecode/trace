@@ -757,6 +757,106 @@ func TestTransferWeiboRetweetPreservesOriginAndFromOrigin(t *testing.T) {
 	}
 }
 
+func TestTransferXRetweetOfQuotePreservesFromNestedOrigin(t *testing.T) {
+	ctx := context.Background()
+	srcLib := newLib(t)
+	dstLib := newLib(t)
+
+	const (
+		rtUID    = "1000000000000000081"
+		midUID   = "1000000000000000082"
+		innerUID = "1000000000000000083"
+		statusID = "1900000000000008001"
+	)
+	meta := library.ItemMetadata{
+		Version:     1,
+		ID:          "dynamic:" + statusID,
+		Site:        "x",
+		Kind:        "dynamic",
+		Status:      "complete",
+		Title:       "RT @mid_x: 中层评语",
+		Text:        "RT @mid_x: 中层评语",
+		DynamicType: "forward",
+		TypeLabel:   "转发帖子",
+		URL:         "https://x.com/rt_x/status/" + statusID,
+		PubTs:       1763910000,
+		Author:      library.ItemAuthor{Site: "x", UID: rtUID, UniqueID: "rt_x", Name: "转推者"},
+		Via:         &library.ItemVia{Reason: library.ViaForward, Site: "x", UID: rtUID, Name: "转推者", DynamicID: statusID},
+		Origin: &library.ItemOrigin{
+			Site:   "x",
+			ID:     "1900000000000008002",
+			Author: library.ItemAuthor{Site: "x", UID: midUID, UniqueID: "mid_x", Name: "中层作者"},
+			Text:   "中层引用正文",
+			Origin: &library.ItemOrigin{
+				Site:   "x",
+				ID:     "1900000000000008003",
+				Author: library.ItemAuthor{Site: "x", UID: innerUID, UniqueID: "inner_x", Name: "内层作者"},
+				Text:   "最内层被引用正文",
+			},
+		},
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "image", Image: "images/01.jpg", FromOrigin: true, FromNestedOrigin: false},
+			{Index: 2, Kind: "image", Image: "images/02.jpg", FromOrigin: true, FromNestedOrigin: true},
+		},
+	}
+	dir := filepath.Join(srcLib.CacheDir(), "x", rtUID, "forwards", statusID)
+	if err := os.MkdirAll(filepath.Join(dir, "images"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []struct {
+		rel    string
+		data   []byte
+		nested bool
+	}{
+		{"images/01.jpg", []byte("x-mid-img"), false},
+		{"images/02.jpg", []byte("x-inner-img"), true},
+	} {
+		full := filepath.Join(dir, filepath.FromSlash(f.rel))
+		if err := os.WriteFile(full, f.data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		meta.Media = append(meta.Media, library.MediaFile{
+			Role:             "image",
+			Path:             f.rel,
+			FromOrigin:       true,
+			FromNestedOrigin: f.nested,
+			Bytes:            int64(len(f.data)),
+			SHA256:           shaOf(f.data),
+		})
+	}
+	savedSrc, err := srcLib.SaveItem(dir, meta)
+	if err != nil {
+		t.Fatalf("SaveItem(src): %v", err)
+	}
+
+	exportDir := filepath.Join(t.TempDir(), "export-x-nested")
+	if _, err := Export(ctx, []library.ItemMetadata{savedSrc}, srcLib, exportDir, nil); err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	plan, err := Scan(ctx, exportDir, dstLib, nil)
+	if err != nil || len(plan.Entries) != 1 || plan.Entries[0].Category != CategoryNew {
+		t.Fatalf("Scan = %+v err=%v", plan.Entries, err)
+	}
+	if _, err := Apply(ctx, plan, Choices{}, dstLib, nil); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	got, ok, err := dstLib.GetItem("x:dynamic:" + statusID)
+	if err != nil || !ok {
+		t.Fatalf("GetItem(dst): ok=%v err=%v", ok, err)
+	}
+	if got.Origin == nil || got.Origin.Origin == nil || got.Origin.Origin.Author.UniqueID != "inner_x" {
+		t.Fatalf("imported nested Origin.Origin mismatch: %+v", got.Origin)
+	}
+	if len(got.NotePages) != 2 || !got.NotePages[0].FromOrigin || got.NotePages[0].FromNestedOrigin ||
+		!got.NotePages[1].FromOrigin || !got.NotePages[1].FromNestedOrigin {
+		t.Fatalf("imported NotePages FromNestedOrigin mismatch: %+v", got.NotePages)
+	}
+	if len(got.Media) != 2 || !got.Media[0].FromOrigin || got.Media[0].FromNestedOrigin ||
+		!got.Media[1].FromOrigin || !got.Media[1].FromNestedOrigin {
+		t.Fatalf("imported Media FromNestedOrigin mismatch: %+v", got.Media)
+	}
+}
+
 func TestPathsOverlapNonExistentSubdirsAndSymlinkAncestor(t *testing.T) {
 	ctx := context.Background()
 	lib := newLib(t)

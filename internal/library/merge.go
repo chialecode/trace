@@ -393,6 +393,10 @@ func MergeItemMetadata(local, imported ItemMetadata, mode string, sameContent fu
 			if !out.Media[idx].FromOrigin && m.FromOrigin {
 				out.Media[idx].FromOrigin = true
 			}
+			if !out.Media[idx].FromNestedOrigin && m.FromNestedOrigin {
+				out.Media[idx].FromNestedOrigin = true
+				out.Media[idx].FromOrigin = true
+			}
 			if !out.Media[idx].GIF && m.GIF {
 				out.Media[idx].GIF = true
 			}
@@ -493,6 +497,10 @@ func MergeItemMetadata(local, imported ItemMetadata, mode string, sameContent fu
 			dst.Video = src.Video
 		}
 		if !dst.FromOrigin && src.FromOrigin {
+			dst.FromOrigin = true
+		}
+		if !dst.FromNestedOrigin && src.FromNestedOrigin {
+			dst.FromNestedOrigin = true
 			dst.FromOrigin = true
 		}
 		if !dst.GIF && src.GIF {

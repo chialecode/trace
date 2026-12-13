@@ -634,3 +634,220 @@ func TestCompanionFeedAndLibraryDetailMapXReplyContextThreadOriginAndDepthCap(t 
 		}
 	}
 }
+
+func TestCompanionXNestedOriginMediaDTOs(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store, err := OpenStore(dir, "node-x-nested-media")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, token, err := store.AddDevice("Phone", "Pixel", "android", companionapi.ChannelDev, "192.168.1.50", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	backend := newTestCompanionBackend(t, true)
+	defer backend.Close()
+
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC).Unix()
+	libStore := backend.LibraryStore()
+
+	// 1. RT -> Quote with middle image (FromOrigin=true, FromNestedOrigin=false) +
+	//    nested image & NotePage GIF (FromOrigin=true, FromNestedOrigin=true).
+	//    NotePage GIF/video must NOT spuriously flip Origin.VideoFromNestedOrigin.
+	mixedDir := filepath.Join(libStore.CacheDir(), "x", "900090011", "forwards", "1900000000000099101")
+	if err := os.MkdirAll(filepath.Join(mixedDir, "images"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"images/01.jpg", "images/02.jpg", "images/03.png", "images/03.mp4"} {
+		if err := os.WriteFile(filepath.Join(mixedDir, filepath.FromSlash(rel)), []byte("stub-"+rel), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	savedMixed, err := libStore.SaveItem(mixedDir, library.ItemMetadata{
+		Version: 1, ID: "dynamic:1900000000000099101", Site: "x", Kind: "dynamic",
+		DynamicType: "forward", TypeLabel: "转发帖子", Status: "complete",
+		Title: "RT @mid: 混排嵌套", Text: "RT @mid: 混排嵌套", PubTs: now - 30,
+		CachedAt: time.Now().UTC().Format(time.RFC3339),
+		Author:   library.ItemAuthor{Site: "x", UID: "900090011", UniqueID: "rt_comp", Name: "转推者"},
+		Via:      &library.ItemVia{Reason: library.ViaForward, Site: "x", UID: "900090011", Name: "转推者", DynamicID: "1900000000000099101"},
+		Origin: &library.ItemOrigin{
+			Site:   "x",
+			ID:     "1900000000000099102",
+			Author: library.ItemAuthor{Site: "x", UID: "900090012", UniqueID: "mid_comp", Name: "中层"},
+			Text:   "中层图文",
+			Origin: &library.ItemOrigin{
+				Site:   "x",
+				ID:     "1900000000000099103",
+				Author: library.ItemAuthor{Site: "x", UID: "900090013", UniqueID: "in_comp", Name: "内层"},
+				Text:   "内层图与动图",
+			},
+		},
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "image", Image: "images/01.jpg", FromOrigin: true, FromNestedOrigin: false, Width: 800, Height: 600},
+			{Index: 2, Kind: "image", Image: "images/02.jpg", FromOrigin: true, FromNestedOrigin: true, Width: 900, Height: 700},
+			{Index: 3, Kind: "video", GIF: true, Cover: "images/03.png", Video: "images/03.mp4", FromOrigin: true, FromNestedOrigin: true, Width: 480, Height: 360, Duration: 3},
+		},
+		Media: []library.MediaFile{
+			{Role: "image", Path: "images/01.jpg", FromOrigin: true, FromNestedOrigin: false},
+			{Role: "image", Path: "images/02.jpg", FromOrigin: true, FromNestedOrigin: true},
+			{Role: "cover", Path: "images/03.png", FromOrigin: true, FromNestedOrigin: true},
+			{Role: "video", Path: "images/03.mp4", GIF: true, FromOrigin: true, FromNestedOrigin: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveItem(mixed): %v", err)
+	}
+
+	// 2. RT -> Quote -> Single standalone MP4 video (Origin.VideoFromOrigin=true + Media.FromNestedOrigin=true).
+	singleDir := filepath.Join(libStore.CacheDir(), "x", "900090011", "forwards", "1900000000000099201")
+	if err := os.MkdirAll(singleDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"cover.jpg", "video.mp4"} {
+		if err := os.WriteFile(filepath.Join(singleDir, rel), []byte("stub-"+rel), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	savedSingle, err := libStore.SaveItem(singleDir, library.ItemMetadata{
+		Version: 1, ID: "dynamic:1900000000000099201", Site: "x", Kind: "dynamic",
+		DynamicType: "forward", TypeLabel: "转发帖子", Status: "complete",
+		Title: "RT @mid: 单视频嵌套", Text: "RT @mid: 单视频嵌套", PubTs: now - 20, Duration: 15,
+		CachedAt: time.Now().UTC().Format(time.RFC3339),
+		Author:   library.ItemAuthor{Site: "x", UID: "900090011", UniqueID: "rt_comp", Name: "转推者"},
+		Via:      &library.ItemVia{Reason: library.ViaForward, Site: "x", UID: "900090011", Name: "转推者", DynamicID: "1900000000000099201"},
+		Origin: &library.ItemOrigin{
+			Site:            "x",
+			ID:              "1900000000000099202",
+			Author:          library.ItemAuthor{Site: "x", UID: "900090012", UniqueID: "mid_comp", Name: "中层"},
+			Text:            "中层纯文字",
+			VideoFromOrigin: true,
+			Origin: &library.ItemOrigin{
+				Site:   "x",
+				ID:     "1900000000000099203",
+				Author: library.ItemAuthor{Site: "x", UID: "900090013", UniqueID: "in_comp", Name: "视频原作者"},
+				Text:   "内层单视频",
+			},
+		},
+		DouyinVideo: &library.DouyinVideoInfo{File: "video.mp4", Width: 1280, Height: 720, QualityName: "720P", Codec: "avc"},
+		Media: []library.MediaFile{
+			{Role: "cover", Path: "cover.jpg", FromOrigin: true, FromNestedOrigin: true},
+			{Role: "video", Path: "video.mp4", FromOrigin: true, FromNestedOrigin: true, Duration: 15},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveItem(single): %v", err)
+	}
+
+	// 3. Direct Quote -> Single standalone video (Origin.Origin == nil -> VideoFromNestedOrigin must be false).
+	directDir := filepath.Join(libStore.CacheDir(), "x", "900090012", "forwards", "1900000000000099301")
+	if err := os.MkdirAll(directDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"cover.jpg", "video.mp4"} {
+		if err := os.WriteFile(filepath.Join(directDir, rel), []byte("stub-"+rel), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	savedDirect, err := libStore.SaveItem(directDir, library.ItemMetadata{
+		Version: 1, ID: "dynamic:1900000000000099301", Site: "x", Kind: "dynamic",
+		DynamicType: "forward", TypeLabel: "引用帖子", Status: "complete",
+		Title: "直接引用单视频", Text: "直接引用单视频", PubTs: now - 10, Duration: 10,
+		CachedAt: time.Now().UTC().Format(time.RFC3339),
+		Author:   library.ItemAuthor{Site: "x", UID: "900090012", UniqueID: "mid_comp", Name: "中层"},
+		Via:      &library.ItemVia{Reason: library.ViaForward, Site: "x", UID: "900090012", Name: "中层", DynamicID: "1900000000000099301"},
+		Origin: &library.ItemOrigin{
+			Site:            "x",
+			ID:              "1900000000000099302",
+			Author:          library.ItemAuthor{Site: "x", UID: "900090013", UniqueID: "in_comp", Name: "视频原作者"},
+			Text:            "被直接引用的视频",
+			VideoFromOrigin: true,
+		},
+		DouyinVideo: &library.DouyinVideoInfo{File: "video.mp4", Width: 1280, Height: 720},
+		Media: []library.MediaFile{
+			{Role: "cover", Path: "cover.jpg", FromOrigin: true},
+			{Role: "video", Path: "video.mp4", FromOrigin: true, Duration: 10},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveItem(direct): %v", err)
+	}
+
+	srv := NewServer(ServerOptions{
+		Backend: backend, Store: store, Pairing: newPairingManager(nil, nil),
+		Hub: newEventHub(nil, nil), Channel: companionapi.ChannelDev, Version: "0.1.0-dev",
+	})
+	doReq := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.RemoteAddr = "192.168.1.50:45050"
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set(companionapi.HeaderProtocol, companionapi.ProtocolVersion)
+		req.Header.Set(companionapi.HeaderChannel, companionapi.ChannelDev)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Verify GET /api/v1/feed
+	feedRec := doReq(companionapi.PathFeed + "?site=x")
+	if feedRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/feed = %d body=%s", feedRec.Code, feedRec.Body.String())
+	}
+	var feedResp companionapi.FeedPageResponse
+	if err := json.Unmarshal(feedRec.Body.Bytes(), &feedResp); err != nil {
+		t.Fatalf("unmarshal feed: %v", err)
+	}
+	byKey := make(map[string]companionapi.FeedItem, len(feedResp.Items))
+	for _, it := range feedResp.Items {
+		byKey[it.ItemKey] = it
+	}
+
+	fiMixed, ok := byKey[savedMixed.ItemKey]
+	if !ok {
+		t.Fatalf("feed missing mixed item %s", savedMixed.ItemKey)
+	}
+	if len(fiMixed.Images) != 2 || !fiMixed.Images[0].FromOrigin || fiMixed.Images[0].FromNestedOrigin ||
+		!fiMixed.Images[1].FromOrigin || !fiMixed.Images[1].FromNestedOrigin {
+		t.Fatalf("feed mixed Images mismatch: %+v", fiMixed.Images)
+	}
+	if len(fiMixed.NotePages) != 3 || fiMixed.NotePages[0].FromNestedOrigin ||
+		!fiMixed.NotePages[1].FromNestedOrigin || !fiMixed.NotePages[2].FromNestedOrigin {
+		t.Fatalf("feed mixed NotePages mismatch: %+v", fiMixed.NotePages)
+	}
+	if fiMixed.Origin == nil || fiMixed.Origin.VideoFromNestedOrigin {
+		t.Fatalf("feed mixed NotePage GIF must NOT set Origin.VideoFromNestedOrigin: %+v", fiMixed.Origin)
+	}
+
+	fiSingle, ok := byKey[savedSingle.ItemKey]
+	if !ok || fiSingle.Origin == nil || !fiSingle.Origin.VideoFromOrigin || !fiSingle.Origin.VideoFromNestedOrigin {
+		t.Fatalf("feed single-video nested flags mismatch: ok=%v origin=%+v", ok, fiSingle.Origin)
+	}
+
+	fiDirect, ok := byKey[savedDirect.ItemKey]
+	if !ok || fiDirect.Origin == nil || !fiDirect.Origin.VideoFromOrigin || fiDirect.Origin.VideoFromNestedOrigin {
+		t.Fatalf("feed direct-quote video must have VideoFromOrigin=true, VideoFromNestedOrigin=false: ok=%v origin=%+v", ok, fiDirect.Origin)
+	}
+
+	// Verify GET /api/v1/library/items/{key}
+	detMixedRec := doReq(companionapi.PathLibraryItemsPrefix + savedMixed.ItemKey)
+	var detMixed companionapi.LibraryItemDetail
+	if detMixedRec.Code != http.StatusOK || json.Unmarshal(detMixedRec.Body.Bytes(), &detMixed) != nil {
+		t.Fatalf("GET mixed detail = %d", detMixedRec.Code)
+	}
+	if len(detMixed.Media) != 4 || detMixed.Media[0].FromNestedOrigin ||
+		!detMixed.Media[1].FromNestedOrigin || !detMixed.Media[2].FromNestedOrigin || !detMixed.Media[3].FromNestedOrigin ||
+		detMixed.Origin == nil || detMixed.Origin.VideoFromNestedOrigin {
+		t.Fatalf("detail mixed Media/Origin mismatch: media=%+v origin=%+v", detMixed.Media, detMixed.Origin)
+	}
+
+	detSingleRec := doReq(companionapi.PathLibraryItemsPrefix + savedSingle.ItemKey)
+	var detSingle companionapi.LibraryItemDetail
+	if detSingleRec.Code != http.StatusOK || json.Unmarshal(detSingleRec.Body.Bytes(), &detSingle) != nil {
+		t.Fatalf("GET single detail = %d", detSingleRec.Code)
+	}
+	if detSingle.Origin == nil || !detSingle.Origin.VideoFromOrigin || !detSingle.Origin.VideoFromNestedOrigin ||
+		len(detSingle.Media) != 2 || !detSingle.Media[0].FromNestedOrigin || !detSingle.Media[1].FromNestedOrigin {
+		t.Fatalf("detail single Media/Origin mismatch: media=%+v origin=%+v", detSingle.Media, detSingle.Origin)
+	}
+}

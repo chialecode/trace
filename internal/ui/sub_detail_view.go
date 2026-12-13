@@ -891,6 +891,11 @@ func (a *App) renderSubscriptionContentTab(c *ui.Context, sub *subscription.Subs
 		if post.Origin != nil {
 			orig := *post.Origin
 			orig.AuthorFace = ""
+			if orig.Origin != nil {
+				nested := *orig.Origin
+				nested.AuthorFace = ""
+				orig.Origin = &nested
+			}
 			post.Origin = &orig
 		}
 		ui.Column(c).Label("订阅内容行 " + entry.FeedKey).FillWidth().Children(func() {

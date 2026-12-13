@@ -1030,3 +1030,90 @@ func TestMineSameAccountReloginClearsFailedListsAndAutoReloadsActiveView(t *test
 		t.Fatalf("expected likes reload upon returning to RouteMine: %d -> %d", callsBefore, stub.calls["douyin/likes//"])
 	}
 }
+
+func TestMineXNestedOriginMediaAndOverflow(t *testing.T) {
+	t.Parallel()
+	app, stub, cleanup := newMineApp(t)
+	defer cleanup()
+	stub.logged["x"] = true
+
+	now := time.Now().Unix()
+	rtID := "1900000000000077001"
+	post := service.XPostDTO{
+		ID:           rtID,
+		Author:       service.XAuthorDTO{RestID: "900077001", ScreenName: "mine_rt_u", Name: "收藏转推作者"},
+		CreatedAt:    now - 120,
+		Text:         "RT @mine_mid_u : 中层只写了评论",
+		IsRetweet:    true,
+		CanonicalURL: "https://x.com/mine_rt_u/status/" + rtID,
+		CacheKey:     "x:dynamic:" + rtID,
+		Retweeted: &service.XPostDTO{
+			ID:           "1900000000000077002",
+			Author:       service.XAuthorDTO{RestID: "900077002", ScreenName: "mine_mid_u", Name: "收藏中层引用"},
+			CreatedAt:    now - 240,
+			Text:         "中层只写了评论",
+			IsQuote:      true,
+			CanonicalURL: "https://x.com/mine_mid_u/status/1900000000000077002",
+			Quoted: &service.XPostDTO{
+				ID:           "1900000000000077003",
+				Author:       service.XAuthorDTO{RestID: "900077003", ScreenName: "mine_inner_u", Name: "收藏内层画师"},
+				CreatedAt:    now - 360,
+				Text:         "内层原帖自带配图",
+				CanonicalURL: "https://x.com/mine_inner_u/status/1900000000000077003",
+				Media: []service.XMediaItemDTO{
+					{Index: 1, Kind: "photo", ImageURL: "https://pbs.twimg.com/media/SynMineNested01?format=jpg&name=orig", Width: 640, Height: 480},
+				},
+			},
+		},
+	}
+	stub.pages["x/bookmarks//"] = service.AccountPage{
+		Total: 1,
+		Items: []service.AccountItem{{
+			Kind:       service.AccountItemPost,
+			Site:       "x",
+			ID:         rtID,
+			Title:      post.Text,
+			Author:     post.Author.Name,
+			AuthorID:   post.Author.RestID,
+			OpenURL:    post.CanonicalURL,
+			BrowserURL: post.CanonicalURL,
+			CacheKey:   post.CacheKey,
+			XPost:      &post,
+		}},
+	}
+
+	app.OpenMine("x", service.AccountBookmarks)
+	tt := newTestTester(app.View, 1280, 1000)
+	tt.Frame()
+	tt.Frame()
+
+	nestedBox, okNested := tt.Find("我的X内层引用：" + rtID)
+	imgTile, okImg := tt.Find("查看图文页 1")
+	if !okNested || !okImg {
+		t.Fatalf("Mine › X Bookmarks missing nested box (%v) or image tile (%v); texts=%v", okNested, okImg, tt.Texts())
+	}
+	if !rectContains(nestedBox, imgTile) {
+		t.Fatalf("Mine › X image tile %+v must render INSIDE 我的X内层引用 %+v", imgTile, nestedBox)
+	}
+	for _, want := range []string{"@mine_mid_u", "中层只写了评论", "@mine_inner_u", "内层原帖自带配图"} {
+		if !tt.HasText(want) {
+			t.Fatalf("Mine › X Bookmarks missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+
+	if err := tt.Click("查看图文页 1"); err != nil {
+		t.Fatalf("click Mine › X nested image: %v", err)
+	}
+	tt.Frame()
+	if !app.ImageViewer.Open || app.ImageViewer.InlineSite != "x" || len(app.ImageViewer.URLs) != 1 {
+		t.Fatalf("unexpected ImageViewer state on Mine › X nested click: open=%v site=%q urls=%v", app.ImageViewer.Open, app.ImageViewer.InlineSite, app.ImageViewer.URLs)
+	}
+	app.closeImageViewer()
+	tt.Frame()
+
+	for _, w := range []int{720, 1000, 1280} {
+		tt.SetSize(w, 1000)
+		tt.Frame()
+		assertDesktopNoHorizontalOverflow(t, tt, w, "mine-x-nested-quote")
+	}
+}

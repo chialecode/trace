@@ -715,7 +715,7 @@ func (s *Server) buildFeedItem(fe library.FeedEntry, subByAccount map[string]sub
 			fi.TotalBytes = meta.TotalBytes
 			fi.Links = mapLinks(meta.Links)
 			fi.Via = mapVia(meta.Via)
-			fi.Origin = mapOrigin(meta.Origin)
+			fi.Origin = mapOriginForItem(meta)
 			fi.InReplyTo = mapReplyTarget(meta.InReplyTo)
 			fi.Card = mapRichCard(meta.Card)
 			fi.Article = mapArticle(meta.Article)
@@ -1163,7 +1163,7 @@ func (s *Server) handleLibraryItem(w http.ResponseWriter, key string) {
 		IgnoredMissing:  mapMissing(meta.IgnoredMissing),
 		SkipAutoRecheck: library.IsAutoRecheckSkipped(meta),
 		Via:             mapVia(meta.Via),
-		Origin:          mapOrigin(meta.Origin),
+		Origin:          mapOriginForItem(meta),
 		InReplyTo:       mapReplyTarget(meta.InReplyTo),
 		Card:            mapRichCard(meta.Card),
 		Article:         mapArticle(meta.Article),
@@ -2437,13 +2437,14 @@ func extractFeedImages(meta library.ItemMetadata) []companionapi.FeedImage {
 				continue
 			}
 			out = append(out, companionapi.FeedImage{
-				Path:        p.Image,
-				NoWatermark: p.NoWatermark,
-				Motion:      p.Motion,
-				GIF:         p.GIF,
-				FromOrigin:  p.FromOrigin,
-				Width:       p.Width,
-				Height:      p.Height,
+				Path:             p.Image,
+				NoWatermark:      p.NoWatermark,
+				Motion:           p.Motion,
+				GIF:              p.GIF,
+				FromOrigin:       p.FromOrigin,
+				FromNestedOrigin: p.FromNestedOrigin,
+				Width:            p.Width,
+				Height:           p.Height,
 			})
 		}
 		if len(out) > 0 {
@@ -2456,12 +2457,13 @@ func extractFeedImages(meta library.ItemMetadata) []companionapi.FeedImage {
 			continue
 		}
 		out = append(out, companionapi.FeedImage{
-			Path:       m.Path,
-			Motion:     m.Motion,
-			GIF:        m.GIF,
-			FromOrigin: m.FromOrigin,
-			Width:      m.Width,
-			Height:     m.Height,
+			Path:             m.Path,
+			Motion:           m.Motion,
+			GIF:              m.GIF,
+			FromOrigin:       m.FromOrigin,
+			FromNestedOrigin: m.FromNestedOrigin,
+			Width:            m.Width,
+			Height:           m.Height,
 		})
 	}
 	return out
@@ -2474,15 +2476,16 @@ func mapMediaFiles(in []library.MediaFile) []companionapi.MediaFileDTO {
 	out := make([]companionapi.MediaFileDTO, 0, len(in))
 	for _, m := range in {
 		out = append(out, companionapi.MediaFileDTO{
-			Role:       m.Role,
-			Path:       m.Path,
-			GIF:        m.GIF,
-			FromOrigin: m.FromOrigin,
-			Bytes:      m.Bytes,
-			Width:      m.Width,
-			Height:     m.Height,
-			Duration:   m.Duration,
-			Motion:     m.Motion,
+			Role:             m.Role,
+			Path:             m.Path,
+			GIF:              m.GIF,
+			FromOrigin:       m.FromOrigin,
+			FromNestedOrigin: m.FromNestedOrigin,
+			Bytes:            m.Bytes,
+			Width:            m.Width,
+			Height:           m.Height,
+			Duration:         m.Duration,
+			Motion:           m.Motion,
 		})
 	}
 	return out
@@ -2639,19 +2642,20 @@ func mapNotePages(in []library.NotePageRecord) []companionapi.NotePageDTO {
 	out := make([]companionapi.NotePageDTO, 0, len(in))
 	for _, p := range in {
 		out = append(out, companionapi.NotePageDTO{
-			Index:       p.Index,
-			Kind:        p.Kind,
-			GIF:         p.GIF,
-			FromOrigin:  p.FromOrigin,
-			Image:       p.Image,
-			NoWatermark: p.NoWatermark,
-			Cover:       p.Cover,
-			Motion:      p.Motion,
-			Video:       p.Video,
-			Width:       p.Width,
-			Height:      p.Height,
-			Duration:    p.Duration,
-			VideoInfo:   mapDouyinVideoInfo(p.VideoInfo),
+			Index:            p.Index,
+			Kind:             p.Kind,
+			GIF:              p.GIF,
+			FromOrigin:       p.FromOrigin,
+			FromNestedOrigin: p.FromNestedOrigin,
+			Image:            p.Image,
+			NoWatermark:      p.NoWatermark,
+			Cover:            p.Cover,
+			Motion:           p.Motion,
+			Video:            p.Video,
+			Width:            p.Width,
+			Height:           p.Height,
+			Duration:         p.Duration,
+			VideoInfo:        mapDouyinVideoInfo(p.VideoInfo),
 		})
 	}
 	return out
@@ -2843,6 +2847,41 @@ func mapThread(in []library.ItemThreadPart) []companionapi.ThreadPartDTO {
 		})
 	}
 	return out
+}
+
+func mapOriginForItem(meta library.ItemMetadata) *companionapi.ItemOriginDTO {
+	orig := mapOrigin(meta.Origin)
+	if orig != nil && itemVideoFromNestedOrigin(meta) {
+		orig.VideoFromNestedOrigin = true
+	}
+	return orig
+}
+
+func itemVideoFromNestedOrigin(meta library.ItemMetadata) bool {
+	if meta.Origin == nil || meta.Origin.Origin == nil {
+		return false
+	}
+	notePageVideos := make(map[string]bool, len(meta.NotePages))
+	for _, pg := range meta.NotePages {
+		if rel := strings.ToLower(strings.TrimSpace(pg.Video)); rel != "" {
+			notePageVideos[rel] = true
+		}
+		if rel := strings.ToLower(strings.TrimSpace(pg.Motion)); rel != "" {
+			notePageVideos[rel] = true
+		}
+	}
+	for _, m := range meta.Media {
+		if m.Role != "video" || strings.TrimSpace(m.Path) == "" {
+			continue
+		}
+		if notePageVideos[strings.ToLower(strings.TrimSpace(m.Path))] {
+			continue
+		}
+		if m.FromNestedOrigin {
+			return true
+		}
+	}
+	return false
 }
 
 func mapOrigin(in *library.ItemOrigin) *companionapi.ItemOriginDTO {

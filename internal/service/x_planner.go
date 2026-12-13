@@ -353,6 +353,8 @@ func (b *Backend) buildXWorkPlanFromPost(post *x.Post) (download.WorkDownloadPla
 	case len(mediaItems) == 1 && mediaItems[0].Kind == x.MediaKindVideo && !mediaItems[0].GIF && mediaItems[0].HLSOnly && !hasThreadExtraMedia:
 		// Single HLS-only video routes through executeXSingleVideoTask to record missing video.mp4 cleanly with 0 HLS fetches.
 		plan.HLSOnly = true
+		plan.VideoFromOrigin = mediaItems[0].FromOrigin
+		plan.VideoFromNestedOrigin = mediaItems[0].FromNestedOrigin
 		plan.Pages = nil
 		plan.VideoURLs = nil
 		if mk := library.SanitizeMediaToken(mediaItems[0].MediaKey); mk != "" {
@@ -684,6 +686,7 @@ func buildXPlannedPageFromMedia(m x.MediaItem, index int) download.PlannedNotePa
 		Kind:              kind,
 		MediaID:           library.SanitizeMediaToken(m.MediaKey),
 		FromOrigin:        m.FromOrigin,
+		FromNestedOrigin:  m.FromNestedOrigin,
 		HLSOnly:           m.HLSOnly,
 		UnavailableReason: m.UnavailableReason,
 		ImageURLs:         imgURLs,

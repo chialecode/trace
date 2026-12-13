@@ -198,6 +198,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App, clickAt1280 func(labels ...st
 	savedXPost := env.savedXPost
 	savedXRetweet := env.savedXRetweet
 	savedXThread := env.savedXThread
+	savedXRTNestedMedia := env.savedXRTNestedMedia
 	savedXArticle := env.savedXArticle
 	seedRecentAndLive := func() { env.seedRecentAndLive(app) }
 	injectMixedHomeFeed := func() { env.injectMixedHomeFeed(app) }
@@ -2610,6 +2611,57 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App, clickAt1280 func(labels ...st
 			},
 		},
 		{
+			Name: "x-post-rt-nested-quote",
+			Setup: func() {
+				app.Opening = nil
+				app.CurrentLibraryDetail = nil
+				app.CurrentXPost = &service.XPostDTO{
+					ID:           "1000000000000000022",
+					Author:       service.XAuthorDTO{RestID: xUID, ScreenName: xHandle, Name: "技术频道_X"},
+					CreatedAt:    1710005120,
+					Text:         "RT @synth_x_mid : 这张合成样图细节非常干净",
+					IsRetweet:    true,
+					CanonicalURL: "https://x.com/" + xHandle + "/status/1000000000000000022",
+					CacheKey:     savedXRTNestedMedia.ItemKey,
+					CachedItem:   &savedXRTNestedMedia,
+					Retweeted: &service.XPostDTO{
+						ID:           "1000000000000000092",
+						Author:       service.XAuthorDTO{RestID: "1000000000000000011", ScreenName: "synth_x_mid", Name: "中层引用作者"},
+						CreatedAt:    1710004800,
+						Text:         "这张合成样图细节非常干净",
+						IsQuote:      true,
+						CanonicalURL: "https://x.com/synth_x_mid/status/1000000000000000092",
+						Quoted: &service.XPostDTO{
+							ID:           "1000000000000000093",
+							Author:       service.XAuthorDTO{RestID: "1000000000000000012", ScreenName: "synth_x_artist", Name: "最内层原图作者"},
+							CreatedAt:    1710003900,
+							Text:         "",
+							CanonicalURL: "https://x.com/synth_x_artist/status/1000000000000000093",
+							Media: []service.XMediaItemDTO{
+								{Index: 1, Kind: "photo", ImageURL: "https://pbs.twimg.com/media/SyntheticNestedArtist01?format=jpg&name=orig", Width: 270, Height: 360},
+							},
+						},
+					},
+					Stats: service.XStatsDTO{ReplyCount: 6, RetweetCount: 31, LikeCount: 412, QuoteCount: 4, ViewCount: 8900},
+				}
+				app.CurrentRoute = ui.RouteXPost
+			},
+			RequiredLabels: []string{
+				"X详情站点标记",
+				"缓存当前X帖子",
+				"X帖子正文",
+				"X原帖卡片",
+				"X内层引用卡片",
+				"查看图文页 1",
+				"X在线统计",
+			},
+			RequiredTexts: []string{
+				"@synth_x_mid",
+				"@synth_x_artist",
+				"这张合成样图细节非常干净",
+			},
+		},
+		{
 			Name: "x-post-video",
 			Setup: func() {
 				app.Opening = nil
@@ -2784,6 +2836,30 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App, clickAt1280 func(labels ...st
 			},
 			ForbiddenLabels: []string{
 				"X离线串连线：2",
+				"缓存当前X帖子",
+				"X在线统计",
+			},
+		},
+		{
+			Name: "x-post-offline-nested-media",
+			Setup: func() {
+				app.Opening = nil
+				app.OpenLibraryItemDetail(savedXRTNestedMedia)
+			},
+			RequiredLabels: []string{
+				"本机详情站点标记",
+				"X离线正文",
+				"X离线原帖卡片",
+				"X离线内层引用卡片",
+				"查看图文页 1",
+			},
+			RequiredTexts: []string{
+				"@" + xHandle,
+				"@synth_x_mid",
+				"@synth_x_artist",
+				"这张合成样图细节非常干净",
+			},
+			ForbiddenLabels: []string{
 				"缓存当前X帖子",
 				"X在线统计",
 			},
@@ -3052,6 +3128,52 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App, clickAt1280 func(labels ...st
 			ForbiddenTexts: []string{
 				"含 2 条作者自回复串",
 				"含 3 条作者自回复串",
+			},
+		},
+		{
+			Name: "home-x-nested-quote-media",
+			Setup: func() {
+				app.ImageViewer.Open = false
+				app.PlayerOverlay.Open = false
+				app.DeleteConfirm.Open = false
+				app.Navigate(ui.RouteHome)
+				seedRecentAndLive()
+				app.FeedSiteFilter = "x"
+				app.FeedItems = []library.FeedEntry{
+					{
+						FeedKey:      savedXRTNestedMedia.ItemKey,
+						ItemKey:      savedXRTNestedMedia.ItemKey,
+						Site:         "x",
+						Kind:         "dynamic",
+						RawID:        savedXRTNestedMedia.RawID,
+						AuthorUID:    xUID,
+						AuthorName:   "技术频道_X",
+						Title:        savedXRTNestedMedia.Title,
+						Summary:      savedXRTNestedMedia.Text,
+						CanonicalURL: savedXRTNestedMedia.URL,
+						PubTs:        1710009000,
+						Cached:       true,
+						CacheStatus:  "green",
+					},
+				}
+				app.FeedListState = &mygoui.ListState{}
+			},
+			RequiredLabels: []string{
+				"主页站点筛选：X",
+				"主页作者站点：" + savedXRTNestedMedia.ItemKey,
+				"转发原内容：" + savedXRTNestedMedia.ItemKey,
+				"内层引用：" + savedXRTNestedMedia.ItemKey,
+				"查看图文页 1",
+			},
+			RequiredTexts: []string{
+				"转发帖子",
+				"@synth_x_mid",
+				"· 引用帖子",
+				"这张合成样图细节非常干净",
+				"@synth_x_artist",
+			},
+			ForbiddenTexts: []string{
+				"· 图文",
 			},
 		},
 		{

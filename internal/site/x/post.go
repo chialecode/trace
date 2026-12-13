@@ -110,6 +110,7 @@ type MediaItem struct {
 	Kind              string         `json:"kind"` // MediaKindPhoto, MediaKindGIF, MediaKindVideo
 	GIF               bool           `json:"gif,omitempty"`
 	FromOrigin        bool           `json:"fromOrigin,omitempty"`
+	FromNestedOrigin  bool           `json:"fromNestedOrigin,omitempty"`
 	Width             int            `json:"width,omitempty"`
 	Height            int            `json:"height,omitempty"`
 	DurationMS        int64          `json:"durationMs,omitempty"`
@@ -256,37 +257,42 @@ func (p *Post) FullThreadText() string {
 // EffectiveArticle resolves a full rich X Article attached to this post or
 // (for retweets/quotes of an X Article) to its origin post.
 func (p *Post) EffectiveArticle() (art *Article, fromOrigin bool) {
+	art, fromOrigin, _ = p.effectiveArticleWithOrigin()
+	return art, fromOrigin
+}
+
+func (p *Post) effectiveArticleWithOrigin() (art *Article, fromOrigin, fromNestedOrigin bool) {
 	if p == nil {
-		return nil, false
+		return nil, false, false
 	}
 	if p.Article != nil && p.Article.HasFullContent() {
-		return p.Article, false
+		return p.Article, false, false
 	}
 	if p.IsRetweet && p.Retweeted != nil && !p.Retweeted.Unavailable {
 		if p.Retweeted.Article != nil && p.Retweeted.Article.HasFullContent() {
-			return p.Retweeted.Article, true
+			return p.Retweeted.Article, true, false
 		}
 		if p.Retweeted.Quoted != nil && !p.Retweeted.Quoted.Unavailable &&
 			p.Retweeted.Quoted.Article != nil && p.Retweeted.Quoted.Article.HasFullContent() {
-			return p.Retweeted.Quoted.Article, true
+			return p.Retweeted.Quoted.Article, true, true
 		}
 	}
 	if p.Quoted != nil && !p.Quoted.Unavailable && p.Quoted.Article != nil && p.Quoted.Article.HasFullContent() {
-		return p.Quoted.Article, true
+		return p.Quoted.Article, true, false
 	}
-	return nil, false
+	return nil, false, false
 }
 
 // EffectiveMediaWithOrigin resolves the ordered downloadable media list for a post,
 // combining outer and origin media for retweets/quotes (including RT-of-Quote and
-// embedded X Article videos/GIFs) while tagging FromOrigin accurately.
+// embedded X Article videos/GIFs) while tagging FromOrigin and FromNestedOrigin accurately.
 func (p *Post) EffectiveMediaWithOrigin() (items []MediaItem, singleVideo *MediaItem, videoFromOrigin bool) {
 	if p == nil {
 		return nil, nil, false
 	}
 	var all []MediaItem
 	seenKeys := make(map[string]bool)
-	appendTagged := func(src []MediaItem, fromOrigin bool) {
+	appendTagged := func(src []MediaItem, fromOrigin, fromNestedOrigin bool) {
 		for _, m := range src {
 			if mk := strings.TrimSpace(m.MediaKey); mk != "" {
 				if seenKeys[mk] {
@@ -296,26 +302,27 @@ func (p *Post) EffectiveMediaWithOrigin() (items []MediaItem, singleVideo *Media
 			}
 			cp := m
 			cp.FromOrigin = fromOrigin
+			cp.FromNestedOrigin = fromNestedOrigin
 			cp.Index = len(all) + 1
 			all = append(all, cp)
 		}
 	}
 
 	if p.IsRetweet && p.Retweeted != nil && !p.Retweeted.Unavailable {
-		appendTagged(p.Retweeted.Media, true)
+		appendTagged(p.Retweeted.Media, true, false)
 		if p.Retweeted.Quoted != nil && !p.Retweeted.Quoted.Unavailable && len(p.Retweeted.Quoted.Media) > 0 {
-			appendTagged(p.Retweeted.Quoted.Media, true)
+			appendTagged(p.Retweeted.Quoted.Media, true, true)
 		}
 	} else {
-		appendTagged(p.Media, false)
+		appendTagged(p.Media, false, false)
 		if p.Quoted != nil && !p.Quoted.Unavailable && len(p.Quoted.Media) > 0 {
-			appendTagged(p.Quoted.Media, true)
+			appendTagged(p.Quoted.Media, true, false)
 		}
 	}
 
-	effArt, artFromOrigin := p.EffectiveArticle()
+	effArt, artFromOrigin, artFromNestedOrigin := p.effectiveArticleWithOrigin()
 	if effArt != nil && len(effArt.Videos) > 0 {
-		appendTagged(effArt.Videos, artFromOrigin)
+		appendTagged(effArt.Videos, artFromOrigin, artFromNestedOrigin)
 	}
 
 	if effArt == nil && len(all) == 1 && all[0].Kind == MediaKindVideo && !all[0].GIF && !all[0].HLSOnly && all[0].VideoURL != "" {

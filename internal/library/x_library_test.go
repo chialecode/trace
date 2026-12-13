@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"trace.invalid/trace/internal/storage"
 )
@@ -815,5 +816,158 @@ func TestXReplyContextThreadPartOriginAndNestedOriginDepthCap(t *testing.T) {
 	}
 	if got := legacyPureRT.NormalizeDisplayTypeLabel(); got != "转发" {
 		t.Fatalf("legacy pure RT NormalizeDisplayTypeLabel = %q, want 转发", got)
+	}
+}
+
+func TestXFromNestedOriginSanitizeMergePortableArchiveAndLegacy(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	cacheDir := filepath.Join(dataDir, "cache")
+	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	store, err := OpenWithDataDir(db, cacheDir, dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Legacy v1 manifest without fromNestedOrigin parses cleanly (default false).
+	legacyJSON := `{"version":1,"id":"dynamic:1000000000000000901","site":"x","kind":"dynamic","status":"complete","title":"RT","author":{"site":"x","uid":"1000000000000000091","name":"RT"},"media":[{"role":"image","path":"images/01.jpg","fromOrigin":true,"bytes":5}],"notePages":[{"index":1,"kind":"image","image":"images/01.jpg","fromOrigin":true}]}`
+	parsedLegacy, err := ParseItemMetadata([]byte(legacyJSON))
+	if err != nil {
+		t.Fatalf("ParseItemMetadata(legacy): %v", err)
+	}
+	if len(parsedLegacy.Media) != 1 || !parsedLegacy.Media[0].FromOrigin || parsedLegacy.Media[0].FromNestedOrigin ||
+		len(parsedLegacy.NotePages) != 1 || !parsedLegacy.NotePages[0].FromOrigin || parsedLegacy.NotePages[0].FromNestedOrigin {
+		t.Fatalf("legacy manifest flags mismatch: media=%+v pages=%+v", parsedLegacy.Media, parsedLegacy.NotePages)
+	}
+
+	// 2. SanitizeItemMetadata normalizes FromNestedOrigin=true -> FromOrigin=true invariant.
+	inconsistent := ItemMetadata{
+		Version: 1,
+		ID:      "dynamic:1000000000000000902",
+		Site:    "x",
+		Kind:    "dynamic",
+		Status:  "complete",
+		Author:  ItemAuthor{Site: "x", UID: "1000000000000000091", Name: "RT"},
+		Media: []MediaFile{
+			{Role: "image", Path: "images/01.jpg", FromOrigin: false, FromNestedOrigin: true, Bytes: 5},
+		},
+		NotePages: []NotePageRecord{
+			{Index: 1, Kind: "image", Image: "images/01.jpg", FromOrigin: false, FromNestedOrigin: true},
+		},
+	}
+	SanitizeItemMetadata(&inconsistent)
+	if !inconsistent.Media[0].FromOrigin || !inconsistent.Media[0].FromNestedOrigin ||
+		!inconsistent.NotePages[0].FromOrigin || !inconsistent.NotePages[0].FromNestedOrigin {
+		t.Fatalf("SanitizeItemMetadata must enforce FromNestedOrigin => FromOrigin: media=%+v pages=%+v", inconsistent.Media, inconsistent.NotePages)
+	}
+
+	// 3. SaveItem + RebuildIndex + GetItem + PortableManifest + ArchiveItemSnapshot preserve FromNestedOrigin.
+	postDir, err := XPostDir(cacheDir, "1000000000000000091", "1000000000000000903", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(postDir, "images"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(postDir, "images", "01.jpg"), []byte("mid-img"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(postDir, "images", "02.jpg"), []byte("inner-img"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := store.SaveItem(postDir, ItemMetadata{
+		Version:     1,
+		ID:          "dynamic:1000000000000000903",
+		Site:        "x",
+		Kind:        "dynamic",
+		DynamicType: "forward",
+		TypeLabel:   "转发帖子",
+		Status:      "complete",
+		Title:       "RT @mid: quoting inner",
+		Text:        "RT @mid: quoting inner",
+		Author:      ItemAuthor{Site: "x", UID: "1000000000000000091", UniqueID: "rt_u", Name: "RT"},
+		Via:         &ItemVia{Reason: ViaForward, Site: "x", UID: "1000000000000000091", Name: "RT", DynamicID: "1000000000000000903"},
+		Origin: &ItemOrigin{
+			Site:   "x",
+			ID:     "1000000000000000910",
+			Author: ItemAuthor{Site: "x", UID: "1000000000000000092", UniqueID: "mid", Name: "Mid"},
+			Text:   "middle commentary",
+			Origin: &ItemOrigin{
+				Site:   "x",
+				ID:     "1000000000000000911",
+				Author: ItemAuthor{Site: "x", UID: "1000000000000000093", UniqueID: "inner", Name: "Inner"},
+				Text:   "inner photo post",
+			},
+		},
+		Media: []MediaFile{
+			{Role: "image", Path: "images/01.jpg", FromOrigin: true, FromNestedOrigin: false},
+			{Role: "image", Path: "images/02.jpg", FromOrigin: true, FromNestedOrigin: true},
+		},
+		NotePages: []NotePageRecord{
+			{Index: 1, Kind: "image", Image: "images/01.jpg", FromOrigin: true, FromNestedOrigin: false},
+			{Index: 2, Kind: "image", Image: "images/02.jpg", FromOrigin: true, FromNestedOrigin: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveItem: %v", err)
+	}
+	if saved.Version != 1 {
+		t.Fatalf("item.json version = %d, want 1", saved.Version)
+	}
+	if _, err := store.RebuildIndex(); err != nil {
+		t.Fatalf("RebuildIndex: %v", err)
+	}
+	reloaded, ok, err := store.GetItem(saved.ItemKey)
+	if err != nil || !ok {
+		t.Fatalf("GetItem after RebuildIndex: ok=%v err=%v", ok, err)
+	}
+	if len(reloaded.Media) != 2 || !reloaded.Media[0].FromOrigin || reloaded.Media[0].FromNestedOrigin ||
+		!reloaded.Media[1].FromOrigin || !reloaded.Media[1].FromNestedOrigin ||
+		len(reloaded.NotePages) != 2 || !reloaded.NotePages[0].FromOrigin || reloaded.NotePages[0].FromNestedOrigin ||
+		!reloaded.NotePages[1].FromOrigin || !reloaded.NotePages[1].FromNestedOrigin {
+		t.Fatalf("reloaded FromNestedOrigin mismatch: media=%+v pages=%+v", reloaded.Media, reloaded.NotePages)
+	}
+
+	// 4. MergeItemMetadata upgrades FromNestedOrigin (and implies FromOrigin) across KeepLocal, Union, and UseImported.
+	localOld := reloaded
+	localOld.Media = []MediaFile{
+		{Role: "image", Path: "images/01.jpg", FromOrigin: true},
+		{Role: "image", Path: "images/02.jpg", FromOrigin: false},
+	}
+	localOld.NotePages = []NotePageRecord{
+		{Index: 1, Kind: "image", Image: "images/01.jpg", FromOrigin: true},
+		{Index: 2, Kind: "image", Image: "images/02.jpg", FromOrigin: false},
+	}
+	for _, mode := range []string{MergeKeepLocal, MergeUnion, MergeUseImported} {
+		merged, _ := MergeItemMetadata(localOld, reloaded, mode, nil)
+		if len(merged.Media) != 2 || merged.Media[0].FromNestedOrigin || !merged.Media[1].FromOrigin || !merged.Media[1].FromNestedOrigin ||
+			len(merged.NotePages) != 2 || merged.NotePages[0].FromNestedOrigin || !merged.NotePages[1].FromOrigin || !merged.NotePages[1].FromNestedOrigin {
+			t.Fatalf("MergeItemMetadata(%s) lost/failed to upgrade FromNestedOrigin: media=%+v pages=%+v", mode, merged.Media, merged.NotePages)
+		}
+	}
+
+	// 5. PortableManifest round-trip preserves FromNestedOrigin.
+	portable, err := PortableManifest(reloaded)
+	if err != nil {
+		t.Fatalf("PortableManifest: %v", err)
+	}
+	reparsed, err := ParseItemMetadata(portable)
+	if err != nil || len(reparsed.Media) != 2 || !reparsed.Media[1].FromNestedOrigin || len(reparsed.NotePages) != 2 || !reparsed.NotePages[1].FromNestedOrigin {
+		t.Fatalf("PortableManifest round-trip lost FromNestedOrigin: err=%v media=%+v pages=%+v", err, reparsed.Media, reparsed.NotePages)
+	}
+
+	// 6. ArchiveItemSnapshot preserves FromNestedOrigin.
+	archived, err := store.ArchiveItemSnapshot(saved.ItemKey, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("ArchiveItemSnapshot: %v", err)
+	}
+	if len(archived.Media) != 2 || archived.Media[0].FromNestedOrigin || !archived.Media[1].FromOrigin || !archived.Media[1].FromNestedOrigin ||
+		len(archived.NotePages) != 2 || archived.NotePages[0].FromNestedOrigin || !archived.NotePages[1].FromOrigin || !archived.NotePages[1].FromNestedOrigin {
+		t.Fatalf("ArchiveItemSnapshot lost FromNestedOrigin: media=%+v pages=%+v", archived.Media, archived.NotePages)
 	}
 }

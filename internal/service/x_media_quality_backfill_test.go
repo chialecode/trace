@@ -983,3 +983,123 @@ func TestXBackfillV4ToV5EndToEndUpgradeAndConvergence(t *testing.T) {
 		t.Fatalf("after v5 backfill, scanSiteBackfillCandidates(X) = (%d, %v), want 0 (anti-loop)", len(afterCands), err)
 	}
 }
+
+func TestBuildXWorkPlanFromPostNestedOriginMedia(t *testing.T) {
+	t.Parallel()
+	loc := testLocations(t)
+	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+
+	// 1. RT -> Quote with media on both middle and inner: Pages preserve FromNestedOrigin accurately.
+	rtMixed := &x.Post{
+		ID:        "1909900000000000001",
+		Author:    x.AuthorSummary{RestID: "9401", ScreenName: "rt_u", Name: "RT User"},
+		IsRetweet: true,
+		Retweeted: &x.Post{
+			ID:      "1909900000000000002",
+			Author:  x.AuthorSummary{RestID: "9402", ScreenName: "mid_u", Name: "Mid User"},
+			Text:    "middle text",
+			IsQuote: true,
+			Media: []x.MediaItem{{
+				Index: 1, MediaKey: "3_mid_p1", Kind: x.MediaKindPhoto,
+				ImageURL: "https://pbs.twimg.com/media/SynthMid1?format=jpg&name=orig",
+			}},
+			Quoted: &x.Post{
+				ID:     "1909900000000000003",
+				Author: x.AuthorSummary{RestID: "9403", ScreenName: "in_u", Name: "Inner User"},
+				Text:   "inner text",
+				Media: []x.MediaItem{{
+					Index: 1, MediaKey: "3_in_p1", Kind: x.MediaKindPhoto,
+					ImageURL: "https://pbs.twimg.com/media/SynthIn1?format=png&name=orig",
+				}},
+			},
+		},
+	}
+	planMixed, err := b.buildXWorkPlanFromPost(rtMixed)
+	if err != nil {
+		t.Fatalf("buildXWorkPlanFromPost(rtMixed): %v", err)
+	}
+	if len(planMixed.Pages) != 2 ||
+		!planMixed.Pages[0].FromOrigin || planMixed.Pages[0].FromNestedOrigin ||
+		!planMixed.Pages[1].FromOrigin || !planMixed.Pages[1].FromNestedOrigin {
+		t.Fatalf("planMixed.Pages flags mismatch: %+v", planMixed.Pages)
+	}
+	effItems, _, _ := rtMixed.EffectiveMediaWithOrigin()
+	dtos := mapXMediaItems(effItems)
+	if len(dtos) != 2 || dtos[0].FromNestedOrigin || !dtos[1].FromOrigin || !dtos[1].FromNestedOrigin {
+		t.Fatalf("mapXMediaItems FromNestedOrigin mismatch: %+v", dtos)
+	}
+
+	// 2. RT -> Quote -> Single progressive MP4 video propagates VideoFromNestedOrigin=true.
+	rtSingleVid := &x.Post{
+		ID:        "1909900000000000011",
+		Author:    x.AuthorSummary{RestID: "9401", ScreenName: "rt_u", Name: "RT User"},
+		IsRetweet: true,
+		Retweeted: &x.Post{
+			ID:      "1909900000000000012",
+			Author:  x.AuthorSummary{RestID: "9402", ScreenName: "mid_u", Name: "Mid User"},
+			IsQuote: true,
+			Quoted: &x.Post{
+				ID:     "1909900000000000013",
+				Author: x.AuthorSummary{RestID: "9403", ScreenName: "in_u", Name: "Inner User"},
+				Media: []x.MediaItem{{
+					Index: 1, MediaKey: "7_in_mp4", Kind: x.MediaKindVideo,
+					Width: 1280, Height: 720, DurationSec: 8,
+					ImageURL:     "https://pbs.twimg.com/ext_tw_video_thumb/in_mp4/pu/img/thumb.jpg",
+					VideoURL:     "https://video.twimg.com/ext_tw_video/in_mp4/pu/vid/avc1/1280x720/hi.mp4",
+					VideoBitrate: 2176000,
+				}},
+			},
+		},
+	}
+	planSingle, err := b.buildXWorkPlanFromPost(rtSingleVid)
+	if err != nil {
+		t.Fatalf("buildXWorkPlanFromPost(rtSingleVid): %v", err)
+	}
+	if !planSingle.VideoFromOrigin || !planSingle.VideoFromNestedOrigin || len(planSingle.Pages) != 0 {
+		t.Fatalf("planSingle = (vidOrig=%v vidNested=%v pages=%d), want true/true/0", planSingle.VideoFromOrigin, planSingle.VideoFromNestedOrigin, len(planSingle.Pages))
+	}
+
+	// 3. RT -> Quote -> Single HLS-only video routes to single-video path with VideoFromOrigin+VideoFromNestedOrigin.
+	rtSingleHLS := &x.Post{
+		ID:        "1909900000000000021",
+		Author:    x.AuthorSummary{RestID: "9401", ScreenName: "rt_u", Name: "RT User"},
+		IsRetweet: true,
+		Retweeted: &x.Post{
+			ID:      "1909900000000000022",
+			Author:  x.AuthorSummary{RestID: "9402", ScreenName: "mid_u", Name: "Mid User"},
+			IsQuote: true,
+			Quoted: &x.Post{
+				ID:     "1909900000000000023",
+				Author: x.AuthorSummary{RestID: "9403", ScreenName: "in_u", Name: "Inner User"},
+				Media: []x.MediaItem{{
+					Index: 1, MediaKey: "7_in_hls", Kind: x.MediaKindVideo,
+					HLSOnly:  true,
+					ImageURL: "https://pbs.twimg.com/ext_tw_video_thumb/in_hls/pu/img/thumb.jpg",
+				}},
+			},
+		},
+	}
+	planHLS, err := b.buildXWorkPlanFromPost(rtSingleHLS)
+	if err != nil {
+		t.Fatalf("buildXWorkPlanFromPost(rtSingleHLS): %v", err)
+	}
+	if !planHLS.HLSOnly || !planHLS.VideoFromOrigin || !planHLS.VideoFromNestedOrigin || len(planHLS.Pages) != 0 {
+		t.Fatalf("planHLS = (hls=%v vidOrig=%v vidNested=%v pages=%d), want true/true/true/0", planHLS.HLSOnly, planHLS.VideoFromOrigin, planHLS.VideoFromNestedOrigin, len(planHLS.Pages))
+	}
+
+	// 4. buildXPlannedPageFromMedia preserves FromNestedOrigin.
+	pg := buildXPlannedPageFromMedia(x.MediaItem{
+		MediaKey:         "7_in_mp4",
+		Kind:             x.MediaKindVideo,
+		FromOrigin:       true,
+		FromNestedOrigin: true,
+		VideoURL:         "https://video.twimg.com/ext_tw_video/in_mp4/pu/vid/avc1/1280x720/hi.mp4",
+	}, 1)
+	if !pg.FromOrigin || !pg.FromNestedOrigin {
+		t.Fatalf("buildXPlannedPageFromMedia lost FromNestedOrigin: %+v", pg)
+	}
+}

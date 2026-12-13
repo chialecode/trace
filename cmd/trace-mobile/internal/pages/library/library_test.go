@@ -1274,3 +1274,327 @@ func TestLibraryDetailXArticleRichBlocksAndOfflineViewer(t *testing.T) {
 	}
 	p.OnDisconnected()
 }
+
+func assertDetailRectInside(t *testing.T, childLabel string, child, parent ui.Rect) {
+	t.Helper()
+	if child.W <= 0 || child.H <= 0 || parent.W <= 0 || parent.H <= 0 {
+		t.Fatalf("%s bounds empty: child=%+v parent=%+v", childLabel, child, parent)
+	}
+	const eps = float32(1.5)
+	if child.X < parent.X-eps || child.Y < parent.Y-eps ||
+		child.X+child.W > parent.X+parent.W+eps ||
+		child.Y+child.H > parent.Y+parent.H+eps {
+		t.Fatalf("%s rect %+v is NOT contained inside parent rect %+v", childLabel, child, parent)
+	}
+}
+
+func TestLibraryDetailNestedOriginMediaAttributionAndPrimaryFallback(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 30, 0, 0, time.UTC).Unix()
+
+	// 1. Non-thread offline detail: RT -> Quote -> Nested Quote (image + GIF, mirrored Media, nested Card, depth-3 cap).
+	imgKey := "x:dynamic:1900000000000422101"
+	imgDet := companionapi.LibraryItemDetail{
+		ItemKey:        imgKey,
+		ID:             "1900000000000422101",
+		Site:           "x",
+		Kind:           "dynamic",
+		TypeLabel:      "转发帖子",
+		Status:         "complete",
+		Title:          "RT @mid_det: 详情中间评语",
+		Text:           "RT @mid_det: 详情中间评语",
+		PubTs:          now - 60,
+		AuthorUID:      "u-det-rt",
+		AuthorName:     "详情转发者",
+		AuthorUniqueID: "det_rt",
+		NotePages: []companionapi.NotePageDTO{
+			{Index: 1, Kind: "image", FromOrigin: true, FromNestedOrigin: true, Image: "images/01.png", Width: 640, Height: 800},
+			{Index: 2, Kind: "video", GIF: true, FromOrigin: true, FromNestedOrigin: true, Image: "images/02.png", Video: "images/02.mp4", Width: 360, Height: 360, Duration: 3},
+		},
+		Media: []companionapi.MediaFileDTO{
+			{Role: "image", Path: "images/01.png", FromOrigin: true, FromNestedOrigin: true, Width: 640, Height: 800},
+			{Role: "cover", Path: "images/02.png", FromOrigin: true, FromNestedOrigin: true, Width: 360, Height: 360},
+			{Role: "video", Path: "images/02.mp4", GIF: true, FromOrigin: true, FromNestedOrigin: true, Duration: 3},
+		},
+		Origin: &companionapi.ItemOriginDTO{
+			Site:           "x",
+			ID:             "1900000000000422102",
+			AuthorName:     "详情中间作者",
+			AuthorUniqueID: "mid_det",
+			Text:           "详情中间评语",
+			Origin: &companionapi.ItemOriginDTO{
+				Site:           "x",
+				ID:             "1900000000000422103",
+				AuthorName:     "详情最内层画师",
+				AuthorUniqueID: "inner_det_art",
+				Card: &companionapi.ItemRichCardDTO{
+					Kind:  "link",
+					Label: "详情卡片",
+					Title: "详情内层附带卡片",
+					URL:   "https://example.com/detail-nested-card",
+				},
+				Origin: &companionapi.ItemOriginDTO{
+					Site:       "x",
+					ID:         "1900000000000422104",
+					AuthorName: "详情超深层",
+					Text:       "详情第三层不应展示",
+				},
+			},
+		},
+	}
+
+	dOuter, dOrig, dNested, _, _, dHasOuterVid := splitDetailMediaByOrigin(imgDet)
+	if len(dOuter.Images) != 0 || len(dOuter.Videos) != 0 || dHasOuterVid {
+		t.Fatalf("detail outer media must be empty, got imgs=%+v vids=%+v hasOuter=%v", dOuter.Images, dOuter.Videos, dHasOuterVid)
+	}
+	if len(dOrig.Images) != 0 || len(dOrig.Videos) != 0 {
+		t.Fatalf("detail middle origin media must be empty, got %+v", dOrig)
+	}
+	if len(dNested.Images) != 2 || len(dNested.Videos) != 0 ||
+		dNested.Images[0].RelPath != "images/01.png" ||
+		dNested.Images[1].RelPath != "images/02.png" || !dNested.Images[1].GIF || dNested.Images[1].MotionRelPath != "images/02.mp4" {
+		t.Fatalf("detail nested media mismatch: %+v", dNested)
+	}
+
+	// 2. Standalone nested video in offline detail.
+	vidKey := "x:dynamic:1900000000000422111"
+	vidDet := companionapi.LibraryItemDetail{
+		ItemKey:        vidKey,
+		ID:             "1900000000000422111",
+		Site:           "x",
+		Kind:           "dynamic",
+		TypeLabel:      "转发帖子",
+		Status:         "complete",
+		Title:          "RT @mid_det: 详情视频引用",
+		Text:           "RT @mid_det: 详情视频引用",
+		PubTs:          now - 50,
+		Duration:       28,
+		AuthorUID:      "u-det-rt",
+		AuthorName:     "详情转发者",
+		AuthorUniqueID: "det_rt",
+		Media: []companionapi.MediaFileDTO{
+			{Role: "cover", Path: "cover.png", FromOrigin: true, FromNestedOrigin: true, Width: 640, Height: 360},
+			{Role: "video", Path: "video.mp4", FromOrigin: true, FromNestedOrigin: true, Duration: 28, Width: 640, Height: 360},
+		},
+		Origin: &companionapi.ItemOriginDTO{
+			Site:                  "x",
+			ID:                    "1900000000000422112",
+			AuthorName:            "详情中间作者",
+			AuthorUniqueID:        "mid_det",
+			Text:                  "详情视频引用",
+			VideoFromOrigin:       true,
+			VideoFromNestedOrigin: true,
+			Origin: &companionapi.ItemOriginDTO{
+				Site:           "x",
+				ID:             "1900000000000422113",
+				AuthorName:     "详情最内层视频作者",
+				AuthorUniqueID: "inner_det_vid",
+				Title:          "详情内层嵌套视频",
+				Text:           "详情内层嵌套视频正文",
+			},
+		},
+	}
+	vOuter, vOrig, vNested, _, _, vHasOuter := splitDetailMediaByOrigin(vidDet)
+	if vHasOuter || len(vOuter.Videos) != 0 || len(vOrig.Videos) != 0 || len(vNested.Videos) != 1 || vNested.Videos[0].Req.Tracks[0].RelPath != "video.mp4" {
+		t.Fatalf("detail standalone nested video split wrong: outer=%+v hasOuter=%v orig=%+v nested=%+v", vOuter, vHasOuter, vOrig, vNested)
+	}
+
+	// 3. Non-drop fallback when nested origin is unavailable.
+	fbDet := imgDet
+	fbDet.Origin = &companionapi.ItemOriginDTO{
+		Site:       "x",
+		ID:         "1900000000000422122",
+		AuthorName: "详情中间层",
+		Text:       "内层不可用回退",
+		Origin:     &companionapi.ItemOriginDTO{Site: "x", Unavailable: true},
+	}
+	_, fbOrig, fbNested, _, _, _ := splitDetailMediaByOrigin(fbDet)
+	if len(fbOrig.Images) != 2 || len(fbNested.Images) != 0 {
+		t.Fatalf("detail unavailable nested origin must fallback to middle, got orig=%d nested=%d", len(fbOrig.Images), len(fbNested.Images))
+	}
+
+	// 4. Thread offline detail with outer + middle + nested media.
+	threadKey := "x:dynamic:1900000000000422131"
+	threadDet := companionapi.LibraryItemDetail{
+		ItemKey:        threadKey,
+		ID:             "1900000000000422131",
+		Site:           "x",
+		Kind:           "dynamic",
+		TypeLabel:      "引用帖子",
+		Status:         "complete",
+		Text:           "详情串一\n\n详情串二",
+		PubTs:          now - 40,
+		AuthorUID:      "u-det-t",
+		AuthorName:     "详情串作者",
+		AuthorUniqueID: "det_t_422",
+		NotePages: []companionapi.NotePageDTO{
+			{Index: 1, Kind: "image", Image: "images/01_outer.png", Width: 400, Height: 300},
+			{Index: 2, Kind: "image", FromOrigin: true, Image: "images/02_mid.png", Width: 400, Height: 300},
+			{Index: 3, Kind: "image", FromOrigin: true, FromNestedOrigin: true, Image: "images/03_inner.png", Width: 400, Height: 300},
+		},
+		Origin: &companionapi.ItemOriginDTO{
+			Site:       "x",
+			ID:         "1900000000000422132",
+			AuthorName: "详情串中层",
+			Text:       "详情串中层正文",
+			Origin: &companionapi.ItemOriginDTO{
+				Site:       "x",
+				ID:         "1900000000000422133",
+				AuthorName: "详情串内层",
+				Text:       "详情串内层正文",
+			},
+		},
+		Thread: []companionapi.ThreadPartDTO{
+			{ID: "1900000000000422131", PubTs: now - 40, Text: "详情串一", MediaIndexes: []int{1}},
+			{ID: "1900000000000422139", PubTs: now - 30, Text: "详情串二"},
+		},
+	}
+	tParts, tFocal, tOrig, tNested, tOK := resolveMobileDetailThreadMedia(threadDet)
+	if !tOK || len(tParts) != 2 || tFocal != 0 ||
+		len(tParts[0].Images) != 1 || tParts[0].Images[0].RelPath != "images/01_outer.png" ||
+		len(tOrig.Images) != 1 || tOrig.Images[0].RelPath != "images/02_mid.png" ||
+		len(tNested.Images) != 1 || tNested.Images[0].RelPath != "images/03_inner.png" {
+		t.Fatalf("detail thread nested split mismatch: ok=%v focal=%d orig=%+v nested=%+v", tOK, tFocal, tOrig, tNested)
+	}
+
+	// 5. Widget render + openDetailPrimaryMedia fallback + geometric containment across 360/412/800dp.
+	srv, host, cleanup := newSyntheticLibServer(t, 1)
+	defer cleanup()
+	srv.mu.Lock()
+	srv.details[imgKey] = imgDet
+	srv.details[vidKey] = vidDet
+	srv.details[threadKey] = threadDet
+	srv.mu.Unlock()
+
+	p := New()
+	p.nowFn = func() time.Time { return time.Unix(now, 0).UTC() }
+	var openedImgs []mediaview.ImageItem
+	openedIdx := -1
+	p.openImageFn = func(_ pagekit.Host, items []mediaview.ImageItem, idx int) {
+		openedImgs = append([]mediaview.ImageItem(nil), items...)
+		openedIdx = idx
+	}
+	var openedVid mediaview.VideoRequest
+	p.openVideoFn = func(_ pagekit.Host, req mediaview.VideoRequest) {
+		openedVid = req
+	}
+
+	// Grid-tap primary media opener must still locate nested images and nested video.
+	p.openDetailPrimaryMedia(host, imgDet)
+	if len(openedImgs) != 2 || openedImgs[0].RelPath != "images/01.png" {
+		t.Fatalf("openDetailPrimaryMedia(imgDet) = %+v, want 2 nested images", openedImgs)
+	}
+	p.openDetailPrimaryMedia(host, vidDet)
+	if len(openedVid.Tracks) != 1 || openedVid.Tracks[0].RelPath != "video.mp4" {
+		t.Fatalf("openDetailPrimaryMedia(vidDet) = %+v, want video.mp4", openedVid)
+	}
+	openedImgs, openedIdx, openedVid = nil, -1, mediaview.VideoRequest{}
+
+	notify := make(chan struct{}, 32)
+	host.onUpdate = func() {
+		select {
+		case notify <- struct{}{}:
+		default:
+		}
+	}
+
+	p.OnConnected(host)
+	tt := newMobileTester(func(c *ui.Context) {
+		c.SetTheme(theme.TraceTheme())
+		p.View(c, host)
+	}, 412, 1800)
+
+	waitText := func(target string) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			if tt.HasText(target) {
+				return
+			}
+			select {
+			case <-notify:
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		t.Fatalf("timed out waiting for %q; texts=%v", target, tt.Texts())
+	}
+
+	// Render imgDet and verify nested containment + GIF badge + click.
+	p.openItemDetail(host, imgKey)
+	settleAnim(tt)
+	waitText("详情内层附带卡片")
+	if tt.HasText("详情第三层不应展示") {
+		t.Fatalf("detail rendered depth-3 nested origin; texts=%v", tt.Texts())
+	}
+	if tt.HasText("图片（2）") {
+		t.Fatalf("detail must NOT render nested-only images under outer 图片（2） header; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("GIF") || tt.HasText("实况") {
+		t.Fatalf("detail nested GIF badge mismatch; texts=%v", tt.Texts())
+	}
+	nestedImgBox, ok := tt.Find("内层引用卡片 1900000000000422103")
+	if !ok {
+		t.Fatalf("missing detail nested image box")
+	}
+	tile1, ok := tt.Find("查看图片 1 / 2")
+	if !ok {
+		t.Fatalf("missing detail tile 1 / 2")
+	}
+	tile2, ok := tt.Find("查看图片 2 / 2")
+	if !ok {
+		t.Fatalf("missing detail tile 2 / 2")
+	}
+	assertDetailRectInside(t, "查看图片 1 / 2", tile1, nestedImgBox)
+	assertDetailRectInside(t, "查看图片 2 / 2", tile2, nestedImgBox)
+	if err := tt.Click("查看图片 2 / 2"); err != nil {
+		t.Fatalf("click detail nested GIF tile failed: %v", err)
+	}
+	if len(openedImgs) != 2 || openedIdx != 1 || !openedImgs[1].GIF {
+		t.Fatalf("detail nested image click opened (%+v, idx=%d), want 2 nested images at idx 1", openedImgs, openedIdx)
+	}
+	for _, w := range []int{360, 412, 800} {
+		tt.SetSize(w, 1800)
+		tt.Frame()
+		assertNoHorizontalOverflow(t, tt, w)
+	}
+
+	// Render vidDet and verify nested video containment + click.
+	host.Back()
+	settleAnim(tt)
+	p.openItemDetail(host, vidKey)
+	settleAnim(tt)
+	waitText("详情内层嵌套视频正文")
+	nestedVidBox, ok := tt.Find("内层引用卡片 1900000000000422113")
+	if !ok {
+		t.Fatalf("missing detail nested video box")
+	}
+	vidBtn, ok := tt.Find("播放 详情内层嵌套视频")
+	if !ok {
+		t.Fatalf("missing detail nested video button; texts=%v", tt.Texts())
+	}
+	assertDetailRectInside(t, "播放 详情内层嵌套视频", vidBtn, nestedVidBox)
+	if err := tt.Click("播放 详情内层嵌套视频"); err != nil {
+		t.Fatalf("click detail nested video failed: %v", err)
+	}
+	if len(openedVid.Tracks) != 1 || openedVid.Tracks[0].RelPath != "video.mp4" {
+		t.Fatalf("detail nested video opened %+v, want video.mp4", openedVid)
+	}
+	for _, w := range []int{360, 412, 800} {
+		tt.SetSize(w, 1800)
+		tt.Frame()
+		assertNoHorizontalOverflow(t, tt, w)
+	}
+
+	// Render threadDet and verify zero overflow at 360/412/800dp.
+	host.Back()
+	settleAnim(tt)
+	p.openItemDetail(host, threadKey)
+	settleAnim(tt)
+	waitText("详情串内层正文")
+	for _, w := range []int{360, 412, 800} {
+		tt.SetSize(w, 1800)
+		tt.Frame()
+		assertNoHorizontalOverflow(t, tt, w)
+	}
+	p.OnDisconnected()
+}

@@ -320,73 +320,190 @@ func (p *Page) renderFeedItemCard(c *ui.Context, h pagekit.Host, item companiona
 				})
 			}
 
-			// Forwarded origin quote.
+			// Layer-attributed media splitting (outer / origin / nested origin).
+			outerMedia, origMedia, nestedMedia := splitSubFeedMediaByOrigin(item)
+
+			// Outer media section: video/live playback or image gallery.
+			if len(outerMedia.Videos) > 0 {
+				p.renderVideoPreviewCard(c, h, item, outerMedia.Videos)
+			}
+			if len(outerMedia.Images) > 0 {
+				p.renderImageGrid(c, h, item, outerMedia.Images)
+			}
+
+			// Forwarded / quoted origin card (strictly capped at 1 nested level, DEC-091).
 			if item.Origin != nil {
-				ui.Column(c).FillWidth().Padding(10, 12).Radius(10).Background(theme.ColorBgPanel).Border(1, theme.ColorBorder).Gap(4).ClipX().Children(func() {
-					if item.Origin.AuthorName != "" {
-						ui.Text(c, "@"+item.Origin.AuthorName).FontSize(12).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine()
+				p.renderSubOriginBoxDepth(c, h, item, item.Site, item.Origin, origMedia, nestedMedia, 0)
+			}
+		})
+}
+
+func (p *Page) renderSubOriginBoxDepth(
+	c *ui.Context,
+	h pagekit.Host,
+	item companionapi.FeedItem,
+	fallbackSite string,
+	orig *companionapi.ItemOriginDTO,
+	media subOriginMedia,
+	nestedMedia subOriginMedia,
+	depth int,
+) {
+	if orig == nil {
+		return
+	}
+	bg := theme.ColorBgPanel
+	padV, padH := float32(10), float32(12)
+	radius := float32(10)
+	boxLabel := "原内容卡片 " + firstNonEmpty(orig.ID, orig.AuthorName, "origin")
+	linkPrefix := "orig-link-"
+	linkLabelPrefix := "打开原内容链接："
+	if depth > 0 {
+		bg = theme.ColorBgMain
+		padV, padH = 8, 10
+		radius = 8
+		boxLabel = "内层引用卡片 " + firstNonEmpty(orig.ID, orig.AuthorName, "nested")
+		linkPrefix = "nested-orig-link-"
+		linkLabelPrefix = "打开内层原内容链接："
+	}
+	ui.Column(c).Label(boxLabel).FillWidth().Padding(padV, padH).Radius(radius).Background(bg).Border(1, theme.ColorBorder).Gap(6).ClipX().Children(func() {
+		origSite := firstNonEmpty(orig.Site, fallbackSite)
+		origAuthor := strings.TrimSpace(orig.AuthorName)
+		origHandle := strings.TrimPrefix(strings.TrimSpace(orig.AuthorUniqueID), "@")
+		if origAuthor != "" || origHandle != "" {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).ClipX().Children(func() {
+				if origAuthor != "" {
+					display := "@" + origAuthor
+					if strings.EqualFold(strings.TrimSpace(origSite), "x") && origHandle != "" {
+						display = origAuthor
 					}
-					if item.Origin.Unavailable {
-						ui.Text(c, firstNonEmpty(item.Origin.UnavailableReason, "原内容已不可见")).
-							FontSize(12).TextColor(theme.ColorTextMuted).MaxLines(2)
-					} else {
-						origTxt := firstNonEmpty(item.Origin.Text, item.Origin.Title)
-						if origTxt != "" {
-							ui.Text(c, origTxt).FontSize(13).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMain).MaxLines(4)
-						}
-						origLinkSource := origTxt
-						if item.Origin.Title != "" && item.Origin.Title != origTxt {
-							if origLinkSource != "" {
-								origLinkSource = item.Origin.Title + "\n" + origLinkSource
-							} else {
-								origLinkSource = item.Origin.Title
-							}
-						}
-						origSite := firstNonEmpty(item.Origin.Site, item.Site)
-						if origLinks := mediaview.ExtractLinksForSite(origSite, origLinkSource, item.Origin.Links); len(origLinks) > 0 {
-							ui.Row(c).FillWidth().Gap(6).Wrap().ClipX().Children(func() {
-								for idx, lnk := range origLinks {
-									l := lnk
-									btn := ui.ButtonBase(c.Key("orig-link-"+fmt.Sprint(idx))).
-										Label("打开原内容链接："+firstNonEmpty(l.Label, l.URL)).
-										Padding(4, 8).Radius(6).Background(theme.ColorAccentBg)
-									btn.Children(func() {
-										ui.Text(c, "↗ "+firstNonEmpty(l.Label, l.URL)).FontSize(12).TextColor(theme.ColorAccent).SingleLine()
-									})
-									if btn.Clicked() {
-										_ = h.OpenExternal(l.URL)
-									}
-								}
-							})
-						}
+					ui.Text(c, display).FontSize(12).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
+				}
+				if origHandle != "" && (!strings.EqualFold(origHandle, origAuthor) || origAuthor == "") {
+					ui.Text(c, "@"+origHandle).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
+				}
+			})
+		}
+		if orig.Unavailable {
+			ui.Text(c, firstNonEmpty(orig.UnavailableReason, "原内容已不可见")).
+				FontSize(12).TextColor(theme.ColorTextMuted).MaxLines(2)
+			return
+		}
+		origTxt := firstNonEmpty(orig.Text, orig.Title)
+		if origTxt != "" {
+			ui.Text(c, origTxt).FontSize(13).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMain).MaxLines(4)
+		}
+		origLinkSource := origTxt
+		if orig.Title != "" && orig.Title != origTxt {
+			if origLinkSource != "" {
+				origLinkSource = orig.Title + "\n" + origLinkSource
+			} else {
+				origLinkSource = orig.Title
+			}
+		}
+		if origLinks := mediaview.ExtractLinksForSite(origSite, origLinkSource, orig.Links); len(origLinks) > 0 {
+			ui.Row(c).FillWidth().Gap(6).Wrap().ClipX().Children(func() {
+				for idx, lnk := range origLinks {
+					l := lnk
+					btn := ui.ButtonBase(c.Key(linkPrefix+fmt.Sprint(idx))).
+						Label(linkLabelPrefix+firstNonEmpty(l.Label, l.URL)).
+						Padding(4, 8).Radius(6).Background(theme.ColorAccentBg)
+					btn.Children(func() {
+						ui.Text(c, "↗ "+firstNonEmpty(l.Label, l.URL)).FontSize(12).TextColor(theme.ColorAccent).SingleLine()
+					})
+					if btn.Clicked() {
+						_ = h.OpenExternal(l.URL)
 					}
+				}
+			})
+		}
+		if len(media.Videos) > 0 {
+			p.renderVideoPreviewCardSized(c, h, item, media.Videos, true, depth > 0)
+		}
+		if len(media.Images) > 0 {
+			p.renderImageGrid(c, h, item, media.Images)
+		}
+		if orig.Card != nil {
+			p.renderSubRichCard(c, h, orig.Card)
+		}
+		// Strictly cap nested origin recursion at 1 level (DEC-091).
+		if depth == 0 && orig.Origin != nil {
+			p.renderSubOriginBoxDepth(c, h, item, origSite, orig.Origin, nestedMedia, subOriginMedia{}, depth+1)
+		}
+	})
+}
+
+func (p *Page) renderSubRichCard(c *ui.Context, h pagekit.Host, card *companionapi.ItemRichCardDTO) {
+	ui.Column(c).
+		FillWidth().
+		Padding(8, 10).
+		Radius(8).
+		Background(theme.ColorBgPanel).
+		Border(1, theme.ColorBorder).
+		Gap(4).
+		ClipX().
+		Children(func() {
+			if card.Label != "" {
+				ui.Text(c, card.Label).FontSize(11).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine()
+			}
+			if card.Title != "" {
+				ui.Text(c, card.Title).FontSize(13).FontWeight(600).TextColor(theme.ColorTextMain).MaxLines(2)
+			}
+			if card.Desc != "" {
+				ui.Text(c, card.Desc).FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted).MaxLines(2)
+			}
+			if mediaview.IsSafeExternalURL(card.URL) {
+				u := card.URL
+				btn := ui.ButtonBase(c).
+					Label("打开外链 "+firstNonEmpty(card.Title, card.Label)).
+					Padding(2, 0)
+				btn.Children(func() {
+					ui.Text(c, "在浏览器中打开").FontSize(12).FontWeight(500).TextColor(theme.ColorAccent).SingleLine()
 				})
-			}
-
-			// Media section: video/live playback or image gallery.
-			videos := collectPlayableVideos(item)
-			if len(videos) > 0 {
-				p.renderVideoPreviewCard(c, h, item, videos)
-			}
-
-			imgs := collectFeedImages(item)
-			if len(imgs) > 0 {
-				p.renderImageGrid(c, h, item, imgs)
+				if btn.Clicked() {
+					_ = h.OpenExternal(u)
+				}
 			}
 		})
 }
 
 func (p *Page) renderVideoPreviewCard(c *ui.Context, h pagekit.Host, item companionapi.FeedItem, videos []playableSegment) {
+	p.renderVideoPreviewCardSized(c, h, item, videos, false, false)
+}
+
+func (p *Page) renderVideoPreviewCardSized(c *ui.Context, h pagekit.Host, item companionapi.FeedItem, videos []playableSegment, inOrigin, nested bool) {
 	coverRel := item.CoverRelPath
+	durSec := item.Duration
+	qualSpec := item.QualitySummary
+	cardLabel := "播放视频：" + firstNonEmpty(item.Title, item.ItemKey)
+	if len(videos) > 0 {
+		if videos[0].CoverRelPath != "" {
+			coverRel = videos[0].CoverRelPath
+		}
+		if videos[0].DurationSec > 0 {
+			durSec = videos[0].DurationSec
+		}
+		if videos[0].QualityName != "" {
+			qualSpec = videos[0].QualityName
+		}
+		if inOrigin && videos[0].Label != "" {
+			cardLabel = "播放视频：" + videos[0].Label
+		}
+	}
 	var bmp *ui.Bitmap
 	if coverRel != "" && item.ItemKey != "" {
 		bmp = p.lookupBitmap(h, companionapi.MediaPath(item.ItemKey, coverRel)+"?w=480", 480)
 	}
+	cardH := float32(180)
+	if nested {
+		cardH = 120
+	} else if inOrigin {
+		cardH = 144
+	}
 
 	btn := ui.ButtonBase(c).
-		Label("播放视频：" + firstNonEmpty(item.Title, item.ItemKey)).
+		Label(cardLabel).
 		FillWidth().
-		Height(180).
+		Height(cardH).
 		Radius(12).
 		Background(ui.Hex("#18181b")).
 		Clip()
@@ -397,9 +514,9 @@ func (p *Page) renderVideoPreviewCard(c *ui.Context, h pagekit.Host, item compan
 		// Center play badge & bottom metadata strip layered over the full-bleed cover.
 		ui.Column(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Justify(ui.SpaceBetween).Padding(10).Children(func() {
 			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-				if item.QualitySummary != "" {
+				if qualSpec != "" {
 					ui.Box(c).Padding(3, 8).Radius(6).Background(ui.RGBA(0, 0, 0, 0.65)).Children(func() {
-						ui.Text(c, item.QualitySummary).FontSize(11).TextColor(theme.ColorWhite).SingleLine()
+						ui.Text(c, qualSpec).FontSize(11).TextColor(theme.ColorWhite).SingleLine()
 					})
 				}
 			})
@@ -424,7 +541,7 @@ func (p *Page) renderVideoPreviewCard(c *ui.Context, h pagekit.Host, item compan
 				} else {
 					ui.Box(c)
 				}
-				if dur := formatDurationSec(item.Duration); dur != "" {
+				if dur := formatDurationSec(durSec); dur != "" {
 					ui.Box(c).Padding(2, 7).Radius(6).Background(ui.RGBA(0, 0, 0, 0.65)).Children(func() {
 						ui.Text(c, dur).FontSize(11).TextColor(theme.ColorWhite).SingleLine()
 					})
@@ -483,6 +600,15 @@ func (p *Page) renderImageGrid(c *ui.Context, h pagekit.Host, item companionapi.
 						} else {
 							ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Center().Children(func() {
 								ui.Text(c, "图片").FontSize(12).TextColor(theme.ColorTextFaint).SingleLine()
+							})
+						}
+						if img.Motion != "" && !img.GIF {
+							ui.Box(c).Absolute().Top(6).Left(6).Padding(2, 6).Radius(4).Background(ui.RGBA(0, 0, 0, 0.62)).Children(func() {
+								ui.Text(c, "实况").FontSize(10).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
+							})
+						} else if img.GIF {
+							ui.Box(c).Absolute().Top(6).Left(6).Padding(2, 6).Radius(4).Background(ui.RGBA(0, 0, 0, 0.62)).Children(func() {
+								ui.Text(c, "GIF").FontSize(10).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
 							})
 						}
 						if idx == len(shown)-1 && len(imgs) > len(shown) {

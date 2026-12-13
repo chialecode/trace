@@ -589,32 +589,33 @@ func buildFixtureMediaBlobs() (*fixtureMediaBlobs, error) {
 }
 
 type fixtureEnv struct {
-	srv               *httptest.Server
-	tmpRoot           string
-	rawBackend        *service.Backend
-	backend           *screenshotBackend
-	douyinSecUID      string
-	weiboUID          string
-	xUID              string
-	xHandle           string
-	xOnlyUID          string
-	xOnlyHandle       string
-	primarySub        subscription.Subscription
-	auroraSub         subscription.Subscription
-	xOnlySub          subscription.Subscription
-	savedItem         library.ItemMetadata
-	savedLiveItem     library.ItemMetadata
-	savedPartialItem  library.ItemMetadata
-	savedDynamicItem  library.ItemMetadata
-	savedDouyinVideo  library.ItemMetadata
-	savedDouyinNote   library.ItemMetadata
-	savedWeiboPost    library.ItemMetadata
-	savedWeiboRetweet library.ItemMetadata
-	savedWeiboEdited  library.ItemMetadata
-	savedXPost        library.ItemMetadata
-	savedXRetweet     library.ItemMetadata
-	savedXThread      library.ItemMetadata
-	savedXArticle     library.ItemMetadata
+	srv                 *httptest.Server
+	tmpRoot             string
+	rawBackend          *service.Backend
+	backend             *screenshotBackend
+	douyinSecUID        string
+	weiboUID            string
+	xUID                string
+	xHandle             string
+	xOnlyUID            string
+	xOnlyHandle         string
+	primarySub          subscription.Subscription
+	auroraSub           subscription.Subscription
+	xOnlySub            subscription.Subscription
+	savedItem           library.ItemMetadata
+	savedLiveItem       library.ItemMetadata
+	savedPartialItem    library.ItemMetadata
+	savedDynamicItem    library.ItemMetadata
+	savedDouyinVideo    library.ItemMetadata
+	savedDouyinNote     library.ItemMetadata
+	savedWeiboPost      library.ItemMetadata
+	savedWeiboRetweet   library.ItemMetadata
+	savedWeiboEdited    library.ItemMetadata
+	savedXPost          library.ItemMetadata
+	savedXRetweet       library.ItemMetadata
+	savedXThread        library.ItemMetadata
+	savedXRTNestedMedia library.ItemMetadata
+	savedXArticle       library.ItemMetadata
 }
 
 func (e *fixtureEnv) close() {
@@ -1428,6 +1429,75 @@ func seedFixtures() (env *fixtureEnv, err error) {
 				PubTs: 1709978860,
 				Text:  threadPart3,
 			},
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	xRTNestedDir := filepath.Join(loc.DefaultCacheDir, "x", env.xUID+"_"+env.xHandle, "forwards", "1000000000000000022")
+	if err := os.MkdirAll(filepath.Join(xRTNestedDir, "images"), 0o700); err != nil {
+		return nil, err
+	}
+	_ = os.WriteFile(filepath.Join(xRTNestedDir, "images", "01.png"), portraitBytes, 0o600)
+	env.savedXRTNestedMedia, err = b.LibraryStore().SaveItem(xRTNestedDir, library.ItemMetadata{
+		Version:     1,
+		ID:          "1000000000000000022",
+		RawID:       "1000000000000000022",
+		Site:        "x",
+		Kind:        "dynamic",
+		DynamicType: "forward",
+		TypeLabel:   "转发帖子",
+		Status:      "complete",
+		Title:       "RT @synth_x_mid : 这张合成样图细节非常干净",
+		Text:        "RT @synth_x_mid : 这张合成样图细节非常干净",
+		URL:         "https://x.com/" + env.xHandle + "/status/1000000000000000022",
+		PubTs:       1709978100,
+		CachedAt:    "2026-03-02T12:28:00Z",
+		Author: library.ItemAuthor{
+			Site:     "x",
+			UID:      env.xUID,
+			UniqueID: env.xHandle,
+			Name:     "技术频道_X",
+		},
+		Via: &library.ItemVia{
+			Reason:    library.ViaForward,
+			Site:      "x",
+			UID:       env.xUID,
+			Name:      "技术频道_X",
+			DynamicID: "1000000000000000022",
+		},
+		Origin: &library.ItemOrigin{
+			Site:         "x",
+			ID:           "1000000000000000092",
+			CanonicalURL: "https://x.com/synth_x_mid/status/1000000000000000092",
+			Author: library.ItemAuthor{
+				Site:     "x",
+				UID:      "1000000000000000011",
+				UniqueID: "synth_x_mid",
+				Name:     "中层引用作者",
+			},
+			PubTs: 1709977500,
+			Text:  "这张合成样图细节非常干净",
+			Origin: &library.ItemOrigin{
+				Site:         "x",
+				ID:           "1000000000000000093",
+				CanonicalURL: "https://x.com/synth_x_artist/status/1000000000000000093",
+				Author: library.ItemAuthor{
+					Site:     "x",
+					UID:      "1000000000000000012",
+					UniqueID: "synth_x_artist",
+					Name:     "最内层原图作者",
+				},
+				PubTs: 1709976000,
+				Text:  "",
+			},
+		},
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "image", FromOrigin: true, FromNestedOrigin: true, Image: "images/01.png", Width: 270, Height: 360},
+		},
+		Media: []library.MediaFile{
+			{Role: "image", Path: "images/01.png", FromOrigin: true, FromNestedOrigin: true, Width: 270, Height: 360},
 		},
 	})
 	if err != nil {

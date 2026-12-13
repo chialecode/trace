@@ -1493,23 +1493,24 @@ func classifyBilibiliDynamicVsLocal(local library.ItemMetadata, dyn site.Dynamic
 func promoteSingleVideoPlanToSinglePage(plan WorkDownloadPlan) WorkDownloadPlan {
 	cp := plan
 	cp.Pages = []PlannedNotePage{{
-		Index:        1,
-		Kind:         "video",
-		MediaID:      plan.MediaID,
-		FromOrigin:   plan.VideoFromOrigin,
-		ImageURLs:    append([]string(nil), plan.CoverURLs...),
-		VideoURLs:    append([]string(nil), plan.VideoURLs...),
-		OriginalURLs: append([]string(nil), plan.OriginalURLs...),
-		Width:        plan.Width,
-		Height:       plan.Height,
-		DurationSec:  plan.DurationSec,
-		FPS:          plan.FPS,
-		Bitrate:      plan.Bitrate,
-		Codec:        plan.Codec,
-		Gear:         plan.VideoGear,
-		QualityName:  plan.QualityName,
-		DynamicRange: plan.DynamicRange,
-		HLSOnly:      plan.HLSOnly,
+		Index:            1,
+		Kind:             "video",
+		MediaID:          plan.MediaID,
+		FromOrigin:       plan.VideoFromOrigin,
+		FromNestedOrigin: plan.VideoFromNestedOrigin,
+		ImageURLs:        append([]string(nil), plan.CoverURLs...),
+		VideoURLs:        append([]string(nil), plan.VideoURLs...),
+		OriginalURLs:     append([]string(nil), plan.OriginalURLs...),
+		Width:            plan.Width,
+		Height:           plan.Height,
+		DurationSec:      plan.DurationSec,
+		FPS:              plan.FPS,
+		Bitrate:          plan.Bitrate,
+		Codec:            plan.Codec,
+		Gear:             plan.VideoGear,
+		QualityName:      plan.QualityName,
+		DynamicRange:     plan.DynamicRange,
+		HLSOnly:          plan.HLSOnly,
 	}}
 	cp.VideoURLs = nil
 	cp.OriginalURLs = nil
@@ -1572,6 +1573,7 @@ func preserveUnmatchedLocalPagesForPureDeletion(
 			if hasOrig {
 				outMF.Source = firstNonEmptyStr(origMF.Source, outMF.Source)
 				outMF.FromOrigin = origMF.FromOrigin
+				outMF.FromNestedOrigin = origMF.FromNestedOrigin
 				outMF.GIF = origMF.GIF
 				outMF.Motion = origMF.Motion
 				if origMF.Width > 0 && outMF.Width == 0 {

@@ -374,12 +374,13 @@ func (m *Manager) executeXSingleVideoTask(
 				missing = addMissingRecord(missing, "cover", "封面保存失败 ("+classifyDownloadError(cErr)+")")
 			}
 		} else if coverMedia != nil {
-			coverMedia.FromOrigin = plan.VideoFromOrigin
+			applyXPlanVideoOriginFlags(coverMedia, plan)
 			mediaFiles = replaceRoleMedia(mediaFiles, "cover", *coverMedia)
 			missing = clearMissingRecord(missing, "cover")
 		}
 	} else if sess.ShouldPreserveMonotonic() && localCoverPath != "" {
 		if copied, rErr := copyXLocalImageToStage(prev, localCoverPath, localCoverPath, "cover", workDir); rErr == nil {
+			applyXPlanVideoOriginFlags(copied, plan)
 			mediaFiles = append(mediaFiles, *copied)
 		}
 	}
@@ -413,9 +414,7 @@ func (m *Manager) executeXSingleVideoTask(
 	case !sess.HasProtectedLocal() && sess.Exists() && mediaIsValid(prev, videoRel):
 		for _, mf := range prev.Media {
 			if mf.Path == videoRel {
-				if plan.VideoFromOrigin {
-					mf.FromOrigin = true
-				}
+				applyXPlanVideoOriginFlags(&mf, plan)
 				m.setFileProgress(workTask, "video", videoRel, "completed", mf.Bytes, mf.Bytes, 0)
 				mediaFiles = mergeMediaFiles(mediaFiles, []library.MediaFile{mf})
 				missing = clearMissingRecord(missing, videoRel)
@@ -433,6 +432,7 @@ func (m *Manager) executeXSingleVideoTask(
 		if cErr != nil {
 			return cErr
 		}
+		applyXPlanVideoOriginFlags(copied, plan)
 		mediaFiles = append(mediaFiles, *copied)
 		if prev.DouyinVideo != nil {
 			cp := *prev.DouyinVideo
@@ -465,6 +465,7 @@ func (m *Manager) executeXSingleVideoTask(
 			if sess.HasProtectedLocal() {
 				if !sess.ForceOverwrite() && (!sess.IsConflict() || sameMediaID) && mediaIsValidOrLocallyModified(prev, videoRel) && ctx.Err() == nil && !isStorageError(vErr) && !isSiteStopError(vErr) {
 					if copied, cErr := copyLocalMediaToStageAllowModified(prev, videoRel, videoRel, "video", workDir); cErr == nil {
+						applyXPlanVideoOriginFlags(copied, plan)
 						mediaFiles = append(mediaFiles, *copied)
 						if prev.DouyinVideo != nil {
 							cp := *prev.DouyinVideo
@@ -496,6 +497,7 @@ func (m *Manager) executeXSingleVideoTask(
 			if cErr != nil {
 				return cErr
 			}
+			applyXPlanVideoOriginFlags(copied, plan)
 			m.setFileProgress(workTask, "video", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 			mediaFiles = append(mediaFiles, *copied)
 			if prev.DouyinVideo != nil {
@@ -509,7 +511,7 @@ func (m *Manager) executeXSingleVideoTask(
 				durSec = prev.Duration
 			}
 		} else {
-			vidMedia.FromOrigin = plan.VideoFromOrigin
+			applyXPlanVideoOriginFlags(vidMedia, plan)
 			mediaFiles = mergeMediaFiles(mediaFiles, []library.MediaFile{*vidMedia})
 			missing = clearMissingRecord(missing, videoRel)
 			durSec = vidMedia.Duration
@@ -546,6 +548,22 @@ func (m *Manager) executeXSingleVideoTask(
 	meta := buildMeta(status, mediaFiles, missing)
 	stampCacheStandardAndAssets(&meta, plan.EditTs, plan.EditCount, buildPlanAssetIDs(plan))
 	return sess.Commit(meta)
+}
+
+// applyXPlanVideoOriginFlags monotonically propagates origin and nested-origin
+// ownership flags from an X single-video plan onto a staged or reused cover/video
+// MediaFile so reuse, fallback, and fresh-download branches stay aligned.
+func applyXPlanVideoOriginFlags(mf *library.MediaFile, plan WorkDownloadPlan) {
+	if mf == nil {
+		return
+	}
+	if plan.VideoFromOrigin {
+		mf.FromOrigin = true
+	}
+	if plan.VideoFromNestedOrigin {
+		mf.FromOrigin = true
+		mf.FromNestedOrigin = true
+	}
 }
 
 func (m *Manager) executeXPostTask(
@@ -743,6 +761,7 @@ func (m *Manager) executeXPostTask(
 				}
 				if rErr == nil {
 					copied.FromOrigin = true
+					copied.FromNestedOrigin = mf.FromNestedOrigin
 					mediaFiles = append(mediaFiles, *copied)
 				}
 			}
@@ -787,7 +806,7 @@ func (m *Manager) executeXPostTask(
 				}
 				missing = append(missing, library.MissingRecord{Item: fmt.Sprintf("page_%02d", pageIdx), Reason: page.UnavailableReason})
 				partialErrors = append(partialErrors, page.UnavailableReason)
-				notePages = append(notePages, library.NotePageRecord{Index: pageIdx, Kind: "image", MediaID: cleanPageMediaID, FromOrigin: page.FromOrigin, Width: page.Width, Height: page.Height})
+				notePages = append(notePages, library.NotePageRecord{Index: pageIdx, Kind: "image", MediaID: cleanPageMediaID, FromOrigin: page.FromOrigin, FromNestedOrigin: page.FromNestedOrigin, Width: page.Width, Height: page.Height})
 				continue
 			}
 			imgCandidates := buildXImageCandidateURLs(page.ImageURLs)
@@ -824,19 +843,21 @@ func (m *Manager) executeXPostTask(
 				reason := fmt.Sprintf("第 %02d 张图片下载失败 (%s)", pageIdx, classifyDownloadError(imgErr))
 				missing = append(missing, library.MissingRecord{Item: fmt.Sprintf("page_%02d", pageIdx), Reason: reason})
 				partialErrors = append(partialErrors, reason)
-				notePages = append(notePages, library.NotePageRecord{Index: pageIdx, Kind: "image", MediaID: cleanPageMediaID, FromOrigin: page.FromOrigin, Width: page.Width, Height: page.Height})
+				notePages = append(notePages, library.NotePageRecord{Index: pageIdx, Kind: "image", MediaID: cleanPageMediaID, FromOrigin: page.FromOrigin, FromNestedOrigin: page.FromNestedOrigin, Width: page.Width, Height: page.Height})
 				continue
 			}
 			imgMedia.FromOrigin = page.FromOrigin
+			imgMedia.FromNestedOrigin = page.FromNestedOrigin
 			mediaFiles = append(mediaFiles, *imgMedia)
 			notePages = append(notePages, library.NotePageRecord{
-				Index:      pageIdx,
-				Kind:       "image",
-				MediaID:    cleanPageMediaID,
-				FromOrigin: page.FromOrigin,
-				Image:      imgMedia.Path,
-				Width:      firstPositiveInt(imgMedia.Width, page.Width),
-				Height:     firstPositiveInt(imgMedia.Height, page.Height),
+				Index:            pageIdx,
+				Kind:             "image",
+				MediaID:          cleanPageMediaID,
+				FromOrigin:       page.FromOrigin,
+				FromNestedOrigin: page.FromNestedOrigin,
+				Image:            imgMedia.Path,
+				Width:            firstPositiveInt(imgMedia.Width, page.Width),
+				Height:           firstPositiveInt(imgMedia.Height, page.Height),
 			})
 
 		case "gif":
@@ -873,6 +894,7 @@ func (m *Manager) executeXPostTask(
 					partialErrors = append(partialErrors, reason)
 				} else if coverMedia != nil {
 					coverMedia.FromOrigin = page.FromOrigin
+					coverMedia.FromNestedOrigin = page.FromNestedOrigin
 					coverRel = coverMedia.Path
 					mediaFiles = append(mediaFiles, *coverMedia)
 				}
@@ -880,15 +902,16 @@ func (m *Manager) executeXPostTask(
 
 			videoRel := fmt.Sprintf("images/%02d.mp4", pageIdx)
 			rec := library.NotePageRecord{
-				Index:      pageIdx,
-				Kind:       "video",
-				MediaID:    cleanPageMediaID,
-				GIF:        true,
-				FromOrigin: page.FromOrigin,
-				Cover:      coverRel,
-				Width:      page.Width,
-				Height:     page.Height,
-				Duration:   page.DurationSec,
+				Index:            pageIdx,
+				Kind:             "video",
+				MediaID:          cleanPageMediaID,
+				GIF:              true,
+				FromOrigin:       page.FromOrigin,
+				FromNestedOrigin: page.FromNestedOrigin,
+				Cover:            coverRel,
+				Width:            page.Width,
+				Height:           page.Height,
+				Duration:         page.DurationSec,
 			}
 			gifURLs, sawHLS := filterProgressiveXVideoURLs(page.VideoURLs)
 			if len(gifURLs) == 0 && (page.HLSOnly || sawHLS || isXPageHLSOnly(page)) {
@@ -955,6 +978,7 @@ func (m *Manager) executeXPostTask(
 			} else if vidMedia != nil {
 				vidMedia.GIF = true
 				vidMedia.FromOrigin = page.FromOrigin
+				vidMedia.FromNestedOrigin = page.FromNestedOrigin
 				rec.Video = vidMedia.Path
 				if vidMedia.Duration > 0 {
 					rec.Duration = vidMedia.Duration
@@ -1013,6 +1037,7 @@ func (m *Manager) executeXPostTask(
 					partialErrors = append(partialErrors, reason)
 				} else if coverMedia != nil {
 					coverMedia.FromOrigin = page.FromOrigin
+					coverMedia.FromNestedOrigin = page.FromNestedOrigin
 					coverRel = coverMedia.Path
 					mediaFiles = append(mediaFiles, *coverMedia)
 				}
@@ -1020,14 +1045,15 @@ func (m *Manager) executeXPostTask(
 
 			videoRel := fmt.Sprintf("images/%02d.mp4", pageIdx)
 			rec := library.NotePageRecord{
-				Index:      pageIdx,
-				Kind:       "video",
-				MediaID:    cleanPageMediaID,
-				FromOrigin: page.FromOrigin,
-				Cover:      coverRel,
-				Width:      page.Width,
-				Height:     page.Height,
-				Duration:   page.DurationSec,
+				Index:            pageIdx,
+				Kind:             "video",
+				MediaID:          cleanPageMediaID,
+				FromOrigin:       page.FromOrigin,
+				FromNestedOrigin: page.FromNestedOrigin,
+				Cover:            coverRel,
+				Width:            page.Width,
+				Height:           page.Height,
+				Duration:         page.DurationSec,
 			}
 			progressiveURLs, sawHLS := filterProgressiveXVideoURLs(page.VideoURLs)
 			if len(progressiveURLs) == 0 && (page.HLSOnly || sawHLS || isXPageHLSOnly(page)) {
@@ -1118,6 +1144,7 @@ func (m *Manager) executeXPostTask(
 				partialErrors = append(partialErrors, reason)
 			} else if vidMedia != nil {
 				vidMedia.FromOrigin = page.FromOrigin
+				vidMedia.FromNestedOrigin = page.FromNestedOrigin
 				rec.Video = vidMedia.Path
 				if vidMedia.Duration > 0 {
 					rec.Duration = vidMedia.Duration
@@ -1186,6 +1213,7 @@ func (m *Manager) executeXPostTask(
 					}
 				} else if imgMedia != nil {
 					imgMedia.FromOrigin = page.FromOrigin
+					imgMedia.FromNestedOrigin = page.FromNestedOrigin
 					savedImg = imgMedia.Path
 					savedW, savedH = imgMedia.Width, imgMedia.Height
 					mediaFiles = append(mediaFiles, *imgMedia)
@@ -1195,14 +1223,15 @@ func (m *Manager) executeXPostTask(
 			reason := firstNonEmptyStr(page.UnknownReason, fmt.Sprintf("第 %02d 项包含暂不支持的媒体类型 (%s)", pageIdx, unkTag))
 			missing = append(missing, library.MissingRecord{Item: fmt.Sprintf("page_%02d", pageIdx), Reason: reason})
 			notePages = append(notePages, library.NotePageRecord{
-				Index:       pageIdx,
-				Kind:        "unknown",
-				MediaID:     cleanPageMediaID,
-				FromOrigin:  page.FromOrigin,
-				UnknownKind: unkTag,
-				Image:       savedImg,
-				Width:       firstPositiveInt(savedW, page.Width),
-				Height:      firstPositiveInt(savedH, page.Height),
+				Index:            pageIdx,
+				Kind:             "unknown",
+				MediaID:          cleanPageMediaID,
+				FromOrigin:       page.FromOrigin,
+				FromNestedOrigin: page.FromNestedOrigin,
+				UnknownKind:      unkTag,
+				Image:            savedImg,
+				Width:            firstPositiveInt(savedW, page.Width),
+				Height:           firstPositiveInt(savedH, page.Height),
 			})
 		}
 	}
@@ -1906,6 +1935,7 @@ func hasXOriginSignal(plan WorkDownloadPlan) bool {
 		plan.OriginUnavailable ||
 		plan.OriginCard != nil ||
 		plan.VideoFromOrigin ||
+		plan.VideoFromNestedOrigin ||
 		plan.OriginPubTs > 0
 }
 
