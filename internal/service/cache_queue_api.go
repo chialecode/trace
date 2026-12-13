@@ -291,6 +291,8 @@ func (b *Backend) PauseCacheQueue(id string) (CacheQueueTask, error) {
 	}
 	prevRec := found.rec
 	prevResume := found.rt.resumePendingDownloads
+	prevNonUserOnly := found.rt.resumeNonUserDownloadsOnly
+	prevNetRetries := found.rt.downloadNetworkRetries
 	activeIDs := append([]string(nil), found.rec.ActiveDownloadIDs...)
 	found.rec.Status = CacheQueuePaused
 	found.rec.PauseReason = "user"
@@ -298,9 +300,13 @@ func (b *Backend) PauseCacheQueue(id string) (CacheQueueTask, error) {
 	found.rec.NextRunAt = ""
 	found.rec.UpdatedAt = m.nowRFC3339()
 	found.rt.resumePendingDownloads = len(activeIDs) > 0
+	found.rt.resumeNonUserDownloadsOnly = false
+	found.rt.downloadNetworkRetries = 0
 	if err := m.saveLocked(); err != nil {
 		found.rec = prevRec
 		found.rt.resumePendingDownloads = prevResume
+		found.rt.resumeNonUserDownloadsOnly = prevNonUserOnly
+		found.rt.downloadNetworkRetries = prevNetRetries
 		m.mu.Unlock()
 		return CacheQueueTask{}, err
 	}
@@ -634,6 +640,8 @@ func (b *Backend) ResumeCacheQueue(id string) (CacheQueueTask, error) {
 		entry       *cacheQueueEntry
 		rec         cacheQueueRecord
 		resume      bool
+		nonUserOnly bool
+		netRetries  int
 		manualProbe bool
 	}
 	prevCooldown := m.siteCooldownUntil[siteID]
@@ -644,6 +652,8 @@ func (b *Backend) ResumeCacheQueue(id string) (CacheQueueTask, error) {
 				entry:       e,
 				rec:         e.rec,
 				resume:      e.rt.resumePendingDownloads,
+				nonUserOnly: e.rt.resumeNonUserDownloadsOnly,
+				netRetries:  e.rt.downloadNetworkRetries,
 				manualProbe: e.rt.manualProbeOnce,
 			})
 		}
@@ -661,6 +671,8 @@ func (b *Backend) ResumeCacheQueue(id string) (CacheQueueTask, error) {
 		entry.rec.NextRunAt = ""
 		entry.rec.UpdatedAt = m.nowRFC3339()
 		entry.rt.resumePendingDownloads = len(entry.rec.ActiveDownloadIDs) > 0
+		entry.rt.resumeNonUserDownloadsOnly = false
+		entry.rt.downloadNetworkRetries = 0
 		entry.rt.manualProbeOnce = true
 		entry.ensureStrategy().OnResumeLocked(&entry.rec)
 	} else {
@@ -670,6 +682,8 @@ func (b *Backend) ResumeCacheQueue(id string) (CacheQueueTask, error) {
 		entry.rec.NextRunAt = ""
 		entry.rec.UpdatedAt = m.nowRFC3339()
 		entry.rt.resumePendingDownloads = len(entry.rec.ActiveDownloadIDs) > 0
+		entry.rt.resumeNonUserDownloadsOnly = false
+		entry.rt.downloadNetworkRetries = 0
 		entry.ensureStrategy().OnResumeLocked(&entry.rec)
 		reconciled = m.reconcileSiteOrderLocked(siteID)
 	}
@@ -682,6 +696,8 @@ func (b *Backend) ResumeCacheQueue(id string) (CacheQueueTask, error) {
 		for _, s := range snaps {
 			s.entry.rec = s.rec
 			s.entry.rt.resumePendingDownloads = s.resume
+			s.entry.rt.resumeNonUserDownloadsOnly = s.nonUserOnly
+			s.entry.rt.downloadNetworkRetries = s.netRetries
 			s.entry.rt.manualProbeOnce = s.manualProbe
 		}
 		m.mu.Unlock()
@@ -738,10 +754,14 @@ func (b *Backend) CancelCacheQueue(id string) (CacheQueueTask, error) {
 	prevRec := found.rec
 	prevParts := found.rt.nextPartEnqueuers
 	prevResume := found.rt.resumePendingDownloads
+	prevNonUserOnly := found.rt.resumeNonUserDownloadsOnly
+	prevNetRetries := found.rt.downloadNetworkRetries
 	activeIDs := append([]string(nil), found.rec.ActiveDownloadIDs...)
 	siteID := site.ID(found.rec.Site)
 	found.rt.nextPartEnqueuers = nil
 	found.rt.resumePendingDownloads = false
+	found.rt.resumeNonUserDownloadsOnly = false
+	found.rt.downloadNetworkRetries = 0
 	found.rec.ActiveDownloadIDs = nil
 	found.rec.ActivePendingPages = nil
 	found.rec.ActiveItemKey = ""
@@ -755,6 +775,8 @@ func (b *Backend) CancelCacheQueue(id string) (CacheQueueTask, error) {
 		found.rec = prevRec
 		found.rt.nextPartEnqueuers = prevParts
 		found.rt.resumePendingDownloads = prevResume
+		found.rt.resumeNonUserDownloadsOnly = prevNonUserOnly
+		found.rt.downloadNetworkRetries = prevNetRetries
 		m.mu.Unlock()
 		return CacheQueueTask{}, err
 	}

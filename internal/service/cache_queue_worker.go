@@ -70,6 +70,7 @@ func (m *cacheQueueManager) onSiteBackoffCleared(siteID site.ID) {
 		e.rec.NextRunAt = ""
 		e.rec.UpdatedAt = now
 		e.rt.resumePendingDownloads = len(e.rec.ActiveDownloadIDs) > 0
+		e.rt.resumeNonUserDownloadsOnly = len(e.rec.ActiveDownloadIDs) > 0
 		changed = true
 		notify = append(notify, e.rec)
 	}
@@ -109,6 +110,7 @@ func (m *cacheQueueManager) onSiteQuotaAvailable(siteID site.ID) {
 		e.rec.NextRunAt = ""
 		e.rec.UpdatedAt = now
 		e.rt.resumePendingDownloads = len(e.rec.ActiveDownloadIDs) > 0
+		e.rt.resumeNonUserDownloadsOnly = len(e.rec.ActiveDownloadIDs) > 0
 		changed = true
 		notify = append(notify, e.rec)
 	}
@@ -125,6 +127,18 @@ func (m *cacheQueueManager) onSiteQuotaAvailable(siteID site.ID) {
 func (m *cacheQueueManager) onDownloadUpdated(siteName string) {
 	if sid, err := normalizeSiteID(siteName); err == nil {
 		m.wakeSite(sid)
+	}
+}
+
+// isStickyQueuePauseReason reports whether a paused cache queue task must remain
+// paused across app restarts (Start) and site-wide pauses (pauseForSite) until
+// explicitly resumed by the user or by toggling the corresponding setting.
+func isStickyQueuePauseReason(reason string) bool {
+	switch strings.ToLower(strings.TrimSpace(reason)) {
+	case "user", "setting_disabled", "risk_control", "storage":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -149,7 +163,7 @@ func (m *cacheQueueManager) Start(ctx context.Context) {
 			if e.rec.Site != string(sid) || !isUnfinishedQueueStatus(e.rec.Status) {
 				continue
 			}
-			if e.rec.Status == CacheQueuePaused && (e.rec.PauseReason == "user" || e.rec.PauseReason == "setting_disabled") {
+			if e.rec.Status == CacheQueuePaused && isStickyQueuePauseReason(e.rec.PauseReason) {
 				continue
 			}
 			strat := e.ensureStrategy()
@@ -184,6 +198,7 @@ func (m *cacheQueueManager) Start(ctx context.Context) {
 			}
 
 			e.rt.resumePendingDownloads = len(e.rec.ActiveDownloadIDs) > 0
+			e.rt.resumeNonUserDownloadsOnly = len(e.rec.ActiveDownloadIDs) > 0
 			if !assignedActive {
 				assignedActive = true
 				p := m.pacingForSite(sid)
@@ -289,7 +304,7 @@ func (m *cacheQueueManager) pauseForSite(siteID site.ID, reasonCode, reasonMsg s
 		if e.rec.Site != string(siteID) || !isUnfinishedQueueStatus(e.rec.Status) {
 			continue
 		}
-		if e.rec.Status == CacheQueuePaused && (e.rec.PauseReason == "user" || e.rec.PauseReason == "setting_disabled") {
+		if e.rec.Status == CacheQueuePaused && isStickyQueuePauseReason(e.rec.PauseReason) {
 			continue
 		}
 		if e.rt.stepCancel != nil {
@@ -307,6 +322,7 @@ func (m *cacheQueueManager) pauseForSite(siteID site.ID, reasonCode, reasonMsg s
 		}
 		e.rec.UpdatedAt = now
 		e.rt.resumePendingDownloads = len(e.rec.ActiveDownloadIDs) > 0
+		e.rt.downloadNetworkRetries = 0
 		changed = true
 		notify = append(notify, e.rec)
 	}
@@ -359,6 +375,7 @@ func (m *cacheQueueManager) resumeAuthPausedFilter(siteID site.ID, onlyIDs []str
 		e.rec.NextRunAt = ""
 		e.rec.UpdatedAt = now
 		e.rt.resumePendingDownloads = len(e.rec.ActiveDownloadIDs) > 0
+		e.rt.resumeNonUserDownloadsOnly = len(e.rec.ActiveDownloadIDs) > 0
 		changed = true
 		notify = append(notify, e.rec)
 	}
@@ -394,6 +411,23 @@ var cacheQueuePagerNetworkRetryDelays = []time.Duration{
 	1 * time.Minute,
 	2 * time.Minute,
 	5 * time.Minute,
+}
+
+func (m *cacheQueueManager) formatDownloadNetworkPauseStopReason(errMsg string) string {
+	detail := m.sanitizeText(errMsg)
+	for _, prefix := range []string{"已暂停（网络）：", "已暂停（网络）:", "已暂停(网络)：", "已暂停(网络):"} {
+		if strings.HasPrefix(detail, prefix) {
+			detail = strings.TrimSpace(strings.TrimPrefix(detail, prefix))
+			break
+		}
+	}
+	if detail == "" {
+		return "网络异常，已自动暂停"
+	}
+	if strings.HasPrefix(detail, "网络异常") {
+		return detail
+	}
+	return "网络异常，已自动暂停：" + detail
 }
 
 func isTransientQueueNetworkError(err error) bool {
@@ -831,8 +865,10 @@ func (m *cacheQueueManager) runSiteLoop(ctx context.Context, siteID site.ID) {
 			activeIDs := append([]string(nil), entry.rec.ActiveDownloadIDs...)
 			activeItemKey := entry.rec.ActiveItemKey
 			needResume := entry.rt.resumePendingDownloads
+			nonUserOnly := entry.rt.resumeNonUserDownloadsOnly
 			isProbe := entry.rt.manualProbeOnce
 			entry.rt.resumePendingDownloads = false
+			entry.rt.resumeNonUserDownloadsOnly = false
 			m.mu.Unlock()
 
 			if needResume && m.b != nil && m.b.dl != nil {
@@ -840,7 +876,7 @@ func (m *cacheQueueManager) runSiteLoop(ctx context.Context, siteID site.ID) {
 					if t, ok, err := m.b.dl.GetTask(dlID); err == nil && ok {
 						if isProbe && (t.Status == "paused" || t.Status == "queued" || t.Status == "failed") {
 							_, _ = m.b.dl.ResumeManualProbe(dlID)
-						} else if t.Status == "paused" {
+						} else if t.Status == "paused" && (!nonUserOnly || strings.ToLower(strings.TrimSpace(t.PauseReason)) != "user") {
 							_, _ = m.b.dl.Resume(dlID)
 						}
 					}
@@ -853,7 +889,13 @@ func (m *cacheQueueManager) runSiteLoop(ctx context.Context, siteID site.ID) {
 			var authStopped bool
 			var backoffKind string
 			var appClosed bool
+			var storagePaused bool
+			var storagePauseMsg string
+			var networkPaused bool
+			var networkPauseMsg string
 			var userPaused bool
+			var otherPauseReason string
+			var otherPauseMsg string
 			var terminalDegradedOrUnavailable bool
 			allSucceeded := true
 
@@ -882,15 +924,33 @@ func (m *cacheQueueManager) runSiteLoop(ctx context.Context, siteID site.ID) {
 						}
 					case "paused":
 						allSucceeded = false
+						pauseReason := strings.ToLower(strings.TrimSpace(t.PauseReason))
 						switch {
-						case t.PauseReason == "auth_required" || t.ErrorKind == site.ErrKindAuthRequired:
-							authStopped = true
-						case t.PauseReason == "risk_control" || isBackoffOrQuotaKind(t.PauseReason) || isBackoffOrQuotaKind(t.ErrorKind):
-							backoffKind = firstNonEmpty(t.ErrorKind, t.PauseReason)
-						case t.PauseReason == "app_closed":
-							appClosed = true
-						default:
+						case pauseReason == "user":
 							userPaused = true
+						case pauseReason == "auth_required" || t.ErrorKind == site.ErrKindAuthRequired:
+							authStopped = true
+						case pauseReason == "risk_control" || isBackoffOrQuotaKind(pauseReason) || isBackoffOrQuotaKind(t.ErrorKind):
+							backoffKind = firstNonEmpty(t.ErrorKind, pauseReason)
+						case pauseReason == "app_closed":
+							appClosed = true
+						case pauseReason == "storage" || pauseReason == "disk_full" || pauseReason == "no_space" || t.ErrorKind == site.ErrKindStorage:
+							storagePaused = true
+							if storagePauseMsg == "" {
+								storagePauseMsg = strings.TrimSpace(t.ErrorMessage)
+							}
+						case pauseReason == "network" || t.ErrorKind == site.ErrKindNetwork:
+							networkPaused = true
+							if networkPauseMsg == "" {
+								networkPauseMsg = strings.TrimSpace(t.ErrorMessage)
+							}
+						case pauseReason == "" && strings.TrimSpace(t.ErrorKind) == "":
+							userPaused = true
+						default:
+							if otherPauseReason == "" {
+								otherPauseReason = firstNonEmpty(pauseReason, strings.ToLower(strings.TrimSpace(t.ErrorKind)))
+								otherPauseMsg = strings.TrimSpace(t.ErrorMessage)
+							}
 						}
 					default: // "failed", "canceled"
 						allSucceeded = false
@@ -950,6 +1010,7 @@ func (m *cacheQueueManager) runSiteLoop(ctx context.Context, siteID site.ID) {
 					entry.rec.StopReason = "已暂停（应用关闭）"
 					entry.rec.UpdatedAt = m.nowRFC3339()
 					entry.rt.resumePendingDownloads = true
+					entry.rt.downloadNetworkRetries = 0
 					m.saveLoggedLocked("pause_app_closed")
 					r := entry.rec
 					notify = &r
@@ -969,24 +1030,99 @@ func (m *cacheQueueManager) runSiteLoop(ctx context.Context, siteID site.ID) {
 			wasProbe := entry.rt.manualProbeOnce
 			entry.rt.manualProbeOnce = false
 			if authStopped {
+				entry.rt.downloadNetworkRetries = 0
 				m.mu.Unlock()
 				m.pauseForSite(siteID, "auth_required", "登录已失效，重新登录后自动继续")
 				continue
 			}
 			if backoffKind != "" {
+				entry.rt.downloadNetworkRetries = 0
 				rec := m.applyBackoffPolicyLocked(entry, siteID, backoffKind, nil, wasProbe)
 				m.mu.Unlock()
 				m.notifyState(rec)
 				continue
 			}
+			if storagePaused {
+				entry.rt.downloadNetworkRetries = 0
+				entry.rec.Status = CacheQueuePaused
+				entry.rec.PauseReason = "storage"
+				entry.rec.StopReason = firstNonEmpty(m.sanitizeText(storagePauseMsg), "存储空间不足或写入失败，已自动暂停")
+				entry.rec.NextRunAt = ""
+				entry.rec.UpdatedAt = m.nowRFC3339()
+				entry.rt.resumePendingDownloads = true
+				entry.rt.resumeNonUserDownloadsOnly = false
+				m.saveLoggedLocked("pause_storage_dl")
+				rec := entry.rec
+				m.mu.Unlock()
+				m.notifyState(rec)
+				continue
+			}
 			if userPaused {
+				entry.rt.downloadNetworkRetries = 0
 				entry.rec.Status = CacheQueuePaused
 				entry.rec.PauseReason = "user"
 				entry.rec.StopReason = "已手动暂停"
 				entry.rec.NextRunAt = ""
 				entry.rec.UpdatedAt = m.nowRFC3339()
 				entry.rt.resumePendingDownloads = true
+				entry.rt.resumeNonUserDownloadsOnly = false
 				m.saveLoggedLocked("pause_user_dl")
+				rec := entry.rec
+				m.mu.Unlock()
+				m.notifyState(rec)
+				continue
+			}
+			if networkPaused {
+				if entry.rt.downloadNetworkRetries < len(cacheQueuePagerNetworkRetryDelays) {
+					delay := cacheQueuePagerNetworkRetryDelays[entry.rt.downloadNetworkRetries]
+					entry.rt.downloadNetworkRetries++
+					now := m.clock.Now().UTC()
+					nextAt := now.Add(delay)
+					entry.rec.Status = CacheQueueWaiting
+					entry.rec.PauseReason = ""
+					entry.rec.StopReason = fmt.Sprintf("下载遇到网络异常，等待重试（第 %d/%d 次）", entry.rt.downloadNetworkRetries, len(cacheQueuePagerNetworkRetryDelays))
+					entry.rec.NextRunAt = nextAt.Format(time.RFC3339)
+					entry.rec.UpdatedAt = now.Format(time.RFC3339)
+					entry.rt.resumePendingDownloads = true
+					entry.rt.resumeNonUserDownloadsOnly = true
+					if m.b != nil {
+						m.b.logInfo(fmt.Sprintf("cache_queue.download_network_retry site=%s id=%s attempt=%d/%d next=%s",
+							siteID, entry.rec.ID, entry.rt.downloadNetworkRetries, len(cacheQueuePagerNetworkRetryDelays), nextAt.Format(time.RFC3339)))
+					}
+					m.saveLoggedLocked("dl_network_retry")
+					rec := entry.rec
+					m.mu.Unlock()
+					m.notifyState(rec)
+					continue
+				}
+				entry.rt.downloadNetworkRetries = 0
+				entry.rec.Status = CacheQueuePaused
+				entry.rec.PauseReason = "network"
+				entry.rec.StopReason = m.formatDownloadNetworkPauseStopReason(networkPauseMsg)
+				entry.rec.NextRunAt = ""
+				entry.rec.UpdatedAt = m.nowRFC3339()
+				entry.rt.resumePendingDownloads = true
+				entry.rt.resumeNonUserDownloadsOnly = false
+				m.saveLoggedLocked("pause_network_dl")
+				rec := entry.rec
+				m.mu.Unlock()
+				m.notifyState(rec)
+				continue
+			}
+			if otherPauseReason != "" {
+				entry.rt.downloadNetworkRetries = 0
+				cleanReason := sanitizeCursor(otherPauseReason)
+				if cleanReason == "" {
+					cleanReason = "download_paused"
+				}
+				entry.rec.Status = CacheQueuePaused
+				entry.rec.PauseReason = cleanReason
+				entry.rec.StopReason = firstNonEmpty(m.sanitizeText(otherPauseMsg), "下载已暂停")
+				entry.rec.NextRunAt = ""
+				entry.rec.UpdatedAt = m.nowRFC3339()
+				entry.rt.resumePendingDownloads = true
+				entry.rt.resumeNonUserDownloadsOnly = false
+				m.saveLoggedLocked("pause_other_dl")
 				rec := entry.rec
 				m.mu.Unlock()
 				m.notifyState(rec)
@@ -1104,6 +1240,8 @@ func (m *cacheQueueManager) advanceMultiPartLocked(ctx context.Context, siteID s
 		}
 		if len(pids) > 0 {
 			entry.rec.ActiveDownloadIDs = pids
+			entry.rt.downloadNetworkRetries = 0
+			entry.rt.resumeNonUserDownloadsOnly = false
 			entry.rec.UpdatedAt = m.nowRFC3339()
 			m.saveLoggedLocked("next_part")
 			m.mu.Unlock()
@@ -1125,6 +1263,8 @@ func (m *cacheQueueManager) finishItemOutcomeLocked(entry *cacheQueueEntry, cach
 	entry.rec.ActiveItemKey = ""
 	entry.rec.ActiveTitle = ""
 	entry.rt.nextPartEnqueuers = nil
+	entry.rt.downloadNetworkRetries = 0
+	entry.rt.resumeNonUserDownloadsOnly = false
 
 	if itemKey != "" && !slices.Contains(entry.rec.ProcessedKeys, itemKey) {
 		entry.rec.ProcessedKeys = append(entry.rec.ProcessedKeys, itemKey)
@@ -1319,6 +1459,7 @@ func (m *cacheQueueManager) applyStepOutcomeLocked(siteID site.ID, entry *cacheQ
 		entry.rec.PauseReason = sanitizeCursor(out.pauseReason)
 		entry.rec.StopReason = sanitizeQueueText(out.stopReason)
 		entry.rec.NextRunAt = ""
+		entry.rt.downloadNetworkRetries = 0
 		if out.clearActive {
 			entry.rec.ActiveItemKey = ""
 			entry.rec.ActiveTitle = ""
@@ -1355,6 +1496,8 @@ func (m *cacheQueueManager) applyStepOutcomeLocked(siteID site.ID, entry *cacheQ
 			entry.rt.manualProbeOnce = true
 		}
 		entry.rt.resumePendingDownloads = false
+		entry.rt.resumeNonUserDownloadsOnly = false
+		entry.rt.downloadNetworkRetries = 0
 		entry.rec.UpdatedAt = m.nowRFC3339()
 		m.saveLoggedLocked(firstNonEmpty(out.saveOp, "enqueued_item"))
 		rec := entry.rec

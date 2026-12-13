@@ -878,6 +878,8 @@ func TestCacheQueueBackfillTypedStateDecoupling(t *testing.T) {
 		"seenKeys",
 		"nextPartEnqueuers",
 		"resumePendingDownloads",
+		"resumeNonUserDownloadsOnly",
+		"downloadNetworkRetries",
 		"lastItemZeroAPI",
 		"manualProbeOnce",
 		"stepCancel",

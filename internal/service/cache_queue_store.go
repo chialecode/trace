@@ -260,12 +260,14 @@ type cacheQueueRecord struct {
 
 type cacheQueueRuntime struct {
 	// Shared scheduler runtime fields.
-	seenKeys               map[string]bool
-	nextPartEnqueuers      []queuePartEnqueuer
-	resumePendingDownloads bool
-	lastItemZeroAPI        bool
-	manualProbeOnce        bool
-	stepCancel             context.CancelFunc
+	seenKeys                   map[string]bool
+	nextPartEnqueuers          []queuePartEnqueuer
+	resumePendingDownloads     bool
+	resumeNonUserDownloadsOnly bool
+	downloadNetworkRetries     int
+	lastItemZeroAPI            bool
+	manualProbeOnce            bool
+	stepCancel                 context.CancelFunc
 }
 
 type cacheQueueEntry struct {
@@ -940,6 +942,15 @@ func (m *cacheQueueManager) statusTextLocked(rec cacheQueueRecord) string {
 		}
 		if rec.PauseReason == "app_closed" {
 			return "已暂停（应用关闭）"
+		}
+		if rec.PauseReason == "network" {
+			return firstNonEmpty(rec.StopReason, "网络异常，已自动暂停")
+		}
+		if rec.PauseReason == "storage" {
+			return firstNonEmpty(rec.StopReason, "存储空间不足或写入失败，已自动暂停")
+		}
+		if rec.PauseReason == "risk_control" {
+			return firstNonEmpty(rec.StopReason, "触发站点风控，已自动暂停")
 		}
 		return firstNonEmpty(rec.StopReason, "已暂停")
 	case CacheQueueCompleted:
