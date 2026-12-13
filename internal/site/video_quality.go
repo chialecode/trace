@@ -674,6 +674,7 @@ type PlayPlan struct {
 	FallbackVideos []SelectedVideoStream `json:"fallbackVideos,omitempty"`
 	Audio          *SelectedAudioStream  `json:"audio,omitempty"`
 	FallbackAudio  *SelectedAudioStream  `json:"fallbackAudio,omitempty"`
+	FallbackAudios []SelectedAudioStream `json:"fallbackAudios,omitempty"`
 	Available      AvailableStreams      `json:"available"`
 }
 
@@ -698,6 +699,32 @@ func (p PlayPlan) VideoStreamMatching(quality, codecID int, codecs string) (Sele
 		}
 	}
 	return SelectedVideoStream{}, false
+}
+
+// AudioStreamMatching finds the primary, compatibility AAC fallback, or
+// lower-bitrate fallback DASH audio stream matching quality and codecs (when non-empty).
+func (p PlayPlan) AudioStreamMatching(quality int, codecs string) (SelectedAudioStream, bool) {
+	matches := func(a SelectedAudioStream) bool {
+		if a.Quality != quality {
+			return false
+		}
+		if codecs != "" && a.Codecs != "" && a.Codecs != codecs {
+			return false
+		}
+		return len(a.URLs) > 0
+	}
+	if p.Audio != nil && matches(*p.Audio) {
+		return *p.Audio, true
+	}
+	if p.FallbackAudio != nil && matches(*p.FallbackAudio) {
+		return *p.FallbackAudio, true
+	}
+	for _, fb := range p.FallbackAudios {
+		if matches(fb) {
+			return fb, true
+		}
+	}
+	return SelectedAudioStream{}, false
 }
 
 // BilibiliEffectiveAudioFloor returns the minimum acceptable Bilibili audio quality ID

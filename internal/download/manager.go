@@ -221,6 +221,8 @@ type Manager struct {
 	mediaWrap            func(http.RoundTripper) http.RoundTripper
 	cdnFallbackProviders []site.PublicImageCDNProvider
 	transports           map[mediaTransportKey]*http.Transport
+	hostCooldownMu       sync.Mutex
+	hostCooldowns        map[mediaHostCooldownKey]mediaHostCooldownEntry
 
 	planners            map[site.ID]WorkPlanner
 	initialPlans        map[string]WorkDownloadPlan
@@ -300,6 +302,7 @@ func NewManager(
 		chunkSize:           DefaultRangeChunkSize,
 		backoffScale:        time.Second,
 		transports:          make(map[mediaTransportKey]*http.Transport),
+		hostCooldowns:       make(map[mediaHostCooldownKey]mediaHostCooldownEntry),
 		planners:            make(map[site.ID]WorkPlanner),
 		initialPlans:        make(map[string]WorkDownloadPlan),
 		taskVideoDetails:    make(map[string]cachedBiliVideoDetail),
@@ -1395,6 +1398,15 @@ func cloneBilibiliPlayPlan(p site.PlayPlan) site.PlayPlan {
 	if len(p.Video.URLs) > 0 {
 		cp.Video.URLs = append([]string(nil), p.Video.URLs...)
 	}
+	if len(p.FallbackVideos) > 0 {
+		cp.FallbackVideos = make([]site.SelectedVideoStream, len(p.FallbackVideos))
+		for i, fv := range p.FallbackVideos {
+			if len(fv.URLs) > 0 {
+				fv.URLs = append([]string(nil), fv.URLs...)
+			}
+			cp.FallbackVideos[i] = fv
+		}
+	}
 	if p.Audio != nil {
 		audioCopy := *p.Audio
 		if len(p.Audio.URLs) > 0 {
@@ -1408,6 +1420,15 @@ func cloneBilibiliPlayPlan(p site.PlayPlan) site.PlayPlan {
 			fbCopy.URLs = append([]string(nil), p.FallbackAudio.URLs...)
 		}
 		cp.FallbackAudio = &fbCopy
+	}
+	if len(p.FallbackAudios) > 0 {
+		cp.FallbackAudios = make([]site.SelectedAudioStream, len(p.FallbackAudios))
+		for i, fa := range p.FallbackAudios {
+			if len(fa.URLs) > 0 {
+				fa.URLs = append([]string(nil), fa.URLs...)
+			}
+			cp.FallbackAudios[i] = fa
+		}
 	}
 	if len(p.Available.AcceptQuality) > 0 {
 		cp.Available.AcceptQuality = append([]int(nil), p.Available.AcceptQuality...)

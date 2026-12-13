@@ -696,15 +696,30 @@ func (c *testDownloadHTTPClient) PlayURL(ctx context.Context, bvid string, cid i
 		}
 		avail.BestAudio = bestAudioID
 
+		var uniqueStdAudio []site.SelectedAudioStream
+		seenAudioIDs := make(map[int]bool, len(stdAudio))
+		for _, at := range stdAudio {
+			if seenAudioIDs[at.ID] {
+				continue
+			}
+			seenAudioIDs[at.ID] = true
+			uniqueStdAudio = append(uniqueStdAudio, *toAudio(at))
+		}
+
 		var selAudio, fbAudio *site.SelectedAudioStream
+		var fbAudios []site.SelectedAudioStream
 		if opts.PreferLosslessAudio && hasFlac {
 			fa := *raw.Dash.Flac.Audio
 			if fa.ID == 0 {
 				fa.ID = 30251
 			}
 			selAudio = toAudio(fa)
-			if len(stdAudio) > 0 {
-				fbAudio = toAudio(stdAudio[0])
+			if len(uniqueStdAudio) > 0 {
+				cp := uniqueStdAudio[0]
+				fbAudio = &cp
+				if len(uniqueStdAudio) > 1 {
+					fbAudios = append(fbAudios, uniqueStdAudio[1:]...)
+				}
 			}
 		} else if opts.PreferDolbyAudio && hasDolby {
 			for _, dt := range raw.Dash.Dolby.Audio {
@@ -716,11 +731,19 @@ func (c *testDownloadHTTPClient) PlayURL(ctx context.Context, bvid string, cid i
 					break
 				}
 			}
-			if len(stdAudio) > 0 {
-				fbAudio = toAudio(stdAudio[0])
+			if len(uniqueStdAudio) > 0 {
+				cp := uniqueStdAudio[0]
+				fbAudio = &cp
+				if len(uniqueStdAudio) > 1 {
+					fbAudios = append(fbAudios, uniqueStdAudio[1:]...)
+				}
 			}
-		} else if len(stdAudio) > 0 {
-			selAudio = toAudio(stdAudio[0])
+		} else if len(uniqueStdAudio) > 0 {
+			cp := uniqueStdAudio[0]
+			selAudio = &cp
+			if len(uniqueStdAudio) > 1 {
+				fbAudios = append(fbAudios, uniqueStdAudio[1:]...)
+			}
 		}
 
 		// Mark Downgraded when accept_quality advertises a higher allowed tier than returned.
@@ -745,6 +768,7 @@ func (c *testDownloadHTTPClient) PlayURL(ctx context.Context, bvid string, cid i
 			FallbackVideos: fbVideos,
 			Audio:          selAudio,
 			FallbackAudio:  fbAudio,
+			FallbackAudios: fbAudios,
 			Available:      avail,
 		}, nil
 	}

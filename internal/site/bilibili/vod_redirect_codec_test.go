@@ -170,3 +170,135 @@ func TestPlayURLPopulatesSameRankFallbackVideosAndMatches(t *testing.T) {
 		t.Fatal("VideoStreamMatching(116, 7) unexpectedly matched lower-rank track")
 	}
 }
+
+func TestPlayURLPopulatesFallbackAudiosAndMatches(t *testing.T) {
+	t.Parallel()
+	dashPayload := map[string]any{
+		"duration": 15,
+		"video": []map[string]any{
+			{
+				"id":        80,
+				"codecid":   7,
+				"codecs":    "avc1.640032",
+				"width":     1920,
+				"height":    1080,
+				"bandwidth": 3500000,
+				"baseUrl":   "https://cn-edge-01.bilivideo.com/v80.m4s",
+			},
+		},
+		"flac": map[string]any{
+			"display": true,
+			"audio": map[string]any{
+				"id":        30251,
+				"codecs":    "fLaC",
+				"bandwidth": 900000,
+				"baseUrl":   "https://cn-edge-01.bilivideo.com/a-flac.m4s",
+			},
+		},
+		"audio": []map[string]any{
+			{
+				"id":        30216,
+				"codecs":    "mp4a.40.2",
+				"bandwidth": 64000,
+				"baseUrl":   "https://cn-edge-03.bilivideo.com/a64.m4s",
+			},
+			{
+				"id":        30280,
+				"codecs":    "mp4a.40.2",
+				"bandwidth": 192000,
+				"baseUrl":   "https://upos-sz-mirrorhw.bilivideo.com/a192-hi.m4s",
+			},
+			{
+				// Duplicate 30280 with lower bandwidth must be deduplicated out of FallbackAudios.
+				"id":        30280,
+				"codecs":    "mp4a.40.2",
+				"bandwidth": 160000,
+				"baseUrl":   "https://upos-sz-mirrorhw.bilivideo.com/a192-lo.m4s",
+			},
+			{
+				"id":        30232,
+				"codecs":    "mp4a.40.2",
+				"bandwidth": 132000,
+				"baseUrl":   "https://cn-edge-02.bilivideo.com/a132.m4s",
+			},
+		},
+	}
+
+	client, _, _ := newTestLoggedClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/x/player/wbi/playurl" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"quality":        80,
+				"timelength":     15000,
+				"accept_format":  "dash",
+				"accept_quality": []int{80},
+				"dash":           dashPayload,
+			},
+		})
+	}), -1)
+
+	// 1. Standard AAC mode: Audio=30280, FallbackAudio=nil, FallbackAudios=[30232, 30216].
+	planStd, err := client.PlayURL(context.Background(), "BV1aud000001", 10002, PlaySelectionOptions{
+		PreferredCodec:      "avc",
+		TargetQn:            80,
+		PreferLosslessAudio: false,
+		PreferDolbyAudio:    false,
+	})
+	if err != nil {
+		t.Fatalf("PlayURL(standard): %v", err)
+	}
+	if planStd.Audio == nil || planStd.Audio.Quality != 30280 {
+		t.Fatalf("standard Audio = %+v, want 30280", planStd.Audio)
+	}
+	if planStd.FallbackAudio != nil {
+		t.Fatalf("standard FallbackAudio = %+v, want nil", planStd.FallbackAudio)
+	}
+	if len(planStd.FallbackAudios) != 2 || planStd.FallbackAudios[0].Quality != 30232 || planStd.FallbackAudios[1].Quality != 30216 {
+		t.Fatalf("standard FallbackAudios = %+v, want [30232, 30216]", planStd.FallbackAudios)
+	}
+	for _, q := range []int{30280, 30232, 30216} {
+		if m, ok := planStd.AudioStreamMatching(q, "mp4a.40.2"); !ok || len(m.URLs) != 1 {
+			t.Fatalf("AudioStreamMatching(%d) = (%+v, %v), want matched", q, m, ok)
+		}
+	}
+	if _, ok := planStd.AudioStreamMatching(30251, "fLaC"); ok {
+		t.Fatal("standard plan unexpectedly matched excluded 30251 stream")
+	}
+
+	// 2. Lossless mode: Audio=30251, FallbackAudio=30280, FallbackAudios=[30232, 30216].
+	planHi, err := client.PlayURL(context.Background(), "BV1aud000001", 10002, PlaySelectionOptions{
+		PreferredCodec:      "avc",
+		TargetQn:            80,
+		PreferLosslessAudio: true,
+		PreferDolbyAudio:    true,
+	})
+	if err != nil {
+		t.Fatalf("PlayURL(lossless): %v", err)
+	}
+	if planHi.Audio == nil || planHi.Audio.Quality != 30251 {
+		t.Fatalf("lossless Audio = %+v, want 30251", planHi.Audio)
+	}
+	if planHi.FallbackAudio == nil || planHi.FallbackAudio.Quality != 30280 {
+		t.Fatalf("lossless FallbackAudio = %+v, want 30280", planHi.FallbackAudio)
+	}
+	if len(planHi.FallbackAudios) != 2 || planHi.FallbackAudios[0].Quality != 30232 || planHi.FallbackAudios[1].Quality != 30216 {
+		t.Fatalf("lossless FallbackAudios = %+v, want [30232, 30216]", planHi.FallbackAudios)
+	}
+	for _, tc := range []struct {
+		q      int
+		codecs string
+	}{
+		{30251, "fLaC"},
+		{30280, "mp4a.40.2"},
+		{30232, "mp4a.40.2"},
+		{30216, "mp4a.40.2"},
+	} {
+		if m, ok := planHi.AudioStreamMatching(tc.q, tc.codecs); !ok || len(m.URLs) != 1 {
+			t.Fatalf("lossless AudioStreamMatching(%d, %s) = (%+v, %v), want matched", tc.q, tc.codecs, m, ok)
+		}
+	}
+}

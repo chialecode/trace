@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -44,6 +45,206 @@ func (e *networkPauseError) Error() string {
 
 func (e *networkPauseError) Unwrap() error {
 	return e.err
+}
+
+// redirectBlockedError tags a per-candidate blocked redirect error (e.g. a CDN
+// mirror returning 302 to an off-allowlist domain) while preserving the
+// underlying *site.Error{Kind: ErrKindBlocked} via Unwrap.
+type redirectBlockedError struct {
+	err error
+}
+
+func (e *redirectBlockedError) Error() string {
+	if e != nil && e.err != nil {
+		return e.err.Error()
+	}
+	return "媒体重定向被安全策略拦截"
+}
+
+func (e *redirectBlockedError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.err
+}
+
+const (
+	mediaHostCooldownMaxEntries = 256
+	mediaHostRedirectBlockedTTL = 15 * time.Minute
+	mediaHostTransportFailedTTL = 5 * time.Minute
+)
+
+type mediaHostCooldownKey struct {
+	site site.ID
+	host string
+}
+
+type mediaHostCooldownEntry struct {
+	recordedAt time.Time
+	expiresAt  time.Time
+}
+
+func canonicalMediaHostKey(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	hostname := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if hostname == "" {
+		return ""
+	}
+	port := strings.TrimSpace(u.Port())
+	if port == "" || port == "80" || port == "443" {
+		return hostname
+	}
+	return strings.ToLower(strings.TrimSpace(u.Host))
+}
+
+// noteFailedMediaHost records a bounded per-site cooldown for an origin media
+// host that recently redirected off-allowlist or failed at the transport layer,
+// so subsequent streams and tasks try healthier mirrors first without weakening
+// redirect or host allowlist policies.
+func (m *Manager) noteFailedMediaHost(siteID site.ID, rawURL string, ttl time.Duration) {
+	if m == nil || ttl <= 0 {
+		return
+	}
+	host := canonicalMediaHostKey(rawURL)
+	if host == "" {
+		return
+	}
+	sid := normalizeDownloadSite(string(siteID))
+	now := m.nowUTC()
+	exp := now.Add(ttl)
+
+	m.hostCooldownMu.Lock()
+	if m.hostCooldowns == nil {
+		m.hostCooldowns = make(map[mediaHostCooldownKey]mediaHostCooldownEntry)
+	}
+	key := mediaHostCooldownKey{site: sid, host: host}
+	if prev, ok := m.hostCooldowns[key]; ok && prev.expiresAt.After(exp) {
+		exp = prev.expiresAt
+	}
+	m.hostCooldowns[key] = mediaHostCooldownEntry{
+		recordedAt: now,
+		expiresAt:  exp,
+	}
+	if len(m.hostCooldowns) > mediaHostCooldownMaxEntries {
+		for k, v := range m.hostCooldowns {
+			if !v.expiresAt.After(now) {
+				delete(m.hostCooldowns, k)
+			}
+		}
+		for len(m.hostCooldowns) > mediaHostCooldownMaxEntries {
+			var (
+				evictKey mediaHostCooldownKey
+				evictVal mediaHostCooldownEntry
+				hasEvict bool
+			)
+			for k, v := range m.hostCooldowns {
+				if !hasEvict || v.expiresAt.Before(evictVal.expiresAt) ||
+					(v.expiresAt.Equal(evictVal.expiresAt) && v.recordedAt.Before(evictVal.recordedAt)) {
+					evictKey = k
+					evictVal = v
+					hasEvict = true
+				}
+			}
+			if !hasEvict {
+				break
+			}
+			delete(m.hostCooldowns, evictKey)
+		}
+	}
+	m.hostCooldownMu.Unlock()
+}
+
+// noteHealthyMediaHost clears any active cooldown for rawURL's origin host once
+// it successfully delivers media bytes.
+func (m *Manager) noteHealthyMediaHost(siteID site.ID, rawURL string) {
+	if m == nil {
+		return
+	}
+	host := canonicalMediaHostKey(rawURL)
+	if host == "" {
+		return
+	}
+	sid := normalizeDownloadSite(string(siteID))
+	m.hostCooldownMu.Lock()
+	if len(m.hostCooldowns) > 0 {
+		delete(m.hostCooldowns, mediaHostCooldownKey{site: sid, host: host})
+	}
+	m.hostCooldownMu.Unlock()
+}
+
+// orderMediaURLsByHealth stably moves candidate URLs whose origin host is
+// currently in per-site cooldown behind healthy candidates, preserving the
+// caller's original priority order among healthy hosts and never dropping URLs.
+func (m *Manager) orderMediaURLsByHealth(siteID site.ID, urls []string) []string {
+	if m == nil || len(urls) <= 1 {
+		return urls
+	}
+	sid := normalizeDownloadSite(string(siteID))
+	now := m.nowUTC()
+
+	m.hostCooldownMu.Lock()
+	if len(m.hostCooldowns) == 0 {
+		m.hostCooldownMu.Unlock()
+		return urls
+	}
+	var cooled map[string]mediaHostCooldownEntry
+	for k, v := range m.hostCooldowns {
+		if !v.expiresAt.After(now) {
+			delete(m.hostCooldowns, k)
+			continue
+		}
+		if k.site != sid {
+			continue
+		}
+		if cooled == nil {
+			cooled = make(map[string]mediaHostCooldownEntry)
+		}
+		cooled[k.host] = v
+	}
+	m.hostCooldownMu.Unlock()
+	if len(cooled) == 0 {
+		return urls
+	}
+
+	type candidate struct {
+		url    string
+		cooled bool
+		entry  mediaHostCooldownEntry
+	}
+	items := make([]candidate, len(urls))
+	anyCooled := false
+	for i, raw := range urls {
+		entry, bad := cooled[canonicalMediaHostKey(raw)]
+		if bad {
+			anyCooled = true
+		}
+		items[i] = candidate{url: raw, cooled: bad, entry: entry}
+	}
+	if !anyCooled {
+		return urls
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].cooled != items[j].cooled {
+			return !items[i].cooled
+		}
+		if items[i].cooled {
+			if !items[i].entry.expiresAt.Equal(items[j].entry.expiresAt) {
+				return items[i].entry.expiresAt.Before(items[j].entry.expiresAt)
+			}
+			if !items[i].entry.recordedAt.Equal(items[j].entry.recordedAt) {
+				return items[i].entry.recordedAt.Before(items[j].entry.recordedAt)
+			}
+		}
+		return false
+	})
+	ordered := make([]string, len(items))
+	for i, it := range items {
+		ordered[i] = it.url
+	}
+	return ordered
 }
 
 type mediaTransportKey struct {
@@ -202,11 +403,12 @@ func (m *Manager) downloadRangeWithRefresh(
 	isUnavailable := site.IsKind(err, site.ErrKindUnavailable)
 	isExpired := site.IsKind(err, site.ErrKindForbidden) || isUnavailable
 	isZeroByteNet := isZeroByteNetworkRetryExhausted(n, err, failedHosts)
-	isRedirectBlocked := isUnavailable && isRedirectBlockedUnavailable(err)
+	var redirErr *redirectBlockedError
+	isRedirectBlocked := (isUnavailable && isRedirectBlockedUnavailable(err)) || errors.As(err, &redirErr)
 	// Refresh at most once when URLs expired (403, 404, 410), all CDN
 	// candidates redirected off-allowlist, or all initial CDN mirrors
 	// failed with network errors at 0 bytes (dead-mirror recovery).
-	if isExpired || isZeroByteNet {
+	if isExpired || isZeroByteNet || isRedirectBlocked {
 		freshURLs, rErr := refreshURLs()
 		if rErr != nil {
 			if ctx.Err() != nil {
@@ -468,6 +670,7 @@ func (m *Manager) downloadRangeAttempt(
 		}
 		cleanURLs = append(cleanURLs, u)
 	}
+	cleanURLs = m.orderMediaURLsByHealth(spec.site, cleanURLs)
 	if len(cleanURLs) == 0 {
 		if rejectedNodes > 0 {
 			if spec.allRejectedMsg != "" {
@@ -611,6 +814,7 @@ func (m *Manager) downloadRangeAttempt(
 
 		res, ct, err := m.fetchRangeSegment(ctx, spec, targetURL, partPath, relID, trimmedID, offset, endByte, totalSize, t)
 		if err == nil {
+			m.noteHealthyMediaHost(spec.site, targetURL)
 			if ct != "" {
 				contentType = ct
 			}
@@ -658,6 +862,7 @@ func (m *Manager) downloadRangeAttempt(
 			urlIdx++
 			redirectBlockedCount++
 			recordFailedHost(targetURL, res.finalHost)
+			m.noteFailedMediaHost(spec.site, targetURL, mediaHostRedirectBlockedTTL)
 			m.recordAttemptHost(t, attemptFile, offset, targetURL, res.finalHost, segRetries, errKind, httpStatus)
 			m.logDownloadAttemptFailure(spec.site, t, attemptFile, offset, targetURL, res.finalHost, segRetries, errKind, httpStatus, err)
 			if segRetries >= len(cleanURLs) {
@@ -673,7 +878,7 @@ func (m *Manager) downloadRangeAttempt(
 				if lastRecoverableErr != nil {
 					return offset, "", "", failedHosts, lastRecoverableErr
 				}
-				return offset, "", "", failedHosts, lastErr
+				return offset, "", "", failedHosts, &redirectBlockedError{err: lastErr}
 			}
 			continue
 		}
@@ -693,6 +898,7 @@ func (m *Manager) downloadRangeAttempt(
 			urlIdx++
 			lastRecoverableErr = err
 			recordFailedHost(targetURL, res.finalHost)
+			m.noteFailedMediaHost(spec.site, targetURL, mediaHostTransportFailedTTL)
 			m.recordAttemptHost(t, attemptFile, offset, targetURL, res.finalHost, fullResets, site.ErrKindNetwork, http.StatusOK)
 			m.logDownloadAttemptFailure(spec.site, t, attemptFile, offset, targetURL, res.finalHost, fullResets, site.ErrKindNetwork, http.StatusOK, err)
 			if fullResets >= 5 {
@@ -727,6 +933,7 @@ func (m *Manager) downloadRangeAttempt(
 		urlIdx++
 		lastRecoverableErr = err
 		recordFailedHost(targetURL, res.finalHost)
+		m.noteFailedMediaHost(spec.site, targetURL, mediaHostTransportFailedTTL)
 		m.recordAttemptHost(t, attemptFile, offset, targetURL, res.finalHost, segRetries, errKind, httpStatus)
 		m.logDownloadAttemptFailure(spec.site, t, attemptFile, offset, targetURL, res.finalHost, segRetries, errKind, httpStatus, err)
 		if segRetries >= 5 {

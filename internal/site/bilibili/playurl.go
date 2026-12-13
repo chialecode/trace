@@ -315,9 +315,23 @@ func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64, opts PlayS
 			return PlayPlan{}, &SiteError{Site: site.Bilibili, Kind: ErrKindUnavailable, Message: "接口未返回可用的视频流"}
 		}
 		selectedAudio, bestAudioID := selectDashAudio(raw.Dash.Audio, raw.Dash.Flac, raw.Dash.Dolby, opts)
+		normalAudios := selectDashNormalAudios(raw.Dash.Audio)
 		var fallbackAudio *SelectedAudioStream
+		var fallbackAudios []SelectedAudioStream
 		if selectedAudio != nil && (selectedAudio.Quality == 30250 || selectedAudio.Quality == 30251) {
-			fallbackAudio, _ = selectDashAudio(raw.Dash.Audio, nil, nil, PlaySelectionOptions{})
+			if len(normalAudios) > 0 {
+				cp := normalAudios[0]
+				fallbackAudio = &cp
+				if len(normalAudios) > 1 {
+					fallbackAudios = append(fallbackAudios, normalAudios[1:]...)
+				}
+			}
+		} else if selectedAudio != nil {
+			for _, cand := range normalAudios {
+				if cand.Quality != selectedAudio.Quality {
+					fallbackAudios = append(fallbackAudios, cand)
+				}
+			}
 		}
 		avail.BestAudio = bestAudioID
 
@@ -330,6 +344,7 @@ func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64, opts PlayS
 			FallbackVideos: fallbackVideos,
 			Audio:          selectedAudio,
 			FallbackAudio:  fallbackAudio,
+			FallbackAudios: fallbackAudios,
 			Available:      avail,
 		}, nil
 	}
@@ -619,6 +634,50 @@ func selectDashAudio(
 		Bandwidth: chosen.Bandwidth,
 		URLs:      collectTrackURLs(chosen),
 	}, bestID
+}
+
+// selectDashNormalAudios returns all distinct standard DASH AAC audio tracks
+// ordered by descending quality rank and bandwidth (keeping the highest-bitrate
+// track per quality ID) so downloaders can fall back when the top bitrate's CDN
+// candidates are unavailable or blocked by off-allowlist redirects.
+func selectDashNormalAudios(normal []rawDashTrack) []SelectedAudioStream {
+	var sorted []rawDashTrack
+	for _, t := range normal {
+		if trackPrimaryURL(t) != "" {
+			sorted = append(sorted, t)
+		}
+	}
+	if len(sorted) == 0 {
+		return nil
+	}
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if AudioRank(sorted[i].ID) != AudioRank(sorted[j].ID) {
+			return AudioRank(sorted[i].ID) > AudioRank(sorted[j].ID)
+		}
+		return sorted[i].Bandwidth > sorted[j].Bandwidth
+	})
+	seenIDs := make(map[int]bool, len(sorted))
+	out := make([]SelectedAudioStream, 0, len(sorted))
+	for _, t := range sorted {
+		if seenIDs[t.ID] {
+			continue
+		}
+		urls := collectTrackURLs(t)
+		if len(urls) == 0 {
+			continue
+		}
+		seenIDs[t.ID] = true
+		name, ext := AudioQualityInfo(t.ID)
+		out = append(out, SelectedAudioStream{
+			Quality:   t.ID,
+			Name:      name,
+			Codecs:    firstNonEmpty(t.Codecs, "mp4a.40.2"),
+			SavedExt:  ext,
+			Bandwidth: t.Bandwidth,
+			URLs:      urls,
+		})
+	}
+	return out
 }
 
 func applyPlayURLDowngrade(

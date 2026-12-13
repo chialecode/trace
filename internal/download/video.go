@@ -372,6 +372,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		}
 		return err
 	}
+	videoUpgraded := false
 	if upgrade {
 		audioFloor := site.BilibiliEffectiveAudioFloor(old.Audio.Quality, opts, plan.Available)
 		audioDowngraded := audioFloor > 0 && (plan.Audio == nil || audioRank(plan.Audio.Quality) < audioRank(audioFloor))
@@ -400,7 +401,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 				Message: formatQualityDowngradesMessage([]qualityDowngradeReason{reason}, "旧文件已保留"),
 			})
 		}
-		videoUpgraded := !localExceedsCap && videoCmp > 0
+		videoUpgraded = !localExceedsCap && videoCmp > 0
 		if !videoUpgraded && (plan.Audio == nil || audioRank(plan.Audio.Quality) <= audioRank(old.Audio.Quality)) {
 			applyVerifiedHeaderUpdates()
 			if err := m.saveVideoCover(ctx, t, &meta, detail.Cover, cfg); err != nil {
@@ -467,20 +468,17 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 			return matched.URLs, nil
 		}
 	}
-	audioURLs := func(original *site.SelectedAudioStream, fallback bool) func() ([]string, error) {
+	audioURLsFor := func(cand site.SelectedAudioStream) func() ([]string, error) {
 		return func() ([]string, error) {
 			fresh, err := refresh()
 			if err != nil {
 				return nil, err
 			}
-			candidate := fresh.Audio
-			if fallback {
-				candidate = fresh.FallbackAudio
-			}
-			if original == nil || candidate == nil || candidate.Quality != original.Quality || candidate.Codecs != original.Codecs {
+			matched, ok := fresh.AudioStreamMatching(cand.Quality, cand.Codecs)
+			if !ok {
 				return nil, &site.Error{Site: site.Bilibili, Kind: site.ErrKindUnavailable, Message: "续传地址的音质或编码发生变化，已保留断点"}
 			}
-			return candidate.URLs, nil
+			return matched.URLs, nil
 		}
 	}
 	var newMedia []library.MediaFile
@@ -615,7 +613,6 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 			part.Audio = library.PartAudioInfo{Quality: plan.Audio.Quality, Name: plan.Audio.Name, SavedAs: mp4Rel}
 			mainAudio := plan.Audio
 			isHigh := plan.Audio.Quality == 30250 || plan.Audio.Quality == 30251
-			useFallbackAudio := false
 			if isHigh {
 				rel := fmt.Sprintf("P%02d.audio-%d.m4a", localPage, plan.Audio.Quality)
 				sideFull := filepath.Join(meta.ItemDir, rel)
@@ -648,70 +645,133 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 						return err
 					}
 					m.setFileProgress(t, "audio", rel, "downloading", 0, 0, 0)
-					rawN, rawHash, err := m.downloadStreamWithRefresh(ctx, plan.Audio.URLs, rawHighPath, t, audioURLs(plan.Audio, false))
+					rawN, rawHash, err := m.downloadStreamWithRefresh(ctx, plan.Audio.URLs, rawHighPath, t, audioURLsFor(*plan.Audio))
 					if err != nil {
-						if isSiblingTaskFileOwnedError(err) {
+						if !upgrade && old.Audio.Quality == 0 && plan.FallbackAudio != nil && shouldFallbackBilibiliAudio(ctx, rawHighPath, err) {
+							_ = os.Remove(rawHighPath)
+							_ = os.Remove(rawHighPath + ".part")
+							_ = os.Remove(sideFull + ".part")
 							m.removeTempTaskProgress(t, rawHighRel)
+							m.removeTempTaskProgress(t, rel)
+							m.logf("INFO", "download audio fallback: site=bilibili task=%s page=P%02d from_audio=%d to_audio=%d",
+								taskLogID(t), page.Page, plan.Audio.Quality, plan.FallbackAudio.Quality)
+							isHigh = false
+							mainAudio = plan.FallbackAudio
+							part.Audio = library.PartAudioInfo{Quality: plan.FallbackAudio.Quality, Name: plan.FallbackAudio.Name, SavedAs: mp4Rel}
+						} else {
+							if isSiblingTaskFileOwnedError(err) {
+								m.removeTempTaskProgress(t, rawHighRel)
+							} else {
+								_ = os.Remove(rawHighPath)
+								m.markVideoDownloadInterrupted(ctx, t, "audio", rel, err)
+							}
+							return err
+						}
+					} else {
+						m.setFileProgress(t, "audio", rel, "verifying", rawN, rawN, 0)
+						sideSummary, dErr := DefragmentAudioM4SContext(ctx, rawHighPath, sideFull)
+						if dErr != nil {
+							_ = os.Remove(rawHighPath)
+							_ = os.Remove(sideFull)
+							m.setFileProgress(t, "audio", rel, "failed", 0, 0, 0)
+							return dErr
+						}
+						hasRawHigh = true
+						part.Audio.SavedAs = rel
+						newMedia = append(newMedia, library.MediaFile{Role: "audio", Path: rel, Bytes: sideSummary.FileBytes, SHA256: sideSummary.SHA256})
+						m.setFileProgress(t, "audio", rel, "completed", sideSummary.FileBytes, sideSummary.FileBytes, 0)
+						if !hasProtectedLocal {
+							meta.Media = mergeMediaFiles(meta.Media, newMedia)
+						}
+						if plan.FallbackAudio == nil {
+							// Reuse rawHighPath directly as the DASH audio input for MuxDASHFilesContext
+							// instead of failing MP4 creation when no standard AAC fallback exists.
+							aPath = rawHighPath
+							intermediate = append(intermediate, library.MediaFile{Role: "audio_stream", Path: rawHighRel, Bytes: rawN, SHA256: rawHash})
+							clearMissing(&meta, fmt.Sprintf("P%02d.audio", localPage))
 						} else {
 							_ = os.Remove(rawHighPath)
-							m.markVideoDownloadInterrupted(ctx, t, "audio", rel, err)
 						}
-						return err
-					}
-					m.setFileProgress(t, "audio", rel, "verifying", rawN, rawN, 0)
-					sideSummary, dErr := DefragmentAudioM4SContext(ctx, rawHighPath, sideFull)
-					if dErr != nil {
-						_ = os.Remove(rawHighPath)
-						_ = os.Remove(sideFull)
-						m.setFileProgress(t, "audio", rel, "failed", 0, 0, 0)
-						return dErr
-					}
-					hasRawHigh = true
-					part.Audio.SavedAs = rel
-					newMedia = append(newMedia, library.MediaFile{Role: "audio", Path: rel, Bytes: sideSummary.FileBytes, SHA256: sideSummary.SHA256})
-					m.setFileProgress(t, "audio", rel, "completed", sideSummary.FileBytes, sideSummary.FileBytes, 0)
-					if !hasProtectedLocal {
-						meta.Media = mergeMediaFiles(meta.Media, newMedia)
-					}
-					if plan.FallbackAudio == nil {
-						// Reuse rawHighPath directly as the DASH audio input for MuxDASHFilesContext
-						// instead of failing MP4 creation when no standard AAC fallback exists.
-						aPath = rawHighPath
-						intermediate = append(intermediate, library.MediaFile{Role: "audio_stream", Path: rawHighRel, Bytes: rawN, SHA256: rawHash})
-						clearMissing(&meta, fmt.Sprintf("P%02d.audio", localPage))
-					} else {
-						_ = os.Remove(rawHighPath)
 					}
 				}
-				if plan.FallbackAudio != nil {
-					mainAudio = plan.FallbackAudio
-					useFallbackAudio = true
-				} else if hasRawHigh {
-					mainAudio = nil
-				} else {
-					// Sidecar already existed on disk; download raw DASH stream to mux into MP4.
-					mainAudio = plan.Audio
+				if isHigh {
+					if plan.FallbackAudio != nil {
+						mainAudio = plan.FallbackAudio
+					} else if hasRawHigh {
+						mainAudio = nil
+					} else {
+						// Sidecar already existed on disk; download raw DASH stream to mux into MP4.
+						mainAudio = plan.Audio
+					}
 				}
 			} else if old.CID == page.CID && old.Audio.SavedAs != "" && old.Audio.SavedAs != old.File && mediaIsValid(meta, old.Audio.SavedAs) {
 				// Preserve existing verified Hi-Res / Dolby sidecar audio monotonically!
 				part.Audio = old.Audio
 			}
 			if mainAudio != nil {
-				legacyA := fmt.Sprintf("P%02d.audio-%d.m4s", localPage, mainAudio.Quality)
-				rel := storage.TempPrefix + legacyA
-				m.adoptLegacyName(t, meta.ItemDir, legacyA, rel)
-				aPath = filepath.Join(meta.ItemDir, rel)
-				m.setFileProgress(t, "audio_stream", rel, "downloading", 0, 0, 0)
-				n, hash, err := m.downloadStreamWithRefresh(ctx, mainAudio.URLs, aPath, t, audioURLs(mainAudio, useFallbackAudio))
-				if err != nil {
-					if isSiblingTaskFileOwnedError(err) {
-						m.removeTempTaskProgress(t, rel)
-					} else {
-						m.markVideoDownloadInterrupted(ctx, t, "audio_stream", rel, err)
+				audioFloor := 0
+				strictAudioFloor := false
+				if upgrade && !isHigh && old.Audio.Quality > 0 {
+					audioFloor = site.BilibiliEffectiveAudioFloor(old.Audio.Quality, opts, plan.Available)
+					if !videoUpgraded {
+						strictAudioFloor = true
 					}
-					return err
 				}
-				intermediate = append(intermediate, library.MediaFile{Role: "audio_stream", Path: rel, Bytes: n, SHA256: hash})
+				audioCandidates := buildBilibiliAudioCandidates(*mainAudio, plan.FallbackAudios, audioFloor, strictAudioFloor)
+				var (
+					chosenAudio     site.SelectedAudioStream
+					chosenAudioRel  string
+					aN              int64
+					aHash           string
+					firstAudioErr   error
+					lastAudioErr    error
+					lastAudioRel    string
+					audioDownloaded bool
+				)
+				for idx, cand := range audioCandidates {
+					legacyA := fmt.Sprintf("P%02d.audio-%d.m4s", localPage, cand.Quality)
+					rel := storage.TempPrefix + legacyA
+					m.adoptLegacyName(t, meta.ItemDir, legacyA, rel)
+					candPath := filepath.Join(meta.ItemDir, rel)
+					m.setFileProgress(t, "audio_stream", rel, "downloading", 0, 0, 0)
+					gotN, gotHash, aErr := m.downloadStreamWithRefresh(ctx, cand.URLs, candPath, t, audioURLsFor(cand))
+					if aErr == nil {
+						chosenAudio = cand
+						chosenAudioRel = rel
+						aPath = candPath
+						aN = gotN
+						aHash = gotHash
+						audioDownloaded = true
+						break
+					}
+					if firstAudioErr == nil {
+						firstAudioErr = aErr
+					}
+					lastAudioErr = aErr
+					lastAudioRel = rel
+					if idx+1 >= len(audioCandidates) || !shouldFallbackBilibiliAudio(ctx, candPath, aErr) {
+						break
+					}
+					nextCand := audioCandidates[idx+1]
+					_ = os.Remove(candPath + ".part")
+					m.removeTempTaskProgress(t, rel)
+					m.logf("INFO", "download audio fallback: site=bilibili task=%s page=P%02d from_audio=%d to_audio=%d",
+						taskLogID(t), page.Page, cand.Quality, nextCand.Quality)
+				}
+				if !audioDownloaded {
+					retErr := selectBilibiliVideoFallbackError(firstAudioErr, lastAudioErr)
+					if isSiblingTaskFileOwnedError(retErr) {
+						m.removeTempTaskProgress(t, lastAudioRel)
+					} else {
+						m.markVideoDownloadInterrupted(ctx, t, "audio_stream", lastAudioRel, retErr)
+					}
+					return retErr
+				}
+				if !isHigh && part.Audio.SavedAs == mp4Rel {
+					part.Audio.Quality = chosenAudio.Quality
+					part.Audio.Name = chosenAudio.Name
+				}
+				intermediate = append(intermediate, library.MediaFile{Role: "audio_stream", Path: chosenAudioRel, Bytes: aN, SHA256: aHash})
 				clearMissing(&meta, fmt.Sprintf("P%02d.audio", localPage))
 			}
 		}
@@ -850,6 +910,45 @@ func shouldFallbackBilibiliVideoCodec(ctx context.Context, finalPath string, err
 	default:
 		return false
 	}
+}
+
+func shouldFallbackBilibiliAudio(ctx context.Context, finalPath string, err error) bool {
+	if err == nil || ctx.Err() != nil || isStopError(err) || isStorageError(err) || isSiblingTaskFileOwnedError(err) {
+		return false
+	}
+	if hasNonEmptyPartFile(finalPath) {
+		return false
+	}
+	if isRedirectBlockedUnavailable(err) {
+		return true
+	}
+	var redirErr *redirectBlockedError
+	if errors.As(err, &redirErr) {
+		return true
+	}
+	return classifyDownloadError(err) == site.ErrKindUnavailable
+}
+
+func buildBilibiliAudioCandidates(primary site.SelectedAudioStream, fallbacks []site.SelectedAudioStream, audioFloor int, strictFloor bool) []site.SelectedAudioStream {
+	out := make([]site.SelectedAudioStream, 0, 1+len(fallbacks))
+	seen := make(map[int]bool, 1+len(fallbacks))
+	out = append(out, primary)
+	seen[primary.Quality] = true
+	floorRank := audioRank(audioFloor)
+	for _, fb := range fallbacks {
+		if len(fb.URLs) == 0 || seen[fb.Quality] {
+			continue
+		}
+		if floorRank > 0 {
+			r := audioRank(fb.Quality)
+			if r < floorRank || (strictFloor && r == floorRank) {
+				continue
+			}
+		}
+		seen[fb.Quality] = true
+		out = append(out, fb)
+	}
+	return out
 }
 
 func selectBilibiliVideoFallbackError(firstErr, lastErr error) error {
