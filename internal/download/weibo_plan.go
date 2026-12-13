@@ -669,15 +669,20 @@ func (m *Manager) executeWeiboSingleVideoTask(
 	status := "complete"
 	if len(missing) > 0 {
 		status = "partial"
-		t.Status = "partial"
-		t.ErrorMessage = summarizeMissingReasons(missing)
 	}
 	meta := buildMeta(status, mediaFiles, missing, editHistory)
 	stampCacheStandardAndAssets(&meta, plan.EditTs, plan.EditCount, buildPlanAssetIDs(plan))
 	if meta.Status == "complete" && len(meta.Missing) == 0 && weiboQualifiesForStandardV4(plan, false) {
 		meta.CacheStandardVersion = library.WeiboCacheStandardVersion
 	}
-	return sess.Commit(meta)
+	if err := sess.Commit(meta); err != nil {
+		return err
+	}
+	if status == "partial" {
+		t.Status = "partial"
+		t.ErrorMessage = summarizeMissingReasons(missing)
+	}
+	return nil
 }
 
 func (m *Manager) executeWeiboSingleAudioTask(
@@ -952,15 +957,20 @@ func (m *Manager) executeWeiboSingleAudioTask(
 	status := "complete"
 	if len(missing) > 0 {
 		status = "partial"
-		t.Status = "partial"
-		t.ErrorMessage = summarizeMissingReasons(missing)
 	}
 	meta := buildMeta(status, mediaFiles, missing, editHistory)
 	stampCacheStandardAndAssets(&meta, plan.EditTs, plan.EditCount, buildPlanAssetIDs(plan))
 	if meta.Status == "complete" && len(meta.Missing) == 0 && weiboQualifiesForStandardV4(plan, false) {
 		meta.CacheStandardVersion = library.WeiboCacheStandardVersion
 	}
-	return sess.Commit(meta)
+	if err := sess.Commit(meta); err != nil {
+		return err
+	}
+	if status == "partial" {
+		t.Status = "partial"
+		t.ErrorMessage = summarizeMissingReasons(missing)
+	}
+	return nil
 }
 
 func (m *Manager) executeWeiboPostTask(
@@ -1788,18 +1798,16 @@ func (m *Manager) executeWeiboPostTask(
 		return err
 	}
 
-	status := "complete"
-	if len(missing) > 0 || len(partialErrors) > 0 {
-		status = "partial"
-		t.Status = "partial"
-		t.ErrorMessage = summarizeMissingReasons(missing)
-	}
-
 	mediaFiles, notePages = sess.FinalizeNotePages(mediaFiles, notePages, nil)
 
 	editHistory, ehErr := m.materializeWeiboEditHistory(ctx, sess, plan, notePages, &mediaFiles)
 	if ehErr != nil {
 		return ehErr
+	}
+
+	status := "complete"
+	if len(missing) > 0 || len(partialErrors) > 0 {
+		status = "partial"
 	}
 
 	meta := library.ItemMetadata{
@@ -1835,7 +1843,14 @@ func (m *Manager) executeWeiboPostTask(
 	}
 	stampCacheStandardAndAssets(&meta, plan.EditTs, plan.EditCount, buildMergedAssetIDsFromPages(plan, notePages))
 	applyWeiboPostStandardAndNoWMState(&meta, plan, prev, sess.Exists() && !sess.IsConflict() && !sess.ForceOverwrite(), anyNoWMDeferred)
-	return sess.Commit(meta)
+	if err := sess.Commit(meta); err != nil {
+		return err
+	}
+	if status == "partial" {
+		t.Status = "partial"
+		t.ErrorMessage = summarizeMissingReasons(missing)
+	}
+	return nil
 }
 
 func (m *Manager) cacheWeiboStillImage(

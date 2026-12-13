@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"image"
 	"image/color"
 	"image/gif"
@@ -22,7 +23,9 @@ import (
 
 	"github.com/Eyevinn/mp4ff/mp4"
 	"trace.invalid/trace/internal/library"
+	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/storage"
 )
 
 type fakeWeiboSitePlanner struct {
@@ -2488,4 +2491,336 @@ func TestWeiboSignedZzxImageDoesNotRewritePathToLargeOn403(t *testing.T) {
 	if len(meta.NotePages) != 2 || meta.NotePages[0].Image == "" || meta.NotePages[1].Image != "" {
 		t.Fatalf("unexpected NotePages: %+v", meta.NotePages)
 	}
+}
+
+func TestWeiboMultiPagePartialKeepsRunningDuringEditHistoryAndCleansFilesJSON(t *testing.T) {
+	t.Parallel()
+	validJPG := buildSynthJPEG(t, 24, 18)
+
+	cases := []struct {
+		name            string
+		editImgStatus   int
+		wantEditImgFile bool
+	}{
+		{name: "edit_history_image_succeeds", editImgStatus: http.StatusOK, wantEditImgFile: true},
+		{name: "edit_history_image_404_skipped", editImgStatus: http.StatusNotFound, wantEditImgFile: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tmp := t.TempDir()
+			dbPath := filepath.Join(tmp, "library.db")
+			db, _, _, err := storage.OpenSQLite(dbPath)
+			if err != nil {
+				t.Fatalf("OpenSQLite: %v", err)
+			}
+			t.Cleanup(func() { _ = db.Close() })
+
+			cacheDir := filepath.Join(tmp, "cache")
+			libStore, err := library.Open(db, cacheDir)
+			if err != nil {
+				t.Fatalf("library.Open: %v", err)
+			}
+
+			srv := httptest.NewServer(http.NotFoundHandler())
+			t.Cleanup(srv.Close)
+
+			var (
+				eventMu                sync.Mutex
+				partialBeforeCommit    bool
+				partialEvents          []Task
+				editReqObservedRunning atomic.Bool
+				editReqHit             atomic.Bool
+				editReqStartedAt       atomic.Int64
+			)
+
+			const mid = "5000000000000521"
+			itemKey := "weibo:dynamic:" + mid
+			itemDir := filepath.Join(cacheDir, "weibo", "1000000001", "posts", mid)
+
+			dlCfg := settings.Default(cacheDir).Download
+			dlCfg.MaxConcurrentTasks = 2
+			var mgr *Manager
+			mgr, err = NewManager(db, libStore, newTestDownloadHTTPClient(srv.URL, 0), dlCfg, func(tk Task) {
+				if tk.Status == "partial" {
+					_, statErr := os.Stat(filepath.Join(itemDir, "item.json"))
+					eventMu.Lock()
+					if statErr != nil {
+						partialBeforeCommit = true
+					}
+					partialEvents = append(partialEvents, tk)
+					eventMu.Unlock()
+				}
+			})
+			if err != nil {
+				t.Fatalf("NewManager: %v", err)
+			}
+			mgr.SetBackoffScale(2 * time.Millisecond)
+
+			mgr.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
+				return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					rec := httptest.NewRecorder()
+					switch req.URL.Path {
+					case "/large/page_ok.jpg":
+						rec.Header().Set("Content-Type", "image/jpeg")
+						http.ServeContent(rec, req, "page_ok.jpg", time.Time{}, bytes.NewReader(validJPG))
+					case "/large/page_dead.jpg":
+						rec.WriteHeader(http.StatusNotFound)
+					case "/large/edit_v01.jpg":
+						editReqHit.Store(true)
+						editReqStartedAt.Store(time.Now().UTC().Truncate(time.Second).Unix())
+						tasks, _ := mgr.ListTasks()
+						if len(tasks) == 1 && tasks[0].Status == "running" {
+							editReqObservedRunning.Store(true)
+						}
+						if tc.editImgStatus == http.StatusOK {
+							rec.Header().Set("Content-Type", "image/jpeg")
+							http.ServeContent(rec, req, "edit_v01.jpg", time.Time{}, bytes.NewReader(validJPG))
+						} else {
+							rec.WriteHeader(tc.editImgStatus)
+						}
+					default:
+						rec.WriteHeader(http.StatusNotFound)
+					}
+					resp := rec.Result()
+					resp.Request = req
+					return resp, nil
+				})
+			})
+
+			planner := newFakeWeiboSitePlanner()
+			mgr.RegisterSitePlanner(planner)
+			if err := mgr.Start(context.Background()); err != nil {
+				t.Fatalf("mgr.Start: %v", err)
+			}
+			t.Cleanup(mgr.Stop)
+
+			strictTransport := site.WeiboMediaTransport("TRACE-Test-UA", false)
+			plan := WorkDownloadPlan{
+				Site:         site.Weibo,
+				ItemKey:      itemKey,
+				TargetID:     mid,
+				Kind:         "dynamic",
+				CanonicalURL: "https://weibo.com/1000000001/O00000521",
+				AuthorUID:    "1000000001",
+				AuthorName:   "合成博主",
+				Title:        "多图部分缺失含编辑历史测试",
+				Desc:         "多图部分缺失含编辑历史测试",
+				PubTs:        1765100521,
+				EditCount:    1,
+				Pages: []PlannedNotePage{
+					{Index: 1, Kind: "image", MediaID: "page_ok", ImageURLs: []string{"https://wx1.sinaimg.cn/large/page_ok.jpg"}},
+					{Index: 2, Kind: "image", MediaID: "page_dead", ImageURLs: []string{"https://wx1.sinaimg.cn/large/page_dead.jpg"}},
+				},
+				EditHistory: []PlannedEditRevision{{
+					Version: 1,
+					EditTs:  1765100000,
+					Text:    "编辑前旧版本",
+					Images: []PlannedEditImage{{
+						PicID:     "edit_v01",
+						Kind:      "image",
+						ImageURLs: []string{"https://wx1.sinaimg.cn/large/edit_v01.jpg"},
+					}},
+				}},
+				Transport: strictTransport,
+			}
+
+			tk, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{
+				TargetID: mid,
+				Plan:     &plan,
+			})
+			if err != nil {
+				t.Fatalf("EnqueueWeiboWork: %v", err)
+			}
+			done := waitForTaskTerminal(t, mgr, tk.TaskID, 10*time.Second)
+			if done.Status != "partial" {
+				t.Fatalf("terminal status = %q (%q), want partial", done.Status, done.ErrorMessage)
+			}
+			if !editReqHit.Load() {
+				t.Fatal("expected edit-history image request to run")
+			}
+			if !editReqObservedRunning.Load() {
+				t.Fatal("task row in SQLite was NOT 'running' while materializeWeiboEditHistory fetched edit image")
+			}
+
+			eventMu.Lock()
+			gotPremature := partialBeforeCommit
+			gotPartialCount := len(partialEvents)
+			var lastPartialEvent Task
+			if gotPartialCount > 0 {
+				lastPartialEvent = partialEvents[gotPartialCount-1]
+			}
+			eventMu.Unlock()
+			if gotPremature {
+				t.Fatal("emitted partial task update BEFORE item.json was committed on disk")
+			}
+			if gotPartialCount == 0 {
+				t.Fatal("expected final partial task update event after commit")
+			}
+			for _, f := range lastPartialEvent.Files {
+				if strings.HasSuffix(f.Path, ".part") || f.Status == "waiting" || strings.TrimSpace(f.Role) == "" {
+					t.Fatalf("final partial update event leaked ghost/temp entry: %+v", f)
+				}
+			}
+
+			// Re-read persisted SQLite task row to confirm zero ghost .img.part / waiting entries.
+			persisted, ok, err := mgr.GetTask(tk.TaskID)
+			if err != nil || !ok {
+				t.Fatalf("GetTask(%s): ok=%v err=%v", tk.TaskID, ok, err)
+			}
+			if persisted.Status != "partial" || strings.TrimSpace(persisted.ErrorMessage) == "" {
+				t.Fatalf("persisted task = status=%q err=%q, want partial with missing summary", persisted.Status, persisted.ErrorMessage)
+			}
+			updatedAt, parseErr := time.Parse(time.RFC3339, persisted.UpdatedAt)
+			if parseErr != nil {
+				t.Fatalf("parse persisted.UpdatedAt %q: %v", persisted.UpdatedAt, parseErr)
+			}
+			editStarted := time.Unix(editReqStartedAt.Load(), 0).UTC()
+			if updatedAt.Before(editStarted) {
+				t.Fatalf("persisted UpdatedAt=%s precedes edit-history request %s", updatedAt.Format(time.RFC3339), editStarted.Format(time.RFC3339))
+			}
+			sawFinalEditFile := false
+			for _, f := range persisted.Files {
+				if strings.HasSuffix(f.Path, ".part") || f.Status == "waiting" || strings.TrimSpace(f.Role) == "" {
+					t.Fatalf("persisted files_json leaked ghost/temp entry: %+v (all=%+v)", f, persisted.Files)
+				}
+				if f.Role == "edit_image" && f.Path == "images/edit_v01_01.jpg" && f.Status == "completed" {
+					sawFinalEditFile = true
+				}
+			}
+			if tc.wantEditImgFile && !sawFinalEditFile {
+				t.Fatalf("expected finalized edit_image entry in persisted files_json, got %+v", persisted.Files)
+			}
+
+			meta, exists, err := libStore.GetItem(itemKey)
+			if err != nil || !exists {
+				t.Fatalf("GetItem(%s): exists=%v err=%v", itemKey, exists, err)
+			}
+			if meta.Status != "partial" || len(meta.Missing) != 1 || len(meta.EditHistory) != 1 {
+				t.Fatalf("unexpected committed meta: status=%q missing=%+v editHistory=%+v", meta.Status, meta.Missing, meta.EditHistory)
+			}
+		})
+	}
+}
+
+func TestExecuteWeiboPostTaskInMemoryStatusDuringEditHistoryAndCancel(t *testing.T) {
+	t.Parallel()
+	validJPG := buildSynthJPEG(t, 24, 18)
+
+	// Directly invoke executeWeiboPostTask to verify in-memory t.Status itself remains
+	// "running" throughout materializeWeiboEditHistory (independent of task_store guards)
+	// and is NOT mutated to "partial" when edit-history materialization fails/cancels.
+	runCase := func(t *testing.T, cancelInEdit bool) {
+		t.Helper()
+		mgr, libStore, _, _, _ := setupDouyinDownloadTestEnv(t, http.NotFoundHandler(), 1)
+		const mid = "5000000000000522"
+		itemKey := "weibo:dynamic:" + mid
+		itemDir := filepath.Join(libStore.CacheDir(), "weibo", "1000000001", "posts", mid)
+		if err := os.MkdirAll(itemDir, 0o700); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		task := &Task{
+			TaskID:     "direct-s5-" + mid,
+			Site:       string(site.Weibo),
+			Kind:       "dynamic",
+			ItemKey:    itemKey,
+			TargetID:   mid,
+			AuthorUID:  "1000000001",
+			AuthorName: "合成博主",
+			ItemDir:    itemDir,
+			Status:     "running",
+		}
+
+		var observedStatusInEdit string
+		var seenPaths []string
+		mgr.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
+			return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				seenPaths = append(seenPaths, req.URL.Path)
+				rec := httptest.NewRecorder()
+				switch req.URL.Path {
+				case "/large/page_ok.jpg":
+					rec.Header().Set("Content-Type", "image/jpeg")
+					http.ServeContent(rec, req, "page_ok.jpg", time.Time{}, bytes.NewReader(validJPG))
+				case "/large/page_dead.jpg":
+					rec.WriteHeader(http.StatusNotFound)
+				case "/large/edit_v01.jpg":
+					observedStatusInEdit = task.Status
+					if cancelInEdit {
+						cancel()
+						return nil, context.Canceled
+					}
+					rec.Header().Set("Content-Type", "image/jpeg")
+					http.ServeContent(rec, req, "edit_v01.jpg", time.Time{}, bytes.NewReader(validJPG))
+				default:
+					rec.WriteHeader(http.StatusNotFound)
+				}
+				resp := rec.Result()
+				resp.Request = req
+				return resp, nil
+			})
+		})
+
+		plan := WorkDownloadPlan{
+			Site:         site.Weibo,
+			ItemKey:      itemKey,
+			TargetID:     mid,
+			Kind:         "dynamic",
+			CanonicalURL: "https://weibo.com/1000000001/O00000522",
+			AuthorUID:    "1000000001",
+			AuthorName:   "合成博主",
+			Title:        "直接执行器状态时序测试",
+			Desc:         "直接执行器状态时序测试",
+			PubTs:        1765100522,
+			EditCount:    1,
+			Pages: []PlannedNotePage{
+				{Index: 1, Kind: "image", MediaID: "page_ok", ImageURLs: []string{"https://wx1.sinaimg.cn/large/page_ok.jpg"}},
+				{Index: 2, Kind: "image", MediaID: "page_dead", ImageURLs: []string{"https://wx1.sinaimg.cn/large/page_dead.jpg"}},
+			},
+			EditHistory: []PlannedEditRevision{{
+				Version: 1,
+				EditTs:  1765100000,
+				Text:    "编辑前旧版本",
+				Images: []PlannedEditImage{{
+					PicID:     "edit_v01",
+					Kind:      "image",
+					ImageURLs: []string{"https://wx1.sinaimg.cn/large/edit_v01.jpg"},
+				}},
+			}},
+			Transport: site.WeiboMediaTransport("TRACE-Test-UA", false),
+		}
+
+		err := mgr.executeWeiboPostTask(ctx, task, plan, nil, "dynamic", mid, library.ItemMetadata{}, false, itemDir, false, nil)
+		if observedStatusInEdit != "running" {
+			t.Fatalf("in-memory task.Status during materializeWeiboEditHistory = %q (err=%v, seenPaths=%v, attempts=%+v), want \"running\"", observedStatusInEdit, err, seenPaths, task.Attempts)
+		}
+		if cancelInEdit {
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("expected context.Canceled, got %v", err)
+			}
+			if task.Status != "running" {
+				t.Fatalf("task.Status mutated to %q on canceled edit history, want \"running\"", task.Status)
+			}
+			return
+		}
+		if err != nil {
+			t.Fatalf("executeWeiboPostTask unexpected error: %v", err)
+		}
+		if task.Status != "partial" || strings.TrimSpace(task.ErrorMessage) == "" {
+			t.Fatalf("post-commit task = (status=%q, err=%q), want partial with missing summary", task.Status, task.ErrorMessage)
+		}
+	}
+
+	t.Run("running_during_edit_then_partial_after_commit", func(t *testing.T) {
+		t.Parallel()
+		runCase(t, false)
+	})
+	t.Run("cancel_during_edit_does_not_mutate_status_to_partial", func(t *testing.T) {
+		t.Parallel()
+		runCase(t, true)
+	})
 }
