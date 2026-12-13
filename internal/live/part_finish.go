@@ -2,6 +2,7 @@ package live
 
 import (
 	"context"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -164,6 +165,45 @@ func (m *Manager) finishPartWithGate(sess *recordSession, job partJob, serialize
 			m.logEvent("WARN", "live convert interrupted: site=%s room=%s part=%s dur_ms=%d reason=app_closed",
 				liveLogSite(sess), liveLogRoom(sess), job.pending, time.Since(startWall).Milliseconds())
 			return m.writeSessionMeta(sess, false)
+		}
+		if errors.Is(conversionErr, errFinalizeNoMediaSamples) {
+			var discardBytes int64
+			if fi, statErr := os.Stat(job.path); statErr == nil {
+				discardBytes = fi.Size()
+			}
+			discardPart := func(meta *library.ItemMetadata) {
+				meta.PendingParts = removePending(meta.PendingParts, job.pending)
+				clearLiveCheckpoint(meta, job.pending)
+				clearLiveMissing(meta, job.pending)
+				if meta.Live != nil {
+					meta.Live.Incidents = dropResolvedConvertFailed(meta.Live.Incidents, job.pending)
+				}
+			}
+			var notify *RoomState
+			if err := m.commitSessionMeta(sess, false, discardPart, func() {
+				sess.incidents = dropResolvedConvertFailed(sess.incidents, job.pending)
+				if st, ok := m.syncSessionRoomStateLocked(sess); ok {
+					cp := st
+					notify = &cp
+				}
+			}); err != nil {
+				return err
+			}
+			_ = removeFileWithRetry(job.path)
+			if job.staged {
+				_ = os.Remove(filepath.Dir(job.path))
+			}
+			m.mu.Lock()
+			m.unmarkDirPartOwnedLocked(sess.itemDir, job.pending)
+			m.mu.Unlock()
+			m.logEvent("INFO", "live convert discarded_empty: site=%s room=%s part=%s bytes=%d dur_ms=%d",
+				liveLogSite(sess), liveLogRoom(sess), job.pending, discardBytes, time.Since(startWall).Milliseconds())
+			if notify != nil && m.onState != nil {
+				leave := sess.enterExternal()
+				m.onState(*notify)
+				leave()
+			}
+			return nil
 		}
 		reason := "直播录像转换失败：" + sanitizeLiveError(conversionErr)
 		m.logEvent("ERROR", "live convert failed: site=%s room=%s part=%s dur_ms=%d err=%s",

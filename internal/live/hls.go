@@ -25,7 +25,16 @@ import (
 const (
 	hlsSequenceGapSlackSec        = 30.0
 	maxSteadyInvalidPlaylistPolls = 3
+	maxPreVideoAudioFragments     = 3
+	maxPreVideoAudioBytes         = 1 << 20 // 1 MiB
 )
+
+type pendingHLSFragment struct {
+	seg        m3u8Segment
+	data       []byte
+	fetchStart time.Time
+	fetchEnd   time.Time
+}
 
 // transientHLSSchemaError wraps a schema_changed SiteError triggered by a
 // malformed M3U8 playlist or truncated fMP4 media fragment so runSessionLoop
@@ -427,6 +436,10 @@ func (m *Manager) recordHLSSegmentWithCallback(ctx context.Context, sess *record
 	m.setSessionPartSourceURL(sess, playlistURL)
 	followedVariant := false
 	var initBytes []byte
+	var initTrackHandlers map[uint32]string
+	var pendingPreVideo []pendingHLSFragment
+	var pendingPreVideoBytes int64
+	bufferedPreVideoSeq := int64(-1)
 	firstSegValidated := false
 	var lastNewMu sync.Mutex
 	lastNew := m.now()
@@ -482,6 +495,10 @@ func (m *Manager) recordHLSSegmentWithCallback(ctx context.Context, sess *record
 		followedVariant = false
 		initURI = ""
 		initBytes = nil
+		initTrackHandlers = nil
+		pendingPreVideo = nil
+		pendingPreVideoBytes = 0
+		bufferedPreVideoSeq = -1
 		resetLastNew(m.now())
 		consecutiveSeg404 = 0
 		skipped404Seq = -1
@@ -901,6 +918,31 @@ func (m *Manager) recordHLSSegmentWithCallback(ctx context.Context, sess *record
 			}
 		}
 
+		if !firstSegValidated && bufferedPreVideoSeq >= 0 && len(playlist.segments) > 0 {
+			newestSeq := playlist.segments[len(playlist.segments)-1].seq
+			if newestSeq < bufferedPreVideoSeq {
+				reset := bufferedPreVideoSeq-newestSeq > 10
+				if !reset {
+					for _, seg := range playlist.segments {
+						for _, pf := range pendingPreVideo {
+							if seg.seq == pf.seg.seq && (hlsSegmentPath(seg.uri) != hlsSegmentPath(pf.seg.uri) || (initURI != "" && hlsSegmentPath(seg.mapURI) != hlsSegmentPath(initURI))) {
+								reset = true
+								break
+							}
+						}
+						if reset {
+							break
+						}
+					}
+				}
+				if playlist.hasMediaSequence && reset {
+					pendingPreVideo = nil
+					pendingPreVideoBytes = 0
+					bufferedPreVideoSeq = -1
+				}
+			}
+		}
+
 		newCount := 0
 		switchedCandidate := false
 		for idx, segment := range playlist.segments {
@@ -911,6 +953,9 @@ func (m *Manager) recordHLSSegmentWithCallback(ctx context.Context, sess *record
 				continue
 			}
 			if skippedZeroSeq >= 0 && segment.seq <= skippedZeroSeq {
+				continue
+			}
+			if bufferedPreVideoSeq >= 0 && segment.seq <= bufferedPreVideoSeq {
 				continue
 			}
 			if firstSegValidated && writer != nil && writer.RolloverRequested() {
@@ -945,6 +990,13 @@ func (m *Manager) recordHLSSegmentWithCallback(ctx context.Context, sess *record
 				if initURI != "" && segment.mapURI != initURI {
 					initURI = ""
 					initBytes = nil
+					initTrackHandlers = nil
+					pendingPreVideo = nil
+					pendingPreVideoBytes = 0
+				}
+				if segment.discontinuity || (len(pendingPreVideo) > 0 && segment.seq != pendingPreVideo[len(pendingPreVideo)-1].seg.seq+1) {
+					pendingPreVideo = nil
+					pendingPreVideoBytes = 0
 				}
 				if initURI == "" {
 					fetchedInit, initErr := m.fetchLiveBytes(ctx, segment.mapURI, true)
@@ -960,7 +1012,8 @@ func (m *Manager) recordHLSSegmentWithCallback(ctx context.Context, sess *record
 						wBytes, _ := finishPartIO(true)
 						return wBytes, initErr
 					}
-					if !validLiveInit(fetchedInit) {
+					trackHandlers, hasVideoTrack := liveInitTrackHandlers(fetchedInit)
+					if !hasVideoTrack {
 						if tryNextCandidate(segment.mapURI, "invalid_init") {
 							switchedCandidate = true
 							break
@@ -973,6 +1026,7 @@ func (m *Manager) recordHLSSegmentWithCallback(ctx context.Context, sess *record
 					}
 					initURI = segment.mapURI
 					initBytes = fetchedInit
+					initTrackHandlers = trackHandlers
 				}
 
 				fragment, fetchStart, fetchEnd, segErr := fetchSegmentWithRetry(ctx, segment)
@@ -1009,7 +1063,8 @@ func (m *Manager) recordHLSSegmentWithCallback(ctx context.Context, sess *record
 				}
 				consecutiveSeg404 = 0
 				skipped404Seq = -1
-				if !validLiveFragment(fragment) {
+				validFrag, _, declaredAudioOnly := inspectLiveFragment(fragment, initTrackHandlers)
+				if !validFrag {
 					if segment.zeroDuration {
 						skippedZeroSeq = segment.seq
 						if polledHasSeq && segment.seq == polledSeq+1 {
@@ -1029,20 +1084,84 @@ func (m *Manager) recordHLSSegmentWithCallback(ctx context.Context, sess *record
 						err: &site.Error{Site: site.Bilibili, Kind: site.ErrKindSchemaChanged, Message: "直播媒体分片不完整"},
 					}
 				}
+				if declaredAudioOnly {
+					if segment.zeroDuration {
+						skippedZeroSeq = segment.seq
+						if polledHasSeq && segment.seq == polledSeq+1 {
+							polledSeq = segment.seq
+						}
+						pendingPreVideo = nil
+						pendingPreVideoBytes = 0
+						m.logEvent("WARN", "live hls zero_duration_skip: site=%s room=%s part=%s seq=%d reason=no_video_samples bytes=%d host=%s",
+							liveLogSite(sess), liveLogRoom(sess), partBase, segment.seq, len(fragment), liveLogHost(segment.uri))
+						continue
+					}
+					if len(pendingPreVideo) < maxPreVideoAudioFragments && pendingPreVideoBytes+int64(len(fragment)) <= maxPreVideoAudioBytes {
+						pendingPreVideo = append(pendingPreVideo, pendingHLSFragment{
+							seg:        segment,
+							data:       fragment,
+							fetchStart: fetchStart,
+							fetchEnd:   fetchEnd,
+						})
+						pendingPreVideoBytes += int64(len(fragment))
+						bufferedPreVideoSeq = segment.seq
+						m.logEvent("INFO", "live hls pre_video_buffered: site=%s room=%s part=%s seq=%d bytes=%d buffered=%d host=%s",
+							liveLogSite(sess), liveLogRoom(sess), partBase, segment.seq, len(fragment), len(pendingPreVideo), liveLogHost(segment.uri))
+						continue
+					}
+					pendingPreVideo = nil
+					pendingPreVideoBytes = 0
+					if tryNextCandidate(segment.uri, "no_video_samples") {
+						switchedCandidate = true
+						break
+					}
+					noteCandidateFailed(segment.uri)
+					wBytes, _ := finishPartIO(true)
+					return wBytes, &transientHLSSchemaError{
+						err: &site.Error{Site: site.Bilibili, Kind: site.ErrKindSchemaChanged, Message: "直播媒体分片缺少视频样本"},
+					}
+				}
 				skippedZeroSeq = -1
+				bufferedPreVideoSeq = -1
 
-				incidentRecorded := recordValidatedSegment(segment, playlist.targetDuration, fragment, fetchStart, fetchEnd, polledSeq, polledHasSeq, lastSeqAt)
+				var (
+					prefixBytes      []byte
+					totalSegDur      = segment.duration
+					incidentRecorded bool
+				)
+				if len(pendingPreVideo) == 0 {
+					prefixBytes = initBytes
+					incidentRecorded = recordValidatedSegment(segment, playlist.targetDuration, fragment, fetchStart, fetchEnd, polledSeq, polledHasSeq, lastSeqAt)
+				} else {
+					prefixBytes = make([]byte, 0, len(initBytes)+int(pendingPreVideoBytes))
+					prefixBytes = append(prefixBytes, initBytes...)
+					curSeq, curHasSeq, curSeqAt := polledSeq, polledHasSeq, lastSeqAt
+					for _, pf := range pendingPreVideo {
+						prefixBytes = append(prefixBytes, pf.data...)
+						totalSegDur += pf.seg.duration
+						if recordValidatedSegment(pf.seg, playlist.targetDuration, pf.data, pf.fetchStart, pf.fetchEnd, curSeq, curHasSeq, curSeqAt) {
+							incidentRecorded = true
+						}
+						seqIdentities.remember(pf.seg.seq, pf.seg.uri)
+						curSeq, curHasSeq, curSeqAt = pf.seg.seq, true, pf.fetchEnd
+					}
+					if recordValidatedSegment(segment, playlist.targetDuration, fragment, fetchStart, fetchEnd, curSeq, curHasSeq, curSeqAt) {
+						incidentRecorded = true
+					}
+					pendingPreVideo = nil
+					pendingPreVideoBytes = 0
+				}
 				m.noteSessionHealthyHost(sess, effectivePlaylistURL)
 				if urls[urlIdx] != effectivePlaylistURL {
 					m.noteSessionHealthyHost(sess, urls[urlIdx])
 				}
 				if err := writer.Enqueue(ctx, hlsWriteItem{
-					initBytes:       initBytes,
+					initBytes:       prefixBytes,
 					fragment:        fragment,
 					seq:             segment.seq,
 					hasSeq:          true,
 					seqAt:           fetchEnd,
-					segDur:          segment.duration,
+					segDur:          totalSegDur,
 					forceCheckpoint: incidentRecorded,
 				}); err != nil {
 					wBytes, _ := finishPartIO(true)
@@ -1134,37 +1253,91 @@ func (m *Manager) recordHLSSegmentWithCallback(ctx context.Context, sess *record
 	return wBytes, nil
 }
 
-func validLiveInit(raw []byte) bool {
+func liveInitTrackHandlers(raw []byte) (map[uint32]string, bool) {
 	file, err := mp4.DecodeFile(bytes.NewReader(raw), mp4.WithDecodeFlags(mp4.DecStartOnMoof))
 	if err != nil || file == nil {
-		return false
+		return nil, false
 	}
 	moov := file.Moov
 	if file.Init != nil {
 		moov = file.Init.Moov
 	}
 	if moov == nil {
-		return false
+		return nil, false
 	}
+	var handlers map[uint32]string
+	hasVideo := false
 	for _, track := range moov.Traks {
-		if track.Mdia != nil && track.Mdia.Hdlr != nil && track.Mdia.Hdlr.HandlerType == "vide" {
-			return true
+		if track == nil || track.Tkhd == nil {
+			continue
+		}
+		handler := ""
+		if track.Mdia != nil && track.Mdia.Hdlr != nil {
+			handler = track.Mdia.Hdlr.HandlerType
+		}
+		if handlers == nil {
+			handlers = make(map[uint32]string, len(moov.Traks))
+		}
+		handlers[track.Tkhd.TrackID] = handler
+		if handler == "vide" {
+			hasVideo = true
 		}
 	}
-	return false
+	return handlers, hasVideo
 }
 
-func validLiveFragment(raw []byte) bool {
+func validLiveInit(raw []byte) bool {
+	_, hasVideo := liveInitTrackHandlers(raw)
+	return hasVideo
+}
+
+func inspectLiveFragment(raw []byte, trackHandlers map[uint32]string) (valid bool, hasVideoSample bool, declaredNoVideo bool) {
 	file, err := mp4.DecodeFile(bytes.NewReader(raw), mp4.WithDecodeFlags(mp4.DecStartOnMoof))
 	if err != nil || file == nil || len(file.Segments) == 0 {
-		return false
+		return false, false, false
 	}
+	hasUnknownTrack := false
 	for _, segment := range file.Segments {
+		if segment == nil {
+			continue
+		}
 		for _, fragment := range segment.Fragments {
-			if fragment.Moof != nil && fragment.Mdat != nil && len(fragment.Mdat.Data) > 0 {
-				return true
+			if fragment == nil || fragment.Moof == nil || fragment.Mdat == nil || len(fragment.Mdat.Data) == 0 {
+				continue
+			}
+			valid = true
+			if len(trackHandlers) == 0 {
+				continue
+			}
+			for _, traf := range fragment.Moof.Trafs {
+				if traf == nil || traf.Tfhd == nil {
+					continue
+				}
+				handler, declared := trackHandlers[traf.Tfhd.TrackID]
+				if !declared {
+					hasUnknownTrack = true
+					continue
+				}
+				if handler != "vide" {
+					continue
+				}
+				for _, trun := range traf.Truns {
+					if trun == nil {
+						continue
+					}
+					if len(trun.Samples) > 0 || trun.SampleCount() > 0 {
+						hasVideoSample = true
+						break
+					}
+				}
 			}
 		}
 	}
-	return false
+	declaredNoVideo = valid && len(trackHandlers) > 0 && !hasVideoSample && !hasUnknownTrack
+	return valid, hasVideoSample, declaredNoVideo
+}
+
+func validLiveFragment(raw []byte) bool {
+	valid, _, _ := inspectLiveFragment(raw, nil)
+	return valid
 }

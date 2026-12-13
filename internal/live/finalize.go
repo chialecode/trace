@@ -37,22 +37,84 @@ const (
 // within the stall watchdog interval.
 var errFinalizeStalled = errors.New("直播录像转换读写停滞超时")
 
-// errFinalizeNoMediaSamples indicates an fMP4 .part contains an init header
-// (or empty tracks) with no decodable video samples.
+// errFinalizeNoMediaSamples indicates an fMP4 .part contains a valid
+// fragmented init header (and optional audio-only fragments) with no decodable
+// video samples.
 var errFinalizeNoMediaSamples = errors.New("直播录像片段缺少媒体样本")
 
+// isValidFragmentedLiveMP4 reports whether parsed is a structurally complete,
+// un-truncated fragmented MP4 file matching exact fileSize: valid ftyp, moov
+// with mvex and at least one track, no top-level progressive mdat, exact
+// parsed.Size() == uint64(fileSize) (catching DecModeLazyMdat seeks past EOF on
+// truncated mdat/free boxes), and every fragment carrying both moof and mdat.
+func isValidFragmentedLiveMP4(parsed *mp4.File, fileSize int64) bool {
+	if parsed == nil || fileSize <= 0 || parsed.Ftyp == nil || parsed.Mdat != nil || !parsed.IsFragmented() {
+		return false
+	}
+	moov := parsed.Moov
+	if moov == nil && parsed.Init != nil {
+		moov = parsed.Init.Moov
+	}
+	if moov == nil || moov.Mvex == nil || len(moov.Traks) == 0 {
+		return false
+	}
+	if parsed.Size() != uint64(fileSize) {
+		return false
+	}
+	for _, seg := range parsed.Segments {
+		if seg == nil || len(seg.Fragments) == 0 {
+			return false
+		}
+		for _, frag := range seg.Fragments {
+			if frag == nil || frag.Moof == nil || frag.Mdat == nil {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func readSeekerSize(rs io.ReadSeeker) (int64, error) {
+	if st, ok := rs.(interface{ Stat() (os.FileInfo, error) }); ok {
+		fi, err := st.Stat()
+		if err != nil {
+			return 0, err
+		}
+		return fi.Size(), nil
+	}
+	cur, err := rs.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return 0, err
+	}
+	end, err := rs.Seek(0, io.SeekEnd)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := rs.Seek(cur, io.SeekStart); err != nil {
+		return 0, err
+	}
+	return end, nil
+}
+
 // liveTracksWithSamples inspects moov tracks and fragment truns to report which
-// tracks carry at least one progressive or fragment sample.
-func liveTracksWithSamples(f *mp4.File) (keptIDs []uint32, hasVideo bool, emptyCount int, totalSamples uint64) {
+// tracks carry at least one progressive or fragment sample, and whether any
+// fragment references a track ID not declared in moov.
+func liveTracksWithSamples(f *mp4.File) (keptIDs []uint32, hasVideo bool, emptyCount int, totalSamples uint64, hasUnknownTrack bool) {
 	if f == nil {
-		return nil, false, 0, 0
+		return nil, false, 0, 0, false
 	}
 	moov := f.Moov
 	if moov == nil && f.Init != nil {
 		moov = f.Init.Moov
 	}
 	if moov == nil {
-		return nil, false, 0, 0
+		return nil, false, 0, 0, false
+	}
+	declaredIDs := make(map[uint32]struct{}, len(moov.Traks))
+	for _, trak := range moov.Traks {
+		if trak != nil && trak.Tkhd != nil {
+			declaredIDs[trak.Tkhd.TrackID] = struct{}{}
+		}
 	}
 	fragSamples := make(map[uint32]uint64, len(moov.Traks))
 	for _, seg := range f.Segments {
@@ -68,6 +130,9 @@ func liveTracksWithSamples(f *mp4.File) (keptIDs []uint32, hasVideo bool, emptyC
 					continue
 				}
 				id := traf.Tfhd.TrackID
+				if _, ok := declaredIDs[id]; !ok {
+					hasUnknownTrack = true
+				}
 				for _, trun := range traf.Truns {
 					if trun == nil {
 						continue
@@ -100,7 +165,7 @@ func liveTracksWithSamples(f *mp4.File) (keptIDs []uint32, hasVideo bool, emptyC
 			hasVideo = true
 		}
 	}
-	return keptIDs, hasVideo, emptyCount, totalSamples
+	return keptIDs, hasVideo, emptyCount, totalSamples, hasUnknownTrack
 }
 
 type finalizeStallTimeoutKey struct{}
@@ -306,16 +371,28 @@ func finalizeLivePartFromReadSeeker(ctx context.Context, src io.ReadSeeker, fina
 	})
 	defer stopWatchdog()
 
+	fileSize, err := readSeekerSize(src)
+	if err != nil {
+		stopWatchdog()
+		return download.MuxTrackSummary{}, wrapFinalizeErr(err, stalled.Load(), stallTimeout)
+	}
 	source := newProgressContextReadSeeker(src, workCtx, &lastProgress)
 	parsed, err := mp4.DecodeFile(source, mp4.WithDecodeMode(mp4.DecModeLazyMdat), mp4.WithDecodeFlags(mp4.DecStartOnMoof))
 	if err != nil {
 		stopWatchdog()
 		return download.MuxTrackSummary{}, wrapFinalizeErr(err, stalled.Load(), stallTimeout)
 	}
+	if !isValidFragmentedLiveMP4(parsed, fileSize) {
+		stopWatchdog()
+		return download.MuxTrackSummary{}, errors.New("直播录像片段不是有效的分片 MP4")
+	}
 	trimFragmentOverlaps(parsed)
-	keptIDs, hasVideo, emptyCount, _ := liveTracksWithSamples(parsed)
+	keptIDs, hasVideo, emptyCount, _, hasUnknownTrack := liveTracksWithSamples(parsed)
 	if !hasVideo || len(keptIDs) == 0 {
 		stopWatchdog()
+		if hasUnknownTrack {
+			return download.MuxTrackSummary{}, errors.New("直播录像片段轨道与初始化头不匹配")
+		}
 		return download.MuxTrackSummary{}, errFinalizeNoMediaSamples
 	}
 	sourceSec := fragmentTimelineSec(parsed)

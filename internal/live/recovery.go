@@ -2,6 +2,7 @@ package live
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -157,6 +158,39 @@ func (m *Manager) recoverSingleLiveItem(ctx context.Context, meta library.ItemMe
 	siteLabel := firstNonEmpty(meta.Site, string(site.Bilibili))
 	roomLabel := recoveryLogRoom(meta)
 
+	discardEmptyPart := func(rel, partPath string, partStatErr error, partBytes int64, isStagedPart, logDiscarded bool) {
+		savedOK := m.commitRecoveredPart(meta, func(target *library.ItemMetadata) {
+			target.PendingParts = removePending(target.PendingParts, rel)
+			clearLiveMissing(target, rel)
+			clearLiveCheckpoint(target, rel)
+			if target.Live != nil {
+				target.Live.Incidents = dropResolvedConvertFailed(target.Live.Incidents, rel)
+			}
+		}, func(sess *recordSession) {
+			if sess.priorPendingFile != "" && cleanPendingPartKey(sess.priorPendingFile) == cleanPendingPartKey(rel) {
+				sess.priorDurationSec -= sess.priorPendingDur
+				if sess.priorDurationSec < 0 {
+					sess.priorDurationSec = 0
+				}
+				sess.priorPendingFile = ""
+				sess.priorPendingDur = 0
+			}
+			sess.incidents = dropResolvedConvertFailed(sess.incidents, rel)
+		})
+		if savedOK {
+			if partStatErr == nil {
+				_ = removeFileWithRetry(partPath)
+				if isStagedPart {
+					_ = os.Remove(filepath.Dir(partPath))
+				}
+			}
+			if logDiscarded {
+				m.logEvent("INFO", "live recover discarded_empty: site=%s room=%s part=%s bytes=%d",
+					siteLabel, roomLabel, rel, partBytes)
+			}
+		}
+	}
+
 	for _, rel := range pendingList {
 		if ctx.Err() != nil {
 			return
@@ -235,45 +269,27 @@ func (m *Manager) recoverSingleLiveItem(ctx context.Context, meta library.ItemMe
 			discardedInitOnly = true
 		}
 		if pendingEmpty {
-			savedOK := m.commitRecoveredPart(meta, func(target *library.ItemMetadata) {
-				target.PendingParts = removePending(target.PendingParts, rel)
-				clearLiveMissing(target, rel)
-				clearLiveCheckpoint(target, rel)
-				if target.Live != nil {
-					target.Live.Incidents = dropResolvedConvertFailed(target.Live.Incidents, rel)
-				}
-			}, func(sess *recordSession) {
-				if sess.priorPendingFile != "" && cleanPendingPartKey(sess.priorPendingFile) == cleanPendingPartKey(rel) {
-					sess.priorDurationSec -= sess.priorPendingDur
-					if sess.priorDurationSec < 0 {
-						sess.priorDurationSec = 0
-					}
-					sess.priorPendingFile = ""
-					sess.priorPendingDur = 0
-				}
-				sess.incidents = dropResolvedConvertFailed(sess.incidents, rel)
-			})
-			if savedOK {
-				if partStatErr == nil {
-					_ = removeFileWithRetry(partPath)
-					if isStagedPart {
-						_ = os.Remove(filepath.Dir(partPath))
-					}
-				}
-				if discardedInitOnly {
-					m.logEvent("INFO", "live recover discarded_empty: site=%s room=%s part=%s bytes=%d",
-						siteLabel, roomLabel, rel, partInfo.Size())
-				}
+			var discardBytes int64
+			if partStatErr == nil {
+				discardBytes = partInfo.Size()
 			}
+			discardEmptyPart(rel, partPath, partStatErr, discardBytes, isStagedPart, discardedInitOnly)
 			continue
 		}
 
 		startWall := time.Now()
 		finishCtx, cancel := m.finishContext()
 		var convErr error
+		var effectiveBytes int64
+		if partStatErr == nil {
+			effectiveBytes = partInfo.Size()
+		}
 		if meta.Live != nil && meta.Live.PendingFile == rel {
 			if partStatErr == nil && meta.Live.PendingBytes > 0 && partInfo.Size() > meta.Live.PendingBytes {
 				convErr = os.Truncate(partPath, meta.Live.PendingBytes)
+				if convErr == nil {
+					effectiveBytes = meta.Live.PendingBytes
+				}
 			}
 		}
 		var summary download.MuxTrackSummary
@@ -316,6 +332,10 @@ func (m *Manager) recoverSingleLiveItem(ctx context.Context, meta library.ItemMe
 				m.logEvent("WARN", "live recover interrupted: site=%s room=%s part=%s dur_ms=%d reason=app_closed",
 					siteLabel, roomLabel, rel, time.Since(startWall).Milliseconds())
 				return
+			}
+			if errors.Is(convErr, errFinalizeNoMediaSamples) && partStatErr == nil && os.IsNotExist(finalStatErr) {
+				discardEmptyPart(rel, partPath, partStatErr, effectiveBytes, isStagedPart, true)
+				continue
 			}
 			m.logEvent("ERROR", "live recover failed: site=%s room=%s part=%s dur_ms=%d err=%s",
 				siteLabel, roomLabel, rel, time.Since(startWall).Milliseconds(), sanitizeLiveError(convErr))
@@ -635,28 +655,24 @@ func (m *Manager) sweepStaleConvertTemps(ctx context.Context, meta library.ItemM
 	}
 }
 
-// isEmptyInitOnlyLivePart reports whether partPath is a valid fMP4 init header
-// (ftyp+moov) with strictly zero media fragments and zero samples across every
-// track (for example an orphan init-only .part written before a first media
-// fragment arrived). Arbitrary or corrupted files return false so recovery
-// never discards inspectable media.
+// isEmptyInitOnlyLivePart reports whether partPath is a valid fragmented fMP4
+// (ftyp+moov) with zero decodable video samples (either an init-only .part or
+// an audio-only micro-fragment .part). Arbitrary, truncated, or corrupted files
+// return false so recovery never discards inspectable media.
 func isEmptyInitOnlyLivePart(partPath string) bool {
 	f, err := os.Open(partPath)
 	if err != nil {
 		return false
 	}
 	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || fi.Size() <= 0 {
+		return false
+	}
 	parsed, err := mp4.DecodeFile(f, mp4.WithDecodeMode(mp4.DecModeLazyMdat), mp4.WithDecodeFlags(mp4.DecStartOnMoof))
-	if err != nil || parsed == nil || parsed.Ftyp == nil || parsed.Mdat != nil || !parsed.IsFragmented() {
+	if err != nil || !isValidFragmentedLiveMP4(parsed, fi.Size()) {
 		return false
 	}
-	moov := parsed.Moov
-	if moov == nil && parsed.Init != nil {
-		moov = parsed.Init.Moov
-	}
-	if moov == nil || len(moov.Traks) == 0 || len(parsed.Segments) > 0 {
-		return false
-	}
-	_, _, _, totalSamples := liveTracksWithSamples(parsed)
-	return totalSamples == 0
+	keptIDs, hasVideo, _, _, hasUnknownTrack := liveTracksWithSamples(parsed)
+	return !hasUnknownTrack && (!hasVideo || len(keptIDs) == 0)
 }
