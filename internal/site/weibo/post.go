@@ -2022,9 +2022,53 @@ func isGIFImageURL(rawURL string) bool {
 	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(u.Path)), ".gif")
 }
 
-// RewriteWatermarkFreeImageURL rewrites a static sinaimg.cn image URL to the /oslarge/
-// companion path segment (690px-wide watermark-free maximum tier observed in ACT-023 V-07;
-// saved alongside the official original per DEC-078). Animated .gif URLs are left untouched.
+// isNonRewritableSinaimgHost reports whether host is a sinaimg.cn subdomain whose
+// URLs carry access-controlled, signed, avatar, or video/LivePhoto paths and must
+// never have path segments rewritten (e.g. to /oslarge/ or /large/).
+func isNonRewritableSinaimgHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" {
+		return false
+	}
+	if h == "zzx.sinaimg.cn" || strings.HasSuffix(h, ".zzx.sinaimg.cn") ||
+		h == "us.sinaimg.cn" || strings.HasSuffix(h, ".us.sinaimg.cn") {
+		return true
+	}
+	if strings.HasPrefix(h, "tva") || strings.HasPrefix(h, "eva") {
+		return true
+	}
+	return false
+}
+
+func hasQueryOrSignedMarker(rawURL string, u *url.URL) bool {
+	if HasSignedQueryMarker(rawURL) {
+		return true
+	}
+	if u != nil && (strings.TrimSpace(u.RawQuery) != "" || u.ForceQuery) {
+		return true
+	}
+	return false
+}
+
+// isOSLargeSinaimgURL reports whether rawURL points at a sinaimg.cn /oslarge/ path.
+func isOSLargeSinaimgURL(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if !site.MatchDomainSuffix(host, []string{"sinaimg.cn"}) {
+		return false
+	}
+	segs := site.SplitCleanPath(u.Path)
+	return len(segs) >= 2 && strings.EqualFold(segs[0], "oslarge")
+}
+
+// RewriteWatermarkFreeImageURL rewrites a public, unsigned static sinaimg.cn image URL
+// to the /oslarge/ companion path segment (690px-wide watermark-free maximum tier observed
+// in ACT-023 V-07; saved alongside the official original per DEC-078). Animated .gif URLs,
+// query-signed/parameterized URLs, and non-rewritable hosts (zzx.sinaimg.cn, *.us.sinaimg.cn,
+// avatar hosts) are left untouched.
 func RewriteWatermarkFreeImageURL(rawURL string) (string, bool) {
 	if isGIFImageURL(rawURL) {
 		return "", false
@@ -2034,7 +2078,14 @@ func RewriteWatermarkFreeImageURL(rawURL string) (string, bool) {
 
 func fallbackFromOSLargeURL(rawURL string) (string, bool) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || !site.MatchDomainSuffix(strings.ToLower(u.Hostname()), []string{"sinaimg.cn"}) {
+	if err != nil {
+		return "", false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if !site.MatchDomainSuffix(host, []string{"sinaimg.cn"}) {
+		return "", false
+	}
+	if hasQueryOrSignedMarker(rawURL, u) || isNonRewritableSinaimgHost(host) {
 		return "", false
 	}
 	segs := site.SplitCleanPath(u.Path)
@@ -2047,15 +2098,25 @@ func fallbackFromOSLargeURL(rawURL string) (string, bool) {
 	return cloned.String(), true
 }
 
-// RewriteSinaimgPath rewrites a sinaimg.cn size segment (e.g. /mw2000/, /large/, /orj960/)
-// to targetSize (such as "oslarge").
+// RewriteSinaimgPath rewrites a public, unsigned sinaimg.cn size segment
+// (e.g. /mw2000/, /large/, /orj960/) to targetSize (such as "oslarge").
+// Query-signed/parameterized URLs and non-rewritable hosts (zzx.sinaimg.cn,
+// *.us.sinaimg.cn, avatar hosts) are never rewritten because path mutation breaks
+// HMAC signatures or hits guaranteed HTTP 403.
 func RewriteSinaimgPath(rawURL, targetSize string) (string, bool) {
 	targetSize = strings.Trim(strings.TrimSpace(targetSize), "/")
 	if targetSize == "" {
 		return "", false
 	}
 	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || !site.MatchDomainSuffix(strings.ToLower(u.Hostname()), []string{"sinaimg.cn"}) {
+	if err != nil {
+		return "", false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if !site.MatchDomainSuffix(host, []string{"sinaimg.cn"}) {
+		return "", false
+	}
+	if hasQueryOrSignedMarker(rawURL, u) || isNonRewritableSinaimgHost(host) {
 		return "", false
 	}
 	segs := site.SplitCleanPath(u.Path)

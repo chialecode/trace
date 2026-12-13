@@ -350,3 +350,126 @@ func TestFetchImageLimitedOSLargeFallbackOn404HTMLAndPlaceholder(t *testing.T) {
 		})
 	}
 }
+
+func TestRewriteSinaimgGuardsSignedAndNonRewritableHosts(t *testing.T) {
+	t.Parallel()
+	blockedURLs := []struct {
+		name string
+		url  string
+	}{
+		{name: "signed_zzx_mw2000", url: "https://zzx.sinaimg.cn/mw2000/001SynVPlus.jpg?KID=imgbed,tva&Expires=1900000000&ssig=SYNTH_SIG"},
+		{name: "signed_zzx_large", url: "https://zzx.sinaimg.cn/large/001SynVPlus.jpg?KID=imgbed,tva&Expires=1900000000&ssig=SYNTH_SIG"},
+		{name: "unsigned_zzx_large", url: "https://zzx.sinaimg.cn/large/001SynVPlus.jpg"},
+		{name: "unsigned_zzx_mw2000", url: "https://zzx.sinaimg.cn/mw2000/001SynVPlus.jpg"},
+		{name: "trailing_dot_zzx", url: "https://zzx.sinaimg.cn./large/001SynVPlus.jpg"},
+		{name: "signed_wx1_mw2000", url: "https://wx1.sinaimg.cn/mw2000/001SynSigned.jpg?KID=imgbed,tva&Expires=1900000000&ssig=SYNTH_SIG"},
+		{name: "arbitrary_query_wx1", url: "https://wx1.sinaimg.cn/large/001SynParam.jpg?token=syn1"},
+		{name: "bare_question_mark_wx1", url: "https://wx1.sinaimg.cn/large/001SynBare.jpg?"},
+		{name: "percent_encoded_signed_marker", url: "https://wx1.sinaimg.cn/large/001SynEnc.jpg#ssig%3DSYNTH"},
+		{name: "livephoto_us_sinaimg", url: "https://livephoto.us.sinaimg.cn/large/001SynLP.jpg"},
+		{name: "video_us_sinaimg", url: "https://f.us.sinaimg.cn/mw2000/001SynVid.jpg"},
+		{name: "bare_us_sinaimg", url: "https://us.sinaimg.cn/large/001SynUS.jpg"},
+		{name: "avatar_tvax_sinaimg", url: "https://tvax1.sinaimg.cn/large/001SynAva.jpg"},
+		{name: "avatar_eva_sinaimg", url: "https://eva1.sinaimg.cn/large/001SynEva.jpg"},
+	}
+
+	for _, tc := range blockedURLs {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, ok := RewriteWatermarkFreeImageURL(tc.url); ok || got != "" {
+				t.Fatalf("RewriteWatermarkFreeImageURL(%q) = (%q, %v), want (\"\", false)", tc.url, got, ok)
+			}
+			if got, ok := RewriteSinaimgPath(tc.url, "large"); ok || got != "" {
+				t.Fatalf("RewriteSinaimgPath(%q, large) = (%q, %v), want (\"\", false)", tc.url, got, ok)
+			}
+		})
+	}
+
+	// promoteSinaimgPreviewToLarge must also leave zzx.sinaimg.cn, *.us.sinaimg.cn,
+	// avatar hosts, and query-signed URLs untouched while still promoting unsigned wx*.
+	for _, untouched := range []string{
+		"https://zzx.sinaimg.cn/orj960/001SynZzx.jpg",
+		"https://zzx.sinaimg.cn/orj960/001SynZzx.jpg?KID=imgbed,tva&Expires=1900000000&ssig=SYNTH_SIG",
+		"https://f.us.sinaimg.cn/bmiddle/001SynUs.jpg",
+		"https://eva2.sinaimg.cn/orj360/001SynEva.jpg",
+		"https://wx1.sinaimg.cn/orj960/001SynSigned.jpg?ssig=SYNTH_SIG",
+	} {
+		if got := promoteSinaimgPreviewToLarge(untouched, false); got != untouched {
+			t.Fatalf("promoteSinaimgPreviewToLarge(%q) = %q, want unchanged", untouched, got)
+		}
+	}
+	if got := promoteSinaimgPreviewToLarge("https://wx2.sinaimg.cn/orj960/001SynPub.jpg", false); got != "https://wx2.sinaimg.cn/large/001SynPub.jpg" {
+		t.Fatalf("promoteSinaimgPreviewToLarge(unsigned wx2) = %q, want /large/", got)
+	}
+
+	// fallbackFromOSLargeURL must refuse signed and non-rewritable hosts while
+	// isOSLargeSinaimgURL continues detecting /oslarge/ paths for magic-byte validation.
+	for _, noFallback := range []string{
+		"https://zzx.sinaimg.cn/oslarge/001SynZzx.jpg",
+		"https://wx1.sinaimg.cn/oslarge/001SynSigned.jpg?KID=imgbed,tva&Expires=1900000000&ssig=SYNTH_SIG",
+		"https://livephoto.us.sinaimg.cn/oslarge/001SynUs.jpg",
+	} {
+		if got, ok := fallbackFromOSLargeURL(noFallback); ok || got != "" {
+			t.Fatalf("fallbackFromOSLargeURL(%q) = (%q, %v), want (\"\", false)", noFallback, got, ok)
+		}
+		if !isOSLargeSinaimgURL(noFallback) {
+			t.Fatalf("isOSLargeSinaimgURL(%q) = false, want true", noFallback)
+		}
+	}
+
+	// alternateWeiboEdgeURLs must not swap hosts on query-signed wx1..wx4 URLs.
+	if alts := alternateWeiboEdgeURLs("https://wx1.sinaimg.cn/large/001SynSigned.jpg?ssig=SYNTH_SIG"); len(alts) != 0 {
+		t.Fatalf("alternateWeiboEdgeURLs(signed) = %v, want empty", alts)
+	}
+	if alts := alternateWeiboEdgeURLs("https://wx1.sinaimg.cn/large/001SynPub.jpg"); len(alts) != 3 {
+		t.Fatalf("alternateWeiboEdgeURLs(unsigned) = %v, want 3 alternates", alts)
+	}
+
+	// End-to-end ParseRawPostJSON with RewriteWatermarkFreeImageURL enabled:
+	// signed zzx/wx1 images MUST leave WatermarkFreeURL empty, while unsigned wx2 still populates /oslarge/.
+	client := NewClient(ClientOptions{
+		ImageURLRewriter: func(_ string, rawURL string) (string, bool) {
+			return RewriteWatermarkFreeImageURL(rawURL)
+		},
+	})
+	rawJSON := `{
+		"ok": 1,
+		"idstr": "5000000000000810",
+		"mblogid": "O000000de",
+		"text_raw": "带签名与公开图片混排测试",
+		"user": {"idstr": "1000000001", "screen_name": "合成博主"},
+		"pic_ids": ["p_zzx_signed", "p_wx_signed", "p_wx_public"],
+		"pic_infos": {
+			"p_zzx_signed": {
+				"pic_id": "p_zzx_signed",
+				"type": "pic",
+				"largest": {"url": "https://zzx.sinaimg.cn/mw2000/p_zzx_signed.jpg?KID=imgbed,tva&Expires=1900000000&ssig=SYNTH_SIG", "width": 1600, "height": 1200}
+			},
+			"p_wx_signed": {
+				"pic_id": "p_wx_signed",
+				"type": "pic",
+				"largest": {"url": "https://wx1.sinaimg.cn/large/p_wx_signed.jpg?KID=imgbed,tva&Expires=1900000000&ssig=SYNTH_SIG", "width": 1600, "height": 1200}
+			},
+			"p_wx_public": {
+				"pic_id": "p_wx_public",
+				"type": "pic",
+				"largest": {"url": "https://wx2.sinaimg.cn/mw2000/p_wx_public.jpg", "width": 1600, "height": 1200}
+			}
+		}
+	}`
+	post, err := client.ParseRawPostJSON([]byte(rawJSON))
+	if err != nil {
+		t.Fatalf("ParseRawPostJSON: %v", err)
+	}
+	if len(post.Images) != 3 {
+		t.Fatalf("len(Images) = %d, want 3", len(post.Images))
+	}
+	if post.Images[0].WatermarkFreeURL != "" || post.Images[0].URL != "https://zzx.sinaimg.cn/mw2000/p_zzx_signed.jpg?KID=imgbed,tva&Expires=1900000000&ssig=SYNTH_SIG" {
+		t.Fatalf("signed zzx image = (url=%q, wmFree=%q), want empty wmFree", post.Images[0].URL, post.Images[0].WatermarkFreeURL)
+	}
+	if post.Images[1].WatermarkFreeURL != "" || post.Images[1].URL != "https://wx1.sinaimg.cn/large/p_wx_signed.jpg?KID=imgbed,tva&Expires=1900000000&ssig=SYNTH_SIG" {
+		t.Fatalf("signed wx1 image = (url=%q, wmFree=%q), want empty wmFree", post.Images[1].URL, post.Images[1].WatermarkFreeURL)
+	}
+	if post.Images[2].WatermarkFreeURL != "https://wx2.sinaimg.cn/oslarge/p_wx_public.jpg" {
+		t.Fatalf("unsigned wx2 image wmFree = %q, want /oslarge/", post.Images[2].WatermarkFreeURL)
+	}
+}

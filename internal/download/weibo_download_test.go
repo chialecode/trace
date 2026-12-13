@@ -2339,3 +2339,153 @@ func TestWeiboCardCoverOffAllowlistSkipRetryHealAndRedirectDegrade(t *testing.T)
 		t.Fatalf("primaryRedir attempts = %+v, want blocked 302 attempt against cdn.thirdparty.example", donePrimary.Attempts)
 	}
 }
+
+func TestExpandWeiboImageCandidatesSkipsSignedAndNonRewritableHosts(t *testing.T) {
+	t.Parallel()
+	noExpandCases := []struct {
+		name string
+		raw  string
+	}{
+		{name: "signed_zzx_mw2000", raw: "https://zzx.sinaimg.cn/mw2000/001SynVPlus.jpg?KID=imgbed,tva&Expires=1900000000&ssig=SYNTH_SIG"},
+		{name: "unsigned_zzx_mw2000", raw: "https://zzx.sinaimg.cn/mw2000/001SynVPlus.jpg"},
+		{name: "trailing_dot_zzx_orj1080", raw: "https://zzx.sinaimg.cn./orj1080/001SynVPlus.jpg"},
+		{name: "signed_wx1_mw2000", raw: "https://wx1.sinaimg.cn/mw2000/001SynSigned.jpg?KID=imgbed,tva&Expires=1900000000&ssig=SYNTH_SIG"},
+		{name: "arbitrary_query_wx2", raw: "https://wx2.sinaimg.cn/orj1080/001SynQuery.jpg?v=1"},
+		{name: "bare_query_wx2", raw: "https://wx2.sinaimg.cn/mw2000/001SynBare.jpg?"},
+		{name: "percent_encoded_signed_marker", raw: "https://wx1.sinaimg.cn/mw2000/001SynEnc.jpg#ssig%3DSYNTH"},
+		{name: "livephoto_us_sinaimg", raw: "https://livephoto.us.sinaimg.cn/mw2000/001SynLP.jpg"},
+		{name: "avatar_tvax_sinaimg", raw: "https://tvax1.sinaimg.cn/orj960/001SynAva.jpg"},
+	}
+	for _, tc := range noExpandCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := expandWeiboImageCandidates([]string{tc.raw})
+			if len(got) != 1 || got[0] != tc.raw {
+				t.Fatalf("expandWeiboImageCandidates([%q]) = %v, want exact single input without path/host rewrites", tc.raw, got)
+			}
+		})
+	}
+
+	// Mixed slice: signed zzx stays untouched while unsigned wx2 still expands host & /large/.
+	const signedZzx = "https://zzx.sinaimg.cn/mw2000/001SynMixZzx.jpg?KID=imgbed,tva&Expires=1900000000&ssig=SYNTH_SIG"
+	const unsignedWx = "https://wx2.sinaimg.cn/mw2000/001SynMixPub.jpg"
+	mixed := expandWeiboImageCandidates([]string{signedZzx, unsignedWx})
+	sawWxLarge := false
+	sawWxAltHost := false
+	for _, cand := range mixed {
+		if strings.Contains(cand, "001SynMixZzx.jpg") && cand != signedZzx {
+			t.Fatalf("signed zzx URL was unexpectedly rewritten: %q (all=%v)", cand, mixed)
+		}
+		if cand == "https://wx2.sinaimg.cn/large/001SynMixPub.jpg" {
+			sawWxLarge = true
+		}
+		if cand == "https://wx1.sinaimg.cn/mw2000/001SynMixPub.jpg" {
+			sawWxAltHost = true
+		}
+	}
+	if !sawWxLarge || !sawWxAltHost {
+		t.Fatalf("unsigned wx2 expansion missing expected candidates: large=%v altHost=%v all=%v", sawWxLarge, sawWxAltHost, mixed)
+	}
+}
+
+func TestWeiboSignedZzxImageDoesNotRewritePathToLargeOn403(t *testing.T) {
+	t.Parallel()
+	validJPG := buildSynthJPEG(t, 24, 18)
+
+	var (
+		mu         sync.Mutex
+		seenReqs   []string
+		fail403Hit int
+	)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := strings.ToLower(r.Host) + r.URL.Path
+		mu.Lock()
+		seenReqs = append(seenReqs, key)
+		if strings.EqualFold(key, "zzx.sinaimg.cn/mw2000/001SynVPlus403.jpg") {
+			fail403Hit++
+		}
+		mu.Unlock()
+
+		if strings.EqualFold(r.Host, "zzx.sinaimg.cn") && r.URL.Path == "/mw2000/001SynVPlusOk.jpg" && r.URL.Query().Get("ssig") == "SYNTH_OK" {
+			w.Header().Set("Content-Type", "image/jpeg")
+			http.ServeContent(w, r, "001SynVPlusOk.jpg", time.Time{}, bytes.NewReader(validJPG))
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	})
+
+	mgr, libStore, _, _, _ := setupDouyinDownloadTestEnv(t, http.NotFoundHandler(), 2)
+	mgr.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
+		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			resp := rec.Result()
+			resp.Request = req
+			return resp, nil
+		})
+	})
+	planner := newFakeWeiboSitePlanner()
+	mgr.RegisterSitePlanner(planner)
+	strictTransport := site.WeiboMediaTransport("TRACE-Test-UA", false)
+
+	const mid = "5000000000000511"
+	plan := WorkDownloadPlan{
+		Site:         site.Weibo,
+		ItemKey:      "weibo:dynamic:" + mid,
+		TargetID:     mid,
+		Kind:         "dynamic",
+		CanonicalURL: "https://weibo.com/1000000001/O00000511",
+		AuthorUID:    "1000000001",
+		AuthorName:   "合成博主",
+		Title:        "签名图片禁止路径改写测试",
+		Desc:         "签名图片禁止路径改写测试",
+		PubTs:        1765100511,
+		Pages: []PlannedNotePage{
+			{
+				Index:     1,
+				Kind:      "image",
+				MediaID:   "001SynVPlusOk",
+				ImageURLs: []string{"https://zzx.sinaimg.cn/mw2000/001SynVPlusOk.jpg?KID=imgbed,tva&Expires=1900000000&ssig=SYNTH_OK"},
+			},
+			{
+				Index:     2,
+				Kind:      "image",
+				MediaID:   "001SynVPlus403",
+				ImageURLs: []string{"https://zzx.sinaimg.cn/mw2000/001SynVPlus403.jpg?KID=imgbed,tva&Expires=1900000000&ssig=SYNTH_403"},
+			},
+		},
+		Transport: strictTransport,
+	}
+
+	tk, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{
+		TargetID: mid,
+		Plan:     &plan,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueWeiboWork: %v", err)
+	}
+	done := waitForTaskTerminal(t, mgr, tk.TaskID, 10*time.Second)
+	if done.Status != "partial" {
+		t.Fatalf("task status = %q (%q), want partial (1 ok, 1 remote 403)", done.Status, done.ErrorMessage)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, reqKey := range seenReqs {
+		if strings.Contains(reqKey, "/large/") || strings.Contains(reqKey, "/oslarge/") {
+			t.Fatalf("signed zzx.sinaimg.cn URL triggered forbidden rewritten path request %q (all=%v)", reqKey, seenReqs)
+		}
+		if strings.HasPrefix(reqKey, "wx") {
+			t.Fatalf("signed zzx.sinaimg.cn URL triggered unexpected wx host swap %q (all=%v)", reqKey, seenReqs)
+		}
+	}
+	if fail403Hit != 1 {
+		t.Fatalf("expected exactly 1 request to 403 signed URL (no rewritten fallback), got %d (all=%v)", fail403Hit, seenReqs)
+	}
+	meta, ok, err := libStore.GetItem("weibo:dynamic:" + mid)
+	if err != nil || !ok {
+		t.Fatalf("GetItem: ok=%v err=%v", ok, err)
+	}
+	if len(meta.NotePages) != 2 || meta.NotePages[0].Image == "" || meta.NotePages[1].Image != "" {
+		t.Fatalf("unexpected NotePages: %+v", meta.NotePages)
+	}
+}

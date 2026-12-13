@@ -2132,8 +2132,17 @@ func expandWeiboImageCandidates(urls []string) []string {
 		if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" {
 			continue
 		}
-		host := strings.ToLower(u.Hostname())
+		if strings.TrimSpace(u.RawQuery) != "" || u.ForceQuery || hasWeiboSignedQueryMarker(raw) {
+			// Never rewrite path segments or CDN hosts on query-signed/parameterized
+			// sinaimg URLs (e.g. KID/Expires/ssig), because Sina's HMAC signature
+			// binds the original path and rewriting causes guaranteed HTTP 403.
+			continue
+		}
+		host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 		if host != "sinaimg.cn" && !strings.HasSuffix(host, ".sinaimg.cn") {
+			continue
+		}
+		if isNonRewritableWeiboSinaimgHost(host) {
 			continue
 		}
 		if host == "wx1.sinaimg.cn" || host == "wx2.sinaimg.cn" || host == "wx3.sinaimg.cn" || host == "wx4.sinaimg.cn" {
@@ -2158,6 +2167,37 @@ func expandWeiboImageCandidates(urls []string) []string {
 		}
 	}
 	return out
+}
+
+func hasWeiboSignedQueryMarker(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	if lower == "" {
+		return false
+	}
+	for _, marker := range []string{
+		"ssig=", "expires=", "kid=",
+		"ssig%3d", "expires%3d", "kid%3d",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func isNonRewritableWeiboSinaimgHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" {
+		return false
+	}
+	if h == "zzx.sinaimg.cn" || strings.HasSuffix(h, ".zzx.sinaimg.cn") ||
+		h == "us.sinaimg.cn" || strings.HasSuffix(h, ".us.sinaimg.cn") {
+		return true
+	}
+	if strings.HasPrefix(h, "tva") || strings.HasPrefix(h, "eva") {
+		return true
+	}
+	return false
 }
 
 func isWeiboOSLargeURL(rawURL string) bool {

@@ -1373,7 +1373,7 @@ func (c *Client) fetchSingleWeiboImage(ctx context.Context, transportSpec site.M
 			Message: "微博图片已在源站失效",
 		}
 	}
-	if _, isOSLarge := fallbackFromOSLargeURL(targetURL); isOSLarge {
+	if isOSLargeSinaimgURL(targetURL) {
 		if _, ok := site.SniffImageMagicBytes(data); !ok {
 			return nil, "", false, &site.Error{
 				Site:    site.Weibo,
@@ -1390,7 +1390,10 @@ func alternateWeiboEdgeURLs(rawURL string) []string {
 	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" {
 		return nil
 	}
-	host := strings.ToLower(u.Hostname())
+	if hasQueryOrSignedMarker(rawURL, u) {
+		return nil
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 	if host != "wx1.sinaimg.cn" && host != "wx2.sinaimg.cn" && host != "wx3.sinaimg.cn" && host != "wx4.sinaimg.cn" {
 		return nil
 	}
