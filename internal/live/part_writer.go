@@ -47,13 +47,13 @@ type asyncPartWriterConfig[M any] struct {
 	onChunkWrittenLocked func(meta M) (partDur float64, canCheckpoint bool)
 
 	// applyCheckpoint populates protocol-specific fields on meta.Live inside
-	// saveCheckpoint while m.mu and sess.saveMu are held. PendingFile,
+	// saveCheckpoint while m.mu and sess.cpMu are held. PendingFile,
 	// PendingBytes, and PendingDuration are always populated by asyncPartWriter.
 	applyCheckpoint func(meta *library.ItemMetadata)
 }
 
 // asyncPartWriter decouples .part disk writes, throttled fsync, periodic disk
-// and staging free-space checks, and coalesced item.json/SQLite checkpointing
+// and staging free-space checks, and coalesced local SQLite checkpointing
 // from the upstream HLS/FLV ingestion loop using a lazily allocated bounded FIFO
 // byte queue (64 MiB default). It owns the open .part file handle exclusively,
 // preserves the crash-recovery invariant (PendingBytes and protocol checkpoints
@@ -408,10 +408,12 @@ func (w *asyncPartWriter[M]) run(startAt time.Time) {
 		}
 
 		// Coalesce fsync + checkpoint across the entire drained batch so a slow
-		// disk sync never piles up one sync per fragment. For SSD-staged parts,
-		// keep SSD .part fsync at cpInterval (5s) while throttling routine HDD
-		// item.json checkpoints to stagedCPInterval (15s, or 30s during active
-		// background conversion).
+		// disk sync never piles up one sync per fragment. Routine checkpoints
+		// persist to the local SQLite index (SaveRecordingCheckpointIndexOnly)
+		// without touching target-drive item.json or holding sess.saveMu; for
+		// SSD-staged parts, SSD .part fsync stays at cpInterval (5s) while
+		// routine checkpoint updates throttle to stagedCPInterval (15s, or 30s
+		// during active background conversion).
 		now := w.m.now()
 		manifestInterval := w.cpInterval
 		if w.isStaged {

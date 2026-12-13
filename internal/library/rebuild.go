@@ -452,6 +452,16 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 		if sc.newlyMissing != nil {
 			report.NewlyMissing = append(report.NewlyMissing, *sc.newlyMissing)
 		}
+		if cur, ok := current[k]; ok && cur.status == "recording" && sc.meta.Kind == "live" && sc.meta.Status == "recording" && sc.meta.Live != nil {
+			if curMeta, pErr := ParseItemMetadata([]byte(cur.jsonData)); pErr == nil {
+				curMeta.ItemDir = cur.itemDir
+				if preserveNewerLiveCheckpoint(&sc.meta, curMeta) {
+					if jb, mErr := json.Marshal(sc.meta); mErr == nil {
+						sc.jsonData = string(jb)
+					}
+				}
+			}
+		}
 		if !checkHash {
 			if cur, ok := current[k]; ok && indexedItemMatches(cur, sc.meta, sc.jsonData) {
 				continue

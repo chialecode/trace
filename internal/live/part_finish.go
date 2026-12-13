@@ -358,11 +358,16 @@ func (m *Manager) commitSessionMeta(
 	return nil
 }
 
-// saveCheckpoint applies update to the manifest and writes it as the
-// recording checkpoint, serialized with the session's other writes.
+// saveCheckpoint applies update to the session's in-memory manifest and
+// persists the fsynced fragment boundary to the local SQLite index via
+// SaveRecordingCheckpointIndexOnly without taking sess.saveMu or running
+// synchronous HDD/USB item.json f.Sync() / verifyItemFiles Lstats. Full
+// item.json manifests continue to be written atomically on part registration
+// (beforeCreatePart), part finalization (finishPartWithGate), and session
+// close/restart handoff (saveSession).
 func (m *Manager) saveCheckpoint(sess *recordSession, update func(meta *library.ItemMetadata)) error {
 	cpWall := time.Now()
-	sess.saveMu.Lock()
+	sess.cpMu.Lock()
 	m.mu.Lock()
 	update(&sess.itemMeta)
 	if sess.itemMeta.Live != nil {
@@ -370,8 +375,8 @@ func (m *Manager) saveCheckpoint(sess *recordSession, update func(meta *library.
 	}
 	metaCopy := snapshotItemMeta(sess.itemMeta)
 	m.mu.Unlock()
-	_, err := m.lib.SaveRecordingCheckpoint(sess.itemDir, metaCopy)
-	sess.saveMu.Unlock()
+	_, err := m.lib.SaveRecordingCheckpointIndexOnly(sess.itemDir, metaCopy)
+	sess.cpMu.Unlock()
 	if cpDur := time.Since(cpWall); cpDur >= slowLiveIOThreshold {
 		m.logEvent("WARN", "live slow_io: site=%s room=%s op=checkpoint dur_ms=%d",
 			liveLogSite(sess), liveLogRoom(sess), cpDur.Milliseconds())

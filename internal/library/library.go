@@ -725,6 +725,11 @@ func (s *Store) mutateItemManifest(
 				return ItemMetadata{}, false, vErr
 			}
 		}
+		if updated.Kind == "live" && updated.Status == "recording" && updated.Live != nil {
+			if curIndexed, curOK, curErr := s.getItemLocked(updated.ItemKey); curErr == nil && curOK {
+				preserveNewerLiveCheckpoint(&updated, curIndexed)
+			}
+		}
 		if err := s.upsertItemRowLocked(updated); err != nil {
 			s.mu.Unlock()
 			return ItemMetadata{}, false, err

@@ -163,9 +163,12 @@ type recordSession struct {
 	// inExternal tracks active external site-client / callback invocations on this
 	// session so re-entrant StopForSite never deadlocks waiting on doneCh.
 	inExternal atomic.Int32
-	// saveMu serializes writes of the manifest (item.json); finishDone
-	// closes when the parts converting in the background are done.
+	// saveMu serializes full manifest (item.json) writes; cpMu independently
+	// serializes local SQLite index-only recording checkpoints so slow HDD/USB
+	// item.json f.Sync() inside commitSessionMeta never stalls asyncPartWriter.
+	// finishDone closes when the parts converting in the background are done.
 	saveMu            sync.Mutex
+	cpMu              sync.Mutex
 	finishDone        chan struct{}
 	deferExitFinalize bool
 }
