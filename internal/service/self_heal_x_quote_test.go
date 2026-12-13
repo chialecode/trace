@@ -171,6 +171,25 @@ func TestXTier0ReplacesUnidentifiedQuoteOrigin(t *testing.T) {
 		}
 	})
 
+	t.Run("a quote that is visible again replaces its unavailable origin", func(t *testing.T) {
+		meta := library.ItemMetadata{Site: "x", RawID: synthXQuoteHolderID, Origin: &library.ItemOrigin{
+			Site: "x", ID: synthXQuotedID, Unavailable: true, UnavailableReason: "This post is from a suspended account.",
+		}}
+		post := &x.Post{ID: synthXQuoteHolderID, Author: x.AuthorSummary{RestID: "9301", ScreenName: "me"}, IsQuote: true, Quoted: quotedPost()}
+		if !applyXTier0MetadataBackfill(&meta, post) {
+			t.Fatal("applyXTier0MetadataBackfill reported no change")
+		}
+		if o := meta.Origin; o.Unavailable || o.Text != "visible quoted post" {
+			t.Fatalf("origin = %+v, want the visible quoted post", o)
+		}
+		deleted := &x.Post{ID: synthXQuotedID, Unavailable: true, UnavailableReason: "该帖子已被删除"}
+		again := &x.Post{ID: synthXQuoteHolderID, Author: x.AuthorSummary{RestID: "9301", ScreenName: "me"}, IsQuote: true, Quoted: deleted,
+			OriginUnavailable: true, OriginUnavailableReason: "该帖子已被删除"}
+		if applyXTier0MetadataBackfill(&meta, again) || meta.Origin.Unavailable {
+			t.Fatalf("origin = %+v, an unavailable read must not replace the visible snapshot", meta.Origin)
+		}
+	})
+
 	t.Run("a deleted quote over a bare reference changes nothing", func(t *testing.T) {
 		bare := &library.ItemOrigin{
 			Site: "x", ID: synthXQuotedID, CanonicalURL: "https://x.com/quoted_author/status/" + synthXQuotedID,

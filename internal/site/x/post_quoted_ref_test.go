@@ -302,6 +302,37 @@ func TestParseQuoteRefEdgeCases(t *testing.T) {
 			t.Fatalf("QuotedRef = %+v OriginUnavailable = %v, want no reference and unavailable", post.QuotedRef, post.OriginUnavailable)
 		}
 	})
+	t.Run("a tombstoned quote keeps the id the quoting post names", func(t *testing.T) {
+		tombstone := `"quoted_status_result": {"result": {"__typename": "TweetTombstone", "tombstone": {"text": {"text": "This post is from a suspended account."}}}},`
+		post := c.parseTweetResult(json.RawMessage(quoteWithoutBodyJSON(postID, "1000000000000000001", "quoting_user",
+			`, "quoted_status_id_str": "`+quotedID+`", "quoted_status_permalink": {"expanded": "https://x.com/gone_author/status/`+quotedID+`"}`, tombstone)), 0)
+		if post == nil || !post.OriginUnavailable || post.Quoted == nil || !post.Quoted.Unavailable {
+			t.Fatalf("post = %+v, want an unavailable quote", post)
+		}
+		if q := post.Quoted; q.ID != quotedID || q.Author.ScreenName != "gone_author" || q.UnavailableReason != "This post is from a suspended account." {
+			t.Fatalf("quoted = %+v, want X's reason with the named id and handle", q)
+		}
+	})
+	t.Run("a retweeted quote whose quote is tombstoned keeps that id", func(t *testing.T) {
+		const midID = "1791257321273790033"
+		tombstone := `"quoted_status_result": {"result": {"__typename": "TweetTombstone", "tombstone": {"text": {"text": "This post was deleted."}}}},`
+		mid := quoteWithoutBodyJSON(midID, "1000000000000000002", "mid_author",
+			`, "quoted_status_id_str": "`+quotedID+`", "quoted_status_permalink": {"expanded": "https://x.com/gone_author/status/`+quotedID+`"}`, tombstone)
+		outer := `{
+			"__typename": "Tweet", "rest_id": "` + postID + `",
+			"core": {"user_results": {"result": ` + makeUserCoreJSON("1000000000000000001", "rt_user", "RT User", "") + `}},
+			"legacy": {"id_str": "` + postID + `", "full_text": "RT", "is_quote_status": true, "quoted_status_id_str": "` + midID + `",
+				"retweeted_status_result": {"result": ` + mid + `}}
+		}`
+		post := c.parseTweetResult(json.RawMessage(outer), 0)
+		if post == nil || post.Retweeted == nil || post.Quoted != nil {
+			t.Fatalf("post = %+v, want a retweet with no quote on the wrapper", post)
+		}
+		if q := post.Retweeted.Quoted; q == nil || !q.Unavailable || q.ID != quotedID || q.Author.ScreenName != "gone_author" {
+			t.Fatalf("nested quote = %+v, want unavailable with the named id", q)
+		}
+	})
+
 	t.Run("an empty quoted_status_result stays unavailable even with an id", func(t *testing.T) {
 		post := c.parseTweetResult(json.RawMessage(quoteWithoutBodyJSON(postID, "1000000000000000001", "quoting_user",
 			`, "quoted_status_id_str": "`+quotedID+`"`, `"quoted_status_result": {"result": {}},`)), 0)

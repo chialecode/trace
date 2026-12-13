@@ -2861,7 +2861,8 @@ func buildLibraryOriginFromXPost(post *x.Post) *library.ItemOrigin {
 // local one that names no post: stored as unavailable without an ID (#412), or
 // a bare reference to the same post (download.IsBareOriginReference). The remote origin
 // must come from reading that post, so its author is known or it is marked
-// unavailable with its ID.
+// unavailable with its ID. A post stored as unavailable under its ID is also
+// replaced once it reads as available again.
 func xOriginReplacesUnidentified(local, remote *library.ItemOrigin) bool {
 	if local == nil || remote == nil {
 		return false
@@ -2872,7 +2873,7 @@ func xOriginReplacesUnidentified(local, remote *library.ItemOrigin) bool {
 	}
 	localID := strings.TrimSpace(local.ID)
 	if local.Unavailable {
-		return localID == ""
+		return localID == "" || (localID == remoteID && !remote.Unavailable)
 	}
 	return localID == remoteID && download.IsBareOriginReference(local)
 }

@@ -1323,6 +1323,12 @@ func (c *Client) parseInnerTweetNode(node *rawTweetResultNode, visibilityLabel s
 				post.OriginUnavailable = true
 				post.OriginUnavailableReason = "引用的原帖已被删除或不可见"
 			} else if qt.Unavailable {
+				// A tombstone carries no rest_id; the quoting post still names it.
+				if ref := quotedRefFromNode(node, leg); ref != nil && qt.ID == "" {
+					qt.ID = ref.ID
+					qt.Author.ScreenName = firstNonEmpty(qt.Author.ScreenName, ref.ScreenName)
+					qt.CanonicalURL = firstNonEmpty(qt.CanonicalURL, ref.URL)
+				}
 				post.Quoted = qt
 				post.OriginUnavailable = true
 				post.OriginUnavailableReason = firstNonEmpty(qt.UnavailableReason, "引用的原帖已被删除或不可见")
