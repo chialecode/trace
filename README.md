@@ -1,187 +1,147 @@
 <div align="center">
 
-<img src="assets/icon.png" width="88" alt="TRACE">
+<img src="assets/icon.png" width="96" alt="TRACE">
 
 # TRACE
 
-### 零 WebView 纯 Go 原生多平台媒体订阅、离线归档与并发录播套件
+### 关注的人，离线留一份。
 
-**以“订阅（被追踪的人）”为中心，将哔哩哔哩、抖音、微博与 X 的视频、动态、图文、长文与直播统一收拢为本地离线时间线。**<br>
-桌面端采用纯 Go 与 MyGo（Direct3D 11 / DirectWrite / Windows Media Foundation）原生渲染，不依赖系统 WebView2 与 Node.js。<br>
-可选配 Linux 无头服务端 `trace-server`（rclone 云端归档）与 Android 零落盘伴侣端 `trace-mobile`（局域网 TLS 1.3 指纹固定直连）。
+**把哔哩哔哩、抖音、微博与 X 的视频、图文、长文和直播，统一收进你自己的本地时间线。**<br>
+不用在四个网页和零散脚本之间来回切换，也不怕原帖被删、画质降级或错过直播。<br>
+全本地原生运行，可选配 Linux 无人值守服务端与 Android 局域网伴侣。
 
-[![License](https://img.shields.io/badge/license-MIT-111111)](LICENSE) [![CI](https://img.shields.io/github/actions/workflow/status/trace/ci.yml?label=CI&color=111111)](本地工程记录) [![Go](https://img.shields.io/badge/Go-1.27.4%20%2B%20MyGo%20v0.10-111111)](#三端整体架构) [![Stage](https://img.shields.io/badge/stage-v0.1.x%20%E9%A2%84%E5%8F%91%E5%B8%83-111111)](#支持平台与三端能力矩阵)<br>
-![Windows](https://img.shields.io/badge/Windows_10%2F11_x64-0078D4?logo=windows&logoColor=white) ![Linux](https://img.shields.io/badge/Linux_VPS_amd64%2Farm64-111111?logo=linux&logoColor=white) ![Android](https://img.shields.io/badge/Android_Companion-3DDC84?logo=android&logoColor=111111)
+[![License](https://img.shields.io/badge/license-MIT-111111)](LICENSE) [![CI](https://img.shields.io/github/actions/workflow/status/trace/ci.yml?label=CI&color=111111)](本地工程记录)<br>
+![Windows](https://img.shields.io/badge/Windows-0078D4?logo=windows&logoColor=white) ![Linux](https://img.shields.io/badge/Linux-FCC624?logo=linux&logoColor=black) ![Android](https://img.shields.io/badge/Android-3DDC84?logo=android&logoColor=111111)
 
-**[快速开始](#快速开始)** &nbsp;·&nbsp; **[上手指南](docs/guides/quick-start.md)** &nbsp;·&nbsp; **[VPS 部署](cmd/trace-server/deploy/README.md)** &nbsp;·&nbsp; **[Android 伴侣](docs/guides/android-companion.md)** &nbsp;·&nbsp; **[CLI 与参考](docs/reference/cli-and-env.md)** &nbsp;·&nbsp; **[文档索引](docs/README.md)** &nbsp;·&nbsp; **[变更日志](CHANGELOG.md)** &nbsp;·&nbsp; **讨论区**<br>
-**简体中文** · [English](README.en.md)
+**[快速开始](#快速开始)** &nbsp;·&nbsp; **[上手指南](docs/guides/quick-start.md)** &nbsp;·&nbsp; **[VPS 部署](cmd/trace-server/deploy/README.md)** &nbsp;·&nbsp; **[参考文档](docs/reference/site-capabilities.md)** &nbsp;·&nbsp; **[更新日志](CHANGELOG.md)** &nbsp;·&nbsp; **讨论区** &nbsp;·&nbsp; **简体中文** · [English](README.en.md)
 
 <br>
 
-<img src="docs/assets/trace-home.png" width="880" alt="TRACE Windows 桌面端主页信息流界面：左侧图标栏与上下文订阅侧栏，支持全部、B 站、抖音、微博与 X 五项筛选，主栏展示统一离线媒体时间线">
+<img src="docs/assets/trace-home.png" width="900" alt="TRACE 主页信息流：按创作者与站点筛选哔哩哔哩、抖音、微博和 X 的本地离线内容">
 
 </div>
 
 <br>
 
-## 是否适合你？
+## TRACE 适合你吗？
 
-跨平台追更和长期收藏创作者内容往往要在多个网页与脚本之间切换，一旦原帖删除、画质降级或错过直播便难以找回。TRACE 将多站点订阅、最高画质缓存、并发录播与纯离线浏览整合进同一个原生桌面应用：
+在不同平台追更同一批创作者，往往要开好几个网页来回刷，收藏夹里攒的内容哪天被删、画质被压，或者错过了直播，就再也找不回来了。TRACE 把跨站订阅、离线存档和直播录制收进一个轻快的本地桌面应用：
 
-- **统一离线时间线与媒体库**：把四站点的视频、动态、图文、实况、长文与直播录像按发布时间汇聚到主页信息流与纯离线媒体库，不依赖原站存活。
-- **零 WebView 原生架构**：单个 Go 二进制直接驱动 D3D11 渲染与 Media Foundation 硬件解码，关闭窗口退入托盘后释放界面纹理内存，后台继续下载、巡检与录播。
-- **不限路数并发录播与页内预览**：支持哔哩哔哩（HLS fMP4 / HTTP-FLV）与抖音（HTTP-FLV）并发录制、断流续录、异常明细追踪及基于本机 `.part` 文件的零额外连接实时预览。
-- **三端数据主权与克制请求**：所有凭证由 Windows DPAPI 按站点分熵加密，四站点请求额度、退避与熔断严格隔离；可选自托管 Linux `trace-server` 与不落盘的 Android 伴侣端。
+- **四站汇成一条时间线**：把哔哩哔哩、抖音、微博与 X 的视频、动态、图文、实况、长文和直播录像按时间排在一起，断网也能照常看。
+- **按“人”而不是按“平台”追踪**：把同一位创作者在不同站点的账号归到同一个订阅下，定好规则后自动追更、补齐旧作。
+- **不限路数并发录播**：同时录制多场 B 站与抖音直播，断流自动续录，录制时直接预览本机画面，不再多占一路连接。
+- **克制请求，数据归你**：按站点隔离限流，遇风控立刻停手不乱重试；原文件完整落在你的硬盘里，没有遥测，也不绑死在软件里。
 
-**适合人群**：希望长期本地归档多平台关注创作者、需要无人值守追更或并发录播的桌面用户。如果你只需要偶发下载单个视频链接，`yt-dlp` 等单次命令行工具会更轻量。
+如果你长期追更多个平台的创作者，想在本地留一份干净的离线备份，TRACE 适合你。如果你只是偶尔下载单个视频链接，用 `yt-dlp` 这类单次下载工具会更轻便。
 
-## 支持平台与三端能力矩阵
-
-> 本仓库处于积极开发期（当前版本线 `0.1.x`，尚未发布首个公开 GitHub Release）。下表严格反映当前 `main` 已实现能力；详细状态与实机验收基线见 [需求正本](docs/requirements.md) 与 [路线与验收](docs/delivery/roadmap.md)。
-
-| 站点 | 登录方式 | 链接解析与离线缓存 | 订阅追踪与全部缓存 | 并发直播录制与 `.part` 预览 | “我的”只读浏览 | 远程服务端 (`trace-server`) |
-| --- | --- | --- | --- | :---: | --- | :---: |
-| **哔哩哔哩** | 扫码（支持自动续期） / 粘贴 Cookie | 多 P 最高画质音质、动态、原图、实况、弹幕、CC/AI 字幕、章节看点 | 支持（含关注分组导入） | 支持（HLS fMP4 主路线 + FLV 后备） | 关注、收藏夹、稍后再看、历史记录 | 支持 |
-| **抖音** | 粘贴 Cookie（不续期） | 分享文本、短链、最高档无水印单文件 MP4、图文/实况/配乐、短视频临时预览 | 支持（含关注导入） | 支持（HTTP-FLV 原画优先） | 关注、喜欢、收藏、观看历史 | 支持 |
-| **微博** | 粘贴 Cookie（PC 两步严格确认，不续期） | 分享文本、`t.cn` 短链、长文、超过 9 图、无水印伴侣图、GIF、实况、视频、历史补全 | 支持（含关注导入） | 不支持（明确排除，零请求） | 关注、收藏 | 支持 |
-| **X (Twitter)** | 粘贴 Cookie（含风险披露，不续期） | 分享文本、`t.co` 短链、镜像改写、长帖、线程、Articles、转引、图/GIF/视频、公开列表 | 支持（含关注导入） | 不支持（明确排除，零请求） | 关注、书签、喜欢 | 支持（需确认机房 IP 风险） |
-
-**三端覆盖与边界**：
-
-- **Windows 原生桌面端（`TRACE`）**：完整核心功能（登录、解析、下载与冲突保护、主页、媒体库、内置播放器与弹幕/字幕/倍速/快捷键、订阅管理、并发录播、托盘常驻、Ed25519 签名更新）。
-- **Linux 无头远程服务端（`trace-server`）**：支持 `linux/amd64` 与 `linux/arm64`，按本地同步的订阅缓存启动后新内容与录制直播，内置 `rclone` 上传网盘并在确认后清理本地文件，桌面端可增量导入资源库。详见 [`cmd/trace-server/deploy/README.md`](cmd/trace-server/deploy/README.md)。
-- **Android 伴侣端（`cmd/trace-mobile`）**：局域网 / VPN（如 Tailscale `100.64.0.0/10`）扫码配对并固定 TLS 1.3 证书指纹，提供主页、媒体库、看图与弹幕/字幕/章节流式播放、订阅标签管理、任务与录制控制、内容冲突处理、直播实时预览及系统“分享到 TRACE”缓存；手机端零站点请求、零本地媒体落盘。
-- **规划中（尚未实现）**：完整流式在线播放（含 B 站 DASH）、直播弹幕录制、专栏全文/合集、同站多账号登录、iOS 伴侣端、外网直连伴侣服务及更多站点。
-
-## 三端整体架构
-
-桌面端承担全部站点协议、凭证保管、SQLite WAL 索引与媒体落盘；`trace-server` 与 `trace-mobile` 均复用纯 Go 共享协议层，且通过编译期依赖方向门禁（`tools/check`）保证 `trace-server` 零界面依赖、`trace-mobile` 零站点与凭证依赖。
-
-```mermaid
-flowchart LR
-  Sites["四站点平台<br/>哔哩哔哩 / 抖音 / 微博 / X"]
-  Desktop["Windows 桌面端 TRACE<br/>MyGo D3D11 + Media Foundation<br/>DPAPI 凭证 + SQLite WAL"]
-  Library["本地离线媒体库<br/>library.db + item.json + 媒体文件"]
-  Server["Linux 远程端 trace-server<br/>TLS 1.3 指纹固定 :47380<br/>新内容缓存 + 录播 + rclone 上传"]
-  Cloud["网盘归档<br/>rclone Remote"]
-  Mobile["Android 伴侣端 trace-mobile<br/>TLS 1.3 + WebSocket + mDNS :47381<br/>零站点请求 / 零媒体落盘"]
-
-  Desktop <-->|"按站隔离限流 / 只读 API"| Sites
-  Desktop --> Library
-  Desktop <-->|"连接码同步订阅与 Cookie"| Server
-  Server -->|"启动后新内容与直播"| Sites
-  Server -->|"内置 rclone 上传"| Cloud
-  Cloud -.->|"媒体库增量导入"| Desktop
-  Mobile <-->|"局域网 / VPN 直连与 Range 流式播放"| Desktop
-```
+支持 Windows 10/11 桌面端，可选配 Linux 远程服务端与 Android 局域网伴侣。
 
 ## 快速开始
 
-**1 · 源码隔离运行与本地验证**
+**1 · 获取并启动**。当前项目尚未发布公开安装包，先在 Windows 上从源码启动（数据隔离在临时目录，不触碰系统文件夹）：
 
 ```powershell
 git clone 本地工程记录
 cd trace
-$env:TRACE_DATA_DIR='tmp/dev-data'; go tool mygo dev              # 隔离数据目录热重载启动桌面端
+$env:TRACE_DATA_DIR='tmp/dev-data'; go tool mygo dev
 ```
 
-<sub>前置条件：Windows 10/11 x64 与 Go `1.27.4`（`go.mod` 自动锁定，支持 `GOTOOLCHAIN=auto`），无需 Node.js、CGO 或 WebView2。开启便携模式只需在可执行文件旁放置 `portable.flag` 或设置 `TRACE_PORTABLE=1`（数据写入 `<安装目录>/trace-data`）。Linux VPS 部署请直接阅读完整运维文档 [`cmd/trace-server/deploy/README.md`](cmd/trace-server/deploy/README.md)；Android 伴侣端构建需 JDK 17 与 Android SDK 36，步骤见 [`docs/guides/android-companion.md`](docs/guides/android-companion.md)。</sub>
+<sub>需要 Windows 10/11（x64）与 Go 1.27.4（`go.mod` 自动锁定，基于 MyGo v0.10 原生渲染，无需 Node.js、CGO 或 WebView2）。如需构建本机每用户安装包，可运行 `go run ./tools/package -install`；在程序旁放置空白 `portable.flag` 或设 `TRACE_PORTABLE=1` 即可启用便携模式；通过系统“已安装的应用”卸载时，默认完整保留你的数据与媒体缓存。Linux 服务器与 Android 手机端安装步骤见下方[文档](#文档)。</sub>
 
-**2 · 常用工程与打包命令**
+**2 · 登录站点**。打开 TRACE，进入 **设置 → 账号**，只登录你要归档的平台。哔哩哔哩支持扫码并自动续期，抖音、微博与 X 按界面指引粘贴浏览器 Cookie；未登录的站点不会发出任何请求。
 
-```powershell
-go run ./tools/check -fast                                        # 本地快速质量门禁（文档/格式/vet/依赖方向/受影响单测）
-go run ./tools/package -install                                   # 构建 NSIS 3.13 每用户包并静默安装至 trace-dev 通道
-go run ./tools/package -server                                    # 交叉编译 Linux amd64/arm64 trace-server 发布归档
-go run ./tools/uishots -readme-out docs/assets                    # 无头合成渲染并刷新 README 4 张精选桌面截图（TRACE_QUIET=1）
-```
+**3 · 添加订阅或粘贴链接**。在 **订阅** 页直接导入你在各站点的关注列表并选择一套追踪预设；或者打开 **解析**，粘贴视频、图文、长文或直播间链接，立即离线缓存。
 
-<sub>安装通道严格隔离：正式版安装至 `%LOCALAPPDATA%\Programs\trace`（数据 `%LOCALAPPDATA%\trace`，缓存 `文档\trace`），开发版使用独立 `trace-dev` 目录、卸载项与单实例锁；卸载通过系统“已安装的应用”完成，默认完整保留用户数据与缓存目录。</sub>
+## 功能
 
-## 界面与核心功能导览
+### 跨站订阅与离线归档
+
+同一个创作者在不同平台的账号可以归进同一个订阅，一键从已有关注列表导入。你可以直接选 **完整存档**、**追更并保存**、**只看新动态** 或 **仅手动** 四套预设，也可以按内容类型微调每项自动缓存规则。
+
+<img src="docs/assets/trace-subscriptions.png" width="900" alt="TRACE 订阅页：集中管理跨平台创作者头像、最近更新时间、录制中状态与策略筛选">
+
+| | |
+| :-- | :-- |
+| **哔哩哔哩** | 扫码登录并自动续期；多 P 最高画质视频、动态原图与实况、弹幕、字幕与章节看点，支持并发录播与关注分组导入 |
+| **抖音** | 粘贴 Cookie；无水印最高画质视频、图文/实况混排与配乐、短视频临时预览，支持并发录播与关注导入 |
+| **微博** | 粘贴 Cookie；长微博、超 9 图原图与无水印伴侣图、GIF、实况、视频与历史补全，不含直播 |
+| **X (Twitter)** | 粘贴 Cookie；单帖、长帖、作者线程、Articles 长文、转引、原图/GIF/视频与公开列表，支持常见镜像链接，不含直播 |
+
+### 原生播放与无损留存
+
+在本地媒体库里直接播放离线视频、翻看原图与实况照片。内置原生播放器支持 `0.5x`–`3.0x` 保音高倍速、长按右键或 `→` 临时 3 倍速，以及离线弹幕、字幕和章节跳转。
+
+<img src="docs/assets/trace-player.png" width="900" alt="TRACE 内置原生播放器：支持倍速、弹幕、字幕、音量与全屏控制">
+
+| | |
+| :-- | :-- |
+| **保护已存内容** | 原帖被删或画质降级时自动拦截，绝不覆盖本地高清文件；原帖内容改写时默认“保留两版”无损归档 |
+| **画质延迟复查** | 新缓存条目会在 72 小时内延迟复查一次，有更高画质版本时自动补齐；微博支持历史缓存一键补全 |
+| **随时脱离软件** | 每条内容都以普通媒体文件与独立清单存放在磁盘上，移动删改后可一键重建索引；删除绝不误碰你自放的文件 |
+| **静默驻留后台** | 关闭窗口默认退入系统托盘并释放界面内存，后台安静继续下载、追更与录播，支持按需开机自启 |
+
+### 并发录播与实时预览
+
+同时录制任意路数的哔哩哔哩与抖音直播，支持开播自动开录和手动开录。网络波动导致断流时自动续录并分段归档，异常明细直接展开在任务行内；点一下 **实时预览** 就能直接播放正在写入的本机画面，不向平台多开一路连接。
+
+<img src="docs/assets/trace-tasks-live.png" width="900" alt="TRACE 任务页直播视图：同时录制多场 B 站与抖音直播，行内展示异常明细并支持本机画面实时预览">
+
+### 远程服务端与手机伴侣
+
+不想让电脑整天开机，或者想躺在沙发上翻看电脑里的离线库？按需搭配无头服务端与手机伴侣即可：
 
 <table>
 <tr>
-<td width="50%" valign="top">
-<img src="docs/assets/trace-player.png" alt="TRACE 原生媒体播放层：通栏透明渐变控制栏、倍速、弹幕、字幕、音量与全屏控制">
-<br><sub><b>内置原生播放器</b>：Media Foundation 解码、保音高 0.5x–3.0x 倍速与长按右键临时 3.0x、纯 Go 弹幕/字幕/章节跳转。</sub>
+<td valign="top">
+
+**Linux 无人值守服务端（`trace-server`）**
+
+部署在 Debian / Ubuntu 等服务器（amd64 / arm64）上，同步桌面端的订阅与登录状态后，自动缓存启动之后的新内容并录制直播；完成后通过内置 `rclone` 上传到你的网盘并清理本地空间，桌面端随时增量导入。详见 **[Linux VPS 部署指南](cmd/trace-server/deploy/README.md)**。
+
+<br>
+
+**Android 零落盘伴侣**
+
+与运行中的电脑在同一局域网或 VPN 下扫码配对，即可在手机上刷统一时间线、看原图、流式播片（含弹幕、字幕与章节）、调整订阅规则、控制任务与预览直播，还能通过系统“分享”让电脑端把链接加入缓存。手机不登录站点、不发站点请求，也不把媒体落盘到手机存储。详见 **[Android 伴侣端指南](docs/guides/android-companion.md)**。
+
 </td>
-<td width="50%" valign="top">
-<img src="docs/assets/trace-subscriptions.png" alt="TRACE 订阅管理页：圆形头像网格、搜索与策略筛选、录制中状态标记及全部账号与检查计划入口">
-<br><sub><b>跨站订阅与原子能力标签</b>：同一订阅可关联四站点多个账号，支持 4 套意图预设、7 项原子标签与批量策略筛选。</sub>
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-<img src="docs/assets/trace-tasks-live.png" alt="TRACE 任务页直播录制视图：B 站与抖音并发录制、行内异常明细及本机 .part 实时预览面板">
-<br><sub><b>并发录播与零连接实时预览</b>：不限同时录制路数，行内展示分片/码率异常明细，直接读取本机 `.part` 文件预览。</sub>
-</td>
-<td width="50%" valign="top">
-<img src="docs/assets/trace-mobile.png" width="260" alt="TRACE Android 伴侣端主页信息流界面：412x915 竖屏布局、五项站点筛选与订阅头像条">
-<br><sub><b>Android 零落盘伴侣端</b>：局域网扫码直连电脑端，共享已读状态、流式看图播片、控制任务并支持系统分享缓存。</sub>
+<td width="280" align="center" valign="middle">
+<img src="docs/assets/trace-mobile.png" width="240" alt="TRACE Android 伴侣端主页信息流：支持五项站点筛选与订阅头像条，流式浏览电脑端离线内容">
 </td>
 </tr>
 </table>
 
-| | |
-| :-- | :-- |
-| **四分类内容冲突保护与原子替换** | 定期与手动全部缓存先在 `.trace-stage-*` 完成校验，遇到源站删除/降级硬拦截保护本地缓存；内容改写时默认“保留两版”无损归档。 |
-| **慢速防风控队列与独立退避** | 四站点各自维护串行 API 间隔、每小时自动请求额度、阶梯/翻倍退避与下载熔断；慢速全部缓存队列可随时暂停、重启续跑。 |
-| **无锁增量索引与安全删除** | 每个缓存条目自带独立 `item.json` 清单，SQLite 索引随时可从磁盘重建；删除仅清理 TRACE 登记文件，绝不误删用户自放文件。 |
-| **多端协同与便携导入导出** | 支持订阅规则导入导出（`trace-subscriptions.json`）、网盘目录增量导入与冲突合并，以及多节点分段直播录像自动合并。 |
-
-### 三端协同工作流
-
-- **Linux VPS 无人值守归档（`trace-server`）**：部署在 Debian / Ubuntu 等 Linux 服务器上，仅同步订阅与凭证后缓存启动之后的新内容与直播，并在每条目或直播分段落盘后调用内置 `rclone` 上传网盘并自动清理本机空间（完整步骤见 [`cmd/trace-server/deploy/README.md`](cmd/trace-server/deploy/README.md)）：
-
 ```sh
-sudo -u trace /opt/trace/trace-server init --data /var/lib/trace/data --export /srv/trace/export --public-address <VPS地址>
-sudo -u trace /opt/trace/trace-server upload-test --data /var/lib/trace/data
-sudo systemctl enable --now trace-server
+trace-server init --data /var/lib/trace/data --export /srv/trace/export --public-address <VPS>  # 生成连接码
+trace-server upload-test --data /var/lib/trace/data                                             # 测试网盘上传
+sudo systemctl enable --now trace-server                                                        # 启动后台服务
 ```
 
-- **Android 局域网零落盘伴侣（`trace-mobile`）**：在桌面端 **设置 › 移动端** 开启监听（默认正式版 `:47381`、开发版 `:47382`）后，使用 Android 手机扫码或核对 16 位电脑身份码完成一次配对，即可在同一 Wi-Fi 或 VPN（如 Tailscale）下流式看图播片、管理订阅标签、控制任务/冲突并通过系统分享菜单让电脑端入队缓存（完整步骤见 [`docs/guides/android-companion.md`](docs/guides/android-companion.md)）。
+### 还有
 
-<details>
-<summary><b>展开查看：默认目录布局、端口与快捷操作摘要</b></summary>
-<br>
+- **“我的”只读浏览**：在应用内直接翻看各站点的关注、收藏夹、书签、喜欢与历史记录，看到想留的顺手点一下缓存。
+- **慢速防风控队列**：全量回溯旧作时按站点排队限速，随时暂停、重启续跑；遇风控或限流立刻停手，不盲目重试，也不绕过验证码。
+- **便携导入导出**：订阅规则可导出为单文件备份，从网盘或外置硬盘拷回的归档目录可增量导入并合并。
+- **离线开播提醒**：关机期间关注的 B 站或抖音主播如果开过播，下次打开时会纯离线提示你可能错过的场次。
+- **开发中**：完整在线流式播放、直播弹幕录制、同站多账号登录、iOS 伴侣端与更多站点仍在规划中，详见[路线图与验收基线](docs/delivery/roadmap.md)。
 
-- **桌面数据与缓存目录**：默认数据位于 `%LOCALAPPDATA%\trace`（开发版 `trace-dev`），媒体缓存位于 `文档\trace`（便携模式位于 `<安装目录>/trace-data`），绝不写入 `%APPDATA%` 或用户主目录。
-- **默认网络端口**：Linux 远程服务端 `trace-server` 默认 `:47380`；桌面端移动伴侣服务正式版 `:47381`、开发版 `:47382`（默认关闭，仅监听局域网私有网段与 VPN 虚拟网卡）。
-- **常用播放与看图快捷键**：播放层 `Space`/`K` 播放暂停、`←`/`→` 快退快进 5 秒（长按 `→` 或鼠标右键临时 `3.0x`）、`↑`/`↓` 音量、`M` 静音、`D` 弹幕、`F` 全屏、`,`/`. ` 调速、`[`/`]` 切换分 P 或录像分段、`Esc` 关闭；完整列表见 [设置与快捷键参考](docs/reference/settings-and-shortcuts.md)。
-
-</details>
-
-### 其他特性
-
-- **原生自适应布局与无头视觉回归**：支持沉浸式标题栏与 1280 / 1000 / 720 三档无横向溢出布局，由 `tools/uishots`（150 场景 / 450 张 PNG）持续校验布局与无障碍断言。
-- **画质复查、历史补全与短视频临时预览**：发布 72 小时内新缓存条目支持延迟自动复查更高画质；微博支持离线统计与一键历史补全；抖音、微博与 X 支持 ≤ 128 MiB 单文件 MP4 零入库临时预览。
-- **签名应用内更新与安静工程模式**：正式版支持 Ed25519 签名与版本绑定证明（`traceAttestation`）更新校验；开发与自动化门禁全程遵循 `TRACE_QUIET=1` 零弹窗、零音频、零焦点干扰契约。
-- **Windows 按通道开机自启与离线开播提示**：支持按通道隔离写入当前用户开机自启（以 `--background` 静默进托盘），卸载时仅清理当前通道项；重新启动时纯离线提示关机空档内可能错过的开播。
-
-## 文档导航
+## 文档
 
 | | |
 | :-- | :-- |
-| **[快速上手指南](docs/guides/quick-start.md)** | 安装通道、便携模式、四站点登录、订阅追踪与日常排障 |
-| **[Linux VPS 远程部署](cmd/trace-server/deploy/README.md)** | `trace-server` 初始化、systemd 服务、防火墙与 `rclone` 网盘归档正本 |
-| **[Android 伴侣端指南](docs/guides/android-companion.md)** | 局域网/VPN 开启、扫码与手动身份码配对、Windows 防火墙与排障 |
-| **[CLI 与环境变量参考](docs/reference/cli-and-env.md)** | 桌面启动参数、`trace-server` 子命令、`TRACE_*` 环境变量与工程工具命令 |
-| **[设置与快捷键参考](docs/reference/settings-and-shortcuts.md)** | `settings.json` 配置项、默认站点策略、播放层与看图层全套快捷键 |
-| **[四站点能力与链接参考](docs/reference/site-capabilities.md)** | 支持的链接与短链格式、登录要求、缓存范围与默认限流护栏 |
-| **[架构与子系统设计](docs/design/architecture.md)** | 进程边界、依赖方向不变量、代码目录与六份专题设计入口 |
-| **[路线图与验收基线](docs/delivery/roadmap.md)** | 能力范围、MVP 基线与自动化/实机验收场景（完整索引见 [`docs/README.md`](docs/README.md)） |
-| **[开发者与 Agent 入口](AGENTS.md)** | 开发流程、代码规范、质量门禁、审查口径与教训沉淀 |
+| **[上手指南](docs/guides/quick-start.md)** | 安装通道、便携模式、四站点登录、订阅追踪与常见排障 |
+| **[Linux VPS 部署](cmd/trace-server/deploy/README.md)** | `trace-server` 初始化、systemd 服务、防火墙与 `rclone` 网盘归档 |
+| **[Android 伴侣端指南](docs/guides/android-companion.md)** | 局域网与 VPN 启用、扫码配对、防火墙放行与手机端构建 |
+| **[站点能力、CLI 与快捷键](docs/reference/site-capabilities.md)** | 四站点支持的链接与边界，以及[命令行与环境变量](docs/reference/cli-and-env.md)、[设置与快捷键](docs/reference/settings-and-shortcuts.md) |
+| **[文档总索引](docs/README.md)** | 全部指南、需求与[路线图](docs/delivery/roadmap.md) |
+| **[架构与参与贡献](docs/design/architecture.md)** | 面向开发者的架构设计、模块边界与[贡献指南](CONTRIBUTING.md) |
 
-## 数据、安全与隐私
+## 隐私与数据
 
-- **零遥测与本地优先**：TRACE 不收集、不上传任何使用遥测，仅向用户主动操作或明确开启规则的目标站点、用户配置的 `trace-server` 或局域网配对设备通信。
-- **按站点加密凭证隔离**：桌面端登录凭证以 Windows DPAPI 按站点分文件、分熵加密保存于 `<DataDir>/credentials/{bilibili,douyin,weibo,x}.bin`；媒体 CDN 与短链请求均不携带站点 Cookie，日志、错误消息、历史记录与缓存清单全面脱敏。
-- **证书指纹固定与零落盘伴侣**：`trace-server` 与 `trace-mobile` 均强制 TLS 1.3 并校验自签名证书 SHA-256 指纹防中间人劫持；移动端响应带 `Cache-Control: no-store`，仅在内存中浏览，不在手机存储缓存内容。
-- **防风控与安全合规**：全站保持串行 API 请求与每小时自动额度护栏，遇风控或限流立即停止不自动重试，绝不尝试破解验证码。安全漏洞请通过 [`SECURITY.md`](SECURITY.md) 私密上报。
+TRACE 不收集、不上传任何使用遥测，只会连接你主动操作或已开启规则的目标站点、你自己部署的 `trace-server`，以及同一局域网下已配对的手机。媒体默认保存在系统“文档”下的 `trace` 文件夹（便携模式下跟随程序目录），登录凭据由 Windows 按站点独立加密保存，下载媒体与展开短链时不携带站点 Cookie，日志与错误提示均经过脱敏处理；与远程服务端和手机伴侣的通信默认强制加密并校验设备证书指纹。发现安全问题请通过 [`SECURITY.md`](SECURITY.md) 私密上报。
 
-## 参与贡献与许可证
+## 社区与许可证
 
-- 问题交流、使用反馈与功能建议请前往 **GitHub Discussions**；协作者提交 PR 请遵循 [`CONTRIBUTING.md`](CONTRIBUTING.md)（小 PR、Conventional Commits、DCO `git commit -s`、通过 `go run ./tools/check`）与 [`REVIEW.md`](REVIEW.md)。
-- 仓库每周一在 `main` 上执行只读 `Release Build Check`（空闲周跳过重型构建并保留文档与漏洞审计，绝不自动发布公开 GitHub Release）。
-- 自有源码与文档采用 **[MIT](LICENSE)** 许可证；完整第三方开源许可与通知见 [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt)。
+有问题、想法或使用反馈，欢迎到 **GitHub Discussions** 交流；协作者提交改动请参考 [`CONTRIBUTING.md`](CONTRIBUTING.md)。
+
+自有源码与文档采用 **[MIT](LICENSE)** 许可证，第三方开源许可与声明见 [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt)。
