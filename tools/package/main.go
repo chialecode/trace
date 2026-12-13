@@ -157,6 +157,11 @@ func buildDev(now time.Time) error {
 			return fmt.Errorf("missing or empty artifact %s: %v", name, err)
 		}
 	}
+	peRep, err := build.AuditPEImports(filepath.Join(builtDir, "trace.exe"))
+	if err != nil {
+		return fmt.Errorf("PE import audit failed for trace.exe: %w", err)
+	}
+	fmt.Printf("==> [package] PE import audit passed for trace.exe (imports=%v, delayImports=%v)\n", peRep.Imports, peRep.DelayImports)
 	if err := os.WriteFile(filepath.Join(builtDir, "VERSION.txt"), []byte(build.VersionFile(info)), 0o644); err != nil {
 		return err
 	}
@@ -178,19 +183,31 @@ func buildDev(now time.Time) error {
 func installDev(dir string) error {
 	resultPath := filepath.FromSlash(installResultTo)
 	at := time.Now().UTC().Format(time.RFC3339)
+	binding, _ := build.ComputeSourceFingerprint(".")
 	skip := func(reason, guidance, version string) error {
-		fmt.Println("==> [install-dev] " + guidance)
+		fmt.Println("==> [install-dev] " + appdirs.SanitizeTerminalLine(guidance))
 		return writeInstallResult(resultPath, installResult{
-			Identity:   devIdentity,
-			Skipped:    true,
-			Reason:     nullableString(reason),
-			Guidance:   nullableString(guidance),
-			NewVersion: nullableString(version),
-			At:         at,
+			Identity:          devIdentity,
+			Skipped:           true,
+			Reason:            nullableString(reason),
+			Guidance:          nullableString(guidance),
+			NewVersion:        nullableString(version),
+			GitHeadSHA:        nullableString(binding.GitHeadSHA),
+			SourceFingerprint: nullableString(binding.SourceFingerprint),
+			Dirty:             binding.Dirty,
+			At:                at,
 		})
 	}
 	invalid := func(err error) error {
-		res := installResult{Identity: devIdentity, Reason: "package_invalid", Error: nullableString(err.Error()), At: at}
+		res := installResult{
+			Identity:          devIdentity,
+			Reason:            "package_invalid",
+			Error:             nullableString(err.Error()),
+			GitHeadSHA:        nullableString(binding.GitHeadSHA),
+			SourceFingerprint: nullableString(binding.SourceFingerprint),
+			Dirty:             binding.Dirty,
+			At:                at,
+		}
 		if werr := writeInstallResult(resultPath, res); werr != nil {
 			return errors.Join(err, werr)
 		}
@@ -222,7 +239,8 @@ func installDev(dir string) error {
 	d := &devInstaller{
 		Setup: setup, Version: version, Registry: reg, Procs: procs, RunSetup: run,
 		Now: time.Now, Sleep: time.Sleep, Timeout: quitTimeout, WindowWait: windowWait, WindowPoll: windowPoll,
-		Logf: func(format string, args ...any) { fmt.Printf(format+"\n", args...) },
+		SourceBinding: binding,
+		Logf:          func(format string, args ...any) { fmt.Printf(format+"\n", args...) },
 	}
 	res, runErr := d.Run()
 	if err := writeInstallResult(resultPath, res); err != nil {

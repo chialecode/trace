@@ -266,6 +266,14 @@ func newUpdateController(backend *service.Backend, onChange func(), restart func
 		MigratingCache: func() bool {
 			return backend.CacheRootMigrationStatus().Running
 		},
+		PreUpdateBackup: func(targetVersion string) error {
+			dataDir := strings.TrimSpace(backend.DataDir())
+			if dataDir == "" {
+				return nil
+			}
+			_, err := update.CreatePreUpdateBackup(dataDir, targetVersion, time.Now().UTC())
+			return err
+		},
 		Restart:    restart,
 		FirstDelay: firstDelay,
 	})

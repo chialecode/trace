@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -161,4 +162,96 @@ func openAndVerifySQLite(dbPath string) (*sql.DB, error) {
 	}
 
 	return db, nil
+}
+
+const sqliteHeaderMagic = "SQLite format 3\x00"
+
+// IsSQLiteFile reports whether path begins with the 16-byte SQLite 3 file header.
+func IsSQLiteFile(path string) (bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	var hdr [16]byte
+	n, err := io.ReadFull(f, hdr[:])
+	if err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return false, nil
+		}
+		return false, err
+	}
+	return n == len(hdr) && string(hdr[:]) == sqliteHeaderMagic, nil
+}
+
+// sqliteFileURI converts an absolute filesystem path into a percent-encoded
+// SQLite file: URI safe for paths containing spaces, '#', '?', or '%'.
+func sqliteFileURI(absPath string, query string) string {
+	slash := filepath.ToSlash(absPath)
+	parts := strings.Split(slash, "/")
+	for i, seg := range parts {
+		if i == 0 && len(seg) == 2 && seg[1] == ':' {
+			// Preserve Windows drive letter (e.g. "C:").
+			continue
+		}
+		parts[i] = url.PathEscape(seg)
+	}
+	encoded := strings.Join(parts, "/")
+	if !strings.HasPrefix(encoded, "/") {
+		encoded = "/" + encoded
+	}
+	if query != "" {
+		return "file://" + encoded + "?" + query
+	}
+	return "file://" + encoded
+}
+
+// SnapshotSQLiteFile creates a transactionally consistent standalone SQLite
+// snapshot of srcPath at dstPath using VACUUM INTO, preserving all committed
+// WAL frames even while srcPath is held open by live connections.
+func SnapshotSQLiteFile(srcPath, dstPath string) error {
+	absSrc, err := filepath.Abs(srcPath)
+	if err != nil {
+		return fmt.Errorf("storage: resolve sqlite src: %w", err)
+	}
+	absDst, err := filepath.Abs(dstPath)
+	if err != nil {
+		return fmt.Errorf("storage: resolve sqlite dst: %w", err)
+	}
+	_ = os.Remove(absDst)
+
+	runVacuum := func(mode string) error {
+		dsn := sqliteFileURI(absSrc, "mode="+mode+"&_pragma=busy_timeout(5000)")
+		db, err := sql.Open("sqlite", dsn)
+		if err != nil {
+			return fmt.Errorf("storage: open sqlite snapshot source: %w", err)
+		}
+		defer db.Close()
+		db.SetMaxOpenConns(1)
+
+		if _, err := db.Exec("PRAGMA busy_timeout = 5000;"); err != nil {
+			return fmt.Errorf("storage: sqlite snapshot busy_timeout: %w", err)
+		}
+		if _, err := db.Exec("VACUUM INTO ?", absDst); err != nil {
+			_ = os.Remove(absDst)
+			return fmt.Errorf("storage: sqlite VACUUM INTO: %w", err)
+		}
+		return nil
+	}
+
+	// Prefer read-only source connection; if a closed WAL DB has no -shm sidecar
+	// yet and SQLite refuses read-only open, fall back to rw for VACUUM INTO only
+	// (VACUUM INTO never writes to the source database).
+	if err := runVacuum("ro"); err != nil {
+		if isSQLiteCorruptionErr(err) {
+			return err
+		}
+		if rwErr := runVacuum("rw"); rwErr != nil {
+			return rwErr
+		}
+	}
+	if err := os.Chmod(absDst, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+		_ = err
+	}
+	return nil
 }

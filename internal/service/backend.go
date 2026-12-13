@@ -1706,6 +1706,11 @@ func (b *Backend) PublishFeedSeen(subID string) {
 	}
 }
 
+// DataDir returns the resolved channel-isolated application data directory.
+func (b *Backend) DataDir() string {
+	return b.loc.DataDir
+}
+
 // OpenDataFolder opens the DataDir, CacheDir, or LogsDir via Desktop.
 func (b *Backend) OpenDataFolder(target string) error {
 	switch target {

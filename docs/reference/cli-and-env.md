@@ -69,13 +69,14 @@
 | `go run ./tools/check` | 全量质量门禁：`gofmt`、`go vet ./...`、全量依赖方向、Linux `trace-server` 双架构构建、`tools/checkdocs`、`git diff --check HEAD` 与全量 `go test ./...`。 |
 | `go run ./tools/check -fast` | 本地增量快速门禁：纯文档与 `docs/assets/*.{png,svg}` 仅跑文档与空白检查；源码改动按变更包与反向依赖跑 `-short`。 |
 | `go run ./tools/check -skip-test` | 仅运行全部静态门禁与跨平台构建（供 CI 与单趟 `-race` 拆分复用）。 |
-| `go run ./tools/checkdocs` | 校验 Markdown 相对链接/锚点、本机绝对路径、四站点凭据/签名 URL、参考索引词及动态同级仓库名防泄漏。 |
+| `go run ./tools/check -ci-scope` | CI 变更范围分类器：按 `GITHUB_EVENT_NAME` / `BASE_SHA` / `BEFORE_SHA` 判定 `docs_only=true\|false` 并写入 `GITHUB_OUTPUT`。 |
+| `go run ./tools/checkdocs` | 工作区与 Git Index 双快照校验 Markdown 相对链接/锚点、本机绝对路径、四站点凭据/签名 URL、参考索引词、动态同级仓库名防泄漏及文档新鲜度。 |
 | `go run ./tools/uishots -out artifacts/uishots` | 无头渲染全部 150 场景 × 3 宽度（450 张 PNG）并校验布局/无障碍断言（输出 `assertions.json`）。 |
 | `go run ./tools/uishots -readme-out docs/assets` | 按最高 PNG 压缩导出 4 张精选桌面端 README 合成截图至 `docs/assets/`（`trace-mobile.png` 由 `cmd/trace-mobile` 合成测试单独导出）。 |
 | `go run ./tools/package [-install \| -install-only]` | 构建 `trace-dev` Windows 安装包与校验清单；带 `-install` 自动静默更新本机开发版。 |
 | `go run ./tools/package -server` | 交叉编译 `linux/amd64` 与 `linux/arm64` 的 `trace-server` 发布归档（输出至 `dist/trace-server/`）。 |
 | `go run ./tools/smoke -pkg dist/trace-dev -out artifacts/smoke` | 隔离临时目录端到端桌面冒烟（校验单实例、零 WebView2、零杂散目录、托盘重建与脱敏日志）。 |
 | `go run ./tools/smoke -server` | 无外网 `trace-server` 端到端冒烟（含假 `rclone` 上传与信号优雅退出校验）。 |
-| `go run ./tools/deps [-audit]` | 依赖最新稳定版本盘点（无发布冷却期限制）；`-audit` 调用固定版本 `govulncheck` 检查被调用路径漏洞。 |
+| `go run ./tools/deps [-audit \| -check-notices]` | 依赖最新稳定版本盘点（无发布冷却期限制）；`-audit` 调用固定版本 `govulncheck` 检查被调用路径漏洞；`-check-notices` 校验宽松许可白名单与 `THIRD-PARTY-NOTICES.txt` 覆盖。 |
 | `go run ./tools/companiondev` | 在临时目录启动合成媒体库的桌面伴侣服务，方便 Android 端快速联调。 |
 | `go run ./tools/icons` | 按 `internal/brandicon` 重新生成 `assets/icon.png` 与 `assets/icon-dev.png`。 |

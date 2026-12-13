@@ -554,3 +554,71 @@ func TestGitIgnoresOuterHookGitDir(t *testing.T) {
 		t.Fatalf("outer repo polluted with tags %v", outerTags)
 	}
 }
+
+func TestReleaseSourceBindingKeyParityAndPEAudit(t *testing.T) {
+	pub, key := testKey(t)
+	dir := newRepo(t, pub)
+	git(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+	var seen []string
+
+	// 1. Key parity failure blocks release before build.
+	o := testOptions(t, dir, key, &seen)
+	o.verifyKeyParity = update.VerifyReleaseKeyParity // ephemeral key differs from ReleasePublicKey
+	if _, err := run(o); err == nil || !strings.Contains(err.Error(), "release public key parity") {
+		t.Fatalf("expected key parity error, got: %v", err)
+	}
+	if len(seen) != 0 {
+		t.Fatalf("build ran despite key parity failure: %v", seen)
+	}
+
+	// 2. PE audit failure blocks release before rehearsal/publish (including missing trace.exe).
+	o = testOptions(t, dir, key, &seen)
+	o.auditPE = func(string) (build.PEImportReport, error) {
+		return build.PEImportReport{}, os.ErrPermission
+	}
+	if _, err := run(o); err == nil || !strings.Contains(err.Error(), "PE import audit failed") {
+		t.Fatalf("expected PE audit error, got: %v", err)
+	}
+	o = testOptions(t, dir, key, &seen)
+	baseBuild := o.build
+	o.build = func(root, out, ldflags string, env []string) (string, error) {
+		s, err := baseBuild(root, out, ldflags, env)
+		if err == nil {
+			_ = os.Remove(filepath.Join(out, "windows-amd64", "trace.exe"))
+		}
+		return s, err
+	}
+	o.auditPE = build.AuditPEImports
+	if _, err := run(o); err == nil || !strings.Contains(err.Error(), "PE import audit failed") {
+		t.Fatalf("expected missing trace.exe to fail PE audit closed, got: %v", err)
+	}
+
+	// 3. Successful release binds gitHeadSha and sourceFingerprint into release.json and rehearsal.json.
+	o = testOptions(t, dir, key, &seen)
+	res, err := run(o)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	wantHead := git(t, dir, "rev-parse", "HEAD")
+	if res.GitHeadSHA != wantHead || len(res.SourceFingerprint) != 64 {
+		t.Fatalf("releaseResult binding = (%q, %q), want head %q and 64-hex fingerprint", res.GitHeadSHA, res.SourceFingerprint, wantHead)
+	}
+	if err := build.VerifySourceBinding(dir, build.SourceBinding{
+		GitHeadSHA:        res.GitHeadSHA,
+		SourceFingerprint: res.SourceFingerprint,
+		Dirty:             res.Dirty,
+	}); err != nil {
+		t.Fatalf("VerifySourceBinding on release receipt failed: %v", err)
+	}
+	rawReh, err := os.ReadFile(filepath.Join(dir, "artifacts", "release", "rehearsal.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reh rehearsalResult
+	if err := json.Unmarshal(rawReh, &reh); err != nil {
+		t.Fatal(err)
+	}
+	if reh.GitHeadSHA != wantHead || reh.SourceFingerprint != res.SourceFingerprint {
+		t.Fatalf("rehearsal.json binding mismatch: %+v vs release %+v", reh, res)
+	}
+}

@@ -174,6 +174,9 @@ func PatchInstallerScript(raw []byte) ([]byte, error) {
 	}
 
 	joined := strings.Join(out, eol)
+	if err := ValidateNSISFileReadClearErrors(joined); err != nil {
+		return nil, err
+	}
 	if hasBOM {
 		res := make([]byte, 0, len(utf8BOM)+len(joined))
 		res = append(res, utf8BOM...)
@@ -181,6 +184,97 @@ func PatchInstallerScript(raw []byte) ([]byte, error) {
 		return res, nil
 	}
 	return []byte(joined), nil
+}
+
+// ValidateNSISFileReadClearErrors enforces the NSIS 3.13 sticky-error contract:
+// any Function, !macro, or Section block that invokes FileRead* (which sets the
+// NSIS error flag on EOF) must execute an active (non-comment) ClearErrors
+// instruction after its last FileRead* before exiting the block.
+func ValidateNSISFileReadClearErrors(script string) error {
+	norm := strings.ReplaceAll(script, "\r\n", "\n")
+	norm = strings.TrimPrefix(norm, string(utf8BOM))
+
+	type blockState struct {
+		kind           string
+		name           string
+		startLine      int
+		lastFileRead   int
+		lastClearError int
+	}
+
+	var cur *blockState
+	flushBlock := func(endLine int) error {
+		if cur != nil && cur.lastFileRead > 0 && cur.lastClearError < cur.lastFileRead {
+			return fmt.Errorf("NSIS %s %q (line %d..%d) invokes FileRead at line %d without a subsequent ClearErrors",
+				cur.kind, cur.name, cur.startLine, endLine, cur.lastFileRead)
+		}
+		cur = nil
+		return nil
+	}
+
+	lines := strings.Split(norm, "\n")
+	for i, raw := range lines {
+		lineNo := i + 1
+		code := stripNSISComment(raw)
+		if code == "" {
+			continue
+		}
+		fields := strings.Fields(code)
+		if len(fields) == 0 {
+			continue
+		}
+		op := strings.ToLower(fields[0])
+		switch op {
+		case "function", "!macro", "section":
+			if err := flushBlock(lineNo - 1); err != nil {
+				return err
+			}
+			name := ""
+			if len(fields) > 1 {
+				name = strings.Trim(strings.Join(fields[1:], " "), `"'`)
+			}
+			cur = &blockState{kind: fields[0], name: name, startLine: lineNo}
+		case "functionend", "!macroend", "sectionend":
+			if err := flushBlock(lineNo); err != nil {
+				return err
+			}
+		case "fileread", "filereadbyte", "filereadutf16le", "filereadword":
+			if cur == nil {
+				cur = &blockState{kind: "top-level", name: "script", startLine: lineNo}
+			}
+			cur.lastFileRead = lineNo
+		case "clearerrors":
+			if cur != nil {
+				cur.lastClearError = lineNo
+			}
+		}
+	}
+	return flushBlock(len(lines))
+}
+
+func stripNSISComment(line string) string {
+	s := strings.TrimSpace(line)
+	if s == "" || s[0] == ';' || s[0] == '#' {
+		return ""
+	}
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' || c == '`' {
+			quote = c
+			continue
+		}
+		if c == ';' || c == '#' {
+			return strings.TrimSpace(s[:i])
+		}
+	}
+	return s
 }
 
 // FindRealMakensis locates the real NSIS makensis executable using the same

@@ -107,26 +107,38 @@ func LaunchDetached(exe string, args, env []string) error {
 // end it. A job that forbids breaking away refuses the request; exe then
 // starts inside the job and inJob reports that it may end with the command.
 func LaunchDetachedOutsideJob(exe string, args, env []string) (inJob bool, err error) {
-	start := func(flags uint32) (*exec.Cmd, error) {
+	return launchDetachedOutsideJob(func(flags uint32) (uint32, func() error, error) {
 		cmd := exec.Command(exe, args...)
 		cmd.Dir = filepath.Dir(exe)
 		cmd.Env = env
 		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: flags}
-		return cmd, cmd.Start()
-	}
-	base := uint32(windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS)
-	cmd, err := start(base | windows.CREATE_BREAKAWAY_FROM_JOB)
+		if err := cmd.Start(); err != nil {
+			return 0, nil, err
+		}
+		return uint32(cmd.Process.Pid), cmd.Process.Release, nil
+	}, processInJob)
+}
+
+func launchDetachedOutsideJob(
+	start func(flags uint32) (pid uint32, release func() error, err error),
+	pidInJob func(pid uint32) bool,
+) (inJob bool, err error) {
+	const base = uint32(windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS)
+	pid, release, err := start(base | windows.CREATE_BREAKAWAY_FROM_JOB)
 	if err != nil {
 		var errno syscall.Errno
 		if !errors.As(err, &errno) || errno != windows.ERROR_ACCESS_DENIED {
 			return false, err
 		}
-		if cmd, err = start(base); err != nil {
+		if pid, release, err = start(base); err != nil {
 			return false, err
 		}
 	}
-	inJob = processInJob(uint32(cmd.Process.Pid))
-	return inJob, cmd.Process.Release()
+	inJob = pidInJob(pid)
+	if release != nil {
+		return inJob, release()
+	}
+	return inJob, nil
 }
 
 type desktopShellDeps struct {

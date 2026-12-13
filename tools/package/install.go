@@ -8,6 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"trace.invalid/trace/internal/appdirs"
+	"trace.invalid/trace/tools/internal/build"
 )
 
 // The development build installs itself on this machine after packaging:
@@ -62,17 +65,18 @@ type processes interface {
 // devInstaller holds what an install depends on, so tests can replace the
 // registry, the processes, the installer and the clock.
 type devInstaller struct {
-	Setup      string
-	Version    string
-	Registry   uninstallReader
-	Procs      processes
-	RunSetup   func(setup string) error
-	Now        func() time.Time
-	Sleep      func(time.Duration)
-	Timeout    time.Duration // waiting for TRACE Dev to quit
-	WindowWait time.Duration // waiting for its window to close
-	WindowPoll time.Duration
-	Logf       func(format string, args ...any)
+	Setup         string
+	Version       string
+	Registry      uninstallReader
+	Procs         processes
+	RunSetup      func(setup string) error
+	Now           func() time.Time
+	Sleep         func(time.Duration)
+	Timeout       time.Duration // waiting for TRACE Dev to quit
+	WindowWait    time.Duration // waiting for its window to close
+	WindowPoll    time.Duration
+	SourceBinding build.SourceBinding
+	Logf          func(format string, args ...any)
 }
 
 // nullableString marshals an empty or whitespace-only string as JSON null
@@ -121,9 +125,12 @@ type installResult struct {
 	Background   bool           `json:"background"`
 	// InJob: the started TRACE Dev could not leave the job object of the
 	// command that ran this tool and may end with it.
-	InJob     bool   `json:"inJob"`
-	ElapsedMs int64  `json:"elapsedMs"`
-	At        string `json:"at"`
+	InJob             bool           `json:"inJob"`
+	GitHeadSHA        nullableString `json:"gitHeadSha"`
+	SourceFingerprint nullableString `json:"sourceFingerprint"`
+	Dirty             bool           `json:"dirty"`
+	ElapsedMs         int64          `json:"elapsedMs"`
+	At                string         `json:"at"`
 }
 
 // installFailure is a failed install: Reason is the receipt's reason code.
@@ -161,7 +168,14 @@ func (d *devInstaller) logf(format string, args ...any) {
 // install returns the error with the result.
 func (d *devInstaller) Run() (installResult, error) {
 	start := d.Now()
-	res := installResult{Identity: devIdentity, NewVersion: nullableString(d.Version), At: start.UTC().Format(time.RFC3339)}
+	res := installResult{
+		Identity:          devIdentity,
+		NewVersion:        nullableString(d.Version),
+		GitHeadSHA:        nullableString(d.SourceBinding.GitHeadSHA),
+		SourceFingerprint: nullableString(d.SourceBinding.SourceFingerprint),
+		Dirty:             d.SourceBinding.Dirty,
+		At:                start.UTC().Format(time.RFC3339),
+	}
 	finish := func(err error) (installResult, error) {
 		res.ElapsedMs = d.Now().Sub(start).Milliseconds()
 		if err != nil {
@@ -302,7 +316,8 @@ func writeInstallResult(path string, res installResult) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(raw, '\n'), 0o644)
+	safe := appdirs.SanitizeTerminalJSON(raw)
+	return os.WriteFile(path, append(safe, '\n'), 0o644)
 }
 
 var errUnsupported = errors.New("本机自动安装只支持 Windows")

@@ -4,8 +4,10 @@ package build
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"golang.org/x/sys/windows"
@@ -292,4 +294,108 @@ func TestLaunchInstalledOutsideJob(t *testing.T) {
 	if inJob {
 		t.Fatal("started inside a job although this test is in none")
 	}
+}
+
+func TestLaunchDetachedOutsideJobBreakawayFallback(t *testing.T) {
+	const (
+		baseFlags      = uint32(windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS)
+		breakawayFlags = baseFlags | windows.CREATE_BREAKAWAY_FROM_JOB
+	)
+
+	t.Run("breakaway succeeds on first attempt without fallback", func(t *testing.T) {
+		var seen []uint32
+		released := false
+		inJob, err := launchDetachedOutsideJob(
+			func(flags uint32) (uint32, func() error, error) {
+				seen = append(seen, flags)
+				return 4242, func() error { released = true; return nil }, nil
+			},
+			func(pid uint32) bool {
+				if pid != 4242 {
+					t.Fatalf("unexpected pid %d", pid)
+				}
+				return false
+			},
+		)
+		if err != nil || inJob || !released {
+			t.Fatalf("inJob=%v err=%v released=%v", inJob, err, released)
+		}
+		if len(seen) != 1 || seen[0] != breakawayFlags {
+			t.Fatalf("flags = %#x, want [%#x]", seen, breakawayFlags)
+		}
+	})
+
+	t.Run("ERROR_ACCESS_DENIED (5) falls back to base detached flags", func(t *testing.T) {
+		var seen []uint32
+		released := false
+		inJob, err := launchDetachedOutsideJob(
+			func(flags uint32) (uint32, func() error, error) {
+				seen = append(seen, flags)
+				if flags&windows.CREATE_BREAKAWAY_FROM_JOB != 0 {
+					return 0, nil, syscall.Errno(5) // ERROR_ACCESS_DENIED
+				}
+				return 5150, func() error { released = true; return nil }, nil
+			},
+			func(pid uint32) bool { return pid == 5150 },
+		)
+		if err != nil || !inJob || !released {
+			t.Fatalf("inJob=%v err=%v released=%v, want inJob=true err=nil released=true", inJob, err, released)
+		}
+		if len(seen) != 2 || seen[0] != breakawayFlags || seen[1] != baseFlags {
+			t.Fatalf("flags = %#x, want [%#x %#x]", seen, breakawayFlags, baseFlags)
+		}
+	})
+
+	t.Run("wrapped ERROR_ACCESS_DENIED triggers fallback", func(t *testing.T) {
+		var seen []uint32
+		inJob, err := launchDetachedOutsideJob(
+			func(flags uint32) (uint32, func() error, error) {
+				seen = append(seen, flags)
+				if flags&windows.CREATE_BREAKAWAY_FROM_JOB != 0 {
+					return 0, nil, fmt.Errorf("CreateProcess: %w", windows.ERROR_ACCESS_DENIED)
+				}
+				return 6001, func() error { return nil }, nil
+			},
+			func(uint32) bool { return true },
+		)
+		if err != nil || !inJob || len(seen) != 2 || seen[1] != baseFlags {
+			t.Fatalf("inJob=%v err=%v seen=%#x", inJob, err, seen)
+		}
+	})
+
+	t.Run("non-ERROR_ACCESS_DENIED fails closed without retry", func(t *testing.T) {
+		var seen []uint32
+		inJob, err := launchDetachedOutsideJob(
+			func(flags uint32) (uint32, func() error, error) {
+				seen = append(seen, flags)
+				return 0, nil, windows.ERROR_FILE_NOT_FOUND
+			},
+			func(uint32) bool {
+				t.Fatal("pidInJob must not be called on launch error")
+				return false
+			},
+		)
+		if !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || inJob {
+			t.Fatalf("inJob=%v err=%v, want ERROR_FILE_NOT_FOUND", inJob, err)
+		}
+		if len(seen) != 1 || seen[0] != breakawayFlags {
+			t.Fatalf("flags = %#x, want single breakaway attempt", seen)
+		}
+	})
+
+	t.Run("fallback failure propagates error", func(t *testing.T) {
+		fallbackErr := errors.New("fallback launch failed")
+		inJob, err := launchDetachedOutsideJob(
+			func(flags uint32) (uint32, func() error, error) {
+				if flags&windows.CREATE_BREAKAWAY_FROM_JOB != 0 {
+					return 0, nil, windows.ERROR_ACCESS_DENIED
+				}
+				return 0, nil, fallbackErr
+			},
+			func(uint32) bool { return false },
+		)
+		if !errors.Is(err, fallbackErr) || inJob {
+			t.Fatalf("inJob=%v err=%v, want %v", inJob, err, fallbackErr)
+		}
+	})
 }

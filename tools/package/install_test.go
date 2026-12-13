@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"trace.invalid/trace/tools/internal/build"
 )
 
 const stableIdentifier = "app.desktop.trace"
@@ -337,7 +339,8 @@ func TestInstallResultFields(t *testing.T) {
 		"identity", "installed", "skipped", "reason", "error", "guidance",
 		"firstInstall", "oldVersion", "newVersion", "installLocation",
 		"wasRunning", "windowOpen", "deferred", "deferMs", "quitMs",
-		"relaunched", "background", "inJob", "elapsedMs", "at",
+		"relaunched", "background", "inJob", "gitHeadSha", "sourceFingerprint",
+		"dirty", "elapsedMs", "at",
 	}
 	readReceiptMap := func(t *testing.T, res installResult) (map[string]any, []byte) {
 		t.Helper()
@@ -477,6 +480,31 @@ func TestInstallResultFields(t *testing.T) {
 		}
 		if err := json.Unmarshal([]byte("123"), &s); err == nil {
 			t.Fatal("expected error unmarshaling number into nullableString")
+		}
+	})
+
+	t.Run("source_binding_and_terminal_json_sanitization", func(t *testing.T) {
+		m := newMachine().withDev("0.1.1-dev.202611080700", false)
+		inst := m.installer()
+		inst.SourceBinding = build.SourceBinding{
+			GitHeadSHA:        strings.Repeat("a", 40),
+			SourceFingerprint: strings.Repeat("b", 64),
+			Dirty:             true,
+		}
+		res, err := inst.Run()
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Guidance = nullableString("msg\x1b[31m\x7f\u009b31m")
+		got, raw := readReceiptMap(t, res)
+		if got["gitHeadSha"] != strings.Repeat("a", 40) || got["sourceFingerprint"] != strings.Repeat("b", 64) || got["dirty"] != true {
+			t.Fatalf("source binding mismatch in receipt: %s", raw)
+		}
+		rawStr := string(raw)
+		for _, bad := range []string{"\x1b", "\x7f", "\u009b"} {
+			if strings.Contains(rawStr, bad) {
+				t.Fatalf("install-dev.json leaked raw control char %q: %s", bad, rawStr)
+			}
 		}
 	})
 }

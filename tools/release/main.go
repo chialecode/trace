@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/appdirs"
+	"trace.invalid/trace/internal/update"
 	"trace.invalid/trace/tools/internal/build"
 )
 
@@ -60,13 +61,26 @@ type options struct {
 	// notices writes THIRD-PARTY-NOTICES.txt and VERSION.txt; tests
 	// replace it.
 	notices func(root, dir string, info build.Info) error
+	// verifyKeyParity checks that mygo.json updates.publicKey matches the
+	// compiled-in update.ReleasePublicKey; nil in synthetic-key tests.
+	verifyKeyParity func(publicKey string) error
+	// auditPE audits trace.exe PE imports against the system DLL allowlist.
+	auditPE func(path string) (build.PEImportReport, error)
 	logf    func(format string, args ...any)
 }
 
 func main() {
 	appdirs.LowerCurrentProcessPriority()
-	opts := options{getenv: takeSigningKeyEnv(), runCheck: runToolsCheck, rehearse: runRehearsal, build: build.MygoBuild, notices: writeNotices,
-		logf: func(format string, args ...any) { fmt.Printf(format+"\n", args...) }}
+	opts := options{
+		getenv:          takeSigningKeyEnv(),
+		runCheck:        runToolsCheck,
+		rehearse:        runRehearsal,
+		build:           build.MygoBuild,
+		notices:         writeNotices,
+		verifyKeyParity: update.VerifyReleaseKeyParity,
+		auditPE:         build.AuditPEImports,
+		logf:            func(format string, args ...any) { fmt.Printf(format+"\n", args...) },
+	}
 	flag.BoolVar(&opts.allowDirty, "allow-dirty", false, "rehearse from the work tree: skip the clean tree and origin/main checks (never publishes)")
 	flag.BoolVar(&opts.offline, "offline", false, "ask GitHub nothing: versions from local tags, no delta updates")
 	flag.BoolVar(&opts.publish, "publish", false, "create the tag and the GitHub Release (needs "+publishAuthEnv+"=1, the user's authorization)")
@@ -139,15 +153,18 @@ func signingKey(getenv func(string) string, keyFile, publicKey string) (ed25519.
 
 // releaseResult is artifacts/release/release.json.
 type releaseResult struct {
-	Version    string   `json:"version"`
-	Commit     string   `json:"commit"`
-	BuildTime  string   `json:"buildTime"`
-	Offline    bool     `json:"offline"`
-	AllowDirty bool     `json:"allowDirty"`
-	Files      []string `json:"files"`
-	Rehearsal  string   `json:"rehearsal"`
-	Published  bool     `json:"published"`
-	ElapsedMs  int64    `json:"elapsedMs"`
+	Version           string   `json:"version"`
+	Commit            string   `json:"commit"`
+	GitHeadSHA        string   `json:"gitHeadSha,omitempty"`
+	SourceFingerprint string   `json:"sourceFingerprint,omitempty"`
+	Dirty             bool     `json:"dirty"`
+	BuildTime         string   `json:"buildTime"`
+	Offline           bool     `json:"offline"`
+	AllowDirty        bool     `json:"allowDirty"`
+	Files             []string `json:"files"`
+	Rehearsal         string   `json:"rehearsal"`
+	Published         bool     `json:"published"`
+	ElapsedMs         int64    `json:"elapsedMs"`
 }
 
 func run(o options) (releaseResult, error) {
@@ -203,8 +220,19 @@ func run(o options) (releaseResult, error) {
 	now := time.Now().UTC()
 	info := build.Info{Version: version, Channel: build.ChannelStable, Commit: commit, BuildTime: now.Format(time.RFC3339)}
 	res.Version, res.Commit, res.BuildTime = version, commit, info.BuildTime
+	binding, bErr := build.ComputeSourceFingerprint(o.root)
+	if bErr == nil {
+		res.GitHeadSHA = binding.GitHeadSHA
+		res.SourceFingerprint = binding.SourceFingerprint
+		res.Dirty = binding.Dirty
+	}
 	logf("==> [release] TRACE %s from %s", version, commit)
 
+	if o.verifyKeyParity != nil {
+		if err := o.verifyKeyParity(up.PublicKey); err != nil {
+			return res, fmt.Errorf("release public key parity: %w", err)
+		}
+	}
 	key, err := signingKey(o.getenv, o.keyFile, up.PublicKey)
 	if err != nil {
 		return res, err
@@ -281,6 +309,11 @@ func run(o options) (releaseResult, error) {
 	if err != nil {
 		return res, err
 	}
+	if o.auditPE != nil {
+		if _, err := o.auditPE(filepath.Join(builtDir, "trace.exe")); err != nil {
+			return res, fmt.Errorf("PE import audit failed for release trace.exe: %w", err)
+		}
+	}
 	for _, item := range []struct{ name, src string }{
 		{"LICENSE", filepath.Join(o.root, "LICENSE")},
 		{"THIRD-PARTY-NOTICES.txt", filepath.Join(staging, "THIRD-PARTY-NOTICES.txt")},
@@ -302,7 +335,12 @@ func run(o options) (releaseResult, error) {
 	}
 
 	logf("==> [release] rehearsing install, update and uninstall under the trace-test identity...")
-	rr, err := o.rehearse(rehearsalInput{Root: o.root, Base: base, Version: version, Commit: commit, Build: o.build, Logf: logf})
+	rr, err := o.rehearse(rehearsalInput{Root: o.root, Base: base, Version: version, Commit: commit, SourceBinding: binding, Build: o.build, Logf: logf})
+	if rr.GitHeadSHA == "" && binding.GitHeadSHA != "" {
+		rr.GitHeadSHA = binding.GitHeadSHA
+		rr.SourceFingerprint = binding.SourceFingerprint
+		rr.Dirty = binding.Dirty
+	}
 	if err == nil && !rr.OthersSame {
 		rr.Status = "failed"
 		if rr.Reason == "" {
@@ -587,5 +625,6 @@ func writeJSON(path string, v any) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(raw, '\n'), 0o644)
+	safe := appdirs.SanitizeTerminalJSON(raw)
+	return os.WriteFile(path, append(safe, '\n'), 0o644)
 }

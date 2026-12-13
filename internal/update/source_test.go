@@ -1,6 +1,7 @@
 package update
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -11,6 +12,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -276,5 +279,54 @@ func TestVersionCompare(t *testing.T) {
 		if got := Compare(c.a, c.b); got != c.want {
 			t.Errorf("Compare(%s, %s) = %d, want %d", c.a, c.b, got, c.want)
 		}
+	}
+}
+
+func TestReleasePublicKeyByteParity(t *testing.T) {
+	root := filepath.Join("..", "..")
+
+	compiledBytes, err := ParsePublicKey(ReleasePublicKey)
+	if err != nil {
+		t.Fatalf("ParsePublicKey(ReleasePublicKey): %v", err)
+	}
+
+	// 1. Verify byte parity with mygo.json updates.publicKey.
+	mygoRaw, err := os.ReadFile(filepath.Join(root, "mygo.json"))
+	if err != nil {
+		t.Fatalf("read mygo.json: %v", err)
+	}
+	var cfg struct {
+		Updates struct {
+			PublicKey string `json:"publicKey"`
+		} `json:"updates"`
+	}
+	if err := json.Unmarshal(mygoRaw, &cfg); err != nil {
+		t.Fatalf("parse mygo.json: %v", err)
+	}
+	if err := VerifyReleaseKeyParity(cfg.Updates.PublicKey); err != nil {
+		t.Fatalf("mygo.json updates.publicKey drift vs compiled ReleasePublicKey: %v", err)
+	}
+
+	// 2. Verify byte parity with canonical repo public key file release-keys/update-signing.pub.
+	pubRaw, err := os.ReadFile(filepath.Join(root, "release-keys", "update-signing.pub"))
+	if err != nil {
+		t.Fatalf("read release-keys/update-signing.pub: %v", err)
+	}
+	if bytes.Contains(pubRaw, []byte("\r\n")) {
+		t.Fatal("release-keys/update-signing.pub must use LF line endings")
+	}
+	if err := VerifyReleaseKeyParity(string(pubRaw)); err != nil {
+		t.Fatalf("release-keys/update-signing.pub drift vs compiled ReleasePublicKey: %v", err)
+	}
+	fileBytes, err := ParsePublicKey(string(pubRaw))
+	if err != nil || !bytes.Equal(compiledBytes, fileBytes) {
+		t.Fatalf("raw 32-byte Ed25519 key mismatch between compiled key and release-keys/update-signing.pub")
+	}
+
+	// 3. Flipping 1 bit in the key must fail VerifyReleaseKeyParity.
+	tampered := append([]byte(nil), compiledBytes...)
+	tampered[0] ^= 0x01
+	if err := VerifyReleaseKeyParity(base64.StdEncoding.EncodeToString(tampered)); err == nil {
+		t.Fatal("expected VerifyReleaseKeyParity to fail on 1-bit tampered key")
 	}
 }

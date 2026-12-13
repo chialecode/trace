@@ -55,7 +55,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		b := appdirs.BuildInfo()
-		fmt.Fprintf(stdout, "trace-server %s\ncommit %s\nbuilt %s\n", b.Version, orDash(b.Commit), orDash(b.BuildTime))
+		fmt.Fprintf(stdout, "trace-server %s\ncommit %s\nbuilt %s\n",
+			appdirs.SanitizeTerminalLine(b.Version),
+			appdirs.SanitizeTerminalLine(orDash(b.Commit)),
+			appdirs.SanitizeTerminalLine(orDash(b.BuildTime)))
 		return 0
 	case "rclone-filter":
 		if len(rest) > 0 {
@@ -86,7 +89,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "多余的参数：%s\n", fs.Arg(0))
+		fmt.Fprintf(stderr, "多余的参数：%s\n", appdirs.SanitizeTerminalLine(fs.Arg(0)))
 		return 2
 	}
 	if *data == "" {
@@ -97,7 +100,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "init":
 		res, err := remoteserver.Init(remoteserver.InitOptions{DataDir: *data, ExportDir: *export, Listen: *listen, PublicAddress: *public, Name: *name})
 		if err != nil {
-			fmt.Fprintln(stderr, "init 失败：", err)
+			fmt.Fprintln(stderr, "init 失败：", appdirs.SanitizeTerminalLine(err.Error()))
 			return 1
 		}
 		printCode(stdout, *data, res, true)
@@ -105,7 +108,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "token":
 		res, err := remoteserver.RotateToken(*data)
 		if err != nil {
-			fmt.Fprintln(stderr, "换令牌失败：", err)
+			fmt.Fprintln(stderr, "换令牌失败：", appdirs.SanitizeTerminalLine(err.Error()))
 			return 1
 		}
 		fmt.Fprintln(stdout, "已换新令牌，旧令牌立即失效。")
@@ -114,30 +117,30 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "upload-test":
 		cfg, err := remoteserver.LoadConfig(*data)
 		if err != nil {
-			fmt.Fprintln(stderr, err)
+			fmt.Fprintln(stderr, appdirs.SanitizeTerminalLine(err.Error()))
 			return 1
 		}
 		up, err := upload.New(upload.Options{Config: cfg.Upload, DataDir: *data})
 		if err != nil {
-			fmt.Fprintln(stderr, err)
+			fmt.Fprintln(stderr, appdirs.SanitizeTerminalLine(err.Error()))
 			return 1
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 		if err := up.Test(ctx); err != nil {
-			fmt.Fprintln(stderr, "上传测试失败：", err)
+			fmt.Fprintln(stderr, "上传测试失败：", appdirs.SanitizeTerminalLine(err.Error()))
 			return 1
 		}
-		fmt.Fprintf(stdout, "上传测试通过：%s 可以写入并删除。\n", cfg.Upload.Remote)
+		fmt.Fprintf(stdout, "上传测试通过：%s 可以写入并删除。\n", appdirs.SanitizeTerminalLine(cfg.Upload.Remote))
 		return 0
 	case "run":
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 		defer stop()
 		err := remoteserver.Run(ctx, remoteserver.RunOptions{DataDir: *data, LogMirror: stderr, Ready: func(addr string) {
-			fmt.Fprintf(stderr, "trace-server 已启动：%s\n", addr)
+			fmt.Fprintf(stderr, "trace-server 已启动：%s\n", appdirs.SanitizeTerminalLine(addr))
 		}})
 		if err != nil {
-			fmt.Fprintln(stderr, "trace-server：", err)
+			fmt.Fprintln(stderr, "trace-server：", appdirs.SanitizeTerminalLine(err.Error()))
 			return 1
 		}
 		return 0
@@ -147,13 +150,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 func printCode(w io.Writer, dataDir string, res remoteserver.InitResult, first bool) {
 	if first {
-		fmt.Fprintf(w, "已初始化：数据目录 %s，导出目录 %s，监听 %s\n\n", dataDir, res.Config.ExportDir, res.Config.Listen)
+		fmt.Fprintf(w, "已初始化：数据目录 %s，导出目录 %s，监听 %s\n\n",
+			appdirs.SanitizeTerminalLine(dataDir),
+			appdirs.SanitizeTerminalLine(res.Config.ExportDir),
+			appdirs.SanitizeTerminalLine(res.Config.Listen))
 	}
 	fmt.Fprintln(w, "连接码（只显示这一次，请复制到本地 TRACE 的“设置 › 远程”）：")
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "  "+res.Code)
+	fmt.Fprintln(w, "  "+appdirs.SanitizeTerminalLine(res.Code))
 	fmt.Fprintln(w)
-	fmt.Fprintf(w, "地址：%s\n证书指纹（SHA-256）：%s\n", res.Conn.URL, res.Conn.Fingerprint)
+	fmt.Fprintf(w, "地址：%s\n证书指纹（SHA-256）：%s\n",
+		appdirs.SanitizeTerminalLine(res.Conn.URL),
+		appdirs.SanitizeTerminalLine(res.Conn.Fingerprint))
 	fmt.Fprintln(w, "连接码里的地址按本机的网卡生成；VPS 的公网地址不同时，请用 --public-address 重新 init，或在本地分别填写地址、令牌与指纹。")
 	if first {
 		fmt.Fprintln(w)

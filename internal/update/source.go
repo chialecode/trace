@@ -29,6 +29,11 @@ import (
 	"time"
 )
 
+// ReleasePublicKey is the compiled-in Ed25519 update verification public key
+// for the official release channel, kept byte-identical to mygo.json's
+// updates.publicKey and release-keys/update-signing.pub.
+const ReleasePublicKey = "PE6JZtvGTY8jvwwou6DHO/qhWjkbrSXHbHd2O3fRZFo="
+
 // Build-time values, injected with -ldflags -X by tools/package and
 // tools/release from the updates of the channel's build configuration:
 // the manifest feed and the public key that updates are signed with. They
@@ -37,6 +42,24 @@ var (
 	feedURL   = ""
 	publicKey = ""
 )
+
+// VerifyReleaseKeyParity checks that candidateBase64 decodes to a valid 32-byte
+// Ed25519 public key whose raw bytes and canonical base64 representation match
+// the compiled-in ReleasePublicKey byte-for-byte.
+func VerifyReleaseKeyParity(candidateBase64 string) error {
+	compiled, err := ParsePublicKey(ReleasePublicKey)
+	if err != nil {
+		return fmt.Errorf("compiled ReleasePublicKey invalid: %w", err)
+	}
+	candidate, err := ParsePublicKey(candidateBase64)
+	if err != nil {
+		return fmt.Errorf("candidate update public key invalid: %w", err)
+	}
+	if !bytes.Equal(compiled, candidate) || strings.TrimSpace(candidateBase64) != ReleasePublicKey {
+		return errors.New("update public key differs from compiled-in ReleasePublicKey")
+	}
+	return nil
+}
 
 // Feed returns the injected manifest feed and public key.
 func Feed() (feed, key string) {

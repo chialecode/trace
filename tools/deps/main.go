@@ -36,6 +36,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"trace.invalid/trace/internal/appdirs"
+	"trace.invalid/trace/tools/internal/build"
 )
 
 const (
@@ -53,9 +56,29 @@ type module struct {
 	Replace  *module
 }
 
+func emitJSONLine(w io.Writer, v any) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		fmt.Fprintf(w, "{\"status\":\"error\",\"error\":%q}\n", appdirs.SanitizeTerminalLine(err.Error()))
+		return
+	}
+	_, _ = w.Write(appdirs.SanitizeTerminalJSON(raw))
+	_, _ = w.Write([]byte("\n"))
+}
+
 func main() {
 	audit := flag.Bool("audit", false, "check known vulnerabilities instead of listing updates")
+	checkNotices := flag.Bool("check-notices", false, "verify go list -m -json all permissive licenses and THIRD-PARTY-NOTICES.txt coverage")
 	flag.Parse()
+	if *checkNotices {
+		if err := build.AuditThirdPartyNotices("."); err != nil {
+			fmt.Fprintf(os.Stderr, "[deps] notices check failed:\n%s\n", appdirs.SanitizeTerminalText(err.Error()))
+			emitJSONLine(os.Stdout, map[string]any{"status": "failed", "check": "third-party-notices", "error": err.Error()})
+			os.Exit(1)
+		}
+		emitJSONLine(os.Stdout, map[string]any{"status": "passed", "check": "third-party-notices"})
+		os.Exit(0)
+	}
 	var code int
 	var err error
 	if *audit {
@@ -64,12 +87,12 @@ func main() {
 		code, err = runInventory()
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[deps] not run: %v\n", err)
+		fmt.Fprintf(os.Stderr, "[deps] not run: %s\n", appdirs.SanitizeTerminalLine(err.Error()))
 		check := "dependency-inventory"
 		if *audit {
 			check = "dependency-audit"
 		}
-		fmt.Printf("{\"status\":\"not-run\",\"check\":%q}\n", check)
+		emitJSONLine(os.Stdout, map[string]any{"status": "not-run", "check": check})
 		os.Exit(2)
 	}
 	os.Exit(code)
@@ -353,13 +376,17 @@ func runInventory() (int, error) {
 	for _, r := range rows {
 		if r.newest != nil {
 			due++
-			fmt.Printf("  %s %s -> %s (%d days)\n", r.name, r.current, r.newest.version, r.newest.days)
+			fmt.Printf("  %s %s -> %s (%d days)\n",
+				appdirs.SanitizeTerminalLine(r.name),
+				appdirs.SanitizeTerminalLine(r.current),
+				appdirs.SanitizeTerminalLine(r.newest.version),
+				r.newest.days)
 		}
 	}
 	if due == 0 {
 		fmt.Println("  none")
 	}
-	fmt.Printf("{\"status\":\"reported\",\"check\":\"dependency-inventory\",\"due\":%d}\n", due)
+	emitJSONLine(os.Stdout, map[string]any{"status": "reported", "check": "dependency-inventory", "due": due})
 	return 0, nil
 }
 
@@ -475,7 +502,12 @@ func runAudit() (int, error) {
 			if fixed == "" {
 				fixed = "no release yet"
 			}
-			fmt.Fprintf(os.Stderr, "[deps] %s %s@%s (called): %s; fixed in %s\n", id, h.module, h.version, summary, fixed)
+			fmt.Fprintf(os.Stderr, "[deps] %s %s@%s (called): %s; fixed in %s\n",
+				appdirs.SanitizeTerminalLine(id),
+				appdirs.SanitizeTerminalLine(h.module),
+				appdirs.SanitizeTerminalLine(h.version),
+				appdirs.SanitizeTerminalLine(summary),
+				appdirs.SanitizeTerminalLine(fixed))
 		}
 	}
 	notCalled := 0
@@ -490,18 +522,30 @@ func runAudit() (int, error) {
 	for _, e := range file.Exceptions {
 		if bad, reason := reviewByExpired(e.ReviewBy, now); bad {
 			expired++
-			fmt.Fprintf(os.Stderr, "[deps] exception %s (%s): %s\n", e.Advisory, e.Module, reason)
+			fmt.Fprintf(os.Stderr, "[deps] exception %s (%s): %s\n",
+				appdirs.SanitizeTerminalLine(e.Advisory),
+				appdirs.SanitizeTerminalLine(e.Module),
+				appdirs.SanitizeTerminalLine(reason))
 		}
 		if !used[e.Advisory] {
-			fmt.Printf("[deps] exception %s (%s) no longer matches a called vulnerability: remove it\n", e.Advisory, e.Module)
+			fmt.Printf("[deps] exception %s (%s) no longer matches a called vulnerability: remove it\n",
+				appdirs.SanitizeTerminalLine(e.Advisory),
+				appdirs.SanitizeTerminalLine(e.Module))
 		}
 	}
 	status := "passed"
 	if open > 0 || expired > 0 {
 		status = "failed"
 	}
-	fmt.Printf("{\"status\":%q,\"check\":\"dependency-audit\",\"called\":%d,\"excepted\":%d,\"open\":%d,\"notCalled\":%d,\"expiredExceptions\":%d}\n",
-		status, len(called), len(called)-open, open, notCalled, expired)
+	emitJSONLine(os.Stdout, map[string]any{
+		"status":            status,
+		"check":             "dependency-audit",
+		"called":            len(called),
+		"excepted":          len(called) - open,
+		"open":              open,
+		"notCalled":         notCalled,
+		"expiredExceptions": expired,
+	})
 	if status == "failed" {
 		return 1, nil
 	}

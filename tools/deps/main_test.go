@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -113,5 +116,26 @@ func TestAgeDays(t *testing.T) {
 	}
 	if got := ageDays(time.Now().Add(-50 * time.Hour)); got != 2 {
 		t.Fatalf("ageDays(-50h) = %d, want 2", got)
+	}
+}
+
+func TestEmitJSONLineSanitizesControlChars(t *testing.T) {
+	var buf bytes.Buffer
+	emitJSONLine(&buf, map[string]any{
+		"status": "failed",
+		"error":  "bad \x1b[31m \x07 \x7f \u009b31m",
+	})
+	raw := buf.String()
+	for _, bad := range []string{"\x1b", "\x07", "\x7f", "\u009b"} {
+		if strings.Contains(raw, bad) {
+			t.Fatalf("emitJSONLine leaked control char %q: %q", bad, raw)
+		}
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
+		t.Fatalf("emitJSONLine invalid JSON: %v (%s)", err, raw)
+	}
+	if decoded["status"] != "failed" {
+		t.Fatalf("decoded = %+v", decoded)
 	}
 }

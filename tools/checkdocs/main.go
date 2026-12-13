@@ -126,42 +126,8 @@ func Run(rootDir string, refDirOverride string) ([]string, string, error) {
 		}
 		text := string(raw)
 
-		// 1. Check local absolute paths
-		if m := winAbsPathRe.FindString(text); m != "" {
-			findings = append(findings, fmt.Sprintf("%s: contains local Windows absolute path %q", relPath, m))
-		}
-		if m := unixHomeRe.FindString(text); m != "" {
-			findings = append(findings, fmt.Sprintf("%s: contains local Unix home path %q", relPath, m))
-		}
-
-		// 2. Check leaked Cookie/token values and signed URLs
-		if m := cookieLeakRe.FindString(text); m != "" {
-			findings = append(findings, fmt.Sprintf("%s: contains Cookie/token value %q", relPath, redactSecretMatch(m)))
-		}
-		for _, redacted := range findXSecretLeaks(text) {
-			findings = append(findings, fmt.Sprintf("%s: contains Cookie/token value %q", relPath, redacted))
-		}
-		if m := signedURLLeakRe.FindString(text); m != "" {
-			findings = append(findings, fmt.Sprintf("%s: contains signed URL %q", relPath, redactSignedURL(m)))
-		} else if m := signedQueryLeakRe.FindString(text); m != "" {
-			findings = append(findings, fmt.Sprintf("%s: contains signed URL %q", relPath, redactSignedQuery(m)))
-		}
-		for _, redacted := range findXSignedURLLeaks(text) {
-			findings = append(findings, fmt.Sprintf("%s: contains signed URL %q", relPath, redacted))
-		}
-
-		// 3. Check reference project names (if reference index was found) and sibling repo names
-		lowerText := strings.ToLower(text)
-		for _, term := range refTerms {
-			if strings.Contains(lowerText, strings.ToLower(term)) {
-				findings = append(findings, fmt.Sprintf("%s: contains reference project name %q", relPath, term))
-			}
-		}
-		for _, sm := range siblingMatchers {
-			if sm.matches(text) {
-				findings = append(findings, fmt.Sprintf("%s: contains sibling repository mention %q", relPath, sm.name))
-			}
-		}
+		// 1-3. Check local absolute paths, leaked Cookie/token/signed URLs, reference project names, and sibling repo mentions
+		findings = append(findings, scanMarkdownHygiene(relPath, text, refTerms, siblingMatchers)...)
 
 		// 4. Check Markdown relative links and #anchors (outside fenced code blocks and inline code)
 		stripped := stripCodeBlocksAndSpans(text)
@@ -244,7 +210,15 @@ func Run(rootDir string, refDirOverride string) ([]string, string, error) {
 		}
 	}
 
-	// 6. Run mechanical freshness guards (toolchain lockfile, DB schema version,
+	// 6. Dual-snapshot Git Index scan (`git ls-files --stage -z` + single batched
+	// `git cat-file --batch`) to catch staged-only leaks absent from the working tree.
+	indexFindings, indexErr := scanGitIndex(absRoot, refTerms, siblingMatchers)
+	findings = append(findings, indexFindings...)
+	if indexErr != nil {
+		return findings, infoMsg, indexErr
+	}
+
+	// 7. Run mechanical freshness guards (toolchain lockfile, DB schema version,
 	// active-stack/anti-ghost-dep hygiene, and bilingual README parity).
 	freshnessFindings, freshnessErr := runFreshnessGuards(absRoot)
 	findings = append(findings, freshnessFindings...)

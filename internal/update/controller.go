@@ -118,6 +118,9 @@ type Options struct {
 	ActiveWork func() (tasks, recordings int)
 	// MigratingCache reports whether a cache root migration is currently running.
 	MigratingCache func() bool
+	// PreUpdateBackup snapshots non-secret data files before installing an update.
+	// If it returns a non-nil error, the update installation is aborted.
+	PreUpdateBackup func(targetVersion string) error
 	// FirstDelay replaces FirstCheckDelay (the trace-test identity's rehearsal
 	// checks a few seconds after launch).
 	FirstDelay time.Duration
@@ -418,16 +421,24 @@ func (c *Controller) install(ctx context.Context, rel Release, report bool) {
 		}
 		c.mu.Unlock()
 	}()
-	last := time.Time{}
-	err := c.opts.Engine.Install(ctx, func(done, total int64) {
-		c.mu.Lock()
-		c.state.Downloaded, c.state.Total = done, total
-		c.mu.Unlock()
-		if now := time.Now(); now.Sub(last) > 200*time.Millisecond || done == total {
-			last = now
-			c.changed()
+	var err error
+	if c.opts.PreUpdateBackup != nil {
+		if bErr := c.opts.PreUpdateBackup(rel.Version); bErr != nil {
+			err = fmt.Errorf("%w: %v", ErrBackupFailed, bErr)
 		}
-	})
+	}
+	if err == nil {
+		last := time.Time{}
+		err = c.opts.Engine.Install(ctx, func(done, total int64) {
+			c.mu.Lock()
+			c.state.Downloaded, c.state.Total = done, total
+			c.mu.Unlock()
+			if now := time.Now(); now.Sub(last) > 200*time.Millisecond || done == total {
+				last = now
+				c.changed()
+			}
+		})
+	}
 	c.mu.Lock()
 	c.busy = false
 	if err != nil {

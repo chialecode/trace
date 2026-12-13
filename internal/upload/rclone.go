@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 
+	"trace.invalid/trace/internal/appdirs"
 	"trace.invalid/trace/internal/remote"
 	"trace.invalid/trace/internal/storage"
 )
@@ -133,7 +134,7 @@ func (u *Uploader) run(ctx context.Context, args []string) error {
 	var stderr bytes.Buffer
 	cmd.Stdout = io.Discard
 	cmd.Stderr = &limitedBuffer{buf: &stderr, max: 64 << 10}
-	err = cmd.Run()
+	err = appdirs.RunCommandInJob(ctx, cmd)
 	if err == nil {
 		return nil
 	}
@@ -185,6 +186,7 @@ func Sanitize(stderr string) string {
 	line = urlUserinfo.ReplaceAllString(line, "$1…@")
 	line = urlQuery.ReplaceAllString(line, "$1?…")
 	line = secretLike.ReplaceAllString(line, "…")
+	line = appdirs.SanitizeTerminalLine(line)
 	if r := []rune(line); len(r) > 200 {
 		line = string(r[:200]) + "…"
 	}
@@ -194,8 +196,11 @@ func Sanitize(stderr string) string {
 func classify(stderr string, runErr error) error {
 	code := -1
 	var ee *exec.ExitError
+	var ec interface{ ExitCode() int }
 	if errors.As(runErr, &ee) {
 		code = ee.ExitCode()
+	} else if errors.As(runErr, &ec) {
+		code = ec.ExitCode()
 	}
 	return classifyWithCode(stderr, code)
 }

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/appdirs"
+	"trace.invalid/trace/tools/internal/build"
 )
 
 const (
@@ -214,8 +215,20 @@ func runStepsParallel(steps []checkStep, maxConc int, stdout, stderr io.Writer) 
 func main() {
 	fast := flag.Bool("fast", false, "run fast local gate scoped to changed packages with -short (docs-only skips Go checks)")
 	skipTest := flag.Bool("skip-test", false, "skip go test step (used when CI runs a single -race test pass separately)")
-	baseRef := flag.String("base", "", "optional git base ref for -fast change detection (defaults to merge-base HEAD origin/main)")
+	ciScope := flag.Bool("ci-scope", false, "classify CI changed files and emit docs_only=true|false (for .github/workflows/ci.yml)")
+	eventName := flag.String("event", "", "optional GitHub event name override for -ci-scope (defaults to GITHUB_EVENT_NAME)")
+	baseRef := flag.String("base", "", "optional git base ref for -fast or -ci-scope (defaults to merge-base HEAD origin/main or BASE_SHA)")
+	beforeRef := flag.String("before", "", "optional git before ref for push events in -ci-scope (defaults to BEFORE_SHA)")
+	githubOutput := flag.String("github-output", "", "optional GITHUB_OUTPUT file path for -ci-scope")
 	flag.Parse()
+
+	if *ciScope {
+		if err := runCIScope(*eventName, *baseRef, *beforeRef, *githubOutput, os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "FAIL [check -ci-scope]: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	appdirs.LowerCurrentProcessPriority()
 	start := time.Now()
@@ -237,6 +250,8 @@ func main() {
 				checkStep{"gofmt -l", checkGofmt},
 				checkStep{"go vet ./...", checkGoVet},
 				checkStep{"dependency direction", checkDependencyDirection},
+				checkStep{"internal package DAG", checkInternalDAG},
+				checkStep{"third-party notices & licenses", checkThirdPartyNotices},
 			)
 			if plan.needServerBuild {
 				parallelSteps = append(parallelSteps, checkStep{"trace-server linux build (fast)", func() (string, error) {
@@ -259,6 +274,8 @@ func main() {
 			{"gofmt -l", checkGofmt},
 			{"go vet ./...", checkGoVet},
 			{"dependency direction", checkDependencyDirection},
+			{"internal package DAG", checkInternalDAG},
+			{"third-party notices & licenses", checkThirdPartyNotices},
 			{"trace-server linux build", func() (string, error) {
 				return "", checkServerBuild(true)
 			}},
@@ -480,6 +497,9 @@ func classifyFastChanges(files []string, hasDeletedGo bool) fastPlan {
 		case p == "LICENSE" || p == "THIRD-PARTY-NOTICES.txt":
 			addExtra("./tools/internal/build")
 			addExtra("./tools/package")
+			addExtra("./tools/release")
+		case strings.HasPrefix(p, "release-keys/"):
+			addExtra("./internal/update")
 			addExtra("./tools/release")
 		case strings.HasPrefix(p, "assets/"):
 			addExtra("./internal/brandicon")
@@ -1147,6 +1167,13 @@ func checkServerBuild(includeLinuxVet bool) error {
 		})
 	}
 	return runServerBuildTasks(tasks)
+}
+
+func checkThirdPartyNotices() (string, error) {
+	if err := build.AuditThirdPartyNotices("."); err != nil {
+		return "", err
+	}
+	return "", nil
 }
 
 func checkDocs() (string, error) {

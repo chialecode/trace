@@ -914,3 +914,70 @@ func TestCheckdocsFreshnessBilingualReadmeParityGuard(t *testing.T) {
 		}
 	})
 }
+
+func TestCheckdocsGitIndexDualSnapshot(t *testing.T) {
+	emptyRefDir := filepath.Join(t.TempDir(), "nonexistent")
+	t.Setenv("TRACE_REFERENCE_DIR", emptyRefDir)
+
+	workspace := t.TempDir()
+	repoDir := filepath.Join(workspace, "current")
+	siblingDir := filepath.Join(workspace, "omega")
+	for _, d := range []string{repoDir, filepath.Join(siblingDir, ".git")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	gitExec := func(args ...string) {
+		t.Helper()
+		out, err := runGitQuiet(repoDir, args...)
+		if err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	gitExec("init")
+	gitExec("config", "user.name", "Test")
+	gitExec("config", "user.email", "test@example.com")
+
+	// Stage leaky Markdown, Go source, and .env.local into the Git index.
+	writeTestFile(t, repoDir, "README.md", "# Demo\nLocal path C:\\Users\\alice\\secret.txt\nCookie SESSDATA=abc123456789\nSibling repo omega reference\n")
+	writeTestFile(t, repoDir, "main.go", "package main\n// see example-owner/omega for details\n")
+	writeTestFile(t, repoDir, ".env.local", "SECRET=1\n")
+	gitExec("add", "-f", "README.md", "main.go", ".env.local")
+
+	// Clean all working tree files WITHOUT re-staging so leaks exist ONLY in the Git index.
+	writeTestFile(t, repoDir, "README.md", "# Demo\nClean working tree.\n")
+	writeTestFile(t, repoDir, "main.go", "package main\n// clean working tree\n")
+	if err := os.Remove(filepath.Join(repoDir, ".env.local")); err != nil {
+		t.Fatal(err)
+	}
+
+	findings, _, err := Run(repoDir, emptyRefDir)
+	if err != nil {
+		t.Fatalf("Run dual-snapshot repo: %v", err)
+	}
+	joined := strings.Join(findings, "\n")
+	for _, want := range []string{
+		`README.md (staged): contains local Windows absolute path`,
+		`README.md (staged): contains Cookie/token value "SESSDATA=<redacted>"`,
+		`README.md (staged): contains sibling repository mention "omega"`,
+		`main.go (staged): contains sibling repository mention "omega"`,
+		`.env.local (staged): forbidden local/secret file staged in git index`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected staged finding %q, got:\n%s", want, joined)
+		}
+	}
+
+	// Re-stage clean files (including .env.example template) and unstage .env.local -> 0 findings.
+	writeTestFile(t, repoDir, ".env.example", "TRACE_DATA_DIR=\n")
+	gitExec("rm", "--cached", ".env.local")
+	gitExec("add", "README.md", "main.go", ".env.example")
+	findings, _, err = Run(repoDir, emptyRefDir)
+	if err != nil {
+		t.Fatalf("Run clean staged repo: %v", err)
+	}
+	if len(findings) != 0 {
+		t.Fatalf("expected 0 findings after cleaning index, got:\n%s", strings.Join(findings, "\n"))
+	}
+}

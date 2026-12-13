@@ -325,3 +325,69 @@ func TestChannelNSISAutostartCleanupIsolation(t *testing.T) {
 		}
 	}
 }
+
+func TestNSISFileReadClearErrorsContract(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nshFiles, err := filepath.Glob(filepath.Join(root, "assets", "installer", "*.nsh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nshFiles) == 0 {
+		t.Fatal("expected assets/installer/*.nsh files")
+	}
+	for _, p := range nshFiles {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("read %s: %v", p, err)
+		}
+		if err := ValidateNSISFileReadClearErrors(string(raw)); err != nil {
+			t.Fatalf("%s failed FileRead->ClearErrors contract: %v", filepath.Base(p), err)
+		}
+	}
+
+	t.Run("Function with FileRead followed by ClearErrors passes", func(t *testing.T) {
+		script := "Function ReadManifest\n  FileOpen $0 $INSTDIR\\files.txt r\nloop:\n  FileRead $0 $1\n  IfErrors done\n  Goto loop\ndone:\n  FileClose $0\n  ClearErrors\nFunctionEnd\n"
+		if err := ValidateNSISFileReadClearErrors(script); err != nil {
+			t.Fatalf("expected valid script to pass, got: %v", err)
+		}
+	})
+
+	t.Run("Function with FileRead and no ClearErrors fails", func(t *testing.T) {
+		script := "Function ReadManifest\n  FileRead $0 $1\n  FileClose $0\nFunctionEnd\n"
+		if err := ValidateNSISFileReadClearErrors(script); err == nil {
+			t.Fatal("expected error when ClearErrors is missing after FileRead")
+		}
+	})
+
+	t.Run("commented ClearErrors does not satisfy guard", func(t *testing.T) {
+		script := "Function ReadManifest\n  FileRead $0 $1\n  ; ClearErrors\nFunctionEnd\n"
+		if err := ValidateNSISFileReadClearErrors(script); err == nil {
+			t.Fatal("expected error when ClearErrors is commented out")
+		}
+	})
+
+	t.Run("ClearErrors before FileRead does not satisfy guard", func(t *testing.T) {
+		script := "Function ReadManifest\n  ClearErrors\n  FileReadUTF16LE $0 $1\nFunctionEnd\n"
+		if err := ValidateNSISFileReadClearErrors(script); err == nil {
+			t.Fatal("expected error when ClearErrors precedes FileRead")
+		}
+	})
+
+	t.Run("macro with FileRead missing ClearErrors fails", func(t *testing.T) {
+		script := "!macro scanLines\n  FileReadByte $0 $1\n!macroend\n"
+		if err := ValidateNSISFileReadClearErrors(script); err == nil {
+			t.Fatal("expected error for !macro invoking FileReadByte without ClearErrors")
+		}
+	})
+
+	t.Run("PatchInstallerScript rejects injected FileRead without ClearErrors", func(t *testing.T) {
+		raw := string(sampleMyGoNSI("TRACE", "TRACE", `assets\installer\stable.nsh`, false))
+		raw += "\nFunction BadLoop\n  FileRead $0 $1\nFunctionEnd\n"
+		if _, err := PatchInstallerScript([]byte(raw)); err == nil {
+			t.Fatal("expected PatchInstallerScript to reject FileRead without ClearErrors")
+		}
+	})
+}

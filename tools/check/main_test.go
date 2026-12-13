@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -971,4 +973,182 @@ func TestRunServerBuildTasksParallelAndDeterministicError(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "linux/amd64") || !strings.Contains(err.Error(), "amd64 fail") {
 		t.Fatalf("runServerBuildTasks err = %v, want deterministic first error linux/amd64", err)
 	}
+}
+
+func TestClassifyCIScopeAndOutput(t *testing.T) {
+	exists := func(sha string) bool { return sha == "abc123" }
+
+	cases := []struct {
+		name      string
+		event     string
+		base      string
+		before    string
+		files     []string
+		diffErr   error
+		wantDocs  bool
+		wantRange string
+	}{
+		{
+			name:      "PR docs and curated assets only",
+			event:     "pull_request",
+			base:      "abc123",
+			files:     []string{"README.md", "README.en.md", "docs/guides/quick-start.md", "docs/assets/trace-home.png", "docs/assets/diagram.svg"},
+			wantDocs:  true,
+			wantRange: "abc123...HEAD",
+		},
+		{
+			name:      "PR touching .github/workflows escalates",
+			event:     "pull_request",
+			base:      "abc123",
+			files:     []string{"README.md", ".github/workflows/ci.yml"},
+			wantDocs:  false,
+			wantRange: "abc123...HEAD",
+		},
+		{
+			name:      "PR touching .github/PULL_REQUEST_TEMPLATE.md escalates",
+			event:     "pull_request",
+			base:      "abc123",
+			files:     []string{".github/PULL_REQUEST_TEMPLATE.md"},
+			wantDocs:  false,
+			wantRange: "abc123...HEAD",
+		},
+		{
+			name:      "PR touching LICENSE escalates",
+			event:     "pull_request",
+			base:      "abc123",
+			files:     []string{"README.md", "LICENSE"},
+			wantDocs:  false,
+			wantRange: "abc123...HEAD",
+		},
+		{
+			name:      "PR touching THIRD-PARTY-NOTICES.txt escalates",
+			event:     "pull_request",
+			base:      "abc123",
+			files:     []string{"THIRD-PARTY-NOTICES.txt"},
+			wantDocs:  false,
+			wantRange: "abc123...HEAD",
+		},
+		{
+			name:      "PR touching go.mod escalates",
+			event:     "pull_request",
+			base:      "abc123",
+			files:     []string{"go.mod"},
+			wantDocs:  false,
+			wantRange: "abc123...HEAD",
+		},
+		{
+			name:      "push with valid before SHA docs-only",
+			event:     "push",
+			before:    "abc123",
+			files:     []string{"docs/README.md"},
+			wantDocs:  true,
+			wantRange: "abc123..HEAD",
+		},
+		{
+			name:     "push with zero before SHA fails closed",
+			event:    "push",
+			before:   zeroGitSHA,
+			files:    []string{"README.md"},
+			wantDocs: false,
+		},
+		{
+			name:     "missing base commit fails closed",
+			event:    "pull_request",
+			base:     "missing999",
+			files:    []string{"README.md"},
+			wantDocs: false,
+		},
+		{
+			name:     "empty changed file list fails closed",
+			event:    "pull_request",
+			base:     "abc123",
+			files:    nil,
+			wantDocs: false,
+		},
+		{
+			name:     "git diff error fails closed",
+			event:    "pull_request",
+			base:     "abc123",
+			diffErr:  errors.New("git diff failed"),
+			wantDocs: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotSpec string
+			res := classifyCIScope(tc.event, tc.base, tc.before, exists, func(spec string) ([]string, error) {
+				gotSpec = spec
+				return tc.files, tc.diffErr
+			})
+			if res.DocsOnly != tc.wantDocs {
+				t.Fatalf("DocsOnly = %v (%s), want %v", res.DocsOnly, res.Reason, tc.wantDocs)
+			}
+			if tc.wantRange != "" && gotSpec != tc.wantRange {
+				t.Fatalf("diff spec = %q, want %q", gotSpec, tc.wantRange)
+			}
+		})
+	}
+
+	outFile := filepath.Join(t.TempDir(), "github_output.txt")
+	if err := writeCIScopeOutput(outFile, "docs_only=true\n"); err != nil {
+		t.Fatalf("writeCIScopeOutput: %v", err)
+	}
+	raw, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "docs_only=true\n" {
+		t.Fatalf("GITHUB_OUTPUT content = %q, want docs_only=true\\n", string(raw))
+	}
+}
+
+func TestInternalPackageDAGGuard(t *testing.T) {
+	t.Run("valid unidirectional internal DAG passes", func(t *testing.T) {
+		stream := strings.Join([]string{
+			`{"ImportPath":"trace.invalid/trace/internal/storage","Imports":["os","path/filepath"]}`,
+			`{"ImportPath":"trace.invalid/trace/internal/library","Imports":["trace.invalid/trace/internal/storage","trace.invalid/trace/internal/site"]}`,
+			`{"ImportPath":"trace.invalid/trace/internal/ui","Imports":["trace.invalid/trace/internal/service","trace.invalid/trace/internal/player"]}`,
+			`{"ImportPath":"trace.invalid/trace/internal/shell","Imports":["trace.invalid/trace/internal/ui","trace.invalid/trace/internal/service"]}`,
+		}, "\n")
+		if err := validateInternalDAGJSON(stream); err != nil {
+			t.Fatalf("expected valid DAG to pass, got: %v", err)
+		}
+	})
+
+	t.Run("lower layer importing ui or shell is rejected", func(t *testing.T) {
+		for _, tc := range []struct {
+			pkg string
+			imp string
+		}{
+			{"internal/storage", "internal/ui"},
+			{"internal/credential", "internal/shell"},
+			{"internal/site", "internal/ui"},
+			{"internal/library", "internal/shell"},
+			{"internal/service", "internal/ui"},
+			{"internal/ui", "internal/shell"},
+		} {
+			stream := `{"ImportPath":"trace.invalid/trace/` + tc.pkg + `","Imports":["trace.invalid/trace/` + tc.imp + `"]}`
+			err := validateInternalDAGJSON(stream)
+			if err == nil || !strings.Contains(err.Error(), "internal DAG violation") {
+				t.Fatalf("%s -> %s: expected internal DAG violation, got: %v", tc.pkg, tc.imp, err)
+			}
+		}
+	})
+
+	t.Run("lower layer test importing ui or shell is rejected", func(t *testing.T) {
+		stream := `{"ImportPath":"trace.invalid/trace/internal/library","Imports":["trace.invalid/trace/internal/storage"],"TestImports":["trace.invalid/trace/internal/ui"]}`
+		err := validateInternalDAGJSON(stream)
+		if err == nil || !strings.Contains(err.Error(), "internal DAG test violation") {
+			t.Fatalf("expected internal DAG test violation, got: %v", err)
+		}
+	})
+
+	t.Run("unregistered internal package fails loudly", func(t *testing.T) {
+		stream := `{"ImportPath":"trace.invalid/trace/internal/mystery","Imports":["fmt"]}`
+		err := validateInternalDAGJSON(stream)
+		if err == nil || !strings.Contains(err.Error(), "unregistered internal package") {
+			t.Fatalf("expected unregistered package error, got: %v", err)
+		}
+	})
 }
