@@ -50,6 +50,36 @@ func segmentRolloverReason(err error) string {
 	return "unknown"
 }
 
+// transientLiveEdgeBlockedError wraps a per-edge media transport/URL/redirect
+// ErrKindBlocked rejection (non-HTTPS media URL, non-443 port, off-policy
+// redirect, redirect hop limit, private/loopback IP dial block) so live
+// sessions can cool down the offending host and reconnect via fresh stream
+// selection up to a bounded retry ceiling, while permanent room-level blocks
+// (paid/encrypted room, #EXT-X-KEY, unsupported codec, audio-only room) remain
+// immediately fatal.
+type transientLiveEdgeBlockedError struct {
+	err *site.Error
+}
+
+func (e *transientLiveEdgeBlockedError) Error() string { return e.err.Error() }
+func (e *transientLiveEdgeBlockedError) Unwrap() error { return e.err }
+
+func wrapLiveEdgeBlockedError(err error) error {
+	if isTransientLiveEdgeBlockedError(err) {
+		return err
+	}
+	var se *site.Error
+	if errors.As(err, &se) && se.Kind == site.ErrKindBlocked {
+		return &transientLiveEdgeBlockedError{err: se}
+	}
+	return err
+}
+
+func isTransientLiveEdgeBlockedError(err error) bool {
+	var te *transientLiveEdgeBlockedError
+	return errors.As(err, &te)
+}
+
 type partStreamMeta struct {
 	codec       string
 	quality     int
@@ -312,9 +342,11 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 
 	const (
 		maxConsecutiveTransientHLSSchemaRetries = 5
+		maxConsecutiveEdgeBlockedRetries        = 5
 		degradedCleanEOFShortPartThreshold      = 30 * time.Second
 	)
 	consecutiveTransientSchema := 0
+	consecutiveEdgeBlocked := 0
 	reconnectAttempt := 0
 	var lostAt time.Time
 	for ctx.Err() == nil {
@@ -438,15 +470,19 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 
 		nextHasRecordedMedia := hasRecordedMedia || (n > 0 && wroteMedia)
 		nextConsecTransient := consecutiveTransientSchema
+		nextConsecEdgeBlocked := consecutiveEdgeBlocked
 		nextLostAt := lostAt
 		if n > 0 && wroteMedia {
 			nextLostAt = time.Time{}
 			nextConsecTransient = 0
+			nextConsecEdgeBlocked = 0
 		}
 		willContinue := ctx.Err() == nil && !stoppedNow
 		if willContinue && recordErr != nil && !errors.Is(recordErr, errSegmentRollover) {
 			if reason := liveStopReason(recordErr); reason != "" && reason != site.ErrKindBackoff {
-				if !(isTransientHLSSchemaError(recordErr) && nextHasRecordedMedia && nextConsecTransient < maxConsecutiveTransientHLSSchemaRetries) {
+				retryTransientSchema := isTransientHLSSchemaError(recordErr) && nextHasRecordedMedia && nextConsecTransient < maxConsecutiveTransientHLSSchemaRetries
+				retryEdgeBlocked := isTransientLiveEdgeBlockedError(recordErr) && nextConsecEdgeBlocked < maxConsecutiveEdgeBlockedRetries
+				if !retryTransientSchema && !retryEdgeBlocked {
 					willContinue = false
 				}
 			} else if !nextLostAt.IsZero() && maxLoss > 0 && partEndAt.Sub(nextLostAt) >= maxLoss {
@@ -522,6 +558,7 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 			hasRecordedMedia = true
 			lostAt = time.Time{}
 			consecutiveTransientSchema = 0
+			consecutiveEdgeBlocked = 0
 			reconnectAttempt = 0
 		} else {
 			if partPersisted && !errors.Is(recordErr, os.ErrExist) {
@@ -583,8 +620,11 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 			if reason := liveStopReason(recordErr); reason != "" {
 				if reason == site.ErrKindBackoff {
 					consecutiveTransientSchema = 0
+					consecutiveEdgeBlocked = 0
 				} else if isTransientHLSSchemaError(recordErr) && hasRecordedMedia && consecutiveTransientSchema < maxConsecutiveTransientHLSSchemaRetries {
 					consecutiveTransientSchema++
+				} else if isTransientLiveEdgeBlockedError(recordErr) && consecutiveEdgeBlocked < maxConsecutiveEdgeBlockedRetries {
+					consecutiveEdgeBlocked++
 				} else {
 					driver.reportStopError(ctx, recordErr, reason)
 					m.setSessionStop(sess, reason, recordErr)
@@ -592,6 +632,7 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 				}
 			} else {
 				consecutiveTransientSchema = 0
+				consecutiveEdgeBlocked = 0
 			}
 			m.mu.Lock()
 			sess.lastErr = sanitizeLiveError(recordErr)

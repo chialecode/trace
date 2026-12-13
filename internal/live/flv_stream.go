@@ -315,13 +315,16 @@ func openHTTPFLVStreamWithCallback(ctx context.Context, transport site.MediaTran
 		}
 		if err := transport.ValidateURL(u); err != nil {
 			lastValidateErr = err
+			if site.IsKind(err, site.ErrKindBlocked) && onFail != nil {
+				onFail(u)
+			}
 			continue
 		}
 		cleanURLs = append(cleanURLs, u)
 	}
 	if len(cleanURLs) == 0 {
 		if lastValidateErr != nil {
-			return nil, "", lastValidateErr
+			return nil, "", wrapLiveEdgeBlockedError(lastValidateErr)
 		}
 		return nil, "", &site.Error{Site: transport.Site, Kind: site.ErrKindUnavailable, Message: "直播拉流地址列表为空"}
 	}
@@ -348,10 +351,10 @@ func openHTTPFLVStreamWithCallback(ctx context.Context, transport site.MediaTran
 			tr.CloseIdleConnections()
 			var se *site.Error
 			if errors.As(err, &se) {
-				lastErr = se
 				if site.IsRoundStop(se) {
 					return nil, "", se
 				}
+				lastErr = wrapLiveEdgeBlockedError(se)
 				if onFail != nil {
 					onFail(targetURL)
 				}

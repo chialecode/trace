@@ -270,7 +270,7 @@ func (m *Manager) fetchLiveLimitedBytesWithTimeout(
 		return nil, targetURL, m.requireBiliAuth("live:media")
 	}
 	if err := m.client.ValidateLiveMediaURL(targetURL, allowScheduled); err != nil {
-		return nil, targetURL, err
+		return nil, targetURL, wrapLiveEdgeBlockedError(err)
 	}
 	reqCtx := ctx
 	var cancel context.CancelFunc
@@ -294,7 +294,7 @@ func (m *Manager) fetchLiveLimitedBytesWithTimeout(
 	if err != nil {
 		var se *site.Error
 		if errors.As(err, &se) {
-			return nil, targetURL, se
+			return nil, targetURL, wrapLiveEdgeBlockedError(se)
 		}
 		return nil, targetURL, &site.Error{
 			Site:    site.Bilibili,
@@ -433,6 +433,7 @@ func (m *Manager) recordHLSSegmentWithCallback(ctx context.Context, sess *record
 
 	urlIdx := 0
 	playlistURL, initURI := urls[0], ""
+	lastEffectivePlaylistURL := ""
 	m.setSessionPartSourceURL(sess, playlistURL)
 	followedVariant := false
 	var initBytes []byte
@@ -481,6 +482,9 @@ func (m *Manager) recordHLSSegmentWithCallback(ctx context.Context, sess *record
 		if failedURL != urls[urlIdx] {
 			m.noteSessionFailedHost(sess, urls[urlIdx])
 		}
+		if lastEffectivePlaylistURL != "" && lastEffectivePlaylistURL != failedURL && lastEffectivePlaylistURL != urls[urlIdx] {
+			m.noteSessionFailedHost(sess, lastEffectivePlaylistURL)
+		}
 	}
 
 	tryNextCandidate := func(failedURL, reason string) bool {
@@ -491,6 +495,7 @@ func (m *Manager) recordHLSSegmentWithCallback(ctx context.Context, sess *record
 		prevHost := liveLogHost(urls[urlIdx])
 		urlIdx++
 		playlistURL = urls[urlIdx]
+		lastEffectivePlaylistURL = ""
 		m.setSessionPartSourceURL(sess, playlistURL)
 		followedVariant = false
 		initURI = ""
@@ -682,6 +687,12 @@ func (m *Manager) recordHLSSegmentWithCallback(ctx context.Context, sess *record
 					if job.seg.uri != activeCandidateURL {
 						m.noteSessionFailedHost(sess, activeCandidateURL)
 					}
+					m.mu.Lock()
+					partSourceURL := sess.lastPartSourceURL
+					m.mu.Unlock()
+					if partSourceURL != "" && partSourceURL != job.seg.uri && partSourceURL != activeCandidateURL {
+						m.noteSessionFailedHost(sess, partSourceURL)
+					}
 				}
 				return job.err
 			}
@@ -817,6 +828,7 @@ func (m *Manager) recordHLSSegmentWithCallback(ctx context.Context, sess *record
 			wBytes, _ := finishPartIO(true)
 			return wBytes, err
 		}
+		lastEffectivePlaylistURL = effectivePlaylistURL
 		m.setSessionPartSourceURL(sess, effectivePlaylistURL)
 		playlist := parseM3U8PlaylistDetails(string(raw), effectivePlaylistURL)
 		if len(playlist.variants) > 0 && len(playlist.segments) == 0 && playlist.valid {
@@ -841,6 +853,9 @@ func (m *Manager) recordHLSSegmentWithCallback(ctx context.Context, sess *record
 				}
 				noteCandidateFailed(playlistURL)
 				wBytes, _ := finishPartIO(true)
+				if site.IsKind(err, site.ErrKindBlocked) {
+					return wBytes, wrapLiveEdgeBlockedError(err)
+				}
 				return wBytes, &site.Error{Site: site.Bilibili, Kind: site.ErrKindSchemaChanged, Message: "直播播放列表指向不受支持的节点"}
 			}
 			if variant.bandwidth > 0 {
