@@ -21,11 +21,11 @@ const (
 
 var (
 	reUIDDigits       = regexp.MustCompile(`^[1-9][0-9]{4,18}$`)
-	reMidDigits       = regexp.MustCompile(`^[1-9][0-9]{14,19}$`)
-	reMblogIDToken    = regexp.MustCompile(`^[0-9a-zA-Z]{7,12}$`)
+	reMidDigits       = regexp.MustCompile(`^[1-9][0-9]{9,19}$`)
+	reMblogIDToken    = regexp.MustCompile(`^[1-9a-zA-Z][0-9a-zA-Z]{5,11}$`)
 	reVideoOID        = regexp.MustCompile(`^1034:[A-Za-z0-9_-]{6,64}$`)
 	reCustomDomain    = regexp.MustCompile(`^[A-Za-z0-9_.-]{3,64}$`)
-	reAppShareMidFile = regexp.MustCompile(`,([1-9][0-9]{14,19})\.html$`)
+	reAppShareMidFile = regexp.MustCompile(`,([1-9][0-9]{9,19})\.html$`)
 	reContainerUser   = regexp.MustCompile(`^(?:100505|100606)([1-9][0-9]{4,18})$`)
 	rePureDigits      = regexp.MustCompile(`^[0-9]+$`)
 )
@@ -888,7 +888,10 @@ func matchExplicitUser(segs []string, q url.Values) (localRouteMatch, bool) {
 	return localRouteMatch{}, false
 }
 
-// parsePostIdentifier normalizes either a 15..20 digit numeric mid or a Base62 mblogid into (mid, mblogid).
+// parsePostIdentifier normalizes either a 10..20 digit numeric mid (including
+// legacy 10..14 digit mids) or a canonical 6..12 char Base62 mblogid (containing
+// at least one ASCII letter so numeric UIDs and numeric mids are never
+// misdecoded as Base62) into canonical (mid, mblogid).
 func parsePostIdentifier(raw string) (mid string, mblogID string, ok bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -901,13 +904,13 @@ func parsePostIdentifier(raw string) (mid string, mblogID string, ok bool) {
 		}
 		return s, mb, true
 	}
-	if reMblogIDToken.MatchString(s) {
+	if !rePureDigits.MatchString(s) && reMblogIDToken.MatchString(s) {
 		m, err := MblogIDToMid(s)
-		if err != nil {
+		if err != nil || !reMidDigits.MatchString(m) {
 			return "", "", false
 		}
 		mb, err := MidToMblogID(m)
-		if err != nil {
+		if err != nil || mb != s {
 			return "", "", false
 		}
 		return m, mb, true
@@ -916,8 +919,13 @@ func parsePostIdentifier(raw string) (mid string, mblogID string, ok bool) {
 }
 
 func canonicalPostURL(authorUID, mid, mblogID string) string {
-	if authorUID != "" && mblogID != "" {
-		return "https://weibo.com/" + authorUID + "/" + mblogID
+	if authorUID != "" {
+		if mblogID != "" && !rePureDigits.MatchString(mblogID) {
+			return "https://weibo.com/" + authorUID + "/" + mblogID
+		}
+		if mid != "" {
+			return "https://weibo.com/" + authorUID + "/" + mid
+		}
 	}
 	if mid != "" {
 		return "https://weibo.com/detail/" + mid

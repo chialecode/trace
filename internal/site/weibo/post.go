@@ -549,7 +549,7 @@ func (c *Client) GetPost(ctx context.Context, idOrMblogID string, opts ...PostOp
 	}
 
 	q := url.Values{}
-	q.Set("id", reqMblogID)
+	q.Set("id", preferredPostAPIQueryID(reqMid, reqMblogID))
 	q.Set("locale", "zh-CN")
 	q.Set("isGetLongText", "true")
 
@@ -603,8 +603,8 @@ func (c *Client) GetPost(ctx context.Context, idOrMblogID string, opts ...PostOp
 	// Skip on UnauthenticatedCall (e.g. ACT-022 V-09 guest video probes) so unauthenticated probes
 	// never leak stored cookies or fail on auth-gated endpoints.
 	if !opt.UnauthenticatedCall {
-		if !opt.SkipLongTextFetch && needsLongTextFetchFromShow(&rp) && post.MblogID != "" {
-			lt, ltErr := c.getLongTextWithReferer(ctx, post.MblogID, contextualPostReferer(post.Author.UID, post.MblogID, post.Mid))
+		if postLongID := preferredPostAPIQueryID(post.Mid, post.MblogID); !opt.SkipLongTextFetch && needsLongTextFetchFromShow(&rp) && postLongID != "" {
+			lt, ltErr := c.fetchLongTextWithQueryID(ctx, postLongID, contextualPostReferer(post.Author.UID, post.MblogID, post.Mid))
 			if ltErr != nil {
 				if site.IsRoundStop(ltErr) {
 					return nil, ltErr
@@ -615,21 +615,18 @@ func (c *Client) GetPost(ctx context.Context, idOrMblogID string, opts ...PostOp
 		}
 
 		if rp.RetweetedStatus != nil && post.Retweeted != nil && !post.Retweeted.Unavailable {
-			rtID := strings.TrimSpace(post.Retweeted.MblogID)
-			if rtID == "" {
-				rtID = strings.TrimSpace(post.Retweeted.Mid)
-			}
+			rtLookupID := preferredPostLookupID(post.Retweeted.Mid, post.Retweeted.MblogID)
 			needMedia := needsOriginMediaFetch(rp.RetweetedStatus, post.Retweeted)
 			needLong := needsOriginLongTextFetch(rp.RetweetedStatus, post.Retweeted)
 
 			// When retweeted_status omitted media/video details (e.g. pic_ids without pic_infos,
 			// pic_num > len(images), mix_media_ids, or video page_info without playback_list),
 			// fetch the origin post once with SkipOriginFetch:true (strictly 1-hop, zero recursion).
-			if !opt.SkipOriginFetch && needMedia && rtID != "" && c.canCallEndpoint(c.endpoints.StatusesShow) {
+			if !opt.SkipOriginFetch && needMedia && rtLookupID != "" && c.canCallEndpoint(c.endpoints.StatusesShow) {
 				originOpt := opt
 				originOpt.SkipOriginFetch = true
 				originOpt.AuthorUID = post.Retweeted.Author.UID
-				enriched, oErr := c.GetPost(ctx, rtID, originOpt)
+				enriched, oErr := c.GetPost(ctx, rtLookupID, originOpt)
 				if oErr != nil {
 					if site.IsRoundStop(oErr) {
 						return nil, oErr
@@ -650,8 +647,8 @@ func (c *Client) GetPost(ctx context.Context, idOrMblogID string, opts ...PostOp
 
 			// Expand retweeted long post separately when not yet expanded (including >140 runes
 			// where isLongText=true without inlined longText, or fallback when origin GetPost degraded).
-			if !opt.SkipLongTextFetch && needLong && rtID != "" {
-				lt, ltErr := c.getLongTextWithReferer(ctx, rtID, contextualPostReferer(post.Retweeted.Author.UID, post.Retweeted.MblogID, post.Retweeted.Mid))
+			if rtLongID := preferredPostAPIQueryID(post.Retweeted.Mid, post.Retweeted.MblogID); !opt.SkipLongTextFetch && needLong && rtLongID != "" {
+				lt, ltErr := c.fetchLongTextWithQueryID(ctx, rtLongID, contextualPostReferer(post.Retweeted.Author.UID, post.Retweeted.MblogID, post.Retweeted.Mid))
 				if ltErr != nil {
 					if site.IsRoundStop(ltErr) {
 						return nil, ltErr
@@ -717,19 +714,54 @@ type LongTextData struct {
 	topicCandidates []weiboTopicCandidate
 }
 
+// preferredPostLookupID returns the unambiguous internal lookup identifier for an
+// already-parsed Post: prefer numeric Mid (never misparsed even when MblogID is
+// all digits), falling back to MblogID only when Mid is empty.
+func preferredPostLookupID(mid, mblogID string) string {
+	if cleanMid := strings.TrimSpace(mid); cleanMid != "" {
+		return cleanMid
+	}
+	return strings.TrimSpace(mblogID)
+}
+
+// preferredPostAPIQueryID selects the unambiguous `id` query parameter for Weibo
+// post Ajax endpoints (/ajax/statuses/show and /ajax/statuses/longtext): prefer a
+// non-all-digit mblogid (deriving one from mid when mblogid is absent), and fall
+// back to numeric mid whenever the mblogid is missing or all digits.
+func preferredPostAPIQueryID(mid, mblogID string) string {
+	cleanMblog := strings.TrimSpace(mblogID)
+	cleanMid := strings.TrimSpace(mid)
+	if cleanMblog != "" && !rePureDigits.MatchString(cleanMblog) {
+		return cleanMblog
+	}
+	if cleanMid != "" {
+		if cleanMblog == "" && reMidDigits.MatchString(cleanMid) {
+			if mb, err := MidToMblogID(cleanMid); err == nil && mb != "" && !rePureDigits.MatchString(mb) {
+				return mb
+			}
+		}
+		return cleanMid
+	}
+	return cleanMblog
+}
+
 // contextualPostReferer returns a browser-like Referer URL for a Weibo post API request:
-// https://weibo.com/<uid>/<mblogid> when both are known, https://weibo.com/detail/<mid>
-// when only mid is known, else DefaultReferer ("https://weibo.com/").
+// https://weibo.com/<uid>/<mblogid> when both are known (falling back to numeric mid
+// if mblogid is all digits), https://weibo.com/detail/<mid> when only mid is known,
+// else DefaultReferer ("https://weibo.com/").
 func contextualPostReferer(uid, mblogID, mid string) string {
 	cleanUID := strings.TrimSpace(uid)
 	cleanMblog := strings.TrimSpace(mblogID)
 	cleanMid := strings.TrimSpace(mid)
 	if cleanUID != "" && !strings.ContainsAny(cleanUID, "/?# \t\r\n") {
-		if cleanMblog != "" && !strings.ContainsAny(cleanMblog, "/?# \t\r\n") {
+		if cleanMblog != "" && !rePureDigits.MatchString(cleanMblog) && !strings.ContainsAny(cleanMblog, "/?# \t\r\n") {
 			return "https://weibo.com/" + cleanUID + "/" + cleanMblog
 		}
 		if cleanMid != "" && !strings.ContainsAny(cleanMid, "/?# \t\r\n") {
 			return "https://weibo.com/" + cleanUID + "/" + cleanMid
+		}
+		if cleanMblog != "" && !strings.ContainsAny(cleanMblog, "/?# \t\r\n") {
+			return "https://weibo.com/" + cleanUID + "/" + cleanMblog
 		}
 	}
 	if cleanMid != "" && !strings.ContainsAny(cleanMid, "/?# \t\r\n") {
@@ -740,27 +772,31 @@ func contextualPostReferer(uid, mblogID, mid string) string {
 
 // GetLongText fetches full text for a long Weibo post via GET /ajax/statuses/longtext?id=<mblogid>.
 func (c *Client) GetLongText(ctx context.Context, mblogIDOrMid string) (*LongTextData, error) {
-	reqMid, reqMblogID, ok := parsePostIdentifier(mblogIDOrMid)
-	ref := DefaultReferer
-	if ok {
-		ref = contextualPostReferer("", reqMblogID, reqMid)
-	}
-	return c.getLongTextWithReferer(ctx, mblogIDOrMid, ref)
-}
-
-func (c *Client) getLongTextWithReferer(ctx context.Context, mblogIDOrMid, referer string) (*LongTextData, error) {
-	id := strings.TrimSpace(mblogIDOrMid)
-	if id == "" {
+	if strings.TrimSpace(mblogIDOrMid) == "" {
 		return nil, &site.Error{
 			Site:    site.Weibo,
 			Kind:    site.ErrKindBadRequest,
 			Message: "缺少长微博编号",
 		}
 	}
-	// Prefer mblogid per weibo.md §4.2.
-	if reMidDigits.MatchString(id) {
-		if mb, err := MidToMblogID(id); err == nil {
-			id = mb
+	reqMid, reqMblogID, ok := parsePostIdentifier(mblogIDOrMid)
+	if !ok {
+		return nil, &site.Error{
+			Site:    site.Weibo,
+			Kind:    site.ErrKindBadRequest,
+			Message: "无效的微博编号或 mblogid",
+		}
+	}
+	return c.fetchLongTextWithQueryID(ctx, preferredPostAPIQueryID(reqMid, reqMblogID), contextualPostReferer("", reqMblogID, reqMid))
+}
+
+func (c *Client) fetchLongTextWithQueryID(ctx context.Context, queryID, referer string) (*LongTextData, error) {
+	id := strings.TrimSpace(queryID)
+	if id == "" {
+		return nil, &site.Error{
+			Site:    site.Weibo,
+			Kind:    site.ErrKindBadRequest,
+			Message: "缺少长微博编号",
 		}
 	}
 	if strings.TrimSpace(referer) == "" {
@@ -814,12 +850,8 @@ func (c *Client) getLongTextWithReferer(ctx context.Context, mblogIDOrMid, refer
 // a redundant /ajax/statuses/show request.
 func (c *Client) EnrichLongText(ctx context.Context, post Post) (Post, error) {
 	if post.IsLongText && !post.LongTextFetched {
-		id := strings.TrimSpace(post.MblogID)
-		if id == "" {
-			id = strings.TrimSpace(post.Mid)
-		}
-		if id != "" {
-			lt, err := c.getLongTextWithReferer(ctx, id, contextualPostReferer(post.Author.UID, post.MblogID, post.Mid))
+		if id := preferredPostAPIQueryID(post.Mid, post.MblogID); id != "" {
+			lt, err := c.fetchLongTextWithQueryID(ctx, id, contextualPostReferer(post.Author.UID, post.MblogID, post.Mid))
 			if err != nil {
 				return post, err
 			}
@@ -832,12 +864,8 @@ func (c *Client) EnrichLongText(ctx context.Context, post Post) (Post, error) {
 	if post.Retweeted != nil && !post.Retweeted.Unavailable && post.Retweeted.IsLongText && !post.Retweeted.LongTextFetched {
 		rtCopy := *post.Retweeted
 		post.Retweeted = &rtCopy
-		rtID := strings.TrimSpace(rtCopy.MblogID)
-		if rtID == "" {
-			rtID = strings.TrimSpace(rtCopy.Mid)
-		}
-		if rtID != "" {
-			lt, err := c.getLongTextWithReferer(ctx, rtID, contextualPostReferer(rtCopy.Author.UID, rtCopy.MblogID, rtCopy.Mid))
+		if rtID := preferredPostAPIQueryID(rtCopy.Mid, rtCopy.MblogID); rtID != "" {
+			lt, err := c.fetchLongTextWithQueryID(ctx, rtID, contextualPostReferer(rtCopy.Author.UID, rtCopy.MblogID, rtCopy.Mid))
 			if err != nil {
 				return post, err
 			}

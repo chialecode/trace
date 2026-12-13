@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -1253,5 +1254,333 @@ func TestParseWeiboCardOffAllowlistCoverBlockedAndFallback(t *testing.T) {
 	}
 	if len(planManualNone.CoverURLs) != 0 {
 		t.Fatalf("manual plan with only off-allowlist covers = %v, want empty", planManualNone.CoverURLs)
+	}
+}
+
+func TestGetPostLegacyMidAndShortMblogID(t *testing.T) {
+	t.Parallel()
+	const (
+		legacyMid10       = "2010123456"
+		legacyMB10        = "3f0w7e"
+		legacyMid11       = "20110123456"
+		legacyMB11        = "wr0w7e"
+		legacyMidAllDigit = "1240000001" // MidToMblogID == "200001" (all digits)
+		modernMid16       = "5000000000000001"
+		modernMB9         = "O00000001"
+		videoOID          = "1034:5000000000000111"
+	)
+
+	var lastShowID atomic.Value
+	var lastLongTextID atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/ajax/statuses/show":
+			id := r.URL.Query().Get("id")
+			lastShowID.Store(id)
+			switch id {
+			case legacyMB10:
+				_, _ = w.Write([]byte(`{"ok":1,"idstr":"` + legacyMid10 + `","mid":"` + legacyMid10 + `","mblogid":"` + legacyMB10 + `","created_at":"Mon Oct 18 12:00:00 +0800 2010","text_raw":"十位历史微博","user":{"idstr":"1000000001","screen_name":"合成博主"}}`))
+			case legacyMB11:
+				_, _ = w.Write([]byte(`{"ok":1,"idstr":"` + legacyMid11 + `","mid":"` + legacyMid11 + `","mblogid":"` + legacyMB11 + `","created_at":"Tue Jan 11 12:00:00 +0800 2011","text_raw":"十一位历史微博","user":{"idstr":"1000000001","screen_name":"合成博主"}}`))
+			case legacyMidAllDigit:
+				_, _ = w.Write([]byte(`{"ok":1,"idstr":"` + legacyMidAllDigit + `","mid":"` + legacyMidAllDigit + `","mblogid":"200001","created_at":"Tue Jan 12 12:00:00 +0800 2011","text_raw":"全数字编码历史微博","user":{"idstr":"1000000001","screen_name":"合成博主"}}`))
+			case modernMB9:
+				_, _ = w.Write([]byte(`{"ok":1,"idstr":"` + modernMid16 + `","mid":"` + modernMid16 + `","mblogid":"` + modernMB9 + `","created_at":"Sat Nov 21 15:00:00 +0800 2026","text_raw":"现代十六位微博","user":{"idstr":"1000000001","screen_name":"合成博主"}}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		case "/ajax/statuses/longtext":
+			lastLongTextID.Store(r.URL.Query().Get("id"))
+			_, _ = w.Write([]byte(`{"ok":1,"data":{"longTextContent":"历史长微博全文"}}`))
+		case "/tv/api/component":
+			_, _ = w.Write([]byte(`{"code":"100000","data":{"Component_Play_Playinfo":{"mid":"` + legacyMid11 + `","title":"历史宿主视频","author":"合成博主","author_id":"1000000001","stream_url":"https://f.video.weibocdn.com/o0/legacy_host.mp4"}}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	store := newTestWeiboStore(t, "SUB=SYNTHETIC_SUB_LEGACY")
+	client := newFastTestClient(t, srv.URL, store)
+
+	cases := []struct {
+		name         string
+		input        string
+		wantMid      string
+		wantMblog    string
+		wantShowID   string
+		wantCanonURL string
+	}{
+		{name: "10_digit_mid", input: legacyMid10, wantMid: legacyMid10, wantMblog: legacyMB10, wantShowID: legacyMB10, wantCanonURL: "https://weibo.com/1000000001/" + legacyMB10},
+		{name: "6_char_mblogid_10", input: legacyMB10, wantMid: legacyMid10, wantMblog: legacyMB10, wantShowID: legacyMB10, wantCanonURL: "https://weibo.com/1000000001/" + legacyMB10},
+		{name: "11_digit_mid", input: legacyMid11, wantMid: legacyMid11, wantMblog: legacyMB11, wantShowID: legacyMB11, wantCanonURL: "https://weibo.com/1000000001/" + legacyMB11},
+		{name: "6_char_mblogid_11", input: legacyMB11, wantMid: legacyMid11, wantMblog: legacyMB11, wantShowID: legacyMB11, wantCanonURL: "https://weibo.com/1000000001/" + legacyMB11},
+		{name: "all_digit_mblogid_uses_numeric_mid", input: legacyMidAllDigit, wantMid: legacyMidAllDigit, wantMblog: "200001", wantShowID: legacyMidAllDigit, wantCanonURL: "https://weibo.com/1000000001/" + legacyMidAllDigit},
+		{name: "16_digit_mid", input: modernMid16, wantMid: modernMid16, wantMblog: modernMB9, wantShowID: modernMB9, wantCanonURL: "https://weibo.com/1000000001/" + modernMB9},
+		{name: "9_char_mblogid", input: modernMB9, wantMid: modernMid16, wantMblog: modernMB9, wantShowID: modernMB9, wantCanonURL: "https://weibo.com/1000000001/" + modernMB9},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			lastShowID.Store("")
+			post, err := client.GetPost(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("GetPost(%q) unexpected error: %v", tc.input, err)
+			}
+			gotShowID, _ := lastShowID.Load().(string)
+			if gotShowID != tc.wantShowID {
+				t.Fatalf("statuses/show id = %q, want %q", gotShowID, tc.wantShowID)
+			}
+			if post.Mid != tc.wantMid || post.MblogID != tc.wantMblog {
+				t.Fatalf("post = (mid=%q, mblogid=%q), want (%q, %q)", post.Mid, post.MblogID, tc.wantMid, tc.wantMblog)
+			}
+			if post.CanonicalURL != tc.wantCanonURL {
+				t.Fatalf("CanonicalURL = %q, want %q", post.CanonicalURL, tc.wantCanonURL)
+			}
+		})
+	}
+
+	// GetLongText converts 11-digit legacy mid to its 6-char mblogid.
+	lastLongTextID.Store("")
+	lt, err := client.GetLongText(context.Background(), legacyMid11)
+	if err != nil {
+		t.Fatalf("GetLongText(%q) unexpected error: %v", legacyMid11, err)
+	}
+	gotLongTextID, _ := lastLongTextID.Load().(string)
+	if gotLongTextID != legacyMB11 || lt.LongTextContent != "历史长微博全文" {
+		t.Fatalf("GetLongText = (id=%q, text=%q), want (%q, 历史长微博全文)", gotLongTextID, lt.LongTextContent, legacyMB11)
+	}
+
+	// GetVideo preserves an 11-digit legacy host mid and resolves its host post.
+	vr, err := client.GetVideo(context.Background(), videoOID)
+	if err != nil {
+		t.Fatalf("GetVideo(%q) unexpected error: %v", videoOID, err)
+	}
+	if vr.HostMid != legacyMid11 || vr.HostPost == nil || vr.HostPost.Mid != legacyMid11 {
+		t.Fatalf("GetVideo host resolution = (HostMid=%q, HostPost=%+v), want %q", vr.HostMid, vr.HostPost, legacyMid11)
+	}
+
+	// Numeric UIDs / <10-digit pure numbers must be rejected locally as bad_request.
+	for _, bad := range []string{"123456", "123456789", "0123456789", "0w0001", "FXsk0001"} {
+		lastShowID.Store("")
+		if _, err := client.GetPost(context.Background(), bad); !site.IsKind(err, site.ErrKindBadRequest) {
+			t.Fatalf("GetPost(%q) err = %v, want bad_request", bad, err)
+		}
+		if got, _ := lastShowID.Load().(string); got != "" {
+			t.Fatalf("GetPost(%q) unexpectedly called statuses/show with id=%q", bad, got)
+		}
+	}
+}
+
+func TestAllDigitMblogIDRetweetOriginAndLongTextSafety(t *testing.T) {
+	t.Parallel()
+	const (
+		// 10-digit legacy mid whose canonical Base62 mblogid is 6 all-digit chars ("200001").
+		mid6DigitMB = "1240000001"
+		mb6Digits   = "200001"
+		// 16-digit future mid whose canonical Base62 mblogid is 10 all-digit chars ("1000010001").
+		mid10DigitMB = "6200000010000001"
+		mb10Digits   = "1000010001"
+		// Distinct outer retweet posts referencing the two all-digit-mblogid origins above.
+		outerMidA = "5000000000000901"
+		outerMidB = "5000000000000902"
+	)
+	outerMBA, err := MidToMblogID(outerMidA)
+	if err != nil {
+		t.Fatalf("MidToMblogID(outerMidA): %v", err)
+	}
+	outerMBB, err := MidToMblogID(outerMidB)
+	if err != nil {
+		t.Fatalf("MidToMblogID(outerMidB): %v", err)
+	}
+
+	var (
+		mu           sync.Mutex
+		showQueries  []string
+		longQueries  []string
+		longReferers []string
+		showReferers []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		id := r.URL.Query().Get("id")
+		mu.Lock()
+		switch r.URL.Path {
+		case "/ajax/statuses/show":
+			showQueries = append(showQueries, id)
+			showReferers = append(showReferers, r.Header.Get("Referer"))
+		case "/ajax/statuses/longtext":
+			longQueries = append(longQueries, id)
+			longReferers = append(longReferers, r.Header.Get("Referer"))
+		}
+		mu.Unlock()
+
+		switch r.URL.Path {
+		case "/ajax/statuses/show":
+			switch id {
+			case outerMBA:
+				// Retweet of mid6DigitMB with missing pic_infos -> triggers origin GetPost.
+				_, _ = w.Write([]byte(`{
+					"ok": 1,
+					"idstr": "` + outerMidA + `",
+					"mblogid": "` + outerMBA + `",
+					"created_at": "Sat Nov 21 15:00:00 +0800 2026",
+					"text_raw": "转发6位全数字mblogid原博",
+					"user": {"idstr": "1000000001", "screen_name": "外层博主"},
+					"retweeted_status": {
+						"idstr": "` + mid6DigitMB + `",
+						"mblogid": "` + mb6Digits + `",
+						"created_at": "Tue Jan 12 12:00:00 +0800 2011",
+						"text_raw": "原博6位全数字编码",
+						"pic_num": 1,
+						"pic_ids": ["orig_6dig_pic"],
+						"user": {"idstr": "1000000002", "screen_name": "原作者A"}
+					}
+				}`))
+			case mid6DigitMB:
+				_, _ = w.Write([]byte(`{
+					"ok": 1,
+					"idstr": "` + mid6DigitMB + `",
+					"mblogid": "` + mb6Digits + `",
+					"created_at": "Tue Jan 12 12:00:00 +0800 2011",
+					"text_raw": "原博6位全数字编码完整版",
+					"user": {"idstr": "1000000002", "screen_name": "原作者A"},
+					"pic_ids": ["orig_6dig_pic"],
+					"pic_infos": {
+						"orig_6dig_pic": {"pic_id": "orig_6dig_pic", "type": "pic", "largest": {"url": "https://wx1.sinaimg.cn/large/orig_6dig_pic.jpg", "width": 800, "height": 600}}
+					}
+				}`))
+			case outerMBB:
+				// Retweet of mid10DigitMB with missing pic_infos -> must fetch mid10DigitMB, NEVER 1000010001!
+				_, _ = w.Write([]byte(`{
+					"ok": 1,
+					"idstr": "` + outerMidB + `",
+					"mblogid": "` + outerMBB + `",
+					"created_at": "Sat Nov 21 15:05:00 +0800 2026",
+					"text_raw": "转发10位全数字mblogid原博",
+					"user": {"idstr": "1000000001", "screen_name": "外层博主"},
+					"retweeted_status": {
+						"idstr": "` + mid10DigitMB + `",
+						"mblogid": "` + mb10Digits + `",
+						"created_at": "Sat Nov 21 12:00:00 +0800 2026",
+						"text_raw": "原博10位全数字编码",
+						"pic_num": 1,
+						"pic_ids": ["orig_10dig_pic"],
+						"user": {"idstr": "1000000003", "screen_name": "原作者B"}
+					}
+				}`))
+			case mid10DigitMB:
+				// Also truncated longtext so direct GetPost(mid10DigitMB) exercises outer longtext fetch.
+				_, _ = w.Write([]byte(`{
+					"ok": 1,
+					"idstr": "` + mid10DigitMB + `",
+					"mblogid": "` + mb10Digits + `",
+					"created_at": "Sat Nov 21 12:00:00 +0800 2026",
+					"isLongText": true,
+					"text_raw": "截断正文...全文",
+					"user": {"idstr": "1000000003", "screen_name": "原作者B"},
+					"pic_ids": ["orig_10dig_pic"],
+					"pic_infos": {
+						"orig_10dig_pic": {"pic_id": "orig_10dig_pic", "type": "pic", "largest": {"url": "https://wx1.sinaimg.cn/large/orig_10dig_pic.jpg", "width": 1000, "height": 800}}
+					}
+				}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		case "/ajax/statuses/longtext":
+			switch id {
+			case mid6DigitMB:
+				_, _ = w.Write([]byte(`{"ok":1,"data":{"longTextContent":"6位全数字mblogid完整长文"}}`))
+			case mid10DigitMB:
+				_, _ = w.Write([]byte(`{"ok":1,"data":{"longTextContent":"10位全数字mblogid完整长文"}}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	store := newTestWeiboStore(t, "SUB=SYNTHETIC_SUB_ALLDIGIT_MB")
+	client := newFastTestClient(t, srv.URL, store)
+
+	// 1. Retweet origin with 6-digit all-digit mblogid ("200001") enriches via numeric mid ("1240000001").
+	postA, err := client.GetPost(context.Background(), outerMidA)
+	if err != nil {
+		t.Fatalf("GetPost(outerMidA): %v", err)
+	}
+	if postA.OriginIncomplete || postA.Retweeted == nil || postA.Retweeted.Mid != mid6DigitMB || len(postA.Retweeted.Images) != 1 {
+		t.Fatalf("postA origin enrichment failed: incomplete=%v rt=%+v", postA.OriginIncomplete, postA.Retweeted)
+	}
+
+	// 2. Retweet origin with 10-digit all-digit mblogid ("1000010001") enriches via 16-digit mid ("6200000010000001"),
+	//    NEVER misresolving "1000010001" as a different 10-digit legacy post, and expands longtext without double-encoding!
+	postB, err := client.GetPost(context.Background(), outerMidB)
+	if err != nil {
+		t.Fatalf("GetPost(outerMidB): %v", err)
+	}
+	if postB.OriginIncomplete || postB.Retweeted == nil || postB.Retweeted.Mid != mid10DigitMB ||
+		len(postB.Retweeted.Images) != 1 || postB.Retweeted.Text != "10位全数字mblogid完整长文" {
+		t.Fatalf("postB origin enrichment failed: incomplete=%v rt=%+v", postB.OriginIncomplete, postB.Retweeted)
+	}
+
+	// 3. Direct GetLongText with all-digit-mblogid mids sends numeric mid (never "200001", "1000010001", or "1C02Bj").
+	lt6, err := client.GetLongText(context.Background(), mid6DigitMB)
+	if err != nil || lt6.LongTextContent != "6位全数字mblogid完整长文" {
+		t.Fatalf("GetLongText(mid6DigitMB) = (%+v, %v)", lt6, err)
+	}
+	lt10, err := client.GetLongText(context.Background(), mid10DigitMB)
+	if err != nil || lt10.LongTextContent != "10位全数字mblogid完整长文" {
+		t.Fatalf("GetLongText(mid10DigitMB) = (%+v, %v)", lt10, err)
+	}
+	if _, err := client.GetLongText(context.Background(), "123456"); !site.IsKind(err, site.ErrKindBadRequest) {
+		t.Fatalf("GetLongText(123456) err = %v, want bad_request", err)
+	}
+
+	// 4. EnrichLongText with all-digit mblogids on both outer & retweet posts sends numeric mids and safe referers.
+	mu.Lock()
+	longQueries = nil
+	longReferers = nil
+	mu.Unlock()
+	enriched, err := client.EnrichLongText(context.Background(), Post{
+		Mid:        mid10DigitMB,
+		MblogID:    mb10Digits,
+		Author:     AuthorSummary{UID: "1000000003"},
+		IsLongText: true,
+		Retweeted: &Post{
+			Mid:        mid6DigitMB,
+			MblogID:    mb6Digits,
+			Author:     AuthorSummary{UID: "1000000002"},
+			IsLongText: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("EnrichLongText: %v", err)
+	}
+	if enriched.Text != "10位全数字mblogid完整长文" || enriched.Retweeted == nil || enriched.Retweeted.Text != "6位全数字mblogid完整长文" {
+		t.Fatalf("EnrichLongText result mismatch: outer=%q rt=%+v", enriched.Text, enriched.Retweeted)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(longQueries) != 2 || longQueries[0] != mid10DigitMB || longQueries[1] != mid6DigitMB {
+		t.Fatalf("EnrichLongText query ids = %v, want [%s %s]", longQueries, mid10DigitMB, mid6DigitMB)
+	}
+	wantRef0 := "https://weibo.com/1000000003/" + mid10DigitMB
+	wantRef1 := "https://weibo.com/1000000002/" + mid6DigitMB
+	if len(longReferers) != 2 || longReferers[0] != wantRef0 || longReferers[1] != wantRef1 {
+		t.Fatalf("EnrichLongText referers = %v, want [%s %s]", longReferers, wantRef0, wantRef1)
+	}
+	for _, qid := range showQueries {
+		if qid == mb6Digits || qid == mb10Digits || qid == "1C02Bj" {
+			t.Fatalf("statuses/show received ambiguous/double-encoded id %q (all=%v)", qid, showQueries)
+		}
+	}
+	for _, ref := range showReferers {
+		if strings.HasSuffix(ref, "/"+mb6Digits) || strings.HasSuffix(ref, "/"+mb10Digits) {
+			t.Fatalf("statuses/show Referer used ambiguous all-digit mblogid: %q", ref)
+		}
 	}
 }

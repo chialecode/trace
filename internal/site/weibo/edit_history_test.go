@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"trace.invalid/trace/internal/site"
@@ -326,5 +327,50 @@ func TestGetEditHistory_DecodesMblogIDToNumericMid(t *testing.T) {
 	}
 	if len(revs) != 1 || revs[0].Version != 1 {
 		t.Fatalf("unexpected revs: %+v", revs)
+	}
+}
+
+func TestGetEditHistory_LegacyMidAndSixCharMblogID(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		input   string
+		wantMid string
+	}{
+		{name: "10_digit_mid", input: "2010123456", wantMid: "2010123456"},
+		{name: "11_digit_mid", input: "20110123456", wantMid: "20110123456"},
+		{name: "6_char_mblogid_10", input: "3f0w7e", wantMid: "2010123456"},
+		{name: "6_char_mblogid_11", input: "wr0w7e", wantMid: "20110123456"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotMid atomic.Value
+			client, _ := newTestEditHistoryClient(t, func(w http.ResponseWriter, r *http.Request) {
+				gotMid.Store(r.URL.Query().Get("mid"))
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"ok":1,"total":1,"statuses":[{"idstr":"` + tc.wantMid + `","created_at":"Tue Jan 11 12:00:00 +0800 2011","text_raw":"历史微博编辑记录"}]}`))
+			})
+			revs, err := client.GetEditHistory(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("GetEditHistory(%q): %v", tc.input, err)
+			}
+			if got, _ := gotMid.Load().(string); got != tc.wantMid {
+				t.Fatalf("query mid = %q, want %q", got, tc.wantMid)
+			}
+			if len(revs) != 1 || revs[0].Version != 1 {
+				t.Fatalf("unexpected revs: %+v", revs)
+			}
+		})
+	}
+
+	// Short pure-digit UIDs and malformed 6-char tokens must be rejected locally.
+	client, _ := newTestEditHistoryClient(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Fatalf("unexpected HTTP call for invalid id: %s", r.URL.RawQuery)
+	})
+	for _, bad := range []string{"123456", "123456789", "0w0001", "1a0001"} {
+		if _, err := client.GetEditHistory(context.Background(), bad); !site.IsKind(err, site.ErrKindBadRequest) {
+			t.Fatalf("GetEditHistory(%q) err = %v, want bad_request", bad, err)
+		}
 	}
 }
