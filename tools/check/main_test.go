@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1149,6 +1150,121 @@ func TestInternalPackageDAGGuard(t *testing.T) {
 		err := validateInternalDAGJSON(stream)
 		if err == nil || !strings.Contains(err.Error(), "unregistered internal package") {
 			t.Fatalf("expected unregistered package error, got: %v", err)
+		}
+	})
+}
+
+func TestRunCmdStdoutHelperProcess(t *testing.T) {
+	if os.Getenv("TRACE_CHECK_TEST_HELPER") != "1" {
+		return
+	}
+	fmt.Fprintln(os.Stderr, "go: downloading example.com/synthetic/mod v1.0.0")
+	fmt.Fprintln(os.Stderr, "go: downloading example.com/synthetic/dep v2.1.0")
+	if out := os.Getenv("TRACE_CHECK_TEST_STDOUT"); out != "" {
+		fmt.Fprint(os.Stdout, out)
+	}
+	if os.Getenv("TRACE_CHECK_TEST_FAIL") == "1" {
+		fmt.Fprintln(os.Stderr, "synthetic go list error detail")
+		os.Exit(2)
+	}
+	os.Exit(0)
+}
+
+func TestRunCmdStdoutWithEnvSeparatesStderr(t *testing.T) {
+	t.Run("cold-cache stderr does not corrupt internal DAG JSON stdout", func(t *testing.T) {
+		dagJSON := strings.Join([]string{
+			`{"ImportPath":"trace.invalid/trace/internal/storage","Imports":["os"]}`,
+			`{"ImportPath":"trace.invalid/trace/internal/library","Imports":["trace.invalid/trace/internal/storage"]}`,
+		}, "\n") + "\n"
+		env := []string{
+			"TRACE_CHECK_TEST_HELPER=1",
+			"TRACE_CHECK_TEST_STDOUT=" + dagJSON,
+		}
+
+		combined, err := runCmdWithEnv(env, os.Args[0], "-test.run=^TestRunCmdStdoutHelperProcess$")
+		if err != nil {
+			t.Fatalf("runCmdWithEnv unexpected err: %v", err)
+		}
+		if err := validateInternalDAGJSON(combined); err == nil {
+			t.Fatalf("expected combined stdout+stderr output to fail JSON decoding, got nil (combined=%q)", combined)
+		}
+
+		err = checkInternalDAGWith([]string{"linux"}, func(goos string) (string, error) {
+			return runCmdStdoutWithEnv(env, os.Args[0], "-test.run=^TestRunCmdStdoutHelperProcess$")
+		})
+		if err != nil {
+			t.Fatalf("checkInternalDAGWith failed with stderr download noise: %v", err)
+		}
+	})
+
+	t.Run("cold-cache stderr does not corrupt dependency direction or reverse-dep graph stdout", func(t *testing.T) {
+		depLines := strings.Join([]string{
+			"trace.invalid/trace/internal/site|context,strings|context,strings||",
+			"trace.invalid/trace/internal/service|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site||",
+		}, "\n") + "\n"
+		env := []string{
+			"TRACE_CHECK_TEST_HELPER=1",
+			"TRACE_CHECK_TEST_STDOUT=" + depLines,
+		}
+
+		out, err := runCmdStdoutWithEnv(env, os.Args[0], "-test.run=^TestRunCmdStdoutHelperProcess$")
+		if err != nil {
+			t.Fatalf("runCmdStdoutWithEnv unexpected err: %v", err)
+		}
+		if strings.Contains(out, "go: downloading") {
+			t.Fatalf("stdout leaked stderr noise: %q", out)
+		}
+		if err := validateDependencyOutput(out); err != nil {
+			t.Fatalf("validateDependencyOutput failed: %v", err)
+		}
+
+		graphLines := strings.Join([]string{
+			"trace.invalid/trace/internal/site|fmt||",
+			"trace.invalid/trace/internal/service|trace.invalid/trace/internal/site||",
+		}, "\n") + "\n"
+		graphOut, err := runCmdStdoutWithEnv([]string{
+			"TRACE_CHECK_TEST_HELPER=1",
+			"TRACE_CHECK_TEST_STDOUT=" + graphLines,
+		}, os.Args[0], "-test.run=^TestRunCmdStdoutHelperProcess$")
+		if err != nil {
+			t.Fatalf("runCmdStdoutWithEnv(graph) unexpected err: %v", err)
+		}
+		targets, _, fellOpen := expandReverseDepPackages([]string{"internal/site"}, nil, graphOut)
+		if fellOpen || strings.Join(targets, ",") != "./internal/service,./internal/site" {
+			t.Fatalf("expandReverseDepPackages = targets=%v fellOpen=%v", targets, fellOpen)
+		}
+	})
+
+	t.Run("non-zero exit surfaces stderr diagnostic loudly", func(t *testing.T) {
+		env := []string{
+			"TRACE_CHECK_TEST_HELPER=1",
+			"TRACE_CHECK_TEST_FAIL=1",
+			"TRACE_CHECK_TEST_STDOUT=partial-output",
+		}
+
+		out, err := runCmdStdoutWithEnv(env, os.Args[0], "-test.run=^TestRunCmdStdoutHelperProcess$")
+		if err == nil {
+			t.Fatal("expected non-zero exit error, got nil")
+		}
+		if out != "partial-output" {
+			t.Fatalf("stdout = %q, want %q", out, "partial-output")
+		}
+		if !strings.Contains(err.Error(), "synthetic go list error detail") {
+			t.Fatalf("err = %q, want stderr detail", err.Error())
+		}
+
+		dagErr := checkInternalDAGWith([]string{"linux"}, func(goos string) (string, error) {
+			return runCmdStdoutWithEnv(env, os.Args[0], "-test.run=^TestRunCmdStdoutHelperProcess$")
+		})
+		if dagErr == nil || !strings.Contains(dagErr.Error(), "GOOS=linux") || !strings.Contains(dagErr.Error(), "synthetic go list error detail") {
+			t.Fatalf("checkInternalDAGWith err = %v, want GOOS=linux and stderr detail", dagErr)
+		}
+
+		depErr := checkDependencyDirectionWith([]string{"linux"}, func(goos string) (string, error) {
+			return runCmdStdoutWithEnv(env, os.Args[0], "-test.run=^TestRunCmdStdoutHelperProcess$")
+		})
+		if depErr == nil || !strings.Contains(depErr.Error(), "GOOS=linux") || !strings.Contains(depErr.Error(), "synthetic go list error detail") {
+			t.Fatalf("checkDependencyDirectionWith err = %v, want GOOS=linux and stderr detail", depErr)
 		}
 	})
 }

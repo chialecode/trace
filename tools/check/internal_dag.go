@@ -86,7 +86,7 @@ func checkInternalDAG() (string, error) {
 		if goos == "linux" {
 			extra = append(extra, "GOARCH=amd64")
 		}
-		return runCmdWithEnv(extra, "go", "list", "-json", "./internal/...")
+		return runCmdStdoutWithEnv(extra, "go", "list", "-json", "./internal/...")
 	})
 }
 
@@ -94,7 +94,10 @@ func checkInternalDAGWith(targets []string, listJSON func(goos string) (string, 
 	for _, goos := range targets {
 		out, err := listJSON(goos)
 		if err != nil {
-			return fmt.Errorf("go list -json ./internal/... (GOOS=%s) failed: %w\n%s", goos, err, out)
+			if trimmed := strings.TrimSpace(out); trimmed != "" {
+				return fmt.Errorf("go list -json ./internal/... (GOOS=%s) failed: %w\n%s", goos, err, trimmed)
+			}
+			return fmt.Errorf("go list -json ./internal/... (GOOS=%s) failed: %w", goos, err)
 		}
 		if err := validateInternalDAGJSON(out); err != nil {
 			return fmt.Errorf("GOOS=%s: %w", goos, err)

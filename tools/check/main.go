@@ -322,20 +322,49 @@ func cleanGitEnv(env []string) []string {
 	return out
 }
 
+func newCheckCmd(extraEnv []string, name string, args ...string) *exec.Cmd {
+	cmd := exec.Command(name, args...)
+	cmd.Env = append(cleanGitEnv(os.Environ()), "CGO_ENABLED=0", "TRACE_QUIET=1")
+	cmd.Env = append(cmd.Env, extraEnv...)
+	appdirs.SetSubprocessQuiet(cmd)
+	return cmd
+}
+
 func runCmd(name string, args ...string) (string, error) {
 	return runCmdWithEnv(nil, name, args...)
 }
 
 func runCmdWithEnv(extraEnv []string, name string, args ...string) (string, error) {
-	cmd := exec.Command(name, args...)
-	cmd.Env = append(cleanGitEnv(os.Environ()), "CGO_ENABLED=0", "TRACE_QUIET=1")
-	cmd.Env = append(cmd.Env, extraEnv...)
-	appdirs.SetSubprocessQuiet(cmd)
+	cmd := newCheckCmd(extraEnv, name, args...)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	err := cmd.Run()
 	return out.String(), err
+}
+
+func runCmdStdout(name string, args ...string) (string, error) {
+	return runCmdStdoutWithEnv(nil, name, args...)
+}
+
+// runCmdStdoutWithEnv captures stdout and stderr separately so structured
+// stdout parsers (such as `go list -json`, `go list -f`, and `git` queries)
+// are not corrupted by progress or warning messages written to stderr
+// (for example `go: downloading ...` on a cold module cache), while still
+// surfacing stderr in the returned error when the command exits non-zero.
+func runCmdStdoutWithEnv(extraEnv []string, name string, args ...string) (string, error) {
+	cmd := newCheckCmd(extraEnv, name, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err != nil {
+		if errOut := strings.TrimSpace(stderr.String()); errOut != "" {
+			return stdout.String(), fmt.Errorf("%w: %s", err, errOut)
+		}
+		return stdout.String(), err
+	}
+	return stdout.String(), nil
 }
 
 func checkGofmt() (string, error) {
@@ -700,22 +729,22 @@ func parseGitNameStatus(raw string) ([]string, bool) {
 func collectFastChangedFiles(baseRef string) ([]string, bool, string, error) {
 	base := strings.TrimSpace(baseRef)
 	if base == "" {
-		if out, err := runCmd("git", "merge-base", "HEAD", "origin/main"); err == nil && strings.TrimSpace(out) != "" {
+		if out, err := runCmdStdout("git", "merge-base", "HEAD", "origin/main"); err == nil && strings.TrimSpace(out) != "" {
 			base = strings.TrimSpace(out)
-		} else if out, err := runCmd("git", "merge-base", "HEAD", "main"); err == nil && strings.TrimSpace(out) != "" {
+		} else if out, err := runCmdStdout("git", "merge-base", "HEAD", "main"); err == nil && strings.TrimSpace(out) != "" {
 			base = strings.TrimSpace(out)
 		} else {
 			base = "HEAD"
 		}
 	}
 
-	diffOut, err := runCmd("git", "diff", "--name-status", base)
+	diffOut, err := runCmdStdout("git", "diff", "--name-status", base)
 	if err != nil {
 		return nil, false, base, err
 	}
 	files, hasDeletedGo := parseGitNameStatus(diffOut)
 
-	if untrackedOut, err := runCmd("git", "ls-files", "--others", "--exclude-standard"); err == nil {
+	if untrackedOut, err := runCmdStdout("git", "ls-files", "--others", "--exclude-standard"); err == nil {
 		for _, line := range strings.Split(strings.TrimSpace(untrackedOut), "\n") {
 			if p := strings.TrimSpace(line); p != "" {
 				files = append(files, p)
@@ -755,7 +784,7 @@ func buildFastPlan(baseRef string) (fastPlan, string) {
 		return plan, fmt.Sprintf("[check -fast] %d changed files vs %s -> running full -short ./...", len(files), shortRef(base))
 	}
 
-	graphOut, err := runCmd("go", "list", "-f", "{{.ImportPath}}|{{join .Deps \",\"}}|{{join .TestImports \",\"}}|{{join .XTestImports \",\"}}", "./...")
+	graphOut, err := runCmdStdout("go", "list", "-f", "{{.ImportPath}}|{{join .Deps \",\"}}|{{join .TestImports \",\"}}|{{join .XTestImports \",\"}}", "./...")
 	if err != nil {
 		plan.fullShort = true
 		plan.needServerBuild = true
@@ -820,7 +849,7 @@ func checkDependencyDirection() (string, error) {
 		if goos == "linux" {
 			extra = append(extra, "GOARCH=amd64")
 		}
-		return runCmdWithEnv(extra, "go", "list", "-f", "{{.ImportPath}}|{{join .Imports \",\"}}|{{join .Deps \",\"}}|{{join .TestImports \",\"}}|{{join .XTestImports \",\"}}", "./cmd/...", "./internal/...", "./tools/...")
+		return runCmdStdoutWithEnv(extra, "go", "list", "-f", "{{.ImportPath}}|{{join .Imports \",\"}}|{{join .Deps \",\"}}|{{join .TestImports \",\"}}|{{join .XTestImports \",\"}}", "./cmd/...", "./internal/...", "./tools/...")
 	})
 }
 
@@ -828,7 +857,10 @@ func checkDependencyDirectionWith(targets []string, listFn func(goos string) (st
 	for _, goos := range targets {
 		out, err := listFn(goos)
 		if err != nil {
-			return fmt.Errorf("go list (GOOS=%s) failed: %w\n%s", goos, err, out)
+			if trimmed := strings.TrimSpace(out); trimmed != "" {
+				return fmt.Errorf("go list (GOOS=%s) failed: %w\n%s", goos, err, trimmed)
+			}
+			return fmt.Errorf("go list (GOOS=%s) failed: %w", goos, err)
 		}
 		if err := validateDependencyOutput(out); err != nil {
 			return fmt.Errorf("GOOS=%s: %w", goos, err)

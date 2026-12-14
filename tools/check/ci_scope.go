@@ -91,7 +91,7 @@ func runCIScope(eventName, baseSHA, beforeSHA, githubOutput string, stdout, stde
 		return err == nil
 	}
 	diffFiles := func(spec string) ([]string, error) {
-		out, err := runCmd("git", "diff", "--name-only", spec)
+		out, err := runCmdStdout("git", "diff", "--name-only", spec)
 		if err != nil {
 			return nil, err
 		}
