@@ -3860,6 +3860,8 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App, clickAt1280 func(labels ...st
 				"右侧列头：源站当前",
 				"文字差异对比区",
 				"图片与视频并行视图区",
+				"媒体并列项 1（本地）预览",
+				"媒体并列项 1（本地）播放本地",
 				"内容冲突对比底部操作栏",
 			},
 			RequiredTexts: []string{
@@ -3867,6 +3869,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App, clickAt1280 func(labels ...st
 				"源站当前（新版 V2）",
 				"文字差异对比",
 				"图片与视频并列对比",
+				"播放本地",
 				"保留两版（推荐）",
 			},
 		},

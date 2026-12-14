@@ -1446,11 +1446,21 @@ func collectPlayableSegments(item library.ItemMetadata, selected string) []strin
 	if item.DouyinVideo != nil {
 		add(item.DouyinVideo.File)
 	}
+	for _, np := range item.NotePages {
+		if selected != "" && np.Motion != "" && np.Motion == selected {
+			// A live photo's motion clip plays on its own.
+			return []string{np.Motion}
+		}
+		add(np.Video)
+		if np.VideoInfo != nil {
+			add(np.VideoInfo.File)
+		}
+	}
 	for _, m := range item.Media {
 		if m.Role == "video" || m.Role == "live_segment" {
 			add(m.Path)
 		}
-		if m.Role == "motion" && m.Path == selected {
+		if selected != "" && m.Role == "motion" && m.Path == selected {
 			// A live photo's motion clip plays on its own.
 			segments, seen = nil, map[string]bool{}
 			add(m.Path)
@@ -1593,7 +1603,10 @@ func isGIFLibrarySegment(item library.ItemMetadata, relPath string) bool {
 		}
 	}
 	for _, np := range item.NotePages {
-		if (np.Video == relPath || np.Image == relPath) && np.GIF {
+		if !np.GIF {
+			continue
+		}
+		if np.Video == relPath || np.Image == relPath || (np.VideoInfo != nil && np.VideoInfo.File == relPath) {
 			return true
 		}
 	}

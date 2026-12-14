@@ -227,7 +227,7 @@ func (b *screenshotBackend) InspectCacheConflictDiff(_ context.Context, id strin
 						Kind:       "video",
 						Status:     service.ConflictDiffStatusChanged,
 						StatusText: "已变更",
-						Local:      &service.ConflictMediaSideDTO{Kind: "video", Label: "P01 初版正片", Sublabel: "1080P · AVC · 03:20 · CID 101", LocalItemKey: c.ItemKey, LocalRelPath: "cover.jpg", PlayRelPath: "P01.mp4", DurationSec: 200, CID: 101},
+						Local:      &service.ConflictMediaSideDTO{Kind: "video", Label: "P01 初版正片", Sublabel: "1080P · AVC · 03:20 · CID 101", LocalItemKey: c.ItemKey, LocalRelPath: "cover.png", PlayRelPath: "P01.mp4", DurationSec: 200, CID: 101},
 						Remote:     &service.ConflictMediaSideDTO{Kind: "video", Label: "P01 重制版", Sublabel: "4K · HEVC · 03:35 · CID 209", DurationSec: 215, CID: 209},
 					},
 					{
@@ -242,7 +242,7 @@ func (b *screenshotBackend) InspectCacheConflictDiff(_ context.Context, id strin
 						Kind:       "image",
 						Status:     service.ConflictDiffStatusSame,
 						StatusText: "相同",
-						Local:      &service.ConflictMediaSideDTO{Kind: "image", Label: "封面 / 配图 1", Sublabel: "1280×720", LocalItemKey: c.ItemKey, LocalRelPath: "cover.jpg"},
+						Local:      &service.ConflictMediaSideDTO{Kind: "image", Label: "封面 / 配图 1", Sublabel: "1280×720", LocalItemKey: c.ItemKey, LocalRelPath: "cover.png"},
 						Remote:     &service.ConflictMediaSideDTO{Kind: "image", Label: "封面 / 配图 1", Sublabel: "1280×720"},
 					},
 				},

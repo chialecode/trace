@@ -1,14 +1,29 @@
 package ui
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"trace.invalid/trace/internal/appdirs"
+	"trace.invalid/trace/internal/library"
+	"trace.invalid/trace/internal/player"
 	"trace.invalid/trace/internal/service"
+	"trace.invalid/trace/internal/site/bilibili"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -406,5 +421,512 @@ func TestTasksConflictsDiffModalRendersClickableLinksAndAsymmetry(t *testing.T) 
 	}
 	if _, ok := tt.Find("源站对比超链接：摄影超话"); !ok {
 		t.Fatal("expected remote hyperlink pill to remain visible on asymmetric diff")
+	}
+}
+
+func makeSynthConflictCoverPNG(t *testing.T, r, g, b uint8) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 64, 40))
+	for y := 0; y < 40; y++ {
+		for x := 0; x < 64; x++ {
+			img.SetRGBA(x, y, color.RGBA{R: r, G: g, B: b, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func newConflictDiffPlayerApp(t *testing.T, seedConflictsJSON string) (*App, *service.Backend, chan func()) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/x/web-interface/nav":
+			_, _ = fmt.Fprint(w, `{"code":0,"data":{"isLogin":true,"mid":12345,"uname":"UI测试用户","wbi_img":{"img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}}`)
+		case "/x/polymer/web-dynamic/v1/detail":
+			id := r.URL.Query().Get("id")
+			_, _ = fmt.Fprintf(w, `{"code":0,"data":{"item":{"id_str":%q,"type":"DYNAMIC_TYPE_FORWARD","modules":{"module_author":{"mid":20091,"name":"转发作者","pub_ts":1763802200},"module_dynamic":{"desc":{"text":"转发关联视频动态"}}}}}}`, id)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	root := t.TempDir()
+	loc := appdirs.Locations{
+		Channel:         "dev",
+		Mode:            "dev",
+		AppName:         "trace-dev",
+		DisplayName:     "TRACE Dev",
+		DataDir:         filepath.Join(root, "data"),
+		DefaultCacheDir: filepath.Join(root, "cache"),
+		CredentialsDir:  filepath.Join(root, "data", "credentials"),
+		LogsDir:         filepath.Join(root, "data", "logs"),
+		LockFile:        filepath.Join(root, "data", "app.lock"),
+	}
+	if seedConflictsJSON != "" {
+		if err := os.MkdirAll(loc.DataDir, 0o700); err != nil {
+			srv.Close()
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(loc.DataDir, "cache-conflicts.json"), []byte(seedConflictsJSON), 0o600); err != nil {
+			srv.Close()
+			t.Fatal(err)
+		}
+	}
+	be, err := service.NewBackend(service.Options{
+		Locations: loc,
+		BilibiliOpts: bilibili.ClientOptions{
+			Endpoints: bilibili.Endpoints{
+				APIBase:      srv.URL,
+				PassportBase: srv.URL,
+				WWWBase:      srv.URL,
+				SpaceBase:    srv.URL,
+				DynamicBase:  srv.URL,
+				LiveAPIBase:  srv.URL,
+				LiveWebBase:  srv.URL,
+			},
+			PacingInterval: -1,
+			AllowLocalhost: true,
+		},
+		Desktop:          service.NewMockDesktop(),
+		DisableBgWorkers: true,
+	})
+	if err != nil {
+		srv.Close()
+		t.Fatalf("NewBackend: %v", err)
+	}
+	if _, err := be.ImportCookie(context.Background(), "SESSDATA=synth_diff_ui; bili_jct=csrf_ui; DedeUserID=12345", ""); err != nil {
+		_ = be.Close()
+		srv.Close()
+		t.Fatalf("ImportCookie: %v", err)
+	}
+	sink := player.NewNullAudioSink()
+	fixedNow := time.Unix(1_700_000_000, 0)
+	sink.NowFunc = func() time.Time { return fixedNow }
+	app := NewApp(be, sink)
+	app.CompleteLogin()
+	posted := make(chan func(), 64)
+	app.BindEventLoop(func(fn func()) { posted <- fn })
+	t.Cleanup(func() {
+		app.Close()
+		_ = be.Close()
+		srv.Close()
+	})
+	return app, be, posted
+}
+
+func waitConflictPlayerLoaded(t *testing.T, app *App, tt *ui.Tester, posted chan func()) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for app.PlayerOverlay.Loading {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for PlayerOverlay load from ConflictDiff modal")
+		}
+		select {
+		case fn := <-posted:
+			fn()
+			tt.Frame()
+		case <-time.After(15 * time.Millisecond):
+			tt.Frame()
+		}
+	}
+	drainPosted(posted)
+	tt.Frame()
+	if runtime.GOOS != "windows" && app.PlayerOverlay.DecoderMissing {
+		// Linux headless CI has no native MP4 decoder; keep focus/metadata established by openPlayerSegmentAt.
+		if err := app.player.LoadDecoder(app.PlayerOverlay.MediaPath, player.NewSynthDecoder(320, 180, 30*time.Second, 30)); err != nil {
+			t.Fatalf("LoadDecoder fallback: %v", err)
+		}
+		app.PlayerOverlay.DecoderMissing = false
+		app.PlayerOverlay.MissingReason = ""
+		app.PlayerOverlay.LoadError = ""
+		if app.PlayerOverlay.LoopMuted {
+			app.player.SetMuted(true)
+		}
+		app.player.Play()
+		tt.Frame()
+	}
+}
+
+func TestTasksConflictsDiffModalPlaysLinkedBilibiliVideoFromButtonAndThumbnail(t *testing.T) {
+	t.Parallel()
+	const (
+		dynID  = "9900000008101"
+		bvLink = "BV1SYN8101A"
+	)
+	seedJSON := `{"version":1,"conflicts":[{"id":"cf_bili_link_ui","itemKey":"bilibili:dynamic:` + dynID + `","site":"bilibili","kind":"dynamic","targetId":"` + dynID + `","title":"转发关联视频动态","detectedAt":"2026-06-01T10:00:00Z","reasonKind":"media_changed","localSummary":"动态附件（0 张图片、1 个关联视频）","remoteSummary":"源站动态关联视频变更为 0 个","remoteFingerprint":"fp_ui_link_8101","state":"pending"}]}`
+	app, be, posted := newConflictDiffPlayerApp(t, seedJSON)
+
+	mp4Raw := buildSynthPlayerMP4(t)
+	coverPNG := makeSynthConflictCoverPNG(t, 44, 128, 212)
+
+	vidDir := filepath.Join(be.LibraryStore().CacheDir(), "bilibili", "20088", "videos", bvLink)
+	if err := os.MkdirAll(vidDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vidDir, "P01.mp4"), mp4Raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vidDir, "cover.png"), coverPNG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := be.LibraryStore().SaveItem(vidDir, library.ItemMetadata{
+		Version:  1,
+		ID:       "video:" + bvLink,
+		RawID:    bvLink,
+		Site:     "bilibili",
+		Kind:     "video",
+		Status:   "complete",
+		Title:    "关联缓存正片标题",
+		Duration: 125,
+		Author:   library.ItemAuthor{Site: "bilibili", Mid: 20088, Name: "原视频作者"},
+		Parts: []library.VideoPartRecord{
+			{Page: 1, CID: 8101, Title: "正片", Duration: 125, File: "P01.mp4", Video: library.PartVideoInfo{QualityName: "1080P", Codecs: "avc1"}},
+		},
+		Media: []library.MediaFile{
+			{Role: "cover", Path: "cover.png", Width: 64, Height: 40},
+			{Role: "video", Path: "P01.mp4", Duration: 125},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	dynDir := filepath.Join(be.LibraryStore().CacheDir(), "bilibili", "20091", "forwards", dynID)
+	if err := os.MkdirAll(dynDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dynDir, "orig.json"), []byte(`{"id":"1"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := be.LibraryStore().SaveItem(dynDir, library.ItemMetadata{
+		Version:     1,
+		ID:          "dynamic:" + dynID,
+		Site:        "bilibili",
+		Kind:        "dynamic",
+		DynamicType: "DYNAMIC_TYPE_FORWARD",
+		Status:      "complete",
+		Title:       "转发关联视频动态",
+		Text:        "转发关联视频动态",
+		Author:      library.ItemAuthor{Site: "bilibili", Mid: 20091, Name: "转发作者"},
+		Media:       []library.MediaFile{{Role: "snapshot", Path: "orig.json"}},
+		Videos:      []string{"video:" + bvLink},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run real InspectCacheConflictDiff to exercise end-to-end linked video resolution into the modal.
+	diff, err := be.InspectCacheConflictDiff(context.Background(), "cf_bili_link_ui")
+	if err != nil {
+		t.Fatalf("InspectCacheConflictDiff: %v", err)
+	}
+	if len(diff.MediaPairs) != 1 || diff.MediaPairs[0].Local == nil || diff.MediaPairs[0].Local.LocalItemKey != "bilibili:video:"+bvLink {
+		t.Fatalf("expected resolved linked video in MediaPairs, got %+v", diff.MediaPairs)
+	}
+
+	app.OpenTasksConflicts()
+	app.OpenConflictDiffModalWithData(diff)
+
+	tt := newTestTester(app.View, 1280, 860)
+	tt.Frame()
+	if _, ok := tt.Find("媒体并列项 1（本地）播放本地"); !ok {
+		t.Fatal("expected 播放本地 button for resolved Bilibili dynamic linked video")
+	}
+	if _, ok := tt.Find("媒体并列项 1（本地）预览"); !ok {
+		t.Fatal("expected accessible thumbnail preview button label")
+	}
+
+	// 1. Click "播放本地" button -> opens PlayerOverlay directly for bilibili:video:<BVID> / P01.mp4.
+	if err := tt.Click("媒体并列项 1（本地）播放本地"); err != nil {
+		t.Fatalf("Click 播放本地 failed: %v", err)
+	}
+	tt.Frame()
+	waitConflictPlayerLoaded(t, app, tt, posted)
+
+	if !app.PlayerOverlay.Open {
+		t.Fatal("expected PlayerOverlay to open after clicking 播放本地")
+	}
+	if app.PlayerOverlay.LoadError != "" {
+		t.Fatalf("unexpected PlayerOverlay.LoadError: %q", app.PlayerOverlay.LoadError)
+	}
+	if app.PlayerOverlay.ItemKey != "bilibili:video:"+bvLink {
+		t.Fatalf("PlayerOverlay.ItemKey = %q, want %q", app.PlayerOverlay.ItemKey, "bilibili:video:"+bvLink)
+	}
+	if !strings.HasSuffix(app.PlayerOverlay.MediaPath, "P01.mp4") {
+		t.Fatalf("PlayerOverlay.MediaPath = %q, want suffix P01.mp4", app.PlayerOverlay.MediaPath)
+	}
+	if !app.ConflictDiff.Open {
+		t.Fatal("expected ConflictDiff modal to remain open beneath PlayerOverlay")
+	}
+	if !app.player.IsPlaying() {
+		t.Fatal("expected PlayerOverlay to be playing after loading linked video")
+	}
+
+	// Space toggles pause without closing PlayerOverlay or re-clicking 播放本地.
+	tt.Key(0, ui.KeySpace)
+	tt.Frame()
+	if !app.PlayerOverlay.Open {
+		t.Fatal("pressing Space closed PlayerOverlay unexpectedly")
+	}
+	if app.player.IsPlaying() {
+		t.Fatal("pressing Space did not pause playback")
+	}
+	if !app.ConflictDiff.Open {
+		t.Fatal("expected ConflictDiff modal to stay open after Space")
+	}
+
+	// Escape closes PlayerOverlay first while keeping ConflictDiff modal open.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if app.PlayerOverlay.Open {
+		t.Fatal("expected Escape to close PlayerOverlay")
+	}
+	if !app.ConflictDiff.Open {
+		t.Fatal("expected ConflictDiff modal to stay open after closing PlayerOverlay")
+	}
+
+	// 2. Click the thumbnail button ("媒体并列项 1（本地）预览") -> opens PlayerOverlay cleanly as well.
+	if err := tt.Click("媒体并列项 1（本地）预览"); err != nil {
+		t.Fatalf("Click thumbnail preview failed: %v", err)
+	}
+	tt.Frame()
+	waitConflictPlayerLoaded(t, app, tt, posted)
+
+	if !app.PlayerOverlay.Open || app.PlayerOverlay.LoadError != "" ||
+		app.PlayerOverlay.ItemKey != "bilibili:video:"+bvLink ||
+		!strings.HasSuffix(app.PlayerOverlay.MediaPath, "P01.mp4") {
+		t.Fatalf("thumbnail click PlayerOverlay mismatch: open=%v err=%q key=%q path=%q",
+			app.PlayerOverlay.Open, app.PlayerOverlay.LoadError, app.PlayerOverlay.ItemKey, app.PlayerOverlay.MediaPath)
+	}
+
+	// Escape closes PlayerOverlay, second Escape closes ConflictDiff.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if app.PlayerOverlay.Open || !app.ConflictDiff.Open {
+		t.Fatalf("after first Escape: player=%v diff=%v, want false/true", app.PlayerOverlay.Open, app.ConflictDiff.Open)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if app.ConflictDiff.Open {
+		t.Fatal("expected second Escape to close ConflictDiff modal")
+	}
+}
+
+type getLibraryItemErrStub struct {
+	service.BackendAPI
+	itemErr     error
+	missFull    bool
+	metaOnlyHit bool
+	metaItem    library.ItemMetadata
+}
+
+func (s *getLibraryItemErrStub) GetLibraryItem(key string) (library.ItemMetadata, bool, error) {
+	if s.itemErr != nil {
+		return library.ItemMetadata{}, false, s.itemErr
+	}
+	if s.missFull {
+		return library.ItemMetadata{}, false, nil
+	}
+	return s.BackendAPI.GetLibraryItem(key)
+}
+
+func (s *getLibraryItemErrStub) GetLibraryItemMetaOnly(key string) (library.ItemMetadata, bool, error) {
+	if s.metaOnlyHit {
+		return s.metaItem, true, nil
+	}
+	return s.BackendAPI.GetLibraryItemMetaOnly(key)
+}
+
+func TestTasksConflictsDiffModalPlaysMP4GIFAndNotifiesOnUncachedVideo(t *testing.T) {
+	t.Parallel()
+	const (
+		wbID       = "5090000000008201"
+		biliUncID  = "9900000008202"
+		bvUncached = "BV1SYN8202U"
+	)
+	seedJSON := `{"version":1,"conflicts":[` +
+		`{"id":"cf_wb_gif_ui","itemKey":"weibo:dynamic:` + wbID + `","site":"weibo","kind":"dynamic","targetId":"` + wbID + `","title":"动图与实况混排","detectedAt":"2026-06-01T10:00:00Z","reasonKind":"media_changed","localSummary":"共 3 项媒体","remoteSummary":"源站媒体已变更","remoteFingerprint":"fp_ui_wb_8201","state":"pending"},` +
+		`{"id":"cf_bili_uncached_ui","itemKey":"bilibili:dynamic:` + biliUncID + `","site":"bilibili","kind":"dynamic","targetId":"` + biliUncID + `","title":"未缓存关联视频","detectedAt":"2026-06-01T10:05:00Z","reasonKind":"media_changed","localSummary":"动态附件（0 张图片、1 个关联视频）","remoteSummary":"源站动态关联视频变更为 0 个","remoteFingerprint":"fp_ui_unc_8202","state":"pending"}` +
+		`]}`
+	app, be, posted := newConflictDiffPlayerApp(t, seedJSON)
+
+	mp4Raw := buildSynthPlayerMP4(t)
+	coverPNG := makeSynthConflictCoverPNG(t, 82, 168, 114)
+
+	wbDir := filepath.Join(be.LibraryStore().CacheDir(), "weibo", "51001", "posts", wbID)
+	if err := os.MkdirAll(filepath.Join(wbDir, "images"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wbDir, "images", "01.jpg"), coverPNG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wbDir, "images", "01.mp4"), mp4Raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wbDir, "images", "02.gif"), coverPNG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wbDir, "images", "03.jpg"), coverPNG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wbDir, "images", "03_motion.mp4"), mp4Raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wbItem, err := be.LibraryStore().SaveItem(wbDir, library.ItemMetadata{
+		Version: 1,
+		ID:      "dynamic:" + wbID,
+		Site:    "weibo",
+		Kind:    "dynamic",
+		Status:  "complete",
+		Title:   "动图与实况混排",
+		Text:    "动图与实况混排",
+		Author:  library.ItemAuthor{Site: "weibo", UID: "51001", Name: "合成博主"},
+		Media: []library.MediaFile{
+			{Role: "cover", Path: "images/01.jpg"},
+			{Role: "image", Path: "images/02.gif", GIF: true},
+			{Role: "image", Path: "images/03.jpg", Motion: "images/03_motion.mp4"},
+			// Note: images/01.mp4 intentionally registered ONLY via NotePages (not Media) to also test collectPlayableSegments!
+		},
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "video", GIF: true, Cover: "images/01.jpg", Video: "images/01.mp4", Width: 640, Height: 360, Duration: 3},
+			{Index: 2, Kind: "image", GIF: true, Image: "images/02.gif", Width: 400, Height: 400},
+			{Index: 3, Kind: "motion", Image: "images/03.jpg", Motion: "images/03_motion.mp4", Width: 800, Height: 1000},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	uncDir := filepath.Join(be.LibraryStore().CacheDir(), "bilibili", "20095", "dynamics", biliUncID)
+	if err := os.MkdirAll(uncDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := be.LibraryStore().SaveItem(uncDir, library.ItemMetadata{
+		Version: 1,
+		ID:      "dynamic:" + biliUncID,
+		Site:    "bilibili",
+		Kind:    "dynamic",
+		Status:  "complete",
+		Title:   "未缓存关联视频",
+		Text:    "未缓存关联视频",
+		Author:  library.ItemAuthor{Site: "bilibili", Mid: 20095, Name: "测试作者"},
+		Videos:  []string{"video:" + bvUncached},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Weibo MP4 GIF opens PlayerOverlay with LoopMuted == true; real .gif and live photo keep 查看大图.
+	wbDiff, err := be.InspectCacheConflictDiff(context.Background(), "cf_wb_gif_ui")
+	if err != nil {
+		t.Fatalf("InspectCacheConflictDiff(weibo gif): %v", err)
+	}
+	app.OpenTasksConflicts()
+	app.OpenConflictDiffModalWithData(wbDiff)
+
+	tt := newTestTester(app.View, 1280, 860)
+	tt.Frame()
+	if _, ok := tt.Find("媒体并列项 1（本地）播放动图"); !ok {
+		t.Fatal("expected 播放动图 button for MP4 animated GIF")
+	}
+	if _, ok := tt.Find("媒体并列项 1（本地）查看大图"); ok {
+		t.Fatal("MP4 animated GIF should render 播放动图 instead of 查看大图")
+	}
+	if _, ok := tt.Find("媒体并列项 2（本地）查看大图"); !ok {
+		t.Fatal("expected 查看大图 button for real .gif image")
+	}
+	if _, ok := tt.Find("媒体并列项 3（本地）查看大图"); !ok {
+		t.Fatal("expected 查看大图 button for live photo with still image")
+	}
+
+	if err := tt.Click("媒体并列项 1（本地）播放动图"); err != nil {
+		t.Fatalf("Click 播放动图 failed: %v", err)
+	}
+	tt.Frame()
+	waitConflictPlayerLoaded(t, app, tt, posted)
+
+	if !app.PlayerOverlay.Open || !app.PlayerOverlay.LoopMuted || app.PlayerOverlay.LoadError != "" ||
+		!strings.HasSuffix(app.PlayerOverlay.MediaPath, filepath.FromSlash("images/01.mp4")) {
+		t.Fatalf("MP4 GIF PlayerOverlay mismatch: open=%v loopMuted=%v err=%q path=%q",
+			app.PlayerOverlay.Open, app.PlayerOverlay.LoopMuted, app.PlayerOverlay.LoadError, app.PlayerOverlay.MediaPath)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if app.PlayerOverlay.Open || !app.ConflictDiff.Open {
+		t.Fatalf("Escape after MP4 GIF: player=%v diff=%v, want false/true", app.PlayerOverlay.Open, app.ConflictDiff.Open)
+	}
+
+	// Real .gif image opens ImageViewer, not PlayerOverlay.
+	if err := tt.Click("媒体并列项 2（本地）查看大图"); err != nil {
+		t.Fatalf("Click real .gif 查看大图 failed: %v", err)
+	}
+	tt.Frame()
+	if !app.ImageViewer.Open || app.PlayerOverlay.Open {
+		t.Fatalf("real .gif click: imageViewer=%v player=%v, want true/false", app.ImageViewer.Open, app.PlayerOverlay.Open)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	// 2. Uncached Bilibili linked video shows clean notice without opening empty error player.
+	uncDiff, err := be.InspectCacheConflictDiff(context.Background(), "cf_bili_uncached_ui")
+	if err != nil {
+		t.Fatalf("InspectCacheConflictDiff(uncached): %v", err)
+	}
+	app.BannerInfo = ""
+	app.OpenConflictDiffModalWithData(uncDiff)
+	tt.Frame()
+	if _, ok := tt.Find("媒体并列项 1（本地）播放本地"); ok {
+		t.Fatal("uncached linked video must not render 播放本地 button")
+	}
+	if err := tt.Click("媒体并列项 1（本地）预览"); err != nil {
+		t.Fatalf("Click uncached linked video thumbnail failed: %v", err)
+	}
+	tt.Frame()
+	if app.PlayerOverlay.Open {
+		t.Fatal("clicking uncached linked video thumbnail must not open broken PlayerOverlay")
+	}
+	if app.BannerInfo == "" {
+		t.Fatal("expected clean info notice when clicking uncached linked video")
+	}
+
+	// 3. Fallback GetLibraryItem -> GetLibraryItemMetaOnly and GetLibraryItem error -> showError.
+	origBackend := app.backend
+	app.backend = &getLibraryItemErrStub{BackendAPI: origBackend, itemErr: errors.New("synthetic library read error")}
+	app.BannerError = ""
+	app.openConflictMediaPreview(service.ConflictMediaSideDTO{Kind: "video", LocalItemKey: wbItem.ItemKey, PlayRelPath: "images/01.mp4"}, false)
+	if app.PlayerOverlay.Open || !strings.Contains(app.BannerError, "synthetic library read error") {
+		t.Fatalf("expected showError on GetLibraryItem failure: player=%v bannerErr=%q", app.PlayerOverlay.Open, app.BannerError)
+	}
+
+	app.backend = &getLibraryItemErrStub{BackendAPI: origBackend, missFull: true, metaOnlyHit: true, metaItem: wbItem}
+	app.openConflictMediaPreview(service.ConflictMediaSideDTO{Kind: "image", GIF: true, LocalItemKey: wbItem.ItemKey, PlayRelPath: "images/01.mp4"}, false)
+	tt.Frame()
+	waitConflictPlayerLoaded(t, app, tt, posted)
+	if !app.PlayerOverlay.Open || !app.PlayerOverlay.LoopMuted || app.PlayerOverlay.LoadError != "" {
+		t.Fatalf("expected GetLibraryItemMetaOnly fallback to open MP4 GIF cleanly: open=%v loopMuted=%v err=%q",
+			app.PlayerOverlay.Open, app.PlayerOverlay.LoopMuted, app.PlayerOverlay.LoadError)
+	}
+	app.closePlayerOverlay()
+	app.backend = origBackend
+
+	// 4. Unit check: collectPlayableSegments & isGIFLibrarySegment cover NotePages Video, VideoInfo.File, and Motion.
+	noteItem := library.ItemMetadata{
+		ItemKey: "x:dynamic:8203",
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "video", Video: "pages/v1.mp4"},
+			{Index: 2, Kind: "video", GIF: true, VideoInfo: &library.DouyinVideoInfo{File: "pages/gif2.mp4"}},
+			{Index: 3, Kind: "motion", Motion: "pages/m3.mp4"},
+		},
+	}
+	segs := collectPlayableSegments(noteItem, "pages/v1.mp4")
+	if !slices.Equal(segs, []string{"pages/v1.mp4", "pages/gif2.mp4"}) {
+		t.Fatalf("collectPlayableSegments(notePages) = %v, want [pages/v1.mp4 pages/gif2.mp4]", segs)
+	}
+	motionSegs := collectPlayableSegments(noteItem, "pages/m3.mp4")
+	if !slices.Equal(motionSegs, []string{"pages/m3.mp4"}) {
+		t.Fatalf("collectPlayableSegments(motion selected) = %v, want [pages/m3.mp4]", motionSegs)
+	}
+	if !isGIFLibrarySegment(noteItem, "pages/gif2.mp4") {
+		t.Fatal("expected isGIFLibrarySegment to recognize NotePages[].VideoInfo.File when np.GIF is true")
 	}
 }

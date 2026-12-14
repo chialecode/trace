@@ -703,6 +703,7 @@ func (a *App) renderConflictMediaSideCard(c *ui.Context, side *service.ConflictM
 	}
 
 	isVideo := side.Kind == "video"
+	isPlayableLocal := !isRemote && side.PlayRelPath != "" && side.LocalItemKey != ""
 	durText := ""
 	if side.DurationSec > 0 {
 		durText = FormatDuration(side.DurationSec)
@@ -719,16 +720,23 @@ func (a *App) renderConflictMediaSideCard(c *ui.Context, side *service.ConflictM
 		Gap(10).
 		ClipX().
 		Children(func() {
-			var thumb ui.Element
-			if !isRemote {
-				thumb = a.renderMediaThumbEdge(c, side.LocalItemKey, side.LocalRelPath, gridThumbEdge, side.Label, durText, "", isVideo, 112, 72)
-			} else {
-				var urls []string
-				if strings.TrimSpace(side.RemoteURL) != "" {
-					urls = append(urls, side.RemoteURL)
+			thumb := ui.ButtonBase(c).
+				Label(label + "预览").
+				Padding(0).
+				Radius(12).
+				Shrink(0).
+				Clip()
+			thumb.Children(func() {
+				if !isRemote {
+					a.renderMediaThumbEdge(c, side.LocalItemKey, side.LocalRelPath, gridThumbEdge, side.Label, durText, "", isVideo || isPlayableLocal, 112, 72)
+				} else {
+					var urls []string
+					if strings.TrimSpace(side.RemoteURL) != "" {
+						urls = append(urls, side.RemoteURL)
+					}
+					a.renderMediaThumbEdge(c, "", "", gridThumbEdge, side.Label, durText, "", isVideo, 112, 72, urls...)
 				}
-				thumb = a.renderMediaThumbEdge(c, "", "", gridThumbEdge, side.Label, durText, "", isVideo, 112, 72, urls...)
-			}
+			})
 			if thumb.Clicked() {
 				a.openConflictMediaPreview(*side, isRemote)
 			}
@@ -740,8 +748,12 @@ func (a *App) renderConflictMediaSideCard(c *ui.Context, side *service.ConflictM
 					ui.Text(c, side.Sublabel).
 						FontSize(11).TextColor(ColorTextMuted).MaxLines(2)
 				}
-				if !isRemote && isVideo && side.PlayRelPath != "" && side.LocalItemKey != "" {
-					if OutlinePillButton(c, "播放本地", label+"播放本地").Clicked() {
+				if isPlayableLocal {
+					btnText := "播放本地"
+					if !isVideo && side.GIF {
+						btnText = "播放动图"
+					}
+					if OutlinePillButton(c, btnText, label+btnText).Clicked() {
 						a.openConflictMediaPreview(*side, false)
 					}
 				} else if !isRemote && !isVideo && side.LocalRelPath != "" && side.LocalItemKey != "" {
@@ -759,14 +771,40 @@ func (a *App) renderConflictMediaSideCard(c *ui.Context, side *service.ConflictM
 
 func (a *App) openConflictMediaPreview(side service.ConflictMediaSideDTO, isRemote bool) {
 	if !isRemote {
-		if side.Kind == "video" && side.LocalItemKey != "" && a.backend != nil {
-			if item, ok, err := a.backend.GetLibraryItem(side.LocalItemKey); err == nil && ok {
-				if side.PlayRelPath != "" {
-					a.openPlayerFile(item, side.PlayRelPath)
-				} else {
-					a.OpenPlayerOverlay(item)
+		if side.PlayRelPath != "" || side.Kind == "video" {
+			if a.backend == nil || strings.TrimSpace(side.LocalItemKey) == "" {
+				a.notifyInfo("该本地视频尚未缓存或文件缺失，暂无法播放。")
+				return
+			}
+			item, ok, err := a.backend.GetLibraryItem(side.LocalItemKey)
+			if err != nil {
+				a.showError(err)
+				return
+			}
+			if !ok {
+				meta, metaOK, metaErr := a.backend.GetLibraryItemMetaOnly(side.LocalItemKey)
+				if metaErr != nil {
+					a.showError(metaErr)
+					return
+				}
+				if metaOK {
+					item = meta
+					ok = true
 				}
 			}
+			if !ok {
+				a.notifyInfo("该本地视频尚未缓存或已被移除，暂无法播放。")
+				return
+			}
+			if side.PlayRelPath != "" {
+				a.openPlayerFile(item, side.PlayRelPath)
+				return
+			}
+			if len(collectPlayableSegments(item, "")) == 0 {
+				a.notifyInfo("该本地视频文件尚未缓存或已缺失，暂无法播放。")
+				return
+			}
+			a.OpenPlayerOverlay(item)
 			return
 		}
 		if side.LocalItemKey != "" && side.LocalRelPath != "" {

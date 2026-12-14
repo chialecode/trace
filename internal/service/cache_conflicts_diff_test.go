@@ -687,3 +687,495 @@ func TestInspectCacheConflictDiffWeiboLinksAndLiveLegacyAutoResolve(t *testing.T
 		t.Fatalf("expected only edited conflict to remain, got %+v", rem)
 	}
 }
+
+func TestInspectCacheConflictDiffBilibiliDynamicLinkedVideosResolution(t *testing.T) {
+	t.Parallel()
+	const (
+		dynForwardID = "9900000009401"
+		dynMixedID   = "9900000009402"
+		dynDupID     = "9900000009403"
+		bvSingle     = "BV1SYN9401A"
+		bvMultiP     = "BV1SYN9402B"
+		bvUncached   = "BV1SYN9403C"
+		bvPartial    = "BV1SYN9404D"
+		bvDup        = "BV1SYN9405E"
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/x/web-interface/nav":
+			_, _ = fmt.Fprint(w, `{"code":0,"data":{"isLogin":true,"mid":778899,"uname":"测试登录用户","wbi_img":{"img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}}`)
+		case "/x/polymer/web-dynamic/v1/detail":
+			id := r.URL.Query().Get("id")
+			switch id {
+			case dynForwardID:
+				// Remote forward dynamic now has 0 linked videos (original video removed/unavailable).
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"code": 0,
+					"data": map[string]any{
+						"item": map[string]any{
+							"id_str": dynForwardID,
+							"type":   "DYNAMIC_TYPE_FORWARD",
+							"modules": map[string]any{
+								"module_author":  map[string]any{"mid": 20091, "name": "转发作者", "pub_ts": 1763802200},
+								"module_dynamic": map[string]any{"desc": map[string]any{"text": "转发这条关联视频"}},
+							},
+						},
+					},
+				})
+			case dynMixedID:
+				// Remote dynamic removed linked videos while keeping its first photo.
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"code": 0,
+					"data": map[string]any{
+						"item": map[string]any{
+							"id_str": dynMixedID,
+							"type":   "DYNAMIC_TYPE_DRAW",
+							"modules": map[string]any{
+								"module_author": map[string]any{"mid": 20092, "name": "图文作者", "pub_ts": 1763802300},
+								"module_dynamic": map[string]any{
+									"desc": map[string]any{"text": "图文与多关联视频动态"},
+									"major": map[string]any{
+										"type": "MAJOR_TYPE_DRAW",
+										"draw": map[string]any{
+											"items": []map[string]any{
+												{"src": "https://i0.hdslb.com/bfs/new_dyn/mixed_pic_01.jpg", "width": 1200, "height": 800},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				})
+			case dynDupID:
+				// Remote dynamic points to bvDup with duration 01:30 (90s), while cached linked video has 600s.
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"code": 0,
+					"data": map[string]any{
+						"item": map[string]any{
+							"id_str": dynDupID,
+							"type":   "DYNAMIC_TYPE_FORWARD",
+							"modules": map[string]any{
+								"module_author":  map[string]any{"mid": 20093, "name": "去重作者", "pub_ts": 1763802400},
+								"module_dynamic": map[string]any{"desc": map[string]any{"text": "转发重复引用视频"}},
+							},
+							"orig": map[string]any{
+								"id_str": "9900000009400",
+								"type":   "DYNAMIC_TYPE_AV",
+								"modules": map[string]any{
+									"module_author": map[string]any{"mid": 20088, "name": "原UP主", "pub_ts": 1763800000},
+									"module_dynamic": map[string]any{
+										"major": map[string]any{
+											"type": "MAJOR_TYPE_ARCHIVE",
+											"archive": map[string]any{
+												"bvid":          bvDup,
+												"title":         "重复引用测试视频",
+												"cover":         "https://i0.hdslb.com/bfs/archive/dup9405.jpg",
+												"duration_text": "01:30",
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	b := newDiffTestBackend(t, srv.URL)
+	if _, err := b.ImportCookie(context.Background(), "SESSDATA=synth_bili_link; bili_jct=csrf_link; DedeUserID=778899", ""); err != nil {
+		t.Fatalf("ImportCookie: %v", err)
+	}
+
+	// Seed cached linked videos: single-part, multi-part, partial (no mp4), and dup-video with differing duration.
+	singleDir := filepath.Join(b.lib.CacheDir(), "bilibili", "20088", "videos", bvSingle)
+	if _, err := b.lib.SaveItem(singleDir, library.ItemMetadata{
+		Version:  1,
+		ID:       "video:" + bvSingle,
+		RawID:    bvSingle,
+		Site:     "bilibili",
+		Kind:     "video",
+		Status:   "complete",
+		Title:    "关联单P测试视频",
+		Duration: 1401,
+		Author:   library.ItemAuthor{Site: "bilibili", Mid: 20088, Name: "原UP主"},
+		Via:      &library.ItemVia{Reason: "forward", UID: "20091", Name: "转发作者"},
+		Parts: []library.VideoPartRecord{
+			{Page: 1, CID: 5101, Title: "正片", Duration: 1401, File: "P01.mp4", Video: library.PartVideoInfo{QualityName: "1080P 60fps", Codecs: "avc1"}},
+		},
+		Media: []library.MediaFile{
+			{Role: "cover", Path: "cover.jpg"},
+			{Role: "video", Path: "P01.mp4", Duration: 1401},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	multiDir := filepath.Join(b.lib.CacheDir(), "bilibili", "20088", "videos", bvMultiP)
+	if _, err := b.lib.SaveItem(multiDir, library.ItemMetadata{
+		Version: 1,
+		ID:      "video:" + bvMultiP,
+		RawID:   bvMultiP,
+		Site:    "bilibili",
+		Kind:    "video",
+		Status:  "complete",
+		Title:   "关联多P合集视频",
+		Author:  library.ItemAuthor{Site: "bilibili", Mid: 20088, Name: "原UP主"},
+		Parts: []library.VideoPartRecord{
+			{Page: 1, CID: 5201, Title: "上篇", Duration: 120, File: "P01.mp4", Video: library.PartVideoInfo{QualityName: "4K", Codecs: "hevc"}},
+			{Page: 2, CID: 5202, Title: "下篇", Duration: 180, File: "P02.mp4", Video: library.PartVideoInfo{QualityName: "4K", Codecs: "hevc"}},
+		},
+		Media: []library.MediaFile{
+			{Role: "cover", Path: "cover.jpg"},
+			{Role: "video", Path: "P01.mp4", Duration: 120},
+			{Role: "video", Path: "P02.mp4", Duration: 180},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	partialDir := filepath.Join(b.lib.CacheDir(), "bilibili", "20088", "videos", bvPartial)
+	if _, err := b.lib.SaveItem(partialDir, library.ItemMetadata{
+		Version:  1,
+		ID:       "video:" + bvPartial,
+		RawID:    bvPartial,
+		Site:     "bilibili",
+		Kind:     "video",
+		Status:   "partial",
+		Title:    "关联部分缓存视频",
+		Duration: 45,
+		Author:   library.ItemAuthor{Site: "bilibili", Mid: 20088, Name: "原UP主"},
+		Media: []library.MediaFile{
+			{Role: "cover", Path: "cover.jpg"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	dupVidDir := filepath.Join(b.lib.CacheDir(), "bilibili", "20088", "videos", bvDup)
+	if _, err := b.lib.SaveItem(dupVidDir, library.ItemMetadata{
+		Version:  1,
+		ID:       "video:" + bvDup,
+		RawID:    bvDup,
+		Site:     "bilibili",
+		Kind:     "video",
+		Status:   "complete",
+		Title:    "重复引用测试视频",
+		Duration: 600, // intentionally differs significantly from remote dynamic card's 90s
+		Author:   library.ItemAuthor{Site: "bilibili", Mid: 20088, Name: "原UP主"},
+		Parts: []library.VideoPartRecord{
+			{Page: 1, CID: 5501, Title: "完整版", Duration: 600, File: "P01.mp4", Video: library.PartVideoInfo{QualityName: "1080P", Codecs: "avc1"}},
+		},
+		Media: []library.MediaFile{
+			{Role: "cover", Path: "cover.jpg"},
+			{Role: "video", Path: "P01.mp4", Duration: 600},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case 1: Forward dynamic with 0 images + 1 cached linked video (via=forward).
+	fwdDir := filepath.Join(b.lib.CacheDir(), "bilibili", "20091", "forwards", dynForwardID)
+	if _, err := b.lib.SaveItem(fwdDir, library.ItemMetadata{
+		Version:     1,
+		ID:          "dynamic:" + dynForwardID,
+		Site:        "bilibili",
+		Kind:        "dynamic",
+		DynamicType: "DYNAMIC_TYPE_FORWARD",
+		Status:      "complete",
+		Title:       "转发这条关联视频",
+		Text:        "转发这条关联视频",
+		Author:      library.ItemAuthor{Site: "bilibili", Mid: 20091, Name: "转发作者"},
+		Media:       []library.MediaFile{{Role: "snapshot", Path: "orig.json"}},
+		Videos:      []string{"video:" + bvSingle},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	recFwd, _, err := b.conflicts.recordOrUpdate(cacheConflictRecord{
+		ItemKey:           "bilibili:dynamic:" + dynForwardID,
+		Site:              "bilibili",
+		Kind:              "dynamic",
+		TargetID:          dynForwardID,
+		Title:             "转发这条关联视频",
+		ReasonKind:        ConflictReasonMedia,
+		LocalSummary:      "动态附件（0 张图片、1 个关联视频）",
+		RemoteSummary:     "源站动态关联视频变更为 0 个",
+		RemoteFingerprint: "fp_bili_fwd_9401",
+		State:             ConflictStatePending,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	diffFwd, err := b.InspectCacheConflictDiff(context.Background(), recFwd.ID)
+	if err != nil {
+		t.Fatalf("InspectCacheConflictDiff(forward): %v", err)
+	}
+	if diffFwd.RemoteError != "" {
+		t.Fatalf("unexpected RemoteError: %q", diffFwd.RemoteError)
+	}
+	if len(diffFwd.MediaPairs) != 1 || diffFwd.MediaPairs[0].Status != ConflictDiffStatusLocalOnly || diffFwd.MediaPairs[0].Local == nil {
+		t.Fatalf("expected 1 local_only linked video pair, got %+v", diffFwd.MediaPairs)
+	}
+	locFwd := diffFwd.MediaPairs[0].Local
+	if locFwd.LocalItemKey != "bilibili:video:"+bvSingle ||
+		locFwd.LocalRelPath != "cover.jpg" ||
+		locFwd.PlayRelPath != "P01.mp4" ||
+		locFwd.DurationSec != 1401 ||
+		locFwd.Label != "关联单P测试视频" ||
+		locFwd.MediaID != bvSingle {
+		t.Fatalf("resolved linked video mismatch: %+v", locFwd)
+	}
+	for _, wantTok := range []string{"1080P 60fps", "avc1", "23:21", bvSingle} {
+		if !strings.Contains(locFwd.Sublabel, wantTok) {
+			t.Fatalf("expected Sublabel %q to contain %q", locFwd.Sublabel, wantTok)
+		}
+	}
+
+	// Case 2: Dynamic with image + multi-part video + uncached video + partial video.
+	mixedDir := filepath.Join(b.lib.CacheDir(), "bilibili", "20092", "dynamics", dynMixedID)
+	if _, err := b.lib.SaveItem(mixedDir, library.ItemMetadata{
+		Version: 1,
+		ID:      "dynamic:" + dynMixedID,
+		Site:    "bilibili",
+		Kind:    "dynamic",
+		Status:  "complete",
+		Title:   "图文与多关联视频动态",
+		Text:    "图文与多关联视频动态",
+		Author:  library.ItemAuthor{Site: "bilibili", Mid: 20092, Name: "图文作者"},
+		Media: []library.MediaFile{
+			{Role: "image", Path: "images/01.jpg", Width: 1200, Height: 800, Source: "https://i0.hdslb.com/bfs/new_dyn/mixed_pic_01.jpg"},
+		},
+		Videos: []string{"video:" + bvMultiP, "video:" + bvUncached, "video:" + bvPartial},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	recMixed, _, err := b.conflicts.recordOrUpdate(cacheConflictRecord{
+		ItemKey:           "bilibili:dynamic:" + dynMixedID,
+		Site:              "bilibili",
+		Kind:              "dynamic",
+		TargetID:          dynMixedID,
+		Title:             "图文与多关联视频动态",
+		ReasonKind:        ConflictReasonMedia,
+		LocalSummary:      "动态附件（1 张图片、3 个关联视频）",
+		RemoteSummary:     "源站动态关联视频变更为 0 个",
+		RemoteFingerprint: "fp_bili_mixed_9402",
+		State:             ConflictStatePending,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	diffMixed, err := b.InspectCacheConflictDiff(context.Background(), recMixed.ID)
+	if err != nil {
+		t.Fatalf("InspectCacheConflictDiff(mixed): %v", err)
+	}
+	if len(diffMixed.MediaPairs) != 4 {
+		t.Fatalf("expected 4 media pairs (1 image + 3 linked videos), got %d: %+v", len(diffMixed.MediaPairs), diffMixed.MediaPairs)
+	}
+	// Pair 0: image stays intact.
+	if diffMixed.MediaPairs[0].Local == nil || diffMixed.MediaPairs[0].Local.LocalRelPath != "images/01.jpg" {
+		t.Fatalf("pair[0] image mismatch: %+v", diffMixed.MediaPairs[0])
+	}
+	// Pair 1: multi-part linked video resolves cover, first playable file, total duration sum (120+180=300), and 共 2 P.
+	locMulti := diffMixed.MediaPairs[1].Local
+	if locMulti == nil || locMulti.LocalItemKey != "bilibili:video:"+bvMultiP ||
+		locMulti.LocalRelPath != "cover.jpg" || locMulti.PlayRelPath != "P01.mp4" ||
+		locMulti.DurationSec != 300 || locMulti.Label != "关联多P合集视频" ||
+		!strings.Contains(locMulti.Sublabel, "共 2 P") || !strings.Contains(locMulti.Sublabel, "05:00") {
+		t.Fatalf("pair[1] multi-part linked video mismatch: %+v", locMulti)
+	}
+	// Pair 2: uncached linked video MUST NOT steal slot 1's images/01.jpg and marks 本地未缓存.
+	locUncached := diffMixed.MediaPairs[2].Local
+	if locUncached == nil || locUncached.LocalItemKey != "bilibili:dynamic:"+dynMixedID ||
+		locUncached.LocalRelPath != "" || locUncached.PlayRelPath != "" ||
+		!strings.Contains(locUncached.Sublabel, "本地未缓存") {
+		t.Fatalf("pair[2] uncached linked video mismatch (must not steal photo): %+v", locUncached)
+	}
+	// Pair 3: partial linked video without mp4 resolves item cover/title, empty PlayRelPath, and marks 未缓存视频文件.
+	locPartial := diffMixed.MediaPairs[3].Local
+	if locPartial == nil || locPartial.LocalItemKey != "bilibili:video:"+bvPartial ||
+		locPartial.LocalRelPath != "cover.jpg" || locPartial.PlayRelPath != "" ||
+		locPartial.DurationSec != 45 || locPartial.Label != "关联部分缓存视频" ||
+		!strings.Contains(locPartial.Sublabel, "未缓存视频文件") {
+		t.Fatalf("pair[3] partial linked video mismatch: %+v", locPartial)
+	}
+
+	// Case 3: Duplicate meta.Videos auto-resolve MUST NOT regress when linked video duration differs from remote card.
+	dupDynDir := filepath.Join(b.lib.CacheDir(), "bilibili", "20093", "forwards", dynDupID)
+	if _, err := b.lib.SaveItem(dupDynDir, library.ItemMetadata{
+		Version:     1,
+		ID:          "dynamic:" + dynDupID,
+		Site:        "bilibili",
+		Kind:        "dynamic",
+		DynamicType: "DYNAMIC_TYPE_FORWARD",
+		Status:      "complete",
+		Title:       "重复引用测试视频",
+		Text:        "转发重复引用视频",
+		Author:      library.ItemAuthor{Site: "bilibili", Mid: 20093, Name: "去重作者"},
+		Videos:      []string{"video:" + bvDup, "video:" + bvDup},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	recDup, _, err := b.conflicts.recordOrUpdate(cacheConflictRecord{
+		ItemKey:           "bilibili:dynamic:" + dynDupID,
+		Site:              "bilibili",
+		Kind:              "dynamic",
+		TargetID:          dynDupID,
+		Title:             "转发重复引用视频",
+		ReasonKind:        ConflictReasonMedia,
+		LocalSummary:      "已缓存 0 张图、2 个视频",
+		RemoteSummary:     "源站当前 0 张图、1 个视频",
+		RemoteFingerprint: "fp_bili_dup_9403",
+		State:             ConflictStatePending,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	diffDup, err := b.InspectCacheConflictDiff(context.Background(), recDup.ID)
+	if err != nil {
+		t.Fatalf("InspectCacheConflictDiff(dup): %v", err)
+	}
+	if !diffDup.AutoResolved {
+		t.Fatalf("expected dup-video conflict with differing linked duration to AutoResolved=true, got %+v", diffDup)
+	}
+	if len(diffDup.MediaPairs) != 1 || diffDup.MediaPairs[0].Status != ConflictDiffStatusSame || diffDup.MediaPairs[0].Local == nil || diffDup.MediaPairs[0].Local.PlayRelPath != "P01.mp4" {
+		t.Fatalf("expected resolved same pair with PlayRelPath after dup auto-resolve, got %+v", diffDup.MediaPairs)
+	}
+}
+
+func TestExtractLocalDiffMediaMP4GIFLivePhotoAndCoverIsolation(t *testing.T) {
+	t.Parallel()
+
+	// 1. Weibo/X NotePages: MP4 GIF keeps Kind="image", GIF=true, and populates PlayRelPath;
+	// real .gif keeps PlayRelPath=""; mixed video without own cover must NOT steal slot 1 photo;
+	// kind="motion" live photo recognized (with and without still image).
+	mixed := extractLocalDiffMedia(library.ItemMetadata{
+		Site:    "weibo",
+		Kind:    "dynamic",
+		ItemKey: "weibo:dynamic:7001",
+		Media: []library.MediaFile{
+			{Role: "image", Path: "images/01.jpg", Width: 1080, Height: 1080},
+			{Role: "video", Path: "images/02.mp4", GIF: true},
+			{Role: "video", Path: "images/04.mp4"},
+			{Role: "motion", Path: "images/06_motion.mp4"},
+		},
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "image", Image: "images/01.jpg", MediaID: "pic_1", Width: 1080, Height: 1080},
+			{Index: 2, Kind: "video", GIF: true, Cover: "images/02.jpg", Video: "images/02.mp4", MediaID: "gif_mp4_2", Width: 640, Height: 360, Duration: 4},
+			{Index: 3, Kind: "image", GIF: true, Image: "images/03.gif", MediaID: "gif_img_3", Width: 480, Height: 480},
+			{Index: 4, Kind: "video", VideoInfo: &library.DouyinVideoInfo{File: "images/04.mp4", QualityName: "1080P"}, MediaID: "vid_4", Duration: 12},
+			{Index: 5, Kind: "motion", Image: "images/05.jpg", MediaID: "live_5", Width: 1080, Height: 1440},
+			{Index: 6, Kind: "motion", Motion: "images/06_motion.mp4", MediaID: "live_motion_only_6", Duration: 3},
+			{Index: 7, Kind: "video", GIF: true, VideoInfo: &library.DouyinVideoInfo{File: "images/07_gif.mp4"}, MediaID: "gif_vi_7"},
+		},
+	})
+	if len(mixed) != 7 {
+		t.Fatalf("len(mixed) = %d, want 7: %+v", len(mixed), mixed)
+	}
+	// Slot 2: MP4 GIF
+	if mixed[1].Kind != "image" || !mixed[1].GIF || mixed[1].LocalRelPath != "images/02.jpg" || mixed[1].PlayRelPath != "images/02.mp4" || mixed[1].Label != "动图 2" {
+		t.Fatalf("slot 2 MP4 GIF mismatch: %+v", mixed[1])
+	}
+	// Slot 3: Real .gif image has empty PlayRelPath
+	if mixed[2].Kind != "image" || !mixed[2].GIF || mixed[2].LocalRelPath != "images/03.gif" || mixed[2].PlayRelPath != "" {
+		t.Fatalf("slot 3 real .gif mismatch: %+v", mixed[2])
+	}
+	// Slot 4: Mixed NotePages video without pg.Cover must NOT steal images/01.jpg, and uses VideoInfo.File fallback
+	if mixed[3].Kind != "video" || mixed[3].LocalRelPath != "" || mixed[3].PlayRelPath != "images/04.mp4" {
+		t.Fatalf("slot 4 mixed video mismatch (must not steal photo): %+v", mixed[3])
+	}
+	// Slot 5: kind="motion" live photo with empty pg.Motion still recognized as LivePhoto
+	if !mixed[4].LivePhoto || mixed[4].LocalRelPath != "images/05.jpg" || mixed[4].PlayRelPath != "" || !strings.Contains(mixed[4].Sublabel, "实况") {
+		t.Fatalf("slot 5 motion live photo mismatch: %+v", mixed[4])
+	}
+	// Slot 6: motion-only live photo (empty pg.Image) populates PlayRelPath=pg.Motion and does NOT steal images/01.jpg
+	if !mixed[5].LivePhoto || mixed[5].LocalRelPath != "" || mixed[5].PlayRelPath != "images/06_motion.mp4" {
+		t.Fatalf("slot 6 motion-only live photo mismatch: %+v", mixed[5])
+	}
+	// Slot 7: GIF without pg.Cover/pg.Image does NOT steal images/01.jpg, falls back to VideoInfo.File
+	if mixed[6].Kind != "image" || !mixed[6].GIF || mixed[6].LocalRelPath != "" || mixed[6].PlayRelPath != "images/07_gif.mp4" {
+		t.Fatalf("slot 7 GIF VideoInfo fallback mismatch: %+v", mixed[6])
+	}
+
+	// 2. meta.Media fallback handles mf.GIF on role=="video" without stealing role=="image".
+	mediaFallback := extractLocalDiffMedia(library.ItemMetadata{
+		Site:    "x",
+		Kind:    "dynamic",
+		ItemKey: "x:dynamic:8001",
+		Media: []library.MediaFile{
+			{Role: "image", Path: "media/01.jpg", Width: 800, Height: 600},
+			{Role: "video", Path: "media/02.mp4", GIF: true, Width: 640, Height: 360, Duration: 5},
+		},
+	})
+	if len(mediaFallback) != 2 {
+		t.Fatalf("len(mediaFallback) = %d, want 2: %+v", len(mediaFallback), mediaFallback)
+	}
+	if mediaFallback[1].Kind != "image" || !mediaFallback[1].GIF || mediaFallback[1].PlayRelPath != "media/02.mp4" || mediaFallback[1].LocalRelPath != "" || !strings.Contains(mediaFallback[1].Sublabel, "GIF") {
+		t.Fatalf("meta.Media GIF video fallback mismatch: %+v", mediaFallback[1])
+	}
+
+	// 3. Linked video lookup supports DouyinVideo.File and Media[role=="video"] fallbacks.
+	lookup := func(key string) (library.ItemMetadata, bool) {
+		switch key {
+		case "bilibili:video:BV1DVFALL1":
+			return library.ItemMetadata{
+				ItemKey:     key,
+				Title:       "单文件视频回退",
+				Duration:    88,
+				DouyinVideo: &library.DouyinVideoInfo{File: "video.mp4", QualityName: "1080P", Codec: "avc1"},
+				Media:       []library.MediaFile{{Role: "cover", Path: "cover.png"}},
+			}, true
+		case "bilibili:video:BV1MFFALL2":
+			return library.ItemMetadata{
+				ItemKey: key,
+				Media: []library.MediaFile{
+					{Role: "cover", Path: "thumb.jpg"},
+					{Role: "video", Path: "clip.mp4", Duration: 42},
+				},
+			}, true
+		default:
+			return library.ItemMetadata{}, false
+		}
+	}
+	linked := extractLocalDiffMediaWithLookup(library.ItemMetadata{
+		Site:    "bilibili",
+		Kind:    "dynamic",
+		ItemKey: "bilibili:dynamic:9900",
+		Videos:  []string{"video:BV1DVFALL1", "video:BV1MFFALL2"},
+	}, lookup)
+	if len(linked) != 2 {
+		t.Fatalf("len(linked) = %d, want 2: %+v", len(linked), linked)
+	}
+	if linked[0].PlayRelPath != "video.mp4" || linked[0].LocalRelPath != "cover.png" || linked[0].DurationSec != 88 || linked[0].Label != "单文件视频回退" {
+		t.Fatalf("linked[0] DouyinVideo fallback mismatch: %+v", linked[0])
+	}
+	if linked[1].PlayRelPath != "clip.mp4" || linked[1].LocalRelPath != "thumb.jpg" || linked[1].DurationSec != 42 || linked[1].Label != "关联视频 2" {
+		t.Fatalf("linked[1] Media video fallback mismatch: %+v", linked[1])
+	}
+
+	// 4. classifyMediaPairStatusForSite guards BVID-matched Bilibili dynamic linked videos against duration drift,
+	// while still detecting duration drift on direct Bilibili videos (CID > 0).
+	if st := classifyMediaPairStatusForSite("bilibili",
+		ConflictMediaSideDTO{Kind: "video", MediaID: "BV1SAMEBVID", DurationSec: 600},
+		ConflictMediaSideDTO{Kind: "video", MediaID: "BV1SAMEBVID", DurationSec: 90},
+	); st != ConflictDiffStatusSame {
+		t.Fatalf("BVID-matched dynamic linked video status = %q, want %q", st, ConflictDiffStatusSame)
+	}
+	if st := classifyMediaPairStatusForSite("bilibili",
+		ConflictMediaSideDTO{Kind: "video", CID: 101, DurationSec: 600},
+		ConflictMediaSideDTO{Kind: "video", CID: 101, DurationSec: 90},
+	); st != ConflictDiffStatusChanged {
+		t.Fatalf("direct Bilibili video duration drift status = %q, want %q", st, ConflictDiffStatusChanged)
+	}
+}

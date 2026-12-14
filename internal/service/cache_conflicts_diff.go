@@ -264,7 +264,7 @@ func (b *Backend) InspectCacheConflictDiff(ctx context.Context, id string) (Cach
 	out.Local.Title = localTitle
 	out.Local.Text = localText
 	out.LocalLinks = extractLocalDiffLinks(localMeta, localText)
-	localMedia := extractLocalDiffMedia(localMeta)
+	localMedia := b.extractLocalDiffMedia(localMeta)
 
 	siteID, sErr := normalizeExplicitSiteID(rec.Site)
 	if sErr != nil {
@@ -357,7 +357,7 @@ func (b *Backend) InspectCacheConflictDiff(ctx context.Context, id string) (Cach
 			allConflictMediaPairsSame(out.MediaPairs) {
 			if savedMeta, ok := b.reconcileLiveBilibiliDupVideosConflict(rec.ItemKey); ok {
 				out.Local.Summary = summarizeLocalItem(savedMeta)
-				out.MediaPairs = alignConflictMediaPairsForSite(rec.Site, extractLocalDiffMedia(savedMeta), remoteMedia)
+				out.MediaPairs = alignConflictMediaPairsForSite(rec.Site, b.extractLocalDiffMedia(savedMeta), remoteMedia)
 				out.AutoResolved = true
 				out.AutoResolvedMessage = "源站与本地媒体一致，已自动消解该项误报冲突"
 				resolved = true
@@ -619,11 +619,32 @@ func extractLocalDiffText(meta library.ItemMetadata) (title, body string) {
 	return title, body
 }
 
+type localDiffItemLookup func(itemKey string) (library.ItemMetadata, bool)
+
+func (b *Backend) extractLocalDiffMedia(meta library.ItemMetadata) []ConflictMediaSideDTO {
+	var lookup localDiffItemLookup
+	if b != nil && b.lib != nil {
+		lookup = func(itemKey string) (library.ItemMetadata, bool) {
+			vMeta, ok, err := b.lib.GetItemMetaOnly(itemKey)
+			if err != nil || !ok {
+				return library.ItemMetadata{}, false
+			}
+			return vMeta, true
+		}
+	}
+	return extractLocalDiffMediaWithLookup(meta, lookup)
+}
+
 func extractLocalDiffMedia(meta library.ItemMetadata) []ConflictMediaSideDTO {
+	return extractLocalDiffMediaWithLookup(meta, nil)
+}
+
+func extractLocalDiffMediaWithLookup(meta library.ItemMetadata, lookup localDiffItemLookup) []ConflictMediaSideDTO {
 	if strings.TrimSpace(meta.ItemKey) == "" {
 		return nil
 	}
 	meta, _ = prepareMetaWithDerivedMediaIDs(meta)
+	coverOnlyRel := findLocalCoverOnlyRel(meta)
 	coverRel := findLocalCoverRel(meta)
 	var out []ConflictMediaSideDTO
 
@@ -678,16 +699,22 @@ func extractLocalDiffMedia(meta library.ItemMetadata) []ConflictMediaSideDTO {
 			label := fmt.Sprintf("图 %d", n)
 			rel := pg.Image
 			playRel := ""
+			isLivePhoto := pg.Kind == "live_photo" || pg.Kind == "motion" || strings.TrimSpace(pg.Motion) != ""
 			if pg.Kind == "video" && !pg.GIF {
 				kind = "video"
 				label = fmt.Sprintf("视频 %d", n)
-				rel = firstNonEmpty(pg.Cover, coverRel, pg.Image)
-				playRel = pg.Video
+				rel = firstNonEmpty(pg.Cover, coverOnlyRel, pg.Image)
+				playRel = firstNonEmpty(strings.TrimSpace(pg.Video), videoInfoFile(pg.VideoInfo))
 			} else if pg.GIF {
 				label = fmt.Sprintf("动图 %d", n)
-				rel = firstNonEmpty(pg.Image, pg.Cover, coverRel)
-			} else if pg.Kind == "live_photo" || strings.TrimSpace(pg.Motion) != "" {
+				rel = firstNonEmpty(pg.Image, pg.Cover, coverOnlyRel)
+				playRel = firstNonEmpty(strings.TrimSpace(pg.Video), videoInfoFile(pg.VideoInfo))
+			} else if isLivePhoto {
 				label = fmt.Sprintf("实况 %d", n)
+				if strings.TrimSpace(pg.Image) == "" && strings.TrimSpace(pg.Motion) != "" {
+					rel = firstNonEmpty(pg.Cover, coverOnlyRel)
+					playRel = strings.TrimSpace(pg.Motion)
+				}
 			}
 			var specs []string
 			if pg.Width > 0 && pg.Height > 0 {
@@ -699,7 +726,7 @@ func extractLocalDiffMedia(meta library.ItemMetadata) []ConflictMediaSideDTO {
 			if pg.VideoInfo != nil && strings.TrimSpace(pg.VideoInfo.QualityName) != "" {
 				specs = append(specs, pg.VideoInfo.QualityName)
 			}
-			if pg.Kind == "live_photo" || strings.TrimSpace(pg.Motion) != "" {
+			if isLivePhoto {
 				specs = append(specs, "实况")
 			}
 			if pg.GIF {
@@ -720,7 +747,7 @@ func extractLocalDiffMedia(meta library.ItemMetadata) []ConflictMediaSideDTO {
 				Width:        pg.Width,
 				Height:       pg.Height,
 				MediaID:      mediaID,
-				LivePhoto:    pg.Kind == "live_photo" || strings.TrimSpace(pg.Motion) != "",
+				LivePhoto:    isLivePhoto,
 				GIF:          pg.GIF,
 			})
 		}
@@ -744,12 +771,16 @@ func extractLocalDiffMedia(meta library.ItemMetadata) []ConflictMediaSideDTO {
 		if vidMediaID == "" && len(meta.AssetIDs) > 0 {
 			vidMediaID = library.SanitizeMediaToken(meta.AssetIDs[0])
 		}
+		vidCoverRel := coverRel
+		if len(meta.NotePages) > 0 {
+			vidCoverRel = coverOnlyRel
+		}
 		out = append(out, ConflictMediaSideDTO{
 			Kind:         "video",
 			Label:        "主视频",
 			Sublabel:     strings.Join(specs, " · "),
 			LocalItemKey: meta.ItemKey,
-			LocalRelPath: coverRel,
+			LocalRelPath: vidCoverRel,
 			PlayRelPath:  v.File,
 			DurationSec:  meta.Duration,
 			Width:        v.Width,
@@ -799,6 +830,38 @@ func extractLocalDiffMedia(meta library.ItemMetadata) []ConflictMediaSideDTO {
 				GIF:          mf.GIF,
 			})
 		case "video":
+			if mf.GIF {
+				imgIdx++
+				var specs []string
+				if mf.Width > 0 && mf.Height > 0 {
+					specs = append(specs, fmt.Sprintf("%d×%d", mf.Width, mf.Height))
+				}
+				if mf.Duration > 0 {
+					specs = append(specs, formatDiffDuration(mf.Duration))
+				}
+				specs = append(specs, "GIF")
+				gifMediaID := diffURLPathToken(mf.Source)
+				if gifMediaID == "" && imgIdx-1 < len(meta.AssetIDs) {
+					cand := strings.TrimSpace(meta.AssetIDs[imgIdx-1])
+					if cand != "" && !strings.HasPrefix(cand, "BV") && !strings.HasPrefix(cand, "video:") {
+						gifMediaID = cand
+					}
+				}
+				out = append(out, ConflictMediaSideDTO{
+					Kind:         "image",
+					Label:        fmt.Sprintf("动图 %d", imgIdx),
+					Sublabel:     strings.Join(specs, " · "),
+					LocalItemKey: meta.ItemKey,
+					LocalRelPath: coverOnlyRel,
+					PlayRelPath:  mf.Path,
+					DurationSec:  mf.Duration,
+					Width:        mf.Width,
+					Height:       mf.Height,
+					MediaID:      gifMediaID,
+					GIF:          true,
+				})
+				continue
+			}
 			vidIdx++
 			label := fmt.Sprintf("视频 %d", vidIdx)
 			var specs []string
@@ -813,7 +876,7 @@ func extractLocalDiffMedia(meta library.ItemMetadata) []ConflictMediaSideDTO {
 				Label:        label,
 				Sublabel:     strings.Join(specs, " · "),
 				LocalItemKey: meta.ItemKey,
-				LocalRelPath: coverRel,
+				LocalRelPath: coverOnlyRel,
 				PlayRelPath:  mf.Path,
 				DurationSec:  mf.Duration,
 				Width:        mf.Width,
@@ -824,28 +887,127 @@ func extractLocalDiffMedia(meta library.ItemMetadata) []ConflictMediaSideDTO {
 	// Bilibili dynamics store linked video references ("video:BV...") in meta.Videos.
 	dedupVideos, _ := library.DedupeVideoRefs(meta.Videos)
 	for _, ref := range dedupVideos {
-		bvid := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ref), "video:"))
+		bvid := strings.TrimSpace(library.NormalizeRawID("video", ref))
 		if bvid == "" {
 			continue
 		}
 		vidIdx++
-		out = append(out, ConflictMediaSideDTO{
+		side := ConflictMediaSideDTO{
 			Kind:         "video",
 			Label:        fmt.Sprintf("关联视频 %d", vidIdx),
 			Sublabel:     bvid,
 			LocalItemKey: meta.ItemKey,
-			LocalRelPath: coverRel,
+			LocalRelPath: coverOnlyRel,
 			MediaID:      bvid,
-		})
+		}
+		if lookup != nil {
+			refKey := library.CanonicalItemKey(meta.Site, "video", ref)
+			if vMeta, ok := lookup(refKey); ok {
+				side = buildLinkedLocalVideoSide(vMeta, refKey, bvid, vidIdx)
+			} else {
+				side.Sublabel = bvid + " · 本地未缓存"
+			}
+		}
+		out = append(out, side)
 	}
 	return out
 }
 
-func findLocalCoverRel(meta library.ItemMetadata) string {
+func buildLinkedLocalVideoSide(vMeta library.ItemMetadata, refKey, bvid string, vidIdx int) ConflictMediaSideDTO {
+	itemKey := firstNonEmpty(strings.TrimSpace(vMeta.ItemKey), refKey)
+	coverRel := findLocalCoverRel(vMeta)
+
+	var playRel string
+	var qualityName string
+	var codec string
+	partCount := len(vMeta.Parts)
+	partsDur := 0
+	for _, p := range vMeta.Parts {
+		if p.Duration > 0 {
+			partsDur += p.Duration
+		}
+		if playRel == "" && strings.TrimSpace(p.File) != "" {
+			playRel = strings.TrimSpace(p.File)
+			qualityName = strings.TrimSpace(p.Video.QualityName)
+			codec = strings.TrimSpace(p.Video.Codecs)
+		}
+	}
+	if playRel == "" && vMeta.DouyinVideo != nil && strings.TrimSpace(vMeta.DouyinVideo.File) != "" {
+		playRel = strings.TrimSpace(vMeta.DouyinVideo.File)
+		qualityName = strings.TrimSpace(vMeta.DouyinVideo.QualityName)
+		codec = strings.TrimSpace(vMeta.DouyinVideo.Codec)
+	}
+	mediaDur := 0
+	for _, mf := range vMeta.Media {
+		if mf.Role == "video" {
+			if mf.Duration > 0 {
+				mediaDur += mf.Duration
+			}
+			if playRel == "" && strings.TrimSpace(mf.Path) != "" {
+				playRel = strings.TrimSpace(mf.Path)
+			}
+		}
+	}
+
+	durSec := vMeta.Duration
+	if durSec <= 0 {
+		durSec = partsDur
+	}
+	if durSec <= 0 {
+		durSec = mediaDur
+	}
+
+	var specs []string
+	if partCount > 1 {
+		specs = append(specs, fmt.Sprintf("共 %d P", partCount))
+	}
+	if qualityName != "" {
+		specs = append(specs, qualityName)
+	}
+	if codec != "" {
+		specs = append(specs, codec)
+	}
+	if durSec > 0 {
+		specs = append(specs, formatDiffDuration(durSec))
+	}
+	if bvid != "" {
+		specs = append(specs, bvid)
+	}
+	if playRel == "" {
+		specs = append(specs, "未缓存视频文件")
+	}
+
+	return ConflictMediaSideDTO{
+		Kind:         "video",
+		Label:        firstNonEmpty(strings.TrimSpace(vMeta.Title), fmt.Sprintf("关联视频 %d", vidIdx)),
+		Sublabel:     strings.Join(specs, " · "),
+		LocalItemKey: itemKey,
+		LocalRelPath: coverRel,
+		PlayRelPath:  playRel,
+		DurationSec:  durSec,
+		MediaID:      bvid,
+	}
+}
+
+func videoInfoFile(info *library.DouyinVideoInfo) string {
+	if info == nil {
+		return ""
+	}
+	return strings.TrimSpace(info.File)
+}
+
+func findLocalCoverOnlyRel(meta library.ItemMetadata) string {
 	for _, mf := range meta.Media {
 		if mf.Role == "cover" && strings.TrimSpace(mf.Path) != "" {
 			return mf.Path
 		}
+	}
+	return ""
+}
+
+func findLocalCoverRel(meta library.ItemMetadata) string {
+	if rel := findLocalCoverOnlyRel(meta); rel != "" {
+		return rel
 	}
 	for _, mf := range meta.Media {
 		if mf.Role == "image" && strings.TrimSpace(mf.Path) != "" {
@@ -1495,7 +1657,16 @@ func classifyMediaPairStatusForSite(siteName string, loc, rem ConflictMediaSideD
 	if loc.MediaID != "" && rem.MediaID != "" && !diffMediaIDsMatch(siteName, loc.MediaID, rem.MediaID, rem.RemoteURL) {
 		return ConflictDiffStatusChanged
 	}
-	if loc.DurationSec > 0 && rem.DurationSec > 0 {
+	// Bilibili dynamic linked videos match by BVID (CID == 0). The linked video item's
+	// cached total duration may differ from the dynamic card summary (e.g. multi-P total
+	// vs card duration or separate video edit), so BVID equality must not be downgraded
+	// to "changed" on duration drift or break dup-video auto-reconciliation.
+	isBiliDynamicLinkedVideo := (siteName == "" || strings.EqualFold(strings.TrimSpace(siteName), "bilibili")) &&
+		loc.Kind == "video" &&
+		loc.CID == 0 && rem.CID == 0 &&
+		strings.HasPrefix(loc.MediaID, "BV") &&
+		loc.MediaID == rem.MediaID
+	if !isBiliDynamicLinkedVideo && loc.DurationSec > 0 && rem.DurationSec > 0 {
 		diff := loc.DurationSec - rem.DurationSec
 		if diff < 0 {
 			diff = -diff
