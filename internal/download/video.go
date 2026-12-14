@@ -617,79 +617,85 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		}
 	}()
 	if plan.Mode == "dash" {
-		videoCandidates := make([]site.SelectedVideoStream, 0, 1+len(plan.FallbackVideos))
-		videoCandidates = append(videoCandidates, plan.Video)
-		videoCandidates = append(videoCandidates, plan.FallbackVideos...)
+		downloadVideo := func() error {
+			videoCandidates := make([]site.SelectedVideoStream, 0, 1+len(plan.FallbackVideos))
+			videoCandidates = append(videoCandidates, plan.Video)
+			videoCandidates = append(videoCandidates, plan.FallbackVideos...)
 
-		var (
-			chosenVideo site.SelectedVideoStream
-			chosenRel   string
-			n           int64
-			hash        string
-			firstErr    error
-			lastErr     error
-			lastRel     string
-			downloaded  bool
-		)
-		for idx, cand := range videoCandidates {
-			// The DASH streams are only material for the MP4: they carry a
-			// temporary name the whole time, so an export folder never shows a
-			// finished-looking file that is not part of the item (remote.md §6.1).
-			legacyV := fmt.Sprintf("P%02d.video-%d-%d.m4s", localPage, cand.Quality, cand.CodecID)
-			vRel := storage.TempPrefix + legacyV
-			m.adoptLegacyName(t, meta.ItemDir, legacyV, vRel)
-			candPath := filepath.Join(meta.ItemDir, vRel)
-			m.setFileProgress(t, "video_stream", vRel, "downloading", 0, 0, 0)
-			gotN, gotHash, dErr := m.downloadStreamWithRefresh(ctx, cand.URLs, candPath, t, videoURLsFor(cand))
-			if dErr == nil {
-				chosenVideo = cand
-				chosenRel = vRel
-				vPath = candPath
-				n = gotN
-				hash = gotHash
-				downloaded = true
-				break
+			var (
+				chosenVideo site.SelectedVideoStream
+				chosenRel   string
+				n           int64
+				hash        string
+				firstErr    error
+				lastErr     error
+				lastRel     string
+				downloaded  bool
+			)
+			for idx, cand := range videoCandidates {
+				// The DASH streams are only material for the MP4: they carry a
+				// temporary name the whole time, so an export folder never shows a
+				// finished-looking file that is not part of the item (remote.md §6.1).
+				legacyV := fmt.Sprintf("P%02d.video-%d-%d.m4s", localPage, cand.Quality, cand.CodecID)
+				vRel := storage.TempPrefix + legacyV
+				m.adoptLegacyName(t, meta.ItemDir, legacyV, vRel)
+				candPath := filepath.Join(meta.ItemDir, vRel)
+				m.setFileProgress(t, "video_stream", vRel, "downloading", 0, 0, 0)
+				gotN, gotHash, dErr := m.downloadStreamWithRefresh(ctx, cand.URLs, candPath, t, videoURLsFor(cand))
+				if dErr == nil {
+					chosenVideo = cand
+					chosenRel = vRel
+					vPath = candPath
+					n = gotN
+					hash = gotHash
+					downloaded = true
+					break
+				}
+				if firstErr == nil {
+					firstErr = dErr
+				}
+				lastErr = dErr
+				lastRel = vRel
+				if idx+1 >= len(videoCandidates) || !shouldFallbackBilibiliVideoCodec(ctx, candPath, dErr) {
+					break
+				}
+				nextCand := videoCandidates[idx+1]
+				_ = os.Remove(candPath + ".part")
+				m.removeTempTaskProgress(t, vRel)
+				m.logf("INFO", "download codec fallback: site=bilibili task=%s page=P%02d qn=%d from_codec=%d to_codec=%d",
+					taskLogID(t), page.Page, cand.Quality, cand.CodecID, nextCand.CodecID)
 			}
-			if firstErr == nil {
-				firstErr = dErr
+			if !downloaded {
+				retErr := selectBilibiliVideoFallbackError(firstErr, lastErr)
+				if isSiblingTaskFileOwnedError(retErr) {
+					m.removeTempTaskProgress(t, lastRel)
+				} else if hasProtectedLocal && !isPauseOrStopDownloadError(ctx, retErr) && !isStorageError(retErr) && isTempStagingPath(lastRel) && taskOwnsRel(t, meta.ItemDir, lastRel) {
+					m.removeProtectedTempFile(t, meta.ItemDir, lastRel)
+				} else {
+					m.markVideoDownloadInterrupted(ctx, t, "video_stream", lastRel, retErr)
+				}
+				return retErr
 			}
-			lastErr = dErr
-			lastRel = vRel
-			if idx+1 >= len(videoCandidates) || !shouldFallbackBilibiliVideoCodec(ctx, candPath, dErr) {
-				break
+			part.Video = library.PartVideoInfo{
+				Quality:     chosenVideo.Quality,
+				QualityName: chosenVideo.QualityName,
+				CodecID:     chosenVideo.CodecID,
+				Codecs:      chosenVideo.Codecs,
+				Width:       chosenVideo.Width,
+				Height:      chosenVideo.Height,
+				FrameRate:   chosenVideo.FrameRate,
+				Bitrate:     int64(chosenVideo.Bandwidth),
 			}
-			nextCand := videoCandidates[idx+1]
-			_ = os.Remove(candPath + ".part")
-			m.removeTempTaskProgress(t, vRel)
-			m.logf("INFO", "download codec fallback: site=bilibili task=%s page=P%02d qn=%d from_codec=%d to_codec=%d",
-				taskLogID(t), page.Page, cand.Quality, cand.CodecID, nextCand.CodecID)
-		}
-		if !downloaded {
-			retErr := selectBilibiliVideoFallbackError(firstErr, lastErr)
-			if isSiblingTaskFileOwnedError(retErr) {
-				m.removeTempTaskProgress(t, lastRel)
-			} else if hasProtectedLocal && !isPauseOrStopDownloadError(ctx, retErr) && !isStorageError(retErr) && isTempStagingPath(lastRel) && taskOwnsRel(t, meta.ItemDir, lastRel) {
-				m.removeProtectedTempFile(t, meta.ItemDir, lastRel)
-			} else {
-				m.markVideoDownloadInterrupted(ctx, t, "video_stream", lastRel, retErr)
+			intermediate = append(intermediate, library.MediaFile{Role: "video_stream", Path: chosenRel, Bytes: n, SHA256: hash})
+			if !hasProtectedLocal {
+				meta.Media = mergeMediaFiles(meta.Media, intermediate)
 			}
-			return retErr
+			return nil
 		}
-		part.Video = library.PartVideoInfo{
-			Quality:     chosenVideo.Quality,
-			QualityName: chosenVideo.QualityName,
-			CodecID:     chosenVideo.CodecID,
-			Codecs:      chosenVideo.Codecs,
-			Width:       chosenVideo.Width,
-			Height:      chosenVideo.Height,
-			FrameRate:   chosenVideo.FrameRate,
-			Bitrate:     int64(chosenVideo.Bandwidth),
-		}
-		intermediate = append(intermediate, library.MediaFile{Role: "video_stream", Path: chosenRel, Bytes: n, SHA256: hash})
-		if !hasProtectedLocal {
-			meta.Media = mergeMediaFiles(meta.Media, intermediate)
-		}
-		if plan.Audio != nil {
+		downloadAudio := func() error {
+			if plan.Audio == nil {
+				return nil
+			}
 			part.Audio = library.PartAudioInfo{Quality: plan.Audio.Quality, Name: plan.Audio.Name, SavedAs: mp4Rel}
 			mainAudio := plan.Audio
 			isHigh := plan.Audio.Quality == 30250 || plan.Audio.Quality == 30251
@@ -868,6 +874,25 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 					meta.Media = mergeMediaFiles(meta.Media, intermediate)
 				}
 				clearMissing(&meta, fmt.Sprintf("P%02d.audio", localPage))
+			}
+			return nil
+		}
+		// Audio-only upgrades (e.g. already-4K video upgrading 30232 -> 30280 or
+		// Hi-Res/Dolby) validate and download audio first so a strictAudioFloor
+		// failure exits fast without downloading multi-MB video streams first.
+		if upgrade && !videoUpgraded && plan.Audio != nil {
+			if err := downloadAudio(); err != nil {
+				return err
+			}
+			if err := downloadVideo(); err != nil {
+				return err
+			}
+		} else {
+			if err := downloadVideo(); err != nil {
+				return err
+			}
+			if err := downloadAudio(); err != nil {
+				return err
 			}
 		}
 		m.setFileProgress(t, "video", mp4Rel, "verifying", 0, 0, 0)

@@ -737,9 +737,19 @@ func TestProtectedUpgradeNetworkPauseRetainsTempStreamsForResumeAndCleansOnCance
 			if _, err := mgr.Cancel(upg.TaskID); err != nil {
 				t.Fatalf("Cancel: %v", err)
 			}
+			// Bounded poll: if the worker goroutine had not yet removed itself from
+			// activeRun when Cancel ran, cleanup completes in the worker's post-runTask hook.
+			deadline := time.Now().Add(5 * time.Second)
 			for _, p := range []string{vidTemp, audPart} {
-				if _, err := os.Stat(p); !os.IsNotExist(err) {
-					t.Fatalf("expected %s cleaned on Cancel, stat err=%v", p, err)
+				for {
+					_, statErr := os.Stat(p)
+					if os.IsNotExist(statErr) {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("expected %s cleaned on Cancel, stat err=%v", p, statErr)
+					}
+					time.Sleep(10 * time.Millisecond)
 				}
 			}
 			if raw, err := os.ReadFile(origMP4); err != nil || !bytes.Equal(raw, origBody) {

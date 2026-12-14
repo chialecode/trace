@@ -156,10 +156,11 @@ func TestDownloadRangeAllBlockedRedirectsReturnsUnavailableAndSkipsSameHostRefre
 	if got := refreshCalls.Load(); got != 1 {
 		t.Fatalf("refreshCalls = %d, want 1", got)
 	}
-	// Initial pass tries the 2 valid URLs once each (2 hits); refresh returns only
-	// already-failed host so redundant 2nd download loop is skipped (still 2 hits total!).
-	if got := redirHits.Load(); got != 2 {
-		t.Fatalf("redirHits = %d, want 2 (must skip redundant 2nd pass on same failed host)", got)
+	// Initial pass skips the 2nd URL sharing badMirror's redirectBlocked origin host
+	// (1 hit), and refresh returns only the already-blocked host so the redundant
+	// 2nd download loop is skipped (still 1 hit total!).
+	if got := redirHits.Load(); got != 1 {
+		t.Fatalf("redirHits = %d, want 1 (must skip same-host duplicate and redundant 2nd pass on blocked host)", got)
 	}
 }
 
