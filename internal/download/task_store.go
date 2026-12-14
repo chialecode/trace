@@ -1314,16 +1314,41 @@ func (m *Manager) markVideoDownloadInterrupted(ctx context.Context, t *Task, rol
 	m.setFileError(t, role, relPath, err.Error())
 }
 
-func taskExactFileExistsOnDisk(itemDir string, f TaskFileProgress) bool {
-	root := itemDir
-	rel := f.Path
-	if f.ItemDir != "" {
-		root = f.ItemDir
+// stripLinkedTaskProgressPrefix strips a child task's ProgressPrefix
+// ("videos/<bvid>/") from a slash-normalized relative path when the file entry
+// carries its own ItemDir. Genuine subdirectories (e.g. "images/01.jpg") and
+// traversal segments (".", "..") are never stripped.
+func stripLinkedTaskProgressPrefix(rel string) (prefix, stripped string) {
+	if !strings.HasPrefix(rel, "videos/") {
+		return "", rel
 	}
-	if strings.TrimSpace(root) == "" || isSwapStageDir(root) {
+	rest := strings.TrimPrefix(rel, "videos/")
+	slash := strings.IndexByte(rest, '/')
+	if slash <= 0 || slash+1 >= len(rest) {
+		return "", rel
+	}
+	seg := rest[:slash]
+	if seg == "." || seg == ".." {
+		return "", rel
+	}
+	return rel[:len("videos/")+slash+1], rest[slash+1:]
+}
+
+func taskFileDiskRootAndRel(itemDir string, f TaskFileProgress) (root, rel, prefix string) {
+	root = strings.TrimSpace(itemDir)
+	rel = filepath.ToSlash(strings.TrimSpace(f.Path))
+	if fDir := strings.TrimSpace(f.ItemDir); fDir != "" {
+		root = fDir
+		prefix, rel = stripLinkedTaskProgressPrefix(rel)
+	}
+	return root, rel, prefix
+}
+
+func taskExactFileExistsOnDisk(itemDir string, f TaskFileProgress) bool {
+	root, rel, _ := taskFileDiskRootAndRel(itemDir, f)
+	if root == "" || isSwapStageDir(root) {
 		return false
 	}
-	rel = filepath.ToSlash(strings.TrimSpace(rel))
 	if rel == "" || isStageSubpath(rel) {
 		return false
 	}
@@ -1336,15 +1361,10 @@ func taskExactFileExistsOnDisk(itemDir string, f TaskFileProgress) bool {
 }
 
 func taskFileExistsOnDisk(itemDir string, f TaskFileProgress) bool {
-	root := itemDir
-	rel := f.Path
-	if f.ItemDir != "" {
-		root = f.ItemDir
-	}
-	if strings.TrimSpace(root) == "" || isSwapStageDir(root) {
+	root, rel, _ := taskFileDiskRootAndRel(itemDir, f)
+	if root == "" || isSwapStageDir(root) {
 		return false
 	}
-	rel = filepath.ToSlash(strings.TrimSpace(rel))
 	if rel == "" || isStageSubpath(rel) {
 		return false
 	}
@@ -1951,9 +1971,12 @@ func siblingTaskOwnsFile(sibling Task, root, rel, baseRel string) bool {
 		if matches(file.Path) {
 			return true
 		}
-		if file.ItemDir != "" && linkedPrefix != "" {
+		if file.ItemDir != "" {
 			fp := filepath.ToSlash(file.Path)
-			if strings.HasPrefix(fp, linkedPrefix) && matches(strings.TrimPrefix(fp, linkedPrefix)) {
+			if linkedPrefix != "" && strings.HasPrefix(fp, linkedPrefix) && matches(strings.TrimPrefix(fp, linkedPrefix)) {
+				return true
+			}
+			if _, stripped := stripLinkedTaskProgressPrefix(fp); stripped != fp && matches(stripped) {
 				return true
 			}
 		}
@@ -2002,8 +2025,12 @@ func (m *Manager) claimTaskFile(t *Task, root, rel, finalPath string) error {
 			ownerBaseID = taskFileIdentity(t.ProgressPrefix + baseRel)
 		}
 		for _, file := range t.ProgressOwner.Files {
+			fileRoot := t.ProgressOwner.ItemDir
+			if file.ItemDir != "" {
+				fileRoot = file.ItemDir
+			}
 			id := taskFileIdentity(file.Path)
-			if (id == ownerRelID || (ownerBaseID != "" && id == ownerBaseID)) && sameTaskDir(file.ItemDir, root) && taskFileOwned(file) {
+			if (id == ownerRelID || (ownerBaseID != "" && id == ownerBaseID)) && sameTaskDir(fileRoot, root) && taskFileOwned(file) {
 				owned = true
 			}
 		}
@@ -2166,7 +2193,7 @@ func cleanTaskPartFiles(t Task) {
 }
 
 func cleanPrunedTaskPartFiles(before Task, kept []TaskFileProgress) {
-	if before.ItemDir == "" || len(before.Files) == 0 {
+	if len(before.Files) == 0 {
 		return
 	}
 	keptIdentities := make(map[string]bool, len(kept))
@@ -2177,16 +2204,16 @@ func cleanPrunedTaskPartFiles(before Task, kept []TaskFileProgress) {
 }
 
 func cleanTaskPartFilesExcluding(t Task, excludeIdentities map[string]bool) {
-	if t.ItemDir == "" {
+	if len(t.Files) == 0 {
 		return
 	}
 	for _, file := range t.Files {
 		if len(excludeIdentities) > 0 && excludeIdentities[taskFileIdentity(file.Path)] {
 			continue
 		}
-		root, rel := t.ItemDir, file.Path
-		if file.ItemDir != "" {
-			root, rel = file.ItemDir, filepath.Base(file.Path)
+		root, rel, prefix := taskFileDiskRootAndRel(t.ItemDir, file)
+		if root == "" || isSwapStageDir(root) || rel == "" || isStageSubpath(rel) {
+			continue
 		}
 		rel = taskFileIdentity(rel)
 		isTemp := isTempStagingPath(rel)
@@ -2209,7 +2236,11 @@ func cleanTaskPartFilesExcluding(t Task, excludeIdentities map[string]bool) {
 			candidates = append(candidates, rel)
 		}
 		for _, pending := range candidates {
-			if len(excludeIdentities) > 0 && (excludeIdentities[taskFileIdentity(pending)] || excludeIdentities[taskFileIdentity(taskFileIdentity(pending))]) {
+			pendingKey := pending
+			if prefix != "" {
+				pendingKey = prefix + pending
+			}
+			if len(excludeIdentities) > 0 && (excludeIdentities[taskFileIdentity(pendingKey)] || excludeIdentities[taskFileIdentity(taskFileIdentity(pendingKey))]) {
 				continue
 			}
 			partPath, err := library.ResolveItemPath(root, pending)
