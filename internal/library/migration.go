@@ -140,10 +140,23 @@ func (s *Store) moveRegisteredCacheContext(ctx context.Context, newDir string, o
 	emit(CacheMigrationProgress{Stage: "scanning"})
 	s.mu.RLock()
 	oldDir := s.cacheDir
-	items, err := s.listAllItemsLocked()
+	rawRows, err := s.listAllRawItemsLocked()
 	s.mu.RUnlock()
 	if err != nil {
 		return RebuildReport{}, err
+	}
+	parseHook := loadParseItemRowHook()
+	var items []ItemMetadata
+	if len(rawRows) > 0 {
+		items = make([]ItemMetadata, 0, len(rawRows))
+		for i := range rawRows {
+			meta, pErr := decodeRawItemRow(rawRows[i], "MigrateCacheDir", parseHook)
+			rawRows[i].jsonData = ""
+			if pErr != nil {
+				return RebuildReport{}, pErr
+			}
+			items = append(items, meta)
+		}
 	}
 	if samePath(oldDir, newDir) {
 		if err := ctx.Err(); err != nil {

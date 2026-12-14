@@ -728,7 +728,14 @@ func (b *Backend) scheduleDueDelayedQualityRechecks(ctx context.Context, now tim
 		if b.requireSiteLogin(sid) != nil {
 			continue
 		}
-		items, err := b.lib.ListItemsMetaOnlyBySite(string(sid))
+		includeRetries := sid == site.Weibo || (sid == site.Douyin && allowDouyinOriginal)
+		items, err := b.lib.ListDelayedQualityRecheckCandidatesBySite(library.DelayedQualityRecheckFilter{
+			Site:                   string(sid),
+			Now:                    now,
+			MaxCacheDelay:          delayedQualityCacheWindow,
+			MinPublishAge:          delayedQualityWaitDefault,
+			IncludeRetryCandidates: includeRetries,
+		})
 		if err != nil {
 			b.logError("DelayedQualityRecheck.ListItems", err)
 			continue

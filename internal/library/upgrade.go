@@ -17,49 +17,25 @@ func (s *Store) UpgradeCandidates(limit int) ([]ItemMetadata, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 50
 	}
-	s.mu.RLock()
-	allowMoved := s.allowMovedFiles
-	rows, err := s.db.Query(`
-		SELECT json_data, item_dir, status, total_bytes, upgrade_available, upgrade_hint
-		FROM library_items
-		WHERE site = 'bilibili' AND kind = 'video'
-			AND ` + notArchivedSnapshotSQL + `
-			AND ` + notSyntheticLocalSQL + `
-			AND NOT ` + pausedAutoRecheckActiveSQL() + `
-	`)
+	whereSQL := `site = 'bilibili' AND kind = 'video'
+		AND ` + notArchivedSnapshotSQL + `
+		AND ` + notSyntheticLocalSQL + `
+		AND NOT ` + pausedAutoRecheckActiveSQL()
+	rawRows, allowMoved, multiChunk, err := s.scanRawItemRowsChunked("UpgradeCandidates", whereSQL, nil)
 	if err != nil {
-		s.mu.RUnlock()
 		return nil, err
 	}
+
+	decoded := decodeRawItemRowsSkipInvalid(rawRows, "UpgradeCandidates", multiChunk)
 	var items []ItemMetadata
-	for rows.Next() {
-		var jsonStr, itemDir, status, upHint string
-		var totalBytes int64
-		var upAvail int
-		if err := rows.Scan(&jsonStr, &itemDir, &status, &totalBytes, &upAvail, &upHint); err != nil {
-			_ = rows.Close()
-			s.mu.RUnlock()
-			return nil, err
+	if len(decoded) > 0 {
+		items = make([]ItemMetadata, 0, len(decoded))
+		for _, meta := range decoded {
+			if meta.IsSyntheticLocal() || IsAutoRecheckSkipped(meta) {
+				continue
+			}
+			items = append(items, meta)
 		}
-		meta, err := ParseItemMetadata([]byte(jsonStr))
-		if err != nil {
-			continue
-		}
-		meta.ItemDir = itemDir
-		meta.Status = status
-		meta.TotalBytes = totalBytes
-		meta.UpgradeAvailable = upAvail == 1
-		meta.UpgradeHint = upHint
-		if meta.IsSyntheticLocal() || IsAutoRecheckSkipped(meta) {
-			continue
-		}
-		items = append(items, meta)
-	}
-	rowErr := rows.Err()
-	_ = rows.Close()
-	s.mu.RUnlock()
-	if rowErr != nil {
-		return nil, rowErr
 	}
 	sort.SliceStable(items, func(i, j int) bool {
 		ti, _ := time.Parse(time.RFC3339, items[i].UpgradeCheckedAt)

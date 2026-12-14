@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -73,6 +74,234 @@ var (
 	writeItemJSONHook   func(itemJSONPath string)
 )
 
+// parseItemRowHook is an optional test-only hook invoked right before
+// ParseItemMetadata decodes a scanned SQLite row in lock-free read paths so
+// concurrency tests can verify that Store.mu is never held during JSON
+// unmarshaling.
+var (
+	parseItemRowHookMu sync.Mutex
+	parseItemRowHook   func(op string)
+)
+
+// rawScanRowIDChunkSize bounds how many contiguous library_items table rows a
+// full-table or per-site bulk read inspects under a single Store.mu.RLock() so
+// concurrent writers (such as live recording index-only checkpoints) never wait
+// behind a long SQLite scan even on 20k+ item libraries.
+const rawScanRowIDChunkSize = 2000
+
+// chunkScanBoundaryHook is an optional test-only hook invoked between bounded
+// rowid chunks after Store.mu.RUnlock() so concurrency tests can verify that
+// multi-chunk scans yield the lock to concurrent writers between chunks.
+var (
+	chunkScanBoundaryHookMu sync.Mutex
+	chunkScanBoundaryHook   func(op string, chunk int)
+)
+
+func loadChunkScanBoundaryHook() func(op string, chunk int) {
+	chunkScanBoundaryHookMu.Lock()
+	hook := chunkScanBoundaryHook
+	chunkScanBoundaryHookMu.Unlock()
+	return hook
+}
+
+func loadParseItemRowHook() func(op string) {
+	parseItemRowHookMu.Lock()
+	hook := parseItemRowHook
+	parseItemRowHookMu.Unlock()
+	return hook
+}
+
+// rawItemRow holds the raw SQLite columns scanned under Store.mu.RLock so the
+// lock and SQLite cursor can be closed immediately before running
+// ParseItemMetadata (json.Unmarshal) lock-free.
+type rawItemRow struct {
+	jsonData   string
+	itemDir    string
+	status     string
+	totalBytes int64
+	upAvail    int
+	upHint     string
+}
+
+type rawKeyedItemRow struct {
+	itemKey string
+	rawID   string
+	rawItemRow
+}
+
+func scanRawItemRows(rows *sql.Rows) ([]rawItemRow, error) {
+	var rawRows []rawItemRow
+	for rows.Next() {
+		var r rawItemRow
+		if err := rows.Scan(&r.jsonData, &r.itemDir, &r.status, &r.totalBytes, &r.upAvail, &r.upHint); err != nil {
+			return nil, err
+		}
+		rawRows = append(rawRows, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return rawRows, nil
+}
+
+func decodeRawItemRow(r rawItemRow, op string, hook func(string)) (ItemMetadata, error) {
+	if hook != nil {
+		hook(op)
+	}
+	meta, err := ParseItemMetadata([]byte(r.jsonData))
+	if err != nil {
+		return ItemMetadata{}, err
+	}
+	applyRowRuntimeFields(&meta, r.itemDir, r.status, r.totalBytes, r.upAvail, r.upHint)
+	return meta, nil
+}
+
+func (s *Store) rawScanChunkSize() int {
+	if s != nil && s.rawScanChunkOverride > 0 {
+		return s.rawScanChunkOverride
+	}
+	return rawScanRowIDChunkSize
+}
+
+// scanRawItemRowsChunked scans library_items rows matching whereSQL in bounded
+// contiguous rowid windows, closing rows and releasing Store.mu.RLock() after
+// every window so concurrent writers (e.g. live SaveRecordingCheckpointIndexOnly)
+// never stall behind large SQLite scans. It also reports allowMovedFiles read
+// under lock and whether more than one chunk was needed (so callers can
+// deduplicate any rare delete+reinsert across chunk boundaries).
+func (s *Store) scanRawItemRowsChunked(op, whereSQL string, args []any) (rawRows []rawItemRow, allowMoved bool, multiChunk bool, err error) {
+	chunkSize := int64(s.rawScanChunkSize())
+	var chunkQuery string
+	if strings.TrimSpace(whereSQL) != "" {
+		chunkQuery = `SELECT json_data, item_dir, status, total_bytes, upgrade_available, upgrade_hint
+			FROM library_items
+			WHERE rowid >= ? AND rowid <= ? AND (` + whereSQL + `)
+			ORDER BY rowid ASC`
+	} else {
+		chunkQuery = `SELECT json_data, item_dir, status, total_bytes, upgrade_available, upgrade_hint
+			FROM library_items
+			WHERE rowid >= ? AND rowid <= ?
+			ORDER BY rowid ASC`
+	}
+	chunkArgs := make([]any, 2+len(args))
+	copy(chunkArgs[2:], args)
+	boundaryHook := loadChunkScanBoundaryHook()
+
+	var cursor int64
+	hasCursor := false
+	chunkIdx := 0
+	for {
+		s.mu.RLock()
+		if chunkIdx == 0 {
+			allowMoved = s.allowMovedFiles
+		}
+		var nextRowID, maxRowID int64
+		if hasCursor {
+			err = s.db.QueryRow(
+				`SELECT rowid FROM library_items WHERE rowid > ? ORDER BY rowid ASC LIMIT 1`,
+				cursor,
+			).Scan(&nextRowID)
+		} else {
+			err = s.db.QueryRow(
+				`SELECT rowid FROM library_items ORDER BY rowid ASC LIMIT 1`,
+			).Scan(&nextRowID)
+		}
+		if err != nil {
+			s.mu.RUnlock()
+			if errors.Is(err, sql.ErrNoRows) {
+				break
+			}
+			return nil, allowMoved, multiChunk, err
+		}
+		if err = s.db.QueryRow(
+			`SELECT rowid FROM library_items ORDER BY rowid DESC LIMIT 1`,
+		).Scan(&maxRowID); err != nil {
+			s.mu.RUnlock()
+			if errors.Is(err, sql.ErrNoRows) {
+				break
+			}
+			return nil, allowMoved, multiChunk, err
+		}
+		if maxRowID < nextRowID {
+			s.mu.RUnlock()
+			break
+		}
+		chunkEnd := maxRowID
+		done := true
+		if nextRowID <= math.MaxInt64-chunkSize {
+			if limitEnd := nextRowID + chunkSize - 1; limitEnd < maxRowID {
+				chunkEnd = limitEnd
+				done = false
+			}
+		}
+
+		chunkArgs[0] = nextRowID
+		chunkArgs[1] = chunkEnd
+		rows, qErr := s.db.Query(chunkQuery, chunkArgs...)
+		if qErr != nil {
+			s.mu.RUnlock()
+			return nil, allowMoved, multiChunk, qErr
+		}
+		var scanErr error
+		for rows.Next() {
+			var r rawItemRow
+			if sErr := rows.Scan(&r.jsonData, &r.itemDir, &r.status, &r.totalBytes, &r.upAvail, &r.upHint); sErr != nil {
+				scanErr = sErr
+				break
+			}
+			rawRows = append(rawRows, r)
+		}
+		if scanErr == nil {
+			scanErr = rows.Err()
+		}
+		_ = rows.Close()
+		s.mu.RUnlock()
+		if scanErr != nil {
+			return nil, allowMoved, multiChunk, scanErr
+		}
+
+		chunkIdx++
+		cursor = chunkEnd
+		hasCursor = true
+		if done {
+			break
+		}
+		multiChunk = true
+		if boundaryHook != nil {
+			boundaryHook(op, chunkIdx)
+		}
+	}
+	return rawRows, allowMoved, multiChunk, nil
+}
+
+func decodeRawItemRowsSkipInvalid(rawRows []rawItemRow, op string, dedup bool) []ItemMetadata {
+	if len(rawRows) == 0 {
+		return nil
+	}
+	hook := loadParseItemRowHook()
+	out := make([]ItemMetadata, 0, len(rawRows))
+	var seenIdx map[string]int
+	if dedup {
+		seenIdx = make(map[string]int, len(rawRows))
+	}
+	for i := range rawRows {
+		meta, err := decodeRawItemRow(rawRows[i], op, hook)
+		rawRows[i].jsonData = ""
+		if err != nil {
+			continue
+		}
+		if dedup {
+			if prev, exists := seenIdx[meta.ItemKey]; exists {
+				out[prev] = meta
+				continue
+			}
+			seenIdx[meta.ItemKey] = len(out)
+		}
+		out = append(out, meta)
+	}
+	return out
+}
+
 // Store manages the local cache library (item.json files + SQLite index + unified feed).
 type Store struct {
 	rebuildMu              sync.Mutex
@@ -91,6 +320,7 @@ type Store struct {
 	onSaved                []func(ItemMetadata)
 	onDeleted              []func(ItemMetadata, bool)
 	onRebuildWalk          func()
+	rawScanChunkOverride   int
 	allowMovedFiles        bool
 	deferSwapRecovery      bool
 	itemLocker             func(itemKey string) (unlock func(), err error)
@@ -760,34 +990,58 @@ type LiveStagingRef struct {
 }
 
 // ListLiveStagingRefs returns all indexed live items' staging references
-// (ItemKey, ItemDir, PendingParts, Live.PendingFile) in a single lock-held
-// SQLite query with zero OFFSET pagination drift.
+// (ItemKey, ItemDir, PendingParts, Live.PendingFile) scanned in a single
+// lock-held SQLite query with zero OFFSET pagination drift, with JSON parsing
+// performed lock-free after Store.mu.RLock is released.
 func (s *Store) ListLiveStagingRefs() ([]LiveStagingRef, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	type rawStagingRow struct {
+		itemKey  string
+		itemDir  string
+		jsonData string
+	}
 
+	s.mu.RLock()
 	rows, err := s.db.Query(`SELECT item_key, item_dir, json_data FROM library_items WHERE kind = 'live'`)
 	if err != nil {
+		s.mu.RUnlock()
 		return nil, err
 	}
-	defer rows.Close()
-
-	var out []LiveStagingRef
+	var rawRows []rawStagingRow
+	var scanErr error
 	for rows.Next() {
-		var (
-			itemKey  string
-			itemDir  string
-			jsonData string
-		)
-		if err := rows.Scan(&itemKey, &itemDir, &jsonData); err != nil {
-			return nil, err
+		var r rawStagingRow
+		if err := rows.Scan(&r.itemKey, &r.itemDir, &r.jsonData); err != nil {
+			scanErr = err
+			break
 		}
+		rawRows = append(rawRows, r)
+	}
+	if scanErr == nil {
+		scanErr = rows.Err()
+	}
+	_ = rows.Close()
+	s.mu.RUnlock()
+	if scanErr != nil {
+		return nil, scanErr
+	}
+	if len(rawRows) == 0 {
+		return nil, nil
+	}
+
+	hook := loadParseItemRowHook()
+	out := make([]LiveStagingRef, 0, len(rawRows))
+	for i := range rawRows {
+		r := rawRows[i]
+		rawRows[i].jsonData = ""
 		ref := LiveStagingRef{
-			ItemKey: itemKey,
-			ItemDir: itemDir,
+			ItemKey: r.itemKey,
+			ItemDir: r.itemDir,
 		}
-		if strings.TrimSpace(jsonData) != "" {
-			if meta, pErr := ParseItemMetadata([]byte(jsonData)); pErr == nil {
+		if strings.TrimSpace(r.jsonData) != "" {
+			if hook != nil {
+				hook("ListLiveStagingRefs")
+			}
+			if meta, pErr := ParseItemMetadata([]byte(r.jsonData)); pErr == nil {
 				if meta.ItemKey != "" {
 					ref.ItemKey = meta.ItemKey
 				}
@@ -801,7 +1055,7 @@ func (s *Store) ListLiveStagingRefs() ([]LiveStagingRef, error) {
 		}
 		out = append(out, ref)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (s *Store) saveItem(itemDir string, meta ItemMetadata, checkHash bool) (ItemMetadata, error) {
@@ -1162,10 +1416,14 @@ func (s *Store) UpsertFeedEntry(entry FeedEntry) error {
 func (s *Store) GetItem(keyOrID string) (ItemMetadata, bool, error) {
 	s.mu.RLock()
 	allowMoved := s.allowMovedFiles
-	meta, ok, err := s.getItemLocked(keyOrID)
+	raw, ok, err := s.getItemRawLocked(keyOrID)
 	s.mu.RUnlock()
 	if err != nil || !ok {
-		return meta, ok, err
+		return ItemMetadata{}, ok, err
+	}
+	meta, err := decodeRawItemRow(raw, "GetItem", loadParseItemRowHook())
+	if err != nil {
+		return ItemMetadata{}, false, err
 	}
 	if !allowMoved {
 		refreshItemFileState(&meta)
@@ -1179,53 +1437,38 @@ func (s *Store) GetItem(keyOrID string) (ItemMetadata, bool, error) {
 // disk integrity checks.
 func (s *Store) GetItemMetaOnly(keyOrID string) (ItemMetadata, bool, error) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.getItemLocked(keyOrID)
+	raw, ok, err := s.getItemRawLocked(keyOrID)
+	s.mu.RUnlock()
+	if err != nil || !ok {
+		return ItemMetadata{}, ok, err
+	}
+	meta, err := decodeRawItemRow(raw, "GetItemMetaOnly", loadParseItemRowHook())
+	if err != nil {
+		return ItemMetadata{}, false, err
+	}
+	return meta, true, nil
 }
 
 // ListAllItemsMetaOnly returns all indexed ItemMetadata entries directly from
 // SQLite without performing any disk verification or file mutation.
 func (s *Store) ListAllItemsMetaOnly() ([]ItemMetadata, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	rows, err := s.db.Query(`
-		SELECT json_data, item_dir, status, total_bytes, upgrade_available, upgrade_hint
-		FROM library_items
-		ORDER BY item_key ASC
-	`)
+	rawRows, _, multiChunk, err := s.scanRawItemRowsChunked("ListAllItemsMetaOnly", "", nil)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	var out []ItemMetadata
-	for rows.Next() {
-		var jsonStr, itemDir, status, upHint string
-		var totalBytes int64
-		var upAvail int
-		if err := rows.Scan(&jsonStr, &itemDir, &status, &totalBytes, &upAvail, &upHint); err != nil {
-			return nil, err
-		}
-		meta, err := ParseItemMetadata([]byte(jsonStr))
-		if err != nil {
-			continue
-		}
-		applyRowRuntimeFields(&meta, itemDir, status, totalBytes, upAvail, upHint)
-		out = append(out, meta)
-	}
-	return out, rows.Err()
+	out := decodeRawItemRowsSkipInvalid(rawRows, "ListAllItemsMetaOnly", multiChunk)
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].ItemKey < out[j].ItemKey
+	})
+	return out, nil
 }
 
-func (s *Store) getItemLocked(keyOrID string) (ItemMetadata, bool, error) {
+func (s *Store) getItemRawLocked(keyOrID string) (rawItemRow, bool, error) {
 	keyOrID = strings.TrimSpace(keyOrID)
 	if keyOrID == "" {
-		return ItemMetadata{}, false, nil
+		return rawItemRow{}, false, nil
 	}
-	var jsonStr, itemDir, status string
-	var totalBytes int64
-	var upAvail int
-	var upHint string
-
+	var r rawItemRow
 	var err error
 	switch {
 	case strings.Count(keyOrID, ":") == 0:
@@ -1234,14 +1477,14 @@ func (s *Store) getItemLocked(keyOrID string) (ItemMetadata, bool, error) {
 			FROM library_items
 			WHERE item_key = ? OR raw_id = ?
 			LIMIT 1
-		`, keyOrID, keyOrID).Scan(&jsonStr, &itemDir, &status, &totalBytes, &upAvail, &upHint)
+		`, keyOrID, keyOrID).Scan(&r.jsonData, &r.itemDir, &r.status, &r.totalBytes, &r.upAvail, &r.upHint)
 	case strings.Count(keyOrID, ":") == 1 || strings.HasPrefix(strings.ToLower(keyOrID), "live:"):
 		err = s.db.QueryRow(`
 			SELECT json_data, item_dir, status, total_bytes, upgrade_available, upgrade_hint
 			FROM library_items
 			WHERE item_key = ? OR item_key = ?
 			LIMIT 1
-		`, keyOrID, "bilibili:"+keyOrID).Scan(&jsonStr, &itemDir, &status, &totalBytes, &upAvail, &upHint)
+		`, keyOrID, "bilibili:"+keyOrID).Scan(&r.jsonData, &r.itemDir, &r.status, &r.totalBytes, &r.upAvail, &r.upHint)
 	default:
 		normKey := normalizeLookupKey(keyOrID)
 		err = s.db.QueryRow(`
@@ -1249,20 +1492,27 @@ func (s *Store) getItemLocked(keyOrID string) (ItemMetadata, bool, error) {
 			FROM library_items
 			WHERE item_key = ?
 			LIMIT 1
-		`, normKey).Scan(&jsonStr, &itemDir, &status, &totalBytes, &upAvail, &upHint)
+		`, normKey).Scan(&r.jsonData, &r.itemDir, &r.status, &r.totalBytes, &r.upAvail, &r.upHint)
 	}
 	if err != nil {
 		if err == sql.ErrNoRows {
-			return ItemMetadata{}, false, nil
+			return rawItemRow{}, false, nil
 		}
-		return ItemMetadata{}, false, err
+		return rawItemRow{}, false, err
 	}
+	return r, true, nil
+}
 
-	meta, err := ParseItemMetadata([]byte(jsonStr))
+func (s *Store) getItemLocked(keyOrID string) (ItemMetadata, bool, error) {
+	r, ok, err := s.getItemRawLocked(keyOrID)
+	if err != nil || !ok {
+		return ItemMetadata{}, ok, err
+	}
+	meta, err := ParseItemMetadata([]byte(r.jsonData))
 	if err != nil {
 		return ItemMetadata{}, false, err
 	}
-	applyRowRuntimeFields(&meta, itemDir, status, totalBytes, upAvail, upHint)
+	applyRowRuntimeFields(&meta, r.itemDir, r.status, r.totalBytes, r.upAvail, r.upHint)
 	return meta, true, nil
 }
 
@@ -1287,8 +1537,9 @@ func refreshItemFileState(meta *ItemMetadata) {
 	}
 }
 
-func (s *Store) fetchItemsBatchLocked(itemKeys, rawIDs []string, byKey, byRaw map[string]ItemMetadata) {
+func (s *Store) fetchRawItemsBatchLocked(itemKeys, rawIDs []string) []rawKeyedItemRow {
 	const chunkSize = 400
+	var out []rawKeyedItemRow
 	queryChunk := func(col string, vals []string) {
 		for start := 0; start < len(vals); start += chunkSize {
 			end := min(start+chunkSize, len(vals))
@@ -1303,21 +1554,11 @@ func (s *Store) fetchItemsBatchLocked(itemKeys, rawIDs []string, byKey, byRaw ma
 				continue
 			}
 			for rows.Next() {
-				var itemKey, rawID, jsonStr, itemDir, status, upHint string
-				var totalBytes int64
-				var upAvail int
-				if err := rows.Scan(&itemKey, &rawID, &jsonStr, &itemDir, &status, &totalBytes, &upAvail, &upHint); err != nil {
+				var r rawKeyedItemRow
+				if err := rows.Scan(&r.itemKey, &r.rawID, &r.jsonData, &r.itemDir, &r.status, &r.totalBytes, &r.upAvail, &r.upHint); err != nil {
 					continue
 				}
-				meta, err := ParseItemMetadata([]byte(jsonStr))
-				if err != nil {
-					continue
-				}
-				applyRowRuntimeFields(&meta, itemDir, status, totalBytes, upAvail, upHint)
-				byKey[itemKey] = meta
-				if _, exists := byRaw[rawID]; !exists {
-					byRaw[rawID] = meta
-				}
+				out = append(out, r)
 			}
 			_ = rows.Close()
 		}
@@ -1327,6 +1568,22 @@ func (s *Store) fetchItemsBatchLocked(itemKeys, rawIDs []string, byKey, byRaw ma
 	}
 	if len(rawIDs) > 0 {
 		queryChunk("raw_id", rawIDs)
+	}
+	return out
+}
+
+func decodeRawKeyedBatch(rawBatch []rawKeyedItemRow, byKey, byRaw map[string]ItemMetadata, op string, hook func(string)) {
+	for i := range rawBatch {
+		r := rawBatch[i]
+		rawBatch[i].jsonData = ""
+		meta, err := decodeRawItemRow(r.rawItemRow, op, hook)
+		if err != nil {
+			continue
+		}
+		byKey[r.itemKey] = meta
+		if _, exists := byRaw[r.rawID]; !exists {
+			byRaw[r.rawID] = meta
+		}
 	}
 }
 
@@ -1371,7 +1628,11 @@ func (s *Store) States(keys []string) map[string]DotState {
 
 	s.mu.RLock()
 	allowMoved := s.allowMovedFiles
-	s.fetchItemsBatchLocked(itemKeys, rawIDs, byKey, byRaw)
+	rawBatch := s.fetchRawItemsBatchLocked(itemKeys, rawIDs)
+	s.mu.RUnlock()
+
+	hook := loadParseItemRowHook()
+	decodeRawKeyedBatch(rawBatch, byKey, byRaw, "States", hook)
 
 	// Fetch any videos referenced by matched dynamics in one extra batched query.
 	var refKeys []string
@@ -1388,9 +1649,11 @@ func (s *Store) States(keys []string) map[string]DotState {
 		}
 	}
 	if len(refKeys) > 0 {
-		s.fetchItemsBatchLocked(refKeys, nil, byKey, byRaw)
+		s.mu.RLock()
+		refBatch := s.fetchRawItemsBatchLocked(refKeys, nil)
+		s.mu.RUnlock()
+		decodeRawKeyedBatch(refBatch, byKey, byRaw, "States", hook)
 	}
-	s.mu.RUnlock()
 
 	// Refresh on-disk file state outside the store lock once per unique item.
 	if !allowMoved {
@@ -1492,26 +1755,15 @@ func (s *Store) MigrateCacheDirContext(ctx context.Context, newDir string, moveE
 	return s.moveRegisteredCacheContext(ctx, newDir, opts)
 }
 
-func (s *Store) listAllItemsLocked() ([]ItemMetadata, error) {
+func (s *Store) listAllRawItemsLocked() ([]rawItemRow, error) {
 	rows, err := s.db.Query(`SELECT json_data, item_dir, status, total_bytes, upgrade_available, upgrade_hint FROM library_items`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []ItemMetadata
-	for rows.Next() {
-		var jsonStr, itemDir, status, upHint string
-		var totalBytes int64
-		var upAvail int
-		if err := rows.Scan(&jsonStr, &itemDir, &status, &totalBytes, &upAvail, &upHint); err != nil {
-			return nil, err
-		}
-		meta, err := ParseItemMetadata([]byte(jsonStr))
-		if err != nil {
-			return nil, err
-		}
-		applyRowRuntimeFields(&meta, itemDir, status, totalBytes, upAvail, upHint)
-		out = append(out, meta)
+	rawRows, scanErr := scanRawItemRows(rows)
+	_ = rows.Close()
+	if scanErr != nil {
+		return nil, scanErr
 	}
-	return out, rows.Err()
+	return rawRows, nil
 }

@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -2513,5 +2515,221 @@ func TestDelayedQualityRecheckWeiboStandaloneVideoConflictHasFingerprint(t *test
 	}
 	if strings.TrimSpace(conflictRec.RemoteFingerprint) == "" {
 		t.Fatalf("standalone Weibo video conflict MUST populate RemoteFingerprint, got %+v", *conflictRec)
+	}
+}
+
+// TestScheduleDueDelayedQualityRechecksPreFilterParityWithFullScan proves that
+// ListDelayedQualityRecheckCandidatesBySite produces the exact same due item
+// set as scanning every item via ListItemsMetaOnlyBySite across all four sites
+// (under both allowDouyinOriginal=true and allowDouyinOriginal=false) while
+// pruning ineligible stock rows in SQL before JSON deserialization.
+func TestScheduleDueDelayedQualityRechecksPreFilterParityWithFullScan(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 14, 15, 0, 0, 0, time.UTC)
+	loc := testLocations(t)
+	b, err := NewBackend(Options{
+		Locations:        loc,
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+
+	cacheDir := b.GetSettings().CacheDir
+	save := func(subPath string, meta library.ItemMetadata) {
+		t.Helper()
+		dir := filepath.Join(cacheDir, filepath.FromSlash(subPath))
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, mf := range meta.Media {
+			full := filepath.Join(dir, filepath.FromSlash(mf.Path))
+			if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte("synth-"+meta.ID), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := b.lib.SaveItem(dir, meta); err != nil {
+			t.Fatalf("SaveItem(%s): %v", meta.ID, err)
+		}
+	}
+
+	// Bilibili: 1 due video, 1 due dynamic, 1 already-stamped, 1 old stock, 1 too-recent, 1 live, 1 archived.
+	save("bilibili/2001/videos/BV1par0000001", library.ItemMetadata{
+		Version: 1, Site: "bilibili", Kind: "video", ID: "BV1par0000001", Status: "complete",
+		PubTs: now.Add(-80 * time.Hour).Unix(), CachedAt: now.Add(-78 * time.Hour).Format(time.RFC3339),
+		Author: library.ItemAuthor{Site: "bilibili", Mid: 2001, Name: "UP"},
+		Media:  []library.MediaFile{{Role: "video", Path: "P01.mp4"}},
+	})
+	save("bilibili/2001/dynamics/8100000001", library.ItemMetadata{
+		Version: 1, Site: "bilibili", Kind: "dynamic", ID: "8100000001", Status: "complete",
+		PubTs: now.Add(-30 * time.Hour).Unix(), CachedAt: now.Add(-28 * time.Hour).Format(time.RFC3339),
+		Author: library.ItemAuthor{Site: "bilibili", Mid: 2001, Name: "UP"},
+		Media:  []library.MediaFile{{Role: "image", Path: "01.jpg"}},
+	})
+	save("bilibili/2001/videos/BV1par0000002", library.ItemMetadata{
+		Version: 1, Site: "bilibili", Kind: "video", ID: "BV1par0000002", Status: "complete",
+		PubTs: now.Add(-80 * time.Hour).Unix(), CachedAt: now.Add(-78 * time.Hour).Format(time.RFC3339),
+		QualityRecheckedAt: now.Add(-1 * time.Hour).Format(time.RFC3339),
+		Author:             library.ItemAuthor{Site: "bilibili", Mid: 2001, Name: "UP"},
+		Media:              []library.MediaFile{{Role: "video", Path: "P01.mp4"}},
+	})
+	save("bilibili/2001/videos/BV1par0000003", library.ItemMetadata{
+		Version: 1, Site: "bilibili", Kind: "video", ID: "BV1par0000003", Status: "complete",
+		PubTs: now.Add(-20 * 24 * time.Hour).Unix(), CachedAt: now.Add(-5 * 24 * time.Hour).Format(time.RFC3339),
+		Author: library.ItemAuthor{Site: "bilibili", Mid: 2001, Name: "UP"},
+		Media:  []library.MediaFile{{Role: "video", Path: "P01.mp4"}},
+	})
+	save("bilibili/2001/videos/BV1par0000004", library.ItemMetadata{
+		Version: 1, Site: "bilibili", Kind: "video", ID: "BV1par0000004", Status: "complete",
+		PubTs: now.Add(-10 * time.Hour).Unix(), CachedAt: now.Add(-9 * time.Hour).Format(time.RFC3339),
+		Author: library.ItemAuthor{Site: "bilibili", Mid: 2001, Name: "UP"},
+		Media:  []library.MediaFile{{Role: "video", Path: "P01.mp4"}},
+	})
+
+	// Douyin: 1 delayed due, 1 retryable 403 due, 1 retryable 404 still in 7d backoff, 1 permanent preflight_not_better, 1 old stock.
+	save("douyin/secP/works/7600000000000001", library.ItemMetadata{
+		Version: 1, Site: "douyin", Kind: "video", ID: "7600000000000001", Status: "complete",
+		PubTs: now.Add(-36 * time.Hour).Unix(), CachedAt: now.Add(-35 * time.Hour).Format(time.RFC3339),
+		Author: library.ItemAuthor{Site: "douyin", UID: "secP", Name: "D"},
+		Media:  []library.MediaFile{{Role: "video", Path: "video.mp4"}},
+	})
+	save("douyin/secP/works/7600000000000002", library.ItemMetadata{
+		Version: 1, Site: "douyin", Kind: "video", ID: "7600000000000002", Status: "complete",
+		PubTs: now.Add(-30 * 24 * time.Hour).Unix(), CachedAt: now.Add(-15 * 24 * time.Hour).Format(time.RFC3339),
+		Author: library.ItemAuthor{Site: "douyin", UID: "secP", Name: "D"},
+		DouyinVideo: &library.DouyinVideoInfo{
+			OriginalState: "unavailable", OriginalStateReason: library.DouyinOriginalReasonHTTP403,
+			OriginalStateAt: now.Add(-8 * 24 * time.Hour).Format(time.RFC3339), OriginalRetryCount: 1,
+		},
+		Media: []library.MediaFile{{Role: "video", Path: "video.mp4"}},
+	})
+	save("douyin/secP/works/7600000000000003", library.ItemMetadata{
+		Version: 1, Site: "douyin", Kind: "video", ID: "7600000000000003", Status: "complete",
+		PubTs: now.Add(-30 * 24 * time.Hour).Unix(), CachedAt: now.Add(-15 * 24 * time.Hour).Format(time.RFC3339),
+		Author: library.ItemAuthor{Site: "douyin", UID: "secP", Name: "D"},
+		DouyinVideo: &library.DouyinVideoInfo{
+			OriginalState: "unavailable", OriginalStateReason: library.DouyinOriginalReasonHTTP404,
+			OriginalStateAt: now.Add(-2 * 24 * time.Hour).Format(time.RFC3339), OriginalRetryCount: 1,
+		},
+		Media: []library.MediaFile{{Role: "video", Path: "video.mp4"}},
+	})
+	save("douyin/secP/works/7600000000000004", library.ItemMetadata{
+		Version: 1, Site: "douyin", Kind: "video", ID: "7600000000000004", Status: "complete",
+		PubTs: now.Add(-30 * 24 * time.Hour).Unix(), CachedAt: now.Add(-15 * 24 * time.Hour).Format(time.RFC3339),
+		Author: library.ItemAuthor{Site: "douyin", UID: "secP", Name: "D"},
+		DouyinVideo: &library.DouyinVideoInfo{
+			OriginalState: "unavailable", OriginalStateReason: library.DouyinOriginalReasonPreflightNotBetter,
+		},
+		Media: []library.MediaFile{{Role: "video", Path: "video.mp4"}},
+	})
+	save("douyin/secP/works/7600000000000005", library.ItemMetadata{
+		Version: 1, Site: "douyin", Kind: "video", ID: "7600000000000005", Status: "complete",
+		PubTs: now.Add(-60 * 24 * time.Hour).Unix(), CachedAt: now.Add(-10 * 24 * time.Hour).Format(time.RFC3339),
+		Author: library.ItemAuthor{Site: "douyin", UID: "secP", Name: "D"},
+		Media:  []library.MediaFile{{Role: "video", Path: "video.mp4"}},
+	})
+
+	// Weibo: 1 delayed due, 1 fetch_failed retry due, 1 verified_ceiling, 2 old stock.
+	save("weibo/520001/posts/5100000000000001", library.ItemMetadata{
+		Version: 1, Site: "weibo", Kind: "dynamic", ID: "5100000000000001", Status: "complete",
+		PubTs: now.Add(-36 * time.Hour).Unix(), CachedAt: now.Add(-35 * time.Hour).Format(time.RFC3339),
+		Author: library.ItemAuthor{Site: "weibo", UID: "520001", Name: "W"},
+		Media:  []library.MediaFile{{Role: "image", Path: "images/01.jpg"}},
+	})
+	save("weibo/520001/posts/5100000000000002", library.ItemMetadata{
+		Version: 1, Site: "weibo", Kind: "dynamic", ID: "5100000000000002", Status: "complete",
+		PubTs: now.Add(-60 * 24 * time.Hour).Unix(), CachedAt: now.Add(-20 * 24 * time.Hour).Format(time.RFC3339),
+		Author: library.ItemAuthor{Site: "weibo", UID: "520001", Name: "W"},
+		NotePages: []library.NotePageRecord{{
+			Index: 1, Kind: "image", Image: "images/01.jpg",
+			CheckedWidth: 2048, CheckedHeight: 1536,
+			CheckedReason: library.WeiboCheckedReasonFetchFailed,
+			CheckedAt:     now.Add(-9 * 24 * time.Hour).Format(time.RFC3339), CheckedRetryCount: 1,
+		}},
+		Media: []library.MediaFile{{Role: "image", Path: "images/01.jpg"}},
+	})
+	save("weibo/520001/posts/5100000000000003", library.ItemMetadata{
+		Version: 1, Site: "weibo", Kind: "dynamic", ID: "5100000000000003", Status: "complete",
+		PubTs: now.Add(-60 * 24 * time.Hour).Unix(), CachedAt: now.Add(-20 * 24 * time.Hour).Format(time.RFC3339),
+		Author: library.ItemAuthor{Site: "weibo", UID: "520001", Name: "W"},
+		NotePages: []library.NotePageRecord{{
+			Index: 1, Kind: "image", Image: "images/01.jpg",
+			CheckedWidth: 2048, CheckedHeight: 1536,
+			CheckedReason: library.WeiboCheckedReasonVerifiedCeiling,
+		}},
+		Media: []library.MediaFile{{Role: "image", Path: "images/01.jpg"}},
+	})
+	save("weibo/520001/posts/5100000000000004", library.ItemMetadata{
+		Version: 1, Site: "weibo", Kind: "dynamic", ID: "5100000000000004", Status: "complete",
+		PubTs: now.Add(-90 * 24 * time.Hour).Unix(), CachedAt: now.Add(-10 * 24 * time.Hour).Format(time.RFC3339),
+		Author: library.ItemAuthor{Site: "weibo", UID: "520001", Name: "W"},
+		Media:  []library.MediaFile{{Role: "image", Path: "images/01.jpg"}},
+	})
+
+	// X: 1 delayed due, 1 old stock, 1 pure-text (returned by SQL superset, filtered out by Go itemHasQualityMedia).
+	save("x/920001/posts/1900000000000000001", library.ItemMetadata{
+		Version: 1, Site: "x", Kind: "dynamic", ID: "1900000000000000001", Status: "complete",
+		PubTs: now.Add(-36 * time.Hour).Unix(), CachedAt: now.Add(-35 * time.Hour).Format(time.RFC3339),
+		Author: library.ItemAuthor{Site: "x", UID: "920001", Name: "X"},
+		Media:  []library.MediaFile{{Role: "image", Path: "images/01.jpg"}},
+	})
+	save("x/920001/posts/1900000000000000002", library.ItemMetadata{
+		Version: 1, Site: "x", Kind: "dynamic", ID: "1900000000000000002", Status: "complete",
+		PubTs: now.Add(-60 * 24 * time.Hour).Unix(), CachedAt: now.Add(-10 * 24 * time.Hour).Format(time.RFC3339),
+		Author: library.ItemAuthor{Site: "x", UID: "920001", Name: "X"},
+		Media:  []library.MediaFile{{Role: "image", Path: "images/01.jpg"}},
+	})
+	save("x/920001/posts/1900000000000000003", library.ItemMetadata{
+		Version: 1, Site: "x", Kind: "dynamic", ID: "1900000000000000003", Status: "complete",
+		PubTs: now.Add(-36 * time.Hour).Unix(), CachedAt: now.Add(-35 * time.Hour).Format(time.RFC3339),
+		Text:   "纯文字无媒体",
+		Author: library.ItemAuthor{Site: "x", UID: "920001", Name: "X"},
+	})
+
+	collectDue := func(items []library.ItemMetadata, allowDouyinOriginal bool) []string {
+		var keys []string
+		for _, meta := range items {
+			if itemDelayedQualityRecheckDue(meta, now) || itemNeedsDouyinOrWeiboRecheckRetry(meta, now, allowDouyinOriginal) {
+				keys = append(keys, meta.ItemKey)
+			}
+		}
+		sort.Strings(keys)
+		return keys
+	}
+
+	for _, allowDouyinOriginal := range []bool{true, false} {
+		for _, sid := range []site.ID{site.Bilibili, site.Douyin, site.Weibo, site.X} {
+			allItems, err := b.lib.ListItemsMetaOnlyBySite(string(sid))
+			if err != nil {
+				t.Fatalf("ListItemsMetaOnlyBySite(%s): %v", sid, err)
+			}
+			includeRetries := sid == site.Weibo || (sid == site.Douyin && allowDouyinOriginal)
+			candItems, err := b.lib.ListDelayedQualityRecheckCandidatesBySite(library.DelayedQualityRecheckFilter{
+				Site:                   string(sid),
+				Now:                    now,
+				MaxCacheDelay:          delayedQualityCacheWindow,
+				MinPublishAge:          delayedQualityWaitDefault,
+				IncludeRetryCandidates: includeRetries,
+			})
+			if err != nil {
+				t.Fatalf("ListDelayedQualityRecheckCandidatesBySite(%s): %v", sid, err)
+			}
+			if len(candItems) >= len(allItems) {
+				t.Fatalf("site=%s allowDouyinOriginal=%v: pre-filter returned %d/%d rows, expected strict reduction", sid, allowDouyinOriginal, len(candItems), len(allItems))
+			}
+			wantDue := collectDue(allItems, allowDouyinOriginal)
+			gotDue := collectDue(candItems, allowDouyinOriginal)
+			if !slices.Equal(gotDue, wantDue) {
+				t.Fatalf("site=%s allowDouyinOriginal=%v: pre-filter due=%v, full-scan due=%v", sid, allowDouyinOriginal, gotDue, wantDue)
+			}
+			if len(gotDue) == 0 {
+				t.Fatalf("site=%s allowDouyinOriginal=%v: expected at least 1 due item in parity fixture", sid, allowDouyinOriginal)
+			}
+		}
 	}
 }

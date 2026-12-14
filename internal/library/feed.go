@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // forwardContentSQL matches library_items rows that are forwarded posts or
@@ -277,35 +279,28 @@ func (s *Store) ListItems(filter FeedFilter) ([]ItemMetadata, error) {
 		s.mu.RUnlock()
 		return nil, err
 	}
-	var out []ItemMetadata
-	for rows.Next() {
-		var jsonStr, itemDir, status, upHint string
-		var totalBytes int64
-		var upAvail int
-		if err := rows.Scan(&jsonStr, &itemDir, &status, &totalBytes, &upAvail, &upHint); err != nil {
-			_ = rows.Close()
-			s.mu.RUnlock()
-			return nil, err
-		}
-		meta, err := ParseItemMetadata([]byte(jsonStr))
-		if err != nil {
-			continue
-		}
-		meta.ItemDir = itemDir
-		meta.Status = status
-		meta.TotalBytes = totalBytes
-		meta.UpgradeAvailable = upAvail == 1
-		meta.UpgradeHint = upHint
-		if filter.PausedAutoRecheckOnly && (meta.IsArchivedSnapshot() || meta.IsSyntheticLocal() || !IsAutoRecheckSkipped(meta)) {
-			continue
-		}
-		out = append(out, meta)
-	}
-	rowErr := rows.Err()
+	rawRows, scanErr := scanRawItemRows(rows)
 	_ = rows.Close()
 	s.mu.RUnlock()
-	if rowErr != nil {
-		return nil, rowErr
+	if scanErr != nil {
+		return nil, scanErr
+	}
+
+	var out []ItemMetadata
+	if len(rawRows) > 0 {
+		hook := loadParseItemRowHook()
+		out = make([]ItemMetadata, 0, len(rawRows))
+		for i := range rawRows {
+			meta, pErr := decodeRawItemRow(rawRows[i], "ListItems", hook)
+			rawRows[i].jsonData = ""
+			if pErr != nil {
+				continue
+			}
+			if filter.PausedAutoRecheckOnly && (meta.IsArchivedSnapshot() || meta.IsSyntheticLocal() || !IsAutoRecheckSkipped(meta)) {
+				continue
+			}
+			out = append(out, meta)
+		}
 	}
 	if !allowMoved {
 		for i := range out {
@@ -317,47 +312,186 @@ func (s *Store) ListItems(filter FeedFilter) ([]ItemMetadata, error) {
 
 // ListItemsMetaOnlyBySite returns all cached items for a single site directly
 // from SQLite with zero disk syscalls and no row cap (used for offline backfill
-// statistics and historical cache standard scans, DEC-079).
+// statistics and historical cache standard scans, DEC-079). SQLite scanning
+// runs in bounded rowid chunks releasing Store.mu.RLock between chunks, and
+// JSON unmarshaling plus final sorting run lock-free so concurrent writers
+// (such as live recording checkpoints) never stall.
 func (s *Store) ListItemsMetaOnlyBySite(site string) ([]ItemMetadata, error) {
 	normSite := strings.ToLower(strings.TrimSpace(site))
 	if normSite == "" {
 		return nil, nil
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	rows, err := s.db.Query(
-		`SELECT json_data, item_dir, status, total_bytes, upgrade_available, upgrade_hint
-		 FROM library_items
-		 WHERE site = ?
-		 ORDER BY pub_ts DESC, item_key DESC`,
-		normSite,
-	)
+	rawRows, _, multiChunk, err := s.scanRawItemRowsChunked("ListItemsMetaOnlyBySite", "site = ?", []any{normSite})
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-	var out []ItemMetadata
-	for rows.Next() {
-		var jsonStr, itemDir, status, upHint string
-		var totalBytes int64
-		var upAvail int
-		if err := rows.Scan(&jsonStr, &itemDir, &status, &totalBytes, &upAvail, &upHint); err != nil {
-			return nil, err
+	out := decodeRawItemRowsSkipInvalid(rawRows, "ListItemsMetaOnlyBySite", multiChunk)
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].PubTs != out[j].PubTs {
+			return out[i].PubTs > out[j].PubTs
 		}
-		meta, err := ParseItemMetadata([]byte(jsonStr))
-		if err != nil {
-			continue
-		}
-		meta.ItemDir = itemDir
-		meta.Status = status
-		meta.TotalBytes = totalBytes
-		meta.UpgradeAvailable = upAvail == 1
-		meta.UpgradeHint = upHint
-		out = append(out, meta)
+		return out[i].ItemKey > out[j].ItemKey
+	})
+	return out, nil
+}
+
+// DelayedQualityRecheckFilter configures conservative SQLite pre-filtering for
+// ListDelayedQualityRecheckCandidatesBySite so periodic delayed quality recheck
+// scans avoid pulling and unmarshaling tens of thousands of ineligible stock
+// items while returning a sound superset of all due items.
+type DelayedQualityRecheckFilter struct {
+	// Site is the single target site ("bilibili", "douyin", "weibo", "x").
+	Site string
+	// Now is the reference timestamp for the periodic scan. When non-zero and
+	// MinPublishAge > 0, items published more recently than Now-MinPublishAge
+	// are excluded from the delayed-window branch.
+	Now time.Time
+	// MaxCacheDelay is the maximum cachedAt - pubAt window eligible for delayed
+	// quality recheck (e.g. 72h). Non-positive values disable this pre-filter.
+	MaxCacheDelay time.Duration
+	// MinPublishAge is the minimum Now - pubAt publish age before any delayed
+	// quality recheck can become due (e.g. 24h). Non-positive values disable
+	// this pre-filter.
+	MinPublishAge time.Duration
+	// IncludeRetryCandidates also includes items with bounded retryable Douyin
+	// original failures ("http_403"/"http_404"/"schema") or Weibo checked fetch
+	// failures ("fetch_failed") outside the delayed-cache window.
+	IncludeRetryCandidates bool
+}
+
+// ListDelayedQualityRecheckCandidatesBySite returns a conservative superset of
+// cached items for filter.Site that may be due for delayed quality recheck or
+// bounded Douyin/Weibo retry, without touching disk or holding Store.mu.RLock
+// during JSON unmarshaling. Callers still apply exact Go eligibility checks.
+func (s *Store) ListDelayedQualityRecheckCandidatesBySite(filter DelayedQualityRecheckFilter) ([]ItemMetadata, error) {
+	normSite := strings.ToLower(strings.TrimSpace(filter.Site))
+	if normSite == "" {
+		return nil, nil
 	}
-	if err := rows.Err(); err != nil {
+
+	clauses := []string{
+		"site = ?",
+		"LOWER(TRIM(kind)) != 'live'",
+		"status IN ('complete', 'partial')",
+		notSyntheticLocalSQL,
+	}
+	args := []any{normSite}
+
+	delayedClauses := []string{
+		"pub_ts > 0",
+		"TRIM(cached_at) != ''",
+	}
+	if !filter.Now.IsZero() && filter.MinPublishAge > 0 {
+		maxPubTs := filter.Now.UTC().Add(-filter.MinPublishAge).Unix()
+		delayedClauses = append(delayedClauses, "pub_ts <= ?")
+		args = append(args, maxPubTs)
+	}
+	if filter.MaxCacheDelay > 0 {
+		// Add 60s slack over MaxCacheDelay to cover any sub-second truncation in
+		// SQLite unixepoch(); rows whose cached_at unixepoch cannot parse are
+		// conservatively retained for Go-side validation.
+		maxDelaySec := int64(filter.MaxCacheDelay/time.Second) + 60
+		delayedClauses = append(delayedClauses, "(unixepoch(TRIM(cached_at)) IS NULL OR (unixepoch(TRIM(cached_at)) - pub_ts) <= ?)")
+		args = append(args, maxDelaySec)
+	}
+	delayedClauses = append(delayedClauses, `(
+		INSTR(json_data, '"qualityRecheckedAt"') = 0
+		OR (
+			NOT (typeof(json_extract(json_data, '$.qualityRecheckedAt')) = 'text' AND TRIM(json_extract(json_data, '$.qualityRecheckedAt')) != '')
+			AND NOT (typeof(json_extract(json_data, '$.qualityRecheckedAt')) IN ('integer', 'real') AND json_extract(json_data, '$.qualityRecheckedAt') > 0)
+		)
+	)`)
+	delayedSQL := "(" + strings.Join(delayedClauses, " AND ") + ")"
+
+	var retrySQL string
+	if filter.IncludeRetryCandidates {
+		switch normSite {
+		case "douyin":
+			// SanitizeItemMetadata normalizes OriginalStateReason to exact
+			// lowercase tokens before upsertItemRowTx marshals json_data, so
+			// exact INSTR guards skip ineligible rows without slow LIKE scans
+			// or JSON parsing.
+			retrySQL = fmt.Sprintf(`(
+				(
+					INSTR(json_data, '"originalStateReason":"%s"') > 0
+					OR INSTR(json_data, '"originalStateReason":"%s"') > 0
+					OR INSTR(json_data, '"originalStateReason":"%s"') > 0
+				)
+				AND (
+					(
+						LOWER(TRIM(COALESCE(json_extract(json_data, '$.douyinVideo.originalState'), ''))) = 'unavailable'
+						AND LOWER(TRIM(COALESCE(json_extract(json_data, '$.douyinVideo.originalStateReason'), ''))) IN ('%s', '%s', '%s')
+						AND COALESCE(json_extract(json_data, '$.douyinVideo.originalRetryCount'), 0) < %d
+					)
+					OR (
+						json_type(json_data, '$.notePages') = 'array'
+						AND EXISTS (
+							SELECT 1 FROM json_each(json_data, '$.notePages')
+							WHERE LOWER(TRIM(COALESCE(json_extract(value, '$.videoInfo.originalState'), ''))) = 'unavailable'
+							  AND LOWER(TRIM(COALESCE(json_extract(value, '$.videoInfo.originalStateReason'), ''))) IN ('%s', '%s', '%s')
+							  AND COALESCE(json_extract(value, '$.videoInfo.originalRetryCount'), 0) < %d
+						)
+					)
+				)
+			)`,
+				DouyinOriginalReasonHTTP403, DouyinOriginalReasonHTTP404, DouyinOriginalReasonSchema,
+				DouyinOriginalReasonHTTP403, DouyinOriginalReasonHTTP404, DouyinOriginalReasonSchema, RecheckRetryMaxCount,
+				DouyinOriginalReasonHTTP403, DouyinOriginalReasonHTTP404, DouyinOriginalReasonSchema, RecheckRetryMaxCount,
+			)
+		case "weibo":
+			// SanitizeItemMetadata normalizes CheckedReason to exact lowercase
+			// tokens before upsertItemRowTx marshals json_data, so an exact
+			// INSTR guard avoids slow LIKE scans across verified_ceiling rows.
+			retrySQL = fmt.Sprintf(`(
+				INSTR(json_data, '"checkedReason":"%s"') > 0
+				AND (
+					(
+						LOWER(TRIM(COALESCE(json_extract(json_data, '$.douyinVideo.checkedReason'), ''))) = '%s'
+						AND COALESCE(json_extract(json_data, '$.douyinVideo.checkedRetryCount'), 0) < %d
+					)
+					OR (
+						json_type(json_data, '$.notePages') = 'array'
+						AND EXISTS (
+							SELECT 1 FROM json_each(json_data, '$.notePages')
+							WHERE (
+								LOWER(TRIM(COALESCE(json_extract(value, '$.checkedReason'), ''))) = '%s'
+								AND COALESCE(json_extract(value, '$.checkedRetryCount'), 0) < %d
+							) OR (
+								LOWER(TRIM(COALESCE(json_extract(value, '$.videoInfo.checkedReason'), ''))) = '%s'
+								AND COALESCE(json_extract(value, '$.videoInfo.checkedRetryCount'), 0) < %d
+							)
+						)
+					)
+				)
+			)`,
+				WeiboCheckedReasonFetchFailed,
+				WeiboCheckedReasonFetchFailed, RecheckRetryMaxCount,
+				WeiboCheckedReasonFetchFailed, RecheckRetryMaxCount,
+				WeiboCheckedReasonFetchFailed, RecheckRetryMaxCount,
+			)
+		}
+	}
+
+	if retrySQL != "" {
+		clauses = append(clauses, "("+delayedSQL+" OR "+retrySQL+")")
+	} else {
+		clauses = append(clauses, delayedSQL)
+	}
+	clauses = append(clauses, notArchivedSnapshotSQL)
+	clauses = append(clauses, "NOT "+pausedAutoRecheckActiveSQL())
+
+	whereSQL := strings.Join(clauses, " AND ")
+	rawRows, _, multiChunk, err := s.scanRawItemRowsChunked("ListDelayedQualityRecheckCandidatesBySite", whereSQL, args)
+	if err != nil {
 		return nil, err
 	}
+	out := decodeRawItemRowsSkipInvalid(rawRows, "ListDelayedQualityRecheckCandidatesBySite", multiChunk)
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].PubTs != out[j].PubTs {
+			return out[i].PubTs < out[j].PubTs
+		}
+		return out[i].ItemKey < out[j].ItemKey
+	})
 	return out, nil
 }
 
