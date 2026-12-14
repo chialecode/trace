@@ -253,13 +253,15 @@ type mediaTransportKey struct {
 }
 
 type segmentResult struct {
-	newOffset       int64
-	totalSize       int64
-	done            bool
-	truncatedToZero bool
-	finalHost       string
-	redirectBlocked bool
-	redirectStatus  int
+	newOffset              int64
+	totalSize              int64
+	done                   bool
+	truncatedToZero        bool
+	rangeNotSatisfiable    bool
+	representationMismatch bool
+	finalHost              string
+	redirectBlocked        bool
+	redirectStatus         int
 }
 
 type rangeDownloadSpec struct {
@@ -784,8 +786,10 @@ func (m *Manager) downloadRangeAttempt(
 	}
 
 	var contentType string
+	var activeURL string
 	urlIdx := 0
 	segRetries := 0
+	activeURLRetried := false
 	redirectBlockedCount := 0
 	fullResets := 0
 	var lastErr error
@@ -796,6 +800,21 @@ func (m *Manager) downloadRangeAttempt(
 			failedHosts = make(map[string]bool)
 		}
 		addFailedHost(failedHosts, rawURL, finalHost)
+	}
+	resetPartialState := func() {
+		offset = 0
+		totalSize = -1
+		contentType = ""
+		activeURL = ""
+		activeURLRetried = false
+		t.TotalBytes = 0
+		for i := range t.Files {
+			fid := taskFileIdentity(t.Files[i].Path)
+			if fid == relID || (trimmedID != "" && fid == trimmedID) {
+				t.Files[i].DownloadedBytes = 0
+				t.Files[i].TotalBytes = 0
+			}
+		}
 	}
 
 	for {
@@ -815,6 +834,7 @@ func (m *Manager) downloadRangeAttempt(
 		res, ct, err := m.fetchRangeSegment(ctx, spec, targetURL, partPath, relID, trimmedID, offset, endByte, totalSize, t)
 		if err == nil {
 			m.noteHealthyMediaHost(spec.site, targetURL)
+			activeURL = targetURL
 			if ct != "" {
 				contentType = ct
 			}
@@ -833,6 +853,7 @@ func (m *Manager) downloadRangeAttempt(
 				}
 			}
 			segRetries = 0
+			activeURLRetried = false
 			redirectBlockedCount = 0
 			lastRecoverableErr = nil
 			if res.done || (totalSize > 0 && offset >= totalSize) {
@@ -890,17 +911,71 @@ func (m *Manager) downloadRangeAttempt(
 			return offset, "", "", failedHosts, err
 		}
 
-		// Subsequent segment returned 200 OK instead of 206 or 416: truncate .part, rotate URL, and count towards 5-reset limit.
-		if res.truncatedToZero {
-			offset = 0
-			totalSize = -1
+		// Rotated candidate (or stale on-disk .part) returned a valid 206 with a
+		// different total size or 416 because this candidate serves a different
+		// representation (e.g. .jpeg -> .webp): cleanly reset .part to byte 0 and
+		// restart on this healthy candidate without burning segRetries, sleeping,
+		// or poisoning its CDN cooldown. If the exact same active URL changed its
+		// own size mid-stream, treat it as a faulty host and rotate away.
+		if res.representationMismatch || (res.rangeNotSatisfiable && (activeURL == "" || targetURL != activeURL)) {
+			prevOffset := offset
+			prevTotal := totalSize
+			sameActiveURL := activeURL != "" && targetURL == activeURL
+			resetPartialState()
 			fullResets++
+			segRetries = 0
+			redirectBlockedCount = 0
+			lastRecoverableErr = err
+			if sameActiveURL {
+				urlIdx++
+				recordFailedHost(targetURL, res.finalHost)
+				m.noteFailedMediaHost(spec.site, targetURL, mediaHostTransportFailedTTL)
+				status := httpStatus
+				if status == 0 {
+					status = http.StatusPartialContent
+				}
+				m.recordAttemptHost(t, attemptFile, offset, targetURL, res.finalHost, fullResets, site.ErrKindNetwork, status)
+				m.logDownloadAttemptFailure(spec.site, t, attemptFile, offset, targetURL, res.finalHost, fullResets, site.ErrKindNetwork, status, err)
+			} else {
+				resetHost := strings.ToLower(strings.TrimSpace(res.finalHost))
+				if resetHost == "" {
+					resetHost = canonicalMediaHostKey(targetURL)
+				}
+				if resetHost == "" {
+					resetHost = "-"
+				}
+				siteLabel := strings.TrimSpace(string(spec.site))
+				if siteLabel == "" {
+					siteLabel = "-"
+				}
+				m.logf("INFO", "download representation reset: site=%s task=%s file=%s host=%s old_total=%d new_total=%d offset=%d reset=%d",
+					siteLabel, taskLogID(t), attemptFile, resetHost, prevTotal, res.totalSize, prevOffset, fullResets)
+			}
+			if fullResets >= 5 {
+				return offset, "", "", failedHosts, &networkPauseError{
+					message: "已暂停（网络）：候选文件大小变化且重试已达上限",
+					err:     lastErr,
+				}
+			}
+			continue
+		}
+
+		// Subsequent segment returned 200 OK instead of 206 or 416 on the active URL: truncate .part, rotate URL, and count towards 5-reset limit.
+		if res.truncatedToZero {
+			resetPartialState()
+			fullResets++
+			segRetries = 0
+			redirectBlockedCount = 0
 			urlIdx++
 			lastRecoverableErr = err
 			recordFailedHost(targetURL, res.finalHost)
 			m.noteFailedMediaHost(spec.site, targetURL, mediaHostTransportFailedTTL)
-			m.recordAttemptHost(t, attemptFile, offset, targetURL, res.finalHost, fullResets, site.ErrKindNetwork, http.StatusOK)
-			m.logDownloadAttemptFailure(spec.site, t, attemptFile, offset, targetURL, res.finalHost, fullResets, site.ErrKindNetwork, http.StatusOK, err)
+			status := httpStatus
+			if status == 0 {
+				status = http.StatusOK
+			}
+			m.recordAttemptHost(t, attemptFile, offset, targetURL, res.finalHost, fullResets, site.ErrKindNetwork, status)
+			m.logDownloadAttemptFailure(spec.site, t, attemptFile, offset, targetURL, res.finalHost, fullResets, site.ErrKindNetwork, status, err)
 			if fullResets >= 5 {
 				return offset, "", "", failedHosts, &networkPauseError{
 					message: "已暂停（网络）：节点不支持分段续传且重试已达上限",
@@ -924,19 +999,45 @@ func (m *Manager) downloadRangeAttempt(
 			continue
 		}
 
-		// Transport error (premature EOF, timeout, reset, 5xx): keep written bytes, retry up to 5 times with exponential backoff and URL rotation.
+		// Transport error (premature EOF, timeout, reset, 5xx): keep written bytes,
+		// retry the active representation once before rotating across candidates
+		// when offset > 0, and bound total segment retries to 5 with backoff.
+		wroteProgress := res.newOffset > offset
 		offset = res.newOffset
 		if res.totalSize > 0 {
 			totalSize = res.totalSize
 		}
+		if wroteProgress {
+			activeURL = targetURL
+			if ct != "" {
+				contentType = ct
+			}
+			activeURLRetried = false
+			for i := range t.Files {
+				fid := taskFileIdentity(t.Files[i].Path)
+				if fid == relID || (trimmedID != "" && fid == trimmedID) {
+					t.Files[i].DownloadedBytes = offset
+					if totalSize > 0 {
+						t.Files[i].TotalBytes = totalSize
+					}
+				}
+			}
+		}
 		segRetries++
-		urlIdx++
+		retrySameURL := offset > 0 && !activeURLRetried && len(cleanURLs) > 1 && ((activeURL != "" && targetURL == activeURL) || (activeURL == "" && urlIdx == 0))
+		if retrySameURL {
+			activeURLRetried = true
+		} else {
+			urlIdx++
+			recordFailedHost(targetURL, res.finalHost)
+			m.noteFailedMediaHost(spec.site, targetURL, mediaHostTransportFailedTTL)
+		}
 		lastRecoverableErr = err
-		recordFailedHost(targetURL, res.finalHost)
-		m.noteFailedMediaHost(spec.site, targetURL, mediaHostTransportFailedTTL)
 		m.recordAttemptHost(t, attemptFile, offset, targetURL, res.finalHost, segRetries, errKind, httpStatus)
 		m.logDownloadAttemptFailure(spec.site, t, attemptFile, offset, targetURL, res.finalHost, segRetries, errKind, httpStatus, err)
 		if segRetries >= 5 {
+			recordFailedHost(targetURL, res.finalHost)
+			m.noteFailedMediaHost(spec.site, targetURL, mediaHostTransportFailedTTL)
 			return offset, "", "", failedHosts, &networkPauseError{
 				message: "已暂停（网络）：分段重试已达上限",
 				err:     lastErr,
@@ -1068,8 +1169,10 @@ func (m *Manager) fetchRangeSegment(
 
 	// Handle 416 Range Not Satisfiable when offset > 0 by truncating .part and restarting.
 	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && offset > 0 {
-		_ = os.Truncate(partPath, 0)
-		return segmentResult{newOffset: 0, truncatedToZero: true}, "", &site.Error{
+		if tErr := os.Truncate(partPath, 0); tErr != nil && !os.IsNotExist(tErr) {
+			return segmentResult{newOffset: offset}, "", tErr
+		}
+		return segmentResult{newOffset: 0, truncatedToZero: true, rangeNotSatisfiable: true}, "", &site.Error{
 			Site:       spec.site,
 			Kind:       site.ErrKindNetwork,
 			HTTPStatus: resp.StatusCode,
@@ -1131,7 +1234,36 @@ func (m *Manager) fetchRangeSegment(
 			return segmentResult{newOffset: offset}, rawCT, &site.Error{Site: spec.site, Kind: site.ErrKindNetwork, Message: "206 响应缺少 Content-Range"}
 		}
 		start, end, total, ok := parseContentRange(cr)
-		if !ok || start != offset || end < start || end > endByte || total <= end || (knownTotal > 0 && total != knownTotal) {
+		if !ok || start != offset || end < start || end > endByte || total <= end {
+			return segmentResult{newOffset: offset}, rawCT, &site.Error{
+				Site:    spec.site,
+				Kind:    site.ErrKindNetwork,
+				Message: fmt.Sprintf("Content-Range 校验失败: %q (offset=%d, knownTotal=%d)", cr, offset, knownTotal),
+			}
+		}
+		expectedSegLen = end - start + 1
+		if resp.ContentLength >= 0 && resp.ContentLength != expectedSegLen {
+			return segmentResult{newOffset: offset}, rawCT, &site.Error{Site: spec.site, Kind: site.ErrKindNetwork, Message: "分段 Content-Length 与区间长度不一致"}
+		}
+		if isImage && total > MaxImageFileBytes {
+			return segmentResult{newOffset: offset}, rawCT, &site.Error{
+				Site:    spec.site,
+				Kind:    site.ErrKindSchemaChanged,
+				Message: "图片超过 128 MiB",
+			}
+		}
+		if knownTotal > 0 && total != knownTotal {
+			if offset > 0 {
+				if tErr := os.Truncate(partPath, 0); tErr != nil && !os.IsNotExist(tErr) {
+					return segmentResult{newOffset: offset}, rawCT, tErr
+				}
+				return segmentResult{newOffset: 0, totalSize: total, representationMismatch: true}, rawCT, &site.Error{
+					Site:       spec.site,
+					Kind:       site.ErrKindNetwork,
+					HTTPStatus: http.StatusPartialContent,
+					Message:    fmt.Sprintf("候选文件总大小不一致 (%d != %d)，已重置断点从头下载", total, knownTotal),
+				}
+			}
 			return segmentResult{newOffset: offset}, rawCT, &site.Error{
 				Site:    spec.site,
 				Kind:    site.ErrKindNetwork,
@@ -1140,10 +1272,6 @@ func (m *Manager) fetchRangeSegment(
 		}
 		if total > 0 {
 			totalSize = total
-		}
-		expectedSegLen = end - start + 1
-		if resp.ContentLength >= 0 && resp.ContentLength != expectedSegLen {
-			return segmentResult{newOffset: offset}, rawCT, &site.Error{Site: spec.site, Kind: site.ErrKindNetwork, Message: "分段 Content-Length 与区间长度不一致"}
 		}
 		if totalSize > 0 && end+1 >= totalSize {
 			doneAfterThis = true
