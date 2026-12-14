@@ -2022,22 +2022,29 @@ func isGIFImageURL(rawURL string) bool {
 	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(u.Path)), ".gif")
 }
 
-// isNonRewritableSinaimgHost reports whether host is a sinaimg.cn subdomain whose
-// URLs carry access-controlled, signed, avatar, or video/LivePhoto paths and must
-// never have path segments rewritten (e.g. to /oslarge/ or /large/).
-func isNonRewritableSinaimgHost(host string) bool {
+// isRewritableSinaimgPhotoHost reports whether host is an explicit Weibo photo CDN
+// host (wx[1-4], ww[1-4], ws[1-4], wt[1-4] under .sinaimg.cn) whose paths follow the
+// standard Weibo size-tier layout and therefore safely support /large/ promotion,
+// /oslarge/ watermark-free companion rewriting, and same-family 1..4 edge-host swaps.
+// Non-Weibo-photo sinaimg.cn subdomains — such as Sina Blog (s1..s16.sinaimg.cn),
+// Sina portal/news hosts (n/k/p/r*.sinaimg.cn), access-controlled zzx.sinaimg.cn,
+// video/LivePhoto *.us.sinaimg.cn, and avatar tva*/tvax*/eva* hosts — return false.
+func isRewritableSinaimgPhotoHost(host string) bool {
 	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	if h == "" {
+	const suffix = ".sinaimg.cn"
+	if !strings.HasSuffix(h, suffix) {
 		return false
 	}
-	if h == "zzx.sinaimg.cn" || strings.HasSuffix(h, ".zzx.sinaimg.cn") ||
-		h == "us.sinaimg.cn" || strings.HasSuffix(h, ".us.sinaimg.cn") {
-		return true
+	sub := strings.TrimSuffix(h, suffix)
+	if len(sub) != 3 || sub[0] != 'w' {
+		return false
 	}
-	if strings.HasPrefix(h, "tva") || strings.HasPrefix(h, "eva") {
-		return true
+	switch sub[1] {
+	case 'x', 'w', 's', 't':
+	default:
+		return false
 	}
-	return false
+	return sub[2] >= '1' && sub[2] <= '4'
 }
 
 func hasQueryOrSignedMarker(rawURL string, u *url.URL) bool {
@@ -2064,11 +2071,12 @@ func isOSLargeSinaimgURL(rawURL string) bool {
 	return len(segs) >= 2 && strings.EqualFold(segs[0], "oslarge")
 }
 
-// RewriteWatermarkFreeImageURL rewrites a public, unsigned static sinaimg.cn image URL
-// to the /oslarge/ companion path segment (690px-wide watermark-free maximum tier observed
-// in ACT-023 V-07; saved alongside the official original per DEC-078). Animated .gif URLs,
-// query-signed/parameterized URLs, and non-rewritable hosts (zzx.sinaimg.cn, *.us.sinaimg.cn,
-// avatar hosts) are left untouched.
+// RewriteWatermarkFreeImageURL rewrites a public, unsigned static Weibo photo CDN URL
+// (explicitly allowlisted wx/ww/ws/wt[1-4].sinaimg.cn) to the /oslarge/ companion path
+// segment (690px-wide watermark-free maximum tier observed in ACT-023 V-07; saved alongside
+// the official original per DEC-078). Animated .gif URLs, query-signed/parameterized URLs,
+// and all non-photo sinaimg.cn hosts (e.g. Sina Blog s1..s16, portal n/k/p/r*, zzx,
+// *.us, avatar hosts) are left untouched.
 func RewriteWatermarkFreeImageURL(rawURL string) (string, bool) {
 	if isGIFImageURL(rawURL) {
 		return "", false
@@ -2082,10 +2090,10 @@ func fallbackFromOSLargeURL(rawURL string) (string, bool) {
 		return "", false
 	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	if !site.MatchDomainSuffix(host, []string{"sinaimg.cn"}) {
+	if !isRewritableSinaimgPhotoHost(host) || hasQueryOrSignedMarker(rawURL, u) {
 		return "", false
 	}
-	if hasQueryOrSignedMarker(rawURL, u) || isNonRewritableSinaimgHost(host) {
+	if port := u.Port(); port != "" && port != "443" {
 		return "", false
 	}
 	segs := site.SplitCleanPath(u.Path)
@@ -2098,11 +2106,13 @@ func fallbackFromOSLargeURL(rawURL string) (string, bool) {
 	return cloned.String(), true
 }
 
-// RewriteSinaimgPath rewrites a public, unsigned sinaimg.cn size segment
-// (e.g. /mw2000/, /large/, /orj960/) to targetSize (such as "oslarge").
-// Query-signed/parameterized URLs and non-rewritable hosts (zzx.sinaimg.cn,
-// *.us.sinaimg.cn, avatar hosts) are never rewritten because path mutation breaks
-// HMAC signatures or hits guaranteed HTTP 403.
+// RewriteSinaimgPath rewrites a public, unsigned Weibo photo CDN size segment
+// (e.g. /mw2000/, /large/, /orj960/) to targetSize (such as "oslarge") ONLY on
+// explicitly allowlisted Weibo photo hosts (wx/ww/ws/wt[1-4].sinaimg.cn).
+// Query-signed/parameterized URLs and all non-photo sinaimg.cn hosts (Sina Blog
+// s1..s16.sinaimg.cn, portal n/k/p/r*.sinaimg.cn, zzx.sinaimg.cn, *.us.sinaimg.cn,
+// avatar hosts) are never rewritten because path mutation breaks HMAC signatures or
+// returns HTTP 403 / non-media errors.
 func RewriteSinaimgPath(rawURL, targetSize string) (string, bool) {
 	targetSize = strings.Trim(strings.TrimSpace(targetSize), "/")
 	if targetSize == "" {
@@ -2113,10 +2123,10 @@ func RewriteSinaimgPath(rawURL, targetSize string) (string, bool) {
 		return "", false
 	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	if !site.MatchDomainSuffix(host, []string{"sinaimg.cn"}) {
+	if !isRewritableSinaimgPhotoHost(host) || hasQueryOrSignedMarker(rawURL, u) {
 		return "", false
 	}
-	if hasQueryOrSignedMarker(rawURL, u) || isNonRewritableSinaimgHost(host) {
+	if port := u.Port(); port != "" && port != "443" {
 		return "", false
 	}
 	segs := site.SplitCleanPath(u.Path)

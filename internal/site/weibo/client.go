@@ -1394,11 +1394,16 @@ func alternateWeiboEdgeURLs(rawURL string) []string {
 		return nil
 	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	if host != "wx1.sinaimg.cn" && host != "wx2.sinaimg.cn" && host != "wx3.sinaimg.cn" && host != "wx4.sinaimg.cn" {
+	if !isRewritableSinaimgPhotoHost(host) {
 		return nil
 	}
-	var out []string
-	for _, h := range []string{"wx1.sinaimg.cn", "wx2.sinaimg.cn", "wx3.sinaimg.cn", "wx4.sinaimg.cn"} {
+	if port := u.Port(); port != "" && port != "443" {
+		return nil
+	}
+	prefix := host[:2]
+	out := make([]string, 0, 3)
+	for d := byte('1'); d <= '4'; d++ {
+		h := prefix + string(d) + ".sinaimg.cn"
 		if h == host {
 			continue
 		}

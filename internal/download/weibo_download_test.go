@@ -2824,3 +2824,237 @@ func TestExecuteWeiboPostTaskInMemoryStatusDuringEditHistoryAndCancel(t *testing
 		runCase(t, true)
 	})
 }
+
+func TestExpandWeiboImageCandidatesAllowlistAndNonPhotoHosts(t *testing.T) {
+	t.Parallel()
+
+	// Non-Weibo-photo sinaimg.cn hosts (Sina Blog s1..s16, portal n/k/p/r*, zzx,
+	// avatar tva*/tvax*/eva*, *.us, h5, apex, out-of-range/nested hosts) and non-443
+	// ports must NEVER be rewritten to /large/ or swapped to wx1..wx4.
+	nonExpandURLs := []string{
+		"https://s6.sinaimg.cn/bmiddle/001SynBlog01",
+		"https://s6.sinaimg.cn/small/001SynBlog02.jpg",
+		"https://s1.sinaimg.cn/mw690/001SynBlog03.jpg",
+		"https://s16.sinaimg.cn/orj960/001SynBlog04.jpg",
+		"https://n.sinaimg.cn/mw690/001SynNews01.jpg",
+		"https://k.sinaimg.cn/bmiddle/001SynPortal01.jpg",
+		"https://p.sinaimg.cn/mw2000/001SynPortal02.jpg",
+		"https://r.sinaimg.cn/orj1080/001SynPortal03.jpg",
+		"https://r3.sinaimg.cn/mw690/001SynPortal04.jpg",
+		"https://zzx.sinaimg.cn/mw2000/001SynZzx01.jpg",
+		"https://tva1.sinaimg.cn/mw690/001SynTva01.jpg",
+		"https://tvax2.sinaimg.cn/bmiddle/001SynTvax01.jpg",
+		"https://eva1.sinaimg.cn/orj960/001SynEva01.jpg",
+		"https://livephoto.us.sinaimg.cn/mw2000/001SynLP01.jpg",
+		"https://h5.sinaimg.cn/bmiddle/001SynH501.jpg",
+		"https://sinaimg.cn/bmiddle/001SynApex01.jpg",
+		"https://wx0.sinaimg.cn/mw2000/001SynOut01.jpg",
+		"https://wx5.sinaimg.cn/mw2000/001SynOut02.jpg",
+		"https://sub.wx1.sinaimg.cn/mw2000/001SynSub01.jpg",
+		"https://wx1.sinaimg.cn:8443/mw2000/001SynPort01.jpg",
+	}
+	for _, raw := range nonExpandURLs {
+		t.Run("no_expand_"+raw, func(t *testing.T) {
+			got := expandWeiboImageCandidates([]string{raw})
+			if len(got) != 1 || got[0] != raw {
+				t.Fatalf("expandWeiboImageCandidates([%q]) = %v, want exact single input untouched", raw, got)
+			}
+		})
+	}
+
+	// All 16 explicit Weibo photo hosts (wx/ww/ws/wt[1-4].sinaimg.cn) still expand
+	// same-family 1..4 mirrors and /large/ upgrade when unsigned, and skip when signed.
+	for _, fam := range []string{"wx", "ww", "ws", "wt"} {
+		for d := 1; d <= 4; d++ {
+			host := fam + string(rune('0'+d)) + ".sinaimg.cn"
+			t.Run("expand_"+host, func(t *testing.T) {
+				raw := "https://" + host + "/mw2000/001SynAllow.jpg"
+				got := expandWeiboImageCandidates([]string{raw})
+				wantLarge := "https://" + host + "/large/001SynAllow.jpg"
+				sawLarge := false
+				altHostCount := 0
+				for _, cand := range got {
+					if cand == raw {
+						continue
+					}
+					if cand == wantLarge {
+						sawLarge = true
+						continue
+					}
+					if strings.HasPrefix(cand, "https://"+fam) && strings.HasSuffix(cand, ".sinaimg.cn/mw2000/001SynAllow.jpg") {
+						altHostCount++
+						continue
+					}
+					t.Fatalf("unexpected expanded candidate %q for %q (all=%v)", cand, raw, got)
+				}
+				if !sawLarge || altHostCount != 3 {
+					t.Fatalf("expandWeiboImageCandidates([%q]) sawLarge=%v altHostCount=%d (all=%v)", raw, sawLarge, altHostCount, got)
+				}
+
+				signed := raw + "?KID=imgbed,tva&Expires=1900000000&ssig=SYNTH_SIG"
+				gotSigned := expandWeiboImageCandidates([]string{signed})
+				if len(gotSigned) != 1 || gotSigned[0] != signed {
+					t.Fatalf("expandWeiboImageCandidates(signed %q) = %v, want untouched", signed, gotSigned)
+				}
+			})
+		}
+	}
+}
+
+func TestWeiboLegacySinaBlogCardCoverDownloadsUnrewrittenAndReportsRealSchemaChanged(t *testing.T) {
+	t.Parallel()
+	validJPG := buildSynthJPEG(t, 24, 18)
+
+	var (
+		mu       sync.Mutex
+		seenReqs []string
+	)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := strings.ToLower(r.Host) + r.URL.Path
+		mu.Lock()
+		seenReqs = append(seenReqs, key)
+		mu.Unlock()
+
+		// Simulate Sina Blog CDN (s6.sinaimg.cn):
+		// - /bmiddle/synthblog_ok returns valid JPEG.
+		// - /large/* or /bmiddle/synthblog_broken returns HTTP 206 text/plain (schema_changed).
+		if strings.EqualFold(r.Host, "s6.sinaimg.cn") && r.URL.Path == "/bmiddle/synthblog_ok" {
+			w.Header().Set("Content-Type", "image/jpeg")
+			http.ServeContent(w, r, "synthblog_ok.jpg", time.Time{}, bytes.NewReader(validJPG))
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Content-Range", "bytes 0-11/12")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte("invalid path"))
+	})
+
+	mgr, libStore, _, _, _ := setupDouyinDownloadTestEnv(t, http.NotFoundHandler(), 2)
+	mgr.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
+		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			resp := rec.Result()
+			resp.Request = req
+			return resp, nil
+		})
+	})
+	planner := newFakeWeiboSitePlanner()
+	mgr.RegisterSitePlanner(planner)
+	strictTransport := site.WeiboMediaTransport("TRACE-Test-UA", false)
+
+	// 1. Intact legacy Sina Blog article card cover on s6.sinaimg.cn/bmiddle/* downloads
+	//    unrewritten and completes with 0 /large/ or wx* requests.
+	const midOK = "5000000000000531"
+	okPlan := WorkDownloadPlan{
+		Site:         site.Weibo,
+		ItemKey:      "weibo:dynamic:" + midOK,
+		TargetID:     midOK,
+		Kind:         "dynamic",
+		CanonicalURL: "https://weibo.com/1000000001/O00000531",
+		AuthorUID:    "1000000001",
+		AuthorName:   "合成博主",
+		Title:        "新浪博客文章卡片正常封面",
+		Desc:         "新浪博客文章卡片正常封面",
+		PubTs:        1765100531,
+		Card: &site.RichCardSummary{
+			Kind:  "article",
+			Label: "头条文章",
+			Title: "合成历史博文",
+			URL:   "https://blog.sina.com.cn/s/blog_synth001.html",
+		},
+		CoverURLs: []string{"https://s6.sinaimg.cn/bmiddle/synthblog_ok"},
+		Transport: strictTransport,
+	}
+	tkOK, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{
+		TargetID: midOK,
+		Plan:     &okPlan,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueWeiboWork(s6 ok): %v", err)
+	}
+	doneOK := waitForTaskTerminal(t, mgr, tkOK.TaskID, 10*time.Second)
+	if doneOK.Status != "completed" || doneOK.ErrorMessage != "" || doneOK.CoverURL != "https://s6.sinaimg.cn/bmiddle/synthblog_ok" {
+		t.Fatalf("s6 ok task = (status=%q err=%q cover=%q), want completed with unrewritten s6 cover URL", doneOK.Status, doneOK.ErrorMessage, doneOK.CoverURL)
+	}
+	metaOK, ok, err := libStore.GetItem("weibo:dynamic:" + midOK)
+	if err != nil || !ok {
+		t.Fatalf("GetItem(s6 ok): ok=%v err=%v", ok, err)
+	}
+	if metaOK.Status != "complete" || len(metaOK.Missing) != 0 {
+		t.Fatalf("s6 ok meta = (status=%q missing=%+v), want complete with no missing", metaOK.Status, metaOK.Missing)
+	}
+	foundCover := false
+	for _, mf := range metaOK.Media {
+		if mf.Role == "cover" && mf.Path == "cover.jpg" && mf.Width == 24 && mf.Height == 18 {
+			foundCover = true
+			break
+		}
+	}
+	if !foundCover {
+		t.Fatalf("expected saved cover.jpg media record (24x18), got %+v", metaOK.Media)
+	}
+
+	// 2. Genuine non-media HTTP 206 text/plain on an unrewritten card cover MUST STILL
+	//    report schema_changed truthfully (never silently dropped, and never rewritten to /large/).
+	const midBroken = "5000000000000532"
+	brokenPlan := WorkDownloadPlan{
+		Site:         site.Weibo,
+		ItemKey:      "weibo:dynamic:" + midBroken,
+		TargetID:     midBroken,
+		Kind:         "dynamic",
+		CanonicalURL: "https://weibo.com/1000000001/O00000532",
+		AuthorUID:    "1000000001",
+		AuthorName:   "合成博主",
+		Title:        "新浪博客异常非媒体封面如实报错",
+		Desc:         "新浪博客异常非媒体封面如实报错",
+		PubTs:        1765100532,
+		Card: &site.RichCardSummary{
+			Kind:  "article",
+			Label: "头条文章",
+			Title: "合成损坏博文",
+			URL:   "https://blog.sina.com.cn/s/blog_synth002.html",
+		},
+		CoverURLs: []string{"https://s6.sinaimg.cn/bmiddle/synthblog_broken"},
+		Transport: strictTransport,
+	}
+	tkBroken, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{
+		TargetID: midBroken,
+		Plan:     &brokenPlan,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueWeiboWork(s6 broken): %v", err)
+	}
+	doneBroken := waitForTaskTerminal(t, mgr, tkBroken.TaskID, 10*time.Second)
+	if doneBroken.Status != "partial" || !strings.Contains(doneBroken.ErrorMessage, "schema_changed") {
+		t.Fatalf("s6 broken task = (status=%q err=%q), want partial with schema_changed", doneBroken.Status, doneBroken.ErrorMessage)
+	}
+	metaBroken, ok, err := libStore.GetItem("weibo:dynamic:" + midBroken)
+	if err != nil || !ok {
+		t.Fatalf("GetItem(s6 broken): ok=%v err=%v", ok, err)
+	}
+	if metaBroken.Status != "partial" || len(metaBroken.Missing) != 1 || metaBroken.Missing[0].Item != "cover" || !strings.Contains(metaBroken.Missing[0].Reason, "schema_changed") {
+		t.Fatalf("s6 broken meta = (status=%q missing=%+v), want partial with cover schema_changed", metaBroken.Status, metaBroken.Missing)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	var sawOKReq, sawBrokenReq bool
+	for _, reqKey := range seenReqs {
+		if reqKey == "s6.sinaimg.cn/bmiddle/synthblog_ok" {
+			sawOKReq = true
+		}
+		if reqKey == "s6.sinaimg.cn/bmiddle/synthblog_broken" {
+			sawBrokenReq = true
+		}
+		if strings.Contains(reqKey, "/large/") || strings.Contains(reqKey, "/oslarge/") {
+			t.Fatalf("s6.sinaimg.cn cover triggered forbidden rewritten path request %q (all=%v)", reqKey, seenReqs)
+		}
+		if strings.HasPrefix(reqKey, "wx") || strings.HasPrefix(reqKey, "ww") || strings.HasPrefix(reqKey, "ws") || strings.HasPrefix(reqKey, "wt") {
+			t.Fatalf("s6.sinaimg.cn cover triggered forbidden Weibo photo host swap %q (all=%v)", reqKey, seenReqs)
+		}
+	}
+	if !sawOKReq || !sawBrokenReq {
+		t.Fatalf("expected unrewritten requests for both ok (%v) and broken (%v) s6 covers, got %v", sawOKReq, sawBrokenReq, seenReqs)
+	}
+}

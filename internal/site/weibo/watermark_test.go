@@ -473,3 +473,237 @@ func TestRewriteSinaimgGuardsSignedAndNonRewritableHosts(t *testing.T) {
 		t.Fatalf("unsigned wx2 image wmFree = %q, want /oslarge/", post.Images[2].WatermarkFreeURL)
 	}
 }
+
+func TestWeiboPhotoHostAllowlistRewritesAndBlocksNonPhotoHosts(t *testing.T) {
+	t.Parallel()
+
+	// 1. All 16 explicit Weibo photo CDN hosts (wx/ww/ws/wt[1-4].sinaimg.cn)
+	//    must allow unsigned path rewrites, /large/ promotion, /oslarge/ fallback,
+	//    and same-family 1..4 edge-host swaps.
+	families := []string{"wx", "ww", "ws", "wt"}
+	for _, fam := range families {
+		for d := 1; d <= 4; d++ {
+			host := fam + string(rune('0'+d)) + ".sinaimg.cn"
+			t.Run("allow_"+host, func(t *testing.T) {
+				if !isRewritableSinaimgPhotoHost(host) {
+					t.Fatalf("isRewritableSinaimgPhotoHost(%q) = false, want true", host)
+				}
+				if !isRewritableSinaimgPhotoHost(strings.ToUpper(host) + ".") {
+					t.Fatalf("isRewritableSinaimgPhotoHost(upper+dot %q) = false, want true", host)
+				}
+
+				mwURL := "https://" + host + "/mw2000/001SynPhoto.jpg"
+				wantOSLarge := "https://" + host + "/oslarge/001SynPhoto.jpg"
+				wantLarge := "https://" + host + "/large/001SynPhoto.jpg"
+				if got, ok := RewriteWatermarkFreeImageURL(mwURL); !ok || got != wantOSLarge {
+					t.Fatalf("RewriteWatermarkFreeImageURL(%q) = (%q, %v), want (%q, true)", mwURL, got, ok, wantOSLarge)
+				}
+				if got, ok := RewriteSinaimgPath(mwURL, "large"); !ok || got != wantLarge {
+					t.Fatalf("RewriteSinaimgPath(%q, large) = (%q, %v), want (%q, true)", mwURL, got, ok, wantLarge)
+				}
+				if got, ok := fallbackFromOSLargeURL(wantOSLarge); !ok || got != wantLarge {
+					t.Fatalf("fallbackFromOSLargeURL(%q) = (%q, %v), want (%q, true)", wantOSLarge, got, ok, wantLarge)
+				}
+
+				bmidURL := "https://" + host + "/bmiddle/001SynPhoto.jpg"
+				if got := promoteSinaimgPreviewToLarge(bmidURL, false); got != wantLarge {
+					t.Fatalf("promoteSinaimgPreviewToLarge(%q) = %q, want %q", bmidURL, got, wantLarge)
+				}
+				if got := allowedWeiboMediaCoverURL("http://"+host+"/orj480/001SynPhoto.jpg", false); got != wantLarge {
+					t.Fatalf("allowedWeiboMediaCoverURL(http %s) = %q, want %q", host, got, wantLarge)
+				}
+
+				alts := alternateWeiboEdgeURLs(wantLarge)
+				if len(alts) != 3 {
+					t.Fatalf("alternateWeiboEdgeURLs(%q) = %v, want 3 same-family alternates", wantLarge, alts)
+				}
+				for _, alt := range alts {
+					if alt == wantLarge {
+						t.Fatalf("alternateWeiboEdgeURLs(%q) repeated original host: %v", wantLarge, alts)
+					}
+					if !strings.HasPrefix(alt, "https://"+fam) || !strings.HasSuffix(alt, ".sinaimg.cn/large/001SynPhoto.jpg") {
+						t.Fatalf("alternateWeiboEdgeURLs(%q) returned cross-family or malformed URL %q (all=%v)", wantLarge, alt, alts)
+					}
+				}
+
+				// Signed URLs on allowlisted hosts must STILL never be rewritten or host-swapped.
+				signedURL := mwURL + "?KID=imgbed,tva&Expires=1900000000&ssig=SYNTH_SIG"
+				if got, ok := RewriteWatermarkFreeImageURL(signedURL); ok || got != "" {
+					t.Fatalf("RewriteWatermarkFreeImageURL(signed %q) = (%q, %v), want empty/false", signedURL, got, ok)
+				}
+				if got := promoteSinaimgPreviewToLarge("https://"+host+"/bmiddle/001SynPhoto.jpg?ssig=SYNTH_SIG", false); got != "https://"+host+"/bmiddle/001SynPhoto.jpg?ssig=SYNTH_SIG" {
+					t.Fatalf("promoteSinaimgPreviewToLarge(signed) mutated URL to %q", got)
+				}
+				if sAlts := alternateWeiboEdgeURLs(signedURL); len(sAlts) != 0 {
+					t.Fatalf("alternateWeiboEdgeURLs(signed %q) = %v, want empty", signedURL, sAlts)
+				}
+			})
+		}
+	}
+
+	// 2. Non-Weibo-photo sinaimg.cn hosts (Sina Blog s1..s16, portal n/k/p/r*, zzx,
+	//    tva*/tvax*/eva*, *.us, h5, apex, out-of-range digits, nested subdomains)
+	//    must NEVER be path-rewritten to /large/ or /oslarge/ or host-swapped.
+	nonPhotoHosts := []string{
+		"s1.sinaimg.cn",
+		"s6.sinaimg.cn",
+		"s16.sinaimg.cn",
+		"S6.SINAIMG.CN.",
+		"n.sinaimg.cn",
+		"k.sinaimg.cn",
+		"p.sinaimg.cn",
+		"r.sinaimg.cn",
+		"r3.sinaimg.cn",
+		"zzx.sinaimg.cn",
+		"sub.zzx.sinaimg.cn",
+		"tva1.sinaimg.cn",
+		"tvax1.sinaimg.cn",
+		"eva1.sinaimg.cn",
+		"us.sinaimg.cn",
+		"f.us.sinaimg.cn",
+		"livephoto.us.sinaimg.cn",
+		"h5.sinaimg.cn",
+		"sinaimg.cn",
+		"wx0.sinaimg.cn",
+		"wx5.sinaimg.cn",
+		"ww0.sinaimg.cn",
+		"ws5.sinaimg.cn",
+		"wt9.sinaimg.cn",
+		"wz1.sinaimg.cn",
+		"sub.wx1.sinaimg.cn",
+	}
+	for _, host := range nonPhotoHosts {
+		t.Run("block_"+host, func(t *testing.T) {
+			if isRewritableSinaimgPhotoHost(host) {
+				t.Fatalf("isRewritableSinaimgPhotoHost(%q) = true, want false", host)
+			}
+			for _, seg := range []string{"small", "bmiddle", "mw690", "mw2000", "orj960", "large"} {
+				raw := "https://" + host + "/" + seg + "/001SynBlogCard.jpg"
+				if got, ok := RewriteWatermarkFreeImageURL(raw); ok || got != "" {
+					t.Fatalf("RewriteWatermarkFreeImageURL(%q) = (%q, %v), want empty/false", raw, got, ok)
+				}
+				if got, ok := RewriteSinaimgPath(raw, "large"); ok || got != "" {
+					t.Fatalf("RewriteSinaimgPath(%q, large) = (%q, %v), want empty/false", raw, got, ok)
+				}
+				if got, ok := RewriteSinaimgPath(raw, "oslarge"); ok || got != "" {
+					t.Fatalf("RewriteSinaimgPath(%q, oslarge) = (%q, %v), want empty/false", raw, got, ok)
+				}
+				if got := promoteSinaimgPreviewToLarge(raw, false); got != raw {
+					t.Fatalf("promoteSinaimgPreviewToLarge(%q) = %q, want unchanged", raw, got)
+				}
+				if alts := alternateWeiboEdgeURLs(raw); len(alts) != 0 {
+					t.Fatalf("alternateWeiboEdgeURLs(%q) = %v, want empty", raw, alts)
+				}
+			}
+			osRaw := "https://" + host + "/oslarge/001SynBlogCard.jpg"
+			if got, ok := fallbackFromOSLargeURL(osRaw); ok || got != "" {
+				t.Fatalf("fallbackFromOSLargeURL(%q) = (%q, %v), want empty/false", osRaw, got, ok)
+			}
+		})
+	}
+
+	// 3. Non-443 explicit port on photo host must never be rewritten or host-swapped,
+	//    while loopback test servers still promote when allowLocalhost=true only.
+	const oddPortURL = "https://wx1.sinaimg.cn:8443/bmiddle/001SynPort.jpg"
+	if got, ok := RewriteWatermarkFreeImageURL(oddPortURL); ok || got != "" {
+		t.Fatalf("RewriteWatermarkFreeImageURL(non-443) = (%q, %v), want empty/false", got, ok)
+	}
+	if got := promoteSinaimgPreviewToLarge(oddPortURL, false); got != oddPortURL {
+		t.Fatalf("promoteSinaimgPreviewToLarge(non-443) = %q, want unchanged", got)
+	}
+	if alts := alternateWeiboEdgeURLs(oddPortURL); len(alts) != 0 {
+		t.Fatalf("alternateWeiboEdgeURLs(non-443) = %v, want empty", alts)
+	}
+	const loopbackURL = "http://127.0.0.1:18080/bmiddle/001SynLoop.jpg"
+	if got := promoteSinaimgPreviewToLarge(loopbackURL, true); got != "http://127.0.0.1:18080/large/001SynLoop.jpg" {
+		t.Fatalf("promoteSinaimgPreviewToLarge(loopback, allowLocalhost=true) = %q, want /large/", got)
+	}
+	if got := promoteSinaimgPreviewToLarge(loopbackURL, false); strings.Contains(got, "/large/") {
+		t.Fatalf("promoteSinaimgPreviewToLarge(loopback, allowLocalhost=false) unexpectedly promoted: %q", got)
+	}
+
+	// 4. Legacy Sina Blog article card cover on s6.sinaimg.cn:
+	//    allowedWeiboMediaCoverURL keeps it as a valid UNREWRITTEN sinaimg.cn cover URL
+	//    (http -> https, original /small/ or /bmiddle/ path preserved; never /large/).
+	if got := allowedWeiboMediaCoverURL("http://s6.sinaimg.cn/bmiddle/001SynBlogCover", false); got != "https://s6.sinaimg.cn/bmiddle/001SynBlogCover" {
+		t.Fatalf("allowedWeiboMediaCoverURL(s6 bmiddle) = %q, want unrewritten https://s6.sinaimg.cn/bmiddle/001SynBlogCover", got)
+	}
+	if got := allowedWeiboMediaCoverURL("https://n.sinaimg.cn/small/001SynPortalCover.jpg", false); got != "https://n.sinaimg.cn/small/001SynPortalCover.jpg" {
+		t.Fatalf("allowedWeiboMediaCoverURL(n small) = %q, want unrewritten URL", got)
+	}
+
+	client := NewClient(ClientOptions{
+		ImageURLRewriter: func(_ string, rawURL string) (string, bool) {
+			return RewriteWatermarkFreeImageURL(rawURL)
+		},
+	})
+	adapter := NewAdapter(client)
+
+	blogCardJSON := `{
+		"ok": 1,
+		"idstr": "5000000000000811",
+		"mblogid": "O000000df",
+		"text_raw": "历史新浪博客文章卡片",
+		"user": {"idstr": "1000000001", "screen_name": "合成博主"},
+		"page_info": {
+			"object_type": "article",
+			"page_title": "合成历史博文",
+			"page_url": "https://blog.sina.com.cn/s/blog_synth001.html",
+			"page_pic": {"url": "http://s6.sinaimg.cn/bmiddle/001SynBlogCover"}
+		}
+	}`
+	blogPost, err := client.ParseRawPostJSON([]byte(blogCardJSON))
+	if err != nil {
+		t.Fatalf("ParseRawPostJSON(blog card): %v", err)
+	}
+	const wantBlogCover = "https://s6.sinaimg.cn/bmiddle/001SynBlogCover"
+	if blogPost.Card == nil || blogPost.Card.CoverURL != wantBlogCover || blogPost.Card.RuntimeCoverURL != wantBlogCover {
+		t.Fatalf("legacy Sina Blog card cover = %+v, want unrewritten %q", blogPost.Card, wantBlogCover)
+	}
+	blogPlan, err := adapter.PlanDownloadFromPost(blogPost)
+	if err != nil {
+		t.Fatalf("PlanDownloadFromPost(blog card): %v", err)
+	}
+	if len(blogPlan.CoverURLs) != 1 || blogPlan.CoverURLs[0] != wantBlogCover {
+		t.Fatalf("blogPlan.CoverURLs = %v, want [%q]", blogPlan.CoverURLs, wantBlogCover)
+	}
+
+	// 5. buildPicIDFallbackAssets must never inherit a non-photo host (e.g. s6.sinaimg.cn)
+	//    as defaultBase for synthesized /large/<pic_id>.jpg URLs, while ww[1-4] still works.
+	fallbackNonPhotoJSON := `{
+		"ok": 1,
+		"idstr": "5000000000000812",
+		"mblogid": "O000000dg",
+		"text_raw": "回退主机隔离测试",
+		"user": {"idstr": "1000000001", "screen_name": "合成博主"},
+		"thumbnail_pic": "http://s6.sinaimg.cn/small/001SynHint.jpg",
+		"pic_ids": ["001SynOtherPic"]
+	}`
+	fbNonPhoto, err := client.ParseRawPostJSON([]byte(fallbackNonPhotoJSON))
+	if err != nil || len(fbNonPhoto.Images) != 1 {
+		t.Fatalf("ParseRawPostJSON(fallback non-photo) = (%+v, %v)", fbNonPhoto, err)
+	}
+	if fbNonPhoto.Images[0].URL != "https://wx1.sinaimg.cn/large/001SynOtherPic.jpg" {
+		t.Fatalf("fallback URL inherited non-photo host: got %q, want wx1.sinaimg.cn/large/", fbNonPhoto.Images[0].URL)
+	}
+
+	fallbackWWJSON := `{
+		"ok": 1,
+		"idstr": "5000000000000813",
+		"mblogid": "O000000dh",
+		"text_raw": "历史 ww 图床回退测试",
+		"user": {"idstr": "1000000001", "screen_name": "合成博主"},
+		"thumbnail_pic": "http://ww3.sinaimg.cn/bmiddle/001SynLegacyA.jpg",
+		"pic_ids": ["001SynLegacyA", "001SynLegacyB"]
+	}`
+	fbWW, err := client.ParseRawPostJSON([]byte(fallbackWWJSON))
+	if err != nil || len(fbWW.Images) != 2 {
+		t.Fatalf("ParseRawPostJSON(fallback ww3) = (%+v, %v)", fbWW, err)
+	}
+	if fbWW.Images[0].URL != "https://ww3.sinaimg.cn/large/001SynLegacyA.jpg" ||
+		fbWW.Images[0].WatermarkFreeURL != "https://ww3.sinaimg.cn/oslarge/001SynLegacyA.jpg" ||
+		fbWW.Images[1].URL != "https://ww3.sinaimg.cn/large/001SynLegacyB.jpg" ||
+		fbWW.Images[1].WatermarkFreeURL != "https://ww3.sinaimg.cn/oslarge/001SynLegacyB.jpg" {
+		t.Fatalf("legacy ww3 fallback assets unexpected: %+v", fbWW.Images)
+	}
+}

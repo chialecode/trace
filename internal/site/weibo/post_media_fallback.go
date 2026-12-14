@@ -117,15 +117,20 @@ func promoteSinaimgPreviewToLarge(rawURL string, allowLocalhost bool) string {
 		return norm
 	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	if isNonRewritableSinaimgHost(host) {
-		// Weibo avatar CDN hosts (tva*/tvax*/eva*), access-controlled zzx.sinaimg.cn,
-		// and *.us.sinaimg.cn media hosts must never have path segments rewritten to /large/.
+	isWeiboPhoto := isRewritableSinaimgPhotoHost(host)
+	isLoopback := allowLocalhost && site.IsLoopbackHost(host)
+	if !isWeiboPhoto && !isLoopback {
+		// Only explicit Weibo photo CDN hosts (wx[1-4], ww[1-4], ws[1-4], wt[1-4].sinaimg.cn)
+		// and synthetic loopback test servers support /large/ path promotion; Sina Blog
+		// (s1..s16.sinaimg.cn), portal hosts (n/k/p/r*.sinaimg.cn), access-controlled
+		// zzx.sinaimg.cn, *.us.sinaimg.cn, and avatar hosts (tva*/tvax*/eva*) must stay
+		// untouched so their original paths remain valid.
 		return norm
 	}
-	isSinaimg := site.MatchDomainSuffix(host, []string{"sinaimg.cn"})
-	isLoopback := allowLocalhost && site.IsLoopbackHost(host)
-	if !isSinaimg && !isLoopback {
-		return norm
+	if !isLoopback {
+		if port := u.Port(); port != "" && port != "443" {
+			return norm
+		}
 	}
 	segs := site.SplitCleanPath(u.Path)
 	if len(segs) < 2 {
@@ -340,8 +345,9 @@ func (c *Client) buildPicIDFallbackAssets(rp *rawPost, rewriter func(picID, rawU
 		}
 		if defaultBase == "" {
 			if u, err := url.Parse(promoted); err == nil && u.Host != "" {
-				host := strings.ToLower(u.Hostname())
-				if site.MatchDomainSuffix(host, []string{"sinaimg.cn"}) || (c.allowLocalhost && site.IsLoopbackHost(host)) {
+				host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+				isLoopback := c.allowLocalhost && site.IsLoopbackHost(host)
+				if isLoopback || (isRewritableSinaimgPhotoHost(host) && (u.Port() == "" || u.Port() == "443")) {
 					defaultBase = u.Scheme + "://" + u.Host
 				}
 			}
@@ -436,12 +442,15 @@ func (c *Client) selectVideoStreamsWithPageURLs(mi *rawMediaInfo, pageURLs map[s
 	return c.selectVideoStreamsWithExtras(mi, pageURLs, opts)
 }
 
-// allowedWeiboMediaCoverURL normalizes and promotes a Weibo card/video cover
-// candidate URL and accepts it ONLY when it passes WeiboMediaTransport.ValidateURL
-// (default strict allowlist: sinaimg.cn / weibocdn.com over HTTPS:443, plus
-// loopback when allowLocalhost is set). Off-allowlist Sina UI placeholder hosts
-// (e.g. img.t.sinajs.cn) and third-party webpage CDNs return "" so callers can
-// fall through to later candidates or omit the optional cover cleanly.
+// allowedWeiboMediaCoverURL normalizes a Weibo card/video cover candidate URL,
+// promotes compressed paths to /large/ ONLY on explicit Weibo photo CDN hosts
+// (wx/ww/ws/wt[1-4].sinaimg.cn, plus loopback in tests), and accepts the result
+// ONLY when it passes WeiboMediaTransport.ValidateURL (default strict allowlist:
+// sinaimg.cn / weibocdn.com over HTTPS:443, plus loopback when allowLocalhost is
+// set). Non-photo sinaimg.cn hosts (e.g. Sina Blog s1..s16.sinaimg.cn, portal
+// n/k/p/r*.sinaimg.cn, avatar tvax*.sinaimg.cn) remain allowed with their original
+// path intact, while off-allowlist hosts (e.g. img.t.sinajs.cn) return "" so
+// callers can fall through to later candidates or omit the optional cover cleanly.
 func allowedWeiboMediaCoverURL(raw string, allowLocalhost bool) string {
 	promoted := promoteSinaimgPreviewToLarge(raw, allowLocalhost)
 	if promoted == "" {

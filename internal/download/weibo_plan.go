@@ -2121,9 +2121,11 @@ func (m *Manager) cacheWeiboStillImageOpts(
 }
 
 // expandWeiboImageCandidates preserves the caller's ordered URLs first and appends
-// deduplicated alternate wx1..wx4.sinaimg.cn edge hosts and alternate size tiers
-// (/large/) so a deleted-image placeholder GIF or missing edge tier automatically
-// falls back before giving up.
+// deduplicated same-family edge hosts (wx/ww/ws/wt[1-4].sinaimg.cn) and /large/
+// size-tier upgrades ONLY for unsigned URLs on explicit Weibo photo CDN hosts, so
+// non-photo sinaimg.cn hosts (e.g. Sina Blog s1..s16.sinaimg.cn, portal hosts
+// n/k/p/r*.sinaimg.cn, zzx.sinaimg.cn, *.us.sinaimg.cn, avatar hosts) and signed
+// URLs are never path- or host-rewritten.
 func expandWeiboImageCandidates(urls []string) []string {
 	var out []string
 	seen := make(map[string]bool, len(urls)*4)
@@ -2137,7 +2139,6 @@ func expandWeiboImageCandidates(urls []string) []string {
 	for _, raw := range urls {
 		add(raw)
 	}
-	altHosts := []string{"wx1.sinaimg.cn", "wx2.sinaimg.cn", "wx3.sinaimg.cn", "wx4.sinaimg.cn"}
 	// Only upgrade to the original-size /large/ tier; never downgrade to
 	// recompressed /mw2000/, /orj1080/, /orj960/ or /bmiddle/ copies (originals only,
 	// user request 2026-11-24).
@@ -2154,21 +2155,21 @@ func expandWeiboImageCandidates(urls []string) []string {
 			continue
 		}
 		host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-		if host != "sinaimg.cn" && !strings.HasSuffix(host, ".sinaimg.cn") {
+		if !isRewritableWeiboSinaimgPhotoHost(host) {
 			continue
 		}
-		if isNonRewritableWeiboSinaimgHost(host) {
+		if port := u.Port(); port != "" && port != "443" {
 			continue
 		}
-		if host == "wx1.sinaimg.cn" || host == "wx2.sinaimg.cn" || host == "wx3.sinaimg.cn" || host == "wx4.sinaimg.cn" {
-			for _, h := range altHosts {
-				if h == host {
-					continue
-				}
-				cp := *u
-				cp.Host = h
-				add(cp.String())
+		prefix := host[:2]
+		for d := byte('1'); d <= '4'; d++ {
+			h := prefix + string(d) + ".sinaimg.cn"
+			if h == host {
+				continue
 			}
+			cp := *u
+			cp.Host = h
+			add(cp.String())
 		}
 		for _, tier := range knownTiers {
 			if strings.HasPrefix(u.Path, tier) {
@@ -2200,19 +2201,26 @@ func hasWeiboSignedQueryMarker(raw string) bool {
 	return false
 }
 
-func isNonRewritableWeiboSinaimgHost(host string) bool {
+// isRewritableWeiboSinaimgPhotoHost reports whether host is an explicit Weibo photo
+// CDN host (wx[1-4], ww[1-4], ws[1-4], wt[1-4] under .sinaimg.cn). Non-photo
+// sinaimg.cn subdomains (Sina Blog s1..s16, portal n/k/p/r*, zzx, *.us, avatar
+// tva*/tvax*/eva*) return false and must never be path- or host-rewritten.
+func isRewritableWeiboSinaimgPhotoHost(host string) bool {
 	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	if h == "" {
+	const suffix = ".sinaimg.cn"
+	if !strings.HasSuffix(h, suffix) {
 		return false
 	}
-	if h == "zzx.sinaimg.cn" || strings.HasSuffix(h, ".zzx.sinaimg.cn") ||
-		h == "us.sinaimg.cn" || strings.HasSuffix(h, ".us.sinaimg.cn") {
-		return true
+	sub := strings.TrimSuffix(h, suffix)
+	if len(sub) != 3 || sub[0] != 'w' {
+		return false
 	}
-	if strings.HasPrefix(h, "tva") || strings.HasPrefix(h, "eva") {
-		return true
+	switch sub[1] {
+	case 'x', 'w', 's', 't':
+	default:
+		return false
 	}
-	return false
+	return sub[2] >= '1' && sub[2] <= '4'
 }
 
 func isWeiboOSLargeURL(rawURL string) bool {
