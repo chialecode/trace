@@ -177,7 +177,8 @@ func (m *Manager) Clear(siteID string) error {
 }
 
 // RedactString scrubs secrets stored across ALL managed site stores as well as
-// Weibo and X sensitive cookie, CSRF, and Authorization Bearer fields (raw and URL-encoded) from in.
+// Bilibili, Douyin, Weibo, and X sensitive cookie, CSRF, signature, and Authorization Bearer
+// fields (raw, JSON, and URL-encoded) from in.
 func (m *Manager) RedactString(in string) string {
 	if in == "" {
 		return ""
@@ -193,6 +194,7 @@ func (m *Manager) RedactString(in string) string {
 		out = redactWithSecrets(out, allSecrets)
 	}
 	out = redactBilibiliSensitiveFields(out)
+	out = redactDouyinSensitiveFields(out)
 	out = redactWeiboSensitiveFields(out)
 	return redactXSensitiveFields(out)
 }

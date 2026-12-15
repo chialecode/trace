@@ -2,6 +2,7 @@ package credential
 
 import (
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -95,6 +96,98 @@ var (
 		return m
 	}()
 )
+
+// Douyin sensitive field redaction patterns covering identity, Passport/UCP/SSO,
+// access-context, dynamic stripped tickets, and gateway signature fields in raw,
+// URL-encoded, JSON, and header forms even when not persisted in douyin.bin.
+const douyinSensitiveKeyPattern = `sessionid_ss|sessionid|sid_tt|uid_tt_ss|uid_tt|sid_guard|odin_tt|passport_csrf_token_default|passport_csrf_token|passport_auth_status_ss|passport_auth_status|passport_assist_user|sid_ucp_v1|ssid_ucp_v1|sso_uid_tt_ss|sso_uid_tt|toutiao_sso_user_ss|toutiao_sso_user|n_mh|csrf_session_id|ttwid|uifid_temp|uifidtemp|uifid|msToken|s_v_web_id|__ac_nonce|__ac_signature|d_ticket|x-web-secsdk-uid|_waftokenid|ttcid|tt_scid|bd_ticket_guard_[A-Za-z0-9_]+|_bd_ticket_crypt_cookie|__security_[A-Za-z0-9_]+|x_tt_token|x-secsdk-web-signature|x-secsdk-csrf-token|a_bogus`
+
+var (
+	reDouyinNamedKV = regexp.MustCompile(
+		`(?i)(^|[?&;,:=\s"'(\[{])(` + douyinSensitiveKeyPattern + `)=(\[REDACTED\]|"[^"\r\n]*"|'[^'\r\n]*'|[^&\s;'",)\]}<>]+)`,
+	)
+	reDouyinNamedEncPrefix = regexp.MustCompile(
+		`(?i)(^|%3f|%26|%3b|%20|%3d|%3a|%22|%27|[?&;,:=\+\s"'(\[{])(` + douyinSensitiveKeyPattern + `)(%3d)`,
+	)
+	reDouyinNamedJSON = regexp.MustCompile(
+		`(?i)("(?:` + douyinSensitiveKeyPattern + `)"\s*:\s*")([^"]+)(")`,
+	)
+	reDouyinSensitiveHeader = regexp.MustCompile(
+		`(?i)(^|[\s;:,"'(\[{])((?:uifid|x-secsdk-web-signature|x-secsdk-csrf-token)[ \t]*:[ \t]*)(\[REDACTED\]|"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n;\s,"')\]}<>]+)`,
+	)
+	reDouyinSensitiveHeaderEncPrefix = regexp.MustCompile(
+		`(?i)(^|%3f|%26|%3b|%20|%3a|%22|%27|[?&;,:=\+\s"'(\[{])((?:uifid|x-secsdk-web-signature|x-secsdk-csrf-token)%3a(?:%20|\+)*)`,
+	)
+)
+
+// isDouyinSensitiveCookieKey reports whether lower (a lowercased Douyin cookie key)
+// carries session, Passport/UCP/SSO, access-context, or gateway-security material.
+func isDouyinSensitiveCookieKey(lower string) bool {
+	if lower == "" || isKnownNonSecretCookieKey(lower) {
+		return false
+	}
+	if IsStrippedDouyinCookieKey(lower) {
+		return true
+	}
+	if strings.HasPrefix(lower, "passport_") || strings.HasPrefix(lower, "sso_") || strings.HasPrefix(lower, "toutiao_sso_") {
+		return true
+	}
+	switch lower {
+	case "sessionid", "sessionid_ss",
+		"sid_tt", "uid_tt", "uid_tt_ss",
+		"sid_guard", "odin_tt",
+		"sid_ucp_v1", "ssid_ucp_v1",
+		"n_mh", "csrf_session_id",
+		"ttwid",
+		"uifid", "uifid_temp", "uifidtemp",
+		"mstoken",
+		"s_v_web_id",
+		"__ac_nonce", "__ac_signature",
+		"d_ticket", "x-web-secsdk-uid", "_waftokenid",
+		"ttcid", "tt_scid":
+		return true
+	default:
+		return false
+	}
+}
+
+func redactDouyinSensitiveFields(in string) string {
+	if in == "" {
+		return ""
+	}
+	out := reDouyinNamedKV.ReplaceAllStringFunc(in, func(m string) string {
+		sub := reDouyinNamedKV.FindStringSubmatch(m)
+		if len(sub) != 4 {
+			return m
+		}
+		masked, changed := redactQuotedOrRawValue(sub[3])
+		if !changed {
+			return m
+		}
+		return sub[1] + sub[2] + "=" + masked
+	})
+	out = redactEncodedKVByPrefix(out, reDouyinNamedEncPrefix, nil)
+	out = reDouyinNamedJSON.ReplaceAllStringFunc(out, func(m string) string {
+		sub := reDouyinNamedJSON.FindStringSubmatch(m)
+		if len(sub) != 4 || sub[2] == "[REDACTED]" {
+			return m
+		}
+		return sub[1] + "[REDACTED]" + sub[3]
+	})
+	out = reDouyinSensitiveHeader.ReplaceAllStringFunc(out, func(m string) string {
+		sub := reDouyinSensitiveHeader.FindStringSubmatch(m)
+		if len(sub) != 4 {
+			return m
+		}
+		masked, changed := redactQuotedOrRawValue(strings.TrimSpace(sub[3]))
+		if !changed {
+			return m
+		}
+		return sub[1] + sub[2] + masked
+	})
+	out = redactEncodedKVByPrefix(out, reDouyinSensitiveHeaderEncPrefix, nil)
+	return out
+}
 
 // DouyinProfile holds desensitized account metadata verified via /aweme/v1/web/user/profile/self/.
 type DouyinProfile struct {

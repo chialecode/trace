@@ -84,13 +84,13 @@ var allowedKeyLookup = map[string]string{
 
 var (
 	reBiliNamedKV = regexp.MustCompile(
-		`(?i)(^|[?&;,:=\s"'(\[{])(SESSDATA|bili_jct|buvid3|buvid4|b_nut)=(\[REDACTED\]|"[^"\r\n]*"|'[^'\r\n]*'|[^&\s;'",)\]}<>]+)`,
+		`(?i)(^|[?&;,:=\s"'(\[{])(SESSDATA|bili_jct|DedeUserID__ckMd5|DedeUserID|buvid3|buvid4|b_nut|ac_time_value|refresh_token)=(\[REDACTED\]|"[^"\r\n]*"|'[^'\r\n]*'|[^&\s;'",)\]}<>]+)`,
 	)
 	reBiliNamedEncPrefix = regexp.MustCompile(
-		`(?i)(^|%3f|%26|%3b|%20|%3d|%3a|%22|%27|[?&;,:=\+\s"'(\[{])(SESSDATA|bili_jct|buvid3|buvid4|b_nut)(%3d)`,
+		`(?i)(^|%3f|%26|%3b|%20|%3d|%3a|%22|%27|[?&;,:=\+\s"'(\[{])(SESSDATA|bili_jct|DedeUserID__ckMd5|DedeUserID|buvid3|buvid4|b_nut|ac_time_value|refresh_token)(%3d)`,
 	)
 	reBiliNamedJSON = regexp.MustCompile(
-		`(?i)("(?:SESSDATA|bili_jct|buvid3|buvid4|b_nut)"\s*:\s*")([^"]+)(")`,
+		`(?i)("(?:SESSDATA|bili_jct|DedeUserID__ckMd5|DedeUserID|buvid3|buvid4|b_nut|ac_time_value|refresh_token)"\s*:\s*")([^"]+)(")`,
 	)
 )
 
@@ -847,41 +847,317 @@ func (s *Store) collectSecrets() []string {
 	if s.rec == nil {
 		return nil
 	}
+	seen := make(map[string]struct{}, len(s.rec.Cookies)*2)
 	var secrets []string
 	for k, v := range s.rec.Cookies {
-		if len(v) >= 4 && !isNonSecretCookieValue(k, v) {
-			secrets = appendSecretVariants(secrets, v)
+		secrets = appendCookieSecretVariants(seen, secrets, s.site, k, v)
+	}
+	addRawSecret := func(raw string) {
+		for _, v := range appendSecretVariants(nil, raw) {
+			if _, exists := seen[v]; exists || strings.Contains("[REDACTED]", v) {
+				continue
+			}
+			seen[v] = struct{}{}
+			secrets = append(secrets, v)
 		}
 	}
-	secrets = appendSecretVariants(secrets, s.rec.RefreshToken)
-	secrets = appendSecretVariants(secrets, s.rec.PendingOldRefreshToken)
+	addRawSecret(s.rec.RefreshToken)
+	addRawSecret(s.rec.PendingOldRefreshToken)
 	if g := s.rec.DouyinGuard; g != nil {
-		secrets = appendSecretVariants(secrets, g.PrivateKeyPKCS8)
-		secrets = appendSecretVariants(secrets, g.PublicKeySEC1)
-		secrets = appendSecretVariants(secrets, g.Ticket)
-		secrets = appendSecretVariants(secrets, g.TsSign)
-		secrets = appendSecretVariants(secrets, g.ClientCert)
+		addRawSecret(g.PrivateKeyPKCS8)
+		addRawSecret(g.PublicKeySEC1)
+		addRawSecret(g.Ticket)
+		addRawSecret(g.TsSign)
+		addRawSecret(g.ClientCert)
 	}
 	return secrets
 }
 
-// isNonSecretCookieValue reports cookie values that carry no session secret and
-// would otherwise turn ordinary log text into redaction noise: Douyin's
-// is_staff_user flag and login_time timestamp, and bare boolean literals.
-func isNonSecretCookieValue(key, val string) bool {
+// isKnownNonSecretCookieKey reports cookie keys that carry only UI, viewport,
+// hardware, preference, or login-timestamp metadata (e.g. Douyin dy_swidth /
+// dy_sheight retained for BrowserProfile.WithCookieHardware) and must never
+// enter raw substring redaction.
+func isKnownNonSecretCookieKey(key string) bool {
 	switch strings.ToLower(strings.TrimSpace(key)) {
-	case "is_staff_user", "login_time":
+	case "is_staff_user",
+		"login_time",
+		"dy_swidth",
+		"dy_sheight",
+		"device_web_cpu_core",
+		"device_web_memory_size",
+		"xg_device_score",
+		"isdouyinactive",
+		"live_use_vvc",
+		"hevc_supported",
+		"home_can_add_dy_2_desktop",
+		"live_can_add_dy_2_desktop",
+		"download_guide",
+		"publish_badge_show_info",
+		"selftabreddotlasttime",
+		"self_tab_red_dot_last_time",
+		"volume_info",
+		"stream_recommend_feed_params",
+		"stream_player_status_params",
+		"pwa2",
+		"store-region",
+		"store-region-src",
+		"passport_fe_beating_status",
+		"strategyabtestkey",
+		"forceupdatefromversion",
+		"mlogin",
+		"lang",
+		"locale",
+		"theme",
+		"night_mode":
 		return true
+	default:
+		return false
 	}
-	switch strings.ToLower(strings.TrimSpace(val)) {
-	case "true", "false", "null", "none", "undefined":
+}
+
+func isSensitiveCookieKey(site, key string) bool {
+	lower := strings.ToLower(strings.TrimSpace(key))
+	if lower == "" || isKnownNonSecretCookieKey(lower) {
+		return false
+	}
+	switch site {
+	case SiteBilibili:
+		switch lower {
+		case "sessdata", "bili_jct", "dedeuserid", "dedeuserid__ckmd5", "sid", "buvid3", "buvid4", "b_nut":
+			return true
+		}
+		return false
+	case SiteDouyin:
+		return isDouyinSensitiveCookieKey(lower)
+	case SiteWeibo:
+		switch lower {
+		case "sub", "subp", "alf", "alc", "scf", "wbpsess", "xsrf-token", "ssologinstate", "suhb", "pc_token", "_t_wm":
+			return true
+		}
+		return false
+	case SiteX:
+		switch lower {
+		case "auth_token", "ct0", "twid", "guest_id", "kdt":
+			return true
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func isNonSecretLiteral(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "true", "false", "null", "none", "undefined", "[redacted]":
 		return true
+	default:
+		return false
+	}
+}
+
+// unwrapCookieValueForClassification trims whitespace/quotes and decodes percent
+// escapes (via PathUnescape so Base64 '+' characters are preserved) before
+// trimming quotes again (e.g. Douyin "%22false%22" or "%221%22").
+func unwrapCookieValueForClassification(raw string) string {
+	s := trimMatchingQuotes(strings.TrimSpace(raw))
+	if unesc, err := url.PathUnescape(s); err == nil {
+		s = trimMatchingQuotes(strings.TrimSpace(unesc))
+	}
+	return s
+}
+
+func isAllASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func hasASCIILetter(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+			return true
+		}
 	}
 	return false
 }
 
-// RedactString replaces any stored cookie values or refresh tokens present in in with [REDACTED].
-// It also scrubs Bilibili, Weibo, and X sensitive cookie/auth fields so pasted or transient values never leak.
+func isDimensionString(s string) bool {
+	sep := strings.IndexAny(s, "xX*")
+	if sep <= 0 || sep >= len(s)-1 {
+		return false
+	}
+	return isAllASCIIDigits(s[:sep]) && isAllASCIIDigits(s[sep+1:])
+}
+
+func isJSONStructured(s string) bool {
+	return len(s) >= 2 && ((s[0] == '{' && s[len(s)-1] == '}') || (s[0] == '[' && s[len(s)-1] == ']'))
+}
+
+// trimVersionPrefix strips a leading dotted numeric version prefix such as
+// "1.0.0-" (e.g. Douyin sid_ucp_v1 / ssid_ucp_v1 "1.0.0-<token>").
+func trimVersionPrefix(s string) (string, bool) {
+	dash := strings.IndexByte(s, '-')
+	if dash < 3 || dash >= len(s)-1 {
+		return "", false
+	}
+	prefix := s[:dash]
+	dots := 0
+	prevDot := true
+	for i := 0; i < len(prefix); i++ {
+		c := prefix[i]
+		if c == '.' {
+			if prevDot {
+				return "", false
+			}
+			dots++
+			prevDot = true
+		} else if c >= '0' && c <= '9' {
+			prevDot = false
+		} else {
+			return "", false
+		}
+	}
+	if dots == 0 || prevDot {
+		return "", false
+	}
+	return s[dash+1:], true
+}
+
+// isOpaqueExtendedCookieSecret classifies an unclassified extended cookie's
+// unwrapped value (possible on Douyin, which retains non-blacklisted browser
+// cookies). Short numeric/UI/version/date/JSON preference values return false
+// so they do not corrupt ordinary log IDs or counters, while opaque tokens
+// (e.g. future gateway/session cookies) still enter raw substring redaction.
+func isOpaqueExtendedCookieSecret(core string) bool {
+	if len(core) < 8 || isNonSecretLiteral(core) || isDimensionString(core) {
+		return false
+	}
+	if _, err := time.Parse(time.RFC3339, core); err == nil {
+		return false
+	}
+	if isJSONStructured(core) {
+		return false
+	}
+	var hasLower, hasUpper, hasDigit bool
+	for i := 0; i < len(core); i++ {
+		c := core[i]
+		switch {
+		case c >= 'a' && c <= 'z':
+			hasLower = true
+		case c >= 'A' && c <= 'Z':
+			hasUpper = true
+		case c >= '0' && c <= '9':
+			hasDigit = true
+		}
+	}
+	if !hasLower && !hasUpper {
+		return false
+	}
+	if hasDigit {
+		return true
+	}
+	return (hasLower && hasUpper && len(core) >= 16) || len(core) >= 24
+}
+
+func shouldCollectCookieSecret(site, key, val string) bool {
+	trimmed := strings.TrimSpace(val)
+	if len(trimmed) < 4 || isKnownNonSecretCookieKey(key) {
+		return false
+	}
+	core := unwrapCookieValueForClassification(trimmed)
+	if len(core) < 4 || isNonSecretLiteral(core) {
+		return false
+	}
+	if isAllASCIIDigits(core) && len(core) < 8 {
+		return false
+	}
+	if isSensitiveCookieKey(site, key) {
+		return true
+	}
+	return isOpaqueExtendedCookieSecret(core)
+}
+
+func appendCompositeSubTokens(add func(string), sensitiveKey bool, core string) {
+	if isJSONStructured(core) {
+		return
+	}
+	addSub := func(sub string, minLen int) {
+		sub = strings.TrimSpace(sub)
+		if len(sub) < minLen || strings.ContainsAny(sub, " \t\r\n") {
+			return
+		}
+		if strings.HasSuffix(strings.ToUpper(sub), "GMT") {
+			return
+		}
+		if isNonSecretLiteral(sub) || isAllASCIIDigits(sub) || isDimensionString(sub) || !hasASCIILetter(sub) {
+			return
+		}
+		add(sub)
+		if esc := url.QueryEscape(sub); esc != sub {
+			add(esc)
+		}
+	}
+	if after, ok := trimVersionPrefix(core); ok {
+		addSub(after, 6)
+	}
+	if strings.Contains(core, "|") {
+		for _, seg := range strings.Split(core, "|") {
+			addSub(seg, 8)
+		}
+		return
+	}
+	if sensitiveKey && strings.Contains(core, ",") {
+		for _, seg := range strings.Split(core, ",") {
+			addSub(seg, 8)
+		}
+	}
+}
+
+func appendCookieSecretVariants(seen map[string]struct{}, dst []string, site, key, raw string) []string {
+	if !shouldCollectCookieSecret(site, key, raw) {
+		return dst
+	}
+	trimmed := strings.TrimSpace(raw)
+	core := unwrapCookieValueForClassification(trimmed)
+	add := func(cand string) {
+		cand = strings.TrimSpace(cand)
+		if len(cand) < 4 || strings.Contains("[REDACTED]", cand) {
+			return
+		}
+		candCore := unwrapCookieValueForClassification(cand)
+		if len(candCore) < 4 || isNonSecretLiteral(candCore) || (isAllASCIIDigits(candCore) && len(candCore) < 8) {
+			return
+		}
+		if _, exists := seen[cand]; exists {
+			return
+		}
+		seen[cand] = struct{}{}
+		dst = append(dst, cand)
+	}
+
+	add(trimmed)
+	if esc := url.QueryEscape(trimmed); esc != trimmed {
+		add(esc)
+	}
+	if unesc, err := url.QueryUnescape(trimmed); err == nil && unesc != trimmed {
+		add(unesc)
+	}
+	if core != trimmed {
+		add(core)
+	}
+	appendCompositeSubTokens(add, isSensitiveCookieKey(site, key), core)
+	return dst
+}
+
+// RedactString replaces any stored cookie secrets or refresh tokens present in in with [REDACTED].
+// It also scrubs Bilibili, Douyin, Weibo, and X sensitive cookie/auth fields so pasted or transient values never leak.
 func (s *Store) RedactString(in string) string {
 	if in == "" {
 		return ""
@@ -889,6 +1165,9 @@ func (s *Store) RedactString(in string) string {
 	out := redactWithSecrets(in, s.collectSecrets())
 	if s == nil || s.site == SiteBilibili {
 		out = redactBilibiliSensitiveFields(out)
+	}
+	if s == nil || s.site == SiteDouyin {
+		out = redactDouyinSensitiveFields(out)
 	}
 	if s != nil && s.site == SiteWeibo {
 		out = redactWeiboSensitiveFields(out)
@@ -927,7 +1206,10 @@ func redactWithSecrets(in string, secrets []string) string {
 		return in
 	}
 	sort.Slice(secrets, func(i, j int) bool {
-		return len(secrets[i]) > len(secrets[j])
+		if len(secrets[i]) != len(secrets[j]) {
+			return len(secrets[i]) > len(secrets[j])
+		}
+		return secrets[i] < secrets[j]
 	})
 	out := in
 	for _, sec := range secrets {
