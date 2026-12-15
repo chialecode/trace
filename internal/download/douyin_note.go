@@ -110,7 +110,7 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 			Site:          site.Douyin,
 			Role:          "cover",
 			DstStem:       "cover",
-			CanReuseLocal: localCoverPath != "",
+			CanReuseLocal: !sess.IsConflict() && localCoverPath != "",
 			AllowUpgrade:  allowNoteCoverUpgrade,
 			LocalRel:      localCoverPath,
 			CandidateURLs: plan.CoverURLs,
@@ -175,12 +175,16 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 				if isSiteStopError(imgErr) || isStorageError(imgErr) || ctx.Err() != nil {
 					return imgErr
 				}
-				if sess.HasProtectedLocal() && (sess.IsConflict() || sess.ForceOverwrite()) && isDegradedSiteError(imgErr) {
-					return wrapRemoteDegraded(imgErr)
-				}
 				reason := fmt.Sprintf("第 %02d 页图片下载失败 (%s)", pageIdx, classifyDownloadError(imgErr))
+				hasValidLocalSlot := sess.HasProtectedLocal() && slot.CanReuseLocal && reusableLP.Image != "" && mediaIsValid(prev, reusableLP.Image)
+				degErr, recDeg := sess.HandleProtectedSlotFailure(hasValidLocalSlot, slot.CanReuseLocal, imgErr, reason)
+				if degErr != nil {
+					return degErr
+				}
 				missing = append(missing, library.MissingRecord{Item: fmt.Sprintf("page_%02d", pageIdx), Reason: reason})
-				partialErrors = append(partialErrors, reason)
+				if recDeg || !sess.IsConflict() {
+					partialErrors = append(partialErrors, reason)
+				}
 				notePages = append(notePages, library.NotePageRecord{Index: pageIdx, Kind: "image", MediaID: cleanPageMediaID, Width: page.Width, Height: page.Height})
 				continue
 			}
@@ -221,12 +225,16 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 				if isSiteStopError(imgErr) || isStorageError(imgErr) || ctx.Err() != nil {
 					return imgErr
 				}
-				if sess.HasProtectedLocal() && (sess.IsConflict() || sess.ForceOverwrite()) && isDegradedSiteError(imgErr) {
-					return wrapRemoteDegraded(imgErr)
-				}
 				reason := fmt.Sprintf("第 %02d 页实况静帧下载失败 (%s)", pageIdx, classifyDownloadError(imgErr))
+				hasValidLocalSlot := sess.HasProtectedLocal() && slot.CanReuseLocal && reusableLP.Image != "" && mediaIsValid(prev, reusableLP.Image)
+				degErr, recDeg := sess.HandleProtectedSlotFailure(hasValidLocalSlot, slot.CanReuseLocal, imgErr, reason)
+				if degErr != nil {
+					return degErr
+				}
 				missing = append(missing, library.MissingRecord{Item: fmt.Sprintf("page_%02d", pageIdx), Reason: reason})
-				partialErrors = append(partialErrors, reason)
+				if recDeg || !sess.IsConflict() {
+					partialErrors = append(partialErrors, reason)
+				}
 				notePages = append(notePages, library.NotePageRecord{Index: pageIdx, Kind: "motion", MediaID: cleanPageMediaID, Width: page.Width, Height: page.Height, Duration: page.DurationSec})
 				continue
 			}
@@ -248,12 +256,16 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 				if isSiteStopError(mErr) || isStorageError(mErr) || ctx.Err() != nil {
 					return mErr
 				}
-				if sess.HasProtectedLocal() && (sess.IsConflict() || sess.ForceOverwrite()) && isDegradedSiteError(mErr) {
-					return wrapRemoteDegraded(mErr)
-				}
 				reason := fmt.Sprintf("第 %02d 页实况视频下载失败 (%s)", pageIdx, classifyDownloadError(mErr))
+				hasValidLocalMotion := sess.HasProtectedLocal() && slot.CanReuseLocal && reusableLP.Motion != "" && mediaIsValid(prev, reusableLP.Motion)
+				degErr, recDeg := sess.HandleProtectedSlotFailure(hasValidLocalMotion, slot.CanReuseLocal, mErr, reason)
+				if degErr != nil {
+					return degErr
+				}
 				missing = append(missing, library.MissingRecord{Item: motionRel, Reason: reason})
-				partialErrors = append(partialErrors, reason)
+				if recDeg || !sess.IsConflict() {
+					partialErrors = append(partialErrors, reason)
+				}
 			} else if motionMedia != nil {
 				imgMedia.Motion = motionMedia.Path
 				rec.Motion = motionMedia.Path
@@ -295,8 +307,15 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 						return cErr
 					}
 					reason := fmt.Sprintf("第 %02d 页视频封面下载失败 (%s)", pageIdx, classifyDownloadError(cErr))
+					hasValidLocalCover := sess.HasProtectedLocal() && slot.CanReuseLocal && reusableLP.Cover != "" && mediaIsValid(prev, reusableLP.Cover)
+					degErr, recDeg := sess.HandleProtectedSlotFailure(hasValidLocalCover, slot.CanReuseLocal, cErr, reason)
+					if degErr != nil {
+						return degErr
+					}
 					missing = append(missing, library.MissingRecord{Item: fmt.Sprintf("page_%02d.cover", pageIdx), Reason: reason})
-					partialErrors = append(partialErrors, reason)
+					if recDeg || !sess.IsConflict() {
+						partialErrors = append(partialErrors, reason)
+					}
 				} else if coverMedia != nil {
 					coverRel = coverMedia.Path
 					mediaFiles = append(mediaFiles, *coverMedia)
@@ -321,12 +340,16 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 				if isSiteStopError(vErr) || isStorageError(vErr) || ctx.Err() != nil {
 					return vErr
 				}
-				if sess.HasProtectedLocal() && (sess.IsConflict() || sess.ForceOverwrite()) && isDegradedSiteError(vErr) {
-					return wrapRemoteDegraded(vErr)
-				}
 				reason := fmt.Sprintf("第 %02d 页视频下载失败 (%s)", pageIdx, classifyDownloadError(vErr))
+				hasValidLocalVid := sess.HasProtectedLocal() && slot.CanReuseLocal && reusableLP.Video != "" && mediaIsValid(prev, reusableLP.Video)
+				degErr, recDeg := sess.HandleProtectedSlotFailure(hasValidLocalVid, slot.CanReuseLocal, vErr, reason)
+				if degErr != nil {
+					return degErr
+				}
 				missing = append(missing, library.MissingRecord{Item: videoRel, Reason: reason})
-				partialErrors = append(partialErrors, reason)
+				if recDeg || !sess.IsConflict() {
+					partialErrors = append(partialErrors, reason)
+				}
 			} else if vidMedia != nil {
 				rec.Video = vidMedia.Path
 				if vidMedia.Duration > 0 {
@@ -420,7 +443,7 @@ func (m *Manager) executeDouyinNoteTask(ctx context.Context, t *Task, plan WorkD
 					Reason: "配乐无可用地址（版权或地区限制）",
 				})
 			}
-		} else if sess.HasProtectedLocal() && !sess.IsConflict() && sameMusic {
+		} else if sess.HasProtectedLocal() && sameMusic {
 			if copied, rErr := copyLocalMediaToStageAs(prev, prev.Music.File, prev.Music.File, "audio", workDir); rErr == nil {
 				musicInfo.File = copied.Path
 				mediaFiles = append(mediaFiles, *copied)
@@ -563,7 +586,6 @@ func (m *Manager) cacheDouyinNotePageVideo(
 	exists := sess.Exists()
 	hasProtectedLocal := sess.HasProtectedLocal()
 	canReuseLocal := slot.CanReuseLocal
-	isConflict := sess.IsConflict()
 	forceOverwrite := sess.ForceOverwrite()
 	allowUpgrade := !slot.UnverifiedLocalSlot
 	reusableLP := slot.ReusableLocal
@@ -628,7 +650,7 @@ func (m *Manager) cacheDouyinNotePageVideo(
 		return vi
 	}
 
-	if hasValidLocal && !isConflict && !forceOverwrite && !needsUpgrade {
+	if hasValidLocal && !forceOverwrite && !needsUpgrade {
 		if copied, rErr := copyLocalMediaToStageAs(previous, reusablePath, relPath, role, workDir); rErr == nil {
 			m.setFileProgress(t, role, relPath, "completed", copied.Bytes, copied.Bytes, 0)
 			return copied, buildReusedInfo(copied, "", false), nil
@@ -756,7 +778,7 @@ func (m *Manager) cacheDouyinNotePageVideo(
 
 	// If OriginalURLs failed/regressed and local already has the same or better transcoded tier,
 	// reuse the verified local clip and record OriginalState="unavailable" to prevent retry loops.
-	if hasValidLocal && !isConflict && !forceOverwrite && reusableLP.VideoInfo != nil {
+	if hasValidLocal && !forceOverwrite && reusableLP.VideoInfo != nil {
 		localPixels := int64(reusableLP.VideoInfo.Width) * int64(reusableLP.VideoInfo.Height)
 		pagePixels := int64(vidW) * int64(vidH)
 		sameOrLower := pagePixels <= localPixels &&

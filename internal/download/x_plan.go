@@ -340,6 +340,12 @@ func (m *Manager) executeXSingleVideoTask(
 		library.SingleVideoMediaID(prev) == "" && mediaIsValidOrLocallyModified(prev, "video.mp4")
 
 	// 1. Save, upgrade, or reuse cover.<ext> when enabled (no Cookie, no Referer).
+	const videoRel = "video.mp4"
+	localVideoID := library.SingleVideoMediaID(prev)
+	sameMediaID := localVideoID != "" &&
+		library.MediaIDsMatch("x", localVideoID, plan.MediaID, planSingleVideoRemoteURLs(plan)...)
+	canReuseSingleVideo := sess.ShouldPreserveMonotonic() || (sess.HasProtectedLocal() && !sess.ForceOverwrite() && sameMediaID)
+
 	localCoverPath := ""
 	if sess.HasProtectedLocal() {
 		for _, mf := range prev.Media {
@@ -358,7 +364,7 @@ func (m *Manager) executeXSingleVideoTask(
 			Site:            site.X,
 			Role:            "cover",
 			DstStem:         "cover",
-			CanReuseLocal:   !sess.IsConflict() && localCoverPath != "",
+			CanReuseLocal:   (!sess.IsConflict() || sameMediaID) && localCoverPath != "",
 			AllowUpgrade:    !unverifiedLocalVideo,
 			LocalRel:        localCoverPath,
 			CandidateURLs:   coverCandidates,
@@ -386,7 +392,6 @@ func (m *Manager) executeXSingleVideoTask(
 	}
 
 	// 2. Handle HLS-only videos before issuing any CDN request (x.md §15.1 #15).
-	const videoRel = "video.mp4"
 	if !sess.HasProtectedLocal() && len(progressiveURLs) == 0 && (plan.HLSOnly || sawHLS || isXPlanHLSOnly(plan)) {
 		missing = addMissingRecord(missing, videoRel, XHLSOnlyMissingReason)
 		t.Status = "partial"
@@ -395,10 +400,6 @@ func (m *Manager) executeXSingleVideoTask(
 	}
 
 	// 3. Download, upgrade, or reuse single-file video.mp4 (streaming tail-moov reorder, duration/track verification).
-	localVideoID := library.SingleVideoMediaID(prev)
-	sameMediaID := localVideoID != "" &&
-		library.MediaIDsMatch("x", localVideoID, plan.MediaID, planSingleVideoRemoteURLs(plan)...)
-
 	prevVidW, prevVidH := 0, 0
 	if prev.DouyinVideo != nil {
 		prevVidW, prevVidH = prev.DouyinVideo.Width, prev.DouyinVideo.Height
@@ -421,7 +422,7 @@ func (m *Manager) executeXSingleVideoTask(
 				break
 			}
 		}
-	case sess.ShouldPreserveMonotonic() && ((unverifiedLocalVideo && mediaIsValidOrLocallyModified(prev, videoRel)) || ((!xSingleVideoNeedsUpgrade(prev, plan) || len(progressiveURLs) == 0) && mediaIsValid(prev, videoRel))):
+	case canReuseSingleVideo && ((unverifiedLocalVideo && mediaIsValidOrLocallyModified(prev, videoRel)) || ((!xSingleVideoNeedsUpgrade(prev, plan) || len(progressiveURLs) == 0) && mediaIsValid(prev, videoRel))):
 		var copied *library.MediaFile
 		var cErr error
 		if unverifiedLocalVideo {
@@ -837,12 +838,16 @@ func (m *Manager) executeXPostTask(
 				if isSiteStopError(imgErr) || isStorageError(imgErr) || ctx.Err() != nil {
 					return imgErr
 				}
-				if sess.HasProtectedLocal() && (sess.IsConflict() || sess.ForceOverwrite()) && isDegradedSiteError(imgErr) {
-					return wrapRemoteDegraded(imgErr)
-				}
 				reason := fmt.Sprintf("第 %02d 张图片下载失败 (%s)", pageIdx, classifyDownloadError(imgErr))
+				hasValidLocalSlot := sess.HasProtectedLocal() && canReuseLocal && reusableLP.Image != "" && mediaIsValid(prev, reusableLP.Image)
+				degErr, recDeg := sess.HandleProtectedSlotFailure(hasValidLocalSlot, canReuseLocal, imgErr, reason)
+				if degErr != nil {
+					return degErr
+				}
 				missing = append(missing, library.MissingRecord{Item: fmt.Sprintf("page_%02d", pageIdx), Reason: reason})
-				partialErrors = append(partialErrors, reason)
+				if recDeg || !sess.IsConflict() {
+					partialErrors = append(partialErrors, reason)
+				}
 				notePages = append(notePages, library.NotePageRecord{Index: pageIdx, Kind: "image", MediaID: cleanPageMediaID, FromOrigin: page.FromOrigin, FromNestedOrigin: page.FromNestedOrigin, Width: page.Width, Height: page.Height})
 				continue
 			}
@@ -937,7 +942,7 @@ func (m *Manager) executeXPostTask(
 			var vidMedia *library.MediaFile
 			var detectedCodec string
 			var vErr error
-			if sess.HasProtectedLocal() && !sess.IsConflict() && canReuseLocal && reusableLP.Video != "" {
+			if sess.HasProtectedLocal() && !sess.ForceOverwrite() && canReuseLocal && reusableLP.Video != "" {
 				if copied, rErr := copyLocalMediaToStageAs(prev, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
 					copied.GIF = true
 					vidMedia = copied
@@ -969,12 +974,16 @@ func (m *Manager) executeXPostTask(
 				if isSiteStopError(vErr) || isStorageError(vErr) || ctx.Err() != nil {
 					return vErr
 				}
-				if sess.HasProtectedLocal() && (sess.IsConflict() || sess.ForceOverwrite()) && isDegradedSiteError(vErr) {
-					return wrapRemoteDegraded(vErr)
-				}
 				reason := fmt.Sprintf("第 %02d 项动图视频下载失败 (%s)", pageIdx, classifyDownloadError(vErr))
+				hasValidLocalVid := sess.HasProtectedLocal() && canReuseLocal && reusableLP.Video != "" && mediaIsValid(prev, reusableLP.Video)
+				degErr, recDeg := sess.HandleProtectedSlotFailure(hasValidLocalVid, canReuseLocal, vErr, reason)
+				if degErr != nil {
+					return degErr
+				}
 				missing = append(missing, library.MissingRecord{Item: videoRel, Reason: reason})
-				partialErrors = append(partialErrors, reason)
+				if recDeg || !sess.IsConflict() {
+					partialErrors = append(partialErrors, reason)
+				}
 			} else if vidMedia != nil {
 				vidMedia.GIF = true
 				vidMedia.FromOrigin = page.FromOrigin
@@ -1095,7 +1104,7 @@ func (m *Manager) executeXPostTask(
 				}
 			}
 			pageUpgradesLocal := !unverifiedLocalSlot && (reusableLP.VideoInfo == nil || xNotePageVideoNeedsUpgrade(reusableLP.VideoInfo, page))
-			if sess.HasProtectedLocal() && !sess.IsConflict() && canReuseLocal && reusableLP.Video != "" && !pageUpgradesLocal {
+			if sess.HasProtectedLocal() && !sess.ForceOverwrite() && canReuseLocal && reusableLP.Video != "" && !pageUpgradesLocal {
 				vidMedia, _ = copyLocalMediaToStageAs(prev, reusableLP.Video, videoRel, "video", workDir)
 				if vidMedia != nil {
 					reusedLocalVideo = true
@@ -1136,12 +1145,16 @@ func (m *Manager) executeXPostTask(
 				if isSiteStopError(vErr) || isStorageError(vErr) || ctx.Err() != nil {
 					return vErr
 				}
-				if sess.HasProtectedLocal() && (sess.IsConflict() || sess.ForceOverwrite()) && isDegradedSiteError(vErr) {
-					return wrapRemoteDegraded(vErr)
-				}
 				reason := fmt.Sprintf("第 %02d 项视频下载失败 (%s)", pageIdx, classifyDownloadError(vErr))
+				hasValidLocalVid := sess.HasProtectedLocal() && canReuseLocal && reusableLP.Video != "" && mediaIsValid(prev, reusableLP.Video)
+				degErr, recDeg := sess.HandleProtectedSlotFailure(hasValidLocalVid, canReuseLocal, vErr, reason)
+				if degErr != nil {
+					return degErr
+				}
 				missing = append(missing, library.MissingRecord{Item: videoRel, Reason: reason})
-				partialErrors = append(partialErrors, reason)
+				if recDeg || !sess.IsConflict() {
+					partialErrors = append(partialErrors, reason)
+				}
 			} else if vidMedia != nil {
 				vidMedia.FromOrigin = page.FromOrigin
 				vidMedia.FromNestedOrigin = page.FromNestedOrigin
@@ -1384,7 +1397,6 @@ func (m *Manager) downloadXArticleAssets(
 		return nil, nil, nil, nil, nil, nil
 	}
 	previous := sess.Previous()
-	hasProtectedLocal := sess.HasProtectedLocal()
 	isConflict := sess.IsConflict()
 	forceOverwrite := sess.ForceOverwrite()
 
@@ -1482,12 +1494,15 @@ func (m *Manager) downloadXArticleAssets(
 			if isSiteStopError(cErr) || isStorageError(cErr) || ctx.Err() != nil {
 				return nil, nil, nil, nil, nil, cErr
 			}
-			if hasProtectedLocal && (isConflict || forceOverwrite) && isDegradedSiteError(cErr) {
-				return nil, nil, nil, nil, nil, wrapRemoteDegraded(cErr)
-			}
 			reason := "文章封面下载失败 (" + classifyDownloadError(cErr) + ")"
+			degErr, recDeg := sess.HandleProtectedSlotFailure(prevCover != "", !isConflict && prevCover != "", cErr, reason)
+			if degErr != nil {
+				return nil, nil, nil, nil, nil, degErr
+			}
 			missing = append(missing, library.MissingRecord{Item: "cover", Reason: reason})
-			partialErrors = append(partialErrors, reason)
+			if recDeg || !isConflict {
+				partialErrors = append(partialErrors, reason)
+			}
 		} else if coverMedia != nil {
 			art.CoverRel = coverMedia.Path
 			mediaFiles = append(mediaFiles, *coverMedia)
@@ -1547,12 +1562,15 @@ func (m *Manager) downloadXArticleAssets(
 					if isSiteStopError(imgErr) || isStorageError(imgErr) || ctx.Err() != nil {
 						return nil, nil, nil, nil, nil, imgErr
 					}
-					if hasProtectedLocal && (isConflict || forceOverwrite) && isDegradedSiteError(imgErr) {
-						return nil, nil, nil, nil, nil, wrapRemoteDegraded(imgErr)
-					}
 					reason := fmt.Sprintf("文章第 %02d 张内嵌图下载失败 (%s)", imgIdx, classifyDownloadError(imgErr))
+					degErr, recDeg := sess.HandleProtectedSlotFailure(prevRel != "", !isConflict && prevRel != "", imgErr, reason)
+					if degErr != nil {
+						return nil, nil, nil, nil, nil, degErr
+					}
 					missing = append(missing, library.MissingRecord{Item: fmt.Sprintf("article_image_%02d", imgIdx), Reason: reason})
-					partialErrors = append(partialErrors, reason)
+					if recDeg || !isConflict {
+						partialErrors = append(partialErrors, reason)
+					}
 				} else if imgMedia != nil {
 					if !isConflict && !forceOverwrite && prevRel != "" {
 						usedPrevArtRels[prevRel] = true

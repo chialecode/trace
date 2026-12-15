@@ -34,6 +34,8 @@ func isBackgroundPendingKey(key string) bool {
 		strings.HasPrefix(key, "history-thumbs-") ||
 		strings.HasPrefix(key, "open-upgrade-") ||
 		strings.HasPrefix(key, "conflict-diff:") ||
+		strings.HasPrefix(key, "conflict-diff-refresh:") ||
+		strings.HasPrefix(key, "conflict-precache:") ||
 		strings.HasPrefix(key, "visible-live:") ||
 		strings.HasPrefix(key, "user-live-")
 }

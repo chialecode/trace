@@ -150,6 +150,8 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 			return degErr
 		}
 		if isConflict && !forceOverwrite && mode != ConflictResolveKeepBoth && mode != ConflictResolveUseRemote {
+			dynCopy := dyn
+			notice.PrefetchedDynamic = &dynCopy
 			m.emitConflict(notice)
 			return ErrConflictDetected
 		}
@@ -608,17 +610,30 @@ func (m *Manager) executeBilibiliDynamicStaged(
 	mode string,
 	isConflict bool,
 ) (result error) {
-	stageDir := filepath.Join(itemDir, library.SwapStageDirPrefix+newSwapToken())
-	if err := os.MkdirAll(stageDir, 0o700); err != nil {
-		return err
+	stageCapture := conflictStageCaptureFromContext(ctx)
+	var stageDir string
+	if stageCapture != nil {
+		stageDir = stageCapture.stageDir
+		isConflict = true
+		if mode == "" {
+			mode = ConflictResolveKeepBoth
+		}
+	} else {
+		stageDir = filepath.Join(itemDir, library.SwapStageDirPrefix+newSwapToken())
+		if err := os.MkdirAll(stageDir, 0o700); err != nil {
+			return err
+		}
+		untrackStage := m.trackActiveStageDir(stageDir)
+		defer func() {
+			untrackStage()
+			_ = library.RemoveTempSubdirSafe(itemDir, stageDir)
+		}()
 	}
-	untrackStage := m.trackActiveStageDir(stageDir)
-	defer func() {
-		untrackStage()
-		_ = library.RemoveTempSubdirSafe(itemDir, stageDir)
-	}()
 
 	forceOverwrite := effectiveForceOverwrite(ctx, t.Source, t.ForceOverwrite)
+	if stageCapture != nil {
+		forceOverwrite = false
+	}
 	var mediaFiles []library.MediaFile
 	var partialErrors []string
 
@@ -671,9 +686,11 @@ func (m *Manager) executeBilibiliDynamicStaged(
 	}
 
 	stageSub := cloneStageSubtask(t, stageDir)
-	defer func() {
-		syncStageSubtaskToOwner(t, &stageSub, result)
-	}()
+	if stageCapture == nil {
+		defer func() {
+			syncStageSubtaskToOwner(t, &stageSub, result)
+		}()
+	}
 
 	for idx, img := range dyn.Images {
 		imgURL := site.NormalizeBilibiliImageURL(img.URL)
@@ -704,7 +721,7 @@ func (m *Manager) executeBilibiliDynamicStaged(
 				localImgSuspectedPH = site.LooksLikeExpiredPlaceholderImageFileForSite(site.Bilibili, localFull, firstNonEmptyStr(imgURL, localImg.Source), img.Width, img.Height, slotIsGIF)
 			}
 		}
-		if !isConflict && !forceOverwrite && hasSameSource && !localImgSuspectedPH {
+		if !forceOverwrite && hasSameSource && !localImgSuspectedPH {
 			shouldUpgrade := false
 			if localFull, rErr := library.ResolveItemPath(previous.ItemDir, localImg.Path); rErr == nil {
 				shouldUpgrade = ShouldUpgradeLocalImageSlot(
@@ -765,7 +782,12 @@ func (m *Manager) executeBilibiliDynamicStaged(
 					}
 				}
 				if !reusedStill {
-					if isDegradedSiteError(dlErr) && (isConflict || forceOverwrite) {
+					if stageCapture != nil {
+						stageCapture.degraded = true
+						if stageCapture.degradedMsg == "" {
+							stageCapture.degradedMsg = sanitizeConflictText(dlErr.Error(), 200)
+						}
+					} else if isDegradedSiteError(dlErr) && (isConflict || forceOverwrite) {
 						return wrapRemoteDegraded(dlErr)
 					}
 					partialErrors = append(partialErrors, fmt.Sprintf("img_%02d: %v", idx+1, dlErr))
@@ -781,7 +803,7 @@ func (m *Manager) executeBilibiliDynamicStaged(
 		if img.LiveURL != "" {
 			mRel := motionRelName(slotIdx, img.LiveURL)
 			var motionMF *library.MediaFile
-			if hasSameSource && localImg.Motion != "" && mediaIsValid(previous, localImg.Motion) {
+			if !forceOverwrite && hasSameSource && localImg.Motion != "" && mediaIsValid(previous, localImg.Motion) {
 				keepMotionRel := mRel
 				if localMExt := strings.ToLower(path.Ext(localImg.Motion)); localMExt != "" {
 					keepMotionRel = fmt.Sprintf("images/%02d_live%s", slotIdx+1, localMExt)
@@ -913,6 +935,26 @@ func (m *Manager) executeBilibiliDynamicStaged(
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if stageCapture != nil {
+			lv, lvErr := m.stageLinkedBilibiliVideoForConflict(ctx, t, dyn, v.BVID, stageDir, forward)
+			if lvErr != nil {
+				if isStopError(lvErr) || isStorageError(lvErr) || ctx.Err() != nil {
+					return lvErr
+				}
+				stageCapture.degraded = true
+				if stageCapture.degradedMsg == "" {
+					stageCapture.degradedMsg = sanitizeConflictText(lvErr.Error(), 200)
+				}
+				partialErrors = append(partialErrors, fmt.Sprintf("video %s: %v", v.BVID, lvErr))
+				continue
+			}
+			stageCapture.linkedVideos = append(stageCapture.linkedVideos, lv)
+			if lv.Status != ConflictStageStatusReady {
+				stageCapture.degraded = true
+				partialErrors = append(partialErrors, fmt.Sprintf("video %s: 部分媒体缺失", v.BVID))
+			}
+			continue
+		}
 		if m.client == nil {
 			return m.requireBiliAuth("download:video")
 		}
@@ -988,7 +1030,14 @@ func (m *Manager) executeBilibiliDynamicStaged(
 		}
 	}
 
-	if len(partialErrors) > 0 && (isConflict || forceOverwrite) {
+	if stageCapture != nil {
+		if len(partialErrors) > 0 {
+			stageCapture.degraded = true
+			if stageCapture.degradedMsg == "" {
+				stageCapture.degradedMsg = sanitizeConflictText(strings.Join(partialErrors, "; "), 200)
+			}
+		}
+	} else if len(partialErrors) > 0 && (isConflict || forceOverwrite) {
 		return wrapRemoteDegradedMsg(fmt.Sprintf("新版部分媒体已失效，已保留本地原文件 (%s)", strings.Join(partialErrors, "; ")))
 	}
 
@@ -1054,6 +1103,22 @@ func (m *Manager) executeBilibiliDynamicStaged(
 		}
 	}
 	stampCacheStandardAndAssets(&v2Meta, 0, 0, finalAssets)
+
+	if stageCapture != nil {
+		hasReadyLinked := false
+		for _, lv := range stageCapture.linkedVideos {
+			if lv.AlreadyIn || lv.Status == ConflictStageStatusReady || len(lv.Meta.Parts) > 0 {
+				hasReadyLinked = true
+				break
+			}
+		}
+		if localHasValidMedia(previous) && !stagedMetaHasPrimaryMedia(v2Meta, stageDir) && !hasReadyLinked {
+			return wrapRemoteDegradedMsg("源站未返回可用媒体文件，已保留本地原文件")
+		}
+		stageCapture.meta = v2Meta
+		stageCapture.hasMeta = true
+		return nil
+	}
 
 	saved, err := m.commitStagedItemSwap(itemDir, previous, true, v2Meta, stageDir, mode, forceOverwrite)
 	if err != nil {

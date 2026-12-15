@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -653,5 +654,209 @@ func TestStageDirProtectorOnOpenAndRebuildIndex(t *testing.T) {
 	}
 	if got, ok, err := store2.GetItemMetaOnly(saved.ItemKey); err != nil || !ok {
 		t.Fatalf("GetItemMetaOnly after RebuildIndex: ok=%v err=%v meta=%+v", ok, err, got)
+	}
+}
+
+func TestConflictStageDirValidationAndSafeRemoval(t *testing.T) {
+	t.Parallel()
+
+	// Prefix & temp-name contract (DEC-108): storage.IsTempName skips ".trace-*".
+	validName := ConflictStageDirPrefix + "cf_0123456789abcdef-1234abcd"
+	if !IsConflictStageDirName(validName) || !storage.IsTempName(validName) {
+		t.Fatalf("expected %q to satisfy IsConflictStageDirName and storage.IsTempName", validName)
+	}
+	if got, err := ValidateConflictStageDirName(validName); err != nil || got != validName {
+		t.Fatalf("ValidateConflictStageDirName(%q) = %q, %v", validName, got, err)
+	}
+
+	invalidNames := []string{
+		"",
+		ConflictStageDirPrefix,
+		ConflictStageDirPrefix + "ab",
+		ConflictStageDirPrefix + "abc/def",
+		ConflictStageDirPrefix + "abc\\def",
+		ConflictStageDirPrefix + "abc..def",
+		ConflictStageDirPrefix + "abc.def",
+		" " + validName,
+		validName + " ",
+		SwapStageDirPrefix + "abc123",
+		SwapPrevDirPrefix + "abc123",
+		"images",
+		ConflictStageDirPrefix + strings.Repeat("a", 81),
+	}
+	for _, bad := range invalidNames {
+		if _, err := ValidateConflictStageDirName(bad); err == nil {
+			t.Fatalf("ValidateConflictStageDirName(%q) unexpectedly succeeded", bad)
+		}
+	}
+
+	root := t.TempDir()
+	itemDir := filepath.Join(root, "weibo", "1001", "posts", "9001")
+	if err := os.MkdirAll(itemDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	siblingFile := filepath.Join(itemDir, "user-note.txt")
+	if err := os.WriteFile(siblingFile, []byte("keep-me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stageDir, err := ResolveConflictStageDir(itemDir, validName)
+	if err != nil {
+		t.Fatalf("ResolveConflictStageDir: %v", err)
+	}
+	nestedDir := filepath.Join(stageDir, "images")
+	if err := os.MkdirAll(nestedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stageDir, "stage-manifest.json"), []byte(`{"version":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nestedDir, "01.jpg.part"), []byte("staged-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Refuse non-prefix directory or sibling directory outside stageDir.
+	otherDir := filepath.Join(itemDir, "images")
+	if err := os.MkdirAll(otherDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveConflictStageDirSafe(itemDir, otherDir); err == nil {
+		t.Fatal("RemoveConflictStageDirSafe must refuse non-conflict-stage directory")
+	}
+	if err := RemoveConflictStageDirSafe(itemDir, filepath.Join(itemDir, SwapStageDirPrefix+"abc")); err == nil {
+		t.Fatal("RemoveConflictStageDirSafe must refuse .trace-stage-* directory")
+	}
+	outsideStage := filepath.Join(root, validName)
+	if err := os.MkdirAll(outsideStage, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveConflictStageDirSafe(itemDir, outsideStage); err == nil {
+		t.Fatal("RemoveConflictStageDirSafe must refuse directory outside itemDir")
+	}
+	nestedStage := filepath.Join(otherDir, validName)
+	if err := os.MkdirAll(nestedStage, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveConflictStageDirSafe(itemDir, nestedStage); err == nil {
+		t.Fatal("RemoveConflictStageDirSafe must refuse non-direct-child stage directory")
+	}
+
+	// Refuse symlink inside stageDir when OS allows symlink creation.
+	linkTarget := filepath.Join(root, "outside-secret.txt")
+	if err := os.WriteFile(linkTarget, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(stageDir, "escape.link")
+	if symErr := os.Symlink(linkTarget, linkPath); symErr == nil {
+		if err := RemoveConflictStageDirSafe(itemDir, stageDir); err == nil {
+			t.Fatal("RemoveConflictStageDirSafe must refuse symlink inside stage directory")
+		}
+		if _, err := os.Stat(linkTarget); err != nil {
+			t.Fatalf("symlink target was touched: %v", err)
+		}
+		_ = os.Remove(linkPath)
+	}
+
+	// Safe removal cleans stageDir completely while leaving sibling files untouched.
+	if err := RemoveConflictStageDirSafe(itemDir, stageDir); err != nil {
+		t.Fatalf("RemoveConflictStageDirSafe: %v", err)
+	}
+	if _, err := os.Stat(stageDir); !os.IsNotExist(err) {
+		t.Fatalf("expected stageDir removed, stat=%v", err)
+	}
+	if raw, err := os.ReadFile(siblingFile); err != nil || string(raw) != "keep-me" {
+		t.Fatalf("sibling file altered: err=%v raw=%q", err, string(raw))
+	}
+	// Idempotent when already absent.
+	if err := RemoveConflictStageDirSafe(itemDir, stageDir); err != nil {
+		t.Fatalf("RemoveConflictStageDirSafe on absent dir: %v", err)
+	}
+}
+
+func TestConflictStageDirIgnoredByRebuildAndSwapRecovery(t *testing.T) {
+	t.Parallel()
+
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "library.db")
+	cacheDir := filepath.Join(tmp, "cache")
+	db, _, _, err := storage.OpenSQLite(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store, err := OpenWithDataDir(db, cacheDir, tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	itemDir := filepath.Join(cacheDir, "weibo", "2002", "posts", "9002")
+	if err := os.MkdirAll(filepath.Join(itemDir, "images"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	imgBytes := []byte("v1-image-bytes")
+	if err := os.WriteFile(filepath.Join(itemDir, "images", "01.jpg"), imgBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := store.SaveItem(itemDir, ItemMetadata{
+		Version: 1,
+		ID:      "dynamic:9002",
+		Site:    "weibo",
+		Kind:    "dynamic",
+		Status:  "complete",
+		Title:   "V1 Title",
+		Text:    "V1 Text",
+		Author:  ItemAuthor{UID: "2002", Name: "SynthAuthor"},
+		Media:   []MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: int64(len(imgBytes))}},
+	})
+	if err != nil {
+		t.Fatalf("SaveItem: %v", err)
+	}
+
+	stageName := ConflictStageDirPrefix + "cf_stagekeep01-deadbeef"
+	stageDir, err := ResolveConflictStageDir(itemDir, stageName)
+	if err != nil {
+		t.Fatalf("ResolveConflictStageDir: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(stageDir, "images"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifestFile := filepath.Join(stageDir, "stage-manifest.json")
+	stagedPart := filepath.Join(stageDir, "images", "01.jpg.part")
+	if err := os.WriteFile(manifestFile, []byte(`{"version":1,"conflictId":"cf_stagekeep01"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stagedPart, []byte("v2-staged-image-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if HasInterruptedSwapDirs(itemDir) {
+		t.Fatal("HasInterruptedSwapDirs must ignore .trace-conflict-stage-*")
+	}
+	recRes, err := RecoverInterruptedItemSwapWithOptions(itemDir, saved, SwapRecoveryOptions{QuarantineUnmatched: true})
+	if err != nil {
+		t.Fatalf("RecoverInterruptedItemSwapWithOptions: %v", err)
+	}
+	if len(recRes.Quarantined) != 0 || len(recRes.RestoredFiles) != 0 {
+		t.Fatalf("RecoverInterruptedItemSwapWithOptions must not touch .trace-conflict-stage-*: %+v", recRes)
+	}
+	if _, err := os.Stat(manifestFile); err != nil {
+		t.Fatalf("stage-manifest.json disappeared after swap recovery: %v", err)
+	}
+	if _, err := os.Stat(stagedPart); err != nil {
+		t.Fatalf("staged media disappeared after swap recovery: %v", err)
+	}
+
+	rep, err := store.RebuildIndex()
+	if err != nil {
+		t.Fatalf("RebuildIndex: %v", err)
+	}
+	if rep.Indexed != 1 {
+		t.Fatalf("RebuildIndex indexed = %d, want 1", rep.Indexed)
+	}
+	if _, err := os.Stat(manifestFile); err != nil {
+		t.Fatalf("stage-manifest.json disappeared after RebuildIndex: %v", err)
+	}
+	if _, err := os.Stat(stagedPart); err != nil {
+		t.Fatalf("staged media disappeared after RebuildIndex: %v", err)
 	}
 }

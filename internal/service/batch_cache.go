@@ -845,8 +845,20 @@ func (b *Backend) probeMissedWeiboCachedPost(ctx context.Context, mid string, me
 	switch dec.action {
 	case inspectConflict:
 		if b.conflicts != nil {
-			if saved, changed, cErr := b.conflicts.recordOrUpdate(dec.conflict); cErr == nil && changed && b.events != nil {
-				b.events.PublishSite(EventCacheConflictsChanged, saved.Site, saved.ItemKey)
+			if built, bErr := b.buildWeiboWorkPlanFromPost(post); bErr == nil {
+				_, _, _ = b.attachWeiboEditHistoryBestEffort(ctx, post, &built)
+				b.stashConflictPrefetch(dec.conflict.ItemKey, sanitizeConflictFingerprint(dec.conflict.RemoteFingerprint), conflictPrefetchedPayload{
+					Site:     site.Weibo,
+					WorkPlan: &built,
+				})
+			}
+			if saved, changed, cErr := b.conflicts.recordOrUpdate(dec.conflict); cErr == nil {
+				if changed || saved.StageState == ConflictStageStatePending {
+					b.notifyConflictPreCache(saved.Site)
+				}
+				if changed && b.events != nil {
+					b.events.PublishSite(EventCacheConflictsChanged, saved.Site, saved.ItemKey)
+				}
 			}
 		}
 		return queueEnqueued{itemKey: itemKey, probedNoTask: true}, nil

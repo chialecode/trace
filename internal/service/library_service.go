@@ -1340,6 +1340,7 @@ func (b *Backend) DeleteLibraryItem(itemKey string, deleteFiles bool) error {
 	if meta, ok, _ := b.lib.GetItemMetaOnly(itemKey); ok && strings.TrimSpace(meta.ItemKey) != "" {
 		cleanupKeys = append(cleanupKeys, meta.ItemKey)
 	}
+	b.cleanupConflictStagesForDeletedItems(cleanupKeys, deleteFiles)
 	if err := b.lib.DeleteItem(itemKey, deleteFiles); err != nil {
 		return err
 	}
@@ -1369,6 +1370,7 @@ func (b *Backend) DeleteLibraryItems(itemKeys []string, deleteFiles bool) (libra
 	if err := b.cacheMigrationBlockErr(); err != nil {
 		return library.DeletePlan{}, err
 	}
+	b.cleanupConflictStagesForDeletedItems(itemKeys, deleteFiles)
 	plan, err := b.lib.DeleteBatch(itemKeys, deleteFiles)
 	if len(plan.ItemKeys) > 0 {
 		var removedTasks int

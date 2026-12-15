@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,7 +23,15 @@ const (
 	SwapStageDirPrefix = ".trace-stage-"
 	// SwapPrevDirPrefix prefixes temporary per-item backup directories holding replaced V1 files during swap.
 	SwapPrevDirPrefix = ".trace-prev-"
+	// ConflictStageDirPrefix prefixes persistent per-item staging directories holding
+	// pre-cached V2 conflict snapshots ("<itemDir>/.trace-conflict-stage-<conflictId>-<fp8>/").
+	// Because it begins with storage.TempPrefix (".trace-"), RebuildIndex, AddLibraryRoot,
+	// transfer, and rclone ignore it; distinct from SwapStageDirPrefix and SwapPrevDirPrefix
+	// so RecoverInterruptedItemSwap never falsely quarantines it (DEC-108).
+	ConflictStageDirPrefix = ".trace-conflict-stage-"
 )
+
+var conflictStageDirNamePattern = regexp.MustCompile(`^\.trace-conflict-stage-[A-Za-z0-9_-]{3,80}$`)
 
 // notArchivedSnapshotSQL filters library_items rows that are NOT independent
 // archived V1 snapshots created by "保留两版" (keep_both).
@@ -856,6 +865,140 @@ func RemoveTempSubdirSafe(itemDir, subDir string) error {
 		} else {
 			files = append(files, path)
 		}
+		return nil
+	})
+	if walkErr != nil {
+		return walkErr
+	}
+
+	var errs []error
+	for _, f := range files {
+		if rErr := os.Remove(f); rErr != nil && !os.IsNotExist(rErr) {
+			errs = append(errs, rErr)
+		}
+	}
+	sort.Slice(dirs, func(i, j int) bool {
+		return len(dirs[i]) > len(dirs[j])
+	})
+	for _, d := range dirs {
+		if rErr := os.Remove(d); rErr != nil && !os.IsNotExist(rErr) {
+			errs = append(errs, rErr)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// IsConflictStageDirName reports whether a directory basename has the
+// persistent conflict stage prefix (".trace-conflict-stage-").
+func IsConflictStageDirName(name string) bool {
+	return strings.HasPrefix(name, ConflictStageDirPrefix) && len(name) > len(ConflictStageDirPrefix)
+}
+
+// ValidateConflictStageDirName validates a persisted conflict stage directory
+// basename against the strict allowlist regex ^\.trace-conflict-stage-[A-Za-z0-9_-]{3,80}$
+// (zero path separators, traversal segments, or control characters).
+func ValidateConflictStageDirName(name string) (string, error) {
+	if name == "" || name != strings.TrimSpace(name) || strings.Contains(name, "..") {
+		return "", fmt.Errorf("library: invalid conflict stage directory name %q", name)
+	}
+	if !conflictStageDirNamePattern.MatchString(name) {
+		return "", fmt.Errorf("library: invalid conflict stage directory name %q", name)
+	}
+	return name, nil
+}
+
+// ResolveConflictStageDir validates stageDirName and resolves it as a direct
+// child of itemDir after enforcing EnsureWithinRoot and RejectDirectoryLinks.
+// If the directory already exists, it must be a regular non-link directory.
+func ResolveConflictStageDir(itemDir, stageDirName string) (string, error) {
+	itemDir = filepath.Clean(strings.TrimSpace(itemDir))
+	if itemDir == "" || itemDir == "." {
+		return "", fmt.Errorf("library: empty item directory")
+	}
+	cleanName, err := ValidateConflictStageDirName(stageDirName)
+	if err != nil {
+		return "", err
+	}
+	if err := RejectDirectoryLinks(itemDir); err != nil {
+		return "", err
+	}
+	stageDir := filepath.Join(itemDir, cleanName)
+	if _, err := EnsureWithinRoot(itemDir, stageDir); err != nil || samePath(itemDir, stageDir) || !samePath(filepath.Dir(stageDir), itemDir) {
+		return "", fmt.Errorf("library: conflict stage directory escapes item directory")
+	}
+	if info, statErr := os.Lstat(stageDir); statErr == nil {
+		if isLinkLike(info.Mode()) || !info.IsDir() {
+			return "", fmt.Errorf("library: conflict stage path %q is not a regular directory", cleanName)
+		}
+		if err := RejectDirectoryLinks(stageDir); err != nil {
+			return "", err
+		}
+	} else if !os.IsNotExist(statErr) {
+		return "", statErr
+	}
+	return stageDir, nil
+}
+
+// RemoveConflictStageDirSafe removes regular files and empty subdirectories
+// inside a ".trace-conflict-stage-*" direct child directory of itemDir without
+// ever calling os.RemoveAll or traversing symlinks/junctions (INV-08/09).
+func RemoveConflictStageDirSafe(itemDir, stageDir string) error {
+	itemDir = filepath.Clean(strings.TrimSpace(itemDir))
+	stageDir = filepath.Clean(strings.TrimSpace(stageDir))
+	if itemDir == "" || itemDir == "." || stageDir == "" || stageDir == "." {
+		return fmt.Errorf("library: empty conflict stage cleanup path")
+	}
+	base := filepath.Base(stageDir)
+	if !IsConflictStageDirName(base) {
+		return fmt.Errorf("library: refusing to clean non-conflict-stage directory %q", base)
+	}
+	if _, err := EnsureWithinRoot(itemDir, stageDir); err != nil || samePath(itemDir, stageDir) || !samePath(filepath.Dir(stageDir), itemDir) {
+		return fmt.Errorf("library: conflict stage directory escapes item directory")
+	}
+	if err := RejectDirectoryLinks(itemDir); err != nil {
+		return err
+	}
+	info, err := os.Lstat(stageDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if isLinkLike(info.Mode()) || !info.IsDir() {
+		return fmt.Errorf("library: conflict stage directory is not a regular directory")
+	}
+	if err := RejectDirectoryLinks(stageDir); err != nil {
+		return err
+	}
+
+	var files []string
+	var dirs []string
+	walkErr := filepath.WalkDir(stageDir, func(path string, d fs.DirEntry, wErr error) error {
+		if wErr != nil {
+			if os.IsNotExist(wErr) {
+				return nil
+			}
+			return wErr
+		}
+		if isLinkLike(d.Type()) {
+			return fmt.Errorf("library: link detected in conflict stage directory")
+		}
+		if d.IsDir() {
+			dirs = append(dirs, path)
+			return nil
+		}
+		fi, sErr := os.Lstat(path)
+		if sErr != nil {
+			if os.IsNotExist(sErr) {
+				return nil
+			}
+			return sErr
+		}
+		if isLinkLike(fi.Mode()) || !fi.Mode().IsRegular() {
+			return fmt.Errorf("library: non-regular file detected in conflict stage directory")
+		}
+		files = append(files, path)
 		return nil
 	})
 	if walkErr != nil {

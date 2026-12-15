@@ -29,10 +29,13 @@ import (
 
 type conflictDiffStub struct {
 	*conflictsBackendStub
-	diffMu       sync.Mutex
-	diffToReturn service.CacheConflictDiffDTO
-	diffErr      error
-	diffCalls    int
+	diffMu          sync.Mutex
+	diffToReturn    service.CacheConflictDiffDTO
+	refreshToReturn *service.CacheConflictDiffDTO
+	diffErr         error
+	diffCalls       int
+	refreshCalls    int
+	stageMediaPaths map[string]string
 }
 
 func (s *conflictDiffStub) InspectCacheConflictDiff(_ context.Context, _ string) (service.CacheConflictDiffDTO, error) {
@@ -45,6 +48,31 @@ func (s *conflictDiffStub) InspectCacheConflictDiff(_ context.Context, _ string)
 		return service.CacheConflictDiffDTO{}, err
 	}
 	return dto, nil
+}
+
+func (s *conflictDiffStub) RefreshCacheConflictDiff(_ context.Context, _ string) (service.CacheConflictDiffDTO, error) {
+	s.diffMu.Lock()
+	s.refreshCalls++
+	dto := s.diffToReturn
+	if s.refreshToReturn != nil {
+		dto = *s.refreshToReturn
+	}
+	err := s.diffErr
+	s.diffMu.Unlock()
+	if err != nil {
+		return service.CacheConflictDiffDTO{}, err
+	}
+	return dto, nil
+}
+
+func (s *conflictDiffStub) ConflictStageMediaPath(conflictID, relPath string) (string, error) {
+	s.diffMu.Lock()
+	p := s.stageMediaPaths[conflictID+"::"+relPath]
+	s.diffMu.Unlock()
+	if p != "" {
+		return p, nil
+	}
+	return s.conflictsBackendStub.ConflictStageMediaPath(conflictID, relPath)
 }
 
 func TestTasksConflictsDiffModalHighlightsTextAndAlignsMediaSideBySide(t *testing.T) {
@@ -928,5 +956,133 @@ func TestTasksConflictsDiffModalPlaysMP4GIFAndNotifiesOnUncachedVideo(t *testing
 	}
 	if !isGIFLibrarySegment(noteItem, "pages/gif2.mp4") {
 		t.Fatal("expected isGIFLibrarySegment to recognize NotePages[].VideoInfo.File when np.GIF is true")
+	}
+}
+
+func TestTasksConflictsDiffModalOfflineStagedPreviewRefreshFallbackAndReadOnlyPlayer(t *testing.T) {
+	t.Parallel()
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+
+	rawBackend := app.backend.(*service.Backend)
+	_, _ = rawBackend.ImportCookie(context.Background(), "SESSDATA=synth; bili_jct=csrf; DedeUserID=12345", "")
+	saved := seedSyntheticLocalConflictItem(t, rawBackend)
+	coverFull, err := rawBackend.MediaPath(saved.ItemKey, "cover.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	conflict := service.CacheConflictDTO{
+		ID: "cf_staged_modal", ItemKey: saved.ItemKey, Site: "bilibili", Kind: "video", TargetID: saved.RawID,
+		Title: "离线预缓存对比测试", ReasonKind: service.ConflictReasonParts, ReasonLabel: "分P变更",
+		LocalSummary: "共 1 P", RemoteSummary: "共 2 P", State: service.ConflictStatePending,
+		StageState: service.ConflictStageStatePartial, StageDegraded: true, StageMissingCount: 1,
+	}
+	stagedDTO := service.CacheConflictDiffDTO{
+		Conflict:            conflict,
+		UsingStagedSnapshot: true,
+		Local:               service.ConflictDiffSideDTO{Heading: "本地已缓存（旧版 V1）", Summary: "共 1 P", Text: "旧版正文"},
+		Remote:              service.ConflictDiffSideDTO{Heading: "已预缓存新版（V2）", Summary: "共 2 P", Text: "新版正文", Note: "本地已就绪 · 离线可看"},
+		TextChanged:         true,
+		LocalText:           []service.ConflictTextSegment{{Text: "旧版正文", Kind: "removed"}},
+		RemoteText:          []service.ConflictTextSegment{{Text: "新版正文", Kind: "added"}},
+		MediaPairs: []service.ConflictMediaPairDTO{
+			{
+				Index: 1, Kind: "image", Status: service.ConflictDiffStatusChanged, StatusText: "已变更",
+				Local:  &service.ConflictMediaSideDTO{Kind: "image", Label: "图 1", LocalItemKey: saved.ItemKey, LocalRelPath: "cover.png"},
+				Remote: &service.ConflictMediaSideDTO{Kind: "image", Label: "图 1 新版", StageConflictID: conflict.ID, StageRelPath: "images/01.png"},
+			},
+			{
+				Index: 2, Kind: "video", Status: service.ConflictDiffStatusChanged, StatusText: "已变更",
+				Local:  &service.ConflictMediaSideDTO{Kind: "video", Label: "P01 旧版", LocalItemKey: saved.ItemKey, LocalRelPath: "cover.png", PlayRelPath: "P01.mp4"},
+				Remote: &service.ConflictMediaSideDTO{Kind: "video", Label: "P01 新版", StageConflictID: conflict.ID, StageRelPath: "images/01.png", StagePlayRelPath: "P01.mp4"},
+			},
+		},
+	}
+	fallbackDTO := stagedDTO
+	fallbackDTO.LiveExpiredFallback = true
+	fallbackDTO.Remote.Note = "源站当前已失效，以下继续展示冲突发现时已预缓存的新版内容"
+
+	base := &conflictsBackendStub{BackendAPI: rawBackend, raw: rawBackend, conflicts: []service.CacheConflictDTO{conflict}}
+	stub := &conflictDiffStub{
+		conflictsBackendStub: base,
+		diffToReturn:         stagedDTO,
+		refreshToReturn:      &fallbackDTO,
+		stageMediaPaths: map[string]string{
+			conflict.ID + "::images/01.png": coverFull,
+			conflict.ID + "::P01.mp4":       coverFull,
+		},
+	}
+	app.backend = stub
+	posted := make(chan func(), 64)
+	app.BindEventLoop(func(fn func()) { posted <- fn })
+	app.OpenConflictDiffModal(conflict)
+
+	tt := newTestTester(app.View, 1280, 860)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		drainPosted(posted)
+		tt.Frame()
+		if !app.ConflictDiff.Loading && app.ConflictDiff.Diff != nil && len(app.ConflictDiff.Diff.MediaPairs) == 2 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	drainPosted(posted)
+	tt.Frame()
+
+	if !tt.HasText("已预缓存新版（V2）") || !tt.HasText("本地已就绪 · 离线可看") {
+		t.Fatal("expected offline staged header and readiness note in diff modal")
+	}
+	// Clicking 用新版替换 inside modal on degraded partial conflict MUST stay disabled!
+	tt.Click("对比弹窗用新版替换")
+	tt.Frame()
+	if app.ConflictDiff.ReplaceConfirm {
+		t.Fatal("modal 用新版替换 must remain disabled on degraded partial conflict")
+	}
+
+	// Clicking 刷新对比 calls RefreshCacheConflictDiff and displays LiveExpiredFallback banner!
+	tt.Click("刷新冲突差异对比")
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		drainPosted(posted)
+		tt.Frame()
+		if app.ConflictDiff.Diff != nil && app.ConflictDiff.Diff.LiveExpiredFallback {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("源站失效回退预缓存提示"); !ok {
+		t.Fatal("expected LiveExpiredFallback banner after RefreshCacheConflictDiff")
+	}
+	stub.diffMu.Lock()
+	rc := stub.refreshCalls
+	stub.diffMu.Unlock()
+	if rc == 0 {
+		t.Fatal("expected RefreshCacheConflictDiff to be called on 刷新对比")
+	}
+
+	// Clicking staged V2 image opens offline ImageViewer with zero remote FetchImage calls!
+	tt.Click("媒体并列项 1（源站）查看大图")
+	tt.Frame()
+	if !app.ImageViewer.Open {
+		t.Fatal("expected ImageViewer to open for staged V2 image")
+	}
+	app.closeImageViewer()
+	tt.Frame()
+
+	// Clicking staged V2 video opens read-only PreviewMode PlayerOverlay with PreviewOnCache==nil!
+	tt.Click("媒体并列项 2（源站）播放新版")
+	tt.Frame()
+	if !app.PlayerOverlay.Open || !app.PlayerOverlay.PreviewMode || app.PlayerOverlay.PreviewOnCache != nil {
+		t.Fatalf("expected read-only PreviewMode PlayerOverlay with nil PreviewOnCache, got open=%v preview=%v onCache=%v",
+			app.PlayerOverlay.Open, app.PlayerOverlay.PreviewMode, app.PlayerOverlay.PreviewOnCache != nil)
+	}
+	base.mu.Lock()
+	fetches := base.fetchImageCalls
+	base.mu.Unlock()
+	if fetches != 0 {
+		t.Fatalf("offline staged conflict preview made %d network FetchImage calls, want 0", fetches)
 	}
 }

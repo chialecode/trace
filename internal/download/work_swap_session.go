@@ -420,6 +420,7 @@ type workSwapSession struct {
 	workTask     *Task
 	stageSub     Task
 	untrackStage func()
+	stageCapture *conflictStageCapture
 
 	isPureDeletion     bool
 	pureDelLocalIdxs   []int
@@ -449,8 +450,15 @@ func (m *Manager) beginWorkSwapSession(ctx context.Context, cfg workSwapSessionC
 		taskSource = cfg.Task.Source
 		taskForce = cfg.Task.ForceOverwrite
 	}
+	stageCapture := conflictStageCaptureFromContext(ctx)
 	mode := effectiveConflictResolution(ctx, taskMode, cfg.Plan.ConflictResolution)
 	forceOverwrite := effectiveForceOverwrite(ctx, taskSource, taskForce, cfg.Plan.ForceOverwrite)
+	if stageCapture != nil {
+		forceOverwrite = false
+		if mode == "" {
+			mode = ConflictResolveKeepBoth
+		}
+	}
 
 	rawID := firstNonEmptyStr(strings.TrimSpace(cfg.RawID), strings.TrimSpace(cfg.Plan.TargetID), strings.TrimSpace(previous.RawID))
 	if rawID == "" && cfg.Task != nil {
@@ -487,13 +495,19 @@ func (m *Manager) beginWorkSwapSession(ctx context.Context, cfg workSwapSessionC
 			case WorkVerdictConflict:
 				if report.Conflict != nil {
 					isConflict = true
-					if !forceOverwrite && mode != ConflictResolveKeepBoth && mode != ConflictResolveUseRemote {
-						m.emitConflict(*report.Conflict)
+					if stageCapture == nil && !forceOverwrite && mode != ConflictResolveKeepBoth && mode != ConflictResolveUseRemote {
+						notice := *report.Conflict
+						planCopy := cfg.Plan
+						notice.PrefetchedWorkPlan = &planCopy
+						m.emitConflict(notice)
 						return nil, ErrConflictDetected
 					}
 				}
 			case WorkVerdictNoOp, WorkVerdictTier0MetaOnly, WorkVerdictSafeUpgrade, WorkVerdictSafeSuperset, WorkVerdictSafePureDeletion:
 				// Authorized non-blocking verdicts continue into the protected swap session.
+			}
+			if stageCapture != nil {
+				isConflict = true
 			}
 			if forceOverwrite && mode == "" {
 				mode = ConflictResolveUseRemote
@@ -524,9 +538,16 @@ func (m *Manager) beginWorkSwapSession(ctx context.Context, cfg workSwapSessionC
 		report:            report,
 		workDir:           cfg.ItemDir,
 		workTask:          cfg.Task,
+		stageCapture:      stageCapture,
 	}
 
-	if hasProtectedLocal {
+	if stageCapture != nil {
+		sess.isConflict = true
+		sess.hasProtectedLocal = cfg.Exists && localHasProtectedContent(previous)
+		sess.workDir = stageCapture.stageDir
+		sess.stageSub = cloneStageSubtask(cfg.Task, stageCapture.stageDir)
+		sess.workTask = &sess.stageSub
+	} else if hasProtectedLocal {
 		stageDir := filepath.Join(cfg.ItemDir, library.SwapStageDirPrefix+newSwapToken())
 		if err := os.MkdirAll(stageDir, 0o700); err != nil {
 			return nil, err
@@ -573,6 +594,66 @@ func (s *workSwapSession) SkippedPreCheck() bool               { return s.skippe
 func (s *workSwapSession) Report() WorkDiffReport              { return s.report }
 func (s *workSwapSession) Verdict() WorkDiffVerdict            { return s.report.Verdict }
 func (s *workSwapSession) IsPureDeletion() bool                { return s.isPureDeletion }
+func (s *workSwapSession) IsStageOnly() bool                   { return s.stageCapture != nil }
+
+// RecordStageDegraded marks the active conflict stage snapshot as degraded
+// (while allowing remaining valid V2 media to finish staging so keep_both can
+// still succeed offline if >= 1 valid primary media remains, while use_remote is
+// refused).
+func (s *workSwapSession) RecordStageDegraded(reason string) {
+	if s == nil || s.stageCapture == nil {
+		return
+	}
+	s.stageCapture.degraded = true
+	if s.stageCapture.degradedMsg == "" && strings.TrimSpace(reason) != "" {
+		s.stageCapture.degradedMsg = sanitizeConflictText(reason, 200)
+	}
+}
+
+// HandleProtectedSlotFailure evaluates a failed media slot against DEC-108's
+// non-regression and conflict-staging rules. It returns:
+//   - degradedErr != nil: caller MUST abort immediately with ErrRemoteDegradedRefused;
+//   - recordDegradedPartial == true: slot is a genuine degradation/failure (add to
+//     degradedPartialErrors); false means an unchanged-ID slot that was already
+//     missing or a legacy placeholder in V1 (0 valid -> 0 valid, zero regression),
+//     so caller records MissingRecord without failing the whole conflict swap.
+func (s *workSwapSession) HandleProtectedSlotFailure(hasValidLocalSlot, canReuseLocal bool, err error, reason string) (degradedErr error, recordDegradedPartial bool) {
+	if !s.hasProtectedLocal {
+		return nil, false
+	}
+	if s.forceOverwrite {
+		if isDegradedSiteError(err) {
+			return wrapRemoteDegraded(err), true
+		}
+		return nil, true
+	}
+	if s.isConflict {
+		// DEC-108 non-regression guard: an unchanged-ID slot that was ALREADY
+		// missing or a legacy placeholder in V1 is zero regression (0 -> 0).
+		if canReuseLocal && !hasValidLocalSlot {
+			return nil, false
+		}
+		if s.stageCapture != nil {
+			s.RecordStageDegraded(firstNonEmptyStr(reason, errorString(err)))
+			return nil, true
+		}
+		if isDegradedSiteError(err) {
+			return wrapRemoteDegraded(err), true
+		}
+		return nil, true
+	}
+	if hasValidLocalSlot && isWeiboPlaceholderError(err) && isDegradedSiteError(err) {
+		return wrapRemoteDegraded(err), true
+	}
+	return nil, false
+}
+
+func errorString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
 
 // ShouldPreserveMonotonic reports whether non-destructive monotonic text,
 // origin, and media preservation applies (protected local cache without an
@@ -698,10 +779,19 @@ func (s *workSwapSession) FinalizeNotePages(
 }
 
 // CheckProtectedPartialErrors enforces Invariant #2 on explicit conflict
-// replacement and manual force-overwrite runs: any partial media failure aborts
-// the swap with ErrRemoteDegradedRefused so local V1 stays intact.
+// replacement and manual force-overwrite runs: any genuine partial media failure
+// aborts direct swaps with ErrRemoteDegradedRefused so local V1 stays intact,
+// or marks stage-only conflict snapshots as StageDegraded so keep_both remains
+// possible while use_remote is refused (DEC-108).
 func (s *workSwapSession) CheckProtectedPartialErrors(partialErrors []string, msgPrefix string) error {
-	if s.hasProtectedLocal && (s.isConflict || s.forceOverwrite) && len(partialErrors) > 0 {
+	if len(partialErrors) == 0 {
+		return nil
+	}
+	if s.stageCapture != nil {
+		s.RecordStageDegraded(strings.Join(partialErrors, "; "))
+		return nil
+	}
+	if s.hasProtectedLocal && (s.isConflict || s.forceOverwrite) {
 		return wrapRemoteDegradedMsg(fmt.Sprintf("%s (%s)", msgPrefix, strings.Join(partialErrors, "; ")))
 	}
 	return nil
@@ -763,7 +853,7 @@ func (s *workSwapSession) StageOrUpgradeImageSlotDetailed(ctx context.Context, r
 	}
 
 	hasValidLocal := req.CanReuseLocal && req.LocalRel != "" && mediaIsValid(s.previous, req.LocalRel)
-	if !s.isConflict && !s.forceOverwrite && hasValidLocal {
+	if !s.forceOverwrite && hasValidLocal {
 		localMF, _ := findMediaFileByPath(s.previous.Media, req.LocalRel)
 		localFull, _ := library.ResolveItemPath(s.previous.ItemDir, req.LocalRel)
 		effLocalW := firstPositiveInt(localMF.Width, req.LocalW)
@@ -857,9 +947,19 @@ func (s *workSwapSession) SetPartialMetaBuilder(fn func(runErr error) library.It
 }
 
 // Commit preserves user recheck decisions and commits meta either atomically via
-// commitStagedItemSwap (for protected caches) or directly via lib.SaveItem.
+// commitStagedItemSwap (for protected caches), into the conflict stage capture
+// (for stageOnly mode), or directly via lib.SaveItem.
 func (s *workSwapSession) Commit(meta library.ItemMetadata, relocatedV1Rels ...map[string]bool) error {
 	preserveUserRecheckDecisions(&meta, s.previous, s.exists, s.mode)
+	if s.stageCapture != nil {
+		if s.hasProtectedLocal && localHasValidMedia(s.previous) && !stagedMetaHasPrimaryMedia(meta, s.workDir) {
+			return wrapRemoteDegradedMsg("源站未返回可用媒体文件，已保留本地原文件")
+		}
+		s.stageCapture.meta = meta
+		s.stageCapture.hasMeta = true
+		s.finalSaved = true
+		return nil
+	}
 	if s.hasProtectedLocal {
 		saved, err := s.mgr.commitStagedItemSwap(
 			s.itemDir, s.previous, true, meta, s.workDir, s.mode, s.forceOverwrite, relocatedV1Rels...,
@@ -885,6 +985,9 @@ func (s *workSwapSession) Commit(meta library.ItemMetadata, relocatedV1Rels ...m
 }
 
 // Close completes the RAII transaction:
+//   - For stageOnly conflict capture sessions: does NOT delete the persistent
+//     conflict stage dir or mutate item.json/library.db (StageConflictSnapshot
+//     owns cleanup on error).
 //   - For protected sessions: syncs stage subtask progress/attempts/errors back
 //     onto the owner task, untracks the active stage directory, and removes the
 //     temporary .trace-stage-* directory (never touching V1 on error).
@@ -900,6 +1003,10 @@ func (s *workSwapSession) Close(ctx context.Context, resultPtr *error) {
 	var runErr error
 	if resultPtr != nil {
 		runErr = *resultPtr
+	}
+
+	if s.stageCapture != nil {
+		return
 	}
 
 	if s.hasProtectedLocal {

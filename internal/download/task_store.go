@@ -1643,6 +1643,9 @@ func (m *Manager) saveTaskProgressMode(t Task, keepRunning bool) error {
 	if m == nil || m.db == nil {
 		return nil
 	}
+	if strings.TrimSpace(t.TaskID) == "" && t.ProgressOwner == nil {
+		return nil
+	}
 	if t.ProgressOwner != nil {
 		owner := t.ProgressOwner
 		stagedSub := isSwapStageDir(t.ItemDir)

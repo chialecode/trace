@@ -407,6 +407,13 @@ func (b *Backend) runBackgroundStartupSelfHeal(ctx context.Context, releaseSwapG
 		return
 	}
 
+	// Phase 2A.5: verify existing ".trace-conflict-stage-*" snapshots, upgrade
+	// legacy pending conflicts for paced pre-caching, and sweep orphan stage dirs.
+	b.reconcileConflictStagesStartup(ctx, nonLiveItems)
+	if ctx.Err() != nil {
+		return
+	}
+
 	// Phase 2B: cancellable single-pass stock hash audit (swap_recovery_v1 +
 	// hash_mismatch_local_modified_v1).
 	if ctx.Err() != nil {

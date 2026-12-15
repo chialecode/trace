@@ -9,7 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-const conflictProtectionNotice = "源站内容与本地已缓存版本不一致时不会自动覆盖，默认可同时保留本地旧版与源站新版"
+const conflictProtectionNotice = "源站内容与本地已缓存版本不一致时不会自动覆盖，系统会自动预缓存新版以便随时离线对比与处理"
 
 var batchConflictChoices = []struct {
 	value string
@@ -135,6 +135,41 @@ func formatConflictBatchInfo(res service.ConflictBatchResult) string {
 		parts = append(parts, fmt.Sprintf("跳过 %d 项正在处理的条目", res.SkippedBusy))
 	}
 	return strings.Join(parts, "；")
+}
+
+func (a *App) startPreCacheConflict(id string) {
+	id = strings.TrimSpace(id)
+	if a.backend == nil || id == "" {
+		return
+	}
+	reqKey := "conflict-precache:" + id
+	if a.isPending(reqKey) || a.isPending("conflict-resolve:"+id) || a.isPending("conflict-batch") {
+		return
+	}
+	a.ConflictActionError = ""
+	backend := a.backend
+	requestGuarded(a, reqKey, nil, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, backend.PreCacheConflict(ctx, id)
+	}, func(struct{}) {
+		a.ConflictActionError = ""
+		a.notifyInfo("已预缓存源站新版，可离线对比与处理")
+		a.cacheStateRev++
+		a.refreshCacheConflicts()
+	}, func(err error) {
+		a.backend.LogUserError(err)
+		a.cacheStateRev++
+		a.refreshCacheConflicts()
+		hasCardErr := false
+		for _, item := range a.CacheConflicts {
+			if item.ID == id && strings.TrimSpace(item.StageError) != "" {
+				hasCardErr = true
+				break
+			}
+		}
+		if !hasCardErr {
+			a.ConflictActionError = "预缓存新版失败：" + userErrorText(err)
+		}
+	})
 }
 
 func (a *App) startResolveConflict(id, choice string) {
@@ -350,6 +385,53 @@ func (a *App) renderAttentionConflictsGroup(c *ui.Context, conflicts []service.C
 	})
 }
 
+func conflictStageBadgeSpec(conflict service.CacheConflictDTO, preCaching bool) (text, tip string, bg, fg, border ui.Color) {
+	state := strings.TrimSpace(conflict.StageState)
+	if preCaching {
+		state = service.ConflictStageStateDownloading
+	}
+	switch state {
+	case service.ConflictStageStateReady:
+		return "已预缓存新版",
+			"新版已预缓存到本地，断网、退出登录或源站失效后仍可对比并处理",
+			colorDiffAddedBg, colorDiffAddedText, ui.RGBA(10, 135, 84, 0.32)
+	case service.ConflictStageStateDownloading:
+		return "正在预缓存新版…",
+			"正在后台预缓存源站新版媒体，不改动本地旧版文件",
+			ColorAccentBg, ColorAccent, ui.RGBA(26, 115, 232, 0.30)
+	case service.ConflictStageStatePending:
+		return "等待预缓存新版",
+			"已排入后台预缓存，点击“预缓存新版”可立即手动预缓存",
+			ColorBgSecondary, ColorTextMuted, ColorBorder
+	case service.ConflictStageStatePartial:
+		miss := conflict.StageMissingCount
+		if miss <= 0 {
+			miss = 1
+		}
+		lbl := fmt.Sprintf("新版部分预缓存（缺 %d 项）", miss)
+		if conflict.StageDegraded {
+			return lbl,
+				"新版部分新增或变更媒体已失效/降级，已禁止“用新版替换”，可选择“保留两版”或“保留本地”",
+				ColorWarnBg, colorDiffChangedText, ui.RGBA(243, 161, 21, 0.40)
+		}
+		return lbl,
+			"旧版原失效槽位未回退，其余完整新版媒体已离线就绪",
+			ColorAccentBg, ColorAccent, ui.RGBA(26, 115, 232, 0.30)
+	case service.ConflictStageStateFailed:
+		return "预缓存失败",
+			firstNonEmptyStrUI(conflict.StageError, "预缓存新版未完成，点击“重新预缓存”可重试"),
+			ColorErrorBg, ColorError, ui.RGBA(180, 35, 24, 0.28)
+	default:
+		return "未预缓存（旧记录）",
+			"升级前留存的冲突记录，点击“预缓存新版”可提前暂存新版",
+			ColorBgSecondary, ColorTextMuted, ColorBorder
+	}
+}
+
+func isConflictUseRemoteBlocked(conflict service.CacheConflictDTO) bool {
+	return conflict.StageState == service.ConflictStageStatePartial && conflict.StageDegraded
+}
+
 func (a *App) renderCacheConflictCard(c *ui.Context, conflict service.CacheConflictDTO) {
 	siteID := normalizeSiteIDUI(conflict.Site)
 	reasonText := strings.TrimSpace(conflict.ReasonLabel)
@@ -360,6 +442,9 @@ func (a *App) renderCacheConflictCard(c *ui.Context, conflict service.CacheConfl
 	resolving := conflict.State == service.ConflictStateResolving ||
 		a.isPending("conflict-resolve:"+conflict.ID) ||
 		a.isPending("conflict-batch")
+	preCaching := conflict.StageState == service.ConflictStageStateDownloading ||
+		a.isPending("conflict-precache:"+conflict.ID)
+	replaceBlocked := isConflictUseRemoteBlocked(conflict)
 
 	ui.Column(c).
 		Label("内容冲突卡片："+conflict.ID).
@@ -394,6 +479,18 @@ func (a *App) renderCacheConflictCard(c *ui.Context, conflict service.CacheConfl
 							TextColor(ColorTextMain).
 							SingleLine().
 							Shrink(1)
+						stageText, stageTip, stageBg, stageFg, stageBorder := conflictStageBadgeSpec(conflict, preCaching)
+						ui.Box(c).
+							Label("冲突预缓存状态："+conflict.ID).
+							Tooltip(stageTip).
+							Padding(2, 7).
+							Radius(6).
+							Background(stageBg).
+							Border(1, stageBorder).
+							Shrink(0).
+							Children(func() {
+								ui.Text(c, stageText).FontSize(11).FontWeight(600).TextColor(stageFg).SingleLine()
+							})
 						renderSiteSmallBadgeWithDot(c, siteID, "冲突站点："+conflict.ID)
 					})
 
@@ -464,6 +561,27 @@ func (a *App) renderCacheConflictCard(c *ui.Context, conflict service.CacheConfl
 							Grow(1).
 							Shrink(1)
 					})
+			} else if conflict.StageState == service.ConflictStageStateFailed && strings.TrimSpace(conflict.StageError) != "" {
+				ui.Row(c).
+					Label("冲突预缓存失败提示："+conflict.ID).
+					FillWidth().
+					Padding(6, 10).
+					Radius(8).
+					Background(ColorWarnBg).
+					Border(1, ui.RGBA(243, 161, 21, 0.32)).
+					AlignItems(ui.Center).
+					Gap(6).
+					ClipX().
+					Children(func() {
+						DrawIcon(c, "alert-circle", 14, colorDiffChangedText, 1.8)
+						ui.Text(c, "新版预缓存失败："+conflict.StageError).
+							FontSize(12).
+							LineHeight(LineHeightCompact).
+							TextColor(colorDiffChangedText).
+							MaxLines(2).
+							Grow(1).
+							Shrink(1)
+					})
 			}
 
 			if a.ConflictReplaceConfirmID == conflict.ID && !resolving {
@@ -516,12 +634,29 @@ func (a *App) renderCacheConflictCard(c *ui.Context, conflict service.CacheConfl
 					}
 					a.startResolveConflict(conflict.ID, service.ConflictKeepLocal)
 				}
-				if DangerOutlinePillButton(c, "用新版替换", "用新版替换："+conflict.ID).Disabled(resolving).Clicked() && !resolving {
+				replaceDisabled := resolving || replaceBlocked
+				replaceBtn := DangerOutlinePillButton(c, "用新版替换", "用新版替换："+conflict.ID).Disabled(replaceDisabled)
+				if replaceBlocked {
+					replaceBtn.Tooltip("新版部分媒体已失效或降级，已禁止覆盖本地缓存；请选择“保留两版”或“保留本地”")
+				}
+				if replaceBtn.Clicked() && !replaceDisabled {
 					a.ConflictBatchConfirmOpen = false
 					a.ConflictReplaceConfirmID = conflict.ID
 				}
 				if OutlinePillButton(c, "对比差异", "对比差异："+conflict.ID).Disabled(resolving).Clicked() && !resolving {
 					a.OpenConflictDiffModal(conflict)
+				}
+				if !preCaching {
+					switch conflict.StageState {
+					case service.ConflictStageStateFailed, service.ConflictStageStatePartial:
+						if OutlinePillButton(c, "重新预缓存", "重新预缓存："+conflict.ID).Disabled(resolving).Clicked() && !resolving {
+							a.startPreCacheConflict(conflict.ID)
+						}
+					case service.ConflictStageStateNone, service.ConflictStageStatePending:
+						if OutlinePillButton(c, "预缓存新版", "预缓存新版："+conflict.ID).Disabled(resolving).Clicked() && !resolving {
+							a.startPreCacheConflict(conflict.ID)
+						}
+					}
 				}
 				localDisabled := resolving || strings.TrimSpace(conflict.ItemKey) == ""
 				if OutlinePillButton(c, "查看本地", "查看本地冲突条目："+conflict.ID).Disabled(localDisabled).Clicked() && !localDisabled {

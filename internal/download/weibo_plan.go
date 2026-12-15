@@ -444,10 +444,16 @@ func (m *Manager) executeWeiboSingleVideoTask(
 		library.SingleVideoMediaID(prev) == "" && mediaIsValidOrLocallyModified(prev, "video.mp4")
 
 	// 1. Save, upgrade, or reuse cover.<ext> when enabled (with placeholder quarantine preservation).
+	const videoRel = "video.mp4"
+	localVideoID := library.SingleVideoMediaID(prev)
+	sameMediaID := localVideoID != "" &&
+		library.MediaIDsMatch("weibo", localVideoID, plan.MediaID, planSingleVideoRemoteURLs(plan)...)
+	canReuseSingleMedia := sess.ShouldPreserveMonotonic() || (sess.HasProtectedLocal() && !sess.ForceOverwrite() && sameMediaID)
+
 	localCoverRel := ""
 	var suspectedPrevCover library.MediaFile
 	hasSuspectedPrevCover := false
-	if sess.ShouldPreserveMonotonic() {
+	if canReuseSingleMedia {
 		firstCoverURL := ""
 		if len(plan.CoverURLs) > 0 {
 			firstCoverURL = plan.CoverURLs[0]
@@ -508,10 +514,6 @@ func (m *Manager) executeWeiboSingleVideoTask(
 	}
 
 	// 2. Download, upgrade, or reuse single-file video.mp4 (streaming moov relocation, no elst required).
-	const videoRel = "video.mp4"
-	localVideoID := library.SingleVideoMediaID(prev)
-	sameMediaID := localVideoID != "" &&
-		library.MediaIDsMatch("weibo", localVideoID, plan.MediaID, planSingleVideoRemoteURLs(plan)...)
 	respectChecked := t.Source != "manual"
 	now := m.nowUTC()
 
@@ -528,7 +530,7 @@ func (m *Manager) executeWeiboSingleVideoTask(
 				break
 			}
 		}
-	case sess.ShouldPreserveMonotonic() && ((unverifiedLocalVideo && mediaIsValidOrLocallyModified(prev, videoRel)) || ((!planUpgradesSingleVideoOptsAt(prev, plan, respectChecked, now) || len(plan.VideoURLs) == 0) && mediaIsValid(prev, videoRel))):
+	case canReuseSingleMedia && ((unverifiedLocalVideo && mediaIsValidOrLocallyModified(prev, videoRel)) || ((!planUpgradesSingleVideoOptsAt(prev, plan, respectChecked, now) || len(plan.VideoURLs) == 0) && mediaIsValid(prev, videoRel))):
 		var copied *library.MediaFile
 		var cErr error
 		if unverifiedLocalVideo {
@@ -1215,7 +1217,7 @@ func (m *Manager) executeWeiboPostTask(
 				isLegacyPlaceholder = isLegacyLocalPlaceholderImage(reusableLP.Image, reusableLP.GIF, page.ImageURLs, page.Width, page.Height, true)
 			}
 			hasValidLocalSlot := sess.HasProtectedLocal() && canReuseLocal && reusableLP.Image != "" && !isLegacyPlaceholder
-			if sess.HasProtectedLocal() && !sess.IsConflict() && canReuseLocal {
+			if sess.HasProtectedLocal() && !sess.ForceOverwrite() && canReuseLocal {
 				if hasValidLocalSlot && strings.EqualFold(filepath.Ext(reusableLP.Image), ".gif") {
 					prevGIFImgMF, hasPrevGIFImg = findMediaFileByPath(prev.Media, reusableLP.Image)
 					wantGIFImgUpgrade = !unverifiedLocalSlot && weiboImageSlotShouldAttemptUpgradeOpts(prev, prevGIFImgMF, reusableLP.Image, reusableLP.Width, reusableLP.Height, reusableLP.CheckedWidth, reusableLP.CheckedHeight, reusableLP.CheckedReason, reusableLP.CheckedAt, reusableLP.CheckedRetryCount, page.ImageURLs, page.Width, page.Height, false, respectChecked, m.nowUTC())
@@ -1359,11 +1361,15 @@ func (m *Manager) executeWeiboPostTask(
 					reason = fmt.Sprintf("第 %02d 张%s", pageIdx, WeiboImageUnavailableReason)
 				}
 				m.setFileError(workTask, "image", prefix, reason)
-				if sess.HasProtectedLocal() && (sess.IsConflict() || sess.ForceOverwrite()) && isDegradedSiteError(imgErr) {
-					return wrapRemoteDegraded(imgErr)
+				hasValidLocalGIF := hasValidLocalSlot || (sess.HasProtectedLocal() && canReuseLocal && reusableLP.Video != "" && mediaIsValid(prev, reusableLP.Video))
+				degErr, recDeg := sess.HandleProtectedSlotFailure(hasValidLocalGIF, canReuseLocal, imgErr, reason)
+				if degErr != nil {
+					return degErr
 				}
 				missing = append(missing, library.MissingRecord{Item: fmt.Sprintf("page_%02d", pageIdx), Reason: reason})
-				partialErrors = append(partialErrors, reason)
+				if recDeg || !sess.IsConflict() {
+					partialErrors = append(partialErrors, reason)
+				}
 				notePages = append(notePages, library.NotePageRecord{Index: pageIdx, Kind: "image", GIF: true, MediaID: cleanPageMediaID, FromOrigin: page.FromOrigin, Width: page.Width, Height: page.Height})
 				continue
 			}
@@ -1421,15 +1427,17 @@ func (m *Manager) executeWeiboPostTask(
 					reason = fmt.Sprintf("第 %02d 张%s", pageIdx, WeiboImageUnavailableReason)
 				}
 				m.setFileError(workTask, "image", prefix, reason)
-				// Only refuse with ErrRemoteDegradedRefused when overwriting/resolving
-				// a conflict, force-overwriting, or when this slot already had a valid
-				// local image that would be degraded (never when retrying a partial post
-				// whose missing slot had no valid local file).
-				if sess.HasProtectedLocal() && (sess.IsConflict() || sess.ForceOverwrite() || (hasValidLocalSlot && isWeiboPlaceholderError(imgErr))) && isDegradedSiteError(imgErr) {
-					return wrapRemoteDegraded(imgErr)
+				// DEC-108 non-regression guard: only treat as degraded when overwriting/replacing
+				// a changed/new slot or a slot with valid local V1 media; an unchanged-ID slot
+				// already missing or a legacy placeholder in V1 records MissingRecord cleanly.
+				degErr, recDeg := sess.HandleProtectedSlotFailure(hasValidLocalSlot, canReuseLocal, imgErr, reason)
+				if degErr != nil {
+					return degErr
 				}
 				missing = append(missing, library.MissingRecord{Item: fmt.Sprintf("page_%02d", pageIdx), Reason: reason})
-				partialErrors = append(partialErrors, reason)
+				if recDeg || !sess.IsConflict() {
+					partialErrors = append(partialErrors, reason)
+				}
 				notePages = append(notePages, library.NotePageRecord{Index: pageIdx, Kind: "image", MediaID: cleanPageMediaID, FromOrigin: page.FromOrigin, Width: page.Width, Height: page.Height})
 				continue
 			}
@@ -1498,17 +1506,20 @@ func (m *Manager) executeWeiboPostTask(
 					reason = fmt.Sprintf("第 %02d 张实况静帧：%s", pageIdx, WeiboImageUnavailableReason)
 				}
 				m.setFileError(workTask, "image", prefix, reason)
-				if sess.HasProtectedLocal() && (sess.IsConflict() || sess.ForceOverwrite() || (hasValidLocalSlot && isWeiboPlaceholderError(imgErr))) && isDegradedSiteError(imgErr) {
-					return wrapRemoteDegraded(imgErr)
+				degErr, recDeg := sess.HandleProtectedSlotFailure(hasValidLocalSlot, canReuseLocal, imgErr, reason)
+				if degErr != nil {
+					return degErr
 				}
 				missing = append(missing, library.MissingRecord{Item: fmt.Sprintf("page_%02d", pageIdx), Reason: reason})
-				partialErrors = append(partialErrors, reason)
+				if recDeg || !sess.IsConflict() {
+					partialErrors = append(partialErrors, reason)
+				}
 			}
 
 			motionRel := fmt.Sprintf("images/%02d_live.mp4", pageIdx)
 			var motionMedia *library.MediaFile
 			var mErr error
-			if sess.HasProtectedLocal() && !sess.IsConflict() && canReuseLocal && reusableLP.Motion != "" {
+			if sess.HasProtectedLocal() && !sess.ForceOverwrite() && canReuseLocal && reusableLP.Motion != "" {
 				if copied, rErr := copyLocalMediaToStageAs(prev, reusableLP.Motion, motionRel, "motion", workDir); rErr == nil {
 					m.setFileProgress(workTask, "motion", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 					motionMedia = copied
@@ -1567,8 +1578,15 @@ func (m *Manager) executeWeiboPostTask(
 				}
 				reason := fmt.Sprintf("第 %02d 张实况片段下载失败 (%s)", pageIdx, classifyDownloadError(mErr))
 				m.setFileError(workTask, "motion", motionRel, reason)
+				hasValidLocalMotion := sess.HasProtectedLocal() && canReuseLocal && reusableLP.Motion != "" && mediaIsValid(prev, reusableLP.Motion)
+				degErr, recDeg := sess.HandleProtectedSlotFailure(hasValidLocalMotion, canReuseLocal, mErr, reason)
+				if degErr != nil {
+					return degErr
+				}
 				missing = append(missing, library.MissingRecord{Item: motionRel, Reason: reason})
-				partialErrors = append(partialErrors, reason)
+				if recDeg || !sess.IsConflict() {
+					partialErrors = append(partialErrors, reason)
+				}
 			} else if motionMedia != nil {
 				motionMedia.FromOrigin = page.FromOrigin
 				if imgMedia != nil {
@@ -1613,8 +1631,14 @@ func (m *Manager) executeWeiboPostTask(
 						reason = fmt.Sprintf("第 %02d 项视频封面：%s", pageIdx, WeiboImageUnavailableReason)
 					}
 					m.setFileError(workTask, "cover", prefix, reason)
+					degErr, recDeg := sess.HandleProtectedSlotFailure(hasValidLocalCover, canReuseLocal, cErr, reason)
+					if degErr != nil {
+						return degErr
+					}
 					missing = append(missing, library.MissingRecord{Item: fmt.Sprintf("page_%02d.cover", pageIdx), Reason: reason})
-					partialErrors = append(partialErrors, reason)
+					if recDeg || !sess.IsConflict() {
+						partialErrors = append(partialErrors, reason)
+					}
 				} else if coverMedia != nil {
 					coverMedia.FromOrigin = page.FromOrigin
 					coverRel = coverMedia.Path
@@ -1630,7 +1654,7 @@ func (m *Manager) executeWeiboPostTask(
 			rejectedVideoUpgrade := false
 			fetchFailedVideoUpgrade := false
 			var rejectedPrevDV library.DouyinVideoInfo
-			if sess.HasProtectedLocal() && !sess.IsConflict() && canReuseLocal && reusableLP.Video != "" &&
+			if sess.HasProtectedLocal() && !sess.ForceOverwrite() && canReuseLocal && reusableLP.Video != "" &&
 				(unverifiedLocalSlot || !notePageVideoNeedsUpgradeAt(site.Weibo, prev.ItemDir, reusableLP.VideoInfo, page, respectChecked, m.nowUTC())) {
 				if copied, rErr := copyLocalMediaToStageAs(prev, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
 					m.setFileProgress(workTask, "video", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
@@ -1697,11 +1721,15 @@ func (m *Manager) executeWeiboPostTask(
 				}
 				reason := fmt.Sprintf("第 %02d 项视频下载失败 (%s)", pageIdx, classifyDownloadError(vErr))
 				m.setFileError(workTask, "video", videoRel, reason)
-				if sess.HasProtectedLocal() && (sess.IsConflict() || sess.ForceOverwrite()) && isDegradedSiteError(vErr) {
-					return wrapRemoteDegraded(vErr)
+				hasValidLocalVid := sess.HasProtectedLocal() && canReuseLocal && reusableLP.Video != "" && mediaIsValid(prev, reusableLP.Video)
+				degErr, recDeg := sess.HandleProtectedSlotFailure(hasValidLocalVid, canReuseLocal, vErr, reason)
+				if degErr != nil {
+					return degErr
 				}
 				missing = append(missing, library.MissingRecord{Item: videoRel, Reason: reason})
-				partialErrors = append(partialErrors, reason)
+				if recDeg || !sess.IsConflict() {
+					partialErrors = append(partialErrors, reason)
+				}
 			} else if vidMedia != nil {
 				vidMedia.FromOrigin = page.FromOrigin
 				rec.Video = vidMedia.Path
@@ -2600,7 +2628,7 @@ func (m *Manager) cacheWeiboWatermarkFreeCompanion(
 			quarantined.Restore()
 		}
 	}()
-	if !forceOverwrite && hasProtectedLocal && !isConflict && canReuseLocal {
+	if !forceOverwrite && hasProtectedLocal && canReuseLocal {
 		if reused := tryCopyPrevNoWM(); reused != nil {
 			return reused, false, nil
 		}

@@ -203,17 +203,19 @@ func (b *screenshotBackend) InspectCacheConflictDiff(_ context.Context, id strin
 					Text:    "初版说明：1080P 单分P，含 1 张附带说明图。",
 				},
 				Remote: service.ConflictDiffSideDTO{
-					Heading: "源站当前（新版 V2）",
+					Heading: "已预缓存新版（V2）",
 					Summary: c.RemoteSummary,
 					Title:   "合成演示视频：V2 重制高清版",
 					Text:    "修订说明：4K HDR 双分P，补充勘误片段与新版配图。",
+					Note:    "本地已就绪 · 离线可看",
 				},
-				TitleChanged: true,
-				LocalTitle:   locTitle,
-				RemoteTitle:  remTitle,
-				TextChanged:  true,
-				LocalText:    locText,
-				RemoteText:   remText,
+				UsingStagedSnapshot: true,
+				TitleChanged:        true,
+				LocalTitle:          locTitle,
+				RemoteTitle:         remTitle,
+				TextChanged:         true,
+				LocalText:           locText,
+				RemoteText:          remText,
 				LocalLinks: []service.TextLinkDTO{
 					{Label: "摄影超话", URL: "https://weibo.com/p/100808synth01"},
 				},
@@ -228,14 +230,14 @@ func (b *screenshotBackend) InspectCacheConflictDiff(_ context.Context, id strin
 						Status:     service.ConflictDiffStatusChanged,
 						StatusText: "已变更",
 						Local:      &service.ConflictMediaSideDTO{Kind: "video", Label: "P01 初版正片", Sublabel: "1080P · AVC · 03:20 · CID 101", LocalItemKey: c.ItemKey, LocalRelPath: "cover.png", PlayRelPath: "P01.mp4", DurationSec: 200, CID: 101},
-						Remote:     &service.ConflictMediaSideDTO{Kind: "video", Label: "P01 重制版", Sublabel: "4K · HEVC · 03:35 · CID 209", DurationSec: 215, CID: 209},
+						Remote:     &service.ConflictMediaSideDTO{Kind: "video", Label: "P01 重制版", Sublabel: "4K · HEVC · 03:35 · CID 209", StageConflictID: c.ID, StageRelPath: "cover.png", StagePlayRelPath: "P01.mp4", DurationSec: 215, CID: 209},
 					},
 					{
 						Index:      2,
 						Kind:       "video",
 						Status:     service.ConflictDiffStatusRemoteOnly,
 						StatusText: "源站新增",
-						Remote:     &service.ConflictMediaSideDTO{Kind: "video", Label: "P02 勘误补充", Sublabel: "1080P · 01:10 · CID 210", DurationSec: 70, CID: 210},
+						Remote:     &service.ConflictMediaSideDTO{Kind: "video", Label: "P02 勘误补充", Sublabel: "1080P · 01:10 · CID 210", StageConflictID: c.ID, StageRelPath: "cover.png", StagePlayRelPath: "P02.mp4", DurationSec: 70, CID: 210},
 					},
 					{
 						Index:      3,
@@ -243,13 +245,30 @@ func (b *screenshotBackend) InspectCacheConflictDiff(_ context.Context, id strin
 						Status:     service.ConflictDiffStatusSame,
 						StatusText: "相同",
 						Local:      &service.ConflictMediaSideDTO{Kind: "image", Label: "封面 / 配图 1", Sublabel: "1280×720", LocalItemKey: c.ItemKey, LocalRelPath: "cover.png"},
-						Remote:     &service.ConflictMediaSideDTO{Kind: "image", Label: "封面 / 配图 1", Sublabel: "1280×720"},
+						Remote:     &service.ConflictMediaSideDTO{Kind: "image", Label: "封面 / 配图 1", Sublabel: "1280×720", StageConflictID: c.ID, StageRelPath: "cover.png"},
 					},
 				},
 			}, nil
 		}
 	}
 	return b.BackendAPI.InspectCacheConflictDiff(context.Background(), id)
+}
+
+func (b *screenshotBackend) RefreshCacheConflictDiff(ctx context.Context, id string) (service.CacheConflictDiffDTO, error) {
+	return b.InspectCacheConflictDiff(ctx, id)
+}
+
+func (b *screenshotBackend) PreCacheConflict(_ context.Context, _ string) error {
+	return nil
+}
+
+func (b *screenshotBackend) ConflictStageMediaPath(conflictID, relPath string) (string, error) {
+	for _, c := range b.conflicts {
+		if c.ID == conflictID && c.ItemKey != "" {
+			return b.BackendAPI.MediaPath(c.ItemKey, relPath)
+		}
+	}
+	return b.BackendAPI.ConflictStageMediaPath(conflictID, relPath)
 }
 
 func (b *screenshotBackend) Statuses() map[string]credential.Status {
@@ -1890,36 +1909,42 @@ func (e *fixtureEnv) seedRecentAndLive(app *ui.App) {
 	app.CacheQueue = e.backend.ListCacheQueue()
 	e.backend.conflicts = []service.CacheConflictDTO{
 		{
-			ID:            "conflict_shot_bili",
-			ItemKey:       e.savedItem.ItemKey,
-			Site:          "bilibili",
-			Kind:          "video",
-			TargetID:      e.savedItem.RawID,
-			AuthorUID:     "20001",
-			AuthorName:    "技术频道_Alpha",
-			Title:         e.savedItem.Title,
-			DetectedAt:    time.Now().Add(-25 * time.Minute).UTC().Format(time.RFC3339),
-			ReasonKind:    service.ConflictReasonParts,
-			ReasonLabel:   service.ConflictReasonLabel(service.ConflictReasonParts),
-			LocalSummary:  "共 1 P（P1 cid=101 · 4K HDR · Hi-Res 无损）",
-			RemoteSummary: "共 2 P（P1 cid=209 重制版，新增 P2 勘误补充）",
-			State:         service.ConflictStatePending,
+			ID:              "conflict_shot_bili",
+			ItemKey:         e.savedItem.ItemKey,
+			Site:            "bilibili",
+			Kind:            "video",
+			TargetID:        e.savedItem.RawID,
+			AuthorUID:       "20001",
+			AuthorName:      "技术频道_Alpha",
+			Title:           e.savedItem.Title,
+			DetectedAt:      time.Now().Add(-25 * time.Minute).UTC().Format(time.RFC3339),
+			ReasonKind:      service.ConflictReasonParts,
+			ReasonLabel:     service.ConflictReasonLabel(service.ConflictReasonParts),
+			LocalSummary:    "共 1 P（P1 cid=101 · 4K HDR · Hi-Res 无损）",
+			RemoteSummary:   "共 2 P（P1 cid=209 重制版，新增 P2 勘误补充）",
+			State:           service.ConflictStatePending,
+			StageState:      service.ConflictStageStateReady,
+			StageFileCount:  3,
+			StageTotalBytes: 128 << 20,
 		},
 		{
-			ID:            "conflict_shot_wb",
-			ItemKey:       e.savedWeiboPost.ItemKey,
-			Site:          "weibo",
-			Kind:          "dynamic",
-			TargetID:      e.savedWeiboPost.RawID,
-			AuthorUID:     e.weiboUID,
-			AuthorName:    "技术频道_微博",
-			Title:         e.savedWeiboPost.Title,
-			DetectedAt:    time.Now().Add(-50 * time.Minute).UTC().Format(time.RFC3339),
-			ReasonKind:    service.ConflictReasonMedia,
-			ReasonLabel:   service.ConflictReasonLabel(service.ConflictReasonMedia),
-			LocalSummary:  "1 张原图（480×200，已校验完整）",
-			RemoteSummary: "博主重新编辑微博，替换为 3 张修订配图",
-			State:         service.ConflictStatePending,
+			ID:                "conflict_shot_wb",
+			ItemKey:           e.savedWeiboPost.ItemKey,
+			Site:              "weibo",
+			Kind:              "dynamic",
+			TargetID:          e.savedWeiboPost.RawID,
+			AuthorUID:         e.weiboUID,
+			AuthorName:        "技术频道_微博",
+			Title:             e.savedWeiboPost.Title,
+			DetectedAt:        time.Now().Add(-50 * time.Minute).UTC().Format(time.RFC3339),
+			ReasonKind:        service.ConflictReasonMedia,
+			ReasonLabel:       service.ConflictReasonLabel(service.ConflictReasonMedia),
+			LocalSummary:      "6 张原图（含 3 张早期失效图）",
+			RemoteSummary:     "博主重新编辑微博，保留 6 张有效配图",
+			State:             service.ConflictStatePending,
+			StageState:        service.ConflictStageStatePartial,
+			StageMissingCount: 3,
+			StageDegraded:     false,
 		},
 		{
 			ID:            "conflict_shot_x",
@@ -1936,7 +1961,10 @@ func (e *fixtureEnv) seedRecentAndLive(app *ui.App) {
 			LocalSummary:  "长帖初版正文（含 1 张原图，已完整归档）",
 			RemoteSummary: "作者编辑了帖子正文（edit_count=2）",
 			State:         service.ConflictStateFailed,
-			LastError:     "源站帖子当前不可访问或媒体已失效，已拒绝覆盖（本地原文件未改动）",
+			LastError:     "源站新版已失效、受限或降级，无法保存新版：帖子不可访问（本地原文件未改动）",
+			StageState:    service.ConflictStageStateFailed,
+			StageDegraded: true,
+			StageError:    "源站帖子当前不可访问或媒体已失效",
 		},
 	}
 	app.CacheConflicts, _ = e.backend.ListCacheConflicts()

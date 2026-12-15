@@ -1553,7 +1553,17 @@ func (m *cacheQueueManager) flushStepSideEffects(postActions []func(), conflicts
 	if afterUnlock != nil {
 		afterUnlock()
 	}
-	if m.b == nil || m.b.events == nil || len(conflicts) == 0 {
+	if m.b == nil || len(conflicts) == 0 {
+		return
+	}
+	notifiedSites := make(map[string]bool, len(conflicts))
+	for _, c := range conflicts {
+		if c.Site != "" && !notifiedSites[c.Site] {
+			notifiedSites[c.Site] = true
+			m.b.notifyConflictPreCache(c.Site)
+		}
+	}
+	if m.b.events == nil {
 		return
 	}
 	if len(conflicts) == 1 {

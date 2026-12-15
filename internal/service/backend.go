@@ -128,6 +128,8 @@ type Backend struct {
 	backfillSummaryCache        backfillSummaryCacheEntry
 	cacheMigMu                  sync.Mutex
 	cacheMig                    cacheMigrationState
+	conflictPrefetch            *conflictPrefetchCache
+	conflictStager              *conflictStageScheduler
 }
 
 // NewBackend initializes all storage, credential, site, library, download, subscription, and live components.
@@ -588,6 +590,8 @@ func NewBackend(opts Options) (*Backend, error) {
 			b.corruptFiles = append(b.corruptFiles, conflictBackup)
 		}
 		b.conflicts = conflictStore
+		b.conflictPrefetch = newConflictPrefetchCache(opts.CacheQueueClock)
+		b.conflictStager = newConflictStageScheduler(b, opts.CacheQueueClock)
 		b.reconcileLegacyInlineURLConflicts()
 		b.reconcileOrphanConflictTasks()
 		dlMgr.SetConflictHandler(b.recordDownloadConflictNotice)
@@ -637,6 +641,9 @@ func NewBackend(opts Options) (*Backend, error) {
 		}
 		if b.queue != nil {
 			b.queue.onSiteBackoffCleared(siteID)
+		}
+		if b.conflictStager != nil {
+			b.conflictStager.NotifySite(siteID)
 		}
 		if b.events != nil {
 			b.events.PublishSite(EventSubscriptionChecked, string(siteID), "backoff_cleared")
@@ -841,6 +848,9 @@ func NewBackend(opts Options) (*Backend, error) {
 			// The remote never renews (Cookies are renewed only by the
 			// desktop, DEC-062 ③) and never runs 全部缓存 (remote.md §4).
 			queueMgr.Start(bgCtx)
+			if b.conflictStager != nil {
+				b.conflictStager.StartWithGate(bgCtx, swapRecoveryReady)
+			}
 			b.pruneAccountAvatars()
 			b.bgWg.Add(1)
 			go b.runRenewalLoop(bgCtx)
@@ -896,6 +906,7 @@ func (b *Backend) goBg(fn func(ctx context.Context)) bool {
 // pauseSiteActiveWork pauses active download tasks, cache queues, and stops active
 // live recordings belonging ONLY to targetSite, leaving other sites untouched.
 func (b *Backend) pauseSiteActiveWork(targetSite site.ID, reasonCode, reasonMsg string) {
+	b.pauseConflictPreCacheForSite(targetSite)
 	if b.dl != nil {
 		b.dl.PauseForSite(targetSite, reasonCode, reasonMsg)
 	}
@@ -912,6 +923,7 @@ func (b *Backend) pauseSiteActiveWork(targetSite site.ID, reasonCode, reasonMsg 
 // Used from site client callbacks (auth expiry / account replacement) where the
 // caller may hold a site client lock or run on a recording goroutine itself.
 func (b *Backend) pauseSiteActiveWorkAsync(targetSite site.ID, reasonCode, reasonMsg string) {
+	b.pauseConflictPreCacheForSite(targetSite)
 	if b.dl != nil {
 		b.dl.PauseForSite(targetSite, reasonCode, reasonMsg)
 	}
@@ -940,6 +952,12 @@ func (b *Backend) Close() error {
 	}
 	if b.queue != nil {
 		b.queue.Stop()
+	}
+	if b.conflictStager != nil {
+		b.conflictStager.Stop()
+	}
+	if b.conflictPrefetch != nil {
+		b.conflictPrefetch.ClearAll()
 	}
 	if b.subs != nil {
 		b.subs.Stop()
@@ -1501,6 +1519,11 @@ func (b *Backend) UpdateSettings(next settings.Settings) (settings.Settings, err
 		}
 		for _, sid := range wakeQuotaSites {
 			b.queue.onSiteQuotaAvailable(sid)
+		}
+	}
+	if b.conflictStager != nil {
+		for _, sid := range wakeQuotaSites {
+			b.conflictStager.NotifySite(sid)
 		}
 	}
 	b.events.Publish(EventSettingsChanged, "updated")

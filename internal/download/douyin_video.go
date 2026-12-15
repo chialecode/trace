@@ -121,6 +121,9 @@ func (m *Manager) executeDouyinVideoTask(ctx context.Context, t *Task, plan Work
 		library.SingleVideoMediaID(prev) == "" && mediaIsValidOrLocallyModified(prev, "video.mp4")
 
 	// 1. Cover: upgrade local .webp/.heic or lower-res cover when eligible; otherwise reuse verified local cover.
+	localVideoID := library.SingleVideoMediaID(prev)
+	sameVideoMediaID := localVideoID != "" &&
+		library.MediaIDsMatch("douyin", localVideoID, plan.MediaID, planSingleVideoRemoteURLs(plan)...)
 	localCoverPath := ""
 	if sess.HasProtectedLocal() {
 		for _, mf := range prev.Media {
@@ -138,7 +141,7 @@ func (m *Manager) executeDouyinVideoTask(ctx context.Context, t *Task, plan Work
 			Site:          site.Douyin,
 			Role:          "cover",
 			DstStem:       "cover",
-			CanReuseLocal: localCoverPath != "",
+			CanReuseLocal: (!sess.IsConflict() || sameVideoMediaID) && localCoverPath != "",
 			AllowUpgrade:  !unverifiedLocalVideo,
 			LocalRel:      localCoverPath,
 			CandidateURLs: plan.CoverURLs,
@@ -247,7 +250,12 @@ func (m *Manager) cacheDouyinVideoSlot(
 		}
 	}
 
-	if sess.ShouldPreserveMonotonic() && ((unverifiedLocalVideo && mediaIsValidOrLocallyModified(prev, videoRel)) ||
+	localVideoID := library.SingleVideoMediaID(prev)
+	sameMediaID := localVideoID != "" &&
+		library.MediaIDsMatch("douyin", localVideoID, plan.MediaID, planSingleVideoRemoteURLs(plan)...)
+	canReuseSingleVideo := sess.ShouldPreserveMonotonic() || (sess.HasProtectedLocal() && !sess.ForceOverwrite() && sameMediaID)
+
+	if canReuseSingleVideo && ((unverifiedLocalVideo && mediaIsValidOrLocallyModified(prev, videoRel)) ||
 		(!planUpgradesSingleVideoOptsAt(prev, plan, true, m.nowUTC()) && mediaIsValid(prev, videoRel))) {
 		var (
 			copied *library.MediaFile
@@ -366,9 +374,10 @@ func (m *Manager) cacheDouyinVideoSlot(
 		return videoMedia, dvInfo, durSec, nil
 	}
 
-	// On safe upgrade where local already had the transcoded tier and only OriginalURLs was new,
-	// reuse verified local video if OriginalURLs failed instead of re-downloading the same tier (never on ForceOverwrite).
-	if sess.ShouldPreserveMonotonic() && mediaIsValid(prev, videoRel) && douyinVideoIsSameOrLowerTranscode(prev.DouyinVideo, plan) {
+	// On safe upgrade or unchanged-ID conflict staging where local already had the transcoded tier
+	// and only OriginalURLs was new, reuse verified local video if OriginalURLs failed instead of
+	// re-downloading the same tier (never on ForceOverwrite).
+	if canReuseSingleVideo && mediaIsValid(prev, videoRel) && douyinVideoIsSameOrLowerTranscode(prev.DouyinVideo, plan) {
 		if copied, cErr := copyLocalMediaToStageAs(prev, videoRel, videoRel, "video", workDir); cErr == nil {
 			m.setFileProgress(workTask, "video", videoRel, "completed", copied.Bytes, copied.Bytes, 0)
 			if prev.Duration > 0 {

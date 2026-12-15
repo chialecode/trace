@@ -54,6 +54,15 @@ type cacheConflictRecord struct {
 	Via               *library.ItemVia `json:"via,omitempty"`
 	State             string           `json:"state"`
 	LastError         string           `json:"lastError,omitempty"`
+	StageState        string           `json:"stageState,omitempty"`
+	StageDirName      string           `json:"stageDirName,omitempty"`
+	StagedFingerprint string           `json:"stagedFingerprint,omitempty"`
+	StagedAt          string           `json:"stagedAt,omitempty"`
+	StageDegraded     bool             `json:"stageDegraded,omitempty"`
+	StageMissingCount int              `json:"stageMissingCount,omitempty"`
+	StageFileCount    int              `json:"stageFileCount,omitempty"`
+	StageTotalBytes   int64            `json:"stageTotalBytes,omitempty"`
+	StageError        string           `json:"stageError,omitempty"`
 }
 
 type cacheConflictStore struct {
@@ -174,6 +183,28 @@ func sanitizeConflictOrigin(raw string) string {
 		return strings.ToLower(strings.TrimSpace(raw))
 	default:
 		return ""
+	}
+}
+
+func sanitizeConflictStageState(raw string, recoverDownloading bool) string {
+	switch strings.TrimSpace(raw) {
+	case ConflictStageStateNone:
+		return ConflictStageStateNone
+	case ConflictStageStatePending:
+		return ConflictStageStatePending
+	case ConflictStageStateDownloading:
+		if recoverDownloading {
+			return ConflictStageStatePending
+		}
+		return ConflictStageStateDownloading
+	case ConflictStageStateReady:
+		return ConflictStageStateReady
+	case ConflictStageStatePartial:
+		return ConflictStageStatePartial
+	case ConflictStageStateFailed:
+		return ConflictStageStateFailed
+	default:
+		return ConflictStageStateNone
 	}
 }
 
@@ -316,6 +347,46 @@ func (s *cacheConflictStore) sanitizeRecord(r cacheConflictRecord, recoverResolv
 		lastErr = s.sanitizeText(r.LastError)
 	}
 
+	stageState := sanitizeConflictStageState(r.StageState, recoverResolving)
+	stageDirName := ""
+	if rawDir := strings.TrimSpace(r.StageDirName); rawDir != "" {
+		if validDir, err := library.ValidateConflictStageDirName(rawDir); err == nil {
+			stageDirName = validDir
+		}
+	}
+	stagedFP := sanitizeConflictFingerprint(r.StagedFingerprint)
+	stagedAt := sanitizeCursorFallbackRFC3339(r.StagedAt)
+	stageDegraded := r.StageDegraded
+	stageMissingCount := r.StageMissingCount
+	if stageMissingCount < 0 {
+		stageMissingCount = 0
+	}
+	stageFileCount := r.StageFileCount
+	if stageFileCount < 0 {
+		stageFileCount = 0
+	}
+	stageTotalBytes := r.StageTotalBytes
+	if stageTotalBytes < 0 {
+		stageTotalBytes = 0
+	}
+	if stageDirName == "" {
+		stagedFP = ""
+		stagedAt = ""
+		stageFileCount = 0
+		stageTotalBytes = 0
+		if stageState == ConflictStageStateReady || stageState == ConflictStageStatePartial {
+			stageState = ConflictStageStatePending
+			stageDegraded = false
+			stageMissingCount = 0
+		}
+	}
+	stageErr := ""
+	if stageState == ConflictStageStateFailed || (stageState == ConflictStageStatePartial && stageDegraded) || strings.TrimSpace(r.StageError) != "" {
+		if stageState == ConflictStageStateFailed || (stageState == ConflictStageStatePartial && stageDegraded) || (stageState == ConflictStageStateReady && stagedFP != "" && stagedFP != fp) {
+			stageErr = s.sanitizeText(r.StageError)
+		}
+	}
+
 	return cacheConflictRecord{
 		ID:                id,
 		ItemKey:           canonKey,
@@ -334,6 +405,15 @@ func (s *cacheConflictStore) sanitizeRecord(r cacheConflictRecord, recoverResolv
 		Via:               sanitizeConflictVia(r.Via, s.sanitizeText),
 		State:             state,
 		LastError:         lastErr,
+		StageState:        stageState,
+		StageDirName:      stageDirName,
+		StagedFingerprint: stagedFP,
+		StagedAt:          stagedAt,
+		StageDegraded:     stageDegraded,
+		StageMissingCount: stageMissingCount,
+		StageFileCount:    stageFileCount,
+		StageTotalBytes:   stageTotalBytes,
+		StageError:        stageErr,
 	}, true
 }
 
@@ -390,7 +470,7 @@ func (s *cacheConflictStore) loadFromDiskLocked() (string, error) {
 	s.records = make([]cacheConflictRecord, 0, len(doc.Conflicts))
 	recoveredResolving := false
 	for _, r := range doc.Conflicts {
-		wasResolving := strings.TrimSpace(r.State) == ConflictStateResolving
+		wasResolving := strings.TrimSpace(r.State) == ConflictStateResolving || strings.TrimSpace(r.StageState) == ConflictStageStateDownloading
 		clean, ok := s.sanitizeRecord(r, true)
 		if !ok {
 			continue
@@ -531,6 +611,33 @@ func (s *cacheConflictStore) recordOrUpdate(in cacheConflictRecord) (cacheConfli
 		clean.ID = cur.ID
 		clean.State = ConflictStatePending
 		clean.LastError = ""
+		if cur.RemoteFingerprint == clean.RemoteFingerprint {
+			// Same revision with refreshed summary/reason: keep any verified stage metadata.
+			clean.StageState = cur.StageState
+			clean.StageDirName = cur.StageDirName
+			clean.StagedFingerprint = cur.StagedFingerprint
+			clean.StagedAt = cur.StagedAt
+			clean.StageDegraded = cur.StageDegraded
+			clean.StageMissingCount = cur.StageMissingCount
+			clean.StageFileCount = cur.StageFileCount
+			clean.StageTotalBytes = cur.StageTotalBytes
+			clean.StageError = cur.StageError
+			if clean.StageState == ConflictStageStateNone {
+				clean.StageState = ConflictStageStatePending
+			}
+		} else {
+			// Newer V3 revision supersedes V2: queue V3 pre-cache while preserving
+			// the previous V2 stage directory until V3 succeeds (DEC-108).
+			clean.StageState = ConflictStageStatePending
+			clean.StageDirName = cur.StageDirName
+			clean.StagedFingerprint = cur.StagedFingerprint
+			clean.StagedAt = cur.StagedAt
+			clean.StageFileCount = cur.StageFileCount
+			clean.StageTotalBytes = cur.StageTotalBytes
+			clean.StageDegraded = false
+			clean.StageMissingCount = 0
+			clean.StageError = ""
+		}
 		*cur = clean
 		delete(s.checkedNonLegacy, clean.ID)
 		if err := s.saveLocked(); err != nil {
@@ -540,6 +647,9 @@ func (s *cacheConflictStore) recordOrUpdate(in cacheConflictRecord) (cacheConfli
 		return *cur, true, nil
 	}
 
+	if clean.StageState == ConflictStageStateNone {
+		clean.StageState = ConflictStageStatePending
+	}
 	delete(s.checkedNonLegacy, clean.ID)
 	s.records = append(s.records, clean)
 	if err := s.saveLocked(); err != nil {
@@ -547,6 +657,282 @@ func (s *cacheConflictStore) recordOrUpdate(in cacheConflictRecord) (cacheConfli
 		return cacheConflictRecord{}, false, err
 	}
 	return clean, true, nil
+}
+
+func (s *cacheConflictStore) recordByID(id string) (cacheConflictRecord, bool) {
+	if s == nil || strings.TrimSpace(id) == "" {
+		return cacheConflictRecord{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.records {
+		if r.ID == id {
+			return r, true
+		}
+	}
+	return cacheConflictRecord{}, false
+}
+
+func (s *cacheConflictStore) nextPendingStageForSite(siteID site.ID) (cacheConflictRecord, bool) {
+	if s == nil || siteID == "" {
+		return cacheConflictRecord{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var best cacheConflictRecord
+	found := false
+	for _, r := range s.records {
+		if !strings.EqualFold(r.Site, string(siteID)) {
+			continue
+		}
+		if r.State == ConflictStateResolving || r.StageState != ConflictStageStatePending {
+			continue
+		}
+		if !found || r.DetectedAt > best.DetectedAt {
+			best = r
+			found = true
+		}
+	}
+	return best, found
+}
+
+func (s *cacheConflictStore) markStageDownloading(id string) (cacheConflictRecord, bool, error) {
+	if s == nil || strings.TrimSpace(id) == "" {
+		return cacheConflictRecord{}, false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.records {
+		if s.records[i].ID != id {
+			continue
+		}
+		if s.records[i].State == ConflictStateResolving {
+			return s.records[i], false, nil
+		}
+		prev := s.records[i]
+		s.records[i].StageState = ConflictStageStateDownloading
+		s.records[i].StageError = ""
+		if err := s.saveLocked(); err != nil {
+			s.records[i] = prev
+			return prev, false, err
+		}
+		return s.records[i], true, nil
+	}
+	return cacheConflictRecord{}, false, nil
+}
+
+func (s *cacheConflictStore) applyStageSuccess(id, expectedFP string, res download.ConflictStageResult) (prevStageDir string, updated cacheConflictRecord, ok bool, err error) {
+	if s == nil || strings.TrimSpace(id) == "" {
+		return "", cacheConflictRecord{}, false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.records {
+		if s.records[i].ID != id {
+			continue
+		}
+		prev := s.records[i]
+		if expectedFP != "" && prev.RemoteFingerprint != "" && prev.RemoteFingerprint != expectedFP {
+			// A newer V3 conflict arrived while V2 was staging; leave V3 pending and
+			// return the stale stage dir so caller can clean it up if unused.
+			return "", prev, false, nil
+		}
+		prevStageDir = prev.StageDirName
+		s.records[i].StageState = res.Status
+		s.records[i].StageDirName = res.StageDirName
+		s.records[i].StagedFingerprint = firstNonEmpty(res.StagedFingerprint, prev.RemoteFingerprint)
+		s.records[i].StagedAt = res.StagedAt
+		s.records[i].StageDegraded = res.Degraded
+		s.records[i].StageMissingCount = res.MissingCount
+		s.records[i].StageFileCount = res.FileCount
+		s.records[i].StageTotalBytes = res.TotalBytes
+		if res.Degraded && res.DegradedReason != "" {
+			s.records[i].StageError = s.sanitizeText(res.DegradedReason)
+		} else {
+			s.records[i].StageError = ""
+		}
+		if err := s.saveLocked(); err != nil {
+			s.records[i] = prev
+			return "", prev, false, err
+		}
+		if prevStageDir == res.StageDirName {
+			prevStageDir = ""
+		}
+		return prevStageDir, s.records[i], true, nil
+	}
+	return "", cacheConflictRecord{}, false, nil
+}
+
+func (s *cacheConflictStore) applyStageDeferredPending(id string) (cacheConflictRecord, bool, error) {
+	if s == nil || strings.TrimSpace(id) == "" {
+		return cacheConflictRecord{}, false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.records {
+		if s.records[i].ID != id {
+			continue
+		}
+		if s.records[i].StageState != ConflictStageStateDownloading {
+			return s.records[i], false, nil
+		}
+		prev := s.records[i]
+		s.records[i].StageState = ConflictStageStatePending
+		if err := s.saveLocked(); err != nil {
+			s.records[i] = prev
+			return prev, false, err
+		}
+		return s.records[i], true, nil
+	}
+	return cacheConflictRecord{}, false, nil
+}
+
+func (s *cacheConflictStore) applyStageFailed(
+	id string,
+	degraded bool,
+	errMsg string,
+	preserveFallbackState string,
+	preserveFallbackDegraded bool,
+) (cacheConflictRecord, bool, error) {
+	if s == nil || strings.TrimSpace(id) == "" {
+		return cacheConflictRecord{}, false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.records {
+		if s.records[i].ID != id {
+			continue
+		}
+		prev := s.records[i]
+		cleanErr := s.sanitizeText(errMsg)
+		if preserveFallbackState == ConflictStageStateReady || preserveFallbackState == ConflictStageStatePartial {
+			// Newer V3 failed while previous verified V2 stage remains intact on disk.
+			s.records[i].StageState = preserveFallbackState
+			s.records[i].StageDegraded = preserveFallbackDegraded
+			s.records[i].StageError = cleanErr
+		} else {
+			s.records[i].StageState = ConflictStageStateFailed
+			s.records[i].StageDegraded = degraded
+			s.records[i].StageError = cleanErr
+			s.records[i].StageDirName = ""
+			s.records[i].StagedFingerprint = ""
+			s.records[i].StagedAt = ""
+			s.records[i].StageMissingCount = 0
+			s.records[i].StageFileCount = 0
+			s.records[i].StageTotalBytes = 0
+		}
+		if err := s.saveLocked(); err != nil {
+			s.records[i] = prev
+			return prev, false, err
+		}
+		return s.records[i], true, nil
+	}
+	return cacheConflictRecord{}, false, nil
+}
+
+func (s *cacheConflictStore) recordsForItemKey(itemKey string) []cacheConflictRecord {
+	if s == nil {
+		return nil
+	}
+	cleanKey := strings.TrimSpace(itemKey)
+	if cleanKey == "" {
+		return nil
+	}
+	wantLock := download.ItemLockKeyForItemKey(cleanKey)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []cacheConflictRecord
+	for _, r := range s.records {
+		if r.ItemKey == cleanKey || (wantLock != "" && download.ItemLockKeyForItemKey(r.ItemKey) == wantLock) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (s *cacheConflictStore) resetStageForStartup(id string, clearDir bool, expectedStageDir string) (oldDir string, changed bool) {
+	if s == nil || strings.TrimSpace(id) == "" {
+		return "", false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.records {
+		if s.records[i].ID != id {
+			continue
+		}
+		if s.records[i].State == ConflictStateResolving || s.records[i].StageState == ConflictStageStateDownloading {
+			return "", false
+		}
+		if !clearDir && s.records[i].StageState != ConflictStageStateNone {
+			return "", false
+		}
+		if clearDir && expectedStageDir != "" && s.records[i].StageDirName != expectedStageDir {
+			return "", false
+		}
+		prev := s.records[i]
+		if clearDir {
+			oldDir = prev.StageDirName
+			s.records[i].StageDirName = ""
+			s.records[i].StagedFingerprint = ""
+			s.records[i].StagedAt = ""
+			s.records[i].StageDegraded = false
+			s.records[i].StageMissingCount = 0
+			s.records[i].StageFileCount = 0
+			s.records[i].StageTotalBytes = 0
+			s.records[i].StageError = ""
+		}
+		if s.records[i].StageState != ConflictStageStatePending {
+			s.records[i].StageState = ConflictStageStatePending
+			changed = true
+		} else if clearDir && oldDir != "" {
+			changed = true
+		}
+		if changed {
+			if err := s.saveLocked(); err != nil {
+				s.records[i] = prev
+				return "", false
+			}
+		}
+		return oldDir, changed
+	}
+	return "", false
+}
+
+func (s *cacheConflictStore) removeByItemKeys(itemKeys []string) []cacheConflictRecord {
+	if s == nil || len(itemKeys) == 0 {
+		return nil
+	}
+	keySet := make(map[string]bool, len(itemKeys))
+	for _, k := range itemKeys {
+		if ck := strings.TrimSpace(k); ck != "" {
+			keySet[ck] = true
+		}
+	}
+	if len(keySet) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var removed []cacheConflictRecord
+	kept := make([]cacheConflictRecord, 0, len(s.records))
+	for _, r := range s.records {
+		if keySet[r.ItemKey] {
+			removed = append(removed, r)
+			delete(s.checkedNonLegacy, r.ID)
+			continue
+		}
+		kept = append(kept, r)
+	}
+	if len(removed) == 0 {
+		return nil
+	}
+	prev := s.records
+	s.records = kept
+	if err := s.saveLocked(); err != nil {
+		s.records = prev
+		return nil
+	}
+	return removed
 }
 
 func (s *cacheConflictStore) pendingTextConflictCandidates() []cacheConflictRecord {
@@ -795,10 +1181,27 @@ func (b *Backend) recordDownloadConflictNotice(n download.ConflictNotice) {
 			}
 		}
 	}
+	if n.PrefetchedWorkPlan != nil || n.PrefetchedVideo != nil || n.PrefetchedDynamic != nil {
+		if canonKey, ok := library.ValidateCanonicalItemKey(rec.ItemKey); ok {
+			fp := sanitizeConflictFingerprint(rec.RemoteFingerprint)
+			if fp == "" {
+				fp = sanitizeConflictFingerprint(sanitizeConflictReasonKind(rec.ReasonKind) + "|" + sanitizeConflictText(rec.RemoteSummary))
+			}
+			b.stashConflictPrefetch(canonKey, fp, conflictPrefetchedPayload{
+				Site:     site.ID(rec.Site),
+				WorkPlan: n.PrefetchedWorkPlan,
+				Video:    n.PrefetchedVideo,
+				Dynamic:  n.PrefetchedDynamic,
+			})
+		}
+	}
 	saved, changed, err := b.conflicts.recordOrUpdate(rec)
 	if err != nil {
 		b.logError("conflicts.record_notice", err)
 		return
+	}
+	if changed || saved.StageState == ConflictStageStatePending {
+		b.notifyConflictPreCache(saved.Site)
 	}
 	if changed && b.events != nil {
 		b.events.PublishSite(EventCacheConflictsChanged, saved.Site, saved.ItemKey)

@@ -42,7 +42,13 @@ func stagedRelPath(rel string) string {
 }
 
 func isSwapStageDir(dir string) bool {
-	return strings.HasPrefix(filepath.Base(filepath.Clean(dir)), library.SwapStageDirPrefix)
+	base := filepath.Base(filepath.Clean(dir))
+	if strings.HasPrefix(base, library.SwapStageDirPrefix) || strings.HasPrefix(base, library.ConflictStageDirPrefix) {
+		return true
+	}
+	// Staged linked videos live under "<itemDir>/.trace-conflict-stage-<id>-<fp>/linked/<bvid>".
+	clean := filepath.ToSlash(filepath.Clean(dir))
+	return strings.Contains(clean, "/"+library.ConflictStageDirPrefix)
 }
 
 func stagedFullPath(stageDir, rel string) (string, error) {

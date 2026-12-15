@@ -622,16 +622,22 @@ func (m *Manager) executeBilibiliVideoConflictReplace(
 		targetPages = []site.VideoPage{detail.Pages[0]}
 	}
 
+	stageCapture := conflictStageCaptureFromContext(ctx)
 	itemDir := localMeta.ItemDir
-	stageDir := filepath.Join(itemDir, library.SwapStageDirPrefix+newSwapToken())
-	if err := os.MkdirAll(stageDir, 0o700); err != nil {
-		return err
+	var stageDir string
+	if stageCapture != nil {
+		stageDir = stageCapture.stageDir
+	} else {
+		stageDir = filepath.Join(itemDir, library.SwapStageDirPrefix+newSwapToken())
+		if err := os.MkdirAll(stageDir, 0o700); err != nil {
+			return err
+		}
+		untrackStage := m.trackActiveStageDir(stageDir)
+		defer func() {
+			untrackStage()
+			_ = library.RemoveTempSubdirSafe(itemDir, stageDir)
+		}()
 	}
-	untrackStage := m.trackActiveStageDir(stageDir)
-	defer func() {
-		untrackStage()
-		_ = library.RemoveTempSubdirSafe(itemDir, stageDir)
-	}()
 
 	localByCID := make(map[int64]library.VideoPartRecord, len(localMeta.Parts))
 	for _, lp := range localMeta.Parts {
@@ -653,6 +659,9 @@ func (m *Manager) executeBilibiliVideoConflictReplace(
 	}
 
 	forceOverwrite := effectiveForceOverwrite(ctx, t.Source, t.ForceOverwrite)
+	if stageCapture != nil {
+		forceOverwrite = false
+	}
 
 	// Stage cover if enabled.
 	if cfg.SaveCover && detail.Cover != "" {
@@ -785,18 +794,46 @@ func (m *Manager) executeBilibiliVideoConflictReplace(
 			return err
 		}
 		lp, hasSameCID := localByCID[vp.CID]
+		// DEC-108: Positive-ID unchanged local V1 part reuse during conflict staging/resolution
+		// (skips redundant PlayURL + re-download when no quality upgrade is available; ForceOverwrite still re-downloads).
+		if !forceOverwrite && hasSameCID && !bilibiliPartHasUpgradeAvailable(lp, cfg) {
+			if reusedPart, reusedFiles, rErr := reuseLocalPartToStage(vp, lp); rErr == nil {
+				v2Parts = append(v2Parts, reusedPart)
+				v2Media = append(v2Media, reusedFiles...)
+				if len(reusedFiles) > 0 {
+					m.setFileProgress(t, "video", reusedPart.File, "completed", reusedFiles[0].Bytes, reusedFiles[0].Bytes, 0)
+				}
+				continue
+			}
+		}
 		partRec, partFiles, dlErr := m.stageSingleBilibiliPart(ctx, t, detail.BVID, detail.AID, vp, opts, cfg, stageDir, hasSameCID, lp, itemDir, localMeta)
 		if dlErr != nil {
 			// Invariant #3: on mixed V2 edits, if an unchanged CID fails remote download
 			// because CDN expired or degraded, reuse the verified local V1 part (never on manual ForceOverwrite).
-			if !forceOverwrite && hasSameCID && ctx.Err() == nil && !isStorageError(dlErr) {
+			if !forceOverwrite && hasSameCID && ctx.Err() == nil && !isStorageError(dlErr) && !isStopError(dlErr) {
 				reusedPart, reusedFiles, rErr := reuseLocalPartToStage(vp, lp)
 				if rErr == nil {
 					v2Parts = append(v2Parts, reusedPart)
 					v2Media = append(v2Media, reusedFiles...)
-					m.setFileProgress(t, "video", reusedPart.File, "completed", reusedFiles[0].Bytes, reusedFiles[0].Bytes, 0)
+					if len(reusedFiles) > 0 {
+						m.setFileProgress(t, "video", reusedPart.File, "completed", reusedFiles[0].Bytes, reusedFiles[0].Bytes, 0)
+					}
 					continue
 				}
+			}
+			if isStopError(dlErr) || isStorageError(dlErr) || ctx.Err() != nil {
+				return dlErr
+			}
+			if stageCapture != nil && len(targetPages) > 1 {
+				stageCapture.degraded = true
+				if stageCapture.degradedMsg == "" {
+					stageCapture.degradedMsg = sanitizeConflictText(dlErr.Error(), 200)
+				}
+				v2Missing = append(v2Missing, library.MissingRecord{
+					Item:   fmt.Sprintf("P%02d.mp4", vp.Page),
+					Reason: sanitizeConflictText(dlErr.Error(), 120),
+				})
+				continue
 			}
 			if isDegradedSiteError(dlErr) {
 				return wrapRemoteDegraded(dlErr)
@@ -853,6 +890,15 @@ func (m *Manager) executeBilibiliVideoConflictReplace(
 			v2Meta.UpgradeHint = "当前缓存低于站点可提供的最高档"
 			break
 		}
+	}
+
+	if stageCapture != nil {
+		if localHasValidMedia(localMeta) && !stagedMetaHasPrimaryMedia(v2Meta, stageDir) {
+			return wrapRemoteDegradedMsg("源站未返回可用媒体文件，已保留本地原文件")
+		}
+		stageCapture.meta = v2Meta
+		stageCapture.hasMeta = true
+		return nil
 	}
 
 	saved, err := m.commitStagedItemSwap(itemDir, localMeta, true, v2Meta, stageDir, mode, forceOverwrite)

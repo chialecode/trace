@@ -69,28 +69,41 @@ func (b *Backend) ListCacheConflicts() ([]CacheConflictDTO, error) {
 		if authorUID != "" {
 			avatarKey = b.AccountAvatarPath(r.Site, authorUID)
 		}
-		out = append(out, CacheConflictDTO{
-			ID:                r.ID,
-			ItemKey:           r.ItemKey,
-			Site:              r.Site,
-			Kind:              r.Kind,
-			TargetID:          r.TargetID,
-			AuthorUID:         authorUID,
-			AuthorName:        authorName,
-			AvatarKey:         avatarKey,
-			Title:             title,
-			DetectedAt:        r.DetectedAt,
-			Origin:            r.Origin,
-			ReasonKind:        r.ReasonKind,
-			ReasonLabel:       ConflictReasonLabel(r.ReasonKind),
-			LocalSummary:      r.LocalSummary,
-			RemoteSummary:     r.RemoteSummary,
-			RemoteFingerprint: r.RemoteFingerprint,
-			State:             r.State,
-			LastError:         r.LastError,
-		})
+		out = append(out, b.conflictRecordToDTO(r, authorUID, authorName, title, avatarKey))
 	}
 	return out, nil
+}
+
+func (b *Backend) conflictRecordToDTO(r cacheConflictRecord, authorUID, authorName, title, avatarKey string) CacheConflictDTO {
+	return CacheConflictDTO{
+		ID:                r.ID,
+		ItemKey:           r.ItemKey,
+		Site:              r.Site,
+		Kind:              r.Kind,
+		TargetID:          r.TargetID,
+		AuthorUID:         authorUID,
+		AuthorName:        authorName,
+		AvatarKey:         avatarKey,
+		Title:             title,
+		DetectedAt:        r.DetectedAt,
+		Origin:            r.Origin,
+		ReasonKind:        r.ReasonKind,
+		ReasonLabel:       ConflictReasonLabel(r.ReasonKind),
+		LocalSummary:      r.LocalSummary,
+		RemoteSummary:     r.RemoteSummary,
+		RemoteFingerprint: r.RemoteFingerprint,
+		State:             r.State,
+		LastError:         r.LastError,
+		StageState:        r.StageState,
+		StageDirName:      r.StageDirName,
+		StagedFingerprint: r.StagedFingerprint,
+		StagedAt:          r.StagedAt,
+		StageDegraded:     r.StageDegraded,
+		StageMissingCount: r.StageMissingCount,
+		StageFileCount:    r.StageFileCount,
+		StageTotalBytes:   r.StageTotalBytes,
+		StageError:        r.StageError,
+	}
 }
 
 // PendingCacheConflictCount returns the count of unresolved cache conflicts for the Tasks sidebar.
@@ -103,7 +116,13 @@ func (b *Backend) PendingCacheConflictCount() int {
 }
 
 func (b *Backend) hasActiveConflictResolutions() bool {
-	if b == nil || b.conflicts == nil {
+	if b == nil {
+		return false
+	}
+	if b.conflictStager != nil && b.conflictStager.HasActiveWork() {
+		return true
+	}
+	if b.conflicts == nil {
 		return false
 	}
 	s := b.conflicts
@@ -153,8 +172,12 @@ func (b *Backend) ResolveCacheConflict(ctx context.Context, id, choice string) e
 		return &site.Error{Kind: site.ErrKindBadRequest, Message: "冲突记录编号不能为空"}
 	}
 
-	// "保留本地": zero network calls, zero CacheDir mutations; record ignored fingerprint and remove conflict.
+	// "保留本地": zero network calls, zero CacheDir mutations to V1; cancel any
+	// in-flight pre-cache, record ignored fingerprint, remove conflict, and clean stage dir.
 	if normChoice == ConflictKeepLocal {
+		if b.conflictStager != nil {
+			b.conflictStager.CancelConflictAndWait(cleanID)
+		}
 		var rec cacheConflictRecord
 		s := b.conflicts
 		s.mu.Lock()
@@ -196,6 +219,12 @@ func (b *Backend) ResolveCacheConflict(ctx context.Context, id, choice string) e
 			return saveErr
 		}
 		s.mu.Unlock()
+		if b.conflictPrefetch != nil {
+			b.conflictPrefetch.DeleteItemKey(rec.ItemKey)
+		}
+		if rec.StageDirName != "" {
+			b.removeConflictStageDirForItem(rec.ItemKey, rec.StageDirName)
+		}
 		b.cleanupConflictDownloadTasks([]string{rec.ItemKey})
 		if b.events != nil {
 			b.events.PublishSite(EventCacheConflictsChanged, rec.Site, rec.ItemKey)
@@ -204,59 +233,148 @@ func (b *Backend) ResolveCacheConflict(ctx context.Context, id, choice string) e
 	}
 
 	// "保留两版" / "用新版替换": check migration barrier atomically under s.mu
-	// before transitioning state to Resolving, and verify site login before
-	// touching conflict state or V1!
+	// before transitioning state to Resolving. Re-check active background
+	// staging under s.mu to seal any TOCTOU window between AwaitConflict and
+	// Lock. Verified offline stages bypass site login; unverified/pending/failed
+	// records require login for live fetch.
 	s := b.conflicts
-	s.mu.Lock()
-	if err := b.cacheMigrationBlockErr(); err != nil {
-		s.mu.Unlock()
-		return err
-	}
-	idx := -1
-	var rec cacheConflictRecord
-	for i := range s.records {
-		if s.records[i].ID == cleanID {
-			idx = i
-			rec = s.records[i]
-			break
+	var (
+		rec              cacheConflictRecord
+		siteID           site.ID
+		verifiedManifest download.ConflictStageManifest
+		hasVerifiedStage bool
+		prevState        string
+		prevLastErr      string
+	)
+	const maxStageAwaitLoops = 50
+	for attempt := 0; ; attempt++ {
+		if b.conflictStager != nil && b.conflictStager.IsConflictActive(cleanID) {
+			if err := b.conflictStager.AwaitConflict(ctx, cleanID); err != nil {
+				return err
+			}
 		}
-	}
-	if idx < 0 {
-		s.mu.Unlock()
-		return &site.Error{Kind: site.ErrKindUnavailable, Message: "未找到该内容冲突记录"}
-	}
-	if rec.State == ConflictStateResolving {
-		s.mu.Unlock()
-		return fmt.Errorf("%w", errConflictBusy)
-	}
-	siteID, sErr := normalizeExplicitSiteID(rec.Site)
-	if sErr != nil {
-		s.mu.Unlock()
-		return sErr
-	}
-	if authErr := b.requireSiteLogin(siteID); authErr != nil {
-		s.mu.Unlock()
-		return authErr
-	}
 
-	prevState := s.records[idx].State
-	prevLastErr := s.records[idx].LastError
-	s.records[idx].State = ConflictStateResolving
-	s.records[idx].LastError = ""
-	if saveErr := s.saveLocked(); saveErr != nil {
-		s.records[idx].State = prevState
-		s.records[idx].LastError = prevLastErr
+		// Pre-check verified offline stage outside s.mu to avoid disk I/O under lock.
+		snapRec, snapOK := s.recordByID(cleanID)
+		verifiedManifest = download.ConflictStageManifest{}
+		hasVerifiedStage = false
+		if snapOK {
+			verifiedManifest, hasVerifiedStage = b.verifyOfflineConflictStage(snapRec)
+		}
+
+		s.mu.Lock()
+		if err := b.cacheMigrationBlockErr(); err != nil {
+			s.mu.Unlock()
+			return err
+		}
+		idx := -1
+		rec = cacheConflictRecord{}
+		for i := range s.records {
+			if s.records[i].ID == cleanID {
+				idx = i
+				rec = s.records[i]
+				break
+			}
+		}
+		if idx < 0 {
+			s.mu.Unlock()
+			return &site.Error{Kind: site.ErrKindUnavailable, Message: "未找到该内容冲突记录"}
+		}
+		if rec.State == ConflictStateResolving {
+			s.mu.Unlock()
+			return fmt.Errorf("%w", errConflictBusy)
+		}
+		activeNow := b.conflictStager != nil && b.conflictStager.IsConflictActive(cleanID)
+		if rec.StageState == ConflictStageStateDownloading || activeNow {
+			s.mu.Unlock()
+			if activeNow {
+				if err := b.conflictStager.AwaitConflict(ctx, cleanID); err != nil {
+					return err
+				}
+				continue
+			}
+			if attempt >= maxStageAwaitLoops {
+				return fmt.Errorf("%w", errConflictBusy)
+			}
+			t := time.NewTimer(10 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return ctx.Err()
+			case <-t.C:
+			}
+			continue
+		}
+		// If staging completed between our pre-check and s.mu.Lock, re-verify outside s.mu.
+		if !hasVerifiedStage &&
+			(rec.StageState == ConflictStageStateReady || rec.StageState == ConflictStageStatePartial) &&
+			rec.StageDirName != "" &&
+			(rec.StageDirName != snapRec.StageDirName || rec.StageState != snapRec.StageState) &&
+			attempt < maxStageAwaitLoops {
+			s.mu.Unlock()
+			continue
+		}
+
+		var sErr error
+		siteID, sErr = normalizeExplicitSiteID(rec.Site)
+		if sErr != nil {
+			s.mu.Unlock()
+			return sErr
+		}
+
+		// Ensure pre-checked stage still matches current record under lock.
+		if hasVerifiedStage && (rec.StageDirName != snapRec.StageDirName || rec.StagedFingerprint != snapRec.StagedFingerprint) {
+			hasVerifiedStage = false
+		}
+
+		// Truth table: degraded partial stage refuses use_remote immediately (V1 untouched, stage preserved for keep_both).
+		if hasVerifiedStage && verifiedManifest.Status == download.ConflictStageStatusPartial && verifiedManifest.Degraded && normChoice == ConflictUseRemote {
+			refErr := fmt.Errorf("%w：%s", ErrRemoteDegradedRefused, firstNonEmpty(verifiedManifest.DegradedReason, rec.StageError, "新版部分媒体已失效或降级"))
+			formatted := b.formatConflictFailure(normChoice, refErr)
+			s.records[idx].State = ConflictStateFailed
+			s.records[idx].LastError = formatted
+			_ = s.saveLocked()
+			s.mu.Unlock()
+			if b.events != nil {
+				b.events.PublishSite(EventCacheConflictsChanged, rec.Site, rec.ItemKey)
+			}
+			return refErr
+		}
+
+		if !hasVerifiedStage {
+			if authErr := b.requireSiteLogin(siteID); authErr != nil {
+				// Logged-out + already known degraded stage failure -> surface ErrRemoteDegradedRefused.
+				if rec.StageState == ConflictStageStateFailed && rec.StageDegraded {
+					refErr := fmt.Errorf("%w：%s", ErrRemoteDegradedRefused, firstNonEmpty(rec.StageError, "远端内容已失效、受限或降级"))
+					formatted := b.formatConflictFailure(normChoice, refErr)
+					s.mu.Unlock()
+					return wrapConflictChoiceError(normChoice, refErr, formatted)
+				}
+				s.mu.Unlock()
+				return authErr
+			}
+		}
+
+		prevState = s.records[idx].State
+		prevLastErr = s.records[idx].LastError
+		s.records[idx].State = ConflictStateResolving
+		s.records[idx].LastError = ""
+		if saveErr := s.saveLocked(); saveErr != nil {
+			s.records[idx].State = prevState
+			s.records[idx].LastError = prevLastErr
+			s.mu.Unlock()
+			return saveErr
+		}
+		rec = s.records[idx]
 		s.mu.Unlock()
-		return saveErr
+		break
 	}
-	rec = s.records[idx]
-	s.mu.Unlock()
 
 	if b.events != nil {
 		b.events.PublishSite(EventCacheConflictsChanged, rec.Site, rec.ItemKey)
 	}
 
-	execErr := b.executeConflictResolution(ctx, rec, siteID, normChoice)
+	committedStageDir, execErr := b.executeConflictResolution(ctx, rec, siteID, normChoice, hasVerifiedStage)
 	if execErr == nil {
 		s.mu.Lock()
 		for i := range s.records {
@@ -267,14 +385,25 @@ func (b *Backend) ResolveCacheConflict(ctx context.Context, id, choice string) e
 			}
 		}
 		s.mu.Unlock()
+		if b.conflictPrefetch != nil {
+			b.conflictPrefetch.DeleteItemKey(rec.ItemKey)
+		}
+		// Delete persistent ".trace-conflict-stage-*" ONLY after commit AND store removal succeed!
+		if committedStageDir != "" {
+			b.removeConflictStageDirForItem(rec.ItemKey, committedStageDir)
+		}
+		if rec.StageDirName != "" && rec.StageDirName != committedStageDir {
+			b.removeConflictStageDirForItem(rec.ItemKey, rec.StageDirName)
+		}
 		b.cleanupConflictDownloadTasks([]string{rec.ItemKey})
 		if b.events != nil {
 			b.events.PublishSite(EventCacheConflictsChanged, rec.Site, rec.ItemKey)
+			b.events.PublishSite(EventLibraryChanged, rec.Site, rec.ItemKey)
 		}
 		return nil
 	}
 
-	formattedErr := b.formatConflictFailure(execErr)
+	formattedErr := b.formatConflictFailure(normChoice, execErr)
 	s.mu.Lock()
 	for i := range s.records {
 		if s.records[i].ID == cleanID {
@@ -288,7 +417,7 @@ func (b *Backend) ResolveCacheConflict(ctx context.Context, id, choice string) e
 	if b.events != nil {
 		b.events.PublishSite(EventCacheConflictsChanged, rec.Site, rec.ItemKey)
 	}
-	return execErr
+	return wrapConflictChoiceError(normChoice, execErr, formattedErr)
 }
 
 func (b *Backend) cleanupConflictDownloadTasks(itemKeys []string) {
@@ -369,7 +498,7 @@ func (b *Backend) ResolveAllCacheConflicts(ctx context.Context, choice string) (
 		}
 		if normChoice != ConflictKeepLocal {
 			siteID, sErr := normalizeExplicitSiteID(item.Site)
-			if sErr == nil && b.requireSiteLogin(siteID) != nil {
+			if sErr == nil && b.requireSiteLogin(siteID) != nil && !b.hasOfflineCommittableStage(item, normChoice) {
 				res.SkippedAuth++
 				continue
 			}
@@ -403,7 +532,25 @@ func (b *Backend) conflictStateByID(id string) (string, bool) {
 	return "", false
 }
 
-func (b *Backend) formatConflictFailure(err error) string {
+type conflictChoiceError struct {
+	cause error
+	msg   string
+}
+
+func (e *conflictChoiceError) Error() string { return e.msg }
+func (e *conflictChoiceError) Unwrap() error { return e.cause }
+
+func wrapConflictChoiceError(choice string, cause error, formatted string) error {
+	if cause == nil {
+		return nil
+	}
+	if choice == ConflictKeepBoth && errors.Is(cause, ErrRemoteDegradedRefused) && strings.TrimSpace(formatted) != "" {
+		return &conflictChoiceError{cause: cause, msg: formatted}
+	}
+	return cause
+}
+
+func (b *Backend) formatConflictFailure(choice string, err error) string {
 	var msg string
 	if err != nil {
 		msg = err.Error()
@@ -414,6 +561,17 @@ func (b *Backend) formatConflictFailure(err error) string {
 		msg = sanitizeConflictText(msg)
 	}
 	msg = strings.TrimRight(strings.TrimSpace(msg), "。.；;")
+	if choice == ConflictKeepBoth && errors.Is(err, ErrRemoteDegradedRefused) {
+		reason := strings.TrimPrefix(msg, ErrRemoteDegradedRefused.Error())
+		reason = strings.TrimLeft(strings.TrimSpace(reason), ":：- ")
+		reason = strings.TrimSuffix(reason, conflictUnchangedSuffix)
+		reason = strings.TrimRight(strings.TrimSpace(reason), "。.；;")
+		if reason != "" {
+			msg = "源站新版已失效、受限或降级，无法保存新版：" + reason
+		} else {
+			msg = "源站新版已失效、受限或降级，无法保存新版"
+		}
+	}
 	if msg == "" {
 		msg = "处理内容冲突失败"
 	}
@@ -440,231 +598,75 @@ func wrapDegradedIfRemoteInvalid(err error) error {
 	return err
 }
 
-func (b *Backend) executeConflictResolution(ctx context.Context, rec cacheConflictRecord, siteID site.ID, choice string) error {
+func (b *Backend) executeConflictResolution(ctx context.Context, rec cacheConflictRecord, siteID site.ID, choice string, hasVerifiedStage bool) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	resCtx := download.WithConflictResolution(ctx, choice)
-
-	var localMeta library.ItemMetadata
-	var hasLocal bool
-	if b.lib != nil {
-		localMeta, hasLocal, _ = b.lib.GetItem(rec.ItemKey)
-	}
-	localHadMedia := hasLocal && hasValidLocalMedia(localMeta)
-	via := rec.Via
-	if via == nil && hasLocal && localMeta.Via != nil {
-		cp := *localMeta.Via
-		via = &cp
+	if b.dl == nil {
+		return "", &site.Error{Kind: site.ErrKindUnavailable, Message: "下载管理器未初始化"}
 	}
 
-	switch siteID {
-	case site.Bilibili:
-		if rec.Kind == "video" {
-			vd, err := b.bili.VideoDetail(resCtx, rec.TargetID)
-			if err != nil {
-				return wrapDegradedIfRemoteInvalid(err)
-			}
-			if vd.IsUpowerLocked() {
-				return wrapDegradedIfRemoteInvalid(bilibili.NewUpowerLockedError("/x/web-interface/wbi/view"))
-			}
-			if len(vd.Pages) == 0 {
-				return fmt.Errorf("%w：源站视频已无可用分P", ErrRemoteDegradedRefused)
-			}
-			// Pre-probe P1 PlayURL so preview-only / restricted videos are hard-blocked before enqueueing,
-			// unless P1's CID already exists as a verified local V1 part (mixed V2 edit Invariant #3, where
-			// executeBilibiliVideoConflictReplace reuses local P1 even if P1's remote PlayURL expired).
-			if !localMetaHasVerifiedPartCID(localMeta, vd.Pages[0].CID) {
-				probeOpts := b.bilibiliPlaySelectionOpts()
-				probeOpts.ExpectedDurationSec = vd.Pages[0].Duration
-				playPlan, pErr := b.bili.PlayURL(resCtx, vd.BVID, vd.Pages[0].CID, probeOpts)
-				if pErr != nil {
-					return wrapDegradedIfRemoteInvalid(pErr)
-				}
-				b.cacheBilibiliPlayPlan(vd.BVID, vd.Pages[0].CID, probeOpts, &playPlan)
-			}
-			var forMid int64
-			if via != nil && via.Reason == library.ViaCollab {
-				forMid, _ = strconv.ParseInt(strings.TrimSpace(via.UID), 10, 64)
-			}
-			tasks, err := b.EnqueueVideoCache(resCtx, download.VideoEnqueueRequest{
-				BVID:   vd.BVID,
-				Detail: &vd,
-				Source: "manual",
-				ForMid: forMid,
-			})
-			if err != nil {
-				return wrapDegradedIfRemoteInvalid(err)
-			}
-			ids := make([]string, 0, len(tasks))
-			for _, t := range tasks {
-				ids = append(ids, t.TaskID)
-			}
-			return b.waitConflictTasks(resCtx, ids)
+	// Fast offline path: commit an already-verified pre-cached V2 stage directly
+	// via transient clone swap (zero network calls, works even when logged out).
+	if hasVerifiedStage && strings.TrimSpace(rec.StageDirName) != "" {
+		if _, err := b.dl.CommitStagedConflictSwap(ctx, rec.ItemKey, rec.StageDirName, rec.StagedFingerprint, choice); err != nil {
+			return "", wrapDegradedIfRemoteInvalid(err)
 		}
-
-		dyn, err := b.bili.DynamicDetail(resCtx, rec.TargetID)
-		if err != nil {
-			return wrapDegradedIfRemoteInvalid(err)
-		}
-		if dyn.Degraded || dyn.Blocked {
-			return fmt.Errorf("%w：源站动态已不可用或受限", ErrRemoteDegradedRefused)
-		}
-		if hasLocal && hasSnapshotMedia(localMeta, "orig.json") && dyn.Origin == nil {
-			return fmt.Errorf("%w：转发原动态已在源站失效", ErrRemoteDegradedRefused)
-		}
-		effImgs, effVids := effectiveBiliDynamicMedia(dyn)
-		if localHadMedia && len(effImgs) == 0 && len(effVids) == 0 {
-			return fmt.Errorf("%w：源站动态已无有效媒体附件", ErrRemoteDegradedRefused)
-		}
-		t, err := b.EnqueueDynamicCache(resCtx, download.DynamicEnqueueRequest{
-			DynamicID: dyn.ID,
-			Item:      &dyn,
-			Source:    "manual",
-		})
-		if err != nil {
-			return wrapDegradedIfRemoteInvalid(err)
-		}
-		return b.waitConflictTasks(resCtx, []string{t.TaskID})
-
-	case site.Douyin:
-		detail, err := b.douyin.GetWorkDetail(resCtx, rec.TargetID, douyin.StreamSelectOptions{
-			PreferredCodec: b.preferredDouyinCodec(),
-		})
-		if err != nil {
-			return wrapDegradedIfRemoteInvalid(err)
-		}
-		if detail == nil || detail.Uncacheable || detail.Kind == douyin.WorkKindUnsupported {
-			reason := "源站作品当前受限或不可缓存"
-			if detail != nil && strings.TrimSpace(detail.UncacheableReason) != "" {
-				reason = detail.UncacheableReason
-			}
-			return fmt.Errorf("%w：%s", ErrRemoteDegradedRefused, reason)
-		}
-		if localHadMedia {
-			if detail.Kind == douyin.WorkKindNote && len(detail.Pages) == 0 {
-				return fmt.Errorf("%w：源站图文已无有效页面", ErrRemoteDegradedRefused)
-			}
-			if detail.Kind == douyin.WorkKindVideo && (detail.Video == nil || len(detail.Video.URLs) == 0) {
-				return fmt.Errorf("%w：源站视频已无可用播放流", ErrRemoteDegradedRefused)
-			}
-		}
-		plan, err := b.buildDouyinWorkPlanFromDetail(resCtx, detail, b.currentWorkPlanOptions())
-		if err != nil {
-			return wrapDegradedIfRemoteInvalid(err)
-		}
-		plan.ConflictResolution = choice
-		var forUID, forName string
-		if via != nil && via.Reason == library.ViaCollab {
-			forUID, forName = via.UID, via.Name
-		}
-		t, err := b.enqueueDouyinWorkWithPlan(resCtx, rec.TargetID, "manual", forUID, forName, &plan)
-		if err != nil {
-			return wrapDegradedIfRemoteInvalid(err)
-		}
-		return b.waitConflictTasks(resCtx, []string{t.TaskID})
-
-	case site.Weibo:
-		postOpt := weibo.PostOptions{
-			StreamOptions: weibo.StreamSelectOptions{
-				PreferredCodec: b.preferredWeiboCodec(),
-				MaxResolution:  b.currentWeiboMaxResolution(),
-			},
-		}
-		if rec.Kind == "video" {
-			oid := rec.TargetID
-			if strings.HasPrefix(oid, "1034_") {
-				oid = "1034:" + strings.TrimPrefix(oid, "1034_")
-			}
-			vr, err := b.weibo.GetVideo(resCtx, oid, postOpt)
-			if err != nil {
-				return wrapDegradedIfRemoteInvalid(err)
-			}
-			if vr == nil || (vr.HostPost == nil && (vr.Video == nil || vr.Video.Selected == nil || strings.TrimSpace(vr.Video.Selected.URL) == "")) {
-				return fmt.Errorf("%w：源站微博视频已失效", ErrRemoteDegradedRefused)
-			}
-			var plan download.WorkDownloadPlan
-			if vr.HostPost != nil {
-				plan, err = b.buildWeiboWorkPlanFromPost(vr.HostPost)
-				if err == nil {
-					_, _, _ = b.attachWeiboEditHistoryBestEffort(resCtx, vr.HostPost, &plan)
-				}
-			} else {
-				plan, err = b.buildWeiboWorkPlanFromStandaloneVideo(vr)
-			}
-			if err != nil {
-				return wrapDegradedIfRemoteInvalid(err)
-			}
-			plan.ConflictResolution = choice
-			t, err := b.enqueueWeiboVideoWithPlan(resCtx, oid, &plan)
-			if err != nil {
-				return wrapDegradedIfRemoteInvalid(err)
-			}
-			b.onManualSiteRequestSuccess(site.Weibo)
-			return b.waitConflictTasks(resCtx, []string{t.TaskID})
-		}
-
-		post, err := b.weibo.GetPost(resCtx, rec.TargetID, postOpt)
-		if err != nil {
-			return wrapDegradedIfRemoteInvalid(err)
-		}
-		if post == nil || post.Unavailable {
-			reason := "源站微博已不可见或已删除"
-			if post != nil && strings.TrimSpace(post.UnavailableReason) != "" {
-				reason = post.UnavailableReason
-			}
-			return fmt.Errorf("%w：%s", ErrRemoteDegradedRefused, reason)
-		}
-		if post.Retweeted != nil && post.Retweeted.Unavailable && hasLocal && localMeta.Origin != nil && !localMeta.Origin.Unavailable {
-			return fmt.Errorf("%w：源站转发原帖已失效", ErrRemoteDegradedRefused)
-		}
-		imgs, vid := post.EffectiveMedia()
-		if localHadMedia && len(imgs) == 0 && (vid == nil || vid.Selected == nil || strings.TrimSpace(vid.Selected.URL) == "") {
-			return fmt.Errorf("%w：源站微博已无有效媒体附件", ErrRemoteDegradedRefused)
-		}
-		plan, err := b.buildWeiboWorkPlanFromPost(post)
-		if err != nil {
-			return wrapDegradedIfRemoteInvalid(err)
-		}
-		plan.ConflictResolution = choice
-		t, err := b.enqueueWeiboPostWithSource(resCtx, rec.TargetID, "manual", via, &plan)
-		if err != nil {
-			return wrapDegradedIfRemoteInvalid(err)
-		}
-		return b.waitConflictTasks(resCtx, []string{t.TaskID})
-
-	case site.X:
-		post, err := b.x.GetPost(resCtx, rec.TargetID)
-		if err != nil {
-			return wrapDegradedIfRemoteInvalid(err)
-		}
-		if post == nil || post.Unavailable || post.IsPreviewDisplay {
-			reason := "源站帖子已不可用或仅展示付费预览"
-			if post != nil && strings.TrimSpace(post.UnavailableReason) != "" {
-				reason = post.UnavailableReason
-			}
-			return fmt.Errorf("%w：%s", ErrRemoteDegradedRefused, reason)
-		}
-		if post.OriginUnavailable && hasLocal && localMeta.Origin != nil && !localMeta.Origin.Unavailable {
-			return fmt.Errorf("%w：源站引用或转推原帖已失效", ErrRemoteDegradedRefused)
-		}
-		if localHadMedia && !xPostHasValidDownloadableMedia(post) {
-			return fmt.Errorf("%w：源站帖子已无有效可下载媒体", ErrRemoteDegradedRefused)
-		}
-		plan, err := b.buildXWorkPlanFromPost(post)
-		if err != nil {
-			return wrapDegradedIfRemoteInvalid(err)
-		}
-		plan.ConflictResolution = choice
-		t, err := b.enqueueXPostWithSource(resCtx, rec.TargetID, "manual", via, &plan)
-		if err != nil {
-			return wrapDegradedIfRemoteInvalid(err)
-		}
-		return b.waitConflictTasks(resCtx, []string{t.TaskID})
-
-	default:
-		return &site.Error{Site: siteID, Kind: site.ErrKindBadRequest, Message: "不支持的站点"}
+		return rec.StageDirName, nil
 	}
+
+	// On-demand fallback (legacy un-staged / pending / retry after failure):
+	// fetch live payload -> stage into persistent ".trace-conflict-stage-*" ->
+	// persist stage metadata -> commit via the exact same offline swap path.
+	manualCtx := site.WithManualProbe(ctx)
+	var payload conflictPrefetchedPayload
+	var hasPrefetch bool
+	if b.conflictPrefetch != nil {
+		payload, hasPrefetch = b.conflictPrefetch.Take(rec.ItemKey, rec.RemoteFingerprint)
+	}
+	if !hasPrefetch {
+		var prepErr error
+		payload, prepErr = b.prepareConflictStagePayload(manualCtx, rec, siteID)
+		if prepErr != nil {
+			wrapped := wrapDegradedIfRemoteInvalid(prepErr)
+			_, _, _ = b.conflicts.applyStageFailed(rec.ID, isConflictStageDegradedError(wrapped), wrapped.Error(), "", false)
+			return "", wrapped
+		}
+	}
+
+	stageRes, stageErr := b.dl.StageConflictSnapshot(manualCtx, download.ConflictStageRequest{
+		ConflictID:        rec.ID,
+		ItemKey:           rec.ItemKey,
+		Site:              siteID,
+		Kind:              rec.Kind,
+		TargetID:          rec.TargetID,
+		RemoteFingerprint: rec.RemoteFingerprint,
+		Via:               rec.Via,
+		Source:            "manual",
+		WorkPlan:          payload.WorkPlan,
+		Video:             payload.Video,
+		Dynamic:           payload.Dynamic,
+	})
+	if stageErr != nil {
+		wrapped := wrapDegradedIfRemoteInvalid(stageErr)
+		_, _, _ = b.conflicts.applyStageFailed(rec.ID, isConflictStageDegradedError(wrapped), wrapped.Error(), "", false)
+		return "", wrapped
+	}
+
+	prevStageDir, _, _, _ := b.conflicts.applyStageSuccess(rec.ID, rec.RemoteFingerprint, stageRes)
+	if prevStageDir != "" && prevStageDir != stageRes.StageDirName {
+		b.removeConflictStageDirForItem(rec.ItemKey, prevStageDir)
+	}
+	b.onManualSiteRequestSuccess(siteID)
+
+	if stageRes.Status == download.ConflictStageStatusPartial && stageRes.Degraded && choice == ConflictUseRemote {
+		return "", fmt.Errorf("%w：%s", ErrRemoteDegradedRefused, firstNonEmpty(stageRes.DegradedReason, "新版部分媒体已失效或降级"))
+	}
+
+	if _, err := b.dl.CommitStagedConflictSwap(ctx, rec.ItemKey, stageRes.StageDirName, stageRes.StagedFingerprint, choice); err != nil {
+		return "", wrapDegradedIfRemoteInvalid(err)
+	}
+	return stageRes.StageDirName, nil
 }
 
 func localMetaHasVerifiedPartCID(meta library.ItemMetadata, cid int64) bool {
@@ -682,90 +684,6 @@ func localMetaHasVerifiedPartCID(meta library.ItemMetadata, cid int64) bool {
 		}
 	}
 	return false
-}
-
-func (b *Backend) waitConflictTasks(ctx context.Context, taskIDs []string) error {
-	if len(taskIDs) == 0 {
-		return nil
-	}
-	if b.dl != nil {
-		if err := b.dl.WaitTasks(ctx, taskIDs...); err != nil {
-			return wrapDegradedIfRemoteInvalid(err)
-		}
-	}
-	wakeCh := make(chan struct{}, 1)
-	unsub := b.SubscribeEvents(func(ev Event) {
-		if ev.Type == EventTaskUpdated || ev.Type == EventLibraryChanged {
-			select {
-			case wakeCh <- struct{}{}:
-			default:
-			}
-		}
-	})
-	defer unsub()
-
-	ticker := time.NewTicker(25 * time.Millisecond)
-	defer ticker.Stop()
-
-	for {
-		allDone := true
-		for _, taskID := range taskIDs {
-			t, ok, err := b.lookupConflictTask(taskID)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				return fmt.Errorf("未找到冲突处理下载任务 %s", taskID)
-			}
-			switch t.Status {
-			case "queued", "running", "downloading", "muxing":
-				allDone = false
-			case "completed":
-				// Succeeded.
-			default: // "partial", "failed", "canceled", "paused"
-				msg := firstNonEmpty(t.ErrorMessage, t.LastError, "冲突处理下载未完成")
-				if strings.Contains(msg, ErrRemoteDegradedRefused.Error()) ||
-					strings.Contains(msg, "已拒绝覆盖本地缓存") ||
-					strings.Contains(msg, download.WeiboImageUnavailableReason) ||
-					strings.Contains(msg, download.XHLSOnlyMissingReason) ||
-					t.ErrorKind == site.ErrKindUnavailable ||
-					t.ErrorKind == site.ErrKindForbidden ||
-					t.ErrorKind == site.ErrKindBlocked {
-					return fmt.Errorf("%w：%s", ErrRemoteDegradedRefused, msg)
-				}
-				if strings.Contains(msg, download.ErrConflictDetected.Error()) {
-					return fmt.Errorf("%w：%s", download.ErrConflictDetected, msg)
-				}
-				return errors.New(msg)
-			}
-		}
-		if allDone {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-wakeCh:
-		case <-ticker.C:
-		}
-	}
-}
-
-func (b *Backend) lookupConflictTask(taskID string) (download.Task, bool, error) {
-	if detail, ok, err := b.TaskDetail(taskID); err == nil && ok {
-		return detail.Task, true, nil
-	}
-	if tasks, err := b.ListDownloadTasks(); err == nil {
-		for _, t := range tasks {
-			if t.TaskID == taskID {
-				return t, true, nil
-			}
-		}
-	}
-	if b.dl != nil {
-		return b.dl.GetTask(taskID)
-	}
-	return download.Task{}, false, nil
 }
 
 func (b *Backend) bilibiliPlaySelectionOpts() bilibili.PlaySelectionOptions {
@@ -1367,13 +1285,22 @@ func (b *Backend) inspectDouyinCachedWorkDeferred(detail douyin.WorkDetail, meta
 		} else if normFor, err := site.NormalizeUID(site.Douyin, forUID); err == nil && detail.Author.SecUID != "" && normFor != detail.Author.SecUID {
 			via = &library.ItemVia{Reason: library.ViaCollab, Site: string(site.Douyin), UID: normFor, Name: strings.TrimSpace(forName)}
 		}
-		return b.conflictDecisionFromWorkReport(
+		dec := b.conflictDecisionFromWorkReport(
 			site.Douyin, meta, report, originTag, detail.ID,
 			firstNonEmpty(detail.Author.SecUID, itemAuthorUIDString(meta)),
 			firstNonEmpty(detail.Author.Nickname, meta.Author.Name),
 			firstNonEmpty(detail.Title, detail.Desc, meta.Title),
 			via,
 		)
+		if (detail.Kind == douyin.WorkKindNote && len(plan.Pages) > 0) ||
+			(detail.Kind == douyin.WorkKindVideo && (len(plan.VideoURLs) > 0 || len(plan.OriginalURLs) > 0)) {
+			planCopy := plan
+			b.stashConflictPrefetch(dec.conflict.ItemKey, sanitizeConflictFingerprint(dec.conflict.RemoteFingerprint), conflictPrefetchedPayload{
+				Site:     site.Douyin,
+				WorkPlan: &planCopy,
+			})
+		}
+		return dec
 	}
 
 	var pi postInspectQueue
@@ -1751,13 +1678,21 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 	})
 
 	if report.IsConflict() {
-		return b.conflictDecisionFromWorkReport(
+		dec := b.conflictDecisionFromWorkReport(
 			site.Weibo, meta, report, originTag, post.Mid,
 			firstNonEmpty(post.Author.UID, itemAuthorUIDString(meta)),
 			firstNonEmpty(post.Author.ScreenName, meta.Author.Name),
 			firstNonEmpty(trimQueueSummaryTitle(post.Text), meta.Title, post.Mid),
 			nil,
 		)
+		if !post.IsLongText && !post.MediaIncomplete && !post.OriginIncomplete && post.EditCount == 0 && !legacyListVideo {
+			planCopy := plan
+			b.stashConflictPrefetch(dec.conflict.ItemKey, sanitizeConflictFingerprint(dec.conflict.RemoteFingerprint), conflictPrefetchedPayload{
+				Site:     site.Weibo,
+				WorkPlan: &planCopy,
+			})
+		}
+		return dec
 	}
 	reconcileLegacyText()
 
@@ -2586,13 +2521,22 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 
 	if report.IsConflict() {
 		authorName := firstNonEmpty(formatXDisplayName(post.Author.Name, post.Author.ScreenName), meta.Author.Name)
-		return b.conflictDecisionFromWorkReport(
+		dec := b.conflictDecisionFromWorkReport(
 			site.X, meta, report, originTag, post.ID,
 			firstNonEmpty(post.Author.RestID, itemAuthorUIDString(meta)),
 			authorName,
 			firstNonEmpty(trimQueueSummaryTitle(post.Text), meta.Title, post.ID),
 			nil,
 		)
+		if !unstitchedThreadOnList && !post.IsLongText && !post.OriginUnavailable && (post.SelfThreadID == "" || len(post.Thread) > 1) &&
+			(len(plan.Pages) > 0 || len(plan.VideoURLs) > 0 || len(plan.OriginalURLs) > 0 || !xPostHasValidDownloadableMedia(&post)) {
+			planCopy := plan
+			b.stashConflictPrefetch(dec.conflict.ItemKey, sanitizeConflictFingerprint(dec.conflict.RemoteFingerprint), conflictPrefetchedPayload{
+				Site:     site.X,
+				WorkPlan: &planCopy,
+			})
+		}
+		return dec
 	}
 
 	var pi postInspectQueue
@@ -3085,6 +3029,13 @@ func (b *Backend) inspectBilibiliCachedDynamicDeferred(d bilibili.DynamicItem, m
 
 	if hasValidLocalCache(meta) {
 		makeConflict := func(reasonKind, remoteSummary string) cachedInspectDecision {
+			if !d.Degraded && !d.Blocked && (len(effImgs) > 0 || len(effVids) > 0 || !hasValidLocalMedia(meta)) && (!hasSnapshotMedia(meta, "orig.json") || d.Origin != nil) {
+				dCopy := d
+				b.stashConflictPrefetch(meta.ItemKey, sanitizeConflictFingerprint(fp), conflictPrefetchedPayload{
+					Site:    site.Bilibili,
+					Dynamic: &dCopy,
+				})
+			}
 			return cachedInspectDecision{
 				action: inspectConflict,
 				conflict: cacheConflictRecord{
@@ -4021,8 +3972,15 @@ func (b *Backend) probeBilibiliCachedVideo(
 			Via:               via,
 		}
 		if b.conflicts != nil {
-			if saved, changed, cErr := b.conflicts.recordOrUpdate(rec); cErr == nil && changed && b.events != nil {
-				b.events.PublishSite(EventCacheConflictsChanged, saved.Site, saved.ItemKey)
+			vdCopy := vd
+			b.stashConflictPrefetch(itemKey, fp, conflictPrefetchedPayload{Site: site.Bilibili, Video: &vdCopy})
+			if saved, changed, cErr := b.conflicts.recordOrUpdate(rec); cErr == nil {
+				if changed || saved.StageState == ConflictStageStatePending {
+					b.notifyConflictPreCache(saved.Site)
+				}
+				if changed && b.events != nil {
+					b.events.PublishSite(EventCacheConflictsChanged, saved.Site, saved.ItemKey)
+				}
 			}
 		}
 		b.advanceVersionReleasedSkipAutoRecheck(itemKey)

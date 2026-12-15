@@ -36,6 +36,13 @@ func (a *App) OpenConflictDiffModal(conflict service.CacheConflictDTO) {
 	if id == "" {
 		return
 	}
+	remoteHeading := "源站当前（新版 V2）"
+	remoteSummary := firstNonEmptyStrUI(conflict.RemoteSummary, "正在读取源站最新状态…")
+	usingStaged := conflict.StageState == service.ConflictStageStateReady || conflict.StageState == service.ConflictStageStatePartial
+	if usingStaged {
+		remoteHeading = "已预缓存新版（V2）"
+		remoteSummary = firstNonEmptyStrUI(conflict.RemoteSummary, "正在读取本地预缓存新版…")
+	}
 	initial := &service.CacheConflictDiffDTO{
 		Conflict: conflict,
 		Local: service.ConflictDiffSideDTO{
@@ -44,9 +51,10 @@ func (a *App) OpenConflictDiffModal(conflict service.CacheConflictDTO) {
 			Title:   conflict.Title,
 		},
 		Remote: service.ConflictDiffSideDTO{
-			Heading: "源站当前（新版 V2）",
-			Summary: firstNonEmptyStrUI(conflict.RemoteSummary, "正在读取源站最新状态…"),
+			Heading: remoteHeading,
+			Summary: remoteSummary,
 		},
+		UsingStagedSnapshot: usingStaged,
 	}
 	a.ConflictDiff = ConflictDiffModalState{
 		Open:       true,
@@ -73,13 +81,28 @@ func (a *App) closeConflictDiffModal() {
 }
 
 func (a *App) loadConflictDiff(id string) {
+	a.loadConflictDiffInternal(id, false)
+}
+
+func (a *App) refreshConflictDiff(id string) {
+	a.loadConflictDiffInternal(id, true)
+}
+
+func (a *App) loadConflictDiffInternal(id string, forceLive bool) {
 	if a.backend == nil || strings.TrimSpace(id) == "" {
 		return
 	}
 	backend := a.backend
 	a.ConflictDiff.Loading = true
 	a.ConflictDiff.Error = ""
-	requestGuarded(a, "conflict-diff:"+id, nil, func(ctx context.Context) (service.CacheConflictDiffDTO, error) {
+	reqKey := "conflict-diff:" + id
+	if forceLive {
+		reqKey = "conflict-diff-refresh:" + id
+	}
+	requestGuarded(a, reqKey, nil, func(ctx context.Context) (service.CacheConflictDiffDTO, error) {
+		if forceLive {
+			return backend.RefreshCacheConflictDiff(ctx, id)
+		}
 		return backend.InspectCacheConflictDiff(ctx, id)
 	}, func(dto service.CacheConflictDiffDTO) {
 		if !a.ConflictDiff.Open || a.ConflictDiff.ConflictID != id {
@@ -163,7 +186,7 @@ func (a *App) renderConflictDiffOverlay(c *ui.Context, w, h float32) {
 						refreshText = "刷新中…"
 					}
 					if OutlinePillButton(c, refreshText, "刷新冲突差异对比").Disabled(a.ConflictDiff.Loading).Clicked() && !a.ConflictDiff.Loading {
-						a.loadConflictDiff(conflict.ID)
+						a.refreshConflictDiff(conflict.ID)
 					}
 					if OutlinePillButton(c, "关闭", "关闭内容冲突对比弹窗").Clicked() {
 						a.closeConflictDiffModal()
@@ -173,15 +196,27 @@ func (a *App) renderConflictDiffOverlay(c *ui.Context, w, h float32) {
 
 			// Pinned Side-by-Side Column Headers
 			ui.Row(c).Label("内容冲突并列栏头").FillWidth().Gap(10).Shrink(0).ClipX().Children(func() {
-				renderConflictDiffColumnHeader(c, "本地已缓存（旧版 V1）", firstNonEmptyStrUI(diff.Local.Summary, conflict.LocalSummary), false, "", "左侧列头：本地已缓存")
-				renderConflictDiffColumnHeader(c, "源站当前（新版 V2）", firstNonEmptyStrUI(diff.Remote.Summary, conflict.RemoteSummary), diff.Remote.Unavailable, diff.Remote.Note, "右侧列头：源站当前")
+				renderConflictDiffColumnHeader(c, firstNonEmptyStrUI(diff.Local.Heading, "本地已缓存（旧版 V1）"), firstNonEmptyStrUI(diff.Local.Summary, conflict.LocalSummary), false, "", false, "左侧列头：本地已缓存")
+				rightHeading := firstNonEmptyStrUI(diff.Remote.Heading, "源站当前（新版 V2）")
+				renderConflictDiffColumnHeader(c, rightHeading, firstNonEmptyStrUI(diff.Remote.Summary, conflict.RemoteSummary), diff.Remote.Unavailable, diff.Remote.Note, diff.UsingStagedSnapshot, "右侧列头：源站当前")
 			})
 
-			// Loading / Error banners
+			// Loading / Fallback / Error banners
 			if a.ConflictDiff.Loading {
+				loadText := "正在拉取源站最新文字与媒体信息，下方先展示本机已缓存内容…"
+				if diff.UsingStagedSnapshot {
+					loadText = "正在读取本地预缓存新版或校验源站最新状态…"
+				}
 				ui.Row(c).Label("冲突对比加载提示").FillWidth().Padding(8, 12).Radius(10).Background(ColorBgSecondary).AlignItems(ui.Center).Gap(8).Shrink(0).Children(func() {
-					ui.Text(c, "正在拉取源站最新文字与媒体信息，下方先展示本机已缓存内容…").
+					ui.Text(c, loadText).
 						FontSize(12).TextColor(ColorTextMuted).MaxLines(2)
+				})
+			}
+			if diff.LiveExpiredFallback {
+				fallbackMsg := firstNonEmptyStrUI(diff.Remote.Note, "源站当前已失效，以下继续展示冲突发现时已预缓存的新版内容")
+				ui.Row(c).Label("源站失效回退预缓存提示").FillWidth().Padding(8, 12).Radius(10).Background(ColorWarnBg).Border(1, ui.RGBA(243, 161, 21, 0.38)).AlignItems(ui.Center).Gap(6).Shrink(0).ClipX().Children(func() {
+					DrawIcon(c, "alert-circle", 14, colorDiffChangedText, 1.8)
+					ui.Text(c, fallbackMsg).FontSize(12).TextColor(colorDiffChangedText).MaxLines(2).Grow(1).Shrink(1)
 				})
 			}
 			if a.ConflictDiff.Error != "" {
@@ -273,7 +308,13 @@ func (a *App) renderConflictDiffOverlay(c *ui.Context, w, h float32) {
 							a.closeConflictDiffModal()
 							a.startResolveConflict(conflict.ID, service.ConflictKeepLocal)
 						}
-						if DangerOutlinePillButton(c, "用新版替换", "对比弹窗用新版替换").Disabled(resolving).Clicked() && !resolving {
+						replaceBlocked := isConflictUseRemoteBlocked(conflict)
+						replaceDisabled := resolving || replaceBlocked
+						replaceBtn := DangerOutlinePillButton(c, "用新版替换", "对比弹窗用新版替换").Disabled(replaceDisabled)
+						if replaceBlocked {
+							replaceBtn.Tooltip("新版部分媒体已失效或降级，已禁止覆盖本地缓存；请选择“保留两版”或“保留本地”")
+						}
+						if replaceBtn.Clicked() && !replaceDisabled {
 							a.ConflictDiff.ReplaceConfirm = true
 						}
 						keepText := "保留两版（推荐）"
@@ -290,12 +331,15 @@ func (a *App) renderConflictDiffOverlay(c *ui.Context, w, h float32) {
 	)
 }
 
-func renderConflictDiffColumnHeader(c *ui.Context, heading, summary string, unavailable bool, note, label string) {
+func renderConflictDiffColumnHeader(c *ui.Context, heading, summary string, unavailable bool, note string, usingStaged bool, label string) {
 	border := ColorBorder
 	bg := ColorBgSecondary
 	if unavailable {
 		border = ui.RGBA(180, 35, 24, 0.28)
 		bg = ColorErrorBg
+	} else if usingStaged {
+		border = ui.RGBA(10, 135, 84, 0.28)
+		bg = ui.RGBA(10, 135, 84, 0.06)
 	}
 	ui.Column(c).
 		Label(label).
@@ -312,6 +356,12 @@ func renderConflictDiffColumnHeader(c *ui.Context, heading, summary string, unav
 				ui.Text(c, heading).FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine().Shrink(1)
 				if unavailable {
 					ui.Text(c, "源站失效/受限").FontSize(11).FontWeight(600).TextColor(ColorError).SingleLine().Shrink(0)
+				} else if usingStaged {
+					badge := "本地已就绪 · 离线可看"
+					if strings.TrimSpace(note) != "" && !strings.Contains(note, "源站当前已失效") && !strings.Contains(note, "当前未登录") {
+						badge = note
+					}
+					ui.Text(c, badge).FontSize(11).FontWeight(600).TextColor(colorDiffAddedText).SingleLine().Shrink(0)
 				}
 			})
 			sub := summary
@@ -704,6 +754,8 @@ func (a *App) renderConflictMediaSideCard(c *ui.Context, side *service.ConflictM
 
 	isVideo := side.Kind == "video"
 	isPlayableLocal := !isRemote && side.PlayRelPath != "" && side.LocalItemKey != ""
+	isPlayableStaged := isRemote && strings.TrimSpace(side.StageConflictID) != "" && strings.TrimSpace(side.StagePlayRelPath) != ""
+	isPlayableLinked := isRemote && strings.TrimSpace(side.LocalItemKey) != "" && strings.TrimSpace(side.PlayRelPath) != ""
 	durText := ""
 	if side.DurationSec > 0 {
 		durText = FormatDuration(side.DurationSec)
@@ -729,6 +781,14 @@ func (a *App) renderConflictMediaSideCard(c *ui.Context, side *service.ConflictM
 			thumb.Children(func() {
 				if !isRemote {
 					a.renderMediaThumbEdge(c, side.LocalItemKey, side.LocalRelPath, gridThumbEdge, side.Label, durText, "", isVideo || isPlayableLocal, 112, 72)
+				} else if strings.TrimSpace(side.StageConflictID) != "" {
+					var bmp *ui.Bitmap
+					if strings.TrimSpace(side.StageRelPath) != "" {
+						bmp = a.lookupConflictStageBitmapEdge(side.StageConflictID, side.StageRelPath, gridThumbEdge)
+					}
+					a.renderMediaThumbWithBitmap(c, bmp, "", "", side.Label, durText, "", isVideo || isPlayableStaged, 112, 72)
+				} else if strings.TrimSpace(side.LocalItemKey) != "" {
+					a.renderMediaThumbEdge(c, side.LocalItemKey, side.LocalRelPath, gridThumbEdge, side.Label, durText, "", isVideo || isPlayableLinked, 112, 72)
 				} else {
 					var urls []string
 					if strings.TrimSpace(side.RemoteURL) != "" {
@@ -759,6 +819,26 @@ func (a *App) renderConflictMediaSideCard(c *ui.Context, side *service.ConflictM
 				} else if !isRemote && !isVideo && side.LocalRelPath != "" && side.LocalItemKey != "" {
 					if OutlinePillButton(c, "查看大图", label+"查看大图").Clicked() {
 						a.openConflictMediaPreview(*side, false)
+					}
+				} else if isPlayableStaged {
+					btnText := "播放新版"
+					if !isVideo && side.GIF {
+						btnText = "播放动图"
+					}
+					if OutlinePillButton(c, btnText, label+btnText).Clicked() {
+						a.openConflictMediaPreview(*side, true)
+					}
+				} else if isRemote && strings.TrimSpace(side.StageConflictID) != "" && !isVideo && strings.TrimSpace(side.StageRelPath) != "" {
+					if OutlinePillButton(c, "查看大图", label+"查看大图").Clicked() {
+						a.openConflictMediaPreview(*side, true)
+					}
+				} else if isPlayableLinked {
+					btnText := "播放新版"
+					if !isVideo && side.GIF {
+						btnText = "播放动图"
+					}
+					if OutlinePillButton(c, btnText, label+btnText).Clicked() {
+						a.openConflictMediaPreview(*side, true)
 					}
 				} else if isRemote && !isVideo && strings.TrimSpace(side.RemoteURL) != "" {
 					if OutlinePillButton(c, "预览原图", label+"预览原图").Clicked() {
@@ -811,6 +891,33 @@ func (a *App) openConflictMediaPreview(side service.ConflictMediaSideDTO, isRemo
 			a.OpenItemImageViewer(side.LocalItemKey, nil, []string{side.LocalRelPath}, 0)
 		}
 		return
+	}
+	if strings.TrimSpace(side.StageConflictID) != "" {
+		if strings.TrimSpace(side.StagePlayRelPath) != "" {
+			a.openConflictStageVideoPreview(side.StageConflictID, side.StagePlayRelPath, side.Label, side.GIF)
+			return
+		}
+		if strings.TrimSpace(side.StageRelPath) != "" {
+			a.openConflictStageImageViewer(side.StageConflictID, side.StageRelPath)
+			return
+		}
+		return
+	}
+	if side.LocalItemKey != "" && a.backend != nil {
+		if side.Kind == "video" {
+			if item, ok, err := a.backend.GetLibraryItem(side.LocalItemKey); err == nil && ok {
+				if side.PlayRelPath != "" {
+					a.openPlayerFile(item, side.PlayRelPath)
+				} else {
+					a.OpenPlayerOverlay(item)
+				}
+			}
+			return
+		}
+		if side.LocalRelPath != "" {
+			a.OpenItemImageViewer(side.LocalItemKey, nil, []string{side.LocalRelPath}, 0)
+			return
+		}
 	}
 	if strings.TrimSpace(side.RemoteURL) != "" {
 		a.OpenImageViewer([]string{side.RemoteURL}, nil, 0)

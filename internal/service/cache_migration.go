@@ -380,6 +380,7 @@ func (b *Backend) runCacheRootMigration(
 				b.events.Publish(EventCacheMigrationUpdated, "progress")
 			}
 		},
+		OnPostCommitCleanup: b.migrateConflictStagesOnRootMove,
 	}
 
 	rep, err := b.lib.MigrateCacheDirContext(migCtx, cleanDir, true, opts)

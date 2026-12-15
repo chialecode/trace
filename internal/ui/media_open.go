@@ -99,6 +99,170 @@ func (a *App) lookupLocalBitmapEdge(itemKey, relPath string, maxEdge int) *ui.Bi
 	return bmp
 }
 
+// lookupConflictStageBitmapEdge decodes a whitelisted pre-cached conflict V2
+// image from ".trace-conflict-stage-*" off the UI thread (DEC-108).
+func (a *App) lookupConflictStageBitmapEdge(conflictID, relPath string, maxEdge int) *ui.Bitmap {
+	conflictID = strings.TrimSpace(conflictID)
+	relPath = strings.TrimSpace(relPath)
+	if a.backend == nil || conflictID == "" || relPath == "" {
+		return nil
+	}
+	key := "conflict-stage::" + conflictID + "::" + relPath
+	if maxEdge != thumbMaxEdge {
+		key += "@" + strconv.Itoa(maxEdge)
+	}
+	a.mu.Lock()
+	if bmp, ok := a.images.get(key); ok {
+		a.mu.Unlock()
+		return bmp
+	}
+	a.images.reserve(key)
+	a.mu.Unlock()
+	backend := a.backend
+	requestGuarded(a, "thumb:"+key, nil, func(ctx context.Context) (*ui.Bitmap, error) {
+		select {
+		case a.imageQueue <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		defer func() { <-a.imageQueue }()
+		fullPath, err := backend.ConflictStageMediaPath(conflictID, relPath)
+		if err != nil || fullPath == "" {
+			return nil, nil
+		}
+		return loadThumbBitmap(fullPath, maxEdge), nil
+	}, func(bmp *ui.Bitmap) {
+		a.mu.Lock()
+		if !a.closed {
+			a.images.fill(key, bmp)
+		}
+		a.mu.Unlock()
+	}, func(error) {})
+	a.mu.Lock()
+	bmp, _ := a.images.get(key)
+	a.mu.Unlock()
+	return bmp
+}
+
+// openConflictStageImageViewer opens a whitelisted staged V2 conflict image in
+// ImageViewer strictly offline via Backend.ConflictStageMediaPath (DEC-108).
+func (a *App) openConflictStageImageViewer(conflictID, relPath string) {
+	if a.backend == nil || strings.TrimSpace(conflictID) == "" || strings.TrimSpace(relPath) == "" {
+		return
+	}
+	fullPath, err := a.backend.ConflictStageMediaPath(conflictID, relPath)
+	if err != nil || fullPath == "" {
+		return
+	}
+	a.OpenImageViewer(nil, []string{fullPath}, 0)
+}
+
+// openConflictStageVideoPreview plays a whitelisted staged V2 conflict video
+// strictly offline inside PlayerOverlay in read-only preview mode (hiding
+// file-manager/system-player actions and cache CTAs so temp stage paths are
+// never exposed, DEC-108).
+func (a *App) openConflictStageVideoPreview(conflictID, relPath, title string, loopMuted bool) {
+	if a.backend == nil || strings.TrimSpace(conflictID) == "" || strings.TrimSpace(relPath) == "" {
+		return
+	}
+	a.cancelPlayerPreview()
+	a.clearPlayerSpeedBoost()
+	a.closePlayerPopovers()
+	a.pauseBGM()
+	a.closeLivePreview()
+	a.setPlayerFullscreen(false)
+	if a.player != nil {
+		_ = a.player.Close()
+	}
+
+	a.PlayerOverlay.Open = true
+	a.PlayerOverlay.LastActiveAt = time.Time{}
+	a.PlayerOverlay.ControlsHidden = false
+	a.PlayerOverlay.focusCanvas = true
+	a.PlayerOverlay.volumeScrubbing = false
+	a.PlayerOverlay.opacityScrubbing = false
+	a.PlayerOverlay.seekScrubbing = false
+	a.PlayerOverlay.osdText = ""
+	a.PlayerOverlay.osdUntil = time.Time{}
+	a.PlayerOverlay.ItemKey = ""
+	a.PlayerOverlay.Title = firstNonEmptyStrUI(title, "预缓存新版视频预览")
+	a.PlayerOverlay.Segments = nil
+	a.PlayerOverlay.SegmentItems = nil
+	a.PlayerOverlay.SegmentKind = ""
+	a.PlayerOverlay.Segment = 0
+	a.PlayerOverlay.Chapters = nil
+	a.PlayerOverlay.PendingSeekSec = 0
+	a.PlayerOverlay.DecoderMissing = false
+	a.PlayerOverlay.MissingReason = ""
+	a.PlayerOverlay.LoadError = ""
+	a.PlayerOverlay.Loading = true
+	a.PlayerOverlay.MediaPath = ""
+	a.PlayerOverlay.SeekNormalized = 0
+	a.PlayerOverlay.SubtitleOptions = []string{"关闭"}
+	a.PlayerOverlay.LoopMuted = loopMuted
+	a.PlayerOverlay.LoopPaused = false
+	a.PlayerOverlay.PreviewMode = true
+	a.PlayerOverlay.PreviewSite = ""
+	a.PlayerOverlay.PreviewItemKey = ""
+	a.PlayerOverlay.PreviewPendingKey = ""
+	a.PlayerOverlay.PreviewCacheQueued = false
+	a.PlayerOverlay.PreviewCacheError = ""
+	a.PlayerOverlay.PreviewOnCache = nil
+
+	a.playerOpenSeq++
+	seq := a.playerOpenSeq
+	backend := a.backend
+	type stageOpened struct {
+		path string
+		dec  player.MediaDecoder
+	}
+	current := func() bool {
+		return a.playerOpenSeq == seq && a.PlayerOverlay.Open
+	}
+	requestGuardedCleanup(a, fmt.Sprintf("player-conflict-stage-%d", seq), current, func(_ context.Context) (stageOpened, error) {
+		fullPath, err := backend.ConflictStageMediaPath(conflictID, relPath)
+		if err != nil {
+			return stageOpened{}, err
+		}
+		dec, err := player.OpenMediaFile(fullPath)
+		if err != nil {
+			return stageOpened{}, err
+		}
+		return stageOpened{path: fullPath, dec: dec}, nil
+	}, func(res stageOpened) {
+		a.PlayerOverlay.Loading = false
+		a.PlayerOverlay.MediaPath = res.path
+		if err := a.player.LoadDecoder(res.path, res.dec); err != nil {
+			a.PlayerOverlay.DecoderMissing = player.IsMissingCodecError(err)
+			if a.PlayerOverlay.DecoderMissing {
+				a.PlayerOverlay.MissingReason = err.Error()
+			} else {
+				a.PlayerOverlay.MissingReason = ""
+			}
+			a.PlayerOverlay.LoadError = "无法预览预缓存视频：" + err.Error()
+			return
+		}
+		a.applyPlayerPrefs()
+		if a.PlayerOverlay.LoopMuted {
+			a.player.SetMuted(true)
+		}
+		a.player.Play()
+	}, func(err error) {
+		a.PlayerOverlay.Loading = false
+		a.PlayerOverlay.DecoderMissing = player.IsMissingCodecError(err)
+		if a.PlayerOverlay.DecoderMissing {
+			a.PlayerOverlay.MissingReason = err.Error()
+		} else {
+			a.PlayerOverlay.MissingReason = ""
+		}
+		a.PlayerOverlay.LoadError = "无法预览预缓存视频：" + userErrorText(err)
+	}, func(res stageOpened) {
+		if res.dec != nil {
+			_ = res.dec.Close()
+		}
+	})
+}
+
 // lookupHistoryThumbBitmap loads and caches a local parse-history thumbnail from
 // <DataDir>/thumbs/. File decoding and resizing run off the UI thread via
 // App.imageQueue when dispatch is bound; misses are cached so steady frames

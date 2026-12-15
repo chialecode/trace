@@ -319,9 +319,34 @@ func liveRecordingPreviewState(rec companionapi.LiveRecordingDTO) (bool, string)
 	return false, "当前录制暂不支持实时预览"
 }
 
+func mobileConflictStageBadge(cf companionapi.ConflictDTO) (text string, bg, fg ui.Color) {
+	switch strings.TrimSpace(cf.StageState) {
+	case "ready":
+		return "已预缓存新版", ui.RGBA(10, 135, 84, 0.14), ui.RGB(8, 110, 68)
+	case "downloading":
+		return "预缓存中…", theme.ColorAccentBg, theme.ColorAccent
+	case "pending":
+		return "待预缓存", theme.ColorBgSecondary, theme.ColorTextMuted
+	case "partial":
+		miss := cf.StageMissingCount
+		if miss <= 0 {
+			miss = 1
+		}
+		if cf.StageDegraded {
+			return fmt.Sprintf("部分预缓存（缺 %d）", miss), theme.ColorWarnBg, theme.ColorWarnText
+		}
+		return fmt.Sprintf("部分预缓存（缺 %d）", miss), theme.ColorAccentBg, theme.ColorAccent
+	case "failed":
+		return "预缓存失败", theme.ColorErrorBg, theme.ColorError
+	default:
+		return "", ui.Color{}, ui.Color{}
+	}
+}
+
 func (p *Page) renderConflictCard(c *ui.Context, h pagekit.Host, cf companionapi.ConflictDTO) {
 	busy := p.busyActionKey == "conflict:"+cf.ID
 	anyBusy := p.busyActionKey != ""
+	replaceBlocked := cf.StageState == "partial" && cf.StageDegraded
 	ui.Column(c.Key("conflict-"+cf.ID)).
 		Label("内容冲突卡片："+cf.ID).
 		FillWidth().
@@ -336,6 +361,11 @@ func (p *Page) renderConflictCard(c *ui.Context, h pagekit.Host, cf companionapi
 				if cf.ReasonLabel != "" {
 					ui.Box(c).Padding(2, 8).Radius(999).Background(theme.ColorWarnBg).Shrink(0).Children(func() {
 						ui.Text(c, cf.ReasonLabel).FontSize(11).FontWeight(600).TextColor(theme.ColorWarnText).SingleLine()
+					})
+				}
+				if stageText, stageBg, stageFg := mobileConflictStageBadge(cf); stageText != "" {
+					ui.Box(c).Label("内容冲突预缓存状态："+cf.ID).Padding(2, 8).Radius(999).Background(stageBg).Shrink(0).Children(func() {
+						ui.Text(c, stageText).FontSize(11).FontWeight(600).TextColor(stageFg).SingleLine()
 					})
 				}
 				renderSiteTag(c, cf.Site)
@@ -371,7 +401,7 @@ func (p *Page) renderConflictCard(c *ui.Context, h pagekit.Host, cf companionapi
 					p.conflictConfirmID = ""
 					p.resolveConflict(h, cf, companionapi.ConflictKeepLocal)
 				}
-				if theme.DangerOutlinePillButton(c, "用新版替换", "解决冲突用新版替换："+cf.ID).Disabled(anyBusy).Clicked() && !anyBusy {
+				if theme.DangerOutlinePillButton(c, "用新版替换", "解决冲突用新版替换："+cf.ID).Disabled(anyBusy || replaceBlocked).Clicked() && !anyBusy && !replaceBlocked {
 					p.conflictConfirmID = cf.ID
 				}
 			})

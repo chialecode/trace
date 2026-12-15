@@ -29,9 +29,10 @@ type CacheMigrationProgress struct {
 
 // CacheMigrationOptions configures cancellable cache root migration.
 type CacheMigrationOptions struct {
-	Persist          func() error
-	OnProgress       func(CacheMigrationProgress)
-	OnBeforeFileCopy func(ctx context.Context, src, dst string) error
+	Persist             func() error
+	OnProgress          func(CacheMigrationProgress)
+	OnBeforeFileCopy    func(ctx context.Context, src, dst string) error
+	OnPostCommitCleanup func(oldDir, newDir string)
 }
 
 // CacheMigrationCommittedError reports an error occurring AFTER ChangeCacheDir
@@ -381,6 +382,9 @@ func (s *Store) moveRegisteredCacheContext(ctx context.Context, newDir string, o
 	removeFile := getCacheMigrationRemoveHook()
 	if removeFile == nil {
 		removeFile = os.Remove
+	}
+	if opts.OnPostCommitCleanup != nil {
+		opts.OnPostCommitCleanup(oldDir, newDir)
 	}
 	var removeErrs []error
 	var leftover []pendingDeleteRecord

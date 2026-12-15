@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode"
 
+	"trace.invalid/trace/internal/download"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/site/bilibili"
@@ -182,10 +183,23 @@ func splitLinesPreserveNewline(s string) []string {
 	return out
 }
 
-// InspectCacheConflictDiff loads the local cached version (V1) and fetches the live
-// remote state (V2) on demand to return highlighted text diffs and side-by-side
-// image/video comparisons for the Tasks › 内容冲突 diff modal.
+// InspectCacheConflictDiff loads the local cached version (V1) and renders the
+// right-side V2 snapshot offline from ".trace-conflict-stage-*" when a verified
+// pre-cached snapshot exists on disk (DEC-108), falling back to live remote
+// inspection for legacy/un-staged conflicts.
 func (b *Backend) InspectCacheConflictDiff(ctx context.Context, id string) (CacheConflictDiffDTO, error) {
+	return b.inspectCacheConflictDiff(ctx, id, false)
+}
+
+// RefreshCacheConflictDiff explicitly probes the live remote source (V2/V3)
+// with manual-probe semantics. If the live source has since expired or become
+// restricted while a verified pre-cached snapshot exists locally, it preserves
+// the staged V2 preview and sets LiveExpiredFallback=true (DEC-108).
+func (b *Backend) RefreshCacheConflictDiff(ctx context.Context, id string) (CacheConflictDiffDTO, error) {
+	return b.inspectCacheConflictDiff(ctx, id, true)
+}
+
+func (b *Backend) inspectCacheConflictDiff(ctx context.Context, id string, forceLive bool) (CacheConflictDiffDTO, error) {
 	if b == nil {
 		return CacheConflictDiffDTO{}, nil
 	}
@@ -225,28 +239,17 @@ func (b *Backend) InspectCacheConflictDiff(ctx context.Context, id string) (Cach
 		}
 	}
 
-	conflictDTO := CacheConflictDTO{
-		ID:                rec.ID,
-		ItemKey:           rec.ItemKey,
-		Site:              rec.Site,
-		Kind:              rec.Kind,
-		TargetID:          rec.TargetID,
-		AuthorUID:         rec.AuthorUID,
-		AuthorName:        rec.AuthorName,
-		Title:             firstNonEmpty(rec.Title, localMeta.Title, rec.TargetID),
-		DetectedAt:        rec.DetectedAt,
-		Origin:            rec.Origin,
-		ReasonKind:        rec.ReasonKind,
-		ReasonLabel:       ConflictReasonLabel(rec.ReasonKind),
-		LocalSummary:      rec.LocalSummary,
-		RemoteSummary:     rec.RemoteSummary,
-		RemoteFingerprint: rec.RemoteFingerprint,
-		State:             rec.State,
-		LastError:         rec.LastError,
+	avatarKey := ""
+	if rec.AuthorUID != "" {
+		avatarKey = b.AccountAvatarPath(rec.Site, rec.AuthorUID)
 	}
-	if conflictDTO.AuthorUID != "" {
-		conflictDTO.AvatarKey = b.AccountAvatarPath(rec.Site, conflictDTO.AuthorUID)
-	}
+	conflictDTO := b.conflictRecordToDTO(
+		rec,
+		rec.AuthorUID,
+		rec.AuthorName,
+		firstNonEmpty(rec.Title, localMeta.Title, rec.TargetID),
+		avatarKey,
+	)
 
 	out := CacheConflictDiffDTO{
 		Conflict: conflictDTO,
@@ -266,14 +269,33 @@ func (b *Backend) InspectCacheConflictDiff(ctx context.Context, id string) (Cach
 	out.LocalLinks = extractLocalDiffLinks(localMeta, localText)
 	localMedia := b.extractLocalDiffMedia(localMeta)
 
+	stagedManifest, hasVerifiedStage := b.verifyOfflineConflictStage(rec)
+	if !forceLive && hasVerifiedStage {
+		b.populateDiffFromStagedManifest(rec, localMedia, stagedManifest, &out, false)
+		return out, nil
+	}
+
+	if forceLive {
+		ctx = site.WithManualProbe(ctx)
+	}
+
 	siteID, sErr := normalizeExplicitSiteID(rec.Site)
 	if sErr != nil {
+		if hasVerifiedStage {
+			b.populateDiffFromStagedManifest(rec, localMedia, stagedManifest, &out, true)
+			return out, nil
+		}
 		out.RemoteError = sanitizeConflictText(sErr.Error())
 		out.MediaPairs = buildLocalOnlyMediaPairs(localMedia)
 		populateTextDiffs(&out, false)
 		return out, nil
 	}
 	if authErr := b.requireSiteLogin(siteID); authErr != nil {
+		if hasVerifiedStage {
+			b.populateDiffFromStagedManifest(rec, localMedia, stagedManifest, &out, true)
+			out.Remote.Note = fmt.Sprintf("当前未登录%s，以下继续展示冲突发现时已预缓存的新版内容", siteDisplayNameCN(siteID))
+			return out, nil
+		}
 		out.RemoteError = fmt.Sprintf("请先登录%s后查看源站实时对比", siteDisplayNameCN(siteID))
 		out.MediaPairs = buildLocalOnlyMediaPairs(localMedia)
 		populateTextDiffs(&out, false)
@@ -302,6 +324,10 @@ func (b *Backend) InspectCacheConflictDiff(ctx context.Context, id string) (Cach
 	}
 
 	if fetchErr != nil {
+		if hasVerifiedStage {
+			b.populateDiffFromStagedManifest(rec, localMedia, stagedManifest, &out, true)
+			return out, nil
+		}
 		out.RemoteError = sanitizeConflictText(fetchErr.Error())
 		if site.IsKind(fetchErr, site.ErrKindUnavailable) ||
 			site.IsKind(fetchErr, site.ErrKindForbidden) ||
@@ -313,6 +339,10 @@ func (b *Backend) InspectCacheConflictDiff(ctx context.Context, id string) (Cach
 		}
 		out.MediaPairs = buildLocalOnlyMediaPairs(localMedia)
 		populateTextDiffs(&out, false)
+		return out, nil
+	}
+	if out.Remote.Unavailable && hasVerifiedStage {
+		b.populateDiffFromStagedManifest(rec, localMedia, stagedManifest, &out, true)
 		return out, nil
 	}
 
@@ -382,10 +412,112 @@ func (b *Backend) InspectCacheConflictDiff(ctx context.Context, id string) (Cach
 			if b.reconcileLiveNonConflictMedia(rec) {
 				out.AutoResolved = true
 				out.AutoResolvedMessage = "源站仅删减了部分媒体，已保留本地缓存并自动消解该项冲突"
+				resolved = true
 			}
+		}
+		if resolved && rec.StageDirName != "" {
+			b.removeConflictStageDirForItem(rec.ItemKey, rec.StageDirName)
 		}
 	}
 	return out, nil
+}
+
+func (b *Backend) populateDiffFromStagedManifest(
+	rec cacheConflictRecord,
+	localMedia []ConflictMediaSideDTO,
+	manifest download.ConflictStageManifest,
+	out *CacheConflictDiffDTO,
+	liveExpiredFallback bool,
+) {
+	stagedTitle, stagedText := extractLocalDiffText(manifest.Meta)
+	out.UsingStagedSnapshot = true
+	out.LiveExpiredFallback = liveExpiredFallback
+	out.RemoteError = ""
+	out.Remote.Unavailable = false
+	out.Remote.Heading = "已预缓存新版（V2）"
+	out.Remote.Title = stagedTitle
+	out.Remote.Text = stagedText
+	out.RemoteLinks = sanitizeConflictDiffLinks(extractLocalDiffLinks(manifest.Meta, stagedText))
+
+	stagedMedia := extractStagedDiffMedia(rec.ID, manifest)
+	if sum := summarizeLiveRemoteMedia(rec, stagedMedia); sum != "" {
+		out.Remote.Summary = sum
+	} else if sum := summarizeLocalItem(manifest.Meta); sum != "" {
+		out.Remote.Summary = sum
+	}
+	switch {
+	case liveExpiredFallback:
+		out.Remote.Note = "源站当前已失效，以下继续展示冲突发现时已预缓存的新版内容"
+	case manifest.Status == download.ConflictStageStatusPartial:
+		if len(manifest.Meta.Missing) > 0 {
+			out.Remote.Note = fmt.Sprintf("本地部分就绪（缺 %d 项）· 离线可看", len(manifest.Meta.Missing))
+		} else {
+			out.Remote.Note = "本地部分就绪 · 离线可看"
+		}
+	default:
+		out.Remote.Note = "本地已就绪 · 离线可看"
+	}
+
+	out.MediaPairs = alignConflictMediaPairsForSite(rec.Site, localMedia, stagedMedia)
+	populateTextDiffs(out, true)
+}
+
+func extractStagedDiffMedia(conflictID string, manifest download.ConflictStageManifest) []ConflictMediaSideDTO {
+	meta := manifest.Meta
+	if strings.TrimSpace(meta.ItemKey) == "" {
+		meta.ItemKey = firstNonEmpty(manifest.ItemKey, library.CanonicalItemKey(meta.Site, meta.Kind, library.NormalizeRawID(meta.Kind, meta.ID)))
+	}
+	raw := extractLocalDiffMedia(meta)
+	if len(raw) == 0 {
+		return nil
+	}
+	linkedByBVID := make(map[string]download.StagedLinkedVideo, len(manifest.LinkedVideos))
+	for _, lv := range manifest.LinkedVideos {
+		if strings.TrimSpace(lv.BVID) != "" {
+			linkedByBVID[strings.TrimSpace(lv.BVID)] = lv
+		}
+	}
+
+	out := make([]ConflictMediaSideDTO, len(raw))
+	for i, side := range raw {
+		if lv, ok := linkedByBVID[strings.TrimSpace(side.MediaID)]; ok {
+			if lv.AlreadyIn {
+				side.LocalItemKey = lv.ItemKey
+				side.LocalRelPath = findLocalCoverOnlyRel(lv.Meta)
+				if len(lv.Meta.Parts) > 0 {
+					side.PlayRelPath = lv.Meta.Parts[0].File
+					side.DurationSec = lv.Meta.Parts[0].Duration
+					side.CID = lv.Meta.Parts[0].CID
+				}
+				out[i] = side
+				continue
+			}
+			side.LocalItemKey = ""
+			side.LocalRelPath = ""
+			side.PlayRelPath = ""
+			side.StageConflictID = conflictID
+			if cov := findLocalCoverOnlyRel(lv.Meta); cov != "" && lv.SubDir != "" {
+				side.StageRelPath = lv.SubDir + "/" + cov
+			}
+			if len(lv.Meta.Parts) > 0 && lv.Meta.Parts[0].File != "" && lv.SubDir != "" {
+				side.StagePlayRelPath = lv.SubDir + "/" + lv.Meta.Parts[0].File
+				side.DurationSec = lv.Meta.Parts[0].Duration
+				side.CID = lv.Meta.Parts[0].CID
+			}
+			out[i] = side
+			continue
+		}
+		if side.LocalRelPath != "" || side.PlayRelPath != "" {
+			side.StageConflictID = conflictID
+			side.StageRelPath = side.LocalRelPath
+			side.StagePlayRelPath = side.PlayRelPath
+			side.LocalItemKey = ""
+			side.LocalRelPath = ""
+			side.PlayRelPath = ""
+		}
+		out[i] = side
+	}
+	return out
 }
 
 // conflictMediaPreservesOrder verifies that live remoteMedia matches localMedia

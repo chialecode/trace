@@ -321,6 +321,7 @@ func (b *Backend) VerifyAccount(ctx context.Context) (credential.Status, error) 
 		b.pauseSiteActiveWork(site.Bilibili, "auth_required", "哔哩哔哩登录已失效，任务已暂停")
 	} else if err == nil && st.LoggedIn {
 		b.recordSiteVerifiedAt(site.Bilibili, st.LastCheckedAt)
+		b.notifyConflictPreCache(string(site.Bilibili))
 	}
 	b.events.PublishSite(EventAccountChanged, string(site.Bilibili), st.State)
 	return st, err
@@ -342,6 +343,7 @@ func (b *Backend) VerifySiteAccount(ctx context.Context, siteID string) (credent
 			b.pauseSiteActiveWork(site.Douyin, "auth_required", "抖音登录已失效，任务已暂停")
 		} else if vErr == nil && st.LoggedIn {
 			b.recordSiteVerifiedAt(site.Douyin, st.LastCheckedAt)
+			b.notifyConflictPreCache(string(site.Douyin))
 		}
 		b.events.PublishSite(EventAccountChanged, string(site.Douyin), st.State)
 		return st, vErr
@@ -352,6 +354,7 @@ func (b *Backend) VerifySiteAccount(ctx context.Context, siteID string) (credent
 			b.pauseSiteActiveWork(site.Weibo, "auth_required", "微博登录已失效，任务已暂停")
 		} else if vErr == nil && st.LoggedIn {
 			b.recordSiteVerifiedAt(site.Weibo, st.LastCheckedAt)
+			b.notifyConflictPreCache(string(site.Weibo))
 		}
 		b.events.PublishSite(EventAccountChanged, string(site.Weibo), st.State)
 		return st, vErr
@@ -362,6 +365,7 @@ func (b *Backend) VerifySiteAccount(ctx context.Context, siteID string) (credent
 			b.pauseSiteActiveWork(site.X, "auth_required", "X 登录已失效，任务已暂停")
 		} else if vErr == nil && st.LoggedIn {
 			b.recordSiteVerifiedAt(site.X, st.LastCheckedAt)
+			b.notifyConflictPreCache(string(site.X))
 		}
 		b.events.PublishSite(EventAccountChanged, string(site.X), st.State)
 		return st, vErr
@@ -576,6 +580,7 @@ func (b *Backend) finishSiteLogin(siteID site.ID, loggedIn bool, state string, s
 		} else if b.queue != nil {
 			b.queue.resumeAuthPausedForSite(siteID)
 		}
+		b.notifyConflictPreCache(string(siteID))
 	}
 	b.events.PublishSite(EventAccountChanged, string(siteID), state)
 	if loggedIn {

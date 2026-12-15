@@ -31,6 +31,16 @@ const (
 	ConflictStateFailed    = "failed"
 )
 
+// Cache conflict V2 pre-cache stage states (DEC-108).
+const (
+	ConflictStageStateNone        = ""
+	ConflictStageStatePending     = "pending"
+	ConflictStageStateDownloading = "downloading"
+	ConflictStageStateReady       = "ready"
+	ConflictStageStatePartial     = "partial"
+	ConflictStageStateFailed      = "failed"
+)
+
 // ErrRemoteDegradedRefused reports that remote content was deleted, restricted,
 // preview-only, or degraded at resolution time so V1 was preserved untouched.
 var ErrRemoteDegradedRefused = download.ErrRemoteDegradedRefused
@@ -72,6 +82,15 @@ type CacheConflictDTO struct {
 	RemoteFingerprint string `json:"remoteFingerprint,omitempty"`
 	State             string `json:"state"`
 	LastError         string `json:"lastError,omitempty"`
+	StageState        string `json:"stageState,omitempty"`
+	StageDirName      string `json:"stageDirName,omitempty"`
+	StagedFingerprint string `json:"stagedFingerprint,omitempty"`
+	StagedAt          string `json:"stagedAt,omitempty"`
+	StageDegraded     bool   `json:"stageDegraded,omitempty"`
+	StageMissingCount int    `json:"stageMissingCount,omitempty"`
+	StageFileCount    int    `json:"stageFileCount,omitempty"`
+	StageTotalBytes   int64  `json:"stageTotalBytes,omitempty"`
+	StageError        string `json:"stageError,omitempty"`
 }
 
 // ConflictBatchResult summarizes a batch conflict resolution run.
@@ -92,20 +111,23 @@ type ConflictTextSegment struct {
 // ConflictMediaSideDTO describes one image or video slot on either the local or remote side.
 // RemoteURL is transient in-memory preview metadata and is never persisted to disk.
 type ConflictMediaSideDTO struct {
-	Kind         string `json:"kind"` // "image" | "video"
-	Label        string `json:"label"`
-	Sublabel     string `json:"sublabel,omitempty"`
-	LocalItemKey string `json:"localItemKey,omitempty"`
-	LocalRelPath string `json:"localRelPath,omitempty"`
-	PlayRelPath  string `json:"playRelPath,omitempty"`
-	RemoteURL    string `json:"remoteUrl,omitempty"`
-	DurationSec  int    `json:"durationSec,omitempty"`
-	Width        int    `json:"width,omitempty"`
-	Height       int    `json:"height,omitempty"`
-	CID          int64  `json:"cid,omitempty"`
-	MediaID      string `json:"mediaId,omitempty"`
-	LivePhoto    bool   `json:"livePhoto,omitempty"`
-	GIF          bool   `json:"gif,omitempty"`
+	Kind             string `json:"kind"` // "image" | "video"
+	Label            string `json:"label"`
+	Sublabel         string `json:"sublabel,omitempty"`
+	LocalItemKey     string `json:"localItemKey,omitempty"`
+	LocalRelPath     string `json:"localRelPath,omitempty"`
+	PlayRelPath      string `json:"playRelPath,omitempty"`
+	StageConflictID  string `json:"stageConflictId,omitempty"`
+	StageRelPath     string `json:"stageRelPath,omitempty"`
+	StagePlayRelPath string `json:"stagePlayRelPath,omitempty"`
+	RemoteURL        string `json:"remoteUrl,omitempty"`
+	DurationSec      int    `json:"durationSec,omitempty"`
+	Width            int    `json:"width,omitempty"`
+	Height           int    `json:"height,omitempty"`
+	CID              int64  `json:"cid,omitempty"`
+	MediaID          string `json:"mediaId,omitempty"`
+	LivePhoto        bool   `json:"livePhoto,omitempty"`
+	GIF              bool   `json:"gif,omitempty"`
 }
 
 // ConflictMediaPairDTO aligns one local media/part slot side-by-side with its remote counterpart.
@@ -146,6 +168,8 @@ type CacheConflictDiffDTO struct {
 	RemoteError         string                 `json:"remoteError,omitempty"`
 	AutoResolved        bool                   `json:"autoResolved,omitempty"`
 	AutoResolvedMessage string                 `json:"autoResolvedMessage,omitempty"`
+	UsingStagedSnapshot bool                   `json:"usingStagedSnapshot,omitempty"`
+	LiveExpiredFallback bool                   `json:"liveExpiredFallback,omitempty"`
 }
 
 // ConflictService manages V1-vs-V2 cache conflicts on desktop installations.
@@ -153,6 +177,9 @@ type ConflictService interface {
 	ListCacheConflicts() ([]CacheConflictDTO, error)
 	PendingCacheConflictCount() int
 	InspectCacheConflictDiff(ctx context.Context, id string) (CacheConflictDiffDTO, error)
+	RefreshCacheConflictDiff(ctx context.Context, id string) (CacheConflictDiffDTO, error)
+	PreCacheConflict(ctx context.Context, id string) error
+	ConflictStageMediaPath(conflictID, relPath string) (string, error)
 	ResolveCacheConflict(ctx context.Context, id, choice string) error
 	ResolveAllCacheConflicts(ctx context.Context, choice string) (ConflictBatchResult, error)
 }

@@ -144,6 +144,8 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 			return degErr
 		}
 		if isConflict {
+			detailCopy := detail
+			notice.PrefetchedVideo = &detailCopy
 			m.emitConflict(notice)
 			return ErrConflictDetected
 		}
@@ -1616,6 +1618,8 @@ func (m *Manager) executeSupplementTask(ctx context.Context, t *Task) error {
 				return degErr
 			}
 			if isConflict {
+				detailCopy := detail
+				notice.PrefetchedVideo = &detailCopy
 				m.emitConflict(notice)
 				return ErrConflictDetected
 			}
@@ -1720,6 +1724,8 @@ func (m *Manager) executeUpgradeTask(ctx context.Context, t *Task) error {
 				return degErr
 			}
 			if isConflict {
+				detailCopy := detail
+				notice.PrefetchedVideo = &detailCopy
 				m.emitConflict(notice)
 				return ErrConflictDetected
 			}

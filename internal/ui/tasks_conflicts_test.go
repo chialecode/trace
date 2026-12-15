@@ -32,6 +32,7 @@ type conflictsBackendStub struct {
 	tasks           []download.Task
 	conflicts       []service.CacheConflictDTO
 	resolveCalls    []conflictResolveCall
+	preCacheCalls   []string
 	batchCalls      []string
 	nextResolveErr  error
 	nextBatchRes    service.ConflictBatchResult
@@ -135,6 +136,19 @@ func (b *conflictsBackendStub) ResolveCacheConflict(ctx context.Context, id, cho
 		}
 	}
 	b.conflicts = filtered
+	return nil
+}
+
+func (b *conflictsBackendStub) PreCacheConflict(_ context.Context, id string) error {
+	b.mu.Lock()
+	b.preCacheCalls = append(b.preCacheCalls, id)
+	for i := range b.conflicts {
+		if b.conflicts[i].ID == id {
+			b.conflicts[i].StageState = service.ConflictStageStateReady
+			b.conflicts[i].StageError = ""
+		}
+	}
+	b.mu.Unlock()
 	return nil
 }
 
@@ -793,5 +807,82 @@ func TestTasksConflictsMaxOneAccentButtonPerRegion(t *testing.T) {
 		if accentCount != 1 {
 			t.Fatalf("card %s accent button count = %d, want strictly 1 (docs/ui.md §3)", cardID, accentCount)
 		}
+	}
+}
+
+func TestTasksConflictsStageBadgesPreCacheActionAndDegradedReplaceGuard(t *testing.T) {
+	t.Parallel()
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+
+	rawBackend := app.backend.(*service.Backend)
+	_, _ = rawBackend.ImportCookie(context.Background(), "SESSDATA=synth; bili_jct=csrf; DedeUserID=12345", "")
+	saved := seedSyntheticLocalConflictItem(t, rawBackend)
+
+	stub := &conflictsBackendStub{
+		BackendAPI: rawBackend,
+		raw:        rawBackend,
+		conflicts: []service.CacheConflictDTO{
+			{
+				ID: "c_ready", ItemKey: saved.ItemKey, Site: "bilibili", Kind: "video", TargetID: saved.RawID,
+				Title: "已预缓存条目标题", ReasonKind: service.ConflictReasonParts, ReasonLabel: "分P变更",
+				LocalSummary: "共 1 P", RemoteSummary: "共 2 P", State: service.ConflictStatePending,
+				StageState: service.ConflictStageStateReady,
+			},
+			{
+				ID: "c_deg_part", ItemKey: saved.ItemKey, Site: "weibo", Kind: "dynamic", TargetID: "5001",
+				Title: "降级部分预缓存条目", ReasonKind: service.ConflictReasonMedia, ReasonLabel: "媒体替换",
+				LocalSummary: "2 张图片", RemoteSummary: "2 张图片（1 项降级）", State: service.ConflictStatePending,
+				StageState: service.ConflictStageStatePartial, StageDegraded: true, StageMissingCount: 1,
+			},
+			{
+				ID: "c_failed", ItemKey: saved.ItemKey, Site: "x", Kind: "dynamic", TargetID: "18001",
+				Title: "预缓存失败条目", ReasonKind: service.ConflictReasonText, ReasonLabel: "正文编辑",
+				LocalSummary: "旧版正文", RemoteSummary: "新版正文", State: service.ConflictStatePending,
+				StageState: service.ConflictStageStateFailed, StageError: "源站暂时不可访问",
+			},
+		},
+	}
+	app.backend = stub
+	posted := make(chan func(), 64)
+	app.BindEventLoop(func(fn func()) { posted <- fn })
+	app.OpenTasksConflicts()
+
+	tt := newTestTester(app.View, 1280, 960)
+	drainPosted(posted)
+	tt.Frame()
+
+	for _, want := range []string{"已预缓存新版", "新版部分预缓存（缺 1 项）", "预缓存失败"} {
+		if !tt.HasText(want) {
+			t.Errorf("missing expected stage badge text %q", want)
+		}
+	}
+
+	// Clicking 用新版替换 on StageDegraded partial conflict MUST NOT open inline confirm bar!
+	tt.Click("用新版替换：c_deg_part")
+	tt.Frame()
+	if app.ConflictReplaceConfirmID == "c_deg_part" {
+		t.Fatal("用新版替换 must remain disabled on degraded partial conflict")
+	}
+
+	// Clicking 重新预缓存 on failed conflict triggers PreCacheConflict and updates badge!
+	tt.Click("重新预缓存：c_failed")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		drainPosted(posted)
+		tt.Frame()
+		stub.mu.Lock()
+		n := len(stub.preCacheCalls)
+		stub.mu.Unlock()
+		if n > 0 && !app.isPending("conflict-precache:c_failed") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	stub.mu.Lock()
+	calls := append([]string(nil), stub.preCacheCalls...)
+	stub.mu.Unlock()
+	if len(calls) != 1 || calls[0] != "c_failed" {
+		t.Fatalf("preCacheCalls = %+v, want [c_failed]", calls)
 	}
 }

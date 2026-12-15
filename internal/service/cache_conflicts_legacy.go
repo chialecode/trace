@@ -52,6 +52,9 @@ func (b *Backend) reconcileLegacyInlineURLConflicts() {
 		if rec.ReasonKind == ConflictReasonMedia && strings.EqualFold(strings.TrimSpace(rec.Site), "x") {
 			if matchesXUnstitchedThreadConflictFingerprint(rec, localMeta) {
 				if b.conflicts.removePendingByReasonIfMatching(rec.ID, ConflictReasonMedia, rec.RemoteFingerprint) {
+					if rec.StageDirName != "" {
+						b.removeConflictStageDirForItem(rec.ItemKey, rec.StageDirName)
+					}
 					resolvedSites = append(resolvedSites, rec.Site)
 					resolvedKeys = append(resolvedKeys, rec.ItemKey)
 				}
@@ -90,6 +93,9 @@ func (b *Backend) reconcileLegacyInlineURLConflicts() {
 			continue
 		}
 		if b.conflicts.removePendingByReasonIfMatching(rec.ID, rec.ReasonKind, rec.RemoteFingerprint) {
+			if rec.StageDirName != "" {
+				b.removeConflictStageDirForItem(rec.ItemKey, rec.StageDirName)
+			}
 			resolvedSites = append(resolvedSites, rec.Site)
 			resolvedKeys = append(resolvedKeys, rec.ItemKey)
 			libraryChangedKeys = append(libraryChangedKeys, rec.ItemKey)

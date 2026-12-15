@@ -48,6 +48,98 @@ var (
 
 type conflictResolutionCtxKey struct{}
 type forceOverwriteCtxKey struct{}
+type conflictStageCaptureCtxKey struct{}
+
+// Conflict stage manifest constants (DEC-108).
+const (
+	ConflictStageManifestFile = "stage-manifest.json"
+	ConflictStageManifestVer  = 1
+
+	ConflictStageStatusReady   = "ready"
+	ConflictStageStatusPartial = "partial"
+)
+
+// StagedLinkedVideo describes a Bilibili dynamic's linked video staged inside
+// "<stageDir>/linked/<bvid>/" (or already present complete in library).
+type StagedLinkedVideo struct {
+	BVID      string               `json:"bvid"`
+	ItemKey   string               `json:"itemKey"`
+	SubDir    string               `json:"subDir,omitempty"`
+	Status    string               `json:"status"` // "ready" | "partial"
+	Meta      library.ItemMetadata `json:"meta"`
+	AlreadyIn bool                 `json:"alreadyIn,omitempty"`
+}
+
+// ConflictStageManifest is persisted as "<stageDir>/stage-manifest.json"
+// (NEVER "item.json") to describe a pre-cached V2 conflict snapshot on disk.
+type ConflictStageManifest struct {
+	Version           int                  `json:"version"`
+	ConflictID        string               `json:"conflictId"`
+	ItemKey           string               `json:"itemKey"`
+	RemoteFingerprint string               `json:"remoteFingerprint"`
+	StagedAt          string               `json:"stagedAt"`
+	Status            string               `json:"status"` // "ready" | "partial"
+	Degraded          bool                 `json:"degraded,omitempty"`
+	DegradedReason    string               `json:"degradedReason,omitempty"`
+	Meta              library.ItemMetadata `json:"meta"`
+	LinkedVideos      []StagedLinkedVideo  `json:"linkedVideos,omitempty"`
+}
+
+// ConflictStageRequest parameterizes Manager.StageConflictSnapshot across all 4 sites.
+// Optional transient prefetched payloads avoid extra JSON API calls at detection time.
+type ConflictStageRequest struct {
+	ConflictID        string
+	ItemKey           string
+	Site              site.ID
+	Kind              string
+	TargetID          string
+	RemoteFingerprint string
+	Via               *library.ItemVia
+	Source            string // "auto" | "queue" | "manual" (defaults to "auto")
+
+	// Transient in-memory prefetched payloads (0 extra JSON API calls when provided).
+	WorkPlan *WorkDownloadPlan
+	Video    *site.VideoDetail
+	Dynamic  *site.DynamicItem
+}
+
+// ConflictStageResult reports the sanitized summary of a verified conflict stage snapshot.
+type ConflictStageResult struct {
+	StageDirName      string
+	StagedFingerprint string
+	StagedAt          string
+	Status            string // "ready" | "partial"
+	Degraded          bool
+	DegradedReason    string
+	MissingCount      int
+	FileCount         int
+	TotalBytes        int64
+	Manifest          ConflictStageManifest
+}
+
+type conflictStageCapture struct {
+	stageDir     string
+	meta         library.ItemMetadata
+	hasMeta      bool
+	degraded     bool
+	degradedMsg  string
+	linkedVideos []StagedLinkedVideo
+}
+
+func withConflictStageCapture(ctx context.Context, cap *conflictStageCapture) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, conflictStageCaptureCtxKey{}, cap)
+}
+
+func conflictStageCaptureFromContext(ctx context.Context) *conflictStageCapture {
+	if ctx == nil {
+		return nil
+	}
+	v, _ := ctx.Value(conflictStageCaptureCtxKey{}).(*conflictStageCapture)
+	return v
+}
 
 // WithConflictResolution tags ctx with an explicit conflict resolution mode
 // ("keep_both" or "use_remote") so download entrypoints permit staged V2 execution.
@@ -146,6 +238,12 @@ type ConflictNotice struct {
 	RemoteSummary     string
 	RemoteFingerprint string
 	Via               *library.ItemVia
+
+	// Transient in-memory prefetched payloads carried from download tripwires
+	// for zero-extra-API detection-time pre-caching (NEVER persisted to disk).
+	PrefetchedWorkPlan *WorkDownloadPlan `json:"-"`
+	PrefetchedVideo    *site.VideoDetail `json:"-"`
+	PrefetchedDynamic  *site.DynamicItem `json:"-"`
 }
 
 // SetConflictHandler registers an optional callback invoked when the download

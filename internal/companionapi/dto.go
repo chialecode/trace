@@ -696,19 +696,23 @@ type ConflictsResponse struct {
 
 // ConflictDTO is one pending/failed V1-vs-V2 cache conflict.
 type ConflictDTO struct {
-	ID            string `json:"id"`
-	ItemKey       string `json:"itemKey"`
-	Site          string `json:"site"`
-	Kind          string `json:"kind"`
-	AuthorName    string `json:"authorName,omitempty"`
-	Title         string `json:"title"`
-	DetectedAt    string `json:"detectedAt"`
-	ReasonKind    string `json:"reasonKind"`
-	ReasonLabel   string `json:"reasonLabel"`
-	LocalSummary  string `json:"localSummary"`
-	RemoteSummary string `json:"remoteSummary"`
-	State         string `json:"state"`
-	LastError     string `json:"lastError,omitempty"`
+	ID                string `json:"id"`
+	ItemKey           string `json:"itemKey"`
+	Site              string `json:"site"`
+	Kind              string `json:"kind"`
+	AuthorName        string `json:"authorName,omitempty"`
+	Title             string `json:"title"`
+	DetectedAt        string `json:"detectedAt"`
+	ReasonKind        string `json:"reasonKind"`
+	ReasonLabel       string `json:"reasonLabel"`
+	LocalSummary      string `json:"localSummary"`
+	RemoteSummary     string `json:"remoteSummary"`
+	State             string `json:"state"`
+	LastError         string `json:"lastError,omitempty"`
+	StageState        string `json:"stageState,omitempty"`
+	StageError        string `json:"stageError,omitempty"`
+	StageMissingCount int    `json:"stageMissingCount,omitempty"`
+	StageDegraded     bool   `json:"stageDegraded,omitempty"`
 }
 
 // TransfersResponse is GET /api/v1/transfers (read-only on mobile MVP).

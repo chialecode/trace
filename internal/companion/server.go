@@ -1988,19 +1988,23 @@ func (s *Server) handleConflicts(w http.ResponseWriter) {
 	items := make([]companionapi.ConflictDTO, 0, len(list))
 	for _, c := range list {
 		items = append(items, companionapi.ConflictDTO{
-			ID:            c.ID,
-			ItemKey:       c.ItemKey,
-			Site:          c.Site,
-			Kind:          c.Kind,
-			AuthorName:    c.AuthorName,
-			Title:         c.Title,
-			DetectedAt:    c.DetectedAt,
-			ReasonKind:    c.ReasonKind,
-			ReasonLabel:   c.ReasonLabel,
-			LocalSummary:  c.LocalSummary,
-			RemoteSummary: c.RemoteSummary,
-			State:         c.State,
-			LastError:     c.LastError,
+			ID:                c.ID,
+			ItemKey:           c.ItemKey,
+			Site:              c.Site,
+			Kind:              c.Kind,
+			AuthorName:        c.AuthorName,
+			Title:             c.Title,
+			DetectedAt:        c.DetectedAt,
+			ReasonKind:        c.ReasonKind,
+			ReasonLabel:       c.ReasonLabel,
+			LocalSummary:      c.LocalSummary,
+			RemoteSummary:     c.RemoteSummary,
+			State:             c.State,
+			LastError:         c.LastError,
+			StageState:        c.StageState,
+			StageError:        c.StageError,
+			StageMissingCount: c.StageMissingCount,
+			StageDegraded:     c.StageDegraded,
 		})
 	}
 	writeJSON(w, http.StatusOK, companionapi.ConflictsResponse{Items: items})
