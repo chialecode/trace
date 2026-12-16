@@ -126,7 +126,7 @@ PR 的“验证”一节记命令、退出码、样本、实际观察、被测�
 - 阶段编号（`M1`～，M 表示 Milestone，DEC-034）只用于路线与验收：人读标签大写，机器标识中的阶段部分小写，命令行阶段参数接受大小写并规范化为小写（DEC-035）；阶段编号独立于 GitHub PR 与 issue 编号（DEC-036）。
 - 提交前按明确路径暂存，审阅差异，运行相关门禁和 `git diff --check`。消息格式 `type(scope): 具体结果`，正文写最终行为、验证和限制，不写未经验收的“完成”。
 - push 与建 PR 长期授权；低风险 PR 由 Agent 在 CI 与独立审查通过后用 `gh pr merge <号> --squash --match-head-commit <头提交>` 合并，[高风险](workflow.md#high-risk) PR 由用户合并；发布正式版、改远端设置与规则集、改写已推送历史需要用户对具体动作授权（改写时用指定旧 SHA 的 `--force-with-lease`）。
-- push 只推指定分支，不用 `--all`/`--mirror`，不推备份分支和 `dist/` 包；不轮询长挂命令（如 `gh pr checks --watch`）。
+- push 只推指定分支，不用 `--all`/`--mirror`，不推备份分支和 `dist/` 包；请求频率见 [4.3](#github-requests)。
 - 本仓设置 `core.autocrlf=false`、`pull.ff=only`、`fetch.prune=true`，并执行一次 `git config --local core.hooksPath .githooks` 启用 [`pre-push`](../../.githooks/pre-push)：先清理 Git hook 注入的 `GIT_*` 环境变量，再在每次 `git push` 前自动跑 `go run ./tools/check -fast`（完整回归与发布前仍运行 `go run ./tools/check`）。确需跳过时用 `git push --no-verify`，并在 PR 里写明原因；hook 不代替远端规则集。
 
 <a id="remote"></a>
@@ -150,6 +150,18 @@ CI 文件 `.github/workflows/ci.yml` 的 job 名必须是 `repository-quality`�
 | `build` | `windows-2025`，`release` 环境 | `contents: read` | 依赖 `check` 且仅在 `refs/heads/main` 与 `run_heavy == 'true'` 时运行；缓存 Go 与 NSIS，运行 `go run ./tools/release` 完成全量 Windows 检查、构建、签名与 `trace-test` 演练；私钥 secret `MYGO_UPDATER_PRIVATE_KEY` 仅出现在这一步；产物（`dist/trace/` 与 `artifacts/release/`）经 `actions/upload-artifact` 保留 7 天（`if-no-files-found: error`） |
 
 Action 一律固定完整 SHA（`actions/checkout` v7.0.1 且 `persist-credentials: false`、`actions/cache` v6.1.0、`actions/upload-artifact` v7.0.2），不使用 `download-artifact`、不加 `setup-go`（Go 用 `GOTOOLCHAIN=auto`），不引入第三方 Action。上述契约由 `tools/release/workflow_test.go` 静态检查（工作流名与并发组、触发器、双 job 与运行器、仅只读权限、`refs/heads/main` 与 `run_heavy` 守卫、每周漏洞审计、7 天产物保留、无 `publish` / `download-artifact` / `gh release` / `TRACE_RELEASE_PUBLISH`、secret 仅在签名步骤，以及 `ci.yml` / `actions-policy.json` / `PULL_REQUEST_TEMPLATE.md` 契约）。仓库侧的设置（`release` 环境只允许 `main` 部署、secret `MYGO_UPDATER_PRIVATE_KEY`、Action 允许列表）已在 2026-11-09 完成（新增 `actions/cache@*` 须同步到远端允许列表）；私钥备份见 旧记录 20。正式版发布仅在本机经用户当次授权后手动执行 `tools/release -publish`。
+
+<a id="github-requests"></a>
+### 4.3 GitHub 请求频率
+
+`gh` 命令、GitHub API、网页操作，以及对 GitHub 远端的 `git fetch`、`pull`、`push`，都记在同一个 GitHub 账号上，所有仓库、所有 Agent 共用。为降低被 GitHub 限流、标记或暂停的风险，按下面执行：
+
+- **串行**：同一时间只发一个 GitHub 请求；不并行调用，不用 `&`、`xargs -P` 或并行工具调用批量发。
+- **写操作有间隔、有上限**：建、改、关 issue 或 PR，评论、打标签、合并、重跑 CI、发版都算写操作。相邻两次至少间隔 10 秒，一个任务累计不超过 20 次；一次要处理 10 个以上 issue 或 PR 的批量整理，先征得用户同意再分批做。不自动循环开关 PR、刷标签或发相同评论。
+- **不轮询**：不运行 `gh pr checks --watch`、`gh run watch` 等长挂命令，不写循环查询，不建定时查询 GitHub 的任务。查同一个 PR 的 CI 状态，相邻至少间隔 5 分钟，等待期间先做别的事；超过 1 小时仍没有结果，停止查询并告知用户。
+- **读请求合并、复用**：一次 `--json` 取齐所需字段；本地 Git 或已有输出里有的信息不再查远端；列表查询加 `--limit`，不用 `--paginate` 遍历全部 issue、PR 或 Actions 记录。
+- **Git 远端**：`git fetch`、`pull` 只在开工、合并前、合并后按需各做一次；本地验证完再一次性 push 有效进展，不循环 fetch 或 push，不为每个小改动单独 push。
+- **出错即停**：遇到 403、429、`rate limit`、`secondary rate limit`、`abuse`，或账号被标记、暂停的提示，立即停止全部 GitHub 请求，不自动重试，不换账号或令牌绕过，把发生时间和错误信息报告给用户。
 
 <a id="generated-outputs"></a>
 ## 5. 生成物

@@ -46,4 +46,4 @@
 - 真实站点请求只在[真实站点请求](docs/dev-rules/workflow.md#site-requests)写明的授权、对象与额度内进行，经 `internal/sitecheck` 账本在发出前拒绝超额；遇到挑战、限流或权限不明立即停止，不重试、不碰验证码。
 - 默认有界验证：单轮约 10 分钟，长测先请用户授权（[有界验证](docs/dev-rules/engineering.md#bounded-validation)）；测试、截图与冒烟一律安静运行（[安静测试](docs/dev-rules/engineering.md#quiet-tests)）。缺环境如实记 `not-run`，不写成通过，不靠删除或弱化测试来通过。
 - MVP 按完整可用流程切分；数据正确、凭证隔离、真实状态不因 MVP 放宽。同一事实只有一个正本：代码说明现在怎样，需求和设计说明应当怎样。
-- 远端：push 与建 PR 长期授权；合并按上面的规则；改远端设置、规则集、签名密钥、发布正式版与改写远端历史需要用户对具体动作授权。
+- 远端：push 与建 PR 长期授权；合并按上面的规则；改远端设置、规则集、签名密钥、发布正式版与改写远端历史需要用户对具体动作授权。GitHub 请求串行、低频、有上限，不轮询，遇到限流立即停止（[GitHub 请求频率](docs/dev-rules/engineering.md#github-requests)）。
