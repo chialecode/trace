@@ -817,7 +817,7 @@ func TestDownloadRangeDialTimePrivateIPBlockStopsImmediatelyWithoutRotation(t *t
 		return http.DefaultClient.Do(req)
 	}
 
-	_, _, _, _, err = mgr.downloadRangeAttempt(
+	_, _, _, err = mgr.downloadRange(
 		context.Background(),
 		spec,
 		[]string{"https://private-target.bilivideo.com/v.m4s", goodMirror.URL + "/v.m4s"},
@@ -835,8 +835,8 @@ func TestDownloadRangeDialTimePrivateIPBlockStopsImmediatelyWithoutRotation(t *t
 func TestFailedHostNormalizationAndRefreshDeduplication(t *testing.T) {
 	t.Parallel()
 	// Explicit :443 failed host must match refreshed bare host, and vice versa.
-	failedFromExplicit443 := make(map[string]bool)
-	addFailedHost(failedFromExplicit443, "https://upos-sz-mirrorhw.bilivideo.com:443/v.m4s?sig=old", "upos-sz-mirrorhw.bilivideo.com")
+	var failedFromExplicit443 hostKeySet
+	failedFromExplicit443.addFailure("https://upos-sz-mirrorhw.bilivideo.com:443/v.m4s?sig=old", "upos-sz-mirrorhw.bilivideo.com")
 	if !allValidURLsOnFailedHosts([]string{"https://upos-sz-mirrorhw.bilivideo.com/v.m4s?sig=new"}, failedFromExplicit443, nil) {
 		t.Fatal("expected :443 failed host to match refreshed bare host")
 	}
@@ -847,15 +847,15 @@ func TestFailedHostNormalizationAndRefreshDeduplication(t *testing.T) {
 		t.Fatal("healthy different host must NOT be treated as already failed")
 	}
 
-	failedFromBare := make(map[string]bool)
-	addFailedHost(failedFromBare, "https://upos-sz-mirrorhw.bilivideo.com/v.m4s?sig=old", "upos-sz-mirrorhw.bilivideo.com")
+	var failedFromBare hostKeySet
+	failedFromBare.addFailure("https://upos-sz-mirrorhw.bilivideo.com/v.m4s?sig=old", "upos-sz-mirrorhw.bilivideo.com")
 	if !allValidURLsOnFailedHosts([]string{"https://upos-sz-mirrorhw.bilivideo.com:443/v.m4s?sig=new"}, failedFromBare, nil) {
 		t.Fatal("expected bare failed host to match refreshed :443 host")
 	}
 
 	// Non-default ports (e.g. :8080 vs :8081 or ephemeral localhost ports) stay distinct.
-	failedNonDefault := make(map[string]bool)
-	addFailedHost(failedNonDefault, "http://127.0.0.1:50001/v.m4s", "127.0.0.1")
+	var failedNonDefault hostKeySet
+	failedNonDefault.addFailure("http://127.0.0.1:50001/v.m4s", "127.0.0.1")
 	if !allValidURLsOnFailedHosts([]string{"http://127.0.0.1:50001/v.m4s?sig=new"}, failedNonDefault, nil) {
 		t.Fatal("expected exact non-default port host to match")
 	}

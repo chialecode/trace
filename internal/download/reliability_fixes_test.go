@@ -410,28 +410,32 @@ func TestCanonicalMediaResourceKey(t *testing.T) {
 
 	sameCases := []struct {
 		name string
+		fn   func(string) string
 		a    string
 		b    string
 	}{
 		{
 			name: "weibo_resigned_livephoto_redirector",
+			fn:   canonicalMediaResourceKeyForSite(site.Weibo),
 			a:    "https://video.weibo.com/media/play?livephoto=" + url.QueryEscape("https://livephoto.us.sinaimg.cn/001synth.mov?Expires=1700000001&ssig=SYNTH_SIG_A&KID=unistore,video"),
 			b:    "https://video.weibo.com/media/play?livephoto=" + url.QueryEscape("https://livephoto.us.sinaimg.cn/001synth.mov?KID=unistore,video&Expires=1700000099&ssig=SYNTH_SIG_B"),
 		},
 		{
 			name: "direct_signed_cdn_url_ephemeral_params_and_case",
+			fn:   canonicalMediaResourceKey,
 			a:    "https://CDN.Example.COM:443/path/clip.mov?Expires=100&ssig=AAA&KID=unistore,video&sign=s1&deadline=10&x-expires=1&x-signature=x1&auth_key=k1&t=1&e=2&osign=o1&timestamp=9",
 			b:    "https://cdn.example.com/path/clip.mov?KID=unistore,video&expires=200&SSIG=BBB&signature=s2",
 		},
 		{
 			name: "douyin_same_video_id_resigned",
+			fn:   canonicalMediaResourceKey,
 			a:    "https://www.douyin.com/aweme/v1/play/?video_id=v0200synth1&ratio=1080p&sign=OLD&expires=100",
 			b:    "https://www.douyin.com/aweme/v1/play/?ratio=1080p&video_id=v0200synth1&sign=NEW&expires=200",
 		},
 	}
 	for _, tc := range sameCases {
 		t.Run("same/"+tc.name, func(t *testing.T) {
-			ka, kb := canonicalMediaResourceKey(tc.a), canonicalMediaResourceKey(tc.b)
+			ka, kb := tc.fn(tc.a), tc.fn(tc.b)
 			if ka == "" || ka != kb {
 				t.Fatalf("canonical keys differ:\n  a=%q\n  b=%q", ka, kb)
 			}
@@ -440,38 +444,44 @@ func TestCanonicalMediaResourceKey(t *testing.T) {
 
 	diffCases := []struct {
 		name string
+		fn   func(string) string
 		a    string
 		b    string
 	}{
 		{
 			name: "weibo_livephoto_distinct_inner_path",
+			fn:   canonicalMediaResourceKeyForSite(site.Weibo),
 			a:    "https://video.weibo.com/media/play?livephoto=" + url.QueryEscape("https://livephoto.us.sinaimg.cn/001synth.mov?Expires=100&ssig=AAA&KID=unistore,video"),
 			b:    "https://video.weibo.com/media/play?livephoto=" + url.QueryEscape("https://livephoto.us.sinaimg.cn/002synth.mov?Expires=100&ssig=AAA&KID=unistore,video"),
 		},
 		{
 			name: "douyin_distinct_video_id",
+			fn:   canonicalMediaResourceKey,
 			a:    "https://www.douyin.com/aweme/v1/play/?video_id=v0200synth1&ratio=1080p&sign=AAA",
 			b:    "https://www.douyin.com/aweme/v1/play/?video_id=v0200synth2&ratio=1080p&sign=AAA",
 		},
 		{
 			name: "x_distinct_format_or_name",
+			fn:   canonicalMediaResourceKey,
 			a:    "https://pbs.twimg.com/media/synth1?format=jpg&name=orig",
 			b:    "https://pbs.twimg.com/media/synth1?format=png&name=orig",
 		},
 		{
 			name: "distinct_host",
+			fn:   canonicalMediaResourceKey,
 			a:    "https://cdn1.example.com/001.mp4?Expires=100&ssig=AAA",
 			b:    "https://cdn2.example.com/001.mp4?Expires=100&ssig=AAA",
 		},
 		{
 			name: "malformed_queries_do_not_collapse",
+			fn:   canonicalMediaResourceKey,
 			a:    "https://cdn.example.com/001.mp4?bad=%ZZ1",
 			b:    "https://cdn.example.com/001.mp4?bad=%ZZ2",
 		},
 	}
 	for _, tc := range diffCases {
 		t.Run("diff/"+tc.name, func(t *testing.T) {
-			ka, kb := canonicalMediaResourceKey(tc.a), canonicalMediaResourceKey(tc.b)
+			ka, kb := tc.fn(tc.a), tc.fn(tc.b)
 			if ka == kb {
 				t.Fatalf("distinct resources unexpectedly collapsed to %q", ka)
 			}
@@ -927,7 +937,7 @@ func TestDownloadRangeResetsRetriesOnForwardProgressAndBoundsTrickle(t *testing.
 
 		streamURL := srv.URL + "/video.mp4"
 		spec := mgr.transportRangeSpec(localhostTransport(site.Weibo), "video", true)
-		n, sha, _, _, err := mgr.downloadRangeAttempt(context.Background(), spec, []string{streamURL}, dest, &task)
+		n, sha, _, err := mgr.downloadRange(context.Background(), spec, []string{streamURL}, dest, &task)
 		if err != nil {
 			t.Fatalf("expected forward-progressing download to complete without network pause, got err=%v (reqs=%d)", err, reqCount.Load())
 		}
@@ -980,7 +990,7 @@ func TestDownloadRangeResetsRetriesOnForwardProgressAndBoundsTrickle(t *testing.
 		}
 
 		spec := mgr.transportRangeSpec(localhostTransport(site.Weibo), "video", true)
-		_, _, _, _, err = mgr.downloadRangeAttempt(context.Background(), spec, []string{srv.URL + "/trickle.mp4"}, dest, &task)
+		_, _, _, err = mgr.downloadRange(context.Background(), spec, []string{srv.URL + "/trickle.mp4"}, dest, &task)
 		var np *networkPauseError
 		if !errors.As(err, &np) {
 			t.Fatalf("err = %v, want *networkPauseError on 16-byte trickle", err)
@@ -1023,7 +1033,7 @@ func TestDownloadRangeResetsRetriesOnForwardProgressAndBoundsTrickle(t *testing.
 		}
 
 		spec := mgr.transportRangeSpec(localhostTransport(site.Weibo), "video", true)
-		_, _, _, _, err = mgr.downloadRangeAttempt(context.Background(), spec, []string{srv.URL + "/capped.mp4"}, dest, &task)
+		_, _, _, err = mgr.downloadRange(context.Background(), spec, []string{srv.URL + "/capped.mp4"}, dest, &task)
 		var np *networkPauseError
 		if !errors.As(err, &np) {
 			t.Fatalf("err = %v, want *networkPauseError after partial-progress reset cap", err)
@@ -1076,7 +1086,7 @@ func TestDownloadRangeResetsRetriesOnForwardProgressAndBoundsTrickle(t *testing.
 		}
 
 		spec := mgr.transportRangeSpec(localhostTransport(site.Weibo), "video", true)
-		n, sha, _, _, err := mgr.downloadRangeAttempt(
+		n, sha, _, err := mgr.downloadRange(
 			context.Background(),
 			spec,
 			[]string{flakySrv.URL + "/stream.mp4", healthySrv.URL + "/stream.mp4"},

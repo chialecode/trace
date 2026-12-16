@@ -89,15 +89,12 @@ func TestRangeMidStreamErrorRetriesActiveURLFirstBeforeRotating(t *testing.T) {
 	task := Task{TaskID: "dl-retry-active", Site: string(site.Douyin), ItemDir: dir}
 	spec := mgr.transportRangeSpec(localhostTransport(site.Douyin), "image", false)
 
-	n, sha, ct, failedHosts, err := mgr.downloadRangeAttempt(
+	n, sha, ct, meta, err := mgr.newRangeSession(spec, dest, &task).runAttempt(
 		context.Background(),
-		spec,
 		[]string{cand0Srv.URL + "/img.jpeg", cand1Srv.URL + "/img.webp"},
-		dest,
-		&task,
 	)
 	if err != nil {
-		t.Fatalf("downloadRangeAttempt failed: %v", err)
+		t.Fatalf("runAttempt failed: %v", err)
 	}
 	if n != int64(len(jpegData)) || sha != hex.EncodeToString(wantSHA[:]) || ct != "image/jpeg" {
 		t.Fatalf("got (n=%d, sha=%s, ct=%q), want (%d, %s, image/jpeg)", n, sha, ct, len(jpegData), hex.EncodeToString(wantSHA[:]))
@@ -108,8 +105,8 @@ func TestRangeMidStreamErrorRetriesActiveURLFirstBeforeRotating(t *testing.T) {
 	if isMediaHostCooledDown(mgr, site.Douyin, cand0Srv.URL+"/img.jpeg") {
 		t.Fatalf("healthy cand0 host was cooled down despite recovering on first retry")
 	}
-	if len(failedHosts) != 0 {
-		t.Fatalf("expected empty failedHosts on single transient retry recovery, got %v", failedHosts)
+	if len(meta.failedHosts) != 0 {
+		t.Fatalf("expected empty failedHosts on single transient retry recovery, got %v", meta.failedHosts)
 	}
 	rangeMu.Lock()
 	gotRanges := append([]string(nil), cand0Ranges...)
@@ -172,9 +169,9 @@ func TestRangeRotationAcrossDifferentSizeCandidatesResetsCleanlyWithoutHostCoold
 			unusedSrv.URL + "/3.webp",
 			unusedSrv.URL + "/4.webp",
 		}
-		n, sha, ct, failedHosts, err := mgr.downloadRangeAttempt(context.Background(), spec, urls, dest, &task)
+		n, sha, ct, meta, err := mgr.newRangeSession(spec, dest, &task).runAttempt(context.Background(), urls)
 		if err != nil {
-			t.Fatalf("downloadRangeAttempt failed: %v", err)
+			t.Fatalf("runAttempt failed: %v", err)
 		}
 		if n != int64(len(webpData)) || sha != hex.EncodeToString(wantWebPSHA[:]) {
 			t.Fatalf("got (n=%d, sha=%s), want (%d, %s)", n, sha, len(webpData), hex.EncodeToString(wantWebPSHA[:]))
@@ -192,8 +189,8 @@ func TestRangeRotationAcrossDifferentSizeCandidatesResetsCleanlyWithoutHostCoold
 		if isMediaHostCooledDown(mgr, site.Douyin, cand1Srv.URL+"/1.webp") {
 			t.Fatalf("healthy cand1 host was poisoned in hostCooldowns")
 		}
-		if urlMatchesFailedHost(cand1Srv.URL+"/1.webp", failedHosts) {
-			t.Fatalf("healthy cand1 host was recorded in failedHosts: %v", failedHosts)
+		if meta.failedHosts.containsURL(cand1Srv.URL + "/1.webp") {
+			t.Fatalf("healthy cand1 host was recorded in failedHosts: %v", meta.failedHosts)
 		}
 		if !isMediaHostCooledDown(mgr, site.Douyin, cand0Srv.URL+"/0.jpeg") {
 			t.Fatalf("failing cand0 host was not recorded in hostCooldowns")
@@ -235,21 +232,18 @@ func TestRangeRotationAcrossDifferentSizeCandidatesResetsCleanlyWithoutHostCoold
 		task := Task{TaskID: "dl-multi-rep-large", Site: string(site.Douyin), ItemDir: dir}
 		spec := mgr.transportRangeSpec(localhostTransport(site.Douyin), "image", false)
 
-		n, sha, ct, failedHosts, err := mgr.downloadRangeAttempt(
+		n, sha, ct, meta, err := mgr.newRangeSession(spec, dest, &task).runAttempt(
 			context.Background(),
-			spec,
 			[]string{cand0Srv.URL + "/0.webp", cand1Srv.URL + "/1.jpeg"},
-			dest,
-			&task,
 		)
 		if err != nil {
-			t.Fatalf("downloadRangeAttempt failed: %v", err)
+			t.Fatalf("runAttempt failed: %v", err)
 		}
 		if n != int64(len(largeData)) || sha != hex.EncodeToString(wantLargeSHA[:]) || ct != "image/jpeg" {
 			t.Fatalf("got (n=%d, sha=%s, ct=%q), want (%d, %s, image/jpeg)", n, sha, ct, len(largeData), hex.EncodeToString(wantLargeSHA[:]))
 		}
-		if isMediaHostCooledDown(mgr, site.Douyin, cand1Srv.URL+"/1.jpeg") || urlMatchesFailedHost(cand1Srv.URL+"/1.jpeg", failedHosts) {
-			t.Fatalf("healthy larger cand1 was cooled down or added to failedHosts: %v", failedHosts)
+		if isMediaHostCooledDown(mgr, site.Douyin, cand1Srv.URL+"/1.jpeg") || meta.failedHosts.containsURL(cand1Srv.URL+"/1.jpeg") {
+			t.Fatalf("healthy larger cand1 was cooled down or added to failedHosts: %v", meta.failedHosts)
 		}
 	})
 
@@ -290,15 +284,12 @@ func TestRangeRotationAcrossDifferentSizeCandidatesResetsCleanlyWithoutHostCoold
 		task := Task{TaskID: "dl-multi-rep-416", Site: string(site.Douyin), ItemDir: dir}
 		spec := mgr.transportRangeSpec(localhostTransport(site.Douyin), "image", false)
 
-		n, sha, ct, failedHosts, err := mgr.downloadRangeAttempt(
+		n, sha, ct, meta, err := mgr.newRangeSession(spec, dest, &task).runAttempt(
 			context.Background(),
-			spec,
 			[]string{cand0Srv.URL + "/0.jpeg", cand1Srv.URL + "/1.webp", unusedSrv.URL + "/2.webp"},
-			dest,
-			&task,
 		)
 		if err != nil {
-			t.Fatalf("downloadRangeAttempt failed: %v", err)
+			t.Fatalf("runAttempt failed: %v", err)
 		}
 		if n != int64(len(shortWebP)) || sha != hex.EncodeToString(wantShortSHA[:]) || ct != "image/webp" {
 			t.Fatalf("got (n=%d, sha=%s, ct=%q), want (%d, %s, image/webp)", n, sha, ct, len(shortWebP), hex.EncodeToString(wantShortSHA[:]))
@@ -306,8 +297,8 @@ func TestRangeRotationAcrossDifferentSizeCandidatesResetsCleanlyWithoutHostCoold
 		if unusedHits.Load() != 0 {
 			t.Fatalf("unusedHits = %d, want 0 (416 on rotated shorter candidate must stay on cand1)", unusedHits.Load())
 		}
-		if isMediaHostCooledDown(mgr, site.Douyin, cand1Srv.URL+"/1.webp") || urlMatchesFailedHost(cand1Srv.URL+"/1.webp", failedHosts) {
-			t.Fatalf("healthy shorter cand1 was poisoned after 416 reset: failedHosts=%v", failedHosts)
+		if isMediaHostCooledDown(mgr, site.Douyin, cand1Srv.URL+"/1.webp") || meta.failedHosts.containsURL(cand1Srv.URL+"/1.webp") {
+			t.Fatalf("healthy shorter cand1 was poisoned after 416 reset: failedHosts=%v", meta.failedHosts)
 		}
 	})
 }
@@ -366,15 +357,12 @@ func TestRangeMidBodyReadDropInSingleChunkRetriesThenFallsBackCleanly(t *testing
 		task := Task{TaskID: "dl-midbody", Site: string(site.Douyin), ItemDir: dir}
 		spec := mgr.transportRangeSpec(localhostTransport(site.Douyin), "image", false)
 
-		n, sha, ct, failedHosts, err := mgr.downloadRangeAttempt(
+		n, sha, ct, meta, err := mgr.newRangeSession(spec, dest, &task).runAttempt(
 			context.Background(),
-			spec,
 			[]string{cand0Srv.URL + "/img.jpeg", cand1Srv.URL + "/img.webp"},
-			dest,
-			&task,
 		)
 		if err != nil {
-			t.Fatalf("downloadRangeAttempt failed: %v", err)
+			t.Fatalf("runAttempt failed: %v", err)
 		}
 		if !cand0StaysDown {
 			if n != int64(len(jpegData)) || sha != hex.EncodeToString(wantJPEGSHA[:]) || ct != "image/jpeg" {
@@ -394,8 +382,8 @@ func TestRangeMidBodyReadDropInSingleChunkRetriesThenFallsBackCleanly(t *testing
 		if cand0Hits.Load() != 2 {
 			t.Fatalf("cand0Hits = %d, want 2 (initial mid-body drop + 1 active-URL retry)", cand0Hits.Load())
 		}
-		if isMediaHostCooledDown(mgr, site.Douyin, cand1Srv.URL+"/img.webp") || urlMatchesFailedHost(cand1Srv.URL+"/img.webp", failedHosts) {
-			t.Fatalf("healthy cand1 host was cooled down or marked failed: %v", failedHosts)
+		if isMediaHostCooledDown(mgr, site.Douyin, cand1Srv.URL+"/img.webp") || meta.failedHosts.containsURL(cand1Srv.URL+"/img.webp") {
+			t.Fatalf("healthy cand1 host was cooled down or marked failed: %v", meta.failedHosts)
 		}
 	}
 
@@ -440,21 +428,18 @@ func TestRangeResumeExistingPartAgainstDifferentSizeCandidateResetsWithoutPoison
 	}
 	spec := mgr.transportRangeSpec(localhostTransport(site.Douyin), "image", false)
 
-	n, sha, ct, failedHosts, err := mgr.downloadRangeAttempt(
+	n, sha, ct, meta, err := mgr.newRangeSession(spec, dest, &task).runAttempt(
 		context.Background(),
-		spec,
 		[]string{srv.URL + "/fallback.webp"},
-		dest,
-		&task,
 	)
 	if err != nil {
-		t.Fatalf("downloadRangeAttempt failed: %v", err)
+		t.Fatalf("runAttempt failed: %v", err)
 	}
 	if n != int64(len(webpData)) || sha != hex.EncodeToString(wantWebPSHA[:]) || ct != "image/webp" {
 		t.Fatalf("got (%d, %s, %q), want (%d, %s, image/webp)", n, sha, ct, len(webpData), hex.EncodeToString(wantWebPSHA[:]))
 	}
-	if isMediaHostCooledDown(mgr, site.Douyin, srv.URL+"/fallback.webp") || len(failedHosts) != 0 {
-		t.Fatalf("healthy fallback host was poisoned: cooled=%v failedHosts=%v", isMediaHostCooledDown(mgr, site.Douyin, srv.URL+"/fallback.webp"), failedHosts)
+	if isMediaHostCooledDown(mgr, site.Douyin, srv.URL+"/fallback.webp") || len(meta.failedHosts) != 0 {
+		t.Fatalf("healthy fallback host was poisoned: cooled=%v failedHosts=%v", isMediaHostCooledDown(mgr, site.Douyin, srv.URL+"/fallback.webp"), meta.failedHosts)
 	}
 }
 
@@ -493,19 +478,16 @@ func TestRangeSameActiveURLFlappingTotalSizeRotatesAndBoundsResets(t *testing.T)
 	task := Task{TaskID: "dl-flap", Site: string(site.Douyin), ItemDir: dir}
 	spec := mgr.transportRangeSpec(localhostTransport(site.Douyin), "image", false)
 
-	_, _, _, failedHosts, err := mgr.downloadRangeAttempt(
+	_, _, _, meta, err := mgr.newRangeSession(spec, dest, &task).runAttempt(
 		context.Background(),
-		spec,
 		[]string{flappingSrv.URL + "/flap.jpg"},
-		dest,
-		&task,
 	)
 	var np *networkPauseError
 	if !errors.As(err, &np) {
 		t.Fatalf("err = %v, want *networkPauseError after bounded flapping resets", err)
 	}
-	if !isMediaHostCooledDown(mgr, site.Douyin, flappingSrv.URL+"/flap.jpg") || !urlMatchesFailedHost(flappingSrv.URL+"/flap.jpg", failedHosts) {
-		t.Fatalf("same-URL flapping server should be cooled down and marked failed: failedHosts=%v", failedHosts)
+	if !isMediaHostCooledDown(mgr, site.Douyin, flappingSrv.URL+"/flap.jpg") || !meta.failedHosts.containsURL(flappingSrv.URL+"/flap.jpg") {
+		t.Fatalf("same-URL flapping server should be cooled down and marked failed: failedHosts=%v", meta.failedHosts)
 	}
 	if got := reqNum.Load(); got != 10 {
 		t.Fatalf("reqNum = %d, want 10 (5 rounds of chunk0 + flapping chunk1 before fullResets==5)", got)
@@ -541,7 +523,7 @@ func TestRangeMalformedContentRangeAndOversizedImageStillRejected(t *testing.T) 
 		}
 		spec := mgr.transportRangeSpec(localhostTransport(site.Douyin), "image", false)
 
-		_, _, _, _, err := mgr.downloadRangeAttempt(context.Background(), spec, []string{srv.URL + "/huge.webp"}, dest, &task)
+		_, _, _, err := mgr.downloadRange(context.Background(), spec, []string{srv.URL + "/huge.webp"}, dest, &task)
 		if !site.IsKind(err, site.ErrKindSchemaChanged) {
 			t.Fatalf("err = %v, want ErrKindSchemaChanged for >128 MiB image", err)
 		}
@@ -578,7 +560,7 @@ func TestRangeMalformedContentRangeAndOversizedImageStillRejected(t *testing.T) 
 		}
 		spec := mgr.transportRangeSpec(localhostTransport(site.Douyin), "image", false)
 
-		_, _, _, _, err := mgr.downloadRangeAttempt(context.Background(), spec, []string{srv.URL + "/bad.webp"}, dest, &task)
+		_, _, _, err := mgr.downloadRange(context.Background(), spec, []string{srv.URL + "/bad.webp"}, dest, &task)
 		var np *networkPauseError
 		if !errors.As(err, &np) {
 			t.Fatalf("err = %v, want *networkPauseError on malformed Content-Range start", err)
