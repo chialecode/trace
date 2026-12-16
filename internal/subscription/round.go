@@ -674,7 +674,16 @@ func (m *Manager) executeMultiSiteRound(ctx context.Context, targetMid int64, is
 		firstFatalErr      error
 		evaluatedAutoSites = make(map[string]bool, len(siteOrder))
 		mergedBacklogBySub = make(map[string]int)
+		touchedSubIDs      = make(map[string]bool)
+		roundFailuresBySub = make(map[string]int)
+		roundAccountErrors = make(map[string]string)
 	)
+	prevFailuresBySub := make(map[string]int, len(subs))
+	for _, s := range subs {
+		if s.ID != "" {
+			prevFailuresBySub[s.ID] = s.ConsecutiveFailures
+		}
+	}
 
 	flushSubsDisk := func() error {
 		roundMu.Lock()
@@ -864,6 +873,9 @@ func (m *Manager) executeMultiSiteRound(ctx context.Context, targetMid int64, is
 						return
 					}
 					roundMu.Lock()
+					touchedSubIDs[subCopy.ID] = true
+					roundFailuresBySub[subCopy.ID]++
+					roundAccountErrors[siteName+":"+tgt.acc.UID] = checkErr.Error()
 					subsDirtyDisk = true
 					roundMu.Unlock()
 
@@ -954,6 +966,8 @@ func (m *Manager) executeMultiSiteRound(ctx context.Context, targetMid int64, is
 						return
 					}
 					roundMu.Lock()
+					touchedSubIDs[subCopy.ID] = true
+					delete(roundAccountErrors, siteName+":"+tgt.acc.UID)
 					summary.IncompleteAccounts = append(summary.IncompleteAccounts, siteName+":"+tgt.acc.UID)
 					subsDirtyDisk = true
 					progSnap := cloneCheckSummary(summary)
@@ -991,6 +1005,8 @@ func (m *Manager) executeMultiSiteRound(ctx context.Context, targetMid int64, is
 				}
 
 				roundMu.Lock()
+				touchedSubIDs[subCopy.ID] = true
+				delete(roundAccountErrors, siteName+":"+tgt.acc.UID)
 				if !isBaseline {
 					summary.NewVideos += outcome.newVideos
 					summary.NewDynamics += outcome.newDynamics
@@ -1069,6 +1085,22 @@ func (m *Manager) executeMultiSiteRound(ctx context.Context, targetMid int64, is
 		}(sName, targets)
 	}
 	siteWG.Wait()
+
+	// Derive creator-level ConsecutiveFailures and LastError deterministically from
+	// updates.db account_state so parallel site completion order never clobbers or
+	// hides another site's persistent account failure.
+	if reconciledChanged, recErr := m.reconcileRoundSubscriptionsErrorState(
+		touchedSubIDs,
+		prevFailuresBySub,
+		roundFailuresBySub,
+		roundAccountErrors,
+	); recErr != nil {
+		if firstFatalErr == nil {
+			firstFatalErr = recErr
+		}
+	} else if reconciledChanged {
+		subsDirtyDisk = true
+	}
 
 	if firstFatalErr != nil {
 		_ = flushSubsDisk()
@@ -1180,15 +1212,35 @@ func (m *Manager) saveSubStateDBForAccount(sub Subscription, onlySite, onlyUID s
 	switch outcome {
 	case subCheckSaveFailure:
 		current.LastCheckedAt = maxRFC3339(current.LastCheckedAt, sub.LastCheckedAt)
-		current.LastError = sub.LastError
 		current.ConsecutiveFailures++
+		var overrideErrors map[string]string
+		if onlySite != "" && onlyUID != "" && strings.TrimSpace(sub.LastError) != "" {
+			overrideErrors = map[string]string{
+				normalizeLegacyAccountSite(onlySite) + ":" + onlyUID: strings.TrimSpace(sub.LastError),
+			}
+		}
+		if failingCount, derivedErr := m.deriveSubscriptionErrorLocked(current, overrideErrors, false); failingCount > 0 {
+			current.LastError = derivedErr
+			if current.ConsecutiveFailures < failingCount {
+				current.ConsecutiveFailures = failingCount
+			}
+		} else {
+			current.LastError = sub.LastError
+		}
 	case subCheckSaveIncomplete:
 		current.LastCheckedAt = maxRFC3339(current.LastCheckedAt, sub.LastCheckedAt)
 	case subCheckSaveSuccess:
 		current.LastCheckedAt = maxRFC3339(current.LastCheckedAt, sub.LastCheckedAt)
 		current.LastSuccessAt = maxRFC3339(current.LastSuccessAt, sub.LastSuccessAt)
-		current.ConsecutiveFailures = 0
-		current.LastError = ""
+		if failingCount, derivedErr := m.deriveSubscriptionErrorLocked(current, nil, true); failingCount > 0 {
+			current.LastError = derivedErr
+			if current.ConsecutiveFailures < failingCount {
+				current.ConsecutiveFailures = failingCount
+			}
+		} else {
+			current.ConsecutiveFailures = 0
+			current.LastError = ""
+		}
 	default:
 		current.LastCheckedAt, current.LastSuccessAt, current.LastError, current.ConsecutiveFailures = sub.LastCheckedAt, sub.LastSuccessAt, sub.LastError, sub.ConsecutiveFailures
 	}
@@ -1219,6 +1271,206 @@ func (m *Manager) saveSubStateDBForAccount(sub Subscription, onlySite, onlyUID s
 	current.UpdatedAt = now.UTC().Format(time.RFC3339)
 	syncSubFields(&current, now)
 	return m.upsertRowLocked(current)
+}
+
+func isAccountStateErrorKind(kind string) bool {
+	switch strings.TrimSpace(kind) {
+	case "", "ok", "incomplete", "skipped_unauth":
+		return false
+	default:
+		return true
+	}
+}
+
+func formatAccountStateFallbackError(siteName, errKind string) string {
+	siteName = normalizeLegacyAccountSite(siteName)
+	errKind = strings.TrimSpace(errKind)
+	if errKind == "" {
+		return ""
+	}
+	if siteName == "" {
+		return fmt.Sprintf("[%s]", errKind)
+	}
+	return fmt.Sprintf("%s [%s]", siteName, errKind)
+}
+
+func hasAnySiteErrorPrefix(msg string) bool {
+	for _, id := range site.All() {
+		if strings.HasPrefix(msg, string(id)+" [") {
+			return true
+		}
+	}
+	return false
+}
+
+func matchExistingSiteErrorSegment(existingLastError, siteName, errKind string) string {
+	existingLastError = strings.TrimSpace(existingLastError)
+	siteName = normalizeLegacyAccountSite(siteName)
+	errKind = strings.TrimSpace(errKind)
+	if existingLastError == "" || siteName == "" || errKind == "" {
+		return ""
+	}
+	prefixBracket := siteName + " [" + errKind + "]"
+	prefixSpace := siteName + " [" + errKind + " "
+	matched := ""
+	for _, part := range strings.Split(existingLastError, "; ") {
+		seg := strings.TrimSpace(part)
+		if strings.HasPrefix(seg, prefixBracket) || strings.HasPrefix(seg, prefixSpace) {
+			if matched != "" && matched != seg {
+				return ""
+			}
+			matched = seg
+		}
+	}
+	return matched
+}
+
+func deriveSubscriptionErrorFromStates(
+	sub Subscription,
+	accStates map[string]AccountState,
+	overrideErrors map[string]string,
+	siblingCleared bool,
+) (int, string) {
+	type failingAcc struct {
+		site string
+		kind string
+		key  string
+	}
+	var failing []failingAcc
+	seenKeys := make(map[string]bool, len(sub.Accounts))
+	for _, acc := range sub.Accounts {
+		accSite := normalizeLegacyAccountSite(acc.Site)
+		if accSite == "" || acc.UID == "" {
+			continue
+		}
+		key := accSite + ":" + acc.UID
+		if seenKeys[key] {
+			continue
+		}
+		seenKeys[key] = true
+		st, ok := accStates[key]
+		if !ok || !isAccountStateErrorKind(st.LastKind) {
+			continue
+		}
+		failing = append(failing, failingAcc{
+			site: accSite,
+			kind: strings.TrimSpace(st.LastKind),
+			key:  key,
+		})
+	}
+	if len(failing) == 0 {
+		return 0, ""
+	}
+	existing := strings.TrimSpace(sub.LastError)
+	var msgs []string
+	seenMsgs := make(map[string]bool, len(failing))
+	for _, f := range failing {
+		msg := strings.TrimSpace(overrideErrors[f.key])
+		if msg == "" {
+			msg = matchExistingSiteErrorSegment(existing, f.site, f.kind)
+		}
+		if msg == "" && !siblingCleared && len(failing) == 1 && f.kind == site.ErrKindNetwork &&
+			existing != "" && !strings.Contains(existing, "; ") && !hasAnySiteErrorPrefix(existing) {
+			msg = existing
+		}
+		if msg == "" {
+			msg = formatAccountStateFallbackError(f.site, f.kind)
+		}
+		if msg != "" && !seenMsgs[msg] {
+			seenMsgs[msg] = true
+			msgs = append(msgs, msg)
+		}
+	}
+	return len(failing), strings.Join(msgs, "; ")
+}
+
+func (m *Manager) deriveSubscriptionErrorLocked(
+	sub Subscription,
+	overrideErrors map[string]string,
+	siblingCleared bool,
+) (int, string) {
+	if m.updatesDB == nil || len(sub.Accounts) == 0 {
+		return 0, ""
+	}
+	accStates := make(map[string]AccountState, len(sub.Accounts))
+	for _, acc := range sub.Accounts {
+		accSite := normalizeLegacyAccountSite(acc.Site)
+		if accSite == "" || acc.UID == "" {
+			continue
+		}
+		st, found, err := m.getAccountStateLocked(accSite, acc.UID)
+		if err != nil || !found {
+			continue
+		}
+		accStates[accSite+":"+acc.UID] = st
+	}
+	return deriveSubscriptionErrorFromStates(sub, accStates, overrideErrors, siblingCleared)
+}
+
+func (m *Manager) reconcileRoundSubscriptionsErrorState(
+	touchedSubIDs map[string]bool,
+	prevFailuresBySub map[string]int,
+	roundFailuresBySub map[string]int,
+	roundAccountErrors map[string]string,
+) (bool, error) {
+	if len(touchedSubIDs) == 0 || m.updatesDB == nil {
+		return false, nil
+	}
+	subIDs := make([]string, 0, len(touchedSubIDs))
+	for id := range touchedSubIDs {
+		if id != "" {
+			subIDs = append(subIDs, id)
+		}
+	}
+	sort.Strings(subIDs)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	accStates, err := m.listAccountStatesLocked()
+	if err != nil {
+		return false, err
+	}
+	now := m.nowFunc()
+	nowStr := now.UTC().Format(time.RFC3339)
+	changed := false
+	for _, subID := range subIDs {
+		current, ok, err := m.findByIDOrSubIDLocked(subID)
+		if err != nil {
+			return changed, err
+		}
+		if !ok {
+			continue
+		}
+		failingCount, derivedErr := deriveSubscriptionErrorFromStates(current, accStates, roundAccountErrors, false)
+		var desiredFailures int
+		var desiredErr string
+		if failingCount > 0 {
+			prev := prevFailuresBySub[subID]
+			roundFailed := roundFailuresBySub[subID]
+			if roundFailed > 0 {
+				desiredFailures = prev + roundFailed
+			} else {
+				desiredFailures = prev
+			}
+			if desiredFailures < failingCount {
+				desiredFailures = failingCount
+			}
+			desiredErr = derivedErr
+		}
+		if current.ConsecutiveFailures == desiredFailures && current.LastError == desiredErr {
+			continue
+		}
+		current.ConsecutiveFailures = desiredFailures
+		current.LastError = desiredErr
+		current.UpdatedAt = nowStr
+		syncSubFields(&current, now)
+		if err := m.upsertRowLocked(current); err != nil {
+			return changed, err
+		}
+		changed = true
+	}
+	return changed, nil
 }
 
 func maxRFC3339(a, b string) string {
