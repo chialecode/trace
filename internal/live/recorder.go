@@ -1097,12 +1097,26 @@ func sanitizeLiveCause(err error) string {
 	return clean
 }
 
-func siteFailedHostKey(siteID, host string) string {
+const liveFailedHostMaxEntries = site.DefaultHostCooldownMaxEntries
+
+func normalizeLiveCooldownSite(siteID string) site.ID {
 	s := strings.ToLower(strings.TrimSpace(siteID))
 	if s == "" {
-		s = string(site.Bilibili)
+		return site.Bilibili
 	}
-	return s + "|" + host
+	return site.ID(s)
+}
+
+func liveCooldownHostKey(rawURL string) string {
+	h := liveLogHost(rawURL)
+	if h == "" || h == "-" {
+		return ""
+	}
+	return h
+}
+
+func siteFailedHostKey(siteID, host string) string {
+	return string(normalizeLiveCooldownSite(siteID)) + "|" + host
 }
 
 func (m *Manager) setSessionPartSourceURL(sess *recordSession, rawURL string) {
@@ -1122,8 +1136,8 @@ func (m *Manager) noteSessionFailedHost(sess *recordSession, rawURL string) {
 	if sess == nil {
 		return
 	}
-	host := liveLogHost(rawURL)
-	if host == "" || host == "-" {
+	host := liveCooldownHostKey(rawURL)
+	if host == "" {
 		return
 	}
 	m.mu.Lock()
@@ -1132,10 +1146,12 @@ func (m *Manager) noteSessionFailedHost(sess *recordSession, rawURL string) {
 		sess.failedHosts = make(map[string]time.Time)
 	}
 	sess.failedHosts[host] = now
+	site.PruneBoundedHostTimestamps(sess.failedHosts, now, failedHostTTL, liveFailedHostMaxEntries)
 	if m.failedHosts == nil {
 		m.failedHosts = make(map[string]time.Time)
 	}
 	m.failedHosts[siteFailedHostKey(sess.siteID, host)] = now
+	site.PruneBoundedHostTimestamps(m.failedHosts, now, failedHostTTL, liveFailedHostMaxEntries)
 	m.mu.Unlock()
 }
 
@@ -1145,8 +1161,8 @@ func (m *Manager) noteSessionHealthyHost(sess *recordSession, rawURL string) {
 	if sess == nil {
 		return
 	}
-	host := liveLogHost(rawURL)
-	if host == "" || host == "-" {
+	host := liveCooldownHostKey(rawURL)
+	if host == "" {
 		return
 	}
 	m.mu.Lock()
@@ -1166,17 +1182,22 @@ func (m *Manager) orderSessionURLs(sess *recordSession, urls []string) []string 
 	if len(urls) <= 1 || sess == nil {
 		return urls
 	}
-	sitePrefix := siteFailedHostKey(sess.siteID, "")
+	sid := normalizeLiveCooldownSite(sess.siteID)
+	sitePrefix := string(sid) + "|"
 	m.mu.Lock()
 	if len(sess.failedHosts) == 0 && len(m.failedHosts) == 0 {
 		m.mu.Unlock()
 		return urls
 	}
 	now := m.nowLocked()
-	failedCopy := make(map[string]time.Time, len(sess.failedHosts))
+	hc := site.NewHostCooldown(site.HostCooldownOptions{
+		MaxEntries: len(sess.failedHosts) + len(m.failedHosts) + 1,
+		HostKey:    liveCooldownHostKey,
+		Now:        func() time.Time { return now },
+	})
 	for h, at := range sess.failedHosts {
 		if now.Sub(at) < failedHostTTL {
-			failedCopy[h] = at
+			hc.NoteFailureHostAt(sid, h, at, failedHostTTL)
 		} else {
 			delete(sess.failedHosts, h)
 		}
@@ -1189,41 +1210,10 @@ func (m *Manager) orderSessionURLs(sess *recordSession, urls []string) []string 
 		if !strings.HasPrefix(k, sitePrefix) {
 			continue
 		}
-		h := strings.TrimPrefix(k, sitePrefix)
-		if prev, exists := failedCopy[h]; !exists || at.After(prev) {
-			failedCopy[h] = at
-		}
+		hc.NoteFailureHostAt(sid, strings.TrimPrefix(k, sitePrefix), at, failedHostTTL)
 	}
 	m.mu.Unlock()
-	if len(failedCopy) == 0 {
-		return urls
-	}
-
-	type entry struct {
-		url      string
-		failed   bool
-		failedAt time.Time
-	}
-	entries := make([]entry, len(urls))
-	for i, u := range urls {
-		h := liveLogHost(u)
-		at, bad := failedCopy[h]
-		entries[i] = entry{url: u, failed: bad, failedAt: at}
-	}
-	sort.SliceStable(entries, func(i, j int) bool {
-		if entries[i].failed != entries[j].failed {
-			return !entries[i].failed
-		}
-		if entries[i].failed && !entries[i].failedAt.Equal(entries[j].failedAt) {
-			return entries[i].failedAt.Before(entries[j].failedAt)
-		}
-		return false
-	})
-	out := make([]string, len(entries))
-	for i, e := range entries {
-		out[i] = e.url
-	}
-	return out
+	return hc.OrderURLs(sid, urls)
 }
 
 func livePartNumber(rel string) (int, bool) {

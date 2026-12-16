@@ -226,8 +226,7 @@ type Manager struct {
 	mediaWrap            func(http.RoundTripper) http.RoundTripper
 	cdnFallbackProviders []site.PublicImageCDNProvider
 	transports           map[mediaTransportKey]*http.Transport
-	hostCooldownMu       sync.Mutex
-	hostCooldowns        map[mediaHostCooldownKey]mediaHostCooldownEntry
+	hostCooldowns        *site.HostCooldown
 
 	planners            map[site.ID]WorkPlanner
 	initialPlans        map[string]WorkDownloadPlan
@@ -309,7 +308,6 @@ func NewManager(
 		chunkSize:             DefaultRangeChunkSize,
 		backoffScale:          time.Second,
 		transports:            make(map[mediaTransportKey]*http.Transport),
-		hostCooldowns:         make(map[mediaHostCooldownKey]mediaHostCooldownEntry),
 		planners:              make(map[site.ID]WorkPlanner),
 		initialPlans:          make(map[string]WorkDownloadPlan),
 		taskVideoDetails:      make(map[string]cachedBiliVideoDetail),
@@ -328,6 +326,10 @@ func NewManager(
 		activeProbeSite:       make(map[site.ID]string),
 		activeStageDirs:       make(map[string]int),
 	}
+	m.hostCooldowns = site.NewHostCooldown(site.HostCooldownOptions{
+		MaxEntries: mediaHostCooldownMaxEntries,
+		Now:        m.nowUTC,
+	})
 	if err := m.initSchema(); err != nil {
 		return nil, err
 	}

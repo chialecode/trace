@@ -69,44 +69,19 @@ func (e *redirectBlockedError) Unwrap() error {
 }
 
 const (
-	mediaHostCooldownMaxEntries  = 256
+	mediaHostCooldownMaxEntries  = site.DefaultHostCooldownMaxEntries
 	mediaHostRedirectBlockedTTL  = 15 * time.Minute
 	mediaHostTransportFailedTTL  = 5 * time.Minute
 	minSegmentProgressResetBytes = 64 << 10
 	maxPartialProgressResets     = 64
 )
 
-type mediaHostCooldownKey struct {
-	site site.ID
-	host string
-}
-
-type mediaHostCooldownEntry struct {
-	recordedAt time.Time
-	expiresAt  time.Time
-}
-
 func canonicalMediaHostKey(rawURL string) string {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return ""
-	}
-	return canonicalMediaHostKeyParsed(u)
+	return site.CanonicalHostKey(rawURL)
 }
 
 func canonicalMediaHostKeyParsed(u *url.URL) string {
-	if u == nil {
-		return ""
-	}
-	hostname := strings.ToLower(strings.TrimSpace(u.Hostname()))
-	if hostname == "" {
-		return ""
-	}
-	port := strings.TrimSpace(u.Port())
-	if port == "" || port == "80" || port == "443" {
-		return hostname
-	}
-	return strings.ToLower(strings.TrimSpace(u.Host))
+	return site.CanonicalHostKeyFromURL(u)
 }
 
 // hostKeySet tracks normalized origin/redirect media host keys (lowercased
@@ -157,146 +132,29 @@ func (s hostKeySet) containsURL(rawURL string) bool {
 // so subsequent streams and tasks try healthier mirrors first without weakening
 // redirect or host allowlist policies.
 func (m *Manager) noteFailedMediaHost(siteID site.ID, rawURL string, ttl time.Duration) {
-	if m == nil || ttl <= 0 {
+	if m == nil || m.hostCooldowns == nil {
 		return
 	}
-	host := canonicalMediaHostKey(rawURL)
-	if host == "" {
-		return
-	}
-	sid := normalizeDownloadSite(string(siteID))
-	now := m.nowUTC()
-	exp := now.Add(ttl)
-
-	m.hostCooldownMu.Lock()
-	if m.hostCooldowns == nil {
-		m.hostCooldowns = make(map[mediaHostCooldownKey]mediaHostCooldownEntry)
-	}
-	key := mediaHostCooldownKey{site: sid, host: host}
-	if prev, ok := m.hostCooldowns[key]; ok && prev.expiresAt.After(exp) {
-		exp = prev.expiresAt
-	}
-	m.hostCooldowns[key] = mediaHostCooldownEntry{
-		recordedAt: now,
-		expiresAt:  exp,
-	}
-	if len(m.hostCooldowns) > mediaHostCooldownMaxEntries {
-		for k, v := range m.hostCooldowns {
-			if !v.expiresAt.After(now) {
-				delete(m.hostCooldowns, k)
-			}
-		}
-		for len(m.hostCooldowns) > mediaHostCooldownMaxEntries {
-			var (
-				evictKey mediaHostCooldownKey
-				evictVal mediaHostCooldownEntry
-				hasEvict bool
-			)
-			for k, v := range m.hostCooldowns {
-				if !hasEvict || v.expiresAt.Before(evictVal.expiresAt) ||
-					(v.expiresAt.Equal(evictVal.expiresAt) && v.recordedAt.Before(evictVal.recordedAt)) {
-					evictKey = k
-					evictVal = v
-					hasEvict = true
-				}
-			}
-			if !hasEvict {
-				break
-			}
-			delete(m.hostCooldowns, evictKey)
-		}
-	}
-	m.hostCooldownMu.Unlock()
+	m.hostCooldowns.NoteFailure(normalizeDownloadSite(string(siteID)), rawURL, ttl)
 }
 
 // noteHealthyMediaHost clears any active cooldown for rawURL's origin host once
 // it successfully delivers media bytes.
 func (m *Manager) noteHealthyMediaHost(siteID site.ID, rawURL string) {
-	if m == nil {
+	if m == nil || m.hostCooldowns == nil {
 		return
 	}
-	host := canonicalMediaHostKey(rawURL)
-	if host == "" {
-		return
-	}
-	sid := normalizeDownloadSite(string(siteID))
-	m.hostCooldownMu.Lock()
-	if len(m.hostCooldowns) > 0 {
-		delete(m.hostCooldowns, mediaHostCooldownKey{site: sid, host: host})
-	}
-	m.hostCooldownMu.Unlock()
+	m.hostCooldowns.NoteHealthy(normalizeDownloadSite(string(siteID)), rawURL)
 }
 
 // orderMediaURLsByHealth stably moves candidate URLs whose origin host is
 // currently in per-site cooldown behind healthy candidates, preserving the
 // caller's original priority order among healthy hosts and never dropping URLs.
 func (m *Manager) orderMediaURLsByHealth(siteID site.ID, urls []string) []string {
-	if m == nil || len(urls) <= 1 {
+	if m == nil || m.hostCooldowns == nil || len(urls) <= 1 {
 		return urls
 	}
-	sid := normalizeDownloadSite(string(siteID))
-	now := m.nowUTC()
-
-	m.hostCooldownMu.Lock()
-	if len(m.hostCooldowns) == 0 {
-		m.hostCooldownMu.Unlock()
-		return urls
-	}
-	var cooled map[string]mediaHostCooldownEntry
-	for k, v := range m.hostCooldowns {
-		if !v.expiresAt.After(now) {
-			delete(m.hostCooldowns, k)
-			continue
-		}
-		if k.site != sid {
-			continue
-		}
-		if cooled == nil {
-			cooled = make(map[string]mediaHostCooldownEntry)
-		}
-		cooled[k.host] = v
-	}
-	m.hostCooldownMu.Unlock()
-	if len(cooled) == 0 {
-		return urls
-	}
-
-	type candidate struct {
-		url    string
-		cooled bool
-		entry  mediaHostCooldownEntry
-	}
-	items := make([]candidate, len(urls))
-	anyCooled := false
-	for i, raw := range urls {
-		entry, bad := cooled[canonicalMediaHostKey(raw)]
-		if bad {
-			anyCooled = true
-		}
-		items[i] = candidate{url: raw, cooled: bad, entry: entry}
-	}
-	if !anyCooled {
-		return urls
-	}
-	sort.SliceStable(items, func(i, j int) bool {
-		if items[i].cooled != items[j].cooled {
-			return !items[i].cooled
-		}
-		if items[i].cooled {
-			if !items[i].entry.expiresAt.Equal(items[j].entry.expiresAt) {
-				return items[i].entry.expiresAt.Before(items[j].entry.expiresAt)
-			}
-			if !items[i].entry.recordedAt.Equal(items[j].entry.recordedAt) {
-				return items[i].entry.recordedAt.Before(items[j].entry.recordedAt)
-			}
-		}
-		return false
-	})
-	ordered := make([]string, len(items))
-	for i, it := range items {
-		ordered[i] = it.url
-	}
-	return ordered
+	return m.hostCooldowns.OrderURLs(normalizeDownloadSite(string(siteID)), urls)
 }
 
 type mediaTransportKey struct {

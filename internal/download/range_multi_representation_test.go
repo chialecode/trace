@@ -35,14 +35,10 @@ func syntheticWebPHeader() []byte {
 }
 
 func isMediaHostCooledDown(m *Manager, sid site.ID, rawURL string) bool {
-	host := canonicalMediaHostKey(rawURL)
-	if host == "" {
+	if m == nil || m.hostCooldowns == nil {
 		return false
 	}
-	m.hostCooldownMu.Lock()
-	defer m.hostCooldownMu.Unlock()
-	entry, ok := m.hostCooldowns[mediaHostCooldownKey{site: normalizeDownloadSite(string(sid)), host: host}]
-	return ok && entry.expiresAt.After(m.nowUTC())
+	return m.hostCooldowns.IsCooled(normalizeDownloadSite(string(sid)), rawURL)
 }
 
 func TestRangeMidStreamErrorRetriesActiveURLFirstBeforeRotating(t *testing.T) {

@@ -150,11 +150,9 @@ func TestManagerHostCooldownDeprioritizesAcrossTasksRecoversExpiresAndBounds(t *
 		advance(time.Millisecond)
 		mgr.noteFailedMediaHost(site.Bilibili, fmt.Sprintf("https://edge-%04d.bilivideo.com/v.m4s", i), mediaHostTransportFailedTTL)
 	}
-	mgr.hostCooldownMu.Lock()
-	gotLen := len(mgr.hostCooldowns)
-	_, oldestKept := mgr.hostCooldowns[mediaHostCooldownKey{site: site.Bilibili, host: "edge-0000.bilivideo.com"}]
-	_, newestKept := mgr.hostCooldowns[mediaHostCooldownKey{site: site.Bilibili, host: fmt.Sprintf("edge-%04d.bilivideo.com", mediaHostCooldownMaxEntries+63)}]
-	mgr.hostCooldownMu.Unlock()
+	gotLen := mgr.hostCooldowns.Len()
+	oldestKept := mgr.hostCooldowns.IsHostCooled(site.Bilibili, "edge-0000.bilivideo.com")
+	newestKept := mgr.hostCooldowns.IsHostCooled(site.Bilibili, fmt.Sprintf("edge-%04d.bilivideo.com", mediaHostCooldownMaxEntries+63))
 	if gotLen > mediaHostCooldownMaxEntries {
 		t.Fatalf("hostCooldowns exceeded cap: len=%d max=%d", gotLen, mediaHostCooldownMaxEntries)
 	}
