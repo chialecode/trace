@@ -2,6 +2,7 @@ package companion
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -74,9 +75,16 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request, rest string
 			maxEdge = 4096
 		}
 		if s.thumbs != nil {
-			if jpegData, tErr := s.thumbs.GetOrBuild(itemKey, relPath, fullPath, maxEdge); tErr == nil {
+			jpegData, tErr := s.thumbs.GetOrBuildContext(r.Context(), itemKey, relPath, fullPath, maxEdge)
+			if tErr == nil {
 				w.Header().Set("Content-Type", "image/jpeg")
+				w.Header().Set("Accept-Ranges", "bytes")
 				http.ServeContent(w, r, "thumb.jpg", time.Time{}, bytes.NewReader(jpegData))
+				return
+			}
+			// If client canceled the request (e.g. scrolled past), abort immediately
+			// instead of falling back to transmitting the uncompressed original file.
+			if r.Context().Err() != nil {
 				return
 			}
 		}
@@ -93,11 +101,31 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request, rest string
 		writeError(w, http.StatusNotFound, companionapi.CodeNotFound, "媒体文件不可读取", nil)
 		return
 	}
-	if ct := mediaContentType(relPath); ct != "" {
+	ct := mediaContentType(relPath)
+	if ct != "" {
 		w.Header().Set("Content-Type", ct)
 	}
-	// http.ServeContent handles Range, If-Range, Content-Length, and HEAD automatically.
+	etag := mediaStrongETag(info)
+
+	// Compress text-based assets (danmaku XML, WebVTT/SRT subtitles) on the fly when
+	// the client accepts gzip and does not request a byte Range (5x-10x smaller transfers).
+	if r.Header.Get("Range") == "" &&
+		isCompressibleMediaExt(relPath) &&
+		info.Size() >= minGzipMediaBytes &&
+		info.Size() <= maxGzipMediaBytes &&
+		clientAcceptsGzip(r) {
+		serveGzippedTextMedia(w, r, f, ct, etag)
+		return
+	}
+
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Accept-Ranges", "bytes")
+	// http.ServeContent handles Range, If-Range (with strong ETag), Content-Length, and HEAD.
 	http.ServeContent(w, r, filepath.Base(relPath), info.ModTime(), f)
+}
+
+func mediaStrongETag(info os.FileInfo) string {
+	return fmt.Sprintf(`"%x-%x"`, info.Size(), info.ModTime().UnixNano())
 }
 
 func (s *Server) handleAvatar(w http.ResponseWriter, r *http.Request, rest string) {

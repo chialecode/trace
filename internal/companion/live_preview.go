@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"trace.invalid/trace/internal/companionapi"
@@ -21,6 +22,7 @@ const (
 	livePreviewStreamPollInterval = 150 * time.Millisecond
 	livePreviewHLSWindowFrags     = 12
 	livePreviewMaxScanBoxes       = 65536
+	livePreviewScanCacheLimit     = 16
 )
 
 type fmp4FragSpan struct {
@@ -35,18 +37,49 @@ type fmp4ScanResult struct {
 	unsupported  bool
 }
 
+type cachedLiveScan struct {
+	hdr0        [16]byte
+	hasHdr0     bool
+	modTimeNano int64
+	diskLimit   int64
+	res         fmp4ScanResult
+	lastUsed    time.Time
+}
+
+var (
+	liveScanMu    sync.Mutex
+	liveScanCache = make(map[string]cachedLiveScan)
+)
+
 // scanLiveFMP4 scans complete top-level ISO BMFF boxes in f up to diskLimit
 // (ftyp + moov init segment, followed by complete moof + mdat fragment pairs).
 // Any incomplete trailing box is excluded so clients never receive truncated boxes.
 func scanLiveFMP4(f *os.File, diskLimit int64) (fmp4ScanResult, error) {
-	var res fmp4ScanResult
+	return scanLiveFMP4From(f, 0, diskLimit, fmp4ScanResult{})
+}
+
+// scanLiveFMP4From scans top-level ISO BMFF boxes starting at startOff, continuing
+// incrementally from prev when startOff >= prev.initEnd > 0.
+func scanLiveFMP4From(f *os.File, startOff, diskLimit int64, prev fmp4ScanResult) (fmp4ScanResult, error) {
 	if diskLimit < 16 {
-		return res, nil
+		return fmp4ScanResult{}, nil
 	}
 
+	var res fmp4ScanResult
 	var off int64
 	var seenFtyp bool
 	var seenMoov bool
+	if startOff > 0 && prev.initEnd > 0 && startOff >= prev.initEnd && startOff <= diskLimit && !prev.unsupported {
+		res = fmp4ScanResult{
+			initEnd:      prev.initEnd,
+			committedEnd: prev.committedEnd,
+			frags:        append([]fmp4FragSpan(nil), prev.frags...),
+		}
+		off = startOff
+		seenFtyp = true
+		seenMoov = true
+	}
+
 	var pendingMoofStart int64 = -1
 	var hdr [16]byte
 
@@ -219,19 +252,19 @@ func safeLivePartPath(info service.LiveRecordingPreviewInfo, stagingRoot string)
 	return "", false
 }
 
-func safeLiveDiskLimit(f *os.File, info service.LiveRecordingPreviewInfo) (int64, error) {
+func safeLiveDiskLimit(f *os.File, info service.LiveRecordingPreviewInfo) (int64, int64, error) {
 	st, err := f.Stat()
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	if !st.Mode().IsRegular() {
-		return 0, os.ErrInvalid
+		return 0, 0, os.ErrInvalid
 	}
 	limit := st.Size()
 	if info.PartBytes > 0 && info.PartBytes < limit {
 		limit = info.PartBytes
 	}
-	return limit, nil
+	return limit, st.ModTime().UnixNano(), nil
 }
 
 func (s *Server) lookupLivePreview(w http.ResponseWriter, r *http.Request, recKey string) (service.LiveRecordingPreviewInfo, string, bool) {
@@ -328,11 +361,99 @@ func scanLivePartSnapshot(partPath string, info service.LiveRecordingPreviewInfo
 		return fmp4ScanResult{}, err
 	}
 	defer f.Close()
-	limit, err := safeLiveDiskLimit(f, info)
+	limit, modNano, err := safeLiveDiskLimit(f, info)
 	if err != nil {
 		return fmp4ScanResult{}, err
 	}
-	return scanLiveFMP4(f, limit)
+	cleanKey := filepath.Clean(partPath)
+	if limit < 16 {
+		deleteLiveScanCache(cleanKey)
+		return fmp4ScanResult{}, nil
+	}
+
+	var hdr0 [16]byte
+	if _, err := f.ReadAt(hdr0[:], 0); err != nil {
+		deleteLiveScanCache(cleanKey)
+		return scanLiveFMP4(f, limit)
+	}
+
+	liveScanMu.Lock()
+	cached, ok := liveScanCache[cleanKey]
+	liveScanMu.Unlock()
+
+	if ok && cached.hasHdr0 && cached.hdr0 == hdr0 && !cached.res.unsupported && cached.res.initEnd > 0 {
+		if limit == cached.diskLimit && modNano == cached.modTimeNano {
+			return cloneScanResult(cached.res), nil
+		}
+		if limit > cached.diskLimit && cached.res.committedEnd >= cached.res.initEnd && cached.res.committedEnd <= limit {
+			updated, sErr := scanLiveFMP4From(f, cached.res.committedEnd, limit, cached.res)
+			if sErr != nil {
+				return fmp4ScanResult{}, sErr
+			}
+			storeLiveScanCache(cleanKey, cachedLiveScan{
+				hdr0:        hdr0,
+				hasHdr0:     true,
+				modTimeNano: modNano,
+				diskLimit:   limit,
+				res:         cloneScanResult(updated),
+				lastUsed:    time.Now(),
+			})
+			return updated, nil
+		}
+	}
+
+	res, err := scanLiveFMP4(f, limit)
+	if err != nil {
+		return fmp4ScanResult{}, err
+	}
+	if !res.unsupported && res.initEnd > 0 {
+		storeLiveScanCache(cleanKey, cachedLiveScan{
+			hdr0:        hdr0,
+			hasHdr0:     true,
+			modTimeNano: modNano,
+			diskLimit:   limit,
+			res:         cloneScanResult(res),
+			lastUsed:    time.Now(),
+		})
+	} else {
+		deleteLiveScanCache(cleanKey)
+	}
+	return res, nil
+}
+
+func deleteLiveScanCache(key string) {
+	liveScanMu.Lock()
+	delete(liveScanCache, key)
+	liveScanMu.Unlock()
+}
+
+func cloneScanResult(in fmp4ScanResult) fmp4ScanResult {
+	out := in
+	if len(in.frags) > 0 {
+		out.frags = append([]fmp4FragSpan(nil), in.frags...)
+	}
+	return out
+}
+
+func storeLiveScanCache(key string, entry cachedLiveScan) {
+	liveScanMu.Lock()
+	defer liveScanMu.Unlock()
+	if len(liveScanCache) >= livePreviewScanCacheLimit {
+		if _, exists := liveScanCache[key]; !exists {
+			var oldestKey string
+			var oldestTime time.Time
+			for k, v := range liveScanCache {
+				if oldestKey == "" || v.lastUsed.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = v.lastUsed
+				}
+			}
+			if oldestKey != "" {
+				delete(liveScanCache, oldestKey)
+			}
+		}
+	}
+	liveScanCache[key] = entry
 }
 
 // streamLivePartContinuous streams complete fMP4 fragments continuously as they are
@@ -350,6 +471,9 @@ func (s *Server) streamLivePartContinuous(
 	flusher, _ := w.(http.Flusher)
 	w.WriteHeader(http.StatusOK)
 
+	bufPtr := mediaCopyBufPool.Get().(*[]byte)
+	defer mediaCopyBufPool.Put(bufPtr)
+
 	var sent int64
 	copyChunk := func(end int64) bool {
 		if end <= sent {
@@ -359,7 +483,7 @@ func (s *Server) streamLivePartContinuous(
 		if err != nil {
 			return false
 		}
-		n, copyErr := io.Copy(w, io.NewSectionReader(f, sent, end-sent))
+		n, copyErr := io.CopyBuffer(w, io.NewSectionReader(f, sent, end-sent), *bufPtr)
 		_ = f.Close()
 		sent += n
 		if flusher != nil && n > 0 {

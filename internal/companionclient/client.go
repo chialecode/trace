@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -16,32 +17,60 @@ import (
 	"trace.invalid/trace/internal/companionapi"
 )
 
+const (
+	connectRaceStaggerDelay = 250 * time.Millisecond
+	connectRaceMaxParallel  = 6
+	maxReadOnlyRetries      = 2
+)
+
+var fetchReadBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 64<<10)
+		return &b
+	},
+}
+
+type inFlightFetch struct {
+	waiters      int
+	totalWaiters int
+	cancel       context.CancelFunc
+	done         chan struct{}
+	data         []byte
+	err          error
+}
+
 // Client talks to one paired desktop TRACE over pinned-fingerprint TLS 1.3.
 type Client struct {
-	mu         sync.RWMutex
-	record     PairingRecord
-	token      string
-	appVersion string
-	channel    string
-	activeAddr string
-	httpClient *http.Client
-	pollClient *http.Client
-	longClient *http.Client
+	mu           sync.RWMutex
+	record       PairingRecord
+	token        string
+	appVersion   string
+	channel      string
+	activeAddr   string
+	httpClient   *http.Client
+	pollClient   *http.Client
+	longClient   *http.Client
+	streamClient *http.Client
+
+	inflightMu sync.Mutex
+	inflight   map[string]*inFlightFetch
+
+	stats TransferStats
 }
 
 // NewClient creates a pinned-TLS companion client for an existing pairing record and token.
+// API, poll, and long-operation clients share one pooled keep-alive transport and
+// TLS 1.3 session cache, while streaming video uses an isolated high-buffer transport
+// sharing the same pinned TLS session cache.
 func NewClient(rec PairingRecord, token, appVersion, channel string) (*Client, error) {
-	httpCli, err := PinnedHTTPClient(rec.FP, 15*time.Second)
+	tlsCfg, err := PinnedTLSConfig(rec.FP)
 	if err != nil {
 		return nil, err
 	}
-	pollCli, err := PinnedHTTPClient(rec.FP, 70*time.Second)
-	if err != nil {
-		return nil, err
-	}
-	longCli, err := PinnedHTTPClient(rec.FP, 180*time.Second)
-	if err != nil {
-		return nil, err
+	sharedTr := newPinnedTransportFromTLS(tlsCfg, 0, false)
+	streamTr := newPinnedTransportFromTLS(tlsCfg, 15*time.Second, true)
+	noRedirect := func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
 	}
 	rec.Channel = NormalizeChannel(rec.Channel)
 	return &Client{
@@ -50,9 +79,27 @@ func NewClient(rec PairingRecord, token, appVersion, channel string) (*Client, e
 		appVersion: appVersion,
 		channel:    NormalizeChannel(channel),
 		activeAddr: rec.LastAddr,
-		httpClient: httpCli,
-		pollClient: pollCli,
-		longClient: longCli,
+		httpClient: &http.Client{
+			Transport:     sharedTr,
+			Timeout:       15 * time.Second,
+			CheckRedirect: noRedirect,
+		},
+		pollClient: &http.Client{
+			Transport:     sharedTr,
+			Timeout:       70 * time.Second,
+			CheckRedirect: noRedirect,
+		},
+		longClient: &http.Client{
+			Transport:     sharedTr,
+			Timeout:       180 * time.Second,
+			CheckRedirect: noRedirect,
+		},
+		streamClient: &http.Client{
+			Transport:     streamTr,
+			Timeout:       0,
+			CheckRedirect: noRedirect,
+		},
+		inflight: make(map[string]*inFlightFetch),
 	}, nil
 }
 
@@ -95,8 +142,34 @@ func (c *Client) Channel() string { return c.channel }
 // HTTPClient returns the pinned HTTP client.
 func (c *Client) HTTPClient() *http.Client { return c.httpClient }
 
-// Close closes idle connections.
+// StreamHTTPClient returns the pinned high-buffer HTTP client dedicated to media streaming.
+func (c *Client) StreamHTTPClient() *http.Client {
+	if c.streamClient != nil {
+		return c.streamClient
+	}
+	return c.httpClient
+}
+
+// TransferSnapshot returns current session transfer throughput and reliability metrics.
+func (c *Client) TransferSnapshot() TransferSnapshot {
+	return c.stats.Snapshot()
+}
+
+// Close closes idle connections and cancels any in-flight coalesced media fetches.
 func (c *Client) Close() {
+	c.inflightMu.Lock()
+	var cancels []context.CancelFunc
+	for k, call := range c.inflight {
+		if call.cancel != nil {
+			cancels = append(cancels, call.cancel)
+		}
+		delete(c.inflight, k)
+	}
+	c.inflightMu.Unlock()
+	for _, fn := range cancels {
+		fn()
+	}
+
 	if c.httpClient != nil {
 		c.httpClient.CloseIdleConnections()
 	}
@@ -106,6 +179,10 @@ func (c *Client) Close() {
 	if c.longClient != nil {
 		c.longClient.CloseIdleConnections()
 	}
+	if c.streamClient != nil {
+		c.streamClient.CloseIdleConnections()
+	}
+	c.stats.Reset()
 }
 
 // Record returns a copy of the pairing record currently held by this client.
@@ -146,9 +223,20 @@ func (c *Client) UpdateAddrs(addrs []string) {
 	}
 }
 
-// ConnectStatus tries every address in the pairing record in order (LastAddr first)
-// and fetches GET /api/v1/status. If status.LoggedIn is false, it returns
-// *Error{Kind: KindDesktopLoggedOut} alongside the fetched status (design §8).
+func isFatalConnectErrorKind(k ErrorKind) bool {
+	switch k {
+	case KindCertChanged, KindUnauthorized, KindProtocolMismatch, KindRateLimited, KindForbiddenSource, KindCanceled:
+		return true
+	default:
+		return false
+	}
+}
+
+// ConnectStatus tries candidate addresses in the pairing record using staggered
+// concurrent racing (LastAddr first, then remaining addresses concurrently after
+// a brief stagger or immediate fast-fail) and fetches GET /api/v1/status.
+// If status.LoggedIn is false, it returns *Error{Kind: KindDesktopLoggedOut}
+// alongside the fetched status (design §8).
 func (c *Client) ConnectStatus(ctx context.Context) (companionapi.StatusResponse, string, error) {
 	c.mu.RLock()
 	addrs := c.record.OrderedAddrs()
@@ -156,30 +244,124 @@ func (c *Client) ConnectStatus(ctx context.Context) (companionapi.StatusResponse
 	if len(addrs) == 0 {
 		return companionapi.StatusResponse{}, "", &Error{Kind: KindUnreachable}
 	}
-	var lastErr error
-	for _, addr := range addrs {
-		var st companionapi.StatusResponse
-		err := c.doOneAddr(ctx, c.httpClient, addr, http.MethodGet, companionapi.PathStatus, nil, nil, &st, true)
-		if err == nil {
-			c.mu.Lock()
-			c.activeAddr = addr
-			c.record.LastAddr = addr
-			c.mu.Unlock()
-			if !st.LoggedIn {
-				return st, addr, &Error{Kind: KindDesktopLoggedOut}
+	if len(addrs) == 1 {
+		return c.connectSingleAddr(ctx, addrs[0])
+	}
+
+	type probeResult struct {
+		idx  int
+		addr string
+		st   companionapi.StatusResponse
+		err  error
+	}
+
+	raceCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	resCh := make(chan probeResult, len(addrs))
+	sem := make(chan struct{}, connectRaceMaxParallel)
+	launch := func(idx int, addr string) {
+		go func() {
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-raceCtx.Done():
+				resCh <- probeResult{idx: idx, addr: addr, err: &Error{Kind: KindCanceled, Cause: raceCtx.Err()}}
+				return
 			}
-			return st, addr, nil
+			var st companionapi.StatusResponse
+			err := c.doOneAddr(raceCtx, c.httpClient, addr, http.MethodGet, companionapi.PathStatus, nil, nil, &st, true, false)
+			resCh <- probeResult{idx: idx, addr: addr, st: st, err: err}
+		}()
+	}
+
+	// Prioritize LastAddr (addrs[0]) first to preserve locality when healthy.
+	launch(0, addrs[0])
+	launched := 1
+	remainingLaunched := false
+	launchRemaining := func() {
+		if remainingLaunched {
+			return
 		}
-		lastErr = err
-		switch KindOf(err) {
-		case KindCertChanged, KindUnauthorized, KindProtocolMismatch, KindRateLimited, KindForbiddenSource, KindCanceled:
-			return companionapi.StatusResponse{}, "", err
+		remainingLaunched = true
+		for i := 1; i < len(addrs); i++ {
+			launch(i, addrs[i])
+			launched++
 		}
 	}
-	if lastErr == nil {
-		lastErr = &Error{Kind: KindUnreachable}
+
+	stagger := time.NewTimer(connectRaceStaggerDelay)
+	defer stagger.Stop()
+
+	var firstErr error
+	var refusedErr error
+	completed := 0
+
+	for {
+		var staggerCh <-chan time.Time
+		if !remainingLaunched {
+			staggerCh = stagger.C
+		}
+		select {
+		case <-ctx.Done():
+			return companionapi.StatusResponse{}, "", &Error{Kind: KindCanceled, Cause: ctx.Err()}
+		case <-staggerCh:
+			launchRemaining()
+		case res := <-resCh:
+			completed++
+			if res.err == nil {
+				cancel()
+				c.mu.Lock()
+				c.activeAddr = res.addr
+				c.record.LastAddr = res.addr
+				c.mu.Unlock()
+				if !res.st.LoggedIn {
+					return res.st, res.addr, &Error{Kind: KindDesktopLoggedOut}
+				}
+				return res.st, res.addr, nil
+			}
+			kind := KindOf(res.err)
+			if isFatalConnectErrorKind(kind) && ctx.Err() == nil {
+				cancel()
+				return companionapi.StatusResponse{}, "", res.err
+			}
+			if firstErr == nil {
+				firstErr = res.err
+			}
+			if kind == KindConnRefused && refusedErr == nil {
+				refusedErr = res.err
+			}
+			if !remainingLaunched {
+				stagger.Stop()
+				launchRemaining()
+			}
+			if remainingLaunched && completed >= launched {
+				if refusedErr != nil {
+					return companionapi.StatusResponse{}, "", refusedErr
+				}
+				if firstErr == nil {
+					firstErr = &Error{Kind: KindUnreachable}
+				}
+				return companionapi.StatusResponse{}, "", firstErr
+			}
+		}
 	}
-	return companionapi.StatusResponse{}, "", lastErr
+}
+
+func (c *Client) connectSingleAddr(ctx context.Context, addr string) (companionapi.StatusResponse, string, error) {
+	var st companionapi.StatusResponse
+	err := c.doOneAddr(ctx, c.httpClient, addr, http.MethodGet, companionapi.PathStatus, nil, nil, &st, true, false)
+	if err != nil {
+		return companionapi.StatusResponse{}, "", err
+	}
+	c.mu.Lock()
+	c.activeAddr = addr
+	c.record.LastAddr = addr
+	c.mu.Unlock()
+	if !st.LoggedIn {
+		return st, addr, &Error{Kind: KindDesktopLoggedOut}
+	}
+	return st, addr, nil
 }
 
 // Status fetches GET /api/v1/status from the active address (or tries all addresses).
@@ -194,10 +376,11 @@ func (c *Client) Unpair(ctx context.Context) error {
 	if addr == "" {
 		return nil
 	}
-	return c.doOneAddr(ctx, c.httpClient, addr, http.MethodDelete, companionapi.PathDevicesSelf, nil, nil, nil, true)
+	return c.doOneAddr(ctx, c.httpClient, addr, http.MethodDelete, companionapi.PathDevicesSelf, nil, nil, nil, true, false)
 }
 
 // DoJSON sends an authenticated JSON request to path (e.g. "/api/v1/feed") on the active address.
+// Idempotent GET requests automatically retry transient transport drops (EOF / connection reset).
 func (c *Client) DoJSON(ctx context.Context, method, path string, reqBody any, respOut any) error {
 	addr := c.ActiveAddr()
 	if addr == "" {
@@ -211,10 +394,13 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, reqBody any, r
 			return err
 		}
 	}
-	return c.doOneAddr(ctx, c.httpClient, addr, method, path, nil, raw, respOut, true)
+	allowRetry := method == http.MethodGet || method == http.MethodHead
+	return c.doOneAddr(ctx, c.httpClient, addr, method, path, nil, raw, respOut, true, allowRetry)
 }
 
 // FetchBytes downloads raw bytes (e.g. thumbnail or image) over pinned TLS with Bearer auth.
+// Concurrent requests for the same path are coalesced via context-aware singleflight
+// and automatically retry transient transport drops.
 func (c *Client) FetchBytes(ctx context.Context, path string) ([]byte, error) {
 	return c.fetchBytesWithLimit(ctx, path, 32<<20)
 }
@@ -236,6 +422,9 @@ func (c *Client) FetchSubtitle(ctx context.Context, itemKey, relPath string) ([]
 }
 
 func (c *Client) fetchBytesWithLimit(ctx context.Context, path string, maxBytes int64) ([]byte, error) {
+	if ctx.Err() != nil {
+		return nil, &Error{Kind: KindCanceled, Cause: ctx.Err()}
+	}
 	addr := c.ActiveAddr()
 	if addr == "" {
 		return nil, &Error{Kind: KindUnreachable}
@@ -243,24 +432,126 @@ func (c *Client) fetchBytesWithLimit(ctx context.Context, path string, maxBytes 
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+addr+path, nil)
-	if err != nil {
-		return nil, ClassifyTransportError(err)
+
+	sfKey := addr + "|" + path + "|" + strconv.FormatInt(maxBytes, 10)
+	c.inflightMu.Lock()
+	if c.inflight == nil {
+		c.inflight = make(map[string]*inFlightFetch)
 	}
-	c.setCommonHeaders(req, true)
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, ClassifyTransportError(err)
+	call, joined := c.inflight[sfKey]
+	if joined {
+		call.waiters++
+		call.totalWaiters++
+		c.inflightMu.Unlock()
+		c.stats.recordCoalesced()
+	} else {
+		timeout := 20 * time.Second
+		if dl, ok := ctx.Deadline(); ok {
+			if rem := time.Until(dl); rem > timeout && rem <= 60*time.Second {
+				timeout = rem
+			}
+		}
+		upCtx, upCancel := context.WithTimeout(context.Background(), timeout)
+		call = &inFlightFetch{
+			waiters:      1,
+			totalWaiters: 1,
+			cancel:       upCancel,
+			done:         make(chan struct{}),
+		}
+		c.inflight[sfKey] = call
+		c.inflightMu.Unlock()
+
+		go func() {
+			defer upCancel()
+			data, err := c.fetchBytesWithRetry(upCtx, addr, path, maxBytes)
+			call.data = data
+			call.err = err
+			c.inflightMu.Lock()
+			if c.inflight[sfKey] == call {
+				delete(c.inflight, sfKey)
+			}
+			c.inflightMu.Unlock()
+			close(call.done)
+		}()
 	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
-	if err != nil {
-		return nil, ClassifyTransportError(err)
+
+	select {
+	case <-call.done:
+		c.inflightMu.Lock()
+		shared := call.totalWaiters > 1
+		c.inflightMu.Unlock()
+		if call.err != nil {
+			return nil, call.err
+		}
+		if shared && len(call.data) > 0 {
+			cp := make([]byte, len(call.data))
+			copy(cp, call.data)
+			return cp, nil
+		}
+		return call.data, nil
+	case <-ctx.Done():
+		c.inflightMu.Lock()
+		call.waiters--
+		var cancelFn context.CancelFunc
+		if call.waiters <= 0 {
+			if c.inflight[sfKey] == call {
+				delete(c.inflight, sfKey)
+			}
+			cancelFn = call.cancel
+		}
+		c.inflightMu.Unlock()
+		if cancelFn != nil {
+			cancelFn()
+		}
+		return nil, ClassifyTransportError(ctx.Err())
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, classifyHTTPStatus(resp.StatusCode, resp.Header, raw, c.appVersion)
+}
+
+func (c *Client) fetchBytesWithRetry(ctx context.Context, addr, path string, maxBytes int64) ([]byte, error) {
+	start := c.stats.begin()
+	var finalBytes int64
+	defer func() {
+		c.stats.end(start, transferCatImage, finalBytes)
+	}()
+
+	var lastErr error
+	for attempt := 0; attempt <= maxReadOnlyRetries; attempt++ {
+		if attempt > 0 {
+			c.stats.recordRetry()
+			if err := sleepWithContext(ctx, retryBackoff(attempt)); err != nil {
+				return nil, ClassifyTransportError(err)
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+addr+path, nil)
+		if err != nil {
+			return nil, ClassifyTransportError(err)
+		}
+		c.setCommonHeaders(req, true)
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			if ctx.Err() == nil && attempt < maxReadOnlyRetries && isRetryableTransportError(err) {
+				lastErr = err
+				continue
+			}
+			return nil, ClassifyTransportError(err)
+		}
+
+		raw, readErr := readBoundedBody(resp, maxBytes)
+		_ = resp.Body.Close()
+		if readErr != nil {
+			if ctx.Err() == nil && attempt < maxReadOnlyRetries && isRetryableTransportError(readErr) {
+				lastErr = readErr
+				continue
+			}
+			return nil, ClassifyTransportError(readErr)
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil, classifyHTTPStatus(resp.StatusCode, resp.Header, raw, c.appVersion)
+		}
+		finalBytes = int64(len(raw))
+		return raw, nil
 	}
-	return raw, nil
+	return nil, ClassifyTransportError(lastErr)
 }
 
 // ParseAndCache asks the desktop to recognize a shared link/text and enqueue its cache task (FR-MOB-030).
@@ -278,7 +569,7 @@ func (c *Client) ParseAndCache(ctx context.Context, input string) (companionapi.
 	if httpCli == nil {
 		httpCli = c.httpClient
 	}
-	if err := c.doOneAddr(ctx, httpCli, addr, http.MethodPost, companionapi.PathParseAndCache, nil, raw, &out, true); err != nil {
+	if err := c.doOneAddr(ctx, httpCli, addr, http.MethodPost, companionapi.PathParseAndCache, nil, raw, &out, true, false); err != nil {
 		return companionapi.ParseAndCacheResponse{}, err
 	}
 	return out, nil
@@ -311,7 +602,7 @@ func (c *Client) ResolveConflict(ctx context.Context, id, choice string) (compan
 	if httpCli == nil {
 		httpCli = c.httpClient
 	}
-	if err := c.doOneAddr(ctx, httpCli, addr, http.MethodPost, companionapi.ConflictResolvePath(id), nil, raw, &out, true); err != nil {
+	if err := c.doOneAddr(ctx, httpCli, addr, http.MethodPost, companionapi.ConflictResolvePath(id), nil, raw, &out, true, false); err != nil {
 		return companionapi.ResolveConflictResponse{}, err
 	}
 	return out, nil
@@ -366,7 +657,7 @@ func RescanUpdateAddrs(
 	var lastErr error
 	for _, addr := range addrs {
 		var resp companionapi.PairStartResponse
-		err := tmp.doOneAddr(ctx, httpCli, addr, http.MethodPost, companionapi.PathPair, nil, body, &resp, true)
+		err := tmp.doOneAddr(ctx, httpCli, addr, http.MethodPost, companionapi.PathPair, nil, body, &resp, true, false)
 		if err == nil {
 			port := DefaultPortForChannel(req.Channel)
 			if _, portStr, splitErr := net.SplitHostPort(addr); splitErr == nil {
@@ -439,7 +730,7 @@ func PairWithAddrs(
 	var chosenAddr string
 	var lastErr error
 	for _, addr := range addrs {
-		err := tmp.doOneAddr(ctx, httpCli, addr, http.MethodPost, companionapi.PathPair, nil, body, &startResp, false)
+		err := tmp.doOneAddr(ctx, httpCli, addr, http.MethodPost, companionapi.PathPair, nil, body, &startResp, false, false)
 		if err == nil && startResp.PairID != "" {
 			chosenAddr = addr
 			break
@@ -471,7 +762,7 @@ func PairWithAddrs(
 			return "", "", companionapi.PairPollResponse{}, &Error{Kind: KindCanceled, Cause: ctx.Err()}
 		}
 		var pr companionapi.PairPollResponse
-		err := tmp.doOneAddr(ctx, pollCli, chosenAddr, http.MethodGet, pollPath, extraHdrs, nil, &pr, false)
+		err := tmp.doOneAddr(ctx, pollCli, chosenAddr, http.MethodGet, pollPath, extraHdrs, nil, &pr, false, false)
 		if err != nil {
 			if ce, ok := err.(*Error); ok && ce.Status == http.StatusNotFound {
 				return "", "", companionapi.PairPollResponse{}, &Error{Kind: KindPairExpired}
@@ -518,43 +809,181 @@ func (c *Client) doOneAddr(
 	reqBody []byte,
 	out any,
 	includeAuth bool,
+	allowRetry bool,
 ) error {
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
-	var rd io.Reader
-	if reqBody != nil {
-		rd = bytes.NewReader(reqBody)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, "https://"+addr+path, rd)
-	if err != nil {
-		return ClassifyTransportError(err)
-	}
-	c.setCommonHeaders(req, includeAuth)
-	if reqBody != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	for k, v := range extraHeaders {
-		req.Header.Set(k, v)
+	maxAttempts := 1
+	if allowRetry {
+		maxAttempts = 1 + maxReadOnlyRetries
 	}
 
-	resp, err := httpCli.Do(req)
-	if err != nil {
-		return ClassifyTransportError(err)
-	}
-	defer resp.Body.Close()
+	start := c.stats.begin()
+	var finalBytes int64
+	defer func() {
+		c.stats.end(start, transferCatAPI, finalBytes)
+	}()
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if err != nil {
-		return ClassifyTransportError(err)
-	}
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		if out != nil && len(raw) > 0 {
-			if err := json.Unmarshal(raw, out); err != nil {
-				return &Error{Kind: KindServerError, Status: resp.StatusCode, Message: "电脑端响应格式不正确"}
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			c.stats.recordRetry()
+			if err := sleepWithContext(ctx, retryBackoff(attempt)); err != nil {
+				return ClassifyTransportError(err)
 			}
 		}
-		return nil
+		var rd io.Reader
+		if reqBody != nil {
+			rd = bytes.NewReader(reqBody)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, "https://"+addr+path, rd)
+		if err != nil {
+			return ClassifyTransportError(err)
+		}
+		c.setCommonHeaders(req, includeAuth)
+		if reqBody != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		for k, v := range extraHeaders {
+			req.Header.Set(k, v)
+		}
+
+		resp, err := httpCli.Do(req)
+		if err != nil {
+			if allowRetry && ctx.Err() == nil && attempt+1 < maxAttempts && isRetryableTransportError(err) {
+				lastErr = err
+				continue
+			}
+			return ClassifyTransportError(err)
+		}
+
+		raw, readErr := readBoundedBody(resp, 8<<20)
+		_ = resp.Body.Close()
+		if readErr != nil {
+			if allowRetry && ctx.Err() == nil && attempt+1 < maxAttempts && isRetryableTransportError(readErr) {
+				lastErr = readErr
+				continue
+			}
+			return ClassifyTransportError(readErr)
+		}
+		finalBytes = int64(len(raw))
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			if out != nil && len(raw) > 0 {
+				if err := json.Unmarshal(raw, out); err != nil {
+					return &Error{Kind: KindServerError, Status: resp.StatusCode, Message: "电脑端响应格式不正确"}
+				}
+			}
+			return nil
+		}
+		return classifyHTTPStatus(resp.StatusCode, resp.Header, raw, c.appVersion)
 	}
-	return classifyHTTPStatus(resp.StatusCode, resp.Header, raw, c.appVersion)
+	return ClassifyTransportError(lastErr)
+}
+
+type writerOnly struct{ io.Writer }
+
+func readBoundedBody(resp *http.Response, maxBytes int64) ([]byte, error) {
+	if resp == nil || resp.Body == nil {
+		return nil, nil
+	}
+	if resp.Request != nil && resp.Request.Method == http.MethodHead {
+		return nil, nil
+	}
+	if maxBytes <= 0 {
+		maxBytes = 8 << 20
+	}
+	const maxPreAlloc = 1 << 20
+	preAlloc := 0
+	verifyExact := resp.ContentLength > 0 && resp.ContentLength <= maxBytes &&
+		!resp.Uncompressed && resp.Header.Get("Content-Encoding") == ""
+	if resp.ContentLength > 0 {
+		capHint := resp.ContentLength
+		if capHint > maxBytes {
+			capHint = maxBytes
+		}
+		if capHint > maxPreAlloc {
+			capHint = maxPreAlloc
+		}
+		preAlloc = int(capHint)
+	}
+
+	buf := bytes.NewBuffer(make([]byte, 0, preAlloc))
+	copyBufPtr := fetchReadBufPool.Get().(*[]byte)
+	defer fetchReadBufPool.Put(copyBufPtr)
+
+	// Wrap buf in writerOnly so io.CopyBuffer uses the pooled 64 KiB buffer
+	// rather than falling back to bytes.Buffer.ReadFrom.
+	n, err := io.CopyBuffer(writerOnly{buf}, io.LimitReader(resp.Body, maxBytes), *copyBufPtr)
+	if err != nil {
+		return nil, err
+	}
+	if verifyExact && n < resp.ContentLength {
+		return nil, io.ErrUnexpectedEOF
+	}
+	return buf.Bytes(), nil
+}
+
+func isRetryableTransportError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, errFingerprintMismatch) {
+		return false
+	}
+	if ce := (*Error)(nil); errors.As(err, &ce) && ce != nil {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	if isConnRefused(err, lower) {
+		return false
+	}
+	if strings.Contains(lower, errFingerprintMismatch.Error()) ||
+		strings.Contains(lower, "tls:") ||
+		strings.Contains(lower, "x509:") {
+		return false
+	}
+	if strings.Contains(lower, "connection reset") ||
+		strings.Contains(lower, "forcibly closed") ||
+		strings.Contains(lower, "broken pipe") ||
+		strings.Contains(lower, "server closed idle connection") ||
+		strings.Contains(lower, "use of closed network connection") ||
+		strings.Contains(lower, "unexpected eof") ||
+		strings.Contains(lower, "wsarecv:") ||
+		strings.Contains(lower, "wsasend:") {
+		return true
+	}
+	var nerr net.Error
+	if errors.As(err, &nerr) && nerr.Timeout() {
+		return true
+	}
+	return false
+}
+
+func retryBackoff(attempt int) time.Duration {
+	switch attempt {
+	case 1:
+		return 60 * time.Millisecond
+	case 2:
+		return 180 * time.Millisecond
+	default:
+		return 350 * time.Millisecond
+	}
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }

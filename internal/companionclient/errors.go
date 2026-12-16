@@ -232,6 +232,9 @@ func RandomBase64URL128() (string, error) {
 
 // PinnedTLSConfig returns a TLS 1.3 config that trusts ONLY the certificate whose
 // leaf DER SHA-256 matches fp. System root CAs are never consulted.
+// VerifyConnection runs on both full and resumed TLS 1.3 handshakes, so enabling
+// a per-fingerprint LRU ClientSessionCache speeds up concurrent LAN connections
+// without relaxing certificate pinning.
 func PinnedTLSConfig(fp string) (*tls.Config, error) {
 	want, ok := companionapi.NormalizeFingerprint(fp)
 	if !ok {
@@ -240,6 +243,7 @@ func PinnedTLSConfig(fp string) (*tls.Config, error) {
 	return &tls.Config{
 		MinVersion:         tls.VersionTLS13,
 		InsecureSkipVerify: true, //nolint:gosec // verified against pinned leaf DER SHA-256 below
+		ClientSessionCache: tls.NewLRUClientSessionCache(32),
 		VerifyConnection: func(cs tls.ConnectionState) error {
 			if len(cs.PeerCertificates) == 0 {
 				return errFingerprintMismatch
@@ -253,22 +257,45 @@ func PinnedTLSConfig(fp string) (*tls.Config, error) {
 	}, nil
 }
 
-// PinnedTransport returns an HTTP transport pinned to fp with Proxy disabled (LAN only).
+// PinnedTransport returns a pooled HTTP/1.1 transport pinned to fp with Proxy
+// disabled (LAN only), keep-alive enabled, and idle timeout below the desktop
+// server's 60s IdleTimeout to avoid stale half-closed socket races.
 func PinnedTransport(fp string) (*http.Transport, error) {
 	tlsCfg, err := PinnedTLSConfig(fp)
 	if err != nil {
 		return nil, err
 	}
+	return newPinnedTransportFromTLS(tlsCfg, 30*time.Second, false), nil
+}
+
+func newPinnedTransportFromTLS(tlsCfg *tls.Config, respHdrTimeout time.Duration, streaming bool) *http.Transport {
+	maxIdle := 32
+	maxIdlePerHost := 16
+	bufSize := 64 << 10
+	disableComp := false
+	if streaming {
+		maxIdle = 16
+		maxIdlePerHost = 8
+		bufSize = 256 << 10
+		disableComp = true
+	}
 	return &http.Transport{
-		Proxy:                 nil,
-		TLSClientConfig:       tlsCfg,
-		DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+		Proxy:           nil,
+		TLSClientConfig: tlsCfg,
+		DialContext: (&net.Dialer{
+			Timeout:   5 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
 		TLSHandshakeTimeout:   5 * time.Second,
-		ResponseHeaderTimeout: 30 * time.Second,
-		MaxIdleConns:          4,
-		IdleConnTimeout:       60 * time.Second,
+		ResponseHeaderTimeout: respHdrTimeout,
+		MaxIdleConns:          maxIdle,
+		MaxIdleConnsPerHost:   maxIdlePerHost,
+		IdleConnTimeout:       45 * time.Second,
+		ReadBufferSize:        bufSize,
+		WriteBufferSize:       bufSize,
+		DisableCompression:    disableComp,
 		ForceAttemptHTTP2:     false,
-	}, nil
+	}
 }
 
 // PinnedHTTPClient builds an HTTP client trusting only fp and never following redirects.

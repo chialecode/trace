@@ -57,6 +57,8 @@ type MemoryImageCache struct {
 	mu       sync.Mutex
 	maxBytes int64
 	curBytes int64
+	hits     int64
+	misses   int64
 	entries  map[string]*imageEntry
 	head     *imageEntry // most recently used
 	tail     *imageEntry // least recently used
@@ -73,18 +75,35 @@ func NewMemoryImageCache(maxBytes int64) *MemoryImageCache {
 	}
 }
 
-// Get returns a copy of cached bytes for key and promotes it to MRU.
+// Get returns a defensive copy of cached bytes for key and promotes it to MRU.
 func (c *MemoryImageCache) Get(key string) ([]byte, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	ent, ok := c.entries[key]
 	if !ok {
+		c.misses++
 		return nil, false
 	}
+	c.hits++
 	c.moveToFront(ent)
 	out := make([]byte, len(ent.data))
 	copy(out, ent.data)
 	return out, true
+}
+
+// GetShared returns the cached byte slice directly without copying and promotes
+// it to MRU. Callers MUST treat the returned slice as strictly read-only.
+func (c *MemoryImageCache) GetShared(key string) ([]byte, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ent, ok := c.entries[key]
+	if !ok {
+		c.misses++
+		return nil, false
+	}
+	c.hits++
+	c.moveToFront(ent)
+	return ent.data, true
 }
 
 // Put stores a copy of data under key, evicting least-recently-used entries if needed.
@@ -121,6 +140,8 @@ func (c *MemoryImageCache) Clear() {
 	c.head = nil
 	c.tail = nil
 	c.curBytes = 0
+	c.hits = 0
+	c.misses = 0
 }
 
 // Bytes returns the current total size of cached images in bytes.
@@ -128,6 +149,13 @@ func (c *MemoryImageCache) Bytes() int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.curBytes
+}
+
+// Stats returns cache hit/miss counts, current byte usage, and entry count.
+func (c *MemoryImageCache) Stats() (hits, misses, curBytes int64, count int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.hits, c.misses, c.curBytes, len(c.entries)
 }
 
 func (c *MemoryImageCache) pushFront(e *imageEntry) {
