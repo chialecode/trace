@@ -147,18 +147,14 @@ func TestDynamicParsingRichTextPicsUGCSeasonAndCardCovers(t *testing.T) {
 		t.Fatalf("expected UGC_SEASON video extracted, got %+v", parsedSeason.Videos)
 	}
 
-	// 3. Card covers across unsupported card types (COMMON / MUSIC / PGC / COURSES)
-	// remain Degraded=true, while LIVE and LIVE_RCMD parse natively (Degraded=false).
+	// 3. Card covers across unsupported card types (MUSIC / PGC / COURSES)
+	// remain Degraded=true, while COMMON_SQUARE, COMMON_VERTICAL, LIVE, and
+	// LIVE_RCMD parse natively (Degraded=false when payload is present).
 	cardCases := []struct {
 		name    string
 		payload string
 		wantURL string
 	}{
-		{
-			name:    "common",
-			payload: `{"id_str":"c1","type":"DYNAMIC_TYPE_COMMON_SQUARE","modules":{"module_author":{"mid":1,"name":"u"},"module_dynamic":{"major":{"type":"MAJOR_TYPE_COMMON","common":{"title":"卡片","cover":"http://i0.hdslb.com/bfs/c1.jpg@100w.webp"}}}}}`,
-			wantURL: "https://i0.hdslb.com/bfs/c1.jpg",
-		},
 		{
 			name:    "music",
 			payload: `{"id_str":"c2","type":"DYNAMIC_TYPE_MUSIC","modules":{"module_author":{"mid":1,"name":"u"},"module_dynamic":{"major":{"type":"MAJOR_TYPE_MUSIC","music":{"id":99,"title":"音乐","cover":"//i0.hdslb.com/bfs/m1.png@200w.avif"}}}}}`,
@@ -190,6 +186,115 @@ func TestDynamicParsingRichTextPicsUGCSeasonAndCardCovers(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("common_square_native", func(t *testing.T) {
+		var entry rawDynamicEntry
+		payload := `{
+			"id_str": "c1",
+			"type": "DYNAMIC_TYPE_COMMON_SQUARE",
+			"modules": {
+				"module_author": {"mid": 1, "name": "合成UP主", "pub_ts": 1700000050},
+				"module_dynamic": {
+					"desc": {"text": "新装扮上线啦"},
+					"major": {
+						"type": "MAJOR_TYPE_COMMON",
+						"common": {
+							"title": "合成装扮卡片",
+							"desc": "合成装扮描述",
+							"cover": "http://i0.hdslb.com/bfs/c1.jpg@100w.webp",
+							"jump_url": "//www.bilibili.com/h5/mall/suit/detail?id=99001",
+							"badge": {"text": "装扮"}
+						}
+					}
+				}
+			}
+		}`
+		if err := json.Unmarshal([]byte(payload), &entry); err != nil {
+			t.Fatal(err)
+		}
+		got := parseDynamicEntry(entry)
+		if got.Degraded {
+			t.Fatalf("DYNAMIC_TYPE_COMMON_SQUARE should parse natively (Degraded=false), got %+v", got)
+		}
+		if got.TypeLabel != "卡片动态" {
+			t.Fatalf("TypeLabel = %q, want 卡片动态", got.TypeLabel)
+		}
+		if got.Text != "新装扮上线啦" || got.Title != "合成装扮卡片" {
+			t.Fatalf("unexpected text/title: text=%q title=%q", got.Text, got.Title)
+		}
+		if len(got.Images) != 1 || got.Images[0].URL != "https://i0.hdslb.com/bfs/c1.jpg" {
+			t.Fatalf("common cover = %+v, want normalized URL", got.Images)
+		}
+		if got.Card == nil || got.Card.Kind != "webpage" || got.Card.Label != "装扮" ||
+			got.Card.Title != "合成装扮卡片" || got.Card.Desc != "合成装扮描述" ||
+			got.Card.URL != "https://www.bilibili.com/h5/mall/suit/detail?id=99001" {
+			t.Fatalf("unexpected common Card: %+v", got.Card)
+		}
+		if len(got.Links) != 1 || got.Links[0].URL != "https://www.bilibili.com/h5/mall/suit/detail?id=99001" {
+			t.Fatalf("unexpected common Links: %+v", got.Links)
+		}
+	})
+
+	t.Run("common_vertical_native", func(t *testing.T) {
+		var entry rawDynamicEntry
+		payload := `{
+			"id_str": "c1v",
+			"type": "DYNAMIC_TYPE_COMMON_VERTICAL",
+			"modules": {
+				"module_author": {"mid": 1, "name": "合成UP主"},
+				"module_dynamic": {
+					"major": {
+						"type": "MAJOR_TYPE_COMMON",
+						"common": {
+							"title": "合成活动卡片",
+							"desc": "活动说明",
+							"cover": "//i0.hdslb.com/bfs/c1v.png@200w.avif",
+							"jump_url": "https://www.bilibili.com/blackboard/activity-synth.html",
+							"badge": {"text": "活动"}
+						}
+					}
+				}
+			}
+		}`
+		if err := json.Unmarshal([]byte(payload), &entry); err != nil {
+			t.Fatal(err)
+		}
+		got := parseDynamicEntry(entry)
+		if got.Degraded || got.TypeLabel != "卡片动态" {
+			t.Fatalf("DYNAMIC_TYPE_COMMON_VERTICAL should parse natively, got %+v", got)
+		}
+		if len(got.Images) != 1 || got.Images[0].URL != "https://i0.hdslb.com/bfs/c1v.png" {
+			t.Fatalf("vertical common cover = %+v, want normalized URL", got.Images)
+		}
+		if got.Card == nil || got.Card.Kind != "webpage" || got.Card.Label != "活动" ||
+			got.Card.URL != "https://www.bilibili.com/blackboard/activity-synth.html" {
+			t.Fatalf("unexpected vertical common Card: %+v", got.Card)
+		}
+	})
+
+	t.Run("common_empty_degraded", func(t *testing.T) {
+		var entry rawDynamicEntry
+		payload := `{"id_str":"c1bad","type":"DYNAMIC_TYPE_COMMON_SQUARE","modules":{"module_author":{"mid":1,"name":"u"},"module_dynamic":{"desc":{"text":"仅文字无卡片载荷"},"major":{"type":"MAJOR_TYPE_COMMON"}}}}`
+		if err := json.Unmarshal([]byte(payload), &entry); err != nil {
+			t.Fatal(err)
+		}
+		got := parseDynamicEntry(entry)
+		if !got.Degraded || got.TypeLabel != "卡片动态" {
+			t.Fatalf("empty COMMON_SQUARE without card/cover must degrade, got %+v", got)
+		}
+	})
+
+	t.Run("common_blocked_not_degraded", func(t *testing.T) {
+		var entry rawDynamicEntry
+		payload := `{"id_str":"c1blk","type":"DYNAMIC_TYPE_COMMON_SQUARE","basic":{"is_only_fans":true},"modules":{"module_author":{"mid":1,"name":"u"},"module_dynamic":{"major":{"type":"MAJOR_TYPE_BLOCKED","blocked":{"hint_message":"充电专属解锁"}}}}}`
+		if err := json.Unmarshal([]byte(payload), &entry); err != nil {
+			t.Fatal(err)
+		}
+		got := parseDynamicEntry(entry)
+		if !got.Blocked || got.Degraded || got.TypeLabel != "卡片动态" {
+			t.Fatalf("blocked COMMON_SQUARE must set Blocked=true and Degraded=false, got %+v", got)
+		}
+	})
 
 	t.Run("live_native", func(t *testing.T) {
 		var entry rawDynamicEntry

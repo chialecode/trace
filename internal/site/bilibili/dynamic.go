@@ -968,6 +968,11 @@ func parseDynamicEntry(raw rawDynamicEntry) DynamicItem {
 		if item.Live == nil && (item.Card == nil || !strings.EqualFold(item.Card.Kind, "live")) {
 			item.Degraded = true
 		}
+	case "DYNAMIC_TYPE_COMMON_SQUARE", "DYNAMIC_TYPE_COMMON_VERTICAL":
+		item.TypeLabel = "卡片动态"
+		if !item.Blocked && item.Card == nil && len(item.Images) == 0 {
+			item.Degraded = true
+		}
 	case "DYNAMIC_TYPE_FORWARD":
 		item.TypeLabel = "转发动态"
 		if len(raw.Origin) > 0 && string(raw.Origin) != "null" {

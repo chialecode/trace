@@ -1,8 +1,12 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -11,6 +15,8 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/appdirs"
+	"trace.invalid/trace/internal/download"
+	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site/bilibili"
 )
 
@@ -158,5 +164,229 @@ func TestUserVideosPageOptionsAndCacheQueueSkipsUpowerAndBlocked(t *testing.T) {
 	}
 	if dynDetailCalls.Load() != 0 {
 		t.Fatalf("expected 0 dynamic detail calls, got %d", dynDetailCalls.Load())
+	}
+}
+
+func TestBilibiliCommonCardDynamicCachesCompleteEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	var pngBuf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	for y := 0; y < 8; y++ {
+		for x := 0; x < 8; x++ {
+			img.Set(x, y, color.RGBA{R: 0x33, G: 0x88, B: 0xee, A: 0xff})
+		}
+	}
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+	synthPNG := pngBuf.Bytes()
+
+	var srvURL string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/x/web-interface/nav", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"isLogin": true, "mid": 778899, "uname": "测试账号",
+				"wbi_img": map[string]any{
+					"img_url": "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png",
+					"sub_url": "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png",
+				},
+			},
+		})
+	})
+	mux.HandleFunc("/x/polymer/web-dynamic/v1/detail", func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("id")
+		var item map[string]any
+		switch id {
+		case "990000000001":
+			item = map[string]any{
+				"id_str": id,
+				"type":   "DYNAMIC_TYPE_COMMON_SQUARE",
+				"modules": map[string]any{
+					"module_author": map[string]any{"mid": 888, "name": "Creator888", "pub_ts": 1700001000},
+					"module_dynamic": map[string]any{
+						"desc": map[string]any{"text": "新装扮卡片动态正文"},
+						"major": map[string]any{
+							"type": "MAJOR_TYPE_COMMON",
+							"common": map[string]any{
+								"title":    "合成装扮套装",
+								"desc":     "合成装扮说明",
+								"cover":    srvURL + "/media/card_cover.png@100w.webp",
+								"jump_url": "//www.bilibili.com/h5/mall/suit/detail?id=99001",
+								"badge":    map[string]any{"text": "装扮"},
+							},
+						},
+					},
+				},
+			}
+		case "990000000002":
+			item = map[string]any{
+				"id_str": id,
+				"type":   "DYNAMIC_TYPE_COMMON_VERTICAL",
+				"modules": map[string]any{
+					"module_author": map[string]any{"mid": 888, "name": "Creator888", "pub_ts": 1700001100},
+					"module_dynamic": map[string]any{
+						"desc": map[string]any{"text": "竖版活动卡片正文"},
+						"major": map[string]any{
+							"type": "MAJOR_TYPE_COMMON",
+							"common": map[string]any{
+								"title":    "合成活动卡片",
+								"desc":     "合成活动说明",
+								"cover":    srvURL + "/media/card_cover.png",
+								"jump_url": "https://www.bilibili.com/blackboard/activity-synth.html",
+								"badge":    map[string]any{"text": "活动"},
+							},
+						},
+					},
+				},
+			}
+		case "990000000003":
+			item = map[string]any{
+				"id_str": id,
+				"type":   "DYNAMIC_TYPE_COMMON_SQUARE",
+				"modules": map[string]any{
+					"module_author": map[string]any{"mid": 888, "name": "Creator888", "pub_ts": 1700001200},
+					"module_dynamic": map[string]any{
+						"desc":  map[string]any{"text": "缺少卡片载荷的动态"},
+						"major": map[string]any{"type": "MAJOR_TYPE_COMMON"},
+					},
+				},
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{"item": item},
+		})
+	})
+	mux.HandleFunc("/media/card_cover.png", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		http.ServeContent(w, r, "card_cover.png", time.Unix(0, 0), bytes.NewReader(synthPNG))
+	})
+
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	srvURL = srv.URL
+
+	tmp := t.TempDir()
+	loc, err := appdirs.ResolveWithOptions(appdirs.Options{
+		Channel:   "dev",
+		ForceMode: "portable",
+		DataDir:   filepath.Join(tmp, "trace-data"),
+		CacheDir:  filepath.Join(tmp, "trace-cache"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := NewBackend(Options{
+		Locations:        loc,
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+		BilibiliOpts: bilibili.ClientOptions{
+			Endpoints: bilibili.Endpoints{
+				APIBase: srv.URL, PassportBase: srv.URL, WWWBase: srv.URL,
+				SpaceBase: srv.URL, DynamicBase: srv.URL, LiveAPIBase: srv.URL, LiveWebBase: srv.URL,
+			},
+			PacingInterval: -1,
+			AllowLocalhost: true,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := b.dl.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	seedBiliLogin(t, b)
+
+	// 1. Real bilibili.Client.DynamicDetail -> download.Manager caches COMMON_SQUARE as complete.
+	sqTask, err := b.EnqueueDynamicCache(ctx, download.DynamicEnqueueRequest{
+		DynamicID: "990000000001",
+		Source:    "manual",
+	})
+	if err != nil {
+		t.Fatalf("EnqueueDynamicCache COMMON_SQUARE: %v", err)
+	}
+	if err := b.dl.WaitTasks(ctx, sqTask.TaskID); err != nil {
+		t.Fatalf("WaitTasks COMMON_SQUARE: %v", err)
+	}
+	gotSqTask, ok, err := b.dl.GetTask(sqTask.TaskID)
+	if err != nil || !ok || gotSqTask.Status != "completed" {
+		t.Fatalf("COMMON_SQUARE task = (%+v, ok=%v, err=%v), want completed", gotSqTask, ok, err)
+	}
+	sqItem, ok, err := b.lib.GetItem(library.CanonicalItemKey("bilibili", "dynamic", "990000000001"))
+	if err != nil || !ok {
+		t.Fatalf("GetItem COMMON_SQUARE: ok=%v err=%v", ok, err)
+	}
+	if sqItem.Status != "complete" || len(sqItem.Missing) != 0 {
+		t.Fatalf("COMMON_SQUARE item status=%q missing=%+v, want complete with empty missing", sqItem.Status, sqItem.Missing)
+	}
+	if sqItem.DynamicType != "DYNAMIC_TYPE_COMMON_SQUARE" || sqItem.TypeLabel != "卡片动态" {
+		t.Fatalf("COMMON_SQUARE type=%q label=%q", sqItem.DynamicType, sqItem.TypeLabel)
+	}
+	if sqItem.Text != "新装扮卡片动态正文" {
+		t.Fatalf("COMMON_SQUARE text=%q", sqItem.Text)
+	}
+	if sqItem.Card == nil || sqItem.Card.Kind != "webpage" || sqItem.Card.Label != "装扮" ||
+		sqItem.Card.Title != "合成装扮套装" || sqItem.Card.URL != "https://www.bilibili.com/h5/mall/suit/detail?id=99001" {
+		t.Fatalf("COMMON_SQUARE card=%+v", sqItem.Card)
+	}
+	if len(sqItem.Links) != 1 || sqItem.Links[0].URL != "https://www.bilibili.com/h5/mall/suit/detail?id=99001" {
+		t.Fatalf("COMMON_SQUARE links=%+v", sqItem.Links)
+	}
+	if len(sqItem.Media) != 1 || sqItem.Media[0].Path != "images/01.png" || sqItem.Media[0].Role != "image" {
+		t.Fatalf("COMMON_SQUARE media=%+v, want [images/01.png]", sqItem.Media)
+	}
+
+	// 2. Real bilibili.Client.DynamicDetail -> download.Manager caches COMMON_VERTICAL as complete.
+	vertTask, err := b.EnqueueDynamicCache(ctx, download.DynamicEnqueueRequest{
+		DynamicID: "990000000002",
+		Source:    "manual",
+	})
+	if err != nil {
+		t.Fatalf("EnqueueDynamicCache COMMON_VERTICAL: %v", err)
+	}
+	if err := b.dl.WaitTasks(ctx, vertTask.TaskID); err != nil {
+		t.Fatalf("WaitTasks COMMON_VERTICAL: %v", err)
+	}
+	gotVertTask, ok, err := b.dl.GetTask(vertTask.TaskID)
+	if err != nil || !ok || gotVertTask.Status != "completed" {
+		t.Fatalf("COMMON_VERTICAL task = (%+v, ok=%v, err=%v), want completed", gotVertTask, ok, err)
+	}
+	vertItem, ok, err := b.lib.GetItem(library.CanonicalItemKey("bilibili", "dynamic", "990000000002"))
+	if err != nil || !ok || vertItem.Status != "complete" || len(vertItem.Missing) != 0 || vertItem.TypeLabel != "卡片动态" {
+		t.Fatalf("COMMON_VERTICAL item = (%+v, ok=%v, err=%v)", vertItem, ok, err)
+	}
+
+	// 3. Contrast: malformed COMMON_SQUARE missing both card and cover still degrades to partial.
+	badTask, err := b.EnqueueDynamicCache(ctx, download.DynamicEnqueueRequest{
+		DynamicID: "990000000003",
+		Source:    "manual",
+	})
+	if err != nil {
+		t.Fatalf("EnqueueDynamicCache malformed COMMON_SQUARE: %v", err)
+	}
+	if err := b.dl.WaitTasks(ctx, badTask.TaskID); err != nil {
+		t.Fatalf("WaitTasks malformed COMMON_SQUARE: %v", err)
+	}
+	gotBadTask, ok, err := b.dl.GetTask(badTask.TaskID)
+	if err != nil || !ok || gotBadTask.Status != "partial" {
+		t.Fatalf("malformed COMMON_SQUARE task = (%+v, ok=%v, err=%v), want partial", gotBadTask, ok, err)
+	}
+	badItem, ok, err := b.lib.GetItem(library.CanonicalItemKey("bilibili", "dynamic", "990000000003"))
+	if err != nil || !ok {
+		t.Fatalf("GetItem malformed COMMON_SQUARE: ok=%v err=%v", ok, err)
+	}
+	if badItem.Status != "partial" || len(badItem.Missing) != 1 || badItem.Missing[0].Item != "dynamic" ||
+		badItem.Missing[0].Reason != "类型不支持 (卡片动态)" {
+		t.Fatalf("malformed COMMON_SQUARE item status=%q missing=%+v, want partial with dynamic missing", badItem.Status, badItem.Missing)
 	}
 }
