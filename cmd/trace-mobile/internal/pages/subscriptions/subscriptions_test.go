@@ -734,6 +734,30 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 	if !imgTT.HasText("1 / 2") || !imgTT.HasText("查看原图") || !imgTT.HasText("无水印") {
 		t.Fatalf("expected zoomable image viewer controls, got %v", imgTT.Texts())
 	}
+	closeInfo, ok := imgTT.Access("关闭看图")
+	if !ok {
+		t.Fatalf("expected 关闭看图 button in image viewer")
+	}
+	// Guard against blank close-button icon regression: the inner center of the
+	// circular dark glass button must contain bright white vector strokes.
+	imgFrame := imgTT.Image()
+	inset := 10
+	x0 := int(closeInfo.Bounds.X) + inset
+	y0 := int(closeInfo.Bounds.Y) + inset
+	x1 := int(closeInfo.Bounds.X+closeInfo.Bounds.W) - inset
+	y1 := int(closeInfo.Bounds.Y+closeInfo.Bounds.H) - inset
+	brightClosePx := 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			r, g, b, _ := imgFrame.At(x, y).RGBA()
+			if r>>8 > 170 && g>>8 > 170 && b>>8 > 170 {
+				brightClosePx++
+			}
+		}
+	}
+	if brightClosePx < 10 {
+		t.Fatalf("expected visible close icon strokes inside 关闭看图 button bounds %+v, got %d bright pixels", closeInfo.Bounds, brightClosePx)
+	}
 
 	// 5. Switch detail to "账号": verify last-known live status (zero extra queries),
 	// "开始录制" on B站, "停止录制" on 抖音, and ZERO recording buttons on Weibo & X!

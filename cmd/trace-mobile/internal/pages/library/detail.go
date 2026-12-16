@@ -9,7 +9,6 @@ import (
 	"trace.invalid/trace/cmd/trace-mobile/internal/theme"
 	"trace.invalid/trace/internal/companionapi"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/mobile"
 )
 
 func (p *Page) renderDetailRoute(c *ui.Context, h pagekit.Host, r *ui.Router, route *ui.Route, itemKey string) {
@@ -35,25 +34,15 @@ func (p *Page) renderDetailRoute(c *ui.Context, h pagekit.Host, r *ui.Router, ro
 	}
 	route.Title(pageTitle)
 
-	ui.Column(c).Fill().Background(theme.ColorBgMain).Children(func() {
-		if !r.InSystemStack(c) {
-			mobile.TopBar(c, mobile.TopBarOptions{
-				Title: pageTitle,
-				Leading: func() {
-					backBtn := ui.Button(c, "").
-						Label("返回媒体库").
-						Size(44, 44).Radius(22).
-						Background(ui.Color{}).
-						Justify(ui.Center).AlignItems(ui.Center)
-					backBtn.Children(func() {
-						theme.DrawIcon(c, "arrow-left", 20, theme.ColorTextMain, 1.8)
-					})
-					if backBtn.Clicked() {
-						h.Back()
-					}
-				},
-			})
-		}
+	ui.Column(c).Fill().Background(theme.ColorCanvas).Children(func() {
+		theme.GlassTopBar(c, theme.GlassTopBarOptions{
+			Title: pageTitle,
+			Leading: func() {
+				if theme.GlassBackButton(c, "返回媒体库").Clicked() {
+					h.Back()
+				}
+			},
+		})
 
 		switch {
 		case loading && det == nil:
@@ -89,224 +78,226 @@ func (p *Page) renderDetailBody(c *ui.Context, h pagekit.Host, det companionapi.
 	outerMedia, origMedia, nestedMedia, vidReq, indexMap, hasVideo := splitDetailMediaByOrigin(det)
 
 	ui.Scroll(c).Grow(1).Basis(0).FillWidth().Children(func() {
-		ui.Column(c).FillWidth().Padding(16, 16).Gap(14).Children(func() {
-			// Read-only offline badge + forward attribution.
-			if det.IsForward && det.Via != nil && det.Via.Name != "" && det.Via.UID != det.AuthorUID {
-				ui.Row(c).FillWidth().Padding(6, 10).Radius(8).Background(theme.ColorBgPanel).Children(func() {
-					ui.Text(c, "转发内容 · 由 "+det.Via.Name+" 转发").FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
-				})
-			}
-
-			// Author row (zero volatile counts, read-only).
-			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-				p.renderDetailAvatar(c, h, det.AuthorAvatarPath, det.AuthorName, det.AuthorUID+det.AuthorName)
-				ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
-					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-						name := det.AuthorName
-						if name == "" {
-							name = det.AuthorUID
-						}
-						ui.Text(c, name).FontSize(15).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine()
-						if det.SubName != "" && det.SubName != det.AuthorName {
-							ui.Text(c, det.SubName).FontSize(12).FontWeight(500).TextColor(theme.ColorAccent).SingleLine()
-						}
+		ui.Column(c).FillWidth().Padding(14, 14, 32, 14).Gap(14).Children(func() {
+			theme.GlassCard(c).Padding(16, 16).Gap(14).Children(func() {
+				// Read-only offline badge + forward attribution.
+				if det.IsForward && det.Via != nil && det.Via.Name != "" && det.Via.UID != det.AuthorUID {
+					ui.Row(c).FillWidth().Padding(6, 10).Radius(8).Background(theme.ColorBgPanel).Children(func() {
+						ui.Text(c, "转发内容 · 由 "+det.Via.Name+" 转发").FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
 					})
-					isXSite := strings.EqualFold(strings.TrimSpace(det.Site), "x")
-					detHandle := strings.TrimPrefix(strings.TrimSpace(det.AuthorUniqueID), "@")
-					meta := make([]string, 0, 4)
-					if detHandle != "" && !isXSite {
-						meta = append(meta, "@"+detHandle)
-					}
-					if s := mediaview.SiteLabel(det.Site); s != "" {
-						meta = append(meta, s)
-					}
-					if t := mediaview.FormatPubTime(det.PubTs, p.nowFn()); t != "" {
-						meta = append(meta, t)
-					}
-					if det.EditCount > 0 {
-						meta = append(meta, fmt.Sprintf("已编辑 %d 次", det.EditCount))
-					}
-					if sz := mediaview.FormatBytes(det.TotalBytes); sz != "" {
-						meta = append(meta, sz)
-					}
-					if isXSite && detHandle != "" {
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).ClipX().Children(func() {
-							p.renderDetailXHandleLink(c, h, detHandle, 12, "打开X主页 @"+detHandle)
-							if len(meta) > 0 {
-								ui.Text(c, "· "+strings.Join(meta, " · ")).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
+				}
+
+				// Author row (zero volatile counts, read-only).
+				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+					p.renderDetailAvatar(c, h, det.AuthorAvatarPath, det.AuthorName, det.AuthorUID+det.AuthorName)
+					ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
+						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+							name := det.AuthorName
+							if name == "" {
+								name = det.AuthorUID
+							}
+							ui.Text(c, name).FontSize(15).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine()
+							if det.SubName != "" && det.SubName != det.AuthorName {
+								ui.Text(c, det.SubName).FontSize(12).FontWeight(500).TextColor(theme.ColorAccent).SingleLine()
 							}
 						})
-					} else if len(meta) > 0 {
-						ui.Text(c, strings.Join(meta, " · ")).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
-					}
-				})
-			})
-
-			// Concise reply context hint above body when replying to another post (DEC-091).
-			p.renderDetailReplyHint(c, h, det.InReplyTo, nil, 12)
-
-			// Full offline X Article rendering (DEC-093): strictly zero network requests.
-			hasArticle := det.Article != nil && (strings.TrimSpace(det.Article.Title) != "" || len(det.Article.Blocks) > 0 || strings.TrimSpace(det.Article.PlainText) != "")
-			if hasArticle {
-				p.renderDetailArticleSection(c, h, det)
-			} else {
-				// Title.
-				if title := strings.TrimSpace(det.Title); title != "" {
-					ui.Text(c, title).FontSize(18).FontWeight(600).LineHeight(theme.LineHeightHeading).TextColor(theme.ColorTextMain)
-				}
-
-				// Body text & description.
-				body := strings.TrimSpace(det.Text)
-				if body != "" && body != strings.TrimSpace(det.Title) {
-					ui.Text(c, body).FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
-				}
-				if desc := strings.TrimSpace(det.Desc); desc != "" && desc != body && desc != strings.TrimSpace(det.Title) {
-					ui.Text(c, desc).FontSize(13).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMuted)
-				}
-
-				// Clickable http(s) links (plus X @handle mentions and #hashtag topics).
-				linkSource := body + "\n" + det.Desc
-				if body == "" && strings.TrimSpace(det.Desc) == "" {
-					linkSource = det.Title
-				}
-				if links := mediaview.ExtractLinksForSite(det.Site, linkSource, det.Links); len(links) > 0 {
-					p.renderDetailLinks(c, h, links)
-				}
-			}
-
-			// Video cover / play CTA when playable.
-			if hasVideo {
-				p.renderDetailVideoCard(c, h, det, vidReq)
-			}
-			for vi, vid := range outerMedia.Videos {
-				p.renderDetailThreadVideoCard(c, h, det.ItemKey, vid, vi)
-			}
-
-			// Multi-P list (tap any cached P to play in-place; uncached parts are disabled).
-			if len(det.Parts) > 1 {
-				ui.Column(c).FillWidth().Gap(8).Children(func() {
-					ui.Text(c, fmt.Sprintf("分 P 列表（%d）", len(det.Parts))).FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain)
-					for i, part := range det.Parts {
-						trackIdx, playable := indexMap[i]
-						if !hasVideo || part.File == "" {
-							playable = false
+						isXSite := strings.EqualFold(strings.TrimSpace(det.Site), "x")
+						detHandle := strings.TrimPrefix(strings.TrimSpace(det.AuthorUniqueID), "@")
+						meta := make([]string, 0, 4)
+						if detHandle != "" && !isXSite {
+							meta = append(meta, "@"+detHandle)
 						}
-						lbl := fmt.Sprintf("P%d", part.Page)
-						if part.Title != "" {
-							lbl += " · " + part.Title
+						if s := mediaview.SiteLabel(det.Site); s != "" {
+							meta = append(meta, s)
 						}
-						meta := make([]string, 0, 3)
-						if d := mediaview.FormatDuration(part.Duration); d != "" {
-							meta = append(meta, d)
+						if t := mediaview.FormatPubTime(det.PubTs, p.nowFn()); t != "" {
+							meta = append(meta, t)
 						}
-						if part.QualityName != "" {
-							meta = append(meta, part.QualityName)
+						if det.EditCount > 0 {
+							meta = append(meta, fmt.Sprintf("已编辑 %d 次", det.EditCount))
 						}
-						if part.Codecs != "" {
-							meta = append(meta, part.Codecs)
+						if sz := mediaview.FormatBytes(det.TotalBytes); sz != "" {
+							meta = append(meta, sz)
 						}
-						if !playable {
-							meta = append(meta, "未缓存")
-						}
-						titleCol := theme.ColorTextMain
-						if !playable {
-							titleCol = theme.ColorTextMuted
-						}
-						rowBtn := ui.Button(c.Key("part-"+fmt.Sprint(i)), "").
-							Label("播放 "+lbl).
-							FillWidth().MinHeight(46).Padding(10, 12).Radius(10).
-							Background(theme.ColorBgPanel).Border(1, theme.ColorBorder).
-							Justify(ui.Start).AlignItems(ui.Center).
-							Disabled(!playable)
-						rowBtn.Children(func() {
-							ui.Column(c).FillWidth().Gap(2).Children(func() {
-								ui.Text(c, lbl).FontSize(13).FontWeight(500).TextColor(titleCol).SingleLine()
+						if isXSite && detHandle != "" {
+							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).ClipX().Children(func() {
+								p.renderDetailXHandleLink(c, h, detHandle, 12, "打开X主页 @"+detHandle)
 								if len(meta) > 0 {
-									ui.Text(c, strings.Join(meta, " · ")).FontSize(11).TextColor(theme.ColorTextMuted).SingleLine()
+									ui.Text(c, "· "+strings.Join(meta, " · ")).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
 								}
 							})
-						})
-						if playable && rowBtn.Clicked() {
-							req := vidReq
-							req.StartIndex = trackIdx
-							p.triggerOpenVideo(h, req)
+						} else if len(meta) > 0 {
+							ui.Text(c, strings.Join(meta, " · ")).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
+						}
+					})
+				})
+
+				// Concise reply context hint above body when replying to another post (DEC-091).
+				p.renderDetailReplyHint(c, h, det.InReplyTo, nil, 12)
+
+				// Full offline X Article rendering (DEC-093): strictly zero network requests.
+				hasArticle := det.Article != nil && (strings.TrimSpace(det.Article.Title) != "" || len(det.Article.Blocks) > 0 || strings.TrimSpace(det.Article.PlainText) != "")
+				if hasArticle {
+					p.renderDetailArticleSection(c, h, det)
+				} else {
+					// Title.
+					if title := strings.TrimSpace(det.Title); title != "" {
+						ui.Text(c, title).FontSize(18).FontWeight(600).LineHeight(theme.LineHeightHeading).TextColor(theme.ColorTextMain)
+					}
+
+					// Body text & description.
+					body := strings.TrimSpace(det.Text)
+					if body != "" && body != strings.TrimSpace(det.Title) {
+						ui.Text(c, body).FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
+					}
+					if desc := strings.TrimSpace(det.Desc); desc != "" && desc != body && desc != strings.TrimSpace(det.Title) {
+						ui.Text(c, desc).FontSize(13).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMuted)
+					}
+
+					// Clickable http(s) links (plus X @handle mentions and #hashtag topics).
+					linkSource := body + "\n" + det.Desc
+					if body == "" && strings.TrimSpace(det.Desc) == "" {
+						linkSource = det.Title
+					}
+					if links := mediaview.ExtractLinksForSite(det.Site, linkSource, det.Links); len(links) > 0 {
+						p.renderDetailLinks(c, h, links)
+					}
+				}
+
+				// Video cover / play CTA when playable.
+				if hasVideo {
+					p.renderDetailVideoCard(c, h, det, vidReq)
+				}
+				for vi, vid := range outerMedia.Videos {
+					p.renderDetailThreadVideoCard(c, h, det.ItemKey, vid, vi)
+				}
+
+				// Multi-P list (tap any cached P to play in-place; uncached parts are disabled).
+				if len(det.Parts) > 1 {
+					ui.Column(c).FillWidth().Gap(8).Children(func() {
+						ui.Text(c, fmt.Sprintf("分 P 列表（%d）", len(det.Parts))).FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain)
+						for i, part := range det.Parts {
+							trackIdx, playable := indexMap[i]
+							if !hasVideo || part.File == "" {
+								playable = false
+							}
+							lbl := fmt.Sprintf("P%d", part.Page)
+							if part.Title != "" {
+								lbl += " · " + part.Title
+							}
+							meta := make([]string, 0, 3)
+							if d := mediaview.FormatDuration(part.Duration); d != "" {
+								meta = append(meta, d)
+							}
+							if part.QualityName != "" {
+								meta = append(meta, part.QualityName)
+							}
+							if part.Codecs != "" {
+								meta = append(meta, part.Codecs)
+							}
+							if !playable {
+								meta = append(meta, "未缓存")
+							}
+							titleCol := theme.ColorTextMain
+							if !playable {
+								titleCol = theme.ColorTextMuted
+							}
+							rowBtn := ui.Button(c.Key("part-"+fmt.Sprint(i)), "").
+								Label("播放 "+lbl).
+								FillWidth().MinHeight(46).Padding(10, 12).Radius(10).
+								Background(theme.ColorBgPanel).Border(1, theme.ColorBorder).
+								Justify(ui.Start).AlignItems(ui.Center).
+								Disabled(!playable)
+							rowBtn.Children(func() {
+								ui.Column(c).FillWidth().Gap(2).Children(func() {
+									ui.Text(c, lbl).FontSize(13).FontWeight(500).TextColor(titleCol).SingleLine()
+									if len(meta) > 0 {
+										ui.Text(c, strings.Join(meta, " · ")).FontSize(11).TextColor(theme.ColorTextMuted).SingleLine()
+									}
+								})
+							})
+							if playable && rowBtn.Clicked() {
+								req := vidReq
+								req.StartIndex = trackIdx
+								p.triggerOpenVideo(h, req)
+							}
+						}
+					})
+				}
+
+				// Live recording info & segments list (tap any cached segment to play sequentially from there).
+				if det.Live != nil {
+					p.renderDetailLiveSection(c, h, det, vidReq, indexMap, hasVideo)
+				}
+
+				// Images gallery (tap any image to open ImageViewer; skipped for articles whose inline images render in place).
+				if !hasArticle && len(outerMedia.Images) > 0 {
+					ui.Column(c).FillWidth().Gap(8).Children(func() {
+						ui.Text(c, fmt.Sprintf("图片（%d）", len(outerMedia.Images))).FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain)
+						p.renderDetailImageGrid(c, h, outerMedia.Images)
+					})
+				}
+
+				// Music bar.
+				if det.Music != nil && (det.Music.Title != "" || det.Music.Author != "") {
+					lbl := "♪ " + strings.TrimSpace(det.Music.Title)
+					if det.Music.Author != "" {
+						if det.Music.Title != "" {
+							lbl += " · " + det.Music.Author
+						} else {
+							lbl = "♪ " + det.Music.Author
 						}
 					}
-				})
-			}
-
-			// Live recording info & segments list (tap any cached segment to play sequentially from there).
-			if det.Live != nil {
-				p.renderDetailLiveSection(c, h, det, vidReq, indexMap, hasVideo)
-			}
-
-			// Images gallery (tap any image to open ImageViewer; skipped for articles whose inline images render in place).
-			if !hasArticle && len(outerMedia.Images) > 0 {
-				ui.Column(c).FillWidth().Gap(8).Children(func() {
-					ui.Text(c, fmt.Sprintf("图片（%d）", len(outerMedia.Images))).FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain)
-					p.renderDetailImageGrid(c, h, outerMedia.Images)
-				})
-			}
-
-			// Music bar.
-			if det.Music != nil && (det.Music.Title != "" || det.Music.Author != "") {
-				lbl := "♪ " + strings.TrimSpace(det.Music.Title)
-				if det.Music.Author != "" {
-					if det.Music.Title != "" {
-						lbl += " · " + det.Music.Author
+					if musicURL, ok := detailDouyinMusicURL(det.Music.ID); ok {
+						btn := ui.Button(c, "").
+							Label("打开抖音配乐 "+strings.TrimSpace(det.Music.ID)).
+							FillWidth().
+							Padding(8, 12).
+							Radius(8).
+							Background(theme.ColorBgSecondary).
+							Justify(ui.SpaceBetween).
+							AlignItems(ui.Center).
+							Gap(6).
+							ClipX()
+						btn.Children(func() {
+							ui.Text(c, lbl).FontSize(12).TextColor(theme.ColorAccent).SingleLine().Grow(1).Basis(0)
+							mediaview.DrawIcon(c, "external-link", 12, theme.ColorAccent, 1.8)
+						})
+						if btn.Clicked() {
+							_ = h.OpenExternal(musicURL)
+						}
 					} else {
-						lbl = "♪ " + det.Music.Author
+						ui.Row(c).FillWidth().Padding(8, 12).Radius(8).Background(theme.ColorBgSecondary).Children(func() {
+							ui.Text(c, lbl).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
+						})
 					}
 				}
-				if musicURL, ok := detailDouyinMusicURL(det.Music.ID); ok {
-					btn := ui.Button(c, "").
-						Label("打开抖音配乐 "+strings.TrimSpace(det.Music.ID)).
-						FillWidth().
-						Padding(8, 12).
-						Radius(8).
-						Background(theme.ColorBgSecondary).
-						Justify(ui.SpaceBetween).
-						AlignItems(ui.Center).
-						Gap(6).
-						ClipX()
-					btn.Children(func() {
-						ui.Text(c, lbl).FontSize(12).TextColor(theme.ColorAccent).SingleLine().Grow(1).Basis(0)
-						mediaview.DrawIcon(c, "external-link", 12, theme.ColorAccent, 1.8)
-					})
-					if btn.Clicked() {
-						_ = h.OpenExternal(musicURL)
-					}
-				} else {
-					ui.Row(c).FillWidth().Padding(8, 12).Radius(8).Background(theme.ColorBgSecondary).Children(func() {
-						ui.Text(c, lbl).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
-					})
+
+				// Origin quoted post (with layer-attributed media).
+				if det.Origin != nil {
+					p.renderDetailOriginBox(c, h, det.ItemKey, det.Site, det.Origin, origMedia, nestedMedia)
 				}
-			}
 
-			// Origin quoted post (with layer-attributed media).
-			if det.Origin != nil {
-				p.renderDetailOriginBox(c, h, det.ItemKey, det.Site, det.Origin, origMedia, nestedMedia)
-			}
+				// Rich card summary (read-only; skip redundant degraded article card when full Article is cached).
+				if det.Card != nil && !(hasArticle && det.Card.Kind == "article") {
+					p.renderDetailRichCard(c, h, det.Card)
+				}
 
-			// Rich card summary (read-only; skip redundant degraded article card when full Article is cached).
-			if det.Card != nil && !(hasArticle && det.Card.Kind == "article") {
-				p.renderDetailRichCard(c, h, det.Card)
-			}
+				// Cached edit history revisions (zero external network requests, DEC-094).
+				if len(det.EditHistory) > 0 {
+					p.renderDetailEditHistorySection(c, h, det)
+				}
 
-			// Cached edit history revisions (zero external network requests, DEC-094).
-			if len(det.EditHistory) > 0 {
-				p.renderDetailEditHistorySection(c, h, det)
-			}
+				// Missing parts note (honest partial status).
+				if len(det.Missing) > 0 {
+					p.renderDetailMissingBox(c, det.Missing)
+				}
 
-			// Missing parts note (honest partial status).
-			if len(det.Missing) > 0 {
-				p.renderDetailMissingBox(c, det.Missing)
-			}
-
-			// Quiet muted notice when user accepted partial cache or kept local cache.
-			if len(det.IgnoredMissing) > 0 || det.SkipAutoRecheck {
-				p.renderDetailAutoRecheckNotice(c, det)
-			}
+				// Quiet muted notice when user accepted partial cache or kept local cache.
+				if len(det.IgnoredMissing) > 0 || det.SkipAutoRecheck {
+					p.renderDetailAutoRecheckNotice(c, det)
+				}
+			})
 
 			// Bottom read-only footer note (FR-MOB-025).
 			ui.Text(c, "本机只读详情 · 删除或管理文件请在电脑端 TRACE 中操作").
@@ -1994,7 +1985,7 @@ func (p *Page) renderDetailVideoCard(c *ui.Context, h pagekit.Host, det companio
 	box := ui.Box(c).
 		FillWidth().
 		AspectRatio(16.0 / 9.0).
-		Radius(12).
+		Radius(theme.ThumbRadius).
 		Clip().
 		Background(theme.ColorBgSecondary).
 		Justify(ui.Center).
@@ -2004,13 +1995,11 @@ func (p *Page) renderDetailVideoCard(c *ui.Context, h pagekit.Host, det companio
 		if coverSrc != nil {
 			ui.Image(c, coverSrc).Fit(ui.Cover).Absolute().Top(0).Left(0).Right(0).Bottom(0)
 		}
-		ui.Box(c).Size(48, 48).Radius(24).ZIndex(2).Background(ui.RGBA(0, 0, 0, 0.58)).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-			mediaview.DrawIcon(c, "play", 22, theme.ColorWhite, 2)
-		})
+		theme.MediaGlassPlayBadge(c, 54, func() {
+			mediaview.DrawIcon(c, "play", 22, theme.ColorWhite, 2.0)
+		}).ZIndex(2)
 		if durTxt != "" {
-			ui.Box(c).Absolute().Right(8).Bottom(8).Padding(3, 8).Radius(6).Background(ui.RGBA(0, 0, 0, 0.72)).Children(func() {
-				ui.Text(c, durTxt).FontSize(12).FontWeight(500).TextColor(theme.ColorWhite).SingleLine()
-			})
+			theme.MediaGlassBadge(c, durTxt).Absolute().Right(10).Bottom(10).ZIndex(2)
 		}
 	})
 	if box.Clicked() {

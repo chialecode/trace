@@ -6,6 +6,7 @@ import (
 	"trace.invalid/trace/cmd/trace-mobile/internal/pagekit"
 	"trace.invalid/trace/cmd/trace-mobile/internal/theme"
 	"trace.invalid/trace/internal/companionclient"
+	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -20,11 +21,12 @@ func (a *App) renderConnectionGate(c *ui.Context) {
 		computerName = "我的电脑"
 	}
 	connState, tryingAddr, lastErr := a.snapshotGateError()
+	isErrVisual := connState == pagekit.ConnError && lastErr != nil && lastErr.Kind != companionclient.KindDesktopLoggedOut
 
 	ui.Column(c).
 		Fill().
-		Background(theme.ColorBgMain).
-		Padding(28, 24).
+		Gradient(theme.ColorCanvasTop, theme.ColorCanvas, 165).
+		Padding(28, 22).
 		Justify(ui.Center).
 		AlignItems(ui.Center).
 		Children(func() {
@@ -34,23 +36,28 @@ func (a *App) renderConnectionGate(c *ui.Context) {
 				Gap(18).
 				AlignItems(ui.Center).
 				Children(func() {
-					// Computer icon badge
+					// Elevated Liquid Glass hero emblem
+					iconTint := ui.RGBA(255, 255, 255, 0.78)
+					iconCol := theme.ColorAccent
+					shadowCol := theme.ColorAccent.Alpha(0.16)
+					if isErrVisual {
+						iconTint = ui.RGBA(255, 245, 246, 0.84)
+						iconCol = theme.ColorError
+						shadowCol = theme.ColorError.Alpha(0.14)
+					}
 					ui.Box(c).
-						Size(68, 68).
-						Radius(20).
-						Background(theme.ColorBgPanel).
-						Border(1, theme.ColorBorder).
+						Size(76, 76).
+						Radius(24).
+						Material(glass.Glass{Style: glass.Regular, Tint: iconTint}).
+						Border(1, theme.ColorGlassRim).
+						Shadow(0, 10, 26, -4, shadowCol).
 						Center().
 						Children(func() {
-							col := theme.ColorAccent
-							if connState == pagekit.ConnError && lastErr != nil && lastErr.Kind != companionclient.KindDesktopLoggedOut {
-								col = theme.ColorError
-							}
-							theme.DrawIcon(c, "computer", 32, col, 1.8)
+							theme.DrawIcon(c, "computer", 34, iconCol, 1.9)
 						})
 
 					if hasPairing {
-						ui.Text(c, computerName).FontSize(20).FontWeight(600).TextColor(theme.ColorTextMain).TextAlign(ui.Center)
+						ui.Text(c, computerName).FontSize(22).FontWeight(700).TextColor(theme.ColorTextMain).TextAlign(ui.Center)
 					}
 
 					a.renderPendingShareBanner(c, false)
@@ -64,14 +71,24 @@ func (a *App) renderConnectionGate(c *ui.Context) {
 						if addr != "" {
 							msg = fmt.Sprintf("正在连接 %s…", addr)
 						}
-						ui.Text(c, msg).
-							FontSize(14).
-							LineHeight(theme.LineHeightBody).
-							TextColor(theme.ColorTextMuted).
-							TextAlign(ui.Center)
-						if theme.SecondaryPillButton(c, "取消", "取消连接").MinWidth(140).Clicked() {
-							a.cancelConnect()
-						}
+						theme.GlassCard(c).
+							Padding(16, 18).
+							Gap(14).
+							AlignItems(ui.Center).
+							Children(func() {
+								ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+									ui.Box(c).Size(8, 8).Radius(4).Background(theme.ColorAccent)
+									ui.Text(c, msg).
+										FontSize(14).
+										FontWeight(500).
+										LineHeight(theme.LineHeightBody).
+										TextColor(theme.ColorTextMuted).
+										TextAlign(ui.Center)
+								})
+								if theme.SecondaryPillButton(c, "取消", "取消连接").MinWidth(156).Clicked() {
+									a.cancelConnect()
+								}
+							})
 						return
 					}
 
@@ -87,16 +104,20 @@ func (a *App) renderConnectionGate(c *ui.Context) {
 
 					ui.Column(c).
 						FillWidth().
-						Padding(14, 16).
-						Radius(12).
-						Background(theme.ColorErrorBg).
-						Border(1, ui.RGBA(196, 24, 46, 0.22)).
-						Gap(8).
+						Padding(18, 18).
+						Radius(theme.CardRadius).
+						Material(glass.Glass{Style: glass.Regular, Tint: ui.RGBA(255, 246, 247, 0.86)}).
+						Border(1, theme.ColorErrorBorder).
+						Shadow(0, 6, 20, -4, ui.RGBA(196, 24, 46, 0.10)).
+						Gap(10).
 						AlignItems(ui.Center).
 						Children(func() {
-							theme.DrawIcon(c, "alert-circle", 20, theme.ColorError, 1.8)
+							ui.Box(c).Size(36, 36).Radius(18).Background(theme.ColorErrorBg).Center().Children(func() {
+								theme.DrawIcon(c, "alert-circle", 20, theme.ColorError, 1.9)
+							})
 							ui.Text(c, errMsg).
 								FontSize(14).
+								FontWeight(500).
 								LineHeight(theme.LineHeightBody).
 								TextColor(theme.ColorError).
 								TextAlign(ui.Center)
@@ -148,18 +169,19 @@ func (a *App) renderPendingShareBanner(c *ui.Context, unpaired bool) {
 	ui.Column(c).
 		Label("待发送分享链接提示").
 		FillWidth().
-		Padding(10, 12).
-		Radius(10).
-		Background(theme.ColorAccentBg).
-		Border(1, ui.RGBA(26, 115, 232, 0.30)).
+		Padding(12, 14).
+		Radius(16).
+		Material(glass.Glass{Style: glass.Regular, Tint: theme.ColorAccentGlassTint(0.88)}).
+		Border(1, theme.ColorAccent.Alpha(0.24)).
+		Shadow(0, 4, 14, -2, theme.ColorAccent.Alpha(0.10)).
 		Gap(6).
 		ClipX().
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
 				ui.Text(c, title).FontSize(12).FontWeight(600).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorAccent).MaxLines(2).Grow(1).Shrink(1)
-				dismissBtn := ui.ButtonBase(c).Label("取消待发送的分享链接").Padding(4, 8).MinHeight(32).Shrink(0).Center()
+				dismissBtn := ui.ButtonBase(c).Label("取消待发送的分享链接").Padding(5, 10).MinHeight(32).Radius(999).Background(theme.ColorBgMain).Border(1, theme.ColorBorder).Shrink(0).Center()
 				dismissBtn.Children(func() {
-					ui.Text(c, "取消").FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
+					ui.Text(c, "取消").FontSize(12).FontWeight(500).TextColor(theme.ColorTextMuted).SingleLine()
 				})
 				if dismissBtn.Clicked() {
 					a.clearPendingShare()

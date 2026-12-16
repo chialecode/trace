@@ -80,7 +80,7 @@ func (p *Page) saveDetailTags(h pagekit.Host, sub companionapi.SubscriptionDTO) 
 }
 
 func (p *Page) renderTagsEditorSheet(c *ui.Context, h pagekit.Host, sub companionapi.SubscriptionDTO) {
-	bg := theme.ColorBgMain
+	bg := ui.RGBA(248, 250, 253, 0.98)
 	mobile.Sheet(c, &p.tagsSheetOpen, mobile.SheetOptions{
 		Detents:    []float32{0.78, 0.94},
 		Background: &bg,
@@ -96,12 +96,12 @@ func (p *Page) renderTagsEditorSheet(c *ui.Context, h pagekit.Host, sub companio
 				// Header row.
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
 					ui.Column(c).Grow(1).Shrink(1).Gap(2).Children(func() {
-						ui.Text(c, "编辑缓存标签").FontSize(17).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine()
+						ui.Text(c, "编辑缓存标签").FontSize(18).FontWeight(700).TextColor(theme.ColorTextMain).SingleLine()
 						ui.Text(c, sub.Name).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
 					})
-					closeBtn := ui.ButtonBase(c).Label("关闭标签编辑").Padding(6, 10).MinHeight(36).Radius(999).Background(theme.ColorBgSecondary).Shrink(0)
+					closeBtn := theme.CompactGlassPillButton(c, "关闭标签编辑", false)
 					closeBtn.Children(func() {
-						ui.Text(c, "取消").FontSize(12).FontWeight(500).TextColor(theme.ColorTextMuted).SingleLine()
+						ui.Text(c, "取消").FontSize(12).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine()
 					})
 					if closeBtn.Clicked() && !p.tagsSaving {
 						p.tagsSheetOpen = false

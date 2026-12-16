@@ -13,21 +13,15 @@ import (
 )
 
 func (p *Page) renderDetailView(c *ui.Context, h pagekit.Host, r *ui.Router, title string) {
-	ui.Column(c).Fill().Background(theme.ColorBgMain).ClipX().Children(func() {
-		if !r.InSystemStack(c) {
-			mobile.TopBar(c, mobile.TopBarOptions{
-				Title: title,
-				Leading: func() {
-					backBtn := ui.ButtonBase(c).Label("返回订阅列表").Size(44, 44).Center()
-					backBtn.Children(func() {
-						theme.DrawIcon(c, "arrow-left", 20, theme.ColorTextMain, 1.8)
-					})
-					if backBtn.Clicked() {
-						h.Back()
-					}
-				},
-			})
-		}
+	ui.Column(c).Fill().Background(theme.ColorCanvas).ClipX().Children(func() {
+		theme.GlassTopBar(c, theme.GlassTopBarOptions{
+			Title: title,
+			Leading: func() {
+				if theme.GlassBackButton(c, "返回订阅列表").Clicked() {
+					h.Back()
+				}
+			},
+		})
 
 		if p.detailLoading && p.detailSub == nil {
 			p.renderLoadingSkeleton(c)
@@ -64,15 +58,7 @@ func (p *Page) renderDetailView(c *ui.Context, h pagekit.Host, r *ui.Router, tit
 							ui.Text(c, sub.Note).FontSize(13).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted).MaxLines(2)
 						}
 					})
-					moreBtn := ui.Button(c, "").
-						Label("订阅更多操作").
-						Radius(999).
-						Size(44, 44).
-						Background(theme.ColorBgMain).
-						Border(1, theme.ColorBorderStrong).
-						Shrink(0).
-						Center()
-					moreBtn.Children(func() {
+					moreBtn := theme.GlassIconCircle(c, "订阅更多操作", 44, func() {
 						ui.Text(c, "⋯").FontSize(16).FontWeight(700).TextColor(theme.ColorTextMain).SingleLine()
 					})
 					if moreBtn.Clicked() {
@@ -144,8 +130,8 @@ func (p *Page) renderDetailView(c *ui.Context, h pagekit.Host, r *ui.Router, tit
 				p.renderCheckProgressBanner(c, h)
 				p.renderFeedbackBanners(c)
 
-				// 2-way segment: 内容 / 账号 (FR-MOB-015, ui.md §3.12).
-				ui.Segmented(c, &p.detailTab, "内容", "账号").FillWidth().Label("订阅详情标签切换")
+				// 2-way equal-width Liquid Glass segment: 内容 / 账号 (FR-MOB-015, ui.md §3.12).
+				theme.GlassSegmented(c, &p.detailTab, "订阅详情标签切换", "内容", "账号")
 			})
 
 		// Tab content.
@@ -249,15 +235,10 @@ func (p *Page) renderDetailContentTab(c *ui.Context, h pagekit.Host, sub compani
 }
 
 func (p *Page) renderFeedItemCard(c *ui.Context, h pagekit.Host, item companionapi.FeedItem) {
-	ui.Column(c).
+	theme.GlassCard(c).
 		Label("内容卡片："+firstNonEmpty(item.Title, item.ItemKey)).
-		FillWidth().
-		Padding(12, 14).
-		Radius(12).
-		Background(theme.ColorBgMain).
-		Border(1, theme.ColorBorder).
+		Padding(14, 15).
 		Gap(8).
-		ClipX().
 		Children(func() {
 			// Author & timestamp row (no mutable engagement numbers, ui.md §3.12).
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).ClipX().Children(func() {
@@ -515,13 +496,11 @@ func (p *Page) renderVideoPreviewCardSized(c *ui.Context, h pagekit.Host, item c
 		ui.Column(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Justify(ui.SpaceBetween).Padding(10).Children(func() {
 			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
 				if qualSpec != "" {
-					ui.Box(c).Padding(3, 8).Radius(6).Background(ui.RGBA(0, 0, 0, 0.65)).Children(func() {
-						ui.Text(c, qualSpec).FontSize(11).TextColor(theme.ColorWhite).SingleLine()
-					})
+					theme.MediaGlassBadge(c, qualSpec)
 				}
 			})
 			ui.Row(c).FillWidth().Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Size(48, 48).Radius(24).Background(ui.RGBA(0, 0, 0, 0.62)).Center().Children(func() {
+				theme.MediaGlassPlayBadge(c, 50, func() {
 					ui.Text(c, "▶").FontSize(18).TextColor(theme.ColorWhite).SingleLine()
 				})
 			})
@@ -535,16 +514,12 @@ func (p *Page) renderVideoPreviewCardSized(c *ui.Context, h pagekit.Host, item c
 					}
 				}
 				if segHint != "" {
-					ui.Box(c).Padding(2, 7).Radius(6).Background(ui.RGBA(0, 0, 0, 0.65)).Children(func() {
-						ui.Text(c, segHint).FontSize(11).TextColor(theme.ColorWhite).SingleLine()
-					})
+					theme.MediaGlassBadge(c, segHint)
 				} else {
 					ui.Box(c)
 				}
 				if dur := formatDurationSec(durSec); dur != "" {
-					ui.Box(c).Padding(2, 7).Radius(6).Background(ui.RGBA(0, 0, 0, 0.65)).Children(func() {
-						ui.Text(c, dur).FontSize(11).TextColor(theme.ColorWhite).SingleLine()
-					})
+					theme.MediaGlassBadge(c, dur)
 				}
 			})
 		})
@@ -652,15 +627,10 @@ func (p *Page) renderDetailAccountCard(c *ui.Context, h pagekit.Host, acc compan
 	liveEligible := isLiveRecordableSite(acc.Site) && acc.LiveSupported
 	busy := p.busyLiveKey == acctKey
 
-	ui.Column(c.Key(acctKey)).
+	theme.GlassCard(c.Key(acctKey)).
 		Label("订阅关联账号卡片："+acctKey).
-		FillWidth().
-		Padding(12, 14).
-		Radius(12).
-		Background(theme.ColorBgMain).
-		Border(1, theme.ColorBorder).
+		Padding(14, 15).
 		Gap(8).
-		ClipX().
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).ClipX().Children(func() {
 				p.renderCircleAvatar(c, h, acc.AvatarPath, firstNonEmpty(acc.Name, acc.UID), acctKey, 44, liveEligible && (acc.LiveStatus == 1 || acc.Recording))

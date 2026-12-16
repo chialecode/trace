@@ -395,7 +395,7 @@ func (p *Page) cancelThrottleTimer() {
 	p.evMu.Unlock()
 }
 
-// View renders the 订阅 tab with SystemStack routing.
+// View renders the 订阅 tab and its detail route.
 func (p *Page) View(c *ui.Context, h pagekit.Host) {
 	if !p.initTriggered && h.ConnState() == pagekit.ConnConnected && h.Client() != nil {
 		p.initTriggered = true
@@ -403,9 +403,8 @@ func (p *Page) View(c *ui.Context, h pagekit.Host) {
 	}
 
 	r := h.Router()
-	r.SystemStack = true
 	detailRendered := false
-	ui.Column(c).Fill().Background(theme.ColorBgMain).Children(func() {
+	ui.Column(c).Fill().Background(theme.ColorCanvas).Children(func() {
 		r.View(c, func(route *ui.Route) {
 			switch {
 			case route.Match("/sub/{id}"):

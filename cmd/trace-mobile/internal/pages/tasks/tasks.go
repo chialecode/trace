@@ -17,6 +17,7 @@ import (
 	"trace.invalid/trace/cmd/trace-mobile/internal/theme"
 	"trace.invalid/trace/internal/companionapi"
 	"trace.invalid/trace/internal/companionclient"
+	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/mobile"
 )
@@ -325,7 +326,7 @@ func (p *Page) cancelThrottleTimer() {
 	p.evMu.Unlock()
 }
 
-// View renders the 任务 tab with SystemStack routing.
+// View renders the 任务 tab and its download detail route.
 func (p *Page) View(c *ui.Context, h pagekit.Host) {
 	if !p.initTriggered && h.ConnState() == pagekit.ConnConnected && h.Client() != nil {
 		p.initTriggered = true
@@ -333,9 +334,8 @@ func (p *Page) View(c *ui.Context, h pagekit.Host) {
 	}
 
 	r := h.Router()
-	r.SystemStack = true
 	detailRendered := false
-	ui.Column(c).Fill().Background(theme.ColorBgMain).Children(func() {
+	ui.Column(c).Fill().Background(theme.ColorCanvas).Children(func() {
 		r.View(c, func(route *ui.Route) {
 			switch {
 			case route.Match("/download/{id}"):
@@ -373,75 +373,75 @@ func (p *Page) clearDetailState() {
 }
 
 func (p *Page) renderMainView(c *ui.Context, h pagekit.Host, r *ui.Router) {
-	ui.Column(c).Fill().Background(theme.ColorBgMain).ClipX().Children(func() {
-		if !r.InSystemStack(c) {
-			mobile.TopBar(c, mobile.TopBarOptions{Title: p.Title()})
-		}
-
-		// Top 4-way segment matching latest desktop FR-CACHE-003 & DEC-081:
-		// 进行中 / 直播 / 待处理 / 记录
-		ui.Column(c).FillWidth().Padding(8, 14, 10, 14).Gap(8).BorderWidth(0, 0, 1, 0).BorderColor(theme.ColorBorder).Shrink(0).ClipX().Children(func() {
-			prev := p.activeSeg
-			ui.Segmented(c, &p.activeSeg, "进行中", "直播", "待处理", "记录").FillWidth().Label("任务分组切换")
-			if p.activeSeg != prev {
-				p.actionErr = ""
-				p.actionInfo = ""
-				p.removeConfirmID = ""
-				p.acceptPartialConfirmID = ""
-				p.conflictConfirmID = ""
-				switch p.activeSeg {
-				case segActive:
-					if !p.downloadsLoaded && !p.downloadsLoading {
-						p.loadDownloads(h)
-					}
-					if !p.queuesLoaded && !p.queuesLoading {
-						p.loadQueues(h)
-					}
-				case segLive:
-					if !p.recordingsLoaded && !p.recordingsLoading {
-						p.loadLiveRecordings(h)
-					}
-				case segPending:
-					if !p.conflictsLoaded && !p.conflictsLoading {
-						p.loadConflicts(h)
-					}
-					if !p.downloadsLoaded && !p.downloadsLoading {
-						p.loadDownloads(h)
-					}
-					if !p.incidentsLoaded && !p.incidentsLoading {
-						p.loadLiveIncidents(h)
-					}
-				case segHistory:
-					if !p.transfersLoaded && !p.transfersLoading {
-						p.loadTransfers(h)
+	ui.Column(c).Fill().Background(theme.ColorCanvas).ClipX().Children(func() {
+		theme.GlassTopBar(c, theme.GlassTopBarOptions{
+			Title: p.Title(),
+			SubHeader: func() {
+				// Top 4-way equal-width Liquid Glass segment matching latest desktop FR-CACHE-003 & DEC-081:
+				// 进行中 / 直播 / 待处理 / 记录
+				prev := p.activeSeg
+				theme.GlassSegmented(c, &p.activeSeg, "任务分组切换", "进行中", "直播", "待处理", "记录")
+				if p.activeSeg != prev {
+					p.actionErr = ""
+					p.actionInfo = ""
+					p.removeConfirmID = ""
+					p.acceptPartialConfirmID = ""
+					p.conflictConfirmID = ""
+					switch p.activeSeg {
+					case segActive:
+						if !p.downloadsLoaded && !p.downloadsLoading {
+							p.loadDownloads(h)
+						}
+						if !p.queuesLoaded && !p.queuesLoading {
+							p.loadQueues(h)
+						}
+					case segLive:
+						if !p.recordingsLoaded && !p.recordingsLoading {
+							p.loadLiveRecordings(h)
+						}
+					case segPending:
+						if !p.conflictsLoaded && !p.conflictsLoading {
+							p.loadConflicts(h)
+						}
+						if !p.downloadsLoaded && !p.downloadsLoading {
+							p.loadDownloads(h)
+						}
+						if !p.incidentsLoaded && !p.incidentsLoading {
+							p.loadLiveIncidents(h)
+						}
+					case segHistory:
+						if !p.transfersLoaded && !p.transfersLoading {
+							p.loadTransfers(h)
+						}
 					}
 				}
-			}
 
-			// Compact in-app "粘贴链接缓存" entry (FR-MOB-030, always visible including under Android SystemStack).
-			pasteTrigger := ui.Button(c, "").
-				Label("粘贴链接让电脑缓存").
-				FillWidth().
-				MinHeight(40).
-				Padding(8, 12).
-				Radius(10).
-				Background(theme.ColorAccentBg).
-				Border(1, ui.RGBA(26, 115, 232, 0.25)).
-				Justify(ui.SpaceBetween).
-				AlignItems(ui.Center)
-			pasteTrigger.Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Grow(1).Shrink(1).ClipX().Children(func() {
-					ui.Text(c, "＋ 粘贴链接缓存").FontSize(13).FontWeight(600).TextColor(theme.ColorAccent).SingleLine()
-					ui.Text(c, "发送链接让电脑解析并加入队列").FontSize(11).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
+				// Compact interactive Liquid Glass "粘贴链接缓存" entry (FR-MOB-030).
+				pasteTrigger := ui.ButtonBase(c).
+					Label("粘贴链接让电脑缓存").
+					FillWidth().
+					MinHeight(42).
+					Padding(9, 14).
+					Radius(14).
+					Material(glass.Glass{Style: glass.Regular, Tint: theme.ColorAccentGlassTint(0.88), Interactive: true}).
+					Border(1, theme.ColorAccent.Alpha(0.24)).
+					Shadow(0, 2, 10, -2, theme.ColorAccent.Alpha(0.10)).
+					Justify(ui.SpaceBetween).
+					AlignItems(ui.Center)
+				pasteTrigger.Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(6).Grow(1).Shrink(1).ClipX().Children(func() {
+						ui.Text(c, "＋ 粘贴链接缓存").FontSize(13).FontWeight(600).TextColor(theme.ColorAccent).SingleLine()
+						ui.Text(c, "发送链接让电脑解析并加入队列").FontSize(11).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
+					})
+					mediaview.DrawIcon(c, "chevron-right", 14, theme.ColorAccent, 1.9)
 				})
-				mediaview.DrawIcon(c, "chevron-right", 14, theme.ColorAccent, 1.8)
-			})
-			if pasteTrigger.Clicked() {
-				p.pasteSheet.SetOnQueued(func() { p.loadDownloads(h) })
-				p.pasteSheet.Open("")
-			}
+				if pasteTrigger.Clicked() {
+					p.pasteSheet.SetOnQueued(func() { p.loadDownloads(h) })
+					p.pasteSheet.Open("")
+				}
 
-			p.renderFeedbackBanners(c)
+				p.renderFeedbackBanners(c)
+			},
 		})
 
 		switch p.activeSeg {

@@ -21,17 +21,17 @@ func (p *Page) renderLiveSegment(c *ui.Context, h pagekit.Host) {
 		return
 	}
 
-	sc := ui.Scroll(c).Grow(1).Basis(0).FillWidth().Background(theme.ColorBgPanel).ClipX()
+	sc := ui.Scroll(c).Grow(1).Basis(0).FillWidth().Background(theme.ColorCanvas).ClipX()
 	if sc.PullToRefresh(&p.liveRefresh) {
 		p.loadLiveRecordings(h)
 	}
 	sc.Children(func() {
-		ui.Column(c).FillWidth().Padding(12, 14, 28, 14).Gap(10).ClipX().Children(func() {
+		ui.Column(c).FillWidth().Padding(14, 14, theme.FloatingTabBarClearance+16, 14).Gap(12).ClipX().Children(func() {
 			if len(p.recordings) == 0 {
-				ui.Column(c).FillWidth().Padding(40, 20).Radius(12).Background(theme.ColorBgMain).Border(1, theme.ColorBorder).AlignItems(ui.Center).Gap(6).Children(func() {
-					ui.Text(c, "现在没有直播在录制").FontSize(15).FontWeight(600).TextColor(theme.ColorTextMain)
+				theme.GlassCard(c).Padding(36, 20).AlignItems(ui.Center).Gap(6).Children(func() {
+					ui.Text(c, "现在没有直播在录制").FontSize(15).FontWeight(700).TextColor(theme.ColorTextMain)
 					ui.Text(c, "在订阅的「账号」里可以对正在直播的 B 站或抖音账号开始录制。").
-						FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted).TextAlign(ui.Center)
+						FontSize(12.5).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted).TextAlign(ui.Center)
 				})
 				return
 			}
@@ -71,15 +71,11 @@ func (p *Page) renderLiveRecordingCard(c *ui.Context, h pagekit.Host, rec compan
 		borderCol = ui.RGBA(194, 65, 12, 0.35)
 	}
 
-	ui.Column(c.Key("live-"+recKey)).
+	theme.GlassCard(c.Key("live-"+recKey)).
 		Label("直播录制卡片："+recKey).
-		FillWidth().
-		Padding(12, 14).
-		Radius(12).
-		Background(theme.ColorBgMain).
+		Padding(14, 15).
 		Border(1, borderCol).
 		Gap(8).
-		ClipX().
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
 				ui.Column(c).Grow(1).Shrink(1).Gap(4).ClipX().Children(func() {
@@ -207,19 +203,19 @@ func (p *Page) renderPendingSegment(c *ui.Context, h pagekit.Host) {
 		}
 	}
 
-	sc := ui.Scroll(c).Grow(1).Basis(0).FillWidth().Background(theme.ColorBgPanel).ClipX()
+	sc := ui.Scroll(c).Grow(1).Basis(0).FillWidth().Background(theme.ColorCanvas).ClipX()
 	if sc.PullToRefresh(&p.pendingRefresh) {
 		p.loadConflicts(h)
 		p.loadDownloads(h)
 		p.loadLiveIncidents(h)
 	}
 	sc.Children(func() {
-		ui.Column(c).FillWidth().Padding(12, 14, 28, 14).Gap(16).ClipX().Children(func() {
+		ui.Column(c).FillWidth().Padding(14, 14, theme.FloatingTabBarClearance+16, 14).Gap(16).ClipX().Children(func() {
 			if len(p.conflicts) == 0 && len(failedDownloads) == 0 && len(p.incidents) == 0 {
-				ui.Column(c).FillWidth().Padding(40, 20).Radius(12).Background(theme.ColorBgMain).Border(1, theme.ColorBorder).AlignItems(ui.Center).Gap(6).Children(func() {
-					ui.Text(c, "目前没有需要处理的事项").FontSize(15).FontWeight(600).TextColor(theme.ColorTextMain)
+				theme.GlassCard(c).Padding(36, 20).AlignItems(ui.Center).Gap(6).Children(func() {
+					ui.Text(c, "目前没有需要处理的事项").FontSize(15).FontWeight(700).TextColor(theme.ColorTextMain)
 					ui.Text(c, "内容冲突、失败下载任务与近期录制异常会汇总在这里。").
-						FontSize(12).TextColor(theme.ColorTextMuted).TextAlign(ui.Center)
+						FontSize(12.5).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted).TextAlign(ui.Center)
 				})
 				return
 			}
@@ -347,15 +343,10 @@ func (p *Page) renderConflictCard(c *ui.Context, h pagekit.Host, cf companionapi
 	busy := p.busyActionKey == "conflict:"+cf.ID
 	anyBusy := p.busyActionKey != ""
 	replaceBlocked := cf.StageState == "partial" && cf.StageDegraded
-	ui.Column(c.Key("conflict-"+cf.ID)).
+	theme.GlassCard(c.Key("conflict-"+cf.ID)).
 		Label("内容冲突卡片："+cf.ID).
-		FillWidth().
-		Padding(12, 14).
-		Radius(12).
-		Background(theme.ColorBgMain).
-		Border(1, theme.ColorBorder).
+		Padding(14, 15).
 		Gap(8).
-		ClipX().
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().ClipX().Children(func() {
 				if cf.ReasonLabel != "" {
@@ -440,15 +431,10 @@ func (p *Page) renderPendingDownloadCard(c *ui.Context, h pagekit.Host, task com
 	isUncachedFailed := isUncachedExcludableFailedTask(task)
 	anyBusy := p.busyActionKey != ""
 
-	ui.Column(c.Key("pend-dl-"+task.TaskID)).
+	theme.GlassCard(c.Key("pend-dl-"+task.TaskID)).
 		Label("待处理下载任务："+task.TaskID).
-		FillWidth().
-		Padding(12, 14).
-		Radius(12).
-		Background(theme.ColorBgMain).
-		Border(1, theme.ColorBorder).
+		Padding(14, 15).
 		Gap(8).
-		ClipX().
 		Children(func() {
 			headBtn := ui.ButtonBase(c).
 				Label("待处理查看下载详情：" + task.TaskID).
@@ -590,15 +576,10 @@ func (p *Page) renderPendingDownloadCard(c *ui.Context, h pagekit.Host, task com
 
 func renderLiveIncidentSessionCard(c *ui.Context, sess companionapi.LiveIncidentSessionDTO) {
 	key := firstNonEmpty(sess.RecordingKey, sess.ItemKey, sess.Site+":"+sess.UID+":"+sess.StartedAt)
-	ui.Column(c.Key("inc-sess-"+key)).
+	theme.GlassCard(c.Key("inc-sess-"+key)).
 		Label("录制异常场次："+key).
-		FillWidth().
-		Padding(12, 14).
-		Radius(12).
-		Background(theme.ColorBgMain).
-		Border(1, theme.ColorBorder).
+		Padding(14, 15).
 		Gap(8).
-		ClipX().
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().ClipX().Children(func() {
 				if sess.Recording {
@@ -665,20 +646,20 @@ func (p *Page) renderHistorySegment(c *ui.Context, h pagekit.Host) {
 		return
 	}
 
-	sc := ui.Scroll(c).Grow(1).Basis(0).FillWidth().Background(theme.ColorBgPanel).ClipX()
+	sc := ui.Scroll(c).Grow(1).Basis(0).FillWidth().Background(theme.ColorCanvas).ClipX()
 	if sc.PullToRefresh(&p.historyRefresh) {
 		p.loadTransfers(h)
 	}
 	sc.Children(func() {
-		ui.Column(c).FillWidth().Padding(12, 14, 28, 14).Gap(10).ClipX().Children(func() {
+		ui.Column(c).FillWidth().Padding(14, 14, theme.FloatingTabBarClearance+16, 14).Gap(12).ClipX().Children(func() {
 			ui.Text(c, "导入与导出仅在电脑端发起和管理，此处只读查看记录。").
-				FontSize(12).TextColor(theme.ColorTextMuted).Padding(0, 2)
+				FontSize(12).TextColor(theme.ColorTextMuted).Padding(0, 4)
 
 			if len(p.transfers) == 0 {
-				ui.Column(c).FillWidth().Padding(40, 20).Radius(12).Background(theme.ColorBgMain).Border(1, theme.ColorBorder).AlignItems(ui.Center).Gap(6).Children(func() {
-					ui.Text(c, "还没有导入或导出记录").FontSize(15).FontWeight(600).TextColor(theme.ColorTextMain)
+				theme.GlassCard(c).Padding(36, 20).AlignItems(ui.Center).Gap(6).Children(func() {
+					ui.Text(c, "还没有导入或导出记录").FontSize(15).FontWeight(700).TextColor(theme.ColorTextMain)
 					ui.Text(c, "在电脑端媒体库发起导入或导出后，进度与结果会在这里只读显示。").
-						FontSize(12).TextColor(theme.ColorTextMuted).TextAlign(ui.Center)
+						FontSize(12.5).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted).TextAlign(ui.Center)
 				})
 				return
 			}
@@ -714,15 +695,10 @@ func renderReadOnlyTransferCard(c *ui.Context, tr companionapi.TransferJobDTO) {
 	}
 	frac = max(0.0, min(1.0, frac))
 
-	ui.Column(c.Key("tr-"+tr.ID)).
+	theme.GlassCard(c.Key("tr-"+tr.ID)).
 		Label("只读导入导出记录："+tr.ID).
-		FillWidth().
-		Padding(12, 14).
-		Radius(12).
-		Background(theme.ColorBgMain).
-		Border(1, theme.ColorBorder).
+		Padding(14, 15).
 		Gap(6).
-		ClipX().
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
 				ui.Text(c, fmt.Sprintf("%s任务 · %s", kindLabel, tr.ID)).

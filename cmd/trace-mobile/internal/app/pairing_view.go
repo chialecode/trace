@@ -11,6 +11,7 @@ import (
 	"trace.invalid/trace/cmd/trace-mobile/internal/theme"
 	"trace.invalid/trace/internal/companionapi"
 	"trace.invalid/trace/internal/companionclient"
+	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -57,39 +58,23 @@ type pairingState struct {
 }
 
 func (a *App) renderPairingGate(c *ui.Context) {
-	ui.Column(c).Fill().Background(theme.ColorBgMain).Children(func() {
-		// Top bar for sub-steps
+	ui.Column(c).Fill().Gradient(theme.ColorCanvasTop, theme.ColorCanvas, 165).Children(func() {
+		// Liquid Glass top bar for sub-steps
 		if a.pair.step != pairStepGuide || a.pair.rescanning {
-			ui.Row(c).
-				FillWidth().
-				Padding(12, 16).
-				Gap(10).
-				AlignItems(ui.Center).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(theme.ColorBorder).
-				Children(func() {
-					backBtn := ui.ButtonBase(c).
-						Label("返回").
-						Size(44, 44).
-						Radius(22).
-						Center()
-					if backBtn.Hovered() {
-						backBtn.Background(theme.ColorHover)
-					}
-					backBtn.Children(func() {
-						theme.DrawIcon(c, "arrow-left", 20, theme.ColorTextMain, 1.9)
-					})
-					if backBtn.Clicked() {
+			theme.GlassTopBar(c, theme.GlassTopBarOptions{
+				Title: a.pairingStepTitle(),
+				Leading: func() {
+					if theme.GlassBackButton(c, "返回").Clicked() {
 						a.handlePairingBack()
 					}
-					ui.Text(c, a.pairingStepTitle()).FontSize(17).FontWeight(600).TextColor(theme.ColorTextMain)
-				})
+				},
+			})
 		}
 
 		ui.Scroll(c).Grow(1).Basis(0).FillWidth().Children(func() {
 			ui.Column(c).
 				FillWidth().
-				Padding(24, 20, 32, 20).
+				Padding(26, 20, 36, 20).
 				Gap(20).
 				AlignItems(ui.Center).
 				Children(func() {
@@ -112,13 +97,13 @@ func (a *App) renderPairingGate(c *ui.Context) {
 							ui.Row(c).
 								FillWidth().
 								Padding(12, 14).
-								Radius(10).
-								Background(theme.ColorErrorBg).
-								Border(1, ui.RGBA(196, 24, 46, 0.25)).
+								Radius(14).
+								Material(glass.Glass{Style: glass.Regular, Tint: ui.RGBA(255, 246, 247, 0.88)}).
+								Border(1, theme.ColorErrorBorder).
 								Gap(8).
 								AlignItems(ui.Center).
 								Children(func() {
-									theme.DrawIcon(c, "alert-circle", 18, theme.ColorError, 1.8)
+									theme.DrawIcon(c, "alert-circle", 18, theme.ColorError, 1.9)
 									ui.Text(c, a.pair.errMsg).
 										FontSize(13).
 										LineHeight(theme.LineHeightCompact).
@@ -148,37 +133,35 @@ func (a *App) pairingStepTitle() string {
 }
 
 func (a *App) renderPairingGuide(c *ui.Context) {
-	ui.Column(c).FillWidth().Gap(8).AlignItems(ui.Center).Padding(16, 0, 4, 0).Children(func() {
+	ui.Column(c).FillWidth().Gap(10).AlignItems(ui.Center).Padding(20, 0, 6, 0).Children(func() {
 		ui.Box(c).
-			Size(64, 64).
-			Radius(18).
-			Background(theme.ColorAccentBg).
+			Size(74, 74).
+			Radius(24).
+			Material(glass.Glass{Style: glass.Regular, Tint: ui.RGBA(255, 255, 255, 0.78)}).
+			Border(1, theme.ColorGlassRim).
+			Shadow(0, 10, 26, -4, theme.ColorAccent.Alpha(0.18)).
 			Center().
 			Children(func() {
-				theme.DrawIcon(c, "qr", 30, theme.ColorAccent, 1.9)
+				theme.DrawIcon(c, "qr", 34, theme.ColorAccent, 2.0)
 			})
-		ui.Text(c, "连接你的电脑").FontSize(22).FontWeight(700).TextColor(theme.ColorTextMain)
+		ui.Text(c, "连接你的电脑").FontSize(24).FontWeight(700).TextColor(theme.ColorTextMain)
 		ui.Text(c, "手机是电脑端 TRACE 的查看器与遥控器，数据与站点登录均保留在电脑上。").
-			FontSize(13).
-			LineHeight(theme.LineHeightCompact).
+			FontSize(13.5).
+			LineHeight(theme.LineHeightBody).
 			TextColor(theme.ColorTextMuted).
 			TextAlign(ui.Center)
 	})
 
-	ui.Column(c).
-		FillWidth().
-		Padding(16, 16).
-		Gap(12).
-		Radius(12).
-		Background(theme.ColorBgPanel).
-		Border(1, theme.ColorBorder).
+	theme.GlassCard(c).
+		Padding(18, 18).
+		Gap(14).
 		Children(func() {
 			renderGuideStep(c, "1", "在电脑上打开 TRACE")
 			renderGuideStep(c, "2", "进入「设置 › 移动端」，开启「允许手机连接」")
 			renderGuideStep(c, "3", "点击「添加手机」显示二维码或 8 位配对码")
 		})
 
-	ui.Column(c).FillWidth().Gap(10).Children(func() {
+	ui.Column(c).FillWidth().Gap(12).Padding(4, 0, 0, 0).Children(func() {
 		if theme.PrimaryPillButton(c, "扫码连接", "扫码连接").FillWidth().Clicked() {
 			a.pair.errMsg = ""
 			a.enterQRScan()
@@ -192,39 +175,36 @@ func (a *App) renderPairingGuide(c *ui.Context) {
 }
 
 func renderGuideStep(c *ui.Context, num, text string) {
-	ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-		ui.Box(c).Size(24, 24).Radius(12).Background(theme.ColorAccent).Center().Children(func() {
-			ui.Text(c, num).FontSize(12).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
+	ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+		ui.Box(c).Size(26, 26).Radius(13).Background(theme.ColorAccentBg).Border(1, theme.ColorAccent.Alpha(0.22)).Center().Children(func() {
+			ui.Text(c, num).FontSize(12).FontWeight(700).TextColor(theme.ColorAccent).SingleLine()
 		})
 		ui.Text(c, text).FontSize(14).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMain).Grow(1).Shrink(1)
 	})
 }
 
 func (a *App) renderPairingQR(c *ui.Context) {
-	ui.Column(c).
-		FillWidth().
-		Padding(16).
-		Gap(12).
-		Radius(12).
-		Background(theme.ColorBgPanel).
-		Border(1, theme.ColorBorder).
+	theme.GlassCard(c).
+		Padding(18).
+		Gap(14).
 		AlignItems(ui.Center).
 		Children(func() {
 			ui.Box(c).
-				Size(200, 200).
-				Radius(16).
-				Background(theme.ColorBgMain).
+				Size(208, 208).
+				Radius(20).
+				Background(theme.ColorBgSecondary).
 				Border(1, theme.ColorBorderStrong).
+				Clip().
 				Center().
 				Children(func() {
 					if a.qrScanner != nil && !a.pair.qrUnsupported {
-						ui.NativeView(c, a.qrScanner).Fill().Radius(16)
+						ui.NativeView(c, a.qrScanner).Fill().Radius(20)
 					} else {
 						theme.DrawIcon(c, "qr", 56, theme.ColorAccent, 1.6)
 					}
 				})
 			ui.Text(c, "请扫描电脑端「添加手机」显示的二维码").
-				FontSize(14).FontWeight(500).TextColor(theme.ColorTextMain).TextAlign(ui.Center)
+				FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain).TextAlign(ui.Center)
 			if a.pair.qrNotice != "" {
 				ui.Text(c, a.pair.qrNotice).
 					FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted).TextAlign(ui.Center)
@@ -234,15 +214,15 @@ func (a *App) renderPairingQR(c *ui.Context) {
 			}
 		})
 
-	ui.Column(c).FillWidth().Gap(8).Children(func() {
-		ui.Text(c, "二维码文本").FontSize(13).FontWeight(500).TextColor(theme.ColorTextMuted)
+	theme.GlassCard(c).Padding(16).Gap(10).Children(func() {
+		ui.Text(c, "二维码文本").FontSize(13).FontWeight(600).TextColor(theme.ColorTextMuted)
 		inp := ui.TextInput(c, &a.pair.qrInput).
 			Label("二维码文本输入框").
 			Placeholder("trace-pair:...").
 			Capitalize(ui.CapitalizeNone).
 			Autocorrect(false).
 			ReturnKey(ui.ReturnGo).
-			MinHeight(44)
+			MinHeight(46)
 		wasComposing := a.pair.qrInputComposing
 		a.pair.qrInputComposing = inp.Composing()
 		if inp.Submitted() && !inp.Composing() && !wasComposing && !a.pair.busy {
@@ -261,9 +241,9 @@ func (a *App) renderPairingQR(c *ui.Context) {
 
 func (a *App) renderPairingManualForm(c *ui.Context) {
 	defaultHint := fmt.Sprintf("例如 192.168.1.20:%d", companionclient.DefaultPortForChannel(a.channel))
-	ui.Column(c).FillWidth().Gap(14).Children(func() {
+	theme.GlassCard(c).Padding(18).Gap(16).Children(func() {
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			ui.Text(c, "电脑地址").FontSize(13).FontWeight(500).TextColor(theme.ColorTextMuted)
+			ui.Text(c, "电脑地址").FontSize(13).FontWeight(600).TextColor(theme.ColorTextMuted)
 			addrInp := ui.TextInput(c, &a.pair.manualAddr).
 				Label("电脑地址输入框").
 				Placeholder(defaultHint).
@@ -271,21 +251,21 @@ func (a *App) renderPairingManualForm(c *ui.Context) {
 				Capitalize(ui.CapitalizeNone).
 				Autocorrect(false).
 				ReturnKey(ui.ReturnNext).
-				MinHeight(44)
+				MinHeight(46)
 			wasAddrComp := a.pair.manualAddrComposing
 			a.pair.manualAddrComposing = addrInp.Composing()
 			_ = wasAddrComp
 		})
 
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			ui.Text(c, "8 位配对码").FontSize(13).FontWeight(500).TextColor(theme.ColorTextMuted)
+			ui.Text(c, "8 位配对码").FontSize(13).FontWeight(600).TextColor(theme.ColorTextMuted)
 			codeInp := ui.TextInput(c, &a.pair.manualCode).
 				Label("配对码输入框").
 				Placeholder("例如 3F7K-9Q2M").
 				Capitalize(ui.CapitalizeCharacters).
 				Autocorrect(false).
 				ReturnKey(ui.ReturnGo).
-				MinHeight(44)
+				MinHeight(46)
 			wasCodeComp := a.pair.manualCodeComposing
 			a.pair.manualCodeComposing = codeInp.Composing()
 			if codeInp.Submitted() && !codeInp.Composing() && !wasCodeComp && !a.pair.busy {
@@ -295,34 +275,32 @@ func (a *App) renderPairingManualForm(c *ui.Context) {
 
 		ui.Text(c, "提交配对码前，手机会先建立安全连接并显示电脑身份码供你逐组核对。").
 			FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted)
-
-		btnLabel := "下一步"
-		if a.pair.busy {
-			btnLabel = "正在核对连接…"
-		}
-		if theme.PrimaryPillButton(c, btnLabel, "下一步核对身份码").FillWidth().Clicked() && !a.pair.busy {
-			a.startManualProbe()
-		}
 	})
+
+	btnLabel := "下一步"
+	if a.pair.busy {
+		btnLabel = "正在核对连接…"
+	}
+	if theme.PrimaryPillButton(c, btnLabel, "下一步核对身份码").FillWidth().Clicked() && !a.pair.busy {
+		a.startManualProbe()
+	}
 }
 
 func (a *App) renderPairingIdentityConfirm(c *ui.Context) {
-	ui.Column(c).
-		FillWidth().
-		Padding(20, 16).
+	theme.GlassCard(c).
+		Padding(22, 18).
 		Gap(14).
-		Radius(12).
-		Background(theme.ColorBgPanel).
-		Border(1, theme.ColorBorder).
 		AlignItems(ui.Center).
 		Children(func() {
-			theme.DrawIcon(c, "shield-check", 34, theme.ColorAccent, 1.8)
-			ui.Text(c, "电脑身份码").FontSize(15).FontWeight(600).TextColor(theme.ColorTextMain)
+			ui.Box(c).Size(56, 56).Radius(18).Background(theme.ColorAccentBg).Center().Children(func() {
+				theme.DrawIcon(c, "shield-check", 30, theme.ColorAccent, 1.9)
+			})
+			ui.Text(c, "电脑身份码").FontSize(16).FontWeight(600).TextColor(theme.ColorTextMain)
 			ui.Box(c).
 				FillWidth().
-				Padding(14, 12).
-				Radius(10).
-				Background(theme.ColorBgMain).
+				Padding(14, 14).
+				Radius(14).
+				Background(theme.ColorBgSecondary).
 				Border(1, theme.ColorBorderStrong).
 				Center().
 				Children(func() {
@@ -351,17 +329,15 @@ func (a *App) renderPairingIdentityConfirm(c *ui.Context) {
 }
 
 func (a *App) renderPairingWaiting(c *ui.Context) {
-	ui.Column(c).
-		FillWidth().
-		Padding(24, 16).
+	theme.GlassCard(c).
+		Padding(24, 18).
 		Gap(14).
-		Radius(12).
-		Background(theme.ColorBgPanel).
-		Border(1, theme.ColorBorder).
 		AlignItems(ui.Center).
 		Children(func() {
-			theme.DrawIcon(c, "computer", 36, theme.ColorAccent, 1.8)
-			ui.Text(c, "等待电脑上确认…").Label("等待电脑确认").FontSize(18).FontWeight(600).TextColor(theme.ColorTextMain)
+			ui.Box(c).Size(60, 60).Radius(20).Background(theme.ColorAccentBg).Center().Children(func() {
+				theme.DrawIcon(c, "computer", 32, theme.ColorAccent, 1.9)
+			})
+			ui.Text(c, "等待电脑上确认…").Label("等待电脑确认").FontSize(18).FontWeight(700).TextColor(theme.ColorTextMain)
 			if a.pair.waitingMsg != "" {
 				ui.Text(c, a.pair.waitingMsg).FontSize(13).TextColor(theme.ColorTextMuted).TextAlign(ui.Center)
 			}

@@ -9,40 +9,38 @@ import (
 	"trace.invalid/trace/cmd/trace-mobile/internal/theme"
 	"trace.invalid/trace/internal/companionapi"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/mobile"
 )
 
 func (p *Page) renderMainView(c *ui.Context, h pagekit.Host, r *ui.Router) {
-	ui.Column(c).Fill().Background(theme.ColorBgMain).ClipX().Children(func() {
-		if !r.InSystemStack(c) {
-			mobile.TopBar(c, mobile.TopBarOptions{Title: p.Title()})
-		}
-
-		// Top 3-way segment: 全部订阅 / 全部账号 / 检查计划 (FR-MOB-015, ui.md §3.12).
-		ui.Column(c).FillWidth().Padding(8, 14, 10, 14).Gap(8).BorderWidth(0, 0, 1, 0).BorderColor(theme.ColorBorder).Shrink(0).ClipX().Children(func() {
-			prev := p.activeSeg
-			ui.Segmented(c, &p.activeSeg, "全部订阅", "全部账号", "检查计划").FillWidth().Label("订阅视图切换")
-			if p.activeSeg != prev {
-				p.actionErr = ""
-				p.actionInfo = ""
-				switch p.activeSeg {
-				case segAllSubs:
-					if !p.subsLoaded && !p.subsLoading {
-						p.loadSubscriptions(h)
-					}
-				case segAllAccounts:
-					if !p.accountsLoaded && !p.accountsLoading {
-						p.loadAccounts(h)
-					}
-				case segCheckPlan:
-					if !p.planLoaded && !p.planLoading {
-						p.loadCheckPlan(h)
+	ui.Column(c).Fill().Background(theme.ColorCanvas).ClipX().Children(func() {
+		theme.GlassTopBar(c, theme.GlassTopBarOptions{
+			Title: p.Title(),
+			SubHeader: func() {
+				// Equal-width iOS Liquid Glass 3-way segment: 全部订阅 / 全部账号 / 检查计划 (FR-MOB-015, ui.md §3.12).
+				prev := p.activeSeg
+				theme.GlassSegmented(c, &p.activeSeg, "订阅视图切换", "全部订阅", "全部账号", "检查计划")
+				if p.activeSeg != prev {
+					p.actionErr = ""
+					p.actionInfo = ""
+					switch p.activeSeg {
+					case segAllSubs:
+						if !p.subsLoaded && !p.subsLoading {
+							p.loadSubscriptions(h)
+						}
+					case segAllAccounts:
+						if !p.accountsLoaded && !p.accountsLoading {
+							p.loadAccounts(h)
+						}
+					case segCheckPlan:
+						if !p.planLoaded && !p.planLoading {
+							p.loadCheckPlan(h)
+						}
 					}
 				}
-			}
 
-			p.renderCheckProgressBanner(c, h)
-			p.renderFeedbackBanners(c)
+				p.renderCheckProgressBanner(c, h)
+				p.renderFeedbackBanners(c)
+			},
 		})
 
 		switch p.activeSeg {
@@ -193,13 +191,21 @@ func (p *Page) renderAllSubscriptionsSegment(c *ui.Context, h pagekit.Host) {
 		cols = 4
 	}
 	rowCount := (len(p.subs) + cols - 1) / cols
+	totalRows := rowCount + 1 // +1 bottom clearance row for floating Liquid Glass dock
 
 	p.subsListSt.Key = func(i int) any {
+		if i == rowCount {
+			return "sub-footer"
+		}
 		return fmt.Sprintf("sub-row-%d-%d", cols, i)
 	}
-	list := ui.List(c, &p.subsListSt, rowCount, func(rowIdx int) {
+	list := ui.List(c, &p.subsListSt, totalRows, func(rowIdx int) {
+		if rowIdx == rowCount {
+			ui.Box(c).FillWidth().Height(theme.FloatingTabBarClearance + 10)
+			return
+		}
 		start := rowIdx * cols
-		ui.Row(c).FillWidth().Padding(10, 14, 6, 14).Gap(10).AlignItems(ui.Start).ClipX().Children(func() {
+		ui.Row(c).FillWidth().Padding(8, 12, 4, 12).Gap(10).AlignItems(ui.Stretch).ClipX().Children(func() {
 			for col := 0; col < cols; col++ {
 				idx := start + col
 				if idx < len(p.subs) {
@@ -221,13 +227,16 @@ func (p *Page) renderSubscriptionGridCell(c *ui.Context, h pagekit.Host, sub com
 		Label("打开订阅："+sub.Name).
 		Grow(1).
 		Basis(0).
-		Padding(6, 4).
-		Radius(12).
+		Padding(14, 8).
+		Radius(theme.CardRadius).
+		Background(theme.ColorBgMain).
+		Border(1, theme.ColorBorder).
+		Shadow(0, 3, 12, -2, theme.ColorShadowSoft).
 		MinHeight(44).
 		ClipX()
 	cell.Children(func() {
-		ui.Column(c).FillWidth().AlignItems(ui.Center).Gap(6).ClipX().Children(func() {
-			p.renderCircleAvatar(c, h, sub.AvatarPath, sub.Name, sub.ID, 64, sub.Live || sub.Recording)
+		ui.Column(c).FillWidth().AlignItems(ui.Center).Gap(7).ClipX().Children(func() {
+			p.renderCircleAvatar(c, h, sub.AvatarPath, sub.Name, sub.ID, 60, sub.Live || sub.Recording)
 
 			if sub.Recording {
 				ui.Row(c).Padding(2, 8).Radius(999).Background(theme.ColorError).AlignItems(ui.Center).Gap(4).Shrink(0).Children(func() {
@@ -352,6 +361,9 @@ func (p *Page) renderAllAccountsSegment(c *ui.Context, h pagekit.Host) {
 		}
 
 		p.accountsListSt.Key = func(i int) any {
+			if i == len(rows) {
+				return "acct-footer"
+			}
 			if i >= 0 && i < len(rows) {
 				if rows[i].isHeader {
 					return "hdr:" + rows[i].header
@@ -361,18 +373,24 @@ func (p *Page) renderAllAccountsSegment(c *ui.Context, h pagekit.Host) {
 			}
 			return i
 		}
-		list := ui.List(c, &p.accountsListSt, len(rows), func(i int) {
+		list := ui.List(c, &p.accountsListSt, len(rows)+1, func(i int) {
+			if i == len(rows) {
+				ui.Box(c).FillWidth().Height(theme.FloatingTabBarClearance + 10)
+				return
+			}
 			if i < 0 || i >= len(rows) {
 				return
 			}
 			row := rows[i]
 			if row.isHeader {
-				ui.Row(c).FillWidth().Padding(10, 14, 4, 14).Background(theme.ColorBgPanel).ClipX().Children(func() {
-					ui.Text(c, row.header).FontSize(12).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine()
+				ui.Row(c).FillWidth().Padding(12, 16, 4, 16).ClipX().Children(func() {
+					ui.Text(c, row.header).FontSize(12.5).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine()
 				})
 				return
 			}
-			p.renderAccountListRow(c, h, row.acc)
+			ui.Box(c).FillWidth().Padding(4, 12).ClipX().Children(func() {
+				p.renderAccountListRow(c, h, row.acc)
+			})
 		}).Label("全部账号列表").Grow(1).Basis(0).FillWidth()
 		if list.PullToRefresh(&p.accountsRefresh) {
 			p.loadAccounts(h)
@@ -384,11 +402,12 @@ func (p *Page) renderAccountListRow(c *ui.Context, h pagekit.Host, acc companion
 	btn := ui.ButtonBase(c).
 		Label("打开账号所属订阅："+firstNonEmpty(acc.Name, acc.UID)).
 		FillWidth().
-		Padding(10, 14).
-		MinHeight(56).
+		Padding(11, 14).
+		MinHeight(58).
+		Radius(16).
 		Background(theme.ColorBgMain).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(theme.ColorBorder).
+		Border(1, theme.ColorBorder).
+		Shadow(0, 2, 10, -2, theme.ColorShadowSoft).
 		ClipX()
 	btn.Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).ClipX().Children(func() {
@@ -484,16 +503,23 @@ func (p *Page) renderCheckPlanSegment(c *ui.Context, h pagekit.Host) {
 		}
 
 		p.planListSt.Key = func(i int) any {
+			if i == len(p.plan) {
+				return "plan-footer"
+			}
 			if i >= 0 && i < len(p.plan) {
 				return p.plan[i].SubID + ":" + p.plan[i].Site + ":" + p.plan[i].UID
 			}
 			return i
 		}
-		list := ui.List(c, &p.planListSt, len(p.plan), func(i int) {
+		list := ui.List(c, &p.planListSt, len(p.plan)+1, func(i int) {
+			if i == len(p.plan) {
+				ui.Box(c).FillWidth().Height(theme.FloatingTabBarClearance + 10)
+				return
+			}
 			if i < 0 || i >= len(p.plan) {
 				return
 			}
-			ui.Column(c).FillWidth().Padding(6, 14).ClipX().Children(func() {
+			ui.Column(c).FillWidth().Padding(6, 12).ClipX().Children(func() {
 				p.renderCheckPlanCard(c, h, p.plan[i])
 			})
 		}).Label("检查计划列表").Grow(1).Basis(0).FillWidth()
@@ -507,15 +533,10 @@ func (p *Page) renderCheckPlanCard(c *ui.Context, h pagekit.Host, row companiona
 	acctKey := normalizeSite(row.Site) + ":" + strings.TrimSpace(row.UID)
 	thisChecking := p.checking && p.checkingAccountKey == acctKey
 
-	ui.Column(c).
+	theme.GlassCard(c).
 		Label("检查计划卡片："+acctKey).
-		FillWidth().
-		Padding(12, 14).
-		Radius(12).
-		Background(theme.ColorBgMain).
-		Border(1, theme.ColorBorder).
+		Padding(14, 15).
 		Gap(8).
-		ClipX().
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
 				ui.Column(c).Grow(1).Shrink(1).Gap(3).ClipX().Children(func() {

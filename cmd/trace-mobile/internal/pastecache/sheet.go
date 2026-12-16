@@ -192,7 +192,7 @@ func (s *Sheet) View(c *ui.Context, h pagekit.Host) {
 	errMsg := s.errMsg
 	s.mu.Unlock()
 
-	bg := theme.ColorBgMain
+	bg := ui.RGBA(248, 250, 253, 0.98)
 	title := "粘贴链接让电脑缓存"
 	if fromShare {
 		title = "分享到电脑缓存"
@@ -204,12 +204,12 @@ func (s *Sheet) View(c *ui.Context, h pagekit.Host) {
 		Label:      title,
 	}, func() {
 		ui.Scroll(c).Fill().Children(func() {
-			ui.Column(c).FillWidth().Padding(10, 16, 28, 16).Gap(12).ClipX().Children(func() {
+			ui.Column(c).FillWidth().Padding(10, 16, 28, 16).Gap(14).ClipX().Children(func() {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-					ui.Text(c, title).FontSize(17).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine().Grow(1).Shrink(1)
-					closeBtn := ui.ButtonBase(c).Label("关闭粘贴链接面板").Padding(6, 10).MinHeight(36).Radius(999).Background(theme.ColorBgSecondary).Shrink(0)
+					ui.Text(c, title).FontSize(18).FontWeight(700).TextColor(theme.ColorTextMain).SingleLine().Grow(1).Shrink(1)
+					closeBtn := theme.CompactGlassPillButton(c, "关闭粘贴链接面板", false)
 					closeBtn.Children(func() {
-						ui.Text(c, "关闭").FontSize(12).FontWeight(500).TextColor(theme.ColorTextMuted).SingleLine()
+						ui.Text(c, "关闭").FontSize(12).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine()
 					})
 					if closeBtn.Clicked() {
 						s.uiOpen = false
@@ -217,7 +217,7 @@ func (s *Sheet) View(c *ui.Context, h pagekit.Host) {
 				})
 
 				ui.Text(c, "手机不访问原站，也不预览线上详情；发送后由电脑端解析并直接加入缓存队列。").
-					FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted)
+					FontSize(12.5).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted)
 
 				// Show result or error immediately above the input so 360dp screens never hide actions below the fold.
 				if res != nil {
@@ -227,15 +227,15 @@ func (s *Sheet) View(c *ui.Context, h pagekit.Host) {
 					ui.Column(c).
 						Label("粘贴链接错误提示").
 						FillWidth().
-						Padding(10, 12).
-						Radius(12).
+						Padding(12, 14).
+						Radius(16).
 						Background(theme.ColorErrorBg).
-						Border(1, ui.RGBA(196, 24, 46, 0.25)).
+						Border(1, theme.ColorErrorBorder).
 						Gap(8).
 						ClipX().
 						Children(func() {
 							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-								theme.DrawIcon(c, "alert-circle", 18, theme.ColorError, 1.8)
+								theme.DrawIcon(c, "alert-circle", 18, theme.ColorError, 1.9)
 								ui.Text(c, errMsg).
 									FontSize(13).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorError).MaxLines(4).Grow(1).Shrink(1)
 							})
@@ -328,8 +328,8 @@ func (s *Sheet) renderResultCard(c *ui.Context, h pagekit.Host, res Result, open
 	ui.Column(c).
 		Label("粘贴链接结果卡片").
 		FillWidth().
-		Padding(12, 14).
-		Radius(12).
+		Padding(14, 16).
+		Radius(16).
 		Background(bg).
 		Border(1, borderCol).
 		Gap(8).

@@ -413,9 +413,8 @@ func (p *Page) fetchDetail(h pagekit.Host, itemKey string, gen uint64) {
 // View renders the 媒体库 tab and its /library/item read-only detail route.
 func (p *Page) View(c *ui.Context, h pagekit.Host) {
 	r := h.Router()
-	r.SystemStack = true
 
-	ui.Column(c).Fill().Background(theme.ColorBgMain).Children(func() {
+	ui.Column(c).Fill().Background(theme.ColorCanvas).Children(func() {
 		r.View(c, func(route *ui.Route) {
 			switch {
 			case route.Match("/library/item/{key}"):
@@ -435,18 +434,20 @@ func (p *Page) renderGridRoute(c *ui.Context, h pagekit.Host, r *ui.Router, rout
 	route.Title(p.Title())
 
 	if h.Client() == nil {
-		ui.Column(c).Fill().Background(theme.ColorBgMain).Children(func() {
-			if !r.InSystemStack(c) {
-				mobile.TopBar(c, mobile.TopBarOptions{Title: p.Title()})
-			}
+		ui.Column(c).Fill().Background(theme.ColorCanvas).Children(func() {
+			theme.GlassTopBar(c, theme.GlassTopBarOptions{Title: p.Title()})
 			ui.Scroll(c).Grow(1).Basis(0).FillWidth().Children(func() {
-				ui.Column(c).FillWidth().Padding(32, 20).Gap(10).AlignItems(ui.Center).Children(func() {
-					theme.DrawIcon(c, "library", 32, theme.ColorTextMuted, 1.7)
-					ui.Text(c, "媒体库").FontSize(17).FontWeight(600).TextColor(theme.ColorTextMain)
-					if name := h.Desktop().ComputerName; name != "" {
-						ui.Text(c, "已连接："+name).FontSize(13).TextColor(theme.ColorAccent)
-					}
-					ui.Text(c, "正在等待电脑端连接就绪…").FontSize(13).TextColor(theme.ColorTextMuted)
+				ui.Column(c).FillWidth().Padding(24, 16, theme.FloatingTabBarClearance+16, 16).AlignItems(ui.Center).Children(func() {
+					theme.GlassCard(c).Padding(28, 20).Gap(10).AlignItems(ui.Center).Children(func() {
+						ui.Box(c).Size(52, 52).Radius(16).Background(theme.ColorAccentBg).Center().Children(func() {
+							theme.DrawIcon(c, "library", 26, theme.ColorAccent, 1.8)
+						})
+						ui.Text(c, "媒体库").FontSize(17).FontWeight(700).TextColor(theme.ColorTextMain)
+						if name := h.Desktop().ComputerName; name != "" {
+							ui.Text(c, "已连接："+name).FontSize(13).FontWeight(500).TextColor(theme.ColorAccent)
+						}
+						ui.Text(c, "正在等待电脑端连接就绪…").FontSize(13).TextColor(theme.ColorTextMuted)
+					})
 				})
 			})
 		})
@@ -477,61 +478,45 @@ func (p *Page) renderGridRoute(c *ui.Context, h pagekit.Host, r *ui.Router, rout
 	winW, _ := c.Size()
 	cols := ColumnsForWidth(winW)
 
-	ui.Box(c).Fill().Background(theme.ColorBgMain).Children(func() {
-		ui.Column(c).Fill().Background(theme.ColorBgMain).Children(func() {
-			if !r.InSystemStack(c) {
-				mobile.TopBar(c, mobile.TopBarOptions{
-					Title: p.Title(),
-					Trailing: func() {
-						p.renderFilterButton(c, activeFilters)
-					},
-				})
-			} else {
-				// Compact filter bar when SystemStack owns the top navigation bar on Android.
-				ui.Row(c).
-					FillWidth().
-					Padding(8, 12).
-					Gap(8).
-					AlignItems(ui.Center).
-					BorderWidth(0, 0, 1, 0).
-					Border(1, theme.ColorBorder).
-					Children(func() {
-						summary := "全部已缓存内容"
-						if activeFilters > 0 {
-							summary = f.summaryText()
-						}
-						ui.Text(c, summary).FontSize(13).TextColor(theme.ColorTextMuted).SingleLine().Grow(1).Basis(0)
-						p.renderFilterButton(c, activeFilters)
-					})
+	ui.Box(c).Fill().Background(theme.ColorCanvas).Children(func() {
+		ui.Column(c).Fill().Background(theme.ColorCanvas).Children(func() {
+			var subHdr func()
+			if activeFilters > 0 {
+				subHdr = func() {
+					ui.Row(c).
+						FillWidth().
+						Padding(6, 12).
+						Radius(12).
+						Background(theme.ColorAccentBg).
+						Border(1, theme.ColorAccent.Alpha(0.18)).
+						Gap(8).
+						AlignItems(ui.Center).
+						Children(func() {
+							ui.Text(c, f.summaryText()).FontSize(12).FontWeight(600).TextColor(theme.ColorAccent).SingleLine().Grow(1).Basis(0)
+							clearBtn := ui.ButtonBase(c).
+								Label("清除筛选").
+								MinHeight(30).Padding(4, 10).Radius(999).
+								Background(theme.ColorBgMain).Border(1, theme.ColorBorderStrong).Center()
+							clearBtn.Children(func() {
+								ui.Text(c, "清除").FontSize(11.5).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine()
+							})
+							if clearBtn.Clicked() {
+								p.applyFilter(h, filterState{Type: "all", Site: "all"})
+							}
+						})
+				}
 			}
 
-			// Active filter bar when TopBar is shown and filters are active.
-			if !r.InSystemStack(c) && activeFilters > 0 {
-				ui.Row(c).
-					FillWidth().
-					Padding(6, 12).
-					Gap(8).
-					Background(theme.ColorBgPanel).
-					BorderWidth(0, 0, 1, 0).
-					Border(1, theme.ColorBorder).
-					AlignItems(ui.Center).
-					Children(func() {
-						ui.Text(c, f.summaryText()).FontSize(12).FontWeight(500).TextColor(theme.ColorAccent).SingleLine().Grow(1).Basis(0)
-						clearBtn := ui.Button(c, "").
-							Label("清除筛选").
-							MinHeight(32).Padding(4, 10).Radius(999).
-							Background(theme.ColorBgMain).Border(1, theme.ColorBorderStrong)
-						clearBtn.Children(func() {
-							ui.Text(c, "清除").FontSize(12).TextColor(theme.ColorTextMain).SingleLine()
-						})
-						if clearBtn.Clicked() {
-							p.applyFilter(h, filterState{Type: "all", Site: "all"})
-						}
-					})
-			}
+			theme.GlassTopBar(c, theme.GlassTopBarOptions{
+				Title: p.Title(),
+				Trailing: func() {
+					p.renderFilterButton(c, activeFilters)
+				},
+				SubHeader: subHdr,
+			})
 
 			if noticeMsg != "" {
-				ui.Row(c).FillWidth().Background(theme.ColorErrorBg).Padding(8, 12).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).FillWidth().Background(theme.ColorErrorBg).Padding(8, 14).Gap(8).AlignItems(ui.Center).Children(func() {
 					theme.DrawIcon(c, "alert-circle", 16, theme.ColorError, 1.8)
 					ui.Text(c, noticeMsg).FontSize(12).TextColor(theme.ColorError).Grow(1).Basis(0)
 				})
@@ -541,7 +526,7 @@ func (p *Page) renderGridRoute(c *ui.Context, h pagekit.Host, r *ui.Router, rout
 			case loading && len(items) == 0:
 				p.renderGridSkeleton(c, cols)
 			case errMsg != "" && len(items) == 0:
-				ui.Column(c).Grow(1).Basis(0).FillWidth().Justify(ui.Center).AlignItems(ui.Center).Padding(32, 24).Gap(12).Children(func() {
+				ui.Column(c).Grow(1).Basis(0).FillWidth().Justify(ui.Center).AlignItems(ui.Center).Padding(32, 24, theme.FloatingTabBarClearance+24, 24).Gap(12).Children(func() {
 					theme.DrawIcon(c, "alert-circle", 32, theme.ColorError, 1.7)
 					ui.Text(c, errMsg).FontSize(14).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMain).TextAlign(ui.Center)
 					if theme.PrimaryPillButton(c, "重试", "重试加载媒体库").Clicked() {
@@ -555,15 +540,17 @@ func (p *Page) renderGridRoute(c *ui.Context, h pagekit.Host, r *ui.Router, rout
 					msg = "当前筛选条件下没有内容"
 					sub = "试试切换其他类型、站点或来源。"
 				}
-				ui.Column(c).Grow(1).Basis(0).FillWidth().Justify(ui.Center).AlignItems(ui.Center).Padding(36, 24).Gap(10).Children(func() {
-					theme.DrawIcon(c, "library", 32, theme.ColorTextFaint, 1.6)
-					ui.Text(c, msg).FontSize(16).FontWeight(600).TextColor(theme.ColorTextMain)
-					ui.Text(c, sub).FontSize(13).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted).TextAlign(ui.Center)
-					if activeFilters > 0 {
-						if theme.SecondaryPillButton(c, "清除筛选", "清除全部筛选").Clicked() {
-							p.applyFilter(h, filterState{Type: "all", Site: "all"})
+				ui.Column(c).Grow(1).Basis(0).FillWidth().Justify(ui.Center).AlignItems(ui.Center).Padding(36, 20, theme.FloatingTabBarClearance+24, 20).Children(func() {
+					theme.GlassCard(c).Padding(28, 22).Gap(10).AlignItems(ui.Center).Children(func() {
+						theme.DrawIcon(c, "library", 32, theme.ColorTextFaint, 1.6)
+						ui.Text(c, msg).FontSize(16).FontWeight(700).TextColor(theme.ColorTextMain)
+						ui.Text(c, sub).FontSize(13).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted).TextAlign(ui.Center)
+						if activeFilters > 0 {
+							if theme.SecondaryPillButton(c, "清除筛选", "清除全部筛选").Clicked() {
+								p.applyFilter(h, filterState{Type: "all", Site: "all"})
+							}
 						}
-					}
+					})
 				})
 			default:
 				p.renderVirtualizedGrid(c, h, items, cols, total, hasMore, loadingMore, errMsg, gen)
@@ -576,26 +563,16 @@ func (p *Page) renderGridRoute(c *ui.Context, h pagekit.Host, r *ui.Router, rout
 }
 
 func (p *Page) renderFilterButton(c *ui.Context, activeCount int) {
-	bg := theme.ColorBgSecondary
 	txtCol := theme.ColorTextMain
 	text := "筛选"
 	if activeCount > 0 {
-		bg = theme.ColorAccentBg
 		txtCol = theme.ColorAccent
 		text = fmt.Sprintf("筛选 (%d)", activeCount)
 	}
-	btn := ui.Button(c, "").
-		Label("打开筛选").
-		MinHeight(36).
-		Padding(6, 12).
-		Radius(999).
-		Background(bg).
-		Justify(ui.Center).
-		AlignItems(ui.Center).
-		Shrink(0)
+	btn := theme.CompactGlassPillButton(c, "打开筛选", activeCount > 0)
 	btn.Children(func() {
 		ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-			mediaview.DrawIcon(c, "filter", 15, txtCol, 1.8)
+			mediaview.DrawIcon(c, "filter", 15, txtCol, 1.9)
 			ui.Text(c, text).FontSize(13).FontWeight(600).TextColor(txtCol).SingleLine()
 		})
 	})
@@ -647,8 +624,8 @@ func (p *Page) renderVirtualizedGrid(
 			})
 			return
 		}
-		// Footer row.
-		ui.Column(c).FillWidth().Padding(16, 16).AlignItems(ui.Center).Gap(8).Children(func() {
+		// Footer row (clears floating Liquid Glass bottom tab bar).
+		ui.Column(c).FillWidth().Padding(16, 16, theme.FloatingTabBarClearance+14, 16).AlignItems(ui.Center).Gap(8).Children(func() {
 			switch {
 			case loadingMore:
 				ui.Text(c, "正在加载更多…").FontSize(13).TextColor(theme.ColorTextMuted)
@@ -697,116 +674,105 @@ func (p *Page) renderGridCard(c *ui.Context, h pagekit.Host, item companionapi.L
 
 	card := ui.Column(c.Key(item.ItemKey)).
 		Grow(1).Basis(0).
-		Gap(6).
-		Background(theme.ColorBgMain)
+		Radius(16).
+		Background(theme.ColorBgMain).
+		Border(1, theme.ColorBorder).
+		Shadow(0, 3, 12, -2, theme.ColorShadowSoft).
+		Clip()
 
 	card.Children(func() {
-		// 16:9 thumbnail box (tap to open viewer/player, long-press to open /library/item).
-		thumb := ui.Box(c).
-			FillWidth().
-			AspectRatio(16.0 / 9.0).
-			Radius(12).
-			Clip().
-			Background(theme.ColorBgSecondary).
-			Justify(ui.Center).
-			AlignItems(ui.Center).
-			Label("打开 " + title)
-		thumb.Children(func() {
-			if coverSrc != nil {
-				ui.Image(c, coverSrc).Fit(ui.Cover).Absolute().Top(0).Left(0).Right(0).Bottom(0)
-			}
-			if isVideoLike {
-				ui.Box(c).
-					Size(32, 32).Radius(16).ZIndex(2).
-					Background(ui.RGBA(0, 0, 0, 0.52)).
-					Justify(ui.Center).AlignItems(ui.Center).
-					Children(func() {
-						mediaview.DrawIcon(c, "play", 14, theme.ColorWhite, 1.8)
-					})
-			}
-			if item.Kind == "live" {
-				ui.Box(c).
-					Absolute().Top(6).Left(6).ZIndex(2).
-					Padding(2, 6).Radius(4).
-					Background(theme.ColorLive).
-					Children(func() {
-						ui.Text(c, "直播录像").FontSize(10).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
-					})
-			}
-			if durTxt != "" {
-				ui.Box(c).
-					Absolute().Right(6).Bottom(6).ZIndex(2).
-					Padding(2, 5).Radius(4).
-					Background(ui.RGBA(0, 0, 0, 0.7)).
-					Children(func() {
-						ui.Text(c, durTxt).FontSize(10).FontWeight(500).TextColor(theme.ColorWhite).SingleLine()
-					})
-			} else if item.ImageCount > 1 {
-				ui.Box(c).
-					Absolute().Right(6).Bottom(6).ZIndex(2).
-					Padding(2, 5).Radius(4).
-					Background(ui.RGBA(0, 0, 0, 0.65)).
-					Children(func() {
-						ui.Text(c, fmt.Sprintf("%d 图", item.ImageCount)).FontSize(10).FontWeight(500).TextColor(theme.ColorWhite).SingleLine()
-					})
-			}
-		})
-		if thumb.LongPressed() {
-			p.openItemDetail(h, item.ItemKey)
-		} else if thumb.Clicked() {
-			p.openItemMedia(h, item)
-		}
-
-		// 2-line title (tap opens viewer/player; long-press opens detail).
-		titleBox := ui.Box(c).FillWidth().Label("标题 " + title)
-		titleBox.Children(func() {
-			ui.Text(c, title).
-				FontSize(13).
-				FontWeight(600).
-				LineHeight(theme.LineHeightHeading).
-				TextColor(theme.ColorTextMain).
-				MaxLines(2)
-		})
-		if titleBox.LongPressed() {
-			p.openItemDetail(h, item.ItemKey)
-		} else if titleBox.Clicked() {
-			p.openItemMedia(h, item)
-		}
-
-		// Meta row + "⋯" button opening read-only /library/item detail.
-		metaParts := make([]string, 0, 3)
-		if item.AuthorName != "" {
-			metaParts = append(metaParts, item.AuthorName)
-		}
-		if s := mediaview.SiteLabel(item.Site); s != "" {
-			metaParts = append(metaParts, s)
-		}
-		if item.Kind == "live" && item.QualitySummary != "" {
-			metaParts = append(metaParts, item.QualitySummary)
-		}
-
-		ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, strings.Join(metaParts, " · ")).
-				FontSize(11).
-				TextColor(theme.ColorTextMuted).
-				SingleLine().
-				Grow(1).Basis(0)
-
-			moreBtn := ui.Button(c, "").
-				Label("详情 "+title).
-				Size(32, 32).
-				Radius(16).
-				Background(ui.Color{}).
-				Border(0, ui.Color{}).
+		// Inset concentric 16:9 thumbnail box (tap to open viewer/player, long-press to open /library/item).
+		ui.Box(c).FillWidth().Padding(6, 6, 0, 6).Children(func() {
+			thumb := ui.Box(c).
+				FillWidth().
+				AspectRatio(16.0 / 9.0).
+				Radius(11).
+				Clip().
+				Background(theme.ColorBgSecondary).
 				Justify(ui.Center).
 				AlignItems(ui.Center).
-				Shrink(0)
-			moreBtn.Children(func() {
-				mediaview.DrawIcon(c, "more", 16, theme.ColorTextMuted, 1.8)
+				Label("打开 " + title)
+			thumb.Children(func() {
+				if coverSrc != nil {
+					ui.Image(c, coverSrc).Fit(ui.Cover).Absolute().Top(0).Left(0).Right(0).Bottom(0)
+				}
+				if isVideoLike {
+					theme.MediaGlassPlayBadge(c, 36, func() {
+						mediaview.DrawIcon(c, "play", 15, theme.ColorWhite, 1.9)
+					}).ZIndex(2)
+				}
+				if item.Kind == "live" {
+					ui.Box(c).
+						Absolute().Top(6).Left(6).ZIndex(2).
+						Padding(2, 7).Radius(999).
+						Background(theme.ColorLive).
+						Children(func() {
+							ui.Text(c, "直播录像").FontSize(10).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
+						})
+				}
+				if durTxt != "" {
+					theme.MediaGlassBadge(c, durTxt).Absolute().Right(6).Bottom(6).ZIndex(2)
+				} else if item.ImageCount > 1 {
+					theme.MediaGlassBadge(c, fmt.Sprintf("%d 图", item.ImageCount)).Absolute().Right(6).Bottom(6).ZIndex(2)
+				}
 			})
-			if moreBtn.Clicked() {
+			if thumb.LongPressed() {
 				p.openItemDetail(h, item.ItemKey)
+			} else if thumb.Clicked() {
+				p.openItemMedia(h, item)
 			}
+		})
+
+		ui.Column(c).FillWidth().Padding(8, 10, 8, 10).Gap(4).ClipX().Children(func() {
+			// 2-line title (tap opens viewer/player; long-press opens detail).
+			titleBox := ui.Box(c).FillWidth().Label("标题 " + title)
+			titleBox.Children(func() {
+				ui.Text(c, title).
+					FontSize(13).
+					FontWeight(600).
+					LineHeight(theme.LineHeightHeading).
+					TextColor(theme.ColorTextMain).
+					MaxLines(2)
+			})
+			if titleBox.LongPressed() {
+				p.openItemDetail(h, item.ItemKey)
+			} else if titleBox.Clicked() {
+				p.openItemMedia(h, item)
+			}
+
+			// Meta row + "⋯" button opening read-only /library/item detail.
+			metaParts := make([]string, 0, 3)
+			if item.AuthorName != "" {
+				metaParts = append(metaParts, item.AuthorName)
+			}
+			if s := mediaview.SiteLabel(item.Site); s != "" {
+				metaParts = append(metaParts, s)
+			}
+			if item.Kind == "live" && item.QualitySummary != "" {
+				metaParts = append(metaParts, item.QualitySummary)
+			}
+
+			ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, strings.Join(metaParts, " · ")).
+					FontSize(11).
+					TextColor(theme.ColorTextMuted).
+					SingleLine().
+					Grow(1).Basis(0)
+
+				moreBtn := ui.ButtonBase(c).
+					Label("详情 "+title).
+					Size(30, 30).
+					Radius(15).
+					Background(theme.ColorBgSecondary).
+					Center().
+					Shrink(0)
+				moreBtn.Children(func() {
+					mediaview.DrawIcon(c, "more", 15, theme.ColorTextMuted, 1.9)
+				})
+				if moreBtn.Clicked() {
+					p.openItemDetail(h, item.ItemKey)
+				}
+			})
 		})
 	})
 }
@@ -817,7 +783,7 @@ func (p *Page) renderFilterSheet(
 	cur filterState,
 	authors []companionapi.LibraryAuthorSummary,
 ) {
-	bg := theme.ColorBgMain
+	bg := ui.RGBA(248, 250, 253, 0.98)
 	mobile.Sheet(c, &p.sheetOpen, mobile.SheetOptions{
 		Detents:    []float32{0.68, 0.92},
 		Background: &bg,
@@ -928,25 +894,24 @@ func (p *Page) renderFilterSheet(
 }
 
 func filterChip(c *ui.Context, key, text, label string, selected bool) ui.Element {
-	bg := theme.ColorBgSecondary
+	bg := theme.ColorBgMain
 	txtCol := theme.ColorTextMain
-	borderCol := theme.ColorBorder
+	borderCol := theme.ColorBorderStrong
 	weight := 500
 	if selected {
 		bg = theme.ColorAccentBg
 		txtCol = theme.ColorAccent
-		borderCol = theme.ColorAccent
+		borderCol = theme.ColorAccent.Alpha(0.45)
 		weight = 600
 	}
-	btn := ui.Button(c.Key(key), "").
+	btn := ui.ButtonBase(c.Key(key)).
 		Label(label).
 		MinHeight(38).
 		Padding(6, 14).
 		Radius(999).
 		Background(bg).
 		Border(1, borderCol).
-		Justify(ui.Center).
-		AlignItems(ui.Center)
+		Center()
 	btn.Children(func() {
 		ui.Text(c, text).FontSize(13).FontWeight(weight).TextColor(txtCol).SingleLine()
 	})
@@ -959,22 +924,22 @@ func sourceRow(c *ui.Context, key, name, meta string, selected bool) ui.Element 
 	txtCol := theme.ColorTextMain
 	if selected {
 		bg = theme.ColorAccentBg
-		borderCol = theme.ColorAccent
+		borderCol = theme.ColorAccent.Alpha(0.45)
 		txtCol = theme.ColorAccent
 	}
-	btn := ui.Button(c.Key(key), "").
+	btn := ui.ButtonBase(c.Key(key)).
 		Label("来源 "+name).
 		FillWidth().
-		MinHeight(44).
-		Padding(8, 12).
-		Radius(10).
+		MinHeight(46).
+		Padding(10, 14).
+		Radius(14).
 		Background(bg).
 		Border(1, borderCol).
 		Justify(ui.Start).
 		AlignItems(ui.Center)
 	btn.Children(func() {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, name).FontSize(14).FontWeight(500).TextColor(txtCol).SingleLine().Grow(1).Basis(0)
+			ui.Text(c, name).FontSize(14).FontWeight(600).TextColor(txtCol).SingleLine().Grow(1).Basis(0)
 			if meta != "" {
 				ui.Text(c, meta).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
 			}
@@ -984,12 +949,12 @@ func sourceRow(c *ui.Context, key, name, meta string, selected bool) ui.Element 
 }
 
 func (p *Page) renderGridSkeleton(c *ui.Context, cols int) {
-	ui.Column(c).Grow(1).Basis(0).FillWidth().Padding(10, 10).Gap(12).Children(func() {
+	ui.Column(c).Grow(1).Basis(0).FillWidth().Padding(10, 10).Gap(10).Children(func() {
 		for r := 0; r < 3; r++ {
 			ui.Row(c.Key(r)).FillWidth().Gap(10).Children(func() {
 				for col := 0; col < cols; col++ {
-					ui.Column(c.Key(col)).Grow(1).Basis(0).Gap(6).Children(func() {
-						ui.Box(c).FillWidth().AspectRatio(16.0 / 9.0).Radius(12).Background(theme.ColorBgSecondary)
+					ui.Column(c.Key(col)).Grow(1).Basis(0).Padding(6).Gap(6).Radius(16).Background(theme.ColorBgMain).Border(1, theme.ColorBorder).Children(func() {
+						ui.Box(c).FillWidth().AspectRatio(16.0 / 9.0).Radius(11).Background(theme.ColorBgSecondary)
 						ui.Box(c).FillWidth().Height(14).Radius(5).Background(theme.ColorBgSecondary)
 						ui.Box(c).WidthPercent(65).Height(11).Radius(5).Background(theme.ColorBgSecondary)
 					})

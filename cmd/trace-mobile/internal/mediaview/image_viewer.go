@@ -7,6 +7,7 @@ import (
 	"trace.invalid/trace/cmd/trace-mobile/internal/pagekit"
 	"trace.invalid/trace/cmd/trace-mobile/internal/theme"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/plugins/videoplayer"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/mobile"
@@ -274,22 +275,13 @@ func (v *ImageViewer) View(c *ui.Context) {
 			v.renderPage(c, i, i == curIdx && motionActive && motionPlayer != nil, motionPlayer)
 		}).Fill()
 
-		// Top translucent bar: close, N / M, Weibo 原图/无水印 toggle, 查看原图.
+		// Floating dark Liquid Glass top bar: close, N / M, Weibo 原图/无水印 toggle, 查看原图.
 		ui.Row(c).
-			Absolute().Top(0).Left(0).Right(0).ZIndex(10).
-			Background(ui.RGBA(0, 0, 0, 0.58)).
-			Padding(10, 12).
+			Absolute().Top(10).Left(12).Right(12).ZIndex(10).
 			Gap(8).
 			AlignItems(ui.Center).
 			Children(func() {
-				closeBtn := ui.Button(c, "").
-					Label("关闭看图").
-					Size(44, 44).
-					Radius(22).
-					Background(ui.RGBA(255, 255, 255, 0.14)).
-					Justify(ui.Center).
-					AlignItems(ui.Center).
-					Shrink(0)
+				closeBtn := theme.DarkGlassCircleButton(c, "关闭看图", 44)
 				closeBtn.Children(func() {
 					DrawIcon(c, "close", 20, theme.ColorWhite, 2)
 				})
@@ -297,8 +289,17 @@ func (v *ImageViewer) View(c *ui.Context) {
 					v.Close()
 				}
 
-				ui.Text(c, fmt.Sprintf("%d / %d", curIdx+1, len(v.items))).
-					FontSize(14).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
+				ui.Box(c).
+					MinHeight(38).
+					Padding(6, 12).
+					Radius(999).
+					Material(glass.Glass{Style: glass.Clear, Tint: theme.ColorGlassTintDark}).
+					Border(1, theme.ColorGlassRimDark).
+					Center().
+					Children(func() {
+						ui.Text(c, fmt.Sprintf("%d / %d", curIdx+1, len(v.items))).
+							FontSize(13).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
+					})
 
 				ui.Box(c).Grow(1).Basis(0)
 
@@ -311,22 +312,17 @@ func (v *ImageViewer) View(c *ui.Context) {
 				if !cur.GIF {
 					if v.wantOriginal[curIdx] {
 						ui.Box(c).
-							Padding(6, 12).
-							Radius(999).
-							Background(ui.RGBA(255, 255, 255, 0.16)).
-							Children(func() {
-								ui.Text(c, "已显示原图").FontSize(12).FontWeight(500).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine()
-							})
-					} else {
-						origBtn := ui.Button(c, "").
-							Label("查看原图").
 							MinHeight(38).
 							Padding(6, 12).
 							Radius(999).
-							Background(ui.RGBA(255, 255, 255, 0.22)).
-							Justify(ui.Center).
-							AlignItems(ui.Center).
-							Shrink(0)
+							Material(glass.Glass{Style: glass.Clear, Tint: ui.RGBA(255, 255, 255, 0.16)}).
+							Border(1, theme.ColorGlassRimDark).
+							Center().
+							Children(func() {
+								ui.Text(c, "已显示原图").FontSize(12).FontWeight(600).TextColor(ui.RGBA(255, 255, 255, 0.90)).SingleLine()
+							})
+					} else {
+						origBtn := theme.DarkGlassPillButton(c, "查看原图", 38, theme.ColorGlassTintDark)
 						origBtn.Children(func() {
 							ui.Text(c, "查看原图").FontSize(12).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
 						})
@@ -340,11 +336,11 @@ func (v *ImageViewer) View(c *ui.Context) {
 		// Top-left live photo badge under top bar.
 		if cur.MotionRelPath != "" {
 			ui.Row(c).
-				Absolute().Top(68).Left(14).ZIndex(10).
-				Padding(4, 10).
+				Absolute().Top(64).Left(14).ZIndex(10).
+				Padding(5, 11).
 				Radius(999).
-				Background(ui.RGBA(0, 0, 0, 0.62)).
-				Border(1, ui.RGBA(255, 255, 255, 0.24)).
+				Material(glass.Glass{Style: glass.Clear, Tint: theme.ColorGlassTintDark}).
+				Border(1, theme.ColorGlassRimDark).
 				Gap(5).
 				AlignItems(ui.Center).
 				Children(func() {
@@ -353,22 +349,15 @@ func (v *ImageViewer) View(c *ui.Context) {
 				})
 		}
 
-		// Bottom navigation / live replay bar.
+		// Bottom floating dark Liquid Glass navigation / live replay bar.
 		ui.Row(c).
-			Absolute().Bottom(16).Left(16).Right(16).ZIndex(10).
+			Absolute().Bottom(18).Left(16).Right(16).ZIndex(10).
 			Justify(ui.Center).
 			AlignItems(ui.Center).
 			Gap(12).
 			Children(func() {
 				if len(v.items) > 1 {
-					prevBtn := ui.Button(c, "").
-						Label("上一张").
-						Size(44, 44).
-						Radius(22).
-						Background(ui.RGBA(0, 0, 0, 0.56)).
-						Justify(ui.Center).
-						AlignItems(ui.Center).
-						Disabled(curIdx == 0)
+					prevBtn := theme.DarkGlassCircleButton(c, "上一张", 44).Disabled(curIdx == 0)
 					prevBtn.Children(func() {
 						DrawIcon(c, "chevron-left", 20, theme.ColorWhite, 2)
 					})
@@ -382,15 +371,7 @@ func (v *ImageViewer) View(c *ui.Context) {
 					if !motionActive {
 						replayLabel = "播放实况"
 					}
-					replayBtn := ui.Button(c, "").
-						Label(replayLabel).
-						MinHeight(44).
-						Padding(8, 16).
-						Radius(999).
-						Background(ui.RGBA(0, 0, 0, 0.62)).
-						Border(1, ui.RGBA(255, 255, 255, 0.25)).
-						Justify(ui.Center).
-						AlignItems(ui.Center)
+					replayBtn := theme.DarkGlassPillButton(c, replayLabel, 44, theme.ColorGlassTintDark)
 					replayBtn.Children(func() {
 						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 							DrawIcon(c, "play", 14, theme.ColorWhite, 1.8)
@@ -403,14 +384,7 @@ func (v *ImageViewer) View(c *ui.Context) {
 				}
 
 				if len(v.items) > 1 {
-					nextBtn := ui.Button(c, "").
-						Label("下一张").
-						Size(44, 44).
-						Radius(22).
-						Background(ui.RGBA(0, 0, 0, 0.56)).
-						Justify(ui.Center).
-						AlignItems(ui.Center).
-						Disabled(curIdx >= len(v.items)-1)
+					nextBtn := theme.DarkGlassCircleButton(c, "下一张", 44).Disabled(curIdx >= len(v.items)-1)
 					nextBtn.Children(func() {
 						DrawIcon(c, "chevron-right", 20, theme.ColorWhite, 2)
 					})
@@ -426,7 +400,8 @@ func (v *ImageViewer) renderWatermarkToggle(c *ui.Context, idx int) {
 	noWM := v.wantNoWatermark[idx]
 	ui.Row(c).
 		Radius(999).
-		Background(ui.RGBA(255, 255, 255, 0.16)).
+		Material(glass.Glass{Style: glass.Clear, Tint: theme.ColorGlassTintDark}).
+		Border(1, theme.ColorGlassRimDark).
 		Padding(2, 2).
 		Gap(2).
 		Shrink(0).
@@ -437,7 +412,7 @@ func (v *ImageViewer) renderWatermarkToggle(c *ui.Context, idx int) {
 			}
 			origBtn := ui.Button(c, "").
 				Label("切换原图").
-				MinHeight(36).
+				MinHeight(34).
 				Padding(4, 10).
 				Radius(999).
 				Background(origBg).
@@ -456,7 +431,7 @@ func (v *ImageViewer) renderWatermarkToggle(c *ui.Context, idx int) {
 			}
 			nowmBtn := ui.Button(c, "").
 				Label("切换无水印").
-				MinHeight(36).
+				MinHeight(34).
 				Padding(4, 10).
 				Radius(999).
 				Background(nowmBg).

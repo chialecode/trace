@@ -27,7 +27,6 @@ import (
 	"trace.invalid/trace/internal/companionclient"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/mobile"
 )
 
 // SavedUIState is persisted via mygo.App.OnSaveState across OS background kills.
@@ -81,16 +80,14 @@ type App struct {
 	shareRecv        shareintent.Receiver
 
 	// Navigation & UI
-	activeTab  int
-	pages      [5]pagekit.TabPage
-	routers    [5]*ui.Router
-	tabWindows [5]*mygo.Window
-	tabs       *mygo.Tabs
-	gateWindow *mygo.Window
-	gateShown  bool
-	qrScanner  qrscanner.Scanner
-	invalidate func()       // optional test hook for ui.Tester
-	postUpdate func(func()) // optional test hook to marshal Update callbacks onto the test goroutine
+	activeTab     int
+	pages         [5]pagekit.TabPage
+	routers       [5]*ui.Router
+	mainWindow    *mygo.Window
+	pushedWindows []*mygo.Window
+	qrScanner     qrscanner.Scanner
+	invalidate    func()       // optional test hook for ui.Tester
+	postUpdate    func(func()) // optional test hook to marshal Update callbacks onto the test goroutine
 
 	pair pairingState
 }
@@ -152,7 +149,6 @@ func New(opts Options) *App {
 	defaultRoutes := [5]string{"/", "/", "/", "/", "/"}
 	for i := range a.routers {
 		a.routers[i] = ui.NewRouter(defaultRoutes[i])
-		a.routers[i].SystemStack = true
 	}
 	if _, ok := a.store.LoadPairing(); !ok {
 		a.connState = pagekit.ConnUnpaired
@@ -193,7 +189,6 @@ func (a *App) Run() error {
 				for i := 0; i < len(a.routers) && i < len(saved.Routes); i++ {
 					if strings.HasPrefix(saved.Routes[i], "/") {
 						a.routers[i] = ui.NewRouter(saved.Routes[i])
-						a.routers[i].SystemStack = true
 					}
 				}
 				a.mu.Unlock()
@@ -224,69 +219,25 @@ func (a *App) closeShareReceiver() {
 }
 
 func (a *App) setupWindows() {
-	iconNames := [5]string{"home", "library", "subscriptions", "tasks", "computer"}
-	symbols := [5]string{"house", "photo.on.rectangle", "person.2", "arrow.down.circle", "desktopcomputer"}
-	tabItems := make([]mygo.TabItem, 5)
-	for i := range 5 {
-		idx := i
-		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:  a.pages[idx].Title(),
-			Hidden: true,
-			Content: ui.View(func(c *ui.Context) {
-				c.SetTheme(theme.TraceTheme())
-				host := a.tabHost(idx)
-				a.pages[idx].View(c, host)
-				a.shareSheet.View(c, host)
-			}),
-		})
-		a.tabWindows[idx] = win
-		tabItems[idx] = mygo.TabItem{
-			Title:  a.pages[idx].Title(),
-			Symbol: symbols[idx],
-			Icon:   theme.TabIconPNG(iconNames[idx]),
-			Window: win,
-		}
-	}
-	tabs, err := mygo.NewTabs(tabItems...)
-	if err == nil {
-		a.mu.Lock()
-		a.tabs = tabs
-		active := a.activeTab
-		a.mu.Unlock()
-		if active > 0 && active < 5 {
-			tabs.Select(active)
-		}
-		tabs.OnSelect(func(i int) {
-			a.mu.Lock()
-			a.activeTab = i
-			a.mu.Unlock()
-		})
-	}
-
-	a.gateWindow = mygo.NewWindow(mygo.WindowOptions{
-		Title:  "TRACE",
-		Hidden: true,
+	mygo.SystemBars.SetStyle(mygo.BarStyleDark)
+	w := mygo.NewWindow(mygo.WindowOptions{
+		Title:           "TRACE",
+		BackgroundColor: "#f2f4f8",
 		Content: ui.View(func(c *ui.Context) {
-			a.renderGate(c)
+			a.View(c)
 		}),
 	})
-	if a.gateWindow != nil {
-		a.mu.Lock()
-		wantGate := a.connState != pagekit.ConnConnected || a.pair.rescanning
-		if wantGate {
-			a.gateShown = true
-		}
-		a.mu.Unlock()
-		if wantGate {
-			a.gateWindow.Show()
-		}
-	}
+	a.mu.Lock()
+	a.mainWindow = w
+	a.mu.Unlock()
 }
 
-// View renders the testable root view (used by ui.Tester): either the full-screen
-// pairing/connection gate, or the connected tab view + Mobile BottomBar.
+// View renders the edge-to-edge root view (used on Android and in ui.Tester):
+// either the full-screen pairing/connection gate, or the connected tab page
+// beneath the floating iOS Liquid Glass bottom tab bar.
 func (a *App) View(c *ui.Context) {
 	c.SetTheme(theme.TraceTheme())
+	c.Root().Background(theme.ColorCanvas)
 	a.mu.Lock()
 	showTabs := a.connState == pagekit.ConnConnected && !a.pair.rescanning
 	idx := a.activeTab
@@ -297,41 +248,44 @@ func (a *App) View(c *ui.Context) {
 		a.renderGate(c)
 		return
 	}
-	ui.Column(c).Fill().Background(theme.ColorBgMain).Children(func() {
-		if idx < 0 || idx >= len(a.pages) {
-			idx = 0
-		}
-		ui.Box(c.Key(idx)).Grow(1).Basis(0).FillWidth().Children(func() {
-			host := a.tabHost(idx)
+	if idx < 0 || idx >= len(a.pages) {
+		idx = 0
+	}
+	host := a.tabHost(idx)
+	showDock := a.routers[idx] == nil || !a.routers[idx].CanGoBack()
+
+	ui.Box(c).Fill().Background(theme.ColorCanvas).Children(func() {
+		ui.Box(c.Key(idx)).Fill().Children(func() {
 			a.pages[idx].View(c, host)
-			a.shareSheet.View(c, host)
 		})
-		badgeStr := ""
-		if badgeCount > 0 {
-			badgeStr = fmt.Sprint(badgeCount)
-		}
-		buttons := make([]mobile.BarButton, 5)
-		iconNames := [5]string{"home", "library", "subscriptions", "tasks", "computer"}
-		for i, p := range a.pages {
-			name := iconNames[i]
-			b := mobile.BarButton{
-				Label: p.Title(),
-				Icon: func(painter *ui.Painter, r ui.Rect, col ui.Color) {
-					theme.PaintIcon(painter, r, name, col, 1.8)
-				},
+
+		if showDock {
+			badgeStr := ""
+			if badgeCount > 0 {
+				badgeStr = fmt.Sprint(badgeCount)
 			}
-			if i == int(pagekit.TabTasks) {
-				b.Badge = badgeStr
+			iconNames := [5]string{"home", "library", "subscriptions", "tasks", "computer"}
+			dockItems := make([]theme.FloatingTabItem, 5)
+			for i, p := range a.pages {
+				it := theme.FloatingTabItem{
+					Label:    p.Title(),
+					IconName: iconNames[i],
+				}
+				if i == int(pagekit.TabTasks) {
+					it.Badge = badgeStr
+				}
+				dockItems[i] = it
 			}
-			buttons[i] = b
+			sel := idx
+			theme.GlassFloatingTabBar(c, &sel, dockItems...)
+			if sel != idx {
+				a.mu.Lock()
+				a.activeTab = sel
+				a.mu.Unlock()
+			}
 		}
-		sel := idx
-		mobile.BottomBar(c, &sel, buttons...)
-		if sel != idx {
-			a.mu.Lock()
-			a.activeTab = sel
-			a.mu.Unlock()
-		}
+
+		a.shareSheet.View(c, host)
 	})
 }
 
@@ -574,13 +528,6 @@ func (a *App) runConnectionSession(ctx context.Context, rec companionclient.Pair
 		a.connState = pagekit.ConnConnected
 		a.lastErr = nil
 		a.mu.Unlock()
-		if a.tabs != nil {
-			badge := ""
-			if st.DownloadBadge > 0 {
-				badge = fmt.Sprint(st.DownloadBadge)
-			}
-			a.tabs.SetBadge(int(pagekit.TabTasks), badge)
-		}
 		a.syncGateVisibility()
 		for i, pg := range a.pages {
 			pg.OnConnected(a.tabHost(i))
@@ -694,28 +641,11 @@ func (a *App) stopConnectionLocked(ce *companionclient.Error) {
 }
 
 func (a *App) syncGateVisibility() {
-	if a.gateWindow == nil {
-		return
-	}
 	a.mu.Lock()
-	wantGate := a.connState != pagekit.ConnConnected || a.pair.rescanning
-	changed := wantGate != a.gateShown
-	if changed {
-		a.gateShown = wantGate
-	}
-	idx := a.activeTab
+	w := a.mainWindow
 	a.mu.Unlock()
-
-	if wantGate {
-		a.gateWindow.Show()
-		if changed {
-			a.gateWindow.Update(func() {})
-		}
-		return
-	}
-	a.gateWindow.Hide()
-	if changed && idx >= 0 && idx < len(a.tabWindows) && a.tabWindows[idx] != nil {
-		a.tabWindows[idx].Update(func() {})
+	if w != nil {
+		w.Update(func() {})
 	}
 }
 
@@ -824,27 +754,51 @@ func (a *App) Update(fn func()) {
 		return
 	}
 	a.mu.Lock()
-	showTabs := a.connState == pagekit.ConnConnected && !a.pair.rescanning
-	idx := a.activeTab
+	pushed := append([]*mygo.Window(nil), a.pushedWindows...)
+	mainWin := a.mainWindow
 	a.mu.Unlock()
 
-	win := a.gateWindow
-	if showTabs {
-		if idx >= 0 && idx < len(a.tabWindows) && a.tabWindows[idx] != nil {
-			win = a.tabWindows[idx]
-		}
-	}
-	if win != nil {
-		win.Update(func() {
+	if mainWin != nil {
+		mainWin.Update(func() {
 			if fn != nil {
 				fn()
 			}
 		})
+		for _, cw := range pushed {
+			if cw != nil {
+				cw.Update(func() {})
+			}
+		}
 		return
 	}
 	if fn != nil {
 		fn()
 	}
+}
+
+func (a *App) addPushedWindow(w *mygo.Window) {
+	if w == nil {
+		return
+	}
+	a.mu.Lock()
+	a.pushedWindows = append(a.pushedWindows, w)
+	a.mu.Unlock()
+}
+
+func (a *App) removePushedWindow(w *mygo.Window) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if w == nil {
+		return len(a.pushedWindows)
+	}
+	out := a.pushedWindows[:0]
+	for _, cur := range a.pushedWindows {
+		if cur != w {
+			out = append(out, cur)
+		}
+	}
+	a.pushedWindows = out
+	return len(a.pushedWindows)
 }
 
 // OpenExternal opens an http(s) URL in the phone's system browser.
@@ -877,13 +831,6 @@ func (a *App) RefreshStatus() {
 			a.desktop = snapshotFromStatus(rec, addr, st)
 			a.tasksBadge = st.DownloadBadge
 			a.mu.Unlock()
-			if a.tabs != nil {
-				badge := ""
-				if st.DownloadBadge > 0 {
-					badge = fmt.Sprint(st.DownloadBadge)
-				}
-				a.tabs.SetBadge(int(pagekit.TabTasks), badge)
-			}
 		})
 	}()
 }
@@ -1075,7 +1022,9 @@ func (h *tabHost) FetchImage(ctx context.Context, path string) ([]byte, error) {
 }
 
 func (h *tabHost) Window() *mygo.Window {
-	return h.app.tabWindows[h.idx]
+	h.app.mu.Lock()
+	defer h.app.mu.Unlock()
+	return h.app.mainWindow
 }
 
 func (h *tabHost) Router() *ui.Router {
@@ -1091,14 +1040,30 @@ func (h *tabHost) Back() {
 }
 
 func (h *tabHost) PushWindow(title string, view func(c *ui.Context)) *mygo.Window {
-	parent := h.app.tabWindows[h.idx]
-	child := mygo.NewWindow(mygo.WindowOptions{
-		Title:   title,
-		Hidden:  true,
-		Content: ui.View(view),
+	var child *mygo.Window
+	child = mygo.NewWindow(mygo.WindowOptions{
+		Title:           title,
+		BackgroundColor: "#08080a",
+		Hidden:          true,
+		Content: ui.View(func(c *ui.Context) {
+			c.Root().Background(ui.Hex("#08080a"))
+			if (c.Shortcut(0, ui.KeyBack) || c.Shortcut(0, ui.KeyEscape)) && child != nil {
+				child.Close()
+				return
+			}
+			if view != nil {
+				view(c)
+			}
+		}),
 	})
-	if parent != nil {
-		parent.Push(child)
+	if child != nil {
+		h.app.addPushedWindow(child)
+		cleanup := func() {
+			h.app.removePushedWindow(child)
+		}
+		child.OnClose(func(*mygo.CloseEvent) { cleanup() })
+		child.OnClosed(cleanup)
+		child.Show()
 	}
 	return child
 }
@@ -1112,13 +1077,6 @@ func (h *tabHost) SetTasksBadge(count int) {
 		h.app.mu.Lock()
 		h.app.tasksBadge = count
 		h.app.mu.Unlock()
-		if h.app.tabs != nil {
-			badge := ""
-			if count > 0 {
-				badge = fmt.Sprint(count)
-			}
-			h.app.tabs.SetBadge(int(pagekit.TabTasks), badge)
-		}
 	})
 }
 
@@ -1131,9 +1089,6 @@ func (h *tabHost) SelectTab(tab pagekit.TabID) {
 		h.app.mu.Lock()
 		h.app.activeTab = idx
 		h.app.mu.Unlock()
-		if h.app.tabs != nil {
-			h.app.tabs.Select(idx)
-		}
 	})
 }
 

@@ -25,13 +25,13 @@ func (p *Page) renderActiveSegment(c *ui.Context, h pagekit.Host) {
 		return
 	}
 
-	sc := ui.Scroll(c).Grow(1).Basis(0).FillWidth().Background(theme.ColorBgPanel).ClipX()
+	sc := ui.Scroll(c).Grow(1).Basis(0).FillWidth().Background(theme.ColorCanvas).ClipX()
 	if sc.PullToRefresh(&p.activeRefresh) {
 		p.loadDownloads(h)
 		p.loadQueues(h)
 	}
 	sc.Children(func() {
-		ui.Column(c).FillWidth().Padding(12, 14, 28, 14).Gap(16).ClipX().Children(func() {
+		ui.Column(c).FillWidth().Padding(14, 14, theme.FloatingTabBarClearance+16, 14).Gap(18).ClipX().Children(func() {
 			// Section 1: 下载任务
 			p.renderDownloadsSection(c, h)
 
@@ -79,10 +79,10 @@ func (p *Page) renderDownloadsSection(c *ui.Context, h pagekit.Host) {
 		}
 
 		if len(p.downloads) == 0 {
-			ui.Column(c).FillWidth().Padding(20, 14).Radius(12).Background(theme.ColorBgMain).Border(1, theme.ColorBorder).AlignItems(ui.Center).Gap(4).Children(func() {
+			theme.GlassCard(c).Padding(22, 16).AlignItems(ui.Center).Gap(5).Children(func() {
 				ui.Text(c, "当前没有下载任务").FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain)
 				ui.Text(c, "电脑端开始缓存后，下载进度与逐文件详情会显示在这里。").
-					FontSize(12).TextColor(theme.ColorTextMuted).TextAlign(ui.Center)
+					FontSize(12.5).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted).TextAlign(ui.Center)
 			})
 			return
 		}
@@ -159,15 +159,10 @@ func (p *Page) renderDownloadTaskCard(c *ui.Context, h pagekit.Host, task compan
 	mobile.SwipeRow(c.Key("dl-swipe-"+task.TaskID), p.swipeStateFor("dl:"+task.TaskID), mobile.SwipeOptions{
 		Trailing: p.downloadSwipeActions(h, tCopy),
 	}, func() {
-		ui.Column(c).
+		theme.GlassCard(c).
 			Label("下载任务卡片："+task.TaskID).
-			FillWidth().
-			Padding(12, 14).
-			Radius(12).
-			Background(theme.ColorBgMain).
-			Border(1, theme.ColorBorder).
+			Padding(14, 15).
 			Gap(8).
-			ClipX().
 			Children(func() {
 				// Main clickable body -> opens /download/{id} per-file progress detail.
 				ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(10).ClipX().Children(func() {
@@ -229,15 +224,7 @@ func (p *Page) renderDownloadTaskCard(c *ui.Context, h pagekit.Host, task compan
 					}
 
 					// Trailing "⋯" button opens ActionSheet with strictly state-appropriate actions.
-					moreBtn := ui.Button(c, "").
-						Label("下载任务更多操作："+task.TaskID).
-						Radius(999).
-						Size(40, 40).
-						Background(theme.ColorBgMain).
-						Border(1, theme.ColorBorderStrong).
-						Shrink(0).
-						Center()
-					moreBtn.Children(func() {
+					moreBtn := theme.GlassIconCircle(c, "下载任务更多操作："+task.TaskID, 40, func() {
 						ui.Text(c, "⋯").FontSize(16).FontWeight(700).TextColor(theme.ColorTextMain).SingleLine()
 					})
 					if moreBtn.Clicked() {
@@ -442,10 +429,10 @@ func (p *Page) renderQueuesSection(c *ui.Context, h pagekit.Host) {
 		}
 
 		if len(p.queues) == 0 {
-			ui.Column(c).FillWidth().Padding(20, 14).Radius(12).Background(theme.ColorBgMain).Border(1, theme.ColorBorder).AlignItems(ui.Center).Gap(4).Children(func() {
+			theme.GlassCard(c).Padding(22, 16).AlignItems(ui.Center).Gap(5).Children(func() {
 				ui.Text(c, "当前没有缓存队列").FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain)
 				ui.Text(c, "电脑端开启「全部缓存」后，队列进度与最近缓存内容会显示在这里。").
-					FontSize(12).TextColor(theme.ColorTextMuted).TextAlign(ui.Center)
+					FontSize(12.5).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted).TextAlign(ui.Center)
 			})
 			return
 		}
@@ -511,15 +498,10 @@ func (p *Page) renderCacheQueueCard(c *ui.Context, h pagekit.Host, q companionap
 	mobile.SwipeRow(c.Key("q-swipe-"+q.ID), p.swipeStateFor("q:"+q.ID), mobile.SwipeOptions{
 		Trailing: p.queueSwipeActions(h, qCopy),
 	}, func() {
-		ui.Column(c).
+		theme.GlassCard(c).
 			Label("缓存队列卡片："+q.ID).
-			FillWidth().
-			Padding(12, 14).
-			Radius(12).
-			Background(theme.ColorBgMain).
-			Border(1, theme.ColorBorder).
+			Padding(14, 15).
 			Gap(8).
-			ClipX().
 			Children(func() {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).ClipX().Children(func() {
 					headBtn := ui.ButtonBase(c).
@@ -544,15 +526,7 @@ func (p *Page) renderCacheQueueCard(c *ui.Context, h pagekit.Host, q companionap
 						p.expandedQueues[q.ID] = !expanded
 					}
 
-					moreBtn := ui.Button(c, "").
-						Label("缓存队列更多操作："+q.ID).
-						Radius(999).
-						Size(40, 40).
-						Background(theme.ColorBgMain).
-						Border(1, theme.ColorBorderStrong).
-						Shrink(0).
-						Center()
-					moreBtn.Children(func() {
+					moreBtn := theme.GlassIconCircle(c, "缓存队列更多操作："+q.ID, 40, func() {
 						ui.Text(c, "⋯").FontSize(16).FontWeight(700).TextColor(theme.ColorTextMain).SingleLine()
 					})
 					if moreBtn.Clicked() {
@@ -641,21 +615,15 @@ func (p *Page) renderQueueActionSheet(c *ui.Context, h pagekit.Host) {
 
 // renderDownloadDetailView renders /download/{id} with per-file progress and sanitized retry attempts (FR-MOB-016 / FR-CACHE-009).
 func (p *Page) renderDownloadDetailView(c *ui.Context, h pagekit.Host, r *ui.Router, title string) {
-	ui.Column(c).Fill().Background(theme.ColorBgPanel).ClipX().Children(func() {
-		if !r.InSystemStack(c) {
-			mobile.TopBar(c, mobile.TopBarOptions{
-				Title: title,
-				Leading: func() {
-					backBtn := ui.ButtonBase(c).Label("返回任务列表").Size(44, 44).Center()
-					backBtn.Children(func() {
-						theme.DrawIcon(c, "arrow-left", 20, theme.ColorTextMain, 1.8)
-					})
-					if backBtn.Clicked() {
-						h.Back()
-					}
-				},
-			})
-		}
+	ui.Column(c).Fill().Background(theme.ColorCanvas).ClipX().Children(func() {
+		theme.GlassTopBar(c, theme.GlassTopBarOptions{
+			Title: title,
+			Leading: func() {
+				if theme.GlassBackButton(c, "返回任务列表").Clicked() {
+					h.Back()
+				}
+			},
+		})
 
 		if p.detailLoading && p.detailResp == nil {
 			p.renderLoadingSkeleton(c)
@@ -684,7 +652,7 @@ func (p *Page) renderDownloadDetailView(c *ui.Context, h pagekit.Host, r *ui.Rou
 				p.renderFeedbackBanners(c)
 
 				// Summary card.
-				ui.Column(c).FillWidth().Padding(14).Radius(12).Background(theme.ColorBgMain).Border(1, theme.ColorBorder).Gap(8).ClipX().Children(func() {
+				theme.GlassCard(c).Padding(15, 16).Gap(8).Children(func() {
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).ClipX().Children(func() {
 						ui.Text(c, firstNonEmpty(task.Title, task.TargetID)).
 							FontSize(16).FontWeight(600).TextColor(theme.ColorTextMain).MaxLines(2).Grow(1).Shrink(1)

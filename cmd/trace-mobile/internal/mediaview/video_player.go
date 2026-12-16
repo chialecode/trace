@@ -14,6 +14,7 @@ import (
 	"trace.invalid/trace/cmd/trace-mobile/internal/theme"
 	"trace.invalid/trace/internal/companionapi"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/plugins/videoplayer"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/mobile"
@@ -975,22 +976,21 @@ func (vp *VideoPlayer) View(c *ui.Context) {
 				})
 		}
 
-		// Top translucent bar: close, title, live preview / track badge, landscape toggle.
+		// Floating dark Liquid Glass top bar: close, title, live preview / track badge, landscape toggle.
 		ui.Row(c).
-			Absolute().Top(0).Left(0).Right(0).ZIndex(10).
-			Background(ui.RGBA(0, 0, 0, 0.58)).
-			Padding(10, 12).
+			Absolute().Top(10).Left(12).Right(12).ZIndex(10).
+			Padding(8, 10).
+			Radius(28).
+			Material(glass.Glass{Style: glass.Clear, Tint: ui.RGBA(14, 18, 26, 0.58)}).
+			Border(1, theme.ColorGlassRimDark).
+			Shadow(0, 6, 20, -2, ui.RGBA(0, 0, 0, 0.30)).
 			Gap(8).
 			AlignItems(ui.Center).
 			ClipX().
 			Children(func() {
-				closeBtn := ui.Button(c, "").
-					Label("关闭播放器").
-					Size(44, 44).Radius(22).
-					Background(ui.RGBA(255, 255, 255, 0.14)).
-					Justify(ui.Center).AlignItems(ui.Center).Shrink(0)
+				closeBtn := theme.DarkGlassCircleButton(c, "关闭播放器", 42)
 				closeBtn.Children(func() {
-					DrawIcon(c, "close", 20, theme.ColorWhite, 2)
+					DrawIcon(c, "close", 19, theme.ColorWhite, 2)
 				})
 				if closeBtn.Clicked() {
 					vp.Close()
@@ -1017,7 +1017,7 @@ func (vp *VideoPlayer) View(c *ui.Context) {
 						if curTrack.Label != "" {
 							sub += " · " + curTrack.Label
 						}
-						ui.Text(c, sub).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.75)).SingleLine()
+						ui.Text(c, sub).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.78)).SingleLine()
 					}
 				})
 
@@ -1027,11 +1027,7 @@ func (vp *VideoPlayer) View(c *ui.Context) {
 					landLabel = "退出横屏"
 					landText = "竖屏"
 				}
-				landBtn := ui.Button(c, "").
-					Label(landLabel).
-					MinHeight(38).Padding(6, 12).Radius(999).
-					Background(ui.RGBA(255, 255, 255, 0.18)).
-					Justify(ui.Center).AlignItems(ui.Center).Shrink(0)
+				landBtn := theme.DarkGlassPillButton(c, landLabel, 38, ui.RGBA(255, 255, 255, 0.16))
 				landBtn.Children(func() {
 					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 						DrawIcon(c, "fullscreen", 15, theme.ColorWhite, 1.8)
@@ -1043,201 +1039,181 @@ func (vp *VideoPlayer) View(c *ui.Context) {
 				}
 			})
 
-		// Bottom translucent control bar.
-		ui.Column(c).
-			Absolute().Bottom(0).Left(0).Right(0).ZIndex(10).
-			Background(ui.RGBA(0, 0, 0, 0.66)).
-			Padding(10, 14).
-			Gap(8).
-			ClipX().
-			Children(func() {
-				// Chapter jump strip (horizontal scroll, highlighted current chapter).
-				if hasChapters {
-					ui.ScrollHorizontal(c).FillWidth().ClipX().Scrollbars(false).Children(func() {
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							for ci, ch := range curTrack.Chapters {
-								chapter := ch
-								active := posSec >= float64(chapter.FromSec) &&
-									(chapter.ToSec <= chapter.FromSec || posSec < float64(chapter.ToSec))
-								bg := ui.RGBA(255, 255, 255, 0.16)
-								if active {
-									bg = theme.ColorAccent
+		// Floating dark Liquid Glass bottom control dock (only when controls exist).
+		hasBottomControls := (unsupported == "" && loadErr == "") || hasChapters || (len(vp.req.Tracks) > 1 && !vp.req.IsLivePreview)
+		if hasBottomControls {
+			theme.DarkGlassBar(c, 26).
+				Absolute().Bottom(12).Left(12).Right(12).ZIndex(10).
+				Padding(12, 14).
+				Gap(9).
+				Children(func() {
+					// Chapter jump strip (horizontal scroll, highlighted current chapter).
+					if hasChapters {
+						ui.ScrollHorizontal(c).FillWidth().ClipX().Scrollbars(false).Children(func() {
+							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+								for ci, ch := range curTrack.Chapters {
+									chapter := ch
+									active := posSec >= float64(chapter.FromSec) &&
+										(chapter.ToSec <= chapter.FromSec || posSec < float64(chapter.ToSec))
+									tint := ui.RGBA(255, 255, 255, 0.14)
+									if active {
+										tint = theme.ColorAccent.Alpha(0.88)
+									}
+									ts := FormatDuration(chapter.FromSec)
+									if ts == "" {
+										ts = "00:00"
+									}
+									chText := ts
+									if strings.TrimSpace(chapter.Title) != "" {
+										chText += " " + strings.TrimSpace(chapter.Title)
+									}
+									chBtn := theme.DarkGlassPillButton(c.Key("ch-"+fmt.Sprint(ci)), fmt.Sprintf("章节跳转：%s", chText), 34, tint)
+									chBtn.Children(func() {
+										ui.Text(c, chText).FontSize(12).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
+									})
+									if chBtn.Clicked() && p != nil {
+										vp.seekTo(p, curTrack, time.Duration(chapter.FromSec)*time.Second)
+									}
 								}
-								ts := FormatDuration(chapter.FromSec)
-								if ts == "" {
-									ts = "00:00"
-								}
-								chText := ts
-								if strings.TrimSpace(chapter.Title) != "" {
-									chText += " " + strings.TrimSpace(chapter.Title)
-								}
-								chBtn := ui.Button(c.Key("ch-"+fmt.Sprint(ci)), "").
-									Label(fmt.Sprintf("章节跳转：%s", chText)).
-									MinHeight(34).Padding(5, 10).Radius(999).
-									Background(bg).
-									Shrink(0).
-									Justify(ui.Center).AlignItems(ui.Center)
-								chBtn.Children(func() {
-									ui.Text(c, chText).FontSize(12).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
-								})
-								if chBtn.Clicked() && p != nil {
-									vp.seekTo(p, curTrack, time.Duration(chapter.FromSec)*time.Second)
-								}
-							}
-						})
-					})
-				}
-
-				// Progress slider (hidden in live preview mode) OR live stream status line.
-				if unsupported == "" && loadErr == "" {
-					if vp.req.IsLivePreview {
-						liveHint := "实时同步电脑端正在录制的直播画面"
-						if sec := int(st.Position.Seconds()); sec > 0 {
-							if d := FormatDuration(sec); d != "" {
-								liveHint = "实时预览 · 已播放 " + d
-							}
-						}
-						ui.Text(c, liveHint).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.82)).SingleLine()
-					} else {
-						durSec := int(st.Duration.Seconds())
-						if durSec <= 0 {
-							durSec = curTrack.DurationSec
-						}
-						posInt := int(posSec)
-						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-							posText := FormatDuration(posInt)
-							if posText == "" {
-								posText = "00:00"
-							}
-							ui.Text(c, posText).FontSize(12).TextColor(theme.ColorWhite).SingleLine()
-
-							sliderVal := seekVal
-							sl := ui.Slider(c, &sliderVal, 0, 1).Label("播放进度").Grow(1).Basis(0)
-							if sl.Changed() && p != nil {
-								targetDur := st.Duration
-								if targetDur <= 0 && curTrack.DurationSec > 0 {
-									targetDur = time.Duration(curTrack.DurationSec) * time.Second
-								}
-								if targetDur > 0 {
-									vp.seekTo(p, curTrack, time.Duration(float64(targetDur)*sliderVal))
-								}
-							}
-
-							durText := FormatDuration(durSec)
-							if durText == "" {
-								durText = "--:--"
-							}
-							ui.Text(c, durText).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.8)).SingleLine()
+							})
 						})
 					}
-				}
 
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).ClipX().Children(func() {
-					if unsupported == "" && loadErr == "" && p != nil {
-						playLbl := "播放"
-						playIcon := "play"
-						if st.Playing {
-							playLbl = "暂停"
-							playIcon = "pause"
+					// Progress slider (hidden in live preview mode) OR live stream status line.
+					if unsupported == "" && loadErr == "" {
+						if vp.req.IsLivePreview {
+							liveHint := "实时同步电脑端正在录制的直播画面"
+							if sec := int(st.Position.Seconds()); sec > 0 {
+								if d := FormatDuration(sec); d != "" {
+									liveHint = "实时预览 · 已播放 " + d
+								}
+							}
+							ui.Text(c, liveHint).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine()
+						} else {
+							durSec := int(st.Duration.Seconds())
+							if durSec <= 0 {
+								durSec = curTrack.DurationSec
+							}
+							posInt := int(posSec)
+							ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+								posText := FormatDuration(posInt)
+								if posText == "" {
+									posText = "00:00"
+								}
+								ui.Text(c, posText).FontSize(12).FontWeight(500).TextColor(theme.ColorWhite).SingleLine()
+
+								sliderVal := seekVal
+								sl := ui.Slider(c, &sliderVal, 0, 1).Label("播放进度").Grow(1).Basis(0)
+								if sl.Changed() && p != nil {
+									targetDur := st.Duration
+									if targetDur <= 0 && curTrack.DurationSec > 0 {
+										targetDur = time.Duration(curTrack.DurationSec) * time.Second
+									}
+									if targetDur > 0 {
+										vp.seekTo(p, curTrack, time.Duration(float64(targetDur)*sliderVal))
+									}
+								}
+
+								durText := FormatDuration(durSec)
+								if durText == "" {
+									durText = "--:--"
+								}
+								ui.Text(c, durText).FontSize(12).FontWeight(500).TextColor(ui.RGBA(255, 255, 255, 0.82)).SingleLine()
+							})
 						}
-						playBtn := ui.Button(c, "").
-							Label(playLbl).
-							Size(44, 44).Radius(22).
-							Background(ui.RGBA(255, 255, 255, 0.16)).
-							Justify(ui.Center).AlignItems(ui.Center).Shrink(0)
-						playBtn.Children(func() {
-							DrawIcon(c, playIcon, 18, theme.ColorWhite, 1.8)
-						})
-						if playBtn.Clicked() {
+					}
+
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).ClipX().Children(func() {
+						if unsupported == "" && loadErr == "" && p != nil {
+							playLbl := "播放"
+							playIcon := "play"
 							if st.Playing {
-								p.Pause()
-							} else {
-								p.Play()
+								playLbl = "暂停"
+								playIcon = "pause"
+							}
+							playBtn := theme.DarkGlassCircleButton(c, playLbl, 44)
+							playBtn.Children(func() {
+								DrawIcon(c, playIcon, 18, theme.ColorWhite, 1.9)
+							})
+							if playBtn.Clicked() {
+								if st.Playing {
+									p.Pause()
+								} else {
+									p.Play()
+								}
+							}
+
+							muteIcon := "volume"
+							muteLbl := "静音"
+							if muted {
+								muteIcon = "volume-mute"
+								muteLbl = "取消静音"
+							}
+							muteBtn := theme.DarkGlassCircleButton(c, muteLbl, 44)
+							muteBtn.Children(func() {
+								DrawIcon(c, muteIcon, 18, theme.ColorWhite, 1.9)
+							})
+							if muteBtn.Clicked() {
+								vp.mu.Lock()
+								vp.muted = !vp.muted
+								newMuted := vp.muted
+								vp.mu.Unlock()
+								if newMuted {
+									p.SetVolume(0)
+								} else {
+									p.SetVolume(1)
+								}
 							}
 						}
 
-						muteIcon := "volume"
-						muteLbl := "静音"
-						if muted {
-							muteIcon = "volume-mute"
-							muteLbl = "取消静音"
-						}
-						muteBtn := ui.Button(c, "").
-							Label(muteLbl).
-							Size(44, 44).Radius(22).
-							Background(ui.RGBA(255, 255, 255, 0.14)).
-							Justify(ui.Center).AlignItems(ui.Center).Shrink(0)
-						muteBtn.Children(func() {
-							DrawIcon(c, muteIcon, 18, theme.ColorWhite, 1.8)
-						})
-						if muteBtn.Clicked() {
-							vp.mu.Lock()
-							vp.muted = !vp.muted
-							newMuted := vp.muted
-							vp.mu.Unlock()
-							if newMuted {
-								p.SetVolume(0)
-							} else {
-								p.SetVolume(1)
+						ui.Box(c).Grow(1).Basis(0)
+
+						// Danmaku & Subtitle options sheet button.
+						if hasOptions && unsupported == "" && loadErr == "" {
+							optText := "弹幕/字幕"
+							if hasDanmaku && !hasSubtitles {
+								if dmEnabled {
+									optText = "弹幕 开"
+								} else {
+									optText = "弹幕 关"
+								}
+							} else if !hasDanmaku && hasSubtitles {
+								if subKey != "" {
+									optText = "字幕 开"
+								} else {
+									optText = "字幕"
+								}
+							}
+							optTint := ui.RGBA(255, 255, 255, 0.16)
+							if (hasDanmaku && dmEnabled) || subKey != "" {
+								optTint = theme.ColorAccent.Alpha(0.84)
+							}
+							optBtn := theme.DarkGlassPillButton(c, "弹幕与字幕设置", 40, optTint)
+							optBtn.Children(func() {
+								ui.Text(c, optText).FontSize(12).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
+							})
+							if optBtn.Clicked() {
+								vp.optionsOpen = true
 							}
 						}
-					}
 
-					ui.Box(c).Grow(1).Basis(0)
-
-					// Danmaku & Subtitle options sheet button.
-					if hasOptions && unsupported == "" && loadErr == "" {
-						optText := "弹幕/字幕"
-						if hasDanmaku && !hasSubtitles {
-							if dmEnabled {
-								optText = "弹幕 开"
-							} else {
-								optText = "弹幕 关"
+						// Multi-P or multi-segment picker button.
+						if len(vp.req.Tracks) > 1 && !vp.req.IsLivePreview {
+							btnTitle := fmt.Sprintf("选集 (%d)", len(vp.req.Tracks))
+							if vp.req.IsLiveRecording {
+								btnTitle = fmt.Sprintf("分段 (%d)", len(vp.req.Tracks))
 							}
-						} else if !hasDanmaku && hasSubtitles {
-							if subKey != "" {
-								optText = "字幕 开"
-							} else {
-								optText = "字幕"
+							pickBtn := theme.DarkGlassPillButton(c, btnTitle, 40, ui.RGBA(255, 255, 255, 0.16))
+							pickBtn.Children(func() {
+								ui.Text(c, btnTitle).FontSize(12).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
+							})
+							if pickBtn.Clicked() {
+								vp.pickerOpen = true
 							}
 						}
-						optBg := ui.RGBA(255, 255, 255, 0.20)
-						if (hasDanmaku && dmEnabled) || subKey != "" {
-							optBg = ui.RGBA(26, 115, 232, 0.80)
-						}
-						optBtn := ui.Button(c, "").
-							Label("弹幕与字幕设置").
-							MinHeight(40).Padding(8, 12).Radius(999).
-							Background(optBg).
-							Justify(ui.Center).AlignItems(ui.Center).Shrink(0)
-						optBtn.Children(func() {
-							ui.Text(c, optText).FontSize(12).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
-						})
-						if optBtn.Clicked() {
-							vp.optionsOpen = true
-						}
-					}
-
-					// Multi-P or multi-segment picker button.
-					if len(vp.req.Tracks) > 1 && !vp.req.IsLivePreview {
-						btnTitle := fmt.Sprintf("选集 (%d)", len(vp.req.Tracks))
-						if vp.req.IsLiveRecording {
-							btnTitle = fmt.Sprintf("分段 (%d)", len(vp.req.Tracks))
-						}
-						pickBtn := ui.Button(c, "").
-							Label(btnTitle).
-							MinHeight(40).Padding(8, 12).Radius(999).
-							Background(ui.RGBA(255, 255, 255, 0.20)).
-							Justify(ui.Center).AlignItems(ui.Center).Shrink(0)
-						pickBtn.Children(func() {
-							ui.Text(c, btnTitle).FontSize(12).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
-						})
-						if pickBtn.Clicked() {
-							vp.pickerOpen = true
-						}
-					}
+					})
 				})
-			})
+		}
 
 		// Danmaku & subtitle options bottom sheet (mobile.Sheet).
 		if hasOptions {

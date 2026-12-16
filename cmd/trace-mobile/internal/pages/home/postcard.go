@@ -44,51 +44,49 @@ func (p *Page) renderPostCard(c *ui.Context, h pagekit.Host, item companionapi.F
 
 	outerMedia, origMedia, nestedMedia, outerVidReq, hasOuterVideo := splitFeedMediaByOrigin(item)
 
-	ui.Column(c).
-		FillWidth().
-		Background(theme.ColorBgMain).
-		Padding(14, 14).
-		Gap(10).
-		BorderWidth(0, 0, 1, 0).
-		Border(1, theme.ColorBorder).
-		Children(func() {
-			// 1. Author row (avatar, name + accent subName, time · site · type).
-			p.renderPostAuthorRow(c, h, item, inSubView)
+	ui.Box(c).FillWidth().Padding(6, 12).ClipX().Children(func() {
+		theme.GlassCard(c).
+			Padding(15, 15).
+			Gap(10).
+			Children(func() {
+				// 1. Author row (avatar, name + accent subName, time · site · type).
+				p.renderPostAuthorRow(c, h, item, inSubView)
 
-			// 1b. Concise reply context hint above body when replying to another post (DEC-091).
-			p.renderMobileReplyHint(c, h, item.InReplyTo, nil, 12)
+				// 1b. Concise reply context hint above body when replying to another post (DEC-091).
+				p.renderMobileReplyHint(c, h, item.InReplyTo, nil, 12)
 
-			// 2. Title (when distinct from body text) and body text with expand/collapse + clickable links.
-			p.renderPostTextWithVideo(c, h, item, hasOuterVideo || len(outerMedia.Videos) > 0)
+				// 2. Title (when distinct from body text) and body text with expand/collapse + clickable links.
+				p.renderPostTextWithVideo(c, h, item, hasOuterVideo || len(outerMedia.Videos) > 0)
 
-			// 3. Outer images / NotePages gallery.
-			if len(outerMedia.Images) > 0 {
-				p.renderPostImages(c, h, outerMedia.Images)
-			}
+				// 3. Outer images / NotePages gallery.
+				if len(outerMedia.Images) > 0 {
+					p.renderPostImages(c, h, outerMedia.Images)
+				}
 
-			// 4. Outer video / Live recording cover card (horizontal compact layout, fits 360dp).
-			if hasOuterVideo {
-				p.renderPostVideoCard(c, h, item, outerVidReq)
-			}
-			for vi, vid := range outerMedia.Videos {
-				p.renderCompactThreadVideoCard(c, h, item.ItemKey, vid, vi)
-			}
+				// 4. Outer video / Live recording cover card (horizontal compact layout, fits 360dp).
+				if hasOuterVideo {
+					p.renderPostVideoCard(c, h, item, outerVidReq)
+				}
+				for vi, vid := range outerMedia.Videos {
+					p.renderCompactThreadVideoCard(c, h, item.ItemKey, vid, vi)
+				}
 
-			// 5. Douyin note music strip.
-			if item.Music != nil && (item.Music.Title != "" || item.Music.Author != "") {
-				p.renderMusicBar(c, h, item.Music)
-			}
+				// 5. Douyin note music strip.
+				if item.Music != nil && (item.Music.Title != "" || item.Music.Author != "") {
+					p.renderMusicBar(c, h, item.Music)
+				}
 
-			// 6. Forward / Quoted Origin box (with layer-attributed media).
-			if item.Origin != nil {
-				p.renderOriginBox(c, h, item.ItemKey, item.Site, item.Origin, origMedia, nestedMedia)
-			}
+				// 6. Forward / Quoted Origin box (with layer-attributed media).
+				if item.Origin != nil {
+					p.renderOriginBox(c, h, item.ItemKey, item.Site, item.Origin, origMedia, nestedMedia)
+				}
 
-			// 7. Non-media rich card summary (read-only, no cache button).
-			if item.Card != nil {
-				p.renderRichCard(c, h, item.Card)
-			}
-		})
+				// 7. Non-media rich card summary (read-only, no cache button).
+				if item.Card != nil {
+					p.renderRichCard(c, h, item.Card)
+				}
+			})
+	})
 }
 
 func (p *Page) renderThreadPostCard(
@@ -128,168 +126,165 @@ func (p *Page) renderThreadPostCard(
 		}
 	}
 
-	ui.Column(c).
-		Label("X自回复串卡片 "+key).
-		FillWidth().
-		Background(theme.ColorBgMain).
-		Padding(14, 14).
-		Gap(0).
-		BorderWidth(0, 0, 1, 0).
-		Border(1, theme.ColorBorder).
-		ClipX().
-		Children(func() {
-			for idx, part := range visibleParts {
-				tp := part
-				isFirst := idx == 0
-				isLastVisible := idx == len(visibleParts)-1
-				hasLineBelow := !isLastVisible || hiddenCount > 0
-				bottomPad := float32(0)
-				if !isLastVisible {
-					bottomPad = 12
-				} else if hiddenCount > 0 {
-					bottomPad = 8
-				}
+	ui.Box(c).FillWidth().Padding(6, 12).ClipX().Children(func() {
+		theme.GlassCard(c).
+			Label("X自回复串卡片 "+key).
+			Padding(15, 15).
+			Gap(0).
+			Children(func() {
+				for idx, part := range visibleParts {
+					tp := part
+					isFirst := idx == 0
+					isLastVisible := idx == len(visibleParts)-1
+					hasLineBelow := !isLastVisible || hiddenCount > 0
+					bottomPad := float32(0)
+					if !isLastVisible {
+						bottomPad = 12
+					} else if hiddenCount > 0 {
+						bottomPad = 8
+					}
 
-				ui.Row(c.Key(idx)).
-					Label(fmt.Sprintf("X串节点 %d", idx+1)).
-					FillWidth().
-					Gap(10).
-					AlignItems(ui.Stretch).
-					ClipX().
-					Children(func() {
-						// Left avatar column (36dp circular avatar + 2px vertical connector when not last).
-						ui.Column(c).Width(36).Shrink(0).AlignItems(ui.Center).Children(func() {
-							av := ui.Box(c).Shrink(0)
-							av.Children(func() {
-								p.renderCircleAvatar(c, h, item.AuthorAvatarPath, authorName, item.AuthorUID+authorName, 36)
+					ui.Row(c.Key(idx)).
+						Label(fmt.Sprintf("X串节点 %d", idx+1)).
+						FillWidth().
+						Gap(10).
+						AlignItems(ui.Stretch).
+						ClipX().
+						Children(func() {
+							// Left avatar column (36dp circular avatar + 2px vertical connector when not last).
+							ui.Column(c).Width(36).Shrink(0).AlignItems(ui.Center).Children(func() {
+								av := ui.Box(c).Shrink(0)
+								av.Children(func() {
+									p.renderCircleAvatar(c, h, item.AuthorAvatarPath, authorName, item.AuthorUID+authorName, 36)
+								})
+								if canOpenSub {
+									if isFirst {
+										av.Label("打开订阅 " + firstNonEmpty(item.SubName, authorName))
+									}
+									if av.Clicked() {
+										p.openSubscription(h, item.SubID, firstNonEmpty(item.SubName, authorName), item.AuthorAvatarPath, item.PubTs)
+									}
+								}
+								if hasLineBelow {
+									renderMobileThreadConnector(c, 36, fmt.Sprintf("X串连线 %d", idx+1))
+								}
 							})
-							if canOpenSub {
-								if isFirst {
-									av.Label("打开订阅 " + firstNonEmpty(item.SubName, authorName))
-								}
-								if av.Clicked() {
-									p.openSubscription(h, item.SubID, firstNonEmpty(item.SubName, authorName), item.AuthorAvatarPath, item.PubTs)
-								}
-							}
-							if hasLineBelow {
-								renderMobileThreadConnector(c, 36, fmt.Sprintf("X串连线 %d", idx+1))
-							}
-						})
 
-						// Right content column (fits 360dp cleanly via Grow(1).Basis(0).ClipX()).
-						ui.Column(c).Grow(1).Basis(0).Gap(6).Padding(0, 0, bottomPad, 0).ClipX().Children(func() {
-							if isFirst {
-								pubTs := tp.PubTs
-								if pubTs <= 0 {
-									pubTs = item.PubTs
-								}
-								handleClicked := false
-								header := ui.Column(c).FillWidth().Gap(2).ClipX()
-								header.Children(func() {
-									ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).ClipX().Children(func() {
-										ui.Text(c, authorName).FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine()
-										if authorHandle != "" {
-											if p.renderMobileXHandleLink(c, h, authorHandle, 12, "打开X主页 @"+authorHandle) {
-												handleClicked = true
+							// Right content column (fits 360dp cleanly via Grow(1).Basis(0).ClipX()).
+							ui.Column(c).Grow(1).Basis(0).Gap(6).Padding(0, 0, bottomPad, 0).ClipX().Children(func() {
+								if isFirst {
+									pubTs := tp.PubTs
+									if pubTs <= 0 {
+										pubTs = item.PubTs
+									}
+									handleClicked := false
+									header := ui.Column(c).FillWidth().Gap(2).ClipX()
+									header.Children(func() {
+										ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).ClipX().Children(func() {
+											ui.Text(c, authorName).FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine()
+											if authorHandle != "" {
+												if p.renderMobileXHandleLink(c, h, authorHandle, 12, "打开X主页 @"+authorHandle) {
+													handleClicked = true
+												}
 											}
+											if item.SubName != "" && item.SubName != authorName {
+												ui.Text(c, item.SubName).FontSize(12).FontWeight(500).TextColor(theme.ColorAccent).SingleLine().Shrink(1)
+											}
+										})
+										metaParts := make([]string, 0, 3)
+										if t := mediaview.FormatPubTime(pubTs, now); t != "" {
+											metaParts = append(metaParts, t)
 										}
-										if item.SubName != "" && item.SubName != authorName {
-											ui.Text(c, item.SubName).FontSize(12).FontWeight(500).TextColor(theme.ColorAccent).SingleLine().Shrink(1)
+										if siteTxt != "" {
+											metaParts = append(metaParts, siteTxt)
+										}
+										if typeTxt != "" {
+											metaParts = append(metaParts, typeTxt)
+										}
+										if len(metaParts) > 0 {
+											ui.Text(c, strings.Join(metaParts, " · ")).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
 										}
 									})
-									metaParts := make([]string, 0, 3)
-									if t := mediaview.FormatPubTime(pubTs, now); t != "" {
-										metaParts = append(metaParts, t)
+									if canOpenSub && header.Clicked() && !handleClicked {
+										p.openSubscription(h, item.SubID, firstNonEmpty(item.SubName, authorName), item.AuthorAvatarPath, item.PubTs)
 									}
-									if siteTxt != "" {
-										metaParts = append(metaParts, siteTxt)
-									}
-									if typeTxt != "" {
-										metaParts = append(metaParts, typeTxt)
-									}
-									if len(metaParts) > 0 {
-										ui.Text(c, strings.Join(metaParts, " · ")).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
-									}
-								})
-								if canOpenSub && header.Clicked() && !handleClicked {
-									p.openSubscription(h, item.SubID, firstNonEmpty(item.SubName, authorName), item.AuthorAvatarPath, item.PubTs)
+								} else {
+									ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).ClipX().Children(func() {
+										ui.Text(c, authorName).FontSize(13).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine()
+										if authorHandle != "" {
+											p.renderMobileXHandleLink(c, h, authorHandle, 12, fmt.Sprintf("打开X串主页 %d @%s", idx+1, authorHandle))
+										}
+										if t := mediaview.FormatPubTime(tp.PubTs, now); t != "" {
+											ui.Text(c, "· "+t).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine().Shrink(0)
+										}
+									})
 								}
-							} else {
-								ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).ClipX().Children(func() {
-									ui.Text(c, authorName).FontSize(13).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine()
-									if authorHandle != "" {
-										p.renderMobileXHandleLink(c, h, authorHandle, 12, fmt.Sprintf("打开X串主页 %d @%s", idx+1, authorHandle))
-									}
-									if t := mediaview.FormatPubTime(tp.PubTs, now); t != "" {
-										ui.Text(c, "· "+t).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine().Shrink(0)
-									}
-								})
-							}
 
-							if isFirst {
-								p.renderMobileReplyHint(c, h, item.InReplyTo, threadIDs, 12)
-							}
-							if body := strings.TrimSpace(tp.Text); body != "" {
-								p.renderSegmentText(c, h, item.Site, fmt.Sprintf("%s:part:%d", key, idx), body, tp.Links)
-							}
-							if len(tp.Images) > 0 {
-								p.renderPostImages(c, h, tp.Images)
-							}
-							for vi, vid := range tp.Videos {
-								p.renderCompactThreadVideoCard(c, h, item.ItemKey, vid, vi)
-							}
+								if isFirst {
+									p.renderMobileReplyHint(c, h, item.InReplyTo, threadIDs, 12)
+								}
+								if body := strings.TrimSpace(tp.Text); body != "" {
+									p.renderSegmentText(c, h, item.Site, fmt.Sprintf("%s:part:%d", key, idx), body, tp.Links)
+								}
+								if len(tp.Images) > 0 {
+									p.renderPostImages(c, h, tp.Images)
+								}
+								for vi, vid := range tp.Videos {
+									p.renderCompactThreadVideoCard(c, h, item.ItemKey, vid, vi)
+								}
 
-							if idx == focalIdx {
-								if item.Origin != nil {
-									p.renderOriginBox(c, h, item.ItemKey, item.Site, item.Origin, origMedia, nestedMedia)
+								if idx == focalIdx {
+									if item.Origin != nil {
+										p.renderOriginBox(c, h, item.ItemKey, item.Site, item.Origin, origMedia, nestedMedia)
+									}
+									if item.Card != nil {
+										p.renderRichCard(c, h, item.Card)
+									}
+								} else if tp.Origin != nil && !sameOriginDTO(tp.Origin, item.Origin) {
+									p.renderOriginBox(c, h, item.ItemKey, item.Site, tp.Origin, mobileOriginMedia{}, mobileOriginMedia{})
 								}
-								if item.Card != nil {
-									p.renderRichCard(c, h, item.Card)
-								}
-							} else if tp.Origin != nil && !sameOriginDTO(tp.Origin, item.Origin) {
-								p.renderOriginBox(c, h, item.ItemKey, item.Site, tp.Origin, mobileOriginMedia{}, mobileOriginMedia{})
-							}
+							})
 						})
-					})
-			}
+				}
 
-			if hiddenCount > 0 {
-				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).ClipX().Children(func() {
-					renderMobileThreadDots(c, 36)
-					btn := ui.Button(c, "").
-						Label("展开自回复串 "+key).
-						Background(ui.Color{}).
-						Padding(4, 0).
-						AlignSelf(ui.Start)
-					btn.Children(func() {
-						ui.Text(c, fmt.Sprintf("展开其余 %d 条自回复", hiddenCount)).
-							FontSize(13).FontWeight(600).TextColor(theme.ColorAccent).SingleLine()
+				if hiddenCount > 0 {
+					ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).ClipX().Children(func() {
+						renderMobileThreadDots(c, 36)
+						btn := ui.Button(c, "").
+							Label("展开自回复串 "+key).
+							Background(ui.Color{}).
+							Padding(4, 0).
+							AlignSelf(ui.Start)
+						btn.Children(func() {
+							ui.Text(c, fmt.Sprintf("展开其余 %d 条自回复", hiddenCount)).
+								FontSize(13).FontWeight(600).TextColor(theme.ColorAccent).SingleLine()
+						})
+						if btn.Clicked() {
+							p.mu.Lock()
+							p.expandedPosts[expandKey] = true
+							p.mu.Unlock()
+						}
 					})
-					if btn.Clicked() {
-						p.mu.Lock()
-						p.expandedPosts[expandKey] = true
-						p.mu.Unlock()
-					}
-				})
-			} else if len(parts) > xThreadMaxInline && expanded {
-				ui.Row(c).FillWidth().Padding(6, 0, 0, 46).AlignItems(ui.Center).ClipX().Children(func() {
-					btn := ui.Button(c, "").
-						Label("收起自回复串 "+key).
-						Background(ui.Color{}).
-						Padding(2, 0).
-						AlignSelf(ui.Start)
-					btn.Children(func() {
-						ui.Text(c, "收起自回复串").
-							FontSize(13).FontWeight(600).TextColor(theme.ColorAccent).SingleLine()
+				} else if len(parts) > xThreadMaxInline && expanded {
+					ui.Row(c).FillWidth().Padding(6, 0, 0, 46).AlignItems(ui.Center).ClipX().Children(func() {
+						btn := ui.Button(c, "").
+							Label("收起自回复串 "+key).
+							Background(ui.Color{}).
+							Padding(2, 0).
+							AlignSelf(ui.Start)
+						btn.Children(func() {
+							ui.Text(c, "收起自回复串").
+								FontSize(13).FontWeight(600).TextColor(theme.ColorAccent).SingleLine()
+						})
+						if btn.Clicked() {
+							p.mu.Lock()
+							p.expandedPosts[expandKey] = false
+							p.mu.Unlock()
+						}
 					})
-					if btn.Clicked() {
-						p.mu.Lock()
-						p.expandedPosts[expandKey] = false
-						p.mu.Unlock()
-					}
-				})
-			}
-		})
+				}
+			})
+	})
 }
 
 func renderMobileThreadConnector(c *ui.Context, colWidth float32, label string) {
@@ -383,10 +378,10 @@ func (p *Page) renderCompactThreadVideoCardSized(c *ui.Context, h pagekit.Host, 
 
 	card := ui.Row(c.Key("tv-"+fmt.Sprint(idx))).
 		FillWidth().
-		Padding(8, 8).
+		Padding(9, 10).
 		Gap(10).
-		Radius(10).
-		Background(theme.ColorBgMain).
+		Radius(theme.InnerRadius).
+		Background(theme.ColorBgSecondary).
 		Border(1, theme.ColorBorder).
 		AlignItems(ui.Center).
 		ClipX().
@@ -394,7 +389,7 @@ func (p *Page) renderCompactThreadVideoCardSized(c *ui.Context, h pagekit.Host, 
 	card.Children(func() {
 		ui.Box(c).
 			Size(thumbW, thumbH).
-			Radius(8).
+			Radius(10).
 			Clip().
 			Shrink(0).
 			Background(theme.ColorBgSecondary).
@@ -404,21 +399,11 @@ func (p *Page) renderCompactThreadVideoCardSized(c *ui.Context, h pagekit.Host, 
 				if coverSrc != nil {
 					ui.Image(c, coverSrc).Fit(ui.Cover).Absolute().Top(0).Left(0).Right(0).Bottom(0)
 				}
-				ui.Box(c).
-					Size(playSize, playSize).Radius(playSize / 2).ZIndex(2).
-					Background(ui.RGBA(0, 0, 0, 0.55)).
-					Justify(ui.Center).AlignItems(ui.Center).
-					Children(func() {
-						mediaview.DrawIcon(c, "play", playIcon, theme.ColorWhite, 1.8)
-					})
+				theme.MediaGlassPlayBadge(c, playSize, func() {
+					mediaview.DrawIcon(c, "play", playIcon, theme.ColorWhite, 1.9)
+				}).ZIndex(2)
 				if durTxt != "" {
-					ui.Box(c).
-						Absolute().Right(4).Bottom(4).ZIndex(2).
-						Padding(1, 4).Radius(4).
-						Background(ui.RGBA(0, 0, 0, 0.7)).
-						Children(func() {
-							ui.Text(c, durTxt).FontSize(10).FontWeight(500).TextColor(theme.ColorWhite).SingleLine()
-						})
+					theme.MediaGlassBadge(c, durTxt).Absolute().Right(4).Bottom(4).ZIndex(2)
 				}
 			})
 
@@ -986,21 +971,9 @@ func (p *Page) renderImageTileContent(c *ui.Context, h pagekit.Host, img mediavi
 		ui.Image(c, src).Fit(ui.Cover).Fill()
 	}
 	if img.MotionRelPath != "" && !img.GIF {
-		ui.Box(c).
-			Absolute().Top(6).Left(6).ZIndex(2).
-			Padding(2, 6).Radius(4).
-			Background(ui.RGBA(0, 0, 0, 0.62)).
-			Children(func() {
-				ui.Text(c, "实况").FontSize(10).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
-			})
+		theme.MediaGlassBadge(c, "实况").Absolute().Top(7).Left(7).ZIndex(2)
 	} else if img.GIF {
-		ui.Box(c).
-			Absolute().Top(6).Left(6).ZIndex(2).
-			Padding(2, 6).Radius(4).
-			Background(ui.RGBA(0, 0, 0, 0.62)).
-			Children(func() {
-				ui.Text(c, "GIF").FontSize(10).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
-			})
+		theme.MediaGlassBadge(c, "GIF").Absolute().Top(7).Left(7).ZIndex(2)
 	}
 	if extraOverflow > 0 {
 		ui.Box(c).
@@ -1035,10 +1008,10 @@ func (p *Page) renderPostVideoCard(c *ui.Context, h pagekit.Host, item companion
 
 	card := ui.Row(c).
 		FillWidth().
-		Padding(8, 8).
-		Gap(10).
-		Radius(12).
-		Background(theme.ColorBgMain).
+		Padding(9, 10).
+		Gap(11).
+		Radius(theme.ThumbRadius).
+		Background(theme.ColorBgSecondary).
 		Border(1, theme.ColorBorder).
 		AlignItems(ui.Center).
 		Label("播放 " + cardTitle)
@@ -1046,7 +1019,7 @@ func (p *Page) renderPostVideoCard(c *ui.Context, h pagekit.Host, item companion
 		// Left 16:9 thumbnail (compact 132x74 so 360dp phone never overflows).
 		ui.Box(c).
 			Size(132, 74).
-			Radius(8).
+			Radius(10).
 			Clip().
 			Shrink(0).
 			Background(theme.ColorBgSecondary).
@@ -1056,21 +1029,11 @@ func (p *Page) renderPostVideoCard(c *ui.Context, h pagekit.Host, item companion
 				if coverSrc != nil {
 					ui.Image(c, coverSrc).Fit(ui.Cover).Absolute().Top(0).Left(0).Right(0).Bottom(0)
 				}
-				ui.Box(c).
-					Size(30, 30).Radius(15).ZIndex(2).
-					Background(ui.RGBA(0, 0, 0, 0.55)).
-					Justify(ui.Center).AlignItems(ui.Center).
-					Children(func() {
-						mediaview.DrawIcon(c, "play", 14, theme.ColorWhite, 1.8)
-					})
+				theme.MediaGlassPlayBadge(c, 32, func() {
+					mediaview.DrawIcon(c, "play", 14, theme.ColorWhite, 1.9)
+				}).ZIndex(2)
 				if durTxt != "" {
-					ui.Box(c).
-						Absolute().Right(5).Bottom(5).ZIndex(2).
-						Padding(2, 5).Radius(4).
-						Background(ui.RGBA(0, 0, 0, 0.7)).
-						Children(func() {
-							ui.Text(c, durTxt).FontSize(10).FontWeight(500).TextColor(theme.ColorWhite).SingleLine()
-						})
+					theme.MediaGlassBadge(c, durTxt).Absolute().Right(5).Bottom(5).ZIndex(2)
 				}
 			})
 
@@ -1363,14 +1326,14 @@ func (p *Page) renderOriginBoxDepth(c *ui.Context, h pagekit.Host, itemKey, fall
 	if orig == nil {
 		return
 	}
-	bg := theme.ColorBgMain
-	padV, padH := float32(10), float32(12)
-	radius := float32(10)
+	bg := theme.ColorBgSecondary
+	padV, padH := float32(11), float32(13)
+	radius := theme.ThumbRadius
 	boxLabel := "原内容卡片 " + firstNonEmpty(orig.ID, orig.AuthorName, "origin")
 	if depth > 0 {
-		bg = theme.ColorBgPanel
-		padV, padH = 8, 10
-		radius = 8
+		bg = theme.ColorBgMain
+		padV, padH = 9, 11
+		radius = 10
 		boxLabel = "内层引用卡片 " + firstNonEmpty(orig.ID, orig.AuthorName, "nested")
 	}
 	ui.Column(c).

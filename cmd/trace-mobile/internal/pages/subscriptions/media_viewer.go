@@ -286,58 +286,8 @@ func (p *Page) openImageViewer(h pagekit.Host, item companionapi.FeedItem, imgs 
 		}
 		cur := imgs[curIdx]
 
-		ui.Column(c).Fill().Background(ui.Hex("#000000")).Children(func() {
-			// Top translucent bar.
-			ui.Row(c).
-				FillWidth().
-				Padding(10, 12).
-				Background(ui.RGBA(0, 0, 0, 0.72)).
-				AlignItems(ui.Center).
-				Justify(ui.SpaceBetween).
-				Gap(8).
-				Shrink(0).
-				ClipX().
-				Children(func() {
-					closeBtn := ui.ButtonBase(c).Label("关闭看图").Padding(8, 12).MinHeight(40).Radius(999).Background(ui.RGBA(255, 255, 255, 0.14))
-					closeBtn.Children(func() {
-						ui.Text(c, "关闭").FontSize(13).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
-					})
-					if closeBtn.Clicked() {
-						cleanup(false)
-					}
-
-					ui.Text(c, fmt.Sprintf("%d / %d", curIdx+1, len(imgs))).
-						FontSize(13).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
-
-					ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
-						if cur.NoWatermark != "" {
-							wmLbl := "无水印"
-							if useNoWatermark {
-								wmLbl = "官方原图"
-							}
-							wmBtn := ui.ButtonBase(c).Label("切换原图或无水印").Padding(6, 10).MinHeight(36).Radius(999).Background(ui.RGBA(255, 255, 255, 0.16))
-							wmBtn.Children(func() {
-								ui.Text(c, wmLbl).FontSize(12).TextColor(theme.ColorWhite).SingleLine()
-							})
-							if wmBtn.Clicked() {
-								useNoWatermark = !useNoWatermark
-							}
-						}
-						origLbl := "查看原图"
-						if showOriginal {
-							origLbl = "已加载原图"
-						}
-						origBtn := ui.ButtonBase(c).Label("查看原图").Padding(6, 10).MinHeight(36).Radius(999).Background(ui.RGBA(255, 255, 255, 0.16))
-						origBtn.Children(func() {
-							ui.Text(c, origLbl).FontSize(12).TextColor(theme.ColorWhite).SingleLine()
-						})
-						if origBtn.Clicked() {
-							showOriginal = true
-						}
-					})
-				})
-
-			// Zoomable swipeable pager.
+		ui.Box(c).Fill().Background(ui.Hex("#08080a")).Children(func() {
+			// Zoomable swipeable pager fills full viewport behind floating glass controls.
 			mobile.PageView(c, &pageSt, len(imgs), func(i int) {
 				im := imgs[i]
 				rel := im.Path
@@ -365,7 +315,62 @@ func (p *Page) openImageViewer(h pagekit.Host, item companionapi.FeedItem, imgs 
 						}
 					})
 				}).Fill()
-			}).Grow(1).Basis(0).FillWidth()
+			}).Fill()
+
+			// Floating dark Liquid Glass top bar.
+			ui.Row(c).
+				Absolute().Top(12).Left(12).Right(12).ZIndex(10).
+				AlignItems(ui.Center).
+				Justify(ui.SpaceBetween).
+				Gap(8).
+				ClipX().
+				Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(8).Shrink(0).Children(func() {
+						closeBtn := theme.DarkGlassCircleButton(c, "关闭看图", 42)
+						closeBtn.Children(func() {
+							mediaview.DrawIcon(c, "close", 18, theme.ColorWhite, 2.0)
+						})
+						if closeBtn.Clicked() {
+							cleanup(false)
+						}
+
+						theme.DarkGlassBar(c, 999).Padding(7, 13).Children(func() {
+							ui.Text(c, fmt.Sprintf("%d / %d", curIdx+1, len(imgs))).
+								FontSize(13).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
+						})
+					})
+
+					ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+						if cur.NoWatermark != "" {
+							wmLbl := "无水印"
+							wmTint := ui.RGBA(255, 255, 255, 0.16)
+							if useNoWatermark {
+								wmLbl = "官方原图"
+								wmTint = theme.ColorAccent.Alpha(0.84)
+							}
+							wmBtn := theme.DarkGlassPillButton(c, "切换原图或无水印", 38, wmTint)
+							wmBtn.Children(func() {
+								ui.Text(c, wmLbl).FontSize(12).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
+							})
+							if wmBtn.Clicked() {
+								useNoWatermark = !useNoWatermark
+							}
+						}
+						origLbl := "查看原图"
+						origTint := ui.RGBA(255, 255, 255, 0.16)
+						if showOriginal {
+							origLbl = "已加载原图"
+							origTint = theme.ColorAccent.Alpha(0.84)
+						}
+						origBtn := theme.DarkGlassPillButton(c, "查看原图", 38, origTint)
+						origBtn.Children(func() {
+							ui.Text(c, origLbl).FontSize(12).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
+						})
+						if origBtn.Clicked() {
+							showOriginal = true
+						}
+					})
+				})
 		})
 	})
 	mu.Lock()

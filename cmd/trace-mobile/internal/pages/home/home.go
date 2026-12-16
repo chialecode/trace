@@ -18,8 +18,8 @@ import (
 	"trace.invalid/trace/cmd/trace-mobile/internal/theme"
 	"trace.invalid/trace/internal/companionapi"
 	"trace.invalid/trace/internal/companionclient"
+	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/mobile"
 )
 
 type siteFilterOption struct {
@@ -612,12 +612,11 @@ func (p *Page) savePosition(h pagekit.Host, pos companionapi.HomePosition, gen u
 	}()
 }
 
-// View renders the 主页 tab including its nested SystemStack routes ("/" and "/sub/{id}").
+// View renders the 主页 tab including its nested routes ("/" and "/sub/{id}").
 func (p *Page) View(c *ui.Context, h pagekit.Host) {
 	r := h.Router()
-	r.SystemStack = true
 
-	ui.Column(c).Fill().Background(theme.ColorBgMain).Children(func() {
+	ui.Column(c).Fill().Background(theme.ColorCanvas).Children(func() {
 		r.View(c, func(route *ui.Route) {
 			switch {
 			case route.Match("/sub/{id}"):
@@ -636,18 +635,20 @@ func (p *Page) renderMainRoute(c *ui.Context, h pagekit.Host, r *ui.Router, rout
 	// When connected without a live Client (e.g., static shell snapshot in app_test.go),
 	// keep a clean ready state that includes "主页信息流" and zero overflow.
 	if h.Client() == nil {
-		ui.Column(c).Fill().Background(theme.ColorBgMain).Children(func() {
-			if !r.InSystemStack(c) {
-				mobile.TopBar(c, mobile.TopBarOptions{Title: p.Title()})
-			}
+		ui.Column(c).Fill().Background(theme.ColorCanvas).Children(func() {
+			theme.GlassTopBar(c, theme.GlassTopBarOptions{Title: p.Title()})
 			ui.Scroll(c).Grow(1).Basis(0).FillWidth().Children(func() {
-				ui.Column(c).FillWidth().Padding(32, 20).Gap(10).AlignItems(ui.Center).Children(func() {
-					theme.DrawIcon(c, "home", 32, theme.ColorTextMuted, 1.7)
-					ui.Text(c, "主页信息流").FontSize(17).FontWeight(600).TextColor(theme.ColorTextMain)
-					if name := h.Desktop().ComputerName; name != "" {
-						ui.Text(c, "已连接："+name).FontSize(13).TextColor(theme.ColorAccent)
-					}
-					ui.Text(c, "正在等待电脑端连接就绪…").FontSize(13).TextColor(theme.ColorTextMuted)
+				ui.Column(c).FillWidth().Padding(24, 16, theme.FloatingTabBarClearance+16, 16).AlignItems(ui.Center).Children(func() {
+					theme.GlassCard(c).Padding(28, 20).Gap(10).AlignItems(ui.Center).Children(func() {
+						ui.Box(c).Size(52, 52).Radius(16).Background(theme.ColorAccentBg).Center().Children(func() {
+							theme.DrawIcon(c, "home", 26, theme.ColorAccent, 1.8)
+						})
+						ui.Text(c, "主页信息流").FontSize(17).FontWeight(700).TextColor(theme.ColorTextMain)
+						if name := h.Desktop().ComputerName; name != "" {
+							ui.Text(c, "已连接："+name).FontSize(13).FontWeight(500).TextColor(theme.ColorAccent)
+						}
+						ui.Text(c, "正在等待电脑端连接就绪…").FontSize(13).TextColor(theme.ColorTextMuted)
+					})
 				})
 			})
 		})
@@ -669,13 +670,14 @@ func (p *Page) renderMainRoute(c *ui.Context, h pagekit.Host, r *ui.Router, rout
 	seenErr := p.seenErr
 	p.mu.Unlock()
 
-	ui.Column(c).Fill().Background(theme.ColorBgMain).Children(func() {
-		if !r.InSystemStack(c) {
-			mobile.TopBar(c, mobile.TopBarOptions{Title: p.Title()})
-		}
-
-		// Site filter strip: 全部 / B 站 / 抖音 / 微博 / X (fits 360dp with zero overflow).
-		p.renderSiteFilterBar(c, h, site)
+	ui.Column(c).Fill().Background(theme.ColorCanvas).Children(func() {
+		theme.GlassTopBar(c, theme.GlassTopBarOptions{
+			Title: p.Title(),
+			SubHeader: func() {
+				// Site filter strip: 全部 / B 站 / 抖音 / 微博 / X (fits 360dp with zero overflow).
+				p.renderSiteFilterBar(c, h, site)
+			},
+		})
 
 		// Horizontal subscription avatar strip.
 		p.renderSubAvatarStrip(c, h, subs)
@@ -717,25 +719,15 @@ func (p *Page) renderSubRoute(c *ui.Context, h pagekit.Host, r *ui.Router, route
 	}
 	route.Title(title)
 
-	ui.Column(c).Fill().Background(theme.ColorBgMain).Children(func() {
-		if !r.InSystemStack(c) {
-			mobile.TopBar(c, mobile.TopBarOptions{
-				Title: title,
-				Leading: func() {
-					backBtn := ui.Button(c, "").
-						Label("返回主页").
-						Size(44, 44).Radius(22).
-						Background(ui.Color{}).
-						Justify(ui.Center).AlignItems(ui.Center)
-					backBtn.Children(func() {
-						theme.DrawIcon(c, "arrow-left", 20, theme.ColorTextMain, 1.8)
-					})
-					if backBtn.Clicked() {
-						h.Back()
-					}
-				},
-			})
-		}
+	ui.Column(c).Fill().Background(theme.ColorCanvas).Children(func() {
+		theme.GlassTopBar(c, theme.GlassTopBarOptions{
+			Title: title,
+			Leading: func() {
+				if theme.GlassBackButton(c, "返回主页").Clicked() {
+					h.Back()
+				}
+			},
+		})
 
 		if seenErr != "" {
 			p.renderInlineNotice(c, seenErr, true)
@@ -748,33 +740,41 @@ func (p *Page) renderSubRoute(c *ui.Context, h pagekit.Host, r *ui.Router, route
 func (p *Page) renderSiteFilterBar(c *ui.Context, h pagekit.Host, activeSite string) {
 	ui.Row(c).
 		FillWidth().
-		Padding(8, 12).
-		Gap(6).
-		Background(theme.ColorBgMain).
-		BorderWidth(0, 0, 1, 0).
-		Border(1, theme.ColorBorder).
+		Padding(4).
+		Gap(3).
+		Radius(999).
+		Background(ui.RGBA(15, 23, 42, 0.06)).
+		Border(1, ui.RGBA(15, 23, 42, 0.05)).
+		AlignItems(ui.Center).
+		ClipX().
 		Children(func() {
 			for _, opt := range siteFilters {
 				selected := activeSite == opt.Key
-				bg := theme.ColorBgSecondary
 				txtCol := theme.ColorTextMuted
 				weight := 500
 				if selected {
-					bg = theme.ColorAccentBg
 					txtCol = theme.ColorAccent
 					weight = 600
 				}
-				btn := ui.Button(c.Key("site-"+opt.Key), "").
+				btn := ui.ButtonBase(c.Key("site-"+opt.Key)).
 					Label("筛选 "+opt.Label).
 					Grow(1).Basis(0).
-					MinHeight(36).
-					Padding(6, 4).
+					MinHeight(34).
+					Padding(5, 3).
 					Radius(999).
-					Background(bg).
-					Justify(ui.Center).
-					AlignItems(ui.Center)
+					Center().
+					ClipX()
+				if selected {
+					btn.Material(glass.Glass{Style: glass.Regular, Tint: ui.RGBA(255, 255, 255, 0.92), Interactive: true}).
+						Border(1, theme.ColorGlassRim).
+						Shadow(0, 2, 8, -1, ui.RGBA(15, 23, 42, 0.09))
+				} else if btn.Pressed() {
+					btn.Background(theme.ColorPressed)
+				} else if btn.Hovered() {
+					btn.Background(theme.ColorHover)
+				}
 				btn.Children(func() {
-					ui.Text(c, opt.Label).FontSize(13).FontWeight(weight).TextColor(txtCol).SingleLine()
+					ui.Text(c, opt.Label).FontSize(12.5).FontWeight(weight).TextColor(txtCol).SingleLine()
 				})
 				if btn.Clicked() {
 					p.selectSite(h, opt.Key)
@@ -791,7 +791,7 @@ func (p *Page) renderSubAvatarStrip(c *ui.Context, h pagekit.Host, subs []compan
 		FillWidth().
 		Background(theme.ColorBgMain).
 		BorderWidth(0, 0, 1, 0).
-		Border(1, theme.ColorBorder).
+		BorderColor(theme.ColorBorder).
 		Children(func() {
 			ui.ScrollHorizontal(c).FillWidth().Scrollbars(false).Children(func() {
 				ui.Row(c).Padding(10, 12).Gap(10).AlignItems(ui.Start).Children(func() {
@@ -987,8 +987,12 @@ func (p *Page) renderFeedList(c *ui.Context, h pagekit.Host, site string, st *fe
 			p.renderPostCard(c, h, items[idx], isSub)
 			return
 		}
-		// Footer row.
-		ui.Column(c).FillWidth().Padding(16, 16).AlignItems(ui.Center).Gap(8).Children(func() {
+		// Footer row (clears the floating Liquid Glass tab bar on main timeline).
+		footerBotPad := float32(28)
+		if !isSub {
+			footerBotPad = theme.FloatingTabBarClearance + 14
+		}
+		ui.Column(c).FillWidth().Padding(16, 16, footerBotPad, 16).AlignItems(ui.Center).Gap(8).Children(func() {
 			switch {
 			case loadingMore:
 				ui.Text(c, "正在加载更多…").FontSize(13).TextColor(theme.ColorTextMuted)
@@ -1002,7 +1006,7 @@ func (p *Page) renderFeedList(c *ui.Context, h pagekit.Host, site string, st *fe
 					}
 				}
 			case !hasMore:
-				ui.Text(c, "已经到最早的缓存了").FontSize(13).TextColor(theme.ColorTextFaint)
+				ui.Text(c, "已经到最早的缓存了").FontSize(12.5).TextColor(theme.ColorTextFaint)
 			default:
 				ui.Box(c).Height(12)
 			}
@@ -1028,18 +1032,18 @@ func (p *Page) renderFeedList(c *ui.Context, h pagekit.Host, site string, st *fe
 }
 
 func (p *Page) renderFeedSkeleton(c *ui.Context) {
-	ui.Column(c).Grow(1).Basis(0).FillWidth().Padding(14, 14).Gap(16).Children(func() {
+	ui.Column(c).Grow(1).Basis(0).FillWidth().Padding(10, 12).Gap(10).Children(func() {
 		for i := 0; i < 4; i++ {
-			ui.Column(c.Key(i)).FillWidth().Gap(8).Children(func() {
+			theme.GlassCard(c.Key(i)).Padding(14).Gap(10).Children(func() {
 				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Size(36, 36).Radius(18).Background(theme.ColorBgSecondary)
+					ui.Box(c).Size(38, 38).Radius(19).Background(theme.ColorBgSecondary)
 					ui.Column(c).Grow(1).Basis(0).Gap(5).Children(func() {
 						ui.Box(c).Width(110).Height(13).Radius(6).Background(theme.ColorBgSecondary)
 						ui.Box(c).Width(150).Height(11).Radius(5).Background(theme.ColorBgSecondary)
 					})
 				})
 				ui.Box(c).FillWidth().Height(14).Radius(6).Background(theme.ColorBgSecondary)
-				ui.Box(c).FillWidth().Height(100).Radius(12).Background(theme.ColorBgSecondary)
+				ui.Box(c).FillWidth().Height(104).Radius(12).Background(theme.ColorBgSecondary)
 			})
 		}
 	})
