@@ -3774,7 +3774,10 @@ func (b *Backend) probeBilibiliCachedVideo(
 	// Record RecheckedAt (without touching Status, media, or CacheStandardVersion)
 	// when remote is deleted/unavailable/forbidden/downgraded so Gate C 7-day
 	// cooldown prevents infinite re-probing loops (DEC-096).
-	stampRecheckedOnly := func() {
+	// When allowQualityStamp is false (e.g. transient VIP/access downgrade,
+	// forbidden/blocked response, or upower lock), only Gate C cooldown is armed
+	// and QualityRecheckedAt is NOT permanently consumed.
+	stampRecheckedOnly := func(allowQualityStamp bool) {
 		if b == nil || b.lib == nil {
 			return
 		}
@@ -3784,7 +3787,7 @@ func (b *Backend) probeBilibiliCachedVideo(
 		}
 		fresh.RecheckedAt = nowStr
 		fresh.UpgradeCheckedAt = nowStr
-		if isQualityRecheckOrigin(queueOrigin) || shouldStampQualityRecheckedAt(fresh, now) {
+		if allowQualityStamp && (isQualityRecheckOrigin(queueOrigin) || shouldStampQualityRecheckedAt(fresh, now)) {
 			fresh.QualityRecheckedAt = nowStr
 		}
 		if fresh.RecheckedStandardVersion < library.BilibiliVideoStandardVersion {
@@ -3804,14 +3807,15 @@ func (b *Backend) probeBilibiliCachedVideo(
 		if bilibili.IsKind(err, bilibili.ErrKindUnavailable) ||
 			site.IsKind(err, site.ErrKindUnavailable) ||
 			isBlockedOrForbidden {
-			// (c) Remote deleted / unavailable -> preserve local V1 untouched & arm Gate C cooldown!
-			stampRecheckedOnly()
+			// (c) Remote deleted / unavailable / forbidden -> preserve local V1 untouched & arm Gate C cooldown;
+			// do not consume QualityRecheckedAt on forbidden/blocked responses.
+			stampRecheckedOnly(!isBlockedOrForbidden)
 			return queueEnqueued{itemKey: itemKey, probedNoTask: true, probeRejected: isBlockedOrForbidden}, nil
 		}
 		return queueEnqueued{}, err
 	}
 	if len(vd.Pages) == 0 || vd.IsUpowerLocked() {
-		stampRecheckedOnly()
+		stampRecheckedOnly(!vd.IsUpowerLocked())
 		return queueEnqueued{itemKey: itemKey, probedNoTask: true}, nil
 	}
 
@@ -4030,7 +4034,7 @@ func (b *Backend) probeBilibiliCachedVideo(
 		freshMeta = meta
 	}
 	if len(freshMeta.Parts) == 0 {
-		stampRecheckedOnly()
+		stampRecheckedOnly(true)
 		return queueEnqueued{itemKey: itemKey, probedNoTask: true}, nil
 	}
 
@@ -4148,8 +4152,9 @@ func (b *Backend) probeBilibiliCachedVideo(
 			if bilibili.IsKind(pErr, bilibili.ErrKindUnavailable) ||
 				site.IsKind(pErr, site.ErrKindUnavailable) ||
 				isBlockedOrForbidden {
-				// (c) Preview-only / restricted -> preserve V1 untouched & arm Gate C cooldown!
-				stampRecheckedOnly()
+				// (c) Preview-only / restricted -> preserve V1 untouched & arm Gate C cooldown;
+				// do not consume QualityRecheckedAt on forbidden/blocked responses.
+				stampRecheckedOnly(!isBlockedOrForbidden)
 				return queueEnqueued{itemKey: itemKey, probedNoTask: true, probeRejected: isBlockedOrForbidden}, nil
 			}
 			return queueEnqueued{}, pErr
@@ -4189,8 +4194,9 @@ func (b *Backend) probeBilibiliCachedVideo(
 	}
 
 	if !probedAny || (anyDowngraded && !anyBetter) {
-		// (c) Remote stream downgraded (e.g. lost VIP) -> preserve V1 untouched & arm Gate C cooldown!
-		stampRecheckedOnly()
+		// (c) Remote stream downgraded (e.g. lost VIP) -> preserve V1 untouched & arm Gate C cooldown;
+		// do not permanently consume QualityRecheckedAt on downgrade so recheck can run once VIP/access recovers.
+		stampRecheckedOnly(!anyDowngraded)
 		return queueEnqueued{itemKey: itemKey, probedNoTask: true}, nil
 	}
 

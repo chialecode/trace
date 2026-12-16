@@ -158,7 +158,7 @@ func BilibiliPixelTier(width, height int) int {
 		return 4320
 	case shortEdge >= 2000 || (isLandscape && longEdge >= 3600 && shortEdge >= 1400):
 		return 2160
-	case shortEdge >= 1350 || (isLandscape && longEdge >= 2500 && shortEdge >= 1000):
+	case shortEdge >= 1350 || (isLandscape && longEdge >= 2500 && shortEdge > 1080):
 		return 1440
 	case shortEdge >= 960 || (isLandscape && longEdge >= 1800 && shortEdge >= 640):
 		return 1080

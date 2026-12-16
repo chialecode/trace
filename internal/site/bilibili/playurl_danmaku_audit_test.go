@@ -29,7 +29,9 @@ func TestPixelTierAndWideAspectHandling(t *testing.T) {
 		{"4k_cinema_widescreen", 3840, 1600, 2160},
 		{"2k_landscape", 2560, 1440, 1440},
 		{"2k_portrait", 1440, 2560, 1440},
-		{"2k_cinema_widescreen", 2560, 1080, 1440},
+		{"2k_ultrawide_21x9", 3440, 1440, 1440},
+		{"2k_cinema_2_2x1", 2560, 1152, 1440},
+		{"1080p_ultrawide_21x9", 2560, 1080, 1080},
 		{"1080p_landscape", 1920, 1080, 1080},
 		{"1080p_portrait", 1080, 1920, 1080},
 		{"1080p_4x3", 1440, 1080, 1080},
@@ -149,6 +151,45 @@ func TestPlayURLResolutionAwareCapsAndPixelTierRanking(t *testing.T) {
 		}
 		if plan720.Video.Quality != 64 {
 			t.Fatalf("expected 720P (64) under videoQuality=720, got %+v", plan720.Video)
+		}
+	})
+
+	t.Run("1080_cap_keeps_2560x1080_ultrawide_1080p_and_excludes_2560x1440", func(t *testing.T) {
+		client, _, _ := newTestLoggedClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"accept_quality": []int{120, 116, 80, 64},
+					"dash": map[string]any{
+						"duration": 90,
+						"video": []map[string]any{
+							{"id": 120, "codecid": 12, "codecs": "hev1", "width": 2560, "height": 1440, "bandwidth": 12000000, "baseUrl": "https://upos-sz-mirrorcos.bilivideo.com/v2k.m4s"},
+							{"id": 116, "codecid": 7, "codecs": "avc1", "width": 2560, "height": 1080, "bandwidth": 5500000, "baseUrl": "https://upos-sz-mirrorcos.bilivideo.com/v1080_uw60.m4s"},
+							{"id": 80, "codecid": 7, "codecs": "avc1", "width": 2560, "height": 1080, "bandwidth": 3500000, "baseUrl": "https://upos-sz-mirrorcos.bilivideo.com/v1080_uw.m4s"},
+							{"id": 64, "codecid": 7, "codecs": "avc1", "width": 1706, "height": 720, "bandwidth": 1800000, "baseUrl": "https://upos-sz-mirrorcos.bilivideo.com/v720_uw.m4s"},
+						},
+					},
+				},
+			})
+		}), -1)
+
+		plan1080, err := client.PlayURL(context.Background(), "BV17x411w7KC", 1009, PlaySelectionOptions{
+			TargetQn: TargetQnForSetting("1080"),
+		})
+		if err != nil {
+			t.Fatalf("PlayURL(1080): %v", err)
+		}
+		if plan1080.Video.Quality != 116 || plan1080.Video.Width != 2560 || plan1080.Video.Height != 1080 {
+			t.Fatalf("expected 2560x1080 ultrawide 1080P60 (116) under videoQuality=1080, got %+v", plan1080.Video)
+		}
+		if !site.BilibiliVideoAllowedByTargetQn(80, 2560, 1080, 116) {
+			t.Fatal("BilibiliVideoAllowedByTargetQn must allow 2560x1080 under 1080 cap")
+		}
+		if site.BilibiliVideoAllowedByTargetQn(120, 2560, 1440, 116) {
+			t.Fatal("BilibiliVideoAllowedByTargetQn must still exclude 2560x1440 under 1080 cap")
+		}
+		if got := site.BilibiliTargetQnForVideo(0, 2560, 1080); got != 116 {
+			t.Fatalf("BilibiliTargetQnForVideo(0, 2560, 1080) = %d, want 116", got)
 		}
 	})
 

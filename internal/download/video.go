@@ -947,6 +947,8 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		stageRelToClean = stageRel
 	}
 
+	backfillBilibiliPartVideoFromSummary(&part.Video, summary, plan.Mode != "dash")
+
 	prevSnapshot := meta
 	applyVerifiedHeaderUpdates()
 	m.setFileProgress(t, "video", mp4Rel, "completed", summary.FileBytes, summary.FileBytes, 0)
@@ -1905,4 +1907,61 @@ func clearSubtitleMissing(meta *library.ItemMetadata, prefix string) {
 		}
 	}
 	meta.Missing = keep
+}
+
+// backfillBilibiliPartVideoFromSummary populates missing PartVideoInfo fields
+// (common on Bilibili durl fallback or bandwidth-omitted streams) from the
+// verified local MP4 MuxTrackSummary while preserving non-empty DASH metadata.
+func backfillBilibiliPartVideoFromSummary(v *library.PartVideoInfo, summary MuxTrackSummary, isDurl bool) {
+	if v == nil {
+		return
+	}
+	if v.Width <= 0 && summary.Width > 0 {
+		v.Width = summary.Width
+	}
+	if v.Height <= 0 && summary.Height > 0 {
+		v.Height = summary.Height
+	}
+	if strings.TrimSpace(v.FrameRate) == "" && summary.FPS > 0 {
+		v.FrameRate = strconv.Itoa(summary.FPS)
+	}
+	if v.Bitrate <= 0 && summary.Bitrate > 0 {
+		v.Bitrate = summary.Bitrate
+	}
+	rawCodec := summaryRawVideoCodec(summary)
+	if rawCodec != "" && (strings.TrimSpace(v.Codecs) == "" || (isDurl && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(v.Codecs)), strings.ToLower(rawCodec)))) {
+		v.Codecs = rawCodec
+		if id := bilibiliCodecIDFromCodec(rawCodec); id > 0 {
+			v.CodecID = id
+		}
+	} else if v.CodecID == 0 {
+		if id := bilibiliCodecIDFromCodec(firstNonEmptyStr(rawCodec, v.Codecs)); id > 0 {
+			v.CodecID = id
+		}
+	}
+}
+
+func summaryRawVideoCodec(s MuxTrackSummary) string {
+	for i, h := range s.Handlers {
+		if h == "vide" && i < len(s.Codecs) {
+			if c := strings.TrimSpace(s.Codecs[i]); c != "" {
+				return c
+			}
+		}
+	}
+	return ""
+}
+
+func bilibiliCodecIDFromCodec(codec string) int {
+	c := strings.ToLower(strings.TrimSpace(codec))
+	switch {
+	case strings.HasPrefix(c, "avc"), c == "h264":
+		return 7
+	case strings.HasPrefix(c, "hvc"), strings.HasPrefix(c, "hev"), strings.HasPrefix(c, "dvh"), c == "hevc", c == "h265":
+		return 12
+	case strings.HasPrefix(c, "av01"), c == "av1":
+		return 13
+	default:
+		return 0
+	}
 }

@@ -2054,14 +2054,11 @@ func xSingleVideoNeedsUpgradeEval(local library.ItemMetadata, plan WorkDownloadP
 		return true
 	}
 	dv := local.DouyinVideo
-	if dv.Bitrate == 0 && plan.Bitrate > 0 {
-		localPixels := int64(dv.Width) * int64(dv.Height)
-		planPixels := int64(plan.Width) * int64(plan.Height)
-		if localPixels == planPixels {
-			return true
-		}
-	}
-	return false
+	return xExtraVideoBitrateNeedsUpgrade(
+		dv.Width, dv.Height, dv.Bitrate,
+		plan.Width, plan.Height, plan.Bitrate,
+		plan.QualityName, plan.VideoGear,
+	)
 }
 
 func notePageVideoNeedsUpgrade(local *library.DouyinVideoInfo, remote PlannedNotePage) bool {

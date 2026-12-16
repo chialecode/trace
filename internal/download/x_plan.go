@@ -393,6 +393,7 @@ func (m *Manager) executeXSingleVideoTask(
 
 	// 2. Handle HLS-only videos before issuing any CDN request (x.md §15.1 #15).
 	if !sess.HasProtectedLocal() && len(progressiveURLs) == 0 && (plan.HLSOnly || sawHLS || isXPlanHLSOnly(plan)) {
+		m.setFileError(workTask, "video", videoRel, XHLSOnlyMissingReason)
 		missing = addMissingRecord(missing, videoRel, XHLSOnlyMissingReason)
 		t.Status = "partial"
 		t.ErrorMessage = summarizeMissingReasons(missing)
@@ -446,6 +447,7 @@ func (m *Manager) executeXSingleVideoTask(
 			durSec = prev.Duration
 		}
 	case sess.HasProtectedLocal() && len(progressiveURLs) == 0 && (plan.HLSOnly || sawHLS || isXPlanHLSOnly(plan)):
+		m.setFileError(workTask, "video", videoRel, XHLSOnlyMissingReason)
 		missing = append(missing, library.MissingRecord{Item: videoRel, Reason: XHLSOnlyMissingReason})
 	default:
 		refreshVideoURLs := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
@@ -458,7 +460,7 @@ func (m *Manager) executeXSingleVideoTask(
 			mp4s, _ := filterProgressiveXVideoURLs(fresh.VideoURLs)
 			return mp4s, nil
 		})
-		vidMedia, detectedCodec, vErr := m.cacheXSingleMP4Core(
+		vidMedia, vidSummary, vErr := m.cacheXSingleMP4Core(
 			ctx, workTask, workDir, prev, false, videoRel, progressiveURLs,
 			plan.DurationSec, plan.Width, plan.Height, false, plan.Transport, refreshVideoURLs, !sess.HasProtectedLocal(),
 		)
@@ -516,16 +518,17 @@ func (m *Manager) executeXSingleVideoTask(
 			mediaFiles = mergeMediaFiles(mediaFiles, []library.MediaFile{*vidMedia})
 			missing = clearMissingRecord(missing, videoRel)
 			durSec = vidMedia.Duration
-			// Preserve X API nominal tier-cap Bitrate (never overwrite with measured disk VBR).
+			// Preserve X API nominal tier-cap Bitrate (never overwrite with measured disk VBR),
+			// while persisting probed MP4 FPS when the X API omits frame rate.
 			dvInfo = &library.DouyinVideoInfo{
 				MediaID:        library.SanitizeMediaToken(plan.MediaID),
 				File:           videoRel,
 				Gear:           plan.VideoGear,
 				QualityName:    plan.QualityName,
-				Codec:          firstNonEmptyStr(detectedCodec, plan.Codec),
+				Codec:          firstNonEmptyStr(summaryPrimaryVideoCodec(vidSummary), plan.Codec),
 				Width:          vidMedia.Width,
 				Height:         vidMedia.Height,
-				FPS:            plan.FPS,
+				FPS:            firstPositiveInt(plan.FPS, vidSummary.FPS),
 				Bitrate:        plan.Bitrate,
 				AvailableGears: append([]string(nil), plan.AvailableGears...),
 			}
@@ -924,6 +927,7 @@ func (m *Manager) executeXPostTask(
 					reason := buildXPageHLSOnlyReason(prev, reusableLP, page, pageIdx, true)
 					return wrapRemoteDegradedMsg(formatQualityDowngradesMessage([]qualityDowngradeReason{reason}, "已保留本地 MP4"))
 				}
+				m.setFileError(workTask, "video", videoRel, XHLSOnlyMissingReason)
 				missing = append(missing, library.MissingRecord{Item: videoRel, Reason: XHLSOnlyMissingReason})
 				partialErrors = append(partialErrors, XHLSOnlyMissingReason)
 				notePages = append(notePages, rec)
@@ -941,6 +945,7 @@ func (m *Manager) executeXPostTask(
 
 			var vidMedia *library.MediaFile
 			var detectedCodec string
+			var detectedFPS int
 			var vErr error
 			if sess.HasProtectedLocal() && !sess.ForceOverwrite() && canReuseLocal && reusableLP.Video != "" {
 				if copied, rErr := copyLocalMediaToStageAs(prev, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
@@ -948,6 +953,7 @@ func (m *Manager) executeXPostTask(
 					vidMedia = copied
 					if reusableLP.VideoInfo != nil {
 						detectedCodec = reusableLP.VideoInfo.Codec
+						detectedFPS = reusableLP.VideoInfo.FPS
 					}
 				}
 			}
@@ -959,13 +965,17 @@ func (m *Manager) executeXPostTask(
 					}
 					return nil, nil
 				})
-				vidMedia, detectedCodec, vErr = m.cacheXSingleMP4(ctx, workTask, workDir, prev, sess.ExistsUnprotected(), videoRel, gifURLs, page.DurationSec, page.Width, page.Height, true, plan.Transport, refreshGIFVideo)
+				var vidSummary MuxTrackSummary
+				vidMedia, vidSummary, vErr = m.cacheXSingleMP4(ctx, workTask, workDir, prev, sess.ExistsUnprotected(), videoRel, gifURLs, page.DurationSec, page.Width, page.Height, true, plan.Transport, refreshGIFVideo)
+				detectedCodec = summaryPrimaryVideoCodec(vidSummary)
+				detectedFPS = vidSummary.FPS
 				if vErr != nil && sess.HasProtectedLocal() && canReuseLocal && reusableLP.Video != "" && ctx.Err() == nil && !isStorageError(vErr) {
 					if copied, rErr := copyLocalMediaToStageAllowModified(prev, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
 						copied.GIF = true
 						vidMedia, vErr = copied, nil
 						if reusableLP.VideoInfo != nil {
 							detectedCodec = reusableLP.VideoInfo.Codec
+							detectedFPS = reusableLP.VideoInfo.FPS
 						}
 					}
 				}
@@ -1006,7 +1016,7 @@ func (m *Manager) executeXPostTask(
 					Codec:       firstNonEmptyStr(detectedCodec, page.Codec),
 					Width:       rec.Width,
 					Height:      rec.Height,
-					FPS:         page.FPS,
+					FPS:         firstPositiveInt(page.FPS, detectedFPS),
 					Bitrate:     page.Bitrate,
 				}
 				mediaFiles = append(mediaFiles, *vidMedia)
@@ -1070,6 +1080,7 @@ func (m *Manager) executeXPostTask(
 					reason := buildXPageHLSOnlyReason(prev, reusableLP, page, pageIdx, false)
 					return wrapRemoteDegradedMsg(formatQualityDowngradesMessage([]qualityDowngradeReason{reason}, "已保留本地 MP4"))
 				}
+				m.setFileError(workTask, "video", videoRel, XHLSOnlyMissingReason)
 				missing = append(missing, library.MissingRecord{Item: videoRel, Reason: XHLSOnlyMissingReason})
 				partialErrors = append(partialErrors, XHLSOnlyMissingReason)
 				notePages = append(notePages, rec)
@@ -1086,7 +1097,7 @@ func (m *Manager) executeXPostTask(
 			}
 
 			var vidMedia *library.MediaFile
-			var detectedCodec string
+			var vidSummary MuxTrackSummary
 			var vErr error
 			reusedLocalVideo := false
 			prevPageW, prevPageH := 0, 0
@@ -1118,7 +1129,7 @@ func (m *Manager) executeXPostTask(
 					}
 					return nil, nil
 				})
-				vidMedia, detectedCodec, vErr = m.cacheXSingleMP4(ctx, workTask, workDir, prev, sess.ExistsUnprotected(), videoRel, progressiveURLs, page.DurationSec, page.Width, page.Height, false, plan.Transport, refreshPageVideo)
+				vidMedia, vidSummary, vErr = m.cacheXSingleMP4(ctx, workTask, workDir, prev, sess.ExistsUnprotected(), videoRel, progressiveURLs, page.DurationSec, page.Width, page.Height, false, plan.Transport, refreshPageVideo)
 				if vErr == nil && vidMedia != nil && sess.ShouldPreserveMonotonic() && canReuseLocal &&
 					reusableLP.Video != "" && mediaIsValid(prev, reusableLP.Video) &&
 					prevPageW > 0 && prevPageH > 0 &&
@@ -1189,16 +1200,17 @@ func (m *Manager) executeXPostTask(
 						Height:  rec.Height,
 					}
 				} else {
-					// Preserve X API nominal tier-cap Bitrate (never overwrite with measured disk VBR).
+					// Preserve X API nominal tier-cap Bitrate (never overwrite with measured disk VBR),
+					// while persisting probed MP4 FPS when the X API omits frame rate.
 					rec.VideoInfo = &library.DouyinVideoInfo{
 						MediaID:     cleanPageMediaID,
 						File:        vidMedia.Path,
 						Gear:        page.Gear,
 						QualityName: page.QualityName,
-						Codec:       firstNonEmptyStr(detectedCodec, page.Codec),
+						Codec:       firstNonEmptyStr(summaryPrimaryVideoCodec(vidSummary), page.Codec),
 						Width:       rec.Width,
 						Height:      rec.Height,
-						FPS:         page.FPS,
+						FPS:         firstPositiveInt(page.FPS, vidSummary.FPS),
 						Bitrate:     page.Bitrate,
 					}
 				}
@@ -1761,9 +1773,39 @@ func copyXLocalImageToStage(previous library.ItemMetadata, srcRel, dstStem, role
 	return copied, nil
 }
 
+// xExtraVideoBitrateNeedsUpgrade covers X-specific bitrate upgrade cases not handled
+// by generic videoStreamSpecsNeedUpgrade:
+//  1. Legacy local X metadata with Bitrate == 0 at equal pixel dimensions.
+//  2. Dimensionless remote X variants (remotePixels == 0 && remoteTier == 0) with a
+//     strictly higher nominal bitrate than a dimensioned local video (protected by
+//     the post-download pixel non-downgrade guard in cacheXSingleVideo/cacheXMixedPost).
+func xExtraVideoBitrateNeedsUpgrade(
+	localW, localH int,
+	localBitrate int64,
+	remoteW, remoteH int,
+	remoteBitrate int64,
+	remoteQuality, remoteGear string,
+) bool {
+	if remoteBitrate <= 0 {
+		return false
+	}
+	localPixels := int64(localW) * int64(localH)
+	remotePixels := int64(remoteW) * int64(remoteH)
+	if localBitrate == 0 && localPixels == remotePixels {
+		return true
+	}
+	if localPixels > 0 && remotePixels == 0 &&
+		normalizedVideoResolutionTier(remoteW, remoteH, remoteQuality, remoteGear) == 0 &&
+		remoteBitrate > localBitrate {
+		return true
+	}
+	return false
+}
+
 // xSingleVideoNeedsUpgrade checks whether a planned X single-video stream upgrades
 // local video.mp4, additionally allowing same-resolution bitrate upgrades when
-// legacy local.DouyinVideo.Bitrate == 0 (while preserving X nominal tier-cap bitrate).
+// legacy local.DouyinVideo.Bitrate == 0 and dimensionless high-bitrate X variants
+// (while preserving X nominal tier-cap bitrate).
 func xSingleVideoNeedsUpgrade(local library.ItemMetadata, plan WorkDownloadPlan) bool {
 	if planUpgradesSingleVideo(local, plan) {
 		return true
@@ -1772,19 +1814,17 @@ func xSingleVideoNeedsUpgrade(local library.ItemMetadata, plan WorkDownloadPlan)
 		return true
 	}
 	dv := local.DouyinVideo
-	if dv.Bitrate == 0 && plan.Bitrate > 0 {
-		localPixels := int64(dv.Width) * int64(dv.Height)
-		planPixels := int64(plan.Width) * int64(plan.Height)
-		if localPixels == planPixels {
-			return true
-		}
-	}
-	return false
+	return xExtraVideoBitrateNeedsUpgrade(
+		dv.Width, dv.Height, dv.Bitrate,
+		plan.Width, plan.Height, plan.Bitrate,
+		plan.QualityName, plan.VideoGear,
+	)
 }
 
 // xNotePageVideoNeedsUpgrade checks whether a planned X mixed-post video page
-// upgrades local NotePageRecord.VideoInfo, allowing legacy VideoInfo == nil and
-// same-resolution upgrades when local.Bitrate == 0.
+// upgrades local NotePageRecord.VideoInfo, allowing legacy VideoInfo == nil,
+// same-resolution upgrades when local.Bitrate == 0, and dimensionless high-bitrate
+// X variants.
 func xNotePageVideoNeedsUpgrade(local *library.DouyinVideoInfo, remote PlannedNotePage) bool {
 	if local == nil {
 		return true
@@ -1792,15 +1832,12 @@ func xNotePageVideoNeedsUpgrade(local *library.DouyinVideoInfo, remote PlannedNo
 	if notePageVideoNeedsUpgrade(local, remote) {
 		return true
 	}
-	if local.Bitrate == 0 && remote.Bitrate > 0 {
-		remoteW, remoteH := remote.effectiveVideoDims()
-		localPixels := int64(local.Width) * int64(local.Height)
-		remotePixels := int64(remoteW) * int64(remoteH)
-		if localPixels == remotePixels {
-			return true
-		}
-	}
-	return false
+	remoteW, remoteH := remote.effectiveVideoDims()
+	return xExtraVideoBitrateNeedsUpgrade(
+		local.Width, local.Height, local.Bitrate,
+		remoteW, remoteH, remote.Bitrate,
+		remote.QualityName, remote.Gear,
+	)
 }
 
 func (m *Manager) cacheXSingleMP4(
@@ -1816,7 +1853,7 @@ func (m *Manager) cacheXSingleMP4(
 	isGIF bool,
 	transport site.MediaTransportSpec,
 	refreshURLs func() ([]string, error),
-) (*library.MediaFile, string, error) {
+) (*library.MediaFile, MuxTrackSummary, error) {
 	return m.cacheXSingleMP4Core(ctx, t, itemDir, previous, exists, relPath, urls, expectedDuration, fallbackW, fallbackH, isGIF, transport, refreshURLs, false)
 }
 
@@ -1834,7 +1871,7 @@ func (m *Manager) cacheXSingleMP4Core(
 	transport site.MediaTransportSpec,
 	refreshURLs func() ([]string, error),
 	markInterrupted bool,
-) (*library.MediaFile, string, error) {
+) (*library.MediaFile, MuxTrackSummary, error) {
 	inSwapStage := isSwapStageDir(itemDir)
 	if exists && !inSwapStage && mediaIsValid(previous, relPath) {
 		for _, mf := range previous.Media {
@@ -1844,7 +1881,7 @@ func (m *Manager) cacheXSingleMP4Core(
 				}
 				m.setFileProgress(t, "video", relPath, "completed", mf.Bytes, mf.Bytes, 0)
 				cp := mf
-				return &cp, "", nil
+				return &cp, MuxTrackSummary{}, nil
 			}
 		}
 	}
@@ -1854,14 +1891,14 @@ func (m *Manager) cacheXSingleMP4Core(
 	}
 	fullPath, err := library.ResolveItemPath(itemDir, targetRel)
 	if err != nil {
-		return nil, "", err
+		return nil, MuxTrackSummary{}, err
 	}
 	if !inSwapStage {
 		if err := m.claimTaskFile(t, itemDir, relPath, fullPath); err != nil {
-			return nil, "", err
+			return nil, MuxTrackSummary{}, err
 		}
 	} else if err := os.MkdirAll(filepath.Dir(fullPath), 0o700); err != nil {
-		return nil, "", err
+		return nil, MuxTrackSummary{}, err
 	}
 	m.setFileProgress(t, "video", relPath, "downloading", 0, 0, 0)
 	rawRel := targetRel + stageSuffix
@@ -1875,7 +1912,7 @@ func (m *Manager) cacheXSingleMP4Core(
 		} else {
 			m.setFileProgress(t, "video", relPath, "failed", 0, 0, 0)
 		}
-		return nil, "", err
+		return nil, MuxTrackSummary{}, err
 	}
 	var verifyDownloaded, verifyTotal int64
 	if markInterrupted && t != nil {
@@ -1889,13 +1926,13 @@ func (m *Manager) cacheXSingleMP4Core(
 			m.removeTempTaskProgress(t, rawRel)
 			m.setFileProgress(t, "video", relPath, "failed", 0, 0, 0)
 		}
-		return nil, "", vErr
+		return nil, MuxTrackSummary{}, vErr
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, "", err
+		return nil, MuxTrackSummary{}, err
 	}
 	if err := os.Rename(stagingPath, fullPath); err != nil {
-		return nil, "", err
+		return nil, MuxTrackSummary{}, err
 	}
 	m.removeTempTaskProgress(t, rawRel)
 	dur := int(math.Round(summary.DurationSec))
@@ -1919,7 +1956,7 @@ func (m *Manager) cacheXSingleMP4Core(
 		Width:    w,
 		Height:   h,
 		Duration: dur,
-	}, summaryPrimaryVideoCodec(summary), nil
+	}, summary, nil
 }
 
 func resolveXIdentity(planItemKey, targetID string) (itemKind, rawID, itemKey, plannerTarget string, err error) {

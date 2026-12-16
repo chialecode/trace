@@ -1207,6 +1207,8 @@ func (m *Manager) stageSingleBilibiliPart(
 		}
 	}
 
+	backfillBilibiliPartVideoFromSummary(&part.Video, summary, plan.Mode != "dash")
+
 	outFiles = append(outFiles, library.MediaFile{
 		Role:     "video",
 		Path:     mp4Rel,
