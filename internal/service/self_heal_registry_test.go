@@ -96,6 +96,7 @@ func newIdleSelfHealTestBackend(t *testing.T, clockTime time.Time) (*Backend, st
 			selfHealMarkerWeiboVideoValidationBackfillV1:       {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
 			selfHealMarkerStockXUnidentifiedQuoteRecheckSeedV1: {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
 			selfHealMarkerMP4ElstDurationBackfillV1:            {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
+			selfHealMarkerVideoQualityMetadataBackfillV1:       {CompletedAt: clockTime.Add(-24 * time.Hour).Format(time.RFC3339)},
 		},
 	}
 	if err := storage.WriteJSONAtomic(filepath.Join(loc.DataDir, selfHealFileName), preMarkers, 0o600); err != nil {
@@ -134,6 +135,7 @@ func TestDefaultStockMetadataHealPassesRegistryValid(t *testing.T) {
 		selfHealMarkerWeiboVideoValidationBackfillV1,
 		selfHealMarkerStockXUnidentifiedQuoteRecheckSeedV1,
 		selfHealMarkerMP4ElstDurationBackfillV1,
+		selfHealMarkerVideoQualityMetadataBackfillV1,
 	}
 	if len(passes1) != len(wantMarkers) {
 		t.Fatalf("defaultStockMetadataHealPasses len = %d, want %d", len(passes1), len(wantMarkers))
@@ -923,6 +925,7 @@ func TestStockMetadataHealRunnerRealPassesCoalesceAndNewBackendNonBlocking(t *te
 		selfHealMarkerWeiboVideoValidationBackfillV1,
 		selfHealMarkerStockXUnidentifiedQuoteRecheckSeedV1,
 		selfHealMarkerMP4ElstDurationBackfillV1,
+		selfHealMarkerVideoQualityMetadataBackfillV1,
 	} {
 		if !b.selfHeal.hasMarker(m) {
 			t.Fatalf("missing expected Phase 2A marker %q", m)

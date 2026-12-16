@@ -558,6 +558,7 @@ func TestStockSelfHealDouyinWeiboRetryRecheckSeedOnceAndOffline(t *testing.T) {
 			selfHealMarkerBiliVideoTextHistoryBackfillV1: {CompletedAt: nowStart.Add(-48 * time.Hour).Format(time.RFC3339)},
 			selfHealMarkerStockQualityRecheckSeedV1:      {CompletedAt: nowStart.Add(-48 * time.Hour).Format(time.RFC3339)},
 			selfHealMarkerStockBiliProbedRecheckSeedV1:   {CompletedAt: nowStart.Add(-48 * time.Hour).Format(time.RFC3339)},
+			selfHealMarkerVideoQualityMetadataBackfillV1: {CompletedAt: nowStart.Add(-48 * time.Hour).Format(time.RFC3339)},
 		},
 	}
 	if err := storage.WriteJSONAtomic(filepath.Join(loc.DataDir, selfHealFileName), preSH, 0o600); err != nil {

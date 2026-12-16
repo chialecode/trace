@@ -93,6 +93,14 @@ const (
 	// false-positive duration-change conflicts).
 	selfHealMarkerMP4ElstDurationBackfillV1 = "mp4_elst_duration_backfill_v1"
 
+	// selfHealMarkerVideoQualityMetadataBackfillV1 gates the one-time startup
+	// stock self-heal pass that lazily probes on-disk MP4 headers to backfill
+	// strictly missing video quality metadata (X/Douyin FPS, Bilibili/Weibo
+	// Bitrate, Douyin notePages[].VideoInfo) and releases stuck historical
+	// quality-recheck traps (Douyin gear/quality mismatch, legacy empty-reason
+	// originalState, and Bilibili premature QualityRecheckedAt before PubTs+72h).
+	selfHealMarkerVideoQualityMetadataBackfillV1 = "video_quality_metadata_backfill_v1"
+
 	// QuarantineNoticeSourceSwapRecovery identifies quarantine notices produced
 	// by interrupted swap recovery / startup self-heal (#291).
 	QuarantineNoticeSourceSwapRecovery = "swap_recovery"

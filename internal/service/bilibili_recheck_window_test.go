@@ -806,6 +806,7 @@ func TestBilibiliStockSelfHealSelectionGateReleaseAndExecution(t *testing.T) {
 			selfHealMarkerMediaIDOfflineBackfillV2:       {CompletedAt: nowStart.Add(-48 * time.Hour).Format(time.RFC3339)},
 			selfHealMarkerBiliVideoTextHistoryBackfillV1: {CompletedAt: nowStart.Add(-48 * time.Hour).Format(time.RFC3339)},
 			selfHealMarkerStockQualityRecheckSeedV1:      {CompletedAt: nowStart.Add(-48 * time.Hour).Format(time.RFC3339)},
+			selfHealMarkerVideoQualityMetadataBackfillV1: {CompletedAt: nowStart.Add(-48 * time.Hour).Format(time.RFC3339)},
 		},
 	}
 	if err := storage.WriteJSONAtomic(filepath.Join(loc.DataDir, selfHealFileName), preMarkers, 0o600); err != nil {

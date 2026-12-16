@@ -32,6 +32,7 @@ func defaultStockMetadataHealPasses() []stockMetadataHealPass {
 		&weiboVideoValidationBackfillPass{},
 		&stockXUnidentifiedQuoteRecheckSeedPass{},
 		&mp4ElstDurationBackfillPass{},
+		&videoQualityMetadataBackfillPass{},
 	}
 }
 
