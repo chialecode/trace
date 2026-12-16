@@ -144,19 +144,8 @@ func isOwnedImageCandidate(t *Task, itemDir string, previous library.ItemMetadat
 			}
 		}
 	}
-	if t != nil {
-		for _, f := range t.Files {
-			if taskFileIdentity(f.Path) == taskFileIdentity(rel) && taskFileOwned(f) {
-				return true
-			}
-		}
-		if t.ProgressOwner != nil {
-			for _, f := range t.ProgressOwner.Files {
-				if taskFileIdentity(f.Path) == taskFileIdentity(t.ProgressPrefix+rel) && strings.EqualFold(f.ItemDir, itemDir) && taskFileOwned(f) {
-					return true
-				}
-			}
-		}
+	if t.fileLedger().ownsRel(itemDir, rel) {
+		return true
 	}
 	// Lazily inspect on-disk item.json inside itemDir at most once per slot check.
 	if !*diskLoaded {

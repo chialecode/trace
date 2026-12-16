@@ -49,6 +49,7 @@ func videoVia(root, itemDir string, detail site.VideoDetail, t *Task) *library.I
 
 type partCacheOutcome struct {
 	upgraded            bool
+	partial             bool
 	partDegraded        bool
 	degradedReason      *qualityDowngradeReason
 	availableDowngraded bool
@@ -281,6 +282,9 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 			}
 		}
 		if result == nil && len(meta.Missing) > 0 {
+			if outcome != nil {
+				outcome.partial = true
+			}
 			t.Status = "partial"
 		}
 	}()
@@ -1082,11 +1086,6 @@ func (m *Manager) executeSupplementTask(ctx context.Context, t *Task) error {
 		library.RecordTextHistoryOnUpdate(&meta, detail.Title, detail.Desc, "video_supplement", time.Now().UTC())
 	}
 
-	defer func() {
-		if len(meta.Missing) > 0 {
-			t.Status = "partial"
-		}
-	}()
 	m.mu.Lock()
 	cfg := m.dlSettings
 	m.mu.Unlock()
@@ -1132,7 +1131,13 @@ func (m *Manager) executeSupplementTask(ctx context.Context, t *Task) error {
 	// Do NOT stamp RecheckedAt or UpgradeCheckedAt here (#298): supplement only
 	// fetches danmaku/subtitles/chapters/cover and never probes PlayURL streams.
 	// Gate C's 7-day cooldown must apply only to genuine quality recheck outcomes.
-	return m.saveVideoManifest(t, &meta, stampV3)
+	if err := m.saveVideoManifest(t, &meta, stampV3); err != nil {
+		return err
+	}
+	if len(meta.Missing) > 0 {
+		t.Status = "partial"
+	}
+	return nil
 }
 
 func (m *Manager) executeUpgradeTask(ctx context.Context, t *Task) error {
@@ -1241,7 +1246,7 @@ func (m *Manager) executeUpgradeTask(ctx context.Context, t *Task) error {
 		if outcome.availableDowngraded {
 			anyPartDowngrade = true
 		}
-		if child.Status == "partial" {
+		if outcome.partial || child.Status == "partial" {
 			anyPartPartial = true
 		}
 	}

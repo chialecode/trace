@@ -188,46 +188,9 @@ func (tr *protectedTempTracker) cleanupOnFailure(ctx context.Context, err error)
 	}
 	pageTempPrefix := storage.TempPrefix + fmt.Sprintf("P%02d.", tr.localPage)
 	stageID := taskFileIdentity(tr.mp4Rel + stageSuffix)
-	matchesPageTemp := func(rel string) bool {
-		cleanRel := taskFileIdentity(rel)
-		if !isTempStagingPath(cleanRel) {
-			return false
-		}
-		return strings.HasPrefix(cleanRel, pageTempPrefix) || cleanRel == stageID
-	}
-	var ownedPageTemps []string
-	seen := make(map[string]bool)
-	collectOwned := func(files []TaskFileProgress, defaultRoot, stripPrefix string) {
-		for _, f := range files {
-			if !taskFileOwned(f) {
-				continue
-			}
-			fileRoot := defaultRoot
-			if f.ItemDir != "" {
-				fileRoot = f.ItemDir
-			}
-			if !sameTaskDir(fileRoot, tr.itemDir) {
-				continue
-			}
-			rel := filepath.ToSlash(strings.TrimSpace(f.Path))
-			if stripPrefix != "" {
-				if !strings.HasPrefix(rel, stripPrefix) {
-					continue
-				}
-				rel = strings.TrimPrefix(rel, stripPrefix)
-			}
-			rel = taskFileIdentity(rel)
-			if !matchesPageTemp(rel) || seen[rel] {
-				continue
-			}
-			seen[rel] = true
-			ownedPageTemps = append(ownedPageTemps, rel)
-		}
-	}
-	collectOwned(tr.task.Files, tr.task.ItemDir, "")
-	if tr.task.ProgressOwner != nil {
-		collectOwned(tr.task.ProgressOwner.Files, tr.task.ProgressOwner.ItemDir, tr.task.ProgressPrefix)
-	}
+	ownedPageTemps := tr.task.fileLedger().ownedMatchingRels(tr.itemDir, func(rel string) bool {
+		return isTempStagingPath(rel) && (strings.HasPrefix(rel, pageTempPrefix) || rel == stageID)
+	})
 	for _, rel := range ownedPageTemps {
 		tr.mgr.removeProtectedTempFile(tr.task, tr.itemDir, rel)
 	}
@@ -832,39 +795,7 @@ func (m *Manager) removeProtectedTempFile(t *Task, itemDir, rel string) {
 }
 
 func taskOwnsRel(t *Task, itemDir, rel string) bool {
-	if t == nil || strings.TrimSpace(rel) == "" {
-		return false
-	}
-	relID := taskFileIdentity(rel)
-	sameTaskRoot := t.ItemDir == "" || sameTaskDir(t.ItemDir, itemDir)
-	for _, f := range t.Files {
-		fileRoot := t.ItemDir
-		if f.ItemDir != "" {
-			fileRoot = f.ItemDir
-		}
-		if fileRoot != "" && itemDir != "" && !sameTaskDir(fileRoot, itemDir) {
-			continue
-		}
-		if !sameTaskRoot && f.ItemDir == "" {
-			continue
-		}
-		if taskFileIdentity(f.Path) == relID && taskFileOwned(f) {
-			return true
-		}
-	}
-	if t.ProgressOwner != nil {
-		ownerRelID := taskFileIdentity(t.ProgressPrefix + rel)
-		for _, f := range t.ProgressOwner.Files {
-			fileRoot := t.ProgressOwner.ItemDir
-			if f.ItemDir != "" {
-				fileRoot = f.ItemDir
-			}
-			if taskFileIdentity(f.Path) == ownerRelID && sameTaskDir(fileRoot, itemDir) && taskFileOwned(f) {
-				return true
-			}
-		}
-	}
-	return false
+	return t.fileLedger().ownsRel(itemDir, rel)
 }
 
 func hasNonEmptyPartFile(finalPath string) bool {
