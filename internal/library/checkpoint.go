@@ -84,6 +84,10 @@ func (s *Store) SaveRecordingCheckpointIndexOnly(itemDir string, meta ItemMetada
 		s.mu.Unlock()
 		return ItemMetadata{}, err
 	}
+	// Intentionally bump mutationSeq without catalogSeq: index-only live
+	// checkpoints only refresh pending segment progress on an existing live
+	// item and never change site/kind/author/via/archivedOf/pub_ts/total_bytes,
+	// so memoized catalog aggregates (Statistics, CountCachedWorks) stay warm.
 	s.mutationSeq++
 	callbacks := slices.Clone(s.onSaved)
 	s.mu.Unlock()

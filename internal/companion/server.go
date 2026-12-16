@@ -260,6 +260,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		body = raw
 	}
 
+	if r.Context().Err() != nil {
+		return
+	}
 	s.routeAuthed(w, r, rel, body, dev, ipStr)
 }
 
@@ -405,7 +408,7 @@ func (s *Server) routeAuthed(w http.ResponseWriter, r *http.Request, rel string,
 	switch {
 	// ---- Read-only endpoints (design §5.2) ----
 	case rel == "status" && r.Method == http.MethodGet:
-		s.handleStatus(w)
+		s.handleStatus(w, r)
 	case rel == "feed" && r.Method == http.MethodGet:
 		s.handleFeed(w, r)
 	case rel == "feed/subscriptions" && r.Method == http.MethodGet:
@@ -426,9 +429,9 @@ func (s *Server) routeAuthed(w http.ResponseWriter, r *http.Request, rel string,
 		}
 		s.handleLibraryItem(w, key)
 	case rel == "subscriptions" && r.Method == http.MethodGet:
-		s.handleSubscriptions(w)
+		s.handleSubscriptions(w, r)
 	case rel == "subscriptions/accounts" && r.Method == http.MethodGet:
-		s.handleSubscriptionsAccounts(w)
+		s.handleSubscriptionsAccounts(w, r)
 	case strings.HasPrefix(rel, "subscriptions/") && strings.HasSuffix(rel, "/tags") && r.Method == http.MethodPut:
 		rawID := strings.TrimSuffix(strings.TrimPrefix(rel, "subscriptions/"), "/tags")
 		id, err := url.PathUnescape(rawID)
@@ -436,16 +439,16 @@ func (s *Server) routeAuthed(w http.ResponseWriter, r *http.Request, rel string,
 			writeError(w, http.StatusBadRequest, companionapi.CodeBadRequest, "订阅编号不正确", nil)
 			return
 		}
-		s.handleUpdateSubscriptionTags(w, strings.TrimSpace(id), body)
+		s.handleUpdateSubscriptionTags(w, r, strings.TrimSpace(id), body)
 	case strings.HasPrefix(rel, "subscriptions/") && r.Method == http.MethodGet:
 		id, err := url.PathUnescape(strings.TrimPrefix(rel, "subscriptions/"))
 		if err != nil || strings.TrimSpace(id) == "" {
 			writeError(w, http.StatusBadRequest, companionapi.CodeBadRequest, "订阅编号不正确", nil)
 			return
 		}
-		s.handleSubscriptionDetail(w, id)
+		s.handleSubscriptionDetail(w, r, id)
 	case rel == "tasks/downloads" && r.Method == http.MethodGet:
-		s.handleDownloadTasks(w)
+		s.handleDownloadTasks(w, r)
 	case rel == "tasks/downloads/clear-finished" && r.Method == http.MethodPost:
 		s.handleClearFinishedDownloads(w)
 	case rel == "tasks/downloads/keep-local-degraded" && r.Method == http.MethodPost:
@@ -464,9 +467,9 @@ func (s *Server) routeAuthed(w http.ResponseWriter, r *http.Request, rel string,
 	case strings.HasPrefix(rel, "tasks/queues/") && r.Method == http.MethodPost:
 		s.handleCacheQueueAction(w, strings.TrimPrefix(rel, "tasks/queues/"))
 	case rel == "live/recordings" && r.Method == http.MethodGet:
-		s.handleLiveRecordings(w)
+		s.handleLiveRecordings(w, r)
 	case rel == "live/incidents" && r.Method == http.MethodGet:
-		s.handleLiveIncidents(w)
+		s.handleLiveIncidents(w, r)
 	case rel == "live/start" && r.Method == http.MethodPost:
 		s.handleLiveStart(w, r, body)
 	case strings.HasPrefix(rel, "live/recordings/") && strings.HasSuffix(rel, "/stop") && r.Method == http.MethodPost:
@@ -478,7 +481,7 @@ func (s *Server) routeAuthed(w http.ResponseWriter, r *http.Request, rel string,
 		}
 		s.handleLiveStop(w, id)
 	case rel == "checks/plan" && r.Method == http.MethodGet:
-		s.handleCheckPlan(w)
+		s.handleCheckPlan(w, r)
 	case rel == "checks" && r.Method == http.MethodPost:
 		s.handleChecksStart(w, body)
 	case rel == "checks/account" && r.Method == http.MethodPost:
@@ -507,7 +510,10 @@ func (s *Server) routeAuthed(w http.ResponseWriter, r *http.Request, rel string,
 	}
 }
 
-func (s *Server) handleStatus(w http.ResponseWriter) {
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Context().Err() != nil {
+		return
+	}
 	now := s.now()
 	statuses := s.backend.Statuses()
 	sites := make([]companionapi.SiteAuthStatus, 0, len(site.All()))
@@ -551,6 +557,9 @@ func (s *Server) handleStatus(w http.ResponseWriter) {
 
 	var downloadBadge, failedDownloads, activeRecordings, pendingConflicts int
 	if loggedIn {
+		if r.Context().Err() != nil {
+			return
+		}
 		if tasks, err := s.backend.ListDownloadTasks(); err == nil {
 			for _, t := range tasks {
 				switch t.Status {
@@ -658,6 +667,9 @@ func (s *Server) handleFeed(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if r.Context().Err() != nil {
+		return
+	}
 	page, err := s.backend.FeedPage(req)
 	if err != nil {
 		writeServiceError(w, err)
@@ -666,6 +678,9 @@ func (s *Server) handleFeed(w http.ResponseWriter, r *http.Request) {
 
 	items := make([]companionapi.FeedItem, 0, len(page.Items))
 	for _, fe := range page.Items {
+		if r.Context().Err() != nil {
+			return
+		}
 		item := s.buildFeedItem(fe, subByAccount)
 		items = append(items, item)
 	}
@@ -757,12 +772,21 @@ func (s *Server) handleFeedSubscriptions(w http.ResponseWriter, r *http.Request)
 	if siteFilter == "" {
 		siteFilter = "all"
 	}
+	if r.Context().Err() != nil {
+		return
+	}
 	subs, err := s.backend.ListSubscriptions()
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
+	if r.Context().Err() != nil {
+		return
+	}
 	stats, _ := s.backend.LibraryStatistics()
+	if r.Context().Err() != nil {
+		return
+	}
 	uiSt := s.backend.GetUIState()
 	liveAccounts := s.backend.ListLiveAccounts()
 
@@ -781,6 +805,9 @@ func (s *Server) handleFeedSubscriptions(w http.ResponseWriter, r *http.Request)
 
 	var rows []companionapi.FeedSubscriptionRow
 	for _, sub := range subs {
+		if r.Context().Err() != nil {
+			return
+		}
 		var maxTs int64
 		isLive := false
 		isRec := false
@@ -992,11 +1019,12 @@ func (s *Server) handleLibraryList(w http.ResponseWriter, r *http.Request) {
 	siteFilter := strings.ToLower(strings.TrimSpace(q.Get("site")))
 
 	filter := library.FeedFilter{
-		Site:    siteFilter,
-		Kind:    kind,
-		Keyword: strings.TrimSpace(q.Get("q")),
-		Limit:   limit + 1,
-		Offset:  offset,
+		Site:     siteFilter,
+		Kind:     kind,
+		Keyword:  strings.TrimSpace(q.Get("q")),
+		MetaOnly: true,
+		Limit:    limit + 1,
+		Offset:   offset,
 	}
 	if kind == "image" || kind == "video" {
 		filter.ExcludeForward = true
@@ -1032,6 +1060,9 @@ func (s *Server) handleLibraryList(w http.ResponseWriter, r *http.Request) {
 		filter.AuthorRefs = []library.AuthorRef{{Site: authorSite, UID: uid}}
 	}
 
+	if r.Context().Err() != nil {
+		return
+	}
 	rawItems, err := s.backend.ListLibraryItems(filter)
 	if err != nil {
 		writeServiceError(w, err)
@@ -1057,6 +1088,9 @@ func (s *Server) handleLibraryList(w http.ResponseWriter, r *http.Request) {
 		resp.NextOffset = offset + len(items)
 	}
 	if q.Get("includeAuthors") == "1" || q.Get("includeAuthors") == "true" {
+		if r.Context().Err() != nil {
+			return
+		}
 		resp.Authors = s.buildLibraryAuthors(subs, siteFilter)
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -1190,8 +1224,8 @@ func (s *Server) handleLibraryItem(w http.ResponseWriter, key string) {
 	writeJSON(w, http.StatusOK, detail)
 }
 
-func (s *Server) handleSubscriptions(w http.ResponseWriter) {
-	if !s.requireAnyLogin(w) {
+func (s *Server) handleSubscriptions(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAnyLogin(w) || r.Context().Err() != nil {
 		return
 	}
 	subs, err := s.backend.ListSubscriptions()
@@ -1199,12 +1233,15 @@ func (s *Server) handleSubscriptions(w http.ResponseWriter) {
 		writeServiceError(w, err)
 		return
 	}
-	items := s.mapSubscriptions(subs)
+	items := s.mapSubscriptions(r.Context(), subs)
+	if r.Context().Err() != nil {
+		return
+	}
 	writeJSON(w, http.StatusOK, companionapi.SubscriptionsResponse{Items: items})
 }
 
-func (s *Server) handleSubscriptionDetail(w http.ResponseWriter, id string) {
-	if !s.requireAnyLogin(w) {
+func (s *Server) handleSubscriptionDetail(w http.ResponseWriter, r *http.Request, id string) {
+	if !s.requireAnyLogin(w) || r.Context().Err() != nil {
 		return
 	}
 	subs, err := s.backend.ListSubscriptions()
@@ -1214,7 +1251,10 @@ func (s *Server) handleSubscriptionDetail(w http.ResponseWriter, id string) {
 	}
 	for _, sub := range subs {
 		if sub.ID == id {
-			mapped := s.mapSubscriptions([]subscription.Subscription{sub})
+			mapped := s.mapSubscriptions(r.Context(), []subscription.Subscription{sub})
+			if r.Context().Err() != nil {
+				return
+			}
 			writeJSON(w, http.StatusOK, companionapi.SubscriptionDetailResponse{Subscription: mapped[0]})
 			return
 		}
@@ -1222,7 +1262,7 @@ func (s *Server) handleSubscriptionDetail(w http.ResponseWriter, id string) {
 	writeError(w, http.StatusNotFound, companionapi.CodeNotFound, "找不到这个订阅", nil)
 }
 
-func (s *Server) handleUpdateSubscriptionTags(w http.ResponseWriter, id string, body []byte) {
+func (s *Server) handleUpdateSubscriptionTags(w http.ResponseWriter, r *http.Request, id string, body []byte) {
 	if !s.requireAnyLogin(w) {
 		return
 	}
@@ -1289,12 +1329,15 @@ func (s *Server) handleUpdateSubscriptionTags(w http.ResponseWriter, id string, 
 		writeServiceError(w, err)
 		return
 	}
-	mapped := s.mapSubscriptions([]subscription.Subscription{updated})
+	mapped := s.mapSubscriptions(r.Context(), []subscription.Subscription{updated})
+	if r.Context().Err() != nil {
+		return
+	}
 	writeJSON(w, http.StatusOK, companionapi.SubscriptionDetailResponse{Subscription: mapped[0]})
 }
 
-func (s *Server) handleSubscriptionsAccounts(w http.ResponseWriter) {
-	if !s.requireAnyLogin(w) {
+func (s *Server) handleSubscriptionsAccounts(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAnyLogin(w) || r.Context().Err() != nil {
 		return
 	}
 	subs, err := s.backend.ListSubscriptions()
@@ -1302,7 +1345,10 @@ func (s *Server) handleSubscriptionsAccounts(w http.ResponseWriter) {
 		writeServiceError(w, err)
 		return
 	}
-	mapped := s.mapSubscriptions(subs)
+	mapped := s.mapSubscriptions(r.Context(), subs)
+	if r.Context().Err() != nil {
+		return
+	}
 	var all []companionapi.SubscriptionAccountDTO
 	for _, sub := range mapped {
 		all = append(all, sub.Accounts...)
@@ -1313,8 +1359,14 @@ func (s *Server) handleSubscriptionsAccounts(w http.ResponseWriter) {
 	writeJSON(w, http.StatusOK, companionapi.AllAccountsResponse{Items: all})
 }
 
-func (s *Server) mapSubscriptions(subs []subscription.Subscription) []companionapi.SubscriptionDTO {
+func (s *Server) mapSubscriptions(ctx context.Context, subs []subscription.Subscription) []companionapi.SubscriptionDTO {
+	if ctx != nil && ctx.Err() != nil {
+		return nil
+	}
 	works := s.backend.SubscriptionAccountWorks()
+	if ctx != nil && ctx.Err() != nil {
+		return nil
+	}
 	liveAccounts := s.backend.ListLiveAccounts()
 	liveByAcct := make(map[string]service.LiveAccountState, len(liveAccounts))
 	for _, la := range liveAccounts {
@@ -1327,6 +1379,9 @@ func (s *Server) mapSubscriptions(subs []subscription.Subscription) []companiona
 
 	out := make([]companionapi.SubscriptionDTO, 0, len(subs))
 	for _, sub := range subs {
+		if ctx != nil && ctx.Err() != nil {
+			return nil
+		}
 		dto := companionapi.SubscriptionDTO{
 			ID:         sub.ID,
 			Name:       sub.Name,
@@ -1398,8 +1453,8 @@ func (s *Server) mapSubscriptions(subs []subscription.Subscription) []companiona
 	return out
 }
 
-func (s *Server) handleDownloadTasks(w http.ResponseWriter) {
-	if !s.requireAnyLogin(w) {
+func (s *Server) handleDownloadTasks(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAnyLogin(w) || r.Context().Err() != nil {
 		return
 	}
 	tasks, err := s.backend.ListDownloadTasks()
@@ -1407,9 +1462,13 @@ func (s *Server) handleDownloadTasks(w http.ResponseWriter) {
 		writeServiceError(w, err)
 		return
 	}
+	metaCache := make(map[string]cachedTaskMeta, len(tasks))
 	items := make([]companionapi.DownloadTaskDTO, 0, len(tasks))
 	for _, t := range tasks {
-		items = append(items, s.mapDownloadTask(t))
+		if r.Context().Err() != nil {
+			return
+		}
+		items = append(items, s.mapDownloadTaskWithCache(t, metaCache))
 	}
 	writeJSON(w, http.StatusOK, companionapi.DownloadTasksResponse{Items: items})
 }
@@ -1620,8 +1679,8 @@ func (s *Server) handleCacheQueueAction(w http.ResponseWriter, rest string) {
 	}
 }
 
-func (s *Server) handleLiveRecordings(w http.ResponseWriter) {
-	if !s.requireAnyLogin(w) {
+func (s *Server) handleLiveRecordings(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAnyLogin(w) || r.Context().Err() != nil {
 		return
 	}
 	rooms := s.backend.ListLiveAccounts()
@@ -1645,8 +1704,11 @@ func (s *Server) handleLiveRecordings(w http.ResponseWriter) {
 		}
 	}
 	// Also append recent finished live recordings from library (last 7 days), deduplicated against live state.
+	if r.Context().Err() != nil {
+		return
+	}
 	cutoff := s.now().Add(-7 * 24 * time.Hour).Unix()
-	if finished, err := s.backend.ListLibraryItems(library.FeedFilter{Kind: "live", Limit: 50}); err == nil {
+	if finished, err := s.backend.ListLibraryItems(library.FeedFilter{Kind: "live", SincePubTs: cutoff, MetaOnly: true, Limit: 50}); err == nil {
 		for _, item := range finished {
 			if item.Status == "recording" || item.PubTs < cutoff {
 				continue
@@ -1696,8 +1758,8 @@ func (s *Server) handleLiveRecordings(w http.ResponseWriter) {
 	writeJSON(w, http.StatusOK, companionapi.LiveRecordingsResponse{Items: items})
 }
 
-func (s *Server) handleLiveIncidents(w http.ResponseWriter) {
-	if !s.requireAnyLogin(w) {
+func (s *Server) handleLiveIncidents(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAnyLogin(w) || r.Context().Err() != nil {
 		return
 	}
 	var sessions []companionapi.LiveIncidentSessionDTO
@@ -1723,8 +1785,11 @@ func (s *Server) handleLiveIncidents(w http.ResponseWriter) {
 			seenAcct[strings.ToLower(r.Site)+":"+r.UID] = true
 		}
 	}
+	if r.Context().Err() != nil {
+		return
+	}
 	cutoff := s.now().Add(-7 * 24 * time.Hour).Unix()
-	if finished, err := s.backend.ListLibraryItems(library.FeedFilter{Kind: "live", Limit: 100}); err == nil {
+	if finished, err := s.backend.ListLibraryItems(library.FeedFilter{Kind: "live", SincePubTs: cutoff, MetaOnly: true, Limit: 100}); err == nil {
 		for _, item := range finished {
 			if item.Live == nil || len(item.Live.Incidents) == 0 || item.PubTs < cutoff {
 				continue
@@ -1796,12 +1861,24 @@ func (s *Server) handleLiveStop(w http.ResponseWriter, id string) {
 	writeJSON(w, http.StatusOK, s.mapLiveRecording(state))
 }
 
-func (s *Server) handleCheckPlan(w http.ResponseWriter) {
-	if !s.requireAnyLogin(w) {
+type subscriptionCheckStatusProvider interface {
+	SubscriptionCheckStatus() string
+}
+
+func (s *Server) handleCheckPlan(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAnyLogin(w) || r.Context().Err() != nil {
 		return
 	}
 	plan := s.backend.CheckPlan()
-	diag := s.backend.DiagnosticsSnapshot()
+	if r.Context().Err() != nil {
+		return
+	}
+	var checkStatus string
+	if p, ok := s.backend.(subscriptionCheckStatusProvider); ok {
+		checkStatus = p.SubscriptionCheckStatus()
+	} else {
+		checkStatus = s.backend.DiagnosticsSnapshot().SubscriptionCheckStatus
+	}
 	rows := make([]companionapi.CheckPlanRowDTO, 0, len(plan))
 	for _, r := range plan {
 		rows = append(rows, companionapi.CheckPlanRowDTO{
@@ -1822,11 +1899,11 @@ func (s *Server) handleCheckPlan(w http.ResponseWriter) {
 			LiveEverySec:  r.LiveEverySec,
 		})
 	}
-	checking := strings.HasPrefix(diag.SubscriptionCheckStatus, "正在检查")
+	checking := strings.HasPrefix(checkStatus, "正在检查")
 	writeJSON(w, http.StatusOK, companionapi.CheckPlanResponse{
 		Items:    rows,
 		Checking: checking,
-		Status:   diag.SubscriptionCheckStatus,
+		Status:   checkStatus,
 	})
 }
 
@@ -2141,19 +2218,43 @@ func (s *Server) subscriptionAvatarPath(sub subscription.Subscription) string {
 	return ""
 }
 
+type cachedTaskMeta struct {
+	meta library.ItemMetadata
+	ok   bool
+}
+
 func (s *Server) lookupTaskLocalMetaOnly(t download.Task) (library.ItemMetadata, bool) {
+	return s.lookupTaskLocalMetaOnlyWithCache(t, nil)
+}
+
+func (s *Server) lookupTaskLocalMetaOnlyWithCache(t download.Task, cache map[string]cachedTaskMeta) (library.ItemMetadata, bool) {
 	if s == nil || s.backend == nil {
 		return library.ItemMetadata{}, false
 	}
 	tried := make(map[string]bool, 4)
 	tryKey := func(key string) (library.ItemMetadata, bool) {
 		key = strings.TrimSpace(key)
-		if key == "" || tried[key] {
+		// Never pass a colon-less key to GetLibraryItemMetaOnly: its fallback
+		// queries `WHERE item_key = ? OR raw_id = ?` (unindexed raw_id), which
+		// causes a full library_items table scan on every uncached download task.
+		if key == "" || !strings.Contains(key, ":") || tried[key] {
 			return library.ItemMetadata{}, false
 		}
 		tried[key] = true
-		if meta, ok, err := s.backend.GetLibraryItemMetaOnly(key); err == nil && ok {
+		if cache != nil {
+			if hit, exists := cache[key]; exists {
+				return hit.meta, hit.ok
+			}
+		}
+		meta, ok, err := s.backend.GetLibraryItemMetaOnly(key)
+		if err == nil && ok {
+			if cache != nil {
+				cache[key] = cachedTaskMeta{meta: meta, ok: true}
+			}
 			return meta, true
+		}
+		if err == nil && cache != nil {
+			cache[key] = cachedTaskMeta{}
 		}
 		return library.ItemMetadata{}, false
 	}
@@ -2161,19 +2262,29 @@ func (s *Server) lookupTaskLocalMetaOnly(t download.Task) (library.ItemMetadata,
 		return meta, true
 	}
 	if target := strings.TrimSpace(t.TargetID); target != "" {
+		if strings.Contains(target, ":") {
+			if meta, ok := tryKey(target); ok {
+				return meta, true
+			}
+		}
 		siteName := strings.ToLower(strings.TrimSpace(t.Site))
 		if siteName == "" {
 			siteName = string(site.Bilibili)
 		}
 		kind := strings.ToLower(strings.TrimSpace(t.Kind))
+		var kinds []string
 		switch kind {
+		case "":
+			kinds = []string{"video", "dynamic", "live"}
 		case "upgrade", "supplement":
-			kind = "video"
+			kinds = []string{"video", "dynamic"}
 		case "note":
-			kind = "dynamic"
+			kinds = []string{"dynamic"}
+		default:
+			kinds = []string{kind}
 		}
-		if kind != "" {
-			cand := library.CanonicalItemKey(siteName, kind, target)
+		for _, k := range kinds {
+			cand := library.CanonicalItemKey(siteName, k, target)
 			if meta, ok := tryKey(cand); ok {
 				return meta, true
 			}
@@ -2185,16 +2296,25 @@ func (s *Server) lookupTaskLocalMetaOnly(t download.Task) (library.ItemMetadata,
 				if meta, ok := tryKey("douyin:video:" + strings.TrimPrefix(cand, "douyin:dynamic:")); ok {
 					return meta, true
 				}
+			} else if strings.HasPrefix(cand, "weibo:video:") {
+				if meta, ok := tryKey("weibo:dynamic:" + strings.TrimPrefix(cand, "weibo:video:")); ok {
+					return meta, true
+				}
+			} else if strings.HasPrefix(cand, "weibo:dynamic:") {
+				if meta, ok := tryKey("weibo:video:" + strings.TrimPrefix(cand, "weibo:dynamic:")); ok {
+					return meta, true
+				}
 			}
-		}
-		if meta, ok := tryKey(target); ok {
-			return meta, true
 		}
 	}
 	return library.ItemMetadata{}, false
 }
 
 func (s *Server) mapDownloadTask(t download.Task) companionapi.DownloadTaskDTO {
+	return s.mapDownloadTaskWithCache(t, nil)
+}
+
+func (s *Server) mapDownloadTaskWithCache(t download.Task, cache map[string]cachedTaskMeta) companionapi.DownloadTaskDTO {
 	var speed int64
 	for _, f := range t.Files {
 		speed += f.SpeedBps
@@ -2222,7 +2342,7 @@ func (s *Server) mapDownloadTask(t download.Task) companionapi.DownloadTaskDTO {
 		CreatedAt:       t.CreatedAt,
 		UpdatedAt:       t.UpdatedAt,
 	}
-	if meta, ok := s.lookupTaskLocalMetaOnly(t); ok {
+	if meta, ok := s.lookupTaskLocalMetaOnlyWithCache(t, cache); ok {
 		dto.HasLocalItem = service.CanKeepLocalItemMeta(meta, t.Kind)
 		dto.CoverRelPath = findCoverRelPath(meta)
 		dto.MissingCount = len(meta.Missing)

@@ -838,6 +838,7 @@ func (s *Store) executeDeleteBatchLocked(plan DeletePlan, itemsToDelete []ItemMe
 		return DeletePlan{}, false, err
 	}
 	s.mutationSeq++
+	s.catalogSeq++
 
 	// 3. Delete only registered files one by one, then remove empty directories bottom-up (NEVER os.RemoveAll).
 	if deleteFiles {

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"trace.invalid/trace/internal/appdirs"
@@ -100,8 +101,20 @@ type Manager struct {
 	thumbs  *thumbCache
 	server  *Server
 
-	sleepMu     sync.Mutex
-	sleepActive bool
+	sleepMu           sync.Mutex
+	sleepActive       atomic.Bool
+	sleepClosed       bool
+	sleepSchedMu      sync.Mutex
+	sleepSchedPending bool
+	sleepSchedRunning bool
+	sleepSchedClosed  bool
+	sleepSchedDone    chan struct{}
+
+	thumbInvMu       sync.Mutex
+	thumbInvKeys     []string
+	thumbInvClearAll bool
+	thumbInvRunning  bool
+	thumbInvDone     chan struct{}
 
 	mu            sync.Mutex
 	enabled       bool
@@ -190,7 +203,7 @@ func NewManager(opt ManagerOptions) (*Manager, error) {
 		}
 	}
 	onHubDiff := func() {
-		m.reconcileSleepInhibitor()
+		m.scheduleSleepReconcile()
 		notify()
 	}
 	m.pairing = newPairingManager(opt.Now, notify)
@@ -354,12 +367,171 @@ func (m *Manager) mdnsActive() bool {
 	return adv.Active()
 }
 
+func (m *Manager) scheduleSleepReconcile() {
+	if m.sleepInhibitor == nil {
+		return
+	}
+	m.sleepSchedMu.Lock()
+	if m.sleepSchedClosed {
+		m.sleepSchedMu.Unlock()
+		return
+	}
+	m.sleepSchedPending = true
+	if m.sleepSchedRunning {
+		m.sleepSchedMu.Unlock()
+		return
+	}
+	m.sleepSchedRunning = true
+	done := make(chan struct{})
+	m.sleepSchedDone = done
+	m.sleepSchedMu.Unlock()
+
+	go func() {
+		finished := false
+		defer func() {
+			if !finished {
+				m.sleepSchedMu.Lock()
+				m.sleepSchedRunning = false
+				if m.sleepSchedDone == done {
+					m.sleepSchedDone = nil
+				}
+				close(done)
+				m.sleepSchedMu.Unlock()
+			}
+		}()
+		for {
+			m.sleepSchedMu.Lock()
+			if !m.sleepSchedPending || m.sleepSchedClosed {
+				m.sleepSchedPending = false
+				m.sleepSchedRunning = false
+				if m.sleepSchedDone == done {
+					m.sleepSchedDone = nil
+				}
+				finished = true
+				close(done)
+				m.sleepSchedMu.Unlock()
+				return
+			}
+			m.sleepSchedPending = false
+			m.sleepSchedMu.Unlock()
+
+			m.reconcileSleepInhibitor()
+		}
+	}()
+}
+
+func (m *Manager) waitSleepReconcile(closeSched bool) {
+	for {
+		m.sleepSchedMu.Lock()
+		if closeSched {
+			m.sleepSchedClosed = true
+			m.sleepSchedPending = false
+		}
+		if !m.sleepSchedRunning || m.sleepSchedDone == nil {
+			m.sleepSchedMu.Unlock()
+			return
+		}
+		done := m.sleepSchedDone
+		m.sleepSchedMu.Unlock()
+		<-done
+	}
+}
+
+func (m *Manager) scheduleThumbInvalidation(itemKey string, clearAll bool) {
+	if m.thumbs == nil {
+		return
+	}
+	itemKey = strings.TrimSpace(itemKey)
+	if !clearAll && itemKey == "" {
+		return
+	}
+	m.thumbInvMu.Lock()
+	if clearAll {
+		m.thumbInvClearAll = true
+		m.thumbInvKeys = nil
+	} else if !m.thumbInvClearAll {
+		m.thumbInvKeys = append(m.thumbInvKeys, itemKey)
+	}
+	startWorker := !m.thumbInvRunning
+	var done chan struct{}
+	if startWorker {
+		m.thumbInvRunning = true
+		done = make(chan struct{})
+		m.thumbInvDone = done
+	}
+	m.thumbInvMu.Unlock()
+
+	if !startWorker {
+		return
+	}
+	go func() {
+		finished := false
+		defer func() {
+			if !finished {
+				m.thumbInvMu.Lock()
+				m.thumbInvRunning = false
+				if m.thumbInvDone == done {
+					m.thumbInvDone = nil
+				}
+				close(done)
+				m.thumbInvMu.Unlock()
+			}
+		}()
+		for {
+			m.thumbInvMu.Lock()
+			clearNow := m.thumbInvClearAll
+			var keys []string
+			if clearNow {
+				m.thumbInvClearAll = false
+				m.thumbInvKeys = nil
+			} else if len(m.thumbInvKeys) > 0 {
+				keys = m.thumbInvKeys
+				m.thumbInvKeys = nil
+			} else {
+				m.thumbInvRunning = false
+				if m.thumbInvDone == done {
+					m.thumbInvDone = nil
+				}
+				finished = true
+				close(done)
+				m.thumbInvMu.Unlock()
+				return
+			}
+			m.thumbInvMu.Unlock()
+
+			if clearNow {
+				m.thumbs.ClearAll()
+				continue
+			}
+			for _, k := range keys {
+				m.InvalidateItemThumbs(k)
+			}
+		}
+	}()
+}
+
+func (m *Manager) waitThumbInvalidation() {
+	for {
+		m.thumbInvMu.Lock()
+		if !m.thumbInvRunning || m.thumbInvDone == nil {
+			m.thumbInvMu.Unlock()
+			return
+		}
+		done := m.thumbInvDone
+		m.thumbInvMu.Unlock()
+		<-done
+	}
+}
+
 func (m *Manager) reconcileSleepInhibitor() {
 	if m.sleepInhibitor == nil {
 		return
 	}
 	m.sleepMu.Lock()
 	defer m.sleepMu.Unlock()
+	if m.sleepClosed {
+		return
+	}
 
 	m.mu.Lock()
 	want := m.running && m.enabled && m.preventSleep
@@ -367,14 +539,14 @@ func (m *Manager) reconcileSleepInhibitor() {
 	if want {
 		want = m.hub != nil && m.hub.ClientCount() > 0
 	}
-	if want == m.sleepActive {
+	if want == m.sleepActive.Load() {
 		return
 	}
 	if err := m.sleepInhibitor.SetActive(want); err != nil {
 		m.logf("companion prevent-sleep(%v) failed: %v", want, err)
 		return
 	}
-	m.sleepActive = want
+	m.sleepActive.Store(want)
 }
 
 // Shutdown broadcasts bye{reason} ("exit" or "update") with a <= 1s cap, stops mDNS
@@ -384,13 +556,17 @@ func (m *Manager) Shutdown(reason string) {
 		reason = companionapi.ByeReasonExit
 	}
 	m.stop(reason)
+	m.waitSleepReconcile(true)
 	if m.sleepInhibitor != nil {
 		m.sleepMu.Lock()
-		if m.sleepActive {
+		if m.sleepActive.Load() {
 			_ = m.sleepInhibitor.SetActive(false)
-			m.sleepActive = false
+			m.sleepActive.Store(false)
 		}
-		_ = m.sleepInhibitor.Close()
+		if !m.sleepClosed {
+			m.sleepClosed = true
+			_ = m.sleepInhibitor.Close()
+		}
 		m.sleepMu.Unlock()
 	}
 }
@@ -426,11 +602,23 @@ func (m *Manager) stop(byeReason string) {
 		m.hub.BroadcastBye(byeReason, time.Second)
 	}
 	m.reconcileSleepInhibitor()
-	for _, al := range listeners {
+	if len(listeners) > 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		_ = al.srv.Shutdown(ctx)
+		var wg sync.WaitGroup
+		for _, al := range listeners {
+			wg.Add(1)
+			go func(al *activeListener) {
+				defer wg.Done()
+				_ = al.srv.Shutdown(ctx)
+				_ = al.ln.Close()
+			}(al)
+		}
+		wg.Wait()
 		cancel()
-		_ = al.ln.Close()
+	}
+	m.waitThumbInvalidation()
+	if m.store != nil {
+		m.store.WaitFlush()
 	}
 }
 
@@ -695,7 +883,7 @@ func (m *Manager) ApprovePairing(pairID string) (DeviceSummary, error) {
 	if err != nil {
 		return DeviceSummary{}, err
 	}
-	m.notifyChange()
+	// pairing.Approve already invokes onStateDiff -> notifyChange on success.
 	return DeviceSummary{
 		ID:         dev.ID,
 		Name:       dev.Name,
@@ -768,9 +956,7 @@ func (m *Manager) InvalidateItemThumbs(itemKey string) {
 
 // Status returns a complete, sanitized snapshot for the desktop "设置 › 移动端" UI.
 func (m *Manager) Status() StatusSnapshot {
-	m.sleepMu.Lock()
-	sleepInhibited := m.sleepActive
-	m.sleepMu.Unlock()
+	sleepInhibited := m.sleepActive.Load()
 
 	m.mu.Lock()
 	adv := m.mdns
@@ -830,11 +1016,12 @@ func (m *Manager) handleBackendEvent(ev service.Event) {
 		frame.Type = companionapi.EventCacheQueueUpdated
 	case service.EventLibraryChanged:
 		frame.Type = companionapi.EventFeedChanged
-		// If a deleted item key was carried in Message (e.g. "deleted:<key>"), invalidate its thumbnails.
+		// Invalidate cached thumbnails asynchronously so eventBus.Publish never
+		// blocks on thumbCache.mu or directory scans.
 		if key, ok := strings.CutPrefix(ev.Message, "deleted:"); ok {
-			m.InvalidateItemThumbs(strings.TrimSpace(key))
-		} else if strings.HasPrefix(ev.Message, "deleted_batch:") && m.thumbs != nil {
-			m.thumbs.ClearAll()
+			m.scheduleThumbInvalidation(key, false)
+		} else if strings.HasPrefix(ev.Message, "deleted_batch:") {
+			m.scheduleThumbInvalidation("", true)
 		}
 	case service.EventSubscriptionChecked:
 		if strings.HasPrefix(ev.Message, "progress:") || strings.Contains(ev.Message, "check") {

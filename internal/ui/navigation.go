@@ -672,6 +672,8 @@ func (a *App) refreshTasks() {
 		return
 	}
 	a.Tasks = tasks
+	a.tasksDirty = false
+	a.tasksRequestedGen = a.tasksDirtyGen
 }
 
 // loadInitialFeed opens the timeline: the first time a site filter shows

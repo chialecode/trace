@@ -15,7 +15,44 @@ import (
 	"trace.invalid/trace/internal/appdirs"
 	"trace.invalid/trace/internal/download"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/subscription"
 )
+
+// SubscriptionCheckStatus returns the human-readable subscription check status
+// without querying library.db or download_tasks.
+func (b *Backend) SubscriptionCheckStatus() string {
+	var subsCount int
+	var subsErr error
+	if b.subs != nil {
+		var subs []subscription.Subscription
+		subs, subsErr = b.subs.List()
+		subsCount = len(subs)
+	}
+	return b.formatSubscriptionCheckStatus(subsCount, subsErr)
+}
+
+func (b *Backend) formatSubscriptionCheckStatus(subsCount int, subsErr error) string {
+	subCheckStatus := fmt.Sprintf("空闲（共 %d 个订阅）", subsCount)
+	if b.subs != nil {
+		if progress, checking := b.subs.CheckProgress(); checking {
+			subCheckStatus = fmt.Sprintf("正在检查更新 %d / %d", progress.CheckedCreators, progress.TotalCreators)
+		} else {
+			var backoffParts []string
+			for _, id := range site.All() {
+				if inBackoff, until := b.subs.IsSiteInBackoff(string(id)); inBackoff {
+					backoffParts = append(backoffParts, fmt.Sprintf("%s至 %s", id.DisplayName(), until.Local().Format("15:04")))
+				}
+			}
+			if len(backoffParts) > 0 {
+				subCheckStatus = "风控退避中（暂停 " + strings.Join(backoffParts, " · ") + "）"
+			}
+		}
+	}
+	if subsErr != nil {
+		subCheckStatus = "读取订阅失败：" + b.sanitizeLogLine(subsErr.Error())
+	}
+	return subCheckStatus
+}
 
 // DiagnosticsSnapshot returns a sanitized runtime summary without any secret values.
 func (b *Backend) DiagnosticsSnapshot() Diagnostics {
@@ -36,25 +73,7 @@ func (b *Backend) DiagnosticsSnapshot() Diagnostics {
 	} else if len(corrupt) > 0 {
 		indexStatus = fmt.Sprintf("已保留 %d 个损坏文件，当前已索引 %d 项", len(corrupt), stats.Items)
 	}
-	subCheckStatus := fmt.Sprintf("空闲（共 %d 个订阅）", len(subs))
-	if b.subs != nil {
-		if progress, checking := b.subs.CheckProgress(); checking {
-			subCheckStatus = fmt.Sprintf("正在检查更新 %d / %d", progress.CheckedCreators, progress.TotalCreators)
-		} else {
-			var backoffParts []string
-			for _, id := range site.All() {
-				if inBackoff, until := b.subs.IsSiteInBackoff(string(id)); inBackoff {
-					backoffParts = append(backoffParts, fmt.Sprintf("%s至 %s", id.DisplayName(), until.Local().Format("15:04")))
-				}
-			}
-			if len(backoffParts) > 0 {
-				subCheckStatus = "风控退避中（暂停 " + strings.Join(backoffParts, " · ") + "）"
-			}
-		}
-	}
-	if subsErr != nil {
-		subCheckStatus = "读取订阅失败：" + b.sanitizeLogLine(subsErr.Error())
-	}
+	subCheckStatus := b.formatSubscriptionCheckStatus(len(subs), subsErr)
 	var runningTasks, queuedTasks, autoTasks int
 	for _, t := range tasks {
 		switch t.Status {

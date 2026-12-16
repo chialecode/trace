@@ -37,6 +37,10 @@ var conflictStageDirNamePattern = regexp.MustCompile(`^\.trace-conflict-stage-[A
 // archived V1 snapshots created by "保留两版" (keep_both).
 const notArchivedSnapshotSQL = "COALESCE(json_extract(json_data, '$.archivedOf'), '') = ''"
 
+// notArchivedSnapshotFastSQL short-circuits JSON parsing when json_data does
+// not contain the "archivedOf" key at all.
+const notArchivedSnapshotFastSQL = `(INSTR(json_data, '"archivedOf"') = 0 OR ` + notArchivedSnapshotSQL + `)`
+
 // ArchiveItemSnapshot creates an independent first-class library item snapshot of
 // itemKey in sibling directory "<parentDir>/<rawID>__v1-<unix_ts>" (appending
 // "-2", "-3", ... on collision) with ArchivedOf set to the original canonical

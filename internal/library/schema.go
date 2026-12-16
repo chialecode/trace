@@ -733,17 +733,23 @@ type FeedFilter struct {
 	ExcludeForward bool `json:"excludeForward,omitempty"`
 	// PausedAutoRecheckOnly restricts results to non-archived items whose
 	// automatic recheck is currently paused (IsAutoRecheckSkipped(meta)).
-	PausedAutoRecheckOnly bool        `json:"pausedAutoRecheckOnly,omitempty"`
-	Mid                   int64       `json:"mid"` // 0 means all creators
-	AuthorUID             string      `json:"authorUid,omitempty"`
-	Authors               []int64     `json:"authors,omitempty"`
-	AuthorRefs            []AuthorRef `json:"authorRefs,omitempty"`
-	ItemKeys              []string    `json:"itemKeys,omitempty"`
-	CachedOnly            bool        `json:"cachedOnly"` // true = local library view
-	Keyword               string      `json:"keyword"`
-	Sort                  string      `json:"sort,omitempty"` // "newest", "oldest"
-	Limit                 int         `json:"limit"`
-	Offset                int         `json:"offset"`
+	PausedAutoRecheckOnly bool `json:"pausedAutoRecheckOnly,omitempty"`
+	// SincePubTs restricts ListItems to rows with pub_ts >= SincePubTs when > 0,
+	// letting SQLite use idx_library_items_pub_ts for bounded time-window reads.
+	SincePubTs int64 `json:"sincePubTs,omitempty"`
+	// MetaOnly skips per-item disk os.Lstat verification (refreshItemFileState)
+	// in ListItems, returning indexed SQLite metadata directly.
+	MetaOnly   bool        `json:"metaOnly,omitempty"`
+	Mid        int64       `json:"mid"` // 0 means all creators
+	AuthorUID  string      `json:"authorUid,omitempty"`
+	Authors    []int64     `json:"authors,omitempty"`
+	AuthorRefs []AuthorRef `json:"authorRefs,omitempty"`
+	ItemKeys   []string    `json:"itemKeys,omitempty"`
+	CachedOnly bool        `json:"cachedOnly"` // true = local library view
+	Keyword    string      `json:"keyword"`
+	Sort       string      `json:"sort,omitempty"` // "newest", "oldest"
+	Limit      int         `json:"limit"`
+	Offset     int         `json:"offset"`
 }
 
 // NormalizeAuthorUID resolves canonical (site, author_uid) from site, uid, and legacy mid.

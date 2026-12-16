@@ -523,6 +523,7 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 		return report, err
 	}
 	s.mutationSeq++
+	s.catalogSeq++
 	if s.pendingDeletesDeferred {
 		if err := s.cleanupPendingDeletesLocked(); err != nil {
 			return report, err
@@ -686,6 +687,7 @@ func (s *Store) AddLibraryRoot(selectedDir string) (AddRootReport, error) {
 		return report, err
 	}
 	s.mutationSeq++
+	s.catalogSeq++
 	return report, nil
 }
 

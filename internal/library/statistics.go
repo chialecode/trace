@@ -1,6 +1,8 @@
 package library
 
 import (
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -11,46 +13,213 @@ type Statistics struct {
 	Authors []ItemAuthor `json:"authors"`
 }
 
-func (s *Store) Statistics() (Statistics, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	var stats Statistics
-	if err := s.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(total_bytes), 0) FROM library_items`).Scan(&stats.Items, &stats.Bytes); err != nil {
-		return stats, err
+func cloneStatistics(in Statistics) Statistics {
+	return Statistics{
+		Items:   in.Items,
+		Bytes:   in.Bytes,
+		Authors: slices.Clone(in.Authors),
 	}
+}
+
+func (s *Store) Statistics() (Statistics, error) {
+	for {
+		fp, err := s.readCatalogFingerprint()
+		if err != nil {
+			return Statistics{}, err
+		}
+
+		s.aggCacheMu.Lock()
+		if s.statsCacheValid && s.statsCacheFP == fp {
+			cached := cloneStatistics(s.statsCache)
+			s.aggCacheMu.Unlock()
+			return cached, nil
+		}
+		if s.statsFlight != nil {
+			flight := s.statsFlight
+			sameFP := flight.startFP == fp
+			s.aggCacheMu.Unlock()
+			<-flight.done
+			if sameFP {
+				return cloneStatistics(flight.res), flight.err
+			}
+			continue
+		}
+		flight := &statsSingleflight{
+			startFP: fp,
+			done:    make(chan struct{}),
+		}
+		s.statsFlight = flight
+		s.aggCacheMu.Unlock()
+
+		var (
+			stats Statistics
+			endFP catalogFingerprint
+			cErr  error
+		)
+		func() {
+			defer func() {
+				s.aggCacheMu.Lock()
+				flight.res = stats
+				flight.err = cErr
+				if cErr == nil && endFP == fp {
+					s.statsCache = cloneStatistics(stats)
+					s.statsCacheFP = fp
+					s.statsCacheValid = true
+				}
+				s.statsFlight = nil
+				close(flight.done)
+				s.aggCacheMu.Unlock()
+			}()
+			stats, endFP, cErr = s.computeStatisticsChunked()
+		}()
+		return cloneStatistics(stats), cErr
+	}
+}
+
+func (s *Store) computeStatisticsChunked() (Statistics, catalogFingerprint, error) {
 	// A collaboration or forwarded video cached under another creator's folder is
 	// listed under that creator in the media library, not under the uploader (DEC-056, DEC-061).
-	rows, err := s.db.Query(`
+	const chunkQuery = `
 		SELECT site, owner_uid, MAX(owner_mid), MAX(owner_name), MAX(owner_face), COALESCE(MAX(pub_ts), 0), COUNT(*), COALESCE(SUM(total_bytes), 0)
 		FROM (
 			SELECT site, pub_ts, total_bytes,
-				CASE WHEN ` + viaOwnerSQL + ` THEN ` + viaUIDSQL + ` ELSE author_uid END AS owner_uid,
-				CASE WHEN ` + viaOwnerSQL + ` THEN 0 ELSE mid END AS owner_mid,
-				CASE WHEN ` + viaOwnerSQL + ` THEN COALESCE(json_extract(json_data, '$.via.name'), '') ELSE author_name END AS owner_name,
-				CASE WHEN ` + viaOwnerSQL + ` THEN '' ELSE author_face END AS owner_face
+				CASE WHEN ` + viaOwnerFastSQL + ` THEN ` + viaUIDSQL + ` ELSE author_uid END AS owner_uid,
+				CASE WHEN ` + viaOwnerFastSQL + ` THEN 0 ELSE mid END AS owner_mid,
+				CASE WHEN ` + viaOwnerFastSQL + ` THEN COALESCE(json_extract(json_data, '$.via.name'), '') ELSE author_name END AS owner_name,
+				CASE WHEN ` + viaOwnerFastSQL + ` THEN '' ELSE author_face END AS owner_face
 			FROM library_items
+			WHERE rowid >= ? AND rowid <= ?
 		)
-		WHERE owner_uid != ''
 		GROUP BY site, owner_uid
-		ORDER BY MAX(owner_name), site, owner_uid
-	`)
-	if err != nil {
-		return stats, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var author ItemAuthor
-		if err := rows.Scan(&author.Site, &author.UID, &author.Mid, &author.Name, &author.Face, &author.LatestPubTs, &author.ItemCount, &author.TotalBytes); err != nil {
-			return stats, err
+	`
+
+	chunkSize := int64(s.rawScanChunkSize())
+	boundaryHook := loadChunkScanBoundaryHook()
+	var stats Statistics
+	byAuthor := make(map[string]ItemAuthor)
+
+	var (
+		cursor    int64
+		hasCursor bool
+		chunkIdx  int
+		endFP     catalogFingerprint
+	)
+	for {
+		s.mu.RLock()
+		nextRowID, chunkEnd, hasChunk, done, cErr := s.nextRowIDChunkLocked(hasCursor, cursor, chunkSize)
+		if cErr != nil {
+			s.mu.RUnlock()
+			return Statistics{}, catalogFingerprint{}, cErr
 		}
-		if author.Site == "bilibili" && author.Mid <= 0 {
-			if n, convErr := strconv.ParseInt(author.UID, 10, 64); convErr == nil && n > 0 {
-				author.Mid = n
+		if !hasChunk {
+			var fpErr error
+			endFP, fpErr = s.readCatalogFingerprintLocked()
+			s.mu.RUnlock()
+			if fpErr != nil {
+				return Statistics{}, catalogFingerprint{}, fpErr
+			}
+			break
+		}
+
+		rows, qErr := s.db.Query(chunkQuery, nextRowID, chunkEnd)
+		if qErr != nil {
+			s.mu.RUnlock()
+			return Statistics{}, catalogFingerprint{}, qErr
+		}
+		var scanErr error
+		for rows.Next() {
+			var (
+				siteID, ownerUID, ownerName, ownerFace string
+				ownerMid, maxPubTs, sumBytes           int64
+				cnt                                    int
+			)
+			if sErr := rows.Scan(&siteID, &ownerUID, &ownerMid, &ownerName, &ownerFace, &maxPubTs, &cnt, &sumBytes); sErr != nil {
+				scanErr = sErr
+				break
+			}
+			stats.Items += cnt
+			stats.Bytes += sumBytes
+			if ownerUID == "" {
+				continue
+			}
+			key := siteID + "\x00" + ownerUID
+			if cur, exists := byAuthor[key]; exists {
+				if ownerMid > cur.Mid {
+					cur.Mid = ownerMid
+				}
+				if ownerName > cur.Name {
+					cur.Name = ownerName
+				}
+				if ownerFace > cur.Face {
+					cur.Face = ownerFace
+				}
+				if maxPubTs > cur.LatestPubTs {
+					cur.LatestPubTs = maxPubTs
+				}
+				cur.ItemCount += cnt
+				cur.TotalBytes += sumBytes
+				byAuthor[key] = cur
+			} else {
+				byAuthor[key] = ItemAuthor{
+					Site:        siteID,
+					UID:         ownerUID,
+					Mid:         ownerMid,
+					Name:        ownerName,
+					Face:        ownerFace,
+					LatestPubTs: maxPubTs,
+					ItemCount:   cnt,
+					TotalBytes:  sumBytes,
+				}
 			}
 		}
-		stats.Authors = append(stats.Authors, author)
+		if scanErr == nil {
+			scanErr = rows.Err()
+		}
+		_ = rows.Close()
+		var fpErr error
+		if scanErr == nil && done {
+			endFP, fpErr = s.readCatalogFingerprintLocked()
+		}
+		s.mu.RUnlock()
+		if scanErr != nil {
+			return Statistics{}, catalogFingerprint{}, scanErr
+		}
+		if fpErr != nil {
+			return Statistics{}, catalogFingerprint{}, fpErr
+		}
+
+		chunkIdx++
+		cursor = chunkEnd
+		hasCursor = true
+		if done {
+			break
+		}
+		if boundaryHook != nil {
+			boundaryHook("Statistics", chunkIdx)
+		}
 	}
-	return stats, rows.Err()
+
+	if len(byAuthor) > 0 {
+		stats.Authors = make([]ItemAuthor, 0, len(byAuthor))
+		for _, author := range byAuthor {
+			if author.Site == "bilibili" && author.Mid <= 0 {
+				if n, convErr := strconv.ParseInt(author.UID, 10, 64); convErr == nil && n > 0 {
+					author.Mid = n
+				}
+			}
+			stats.Authors = append(stats.Authors, author)
+		}
+		sort.Slice(stats.Authors, func(i, j int) bool {
+			if stats.Authors[i].Name != stats.Authors[j].Name {
+				return stats.Authors[i].Name < stats.Authors[j].Name
+			}
+			if stats.Authors[i].Site != stats.Authors[j].Site {
+				return stats.Authors[i].Site < stats.Authors[j].Site
+			}
+			return stats.Authors[i].UID < stats.Authors[j].UID
+		})
+	}
+	return stats, endFP, nil
 }
 
 // collabSQL matches library_items rows that are collaboration videos cached
@@ -64,6 +233,12 @@ const viaForwardSQL = "(COALESCE(json_extract(json_data, '$.via.reason'), '') = 
 // viaOwnerSQL matches library_items rows stored under via.uid's folder
 // (collaboration videos and forwarded content, DEC-056, DEC-061, DEC-063).
 const viaOwnerSQL = "(COALESCE(json_extract(json_data, '$.via.reason'), '') IN ('" + ViaCollab + "', '" + ViaForward + "') AND COALESCE(" + viaUIDSQL + ", '') != '')"
+
+// Fast variants short-circuit JSON parsing when json_data does not contain "via".
+const (
+	viaForwardFastSQL = `(INSTR(json_data, '"via"') > 0 AND ` + viaForwardSQL + `)`
+	viaOwnerFastSQL   = `(INSTR(json_data, '"via"') > 0 AND ` + viaOwnerSQL + `)`
+)
 
 // LatestPubByAuthor returns the newest cached pub_ts for each (site, author_uid)
 // across library_items and cached feed_items, supporting multi-site HomeSeen baselines.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -352,5 +353,104 @@ func TestMobileFeedSeenEventSyncsDesktopHomeBaseline(t *testing.T) {
 	})
 	if app.homeSeenLocal["sub-1"] != 999 {
 		t.Fatalf("synced homeSeenLocal = %d, want 999", app.homeSeenLocal["sub-1"])
+	}
+}
+
+type blockingCompanionAPI struct {
+	*fakeCompanionAPI
+	mu   sync.Mutex
+	gate chan struct{}
+}
+
+func (b *blockingCompanionAPI) Status() companion.StatusSnapshot {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.fakeCompanionAPI.Status()
+}
+
+func (b *blockingCompanionAPI) ApplySettings(enabled bool, port int) error {
+	<-b.gate
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.fakeCompanionAPI.ApplySettings(enabled, port)
+}
+
+func (b *blockingCompanionAPI) RevokeDevice(deviceID string) error {
+	<-b.gate
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.fakeCompanionAPI.RevokeDevice(deviceID)
+}
+
+func (b *blockingCompanionAPI) ResetIdentity() error {
+	<-b.gate
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.fakeCompanionAPI.ResetIdentity()
+}
+
+func (b *blockingCompanionAPI) ApprovePairing(pairID string) (companion.DeviceSummary, error) {
+	<-b.gate
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.fakeCompanionAPI.ApprovePairing(pairID)
+}
+
+// TestMobileSettingsBlockingActionsNeverStallBoundUIThread verifies that
+// companion lifecycle actions (ApplySettings, RevokeDevice, ResetIdentity,
+// ApprovePairing) execute off the UI main thread when BindEventLoop is attached.
+func TestMobileSettingsBlockingActionsNeverStallBoundUIThread(t *testing.T) {
+	t.Parallel()
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+
+	gate := make(chan struct{})
+	closed := false
+	t.Cleanup(func() {
+		if !closed {
+			close(gate)
+		}
+	})
+	fake := newFakeCompanionAPI()
+	fake.snap.Devices = []companion.DeviceSummary{{ID: "dev-1", Name: "Phone"}}
+	fake.snap.PendingPairs = []companion.PendingPairInfo{{PairID: "pair-1", DeviceName: "Phone2"}}
+	blocking := &blockingCompanionAPI{fakeCompanionAPI: fake, gate: gate}
+	app.BindCompanion(blocking)
+
+	mainQueue := make(chan func(), 32)
+	app.BindEventLoop(func(fn func()) { mainQueue <- fn })
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		app.toggleCompanionEnabled(true, fake.Status())
+		app.revokeCompanionDevice("dev-1", "Phone")
+		app.resetCompanionIdentity()
+		app.approveCompanionPairing("pair-1")
+	}()
+	select {
+	case <-done:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("companion settings actions blocked the UI main thread")
+	}
+	if app.hasForegroundPending() {
+		t.Fatal("companion-* background actions should not trigger top-bar foreground loading banner")
+	}
+
+	closed = true
+	close(gate)
+
+	// Drain all 4 completion callbacks onto the UI thread.
+	for i := 0; i < 4; i++ {
+		select {
+		case fn := <-mainQueue:
+			fn()
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for companion action callback %d/4", i+1)
+		}
+	}
+	if len(fake.applyCalls) != 1 || len(fake.revokedIDs) != 1 || fake.resetCalls != 1 || len(fake.approvedIDs) != 1 {
+		t.Fatalf("unexpected companion call counts: apply=%d revoke=%d reset=%d approve=%d",
+			len(fake.applyCalls), len(fake.revokedIDs), fake.resetCalls, len(fake.approvedIDs))
 	}
 }

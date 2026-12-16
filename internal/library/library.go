@@ -163,6 +163,73 @@ func (s *Store) rawScanChunkSize() int {
 	return rawScanRowIDChunkSize
 }
 
+// nextRowIDChunkLocked resolves the next bounded [nextRowID, chunkEnd] window
+// of library_items rowids under s.mu.RLock().
+func (s *Store) nextRowIDChunkLocked(hasCursor bool, cursor, chunkSize int64) (nextRowID, chunkEnd int64, ok, done bool, err error) {
+	if hasCursor {
+		err = s.db.QueryRow(
+			`SELECT rowid FROM library_items WHERE rowid > ? ORDER BY rowid ASC LIMIT 1`,
+			cursor,
+		).Scan(&nextRowID)
+	} else {
+		err = s.db.QueryRow(
+			`SELECT rowid FROM library_items ORDER BY rowid ASC LIMIT 1`,
+		).Scan(&nextRowID)
+	}
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, 0, false, true, nil
+		}
+		return 0, 0, false, false, err
+	}
+	var maxRowID int64
+	if err = s.db.QueryRow(
+		`SELECT rowid FROM library_items ORDER BY rowid DESC LIMIT 1`,
+	).Scan(&maxRowID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, 0, false, true, nil
+		}
+		return 0, 0, false, false, err
+	}
+	if maxRowID < nextRowID {
+		return 0, 0, false, true, nil
+	}
+	chunkEnd = maxRowID
+	done = true
+	if nextRowID <= math.MaxInt64-chunkSize {
+		if limitEnd := nextRowID + chunkSize - 1; limitEnd < maxRowID {
+			chunkEnd = limitEnd
+			done = false
+		}
+	}
+	return nextRowID, chunkEnd, true, done, nil
+}
+
+// readCatalogFingerprint captures the current catalog-level state of
+// library_items under a brief s.mu.RLock() so cached aggregate queries
+// (Statistics, CountCachedWorks) stay valid across live index-only progress
+// checkpoints while immediately invalidating on catalog writes, external
+// SQLite writes, direct SQL inserts/deletes, or schema loss.
+func (s *Store) readCatalogFingerprint() (catalogFingerprint, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.readCatalogFingerprintLocked()
+}
+
+func (s *Store) readCatalogFingerprintLocked() (catalogFingerprint, error) {
+	fp := catalogFingerprint{catalogSeq: s.catalogSeq}
+	if err := s.db.QueryRow(`PRAGMA data_version`).Scan(&fp.dataVersion); err != nil {
+		return catalogFingerprint{}, err
+	}
+	if err := s.db.QueryRow(`
+		SELECT (SELECT COUNT(*) FROM library_items),
+		       COALESCE((SELECT MAX(rowid) FROM library_items), 0)
+	`).Scan(&fp.rowCount, &fp.maxRowID); err != nil {
+		return catalogFingerprint{}, err
+	}
+	return fp, nil
+}
+
 // scanRawItemRowsChunked scans library_items rows matching whereSQL in bounded
 // contiguous rowid windows, closing rows and releasing Store.mu.RLock() after
 // every window so concurrent writers (e.g. live SaveRecordingCheckpointIndexOnly)
@@ -195,44 +262,14 @@ func (s *Store) scanRawItemRowsChunked(op, whereSQL string, args []any) (rawRows
 		if chunkIdx == 0 {
 			allowMoved = s.allowMovedFiles
 		}
-		var nextRowID, maxRowID int64
-		if hasCursor {
-			err = s.db.QueryRow(
-				`SELECT rowid FROM library_items WHERE rowid > ? ORDER BY rowid ASC LIMIT 1`,
-				cursor,
-			).Scan(&nextRowID)
-		} else {
-			err = s.db.QueryRow(
-				`SELECT rowid FROM library_items ORDER BY rowid ASC LIMIT 1`,
-			).Scan(&nextRowID)
-		}
-		if err != nil {
+		nextRowID, chunkEnd, hasChunk, done, cErr := s.nextRowIDChunkLocked(hasCursor, cursor, chunkSize)
+		if cErr != nil {
 			s.mu.RUnlock()
-			if errors.Is(err, sql.ErrNoRows) {
-				break
-			}
-			return nil, allowMoved, multiChunk, err
+			return nil, allowMoved, multiChunk, cErr
 		}
-		if err = s.db.QueryRow(
-			`SELECT rowid FROM library_items ORDER BY rowid DESC LIMIT 1`,
-		).Scan(&maxRowID); err != nil {
-			s.mu.RUnlock()
-			if errors.Is(err, sql.ErrNoRows) {
-				break
-			}
-			return nil, allowMoved, multiChunk, err
-		}
-		if maxRowID < nextRowID {
+		if !hasChunk {
 			s.mu.RUnlock()
 			break
-		}
-		chunkEnd := maxRowID
-		done := true
-		if nextRowID <= math.MaxInt64-chunkSize {
-			if limitEnd := nextRowID + chunkSize - 1; limitEnd < maxRowID {
-				chunkEnd = limitEnd
-				done = false
-			}
 		}
 
 		chunkArgs[0] = nextRowID
@@ -302,6 +339,27 @@ func decodeRawItemRowsSkipInvalid(rawRows []rawItemRow, op string, dedup bool) [
 	return out
 }
 
+type catalogFingerprint struct {
+	catalogSeq  uint64
+	dataVersion int64
+	rowCount    int64
+	maxRowID    int64
+}
+
+type statsSingleflight struct {
+	startFP catalogFingerprint
+	done    chan struct{}
+	res     Statistics
+	err     error
+}
+
+type worksCountSingleflight struct {
+	startFP catalogFingerprint
+	done    chan struct{}
+	res     map[string]int
+	err     error
+}
+
 // Store manages the local cache library (item.json files + SQLite index + unified feed).
 type Store struct {
 	rebuildMu              sync.Mutex
@@ -309,6 +367,16 @@ type Store struct {
 	dirLocksMu             sync.Mutex
 	dirLocks               map[string]*dirLockEntry
 	mutationSeq            uint64
+	catalogSeq             uint64
+	aggCacheMu             sync.Mutex
+	statsCacheValid        bool
+	statsCacheFP           catalogFingerprint
+	statsCache             Statistics
+	statsFlight            *statsSingleflight
+	worksCountValid        bool
+	worksCountFP           catalogFingerprint
+	worksCountCache        map[string]int
+	worksCountFlight       *worksCountSingleflight
 	db                     *sql.DB
 	cacheDir               string
 	dataDir                string
@@ -965,6 +1033,7 @@ func (s *Store) mutateItemManifest(
 			return ItemMetadata{}, false, err
 		}
 		s.mutationSeq++
+		s.catalogSeq++
 		callbacks := slices.Clone(s.onSaved)
 		s.mu.Unlock()
 

@@ -65,6 +65,15 @@ func isProgressEvent(typ string) bool {
 	}
 }
 
+func isCoalescedFrame(frame companionapi.EventFrame) bool {
+	if isProgressEvent(frame.Type) {
+		return true
+	}
+	// Coalesce bursty unkeyed library/feed updates (batch downloads, live
+	// checkpoints) while preserving keyed read-sync notifications ("sub:...").
+	return frame.Type == companionapi.EventFeedChanged && frame.Key == ""
+}
+
 func (h *eventHub) Add(deviceID string, conn *wsConn) *wsClient {
 	h.mu.Lock()
 	h.nextID++
@@ -225,7 +234,7 @@ func (c *wsClient) enqueue(frame companionapi.EventFrame) {
 		c.mu.Unlock()
 		return
 	}
-	if isProgressEvent(frame.Type) && c.coalesce > 0 {
+	if isCoalescedFrame(frame) && c.coalesce > 0 {
 		now := c.now()
 		if last, ok := c.lastProgAt[frame.Type]; ok && now.Sub(last) < c.coalesce {
 			c.pendingPrg[frame.Type] = frame
@@ -243,7 +252,7 @@ func (c *wsClient) pushLocked(frame companionapi.EventFrame) {
 	if len(c.queue) >= companionapi.EventQueueLimit {
 		evicted := false
 		for i, existing := range c.queue {
-			if isProgressEvent(existing.Type) {
+			if isCoalescedFrame(existing) {
 				c.queue = append(c.queue[:i], c.queue[i+1:]...)
 				evicted = true
 				break

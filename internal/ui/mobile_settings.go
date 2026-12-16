@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"strconv"
@@ -223,15 +224,7 @@ func (a *App) renderMobileSettings(c *ui.Context) {
 						}
 						if DangerOutlinePillButton(c, "确认重置", "确认重置移动端身份").Clicked() {
 							a.Mobile.ConfirmResetOpen = false
-							if err := a.companion.ResetIdentity(); err != nil {
-								a.Mobile.Err = userErrorText(err)
-							} else {
-								a.Mobile.Err = ""
-								a.Mobile.Info = "已重置移动端身份，所有手机需要重新扫码配对。"
-								a.Mobile.PairDialogOpen = false
-								a.Mobile.PairQRPayload = ""
-								a.Mobile.PairQRBitmap = nil
-							}
+							a.resetCompanionIdentity()
 						}
 					})
 				})
@@ -315,12 +308,7 @@ func (a *App) renderCompanionDeviceRow(c *ui.Context, dev companion.DeviceSummar
 					}
 					if DangerOutlinePillButton(c, "确认移除", "确认移除手机").Clicked() {
 						a.Mobile.ConfirmRevokeID = ""
-						if err := a.companion.RevokeDevice(devID); err != nil {
-							a.Mobile.Err = userErrorText(err)
-						} else {
-							a.Mobile.Err = ""
-							a.Mobile.Info = fmt.Sprintf("已移除手机“%s”。", dev.Name)
-						}
+						a.revokeCompanionDevice(devID, dev.Name)
 					}
 				})
 			})
@@ -359,15 +347,7 @@ func (a *App) renderCompanionPairingDialog(c *ui.Context, snap companion.StatusS
 					a.Mobile.Info = fmt.Sprintf("已拒绝“%s”的连接请求。", req.DeviceName)
 				}
 				if AccentPillButton(c, "允许", "允许手机连接").Clicked() {
-					if dev, err := a.companion.ApprovePairing(req.PairID); err != nil {
-						a.Mobile.Err = userErrorText(err)
-					} else {
-						a.Mobile.Err = ""
-						a.Mobile.Info = fmt.Sprintf("已允许“%s”连接。", dev.Name)
-						a.Mobile.PairDialogOpen = false
-						a.Mobile.PairQRPayload = ""
-						a.Mobile.PairQRBitmap = nil
-					}
+					a.approveCompanionPairing(req.PairID)
 				}
 			})
 			return
@@ -441,6 +421,9 @@ func (a *App) renderCompanionPairingDialog(c *ui.Context, snap companion.StatusS
 }
 
 func (a *App) toggleCompanionEnabled(enable bool, snap companion.StatusSnapshot) {
+	if a.companion == nil {
+		return
+	}
 	a.Mobile.Err = ""
 	a.Mobile.Info = ""
 	port := snap.Port
@@ -450,22 +433,25 @@ func (a *App) toggleCompanionEnabled(enable bool, snap companion.StatusSnapshot)
 	if port <= 0 {
 		port = snap.DefaultPort
 	}
-	if err := a.companion.ApplySettings(enable, port); err != nil {
+	comp := a.companion
+	requestGuarded(a, "companion-settings", nil, func(context.Context) (struct{}, error) {
+		return struct{}{}, comp.ApplySettings(enable, port)
+	}, func(struct{}) {
+		a.DraftSettings.Companion.Enabled = enable
+		a.DraftSettings.Companion.Port = port
+		a.saveSettings()
+		if !enable {
+			a.Mobile.PairDialogOpen = false
+			a.Mobile.PairQRPayload = ""
+			a.Mobile.PairQRBitmap = nil
+		}
+	}, func(err error) {
 		a.Mobile.Err = userErrorText(err)
 		// Keep settings disabled when starting fails (design §3: port busy stays off).
 		a.DraftSettings.Companion.Enabled = false
 		a.DraftSettings.Companion.Port = port
 		a.saveSettings()
-		return
-	}
-	a.DraftSettings.Companion.Enabled = enable
-	a.DraftSettings.Companion.Port = port
-	a.saveSettings()
-	if !enable {
-		a.Mobile.PairDialogOpen = false
-		a.Mobile.PairQRPayload = ""
-		a.Mobile.PairQRBitmap = nil
-	}
+	})
 }
 
 func (a *App) toggleCompanionPreventSleep(preventSleep bool) {
@@ -475,19 +461,29 @@ func (a *App) toggleCompanionPreventSleep(preventSleep bool) {
 	updated, err := a.backend.UpdateSettings(next)
 	if err != nil {
 		a.showError(err)
-		if a.companion != nil {
-			a.companion.SetPreventSleep(prev)
+		if comp := a.companion; comp != nil {
+			requestGuarded(a, "companion-sleep", nil, func(context.Context) (struct{}, error) {
+				comp.SetPreventSleep(prev)
+				return struct{}{}, nil
+			}, nil, nil)
 		}
 		return
 	}
 	a.DraftSettings = updated
 	a.checkPlanAt = time.Time{}
-	if a.companion != nil {
-		a.companion.SetPreventSleep(updated.Companion.PreventSleep)
+	if comp := a.companion; comp != nil {
+		want := updated.Companion.PreventSleep
+		requestGuarded(a, "companion-sleep", nil, func(context.Context) (struct{}, error) {
+			comp.SetPreventSleep(want)
+			return struct{}{}, nil
+		}, nil, nil)
 	}
 }
 
 func (a *App) applyCompanionPort(snap companion.StatusSnapshot) {
+	if a.companion == nil {
+		return
+	}
 	a.Mobile.Err = ""
 	a.Mobile.Info = ""
 	port, err := strconv.Atoi(strings.TrimSpace(a.Mobile.PortInput))
@@ -495,18 +491,73 @@ func (a *App) applyCompanionPort(snap companion.StatusSnapshot) {
 		a.Mobile.Err = "端口必须是 1～65535 之间的数字"
 		return
 	}
-	if err := a.companion.ApplySettings(snap.Enabled, port); err != nil {
+	comp := a.companion
+	enabled := snap.Enabled
+	requestGuarded(a, "companion-settings", nil, func(context.Context) (struct{}, error) {
+		return struct{}{}, comp.ApplySettings(enabled, port)
+	}, func(struct{}) {
+		a.DraftSettings.Companion.Port = port
+		a.saveSettings()
+		a.Mobile.Info = fmt.Sprintf("端口已更新为 %d。", port)
+	}, func(err error) {
 		a.Mobile.Err = userErrorText(err)
-		if snap.Enabled {
+		if enabled {
 			a.DraftSettings.Companion.Enabled = false
 		}
 		a.DraftSettings.Companion.Port = port
 		a.saveSettings()
+	})
+}
+
+func (a *App) revokeCompanionDevice(devID, devName string) {
+	if a.companion == nil {
 		return
 	}
-	a.DraftSettings.Companion.Port = port
-	a.saveSettings()
-	a.Mobile.Info = fmt.Sprintf("端口已更新为 %d。", port)
+	comp := a.companion
+	requestGuarded(a, "companion-revoke:"+devID, nil, func(context.Context) (struct{}, error) {
+		return struct{}{}, comp.RevokeDevice(devID)
+	}, func(struct{}) {
+		a.Mobile.Err = ""
+		a.Mobile.Info = fmt.Sprintf("已移除手机“%s”。", devName)
+	}, func(err error) {
+		a.Mobile.Err = userErrorText(err)
+	})
+}
+
+func (a *App) resetCompanionIdentity() {
+	if a.companion == nil {
+		return
+	}
+	comp := a.companion
+	requestGuarded(a, "companion-reset", nil, func(context.Context) (struct{}, error) {
+		return struct{}{}, comp.ResetIdentity()
+	}, func(struct{}) {
+		a.Mobile.Err = ""
+		a.Mobile.Info = "已重置移动端身份，所有手机需要重新扫码配对。"
+		a.Mobile.PairDialogOpen = false
+		a.Mobile.PairQRPayload = ""
+		a.Mobile.PairQRBitmap = nil
+	}, func(err error) {
+		a.Mobile.Err = userErrorText(err)
+	})
+}
+
+func (a *App) approveCompanionPairing(pairID string) {
+	if a.companion == nil {
+		return
+	}
+	comp := a.companion
+	requestGuarded(a, "companion-approve:"+pairID, nil, func(context.Context) (companion.DeviceSummary, error) {
+		return comp.ApprovePairing(pairID)
+	}, func(dev companion.DeviceSummary) {
+		a.Mobile.Err = ""
+		a.Mobile.Info = fmt.Sprintf("已允许“%s”连接。", dev.Name)
+		a.Mobile.PairDialogOpen = false
+		a.Mobile.PairQRPayload = ""
+		a.Mobile.PairQRBitmap = nil
+	}, func(err error) {
+		a.Mobile.Err = userErrorText(err)
+	})
 }
 
 func (a *App) openCompanionPairingDialog() {
@@ -527,13 +578,20 @@ func (a *App) refreshCompanionPairingCode() {
 }
 
 func (a *App) submitCompanionRename(deviceID string) {
-	if err := a.companion.RenameDevice(deviceID, a.Mobile.RenameInput); err != nil {
-		a.Mobile.Err = userErrorText(err)
+	if a.companion == nil {
 		return
 	}
-	a.Mobile.Err = ""
-	a.Mobile.RenamingDeviceID = ""
-	a.Mobile.RenameInput = ""
+	comp := a.companion
+	name := a.Mobile.RenameInput
+	requestGuarded(a, "companion-rename:"+deviceID, nil, func(context.Context) (struct{}, error) {
+		return struct{}{}, comp.RenameDevice(deviceID, name)
+	}, func(struct{}) {
+		a.Mobile.Err = ""
+		a.Mobile.RenamingDeviceID = ""
+		a.Mobile.RenameInput = ""
+	}, func(err error) {
+		a.Mobile.Err = userErrorText(err)
+	})
 }
 
 func formatCompanionTimestamp(raw string) string {

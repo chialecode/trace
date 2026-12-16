@@ -44,6 +44,12 @@ func avatarFileName(siteID, uid string) string {
 	return siteID + "-" + hex.EncodeToString(sum[:10]) + ".png"
 }
 
+type avatarValidCacheEntry struct {
+	size    int64
+	modNano int64
+	valid   bool
+}
+
 // AccountAvatarPath returns the local avatar of a subscribed account, or "".
 func (b *Backend) AccountAvatarPath(siteID, uid string) string {
 	name, dir := avatarFileName(siteID, uid), b.avatarDir()
@@ -51,10 +57,33 @@ func (b *Backend) AccountAvatarPath(siteID, uid string) string {
 		return ""
 	}
 	path := filepath.Join(dir, name)
-	if !isValidLocalAvatarFile(path) {
+	if !b.isValidLocalAvatarFileCached(path) {
 		return ""
 	}
 	return path
+}
+
+func (b *Backend) isValidLocalAvatarFileCached(path string) bool {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
+		b.avatarValidCache.Delete(path)
+		return false
+	}
+	size := info.Size()
+	modNano := info.ModTime().UnixNano()
+	if raw, ok := b.avatarValidCache.Load(path); ok {
+		entry := raw.(avatarValidCacheEntry)
+		if entry.size == size && entry.modNano == modNano {
+			return entry.valid
+		}
+	}
+	valid := isValidLocalAvatarFile(path)
+	b.avatarValidCache.Store(path, avatarValidCacheEntry{
+		size:    size,
+		modNano: modNano,
+		valid:   valid,
+	})
+	return valid
 }
 
 func isValidLocalAvatarFile(path string) bool {
@@ -88,7 +117,7 @@ func (b *Backend) rememberAvatar(siteID, uid, rawFace string, defaultBilibili bo
 		return
 	}
 	path := filepath.Join(dir, name)
-	if info, err := os.Stat(path); err == nil && time.Since(info.ModTime()) < avatarRefreshAge && isValidLocalAvatarFile(path) {
+	if info, err := os.Stat(path); err == nil && time.Since(info.ModTime()) < avatarRefreshAge && b.isValidLocalAvatarFileCached(path) {
 		return
 	}
 	if _, busy := b.avatarInflight.LoadOrStore(name, struct{}{}); busy {
@@ -111,6 +140,7 @@ func (b *Backend) rememberAvatar(siteID, uid, rawFace string, defaultBilibili bo
 		if err := storage.WriteFileAtomic(path, thumb.Data, 0o600); err != nil {
 			return
 		}
+		b.avatarValidCache.Delete(path)
 		if onSaved != nil {
 			onSaved(normSite)
 		}
@@ -218,7 +248,9 @@ func (b *Backend) pruneAccountAvatars() {
 	}
 	for _, e := range entries {
 		if e.Type().IsRegular() && avatarFileRe.MatchString(e.Name()) && !keep[e.Name()] {
-			_ = os.Remove(filepath.Join(dir, e.Name()))
+			removedPath := filepath.Join(dir, e.Name())
+			_ = os.Remove(removedPath)
+			b.avatarValidCache.Delete(removedPath)
 		}
 	}
 }

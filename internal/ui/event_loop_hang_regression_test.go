@@ -30,6 +30,11 @@ type slowEventCountingBackend struct {
 	statsRelease chan struct{}
 	statsOnce    sync.Once
 
+	tasksEntered chan struct{}
+	tasksRelease chan struct{}
+	tasksOnce    sync.Once
+	tasksReturn  []download.Task
+
 	listAllEntered chan struct{}
 	listAllRelease chan struct{}
 	listAllOnce    sync.Once
@@ -128,6 +133,18 @@ func (b *slowEventCountingBackend) ListCacheQueue() []service.CacheQueueTask {
 
 func (b *slowEventCountingBackend) ListDownloadTasks() ([]download.Task, error) {
 	b.taskListCalls.Add(1)
+	if b.tasksEntered != nil {
+		b.tasksOnce.Do(func() { close(b.tasksEntered) })
+	}
+	if b.tasksRelease != nil {
+		<-b.tasksRelease
+	}
+	b.mu.Lock()
+	override := append([]download.Task(nil), b.tasksReturn...)
+	b.mu.Unlock()
+	if len(override) > 0 {
+		return override, nil
+	}
 	return b.BackendAPI.ListDownloadTasks()
 }
 
@@ -905,5 +922,78 @@ func TestNewAppDeferredAndAsyncRefreshDataNeverStallMainThread(t *testing.T) {
 	if stub2.statsCalls.Load() != 1 || stub2.backfillCalls.Load() != 0 || stub2.worksCalls.Load() != 0 || stub2.listLibCalls.Load() != 0 {
 		t.Fatalf("unexpected async RefreshData(/home) counts: stats=%d backfill=%d works=%d lib=%d (want 1/0/0/0)",
 			stub2.statsCalls.Load(), stub2.backfillCalls.Load(), stub2.worksCalls.Load(), stub2.listLibCalls.Load())
+	}
+}
+
+// TestHandleBackendEventTasksRefreshNeverBlocksMainThread verifies that even
+// when library.db is saturated (blocking ListDownloadTasks), backend live/task/
+// library events never block the Win32 UI main thread, and instead refresh
+// app.Tasks asynchronously in the single-flight background worker.
+func TestHandleBackendEventTasksRefreshNeverBlocksMainThread(t *testing.T) {
+	t.Parallel()
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+	seedUIFeed(t, app, 2)
+	app.Navigate(RouteTasks)
+
+	tasksEntered := make(chan struct{})
+	tasksRelease := make(chan struct{})
+	var releaseOnce sync.Once
+	t.Cleanup(func() {
+		releaseOnce.Do(func() { close(tasksRelease) })
+	})
+
+	stub := &slowEventCountingBackend{
+		BackendAPI:   app.backend,
+		tasksEntered: tasksEntered,
+		tasksRelease: tasksRelease,
+		tasksReturn: []download.Task{
+			{TaskID: "async-task-1", Site: "bilibili", Kind: "video", TargetID: "BV1ASYNC", Status: "running"},
+		},
+	}
+	app.backend = stub
+
+	mainQueue := make(chan func(), 64)
+	app.BindEventLoop(func(fn func()) { mainQueue <- fn })
+
+	// Emit a burst of EventLiveUpdated + EventTaskUpdated + EventLibraryChanged.
+	for i := 0; i < 20; i++ {
+		stub.emit(service.Event{Type: service.EventLiveUpdated, Site: "bilibili", Message: fmt.Sprintf("live:%d", i)})
+		stub.emit(service.Event{Type: service.EventTaskUpdated, Site: "bilibili", Message: fmt.Sprintf("task:%d", i)})
+	}
+
+	// Draining the UI main-thread event callback MUST return immediately while
+	// ListDownloadTasks() is blocked!
+	drainDone := make(chan struct{})
+	go func() {
+		fn := <-mainQueue
+		fn()
+		close(drainDone)
+	}()
+	select {
+	case <-drainDone:
+	case <-time.After(1 * time.Second):
+		t.Fatal("UI main thread blocked waiting for ListDownloadTasks() during event drain")
+	}
+
+	select {
+	case <-tasksEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected background worker to invoke ListDownloadTasks() off the UI thread")
+	}
+
+	releaseOnce.Do(func() { close(tasksRelease) })
+	select {
+	case applyFn := <-mainQueue:
+		applyFn()
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for async tasks apply callback")
+	}
+
+	if len(app.Tasks) != 1 || app.Tasks[0].TaskID != "async-task-1" {
+		t.Fatalf("app.Tasks = %+v, want [async-task-1]", app.Tasks)
+	}
+	if got := stub.taskListCalls.Load(); got != 1 {
+		t.Fatalf("ListDownloadTasks called %d times for 40 burst events, want 1", got)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"trace.invalid/trace/internal/download"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/service"
 )
@@ -18,6 +19,8 @@ type bgRefreshSpec struct {
 	backfillDirtyGen     uint64
 	wantAccountWorks     bool
 	accountWorksDirtyGen uint64
+	wantTasks            bool
+	tasksDirtyGen        uint64
 	wantLibraryItems     bool
 	libraryItemsGen      uint64
 	libraryFilter        library.FeedFilter
@@ -37,6 +40,10 @@ type bgRefreshResult struct {
 	hasAccountWorks      bool
 	accountWorksDirtyGen uint64
 	accountWorks         map[string]service.AccountWorks
+	hasTasks             bool
+	tasksDirtyGen        uint64
+	tasks                []download.Task
+	tasksErr             error
 	hasLibraryItems      bool
 	libraryItemsGen      uint64
 	libraryFilter        library.FeedFilter
@@ -109,6 +116,7 @@ func (a *App) clearPendingEventLoopState() {
 	a.libraryStatsRequestedGen = 0
 	a.backfillSummaryRequestedGen = 0
 	a.accountWorksRequestedGen = 0
+	a.tasksRequestedGen = 0
 	a.libraryItemsLoading = false
 }
 
@@ -230,6 +238,31 @@ func (a *App) markAccountWorksDirty() {
 	a.accountWorksDirtyGen++
 }
 
+func (a *App) markTasksDirty() {
+	a.tasksDirty = true
+	a.tasksDirtyGen++
+}
+
+// scheduleTasksRefresh updates in-memory CacheQueue immediately and reloads
+// download_tasks from library.db off the UI main thread whenever a dispatcher
+// is bound (falling back to synchronous refreshTasks in headless tests).
+func (a *App) scheduleTasksRefresh() {
+	if a.backend == nil || !a.backend.HasAnyLogin() {
+		return
+	}
+	a.CacheQueue = a.backend.ListCacheQueue()
+	a.markTasksDirty()
+	if !a.hasDispatcher() {
+		a.refreshTasks()
+		return
+	}
+	a.tasksRequestedGen = a.tasksDirtyGen
+	a.scheduleAsyncRefresh(bgRefreshSpec{
+		wantTasks:     true,
+		tasksDirtyGen: a.tasksDirtyGen,
+	})
+}
+
 func (a *App) ensureLibraryStatisticsFresh() {
 	if a.deferInitialRefresh || !a.libraryStatsDirty || a.backend == nil || !a.backend.HasAnyLogin() || !a.isLibraryStatisticsVisible() {
 		return
@@ -305,8 +338,9 @@ func (a *App) StartInitialAsyncRefresh() {
 	needStats := a.libraryStatsDirty && a.isLibraryStatisticsVisible()
 	needBackfill := a.backfillSummaryDirty && a.isBackfillSummaryVisible()
 	needWorks := a.accountWorksDirty && a.isAccountWorksVisible()
+	needTasks := a.tasksDirty
 	needLibItems := a.libraryItemsDirty && (a.CurrentRoute == RouteLibrary || a.CurrentRoute == RouteLibraryItem)
-	if !needStats && !needBackfill && !needWorks && !needLibItems {
+	if !needStats && !needBackfill && !needWorks && !needTasks && !needLibItems {
 		return
 	}
 	if a.hasDispatcher() {
@@ -325,6 +359,11 @@ func (a *App) StartInitialAsyncRefresh() {
 			a.accountWorksRequestedGen = a.accountWorksDirtyGen
 			spec.wantAccountWorks = true
 			spec.accountWorksDirtyGen = a.accountWorksDirtyGen
+		}
+		if needTasks {
+			a.tasksRequestedGen = a.tasksDirtyGen
+			spec.wantTasks = true
+			spec.tasksDirtyGen = a.tasksDirtyGen
 		}
 		if needLibItems {
 			a.libraryItemsLoading = true
@@ -346,6 +385,9 @@ func (a *App) StartInitialAsyncRefresh() {
 	}
 	if needWorks {
 		a.refreshAccountWorks()
+	}
+	if needTasks {
+		a.refreshTasks()
 	}
 	if needLibItems {
 		a.libraryItemsDirty = false
@@ -487,6 +529,8 @@ func libraryFeedFilterCriteriaEqual(x, y library.FeedFilter) bool {
 		x.Kind == y.Kind &&
 		x.ExcludeForward == y.ExcludeForward &&
 		x.PausedAutoRecheckOnly == y.PausedAutoRecheckOnly &&
+		x.SincePubTs == y.SincePubTs &&
+		x.MetaOnly == y.MetaOnly &&
 		x.Mid == y.Mid &&
 		x.Keyword == y.Keyword &&
 		x.Sort == y.Sort &&
@@ -507,7 +551,7 @@ func (a *App) libraryInPlaceLimit() int {
 }
 
 func (a *App) scheduleAsyncRefresh(spec bgRefreshSpec) {
-	if !spec.wantStats && !spec.wantBackfill && !spec.wantAccountWorks && !spec.wantLibraryItems && spec.libraryDetailKey == "" {
+	if !spec.wantStats && !spec.wantBackfill && !spec.wantAccountWorks && !spec.wantTasks && !spec.wantLibraryItems && spec.libraryDetailKey == "" {
 		return
 	}
 	if a.bgRefreshDefer {
@@ -566,6 +610,12 @@ func mergeBgRefreshSpec(dst *bgRefreshSpec, src bgRefreshSpec) {
 			dst.accountWorksDirtyGen = src.accountWorksDirtyGen
 		}
 	}
+	if src.wantTasks {
+		dst.wantTasks = true
+		if src.tasksDirtyGen >= dst.tasksDirtyGen {
+			dst.tasksDirtyGen = src.tasksDirtyGen
+		}
+	}
 	if src.wantLibraryItems {
 		dst.wantLibraryItems = true
 		dst.libraryItemsGen = src.libraryItemsGen
@@ -597,6 +647,12 @@ func mergeBgRefreshResult(dst *bgRefreshResult, src bgRefreshResult) {
 		dst.hasAccountWorks = true
 		dst.accountWorksDirtyGen = src.accountWorksDirtyGen
 		dst.accountWorks = src.accountWorks
+	}
+	if src.hasTasks {
+		dst.hasTasks = true
+		dst.tasksDirtyGen = src.tasksDirtyGen
+		dst.tasks = src.tasks
+		dst.tasksErr = src.tasksErr
 	}
 	if src.hasLibraryItems {
 		dst.hasLibraryItems = true
@@ -696,6 +752,13 @@ func executeBgRefresh(ctx context.Context, spec bgRefreshSpec) bgRefreshResult {
 			res.libraryDetailOK = ok
 		}
 	}
+	if spec.wantTasks && ctx.Err() == nil {
+		tasks, err := spec.backend.ListDownloadTasks()
+		res.hasTasks = true
+		res.tasksDirtyGen = spec.tasksDirtyGen
+		res.tasks = tasks
+		res.tasksErr = err
+	}
 	return res
 }
 
@@ -757,6 +820,18 @@ func (a *App) applyPendingBgRefreshResult() {
 		a.accountWorks = res.accountWorks
 		if res.accountWorksDirtyGen >= a.accountWorksDirtyGen {
 			a.accountWorksDirty = false
+		}
+	}
+	if res.hasTasks {
+		if res.tasksErr != nil {
+			a.showError(res.tasksErr)
+		} else {
+			a.Tasks = res.tasks
+			a.postCards = nil
+			a.cacheStateRev++
+			if res.tasksDirtyGen >= a.tasksDirtyGen {
+				a.tasksDirty = false
+			}
 		}
 	}
 	if res.hasLibraryItems && res.libraryItemsGen == a.libraryItemsGen {

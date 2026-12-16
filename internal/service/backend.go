@@ -104,6 +104,7 @@ type Backend struct {
 	manualRecacheTasks          map[string]bool
 	silentDismissTasks          map[string]bool
 	avatarInflight              sync.Map
+	avatarValidCache            sync.Map
 	logPath                     string
 	previewDir                  string
 	maxPreviewBytes             int64

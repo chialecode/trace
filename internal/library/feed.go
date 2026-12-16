@@ -248,6 +248,10 @@ func (s *Store) ListItems(filter FeedFilter) ([]ItemMetadata, error) {
 		clauses = append(clauses, notSyntheticLocalSQL)
 		clauses = append(clauses, pausedAutoRecheckActiveSQL())
 	}
+	if filter.SincePubTs > 0 {
+		clauses = append(clauses, "pub_ts >= ?")
+		args = append(args, filter.SincePubTs)
+	}
 	clauses, args = appendLibrarySiteAndAuthorClauses(clauses, args, filter.Site, filter.Mid, filter.AuthorUID, filter.Authors, filter.AuthorRefs)
 	if kw := strings.TrimSpace(filter.Keyword); kw != "" {
 		clauses = append(clauses, `(title LIKE ? ESCAPE '\' OR summary LIKE ? ESCAPE '\' OR author_name LIKE ? ESCAPE '\' OR raw_id LIKE ? ESCAPE '\')`)
@@ -302,7 +306,7 @@ func (s *Store) ListItems(filter FeedFilter) ([]ItemMetadata, error) {
 			out = append(out, meta)
 		}
 	}
-	if !allowMoved {
+	if !allowMoved && !filter.MetaOnly {
 		for i := range out {
 			refreshItemFileState(&out[i])
 		}

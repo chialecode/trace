@@ -284,6 +284,9 @@ type App struct {
 	accountWorksDirty           bool
 	accountWorksDirtyGen        uint64
 	accountWorksRequestedGen    uint64
+	tasksDirty                  bool
+	tasksDirtyGen               uint64
+	tasksRequestedGen           uint64
 	libraryItemsGen             uint64
 	deferInitialRefresh         bool
 	libraryItemsLoading         bool
@@ -1127,7 +1130,7 @@ func (a *App) handleBackendEvent(ev service.Event) {
 		if strings.HasSuffix(ev.Message, ":storage") {
 			a.notifyError("任务状态写入失败，请检查存储后重试", "")
 		}
-		a.refreshTasks()
+		a.scheduleTasksRefresh()
 		if ev.Type == service.EventLibraryChanged {
 			a.libraryRev++
 			a.purgeMissingImages()
@@ -1194,7 +1197,12 @@ func (a *App) refreshLightweightData() {
 	a.LiveRooms = bilibiliLiveRooms(a.backend.ListLiveRooms())
 	a.syncLiveAccountsFromBackend()
 	a.liveLibItemsCacheRev = 0
-	a.refreshTasks()
+	if a.deferInitialRefresh {
+		a.CacheQueue = a.backend.ListCacheQueue()
+		a.markTasksDirty()
+	} else {
+		a.scheduleTasksRefresh()
+	}
 	a.refreshCacheConflicts()
 	a.refreshQuarantineNotices()
 	a.refreshTransferJobs()
@@ -1211,6 +1219,18 @@ func (a *App) RefreshData() {
 		return
 	}
 	if a.hasAsyncRefreshLoop() {
+		prevDefer := a.bgRefreshDefer
+		a.bgRefreshDefer = true
+		defer func() {
+			a.bgRefreshDefer = prevDefer
+			if !prevDefer {
+				deferred := a.bgRefreshDeferred
+				a.bgRefreshDeferred = bgRefreshSpec{}
+				if !a.isClosed() {
+					a.scheduleAsyncRefresh(deferred)
+				}
+			}
+		}()
 		a.refreshLightweightData()
 		a.scheduleLibraryChangedRefresh()
 		return

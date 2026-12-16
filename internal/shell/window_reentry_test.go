@@ -602,3 +602,52 @@ func TestRestoreFromTrayDefersHeavyQueriesUntilAfterShow(t *testing.T) {
 		})
 	}
 }
+
+// TestShellRedrawCoalescesBurstsAcrossWindowLifecycle verifies that rapid bursts
+// of Shell.redraw() (e.g. companion OnChange events during mobile connect/pair)
+// collapse into at most one queued win.Update callback until drained, and reset
+// cleanly when a new window is opened from tray.
+func TestShellRedrawCoalescesBurstsAcrossWindowLifecycle(t *testing.T) {
+	t.Parallel()
+	fw1 := &fakeShellWindow{}
+	s := &Shell{
+		win:             fw1,
+		winClosed:       &atomic.Bool{},
+		winRedrawQueued: &atomic.Bool{},
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 64; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.redraw()
+		}()
+	}
+	wg.Wait()
+	if got := fw1.updateCalls.Load(); got != 1 {
+		t.Fatalf("64 concurrent redraw() calls posted %d win.Update callbacks, want 1", got)
+	}
+
+	// Draining executes the closure and releases the coalescing gate.
+	fw1.drainUpdates()
+	for i := 0; i < 20; i++ {
+		s.redraw()
+	}
+	if got := fw1.updateCalls.Load(); got != 2 {
+		t.Fatalf("post-drain burst posted %d total win.Update callbacks, want 2", got)
+	}
+
+	// Replacing with a new window (e.g. reopen from tray) gets a fresh redraw gate
+	// even if the old window's update was never drained.
+	fw2 := &fakeShellWindow{}
+	s.mu.Lock()
+	s.win = fw2
+	s.winClosed = &atomic.Bool{}
+	s.winRedrawQueued = &atomic.Bool{}
+	s.mu.Unlock()
+	s.redraw()
+	if got := fw2.updateCalls.Load(); got != 1 {
+		t.Fatalf("new window redraw posted %d win.Update callbacks, want 1", got)
+	}
+}

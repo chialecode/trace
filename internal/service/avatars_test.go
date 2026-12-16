@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"image/gif"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -360,5 +361,67 @@ func TestStaleLocalAvatarAndHistoryThumbNeverOverwrittenByExpiredPlaceholder(t *
 	afterCoverBytes, err := os.ReadFile(origCoverPath)
 	if err != nil || !bytes.Equal(afterCoverBytes, origCoverBytes) {
 		t.Fatalf("existing history cover thumb file overwritten or deleted: err=%v", err)
+	}
+}
+
+func TestAccountAvatarPathCacheAndSubscriptionCheckStatus(t *testing.T) {
+	t.Parallel()
+	h := newDualSiteTestHarness(t)
+
+	// 1. AccountAvatarPath memoizes valid PNGs and detects overwrite/removal.
+	dir := h.backend.avatarDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	name := avatarFileName("bilibili", "424242")
+	path := filepath.Join(dir, name)
+
+	var pngBuf bytes.Buffer
+	img := image.NewNRGBA(image.Rect(0, 0, 4, 4))
+	img.Set(0, 0, color.NRGBA{R: 12, G: 34, B: 56, A: 255})
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, pngBuf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := h.backend.AccountAvatarPath("bilibili", "424242"); got != path {
+		t.Fatalf("first AccountAvatarPath = %q, want %q", got, path)
+	}
+	if _, ok := h.backend.avatarValidCache.Load(path); !ok {
+		t.Fatal("expected avatarValidCache entry after first validation")
+	}
+	if got := h.backend.AccountAvatarPath("bilibili", "424242"); got != path {
+		t.Fatalf("cached AccountAvatarPath = %q, want %q", got, path)
+	}
+
+	// Overwriting with non-PNG invalid bytes changes size/mtime -> cache refreshes and rejects.
+	if err := os.WriteFile(path, []byte("not-a-valid-png"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.backend.AccountAvatarPath("bilibili", "424242"); got != "" {
+		t.Fatalf("corrupted AccountAvatarPath = %q, want empty", got)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.backend.AccountAvatarPath("bilibili", "424242"); got != "" {
+		t.Fatalf("removed AccountAvatarPath = %q, want empty", got)
+	}
+	if _, ok := h.backend.avatarValidCache.Load(path); ok {
+		t.Fatal("expected avatarValidCache entry deleted after file removal")
+	}
+
+	// 2. SubscriptionCheckStatus matches DiagnosticsSnapshot without querying library_items.
+	wantStatus := h.backend.DiagnosticsSnapshot().SubscriptionCheckStatus
+	if got := h.backend.SubscriptionCheckStatus(); got != wantStatus {
+		t.Fatalf("SubscriptionCheckStatus = %q, want %q", got, wantStatus)
+	}
+	if _, err := h.backend.db.Exec(`DROP TABLE library_items`); err != nil {
+		t.Fatalf("DROP TABLE library_items: %v", err)
+	}
+	if got := h.backend.SubscriptionCheckStatus(); got != wantStatus {
+		t.Fatalf("SubscriptionCheckStatus after DROP TABLE library_items = %q, want %q (must not touch library.db)", got, wantStatus)
 	}
 }

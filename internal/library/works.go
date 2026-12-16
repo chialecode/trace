@@ -35,57 +35,174 @@ func (s *Store) CountCachedWorks(refs []AuthorRef) (map[string]int, error) {
 		return out, nil
 	}
 
+	allCounts, err := s.allCachedWorksCounts()
+	if err != nil {
+		return out, err
+	}
+	for key := range wanted {
+		if n, ok := allCounts[key]; ok {
+			out[key] = n
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) allCachedWorksCounts() (map[string]int, error) {
+	for {
+		fp, err := s.readCatalogFingerprint()
+		if err != nil {
+			return nil, err
+		}
+
+		s.aggCacheMu.Lock()
+		if s.worksCountValid && s.worksCountFP == fp {
+			cached := s.worksCountCache
+			s.aggCacheMu.Unlock()
+			return cached, nil
+		}
+		if s.worksCountFlight != nil {
+			flight := s.worksCountFlight
+			sameFP := flight.startFP == fp
+			s.aggCacheMu.Unlock()
+			<-flight.done
+			if sameFP {
+				return flight.res, flight.err
+			}
+			continue
+		}
+		flight := &worksCountSingleflight{
+			startFP: fp,
+			done:    make(chan struct{}),
+		}
+		s.worksCountFlight = flight
+		s.aggCacheMu.Unlock()
+
+		var (
+			counts map[string]int
+			endFP  catalogFingerprint
+			cErr   error
+		)
+		func() {
+			defer func() {
+				s.aggCacheMu.Lock()
+				flight.res = counts
+				flight.err = cErr
+				if cErr == nil && endFP == fp {
+					s.worksCountCache = counts
+					s.worksCountFP = fp
+					s.worksCountValid = true
+				}
+				s.worksCountFlight = nil
+				close(flight.done)
+				s.aggCacheMu.Unlock()
+			}()
+			counts, endFP, cErr = s.computeWorksCountChunked()
+		}()
+		return counts, cErr
+	}
+}
+
+func (s *Store) computeWorksCountChunked() (map[string]int, catalogFingerprint, error) {
 	const qualifyingSiteKindSQL = `(
 		(site = 'bilibili' AND kind = 'video')
 		OR (site = 'douyin' AND kind IN ('video', 'dynamic'))
 		OR (site = 'weibo' AND kind IN ('video', 'dynamic'))
 		OR (site = 'x' AND kind = 'dynamic')
 	)`
-
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	rows, err := s.db.Query(`
+	const chunkQuery = `
 		SELECT site, owner_uid, COUNT(*)
 		FROM (
 			SELECT site, author_uid AS owner_uid
 			FROM library_items
-			WHERE ` + qualifyingSiteKindSQL + `
-				AND ` + notArchivedSnapshotSQL + `
+			WHERE rowid >= ? AND rowid <= ?
+				AND ` + qualifyingSiteKindSQL + `
+				AND ` + notArchivedSnapshotFastSQL + `
 				AND author_uid != ''
-				AND (site = 'douyin' OR NOT ` + viaForwardSQL + `)
+				AND (site = 'douyin' OR NOT ` + viaForwardFastSQL + `)
 			UNION ALL
 			SELECT site, ` + viaUIDSQL + ` AS owner_uid
 			FROM library_items
-			WHERE ` + qualifyingSiteKindSQL + `
-				AND ` + notArchivedSnapshotSQL + `
+			WHERE rowid >= ? AND rowid <= ?
+				AND INSTR(json_data, '"via"') > 0
+				AND ` + qualifyingSiteKindSQL + `
+				AND ` + notArchivedSnapshotFastSQL + `
 				AND (
 					(site IN ('bilibili', 'douyin') AND ` + collabSQL + ` AND ` + viaUIDSQL + ` != author_uid)
 					OR (site IN ('weibo', 'x') AND (` + viaForwardSQL + ` OR (` + collabSQL + ` AND ` + viaUIDSQL + ` != author_uid)))
 				)
 		)
 		GROUP BY site, owner_uid
-	`)
-	if err != nil {
-		return out, err
-	}
-	defer rows.Close()
+	`
 
-	for rows.Next() {
-		var siteID, ownerUID string
-		var n int
-		if err := rows.Scan(&siteID, &ownerUID, &n); err != nil {
-			return out, err
+	chunkSize := int64(s.rawScanChunkSize())
+	boundaryHook := loadChunkScanBoundaryHook()
+	counts := make(map[string]int)
+
+	var (
+		cursor    int64
+		hasCursor bool
+		chunkIdx  int
+		endFP     catalogFingerprint
+	)
+	for {
+		s.mu.RLock()
+		nextRowID, chunkEnd, hasChunk, done, cErr := s.nextRowIDChunkLocked(hasCursor, cursor, chunkSize)
+		if cErr != nil {
+			s.mu.RUnlock()
+			return nil, catalogFingerprint{}, cErr
 		}
-		key := siteID + ":" + ownerUID
-		if wanted[key] {
-			out[key] = n
+		if !hasChunk {
+			var fpErr error
+			endFP, fpErr = s.readCatalogFingerprintLocked()
+			s.mu.RUnlock()
+			if fpErr != nil {
+				return nil, catalogFingerprint{}, fpErr
+			}
+			break
+		}
+
+		rows, qErr := s.db.Query(chunkQuery, nextRowID, chunkEnd, nextRowID, chunkEnd)
+		if qErr != nil {
+			s.mu.RUnlock()
+			return nil, catalogFingerprint{}, qErr
+		}
+		var scanErr error
+		for rows.Next() {
+			var siteID, ownerUID string
+			var n int
+			if sErr := rows.Scan(&siteID, &ownerUID, &n); sErr != nil {
+				scanErr = sErr
+				break
+			}
+			counts[siteID+":"+ownerUID] += n
+		}
+		if scanErr == nil {
+			scanErr = rows.Err()
+		}
+		_ = rows.Close()
+		var fpErr error
+		if scanErr == nil && done {
+			endFP, fpErr = s.readCatalogFingerprintLocked()
+		}
+		s.mu.RUnlock()
+		if scanErr != nil {
+			return nil, catalogFingerprint{}, scanErr
+		}
+		if fpErr != nil {
+			return nil, catalogFingerprint{}, fpErr
+		}
+
+		chunkIdx++
+		cursor = chunkEnd
+		hasCursor = true
+		if done {
+			break
+		}
+		if boundaryHook != nil {
+			boundaryHook("CountCachedWorks", chunkIdx)
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return out, err
-	}
-	return out, nil
+	return counts, endFP, nil
 }
 
 // HasCachedBilibiliDynamics reports whether the local library already contains

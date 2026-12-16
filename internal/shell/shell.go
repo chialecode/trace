@@ -116,6 +116,7 @@ type Shell struct {
 	uiApp                    *ui.App
 	win                      shellWindow
 	winClosed                *atomic.Bool
+	winRedrawQueued          *atomic.Bool
 	tray                     *mygo.Tray
 	unsubEvents              func()
 	openingWindow            bool
@@ -591,6 +592,7 @@ func (s *Shell) openOrRestoreMainWindow() {
 	s.uiApp = uiApp
 	s.win = win
 	s.winClosed = winClosed
+	s.winRedrawQueued = &atomic.Bool{}
 	s.closingToTray = false
 	if offlineNotice != nil && s.pendingOfflineLiveNotice == offlineNotice {
 		s.pendingOfflineLiveNotice = nil
@@ -682,6 +684,7 @@ func (s *Shell) CloseToTray() {
 	if s.win == win {
 		s.win = nil
 		s.winClosed = nil
+		s.winRedrawQueued = nil
 	}
 	s.closingToTray = true
 	s.mu.Unlock()
@@ -884,6 +887,7 @@ func (s *Shell) teardown() (windowOpen bool, alreadyQuitting bool) {
 	s.uiApp = nil
 	s.win = nil
 	s.winClosed = nil
+	s.winRedrawQueued = nil
 	s.tray = nil
 	s.mu.Unlock()
 
@@ -978,14 +982,22 @@ func (s *Shell) RestartToUpdate() {
 	mygo.RunOnMain(func() { s.QuitForUpdate("update", true) })
 }
 
-// redraw asks the window, when there is one, to render again.
+// redraw asks the window, when there is one, to render again, coalescing bursts
+// so at most one empty redraw closure is queued in MyGo's mainLoop at a time.
 func (s *Shell) redraw() {
 	s.mu.Lock()
 	w := s.win
 	wc := s.winClosed
+	rq := s.winRedrawQueued
+	if w != nil && rq == nil {
+		rq = &atomic.Bool{}
+		s.winRedrawQueued = rq
+	}
 	s.mu.Unlock()
-	if w != nil && (wc == nil || !wc.Load()) {
-		w.Update(func() {})
+	if w != nil && (wc == nil || !wc.Load()) && rq.CompareAndSwap(false, true) {
+		w.Update(func() {
+			rq.Store(false)
+		})
 	}
 }
 
