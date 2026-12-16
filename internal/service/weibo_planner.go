@@ -305,7 +305,7 @@ func canReuseWeiboPostMedia(post *weibo.Post) bool {
 		return false
 	}
 	for _, img := range post.Images {
-		if img.Kind == weibo.MediaKindVideo && !img.HLSOnly && (img.VideoStream == nil || strings.TrimSpace(img.VideoStream.URL) == "") {
+		if img.Kind == weibo.MediaKindVideo && !img.HLSOnly && (img.VideoStream == nil || strings.TrimSpace(img.VideoStream.URL) == "" || img.LegacyFallback) {
 			return false
 		}
 		if img.Kind == weibo.MediaKindLivePhoto && strings.TrimSpace(img.MotionURL) == "" {
@@ -314,7 +314,7 @@ func canReuseWeiboPostMedia(post *weibo.Post) bool {
 	}
 	if post.Retweeted != nil {
 		for _, img := range post.Retweeted.Images {
-			if img.Kind == weibo.MediaKindVideo && !img.HLSOnly && (img.VideoStream == nil || strings.TrimSpace(img.VideoStream.URL) == "") {
+			if img.Kind == weibo.MediaKindVideo && !img.HLSOnly && (img.VideoStream == nil || strings.TrimSpace(img.VideoStream.URL) == "" || img.LegacyFallback) {
 				return false
 			}
 			if img.Kind == weibo.MediaKindLivePhoto && strings.TrimSpace(img.MotionURL) == "" {
@@ -399,10 +399,15 @@ func (p *weiboWorkPlanner) PlanWorkDownload(ctx context.Context, targetID string
 	}
 
 	prefCodec := resolveWeiboCodecFromOrder(opts.CodecOrder, p.backend.preferredWeiboCodec())
+	codecOrder := append([]string(nil), opts.CodecOrder...)
+	if len(codecOrder) == 0 && p.backend != nil && p.backend.settings != nil {
+		codecOrder = append([]string(nil), p.backend.settings.Get().Download.CodecOrder...)
+	}
 	maxRes := parseDouyinQualityCap(opts.VideoQuality)
 	postOpt := weibo.PostOptions{
 		StreamOptions: weibo.StreamSelectOptions{
 			PreferredCodec: prefCodec,
+			CodecOrder:     codecOrder,
 			MaxResolution:  maxRes,
 		},
 	}
@@ -810,7 +815,11 @@ func collectWeiboVideoGears(video *weibo.VideoAsset) []string {
 }
 
 func (b *Backend) preferredWeiboCodec() string {
-	return b.preferredDouyinCodec()
+	if b == nil || b.settings == nil {
+		return "avc"
+	}
+	dl := b.settings.Get().Download
+	return resolveWeiboCodecFromOrder(dl.CodecOrder, dl.PreferredVideoCodec)
 }
 
 func (b *Backend) currentWeiboMaxResolution() int {
@@ -835,5 +844,22 @@ func (b *Backend) rewriteWeiboImageURL(_ string, rawURL string) (string, bool) {
 }
 
 func resolveWeiboCodecFromOrder(order []string, fallback string) string {
-	return resolveDouyinCodecFromOrder(order, fallback)
+	for _, c := range order {
+		switch strings.ToLower(strings.TrimSpace(c)) {
+		case "hevc", "h265", "h.265", "hev1", "hvc1", "bytevc1":
+			return "hevc"
+		case "av1", "av01":
+			return "av1"
+		case "avc", "h264", "h.264", "avc1":
+			return "avc"
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(fallback)) {
+	case "hevc", "h265", "h.265", "hev1", "hvc1", "bytevc1":
+		return "hevc"
+	case "av1", "av01":
+		return "av1"
+	default:
+		return "avc"
+	}
 }

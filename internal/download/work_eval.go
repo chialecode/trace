@@ -1539,7 +1539,7 @@ func evaluateNotePageSlotUpgrade(
 		switch siteID {
 		case site.Douyin:
 			if lp.VideoInfo != nil {
-				if notePageVideoNeedsUpgradeAt("", "", lp.VideoInfo, pp, respectChecked, now) {
+				if notePageVideoNeedsUpgradeAt(site.Douyin, "", lp.VideoInfo, pp, respectChecked, now) {
 					return "video_quality"
 				}
 			} else if local.CacheStandardVersion < library.DouyinCacheStandardVersion {
@@ -1551,7 +1551,17 @@ func evaluateNotePageSlotUpgrade(
 			if lp.GIF && lp.Image == "" && (pageKind == "gif" || pageKind == "animated_gif") && hasWeiboGIFCandidateURL(pp.ImageURLs) {
 				return "weibo_gif"
 			}
-			if notePageVideoNeedsUpgradeAt(site.Weibo, local.ItemDir, lp.VideoInfo, pp, respectChecked, now) {
+			localDV := lp.VideoInfo
+			if localDV != nil {
+				if localDV.File == "" && lp.Video != "" {
+					cp := *localDV
+					cp.File = lp.Video
+					localDV = &cp
+				}
+			} else if !lp.GIF && pageKind == "video" && !pp.HLSOnly && len(pp.VideoURLs) > 0 {
+				localDV = weiboReusableNotePageVideoInfo(local, lp)
+			}
+			if notePageVideoNeedsUpgradeAt(site.Weibo, local.ItemDir, localDV, pp, respectChecked, now) {
 				return "video_quality"
 			}
 		case site.X:
@@ -1640,7 +1650,7 @@ func evaluateNotePageSlotUpgrade(
 	}
 	if lp.Motion != "" && isValid(lp.Motion) && siteID == site.Douyin {
 		if lp.VideoInfo != nil {
-			if notePageVideoNeedsUpgradeAt("", "", lp.VideoInfo, pp, respectChecked, now) {
+			if notePageVideoNeedsUpgradeAt(site.Douyin, "", lp.VideoInfo, pp, respectChecked, now) {
 				return "motion_quality"
 			}
 		} else if local.CacheStandardVersion < library.DouyinCacheStandardVersion && (len(pp.OriginalURLs) > 0 || len(pp.VideoURLs) > 0) {
@@ -1864,6 +1874,35 @@ func ProbeWeiboLocalVideoInfo(itemDir string, dv library.DouyinVideoInfo) (effec
 	return effective, inflatedBitrate, true
 }
 
+// weiboReusableNotePageVideoInfo constructs an effective DouyinVideoInfo anchor
+// for a local Weibo mixed-media video page so upgrade checks, non-downgrade
+// guards, and reuse persistence still probe the on-disk MP4 when lp.VideoInfo
+// is nil (or omits File).
+func weiboReusableNotePageVideoInfo(local library.ItemMetadata, lp library.NotePageRecord) *library.DouyinVideoInfo {
+	if lp.VideoInfo != nil {
+		cp := *lp.VideoInfo
+		if cp.File == "" && strings.TrimSpace(lp.Video) != "" {
+			cp.File = lp.Video
+		}
+		return &cp
+	}
+	if strings.TrimSpace(lp.Video) == "" {
+		return nil
+	}
+	w, h := lp.Width, lp.Height
+	if w <= 0 || h <= 0 {
+		if mf, ok := findMediaFileByPath(local.Media, lp.Video); ok {
+			w = firstPositiveInt(w, mf.Width)
+			h = firstPositiveInt(h, mf.Height)
+		}
+	}
+	return &library.DouyinVideoInfo{
+		File:   lp.Video,
+		Width:  w,
+		Height: h,
+	}
+}
+
 // WeiboVideoInfoWithCheckedCeiling returns a copy of local with any active
 // previously checked higher remote metrics folded in as an anti-loop ceiling
 // for automatic upgrade checks (downgrade checks must still compare against raw
@@ -1987,7 +2026,10 @@ func originalVideoResolutionNeedsUpgrade(
 ) bool {
 	localPixels := int64(localW) * int64(localH)
 	remotePixels := int64(remoteW) * int64(remoteH)
-	if localPixels <= 0 || remotePixels <= 0 {
+	if localPixels <= 0 {
+		return remotePixels > 0
+	}
+	if remotePixels <= 0 {
 		return false
 	}
 	if remotePixels > localPixels {
@@ -2018,7 +2060,7 @@ func planUpgradesSingleVideoEval(local library.ItemMetadata, plan WorkDownloadPl
 		return true
 	}
 	dv := *local.DouyinVideo
-	if strings.EqualFold(dv.Gear, douyinOriginalGear) || strings.Contains(dv.QualityName, douyinOriginalQuality) {
+	if plan.Site == site.Douyin && (strings.EqualFold(dv.Gear, douyinOriginalGear) || strings.Contains(dv.QualityName, douyinOriginalQuality)) {
 		return originalVideoResolutionNeedsUpgrade(
 			dv.Width, dv.Height, dv.QualityName, dv.Gear,
 			plan.Width, plan.Height, plan.QualityName, plan.VideoGear,
@@ -2062,7 +2104,7 @@ func xSingleVideoNeedsUpgradeEval(local library.ItemMetadata, plan WorkDownloadP
 }
 
 func notePageVideoNeedsUpgrade(local *library.DouyinVideoInfo, remote PlannedNotePage) bool {
-	return notePageVideoNeedsUpgradeAt("", "", local, remote, true, time.Now().UTC())
+	return notePageVideoNeedsUpgradeAt(site.Douyin, "", local, remote, true, time.Now().UTC())
 }
 
 func notePageVideoNeedsUpgradeOpts(siteID site.ID, itemDir string, local *library.DouyinVideoInfo, remote PlannedNotePage, respectChecked bool) bool {
@@ -2075,13 +2117,13 @@ func notePageVideoNeedsUpgradeAt(siteID site.ID, itemDir string, local *library.
 	}
 	dv := *local
 	remoteW, remoteH := remote.effectiveVideoDims()
-	if strings.EqualFold(dv.Gear, douyinOriginalGear) || strings.Contains(dv.QualityName, douyinOriginalQuality) {
+	if siteID == site.Douyin && (strings.EqualFold(dv.Gear, douyinOriginalGear) || strings.Contains(dv.QualityName, douyinOriginalQuality)) {
 		return originalVideoResolutionNeedsUpgrade(
 			dv.Width, dv.Height, dv.QualityName, dv.Gear,
 			remoteW, remoteH, remote.QualityName, remote.Gear,
 		)
 	}
-	if len(remote.OriginalURLs) > 0 &&
+	if siteID == site.Douyin && len(remote.OriginalURLs) > 0 &&
 		(!strings.EqualFold(dv.OriginalState, "unavailable") || library.DouyinOriginalShouldRetry(&dv, now)) {
 		return true
 	}
@@ -2604,7 +2646,7 @@ func pageVideoSlotReusedUntouchedOnSafeUpgrade(
 	if !isLocalOriginal {
 		return false
 	}
-	return !notePageVideoNeedsUpgradeAt("", "", lp.VideoInfo, p, true, now)
+	return !notePageVideoNeedsUpgradeAt(site.Douyin, "", lp.VideoInfo, p, true, now)
 }
 
 func allDowngradesReusedUntouched(details []DowngradeDetail) bool {

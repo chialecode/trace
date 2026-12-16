@@ -549,6 +549,7 @@ func (m *Manager) executeWeiboSingleVideoTask(
 	case planHLSOnly:
 		// Skip non-progressive HLS-only streams (e.g. wblive replays) before issuing any CDN request;
 		// cover, metadata, and editHistory are preserved and committed as partial.
+		m.setFileError(workTask, "video", videoRel, WeiboHLSOnlyMissingReason)
 		missing = addMissingRecord(missing, videoRel, WeiboHLSOnlyMissingReason)
 	case canReuseSingleMedia && ((unverifiedLocalVideo && mediaIsValidOrLocallyModified(prev, videoRel)) || ((!planUpgradesSingleVideoOptsAt(prev, plan, respectChecked, now) || len(progressiveURLs) == 0) && mediaIsValid(prev, videoRel))):
 		var copied *library.MediaFile
@@ -1689,6 +1690,7 @@ func (m *Manager) executeWeiboPostTask(
 					reason := buildPageHLSOnlyReason(site.Weibo, prev, reusableLP, page, pageIdx, false)
 					return wrapRemoteDegradedMsg(formatQualityDowngradesMessage([]qualityDowngradeReason{reason}, "已保留本地 MP4"))
 				}
+				m.setFileError(workTask, "video", videoRel, WeiboHLSOnlyMissingReason)
 				missing = append(missing, library.MissingRecord{Item: videoRel, Reason: WeiboHLSOnlyMissingReason})
 				if !(sess.IsConflict() && canReuseLocal && reusableLP.Video == "") {
 					partialErrors = append(partialErrors, WeiboHLSOnlyMissingReason)
@@ -1704,8 +1706,12 @@ func (m *Manager) executeWeiboPostTask(
 			rejectedVideoUpgrade := false
 			fetchFailedVideoUpgrade := false
 			var rejectedPrevDV library.DouyinVideoInfo
+			var reusableDV *library.DouyinVideoInfo
+			if canReuseLocal && reusableLP.Video != "" {
+				reusableDV = weiboReusableNotePageVideoInfo(prev, reusableLP)
+			}
 			if sess.HasProtectedLocal() && !sess.ForceOverwrite() && canReuseLocal && reusableLP.Video != "" &&
-				(unverifiedLocalSlot || !notePageVideoNeedsUpgradeAt(site.Weibo, prev.ItemDir, reusableLP.VideoInfo, page, respectChecked, m.nowUTC())) {
+				(unverifiedLocalSlot || !notePageVideoNeedsUpgradeAt(site.Weibo, prev.ItemDir, reusableDV, page, respectChecked, m.nowUTC())) {
 				if copied, rErr := copyLocalMediaToStageAs(prev, reusableLP.Video, videoRel, "video", workDir); rErr == nil {
 					m.setFileProgress(workTask, "video", copied.Path, "completed", copied.Bytes, copied.Bytes, 0)
 					vidMedia = copied
@@ -1726,8 +1732,8 @@ func (m *Manager) executeWeiboPostTask(
 					SingleMP4Options{ExpectedSize: page.ExpectedSize, ExpectedBitrateBps: page.Bitrate},
 				)
 				if vErr == nil && vidMedia != nil && sess.ShouldPreserveMonotonic() && canReuseLocal &&
-					reusableLP.Video != "" && reusableLP.VideoInfo != nil {
-					effPrev, _, _ := ProbeWeiboLocalVideoInfo(prev.ItemDir, *reusableLP.VideoInfo)
+					reusableLP.Video != "" && reusableDV != nil {
+					effPrev, _, _ := ProbeWeiboLocalVideoInfo(prev.ItemDir, *reusableDV)
 					pageDR := firstNonEmptyStr(DetectVideoDynamicRange(page.DynamicRange), DetectVideoDynamicRange(page.Gear+" "+page.QualityName))
 					newW := firstPositiveInt(vidSummary.Width, vidMedia.Width, page.Width)
 					newH := firstPositiveInt(vidSummary.Height, vidMedia.Height, page.Height)
@@ -1786,7 +1792,7 @@ func (m *Manager) executeWeiboPostTask(
 				if vidMedia.Height > 0 {
 					rec.Height = vidMedia.Height
 				}
-				if reusedLocalVideo && reusableLP.VideoInfo != nil {
+				if reusedLocalVideo {
 					var cp library.DouyinVideoInfo
 					if rejectedVideoUpgrade {
 						cp = rejectedPrevDV
@@ -1794,8 +1800,18 @@ func (m *Manager) executeWeiboPostTask(
 						pageDR := firstNonEmptyStr(DetectVideoDynamicRange(page.DynamicRange), DetectVideoDynamicRange(page.Gear+" "+page.QualityName))
 						applyWeiboVideoCheckedCeiling(&cp, pageW, pageH, normalizedVideoResolutionTier(pageW, pageH, page.QualityName, page.Gear), page.FPS, page.Bitrate, pageDR, library.WeiboCheckedReasonVerifiedCeiling, m.nowUTC())
 					} else {
-						cp = *reusableLP.VideoInfo
+						if reusableDV != nil {
+							cp = *reusableDV
+						} else {
+							cp = library.DouyinVideoInfo{File: reusableLP.Video, Width: reusableLP.Width, Height: reusableLP.Height}
+						}
 						syncWeiboVideoInfoFromDisk(prev.ItemDir, &cp)
+						if cp.Width == 0 && vidMedia.Width > 0 {
+							cp.Width = vidMedia.Width
+						}
+						if cp.Height == 0 && vidMedia.Height > 0 {
+							cp.Height = vidMedia.Height
+						}
 						if fetchFailedVideoUpgrade {
 							pageW, pageH := page.effectiveVideoDims()
 							pageDR := firstNonEmptyStr(DetectVideoDynamicRange(page.DynamicRange), DetectVideoDynamicRange(page.Gear+" "+page.QualityName))

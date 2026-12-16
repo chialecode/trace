@@ -45,8 +45,9 @@ const (
 
 // StreamSelectOptions controls video stream preference when parsing playback_list.
 type StreamSelectOptions struct {
-	PreferredCodec string // "avc" (default) or "hevc"
-	MaxResolution  int    // optional upper cap on short-edge pixels (0 = unlimited)
+	PreferredCodec string   // "avc" (default), "hevc", or "av1"
+	CodecOrder     []string // optional ranked codec preference list (e.g. ["avc", "av1", "hevc"])
+	MaxResolution  int      // optional upper cap on short-edge pixels (0 = unlimited)
 }
 
 // PostOptions configures GetPost and GetVideo behavior.
@@ -121,6 +122,8 @@ type ImageAsset struct {
 	GIFVideoURL        string       `json:"-"` // optional transcoded MP4 for GIF (primary is original .gif in URL)
 	NeedsLivePhotoHop  bool         `json:"needsLivePhotoHop,omitempty"`
 	HLSOnly            bool         `json:"hlsOnly,omitempty"`
+	LegacyFallback     bool         `json:"legacyFallback,omitempty"`
+	TVComponentChecked bool         `json:"tvComponentChecked,omitempty"`
 	VideoStream        *VideoStream `json:"videoStream,omitempty"`
 }
 
@@ -137,7 +140,7 @@ type VideoStream struct {
 	Bitrate         int64    `json:"bitrate,omitempty"`
 	Size            int64    `json:"size,omitempty"`
 	DurationSec     int      `json:"durationSec,omitempty"`
-	Codec           string   `json:"codec"` // "avc" or "hevc"
+	Codec           string   `json:"codec"` // "avc", "hevc", or "av1"
 	VideoCodec      string   `json:"videoCodec,omitempty"`
 	AudioCodec      string   `json:"audioCodec,omitempty"`
 	AudioSampleRate int      `json:"audioSampleRate,omitempty"`
@@ -664,8 +667,9 @@ func (c *Client) GetPost(ctx context.Context, idOrMblogID string, opts ...PostOp
 			}
 		}
 
-		// Bounded 1-shot /tv/api/component fallback when statuses/show yielded empty playback_list
-		// or LegacyFallback despite having a 1034: object_id.
+		// Bounded /tv/api/component fallback when statuses/show yielded empty playback_list
+		// or LegacyFallback despite having a 1034: object_id (both single-video and
+		// mixed-media video slots).
 		if !opt.SkipTVComponentFallback {
 			var targetPost *Post
 			if post.Video != nil && reVideoOID.MatchString(strings.TrimSpace(post.Video.ObjectID)) &&
@@ -701,6 +705,14 @@ func (c *Client) GetPost(ctx context.Context, idOrMblogID string, opts ...PostOp
 			}
 			if post.Retweeted != nil && post.Retweeted.Video != nil {
 				post.Retweeted.Video.TVComponentChecked = true
+			}
+			if err := c.enrichMixedMediaVideosViaTVComponent(ctx, post, opt); err != nil {
+				return nil, err
+			}
+			if post.Retweeted != nil && !post.Retweeted.Unavailable {
+				if err := c.enrichMixedMediaVideosViaTVComponent(ctx, post.Retweeted, opt); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -1182,20 +1194,7 @@ func (c *Client) parseRawPostInternal(rp *rawPost, opt PostOptions, isRetweetChi
 
 	// If mix_media_info had only 1 item and it is a video (0 images), promote to single Video for §13.1 #4.
 	if video == nil && len(images) == 1 && images[0].Kind == MediaKindVideo {
-		item := images[0]
-		video = &VideoAsset{
-			ObjectID:       item.ObjectID,
-			DurationSec:    item.DurationSec,
-			PublicCoverURL: item.PublicPreviewURL,
-			CoverURL:       item.URL,
-			HLSOnly:        item.HLSOnly,
-		}
-		if item.VideoStream != nil {
-			sel := *item.VideoStream
-			video.Selected = &sel
-			video.Streams = []VideoStream{sel}
-			video.AudioOnly = sel.AudioOnly
-		}
+		video = videoAssetFromImageAsset(images[0])
 		images = nil
 	}
 
@@ -1443,6 +1442,119 @@ func mergeVideoAssetFallbackMeta(dst, src *VideoAsset, oid string) {
 	if dst.PublicCoverURL == "" {
 		dst.PublicCoverURL = src.PublicCoverURL
 	}
+}
+
+func videoAssetFromImageAsset(item ImageAsset) *VideoAsset {
+	video := &VideoAsset{
+		ObjectID:           item.ObjectID,
+		DurationSec:        item.DurationSec,
+		PublicCoverURL:     item.PublicPreviewURL,
+		CoverURL:           item.URL,
+		HLSOnly:            item.HLSOnly,
+		LegacyFallback:     item.LegacyFallback,
+		TVComponentChecked: item.TVComponentChecked,
+	}
+	if item.VideoStream != nil {
+		sel := *item.VideoStream
+		video.Selected = &sel
+		video.Streams = []VideoStream{sel}
+		video.AudioOnly = sel.AudioOnly
+	}
+	return video
+}
+
+func applyVideoAssetToImageAsset(img *ImageAsset, va *VideoAsset) {
+	if img == nil || va == nil {
+		return
+	}
+	img.HLSOnly = va.HLSOnly
+	img.LegacyFallback = va.LegacyFallback
+	if va.Selected != nil {
+		sel := *va.Selected
+		img.VideoStream = &sel
+		img.MotionURL = sel.URL
+		img.MotionFallbackURLs = append([]string(nil), sel.FallbackURLs...)
+		if sel.Width > 0 {
+			img.Width = sel.Width
+		}
+		if sel.Height > 0 {
+			img.Height = sel.Height
+		}
+		if sel.DurationSec > 0 {
+			img.DurationSec = sel.DurationSec
+		}
+	}
+	if img.DurationSec == 0 && va.DurationSec > 0 {
+		img.DurationSec = va.DurationSec
+	}
+	if img.URL == "" && va.CoverURL != "" {
+		img.URL = va.CoverURL
+	}
+	if img.PublicPreviewURL == "" && va.PublicCoverURL != "" {
+		img.PublicPreviewURL = va.PublicCoverURL
+	}
+}
+
+func postMediaStillIncomplete(p *Post) bool {
+	if p == nil {
+		return false
+	}
+	if p.Video != nil && p.Video.Selected == nil && !p.Video.HLSOnly {
+		return true
+	}
+	for _, img := range p.Images {
+		switch img.Kind {
+		case MediaKindVideo:
+			if img.VideoStream == nil && !img.HLSOnly {
+				return true
+			}
+		case MediaKindLivePhoto:
+			if strings.TrimSpace(img.URL) == "" || strings.TrimSpace(img.MotionURL) == "" {
+				return true
+			}
+		default:
+			if strings.TrimSpace(img.URL) == "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (c *Client) enrichMixedMediaVideosViaTVComponent(ctx context.Context, target *Post, opt PostOptions) error {
+	if target == nil || len(target.Images) == 0 {
+		return nil
+	}
+	enrichedAny := false
+	for i := range target.Images {
+		img := &target.Images[i]
+		if img.Kind != MediaKindVideo {
+			continue
+		}
+		oid := strings.TrimSpace(img.ObjectID)
+		if reVideoOID.MatchString(oid) && (img.VideoStream == nil || img.LegacyFallback) && c.canCallEndpoint(c.endpoints.TVComponent) {
+			curAsset := videoAssetFromImageAsset(*img)
+			vr, vErr := c.GetVideo(ctx, oid, PostOptions{
+				StreamOptions:           opt.StreamOptions,
+				SkipHostPostLookup:      true,
+				SkipTVComponentFallback: true,
+			})
+			if vErr != nil {
+				if site.IsRoundStop(vErr) {
+					return vErr
+				}
+			} else if vr != nil && vr.Video != nil && videoAssetIsRicher(vr.Video, curAsset) {
+				mergeVideoAssetFallbackMeta(vr.Video, curAsset, oid)
+				applyVideoAssetToImageAsset(img, vr.Video)
+				enrichedAny = true
+			}
+		}
+		img.TVComponentChecked = true
+	}
+	if enrichedAny && target.MediaIncomplete && !postMediaStillIncomplete(target) {
+		target.MediaIncomplete = false
+	}
+	return nil
 }
 
 func rawPageInfoLooksLikeVideo(pi *rawPageInfo) bool {
@@ -1778,6 +1890,7 @@ func (c *Client) parsePostMediaItemsWithMeta(rp *rawPost, opt PostOptions) ([]Im
 					URL:                coverURL,
 					MotionURL:          sel.URL,
 					MotionFallbackURLs: append([]string(nil), sel.FallbackURLs...),
+					LegacyFallback:     selRes.legacy,
 					VideoStream:        &sel,
 				})
 			}
@@ -2391,7 +2504,7 @@ func (c *Client) selectVideoStreamsWithStatus(mi *rawMediaInfo, pageURLs map[str
 }
 
 func (c *Client) selectVideoStreamsWithDetails(mi *rawMediaInfo, pageURLs map[string]string, opts StreamSelectOptions) videoStreamSelection {
-	prefCodec := normalizePreferredCodec(opts.PreferredCodec)
+	codecOrder := normalizeWeiboCodecOrder(opts)
 	transport := c.MediaTransport()
 	skippedOffAllowlist := false
 	skippedHLS := false
@@ -2535,7 +2648,7 @@ func (c *Client) selectVideoStreamsWithDetails(mi *rawMediaInfo, pageURLs map[st
 
 		if len(streams) > 0 {
 			streams = filterOutAudioOnlyWhenVideoExists(streams)
-			sortVideoStreams(streams, prefCodec, opts.MaxResolution)
+			sortVideoStreams(streams, codecOrder, opts.MaxResolution)
 			return videoStreamSelection{
 				streams:             streams,
 				legacy:              false,
@@ -2648,7 +2761,7 @@ func (c *Client) selectVideoStreamsWithDetails(mi *rawMediaInfo, pageURLs map[st
 
 	if len(legacyStreams) > 0 {
 		legacyStreams = filterOutAudioOnlyWhenVideoExists(legacyStreams)
-		sortVideoStreams(legacyStreams, prefCodec, opts.MaxResolution)
+		sortVideoStreams(legacyStreams, codecOrder, opts.MaxResolution)
 		return videoStreamSelection{
 			streams:             legacyStreams,
 			legacy:              true,
@@ -2822,7 +2935,7 @@ func parseComponentVideoStreams(urls map[string]string, streamHD, streamURL stri
 }
 
 func parseComponentVideoStreamsWithStatus(urls map[string]string, streamHD, streamURL string, durSec int, opts StreamSelectOptions, allowLocalhost bool) ([]VideoStream, bool) {
-	prefCodec := normalizePreferredCodec(opts.PreferredCodec)
+	codecOrder := normalizeWeiboCodecOrder(opts)
 	transport := site.WeiboMediaTransport("", allowLocalhost)
 	rawStreams, _, skippedHLS := collectComponentVideoStreamsWithStatus(urls, durSec, allowLocalhost)
 	streams := make([]VideoStream, 0, len(rawStreams))
@@ -2875,7 +2988,7 @@ func parseComponentVideoStreamsWithStatus(urls map[string]string, streamHD, stre
 	}
 
 	if len(streams) > 0 {
-		sortVideoStreams(streams, prefCodec, opts.MaxResolution)
+		sortVideoStreams(streams, codecOrder, opts.MaxResolution)
 	}
 	return streams, skippedHLS
 }
@@ -3138,7 +3251,10 @@ func detectWeiboDynamicRange(s string) string {
 	return ""
 }
 
-func sortVideoStreams(streams []VideoStream, prefCodec string, maxRes int) {
+func sortVideoStreams(streams []VideoStream, codecOrder []string, maxRes int) {
+	if len(codecOrder) == 0 {
+		codecOrder = []string{"avc"}
+	}
 	// If maxRes cap is set and at least one stream satisfies it, prioritize streams <= maxRes first.
 	hasWithinCap := false
 	if maxRes > 0 {
@@ -3175,24 +3291,24 @@ func sortVideoStreams(streams []VideoStream, prefCodec string, maxRes int) {
 		if a.ShortEdge != b.ShortEdge {
 			return a.ShortEdge > b.ShortEdge
 		}
-		// 2. quality_index descending.
-		if a.QualityIndex != b.QualityIndex {
-			return a.QualityIndex > b.QualityIndex
-		}
-		// 3. DynamicRange (HDR > SDR).
+		// 2. DynamicRange (HDR > SDR) outranks opaque quality_index within the same tier.
 		aDR, bDR := dynamicRangeRank(a.DynamicRange), dynamicRangeRank(b.DynamicRange)
 		if aDR != bDR {
 			return aDR > bDR
 		}
-		// 4. FPS descending (e.g. 1080p60 beats 1080p30 regardless of codec).
+		// 3. FPS descending (e.g. 1080p60 beats 1080p30 regardless of quality_index/codec).
 		if a.FPS != b.FPS {
 			return a.FPS > b.FPS
 		}
-		// 5. Codec preference match within same resolution/HDR/FPS tier.
-		aPref := a.Codec == prefCodec
-		bPref := b.Codec == prefCodec
-		if aPref != bPref {
-			return aPref
+		// 4. quality_index descending.
+		if a.QualityIndex != b.QualityIndex {
+			return a.QualityIndex > b.QualityIndex
+		}
+		// 5. Codec preference order within same resolution/HDR/FPS/quality_index tier.
+		aCodecRank := weiboCodecOrderRank(a.Codec, codecOrder)
+		bCodecRank := weiboCodecOrderRank(b.Codec, codecOrder)
+		if aCodecRank != bCodecRank {
+			return aCodecRank < bCodecRank
 		}
 		// 6. Bitrate descending.
 		if a.Bitrate != b.Bitrate {
@@ -3203,18 +3319,90 @@ func sortVideoStreams(streams []VideoStream, prefCodec string, maxRes int) {
 	})
 }
 
-func normalizePreferredCodec(pref string) string {
-	switch strings.ToLower(strings.TrimSpace(pref)) {
+func normalizeWeiboCodecName(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "hevc", "h265", "h.265", "hev1", "hvc1":
 		return "hevc"
-	default:
+	case "av1", "av01":
+		return "av1"
+	case "avc", "h264", "h.264", "avc1":
 		return "avc"
+	default:
+		return ""
 	}
+}
+
+func normalizePreferredCodec(pref string) string {
+	if c := normalizeWeiboCodecName(pref); c != "" {
+		return c
+	}
+	return "avc"
+}
+
+func normalizeWeiboCodecOrder(opts StreamSelectOptions) []string {
+	out := make([]string, 0, 3)
+	seen := make(map[string]bool, 3)
+	add := func(raw string) {
+		c := normalizeWeiboCodecName(raw)
+		if c != "" && !seen[c] {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	for _, c := range opts.CodecOrder {
+		add(c)
+	}
+	if len(out) == 0 {
+		add(opts.PreferredCodec)
+	}
+	if len(out) == 0 {
+		out = append(out, "avc")
+	}
+	return out
+}
+
+func weiboCodecOrderRank(codec string, order []string) int {
+	norm := normalizeWeiboCodecName(codec)
+	for i, c := range order {
+		if c == norm {
+			return i
+		}
+	}
+	return len(order)
+}
+
+func isAlphaNumASCII(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+func hasCodecToken(s, token string) bool {
+	if s == "" || token == "" {
+		return false
+	}
+	for start := 0; start < len(s); {
+		idx := strings.Index(s[start:], token)
+		if idx < 0 {
+			return false
+		}
+		pos := start + idx
+		end := pos + len(token)
+		leftOK := pos == 0 || !isAlphaNumASCII(s[pos-1])
+		rightOK := end == len(s) || !isAlphaNumASCII(s[end])
+		if leftOK && rightOK {
+			return true
+		}
+		start = pos + 1
+	}
+	return false
 }
 
 func detectWeiboVideoCodec(videoCodec, label string) string {
 	vc := strings.ToLower(strings.TrimSpace(videoCodec))
 	lbl := strings.ToLower(strings.TrimSpace(label))
+	if strings.HasPrefix(vc, "av01") || strings.Contains(vc, "av01") || hasCodecToken(vc, "av1") ||
+		strings.Contains(lbl, "av01") || hasCodecToken(lbl, "av1") {
+		return "av1"
+	}
 	if strings.HasPrefix(vc, "hev1") || strings.HasPrefix(vc, "hvc1") || strings.Contains(vc, "hevc") || strings.Contains(vc, "h265") ||
 		strings.Contains(lbl, "hevc") || strings.Contains(lbl, "h265") || strings.Contains(lbl, "265") {
 		return "hevc"

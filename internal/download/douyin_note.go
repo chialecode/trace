@@ -599,7 +599,7 @@ func (m *Manager) cacheDouyinNotePageVideo(
 	needsUpgrade := false
 	if hasValidLocal && allowUpgrade {
 		if reusableLP.VideoInfo != nil {
-			needsUpgrade = notePageVideoNeedsUpgradeAt("", "", reusableLP.VideoInfo, page, true, now)
+			needsUpgrade = notePageVideoNeedsUpgradeAt(site.Douyin, "", reusableLP.VideoInfo, page, true, now)
 		} else if previous.CacheStandardVersion < library.DouyinCacheStandardVersion {
 			var localPixels int64
 			if role == "video" {
@@ -670,7 +670,7 @@ func (m *Manager) cacheDouyinNotePageVideo(
 				break
 			}
 		}
-		if prevVI == nil || !notePageVideoNeedsUpgradeAt("", "", prevVI, page, true, now) {
+		if prevVI == nil || !notePageVideoNeedsUpgradeAt(site.Douyin, "", prevVI, page, true, now) {
 			for _, mf := range previous.Media {
 				if mf.Path == relPath {
 					m.setFileProgress(t, role, relPath, "completed", mf.Bytes, mf.Bytes, 0)
