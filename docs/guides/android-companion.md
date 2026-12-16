@@ -53,7 +53,7 @@ TRACE Android 伴侣端（`cmd/trace-mobile`）是运行在局域网或自建 VP
 
 如需自行编译 Android 伴侣端（`cmd/trace-mobile`），前置环境要求：
 
-- Go `1.27.4`、JDK **17**（例如 Eclipse Temurin 17；Gradle `8.14.3` + `jvmToolchain(17)` 与高版本 Android Studio JBR 不兼容，请显式设置 `JAVA_HOME`）。
+- Go `1.27.5`、JDK **17**（例如 Eclipse Temurin 17；Gradle `8.14.3` + `jvmToolchain(17)` 与高版本 Android Studio JBR 不兼容，请显式设置 `JAVA_HOME`）。
 - Android SDK（`platforms/android-36`、`build-tools/36.0.0`）与 NDK。
 - **Windows 特别说明**：MyGo `v0.10.0` 首次生成 `.mygo/android/` 时若缺少 `gradlew.bat`，需补放对应 Gradle Wrapper 批处理脚本；处于代理网络时请通过 `GRADLE_OPTS` 转发 `-Dhttp.proxyHost`/`-Dhttps.proxyHost`（详见 [LESSONS.md](../../LESSONS.md) 与 [移动端技术设计](../design/mobile.md)）。
 

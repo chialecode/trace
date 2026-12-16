@@ -8,7 +8,7 @@ TRACE 目前处于 `0.1.x` 预发布阶段，可直接从源码运行或构建�
 
 ### 源码隔离运行（推荐评估与开发）
 
-前置条件：Windows 10/11 x64、Go `1.27.4`（`go.mod` 自动锁定，支持 `GOTOOLCHAIN=auto`）。
+前置条件：Windows 10/11 x64、Go `1.27.5`（`go.mod` 自动锁定，支持 `GOTOOLCHAIN=auto`）。
 
 ```powershell
 git clone 本地工程记录

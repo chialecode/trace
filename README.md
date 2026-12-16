@@ -46,7 +46,7 @@ cd trace
 $env:TRACE_DATA_DIR='tmp/dev-data'; go tool mygo dev
 ```
 
-<sub>需要 Windows 10/11（x64）与 Go 1.27.4（`go.mod` 自动锁定，基于 MyGo v0.10 原生渲染，无需 Node.js、CGO 或 WebView2）。如需构建本机每用户安装包，可运行 `go run ./tools/package -install`；在程序旁放置空白 `portable.flag` 或设 `TRACE_PORTABLE=1` 即可启用便携模式；通过系统“已安装的应用”卸载时，默认完整保留你的数据与媒体缓存。Linux 服务器与 Android 手机端安装步骤见下方[文档](#文档)。</sub>
+<sub>需要 Windows 10/11（x64）与 Go 1.27.5（`go.mod` 自动锁定，基于 MyGo v0.10 原生渲染，无需 Node.js、CGO 或 WebView2）。如需构建本机每用户安装包，可运行 `go run ./tools/package -install`；在程序旁放置空白 `portable.flag` 或设 `TRACE_PORTABLE=1` 即可启用便携模式；通过系统“已安装的应用”卸载时，默认完整保留你的数据与媒体缓存。Linux 服务器与 Android 手机端安装步骤见下方[文档](#文档)。</sub>
 
 **2 · 登录站点**。打开 TRACE，进入 **设置 → 账号**，只登录你要归档的平台。哔哩哔哩支持扫码并自动续期，抖音、微博与 X 按界面指引粘贴浏览器 Cookie；未登录的站点不会发出任何请求。
 

@@ -19,7 +19,7 @@ Maintenance & policy:
 1. GO STANDARD LIBRARY & BUNDLED FONT ASSET
 ================================================================================
 
-- Go Standard Library (go1.27.4)
+- Go Standard Library (go1.27.5)
   Upstream: https://go.dev/
   License: BSD-3-Clause (Copyright 2009 The Go Authors)
 
@@ -34,7 +34,7 @@ Maintenance & policy:
 2. DIRECT GO MODULE DEPENDENCIES (go.mod)
 ================================================================================
 
-- github.com/Eyevinn/mp4ff v0.64.0
+- github.com/Eyevinn/mp4ff v0.65.0
   License: MIT (Copyright (c) 2019-2022 Edgeware AB, 2023- Eyevinn Technology AB)
 
 - github.com/egoist/mygo v0.10.0
@@ -43,11 +43,11 @@ Maintenance & policy:
 - github.com/yeqown/go-qrcode/v2 v2.3.0
   License: MIT (Copyright (c) 2018 yeqown)
 
-- golang.org/x/image v0.48.0
+- golang.org/x/image v0.49.0
   License: BSD-3-Clause + Additional IP Rights Grant (Patents)
   Copyright: Copyright 2009 The Go Authors
 
-- golang.org/x/sys v0.50.0
+- golang.org/x/sys v0.51.0
   License: BSD-3-Clause + Additional IP Rights Grant (Patents)
   Copyright: Copyright 2009 The Go Authors
 
@@ -55,7 +55,7 @@ Maintenance & policy:
   License: BSD-3-Clause + Additional IP Rights Grant (Patents)
   Copyright: Copyright (c) 2018 The Go Authors
 
-- modernc.org/sqlite v1.63.0
+- modernc.org/sqlite v1.64.0
   License: BSD-3-Clause (Copyright (c) 2017 The Sqlite Authors)
   Includes:
   * SQLite — Public Domain (see upstream LICENSE-SQLITE)
@@ -84,7 +84,7 @@ Maintenance & policy:
 - github.com/google/uuid v1.6.0
   License: BSD-3-Clause (Copyright (c) 2009, 2014 Google Inc.)
 
-- github.com/klauspost/compress v1.18.7
+- github.com/klauspost/compress v1.20.2
   License: BSD-3-Clause / Apache-2.0 / MIT (Copyright (c) 2012 The Go Authors; Copyright (c) 2019 Klaus Post)
 
 - github.com/mattn/go-isatty v0.0.24
@@ -113,7 +113,7 @@ Maintenance & policy:
 - golang.org/x/net v0.59.0
   License: BSD-3-Clause + Additional IP Rights Grant (Patents) (Copyright 2009 The Go Authors)
 
-- golang.org/x/text v0.44.0
+- golang.org/x/text v0.45.0
   License: BSD-3-Clause + Additional IP Rights Grant (Patents) (Copyright 2009 The Go Authors)
 
 - modernc.org/libc v1.80.1
