@@ -304,6 +304,162 @@ func (m *Manager) runRecordingSession(ctx context.Context, sess *recordSession, 
 	})
 }
 
+const (
+	maxConsecutiveTransientHLSSchemaRetries = 5
+	maxConsecutiveEdgeBlockedRetries        = 5
+	degradedCleanEOFShortPartThreshold      = 30 * time.Second
+)
+
+type partLoopState struct {
+	hasRecordedMedia           bool
+	consecutiveTransientSchema int
+	consecutiveEdgeBlocked     int
+	lostAt                     time.Time
+}
+
+type partOutcomeAction uint8
+
+const (
+	partOutcomeContinue partOutcomeAction = iota
+	partOutcomeRollover
+	partOutcomeStop
+)
+
+type partOutcome struct {
+	action       partOutcomeAction
+	willContinue bool
+	stopReason   string
+	reportStop   bool
+	nextState    partLoopState
+}
+
+// classifyPartOutcome is the single source of truth shared by pre-finalize
+// sync-vs-async lookahead and post-part session loop transitions (transient
+// HLS schema / live edge-blocked retry budgets, backoff handling, fatal stop
+// reasons, and maxStreamLossDur timeout).
+func classifyPartOutcome(
+	state partLoopState,
+	wrotePart bool,
+	recordErr error,
+	ctxCanceled bool,
+	stoppedNow bool,
+	partEndAt time.Time,
+	maxLoss time.Duration,
+) partOutcome {
+	next := state
+	if wrotePart {
+		next.hasRecordedMedia = true
+		next.lostAt = time.Time{}
+		next.consecutiveTransientSchema = 0
+		next.consecutiveEdgeBlocked = 0
+	}
+	if ctxCanceled || stoppedNow {
+		return partOutcome{
+			action:       partOutcomeStop,
+			willContinue: false,
+			nextState:    next,
+		}
+	}
+	if errors.Is(recordErr, errSegmentRollover) {
+		return partOutcome{
+			action:       partOutcomeRollover,
+			willContinue: true,
+			nextState:    next,
+		}
+	}
+	if recordErr == nil {
+		return partOutcome{
+			action:       partOutcomeContinue,
+			willContinue: true,
+			nextState:    next,
+		}
+	}
+
+	if reason := liveStopReason(recordErr); reason != "" {
+		switch {
+		case reason == site.ErrKindBackoff:
+			next.consecutiveTransientSchema = 0
+			next.consecutiveEdgeBlocked = 0
+		case isTransientHLSSchemaError(recordErr) && next.hasRecordedMedia && next.consecutiveTransientSchema < maxConsecutiveTransientHLSSchemaRetries:
+			next.consecutiveTransientSchema++
+		case isTransientLiveEdgeBlockedError(recordErr) && next.consecutiveEdgeBlocked < maxConsecutiveEdgeBlockedRetries:
+			next.consecutiveEdgeBlocked++
+		default:
+			return partOutcome{
+				action:       partOutcomeStop,
+				willContinue: false,
+				stopReason:   reason,
+				reportStop:   true,
+				nextState:    next,
+			}
+		}
+	} else {
+		next.consecutiveTransientSchema = 0
+		next.consecutiveEdgeBlocked = 0
+	}
+
+	if next.lostAt.IsZero() {
+		next.lostAt = partEndAt
+	}
+	if maxLoss > 0 && partEndAt.Sub(next.lostAt) >= maxLoss {
+		return partOutcome{
+			action:       partOutcomeStop,
+			willContinue: false,
+			stopReason:   "stream_timeout",
+			nextState:    next,
+		}
+	}
+	return partOutcome{
+		action:       partOutcomeContinue,
+		willContinue: true,
+		nextState:    next,
+	}
+}
+
+// finalizePartOnExit finishes or defers the final recorded part when the
+// session is exiting rather than continuing into another part. It returns
+// deferred=true when the .part file is intentionally preserved on disk for
+// startup recovery (restart handoff, app_closed deadline, or oversized exit).
+func (m *Manager) finalizePartOnExit(sess *recordSession, job partJob, n int64) (deferred bool, err error) {
+	sess.waitPartsFinished()
+	m.mu.Lock()
+	stoppingExit := m.stopping || sess.stopReason == "app_closed"
+	deferRestart := sess.deferExitFinalize
+	deferThreshold := m.exitFinalizeDeferBytes
+	serializeThreshold := m.exitFinalizeSerializeBytes
+	finCanceled := m.finalizeCtx != nil && m.finalizeCtx.Err() != nil
+	m.mu.Unlock()
+
+	partBytes := n
+	if fi, statErr := os.Stat(job.path); statErr == nil && fi.Size() > partBytes {
+		partBytes = fi.Size()
+	}
+	deferReason := ""
+	deferLevel := "INFO"
+	switch {
+	case deferRestart:
+		deferReason = "restart"
+	case stoppingExit && finCanceled:
+		deferReason = "app_closed_deadline"
+		deferLevel = "WARN"
+	case stoppingExit && deferThreshold > 0 && partBytes > deferThreshold:
+		deferReason = "oversized_exit"
+	}
+	if deferReason != "" {
+		if job.staged {
+			m.unregisterStagedPart(job.path)
+		}
+		m.logEvent(deferLevel, "live finalize deferred: site=%s room=%s part=%s bytes=%d reason=%s",
+			liveLogSite(sess), liveLogRoom(sess), job.pending, partBytes, deferReason)
+		return true, nil
+	}
+	serializeExit := stoppingExit && serializeThreshold > 0 && partBytes > serializeThreshold
+	if err := m.finishPartWithGate(sess, job, serializeExit); err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
 func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, driver sessionDriver) {
 	defer m.wg.Done()
 	defer close(sess.doneCh)
@@ -340,15 +496,11 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 	m.logEvent("INFO", "live record start: site=%s room=%s transport=%s codec=%s qn=%d",
 		liveLogSite(sess), liveLogRoom(sess), firstNonEmpty(initTransport, "-"), firstNonEmpty(initPM.codec, "-"), initPM.quality)
 
-	const (
-		maxConsecutiveTransientHLSSchemaRetries = 5
-		maxConsecutiveEdgeBlockedRetries        = 5
-		degradedCleanEOFShortPartThreshold      = 30 * time.Second
-	)
-	consecutiveTransientSchema := 0
-	consecutiveEdgeBlocked := 0
+	loopState := partLoopState{
+		hasRecordedMedia: hasRecordedMedia,
+	}
 	reconnectAttempt := 0
-	var lostAt time.Time
+sessionLoop:
 	for ctx.Err() == nil {
 		m.mu.Lock()
 		stopped := sess.stopReason != ""
@@ -468,29 +620,10 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 		partTransport := sess.streamTransport
 		m.mu.Unlock()
 
-		nextHasRecordedMedia := hasRecordedMedia || (n > 0 && wroteMedia)
-		nextConsecTransient := consecutiveTransientSchema
-		nextConsecEdgeBlocked := consecutiveEdgeBlocked
-		nextLostAt := lostAt
-		if n > 0 && wroteMedia {
-			nextLostAt = time.Time{}
-			nextConsecTransient = 0
-			nextConsecEdgeBlocked = 0
-		}
-		willContinue := ctx.Err() == nil && !stoppedNow
-		if willContinue && recordErr != nil && !errors.Is(recordErr, errSegmentRollover) {
-			if reason := liveStopReason(recordErr); reason != "" && reason != site.ErrKindBackoff {
-				retryTransientSchema := isTransientHLSSchemaError(recordErr) && nextHasRecordedMedia && nextConsecTransient < maxConsecutiveTransientHLSSchemaRetries
-				retryEdgeBlocked := isTransientLiveEdgeBlockedError(recordErr) && nextConsecEdgeBlocked < maxConsecutiveEdgeBlockedRetries
-				if !retryTransientSchema && !retryEdgeBlocked {
-					willContinue = false
-				}
-			} else if !nextLostAt.IsZero() && maxLoss > 0 && partEndAt.Sub(nextLostAt) >= maxLoss {
-				willContinue = false
-			}
-		}
+		wrotePart := n > 0 && wroteMedia
+		outcome := classifyPartOutcome(loopState, wrotePart, recordErr, ctx.Err() != nil, stoppedNow, partEndAt, maxLoss)
 
-		if n > 0 && wroteMedia {
+		if wrotePart {
 			job := partJob{
 				path:        path,
 				partRel:     partRel,
@@ -500,65 +633,23 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 				qualityName: pm.qualityName,
 				staged:      isStaged,
 			}
-			if willContinue {
+			if outcome.willContinue {
 				// Convert in the background across both rollovers and disconnects so
 				// a multi-GB conversion never stalls reconnect or playlist polling.
 				m.finishPartAsync(sess, job)
 			} else {
-				sess.waitPartsFinished()
-				m.mu.Lock()
-				stoppingExit := m.stopping || sess.stopReason == "app_closed"
-				deferRestart := sess.deferExitFinalize
-				deferThreshold := m.exitFinalizeDeferBytes
-				serializeThreshold := m.exitFinalizeSerializeBytes
-				finCanceled := m.finalizeCtx != nil && m.finalizeCtx.Err() != nil
-				m.mu.Unlock()
-
-				partBytes := n
-				if fi, statErr := os.Stat(path); statErr == nil && fi.Size() > partBytes {
-					partBytes = fi.Size()
-				}
-				if deferRestart {
-					if isStaged {
-						m.unregisterStagedPart(path)
-					}
-					m.logEvent("INFO", "live finalize deferred: site=%s room=%s part=%s bytes=%d reason=restart",
-						liveLogSite(sess), liveLogRoom(sess), pending, partBytes)
-					sess.nextPart++
-					hasRecordedMedia = true
+				deferred, finErr := m.finalizePartOnExit(sess, job, n)
+				if finErr != nil {
+					m.setSessionStop(sess, "storage", finErr)
 					break
 				}
-				if stoppingExit && finCanceled {
-					if isStaged {
-						m.unregisterStagedPart(path)
-					}
-					m.logEvent("WARN", "live finalize deferred: site=%s room=%s part=%s bytes=%d reason=app_closed_deadline",
-						liveLogSite(sess), liveLogRoom(sess), pending, partBytes)
+				if deferred {
 					sess.nextPart++
-					hasRecordedMedia = true
-					break
-				}
-				if stoppingExit && deferThreshold > 0 && partBytes > deferThreshold {
-					if isStaged {
-						m.unregisterStagedPart(path)
-					}
-					m.logEvent("INFO", "live finalize deferred: site=%s room=%s part=%s bytes=%d reason=oversized_exit",
-						liveLogSite(sess), liveLogRoom(sess), pending, partBytes)
-					sess.nextPart++
-					hasRecordedMedia = true
-					break
-				}
-				serializeExit := stoppingExit && serializeThreshold > 0 && partBytes > serializeThreshold
-				if err := m.finishPartWithGate(sess, job, serializeExit); err != nil {
-					m.setSessionStop(sess, "storage", err)
+					loopState.hasRecordedMedia = true
 					break
 				}
 			}
 			sess.nextPart++
-			hasRecordedMedia = true
-			lostAt = time.Time{}
-			consecutiveTransientSchema = 0
-			consecutiveEdgeBlocked = 0
 			reconnectAttempt = 0
 		} else {
 			if partPersisted && !errors.Is(recordErr, os.ErrExist) {
@@ -586,7 +677,7 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 		// fsync + Store.mu stall right before the next part starts.
 		// Likewise, when stream connect failed before beforeCreatePart persisted
 		// PendingParts (partPersisted == false), item.json was never modified.
-		needPostPartSave := (n > 0 && wroteMedia && !willContinue) || (!(n > 0 && wroteMedia) && partPersisted)
+		needPostPartSave := (wrotePart && !outcome.willContinue) || (!wrotePart && partPersisted)
 		if needPostPartSave {
 			if err := m.saveSession(sess); err != nil {
 				if isDiskFullError(err) {
@@ -604,59 +695,46 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 		if ctx.Err() != nil {
 			break
 		}
-		if errors.Is(recordErr, errSegmentRollover) {
+		if recordErr != nil && !errors.Is(recordErr, errSegmentRollover) && isDiskFullError(recordErr) {
+			m.recordSessionIncident(sess, library.LiveIncident{
+				Kind:   library.LiveIncidentDisk,
+				At:     m.now().UTC().Format(time.RFC3339),
+				Part:   pending,
+				Reason: "保存位置磁盘空间不足，录制已停止",
+			}, true)
+		}
+
+		loopState = outcome.nextState
+		switch outcome.action {
+		case partOutcomeRollover:
 			m.closeSessionSlowIncident(sess, partEndAt)
 			continue
-		}
-		if recordErr != nil {
-			if isDiskFullError(recordErr) {
-				m.recordSessionIncident(sess, library.LiveIncident{
-					Kind:   library.LiveIncidentDisk,
-					At:     m.now().UTC().Format(time.RFC3339),
-					Part:   pending,
-					Reason: "保存位置磁盘空间不足，录制已停止",
-				}, true)
+		case partOutcomeStop:
+			if outcome.reportStop {
+				driver.reportStopError(ctx, recordErr, outcome.stopReason)
 			}
-			if reason := liveStopReason(recordErr); reason != "" {
-				if reason == site.ErrKindBackoff {
-					consecutiveTransientSchema = 0
-					consecutiveEdgeBlocked = 0
-				} else if isTransientHLSSchemaError(recordErr) && hasRecordedMedia && consecutiveTransientSchema < maxConsecutiveTransientHLSSchemaRetries {
-					consecutiveTransientSchema++
-				} else if isTransientLiveEdgeBlockedError(recordErr) && consecutiveEdgeBlocked < maxConsecutiveEdgeBlockedRetries {
-					consecutiveEdgeBlocked++
+			if outcome.stopReason != "" {
+				m.setSessionStop(sess, outcome.stopReason, recordErr)
+			}
+			break sessionLoop
+		case partOutcomeContinue:
+			if recordErr != nil {
+				m.mu.Lock()
+				sess.lastErr = sanitizeLiveError(recordErr)
+				m.mu.Unlock()
+				host := liveLogHost(partSourceURL)
+				cause := sanitizeLiveCause(recordErr)
+				if cause != "" {
+					m.logEvent("WARN", "live disconnect: site=%s room=%s part=%s host=%s urls=%d kind=%s err=%s cause=%s",
+						liveLogSite(sess), liveLogRoom(sess), pending, host, partURLCount, firstNonEmpty(site.KindOf(recordErr), "network"), sanitizeLiveError(recordErr), cause)
 				} else {
-					driver.reportStopError(ctx, recordErr, reason)
-					m.setSessionStop(sess, reason, recordErr)
-					break
+					m.logEvent("WARN", "live disconnect: site=%s room=%s part=%s host=%s urls=%d kind=%s err=%s",
+						liveLogSite(sess), liveLogRoom(sess), pending, host, partURLCount, firstNonEmpty(site.KindOf(recordErr), "network"), sanitizeLiveError(recordErr))
 				}
 			} else {
-				consecutiveTransientSchema = 0
-				consecutiveEdgeBlocked = 0
+				m.logEvent("INFO", "live disconnect: site=%s room=%s part=%s host=%s urls=%d kind=eof",
+					liveLogSite(sess), liveLogRoom(sess), pending, liveLogHost(partSourceURL), partURLCount)
 			}
-			m.mu.Lock()
-			sess.lastErr = sanitizeLiveError(recordErr)
-			maxLoss = m.maxStreamLossDur
-			m.mu.Unlock()
-			if lostAt.IsZero() {
-				lostAt = partEndAt
-			}
-			if maxLoss > 0 && partEndAt.Sub(lostAt) >= maxLoss {
-				m.setSessionStop(sess, "stream_timeout", recordErr)
-				break
-			}
-			host := liveLogHost(partSourceURL)
-			cause := sanitizeLiveCause(recordErr)
-			if cause != "" {
-				m.logEvent("WARN", "live disconnect: site=%s room=%s part=%s host=%s urls=%d kind=%s err=%s cause=%s",
-					liveLogSite(sess), liveLogRoom(sess), pending, host, partURLCount, firstNonEmpty(site.KindOf(recordErr), "network"), sanitizeLiveError(recordErr), cause)
-			} else {
-				m.logEvent("WARN", "live disconnect: site=%s room=%s part=%s host=%s urls=%d kind=%s err=%s",
-					liveLogSite(sess), liveLogRoom(sess), pending, host, partURLCount, firstNonEmpty(site.KindOf(recordErr), "network"), sanitizeLiveError(recordErr))
-			}
-		} else {
-			m.logEvent("INFO", "live disconnect: site=%s room=%s part=%s host=%s urls=%d kind=eof",
-				liveLogSite(sess), liveLogRoom(sess), pending, liveLogHost(partSourceURL), partURLCount)
 		}
 
 		// Inner reconnect loop: keep retrying wait + status check + stream
@@ -668,7 +746,7 @@ func (m *Manager) runSessionLoop(ctx context.Context, sess *recordSession, drive
 			partSourceURL != "" &&
 			(partSawSlow || (wroteMedia && partWallDur < degradedCleanEOFShortPartThreshold && partMediaDur < degradedCleanEOFShortPartThreshold.Seconds()))
 		m.markSessionDisconnected(sess, partEndAt)
-		if !m.reconnectSessionLoop(ctx, sess, driver, &lostAt, &reconnectAttempt) {
+		if !m.reconnectSessionLoop(ctx, sess, driver, &loopState.lostAt, &reconnectAttempt) {
 			break
 		}
 		if degradedCleanEOF {
