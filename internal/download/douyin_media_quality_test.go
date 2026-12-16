@@ -1229,3 +1229,639 @@ func TestDouyinOriginal64KiBRangePreProbeEarlyAbortAndMoovAtEOF(t *testing.T) {
 		t.Fatalf("HTTP 429 stop must not continue to fallback VideoURLs: %d -> %d", before429FB, fallbackHits.Load())
 	}
 }
+
+// buildDouyinMP4WithSpecs builds a valid progressive MP4 with exact dimensions,
+// frame rate (via stts/mdhd), and visual sample-entry 4CC (e.g. "avc1", "hvc1").
+func buildDouyinMP4WithSpecs(t *testing.T, width, height, fps int, codec4CC string, mdatBeforeMoov bool, extraMdatPad int) []byte {
+	t.Helper()
+	if fps <= 0 {
+		fps = 30
+	}
+	if codec4CC == "" {
+		codec4CC = "avc1"
+	}
+	var parsed *mp4.File
+	var err error
+	if fps == 30 {
+		base := buildDouyinMP4WithDims(t, width, height, mdatBeforeMoov, extraMdatPad)
+		parsed, err = mp4.DecodeFile(bytes.NewReader(base))
+		if err != nil || parsed == nil || parsed.Moov == nil {
+			t.Fatalf("DecodeFile base MP4: %v", err)
+		}
+	} else {
+		// Build at exact requested fps (2.0s = 2*fps frames) so audio/video durations stay aligned.
+		dir := t.TempDir()
+		vBytes, vErr := BuildSyntheticVideoM4S(fps*2, fps)
+		if vErr != nil {
+			t.Fatalf("BuildSyntheticVideoM4S(%d,%d): %v", fps*2, fps, vErr)
+		}
+		aBytes, aErr := BuildSyntheticAudioM4S(94)
+		if aErr != nil {
+			t.Fatalf("BuildSyntheticAudioM4S: %v", aErr)
+		}
+		vPath := filepath.Join(dir, "v.m4s")
+		aPath := filepath.Join(dir, "a.m4s")
+		outPath := filepath.Join(dir, "prog.mp4")
+		if err := os.WriteFile(vPath, vBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(aPath, aBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := MuxDASHFiles(vPath, aPath, outPath); err != nil {
+			t.Fatalf("MuxDASHFiles: %v", err)
+		}
+		raw, err := os.ReadFile(outPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err = mp4.DecodeFile(bytes.NewReader(raw))
+		if err != nil || parsed == nil || parsed.Moov == nil {
+			t.Fatalf("DecodeFile fps MP4: %v", err)
+		}
+		if extraMdatPad > 0 {
+			parsed.Mdat.AddSampleData(bytes.Repeat([]byte{0x5A}, extraMdatPad))
+		}
+	}
+	origMoovSize := parsed.Moov.Size()
+	for _, trak := range parsed.Moov.Traks {
+		if trak == nil || trak.Mdia == nil || trak.Mdia.Hdlr == nil || trak.Mdia.Hdlr.HandlerType != "vide" {
+			continue
+		}
+		if trak.Tkhd != nil {
+			trak.Tkhd.Width = mp4.Fixed32(uint32(width) << 16)
+			trak.Tkhd.Height = mp4.Fixed32(uint32(height) << 16)
+		}
+		if trak.Mdia.Minf != nil && trak.Mdia.Minf.Stbl != nil && trak.Mdia.Minf.Stbl.Stsd != nil {
+			for _, ch := range trak.Mdia.Minf.Stbl.Stsd.Children {
+				if vse, ok := ch.(*mp4.VisualSampleEntryBox); ok {
+					vse.Width = uint16(width)
+					vse.Height = uint16(height)
+					vse.SetType(codec4CC)
+				}
+			}
+		}
+	}
+	if parsed.Moov.Size() != origMoovSize {
+		t.Fatalf("moov size changed after rewriting specs: %d -> %d", origMoovSize, parsed.Moov.Size())
+	}
+	var out bytes.Buffer
+	if err := parsed.Encode(&out); err != nil {
+		t.Fatalf("Encode rewritten MP4: %v", err)
+	}
+	return out.Bytes()
+}
+
+func TestDouyinOriginalCodecFPSPreflightAndNoFakeDynamicRange(t *testing.T) {
+	t.Parallel()
+	// Fast-start 1080x1920 fixtures (> 64 KiB pre-probe window):
+	// - origHEVC1080: 1080x1920 hvc1 30fps (~220 KiB < 420 KiB AVC fallback)
+	// - origAVC60: 1080x1920 avc1 60fps (~260 KiB < 420 KiB 30fps AVC fallback)
+	// - fallbackAVC1080: 1080x1920 avc1 30fps (~420 KiB)
+	// - regressed720HEVC: 720x1280 hvc1 60fps (~220 KiB) -> strictly lower pixels must still abort!
+	origHEVC1080 := buildDouyinMP4WithSpecs(t, 1080, 1920, 30, "hvc1", false, 120<<10)
+	origAVC60 := buildDouyinMP4WithSpecs(t, 1080, 1920, 60, "avc1", false, 60<<10)
+	fallbackAVC1080 := buildDouyinMP4WithSpecs(t, 1080, 1920, 30, "avc1", false, 320<<10)
+	regressed720HEVC := buildDouyinMP4WithSpecs(t, 720, 1280, 60, "hvc1", false, 120<<10)
+	if len(origHEVC1080) >= len(fallbackAVC1080) || len(origAVC60) >= len(fallbackAVC1080) {
+		t.Fatalf("unexpected fixture sizes: hevc=%d avc60=%d fb=%d", len(origHEVC1080), len(origAVC60), len(fallbackAVC1080))
+	}
+
+	// 1. Direct pre-probe unit checks: parseMP4PrefixFromBytes extracts codec & FPS,
+	//    and douyinOriginalPreProbeRegresses preserves equal-res HEVC and higher-FPS originals
+	//    while still rejecting same-codec smaller originals and strictly lower-pixel HEVC originals.
+	pHEVC := parseMP4PrefixFromBytes(origHEVC1080[:douyinOriginalPreProbeBytes], false)
+	if !pHEVC.hasMoov || pHEVC.width != 1080 || pHEVC.height != 1920 || pHEVC.codec != "hevc" || pHEVC.fps != 30 {
+		t.Fatalf("unexpected HEVC pre-probe: %+v", pHEVC)
+	}
+	fbAVC30 := douyinOriginalFallbackSpec{width: 1080, height: 1920, fps: 30, codec: "avc", size: int64(len(fallbackAVC1080)), bitrate: 4000000}
+	if douyinOriginalPreProbeRegresses(pHEVC, int64(len(origHEVC1080)), true, fbAVC30) {
+		t.Fatal("equal-res HEVC original must NOT be rejected against larger AVC fallback")
+	}
+	fbHEVC30 := douyinOriginalFallbackSpec{width: 1080, height: 1920, fps: 30, codec: "hevc", size: int64(len(fallbackAVC1080)), bitrate: 4000000}
+	if !douyinOriginalPreProbeRegresses(pHEVC, int64(len(origHEVC1080)), true, fbHEVC30) {
+		t.Fatal("equal-res smaller HEVC original MUST still regress against larger HEVC fallback")
+	}
+
+	pAVC60 := parseMP4PrefixFromBytes(origAVC60[:douyinOriginalPreProbeBytes], false)
+	if !pAVC60.hasMoov || pAVC60.codec != "avc" || pAVC60.fps != 60 {
+		t.Fatalf("unexpected 60fps AVC pre-probe: %+v", pAVC60)
+	}
+	if douyinOriginalPreProbeRegresses(pAVC60, int64(len(origAVC60)), true, fbAVC30) {
+		t.Fatal("equal-res 60fps original must NOT be rejected against larger 30fps fallback")
+	}
+
+	p720HEVC := parseMP4PrefixFromBytes(regressed720HEVC[:douyinOriginalPreProbeBytes], false)
+	if !douyinOriginalPreProbeRegresses(p720HEVC, int64(len(regressed720HEVC)), true, fbAVC30) {
+		t.Fatal("strictly lower-resolution 720p HEVC 60fps original MUST still regress against 1080p AVC fallback")
+	}
+
+	// 2. End-to-end single-video and note-video download tests:
+	//    - Equal-res smaller HEVC original is accepted (0 fallback fetches) AND does NOT inherit fallback plan.DynamicRange="HDR".
+	//    - Equal-res smaller 60fps AVC original is accepted (0 fallback fetches) with FPS=60.
+	var fallbackHits atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/orig/hevc1080.mp4", func(w http.ResponseWriter, r *http.Request) {
+		serveRangeBytes(w, r, origHEVC1080, "video/mp4", 0, nil)
+	})
+	mux.HandleFunc("/orig/avc60.mp4", func(w http.ResponseWriter, r *http.Request) {
+		serveRangeBytes(w, r, origAVC60, "video/mp4", 0, nil)
+	})
+	mux.HandleFunc("/cdn/fallback1080.mp4", func(w http.ResponseWriter, r *http.Request) {
+		fallbackHits.Add(1)
+		serveRangeBytes(w, r, fallbackAVC1080, "video/mp4", 0, nil)
+	})
+
+	mgr, libStore, srv, _, _ := setupDouyinDownloadTestEnv(t, mux, 1)
+	const secUID = "MS4wLjABAAAA_SYNTH_DY_CODEC_PRE"
+	transport := site.DouyinVODTransport("Mozilla/5.0 Test", true)
+
+	// Single video: HEVC original vs larger AVC HDR fallback.
+	idHEVC := "7620000000000000601"
+	planHEVC := WorkDownloadPlan{
+		Site:         site.Douyin,
+		Kind:         "video",
+		TargetID:     idHEVC,
+		Title:        "HEVC原画防误拒",
+		DurationSec:  2,
+		AuthorUID:    secUID,
+		AuthorName:   "合成作者",
+		MediaID:      "v_orig_hevc_01",
+		OriginalURLs: []string{srv.URL + "/orig/hevc1080.mp4"},
+		VideoURLs:    []string{srv.URL + "/cdn/fallback1080.mp4"},
+		VideoGear:    "normal_1080_0",
+		QualityName:  "1080P",
+		Codec:        "avc",
+		DynamicRange: "HDR",
+		Width:        1080,
+		Height:       1920,
+		FPS:          30,
+		Bitrate:      4000000,
+		ExpectedSize: int64(len(fallbackAVC1080)),
+		Transport:    transport,
+	}
+	tk1, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: idHEVC, Plan: &planHEVC})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForTaskStatus(t, mgr, tk1.TaskID, "completed", 8*time.Second)
+
+	gotHEVC, ok, err := libStore.GetItem("douyin:video:" + idHEVC)
+	if err != nil || !ok || gotHEVC.DouyinVideo == nil {
+		t.Fatalf("GetItem(hevc): ok=%v err=%v", ok, err)
+	}
+	if gotHEVC.DouyinVideo.Gear != douyinOriginalGear || gotHEVC.DouyinVideo.Codec != "hevc" || gotHEVC.DouyinVideo.OriginalState != "" {
+		t.Fatalf("expected HEVC original accepted, got %+v", gotHEVC.DouyinVideo)
+	}
+	if gotHEVC.DouyinVideo.DynamicRange != "" {
+		t.Fatalf("original must NOT blindly copy fallback plan.DynamicRange, got %q", gotHEVC.DouyinVideo.DynamicRange)
+	}
+	if fallbackHits.Load() != 0 {
+		t.Fatalf("expected 0 fallback fetches for accepted HEVC original, got %d", fallbackHits.Load())
+	}
+
+	// Single video: 60fps AVC original vs larger 30fps AVC fallback.
+	id60 := "7620000000000000602"
+	plan60 := planHEVC
+	plan60.TargetID = id60
+	plan60.MediaID = "v_orig_fps60_02"
+	plan60.OriginalURLs = []string{srv.URL + "/orig/avc60.mp4"}
+	plan60.DynamicRange = ""
+	tk2, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: id60, Plan: &plan60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForTaskStatus(t, mgr, tk2.TaskID, "completed", 8*time.Second)
+
+	got60, ok, err := libStore.GetItem("douyin:video:" + id60)
+	if err != nil || !ok || got60.DouyinVideo == nil {
+		t.Fatalf("GetItem(60fps): ok=%v err=%v", ok, err)
+	}
+	if got60.DouyinVideo.Gear != douyinOriginalGear || got60.DouyinVideo.FPS != 60 || got60.DouyinVideo.OriginalState != "" {
+		t.Fatalf("expected 60fps original accepted, got %+v", got60.DouyinVideo)
+	}
+	if fallbackHits.Load() != 0 {
+		t.Fatalf("expected 0 fallback fetches for accepted 60fps original, got %d", fallbackHits.Load())
+	}
+
+	// Mixed-note video page: HEVC original vs larger AVC HDR fallback.
+	idNote := "7620000000000000603"
+	planNote := WorkDownloadPlan{
+		Site:         site.Douyin,
+		Kind:         "dynamic",
+		TargetID:     idNote,
+		Title:        "图文HEVC原画防误拒",
+		Desc:         "图文HEVC原画防误拒",
+		CanonicalURL: "https://www.douyin.com/note/" + idNote,
+		PubTs:        1763001200,
+		AuthorUID:    secUID,
+		AuthorName:   "合成作者",
+		AssetIDs:     []string{"note_orig_hevc_01"},
+		Pages: []PlannedNotePage{
+			{
+				Index:        1,
+				Kind:         "video",
+				MediaID:      "note_orig_hevc_01",
+				VideoWidth:   1080,
+				VideoHeight:  1920,
+				DurationSec:  2,
+				OriginalURLs: []string{srv.URL + "/orig/hevc1080.mp4"},
+				VideoURLs:    []string{srv.URL + "/cdn/fallback1080.mp4"},
+				Gear:         "normal_1080_0",
+				QualityName:  "1080P",
+				Codec:        "avc",
+				DynamicRange: "HDR",
+				FPS:          30,
+				Bitrate:      4000000,
+				ExpectedSize: int64(len(fallbackAVC1080)),
+			},
+		},
+		Transport: transport,
+	}
+	tk3, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: idNote, Plan: &planNote})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForTaskStatus(t, mgr, tk3.TaskID, "completed", 8*time.Second)
+
+	gotNote, ok, err := libStore.GetItem("douyin:dynamic:" + idNote)
+	if err != nil || !ok || len(gotNote.NotePages) != 1 || gotNote.NotePages[0].VideoInfo == nil {
+		t.Fatalf("GetItem(note hevc): ok=%v err=%v pages=%+v", ok, err, gotNote.NotePages)
+	}
+	nvi := gotNote.NotePages[0].VideoInfo
+	if nvi.Gear != douyinOriginalGear || nvi.Codec != "hevc" || nvi.DynamicRange != "" || nvi.OriginalState != "" {
+		t.Fatalf("expected note HEVC original accepted without fake DynamicRange, got %+v", nvi)
+	}
+}
+
+func TestDouyinTranscodeUpgradeSameOrLowerNilVideoInfoAndProbedMetadata(t *testing.T) {
+	t.Parallel()
+	// 1. Unit checks for douyinVideoIsSameOrLowerTranscode (Bug #5):
+	//    SDR->HDR, FPS 0->30, and Bitrate 0->2.5M must return false (allow upgrade).
+	baseLocal := &library.DouyinVideoInfo{
+		Gear:        "normal_1080_0",
+		QualityName: "1080P",
+		Width:       1080,
+		Height:      1920,
+		FPS:         30,
+		Bitrate:     3000000,
+	}
+	basePlan := WorkDownloadPlan{
+		VideoGear:   "normal_1080_0",
+		QualityName: "1080P",
+		Width:       1080,
+		Height:      1920,
+		FPS:         30,
+		Bitrate:     3000000,
+	}
+	if !douyinVideoIsSameOrLowerTranscode(baseLocal, basePlan) {
+		t.Fatal("identical transcode should be treated as same-or-lower")
+	}
+	hdrPlan := basePlan
+	hdrPlan.DynamicRange = "HDR"
+	hdrPlan.Bitrate = 2500000
+	if douyinVideoIsSameOrLowerTranscode(baseLocal, hdrPlan) {
+		t.Fatal("SDR -> HDR transcode must NOT be treated as same-or-lower")
+	}
+	zeroFPSLocal := *baseLocal
+	zeroFPSLocal.FPS = 0
+	if douyinVideoIsSameOrLowerTranscode(&zeroFPSLocal, basePlan) {
+		t.Fatal("local FPS=0 -> remote FPS=30 must NOT be treated as same-or-lower")
+	}
+	zeroBitrateLocal := *baseLocal
+	zeroBitrateLocal.Bitrate = 0
+	if douyinVideoIsSameOrLowerTranscode(&zeroBitrateLocal, basePlan) {
+		t.Fatal("local Bitrate=0 -> remote Bitrate=3M must NOT be treated as same-or-lower")
+	}
+
+	// 2. End-to-end checks for Bug #5 (HDR & 0-FPS upgrade when OriginalURLs fails),
+	//    Bug #10 (mixed-note VideoInfo==nil && localPixels==0 upgrades),
+	//    and Bug #11 (probed summary.FPS / Bitrate / Codec persisted when plan omits them).
+	mp4Old := buildDouyinMP4WithSpecs(t, 640, 360, 30, "avc1", false, 8<<10)
+	mp4New := buildDouyinMP4WithSpecs(t, 1080, 1920, 30, "avc1", false, 32<<10)
+	mp4HDR := buildDouyinMP4WithSpecs(t, 1080, 1920, 30, "hvc1", false, 40<<10)
+
+	var hdrHits, noteNilHits, probedVidHits, probedNoteHits atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/orig/403.mp4", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	})
+	mux.HandleFunc("/cdn/hdr.mp4", func(w http.ResponseWriter, r *http.Request) {
+		hdrHits.Add(1)
+		serveRangeBytes(w, r, mp4HDR, "video/mp4", 0, nil)
+	})
+	mux.HandleFunc("/cdn/note_nil_upgrade.mp4", func(w http.ResponseWriter, r *http.Request) {
+		noteNilHits.Add(1)
+		serveRangeBytes(w, r, mp4New, "video/mp4", 0, nil)
+	})
+	mux.HandleFunc("/cdn/probed_single.mp4", func(w http.ResponseWriter, r *http.Request) {
+		probedVidHits.Add(1)
+		serveRangeBytes(w, r, mp4New, "video/mp4", 0, nil)
+	})
+	mux.HandleFunc("/cdn/probed_note.mp4", func(w http.ResponseWriter, r *http.Request) {
+		probedNoteHits.Add(1)
+		serveRangeBytes(w, r, mp4New, "video/mp4", 0, nil)
+	})
+
+	mgr, libStore, srv, _, _ := setupDouyinDownloadTestEnv(t, mux, 1)
+	const secUID = "MS4wLjABAAAA_SYNTH_DY_UPG_META"
+	transport := site.DouyinVODTransport("Mozilla/5.0 Test", true)
+	sumHex := func(b []byte) string {
+		s := sha256.Sum256(b)
+		return hex.EncodeToString(s[:])
+	}
+
+	// 2a. Bug #5 E2E: local 1080p SDR single video upgraded to 1080p HDR even when OriginalURLs returns 403.
+	idHDR := "7620000000000000701"
+	dirHDR := filepath.Join(libStore.CacheDir(), "douyin", site.DouyinAuthorDir(secUID), "works", idHDR)
+	if err := os.MkdirAll(dirHDR, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dirHDR, "video.mp4"), mp4New, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := libStore.SaveItem(dirHDR, library.ItemMetadata{
+		Version:              1,
+		ID:                   "video:" + idHDR,
+		Site:                 "douyin",
+		Kind:                 "video",
+		Status:               "complete",
+		Title:                "HDR升级测试",
+		URL:                  "https://www.douyin.com/video/" + idHDR,
+		PubTs:                1763002000,
+		Duration:             2,
+		CacheStandardVersion: library.DouyinCacheStandardVersion,
+		Author:               library.ItemAuthor{Site: "douyin", UID: secUID, Name: "合成作者"},
+		AssetIDs:             []string{"v_hdr_01"},
+		Media:                []library.MediaFile{{Role: "video", Path: "video.mp4", Bytes: int64(len(mp4New)), SHA256: sumHex(mp4New), Width: 1080, Height: 1920, Duration: 2}},
+		DouyinVideo: &library.DouyinVideoInfo{
+			MediaID:     "v_hdr_01",
+			File:        "video.mp4",
+			Gear:        "normal_1080_0",
+			QualityName: "1080P",
+			Codec:       "avc",
+			Width:       1080,
+			Height:      1920,
+			FPS:         30,
+			Bitrate:     3000000,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	planHDR := WorkDownloadPlan{
+		Site:         site.Douyin,
+		Kind:         "video",
+		TargetID:     idHDR,
+		Title:        "HDR升级测试",
+		CanonicalURL: "https://www.douyin.com/video/" + idHDR,
+		PubTs:        1763002000,
+		DurationSec:  2,
+		AuthorUID:    secUID,
+		AuthorName:   "合成作者",
+		MediaID:      "v_hdr_01",
+		AssetIDs:     []string{"v_hdr_01"},
+		OriginalURLs: []string{srv.URL + "/orig/403.mp4"},
+		VideoURLs:    []string{srv.URL + "/cdn/hdr.mp4"},
+		VideoGear:    "hdr_1080_30",
+		QualityName:  "1080P",
+		Codec:        "hevc",
+		DynamicRange: "HDR",
+		Width:        1080,
+		Height:       1920,
+		FPS:          30,
+		Bitrate:      2600000,
+		Transport:    transport,
+	}
+	tkHDR, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: idHDR, Plan: &planHDR})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForTaskStatus(t, mgr, tkHDR.TaskID, "completed", 8*time.Second)
+
+	gotHDR, ok, err := libStore.GetItem("douyin:video:" + idHDR)
+	if err != nil || !ok || gotHDR.DouyinVideo == nil {
+		t.Fatalf("GetItem(hdr): ok=%v err=%v", ok, err)
+	}
+	if hdrHits.Load() != 1 || gotHDR.DouyinVideo.DynamicRange != "HDR" || gotHDR.DouyinVideo.Codec != "hevc" {
+		t.Fatalf("expected SDR -> HDR transcode upgrade after original 403, hits=%d vi=%+v", hdrHits.Load(), gotHDR.DouyinVideo)
+	}
+
+	// 2a-ii. Bug #5 E2E (note video page): local FPS=0 SDR note video upgraded to HDR/30fps even when OriginalURLs returns 403.
+	idNoteHDR := "7620000000000000705"
+	dirNoteHDR := filepath.Join(libStore.CacheDir(), "douyin", site.DouyinAuthorDir(secUID), "works", idNoteHDR)
+	if err := os.MkdirAll(filepath.Join(dirNoteHDR, "images"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dirNoteHDR, "images", "01.mp4"), mp4New, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := libStore.SaveItem(dirNoteHDR, library.ItemMetadata{
+		Version:              1,
+		ID:                   "dynamic:" + idNoteHDR,
+		Site:                 "douyin",
+		Kind:                 "dynamic",
+		Status:               "complete",
+		Title:                "图文视频HDR与0FPS升级",
+		Desc:                 "图文视频HDR与0FPS升级",
+		URL:                  "https://www.douyin.com/note/" + idNoteHDR,
+		PubTs:                1763002050,
+		CacheStandardVersion: library.DouyinCacheStandardVersion,
+		Author:               library.ItemAuthor{Site: "douyin", UID: secUID, Name: "合成作者"},
+		AssetIDs:             []string{"note_hdr_01"},
+		Media:                []library.MediaFile{{Role: "video", Path: "images/01.mp4", Bytes: int64(len(mp4New)), SHA256: sumHex(mp4New), Width: 1080, Height: 1920, Duration: 2}},
+		NotePages: []library.NotePageRecord{{
+			Index: 1, Kind: "video", MediaID: "note_hdr_01", Video: "images/01.mp4", Width: 1080, Height: 1920,
+			VideoInfo: &library.DouyinVideoInfo{MediaID: "note_hdr_01", File: "images/01.mp4", Gear: "normal_1080_0", QualityName: "1080P", Codec: "avc", Width: 1080, Height: 1920, FPS: 0, Bitrate: 3000000},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	beforeNoteHDRHits := hdrHits.Load()
+	planNoteHDR := WorkDownloadPlan{
+		Site:         site.Douyin,
+		Kind:         "dynamic",
+		TargetID:     idNoteHDR,
+		Title:        "图文视频HDR与0FPS升级",
+		Desc:         "图文视频HDR与0FPS升级",
+		CanonicalURL: "https://www.douyin.com/note/" + idNoteHDR,
+		PubTs:        1763002050,
+		AuthorUID:    secUID,
+		AuthorName:   "合成作者",
+		AssetIDs:     []string{"note_hdr_01"},
+		Pages: []PlannedNotePage{
+			{
+				Index:        1,
+				Kind:         "video",
+				MediaID:      "note_hdr_01",
+				VideoWidth:   1080,
+				VideoHeight:  1920,
+				DurationSec:  2,
+				OriginalURLs: []string{srv.URL + "/orig/403.mp4"},
+				VideoURLs:    []string{srv.URL + "/cdn/hdr.mp4"},
+				Gear:         "hdr_1080_30",
+				QualityName:  "1080P",
+				Codec:        "hevc",
+				DynamicRange: "HDR",
+				FPS:          30,
+				Bitrate:      2600000,
+			},
+		},
+		Transport: transport,
+	}
+	tkNoteHDR, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: idNoteHDR, Plan: &planNoteHDR})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForTaskStatus(t, mgr, tkNoteHDR.TaskID, "completed", 8*time.Second)
+
+	gotNoteHDR, ok, err := libStore.GetItem("douyin:dynamic:" + idNoteHDR)
+	if err != nil || !ok || len(gotNoteHDR.NotePages) != 1 || gotNoteHDR.NotePages[0].VideoInfo == nil {
+		t.Fatalf("GetItem(note hdr): ok=%v err=%v", ok, err)
+	}
+	if hdrHits.Load() != beforeNoteHDRHits+1 || gotNoteHDR.NotePages[0].VideoInfo.DynamicRange != "HDR" || gotNoteHDR.NotePages[0].VideoInfo.FPS != 30 {
+		t.Fatalf("expected note video SDR/0-FPS -> HDR/30fps upgrade after original 403, hits=%d->%d vi=%+v", beforeNoteHDRHits, hdrHits.Load(), gotNoteHDR.NotePages[0].VideoInfo)
+	}
+
+	// 2b. Bug #10 E2E: legacy mixed-note video page with VideoInfo==nil && localPixels==0 upgrades
+	//     when OriginalURLs is absent and VideoURLs is present.
+	idNil := "7620000000000000702"
+	dirNil := filepath.Join(libStore.CacheDir(), "douyin", site.DouyinAuthorDir(secUID), "works", idNil)
+	if err := os.MkdirAll(filepath.Join(dirNil, "images"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dirNil, "images", "01.mp4"), mp4Old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := libStore.SaveItem(dirNil, library.ItemMetadata{
+		Version:              1,
+		ID:                   "dynamic:" + idNil,
+		Site:                 "douyin",
+		Kind:                 "dynamic",
+		Status:               "complete",
+		Title:                "历史无VideoInfo视频页升级",
+		Desc:                 "历史无VideoInfo视频页升级",
+		URL:                  "https://www.douyin.com/note/" + idNil,
+		PubTs:                1763002100,
+		CacheStandardVersion: 3,
+		Author:               library.ItemAuthor{Site: "douyin", UID: secUID, Name: "合成作者"},
+		AssetIDs:             []string{"note_nil_vi_01"},
+		Media:                []library.MediaFile{{Role: "video", Path: "images/01.mp4", Bytes: int64(len(mp4Old)), SHA256: sumHex(mp4Old), Width: 0, Height: 0, Duration: 2}},
+		NotePages:            []library.NotePageRecord{{Index: 1, Kind: "video", MediaID: "note_nil_vi_01", Video: "images/01.mp4", Width: 0, Height: 0, VideoInfo: nil}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	planNil := WorkDownloadPlan{
+		Site:         site.Douyin,
+		Kind:         "dynamic",
+		TargetID:     idNil,
+		Title:        "历史无VideoInfo视频页升级",
+		Desc:         "历史无VideoInfo视频页升级",
+		CanonicalURL: "https://www.douyin.com/note/" + idNil,
+		PubTs:        1763002100,
+		AuthorUID:    secUID,
+		AuthorName:   "合成作者",
+		AssetIDs:     []string{"note_nil_vi_01"},
+		Pages: []PlannedNotePage{
+			{
+				Index:       1,
+				Kind:        "video",
+				MediaID:     "note_nil_vi_01",
+				VideoWidth:  1080,
+				VideoHeight: 1920,
+				DurationSec: 2,
+				VideoURLs:   []string{srv.URL + "/cdn/note_nil_upgrade.mp4"},
+				Gear:        "normal_1080_0",
+				QualityName: "1080P",
+				Codec:       "avc",
+				FPS:         30,
+				Bitrate:     3000000,
+			},
+		},
+		Transport: transport,
+	}
+	tkNil, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: idNil, Plan: &planNil})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForTaskStatus(t, mgr, tkNil.TaskID, "completed", 8*time.Second)
+
+	gotNil, ok, err := libStore.GetItem("douyin:dynamic:" + idNil)
+	if err != nil || !ok || len(gotNil.NotePages) != 1 || gotNil.NotePages[0].VideoInfo == nil {
+		t.Fatalf("GetItem(nil VideoInfo): ok=%v err=%v pages=%+v", ok, err, gotNil.NotePages)
+	}
+	if noteNilHits.Load() != 1 || gotNil.NotePages[0].VideoInfo.Width != 1080 || gotNil.NotePages[0].VideoInfo.Height != 1920 {
+		t.Fatalf("expected VideoInfo==nil && localPixels==0 note video to upgrade, hits=%d vi=%+v", noteNilHits.Load(), gotNil.NotePages[0].VideoInfo)
+	}
+
+	// 2c. Bug #11 E2E: single video & note video with plan FPS/Bitrate/Codec == 0/"" persist probed MP4 metadata.
+	idProbeSingle := "7620000000000000703"
+	planProbeSingle := WorkDownloadPlan{
+		Site:        site.Douyin,
+		Kind:        "video",
+		TargetID:    idProbeSingle,
+		Title:       "单视频探测元信息回填",
+		DurationSec: 2,
+		AuthorUID:   secUID,
+		AuthorName:  "合成作者",
+		MediaID:     "v_probe_single_01",
+		VideoURLs:   []string{srv.URL + "/cdn/probed_single.mp4"},
+		QualityName: "1080P",
+		Width:       1080,
+		Height:      1920,
+		Transport:   transport,
+	}
+	tkPS, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: idProbeSingle, Plan: &planProbeSingle})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForTaskStatus(t, mgr, tkPS.TaskID, "completed", 8*time.Second)
+
+	gotPS, ok, err := libStore.GetItem("douyin:video:" + idProbeSingle)
+	if err != nil || !ok || gotPS.DouyinVideo == nil {
+		t.Fatalf("GetItem(probe single): ok=%v err=%v", ok, err)
+	}
+	if probedVidHits.Load() != 1 || gotPS.DouyinVideo.FPS != 30 || gotPS.DouyinVideo.Bitrate <= 0 || gotPS.DouyinVideo.Codec != "avc" {
+		t.Fatalf("expected single video probed FPS=30, Bitrate>0, Codec=avc, got %+v", gotPS.DouyinVideo)
+	}
+
+	idProbeNote := "7620000000000000704"
+	planProbeNote := WorkDownloadPlan{
+		Site:         site.Douyin,
+		Kind:         "dynamic",
+		TargetID:     idProbeNote,
+		Title:        "图文视频探测元信息回填",
+		Desc:         "图文视频探测元信息回填",
+		CanonicalURL: "https://www.douyin.com/note/" + idProbeNote,
+		PubTs:        1763002200,
+		AuthorUID:    secUID,
+		AuthorName:   "合成作者",
+		AssetIDs:     []string{"v_probe_note_01"},
+		Pages: []PlannedNotePage{
+			{
+				Index:       1,
+				Kind:        "video",
+				MediaID:     "v_probe_note_01",
+				VideoWidth:  1080,
+				VideoHeight: 1920,
+				DurationSec: 2,
+				VideoURLs:   []string{srv.URL + "/cdn/probed_note.mp4"},
+				QualityName: "1080P",
+			},
+		},
+		Transport: transport,
+	}
+	tkPN, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: idProbeNote, Plan: &planProbeNote})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForTaskStatus(t, mgr, tkPN.TaskID, "completed", 8*time.Second)
+
+	gotPN, ok, err := libStore.GetItem("douyin:dynamic:" + idProbeNote)
+	if err != nil || !ok || len(gotPN.NotePages) != 1 || gotPN.NotePages[0].VideoInfo == nil {
+		t.Fatalf("GetItem(probe note): ok=%v err=%v pages=%+v", ok, err, gotPN.NotePages)
+	}
+	nviPN := gotPN.NotePages[0].VideoInfo
+	if probedNoteHits.Load() != 1 || nviPN.FPS != 30 || nviPN.Bitrate <= 0 || nviPN.Codec != "avc" {
+		t.Fatalf("expected note video probed FPS=30, Bitrate>0, Codec=avc, got %+v", nviPN)
+	}
+}

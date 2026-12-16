@@ -1085,8 +1085,13 @@ func collectVODStreams(v *rawVideoNode, opts StreamSelectOptions, allowLocalhost
 			continue
 		}
 
-		w := firstPositive(br.PlayAddr.Width, v.Width)
-		h := firstPositive(br.PlayAddr.Height, v.Height)
+		// Only trust per-stream dimensions from br.PlayAddr itself; never inherit
+		// top-level v.Width/v.Height because lower bit_rate[] gears (e.g. normal_720_0)
+		// occasionally omit play_addr.width/height and would otherwise inherit 1080x1920.
+		var w, h int
+		if br.PlayAddr.Width > 0 && br.PlayAddr.Height > 0 {
+			w, h = br.PlayAddr.Width, br.PlayAddr.Height
+		}
 		tier, label := classifyResolutionTier(w, h, br.GearName, br.QualityType)
 		codec := classifyVODCodec(br.IsBytevc1, br.IsH265, br.GearName)
 		hdr := classifyVODHDR(br.HDRType, br.HDRBit, br.GearName)
@@ -1157,6 +1162,7 @@ func collectVODStreams(v *rawVideoNode, opts StreamSelectOptions, allowLocalhost
 // stream b under the unified Douyin VOD quality order:
 //
 //	Tier (highest, or lowest when preferLowestTier)
+//	  > PixelArea (exact Width*Height within the same tier)
 //	  > DynamicRange (HDR)
 //	  > FPS
 //	  > PreferredCodec (DEC-043)
@@ -1173,6 +1179,11 @@ func CompareVODStreamRank(a, b SelectedVODStream, prefCodec string, preferLowest
 	} else if a.Tier != b.Tier {
 		return a.Tier > b.Tier
 	}
+	aPixels := streamPixelArea(a.Width, a.Height)
+	bPixels := streamPixelArea(b.Width, b.Height)
+	if aPixels != bPixels {
+		return aPixels > bPixels
+	}
 	if a.HDR != b.HDR {
 		return a.HDR
 	}
@@ -1188,6 +1199,13 @@ func CompareVODStreamRank(a, b SelectedVODStream, prefCodec string, preferLowest
 		return a.BitRate > b.BitRate
 	}
 	return a.DataSize > b.DataSize
+}
+
+func streamPixelArea(w, h int) int64 {
+	if w <= 0 || h <= 0 {
+		return 0
+	}
+	return int64(w) * int64(h)
 }
 
 func classifyVODHDR(hdrType, hdrBit json.RawMessage, gearName string) bool {
@@ -1255,22 +1273,32 @@ func classifyResolutionTier(width, height int, gearName string, qualityType int)
 	}
 
 	// Only fall back to gear_name / quality_type when pixel dimensions are absent.
+	// Prefer explicit resolution tokens in gear_name over quality_type because
+	// Douyin endpoints vary quality_type numbering across versions.
 	g := strings.ToLower(gearName)
 	switch {
 	case strings.Contains(g, "2160") || strings.Contains(g, "4k"):
 		return 2160, "4K"
 	case strings.Contains(g, "1440") || strings.Contains(g, "2k"):
 		return 1440, "2K"
-	case strings.Contains(g, "1080") || qualityType == 1 || qualityType == 2:
+	case strings.Contains(g, "1080"):
 		return 1080, "1080P"
-	case strings.Contains(g, "720") || qualityType == 10:
+	case strings.Contains(g, "720"):
 		return 720, "720P"
-	case strings.Contains(g, "540") || qualityType == 20:
+	case strings.Contains(g, "540"):
 		return 540, "540P"
 	case strings.Contains(g, "480"):
 		return 480, "480P"
 	case strings.Contains(g, "360"):
 		return 360, "360P"
+	}
+	switch qualityType {
+	case 1, 2:
+		return 1080, "1080P"
+	case 10:
+		return 720, "720P"
+	case 20:
+		return 540, "540P"
 	default:
 		return 720, "720P"
 	}

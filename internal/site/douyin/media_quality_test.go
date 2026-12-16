@@ -649,3 +649,169 @@ func TestDouyinAudioExtraURIFallbackAndFormatRanking(t *testing.T) {
 		t.Fatalf("unexpected audio format ranking: %+v", gotRank)
 	}
 }
+
+func TestDouyinDimensionlessBitRateNeverInheritsTopLevelDims(t *testing.T) {
+	t.Parallel()
+	// Regression: when a lower bit_rate[] entry (e.g. normal_720_0 AVC) omits
+	// play_addr.width/height, it must NOT inherit top-level v.Width/v.Height (1080x1920)
+	// and beat a real 1080P HEVC stream under PreferredCodec="avc".
+	node := &rawVideoNode{
+		Width:  1080,
+		Height: 1920,
+		BitRate: []rawBitRateEntry{
+			{
+				GearName:    "normal_720_0",
+				QualityType: 10,
+				BitRate:     3500000,
+				IsBytevc1:   0,
+				FPS:         30,
+				PlayAddr: &rawURLContainer{
+					URI:      "v_synth_dimless_720",
+					Width:    0,
+					Height:   0,
+					DataSize: json.Number("6000000"),
+					URLList:  []string{"https://v26-web.douyinvod.com/synth/normal_720_dimless.mp4"},
+				},
+			},
+			{
+				GearName:    "adapt_lowest_1080_1",
+				QualityType: 2,
+				BitRate:     2200000,
+				IsBytevc1:   1,
+				FPS:         30,
+				PlayAddr: &rawURLContainer{
+					URI:      "v_synth_real_1080_hevc",
+					Width:    1080,
+					Height:   1920,
+					DataSize: json.Number("4200000"),
+					URLList:  []string{"https://v26-web.douyinvod.com/synth/real_1080_hevc.mp4"},
+				},
+			},
+		},
+	}
+
+	streams := collectVODStreams(node, StreamSelectOptions{PreferredCodec: "avc"}, false)
+	if len(streams) != 2 {
+		t.Fatalf("len(streams) = %d, want 2", len(streams))
+	}
+	if streams[0].GearName != "adapt_lowest_1080_1" || streams[0].Tier != 1080 || streams[0].Codec != "hevc" || streams[0].Width != 1080 || streams[0].Height != 1920 {
+		t.Fatalf("expected real 1080P HEVC ranked first, got %+v", streams[0])
+	}
+	if streams[1].GearName != "normal_720_0" || streams[1].Tier != 720 || streams[1].QualityLabel != "720P" || streams[1].Width != 0 || streams[1].Height != 0 {
+		t.Fatalf("expected dimensionless normal_720_0 to keep 0x0 and classify as 720P, got %+v", streams[1])
+	}
+
+	// Partial dimension (only width or only height) must also avoid inheriting v.Width/v.Height.
+	node540 := &rawVideoNode{
+		Width:  720,
+		Height: 1280,
+		BitRate: []rawBitRateEntry{
+			{
+				GearName:    "normal_540_0",
+				QualityType: 20,
+				BitRate:     1200000,
+				PlayAddr: &rawURLContainer{
+					Width:   0,
+					Height:  1280,
+					URLList: []string{"https://v26-web.douyinvod.com/synth/normal_540_partial.mp4"},
+				},
+			},
+		},
+	}
+	best540, err := SelectStreamFromVideoNode(node540, StreamSelectOptions{PreferredCodec: "avc"}, false)
+	if err != nil {
+		t.Fatalf("SelectStreamFromVideoNode(540): %v", err)
+	}
+	if best540.Tier != 540 || best540.QualityLabel != "540P" || best540.Width != 0 || best540.Height != 0 {
+		t.Fatalf("expected normal_540_0 classified as 540P with 0x0 dims, got %+v", best540)
+	}
+
+	// gear_name resolution hint takes precedence over conflicting quality_type when dims are 0x0.
+	if tier, label := classifyResolutionTier(0, 0, "normal_720_0", 2); tier != 720 || label != "720P" {
+		t.Fatalf("classifyResolutionTier(0,0,normal_720_0,2) = (%d,%q), want (720,720P)", tier, label)
+	}
+	if tier, label := classifyResolutionTier(0, 0, "normal_1080_0", 10); tier != 1080 || label != "1080P" {
+		t.Fatalf("classifyResolutionTier(0,0,normal_1080_0,10) = (%d,%q), want (1080,1080P)", tier, label)
+	}
+}
+
+func TestDouyinSameTierExactPixelRankingBeforeCodec(t *testing.T) {
+	t.Parallel()
+	// 1. 960x1706 AVC (Tier=1080) must NEVER beat 1080x1920 HEVC (Tier=1080).
+	v960vs1080 := &rawVideoNode{
+		BitRate: []rawBitRateEntry{
+			{
+				GearName: "normal_1080_0", BitRate: 4200000, IsBytevc1: 0, FPS: 30,
+				PlayAddr: &rawURLContainer{Width: 960, Height: 1706, DataSize: json.Number("7000000"), URLList: []string{"https://v26-web.douyinvod.com/synth/960_avc.mp4"}},
+			},
+			{
+				GearName: "adapt_lowest_1080_1", BitRate: 2800000, IsBytevc1: 1, FPS: 30,
+				PlayAddr: &rawURLContainer{Width: 1080, Height: 1920, DataSize: json.Number("5000000"), URLList: []string{"https://v26-web.douyinvod.com/synth/1080_hevc.mp4"}},
+			},
+		},
+	}
+	best1080, err := SelectStreamFromVideoNode(v960vs1080, StreamSelectOptions{PreferredCodec: "avc"}, false)
+	if err != nil || best1080.Width != 1080 || best1080.Height != 1920 || best1080.Codec != "hevc" {
+		t.Fatalf("expected 1080x1920 HEVC to beat 960x1706 AVC within Tier=1080, got %+v err=%v", best1080, err)
+	}
+
+	// 2. 1080x1920 AVC (Tier=1080) must NEVER beat 1320x2346 HEVC (Tier=1080).
+	v1080vs1320 := &rawVideoNode{
+		BitRate: []rawBitRateEntry{
+			{
+				GearName: "normal_1080_0", BitRate: 4000000, IsBytevc1: 0, FPS: 30,
+				PlayAddr: &rawURLContainer{Width: 1080, Height: 1920, URLList: []string{"https://v26-web.douyinvod.com/synth/1080_avc.mp4"}},
+			},
+			{
+				GearName: "adapt_1320_1", BitRate: 3000000, IsBytevc1: 1, FPS: 30,
+				PlayAddr: &rawURLContainer{Width: 1320, Height: 2346, URLList: []string{"https://v26-web.douyinvod.com/synth/1320_hevc.mp4"}},
+			},
+		},
+	}
+	best1320, err := SelectStreamFromVideoNode(v1080vs1320, StreamSelectOptions{PreferredCodec: "avc"}, false)
+	if err != nil || best1320.Width != 1320 || best1320.Height != 2346 || best1320.Codec != "hevc" {
+		t.Fatalf("expected 1320x2346 HEVC to beat 1080x1920 AVC within Tier=1080, got %+v err=%v", best1320, err)
+	}
+
+	// 3. Equal exact pixels STILL prefer PreferredCodec="avc" (DEC-043).
+	vEqualPixels := &rawVideoNode{
+		BitRate: []rawBitRateEntry{
+			{
+				GearName: "adapt_1080_hevc", BitRate: 3500000, IsBytevc1: 1, FPS: 30,
+				PlayAddr: &rawURLContainer{Width: 1080, Height: 1920, URLList: []string{"https://v26-web.douyinvod.com/synth/eq_hevc.mp4"}},
+			},
+			{
+				GearName: "normal_1080_avc", BitRate: 3000000, IsBytevc1: 0, FPS: 30,
+				PlayAddr: &rawURLContainer{Width: 1080, Height: 1920, URLList: []string{"https://v26-web.douyinvod.com/synth/eq_avc.mp4"}},
+			},
+		},
+	}
+	bestEq, err := SelectStreamFromVideoNode(vEqualPixels, StreamSelectOptions{PreferredCodec: "avc"}, false)
+	if err != nil || bestEq.Codec != "avc" {
+		t.Fatalf("expected equal-pixel AVC to remain preferred under DEC-043, got %+v err=%v", bestEq, err)
+	}
+
+	// 4. Verify strict weak ordering across mixed dimensioned & dimensionless same-tier streams.
+	samples := []SelectedVODStream{
+		{Tier: 1080, Width: 1080, Height: 1920, Codec: "hevc", FPS: 30, BitRate: 2500000},
+		{Tier: 1080, Width: 960, Height: 1706, Codec: "avc", FPS: 30, BitRate: 3000000},
+		{Tier: 1080, Width: 0, Height: 0, Codec: "avc", FPS: 30, BitRate: 4000000},
+	}
+	for i := range samples {
+		if CompareVODStreamRank(samples[i], samples[i], "avc", false) {
+			t.Fatalf("CompareVODStreamRank not irreflexive for index %d", i)
+		}
+		for j := range samples {
+			if CompareVODStreamRank(samples[i], samples[j], "avc", false) && CompareVODStreamRank(samples[j], samples[i], "avc", false) {
+				t.Fatalf("CompareVODStreamRank not asymmetric for (%d,%d)", i, j)
+			}
+			for k := range samples {
+				if CompareVODStreamRank(samples[i], samples[j], "avc", false) &&
+					CompareVODStreamRank(samples[j], samples[k], "avc", false) &&
+					!CompareVODStreamRank(samples[i], samples[k], "avc", false) {
+					t.Fatalf("CompareVODStreamRank violated transitivity for (%d,%d,%d)", i, j, k)
+				}
+			}
+		}
+	}
+}

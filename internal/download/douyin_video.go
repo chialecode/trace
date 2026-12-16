@@ -200,15 +200,34 @@ func clearMissingRecord(missing []library.MissingRecord, item string) []library.
 	return keep
 }
 
-func douyinVideoIsSameOrLowerTranscode(prev *library.DouyinVideoInfo, plan WorkDownloadPlan) bool {
+func douyinTranscodeIsSameOrLower(
+	prev *library.DouyinVideoInfo,
+	remoteW, remoteH, remoteFPS int,
+	remoteBitrate int64,
+	remoteQuality, remoteGear, remoteDR string,
+) bool {
 	if prev == nil {
 		return false
 	}
-	localPixels := int64(prev.Width) * int64(prev.Height)
-	planPixels := int64(plan.Width) * int64(plan.Height)
-	return planPixels <= localPixels &&
-		!(planPixels == localPixels && prev.Bitrate > 0 && plan.Bitrate > prev.Bitrate) &&
-		!(planPixels == localPixels && prev.FPS > 0 && plan.FPS > prev.FPS)
+	if strings.EqualFold(prev.Gear, douyinOriginalGear) || strings.Contains(prev.QualityName, douyinOriginalQuality) {
+		return !originalVideoResolutionNeedsUpgrade(
+			prev.Width, prev.Height, prev.QualityName, prev.Gear,
+			remoteW, remoteH, remoteQuality, remoteGear,
+		)
+	}
+	return !videoStreamSpecsNeedUpgrade(
+		prev.Width, prev.Height, prev.FPS, prev.Bitrate, prev.QualityName, prev.Gear, prev.DynamicRange,
+		remoteW, remoteH, remoteFPS, remoteBitrate, remoteQuality, remoteGear, remoteDR,
+		false,
+	)
+}
+
+func douyinVideoIsSameOrLowerTranscode(prev *library.DouyinVideoInfo, plan WorkDownloadPlan) bool {
+	return douyinTranscodeIsSameOrLower(
+		prev,
+		plan.Width, plan.Height, plan.FPS, plan.Bitrate,
+		plan.QualityName, plan.VideoGear, plan.DynamicRange,
+	)
 }
 
 func (m *Manager) cacheDouyinVideoSlot(
@@ -363,7 +382,6 @@ func (m *Manager) cacheDouyinVideoSlot(
 			Gear:           douyinOriginalGear,
 			QualityName:    douyinOriginalQuality,
 			Codec:          firstNonEmptyStr(summaryPrimaryVideoCodec(origSummary), plan.Codec),
-			DynamicRange:   plan.DynamicRange,
 			Width:          w,
 			Height:         h,
 			FPS:            origSummary.FPS,
@@ -444,8 +462,8 @@ func (m *Manager) cacheDouyinVideoSlot(
 		DynamicRange:   plan.DynamicRange,
 		Width:          vidMedia.Width,
 		Height:         vidMedia.Height,
-		FPS:            plan.FPS,
-		Bitrate:        plan.Bitrate,
+		FPS:            firstPositiveInt(plan.FPS, summary.FPS),
+		Bitrate:        firstPositiveInt64(plan.Bitrate, summary.Bitrate),
 		AvailableGears: append([]string(nil), plan.AvailableGears...),
 	}
 	if originalFailReason != "" {
@@ -483,10 +501,14 @@ func (m *Manager) cacheDouyinOriginal(
 		plan.OriginalURLs,
 		len(plan.VideoURLs) > 0,
 		plan.DurationSec,
-		plan.Width,
-		plan.Height,
-		plan.ExpectedSize,
-		plan.Bitrate,
+		douyinOriginalFallbackSpec{
+			width:   plan.Width,
+			height:  plan.Height,
+			fps:     plan.FPS,
+			codec:   plan.Codec,
+			size:    plan.ExpectedSize,
+			bitrate: plan.Bitrate,
+		},
 		plan.Transport,
 		refresh,
 		videoRel,
@@ -498,7 +520,18 @@ type mp4PrefixProbe struct {
 	hasMoov     bool
 	width       int
 	height      int
+	fps         int
+	codec       string
 	durationSec float64
+}
+
+type douyinOriginalFallbackSpec struct {
+	width   int
+	height  int
+	fps     int
+	codec   string
+	size    int64
+	bitrate int64
 }
 
 type douyinOriginalPreProbeResult struct {
@@ -559,36 +592,146 @@ func parseMP4PrefixFromBytes(buf []byte, complete bool) mp4PrefixProbe {
 	return mp4PrefixProbe{}
 }
 
+func normalizeMP4VideoCodec(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "avc", "avc1", "avc3", "h264":
+		return "avc"
+	case "hevc", "hvc1", "hev1", "h265", "bytevc1":
+		return "hevc"
+	case "av1", "av01":
+		return "av1"
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
+func douyinVideoCodecEfficiencyRank(codec string) int {
+	switch normalizeMP4VideoCodec(codec) {
+	case "avc":
+		return 1
+	case "hevc":
+		return 2
+	case "av1":
+		return 3
+	default:
+		return 0
+	}
+}
+
+func extractVideoTrackCodec(trak *mp4.TrakBox) string {
+	if trak == nil || trak.Mdia == nil || trak.Mdia.Minf == nil ||
+		trak.Mdia.Minf.Stbl == nil || trak.Mdia.Minf.Stbl.Stsd == nil {
+		return ""
+	}
+	for _, ch := range trak.Mdia.Minf.Stbl.Stsd.Children {
+		if c := normalizeMP4VideoCodec(ch.Type()); c != "" {
+			return c
+		}
+	}
+	return ""
+}
+
 func extractMP4PrefixProbeFromMoov(moov *mp4.MoovBox) mp4PrefixProbe {
+	var mvhdScale float64
 	var durationSec float64
 	if moov.Mvhd != nil && moov.Mvhd.Timescale > 0 {
-		durationSec = float64(moov.Mvhd.Duration) / float64(moov.Mvhd.Timescale)
+		mvhdScale = float64(moov.Mvhd.Timescale)
+		durationSec = float64(moov.Mvhd.Duration) / mvhdScale
 	}
-	var bestW, bestH int
+	var bestW, bestH, bestFPS int
+	var bestCodec string
 	var bestPixels int64
+	var maxVideoDur float64
+	usedElst := false
 	for _, trak := range moov.Traks {
 		if trak == nil || trak.Mdia == nil || trak.Mdia.Hdlr == nil || trak.Mdia.Hdlr.HandlerType != "vide" {
 			continue
 		}
 		w, h := extractVideoTrackDimensions(trak)
+		fps := probeVideoTrackFPS(trak)
+		codec := extractVideoTrackCodec(trak)
 		if w > 0 && h > 0 {
 			if px := int64(w) * int64(h); px > bestPixels {
 				bestPixels = px
 				bestW, bestH = w, h
+				bestFPS = fps
+				bestCodec = codec
+			}
+		} else if bestPixels == 0 {
+			if bestFPS == 0 {
+				bestFPS = fps
+			}
+			if bestCodec == "" {
+				bestCodec = codec
 			}
 		}
-		if trak.Mdia.Mdhd != nil && trak.Mdia.Mdhd.Timescale > 0 {
-			if vDur := float64(trak.Mdia.Mdhd.Duration) / float64(trak.Mdia.Mdhd.Timescale); vDur > durationSec {
-				durationSec = vDur
-			}
+		effDur, _, trackElst := trackPresentationDurationSec(trak, mvhdScale)
+		if effDur > maxVideoDur {
+			maxVideoDur = effDur
 		}
+		if trackElst {
+			usedElst = true
+		}
+	}
+	if usedElst && maxVideoDur > 0 {
+		durationSec = maxVideoDur
+	} else if maxVideoDur > durationSec {
+		durationSec = maxVideoDur
 	}
 	return mp4PrefixProbe{
 		hasMoov:     true,
 		width:       bestW,
 		height:      bestH,
+		fps:         bestFPS,
+		codec:       bestCodec,
 		durationSec: durationSec,
 	}
+}
+
+func douyinOriginalMetricsRegressFallback(
+	origW, origH, origFPS int,
+	origCodec string,
+	origBytes int64,
+	origDurationSec float64,
+	hasFallback bool,
+	fb douyinOriginalFallbackSpec,
+) bool {
+	if !hasFallback {
+		return false
+	}
+	origPixels := int64(origW) * int64(origH)
+	fallbackPixels := int64(fb.width) * int64(fb.height)
+	if origPixels <= 0 || fallbackPixels <= 0 {
+		return false
+	}
+	if origPixels < fallbackPixels {
+		return true
+	}
+	if origPixels > fallbackPixels {
+		return false
+	}
+	// Equal pixel area: never permanently reject a higher-FPS original or a
+	// more efficient codec (e.g. HEVC/AV1 vs AVC) solely because raw bytes or
+	// bitrate are smaller than an AVC fallback stream.
+	if origFPS > 0 && fb.fps > 0 && origFPS > fb.fps {
+		return false
+	}
+	origRank := douyinVideoCodecEfficiencyRank(origCodec)
+	fbRank := douyinVideoCodecEfficiencyRank(fb.codec)
+	if origRank > 0 && fbRank > 0 && origRank > fbRank {
+		return false
+	}
+	if fb.size > 0 && origBytes > 0 && origBytes <= fb.size {
+		return true
+	}
+	if (fb.size == 0 || origBytes <= fb.size) &&
+		fb.bitrate > 0 && origDurationSec > 0 && origBytes > 0 {
+		origBitrate := int64(float64(origBytes*8) / origDurationSec)
+		if origBitrate > 0 && origBitrate < fb.bitrate {
+			return true
+		}
+	}
+	return false
 }
 
 // douyinOriginalPreProbeRegresses reports whether a 64 KiB pre-probe confirmed
@@ -600,33 +743,15 @@ func douyinOriginalPreProbeRegresses(
 	probe mp4PrefixProbe,
 	totalBytes int64,
 	hasFallback bool,
-	fallbackW, fallbackH int,
-	fallbackSize, fallbackBitrate int64,
+	fb douyinOriginalFallbackSpec,
 ) bool {
 	if !hasFallback || !probe.hasMoov {
 		return false
 	}
-	origPixels := int64(probe.width) * int64(probe.height)
-	fallbackPixels := int64(fallbackW) * int64(fallbackH)
-	if origPixels <= 0 || fallbackPixels <= 0 {
-		return false
-	}
-	if origPixels < fallbackPixels {
-		return true
-	}
-	if origPixels == fallbackPixels {
-		if fallbackSize > 0 && totalBytes > 0 && totalBytes <= fallbackSize {
-			return true
-		}
-		if (fallbackSize == 0 || totalBytes <= fallbackSize) &&
-			fallbackBitrate > 0 && probe.durationSec > 0 && totalBytes > 0 {
-			origBitrate := int64(float64(totalBytes*8) / probe.durationSec)
-			if origBitrate > 0 && origBitrate < fallbackBitrate {
-				return true
-			}
-		}
-	}
-	return false
+	return douyinOriginalMetricsRegressFallback(
+		probe.width, probe.height, probe.fps, probe.codec,
+		totalBytes, probe.durationSec, hasFallback, fb,
+	)
 }
 
 func validateDouyinOriginalPreProbeContentType(rawCT string, statusCode int) error {
@@ -658,8 +783,7 @@ func (m *Manager) probeDouyinOriginalHeader(
 	ctx context.Context,
 	transport site.MediaTransportSpec,
 	origURLs []string,
-	fallbackW, fallbackH int,
-	fallbackSize, fallbackBitrate int64,
+	fb douyinOriginalFallbackSpec,
 ) (douyinOriginalPreProbeResult, error) {
 	type validCandidate struct {
 		rawURL  string
@@ -791,7 +915,7 @@ func (m *Manager) probeDouyinOriginalHeader(
 			}
 			complete := total > 0 && int64(len(buf)) == total
 			mp4Probe := parseMP4PrefixFromBytes(buf, complete)
-			if douyinOriginalPreProbeRegresses(mp4Probe, total, true, fallbackW, fallbackH, fallbackSize, fallbackBitrate) {
+			if douyinOriginalPreProbeRegresses(mp4Probe, total, true, fb) {
 				return douyinOriginalPreProbeResult{}, &douyinOriginalPreflightNotBetterError{
 					inner: &site.Error{
 						Site:     site.Douyin,
@@ -839,7 +963,7 @@ func (m *Manager) probeDouyinOriginalHeader(
 				prefix = prefix[:douyinOriginalPreProbeBytes]
 			}
 			mp4Probe := parseMP4PrefixFromBytes(prefix, complete)
-			if douyinOriginalPreProbeRegresses(mp4Probe, total, true, fallbackW, fallbackH, fallbackSize, fallbackBitrate) {
+			if douyinOriginalPreProbeRegresses(mp4Probe, total, true, fb) {
 				return douyinOriginalPreProbeResult{}, &douyinOriginalPreflightNotBetterError{
 					inner: &site.Error{
 						Site:     site.Douyin,
@@ -877,30 +1001,11 @@ func (m *Manager) probeDouyinOriginalHeader(
 	return douyinOriginalPreProbeResult{}, lastPermErr
 }
 
-func douyinOriginalRegressesFallback(summary MuxTrackSummary, hasFallback bool, fallbackW, fallbackH int, fallbackSize, fallbackBitrate int64) bool {
-	if !hasFallback {
-		return false
-	}
-	origPixels := int64(summary.Width) * int64(summary.Height)
-	fallbackPixels := int64(fallbackW) * int64(fallbackH)
-	if origPixels > 0 && fallbackPixels > 0 {
-		if origPixels < fallbackPixels {
-			return true
-		}
-		if origPixels == fallbackPixels {
-			if fallbackSize > 0 && summary.FileBytes > 0 && summary.FileBytes <= fallbackSize {
-				return true
-			}
-			if (fallbackSize == 0 || summary.FileBytes <= fallbackSize) &&
-				fallbackBitrate > 0 && summary.DurationSec > 0 && summary.FileBytes > 0 {
-				origBitrate := int64(float64(summary.FileBytes*8) / summary.DurationSec)
-				if origBitrate > 0 && origBitrate < fallbackBitrate {
-					return true
-				}
-			}
-		}
-	}
-	return false
+func douyinOriginalRegressesFallback(summary MuxTrackSummary, hasFallback bool, fb douyinOriginalFallbackSpec) bool {
+	return douyinOriginalMetricsRegressFallback(
+		summary.Width, summary.Height, summary.FPS, summaryPrimaryVideoCodec(summary),
+		summary.FileBytes, summary.DurationSec, hasFallback, fb,
+	)
 }
 
 func (m *Manager) cacheDouyinOriginalFile(
@@ -910,8 +1015,7 @@ func (m *Manager) cacheDouyinOriginalFile(
 	origURLs []string,
 	hasFallback bool,
 	expectedDuration int,
-	fallbackW, fallbackH int,
-	fallbackSize, fallbackBitrate int64,
+	fb douyinOriginalFallbackSpec,
 	transport site.MediaTransportSpec,
 	refreshOrig func() ([]string, error),
 	relPath, dstPath string,
@@ -1021,8 +1125,8 @@ func (m *Manager) cacheDouyinOriginalFile(
 
 	dlURLs := origURLs
 	downloadedComplete := false
-	if hasFallback && fallbackW > 0 && fallbackH > 0 && !fileOrPartExists(origPath) {
-		probeRes, pErr := m.probeDouyinOriginalHeader(ctx, origTransport, origURLs, fallbackW, fallbackH, fallbackSize, fallbackBitrate)
+	if hasFallback && fb.width > 0 && fb.height > 0 && !fileOrPartExists(origPath) {
+		probeRes, pErr := m.probeDouyinOriginalHeader(ctx, origTransport, origURLs, fb)
 		if pErr != nil {
 			discard()
 			return MuxTrackSummary{}, pErr
@@ -1094,7 +1198,7 @@ func (m *Manager) cacheDouyinOriginalFile(
 	if err == nil && summaryPrimaryVideoCodec(summary) == "" {
 		err = &site.Error{Site: site.Douyin, Kind: site.ErrKindSchemaChanged, Message: "原画文件没有视频轨"}
 	}
-	if err == nil && douyinOriginalRegressesFallback(summary, hasFallback, fallbackW, fallbackH, fallbackSize, fallbackBitrate) {
+	if err == nil && douyinOriginalRegressesFallback(summary, hasFallback, fb) {
 		err = &douyinOriginalPreflightNotBetterError{
 			inner: &site.Error{
 				Site:    site.Douyin,
@@ -1132,13 +1236,12 @@ func (m *Manager) cacheDouyinSingleMP4(
 	transport site.MediaTransportSpec,
 	planner WorkPlanner,
 	refreshURLs func() ([]string, error),
-) (*library.MediaFile, error) {
-	mf, _, err := m.cacheDouyinSingleMP4Core(
+) (*library.MediaFile, MuxTrackSummary, error) {
+	return m.cacheDouyinSingleMP4Core(
 		ctx, t, itemDir, previous, exists, role, relPath,
 		urls, needSetToken, expectedDuration, fallbackW, fallbackH,
 		transport, planner, refreshURLs, false,
 	)
-	return mf, err
 }
 
 func (m *Manager) cacheDouyinSingleMP4Core(
