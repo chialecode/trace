@@ -160,8 +160,11 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 		} else if hasPendingTextConflict {
 			itemKeyCopy := meta.ItemKey
 			linksCopy := append([]TextLinkDTO(nil), remoteLinks...)
+			postTextCopy := firstNonEmpty(post.Text, post.TextRaw)
 			pi.add(func() {
-				b.reconcileLiveLegacyTextConflict(itemKeyCopy, linksCopy)
+				if _, ok := b.reconcileLiveLegacyTextConflict(itemKeyCopy, linksCopy); !ok {
+					b.reconcileLiveEmptyBodyTextConflict(itemKeyCopy, postTextCopy)
+				}
 			})
 		}
 	}

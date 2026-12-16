@@ -377,6 +377,10 @@ func (b *Backend) inspectCacheConflictDiff(ctx context.Context, id string, force
 				out.AutoResolved = true
 				out.AutoResolvedMessage = "已自动整理旧缓存超链接并消解该项误报冲突"
 				resolved = true
+			} else if b.reconcileLiveEmptyBodyTextConflict(rec.ItemKey, out.Remote.Text) {
+				out.AutoResolved = true
+				out.AutoResolvedMessage = "源站与本地正文一致，已自动消解该项误报冲突"
+				resolved = true
 			}
 		}
 		if !resolved &&

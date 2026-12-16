@@ -3655,10 +3655,10 @@ func extractPlanFocalText(plan WorkDownloadPlan, rawID string) string {
 		}
 	}
 	if desc := strings.TrimSpace(plan.Desc); desc != "" {
+		if library.IsSyntheticPlaceholderText(string(plan.Site), rawID, desc) {
+			return ""
+		}
 		return desc
-	}
-	if title := strings.TrimSpace(plan.Title); title != "" && !library.IsSyntheticPlaceholderText(string(plan.Site), rawID, title) {
-		return title
 	}
 	return ""
 }

@@ -1234,3 +1234,175 @@ func formatTwoDigit(n int) string {
 	}
 	return string(rune('0'+n/10)) + string(rune('0'+n%10))
 }
+
+func TestEvaluateWorkPlanEmptyBodyFallbackTitleNoFalseTextConflict(t *testing.T) {
+	t.Parallel()
+	fixedNow := time.Date(2026, 12, 16, 15, 0, 0, 0, time.UTC)
+
+	// 1. X empty-body quote post whose display Title is borrowed from Quoted.Text:
+	//    TrustManifestMedia=true must NOT flag ConflictReasonText, and fingerprint uses focalText="".
+	xQuoteAssets := []string{"3_q_own_1", "3_q_own_2", "3_q_orig_3", "3_q_orig_4", "3_q_orig_5"}
+	xQuoteLocal := library.ItemMetadata{
+		ItemKey:              "x:dynamic:1990000000000001001",
+		RawID:                "1990000000000001001",
+		Site:                 "x",
+		Kind:                 "dynamic",
+		Status:               "complete",
+		Title:                "Quoted origin summer note",
+		Desc:                 "",
+		Text:                 "",
+		DynamicType:          "forward",
+		TypeLabel:            "引用帖子",
+		CacheStandardVersion: library.XCacheStandardVersion,
+		AssetIDs:             xQuoteAssets,
+		Origin: &library.ItemOrigin{
+			Site: "x",
+			ID:   "1990000000000001000",
+			Text: "Quoted origin summer note",
+		},
+		Media: []library.MediaFile{
+			{Role: "image", Path: "images/01.jpg", Width: 946, Height: 2048},
+			{Role: "image", Path: "images/02.jpg", Width: 1064, Height: 2048},
+			{Role: "image", Path: "images/03.jpg", FromOrigin: true, Width: 946, Height: 2048},
+			{Role: "image", Path: "images/04.jpg", FromOrigin: true, Width: 946, Height: 2048},
+			{Role: "image", Path: "images/05.jpg", FromOrigin: true, Width: 946, Height: 2048},
+		},
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "image", MediaID: xQuoteAssets[0], Image: "images/01.jpg", Width: 946, Height: 2048},
+			{Index: 2, Kind: "image", MediaID: xQuoteAssets[1], Image: "images/02.jpg", Width: 1064, Height: 2048},
+			{Index: 3, Kind: "image", MediaID: xQuoteAssets[2], FromOrigin: true, Image: "images/03.jpg", Width: 946, Height: 2048},
+			{Index: 4, Kind: "image", MediaID: xQuoteAssets[3], FromOrigin: true, Image: "images/04.jpg", Width: 946, Height: 2048},
+			{Index: 5, Kind: "image", MediaID: xQuoteAssets[4], FromOrigin: true, Image: "images/05.jpg", Width: 946, Height: 2048},
+		},
+	}
+	xQuotePlan := WorkDownloadPlan{
+		Site:       site.X,
+		Kind:       "dynamic",
+		TargetID:   "1990000000000001001",
+		Title:      "Quoted origin summer note",
+		Desc:       "",
+		IsForward:  true,
+		IsQuote:    true,
+		OriginID:   "1990000000000001000",
+		OriginText: "Quoted origin summer note",
+		AssetIDs:   xQuoteAssets,
+		Pages: []PlannedNotePage{
+			{Index: 1, Kind: "image", MediaID: xQuoteAssets[0], ImageURLs: []string{"https://pbs.twimg.com/media/Q1.jpg?name=orig"}, Width: 946, Height: 2048},
+			{Index: 2, Kind: "image", MediaID: xQuoteAssets[1], ImageURLs: []string{"https://pbs.twimg.com/media/Q2.jpg?name=orig"}, Width: 1064, Height: 2048},
+			{Index: 3, Kind: "image", MediaID: xQuoteAssets[2], FromOrigin: true, ImageURLs: []string{"https://pbs.twimg.com/media/Q3.jpg?name=orig"}, Width: 946, Height: 2048},
+			{Index: 4, Kind: "image", MediaID: xQuoteAssets[3], FromOrigin: true, ImageURLs: []string{"https://pbs.twimg.com/media/Q4.jpg?name=orig"}, Width: 946, Height: 2048},
+			{Index: 5, Kind: "image", MediaID: xQuoteAssets[4], FromOrigin: true, ImageURLs: []string{"https://pbs.twimg.com/media/Q5.jpg?name=orig"}, Width: 946, Height: 2048},
+		},
+	}
+
+	rep := EvaluateWorkPlan(xQuoteLocal, xQuotePlan, WorkEvalOptions{
+		ItemKey:            xQuoteLocal.ItemKey,
+		RawID:              xQuoteLocal.RawID,
+		Origin:             "full_cache",
+		TrustManifestMedia: true,
+		Now:                fixedNow,
+	})
+	if rep.Verdict != WorkVerdictNoOp || rep.IsConflict() {
+		t.Fatalf("empty-body X quote post Verdict = %q conflict = %+v, want WorkVerdictNoOp", rep.Verdict, rep.Conflict)
+	}
+	wantEmptyFP := WorkConflictFingerprint("x", "dynamic", xQuoteLocal.RawID, xQuoteAssets, 0, 5, 0, "")
+	if rep.RemoteFingerprint != wantEmptyFP {
+		t.Fatalf("RemoteFingerprint = %q, want empty-focal-text fingerprint %q", rep.RemoteFingerprint, wantEmptyFP)
+	}
+
+	// 2. Genuine addition of quote commentary MUST still trigger ConflictReasonText.
+	xQuoteAddedText := xQuotePlan
+	xQuoteAddedText.Desc = "Added real commentary"
+	xQuoteAddedText.Title = "Added real commentary"
+	repAdded := EvaluateWorkPlan(xQuoteLocal, xQuoteAddedText, WorkEvalOptions{
+		ItemKey:            xQuoteLocal.ItemKey,
+		RawID:              xQuoteLocal.RawID,
+		Origin:             "full_cache",
+		TrustManifestMedia: true,
+		Now:                fixedNow,
+	})
+	if repAdded.Verdict != WorkVerdictConflict || repAdded.Conflict == nil || repAdded.Conflict.ReasonKind != ConflictReasonText {
+		t.Fatalf("genuine text addition Verdict = %q conflict = %+v, want ConflictReasonText", repAdded.Verdict, repAdded.Conflict)
+	}
+
+	// 3. X empty-body card post (Title borrowed from Card.Title) must also return WorkVerdictNoOp.
+	xCardLocal := library.ItemMetadata{
+		ItemKey:              "x:dynamic:1990000000000001002",
+		RawID:                "1990000000000001002",
+		Site:                 "x",
+		Kind:                 "dynamic",
+		Status:               "complete",
+		Title:                "Card Summary Headline",
+		Desc:                 "",
+		Text:                 "",
+		CacheStandardVersion: library.XCacheStandardVersion,
+		Card:                 &library.ItemRichCard{Kind: "url", Title: "Card Summary Headline"},
+	}
+	xCardPlan := WorkDownloadPlan{
+		Site:     site.X,
+		Kind:     "dynamic",
+		TargetID: xCardLocal.RawID,
+		Title:    "Card Summary Headline",
+		Desc:     "",
+	}
+	if repCard := EvaluateWorkPlan(xCardLocal, xCardPlan, WorkEvalOptions{
+		ItemKey:            xCardLocal.ItemKey,
+		RawID:              xCardLocal.RawID,
+		TrustManifestMedia: true,
+		Now:                fixedNow,
+	}); repCard.Verdict != WorkVerdictNoOp || repCard.IsConflict() {
+		t.Fatalf("empty-body X card post Verdict = %q conflict = %+v, want WorkVerdictNoOp", repCard.Verdict, repCard.Conflict)
+	}
+
+	// 4. Weibo empty-body forward post (Title borrowed from Retweeted.Text) must return WorkVerdictNoOp,
+	//    while clearing previously non-empty local body text MUST still conflict.
+	wbLocal := library.ItemMetadata{
+		ItemKey:              "weibo:dynamic:5099000000001003",
+		RawID:                "5099000000001003",
+		Site:                 "weibo",
+		Kind:                 "dynamic",
+		Status:               "complete",
+		Title:                "Origin weibo body",
+		Desc:                 "",
+		Text:                 "",
+		CacheStandardVersion: library.WeiboCacheStandardVersion,
+		AssetIDs:             []string{"005XwbOrig01"},
+		Origin:               &library.ItemOrigin{Site: "weibo", ID: "5099000000001000", Text: "Origin weibo body"},
+		Media:                []library.MediaFile{{Role: "image", Path: "images/01.jpg", FromOrigin: true, Width: 800, Height: 600}},
+		NotePages:            []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "005XwbOrig01", FromOrigin: true, Image: "images/01.jpg", Width: 800, Height: 600}},
+	}
+	wbPlan := WorkDownloadPlan{
+		Site:       site.Weibo,
+		Kind:       "dynamic",
+		TargetID:   wbLocal.RawID,
+		Title:      "Origin weibo body",
+		Desc:       "",
+		IsForward:  true,
+		OriginID:   "5099000000001000",
+		OriginText: "Origin weibo body",
+		AssetIDs:   []string{"005XwbOrig01"},
+		Pages:      []PlannedNotePage{{Index: 1, Kind: "image", MediaID: "005XwbOrig01", FromOrigin: true, ImageURLs: []string{"https://wx1.sinaimg.cn/large/005XwbOrig01.jpg"}, Width: 800, Height: 600}},
+	}
+	if repWB := EvaluateWorkPlan(wbLocal, wbPlan, WorkEvalOptions{
+		ItemKey:            wbLocal.ItemKey,
+		RawID:              wbLocal.RawID,
+		TrustManifestMedia: true,
+		DisableWeiboNoWM:   true,
+		Now:                fixedNow,
+	}); repWB.Verdict != WorkVerdictNoOp || repWB.IsConflict() {
+		t.Fatalf("empty-body Weibo forward Verdict = %q conflict = %+v, want WorkVerdictNoOp", repWB.Verdict, repWB.Conflict)
+	}
+
+	wbHadBody := wbLocal
+	wbHadBody.Desc = "Original commentary"
+	wbHadBody.Text = "Original commentary"
+	if repCleared := EvaluateWorkPlan(wbHadBody, wbPlan, WorkEvalOptions{
+		ItemKey:            wbHadBody.ItemKey,
+		RawID:              wbHadBody.RawID,
+		TrustManifestMedia: true,
+		DisableWeiboNoWM:   true,
+		Now:                fixedNow,
+	}); repCleared.Verdict != WorkVerdictConflict || repCleared.Conflict == nil || repCleared.Conflict.ReasonKind != ConflictReasonText {
+		t.Fatalf("clearing existing body text Verdict = %q conflict = %+v, want ConflictReasonText", repCleared.Verdict, repCleared.Conflict)
+	}
+}

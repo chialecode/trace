@@ -26,8 +26,12 @@ var (
 //     parenthesized URLs (e.g. "名称超话 (sinaweibo://...)"),
 //  2. synthetic placeholder body text conflicts where meta.Text stored a
 //     fallback title (e.g. "X 帖子 <id>") while meta.Desc and remote text are empty,
-//  3. Bilibili dynamic media_changed conflicts caused solely by legacy duplicate
-//     entries in meta.Videos.
+//  3. empty-body fallback-title text_edited conflicts where an empty-body X/Weibo
+//     post's display Title (borrowed from quoted/retweeted Origin, Card, Article,
+//     or video title) was mistakenly compared against empty local body text,
+//  4. Bilibili dynamic media_changed conflicts caused solely by legacy duplicate
+//     entries in meta.Videos,
+//  5. X unstitched-thread media_changed conflicts caused by UserTweets list slices.
 //
 // Offline reconciliation requires an exact SHA-256 match against rec.RemoteFingerprint
 // so genuine text edits or media replacements are never dismissed.
@@ -76,11 +80,25 @@ func (b *Backend) reconcileLegacyInlineURLConflicts() {
 				}
 			}
 		}
-		if !hadLegacy {
-			b.conflicts.markNonLegacyTextConflict(rec.ID, rec.RemoteFingerprint)
-			continue
-		}
-		if !conflictFingerprintMatchesLocal(rec, localMeta, cleanedMeta) {
+		matchedLegacy := hadLegacy && conflictFingerprintMatchesLocal(rec, localMeta, cleanedMeta)
+		if !matchedLegacy {
+			if rec.ReasonKind == ConflictReasonText && matchesEmptyBodyFallbackTitleConflict(rec, localMeta) {
+				if hadLegacy && strings.TrimSpace(localMeta.ItemDir) != "" {
+					if _, saveErr := b.lib.SaveItemMetadataOnly(localMeta.ItemDir, cleanedMeta); saveErr != nil {
+						b.logError("conflicts.reconcile_legacy_save", saveErr)
+						continue
+					}
+					libraryChangedKeys = append(libraryChangedKeys, rec.ItemKey)
+				}
+				b.cancelConflictStageBeforeDismiss(rec.ID)
+				if removed, ok := b.conflicts.removePendingIfUnchangedPop(rec); ok {
+					b.cleanupDismissedConflictStageAfterRemove(removed, rec.StageDirName)
+					b.logInfo(fmt.Sprintf("conflicts.dismissed_empty_body_title site=%s id=%s", rec.Site, rec.ID))
+					resolvedSites = append(resolvedSites, rec.Site)
+					resolvedKeys = append(resolvedKeys, rec.ItemKey)
+				}
+				continue
+			}
 			b.conflicts.markNonLegacyTextConflict(rec.ID, rec.RemoteFingerprint)
 			continue
 		}
@@ -191,6 +209,178 @@ func matchesXUnstitchedThreadConflictFingerprint(rec cacheConflictRecord, localM
 	for _, txt := range texts {
 		for _, ec := range editCounts {
 			if download.WorkConflictFingerprint("x", fpKind, targetID, focalAssets, ec, fpPages, fpVidDur, txt) == targetFP {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// localItemHasEmptyFocalBody reports whether meta carries no real body prose on
+// its focal post (treating legacy synthetic placeholder titles as empty).
+func localItemHasEmptyFocalBody(meta library.ItemMetadata, targetID string) bool {
+	if strings.TrimSpace(library.EffectiveBodyText(meta)) != "" {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(meta.Site), "x") && len(meta.Thread) > 0 {
+		for _, seg := range meta.Thread {
+			if strings.TrimSpace(seg.ID) == targetID {
+				txt := strings.TrimSpace(seg.Text)
+				if txt != "" && !library.IsSyntheticPlaceholderText("x", targetID, txt) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func flattenSummaryTitle60(raw string) string {
+	text := strings.Join(strings.Fields(strings.TrimSpace(raw)), " ")
+	if text == "" {
+		return ""
+	}
+	if utf8.RuneCountInString(text) > 60 {
+		runes := []rune(text)
+		return string(runes[:60]) + "…"
+	}
+	return text
+}
+
+// emptyBodyFallbackTitleCandidates collects the non-body display title values
+// that buildPostSummaryTitle (or standalone video metadata) generates when a
+// focal X or Weibo post has empty own body text (quoted/retweeted Origin text,
+// Card title, Article title, or Weibo video title).
+func emptyBodyFallbackTitleCandidates(meta library.ItemMetadata, siteID, kind, targetID string) []string {
+	hasOriginSource := meta.Origin != nil &&
+		(strings.TrimSpace(meta.Origin.Text) != "" ||
+			strings.TrimSpace(meta.Origin.Title) != "" ||
+			(meta.Origin.Card != nil && strings.TrimSpace(meta.Origin.Card.Title) != ""))
+	hasCardSource := meta.Card != nil && strings.TrimSpace(meta.Card.Title) != ""
+	hasArticleSource := meta.Article != nil && strings.TrimSpace(meta.Article.Title) != ""
+	hasWeiboVideoTitle := siteID == "weibo" && (kind == "video" || meta.DouyinVideo != nil)
+
+	if !hasOriginSource && !hasCardSource && !hasArticleSource && !hasWeiboVideoTitle {
+		return nil
+	}
+
+	var out []string
+	seen := make(map[string]bool, 6)
+	add := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed != "" && !library.IsSyntheticPlaceholderText(siteID, targetID, trimmed) && !seen[trimmed] {
+			seen[trimmed] = true
+			out = append(out, trimmed)
+		}
+		if flat := flattenSummaryTitle60(raw); flat != "" && !library.IsSyntheticPlaceholderText(siteID, targetID, flat) && !seen[flat] {
+			seen[flat] = true
+			out = append(out, flat)
+		}
+	}
+
+	add(meta.Title)
+	if meta.Origin != nil {
+		add(meta.Origin.Text)
+		add(meta.Origin.Title)
+		if meta.Origin.Card != nil {
+			add(meta.Origin.Card.Title)
+		}
+	}
+	if meta.Card != nil {
+		add(meta.Card.Title)
+	}
+	if meta.Article != nil {
+		add(meta.Article.Title)
+	}
+	return out
+}
+
+// matchesEmptyBodyFallbackTitleConflict verifies bit-for-bit via SHA-256 whether
+// a pending text_edited conflict ("正文内容已编辑") was caused solely by comparing
+// an empty-body X/Weibo post's non-body fallback display Title (from Origin, Card,
+// Article, or video title) against empty local body text.
+//
+// When a pre-cached stage-manifest.json matching rec.RemoteFingerprint is present
+// on disk, it additionally verifies (via metadata-only JSON read, zero media
+// hashing) that the staged V2 metadata also has empty focal body text.
+func matchesEmptyBodyFallbackTitleConflict(rec cacheConflictRecord, localMeta library.ItemMetadata) bool {
+	targetFP := strings.TrimSpace(rec.RemoteFingerprint)
+	if targetFP == "" || rec.State != ConflictStatePending || rec.ReasonKind != ConflictReasonText {
+		return false
+	}
+	if !strings.Contains(rec.RemoteSummary, "正文内容已编辑") {
+		return false
+	}
+	siteID := strings.ToLower(strings.TrimSpace(firstNonEmpty(rec.Site, localMeta.Site)))
+	if siteID != "x" && siteID != "weibo" {
+		return false
+	}
+	kind := strings.ToLower(strings.TrimSpace(firstNonEmpty(rec.Kind, localMeta.Kind)))
+	targetID := strings.TrimSpace(firstNonEmpty(rec.TargetID, localMeta.RawID))
+	if targetID == "" {
+		return false
+	}
+	if !localItemHasEmptyFocalBody(localMeta, targetID) {
+		return false
+	}
+
+	// If a matching pre-cached stage manifest exists on disk, ensure V2 itself
+	// also has empty focal body text (never dismiss if V2 actually added text
+	// that coincidentally equals the fallback title).
+	if strings.TrimSpace(rec.StageDirName) != "" && strings.TrimSpace(localMeta.ItemDir) != "" {
+		if manifest, err := download.ReadConflictStageManifest(localMeta.ItemDir, rec.StageDirName); err == nil {
+			if strings.EqualFold(strings.TrimSpace(manifest.RemoteFingerprint), targetFP) &&
+				!localItemHasEmptyFocalBody(manifest.Meta, targetID) {
+				return false
+			}
+		}
+	}
+
+	localCopy := localMeta
+	_, _ = library.DeriveMissingMediaIDs(&localCopy)
+
+	cands := emptyBodyFallbackTitleCandidates(localCopy, siteID, kind, targetID)
+	if len(cands) == 0 {
+		return false
+	}
+
+	localSingleVid := localCopy.DouyinVideo != nil && len(localCopy.NotePages) == 0
+	fpKind := "dynamic"
+	fpPages := len(localCopy.NotePages)
+	fpVidDur := 0
+	if localSingleVid {
+		fpKind = "video"
+		fpPages = 0
+		fpVidDur = localCopy.Duration
+	}
+	var assets []string
+	if len(localCopy.AssetIDs) > 0 {
+		assets = localCopy.AssetIDs
+	} else if localSingleVid {
+		if mid := metaVideoMediaID(localCopy); mid != "" {
+			assets = []string{mid}
+		}
+	} else if len(localCopy.NotePages) > 0 {
+		for _, pg := range localCopy.NotePages {
+			if tok := library.SanitizeMediaToken(pg.MediaID); tok != "" {
+				assets = append(assets, tok)
+			}
+		}
+	}
+
+	ec := max(0, localCopy.EditCount)
+	for _, titleCand := range cands {
+		if download.WorkConflictFingerprint(siteID, fpKind, targetID, assets, ec, fpPages, fpVidDur, titleCand) == targetFP {
+			return true
+		}
+		if siteID == "weibo" && kind == "video" && fpKind != "video" {
+			if download.WorkConflictFingerprint(siteID, "video", targetID, assets, ec, 0, localCopy.Duration, titleCand) == targetFP {
+				return true
+			}
+		}
+		if siteID == "x" && !localSingleVid && len(localCopy.NotePages) == 1 &&
+			normalizeStoredNotePageKind(localCopy.NotePages[0].Kind, localCopy.NotePages[0].GIF) == "video" {
+			if download.WorkConflictFingerprint(siteID, "video", targetID, assets, ec, 0, localCopy.NotePages[0].Duration, titleCand) == targetFP {
 				return true
 			}
 		}
@@ -329,6 +519,52 @@ func (b *Backend) reconcileLiveLegacyTextConflict(itemKey string, remoteLinks []
 		b.events.PublishSite(EventLibraryChanged, rec.Site, rec.ItemKey)
 	}
 	return saved, true
+}
+
+// reconcileLiveEmptyBodyTextConflict dismisses a pending text_edited conflict
+// ("正文内容已编辑") when live inspection (fullCache or ConflictDiff refresh)
+// confirms both local and remote focal body text are empty and local carries a
+// non-body fallback display title (covers legacy items whose offline SHA-256
+// lacked MediaIDs/AssetIDs).
+func (b *Backend) reconcileLiveEmptyBodyTextConflict(itemKey, remoteText string) bool {
+	if b == nil || b.profile == ProfileRemote || b.conflicts == nil || b.lib == nil {
+		return false
+	}
+	if strings.TrimSpace(remoteText) != "" {
+		return false
+	}
+	rec, ok := b.conflicts.pendingTextConflictForItem(itemKey)
+	if !ok || !strings.Contains(rec.RemoteSummary, "正文内容已编辑") {
+		return false
+	}
+	siteID := strings.ToLower(strings.TrimSpace(rec.Site))
+	if siteID != "x" && siteID != "weibo" {
+		return false
+	}
+	localMeta, exists, err := b.lib.GetItem(rec.ItemKey)
+	if err != nil || !exists {
+		return false
+	}
+	kind := strings.ToLower(strings.TrimSpace(firstNonEmpty(rec.Kind, localMeta.Kind)))
+	targetID := strings.TrimSpace(firstNonEmpty(rec.TargetID, localMeta.RawID))
+	if targetID == "" || !localItemHasEmptyFocalBody(localMeta, targetID) {
+		return false
+	}
+	if len(emptyBodyFallbackTitleCandidates(localMeta, siteID, kind, targetID)) == 0 {
+		return false
+	}
+	b.cancelConflictStageBeforeDismiss(rec.ID)
+	removed, removedOK := b.conflicts.removePendingIfUnchangedPop(rec)
+	if !removedOK {
+		return false
+	}
+	b.cleanupDismissedConflictStageAfterRemove(removed, rec.StageDirName)
+	b.cleanupConflictDownloadTasks([]string{rec.ItemKey})
+	b.logInfo(fmt.Sprintf("conflicts.dismissed_empty_body_title site=%s id=%s", rec.Site, rec.ID))
+	if b.events != nil {
+		b.events.PublishSite(EventCacheConflictsChanged, rec.Site, rec.ItemKey)
+	}
+	return true
 }
 
 // cleanLocalLegacyTextMetadata silently upgrades legacy inline URLs or clears

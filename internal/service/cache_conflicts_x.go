@@ -270,8 +270,11 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 		} else if hasPendingTextConflict {
 			itemKeyCopy := meta.ItemKey
 			linksCopy := append([]TextLinkDTO(nil), remoteLinks...)
+			postTextCopy := firstNonEmpty(post.FullThreadText(), post.Text)
 			pi.add(func() {
-				b.reconcileLiveLegacyTextConflict(itemKeyCopy, linksCopy)
+				if _, ok := b.reconcileLiveLegacyTextConflict(itemKeyCopy, linksCopy); !ok {
+					b.reconcileLiveEmptyBodyTextConflict(itemKeyCopy, postTextCopy)
+				}
 			})
 		}
 	}
