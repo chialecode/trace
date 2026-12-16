@@ -3,6 +3,7 @@ package site
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net"
@@ -30,6 +31,7 @@ const (
 var (
 	errFallbackRedirectLimit   = errors.New("fallback redirect limit exceeded")
 	errFallbackRedirectBlocked = errors.New("fallback redirect host blocked")
+	errFallbackProviderStatus  = errors.New("fallback provider transient error status")
 
 	sharedFallbackTransportMu       sync.Mutex
 	sharedFallbackTransport         *http.Transport
@@ -41,6 +43,16 @@ var (
 type fallbackProviderCooldownEntry struct {
 	consecutiveFailures int
 	cooldownUntil       time.Time
+	cooldownGen         uint64
+	failureGen          uint64
+	lastFailureAt       time.Time
+}
+
+type fallbackCooldownAttempt struct {
+	proxyGen    uint64
+	cooldownGen uint64
+	failureGen  uint64
+	startedAt   time.Time
 }
 
 type fallbackProviderCooldown struct {
@@ -106,7 +118,41 @@ func (c *fallbackProviderCooldown) inCooldown(provider string) bool {
 	return false
 }
 
-func (c *fallbackProviderCooldown) recordFailure(provider string) (bool, time.Duration) {
+func (c *fallbackProviderCooldown) beginAttempt(provider string) (fallbackCooldownAttempt, bool) {
+	if c == nil {
+		return fallbackCooldownAttempt{}, false
+	}
+	key := normalizeFallbackProviderKey(provider)
+	if key == "" {
+		return fallbackCooldownAttempt{}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.syncProxyGenLocked()
+	now := c.nowFunc()
+	e, ok := c.entries[key]
+	if !ok {
+		return fallbackCooldownAttempt{
+			proxyGen:  c.proxyGen,
+			startedAt: now,
+		}, false
+	}
+	if !e.cooldownUntil.IsZero() {
+		if now.Before(e.cooldownUntil) {
+			return fallbackCooldownAttempt{}, true
+		}
+		e.cooldownUntil = time.Time{}
+		e.consecutiveFailures = 0
+	}
+	return fallbackCooldownAttempt{
+		proxyGen:    c.proxyGen,
+		cooldownGen: e.cooldownGen,
+		failureGen:  e.failureGen,
+		startedAt:   now,
+	}, false
+}
+
+func (c *fallbackProviderCooldown) recordFailure(provider string, attempt fallbackCooldownAttempt) (bool, time.Duration) {
 	if c == nil {
 		return false, 0
 	}
@@ -117,6 +163,9 @@ func (c *fallbackProviderCooldown) recordFailure(provider string) (bool, time.Du
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.syncProxyGenLocked()
+	if attempt.proxyGen != c.proxyGen {
+		return false, 0
+	}
 	now := c.nowFunc()
 	e, ok := c.entries[key]
 	if !ok {
@@ -126,19 +175,26 @@ func (c *fallbackProviderCooldown) recordFailure(provider string) (bool, time.Du
 	if !e.cooldownUntil.IsZero() && now.Before(e.cooldownUntil) {
 		return false, 0
 	}
+	// Ignore stale failures from requests that began before an already-completed cooldown.
+	if attempt.cooldownGen != e.cooldownGen {
+		return false, 0
+	}
 	if !e.cooldownUntil.IsZero() {
 		e.cooldownUntil = time.Time{}
 		e.consecutiveFailures = 0
 	}
 	e.consecutiveFailures++
+	e.failureGen++
+	e.lastFailureAt = now
 	if e.consecutiveFailures >= c.threshold {
 		e.cooldownUntil = now.Add(c.duration)
+		e.cooldownGen++
 		return true, c.duration
 	}
 	return false, 0
 }
 
-func (c *fallbackProviderCooldown) recordSuccess(provider string) {
+func (c *fallbackProviderCooldown) recordSuccess(provider string, attempt fallbackCooldownAttempt) {
 	if c == nil {
 		return
 	}
@@ -149,7 +205,27 @@ func (c *fallbackProviderCooldown) recordSuccess(provider string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.syncProxyGenLocked()
-	delete(c.entries, key)
+	if attempt.proxyGen != c.proxyGen {
+		return
+	}
+	e, ok := c.entries[key]
+	if !ok {
+		return
+	}
+	now := c.nowFunc()
+	// Never let an in-flight or stale response clear an active cooldown.
+	if !e.cooldownUntil.IsZero() && now.Before(e.cooldownUntil) {
+		return
+	}
+	// Ignore responses from requests that began before a cooldown or a newer failure.
+	if attempt.cooldownGen != e.cooldownGen || attempt.failureGen != e.failureGen {
+		return
+	}
+	if !e.lastFailureAt.IsZero() && !attempt.startedAt.IsZero() && attempt.startedAt.Before(e.lastFailureAt) {
+		return
+	}
+	e.consecutiveFailures = 0
+	e.cooldownUntil = time.Time{}
 }
 
 func getSharedFallbackTransport() *http.Transport {
@@ -680,8 +756,13 @@ func FetchPublicImageCDNFallback(
 		if prov.BuildURL == nil {
 			continue
 		}
-		if tracker != nil && tracker.inCooldown(prov.Name) {
-			continue
+		var attempt fallbackCooldownAttempt
+		if tracker != nil {
+			var skip bool
+			attempt, skip = tracker.beginAttempt(prov.Name)
+			if skip {
+				continue
+			}
 		}
 		targetURL, built := prov.BuildURL(parsedOrigin, cleanOrigin)
 		if !built || strings.TrimSpace(targetURL) == "" {
@@ -745,7 +826,7 @@ func FetchPublicImageCDNFallback(
 				!errors.Is(err, errFallbackRedirectLimit) &&
 				!errors.Is(err, errFallbackRedirectBlocked) &&
 				!(attemptTruncatedByTotal && totalCtx.Err() != nil && isFallbackTimeoutErr(err, attemptErr)) {
-				if entered, cd := tracker.recordFailure(prov.Name); entered && cfg.OnProviderCooldown != nil {
+				if entered, cd := tracker.recordFailure(prov.Name, attempt); entered && cfg.OnProviderCooldown != nil {
 					cfg.OnProviderCooldown(prov.Name, cd)
 				}
 			}
@@ -759,15 +840,15 @@ func FetchPublicImageCDNFallback(
 			if ctx.Err() != nil {
 				return nil, "", "", false
 			}
-			if tracker != nil && !(attemptTruncatedByTotal && totalCtx.Err() != nil && isFallbackTimeoutErr(readErr, attemptErr)) {
-				if entered, cd := tracker.recordFailure(prov.Name); entered && cfg.OnProviderCooldown != nil {
+			if tracker != nil && (errors.Is(readErr, errFallbackProviderStatus) || !(attemptTruncatedByTotal && totalCtx.Err() != nil && isFallbackTimeoutErr(readErr, attemptErr))) {
+				if entered, cd := tracker.recordFailure(prov.Name, attempt); entered && cfg.OnProviderCooldown != nil {
 					cfg.OnProviderCooldown(prov.Name, cd)
 				}
 			}
 			continue
 		}
 		if tracker != nil {
-			tracker.recordSuccess(prov.Name)
+			tracker.recordSuccess(prov.Name, attempt)
 		}
 		if valid {
 			return raw, ct, prov.Name, true
@@ -825,6 +906,9 @@ func readAndValidateFallbackImageResponse(
 		if _, err := io.Copy(io.Discard, io.LimitReader(body, fallbackDrainNonOKLimitBytes)); err != nil {
 			return nil, "", false, err
 		}
+		if isFallbackProviderFailureStatus(resp.StatusCode) {
+			return nil, "", false, fmt.Errorf("%w: HTTP %d", errFallbackProviderStatus, resp.StatusCode)
+		}
 		return nil, "", false, nil
 	}
 	if resp.ContentLength > maxBytes {
@@ -865,6 +949,10 @@ func readAndValidateFallbackImageResponse(
 		mt = mimeTypeForImageExt(ext)
 	}
 	return data, mt, true, nil
+}
+
+func isFallbackProviderFailureStatus(statusCode int) bool {
+	return statusCode == http.StatusTooManyRequests || (statusCode >= 500 && statusCode <= 599)
 }
 
 func mimeTypeForImageExt(ext string) string {

@@ -947,3 +947,445 @@ func TestFetchPublicImageCDNFallbackProviderCooldownLifecycle(t *testing.T) {
 		t.Fatalf("expected getSharedFallbackTransport to reuse pooled *http.Transport instance (tr1=%p tr2=%p)", tr1, tr2)
 	}
 }
+
+func TestFetchPublicImageCDNFallbackConcurrentResponseDoesNotClearActiveCooldown(t *testing.T) {
+	genuinePNG := buildSyntheticColorPNG(t, 48, 48)
+
+	runConcurrentCooldownCase := func(t *testing.T, inflightStatus int, inflightBody []byte, wantInflightOK bool) {
+		t.Helper()
+		var (
+			primaryHits atomic.Int32
+			backupHits  atomic.Int32
+			enteredCh   = make(chan struct{})
+			releaseCh   = make(chan struct{})
+			enterOnce   sync.Once
+			releaseOnce sync.Once
+			cdCount     atomic.Int32
+		)
+		release := func() { releaseOnce.Do(func() { close(releaseCh) }) }
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/primary":
+				primaryHits.Add(1)
+				if strings.Contains(strings.ToLower(r.URL.RawQuery), "inflight") {
+					enterOnce.Do(func() { close(enteredCh) })
+					select {
+					case <-releaseCh:
+					case <-r.Context().Done():
+						return
+					}
+					if inflightStatus == http.StatusOK {
+						w.Header().Set("Content-Type", "image/png")
+					}
+					w.WriteHeader(inflightStatus)
+					if len(inflightBody) > 0 {
+						_, _ = w.Write(inflightBody)
+					}
+					return
+				}
+				w.WriteHeader(http.StatusServiceUnavailable)
+			case "/backup":
+				backupHits.Add(1)
+				w.Header().Set("Content-Type", "image/png")
+				_, _ = w.Write(genuinePNG)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+		defer release()
+
+		now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+		tracker := newFallbackProviderCooldown(2, 10*time.Minute, func() time.Time { return now })
+		cfg := PublicImageCDNFallbackConfig{
+			Providers: []PublicImageCDNProvider{
+				{
+					Name:           "wayback-local",
+					AllowedDomains: []string{"127.0.0.1"},
+					MaxRedirects:   1,
+					BuildURL: func(_ *url.URL, clean string) (string, bool) {
+						return srv.URL + "/primary?src=" + url.QueryEscape(clean), true
+					},
+				},
+				{
+					Name:           "backup-local",
+					AllowedDomains: []string{"127.0.0.1"},
+					MaxRedirects:   1,
+					BuildURL: func(_ *url.URL, _ string) (string, bool) {
+						return srv.URL + "/backup", true
+					},
+				},
+			},
+			AllowLocalhost:  true,
+			ProviderTimeout: 2 * time.Second,
+			TotalTimeout:    4 * time.Second,
+			cooldown:        tracker,
+			OnProviderCooldown: func(provider string, cooldown time.Duration) {
+				if provider == "wayback-local" && cooldown == 10*time.Minute {
+					cdCount.Add(1)
+				}
+			},
+		}
+
+		// Launch Worker A before any failures occur and wait until it is in flight.
+		type result struct {
+			prov string
+			ok   bool
+		}
+		resCh := make(chan result, 1)
+		go func() {
+			_, _, prov, ok := FetchPublicImageCDNFallback(
+				context.Background(), cfg,
+				"https://wx1.sinaimg.cn/large/001SynthInflight.png",
+				DefaultMaxImageBytes, 48, 48, false,
+			)
+			resCh <- result{prov: prov, ok: ok}
+		}()
+
+		select {
+		case <-enteredCh:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for in-flight worker to reach server")
+		}
+
+		// While Worker A is in flight, two 503 failures trip the 10m cooldown.
+		for i := 0; i < 2; i++ {
+			_, _, prov, ok := FetchPublicImageCDNFallback(
+				context.Background(), cfg,
+				"https://wx1.sinaimg.cn/large/001SynthFail.png",
+				DefaultMaxImageBytes, 48, 48, false,
+			)
+			if !ok || prov != "backup-local" {
+				t.Fatalf("failing call %d = (ok=%v prov=%q), want backup-local", i+1, ok, prov)
+			}
+		}
+		if !tracker.inCooldown("wayback-local") || cdCount.Load() != 1 {
+			t.Fatalf("before release: inCooldown=%v callbacks=%d, want true and 1", tracker.inCooldown("wayback-local"), cdCount.Load())
+		}
+
+		// Release Worker A so its response completes during the active cooldown.
+		release()
+		var gotA result
+		select {
+		case gotA = <-resCh:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for in-flight worker completion")
+		}
+		if wantInflightOK && (!gotA.ok || gotA.prov != "wayback-local") {
+			t.Fatalf("in-flight 200 worker got %+v, want ok from wayback-local", gotA)
+		}
+
+		// Active cooldown MUST still hold and the next request MUST skip primary with 0 hits.
+		if !tracker.inCooldown("wayback-local") {
+			t.Fatal("concurrent in-flight response cleared active provider cooldown")
+		}
+		hitsBefore := primaryHits.Load()
+		_, _, prov, ok := FetchPublicImageCDNFallback(
+			context.Background(), cfg,
+			"https://wx1.sinaimg.cn/large/001SynthAfter.png",
+			DefaultMaxImageBytes, 48, 48, false,
+		)
+		if !ok || prov != "backup-local" {
+			t.Fatalf("post-release call = (ok=%v prov=%q), want backup-local", ok, prov)
+		}
+		if primaryHits.Load() != hitsBefore {
+			t.Fatalf("primary was hit during active cooldown: hits %d -> %d", hitsBefore, primaryHits.Load())
+		}
+		if cdCount.Load() != 1 {
+			t.Fatalf("cooldown callback count = %d, want 1", cdCount.Load())
+		}
+	}
+
+	t.Run("in-flight 404 miss does not clear active cooldown", func(t *testing.T) {
+		runConcurrentCooldownCase(t, http.StatusNotFound, nil, false)
+	})
+
+	t.Run("in-flight 200 recovery does not clear active cooldown", func(t *testing.T) {
+		runConcurrentCooldownCase(t, http.StatusOK, genuinePNG, true)
+	})
+
+	t.Run("concurrent 404 started before failure #1 does not erase failure streak", func(t *testing.T) {
+		var (
+			enteredCh   = make(chan struct{})
+			releaseCh   = make(chan struct{})
+			enterOnce   sync.Once
+			releaseOnce sync.Once
+			cdCount     atomic.Int32
+		)
+		release := func() { releaseOnce.Do(func() { close(releaseCh) }) }
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(strings.ToLower(r.URL.RawQuery), "inflight") {
+				enterOnce.Do(func() { close(enteredCh) })
+				select {
+				case <-releaseCh:
+				case <-r.Context().Done():
+					return
+				}
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		defer srv.Close()
+		defer release()
+
+		now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+		tracker := newFallbackProviderCooldown(2, 10*time.Minute, func() time.Time { return now })
+		cfg := PublicImageCDNFallbackConfig{
+			Providers: []PublicImageCDNProvider{{
+				Name:           "wayback-local",
+				AllowedDomains: []string{"127.0.0.1"},
+				MaxRedirects:   1,
+				BuildURL: func(_ *url.URL, clean string) (string, bool) {
+					return srv.URL + "/primary?src=" + url.QueryEscape(clean), true
+				},
+			}},
+			AllowLocalhost:  true,
+			ProviderTimeout: 2 * time.Second,
+			TotalTimeout:    4 * time.Second,
+			cooldown:        tracker,
+			OnProviderCooldown: func(provider string, cooldown time.Duration) {
+				cdCount.Add(1)
+			},
+		}
+
+		doneA := make(chan struct{})
+		go func() {
+			defer close(doneA)
+			_, _, _, _ = FetchPublicImageCDNFallback(context.Background(), cfg, "https://wx1.sinaimg.cn/large/001SynthInflight.png", DefaultMaxImageBytes, 48, 48, false)
+		}()
+		select {
+		case <-enteredCh:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for Worker A")
+		}
+
+		// Failure #1 happens while Worker A is in flight.
+		_, _, _, _ = FetchPublicImageCDNFallback(context.Background(), cfg, "https://wx1.sinaimg.cn/large/001SynthFail1.png", DefaultMaxImageBytes, 48, 48, false)
+		if tracker.inCooldown("wayback-local") {
+			t.Fatal("unexpected cooldown after 1 failure")
+		}
+
+		// Worker A (started before Failure #1) returns 404; must NOT wipe out Failure #1.
+		release()
+		select {
+		case <-doneA:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for Worker A")
+		}
+
+		// Failure #2 must now immediately enter cooldown.
+		_, _, _, _ = FetchPublicImageCDNFallback(context.Background(), cfg, "https://wx1.sinaimg.cn/large/001SynthFail2.png", DefaultMaxImageBytes, 48, 48, false)
+		if !tracker.inCooldown("wayback-local") || cdCount.Load() != 1 {
+			t.Fatalf("after 2nd failure: inCooldown=%v callbacks=%d, want true and 1", tracker.inCooldown("wayback-local"), cdCount.Load())
+		}
+	})
+}
+
+func TestFetchPublicImageCDNFallback429And5xxTriggerCooldown(t *testing.T) {
+	genuinePNG := buildSyntheticColorPNG(t, 48, 48)
+
+	cases := []struct {
+		name     string
+		statuses []int
+	}{
+		{name: "HTTP 429 rate limits", statuses: []int{http.StatusTooManyRequests, http.StatusTooManyRequests}},
+		{name: "HTTP 502 and 503 outage", statuses: []int{http.StatusBadGateway, http.StatusServiceUnavailable}},
+		{name: "HTTP 500 and 522 edge timeout", statuses: []int{http.StatusInternalServerError, 522}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				primaryHits atomic.Int32
+				backupHits  atomic.Int32
+				cdCount     atomic.Int32
+			)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/primary":
+					idx := int(primaryHits.Add(1)) - 1
+					status := tc.statuses[len(tc.statuses)-1]
+					if idx < len(tc.statuses) {
+						status = tc.statuses[idx]
+					}
+					w.WriteHeader(status)
+					_, _ = w.Write([]byte("transient provider error"))
+				case "/backup":
+					backupHits.Add(1)
+					w.Header().Set("Content-Type", "image/png")
+					_, _ = w.Write(genuinePNG)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+
+			now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+			tracker := newFallbackProviderCooldown(2, 10*time.Minute, func() time.Time { return now })
+			cfg := PublicImageCDNFallbackConfig{
+				Providers: []PublicImageCDNProvider{
+					{
+						Name:           "wayback-local",
+						AllowedDomains: []string{"127.0.0.1"},
+						MaxRedirects:   1,
+						BuildURL:       func(_ *url.URL, _ string) (string, bool) { return srv.URL + "/primary", true },
+					},
+					{
+						Name:           "backup-local",
+						AllowedDomains: []string{"127.0.0.1"},
+						MaxRedirects:   1,
+						BuildURL:       func(_ *url.URL, _ string) (string, bool) { return srv.URL + "/backup", true },
+					},
+				},
+				AllowLocalhost:  true,
+				ProviderTimeout: 2 * time.Second,
+				TotalTimeout:    4 * time.Second,
+				cooldown:        tracker,
+				OnProviderCooldown: func(provider string, cooldown time.Duration) {
+					if provider == "wayback-local" && cooldown == 10*time.Minute {
+						cdCount.Add(1)
+					}
+				},
+			}
+
+			for i := 0; i < 3; i++ {
+				got, ct, prov, ok := FetchPublicImageCDNFallback(
+					context.Background(), cfg,
+					"https://wx1.sinaimg.cn/large/001SynthErrStatus.png",
+					DefaultMaxImageBytes, 48, 48, false,
+				)
+				if !ok || prov != "backup-local" || ct != "image/png" || !bytes.Equal(got, genuinePNG) {
+					t.Fatalf("call %d = (ok=%v prov=%q ct=%q), want backup-local image/png", i+1, ok, prov, ct)
+				}
+			}
+
+			if primaryHits.Load() != 2 || backupHits.Load() != 3 || cdCount.Load() != 1 || !tracker.inCooldown("wayback-local") {
+				t.Fatalf("state after 3 calls: primaryHits=%d backupHits=%d callbacks=%d inCooldown=%v, want 2, 3, 1, true",
+					primaryHits.Load(), backupHits.Load(), cdCount.Load(), tracker.inCooldown("wayback-local"))
+			}
+		})
+	}
+
+	t.Run("timeout followed by 429 enters cooldown instead of resetting streak", func(t *testing.T) {
+		var (
+			hits    atomic.Int32
+			cdCount atomic.Int32
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if hits.Add(1) == 1 {
+				select {
+				case <-r.Context().Done():
+				case <-time.After(3 * time.Second):
+				}
+				return
+			}
+			w.WriteHeader(http.StatusTooManyRequests)
+		}))
+		defer srv.Close()
+
+		now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+		tracker := newFallbackProviderCooldown(2, 10*time.Minute, func() time.Time { return now })
+		cfg := PublicImageCDNFallbackConfig{
+			Providers: []PublicImageCDNProvider{{
+				Name:           "wayback-local",
+				AllowedDomains: []string{"127.0.0.1"},
+				MaxRedirects:   1,
+				BuildURL:       func(_ *url.URL, _ string) (string, bool) { return srv.URL + "/primary", true },
+			}},
+			AllowLocalhost:  true,
+			ProviderTimeout: 60 * time.Millisecond,
+			TotalTimeout:    2 * time.Second,
+			cooldown:        tracker,
+			OnProviderCooldown: func(provider string, cooldown time.Duration) {
+				cdCount.Add(1)
+			},
+		}
+
+		_, _, _, _ = FetchPublicImageCDNFallback(context.Background(), cfg, "https://wx1.sinaimg.cn/large/001SynthMix1.png", DefaultMaxImageBytes, 48, 48, false)
+		_, _, _, _ = FetchPublicImageCDNFallback(context.Background(), cfg, "https://wx1.sinaimg.cn/large/001SynthMix2.png", DefaultMaxImageBytes, 48, 48, false)
+		if !tracker.inCooldown("wayback-local") || cdCount.Load() != 1 {
+			t.Fatalf("timeout + 429: inCooldown=%v callbacks=%d, want true and 1", tracker.inCooldown("wayback-local"), cdCount.Load())
+		}
+	})
+}
+
+func TestFallbackProviderCooldownStaleGenerationAndProxyBump(t *testing.T) {
+	var clockMu sync.Mutex
+	fakeNow := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return fakeNow
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		fakeNow = fakeNow.Add(d)
+		clockMu.Unlock()
+	}
+
+	tracker := newFallbackProviderCooldown(2, 10*time.Minute, nowFn)
+
+	// Start stale attempt before cooldown (cooldownGen=0, failureGen=0).
+	staleAttempt, skip := tracker.beginAttempt("wayback")
+	if skip {
+		t.Fatal("initial beginAttempt unexpectedly skipped")
+	}
+
+	// Trigger cooldown with two failures.
+	if entered, _ := tracker.recordFailure("wayback", staleAttempt); entered {
+		t.Fatal("first failure should not enter cooldown")
+	}
+	if entered, cd := tracker.recordFailure("wayback", staleAttempt); !entered || cd != 10*time.Minute {
+		t.Fatalf("second failure = (%v, %v), want (true, 10m)", entered, cd)
+	}
+
+	// Stale success during active cooldown must be ignored.
+	tracker.recordSuccess("wayback", staleAttempt)
+	if !tracker.inCooldown("wayback") {
+		t.Fatal("stale recordSuccess cleared active cooldown")
+	}
+
+	// Advance past cooldown expiry; start fresh post-cooldown attempt (cooldownGen=1).
+	advance(11 * time.Minute)
+	freshAttempt, skip := tracker.beginAttempt("wayback")
+	if skip {
+		t.Fatal("post-cooldown beginAttempt should not skip")
+	}
+
+	// Record 1 fresh failure.
+	if entered, _ := tracker.recordFailure("wayback", freshAttempt); entered {
+		t.Fatal("single post-cooldown failure should not enter cooldown")
+	}
+
+	// Stale pre-cooldown success must NOT clear the fresh failure streak,
+	// and stale pre-cooldown failure must NOT push the fresh streak to threshold.
+	tracker.recordSuccess("wayback", staleAttempt)
+	if entered, _ := tracker.recordFailure("wayback", staleAttempt); entered {
+		t.Fatal("stale pre-cooldown failure should not trigger post-cooldown cooldown")
+	}
+	if tracker.inCooldown("wayback") {
+		t.Fatal("stale pre-cooldown failure put provider into cooldown")
+	}
+
+	// One more fresh failure must immediately enter cooldown (proving stale success did not reset streak).
+	if entered, _ := tracker.recordFailure("wayback", freshAttempt); !entered || !tracker.inCooldown("wayback") {
+		t.Fatal("second fresh failure should enter cooldown")
+	}
+
+	// Proxy generation bump clears cooldown and ignores attempts started before the bump.
+	advance(11 * time.Minute)
+	preProxyAttempt, skip := tracker.beginAttempt("wayback")
+	if skip {
+		t.Fatal("expected provider ready after second cooldown expiry")
+	}
+	proxyGen.Add(1)
+	if entered, _ := tracker.recordFailure("wayback", preProxyAttempt); entered {
+		t.Fatal("pre-proxy-bump failure should be ignored")
+	}
+	if entered, _ := tracker.recordFailure("wayback", preProxyAttempt); entered || tracker.inCooldown("wayback") {
+		t.Fatal("pre-proxy-bump failures should not trigger cooldown after proxy change")
+	}
+}
