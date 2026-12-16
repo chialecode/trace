@@ -3,6 +3,7 @@ package subscription
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sort"
 	"strconv"
 	"strings"
@@ -13,6 +14,22 @@ import (
 )
 
 const autoCachePerSiteRoundCap = 20
+
+type transientUnavailableMarker interface {
+	IsTransientUnavailable() bool
+}
+
+// IsTransientUnavailableError reports whether err represents a temporary
+// unavailable condition (such as a newly published Douyin work still under
+// platform review) that should be deferred to backlog rather than permanently
+// stamped unavailable.
+func IsTransientUnavailableError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var marker transientUnavailableMarker
+	return errors.As(err, &marker) && marker != nil && marker.IsTransientUnavailable()
+}
 
 func (m *Manager) evaluateAutoCacheRulesForSites(ctx context.Context, abortedSites map[string]string) (createdTasks int, totalBacklog int, result error) {
 	created, backlogBySub, backlog, _, err := m.evaluateAutoCacheCandidates(ctx, "", abortedSites)
@@ -190,6 +207,13 @@ func (m *Manager) evaluateAutoCacheCandidates(
 			backlogBySub[c.subID]++
 			totalBacklog++
 		case site.ErrKindUnavailable:
+			if IsTransientUnavailableError(enqErr) {
+				// Transiently unavailable (e.g. newly published work still under review):
+				// leave auto_task_id empty in backlog so later rounds retry cleanly.
+				backlogBySub[c.subID]++
+				totalBacklog++
+				return nil
+			}
 			// Permanently unavailable item: mark so it is not retried forever.
 			return m.setUpdateItemTaskID(c.site, c.uid, c.dynID, "unavailable")
 		case site.ErrKindForbidden:

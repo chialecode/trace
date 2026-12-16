@@ -506,6 +506,31 @@ func decodeAwemePublishTime(awemeID string) (time.Time, bool) {
 	return time.Unix(sec, 0).UTC(), true
 }
 
+type transientUnavailableError struct {
+	err *site.Error
+}
+
+func (e *transientUnavailableError) Error() string {
+	if e == nil || e.err == nil {
+		return ""
+	}
+	return e.err.Error()
+}
+
+func (e *transientUnavailableError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.err
+}
+
+// IsTransientUnavailable marks a temporary unavailable error (such as a newly
+// published Douyin work still under platform review) so automatic background
+// pipelines defer it to retry/backlog instead of permanently dropping the work.
+func (e *transientUnavailableError) IsTransientUnavailable() bool {
+	return e != nil && e.err != nil
+}
+
 func isNewlyPublishedSelfSee(filterReason, awemeID string, now time.Time) bool {
 	if !strings.EqualFold(strings.TrimSpace(filterReason), "status_self_see") {
 		return false
@@ -567,11 +592,13 @@ func (c *Client) GetWorkDetail(ctx context.Context, awemeID string, opts StreamS
 					now = c.nowFn()
 				}
 				if isNewlyPublishedSelfSee(env.FilterDetail.FilterReason, awemeID, now) {
-					return nil, &site.Error{
-						Site:     site.Douyin,
-						Kind:     site.ErrKindUnavailable,
-						Endpoint: c.endpoints.AwemeDetail,
-						Message:  "该作品可能刚发布仍在审核中，请几分钟后重试",
+					return nil, &transientUnavailableError{
+						err: &site.Error{
+							Site:     site.Douyin,
+							Kind:     site.ErrKindUnavailable,
+							Endpoint: c.endpoints.AwemeDetail,
+							Message:  "该作品可能刚发布仍在审核中，请几分钟后重试",
+						},
 					}
 				}
 				return nil, &site.Error{

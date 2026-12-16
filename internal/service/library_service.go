@@ -180,7 +180,15 @@ func (b *Backend) enqueueDouyinWorkWithPlanInfo(
 				b.recordManualSiteProbeFailure(site.Douyin, err)
 			}
 		}
-		b.logError("CacheDouyinWork", err)
+		op := "CacheDouyinWork"
+		if cleanID != "" && downloadLogTokenPattern.MatchString(cleanID) {
+			op = "CacheDouyinWork aweme_id=" + cleanID
+		}
+		if !isManual && site.IsKind(err, site.ErrKindUnavailable) {
+			b.writeLogLine("WARN", op+": "+err.Error()+siteErrorDetail(err))
+		} else {
+			b.logError(op, err)
+		}
 		return download.Task{}, reusedPlan, err
 	}
 	if isManual {

@@ -710,3 +710,157 @@ func TestOwnerOfCacheConsistencyCheckPlanDisabledAndUpsertToggle(t *testing.T) {
 		t.Fatalf("OwnerOf returned true after Delete")
 	}
 }
+
+type testTransientUnavailableErr struct {
+	inner error
+}
+
+func (e *testTransientUnavailableErr) Error() string {
+	return e.inner.Error()
+}
+
+func (e *testTransientUnavailableErr) Unwrap() error {
+	return e.inner
+}
+
+func (e *testTransientUnavailableErr) IsTransientUnavailable() bool {
+	return true
+}
+
+func TestAutoCacheDefersTransientUnavailableToBacklogAndRetries(t *testing.T) {
+	t.Parallel()
+	mgr, tmp := openFixesTestManager(t, nil)
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	mgr.SetNowFunc(func() time.Time { return now })
+	mgr.SetSiteAuthCheck(func(s site.ID) bool { return s == site.Douyin })
+
+	cfg := settings.Default(filepath.Join(tmp, "cache")).Subscription
+	cfg.Enabled = true
+	cfg.IntervalMinutes = 10
+	mgr.UpdateSettings(cfg)
+
+	const uid = "MS4wLjABAAAA_TRANSIENT_REVIEW_01"
+	sub, err := mgr.Create("审核中测试作者", "", []AccountRef{
+		{Site: "douyin", UID: uid, Name: "审核中测试作者"},
+	}, SubRules{
+		ScheduledCheck: true,
+		AutoCache: AutoCacheRule{
+			Enabled: true,
+			Types:   []string{"video"},
+			Since:   now.Add(-24 * time.Hour).Format(time.RFC3339),
+		},
+	})
+	if err != nil {
+		t.Fatalf("Create sub: %v", err)
+	}
+
+	// Seed baseline so incremental check accepts new posts.
+	mgr.mu.Lock()
+	mgr.saveAccountStateLocked(AccountState{
+		Site:          "douyin",
+		UID:           uid,
+		BaselineAt:    now.Add(-2 * time.Hour).Format(time.RFC3339),
+		LastCheckedAt: now.Add(-2 * time.Hour).Format(time.RFC3339),
+		NewestID:      "aweme_base",
+		NewestTs:      now.Add(-2 * time.Hour).Unix(),
+	})
+	mgr.mu.Unlock()
+
+	mgr.RegisterFetcher(&syntheticDouyinFetcher{
+		handler: func(ctx context.Context, gotUID, cursor string) (site.CreatorPostsPage, error) {
+			return site.CreatorPostsPage{
+				Posts: []site.CreatorPost{
+					{ID: "aweme_ready", Type: "video", Title: "Ready", PubTs: now.Add(-1 * time.Minute).Unix()},
+					{ID: "aweme_review_then_ok", Type: "video", Title: "UnderReview", PubTs: now.Add(-2 * time.Minute).Unix()},
+					{ID: "aweme_review_then_perm", Type: "video", Title: "StaysPrivate", PubTs: now.Add(-3 * time.Minute).Unix()},
+				},
+			}, nil
+		},
+	})
+
+	round := 1
+	attempts := map[string]int{}
+	mgr.RegisterAutoCacheEnqueuer(site.Douyin, func(ctx context.Context, item UpdateItem) (string, error) {
+		attempts[item.DynID]++
+		switch item.DynID {
+		case "aweme_ready":
+			return "task_ready", nil
+		case "aweme_review_then_ok":
+			if round == 1 {
+				return "", &testTransientUnavailableErr{
+					inner: &site.Error{Site: site.Douyin, Kind: site.ErrKindUnavailable, Message: "该作品可能刚发布仍在审核中，请几分钟后重试"},
+				}
+			}
+			return "task_recovered", nil
+		case "aweme_review_then_perm":
+			if round == 1 {
+				return "", &testTransientUnavailableErr{
+					inner: &site.Error{Site: site.Douyin, Kind: site.ErrKindUnavailable, Message: "该作品可能刚发布仍在审核中，请几分钟后重试"},
+				}
+			}
+			return "", &site.Error{Site: site.Douyin, Kind: site.ErrKindUnavailable, Message: "该抖音作品当前不可见或已被删除（status_self_see）"}
+		default:
+			return "task_other", nil
+		}
+	})
+
+	// Round 1: two items are under review -> deferred to backlog (auto_task_id stays ""),
+	// sibling aweme_ready still succeeds, and site is NOT halted or backed off.
+	sum1, err := mgr.RunScheduledRound(context.Background())
+	if err != nil {
+		t.Fatalf("Round 1 RunScheduledRound: %v", err)
+	}
+	if sum1.AutoCacheTasks != 1 || sum1.AutoCacheBacklog != 2 || sum1.StoppedByRiskControl {
+		t.Fatalf("Round 1 summary = %+v, want AutoCacheTasks=1 AutoCacheBacklog=2 StoppedByRiskControl=false", sum1)
+	}
+	if inBackoff, _ := mgr.IsSiteInBackoff("douyin"); inBackoff {
+		t.Fatal("transient under-review error must not put douyin into backoff")
+	}
+
+	taskIDByDyn := func() map[string]string {
+		t.Helper()
+		ups, uErr := mgr.ListUpdates(sub.ID)
+		if uErr != nil {
+			t.Fatalf("ListUpdates: %v", uErr)
+		}
+		out := make(map[string]string, len(ups))
+		for _, u := range ups {
+			out[u.DynID] = u.AutoTaskID
+		}
+		return out
+	}
+
+	m1 := taskIDByDyn()
+	if m1["aweme_ready"] != "task_ready" || m1["aweme_review_then_ok"] != "" || m1["aweme_review_then_perm"] != "" {
+		t.Fatalf("Round 1 auto_task_id map = %v, want ready=task_ready and both under-review empty", m1)
+	}
+
+	// Round 2: aweme_review_then_ok passes review -> enqueued; aweme_review_then_perm ages out
+	// of the review window (plain ErrKindUnavailable) -> permanently stamped "unavailable".
+	round = 2
+	now = now.Add(3 * time.Hour)
+	created2, backlog2, err := mgr.evaluateAutoCacheRulesForSites(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("Round 2 evaluateAutoCacheRulesForSites: %v", err)
+	}
+	if created2 != 1 || backlog2 != 0 {
+		t.Fatalf("Round 2 created=%d backlog=%d, want created=1 backlog=0", created2, backlog2)
+	}
+	m2 := taskIDByDyn()
+	if m2["aweme_review_then_ok"] != "task_recovered" || m2["aweme_review_then_perm"] != "unavailable" {
+		t.Fatalf("Round 2 auto_task_id map = %v, want ok=task_recovered perm=unavailable", m2)
+	}
+
+	// Round 3: neither item is retried again.
+	round = 3
+	created3, backlog3, err := mgr.evaluateAutoCacheRulesForSites(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("Round 3 evaluateAutoCacheRulesForSites: %v", err)
+	}
+	if created3 != 0 || backlog3 != 0 {
+		t.Fatalf("Round 3 created=%d backlog=%d, want 0/0", created3, backlog3)
+	}
+	if attempts["aweme_review_then_ok"] != 2 || attempts["aweme_review_then_perm"] != 2 {
+		t.Fatalf("unexpected retry counts: %v", attempts)
+	}
+}

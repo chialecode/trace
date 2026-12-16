@@ -3,6 +3,7 @@ package douyin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -1254,6 +1255,14 @@ func TestDouyinStatusSelfSeeUnderReviewDisambiguation(t *testing.T) {
 			}
 			if site.IsCircuitBreak(err) {
 				t.Fatalf("status_self_see must not trip circuit breaker: %v", err)
+			}
+			type transientUnavailable interface {
+				IsTransientUnavailable() bool
+			}
+			var marker transientUnavailable
+			gotTransient := errors.As(err, &marker) && marker.IsTransientUnavailable()
+			if gotTransient != tc.wantUnderRev {
+				t.Fatalf("IsTransientUnavailable() = %v, want %v (err=%v)", gotTransient, tc.wantUnderRev, err)
 			}
 			if !strings.Contains(err.Error(), tc.wantMsgContain) {
 				t.Fatalf("err = %q, want substring %q", err.Error(), tc.wantMsgContain)
