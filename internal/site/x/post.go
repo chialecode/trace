@@ -824,11 +824,21 @@ type rawTimelineModuleEntry struct {
 	} `json:"item"`
 }
 
+type rawTimelineTombstoneInfo struct {
+	RichText *struct {
+		Text string `json:"text"`
+	} `json:"richText"`
+	Text *struct {
+		Text string `json:"text"`
+	} `json:"text"`
+}
+
 type rawTimelineItemContent struct {
-	ItemType         string          `json:"itemType"`
-	Typename         string          `json:"__typename"`
-	TweetDisplayType string          `json:"tweetDisplayType"`
-	PromotedMetadata json.RawMessage `json:"promotedMetadata"`
+	ItemType         string                    `json:"itemType"`
+	Typename         string                    `json:"__typename"`
+	TweetDisplayType string                    `json:"tweetDisplayType"`
+	PromotedMetadata json.RawMessage           `json:"promotedMetadata"`
+	TombstoneInfo    *rawTimelineTombstoneInfo `json:"tombstoneInfo"`
 	TweetResults     *struct {
 		Result json.RawMessage `json:"result"`
 	} `json:"tweet_results"`
@@ -1471,10 +1481,41 @@ func quotedPermalinkParts(raw string) (handle, statusID string) {
 
 func classifyTombstoneKind(text string) string {
 	lower := strings.ToLower(text)
-	if containsAny(lower, "protected", "blocked", "not authorized", "age-restricted") {
+	if containsAny(lower,
+		"protected",
+		"blocked",
+		"not authorized",
+		"age-restricted",
+		"limits who can view",
+		"only people who",
+		"subscriber",
+		"受保护",
+		"拉黑",
+		"无权查看",
+		"年龄限制",
+		"订阅者专属",
+	) {
 		return site.ErrKindForbidden
 	}
 	return site.ErrKindUnavailable
+}
+
+func classifyXTombstoneAccountKind(text, unavailableKind string) site.AccountTombstoneKind {
+	if unavailableKind == site.ErrKindForbidden {
+		return site.AccountTombstonePrivateOrUnavailable
+	}
+	lower := strings.ToLower(text)
+	if containsAny(lower,
+		"deleted",
+		"no longer exists",
+		"no longer available",
+		"offboarded",
+		"已被删除",
+		"已注销",
+	) {
+		return site.AccountTombstoneDeleted
+	}
+	return site.AccountTombstonePrivateOrUnavailable
 }
 
 // computeRuleType classifies X posts for subscription auto-cache tags (DEC-091):

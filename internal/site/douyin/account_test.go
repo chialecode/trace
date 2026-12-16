@@ -1771,3 +1771,108 @@ func TestParseAccountWorksItemFaultToleranceAndLastPageNullList(t *testing.T) {
 		}
 	})
 }
+
+func TestCollectionTombstonesAndBackwardCompatibility(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("mixed_deleted_prohibited_private_and_playable_works", func(t *testing.T) {
+		var detail struct {
+			AwemeDetail map[string]any `json:"aweme_detail"`
+		}
+		if err := json.Unmarshal([]byte(mustReadFixture(t, "aweme_detail_video.json")), &detail); err != nil {
+			t.Fatal(err)
+		}
+		cloneNode := func(id string, mutate func(m map[string]any)) json.RawMessage {
+			m := make(map[string]any, len(detail.AwemeDetail))
+			for k, v := range detail.AwemeDetail {
+				m[k] = v
+			}
+			m["aweme_id"] = id
+			if mutate != nil {
+				mutate(m)
+			}
+			b, _ := json.Marshal(m)
+			return b
+		}
+
+		mixed := []json.RawMessage{
+			cloneNode("76000000000000101", nil), // active public video
+			json.RawMessage(`{"aweme_id":"76000000000000102","status":{"is_delete":true}}`),
+			json.RawMessage(`{"aweme_id":"76000000000000102","status":{"is_delete":true}}`), // duplicate tombstone
+			json.RawMessage(`{"aweme_id":"76000000000000103","status":{"is_prohibited":true}}`),
+			json.RawMessage(`{"aweme_id":"76000000000000104","status":{"private_status":1}}`),                                            // stripped self-only private
+			json.RawMessage(`{"aweme_id":"76000000000000105","aweme_type":68,"status":{"private_status":2},"images":[{"url_list":[]}]}`), // stripped friends-only note
+			cloneNode("76000000000000106", func(m map[string]any) {
+				// Another creator's self-only private work with stale video node -> still private tombstone.
+				m["author"] = map[string]any{"sec_uid": "MS4wLjABAAAA_OTHER_CREATOR_99", "nickname": "他人"}
+				m["status"] = map[string]any{"private_status": 1}
+			}),
+			cloneNode("76000000000000107", func(m map[string]any) {
+				// Signed-in user's own playable private work -> remains in Works with PrivateStatus=1.
+				m["author"] = map[string]any{"sec_uid": selfSecUID, "nickname": "本人"}
+				m["status"] = map[string]any{"private_status": 1}
+			}),
+			cloneNode("76000000000000108", func(m map[string]any) {
+				// Mutual friend's playable friends-only work -> remains in Works with PrivateStatus=2.
+				m["author"] = map[string]any{"sec_uid": "MS4wLjABAAAA_FRIEND_CREATOR_01", "nickname": "好友"}
+				m["status"] = map[string]any{"private_status": 2}
+			}),
+		}
+		payload, _ := json.Marshal(mixed)
+		client, _ := accountFixtureClient(t, func(r capturedReq) (int, string) {
+			return 200, `{"status_code":0,"aweme_list":` + string(payload) + `,"has_more":1,"cursor":20}`
+		})
+
+		page, err := client.Collection(ctx, "")
+		if err != nil {
+			t.Fatalf("Collection failed: %v", err)
+		}
+		if !page.HasMore || page.NextCursor != "20" {
+			t.Fatalf("pagination = (hasMore=%v, next=%q), want (true, 20)", page.HasMore, page.NextCursor)
+		}
+		// Existing Works contract: only playable works (101, 107, 108).
+		if len(page.Works) != 3 || page.Works[0].ID != "76000000000000101" ||
+			page.Works[1].ID != "76000000000000107" || page.Works[1].PrivateStatus != 1 ||
+			page.Works[2].ID != "76000000000000108" || page.Works[2].PrivateStatus != 2 {
+			t.Fatalf("Works = %+v", page.Works)
+		}
+		// Tombstones: 102 (deleted, deduped), 103 (prohibited->deleted), 104/105/106 (private_or_unavailable).
+		if len(page.Tombstones) != 5 {
+			t.Fatalf("len(Tombstones) = %d, want 5: %+v", len(page.Tombstones), page.Tombstones)
+		}
+		want := []struct {
+			id    string
+			kind  site.AccountTombstoneKind
+			uKind string
+		}{
+			{"76000000000000102", site.AccountTombstoneDeleted, site.ErrKindUnavailable},
+			{"76000000000000103", site.AccountTombstoneDeleted, site.ErrKindUnavailable},
+			{"76000000000000104", site.AccountTombstonePrivateOrUnavailable, site.ErrKindForbidden},
+			{"76000000000000105", site.AccountTombstonePrivateOrUnavailable, site.ErrKindForbidden},
+			{"76000000000000106", site.AccountTombstonePrivateOrUnavailable, site.ErrKindForbidden},
+		}
+		for i, w := range want {
+			got := page.Tombstones[i]
+			if got.Site != site.Douyin || got.ID != w.id || got.Kind != w.kind || got.UnavailableKind != w.uKind {
+				t.Fatalf("Tombstones[%d] = %+v, want %+v", i, got, w)
+			}
+		}
+	})
+
+	t.Run("tombstone_only_page_succeeds_and_keeps_has_more", func(t *testing.T) {
+		client, _ := accountFixtureClient(t, func(r capturedReq) (int, string) {
+			return 200, `{"status_code":0,"aweme_list":[
+				{"aweme_id":"76000000000000201","status":{"is_delete":true}},
+				{"aweme_id":"76000000000000202","status":{"private_status":1}}
+			],"has_more":1,"cursor":40}`
+		})
+		page, err := client.Collection(ctx, "20")
+		if err != nil {
+			t.Fatalf("tombstone-only Collection failed: %v", err)
+		}
+		if len(page.Works) != 0 || !page.HasMore || page.NextCursor != "40" || len(page.Tombstones) != 2 {
+			t.Fatalf("tombstone-only page = %+v", page)
+		}
+	})
+}

@@ -680,3 +680,71 @@ type SubscriptionFetcher interface {
 	SiteID() ID
 	FetchCreatorPosts(ctx context.Context, uid string, cursor string) (CreatorPostsPage, error)
 }
+
+// AccountTombstoneKind classifies why an inline placeholder item returned by a
+// read-only account favorites/collections/bookmarks list is no longer accessible.
+type AccountTombstoneKind string
+
+const (
+	// AccountTombstoneDeleted indicates the upstream item was explicitly deleted,
+	// prohibited, or invalidated (e.g. Bilibili attr 9/1, Douyin is_delete/is_prohibited,
+	// Weibo deleted="1" or author-deleted prompt, X deleted/offboarded tombstone).
+	AccountTombstoneDeleted AccountTombstoneKind = "deleted"
+	// AccountTombstonePrivateOrUnavailable indicates the upstream item is private,
+	// protected, blocked, half-year-hidden, suspended, or otherwise restricted.
+	AccountTombstonePrivateOrUnavailable AccountTombstoneKind = "private_or_unavailable"
+)
+
+// AccountTombstone represents an inline tombstone or unavailable placeholder item
+// returned inside a read-only account favorites/collections/bookmarks page so
+// Watch-Later reconciliation can distinguish upstream unavailability from user
+// un-bookmarking without extra API requests (DEC-109).
+type AccountTombstone struct {
+	Site            ID                   `json:"site"`
+	ID              string               `json:"id"`
+	AltID           string               `json:"altId,omitempty"`
+	Kind            AccountTombstoneKind `json:"kind"`
+	UnavailableKind string               `json:"unavailableKind,omitempty"`
+	Reason          string               `json:"reason,omitempty"`
+	BookmarkedAt    int64                `json:"bookmarkedAt,omitempty"`
+}
+
+// SanitizeTombstoneReason strips raw HTTP(S) URLs (which could carry tracking
+// or query parameters) and control characters from an inline tombstone reason
+// while preserving concise human-readable text.
+func SanitizeTombstoneReason(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		rest := s[i:]
+		if (len(rest) >= 7 && strings.EqualFold(rest[:7], "http://")) ||
+			(len(rest) >= 8 && strings.EqualFold(rest[:8], "https://")) {
+			for i < len(s) {
+				ch := s[i]
+				if ch <= 0x20 || ch >= 0x80 || ch == '"' || ch == '\'' || ch == '<' || ch == '>' || ch == ')' || ch == ']' {
+					break
+				}
+				i++
+			}
+			continue
+		}
+		if s[i] < 0x20 || s[i] == 0x7f {
+			b.WriteByte(' ')
+			i++
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	out := strings.Join(strings.Fields(b.String()), " ")
+	out = strings.TrimRight(out, "：: \t")
+	const maxRunes = 240
+	if runes := []rune(out); len(runes) > maxRunes {
+		out = string(runes[:maxRunes])
+	}
+	return strings.TrimSpace(out)
+}

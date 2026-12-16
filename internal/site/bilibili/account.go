@@ -69,6 +69,16 @@ type FavFolder struct {
 	IsDefault bool   `json:"isDefault"`
 }
 
+// FindDefaultFavFolder locates the account's default favourites folder (attr & 2 == 0).
+func FindDefaultFavFolder(folders []FavFolder) (FavFolder, bool) {
+	for _, f := range folders {
+		if f.IsDefault {
+			return f, true
+		}
+	}
+	return FavFolder{}, false
+}
+
 // FavFolders lists the folders created by mid (the signed-in account). The
 // default folder comes first; the rest keep the site's order.
 func (c *Client) FavFolders(ctx context.Context, mid int64) ([]FavFolder, error) {
@@ -124,9 +134,11 @@ const (
 // FavItem is one entry of a favourites folder.
 type FavItem struct {
 	ID        string `json:"id"`
+	AID       int64  `json:"aid,omitempty"`
 	Kind      string `json:"kind"`
 	TypeLabel string `json:"typeLabel,omitempty"`
 	BVID      string `json:"bvid,omitempty"`
+	Attr      int    `json:"attr,omitempty"`
 	Title     string `json:"title"`
 	Cover     string `json:"cover"`
 	Duration  int    `json:"duration"`
@@ -137,11 +149,45 @@ type FavItem struct {
 	SeasonID  string `json:"seasonId,omitempty"`
 }
 
+// Tombstone converts an invalidated Bilibili favourite entry (attr == 9 or 1)
+// into a normalized site.AccountTombstone preserving both bvid and numeric aid
+// for dual-key reconciliation.
+func (f FavItem) Tombstone() (site.AccountTombstone, bool) {
+	if !f.Invalid {
+		return site.AccountTombstone{}, false
+	}
+	bvid := strings.TrimSpace(f.BVID)
+	idStr := strings.TrimSpace(f.ID)
+	if idStr == "" && f.AID > 0 {
+		idStr = strconv.FormatInt(f.AID, 10)
+	}
+	primary := bvid
+	alt := ""
+	if primary == "" {
+		primary = idStr
+	} else if idStr != "" && idStr != primary {
+		alt = idStr
+	}
+	if primary == "" {
+		return site.AccountTombstone{}, false
+	}
+	return site.AccountTombstone{
+		Site:            site.Bilibili,
+		ID:              primary,
+		AltID:           alt,
+		Kind:            site.AccountTombstoneDeleted,
+		UnavailableKind: site.ErrKindUnavailable,
+		Reason:          firstNonEmpty(site.SanitizeTombstoneReason(f.Title), "已失效视频"),
+		BookmarkedAt:    f.FavAt,
+	}, true
+}
+
 // FavPage is one page of a favourites folder.
 type FavPage struct {
-	Items   []FavItem `json:"items"`
-	HasMore bool      `json:"hasMore"`
-	Total   int       `json:"total"`
+	Items      []FavItem               `json:"items"`
+	Tombstones []site.AccountTombstone `json:"tombstones,omitempty"`
+	HasMore    bool                    `json:"hasMore"`
+	Total      int                     `json:"total"`
 }
 
 // FavResources lists page pn (from 1) of folder mediaID, newest favourite first.
@@ -210,6 +256,7 @@ func (c *Client) FavResources(ctx context.Context, mediaID string, pn int) (FavP
 		it := FavItem{
 			ID:        string(m.ID),
 			BVID:      bvid,
+			Attr:      m.Attr,
 			Title:     m.Title,
 			Cover:     NormalizeImageURL(m.Cover),
 			Duration:  m.Duration,
@@ -221,6 +268,7 @@ func (c *Client) FavResources(ctx context.Context, mediaID string, pn int) (FavP
 		switch m.Type {
 		case favTypeVideo:
 			it.Kind = FavKindVideo
+			it.AID = m.ID.Int64()
 		case favTypeAudio:
 			it.Kind, it.TypeLabel = FavKindAudio, "音频"
 		case favTypeOGV:
@@ -236,6 +284,9 @@ func (c *Client) FavResources(ctx context.Context, mediaID string, pn int) (FavP
 		}
 		if it.Kind == FavKindVideo && it.BVID == "" && !it.Invalid {
 			return FavPage{}, &SiteError{Site: site.Bilibili, Kind: ErrKindSchemaChanged, Endpoint: ep, Message: "收藏的视频缺少 BV 号"}
+		}
+		if tomb, ok := it.Tombstone(); ok {
+			page.Tombstones = append(page.Tombstones, tomb)
 		}
 		page.Items = append(page.Items, it)
 	}

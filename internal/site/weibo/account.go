@@ -59,12 +59,15 @@ type FollowGroup struct {
 }
 
 // AccountPostsPage holds one page of "我的收藏" or "我赞过的微博".
+// Tombstones preserves top-level deleted, half-year-hidden, or unavailable
+// entries returned inline in all_fav without polluting Posts (DEC-109).
 type AccountPostsPage struct {
-	Posts    []Post `json:"posts"`
-	Page     int    `json:"page"`
-	NextPage int    `json:"nextPage,omitempty"`
-	Total    int    `json:"total"`
-	HasMore  bool   `json:"hasMore"`
+	Posts      []Post                  `json:"posts"`
+	Tombstones []site.AccountTombstone `json:"tombstones,omitempty"`
+	Page       int                     `json:"page"`
+	NextPage   int                     `json:"nextPage,omitempty"`
+	Total      int                     `json:"total"`
+	HasMore    bool                    `json:"hasMore"`
 }
 
 // ListFollowing lists the signed-in user's followed creators via GET /ajax/friendships/friends?uid=<self>&page=<page>.
@@ -497,7 +500,7 @@ func (c *Client) ListFavorites(ctx context.Context, selfUID string, page int, se
 	}
 
 	total := parseJSONInt(dataMap["total_number"])
-	posts, err := c.parseAccountPostEntries(rawEntries, seen)
+	posts, tombstones, err := c.parseAccountPostEntries(rawEntries, seen)
 	if err != nil {
 		return nil, err
 	}
@@ -511,11 +514,12 @@ func (c *Client) ListFavorites(ctx context.Context, selfUID string, page int, se
 		nextPage = page + 1
 	}
 	return &AccountPostsPage{
-		Posts:    posts,
-		Page:     page,
-		NextPage: nextPage,
-		Total:    total,
-		HasMore:  hasMore,
+		Posts:      posts,
+		Tombstones: tombstones,
+		Page:       page,
+		NextPage:   nextPage,
+		Total:      total,
+		HasMore:    hasMore,
 	}, nil
 }
 
@@ -651,7 +655,7 @@ func (c *Client) ListLikes(ctx context.Context, selfUID string, page int, seen m
 	if total == 0 {
 		total = parseJSONInt(dataMap["total_number"])
 	}
-	posts, err := c.parseAccountPostEntries(rawEntries, seen)
+	posts, tombstones, err := c.parseAccountPostEntries(rawEntries, seen)
 	if err != nil {
 		return nil, err
 	}
@@ -661,15 +665,16 @@ func (c *Client) ListLikes(ctx context.Context, selfUID string, page int, seen m
 		nextPage = page + 1
 	}
 	return &AccountPostsPage{
-		Posts:    posts,
-		Page:     page,
-		NextPage: nextPage,
-		Total:    total,
-		HasMore:  hasMore,
+		Posts:      posts,
+		Tombstones: tombstones,
+		Page:       page,
+		NextPage:   nextPage,
+		Total:      total,
+		HasMore:    hasMore,
 	}, nil
 }
 
-func (c *Client) parseAccountPostEntries(rawEntries []json.RawMessage, seen map[string]bool) ([]Post, error) {
+func (c *Client) parseAccountPostEntries(rawEntries []json.RawMessage, seen map[string]bool) ([]Post, []site.AccountTombstone, error) {
 	if seen == nil {
 		seen = make(map[string]bool, len(rawEntries))
 	}
@@ -679,17 +684,21 @@ func (c *Client) parseAccountPostEntries(rawEntries []json.RawMessage, seen map[
 		ImageURLRewriter:  c.imageURLRewriter,
 	}
 	posts := make([]Post, 0, len(rawEntries))
+	var tombstones []site.AccountTombstone
 	for _, entry := range rawEntries {
-		// Check wrapped {"status": {...}} elements first so outer favorite metadata
-		// (e.g. wrapper-level "id" / "favorited_time") never shadows the embedded status.
+		// Check wrapped {"status": {...}, "favorited_time": "..."} elements first so outer favorite metadata
+		// (e.g. wrapper-level "id") never shadows the embedded status.
 		var wrapper struct {
-			Status *rawPost `json:"status"`
+			Status        *rawPost `json:"status"`
+			FavoritedTime string   `json:"favorited_time"`
 		}
 		wDec := json.NewDecoder(bytes.NewReader(entry))
 		wDec.UseNumber()
 		var rp rawPost
-		if wDec.Decode(&wrapper) == nil && wrapper.Status != nil && wrapper.Status.midString() != "" {
+		var favAt int64
+		if wDec.Decode(&wrapper) == nil && wrapper.Status != nil && (wrapper.Status.midString() != "" || wrapper.Status.mblogIDString() != "") {
 			rp = *wrapper.Status
+			favAt = parseWeiboCreatedAt(wrapper.FavoritedTime)
 		} else {
 			dec := json.NewDecoder(bytes.NewReader(entry))
 			dec.UseNumber()
@@ -698,15 +707,46 @@ func (c *Client) parseAccountPostEntries(rawEntries []json.RawMessage, seen map[
 			}
 		}
 		mid := rp.midString()
+		mblogID := rp.mblogIDString()
+		if mid == "" && mblogID != "" {
+			if m, err := MblogIDToMid(mblogID); err == nil {
+				mid = m
+			}
+		}
 		if mid == "" || seen[mid] {
+			continue
+		}
+		if tombKind, uKind, reason, isUnavail := classifyWeiboUnavailable(&rp); isUnavail {
+			altID := mblogID
+			if altID == mid {
+				altID = ""
+			}
+			cleanReason := site.SanitizeTombstoneReason(reason)
+			if cleanReason == "" {
+				if tombKind == site.AccountTombstoneDeleted {
+					cleanReason = "该微博已被作者删除"
+				} else {
+					cleanReason = "该微博当前不可见"
+				}
+			}
+			tombstones = append(tombstones, site.AccountTombstone{
+				Site:            site.Weibo,
+				ID:              mid,
+				AltID:           altID,
+				Kind:            tombKind,
+				UnavailableKind: uKind,
+				Reason:          cleanReason,
+				BookmarkedAt:    favAt,
+			})
+			seen[mid] = true
 			continue
 		}
 		post, err := c.parseRawPost(&rp, opt)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		seen[mid] = true
 		posts = append(posts, *post)
 	}
-	return posts, nil
+	return posts, tombstones, nil
 }

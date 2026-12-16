@@ -224,6 +224,7 @@ type Post struct {
 	URLMappings       []URLStructItem       `json:"urlMappings,omitempty"`
 	CanonicalURL      string                `json:"canonicalUrl"`
 	Unavailable       bool                  `json:"unavailable,omitempty"`
+	UnavailableKind   string                `json:"unavailableKind,omitempty"`
 	UnavailableReason string                `json:"unavailableReason,omitempty"`
 	rawHTML           string                `json:"-"`
 	topicCandidates   []weiboTopicCandidate `json:"-"`
@@ -1124,11 +1125,18 @@ func (c *Client) parseRawPost(rp *rawPost, opt PostOptions) (*Post, error) {
 
 func (c *Client) parseRawPostInternal(rp *rawPost, opt PostOptions, isRetweetChild bool) (*Post, error) {
 	if isRetweetChild && isUnavailableRetweetOrigin(rp) {
-		reason := extractUnavailableRetweetReason(rp)
+		_, uKind, reason, _ := classifyWeiboUnavailable(rp)
+		if reason == "" {
+			reason = extractUnavailableRetweetReason(rp)
+		}
+		if uKind == "" {
+			uKind = site.ErrKindUnavailable
+		}
 		return &Post{
 			Mid:               rp.midString(),
 			MblogID:           rp.mblogIDString(),
 			Unavailable:       true,
+			UnavailableKind:   uKind,
 			UnavailableReason: reason,
 			RuleType:          RuleTypeWord,
 			Visible:           VisibilityInfo{Type: 0, Label: "不可见"},
@@ -1753,32 +1761,222 @@ func isUnavailableRetweetOrigin(rp *rawPost) bool {
 	if rp == nil {
 		return true
 	}
-	if del := strings.TrimSpace(rawNumberOrString(rp.Deleted)); del == "1" || strings.EqualFold(del, "true") {
+	if isWeiboDeletedFlag(rp.Deleted) {
 		return true
 	}
 	if rp.User == nil || rp.User.uidString() == "" {
 		return true
 	}
-	rawText := strings.TrimSpace(rp.TextRaw)
-	if rawText == "" {
-		rawText = stripHTMLText(rp.Text)
-	}
-	if len(rp.PicIDs) == 0 && rp.PageInfo == nil && rp.MixMediaInfo == nil && isUnavailableOriginPrompt(rawText) {
+	rawText := rawPostPlainText(rp)
+	if !rawPostHasMediaOrRetweet(rp) && !parseJSONBoolOrInt(rp.IsLongText) && isStandaloneWeiboUnavailablePrompt(rawText) {
 		return true
 	}
 	return false
 }
 
-func isUnavailableOriginPrompt(s string) bool {
+func isWeiboDeletedFlag(raw json.RawMessage) bool {
+	del := strings.TrimSpace(rawNumberOrString(raw))
+	return del == "1" || strings.EqualFold(del, "true")
+}
+
+func rawPostPlainText(rp *rawPost) string {
+	if rp == nil {
+		return ""
+	}
+	if t := strings.TrimSpace(rp.TextRaw); t != "" {
+		return t
+	}
+	return stripHTMLText(rp.Text)
+}
+
+func hasRawJSONMediaPayload(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) ||
+		bytes.Equal(trimmed, []byte("[]")) || bytes.Equal(trimmed, []byte("{}")) {
+		return false
+	}
+	return true
+}
+
+func rawPostHasMediaOrRetweet(rp *rawPost) bool {
+	if rp == nil {
+		return false
+	}
+	if len(rp.PicIDs) > 0 || len(rp.MixMediaIDs) > 0 ||
+		(rp.MixMediaInfo != nil && len(rp.MixMediaInfo.Items) > 0) ||
+		rp.PageInfo != nil || rp.RetweetedStatus != nil ||
+		len(rp.PicInfos) > 0 || len(rp.LivePhoto) > 0 ||
+		hasRawJSONMediaPayload(rp.Pics) || hasRawJSONMediaPayload(rp.PicURLs) ||
+		strings.TrimSpace(rp.OriginalPic) != "" ||
+		strings.TrimSpace(rp.BMiddlePic) != "" ||
+		strings.TrimSpace(rp.ThumbnailPic) != "" {
+		return true
+	}
+	return false
+}
+
+const maxWeiboStandalonePromptRunes = 64
+
+// weiboStandaloneDeletedPrefixes are distinctive system-only prefix prompts
+// (e.g. "抱歉，此微博已被作者删除。查看帮助：...") that Weibo emits verbatim.
+var weiboStandaloneDeletedPrefixes = []string{
+	"抱歉，此微博已被作者删除",
+}
+
+// weiboStandaloneDeletedExact are shorter deletion prompts that must match the
+// entire prompt (ignoring trailing punctuation or Weibo's "查看帮助" suffix) when
+// no structural tombstone flag (deleted:"1" or user==nil) is present.
+var weiboStandaloneDeletedExact = []string{
+	"此微博已被作者删除",
+	"该微博已被作者删除",
+	"该微博已被删除",
+	"该微博不存在",
+	"此微博不存在",
+}
+
+var weiboStandalonePrivateOrRestrictedPrefixes = []string{
+	"抱歉，作者已设置仅展示",
+	"作者已设置仅展示",
+	"由于作者设置，你暂时没有这条微博的查看权限",
+	"由于博主设置，你暂时没有这条微博的查看权限",
+	"由于博主设置，目前内容暂不可见",
+	"由于博主设置仅展示",
+	"该微博因被多人举报",
+}
+
+var weiboStandalonePrivateOrRestrictedExact = []string{
+	"目前内容暂不可见",
+	"此微博已不可见",
+}
+
+func hasAnyPrefix(s string, prefixes []string) bool {
+	for _, p := range prefixes {
+		if strings.HasPrefix(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesExactWeiboSystemPrompt(s string, exacts []string) bool {
+	trimmed := strings.TrimRight(s, "。！!.，, ")
+	for _, ex := range exacts {
+		if trimmed == ex {
+			return true
+		}
+		if strings.HasPrefix(s, ex) {
+			rest := strings.TrimLeft(strings.TrimPrefix(s, ex), "。！!.，, ")
+			if strings.HasPrefix(rest, "查看帮助") || strings.HasPrefix(rest, "此微博已不可见") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isStandaloneWeiboDeletedPrompt(raw string) bool {
+	clean := site.SanitizeTombstoneReason(raw)
+	if clean == "" || utf8.RuneCountInString(clean) > maxWeiboStandalonePromptRunes {
+		return false
+	}
+	return hasAnyPrefix(clean, weiboStandaloneDeletedPrefixes) ||
+		matchesExactWeiboSystemPrompt(clean, weiboStandaloneDeletedExact)
+}
+
+func isStandaloneWeiboPrivateOrRestrictedPrompt(raw string) bool {
+	clean := site.SanitizeTombstoneReason(raw)
+	if clean == "" || utf8.RuneCountInString(clean) > maxWeiboStandalonePromptRunes {
+		return false
+	}
+	return hasAnyPrefix(clean, weiboStandalonePrivateOrRestrictedPrefixes) ||
+		matchesExactWeiboSystemPrompt(clean, weiboStandalonePrivateOrRestrictedExact)
+}
+
+func isStandaloneWeiboUnavailablePrompt(raw string) bool {
+	return isStandaloneWeiboDeletedPrompt(raw) || isStandaloneWeiboPrivateOrRestrictedPrompt(raw)
+}
+
+func isWeiboDeletedPrompt(s string) bool {
 	return containsAny(s,
 		"抱歉，此微博已被作者删除",
 		"此微博已被作者删除",
+		"该微博已被作者删除",
+		"该微博已被删除",
+		"该微博不存在",
+		"此微博不存在",
+	)
+}
+
+func isWeiboPrivateOrRestrictedPrompt(s string) bool {
+	return containsAny(s,
+		"抱歉，作者已设置仅展示",
+		"作者已设置仅展示",
 		"由于作者设置，你暂时没有这条微博的查看权限",
+		"由于博主设置",
+		"没有这条微博的查看权限",
 		"目前内容暂不可见",
+		"此微博已不可见",
+		"内容暂不可见",
 		"该微博因被多人举报",
 		"暂不可查看",
-		"抱歉，作者已设置仅展示",
 	)
+}
+
+func isWeiboPermissionPrompt(s string) bool {
+	return containsAny(s,
+		"作者已设置",
+		"博主设置",
+		"查看权限",
+	)
+}
+
+// classifyWeiboUnavailable inspects a rawPost for explicit Weibo deletion,
+// half-year visibility restriction, permission denial, or unavailable tombstones
+// (used for both retweet origins and top-level all_fav entries).
+func classifyWeiboUnavailable(rp *rawPost) (kind site.AccountTombstoneKind, unavailableKind string, reason string, ok bool) {
+	if rp == nil {
+		return site.AccountTombstonePrivateOrUnavailable, site.ErrKindUnavailable, "原微博已删除或暂不可见", true
+	}
+	deletedFlag := isWeiboDeletedFlag(rp.Deleted)
+	rawText := rawPostPlainText(rp)
+	hasMediaOrRetweet := rawPostHasMediaOrRetweet(rp)
+	noUser := rp.User == nil || rp.User.uidString() == ""
+
+	// Path 1: Explicit structural tombstone signal (deleted:"1" or user==nil without media/retweet).
+	if deletedFlag || (noUser && !hasMediaOrRetweet) {
+		// Check explicit private/half-year-hidden/restricted prompts before deletedFlag
+		// because Weibo occasionally pairs deleted:"1" with visibility-restricted prompts.
+		if isWeiboPrivateOrRestrictedPrompt(rawText) {
+			uKind := site.ErrKindUnavailable
+			if isWeiboPermissionPrompt(rawText) {
+				uKind = site.ErrKindForbidden
+			}
+			return site.AccountTombstonePrivateOrUnavailable, uKind, firstNonEmpty(rawText, "该微博当前不可见"), true
+		}
+		if deletedFlag || isWeiboDeletedPrompt(rawText) {
+			return site.AccountTombstoneDeleted, site.ErrKindUnavailable, firstNonEmpty(rawText, "该微博已被作者删除"), true
+		}
+		return site.AccountTombstonePrivateOrUnavailable, site.ErrKindUnavailable, firstNonEmpty(rawText, "原微博已删除或暂不可见"), true
+	}
+
+	// Path 2: No structural tombstone signal (valid user, no deleted flag).
+	// Require an anchored standalone short system prompt (no media/retweet, not long text,
+	// <= 64 runes) so normal plain-text favorites mentioning deletion/visibility phrases
+	// are never misclassified as tombstones.
+	if hasMediaOrRetweet || parseJSONBoolOrInt(rp.IsLongText) {
+		return "", "", "", false
+	}
+	if isStandaloneWeiboPrivateOrRestrictedPrompt(rawText) {
+		uKind := site.ErrKindUnavailable
+		if isWeiboPermissionPrompt(rawText) {
+			uKind = site.ErrKindForbidden
+		}
+		return site.AccountTombstonePrivateOrUnavailable, uKind, firstNonEmpty(rawText, "该微博当前不可见"), true
+	}
+	if isStandaloneWeiboDeletedPrompt(rawText) {
+		return site.AccountTombstoneDeleted, site.ErrKindUnavailable, firstNonEmpty(rawText, "该微博已被作者删除"), true
+	}
+	return "", "", "", false
 }
 
 func extractUnavailableRetweetReason(rp *rawPost) string {

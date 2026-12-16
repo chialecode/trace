@@ -43,11 +43,16 @@ type FollowingPage struct {
 }
 
 // AccountPostsPage holds one paginated page from GraphQL Bookmarks or Likes.
+// Tombstones preserves TweetTombstone / TweetUnavailable / TimelineTombstone
+// entries (extracting status_id from outer entryId when rest_id is absent) so
+// existing Posts callers remain backward-compatible while Watch-Later
+// reconciliation receives every tombstone ID (DEC-109).
 type AccountPostsPage struct {
-	Posts           []Post `json:"posts"`
-	NextCursor      string `json:"nextCursor,omitempty"`
-	HasMore         bool   `json:"hasMore"`
-	CursorStagnated bool   `json:"cursorStagnated,omitempty"`
+	Posts           []Post                  `json:"posts"`
+	Tombstones      []site.AccountTombstone `json:"tombstones,omitempty"`
+	NextCursor      string                  `json:"nextCursor,omitempty"`
+	HasMore         bool                    `json:"hasMore"`
+	CursorStagnated bool                    `json:"cursorStagnated,omitempty"`
 }
 
 // ListFollowing lists the signed-in user's followed X creators via GraphQL Following
@@ -461,22 +466,71 @@ func (c *Client) parseAccountTimelinePosts(instructions []rawTimelineInstruction
 	}
 	var (
 		posts      []Post
+		tombstones []site.AccountTombstone
 		rawCount   int
 		nextCursor string
 		topCursor  string
 	)
 
-	addTweet := func(raw json.RawMessage) {
-		p := c.parseTweetResult(raw, 0)
-		if p == nil || p.Unavailable || p.ID == "" {
+	recordTombstone := func(rawID, entryID, uKind, reason string) {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			id = statusIDFromTimelineEntryID(entryID)
+		}
+		sf, err := ParseSnowflakeID(id)
+		if err != nil {
 			return
 		}
+		id = sf.ID
 		rawCount++
-		if seen[p.ID] {
+		if seen[id] {
 			return
 		}
-		seen[p.ID] = true
-		posts = append(posts, *p)
+		seen[id] = true
+		if uKind == "" {
+			uKind = site.ErrKindUnavailable
+		}
+		reason = site.SanitizeTombstoneReason(reason)
+		if reason == "" {
+			reason = "该帖子已不可见或已被删除"
+		}
+		tombstones = append(tombstones, site.AccountTombstone{
+			Site:            SiteID,
+			ID:              id,
+			Kind:            classifyXTombstoneAccountKind(reason, uKind),
+			UnavailableKind: uKind,
+			Reason:          reason,
+		})
+	}
+
+	addItemContent := func(entryID string, ic *rawTimelineItemContent) {
+		if ic == nil || hasNonEmptyRawJSON(ic.PromotedMetadata) {
+			return
+		}
+		if ic.TweetResults != nil {
+			p := c.parseTweetResult(ic.TweetResults.Result, 0)
+			if p == nil {
+				return
+			}
+			if p.Unavailable {
+				recordTombstone(p.ID, entryID, p.UnavailableKind, p.UnavailableReason)
+				return
+			}
+			if p.ID == "" {
+				return
+			}
+			rawCount++
+			if seen[p.ID] {
+				return
+			}
+			seen[p.ID] = true
+			posts = append(posts, *p)
+			return
+		}
+		if ic.ItemType == "TimelineTombstone" || ic.Typename == "TimelineTombstone" {
+			reason := extractTimelineTombstoneText(ic.TombstoneInfo)
+			recordTombstone("", entryID, classifyTombstoneKind(reason), reason)
+		}
 	}
 
 	for _, instr := range instructions {
@@ -492,44 +546,36 @@ func (c *Client) parseAccountTimelinePosts(instructions []rawTimelineInstruction
 				if extractCursorsFromEntry(entry, &topCursor, &nextCursor) {
 					continue
 				}
-				if isPromotedOrNoiseEntryID(entry.EntryID) {
+				if isAccountTimelineNoiseEntryID(entry.EntryID) {
 					continue
 				}
 				switch entry.Content.contentType() {
 				case "TimelineTimelineItem":
-					ic := entry.Content.ItemContent
-					if ic == nil || hasNonEmptyRawJSON(ic.PromotedMetadata) || ic.TweetResults == nil {
-						continue
-					}
-					addTweet(ic.TweetResults.Result)
+					addItemContent(entry.EntryID, entry.Content.ItemContent)
 
 				case "TimelineTimelineModule":
 					if isRecommendationModule(entry.EntryID, entry.Content.DisplayType) {
 						continue
 					}
 					for _, modItem := range entry.Content.Items {
-						if isPromotedOrNoiseEntryID(modItem.EntryID) {
+						if isAccountTimelineNoiseEntryID(modItem.EntryID) {
 							continue
 						}
-						ic := modItem.Item.ItemContent
-						if ic == nil || hasNonEmptyRawJSON(ic.PromotedMetadata) || ic.TweetResults == nil {
-							continue
+						idHint := modItem.EntryID
+						if len(entry.Content.Items) == 1 && statusIDFromTimelineEntryID(idHint) == "" {
+							idHint = entry.EntryID
 						}
-						addTweet(ic.TweetResults.Result)
+						addItemContent(idHint, modItem.Item.ItemContent)
 					}
 				}
 			}
 
 		case "TimelineAddToModule":
 			for _, modItem := range instr.ModuleItems {
-				if isPromotedOrNoiseEntryID(modItem.EntryID) {
+				if isAccountTimelineNoiseEntryID(modItem.EntryID) {
 					continue
 				}
-				ic := modItem.Item.ItemContent
-				if ic == nil || hasNonEmptyRawJSON(ic.PromotedMetadata) || ic.TweetResults == nil {
-					continue
-				}
-				addTweet(ic.TweetResults.Result)
+				addItemContent(modItem.EntryID, modItem.Item.ItemContent)
 			}
 		}
 	}
@@ -548,10 +594,74 @@ func (c *Client) parseAccountTimelinePosts(instructions []rawTimelineInstruction
 
 	return &AccountPostsPage{
 		Posts:           posts,
+		Tombstones:      tombstones,
 		NextCursor:      nextCursor,
 		HasMore:         hasMore,
 		CursorStagnated: cursorStagnated,
 	}
+}
+
+// isAccountTimelineNoiseEntryID mirrors isPromotedOrNoiseEntryID while allowing
+// "tombstone-*" entries through on Bookmarks/Likes timelines so inline
+// TimelineTombstone items are preserved for Watch-Later reconciliation.
+func isAccountTimelineNoiseEntryID(entryID string) bool {
+	lower := strings.ToLower(strings.TrimSpace(entryID))
+	if strings.HasPrefix(lower, "tombstone-") {
+		return false
+	}
+	return isPromotedOrNoiseEntryID(entryID)
+}
+
+func statusIDFromTimelineEntryID(entryID string) string {
+	s := strings.TrimSpace(entryID)
+	if s == "" {
+		return ""
+	}
+	lower := strings.ToLower(s)
+	var candidate string
+	requireSnowflake := false
+	switch {
+	case strings.HasPrefix(lower, "tweet-"):
+		candidate = s[len("tweet-"):]
+	case strings.HasPrefix(lower, "tombstone-"):
+		candidate = s[len("tombstone-"):]
+		requireSnowflake = true
+	default:
+		tweetIdx := strings.LastIndex(lower, "-tweet-")
+		tombIdx := strings.LastIndex(lower, "-tombstone-")
+		if tweetIdx >= 0 && tweetIdx > tombIdx {
+			candidate = s[tweetIdx+len("-tweet-"):]
+		} else if tombIdx >= 0 {
+			candidate = s[tombIdx+len("-tombstone-"):]
+			requireSnowflake = true
+		} else {
+			return ""
+		}
+	}
+	sf, err := ParseSnowflakeID(candidate)
+	if err != nil {
+		return ""
+	}
+	if requireSnowflake && !sf.IsSnowflake {
+		return ""
+	}
+	return sf.ID
+}
+
+func extractTimelineTombstoneText(info *rawTimelineTombstoneInfo) string {
+	if info != nil {
+		if info.RichText != nil {
+			if t := strings.TrimSpace(info.RichText.Text); t != "" {
+				return t
+			}
+		}
+		if info.Text != nil {
+			if t := strings.TrimSpace(info.Text.Text); t != "" {
+				return t
+			}
+		}
+	}
+	return "该帖子已不可见或已被删除"
 }
 
 func isZeroXCursor(cursor string) bool {

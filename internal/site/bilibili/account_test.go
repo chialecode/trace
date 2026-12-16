@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"trace.invalid/trace/internal/site"
 )
 
 func writeBili(w http.ResponseWriter, data any) {
@@ -293,5 +295,67 @@ func TestAccountListsErrorClasses(t *testing.T) {
 	}
 	if _, err := c.FavFolders(ctx, 0); !IsKind(err, ErrKindAuthRequired) {
 		t.Fatalf("after -101 requests must stop before sending: %v", err)
+	}
+}
+
+func TestFavResourcesTombstonesDualKeyAndDefaultFolder(t *testing.T) {
+	t.Parallel()
+
+	// FindDefaultFavFolder locates attr&2==0 even if unsorted, and returns false if absent.
+	folders := []FavFolder{
+		{ID: "2001", Title: "自定义夹", IsDefault: false},
+		{ID: "1052", Title: "默认收藏夹", IsDefault: true},
+	}
+	def, ok := FindDefaultFavFolder(folders)
+	if !ok || def.ID != "1052" {
+		t.Fatalf("FindDefaultFavFolder = (%+v, %v), want 1052", def, ok)
+	}
+	if _, ok := FindDefaultFavFolder(folders[:1]); ok {
+		t.Fatal("FindDefaultFavFolder unexpectedly matched non-default folder")
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/x/v3/fav/resource/list", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"code":0,"data":{"info":{"media_count":3},"has_more":false,"medias":[
+			{"id":170001,"type":2,"title":"正常视频","cover":"https://i0.hdslb.com/a.jpg","duration":61,"attr":0,"bvid":"BV17x411w7KC","fav_time":1700000100,"upper":{"mid":42,"name":"UP"}},
+			{"id":9007199254740993,"type":2,"title":"已失效视频","attr":9,"bvid":"BV1xx411c7mD","fav_time":1700000200,"upper":{"mid":0,"name":""}},
+			{"id":170003,"type":2,"title":"已失效视频","attr":1,"bvid":"","fav_time":1700000300,"upper":{"mid":0,"name":""}}
+		]}}`))
+	})
+	c, _, _ := newTestLoggedClient(t, mux, -1)
+	page, err := c.FavResources(context.Background(), "1052", 1)
+	if err != nil {
+		t.Fatalf("FavResources failed: %v", err)
+	}
+
+	// Backward compatibility: all 3 items still present in page.Items with AID & Attr populated.
+	if len(page.Items) != 3 {
+		t.Fatalf("len(Items) = %d, want 3", len(page.Items))
+	}
+	if page.Items[0].AID != 170001 || page.Items[0].BVID != "BV17x411w7KC" || page.Items[0].Invalid || page.Items[0].Attr != 0 {
+		t.Fatalf("valid item = %+v", page.Items[0])
+	}
+	if page.Items[1].AID != 9007199254740993 || page.Items[1].ID != "9007199254740993" || page.Items[1].BVID != "BV1xx411c7mD" || !page.Items[1].Invalid || page.Items[1].Attr != 9 {
+		t.Fatalf("attr=9 dual-key item = %+v", page.Items[1])
+	}
+	if page.Items[2].AID != 170003 || page.Items[2].ID != "170003" || page.Items[2].BVID != "" || !page.Items[2].Invalid || page.Items[2].Attr != 1 {
+		t.Fatalf("attr=1 aid-only item = %+v", page.Items[2])
+	}
+
+	// Unified Tombstones expose dual-key (bvid + numeric aid) and aid-only fallback.
+	if len(page.Tombstones) != 2 {
+		t.Fatalf("len(Tombstones) = %d, want 2: %+v", len(page.Tombstones), page.Tombstones)
+	}
+	t0 := page.Tombstones[0]
+	if t0.Site != site.Bilibili || t0.ID != "BV1xx411c7mD" || t0.AltID != "9007199254740993" ||
+		t0.Kind != site.AccountTombstoneDeleted || t0.UnavailableKind != site.ErrKindUnavailable ||
+		t0.Reason != "已失效视频" || t0.BookmarkedAt != 1700000200 {
+		t.Fatalf("tombstone[0] = %+v", t0)
+	}
+	t1 := page.Tombstones[1]
+	if t1.Site != site.Bilibili || t1.ID != "170003" || t1.AltID != "" ||
+		t1.Kind != site.AccountTombstoneDeleted || t1.UnavailableKind != site.ErrKindUnavailable ||
+		t1.BookmarkedAt != 1700000300 {
+		t.Fatalf("tombstone[1] = %+v", t1)
 	}
 }

@@ -154,10 +154,14 @@ func (c *Client) Followings(ctx context.Context, selfSecUID, maxTime string) (*F
 }
 
 // AccountWorksPage is one page of 喜欢, 收藏 or a 收藏夹.
+// Tombstones carries deleted, prohibited, or unplayable private placeholders
+// returned inline in aweme_list so existing Works callers remain unchanged
+// while Watch-Later reconciliation receives every tombstone aweme_id (DEC-109).
 type AccountWorksPage struct {
-	Works      []WorkDetail `json:"works"`
-	NextCursor string       `json:"nextCursor"`
-	HasMore    bool         `json:"hasMore"`
+	Works      []WorkDetail            `json:"works"`
+	Tombstones []site.AccountTombstone `json:"tombstones,omitempty"`
+	NextCursor string                  `json:"nextCursor"`
+	HasMore    bool                    `json:"hasMore"`
 }
 
 // Favorites lists the works selfSecUID liked; cursor is "" for the first page.
@@ -390,6 +394,10 @@ func (c *Client) parseAccountWorks(ctx context.Context, ep string, top map[strin
 		return nil, schemaErr(ep, cursorStalledMessage, nil)
 	}
 	seen := make(map[string]bool, len(rawItems))
+	selfSecUID := ""
+	if c.cred != nil {
+		selfSecUID = strings.TrimSpace(c.cred.Status().SecUID)
+	}
 	var (
 		cleanSkipped int
 		failedItems  int
@@ -426,11 +434,40 @@ func (c *Client) parseAccountWorks(ctx context.Context, ep string, top map[strin
 			continue
 		}
 		if n.Status != nil && (n.Status.IsDelete || n.Status.IsProhibited) {
+			reason := "作品已被删除"
+			if !n.Status.IsDelete && n.Status.IsProhibited {
+				reason = "作品已下架或不可见"
+			}
+			page.Tombstones = append(page.Tombstones, site.AccountTombstone{
+				Site:            site.Douyin,
+				ID:              id,
+				Kind:            site.AccountTombstoneDeleted,
+				UnavailableKind: site.ErrKindUnavailable,
+				Reason:          reason,
+			})
 			seen[id] = true
 			cleanSkipped++
 			continue
 		}
 		work, err := parseAwemeWork(&n, StreamSelectOptions{}, c.allowLocalhost, false)
+		if n.Status != nil && n.Status.PrivateStatus != 0 {
+			isOtherSelfPrivate := n.Status.PrivateStatus == 1 &&
+				err == nil && work != nil &&
+				work.Author.SecUID != "" && selfSecUID != "" &&
+				work.Author.SecUID != selfSecUID
+			if err != nil || work == nil || work.Kind == WorkKindUnsupported || isOtherSelfPrivate {
+				page.Tombstones = append(page.Tombstones, site.AccountTombstone{
+					Site:            site.Douyin,
+					ID:              id,
+					Kind:            site.AccountTombstonePrivateOrUnavailable,
+					UnavailableKind: site.ErrKindForbidden,
+					Reason:          douyinPrivateStatusReason(n.Status.PrivateStatus),
+				})
+				seen[id] = true
+				cleanSkipped++
+				continue
+			}
+		}
 		if err != nil {
 			failedItems++
 			if firstItemErr == nil {
@@ -502,4 +539,15 @@ func collectVersion(pairs []sign.Pair) []sign.Pair {
 func isJSONNull(raw json.RawMessage) bool {
 	t := bytes.TrimSpace(raw)
 	return len(t) == 0 || bytes.Equal(t, []byte("null"))
+}
+
+func douyinPrivateStatusReason(privateStatus int) string {
+	switch privateStatus {
+	case 1:
+		return "作品已设为私密"
+	case 2:
+		return "作品仅好友可见"
+	default:
+		return "作品当前设为私密或不可见"
+	}
 }
