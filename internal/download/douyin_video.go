@@ -1261,94 +1261,32 @@ func (m *Manager) cacheDouyinSingleMP4Core(
 	refreshURLs func() ([]string, error),
 	useInterruptGuard bool,
 ) (*library.MediaFile, MuxTrackSummary, error) {
-	inSwapStage := isSwapStageDir(itemDir)
-	if !inSwapStage && exists && mediaIsValid(previous, relPath) {
-		for _, mf := range previous.Media {
-			if mf.Path == relPath {
-				m.setFileProgress(t, role, relPath, "completed", mf.Bytes, mf.Bytes, 0)
-				cp := mf
-				return &cp, MuxTrackSummary{}, nil
-			}
-		}
-	}
-	writeRel := relPath
-	if inSwapStage {
-		writeRel = stagedRelPath(relPath)
-	}
-	fullPath, err := library.ResolveItemPath(itemDir, writeRel)
-	if err != nil {
-		return nil, MuxTrackSummary{}, err
-	}
-	if err := m.claimTaskFile(t, itemDir, writeRel, fullPath); err != nil {
-		return nil, MuxTrackSummary{}, err
-	}
-	rawRel := writeRel + stageSuffix
-	stagingPath := fullPath + stageSuffix
-	if !inSwapStage {
-		m.adoptLegacyStaging(t, itemDir, relPath, ".raw", stageSuffix)
-	}
-	if !fileOrPartExists(stagingPath) {
-		m.resetFileProgress(t, relPath)
-	}
-	m.setFileProgress(t, role, relPath, "downloading", 0, 0, 0)
-	if _, _, err := m.downloadDouyinMP4WithFallback(ctx, transport, urls, needSetToken, stagingPath, role, t, planner, refreshURLs); err != nil {
-		if ctx.Err() == nil && !fileOrPartExists(stagingPath) {
-			m.removeTempTaskProgress(t, rawRel)
-		}
-		if useInterruptGuard {
-			m.markVideoDownloadInterrupted(ctx, t, role, relPath, err)
-		} else {
-			m.setFileProgress(t, role, relPath, "failed", 0, 0, 0)
-		}
-		return nil, MuxTrackSummary{}, err
-	}
-	if useInterruptGuard {
-		m.setFileProgress(t, role, relPath, "verifying", t.BytesDownloaded, t.TotalBytes, 0)
-	} else {
-		m.setFileProgress(t, role, relPath, "verifying", 0, 0, 0)
-	}
-	var summary MuxTrackSummary
+	validateKind := singleMP4ValidateStandard
 	if role == "motion" {
-		summary, _, err = EnsureLivePhotoMP4Context(ctx, stagingPath, float64(expectedDuration))
-	} else {
-		summary, err = EnsureSingleMP4Context(ctx, stagingPath, float64(expectedDuration))
+		validateKind = singleMP4ValidateLivePhoto
 	}
-	if err != nil {
-		if ctx.Err() == nil {
-			_ = os.Remove(stagingPath)
-			m.removeTempTaskProgress(t, rawRel)
-			m.setFileProgress(t, role, relPath, "failed", 0, 0, 0)
-		}
-		return nil, MuxTrackSummary{}, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, MuxTrackSummary{}, err
-	}
-	if err := os.Rename(stagingPath, fullPath); err != nil {
-		return nil, MuxTrackSummary{}, err
-	}
-	m.removeTempTaskProgress(t, rawRel)
-	dur := int(math.Round(summary.DurationSec))
-	if dur <= 0 {
-		dur = expectedDuration
-	}
-	w, h := summary.Width, summary.Height
-	if w <= 0 {
-		w = fallbackW
-	}
-	if h <= 0 {
-		h = fallbackH
-	}
-	m.setFileProgress(t, role, relPath, "completed", summary.FileBytes, summary.FileBytes, 0)
-	return &library.MediaFile{
-		Role:     role,
-		Path:     relPath,
-		Bytes:    summary.FileBytes,
-		SHA256:   summary.SHA256,
-		Width:    w,
-		Height:   h,
-		Duration: dur,
-	}, summary, nil
+	return m.cacheSingleMP4Slot(ctx, singleMP4SlotReq{
+		Task:             t,
+		ItemDir:          itemDir,
+		Previous:         previous,
+		Exists:           exists,
+		Role:             role,
+		RelPath:          relPath,
+		URLs:             urls,
+		ExpectedDuration: expectedDuration,
+		FallbackW:        fallbackW,
+		FallbackH:        fallbackH,
+		Transport:        transport,
+		RefreshURLs:      refreshURLs,
+		Download: func(stagingPath string) error {
+			_, _, err := m.downloadDouyinMP4WithFallback(ctx, transport, urls, needSetToken, stagingPath, role, t, planner, refreshURLs)
+			return err
+		},
+		ValidateKind:         validateKind,
+		LegacyStagingSuffix:  ".raw",
+		ResetIfNoStagingFile: true,
+		MarkInterrupted:      useInterruptGuard,
+	})
 }
 
 func playURLResolverOf(planner WorkPlanner) PlayURLResolver {

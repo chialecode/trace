@@ -8,7 +8,6 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
-	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -3469,99 +3468,29 @@ func (m *Manager) cacheWeiboSingleMP4WithSummaryCore(
 	markInterrupted bool,
 	mp4Opts SingleMP4Options,
 ) (*library.MediaFile, MuxTrackSummary, error) {
-	inSwapStage := isSwapStageDir(itemDir)
-	if !inSwapStage && exists && mediaIsValid(previous, relPath) {
-		for _, mf := range previous.Media {
-			if mf.Path == relPath {
-				m.setFileProgress(t, role, relPath, "completed", mf.Bytes, mf.Bytes, 0)
-				cp := mf
-				var sum MuxTrackSummary
-				if full, rErr := library.ResolveItemPath(previous.ItemDir, relPath); rErr == nil {
-					if probed, pErr := InspectMP4StructureContext(ctx, full); pErr == nil {
-						sum = probed
-					}
-				}
-				return &cp, sum, nil
-			}
-		}
-	}
-	writeRel := relPath
-	if inSwapStage {
-		writeRel = stagedRelPath(relPath)
-	}
-	fullPath, err := library.ResolveItemPath(itemDir, writeRel)
-	if err != nil {
-		return nil, MuxTrackSummary{}, err
-	}
-	if err := m.claimTaskFile(t, itemDir, writeRel, fullPath); err != nil {
-		return nil, MuxTrackSummary{}, err
-	}
-	m.setFileProgress(t, role, relPath, "downloading", 0, 0, 0)
-	rawRel := writeRel + stageSuffix
-	stagingPath := fullPath + stageSuffix
-	if _, _, err := m.downloadWithTransportRefresh(ctx, transport, urls, stagingPath, role, t, refreshURLs); err != nil {
-		if ctx.Err() == nil && !fileOrPartExists(stagingPath) {
-			m.removeTempTaskProgress(t, rawRel)
-		}
-		if markInterrupted {
-			m.markVideoDownloadInterrupted(ctx, t, role, relPath, err)
-		} else {
-			m.setFileError(t, role, relPath, classifyDownloadError(err))
-		}
-		return nil, MuxTrackSummary{}, err
-	}
-	var verifyDownloaded, verifyTotal int64
-	if markInterrupted && t != nil {
-		verifyDownloaded, verifyTotal = t.BytesDownloaded, t.TotalBytes
-	}
-	m.setFileProgress(t, role, relPath, "verifying", verifyDownloaded, verifyTotal, 0)
-	var summary MuxTrackSummary
-	var vErr error
+	validateKind := singleMP4ValidateStandard
 	if allowQuickTimeRepackage {
-		summary, _, vErr = EnsureLivePhotoMP4Context(ctx, stagingPath, float64(expectedDuration))
-	} else {
-		summary, vErr = EnsureSingleMP4WithOptionsContext(ctx, stagingPath, float64(expectedDuration), mp4Opts)
+		validateKind = singleMP4ValidateLivePhoto
 	}
-	if vErr != nil {
-		if ctx.Err() == nil {
-			_ = os.Remove(stagingPath)
-			m.removeTempTaskProgress(t, rawRel)
-			if markInterrupted {
-				m.setFileProgress(t, role, relPath, "failed", 0, 0, 0)
-			} else {
-				m.setFileError(t, role, relPath, vErr.Error())
-			}
-		}
-		return nil, MuxTrackSummary{}, vErr
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, MuxTrackSummary{}, err
-	}
-	if err := os.Rename(stagingPath, fullPath); err != nil {
-		return nil, MuxTrackSummary{}, err
-	}
-	m.removeTempTaskProgress(t, rawRel)
-	dur := int(math.Round(summary.DurationSec))
-	if dur <= 0 {
-		dur = expectedDuration
-	}
-	w, h := summary.Width, summary.Height
-	if w <= 0 {
-		w = fallbackW
-	}
-	if h <= 0 {
-		h = fallbackH
-	}
-	m.setFileProgress(t, role, relPath, "completed", summary.FileBytes, summary.FileBytes, 0)
-	return &library.MediaFile{
-		Role:     role,
-		Path:     relPath,
-		Bytes:    summary.FileBytes,
-		SHA256:   summary.SHA256,
-		Width:    w,
-		Height:   h,
-		Duration: dur,
-	}, summary, nil
+	return m.cacheSingleMP4Slot(ctx, singleMP4SlotReq{
+		Task:                  t,
+		ItemDir:               itemDir,
+		Previous:              previous,
+		Exists:                exists,
+		Role:                  role,
+		RelPath:               relPath,
+		URLs:                  urls,
+		ExpectedDuration:      expectedDuration,
+		FallbackW:             fallbackW,
+		FallbackH:             fallbackH,
+		Transport:             transport,
+		RefreshURLs:           refreshURLs,
+		ValidateKind:          validateKind,
+		MP4Opts:               mp4Opts,
+		ProbeExistingSummary:  true,
+		MarkInterrupted:       markInterrupted,
+		RecordFileErrorOnFail: true,
+	})
 }
 
 func (m *Manager) cacheWeiboSingleAudioMP4(
@@ -3578,85 +3507,24 @@ func (m *Manager) cacheWeiboSingleAudioMP4(
 	markInterrupted bool,
 	mp4Opts SingleMP4Options,
 ) (*library.MediaFile, MuxTrackSummary, error) {
-	const role = "audio"
-	inSwapStage := isSwapStageDir(itemDir)
-	if !inSwapStage && exists && mediaIsValid(previous, relPath) {
-		for _, mf := range previous.Media {
-			if mf.Path == relPath {
-				m.setFileProgress(t, role, relPath, "completed", mf.Bytes, mf.Bytes, 0)
-				cp := mf
-				var sum MuxTrackSummary
-				if full, rErr := library.ResolveItemPath(previous.ItemDir, relPath); rErr == nil {
-					if probed, pErr := InspectMP4StructureContext(ctx, full); pErr == nil {
-						sum = probed
-					}
-				}
-				return &cp, sum, nil
-			}
-		}
-	}
-	writeRel := relPath
-	if inSwapStage {
-		writeRel = stagedRelPath(relPath)
-	}
-	fullPath, err := library.ResolveItemPath(itemDir, writeRel)
-	if err != nil {
-		return nil, MuxTrackSummary{}, err
-	}
-	if err := m.claimTaskFile(t, itemDir, writeRel, fullPath); err != nil {
-		return nil, MuxTrackSummary{}, err
-	}
-	m.setFileProgress(t, role, relPath, "downloading", 0, 0, 0)
-	rawRel := writeRel + stageSuffix
-	stagingPath := fullPath + stageSuffix
-	if _, _, err := m.downloadWithTransportRefresh(ctx, transport, urls, stagingPath, role, t, refreshURLs); err != nil {
-		if ctx.Err() == nil && !fileOrPartExists(stagingPath) {
-			m.removeTempTaskProgress(t, rawRel)
-		}
-		if markInterrupted {
-			m.markVideoDownloadInterrupted(ctx, t, role, relPath, err)
-		} else {
-			m.setFileError(t, role, relPath, classifyDownloadError(err))
-		}
-		return nil, MuxTrackSummary{}, err
-	}
-	var verifyDownloaded, verifyTotal int64
-	if markInterrupted && t != nil {
-		verifyDownloaded, verifyTotal = t.BytesDownloaded, t.TotalBytes
-	}
-	m.setFileProgress(t, role, relPath, "verifying", verifyDownloaded, verifyTotal, 0)
-	summary, vErr := EnsureSingleAudioMP4Context(ctx, stagingPath, float64(expectedDuration), mp4Opts)
-	if vErr != nil {
-		if ctx.Err() == nil {
-			_ = os.Remove(stagingPath)
-			m.removeTempTaskProgress(t, rawRel)
-			if markInterrupted {
-				m.setFileProgress(t, role, relPath, "failed", 0, 0, 0)
-			} else {
-				m.setFileError(t, role, relPath, vErr.Error())
-			}
-		}
-		return nil, MuxTrackSummary{}, vErr
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, MuxTrackSummary{}, err
-	}
-	if err := os.Rename(stagingPath, fullPath); err != nil {
-		return nil, MuxTrackSummary{}, err
-	}
-	m.removeTempTaskProgress(t, rawRel)
-	dur := int(math.Round(summary.DurationSec))
-	if dur <= 0 {
-		dur = expectedDuration
-	}
-	m.setFileProgress(t, role, relPath, "completed", summary.FileBytes, summary.FileBytes, 0)
-	return &library.MediaFile{
-		Role:     role,
-		Path:     relPath,
-		Bytes:    summary.FileBytes,
-		SHA256:   summary.SHA256,
-		Duration: dur,
-	}, summary, nil
+	return m.cacheSingleMP4Slot(ctx, singleMP4SlotReq{
+		Task:                  t,
+		ItemDir:               itemDir,
+		Previous:              previous,
+		Exists:                exists,
+		Role:                  "audio",
+		RelPath:               relPath,
+		URLs:                  urls,
+		ExpectedDuration:      expectedDuration,
+		OmitDimensions:        true,
+		Transport:             transport,
+		RefreshURLs:           refreshURLs,
+		ValidateKind:          singleMP4ValidateAudio,
+		MP4Opts:               mp4Opts,
+		ProbeExistingSummary:  true,
+		MarkInterrupted:       markInterrupted,
+		RecordFileErrorOnFail: true,
+	})
 }
 
 func resolveWeiboIdentity(reqKind, planItemKey, targetID string) (itemKind, rawID, itemKey, plannerTarget string, err error) {
@@ -3806,57 +3674,8 @@ func buildWeiboItemOrigin(plan WorkDownloadPlan, previous library.ItemMetadata) 
 	}
 }
 
-func buildSiteItemLinks(links []site.TextLink, prev []library.ItemLink) []library.ItemLink {
-	if len(links) == 0 {
-		if len(prev) == 0 {
-			return nil
-		}
-		return append([]library.ItemLink(nil), prev...)
-	}
-	out := make([]library.ItemLink, 0, len(links))
-	for _, l := range links {
-		lbl := strings.TrimSpace(l.Label)
-		u := strings.TrimSpace(l.URL)
-		if lbl == "" || u == "" {
-			continue
-		}
-		out = append(out, library.ItemLink{
-			Label: lbl,
-			URL:   u,
-		})
-	}
-	if len(out) == 0 {
-		if len(prev) == 0 {
-			return nil
-		}
-		return append([]library.ItemLink(nil), prev...)
-	}
-	return out
-}
-
 func buildWeiboItemLinks(links []site.TextLink, prev []library.ItemLink) []library.ItemLink {
 	return buildSiteItemLinks(links, prev)
-}
-
-func buildSiteItemRichCard(card *site.RichCardSummary, prev *library.ItemRichCard) *library.ItemRichCard {
-	if card == nil {
-		if prev == nil {
-			return nil
-		}
-		cp := *prev
-		return &cp
-	}
-	out := &library.ItemRichCard{
-		Kind:  strings.TrimSpace(card.Kind),
-		Label: strings.TrimSpace(card.Label),
-		Title: strings.TrimSpace(card.Title),
-		Desc:  strings.TrimSpace(card.Desc),
-		URL:   strings.TrimSpace(card.URL),
-	}
-	if out.Kind == "" && out.Label == "" && out.Title == "" && out.Desc == "" && out.URL == "" {
-		return nil
-	}
-	return out
 }
 
 func buildWeiboItemRichCard(card *site.RichCardSummary, prev *library.ItemRichCard) *library.ItemRichCard {

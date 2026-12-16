@@ -3,11 +3,9 @@ package download
 import (
 	"context"
 	"fmt"
-	"math"
 	"net/url"
 	"os"
 	"path"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -268,7 +266,7 @@ func (m *Manager) executeXSingleVideoTask(
 
 	originMeta, _ := sess.PreserveOrigin(buildXItemOrigin(plan, prev), 0)
 	inReplyToMeta := buildXItemReplyTarget(plan.InReplyTo, prev.InReplyTo)
-	cardMeta := buildWeiboItemRichCard(plan.Card, prev.Card)
+	cardMeta := buildSiteItemRichCard(plan.Card, prev.Card)
 
 	progressiveURLs, sawHLS := filterProgressiveXVideoURLs(plan.VideoURLs)
 	planHLSOnly := len(progressiveURLs) == 0 && (plan.HLSOnly || sawHLS || isXPlanHLSOnly(plan))
@@ -320,7 +318,7 @@ func (m *Manager) executeXSingleVideoTask(
 			InReplyTo:    inReplyToMeta,
 			Card:         cardMeta,
 			Thread:       threadParts,
-			Links:        buildWeiboItemLinks(plan.Links, prev.Links),
+			Links:        buildSiteItemLinks(plan.Links, prev.Links),
 		}
 	}
 
@@ -702,7 +700,7 @@ func (m *Manager) executeXPostTask(
 		preserveOriginFiles = true
 	}
 	inReplyToMeta := buildXItemReplyTarget(plan.InReplyTo, prev.InReplyTo)
-	cardMeta := buildWeiboItemRichCard(plan.Card, prev.Card)
+	cardMeta := buildSiteItemRichCard(plan.Card, prev.Card)
 
 	var mediaFiles []library.MediaFile
 	var notePages []library.NotePageRecord
@@ -749,7 +747,7 @@ func (m *Manager) executeXPostTask(
 			Card:         cardMeta,
 			Article:      articleMeta,
 			Thread:       threadParts,
-			Links:        buildWeiboItemLinks(plan.Links, prev.Links),
+			Links:        buildSiteItemLinks(plan.Links, prev.Links),
 		}
 	})
 
@@ -1491,7 +1489,7 @@ func (m *Manager) executeXPostTask(
 		Card:         cardMeta,
 		Article:      articleMeta,
 		Thread:       threadParts,
-		Links:        buildWeiboItemLinks(plan.Links, prev.Links),
+		Links:        buildSiteItemLinks(plan.Links, prev.Links),
 	}
 	stampCacheStandardAndAssets(&meta, plan.EditTs, plan.EditCount, buildMergedAssetIDsFromPages(plan, notePages))
 	return sess.Commit(meta, relocatedPrevArtRels)
@@ -1665,7 +1663,7 @@ func (m *Manager) downloadXArticleAssets(
 			itemBlk := library.ItemArticleBlock{
 				Type:    blk.Type,
 				Text:    strings.TrimSpace(blk.Text),
-				Links:   buildWeiboItemLinks(blk.Links, nil),
+				Links:   buildSiteItemLinks(blk.Links, nil),
 				TweetID: strings.TrimSpace(blk.TweetID),
 			}
 			if len(blk.ImageURLs) > 0 {
@@ -2014,91 +2012,24 @@ func (m *Manager) cacheXSingleMP4Core(
 	refreshURLs func() ([]string, error),
 	markInterrupted bool,
 ) (*library.MediaFile, MuxTrackSummary, error) {
-	inSwapStage := isSwapStageDir(itemDir)
-	if exists && !inSwapStage && mediaIsValid(previous, relPath) {
-		for _, mf := range previous.Media {
-			if mf.Path == relPath {
-				if isGIF {
-					mf.GIF = true
-				}
-				m.setFileProgress(t, "video", relPath, "completed", mf.Bytes, mf.Bytes, 0)
-				cp := mf
-				return &cp, MuxTrackSummary{}, nil
-			}
-		}
-	}
-	targetRel := relPath
-	if inSwapStage {
-		targetRel = stagedRelPath(relPath)
-	}
-	fullPath, err := library.ResolveItemPath(itemDir, targetRel)
-	if err != nil {
-		return nil, MuxTrackSummary{}, err
-	}
-	if !inSwapStage {
-		if err := m.claimTaskFile(t, itemDir, relPath, fullPath); err != nil {
-			return nil, MuxTrackSummary{}, err
-		}
-	} else if err := os.MkdirAll(filepath.Dir(fullPath), 0o700); err != nil {
-		return nil, MuxTrackSummary{}, err
-	}
-	m.setFileProgress(t, "video", relPath, "downloading", 0, 0, 0)
-	rawRel := targetRel + stageSuffix
-	stagingPath := fullPath + stageSuffix
-	if _, _, err := m.downloadWithTransportRefresh(ctx, transport, urls, stagingPath, "video", t, refreshURLs); err != nil {
-		if ctx.Err() == nil && !fileOrPartExists(stagingPath) {
-			m.removeTempTaskProgress(t, rawRel)
-		}
-		if markInterrupted {
-			m.markVideoDownloadInterrupted(ctx, t, "video", relPath, err)
-		} else {
-			m.setFileProgress(t, "video", relPath, "failed", 0, 0, 0)
-		}
-		return nil, MuxTrackSummary{}, err
-	}
-	var verifyDownloaded, verifyTotal int64
-	if markInterrupted && t != nil {
-		verifyDownloaded, verifyTotal = t.BytesDownloaded, t.TotalBytes
-	}
-	m.setFileProgress(t, "video", relPath, "verifying", verifyDownloaded, verifyTotal, 0)
-	summary, vErr := EnsureSingleMP4Context(ctx, stagingPath, float64(expectedDuration))
-	if vErr != nil {
-		if ctx.Err() == nil {
-			_ = os.Remove(stagingPath)
-			m.removeTempTaskProgress(t, rawRel)
-			m.setFileProgress(t, "video", relPath, "failed", 0, 0, 0)
-		}
-		return nil, MuxTrackSummary{}, vErr
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, MuxTrackSummary{}, err
-	}
-	if err := os.Rename(stagingPath, fullPath); err != nil {
-		return nil, MuxTrackSummary{}, err
-	}
-	m.removeTempTaskProgress(t, rawRel)
-	dur := int(math.Round(summary.DurationSec))
-	if dur <= 0 {
-		dur = expectedDuration
-	}
-	w, h := summary.Width, summary.Height
-	if w <= 0 {
-		w = fallbackW
-	}
-	if h <= 0 {
-		h = fallbackH
-	}
-	m.setFileProgress(t, "video", relPath, "completed", summary.FileBytes, summary.FileBytes, 0)
-	return &library.MediaFile{
-		Role:     "video",
-		Path:     relPath,
-		GIF:      isGIF,
-		Bytes:    summary.FileBytes,
-		SHA256:   summary.SHA256,
-		Width:    w,
-		Height:   h,
-		Duration: dur,
-	}, summary, nil
+	return m.cacheSingleMP4Slot(ctx, singleMP4SlotReq{
+		Task:                 t,
+		ItemDir:              itemDir,
+		Previous:             previous,
+		Exists:               exists,
+		Role:                 "video",
+		RelPath:              relPath,
+		URLs:                 urls,
+		ExpectedDuration:     expectedDuration,
+		FallbackW:            fallbackW,
+		FallbackH:            fallbackH,
+		IsGIF:                isGIF,
+		Transport:            transport,
+		RefreshURLs:          refreshURLs,
+		ValidateKind:         singleMP4ValidateStandard,
+		SkipClaimInSwapStage: true,
+		MarkInterrupted:      markInterrupted,
+	})
 }
 
 func resolveXIdentity(planItemKey, targetID string) (itemKind, rawID, itemKey, plannerTarget string, err error) {
@@ -2238,8 +2169,8 @@ func buildXNestedItemOrigin(in *site.NestedOriginSummary, fallback *library.Item
 		},
 		PubTs:             in.PubTs,
 		Text:              strings.TrimSpace(in.Text),
-		Links:             buildWeiboItemLinks(in.Links, prevLinks),
-		Card:              buildWeiboItemRichCard(in.Card, nil),
+		Links:             buildSiteItemLinks(in.Links, prevLinks),
+		Card:              buildSiteItemRichCard(in.Card, nil),
 		InReplyTo:         buildXItemReplyTarget(in.InReplyTo, prevReply),
 		Unavailable:       in.Unavailable,
 		UnavailableReason: strings.TrimSpace(in.UnavailableReason),
@@ -2272,8 +2203,8 @@ func buildXThreadPartOrigin(in *PlannedOrigin) *library.ItemOrigin {
 		},
 		PubTs:             in.PubTs,
 		Text:              strings.TrimSpace(in.Text),
-		Links:             buildWeiboItemLinks(in.Links, nil),
-		Card:              buildWeiboItemRichCard(in.Card, nil),
+		Links:             buildSiteItemLinks(in.Links, nil),
+		Card:              buildSiteItemRichCard(in.Card, nil),
 		InReplyTo:         buildXItemReplyTarget(in.InReplyTo, nil),
 		Origin:            buildXNestedItemOrigin(in.Origin, nil),
 		Unavailable:       in.Unavailable,
@@ -2294,7 +2225,7 @@ func buildXTextAndThread(rawID string, plan WorkDownloadPlan, previous library.I
 		for _, seg := range plan.Thread {
 			id := strings.TrimSpace(seg.ID)
 			txt := strings.TrimSpace(seg.Text)
-			links := buildWeiboItemLinks(seg.Links, nil)
+			links := buildSiteItemLinks(seg.Links, nil)
 			partOrigin := buildXThreadPartOrigin(seg.Origin)
 			if id != "" {
 				if prevOrigin := prevOriginByID[id]; prevOrigin != nil {
@@ -2378,8 +2309,8 @@ func buildXItemOrigin(plan WorkDownloadPlan, previous library.ItemMetadata) *lib
 		PubTs:             plan.OriginPubTs,
 		Title:             strings.TrimSpace(plan.OriginVideoTitle),
 		Text:              strings.TrimSpace(plan.OriginText),
-		Links:             buildWeiboItemLinks(plan.OriginLinks, prevOriginLinks),
-		Card:              buildWeiboItemRichCard(plan.OriginCard, nil),
+		Links:             buildSiteItemLinks(plan.OriginLinks, prevOriginLinks),
+		Card:              buildSiteItemRichCard(plan.OriginCard, nil),
 		InReplyTo:         buildXItemReplyTarget(plan.OriginInReplyTo, prevOriginReply),
 		Origin:            buildXNestedItemOrigin(plan.OriginOrigin, prevOriginNested),
 		Unavailable:       plan.OriginUnavailable,
